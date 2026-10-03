@@ -101,6 +101,13 @@ passes with `--target=js` (9 local tests, 70 including std dependencies).
 This covers integer/float bodies, operand order, single evaluation and protocol
 visibility/refusal; it does not establish a full integration gate.
 
+TypeInfo owner-demand boundary: `corpus/programs/refPayloadTypeInfoOwner`
+boxes plain and managed sized-array payloads in a module other than their
+declaration. Measured 2026-10-03: main `e3f842ce` fails to link the two TypeInfos;
+the `name-to-symbol` owner-emitter candidate prints `owner 3 9 kept` on C/JS.
+DRC and ORC ledger runs each report `alloc=2 destroy=2`. Keep this consumer pin
+with the owner-emitter dependency rather than adding a second emission path.
+
 ### Pipeline tests (`c/*.ms`, `js/*.ms`)
 
 Test the FULL pipeline (parse → check → transform → analyze → codegen)
