@@ -3862,6 +3862,20 @@ export function holdsNoExactKind(t: Type): boolean {
 	return isUnknownType(payload) || isMaybeType(payload) || isTagCarriedUnion(payload);
 }
 
+// The primitive names `typeof x === name` accepts for a value of type `t`: those
+// of the kinds it can hold, none when it holds no exact kind.
+export function heldKindNames(t: Type): string[] {
+	const names: string[] = [];
+	const v = peelTransparentInstance(t);
+	if (holdsNoExactKind(v)) return names;
+	const members = v.kind == TypeKind.Union && v.typeChildren != null ? v.typeChildren : [isMaybeType(v) && v.typeReturn != null ? v.typeReturn : v];
+	for (const m of members) {
+		const name = m == null ? "" : primitiveKindName(m);
+		if (name != "" && !names.includes(name)) names.push(name);
+	}
+	return names;
+}
+
 export function typeofNameMatches(t: Type, name: string): boolean {
 	return isPrimitiveKindName(name) ? primitiveKindName(t) == name : typeofTagOf(t) == name;
 }

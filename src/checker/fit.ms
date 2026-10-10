@@ -6,9 +6,9 @@ import { ArrayAccessData, BinaryExprData, CallingConvention, FunctionDeclData, H
 import { refusePrivateField, hiddenPrivateField, declaringSymOf } from "./visibility";
 import { Token, TokenKind, createToken } from "../lexer/token";
 import { variantIndexInUnion, TypeRelation, maybePayloadWidenSlot, structuralMemberIndex, sameNominal, typeRelation, convertsImplicitly, numericConvRefuses, numericRefusalReason, refusesIntConv, isUnsignedIntegerType, dropsReadonlyView, explainStructuralPrefix, isAnonStructAdoption, isAssignable, isValueStructDecl, valueStructBaseDepth, isNominalMismatch, isReinterpretUnsafe, isStructIntoPtr, needsStdConv, nonNullMemberOfNullable, sameType, unionOrderHint, isStructIntoRef, isRefIntoValue, isAnonLiteralName, crossesCharBoundary, returnReprRefusal, unownedElementsRefusal, arityAdapts, runtimeParams, closureIntoCPointerReason } from "./compat";
-import { CheckerContext, isEngineCheckMode, Severity, ExtensionMethod, isGenericFn, addError, addWarning, findAllExtensionsByName, findFirstMatchingExt, getExtFnType, resolveOperatorCall, resolveUserOperator, extDeclaresReceiver, newSym, markUsedIn } from "./context";
+import { CheckerContext, isEngineCheckMode, Severity, ExtensionMethod, isGenericFn, addError, addWarning, sgRecordSym, findAllExtensionsByName, findFirstMatchingExt, getExtFnType, resolveOperatorCall, resolveUserOperator, extDeclaresReceiver, newSym, markUsedIn } from "./context";
 import { unionOfTypes, canonicalizeBranchJoin, isPointerKindJoinPair, joinedPointerMember } from "./flow";
-import { isReadonlyArray, isVarargs, createOwned, ownedClosureIn, peelTransparentInstance, isNullableShape, errorType, createUnifyBindings, unifyType, closureStorageType, isTagCarriedUnion, inlineVariantStruct, BITSET_MAX_MEMBERS, bitSetElemType, createBitSet, isOrdinalEnum, booleanType, createMaybeType, createPrimitive, createUnion, findUnionVariant, float64Type, hasGenericParams, inferredType, int32Type, integerRank, isAtomicRef, isFloatType, isIntegerType, isMaybeType, isMaybeWrappable, isNarrowingIntConv, isNumeric, unknownRefusal, unknownRefusalText, UnknownRefusal, isWideningInt64Conv, isPrimitiveUnionMember, jsValueKind, isStringLike, withoutNullMember, isUnknownType, isUnresolvedType, nullType, numberType, peelToStructOrUnion, skipModifier, stringType, typeDisplayName, unwrapRef, unwrapRefNullUnion, voidType, withoutReadonlyView, isReadonlyView, typeNameOf, distinctWidenBody, brandBase, distinctBody, PEEL_MAX_DEPTH, PEEL_ALIAS, peelThrough, isAwaitable, awaitedType, isResult, runtimeClassSym, objectConversion, ObjConv, enumOrdinalBounds, literalBase, classAncestorInstance, createIterator, maybePayloadWidenSlot, anonStructName, createRef, createStruct, createArray, primitiveMemberIndexInUnion, isDiscriminatedUnion, jsMemberKind, findSharedUnitDiscriminant, findSharedEnumDiscriminant, createStringLiteral, primitiveMemberHits, typeofResultType, isTypeofResultType, isPrimitiveKindName, holdsNoExactKind, variantIndexInUnion, typeofTagOf, primitiveKindName, classParentOf, unionMemberDisplay, isArrayShaped, holdsFalsyValue, unwrapMaybeType, matchUnionBehindInstance, literalUnionBase, isLiteralSet, holdsNumberLiteral, widenNumberLiteralType, numberLiteralSet, functionSlotOf, isSendableFunction, createSendable, instantiatedUnionBehind, isOwnedRef, withoutOwned, createOwned , withoutUnowned } from "./types";
+import { isReadonlyArray, isVarargs, createOwned, ownedClosureIn, peelTransparentInstance, isNullableShape, errorType, createUnionInOrder, heldKindNames, createUnifyBindings, unifyType, closureStorageType, isTagCarriedUnion, inlineVariantStruct, BITSET_MAX_MEMBERS, bitSetElemType, createBitSet, isOrdinalEnum, booleanType, createMaybeType, createPrimitive, createUnion, findUnionVariant, float64Type, hasGenericParams, inferredType, int32Type, integerRank, isAtomicRef, isFloatType, isIntegerType, isMaybeType, isMaybeWrappable, isNarrowingIntConv, isNumeric, unknownRefusal, unknownRefusalText, UnknownRefusal, isWideningInt64Conv, isPrimitiveUnionMember, jsValueKind, isStringLike, withoutNullMember, isUnknownType, isUnresolvedType, nullType, numberType, peelToStructOrUnion, skipModifier, stringType, typeDisplayName, unwrapRef, unwrapRefNullUnion, voidType, withoutReadonlyView, isReadonlyView, typeNameOf, distinctWidenBody, brandBase, distinctBody, PEEL_MAX_DEPTH, PEEL_ALIAS, peelThrough, isAwaitable, awaitedType, isResult, runtimeClassSym, objectConversion, ObjConv, enumOrdinalBounds, literalBase, classAncestorInstance, createIterator, maybePayloadWidenSlot, anonStructName, createRef, createStruct, createArray, primitiveMemberIndexInUnion, isDiscriminatedUnion, jsMemberKind, findSharedUnitDiscriminant, findSharedEnumDiscriminant, createStringLiteral, primitiveMemberHits, typeofResultType, isTypeofResultType, isPrimitiveKindName, holdsNoExactKind, variantIndexInUnion, typeofTagOf, primitiveKindName, classParentOf, unionMemberDisplay, isArrayShaped, holdsFalsyValue, unwrapMaybeType, matchUnionBehindInstance, literalUnionBase, isLiteralSet, holdsNumberLiteral, widenNumberLiteralType, numberLiteralSet, functionSlotOf, isSendableFunction, createSendable, instantiatedUnionBehind, isOwnedRef, withoutOwned, createOwned , withoutUnowned } from "./types";
 import { cloneNodeKeepSem } from "../monomorphize/clone";
 import { callCheckExpr, callInstantiateGeneric } from "./checkerCallbacks";
 import { ensureShaped } from "./resolvePass";
@@ -1956,6 +1956,7 @@ export function refuseFunctionTruthiness(ctx: CheckerContext, expr: Node): void 
 }
 
 export function checkSwitchCase(ctx: CheckerContext, disc: Node, test: Node): void {
+	recordComparedLiteral(ctx, test, disc);
 	if (disc.nodeType == null || test.nodeType == null) return;
 	if (acceptsKindTest(ctx, disc, test, test)) return;
 	if (refusesStoredKindTest(ctx, disc, test, test)) return;
@@ -1976,6 +1977,52 @@ function comparedOperandType(operand: Node): Type {
 export function typeofComparisonHint(a: Type | null, b: Type | null): string {
 	if (!isTypeofResultType(a) && !isTypeofResultType(b)) return "";
 	return " — typeof yields only these eight names; to test an exact kind, compare 'typeof x' in place with a primitive name such as \"uint64\"";
+}
+
+export function stringLiteralValues(t: Type | null, out: string[]): void {
+	const v = skipModifier(t);
+	if (v == null) return;
+	const inner = peelTransparentInstance(v);
+	if (inner.kind == TypeKind.StringLiteral) {
+		if (!out.includes(inner.typeName)) out.push(inner.typeName);
+	} else if (inner.kind == TypeKind.Union && inner.typeChildren != null) {
+		for (const m of inner.typeChildren) stringLiteralValues(m, out);
+	} else if (isMaybeType(inner)) {
+		stringLiteralValues(inner.typeReturn, out);
+	}
+}
+
+export function recordLiteralContext(ctx: CheckerContext, lit: Node, t: Type | null): void {
+	if (ctx.symRecords == null || t == null || lit.kind != NodeKind.StringLiteral) return;
+	sgRecordSym(ctx, lit.location.line, lit.location.column, lit.location.column + 1, null, t, SymbolKind.Temp, "", "", false);
+}
+
+// A literal compared with `other` (`===`, `case`) is completed from the type of `other`;
+// `typeof x` completes with the kinds `x` holds before the eight tags.
+function recordComparedLiteral(ctx: CheckerContext, lit: Node, other: Node): void {
+	if (ctx.symRecords == null || lit.kind != NodeKind.StringLiteral || other.nodeType == null) return;
+	if (!isTypeofExpr(other)) { recordLiteralContext(ctx, lit, other.nodeType); return; }
+	const operand = (other.data as UnaryExprData).operand;
+	const names: string[] = operand.nodeType != null ? heldKindNames(operand.nodeType!) : [];
+	stringLiteralValues(other.nodeType, names);
+	const members: Type[] = [];
+	for (const n of names) members.push(createStringLiteral(n));
+	recordLiteralContext(ctx, lit, createUnionInOrder(members));
+}
+
+export function recordOverloadArgContexts(ctx: CheckerContext, args: Node[], candidates: Type[]): void {
+	if (ctx.symRecords == null) return;
+	for (let i = 0; i < args.length; i += 1) {
+		if (args[i].kind != NodeKind.StringLiteral) continue;
+		const values: string[] = [];
+		for (const c of candidates) {
+			if (c == null || c.kind != TypeKind.Function || c.typeChildren == null || i >= c.typeChildren.length) continue;
+			stringLiteralValues(c.typeChildren[i], values);
+		}
+		const members: Type[] = [];
+		for (const v of values) members.push(createStringLiteral(v));
+		if (members.length > 0) recordLiteralContext(ctx, args[i], createUnionInOrder(members));
+	}
 }
 
 export function isTypeofExpr(n: Node | null): boolean {
@@ -2016,6 +2063,8 @@ export function kindArmHandled(ctx: CheckerContext, disc: Node, arm: Node): bool
 
 export function refuseDisjointStrings(ctx: CheckerContext, op: string, left: Node, right: Node, node: Node): boolean {
 	if (binaryOperandClass(op) != "eq" || left.nodeType == null || right.nodeType == null) return false;
+	recordComparedLiteral(ctx, right, left);
+	recordComparedLiteral(ctx, left, right);
 	if (acceptsKindTest(ctx, left, right, node) || acceptsKindTest(ctx, right, left, node)) return false;
 	if (refusesStoredKindTest(ctx, left, right, node) || refusesStoredKindTest(ctx, right, left, node)) return true;
 	const a = comparedOperandType(left);
