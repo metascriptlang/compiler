@@ -1302,3 +1302,119 @@ test "auto-import sources: a module the shared prelude holds is no source, a std
 	assert lspIsPreludeModule(db, dbResolveImport(db, "/srcpin8/main.ms", "std/core/system"));
 	assert !lspIsPreludeModule(db, dbResolveImport(db, "/srcpin8/main.ms", "std/fs"));
 }
+
+function literalCompletionAt(tail: string): string {
+	const at = tail.indexOf("^", 0);
+	let line = 4;
+	let lineStart = 0;
+	for (let i = 0; i < at; i += 1) {
+		if (tail.byteAt(i) == 10) {
+			line += 1;
+			lineStart = i + 1;
+		}
+	}
+	return completionFixtureAt(tail.slice(0, at) + tail.slice(at + 1), line, at - lineStart);
+}
+
+function hasLabel(r: string, label: string): boolean {
+	return r.indexOf(`"label":"${label}"`, 0) >= 0;
+}
+
+function labelCount(r: string): int32 {
+	let n = 0;
+	let from = 0;
+	while (true) {
+		const i = r.indexOf("\"label\":", from);
+		if (i < 0) return n;
+		n += 1;
+		from = i + 1;
+	}
+}
+
+test "string completion: typeof on a union offers its kinds before the tags" {
+	const r = literalCompletionAt("function f(u: int64 | uint64 | string): boolean { return typeof u === \"^\"; }\n");
+	assert labelCount(r) == 10;
+	assert hasLabel(r, "int64") && hasLabel(r, "uint64") && hasLabel(r, "string") && hasLabel(r, "bigint");
+	assert r.indexOf("\"label\":\"uint64\"", 0) < r.indexOf("\"label\":\"bigint\"", 0);
+}
+
+test "string completion: typeof on a single type" {
+	const r = literalCompletionAt("function f(u: int64): boolean { return typeof u === \"^\"; }\n");
+	assert labelCount(r) == 9;
+	assert hasLabel(r, "int64") && hasLabel(r, "number");
+}
+
+test "string completion: typeof on a nullable union offers the tags only" {
+	const r = literalCompletionAt("function f(u: int64 | string | null): boolean { return typeof u === \"^\"; }\n");
+	assert labelCount(r) == 8;
+	assert !hasLabel(r, "int64") && hasLabel(r, "number");
+}
+
+test "string completion: comparison offers the other operand's literals" {
+	const r = literalCompletionAt("function f(k: \"a\" | \"b\"): boolean { return k === \"^\"; }\n");
+	assert labelCount(r) == 2;
+	assert hasLabel(r, "a") && hasLabel(r, "b");
+}
+
+test "string completion: literal on the left of a comparison" {
+	const r = literalCompletionAt("function f(k: \"a\" | \"b\"): boolean { return \"^\" !== k; }\n");
+	assert labelCount(r) == 2;
+}
+
+test "string completion: comparison against an aliased union" {
+	const r = literalCompletionAt("type Dir = \"l\" | \"r\" | \"u\";\nfunction f(k: Dir): boolean { return k == \"^\"; }\n");
+	assert labelCount(r) == 3;
+	assert hasLabel(r, "u");
+}
+
+test "string completion: case offers the switch value's literals" {
+	const r = literalCompletionAt("function f(k: \"a\" | \"b\"): void { switch (k) { case \"^\": break; } }\n");
+	assert labelCount(r) == 2;
+	assert hasLabel(r, "a") && hasLabel(r, "b");
+}
+
+test "string completion: case of typeof offers kinds and tags" {
+	const r = literalCompletionAt("function f(u: int64 | string): void { switch (typeof u) { case \"^\": break; } }\n");
+	assert labelCount(r) == 9;
+	assert hasLabel(r, "int64");
+}
+
+test "string completion: call argument offers the parameter's literals" {
+	const r = literalCompletionAt("function pick(m: \"up\" | \"down\"): void { }\nfunction g(): void { pick(\"^\"); }\n");
+	assert labelCount(r) == 2;
+	assert hasLabel(r, "up") && hasLabel(r, "down");
+}
+
+test "string completion: overloaded call argument offers every candidate's literals" {
+	const r = literalCompletionAt("function pick(m: \"up\" | \"down\"): void;\nfunction pick(m: \"left\" | \"up\"): void;\nfunction pick(m: string): void { }\nfunction g(): void { pick(\"^\"); }\n");
+	assert labelCount(r) == 3;
+	assert hasLabel(r, "up") && hasLabel(r, "down") && hasLabel(r, "left");
+}
+
+test "string completion: initializer offers the declared type's literals" {
+	const r = literalCompletionAt("const v: \"x\" | \"y\" = \"^\";\n");
+	assert labelCount(r) == 2;
+	assert hasLabel(r, "x") && hasLabel(r, "y");
+}
+
+test "string completion: assignment and return" {
+	const a = literalCompletionAt("let w: \"p\" | \"q\" = \"p\";\nw = \"^\";\n");
+	assert labelCount(a) == 2;
+	const b = literalCompletionAt("function f(): \"m\" | \"n\" { return \"^\"; }\n");
+	assert labelCount(b) == 2;
+}
+
+test "string completion: a typed prefix keeps the whole set" {
+	const r = literalCompletionAt("function f(k: \"inc\" | \"dec\"): boolean { return k === \"in^\"; }\n");
+	assert hasLabel(r, "inc") && hasLabel(r, "dec");
+}
+
+test "string completion: no identifier scope inside the quotes" {
+	const r = literalCompletionAt("const other = 1;\nfunction f(k: \"a\" | \"b\"): boolean { return k === \"^\"; }\n");
+	assert hasLabel(r, "a") && !hasLabel(r, "other") && !hasLabel(r, "const");
+}
+
+test "string completion: outside a string completion is unchanged" {
+	const r = literalCompletionAt("const abc1 = \"ab\";\nconst t = abc^;\n");
+	assert hasLabel(r, "abc1");
+}
