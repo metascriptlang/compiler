@@ -5,8 +5,9 @@
 // Called by src/lsp/handlers.ms.
 
 import { BlockStmtData, ForStmtData, ForOfStmtData, ArrowFunctionData, FunctionExprData, TryCatchStmtData, BuiltinKind } from "../ast/node";
-import { Node, NodeKind, SourceLocation, makeLoc, createNodeAt, ProgramData, DeclKind, IdentifierData, MemberExprData, CallExprData, ArrayAccessData, BinaryExprData, ConditionalExprData, TypeAssertionData, UpdateExprData, VariableDeclData, FunctionDeclData, ObjectLiteralData, TryExprData, ClassDeclData, ActorDeclData, InterfaceDeclData, EnumDeclData, TypeAliasDeclData, ExportDeclData, ImportDeclData, HiddenStdConvData, HiddenDerefData, MethodDeclData, PropertyDeclData, ConstructorDeclData, NewExprData, NumberLiteralData, DecoratedDeclData, MacroDeclData, TestDeclData, ExternDeclData, ExternKind, DestructuringDeclData, ArrayPatternData, ObjectPatternData, ObjectPatternPropData, SpreadExprData, NodeFlag, Type, TypeKind, Symbol, SymbolKind } from "../ast/node";
+import { Node, NodeKind, StringLiteralData, SourceLocation, makeLoc, createNodeAt, ProgramData, DeclKind, IdentifierData, MemberExprData, CallExprData, ArrayAccessData, BinaryExprData, ConditionalExprData, TypeAssertionData, UpdateExprData, VariableDeclData, FunctionDeclData, ObjectLiteralData, TryExprData, ClassDeclData, ActorDeclData, InterfaceDeclData, EnumDeclData, TypeAliasDeclData, ExportDeclData, ImportDeclData, HiddenStdConvData, HiddenDerefData, MethodDeclData, PropertyDeclData, ConstructorDeclData, NewExprData, NumberLiteralData, DecoratedDeclData, MacroDeclData, TestDeclData, ExternDeclData, ExternKind, DestructuringDeclData, ArrayPatternData, ObjectPatternData, ObjectPatternPropData, SpreadExprData, NodeFlag, Type, TypeKind, Symbol, SymbolKind } from "../ast/node";
 import { forEachChild } from "../ast/visitor";
+import { stringLiteralValues } from "./fit";
 import { getMinArity, typeNameOf, unwrapRef, numberType, stringType, booleanType, voidType, nullType, noneType, isUnresolvedType, neverType, errorType, isResult, getResultOkType, getResultErrType, isAffineAwaitable, isMaybeType } from "./types";
 import { ScopeKind, makeSymbol, hasFlag, SymbolFlag } from "./symbol";
 import { CheckerContext, findModuleExports, findAllExtensionsByName, filterExtsByReceiverType, filterStaticExtsByOwner, getExtFnType, stripReceiverParam, SgSymRecord, sgSortRecords, extensionsOf } from "./context";
@@ -57,6 +58,7 @@ export enum SgCompletionKind {
 	ObjectField,
 	ImportPath,
 	ImportName,
+	StringLiteral,
 }
 
 export interface SgDocumentSymbol {
@@ -198,7 +200,7 @@ export function sgQueryAtPosition(ctx: CheckerContext, line: int32, col: int32):
 	let i = lo;
 	while (i < records.length && records[i].line == line) {
 		const rec = records[i];
-		if (col >= rec.col && col < rec.colEnd) {
+		if (col >= rec.col && col < rec.colEnd && !isLiteralContextRecord(rec)) {
 			return sgSuggestFromRecord(rec);
 		}
 		i = i + 1;
@@ -1661,6 +1663,39 @@ function sgTypeContextAt(
 		&& next != null && isInTypeAnnotation(program, next.line, next.column);
 }
 
+// The string literal whose quotes enclose the cursor (1-based `col` is the character after it).
+export function findStringLiteralAt(root: Node, line: int32, col: int32): Node | null {
+	if (root == null) return null;
+	if (root.kind == NodeKind.StringLiteral && root.location.line == line) {
+		const start = root.location.column;
+		if (col > start && col <= start + 1 + (root.data as StringLiteralData).value.byteLength) return root;
+	}
+	let found: Node | null = null;
+	forEachChild(root, (child: Node): void => {
+		if (found == null) found = findStringLiteralAt(child, line, col);
+	});
+	return found;
+}
+
+// The literals the string under the cursor may take, from the contextual type the
+// checker recorded at its opening quote (the latest record wins, an explicit
+// comparison or overload context over an earlier expected type).
+export function sgStringLiteralValues(ctx: CheckerContext, program: Node, line: int32, col: int32): string[] {
+	const values: string[] = [];
+	const lit = findStringLiteralAt(program, line, col);
+	if (lit == null || ctx.symRecords == null) return values;
+	let context: Type | null = null;
+	for (const rec of ctx.symRecords) {
+		if (isLiteralContextRecord(rec) && rec.line == lit.location.line && rec.col == lit.location.column) context = rec.symType;
+	}
+	stringLiteralValues(context, values);
+	return values;
+}
+
+function isLiteralContextRecord(rec: SgSymRecord): boolean {
+	return rec.sym == null && rec.kind == SymbolKind.Temp && rec.symType != null;
+}
+
 // - ImportDecl → ImportName / ImportPath
 // - MemberExpr → MemberAccess
 // - ObjectLiteral → ObjectField
@@ -1676,6 +1711,8 @@ export function sgDetectCompletionContext(
 		if (ctx == "names") return SgCompletionKind.ImportName;
 		return SgCompletionKind.ImportPath;
 	}
+
+	if (findStringLiteralAt(program, line, col) != null) return SgCompletionKind.StringLiteral;
 
 	// MemberExpr at cursor → member access
 	const node = findNodeAtPosition(program, line, col);
@@ -3427,6 +3464,15 @@ test "empty errors" {
 	const ctx = checkProgram(pr.value);
 	const diags = sgCollectDiagnostics(ctx);
 	assert diags.length == 0;
+}
+
+test "cursor strictly inside the quotes is the StringLiteral context" {
+	const pr = parseSource("const s = \"ab\";");
+	if (!pr.ok) { assert false; return; }
+	assert sgDetectCompletionContext(pr.value, 1, 12) == SgCompletionKind.StringLiteral;
+	assert sgDetectCompletionContext(pr.value, 1, 14) == SgCompletionKind.StringLiteral;
+	assert sgDetectCompletionContext(pr.value, 1, 11) != SgCompletionKind.StringLiteral;
+	assert sgDetectCompletionContext(pr.value, 1, 15) != SgCompletionKind.StringLiteral;
 }
 
 test "dot triggers MemberAccess" {

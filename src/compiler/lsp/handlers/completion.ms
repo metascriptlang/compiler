@@ -16,7 +16,7 @@ import {
 	sgTypeToString, sgDetectCompletionContext, sgGetPrefix, sgGetCompletionCandidates, sgFilterUnprefixedCandidates, sgCompleteLocals,
 	sgExtractDocComment, sgBuiltinDoc,
 	sgFindImportBySource, sgExtractImportPath, sgExtractImportSource, sgExtractExistingImportNames,
-	sgComputeImportEdit, sgQueryAtPosition, sgQueryContextualTypeAt, sgObjectFieldPathAST, sgCompleteObjectFields,
+	sgComputeImportEdit, sgQueryAtPosition, sgQueryContextualTypeAt, sgStringLiteralValues, sgObjectFieldPathAST, sgCompleteObjectFields,
 	findEnclosingObjectLiteral, findNodeAtPosition,
 	SgSuggest, SgCompletionKind
 } from "../../../checker/suggest";
@@ -54,6 +54,7 @@ const PREBUILT_CAPACITY = 10;
 const STMT_KEYWORDS: string[] = ["actor", "assert", "async", "await", "break", "case", "catch", "class", "const", "continue", "converter", "default", "defer", "do", "else", "enum", "export", "extern", "false", "finally", "for", "function", "if", "import", "interface", "let", "macro", "match", "move", "new", "null", "quote", "return", "sizeof", "static", "struct", "super", "switch", "template", "test", "this", "throw", "true", "try", "type", "typeof", "undefined", "unreachable", "var", "when", "while"];
 const TYPE_KEYWORDS: string[] = ["char", "cstring", "distinct", "double", "float", "float32", "float64", "int", "int16", "int32", "int64", "int8", "keyof", "never", "ref", "typeof", "uint16", "uint32", "uint64", "uint8", "unknown", "void"];
 const KEYWORD_COMPLETION_KIND = 14;
+const STRING_LITERAL_COMPLETION_KIND = 21;
 
 function lspKeywordItems(kind: SgCompletionKind, prefix: string): string[] {
 	const words = kind == SgCompletionKind.TypeAnnotation ? TYPE_KEYWORDS : STMT_KEYWORDS;
@@ -317,6 +318,21 @@ export function handleCompletion(id: string, params: string, db: TransAmDb, cach
 	if (kind == SgCompletionKind.ImportName) {
 		const importNameItems = lspCompleteImportName(program, source, pos, db, path);
 		return lspResponse(id, joinJsonItems(importNameItems));
+	}
+
+	// StringLiteral: the contextual type's literals, nothing from the identifier scope.
+	// The quotes are typed already, so each label is the insert text. The record
+	// order is the sort order (the held kinds of a `typeof` operand come first).
+	if (kind == SgCompletionKind.StringLiteral) {
+		const ctx = dbTypeCheck(db, path);
+		const items: string[] = [];
+		if (ctx != null) {
+			const values = sgStringLiteralValues(ctx, program, pos.line, pos.col + 1);
+			for (let i = 0; i < values.length; i += 1) {
+				items.push(lspFmtCompletionItem(values[i], STRING_LITERAL_COMPLETION_KIND, "\"" + values[i] + "\"", String(1000 + i), false, "", "", ""));
+			}
+		}
+		return lspResponse(id, joinJsonItems(items));
 	}
 
 	// ObjectField: suggest struct fields only (no global scope fallthrough)
