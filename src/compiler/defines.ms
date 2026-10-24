@@ -21,6 +21,8 @@ export interface DefineTable {
 
 export function createDefineTable(): DefineTable {
 	const t: DefineTable = { symbols: new HashMap<string, string>(), names: [], seeded: [] };
+	// std receivers typed Span<T> and this ref Vec<T> need the compiler that passes the payload of a T[] to a ref Vec<T>; the guard goes one sync cycle after it lands.
+	defineSymbol(t, "msRefArrayPayload", "true");
 	return t;
 }
 

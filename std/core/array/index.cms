@@ -239,23 +239,46 @@ export function at<T>(this arr: Vec<T>, idx: number): T {
 extern function raiseRange(value: int64, lo: int64, hi: int64): never from "msRaiseRangeError";
 
 /** Cuts the array to n elements and destroys every evicted one; an n outside 0..length is a range error. */
-@compilerFunc
-export function shrink<T>(this ref arr: Vec<T>, n: int64): void {
-	if (n < 0 || n > arr.length) raiseRange(n, 0, arr.length);
-	while (arr.length > n) {
-		arr.pop();
+when (msRefArrayPayload) {
+	@compilerFunc
+	export function shrink<T>(this ref arr: Vec<T>, n: int64): void {
+		if (n < 0 || n > arr.length) raiseRange(n, 0, arr.length);
+		while (arr.length > n) {
+			arr.pop();
+		}
+	}
+} else {
+	@compilerFunc
+	export function shrink<T>(this arr: T[], n: int64): void {
+		if (n < 0 || n > arr.length) raiseRange(n, 0, arr.length);
+		while (arr.length > n) {
+			arr.pop();
+		}
 	}
 }
 
 /** Sets the length of the array. Shrinking destroys every evicted element; growing is refused when T has no default value. */
-@compilerFunc
-export function setLength<T>(this ref arr: Vec<T>, newLen: number): void {
-	const n = newLen < 0 ? 0 : newLen;
-	if (n <= arr.length) {
-		arr.shrink(n as int64);
-	} else {
-		if (n > 2147483647) raiseRange(n as int64, 0, 2147483647);
-		arr.length = n as int32;
+when (msRefArrayPayload) {
+	@compilerFunc
+	export function setLength<T>(this ref arr: Vec<T>, newLen: number): void {
+		const n = newLen < 0 ? 0 : newLen;
+		if (n <= arr.length) {
+			arr.shrink(n as int64);
+		} else {
+			if (n > 2147483647) raiseRange(n as int64, 0, 2147483647);
+			arr.length = n as int32;
+		}
+	}
+} else {
+	@compilerFunc
+	export function setLength<T>(this arr: T[], newLen: number): void {
+		const n = newLen < 0 ? 0 : newLen;
+		if (n <= arr.length) {
+			arr.shrink(n as int64);
+		} else {
+			if (n > 2147483647) raiseRange(n as int64, 0, 2147483647);
+			arr.length = n as int32;
+		}
 	}
 }
 
@@ -268,13 +291,24 @@ extern function swapWith<T>(this arr: T[], i: int64, other: T[], j: int64): void
 extern function growEmpty<T>(this arr: T[], n: int64): void from "&msGenericArraySetLen";
 
 /** Removes deleteCount elements starting at index start; a negative start counts from the end. */
-export function splice<T>(this ref arr: Vec<T>, start: number, deleteCount: number): void {
-	const n = arr.length as int64;
-	const s = spliceStart(start, n);
-	const k = spliceCount(deleteCount, n - s);
-	if (k == 0) return;
-	arr.rotate(s, s + k, n);
-	arr.shrink(n - k);
+when (msRefArrayPayload) {
+	export function splice<T>(this ref arr: Vec<T>, start: number, deleteCount: number): void {
+		const n = arr.length as int64;
+		const s = spliceStart(start, n);
+		const k = spliceCount(deleteCount, n - s);
+		if (k == 0) return;
+		arr.rotate(s, s + k, n);
+		arr.shrink(n - k);
+	}
+} else {
+	export function splice<T>(this arr: T[], start: number, deleteCount: number): void {
+		const n = arr.length as int64;
+		const s = spliceStart(start, n);
+		const k = spliceCount(deleteCount, n - s);
+		if (k == 0) return;
+		arr.rotate(s, s + k, n);
+		arr.shrink(n - k);
+	}
 }
 
 /** Removes deleteCount elements at start, then inserts item at start; a negative start counts from the end. */
@@ -297,50 +331,101 @@ export function splice<T>(this arr: T[], start: number, deleteCount: number, sin
  * Stable bottom-up merge sort, O(n log n) comparisons. Generic over element type: works for any T[].
  * @param cmp Comparator returning negative if a < b, positive if a > b, zero if equal.
  */
-function mergeRuns<T>(a: Span<T>, b: Span<T>, lo: int64, m: int64, hi: int64, cmp: (a: T, b: T) => number): void {
-	if (cmp(a[m], a[m + 1]) <= 0) return;
-	let j = lo;
-	let bb: int64 = 0;
-	while (j <= m) {
-		b.swapWith(bb, a, j);
-		bb = bb + 1;
-		j = j + 1;
-	}
-	let i: int64 = 0;
-	let k = lo;
-	try {
-		while (k < j && j <= hi) {
-			if (cmp(b[i], a[j]) <= 0) {
-				a.swapWith(k, b, i);
-				i = i + 1;
-			} else {
-				a.swap(k, j);
-				j = j + 1;
-			}
-			k = k + 1;
+when (msRefArrayPayload) {
+	function mergeRuns<T>(a: Span<T>, b: Span<T>, lo: int64, m: int64, hi: int64, cmp: (a: T, b: T) => number): void {
+		if (cmp(a[m], a[m + 1]) <= 0) return;
+		let j = lo;
+		let bb: int64 = 0;
+		while (j <= m) {
+			b.swapWith(bb, a, j);
+			bb = bb + 1;
+			j = j + 1;
 		}
-	} finally {
-		while (k < j) {
-			a.swapWith(k, b, i);
-			k = k + 1;
-			i = i + 1;
+		let i: int64 = 0;
+		let k = lo;
+		try {
+			while (k < j && j <= hi) {
+				if (cmp(b[i], a[j]) <= 0) {
+					a.swapWith(k, b, i);
+					i = i + 1;
+				} else {
+					a.swap(k, j);
+					j = j + 1;
+				}
+				k = k + 1;
+			}
+		} finally {
+			while (k < j) {
+				a.swapWith(k, b, i);
+				k = k + 1;
+				i = i + 1;
+			}
+		}
+	}
+} else {
+	function mergeRuns<T>(a: T[], b: T[], lo: int64, m: int64, hi: int64, cmp: (a: T, b: T) => number): void {
+		if (cmp(a[m], a[m + 1]) <= 0) return;
+		let j = lo;
+		let bb: int64 = 0;
+		while (j <= m) {
+			b.swapWith(bb, a, j);
+			bb = bb + 1;
+			j = j + 1;
+		}
+		let i: int64 = 0;
+		let k = lo;
+		try {
+			while (k < j && j <= hi) {
+				if (cmp(b[i], a[j]) <= 0) {
+					a.swapWith(k, b, i);
+					i = i + 1;
+				} else {
+					a.swap(k, j);
+					j = j + 1;
+				}
+				k = k + 1;
+			}
+		} finally {
+			while (k < j) {
+				a.swapWith(k, b, i);
+				k = k + 1;
+				i = i + 1;
+			}
 		}
 	}
 }
 
-export function sortBy<T>(this arr: Span<T>, cmp: (a: T, b: T) => number): void {
-	const n = arr.length as int64;
-	if (n < 2) return;
-	const buf: T[] = [];
-	buf.growEmpty((n + 1) / 2);
-	let s = 1;
-	while (s < n) {
-		let m = n - 1 - s;
-		while (m >= 0) {
-			mergeRuns(arr, buf, m - s + 1 > 0 ? m - s + 1 : 0, m, m + s, cmp);
-			m = m - s * 2;
+when (msRefArrayPayload) {
+	export function sortBy<T>(this arr: Span<T>, cmp: (a: T, b: T) => number): void {
+		const n = arr.length as int64;
+		if (n < 2) return;
+		const buf: T[] = [];
+		buf.growEmpty((n + 1) / 2);
+		let s = 1;
+		while (s < n) {
+			let m = n - 1 - s;
+			while (m >= 0) {
+				mergeRuns(arr, buf, m - s + 1 > 0 ? m - s + 1 : 0, m, m + s, cmp);
+				m = m - s * 2;
+			}
+			s = s * 2;
 		}
-		s = s * 2;
+	}
+} else {
+	export function sortBy<T>(this arr: T[], cmp: (a: T, b: T) => number): void {
+		const n = arr.length as int64;
+		if (n < 2) return;
+		const buf: T[] = [];
+		buf.growEmpty((n + 1) / 2);
+		let s = 1;
+		while (s < n) {
+			let m = n - 1 - s;
+			while (m >= 0) {
+				mergeRuns(arr, buf, m - s + 1 > 0 ? m - s + 1 : 0, m, m + s, cmp);
+				m = m - s * 2;
+			}
+			s = s * 2;
+		}
 	}
 }
 
@@ -512,10 +597,18 @@ function reverseInPlace<T>(this arr: T[]): void {
 }
 
 /** Removes and returns the first element, shifting the rest down. */
-export function shift<T>(this ref arr: Vec<T>): T {
-	const n = arr.length as int64;
-	if (n > 1) arr.rotate(0, 1, n);
-	return arr.pop();
+when (msRefArrayPayload) {
+	export function shift<T>(this ref arr: Vec<T>): T {
+		const n = arr.length as int64;
+		if (n > 1) arr.rotate(0, 1, n);
+		return arr.pop();
+	}
+} else {
+	export function shift<T>(this arr: T[]): T {
+		const n = arr.length as int64;
+		if (n > 1) arr.rotate(0, 1, n);
+		return arr.pop();
+	}
 }
 
 /** Returns a new array holding the elements of both arrays. */
