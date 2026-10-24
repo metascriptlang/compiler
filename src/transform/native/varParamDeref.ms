@@ -55,6 +55,17 @@ function isForwardingVarIdent(n: Node): boolean {
 	return isVarType(n.nodeType);
 }
 
+function isHeapArray(t: Type | null): boolean {
+	return t != null && t.kind == TypeKind.Ref && t.typeReturn != null && t.typeReturn.kind == TypeKind.Array;
+}
+
+// A `T[]` bound to a `ref Vec<T>` formal passes its payload: addr(deref(arg)) is the pointer
+// the Ref already holds (Reference takeImplicitAddr: nkDerefExpr returns n[0]).
+function takeArrayPayload(arg: Node, formal: Type): Node | null {
+	if (formal.typeReturn == null || formal.typeReturn.kind != TypeKind.Array || !isHeapArray(arg.nodeType)) return null;
+	return makeHiddenAddr(makeHiddenDeref(visit(arg), arg.location), arg.location);
+}
+
 function takeImplicitAddr(arg: Node): Node {
 	if (arg.kind == NodeKind.Identifier) {
 		if (isForwardingVarIdent(arg)) return arg;
@@ -95,7 +106,7 @@ function visit(node: Node): Node {
 			const a = d.arguments[i];
 			const varFormal = formals != null && i < formals.length && isVarType(formals[i]);
 			if (a != null) {
-				d.arguments[i] = varFormal ? takeImplicitAddr(a) : visit(a);
+				d.arguments[i] = varFormal ? (takeArrayPayload(a, formals[i]) ?? takeImplicitAddr(a)) : visit(a);
 			}
 			i += 1;
 		}
