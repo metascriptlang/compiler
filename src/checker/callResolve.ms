@@ -2476,7 +2476,7 @@ function checkCallExprInner(ctx: CheckerContext, node: Node, expectedType: Type 
 				}
 				paramExpected = applySubstitutions(paramExpected, unbound);
 			}
-			// Non-empty array/object literal under a still-generic formal:
+			// Non-empty array literal, or object literal under a non-struct formal, under a still-generic formal:
 			// drop the expected type so the literal infers bottom-up and the
 			// forward unify below can bind T (a pushed GenericParam contaminates
 			// the literal's type instead). Empty literals keep it — nothing to
@@ -2486,8 +2486,9 @@ function checkCallExprInner(ctx: CheckerContext, node: Node, expectedType: Type 
 					&& (d.arguments[ai].data as ArrayLiteralData).elements.length > 0;
 				const nonEmptyObjectLit = d.arguments[ai].kind == NodeKind.ObjectLiteral
 					&& (d.arguments[ai].data as ObjectLiteralData).properties.length > 0;
-				if (nonEmptyObjectLit) paramExpected = null;
-				else if (nonEmptyArrayLit) paramExpected = tupleContextOf(paramExpected);
+				if (nonEmptyObjectLit) {
+					if (!isStructFormal(paramExpected)) paramExpected = null;
+				} else if (nonEmptyArrayLit) paramExpected = tupleContextOf(paramExpected);
 			}
 		}
 		const calleeSym = node.resolvedSym != null ? node.resolvedSym : d.callee.resolvedSym;
@@ -4622,6 +4623,11 @@ function literalRelations(paramTypes: Type[], args: Node[], argTypes: Type[]): i
 		rels.push(literalRelation(args[i], argTypes[i], i < paramTypes.length ? paramTypes[i] : null));
 	}
 	return rels;
+}
+
+function isStructFormal(formal: Type | null): boolean {
+	const peeled = peelToStructOrUnion(skipModifier(formal));
+	return peeled != null && peeled.kind == TypeKind.Struct;
 }
 
 function literalRelation(arg: Node, argType: Type | null, slot: Type | null): int32 {

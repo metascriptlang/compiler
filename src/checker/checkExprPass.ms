@@ -2386,6 +2386,15 @@ function judgeSpreadFields(ctx: CheckerContext, d: ObjectLiteralData, target: Ty
 	}
 }
 
+function genericFieldContext(formal: Type, key: string): Type | null {
+	const at = formal.typeNames.indexOf(key);
+	if (at < 0 || at >= formal.typeChildren.length) return null;
+	const field = formal.typeChildren[at];
+	if (field.kind == TypeKind.GenericParam) return field;
+	const inner = peelToStructOrUnion(field);
+	return inner != null && inner.kind == TypeKind.Struct && hasGenericParams(inner) ? field : null;
+}
+
 function checkObjectLiteral(ctx: CheckerContext, node: Node, expectedType: Type | null): void {
 	const d = node.data as ObjectLiteralData;
 	// Unwrap ownership modifiers (Sink/Lent/Var) and Ref — transparent wrappers.
@@ -2769,10 +2778,11 @@ function checkObjectLiteral(ctx: CheckerContext, node: Node, expectedType: Type 
 		let pi = 0;
 		let spreadSeen = false;
 		const inConstContext = ctx.constContext.has(node);
+		const formal = objExpected != null && objExpected.kind == TypeKind.Struct && hasGenericParams(objExpected) ? objExpected : null;
 		while (pi < d.properties.length) {
 			const value = d.properties[pi];
 			if (inConstContext && value.kind == NodeKind.ObjectLiteral) ctx.constContext.add(value);
-			checkExpr(ctx, value, inConstContext ? constLiteralType(value) : null);
+			checkExpr(ctx, value, inConstContext ? constLiteralType(value) : formal != null && pi < d.keys.length ? genericFieldContext(formal, d.keys[pi]) : null);
 			if (inConstContext && value.kind == NodeKind.ArrayLiteral) refuseConstArray(ctx, value);
 			const readFt = d.properties[pi].nodeType;
 			const rawFt = readFt != null ? storedTypeOfNullRead(d.properties[pi], readFt, readFt) : readFt;
