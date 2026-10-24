@@ -48,5 +48,6 @@ typedef struct msTypeInfo {
 #define MS_TYPE_FLAG_ATOMIC 16  /* The cell's own rc is atomic: Arc and Locked boxes */
 #define MS_TYPE_FLAG_FINALIZER 32  /* finalizeFn and releaseFn are set */
 #define MS_TYPE_FLAG_OWNED_CYCLE 64  /* Under the collector only because this build checks owned cycles: a dead set holding one stops */
+#define MS_TYPE_FLAG_CLASS 128  /* Instance of a declared class: a method value's environment is its receiver */
 
 #endif /* MS_TYPEINFO_H */

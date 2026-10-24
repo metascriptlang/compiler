@@ -74,10 +74,15 @@ static inline msClosure msClosureAdaptee(msClosure c) {
 	return c;
 }
 
+static inline MS_BOOL msEnvIsReceiver(void* env) {
+	return env != NULL && msHeader(env)->type != NULL && (msHeader(env)->type->flags & MS_TYPE_FLAG_CLASS);
+}
+
 static inline MS_BOOL msClosureSame(msClosure a, msClosure b) {
 	a = msClosureAdaptee(a);
 	b = msClosureAdaptee(b);
-	return a.fn == b.fn && a.env == b.env;
+	if (a.fn != b.fn) return 0;
+	return a.env == b.env || (msEnvIsReceiver(a.env) && msEnvIsReceiver(b.env));
 }
 
 /* Closure array: msClosure structs stored INLINE (16B stride). Single

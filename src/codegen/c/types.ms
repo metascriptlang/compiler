@@ -1568,7 +1568,8 @@ function gateFlaglessUnknown(g: CGen, t: Readonly<Type>): void {
 
 function typeInfoFlags(info: Readonly<CTypeInfoDemand>): string {
 	if (info.kind == TypeInfoKind.ArcCell) return "MS_TYPE_FLAG_ATOMIC";
-	return info.subject != null && info.subject.typeFlags.has(TypeFlag.ArityAdapter) ? "MS_TYPE_FLAG_ARITY_ADAPTER" : "0";
+	if (info.subject != null && info.subject.typeFlags.has(TypeFlag.ArityAdapter)) return "MS_TYPE_FLAG_ARITY_ADAPTER";
+	return info.subject != null && runtimeClassSym(info.subject) != null ? "MS_TYPE_FLAG_CLASS" : "0";
 }
 
 export function getTypeDesc(g: CGen, t: Readonly<Type | null>): string {
