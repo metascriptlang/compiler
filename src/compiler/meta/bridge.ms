@@ -61,9 +61,10 @@ import {
 	// JSX (compile-time only — needs round-trip through macro VM)
 	JSXElementData, JSXFragmentData, JSXTextData, JSXExpressionContainerData, JSXAttributeData, JSXSpreadAttributeData, ComputedPropertyData, BuiltinKind, backEdges, strongNodes } from "../../ast/node";
 import { Token, TokenKind, createToken } from "../../lexer/token";
-import { actorHandleIndex, instantiateGenericBody, isMaybeType, genericParamsOf, nullType, voidType, unwrapRefBase, skipModifier, peelToRepr, unwrapMaybeType, isFloatType, numberLiteralBase } from "../../checker/types";
+import { hasGenericParams, isUnresolvedType, actorHandleIndex, instantiateGenericBody, isMaybeType, genericParamsOf, nullType, voidType, unwrapRefBase, skipModifier, peelToRepr, unwrapMaybeType, isFloatType, numberLiteralBase } from "../../checker/types";
 import { isUnsignedIntegerType } from "../../checker/compat";
 import { hasFlag, isTypeSymbol, SymbolFlag, symbolCarried, overloadWinner, holdSymbol } from "../../checker/symbol";
+import { monoConcreteTypeName } from "../../monomorphize/clone";
 import { forEachChild } from "../../ast/visitor";
 import { int64Bits } from "../../utils/stdBackport";
 import { parseIntegerLiteral, parseNumberLiteral } from "../../utils/string";
@@ -1681,6 +1682,15 @@ function wireParamSyms(objHeap: RaiserObjectHeap, arrHeap: RaiserArrayHeap, h: i
 	return out;
 }
 
+function annotateUnwrittenParams(objHeap: RaiserObjectHeap, h: int64, paramTypes: string[]): void {
+	const fnType = boundTypeOfObject(objHeap, h);
+	if (fnType == null || fnType.kind != TypeKind.Function || fnType.typeChildren.length != paramTypes.length) return;
+	for (let i = 0; i < paramTypes.length; i += 1) {
+		const t = fnType.typeChildren[i];
+		if (paramTypes[i] == "" && !isUnresolvedType(t) && !hasGenericParams(t)) paramTypes[i] = monoConcreteTypeName(t);
+	}
+}
+
 function rebindRedeclaredLocals(params: Symbol[], body: Node): void {
 	if (body == null) return;
 	const declared: Symbol[] = [];
@@ -2048,6 +2058,7 @@ function readNodeFromObject(h: int64, kind: NodeKind, objHeap: RaiserObjectHeap,
 		NodeKind.ArrowFunction => {
 			const arrowParams = gensymNames(arrHeap, objHeap, h, readStrs(objHeap, arrHeap, h, "arrowParams"));
 			const arrowParamTypes = readStrs(objHeap, arrHeap, h, "arrowParamTypes");
+			annotateUnwrittenParams(objHeap, h, arrowParamTypes);
 			const arrowBody = readNode(objHeap, arrHeap, h, "arrowBody", loc);
 			const arrowFlags = readStr(objHeap, arrHeap, h, "arrowFlags");
 			const arrowReturnType = readStr(objHeap, arrHeap, h, "arrowReturnType");
@@ -2069,6 +2080,7 @@ function readNodeFromObject(h: int64, kind: NodeKind, objHeap: RaiserObjectHeap,
 		NodeKind.FunctionExpr => {
 			const funcExprParams = gensymNames(arrHeap, objHeap, h, readStrs(objHeap, arrHeap, h, "funcExprParams"));
 			const funcExprParamTypes = readStrs(objHeap, arrHeap, h, "funcExprParamTypes");
+			annotateUnwrittenParams(objHeap, h, funcExprParamTypes);
 			const funcExprBody = readNode(objHeap, arrHeap, h, "funcExprBody", loc);
 			const funcExprFlags = readStr(objHeap, arrHeap, h, "funcExprFlags");
 			const funcExprReturnType = readStr(objHeap, arrHeap, h, "funcExprReturnType");
