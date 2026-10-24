@@ -143,6 +143,18 @@ function msFnBind(fn: unknown, thisArg: unknown): unknown {
 }
 
 @compilerFunc
+function msFnBindArgs(fn: unknown, thisArg: unknown, args: unknown): unknown {
+	@emit(`if (typeof ${fn} !== "function") throw new Error("internal: bind of a value that is not a function"); return ${fn}.bind(${thisArg}, ...${args});`);
+	unreachable;
+}
+
+@compilerFunc
+function msInstanceMethodValue(receiver: unknown, method: unknown): unknown {
+	@emit(`if (typeof ${method} !== "function") throw new Error("internal: an instantiated method value is not a function"); let key = ${method}.$methodKey; if (key === undefined) { key = Symbol(); Object.defineProperty(${method}, "$methodKey", { value: key }); } let bound = ${receiver}[key]; if (bound === undefined) { bound = ${method}.bind(undefined, ${receiver}); bound.$method = ${method}; Object.defineProperty(${receiver}, key, { value: bound }); } return bound;`);
+	unreachable;
+}
+
+@compilerFunc
 function msSuperMethodValue(receiver: unknown, method: unknown): unknown {
 	@emit(`if (typeof ${method} !== "function") throw new Error("internal: a parent method value is not a method"); let key = ${method}.$methodKey; if (key === undefined) { key = Symbol(); Object.defineProperty(${method}, "$methodKey", { value: key }); } let bound = ${receiver}[key]; if (bound === undefined) { bound = ${method}.bind(${receiver}); bound.$method = ${method}; Object.defineProperty(${receiver}, key, { value: bound }); } return bound;`);
 	unreachable;
