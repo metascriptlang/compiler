@@ -5718,6 +5718,11 @@ function resolveExtensionOverloadCall(ctx: CheckerContext, exts: ExtensionMethod
 			}
 		}
 	}
+	if (extWinnerSym != null && exts[idx].isStatic && callNode.resolvedSym == extWinnerSym && extWinnerSym.builtinKind == ""
+			&& extWinnerSym.declNode != null && extWinnerSym.declNode.kind == NodeKind.FunctionDecl && isGenericRoutine(winnerType, extWinnerSym)) {
+		const staticInst = tryInstantiateGenericCallee(ctx, callNode, winnerType, argTypes, getGenericDeclFlags(extWinnerSym.declNode), expectedType);
+		if (staticInst != null) winnerType = staticInst;
+	}
 	const callee = (callNode.data as CallExprData).callee;
 	callee.resolvedSym = callNode.resolvedSym;
 	callee.nodeType = winnerType;
