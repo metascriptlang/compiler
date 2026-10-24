@@ -422,9 +422,14 @@ function isOpenSlot(t: Type): boolean {
 	return t.kind == TypeKind.None || t.kind == TypeKind.Inferred || t.kind == TypeKind.GenericParam || t.kind == TypeKind.Error;
 }
 
+function isDeclaredReference(pointee: Type): boolean {
+	const decl = pointee.kind == TypeKind.GenericInstance && pointee.typeExtra != null ? pointee.typeExtra : pointee;
+	return decl.sym != null;
+}
+
 function referenceIntoValue(source: Type, target: Type): boolean {
 	return source.kind == TypeKind.Ref && !isAtomicRef(source) && source.typeReturn != null && !isValuePointee(source.typeReturn)
-		&& target.kind == TypeKind.Struct && !isMaybeType(target);
+		&& isDeclaredReference(source.typeReturn) && target.kind == TypeKind.Struct && !isMaybeType(target);
 }
 
 function isAssignableInner(source: Type | null, target: Type | null): boolean {
