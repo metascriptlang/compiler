@@ -26,7 +26,7 @@ export extern function setLength<T>(this arr: T[], newLen: number): void from "&
 
 extern function raiseRange(value: int64, lo: int64, hi: int64): never from "msRaiseRangeError";
 
-export function shrink<T>(this arr: T[], n: int64): void {
+export function shrink<T>(this ref arr: Vec<T>, n: int64): void {
 	if (n < 0 || n > arr.length) raiseRange(n, 0, arr.length);
 	arr.setLength(n as number);
 }
@@ -39,7 +39,7 @@ export function at<T>(this arr: Vec<T>, idx: number): T {
 	return arr[slot];
 }
 
-export function pop<T>(this arr: T[]): T {
+export function pop<T>(this ref arr: Vec<T>): T {
 	const n = arr.length;
 	const v = arr[n - 1];
 	arr.setLength(n - 1);
@@ -53,7 +53,7 @@ export function capacity<T>(this arr: Vec<T>): number {
 }
 
 // Removes deleteCount elements starting at start; a negative start counts from the end.
-export function splice<T>(this arr: T[], start: number, deleteCount: number): void {
+export function splice<T>(this ref arr: Vec<T>, start: number, deleteCount: number): void {
 	const n = arr.length as int64;
 	const s = spliceStart(start, n);
 	const k = spliceCount(deleteCount, n - s);
@@ -67,7 +67,7 @@ export function splice<T>(this arr: T[], start: number, deleteCount: number): vo
 }
 
 // Removes deleteCount elements at start, then inserts item at start; a negative start counts from the end.
-export function splice<T>(this arr: T[], start: number, deleteCount: number, item: T): void {
+export function splice<T>(this ref arr: Vec<T>, start: number, deleteCount: number, item: T): void {
 	const s = spliceStart(start, arr.length as int64);
 	splice(arr, s as number, deleteCount);
 	const n = arr.length as int64;
@@ -97,7 +97,7 @@ function reverseInPlace<T>(this arr: T[]): void {
 	}
 }
 
-function mergeRuns<T>(a: T[], b: T[], lo: int64, m: int64, hi: int64, cmp: (a: T, b: T) => number): void {
+function mergeRuns<T>(a: Span<T>, b: Span<T>, lo: int64, m: int64, hi: int64, cmp: (a: T, b: T) => number): void {
 	if (cmp(a[m], a[m + 1]) <= 0) return;
 	let j = lo;
 	let bb = 0;
@@ -125,7 +125,7 @@ function mergeRuns<T>(a: T[], b: T[], lo: int64, m: int64, hi: int64, cmp: (a: T
 	}
 }
 
-export function sortBy<T>(this arr: T[], cmp: (a: T, b: T) => number): void {
+export function sortBy<T>(this arr: Span<T>, cmp: (a: T, b: T) => number): void {
 	const n = arr.length;
 	if (n < 2) return;
 	const half = n / 2;
@@ -305,13 +305,14 @@ export function count<T>(this arr: Vec<T>, value: T): number {
 	return c;
 }
 
-export function fill<T>(this arr: T[], value: T): void {
+export function fill<T>(this arr: T[], value: T): T[] {
 	const n = arr.length;
 	let i = 0;
 	while (i < n) {
 		arr[i] = value;
 		i = i + 1;
 	}
+	return arr;
 }
 
 export function shift(this arr: string[]): string {
@@ -328,7 +329,7 @@ export function shift(this arr: number[]): number {
 	return v;
 }
 
-export function shift<T>(this arr: T[]): T {
+export function shift<T>(this ref arr: Vec<T>): T {
 	const v = arr[0];
 	arr.splice(0, 1);
 	return v;

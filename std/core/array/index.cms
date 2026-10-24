@@ -240,7 +240,7 @@ extern function raiseRange(value: int64, lo: int64, hi: int64): never from "msRa
 
 /** Cuts the array to n elements and destroys every evicted one; an n outside 0..length is a range error. */
 @compilerFunc
-export function shrink<T>(this arr: T[], n: int64): void {
+export function shrink<T>(this ref arr: Vec<T>, n: int64): void {
 	if (n < 0 || n > arr.length) raiseRange(n, 0, arr.length);
 	while (arr.length > n) {
 		arr.pop();
@@ -249,7 +249,7 @@ export function shrink<T>(this arr: T[], n: int64): void {
 
 /** Sets the length of the array. Shrinking destroys every evicted element; growing is refused when T has no default value. */
 @compilerFunc
-export function setLength<T>(this arr: T[], newLen: number): void {
+export function setLength<T>(this ref arr: Vec<T>, newLen: number): void {
 	const n = newLen < 0 ? 0 : newLen;
 	if (n <= arr.length) {
 		arr.shrink(n as int64);
@@ -268,7 +268,7 @@ extern function swapWith<T>(this arr: T[], i: int64, other: T[], j: int64): void
 extern function growEmpty<T>(this arr: T[], n: int64): void from "&msGenericArraySetLen";
 
 /** Removes deleteCount elements starting at index start; a negative start counts from the end. */
-export function splice<T>(this arr: T[], start: number, deleteCount: number): void {
+export function splice<T>(this ref arr: Vec<T>, start: number, deleteCount: number): void {
 	const n = arr.length as int64;
 	const s = spliceStart(start, n);
 	const k = spliceCount(deleteCount, n - s);
@@ -297,7 +297,7 @@ export function splice<T>(this arr: T[], start: number, deleteCount: number, sin
  * Stable bottom-up merge sort, O(n log n) comparisons. Generic over element type: works for any T[].
  * @param cmp Comparator returning negative if a < b, positive if a > b, zero if equal.
  */
-function mergeRuns<T>(a: T[], b: T[], lo: int64, m: int64, hi: int64, cmp: (a: T, b: T) => number): void {
+function mergeRuns<T>(a: Span<T>, b: Span<T>, lo: int64, m: int64, hi: int64, cmp: (a: T, b: T) => number): void {
 	if (cmp(a[m], a[m + 1]) <= 0) return;
 	let j = lo;
 	let bb: int64 = 0;
@@ -328,7 +328,7 @@ function mergeRuns<T>(a: T[], b: T[], lo: int64, m: int64, hi: int64, cmp: (a: T
 	}
 }
 
-export function sortBy<T>(this arr: T[], cmp: (a: T, b: T) => number): void {
+export function sortBy<T>(this arr: Span<T>, cmp: (a: T, b: T) => number): void {
 	const n = arr.length as int64;
 	if (n < 2) return;
 	const buf: T[] = [];
@@ -485,13 +485,14 @@ export function count<T>(this arr: Vec<T>, value: T): number {
 }
 
 /** Fills every existing slot with the value in place. */
-export function fill<T>(this arr: T[], value: T): void {
+export function fill<T>(this arr: T[], value: T): T[] {
 	const n = arr.length;
 	let i = 0;
 	while (i < n) {
 		arr[i] = value;
 		i = i + 1;
 	}
+	return arr;
 }
 
 /** Reverses the array in place. */
@@ -511,7 +512,7 @@ function reverseInPlace<T>(this arr: T[]): void {
 }
 
 /** Removes and returns the first element, shifting the rest down. */
-export function shift<T>(this arr: T[]): T {
+export function shift<T>(this ref arr: Vec<T>): T {
 	const n = arr.length as int64;
 	if (n > 1) arr.rotate(0, 1, n);
 	return arr.pop();
