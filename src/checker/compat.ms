@@ -422,6 +422,11 @@ function isOpenSlot(t: Type): boolean {
 	return t.kind == TypeKind.None || t.kind == TypeKind.Inferred || t.kind == TypeKind.GenericParam || t.kind == TypeKind.Error;
 }
 
+function referenceIntoValue(source: Type, target: Type): boolean {
+	return source.kind == TypeKind.Ref && !isAtomicRef(source) && source.typeReturn != null && !isValuePointee(source.typeReturn)
+		&& target.kind == TypeKind.Struct && !isMaybeType(target);
+}
+
 function isAssignableInner(source: Type | null, target: Type | null): boolean {
 	if (dropsReadonlyView(source, target)) return false;
 	// allowsNil (sigmatch.nim:730): a cursor link is nilable by design — null is
@@ -675,6 +680,7 @@ function isAssignableInner(source: Type | null, target: Type | null): boolean {
 	if (source.kind == TypeKind.Ref && !isAtomicRef(source) && source.typeReturn != null) {
 		if (source.typeReturn.kind == TypeKind.Array && target.kind == TypeKind.Array) return false;
 		if (isValuePointee(source.typeReturn)) return false;
+		if (referenceIntoValue(source, target)) return false;
 		return isAssignable(source.typeReturn, target);
 	}
 
@@ -1441,6 +1447,12 @@ function objectShapeTarget(source: Type | null, target: Type | null): Type | nul
 // the wrong slots, "got A, expected B" reads like a compiler bug. Name the field
 // that moved. Empty string when the plain message already explains the rejection.
 export function explainStructuralPrefix(source: Type | null, target: Type | null): string {
+	const reference = skipModifier(source);
+	const value = skipModifier(target);
+	if (reference != null && value != null && referenceIntoValue(reference, value)) {
+		return " — an interface or class value is a reference and '" + typeDisplayName(value)
+			+ "' is a value: write the fields you keep into a new '" + typeDisplayName(value) + "'";
+	}
 	const param = paramRefusal(skipModifier(source), skipModifier(target));
 	if (param != "") return param;
 	if (dropsReadonlyView(source, target)) {

@@ -94,6 +94,7 @@ import "./ctorSunkParams";
 import "./callMagic";
 import "./moduleConstFold";
 import "./aggregateRelation";
+import "./referenceIntoValue";
 import "./annotationIdentity";
 import "./annotationDiagnosticOnce";
 import "./arithmeticRuntimeBoundary";
