@@ -1901,6 +1901,7 @@ function unimplementedReason(d: ClassDeclData, own: Type, shape: Type, classType
 	if (missing.length == 0) return explainMemberPrefix(classType, implemented);
 	const listed = "'" + missing.join("', '") + "'";
 	const routines: string[] = [];
+	const plainMethods: string[] = [];
 	for (const raw of d.classBody) {
 		const member = classMemberDecl(raw);
 		if (member.kind != NodeKind.MethodDecl) continue;
@@ -1908,10 +1909,11 @@ function unimplementedReason(d: ClassDeclData, own: Type, shape: Type, classType
 		for (const name of missing) {
 			const named = routine == name || routine == "get_" + name || routine == "set_" + name;
 			if (named && !routines.includes(name)) routines.push(name);
+			if (routine == name && !plainMethods.includes(name)) plainMethods.push(name);
 		}
 	}
 	const asRoutine = routines.length == 0 ? ""
-		: ` ('${routines.join("', '")}' is declared there as a method or accessor, which is not a field of the instance)`;
+		: ` ('${routines.join("', '")}' is declared there as a method or accessor, which is not a field of the instance${plainMethods.length == 0 ? "" : `; write it as the property \`${plainMethods[0]} = () => ...\``})`;
 	return missing.length == 1
 		? `: property ${listed} is missing in '${d.className}'${asRoutine}`
 		: `: properties ${listed} are missing in '${d.className}'${asRoutine}`;

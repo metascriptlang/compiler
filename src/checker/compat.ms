@@ -1628,7 +1628,12 @@ export function explainMemberPrefix(source: Type | null, target: Type | null): s
 			if (sProp == tProp) foundAt = si;
 			si += 1;
 		}
-		if (foundAt < 0) return "";
+		if (foundAt < 0) {
+			if (!answersTo(s0, [], tProp)) return "";
+			return " (a class method is not a function-typed member: '" + t.typeName + "." + tProp
+				+ "' is read as a field, so write '" + tProp + "' in " + s.typeName + " as the property `"
+				+ tProp + " = () => ...`)";
+		}
 		if (foundAt != ti) {
 			return " ('" + tProp + "' is field " + String(ti) + " of " + t.typeName
 				+ " but field " + String(foundAt) + " of " + s.typeName
