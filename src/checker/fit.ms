@@ -1316,6 +1316,12 @@ function genericMethodRead(expr: Node): Node | null {
 	return method != null && isGenericFn(method.methodFlags) ? read : null;
 }
 
+function genericFnRead(expr: Node): Symbol | null {
+	const sym = expr.kind == NodeKind.Identifier ? expr.resolvedSym : null;
+	if (sym == null || sym.declNode == null || sym.declNode.kind != NodeKind.FunctionDecl || sym.instantiatedFrom != null) return null;
+	return isGenericFn((sym.declNode.data as FunctionDeclData).fnFlags) ? sym : null;
+}
+
 function methodDeclOfRead(read: Node): MethodDeclData | null {
 	let decl = read.resolvedSym.declNode;
 	while (decl != null && decl.kind == NodeKind.DecoratedDecl) decl = (decl.data as DecoratedDeclData).decoratedNode;
@@ -1350,6 +1356,11 @@ function unboundMethodParam(read: Node, bound: UnifyBindings): string {
 
 // A method value read with no destination to give its type parameters has nothing to instantiate with.
 export function refuseUninstantiatedMethodValue(ctx: CheckerContext, expr: Node): void {
+	const free = genericFnRead(expr);
+	if (free != null) {
+		addError(ctx, "cannot instantiate: '" + extractGenericNames((free.declNode!.data as FunctionDeclData).fnFlags)[0] + "' — annotate the destination type", expr.location.line, expr.location.column);
+		return;
+	}
 	const read = genericMethodRead(expr);
 	if (read == null) return;
 	const missing = unboundMethodParam(read, methodReadBindings(read, null));
