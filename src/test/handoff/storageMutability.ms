@@ -22,6 +22,20 @@ run();
 	}
 }
 
+test "a const Vec<T> is refused on a user this ref arr: Vec<T> receiver, a let Vec<T> and a field are not" {
+	const head = "struct Bag { items: Vec<int32>; }\nfunction grow(this ref arr: Vec<int32>): void { arr.push(1); }\n";
+	for (const body of ["const v: Vec<int32> = [1]; v.grow();", "const bag: Bag = { items: [] }; bag.items.grow();"]) {
+		const source = head + `function run(): void { ${body} } run();`;
+		const c = compileToCWithStd(source);
+		const js = compileProjectToJSWithStd([{ entryPath: "test/mutator.ms", entrySource: source }], "test/mutator.ms");
+		assert !c.ok && c.error.contains("is const (use 'let')"), body;
+		assert js.startsWith("ERROR:") && js.contains("is const (use 'let')"), body;
+	}
+	const legal = head + "function run(): void { let v: Vec<int32> = [1]; v.grow(); let bag: Bag = { items: [] }; bag.items.grow(); } run();";
+	const c = compileToCWithStd(legal);
+	assert c.ok, c.ok ? "" : c.error;
+}
+
 test "a mutating array method writes the value storage of its receiver" {
 	const head = "struct Bag { items: Vec<int32>; shared: int32[]; }\nclass Box { items: Vec<int32> = []; }\ntype Loose = { items: Vec<int32> };\n";
 	const refused = [
