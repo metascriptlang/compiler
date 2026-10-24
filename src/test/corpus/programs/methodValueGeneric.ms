@@ -6,6 +6,7 @@
 // @stdout: 0
 // @stdout: v5 3 z
 // @stdout: false false 7
+// @stdout: 3 4 6
 // a method of a generic class read as a value is the method of that instance, and a generic method read
 // into a typed slot is instantiated for it; both compare as the method, as in TS.
 class Box<T> {
@@ -24,6 +25,8 @@ class Picker {
 	pick<U>(u: U): U { return u; }
 	both<U>(u: U, k: int32): U { return u; }
 }
+
+function apply<F>(f: F): F { return f; }
 
 function run(f: (u: int32) => int32): int32 {
 	return f(7);
@@ -50,6 +53,10 @@ function main(): void {
 	const mk: (u: int32) => int32 = Box.make;
 	console.log(`${m((t: int32): string => "v" + t)} ${mk(3)} ${b.put.bind(b, "z")("q")}`);
 	console.log(`${a.put.bind(a, 1) === a.put.bind(a, 1)} ${a.get.bind(a) === a.get} ${a.put.bind(a, 7, 8)()}`);
+	const viaApply: (u: int32) => int32 = apply(p.pick);
+	const viaExplicit = apply<(u: int32) => int32>(p.pick);
+	const viaGenericClass: (f: (t: int32) => int32) => int32 = apply(a.map);
+	console.log(`${viaApply(3)} ${viaExplicit(4)} ${viaGenericClass((t: int32): int32 => t + 1)}`);
 }
 
 main();
