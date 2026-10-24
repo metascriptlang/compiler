@@ -19,8 +19,8 @@ import { callPrintNode } from "./callbacks";
 import { macroTakesReceiver, macroParamNames } from "../../../ast/macroParams";
 import { structuralType, printTypeAnnotation, commentedUnionType } from "./types";
 import { objectPatternContent, breaksPatternProperties } from "./expressions";
-import { sourceByteAt, sourceSpan, sourceOffset, skipBlanks, rawGenericsFrom, writtenInitializer, writtenOptional, writtenTypeAfterOptional, writtenMemberName, unoptionalized, nativeFrom } from "./literals";
-import { flagHas, flagGet, parameterPatterns, groupsParameters, buildParamList, paramListInParens, hugsObjectParam, genericsFor, wrapGenerics, writtenName, commentedList, paramListComments, headerAsWritten, printCollapsibleBody, isSynthesized, takeStructAccessors, takeListDeclarators, typedAsWritten } from "./statements";
+import { sourceByteAt, sourceSpan, sourceOffset, skipBlanks, rawGenericsFrom, writtenInitializer, writtenOptional, writtenTypeAfterOptional, writtenMemberName, unoptionalized, nativeFrom, writtenMethodSignature, methodSignatureText } from "./literals";
+import { flagHas, flagGet, parameterPatterns, groupsParameters, buildParamList, paramListInParens, hugsObjectParam, genericsFor, wrapGenerics, writtenName, commentedList, paramListComments, headerAsWritten, printCollapsibleBody, isSynthesized, takeStructAccessors, takeListDeclarators, typedAsWritten, printBlock } from "./statements";
 import {
 	AssignmentLayout, AssignmentShape, plainShape, printAssignmentLike, assembleAssignment, isComplexObjectPattern, isComplexTypeAnnotation,
 	isBreakableTypeAnnotation, isComplexTypeAliasGenerics, isUnbreakableTypeText,
@@ -294,8 +294,11 @@ function printStructLikeDecl(node: Node, keyword: string, options: FormatOptions
 		const optional = i < fieldLocs.length && writtenOptional(options.source, fieldLocs[i].line, fieldLocs[i].column, d.interfaceFields[i]);
 		const keptType = optional && writtenTypeAfterOptional(options.source, fieldLocs[i].line, fieldLocs[i].column, d.interfaceFields[i], d.interfaceFieldTypes[i]);
 		if (optional) field = field + "?";
-		const fieldTypeText = d.interfaceFieldTypes[i] != "" ? (optional && !keptType ? unoptionalized(d.interfaceFieldTypes[i]) : d.interfaceFieldTypes[i]) : "";
-		if (d.interfaceFieldTypes[i] != "") field = field + ": ";
+		const signature = i < fieldLocs.length && writtenMethodSignature(options.source, fieldLocs[i].line, fieldLocs[i].column, d.interfaceFields[i])
+			? methodSignatureText(optional ? unoptionalized(d.interfaceFieldTypes[i]) : d.interfaceFieldTypes[i]) : "";
+		if (signature != "") field = field + signature;
+		const fieldTypeText = signature == "" && d.interfaceFieldTypes[i] != "" ? (optional && !keptType ? unoptionalized(d.interfaceFieldTypes[i]) : d.interfaceFieldTypes[i]) : "";
+		if (fieldTypeText != "") field = field + ": ";
 		if (d.interfaceFieldVisibility != null && i < d.interfaceFieldVisibility.length && d.interfaceFieldVisibility[i] != "") field = d.interfaceFieldVisibility[i] + " " + field;
 		const lead: Doc[] = [];
 		let startLine = fieldLine;

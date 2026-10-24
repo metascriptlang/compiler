@@ -172,3 +172,4 @@ import "./cases/constructorOverloadSignatures";
 import "./cases/danglingBraceComments";
 import "./cases/commentBeforeToken";
 import "./cases/satisfiesOperator";
+import "./cases/interfaceMethodSignature";

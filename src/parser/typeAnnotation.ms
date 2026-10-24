@@ -334,7 +334,11 @@ function parseGenericTypeArgs(state: ParserState): Node[] {
 	return args;
 }
 
-function parseTypeFunctionOrParen(state: ParserState, leavesQuestion: boolean = false): Node {
+export function parseMethodSignatureType(state: ParserState): Node {
+	return parseTypeFunctionOrParen(state, false, true);
+}
+
+function parseTypeFunctionOrParen(state: ParserState, leavesQuestion: boolean = false, methodSignature: boolean = false): Node {
 	const parenToken = current(state);
 	const startsFunctionType = isFunctionTypeParenAhead(state);
 	advance(state); // consume (
@@ -378,6 +382,18 @@ function parseTypeFunctionOrParen(state: ParserState, leavesQuestion: boolean = 
 	}
 	if (!isAtEnd(state) && current(state).kind == TokenKind.RParen) {
 		advance(state);
+	}
+	if (methodSignature) {
+		if (isAtEnd(state) || current(state).kind != TokenKind.Colon) {
+			addError(state, `A method signature needs a return type: write '): void' for none (line ${parenToken.line})`);
+		} else {
+			advance(state);
+		}
+		return createNode(NodeKind.TypeFunction, {
+			typExprParams: paramTypes,
+			typExprReturn: parseTypeExpr(state),
+			typExprParamNames: paramNames,
+		}, parenToken);
 	}
 	return finishFunctionOrParenType(state, parenToken, paramNames, paramTypes, startsFunctionType, leavesQuestion);
 }

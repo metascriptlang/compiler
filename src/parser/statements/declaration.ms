@@ -6,7 +6,7 @@ import { Node, NodeKind, ProgramData, TypeFunctionData, TypeGenericData, Identif
 import { ParserState, current, advance, isAtEnd, peek, consumeSemicolon, skipBalanced, collectTokenText, finishNode, finishOnce, finishAfter, finishToken } from "../cursor";
 import { skipGenericParams, captureGenericParams, captureDeclarationTypeParams } from "../generics";
 import { splitTopLevel, optionalizeTypeString } from "../../utils/string";
-import { skipTypeAnnotation, parseTypeExpr, captureType } from "../typeAnnotation";
+import { skipTypeAnnotation, parseTypeExpr, captureType, parseMethodSignatureType } from "../typeAnnotation";
 import { parseParamList, extractParamNames, extractParamTypes, captureOptionalType, getLastTypeExpr, skipOptionalType, getLastParsedDefaults, getLastParamTypeExprs, getLastParamLocations, getLastParamPatterns, getLastParamProps, prependParamPatterns, isIdentLike, isPropertyName, isDeclaredMemberName, liftParamModifiers } from "../util";
 import { callBlockParser, callExprParser } from "./callbacks";
 import { programOk, stmtKind, stmtAt, parseSource } from "./validation";
@@ -886,6 +886,7 @@ function parseInterfaceBody(state: ParserState, name: string, token: Token, gene
 	const fieldVisibility: string[] = [];
 	const fieldDecorators: Node[][] = [];
 	const optionalFields: string[] = [];
+	const methodNames: string[] = [];
 	while (!isAtEnd(state) && current(state).kind != TokenKind.RBrace) {
 		if (nodeKind == NodeKind.StructDecl && (current(state).kind == TokenKind.Get || current(state).kind == TokenKind.Set)
 				&& isIdentLike(peek(state, 1)) && peek(state, 2).kind == TokenKind.LParen) {
@@ -925,6 +926,28 @@ function parseInterfaceBody(state: ParserState, name: string, token: Token, gene
 		if (!isDeclaredMemberName(field)) {
 			return Result.err(`Expected field name in ${keyword} at line ${field.line}`);
 		}
+		if (field.kind == TokenKind.Function && isIdentLike(peek(state, 1)) && peek(state, 2).kind == TokenKind.LParen) {
+			return Result.err(`'function ${peek(state, 1).value}(...)' does not belong in ${keyword} at line ${field.line}: write the method signature '${peek(state, 1).value}(...): T'`);
+		}
+		const afterName = peek(state, 1).kind == TokenKind.Question ? peek(state, 2).kind : peek(state, 1).kind;
+		const isMethodSignature = afterName == TokenKind.LParen || afterName == TokenKind.Lt;
+		if (isMethodSignature) {
+			if (nodeKind == NodeKind.StructDecl) {
+				return Result.err(`'${field.value}(...)' is a method signature, which a struct cannot declare at line ${field.line}: a struct method is an extension function 'function ${field.value}(this s: S)'`);
+			}
+			if (afterName == TokenKind.Lt) {
+				return Result.err(`Generic method signature '${field.value}<...>(...)' in interface at line ${field.line}: not supported yet, write the member as a property of a generic function type`);
+			}
+			if (methodNames.includes(field.value)) {
+				return Result.err(`Overloaded method signature '${field.value}' in interface at line ${field.line}: an interface member has one type, so declare '${field.value}' once`);
+			}
+			if (fields.includes(field.value)) {
+				return Result.err(`Method signature '${field.value}' in interface at line ${field.line} collides with the property of the same name: declare '${field.value}' once`);
+			}
+			methodNames.push(field.value);
+		} else if (methodNames.includes(field.value)) {
+			return Result.err(`Property '${field.value}' in interface at line ${field.line} collides with the method signature of the same name: declare '${field.value}' once`);
+		}
 		fieldVisibility.push(visibility);
 		fieldDecorators.push(decorators);
 
@@ -941,9 +964,26 @@ function parseInterfaceBody(state: ParserState, name: string, token: Token, gene
 			advance(state);
 		}
 
-		const fieldTypeStr = captureOptionalType(state);
+		let fieldTypeStr = "";
+		if (isMethodSignature) {
+			const signatureStart = state.position;
+			const signature = parseMethodSignatureType(state);
+			let close = signatureStart;
+			let depth = 0;
+			while (close < state.position) {
+				const tk = state.tokens[close].kind;
+				if (tk == TokenKind.LParen) depth = depth + 1;
+				else if (tk == TokenKind.RParen) depth = depth - 1;
+				close = close + 1;
+				if (depth == 0) break;
+			}
+			fieldTypeStr = `${collectTokenText(state, signatureStart, close)} => ${collectTokenText(state, close + 1, state.position)}`;
+			fieldTypeExprs.push(signature);
+		} else {
+			fieldTypeStr = captureOptionalType(state);
+			fieldTypeExprs.push(getLastTypeExpr()!);
+		}
 		fieldTypes.push(fieldIsOptional ? optionalizeTypeString(fieldTypeStr) : fieldTypeStr);
-		fieldTypeExprs.push(getLastTypeExpr()!);
 
 		if (!isAtEnd(state) && (current(state).kind == TokenKind.Semicolon || current(state).kind == TokenKind.Comma)) {
 			advance(state);

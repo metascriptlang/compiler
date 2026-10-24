@@ -358,6 +358,30 @@ export function writtenOptional(source: string, line: int32, column: int32, name
 	return pos < source.byteLength && source.byteAt(pos) == "?".code;
 }
 
+export function writtenMethodSignature(source: string, line: int32, column: int32, name: string): boolean {
+	const start = sourceOffset(source, line, column - 1);
+	if (start < 0) return false;
+	let pos = skipBlanks(source, start + name.byteLength);
+	if (pos < source.byteLength && source.byteAt(pos) == "?".code) pos = skipBlanks(source, pos + 1);
+	return pos < source.byteLength && source.byteAt(pos) == "(".code;
+}
+
+export function methodSignatureText(type: string): string {
+	let depth = 0;
+	for (let i = 0; i < type.byteLength; i += 1) {
+		const ch = type.byteAt(i);
+		if (ch == "(".code) depth = depth + 1;
+		if (ch == ")".code) {
+			depth = depth - 1;
+			if (depth == 0) {
+				if (!type.byteSlice(i + 1, type.byteLength).startsWith(" => ")) return "";
+				return type.byteSlice(0, i + 1) + ": " + type.byteSlice(i + 5, type.byteLength);
+			}
+		}
+	}
+	return "";
+}
+
 export function writtenTypeAfterOptional(source: string, line: int32, column: int32, name: string, type: string): boolean {
 	const start = sourceOffset(source, line, column - 1);
 	if (start < 0) return false;
