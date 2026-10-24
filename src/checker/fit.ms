@@ -1635,13 +1635,14 @@ export function checkBitwiseOperands(ctx: CheckerContext, op: string, leftType: 
 		addWarning(ctx, "bitwise operator '" + op + "' on 'number' implicitly casts to int32; prefer explicit integer type", node.location.line, node.location.column);
 	}
 	// Reject non-integer, non-number, non-enum types (string, boolean, etc.)
+	const operands = node.data as BinaryExprData;
 	if (!leftInt && !leftNum) {
 		const name = leftType != null ? typeDisplayName(leftType) : "unknown";
-		addError(ctx, "bitwise operator '" + op + "' requires integer type, got '" + name + "'", node.location.line, node.location.column);
+		addError(ctx, "bitwise operator '" + op + "' requires integer type, got '" + name + "'", operands.left.location.line, operands.left.location.column);
 	}
 	if (!rightInt && !rightNum) {
 		const name = rightType != null ? typeDisplayName(rightType) : "unknown";
-		addError(ctx, "bitwise operator '" + op + "' requires integer type, got '" + name + "'", node.location.line, node.location.column);
+		addError(ctx, "bitwise operator '" + op + "' requires integer type, got '" + name + "'", operands.right.location.line, operands.right.location.column);
 	}
 	// Reference parity: both operands must be the same integer size (skip if either is number/enum)
 	if (leftInt && rightInt && isIntegerType(leftType) && isIntegerType(rightType) && leftType.kind != rightType.kind) {
