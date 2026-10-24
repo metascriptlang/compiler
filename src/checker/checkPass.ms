@@ -2461,7 +2461,7 @@ function checkForStmt(ctx: CheckerContext, node: Node): void {
 	const saved = enterLoopScope(ctx);
 	const prevForStmtPos = ctx.stmtPosExpr;
 	ctx.stmtPosExpr = d.forInit;
-	checkStmt(ctx, d.forInit);
+	if (d.forInit != null) checkStmt(ctx, d.forInit);
 	ctx.stmtPosExpr = prevForStmtPos;
 	ctx.condEvalDepth = ctx.condEvalDepth + 1;
 	checkExpr(ctx, d.forCondition, null);
