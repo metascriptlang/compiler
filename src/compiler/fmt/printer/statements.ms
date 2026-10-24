@@ -284,10 +284,14 @@ export function printIfStmt(node: Node, options: FormatOptions): Doc {
 	return docGroup(parts);
 }
 
+function labelPrefix(label: string): string {
+	return label == "" ? "" : label + ": ";
+}
+
 export function printWhileStmt(node: Node, options: FormatOptions): Doc {
 	const d = node.data as WhileStmtData;
 	return docGroup([
-		docText("while "),
+		docText(labelPrefix(d.whileLabel) + "while "),
 		...parenthesizedHeader(callPrintNode(d.whileCondition, options)),
 		bodyGap(d.whileBody, options),
 		printBody(d.whileBody, options, true),
@@ -297,7 +301,7 @@ export function printWhileStmt(node: Node, options: FormatOptions): Doc {
 export function printForStmt(node: Node, options: FormatOptions): Doc {
 	const d = node.data as ForStmtData;
 	return docGroup([
-		docText("for ("),
+		docText(labelPrefix(d.forLabel) + "for ("),
 		callPrintNode(d.forInit, options),
 		docText(" "),
 		callPrintNode(d.forCondition, options),
@@ -317,7 +321,7 @@ export function printForOfStmt(node: Node, options: FormatOptions): Doc {
 	if (d.forOfIsConst) { binding = "const"; }
 	const target = d.forOfPattern != null ? callPrintNode(d.forOfPattern, options) : docText(d.forOfBinding);
 	return docGroup([
-		docText("for (" + binding + " "),
+		docText(labelPrefix(d.forOfLabel) + "for (" + binding + " "),
 		target,
 		docText(" of "),
 		callPrintNode(d.forOfIterable, options),
@@ -331,7 +335,7 @@ export function printForInStmt(node: Node, options: FormatOptions): Doc {
 	const d = node.data as ForInStmtData;
 	const binding = d.forInIsConst ? "const" : "let";
 	return docGroup([
-		docText("for (" + binding + " " + d.forInBinding + " in "),
+		docText(labelPrefix(d.forInLabel) + "for (" + binding + " " + d.forInBinding + " in "),
 		callPrintNode(d.forInObject, options),
 		docText(")"),
 		bodyGap(d.forInBody, options),
@@ -342,7 +346,7 @@ export function printForInStmt(node: Node, options: FormatOptions): Doc {
 export function printDoWhileStmt(node: Node, options: FormatOptions): Doc {
 	const d = node.data as DoWhileStmtData;
 	const parts: Doc[] = [
-		docText("do"),
+		docText(labelPrefix(d.dwLabel) + "do"),
 		bodyGap(d.doBody, options),
 		printBody(d.doBody, options, true),
 		docText(" while "),

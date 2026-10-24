@@ -31,7 +31,7 @@ import {
 	ExportDeclData, DecoratedDeclData, TestDeclData,
 	MacroInvocationData, SpliceManyData,
 	HiddenDerefData, HiddenStdConvData,
-	IdentifierData, BooleanLiteralData,
+	IdentifierData, BooleanLiteralData, BreakStmtData, ContinueStmtData,
 	JSXElementData, JSXFragmentData, JSXExpressionContainerData, JSXAttributeData, JSXSpreadAttributeData, ComputedPropertyData,
 } from "../ast/node";
 
@@ -186,7 +186,14 @@ export class BinderState {
 	currentContinueTarget: FlowNode | null;  // continue targets this label
 	currentReturnTarget: FlowNode | null;    // return targets this label (function-level)
 	currentExceptionTarget: FlowNode | null; // throw adds antecedent to this
+	activeLabels: ActiveLabel[];             // enclosing labelled loops, innermost last
 	unreachableFlow: FlowNode;
+}
+
+class ActiveLabel {
+	name: string;
+	breakTarget: FlowNode;
+	continueTarget: FlowNode;
 }
 
 function createBinderState(): BinderState {
@@ -197,6 +204,7 @@ function createBinderState(): BinderState {
 		currentContinueTarget: null,
 		currentReturnTarget: null,
 		currentExceptionTarget: null,
+		activeLabels: [],
 		unreachableFlow: unreachable,
 	};
 }
@@ -261,8 +269,10 @@ function bindContainer(state: BinderState, container: Node, body: Node): void {
 	const savedContinue = state.currentContinueTarget;
 	const savedReturn = state.currentReturnTarget;
 	const savedException = state.currentExceptionTarget;
+	const savedLabels = state.activeLabels;
 
 	state.currentFlow = createStartFlow(container);
+	state.activeLabels = [];
 	state.currentBreakTarget = null;
 	state.currentContinueTarget = null;
 	state.currentReturnTarget = createBranchLabel();
@@ -276,6 +286,7 @@ function bindContainer(state: BinderState, container: Node, body: Node): void {
 	state.currentContinueTarget = savedContinue;
 	state.currentReturnTarget = savedReturn;
 	state.currentExceptionTarget = savedException;
+	state.activeLabels = savedLabels;
 }
 
 // ===== Statement Binder =====
@@ -376,13 +387,7 @@ function bindWhileStmt(state: BinderState, node: Node): void {
 	state.currentFlow = preLoop;
 	bindCondition(state, d.whileCondition, preBody, postLoop);
 	state.currentFlow = finishFlowLabel(preBody);
-	const savedBreak = state.currentBreakTarget;
-	const savedContinue = state.currentContinueTarget;
-	state.currentBreakTarget = postLoop;
-	state.currentContinueTarget = preLoop;
-	bindStatement(state, d.whileBody);
-	state.currentBreakTarget = savedBreak;
-	state.currentContinueTarget = savedContinue;
+	bindLoopBody(state, d.whileLabel, d.whileBody, postLoop, preLoop);
 	addAntecedent(preLoop, state.currentFlow);  // back-edge
 	state.currentFlow = finishFlowLabel(postLoop);
 }
@@ -398,13 +403,7 @@ function bindDoWhileStmt(state: BinderState, node: Node): void {
 	const postLoop = createBranchLabel();
 	addAntecedent(preLoop, state.currentFlow);
 	state.currentFlow = preLoop;
-	const savedBreak = state.currentBreakTarget;
-	const savedContinue = state.currentContinueTarget;
-	state.currentBreakTarget = postLoop;
-	state.currentContinueTarget = preCond;
-	bindStatement(state, d.doBody);
-	state.currentBreakTarget = savedBreak;
-	state.currentContinueTarget = savedContinue;
+	bindLoopBody(state, d.dwLabel, d.doBody, postLoop, preCond);
 	addAntecedent(preCond, state.currentFlow);
 	state.currentFlow = finishFlowLabel(preCond);
 	bindCondition(state, d.doCondition, preLoop, postLoop);
@@ -430,13 +429,7 @@ function bindForStmt(state: BinderState, node: Node): void {
 		addAntecedent(preBody, state.currentFlow);
 	}
 	state.currentFlow = finishFlowLabel(preBody);
-	const savedBreak = state.currentBreakTarget;
-	const savedContinue = state.currentContinueTarget;
-	state.currentBreakTarget = postLoop;
-	state.currentContinueTarget = preIncr;
-	if (d.forBody != null) bindStatement(state, d.forBody);
-	state.currentBreakTarget = savedBreak;
-	state.currentContinueTarget = savedContinue;
+	bindLoopBody(state, d.forLabel, d.forBody, postLoop, preIncr);
 	addAntecedent(preIncr, state.currentFlow);
 	state.currentFlow = finishFlowLabel(preIncr);
 	if (d.forUpdate != null) bindExpression(state, d.forUpdate);
@@ -457,13 +450,7 @@ function bindForOfStmt(state: BinderState, node: Node): void {
 	state.currentFlow = preLoop;
 	// Loop var is implicitly assigned each iteration
 	state.currentFlow = createFlowMutation(state, FlowFlag.Assignment, state.currentFlow, node);
-	const savedBreak = state.currentBreakTarget;
-	const savedContinue = state.currentContinueTarget;
-	state.currentBreakTarget = postLoop;
-	state.currentContinueTarget = preLoop;
-	if (d.forOfBody != null) bindStatement(state, d.forOfBody);
-	state.currentBreakTarget = savedBreak;
-	state.currentContinueTarget = savedContinue;
+	bindLoopBody(state, d.forOfLabel, d.forOfBody, postLoop, preLoop);
 	addAntecedent(preLoop, state.currentFlow);
 	addAntecedent(postLoop, preLoop);
 	state.currentFlow = finishFlowLabel(postLoop);
@@ -481,16 +468,31 @@ function bindForInStmt(state: BinderState, node: Node): void {
 	addAntecedent(preLoop, state.currentFlow);
 	state.currentFlow = preLoop;
 	state.currentFlow = createFlowMutation(state, FlowFlag.Assignment, state.currentFlow, node);
-	const savedBreak = state.currentBreakTarget;
-	const savedContinue = state.currentContinueTarget;
-	state.currentBreakTarget = postLoop;
-	state.currentContinueTarget = preLoop;
-	if (d.forInBody != null) bindStatement(state, d.forInBody);
-	state.currentBreakTarget = savedBreak;
-	state.currentContinueTarget = savedContinue;
+	bindLoopBody(state, d.forInLabel, d.forInBody, postLoop, preLoop);
 	addAntecedent(preLoop, state.currentFlow);
 	addAntecedent(postLoop, preLoop);
 	state.currentFlow = finishFlowLabel(postLoop);
+}
+
+function bindLoopBody(state: BinderState, label: string, body: Node | null, postLoop: FlowNode, continueTarget: FlowNode): void {
+	const savedBreak = state.currentBreakTarget;
+	const savedContinue = state.currentContinueTarget;
+	state.currentBreakTarget = postLoop;
+	state.currentContinueTarget = continueTarget;
+	if (label != "") state.activeLabels.push({ name: label, breakTarget: postLoop, continueTarget });
+	if (body != null) bindStatement(state, body);
+	if (label != "") state.activeLabels.pop();
+	state.currentBreakTarget = savedBreak;
+	state.currentContinueTarget = savedContinue;
+}
+
+function labelledTarget(state: BinderState, label: string): ActiveLabel | null {
+	let i = state.activeLabels.length - 1;
+	while (i >= 0) {
+		if (state.activeLabels[i].name == label) return state.activeLabels[i];
+		i -= 1;
+	}
+	return null;
 }
 
 function bindDeadLoop(state: BinderState, parts: Node[]): void {
@@ -603,14 +605,22 @@ function bindThrowStmt(state: BinderState, node: Node): void {
 }
 
 function bindBreakStmt(state: BinderState, node: Node): void {
-	if (state.currentBreakTarget != null) {
+	const label = (node.data as BreakStmtData).breakLabel;
+	const target = label != "" ? labelledTarget(state, label) : null;
+	if (target != null) {
+		addAntecedent(target.breakTarget, state.currentFlow);
+	} else if (label == "" && state.currentBreakTarget != null) {
 		addAntecedent(state.currentBreakTarget, state.currentFlow);
 	}
 	state.currentFlow = state.unreachableFlow;
 }
 
 function bindContinueStmt(state: BinderState, node: Node): void {
-	if (state.currentContinueTarget != null) {
+	const label = (node.data as ContinueStmtData).continueLabel;
+	const target = label != "" ? labelledTarget(state, label) : null;
+	if (target != null) {
+		addAntecedent(target.continueTarget, state.currentFlow);
+	} else if (label == "" && state.currentContinueTarget != null) {
 		addAntecedent(state.currentContinueTarget, state.currentFlow);
 	}
 	state.currentFlow = state.unreachableFlow;

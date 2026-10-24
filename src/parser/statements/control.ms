@@ -292,15 +292,25 @@ export function parseForStmt(state: ParserState): NodeResult {
 export function parseBreakStmt(state: ParserState): NodeResult {
 	const token = current(state);
 	advance(state);
+	const label = takeJumpLabel(state, token);
 	consumeSemicolon(state);
-	return Result.ok(createNode(NodeKind.BreakStmt, { breakLabel: "" }, token));
+	return Result.ok(createNode(NodeKind.BreakStmt, { breakLabel: label }, token));
 }
 
 export function parseContinueStmt(state: ParserState): NodeResult {
 	const token = current(state);
 	advance(state);
+	const label = takeJumpLabel(state, token);
 	consumeSemicolon(state);
-	return Result.ok(createNode(NodeKind.ContinueStmt, { continueLabel: "" }, token));
+	return Result.ok(createNode(NodeKind.ContinueStmt, { continueLabel: label }, token));
+}
+
+// `break label;` — a name on the keyword's own line, because a line end after `break` ends the statement.
+function takeJumpLabel(state: ParserState, keyword: Token): string {
+	const next = current(state);
+	if (!isIdentLike(next) || next.line != keyword.line) return "";
+	advance(state);
+	return next.value;
 }
 
 // ===== Return Statement =====
@@ -557,7 +567,7 @@ export function parseAssertStmt(state: ParserState): NodeResult {
 
 // ===== Tests =====
 
-import { ProgramData, AssertStmtData, ReturnStmtData, FunctionDeclData, BlockStmtData } from "../../ast/node";
+import { ProgramData, AssertStmtData, ReturnStmtData, FunctionDeclData, WhileStmtData, ForOfStmtData, BreakStmtData, BlockStmtData } from "../../ast/node";
 import { parseSource } from "./validation";
 
 // If — distinct paths: simple, else, else-if chain
@@ -761,4 +771,30 @@ test "assert source text leaves out the comments inside the asserted expression"
 	const pd = pr.value.data as ProgramData;
 	const d = pd.programStmts[0].data as AssertStmtData;
 	assert d.assertSource == "a > b";
+}
+
+test "a label lands on the loop it names" {
+	const pr = parseSource("out: while (x) { break out; }");
+	assert pr.ok;
+	const loop = (pr.value.data as ProgramData).programStmts[0];
+	assert loop.kind == NodeKind.WhileStmt;
+	const wd = loop.data as WhileStmtData;
+	assert wd.whileLabel == "out";
+	const brk = (wd.whileBody.data as BlockStmtData).statements[0];
+	assert (brk.data as BreakStmtData).breakLabel == "out";
+}
+
+test "a label names a for-of" {
+	const pr = parseSource("out: for (const a of b) { }");
+	assert pr.ok;
+	assert ((pr.value.data as ProgramData).programStmts[0].data as ForOfStmtData).forOfLabel == "out";
+}
+
+test "a label on a block is refused" { assert !parseSource("out: { x; }").ok; }
+
+test "a loop takes one label" { assert !parseSource("a: b: while (x) { }").ok; }
+
+test "an identifier on the next line is not the label of break" {
+	const pr = parseSource("while (x) { break\nfoo; }");
+	assert pr.ok;
 }

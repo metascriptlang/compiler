@@ -1166,6 +1166,7 @@ export function nodeToValue(nodeIn: Node, objHeap: RaiserObjectHeap, arrHeap: Ra
 			const d = node.data as DoWhileStmtData;
 			setNode(objHeap, arrHeap, handle, "doBody", d.doBody);
 			setNode(objHeap, arrHeap, handle, "doCondition", d.doCondition);
+			setStr(objHeap, arrHeap, handle, "dwLabel", d.dwLabel);
 		},
 		NodeKind.ForStmt => {
 			const d = node.data as ForStmtData;
@@ -1173,6 +1174,7 @@ export function nodeToValue(nodeIn: Node, objHeap: RaiserObjectHeap, arrHeap: Ra
 			setNode(objHeap, arrHeap, handle, "forCondition", d.forCondition);
 			setNode(objHeap, arrHeap, handle, "forUpdate", d.forUpdate);
 			setNode(objHeap, arrHeap, handle, "forBody", d.forBody);
+			setStr(objHeap, arrHeap, handle, "forLabel", d.forLabel);
 		},
 		NodeKind.ForOfStmt => {
 			const d = node.data as ForOfStmtData;
@@ -1181,6 +1183,7 @@ export function nodeToValue(nodeIn: Node, objHeap: RaiserObjectHeap, arrHeap: Ra
 			setNode(objHeap, arrHeap, handle, "forOfIterable", d.forOfIterable);
 			setNode(objHeap, arrHeap, handle, "forOfBody", d.forOfBody);
 			setNode(objHeap, arrHeap, handle, "forOfPattern", d.forOfPattern);
+			setStr(objHeap, arrHeap, handle, "forOfLabel", d.forOfLabel);
 		},
 		NodeKind.ForInStmt => {
 			const d = node.data as ForInStmtData;
@@ -1188,6 +1191,7 @@ export function nodeToValue(nodeIn: Node, objHeap: RaiserObjectHeap, arrHeap: Ra
 			setBool(arrHeap, objHeap, handle, "forInIsConst", d.forInIsConst);
 			setNode(objHeap, arrHeap, handle, "forInObject", d.forInObject);
 			setNode(objHeap, arrHeap, handle, "forInBody", d.forInBody);
+			setStr(objHeap, arrHeap, handle, "forInLabel", d.forInLabel);
 		},
 		NodeKind.BreakStmt => {
 			const d = node.data as BreakStmtData;
@@ -2227,14 +2231,14 @@ function readNodeFromObject(h: int64, kind: NodeKind, objHeap: RaiserObjectHeap,
 		NodeKind.DoWhileStmt => {
 			const doBody = readNode(objHeap, arrHeap, h, "doBody", loc);
 			const doCondition = readNode(objHeap, arrHeap, h, "doCondition", loc);
-			return createNodeAt(NodeKind.DoWhileStmt, { doBody, doCondition, dwLabel: "", dwSwitchWrapper: false }, loc);
+			return createNodeAt(NodeKind.DoWhileStmt, { doBody, doCondition, dwLabel: readStr(objHeap, arrHeap, h, "dwLabel"), dwSwitchWrapper: false }, loc);
 		},
 		NodeKind.ForStmt => {
 			const forInit = readNode(objHeap, arrHeap, h, "forInit", loc);
 			const forCondition = readNode(objHeap, arrHeap, h, "forCondition", loc);
 			const forUpdate = readNode(objHeap, arrHeap, h, "forUpdate", loc);
 			const forBody = readNode(objHeap, arrHeap, h, "forBody", loc);
-			return createNodeAt(NodeKind.ForStmt, { forInit, forCondition, forUpdate, forBody, forLabel: "" }, loc);
+			return createNodeAt(NodeKind.ForStmt, { forInit, forCondition, forUpdate, forBody, forLabel: readStr(objHeap, arrHeap, h, "forLabel") }, loc);
 		},
 		NodeKind.ForOfStmt => {
 			const forOfBinding = gensymName(arrHeap, objHeap, h, readStr(objHeap, arrHeap, h, "forOfBinding"));
@@ -2244,7 +2248,7 @@ function readNodeFromObject(h: int64, kind: NodeKind, objHeap: RaiserObjectHeap,
 			const forOfPattern = readNode(objHeap, arrHeap, h, "forOfPattern", loc);
 			return createNodeAt(NodeKind.ForOfStmt, {
 				forOfBinding, forOfIsConst, forOfIterable, forOfBody,
-				forOfPattern, bindingLocation: loc, forOfLabel: "",
+				forOfPattern, bindingLocation: loc, forOfLabel: readStr(objHeap, arrHeap, h, "forOfLabel"),
 			}, loc);
 		},
 		NodeKind.ForInStmt => {
@@ -2252,7 +2256,7 @@ function readNodeFromObject(h: int64, kind: NodeKind, objHeap: RaiserObjectHeap,
 			const forInIsConst = readBool(arrHeap, objHeap, h, "forInIsConst");
 			const forInObject = readNode(objHeap, arrHeap, h, "forInObject", loc);
 			const forInBody = readNode(objHeap, arrHeap, h, "forInBody", loc);
-			return createNodeAt(NodeKind.ForInStmt, { forInBinding, forInIsConst, forInObject, forInBody, forInLabel: "" }, loc);
+			return createNodeAt(NodeKind.ForInStmt, { forInBinding, forInIsConst, forInObject, forInBody, forInLabel: readStr(objHeap, arrHeap, h, "forInLabel") }, loc);
 		},
 		NodeKind.BreakStmt => {
 			return createNodeAt(NodeKind.BreakStmt, { breakLabel: readStr(objHeap, arrHeap, h, "breakLabel") }, loc);
