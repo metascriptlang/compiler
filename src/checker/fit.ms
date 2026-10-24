@@ -1354,8 +1354,8 @@ function unboundMethodParam(read: Node, bound: UnifyBindings): string {
 	return "";
 }
 
-// A method value read with no destination to give its type parameters has nothing to instantiate with.
-export function refuseUninstantiatedMethodValue(ctx: CheckerContext, expr: Node): void {
+// A generic function or method read with no destination to give its type parameters has nothing to instantiate with.
+export function refuseUninstantiatedGenericValue(ctx: CheckerContext, expr: Node): void {
 	const free = genericFnRead(expr);
 	if (free != null) {
 		addError(ctx, "cannot instantiate: '" + extractGenericNames((free.declNode!.data as FunctionDeclData).fnFlags)[0] + "' — annotate the destination type", expr.location.line, expr.location.column);
