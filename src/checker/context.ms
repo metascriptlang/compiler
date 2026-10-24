@@ -1665,6 +1665,8 @@ export class CheckerContext {
 	typeTestDepth: int32;
 	inLoop: boolean;           // break/continue validation
 	inSwitch: boolean;         // break-inside-switch validation (TS: break may target a switch)
+	jumpLabels: string[];      // labels of the enclosing loops, innermost last
+	jumpOwners: (Symbol | null)[];    // the function each jumpLabels entry was written in
 	computedGotoMarks: Node[]; // @computedGoto statements of the loops being checked
 	decoratorsPending: boolean;
 	inTestBlock: boolean;      // assert validation — only allowed inside test blocks
@@ -1781,6 +1783,8 @@ export function createContext(dispatchRegistry: DispatchRegistry = createDispatc
 		typeTestDepth: 0,
 		inLoop: false,
 		inSwitch: false,
+		jumpLabels: [],
+		jumpOwners: [],
 		computedGotoMarks: [],
 		decoratorsPending: false,
 		inTestBlock: false,

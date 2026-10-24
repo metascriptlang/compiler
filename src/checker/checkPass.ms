@@ -3,7 +3,7 @@
 
 import { iterateThroughProxy } from "./proxy";
 import { isSuperReceiver, requiresInit, noDefaultReason, hiddenHolder, refusePrivateField, hiddenPrivateField, declaringSymOf, befriend, unfriend, expansionFriendsOf, expansionOf, markExpansion, methodOwnerClass } from "./visibility";
-import { Node, NodeKind, NodeFlag, DeclKind, SourceLocation, createNodeAt, ExprStmtData, ThrowStmtData, DeferStmtData, DecoratedDeclData, IdentifierData, BinaryExprData, MemberExprData, UnaryExprData, ArrayAccessData, VariableDeclData, TypeAssertionData, SizeofExprData, TypeAnnotationData, FunctionDeclData, FunctionExprData, ArrowFunctionData, ClassDeclData, ActorDeclData, MethodDeclData, ConstructorDeclData, PropertyDeclData, ExportDeclData, ImportDeclData, IfStmtData, WhileStmtData, ForStmtData, ForOfStmtData, ForInStmtData, DoWhileStmtData, BlockStmtData, ReturnStmtData, TryCatchStmtData, SwitchStmtData, SwitchCaseData, MatchStmtData, MatchCaseData, DestructuringDeclData, ArrayPatternData, ObjectPatternData, ObjectPatternPropData, ObjectLiteralData, ProgramData, MacroInvocationData, MacroDeclData, SpliceManyData, StringLiteralData, CallExprData, AwaitExprData, TestDeclData, AssertStmtData, HiddenStdConvData, TypeAliasDeclData, Type, TypeKind, Symbol, SymbolKind, SymbolState, SpreadExprData, BooleanLiteralData, BuiltinKind } from "../ast/node";
+import { Node, NodeKind, NodeFlag, DeclKind, SourceLocation, createNodeAt, ExprStmtData, ThrowStmtData, DeferStmtData, DecoratedDeclData, IdentifierData, BinaryExprData, MemberExprData, UnaryExprData, ArrayAccessData, VariableDeclData, TypeAssertionData, SizeofExprData, TypeAnnotationData, FunctionDeclData, FunctionExprData, ArrowFunctionData, ClassDeclData, ActorDeclData, MethodDeclData, ConstructorDeclData, PropertyDeclData, ExportDeclData, ImportDeclData, IfStmtData, WhileStmtData, ForStmtData, ForOfStmtData, ForInStmtData, DoWhileStmtData, BlockStmtData, ReturnStmtData, TryCatchStmtData, SwitchStmtData, SwitchCaseData, MatchStmtData, MatchCaseData, DestructuringDeclData, ArrayPatternData, ObjectPatternData, ObjectPatternPropData, ObjectLiteralData, ProgramData, MacroInvocationData, MacroDeclData, SpliceManyData, StringLiteralData, CallExprData, AwaitExprData, TestDeclData, AssertStmtData, HiddenStdConvData, TypeAliasDeclData, Type, TypeKind, Symbol, SymbolKind, SymbolState, SpreadExprData, BooleanLiteralData, BuiltinKind, BreakStmtData, ContinueStmtData } from "../ast/node";
 import { linkFlags, linkObjects } from "../utils/linkState";
 
 import { errorType, stringType, booleanType, inferredType, noneType, isUnresolvedType, charType, createReadonlyView, propagateReadonlyView, isReadonlyView, float64Type, voidType, nullType, createFunction, createClosureType, closureStorageType, withoutUnowned, withoutOwned, createPromise, typeDisplayName, isAwaitable, isAffineAwaitable, awaitedType, asyncBodyType, isIterator, getIteratorYieldType, isResult, detectUnionDiscriminant, collectStringDiscriminantValues, destrPositionalElemType, destrNamedFieldType, destrRestElemType, destrObjectRestType, destrDefaultedType, PEEL_MAX_DEPTH, isMaybeType, peelToStructOrUnion, hasGenericParams, createArray, substituteParams, unwrapRef, numberType, findViewType, viewShown, ownedAlternativeOf, getProperty, declGenericParams, duVariantMark, duVariantsFrom, peelTransparentInstance, withoutReadonlyView, symGenericParams, classParentOf, classDeclaredParentOf, isOutParam, typedArrayElement, createSpan } from "./types";
@@ -583,8 +583,60 @@ export function checkStmt(ctx: CheckerContext, node: Node): void {
 function checkStmtNode(ctx: CheckerContext, node: Node): void {
 	const recordsWereOff = ctx.symRecordsOff;
 	ctx.symRecordsOff = node.flags.has(NodeFlag.FromTemplate);
-	checkStmtKind(ctx, node);
+	checkLabelledStmt(ctx, node);
 	ctx.symRecordsOff = recordsWereOff;
+}
+
+function checkLabelledStmt(ctx: CheckerContext, node: Node): void {
+	const label = loopLabelOf(node);
+	if (label == "") {
+		checkStmtKind(ctx, node);
+		return;
+	}
+	ctx.jumpLabels.push(label);
+	ctx.jumpOwners.push(ctx.currentFunction);
+	checkStmtKind(ctx, node);
+	ctx.jumpOwners.pop();
+	ctx.jumpLabels.pop();
+}
+
+function loopLabelOf(node: Node): string {
+	return match (node.kind) {
+		NodeKind.WhileStmt => (node.data as WhileStmtData).whileLabel,
+		NodeKind.DoWhileStmt => (node.data as DoWhileStmtData).dwLabel,
+		NodeKind.ForStmt => (node.data as ForStmtData).forLabel,
+		NodeKind.ForOfStmt => (node.data as ForOfStmtData).forOfLabel,
+		NodeKind.ForInStmt => (node.data as ForInStmtData).forInLabel,
+		_ => "",
+	};
+}
+
+function checkBreakStmt(ctx: CheckerContext, node: Node): void {
+	const label = (node.data as BreakStmtData).breakLabel;
+	if (label != "") {
+		checkJumpLabel(ctx, node, label, "A 'break' statement can only jump to a label of an enclosing statement");
+	} else if (!ctx.inLoop && !ctx.inSwitch) {
+		addError(ctx, "break outside of loop or switch", node.location.line, node.location.column);
+	}
+}
+
+function checkContinueStmt(ctx: CheckerContext, node: Node): void {
+	const label = (node.data as ContinueStmtData).continueLabel;
+	if (label != "") {
+		checkJumpLabel(ctx, node, label, "A 'continue' statement can only jump to a label of an enclosing iteration statement");
+	} else if (!ctx.inLoop) {
+		addError(ctx, "continue outside of loop", node.location.line, node.location.column);
+	}
+}
+
+function checkJumpLabel(ctx: CheckerContext, node: Node, label: string, unknownMessage: string): void {
+	let outside = false;
+	for (let i = ctx.jumpLabels.length - 1; i >= 0; i -= 1) {
+		if (ctx.jumpLabels[i] != label) continue;
+		if (ctx.jumpOwners[i] == ctx.currentFunction) return;
+		outside = true;
+	}
+	addError(ctx, outside ? "Jump target cannot cross function boundary" : unknownMessage, node.location.line, node.location.column);
 }
 
 function checkStmtKind(ctx: CheckerContext, node: Node): void {
@@ -630,8 +682,8 @@ function checkStmtKind(ctx: CheckerContext, node: Node): void {
 		NodeKind.DoWhileStmt => checkDoWhileStmt(ctx, node),
 		NodeKind.BlockStmt => checkBlock(ctx, node),
 		NodeKind.ReturnStmt => { checkReturnStmt(ctx, node); refuseUnwrittenOut(ctx, node.location, "this return"); },
-		NodeKind.BreakStmt => { if (!ctx.inLoop && !ctx.inSwitch) { addError(ctx, "break outside of loop or switch", node.location.line, node.location.column); } },
-		NodeKind.ContinueStmt => { if (!ctx.inLoop) { addError(ctx, "continue outside of loop", node.location.line, node.location.column); } },
+		NodeKind.BreakStmt => checkBreakStmt(ctx, node),
+		NodeKind.ContinueStmt => checkContinueStmt(ctx, node),
 		NodeKind.ExprStmt => {
 			const d = node.data as ExprStmtData;
 			if (ctx.armTails.includes(node)) {

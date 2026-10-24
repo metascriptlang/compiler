@@ -232,6 +232,7 @@ import "./nominalIdentity";
 import "./enumConversionRange";
 import "./distinctConversionRange";
 import "./deferBlockCheck";
+import "./jumpLabelCheck";
 import "./forOfPattern";
 import "./viewBorrows";
 import "./viewBorrowPaths";
