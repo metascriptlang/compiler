@@ -12,6 +12,12 @@
 #include <stdlib.h>
 #include "runtime/core/system.h"
 
+#ifdef _WIN32
+#define MS_FOPEN_CLOEXEC ""
+#else
+#define MS_FOPEN_CLOEXEC "e"
+#endif
+
 #if defined(__EMSCRIPTEN__) || defined(__wasi__)
 #define MS_NO_SPAWN 1
 #else

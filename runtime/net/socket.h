@@ -72,6 +72,7 @@
   #include <netdb.h>
   #include <fcntl.h>
   #include <poll.h>
+  #include <pthread.h>
   typedef socklen_t ms_socklen_t;
   typedef ssize_t ms_ssize_t;
   #define ms_close_socket(fd)  close(fd)
@@ -100,6 +101,34 @@
   #define MS_SOCKOPT_CAST
   #define ms_gmtime(t, tm)     gmtime_r(t, tm)
   static inline void msNetEnsureInit(void) {}
+  /* Every descriptor the runtime opens is close-on-exec, so a spawned child inherits none.
+   * Linux sets the flag in the syscall; elsewhere socket() and fcntl share _msSpawnCreateLock
+   * with the spawn. accept() may block, so it cannot hold that lock and keeps a window
+   * between its return and the fcntl on platforms without accept4. */
+  #if defined(__linux__) && defined(SOCK_CLOEXEC)
+    #define MS_HAS_ATOMIC_CLOEXEC 1
+  #endif
+  extern pthread_mutex_t _msSpawnCreateLock;
+  static inline int ms_socket_cloexec(int domain, int type, int protocol) {
+  #ifdef MS_HAS_ATOMIC_CLOEXEC
+      return socket(domain, type | SOCK_CLOEXEC, protocol);
+  #else
+      pthread_mutex_lock(&_msSpawnCreateLock);
+      int fd = socket(domain, type, protocol);
+      if (fd >= 0) fcntl(fd, F_SETFD, FD_CLOEXEC);
+      pthread_mutex_unlock(&_msSpawnCreateLock);
+      return fd;
+  #endif
+  }
+  static inline int ms_accept_cloexec(int fd, struct sockaddr* addr, socklen_t* len) {
+  #ifdef MS_HAS_ATOMIC_CLOEXEC
+      return accept4(fd, addr, len, SOCK_CLOEXEC);
+  #else
+      int cfd = accept(fd, addr, len);
+      if (cfd >= 0) fcntl(cfd, F_SETFD, FD_CLOEXEC);
+      return cfd;
+  #endif
+  }
 #endif
 
 #ifdef __cplusplus
@@ -114,7 +143,7 @@ static inline int32_t msNetStreamSocket(int domain) {
 	SOCKET s = WSASocketW(domain, SOCK_STREAM, 0, NULL, 0, WSA_FLAG_OVERLAPPED);
 	return s == INVALID_SOCKET ? -1 : (int32_t)(intptr_t)s;
 #else
-	return (int32_t)socket(domain, SOCK_STREAM, 0);
+	return (int32_t)ms_socket_cloexec(domain, SOCK_STREAM, 0);
 #endif
 }
 
@@ -171,7 +200,7 @@ static inline void msNetNoDelayIfTcp(int32_t fd, const struct sockaddr_storage* 
 static inline int32_t msNetAccept(int32_t fd) {
 	struct sockaddr_storage peer;
 	ms_socklen_t peerLen = sizeof(peer);
-	int client_fd = accept(fd, (struct sockaddr*)&peer, &peerLen);
+	int client_fd = ms_accept_cloexec(fd, (struct sockaddr*)&peer, &peerLen);
 	if (MS_LIKELY(client_fd >= 0)) msNetNoDelayIfTcp(client_fd, &peer);
 	return (int32_t)client_fd;
 }
@@ -400,7 +429,7 @@ static inline int32_t msNetSetBlocking(int32_t fd) {
 static inline int32_t msNetAcceptNonBlock(int32_t fd) {
 	struct sockaddr_storage peer;
 	ms_socklen_t peerLen = sizeof(peer);
-	int cfd = accept(fd, (struct sockaddr*)&peer, &peerLen);
+	int cfd = ms_accept_cloexec(fd, (struct sockaddr*)&peer, &peerLen);
 	if (cfd >= 0) msNetNoDelayIfTcp(cfd, &peer);
 	return (int32_t)cfd;
 }

@@ -262,6 +262,7 @@ void* msIoAccept(msIoEngine* e, int listenFd) {
 	if (sqe == NULL) { msFutureCompleteT((msFuture_int32*)fut, (int32_t)-1); freeRequest(e, req); return fut; }
 	sqe->opcode = IORING_OP_ACCEPT;
 	sqe->fd = listenFd;
+	sqe->accept_flags = SOCK_CLOEXEC;
 	sqe->user_data = (uint64_t)(uintptr_t)req;
 	uringSubmitSqe(&e->ring);
 	uringSubmit(&e->ring);

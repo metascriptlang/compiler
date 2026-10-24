@@ -231,6 +231,7 @@ static inline void msUringSubmitAccept(int32_t listenFd) {
 	if (!sqe) return;
 	sqe->opcode = IORING_OP_ACCEPT;
 	sqe->fd = listenFd;
+	sqe->accept_flags = SOCK_CLOEXEC;
 	sqe->user_data = URING_TAG(listenFd, URING_OP_ACCEPT);
 	__uringSubmitSqe();
 }

@@ -263,7 +263,12 @@ static int completeAccept(msIoEngine* e, msIoRequest* req) {
 	socklen_t addrLen = sizeof(addr);
 	int cfd;
 	do {
+#if defined(__linux__) && defined(SOCK_CLOEXEC)
+		cfd = accept4(req->fd, (struct sockaddr*)&addr, &addrLen, SOCK_CLOEXEC);
+#else
 		cfd = accept(req->fd, (struct sockaddr*)&addr, &addrLen);
+		if (cfd >= 0) fcntl(cfd, F_SETFD, FD_CLOEXEC);
+#endif
 	} while (cfd < 0 && errno == EINTR);
 
 	if (cfd < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {

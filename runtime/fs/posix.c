@@ -62,7 +62,7 @@ int32_t msFsLastErrno(void) {
 
 msString msFsReadFile(msString path) {
 	_msFsLastErrno = 0;
-	FILE* f = fopen(msStringToCString(path), "rb");
+	FILE* f = fopen(msStringToCString(path), "rbe");
 	if (!f) { _msFsLastErrno = errno; return MS_EMPTY_STRING; }
 	struct stat st;
 	size_t cap = 4096;
