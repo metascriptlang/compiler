@@ -113,6 +113,7 @@ import "./sizedArrayConstDimension";
 import "./sizedArrayLiteralCarriesSize";
 import "./sizedArrayDimensionExpression";
 import "./genericArgumentAliasRelation";
+import "./keyConstrainedLiteralInference";
 import "./aliasStaticReceiver";
 import "./metaTransparentAliasEquality";
 import "./macroTypeArgumentReplacement";
