@@ -88,7 +88,7 @@ function promiseAllFnForInner(t: Type | null, raiser: boolean): string {
 		return "msPromiseAllFor_msFuture_" + t.typeName;
 	}
 	// Codegen names the per-type instance; this name only routes the call there.
-	if (boxedInFuture(t, raiser) && t!.kind != TypeKind.Array) return "msPromiseAllFor_msFuture_value";
+	if (boxedInFuture(t, raiser)) return "msPromiseAllFor_msFuture_value";
 	return "";
 }
 

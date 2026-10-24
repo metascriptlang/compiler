@@ -1256,7 +1256,8 @@ export function promiseAllShape(inner: Readonly<Type | null>): PromiseAllShape {
 	if (inner.kind == TypeKind.Sink || inner.kind == TypeKind.Lent || inner.kind == TypeKind.Distinct) return promiseAllShape(inner.typeReturn);
 	const simple = getSimpleTypeDesc(inner);
 	if (simple != "") {
-		if (simple == "double" || simple == "bool" || simple == "MS_BOOL" || simple == "msString" || simple.endsWith("*")) return PromiseAllShape.None;
+		if (simple == "double" || simple == "msString" || simple.endsWith("*")) return PromiseAllShape.None;
+		if (simple == "bool" || simple == "MS_BOOL") return PromiseAllShape.Integer;
 		if (simple == "int32_t") return PromiseAllShape.Int32;
 		if (simple == "int64_t") return PromiseAllShape.Int64;
 		if (isIntegerType(inner)) return PromiseAllShape.Integer;
@@ -1265,7 +1266,7 @@ export function promiseAllShape(inner: Readonly<Type | null>): PromiseAllShape {
 	if (isAwaitable(inner)) return PromiseAllShape.None;
 	return match (inner.kind) {
 		TypeKind.Ref | TypeKind.Ptr | TypeKind.Borrow | TypeKind.Cursor | TypeKind.Var
-			| TypeKind.Array | TypeKind.SizedArray | TypeKind.Span => PromiseAllShape.None,
+			| TypeKind.SizedArray | TypeKind.Span => PromiseAllShape.None,
 		TypeKind.Union => unwrapRefNullUnion(inner) != null ? PromiseAllShape.None : PromiseAllShape.Boxed,
 		_ => PromiseAllShape.Boxed,
 	};
@@ -2426,7 +2427,7 @@ export function ensurePromiseAllInstance(g: CGen, arrT: Readonly<Type>): string 
 		emitPromiseAllInstance(g, "msFuture_int64", "int64_t", "int64_t", "int64_tArray", "int64_tArray__Content", "MS_COPY_SAME", arrTypeInfo);
 		return "msPromiseAllFor_msFuture_int64";
 	}
-	const futName = "msFuture_" + mangle(innerDesc);
+	const futName = innerDesc == "MS_BOOL" || innerDesc == "bool" ? "msFuture_bool" : "msFuture_" + mangle(innerDesc);
 	const arrName = arrayCTypeNameIn(g.emissionFacts.moduleNameRoots!, arrT);
 	const payloadName = getArrayContentType(arrName);
 	const copyStmt = shape == PromiseAllShape.Integer ? "MS_COPY_SAME" : "MS_COPY_BOXED_MOVE";
