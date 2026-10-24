@@ -666,6 +666,39 @@ export function stripReceiverParam(fnType: Type): Type {
 // Standard reference pattern: compare nominal types by identity using isAssignable,
 // not a name comparison.
 
+function isHeapArray(t: Type): boolean {
+	const s = withoutReadonlyView(t);
+	return s.kind == TypeKind.Ref && s.typeReturn != null && s.typeReturn.kind == TypeKind.Array;
+}
+
+// A value `Vec<T>` has no RC header, so a body that keeps a `T[]` receiver (a field, a generator
+// env, a return) would incref outside any object. Only a native routine, which borrows the array
+// for the call, takes a Vec as `this arr: T[]`.
+export function vecMeetsRetainingReceiver(ext: ExtensionMethod, receiverType: Type, objType: Type): boolean {
+	if (!isHeapArray(receiverType)) return false;
+	let obj = withoutReadonlyView(objType);
+	if ((obj.kind == TypeKind.Var || obj.kind == TypeKind.Ptr) && obj.typeReturn != null) obj = obj.typeReturn;
+	if (obj.kind != TypeKind.Array) return false;
+	if (ext.sym == null || ext.sym.declNode == null || ext.sym.declNode.kind != NodeKind.FunctionDecl) return true;
+	return (ext.sym.declNode.data as FunctionDeclData).fnFlags.indexOf("extern", 0) < 0;
+}
+
+// The extension a Vec call would have reached before `vecMeetsRetainingReceiver` refused it, for the message.
+export function findVecRefusedExt(exts: ExtensionMethod[], objType: Type): ExtensionMethod | null {
+	for (const ext of exts) {
+		if (ext.isStatic) continue;
+		const fnType = getExtFnType(ext);
+		if (fnType.kind != TypeKind.Function || fnType.typeChildren.length == 0) continue;
+		if (vecMeetsRetainingReceiver(ext, fnType.typeChildren[0], objType)) return ext;
+	}
+	return null;
+}
+
+export function vecRefusalMessage(ext: ExtensionMethod, property: string, objType: Type): string {
+	const recv = typeDisplayName(withoutReadonlyView(getExtFnType(ext).typeChildren[0]));
+	return `'${property}' takes a heap array receiver (${recv}) its body may keep, so it cannot take the value ${typeDisplayName(objType)}: declare the receiver 'this arr: Vec<T>' to read, 'this arr: Span<T>' to write elements, or 'this ref arr: Vec<T>' to resize, or pass the array as ${recv}`;
+}
+
 export function isReceiverMatch(ext: ExtensionMethod, objType: Type | null): boolean {
 	if (ext.isStatic) return false;
 	if (objType == null) return false;
@@ -685,6 +718,7 @@ export function isReceiverMatch(ext: ExtensionMethod, objType: Type | null): boo
 	// Array methods are Ref-agnostic: T[] (Ref<Array>) and Vec<T> (value Array) share
 	// one element-typed method set. Unwrap the Ref<Array> envelope on both sides so
 	// matching compares element types; codegen dispatches &value vs ptr on the receiver.
+	if (vecMeetsRetainingReceiver(ext, receiverType, objType)) return false;
 	let recvT = receiverType;
 	if (recvT.kind == TypeKind.Ref && recvT.typeReturn != null && recvT.typeReturn.kind == TypeKind.Array) recvT = recvT.typeReturn;
 	let objT = objType;
