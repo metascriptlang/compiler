@@ -3,7 +3,7 @@
 
 import { membersOf } from "./unitsInCheck";
 import { fieldDeclarer, refuseUnassignedRead, requiresInit, noDefaultReason, hiddenHolder, refuseMemberAccess, refuseHiddenConstructor, isSuperReceiver, declaringSymOf, refuseHiddenMethodCall, refuseHookCall, abstractMethodOwnerName, befriend, unfriend, expansionOf, markExpansion, unwrapDecl } from "./visibility";
-import { AwaitExprData, HiddenStdConvData, UnaryExprData, ArrayAccessData, ArrayLiteralData, ArrowFunctionData, BlockStmtData, BooleanLiteralData, ConditionalExprData, ExprStmtData, IfStmtData, isEmptyBlock, CallExprData, TypeGenericData, CallingConvention, ClassDeclData, ConstructorDeclData, DecoratedDeclData, PropertyDeclData, FunctionDeclData, FunctionExprData, IdentifierData, MacroDeclData, MacroInvocationData, MatchCaseData, MatchExprData, MemberExprData, MethodDeclData, NewExprData, SpreadExprData, Node, NodeData, NodeFlag, NodeKind, NumberLiteralData, ObjectLiteralData, OutExprData, ReturnStmtData, SourceLocation, SpliceManyData, StringLiteralData, Symbol, SymbolKind, SymbolState, TryExprData, Type, TypeAssertionData, TypeKind, VariableDeclData, createNode, createNodeAt, BuiltinKind, strongNodes } from "../ast/node";
+import { AwaitExprData, HiddenStdConvData, UnaryExprData, ArrayAccessData, ArrayLiteralData, ArrowFunctionData, BlockStmtData, BooleanLiteralData, ConditionalExprData, ExprStmtData, IfStmtData, isEmptyBlock, CallExprData, TypeGenericData, CallingConvention, ClassDeclData, ConstructorDeclData, DecoratedDeclData, PropertyDeclData, FunctionDeclData, FunctionExprData, IdentifierData, MacroDeclData, MacroInvocationData, MatchCaseData, MatchExprData, MemberExprData, MethodDeclData, NewExprData, SpreadExprData, Node, NodeData, NodeFlag, NodeKind, NumberLiteralData, ObjectLiteralData, OutExprData, ReturnStmtData, SourceLocation, SpliceManyData, StringLiteralData, Symbol, SymbolKind, SymbolState, TryExprData, Type, TypeAssertionData, TypeKind, VariableDeclData, createNode, createNodeAt, BuiltinKind, strongNodes, ExportDeclData } from "../ast/node";
 import { TokenKind, createToken } from "../lexer/token";
 import { cloneNodeForCheck, cloneNodeKeepSem } from "../monomorphize/clone";
 import { monoBaseName, monoInstanceName } from "../monomorphize/registry";
@@ -1867,9 +1867,169 @@ export function checkPropagatedErrorAgainst(ctx: CheckerContext, node: Node, ret
 		+ "' or handle the error", node.location.line, node.location.column);
 }
 
+// `m.call(o, …)`, `m.apply(o, [...])` and `m.bind(o)` on a method or function value. The call forms
+// become the plain call of `m` with `o` as the first argument of a callee typed with its receiver,
+// so every later pass reads an ordinary call; `bind` keeps its callee and takes `o` as its one argument.
+export function isPureRead(node: Node): boolean {
+	if (node.kind == NodeKind.Identifier || node.kind == NodeKind.NullLiteral) return true;
+	if (node.kind == NodeKind.MemberExpr) return isPureRead((node.data as MemberExprData).object);
+	if (node.kind == NodeKind.HiddenDeref) return isPureRead((node.data as { expr: Node }).expr);
+	return false;
+}
+
+function methodDeclOfSym(sym: Symbol | null): MethodDeclData | null {
+	let decl = sym != null ? sym.declNode : null;
+	while (decl != null) {
+		if (decl.kind == NodeKind.ExportDecl) decl = (decl.data as ExportDeclData).exportedDecl;
+		else if (decl.kind == NodeKind.DecoratedDecl) decl = (decl.data as DecoratedDeclData).decoratedNode;
+		else break;
+	}
+	return decl != null && decl.kind == NodeKind.MethodDecl ? decl.data as MethodDeclData : null;
+}
+
+function rebindSubject(ctx: CheckerContext, node: Node): Node | null {
+	if (node.flags.has(NodeFlag.Rebound)) return null;
+	const d = node.data as CallExprData;
+	if (d.callee == null || d.callee.kind != NodeKind.MemberExpr) return null;
+	const m = d.callee.data as MemberExprData;
+	if (m.isOptional || (m.property != "call" && m.property != "apply" && m.property != "bind")) return null;
+	const subject = m.object;
+	if (subject.kind == NodeKind.Identifier) {
+		const sym = resolveCalleeIdent(ctx, subject);
+		if (sym == null || (sym.symbolKind != SymbolKind.Variable && sym.symbolKind != SymbolKind.Parameter && sym.symbolKind != SymbolKind.Function)) return null;
+	} else if (subject.kind != NodeKind.MemberExpr) return null;
+	const prev = ctx.calleeExpr;
+	ctx.calleeExpr = subject;
+	callCheckExpr(ctx, subject, null);
+	ctx.calleeExpr = prev;
+	return subject.nodeType != null && subject.nodeType.kind == TypeKind.Function ? subject : null;
+}
+
+function thisContextError(ctx: CheckerContext, at: Node, given: string, wanted: string): void {
+	addError(ctx, "The 'this' context of type '" + given + "' is not assignable to method's 'this' of type '" + wanted + "'.", at.location.line, at.location.column);
+}
+
+function rebindArguments(ctx: CheckerContext, node: Node, mode: string, args: Node[]): Node[] | null {
+	if (args.length == 0) {
+		addError(ctx, "'" + mode + "' needs the 'this' argument first", node.location.line, node.location.column);
+		return null;
+	}
+	if (mode == "call") return args;
+	if (mode == "bind") {
+		if (args.length > 1) {
+			addError(ctx, "'bind' with leading arguments (partial application) is not supported: bind only the 'this' argument and call the result", args[1].location.line, args[1].location.column);
+			return null;
+		}
+		return args;
+	}
+	if (args.length > 2 || (args.length == 2 && args[1].kind != NodeKind.ArrayLiteral)) {
+		addError(ctx, "'apply' takes its arguments as an array literal: '.apply(o, [a, b])'", args[args.length - 1].location.line, args[args.length - 1].location.column);
+		return null;
+	}
+	const list: Node[] = [args[0]];
+	if (args.length == 2) for (const e of (args[1].data as ArrayLiteralData).elements) list.push(e);
+	return list;
+}
+
+function checkRebind(ctx: CheckerContext, node: Node, subject: Node, expectedType: Type | null): Type {
+	const d = node.data as CallExprData;
+	const mode = (d.callee.data as MemberExprData).property;
+	const args = rebindArguments(ctx, node, mode, d.arguments);
+	if (args == null) return errorType();
+	const thisArg = args[0];
+	const sym = subject.resolvedSym;
+	const method = subject.kind == NodeKind.MemberExpr ? methodDeclOfSym(sym) : null;
+	if (method == null && subject.kind == NodeKind.MemberExpr && sym != null && sym.symbolKind == SymbolKind.Function) {
+		addError(ctx, "'" + mode + "' on '" + (subject.data as MemberExprData).property + "' is not supported: it is a method of a generic class, an extension or a built-in function", node.location.line, node.location.column);
+		return errorType();
+	}
+	if (method != null && isGenericFn(method.methodFlags)) {
+		addError(ctx, "'" + mode + "' on the generic method '" + (subject.data as MemberExprData).property + "' is not supported: a method value has no type arguments; call it through an arrow function", node.location.line, node.location.column);
+		return errorType();
+	}
+	if (method != null && !method.methodIsStatic && !hasThisParam(sym!)) {
+		addError(ctx, "internal: method '" + sym!.name + "' read as a value has no receiver parameter", node.location.line, node.location.column);
+		return errorType();
+	}
+	let receiver: Type | null = null;
+	if (method != null && !method.methodIsStatic) {
+		const owner = (subject.data as MemberExprData).object.nodeType;
+		if (owner != null && (owner.sym != null && owner.sym.symbolKind == SymbolKind.Actor)) {
+			addError(ctx, "'" + mode + "' on a method of an actor is not supported: an actor method is reached by sending a message", node.location.line, node.location.column);
+			return errorType();
+		}
+		receiver = sym!.symbolType.typeChildren[0];
+		callCheckExpr(ctx, thisArg, receiver);
+		const given = thisArg.nodeType;
+		if (given == null || !isAssignable(given, receiver)) {
+			thisContextError(ctx, thisArg, typeDisplayName(given), typeDisplayName(receiver));
+			return errorType();
+		}
+		args[0] = fitNode(ctx, thisArg, receiver, given);
+	} else if (method != null) {
+		const cls = (subject.data as MemberExprData).object.resolvedSym;
+		const named = thisArg.kind == NodeKind.Identifier ? resolveCalleeIdent(ctx, thisArg) : null;
+		if (named == null || named.symbolKind != SymbolKind.Class || cls == null || !derivesFromClass(named.symbolType, cls)) {
+			if (named == null || named.symbolKind != SymbolKind.Class) callCheckExpr(ctx, thisArg, null);
+			thisContextError(ctx, thisArg, named != null && named.symbolKind == SymbolKind.Class ? "typeof " + named.name : typeDisplayName(thisArg.nodeType), "typeof " + (cls != null ? cls.name : "?"));
+			return errorType();
+		}
+	} else {
+		if (mode == "bind") {
+			addError(ctx, "'bind' on a function value is not supported: wrap it in an arrow function", node.location.line, node.location.column);
+			return errorType();
+		}
+		callCheckExpr(ctx, thisArg, null);
+		if (!isPureRead(thisArg)) {
+			addError(ctx, "the 'this' argument of '" + mode + "' on a function value is ignored, so it must be a name or a field read, not an expression with effects", thisArg.location.line, thisArg.location.column);
+			return errorType();
+		}
+	}
+	const stripped = subject.nodeType!;
+	if (mode == "bind") {
+		const value = closureStorageType(stripped);
+		const callee = method != null && !method.methodIsStatic ? createFunction([receiver!], ["this"], value) : createFunction([], [], value);
+		node.resolvedSym = sym;
+		subject.resolvedSym = null as unknown as Symbol;
+		subject.nodeType = callee;
+		d.callee = subject;
+		d.arguments = method != null && !method.methodIsStatic ? [args[0]] : [];
+		d.isDirectCall = false;
+		node.flags = node.flags.incl(NodeFlag.Rebound).incl(NodeFlag.Bound).incl(NodeFlag.Sem);
+		node.nodeType = value;
+		return value;
+	}
+	d.callee = subject;
+	d.arguments = args.slice(1);
+	const result = checkCallExpr(ctx, node, expectedType);
+	if (method == null || method.methodIsStatic || isUnresolvedType(result)) return result;
+	const names: string[] = ["this"];
+	const types: Type[] = [receiver!];
+	for (let i = 0; i < stripped.typeChildren.length; i += 1) types.push(stripped.typeChildren[i]);
+	for (let i = 0; i < stripped.typeNames.length; i += 1) names.push(stripped.typeNames[i]);
+	const full = createFunction(types, names, stripped.typeReturn);
+	setMinArity(full, getMinArity(stripped) + 1);
+	const callData = node.data as CallExprData;
+	const final = createNodeAt(NodeKind.MemberExpr, callData.callee.data, callData.callee.location);
+	final.nodeType = full;
+	final.flags = callData.callee.flags;
+	callData.callee = final;
+	const ordered: Node[] = [args[0]];
+	for (const a of callData.arguments) ordered.push(a);
+	callData.arguments = ordered;
+	callData.isDirectCall = false;
+	node.resolvedSym = sym;
+	node.flags = node.flags.incl(NodeFlag.Rebound);
+	return result;
+}
+
 let _cceCount: float64 = 0;
 export function checkCallExprProfile(): float64[] { return [_cceCount]; }
 export function checkCallExpr(ctx: CheckerContext, node: Node, expectedType: Type | null): Type {
+	if (node.kind == NodeKind.CallExpr) {
+		const subject = rebindSubject(ctx, node);
+		if (subject != null) return checkRebind(ctx, node, subject, expectedType);
+	}
 	_cceCount = _cceCount + 1;
 	if (node.kind == NodeKind.CallExpr && (node.data as CallExprData).callee == null) {
 		addError(ctx, "a call has a null callee (a macro returned a CallExpr without one)", node.location.line, node.location.column);

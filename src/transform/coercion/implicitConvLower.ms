@@ -3,8 +3,9 @@
 // what every later pass reads: the `{ value, present }` carrier, the `{ fn, env }`
 // pair and the address of the borrowed place.
 
-import { Node, NodeKind, NodeFlag, TypeKind, TypeFlag, Type, Symbol, SymbolKind, SourceLocation, CallingConvention, HiddenStdConvData, HiddenDerefData, MemberExprData, MethodDeclData, DecoratedDeclData, ExportDeclData, ProgramData, CallExprData, createNode } from "../../ast/node";
-import { isMaybeType, closureStorageType, createFunction, createPtr, createRef, voidType, booleanType } from "../../checker/types";
+import { Node, NodeKind, NodeFlag, TypeKind, TypeFlag, Type, Symbol, SymbolKind, SourceLocation, CallingConvention, HiddenStdConvData, HiddenDerefData, MemberExprData, MethodDeclData, DecoratedDeclData, ExportDeclData, ProgramData, CallExprData, ArrayLiteralData, createNode } from "../../ast/node";
+import { isMaybeType, closureStorageType, createFunction, createPtr, createRef, createArray, unknownType, voidType, booleanType } from "../../checker/types";
+import { isPureRead } from "../../checker/callResolve";
 import { dispatchEntryFor, dispatchOverridesFor, DispMethodEntry } from "../../checker/context";
 import { mangledFunctionName } from "../../codegen/c/names";
 import { TransformContext, mintSym, newLoweredSym, freshTemp } from "../context";
@@ -13,13 +14,13 @@ import { runtimeRef, makeNull, makeTypedObjectLiteral, makeHiddenAddr, makeHidde
 import { wrapMaybeValue } from "../maybeCarrier";
 import { staticCallee } from "../lowering/extensionMethodLower";
 
-type MethodValues = { thunks: HashMap<Symbol, Symbol>, selectors: HashMap<Symbol, Symbol> };
+type MethodValues = { thunks: HashMap<Symbol, Symbol>, selectors: HashMap<Symbol, Symbol>, pickers: HashMap<Symbol, Symbol>, runners: HashMap<Symbol, Symbol> };
 
 export const ADAPTEE_FIELD: string = "$adaptee";
 
 export function lowerImplicitConv(program: Node, ctx: TransformContext): Node {
 	const adapterDecls: Node[] = [];
-	const methods: MethodValues = { thunks: new HashMap<Symbol, Symbol>(), selectors: new HashMap<Symbol, Symbol>() };
+	const methods: MethodValues = { thunks: new HashMap<Symbol, Symbol>(), selectors: new HashMap<Symbol, Symbol>(), pickers: new HashMap<Symbol, Symbol>(), runners: new HashMap<Symbol, Symbol>() };
 	const result = walkNode(program, (node: Node): Node => lowerImplicitConvNode(node, ctx, adapterDecls, methods));
 	if (adapterDecls.length == 0 || result.kind != NodeKind.Program) return result;
 	const d = result.data as ProgramData;
@@ -29,6 +30,7 @@ export function lowerImplicitConv(program: Node, ctx: TransformContext): Node {
 }
 
 function lowerImplicitConvNode(node: Node, ctx: TransformContext, adapterDecls: Node[], methods: MethodValues): Node {
+	if (node.kind == NodeKind.CallExpr && node.flags.has(NodeFlag.Rebound)) return lowerRebound(node, ctx, adapterDecls, methods);
 	if (node.kind != NodeKind.HiddenStdConv) return node;
 	const d = node.data as HiddenStdConvData;
 	if (isMaybeType(d.convType)) {
@@ -52,8 +54,11 @@ function lowerImplicitConvNode(node: Node, ctx: TransformContext, adapterDecls: 
 }
 
 function methodOf(read: Node): MethodDeclData | null {
-	if (read.kind != NodeKind.MemberExpr || read.resolvedSym == null) return null;
-	let decl = read.resolvedSym.declNode;
+	return read.kind == NodeKind.MemberExpr ? methodDeclOf(read.resolvedSym) : null;
+}
+
+function methodDeclOf(sym: Symbol | null): MethodDeclData | null {
+	let decl = sym != null ? sym.declNode : null;
 	while (decl != null) {
 		if (decl.kind == NodeKind.ExportDecl) decl = (decl.data as ExportDeclData).exportedDecl;
 		else if (decl.kind == NodeKind.DecoratedDecl) decl = (decl.data as DecoratedDeclData).decoratedNode;
@@ -96,40 +101,172 @@ function selectedMethodPair(sym: Symbol, receiver: Node, t: Type, ctx: Transform
 	const entry = dispatchEntryFor(sym);
 	const overrides = entry != null && !entry.overloaded ? dispatchOverridesFor(entry.classSym, entry.methodName) : [];
 	if (overrides.length == 0) return methodPair(sym, receiver, t, ctx, decls, methods, loc);
-	const selector = methodSelector(sym, overrides, t, ctx, decls, methods, loc);
+	const selector = methodSelector(sym, overrides, t, ctx, decls, methods, false, loc);
 	const call = makeCall(makeTypedIdentResolved(selector, selector.symbolType, loc), [receiver], loc);
 	call.nodeType = t;
 	return call;
 }
 
-function methodSelector(sym: Symbol, overrides: DispMethodEntry[], t: Type, ctx: TransformContext, decls: Node[], methods: MethodValues, loc: SourceLocation): Symbol {
-	const held = methods.selectors.get(sym);
+function overridesOf(sym: Symbol): DispMethodEntry[] {
+	const entry = dispatchEntryFor(sym);
+	return entry != null && !entry.overloaded ? dispatchOverridesFor(entry.classSym, entry.methodName) : [];
+}
+
+function classTest(subject: Symbol, receiverType: Type, ov: DispMethodEntry, loc: SourceLocation): Node {
+	const cls = createNode(NodeKind.Identifier, { name: ov.classSym.name }, syntheticToken(loc));
+	cls.resolvedSym = ov.classSym;
+	cls.nodeType = ov.classSym.symbolType;
+	cls.flags = cls.flags.incl(NodeFlag.Sem);
+	const test = makeBinary(makeTypedIdentResolved(subject, receiverType, loc), "instanceof", cls, loc);
+	test.nodeType = booleanType();
+	return test;
+}
+
+// The method a read of `sym` on a receiver of class C names is chosen by the receiver's class, as a
+// property read is; with `rebind` the chosen method is bound to a second receiver instead.
+function methodSelector(sym: Symbol, overrides: DispMethodEntry[], t: Type, ctx: TransformContext, decls: Node[], methods: MethodValues, rebind: boolean, loc: SourceLocation): Symbol {
+	const cache = rebind ? methods.pickers : methods.selectors;
+	const held = cache.get(sym);
 	if (held != null) return held;
 	const receiverType = sym.symbolType!.typeChildren[0];
 	const receiver = newLoweredSym(ctx, SymbolKind.Parameter, "receiver", receiverType);
+	const target = rebind ? newLoweredSym(ctx, SymbolKind.Parameter, "target", receiverType) : receiver;
 	const stmts: Node[] = [];
 	for (const ov of overrides) {
-		const cls = createNode(NodeKind.Identifier, { name: ov.classSym.name }, syntheticToken(loc));
-		cls.resolvedSym = ov.classSym;
-		cls.nodeType = ov.classSym.symbolType;
-		cls.flags = cls.flags.incl(NodeFlag.Sem);
-		const test = makeBinary(makeTypedIdentResolved(receiver, receiverType, loc), "instanceof", cls, loc);
-		test.nodeType = booleanType();
-		const pick = methodPair(ov.sym, makeTypedIdentResolved(receiver, receiverType, loc), t, ctx, decls, methods, loc);
-		stmts.push(makeIf(test, makeBlock([makeReturn(pick, loc)], loc), null, loc));
+		const pick = methodPair(ov.sym, makeTypedIdentResolved(target, receiverType, loc), t, ctx, decls, methods, loc);
+		stmts.push(makeIf(classTest(receiver, receiverType, ov, loc), makeBlock([makeReturn(pick, loc)], loc), null, loc));
 	}
-	stmts.push(makeReturn(methodPair(sym, makeTypedIdentResolved(receiver, receiverType, loc), t, ctx, decls, methods, loc), loc));
-	const name = freshTemp(ctx, "methodOf");
-	const fnType = createFunction([receiverType], ["receiver"], t);
-	const fn = makeFnDecl(name, [receiver], [""], makeBlock(stmts, loc), "", "", loc);
+	stmts.push(makeReturn(methodPair(sym, makeTypedIdentResolved(target, receiverType, loc), t, ctx, decls, methods, loc), loc));
+	const name = freshTemp(ctx, rebind ? "methodOn" : "methodOf");
+	const params = rebind ? [receiver, target] : [receiver];
+	const fnType = createFunction(rebind ? [receiverType, receiverType] : [receiverType], rebind ? ["receiver", "target"] : ["receiver"], t);
+	const fn = makeFnDecl(name, params, rebind ? ["", ""] : [""], makeBlock(stmts, loc), "", "", loc);
 	fn.nodeType = fnType;
 	const fnSym = mintSym(ctx, SymbolKind.Function, name, fnType);
 	fnSym.declNode = fn;
 	fnSym.location = loc;
 	fn.resolvedSym = fnSym;
 	decls.push(fn);
-	methods.selectors.set(sym, fnSym);
+	cache.set(sym, fnSym);
 	return fnSym;
+}
+
+function directMethodCall(sym: Symbol, args: Node[], returned: Type, loc: SourceLocation): Node {
+	const callee = makeTypedIdentResolved(sym, sym.symbolType, loc);
+	callee.flags = callee.flags.incl(NodeFlag.DirectMethod);
+	const call = makeCall(callee, args, loc);
+	call.nodeType = returned;
+	return call;
+}
+
+function receiverCast(from: Symbol, fromType: Type, to: Type, loc: SourceLocation): Node {
+	const cast = createNode(NodeKind.TypeAssertion, { asExpr: makeTypedIdentResolved(from, fromType, loc), asType: "" }, syntheticToken(loc));
+	cast.nodeType = to;
+	return cast;
+}
+
+// `t.m.call(o, …)` where `t` may be of a class that overrides `m`, or is not a plain read: the
+// method `t` selects runs on `o`.
+function methodRunner(sym: Symbol, overrides: DispMethodEntry[], ctx: TransformContext, decls: Node[], methods: MethodValues, loc: SourceLocation): Symbol {
+	const held = methods.runners.get(sym);
+	if (held != null) return held;
+	const method = sym.symbolType!;
+	const receiverType = method.typeChildren[0];
+	const returned = method.typeReturn != null ? method.typeReturn : voidType();
+	const target = newLoweredSym(ctx, SymbolKind.Parameter, "target", receiverType);
+	const subject = newLoweredSym(ctx, SymbolKind.Parameter, "subject", receiverType);
+	const params: Symbol[] = [target, subject];
+	const types: Type[] = [receiverType, receiverType];
+	const names: string[] = ["target", "subject"];
+	const paramTypes: string[] = ["", ""];
+	for (let i = 1; i < method.typeChildren.length; i += 1) {
+		const param = newLoweredSym(ctx, SymbolKind.Parameter, "a" + String(i), method.typeChildren[i]);
+		params.push(param);
+		types.push(method.typeChildren[i]);
+		names.push(param.name);
+		paramTypes.push("");
+	}
+	const argsFor = (receiver: Node): Node[] => {
+		const args: Node[] = [receiver];
+		for (let i = 2; i < params.length; i += 1) args.push(makeTypedIdentResolved(params[i], types[i], loc));
+		return args;
+	};
+	const finish = (call: Node): Node => returned.kind == TypeKind.Void ? makeBlock([makeExprStmt(call, loc), makeReturn(null, loc)], loc) : makeBlock([makeReturn(call, loc)], loc);
+	const stmts: Node[] = [];
+	for (const ov of overrides) {
+		const ovReceiver = ov.sym.symbolType!.typeChildren[0];
+		const call = directMethodCall(ov.sym, argsFor(receiverCast(subject, receiverType, ovReceiver, loc)), returned, loc);
+		stmts.push(makeIf(classTest(target, receiverType, ov, loc), finish(call), null, loc));
+	}
+	const last = directMethodCall(sym, argsFor(makeTypedIdentResolved(subject, receiverType, loc)), returned, loc);
+	stmts.push(returned.kind == TypeKind.Void ? makeExprStmt(last, loc) : makeReturn(last, loc));
+	const name = freshTemp(ctx, "methodRun");
+	const fn = makeFnDecl(name, params, paramTypes, makeBlock(stmts, loc), "", "", loc);
+	fn.nodeType = createFunction(types, names, returned);
+	const fnSym = mintSym(ctx, SymbolKind.Function, name, fn.nodeType);
+	fnSym.declNode = fn;
+	fnSym.location = loc;
+	fn.resolvedSym = fnSym;
+	decls.push(fn);
+	methods.runners.set(sym, fnSym);
+	return fnSym;
+}
+
+function lowerRebound(node: Node, ctx: TransformContext, decls: Node[], methods: MethodValues): Node {
+	const loc = node.location;
+	const d = node.data as CallExprData;
+	const sym = node.resolvedSym;
+	const method = methodDeclOf(sym);
+	if (sym == null || method == null) throw new Error("internal: a rebound call reached lowering without the method it names");
+	const subject = d.callee;
+	const member = subject.data as MemberExprData;
+	const bound = node.flags.has(NodeFlag.Bound);
+	const valueType = node.nodeType!;
+	if (method.methodIsStatic) {
+		if (!bound) throw new Error("internal: a rebound call of static method '" + sym.name + "' was not folded into a plain call");
+		if (ctx.jsBackend) return jsBind(staticCallee(member.object, sym, loc), makeNull(loc), valueType, loc);
+		return boundClosure(closurePair(makeTypedIdentResolved(sym, sym.symbolType, loc), valueType, loc), valueType, ctx, decls, loc);
+	}
+	const thisArg = d.arguments[0];
+	if (ctx.jsBackend) {
+		subject.resolvedSym = sym;
+		subject.nodeType = sym.symbolType;
+		if (bound) return jsBind(subject, thisArg, valueType, loc);
+		const list = createNode(NodeKind.ArrayLiteral, { elements: d.arguments.slice(1) } as ArrayLiteralData, syntheticToken(loc));
+		list.nodeType = createArray(unknownType());
+		const call = makeCall(runtimeRef("msFnApply", loc), [subject, thisArg, list], loc);
+		call.nodeType = valueType;
+		return call;
+	}
+	let receiver = member.object;
+	while (receiver.kind == NodeKind.HiddenDeref) receiver = (receiver.data as HiddenDerefData).expr;
+	const overrides = overridesOf(sym);
+	const direct = overrides.length == 0 && isPureRead(receiver);
+	if (bound) {
+		const pair = direct
+			? methodPair(sym, thisArg, valueType, ctx, decls, methods, loc)
+			: methodPicked(sym, overrides, receiver, thisArg, valueType, ctx, decls, methods, loc);
+		return boundClosure(pair, valueType, ctx, decls, loc);
+	}
+	const rest = d.arguments.slice(1);
+	if (direct) return directMethodCall(sym, [thisArg, ...rest], valueType, loc);
+	const runner = methodRunner(sym, overrides, ctx, decls, methods, loc);
+	const call = makeCall(makeTypedIdentResolved(runner, runner.symbolType, loc), [receiver, thisArg, ...rest], loc);
+	call.nodeType = valueType;
+	return call;
+}
+
+function methodPicked(sym: Symbol, overrides: DispMethodEntry[], receiver: Node, thisArg: Node, t: Type, ctx: TransformContext, decls: Node[], methods: MethodValues, loc: SourceLocation): Node {
+	const picker = methodSelector(sym, overrides, t, ctx, decls, methods, true, loc);
+	const call = makeCall(makeTypedIdentResolved(picker, picker.symbolType, loc), [receiver, thisArg], loc);
+	call.nodeType = t;
+	return call;
+}
+
+function jsBind(fn: Node, thisArg: Node, t: Type, loc: SourceLocation): Node {
+	const call = makeCall(runtimeRef("msFnBind", loc), [fn, thisArg], loc);
+	call.nodeType = t;
+	return call;
 }
 
 function methodThunk(sym: Symbol, ctx: TransformContext, decls: Node[], methods: MethodValues, loc: SourceLocation): Symbol {
@@ -188,21 +325,19 @@ function isClosureThunkConv(d: HiddenStdConvData): boolean {
 		&& inner != null && inner.kind == TypeKind.Function && inner.callConv != CallingConvention.CcClosure;
 }
 
-function arityAdapter(d: HiddenStdConvData, paramSyms: Symbol[], ctx: TransformContext, adapterDecls: Node[], loc: SourceLocation): Node {
-	const call = d.convExpr.data as CallExprData;
-	const sourceType = call.callee.nodeType!;
-	const adapteeType = closureStorageType(sourceType);
-	const adaptee = sourceType.callConv == CallingConvention.CcClosure ? call.callee : closurePair(call.callee, adapteeType, loc);
-	const thunkName = freshTemp(ctx, "arity");
+function adapteeEnvType(ctx: TransformContext, thunkName: string, adapteeType: Type, adapterDecls: Node[], arity: boolean, loc: SourceLocation): Type {
 	const envDecl = makeInterfaceDeclFromTypes(thunkName + "Env", [ADAPTEE_FIELD], [""], [adapteeType], loc);
 	const envType = envDecl.nodeType!;
-	envType.typeFlags = envType.typeFlags.incl(TypeFlag.ArityAdapter);
+	if (arity) envType.typeFlags = envType.typeFlags.incl(TypeFlag.ArityAdapter);
 	const envSym = mintSym(ctx, SymbolKind.Interface, envType.typeName, createRef(envType));
 	envSym.declNode = envDecl;
 	envSym.location = loc;
 	envType.sym = envSym;
 	adapterDecls.push(envDecl);
+	return envType;
+}
 
+function adapteeThunk(ctx: TransformContext, thunkName: string, envType: Type, adapteeType: Type, params: Symbol[], args: Node[], callType: Type, slotReturn: Type, adapterDecls: Node[], loc: SourceLocation): Symbol {
 	const envParam = newLoweredSym(ctx, SymbolKind.Parameter, "_envP", createPtr(voidType()));
 	const envCast = createNode(NodeKind.TypeAssertion, { asExpr: makeTypedIdentResolved(envParam, null, loc), asType: envType.typeName }, syntheticToken(loc));
 	envCast.nodeType = createPtr(envType);
@@ -212,12 +347,42 @@ function arityAdapter(d: HiddenStdConvData, paramSyms: Symbol[], ctx: TransformC
 	callee.nodeType = adapteeType;
 	callee.resolvedSym = newLoweredSym(ctx, SymbolKind.Property, ADAPTEE_FIELD, adapteeType);
 	const thunkParams: Symbol[] = [];
-	for (const sym of paramSyms) thunkParams.push(sym);
+	for (const sym of params) thunkParams.push(sym);
 	thunkParams.push(envParam);
-	const thunkSym = adapterThunk(ctx, thunkName, thunkParams, callee, d, adapterDecls, loc);
+	return adapterThunk(ctx, thunkName, thunkParams, callee, args, callType, slotReturn, adapterDecls, loc);
+}
 
+function arityAdapter(d: HiddenStdConvData, paramSyms: Symbol[], ctx: TransformContext, adapterDecls: Node[], loc: SourceLocation): Node {
+	const call = d.convExpr.data as CallExprData;
+	const sourceType = call.callee.nodeType!;
+	const adapteeType = closureStorageType(sourceType);
+	const adaptee = sourceType.callConv == CallingConvention.CcClosure ? call.callee : closurePair(call.callee, adapteeType, loc);
+	const thunkName = freshTemp(ctx, "arity");
+	const envType = adapteeEnvType(ctx, thunkName, adapteeType, adapterDecls, true, loc);
+	const slotReturn = d.convType.typeReturn != null ? d.convType.typeReturn : voidType();
+	const thunkSym = adapteeThunk(ctx, thunkName, envType, adapteeType, paramSyms, call.arguments, d.convExpr.nodeType!, slotReturn, adapterDecls, loc);
 	const env = makeTypedObjectLiteral([ADAPTEE_FIELD], [adaptee], createRef(envType), loc);
 	const pair = makeTypedObjectLiteral(["fn", "env"], [makeTypedIdentResolved(thunkSym, d.convType, loc), env], d.convType, loc);
+	pair.flags = pair.flags.incl(NodeFlag.Closure);
+	return pair;
+}
+
+// A new function value that runs `adaptee` and compares unequal to every other: its environment is a
+// fresh object, where a method value's environment is its receiver.
+function boundClosure(adaptee: Node, t: Type, ctx: TransformContext, adapterDecls: Node[], loc: SourceLocation): Node {
+	const thunkName = freshTemp(ctx, "bound");
+	const envType = adapteeEnvType(ctx, thunkName, t, adapterDecls, false, loc);
+	const params: Symbol[] = [];
+	const args: Node[] = [];
+	for (let i = 0; i < t.typeChildren.length; i += 1) {
+		const param = newLoweredSym(ctx, SymbolKind.Parameter, "a" + String(i), t.typeChildren[i]);
+		params.push(param);
+		args.push(makeTypedIdentResolved(param, t.typeChildren[i], loc));
+	}
+	const returned = t.typeReturn != null ? t.typeReturn : voidType();
+	const thunkSym = adapteeThunk(ctx, thunkName, envType, t, params, args, returned, returned, adapterDecls, loc);
+	const env = makeTypedObjectLiteral([ADAPTEE_FIELD], [adaptee], createRef(envType), loc);
+	const pair = makeTypedObjectLiteral(["fn", "env"], [makeTypedIdentResolved(thunkSym, t, loc), env], t, loc);
 	pair.flags = pair.flags.incl(NodeFlag.Closure);
 	return pair;
 }
@@ -227,16 +392,17 @@ function jsArityAdapter(d: HiddenStdConvData, paramSyms: Symbol[], ctx: Transfor
 	const sourceParam = newLoweredSym(ctx, SymbolKind.Parameter, "source", source.nodeType);
 	const thunkParams: Symbol[] = [sourceParam];
 	for (const sym of paramSyms) thunkParams.push(sym);
-	const thunkSym = adapterThunk(ctx, freshTemp(ctx, "arity"), thunkParams, makeTypedIdentResolved(sourceParam, source.nodeType, loc), d, adapterDecls, loc);
+	const call = d.convExpr.data as CallExprData;
+	const slotReturn = d.convType.typeReturn != null ? d.convType.typeReturn : voidType();
+	const thunkSym = adapterThunk(ctx, freshTemp(ctx, "arity"), thunkParams, makeTypedIdentResolved(sourceParam, source.nodeType, loc), call.arguments, d.convExpr.nodeType!, slotReturn, adapterDecls, loc);
 	const adapted = makeCall(runtimeRef("msClosureAdapt", loc), [source, makeTypedIdentResolved(thunkSym, thunkSym.symbolType, loc)], loc);
 	adapted.nodeType = d.convType;
 	return adapted;
 }
 
-function adapterThunk(ctx: TransformContext, name: string, params: Symbol[], callee: Node, d: HiddenStdConvData, adapterDecls: Node[], loc: SourceLocation): Symbol {
-	const adapted = makeCall(callee, (d.convExpr.data as CallExprData).arguments, loc);
-	adapted.nodeType = d.convExpr.nodeType;
-	const slotReturn = d.convType.typeReturn != null ? d.convType.typeReturn : voidType();
+function adapterThunk(ctx: TransformContext, name: string, params: Symbol[], callee: Node, args: Node[], callType: Type, slotReturn: Type, adapterDecls: Node[], loc: SourceLocation): Symbol {
+	const adapted = makeCall(callee, args, loc);
+	adapted.nodeType = callType;
 	const body = makeBlock([slotReturn.kind == TypeKind.Void ? makeExprStmt(adapted, loc) : makeReturn(adapted, loc)], loc);
 	const paramTypes: string[] = [];
 	const types: Type[] = [];

@@ -487,6 +487,8 @@ export enum NodeFlag {
 	WritesOperand, // transform: a call that replaced a compound assignment or a step and writes its first argument in place
 	PlainRelease,  // analyzer: this `new` runs a constructor and its class takes the plain decref, so a raise in the constructor releases the half-built object with it
 	DirectMethod,  // checker: this method value names the parent's method itself, so no override stands in for it
+	Rebound,       // checker: this call runs the method its callee names on its first argument, `m.call(o, …)`; with Bound, `m.bind(o)` is the call
+	Bound,         // checker: this Rebound call makes a new function value on its argument instead of calling
 }
 
 // ===== Node Kind Enum =====
