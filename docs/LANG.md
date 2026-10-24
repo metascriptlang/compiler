@@ -821,19 +821,38 @@ body. Not covered: an `abstract` property, since a subclass cannot redeclare an 
 
 ### Interfaces
 
-Interfaces describe reference-shaped data. The current body syntax declares fields; use a
-function-typed field when the shape carries callable behavior.
+Interfaces are **reference types** — heap-allocated, reference-counted via DRC. They work identically across JS and C backends. A method signature is the function-typed property of the same name (see below).
 
 ```typescript
-interface Shape { area: () => number; }
-const shape: Shape = { area: () => 4 };
-console.log(shape.area());
+// Data shape (fields only)
+interface Point {
+    x: number;
+    y: number;
+    label?: string;        // Optional property
+}
+
+// Behavioral contract (with methods)
+interface Shape {
+    area(): number;
+    perimeter(): number;
+}
+
+// Both (fields + methods)
+interface ISerializable {
+    id: string;
+    serialize(): string;
+}
+
+// Extends
+interface Circle extends Shape {
+    radius: number;
+}
+
+// Construction — object literals (heap-allocated, reference-counted)
+const p: Point = { x: 1.0, y: 2.0 };
 ```
 
-A TS-style method signature (`interface Shape { area(): number; }`) was refused with
-`Parse: Expected field name in interface at line 1` on installed binary/support `56ad1fdf80f`;
-the function-field control above passed `msc check`. This is an unsupported syntax shape,
-not proof of runtime dispatch parity or a decision to keep the TS incompatibility.
+**Method signatures**: `onPress(): void` means exactly `onPress: () => void`, and `label?(n: int32): string` means `label?: (n: int32) => string`: one member with a function type, so layout, calls, assignability and optional narrowing are the property's. A handler is a function value in the literal, `{ onPress: () => { ... } }`; parameters compare strictly, as for the property, so `f(e: Ev): void` refuses `(e: MouseEv) => ...` (`parameter 'e' takes MouseEv, but the expected function passes it Ev`). Refused at the declaration: a generic signature (`m<T>(x: T): T`), two signatures of one name, a signature and a property of one name, a signature without a return type, `function m(): T`, and any signature in a `struct`. A class method does not satisfy such a member, because the member is a field of the instance; write the class's member as the property `onPress = () => ...`. Object-literal method shorthand `{ onPress() { ... } }` is not parsed. Measured 2026-10-25 on C and `--target=js` (corpus `interfaceMethodSignature`, handoff `interfaceMethodSignature`): `interface Props { onPress(): void; label?(n: int32): string; }` with `const p: Props = { onPress: () => { console.log("x"); } }; p.onPress();` prints `x`; a `Shape { area(): number; perimeter(): number; }` extended by `Circle` is built by the literal `{ radius: 2, area: () => 12.5, perimeter: () => 6.25 }`; `class Sq implements Shape { area(): number { return 4; } }` is `Class 'Sq' incorrectly implements interface 'Shape': property 'area' is missing in 'Sq'`. Not measured on the Raiser.
 
 **Optional fields**: `label?: string` desugars to `label: (string) | null` — omitting the field at construction stores `null`, and a null check narrows back to the base type (verified 2026-08-13, corpus `015-optionalFieldNull`, C+JS):
 
