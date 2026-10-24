@@ -233,6 +233,7 @@ import "./enumConversionRange";
 import "./distinctConversionRange";
 import "./deferBlockCheck";
 import "./jumpLabelCheck";
+import "./methodRebindCheck";
 import "./forOfPattern";
 import "./viewBorrows";
 import "./viewBorrowPaths";
