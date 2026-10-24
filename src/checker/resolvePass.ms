@@ -3242,6 +3242,10 @@ function variantSymbol(aliasSym: Symbol, body: Type): Symbol {
 	return v;
 }
 
+export function declAnnotationLocation(node: Node, d: VariableDeclData): SourceLocation {
+	return node.typeExpr != null ? node.typeExpr.location : d.nameLocation;
+}
+
 function resolveVariable(ctx: CheckerContext, node: Node): void {
 	const d = node.data as VariableDeclData;
 	if (d.declType != "") {
@@ -3252,7 +3256,8 @@ function resolveVariable(ctx: CheckerContext, node: Node): void {
 		// Mirrors resolveExtern below; Shaping machinery handles forward aliases.
 		const sym = lookupSymbol(ctx.table, d.declName);
 		if (sym != null && isUnresolvedType(sym.symbolType)) {
-			sym.symbolType = annotatedType(d.declType, node.typeExpr, ctx, node.location.line, node.location.column);
+			const at = declAnnotationLocation(node, d);
+			sym.symbolType = annotatedType(d.declType, node.typeExpr, ctx, at.line, at.column);
 		}
 		return;
 	}
