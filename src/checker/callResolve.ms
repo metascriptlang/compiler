@@ -7146,7 +7146,7 @@ export function checkMemberExpr(ctx: CheckerContext, node: Node, expectedType: T
 		}
 		const engineVirtual = resolveEngineNodeVirtualProp(ctx, resolvedObjType, d.property, node);
 		if (engineVirtual != null) return engineVirtual;
-		const vecRefused = ctx.extensionRegistry != null && !suppressDynWrite ? findVecRefusedExt(findAllExtensionsByName(ctx.extensionRegistry, d.property), resolvedObjType) : null;
+		const vecRefused = ctx.extensionRegistry != null && !suppressDynWrite && !isStaticClassAccess ? findVecRefusedExt(findAllExtensionsByName(ctx.extensionRegistry, d.property), resolvedObjType) : null;
 		if (vecRefused != null) {
 			addError(ctx, vecRefusalMessage(vecRefused, d.property, resolvedObjType), node.location.line, node.location.column);
 		} else if (!suppressDynWrite) {
