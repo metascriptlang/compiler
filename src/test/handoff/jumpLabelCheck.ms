@@ -6,18 +6,24 @@ const breakMessage = "A 'break' statement can only jump to a label of an enclosi
 const continueMessage = "A 'continue' statement can only jump to a label of an enclosing iteration statement";
 const crossMessage = "Jump target cannot cross function boundary";
 
-test "a break label no statement carries is refused on every backend" {
-	assert refusedOnEveryBackend("function f(): void {\n\twhile (true) { break nope; }\n}", breakMessage) == "";
-	assert refusedOnEveryBackend("function f(): void {\n\ta: while (true) { break b; }\n}", breakMessage) == "";
+test "an unknown break label inside a function is refused as crossing the function boundary" {
+	assert refusedOnEveryBackend("function f(): void {\n\twhile (true) { break nope; }\n}", crossMessage) == "";
+	assert refusedOnEveryBackend("function f(): void {\n\ta: while (true) { break b; }\n}", crossMessage) == "";
 }
 
-test "a continue label no statement carries is refused on every backend" {
-	assert refusedOnEveryBackend("function f(): void {\n\twhile (true) { continue nope; }\n}", continueMessage) == "";
-	assert refusedOnEveryBackend("function f(): void {\n\ta: for (const x of [1]) { continue b; }\n}", continueMessage) == "";
+test "an unknown continue label inside a function is refused as crossing the function boundary" {
+	assert refusedOnEveryBackend("function f(): void {\n\twhile (true) { continue nope; }\n}", crossMessage) == "";
+	assert refusedOnEveryBackend("function f(): void {\n\ta: for (const x of [1]) { continue b; }\n}", crossMessage) == "";
+}
+
+test "an unknown label at module level names the enclosing statement" {
+	assert refusedOnEveryBackend("while (true) { break nope; }", breakMessage) == "";
+	assert refusedOnEveryBackend("while (true) { continue nope; }", continueMessage) == "";
 }
 
 test "a label that closed with its loop is no longer in scope" {
-	assert refusedOnEveryBackend("function f(): void {\n\ta: while (true) { break; }\n\twhile (true) { break a; }\n}", breakMessage) == "";
+	assert refusedOnEveryBackend("function f(): void {\n\ta: while (true) { break; }\n\twhile (true) { break a; }\n}", crossMessage) == "";
+	assert refusedOnEveryBackend("a: while (true) { break; }\nwhile (true) { break a; }", breakMessage) == "";
 }
 
 test "a jump may not cross a function boundary to reach its label" {

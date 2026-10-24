@@ -630,13 +630,10 @@ function checkContinueStmt(ctx: CheckerContext, node: Node): void {
 }
 
 function checkJumpLabel(ctx: CheckerContext, node: Node, label: string, unknownMessage: string): void {
-	let outside = false;
 	for (let i = ctx.jumpLabels.length - 1; i >= 0; i -= 1) {
-		if (ctx.jumpLabels[i] != label) continue;
-		if (ctx.jumpOwners[i] == ctx.currentFunction) return;
-		outside = true;
+		if (ctx.jumpLabels[i] == label && ctx.jumpOwners[i] == ctx.currentFunction) return;
 	}
-	addError(ctx, outside ? "Jump target cannot cross function boundary" : unknownMessage, node.location.line, node.location.column);
+	addError(ctx, ctx.currentFunction != null ? "Jump target cannot cross function boundary" : unknownMessage, node.location.line, node.location.column);
 }
 
 function checkStmtKind(ctx: CheckerContext, node: Node): void {
