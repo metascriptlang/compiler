@@ -120,7 +120,19 @@ function msUnionWrapMaybe(v: unknown, tag: int32): unknown {
 
 @compilerFunc
 function msClosureSame(a: unknown, b: unknown): boolean {
-	@emit(`let x = ${a}; let y = ${b}; while (typeof x === "function" && x.$adaptee !== undefined) x = x.$adaptee; while (typeof y === "function" && y.$adaptee !== undefined) y = y.$adaptee; return x === y;`);
+	@emit(`let x = ${a}; let y = ${b}; while (typeof x === "function" && x.$adaptee !== undefined) x = x.$adaptee; while (typeof y === "function" && y.$adaptee !== undefined) y = y.$adaptee; return x === y || (typeof x === "function" && typeof y === "function" && x.$method !== undefined && x.$method === y.$method);`);
+	unreachable;
+}
+
+@compilerFunc
+function msMethodValue(receiver: unknown, name: string): unknown {
+	@emit(`const method = ${receiver}[${name}]; if (typeof method !== "function") throw new Error("internal: method value '" + ${name} + "' is not a method of its receiver"); let key = method.$methodKey; if (key === undefined) { key = Symbol(); Object.defineProperty(method, "$methodKey", { value: key }); } let bound = ${receiver}[key]; if (bound === undefined) { bound = method.bind(${receiver}); bound.$method = method; Object.defineProperty(${receiver}, key, { value: bound }); } return bound;`);
+	unreachable;
+}
+
+@compilerFunc
+function msSuperMethodValue(receiver: unknown, method: unknown): unknown {
+	@emit(`if (typeof ${method} !== "function") throw new Error("internal: a parent method value is not a method"); let key = ${method}.$methodKey; if (key === undefined) { key = Symbol(); Object.defineProperty(${method}, "$methodKey", { value: key }); } let bound = ${receiver}[key]; if (bound === undefined) { bound = ${method}.bind(${receiver}); bound.$method = ${method}; Object.defineProperty(${receiver}, key, { value: bound }); } return bound;`);
 	unreachable;
 }
 

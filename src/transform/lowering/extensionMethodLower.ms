@@ -92,7 +92,7 @@ function namespaceOf(receiver: Node): Node | null {
 
 // A static method of a class read through a namespace stays a read through that
 // namespace: on split ES modules a bare name would import the module statically.
-function staticCallee(receiver: Node, sym: Symbol, loc: SourceLocation): Node {
+export function staticCallee(receiver: Node, sym: Symbol, loc: SourceLocation): Node {
 	const ns = namespaceOf(receiver);
 	if (ns == null) return makeTypedIdentResolved(sym, null, loc);
 	const callee = makeMember(ns, sym.name, loc);

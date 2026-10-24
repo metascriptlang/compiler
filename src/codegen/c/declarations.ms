@@ -142,7 +142,8 @@ function genFunctionDecl(g: CGen, node: Readonly<Node>, exported: boolean, inlin
 	const isPublicLinkage = isExported || isExternFn || isDrcHookFn || isGenericInstance || isTypeBound || hcrCoreCallable;
 	const linkage = isPublicLinkage ? "" : (sym != null ? "MS_LIB_PRIVATE " : "static ");
 	const outOfLine = sym != null && hasFlag(sym, SymbolFlag.NoInline) ? "__attribute__((noinline)) " : "";
-	const prefix = inlineCopy ? "static inline " : exportPrefix + outOfLine + linkage;
+	const coalesced = d.fnFlags.indexOf("weak", 0) >= 0 ? "__attribute__((weak)) " : "";
+	const prefix = inlineCopy ? "static inline " : exportPrefix + outOfLine + coalesced + linkage;
 
 	// Emit prototype to ProcHeaders — NRVO functions return void (skip if already forward-declared)
 	const actualRetType = nrvo ? "void" : cRetType;
