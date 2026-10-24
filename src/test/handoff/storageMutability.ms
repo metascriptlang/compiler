@@ -53,8 +53,8 @@ test "a mutating array method writes the value storage of its receiver" {
 	assert !js.startsWith("ERROR:"), js;
 }
 
-test "an array receiver declared T[] writes the value storage it is called on, Vec<T> only reads it" {
-	const head = "struct Bag { items: Vec<int32>; }\nclass C { n: int32 = 1; }\nfunction zero(this arr: int32[]): void { arr[0] = 0; }\nfunction firstOf<T>(this arr: Vec<T>): T { return arr[0]; }\n";
+test "an array receiver declared Span<T> writes the value storage it is called on, Vec<T> only reads it" {
+	const head = "struct Bag { items: Vec<int32>; }\nclass C { n: int32 = 1; }\nfunction zero(this arr: Span<int32>): void { arr[0] = 0; }\nfunction firstOf<T>(this arr: Vec<T>): T { return arr[0]; }\n";
 	const refused = [
 		"const v: Vec<int32> = [1, 2]; v.zero();",
 		"const bag: Bag = { items: [1] }; bag.items.zero();",
@@ -64,7 +64,7 @@ test "an array receiver declared T[] writes the value storage it is called on, V
 		const source = head + `function run(): void { ${body} } run();`;
 		const c = compileToCWithStd(source);
 		const js = compileProjectToJSWithStd([{ entryPath: "test/receiver.ms", entrySource: source }], "test/receiver.ms");
-		assert !c.ok && c.error.contains("cannot mutate") && c.error.contains("with 'zero'") && c.error.contains("is const (use 'let')"), body;
+		assert !c.ok && c.error.contains("cannot view") && c.error.contains("as a writable Span") && c.error.contains("is const (use 'let')"), body;
 		assert js.startsWith("ERROR:") && js.contains("is const (use 'let')"), body;
 	}
 	const param = head + "function relay(v: Vec<int32>): void { v.zero(); }";
@@ -84,6 +84,31 @@ test "an array receiver declared T[] writes the value storage it is called on, V
 	const js = compileProjectToJSWithStd([{ entryPath: "test/receiver.ms", entrySource: legal }], "test/receiver.ms");
 	assert !js.startsWith("ERROR:"), js;
 }
+
+test "a value Vec<T> is refused where the receiver is a heap T[] written in MetaScript" {
+	const head = "struct Bag { items: Vec<int32>; }\nclass Keeper { a: int32[]; constructor(a: int32[]) { this.a = a; } }\nfunction zero(this arr: int32[]): void { arr[0] = 0; }\nfunction keep(this arr: int32[]): Keeper { return new Keeper(arr); }\nfunction keepAll<T>(this arr: T[]): T[] { return arr; }\nfunction* valuesOf<T>(this arr: T[]): Iterator<T> { for (let i = 0; i < arr.length; i += 1) yield arr[i]; }\n";
+	const refused = [
+		"let v: Vec<int32> = [1, 2]; v.zero();",
+		"let bag: Bag = { items: [1] }; bag.items.zero();",
+		"let v: Vec<int32> = [1, 2]; v.keep();",
+		"let bag: Bag = { items: [1] }; bag.items.keep();",
+		"let v: Vec<int32> = [1, 2]; v.keepAll();",
+		"let v: Vec<int32> = [1, 2]; for (const x of v.valuesOf()) console.log(x);",
+	];
+	for (const body of refused) {
+		const source = head + `function run(): void { ${body} } run();`;
+		const c = compileToCWithStd(source);
+		const js = compileProjectToJSWithStd([{ entryPath: "test/receiver.ms", entrySource: source }], "test/receiver.ms");
+		assert !c.ok && c.error.contains("' takes a heap array receiver (") && c.error.contains("cannot take the value Vec<int32>") && c.error.contains("'this arr: Vec<T>' to read") && c.error.contains("'this arr: Span<T>' to write elements") && c.error.contains("'this ref arr: Vec<T>' to resize"), body;
+		assert js.startsWith("ERROR:") && js.contains("takes a heap array receiver"), body;
+	}
+	const legal = head + "function run(): void { const shared: int32[] = [3, 4]; shared.zero(); shared.keep(); shared.keepAll(); for (const x of shared.valuesOf()) console.log(x); } run();";
+	const c = compileToCWithStd(legal);
+	assert c.ok, c.ok ? "" : c.error;
+	const js = compileProjectToJSWithStd([{ entryPath: "test/receiver.ms", entrySource: legal }], "test/receiver.ms");
+	assert !js.startsWith("ERROR:"), js;
+}
+
 
 test "a ref array receiver is the write a ref argument is, through every field path of a const" {
 	const head = "struct Inner { columns: Vec<string>; n: int32; }\nstruct Account { name: string; columns: Vec<string>; inner: Inner; }\nclass Box { items: Vec<string> = []; }\nfunction grow(this ref v: Vec<string>): void { v.push(\"x\"); }\nfunction bump(this ref i: Inner): void { i.n = i.n + 1; }\nconst accounts: Account = { name: \"a\", columns: [\"id\"], inner: { columns: [\"id\"], n: 1 } };\n";
