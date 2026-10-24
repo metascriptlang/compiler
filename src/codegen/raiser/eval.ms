@@ -3751,3 +3751,11 @@ test "engine: taking an element out reads it and stores the typed zero in its sl
 	const vm = evalVM(takeProbe);
 	assert vm.error == "" && vm.output == "720 727\n", `${vm.error} ${vm.output}`;
 }
+
+test "registers: the temporaries of a statement in a block are reusable by the next" {
+	let steps = "";
+	for (let i = 0; i < 300; i += 1) steps = steps + "t = t + one(1) + one(2) + one(3) + one(4) + one(5) + one(6) + one(7) + one(8);";
+	const flat = evalFull("function one(n: int64): int64 { return n; } function run(): int64 { let t: int64 = 0; { " + steps + " } return t; } return run();");
+	assert flat.lastError == "", flat.lastError;
+	assert flat.lastResult.intVal == 10800;
+}
