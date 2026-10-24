@@ -3099,6 +3099,7 @@ function checkReturnStmt(ctx: CheckerContext, node: Node): void {
 		checkExpr(ctx, d.argument, returnExpected);
 		if (returnsFromAsyncBody(ctx)) d.argument = awaitReturnedThenable(ctx, awaitReturnedPromise(ctx, d.argument, returnExpected));
 	}
+	if (!errSentinel && returnExpected == null && ctx.matchExprDepth == 0 && d.argument != null) refuseUninstantiatedGenericValue(ctx, d.argument);
 	const retType = d.argument != null ? d.argument.nodeType : null;
 	if (retType != null && isAffineAwaitable(retType) && d.argument.kind == NodeKind.Identifier && d.argument.resolvedSym != null) {
 		markConsumedName(ctx.affineTracker, symbolConsumeKey(d.argument.resolvedSym!));

@@ -1,6 +1,6 @@
 // Checker - call, apply and bind on a method hold the receiver's class as the method's `this` and check the rest like a call
 
-import { compileToC, compileToJS, refusedOnEveryBackend } from "../helpers";
+import { compileToC, compileToJS, compileToJSWithStd, refusedOnEveryBackend } from "../helpers";
 
 const classes = "class Counter {\n\tn: number = 3;\n\ttick(): number { return this.n; }\n\tadd(a: number, b: number): number { return this.n + a + b; }\n\tstatic make(k: number): Counter { return new Counter(); }\n}\nclass Other { m: number = 1; }\n";
 const thisMessage = "The 'this' context of type 'Other' is not assignable to method's 'this' of type 'Counter'.";
@@ -54,6 +54,23 @@ test "a generic function read as a value needs a destination that binds its type
 	assert refusedOnEveryBackend(generic + "\tconst f = two;\n}", "cannot instantiate: 'T'") == "";
 	assert compileToC(generic + "\tconst f: (x: int32) => int32 = id;\n\tconsole.log(f(1));\n}").ok;
 	assert compileToJS(generic + "\tconst f: (x: int32) => int32 = id;\n\tconsole.log(f(1));\n}").ok;
+}
+
+function withP(generic: string, body: string): string {
+	return generic + "function main(): void {\n\tconst p = new P();\n" + body + "\n}";
+}
+
+test "a generic function or method read with no destination is refused in an array literal, an untyped let and an inferred return" {
+	const generic = "function id<T>(x: T): T { return x; }\nfunction apply<F>(f: F): F { return f; }\nclass P {\n\tpick<U>(u: U): U { return u; }\n}\n";
+	assert refusedOnEveryBackend(withP(generic, "\tconst g = [id];"), "cannot instantiate: 'T'") == "";
+	assert refusedOnEveryBackend(withP(generic, "\tconst g = [p.pick];"), "cannot instantiate: 'U'") == "";
+	assert refusedOnEveryBackend(withP(generic, "\tconst g = [[id]];"), "cannot instantiate: 'T'") == "";
+	assert refusedOnEveryBackend(withP(generic, "\tlet f = id;"), "cannot instantiate: 'T'") == "";
+	assert refusedOnEveryBackend(generic + "function r() { return id; }\nfunction main(): void {\n\tr();\n}", "cannot instantiate: 'T'") == "";
+	assert refusedOnEveryBackend(generic + "function main(): void {\n\tconst r = () => id;\n}", "cannot instantiate: 'T'") == "";
+	assert refusedOnEveryBackend(withP(generic, "\tconst g = apply(p.pick);"), "cannot instantiate") == "";
+	assert compileToC(withP(generic, "\tconst g: ((x: int32) => int32)[] = [id, p.pick];\n\tconsole.log(g[0](1));")).ok;
+	assert compileToJSWithStd(withP(generic, "\tconst g: ((x: int32) => int32)[] = [id, p.pick];\n\tconsole.log(g[0](1));")).ok;
 }
 
 test "call on a function value ignores a pure this argument and refuses one with effects" {

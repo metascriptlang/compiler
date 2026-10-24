@@ -1317,7 +1317,8 @@ function genericMethodRead(expr: Node): Node | null {
 }
 
 function genericFnRead(expr: Node): Symbol | null {
-	const sym = expr.kind == NodeKind.Identifier ? expr.resolvedSym : null;
+	const read = expr.kind == NodeKind.HiddenStdConv ? (expr.data as HiddenStdConvData).convExpr : expr;
+	const sym = read.kind == NodeKind.Identifier ? read.resolvedSym : null;
 	if (sym == null || sym.declNode == null || sym.declNode.kind != NodeKind.FunctionDecl || sym.instantiatedFrom != null) return null;
 	return isGenericFn((sym.declNode.data as FunctionDeclData).fnFlags) ? sym : null;
 }
@@ -1356,9 +1357,14 @@ function unboundMethodParam(read: Node, bound: UnifyBindings): string {
 
 // A generic function or method read with no destination to give its type parameters has nothing to instantiate with.
 export function refuseUninstantiatedGenericValue(ctx: CheckerContext, expr: Node): void {
+	if (expr.kind == NodeKind.ArrayLiteral) {
+		for (const element of (expr.data as ArrayLiteralData).elements) refuseUninstantiatedGenericValue(ctx, element);
+		return;
+	}
 	const free = genericFnRead(expr);
 	if (free != null) {
-		addError(ctx, "cannot instantiate: '" + extractGenericNames((free.declNode!.data as FunctionDeclData).fnFlags)[0] + "' — annotate the destination type", expr.location.line, expr.location.column);
+		const at = expr.kind == NodeKind.HiddenStdConv ? (expr.data as HiddenStdConvData).convExpr.location : expr.location;
+		addError(ctx, "cannot instantiate: '" + extractGenericNames((free.declNode!.data as FunctionDeclData).fnFlags)[0] + "' — annotate the destination type", at.line, at.column);
 		return;
 	}
 	const read = genericMethodRead(expr);
