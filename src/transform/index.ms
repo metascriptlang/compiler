@@ -56,7 +56,7 @@ import { materializeMaybeReads } from "./coercion/maybeReadMaterialize";
 import { lowerStringTruthiness, instanceFieldInitializers, lowerMovedFieldInitTruthiness } from "./coercion/stringTruthiness";
 import { eraseBrandTypes } from "./coercion/brandErase";
 import { lowerImplicitConv } from "./coercion/implicitConvLower";
-import { lowerDestructuring } from "./desugar/destructuringLower";
+import { lowerDestructuring, lowerMethodDestructuring } from "./desugar/destructuringLower";
 import { lowerObjectSpread } from "./desugar/objectSpreadLower";
 import { lowerArraySpread } from "./desugar/arraySpreadLower";
 import { lowerForLoop } from "./lowering/forLoopLower";
@@ -232,6 +232,8 @@ export function transformProgramHead(program: Node, checkerCtx: CheckerContext, 
 	if (!jsBackend) { result = planModuleTdz(result, ctx); flowLap("pass.planModuleTdz"); }
 	result = lowerBorrow(result, ctx);
 	flowLap("pass.lowerBorrow");
+	result = lowerMethodDestructuring(result, ctx);
+	flowLap("pass.lowerMethodDestructuring");
 	result = lowerImplicitConv(result, ctx);
 	flowLap("pass.lowerImplicitConv");
 	result = jsBackend ? lowerPowerAssert(result, ctx) : lowerAssert(result, ctx);
