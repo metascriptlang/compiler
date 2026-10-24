@@ -95,6 +95,7 @@ import "./callMagic";
 import "./moduleConstFold";
 import "./aggregateRelation";
 import "./annotationIdentity";
+import "./annotationDiagnosticOnce";
 import "./arithmeticRuntimeBoundary";
 import "./bindingOwnership";
 import "./callableBoundaries";
