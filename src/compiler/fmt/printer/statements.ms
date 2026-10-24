@@ -300,17 +300,23 @@ export function printWhileStmt(node: Node, options: FormatOptions): Doc {
 
 export function printForStmt(node: Node, options: FormatOptions): Doc {
 	const d = node.data as ForStmtData;
-	return docGroup([
-		docText(labelPrefix(d.forLabel) + "for ("),
-		callPrintNode(d.forInit, options),
-		docText(" "),
-		callPrintNode(d.forCondition, options),
-		docText("; "),
-		callPrintNode(d.forUpdate, options),
-		docText(")"),
-		bodyGap(d.forBody, options),
-		printBody(d.forBody, options, true),
-	]);
+	const parts: Doc[] = [docText(labelPrefix(d.forLabel) + "for (")];
+	parts.push(d.forInit != null ? callPrintNode(d.forInit, options) : docText(";"));
+	if (d.forCondition != null) {
+		parts.push(docText(" "));
+		parts.push(callPrintNode(d.forCondition, options));
+	} else if (d.forInit != null) {
+		parts.push(docText(" "));
+	}
+	parts.push(docText(";"));
+	if (d.forUpdate != null) {
+		parts.push(docText(" "));
+		parts.push(callPrintNode(d.forUpdate, options));
+	}
+	parts.push(docText(")"));
+	parts.push(bodyGap(d.forBody, options));
+	parts.push(printBody(d.forBody, options, true));
+	return docGroup(parts);
 }
 
 export function printForOfStmt(node: Node, options: FormatOptions): Doc {
