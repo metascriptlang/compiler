@@ -1,7 +1,7 @@
 // Control Flow Statements - if, while, for, break, continue, return
 
 import { TokenKind } from "../../lexer/token";
-import { Node, NodeKind, DeclKind, StringLiteralData, SwitchCaseData, SwitchStmtData, createNode, makeLoc } from "../../ast/node";
+import { Node, NodeKind, DeclKind, StringLiteralData, SwitchCaseData, SwitchStmtData, ForStmtData, createNode, makeLoc } from "../../ast/node";
 import { ParserState, current, advance, peek, isAtEnd, consumeSemicolon, hasPrecedingLineBreak, finishNode, finishAfter, takeTrailingDecls } from "../cursor";
 import { captureOptionalType, getLastTypeExpr, isIdentLike } from "../util";
 import { parseBlockStmt, parseStatement } from "./core";
@@ -99,9 +99,15 @@ export function parseWhileStmt(state: ParserState): NodeResult {
 }
 
 // ===== For Statement =====
-// syntax: for '(' (let|const) ID '=' expr ';' expr ';' expr ')' block
+// syntax: for '(' (let|const) ID '=' expr ';' expr? ';' expr? ')' block
+//       | for '(' expr? ';' expr? ';' expr? ')' block
 //       | for '(' (let|const) ID 'of' expr ')' block
 //       | for '(' (let|const) ID 'in' expr ')' block
+
+function parseForClause(state: ParserState, terminator: TokenKind): NodeResult {
+	if (current(state).kind == terminator) return Result.ok(null as unknown as Node);
+	return parseExpressionFromState(state);
+}
 
 export function parseForStmt(state: ParserState): NodeResult {
 	const forToken = current(state);
@@ -234,13 +240,13 @@ export function parseForStmt(state: ParserState): NodeResult {
 		}
 
 		advance(state);
-		const cond = try parseExpressionFromState(state);
+		const cond = try parseForClause(state, TokenKind.Semicolon);
 		if (current(state).kind != TokenKind.Semicolon) {
 			return Result.err(`Expected ';' after for condition at line ${current(state).line}`);
 		}
 
 		advance(state);
-		const update = try parseExpressionFromState(state);
+		const update = try parseForClause(state, TokenKind.RParen);
 		if (current(state).kind != TokenKind.RParen) {
 			return Result.err(`Expected ')' after for clauses at line ${current(state).line}`);
 		}
@@ -255,23 +261,26 @@ export function parseForStmt(state: ParserState): NodeResult {
 		}, forToken));
 	}
 
-	// C-style for with expression init: for (i = 0; ...)
-	const exprInitToken = current(state);
-	const exprInit = try parseExpressionFromState(state);
-	const exprInitNode = createNode(NodeKind.ExprStmt, { expr: exprInit }, exprInitToken);
-	finishNode(state, exprInitNode);
+	// C-style for with expression init: for (i = 0; ...), each clause optional
+	let exprInitNode: Node = null as unknown as Node;
+	if (current(state).kind != TokenKind.Semicolon) {
+		const exprInitToken = current(state);
+		const exprInit = try parseExpressionFromState(state);
+		exprInitNode = createNode(NodeKind.ExprStmt, { expr: exprInit }, exprInitToken);
+		finishNode(state, exprInitNode);
+	}
 	if (current(state).kind != TokenKind.Semicolon) {
 		return Result.err(`Expected ';' after for init at line ${current(state).line}`);
 	}
 
 	advance(state);
-	const exprCond = try parseExpressionFromState(state);
+	const exprCond = try parseForClause(state, TokenKind.Semicolon);
 	if (current(state).kind != TokenKind.Semicolon) {
 		return Result.err(`Expected ';' after for condition at line ${current(state).line}`);
 	}
 
 	advance(state);
-	const exprUpdate = try parseExpressionFromState(state);
+	const exprUpdate = try parseForClause(state, TokenKind.RParen);
 	if (current(state).kind != TokenKind.RParen) {
 		return Result.err(`Expected ')' after for clauses at line ${current(state).line}`);
 	}
@@ -680,6 +689,18 @@ test "an empty case stacks its labels onto the next case" {
 
 test "switch return" { assert programOk("function f(x) { switch (x) { case 1: return \"one\"; default: return \"other\"; } }"); }
 // For-in
+test "an empty for initializer leaves forInit null" {
+	const f = stmtAt("for (; i < 3; i += 1) {}", 0).data as ForStmtData;
+	assert f.forInit == null && f.forCondition != null && f.forUpdate != null;
+}
+
+test "an empty for condition and update leave both null after a declaration" {
+	const f = stmtAt("for (let c = 0; ; ) {}", 0).data as ForStmtData;
+	assert f.forInit != null && f.forCondition == null && f.forUpdate == null;
+}
+
+test "for with every clause empty parses" { assert stmtKind("for (;;) {}") == NodeKind.ForStmt; }
+
 test "for-in const" { assert stmtKind("for (const key in obj) {}") == NodeKind.ForInStmt; }
 
 test "for-in let" { assert programOk("for (let k in obj) { console.log(k); }"); }
