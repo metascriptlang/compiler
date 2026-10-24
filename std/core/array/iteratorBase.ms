@@ -1,3 +1,4 @@
+@builtin("IteratorResult")
 export struct IteratorResult<T> {
 	value: T;
 	done: boolean;
