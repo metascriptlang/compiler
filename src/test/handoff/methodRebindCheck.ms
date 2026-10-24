@@ -48,6 +48,14 @@ test "a generic method read as a value needs a destination that binds its type p
 	assert compileToC(generic + "\tconst f: (u: int32) => int32 = p.pick;\n\tconsole.log(f(1));\n}").ok;
 }
 
+test "a generic function read as a value needs a destination that binds its type parameters" {
+	const generic = "function id<T>(x: T): T { return x; }\nfunction two<T, U>(x: T): U { throw new Error(\"x\"); }\nfunction main(): void {\n";
+	assert refusedOnEveryBackend(generic + "\tconst f = id;\n}", "cannot instantiate: 'T' — annotate the destination type") == "";
+	assert refusedOnEveryBackend(generic + "\tconst f = two;\n}", "cannot instantiate: 'T'") == "";
+	assert compileToC(generic + "\tconst f: (x: int32) => int32 = id;\n\tconsole.log(f(1));\n}").ok;
+	assert compileToJS(generic + "\tconst f: (x: int32) => int32 = id;\n\tconsole.log(f(1));\n}").ok;
+}
+
 test "call on a function value ignores a pure this argument and refuses one with effects" {
 	const f = "\tconst f = (x: number): number => x + 1;\n";
 	assert compileToC(inMain(f + "\tconsole.log(f.call(a, 1));")).ok;
