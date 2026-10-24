@@ -699,13 +699,23 @@ Instance: receiver prepended as first arg at call site. Static: receiver strippe
 
 An extension on an actor is a free function on the caller's side, not a message: `a.describe()` for `function describe(this a: A): string` is a `string` with no `await`, its body reaches the actor only through its messages (a field read there is refused), and an `async` one is `Promise<T>` as declared. Measured 2026-10-31 on C, `--danger`, JS and ESM (corpus `actorExtensionIsCallerSide`, handoff `actorFieldIsolation`): `a.describe()` prints `A ext` and `b.describe()` on a second actor prints `B ext`; the Raiser has no actors.
 
-An array receiver says whether the method writes. `this arr: T[]` may write the array (`push`,
-`arr[i] = …`), so a value `Vec<T>` reaches it only from a writable place: a `const`, a value parameter
-or a `for..of` binding is refused (`cannot mutate 'v' with 'zero' — 'v' is const (use 'let')`), and a
-`Readonly<T[]>` is refused as a read-only view (PARALOCK E24). `this arr: Vec<T>` only reads and takes
-a `T[]`, a `Vec<T>` and a `Readonly<T[]>` alike; the std array readers (`indexOf`, `includes`, `join`,
-`slice`, `at`, `concat`, `map`, …) are declared that way. Measured 2026-10-05 on C, JS and Raiser
-(corpus `arrayReaderReceivers`, handoff `storageMutability`).
+An array receiver says what the method does with the array, and a value `Vec<T>` (no RC header) never
+reaches a body that could keep it:
+
+| receiver written in MetaScript | takes | body may |
+|---|---|---|
+| `this arr: Vec<T>` | `Vec<T>`, `T[]`, `Readonly<T[]>` | read |
+| `this arr: Span<T>` | `Vec<T>`, `T[]` (a `const` Vec is refused: `cannot view 'v' as a writable Span`) | write elements; cannot store or capture the view |
+| `this ref arr: Vec<T>` | `Vec<T>` local or struct field, `T[]` local or class field (a `const` is refused: `cannot pass 'v' to a 'ref' parameter`) | resize (`push`, `pop`, `splice`); cannot store or capture it |
+| `this arr: T[]` | `T[]` only | keep (store, capture, return) |
+
+A `Vec<T>` called on a `this arr: T[]` function is a checker error naming the three forms above. An
+`extern function … this arr: T[] … from "&…"` (std's `push`, `pop`, native `sort`) borrows the array for
+the call and never keeps it, so it takes a `Vec<T>` too. The std array readers (`indexOf`, `includes`,
+`join`, `slice`, `at`, `concat`, `map`, …) are `Vec<T>`, the element-wise mutators (`sort`, `reverse`,
+`fill`) are `Span<T>`, the resizers (`shift`, `splice`, `shrink`, `setLength`) are `this ref arr: Vec<T>`.
+Measured 2026-10-25 on C and JS (corpus `arrayMutatorReceiverShapes`, `refVecReceiverOnHeapArray`,
+`arrayReaderReceivers`, handoff `storageMutability`); not measured on Raiser.
 
 ### Classes
 ```typescript
