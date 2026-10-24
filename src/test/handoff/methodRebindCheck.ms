@@ -31,9 +31,21 @@ test "call needs a this argument and apply an array literal" {
 	assert refusedOnEveryBackend(inMain("\tconst xs = [1, 2];\n\tconsole.log(a.add.apply(a, xs));"), "'apply' takes its arguments as an array literal") == "";
 }
 
-test "bind with leading arguments and bind of a function value are refused by name" {
-	assert refusedOnEveryBackend(inMain("\tconsole.log(a.add.bind(a, 1));"), "partial application) is not supported") == "";
-	assert refusedOnEveryBackend(inMain("\tconst f = (x: number): number => x;\n\tconsole.log(f.bind(a));"), "'bind' on a function value is not supported") == "";
+test "bind checks its leading arguments like a call and keeps the parameters they leave" {
+	assert refusedOnEveryBackend(inMain("\tconsole.log(a.add.bind(a, 1, 2, 3));"), "Too many arguments to 'add'") == "";
+	assert refusedOnEveryBackend(inMain("\tconsole.log(a.add.bind(a, \"x\"));"), "Argument type mismatch in 'add' arg 0") == "";
+	const f = "\tconst f = (x: number, y: string): number => x;\n";
+	assert refusedOnEveryBackend(inMain(f + "\tconsole.log(f.bind(a, 1, 2));"), "Argument type mismatch in 'f' arg 1") == "";
+	assert refusedOnEveryBackend(inMain(f + "\tconsole.log(f.bind(a, 1)(2));"), "Argument type mismatch") == "";
+	assert compileToC(inMain(f + "\tconsole.log(f.bind(a, 1)(\"s\"));")).ok;
+}
+
+test "a generic method read as a value needs a destination that binds its type parameters" {
+	const generic = "class P {\n\tpick<U>(u: U): U { return u; }\n\tpair<U, V>(u: U): U { return u; }\n}\nfunction main(): void {\n\tconst p = new P();\n";
+	assert refusedOnEveryBackend(generic + "\tconst f = p.pick;\n}", "cannot instantiate: 'U' — annotate the destination type") == "";
+	assert refusedOnEveryBackend(generic + "\tconst f: (u: int32) => int32 = p.pair;\n}", "cannot instantiate: 'V'") == "";
+	assert refusedOnEveryBackend(generic + "\tconst f = p.pick.bind(p);\n}", "'bind' on the generic method 'pick' is not supported") == "";
+	assert compileToC(generic + "\tconst f: (u: int32) => int32 = p.pick;\n\tconsole.log(f(1));\n}").ok;
 }
 
 test "call on a function value ignores a pure this argument and refuses one with effects" {

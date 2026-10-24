@@ -1879,6 +1879,7 @@ export function isPureRead(node: Node): boolean {
 
 function methodDeclOfSym(sym: Symbol | null): MethodDeclData | null {
 	let decl = sym != null ? sym.declNode : null;
+	if (sym != null && sym.instantiatedFrom != null && (decl == null || decl.kind != NodeKind.MethodDecl)) decl = sym.instantiatedFrom.declNode;
 	while (decl != null) {
 		if (decl.kind == NodeKind.ExportDecl) decl = (decl.data as ExportDeclData).exportedDecl;
 		else if (decl.kind == NodeKind.DecoratedDecl) decl = (decl.data as DecoratedDeclData).decoratedNode;
@@ -1915,13 +1916,7 @@ function rebindArguments(ctx: CheckerContext, node: Node, mode: string, args: No
 		return null;
 	}
 	if (mode == "call") return args;
-	if (mode == "bind") {
-		if (args.length > 1) {
-			addError(ctx, "'bind' with leading arguments (partial application) is not supported: bind only the 'this' argument and call the result", args[1].location.line, args[1].location.column);
-			return null;
-		}
-		return args;
-	}
+	if (mode == "bind") return args;
 	if (args.length > 2 || (args.length == 2 && args[1].kind != NodeKind.ArrayLiteral)) {
 		addError(ctx, "'apply' takes its arguments as an array literal: '.apply(o, [a, b])'", args[args.length - 1].location.line, args[args.length - 1].location.column);
 		return null;
@@ -1931,21 +1926,48 @@ function rebindArguments(ctx: CheckerContext, node: Node, mode: string, args: No
 	return list;
 }
 
+// The leading arguments of `bind` stand in for the first parameters of the method or function: each is
+// checked against its parameter as a call would, and the value is a function of the parameters left.
+function bindLeading(ctx: CheckerContext, name: string, lead: Node[], stripped: Type, at: Node): Type | null {
+	if (lead.length > stripped.typeChildren.length) {
+		addError(ctx, "Too many arguments to '" + name + "'", at.location.line, at.location.column);
+		return null;
+	}
+	for (let i = 0; i < lead.length; i += 1) {
+		const param = stripped.typeChildren[i];
+		callCheckExpr(ctx, lead[i], param);
+		const given = lead[i].nodeType;
+		if (given != null && slotRefuses(given, param)) {
+			addError(ctx, "Argument type mismatch in '" + name + "' arg " + String(i) + ": got " + typeDisplayName(given) + ", expected " + typeDisplayName(param), lead[i].location.line, lead[i].location.column);
+			return null;
+		}
+		lead[i] = fitNode(ctx, lead[i], param, given != null ? given : param);
+	}
+	const left = createFunction(stripped.typeChildren.slice(lead.length), stripped.typeNames.slice(lead.length), stripped.typeReturn);
+	const remaining = getMinArity(stripped) - lead.length;
+	setMinArity(left, remaining > 0 ? remaining : 0);
+	return closureStorageType(left);
+}
+
 function checkRebind(ctx: CheckerContext, node: Node, subject: Node, expectedType: Type | null): Type {
 	const d = node.data as CallExprData;
 	const mode = (d.callee.data as MemberExprData).property;
 	const args = rebindArguments(ctx, node, mode, d.arguments);
 	if (args == null) return errorType();
 	const thisArg = args[0];
-	const sym = subject.resolvedSym;
+	let sym = subject.resolvedSym;
+	const calleeName = subject.kind == NodeKind.MemberExpr ? (subject.data as MemberExprData).property : "";
 	const method = subject.kind == NodeKind.MemberExpr ? methodDeclOfSym(sym) : null;
 	if (method == null && subject.kind == NodeKind.MemberExpr && sym != null && sym.symbolKind == SymbolKind.Function) {
-		addError(ctx, "'" + mode + "' on '" + (subject.data as MemberExprData).property + "' is not supported: it is a method of a generic class, an extension or a built-in function", node.location.line, node.location.column);
+		addError(ctx, "'" + mode + "' on '" + calleeName + "' is not supported: it is an extension or a built-in function", node.location.line, node.location.column);
 		return errorType();
 	}
 	if (method != null && isGenericFn(method.methodFlags)) {
-		addError(ctx, "'" + mode + "' on the generic method '" + (subject.data as MemberExprData).property + "' is not supported: a method value has no type arguments; call it through an arrow function", node.location.line, node.location.column);
-		return errorType();
+		const receiverGeneric = !method.methodIsStatic && hasGenericParams(sym!.symbolType.typeChildren[0]);
+		if (mode == "bind" || receiverGeneric) {
+			addError(ctx, "'" + mode + "' on the generic method '" + calleeName + "' is not supported: " + (mode == "bind" ? "its type arguments come from a call, which a bound method value has not made" : "it is a method of a generic class with type parameters of its own") + "; call it through an arrow function", node.location.line, node.location.column);
+			return errorType();
+		}
 	}
 	if (method != null && !method.methodIsStatic && !hasThisParam(sym!)) {
 		addError(ctx, "internal: method '" + sym!.name + "' read as a value has no receiver parameter", node.location.line, node.location.column);
@@ -1975,10 +1997,6 @@ function checkRebind(ctx: CheckerContext, node: Node, subject: Node, expectedTyp
 			return errorType();
 		}
 	} else {
-		if (mode == "bind") {
-			addError(ctx, "'bind' on a function value is not supported: wrap it in an arrow function", node.location.line, node.location.column);
-			return errorType();
-		}
 		callCheckExpr(ctx, thisArg, null);
 		if (!isPureRead(thisArg)) {
 			addError(ctx, "the 'this' argument of '" + mode + "' on a function value is ignored, so it must be a name or a field read, not an expression with effects", thisArg.location.line, thisArg.location.column);
@@ -1987,13 +2005,31 @@ function checkRebind(ctx: CheckerContext, node: Node, subject: Node, expectedTyp
 	}
 	const stripped = subject.nodeType!;
 	if (mode == "bind") {
-		const value = closureStorageType(stripped);
-		const callee = method != null && !method.methodIsStatic ? createFunction([receiver!], ["this"], value) : createFunction([], [], value);
-		node.resolvedSym = sym;
-		subject.resolvedSym = null as unknown as Symbol;
-		subject.nodeType = callee;
-		d.callee = subject;
-		d.arguments = method != null && !method.methodIsStatic ? [args[0]] : [];
+		const lead = args.slice(1);
+		const value = bindLeading(ctx, method != null ? calleeName : functionValueName(subject), lead, stripped, lead.length > 0 ? lead[0] : node);
+		if (value == null) return errorType();
+		const leadTypes: Type[] = [];
+		for (const a of lead) leadTypes.push(a.nodeType!);
+		if (method == null) {
+			d.callee = subject;
+			d.arguments = lead;
+		} else if (!method.methodIsStatic) {
+			const names: string[] = ["this"];
+			for (let i = 0; i < lead.length; i += 1) names.push("a" + String(i));
+			subject.resolvedSym = null as unknown as Symbol;
+			subject.nodeType = createFunction([receiver!, ...leadTypes], names, value);
+			d.callee = subject;
+			d.arguments = [args[0], ...lead];
+			node.resolvedSym = sym;
+		} else {
+			subject.resolvedSym = null as unknown as Symbol;
+			const names: string[] = [];
+			for (let i = 0; i < lead.length; i += 1) names.push("a" + String(i));
+			subject.nodeType = createFunction(leadTypes, names, value);
+			d.callee = subject;
+			d.arguments = lead;
+			node.resolvedSym = sym;
+		}
 		d.isDirectCall = false;
 		node.flags = node.flags.incl(NodeFlag.Rebound).incl(NodeFlag.Bound).incl(NodeFlag.Sem);
 		node.nodeType = value;
@@ -2003,12 +2039,15 @@ function checkRebind(ctx: CheckerContext, node: Node, subject: Node, expectedTyp
 	d.arguments = args.slice(1);
 	const result = checkCallExpr(ctx, node, expectedType);
 	if (method == null || method.methodIsStatic || isUnresolvedType(result)) return result;
+	if (node.resolvedSym != null && node.resolvedSym.instantiatedFrom != null) sym = node.resolvedSym;
+	const calleeType = (node.data as CallExprData).callee.nodeType;
+	const shown = calleeType != null && calleeType.kind == TypeKind.Function && !hasGenericParams(calleeType) ? calleeType : stripped;
 	const names: string[] = ["this"];
-	const types: Type[] = [receiver!];
-	for (let i = 0; i < stripped.typeChildren.length; i += 1) types.push(stripped.typeChildren[i]);
-	for (let i = 0; i < stripped.typeNames.length; i += 1) names.push(stripped.typeNames[i]);
-	const full = createFunction(types, names, stripped.typeReturn);
-	setMinArity(full, getMinArity(stripped) + 1);
+	const types: Type[] = [sym!.symbolType.typeChildren[0]];
+	for (let i = 0; i < shown.typeChildren.length; i += 1) types.push(shown.typeChildren[i]);
+	for (let i = 0; i < shown.typeNames.length; i += 1) names.push(shown.typeNames[i]);
+	const full = createFunction(types, names, shown.typeReturn);
+	setMinArity(full, getMinArity(shown) + 1);
 	const callData = node.data as CallExprData;
 	const final = createNodeAt(NodeKind.MemberExpr, callData.callee.data, callData.callee.location);
 	final.nodeType = full;
@@ -2021,6 +2060,11 @@ function checkRebind(ctx: CheckerContext, node: Node, subject: Node, expectedTyp
 	node.resolvedSym = sym;
 	node.flags = node.flags.incl(NodeFlag.Rebound);
 	return result;
+}
+
+function functionValueName(subject: Node): string {
+	if (subject.kind == NodeKind.MemberExpr) return (subject.data as MemberExprData).property;
+	return subject.kind == NodeKind.Identifier ? (subject.data as IdentifierData).name : "function";
 }
 
 let _cceCount: float64 = 0;
