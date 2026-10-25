@@ -3243,6 +3243,23 @@ function checkArrayLiteral(ctx: CheckerContext, node: Node, expectedType: Type |
 	// defaults to Ref<Array> and mismatches the expected tuple (e.g. `return [a, b]`
 	// for a `[T, U]` return type errors "expected Tuple, got Array"). Sibling of the
 	// Array / SizedArray / Ref<Array> contextual cases below.
+	if (arrExpected != null && arrExpected.kind == TypeKind.Tuple && arrExpected.typeChildren != null
+			&& hasGenericParams(arrExpected)) {
+		if (d.elements.length != arrExpected.typeChildren.length) {
+			fitTupleLength(ctx, node, d.elements, arrExpected);
+			node.nodeType = errorType();
+			return;
+		}
+		const elementTypes: Type[] = [];
+		for (let ti = 0; ti < d.elements.length; ti += 1) {
+			const te = arrExpected.typeChildren[ti];
+			checkExpr(ctx, d.elements[ti], hasGenericParams(te) ? null : te);
+			if (!hasGenericParams(te)) d.elements[ti] = fitNode(ctx, d.elements[ti], te, d.elements[ti].nodeType);
+			elementTypes.push(d.elements[ti].nodeType!);
+		}
+		node.nodeType = createTuple(elementTypes);
+		return;
+	}
 	if (arrExpected != null && arrExpected.kind == TypeKind.Tuple && arrExpected.typeChildren != null) {
 		const slots: Type[] = [];
 		let takesElementTypes = false;
