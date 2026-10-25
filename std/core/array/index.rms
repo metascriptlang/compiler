@@ -389,6 +389,33 @@ export function shift(this arr: number[]): number {
 }
 
 when (msRefArrayPayload) {
+	export function reverse<T>(this arr: Span<T>): void {
+		let lo = 0;
+		let hi = arr.length - 1;
+		while (lo < hi) {
+			const tmp = arr[lo];
+			arr[lo] = arr[hi];
+			arr[hi] = tmp;
+			lo = lo + 1;
+			hi = hi - 1;
+		}
+	}
+} else {
+	export function reverse<T>(this arr: T[]): void {
+		let lo = 0;
+		let hi = arr.length - 1;
+		while (lo < hi) {
+			const tmp = arr[lo];
+			arr[lo] = arr[hi];
+			arr[hi] = tmp;
+			lo = lo + 1;
+			hi = hi - 1;
+		}
+	}
+}
+
+
+when (msRefArrayPayload) {
 	export function shift<T>(this ref arr: Vec<T>): T {
 		const v = arr[0];
 		arr.splice(0, 1);
