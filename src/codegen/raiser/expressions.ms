@@ -2807,7 +2807,7 @@ function compileCallExprBody(s: RaiserCompState, node: Node): int32 {
 			const closures = reserveClosureArgs(s, node, runtimeArgs, -1, declaredParams != null ? runtimeParams : null);
 			const dest = callBlock(s, node.nodeType, runtimeArgs, declaredParams != null ? runtimeParams : null, calleeSym != null ? placedInstanceOf(placedInstances(), calleeSym).symbolType : null);
 			for (let i = 0; i < runtimeArgs.length; i = i + 1) compileClosureArg(s, runtimeArgs[i], dest + 1 + i, closures.held[i]);
-			const pastBase = runtimeArgs.length > 0 && !d.callee.flags.has(NodeFlag.NoDispatch) ? emitOverrideCalls(s, node, dest, dispatchOverrides(s, calleeSym), runtimeArgs.length) : [];
+			const pastBase = runtimeArgs.length > 0 && !d.callee.flags.has(NodeFlag.NoDispatch) && !d.callee.flags.has(NodeFlag.DirectMethod) ? emitOverrideCalls(s, node, dest, dispatchOverrides(s, calleeSym), runtimeArgs.length) : [];
 			emitInst(s, raiserABC(RaiserOpcode.Call, dest, funcIdx, runtimeArgs.length));
 			patchJumpsTo(s, pastBase, codeLen(s));
 			releaseClosureArgs(s, closures);
