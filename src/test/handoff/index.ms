@@ -274,6 +274,7 @@ import "./decoratorMetadataChain";
 import "./decoratorReturnShape";
 import "./newBoundCallee";
 import "./assertMessage";
+import "./neverTypedField";
 
 import "./genericDefaultValidation";
 import "./genericDefaultClone";
