@@ -9,7 +9,7 @@
 import { callTypeInstanceHooks, callGenericTypeHook } from "./checkerCallbacks";
 import { firstPrivateField, refuseExtendingPrivateConstructor } from "./visibility";
 import { Node, NodeKind, NodeFlag, TypeAnnotationData, createNodeAt, makeLoc, ProgramData, FunctionDeclData, InterfaceDeclData, ExportDeclData, ClassDeclData, ActorDeclData, MethodDeclData, PropertyDeclData, ConstructorDeclData, TypeAliasDeclData, VariableDeclData, DecoratedDeclData, ExternDeclData, ExternKind, MacroDeclData, IdentifierData, MemberExprData, TypeGenericData, TypeArrayData, TypeUnionData, TypeIntersectionData, TypeFunctionData, TypeObjectData, ObjectLiteralData, TypeAssertionData, DeclKind, Type, TypeKind, TypeFlag, Symbol, SymbolKind, SymbolState, NumberLiteralData, StringLiteralData, BooleanLiteralData, BigIntLiteralData, noFieldDecorators, SourceLocation, CallingConvention, BinaryExprData, UnaryExprData, BuiltinKind, backEdges } from "../ast/node";
-import { getAttachedOp, setAttachedOp, peelThrough, PEEL_ALIAS, peelToStructOrUnion, skipModifier, unwrapRefNullUnion, isUnknownType, isOrdinalEnum, hasGenericParams, UnifyBindings, symGenericParams, builtinGenericParams, declGenericParams, genericParamNamesOf, genericParamsOf, substituteParams, createUnifyBindings, inferredType, errorType, noneType, isUnresolvedType, createReadonlyView, getSysType, numberType, stringType, booleanType, voidType, nullType, neverType, charType, cstringType, createPrimitive, createStringLiteral, createBooleanLiteral, createEnumLiteral, createArray, createFunction, createClosureType, createStruct, createResult, createPromise, createIterator, createUnion, createGenericParam, createDistinct, createGenericInstance, instantiateGenericBody, isResult, getResultOkType, getResultErrType, createSizedArray, createSpan, createBorrow, createPtr, createCursor, createRef, createArc, createLocked, createOwned, createUnowned, isUnownedSlot, withoutUnowned, unownedOutsideArrays, noteSubclass, isPlainFunctionPointer, isOwnedRef, isAtomicRef, isValuePointee, countedReferenceOf, countedReferenceText, boxedCountedReference, boxedReferenceRefusal, boundParamName, createVar, createSink, setMinArity, assignType, isStructType, isNumeric, unwrapRef, propagateToOwner, propagateGenericParam, createConditionalType, setInferParams, evaluateConditionalType, typeDisplayName, emptyType, createTuple, findSharedBooleanDiscriminant, findSharedEnumDiscriminant, enumDiscriminantTypeOf, collectEnumDiscriminantValues, unknownType, createBrandDistinct, nonPrimitiveType, createBitSet, nullableUnionOf, isNullableShape, withoutReadonlyView, isReadonlyView, isMaybeType, isAwaitable, awaitedType, isSysType, createUnionInOrder, nestedViewType, ownedAlternativeOf, findViewType, createOutVar, keyOfType, indexedAccessOf, createKeyOfType, isKeyConstraint, functionSlotOf, getProperty, isPrimitiveKind, isStringLike, unifyType, numberLiteralTypeOf, markDuVariant, bindParam, declaredTypeParams, substituteBound, markDistributive, createIndexedAccessType, createMappedType, evaluateMappedType, mappedRefusal, MappedModifier, mappedIsGeneric, mappedIndexKey, mappedValueAt, peelTransparentInstance, isIterator, spelled, createSendable, copyTypeShallow, plainFunctionPointerType, getMinArity, viewShown, nestedViewShown, viewTypeArgumentFault, createIteratorResult } from "./types";
+import { getAttachedOp, setAttachedOp, peelThrough, PEEL_ALIAS, peelToStructOrUnion, skipModifier, unwrapRefNullUnion, isUnknownType, isOrdinalEnum, hasGenericParams, UnifyBindings, symGenericParams, builtinGenericParams, declGenericParams, genericParamNamesOf, genericParamsOf, substituteParams, createUnifyBindings, inferredType, errorType, noneType, isUnresolvedType, createReadonlyView, getSysType, numberType, stringType, booleanType, voidType, nullType, neverType, charType, cstringType, createPrimitive, createStringLiteral, createBooleanLiteral, createEnumLiteral, createArray, createFunction, createClosureType, createStruct, createResult, createPromise, createIterator, createUnion, createGenericParam, createDistinct, createGenericInstance, instantiateGenericBody, isResult, getResultOkType, getResultErrType, createSizedArray, createSpan, createBorrow, createPtr, createCursor, createRef, createArc, createLocked, createOwned, createUnowned, isUnownedSlot, withoutUnowned, unownedOutsideArrays, noteSubclass, isPlainFunctionPointer, isOwnedRef, isAtomicRef, isValuePointee, countedReferenceOf, countedReferenceText, boxedCountedReference, boxedReferenceRefusal, boundParamName, createVar, createSink, setMinArity, assignType, isStructType, isNumeric, unwrapRef, propagateToOwner, propagateGenericParam, createConditionalType, setInferParams, evaluateConditionalType, typeDisplayName, emptyType, createTuple, findSharedBooleanDiscriminant, findSharedEnumDiscriminant, enumDiscriminantTypeOf, collectEnumDiscriminantValues, unknownType, createBrandDistinct, nonPrimitiveType, createBitSet, nullableUnionOf, isNullableShape, withoutReadonlyView, isReadonlyView, isMaybeType, isAwaitable, awaitedType, isSysType, createUnionInOrder, nestedViewType, ownedAlternativeOf, findViewType, createOutVar, keyOfType, indexedAccessOf, createKeyOfType, isKeyConstraint, functionSlotOf, getProperty, isPrimitiveKind, isStringLike, unifyType, numberLiteralTypeOf, markDuVariant, bindParam, declaredTypeParams, substituteBound, markDistributive, createIndexedAccessType, createMappedType, evaluateMappedType, mappedRefusal, MappedModifier, mappedIsGeneric, mappedIndexKey, mappedValueAt, peelTransparentInstance, isIterator, spelled, createSendable, copyTypeShallow, plainFunctionPointerType, getMinArity, viewShown, nestedViewShown, viewTypeArgumentFault, createIteratorResult, fillTypeArgDefaults, minTypeArgCount } from "./types";
 import { ScopeKind, lookupSymbol, defineSymbol, defineSymbolAs, makeSymbol, openScope, closeScope, hasFlag, isTypeSymbol, SymbolFlag, setFlag, parentClassSymOf, RoutineFlag, routineFlagSet, builtinKindName } from "./symbol";
 import { refuseAliasCycle } from "./aliasCycle";
 import { markUsedIn, noteImported, findExportedSymbol, CheckerContext, reportDuplicateConverter, getExtReceiverType, extractGenericNames, addError, addWarning, sgRecordSym, extractGenericParamDecls, getStaticExtTypeName, getExtReceiverText, isLifecycleHookName, lifecycleHookOp, hookReceiverSym, hookReceiverFormal, createContext, findDeclaredExt, findAllExtensionsByName, getExtFnType, stripReceiverParam, stampItem, stdSymbol } from "./context";
@@ -572,14 +572,20 @@ export function bindFromExplicitTypeArgs(node: Node, params: Type[], ctx: Checke
 	const result = createUnifyBindings();
 	if (params.length == 0) return result;
 	const args = explicitTypeArgs(node, ctx, params.length);
+	const given: Type[] = [];
 	for (let i = 0; i < args.length; i += 1) {
 		const resolved = args[i];
 		if (resolved != null) bindParam(result, params[i], resolved);
+		if (resolved != null && given.length == i) given.push(resolved);
 	}
+	if (given.length == 0 || given.length >= params.length) return result;
+	const filled = fillTypeArgDefaults(params, given);
+	if (filled == null) return result;
+	for (let i = given.length; i < params.length; i += 1) bindParam(result, params[i], filled[i]);
 	return result;
 }
 
-export function checkExplicitTypeArgArity(ctx: CheckerContext, node: Node, paramNames: string[], calleeName: string): boolean {
+export function checkExplicitTypeArgArity(ctx: CheckerContext, node: Node, paramNames: string[], decl: Node | null, calleeName: string): boolean {
 	if (!hasExplicitTypeArgs(node)) return true;
 	let given: int32 = 0;
 	const supplied = suppliedTypeArgs(node, ctx);
@@ -590,8 +596,10 @@ export function checkExplicitTypeArgArity(ctx: CheckerContext, node: Node, param
 			if (a.trim() != "") given += 1;
 		}
 	}
-	if (given == paramNames.length) return true;
-	addError(ctx, `Wrong number of type arguments to '${calleeName}': expected ${paramNames.length}, got ${given}`, node.location.line, node.location.column);
+	const most = paramNames.length;
+	const fewest = minTypeArgCount(decl, most);
+	if (given >= fewest && given <= most) return true;
+	addError(ctx, `Wrong number of type arguments to '${calleeName}': expected ${fewest == most ? `${most}` : `${fewest} to ${most}`}, got ${given}`, node.location.line, node.location.column);
 	return false;
 }
 
@@ -750,6 +758,21 @@ function resolveIndexedAccess(objectText: string, indexText: string, ctx: Checke
 	if (access != null) return access;
 	if (line > 0) addError(ctx, `'${indexText}' is not a key of '${typeDisplayName(objectType)}'`, line, col);
 	return errorType();
+}
+
+function completeTypeArgs(ctx: CheckerContext, sym: Symbol | null, baseName: string, genericParams: string, given: Type[], line: int32, col: int32): Type[] | null {
+	if (sym == null || sym.declNode == null) return given;
+	const most = splitTopLevel(genericParams, ",").length;
+	const fewest = minTypeArgCount(sym.declNode, most);
+	if (given.length < fewest || given.length > most) {
+		if (line <= 0) return given;
+		addError(ctx, `generic type '${baseName}' requires ${fewest == most ? `${most}` : `between ${fewest} and ${most}`} type argument(s)`, line, col);
+		return null;
+	}
+	if (given.length == most) return given;
+	ensureShaped(sym, ctx);
+	if (sym.typeParams.length != most) throw new Error(`internal: generic type '${baseName}' declares ${most} type parameters and records ${sym.typeParams.length}`);
+	return fillTypeArgDefaults(sym.typeParams, given);
 }
 
 function genericInstanceOf(ctx: CheckerContext, sym: Symbol, genericParams: string, args: Type[], line: int32, col: int32): Type {
@@ -1589,11 +1612,12 @@ function resolveLayer(text: string, ctx: CheckerContext, line: int32, col: int32
 			// Check if ALL args are generic params of the enclosing function.
 			// If so, preserve as generic type (don't instantiate).
 			// e.g. inside set<K,V>(this m: HashMap<K,V>), HashMap<K,V> stays generic.
+			const written: Type[] = [];
+			for (const arg of args) written.push(resolveAnnotation(arg.trim(), ctx, line, col));
+			const resolvedArgs = completeTypeArgs(ctx, genericSym, baseName, genericParams, written, line, col);
+			if (resolvedArgs == null) return errorType();
 			let allGenericParams = true;
-			const resolvedArgs: Type[] = [];
-			for (const arg of args) {
-				const resolved = resolveAnnotation(arg.trim(), ctx, line, col);
-				resolvedArgs.push(resolved);
+			for (const resolved of resolvedArgs) {
 				if (resolved.kind != TypeKind.GenericParam) allGenericParams = false;
 			}
 			const aliased = genericSym != null ? instanceOfAliasToNamedType(ctx, genericSym, baseName, genericParams, resolvedArgs, line, col) : null;
@@ -1624,10 +1648,6 @@ function resolveLayer(text: string, ctx: CheckerContext, line: int32, col: int32
 			if (baseSym2 != null) {
 				markUsedIn(ctx, baseSym2);
 				ensureShaped(baseSym2, ctx);
-				const resolvedArgs: Type[] = [];
-				for (const a of args) {
-					resolvedArgs.push(resolveAnnotation(a.trim(), ctx, line, col));
-				}
 				checkTypeArgConstraints(ctx, baseSym2, baseName, resolvedArgs, line, col);
 				return settleMapped(ctx, genericInstanceOf(ctx, baseSym2, genericParams, resolvedArgs, line, col), line, col);
 			}
@@ -1729,9 +1749,15 @@ function resolveLayer(text: string, ctx: CheckerContext, line: int32, col: int32
 			if (inferred != null) return inferred;
 			const sym = lookupTypeSym(ctx, trimmed);
 			if (sym != null && line > 0 && isGenericTypeDecl(sym)) {
-				const count = splitTopLevel(declGenericParams(sym.declNode), ",").length;
-				addError(ctx, `generic type '${trimmed}' requires ${count} type argument(s)`, line, col);
-				return errorType();
+				const params = declGenericParams(sym.declNode);
+				const bare = completeTypeArgs(ctx, sym, trimmed, params, [], line, col);
+				if (bare == null) return errorType();
+				const aliased = instanceOfAliasToNamedType(ctx, sym, trimmed, params, bare, line, col);
+				if (aliased != null) return aliased;
+				markUsedIn(ctx, sym);
+				ensureShaped(sym, ctx);
+				checkTypeArgConstraints(ctx, sym, trimmed, bare, line, col);
+				return settleMapped(ctx, genericInstanceOf(ctx, sym, params, bare, line, col), line, col);
 			}
 			if (sym != null && isStaticHiddenTypeParam(ctx, trimmed, sym)) {
 				if (line > 0) addError(ctx, `a static member cannot reference the class type parameter '${trimmed}': one static is shared by every instantiation of the class`, line, col);

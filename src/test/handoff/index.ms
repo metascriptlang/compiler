@@ -25,6 +25,7 @@ import "./bitwiseCheck";
 import "./relationalCheck";
 import "./genericArgFit";
 import "./genericMethodOverride";
+import "./typeParamDefault";
 import "./typeAliasStruct";
 import "./literalCoercion";
 import "./numericLiteralRefusal";

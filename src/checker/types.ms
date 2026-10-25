@@ -2829,6 +2829,33 @@ export function genericParamNamesOf(params: string): string {
 	return names.join(",");
 }
 
+export function minTypeArgCount(decl: Node | null, count: int32): int32 {
+	if (decl == null || decl.genericDefaults == null) return count;
+	const defaults = decl.genericDefaults!;
+	let min = 0;
+	for (let i = 0; i < count; i += 1) {
+		if (i >= defaults.length || defaults[i] == null) min = i + 1;
+	}
+	return min;
+}
+
+export function fillTypeArgDefaults(params: Type[], given: Type[]): Type[] | null {
+	const result: Type[] = given.slice(0, params.length);
+	for (let i = result.length; i < params.length; i += 1) {
+		const fallback = params[i].typeParamDefault;
+		if (fallback == null) return null;
+		result.push(substituteParams(fallback, params.slice(0, i), result));
+	}
+	return result;
+}
+
+export function bindTypeParamDefaults(b: UnifyBindings, params: Type[]): void {
+	for (const gp of params) {
+		if (gp.typeParamDefault == null || boundSlot(b, gp) >= 0) continue;
+		bindParam(b, gp, substituteBound(gp.typeParamDefault!, b));
+	}
+}
+
 export function createGenericInstance(baseType: Type, typeArgs: Type[]): Type {
 	refuseTypeDuringEmission();
 	const innerBase = unwrapRefBase(baseType);

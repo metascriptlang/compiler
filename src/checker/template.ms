@@ -206,7 +206,7 @@ function templateArgsFit(ctx: CheckerContext, sym: Symbol, fd: FunctionDeclData,
 		return true;
 	}
 	const genNames = extractGenericNames(fd.fnFlags);
-	if (!checkExplicitTypeArgArity(ctx, callNode, genNames, sym.name)) return false;
+	if (!checkExplicitTypeArgArity(ctx, callNode, genNames, sym.declNode, sym.name)) return false;
 	const own = sym.typeParams.length == genNames.length ? sym.typeParams : [];
 	const bound = bindFromExplicitTypeArgs(callNode, own, ctx);
 	const boundFrom: int32[] = bound.params.map((_p: Type): int32 => -1);

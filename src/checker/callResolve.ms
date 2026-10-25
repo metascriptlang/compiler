@@ -30,7 +30,7 @@ import { forEachChild } from "../ast/visitor";
 import { SymbolFlag, findOverloadImpl, hasFlag, hasOverloads, isTypeSymbol, lookupSymbol, makeSymbol, makeSymbolState, markConsumed, setFlag, symbolCarried, parentClassSymOf, enumMemberName, RoutineFlag, routineFlagSet, classDeclNodeOf, builtinKindName } from "./symbol";
 import { isBuiltinDirective } from "./decoratorHelpers";
 import { expandTemplate, isTemplateSym, gensymSplicePrefix, referencedParams, substituteParams } from "./template";
-import { unwrapCursor, boxedCountedReference, boxedReferenceRefusal, boundParamName, enterSpeculation, leaveSpeculation, TypeVisitSet, typeVisitAdd, isOutParam, widenNumberLiteralType, unionHasMemberOfKind, isArrayType, nonPrimitiveType, isPlainDataType, needsValueCopy, peelTransparentInstance, skipModifier, peelSink, isPlainFunctionPointer, symGenericParams, builtinGenericParams, genericParamsOf, genericParamNamesOf, distinctCallTarget, distinctBody, borrowedDotBase, createVar, UnifyBindings, booleanType, collectStringDiscriminantValues, createArc, isReadonlyView, withoutReadonlyView, createReadonlyView, createArray, createEnumLiteral, createFunction, createGenericInstance, createLocked, createPrimitive, createPromise, createRef, createSpawnHandle, createUnifyBindings, detectUnionDiscriminant, duFieldRequiresNarrowing, duSharedFieldOffsetDiffers, errorType, findFieldInVariant, enumMemberLiteralOf, findVariantByFieldName, float64Type, getDiscriminantName, getElementType, getMinArity, getProperty, getResultOkType, getReturnType, hasGenericParams, inferredType, instantiateGenericBody, int32Type, isAffineAwaitable, isAtomicRef, isAwaitable, isBrandDistinct, isDiscriminatedUnion, isIntegerType, isLockedRef, isMaybeType, isNumeric, lockedPayloadType, unknownRefusal, unknownRefusalText, UnknownRefusal, isResult, isStringLike, isUnknownType, isUnresolvedType, mergeUnifyBindings, nullType, peelToStructOrUnion, positionalFieldsOf, setMinArity, stringType, typeDisplayName, typeNameOf, unifyType, unionVariantHasProperty, unwrapRef, unwrapRefBase, unwrapRefNullUnion, unwrapVarargs, voidType, findVariantByBooleanDiscriminant, booleanLiteralValue, createBooleanLiteral, peelThrough, PEEL_ALL, duSharedFieldSlotDiffers, awaitedType, getResultErrType, isPrimitiveKindName, isTypeofTag, createStringLiteral, callMinArity, functionSlotOf, duVariantIndexOfType, derivesFromClass, matchUnionBehindInstance, isIterator, PEEL_ALIAS, isStdCollection, isPlainObjectType, bindParam, bindAt, boundSlot, substituteBound, substituteParams as substituteTypeParams, declaredTypeParams, declaredParamsOf, isArrayShaped, createTuple, createTypeRef, numberType, PEEL_MAX_DEPTH, isPrimitiveKind, instantiatedUnionBehind, createSink, mappedIsGeneric, primitiveThroughMapped, literalBase, mappedModifiers, MappedModifier, literalUnionBase, holdsInferred, createBorrow, typedArrayElement, withoutUnowned, closureStorageType } from "./types";
+import { unwrapCursor, boxedCountedReference, boxedReferenceRefusal, boundParamName, enterSpeculation, leaveSpeculation, TypeVisitSet, typeVisitAdd, isOutParam, widenNumberLiteralType, unionHasMemberOfKind, isArrayType, nonPrimitiveType, isPlainDataType, needsValueCopy, peelTransparentInstance, skipModifier, peelSink, isPlainFunctionPointer, symGenericParams, builtinGenericParams, genericParamsOf, genericParamNamesOf, distinctCallTarget, distinctBody, borrowedDotBase, createVar, UnifyBindings, booleanType, collectStringDiscriminantValues, createArc, isReadonlyView, withoutReadonlyView, createReadonlyView, createArray, createEnumLiteral, createFunction, createGenericInstance, createLocked, createPrimitive, createPromise, createRef, createSpawnHandle, createUnifyBindings, detectUnionDiscriminant, duFieldRequiresNarrowing, duSharedFieldOffsetDiffers, errorType, findFieldInVariant, enumMemberLiteralOf, findVariantByFieldName, float64Type, getDiscriminantName, getElementType, getMinArity, getProperty, getResultOkType, getReturnType, hasGenericParams, inferredType, instantiateGenericBody, int32Type, isAffineAwaitable, isAtomicRef, isAwaitable, isBrandDistinct, isDiscriminatedUnion, isIntegerType, isLockedRef, isMaybeType, isNumeric, lockedPayloadType, unknownRefusal, unknownRefusalText, UnknownRefusal, isResult, isStringLike, isUnknownType, isUnresolvedType, mergeUnifyBindings, nullType, peelToStructOrUnion, positionalFieldsOf, setMinArity, stringType, typeDisplayName, typeNameOf, unifyType, unionVariantHasProperty, unwrapRef, unwrapRefBase, unwrapRefNullUnion, unwrapVarargs, voidType, findVariantByBooleanDiscriminant, booleanLiteralValue, createBooleanLiteral, peelThrough, PEEL_ALL, duSharedFieldSlotDiffers, awaitedType, getResultErrType, isPrimitiveKindName, isTypeofTag, createStringLiteral, callMinArity, functionSlotOf, duVariantIndexOfType, derivesFromClass, matchUnionBehindInstance, isIterator, PEEL_ALIAS, isStdCollection, isPlainObjectType, bindParam, bindAt, boundSlot, substituteBound, substituteParams as substituteTypeParams, declaredTypeParams, declaredParamsOf, isArrayShaped, createTuple, createTypeRef, numberType, PEEL_MAX_DEPTH, isPrimitiveKind, instantiatedUnionBehind, createSink, mappedIsGeneric, primitiveThroughMapped, literalBase, mappedModifiers, MappedModifier, literalUnionBase, holdsInferred, createBorrow, typedArrayElement, withoutUnowned, closureStorageType, bindTypeParamDefaults, fillTypeArgDefaults, minTypeArgCount } from "./types";
 import { receiverOf } from "./effects";
 import { locBefore, checkActorArgSendable, checkArcPointeeSendable, checkLockedPayloadSendable, checkMoveSoleOwner, checkSpawnCaptures, hasNonisolatedField, refuseUnownedCrossing, isCurrentActorRef, refuseSuspendingLockCallback, refuseKeptView } from "./sendable";
 import { callThroughProxy, checkNewProxy, proxyPartsOf, readThroughProxy } from "./proxy";
@@ -157,6 +157,13 @@ function resolveGenericNewExpr(ctx: CheckerContext, newNode: Node, callee: Node,
 				typeArgCol = typeArgCol + argName.length + 2;
 			}
 		}
+		if (args.length < paramNames.length && calleeSym != null) {
+			ensureShaped(calleeSym, ctx);
+			const filled = calleeSym.typeParams.length == paramNames.length ? fillTypeArgDefaults(calleeSym.typeParams, concreteTypes.slice(0, args.length)) : null;
+			if (filled != null) {
+				for (let pi = args.length; pi < paramNames.length; pi += 1) concreteTypes[pi] = filled[pi];
+			}
+		}
 	} else {
 		// Source 3 — contextual inference. Peel `expectedType` (e.g.
 		// `Ref<GenericInstance Map(string, Handler)>` from a `const m:
@@ -167,11 +174,14 @@ function resolveGenericNewExpr(ctx: CheckerContext, newNode: Node, callee: Node,
 			&& instantiates(giCtx, calleeSym, calleeName)
 			&& giCtx.typeChildren != null
 			&& giCtx.typeChildren.length == paramNames.length;
+		if (calleeSym != null && !fromContext && minTypeArgCount(calleeSym.declNode, paramNames.length) == 0) ensureShaped(calleeSym, ctx);
 		const fromArguments = fromContext || calleeSym == null ? null : inferClassArgsFromConstructor(ctx, newNode, calleeSym, paramNames);
-		if (!fromContext && fromArguments == null) return { type: calleeType, instance: null };
+		const defaulted = !fromContext && fromArguments == null && calleeSym != null && minTypeArgCount(calleeSym.declNode, paramNames.length) == 0 && calleeSym.typeParams.length == paramNames.length
+			? fillTypeArgDefaults(calleeSym.typeParams, []) : null;
+		if (!fromContext && fromArguments == null && defaulted == null) return { type: calleeType, instance: null };
 		for (let pi = 0; pi < paramNames.length; pi += 1) {
 			trimmedParamNames.push(paramNames[pi].trim());
-			concreteTypes.push(fromArguments != null ? fromArguments[pi] : giCtx!.typeChildren[pi]);
+			concreteTypes.push(fromContext ? giCtx!.typeChildren[pi] : fromArguments != null ? fromArguments[pi] : defaulted![pi]);
 		}
 	}
 	const declared = calleeSym != null ? declaredTypeParams(calleeSym, trimmedParamNames.length) : [];
@@ -1224,7 +1234,7 @@ export function checkNewExpr(ctx: CheckerContext, node: Node, expected: Type | n
 			if (noExplicit && !giCtxOk && generic.type == calleeType) {
 				addError(ctx, `'new ${calleeName2}()' requires explicit type arguments: new ${calleeName2}<...>()`, node.location.line, node.location.column);
 			}
-			if (!noExplicit) checkExplicitTypeArgArity(ctx, node, extractGenericNames("gen:" + genericParams2), calleeName2);
+			if (!noExplicit) checkExplicitTypeArgArity(ctx, node, extractGenericNames("gen:" + genericParams2), d.newCallee.resolvedSym != null ? d.newCallee.resolvedSym.declNode : null, calleeName2);
 		}
 	}
 	refuseAbstractConstruction(ctx, node, d.newCallee.resolvedSym);
@@ -2963,7 +2973,7 @@ function checkCallExprInner(ctx: CheckerContext, node: Node, expectedType: Type 
 				if (newCalleeType != null) calleeType = newCalleeType;
 			}
 			if (!isGenericFn(directFlags) && node.resolvedSym.declNode != null && node.resolvedSym.declNode.kind == NodeKind.FunctionDecl) {
-				checkExplicitTypeArgArity(ctx, node, [], getCalleeName(d.callee));
+				checkExplicitTypeArgArity(ctx, node, [], null, getCalleeName(d.callee));
 			}
 		}
 		// If explicit type args (<T>) and generic params, resolve type args at checker time
@@ -3465,7 +3475,8 @@ function inferGenericReturnWithExplicit(fnType: Type, argTypes: Type[], expected
 	const explicitArg = findCallTypeArg(node);
 	const argNames = supplied != null ? [] : splitTopLevel(explicitArg, ",");
 	const given = supplied != null ? supplied.length : argNames.length;
-	if (given > 1) {
+	const declaresDefault = node.resolvedSym != null && node.resolvedSym.typeParams.some((gp: Type): boolean => gp.typeParamDefault != null);
+	if (given > 1 || declaresDefault) {
 		let params: Type[] = [];
 		if (node.resolvedSym != null) {
 			params = ownTypeParams(node.resolvedSym, extractGenericNames(getGenericDeclFlags(node.resolvedSym.declNode)));
@@ -3490,6 +3501,7 @@ function inferGenericReturnWithExplicit(fnType: Type, argTypes: Type[], expected
 			const resolved = supplied != null ? supplied[i] : resolveAnnotation(argNames[i].trim(), ctx, node.location.line, node.location.column);
 			if (resolved != null && !isUnresolvedType(resolved)) bindParam(eb, params[i], resolved);
 		}
+		bindTypeParamDefaults(eb, params);
 		if (eb.names.length == 0) {
 			return inferGenericReturn(ctx, fnType, argTypes, expectedType, node);
 		}
@@ -3678,6 +3690,7 @@ export function inferGenericReturn(ctx: CheckerContext, fnType: Type, argTypes: 
 		mergeUnifyBindings(argBindings, bindFromExpectedReturn(fnType, expectedType));
 	}
 
+	if (callNode != null && callNode.resolvedSym != null) bindTypeParamDefaults(argBindings, callNode.resolvedSym.typeParams);
 	returnType = applySubstitutions(returnType, argBindings);
 	// With bindings final, a variant arg meeting a now-concrete union formal
 	// gets its conversion here — same wrap every other fit position takes.
@@ -4120,7 +4133,7 @@ function tryInstantiateGenericCallee(ctx: CheckerContext, node: Node, calleeType
 	const cd = node.data as CallExprData;
 
 	const genericNames = extractGenericNames(flags);
-	checkExplicitTypeArgArity(ctx, node, genericNames, getCalleeName(cd.callee));
+	checkExplicitTypeArgArity(ctx, node, genericNames, sym.declNode, getCalleeName(cd.callee));
 	const eb = createUnifyBindings();
 	const ebFrom: int32[] = [];
 	const conflicted: int32[] = [];
@@ -4205,6 +4218,7 @@ function tryInstantiateGenericCallee(ctx: CheckerContext, node: Node, calleeType
 	// weak), explicit <T> not present in macro emit. Pass 2 binds T=Color from
 	// return Array<T> vs expected Array<Color>.
 	if (argumentsMatchFormals(calleeType, argTypes, eb)) mergeUnifyBindings(eb, bindFromExpectedReturn(calleeType, expectedType));
+	bindTypeParamDefaults(eb, own);
 	if (eb.names.length == 0) return null as unknown as Type;
 	if (reportUnmetConstraints(ctx, node, eb, ebFrom, receiverBindings)) return null as unknown as Type;
 

@@ -252,7 +252,8 @@ export function parseFunctionDecl(state: ParserState): NodeResult {
 
 	advance(state);
 	// Capture optional generic params: function id<T>(x: T): T
-	const genericNames = captureGenericParams(state);
+	const generics = captureDeclarationTypeParams(state);
+	const genericNames = generics.names;
 	if (current(state).kind != TokenKind.LParen) {
 		return Result.err(`Expected '(' after function name at line ${current(state).line}`);
 	}
@@ -304,6 +305,7 @@ export function parseFunctionDecl(state: ParserState): NodeResult {
 	fnNode.typeExpr = fnReturnTypeExpr;
 	fnNode.typeExprs = fnParamTypeExprs;
 	fnNode.paramLocations = isStatic ? stripFirstLoc(fnParamLocs) : fnParamLocs;
+	fnNode.genericDefaults = writtenDefaults(generics.defaults);
 	return Result.ok(fnNode);
 }
 
@@ -1534,9 +1536,14 @@ function parseStructAccessor(state: ParserState, structName: string, genericName
 	return Result.ok(fnNode);
 }
 
+function writtenDefaults(defaults: (Node | null)[]): (Node | null)[] | null {
+	return defaults.some((d: Node | null): boolean => d != null) ? defaults : null;
+}
+
 function parseClassMethodBody(state: ParserState, nameToken: Token, isStatic: boolean, flags: string, visibility: string, isAbstractOrExtern: boolean): NodeResult {
 	// Capture optional generic params: method<T>(...) — same as regular function parser
-	const genericNames = captureGenericParams(state);
+	const generics = captureDeclarationTypeParams(state);
+	const genericNames = generics.names;
 	if (genericNames != "") {
 		if (flags == "") { flags = `gen:${genericNames}`; }
 		else { flags = `${flags}|gen:${genericNames}`; }
@@ -1577,6 +1584,7 @@ function parseClassMethodBody(state: ParserState, nameToken: Token, isStatic: bo
 		mNode1.typeExpr = methodRetTypeExpr;
 		mNode1.typeExprs = methodParamTypeExprs;
 		mNode1.paramLocations = methodParamLocs;
+		mNode1.genericDefaults = writtenDefaults(generics.defaults);
 		return Result.ok(mNode1);
 	}
 
@@ -1599,6 +1607,7 @@ function parseClassMethodBody(state: ParserState, nameToken: Token, isStatic: bo
 		mNode2.typeExpr = methodRetTypeExpr;
 		mNode2.typeExprs = methodParamTypeExprs;
 		mNode2.paramLocations = methodParamLocs;
+		mNode2.genericDefaults = writtenDefaults(generics.defaults);
 		return Result.ok(mNode2);
 	}
 	const body = prependParamPatterns(try callBlockParser(state), methodPatterns, methodParamLocs);
@@ -1618,6 +1627,7 @@ function parseClassMethodBody(state: ParserState, nameToken: Token, isStatic: bo
 	mNode3.typeExpr = methodRetTypeExpr;
 	mNode3.typeExprs = methodParamTypeExprs;
 	mNode3.paramLocations = methodParamLocs;
+	mNode3.genericDefaults = writtenDefaults(generics.defaults);
 	return Result.ok(mNode3);
 }
 
