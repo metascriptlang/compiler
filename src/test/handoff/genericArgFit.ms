@@ -260,7 +260,8 @@ test "a type-parameter default is not read as another parameter" {
 	const src = "function f<T, E = Map<string, int32>>(a: T): T { return a; }\n";
 	assert strictErrorCount(src + "const r = f<int32, Map<string, int32>>(1);") == 0;
 	assert strictErrorCount(src + "const r = f(\"s\");") == 0;
-	assert hasError(src + "const r = f<int32>(1);", "Wrong number of type arguments to 'f': expected 2, got 1");
+	assert strictErrorCount(src + "const r = f<int32>(1);") == 0;
+	assert hasError(src + "const r = f<int32, int32, int32>(1);", "Wrong number of type arguments to 'f': expected 1 to 2, got 3");
 }
 
 // ===== A constrained type parameter binds under its own name =====
