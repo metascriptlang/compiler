@@ -77,11 +77,17 @@ const SRC_EMPTY = `
 function none(...args: []): int32 { return 0; }
 type Picked<T> = T extends string ? [] : [T];
 function some<T>(...args: Picked<T>): int32 { return 0; }
+const a = none();
 `;
 
-test "the empty tuple is refused where it is written" {
+test "the empty tuple is a type where it is written" {
 	const text = checkOnly(SRC_EMPTY).errors.join("\n");
-	assert text.contains("the empty tuple type '[]' has no value representation"), "'[]' must be refused: " + text;
+	assert text == "", "'[]' must be accepted: " + text;
+}
+
+test "the empty tuple takes no argument" {
+	const text = checkOnly(SRC_EMPTY + "const b = none(1);\n").errors.join("\n");
+	assert text != "", "an argument to '...args: []' must be refused";
 }
 
 const SRC_METHOD = SRC_PARAMS + `
