@@ -39,24 +39,6 @@ import { callThroughProxy, checkNewProxy, proxyPartsOf, readThroughProxy } from 
 // Used by `resolveGenericNewExpr` to read concrete type args from a contextual
 // type annotation (`const m: Map<K, V> = new Map()`) when the user didn't
 // spell `<K, V>` on the `new` itself.
-// A value struct that extends a generic or built-in base meets a parameter of that base: the
-// argument is sliced to the base, as tryStructUpcast does for a non-generic one.
-function upcastToDeclaredBase(expr: Node, formalIn: Type | null, exprTypeIn: Type | null): Node {
-	const formal = skipModifier(formalIn);
-	const exprType = skipModifier(exprTypeIn);
-	if (formal == null || exprType == null || formal == exprType || hasGenericParams(formal)) return null as unknown as Node;
-	if (formal.kind != TypeKind.Struct && formal.kind != TypeKind.GenericInstance) return null as unknown as Node;
-	const origin = exprType.kind == TypeKind.GenericInstance && exprType.typeExtra != null ? unwrapRefBase(exprType.typeExtra) : exprType;
-	if (origin.kind != TypeKind.Struct || !isValueStructDecl(origin)) return null as unknown as Node;
-	const base = formal.kind == TypeKind.GenericInstance ? declaredAncestorInstance(exprType, formal) : declaredAncestorStruct(exprType, formal);
-	if (base == null || !isAssignable(base, formal)) return null as unknown as Node;
-	const conv = createNode(NodeKind.TypeAssertion, { asExpr: expr, asType: formal.typeName } as NodeData, createToken(TokenKind.Ident, "", expr.location.line));
-	conv.nodeType = formal;
-	conv.flags = conv.flags.incl(NodeFlag.Sem);
-	conv.location = expr.location;
-	return conv;
-}
-
 function peelToGenericInstance(t: Type | null): Type | null {
 	if (t == null) return null;
 	let cur: Type = t;
@@ -3340,7 +3322,7 @@ function relateArgs(ctx: CheckerContext, node: Node, calleeType: Type, args: Nod
 				args[pi] = adoptedArg;
 				argTypes[pi] = paramType;
 			}
-			const upcastArg = tryStructUpcast(args[pi], paramType, argTypes[pi]) ?? upcastToDeclaredBase(args[pi], paramType, argTypes[pi]);
+			const upcastArg = tryStructUpcast(args[pi], paramType, argTypes[pi]);
 			if (upcastArg != null as unknown as Node) {
 				args[pi] = upcastArg;
 				argTypes[pi] = paramType;
@@ -3731,7 +3713,7 @@ export function inferGenericReturn(ctx: CheckerContext, fnType: Type, argTypes: 
 			}
 			const adoptedGen = tryAdoptAnonStruct(ctx, arg, formal, arg.nodeType);
 			if (adoptedGen != null as unknown as Node) cd.arguments[ai] = adoptedGen;
-			const upcastGen = tryStructUpcast(cd.arguments[ai], formal, cd.arguments[ai].nodeType) ?? upcastToDeclaredBase(cd.arguments[ai], formal, cd.arguments[ai].nodeType);
+			const upcastGen = tryStructUpcast(cd.arguments[ai], formal, cd.arguments[ai].nodeType);
 			if (upcastGen != null as unknown as Node) cd.arguments[ai] = upcastGen;
 		}
 	}
