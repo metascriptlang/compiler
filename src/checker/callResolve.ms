@@ -3951,7 +3951,7 @@ function bindFromOmittedDefaults(cd: CallExprData, calleeType: Type, given: int3
 // A type parameter read only through `Readonly<T>` (or another homomorphic mapped type) has
 // nothing to infer from a primitive argument; the call names the type argument to write.
 function refusePrimitiveThroughMapped(ctx: CheckerContext, cd: CallExprData, calleeType: Type, argTypes: Type[], limit: int32, eb: UnifyBindings, typeParamCount: int32): boolean {
-	for (let i = 0; i < limit && i < calleeType.typeChildren.length; i += 1) {
+	for (let i = 0; i < limit && i < calleeType.typeChildren.length && i < argTypes.length; i += 1) {
 		if (argTypes[i] == null) continue;
 		const formal = calleeType.typeChildren[i];
 		const param = primitiveThroughMapped(formal, argTypes[i]);
