@@ -377,9 +377,9 @@ export function builtinMemberType(objType: Type, property: string): Type | null 
 }
 
 function memberTypeOf(source: Type, name: string): Type | null {
-	const builtin = builtinMemberType(source, name);
-	if (builtin != null) return builtin;
 	const shape = unwrapRefBase(source);
+	const builtin = builtinMemberType(shape, name);
+	if (builtin != null) return builtin;
 	if (shape.kind != TypeKind.Struct) return null;
 	for (let i = 0; i < shape.typeNames.length && i < shape.typeChildren.length; i += 1) {
 		if (shape.typeNames[i] == name) return shape.typeChildren[i];
