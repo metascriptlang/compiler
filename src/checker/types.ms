@@ -2518,6 +2518,14 @@ export function createSink(inner: Type): Type {
 	return t;
 }
 
+export function tupleLengthType(tuple: Type): Type {
+	const lengths: Type[] = [];
+	for (let n = getMinArity(tuple); n <= tuple.typeChildren.length; n += 1) {
+		lengths.push(createNumberLiteral(integerLiteralName(n as int64), int32Type()));
+	}
+	return lengths.length == 1 ? lengths[0] : createUnionInOrder(lengths);
+}
+
 export function createTuple(elementTypes: Type[]): Type {
 	const t = emptyType();
 	t.kind = TypeKind.Tuple;

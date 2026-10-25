@@ -12,13 +12,15 @@
 //   1 / 0            — division by zero (runtime)
 //   "a" + 1          — mixed types
 
-import { Node, NodeKind, Type, BinaryExprData, UnaryExprData, MemberExprData, StringLiteralData } from "../../ast/node";
+import { Node, NodeKind, Type, BinaryExprData, UnaryExprData, MemberExprData, StringLiteralData, TypeKind } from "../../ast/node";
 import { foldConstantExpression, foldBinaryLiterals, foldUnaryLiteral, foldConstInitializer, foldConstAggregateLeaves } from "../../checker/constFold";
+import { booleanType, getMinArity, int32Type } from "../../checker/types";
 import { declaresUserHook } from "../../checker/instantiate";
 import { TransformContext } from "../context";
 import { walkNode } from "../walker";
 import { forEachChild } from "../../ast/visitor";
-import { makeNumber } from "../util";
+import { makeNumber, makeArrayAccess, makeBinary, makeConditional, makeNull } from "../util";
+import { clonePlace } from "../place";
 import { firstExprKindAfter } from "../testUtil";
 
 // ===== Main Entry Point =====
@@ -98,7 +100,25 @@ function foldMember(node: Node): Node {
 			return makeNumber(cc, node.location);
 		}
 	}
+	if (d.property == "length" && d.object.nodeType != null && d.object.nodeType.kind == TypeKind.Tuple) return foldTupleLength(node, d.object);
 	return foldConstantExpression(node);
+}
+
+// A tuple's length is its element count; an optional element is absent when it reads null, so the
+// count of a tuple with optional elements is the position of its last present element.
+function foldTupleLength(node: Node, tuple: Node): Node {
+	const type = tuple.nodeType!;
+	const loc = node.location;
+	let count = makeNumber(getMinArity(type), loc);
+	for (let at = getMinArity(type); at < type.typeChildren.length; at += 1) {
+		const element = makeArrayAccess(clonePlace(tuple, loc), makeNumber(at, loc), loc);
+		element.nodeType = type.typeChildren[at];
+		const present = makeBinary(element, "!=", makeNull(loc), loc);
+		present.nodeType = booleanType();
+		count = makeConditional(present, makeNumber(at + 1, loc), count, loc);
+	}
+	count.nodeType = int32Type();
+	return count;
 }
 
 // ===== Tests =====

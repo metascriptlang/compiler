@@ -289,6 +289,8 @@ function refuseTargetWrite(ctx: CheckerContext, target: Node, operator: string, 
 			addError(ctx, "cannot assign to 'length' on string (strings are immutable)", target.location.line, target.location.column);
 		} else if (md.object.nodeType.kind == TypeKind.SizedArray) {
 			addError(ctx, "cannot modify 'length' on fixed-size array", target.location.line, target.location.column);
+		} else if (peelTransparentInstance(unwrapRef(md.object.nodeType)).kind == TypeKind.Tuple) {
+			addError(ctx, "cannot assign to 'length' on a tuple: its length is the number of its elements", target.location.line, target.location.column);
 		} else if (md.object.nodeType.kind == TypeKind.Array && operator != "=") {
 			addError(ctx, "compound assignment to 'length' is not allowed; use 'arr.length = arr.length " + operator.slice(0, operator.length - 1) + " n' instead", target.location.line, target.location.column);
 		}
