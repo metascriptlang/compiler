@@ -1,6 +1,7 @@
 // @stdout: child inherits none of four listening sockets: true
 // @stdout: writeFile into a missing directory fails: true
 // @skip-js: std/net sockets are C backend only
+// @skip-raiser: std/net sockets are C backend only
 // @stdout: writeFile whose flush fails reports the failure: true
 // note: a socket the program opens is close-on-exec, so a spawned child counts none of them (Node opens every descriptor close-on-exec); before the fix a child listed one more descriptor and held the port after its parent died..
 import { exec, platform } from "std/process";
