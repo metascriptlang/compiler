@@ -102,16 +102,15 @@ function lowerRest(node: Node): Node {
 	let named: Node = callee;
 	while (named.kind == NodeKind.TypeAssertion && (named.data as TypeAssertionData).asType == "!") named = (named.data as TypeAssertionData).asExpr;
 	let fnType: Type | null = null;
-	if (named.kind == NodeKind.CallExpr) {
-		if (named.nodeType == null) return node;
-		fnType = functionSlotOf(peelTransparentInstance(named.nodeType));
-	} else {
+	if (named.kind == NodeKind.Identifier || named.kind == NodeKind.MemberExpr) {
 		let sym = node.flags.has(NodeFlag.ExtCall) && node.resolvedSym != null ? node.resolvedSym : named.resolvedSym;
 		if (sym == null) return node;
 		sym = overloadRoutine(sym, d.resolvedOverloadIdx);
 		if (sym.builtinKind != BuiltinKind.None || hasFlag(sym, SymbolFlag.ImportC)) return node;
 		if (sym.declNode != null && sym.declNode.kind == NodeKind.ConstructorDecl) return node;
 		fnType = functionSlotOf(sym.symbolType);
+	} else if (named.nodeType != null) {
+		fnType = functionSlotOf(peelTransparentInstance(named.nodeType));
 	}
 	if (fnType == null) return node;
 
