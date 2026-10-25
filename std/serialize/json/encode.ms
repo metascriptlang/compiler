@@ -8,7 +8,7 @@
 // for non-atomic field types — the outer macro's return AST contains an inner
 // macro call which walkExpand re-expands at the appropriate recursion depth.
 //
-import { Node, NodeKind, IdentifierData, TypeGenericData, TypeUnionData, declaredCallType, getType } from "std/meta";
+import { Node, NodeKind, IdentifierData, TypeGenericData, TypeUnionData, declaredCallType, getType, TypeKind, typeKind } from "std/meta";
 import {
 	detectUnionDisc,
 	namesStruct,
@@ -93,6 +93,35 @@ export macro jsonValueOf(arg: Node): Node {
 		}
 	}
 	let tt = implementationOf(t);
+
+	// Tuple — a JSON array of its elements, each re-expanded by type like a struct field.
+	if (tt.kind == NodeKind.TypeGeneric && typeKind(tt) == TypeKind.Tuple) {
+		const elementTypes: Node[] = tt.typExprArgs;
+		const items: Node[] = [];
+		for (let i = 0; i < elementTypes.length; i = i + 1) {
+			items.push({
+				kind: NodeKind.CallExpr,
+				line: t.line,
+				column: t.column,
+				callee: { kind: NodeKind.Identifier, line: t.line, column: t.column, name: "jsonValueOf" },
+				arguments: [{
+					kind: NodeKind.ArrayAccess,
+					line: t.line,
+					column: t.column,
+					array: t,
+					index: { kind: NodeKind.NumberLiteral, line: t.line, column: t.column, value: i as int64, isFloat: false, intVal: i as int64, outOfRangeText: "", isBitPattern: false },
+					nodeType: elementTypes[i],
+				}],
+			});
+		}
+		return {
+			kind: NodeKind.CallExpr,
+			line: t.line,
+			column: t.column,
+			callee: { kind: NodeKind.Identifier, line: t.line, column: t.column, name: "jsonArray" },
+			arguments: [{ kind: NodeKind.ArrayLiteral, line: t.line, column: t.column, elements: items }],
+		};
+	}
 	while (tt.kind == NodeKind.TypeGeneric) tt = unwrapType(tt);
 
 	// Array field — emit a call to a per-element-type runtime helper.
