@@ -295,12 +295,17 @@ function isValueStruct(t: Type | null): boolean {
 	return t != null && t.kind == TypeKind.Struct && !t.typeFlags.has(TypeFlag.IsMaybe);
 }
 
+function isArityAdapterEnv(t: Type | null): boolean {
+	const env = t != null && t.kind == TypeKind.Ref ? t.typeReturn : t;
+	return env != null && env.typeFlags.has(TypeFlag.ArityAdapter);
+}
+
 export function structShapeOperand(s: RaiserCompState, t: Type | null, fields: string[], kinds: RaiserRegClass[]): int32 {
 	const body = t != null && t.kind == TypeKind.GenericInstance && t.typeReturn != null ? t.typeReturn : t;
 	const destroyOp = t != null && body != null && (body.kind != TypeKind.Union || userHookOf(t, AttachedOp.AttachedDestructor) != null) ? getOpByKey(t, AttachedOp.AttachedDestructor) : null;
 	if (fields.length == 0 && destroyOp == null) return 0;
 	const tagged = fields.length == 0 && body != null && body.kind == TypeKind.Union;
-	const classType = tagged ? createClassType("", -1, [], [TAG_FIELD, VALUE_FIELD], [RaiserRegClass.Word, RaiserRegClass.Dyn]) : createClassType(isClosureValue(t) ? CLOSURE_LAYOUT : t != null && t.typeFlags.has(TypeFlag.ArityAdapter) ? ARITY_ADAPTER_LAYOUT : "", -1, [], fields, kinds);
+	const classType = tagged ? createClassType("", -1, [], [TAG_FIELD, VALUE_FIELD], [RaiserRegClass.Word, RaiserRegClass.Dyn]) : createClassType(isClosureValue(t) ? CLOSURE_LAYOUT : isArityAdapterEnv(t) ? ARITY_ADAPTER_LAYOUT : "", -1, [], fields, kinds);
 	const cyclic = slotCyclicOf(t);
 	for (let i = 0; i < cyclic.length && i < classType.cyclic.length; i += 1) classType.cyclic[i] = cyclic[i];
 	const uncounted = slotUncountedOf(t);

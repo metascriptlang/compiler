@@ -3863,8 +3863,12 @@ function classTargetOperand(s: RaiserCompState, t: Type | null, key: string): in
 	return addConst(s, raiserInt(classPackedKey(t, key)));
 }
 
+function literalObjectType(t: Type | null): Type | null {
+	return t != null && t.kind == TypeKind.Ref ? t.typeReturn : t;
+}
+
 function literalClass(t: Type | null): Symbol | null {
-	const bare = t != null && t.kind == TypeKind.Ref ? t.typeReturn : t;
+	const bare = literalObjectType(t);
 	if (runtimeClassSym(bare) == null) return null;
 	const sym = classSymOfType(bare);
 	return sym != null ? placedInstanceOf(placedInstances(), sym) : null;
