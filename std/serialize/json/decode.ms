@@ -17,6 +17,7 @@ import { Node, NodeKind, TypeKind, typeKind, getTypeImpl, TypeGenericData, Ident
 import {
 	detectUnionDisc,
 	namesStruct,
+	isTupleType,
 	parseDiscKey,
 	pickAtomicAccessor,
 	unwrapType,
@@ -692,6 +693,17 @@ export macro jsonValueToStruct(jv: Node, witness: Node): Node {
 //
 // Element-level strictness for atomic-element arrays is deferred: the array
 // itself is kind-checked via reqArray, elements convert leniently.
+// True when the witness type is a tuple, whose JSON form is an array rather than an object.
+export macro jsonRootIsArray(witness: Node): Node {
+	let tt = implementationOf(witness);
+	if (tt.kind == NodeKind.TypeUnion) {
+		for (const m of tt.typExprMembers) {
+			if (!(m.kind == NodeKind.Identifier && m.name == "null")) tt = implementationOf(m);
+		}
+	}
+	return { kind: NodeKind.BooleanLiteral, line: witness.line, column: witness.column, boolValue: isTupleType(tt) };
+}
+
 export macro jsonValueToStructE(jv: Node, witness: Node, errs: Node, pfx: Node): Node {
 	let tt = implementationOf(witness);
 	if (tt.kind == NodeKind.TypeUnion) {
@@ -714,6 +726,53 @@ export macro jsonValueToStructE(jv: Node, witness: Node, errs: Node, pfx: Node):
 			}
 			tt = implementationOf(firstNonNull);
 		}
+	}
+	if (isTupleType(tt)) {
+		const line = jv.line;
+		const column = jv.column;
+		const elementTypes: Node[] = tt.typExprArgs;
+		const ident = (name: string): Node => ({ kind: NodeKind.Identifier, line, column, name });
+		const number = (n: int32): Node => ({ kind: NodeKind.NumberLiteral, line, column, value: n as int64, isFloat: false, intVal: n as int64, outOfRangeText: "", isBitPattern: false });
+		const arrayJv: Node = {
+			kind: NodeKind.CallExpr, line, column,
+			callee: { kind: NodeKind.MemberExpr, line, column, object: jv, property: "reqTuple", isOptional: false },
+			arguments: [pfx, number(elementTypes.length), errs],
+		};
+		const items: Node[] = [];
+		for (let i = 0; i < elementTypes.length; i = i + 1) {
+			const elementJv: Node = { kind: NodeKind.CallExpr, line, column, callee: ident("at"), arguments: [arrayJv, number(i)] };
+			const elementPath: Node = { kind: NodeKind.BinaryExpr, line, column, operator: "+", left: pfx, right: { kind: NodeKind.StringLiteral, line, column, value: "[" + i.toString() + "]" } };
+			let core: Node = implementationOf(elementTypes[i]);
+			while (core.kind == NodeKind.TypeGeneric && !isTupleType(core)) core = unwrapType(core);
+			const elementWitness: Node = { kind: NodeKind.ArrayAccess, line, column, array: witness, index: number(i), nodeType: elementTypes[i] };
+			if (isTupleType(core) || core.kind == NodeKind.TypeObject || namesStruct(core)) {
+				const isObject = !isTupleType(core);
+				const source: Node = isObject
+					? { kind: NodeKind.CallExpr, line, column, callee: { kind: NodeKind.MemberExpr, line, column, object: elementJv, property: "reqObject", isOptional: false }, arguments: [elementPath, { kind: NodeKind.StringLiteral, line, column, value: "" }, errs] }
+					: elementJv;
+				const childPath: Node = isObject
+					? { kind: NodeKind.BinaryExpr, line, column, operator: "+", left: elementPath, right: { kind: NodeKind.StringLiteral, line, column, value: "." } }
+					: elementPath;
+				items.push({ kind: NodeKind.CallExpr, line, column, callee: ident("jsonValueToStructE"), arguments: [source, elementWitness, errs, childPath] });
+				continue;
+			}
+			if (core.kind != NodeKind.Identifier) {
+				error("jsonValueToStructE: unsupported tuple element kind=" + core.kind + " (element " + i.toString() + ")", witness);
+			}
+			const a = pickAtomicAccessor(core.name);
+			let reqName: string = "reqInt64";
+			if (a.methodName == "asString") reqName = "reqString";
+			else if (a.methodName == "asBoolean") reqName = "reqBoolean";
+			else if (a.methodName == "asNumber") reqName = "reqNumber";
+			const read: Node = {
+				kind: NodeKind.CallExpr, line, column,
+				callee: { kind: NodeKind.MemberExpr, line, column, object: elementJv, property: reqName, isOptional: false },
+				arguments: [elementPath, { kind: NodeKind.StringLiteral, line, column, value: "" }, errs],
+			};
+			items.push(a.needsCast ? { kind: NodeKind.TypeAssertion, line, column, asExpr: read, asType: a.castType } : read);
+		}
+
+		return { kind: NodeKind.ArrayLiteral, line, column, elements: items };
 	}
 	tt = unwrapType(tt);
 	if (tt.kind == NodeKind.TypeGeneric) tt = unwrapType(tt);
@@ -956,6 +1015,22 @@ export macro jsonValueToStructE(jv: Node, witness: Node, errs: Node, pfx: Node):
 					}
 				}
 			}
+		}
+
+		if (isTupleType(fcore)) {
+			keyNodes.push(fname);
+			valueNodes.push({
+				kind: NodeKind.CallExpr, line: jv.line, column: jv.column,
+				callee: { kind: NodeKind.Identifier, line: jv.line, column: jv.column, name: "jsonValueToStructE" },
+				arguments: [
+					{ kind: NodeKind.CallExpr, line: jv.line, column: jv.column, callee: { kind: NodeKind.Identifier, line: jv.line, column: jv.column, name: "getDynamicField" }, arguments: [jv, fnameLit] },
+					{ kind: NodeKind.MemberExpr, line: jv.line, column: jv.column, object: witness, property: fname, nodeType: ftype, isOptional: false },
+					errs,
+					{ kind: NodeKind.BinaryExpr, line: jv.line, column: jv.column, operator: "+", left: pfx, right: fnameLit },
+				],
+			});
+			i = i + 1;
+			continue;
 		}
 
 		const literals = literalMembers(fcore);

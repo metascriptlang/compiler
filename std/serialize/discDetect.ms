@@ -28,6 +28,10 @@ export function namesStruct(n: Node): boolean {
 	return n.kind == NodeKind.Identifier && typeKind(n) == TypeKind.Struct;
 }
 
+export function isTupleType(n: Node): boolean {
+	return n.kind == NodeKind.TypeGeneric && typeKind(n) == TypeKind.Tuple;
+}
+
 export function unwrapType(n: Node): Node {
 	if (n.kind != NodeKind.TypeGeneric) return n;
 	if (typeKind(n) != TypeKind.GenericInstance) return (n as TypeGenericData).typExprArgs[0];

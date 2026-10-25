@@ -92,6 +92,19 @@ export function reqArray(this v: JsonValue, pfx: string, field: string, errs: st
 	return jsonNull();
 }
 
+// A tuple is a JSON array of exactly its element count; a wrong kind or length is one error, and the
+// elements then read from null so the expansion stays a total expression.
+export function reqTuple(this v: JsonValue, path: string, size: int32, errs: string[]): JsonValue {
+	const label = path == "" ? "value" : "field '" + path + "'";
+	if (v != null && v.kind == JsonKind.Array) {
+		if (v.items.length == size) return v;
+		errs.push(label + ": expected " + size.toString() + " elements, got " + v.items.length.toString());
+		return jsonNull();
+	}
+	errs.push(label + ": expected array, got " + (v == null ? "null" : kindName(v.kind)));
+	return jsonNull();
+}
+
 export function reqObject(this v: JsonValue, pfx: string, field: string, errs: string[]): JsonValue {
 	if (v != null && v.kind == JsonKind.Object) return v;
 	pushKindErr(errs, pfx, field, "object", v);
