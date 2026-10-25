@@ -852,7 +852,7 @@ function checkExprKind(ctx: CheckerContext, node: Node, expectedType: Type | nul
 			return;
 		},
 		NodeKind.ArrayAccess => { checkArrayAccess(ctx, node, expectedType); return; },
-		NodeKind.ObjectLiteral => { checkObjectLiteral(ctx, node, expectedType); return; },
+		NodeKind.ObjectLiteral => { _objectLiteralsOpen += 1; checkObjectLiteral(ctx, node, expectedType); _objectLiteralsOpen -= 1; return; },
 		NodeKind.ArrayLiteral => { checkArrayLiteral(ctx, node, expectedType); return; },
 		NodeKind.ArrowFunction => checkArrowExpr(ctx, node, expectedType),
 		NodeKind.FunctionExpr => checkFuncExpr(ctx, node, expectedType),
@@ -4533,6 +4533,10 @@ function shortCircuitType(ctx: CheckerContext, d: BinaryExprData, leftType: Type
 function resolveSuper(ctx: CheckerContext, node: Node): Type {
 	const thisSym = lookupSymbol(ctx.table, "this");
 	if (thisSym == null || thisSym.symbolType == null) {
+		if (insideObjectLiteralFunction()) {
+			addError(ctx, "'super' in a function inside an object literal is not supported: write an arrow function or a class", node.location.line, node.location.column);
+			return errorType();
+		}
 		addError(ctx, "'super' is only valid inside an instance method or constructor", node.location.line, node.location.column);
 		return errorType();
 	}
@@ -5234,12 +5238,22 @@ function checkArrowExpr(ctx: CheckerContext, node: Node, expectedType: Type | nu
 	return fnType;
 }
 
+let _objectLiteralsOpen = 0;
+let _literalFunctionsOpen = 0;
+
+export function insideObjectLiteralFunction(): boolean {
+	return _literalFunctionsOpen > 0;
+}
+
 function checkFuncExpr(ctx: CheckerContext, node: Node, expectedType: Type | null): Type {
 	const d = node.data as FunctionExprData;
 	resolveTypeExpr(node.typeExpr, ctx);
 	resolveTypeExprs(node.typeExprs, ctx);
 	padLiteralParams(d.funcExprParams, d.funcExprParamTypes, node, expectedType);
+	const inLiteral = _objectLiteralsOpen > 0;
+	if (inLiteral) _literalFunctionsOpen += 1;
 	const fnType = checkAnonymousFunction(ctx, "(anon)", d.funcExprParams, d.funcExprParamTypes, d.funcExprBody, node.paramLocations!, d.funcExprReturnType, expectedType, d.funcExprFlags, node, d.funcExprDefaults);
+	if (inLiteral) _literalFunctionsOpen -= 1;
 	carryDefaults(ctx, fnType, "(anon)", d.funcExprDefaults);
 	return fnType;
 }

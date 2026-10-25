@@ -331,3 +331,4 @@ import "./satisfiesRefusesOmittedMember";
 import "./outRefUnionArgument";
 import "./importRecords";
 import "./interfaceMethodSignature";
+import "./objectLiteralMethodShorthand";
