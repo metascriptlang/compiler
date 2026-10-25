@@ -2336,6 +2336,37 @@ export function cmpCandidates(a: CandidateScore, b: CandidateScore,
 	return result;
 }
 
+// The relation of one candidate's formal to the other's with nothing bound: a type parameter
+// on the formal side takes anything, a type parameter on the actual side fits only a
+// type parameter, and a callback, instance or element type is related part by part.
+function specializationRelation(formal: Type, actual: Type): TypeRelation {
+	if (formal.kind == TypeKind.GenericParam) return TypeRelation.Generic;
+	if (actual.kind == TypeKind.GenericParam) return TypeRelation.None;
+	if (formal.kind != actual.kind) return typeRelation(formal, actual);
+	if (formal.kind == TypeKind.Function) {
+		if (formal.typeChildren.length != actual.typeChildren.length) return typeRelation(formal, actual);
+		let worst = TypeRelation.Exact;
+		for (let i = 0; i < formal.typeChildren.length; i += 1) {
+			const rel = specializationRelation(formal.typeChildren[i], actual.typeChildren[i]);
+			if (rel == TypeRelation.None) return TypeRelation.None;
+			if (rel < worst) worst = rel;
+		}
+		if (formal.typeReturn == null || actual.typeReturn == null) return worst;
+		const ret = specializationRelation(formal.typeReturn, actual.typeReturn);
+		return ret < worst ? ret : worst;
+	}
+	if (formal.kind == TypeKind.GenericInstance && sameGenericBase(formal, actual) && formal.typeChildren.length == actual.typeChildren.length) {
+		let worst = TypeRelation.Exact;
+		for (let i = 0; i < formal.typeChildren.length; i += 1) {
+			const rel = specializationRelation(formal.typeChildren[i], actual.typeChildren[i]);
+			if (rel == TypeRelation.None) return TypeRelation.None;
+			if (rel < worst) worst = rel;
+		}
+		return worst;
+	}
+	return typeRelation(formal, actual);
+}
+
 // Generic specialization: cross-test formal types for specificity.
 // Returns >0 if A is more specific, <0 if B, 0 if equal/contradictory.
 export function checkGenericSpecialization(typeA: Type, typeB: Type): number {
@@ -2350,8 +2381,8 @@ export function checkGenericSpecialization(typeA: Type, typeB: Type): number {
 	while (i < lenA) {
 		const pA = typeA.typeChildren[i];
 		const pB = typeB.typeChildren[i];
-		const bTakesA = typeRelation(pB, pA);
-		const aTakesB = typeRelation(pA, pB);
+		const bTakesA = specializationRelation(pB, pA);
+		const aTakesB = specializationRelation(pA, pB);
 		if (bTakesA == TypeRelation.Generic && aTakesB == TypeRelation.None) {
 			aWins = aWins + 1;
 		} else if (aTakesB == TypeRelation.Generic && bTakesA == TypeRelation.None) {
@@ -2537,6 +2568,15 @@ test "a generic container formal is more specific than an unknown one" {
 	const unknownFormal = createFunction([unknownType()], ["x"], stringType());
 	assert checkGenericSpecialization(arrayFormal, unknownFormal) > 0;
 	assert checkGenericSpecialization(unknownFormal, arrayFormal) < 0;
+}
+
+test "a callback formal on a concrete parameter is more specific than one on a type parameter" {
+	const fd = createRef(createStruct("FD", ["x"], [createPrimitive(TypeKind.Int32)], true));
+	const r = createGenericParam("R");
+	const concrete = createFunction([createFunction([fd], ["input"], createPromise(r))], ["fn"], stringType());
+	const general = createFunction([createFunction([createGenericParam("I")], ["input"], createPromise(r))], ["fn"], stringType());
+	assert checkGenericSpecialization(concrete, general) > 0;
+	assert checkGenericSpecialization(general, concrete) < 0;
 }
 
 test "a function taking a class does not stand in for one taking unknown" {
