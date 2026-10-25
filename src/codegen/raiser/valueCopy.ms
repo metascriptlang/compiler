@@ -4,7 +4,7 @@ import { TAG_FIELD, VALUE_FIELD } from "../../transform/lowering/unionTagLower";
 import { getOpByKey } from "../c/types";
 import { isSlotUnion, storesUnionTag } from "../../checker/fit";
 import { RaiserCopyPlan, RaiserCopyKind } from "../../raiser/valueCopy";
-import { distinctBody, enumMemberValue, isDiscriminatedUnion, isMaybeType, isStructType, needsValueCopy, valueCopyRepr, skipModifier, peelToStructOrUnion, setRepr, isAwaitable, numberLiteralBase, literalBase } from "../../checker/types";
+import { distinctBody, enumMemberValue, isDiscriminatedUnion, isMaybeType, isStructType, needsValueCopy, valueCopyRepr, skipModifier, peelToStructOrUnion, setRepr, isAwaitable, numberLiteralBase, literalBase, peelTransparentInstance } from "../../checker/types";
 import { RaiserOpcode, RaiserInstruction, RaiserRegClass, raiserABC, raiserAx, MAX_SLOT, arrayClassSlot, ElemWidth } from "../../raiser/bytecode";
 import { MemKind } from "../../raiser/layout";
 import { VmLayouts, memKindOf, vmLayoutOf } from "./layout";
@@ -45,6 +45,12 @@ function copyPlan(s: RaiserCompState, valueType: Readonly<Type | null>): int32 {
 		const repr = valueCopyRepr(valueType);
 		if (repr != valueType) return copyPlan(s, repr);
 		if (valueType.typeReturn != null && valueType.typeReturn.kind == TypeKind.Union) return copyPlan(s, valueType.typeReturn);
+	}
+	if (valueType != null && valueType.kind == TypeKind.GenericInstance) {
+		const peeled = peelTransparentInstance(valueType);
+		const body = peeled.kind == TypeKind.Ref && peeled.typeReturn != null
+			&& (peeled.typeReturn.kind == TypeKind.Array || peeled.typeReturn.kind == TypeKind.SizedArray) ? peeled.typeReturn : peeled;
+		if (body != valueType) return copyPlan(s, body);
 	}
 	if (valueType == null) return -1;
 	for (let i = 0; i < s.copyTypes.length; i += 1) {
