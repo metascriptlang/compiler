@@ -8,7 +8,7 @@ import { isMaybeType, closureStorageType, createFunction, createPtr, createRef, 
 import { isPureRead } from "../../checker/callResolve";
 import { isAssignable } from "../../checker/compat";
 import { dispatchEntryFor, dispatchOverridesFor, DispMethodEntry, isGenericFn, stripReceiverParam } from "../../checker/context";
-import { mangledFunctionName } from "../../codegen/c/names";
+import { mangledFunctionName, buildModuleNameRoots } from "../../codegen/c/names";
 import { TransformContext, mintSym, newLoweredSym, freshTemp } from "../context";
 import { walkNode } from "../walker";
 import { runtimeRef, makeNull, makeTypedObjectLiteral, makeHiddenAddr, makeHiddenDeref, makeTypedIdentResolved, makeMember, makeCall, makeReturn, makeExprStmt, makeBlock, makeFnDecl, makeInterfaceDeclFromTypes, makeIf, makeBinary, makeIdent, makeString, syntheticToken } from "../util";
@@ -338,7 +338,7 @@ function methodThunk(sym: Symbol, ctx: TransformContext, decls: Node[], methods:
 	const call = makeCall(callee, args, loc);
 	const returned = method.typeReturn != null ? method.typeReturn : voidType();
 	call.nodeType = returned;
-	const name = "msMv_" + mangledFunctionName(sym, sym.name, sym.overloadIdx);
+	const name = "msMv_" + mangledFunctionName(buildModuleNameRoots(), sym, sym.name, sym.overloadIdx);
 	const body = makeBlock([returned.kind == TypeKind.Void ? makeExprStmt(call, loc) : makeReturn(call, loc)], loc);
 	const fn = makeFnDecl(name, params, paramTypes, body, "weak", "", loc);
 	fn.nodeType = createFunction(types, names, returned);
