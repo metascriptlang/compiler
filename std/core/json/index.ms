@@ -20,7 +20,7 @@ export {
 	jsonToStringArrayE, jsonToBooleanArrayE, jsonToNumberArrayE, jsonToFloat32ArrayE,
 	jsonToInt8ArrayE, jsonToInt16ArrayE, jsonToInt32ArrayE, jsonToInt64ArrayE,
 	jsonToUint8ArrayE, jsonToUint16ArrayE, jsonToUint32ArrayE,
-	kindName, reqString, reqBoolean, reqNumber, reqInt64, reqArray, reqObject, joinDecodeErrors,
+	kindName, reqString, reqBoolean, reqNumber, reqInt64, reqArray, reqObject, reqTuple, joinDecodeErrors,
 	_jsonCheckDiscStr, _jsonIsNull, _jsonEnumOrd, _jsonEnumOrdE, _jsonLiteralMatches,
 } from "std/serialize/json/accessors";
 
@@ -30,7 +30,7 @@ export {
 // defining module's. Here `jsonStringify` body emits `jsonValueOf(...)`
 // calls, so we must import `jsonValueOf` even though we never call it
 // directly. Same for the other two macros.
-import { jsonStringify, jsonValueOf, jsonValueToStruct, jsonValueToStructE } from "std/serialize/json";
+import { jsonStringify, jsonValueOf, jsonValueToStruct, jsonValueToStructE, jsonRootIsArray } from "std/serialize/json";
 import { Map } from "std/core/struct";
 
 function _jsonStringifyTyped<T>(value: T): string {
@@ -45,9 +45,10 @@ function _jsonParseTyped<T>(input: string): Result<T, string> {
 	const pr = parseJson(input);
 	if (!pr.ok) return Result.err(pr.error);
 	const root: JsonValue = pr.value;
-	if (root == null || root.kind != JsonKind.Object) {
+	const rootKind = jsonRootIsArray(null as T | null) ? JsonKind.Array : JsonKind.Object;
+	if (root == null || root.kind != rootKind) {
 		const got = root == null ? "null" : kindName(root.kind);
-		return Result.err("expected object at top level, got " + got);
+		return Result.err("expected " + kindName(rootKind) + " at top level, got " + got);
 	}
 	const errs: string[] = [];
 	const v: T = jsonValueToStructE(root, null as T | null, errs, "");
