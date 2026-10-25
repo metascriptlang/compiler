@@ -361,7 +361,7 @@ export function unmetConstraint(param: Type, bound: Type, params: Type[], types:
 }
 
 function meetsConstraint(bound: Type, constraint: Type): boolean {
-	if (isAssignable(bound, constraint) || literalHoldsFields(bound, constraint) || holdsOnlyLength(bound, constraint)) return true;
+	if (isAssignable(bound, constraint) || literalHoldsFields(bound, constraint) || holdsConstraintMembers(bound, constraint)) return true;
 	if (bound.kind != TypeKind.Union || bound.typeChildren.length == 0) return false;
 	for (const member of bound.typeChildren) {
 		if (member == null || !meetsConstraint(member, constraint)) return false;
@@ -369,12 +369,36 @@ function meetsConstraint(bound: Type, constraint: Type): boolean {
 	return true;
 }
 
-// A `{ length: number }` constraint is met by a string or an array: the bound keeps its own type and no value is converted to the object type.
-function holdsOnlyLength(bound: Type, constraint: Type): boolean {
-	if (!isStringLike(bound) && !isArrayType(bound)) return false;
-	const shape = peelToStruct(constraint);
-	if (shape == null || shape.kind != TypeKind.Struct || shape.typeNames.length != 1 || shape.typeNames[0] != "length") return false;
-	return isAssignable(int32Type(), shape.typeChildren[0]);
+// The member type a built-in value carries without a declaration, or null.
+export function builtinMemberType(objType: Type, property: string): Type | null {
+	if (property == "length" && (objType.kind == TypeKind.Array || objType.kind == TypeKind.SizedArray || objType.kind == TypeKind.Span
+		|| isStringLike(objType) || objType.kind == TypeKind.CString)) return int32Type();
+	return null;
+}
+
+function memberTypeOf(source: Type, name: string): Type | null {
+	const builtin = builtinMemberType(source, name);
+	if (builtin != null) return builtin;
+	const shape = unwrapRefBase(source);
+	if (shape.kind != TypeKind.Struct) return null;
+	for (let i = 0; i < shape.typeNames.length && i < shape.typeChildren.length; i += 1) {
+		if (shape.typeNames[i] == name) return shape.typeChildren[i];
+	}
+	return null;
+}
+
+// A generic is instantiated per type argument, so a constraint only asks that the argument
+// has each member, by name, with a type that fits; no value crosses into a slot of another layout.
+function holdsConstraintMembers(bound: Type, constraint: Type): boolean {
+	const shape = peelToStructOrUnion(constraint);
+	const source = skipModifier(bound);
+	if (shape == null || source == null || shape.kind != TypeKind.Struct || isMaybeType(source)) return false;
+	if (classBodyOf(constraint) != null && missingRoutine(source, constraint) != "") return false;
+	for (let i = 0; i < shape.typeNames.length && i < shape.typeChildren.length; i += 1) {
+		const have = memberTypeOf(source, shape.typeNames[i]);
+		if (have == null || !isAssignable(have, shape.typeChildren[i])) return false;
+	}
+	return true;
 }
 
 export function isAssignable(source: Type | null, target: Type | null): boolean {
