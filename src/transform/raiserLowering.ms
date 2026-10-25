@@ -17,6 +17,7 @@ import { lowerEnumNames, lowerArrayLengthAssign } from "./native/builtinLower";
 import { lowerEnumToString } from "./native/enumToStringLower";
 import { lowerDefer } from "./lowering/deferLower";
 import { lowerConstFold } from "./coercion/constantFolding";
+import { lowerTupleLength } from "./coercion/tupleLength";
 import { lowerImplicitConv } from "./coercion/implicitConvLower";
 import { unwrapMaybe } from "./native/maybeUnwrap";
 import { lowerOptionalChain } from "./coercion/optionalChain";
@@ -100,6 +101,7 @@ function lowerForRaiser(program: Node, ctx: TransformContext, placed: boolean, n
 	result = lowerDefer(result, ctx);
 	result = lowerConstFold(result, ctx);
 	result = lowerStaticInit(result, ctx);
+	result = lowerTupleLength(result, ctx);
 	result = lowerObjectSpread(result, ctx);
 	result = lowerOptionalChain(result, ctx);
 	result = lowerNullishCoalesce(result, ctx);
@@ -137,7 +139,7 @@ function lowerForRaiser(program: Node, ctx: TransformContext, placed: boolean, n
 	result = lowerExtensionMethod(result, ctx);
 	result = lowerCtorInit(result, ctx);
 	result = registerActorTerminators(result, ctx);
-	result = lowerNullishCoalesce(lowerOptionalChain(result, ctx), ctx);
+	result = lowerNullishCoalesce(lowerOptionalChain(lowerTupleLength(result, ctx), ctx), ctx);
 	result = lowerNewExpr(result, ctx);
 	result = lowerUserOperators(result, ctx);
 	result = ownTaskResults(result);

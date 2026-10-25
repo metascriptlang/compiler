@@ -40,6 +40,7 @@ import { flowLap, flowMark, flowTally } from "../compiler/flows";
 import { lowerDefer } from "./lowering/deferLower";
 import { lowerBitSet } from "./lowering/bitSetLower";
 import { lowerConstFold } from "./coercion/constantFolding";
+import { lowerTupleLength } from "./coercion/tupleLength";
 import { lowerVoidBind } from "./desugar/voidBindLower";
 import { lowerStringLengthJS } from "./coercion/stringLengthJS";
 import { lowerIntConvJS, injectRangeChecksJS } from "./coercion/intConvJS";
@@ -122,12 +123,12 @@ import { lowerActorPre, lowerActor, lowerActorHandles } from "./lowering/actorLo
 import { lowerEnumToString } from "./native/enumToStringLower";
 import { reportShareIfRequested } from "./shareCount";
 
-// An instance field initializer is evaluated by the constructor, so its `?.`, `??` and
-// truthiness tests bind their temps there, after lowerCtorInit has moved it; on C the moved
+// An instance field initializer is evaluated by the constructor, so its tuple `.length`, `?.`,
+// `??` and truthiness tests bind their temps there, after lowerCtorInit has moved it; on C the moved
 // expression also spills what a folded null comparison would drop.
 function lowerFieldInitializers(program: Node, ctx: TransformContext): Node {
 	const inits: Node[] = ctx.jsBackend ? [] : instanceFieldInitializers(program);
-	let result = lowerMovedFieldInitTruthiness(lowerCtorInit(program, ctx), ctx, inits);
+	let result = lowerTupleLength(lowerMovedFieldInitTruthiness(lowerCtorInit(program, ctx), ctx, inits), ctx);
 	if (runs(result, ctx, fact(ModuleFact.OptionalChain), "pass.lowerFieldInitializers.lowerOptionalChain")) result = lowerOptionalChain(result, ctx);
 	if (runs(result, ctx, fact(ModuleFact.Nullish), "pass.lowerFieldInitializers.lowerNullishCoalesce")) result = lowerNullishCoalesce(result, ctx);
 	return ctx.jsBackend ? result : lowerAwaitSpill(result, ctx);
@@ -242,6 +243,8 @@ export function transformProgramHead(program: Node, checkerCtx: CheckerContext, 
 	flowLap("pass.lowerDefer");
 	result = lowerConstFold(result, ctx);
 	flowLap("pass.lowerConstFold");
+	result = lowerTupleLength(result, ctx);
+	flowLap("pass.lowerTupleLength");
 	if (!jsBackend) { result = lowerStaticInit(result, ctx); flowLap("pass.lowerStaticInit"); }
 	result = lowerVoidBind(result, ctx);
 	flowLap("pass.lowerVoidBind");

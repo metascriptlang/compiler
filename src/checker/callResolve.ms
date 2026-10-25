@@ -6856,7 +6856,6 @@ export function checkMemberExpr(ctx: CheckerContext, node: Node, expectedType: T
 		const lengthSym = makeSymbol("length", SymbolKind.Property, int32Type(), false);
 		lengthSym.state = SymbolState.Shaped;
 		node.resolvedSym = lengthSym;
-		if (!isPureRead(d.object)) addError(ctx, "the length of a tuple is read from a name: bind this tuple to a variable first, so the expression that makes it runs once", node.location.line, node.location.column);
 		return tupleLengthType(resolvedObjType);
 	}
 	// String .code — compile-time char code, folded by constantFolding transform

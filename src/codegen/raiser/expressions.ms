@@ -1742,6 +1742,10 @@ function compileBinaryExpr(s: RaiserCompState, node: Node): int32 {
 	const d = node.data as BinaryExprData;
 	const op = d.operator;
 	if (op == "instanceof") return compileInstanceOf(s, node, d);
+	if (op == ",") {
+		compileExpr(s, d.left);
+		return compileExpr(s, d.right);
+	}
 
 	// Assignment: x = expr  or  arr[i] = expr
 	if (op == "=") {
