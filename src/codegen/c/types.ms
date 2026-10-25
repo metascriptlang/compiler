@@ -2566,6 +2566,7 @@ function genTupleType(g: CGen, t: Readonly<Type>): string {
 		addLine(b, `${fieldDescs[i]} _${i};`);
 		i += 1;
 	}
+	if (fieldDescs.length == 0) addLine(b, "char dummy;");
 	b.indent -= 1;
 	addLine(b, "};");
 	addLine(b, "#endif");

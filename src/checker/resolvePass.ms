@@ -1458,10 +1458,7 @@ function resolveLayer(text: string, ctx: CheckerContext, line: int32, col: int32
 	// This is checked BEFORE array suffixes because those forms have a base type before the `[`.
 	if (trimmed.charAt(0) == "[" && trimmed.endsWith("]") && openingBracketClosesAtEnd(trimmed)) {
 		const tupleInner = trimmed.slice(1, trimmed.length - 1).trim();
-		if (tupleInner == "" && line > 0) {
-			addError(ctx, "the empty tuple type '[]' has no value representation: drop the parameter or give the tuple an element", line, col);
-			return errorType();
-		}
+		if (tupleInner == "") return createTuple([]);
 		if (tupleInner != "") {
 			const elements = splitTopLevel(tupleInner, ",");
 			// Single element with no comma is ambiguous with `[N]` size, but standalone
