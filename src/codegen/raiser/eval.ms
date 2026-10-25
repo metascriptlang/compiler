@@ -36,6 +36,7 @@ import { moduleScopeNamed, enclosingScopeNamed, NamedSymbol, makeSymbolState, gl
 import { metaTypeSeeds, isMetaSeedName, seedsComplete } from "../../compiler/meta/stdTags";
 import { cloneNodeForCheck, cloneNodeKeepSem } from "../../monomorphize/clone";
 import { lookupModuleCtx, moduleCtxInCheck, preludeModuleCtx, preludeBodyCtx, registerEngineBodyCtxFn, instanceArgsOf, instanceParamsOf, instantiateGenericFunction } from "../../checker/instantiate";
+import { boundModuleCtx } from "../../checker/checkerCallbacks";
 import { synthToken } from "../../compiler/meta/bridge";
 import { generateRaiser, appendProgramToImage, lowerForRaiser, underLiftedOps, unwrapToFuncDecl } from "./rgen";
 import { LiftedOpsState, freshLiftedOps } from "../../transform/lowering/destructorLifting";
@@ -548,7 +549,7 @@ function seedCtxForSym(sym: Symbol): CheckerContext {
 		if (host != null && host != _engineToken && sym.modulePath == host.modulePath) return host;
 	}
 	if (sym.modulePath != "" && _engineToken != null && sym.modulePath != _engineToken.modulePath) {
-		const mc = lookupModuleCtx(sym.modulePath);
+		const mc = lookupModuleCtx(sym.modulePath) ?? boundModuleCtx(sym.modulePath);
 		if (mc != null) return mc;
 		const held = preludeModuleCtx(_engineToken, sym.modulePath);
 		if (held != null) return held;
