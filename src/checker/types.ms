@@ -4730,6 +4730,22 @@ export function declaredAncestorInstance(t: Type | null, target: Type): Type | n
 	return null;
 }
 
+// The declared base of `t`, at any depth, that is the non-generic-instance struct `target` (a built-in
+// generic such as Iterator<T> is a struct carrying its arguments), with `t`'s arguments substituted.
+export function declaredAncestorStruct(t: Type | null, target: Type): Type | null {
+	let level = declaredBasesOf(t);
+	for (let depth = 0; level.length > 0 && depth < PEEL_MAX_DEPTH; depth += 1) {
+		const next: Type[] = [];
+		for (const cur of level) {
+			const body = cur.kind == TypeKind.Ref && cur.typeReturn != null ? cur.typeReturn : cur;
+			if (body.kind == TypeKind.Struct && body.typeName == target.typeName && body.sym == target.sym) return body;
+			for (const parent of declaredBasesOf(body)) next.push(parent);
+		}
+		level = next;
+	}
+	return null;
+}
+
 function classOrigin(sym: Symbol | null): Symbol | null {
 	return sym != null && sym.instantiatedFrom != null ? sym.instantiatedFrom : sym;
 }
@@ -5673,7 +5689,12 @@ function unifyTypeInner(formal: Type | null, concrete: Type | null, bindings: Un
 	if (formal.kind == TypeKind.Struct && concrete.kind == TypeKind.GenericInstance) {
 		// Struct("Map") with generic params vs GenericInstance("Map", [string, string])
 		// Unify by matching formal's fields against the instantiated body's fields
-		if (sameGenericBase(formal, concrete) && concrete.typeReturn != null) {
+		if (!sameGenericBase(formal, concrete)) {
+			const ancestor = declaredAncestorStruct(concrete, formal);
+			if (ancestor != null) unifyType(formal, ancestor, bindings);
+			return;
+		}
+		if (concrete.typeReturn != null) {
 			const body = unwrapRef(concrete.typeReturn);
 			if (body.kind == TypeKind.Struct) {
 				const limit = formal.typeChildren.length < body.typeChildren.length ? formal.typeChildren.length : body.typeChildren.length;
