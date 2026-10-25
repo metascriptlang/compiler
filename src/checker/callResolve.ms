@@ -1440,7 +1440,8 @@ function spreadTupleType(ctx: CheckerContext, a: Node): Type | null {
 	const source = (a.data as SpreadExprData).spreadArg;
 	callCheckExpr(ctx, source, null);
 	const t = bareSpreadSource(source.nodeType);
-	return t != null && t.kind == TypeKind.Tuple && t.typeChildren.length > 0 ? t : null;
+	if (t == null || t.kind != TypeKind.Tuple) return null;
+	return t.typeChildren.length > 0 || readsWithoutEffect(source) ? t : null;
 }
 
 interface SpreadRead { first: Node; again: Node; }

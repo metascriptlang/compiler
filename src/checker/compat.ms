@@ -357,6 +357,7 @@ export function unmetConstraint(param: Type, bound: Type, params: Type[], types:
 	if (raw == null) return null;
 	const constraint = substituteParams(raw, params, types);
 	if (constraint == null || isUnresolvedType(constraint) || hasGenericParams(constraint)) return null;
+	if (tupleFitsArray(bound, constraint)) return null;
 	return meetsConstraint(bound, constraint) ? null : constraint;
 }
 
@@ -397,6 +398,16 @@ function holdsConstraintMembers(bound: Type, constraint: Type): boolean {
 	for (let i = 0; i < shape.typeNames.length && i < shape.typeChildren.length; i += 1) {
 		const have = memberTypeOf(source, shape.typeNames[i]);
 		if (have == null || !isAssignable(have, shape.typeChildren[i])) return false;
+	}
+	return true;
+}
+
+function tupleFitsArray(tuple: Type, array: Type): boolean {
+	const held = unwrapRef(array);
+	if (tuple.kind != TypeKind.Tuple || held.kind != TypeKind.Array || held.typeReturn == null) return false;
+	if (isUnknownType(held.typeReturn)) return true;
+	for (const element of tuple.typeChildren) {
+		if (!isAssignable(element, held.typeReturn)) return false;
 	}
 	return true;
 }
@@ -1101,9 +1112,36 @@ function isFunctionAssignable(source: Type | null, target: Type | null): boolean
 	return true;
 }
 
+// The tuple a function takes as its last rest parameter when every element is required: such a
+// function is called with those elements one by one, so a fixed-parameter function can stand in for it.
+export function fixedTupleRest(fn: Type): Type | null {
+	const params = runtimeParams(fn);
+	const at = params.length - 1;
+	if (at < 0 || !isVarargs(params[at])) return null;
+	const tuple = peelTransparentInstance(unwrapVarargs(params[at]));
+	return tuple.kind == TypeKind.Tuple && getMinArity(tuple) >= tuple.typeChildren.length ? tuple : null;
+}
+
+function tupleRestExpanded(fn: Type, tuple: Type): Type {
+	const params = runtimeParams(fn);
+	const flat = params.slice(0, params.length - 1);
+	for (const element of tuple.typeChildren) flat.push(element);
+	const names: string[] = [];
+	for (let i = 0; i < flat.length; i += 1) names.push("p" + String(i));
+	const expanded = createFunction(flat, names, fn.typeReturn);
+	expanded.callConv = fn.callConv;
+	return expanded;
+}
+
 export function arityAdapts(source: Type | null, target: Type | null): boolean {
 	if (source == null || target == null || source.kind != TypeKind.Function || target.kind != TypeKind.Function) return false;
 	if (target.callConv != CallingConvention.CcClosure || hasGenericParams(source) || hasGenericParams(target)) return false;
+	const slotTuple = fixedTupleRest(target);
+	if (slotTuple != null) {
+		if (isFunctionAssignable(source, target)) return false;
+		const expanded = tupleRestExpanded(target, slotTuple);
+		return isFunctionAssignable(source, expanded) || arityAdapts(source, expanded);
+	}
 	const sourceParams = runtimeParams(source);
 	const targetParams = runtimeParams(target);
 	if (takesVarargs(targetParams) || runtimeMinArity(source) > targetParams.length) return false;
@@ -1935,6 +1973,8 @@ function typeRelationInner(formal: Type | null, actual: Type | null): TypeRelati
 				// callConv as getProcConvMismatch folds it: an inline routine fits only an
 				// inline slot, and a closure never fits a plain function pointer.
 				if (callConvMismatch(actual, formal)) return TypeRelation.None;
+				const slotTuple = fixedTupleRest(formal);
+				if (slotTuple != null && arityAdapts(actual, formal)) return typeRelation(tupleRestExpanded(formal, slotTuple), actual);
 				const formalParams = runtimeParams(formal);
 				const actualParams = runtimeParams(actual);
 				if (formalParams.length != actualParams.length) return arityAdapts(actual, formal) ? adaptedRelation(formal, actual, formalParams, actualParams) : TypeRelation.None;

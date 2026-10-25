@@ -5,7 +5,7 @@
 import { ArrayAccessData, BinaryExprData, CallingConvention, FunctionDeclData, HiddenDerefData, IdentifierData, MemberExprData, Node, NodeData, NodeFlag, NodeKind, NumberLiteralData, SourceLocation, Symbol, Type, TypeAssertionData, TypeKind, TypeFlag, UnaryExprData, VariableDeclData, createNode, createNodeAt, CallExprData, StringLiteralData, YieldExprData, ArrayLiteralData, ConditionalExprData, HiddenStdConvData, ObjectLiteralData, SymbolKind, SymbolFlag, SizeofExprData, UpdateExprData, BuiltinKind, MethodDeclData, DecoratedDeclData } from "../ast/node";
 import { refusePrivateField, hiddenPrivateField, declaringSymOf } from "./visibility";
 import { Token, TokenKind, createToken } from "../lexer/token";
-import { variantIndexInUnion, TypeRelation, maybePayloadWidenSlot, structuralMemberIndex, sameNominal, typeRelation, convertsImplicitly, numericConvRefuses, numericRefusalReason, refusesIntConv, isUnsignedIntegerType, dropsReadonlyView, explainStructuralPrefix, isAnonStructAdoption, isAssignable, isValueStructDecl, valueStructBaseDepth, isNominalMismatch, isReinterpretUnsafe, isStructIntoPtr, needsStdConv, nonNullMemberOfNullable, sameType, unionOrderHint, isStructIntoRef, isRefIntoValue, isAnonLiteralName, crossesCharBoundary, returnReprRefusal, unownedElementsRefusal, arityAdapts, runtimeParams, closureIntoCPointerReason } from "./compat";
+import { variantIndexInUnion, TypeRelation, maybePayloadWidenSlot, structuralMemberIndex, sameNominal, typeRelation, convertsImplicitly, numericConvRefuses, numericRefusalReason, refusesIntConv, isUnsignedIntegerType, dropsReadonlyView, explainStructuralPrefix, isAnonStructAdoption, isAssignable, isValueStructDecl, valueStructBaseDepth, isNominalMismatch, isReinterpretUnsafe, isStructIntoPtr, needsStdConv, nonNullMemberOfNullable, sameType, unionOrderHint, isStructIntoRef, isRefIntoValue, isAnonLiteralName, crossesCharBoundary, returnReprRefusal, unownedElementsRefusal, arityAdapts, runtimeParams, closureIntoCPointerReason, fixedTupleRest } from "./compat";
 import { CheckerContext, isEngineCheckMode, Severity, ExtensionMethod, isGenericFn, addError, addWarning, findAllExtensionsByName, findFirstMatchingExt, getExtFnType, resolveOperatorCall, resolveUserOperator, extDeclaresReceiver, newSym, markUsedIn, isGeneratorFlags, stripReceiverParam, extractGenericNames } from "./context";
 import { unionOfTypes, canonicalizeBranchJoin, isPointerKindJoinPair, joinedPointerMember } from "./flow";
 import { isVarargs, createOwned, ownedClosureIn, peelTransparentInstance, isNullableShape, errorType, createUnifyBindings, unifyType, closureStorageType, isTagCarriedUnion, inlineVariantStruct, BITSET_MAX_MEMBERS, bitSetElemType, createBitSet, isOrdinalEnum, booleanType, createMaybeType, createPrimitive, createUnion, findUnionVariant, float64Type, hasGenericParams, inferredType, int32Type, integerRank, isAtomicRef, isFloatType, isIntegerType, isMaybeType, isMaybeWrappable, isNarrowingIntConv, isNumeric, unknownRefusal, unknownRefusalText, UnknownRefusal, isWideningInt64Conv, isPrimitiveUnionMember, jsValueKind, isStringLike, withoutNullMember, isUnknownType, isUnresolvedType, nullType, numberType, peelToStructOrUnion, skipModifier, stringType, typeDisplayName, unwrapRef, unwrapRefNullUnion, voidType, withoutReadonlyView, isReadonlyView, typeNameOf, distinctWidenBody, brandBase, distinctBody, PEEL_MAX_DEPTH, PEEL_ALIAS, peelThrough, isAwaitable, awaitedType, isResult, runtimeClassSym, objectConversion, ObjConv, enumOrdinalBounds, literalBase, classAncestorInstance, createIterator, maybePayloadWidenSlot, anonStructName, createRef, createStruct, createArray, primitiveMemberIndexInUnion, isDiscriminatedUnion, jsMemberKind, findSharedUnitDiscriminant, findSharedEnumDiscriminant, createStringLiteral, primitiveMemberHits, typeofResultType, isTypeofResultType, isPrimitiveKindName, holdsNoExactKind, variantIndexInUnion, typeofTagOf, primitiveKindName, classParentOf, unionMemberDisplay, isArrayShaped, holdsFalsyValue, unwrapMaybeType, matchUnionBehindInstance, literalUnionBase, isLiteralSet, holdsNumberLiteral, widenNumberLiteralType, numberLiteralSet, functionSlotOf, isSendableFunction, createSendable, instantiatedUnionBehind, isOwnedRef, withoutOwned, createOwned, withoutUnowned, UnifyBindings, bindParam, declaredAncestorStruct, declaredAncestorInstance } from "./types";
@@ -1445,9 +1445,16 @@ function arityAdapterConv(ctx: CheckerContext | null, expr: Node, formal: Type, 
 	const sourceParams = runtimeParams(exprType);
 	const takesRest = sourceParams.length > 0 && isVarargs(sourceParams[sourceParams.length - 1]);
 	const sourceCount = takesRest ? sourceParams.length - 1 : sourceParams.length;
+	const slotTuple = fixedTupleRest(formal);
 	const params: Symbol[] = [];
 	const args: Node[] = [];
 	for (let i = 0; i < slotParams.length; i += 1) {
+		if (slotTuple != null && i == slotParams.length - 1) {
+			const packed = newSym(ctx, SymbolKind.Parameter, "a" + String(i), slotTuple);
+			params.push(packed);
+			for (let e = 0; e < slotTuple.typeChildren.length && args.length < sourceCount; e += 1) args.push(tupleElementRead(packed, e, expr.location));
+			continue;
+		}
 		const sym = newSym(ctx, SymbolKind.Parameter, "a" + String(i), slotParams[i]);
 		params.push(sym);
 		if (i < sourceCount || takesRest) args.push(boundParamRead(sym, expr.location));
@@ -1482,6 +1489,12 @@ function boundParamRead(sym: Symbol, loc: SourceLocation): Node {
 	id.nodeType = sym.symbolType;
 	id.flags = id.flags.incl(NodeFlag.Sem).incl(NodeFlag.BoundSym);
 	return id;
+}
+
+function tupleElementRead(tuple: Symbol, index: int32, loc: SourceLocation): Node {
+	const at = createNodeAt(NodeKind.NumberLiteral,
+		{ value: index, isFloat: false, intVal: index as int64, outOfRangeText: "", isBitPattern: false }, loc);
+	return createNodeAt(NodeKind.ArrayAccess, { array: boundParamRead(tuple, loc), index: at }, loc);
 }
 
 function hiddenFnConv(expr: Node, formal: Type): Node {

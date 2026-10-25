@@ -5580,6 +5580,31 @@ function sameGenericBase(a: Type, b: Type): boolean {
 	return sa == sb || (sa.modulePath == sb.modulePath && sa.name == sb.name && sa.disamb == sb.disamb);
 }
 
+function restTypeParam(slot: Type): Type | null {
+	if (slot.kind != TypeKind.Varargs) return null;
+	const inner = unwrapVarargs(slot);
+	return inner.kind == TypeKind.GenericParam ? inner : null;
+}
+
+// What a rest slot at `pos` receives from `source`: its own rest type when that sits exactly at `pos`,
+// otherwise the tuple of the parameters from `pos` on (the reference's getRestTypeAtPosition).
+// A rest element that follows fixed ones is not a tuple element, so it binds nothing.
+function restTypeAtPosition(source: Type, pos: int32): Type | null {
+	const count = source.typeChildren.length;
+	const last = count > 0 ? source.typeChildren[count - 1] : null;
+	const sourceRest = last != null && last.kind == TypeKind.Varargs;
+	if (sourceRest && pos == count - 1) return unwrapVarargs(last!);
+	if (sourceRest) return null;
+	const elements: Type[] = [];
+	for (let i = pos; i < count; i += 1) {
+		if (source.typeChildren[i].kind != TypeKind.Void) elements.push(source.typeChildren[i]);
+	}
+	const tuple = createTuple(elements);
+	const required = getMinArity(source) - pos;
+	if (required < elements.length) setMinArity(tuple, required > 0 ? required : 0);
+	return tuple;
+}
+
 let _unifyCount: float64 = 0;
 export function unifyTypeProfile(): float64[] { return [_unifyCount]; }
 export function unifyType(formal: Type | null, concrete: Type | null, bindings: UnifyBindings): void {
@@ -5760,9 +5785,16 @@ function unifyTypeInner(formal: Type | null, concrete: Type | null, bindings: Un
 	}
 	// Result and Promise are now GenericInstance — handled above
 	if (formal.kind == TypeKind.Function) {
-		const fnLimit = formal.typeChildren.length < concrete.typeChildren.length ? formal.typeChildren.length : concrete.typeChildren.length;
-		for (let i = 0; i < fnLimit; i += 1) {
+		const restAt = formal.typeChildren.length - 1;
+		const restParam = restAt >= 0 ? restTypeParam(formal.typeChildren[restAt]) : null;
+		const fnLimit = restParam != null ? restAt
+			: formal.typeChildren.length < concrete.typeChildren.length ? formal.typeChildren.length : concrete.typeChildren.length;
+		for (let i = 0; i < fnLimit && i < concrete.typeChildren.length; i += 1) {
 			unifyTypeGuard(formal.typeChildren[i], concrete.typeChildren[i], bindings);
+		}
+		if (restParam != null) {
+			const rest = restTypeAtPosition(concrete, restAt);
+			if (rest != null) bindParam(bindings, restParam, rest);
 		}
 		unifyTypeGuard(formal.typeReturn, concrete.typeReturn, bindings);
 		return;
