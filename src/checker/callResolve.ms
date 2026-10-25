@@ -4148,7 +4148,9 @@ function tryInstantiateGenericCallee(ctx: CheckerContext, node: Node, calleeType
 	const deferredRest = declRest != null && declRest.kind == TypeKind.Varargs && restAwaitsInstance(declRest);
 	const tupleRest = restTupleOf(calleeType) != null;
 	const elementRest = declRest != null && declRest.kind == TypeKind.Varargs && !deferredRest && !tupleRest;
+	const emptyDeferredRest = deferredRest && argTypes.length == restIdx;
 	const limit = tupleRest || elementRest ? argTypes.length
+		: emptyDeferredRest ? restIdx + 1
 		: argTypes.length < calleeType.typeChildren.length ? argTypes.length : calleeType.typeChildren.length;
 	const candParams: Type[] = [];
 	const candTypes: Type[] = [];
@@ -4160,7 +4162,7 @@ function tryInstantiateGenericCallee(ctx: CheckerContext, node: Node, calleeType
 		if (deferredRest && i == restIdx) {
 			const ab = createUnifyBindings();
 			unifyType(unwrapVarargs(declRest!), restArgsTuple(argTypes, restIdx), ab);
-			collectArgCandidates(eb, ab, i, cd.arguments[i], candParams, candTypes, candFrom, candSkip, candLiteral, candMapped);
+			collectArgCandidates(eb, ab, i, emptyDeferredRest ? null as unknown as Node : cd.arguments[i], candParams, candTypes, candFrom, candSkip, candLiteral, candMapped);
 		} else if (tupleRest && i >= restIdx) {
 			const element = formalAtPosition(calleeType, i);
 			if (element == null || argTypes[i] == null) continue;
