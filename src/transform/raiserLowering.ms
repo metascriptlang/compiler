@@ -23,7 +23,7 @@ import { lowerOptionalChain } from "./coercion/optionalChain";
 import { lowerNullishCoalesce } from "./coercion/nullishCoalesce";
 import { lowerTypeCoercion } from "./coercion/typeCoercion";
 import { lowerRestParams } from "./lowering/restParamLower";
-import { lowerDestructuring } from "./desugar/destructuringLower";
+import { lowerDestructuring, lowerMethodDestructuring } from "./desugar/destructuringLower";
 import { eraseVoidParamReads } from "./desugar/voidBindLower";
 import { lowerForLoop } from "./lowering/forLoopLower";
 import { lowerForOf } from "./lowering/forOfLower";
@@ -95,6 +95,7 @@ function dropUnionTextMemberTexts(program: Node): Node {
 function lowerForRaiser(program: Node, ctx: TransformContext, placed: boolean, namesEnums: boolean, inlining: CallInlining): Node {
 	let result = dropUnionTextMemberTexts(eraseVoidParamReads(planModuleTdz(pickWhenRaiser(program, true), ctx)));
 	result = lowerBorrow(result, ctx);
+	result = lowerMethodDestructuring(result, ctx);
 	result = lowerImplicitConv(result, ctx);
 	result = lowerDefer(result, ctx);
 	result = lowerConstFold(result, ctx);
