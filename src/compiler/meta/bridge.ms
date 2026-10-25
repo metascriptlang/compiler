@@ -161,6 +161,8 @@ function atomicTypeName(t: Type): string {
 		TypeKind.Float32 => "float32",
 		TypeKind.Float64 => "float64",
 		TypeKind.CString => "cstring",
+		TypeKind.Unknown => "unknown",
+		TypeKind.NonPrimitive => "object",
 		TypeKind.Error   => "<error>",
 		_ => "",
 	};
