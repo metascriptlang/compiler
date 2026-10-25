@@ -114,12 +114,23 @@ export macro jsonValueOf(arg: Node): Node {
 				}],
 			});
 		}
+		let slots: Node = { kind: NodeKind.ArrayLiteral, line: t.line, column: t.column, elements: items };
+		if (elementTypes.length > 0 && elementTypes[elementTypes.length - 1].kind == NodeKind.TypeUnion) {
+			slots = {
+				kind: NodeKind.CallExpr, line: t.line, column: t.column,
+				callee: { kind: NodeKind.MemberExpr, line: t.line, column: t.column, object: slots, property: "slice", isOptional: false },
+				arguments: [
+					{ kind: NodeKind.NumberLiteral, line: t.line, column: t.column, value: 0, isFloat: false, intVal: 0, outOfRangeText: "", isBitPattern: false },
+					{ kind: NodeKind.MemberExpr, line: t.line, column: t.column, object: t, property: "length", isOptional: false },
+				],
+			};
+		}
 		return {
 			kind: NodeKind.CallExpr,
 			line: t.line,
 			column: t.column,
 			callee: { kind: NodeKind.Identifier, line: t.line, column: t.column, name: "jsonArray" },
-			arguments: [{ kind: NodeKind.ArrayLiteral, line: t.line, column: t.column, elements: items }],
+			arguments: [slots],
 		};
 	}
 	while (tt.kind == NodeKind.TypeGeneric) tt = unwrapType(tt);

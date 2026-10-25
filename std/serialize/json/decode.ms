@@ -13,7 +13,7 @@
 // Day 5 scope: all atomic field types (string/boolean/number/float*/int*/uint*).
 // Nested struct fields deferred until typeName is surfaced on TypeObjectData
 // (needed to construct the inner-type witness for recursive macro call).
-import { Node, NodeKind, TypeKind, typeKind, getTypeImpl, TypeGenericData, IdentifierData, TypeObjectData } from "std/meta";
+import { Node, NodeKind, TypeKind, typeKind, getTypeImpl, TypeGenericData, IdentifierData, TypeObjectData, TypeUnionData } from "std/meta";
 import {
 	detectUnionDisc,
 	namesStruct,
@@ -704,6 +704,20 @@ export macro jsonRootIsArray(witness: Node): Node {
 	return { kind: NodeKind.BooleanLiteral, line: witness.line, column: witness.column, boolValue: isTupleType(tt) };
 }
 
+// `X | null` over one named type: the slot an optional tuple element has, read as null when absent.
+function nullableAtomic(n: Node): Node | null {
+	if (n.kind == NodeKind.TypeUnion) {
+		let member: Node | null = null;
+		for (const m of (n as TypeUnionData).typExprMembers) {
+			if (m.kind == NodeKind.Identifier && (m as IdentifierData).name == "null") continue;
+			if (member != null) return null;
+			member = implementationOf(m);
+		}
+		if (member != null && member.kind == NodeKind.Identifier) return member;
+	}
+	return null;
+}
+
 export macro jsonValueToStructE(jv: Node, witness: Node, errs: Node, pfx: Node): Node {
 	let tt = implementationOf(witness);
 	if (tt.kind == NodeKind.TypeUnion) {
@@ -733,10 +747,12 @@ export macro jsonValueToStructE(jv: Node, witness: Node, errs: Node, pfx: Node):
 		const elementTypes: Node[] = tt.typExprArgs;
 		const ident = (name: string): Node => ({ kind: NodeKind.Identifier, line, column, name });
 		const number = (n: int32): Node => ({ kind: NodeKind.NumberLiteral, line, column, value: n as int64, isFloat: false, intVal: n as int64, outOfRangeText: "", isBitPattern: false });
+		let minSize = elementTypes.length;
+		while (minSize > 0 && nullableAtomic(implementationOf(elementTypes[minSize - 1])) != null) minSize = minSize - 1;
 		const arrayJv: Node = {
 			kind: NodeKind.CallExpr, line, column,
 			callee: { kind: NodeKind.MemberExpr, line, column, object: jv, property: "reqTuple", isOptional: false },
-			arguments: [pfx, number(elementTypes.length), errs],
+			arguments: [pfx, number(minSize), number(elementTypes.length), errs],
 		};
 		const items: Node[] = [];
 		for (let i = 0; i < elementTypes.length; i = i + 1) {
@@ -756,6 +772,8 @@ export macro jsonValueToStructE(jv: Node, witness: Node, errs: Node, pfx: Node):
 				items.push({ kind: NodeKind.CallExpr, line, column, callee: ident("jsonValueToStructE"), arguments: [source, elementWitness, errs, childPath] });
 				continue;
 			}
+			const nullable = nullableAtomic(core);
+			if (nullable != null) core = nullable;
 			if (core.kind != NodeKind.Identifier) {
 				error("jsonValueToStructE: unsupported tuple element kind=" + core.kind + " (element " + i.toString() + ")", witness);
 			}
@@ -769,7 +787,13 @@ export macro jsonValueToStructE(jv: Node, witness: Node, errs: Node, pfx: Node):
 				callee: { kind: NodeKind.MemberExpr, line, column, object: elementJv, property: reqName, isOptional: false },
 				arguments: [elementPath, { kind: NodeKind.StringLiteral, line, column, value: "" }, errs],
 			};
-			items.push(a.needsCast ? { kind: NodeKind.TypeAssertion, line, column, asExpr: read, asType: a.castType } : read);
+			const value: Node = a.needsCast ? { kind: NodeKind.TypeAssertion, line, column, asExpr: read, asType: a.castType } : read;
+			items.push(nullable == null ? value : {
+				kind: NodeKind.ConditionalExpr, line, column,
+				ternaryCondition: { kind: NodeKind.CallExpr, line, column, callee: ident("_jsonIsNull"), arguments: [elementJv] },
+				ternaryConsequent: { kind: NodeKind.NullLiteral, line, column, nullPlaceholder: true },
+				ternaryAlternate: value,
+			});
 		}
 
 		return { kind: NodeKind.ArrayLiteral, line, column, elements: items };
