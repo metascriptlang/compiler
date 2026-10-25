@@ -4561,7 +4561,8 @@ export function checkAnonymousFunction(ctx: CheckerContext, name: string, params
 	sym.declNode = fnNode;
 	if (isAsync) setFlag(sym, SymbolFlag.Async);
 	ctx.currentFunction = sym;
-	const boundNames = bindContainerNames(ctx, params, body);
+	const restAt = restParamIndex(params);
+	const boundNames = bindContainerNames(ctx, restAt >= 0 ? withoutRestMark(params) : params, body);
 	const savedCtorExits = ctx.ctorExits;
 	ctx.ctorExits = null;
 	const invoked = ctx.calleeExpr == fnNode;
@@ -4589,7 +4590,7 @@ export function checkAnonymousFunction(ctx: CheckerContext, name: string, params
 			pType = ctxParamTypes[pi];
 		}
 		paramValueTypes.push(pType);
-		const paramSym = paramSymbol(ctx, body, pi, p, SymbolKind.Parameter, pType);
+		const paramSym = paramSymbol(ctx, body, pi, pi == restAt ? p.slice(3, p.length) : p, SymbolKind.Parameter, pType);
 		if (paramLocs != null && pi < paramLocs.length && paramLocs[pi] != null) {
 			paramSym.location = paramLocs[pi];
 		}
@@ -4747,6 +4748,17 @@ function firstOfNullDefaultTail(defaults: Node[]): int32 {
 	let first = defaults.length;
 	while (first > 0 && defaults[first - 1] != null && defaults[first - 1].kind == NodeKind.NullLiteral) first -= 1;
 	return first;
+}
+
+function restParamIndex(params: string[]): int32 {
+	const last = params.length - 1;
+	return last >= 0 && params[last].length > 3 && params[last].slice(0, 3) == "..." ? last : -1;
+}
+
+function withoutRestMark(params: string[]): string[] {
+	const names = params.slice(0, params.length);
+	names[names.length - 1] = names[names.length - 1].slice(3, names[names.length - 1].length);
+	return names;
 }
 
 function checkArrowExpr(ctx: CheckerContext, node: Node, expectedType: Type | null): Type {

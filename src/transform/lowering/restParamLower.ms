@@ -12,7 +12,7 @@
 
 import {
 	Node, NodeKind, NodeFlag, NodeData, Type, TypeKind,
-	CallExprData, IdentifierData, NewExprData, TypeAssertionData,
+	CallExprData, IdentifierData, NewExprData, TypeAssertionData, ArrowFunctionData, FunctionExprData,
 	createNode, BuiltinKind } from "../../ast/node";
 import { TransformContext } from "../context";
 import { walkNode } from "../walker";
@@ -76,7 +76,16 @@ function packCtorRest(args: Node[], ctorTypes: Type[] | null, line: int32): Node
 	return regularArgs;
 }
 
+// A function literal keeps the parser's "..." mark on its rest parameter through checking, because
+// a literal can be checked again; the type already carries the rest-ness, so the name is cleaned here.
+function stripLiteralRestMark(params: string[]): void {
+	const last = params.length - 1;
+	if (last >= 0 && params[last].length > 3 && params[last].slice(0, 3) == "...") params[last] = params[last].slice(3, params[last].length);
+}
+
 function lowerRest(node: Node): Node {
+	if (node.kind == NodeKind.ArrowFunction) stripLiteralRestMark((node.data as ArrowFunctionData).arrowParams);
+	if (node.kind == NodeKind.FunctionExpr) stripLiteralRestMark((node.data as FunctionExprData).funcExprParams);
 	if (node.kind == NodeKind.NewExpr) return lowerRestNew(node);
 	if (node.kind != NodeKind.CallExpr) return node;
 
