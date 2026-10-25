@@ -22,7 +22,7 @@ import { CheckerContext, stripGenFlag, getExtReceiverType, isExtensionFlag, regi
 import { createContext, resetDefaultsCheckedAtDeclaration } from "./context";
 import { monoCloneNode } from "../monomorphize/clone";
 import { mangleMonoName, monoInstanceNameOf } from "../monomorphize/registry";
-import { callCheckFunctionBody, callCheckLocalInstance, registerInstantiateGeneric, registerTypeInstanceHooks, registerGenericTypeHook } from "./checkerCallbacks";
+import { callCheckFunctionBody, callCheckLocalInstance, registerInstantiateGeneric, registerGenericTypeHook } from "./checkerCallbacks";
 import { checkRoutineBorrows } from "./varPartitions";
 import { checkMovesIn } from "./moveCheck";
 import { listMovePaths } from "./movePathsList";
@@ -444,7 +444,7 @@ function markInstanceHookType(t: Type, owner: Symbol): void {
 	}
 }
 
-function instantiateHooksInType(t: Type | null, ctx: CheckerContext, loc: SourceLocation, depth: int32): void {
+export function instantiateHooksInType(t: Type | null, ctx: CheckerContext, loc: SourceLocation, depth: int32): void {
 	if (t == null || depth > 8) return;
 	const k = t.kind;
 	if (k == TypeKind.Union || k == TypeKind.Tuple) {
@@ -1645,7 +1645,6 @@ function instanceCtorDecl(ctorNode: Node, classSym: Symbol, instSym: Symbol, nam
 
 // Register callback at module load time
 registerInstantiateGeneric((sym: Symbol, params: Type[], concreteTypes: Type[], ctx: CheckerContext, callLoc: SourceLocation): Symbol => { return instantiateGenericFunction(sym, params, concreteTypes, ctx, callLoc); });
-registerTypeInstanceHooks((instType: Type, ctx: CheckerContext, line: int32, col: int32): void => { instantiateHooksInType(instType, ctx, makeLoc(line, col), 0); });
 registerGenericTypeHook(bindGenericTypeHook);
 
 test "an instantiation past the depth limit is an error naming the generic" {

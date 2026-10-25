@@ -13,6 +13,7 @@ import { getAttachedOp, setAttachedOp, peelThrough, PEEL_ALIAS, peelToStructOrUn
 import { ScopeKind, lookupSymbol, defineSymbol, defineSymbolAs, makeSymbol, openScope, closeScope, hasFlag, isTypeSymbol, SymbolFlag, setFlag, parentClassSymOf, RoutineFlag, routineFlagSet, builtinKindName } from "./symbol";
 import { refuseAliasCycle } from "./aliasCycle";
 import { markUsedIn, noteImported, findExportedSymbol, CheckerContext, reportDuplicateConverter, getExtReceiverType, extractGenericNames, addError, addWarning, sgRecordSym, extractGenericParamDecls, getStaticExtTypeName, getExtReceiverText, isLifecycleHookName, lifecycleHookOp, hookReceiverSym, hookReceiverFormal, createContext, findDeclaredExt, findAllExtensionsByName, getExtFnType, stripReceiverParam, stampItem, stdSymbol } from "./context";
+import { instantiateHooksInType } from "./instantiate";
 import { checkFieldDecoratorNames } from "./decoratorHelpers";
 import { getIdentId } from "./idents";
 import { proxyAtExtern } from "./proxy";
@@ -30,7 +31,7 @@ import { monoTypeKey } from "../monomorphize/registry";
 import { constantLiteralOf } from "./constFold";
 import { lex } from "../lexer/lexer";
 import { parseExpressionFromState } from "../parser/expressions/core";
-import { callTypeInstanceHooks, callGenericTypeHook } from "./checkerCallbacks";
+import { callGenericTypeHook } from "./checkerCallbacks";
 
 function anyHasGenericParams(types: Type[]): boolean {
 	for (const t of types) {
@@ -782,7 +783,7 @@ function genericInstanceOf(ctx: CheckerContext, sym: Symbol, genericParams: stri
 	const gi = createGenericInstance(baseType, args);
 	gi.typeName = sym.name;
 	instantiateGenericBody(gi, genericParams);
-	callTypeInstanceHooks(gi, ctx, line, col);
+	instantiateHooksInType(gi, ctx, makeLoc(line, col), 0);
 	const instance = isRefBase ? createRef(gi) : gi;
 	checkConstructedInstance(ctx, instance, sym, args, line, col);
 	return instance;
