@@ -1378,7 +1378,7 @@ function inlineVariantStructFrom(t: Readonly<Type | null>, depth: int32): Readon
 
 export function storesNothing(owner: Readonly<Type>, field: Readonly<Type | null>): boolean {
 	if (field == null) return false;
-	if (field.kind == TypeKind.Void) return true;
+	if (field.kind == TypeKind.Void || field.kind == TypeKind.Never) return true;
 	return (field.kind == TypeKind.BooleanLiteral || field.kind == TypeKind.EnumLiteral)
 		&& owner.kind == TypeKind.Struct && owner.typeFlags.has(TypeFlag.DuVariant);
 }

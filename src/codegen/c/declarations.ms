@@ -392,6 +392,7 @@ function genClassDecl(g: CGen, node: Readonly<Node>): void {
 		}
 		let structDef = `struct ${name} {\n`;
 		for (let i = 0; i < fieldTypes.length; i += 1) {
+			if (classStructType != null && storesNothing(classStructType, classStructType.typeChildren[i])) continue;
 			structDef = structDef + `  ${fieldTypes[i]} ${fieldNames[i]};\n`;
 		}
 		structDef = structDef + "};\n";
