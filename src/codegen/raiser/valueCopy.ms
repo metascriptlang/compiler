@@ -10,7 +10,7 @@ import { MemKind } from "../../raiser/layout";
 import { VmLayouts, memKindOf, vmLayoutOf } from "./layout";
 import { RaiserSlotShape } from "../../raiser/bytecode";
 import { raiserPackedEligible } from "../../analyzer/classify";
-import { RaiserValue, RaiserValueKind, createClassType, CLOSURE_LAYOUT, raiserInt, raiserConstString, raiserFloat, raiserBool, raiserNil, RAISER_NO_CLASS } from "../../raiser/value";
+import { RaiserValue, RaiserValueKind, createClassType, CLOSURE_LAYOUT, raiserInt, raiserConstString, raiserFloat, raiserBool, raiserNil, RAISER_NO_CLASS, ARITY_ADAPTER_LAYOUT } from "../../raiser/value";
 import { isMetaWireSym } from "../../compiler/meta/nodeSym";
 import { peelToRepr, unwrapRef, isUncountedElement, getElementType, isAwaitable, unwrapRefNullUnion, isPlainFunctionPointer, isCountedRef, isUnownedSlot } from "../../checker/types";
 import { createNameSet } from "../../transform/context";
@@ -294,7 +294,7 @@ export function structShapeOperand(s: RaiserCompState, t: Type | null, fields: s
 	const destroyOp = t != null && body != null && (body.kind != TypeKind.Union || userHookOf(t, AttachedOp.AttachedDestructor) != null) ? getOpByKey(t, AttachedOp.AttachedDestructor) : null;
 	if (fields.length == 0 && destroyOp == null) return 0;
 	const tagged = fields.length == 0 && body != null && body.kind == TypeKind.Union;
-	const classType = tagged ? createClassType("", -1, [], [TAG_FIELD, VALUE_FIELD], [RaiserRegClass.Word, RaiserRegClass.Dyn]) : createClassType(isClosureValue(t) ? CLOSURE_LAYOUT : "", -1, [], fields, kinds);
+	const classType = tagged ? createClassType("", -1, [], [TAG_FIELD, VALUE_FIELD], [RaiserRegClass.Word, RaiserRegClass.Dyn]) : createClassType(isClosureValue(t) ? CLOSURE_LAYOUT : t != null && t.typeFlags.has(TypeFlag.ArityAdapter) ? ARITY_ADAPTER_LAYOUT : "", -1, [], fields, kinds);
 	const cyclic = slotCyclicOf(t);
 	for (let i = 0; i < cyclic.length && i < classType.cyclic.length; i += 1) classType.cyclic[i] = cyclic[i];
 	const uncounted = slotUncountedOf(t);

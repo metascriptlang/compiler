@@ -1212,6 +1212,8 @@ export function classTypeAt(index: int64): RaiserClassType {
 	return classTypes[index as number];
 }
 
+export const ARITY_ADAPTER_LAYOUT: string = "$arityAdapter";
+
 export const RAISER_NO_CLASS: RaiserClassType = createClassType("", -1, [], [], []);
 
 export interface RaiserObjectData {
