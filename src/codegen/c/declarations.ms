@@ -98,7 +98,8 @@ function genFunctionDecl(g: CGen, node: Readonly<Node>, exported: boolean, inlin
 	if (sym != null && hasFlag(sym, SymbolFlag.CompileTime)) return;
 
 	// Module-qualified name (Standard reference implementation parity)
-	const isExternFn = (sym != null && hasFlag(sym, SymbolFlag.ImportC)) || decodeRoutineFlags(d.fnFlags).has(RoutineFlag.Extern);
+	const routineFlags = decodeRoutineFlags(d.fnFlags);
+	const isExternFn = (sym != null && hasFlag(sym, SymbolFlag.ImportC)) || routineFlags.has(RoutineFlag.Extern);
 	const ovIdx = sym != null ? sym.overloadIdx : 0;
 	let name = mangledFunctionName(g.emissionFacts.moduleNameRoots!, sym, d.fnName, ovIdx);
 
@@ -142,7 +143,7 @@ function genFunctionDecl(g: CGen, node: Readonly<Node>, exported: boolean, inlin
 	const isPublicLinkage = isExported || isExternFn || isDrcHookFn || isGenericInstance || isTypeBound || hcrCoreCallable;
 	const linkage = isPublicLinkage ? "" : (sym != null ? "MS_LIB_PRIVATE " : "static ");
 	const outOfLine = sym != null && hasFlag(sym, SymbolFlag.NoInline) ? "__attribute__((noinline)) " : "";
-	const coalesced = d.fnFlags.indexOf("weak", 0) >= 0 ? "__attribute__((weak)) " : "";
+	const coalesced = routineFlags.has(RoutineFlag.Weak) ? "__attribute__((weak)) " : "";
 	const prefix = inlineCopy ? "static inline " : exportPrefix + outOfLine + coalesced + linkage;
 
 	// Emit prototype to ProcHeaders — NRVO functions return void (skip if already forward-declared)

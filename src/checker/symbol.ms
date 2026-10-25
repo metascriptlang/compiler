@@ -96,6 +96,7 @@ export enum RoutineFlag {
 	Generic,
 	Override,
 	Inline,
+	Weak,
 }
 
 const decodedRoutineFlags: HashMap<string, BitSet<RoutineFlag>> = new HashMap<string, BitSet<RoutineFlag>>();
@@ -179,6 +180,7 @@ export function decodeRoutineFlags(text: string): BitSet<RoutineFlag> {
 			"override" => { set = set.incl(RoutineFlag.Override); }
 			"inline" => { set = set.incl(RoutineFlag.Inline); }
 			"template" => { set = set.incl(RoutineFlag.Template); }
+			"weak" => { set = set.incl(RoutineFlag.Weak); }
 			"gen:" => { set = set.incl(RoutineFlag.Generic); }
 			"ext:" | "sext:" | "out:" | "ref:" | "sink:" => {}
 			_ => {
