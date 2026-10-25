@@ -3245,18 +3245,33 @@ function checkArrayLiteral(ctx: CheckerContext, node: Node, expectedType: Type |
 	// Array / SizedArray / Ref<Array> contextual cases below.
 	if (arrExpected != null && arrExpected.kind == TypeKind.Tuple && arrExpected.typeChildren != null
 			&& hasGenericParams(arrExpected)) {
-		if (d.elements.length != arrExpected.typeChildren.length) {
+		const elementTypes: Type[] = [];
+		for (let ti = 0; ti < d.elements.length; ti += 1) {
+			if (d.elements[ti].kind == NodeKind.SpreadExpr) {
+				addError(ctx, "a spread element cannot fill the slots of a generic tuple parameter '" + typeDisplayName(arrExpected) + "': write the elements out", d.elements[ti].location.line, d.elements[ti].location.column);
+				node.nodeType = errorType();
+				return;
+			}
+			const te = ti < arrExpected.typeChildren.length ? arrExpected.typeChildren[ti] : null;
+			checkExpr(ctx, d.elements[ti], te != null && !hasGenericParams(te) ? te : null);
+			if (te != null && !hasGenericParams(te)) d.elements[ti] = fitNode(ctx, d.elements[ti], te, d.elements[ti].nodeType);
+			elementTypes.push(d.elements[ti].nodeType!);
+		}
+		const slots = arrExpected.typeChildren;
+		if (d.elements.length > slots.length || d.elements.length < getMinArity(arrExpected)) {
 			fitTupleLength(ctx, node, d.elements, arrExpected);
 			node.nodeType = errorType();
 			return;
 		}
-		const elementTypes: Type[] = [];
-		for (let ti = 0; ti < d.elements.length; ti += 1) {
-			const te = arrExpected.typeChildren[ti];
-			checkExpr(ctx, d.elements[ti], hasGenericParams(te) ? null : te);
-			if (!hasGenericParams(te)) d.elements[ti] = fitNode(ctx, d.elements[ti], te, d.elements[ti].nodeType);
-			elementTypes.push(d.elements[ti].nodeType!);
+		for (let si = d.elements.length; si < slots.length; si += 1) {
+			if (!hasGenericParams(slots[si])) continue;
+			addError(ctx, "optional slot " + String(si) + " of '" + typeDisplayName(arrExpected) + "' has no element to infer its type parameter from: write the element or pass the type arguments",
+				node.location.line, node.location.column);
+			node.nodeType = errorType();
+			return;
 		}
+		fitTupleLength(ctx, node, d.elements, arrExpected);
+		for (let pi = elementTypes.length; pi < d.elements.length; pi += 1) elementTypes.push(d.elements[pi].nodeType!);
 		node.nodeType = createTuple(elementTypes);
 		return;
 	}

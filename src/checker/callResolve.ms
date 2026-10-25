@@ -2680,10 +2680,11 @@ function checkCallExprInner(ctx: CheckerContext, node: Node, expectedType: Type 
 				}
 				paramExpected = applySubstitutions(paramExpected, unbound);
 			}
-			// Non-empty array literal, or object literal under a non-struct formal, under a still-generic formal:
-			// drop the expected type so the literal infers bottom-up and the
+			// Non-empty array literal under a non-tuple formal, or object literal under a non-struct formal,
+			// under a still-generic formal: drop the expected type so the literal infers bottom-up and the
 			// forward unify below can bind T (a pushed GenericParam contaminates
-			// the literal's type instead). Empty literals keep it — nothing to
+			// the literal's type instead). A tuple formal stays: the literal builds a tuple
+			// from its own elements. Empty literals keep it — nothing to
 			// infer from, the unbound-T gate must stay loud.
 			if (_isGenericCall && hasGenericParams(paramExpected)) {
 				const nonEmptyArrayLit = d.arguments[ai].kind == NodeKind.ArrayLiteral
