@@ -289,6 +289,8 @@ extern function rotate<T>(this arr: T[], lo: int64, mid: int64, hi: int64): void
 extern function swap<T>(this arr: T[], i: int64, j: int64): void from "&msGenericArraySwap";
 extern function swapWith<T>(this arr: T[], i: int64, other: T[], j: int64): void from "&msGenericArraySwapWith";
 extern function growEmpty<T>(this arr: T[], n: int64): void from "&msGenericArraySetLen";
+extern function spanSwap<T>(this arr: Span<T>, i: int64, j: int64): void from "msSpanSwap";
+extern function spanSwapWith<T>(this arr: Span<T>, i: int64, other: Span<T>, j: int64): void from "msSpanSwapWith";
 
 /** Removes deleteCount elements starting at index start; a negative start counts from the end. */
 when (msRefArrayPayload) {
@@ -337,7 +339,7 @@ when (msRefArrayPayload) {
 		let j = lo;
 		let bb: int64 = 0;
 		while (j <= m) {
-			b.swapWith(bb, a, j);
+			b.spanSwapWith(bb, a, j);
 			bb = bb + 1;
 			j = j + 1;
 		}
@@ -346,17 +348,17 @@ when (msRefArrayPayload) {
 		try {
 			while (k < j && j <= hi) {
 				if (cmp(b[i], a[j]) <= 0) {
-					a.swapWith(k, b, i);
+					a.spanSwapWith(k, b, i);
 					i = i + 1;
 				} else {
-					a.swap(k, j);
+					a.spanSwap(k, j);
 					j = j + 1;
 				}
 				k = k + 1;
 			}
 		} finally {
 			while (k < j) {
-				a.swapWith(k, b, i);
+				a.spanSwapWith(k, b, i);
 				k = k + 1;
 				i = i + 1;
 			}
