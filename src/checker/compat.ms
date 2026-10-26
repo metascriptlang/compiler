@@ -1151,6 +1151,14 @@ export function arityAdapts(source: Type | null, target: Type | null): boolean {
 	return isFunctionAssignable(leadingParams(source, shared), leadingParams(target, shared));
 }
 
+// A callback that takes fewer parameters than a generic slot is assignable to it, as in TS: the
+// shared leading parameters and the return decide, and the slot's type parameters bind from them.
+function shortensGenericSlot(actual: Type, formal: Type, formalParams: Type[], actualParams: Type[]): boolean {
+	if (!hasGenericParams(formal) || hasGenericParams(actual) || formal.callConv != CallingConvention.CcClosure) return false;
+	if (takesVarargs(formalParams) || takesVarargs(actualParams) || fixedTupleRest(formal) != null) return false;
+	return actualParams.length < formalParams.length && runtimeMinArity(actual) <= actualParams.length;
+}
+
 function adaptedRelation(formal: Type, actual: Type, formalParams: Type[], actualParams: Type[]): TypeRelation {
 	let shared = formalParams.length < actualParams.length ? formalParams.length : actualParams.length;
 	if (takesVarargs(actualParams)) shared = actualParams.length - 1 < shared ? actualParams.length - 1 : shared;
@@ -1977,7 +1985,10 @@ function typeRelationInner(formal: Type | null, actual: Type | null): TypeRelati
 				if (slotTuple != null && arityAdapts(actual, formal)) return typeRelation(tupleRestExpanded(formal, slotTuple), actual);
 				const formalParams = runtimeParams(formal);
 				const actualParams = runtimeParams(actual);
-				if (formalParams.length != actualParams.length) return arityAdapts(actual, formal) ? adaptedRelation(formal, actual, formalParams, actualParams) : TypeRelation.None;
+				if (formalParams.length != actualParams.length) {
+					if (arityAdapts(actual, formal) || shortensGenericSlot(actual, formal, formalParams, actualParams)) return adaptedRelation(formal, actual, formalParams, actualParams);
+					return TypeRelation.None;
+				}
 				let worst = TypeRelation.Exact;
 				for (let pi = 0; pi < formalParams.length; pi += 1) {
 					if (paramModeDiffers(formalParams[pi], actualParams[pi])) return TypeRelation.None;

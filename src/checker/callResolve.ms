@@ -5096,11 +5096,11 @@ function contextArgsFit(ctx: CheckerContext, args: Node[], skipMask: boolean[], 
 }
 
 function fitsFormal(argType: Type, formal: Type): boolean {
-	if (!hasGenericParams(formal)) return isAssignable(argType, formal);
+	if (!hasGenericParams(formal)) return isAssignable(argType, formal) || arityAdapts(argType, formal);
 	const bindings = createUnifyBindings();
 	unifyType(formal, argType, bindings);
 	const bound = bindings.names.length > 0 ? substituteBound(formal, bindings) : formal;
-	return isAssignable(argType, bound);
+	return isAssignable(argType, bound) || arityAdapts(argType, bound);
 }
 
 function signatureReturn(sigType: Type, argTypes: Type[]): Type | null {
