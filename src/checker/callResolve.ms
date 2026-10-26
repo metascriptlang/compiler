@@ -4093,6 +4093,17 @@ function refuseUnboundLiteralParam(ctx: CheckerContext, lit: Node, slot: Type | 
 	}
 }
 
+// The winner of an overloaded call takes the refusal a single signature gives: a callback
+// parameter typed only by a type parameter no argument binds has no type to instantiate with.
+function refuseUnboundContextParams(ctx: CheckerContext, args: Node[], skipMask: boolean[], winner: Type): void {
+	if (winner.kind != TypeKind.Function || winner.typeChildren == null) return;
+	for (let ai = 0; ai < args.length && ai < winner.typeChildren.length; ai += 1) {
+		if (!skipMask[ai] || !literalParamsAwaitFormal(args[ai])) continue;
+		const bound = bindFromLiteralAnnotations(ctx, args[ai], winner.typeChildren[ai]);
+		refuseUnboundLiteralParam(ctx, args[ai], bound.names.length > 0 ? substituteBound(winner.typeChildren[ai], bound) : winner.typeChildren[ai]);
+	}
+}
+
 function inDeclaredOrder(eb: UnifyBindings, receiverBindings: UnifyBindings | null, own: Type[]): UnifyBindings {
 	const out = createUnifyBindings();
 	if (receiverBindings != null) {
@@ -5290,6 +5301,7 @@ function resolveOverloadCall(ctx: CheckerContext, primary: Symbol, callNode: Nod
 	}
 	let winnerType = formals.checked;
 	const explicitWinner = formals.explicit;
+	if (skipMask.includes(true)) refuseUnboundContextParams(ctx, args, skipMask, winnerType);
 
 	if (winnerType.kind == TypeKind.Function && winnerType.typeChildren != null) {
 		for (let ai = 0; ai < args.length; ai += 1) {
