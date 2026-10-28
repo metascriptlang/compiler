@@ -10,7 +10,7 @@ import {
 	ObjectPatternPropData, ArrayPatternData, ActorDeclData, createNodeAt, BuiltinKind } from "../ast/node";
 import { forEachChild } from "../ast/visitor";
 import { receiverOf, returnsView, routineBody, viewCallSources, isViewCall, aliasTarget, boundRoutine, isImmortalModuleConst, moduleSourceOf, moduleStateCause, mayStoreIntoReceiver, runsVisibleBody, calledRoutine, unpackDecl, installResultReach, noteSourceCut, EffectCause, cause, through, LentUse, installLentUse, foreignTakesNothing, calledRoutineType } from "./effects";
-import { isAwaitable, isOwnedRef, ownsNoStorage, typeVisitAdd, viewStructChangesInPlace, isPrimitiveKind, isViewType, isViewStruct, nestedViewType, nestedViewShown, ownedAlternativeOf, holdsViewSkippingClear, TypeVisitSet, isReadonlyView, isStructType, typeDisplayName, isLockedRef, isAtomicRef, typeCarriesRef, withoutReadonlyView, withoutNullMember, isSendableFunction } from "./types";
+import { hasGenericParams, isAwaitable, isOwnedRef, ownsNoStorage, typeVisitAdd, viewStructChangesInPlace, isPrimitiveKind, isViewType, isViewStruct, nestedViewType, nestedViewShown, ownedAlternativeOf, holdsViewSkippingClear, TypeVisitSet, isReadonlyView, isStructType, typeDisplayName, isLockedRef, isAtomicRef, typeCarriesRef, withoutReadonlyView, withoutNullMember, isSendableFunction } from "./types";
 import { hasFlag, SymbolFlag, RoutineFlag, routineFlagSet } from "./symbol";
 import { CheckerContext, DispatchRegistry, addError, dispatchEntryFor, dispatchOverridesFor } from "./context";
 import { isAddressTaking, checkPointerEscapesIn } from "./pointerAddress";
@@ -524,11 +524,13 @@ function reachesNonText(t: Type | null): boolean {
 	return false;
 }
 
-function externSummary(sym: Symbol): ResizeSummary {
+function externSummary(sym: Symbol, args: Node[]): ResizeSummary {
 	const t = sym.symbolType;
 	if (t == null || t.kind != TypeKind.Function) return anyResize();
-	for (const formal of t.typeChildren) {
-		if (reachesNonText(formal)) return anyResize();
+	for (let i = 0; i < t.typeChildren.length; i += 1) {
+		const formal = t.typeChildren[i];
+		const passed = i < args.length ? args[i].nodeType : null;
+		if (reachesNonText(hasGenericParams(formal) && passed != null ? passed : formal)) return anyResize();
 	}
 	return noResize();
 }
@@ -557,7 +559,7 @@ function calleeSummary(dispatchRegistry: DispatchRegistry, call: Node): ResizeSu
 	if (isDispatched(dispatchRegistry, sym)) return dispatchedSummary(dispatchRegistry, sym);
 	if (routineBody(sym.declNode) == null) {
 		if (receiverOf(call) != null && !hasFlag(sym, SymbolFlag.ImportC)) return noResize();
-		return externSummary(sym);
+		return externSummary(sym, (call.data as CallExprData).arguments);
 	}
 	return summaryOf(dispatchRegistry, sym);
 }
