@@ -1,7 +1,7 @@
 import { platform } from "std/process";
 import { DispatchRegistry, DispatchRecords, DispatchReadSink, DispMethodEntry, createDispatchRegistry } from "./dispatchRegistry";
 export { DispatchRegistry, DispatchRecords, DispatchReadSink, DispMethodEntry, createDispatchRegistry } from "./dispatchRegistry";
-import { isNumeric, peelThrough, PEEL_ALIAS, TargetInfo, hostTargetInfo, unknownRefusal, UnknownRefusal, noneType, inferredType, isUnresolvedType, hasGenericParams, unifyType, createUnifyBindings, typeNameOf, typeDisplayName, createFunction, getMinArity, setMinArity, withoutReadonlyView, classParentOf, declaredBasesOf, classDeclaredParentOf, distinctWidenBody, isArrayShaped } from "./types";
+import { isNumeric, peelThrough, PEEL_ALIAS, TargetInfo, hostTargetInfo, unknownRefusal, UnknownRefusal, noneType, inferredType, isUnresolvedType, hasGenericParams, unifyType, createUnifyBindings, typeNameOf, typeDisplayName, createFunction, getMinArity, setMinArity, withoutReadonlyView, classParentOf, declaredBasesOf, classDeclaredParentOf, distinctWidenBody, isArrayShaped, splitGenericParam, sameGenericBase } from "./types";
 import { isAssignable, sameType, isReinterpretUnsafe, scoreCandidatePriority, cmpCandidates, isNoMatch, emptyCandidateScore, typeRelation, TypeRelation } from "./compat";
 import { isMetaBuiltin, Scope, SymbolTable, ScopeKind, SymbolFlag, createSymbolTable, hasFlag, isTypeSymbol, setFlag, lookupSymbol, lookupStd, markUsed, makeSymbol, RoutineFlag, routineFlagSet, refuseRoutineFlagDecodeWhileSealed, decodeRoutineFlags } from "./symbol";
 import { IdentCache } from "./idents";
@@ -731,7 +731,7 @@ export function isReceiverMatch(ext: ExtensionMethod, objType: Type | null): boo
 	if (hasGenericParams(recvT)) {
 		const eb = createUnifyBindings();
 		unifyType(recvT, objT, eb);
-		if (eb.names.length > 0) return true;
+		if (eb.names.length > 0) return recvNominal != null || !derivesThroughSpelledBase(recvT, objT);
 		// Unification failed (e.g., Array<T> class vs uint8[] array — different type kinds).
 		// Fall through to name-based matching below.
 	}
@@ -755,6 +755,13 @@ export function isReceiverMatch(ext: ExtensionMethod, objType: Type | null): boo
 	const recvObj = addressed(recvT);
 	if (recvObj.kind == TypeKind.Union && recvObj.typeName != "") return sameType(recvObj, addressed(objT));
 	return typeRelation(addressed(withoutReadonlyView(recvT)), addressed(withoutReadonlyView(objT))) != TypeRelation.None;
+}
+
+// A formal spelled as a built-in generic base (it has no symbol, so the nominal check cannot refuse it) fits a
+// receiver that merely extends it at the level of that base, so a nearer extension on a derived type wins.
+function derivesThroughSpelledBase(recvT: Type, objT: Type): boolean {
+	const recv = addressed(recvT);
+	return recv.kind == TypeKind.GenericInstance && !sameGenericBase(recv, addressed(objT)) && declaredBasesOf(objT).length > 0;
 }
 
 function instanceArgs(t: Type): Type[] | null {

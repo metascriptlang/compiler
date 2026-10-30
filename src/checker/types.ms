@@ -5578,7 +5578,7 @@ function genericBaseSym(t: Type): Symbol | null {
 
 // Affine and plain Promises share a typeName and carry no declaring symbol, so
 // the spelling only decides between types that have none.
-function sameGenericBase(a: Type, b: Type): boolean {
+export function sameGenericBase(a: Type, b: Type): boolean {
 	if (a.typeName != b.typeName) return false;
 	const sa = genericBaseSym(a);
 	const sb = genericBaseSym(b);
