@@ -1,6 +1,6 @@
 // Control Flow Statements - if, while, for, break, continue, return
 
-import { TokenKind } from "../../lexer/token";
+import { Token, TokenKind } from "../../lexer/token";
 import { Node, NodeKind, DeclKind, StringLiteralData, SwitchCaseData, SwitchStmtData, createNode, makeLoc, ForStmtData } from "../../ast/node";
 import { ParserState, current, advance, peek, isAtEnd, consumeSemicolon, hasPrecedingLineBreak, finishNode, finishAfter, takeTrailingDecls } from "../cursor";
 import { captureOptionalType, getLastTypeExpr, isIdentLike } from "../util";
