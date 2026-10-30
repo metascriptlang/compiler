@@ -260,6 +260,7 @@ export function lvalueText(node: Node): string {
 	}
 	if (node.kind == NodeKind.ArrayAccess) return lvalueText((node.data as ArrayAccessData).array) + "[…]";
 	if (node.kind == NodeKind.HiddenDeref) return lvalueText((node.data as HiddenDerefData).expr);
+	if (node.kind == NodeKind.HiddenStdConv) return lvalueText((node.data as HiddenStdConvData).convExpr);
 	return "…";
 }
 
