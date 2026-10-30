@@ -19,7 +19,7 @@ export function lowerMethodDispatch(program: Node, ctx: TransformContext): Node 
 	const dispatchers = new HashMap<Symbol, Symbol>();
 	const decls: Node[] = [];
 	const result = walkNode(program, (node: Node): Node => {
-		if (node.kind != NodeKind.Identifier || node.flags.has(NodeFlag.NoDispatch)) return node;
+		if (node.kind != NodeKind.Identifier || node.flags.has(NodeFlag.NoDispatch) || node.flags.has(NodeFlag.DirectMethod)) return node;
 		const sym = node.resolvedSym;
 		if (sym == null || sym.symbolKind != SymbolKind.Function || sym.nativeName != "") return node;
 		const entry = dispatchEntryFor(ctx.checkerCtx.dispatchRegistry, sym);
