@@ -94,6 +94,17 @@ export function fill<T>(this arr: T[], value: T): T[] {
 	return arr;
 }
 extern function fillShared<T>(this arr: T[], value: T): void from "#.fill(#)";
+when (msRefArrayPayload) {
+	export function fill<T>(this arr: Span<T>, value: T): void {
+		when (needsCopy<T>()) {
+			for (let i = 0; i < arr.length; i += 1) {
+				arr[i] = value;
+			}
+		} else {
+			@emit(`${arr}.base.fill(${value}, ${arr}.off, ${arr}.off + ${arr}.len);`);
+		}
+	}
+}
 export extern function join<T>(this arr: Vec<T>, sep: string): string from "#.join(#)";
 export extern function map<T, U>(this arr: Vec<T>, fn: (x: T, i: number) => U): U[] from "#.map(#)";
 export extern function splice<T>(this arr: T[], start: number, deleteCount: number): void from "#.splice(#, #)";

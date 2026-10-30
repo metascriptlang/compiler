@@ -96,6 +96,8 @@ export function reverse(this arr: number[]): Borrow<number[]> {
 	return arr;
 }
 
+export extern function reverse(this arr: Vec<number>): void from "&msNumberArrayReverse";
+
 /**
  * Sorts an array in place.
  * This method mutates the array and returns a reference to the same array.
@@ -107,8 +109,18 @@ export function sort(this arr: number[]): Borrow<number[]> {
 	return arr;
 }
 
+export extern function sort(this arr: Vec<number>): void from "&msNumberArraySort";
+
 /** Changes all array elements to a static value, from a start index to an end index. */
-export extern function fill(this arr: number[], value: number): void from "&msNumberArrayFill";
+extern function fillInPlace(this arr: number[], value: number): void from "&msNumberArrayFill";
+
+export function fill(this arr: number[], value: number): number[] {
+	arr.fillInPlace(value);
+	return arr;
+}
+
+/** A Vec local or field is reordered and filled by the same natives; the call has no value. */
+export extern function fill(this arr: Vec<number>, value: number): void from "&msNumberArrayFill";
 
 /** Sets the length of the array. */
 export extern function setLength(this arr: number[], newLen: number): void from "&msNumberArraySetLen";
@@ -182,6 +194,8 @@ export function reverse(this arr: string[]): Borrow<string[]> {
 	return arr;
 }
 
+export extern function reverse(this arr: Vec<string>): void from "&msStringArrayReverse";
+
 /**
  * Sorts an array in place.
  * This method mutates the array and returns a reference to the same array.
@@ -193,8 +207,18 @@ export function sort(this arr: string[]): Borrow<string[]> {
 	return arr;
 }
 
+export extern function sort(this arr: Vec<string>): void from "&msStringArraySort";
+
 /** Changes all array elements to a static value. */
-export extern function fill(this arr: string[], value: string): void from "&msStringArrayFill";
+extern function fillInPlace(this arr: string[], value: string): void from "&msStringArrayFill";
+
+export function fill(this arr: string[], value: string): string[] {
+	arr.fillInPlace(value);
+	return arr;
+}
+
+/** A Vec local or field is reordered and filled by the same natives; the call has no value. */
+export extern function fill(this arr: Vec<string>, value: string): void from "&msStringArrayFill";
 
 /** Sets the length of the array. */
 export extern function setLength(this arr: string[], newLen: number): void from "&msStringArraySetLen";
@@ -436,6 +460,13 @@ export function sort<T>(this arr: T[], cmp: (a: T, b: T) => number): Borrow<T[]>
 	return arr;
 }
 
+when (msRefArrayPayload) {
+	/** A Vec local or field is reordered in place without becoming a T[]: the call has no value. */
+	export function sort<T>(this arr: Span<T>, cmp: (a: T, b: T) => number): void {
+		arr.sortBy(cmp);
+	}
+}
+
 /**
  * Calls a function on every element in order and returns the results as a new array.
  * @param fn Mapper receiving the element and its index.
@@ -582,6 +613,17 @@ export function fill<T>(this arr: T[], value: T): T[] {
 	return arr;
 }
 
+when (msRefArrayPayload) {
+	export function fill<T>(this arr: Span<T>, value: T): void {
+		const n = arr.length;
+		let i = 0;
+		while (i < n) {
+			arr[i] = value;
+			i = i + 1;
+		}
+	}
+}
+
 /** Reverses the array in place. */
 export function reverse<T>(this arr: T[]): Borrow<T[]> {
 	arr.reverseInPlace();
@@ -595,6 +637,18 @@ function reverseInPlace<T>(this arr: T[]): void {
 		arr.swap(lo, hi);
 		lo = lo + 1;
 		hi = hi - 1;
+	}
+}
+
+when (msRefArrayPayload) {
+	export function reverse<T>(this arr: Span<T>): void {
+		let lo: int64 = 0;
+		let hi = (arr.length as int64) - 1;
+		while (lo < hi) {
+			arr.spanSwap(lo, hi);
+			lo = lo + 1;
+			hi = hi - 1;
+		}
 	}
 }
 

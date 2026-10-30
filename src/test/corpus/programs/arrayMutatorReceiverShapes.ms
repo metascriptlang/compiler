@@ -7,7 +7,11 @@
 // @stdout: 0 0 0 0
 // @stdout: 1,2 1,2 1,2 1,2 2 2 2 2
 // @stdout: 1 3 zzz
-// note: the std array mutators run on a Vec local, a T[] local, a T[] class field and a Vec struct field alike: sort, reverse and fill take Span<T>, shift, splice, shrink and setLength take `this ref arr: Vec<T>`, push, pop and sort() are native. Same output on every lane.
+// @stdout: 40 40
+// @stdout: 50 50
+// @stdout: 8,9,8 8,9,8,8
+// @stdout: 1 3 5 3,2,1
+// note: the std array mutators run on a Vec local, a T[] local, a T[] class field and a Vec struct field alike: sort, reverse and fill on a Vec take Span<T> and return nothing, on a T[] they take the array and return it as TS does, so a write through the result lands in the receiver, shift, splice, shrink and setLength take `this ref arr: Vec<T>`, push, pop and sort() are native. Same output on every lane.
 class Holder { items: int32[] = [5, 3, 9, 1]; }
 struct Bag { v: Vec<int32>; }
 class P { n: int32; constructor(n: int32) { this.n = n; } }
@@ -40,3 +44,17 @@ ph.ps.sort((x, y) => x.n - y.n);
 let pv: Vec<string> = ["b", "c", "a"];
 pv.sort((x, y) => x < y ? -1 : 1); pv.reverse(); pv.fill("z");
 console.log(ph.ps[0].n, ph.ps[2].n, pv.join(""));
+const wa: int32[] = [3, 1, 2];
+const wh = new Holder();
+const s2 = wa.sort((p, q) => p - q); const s3 = wh.items.sort((p, q) => p - q);
+s2[0] = 40; s3[0] = 40;
+console.log(wa[0], wh.items[0]);
+const r2 = wa.reverse(); const r3 = wh.items.reverse();
+r2[0] = 50; r3[0] = 50;
+console.log(wa[0], wh.items[0]);
+const f2 = wa.fill(8); const f3 = wh.items.fill(8);
+f2[1] = 9; f3[1] = 9;
+console.log(wa.join(","), wh.items.join(","));
+const nums: number[] = [3, 1, 2];
+const strs: string[] = ["b", "c", "a"];
+console.log(nums.sort()[0], strs.sort()[0] == "a" ? 3 : 0, nums.fill(5)[1], nums.reverse().join(",") == "5,5,5" ? "3,2,1" : "x");

@@ -201,19 +201,73 @@ when (msRefArrayPayload) {
 	}
 }
 
+when (msRefArrayPayload) {
+	function sortSpan<T>(arr: Span<T>, cmp: (a: T, b: T) => number): void {
+		const n = arr.length;
+		if (n < 2) return;
+		const half = n / 2;
+		const buf: T[] = [];
+		for (let q = 0; q < half; q = q + 1) buf.push(arr[0]);
+		let s = 1;
+		while (s < n) {
+			let m = n - 1 - s;
+			while (m >= 0) {
+				mergeRuns(arr, buf, m - s + 1 > 0 ? m - s + 1 : 0, m, m + s, cmp);
+				m = m - s * 2;
+			}
+			s = s * 2;
+		}
+	}
+
+	export function sortBy<T>(this arr: Span<T>, cmp: (a: T, b: T) => number): void {
+		sortSpan(arr, cmp);
+	}
+} else {
+	export function sortBy<T>(this arr: T[], cmp: (a: T, b: T) => number): void {
+		const n = arr.length;
+		if (n < 2) return;
+		const half = n / 2;
+		const buf: T[] = [];
+		for (let q = 0; q < half; q = q + 1) buf.push(arr[0]);
+		let s = 1;
+		while (s < n) {
+			let m = n - 1 - s;
+			while (m >= 0) {
+				mergeRuns(arr, buf, m - s + 1 > 0 ? m - s + 1 : 0, m, m + s, cmp);
+				m = m - s * 2;
+			}
+			s = s * 2;
+		}
+	}
+}
+
 export function sort(this arr: number[]): Borrow<number[]> {
-	arr.sortBy((a: number, b: number): number => a < b ? -1 : (a > b ? 1 : 0));
+	sortSpan(arr, (a: number, b: number): number => a < b ? -1 : (a > b ? 1 : 0));
 	return arr;
 }
 
 export function sort(this arr: string[]): Borrow<string[]> {
-	arr.sortBy((a: string, b: string): number => a < b ? -1 : (a > b ? 1 : 0));
+	sortSpan(arr, (a: string, b: string): number => a < b ? -1 : (a > b ? 1 : 0));
 	return arr;
 }
 
 export function sort<T>(this arr: T[], cmp: (a: T, b: T) => number): Borrow<T[]> {
-	arr.sortBy(cmp);
+	sortSpan(arr, cmp);
 	return arr;
+}
+
+when (msRefArrayPayload) {
+	export function sort(this arr: Span<number>): void {
+		arr.sortBy((a: number, b: number): number => a < b ? -1 : (a > b ? 1 : 0));
+	}
+
+	export function sort(this arr: Span<string>): void {
+		arr.sortBy((a: string, b: string): number => a < b ? -1 : (a > b ? 1 : 0));
+	}
+
+	export function sort<T>(this arr: Span<T>, cmp: (a: T, b: T) => number): void {
+		arr.sortBy(cmp);
+	}
 }
 
 
@@ -386,6 +440,29 @@ export function shift(this arr: number[]): number {
 	const v = arr[0];
 	arr.splice(0, 1);
 	return v;
+}
+
+when (msRefArrayPayload) {
+	export function fill<T>(this arr: Span<T>, value: T): void {
+		const n = arr.length;
+		let i = 0;
+		while (i < n) {
+			arr[i] = value;
+			i = i + 1;
+		}
+	}
+
+	export function reverse<T>(this arr: Span<T>): void {
+		let lo = 0;
+		let hi = arr.length - 1;
+		while (lo < hi) {
+			const tmp = arr[lo];
+			arr[lo] = arr[hi];
+			arr[hi] = tmp;
+			lo = lo + 1;
+			hi = hi - 1;
+		}
+	}
 }
 
 when (msRefArrayPayload) {
