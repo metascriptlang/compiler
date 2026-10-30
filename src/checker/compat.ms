@@ -464,7 +464,7 @@ function isDeclaredReference(pointee: Type): boolean {
 
 export function referenceIntoValue(source: Type, target: Type): boolean {
 	return source.kind == TypeKind.Ref && !isAtomicRef(source) && source.typeReturn != null && !isValuePointee(source.typeReturn)
-		&& isDeclaredReference(source.typeReturn) && !isMaybeType(target)
+		&& isDeclaredReference(source.typeReturn) && !isMaybeType(target) && !sameType(source.typeReturn, target)
 		&& (target.kind == TypeKind.Struct || (target.kind == TypeKind.GenericInstance && target.typeFlags.has(TypeFlag.Spelled)));
 }
 
