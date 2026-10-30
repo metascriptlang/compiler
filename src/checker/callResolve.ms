@@ -2704,7 +2704,11 @@ function checkCallExprInner(ctx: CheckerContext, node: Node, expectedType: Type 
 					&& (d.arguments[ai].data as ObjectLiteralData).properties.length > 0;
 				if (nonEmptyObjectLit) {
 					if (!isStructFormal(paramExpected)) paramExpected = null;
-				} else if (nonEmptyArrayLit) paramExpected = tupleContextOf(paramExpected);
+				} else if (nonEmptyArrayLit) {
+					const written = paramExpected != null ? skipModifier(paramExpected) : null;
+					const genericTuple = written != null && written.kind == TypeKind.Tuple && hasGenericParams(written);
+					if (!genericTuple) paramExpected = tupleContextOf(paramExpected);
+				}
 			}
 		}
 		const calleeSym = node.resolvedSym != null ? node.resolvedSym : d.callee.resolvedSym;
