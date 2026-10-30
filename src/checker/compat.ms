@@ -464,7 +464,8 @@ function isDeclaredReference(pointee: Type): boolean {
 
 function referenceIntoValue(source: Type, target: Type): boolean {
 	return source.kind == TypeKind.Ref && !isAtomicRef(source) && source.typeReturn != null && !isValuePointee(source.typeReturn)
-		&& isDeclaredReference(source.typeReturn) && target.kind == TypeKind.Struct && !isMaybeType(target);
+		&& isDeclaredReference(source.typeReturn) && !isMaybeType(target)
+		&& (target.kind == TypeKind.Struct || (target.kind == TypeKind.GenericInstance && target.typeFlags.has(TypeFlag.Spelled)));
 }
 
 function isAssignableInner(source: Type | null, target: Type | null): boolean {
