@@ -126,9 +126,9 @@ test "tuple-annotation: [A, B][] is an array of tuples and [A, B[]] stays a tupl
 	assert tupleOfArray == "[int32[], string]", tupleOfArray;
 }
 
-test "tuple-annotation: the empty tuple is still refused" {
+test "tuple-annotation: the written empty tuple is a type that takes no argument" {
 	const ctx = checkOnly("const probe = 1;").ctx;
 	const before = ctx.errors.length;
 	resolveAnnotation("[]", ctx, 1, 1);
-	assert ctx.errors.length == before + 1;
+	assert ctx.errors.length == before, "the empty tuple annotation is accepted";
 }
