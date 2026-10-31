@@ -2053,8 +2053,10 @@ export function replicaOriginOf(decl: Node): Symbol | null {
 }
 
 export function addError(ctx: CheckerContext, msg: string, line: int32, col: int32): void {
-	for (const e of ctx.errors) {
-		if (e.line == line && e.column == col && e.severity == Severity.Error && e.message == msg) return;
+	if (ctx.instantiatingCtx == null) {
+		for (const e of ctx.errors) {
+			if (e.line == line && e.column == col && e.severity == Severity.Error && e.message == msg) return;
+		}
 	}
 	ctx.errors.push({ message: msg, line, column: col, endLine: 0, endColumn: 0, fatal: false, severity: Severity.Error, tags: 0 });
 }
