@@ -8,7 +8,7 @@ import { GcMode } from "../../checker/context";
 function errorsOf(entries: MapEntry[], path: string): string[] {
 	resetBuildState();
 	const graph = loadModuleGraph("/src/main.ms", createMapProvider(entries));
-	checkModuleGraph(graph, "", ".cms", "macos", hostTargetInfo(), GcMode.Orc, null, null, false, "console");
+	checkModuleGraph(graph, "", ".cms", "macos", hostTargetInfo(), GcMode.Drc, null, null, false, "console");
 	const mod = findModule(graph, path);
 	const out: string[] = [];
 	if (mod == null) return ["no module"];
