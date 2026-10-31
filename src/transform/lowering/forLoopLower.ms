@@ -46,7 +46,7 @@ export function lowerForStmt(node: Node, ctx: TransformContext): Node {
 	let whileLabel = d.forLabel;
 	if (d.forUpdate != null) {
 		const updateStmt = makeExprStmt(d.forUpdate, loc);
-		const tail = appendLoopTail(bodyStmts, updateStmt, ctx, loc);
+		const tail = appendLoopTail(bodyStmts, updateStmt, ctx, loc, d.forLabel);
 		bodyStmts = tail.tailStmts;
 		whileLabel = tail.tailLabel;
 	}
