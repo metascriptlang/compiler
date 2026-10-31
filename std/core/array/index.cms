@@ -117,7 +117,7 @@ export extern function sort(this ref arr: Vec<number>): void from "&msNumberArra
 extern function fillInPlace(this arr: number[], value: number): void from "&msNumberArrayFill";
 
 @inline
-export function fill(this arr: number[], value: number): number[] {
+export function fill(this arr: number[], value: number): Borrow<number[]> {
 	arr.fillInPlace(value);
 	return arr;
 }
@@ -217,7 +217,7 @@ export extern function sort(this ref arr: Vec<string>): void from "&msStringArra
 extern function fillInPlace(this arr: string[], value: string): void from "&msStringArrayFill";
 
 @inline
-export function fill(this arr: string[], value: string): string[] {
+export function fill(this arr: string[], value: string): Borrow<string[]> {
 	arr.fillInPlace(value);
 	return arr;
 }
@@ -606,7 +606,7 @@ export function count<T>(this arr: Vec<T>, value: T): number {
 }
 
 /** Fills every existing slot with the value in place. */
-export function fill<T>(this arr: T[], value: T): T[] {
+export function fill<T>(this arr: T[], value: T): Borrow<T[]> {
 	const n = arr.length;
 	let i = 0;
 	while (i < n) {

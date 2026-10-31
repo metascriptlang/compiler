@@ -18,6 +18,7 @@ import "./json";
 import "./protocols";
 import "./typeIntrospection";
 import "./multidecl";
+import "./viewResultRc";
 import "./importedStmtMacroDiagnostics";
 import "./modulePassDiagnostics";
 import "./modulePassEmit";
