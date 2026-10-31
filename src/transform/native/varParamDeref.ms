@@ -10,7 +10,7 @@ import { Node, NodeKind, Type, TypeKind, CallExprData, OutExprData, HiddenDerefD
 import { TransformContext } from "../context";
 import { mapChildren } from "../walker";
 import { makeHiddenDeref, makeHiddenAddr } from "../util";
-import { hasFlag, SymbolFlag } from "../../checker/symbol";
+import { hasFlag, SymbolFlag, overloadWinner } from "../../checker/symbol";
 
 function isVarType(t: Type): boolean {
 	return t != null && t.kind == TypeKind.Var;
@@ -27,6 +27,13 @@ function calleeFormals(d: CallExprData): Type[] {
 	}
 	if (t == null || t.kind != TypeKind.Function) return [];
 	return t.typeChildren;
+}
+
+// A `from "&name"` extern takes the address of its first argument at the call, which is the implicit
+// ADDR a Var first formal asks for: taking it here too would pass the address of an address.
+function externTakesReceiverAddress(d: CallExprData): boolean {
+	const sym = d.callee.resolvedSym;
+	return sym != null && overloadWinner(sym, d.resolvedOverloadIdx).nativeName.startsWith("&");
 }
 
 function readsThroughPointer(t: Type): boolean {
@@ -101,10 +108,11 @@ function visit(node: Node): Node {
 		const d = node.data as CallExprData;
 		d.callee = visit(d.callee);
 		const formals = calleeFormals(d);
+		const addressedByNative = externTakesReceiverAddress(d);
 		let i = 0;
 		while (i < d.arguments.length) {
 			const a = d.arguments[i];
-			const varFormal = formals != null && i < formals.length && isVarType(formals[i]);
+			const varFormal = formals != null && i < formals.length && isVarType(formals[i]) && !(i == 0 && addressedByNative);
 			if (a != null) {
 				d.arguments[i] = varFormal ? (takeArrayPayload(a, formals[i]) ?? takeImplicitAddr(a)) : visit(a);
 			}
