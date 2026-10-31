@@ -3073,6 +3073,11 @@ function reportArrayReceiverWrite(ctx: CheckerContext, me: MemberExprData, recvF
 	if (refusal != null) addError(ctx, refusal, me.object.location.line, me.object.location.column);
 }
 
+function writesThroughReceiverFormal(recvFormal: Type): boolean {
+	const formal = skipModifier(recvFormal) ?? recvFormal;
+	return writesThroughReceiver(formal) || (recvFormal.kind == TypeKind.Var && formal.kind == TypeKind.Array && !isReadonlyView(formal));
+}
+
 function writesThroughReceiver(formal: Type): boolean {
 	if (isReadonlyView(formal)) return false;
 	return formal.kind == TypeKind.Span
@@ -7019,7 +7024,7 @@ export function checkMemberExpr(ctx: CheckerContext, node: Node, expectedType: T
 			const extFnT = getExtFnType(ext);
 			const arrayView = resolvedObjType.kind == TypeKind.Array || resolvedObjType.kind == TypeKind.SizedArray || resolvedObjType.kind == TypeKind.Span;
 			if (!ext.isStatic && isReadonlyView(objType) && arrayView && extFnT.typeChildren.length > 0
-					&& writesThroughReceiver(skipModifier(extFnT.typeChildren[0]) ?? extFnT.typeChildren[0])) {
+					&& writesThroughReceiverFormal(extFnT.typeChildren[0])) {
 				addError(ctx, "'" + d.property + "' mutates its receiver, and " + typeDisplayName(objType) + " is a read-only view (PARALOCK E24)", node.location.line, node.location.column);
 			}
 			if (!ext.isStatic && isReadonlyView(objType) && !arrayView
