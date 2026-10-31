@@ -434,6 +434,7 @@ void msHcrRestoreTypeInfos(const char* moduleId) {
 }
 
 #if defined(__ANDROID__)
+#include <fcntl.h>
 #include <dlfcn.h>
 #include <pthread.h>
 #include <stdlib.h>
@@ -497,7 +498,7 @@ static void msHcrLogToLogcat(void) {
 	if (msHcrLogWrite == NULL) return;
 	for (int i = 0; i < 2; i++) {
 		int ends[2];
-		if (pipe(ends) != 0) continue;
+		if (pipe2(ends, O_CLOEXEC) != 0) continue;
 		dup2(ends[1], msHcrLogStreams[i].stream);
 		close(ends[1]);
 		if (pthread_create(&msHcrLogStreams[i].pump, NULL, msHcrLogPump, &msHcrLogStreams[i]) != 0) continue;

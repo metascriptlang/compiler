@@ -5,6 +5,7 @@
  * Selected by compile.ms when --os != windows.
  */
 #include "runtime/fs/header.h"
+#include "runtime/core/cloexec.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -62,7 +63,7 @@ int32_t msFsLastErrno(void) {
 
 msString msFsReadFile(msString path) {
 	_msFsLastErrno = 0;
-	FILE* f = fopen(msStringToCString(path), "rbe");
+	FILE* f = msFopenCloexec(msStringToCString(path), "rb");
 	if (!f) { _msFsLastErrno = errno; return MS_EMPTY_STRING; }
 	struct stat st;
 	size_t cap = 4096;

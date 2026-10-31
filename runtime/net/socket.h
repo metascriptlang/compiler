@@ -28,6 +28,7 @@
 #include <string.h>
 #include <time.h>
 #include "runtime/core/system.h"
+#include "runtime/core/cloexec.h"
 
 /* ===== Platform Abstraction ===== */
 #ifdef _WIN32
@@ -101,32 +102,26 @@
   #define MS_SOCKOPT_CAST
   #define ms_gmtime(t, tm)     gmtime_r(t, tm)
   static inline void msNetEnsureInit(void) {}
-  /* Every descriptor the runtime opens is close-on-exec, so a spawned child inherits none.
-   * Linux sets the flag in the syscall; elsewhere socket() and fcntl share _msSpawnCreateLock
-   * with the spawn. accept() may block, so it cannot hold that lock and keeps a window
-   * between its return and the fcntl on platforms without accept4. */
   #if defined(__linux__) && defined(SOCK_CLOEXEC)
     #define MS_HAS_ATOMIC_CLOEXEC 1
   #endif
-  extern pthread_mutex_t _msSpawnCreateLock;
   static inline int ms_socket_cloexec(int domain, int type, int protocol) {
   #ifdef MS_HAS_ATOMIC_CLOEXEC
       return socket(domain, type | SOCK_CLOEXEC, protocol);
   #else
-      pthread_mutex_lock(&_msSpawnCreateLock);
-      int fd = socket(domain, type, protocol);
-      if (fd >= 0) fcntl(fd, F_SETFD, FD_CLOEXEC);
-      pthread_mutex_unlock(&_msSpawnCreateLock);
+      msSpawnLock();
+      int fd = msCloexecOrClose(socket(domain, type, protocol));
+      msSpawnUnlock();
       return fd;
   #endif
   }
+  /* accept() may block, so it cannot hold the spawn lock: without accept4 a spawn can inherit the
+   * descriptor between accept() returning and the fcntl. */
   static inline int ms_accept_cloexec(int fd, struct sockaddr* addr, socklen_t* len) {
   #ifdef MS_HAS_ATOMIC_CLOEXEC
       return accept4(fd, addr, len, SOCK_CLOEXEC);
   #else
-      int cfd = accept(fd, addr, len);
-      if (cfd >= 0) fcntl(cfd, F_SETFD, FD_CLOEXEC);
-      return cfd;
+      return msCloexecOrClose(accept(fd, addr, len));
   #endif
   }
 #endif

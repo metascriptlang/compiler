@@ -17,6 +17,7 @@
 #include <netinet/tcp.h>
 #include <errno.h>
 #include <fcntl.h>
+#include "runtime/core/cloexec.h"
 
 #ifdef MSG_NOSIGNAL
 #define MS_IO_SEND_FLAGS MSG_NOSIGNAL
@@ -266,8 +267,7 @@ static int completeAccept(msIoEngine* e, msIoRequest* req) {
 #if defined(__linux__) && defined(SOCK_CLOEXEC)
 		cfd = accept4(req->fd, (struct sockaddr*)&addr, &addrLen, SOCK_CLOEXEC);
 #else
-		cfd = accept(req->fd, (struct sockaddr*)&addr, &addrLen);
-		if (cfd >= 0) fcntl(cfd, F_SETFD, FD_CLOEXEC);
+		cfd = msCloexecOrClose(accept(req->fd, (struct sockaddr*)&addr, &addrLen));
 #endif
 	} while (cfd < 0 && errno == EINTR);
 
@@ -554,13 +554,12 @@ int32_t msFsWatchOpen(msIoEngine* e, msString path) {
 		return -1;
 	}
 	int fds[2];
-	if (pipe(fds) != 0) {
+	if (msPipeCloexec(fds) != 0) {
 		_msFsWatchLastError = fsWatchErrorCode(errno);
 		return -1;
 	}
 	for (int i = 0; i < 2; i++) {
 		fcntl(fds[i], F_SETFL, fcntl(fds[i], F_GETFL) | O_NONBLOCK);
-		fcntl(fds[i], F_SETFD, FD_CLOEXEC);
 	}
 	msFsWatcher* w = (msFsWatcher*)msMemAlloc0(sizeof(msFsWatcher));
 	w->readFd = fds[0];

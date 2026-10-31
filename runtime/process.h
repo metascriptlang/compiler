@@ -11,12 +11,8 @@
 
 #include <stdlib.h>
 #include "runtime/core/system.h"
+#include "runtime/core/cloexec.h"
 
-#ifdef _WIN32
-#define MS_FOPEN_CLOEXEC ""
-#else
-#define MS_FOPEN_CLOEXEC "e"
-#endif
 
 #if defined(__EMSCRIPTEN__) || defined(__wasi__)
 #define MS_NO_SPAWN 1
@@ -141,8 +137,12 @@ static inline int msSpawnFork(pid_t *pid, const char *file, int searchPath, cons
 #endif
 	int report[2];
 	if (pipe(report) != 0) return errno;
-	fcntl(report[0], F_SETFD, FD_CLOEXEC);
-	fcntl(report[1], F_SETFD, FD_CLOEXEC);
+	if (fcntl(report[0], F_SETFD, FD_CLOEXEC) < 0 || fcntl(report[1], F_SETFD, FD_CLOEXEC) < 0) {
+		int err = errno;
+		close(report[0]);
+		close(report[1]);
+		return err;
+	}
 	pid_t child = fork();
 	if (child < 0) {
 		int err = errno;
@@ -537,14 +537,7 @@ static inline double msProcessExecFile(msString path, msStringArray* args) {
 extern pthread_mutex_t _msSpawnCreateLock;
 
 static inline int _msSpawnPipe(int fds[2]) {
-	pthread_mutex_lock(&_msSpawnCreateLock);
-	int made = pipe(fds);
-	if (made == 0) {
-		fcntl(fds[0], F_SETFD, FD_CLOEXEC);
-		fcntl(fds[1], F_SETFD, FD_CLOEXEC);
-	}
-	pthread_mutex_unlock(&_msSpawnCreateLock);
-	return made;
+	return msPipeCloexec(fds);
 }
 
 static inline double msProcessExecFile(msString path, msStringArray* args) {

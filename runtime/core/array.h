@@ -327,7 +327,6 @@ void msUint8ArraySplice3(msUint8Array* arr, int64_t start, int64_t deleteCount, 
 	_so->p->data[_sj] = _st; \
 } while(0)
 
-/* Span arguments arrive as a data pointer and a length: the same bitwise slot swap over them. */
 #define msSpanSwap(data, len, i, j) do { \
 	int64_t _si = (i), _sj = (j); \
 	if ((uint64_t)_si >= (uint64_t)(len)) msRaiseIndexError(_si, (len)); \

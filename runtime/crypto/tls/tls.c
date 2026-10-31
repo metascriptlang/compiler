@@ -8,6 +8,7 @@
  */
 
 #include "runtime/crypto/tls/tls.h"
+#include "runtime/core/cloexec.h"
 
 /* mbedTLS headers — resolved via @passC include paths in index.cms */
 #include "mbedtls/ssl.h"
@@ -337,7 +338,9 @@ static int tcpConnect(const char *hostname, int port, int timeoutMs) {
 	int64_t deadline = timeoutMs > 0 ? nowMs() + timeoutMs : -1;
 	int fd = -1;
 	for (struct addrinfo *it = res; it; it = it->ai_next) {
-		int s = (int)socket(it->ai_family, it->ai_socktype, it->ai_protocol);
+		msSpawnLock();
+		int s = msCloexecOrClose(socket(it->ai_family, it->ai_socktype, it->ai_protocol));
+		msSpawnUnlock();
 		if (s < 0) continue;
 		int r = connectOne(s, it->ai_addr, (socklen_t)it->ai_addrlen, deadline);
 		if (r > 0) { fd = s; break; }

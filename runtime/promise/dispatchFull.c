@@ -22,6 +22,7 @@
 #ifndef _WIN32
 #include <unistd.h>
 #include <fcntl.h>
+#include "runtime/core/cloexec.h"
 #else
 #include <winsock2.h>
 #include <windows.h>
@@ -558,8 +559,8 @@ static _Atomic(msLoopChannel*) gWorkerChannels = NULL;
 
 static void msLoopChannelOpen(msLoopChannel* c) {
 	if (c->wake[0] < 0) {
-		pipe(c->wake);
-		for (int i = 0; i < 2; i++) {
+		if (msPipeCloexec(c->wake) != 0) { c->wake[0] = -1; c->wake[1] = -1; }
+		for (int i = 0; i < 2 && c->wake[0] >= 0; i++) {
 			fcntl(c->wake[i], F_SETFL, fcntl(c->wake[i], F_GETFL) | O_NONBLOCK);
 		}
 	}
