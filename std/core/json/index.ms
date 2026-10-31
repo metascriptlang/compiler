@@ -20,7 +20,7 @@ export {
 	jsonToStringArrayE, jsonToBooleanArrayE, jsonToNumberArrayE, jsonToFloat32ArrayE,
 	jsonToInt8ArrayE, jsonToInt16ArrayE, jsonToInt32ArrayE, jsonToInt64ArrayE,
 	jsonToUint8ArrayE, jsonToUint16ArrayE, jsonToUint32ArrayE,
-	kindName, reqString, reqBoolean, reqNumber, reqInt64, reqArray, reqObject, reqTuple, joinDecodeErrors,
+	kindName, reqString, reqBoolean, reqNumber, reqInt64, reqArray, reqObject, reqTuple, tupleAt, joinDecodeErrors,
 	_jsonCheckDiscStr, _jsonIsNull, _jsonEnumOrd, _jsonEnumOrdE, _jsonLiteralMatches,
 } from "std/serialize/json/accessors";
 

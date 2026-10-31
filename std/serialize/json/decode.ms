@@ -693,7 +693,6 @@ export macro jsonValueToStruct(jv: Node, witness: Node): Node {
 //
 // Element-level strictness for atomic-element arrays is deferred: the array
 // itself is kind-checked via reqArray, elements convert leniently.
-// True when the witness type is a tuple, whose JSON form is an array rather than an object.
 export macro jsonRootIsArray(witness: Node): Node {
 	let tt = implementationOf(witness);
 	if (tt.kind == NodeKind.TypeUnion) {
@@ -704,7 +703,6 @@ export macro jsonRootIsArray(witness: Node): Node {
 	return { kind: NodeKind.BooleanLiteral, line: witness.line, column: witness.column, boolValue: isTupleType(tt) };
 }
 
-// `X | null` over one named type: the slot an optional tuple element has, read as null when absent.
 function nullableAtomic(n: Node): Node | null {
 	if (n.kind == NodeKind.TypeUnion) {
 		let member: Node | null = null;
@@ -749,14 +747,13 @@ export macro jsonValueToStructE(jv: Node, witness: Node, errs: Node, pfx: Node):
 		const number = (n: int32): Node => ({ kind: NodeKind.NumberLiteral, line, column, value: n as int64, isFloat: false, intVal: n as int64, outOfRangeText: "", isBitPattern: false });
 		let minSize = elementTypes.length;
 		while (minSize > 0 && nullableAtomic(implementationOf(elementTypes[minSize - 1])) != null) minSize = minSize - 1;
-		const arrayJv: Node = {
-			kind: NodeKind.CallExpr, line, column,
-			callee: { kind: NodeKind.MemberExpr, line, column, object: jv, property: "reqTuple", isOptional: false },
-			arguments: [pfx, number(minSize), number(elementTypes.length), errs],
-		};
 		const items: Node[] = [];
 		for (let i = 0; i < elementTypes.length; i = i + 1) {
-			const elementJv: Node = { kind: NodeKind.CallExpr, line, column, callee: ident("at"), arguments: [arrayJv, number(i)] };
+			const elementJv: Node = {
+				kind: NodeKind.CallExpr, line, column,
+				callee: { kind: NodeKind.MemberExpr, line, column, object: jv, property: "tupleAt", isOptional: false },
+				arguments: [number(i), pfx, number(minSize), number(elementTypes.length), errs],
+			};
 			const elementPath: Node = { kind: NodeKind.BinaryExpr, line, column, operator: "+", left: pfx, right: { kind: NodeKind.StringLiteral, line, column, value: "[" + i.toString() + "]" } };
 			let core: Node = implementationOf(elementTypes[i]);
 			while (core.kind == NodeKind.TypeGeneric && !isTupleType(core)) core = unwrapType(core);
