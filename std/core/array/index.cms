@@ -96,10 +96,7 @@ export function reverse(this arr: number[]): Borrow<number[]> {
 	return arr;
 }
 
-extern function reverseVec(this arr: Vec<number>): void from "&msNumberArrayReverse";
-export function reverse(this ref arr: Vec<number>): void {
-	arr.reverseVec();
-}
+export extern function reverse(this ref arr: Vec<number>): void from "&msNumberArrayReverse";
 
 /**
  * Sorts an array in place.
@@ -112,10 +109,7 @@ export function sort(this arr: number[]): Borrow<number[]> {
 	return arr;
 }
 
-extern function sortVec(this arr: Vec<number>): void from "&msNumberArraySort";
-export function sort(this ref arr: Vec<number>): void {
-	arr.sortVec();
-}
+export extern function sort(this ref arr: Vec<number>): void from "&msNumberArraySort";
 
 /** Changes all array elements to a static value, from a start index to an end index. */
 extern function fillInPlace(this arr: number[], value: number): void from "&msNumberArrayFill";
@@ -126,10 +120,7 @@ export function fill(this arr: number[], value: number): number[] {
 }
 
 /** A Vec local or field is reordered and filled by the same natives; the call has no value. */
-extern function fillVec(this arr: Vec<number>, value: number): void from "&msNumberArrayFill";
-export function fill(this ref arr: Vec<number>, value: number): void {
-	arr.fillVec(value);
-}
+export extern function fill(this ref arr: Vec<number>, value: number): void from "&msNumberArrayFill";
 
 /** Sets the length of the array. */
 export extern function setLength(this arr: number[], newLen: number): void from "&msNumberArraySetLen";
@@ -203,10 +194,7 @@ export function reverse(this arr: string[]): Borrow<string[]> {
 	return arr;
 }
 
-extern function reverseVec(this arr: Vec<string>): void from "&msStringArrayReverse";
-export function reverse(this ref arr: Vec<string>): void {
-	arr.reverseVec();
-}
+export extern function reverse(this ref arr: Vec<string>): void from "&msStringArrayReverse";
 
 /**
  * Sorts an array in place.
@@ -219,10 +207,7 @@ export function sort(this arr: string[]): Borrow<string[]> {
 	return arr;
 }
 
-extern function sortVec(this arr: Vec<string>): void from "&msStringArraySort";
-export function sort(this ref arr: Vec<string>): void {
-	arr.sortVec();
-}
+export extern function sort(this ref arr: Vec<string>): void from "&msStringArraySort";
 
 /** Changes all array elements to a static value. */
 extern function fillInPlace(this arr: string[], value: string): void from "&msStringArrayFill";
@@ -233,10 +218,7 @@ export function fill(this arr: string[], value: string): string[] {
 }
 
 /** A Vec local or field is reordered and filled by the same natives; the call has no value. */
-extern function fillVec(this arr: Vec<string>, value: string): void from "&msStringArrayFill";
-export function fill(this ref arr: Vec<string>, value: string): void {
-	arr.fillVec(value);
-}
+export extern function fill(this ref arr: Vec<string>, value: string): void from "&msStringArrayFill";
 
 /** Sets the length of the array. */
 export extern function setLength(this arr: string[], newLen: number): void from "&msStringArraySetLen";
