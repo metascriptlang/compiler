@@ -11,7 +11,7 @@ import { walkNode } from "./walker";
 import { pickWhenRaiser } from "./lowering/whenRaiserPick";
 import { WriteSummaries } from "../analyzer/writeEffects";
 import { CheckerContext } from "../checker/context";
-import { createTransformContextWithChecker, TransformContext } from "./context";
+import { createTransformContextWithChecker, TransformContext, ModuleFact } from "./context";
 import { lowerStaticInit } from "./lowering/staticLower";
 import { lowerEnumNames, lowerArrayLengthAssign } from "./native/builtinLower";
 import { lowerEnumToString } from "./native/enumToStringLower";
@@ -69,6 +69,7 @@ import { lowerAsyncBridge } from "./lowering/asyncBridge";
 import { lowerAwaitSpill } from "./lowering/awaitSpill";
 import { CallInlining, lowerCallInline } from "./lowering/iterInline";
 import { flowAddMs } from "../compiler/flows";
+import { collectFacts } from "./moduleFacts";
 
 export function transformForRaiser(program: Node, checkerCtx: CheckerContext, placed: boolean = false, namesEnums: boolean = true, liftTables: WriteSummaries | null = null, rangeChecks: boolean = true, inlining: CallInlining = new CallInlining([])): Node {
 	const outer = enterCompilerFuncs(checkerCtx.compilerFuncs, checkerCtx.table.identCache);
@@ -94,14 +95,15 @@ function dropUnionTextMemberTexts(program: Node): Node {
 }
 
 function lowerForRaiser(program: Node, ctx: TransformContext, placed: boolean, namesEnums: boolean, inlining: CallInlining): Node {
+	const facts = collectFacts(program);
 	let result = dropUnionTextMemberTexts(eraseVoidParamReads(planModuleTdz(pickWhenRaiser(program, true), ctx)));
 	result = lowerBorrow(result, ctx);
-	result = lowerMethodDestructuring(result, ctx);
+	if (facts.has(ModuleFact.MethodDestructuring)) result = lowerMethodDestructuring(result, ctx);
 	result = lowerImplicitConv(result, ctx);
 	result = lowerDefer(result, ctx);
 	result = lowerConstFold(result, ctx);
 	result = lowerStaticInit(result, ctx);
-	result = lowerTupleLength(result, ctx);
+	if (facts.has(ModuleFact.TupleLength)) result = lowerTupleLength(result, ctx);
 	result = lowerObjectSpread(result, ctx);
 	result = lowerOptionalChain(result, ctx);
 	result = lowerNullishCoalesce(result, ctx);
@@ -139,7 +141,8 @@ function lowerForRaiser(program: Node, ctx: TransformContext, placed: boolean, n
 	result = lowerExtensionMethod(result, ctx);
 	result = lowerCtorInit(result, ctx);
 	result = registerActorTerminators(result, ctx);
-	result = lowerNullishCoalesce(lowerOptionalChain(lowerTupleLength(result, ctx), ctx), ctx);
+	if (facts.has(ModuleFact.TupleLength)) result = lowerTupleLength(result, ctx);
+	result = lowerNullishCoalesce(lowerOptionalChain(result, ctx), ctx);
 	result = lowerNewExpr(result, ctx);
 	result = lowerUserOperators(result, ctx);
 	result = ownTaskResults(result);

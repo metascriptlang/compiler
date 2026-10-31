@@ -128,7 +128,8 @@ import { reportShareIfRequested } from "./shareCount";
 // expression also spills what a folded null comparison would drop.
 function lowerFieldInitializers(program: Node, ctx: TransformContext): Node {
 	const inits: Node[] = ctx.jsBackend ? [] : instanceFieldInitializers(program);
-	let result = lowerTupleLength(lowerMovedFieldInitTruthiness(lowerCtorInit(program, ctx), ctx, inits), ctx);
+	let result = lowerMovedFieldInitTruthiness(lowerCtorInit(program, ctx), ctx, inits);
+	if (runs(result, ctx, fact(ModuleFact.TupleLength), "pass.lowerFieldInitializers.lowerTupleLength")) result = lowerTupleLength(result, ctx);
 	if (runs(result, ctx, fact(ModuleFact.OptionalChain), "pass.lowerFieldInitializers.lowerOptionalChain")) result = lowerOptionalChain(result, ctx);
 	if (runs(result, ctx, fact(ModuleFact.Nullish), "pass.lowerFieldInitializers.lowerNullishCoalesce")) result = lowerNullishCoalesce(result, ctx);
 	return ctx.jsBackend ? result : lowerAwaitSpill(result, ctx);
@@ -233,7 +234,7 @@ export function transformProgramHead(program: Node, checkerCtx: CheckerContext, 
 	if (!jsBackend) { result = planModuleTdz(result, ctx); flowLap("pass.planModuleTdz"); }
 	result = lowerBorrow(result, ctx);
 	flowLap("pass.lowerBorrow");
-	result = lowerMethodDestructuring(result, ctx);
+	if (runs(result, ctx, fact(ModuleFact.MethodDestructuring), "pass.lowerMethodDestructuring")) result = lowerMethodDestructuring(result, ctx);
 	flowLap("pass.lowerMethodDestructuring");
 	result = lowerImplicitConv(result, ctx);
 	flowLap("pass.lowerImplicitConv");
@@ -243,7 +244,7 @@ export function transformProgramHead(program: Node, checkerCtx: CheckerContext, 
 	flowLap("pass.lowerDefer");
 	result = lowerConstFold(result, ctx);
 	flowLap("pass.lowerConstFold");
-	result = lowerTupleLength(result, ctx);
+	if (runs(result, ctx, fact(ModuleFact.TupleLength), "pass.lowerTupleLength")) result = lowerTupleLength(result, ctx);
 	flowLap("pass.lowerTupleLength");
 	if (!jsBackend) { result = lowerStaticInit(result, ctx); flowLap("pass.lowerStaticInit"); }
 	result = lowerVoidBind(result, ctx);
