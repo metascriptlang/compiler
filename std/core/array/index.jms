@@ -105,6 +105,31 @@ when (msRefArrayPayload) {
 		}
 	}
 }
+when (msRefArrayPayload) {
+	export function reverse<T>(this arr: Span<T>): void {
+		let lo = 0;
+		let hi = arr.length - 1;
+		while (lo < hi) {
+			const tmp = arr[lo];
+			arr[lo] = arr[hi];
+			arr[hi] = tmp;
+			lo += 1;
+			hi -= 1;
+		}
+	}
+
+	export function sort(this arr: Span<number>): void {
+		@emit(`${arr}.base.slice(${arr}.off, ${arr}.off + ${arr}.len).sort((a, b) => a - b).forEach((x, i) => { ${arr}.base[${arr}.off + i] = x; });`);
+	}
+
+	export function sort(this arr: Span<string>): void {
+		@emit(`${arr}.base.slice(${arr}.off, ${arr}.off + ${arr}.len).sort().forEach((x, i) => { ${arr}.base[${arr}.off + i] = x; });`);
+	}
+
+	export function sort<T>(this arr: Span<T>, cmp: (a: T, b: T) => number): void {
+		@emit(`${arr}.base.slice(${arr}.off, ${arr}.off + ${arr}.len).sort(${cmp}).forEach((x, i) => { ${arr}.base[${arr}.off + i] = x; });`);
+	}
+}
 export extern function join<T>(this arr: Vec<T>, sep: string): string from "#.join(#)";
 export extern function map<T, U>(this arr: Vec<T>, fn: (x: T, i: number) => U): U[] from "#.map(#)";
 export extern function splice<T>(this arr: T[], start: number, deleteCount: number): void from "#.splice(#, #)";
