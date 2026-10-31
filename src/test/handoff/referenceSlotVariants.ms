@@ -59,3 +59,9 @@ test "an extension on a spelled base is found through a user interface and a str
 test "an extension on a spelled base with other arguments is not found" {
 	assert strictErrorCount(extPre + "function t(c: Counter<string>): string { return c.tagInt(); }") == 1;
 }
+
+test "a non-generic extension on a spelled base refuses an interface value and names the copy the author writes" {
+	const src = extPre + "function t(c: Counter<int32>): string { return c.tagInt(); }";
+	assert strictErrorCount(src) == 1;
+	assert hasError(src, "an interface or class value is a reference and 'Iterator<int32>' is a value: write the fields you keep into a new 'Iterator<int32>'");
+}
