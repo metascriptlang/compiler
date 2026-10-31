@@ -7,6 +7,7 @@
 
 import { Node, NodeKind, SourceLocation, ForStmtData, BlockStmtData, WhileStmtData, DoWhileStmtData, VariableDeclData, IdentifierData, BreakStmtData, ContinueStmtData, DeclKind, Symbol, createNode } from "../../ast/node";
 import { forEachChild, anyChild, anyDescendant, Visit } from "../../ast/visitor";
+import { isRoutineOrTestNode } from "../../ast/shape";
 import { TransformContext, freshOwnedSym } from "../context";
 import { walkNode, isFuncBoundary } from "../walker";
 import { makeBool, makeBlock, makeWhile, makeExprStmt, makeBreak, makeSwitchWrapper, extractBodyStmts, makeVarDecl, makeIdentResolved, makeAssign, makeIf, makeUnary, syntheticToken } from "../util";
