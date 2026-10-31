@@ -50,3 +50,10 @@ test "borrowReturn: a first parameter passed by value is lent by pointer" {
 	assert errors("function pick(s: string): Borrow<string> { return s; }", "") == 0;
 	assert errors("function pick(n: int32): Borrow<int32> { return n; }", "") == 0;
 }
+
+test "borrowReturn: an array receiver result is rooted at the first parameter" {
+	assert errors("function same(this a: int32[]): Borrow<int32[]> { return a; }", "") == 0;
+	assert errors("function other(this a: int32[], b: int32[]): Borrow<int32[]> { return b; }", notFirst) == 1;
+	assert errors("function mk(this a: int32[]): Borrow<int32[]> { const k: int32[] = [1]; return k; }", escapes) == 1;
+	assert errors("class Box { n: int32 = 1; }\nfunction other(this a: Box, b: Box): Borrow<Box> { return b; }", notFirst) == 1;
+}
