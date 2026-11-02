@@ -39,6 +39,8 @@ interface ExpandedParam {
 	elemType: Type;
 }
 
+const _writtenFormalsOf = new HashMap<Type, Type>();
+
 // ===== Main Entry Point =====
 
 export function spanParamExpand(program: Node, ctx: TransformContext): Node {
@@ -170,6 +172,7 @@ function expandFunctionDecl(node: Node): void {
 	d.params = newParams;
 	d.fnParamTypes = newParamTypes;
 	const flat = flattenSpanFormals(fnType, spanParams);
+	_writtenFormalsOf.set(flat, fnType);
 	node.nodeType = flat;
 	if (node.resolvedSym != null && node.resolvedSym.symbolType == fnType) node.resolvedSym.symbolType = flat;
 
@@ -181,7 +184,8 @@ function expandCallSite(node: Node): void {
 	const d = node.data as CallExprData;
 	const sym = node.resolvedSym != null ? node.resolvedSym : (d.callee != null ? d.callee.resolvedSym : null);
 	if (sym == null || !hasFlag(sym, SymbolFlag.ImportC)) return;
-	const declared = d.callee != null ? d.callee.nodeType : null;
+	const calleeType = d.callee != null ? d.callee.nodeType : null;
+	const declared = calleeType != null && _writtenFormalsOf.has(calleeType) ? _writtenFormalsOf.get(calleeType) : calleeType;
 	if (declared == null || declared.kind != TypeKind.Function) return;
 	const spanParams = spanParamsOf(declared, []);
 	if (spanParams.length == 0) return;
