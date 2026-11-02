@@ -3068,9 +3068,13 @@ function reportArrayReceiverWrite(ctx: CheckerContext, me: MemberExprData, recvF
 		return;
 	}
 	const refusal = formal.kind == TypeKind.Span ? viewRefusal(me.object, formal)
-		: recvFormal.kind == TypeKind.Var && formal.kind == TypeKind.Array ? writeRefusal(me.object, WriteSite.RefArg)
+		: recvFormal.kind == TypeKind.Var && formal.kind == TypeKind.Array ? (passesArrayPayload(me.object) ? null : writeRefusal(me.object, WriteSite.RefArg))
 		: writesThroughReceiver(formal) ? writeRefusal(me.object, WriteSite.Receiver, me.property) : null;
 	if (refusal != null) addError(ctx, refusal, me.object.location.line, me.object.location.column);
+}
+
+function passesArrayPayload(receiver: Node): boolean {
+	return receiver.nodeType != null && receiver.nodeType.kind == TypeKind.Ref;
 }
 
 function writesThroughReceiverFormal(recvFormal: Type): boolean {
