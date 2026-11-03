@@ -2244,6 +2244,7 @@ test "cms extern closure: declared externs are bridged, intercepted, or listed u
 	const unserved: string[] = [
 		"&msGenericArrayCapacity", "&msNumberArrayCapacity", "&msStringArrayCapacity", "msStringCapacity",
 		"&msGenericArrayRotate", "&msGenericArraySwap", "&msGenericArraySwapWith",
+		"msSpanSwap", "msSpanSwapWith",
 		"msBytesSlice", "&msRefArraySplice3",
 		"&msStringAppend", "&msStringSetLength", "&msStringSetSlice", "msStringSetSlice", "&msStringStripInPlace",
 		"msStringNewUninit", "msMemCopyTo", "memcpy",
