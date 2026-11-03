@@ -346,6 +346,16 @@ function isVmStdHelper(sym: Symbol): boolean {
 	return _vmStdHelpers!.has(origin);
 }
 
+// A module bound but not yet registered (inside an import cycle) is the scope its routines compile against, unless its check already reported an error: a body read from it would run with the error's holes, so the helper is rechecked instead and the error names it.
+function cleanBoundModuleCtx(modulePath: string): CheckerContext | null {
+	const bound = boundModuleCtx(modulePath);
+	if (bound == null) return null;
+	for (const e of bound.errors) {
+		if (e.severity == Severity.Error) return null;
+	}
+	return bound;
+}
+
 function engineBodyCtx(definingModulePath: string, owner: Symbol | null, moduleInCheck: boolean = false): CheckerContext | null {
 	if (_engine == null || _raiserPreludeBuilding) return null;
 	const outer = getComptimeOuterCtx();
@@ -549,7 +559,7 @@ function seedCtxForSym(sym: Symbol): CheckerContext {
 		if (host != null && host != _engineToken && sym.modulePath == host.modulePath) return host;
 	}
 	if (sym.modulePath != "" && _engineToken != null && sym.modulePath != _engineToken.modulePath) {
-		const mc = lookupModuleCtx(sym.modulePath) ?? boundModuleCtx(sym.modulePath);
+		const mc = lookupModuleCtx(sym.modulePath) ?? cleanBoundModuleCtx(sym.modulePath);
 		if (mc != null) return mc;
 		const held = preludeModuleCtx(_engineToken, sym.modulePath);
 		if (held != null) return held;
