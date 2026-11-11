@@ -293,6 +293,7 @@ export enum BuiltinKind {
 	IsPlainData,
 	IsPlainObject,
 	Iterator,
+	IteratorResult,
 	JsonValueData,
 	LoadLE32,
 	LoadLE64,
