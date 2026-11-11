@@ -2751,7 +2751,7 @@ function destructuredFieldIsMissing(ctx: CheckerContext, source: Type | null, so
 function methodValueBinding(ctx: CheckerContext, prop: Node, source: Type | null, owner: Symbol | null, declaring: Node | null): Type | null {
 	if (owner == null || source == null) return null;
 	const key = (prop.data as ObjectPatternPropData).propKey;
-	if (dispatchMethodOf(owner, key) == null) return null;
+	if (dispatchMethodOf(ctx.dispatchRegistry, owner, key) == null) return null;
 	if (declaring == null) {
 		addError(ctx, "destructuring the method '" + key + "' in a 'for...of' pattern is not supported yet; bind the element and read '" + key + "' from it", prop.location.line, prop.location.column);
 		return null;

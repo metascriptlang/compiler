@@ -105,7 +105,7 @@ function methodPair(sym: Symbol, receiver: Node, t: Type, ctx: TransformContext,
 }
 
 function selectedMethodPair(sym: Symbol, receiver: Node, t: Type, ctx: TransformContext, decls: Node[], methods: MethodValues, loc: SourceLocation): Node {
-	const overrides = overridesOf(sym);
+	const overrides = overridesOf(sym, ctx);
 	if (overrides.length == 0) return methodPair(sym, receiver, t, ctx, decls, methods, loc);
 	const selector = methodSelector(sym, overrides, t, ctx, decls, methods, false, loc);
 	const call = makeCall(makeTypedIdentResolved(selector, selector.symbolType, loc), [receiver], loc);
@@ -113,10 +113,10 @@ function selectedMethodPair(sym: Symbol, receiver: Node, t: Type, ctx: Transform
 	return call;
 }
 
-function overridesOf(sym: Symbol): DispMethodEntry[] {
-	const entry = dispatchEntryFor(sym.instantiatedFrom != null ? sym.instantiatedFrom : sym);
+function overridesOf(sym: Symbol, ctx: TransformContext): DispMethodEntry[] {
+	const entry = dispatchEntryFor(ctx.checkerCtx.dispatchRegistry, sym.instantiatedFrom != null ? sym.instantiatedFrom : sym);
 	if (entry == null || entry.overloaded) return [];
-	const found = dispatchOverridesFor(entry.classSym, entry.methodName);
+	const found = dispatchOverridesFor(ctx.checkerCtx.dispatchRegistry, entry.classSym, entry.methodName);
 	if (sym.instantiatedFrom == null) return found;
 	const receiverType = sym.symbolType!.typeChildren[0];
 	return found.filter((ov: DispMethodEntry): boolean => isAssignable(ov.sym.symbolType!.typeChildren[0], receiverType));
@@ -263,7 +263,7 @@ function lowerRebound(node: Node, ctx: TransformContext, decls: Node[], methods:
 	}
 	let receiver = member.object;
 	while (receiver.kind == NodeKind.HiddenDeref) receiver = (receiver.data as HiddenDerefData).expr;
-	const overrides = overridesOf(sym!);
+	const overrides = overridesOf(sym!, ctx);
 	const direct = overrides.length == 0 && isPureRead(receiver);
 	if (bound) {
 		const pair = direct
