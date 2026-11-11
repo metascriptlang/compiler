@@ -3058,7 +3058,7 @@ function reportArrayReceiverWrite(ctx: CheckerContext, me: MemberExprData, recvF
 			addError(ctx, "'" + me.property + "' receiver: " + (isOutParam(recvFormal) ? "out" : "ref") + " parameter requires a variable, not an expression", me.object.location.line, me.object.location.column);
 			return;
 		}
-		reportRefArgWrite(ctx, me.object, recvFormal);
+		if ((skipModifier(recvFormal) ?? recvFormal).kind != TypeKind.Array || !passesArrayPayload(me.object)) reportRefArgWrite(ctx, me.object, recvFormal);
 		return;
 	}
 	const formal = skipModifier(recvFormal) ?? recvFormal;
@@ -3068,7 +3068,6 @@ function reportArrayReceiverWrite(ctx: CheckerContext, me: MemberExprData, recvF
 		return;
 	}
 	const refusal = formal.kind == TypeKind.Span ? viewRefusal(me.object, formal)
-		: recvFormal.kind == TypeKind.Var && formal.kind == TypeKind.Array ? (passesArrayPayload(me.object) ? null : writeRefusal(me.object, WriteSite.RefArg))
 		: writesThroughReceiver(formal) ? writeRefusal(me.object, WriteSite.Receiver, me.property) : null;
 	if (refusal != null) addError(ctx, refusal, me.object.location.line, me.object.location.column);
 }
