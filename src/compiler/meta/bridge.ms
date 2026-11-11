@@ -3031,7 +3031,7 @@ test "round-trip drops pipeline flags and keeps the syntax beside them" {
 	const arrH = createArrayHeap();
 	const loc = makeLoc(3, 0);
 	const orig = mkNumber(1, loc);
-	orig.flags = orig.flags.incl(NodeFlag.Sem).incl(NodeFlag.Transf).incl(NodeFlag.LastRead).incl(NodeFlag.Parenthesized);
+	orig.flags = orig.flags.incl(NodeFlag.Sem).incl(NodeFlag.FirstWrite).incl(NodeFlag.ConstData).incl(NodeFlag.Parenthesized);
 	const back = valueToNode(nodeToValue(orig, objH, arrH), objH, arrH, loc);
 	assert back.flags == (0 as BitSet<NodeFlag>).incl(NodeFlag.Parenthesized);
 }
@@ -3052,7 +3052,7 @@ test "a pipeline flag forged by a macro is refused and does not reach the node" 
 	const arrH = createArrayHeap();
 	const loc = makeLoc(3, 0);
 	const val = nodeToValue(mkNumber(1, loc), objH, arrH);
-	const forged = (0 as BitSet<NodeFlag>).incl(NodeFlag.Sem).incl(NodeFlag.LL).incl(NodeFlag.StaticStorage);
+	const forged = (0 as BitSet<NodeFlag>).incl(NodeFlag.Sem).incl(NodeFlag.FirstWrite).incl(NodeFlag.StaticStorage);
 	wireSet(arrH, objH, val.intVal, "flags", raiserInt((forged as uint32) as int64));
 	const back = valueToNode(val, objH, arrH, loc);
 	assert back.flags == (0 as BitSet<NodeFlag>).incl(NodeFlag.StaticStorage);
