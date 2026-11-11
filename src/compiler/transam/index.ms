@@ -69,7 +69,7 @@ import "../meta/modulePass";
 import "../meta/comptime"; // side-effect: registers evalComptimeBlock callback
 import { lifecycleHookOp } from "../../checker/context";
 import { lookupInstanceHook } from "../../checker/instantiate";
-import { ExportRegistry, ExportedSymInfo, createExportRegistry, findModuleExports, registerModuleExports, updateModuleExports, findExportedSymbol, collectExports, buildExportInfo } from "../../checker/context";
+import { ExportRegistry, ExportedSymInfo, ModuleExports, createExportRegistry, findModuleExports, registerModuleExports, updateModuleExports, findExportedSymbol, collectExports, buildExportInfo } from "../../checker/context";
 import { collectTopLevel } from "../../checker/collectPass";
 import { Adoption, adoptDecls, adoptStmt, moduleSymbols, verifyAdoption } from "./adopt";
 import { resolveDeclarations } from "../../checker/resolvePass";
@@ -729,28 +729,65 @@ function dbRecordDepImports(db: TransAmDb, depPath: string): void {
 	}
 }
 
+// The depth-first walk of one ensure call, with the lowlink bookkeeping that finds import cycles:
+// a module registers its exports once the walk below it has finished, and the modules of one
+// cycle register together.
+class EarlyScan {
+	root: string;
+	next: int32;
+	index: HashMap<string, int32>;
+	low: HashMap<string, int32>;
+	onStack: HashSet<string>;
+	stack: string[];
+}
+
+function createEarlyScan(): EarlyScan {
+	return { root: "", next: 0, index: new HashMap<string, int32>(), low: new HashMap<string, int32>(), onStack: new HashSet<string>(), stack: [] };
+}
+
 // Lazily ensure all files imported by `filePath` have their exports in the registry, recording
 // the import edges of every module it visits from that module's parse, because a module only
 // loaded (never opened or bound) has no edges and would bind its imports to nothing.
-// Depth-first: processes transitive deps before current (compileModule pattern).
-function dbEnsureExportsRegistered(db: TransAmDb, filePath: string, visited: HashSet<string>, startVersion: int32): void {
-	// Cycle protection — O(1) Set lookup
-	if (visited.has(filePath)) return;
-	visited.add(filePath);
-
+// Depth-first: processes transitive deps before current (compileModule pattern); the modules of an
+// import cycle are processed as one group (registerEarlyGroup).
+function dbEnsureExportsRegistered(db: TransAmDb, filePath: string, scan: EarlyScan, startVersion: int32): void {
+	if (scan.index.has(filePath)) return;
+	if (scan.root == "") scan.root = filePath;
 	const fileId = getFileId(db.fileInput, filePath);
 	if (fileId < 0) return;
 	dbRecordDepImports(db, filePath);
+	const mine = scan.next;
+	scan.next += 1;
+	scan.index.set(filePath, mine);
+	scan.low.set(filePath, mine);
+	scan.stack.push(filePath);
+	scan.onStack.add(filePath);
+	const edgesAtEntry = db.backEdges;
 
 	db.ensuring.add(filePath);
 	try {
-		registerImportExports(db, fileId, visited, startVersion);
+		walkImports(db, filePath, fileId, scan, startVersion);
 	} finally {
 		db.ensuring.delete(filePath);
 	}
+	if (isCancelled(db.cancelCtx, startVersion) || scan.low.get(filePath)! != mine) return;
+
+	const members: string[] = [];
+	while (true) {
+		const member = scan.stack.pop()!;
+		scan.onStack.delete(member);
+		members.push(member);
+		if (member == filePath) break;
+	}
+	if (members.length > 1) {
+		members.reverse();
+		registerEarlyGroup(db, members, startVersion);
+	} else if (filePath != scan.root) {
+		registerEarly(db, filePath, fileId, db.backEdges == edgesAtEntry, startVersion);
+	}
 }
 
-function registerImportExports(db: TransAmDb, fileId: int32, visited: HashSet<string>, startVersion: int32): void {
+function walkImports(db: TransAmDb, filePath: string, fileId: int32, scan: EarlyScan, startVersion: int32): void {
 	const depIds = getDirectImports(db.moduleDeps, fileId);
 	for (const depId of depIds) {
 		// G5: Bail early if cancelled (new keystroke arrived)
@@ -760,54 +797,143 @@ function registerImportExports(db: TransAmDb, fileId: int32, visited: HashSet<st
 		if (depPath == "") continue;
 
 		// Skip if registered at current revision (reference: incremental cache hit)
-		const registeredAt = getRegisteredAt(db.moduleDeps, depId);
-		if (registeredAt != null && registeredAt >= db.revision.value) continue;
+		if (registeredNow(db, depId)) continue;
 
 		if (db.ensuring.has(depPath)) db.backEdges += 1;
-		const edgesBefore = db.backEdges;
-
-		// An entry still held is kept while no import's export surface changed after it was registered; the
-		// walk still recurses for transitive deps.
-		if (findModuleExports(db.exportRegistry, depPath) != null) {
-			dbEnsureExportsRegistered(db, depPath, visited, startVersion);
-			if (findModuleExports(db.exportRegistry, depPath) != null && !exportsStale(db, depId)) {
-				if (db.backEdges == edgesBefore) setRegisteredAt(db.moduleDeps, depId, db.revision.value);
-				continue;
-			}
-			retireExportEntry(db, depPath);
+		if (scan.index.has(depPath)) {
+			if (scan.onStack.has(depPath)) scan.low.set(filePath, Math.min(scan.low.get(filePath)!, scan.index.get(depPath)!));
+			continue;
 		}
-
-		const depParse = preCheckParse(db, depPath, "dbEnsureExportsRegistered");
-		if (depParse == null) continue;
-		dbEnsureExportsRegistered(db, depPath, visited, startVersion);
-		const registeredAtNow = getRegisteredAt(db.moduleDeps, depId);
-		if (registeredAtNow != null && registeredAtNow >= db.revision.value) continue;
-		if (registerCheckedExports(db, depPath, depId)) continue;
-
-		// Wire db.exportRegistry + module imports so collectImport can resolve
-		// cross-module types (e.g., DrcContext.ctx: TransformContext).
-		const tmpCtx = createTempCollectContext(db, depPath);
-		tmpCtx.exportRegistry = db.exportRegistry;
-		const depMod = createModule(depPath);
-		depMod.imports = buildImportEntries(db, depPath);
-		tmpCtx.currentModule = depMod;
-		const collected = cloneNodeForCheck(depParse.program);
-		tmpCtx.outOfTree.push(collected);
-		const adoption = earlyAdoptions(db, depPath);
-		tmpCtx.adoptedDecls = adoption.decls;
-		tmpCtx.adoptStmt = (stmt: Node): void => adoptStmt(adoption, stmt);
-		collectTopLevel(tmpCtx, collected);
-		db.cache.collected += 1;
-		resolveDeclarations(tmpCtx, collected);
-		if (!isCancelled(db.cancelCtx, startVersion)) verifyAdoption(adoption);
-		db.trees.set(exportNodeKey(depId), collected);
-
-		const earlyExports = checkedByPrelude(db, depPath, collectExports(tmpCtx, depPath));
-		registerModuleExports(db.exportRegistry, depPath, earlyExports);
-		setRegisteredAt(db.moduleDeps, depId, db.revision.value);
-		dbRegisterMacroExpandedExports(db, depPath, depMod.imports, startVersion, decoratorRewritesTop(tmpCtx, collected));
-		markExportsCollected(db, depPath, depId);
+		if (findModuleExports(db.exportRegistry, depPath) == null && preCheckParse(db, depPath, "dbEnsureExportsRegistered") == null) continue;
+		dbEnsureExportsRegistered(db, depPath, scan, startVersion);
+		const lowDep = scan.low.get(depPath);
+		if (lowDep != null) scan.low.set(filePath, Math.min(scan.low.get(filePath)!, lowDep));
 	}
+}
+
+function registeredNow(db: TransAmDb, depId: int32): boolean {
+	const registeredAt = getRegisteredAt(db.moduleDeps, depId);
+	return registeredAt != null && registeredAt >= db.revision.value;
+}
+
+// One module outside any import cycle, after the walk below it has finished. An entry still held is kept while no
+// import's export surface changed after it was registered, and is marked current only when the walk below it met no
+// module still being walked.
+function registerEarly(db: TransAmDb, depPath: string, depId: int32, clean: boolean, startVersion: int32): void {
+	if (registeredNow(db, depId)) return;
+	if (findModuleExports(db.exportRegistry, depPath) != null) {
+		if (!exportsStale(db, depId)) {
+			if (clean) setRegisteredAt(db.moduleDeps, depId, db.revision.value);
+			return;
+		}
+		retireExportEntry(db, depPath);
+	}
+	const depParse = preCheckParse(db, depPath, "dbEnsureExportsRegistered");
+	if (depParse == null) return;
+	if (registerCheckedExports(db, depPath, depId)) return;
+
+	// Wire db.exportRegistry + module imports so collectImport can resolve
+	// cross-module types (e.g., DrcContext.ctx: TransformContext).
+	const tmpCtx = createTempCollectContext(db, depPath);
+	tmpCtx.exportRegistry = db.exportRegistry;
+	const depMod = createModule(depPath);
+	depMod.imports = buildImportEntries(db, depPath);
+	tmpCtx.currentModule = depMod;
+	const collected = cloneNodeForCheck(depParse.program);
+	tmpCtx.outOfTree.push(collected);
+	const adoption = earlyAdoptions(db, depPath);
+	tmpCtx.adoptedDecls = adoption.decls;
+	tmpCtx.adoptStmt = (stmt: Node): void => adoptStmt(adoption, stmt);
+	collectTopLevel(tmpCtx, collected);
+	db.cache.collected += 1;
+	resolveDeclarations(tmpCtx, collected);
+	if (!isCancelled(db.cancelCtx, startVersion)) verifyAdoption(adoption);
+	db.trees.set(exportNodeKey(depId), collected);
+
+	const earlyExports = checkedByPrelude(db, depPath, collectExports(tmpCtx, depPath));
+	registerModuleExports(db.exportRegistry, depPath, earlyExports);
+	setRegisteredAt(db.moduleDeps, depId, db.revision.value);
+	dbRegisterMacroExpandedExports(db, depPath, depMod.imports, startVersion, decoratorRewritesTop(tmpCtx, collected));
+	markExportsCollected(db, depPath, depId);
+}
+
+interface EarlyUnit {
+	path: string;
+	id: int32;
+	imports: ImportEntry[];
+	ctx: CheckerContext | null;
+	collected: Node | null;
+	adoption: Adoption | null;
+}
+
+// The modules of an import cycle run each phase together: every module collects its declarations and
+// imports until the exports of all of them stop growing, and only then does any module resolve its
+// declarations, so a module reads its peers' complete exports whatever order the cycle was entered in.
+// Entries all still held stay while none is stale; otherwise each one is collected again.
+function registerEarlyGroup(db: TransAmDb, paths: string[], startVersion: int32): void {
+	const pending: string[] = [];
+	for (const path of paths) {
+		const id = getFileId(db.fileInput, path);
+		if (!registeredNow(db, id) && !registerCheckedExports(db, path, id)) pending.push(path);
+	}
+	let allHeld = pending.length > 0;
+	for (const path of pending) {
+		if (findModuleExports(db.exportRegistry, path) == null || exportsStale(db, getFileId(db.fileInput, path))) allHeld = false;
+	}
+	if (allHeld) return;
+	const units: EarlyUnit[] = [];
+	for (const path of pending) {
+		retireExportEntry(db, path);
+		if (preCheckParse(db, path, "registerEarlyGroup") == null) continue;
+		units.push({ path, id: getFileId(db.fileInput, path), imports: buildImportEntries(db, path), ctx: null, collected: null, adoption: null });
+	}
+	if (units.length == 0) return;
+	let settled = false;
+	for (let round = 0; round <= units.length && !settled; round += 1) {
+		settled = true;
+		for (const unit of units) {
+			const tmpCtx = createTempCollectContext(db, unit.path);
+			tmpCtx.exportRegistry = db.exportRegistry;
+			const depMod = createModule(unit.path);
+			depMod.imports = unit.imports;
+			tmpCtx.currentModule = depMod;
+			const collected = cloneNodeForCheck(preCheckParse(db, unit.path, "registerEarlyGroup")!.program);
+			tmpCtx.outOfTree.push(collected);
+			const adoption = earlyAdoptions(db, unit.path);
+			tmpCtx.adoptedDecls = adoption.decls;
+			tmpCtx.adoptStmt = (stmt: Node): void => adoptStmt(adoption, stmt);
+			collectTopLevel(tmpCtx, collected);
+			db.cache.collected += 1;
+			db.trees.set(exportNodeKey(unit.id), collected);
+			const exports = checkedByPrelude(db, unit.path, collectExports(tmpCtx, unit.path));
+			if (!sameExports(findModuleExports(db.exportRegistry, unit.path), exports)) settled = false;
+			updateModuleExports(db.exportRegistry, unit.path, exports);
+			unit.ctx = tmpCtx;
+			unit.collected = collected;
+			unit.adoption = adoption;
+		}
+	}
+	if (!settled) throw new Error(`internal: the exports of the import cycle through ${units[0].path} did not settle`);
+	for (const unit of units) {
+		resolveDeclarations(unit.ctx!, unit.collected!);
+		if (!isCancelled(db.cancelCtx, startVersion)) verifyAdoption(unit.adoption!);
+		updateModuleExports(db.exportRegistry, unit.path, checkedByPrelude(db, unit.path, collectExports(unit.ctx!, unit.path)));
+		setRegisteredAt(db.moduleDeps, unit.id, db.revision.value);
+		markExportsCollected(db, unit.path, unit.id);
+	}
+	for (const unit of units) dbRegisterMacroExpandedExports(db, unit.path, unit.imports, startVersion, decoratorRewritesTop(unit.ctx!, unit.collected!));
+}
+
+function sameExports(held: ModuleExports | null, exports: ExportedSymInfo[]): boolean {
+	if (held == null || held.symbols.length != exports.length) return false;
+	for (const now of exports) {
+		let found = false;
+		for (const was of held.symbols) {
+			if (was.name == now.name && was.sym == now.sym) found = true;
+		}
+		if (!found) return false;
+	}
+	return true;
 }
 
 // Registered exports are out of date when the implementation of an import, or of anything it imports, changed after
@@ -927,13 +1053,13 @@ export function dbEnsureModuleExports(db: TransAmDb, filePath: string): void {
 	const fileId = getFileId(db.fileInput, filePath);
 	if (findModuleExports(db.exportRegistry, filePath) != null) {
 		if (fileId < 0 || collectedAtOf(db.exportStore, fileId) == null) return;
-		dbEnsureExportsRegistered(db, filePath, new HashSet<string>(), getCancelVersion(db.cancelCtx));
+		dbEnsureExportsRegistered(db, filePath, createEarlyScan(), getCancelVersion(db.cancelCtx));
 		if (!exportsStale(db, fileId)) return;
 		retireExportEntry(db, filePath);
 	}
 	const parsed = preCheckParse(db, filePath, "dbEnsureModuleExports");
 	if (parsed == null) return;
-	dbEnsureExportsRegistered(db, filePath, new HashSet<string>(), getCancelVersion(db.cancelCtx));
+	dbEnsureExportsRegistered(db, filePath, createEarlyScan(), getCancelVersion(db.cancelCtx));
 	const tmpCtx = createTempCollectContext(db, filePath);
 	tmpCtx.exportRegistry = db.exportRegistry;
 	const depMod = createModule(filePath);
@@ -1045,7 +1171,7 @@ function boundInputsUnchanged(db: TransAmDb, filePath: string): boolean {
 	const entry = db.bound.get(filePath);
 	if (entry == null) return false;
 	if (entry.revision == db.revision.value) return true;
-	dbEnsureExportsRegistered(db, filePath, new HashSet<string>(), getCancelVersion(db.cancelCtx));
+	dbEnsureExportsRegistered(db, filePath, createEarlyScan(), getCancelVersion(db.cancelCtx));
 	return sameInputs(entry.inputs, bindInputs(db, filePath));
 }
 
@@ -1138,7 +1264,7 @@ function dbBoundModule(modulePath: string): CheckerContext | null {
 	const program = treeForCheck(db, filePath, "dbBoundModule");
 	if (program == null) return null;
 	const startVersion = getCancelVersion(db.cancelCtx);
-	dbEnsureExportsRegistered(db, filePath, new HashSet<string>(), startVersion);
+	dbEnsureExportsRegistered(db, filePath, createEarlyScan(), startVersion);
 	const imports = buildImportEntries(db, filePath);
 	db.checkInProgress.add(filePath);
 	let unit: BoundModule;
@@ -1222,8 +1348,7 @@ function typeCheckQuery(db: TransAmDb, filePath: string): CheckerContext | null 
 	const startVersion = getCancelVersion(db.cancelCtx);
 
 	// Ensure cross-module exports are registered for all dependencies
-	const visitedPaths: HashSet<string> = new HashSet<string>();
-	dbEnsureExportsRegistered(db, filePath, visitedPaths, startVersion);
+	dbEnsureExportsRegistered(db, filePath, createEarlyScan(), startVersion);
 
 	const bound = reusableBound(db, filePath);
 	const program = bound != null ? bound.program : treeForCheck(db, filePath, "dbTypeCheck");
@@ -2070,8 +2195,7 @@ test "cross-module interface field resolution" {
 	const bId = getFileId(db.fileInput, "/test/b.ms");
 	recordModuleImport(db.moduleDeps, aId, bId);
 
-	const visited: HashSet<string> = new HashSet<string>();
-	dbEnsureExportsRegistered(db, "/test/a.ms", visited, 0);
+	dbEnsureExportsRegistered(db, "/test/a.ms", createEarlyScan(), 0);
 
 	// Foo should be registered with resolved fields
 	const fooInfo = findExportedSymbol(db.exportRegistry, "/test/b.ms", "Foo");
@@ -2094,8 +2218,7 @@ test "exported static extension carries its signature" {
 	dbSetFileText(db, "/test/box.ms", "export struct Box { v: int32; }\nexport function make(this typeof Box, v: int32, w: int32): Box { const b: Box = { v: v + w }; return b; }");
 	dbSetFileText(db, "/test/use.ms", 'import { Box } from "./box";\nexport function f(): int32 { return Box.make(3, 4).v; }');
 	recordModuleImport(db.moduleDeps, getFileId(db.fileInput, "/test/use.ms"), getFileId(db.fileInput, "/test/box.ms"));
-	const visited: HashSet<string> = new HashSet<string>();
-	dbEnsureExportsRegistered(db, "/test/use.ms", visited, 0);
+	dbEnsureExportsRegistered(db, "/test/use.ms", createEarlyScan(), 0);
 	const make = findExportedSymbol(db.exportRegistry, "/test/box.ms", "make");
 	assert make != null;
 	assert make.ext != null && make.ext.isStatic;
@@ -2138,8 +2261,7 @@ test "a dependency's exported type keeps its declaring module" {
 	dbSetFileText(db, "/test/box.ms", "export class Box { v: int32 = 1; }\nexport struct Pair { a: int32; b: int32; }");
 	dbSetFileText(db, "/test/use.ms", 'import { Box, Pair } from "./box";\nexport function f(b: Box, p: Pair): int32 { return b.v + p.a; }');
 	recordModuleImport(db.moduleDeps, getFileId(db.fileInput, "/test/use.ms"), getFileId(db.fileInput, "/test/box.ms"));
-	const visited: HashSet<string> = new HashSet<string>();
-	dbEnsureExportsRegistered(db, "/test/use.ms", visited, 0);
+	dbEnsureExportsRegistered(db, "/test/use.ms", createEarlyScan(), 0);
 	for (const name of ["Box", "Pair"]) {
 		const info = findExportedSymbol(db.exportRegistry, "/test/box.ms", name);
 		assert info != null;
