@@ -215,6 +215,8 @@ export function resetInstantiationState(): void {
 	_hookScannedInstances = new HashMap<Symbol, Type[]>();
 	_hookInstanceTypes = new HashMap<Symbol, Type[]>();
 	_instanceHookChecks = [];
+	_hookScans = [];
+	_hookChanges = 0;
 }
 
 export interface InstanceHookCheck {
@@ -255,6 +257,48 @@ interface InstanceHook {
 let _instanceHooks: HashMap<Symbol, InstanceHook[]> = new HashMap<Symbol, InstanceHook[]>();
 let _hookScannedInstances: HashMap<Symbol, Type[]> = new HashMap<Symbol, Type[]>();
 let _hookInstanceTypes: HashMap<Symbol, Type[]> = new HashMap<Symbol, Type[]>();
+let _hookScans: HookScan[] = [];
+let _hookChanges: int32 = 0;
+
+export interface HookScan {
+	owner: Symbol;
+	type: Type;
+}
+
+export function hookScanMark(): int32 {
+	return _hookScans.length as int32;
+}
+
+export function hookScansFrom(mark: int32): HookScan[] {
+	return _hookScans.slice(mark);
+}
+
+export function replayHookScans(scans: HookScan[]): void {
+	for (const scan of scans) scanInstance(scan.owner, scan.type);
+}
+
+export function hookChangeMark(): int32 {
+	return _hookChanges;
+}
+
+export function hookMayMark(t: Type): boolean {
+	if (t.kind != TypeKind.GenericInstance || instanceMarked(t) || isAwaitable(t) || isUnresolvedType(t) || hasGenericParams(t)) return false;
+	const base = t.typeExtra != null ? unwrapRef(t.typeExtra) : null;
+	const owner = base != null ? base.sym : null;
+	if (owner == null) return false;
+	for (const op of unwrapRef(owner.symbolType).attachedOps) if (op != null) return true;
+	const hooks = _instanceHooks.get(owner);
+	if (hooks != null) {
+		for (const hook of hooks) if (sameInstanceArgs(hook.concreteTypes, t.typeChildren)) return true;
+	}
+	const decl = owner.declNode;
+	if (decl == null || decl.kind != NodeKind.ClassDecl) return false;
+	for (const raw of membersOf(decl)) {
+		const member = raw.kind == NodeKind.DecoratedDecl ? (raw.data as DecoratedDeclData).decoratedNode : raw;
+		if (member != null && member.kind == NodeKind.MethodDecl && !(member.data as MethodDeclDataLocal).methodIsStatic && isLifecycleHookName((member.data as MethodDeclDataLocal).methodName)) return true;
+	}
+	return false;
+}
 
 export class InstanceHookRows {
 	owners: Symbol[] = [];
@@ -265,14 +309,6 @@ export class InstanceHookRows {
 	scanned: Type[][] = [];
 	typedOwners: Symbol[] = [];
 	typed: Type[][] = [];
-}
-
-export function instanceHookCount(): int32 {
-	let count = 0;
-	for (const hooks of _instanceHooks.values()) count += hooks.length;
-	for (const scanned of _hookScannedInstances.values()) count += scanned.length;
-	for (const typed of _hookInstanceTypes.values()) count += typed.length;
-	return count as int32;
 }
 
 export function instanceHookRows(): InstanceHookRows {
@@ -348,6 +384,7 @@ export function declaresInstanceHooks(owner: Symbol): boolean {
 }
 
 function recordInstanceHook(owner: Symbol, types: readonly Unowned<Type>[], op: AttachedOp, sym: Symbol): void {
+	_hookChanges += 1;
 	let hooks = _instanceHooks.get(owner);
 	if (hooks == null) {
 		hooks = [];
@@ -455,15 +492,35 @@ function bindGenericTypeHook(ctx: CheckerContext, hookSym: Symbol, receiver: Typ
 	for (const instType of _hookInstanceTypes.get(genericSym)!) markInstanceHookType(instType, genericSym);
 }
 
+function instanceMarked(t: Type): boolean {
+	return t.typeFlags.has(TypeFlag.HasAsgn) && (t.typeReturn == null || t.typeReturn.typeFlags.has(TypeFlag.HasAsgn));
+}
+
 function markInstanceHookType(t: Type, owner: Symbol): void {
 	const hooks = _instanceHooks.get(owner);
 	if (hooks == null) return;
 	for (const hook of hooks) {
 		if (!sameInstanceArgs(hook.concreteTypes, t.typeChildren)) continue;
+		if (!instanceMarked(t)) _hookChanges += 1;
 		t.typeFlags = t.typeFlags.incl(TypeFlag.HasAsgn);
 		if (t.typeReturn != null) t.typeReturn.typeFlags = t.typeReturn.typeFlags.incl(TypeFlag.HasAsgn);
 		return;
 	}
+}
+
+function scanInstance(owner: Symbol, t: Type): boolean {
+	let scanned = _hookScannedInstances.get(owner);
+	if (scanned == null) {
+		scanned = [];
+		_hookScannedInstances.set(owner, scanned);
+		_hookInstanceTypes.set(owner, []);
+	}
+	_hookInstanceTypes.get(owner)!.push(t);
+	for (const seen of scanned) {
+		if (sameInstanceArgs(seen.typeChildren, t.typeChildren)) return false;
+	}
+	scanned.push(t);
+	return true;
 }
 
 function instantiateHooksInType(t: Type | null, ctx: CheckerContext, loc: SourceLocation, depth: int32): void {
@@ -481,20 +538,11 @@ function instantiateHooksInType(t: Type | null, ctx: CheckerContext, loc: Source
 	const base = t.typeExtra != null ? unwrapRef(t.typeExtra) : null;
 	const owner = base != null ? base.sym : null;
 	if (owner == null) return;
-	let scanned = _hookScannedInstances.get(owner);
-	if (scanned == null) {
-		scanned = [];
-		_hookScannedInstances.set(owner, scanned);
-		_hookInstanceTypes.set(owner, []);
+	_hookScans.push({ owner, type: t });
+	if (!scanInstance(owner, t)) {
+		markInstanceHookType(t, owner);
+		return;
 	}
-	_hookInstanceTypes.get(owner)!.push(t);
-	for (const seen of scanned) {
-		if (sameInstanceArgs(seen.typeChildren, t.typeChildren)) {
-			markInstanceHookType(t, owner);
-			return;
-		}
-	}
-	scanned.push(t);
 	for (const arg of t.typeChildren) instantiateHooksInType(arg, ctx, loc, depth + 1);
 	instantiateBoundHooks(owner, t, ctx, loc);
 	if (t.typeReturn == null) {

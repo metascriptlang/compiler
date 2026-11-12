@@ -13,7 +13,7 @@ import {
 import { CheckerContext, ModuleExports, ExtensionRegistry, createContextWithCache, registerExtension, updateModuleExports, dispatchRecordMethod, startDispatchCapture, endDispatchCapture, moduleItemId, moduleItemPaths, errorCount, defaultsCount, decodedRoutineFlagTextCount } from "./context";
 import { decodedRoutineFlagCount } from "./symbol";
 import { wellKnownTypes, maybeCacheSize, duVariantMark, HeldNote, heldNoteMark, heldNotesFrom, replayHeldNotes } from "./types";
-import { instanceHookCount, localGenericCount, lookupModuleCtx, lookupModuleProgram } from "./instantiate";
+import { HookScan, hookScanMark, hookScansFrom, replayHookScans, hookChangeMark, hookMayMark, instanceHookRows, localGenericCount, lookupModuleCtx, lookupModuleProgram } from "./instantiate";
 import { CtorRow, ctorVariantRoutines, startCtorCapture, endCtorCapture } from "./ctorRoutine";
 import { forwardTablesPending } from "./resolvePass";
 import { KeyedOp, opMark, opsFrom, replayOps, opByKey, isTypeBoundOp } from "../codegen/c/types";
@@ -136,7 +136,7 @@ export function segmentGroups(graph: ModuleGraph, baseKey: string): SegmentGroup
 }
 
 const TABLES_NO_SEGMENT_CARRIES: string[] = [
-	"decoded routine flags", "the Maybe cache", "DU variants", "defaults checked at a declaration", "instance hooks",
+	"decoded routine flags", "the Maybe cache", "DU variants", "defaults checked at a declaration", "an instance hook or its mark",
 	"link flags", "a well-known type",
 	"C tags", "the compile-time engine", "files read at compile time", "local generics", "forward type tables",
 	"constructor variants",
@@ -155,7 +155,7 @@ function wellKnownShape(): int64 {
 
 export function tableMarks(db: TransAmDb): string[] {
 	return [
-		`${decodedRoutineFlagCount() + decodedRoutineFlagTextCount()}`, `${maybeCacheSize()}`, `${duVariantMark()}`, `${defaultsCount()}`, `${instanceHookCount()}`,
+		`${decodedRoutineFlagCount() + decodedRoutineFlagTextCount()}`, `${maybeCacheSize()}`, `${duVariantMark()}`, `${defaultsCount()}`, `${hookChangeMark()}`,
 		`${linkFlags().size + linkObjects().size}`, `${wellKnownShape()}`,
 		`${db.exportRegistry.cTags.size}`, engineMark(), `${db.externalReads.paths.length}`, `${localGenericCount()}`, `${forwardTablesPending()}`,
 		`${ctorVariantRoutines().length}`,
@@ -179,12 +179,14 @@ export class WindowRecords {
 	dispatch: DispatchRecords = { classSyms: [], methodNames: [], methodSyms: [] };
 	ops: KeyedOp[] = [];
 	held: HeldNote[] = [];
+	scans: HookScan[] = [];
 }
 
 export class WindowOpen {
 	dispatch: DispatchRecords | null = null;
 	ops: int32 = 0;
 	held: int32 = 0;
+	scans: int32 = 0;
 }
 
 export function openWindow(db: TransAmDb): WindowOpen {
@@ -192,6 +194,7 @@ export function openWindow(db: TransAmDb): WindowOpen {
 	w.dispatch = startDispatchCapture(db.dispatchRegistry);
 	w.ops = opMark();
 	w.held = heldNoteMark();
+	w.scans = hookScanMark();
 	return w;
 }
 
@@ -200,6 +203,7 @@ export function closeWindow(db: TransAmDb, w: WindowOpen): WindowRecords {
 	records.dispatch = endDispatchCapture(db.dispatchRegistry, w.dispatch);
 	records.ops = opsFrom(w.ops);
 	records.held = heldNotesFrom(w.held);
+	records.scans = hookScansFrom(w.scans);
 	return records;
 }
 
@@ -286,6 +290,13 @@ function putSegment(o: UnitOut, u: StdUnitInput, m: StdUnitModule, reg: Extensio
 		o.putType(note.held);
 	}
 	o.end();
+	o.begin("I");
+	o.putInt(records.scans.length);
+	for (const scan of records.scans) {
+		o.putSym(scan.owner);
+		o.putType(scan.type);
+	}
+	o.end();
 	putContext(o, m.ctx, false, u);
 	o.begin(".");
 	o.end();
@@ -323,6 +334,9 @@ export function writeModuleSegment(u: StdUnitInput, m: StdUnitModule, records: W
 		putSegment(o, u, m, reg, exports, records);
 	} catch (e) {
 		o.fail(`the writer threw: ${(e as Error).message}`);
+	}
+	for (const t of o.w.types) {
+		if (o.problem == "" && hookMayMark(t)) o.fail("an instance a later hook could mark");
 	}
 	out.refusal = o.problem;
 	if (o.problem != "") return out;
@@ -502,6 +516,16 @@ function readLinked(seg: SegmentIn, db: TransAmDb, graph: ModuleGraph, base: Che
 		}
 		u.close();
 	}
+	if (u.problem == "" && u.row("I")) {
+		const n = u.getCount();
+		for (let i = 0; i < n && u.problem == ""; i += 1) {
+			const owner = u.getSym();
+			const type = u.getType();
+			if (owner == null || type == null) u.miss("an instance scan names no owner or type");
+			else records.scans.push({ owner, type });
+		}
+		u.close();
+	}
 	if (u.problem != "" || exports == null || m == null) return null;
 	const mod = findModule(graph, m.path);
 	if (mod == null || exports.modulePath != m.path) {
@@ -549,6 +573,7 @@ export function restoreSegment(read: SegmentRead, db: TransAmDb): void {
 	}
 	replayOps(read.records.ops);
 	replayHeldNotes(read.records.held);
+	replayHookScans(read.records.scans);
 	dbRestoreCheck(db, m.path, m.ctx, m.program, m.record);
 }
 
@@ -1057,4 +1082,42 @@ test "a module's segment carries the type-bound ops its check lifted, and restor
 	const seg = openSegment(libText, "pair", warm.base, baseHomes(warm));
 	assert finishSegment(seg, warm.db, warm.graph, warm.base) == null;
 	assert seg.u.problem == "a type-bound op of the segment is already lifted";
+}
+
+const GENERIC_SOURCE = "export class Box<T> {\n\tv: T;\n\tconstructor(v: T) { this.v = v; }\n}";
+const GENERIC_USE_SOURCE = 'import { Box } from "./lib";\nexport function three(): int32 { const b: Box<int32> = new Box<int32>(3); return b.v; }';
+
+function scannedInstanceCount(): int32 {
+	let count = 0;
+	for (const typed of instanceHookRows().typed) count += typed.length;
+	return count as int32;
+}
+
+test "a module's segment carries the instances its check scanned for hooks, and its restore scans them again" {
+	const cold = new CheckedPair(GENERIC_SOURCE, GENERIC_USE_SOURCE);
+	const lib = checkOf(cold, "/s/lib.ms");
+	const app = checkOf(cold, "/s/app.ms");
+	assert cold.moved != "an instance hook or its mark";
+	const scans = cold.records.get("/s/app.ms")!.scans;
+	assert scans.length > 0 && scans[0].owner.name == "Box";
+	const libText = segmentOf(cold, checkedModule(cold, "/s/lib.ms", lib), cold.records.get("/s/lib.ms")!);
+	const appText = segmentOf(cold, checkedModule(cold, "/s/app.ms", app), cold.records.get("/s/app.ms")!);
+	const warm = new CheckedPair(GENERIC_SOURCE, GENERIC_USE_SOURCE);
+	const homes = baseHomes(warm);
+	restored(warm, homes, libText);
+	const before = scannedInstanceCount();
+	const appRead = restored(warm, homes, appText);
+	assert appRead.records.scans.length == scans.length && scannedInstanceCount() == before + scans.length;
+}
+
+const HOOKED_SOURCE = "export class Bag<T> {\n\tn: T;\n\tconstructor(n: T) { this.n = n; }\n\tonDestroy(): void {}\n}";
+const HOOKED_USE_SOURCE = 'import { Bag } from "./lib";\nexport function size(b: Bag<int32>): int32 { return b.n; }';
+
+test "a segment holding an instance no hook marks yet, of a class that declares one, is refused" {
+	const cold = new CheckedPair(HOOKED_SOURCE, HOOKED_USE_SOURCE);
+	checkOf(cold, "/s/lib.ms");
+	const app = checkOf(cold, "/s/app.ms");
+	const u = new StdUnitInput(cold.db, cold.graph, cold.base);
+	u.keyText = "pair";
+	assert writeModuleSegment(u, checkedModule(cold, "/s/app.ms", app), cold.records.get("/s/app.ms")!).refusal == "an instance a later hook could mark";
 }
