@@ -4,15 +4,15 @@ import { MapEntry, createMapProvider, loadModuleGraph } from "../module/loader";
 import { escapeP, startRow, closeOver, emitObjectRows, readObjectRow, linkTypesAndSymbols, linkNodes, HomeTable, DefinedNames, ownedSymCount, definedNames, homeDefined, homeSymbols, forgetDefined } from "./rowCodec";
 import {
 	UnitOut, UnitIn, StdUnitInput, StdUnitModule,
-	fail, begin, end, putInt, putBool, putText, putTexts, putIntList, putSym, putType, addExt, extRef, identRef,
+	fail, begin, end, putInt, putBool, putText, putTexts, putIntList, putSym, putType, putTypes, putNode, addExt, extRef, identRef,
 	putExtensionMethods, putModuleExports, putModuleRecord, putContext,
-	miss, row, close, getI32, getCount, getBool, getText, getTexts, getIntList, getSym, getType, extAt, identAt,
+	miss, row, close, getI32, getCount, getBool, getText, getTexts, getIntList, getSym, getType, getTypes, getNode, extAt, identAt,
 	readExtensionMethods, readModuleExports, readModuleRecord, readContext,
 	engineMark, publishRows,
 } from "./stdUnit";
-import { CheckerContext, ModuleExports, ExtensionRegistry, createContextWithCache, registerExtension, updateModuleExports, dispatchRecordMethod, startDispatchCapture, endDispatchCapture, moduleItemId, moduleItemPaths, errorCount, defaultsCount, decodedRoutineFlagTextCount } from "./context";
+import { CheckerContext, ModuleExports, ExtensionRegistry, createContextWithCache, registerExtension, updateModuleExports, dispatchRecordMethod, startDispatchCapture, endDispatchCapture, moduleItemId, moduleItemPaths, errorCount, defaultCheckedAtDeclaration, DefaultsRows, DefaultsMark, defaultsMark, defaultsFrom, replayDefaults, decodedRoutineFlagTextCount } from "./context";
 import { decodedRoutineFlagCount } from "./symbol";
-import { wellKnownTypes, createMaybeType, MaybeEntry, maybeMark, maybeEntriesFrom, replayMaybeEntries, duVariantMark, HeldNote, heldNoteMark, heldNotesFrom, replayHeldNotes } from "./types";
+import { wellKnownTypes, createMaybeType, MaybeEntry, maybeMark, maybeEntriesFrom, replayMaybeEntries, duVariantMark, duVariantsFrom, replayDuVariants, HeldNote, heldNoteMark, heldNotesFrom, replayHeldNotes } from "./types";
 import { HookScan, hookScanMark, hookScansFrom, replayHookScans, hookChangeMark, hookMayMark, instanceHookRows, localGenericCount, lookupModuleCtx, lookupModuleProgram } from "./instantiate";
 import { CtorRow, ctorVariantRoutines, startCtorCapture, endCtorCapture } from "./ctorRoutine";
 import { forwardTablesPending } from "./resolvePass";
@@ -22,7 +22,7 @@ import { DispatchRecords } from "./dispatchRegistry";
 import { getIdentId } from "./idents";
 import { importedExtensionRegistry, preludeContextFor } from "./checkPass";
 import { TransAmDb, createTransAmDb, dbBindGraph, dbTypeCheck, dbCheckRecord, dbCheckRecordMissing, dbRestoreCheck, dbHoldsCheck, dbExportsCollected } from "../compiler/transam/index";
-import { Symbol } from "../ast/node";
+import { Symbol, Type } from "../ast/node";
 import { noteEffectsChecked } from "./effects";
 import { globalCacheRoot } from "../utils/cachePaths";
 import { markUsed, nowSeconds } from "../utils/stampDirs";
@@ -136,7 +136,7 @@ export function segmentGroups(graph: ModuleGraph, baseKey: string): SegmentGroup
 }
 
 const TABLES_NO_SEGMENT_CARRIES: string[] = [
-	"decoded routine flags", "DU variants", "defaults checked at a declaration", "an instance hook or its mark",
+	"decoded routine flags", "an instance hook or its mark",
 	"link flags", "a well-known type",
 	"C tags", "the compile-time engine", "files read at compile time", "local generics", "forward type tables",
 	"constructor variants",
@@ -155,7 +155,7 @@ function wellKnownShape(): int64 {
 
 export function tableMarks(db: TransAmDb): string[] {
 	return [
-		`${decodedRoutineFlagCount() + decodedRoutineFlagTextCount()}`, `${duVariantMark()}`, `${defaultsCount()}`, `${hookChangeMark()}`,
+		`${decodedRoutineFlagCount() + decodedRoutineFlagTextCount()}`, `${hookChangeMark()}`,
 		`${linkFlags().size + linkObjects().size}`, `${wellKnownShape()}`,
 		`${db.exportRegistry.cTags.size}`, engineMark(), `${db.externalReads.paths.length}`, `${localGenericCount()}`, `${forwardTablesPending()}`,
 		`${ctorVariantRoutines().length}`,
@@ -181,6 +181,8 @@ export class WindowRecords {
 	held: HeldNote[] = [];
 	scans: HookScan[] = [];
 	maybes: MaybeEntry[] = [];
+	duVariants: Type[] = [];
+	defaults: DefaultsRows = new DefaultsRows();
 }
 
 export class WindowOpen {
@@ -189,6 +191,8 @@ export class WindowOpen {
 	held: int32 = 0;
 	scans: int32 = 0;
 	maybes: int32 = 0;
+	duVariants: int32 = 0;
+	defaults: DefaultsMark = new DefaultsMark();
 }
 
 export function openWindow(db: TransAmDb): WindowOpen {
@@ -198,6 +202,8 @@ export function openWindow(db: TransAmDb): WindowOpen {
 	w.held = heldNoteMark();
 	w.scans = hookScanMark();
 	w.maybes = maybeMark();
+	w.duVariants = duVariantMark();
+	w.defaults = defaultsMark();
 	return w;
 }
 
@@ -208,6 +214,8 @@ export function closeWindow(db: TransAmDb, w: WindowOpen): WindowRecords {
 	records.held = heldNotesFrom(w.held);
 	records.scans = hookScansFrom(w.scans);
 	records.maybes = maybeEntriesFrom(w.maybes);
+	records.duVariants = duVariantsFrom(w.duVariants);
+	records.defaults = defaultsFrom(w.defaults);
 	return records;
 }
 
@@ -308,6 +316,21 @@ function putSegment(o: UnitOut, u: StdUnitInput, m: StdUnitModule, reg: Extensio
 		o.putType(entry.type);
 	}
 	o.end();
+	o.begin("V");
+	o.putTypes(records.duVariants);
+	o.end();
+	if (o.emitting) {
+		const defaults = records.defaults;
+		o.begin("F");
+		o.putInt(defaults.checked.length);
+		for (const def of defaults.checked) o.putNode(def);
+		o.putInt(defaults.stored.length);
+		for (let i = 0; i < defaults.stored.length; i += 1) {
+			o.putNode(defaults.stored[i]);
+			o.putNode(defaults.sources[i]);
+		}
+		o.end();
+	}
 	putContext(o, m.ctx, false, u);
 	o.begin(".");
 	o.end();
@@ -338,6 +361,15 @@ export function writeModuleSegment(u: StdUnitInput, m: StdUnitModule, records: W
 	}
 	try {
 		putSegment(o, u, m, reg, exports, records);
+		o.w.closeOver();
+		const defaults = records.defaults;
+		for (const def of defaults.checked) {
+			if (o.w.idxNode(def) < 0) o.fail("a default its check noted is not in the module's rows");
+		}
+		for (const stored of defaults.stored) {
+			if (o.w.idxNode(stored) < 0) o.fail("a default its check noted is not in the module's rows");
+		}
+		for (const source of defaults.sources) o.w.enqNode(source);
 		o.w.closeOver();
 		o.emitting = true;
 		o.lines = [SEGMENT_MAGIC, `K\t${escapeP(u.keyText)}`];
@@ -547,6 +579,33 @@ function readLinked(seg: SegmentIn, db: TransAmDb, graph: ModuleGraph, base: Che
 		}
 		u.close();
 	}
+	if (u.problem == "" && u.row("V")) {
+		for (const v of u.getTypes()) {
+			if (v == null) u.miss("a union variant of the segment names no type");
+			else records.duVariants.push(v);
+		}
+		u.close();
+	}
+	if (u.problem == "" && u.row("F")) {
+		const defaults = records.defaults;
+		const checked = u.getCount();
+		for (let i = 0; i < checked && u.problem == ""; i += 1) {
+			const def = u.getNode();
+			if (def == null) u.miss("a default of the segment names no node");
+			else defaults.checked.push(def);
+		}
+		const stored = u.getCount();
+		for (let i = 0; i < stored && u.problem == ""; i += 1) {
+			const at = u.getNode();
+			const source = u.getNode();
+			if (at == null || source == null) u.miss("a default of the segment names no node");
+			else {
+				defaults.stored.push(at);
+				defaults.sources.push(source);
+			}
+		}
+		u.close();
+	}
 	if (u.problem != "" || exports == null || m == null) return null;
 	const mod = findModule(graph, m.path);
 	if (mod == null || exports.modulePath != m.path) {
@@ -596,6 +655,8 @@ export function restoreSegment(read: SegmentRead, db: TransAmDb): void {
 	replayHeldNotes(read.records.held);
 	replayHookScans(read.records.scans);
 	replayMaybeEntries(read.records.maybes);
+	replayDuVariants(read.records.duVariants);
+	replayDefaults(read.records.defaults);
 	dbRestoreCheck(db, m.path, m.ctx, m.program, m.record);
 }
 
@@ -1087,8 +1148,8 @@ test "a check that moves a table no segment carries is named by the table" {
 	assert pair.moved == "";
 	const after = tableMarks(pair.db);
 	assert movedTable(before, after) == "";
-	after[1] = `${duVariantMark() + 1}`;
-	assert movedTable(before, after) == "DU variants";
+	after[0] = `${decodedRoutineFlagCount() + decodedRoutineFlagTextCount() + 1}`;
+	assert movedTable(before, after) == "decoded routine flags";
 }
 
 const ENUM_SOURCE = "export enum Color { Red, Green }";
@@ -1161,4 +1222,41 @@ test "a module's segment carries the Maybe types its check cached, and its resto
 	const appRead = restored(warm, homes, appText);
 	assert appRead.records.maybes.length == maybes.length;
 	for (const entry of appRead.records.maybes) assert createMaybeType(entry.type.typeReturn!) == entry.type;
+}
+
+const UNION_SOURCE = "export struct Pick = match (ok: boolean) {\n\ttrue => { x: int32 },\n\tfalse => { y: int32 },\n};";
+const UNION_USE_SOURCE = 'import { Pick } from "./lib";\nexport function first(p: Pick): int32 { return p.ok ? p.x : p.y; }';
+
+test "a module's segment carries the union variants its check registered, and its restore registers them again" {
+	const cold = new CheckedPair(UNION_SOURCE, UNION_USE_SOURCE);
+	const lib = checkOf(cold, "/s/lib.ms");
+	const app = checkOf(cold, "/s/app.ms");
+	const variants = cold.records.get("/s/lib.ms")!.duVariants.length + cold.records.get("/s/app.ms")!.duVariants.length;
+	assert variants > 0;
+	const libText = segmentOf(cold, checkedModule(cold, "/s/lib.ms", lib), cold.records.get("/s/lib.ms")!);
+	const appText = segmentOf(cold, checkedModule(cold, "/s/app.ms", app), cold.records.get("/s/app.ms")!);
+	const warm = new CheckedPair(UNION_SOURCE, UNION_USE_SOURCE);
+	const homes = baseHomes(warm);
+	const before = duVariantMark();
+	restored(warm, homes, libText);
+	restored(warm, homes, appText);
+	assert duVariantMark() == before + variants;
+}
+
+const DEFAULT_SOURCE = "export function scaled(x: int32, by: int32 = 3): int32 { return x * by; }";
+const DEFAULT_USE_SOURCE = 'import { scaled } from "./lib";\nexport function six(): int32 { return scaled(2); }';
+
+test "a module's segment carries the defaults its check noted, and its restore notes them again" {
+	const cold = new CheckedPair(DEFAULT_SOURCE, DEFAULT_USE_SOURCE);
+	const lib = checkOf(cold, "/s/lib.ms");
+	const app = checkOf(cold, "/s/app.ms");
+	const libText = segmentOf(cold, checkedModule(cold, "/s/lib.ms", lib), cold.records.get("/s/lib.ms")!);
+	const appText = segmentOf(cold, checkedModule(cold, "/s/app.ms", app), cold.records.get("/s/app.ms")!);
+	const warm = new CheckedPair(DEFAULT_SOURCE, DEFAULT_USE_SOURCE);
+	const homes = baseHomes(warm);
+	const libRead = restored(warm, homes, libText);
+	const appRead = restored(warm, homes, appText);
+	const checked = [...libRead.records.defaults.checked, ...appRead.records.defaults.checked];
+	assert checked.length > 0;
+	for (const def of checked) assert defaultCheckedAtDeclaration(def);
 }

@@ -293,6 +293,27 @@ export function defaultsCount(): int32 {
 export function resetDefaultsCheckedAtDeclaration(): void {
 	_defaultsCheckedAtDeclaration = new HashSet<Node>();
 	_defaultSources = new HashMap<Node, Node>();
+	_defaultsLog = new DefaultsRows();
+}
+
+export class DefaultsMark {
+	checked: int32 = 0;
+	stored: int32 = 0;
+}
+
+export function defaultsMark(): DefaultsMark {
+	const mark = new DefaultsMark();
+	mark.checked = _defaultsLog.checked.length as int32;
+	mark.stored = _defaultsLog.stored.length as int32;
+	return mark;
+}
+
+export function defaultsFrom(mark: DefaultsMark): DefaultsRows {
+	const rows = new DefaultsRows();
+	rows.checked = _defaultsLog.checked.slice(mark.checked);
+	rows.stored = _defaultsLog.stored.slice(mark.stored);
+	rows.sources = _defaultsLog.sources.slice(mark.stored);
+	return rows;
 }
 
 export class DefaultsRows {
@@ -300,6 +321,8 @@ export class DefaultsRows {
 	stored: Node[] = [];
 	sources: Node[] = [];
 }
+
+let _defaultsLog: DefaultsRows = new DefaultsRows();
 
 export function defaultsRows(): DefaultsRows {
 	const rows = new DefaultsRows();
@@ -318,6 +341,8 @@ export function replayDefaults(rows: DefaultsRows): void {
 
 export function noteDefaultSource(stored: Node, source: Node): void {
 	_defaultSources.set(stored, source);
+	_defaultsLog.stored.push(stored);
+	_defaultsLog.sources.push(source);
 }
 
 export function sourceOfDefault(stored: Node): Node {
@@ -327,6 +352,7 @@ export function sourceOfDefault(stored: Node): Node {
 
 export function noteDefaultCheckedAtDeclaration(def: Node): void {
 	_defaultsCheckedAtDeclaration.add(def);
+	_defaultsLog.checked.push(def);
 }
 
 export function defaultCheckedAtDeclaration(def: Node): boolean {
