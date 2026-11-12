@@ -46,6 +46,10 @@ function isBorrowType(t: Type | null): boolean {
 	return t != null && t.kind == TypeKind.Borrow;
 }
 
+function isHeapArray(t: Type | null): boolean {
+	return t != null && t.kind == TypeKind.Ref && t.typeReturn != null && t.typeReturn.kind == TypeKind.Array;
+}
+
 export function calleeFormals(d: CallExprData): Type[] | null {
 	let t = d.callee.nodeType;
 	if ((t == null || t.kind != TypeKind.Function)
@@ -189,7 +193,7 @@ function pairize(arg: Node, run: VarParamRun): Node {
 		cell.nodeType = null;
 		return pairLit(cell, makeNumber(0, inner.location), inner);
 	}
-	if (arg.kind == NodeKind.HiddenAddr && isBorrowType(arg.nodeType)) {
+	if ((arg.kind == NodeKind.HiddenAddr && isBorrowType(arg.nodeType)) || isHeapArray(inner.nodeType)) {
 		const temp = cellLit(rw(inner, run), inner);
 		temp.nodeType = null;
 		return pairLit(temp, makeNumber(0, inner.location), inner);
