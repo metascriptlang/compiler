@@ -418,7 +418,7 @@ export function count<T>(this arr: Vec<T>, value: T): number {
 	return c;
 }
 
-export function fill<T>(this arr: T[], value: T): T[] {
+export function fill<T>(this arr: T[], value: T): Borrow<T[]> {
 	const n = arr.length;
 	let i = 0;
 	while (i < n) {
