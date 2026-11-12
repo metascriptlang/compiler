@@ -4761,7 +4761,7 @@ export interface BoundModule {
 
 // A module reads the exported prelude and globalImports extensions through their shared
 // layers, as an importer reads a module's interface, instead of copying them per bind.
-function importedExtensionRegistry(preludeCtx: CheckerContext, globalImports: CheckerContext | null): ExtensionRegistry {
+export function importedExtensionRegistry(preludeCtx: CheckerContext, globalImports: CheckerContext | null): ExtensionRegistry {
 	let layer: ExtensionRegistry | null = preludeCtx.extensionRegistry != null ? exportedExtensionLayer(preludeCtx.extensionRegistry, null) : null;
 	if (globalImports != null && globalImports.extensionRegistry != null) layer = exportedExtensionLayer(globalImports.extensionRegistry, layer);
 	return layer != null ? createLayeredExtensionRegistry(layer) : createExtensionRegistry();

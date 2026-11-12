@@ -52,7 +52,7 @@ import {
 	prewarmRoutineFlagTexts,
 } from "./context";
 import { Scope, SymbolTable, ScopeKind, decodedRoutineFlagKeys, prewarmRoutineFlags } from "./symbol";
-import { IdentCache, getIdentId } from "./idents";
+import { IdentCache, getIdentId, identName } from "./idents";
 import { InitTracker } from "./initTracker";
 import { AffineTracker } from "./spawnAffinity";
 import { TargetInfo, wellKnownTypes, maybeCacheSize, maybeCacheKeys, maybeCacheTypes, replayMaybeCache, duVariantMark, duVariantsFrom, replayDuVariants, HeldBeyondRows, heldBeyondRows, replayHeldBeyond } from "./types";
@@ -510,7 +510,7 @@ export class StdUnitInput {
 	}
 }
 
-class UnitOut {
+export class UnitOut {
 	w: RowWriter = new RowWriter();
 	emitting: boolean = false;
 	lines: string[] = [];
@@ -522,43 +522,56 @@ class UnitOut {
 	regIdx: HashMap<ExtensionRegistry, int32> = new HashMap<ExtensionRegistry, int32>();
 	exts: ExtensionMethod[] = [];
 	extIdx: HashMap<ExtensionMethod, int32> = new HashMap<ExtensionMethod, int32>();
+	identNames: string[] | null = null;
+	identLocal: HashMap<int32, int32> = new HashMap<int32, int32>();
 }
 
-function fail(this o: UnitOut, why: string): void {
+export function identRef(o: UnitOut, cache: IdentCache, id: int32): int32 {
+	const names = o.identNames;
+	if (names == null) return id;
+	const known = o.identLocal.get(id);
+	if (known != null) return known;
+	const at = names.length as int32;
+	names.push(identName(cache, id));
+	o.identLocal.set(id, at);
+	return at;
+}
+
+export function fail(this o: UnitOut, why: string): void {
 	if (o.problem == "") o.problem = why;
 }
 
-function begin(this o: UnitOut, tag: string): void {
+export function begin(this o: UnitOut, tag: string): void {
 	o.cols = [tag];
 }
 
-function end(this o: UnitOut): void {
+export function end(this o: UnitOut): void {
 	if (o.emitting) o.lines.push(o.cols.join("\t"));
 }
 
-function putInt(this o: UnitOut, v: int64): void {
+export function putInt(this o: UnitOut, v: int64): void {
 	if (o.emitting) o.cols.push(`${v}`);
 }
 
-function putNumber(this o: UnitOut, v: number): void {
+export function putNumber(this o: UnitOut, v: number): void {
 	if (Math.trunc(v) != v) o.fail(`a counter holds the fraction ${v}`);
 	o.putInt(v as int64);
 }
 
-function putBool(this o: UnitOut, b: boolean): void {
+export function putBool(this o: UnitOut, b: boolean): void {
 	o.putInt(b ? 1 : 0);
 }
 
-function putText(this o: UnitOut, s: string): void {
+export function putText(this o: UnitOut, s: string): void {
 	if (o.emitting) o.cols.push(escapeP(s));
 }
 
-function putTexts(this o: UnitOut, items: string[]): void {
+export function putTexts(this o: UnitOut, items: string[]): void {
 	o.putInt(items.length);
 	for (const s of items) o.putText(s);
 }
 
-function putIntList(this o: UnitOut, items: int32[]): void {
+export function putIntList(this o: UnitOut, items: int32[]): void {
 	if (o.emitting) o.cols.push(intsCsv(items));
 }
 
@@ -583,7 +596,7 @@ function nodeRef(o: UnitOut, n: Node | null): int32 {
 	return i;
 }
 
-function putSym(this o: UnitOut, s: Symbol | null): void {
+export function putSym(this o: UnitOut, s: Symbol | null): void {
 	if (!o.emitting) {
 		o.w.enqSym(s, false);
 		return;
@@ -591,7 +604,7 @@ function putSym(this o: UnitOut, s: Symbol | null): void {
 	o.cols.push(`${symRef(o, s)}`);
 }
 
-function putType(this o: UnitOut, t: Type | null): void {
+export function putType(this o: UnitOut, t: Type | null): void {
 	if (!o.emitting) {
 		o.w.enqType(t);
 		return;
@@ -599,7 +612,7 @@ function putType(this o: UnitOut, t: Type | null): void {
 	o.cols.push(`${typeRef(o, t)}`);
 }
 
-function putNode(this o: UnitOut, n: Node | null): void {
+export function putNode(this o: UnitOut, n: Node | null): void {
 	if (!o.emitting) {
 		o.w.enqNode(n);
 		return;
@@ -607,7 +620,7 @@ function putNode(this o: UnitOut, n: Node | null): void {
 	o.cols.push(`${nodeRef(o, n)}`);
 }
 
-function putSyms(this o: UnitOut, items: Symbol[]): void {
+export function putSyms(this o: UnitOut, items: Symbol[]): void {
 	if (!o.emitting) {
 		for (const s of items) o.w.enqSym(s, false);
 		return;
@@ -617,7 +630,7 @@ function putSyms(this o: UnitOut, items: Symbol[]): void {
 	o.cols.push(intsCsv(idx));
 }
 
-function putTypes(this o: UnitOut, items: readonly Unowned<Type>[]): void {
+export function putTypes(this o: UnitOut, items: readonly Unowned<Type>[]): void {
 	if (!o.emitting) {
 		for (const t of items) o.w.enqType(t);
 		return;
@@ -627,7 +640,7 @@ function putTypes(this o: UnitOut, items: readonly Unowned<Type>[]): void {
 	o.cols.push(intsCsv(idx));
 }
 
-function putNodes(this o: UnitOut, items: Node[]): void {
+export function putNodes(this o: UnitOut, items: Node[]): void {
 	if (!o.emitting) {
 		for (const n of items) o.w.enqNode(n);
 		return;
@@ -637,7 +650,7 @@ function putNodes(this o: UnitOut, items: Node[]): void {
 	o.cols.push(intsCsv(idx));
 }
 
-function putCtx(this o: UnitOut, ctx: CheckerContext | null): void {
+export function putCtx(this o: UnitOut, ctx: CheckerContext | null): void {
 	if (ctx == null) {
 		o.putInt(-1);
 		return;
@@ -661,7 +674,7 @@ function regRef(o: UnitOut, r: ExtensionRegistry | null): int32 {
 	return i;
 }
 
-function extRef(o: UnitOut, m: ExtensionMethod | null): int32 {
+export function extRef(o: UnitOut, m: ExtensionMethod | null): int32 {
 	if (m == null) return -1;
 	const i = o.extIdx.get(m);
 	if (i == null) {
@@ -773,7 +786,7 @@ function addReg(o: UnitOut, r: ExtensionRegistry | null): void {
 	addReg(o, r.exportLayer);
 }
 
-function addExt(o: UnitOut, m: ExtensionMethod | null): void {
+export function addExt(o: UnitOut, m: ExtensionMethod | null): void {
 	if (m == null || o.extIdx.has(m)) return;
 	o.extIdx.set(m, o.exts.length as int32);
 	o.exts.push(m);
@@ -1036,7 +1049,7 @@ function putDispatch(o: UnitOut, reg: DispatchRegistry): void {
 	}
 }
 
-function putExtensions(o: UnitOut): void {
+export function putExtensionMethods(o: UnitOut): void {
 	o.begin("x");
 	o.putInt(o.exts.length);
 	o.end();
@@ -1049,6 +1062,10 @@ function putExtensions(o: UnitOut): void {
 		o.putNumber(m.scopeDepth);
 		o.end();
 	}
+}
+
+function putExtensions(o: UnitOut): void {
+	putExtensionMethods(o);
 	o.begin("g");
 	o.putInt(o.regs.length);
 	o.end();
@@ -1068,6 +1085,24 @@ function putExtensions(o: UnitOut): void {
 	}
 }
 
+export function putModuleExports(o: UnitOut, entry: ModuleExports): void {
+	o.begin("Z");
+	o.putText(entry.modulePath);
+	o.putInt(entry.symbols.length);
+	o.end();
+	for (const info of entry.symbols) {
+		const overloads: int32[] = [];
+		for (const m of info.overloadExts) overloads.push(extRef(o, m));
+		o.begin("Y");
+		o.putText(info.name);
+		o.putSym(info.sym);
+		o.putInt(extRef(o, info.ext));
+		o.putIntList(overloads);
+		o.putType(info.converterTargetType);
+		o.end();
+	}
+}
+
 function putExports(o: UnitOut, reg: ExportRegistry): void {
 	o.begin("z");
 	o.putInt(reg.entries.length);
@@ -1075,21 +1110,7 @@ function putExports(o: UnitOut, reg: ExportRegistry): void {
 	for (let i = 0; i < reg.entries.length; i += 1) {
 		const entry = reg.entries[i];
 		if ((reg.moduleIndex.get(entry.modulePath) ?? -1) != i) o.fail(`the export registry indexes ${entry.modulePath} at another entry`);
-		o.begin("Z");
-		o.putText(entry.modulePath);
-		o.putInt(entry.symbols.length);
-		o.end();
-		for (const info of entry.symbols) {
-			const overloads: int32[] = [];
-			for (const m of info.overloadExts) overloads.push(extRef(o, m));
-			o.begin("Y");
-			o.putText(info.name);
-			o.putSym(info.sym);
-			o.putInt(extRef(o, info.ext));
-			o.putIntList(overloads);
-			o.putType(info.converterTargetType);
-			o.end();
-		}
+		putModuleExports(o, entry);
 	}
 	o.begin("a");
 	o.putInt(reg.cTags.size as int32);
@@ -1100,23 +1121,25 @@ function putExports(o: UnitOut, reg: ExportRegistry): void {
 	o.end();
 }
 
+export function putModuleRecord(o: UnitOut, m: StdUnitModule): void {
+	const kinds: int32[] = [];
+	for (const kind of m.record.kinds) kinds.push(kind as int32);
+	o.begin("M");
+	o.putText(m.path);
+	o.putNode(m.program);
+	o.putInt(m.record.durability as int32);
+	o.putBool(m.record.collected);
+	o.putIntList(kinds);
+	o.putTexts(m.exportNames);
+	o.putTexts(m.record.paths);
+	o.end();
+}
+
 function putModules(o: UnitOut, u: StdUnitInput): void {
 	o.begin("n");
 	o.putInt(u.modules.length);
 	o.end();
-	for (const m of u.modules) {
-		const kinds: int32[] = [];
-		for (const kind of m.record.kinds) kinds.push(kind as int32);
-		o.begin("M");
-		o.putText(m.path);
-		o.putNode(m.program);
-		o.putInt(m.record.durability as int32);
-		o.putBool(m.record.collected);
-		o.putIntList(kinds);
-		o.putTexts(m.exportNames);
-		o.putTexts(m.record.paths);
-		o.end();
-	}
+	for (const m of u.modules) putModuleRecord(o, m);
 }
 
 function carriedScopes(o: UnitOut, ctx: CheckerContext): Scope[] {
@@ -1157,7 +1180,7 @@ function putTextLists(o: UnitOut, rows: string[][] | null): void {
 	for (const row of rows) o.putTexts(row);
 }
 
-function putContext(o: UnitOut, ctx: CheckerContext, isBase: boolean, u: StdUnitInput): void {
+export function putContext(o: UnitOut, ctx: CheckerContext, isBase: boolean, u: StdUnitInput): void {
 	if (ctx.preludeDispatchRecords != null) o.fail(`${ctx.modulePath} holds prelude dispatch records`);
 	if (ctx.globalImportsCtx != null) o.fail(`${ctx.modulePath} reads a build.ms global import layer`);
 	if (ctx.dispatchRegistry != u.db.dispatchRegistry) o.fail(`${ctx.modulePath} records dispatch outside the db`);
@@ -1271,7 +1294,7 @@ function putContext(o: UnitOut, ctx: CheckerContext, isBase: boolean, u: StdUnit
 		const keys: int32[] = [];
 		const members: Symbol[] = [];
 		for (const [id, sym] of scope.symbols) {
-			keys.push(id);
+			keys.push(identRef(o, ctx.table.identCache, id));
 			members.push(sym);
 		}
 		o.begin("8");
@@ -1571,7 +1594,7 @@ class InterfAlias {
 	members: Symbol[] = [];
 }
 
-class UnitIn {
+export class UnitIn {
 	aliases: InterfAlias[] = [];
 	rd: PackReader;
 	objs: RowReader = new RowReader();
@@ -1580,17 +1603,18 @@ class UnitIn {
 	ctxs: CheckerContext[] = [];
 	regs: ExtensionRegistry[] = [];
 	exts: ExtensionMethod[] = [];
+	idents: int32[] | null = null;
 
 	constructor(body: string) {
 		this.rd = new PackReader(body);
 	}
 }
 
-function miss(this u: UnitIn, why: string): void {
+export function miss(this u: UnitIn, why: string): void {
 	if (u.problem == "") u.problem = why;
 }
 
-function row(this u: UnitIn, tag: string): boolean {
+export function row(this u: UnitIn, tag: string): boolean {
 	let got = u.peeked;
 	u.peeked = -1;
 	if (got < 0) got = u.rd.startRow();
@@ -1601,22 +1625,32 @@ function row(this u: UnitIn, tag: string): boolean {
 	return true;
 }
 
-function close(this u: UnitIn): void {
+export function close(this u: UnitIn): void {
 	if (u.rd.last == 9) u.miss("a row holds more fields than its reader takes");
 	if (u.rd.bad) u.miss("a malformed field");
 }
 
-function getInt(this u: UnitIn): int64 {
+export function identAt(u: UnitIn, k: int32): int32 {
+	const idents = u.idents;
+	if (idents == null) return k;
+	if (k < 0 || k >= idents.length) {
+		u.miss(`name ${k} is outside the names the rows carry`);
+		return 0;
+	}
+	return idents[k];
+}
+
+export function getInt(this u: UnitIn): int64 {
 	return u.rd.int();
 }
 
-function getI32(this u: UnitIn): int32 {
+export function getI32(this u: UnitIn): int32 {
 	const v = u.rd.int();
 	if (v < -2147483648 || v > 2147483647) u.miss(`${v} is outside int32`);
 	return v as int32;
 }
 
-function getCount(this u: UnitIn): int32 {
+export function getCount(this u: UnitIn): int32 {
 	const v = u.rd.int();
 	if (v < 0 || v > MAX_ROW_COUNT) {
 		u.miss(`a count of ${v}`);
@@ -1625,24 +1659,24 @@ function getCount(this u: UnitIn): int32 {
 	return v as int32;
 }
 
-function getBool(this u: UnitIn): boolean {
+export function getBool(this u: UnitIn): boolean {
 	const v = u.rd.int();
 	if (v != 0 && v != 1) u.miss(`a flag of ${v}`);
 	return v == 1;
 }
 
-function getText(this u: UnitIn): string {
+export function getText(this u: UnitIn): string {
 	return unescapeP(u.rd.str());
 }
 
-function getTexts(this u: UnitIn): string[] {
+export function getTexts(this u: UnitIn): string[] {
 	const n = u.getCount();
 	const out: string[] = [];
 	for (let i = 0; i < n && u.problem == ""; i += 1) out.push(u.getText());
 	return out;
 }
 
-function getIntList(this u: UnitIn): int32[] {
+export function getIntList(this u: UnitIn): int32[] {
 	return u.rd.ints();
 }
 
@@ -1673,25 +1707,25 @@ function nodeAt(u: UnitIn, k: int64): Node | null {
 	return u.objs.nodes[k as int32];
 }
 
-function getSym(this u: UnitIn): Symbol | null {
+export function getSym(this u: UnitIn): Symbol | null {
 	return symAt(u, u.rd.int());
 }
 
-function getType(this u: UnitIn): Type | null {
+export function getType(this u: UnitIn): Type | null {
 	return typeAt(u, u.rd.int());
 }
 
-function getNode(this u: UnitIn): Node | null {
+export function getNode(this u: UnitIn): Node | null {
 	return nodeAt(u, u.rd.int());
 }
 
-function getSyms(this u: UnitIn): Symbol[] {
+export function getSyms(this u: UnitIn): Symbol[] {
 	const out: Symbol[] = [];
 	for (const k of u.rd.ints()) out.push(symAt(u, k) as Symbol);
 	return out;
 }
 
-function getTypes(this u: UnitIn): Type[] {
+export function getTypes(this u: UnitIn): Type[] {
 	const out: Type[] = [];
 	for (const k of u.rd.ints()) out.push(typeAt(u, k) as Type);
 	return out;
@@ -1703,7 +1737,7 @@ function getTypeEdges(this u: UnitIn): Unowned<Type>[] {
 	return out;
 }
 
-function getNodes(this u: UnitIn): Node[] {
+export function getNodes(this u: UnitIn): Node[] {
 	const out: Node[] = [];
 	for (const k of u.rd.ints()) out.push(nodeAt(u, k) as Node);
 	return out;
@@ -1728,7 +1762,7 @@ function regAt(u: UnitIn, k: int64): ExtensionRegistry | null {
 	return u.regs[k as int32];
 }
 
-function extAt(u: UnitIn, k: int64): ExtensionMethod | null {
+export function extAt(u: UnitIn, k: int64): ExtensionMethod | null {
 	if (k == -1) return null;
 	if (k < 0 || k >= u.exts.length) {
 		u.miss(`extension ${k} is outside the unit`);
@@ -1737,7 +1771,7 @@ function extAt(u: UnitIn, k: int64): ExtensionMethod | null {
 	return u.exts[k as int32];
 }
 
-function inEnum(u: UnitIn, v: int64, count: int32, what: string): int32 {
+export function inEnum(u: UnitIn, v: int64, count: int32, what: string): int32 {
 	if (v < 0 || v >= count) u.miss(`${what} ${v} is not one this compiler knows`);
 	return v as int32;
 }
@@ -2079,7 +2113,7 @@ function linkOwn(r: ExtensionRegistry): void {
 	}
 }
 
-function readExtensions(u: UnitIn): void {
+export function readExtensionMethods(u: UnitIn): void {
 	if (!u.row("x")) return;
 	const n = u.getCount();
 	u.close();
@@ -2094,7 +2128,11 @@ function readExtensions(u: UnitIn): void {
 		u.exts.push(m);
 		u.close();
 	}
-	if (!u.row("g")) return;
+}
+
+function readExtensions(u: UnitIn): void {
+	readExtensionMethods(u);
+	if (u.problem != "" || !u.row("g")) return;
 	const count = u.getCount();
 	u.close();
 	const bases: int64[] = [];
@@ -2125,29 +2163,35 @@ function readExtensions(u: UnitIn): void {
 	}
 }
 
+export function readModuleExports(u: UnitIn): ModuleExports | null {
+	if (!u.row("Z")) return null;
+	const modulePath = u.getText();
+	const count = u.getCount();
+	u.close();
+	const symbols: ExportedSymInfo[] = [];
+	for (let j = 0; j < count && u.problem == ""; j += 1) {
+		if (!u.row("Y")) return null;
+		const name = u.getText();
+		const sym = u.getSym();
+		const ext = extAt(u, u.getInt());
+		const overloadExts: (ExtensionMethod | null)[] = [];
+		for (const k of u.getIntList()) overloadExts.push(extAt(u, k));
+		const converterTargetType = u.getType();
+		if (sym == null) u.miss(`an export '${name}' of ${modulePath} has no symbol`);
+		symbols.push({ name, sym: sym as Symbol, ext, overloadExts, converterTargetType, keep: u.objs.nodes });
+		u.close();
+	}
+	return { modulePath, symbols };
+}
+
 function readExports(u: UnitIn, out: StdUnitLoaded): void {
 	if (!u.row("z")) return;
 	const n = u.getCount();
 	u.close();
 	for (let i = 0; i < n && u.problem == ""; i += 1) {
-		if (!u.row("Z")) return;
-		const modulePath = u.getText();
-		const count = u.getCount();
-		u.close();
-		const symbols: ExportedSymInfo[] = [];
-		for (let j = 0; j < count && u.problem == ""; j += 1) {
-			if (!u.row("Y")) return;
-			const name = u.getText();
-			const sym = u.getSym();
-			const ext = extAt(u, u.getInt());
-			const overloadExts: (ExtensionMethod | null)[] = [];
-			for (const k of u.getIntList()) overloadExts.push(extAt(u, k));
-			const converterTargetType = u.getType();
-			if (sym == null) u.miss(`an export '${name}' of ${modulePath} has no symbol`);
-			symbols.push({ name, sym: sym as Symbol, ext, overloadExts, converterTargetType, keep: u.objs.nodes });
-			u.close();
-		}
-		out.exportEntries.push({ modulePath, symbols });
+		const entry = readModuleExports(u);
+		if (entry == null) return;
+		out.exportEntries.push(entry);
 	}
 	if (!u.row("a")) return;
 	const tags = u.getCount();
@@ -2158,24 +2202,30 @@ function readExports(u: UnitIn, out: StdUnitLoaded): void {
 	u.close();
 }
 
+export function readModuleRecord(u: UnitIn): StdUnitModule | null {
+	if (!u.row("M")) return null;
+	const m = new StdUnitModule();
+	m.path = u.getText();
+	const program = u.getNode();
+	if (program != null) m.program = program;
+	else u.miss(`${m.path} has no checked tree`);
+	m.record.durability = inEnum(u, u.getInt(), (TaDurability.High as int32) + 1, "durability") as TaDurability;
+	m.record.collected = u.getBool();
+	for (const kind of u.getIntList()) m.record.kinds.push(inEnum(u, kind, (TaQueryKind.Dispatch as int32) + 1, "query kind") as TaQueryKind);
+	m.exportNames = u.getTexts();
+	m.record.paths = u.getTexts();
+	u.close();
+	if (m.record.kinds.length != m.record.paths.length) u.miss(`the check record of ${m.path} lists ${m.record.kinds.length} kinds for ${m.record.paths.length} paths`);
+	return m;
+}
+
 function readModules(u: UnitIn, out: StdUnitLoaded, db: TransAmDb, graph: ModuleGraph): void {
 	if (!u.row("n")) return;
 	const n = u.getCount();
 	u.close();
 	for (let i = 0; i < n && u.problem == ""; i += 1) {
-		if (!u.row("M")) return;
-		const m = new StdUnitModule();
-		m.path = u.getText();
-		const program = u.getNode();
-		if (program != null) m.program = program;
-		else u.miss(`${m.path} has no checked tree`);
-		m.record.durability = inEnum(u, u.getInt(), (TaDurability.High as int32) + 1, "durability") as TaDurability;
-		m.record.collected = u.getBool();
-		for (const kind of u.getIntList()) m.record.kinds.push(inEnum(u, kind, (TaQueryKind.Dispatch as int32) + 1, "query kind") as TaQueryKind);
-		m.exportNames = u.getTexts();
-		m.record.paths = u.getTexts();
-		u.close();
-		if (m.record.kinds.length != m.record.paths.length) u.miss(`the check record of ${m.path} lists ${m.record.kinds.length} kinds for ${m.record.paths.length} paths`);
+		const m = readModuleRecord(u);
+		if (m == null) return;
 		const mod = findModule(graph, m.path);
 		if (mod == null || !mod.stdPrelude || (mod.source == "" && mod.program == null)) {
 			u.miss(`${m.path} is not a prelude module this graph checks`);
@@ -2197,7 +2247,7 @@ function readTextLists(u: UnitIn): string[][] | null {
 	return out;
 }
 
-function readContext(u: UnitIn, ctx: CheckerContext, cache: IdentCache): void {
+export function readContext(u: UnitIn, ctx: CheckerContext, cache: IdentCache): void {
 	if (u.row("0")) {
 		ctx.gcMode = inEnum(u, u.getInt(), (GcMode.Manual as int32) + 1, "gc mode") as GcMode;
 		ctx.targetOs = u.getText();
@@ -2565,8 +2615,9 @@ function readScopes(u: UnitIn, ctx: CheckerContext, cache: IdentCache): void {
 		else if (parent != -1) u.miss("a scope's parent does not come before it");
 		if (keys.length != members.length) u.miss("a scope lists unequal keys and symbols");
 		for (let k = 0; k < keys.length && k < members.length; k += 1) {
-			if (keys[k] < 1) u.miss(`a scope key ${keys[k]}`);
-			scope.symbols.set(keys[k], members[k]);
+			const key = identAt(u, keys[k]);
+			if (key < 1) u.miss(`a scope key ${key}`);
+			scope.symbols.set(key, members[k]);
 		}
 		scopes.push(scope);
 	}
