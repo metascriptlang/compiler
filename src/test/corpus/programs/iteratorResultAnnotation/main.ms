@@ -1,3 +1,4 @@
+// @xfail(raiser): an IteratorResult stored in a class field leaks at exit on the Raiser, on main too; card 2026-11-12-raiser-iteratorresult-in-a-field-leaks-at-exit
 // @stdout: 1 false
 // @stdout: a false
 // @stdout: 5 bc

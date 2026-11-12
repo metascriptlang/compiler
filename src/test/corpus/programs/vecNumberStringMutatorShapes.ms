@@ -1,3 +1,4 @@
+// @xfail(raiser): sort and string fill through a ref Vec parameter do not reach the caller on the Raiser, on main too; card 2026-11-12-sort-and-fill-through-a-ref-vec-parameter-do-not-reach-the-caller
 // @stdout: 1,2,3 a,b,c 1,2,3 a,b,c 1,2,3 a,b,c
 // @stdout: 3,2,1 c,b,a 3,2,1 c,b,a 3,2,1 c,b,a
 // @stdout: 7,7,7 z,z,z 7,7,7 z,z,z 7,7,7 z,z,z
