@@ -1813,6 +1813,34 @@ export function findVariantByStringDiscriminant(unionType: Readonly<Type | null>
 // Cached per-inner-type identity.
 const _maybeCache: Type[] = [];
 const _maybeCacheNames: string[] = [];
+const _maybeLog: MaybeEntry[] = [];
+
+export interface MaybeEntry {
+	key: string;
+	type: Type;
+}
+
+export function maybeMark(): int32 {
+	return _maybeLog.length as int32;
+}
+
+export function maybeEntriesFrom(mark: int32): MaybeEntry[] {
+	return _maybeLog.slice(mark);
+}
+
+export function replayMaybeEntries(entries: MaybeEntry[]): void {
+	for (const entry of entries) setMaybeEntry(entry.key, entry.type);
+}
+
+function setMaybeEntry(key: string, t: Type): void {
+	const i = _maybeCacheNames.indexOf(key);
+	if (i >= 0) {
+		_maybeCache[i] = t;
+		return;
+	}
+	_maybeCache.push(t);
+	_maybeCacheNames.push(key);
+}
 
 // Stable cache key for Maybe<T> dedup. Named types (struct, interface, class,
 // generic instances) have a non-empty typeName — use it. Primitives created via
@@ -1895,12 +1923,8 @@ export function createMaybeType(inner: Type): Type {
 	t.typeReturn = inner;    // store inner type for unwrapping
 	propagateToOwner(t, inner);
 	if (!_queryCachesReadOnly) {
-		if (i < _maybeCacheNames.length) {
-			_maybeCache[i] = t;
-		} else {
-			_maybeCache.push(t);
-			_maybeCacheNames.push(key);
-		}
+		setMaybeEntry(key, t);
+		_maybeLog.push({ key, type: t });
 	}
 	return t;
 }

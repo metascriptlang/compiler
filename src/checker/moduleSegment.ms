@@ -12,7 +12,7 @@ import {
 } from "./stdUnit";
 import { CheckerContext, ModuleExports, ExtensionRegistry, createContextWithCache, registerExtension, updateModuleExports, dispatchRecordMethod, startDispatchCapture, endDispatchCapture, moduleItemId, moduleItemPaths, errorCount, defaultsCount, decodedRoutineFlagTextCount } from "./context";
 import { decodedRoutineFlagCount } from "./symbol";
-import { wellKnownTypes, maybeCacheSize, duVariantMark, HeldNote, heldNoteMark, heldNotesFrom, replayHeldNotes } from "./types";
+import { wellKnownTypes, createMaybeType, MaybeEntry, maybeMark, maybeEntriesFrom, replayMaybeEntries, duVariantMark, HeldNote, heldNoteMark, heldNotesFrom, replayHeldNotes } from "./types";
 import { HookScan, hookScanMark, hookScansFrom, replayHookScans, hookChangeMark, hookMayMark, instanceHookRows, localGenericCount, lookupModuleCtx, lookupModuleProgram } from "./instantiate";
 import { CtorRow, ctorVariantRoutines, startCtorCapture, endCtorCapture } from "./ctorRoutine";
 import { forwardTablesPending } from "./resolvePass";
@@ -136,7 +136,7 @@ export function segmentGroups(graph: ModuleGraph, baseKey: string): SegmentGroup
 }
 
 const TABLES_NO_SEGMENT_CARRIES: string[] = [
-	"decoded routine flags", "the Maybe cache", "DU variants", "defaults checked at a declaration", "an instance hook or its mark",
+	"decoded routine flags", "DU variants", "defaults checked at a declaration", "an instance hook or its mark",
 	"link flags", "a well-known type",
 	"C tags", "the compile-time engine", "files read at compile time", "local generics", "forward type tables",
 	"constructor variants",
@@ -155,7 +155,7 @@ function wellKnownShape(): int64 {
 
 export function tableMarks(db: TransAmDb): string[] {
 	return [
-		`${decodedRoutineFlagCount() + decodedRoutineFlagTextCount()}`, `${maybeCacheSize()}`, `${duVariantMark()}`, `${defaultsCount()}`, `${hookChangeMark()}`,
+		`${decodedRoutineFlagCount() + decodedRoutineFlagTextCount()}`, `${duVariantMark()}`, `${defaultsCount()}`, `${hookChangeMark()}`,
 		`${linkFlags().size + linkObjects().size}`, `${wellKnownShape()}`,
 		`${db.exportRegistry.cTags.size}`, engineMark(), `${db.externalReads.paths.length}`, `${localGenericCount()}`, `${forwardTablesPending()}`,
 		`${ctorVariantRoutines().length}`,
@@ -180,6 +180,7 @@ export class WindowRecords {
 	ops: KeyedOp[] = [];
 	held: HeldNote[] = [];
 	scans: HookScan[] = [];
+	maybes: MaybeEntry[] = [];
 }
 
 export class WindowOpen {
@@ -187,6 +188,7 @@ export class WindowOpen {
 	ops: int32 = 0;
 	held: int32 = 0;
 	scans: int32 = 0;
+	maybes: int32 = 0;
 }
 
 export function openWindow(db: TransAmDb): WindowOpen {
@@ -195,6 +197,7 @@ export function openWindow(db: TransAmDb): WindowOpen {
 	w.ops = opMark();
 	w.held = heldNoteMark();
 	w.scans = hookScanMark();
+	w.maybes = maybeMark();
 	return w;
 }
 
@@ -204,6 +207,7 @@ export function closeWindow(db: TransAmDb, w: WindowOpen): WindowRecords {
 	records.ops = opsFrom(w.ops);
 	records.held = heldNotesFrom(w.held);
 	records.scans = hookScansFrom(w.scans);
+	records.maybes = maybeEntriesFrom(w.maybes);
 	return records;
 }
 
@@ -295,6 +299,13 @@ function putSegment(o: UnitOut, u: StdUnitInput, m: StdUnitModule, reg: Extensio
 	for (const scan of records.scans) {
 		o.putSym(scan.owner);
 		o.putType(scan.type);
+	}
+	o.end();
+	o.begin("B");
+	o.putInt(records.maybes.length);
+	for (const entry of records.maybes) {
+		o.putText(entry.key);
+		o.putType(entry.type);
 	}
 	o.end();
 	putContext(o, m.ctx, false, u);
@@ -526,6 +537,16 @@ function readLinked(seg: SegmentIn, db: TransAmDb, graph: ModuleGraph, base: Che
 		}
 		u.close();
 	}
+	if (u.problem == "" && u.row("B")) {
+		const n = u.getCount();
+		for (let i = 0; i < n && u.problem == ""; i += 1) {
+			const key = u.getText();
+			const type = u.getType();
+			if (type == null) u.miss(`the Maybe type ${key} names no type`);
+			else records.maybes.push({ key, type });
+		}
+		u.close();
+	}
 	if (u.problem != "" || exports == null || m == null) return null;
 	const mod = findModule(graph, m.path);
 	if (mod == null || exports.modulePath != m.path) {
@@ -574,6 +595,7 @@ export function restoreSegment(read: SegmentRead, db: TransAmDb): void {
 	replayOps(read.records.ops);
 	replayHeldNotes(read.records.held);
 	replayHookScans(read.records.scans);
+	replayMaybeEntries(read.records.maybes);
 	dbRestoreCheck(db, m.path, m.ctx, m.program, m.record);
 }
 
@@ -1065,7 +1087,7 @@ test "a check that moves a table no segment carries is named by the table" {
 	assert pair.moved == "";
 	const after = tableMarks(pair.db);
 	assert movedTable(before, after) == "";
-	after[2] = `${duVariantMark() + 1}`;
+	after[1] = `${duVariantMark() + 1}`;
 	assert movedTable(before, after) == "DU variants";
 }
 
@@ -1120,4 +1142,23 @@ test "a segment holding an instance no hook marks yet, of a class that declares 
 	const u = new StdUnitInput(cold.db, cold.graph, cold.base);
 	u.keyText = "pair";
 	assert writeModuleSegment(u, checkedModule(cold, "/s/app.ms", app), cold.records.get("/s/app.ms")!).refusal == "an instance a later hook could mark";
+}
+
+const STRUCT_SOURCE = "export struct Pt {\n\tx: int32;\n}";
+const STRUCT_USE_SOURCE = 'import { Pt } from "./lib";\nexport function first(p: Pt | null): int32 { return p != null ? p.x : 0; }';
+
+test "a module's segment carries the Maybe types its check cached, and its restore caches them again" {
+	const cold = new CheckedPair(STRUCT_SOURCE, STRUCT_USE_SOURCE);
+	const lib = checkOf(cold, "/s/lib.ms");
+	const app = checkOf(cold, "/s/app.ms");
+	const maybes = cold.records.get("/s/app.ms")!.maybes;
+	assert maybes.length > 0;
+	const libText = segmentOf(cold, checkedModule(cold, "/s/lib.ms", lib), cold.records.get("/s/lib.ms")!);
+	const appText = segmentOf(cold, checkedModule(cold, "/s/app.ms", app), cold.records.get("/s/app.ms")!);
+	const warm = new CheckedPair(STRUCT_SOURCE, STRUCT_USE_SOURCE);
+	const homes = baseHomes(warm);
+	restored(warm, homes, libText);
+	const appRead = restored(warm, homes, appText);
+	assert appRead.records.maybes.length == maybes.length;
+	for (const entry of appRead.records.maybes) assert createMaybeType(entry.type.typeReturn!) == entry.type;
 }
