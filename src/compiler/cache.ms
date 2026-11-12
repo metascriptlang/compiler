@@ -1511,6 +1511,7 @@ export function collectGlobalCache(now: float64 = nowSeconds()): void {
 	collectStaleEntries(`${root}/store`, now, [".m", ".o"]);
 	collectStaleEntries(`${root}/headers`, now, [".hi"]);
 	collectStaleEntries(`${root}/stdunit`, now, [".su"], STD_UNIT_UNUSED_SECONDS);
+	collectStaleEntries(`${root}/segments`, now, [".seg"], STD_UNIT_UNUSED_SECONDS);
 	collectStaleFlatEntries(stampMemoRoot(), now, [".sum", ".files", ".exe", ".bundle"]);
 	collectStepStore(stepStoreRoot());
 }

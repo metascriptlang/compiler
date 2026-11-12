@@ -474,7 +474,7 @@ function unitHeader(keyText: string): string {
 	return `${STD_UNIT_MAGIC}\nK\t${escapeP(keyText)}\n`;
 }
 
-function publish(path: string, content: string): boolean {
+export function publishRows(path: string, content: string): boolean {
 	const dir = path.slice(0, path.lastIndexOf("/"));
 	let tmp = writeTmp(path, content);
 	if (tmp == "") {
@@ -502,6 +502,7 @@ export class StdUnitInput {
 	graph: ModuleGraph;
 	base: CheckerContext;
 	modules: StdUnitModule[] = [];
+	symbols: Symbol[] = [];
 
 	constructor(db: TransAmDb, graph: ModuleGraph, base: CheckerContext) {
 		this.db = db;
@@ -1579,10 +1580,11 @@ export function writeStdUnit(u: StdUnitInput): string {
 		return o.problem;
 	}
 	ensureDir(unitDir());
-	const written = publish(path, blob);
+	const written = publishRows(path, blob);
 	_writeMs = _writeMs + (performance.now() - started);
 	if (!written) return "the unit could not be published";
 	_bytes = blob.byteLength as int64;
+	u.symbols = o.w.syms;
 	note("written", "");
 	return "";
 }
@@ -1779,6 +1781,7 @@ export function inEnum(u: UnitIn, v: int64, count: int32, what: string): int32 {
 export class StdUnitLoaded {
 	base: CheckerContext = null as unknown as CheckerContext;
 	modules: StdUnitModule[] = [];
+	symbols: Symbol[] = [];
 	paths: HashSet<string> = new HashSet<string>();
 	exportNames: HashMap<string, string[]> = new HashMap<string, string[]>();
 	itemPaths: string[] = [];
@@ -2727,6 +2730,7 @@ function decodeUnit(u: UnitIn, db: TransAmDb, graph: ModuleGraph): StdUnitLoaded
 	}
 	if (u.row(".")) u.close();
 	if (u.rd.startRow() >= 0) u.miss("rows follow the end of the unit");
+	out.symbols = u.objs.syms;
 	return out;
 }
 

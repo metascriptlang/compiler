@@ -1,7 +1,8 @@
 import { Symbol, SymbolFlag, NodeFlag, SymbolKind, SymbolState, Type, TypeKind, TypeFlag, Node, NodeData, NodeKind, SourceLocation, CallingConvention, makeLoc, makeLocRange, createNodeAt, DeclKind, ExternKind, BuiltinKind, FlowNode, InlineFrame, backEdges, strongNodes, ForStmtData, ForOfStmtData, ForInStmtData, DoWhileStmtData, SwitchStmtData, InterfaceDeclData, EnumDeclData } from "../ast/node";
 import { FieldSink, nodeFields } from "../ast/fieldspec";
 import { emptyType, wellKnownTypes, getSysType, createResult, isNominalKind } from "./types";
-import { makeSymbolState, builtinKindName, builtinKindNamed, symbolKey, hasSymbolKey } from "./symbol";
+import { makeSymbolState, builtinKindName, builtinKindNamed, symbolKey, symbolKeyIn, hasSymbolKey } from "./symbol";
+import { buildModuleNameRoots } from "../codegen/c/names";
 
 // ===== Escaping =====
 // Fields are tab-separated, comma-joined lists. Escape: \\ \n \r \t , so no
@@ -1019,6 +1020,20 @@ export function homeDefined(this h: HomeTable, names: DefinedNames, syms: Symbol
 		if (!h.homeSym(key, syms[sym])) return key;
 		if (own >= 0 && !h.homeType(`${key}#0`, types[own])) return `${key}#0`;
 		if (nominal >= 0 && !h.homeType(`${key}#1`, types[nominal])) return `${key}#1`;
+	}
+	return "";
+}
+
+export function homeSymbols(this h: HomeTable, syms: Symbol[]): string {
+	const roots = buildModuleNameRoots();
+	for (const s of syms) {
+		if (!hasSymbolKey(s) || isMintedAtItsUse(s)) continue;
+		const key = symbolKeyIn(roots, s);
+		const own = s.symbolType;
+		const body = own != null && own.kind == TypeKind.Ref ? own.typeReturn : null;
+		if (!h.homeSym(key, s)) return key;
+		if (own != null && own.sym == s && !h.homeType(`${key}#0`, own)) return `${key}#0`;
+		if (body != null && isNominalKind(body.kind) && body.sym == s && !h.homeType(`${key}#1`, body)) return `${key}#1`;
 	}
 	return "";
 }

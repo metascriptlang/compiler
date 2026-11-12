@@ -1,30 +1,37 @@
 import { ModuleGraph, findModule } from "../module/graph";
 import { hashContent } from "../utils/contentHash";
 import { MapEntry, createMapProvider, loadModuleGraph } from "../module/loader";
-import { escapeP, startRow, closeOver, emitObjectRows, readObjectRow, linkTypesAndSymbols, linkNodes, HomeTable, DefinedNames, ownedSymCount, definedNames, homeDefined, forgetDefined } from "./rowCodec";
+import { escapeP, startRow, closeOver, emitObjectRows, readObjectRow, linkTypesAndSymbols, linkNodes, HomeTable, DefinedNames, ownedSymCount, definedNames, homeDefined, homeSymbols, forgetDefined } from "./rowCodec";
 import {
 	UnitOut, UnitIn, StdUnitInput, StdUnitModule,
 	fail, begin, end, putInt, putBool, putText, putTexts, putIntList, putSym, addExt, extRef, identRef,
 	putExtensionMethods, putModuleExports, putModuleRecord, putContext,
 	miss, row, close, getI32, getCount, getBool, getText, getTexts, getIntList, getSym, extAt, identAt,
 	readExtensionMethods, readModuleExports, readModuleRecord, readContext,
-	engineMark,
+	engineMark, publishRows,
 } from "./stdUnit";
 import { CheckerContext, ModuleExports, ExtensionRegistry, createContextWithCache, registerExtension, updateModuleExports, dispatchRecordMethod, startDispatchCapture, endDispatchCapture, moduleItemId, moduleItemPaths, errorCount, defaultsCount, decodedRoutineFlagTextCount } from "./context";
 import { decodedRoutineFlagCount } from "./symbol";
 import { wellKnownTypes, maybeCacheSize, duVariantMark, heldNoteMark, heldBySymCount } from "./types";
-import { instanceHookCount, localGenericCount } from "./instantiate";
+import { instanceHookCount, localGenericCount, lookupModuleCtx, lookupModuleProgram } from "./instantiate";
 import { forwardTablesPending } from "./resolvePass";
 import { opMark, opCanonCount } from "../codegen/c/types";
 import { linkFlags, linkObjects } from "../utils/linkState";
 import { DispatchRecords } from "./dispatchRegistry";
 import { getIdentId } from "./idents";
 import { importedExtensionRegistry, preludeContextFor } from "./checkPass";
-import { TransAmDb, createTransAmDb, dbBindGraph, dbTypeCheck, dbCheckRecord, dbRestoreCheck } from "../compiler/transam/index";
+import { TransAmDb, createTransAmDb, dbBindGraph, dbTypeCheck, dbCheckRecord, dbCheckRecordMissing, dbRestoreCheck, dbHoldsCheck } from "../compiler/transam/index";
+import { Symbol } from "../ast/node";
+import { noteEffectsChecked } from "./effects";
+import { globalCacheRoot } from "../utils/cachePaths";
+import { markUsed, nowSeconds } from "../utils/stampDirs";
+import { readFile } from "std/fs";
+import { env } from "std/process";
 
 export class SegmentGroups {
 	members: string[][] = [];
 	keys: string[] = [];
+	below: int32[][] = [];
 	groupOf: HashMap<string, int32> = new HashMap<string, int32>();
 }
 
@@ -93,21 +100,22 @@ function groupKey(
 ): string {
 	const own = out.keys.length as int32;
 	const parts: string[] = [baseKey];
-	const below = new HashSet<string>();
+	const below: int32[] = [];
 	for (const path of [...group].sort()) {
 		const mod = findModule(graph, path)!;
 		const imports: string[] = [];
 		for (const entry of mod.imports) {
 			imports.push(`${entry.sourceSpecifier}=${entry.sourcePath}`);
 			const at = out.groupOf.get(entry.sourcePath);
-			if (at != null && at != own) below.add(out.keys[at]);
+			if (at != null && at != own && !below.includes(at)) below.push(at);
 		}
 		parts.push(`${path}\t${hashContent(mod.rawSource)}\t${imports.join(",")}`);
 	}
 	const belowKeys: string[] = [];
-	for (const key of below) belowKeys.push(key);
+	for (const at of below) belowKeys.push(hashContent(out.keys[at]));
 	parts.push(belowKeys.sort().join(","));
-	return hashContent(parts.join("\n"));
+	out.below.push(below);
+	return parts.join("\n");
 }
 
 export function segmentGroups(graph: ModuleGraph, baseKey: string): SegmentGroups {
@@ -167,6 +175,7 @@ function segmentHeader(keyText: string): string {
 export class SegmentWritten {
 	refusal: string = "";
 	text: string = "";
+	owned: Symbol[] = [];
 }
 
 function putSegment(o: UnitOut, u: StdUnitInput, m: StdUnitModule, reg: ExtensionRegistry, exports: ModuleExports, dispatch: DispatchRecords): void {
@@ -269,7 +278,10 @@ export function writeModuleSegment(u: StdUnitInput, m: StdUnitModule, dispatch: 
 		o.fail(`the writer threw: ${(e as Error).message}`);
 	}
 	out.refusal = o.problem;
-	if (o.problem == "") out.text = o.lines.join("\n");
+	if (o.problem != "") return out;
+	out.text = o.lines.join("\n");
+	const owned = o.w.ownedSymCount();
+	for (let i = 0; i < owned; i += 1) out.owned.push(o.w.syms[i]);
 	return out;
 }
 
@@ -467,6 +479,300 @@ export function restoreSegment(read: SegmentRead, db: TransAmDb): void {
 	dbRestoreCheck(db, m.path, m.ctx, m.program, m.record);
 }
 
+export function segmentsRequested(): boolean {
+	return env.get("MSC_SEGMENTS") == "1";
+}
+
+function segmentPath(keyText: string, path: string): string {
+	const root = globalCacheRoot();
+	return root == "" ? "" : `${root}/segments/${SEGMENT_MAGIC}/${hashContent(keyText)}-${hashContent(path)}.seg`;
+}
+
+const FATE_UNDECIDED: int32 = 0;
+const FATE_RESTORED: int32 = 1;
+const FATE_CHECKED: int32 = 2;
+
+class SegmentTurn {
+	path: string = "";
+	group: int32 = -1;
+	held: boolean = false;
+	marks: string[] = [];
+	contexts: int32 = 0;
+	bound: HashSet<string> = new HashSet<string>();
+	outer: DispatchRecords | null = null;
+}
+
+class PendingGroup {
+	group: int32 = -1;
+	paths: string[] = [];
+	texts: string[] = [];
+}
+
+export class GraphSegments {
+	db: TransAmDb;
+	graph: ModuleGraph;
+	base: CheckerContext;
+	groups: SegmentGroups;
+	off: string = "the std unit holds no symbols yet";
+	homes: HomeTable | null = null;
+	baseSyms: HashSet<Symbol> = new HashSet<Symbol>();
+	owners: HashMap<Symbol, int32> = new HashMap<Symbol, int32>();
+	fate: int32[] = [];
+	reads: HashMap<string, SegmentRead> = new HashMap<string, SegmentRead>();
+	refusals: HashMap<int32, string> = new HashMap<int32, string>();
+	checked: HashMap<string, CheckerContext> = new HashMap<string, CheckerContext>();
+	dispatch: HashMap<string, DispatchRecords> = new HashMap<string, DispatchRecords>();
+	earlyBinder: HashMap<string, string> = new HashMap<string, string>();
+	turn: SegmentTurn | null = null;
+	restored: int32 = 0;
+	written: int32 = 0;
+	reasons: Map<string, int32> = new Map<string, int32>();
+	readMs: float64 = 0;
+	writeMs: float64 = 0;
+
+	constructor(db: TransAmDb, graph: ModuleGraph, base: CheckerContext, baseKey: string) {
+		this.db = db;
+		this.graph = graph;
+		this.base = base;
+		this.groups = segmentGroups(graph, baseKey);
+		for (const members of this.groups.members) {
+			let user = 0;
+			let prelude = 0;
+			for (const path of members) {
+				const mod = findModule(graph, path);
+				if (mod == null || (mod.source == "" && mod.program == null)) continue;
+				if (mod.stdPrelude) prelude += 1;
+				else user += 1;
+			}
+			this.fate.push(user == 0 ? FATE_RESTORED : prelude == 0 ? FATE_UNDECIDED : FATE_CHECKED);
+		}
+	}
+}
+
+function note(this s: GraphSegments, why: string): void {
+	s.reasons.set(why, (s.reasons.get(why) ?? 0) + 1);
+}
+
+function refuse(this s: GraphSegments, group: int32, why: string): void {
+	if (s.refusals.has(group)) return;
+	s.refusals.set(group, why);
+	s.note(why);
+}
+
+function userMembers(this s: GraphSegments, group: int32): string[] {
+	const out: string[] = [];
+	for (const path of s.groups.members[group]) {
+		const mod = findModule(s.graph, path);
+		if (mod != null && !mod.stdPrelude && (mod.source != "" || mod.program != null)) out.push(path);
+	}
+	return out;
+}
+
+export function homeLoadedBase(this s: GraphSegments, base: CheckerContext, unitSymbols: Symbol[]): void {
+	const started = performance.now();
+	s.base = base;
+	const homes = new HomeTable();
+	const twice = homes.homeSymbols(unitSymbols);
+	if (twice != "") {
+		s.off = "the std unit defines a name twice";
+		return;
+	}
+	for (const sym of unitSymbols) s.baseSyms.add(sym);
+	s.homes = homes;
+	s.off = "";
+	s.readMs += performance.now() - started;
+}
+
+export function ownWrittenBase(this s: GraphSegments, base: CheckerContext, unitSymbols: Symbol[]): void {
+	s.base = base;
+	if (unitSymbols.length == 0) {
+		s.off = "the std unit was not written";
+		return;
+	}
+	for (const sym of unitSymbols) s.baseSyms.add(sym);
+	s.off = "";
+}
+
+function restoreGroup(this s: GraphSegments, group: int32, homes: HomeTable): string {
+	const key = s.groups.keys[group];
+	const paths = s.userMembers(group);
+	const opened: SegmentIn[] = [];
+	const reads: SegmentRead[] = [];
+	let why = "";
+	for (const path of paths) {
+		const body = try readFile(segmentPath(key, path)) catch "";
+		if (body == "") {
+			why = "no segment";
+			break;
+		}
+		const seg = openSegment(body, key, s.base, homes);
+		opened.push(seg);
+		why = seg.u.problem;
+		if (why != "") break;
+	}
+	for (let i = 0; i < opened.length && why == ""; i += 1) {
+		const read = finishSegment(opened[i], s.db, s.graph, s.base);
+		if (read == null) why = opened[i].u.problem;
+		else if (read.module.path != paths[i]) why = "a segment holds another module";
+		else if (dbCheckRecordMissing(s.db, read.module.record) != "") why = "a segment depends on a file this build does not hold";
+		else reads.push(read);
+	}
+	if (why != "") {
+		for (const seg of opened) dropSegment(seg, homes);
+		return why;
+	}
+	for (let i = 0; i < reads.length; i += 1) {
+		restoreSegment(reads[i], s.db);
+		noteEffectsChecked(paths[i]);
+		s.reads.set(paths[i], reads[i]);
+		const objs = opened[i].u.objs;
+		for (let k = 0; k < objs.symTypeIdx.length; k += 1) s.owners.set(objs.syms[k], group);
+		markUsed(segmentPath(key, paths[i]), nowSeconds());
+	}
+	s.restored += reads.length;
+	return "";
+}
+
+function decide(this s: GraphSegments, group: int32): void {
+	s.fate[group] = FATE_CHECKED;
+	let ready = true;
+	for (const below of s.groups.below[group]) {
+		if (s.fate[below] == FATE_UNDECIDED) s.decide(below);
+		if (s.fate[below] != FATE_RESTORED) ready = false;
+	}
+	const homes = s.homes;
+	if (homes == null) return;
+	if (!ready) {
+		s.note("miss: an import is checked again");
+		return;
+	}
+	const started = performance.now();
+	const why = s.restoreGroup(group, homes);
+	s.readMs += performance.now() - started;
+	if (why == "") s.fate[group] = FATE_RESTORED;
+	else s.note(`miss: ${why}`);
+}
+
+export function beginTurn(this s: GraphSegments, path: string): void {
+	s.turn = null;
+	const group = s.groups.groupOf.get(path);
+	if (group == null || s.off != "") return;
+	if (s.fate[group] == FATE_UNDECIDED) s.decide(group);
+	if (s.fate[group] == FATE_RESTORED) return;
+	const turn = new SegmentTurn();
+	turn.path = path;
+	turn.group = group;
+	turn.held = dbHoldsCheck(s.db, path);
+	if (turn.held) s.refuse(group, "a module was checked before its turn");
+	if (s.db.bound.has(path)) {
+		const binder = s.earlyBinder.get(path);
+		const by = binder != null ? s.groups.groupOf.get(binder) : null;
+		if (by == null || by != group) {
+			s.refuse(group, "a module was bound by a check outside its import cycle");
+			if (by != null) s.refuse(by, "a check bound a module outside its import cycle");
+		}
+	}
+	turn.marks = tableMarks(s.db);
+	turn.contexts = s.db.contexts.size as int32;
+	for (const bound of s.db.bound.keys()) turn.bound.add(bound);
+	turn.outer = startDispatchCapture(s.db.dispatchRegistry);
+	s.turn = turn;
+}
+
+export function endTurn(this s: GraphSegments, path: string, ctx: CheckerContext | null): void {
+	const turn = s.turn;
+	s.turn = null;
+	if (turn == null || turn.path != path) return;
+	s.dispatch.set(path, endDispatchCapture(s.db.dispatchRegistry, turn.outer));
+	for (const bound of s.db.bound.keys()) {
+		if (!turn.bound.has(bound) && !s.earlyBinder.has(bound)) s.earlyBinder.set(bound, path);
+	}
+	if (ctx == null) {
+		s.refuse(turn.group, "a module produced no check");
+		return;
+	}
+	s.checked.set(path, ctx);
+	const moved = movedTable(turn.marks, tableMarks(s.db));
+	if (moved != "") s.refuse(turn.group, `a check moved ${moved}`);
+	if ((s.db.contexts.size as int32) - turn.contexts != (turn.held ? 0 : 1)) s.refuse(turn.group, "another module was checked inside a module's check");
+}
+
+export function verifyRestoredSegment(this s: GraphSegments, path: string, names: string[]): void {
+	const read = s.reads.get(path);
+	if (read == null) return;
+	const cold = read.module.exportNames;
+	if (cold.join("\n") != names.join("\n")) throw new Error(`internal: the segment restored ${path} with exports [${names.join(", ")}], its check collected [${cold.join(", ")}]`);
+}
+
+function writeGroup(this s: GraphSegments, group: int32, u: StdUnitInput, pending: PendingGroup): string {
+	const owned: Symbol[] = [];
+	for (const path of pending.paths) {
+		const mod = findModule(s.graph, path);
+		const ctx = s.checked.get(path);
+		const program = lookupModuleProgram(path);
+		const record = dbCheckRecord(s.db, path);
+		const dispatch = s.dispatch.get(path);
+		if (mod == null || ctx == null || program == null || record == null || dispatch == null || lookupModuleCtx(path) != ctx) return "a module has no current check";
+		if (mod.extraPrelude) return "a build.ms global import";
+		if (errorCount(ctx) != 0) return "a module reports an error";
+		const m = new StdUnitModule();
+		m.path = path;
+		m.ctx = ctx;
+		m.program = program;
+		m.exportNames = mod.exportNames;
+		m.record = record;
+		const out = writeModuleSegment(u, m, dispatch);
+		if (out.refusal != "") return out.refusal.split(path).join("<module>");
+		pending.texts.push(out.text);
+		for (const sym of out.owned) owned.push(sym);
+	}
+	for (const sym of owned) {
+		if (s.baseSyms.has(sym)) return "a symbol row the std unit owns";
+		const other = s.owners.get(sym);
+		if (other == null || other == group) continue;
+		s.refuse(other, "a symbol row two segments own");
+		return "a symbol row two segments own";
+	}
+	for (const sym of owned) s.owners.set(sym, group);
+	return "";
+}
+
+export function writeSegments(this s: GraphSegments): void {
+	if (s.off != "") {
+		s.note(s.off);
+		return;
+	}
+	const started = performance.now();
+	const pending: PendingGroup[] = [];
+	const u = new StdUnitInput(s.db, s.graph, s.base);
+	for (let group = 0; group < s.fate.length; group += 1) {
+		if (s.fate[group] != FATE_CHECKED || s.refusals.has(group)) continue;
+		const made = new PendingGroup();
+		made.group = group as int32;
+		made.paths = s.userMembers(group as int32);
+		if (made.paths.length == 0) continue;
+		u.keyText = s.groups.keys[group];
+		const why = s.writeGroup(group as int32, u, made);
+		if (why != "") s.refuse(group as int32, why);
+		else pending.push(made);
+	}
+	for (const made of pending) {
+		if (s.refusals.has(made.group)) continue;
+		const key = s.groups.keys[made.group];
+		for (let i = 0; i < made.paths.length; i += 1) {
+			if (publishRows(segmentPath(key, made.paths[i]), made.texts[i])) s.written += 1;
+			else s.note("a segment could not be published");
+		}
+	}
+	s.writeMs += performance.now() - started;
+}
+
+export function segmentsReport(this s: GraphSegments): string {
+	let reasons = "";
+	for (const [why, count] of s.reasons) reasons = `${reasons} [${why}]x${count}`;
+	return `restored=${s.restored} written=${s.written} read=${s.readMs}ms write=${s.writeMs}ms${reasons}`;
+}
+
 function chainWithCycle(top: string, cycleSide: string): ModuleGraph {
 	const entries: MapEntry[] = [
 		{ entryPath: "/p/a.ms", entrySource: `import { b } from "./b"; ${top}` },
@@ -584,7 +890,7 @@ function baseHomes(p: CheckedPair): HomeTable {
 	putContext(o, p.base, true, new StdUnitInput(p.db, p.graph, p.base));
 	o.w.closeOver();
 	const homes = new HomeTable();
-	const twice = homes.homeDefined(o.w.definedNames(), o.w.syms, o.w.types);
+	const twice = homes.homeSymbols(o.w.syms);
 	if (twice != "") throw new Error(`the prelude defines ${twice} twice`);
 	return homes;
 }

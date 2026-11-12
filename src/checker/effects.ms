@@ -166,6 +166,10 @@ export function effectsCheckedModules(): string[] {
 	return paths;
 }
 
+export function noteEffectsChecked(path: string): void {
+	checkedModules.add(path);
+}
+
 export function effectsAtRestAfter(graph: ModuleGraph): boolean {
 	return deferred.length == 0 && hookRegistry == null && moduleGraph == graph && !uncheckedBodiesReported;
 }

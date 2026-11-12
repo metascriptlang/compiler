@@ -13,6 +13,7 @@ import { createModuleGraph } from "../module/graph";
 import { createFileSystemProvider, provideSource, loadModule, moduleIdentity, SourceProvider } from "../module/loader";
 import { backendOfExtension, createDefaultConfig, resolveImportWithConfig, ResolverConfig } from "../module/resolver";
 import { preludePackStats } from "./preludePack";
+import { GraphSegments, segmentsRequested, homeLoadedBase, ownWrittenBase, beginTurn, endTurn, verifyRestoredSegment, writeSegments, segmentsReport } from "./moduleSegment";
 import { isAssignableProfile } from "./compat";
 import { TargetInfo, hostTargetInfo, refuseWrittenSharedTypes, refuseWrittenInstances, shareGenericInstances, unifyTypeProfile, substituteParamsProfile, typeNameOfProfile, typeDisplayNameProfile, getPropertyProfile, findVariantByFieldNameProfile } from "./types";
 import { findAllExtensionsByNameProfile } from "./context";
@@ -210,14 +211,17 @@ export function checkModuleGraph(graph: ModuleGraph, stdPath: string, backendExt
 	if (kept != null && session != null && session.unit != null) replayStdUnitBuildTables(session.unit);
 	const writePlan = plan != null && loaded == null ? plan : null;
 	let unitWritten = false;
+	const segments = plan != null && (session == null || !session.keep) && segmentsRequested() ? new GraphSegments(db, graph, baseCtx, plan.keyText) : null;
+	if (segments != null && loaded != null) segments.homeLoadedBase(baseCtx, loaded.symbols);
 
 	const _tc0 = performance.now();
 	if (modulePasses().length > 0) setModulePassExempt(globalImportClosure(graph), resolverConfig.stdPath);
 	const checked: { mod: Module, ctx: CheckerContext }[] = [];
 	for (let index = 0; index < graph.loadOrder.length; index += 1) {
 		if (writePlan != null && !unitWritten && index > writePlan.lastPrelude) {
-			writeUnitAfterPrelude(writePlan, db, graph, baseCtx, checked);
+			const unitSymbols = writeUnitAfterPrelude(writePlan, db, graph, baseCtx, checked);
 			unitWritten = true;
+			if (segments != null) segments.ownWrittenBase(baseCtx, unitSymbols);
 		}
 		const path = graph.loadOrder[index];
 		const mod = findModule(graph, path);
@@ -228,7 +232,9 @@ export function checkModuleGraph(graph: ModuleGraph, stdPath: string, backendExt
 		const _tm0 = performance.now();
 		const opsMark0 = opMark();
 		const heldMark0 = heldNoteMark();
+		if (segments != null && !mod.stdPrelude) segments.beginTurn(path);
 		const ctx = dbTypeCheck(db, path);
+		if (segments != null && !mod.stdPrelude) segments.endTurn(path, ctx);
 		const fresh = session == null || session.checks.get(path) != ctx;
 		if (session != null && ctx != null && fresh) {
 			session.checks.set(path, ctx);
@@ -262,8 +268,10 @@ export function checkModuleGraph(graph: ModuleGraph, stdPath: string, backendExt
 			if (!isStaticExtensionSym(e.sym) && !hasExportName(mod, e.name)) mod.exportNames.push(e.name);
 		}
 		if (loaded != null && restored) verifyRestoredExports(loaded, path, mod.exportNames);
+		if (segments != null) segments.verifyRestoredSegment(path, mod.exportNames);
 	}
 	if (writePlan != null && !unitWritten) writeUnitAfterPrelude(writePlan, db, graph, baseCtx, checked);
+	if (segments != null) segments.writeSegments();
 	for (const c of checked) mirrorModuleErrors(c.mod, c.ctx);
 	const tCheck = performance.now() - _tc0;
 	if (graphTiming) {
@@ -271,6 +279,7 @@ export function checkModuleGraph(graph: ModuleGraph, stdPath: string, backendExt
 		const pk = preludePackStats();
 		console.log(`    preludePack: hit=${pk[3]} key=${pk[0]}ms load=${pk[1]}ms write=${pk[2]}ms`);
 		if (unitWanted) console.log(`    stdUnit: ${stdUnitReport()}`);
+		if (segments != null) console.log(`    segments: ${segments.segmentsReport()}`);
 		const tp = threePassTimings();
 		console.log(`    3pass: collect=${tp[0]}ms resolve=${tp[1]}ms flow=${tp[2]}ms body=${tp[3]}ms unused=${tp[4]}ms`);
 		const ip = instantiateProfile();
@@ -365,7 +374,7 @@ function preludeDiagnostic(ctx: CheckerContext): string {
 	return "";
 }
 
-function writeUnitAfterPrelude(plan: StdUnitPlan, db: TransAmDb, graph: ModuleGraph, baseCtx: CheckerContext, checked: { mod: Module, ctx: CheckerContext }[]): void {
+function writeUnitAfterPrelude(plan: StdUnitPlan, db: TransAmDb, graph: ModuleGraph, baseCtx: CheckerContext, checked: { mod: Module, ctx: CheckerContext }[]): Symbol[] {
 	const input = new StdUnitInput(db, graph, baseCtx);
 	input.keyText = plan.keyText;
 	input.engineMark = plan.engineMark;
@@ -398,6 +407,7 @@ function writeUnitAfterPrelude(plan: StdUnitPlan, db: TransAmDb, graph: ModuleGr
 	}
 	if (why == "") why = writeStdUnit(input);
 	if (why != "") noteStdUnitRefused(why);
+	return input.symbols;
 }
 
 function globalImportClosure(graph: ModuleGraph): HashSet<string> {
