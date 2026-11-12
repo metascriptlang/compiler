@@ -1,0 +1,54 @@
+Two modules that do not import each other use the same instances of a generic class and a generic
+function. The first of them to be checked mints the instances and the other finds them, so each step
+checks again a different one of the two.
+#!FILE g.ms
+export class Pair<T> {
+	a: T;
+	b: T;
+	constructor(a: T, b: T) {
+		this.a = a;
+		this.b = b;
+	}
+	first(): T {
+		return this.a;
+	}
+}
+export function twice<T>(x: T): T[] {
+	return [x, x];
+}
+#!FILE a.ms
+import { Pair, twice } from "./g";
+export function fromA(): int32 {
+	const seen = new Map<string, int32>();
+	seen.set("k", 1);
+	return new Pair<int32>(seen.get("k") ?? 0, 2).first() + twice<int32>(3).length;
+}
+#!FILE b.ms
+import { Pair, twice } from "./g";
+export function fromB(): int32 {
+	return new Pair<int32>(5, 6).first() + twice<int32>(7).length;
+}
+#!FILE main.ms
+import { fromA } from "./a";
+import { fromB } from "./b";
+console.log(fromA(), fromB());
+#!STEP expect: 3 7
+#!FILE a.ms
+import { Pair, twice } from "./g";
+export function fromA(): int32 {
+	const seen = new Map<string, int32>();
+	seen.set("k", 2);
+	return new Pair<int32>(seen.get("k") ?? 0, 2).first() + twice<int32>(3).length;
+}
+#!STEP body-edit; expect: 4 7
+#!FILE b.ms
+import { Pair, twice } from "./g";
+export function fromB(): int32 {
+	return new Pair<int32>(6, 6).first() + twice<int32>(7).length;
+}
+#!STEP body-edit; expect: 4 8
+#!FILE main.ms
+import { fromA } from "./a";
+import { fromB } from "./b";
+console.log(fromB(), fromA());
+#!STEP body-edit; expect: 8 4

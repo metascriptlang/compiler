@@ -1,0 +1,33 @@
+A constructor signature gets a routine of its own the first time a call picks it, and here that call
+is in a module that imports the class. The routine must be emitted at every step, whichever of the
+modules is checked again.
+#!FILE shape.ms
+export class Store { bytes: number = 7; }
+export class Box {
+	got: string;
+	constructor(n: number);
+	constructor(s: Store);
+	constructor(source: number | Store) {
+		if (typeof source == "number") this.got = `num ${source}`;
+		else this.got = `store ${source.bytes}`;
+	}
+}
+#!FILE use.ms
+import { Box, Store } from "./shape";
+export function made(): string {
+	return `${new Box(3).got} ${new Box(new Store()).got}`;
+}
+#!FILE main.ms
+import { made } from "./use";
+console.log(made());
+#!STEP expect: num 3 store 7
+#!FILE main.ms
+import { made } from "./use";
+console.log(`${made()}!`);
+#!STEP body-edit; expect: num 3 store 7!
+#!FILE use.ms
+import { Box, Store } from "./shape";
+export function made(): string {
+	return `${new Box(4).got} ${new Box(new Store()).got}`;
+}
+#!STEP body-edit; expect: num 4 store 7!
