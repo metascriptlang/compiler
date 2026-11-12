@@ -2,15 +2,15 @@
 // the position of the last slot that is not null, never below the required count.
 //   t.length         → 2                              // [string, number]
 //   t.length         → t[1] != null ? 2 : 1           // [string, number?]
-//   make().length    → (__tuple_N = make(), 2)        // the operand still runs exactly once, in place
+//   make().length    → (__once_N = make(), 2)         // the operand still runs exactly once, in place
 
-import { Node, NodeKind, MemberExprData, TypeKind, DeclKind, Type, SourceLocation } from "../../ast/node";
+import { Node, NodeKind, MemberExprData, BinaryExprData, TypeKind, Type, SourceLocation } from "../../ast/node";
 import { booleanType, getMinArity, int32Type } from "../../checker/types";
-import { TransformContext, freshOwnedSym } from "../context";
+import { TransformContext } from "../context";
 import { walkExpandBlocks, walkWithinStatement, walkOutsideInstanceFieldInits } from "../walker";
-import { makeNumber, makeVarDecl, makeAssign, makeBinary, makeIdentResolved, makeArrayAccess, makeConditional, makeNull } from "../util";
+import { makeNumber, makeBinary, makeIdentResolved, makeArrayAccess, makeConditional, makeNull } from "../util";
 import { cloneIfPure } from "../place";
-import { blockifyArrowsReading } from "./nullishCoalesce";
+import { blockifyArrowsReading, bindOnce } from "./nullishCoalesce";
 
 export function lowerTupleLength(program: Node, ctx: TransformContext): Node {
 	blockifyArrowsReading(program, (node: Node): boolean => tupleLengthOperand(node) != null && cloneIfPure(tupleLengthOperand(node)!) == null);
@@ -36,13 +36,8 @@ function foldTupleLength(node: Node, ctx: TransformContext, temps: Node[] | null
 	const type = operand.nodeType!;
 	if (cloneIfPure(operand) != null) return presentCount(type, (): Node => cloneIfPure(operand)!, loc);
 	if (temps == null) throw new Error(`internal: tuple .length on an operand with effects outside any statement at line ${loc.line}`);
-	const sym = freshOwnedSym(ctx, "tuple", operand.nodeType);
-	const decl = makeVarDecl(sym.name, null as unknown as Node, DeclKind.Let, loc);
-	decl.resolvedSym = sym;
-	decl.nodeType = sym.symbolType;
-	temps.push(decl);
-	const bound = makeAssign(makeIdentResolved(sym, loc), operand, loc);
-	bound.nodeType = type;
+	const bound = bindOnce(operand, ctx, temps, loc);
+	const sym = (bound.data as BinaryExprData).left.resolvedSym!;
 	const result = makeBinary(bound, ",", presentCount(type, (): Node => makeIdentResolved(sym, loc), loc), loc);
 	result.nodeType = int32Type();
 	return result;
