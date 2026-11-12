@@ -53,6 +53,7 @@
       return ioctlsocket((SOCKET)(intptr_t)fd, FIONBIO, &mode) == 0 ? 0 : -1;
   }
   #define MS_SOCKOPT_CAST (const char*)
+  #define ms_accept_cloexec(fd, addr, len) accept(fd, addr, len)
   static inline struct tm* ms_gmtime(const time_t* t, struct tm* result) {
       gmtime_s(result, t); return result;
   }
