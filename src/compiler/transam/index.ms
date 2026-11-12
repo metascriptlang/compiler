@@ -14,7 +14,7 @@ import { installCompileTimeReadSink } from "../meta/compileTimeReads";
 import { TaAbsentProbes, createAbsentProbes, enterCheckProbes, leaveCheckProbes, knownAbsentAt, recordAbsentAt, recordDiskProbe } from "./absentProbes";
 import { ResolverConfig, createDefaultConfig, resolveImportWithConfig, Backend, backendName } from "../../module/resolver";
 import { parseAsBuildOf, getParserDefines, setParserDefines } from "../../parser/context";
-import { CheckerContext, CheckerError, CancelCtx, createContext, nextDisamb, extensionsOf, isCancelled } from "../../checker/context";
+import { CheckerContext, CheckerError, CancelCtx, createContextWithCache, nextDisamb, extensionsOf, isCancelled } from "../../checker/context";
 import { SymbolFlag, hasFlag, lookupLocal, lookupSymbol, defineSymbolAs, builtinKindName } from "../../checker/symbol";
 import {
 	TaQueryKey, TaQueryKind, TaQueryState, TaDurability,
@@ -53,7 +53,7 @@ import {
 } from "./cancel";
 
 import { parseSource, parseSourceLenient } from "../../parser/statements/validation";
-import { preludeContextFor, bindModuleForCheck, finishModuleCheck, BoundModule, sharedPreludeOwns, buildGlobalImportsLayer, bindModulePassesFrom } from "../../checker/checkPass";
+import { preludeContextFor, bindModuleForCheck, finishModuleCheck, BoundModule, sharedPreludeOwns, buildGlobalImportsLayer, bindModulePassesFrom, injectPrelude } from "../../checker/checkPass";
 import { resetCapturedAssignments, capturedAssignmentCount } from "../../checker/flow";
 import { registerModuleProgram, registerModuleCtx, lookupModuleProgram, lookupModuleCtx, resetInstantiationState } from "../../checker/instantiate";
 import { registerBoundModuleFn, callDecoratorDefers } from "../../checker/checkerCallbacks";
@@ -1033,11 +1033,12 @@ function sameDeclaration(a: Symbol, b: Symbol): boolean {
 	return a.declNode != null && b.declNode != null && a.declNode.location.line == b.declNode.location.line && a.declNode.location.column == b.declNode.location.column;
 }
 
-// Create a minimal CheckerContext for Phase 1 collection (no imports, no type checking)
 function createTempCollectContext(db: TransAmDb, modulePath: string): CheckerContext {
 	const prelude = dbPrelude(db);
-	const ctx = createContext(db.dispatchRegistry);
+	const ctx = createContextWithCache(prelude.table.identCache, db.dispatchRegistry);
 	ctx.modulePath = modulePath;
+	injectPrelude(ctx, prelude);
+	ctx.preludeCtx = prelude;
 	for (const kind of intrinsicBuiltins) {
 		const name = builtinKindName(kind);
 		const sym = lookupSymbol(prelude.table, name);
