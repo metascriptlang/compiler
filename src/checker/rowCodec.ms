@@ -980,6 +980,61 @@ function namesType(this w: RowWriter, t: Type): boolean {
 	return sym != null && w.namesSym(sym) && ownTypeHop(sym, t) >= 0;
 }
 
+export class DefinedNames {
+	keys: string[] = [];
+	syms: int32[] = [];
+	ownTypes: int32[] = [];
+	nominalTypes: int32[] = [];
+}
+
+export function ownedSymCount(this w: RowWriter): int32 {
+	let count = 0;
+	while (count < w.syms.length && !w.namesSym(w.syms[count])) count += 1;
+	return count as int32;
+}
+
+export function definedNames(this w: RowWriter): DefinedNames {
+	const out = new DefinedNames();
+	const owned = w.ownedSymCount();
+	for (let i = 0; i < owned; i += 1) {
+		const s = w.syms[i];
+		if (!hasSymbolKey(s) || isMintedAtItsUse(s)) continue;
+		const own = s.symbolType;
+		const body = own != null && own.kind == TypeKind.Ref ? own.typeReturn : null;
+		out.keys.push(symbolKey(s));
+		out.syms.push(i as int32);
+		out.ownTypes.push(own != null && own.sym == s ? w.idxType(own) : -1);
+		out.nominalTypes.push(body != null && isNominalKind(body.kind) && body.sym == s ? w.idxType(body) : -1);
+	}
+	return out;
+}
+
+export function homeDefined(this h: HomeTable, names: DefinedNames, syms: Symbol[], types: Type[]): string {
+	for (let i = 0; i < names.keys.length; i += 1) {
+		const key = names.keys[i];
+		const sym = names.syms[i];
+		const own = names.ownTypes[i];
+		const nominal = names.nominalTypes[i];
+		if (sym < 0 || sym >= syms.length || own < -1 || own >= types.length || nominal < -1 || nominal >= types.length) return key;
+		if (!h.homeSym(key, syms[sym])) return key;
+		if (own >= 0 && !h.homeType(`${key}#0`, types[own])) return `${key}#0`;
+		if (nominal >= 0 && !h.homeType(`${key}#1`, types[nominal])) return `${key}#1`;
+	}
+	return "";
+}
+
+export function forgetDefined(this h: HomeTable, names: DefinedNames, syms: Symbol[], types: Type[]): void {
+	for (let i = 0; i < names.keys.length; i += 1) {
+		const key = names.keys[i];
+		const sym = names.syms[i];
+		const own = names.ownTypes[i];
+		const nominal = names.nominalTypes[i];
+		if (sym >= 0 && sym < syms.length && h.symAt(key) == syms[sym]) h.symsByName.delete(key);
+		if (own >= 0 && own < types.length && h.typeAt(`${key}#0`) == types[own]) h.typesByName.delete(`${key}#0`);
+		if (nominal >= 0 && nominal < types.length && h.typeAt(`${key}#1`) == types[nominal]) h.typesByName.delete(`${key}#1`);
+	}
+}
+
 export class RowWriter {
 	ownPath: string = "";
 	syms: Symbol[] = [];
