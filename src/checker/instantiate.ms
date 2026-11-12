@@ -189,7 +189,8 @@ function preludeModuleDeclares(prelude: CheckerContext, modulePath: string, owne
 }
 
 function ownerBoundCtx(definingModulePath: string, ctx: CheckerContext): CheckerContext | null {
-	if (ctx.preludeCtx != null && ctx.preludeCtx.preludeModuleScopes.has(definingModulePath)) return null;
+	const prelude = ctx.preludeCtx != null ? ctx.preludeCtx! : ctx;
+	if (prelude.preludeModuleScopes.has(definingModulePath)) return null;
 	return boundModuleCtx(definingModulePath);
 }
 
