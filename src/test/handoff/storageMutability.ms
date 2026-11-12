@@ -594,6 +594,16 @@ test "an expression passed to a ref parameter is refused as a ref parameter, to 
 	assert !outBad.ok && outBad.error.contains("'put' arg 0: out parameter requires a variable, not an expression"), outBad.ok ? "accepted" : outBad.error;
 }
 
+test "a ref receiver refuses a struct or a Vec a call returns and takes the heap array a T[] call returns" {
+	const head = "struct Box { n: int32; }\nfunction bump(this ref b: Box): void { b.n += 1; }\nfunction grow(this ref arr: Vec<int32>, x: int32): void { arr.push(x); }\nfunction mkBox(): Box { return { n: 1 }; }\nfunction mkVec(): Vec<int32> { return [1]; }\nconst held: int32[] = [1];\nfunction heldArr(): int32[] { return held; }\n";
+	for (const call of ["mkBox().bump();", "mkVec().grow(2);"]) {
+		const c = compileToCWithStd(head + call + "\n");
+		assert !c.ok && c.error.contains("receiver: ref parameter requires a variable, not an expression"), c.ok ? `accepted: ${call}` : c.error;
+	}
+	const ok = compileToCWithStd(head + "heldArr().grow(2);\nconsole.log(held.length);\n");
+	assert ok.ok, ok.ok ? "" : ok.error;
+}
+
 test "a const binding of a reference type is rebound neither by an assignment nor by a ref argument" {
 	const head = "class Leaf { n: number; constructor(n: number) { this.n = n; } }\nfunction put(ref slot: Leaf, v: Leaf): void { slot = v; }\nfunction reset(ref f: () => int32): void { f = (): int32 => 0; }\n";
 	const writes = ["c = new Leaf(2);", "put(c, new Leaf(2));", "f = (): int32 => 2;", "reset(f);"];
