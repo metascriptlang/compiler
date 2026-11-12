@@ -1,0 +1,47 @@
+A class is accepted into a slot typed by another module's interface, and a cycle closes through that
+slot. The module that assigns makes the note of it, and the class that holds the slot is emitted from
+the module that declares it, so the note must reach every build in which neither is checked.
+#!FILE holder.ms
+export interface Named {
+	name: string;
+}
+export class Holder {
+	item: Named | null = null;
+}
+#!FILE ring.ms
+import { Holder } from "./holder";
+export class Ring {
+	name: string = "ring";
+	back: Holder | null = null;
+}
+export function tie(): Holder {
+	const h = new Holder();
+	const r = new Ring();
+	r.back = h;
+	h.item = r;
+	return h;
+}
+#!FILE main.ms
+import { tie } from "./ring";
+const item = tie().item;
+console.log(item != null ? item.name : "none");
+#!STEP expect: ring
+#!FILE main.ms
+import { tie } from "./ring";
+const item = tie().item;
+console.log(item != null ? `${item.name}!` : "none");
+#!STEP body-edit; expect: ring!
+#!FILE ring.ms
+import { Holder } from "./holder";
+export class Ring {
+	name: string = "loop";
+	back: Holder | null = null;
+}
+export function tie(): Holder {
+	const h = new Holder();
+	const r = new Ring();
+	r.back = h;
+	h.item = r;
+	return h;
+}
+#!STEP body-edit; expect: loop!

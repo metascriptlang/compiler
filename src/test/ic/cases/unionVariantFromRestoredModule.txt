@@ -1,0 +1,42 @@
+A union whose variants are written inline is declared in one module and its values are made in
+another; both stay unchanged while the root is edited, so the variants are known to a build that
+checked neither, and the edited root writes literals of the variants itself.
+#!FILE shape.ms
+export type Shape = { kind: "circle"; label: string; r: int32 } | { kind: "square"; label: string; side: int32 };
+export function describe(s: Shape): string {
+	if (s.kind == "circle") return `${s.label} ${s.r * s.r * 3}`;
+	return `${s.label} ${s.side * s.side}`;
+}
+#!FILE maker.ms
+import { Shape, describe } from "./shape";
+export function square(side: int32): Shape {
+	return { kind: "square", label: "s" + side.toString(), side };
+}
+export function rounds(count: int32): string {
+	const out: string[] = [];
+	for (let n = 1; n <= count; n += 1) {
+		const made: Shape = { kind: "circle", label: "c" + n.toString(), r: n };
+		out.push(describe(made));
+	}
+	out.push(describe({ kind: "square", label: "q" + count.toString(), side: count }));
+	return out.join(" ");
+}
+#!FILE main.ms
+import { describe } from "./shape";
+import { square, rounds } from "./maker";
+console.log(describe(square(3)), rounds(2));
+#!STEP expect: s3 9 c1 3 c2 12 q2 4
+#!FILE main.ms
+import { describe } from "./shape";
+import { square, rounds } from "./maker";
+console.log(`${describe(square(3))}, ${rounds(2)}`);
+#!STEP body-edit; expect: s3 9, c1 3 c2 12 q2 4
+#!FILE main.ms
+import { Shape, describe } from "./shape";
+import { square, rounds } from "./maker";
+const made: Shape[] = [{ kind: "circle", label: "m", r: 1 }, square(2)];
+for (let n = 0; n < 3; n += 1) made.push({ kind: "square", label: "k" + n.toString(), side: n });
+const words: string[] = [];
+for (const s of made) words.push(describe(s));
+console.log(words.join(","), describe({ kind: "circle", label: "x", r: 2 }), rounds(1));
+#!STEP body-edit; expect: m 3,s2 4,k0 0,k1 1,k2 4 x 12 c1 3 q1 1

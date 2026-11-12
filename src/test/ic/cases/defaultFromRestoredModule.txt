@@ -1,0 +1,45 @@
+Defaults that the declaration's check converts (a whole number into a float, an empty array literal
+into a typed array, an object literal into an interface, a closure, one that warns once at its
+declaration) sit in a module that stays
+unchanged while the module calling them is edited, so each call takes a default checked in a build
+that did not check its declaration.
+#!FILE opts.ms
+export interface Style {
+	width: int32;
+	tag: string;
+}
+const M = 6;
+export function flipped(x: int32 = ~M): int32 {
+	return x;
+}
+export function scaled(x: float64, by: float64 = 2): float64 {
+	return x * by;
+}
+export function joined(words: string[] = []): string {
+	return `${words.length}:${words.join("-")}`;
+}
+export function styled(s: Style = { width: 3, tag: "w" }): string {
+	return `${s.tag}${s.width}`;
+}
+export function mapped(n: int32, f: (v: int32) => int32 = (v: int32): int32 => v + 10): int32 {
+	return f(n);
+}
+#!FILE use.ms
+import { flipped, scaled, joined, styled, mapped } from "./opts";
+export function all(): string {
+	return `${scaled(1.5)} ${joined()} ${styled()} ${mapped(1)} ${flipped()}`;
+}
+#!FILE main.ms
+import { all } from "./use";
+console.log(all());
+#!STEP expect: 3 0: w3 11 -7
+#!FILE use.ms
+import { flipped, scaled, joined, styled, mapped } from "./opts";
+export function all(): string {
+	return `${scaled(2.5)} ${joined()} ${styled()} ${mapped(2)} ${flipped()}`;
+}
+#!STEP body-edit; expect: 5 0: w3 12 -7
+#!FILE main.ms
+import { all } from "./use";
+console.log(`${all()}.`);
+#!STEP body-edit; expect: 5 0: w3 12 -7.
