@@ -3,6 +3,7 @@ import { FieldSink, nodeFields } from "../ast/fieldspec";
 import { emptyType, wellKnownTypes, getSysType, createResult, isNominalKind } from "./types";
 import { makeSymbolState, builtinKindName, builtinKindNamed, symbolKey, symbolKeyIn, hasSymbolKey } from "./symbol";
 import { buildModuleNameRoots } from "../codegen/c/names";
+import { ctorVariantIndex } from "./ctorRoutine";
 
 // ===== Escaping =====
 // Fields are tab-separated, comma-joined lists. Escape: \\ \n \r \t , so no
@@ -960,7 +961,7 @@ function typeAt(this h: HomeTable, name: string): Type | null {
 
 function isMintedAtItsUse(s: Symbol): boolean {
 	const owner = s.ctorOwner;
-	return s.instantiatedFrom != null || (owner != null && owner.instantiatedFrom != null)
+	return s.instantiatedFrom != null || (owner != null && owner.instantiatedFrom != null) || ctorVariantIndex(s) >= 0
 		|| s.symbolKind == SymbolKind.Property || s.symbolKind == SymbolKind.EnumMember
 		|| s.symbolKind == SymbolKind.Module || s.builtinKind == BuiltinKind.ToStringMethod;
 }

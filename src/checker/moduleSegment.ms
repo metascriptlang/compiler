@@ -14,6 +14,7 @@ import { CheckerContext, ModuleExports, ExtensionRegistry, createContextWithCach
 import { decodedRoutineFlagCount } from "./symbol";
 import { wellKnownTypes, maybeCacheSize, duVariantMark, heldNoteMark, heldBySymCount } from "./types";
 import { instanceHookCount, localGenericCount, lookupModuleCtx, lookupModuleProgram } from "./instantiate";
+import { CtorRow, ctorVariantRoutines, startCtorCapture, endCtorCapture } from "./ctorRoutine";
 import { forwardTablesPending } from "./resolvePass";
 import { opMark, opCanonCount } from "../codegen/c/types";
 import { linkFlags, linkObjects } from "../utils/linkState";
@@ -138,6 +139,7 @@ const TABLES_NO_SEGMENT_CARRIES: string[] = [
 	"decoded routine flags", "the Maybe cache", "DU variants", "defaults checked at a declaration", "instance hooks",
 	"held slots", "symbols held beyond a call", "type-bound ops", "op canon keys", "link flags", "a well-known type",
 	"C tags", "the compile-time engine", "files read at compile time", "local generics", "forward type tables",
+	"constructor variants",
 ];
 
 function wellKnownShape(): int64 {
@@ -156,6 +158,7 @@ export function tableMarks(db: TransAmDb): string[] {
 		`${decodedRoutineFlagCount() + decodedRoutineFlagTextCount()}`, `${maybeCacheSize()}`, `${duVariantMark()}`, `${defaultsCount()}`, `${instanceHookCount()}`,
 		`${heldNoteMark()}`, `${heldBySymCount()}`, `${opMark()}`, `${opCanonCount()}`, `${linkFlags().size + linkObjects().size}`, `${wellKnownShape()}`,
 		`${db.exportRegistry.cTags.size}`, engineMark(), `${db.externalReads.paths.length}`, `${localGenericCount()}`, `${forwardTablesPending()}`,
+		`${ctorVariantRoutines().length}`,
 	];
 }
 
@@ -501,6 +504,7 @@ class SegmentTurn {
 	collected: int32 = 0;
 	bound: HashSet<string> = new HashSet<string>();
 	outer: DispatchRecords | null = null;
+	outerCtors: CtorRow[] | null = null;
 }
 
 export class GraphSegments {
@@ -518,6 +522,7 @@ export class GraphSegments {
 	refusals: HashMap<int32, string> = new HashMap<int32, string>();
 	checked: HashMap<string, CheckerContext> = new HashMap<string, CheckerContext>();
 	dispatch: HashMap<string, DispatchRecords> = new HashMap<string, DispatchRecords>();
+	ctors: HashMap<string, CtorRow[]> = new HashMap<string, CtorRow[]>();
 	earlyBinder: HashMap<string, string> = new HashMap<string, string>();
 	collectedBy: HashMap<string, string> = new HashMap<string, string>();
 	unreadable: HashSet<int32> = new HashSet<int32>();
@@ -574,7 +579,7 @@ export function homeLoadedBase(this s: GraphSegments, base: CheckerContext, unit
 	const homes = new HomeTable();
 	const twice = homes.homeSymbols(unitSymbols);
 	if (twice != "") {
-		s.off = "the std unit defines a name twice";
+		s.off = `the std unit defines ${twice} twice`;
 		return;
 	}
 	for (const sym of unitSymbols) s.baseSyms.add(sym);
@@ -675,6 +680,7 @@ export function beginTurn(this s: GraphSegments, path: string): void {
 	turn.collected = s.db.cache.collected;
 	for (const bound of s.db.bound.keys()) turn.bound.add(bound);
 	turn.outer = startDispatchCapture(s.db.dispatchRegistry);
+	turn.outerCtors = startCtorCapture();
 	s.turn = turn;
 }
 
@@ -683,6 +689,7 @@ export function endTurn(this s: GraphSegments, path: string, ctx: CheckerContext
 	s.turn = null;
 	if (turn == null || turn.path != path) return;
 	s.dispatch.set(path, endDispatchCapture(s.db.dispatchRegistry, turn.outer));
+	s.ctors.set(path, endCtorCapture(turn.outerCtors));
 	for (const bound of s.db.bound.keys()) {
 		if (turn.bound.has(bound)) continue;
 		if (!s.earlyBinder.has(bound)) s.earlyBinder.set(bound, path);
@@ -733,10 +740,17 @@ function writeGroup(this s: GraphSegments, group: int32, paths: string[]): strin
 		texts.push(out.text);
 		for (const sym of out.owned) owned.push(sym);
 	}
+	const ownedHere = new HashSet<Symbol>();
 	for (const sym of owned) {
 		if (s.baseSyms.has(sym)) return "a symbol row the std unit owns";
 		const other = s.owners.get(sym);
 		if (other != null && other != group) return "a symbol row an earlier segment owns";
+		ownedHere.add(sym);
+	}
+	for (const path of paths) {
+		for (const row of s.ctors.get(path) ?? []) {
+			if (!ownedHere.has(row.owner)) return "a check gave a constructor routine to a symbol outside its segments";
+		}
 	}
 	for (const sym of owned) s.owners.set(sym, group);
 	for (let i = 0; i < paths.length; i += 1) {
