@@ -2,7 +2,7 @@
 // Each case in cases/ is a sequence of edits; every step's warm build must emit the same C as a cold build
 // of the same sources, and its counts must match what the step declares. Format: cases/README.md.
 // Env: MSC=<path to msc> (default ./msc, else installed msc), IC_ONLY=<case,names> (stdUnit names the std unit check,
-// segments the replay of every case with a new process per step under MSC_SEGMENTS=1).
+// segments the replay with a new process per step under MSC_SEGMENTS=1: of the cases IC_ONLY names beside it, else of every case).
 import { execFileResult, ExecFileResult, exit, env, cwd } from "std/process";
 import { readFile, writeFile, readDir, exists, ensureDir, remove, removeAll, copyFile, chmod } from "std/fs";
 import { parseJson } from "std/serialize/json/parser";
@@ -756,7 +756,7 @@ function runSegmentsCase(name: string, steps: IcStep[], totals: SegmentTotals): 
 	return reasons;
 }
 
-function runSegmentsCheck(caseNames: string[]): string[] {
+function runSegmentsCheck(caseNames: string[], everyCase: boolean): string[] {
 	const reasons: string[] = [];
 	const totals = new SegmentTotals();
 	for (const name of caseNames) {
@@ -764,7 +764,7 @@ function runSegmentsCheck(caseNames: string[]): string[] {
 		for (const r of runSegmentsCase(name, c.steps, totals)) reasons.push(`${name.replace(".txt", "")}: ${r}`);
 	}
 	console.log(`     ${SEGMENTS_CHECK}: ${caseNames.length} cases, ${totals.steps} builds, ${totals.restored} modules restored, ${totals.written} written`);
-	if (totals.restored == 0) reasons.push("no build restored a module, so the replay compared nothing a segment produced");
+	if (everyCase && totals.restored == 0) reasons.push("no build restored a module, so the replay compared nothing a segment produced");
 	return reasons;
 }
 
@@ -822,7 +822,8 @@ if (segmentsSelected) {
 		if (e.endsWith(".txt")) all.push(e);
 	}
 	all.sort();
-	const reasons = runSegmentsCheck(all);
+	const named = names.length > 0 && only.length > 0;
+	const reasons = runSegmentsCheck(named ? names : all, !named);
 	if (reasons.length == 0) {
 		console.log(`ok   ${SEGMENTS_CHECK}`);
 	} else {

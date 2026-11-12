@@ -1,0 +1,28 @@
+An enum is declared below an import cycle, in a module the load order reaches after the cycle's first
+member, so that member's check collects the enum module's exports before the enum module is checked.
+The text of an enum member must be emitted at every step, whichever of the modules is checked again.
+#!FILE d.ms
+export enum Color { Red, Green }
+#!FILE b.ms
+import { pick } from "./a";
+export function viaB(): string {
+	return pick(1);
+}
+#!FILE a.ms
+import { viaB } from "./b";
+import { Color } from "./d";
+export function pick(n: int32): string {
+	const c = n == 0 ? Color.Red : Color.Green;
+	return `${c}`;
+}
+export function both(): string {
+	return viaB();
+}
+#!FILE main.ms
+import { both } from "./a";
+console.log(both());
+#!STEP
+#!FILE main.ms
+import { both } from "./a";
+console.log(`${both()}!`);
+#!STEP body-edit
