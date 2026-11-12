@@ -1,7 +1,7 @@
 import { Symbol, SymbolFlag, NodeFlag, SymbolKind, SymbolState, Type, TypeKind, TypeFlag, Node, NodeData, NodeKind, SourceLocation, CallingConvention, makeLoc, makeLocRange, createNodeAt, DeclKind, ExternKind, BuiltinKind, FlowNode, InlineFrame, backEdges, strongNodes, ForStmtData, ForOfStmtData, ForInStmtData, DoWhileStmtData, SwitchStmtData, InterfaceDeclData, EnumDeclData } from "../ast/node";
 import { FieldSink, nodeFields } from "../ast/fieldspec";
-import { emptyType, wellKnownTypes, getSysType, createResult } from "./types";
-import { makeSymbolState, builtinKindName, builtinKindNamed } from "./symbol";
+import { emptyType, wellKnownTypes, getSysType, createResult, isNominalKind } from "./types";
+import { makeSymbolState, builtinKindName, builtinKindNamed, symbolKey, hasSymbolKey } from "./symbol";
 
 // ===== Escaping =====
 // Fields are tab-separated, comma-joined lists. Escape: \\ \n \r \t , so no
@@ -931,28 +931,20 @@ export const NODE_FIELD_ROLES: { [K in keyof Node]-?: FieldRole } = {
 // A list whose type holds no null is refused at write when it is null.
 
 export class HomeTable {
-	symNames: HashMap<Symbol, string> = new HashMap<Symbol, string>();
-	typeNames: HashMap<Type, string> = new HashMap<Type, string>();
 	symsByName: HashMap<string, Symbol> = new HashMap<string, Symbol>();
 	typesByName: HashMap<string, Type> = new HashMap<string, Type>();
 }
 
 export function homeSym(this h: HomeTable, name: string, s: Symbol): boolean {
 	const held = h.symAt(name);
-	const named = nameOfSym(h, s);
-	if (held != null || named != null) return held == s && named == name;
-	h.symsByName.set(name, s);
-	h.symNames.set(s, name);
-	return true;
+	if (held == null) h.symsByName.set(name, s);
+	return held == null || held == s;
 }
 
 export function homeType(this h: HomeTable, name: string, t: Type): boolean {
 	const held = h.typeAt(name);
-	const named = nameOfType(h, t);
-	if (held != null || named != null) return held == t && named == name;
-	h.typesByName.set(name, t);
-	h.typeNames.set(t, name);
-	return true;
+	if (held == null) h.typesByName.set(name, t);
+	return held == null || held == t;
 }
 
 function symAt(this h: HomeTable, name: string): Symbol | null {
@@ -965,18 +957,31 @@ function typeAt(this h: HomeTable, name: string): Type | null {
 	return h.typesByName.get(name);
 }
 
-function nameOfSym(h: HomeTable | null, s: Symbol): string | null {
-	if (h == null || !h.symNames.has(s)) return null;
-	return h.symNames.get(s);
+function isMintedAtItsUse(s: Symbol): boolean {
+	const owner = s.ctorOwner;
+	return s.instantiatedFrom != null || (owner != null && owner.instantiatedFrom != null)
+		|| s.symbolKind == SymbolKind.Property || s.symbolKind == SymbolKind.EnumMember
+		|| s.symbolKind == SymbolKind.Module || s.builtinKind == BuiltinKind.ToStringMethod;
 }
 
-function nameOfType(h: HomeTable | null, t: Type): string | null {
-	if (h == null || !h.typeNames.has(t)) return null;
-	return h.typeNames.get(t);
+function ownTypeHop(sym: Symbol, t: Type): int32 {
+	const own = sym.symbolType;
+	if (own == t) return 0;
+	if (own != null && own.kind == TypeKind.Ref && own.typeReturn == t && isNominalKind(t.kind)) return 1;
+	return -1;
+}
+
+function namesSym(this w: RowWriter, s: Symbol): boolean {
+	return w.ownPath != "" && s.modulePath != w.ownPath && !isMintedAtItsUse(s) && hasSymbolKey(s);
+}
+
+function namesType(this w: RowWriter, t: Type): boolean {
+	const sym = t.sym;
+	return sym != null && w.namesSym(sym) && ownTypeHop(sym, t) >= 0;
 }
 
 export class RowWriter {
-	homes: HomeTable | null = null;
+	ownPath: string = "";
 	syms: Symbol[] = [];
 	symIdx: HashMap<Symbol, int32> = new HashMap<Symbol, int32>();
 	types: Type[] = [];
@@ -1089,7 +1094,7 @@ export function closeOver(this w: RowWriter): void {
 		if (w.symCursor < w.syms.length) {
 			const s = w.syms[w.symCursor];
 			w.symCursor += 1;
-			if (nameOfSym(w.homes, s) != null) continue;
+			if (w.namesSym(s)) continue;
 			w.enqType(s.symbolType);
 			for (const tp of s.typeParams) w.enqType(tp);
 			for (const t of s.instanceArgs ?? []) w.enqType(t);
@@ -1139,7 +1144,7 @@ export function closeOver(this w: RowWriter): void {
 		}
 		const t = w.types[w.typeCursor];
 		w.typeCursor += 1;
-		if (nameOfType(w.homes, t) != null) continue;
+		if (w.namesType(t)) continue;
 		if (t.typeChildren != null) {
 			for (const c of t.typeChildren) w.enqType(c);
 		}
@@ -1154,18 +1159,18 @@ export function closeOver(this w: RowWriter): void {
 		w.enqSym(t.sym, false);
 		for (const op of t.attachedOps) w.enqSym(op, false);
 	}
-	if (w.homes != null) w.namedLast();
+	if (w.ownPath != "") w.namedLast();
 }
 
 function namedLast(this w: RowWriter): void {
 	const syms: Symbol[] = [];
-	for (const s of w.syms) { if (nameOfSym(w.homes, s) == null) syms.push(s); }
-	for (const s of w.syms) { if (nameOfSym(w.homes, s) != null) syms.push(s); }
+	for (const s of w.syms) { if (!w.namesSym(s)) syms.push(s); }
+	for (const s of w.syms) { if (w.namesSym(s)) syms.push(s); }
 	for (let i = 0; i < syms.length; i += 1) w.symIdx.set(syms[i], i as int32);
 	w.syms = syms;
 	const types: Type[] = [];
-	for (const t of w.types) { if (nameOfType(w.homes, t) == null) types.push(t); }
-	for (const t of w.types) { if (nameOfType(w.homes, t) != null) types.push(t); }
+	for (const t of w.types) { if (!w.namesType(t)) types.push(t); }
+	for (const t of w.types) { if (w.namesType(t)) types.push(t); }
 	for (let i = 0; i < types.length; i += 1) w.typeIdx.set(types[i], i as int32);
 	w.types = types;
 }
@@ -1176,9 +1181,9 @@ export function emitObjectRows(this w: RowWriter, lines: string[]): void {
 	for (let k = 0; k < known.length; k += 1) wellKnown.set(known[k], k as int32);
 	for (let i = 0; i < w.types.length; i += 1) {
 		const t = w.types[i];
-		const typeName = nameOfType(w.homes, t);
-		if (typeName != null) {
-			lines.push(`L\t${i}\t${escapeP(typeName)}`);
+		const named = t.sym;
+		if (named != null && w.namesType(t)) {
+			lines.push(`L\t${i}\t${escapeP(`${symbolKey(named)}#${ownTypeHop(named, t)}`)}`);
 			continue;
 		}
 		const nullList = t.typeNames == null ? "typeNames" : t.typeChildren == null ? "typeChildren" : t.attachedOps == null ? "attachedOps" : "";
@@ -1207,9 +1212,8 @@ export function emitObjectRows(this w: RowWriter, lines: string[]): void {
 
 	for (let i = 0; i < w.syms.length; i += 1) {
 		const s = w.syms[i];
-		const symName = nameOfSym(w.homes, s);
-		if (symName != null) {
-			lines.push(`Q\t${i}\t${escapeP(symName)}`);
+		if (w.namesSym(s)) {
+			lines.push(`Q\t${i}\t${escapeP(symbolKey(s))}`);
 			continue;
 		}
 		const nullList = symbolNullList(s);
@@ -1244,6 +1248,8 @@ function wellKnownIndex(known: HashMap<Type, int32>, t: Type): int32 {
 export class RowReader {
 	homes: HomeTable | null = null;
 	missing: string = "";
+	typeNames: string[] = [];
+	symNames: string[] = [];
 	types: Type[] = [];
 	syms: Symbol[] = [];
 	nodes: Node[] = [];
@@ -1292,23 +1298,15 @@ export class RowReader {
 
 export function readObjectRow(this a: RowReader, tag: int32, rd: PackReader): boolean {
 	if (tag == 76 || tag == 81) {
-		const homes = a.homes;
-		if (homes == null) return false;
+		if (a.homes == null) return false;
 		rd.skip();
-		const name = unescapeP(rd.str());
+		const names = tag == 76 ? a.typeNames : a.symNames;
+		names.push(unescapeP(rd.str()));
 		rd.endRow();
-		const t = tag == 76 ? homes.typeAt(name) : null;
-		const s = tag == 81 ? homes.symAt(name) : null;
-		if (t != null) a.types.push(t);
-		else if (s != null) a.syms.push(s);
-		else {
-			a.missing = name;
-			rd.bad = true;
-		}
 		return true;
 	}
 	if (tag == 84) {
-		if (a.types.length != a.typeWellKnown.length) rd.bad = true;
+		if (a.typeNames.length != 0) rd.bad = true;
 		rd.skip();
 		const t = emptyType();
 		t.kind = rd.int() as int32 as TypeKind;
@@ -1367,7 +1365,7 @@ export function readObjectRow(this a: RowReader, tag: int32, rd: PackReader): bo
 		return true;
 	}
 	if (tag == 83) {
-		if (a.syms.length != a.symTypeIdx.length) rd.bad = true;
+		if (a.symNames.length != 0) rd.bad = true;
 		rd.skip();
 		const kind = rd.int() as int32 as SymbolKind;
 		const state = rd.int() as int32 as SymbolState;
@@ -1429,7 +1427,28 @@ function badRef(k: int32, count: int32): boolean {
 	return k < -1 || k >= count;
 }
 
+function resolveNames(this a: RowReader, homes: HomeTable): boolean {
+	for (const name of a.typeNames) {
+		const t = homes.typeAt(name);
+		if (t == null) {
+			a.missing = name;
+			return false;
+		}
+		a.types.push(t);
+	}
+	for (const name of a.symNames) {
+		const s = homes.symAt(name);
+		if (s == null) {
+			a.missing = name;
+			return false;
+		}
+		a.syms.push(s);
+	}
+	return true;
+}
+
 export function linkTypesAndSymbols(this a: RowReader): boolean {
+	if (a.homes != null && !a.resolveNames(a.homes)) return false;
 	const types = a.types;
 	const syms = a.syms;
 	const nodes = a.nodes;
@@ -1556,92 +1575,166 @@ function roundtripRows(w: RowWriter): RowReader | null {
 	return readLines(writtenLines(w), r) ? r : null;
 }
 
+const LIB = "/lib.ms";
+const APP = "/app.ms";
+
 class HomedPair {
-	homes: HomeTable = new HomeTable();
 	far: Symbol = makeSymbolState("Far", SymbolKind.Class, null, false, SymbolState.Checked);
 	farDecl: Node = createNodeAt(NodeKind.Identifier, { name: "Far" } as NodeData, makeLoc(1, 1));
-	farType: Type = emptyType();
+	farBody: Type = emptyType();
 	behindFar: Type = emptyType();
 	near: Symbol = makeSymbolState("near", SymbolKind.Function, null, false, SymbolState.Checked);
 	w: RowWriter = new RowWriter();
 }
 
-const FAR_KEY = "Far.0./lib.ms";
-const FAR_TYPE_NAME = "Far@/lib.ms";
-
 function homedPair(): HomedPair {
 	const p = new HomedPair();
+	const farRef = emptyType();
+	farRef.kind = TypeKind.Ref;
+	farRef.typeReturn = p.farBody;
+	farRef.sym = p.far;
+	p.far.modulePath = LIB;
 	p.far.declNode = p.farDecl;
-	p.farType.kind = TypeKind.Struct;
-	p.farType.typeName = "Far";
+	p.far.symbolType = farRef;
+	p.farBody.kind = TypeKind.Struct;
+	p.farBody.typeName = "Far";
+	p.farBody.sym = p.far;
 	p.behindFar.kind = TypeKind.Array;
-	p.farType.typeReturn = p.behindFar;
+	p.farBody.typeChildren = [p.behindFar];
 	const nearType = emptyType();
 	nearType.kind = TypeKind.Ref;
-	nearType.typeReturn = p.farType;
+	nearType.typeReturn = p.farBody;
+	p.near.modulePath = APP;
 	p.near.symbolType = nearType;
-	p.near.ctorOwner = p.far;
-	p.w.homes = p.homes;
+	p.near.staticOwner = p.far;
+	p.w.ownPath = APP;
 	p.w.enqSym(p.far, false);
-	p.w.enqType(p.farType);
+	p.w.enqType(p.farBody);
 	p.w.enqSym(p.near, true);
 	return p;
 }
 
-test "rowCodec: a symbol and a type the home table names are written as names and read back as the table's objects" {
+function farBodyName(p: HomedPair): string {
+	return `${symbolKey(p.far)}#1`;
+}
+
+function homesOf(p: HomedPair): HomeTable {
+	const homes = new HomeTable();
+	homes.homeSym(symbolKey(p.far), p.far);
+	homes.homeType(farBodyName(p), p.farBody);
+	return homes;
+}
+
+function rowsTagged(lines: string[], tag: string): int32 {
+	let count = 0;
+	for (const line of lines) {
+		if (line.startsWith(`${tag}\t`)) count += 1;
+	}
+	return count;
+}
+
+test "rowCodec: a writer bounded at a module writes another module's symbol and its own type as names, read back as the table's objects" {
 	const p = homedPair();
-	assert p.homes.homeSym(FAR_KEY, p.far) && p.homes.homeType(FAR_TYPE_NAME, p.farType);
-	const r = new RowReader();
-	r.homes = p.homes;
-	assert readLines(writtenLines(p.w), r);
+	const lines = writtenLines(p.w);
+	assert rowsTagged(lines, "Q") == 1 && rowsTagged(lines, "L") == 1 && rowsTagged(lines, "S") == 1;
 	assert p.w.nodes.length == 0 && p.w.idxType(p.behindFar) == -1;
+	const r = new RowReader();
+	r.homes = homesOf(p);
+	assert readLines(lines, r);
 	const got = r.syms[p.w.idxSym(p.near)];
-	assert got != p.near && got.ctorOwner == p.far;
-	assert got.symbolType != p.near.symbolType && got.symbolType.typeReturn == p.farType;
-	assert p.far.declNode != null && p.farType.typeReturn == p.behindFar;
+	assert got != p.near && got.staticOwner == p.far;
+	assert got.symbolType != p.near.symbolType && got.symbolType.typeReturn == p.farBody;
+	assert p.far.declNode != null && p.farBody.typeChildren[0] == p.behindFar;
+}
+
+test "rowCodec: a type is a name only as a named symbol's own type or the nominal type its reference wraps" {
+	const p = homedPair();
+	const about = emptyType();
+	about.kind = TypeKind.Array;
+	about.sym = p.far;
+	about.typeReturn = p.far.symbolType;
+	p.w.enqType(about);
+	const lines = writtenLines(p.w);
+	assert rowsTagged(lines, "L") == 2 && rowsTagged(lines, "T") == 2;
+	assert lines.includes(`L\t${p.w.idxType(p.far.symbolType)}\t${escapeP(`${symbolKey(p.far)}#0`)}`);
+}
+
+function writtenAsRow(s: Symbol, ownPath: string): boolean {
+	const w = new RowWriter();
+	w.ownPath = ownPath;
+	w.enqSym(s, false);
+	return rowsTagged(writtenLines(w), "Q") == 0;
+}
+
+function libSymbol(kind: SymbolKind): Symbol {
+	const s = makeSymbolState("made", kind, null, false, SymbolState.Checked);
+	s.modulePath = LIB;
+	return s;
+}
+
+test "rowCodec: a symbol minted at its use, a keyless one and the writer's own are rows; an unbounded writer names nothing" {
+	const declared = libSymbol(SymbolKind.Function);
+	assert !writtenAsRow(declared, APP) && writtenAsRow(declared, LIB) && writtenAsRow(declared, "");
+	const generic = makeSymbolState("generic", SymbolKind.Function, null, false, SymbolState.Checked);
+	const instance = libSymbol(SymbolKind.Class);
+	instance.instantiatedFrom = generic;
+	const instanceInit = libSymbol(SymbolKind.Function);
+	instanceInit.ctorOwner = instance;
+	const text = libSymbol(SymbolKind.Method);
+	text.builtinKind = BuiltinKind.ToStringMethod;
+	assert writtenAsRow(instance, APP) && writtenAsRow(instanceInit, APP) && writtenAsRow(text, APP);
+	assert writtenAsRow(libSymbol(SymbolKind.Property), APP) && writtenAsRow(libSymbol(SymbolKind.EnumMember), APP);
+	assert writtenAsRow(libSymbol(SymbolKind.Module), APP) && writtenAsRow(libSymbol(SymbolKind.Parameter), APP);
 }
 
 test "rowCodec: a name the reader's table does not hold fails the read and is reported" {
-	const bySym = homedPair();
-	assert bySym.homes.homeSym(FAR_KEY, bySym.far);
-	const symReader = new RowReader();
-	symReader.homes = new HomeTable();
-	assert !readLines(writtenLines(bySym.w), symReader) && symReader.missing == FAR_KEY;
-	const byType = homedPair();
-	assert byType.homes.homeType(FAR_TYPE_NAME, byType.farType);
-	const typeReader = new RowReader();
-	typeReader.homes = new HomeTable();
-	assert !readLines(writtenLines(byType.w), typeReader) && typeReader.missing == FAR_TYPE_NAME;
+	const p = homedPair();
+	const lines = writtenLines(p.w);
+	const none = new RowReader();
+	none.homes = new HomeTable();
+	assert !readLines(lines, none) && none.missing == farBodyName(p);
+	const typeOnly = new RowReader();
+	typeOnly.homes = new HomeTable();
+	assert typeOnly.homes.homeType(farBodyName(p), p.farBody);
+	assert !readLines(lines, typeOnly) && typeOnly.missing == symbolKey(p.far);
+}
+
+test "rowCodec: names resolve when the rows link, after a table filled once every row is read" {
+	const p = homedPair();
+	const r = new RowReader();
+	const homes = new HomeTable();
+	r.homes = homes;
+	const rd = new PackReader(writtenLines(p.w).join("\n"));
+	for (let tag = rd.startRow(); tag >= 0; tag = rd.startRow()) assert r.readObjectRow(tag, rd) && !rd.bad;
+	assert homes.homeSym(symbolKey(p.far), p.far) && homes.homeType(farBodyName(p), p.farBody);
+	assert r.linkTypesAndSymbols() && r.linkNodes(rd);
+	assert r.syms[p.w.idxSym(p.near)].staticOwner == p.far;
 }
 
 test "rowCodec: a reader with no home table takes no name row" {
 	const p = homedPair();
-	assert p.homes.homeSym(FAR_KEY, p.far);
 	const r = new RowReader();
 	assert !readLines(writtenLines(p.w), r) && r.missing == "";
 }
 
 test "rowCodec: a row the writer owns after a name row is a failed read" {
 	const p = homedPair();
-	assert p.homes.homeSym(FAR_KEY, p.far);
 	const lines = writtenLines(p.w);
 	const nameRow = lines.pop();
 	assert nameRow != null && nameRow.startsWith("Q\t");
 	const r = new RowReader();
-	r.homes = p.homes;
+	r.homes = homesOf(p);
 	assert !readLines([nameRow, ...lines], r);
 }
 
-test "rowCodec: the home table refuses a name another object holds and an object under a second name" {
+test "rowCodec: the home table refuses a name another object holds" {
 	const homes = new HomeTable();
 	const first = makeSymbolState("a", SymbolKind.Function, null, false, SymbolState.Checked);
 	const second = makeSymbolState("a", SymbolKind.Function, null, false, SymbolState.Checked);
-	assert homes.homeSym("a.0./m.ms", first) && homes.homeSym("a.0./m.ms", first);
-	assert !homes.homeSym("a.0./m.ms", second) && !homes.homeSym("a.1./m.ms", first);
+	assert homes.homeSym("a.0./m.ms", first) && homes.homeSym("a.0./m.ms", first) && !homes.homeSym("a.0./m.ms", second);
 	const t = emptyType();
 	const u = emptyType();
-	assert homes.homeType("t@/m.ms", t) && homes.homeType("t@/m.ms", t);
-	assert !homes.homeType("t@/m.ms", u) && !homes.homeType("u@/m.ms", t);
+	assert homes.homeType("a.0./m.ms#0", t) && homes.homeType("a.0./m.ms#0", t) && !homes.homeType("a.0./m.ms#0", u);
 }
 
 test "rowCodec: a symbol keeps its field decorators, meta entries and nonisolated fields" {
