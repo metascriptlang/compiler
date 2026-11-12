@@ -1,7 +1,8 @@
 // Incremental-compilation oracle: msc run --target=raiser src/test/ic/run.ms, from the recompiler root.
 // Each case in cases/ is a sequence of edits; every step's warm build must emit the same C as a cold build
 // of the same sources, and its counts must match what the step declares. Format: cases/README.md.
-// Env: MSC=<path to msc> (default ./msc, else installed msc), IC_ONLY=<case,names> (stdUnit names the std unit check).
+// Env: MSC=<path to msc> (default ./msc, else installed msc), IC_ONLY=<case,names> (stdUnit names the std unit check,
+// segments the replay of every case with a new process per step under MSC_SEGMENTS=1).
 import { execFileResult, ExecFileResult, exit, env, cwd } from "std/process";
 import { readFile, writeFile, readDir, exists, ensureDir, remove, removeAll, copyFile, chmod } from "std/fs";
 import { parseJson } from "std/serialize/json/parser";
@@ -683,6 +684,90 @@ function runStdUnitCheck(): string[] {
 	return reasons;
 }
 
+const SEGMENTS_CHECK = "segments";
+
+class SegmentTotals {
+	steps: int32 = 0;
+	restored: int32 = 0;
+	written: int32 = 0;
+}
+
+function segmentCount(log: string, field: string): int32 {
+	const line = lineWith(log, "segments:");
+	const at = line.indexOf(`${field}=`);
+	if (at < 0) return 0;
+	let end = at + field.length + 1;
+	while (end < line.length && isDigits(line.charAt(end))) end += 1;
+	return parseInt(line.slice(at + field.length + 1, end)) as int32;
+}
+
+function runSegmentsCase(name: string, steps: IcStep[], totals: SegmentTotals): string[] {
+	const reasons: string[] = [];
+	const dir = `${TMP}/${SEGMENTS_CHECK}/${name.replace(".txt", "")}`;
+	removeAll(dir);
+	const work = `${dir}/work`;
+	ensureDir(work);
+	const debug = `${work}/out/debug`;
+	const everWritten = new HashSet<string>();
+	for (const s of steps) for (const f of s.writes.keys()) everWritten.add(f);
+	const state = new HashMap<string, string>();
+	for (let k = 0; k < steps.length; k += 1) {
+		const step = steps[k];
+		const where = `step ${k + 1} (line ${step.line})`;
+		for (const [f, text] of step.writes) state.set(f, text);
+		materialize(work, state, everWritten);
+		for (const f of cFilesIn(debug)) remove(`${debug}/${f}`);
+		env.delete("MSC_NO_GLOBAL_CACHE");
+		env.set("MSC_GLOBAL_CACHE_DIR", `${dir}/globalCache`);
+		env.set("MSC_SEGMENTS", "1");
+		env.set("MSC_CACHE_DIR", `${dir}/segmentCache${k}`);
+		const warm = execFileResult(MSC, ["build", "main.ms", "--hcr", "--emit=c", "--time"], work);
+		env.delete("MSC_SEGMENTS");
+		env.delete("MSC_GLOBAL_CACHE_DIR");
+		env.set("MSC_NO_GLOBAL_CACHE", "1");
+		const warmFiles = cFilesIn(debug);
+		for (const f of warmFiles) {
+			put(`${dir}/segments${k}/${f}`, read(`${debug}/${f}`));
+			remove(`${debug}/${f}`);
+		}
+		env.set("MSC_CACHE_DIR", `${dir}/coldCache${k}`);
+		const cold = execFileResult(MSC, ["build", "main.ms", "--hcr", "--emit=c"], work);
+		totals.steps += 1;
+		totals.restored += segmentCount(both(warm), "restored");
+		totals.written += segmentCount(both(warm), "written");
+		const warmKeys = renderedDiagnostics(both(warm));
+		const coldKeys = renderedDiagnostics(both(cold));
+		if (warmKeys.join("\n") != coldKeys.join("\n")) reasons.push(`${where}: diagnostics differ from a cold build:\nwith segments:\n${warmKeys.join("\n")}\ncold:\n${coldKeys.join("\n")}`);
+		if (succeeded(warm) != succeeded(cold)) {
+			reasons.push(`${where}: the build with segments ${succeeded(warm) ? "passed" : "failed"}, the cold build ${succeeded(cold) ? "passed" : "failed"}:\n${both(warm)}`);
+			continue;
+		}
+		if (!succeeded(cold)) {
+			if (!step.attrs.has("fails")) reasons.push(`${where}: the cold build failed:\n${both(cold)}`);
+			continue;
+		}
+		const coldFiles = cFilesIn(debug);
+		if (coldFiles.length == 0) reasons.push(`${where}: the cold build wrote no C to ${debug}, so nothing was compared`);
+		if (warmFiles.join(",") != coldFiles.join(",")) reasons.push(`${where}: with segments the build emitted [${warmFiles.join(", ")}], cold [${coldFiles.join(", ")}]`);
+		for (const f of coldFiles) {
+			if (warmFiles.includes(f) && read(`${dir}/segments${k}/${f}`) != read(`${debug}/${f}`)) reasons.push(`${where}: ${f} differs from a cold build (diff ${dir}/segments${k}/${f} ${debug}/${f}); ${lineWith(both(warm), "segments:")}`);
+		}
+	}
+	return reasons;
+}
+
+function runSegmentsCheck(caseNames: string[]): string[] {
+	const reasons: string[] = [];
+	const totals = new SegmentTotals();
+	for (const name of caseNames) {
+		const c = parseCase(`${CASES}/${name}`);
+		for (const r of runSegmentsCase(name, c.steps, totals)) reasons.push(`${name.replace(".txt", "")}: ${r}`);
+	}
+	console.log(`     ${SEGMENTS_CHECK}: ${caseNames.length} cases, ${totals.steps} builds, ${totals.restored} modules restored, ${totals.written} written`);
+	if (totals.restored == 0) reasons.push("no build restored a module, so the replay compared nothing a segment produced");
+	return reasons;
+}
+
 const only = env.get("IC_ONLY") == "" ? [] as string[] : env.get("IC_ONLY").split(",");
 const names: string[] = [];
 for (const e of readDir(CASES)) {
@@ -692,7 +777,8 @@ for (const e of readDir(CASES)) {
 }
 names.sort();
 const unitSelected = only.length == 0 || only.includes(STD_UNIT_CHECK);
-const checks = names.length + (unitSelected ? 1 : 0);
+const segmentsSelected = only.length == 0 || only.includes(SEGMENTS_CHECK);
+const checks = names.length + (unitSelected ? 1 : 0) + (segmentsSelected ? 1 : 0);
 if (only.length > 0 && checks != only.length) {
 	console.log(`FAIL icRunner: IC_ONLY names ${only.length} case(s), ${checks} found`);
 	exit(1);
@@ -728,6 +814,20 @@ if (unitSelected) {
 	} else {
 		failed += 1;
 		for (const r of reasons) console.log(`FAIL ${STD_UNIT_CHECK}: ${r}`);
+	}
+}
+if (segmentsSelected) {
+	const all: string[] = [];
+	for (const e of readDir(CASES)) {
+		if (e.endsWith(".txt")) all.push(e);
+	}
+	all.sort();
+	const reasons = runSegmentsCheck(all);
+	if (reasons.length == 0) {
+		console.log(`ok   ${SEGMENTS_CHECK}`);
+	} else {
+		failed += 1;
+		for (const r of reasons) console.log(`FAIL ${SEGMENTS_CHECK}: ${r}`);
 	}
 }
 console.log(`ic: ${checks - failed - expected} passed, ${expected} expected red, ${failed} failed`);
