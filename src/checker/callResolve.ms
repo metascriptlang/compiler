@@ -3054,11 +3054,12 @@ function reportRefArgWrite(ctx: CheckerContext, lvArg: Node, paramType: Type): v
 
 function reportArrayReceiverWrite(ctx: CheckerContext, me: MemberExprData, recvFormal: Type): void {
 	if (recvFormal.kind == TypeKind.Var) {
+		if ((skipModifier(recvFormal) ?? recvFormal).kind == TypeKind.Array && passesArrayPayload(me.object)) return;
 		if (!isLocation(me.object)) {
 			addError(ctx, "'" + me.property + "' receiver: " + (isOutParam(recvFormal) ? "out" : "ref") + " parameter requires a variable, not an expression", me.object.location.line, me.object.location.column);
 			return;
 		}
-		if ((skipModifier(recvFormal) ?? recvFormal).kind != TypeKind.Array || !passesArrayPayload(me.object)) reportRefArgWrite(ctx, me.object, recvFormal);
+		reportRefArgWrite(ctx, me.object, recvFormal);
 		return;
 	}
 	const formal = skipModifier(recvFormal) ?? recvFormal;
