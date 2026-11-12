@@ -4,15 +4,15 @@ import { MapEntry, createMapProvider, loadModuleGraph } from "../module/loader";
 import { escapeP, startRow, closeOver, emitObjectRows, readObjectRow, linkTypesAndSymbols, linkNodes, HomeTable, DefinedNames, ownedSymCount, definedNames, homeDefined, homeSymbols, forgetDefined } from "./rowCodec";
 import {
 	UnitOut, UnitIn, StdUnitInput, StdUnitModule,
-	fail, begin, end, putInt, putBool, putText, putTexts, putIntList, putSym, addExt, extRef, identRef,
+	fail, begin, end, putInt, putBool, putText, putTexts, putIntList, putSym, putType, addExt, extRef, identRef,
 	putExtensionMethods, putModuleExports, putModuleRecord, putContext,
-	miss, row, close, getI32, getCount, getBool, getText, getTexts, getIntList, getSym, extAt, identAt,
+	miss, row, close, getI32, getCount, getBool, getText, getTexts, getIntList, getSym, getType, extAt, identAt,
 	readExtensionMethods, readModuleExports, readModuleRecord, readContext,
 	engineMark, publishRows,
 } from "./stdUnit";
 import { CheckerContext, ModuleExports, ExtensionRegistry, createContextWithCache, registerExtension, updateModuleExports, dispatchRecordMethod, startDispatchCapture, endDispatchCapture, moduleItemId, moduleItemPaths, errorCount, defaultsCount, decodedRoutineFlagTextCount } from "./context";
 import { decodedRoutineFlagCount } from "./symbol";
-import { wellKnownTypes, maybeCacheSize, duVariantMark, heldNoteMark, heldBySymCount } from "./types";
+import { wellKnownTypes, maybeCacheSize, duVariantMark, HeldNote, heldNoteMark, heldNotesFrom, replayHeldNotes } from "./types";
 import { instanceHookCount, localGenericCount, lookupModuleCtx, lookupModuleProgram } from "./instantiate";
 import { CtorRow, ctorVariantRoutines, startCtorCapture, endCtorCapture } from "./ctorRoutine";
 import { forwardTablesPending } from "./resolvePass";
@@ -137,7 +137,7 @@ export function segmentGroups(graph: ModuleGraph, baseKey: string): SegmentGroup
 
 const TABLES_NO_SEGMENT_CARRIES: string[] = [
 	"decoded routine flags", "the Maybe cache", "DU variants", "defaults checked at a declaration", "instance hooks",
-	"held slots", "symbols held beyond a call", "link flags", "a well-known type",
+	"link flags", "a well-known type",
 	"C tags", "the compile-time engine", "files read at compile time", "local generics", "forward type tables",
 	"constructor variants",
 ];
@@ -156,7 +156,7 @@ function wellKnownShape(): int64 {
 export function tableMarks(db: TransAmDb): string[] {
 	return [
 		`${decodedRoutineFlagCount() + decodedRoutineFlagTextCount()}`, `${maybeCacheSize()}`, `${duVariantMark()}`, `${defaultsCount()}`, `${instanceHookCount()}`,
-		`${heldNoteMark()}`, `${heldBySymCount()}`, `${linkFlags().size + linkObjects().size}`, `${wellKnownShape()}`,
+		`${linkFlags().size + linkObjects().size}`, `${wellKnownShape()}`,
 		`${db.exportRegistry.cTags.size}`, engineMark(), `${db.externalReads.paths.length}`, `${localGenericCount()}`, `${forwardTablesPending()}`,
 		`${ctorVariantRoutines().length}`,
 	];
@@ -178,6 +178,29 @@ function segmentHeader(keyText: string): string {
 export class WindowRecords {
 	dispatch: DispatchRecords = { classSyms: [], methodNames: [], methodSyms: [] };
 	ops: KeyedOp[] = [];
+	held: HeldNote[] = [];
+}
+
+export class WindowOpen {
+	dispatch: DispatchRecords | null = null;
+	ops: int32 = 0;
+	held: int32 = 0;
+}
+
+export function openWindow(db: TransAmDb): WindowOpen {
+	const w = new WindowOpen();
+	w.dispatch = startDispatchCapture(db.dispatchRegistry);
+	w.ops = opMark();
+	w.held = heldNoteMark();
+	return w;
+}
+
+export function closeWindow(db: TransAmDb, w: WindowOpen): WindowRecords {
+	const records = new WindowRecords();
+	records.dispatch = endDispatchCapture(db.dispatchRegistry, w.dispatch);
+	records.ops = opsFrom(w.ops);
+	records.held = heldNotesFrom(w.held);
+	return records;
 }
 
 export class SegmentWritten {
@@ -254,6 +277,13 @@ function putSegment(o: UnitOut, u: StdUnitInput, m: StdUnitModule, reg: Extensio
 		o.putText(op.key);
 		o.putSym(op.sym);
 		o.putBool(op.canon);
+	}
+	o.end();
+	o.begin("H");
+	o.putInt(records.held.length);
+	for (const note of records.held) {
+		o.putType(note.slot);
+		o.putType(note.held);
 	}
 	o.end();
 	putContext(o, m.ctx, false, u);
@@ -462,6 +492,16 @@ function readLinked(seg: SegmentIn, db: TransAmDb, graph: ModuleGraph, base: Che
 		}
 		u.close();
 	}
+	if (u.problem == "" && u.row("H")) {
+		const n = u.getCount();
+		for (let i = 0; i < n && u.problem == ""; i += 1) {
+			const slot = u.getType();
+			const held = u.getType();
+			if (slot == null || held == null) u.miss("a held-slot note names no type");
+			else records.held.push({ slot, held });
+		}
+		u.close();
+	}
 	if (u.problem != "" || exports == null || m == null) return null;
 	const mod = findModule(graph, m.path);
 	if (mod == null || exports.modulePath != m.path) {
@@ -508,6 +548,7 @@ export function restoreSegment(read: SegmentRead, db: TransAmDb): void {
 		dispatchRecordMethod(db.dispatchRegistry, dispatch.classSyms[i], dispatch.methodNames[i], dispatch.methodSyms[i]);
 	}
 	replayOps(read.records.ops);
+	replayHeldNotes(read.records.held);
 	dbRestoreCheck(db, m.path, m.ctx, m.program, m.record);
 }
 
@@ -532,8 +573,7 @@ class SegmentTurn {
 	contexts: int32 = 0;
 	collected: int32 = 0;
 	bound: HashSet<string> = new HashSet<string>();
-	outer: DispatchRecords | null = null;
-	ops: int32 = 0;
+	window: WindowOpen = new WindowOpen();
 	outerCtors: CtorRow[] | null = null;
 }
 
@@ -709,8 +749,7 @@ export function beginTurn(this s: GraphSegments, path: string): void {
 	turn.contexts = s.db.contexts.size as int32;
 	turn.collected = s.db.cache.collected;
 	for (const bound of s.db.bound.keys()) turn.bound.add(bound);
-	turn.outer = startDispatchCapture(s.db.dispatchRegistry);
-	turn.ops = opMark();
+	turn.window = openWindow(s.db);
 	turn.outerCtors = startCtorCapture();
 	s.turn = turn;
 }
@@ -719,10 +758,7 @@ export function endTurn(this s: GraphSegments, path: string, ctx: CheckerContext
 	const turn = s.turn;
 	s.turn = null;
 	if (turn == null || turn.path != path) return;
-	const records = new WindowRecords();
-	records.dispatch = endDispatchCapture(s.db.dispatchRegistry, turn.outer);
-	records.ops = opsFrom(turn.ops);
-	s.records.set(path, records);
+	s.records.set(path, closeWindow(s.db, turn.window));
 	s.ctors.set(path, endCtorCapture(turn.outerCtors));
 	for (const bound of s.db.bound.keys()) {
 		if (turn.bound.has(bound)) continue;
@@ -908,13 +944,9 @@ class CheckedPair {
 
 function checkOf(p: CheckedPair, path: string): CheckerContext {
 	const before = tableMarks(p.db);
-	const outer = startDispatchCapture(p.db.dispatchRegistry);
-	const ops = opMark();
+	const window = openWindow(p.db);
 	const ctx = dbTypeCheck(p.db, path);
-	const records = new WindowRecords();
-	records.dispatch = endDispatchCapture(p.db.dispatchRegistry, outer);
-	records.ops = opsFrom(ops);
-	p.records.set(path, records);
+	p.records.set(path, closeWindow(p.db, window));
 	if (p.moved == "") p.moved = movedTable(before, tableMarks(p.db));
 	if (ctx == null || errorCount(ctx) != 0) throw new Error(`${path} did not check clean`);
 	return ctx;
