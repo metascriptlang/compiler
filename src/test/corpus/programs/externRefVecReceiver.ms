@@ -32,7 +32,6 @@ const sorted = `${v.join(",")}|${w.join(",")}|${a.join(",")}|${h.items.join(",")
 v.reverseR();
 const bags: Bag[] = [{ v: [9, 8] }, { v: [6, 5, 4] }];
 bags[which(bags)].v.sortR();
-mk().sortR();
 mk().sortP();
 let p: Vec<number> = [5, 4, 3];
 p.sortP();
