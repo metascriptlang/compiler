@@ -16,7 +16,7 @@ import { wellKnownTypes, maybeCacheSize, duVariantMark, heldNoteMark, heldBySymC
 import { instanceHookCount, localGenericCount, lookupModuleCtx, lookupModuleProgram } from "./instantiate";
 import { CtorRow, ctorVariantRoutines, startCtorCapture, endCtorCapture } from "./ctorRoutine";
 import { forwardTablesPending } from "./resolvePass";
-import { opMark, opCanonCount } from "../codegen/c/types";
+import { KeyedOp, opMark, opsFrom, replayOps, opByKey, isTypeBoundOp } from "../codegen/c/types";
 import { linkFlags, linkObjects } from "../utils/linkState";
 import { DispatchRecords } from "./dispatchRegistry";
 import { getIdentId } from "./idents";
@@ -137,7 +137,7 @@ export function segmentGroups(graph: ModuleGraph, baseKey: string): SegmentGroup
 
 const TABLES_NO_SEGMENT_CARRIES: string[] = [
 	"decoded routine flags", "the Maybe cache", "DU variants", "defaults checked at a declaration", "instance hooks",
-	"held slots", "symbols held beyond a call", "type-bound ops", "op canon keys", "link flags", "a well-known type",
+	"held slots", "symbols held beyond a call", "link flags", "a well-known type",
 	"C tags", "the compile-time engine", "files read at compile time", "local generics", "forward type tables",
 	"constructor variants",
 ];
@@ -156,7 +156,7 @@ function wellKnownShape(): int64 {
 export function tableMarks(db: TransAmDb): string[] {
 	return [
 		`${decodedRoutineFlagCount() + decodedRoutineFlagTextCount()}`, `${maybeCacheSize()}`, `${duVariantMark()}`, `${defaultsCount()}`, `${instanceHookCount()}`,
-		`${heldNoteMark()}`, `${heldBySymCount()}`, `${opMark()}`, `${opCanonCount()}`, `${linkFlags().size + linkObjects().size}`, `${wellKnownShape()}`,
+		`${heldNoteMark()}`, `${heldBySymCount()}`, `${linkFlags().size + linkObjects().size}`, `${wellKnownShape()}`,
 		`${db.exportRegistry.cTags.size}`, engineMark(), `${db.externalReads.paths.length}`, `${localGenericCount()}`, `${forwardTablesPending()}`,
 		`${ctorVariantRoutines().length}`,
 	];
@@ -175,13 +175,19 @@ function segmentHeader(keyText: string): string {
 	return `${SEGMENT_MAGIC}\nK\t${escapeP(keyText)}\n`;
 }
 
+export class WindowRecords {
+	dispatch: DispatchRecords = { classSyms: [], methodNames: [], methodSyms: [] };
+	ops: KeyedOp[] = [];
+}
+
 export class SegmentWritten {
 	refusal: string = "";
 	text: string = "";
 	owned: Symbol[] = [];
 }
 
-function putSegment(o: UnitOut, u: StdUnitInput, m: StdUnitModule, reg: ExtensionRegistry, exports: ModuleExports, dispatch: DispatchRecords): void {
+function putSegment(o: UnitOut, u: StdUnitInput, m: StdUnitModule, reg: ExtensionRegistry, exports: ModuleExports, records: WindowRecords): void {
+	const dispatch = records.dispatch;
 	const cache = u.base.table.identCache;
 	const nameRefs: int32[] = [];
 	const items: int32[] = [];
@@ -242,13 +248,21 @@ function putSegment(o: UnitOut, u: StdUnitInput, m: StdUnitModule, reg: Extensio
 		o.putSym(dispatch.methodSyms[i]);
 	}
 	o.end();
+	o.begin("O");
+	o.putInt(records.ops.length);
+	for (const op of records.ops) {
+		o.putText(op.key);
+		o.putSym(op.sym);
+		o.putBool(op.canon);
+	}
+	o.end();
 	putContext(o, m.ctx, false, u);
 	o.begin(".");
 	o.end();
 	if (o.emitting && o.identNames != null && o.identNames.length != interned) o.fail("a name was interned after the names were written");
 }
 
-export function writeModuleSegment(u: StdUnitInput, m: StdUnitModule, dispatch: DispatchRecords): SegmentWritten {
+export function writeModuleSegment(u: StdUnitInput, m: StdUnitModule, records: WindowRecords): SegmentWritten {
 	const out = new SegmentWritten();
 	const reg = m.ctx.extensionRegistry;
 	const at = u.db.exportRegistry.moduleIndex.get(m.path);
@@ -271,12 +285,12 @@ export function writeModuleSegment(u: StdUnitInput, m: StdUnitModule, dispatch: 
 		for (const ext of info.overloadExts) addExt(o, ext);
 	}
 	try {
-		putSegment(o, u, m, reg, exports, dispatch);
+		putSegment(o, u, m, reg, exports, records);
 		o.w.closeOver();
 		o.emitting = true;
 		o.lines = [SEGMENT_MAGIC, `K\t${escapeP(u.keyText)}`];
 		o.w.emitObjectRows(o.lines);
-		putSegment(o, u, m, reg, exports, dispatch);
+		putSegment(o, u, m, reg, exports, records);
 	} catch (e) {
 		o.fail(`the writer threw: ${(e as Error).message}`);
 	}
@@ -301,12 +315,12 @@ export class SegmentIn {
 export class SegmentRead {
 	module: StdUnitModule;
 	exports: ModuleExports;
-	dispatch: DispatchRecords;
+	records: WindowRecords;
 
-	constructor(module: StdUnitModule, exports: ModuleExports, dispatch: DispatchRecords) {
+	constructor(module: StdUnitModule, exports: ModuleExports, records: WindowRecords) {
 		this.module = module;
 		this.exports = exports;
-		this.dispatch = dispatch;
+		this.records = records;
 	}
 }
 
@@ -418,7 +432,8 @@ function readLinked(seg: SegmentIn, db: TransAmDb, graph: ModuleGraph, base: Che
 	u.regs.push(reg);
 	const exports = readModuleExports(u);
 	const m = u.problem == "" ? readModuleRecord(u) : null;
-	const dispatch: DispatchRecords = { classSyms: [], methodNames: [], methodSyms: [] };
+	const records = new WindowRecords();
+	const dispatch = records.dispatch;
 	if (u.problem == "" && u.row("R")) {
 		const n = u.getCount();
 		for (let i = 0; i < n && u.problem == ""; i += 1) {
@@ -432,6 +447,18 @@ function readLinked(seg: SegmentIn, db: TransAmDb, graph: ModuleGraph, base: Che
 			dispatch.classSyms.push(classSym);
 			dispatch.methodNames.push(methodName);
 			dispatch.methodSyms.push(methodSym);
+		}
+		u.close();
+	}
+	if (u.problem == "" && u.row("O")) {
+		const n = u.getCount();
+		for (let i = 0; i < n && u.problem == ""; i += 1) {
+			const key = u.getText();
+			const sym = u.getSym();
+			const canon = u.getBool();
+			if (sym == null) u.miss(`the type-bound op ${key} names no symbol`);
+			else if (opByKey(key) != null) u.miss("a type-bound op of the segment is already lifted");
+			else records.ops.push({ key, sym, canon });
 		}
 		u.close();
 	}
@@ -460,7 +487,7 @@ function readLinked(seg: SegmentIn, db: TransAmDb, graph: ModuleGraph, base: Che
 	if (u.rd.startRow() >= 0) u.miss("rows follow the end of the segment");
 	if (u.problem != "") return null;
 	m.ctx = ctx;
-	return new SegmentRead(m, exports, dispatch);
+	return new SegmentRead(m, exports, records);
 }
 
 export function finishSegment(seg: SegmentIn, db: TransAmDb, graph: ModuleGraph, base: CheckerContext): SegmentRead | null {
@@ -476,9 +503,11 @@ export function finishSegment(seg: SegmentIn, db: TransAmDb, graph: ModuleGraph,
 export function restoreSegment(read: SegmentRead, db: TransAmDb): void {
 	const m = read.module;
 	updateModuleExports(db.exportRegistry, m.path, read.exports.symbols);
-	for (let i = 0; i < read.dispatch.methodSyms.length; i += 1) {
-		dispatchRecordMethod(db.dispatchRegistry, read.dispatch.classSyms[i], read.dispatch.methodNames[i], read.dispatch.methodSyms[i]);
+	const dispatch = read.records.dispatch;
+	for (let i = 0; i < dispatch.methodSyms.length; i += 1) {
+		dispatchRecordMethod(db.dispatchRegistry, dispatch.classSyms[i], dispatch.methodNames[i], dispatch.methodSyms[i]);
 	}
+	replayOps(read.records.ops);
 	dbRestoreCheck(db, m.path, m.ctx, m.program, m.record);
 }
 
@@ -504,6 +533,7 @@ class SegmentTurn {
 	collected: int32 = 0;
 	bound: HashSet<string> = new HashSet<string>();
 	outer: DispatchRecords | null = null;
+	ops: int32 = 0;
 	outerCtors: CtorRow[] | null = null;
 }
 
@@ -521,7 +551,7 @@ export class GraphSegments {
 	reads: HashMap<string, SegmentRead> = new HashMap<string, SegmentRead>();
 	refusals: HashMap<int32, string> = new HashMap<int32, string>();
 	checked: HashMap<string, CheckerContext> = new HashMap<string, CheckerContext>();
-	dispatch: HashMap<string, DispatchRecords> = new HashMap<string, DispatchRecords>();
+	records: HashMap<string, WindowRecords> = new HashMap<string, WindowRecords>();
 	ctors: HashMap<string, CtorRow[]> = new HashMap<string, CtorRow[]>();
 	earlyBinder: HashMap<string, string> = new HashMap<string, string>();
 	collectedBy: HashMap<string, string> = new HashMap<string, string>();
@@ -680,6 +710,7 @@ export function beginTurn(this s: GraphSegments, path: string): void {
 	turn.collected = s.db.cache.collected;
 	for (const bound of s.db.bound.keys()) turn.bound.add(bound);
 	turn.outer = startDispatchCapture(s.db.dispatchRegistry);
+	turn.ops = opMark();
 	turn.outerCtors = startCtorCapture();
 	s.turn = turn;
 }
@@ -688,7 +719,10 @@ export function endTurn(this s: GraphSegments, path: string, ctx: CheckerContext
 	const turn = s.turn;
 	s.turn = null;
 	if (turn == null || turn.path != path) return;
-	s.dispatch.set(path, endDispatchCapture(s.db.dispatchRegistry, turn.outer));
+	const records = new WindowRecords();
+	records.dispatch = endDispatchCapture(s.db.dispatchRegistry, turn.outer);
+	records.ops = opsFrom(turn.ops);
+	s.records.set(path, records);
 	s.ctors.set(path, endCtorCapture(turn.outerCtors));
 	for (const bound of s.db.bound.keys()) {
 		if (turn.bound.has(bound)) continue;
@@ -717,14 +751,15 @@ function writeGroup(this s: GraphSegments, group: int32, paths: string[]): strin
 	const u = new StdUnitInput(s.db, s.graph, s.base);
 	u.keyText = s.groups.keys[group];
 	const owned: Symbol[] = [];
+	const lifted = new HashSet<Symbol>();
 	const texts: string[] = [];
 	for (const path of paths) {
 		const mod = findModule(s.graph, path);
 		const ctx = s.checked.get(path);
 		const program = lookupModuleProgram(path);
 		const record = dbCheckRecord(s.db, path);
-		const dispatch = s.dispatch.get(path);
-		if (mod == null || ctx == null || program == null || record == null || dispatch == null || lookupModuleCtx(path) != ctx) return "a module has no current check";
+		const records = s.records.get(path);
+		if (mod == null || ctx == null || program == null || record == null || records == null || lookupModuleCtx(path) != ctx) return "a module has no current check";
 		if (mod.extraPrelude) return "a build.ms global import";
 		const collector = record.collected ? s.collectedBy.get(path) : path;
 		if (collector == null || s.groups.groupOf.get(collector) != group) return "a module's exports were collected by a check outside its import cycle";
@@ -735,8 +770,9 @@ function writeGroup(this s: GraphSegments, group: int32, paths: string[]): strin
 		m.program = program;
 		m.exportNames = mod.exportNames;
 		m.record = record;
-		const out = writeModuleSegment(u, m, dispatch);
+		const out = writeModuleSegment(u, m, records);
 		if (out.refusal != "") return out.refusal.split(path).join("<module>");
+		for (const op of records.ops) lifted.add(op.sym);
 		texts.push(out.text);
 		for (const sym of out.owned) owned.push(sym);
 	}
@@ -745,6 +781,7 @@ function writeGroup(this s: GraphSegments, group: int32, paths: string[]): strin
 		if (s.baseSyms.has(sym)) return "a symbol row the std unit owns";
 		const other = s.owners.get(sym);
 		if (other != null && other != group) return "a symbol row an earlier segment owns";
+		if (isTypeBoundOp(sym) && !lifted.has(sym)) return "a type-bound op another check lifted";
 		ownedHere.add(sym);
 	}
 	for (const path of paths) {
@@ -852,13 +889,13 @@ class CheckedPair {
 	graph: ModuleGraph;
 	db: TransAmDb;
 	base: CheckerContext;
-	records: HashMap<string, DispatchRecords> = new HashMap<string, DispatchRecords>();
+	records: HashMap<string, WindowRecords> = new HashMap<string, WindowRecords>();
 	moved: string = "";
 
-	constructor() {
+	constructor(lib: string = LIB_SOURCE, app: string = APP_SOURCE) {
 		const entries: MapEntry[] = [
-			{ entryPath: "/s/lib.ms", entrySource: LIB_SOURCE },
-			{ entryPath: "/s/app.ms", entrySource: APP_SOURCE },
+			{ entryPath: "/s/lib.ms", entrySource: lib },
+			{ entryPath: "/s/app.ms", entrySource: app },
 		];
 		this.graph = loadModuleGraph("/s/app.ms", createMapProvider(entries));
 		this.db = createTransAmDb(100);
@@ -872,8 +909,12 @@ class CheckedPair {
 function checkOf(p: CheckedPair, path: string): CheckerContext {
 	const before = tableMarks(p.db);
 	const outer = startDispatchCapture(p.db.dispatchRegistry);
+	const ops = opMark();
 	const ctx = dbTypeCheck(p.db, path);
-	p.records.set(path, endDispatchCapture(p.db.dispatchRegistry, outer));
+	const records = new WindowRecords();
+	records.dispatch = endDispatchCapture(p.db.dispatchRegistry, outer);
+	records.ops = opsFrom(ops);
+	p.records.set(path, records);
 	if (p.moved == "") p.moved = movedTable(before, tableMarks(p.db));
 	if (ctx == null || errorCount(ctx) != 0) throw new Error(`${path} did not check clean`);
 	return ctx;
@@ -888,11 +929,11 @@ function checkedModule(p: CheckedPair, path: string, ctx: CheckerContext): StdUn
 	return m;
 }
 
-function segmentOf(p: CheckedPair, m: StdUnitModule, dispatch: DispatchRecords): string {
+function segmentOf(p: CheckedPair, m: StdUnitModule, records: WindowRecords): string {
 	const path = m.path;
 	const u = new StdUnitInput(p.db, p.graph, p.base);
 	u.keyText = "pair";
-	const written = writeModuleSegment(u, m, dispatch);
+	const written = writeModuleSegment(u, m, records);
 	if (written.refusal != "") throw new Error(`${path} wrote no segment: ${written.refusal}`);
 	return written.text;
 }
@@ -929,8 +970,8 @@ test "a module restored from its segment is written again as the same segment, w
 	const libRead = restored(warm, homes, libText);
 	const appRead = restored(warm, homes, appText);
 	assert dbTypeCheck(warm.db, "/s/app.ms") == appRead.module.ctx;
-	assert segmentOf(warm, libRead.module, libRead.dispatch) == libText;
-	assert segmentOf(warm, appRead.module, appRead.dispatch) == appText;
+	assert segmentOf(warm, libRead.module, libRead.records) == libText;
+	assert segmentOf(warm, appRead.module, appRead.records) == appText;
 }
 
 test "a module checked against a restored import is the module checked against the checked import" {
@@ -969,4 +1010,19 @@ test "a check that moves a table no segment carries is named by the table" {
 	assert movedTable(before, after) == "";
 	after[2] = `${duVariantMark() + 1}`;
 	assert movedTable(before, after) == "DU variants";
+}
+
+const ENUM_SOURCE = "export enum Color { Red, Green }";
+const ENUM_USE_SOURCE = 'import { Color } from "./lib";\nexport function green(): string { return `${Color.Green}`; }';
+
+test "a module's segment carries the type-bound ops its check lifted, and restores nothing where one is already lifted" {
+	const cold = new CheckedPair(ENUM_SOURCE, ENUM_USE_SOURCE);
+	const lib = checkOf(cold, "/s/lib.ms");
+	const records = cold.records.get("/s/lib.ms")!;
+	assert records.ops.length == 1 && records.ops[0].key.startsWith("toString|");
+	const libText = segmentOf(cold, checkedModule(cold, "/s/lib.ms", lib), records);
+	const warm = new CheckedPair(ENUM_SOURCE, ENUM_USE_SOURCE);
+	const seg = openSegment(libText, "pair", warm.base, baseHomes(warm));
+	assert finishSegment(seg, warm.db, warm.graph, warm.base) == null;
+	assert seg.u.problem == "a type-bound op of the segment is already lifted";
 }

@@ -350,6 +350,10 @@ export function aliasOpByKey(orig: Type, canon: Type, op: AttachedOp): void {
 	if (sym != null) recordOp(opKey(orig, op), sym, false);
 }
 
+export function opByKey(key: string): Symbol | null {
+	return viewedOp(key);
+}
+
 export function opMark(): int32 {
 	return _opWriting.order.length as int32;
 }
