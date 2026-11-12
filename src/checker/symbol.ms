@@ -143,6 +143,10 @@ export function refuseRoutineFlagDecodeWhileSealed(text: string): void {
 	if (_routineFlagsSealed) throw new Error(`internal: routine flags of ${text} decoded during emission`);
 }
 
+export function decodedRoutineFlagCount(): int32 {
+	return decodedRoutineFlags.size as int32;
+}
+
 export function decodedRoutineFlagKeys(): string[] {
 	const keys: string[] = [];
 	for (const key of decodedRoutineFlags.keys()) keys.push(key);

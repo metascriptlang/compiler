@@ -4525,6 +4525,10 @@ export function noteHeldBeyond(slot: Type, held: Type): void {
 
 // An unnamed record is one type wherever it is spelled, so the types held beyond it are those
 // noted under every slot with its identity (field names and field types).
+export function heldBySymCount(): int32 {
+	return _heldBySym.size as int32;
+}
+
 export function heldNoteMark(): int32 {
 	return _heldLog.length as int32;
 }

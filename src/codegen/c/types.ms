@@ -370,6 +370,10 @@ export class OpCanonRows {
 	keys: string[] = [];
 }
 
+export function opCanonCount(): int32 {
+	return _opShared.keyOfSym.size as int32;
+}
+
 export function opCanonRows(): OpCanonRows {
 	const rows = new OpCanonRows();
 	for (const [sym, key] of _opShared.keyOfSym) {

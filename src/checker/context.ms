@@ -286,6 +286,10 @@ let _defaultsCheckedAtDeclaration: HashSet<Node> = new HashSet<Node>();
 
 let _defaultSources: HashMap<Node, Node> = new HashMap<Node, Node>();
 
+export function defaultsCount(): int32 {
+	return (_defaultsCheckedAtDeclaration.size + _defaultSources.size) as int32;
+}
+
 export function resetDefaultsCheckedAtDeclaration(): void {
 	_defaultsCheckedAtDeclaration = new HashSet<Node>();
 	_defaultSources = new HashMap<Node, Node>();
@@ -1223,6 +1227,10 @@ interface RoutineFlagText {
 const decodedRoutineFlagTexts: HashMap<string, RoutineFlagText> = new HashMap<string, RoutineFlagText>();
 
 const noRoutineFlagText: RoutineFlagText = { kind: "", extSegment: "", extReceiverText: "", extReceiverType: "", sextSegment: "" };
+
+export function decodedRoutineFlagTextCount(): int32 {
+	return decodedRoutineFlagTexts.size as int32;
+}
 
 export function decodedRoutineFlagTextKeys(): string[] {
 	const keys: string[] = [];

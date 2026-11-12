@@ -267,6 +267,14 @@ export class InstanceHookRows {
 	typed: Type[][] = [];
 }
 
+export function instanceHookCount(): int32 {
+	let count = 0;
+	for (const hooks of _instanceHooks.values()) count += hooks.length;
+	for (const scanned of _hookScannedInstances.values()) count += scanned.length;
+	for (const typed of _hookInstanceTypes.values()) count += typed.length;
+	return count as int32;
+}
+
 export function instanceHookRows(): InstanceHookRows {
 	const rows = new InstanceHookRows();
 	for (const [owner, hooks] of _instanceHooks) {
