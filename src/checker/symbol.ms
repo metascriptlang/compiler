@@ -594,13 +594,18 @@ export function symbolKey(sym: Readonly<Symbol>): string {
 	return symbolKeyIn(buildModuleNameRoots(), sym);
 }
 
-export function symbolKeyIn(roots: Readonly<ModuleNameRoots>, sym: Readonly<Symbol>): string {
-	if (sym.typeParamOwner != null) return `${symbolKeyIn(roots, sym.typeParamOwner)}#${sym.disamb}`;
+export function hasSymbolKey(sym: Readonly<Symbol>): boolean {
+	if (sym.typeParamOwner != null) return hasSymbolKey(sym.typeParamOwner);
 	const local = hasFlag(sym, SymbolFlag.Anon) || hasFlag(sym, SymbolFlag.StaticLocal)
 		|| sym.symbolKind == SymbolKind.Parameter || sym.symbolKind == SymbolKind.Temp
 		|| (sym.symbolKind == SymbolKind.Variable && !hasFlag(sym, SymbolFlag.Global) && !hasFlag(sym, SymbolFlag.ImportC))
 		|| (sym.symbolType != null && sym.symbolType.kind == TypeKind.GenericParam);
-	if (local || sym.modulePath == "") throw new Error(`internal: ${sym.symbolKind} '${sym.name}' of '${sym.modulePath}' is local to its module and has no key another module can name`);
+	return !local && sym.modulePath != "";
+}
+
+export function symbolKeyIn(roots: Readonly<ModuleNameRoots>, sym: Readonly<Symbol>): string {
+	if (sym.typeParamOwner != null) return `${symbolKeyIn(roots, sym.typeParamOwner)}#${sym.disamb}`;
+	if (!hasSymbolKey(sym)) throw new Error(`internal: ${sym.symbolKind} '${sym.name}' of '${sym.modulePath}' is local to its module and has no key another module can name`);
 	return `${sym.name}.${sym.instantiatedFrom != null ? 0 : sym.disamb}.${rootedModuleKey(roots, sym.modulePath)}`;
 }
 
@@ -842,6 +847,7 @@ test "an imported C variable is keyed by its module and name, and a function's l
 		message = (e as Error).message;
 	}
 	assert message.startsWith("internal: "), message;
+	assert hasSymbolKey(limit) && !hasSymbolKey(local);
 }
 
 test "a declaration's key is the same under every install root and apart between roots" {
