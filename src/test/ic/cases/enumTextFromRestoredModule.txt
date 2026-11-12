@@ -1,0 +1,25 @@
+An enum's module and a module that prints a member's name stay unchanged while the root is edited,
+so the name's text comes from modules that were not checked in that build.
+#!FILE color.ms
+export enum Color { Red, Green }
+#!FILE label.ms
+import { Color } from "./color";
+export function label(c: Color): string {
+	return `<${c}>`;
+}
+#!FILE main.ms
+import { Color } from "./color";
+import { label } from "./label";
+console.log(label(Color.Green));
+#!STEP expect: <Green>
+#!FILE main.ms
+import { Color } from "./color";
+import { label } from "./label";
+console.log(`${Color.Red} ${label(Color.Green)}`);
+#!STEP body-edit; expect: Red <Green>
+#!FILE label.ms
+import { Color } from "./color";
+export function label(c: Color): string {
+	return `[${c}]`;
+}
+#!STEP body-edit; expect: Red [Green]
