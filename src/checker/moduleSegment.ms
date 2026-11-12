@@ -20,12 +20,12 @@ import { linkFlags, linkObjects } from "../utils/linkState";
 import { DispatchRecords } from "./dispatchRegistry";
 import { getIdentId } from "./idents";
 import { importedExtensionRegistry, preludeContextFor } from "./checkPass";
-import { TransAmDb, createTransAmDb, dbBindGraph, dbTypeCheck, dbCheckRecord, dbCheckRecordMissing, dbRestoreCheck, dbHoldsCheck } from "../compiler/transam/index";
+import { TransAmDb, createTransAmDb, dbBindGraph, dbTypeCheck, dbCheckRecord, dbCheckRecordMissing, dbRestoreCheck, dbHoldsCheck, dbExportsCollected } from "../compiler/transam/index";
 import { Symbol } from "../ast/node";
 import { noteEffectsChecked } from "./effects";
 import { globalCacheRoot } from "../utils/cachePaths";
 import { markUsed, nowSeconds } from "../utils/stampDirs";
-import { readFile } from "std/fs";
+import { readFile, exists } from "std/fs";
 import { env } from "std/process";
 
 export class SegmentGroups {
@@ -498,14 +498,9 @@ class SegmentTurn {
 	held: boolean = false;
 	marks: string[] = [];
 	contexts: int32 = 0;
+	collected: int32 = 0;
 	bound: HashSet<string> = new HashSet<string>();
 	outer: DispatchRecords | null = null;
-}
-
-class PendingGroup {
-	group: int32 = -1;
-	paths: string[] = [];
-	texts: string[] = [];
 }
 
 export class GraphSegments {
@@ -518,14 +513,18 @@ export class GraphSegments {
 	baseSyms: HashSet<Symbol> = new HashSet<Symbol>();
 	owners: HashMap<Symbol, int32> = new HashMap<Symbol, int32>();
 	fate: int32[] = [];
+	turnsLeft: int32[] = [];
 	reads: HashMap<string, SegmentRead> = new HashMap<string, SegmentRead>();
 	refusals: HashMap<int32, string> = new HashMap<int32, string>();
 	checked: HashMap<string, CheckerContext> = new HashMap<string, CheckerContext>();
 	dispatch: HashMap<string, DispatchRecords> = new HashMap<string, DispatchRecords>();
 	earlyBinder: HashMap<string, string> = new HashMap<string, string>();
+	collectedBy: HashMap<string, string> = new HashMap<string, string>();
+	unreadable: HashSet<int32> = new HashSet<int32>();
 	turn: SegmentTurn | null = null;
 	restored: int32 = 0;
 	written: int32 = 0;
+	kept: int32 = 0;
 	reasons: Map<string, int32> = new Map<string, int32>();
 	readMs: float64 = 0;
 	writeMs: float64 = 0;
@@ -545,6 +544,7 @@ export class GraphSegments {
 				else user += 1;
 			}
 			this.fate.push(user == 0 ? FATE_RESTORED : prelude == 0 ? FATE_UNDECIDED : FATE_CHECKED);
+			this.turnsLeft.push(user as int32);
 		}
 	}
 }
@@ -651,6 +651,7 @@ function decide(this s: GraphSegments, group: int32): void {
 	s.readMs += performance.now() - started;
 	if (why == "") s.fate[group] = FATE_RESTORED;
 	else s.note(`miss: ${why}`);
+	if (why != "" && why != "no segment") s.unreadable.add(group);
 }
 
 export function beginTurn(this s: GraphSegments, path: string): void {
@@ -667,13 +668,11 @@ export function beginTurn(this s: GraphSegments, path: string): void {
 	if (s.db.bound.has(path)) {
 		const binder = s.earlyBinder.get(path);
 		const by = binder != null ? s.groups.groupOf.get(binder) : null;
-		if (by == null || by != group) {
-			s.refuse(group, "a module was bound by a check outside its import cycle");
-			if (by != null) s.refuse(by, "a check bound a module outside its import cycle");
-		}
+		if (by == null || by != group) s.refuse(group, "a module was bound by a check outside its import cycle");
 	}
 	turn.marks = tableMarks(s.db);
 	turn.contexts = s.db.contexts.size as int32;
+	turn.collected = s.db.cache.collected;
 	for (const bound of s.db.bound.keys()) turn.bound.add(bound);
 	turn.outer = startDispatchCapture(s.db.dispatchRegistry);
 	s.turn = turn;
@@ -685,7 +684,17 @@ export function endTurn(this s: GraphSegments, path: string, ctx: CheckerContext
 	if (turn == null || turn.path != path) return;
 	s.dispatch.set(path, endDispatchCapture(s.db.dispatchRegistry, turn.outer));
 	for (const bound of s.db.bound.keys()) {
-		if (!turn.bound.has(bound) && !s.earlyBinder.has(bound)) s.earlyBinder.set(bound, path);
+		if (turn.bound.has(bound)) continue;
+		if (!s.earlyBinder.has(bound)) s.earlyBinder.set(bound, path);
+		if (s.groups.groupOf.get(bound) != turn.group) s.refuse(turn.group, "a check bound a module outside its import cycle");
+	}
+	if (s.db.cache.collected != turn.collected) {
+		for (const other of s.graph.loadOrder) {
+			const mod = findModule(s.graph, other);
+			if (mod == null || mod.stdPrelude || s.reads.has(other) || s.collectedBy.has(other) || !dbExportsCollected(s.db, other)) continue;
+			s.collectedBy.set(other, path);
+			if (s.groups.groupOf.get(other) != turn.group) s.refuse(turn.group, "a check collected the exports of a module outside its import cycle");
+		}
 	}
 	if (ctx == null) {
 		s.refuse(turn.group, "a module produced no check");
@@ -697,16 +706,12 @@ export function endTurn(this s: GraphSegments, path: string, ctx: CheckerContext
 	if ((s.db.contexts.size as int32) - turn.contexts != (turn.held ? 0 : 1)) s.refuse(turn.group, "another module was checked inside a module's check");
 }
 
-export function verifyRestoredSegment(this s: GraphSegments, path: string, names: string[]): void {
-	const read = s.reads.get(path);
-	if (read == null) return;
-	const cold = read.module.exportNames;
-	if (cold.join("\n") != names.join("\n")) throw new Error(`internal: the segment restored ${path} with exports [${names.join(", ")}], its check collected [${cold.join(", ")}]`);
-}
-
-function writeGroup(this s: GraphSegments, group: int32, u: StdUnitInput, pending: PendingGroup): string {
+function writeGroup(this s: GraphSegments, group: int32, paths: string[]): string {
+	const u = new StdUnitInput(s.db, s.graph, s.base);
+	u.keyText = s.groups.keys[group];
 	const owned: Symbol[] = [];
-	for (const path of pending.paths) {
+	const texts: string[] = [];
+	for (const path of paths) {
 		const mod = findModule(s.graph, path);
 		const ctx = s.checked.get(path);
 		const program = lookupModuleProgram(path);
@@ -714,6 +719,8 @@ function writeGroup(this s: GraphSegments, group: int32, u: StdUnitInput, pendin
 		const dispatch = s.dispatch.get(path);
 		if (mod == null || ctx == null || program == null || record == null || dispatch == null || lookupModuleCtx(path) != ctx) return "a module has no current check";
 		if (mod.extraPrelude) return "a build.ms global import";
+		const collector = record.collected ? s.collectedBy.get(path) : path;
+		if (collector == null || s.groups.groupOf.get(collector) != group) return "a module's exports were collected by a check outside its import cycle";
 		if (errorCount(ctx) != 0) return "a module reports an error";
 		const m = new StdUnitModule();
 		m.path = path;
@@ -723,54 +730,47 @@ function writeGroup(this s: GraphSegments, group: int32, u: StdUnitInput, pendin
 		m.record = record;
 		const out = writeModuleSegment(u, m, dispatch);
 		if (out.refusal != "") return out.refusal.split(path).join("<module>");
-		pending.texts.push(out.text);
+		texts.push(out.text);
 		for (const sym of out.owned) owned.push(sym);
 	}
 	for (const sym of owned) {
 		if (s.baseSyms.has(sym)) return "a symbol row the std unit owns";
 		const other = s.owners.get(sym);
-		if (other == null || other == group) continue;
-		s.refuse(other, "a symbol row two segments own");
-		return "a symbol row two segments own";
+		if (other != null && other != group) return "a symbol row an earlier segment owns";
 	}
 	for (const sym of owned) s.owners.set(sym, group);
+	for (let i = 0; i < paths.length; i += 1) {
+		if (!publishRows(segmentPath(u.keyText, paths[i]), texts[i])) return "a segment could not be published";
+	}
+	s.written += paths.length;
 	return "";
 }
 
-export function writeSegments(this s: GraphSegments): void {
-	if (s.off != "") {
-		s.note(s.off);
-		return;
+export function finishTurn(this s: GraphSegments, path: string, exportNames: string[]): void {
+	const group = s.groups.groupOf.get(path);
+	if (group == null || s.off != "") return;
+	const read = s.reads.get(path);
+	if (read != null && read.module.exportNames.join("\n") != exportNames.join("\n")) {
+		throw new Error(`internal: the segment restored ${path} with exports [${exportNames.join(", ")}], its check collected [${read.module.exportNames.join(", ")}]`);
 	}
+	s.turnsLeft[group] -= 1;
+	if (s.turnsLeft[group] != 0 || s.fate[group] != FATE_CHECKED || s.refusals.has(group)) return;
 	const started = performance.now();
-	const pending: PendingGroup[] = [];
-	const u = new StdUnitInput(s.db, s.graph, s.base);
-	for (let group = 0; group < s.fate.length; group += 1) {
-		if (s.fate[group] != FATE_CHECKED || s.refusals.has(group)) continue;
-		const made = new PendingGroup();
-		made.group = group as int32;
-		made.paths = s.userMembers(group as int32);
-		if (made.paths.length == 0) continue;
-		u.keyText = s.groups.keys[group];
-		const why = s.writeGroup(group as int32, u, made);
-		if (why != "") s.refuse(group as int32, why);
-		else pending.push(made);
-	}
-	for (const made of pending) {
-		if (s.refusals.has(made.group)) continue;
-		const key = s.groups.keys[made.group];
-		for (let i = 0; i < made.paths.length; i += 1) {
-			if (publishRows(segmentPath(key, made.paths[i]), made.texts[i])) s.written += 1;
-			else s.note("a segment could not be published");
-		}
+	const paths = s.userMembers(group);
+	let held = !s.unreadable.has(group);
+	for (const member of paths) held = held && exists(segmentPath(s.groups.keys[group], member));
+	if (held) s.kept += paths.length;
+	else {
+		const why = s.writeGroup(group, paths);
+		if (why != "") s.refuse(group, why);
 	}
 	s.writeMs += performance.now() - started;
 }
 
 export function segmentsReport(this s: GraphSegments): string {
-	let reasons = "";
+	let reasons = s.off != "" ? ` [${s.off}]` : "";
 	for (const [why, count] of s.reasons) reasons = `${reasons} [${why}]x${count}`;
-	return `restored=${s.restored} written=${s.written} read=${s.readMs}ms write=${s.writeMs}ms${reasons}`;
+	return `restored=${s.restored} written=${s.written} kept=${s.kept} read=${s.readMs}ms write=${s.writeMs}ms${reasons}`;
 }
 
 function chainWithCycle(top: string, cycleSide: string): ModuleGraph {

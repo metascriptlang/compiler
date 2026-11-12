@@ -13,7 +13,7 @@ import { createModuleGraph } from "../module/graph";
 import { createFileSystemProvider, provideSource, loadModule, moduleIdentity, SourceProvider } from "../module/loader";
 import { backendOfExtension, createDefaultConfig, resolveImportWithConfig, ResolverConfig } from "../module/resolver";
 import { preludePackStats } from "./preludePack";
-import { GraphSegments, segmentsRequested, homeLoadedBase, ownWrittenBase, beginTurn, endTurn, verifyRestoredSegment, writeSegments, segmentsReport } from "./moduleSegment";
+import { GraphSegments, segmentsRequested, homeLoadedBase, ownWrittenBase, beginTurn, endTurn, finishTurn, segmentsReport } from "./moduleSegment";
 import { isAssignableProfile } from "./compat";
 import { TargetInfo, hostTargetInfo, refuseWrittenSharedTypes, refuseWrittenInstances, shareGenericInstances, unifyTypeProfile, substituteParamsProfile, typeNameOfProfile, typeDisplayNameProfile, getPropertyProfile, findVariantByFieldNameProfile } from "./types";
 import { findAllExtensionsByNameProfile } from "./context";
@@ -268,10 +268,9 @@ export function checkModuleGraph(graph: ModuleGraph, stdPath: string, backendExt
 			if (!isStaticExtensionSym(e.sym) && !hasExportName(mod, e.name)) mod.exportNames.push(e.name);
 		}
 		if (loaded != null && restored) verifyRestoredExports(loaded, path, mod.exportNames);
-		if (segments != null) segments.verifyRestoredSegment(path, mod.exportNames);
+		if (segments != null && !mod.stdPrelude) segments.finishTurn(path, mod.exportNames);
 	}
 	if (writePlan != null && !unitWritten) writeUnitAfterPrelude(writePlan, db, graph, baseCtx, checked);
-	if (segments != null) segments.writeSegments();
 	for (const c of checked) mirrorModuleErrors(c.mod, c.ctx);
 	const tCheck = performance.now() - _tc0;
 	if (graphTiming) {
