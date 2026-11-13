@@ -1,0 +1,32 @@
+A checked dependency with an external compile-time input is not proven equal by unchanged source.
+Its refusal must reach the importer through a checked, independently serializable module.
+#!FILE data.txt
+abc
+#!FILE a.ms
+import { expansionFile, readFile } from "std/meta";
+function beside(name: string): string {
+	const self = expansionFile();
+	return self.substring(0, self.lastIndexOf("/") + 1) + name;
+}
+export const length = @comptime {
+	return readFile(beside("data.txt")).length;
+};
+#!FILE count.ms
+import { length } from "./a";
+export interface Batch {
+	values: int32[length];
+}
+export function make(): Batch {
+	return { values: [] };
+}
+#!FILE main.ms
+import { make } from "./count";
+const batch = make();
+console.log(batch.values.length);
+#!STEP expect: 4; segments-restored: 0
+#!FILE data.txt
+abcdef
+#!STEP rebuilt; expect: 7; segments-evict: count.ms; segments-restored: 0
+#!FILE data.txt
+abc
+#!STEP rebuilt; expect: 4; segments-restored: 0

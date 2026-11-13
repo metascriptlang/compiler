@@ -1,0 +1,23 @@
+An unchanged importer can restore after a safe dependency SCC is fully checked and republished.
+Evicting only one SCC member must not retain stale homes from a partly opened group.
+#!FILE a.ms
+import { plus } from "./b";
+export interface Pair { value: int32; }
+export function take(p: Pair): int32 {
+	return plus(p) + 40;
+}
+#!FILE b.ms
+import { Pair } from "./a";
+export function plus(p: Pair): int32 {
+	return p.value + 2;
+}
+#!FILE main.ms
+import { Pair, take } from "./a";
+const p: Pair = { value: 2 };
+console.log(take(p));
+#!STEP expect: 44; segments-restored: 0
+#!FILE main.ms
+import { Pair, take } from "./a";
+const p: Pair = { value: 2 };
+console.log(take(p));
+#!STEP noop; expect: 44; segments-evict: a.ms; segments-restored: 1

@@ -76,7 +76,7 @@ function parseAttrs(text: string): HashMap<string, string> {
 	return attrs;
 }
 
-const KNOWN_ATTRS = ["expect", "noop", "body-edit", "iface-edit", "modules", "rechecked", "lowered", "rebuilt", "fails", "segments-restored"];
+const KNOWN_ATTRS = ["expect", "noop", "body-edit", "iface-edit", "modules", "rechecked", "lowered", "rebuilt", "fails", "segments-restored", "segments-evict"];
 
 interface IcCase {
 	steps: IcStep[];
@@ -349,6 +349,7 @@ function runCase(name: string, steps: IcStep[], verify: boolean): CaseFailure {
 		env.set("MSC_CACHE_DIR", `${dir}/coldCache${k}`);
 		const cold = execFileResult(MSC, ["build", "main.ms", "--hcr", "--emit=c"], work);
 		const warm = statuses[k];
+		if (k > 0 && warm.label == "rebuilt") console.log(`     ${name} ${where}: ${lineWith(warmLogs[k], "watch: rebuilding from scratch:")}`);
 		if (warm.label != "failed") {
 			const names = recheckedPerBuild(`${dir}/events.jsonl`, work);
 			const done = statuses.slice(0, k).filter((s: WarmStatus): boolean => s.label != "failed").length;
@@ -722,6 +723,11 @@ function runVerifyCliCheck(): string[] {
 }
 
 const SEGMENTS_CHECK = "segments";
+const SEGMENTS_TARGET = env.get("IC_SEGMENTS_TARGET");
+if (SEGMENTS_TARGET != "" && SEGMENTS_TARGET != "c" && SEGMENTS_TARGET != "js") {
+	console.log(`FAIL icRunner: unknown IC_SEGMENTS_TARGET ${SEGMENTS_TARGET}`);
+	exit(1);
+}
 
 class SegmentTotals {
 	steps: int32 = 0;
@@ -738,13 +744,40 @@ function segmentCount(log: string, field: string): int32 {
 	return parseInt(line.slice(at + field.length + 1, end)) as int32;
 }
 
+function evictSegment(cache: string, modulePath: string): string {
+	const found: string[] = [];
+	const base = `${cache}/segments`;
+	if (exists(base)) {
+		for (const version of readDir(base)) {
+			if (!version.endsWith("/")) continue;
+			const dir = `${base}/${version.slice(0, version.length - 1)}`;
+			for (const file of readDir(dir)) {
+				if (!file.endsWith(".seg")) continue;
+				const path = `${dir}/${file}`;
+				if (read(path).includes(`\nM\t${modulePath}\t`)) found.push(path);
+			}
+		}
+	}
+	if (found.length != 1) return `cannot evict ${modulePath}: found ${found.length} segments`;
+	return remove(found[0]).ok ? "" : `cannot remove ${found[0]}`;
+}
+
+function segmentFiles(dir: string): string[] {
+	if (SEGMENTS_TARGET != "js") return cFilesIn(dir);
+	return exists(`${dir}/app.js`) ? ["app.js"] : [];
+}
+
 function runSegmentsCase(name: string, steps: IcStep[], totals: SegmentTotals): string[] {
 	const reasons: string[] = [];
-	const dir = `${TMP}/${SEGMENTS_CHECK}/${name.replace(".txt", "")}`;
+	const dir = `${TMP}/${SEGMENTS_CHECK}${SEGMENTS_TARGET == "js" ? "-js" : ""}/${name.replace(".txt", "")}`;
 	removeAll(dir);
 	const work = `${dir}/work`;
 	ensureDir(work);
 	const debug = `${work}/out/debug`;
+	ensureDir(debug);
+	const build = SEGMENTS_TARGET == "js"
+		? ["build", "main.ms", "--target=js", "--force", "--output=out/debug/app.js"]
+		: ["build", "main.ms", "--hcr", "--emit=c"];
 	const everWritten = new HashSet<string>();
 	for (const s of steps) for (const f of s.writes.keys()) everWritten.add(f);
 	const state = new HashMap<string, string>();
@@ -753,22 +786,27 @@ function runSegmentsCase(name: string, steps: IcStep[], totals: SegmentTotals): 
 		const where = `step ${k + 1} (line ${step.line})`;
 		for (const [f, text] of step.writes) state.set(f, text);
 		materialize(work, state, everWritten);
-		for (const f of cFilesIn(debug)) remove(`${debug}/${f}`);
+		const evicted = step.attrs.get("segments-evict");
+		if (evicted != null) {
+			const why = evictSegment(`${dir}/globalCache`, `${work}/${evicted}`);
+			if (why != "") reasons.push(`${where}: ${why}`);
+		}
+		for (const f of segmentFiles(debug)) remove(`${debug}/${f}`);
 		env.delete("MSC_NO_GLOBAL_CACHE");
 		env.set("MSC_GLOBAL_CACHE_DIR", `${dir}/globalCache`);
 		env.set("MSC_SEGMENTS", "1");
 		env.set("MSC_CACHE_DIR", `${dir}/segmentCache${k}`);
-		const warm = execFileResult(MSC, ["build", "main.ms", "--hcr", "--emit=c", "--time"], work);
+		const warm = execFileResult(MSC, [...build, "--time"], work);
 		env.delete("MSC_SEGMENTS");
 		env.delete("MSC_GLOBAL_CACHE_DIR");
 		env.set("MSC_NO_GLOBAL_CACHE", "1");
-		const warmFiles = cFilesIn(debug);
+		const warmFiles = segmentFiles(debug);
 		for (const f of warmFiles) {
 			put(`${dir}/segments${k}/${f}`, read(`${debug}/${f}`));
 			remove(`${debug}/${f}`);
 		}
 		env.set("MSC_CACHE_DIR", `${dir}/coldCache${k}`);
-		const cold = execFileResult(MSC, ["build", "main.ms", "--hcr", "--emit=c"], work);
+		const cold = execFileResult(MSC, build, work);
 		totals.steps += 1;
 		const restored = segmentCount(both(warm), "restored");
 		totals.restored += restored;
@@ -788,8 +826,8 @@ function runSegmentsCase(name: string, steps: IcStep[], totals: SegmentTotals): 
 			if (!step.attrs.has("fails")) reasons.push(`${where}: the cold build failed:\n${both(cold)}`);
 			continue;
 		}
-		const coldFiles = cFilesIn(debug);
-		if (coldFiles.length == 0) reasons.push(`${where}: the cold build wrote no C to ${debug}, so nothing was compared`);
+		const coldFiles = segmentFiles(debug);
+		if (coldFiles.length == 0) reasons.push(`${where}: the cold build wrote no output to ${debug}, so nothing was compared`);
 		if (warmFiles.join(",") != coldFiles.join(",")) reasons.push(`${where}: with segments the build emitted [${warmFiles.join(", ")}], cold [${coldFiles.join(", ")}]`);
 		for (const f of coldFiles) {
 			if (warmFiles.includes(f) && read(`${dir}/segments${k}/${f}`) != read(`${debug}/${f}`)) reasons.push(`${where}: ${f} differs from a cold build (diff ${dir}/segments${k}/${f} ${debug}/${f}); ${lineWith(both(warm), "segments:")}`);
@@ -805,7 +843,7 @@ function runSegmentsCheck(caseNames: string[], everyCase: boolean): string[] {
 		const c = parseCase(`${CASES}/${name}`);
 		for (const r of runSegmentsCase(name, c.steps, totals)) reasons.push(`${name.replace(".txt", "")}: ${r}`);
 	}
-	console.log(`     ${SEGMENTS_CHECK}: ${caseNames.length} cases, ${totals.steps} builds, ${totals.restored} modules restored, ${totals.written} written`);
+	console.log(`     ${SEGMENTS_CHECK}(${SEGMENTS_TARGET == "" ? "c" : SEGMENTS_TARGET}): ${caseNames.length} cases, ${totals.steps} builds, ${totals.restored} modules restored, ${totals.written} written`);
 	if (everyCase && totals.restored == 0) reasons.push("no build restored a module, so the replay compared nothing a segment produced");
 	return reasons;
 }

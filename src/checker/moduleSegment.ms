@@ -729,6 +729,7 @@ export class GraphSegments {
 	baseSyms: HashSet<Symbol> = new HashSet<Symbol>();
 	owners: HashMap<Symbol, int32> = new HashMap<Symbol, int32>();
 	fate: int32[] = [];
+	homedChecked: HashSet<int32> = new HashSet<int32>();
 	turnsLeft: int32[] = [];
 	reads: HashMap<string, SegmentRead> = new HashMap<string, SegmentRead>();
 	refusals: HashMap<int32, string> = new HashMap<int32, string>();
@@ -850,16 +851,21 @@ function restoreGroup(this s: GraphSegments, group: int32, homes: HomeTable): st
 	return "";
 }
 
+function importsReady(this s: GraphSegments, group: int32): boolean {
+	for (const below of s.groups.below[group]) {
+		if (s.fate[below] != FATE_RESTORED && !s.homedChecked.has(below)) return false;
+	}
+	return true;
+}
+
 function decide(this s: GraphSegments, group: int32): void {
 	s.fate[group] = FATE_CHECKED;
-	let ready = true;
 	for (const below of s.groups.below[group]) {
 		if (s.fate[below] == FATE_UNDECIDED) s.decide(below);
-		if (s.fate[below] != FATE_RESTORED) ready = false;
 	}
 	const homes = s.homes;
 	if (homes == null) return;
-	if (!ready) {
+	if (!s.importsReady(group)) {
 		s.note("miss: an import is checked again");
 		return;
 	}
@@ -972,6 +978,15 @@ function writeGroup(this s: GraphSegments, group: int32, paths: string[]): strin
 		if (!publishRows(segmentPath(u.keyText, paths[i]), texts[i])) return "a segment could not be published";
 	}
 	s.written += paths.length;
+	const homes = s.homes;
+	if (homes != null && s.importsReady(group)) {
+		const twice = homes.homeSymbols(owned);
+		if (twice != "") {
+			s.off = `a checked group defines ${twice} twice`;
+			return s.off;
+		}
+		s.homedChecked.add(group);
+	}
 	return "";
 }
 
