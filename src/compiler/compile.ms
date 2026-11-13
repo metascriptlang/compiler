@@ -3293,16 +3293,16 @@ export function cmdBuildC(entryPath: string, opts: CliOptions): void {
 		printError(`internal: a fresh build session reported stale state (${session.staleReason})`);
 		exit(1);
 	}
-	if (verify) verifyOneShot(warmDir, stopped, status, verifyRoot);
+	if (verify) verifyOneShot(warmDir, stopped, status, verifyRoot, opts.extraArgs.length as int32);
 	if (stopped) exit(1);
 }
 
-function verifyOneShot(warmDir: string, stopped: boolean, status: BuildStatus, verifyRoot: string): void {
+function verifyOneShot(warmDir: string, stopped: boolean, status: BuildStatus, verifyRoot: string, extraArgCount: int32): void {
 	if (!stopped && status == BuildStatus.UpToDate) {
 		printError("incremental verify: the build was up to date, so it emitted nothing to compare with a cold build; rebuild with --force");
 		exit(1);
 	}
-	const problems = verifyAgainstCold(warmDir, icVerifyDiagnostics, stopped, `${verifyRoot}/oneshot-cold`, `${verifyRoot}/oneshot-cache`);
+	const problems = verifyAgainstCold(warmDir, icVerifyDiagnostics, stopped, `${verifyRoot}/oneshot-cold`, `${verifyRoot}/oneshot-cache`, extraArgCount);
 	if (problems.length > 0) {
 		for (const problem of problems) printError(`internal: incremental verify: ${problem}`);
 		exit(1);
@@ -3562,17 +3562,17 @@ function restoreEnv(name: string, prev: string): void {
 	else env.set(name, prev);
 }
 
-function verifyAgainstCold(warmDir: string, warmDiagnostics: string[], warmFailed: boolean, coldDir: string, cacheDir: string): string[] {
+function verifyAgainstCold(warmDir: string, warmDiagnostics: string[], warmFailed: boolean, coldDir: string, cacheDir: string, extraArgCount: int32): string[] {
 	emptyDir(coldDir);
 	const coldDiagnosticsFile = `${coldDir}.diagnostics`;
 	if (exists(coldDiagnosticsFile)) remove(coldDiagnosticsFile);
-	const args: string[] = [];
-	for (let i = 1; i < argv.length; i += 1) {
+	const args: string[] = ["build", "--emit=c"];
+	for (let i = 2; i < argv.length - extraArgCount; i += 1) {
 		const arg = argv[i];
-		if (arg.startsWith("--watch") || arg.startsWith("--events")) continue;
+		if (arg == "--") break;
+		if (arg == "--emit=c" || arg.startsWith("--watch") || arg.startsWith("--events")) continue;
 		args.push(arg);
 	}
-	if (!args.includes("--emit=c")) args.push("--emit=c");
 	const prevVerify = withEnv("MSC_IC_VERIFY", null);
 	const prevDump = withEnv("MSC_IC_VERIFY_DUMP", coldDir);
 	const prevCache = withEnv("MSC_CACHE_DIR", cacheDir);
@@ -3674,7 +3674,7 @@ function watchBuild(run: WatchRun): boolean {
 	const diagnostics = eventDiagnostics.slice(0, eventDiagnostics.length);
 	if (run.verify && internal == "") {
 		const verified = label == "up-to-date" ? run.verifiedDir : warmDir;
-		const problems = verifyAgainstCold(verified, icVerifyDiagnostics, stopped, `${verifyRoot}/cold${run.step}`, `${verifyRoot}/cache${run.step}`);
+		const problems = verifyAgainstCold(verified, icVerifyDiagnostics, stopped, `${verifyRoot}/cold${run.step}`, `${verifyRoot}/cache${run.step}`, opts.extraArgs.length as int32);
 		if (problems.length > 0) {
 			for (const problem of problems) {
 				console.log(`watch: verify build ${run.step} differs: ${problem.split("\n")[0]}`);

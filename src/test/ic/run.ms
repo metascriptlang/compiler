@@ -684,6 +684,43 @@ function runStdUnitCheck(): string[] {
 	return reasons;
 }
 
+const VERIFY_CLI_CHECK = "verifyCli";
+
+function runVerifyCliCheck(): string[] {
+	const reasons: string[] = [];
+	const dir = `${TMP}/${VERIFY_CLI_CHECK}`;
+	removeAll(dir);
+	ensureDir(dir);
+	put(`${dir}/main.ms`, 'import { appendFile } from "std/fs";\nimport { argv } from "std/process";\nif (!appendFile("ran.txt", "once\\n").ok) throw new Error("write failed");\nconsole.log(`executed: ${argv.slice(1).join("|")}`);\n');
+	put(`${dir}/bad.ms`, 'const n: int32 = "bad";\nconsole.log(n);\n');
+	const savedVerify = env.get("MSC_IC_VERIFY");
+	const savedCache = env.get("MSC_CACHE_DIR");
+	env.set("MSC_IC_VERIFY", "1");
+	env.set("MSC_CACHE_DIR", `${dir}/cache`);
+	const built = execFileResult(MSC, ["build", "--force", "main.ms"], dir);
+	if (!succeeded(built) || !both(built).includes("diagnostics equal a cold build")) {
+		reasons.push(`build without --emit=c: ${both(built)}`);
+	}
+	if (exists(`${dir}/ran.txt`)) reasons.push("a verified build ran the program");
+	const suffixes: string[][] = [["cold-verify-arg"], ["--", "cold-verify-arg"]];
+	for (const suffix of suffixes) {
+		if (exists(`${dir}/ran.txt`)) remove(`${dir}/ran.txt`);
+		const ran = execFileResult(MSC, ["run", "--force", "main.ms", ...suffix], dir);
+		if (!succeeded(ran) || !both(ran).includes("diagnostics equal a cold build")) {
+			reasons.push(`run with [${suffix.join("|")}]: ${both(ran)}`);
+		}
+		if (!both(ran).split("\n").includes(`executed: ${suffix.join("|")}`)) reasons.push(`run lost its program arguments: ${both(ran)}`);
+		if (read(`${dir}/ran.txt`) != "once\n") reasons.push("a verified run did not run the program exactly once");
+	}
+	const failed = execFileResult(MSC, ["build", "bad.ms"], dir);
+	if (succeeded(failed) || !both(failed).includes("diagnostics equal a failed cold build")) {
+		reasons.push(`failed build: ${both(failed)}`);
+	}
+	restoreEnv("MSC_IC_VERIFY", savedVerify);
+	restoreEnv("MSC_CACHE_DIR", savedCache);
+	return reasons;
+}
+
 const SEGMENTS_CHECK = "segments";
 
 class SegmentTotals {
@@ -783,7 +820,8 @@ for (const e of readDir(CASES)) {
 names.sort();
 const unitSelected = only.length == 0 || only.includes(STD_UNIT_CHECK);
 const segmentsSelected = only.length == 0 || only.includes(SEGMENTS_CHECK);
-const checks = names.length + (unitSelected ? 1 : 0) + (segmentsSelected ? 1 : 0);
+const verifyCliSelected = only.length == 0 || only.includes(VERIFY_CLI_CHECK);
+const checks = names.length + (unitSelected ? 1 : 0) + (segmentsSelected ? 1 : 0) + (verifyCliSelected ? 1 : 0);
 if (only.length > 0 && checks != only.length) {
 	console.log(`FAIL icRunner: IC_ONLY names ${only.length} case(s), ${checks} found`);
 	exit(1);
@@ -819,6 +857,14 @@ if (unitSelected) {
 	} else {
 		failed += 1;
 		for (const r of reasons) console.log(`FAIL ${STD_UNIT_CHECK}: ${r}`);
+	}
+}
+if (verifyCliSelected) {
+	const reasons = runVerifyCliCheck();
+	if (reasons.length == 0) console.log(`ok   ${VERIFY_CLI_CHECK}`);
+	else {
+		failed += 1;
+		for (const r of reasons) console.log(`FAIL ${VERIFY_CLI_CHECK}: ${r}`);
 	}
 }
 if (segmentsSelected) {
