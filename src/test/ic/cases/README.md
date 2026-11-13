@@ -4,16 +4,18 @@ Each `<name>.txt` is a sequence of edits that `src/test/ic/run.ms` drives throug
 session (`msc build main.ms --hcr --watch-replay`) and checks against a cold build of the same
 sources at every step. The format follows the reference compiler's metamorphic IC suite.
 
-- `#!FILE <path>` starts a module; its text runs to the next directive. `main.ms` is the build root
+- `#!FILE <path>` starts a source or input file; its text runs to the next directive. `main.ms` is the build root
   and the first step must write it. A later step's `#!FILE` rewrites that module.
 - `#!STEP <attrs>` builds the files written so far. Attributes are `;`-separated:
   `expect: <stdout>` (a cold `msc run main.ms` prints it, `\n` for a newline), `noop`
   (nothing rechecked or relowered), `body-edit` (only the edited modules rechecked),
   `iface-edit` (an importer rechecked too), `modules: <n>` (rechecked count), `rechecked: <a.ms
   b.ms>` (exactly these project modules rechecked, sorted), `lowered: <n>`,
-  `rebuilt` (the session may fall back to a full rebuild), `fails: <text>` (warm and cold both
+  `rebuilt` (the session must fall back to a full rebuild), `fails: <text>` (warm and cold both
   fail, cold with that text). `segments-restored: <n>` pins the number of modules a process-boundary
   build actually restores; it is checked by the `segments` replay, not the kept watch session.
+  `segments-evict: <path>` removes exactly one matching segment before that replay step; a missing
+  or ambiguous artifact fails the case. This forces a recheck without changing the source.
 - `#!VERIFY` runs the warm session under `MSC_IC_VERIFY=1`: after each warm build the session builds the
   same sources cold in a child process and compares every C unit and the diagnostics, in order; a failed
   warm build is compared by its diagnostics alone. The runner checks that verdict against
@@ -24,6 +26,13 @@ sources at every step. The format follows the reference compiler's metamorphic I
 
 `IC_ONLY=verifyCli` selects the command-level verifier regression in `src/test/ic/run.ms`: normal
 and failed builds, and runs with program arguments, including an exactly-once runtime side effect.
+
+`IC_ONLY=segments,checkedGroup,checkedInputs IC_SEGMENTS_TARGET=js` selects those two cases plus
+process-boundary JS replay; unset `IC_SEGMENTS_TARGET` uses C. The kept watch session remains C.
+Backend selection and the exact emitted-file/diagnostic/restore-count oracle live in
+`src/test/ic/run.ms` (`runSegmentsCase`). A `noop` step still needs a `#!FILE` rewrite with identical
+contents: `checkedGroup.txt` is the example. `checkedInputs.txt` requires native rebuilds because
+its external input changes a held fixed-size array layout; it must not make a refused import reusable.
 
 At every step the warm build's C must equal the cold build's byte for byte, its diagnostics (from its
 build event) must equal those the cold build prints, in order, and a step after the

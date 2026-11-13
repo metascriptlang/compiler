@@ -169,6 +169,27 @@ Code: `src/checker/stdUnit.ms` (`stdUnitKeyText`, `writeStdUnit`, `loadStdUnit`,
 `src/checker/rowCodec.ms` (`RowWriter`, `RowReader`, the field-role tables),
 `src/checker/orchestrator.ms` (`planStdUnit`, `writeUnitAfterPrelude`).
 
+## Module segments (opt-in)
+
+`MSC_SEGMENTS=1` enables process-boundary replay beyond the std unit. Code and refusal policy:
+`src/checker/moduleSegment.ms` (`GraphSegments`, `importsReady`, `writeGroup`), with canonical
+symbol/type identity in `src/checker/rowCodec.ms` (`HomeTable`, `homeSymbols`).
+
+Why allow a checked dependency at all: losing one artifact need not invalidate an unchanged
+importer's result. The `checkedGroup` fixture evicts one member of a safe import cycle, checks
+both members, then restores its importer; C and JS bytes equal cold. Why keep eligibility
+transitive: `checkedInputs` changes an external fold input through an otherwise serializable
+intermediate module. It restores no importer; an unsafe-homing mutant restores one and produces
+C different from cold. Artifact presence alone is not evidence of equal dependency results.
+The compile-time engine refusal is unchanged; this is not persisted fold/engine support.
+
+Reference anchors: Nim `15dd34468`, `compiler/modulegraphs.nim` (`getModule`) and
+`compiler/pipelines.nim` (`compilePipelineModule`), retain module identity before NIF loading; Rust `1e166996026`,
+`compiler/rustc_middle/src/dep_graph/graph.rs` (`try_mark_previous_green`), does not propagate
+green through a red dependency. Measurements, source fingerprints, tested scope and exclusions:
+[TESTING.md, Checked-dependency segment pins](TESTING.md#edit-loop-check-costs).
+No default-on, concurrent-writer, whole-corpus or controlled speed claim follows from these pins.
+
 ## Controls
 
 Each root is chosen by the first source that names it; a relative path resolves against the
