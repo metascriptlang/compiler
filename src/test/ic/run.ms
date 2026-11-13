@@ -723,6 +723,27 @@ function runVerifyCliCheck(): string[] {
 }
 
 const SEGMENTS_CHECK = "segments";
+const SEGMENT_EVIDENCE_CHECK = "segmentEvidence";
+
+function segmentFailure(where: string, warm: ExecFileResult, cold: ExecFileResult): string {
+	return `${where}: the build with segments ${succeeded(warm) ? "passed" : "failed"}, the cold build ${succeeded(cold) ? "passed" : "failed"}:\nwith segments: started=${warm.started} pipeOk=${warm.pipeOk} exit=${warm.exitCode} signal=${warm.signal} errno=${warm.startErrno}\n${both(warm)}\ncold: started=${cold.started} pipeOk=${cold.pipeOk} exit=${cold.exitCode} signal=${cold.signal} errno=${cold.startErrno}\n${both(cold)}`;
+}
+
+function runSegmentEvidenceCheck(): string[] {
+	const warm: ExecFileResult = { started: true, pipeOk: true, exitCode: 0, signal: 0, output: "warm-out\n", errorOutput: "warm-err\n", startErrno: 0 };
+	const cold: ExecFileResult = { started: true, pipeOk: false, exitCode: 23, signal: 9, output: "cold-out\n", errorOutput: "cold-err\n", startErrno: 5 };
+	const report = segmentFailure("evidence pin", warm, cold);
+	const required = [
+		"with segments: started=true pipeOk=true exit=0 signal=0 errno=0\nwarm-out\nwarm-err\n",
+		"cold: started=true pipeOk=false exit=23 signal=9 errno=5\ncold-out\ncold-err\n",
+	];
+	const reasons: string[] = [];
+	for (const part of required) {
+		if (!report.includes(part)) reasons.push(`missing process evidence: ${part}`);
+	}
+	return reasons;
+}
+
 const SEGMENTS_TARGET = env.get("IC_SEGMENTS_TARGET");
 if (SEGMENTS_TARGET != "" && SEGMENTS_TARGET != "c" && SEGMENTS_TARGET != "js") {
 	console.log(`FAIL icRunner: unknown IC_SEGMENTS_TARGET ${SEGMENTS_TARGET}`);
@@ -819,7 +840,7 @@ function runSegmentsCase(name: string, steps: IcStep[], totals: SegmentTotals): 
 		const coldKeys = renderedDiagnostics(both(cold));
 		if (warmKeys.join("\n") != coldKeys.join("\n")) reasons.push(`${where}: diagnostics differ from a cold build:\nwith segments:\n${warmKeys.join("\n")}\ncold:\n${coldKeys.join("\n")}`);
 		if (succeeded(warm) != succeeded(cold)) {
-			reasons.push(`${where}: the build with segments ${succeeded(warm) ? "passed" : "failed"}, the cold build ${succeeded(cold) ? "passed" : "failed"}:\n${both(warm)}`);
+			reasons.push(segmentFailure(where, warm, cold));
 			continue;
 		}
 		if (!succeeded(cold)) {
@@ -859,7 +880,8 @@ names.sort();
 const unitSelected = only.length == 0 || only.includes(STD_UNIT_CHECK);
 const segmentsSelected = only.length == 0 || only.includes(SEGMENTS_CHECK);
 const verifyCliSelected = only.length == 0 || only.includes(VERIFY_CLI_CHECK);
-const checks = names.length + (unitSelected ? 1 : 0) + (segmentsSelected ? 1 : 0) + (verifyCliSelected ? 1 : 0);
+const segmentEvidenceSelected = only.length == 0 || only.includes(SEGMENT_EVIDENCE_CHECK);
+const checks = names.length + (unitSelected ? 1 : 0) + (segmentsSelected ? 1 : 0) + (verifyCliSelected ? 1 : 0) + (segmentEvidenceSelected ? 1 : 0);
 if (only.length > 0 && checks != only.length) {
 	console.log(`FAIL icRunner: IC_ONLY names ${only.length} case(s), ${checks} found`);
 	exit(1);
@@ -903,6 +925,14 @@ if (verifyCliSelected) {
 	else {
 		failed += 1;
 		for (const r of reasons) console.log(`FAIL ${VERIFY_CLI_CHECK}: ${r}`);
+	}
+}
+if (segmentEvidenceSelected) {
+	const reasons = runSegmentEvidenceCheck();
+	if (reasons.length == 0) console.log(`ok   ${SEGMENT_EVIDENCE_CHECK}`);
+	else {
+		failed += 1;
+		for (const r of reasons) console.log(`FAIL ${SEGMENT_EVIDENCE_CHECK}: ${r}`);
 	}
 }
 if (segmentsSelected) {
