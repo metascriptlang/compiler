@@ -2156,6 +2156,8 @@ interface BundledModule {
 }
 
 export function cmdBuildJS(entryPath: string, outputDir: string, opts: CliOptions): void {
+	setGraphCheckTiming(opts.showTime);
+	setGraphLoadTiming(opts.showTime);
 	// Split mode is what a bundler plugin consumes: one ES module per source
 	// module, imports already relative inside the tree, nothing executed.
 	if (opts.splitModules) {
