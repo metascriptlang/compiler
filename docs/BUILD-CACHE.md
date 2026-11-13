@@ -183,6 +183,15 @@ intermediate module. It restores no importer; an unsafe-homing mutant restores o
 C different from cold. Artifact presence alone is not evidence of equal dependency results.
 The compile-time engine refusal is unchanged; this is not persisted fold/engine support.
 
+A capture window is not necessarily the owner of every routine it creates: collecting another
+member's exports within an import cycle can mint that member's enum stringifier. `enumInCycle`
+varies both entry orders and requires complete replay after each no-op. The original cross-member
+case emitted correct cold-equivalent C but restored only one of three modules because nobody
+serialized the stringifier definition. Ownership is resolved in `writeGroup`, not inferred from
+the window that happened to observe registration. Reference: Nim `15dd34468`,
+`compiler/modulegraphs.nim` (`setToStringProc`), stamps the generated routine's owning module.
+Measurements and exclusions are in [TESTING.md, Edit-loop check costs](TESTING.md#edit-loop-check-costs).
+
 Reference anchors: Nim `15dd34468`, `compiler/modulegraphs.nim` (`getModule`) and
 `compiler/pipelines.nim` (`compilePipelineModule`), retain module identity before NIF loading; Rust `1e166996026`,
 `compiler/rustc_middle/src/dep_graph/graph.rs` (`try_mark_previous_green`), does not propagate
