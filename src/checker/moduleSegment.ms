@@ -932,6 +932,16 @@ export function endTurn(this s: GraphSegments, path: string, ctx: CheckerContext
 }
 
 function writeGroup(this s: GraphSegments, group: int32, paths: string[]): string {
+	const groupOpsByOwner = new HashMap<string, KeyedOp[]>();
+	for (const path of paths) groupOpsByOwner.set(path, []);
+	for (const path of paths) {
+		const records = s.records.get(path);
+		if (records == null) return "a module has no current check";
+		for (const op of records.ops) {
+			const owner = op.canon && groupOpsByOwner.has(op.sym.modulePath) ? op.sym.modulePath : path;
+			groupOpsByOwner.get(owner)!.push(op);
+		}
+	}
 	const u = new StdUnitInput(s.db, s.graph, s.base);
 	u.keyText = s.groups.keys[group];
 	const owned: Symbol[] = [];
@@ -954,6 +964,7 @@ function writeGroup(this s: GraphSegments, group: int32, paths: string[]): strin
 		m.program = program;
 		m.exportNames = mod.exportNames;
 		m.record = record;
+		records.ops = groupOpsByOwner.get(path)!;
 		const out = writeModuleSegment(u, m, records);
 		if (out.refusal != "") return out.refusal.split(path).join("<module>");
 		for (const op of records.ops) lifted.add(op.sym);

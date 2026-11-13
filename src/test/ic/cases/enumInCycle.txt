@@ -1,0 +1,29 @@
+An import cycle collects an enum before its own module is checked.
+The generated stringifier must have one serialized owner even when the other member collected it.
+#!FILE a.ms
+import { get } from "./b";
+export enum Color { Red, Green }
+export function chosen(): Color {
+	return get();
+}
+#!FILE b.ms
+import { Color } from "./a";
+export function get(): Color {
+	return Color.Green;
+}
+#!FILE main.ms
+import { chosen } from "./a";
+console.log(`${chosen()}`);
+#!STEP expect: Green; segments-restored: 0
+#!FILE main.ms
+import { chosen } from "./a";
+console.log(`${chosen()}`);
+#!STEP noop; expect: Green; segments-restored: 3
+#!FILE main.ms
+import { get } from "./b";
+console.log(`${get()}`);
+#!STEP expect: Green
+#!FILE main.ms
+import { get } from "./b";
+console.log(`${get()}`);
+#!STEP noop; expect: Green; segments-restored: 3
