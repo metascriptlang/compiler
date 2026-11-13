@@ -13,7 +13,7 @@ import { createModuleGraph } from "../module/graph";
 import { createFileSystemProvider, provideSource, loadModule, moduleIdentity, SourceProvider } from "../module/loader";
 import { backendOfExtension, createDefaultConfig, resolveImportWithConfig, ResolverConfig } from "../module/resolver";
 import { preludePackStats } from "./preludePack";
-import { GraphSegments, segmentsRequested, homeLoadedBase, ownWrittenBase, beginTurn, endTurn, finishTurn, segmentsReport } from "./moduleSegment";
+import { GraphSegments, segmentCheckOrder, segmentsRequested, homeLoadedBase, ownWrittenBase, beginTurn, endTurn, finishTurn, segmentsReport } from "./moduleSegment";
 import { isAssignableProfile } from "./compat";
 import { TargetInfo, hostTargetInfo, refuseWrittenSharedTypes, refuseWrittenInstances, shareGenericInstances, unifyTypeProfile, substituteParamsProfile, typeNameOfProfile, typeDisplayNameProfile, getPropertyProfile, findVariantByFieldNameProfile } from "./types";
 import { findAllExtensionsByNameProfile } from "./context";
@@ -217,13 +217,14 @@ export function checkModuleGraph(graph: ModuleGraph, stdPath: string, backendExt
 	const _tc0 = performance.now();
 	if (modulePasses().length > 0) setModulePassExempt(globalImportClosure(graph), resolverConfig.stdPath);
 	const checked: { mod: Module, ctx: CheckerContext }[] = [];
-	for (let index = 0; index < graph.loadOrder.length; index += 1) {
+	const checkOrder = segments != null ? segmentCheckOrder(graph, segments.groups) : graph.loadOrder;
+	for (let index = 0; index < checkOrder.length; index += 1) {
 		if (writePlan != null && !unitWritten && index > writePlan.lastPrelude) {
 			const unitSymbols = writeUnitAfterPrelude(writePlan, db, graph, baseCtx, checked);
 			unitWritten = true;
 			if (segments != null) segments.ownWrittenBase(baseCtx, unitSymbols);
 		}
-		const path = graph.loadOrder[index];
+		const path = checkOrder[index];
 		const mod = findModule(graph, path);
 		if (mod == null || (mod.source == "" && mod.program == null) || preludeOwned.has(path)) continue;
 		mod.exportNames = [];

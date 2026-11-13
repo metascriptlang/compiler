@@ -135,6 +135,21 @@ export function segmentGroups(graph: ModuleGraph, baseKey: string): SegmentGroup
 	return out;
 }
 
+export function segmentCheckOrder(graph: ModuleGraph, groups: SegmentGroups): string[] {
+	const out: string[] = [];
+	for (const path of graph.loadOrder) {
+		const mod = findModule(graph, path);
+		if (mod != null && mod.stdPrelude) out.push(path);
+	}
+	for (const group of groups.members) {
+		for (const path of group) {
+			const mod = findModule(graph, path);
+			if (mod == null || !mod.stdPrelude) out.push(path);
+		}
+	}
+	return out;
+}
+
 const TABLES_NO_SEGMENT_CARRIES: string[] = [
 	"an instance hook or its mark",
 	"link flags", "a well-known type",
@@ -1043,6 +1058,45 @@ test "another base key gives every group another key" {
 	const other = segmentGroups(graph, "other base");
 	assert keyOf(one, "/p/a.ms") != keyOf(other, "/p/a.ms");
 	assert keyOf(one, "/p/b.ms") != keyOf(other, "/p/b.ms");
+}
+
+function cycleWithLateImport(nested: boolean): ModuleGraph {
+	return loadModuleGraph("/p/main.ms", createMapProvider([
+		{ entryPath: "/p/main.ms", entrySource: 'import { a } from "./a";' },
+		{
+			entryPath: "/p/a.ms",
+			entrySource: 'import { b } from "./b"; import { d } from "./d"; export const a = 1;',
+		},
+		{ entryPath: "/p/b.ms", entrySource: 'import { a } from "./a"; export const b = 2;' },
+		{
+			entryPath: "/p/d.ms",
+			entrySource: nested ? 'import { e } from "./e"; export const d = 3;' : "export const d = 3;",
+		},
+		{ entryPath: "/p/e.ms", entrySource: "export const e = 4;" },
+	]));
+}
+
+test "a segment group checks its outside import before its first member" {
+	const graph = cycleWithLateImport(false);
+	const original = graph.loadOrder.join(",");
+	assert original == "/p/b.ms,/p/d.ms,/p/a.ms,/p/main.ms";
+	const order = segmentCheckOrder(graph, segmentGroups(graph, "base"));
+	assert order.join(",") == "/p/d.ms,/p/b.ms,/p/a.ms,/p/main.ms";
+	assert graph.loadOrder.join(",") == original;
+}
+
+test "a segment group's outside import follows its own imports" {
+	const graph = cycleWithLateImport(true);
+	const order = segmentCheckOrder(graph, segmentGroups(graph, "base"));
+	assert order.join(",") == "/p/e.ms,/p/d.ms,/p/b.ms,/p/a.ms,/p/main.ms";
+}
+
+test "segment checking leaves the prelude prefix in its original order" {
+	const graph = cycleWithLateImport(true);
+	findModule(graph, "/p/b.ms")!.stdPrelude = true;
+	findModule(graph, "/p/e.ms")!.stdPrelude = true;
+	const order = segmentCheckOrder(graph, segmentGroups(graph, "base"));
+	assert order.join(",") == "/p/b.ms,/p/e.ms,/p/d.ms,/p/a.ms,/p/main.ms";
 }
 
 const LIB_SOURCE = "export class Box {\n\tv: int32 = 0;\n\tget(): int32 { return this.v; }\n}\nexport function two(): int32 { return 2; }";

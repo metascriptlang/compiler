@@ -76,7 +76,7 @@ function parseAttrs(text: string): HashMap<string, string> {
 	return attrs;
 }
 
-const KNOWN_ATTRS = ["expect", "noop", "body-edit", "iface-edit", "modules", "rechecked", "lowered", "rebuilt", "fails"];
+const KNOWN_ATTRS = ["expect", "noop", "body-edit", "iface-edit", "modules", "rechecked", "lowered", "rebuilt", "fails", "segments-restored"];
 
 interface IcCase {
 	steps: IcStep[];
@@ -733,8 +733,13 @@ function runSegmentsCase(name: string, steps: IcStep[], totals: SegmentTotals): 
 		env.set("MSC_CACHE_DIR", `${dir}/coldCache${k}`);
 		const cold = execFileResult(MSC, ["build", "main.ms", "--hcr", "--emit=c"], work);
 		totals.steps += 1;
-		totals.restored += segmentCount(both(warm), "restored");
+		const restored = segmentCount(both(warm), "restored");
+		totals.restored += restored;
 		totals.written += segmentCount(both(warm), "written");
+		const expectedRestored = step.attrs.get("segments-restored");
+		if (expectedRestored != null && `${restored}` != expectedRestored) {
+			reasons.push(`${where}: restored ${restored} modules, declared ${expectedRestored}; ${lineWith(both(warm), "segments:")}`);
+		}
 		const warmKeys = renderedDiagnostics(both(warm));
 		const coldKeys = renderedDiagnostics(both(cold));
 		if (warmKeys.join("\n") != coldKeys.join("\n")) reasons.push(`${where}: diagnostics differ from a cold build:\nwith segments:\n${warmKeys.join("\n")}\ncold:\n${coldKeys.join("\n")}`);

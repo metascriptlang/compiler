@@ -21,8 +21,18 @@ export function both(): string {
 #!FILE main.ms
 import { both } from "./a";
 console.log(both());
-#!STEP
+#!STEP expect: Green
 #!FILE main.ms
 import { both } from "./a";
 console.log(`${both()}!`);
-#!STEP body-edit
+#!STEP body-edit; expect: Green!; segments-restored: 3
+#!FILE main.ms
+import { both } from "./a";
+console.log(`${both()}!`);
+#!STEP noop; expect: Green!; segments-restored: 4
+#!FILE d.ms
+export enum Color { Red, Green, Blue }
+#!STEP iface-edit; rebuilt; expect: Green!; segments-restored: 0
+#!FILE d.ms
+export enum Color { Red, Green, Blue }
+#!STEP noop; expect: Green!; segments-restored: 4
