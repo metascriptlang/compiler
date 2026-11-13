@@ -10,8 +10,8 @@ import {
 	readExtensionMethods, readModuleExports, readModuleRecord, readContext,
 	engineMark, publishRows,
 } from "./stdUnit";
-import { CheckerContext, ModuleExports, ExtensionRegistry, createContextWithCache, registerExtension, updateModuleExports, dispatchRecordMethod, startDispatchCapture, endDispatchCapture, moduleItemId, moduleItemPaths, errorCount, defaultCheckedAtDeclaration, DefaultsRows, DefaultsMark, defaultsMark, defaultsFrom, replayDefaults, decodedRoutineFlagTextCount } from "./context";
-import { decodedRoutineFlagCount } from "./symbol";
+import { CheckerContext, ModuleExports, ExtensionRegistry, createContextWithCache, registerExtension, updateModuleExports, dispatchRecordMethod, startDispatchCapture, endDispatchCapture, moduleItemId, moduleItemPaths, errorCount, defaultCheckedAtDeclaration, DefaultsRows, DefaultsMark, defaultsMark, defaultsFrom, replayDefaults, routineFlagTextMark, routineFlagTextKeysFrom, prewarmRoutineFlagTexts } from "./context";
+import { routineFlagMark, routineFlagKeysFrom, prewarmRoutineFlags } from "./symbol";
 import { wellKnownTypes, createMaybeType, MaybeEntry, maybeMark, maybeEntriesFrom, replayMaybeEntries, duVariantMark, duVariantsFrom, replayDuVariants, HeldNote, heldNoteMark, heldNotesFrom, replayHeldNotes } from "./types";
 import { HookScan, hookScanMark, hookScansFrom, replayHookScans, hookChangeMark, hookMayMark, instanceHookRows, localGenericCount, lookupModuleCtx, lookupModuleProgram } from "./instantiate";
 import { CtorRow, ctorVariantRoutines, startCtorCapture, endCtorCapture } from "./ctorRoutine";
@@ -136,7 +136,7 @@ export function segmentGroups(graph: ModuleGraph, baseKey: string): SegmentGroup
 }
 
 const TABLES_NO_SEGMENT_CARRIES: string[] = [
-	"decoded routine flags", "an instance hook or its mark",
+	"an instance hook or its mark",
 	"link flags", "a well-known type",
 	"C tags", "the compile-time engine", "files read at compile time", "local generics", "forward type tables",
 	"constructor variants",
@@ -155,7 +155,7 @@ function wellKnownShape(): int64 {
 
 export function tableMarks(db: TransAmDb): string[] {
 	return [
-		`${decodedRoutineFlagCount() + decodedRoutineFlagTextCount()}`, `${hookChangeMark()}`,
+		`${hookChangeMark()}`,
 		`${linkFlags().size + linkObjects().size}`, `${wellKnownShape()}`,
 		`${db.exportRegistry.cTags.size}`, engineMark(), `${db.externalReads.paths.length}`, `${localGenericCount()}`, `${forwardTablesPending()}`,
 		`${ctorVariantRoutines().length}`,
@@ -183,6 +183,8 @@ export class WindowRecords {
 	maybes: MaybeEntry[] = [];
 	duVariants: Type[] = [];
 	defaults: DefaultsRows = new DefaultsRows();
+	flagKeys: string[] = [];
+	flagTextKeys: string[] = [];
 }
 
 export class WindowOpen {
@@ -193,6 +195,8 @@ export class WindowOpen {
 	maybes: int32 = 0;
 	duVariants: int32 = 0;
 	defaults: DefaultsMark = new DefaultsMark();
+	flagKeys: int32 = 0;
+	flagTextKeys: int32 = 0;
 }
 
 export function openWindow(db: TransAmDb): WindowOpen {
@@ -204,6 +208,8 @@ export function openWindow(db: TransAmDb): WindowOpen {
 	w.maybes = maybeMark();
 	w.duVariants = duVariantMark();
 	w.defaults = defaultsMark();
+	w.flagKeys = routineFlagMark();
+	w.flagTextKeys = routineFlagTextMark();
 	return w;
 }
 
@@ -216,6 +222,8 @@ export function closeWindow(db: TransAmDb, w: WindowOpen): WindowRecords {
 	records.maybes = maybeEntriesFrom(w.maybes);
 	records.duVariants = duVariantsFrom(w.duVariants);
 	records.defaults = defaultsFrom(w.defaults);
+	records.flagKeys = routineFlagKeysFrom(w.flagKeys);
+	records.flagTextKeys = routineFlagTextKeysFrom(w.flagTextKeys);
 	return records;
 }
 
@@ -318,6 +326,10 @@ function putSegment(o: UnitOut, u: StdUnitInput, m: StdUnitModule, reg: Extensio
 	o.end();
 	o.begin("V");
 	o.putTypes(records.duVariants);
+	o.end();
+	o.begin("P");
+	o.putTexts(records.flagKeys);
+	o.putTexts(records.flagTextKeys);
 	o.end();
 	if (o.emitting) {
 		const defaults = records.defaults;
@@ -586,6 +598,11 @@ function readLinked(seg: SegmentIn, db: TransAmDb, graph: ModuleGraph, base: Che
 		}
 		u.close();
 	}
+	if (u.problem == "" && u.row("P")) {
+		records.flagKeys = u.getTexts();
+		records.flagTextKeys = u.getTexts();
+		u.close();
+	}
 	if (u.problem == "" && u.row("F")) {
 		const defaults = records.defaults;
 		const checked = u.getCount();
@@ -657,6 +674,8 @@ export function restoreSegment(read: SegmentRead, db: TransAmDb): void {
 	replayMaybeEntries(read.records.maybes);
 	replayDuVariants(read.records.duVariants);
 	replayDefaults(read.records.defaults);
+	prewarmRoutineFlags(read.records.flagKeys);
+	prewarmRoutineFlagTexts(read.records.flagTextKeys);
 	dbRestoreCheck(db, m.path, m.ctx, m.program, m.record);
 }
 
@@ -1148,8 +1167,8 @@ test "a check that moves a table no segment carries is named by the table" {
 	assert pair.moved == "";
 	const after = tableMarks(pair.db);
 	assert movedTable(before, after) == "";
-	after[0] = `${decodedRoutineFlagCount() + decodedRoutineFlagTextCount() + 1}`;
-	assert movedTable(before, after) == "decoded routine flags";
+	after[0] = `${hookChangeMark() + 1}`;
+	assert movedTable(before, after) == "an instance hook or its mark";
 }
 
 const ENUM_SOURCE = "export enum Color { Red, Green }";
@@ -1259,4 +1278,18 @@ test "a module's segment carries the defaults its check noted, and its restore n
 	const checked = [...libRead.records.defaults.checked, ...appRead.records.defaults.checked];
 	assert checked.length > 0;
 	for (const def of checked) assert defaultCheckedAtDeclaration(def);
+}
+
+const EXTENSION_SOURCE = "export class Crate {\n\tv: int32 = 0;\n}\nexport function bumpCrate(this c: Crate, by: int32): int32 { return c.v + by; }";
+const EXTENSION_USE_SOURCE = 'import { Crate, bumpCrate } from "./lib";\nexport function three(): int32 { return new Crate().bumpCrate(3); }';
+
+test "a module's segment carries the routine flags its check decoded first, read back as written" {
+	const cold = new CheckedPair(EXTENSION_SOURCE, EXTENSION_USE_SOURCE);
+	const lib = checkOf(cold, "/s/lib.ms");
+	const records = cold.records.get("/s/lib.ms")!;
+	assert records.flagKeys.length + records.flagTextKeys.length > 0;
+	const libText = segmentOf(cold, checkedModule(cold, "/s/lib.ms", lib), records);
+	const warm = new CheckedPair(EXTENSION_SOURCE, EXTENSION_USE_SOURCE);
+	const libRead = restored(warm, baseHomes(warm), libText);
+	assert libRead.records.flagKeys.join("\n") == records.flagKeys.join("\n") && libRead.records.flagTextKeys.join("\n") == records.flagTextKeys.join("\n");
 }

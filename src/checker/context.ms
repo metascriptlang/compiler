@@ -1251,12 +1251,17 @@ interface RoutineFlagText {
 }
 
 const decodedRoutineFlagTexts: HashMap<string, RoutineFlagText> = new HashMap<string, RoutineFlagText>();
+const decodedRoutineFlagTextLog: string[] = [];
+
+export function routineFlagTextMark(): int32 {
+	return decodedRoutineFlagTextLog.length as int32;
+}
+
+export function routineFlagTextKeysFrom(mark: int32): string[] {
+	return decodedRoutineFlagTextLog.slice(mark);
+}
 
 const noRoutineFlagText: RoutineFlagText = { kind: "", extSegment: "", extReceiverText: "", extReceiverType: "", sextSegment: "" };
-
-export function decodedRoutineFlagTextCount(): int32 {
-	return decodedRoutineFlagTexts.size as int32;
-}
 
 export function decodedRoutineFlagTextKeys(): string[] {
 	const keys: string[] = [];
@@ -1284,6 +1289,7 @@ function routineFlagText(flags: string): RoutineFlagText {
 		sextSegment: firstSegmentWith(parts, "sext:"),
 	};
 	decodedRoutineFlagTexts.set(flags, decoded);
+	decodedRoutineFlagTextLog.push(flags);
 	return decoded;
 }
 

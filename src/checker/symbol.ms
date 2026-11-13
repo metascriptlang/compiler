@@ -99,6 +99,15 @@ export enum RoutineFlag {
 }
 
 const decodedRoutineFlags: HashMap<string, BitSet<RoutineFlag>> = new HashMap<string, BitSet<RoutineFlag>>();
+const decodedRoutineFlagLog: string[] = [];
+
+export function routineFlagMark(): int32 {
+	return decodedRoutineFlagLog.length as int32;
+}
+
+export function routineFlagKeysFrom(mark: int32): string[] {
+	return decodedRoutineFlagLog.slice(mark);
+}
 
 const builtinKindsByName: HashMap<string, BuiltinKind> = new HashMap<string, BuiltinKind>();
 
@@ -143,10 +152,6 @@ export function refuseRoutineFlagDecodeWhileSealed(text: string): void {
 	if (_routineFlagsSealed) throw new Error(`internal: routine flags of ${text} decoded during emission`);
 }
 
-export function decodedRoutineFlagCount(): int32 {
-	return decodedRoutineFlags.size as int32;
-}
-
 export function decodedRoutineFlagKeys(): string[] {
 	const keys: string[] = [];
 	for (const key of decodedRoutineFlags.keys()) keys.push(key);
@@ -164,6 +169,7 @@ export function routineFlagSet(text: string): BitSet<RoutineFlag> {
 	refuseRoutineFlagDecodeWhileSealed(text);
 	const set = decodeRoutineFlags(text);
 	decodedRoutineFlags.set(text, set);
+	decodedRoutineFlagLog.push(text);
 	return set;
 }
 
