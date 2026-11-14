@@ -175,6 +175,13 @@ Code: `src/checker/stdUnit.ms` (`stdUnitKeyText`, `writeStdUnit`, `loadStdUnit`,
 `src/checker/moduleSegment.ms` (`GraphSegments`, `importsReady`, `writeGroup`), with canonical
 symbol/type identity in `src/checker/rowCodec.ms` (`HomeTable`, `homeSymbols`).
 
+Constructor variants cannot all share declaration-home naming: a retained std unit contained a
+caller-minted Buffer variant whose raw declaration key collided with a signature minted at home.
+The home-aligned variant refusal is repaired without admitting that collision. Buffer/Number
+cold comparisons, caller/generic controls, native execution and self-host receipts are recorded in
+[TESTING.md, Constructor home identity and Buffer reuse](TESTING.md#edit-loop-check-costs).
+Caller-minted variants remain conservative misses; this is not universal constructor persistence.
+
 Why allow a checked dependency at all: losing one artifact need not invalidate an unchanged
 importer's result. The `checkedGroup` fixture evicts one member of a safe import cycle, checks
 both members, then restores its importer; C and JS bytes equal cold. Why keep eligibility
