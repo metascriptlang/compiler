@@ -1000,6 +1000,33 @@ function liftNames(): void {
 	console.log(`ok   ${tag}`);
 }
 
+function numberStaticConstants(): void {
+	const tag = "hcrNumberStaticConstants";
+	const dir = freshDir(`${TMP}/numberStaticConstants`);
+	put(`${dir}/app.ms`, [
+		'import { reload } from "std/hcr";',
+		"const min = Number.MIN_VALUE;",
+		"const max = Number.MAX_VALUE;",
+		"const infinity = Number.POSITIVE_INFINITY;",
+		'console.log("HCR-NUMBERS", min > 0, max > min, infinity > max);',
+		"reload();",
+	].join("\n"));
+	copy(STD_HOST, `${dir}/host.cms`);
+	const ext = sharedLibraryExt();
+	const exe = platform == "windows" ? "host.exe" : "host";
+	mustBuild(tag, dir,
+		["build", "app.ms", "--hcr", `--output=run/module${ext}`],
+		"bound Number constants did not build");
+	mustBuild(tag, dir, ["build", "host.cms", `--output=${exe}`],
+		"thin host build failed");
+	const ran = execFileResult(`${dir}/${exe}`, ["run", "module"], dir);
+	if (!succeeded(ran) || !both(ran).contains("HCR-NUMBERS true true true")) {
+		console.log(both(ran));
+		failWith(tag, "a bound Number static constant lost its declaration or value");
+	}
+	console.log(`ok   ${tag}`);
+}
+
 function liftKinds(): void {
 	const tag = "hcrLiftKinds";
 	const dir = freshDir(`${TMP}/liftKinds`);
@@ -2724,6 +2751,7 @@ const CASES: { name: string, run: () => void }[] = [
 	{ name: "hcrAsyncLoop", run: asyncLoop },
 	{ name: "hcrLiftNames", run: liftNames },
 	{ name: "hcrLiftKinds", run: liftKinds },
+	{ name: "hcrNumberStaticConstants", run: numberStaticConstants },
 	{ name: "hcrRun", run: runCommand },
 	{ name: "hcrCoreGroup", run: coreGroup },
 	{ name: "hcrStdFirstUse", run: stdFirstUse },

@@ -10,7 +10,7 @@ import { skipConvDfa } from "../../analyzer/alias";
 import { hcrVariableKey } from "../../compiler/hcrAbi";
 import { mangledGlobalName, buildModuleNameRoots, staticFieldCName } from "../../codegen/c/names";
 import { cStringLiteral } from "../../codegen/c/literals";
-import { TransformContext, reportTransformError, stampLoweredSym } from "../context";
+import { TransformContext, reportTransformError, stampLoweredSym, keepOutOfTree } from "../context";
 import { walkNode } from "../walker";
 import {
 	makeIdentResolved, makeTypedIdent, makeHiddenDeref, makeMember, makeBinary, makeUnary, makeExprStmt,
@@ -321,7 +321,7 @@ function extractStaticFields(stmt: Node, ctx: TransformContext, index: int32): H
 		}
 		const literalAlias = d.propIsReadonly && isLiteralAlias(d.propInitializer);
 		fields.push(makeHcrGlobal(ctx, index + fields.length, sym, t, d.propInitializer, staticFieldCName(buildModuleNameRoots(), sym), sym.name, literalAlias));
-		d.propInitializer = null as unknown as Node;
+		keepOutOfTree(ctx, body[read]);
 	}
 	body.shrink(write);
 	return fields;

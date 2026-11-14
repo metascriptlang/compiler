@@ -1,5 +1,36 @@
 import { fullPipeline, findFnDecl } from "./helpers";
+import { parseInput } from "../../transform/testUtil";
+import { checkProgram } from "../../checker/checkPass";
+import { createTransformContextWithChecker } from "../../transform/context";
+import { liftHcrState } from "../../transform/native/hcrLift";
 import { Node, NodeKind, TypeKind, FunctionDeclData, BlockStmtData, ReturnStmtData, NumberLiteralData, ProgramData, ClassDeclData, PropertyDeclData } from "../../ast/node";
+
+function liftedReadonlyField(): { member: Node, kept: Node[], owner: Node } {
+	const parsed = parseInput(
+		"class K { static readonly VALUE: float64 = 5e-324; }",
+	);
+	if (!parsed.ok) throw new Error(parsed.error);
+	const ctx = checkProgram(parsed.value);
+	const owner = (parsed.value.data as ProgramData).programStmts[0];
+	const member = (owner.data as ClassDeclData).classBody[0];
+	liftHcrState(parsed.value, createTransformContextWithChecker(ctx), "k");
+	return { member, kept: ctx.outOfTree, owner };
+}
+
+test "HCR static handoff: a detached declaration enters its module holder" {
+	const lifted = liftedReadonlyField();
+	assert (lifted.owner.data as ClassDeclData).classBody.length == 0;
+	assert lifted.kept.includes(lifted.member);
+	assert lifted.member.resolvedSym != null;
+	assert lifted.member.resolvedSym.declNode == lifted.member;
+}
+
+test "HCR static handoff: the checked constant initializer survives extraction" {
+	const lifted = liftedReadonlyField();
+	const init = (lifted.member.data as PropertyDeclData).propInitializer;
+	assert init != null && init.kind == NodeKind.NumberLiteral;
+	assert (init.data as NumberLiteralData).value > 0;
+}
 
 function foldedReturn(source: string, name: string): Node | null {
 	const program = fullPipeline(source);
