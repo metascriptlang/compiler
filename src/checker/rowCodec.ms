@@ -383,13 +383,22 @@ export function text(this r: PackReader): string {
 
 export function flag(this r: PackReader): boolean {
 	const n = r.b.length;
-	const yes = r.last == 9 && r.pos < n && r.b[r.pos] == 49 && (r.pos + 1 == n || r.b[r.pos + 1] == 9 || r.b[r.pos + 1] == 10);
+	const valid = r.last == 9 && r.pos < n &&
+		(r.b[r.pos] == 48 || r.b[r.pos] == 49) &&
+		(r.pos + 1 == n || r.b[r.pos + 1] == 9 || r.b[r.pos + 1] == 10);
+	const yes = valid && r.b[r.pos] == 49;
+	if (!valid) r.bad = true;
 	r.skip();
 	return yes;
 }
 
 export function dec(this r: PackReader): int32 {
-	return r.int() as int32;
+	const value = r.int();
+	if (value < -2147483648 || value > 2147483647) {
+		r.bad = true;
+		return 0;
+	}
+	return value as int32;
 }
 
 export function nodeRef(this r: PackReader, nodes: Node[]): Node | null {
@@ -1389,25 +1398,30 @@ export function readObjectRow(this a: RowReader, tag: int32, rd: PackReader): bo
 		if (a.typeNames.length != 0) rd.bad = true;
 		rd.skip();
 		const t = emptyType();
-		t.kind = rd.int() as int32 as TypeKind;
-		t.typeFlags = rd.int() as uint32 as BitSet<TypeFlag>;
-		t.typeValue = rd.int() as int32;
-		t.callConv = rd.int() as int32 as CallingConvention;
+		t.kind = rd.dec() as TypeKind;
+		let flags = rd.uint();
+		if (flags > 4294967295) {
+			rd.bad = true;
+			flags = 0;
+		}
+		t.typeFlags = flags as uint32 as BitSet<TypeFlag>;
+		t.typeValue = rd.dec();
+		t.callConv = rd.dec() as CallingConvention;
 		t.typeName = unescapeP(rd.str());
 		t.typeNames = rd.strList();
 		a.typeChildrenIdx.push(rd.intList());
-		a.typeReturnIdx.push(rd.int() as int32);
-		a.typeExtraIdx.push(rd.int() as int32);
-		a.typeSymIdx.push(rd.int() as int32);
+		a.typeReturnIdx.push(rd.dec());
+		a.typeExtraIdx.push(rd.dec());
+		a.typeSymIdx.push(rd.dec());
 		t.optionalFields = rd.nullableStrs();
 		a.typeOpsIdx.push(rd.intList());
-		a.typeViewIdx.push(rd.int() as int32);
-		a.typeMutableIdx.push(rd.int() as int32);
-		a.typeInstIdx.push(rd.int() as int32);
-		a.typeDefaultIdx.push(rd.int() as int32);
-		a.typeOwnedIdx.push(rd.int() as int32);
-		a.typePlainIdx.push(rd.int() as int32);
-		const wk = rd.int() as int32;
+		a.typeViewIdx.push(rd.dec());
+		a.typeMutableIdx.push(rd.dec());
+		a.typeInstIdx.push(rd.dec());
+		a.typeDefaultIdx.push(rd.dec());
+		a.typeOwnedIdx.push(rd.dec());
+		a.typePlainIdx.push(rd.dec());
+		const wk = rd.dec();
 		a.typeWellKnown.push(wk);
 		if (wk == -1) a.types.push(t);
 		else if (wk >= 0 && wk < a.wellKnown.length && a.wellKnown[wk].kind == t.kind) a.types.push(a.wellKnown[wk]);
@@ -1420,25 +1434,25 @@ export function readObjectRow(this a: RowReader, tag: int32, rd: PackReader): bo
 	}
 	if (tag == 78) {
 		rd.skip();
-		const kind = rd.int() as int32 as NodeKind;
+		const kind = rd.dec() as NodeKind;
 		const flags = rd.uint() as BitSet<NodeFlag>;
-		const line = rd.int() as int32;
-		const column = rd.int() as int32;
-		const endLine = rd.int() as int32;
-		const endColumn = rd.int() as int32;
+		const line = rd.dec();
+		const column = rd.dec();
+		const endLine = rd.dec();
+		const endColumn = rd.dec();
 		const n = createNodeAt(kind, a.placeholder, makeLocRange(line, column, endLine, endColumn));
 		n.flags = flags;
-		a.nodeTypeRef.push(rd.int() as int32);
-		a.nodeSymRef.push(rd.int() as int32);
-		a.nodeTeRef.push(rd.int() as int32);
+		a.nodeTypeRef.push(rd.dec());
+		a.nodeSymRef.push(rd.dec());
+		a.nodeTeRef.push(rd.dec());
 		a.nodeTesIdx.push(rd.nullableInts());
 		n.paramLocations = rd.nullableLocs();
 		n.typeArg = unescapeP(rd.str());
-		n.variantSlot = rd.int() as int32;
+		n.variantSlot = rd.dec();
 		a.nodePssIdx.push(rd.nullableInts());
 		a.nodeBesIdx.push(rd.nullableInts());
 		a.nodeDefaultsIdx.push(rd.nullableInts());
-		a.nodeTypeAstRef.push(rd.int() as int32);
+		a.nodeTypeAstRef.push(rd.dec());
 		a.nodePayloadPos.push(rd.last == 9 ? rd.pos : -1);
 		rd.endRow();
 		a.nodes.push(n);
@@ -1447,18 +1461,18 @@ export function readObjectRow(this a: RowReader, tag: int32, rd: PackReader): bo
 	if (tag == 83) {
 		if (a.symNames.length != 0) rd.bad = true;
 		rd.skip();
-		const kind = rd.int() as int32 as SymbolKind;
-		const state = rd.int() as int32 as SymbolState;
-		const symFlags = rd.int() as uint64 as BitSet<SymbolFlag>;
-		const overloadIdx = rd.int() as int32;
-		const mutatedParams = rd.int() as int32;
-		const sunkParams = rd.int() as int32;
-		const duVariantSlot = rd.int() as int32;
-		const l = rd.int() as int32;
-		const c = rd.int() as int32;
-		const el = rd.int() as int32;
-		const ec = rd.int() as int32;
-		a.rootFlags.push(rd.int() == 1 ? 1 : 0);
+		const kind = rd.dec() as SymbolKind;
+		const state = rd.dec() as SymbolState;
+		const symFlags = rd.uint() as BitSet<SymbolFlag>;
+		const overloadIdx = rd.dec();
+		const mutatedParams = rd.dec();
+		const sunkParams = rd.dec();
+		const duVariantSlot = rd.dec();
+		const l = rd.dec();
+		const c = rd.dec();
+		const el = rd.dec();
+		const ec = rd.dec();
+		a.rootFlags.push(rd.flag() ? 1 : 0);
 		const s = makeSymbolState(unescapeP(rd.str()), kind, null, false, SymbolState.Hollow);
 		s.state = state;
 		s.symFlags = symFlags;
@@ -1472,17 +1486,17 @@ export function readObjectRow(this a: RowReader, tag: int32, rd: PackReader): bo
 		s.builtinKind = packedBuiltinKind(unescapeP(rd.str()));
 		s.headerPath = unescapeP(rd.str());
 		s.jsModulePath = unescapeP(rd.str());
-		a.symTypeIdx.push(rd.int() as int32);
+		a.symTypeIdx.push(rd.dec());
 		a.symOverloadIdx.push(rd.intList());
 		a.symStaticIdx.push(rd.intList());
-		a.symDeclIdx.push(rd.int() as int32);
+		a.symDeclIdx.push(rd.dec());
 		a.symDpIdx.push(rd.intList());
-		if (rd.last == 9) s.disamb = rd.int() as int32;
+		if (rd.last == 9) s.disamb = rd.dec();
 		if (rd.last == 9) s.exportName = unescapeP(rd.str());
-		a.symOwnerIdx.push(rd.last == 9 ? rd.int() as int32 : -1);
+		a.symOwnerIdx.push(rd.last == 9 ? rd.dec() : -1);
 		a.symTypeParamsIdx.push(rd.intList());
-		a.symOriginIdx.push(rd.last == 9 ? rd.int() as int32 : -1);
-		a.symParamOwnerIdx.push(rd.last == 9 ? rd.int() as int32 : -1);
+		a.symOriginIdx.push(rd.last == 9 ? rd.dec() : -1);
+		a.symParamOwnerIdx.push(rd.last == 9 ? rd.dec() : -1);
 		a.symInstanceArgsIdx.push(rd.nullableInts());
 		a.symInstanceParamsIdx.push(rd.nullableInts());
 		s.fieldDecoratorNames = rd.strList();
@@ -1490,11 +1504,11 @@ export function readObjectRow(this a: RowReader, tag: int32, rd: PackReader): bo
 		s.metaKeys = rd.strList();
 		a.symMetaValuesIdx.push(rd.intList());
 		s.nonisolatedFields = rd.strList();
-		s.itemModule = rd.int() as int32;
-		s.item = rd.int() as int32;
-		a.symCtorRoutineIdx.push(rd.int() as int32);
-		a.symCtorOwnerIdx.push(rd.int() as int32);
-		a.symBorrowedFromIdx.push(rd.int() as int32);
+		s.itemModule = rd.dec();
+		s.item = rd.dec();
+		a.symCtorRoutineIdx.push(rd.dec());
+		a.symCtorOwnerIdx.push(rd.dec());
+		a.symBorrowedFromIdx.push(rd.dec());
 		a.symSubclassesIdx.push(rd.nullableInts());
 		a.syms.push(s);
 		rd.endRow();

@@ -96,6 +96,7 @@ import "./callMagic";
 import "./moduleConstFold";
 import "./staticSymbolIdentity";
 import "./constructorSymbolIdentity";
+import "./artifactScalarFields";
 import "./aggregateRelation";
 import "./annotationIdentity";
 import "./arithmeticRuntimeBoundary";
