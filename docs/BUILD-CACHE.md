@@ -182,6 +182,15 @@ cold comparisons, caller/generic controls, native execution and self-host receip
 [TESTING.md, Constructor home identity and Buffer reuse](TESTING.md#edit-loop-check-costs).
 Caller-minted variants remain conservative misses; this is not universal constructor persistence.
 
+A matching key/header does not establish valid object rows: changing one BooleanLiteral payload
+byte from `1` to `2`, without changing the header or length, produced a restored program printing
+`false` instead of cold `true`. After the scalar repair, C and JS both miss, rewrite the segment,
+print `true`, and restore the repaired segment on the following no-op. The native contract is
+`src/test/handoff/artifactScalarFields.ms`; measurements and receipts are in
+[TESTING.md, Malformed object-row scalar replay](TESTING.md#edit-loop-check-costs).
+This proves the tested scalar-grammar/width boundary, not whole-artifact integrity; valid-value
+bit flips and arbitrary malformed reference graphs are not certified by these pins.
+
 Why allow a checked dependency at all: losing one artifact need not invalidate an unchanged
 importer's result. The `checkedGroup` fixture evicts one member of a safe import cycle, checks
 both members, then restores its importer; C and JS bytes equal cold. Why keep eligibility
