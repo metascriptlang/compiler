@@ -94,6 +94,7 @@ import "./sinkParam";
 import "./ctorSunkParams";
 import "./callMagic";
 import "./moduleConstFold";
+import "./staticSymbolIdentity";
 import "./aggregateRelation";
 import "./annotationIdentity";
 import "./arithmeticRuntimeBoundary";

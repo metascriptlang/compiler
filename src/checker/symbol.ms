@@ -606,9 +606,10 @@ export function symbolKey(sym: Readonly<Symbol>): string {
 
 export function hasSymbolKey(sym: Readonly<Symbol>): boolean {
 	if (sym.typeParamOwner != null) return hasSymbolKey(sym.typeParamOwner);
+	const moduleStatic = hasFlag(sym, SymbolFlag.Static) && sym.itemModule >= 0 && sym.item > 0;
 	const local = hasFlag(sym, SymbolFlag.Anon) || hasFlag(sym, SymbolFlag.StaticLocal)
 		|| sym.symbolKind == SymbolKind.Parameter || sym.symbolKind == SymbolKind.Temp
-		|| (sym.symbolKind == SymbolKind.Variable && !hasFlag(sym, SymbolFlag.Global) && !hasFlag(sym, SymbolFlag.ImportC))
+		|| (sym.symbolKind == SymbolKind.Variable && !hasFlag(sym, SymbolFlag.Global) && !hasFlag(sym, SymbolFlag.ImportC) && !moduleStatic)
 		|| (sym.symbolType != null && sym.symbolType.kind == TypeKind.GenericParam);
 	return !local && sym.modulePath != "";
 }
