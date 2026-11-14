@@ -1,0 +1,25 @@
+Literal use is the control for accessing a Number static constant.
+#!FILE main.ms
+const value = 1;
+console.log(value > 0);
+#!STEP expect: true; segments-restored: 0
+#!FILE main.ms
+const value = 1;
+console.log(value > 0);
+#!STEP noop; expect: true; segments-restored: 1
+#!FILE main.ms
+const value = Number.MIN_VALUE;
+console.log(value > 0);
+#!STEP expect: true
+#!FILE main.ms
+const value = Number.MIN_VALUE;
+console.log(value > 0);
+#!STEP noop; expect: true; segments-restored: 1
+#!FILE main.ms
+const value = Number.POSITIVE_INFINITY;
+console.log(value > 0);
+#!STEP expect: true
+#!FILE main.ms
+const value = Number.POSITIVE_INFINITY;
+console.log(value > 0);
+#!STEP noop; expect: true; segments-restored: 1

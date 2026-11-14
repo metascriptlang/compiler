@@ -95,6 +95,7 @@ import "./ctorSunkParams";
 import "./callMagic";
 import "./moduleConstFold";
 import "./staticSymbolIdentity";
+import "./constructorSymbolIdentity";
 import "./aggregateRelation";
 import "./annotationIdentity";
 import "./arithmeticRuntimeBoundary";

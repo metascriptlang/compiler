@@ -4,6 +4,7 @@ import { emptyType, wellKnownTypes, getSysType, createResult, isNominalKind } fr
 import { makeSymbolState, builtinKindName, builtinKindNamed, symbolKey, symbolKeyIn, hasSymbolKey } from "./symbol";
 import { buildModuleNameRoots } from "../codegen/c/names";
 import { ctorVariantIndex } from "./ctorRoutine";
+import { moduleItemPaths } from "./context";
 
 // ===== Escaping =====
 // Fields are tab-separated, comma-joined lists. Escape: \\ \n \r \t , so no
@@ -959,11 +960,19 @@ function typeAt(this h: HomeTable, name: string): Type | null {
 	return h.typesByName.get(name);
 }
 
+function isMintedAtDeclaredHome(s: Symbol): boolean {
+	if (s.item <= 0 || s.itemModule < 0) return false;
+	const paths = moduleItemPaths();
+	return s.itemModule < paths.length && paths[s.itemModule] == s.modulePath;
+}
+
 function isMintedAtItsUse(s: Symbol): boolean {
 	const owner = s.ctorOwner;
-	return s.instantiatedFrom != null || (owner != null && owner.instantiatedFrom != null) || ctorVariantIndex(s) >= 0
-		|| s.symbolKind == SymbolKind.Property || s.symbolKind == SymbolKind.EnumMember
-		|| s.symbolKind == SymbolKind.Module || s.builtinKind == BuiltinKind.ToStringMethod;
+	return s.instantiatedFrom != null ||
+		(owner != null && owner.instantiatedFrom != null) ||
+		(ctorVariantIndex(s) >= 0 && !isMintedAtDeclaredHome(s)) ||
+		s.symbolKind == SymbolKind.Property || s.symbolKind == SymbolKind.EnumMember ||
+		s.symbolKind == SymbolKind.Module || s.builtinKind == BuiltinKind.ToStringMethod;
 }
 
 function ownTypeHop(sym: Symbol, t: Type): int32 {

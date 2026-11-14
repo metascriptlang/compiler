@@ -1,0 +1,17 @@
+Type-only use is the control for constructing a Buffer with the same prelude.
+#!FILE main.ms
+let value: Buffer | null = null;
+console.log(value == null);
+#!STEP expect: true; segments-restored: 0
+#!FILE main.ms
+let value: Buffer | null = null;
+console.log(value == null);
+#!STEP noop; expect: true; segments-restored: 1
+#!FILE main.ms
+const value = new Buffer(3);
+console.log(value.length);
+#!STEP expect: 3
+#!FILE main.ms
+const value = new Buffer(3);
+console.log(value.length);
+#!STEP noop; expect: 3; segments-restored: 1
