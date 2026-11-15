@@ -8,7 +8,7 @@ import {
 	putExtensionMethods, putModuleExports, putModuleRecord, putContext,
 	miss, row, close, getI32, getCount, getBool, getText, getTexts, getIntList, getSym, getType, getTypes, getNode, extAt, identAt,
 	readExtensionMethods, readModuleExports, readModuleRecord, readContext,
-	engineMark, publishRows,
+	engineMark, publishRows, checkedRowPayload,
 } from "./stdUnit";
 import { CheckerContext, ModuleExports, ExtensionRegistry, createContextWithCache, registerExtension, updateModuleExports, dispatchRecordMethod, startDispatchCapture, endDispatchCapture, moduleItemId, moduleItemPaths, errorCount, defaultCheckedAtDeclaration, DefaultsRows, DefaultsMark, defaultsMark, defaultsFrom, replayDefaults, routineFlagTextMark, routineFlagTextKeysFrom, prewarmRoutineFlagTexts } from "./context";
 import { routineFlagMark, routineFlagKeysFrom, prewarmRoutineFlags } from "./symbol";
@@ -818,9 +818,14 @@ function restoreGroup(this s: GraphSegments, group: int32, homes: HomeTable): st
 	const reads: SegmentRead[] = [];
 	let why = "";
 	for (const path of paths) {
-		const body = try readFile(segmentPath(key, path)) catch "";
-		if (body == "") {
+		const stored = try readFile(segmentPath(key, path)) catch "";
+		if (stored == "") {
 			why = "no segment";
+			break;
+		}
+		const body = checkedRowPayload(stored);
+		if (body == null) {
+			why = "the segment payload checksum does not match";
 			break;
 		}
 		const seg = openSegment(body, key, s.base, homes);

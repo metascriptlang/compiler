@@ -78,6 +78,7 @@ import { globalCacheRoot } from "../utils/cachePaths";
 import { resolveRuntimeDir } from "../utils/path";
 import { markUsed, nowSeconds, writeTmp } from "../utils/stampDirs";
 import { hashContent } from "../utils/contentHash";
+import { sha256, toHex } from "std/crypto/sha256";
 import { readFile, ensureDir, rename, remove } from "std/fs";
 import { env } from "std/process";
 
@@ -474,12 +475,24 @@ function unitHeader(keyText: string): string {
 	return `${STD_UNIT_MAGIC}\nK\t${escapeP(keyText)}\n`;
 }
 
+const ROW_DIGEST_TAG = "\nH\t";
+const ROW_DIGEST_HEX_LENGTH = 64;
+
+export function checkedRowPayload(content: string): string | null {
+	const at = content.length - ROW_DIGEST_TAG.length - ROW_DIGEST_HEX_LENGTH;
+	if (at < 0 || content.slice(at, at + ROW_DIGEST_TAG.length) != ROW_DIGEST_TAG) return null;
+	const body = content.slice(0, at);
+	if (content.slice(at + ROW_DIGEST_TAG.length) != sha256(body.asBytes()).toHex()) return null;
+	return body;
+}
+
 export function publishRows(path: string, content: string): boolean {
+	const sealed = `${content}${ROW_DIGEST_TAG}${sha256(content.asBytes()).toHex()}`;
 	const dir = path.slice(0, path.lastIndexOf("/"));
-	let tmp = writeTmp(path, content);
+	let tmp = writeTmp(path, sealed);
 	if (tmp == "") {
 		ensureDir(dir);
-		tmp = writeTmp(path, content);
+		tmp = writeTmp(path, sealed);
 		if (tmp == "") return false;
 	}
 	if (rename(tmp, path).ok) return true;
@@ -1583,7 +1596,7 @@ export function writeStdUnit(u: StdUnitInput): string {
 	const written = publishRows(path, blob);
 	_writeMs = _writeMs + (performance.now() - started);
 	if (!written) return "the unit could not be published";
-	_bytes = blob.byteLength as int64;
+	_bytes = (blob.byteLength + ROW_DIGEST_TAG.byteLength + ROW_DIGEST_HEX_LENGTH) as int64;
 	u.symbols = o.w.syms;
 	note("written", "");
 	return "";
@@ -2748,11 +2761,14 @@ export function loadStdUnit(keyText: string, db: TransAmDb, graph: ModuleGraph):
 	const path = unitPath(keyText);
 	if (path == "") return loadMiss(started, "the global cache is off");
 	if (db.exportRegistry.entries.length != 0 || db.dispatchRegistry.entries.length != 0 || db.contexts.size != 0) return loadMiss(started, "the db already holds checks");
-	const body = try readFile(path) catch "";
-	if (body == "") return loadMiss(started, "no unit");
+	const stored = try readFile(path) catch "";
+	if (stored == "") return loadMiss(started, "no unit");
 	if (env.get("MSC_STD_UNIT_PHASES") != "") console.log(`    stdUnit phases: read=${performance.now() - started}ms`);
 	const header = unitHeader(keyText);
-	if (!body.startsWith(header)) return loadMiss(started, "a foreign or mismatched unit");
+	if (!stored.startsWith(header)) return loadMiss(started, "a foreign or mismatched unit");
+	const body = checkedRowPayload(stored);
+	if (body == null) return loadMiss(started, "the unit payload checksum does not match");
+	if (env.get("MSC_STD_UNIT_PHASES") != "") console.log(`    stdUnit phases: verified=${performance.now() - started}ms`);
 	const u = new UnitIn(body);
 	u.rd.pos = header.byteLength as int32;
 	let loaded = new StdUnitLoaded();
@@ -2764,7 +2780,7 @@ export function loadStdUnit(keyText: string, db: TransAmDb, graph: ModuleGraph):
 	if (u.problem != "") return loadMiss(started, u.problem);
 	if (env.get("MSC_STD_UNIT_PHASES") != "") console.log(`    stdUnit phases: decoded=${performance.now() - started}ms`);
 	markUsed(path, nowSeconds());
-	_bytes = body.byteLength as int64;
+	_bytes = stored.byteLength as int64;
 	_loadMs = _loadMs + (performance.now() - started);
 	note("hit", "");
 	return loaded;

@@ -97,6 +97,7 @@ import "./moduleConstFold";
 import "./staticSymbolIdentity";
 import "./constructorSymbolIdentity";
 import "./artifactScalarFields";
+import "./artifactIntegrity";
 import "./aggregateRelation";
 import "./annotationIdentity";
 import "./arithmeticRuntimeBoundary";

@@ -64,6 +64,19 @@ function put(path: string, content: string): void {
 	}
 }
 
+function flippedBooleanRows(text: string): string {
+	const lines = text.split("\n");
+	for (let i = 0; i < lines.length; i += 1) {
+		const fields = lines[i].split("\t");
+		if (fields.length <= 3 || fields[0] != "N" || fields[2] != "2" || fields[fields.length - 1] != "1") continue;
+		fields[fields.length - 1] = "0";
+		lines[i] = fields.join("\t");
+		const changed = lines.join("\n");
+		return changed.byteLength == text.byteLength ? changed : "";
+	}
+	return "";
+}
+
 function parseAttrs(text: string): HashMap<string, string> {
 	const attrs = new HashMap<string, string>();
 	for (const raw of text.split(";")) {
@@ -76,7 +89,7 @@ function parseAttrs(text: string): HashMap<string, string> {
 	return attrs;
 }
 
-const KNOWN_ATTRS = ["expect", "noop", "body-edit", "iface-edit", "modules", "rechecked", "lowered", "rebuilt", "fails", "segments-restored", "segments-evict"];
+const KNOWN_ATTRS = ["expect", "noop", "body-edit", "iface-edit", "modules", "rechecked", "lowered", "rebuilt", "fails", "segments-restored", "segments-evict", "segments-flip-bool"];
 
 interface IcCase {
 	steps: IcStep[];
@@ -535,6 +548,15 @@ function runStdUnitSteps(dir: string, cache: string, project: string, reasons: s
 	const hit = checkUnitStep("step 2 (second program, same project)", unitBuild(b, `${dir}/localCache2`, true, true), "hit", "", reasons);
 	if (hit.contains(" [")) reasons.push(`step 2 (second program, same project): a hit carries notes:\n${hit}`);
 
+	const changed = flippedBooleanRows(read(path));
+	if (changed == "") {
+		reasons.push("step 2c (unit payload integrity): no true boolean row to flip without changing its width");
+		return;
+	}
+	put(path, changed);
+	checkUnitStep("step 2c (unit payload integrity)", unitBuild(a, `${dir}/localCache2c`, true, true), "written", "[miss: the unit payload checksum does not match]x1", reasons);
+	checkUnitStep("step 2d (healed unit)", unitBuild(b, `${dir}/localCache2d`, true, true), "hit", "", reasons);
+
 	const loose = `${dir}/loose`;
 	put(`${loose}/one/main.ms`, UNIT_PROGRAM_A);
 	put(`${loose}/two/main.ms`, UNIT_PROGRAM_B);
@@ -765,7 +787,7 @@ function segmentCount(log: string, field: string): int32 {
 	return parseInt(line.slice(at + field.length + 1, end)) as int32;
 }
 
-function evictSegment(cache: string, modulePath: string): string {
+function segmentsForModule(cache: string, modulePath: string): string[] {
 	const found: string[] = [];
 	const base = `${cache}/segments`;
 	if (exists(base)) {
@@ -779,8 +801,22 @@ function evictSegment(cache: string, modulePath: string): string {
 			}
 		}
 	}
+	return found;
+}
+
+function evictSegment(cache: string, modulePath: string): string {
+	const found = segmentsForModule(cache, modulePath);
 	if (found.length != 1) return `cannot evict ${modulePath}: found ${found.length} segments`;
 	return remove(found[0]).ok ? "" : `cannot remove ${found[0]}`;
+}
+
+function flipSegmentBoolean(cache: string, modulePath: string): string {
+	const found = segmentsForModule(cache, modulePath);
+	if (found.length != 1) return `cannot flip ${modulePath}: found ${found.length} segments`;
+	const changed = flippedBooleanRows(read(found[0]));
+	if (changed == "") return `cannot flip ${modulePath}: no true boolean row of the expected width`;
+	put(found[0], changed);
+	return "";
 }
 
 function segmentFiles(dir: string): string[] {
@@ -810,6 +846,11 @@ function runSegmentsCase(name: string, steps: IcStep[], totals: SegmentTotals): 
 		const evicted = step.attrs.get("segments-evict");
 		if (evicted != null) {
 			const why = evictSegment(`${dir}/globalCache`, `${work}/${evicted}`);
+			if (why != "") reasons.push(`${where}: ${why}`);
+		}
+		const flipped = step.attrs.get("segments-flip-bool");
+		if (flipped != null) {
+			const why = flipSegmentBoolean(`${dir}/globalCache`, `${work}/${flipped}`);
 			if (why != "") reasons.push(`${where}: ${why}`);
 		}
 		for (const f of segmentFiles(debug)) remove(`${debug}/${f}`);

@@ -1,0 +1,17 @@
+A legal boolean payload flip must miss before the cached AST is decoded.
+#!FILE main.ms
+let flag: boolean = true;
+console.log(flag);
+#!STEP expect: true; segments-restored: 0
+#!FILE main.ms
+let flag: boolean = true;
+console.log(flag);
+#!STEP noop; expect: true; segments-restored: 1
+#!FILE main.ms
+let flag: boolean = true;
+console.log(flag);
+#!STEP noop; expect: true; segments-flip-bool: main.ms; segments-restored: 0
+#!FILE main.ms
+let flag: boolean = true;
+console.log(flag);
+#!STEP noop; expect: true; segments-restored: 1
