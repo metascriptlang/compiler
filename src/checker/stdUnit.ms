@@ -1648,7 +1648,10 @@ export function getInt(this u: UnitIn): int64 {
 
 export function getI32(this u: UnitIn): int32 {
 	const v = u.rd.int();
-	if (v < -2147483648 || v > 2147483647) u.miss(`${v} is outside int32`);
+	if (v < -2147483648 || v > 2147483647) {
+		u.miss(`${v} is outside int32`);
+		return 0;
+	}
 	return v as int32;
 }
 
