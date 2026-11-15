@@ -16,6 +16,9 @@ sources at every step. The format follows the reference compiler's metamorphic I
   build actually restores; it is checked by the `segments` replay, not the kept watch session.
   `segments-evict: <path>` removes exactly one matching segment before that replay step; a missing
   or ambiguous artifact fails the case. This forces a recheck without changing the source.
+  `segments-flip-bool: <path>` changes one persisted true literal to false before that replay step,
+  leaving its seal untouched; `artifactPayloadIntegrity.txt` pins the checksum miss and healed hit
+  under the same cold-byte/diagnostic oracle.
 - `#!VERIFY` runs the warm session under `MSC_IC_VERIFY=1`: after each warm build the session builds the
   same sources cold in a child process and compares every C unit and the diagnostics, in order; a failed
   warm build is compared by its diagnostics alone. The runner checks that verdict against

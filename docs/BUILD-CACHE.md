@@ -191,8 +191,22 @@ print `true`, and restore the repaired segment on the following no-op. The nativ
 This proves the tested scalar-grammar/width boundary, not whole-artifact integrity. A later
 byte-preserving change from `1` to the valid boolean token `0` still restored **1** module and
 printed `false` on both C and JS, while cold printed `true`; JS emission also differed from cold.
-That segment-integrity false hit remains open. The unit-int32 boundary fix and this counterexample
-are recorded in [TESTING.md](TESTING.md#edit-loop-check-costs); neither is full K2 certification.
+The focused framing check now rejects that mutation on both backends. See `publishRows` and
+`checkedRowPayload` in `src/checker/stdUnit.ms`, used by both disk loaders before object decoding;
+the serialized row/identity/ownership guards are unchanged.
+
+The output-integrity algorithm follows Go 1.22.2, commit
+`dddf0ae40fa0c1223aba191d73a44425a08e1035`, `src/cmd/go/internal/cache/cache.go`
+`GetBytes` (line 283): recompute SHA-256 and turn a mismatch into a miss. The local hash-memo
+footer idiom is in `src/compiler/cache.ms` (`readSealed`/`writeSealed`). The tracked framing
+fixture retains the original cold-byte and diagnostic oracle; a re-sealed malformed boolean
+still misses at the object-row guard. Commands, code tree and measured limits are recorded in
+[TESTING.md](TESTING.md#edit-loop-check-costs).
+
+A digest detects an altered payload with an unchanged seal, not an authorized writer producing
+wrong data or an attacker recomputing the seal. It does not establish input-key completeness,
+determinism, concurrent publication, self-host/corpus coverage or a speed gain. User-module K2
+remains opt-in; this focused proof is not default-on or full K2 certification.
 
 Why allow a checked dependency at all: losing one artifact need not invalidate an unchanged
 importer's result. The `checkedGroup` fixture evicts one member of a safe import cycle, checks
