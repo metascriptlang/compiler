@@ -26,6 +26,8 @@
 
 static _Thread_local int _msFsLastErrno = 0;
 
+/* Stays C: FICLONE exists only where <linux/fs.h> does and defines it, and a MetaScript `when`
+ * selects on the target, not on a header or a macro being present. */
 int32_t msFsCloneFile(const char* src, const char* dst, int32_t exclusive) {
 #if defined(__APPLE__)
 	(void)exclusive;
