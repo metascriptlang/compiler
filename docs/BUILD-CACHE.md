@@ -188,8 +188,11 @@ byte from `1` to `2`, without changing the header or length, produced a restored
 print `true`, and restore the repaired segment on the following no-op. The native contract is
 `src/test/handoff/artifactScalarFields.ms`; measurements and receipts are in
 [TESTING.md, Malformed object-row scalar replay](TESTING.md#edit-loop-check-costs).
-This proves the tested scalar-grammar/width boundary, not whole-artifact integrity; valid-value
-bit flips and arbitrary malformed reference graphs are not certified by these pins.
+This proves the tested scalar-grammar/width boundary, not whole-artifact integrity. A later
+byte-preserving change from `1` to the valid boolean token `0` still restored **1** module and
+printed `false` on both C and JS, while cold printed `true`; JS emission also differed from cold.
+That segment-integrity false hit remains open. The unit-int32 boundary fix and this counterexample
+are recorded in [TESTING.md](TESTING.md#edit-loop-check-costs); neither is full K2 certification.
 
 Why allow a checked dependency at all: losing one artifact need not invalidate an unchanged
 importer's result. The `checkedGroup` fixture evicts one member of a safe import cycle, checks
