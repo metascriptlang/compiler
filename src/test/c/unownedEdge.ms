@@ -62,6 +62,11 @@ test "the compiler's Symbol is acyclic: a type names its symbol and a symbol its
 	assert typeInfoOf(c, "Symbol").contains(".isCyclic = MS_FALSE"), typeInfoOf(c, "Symbol") != "" ? typeInfoOf(c, "Symbol") : c.slice(0, 400);
 }
 
+test "the compiler's Type is acyclic: its edges to other types are Unowned and its holders keep each type alive" {
+	const c = builtModuleC("unownedEdge", "compilerType", "import { createArray, int32Type } from \"../../../src/checker/types\";\nconst t = createArray(int32Type());\nconsole.log(t.kind);\n", ["--danger"], "metaZnode");
+	assert typeInfoOf(c, "Type").contains(".isCyclic = MS_FALSE"), typeInfoOf(c, "Type") != "" ? typeInfoOf(c, "Type") : c.slice(0, 400);
+}
+
 test "owned children with an Unowned parent edge are acyclic" {
 	assert verdict("class N { kids: Vec<Owned<N>> = []; up: Unowned<N> | null = null; }\nconst n = new N();", "N") == "acyclic";
 	assert verdict("class N { left: Owned<N> | null = null; up: Unowned<N> | null = null; }\nconst n = new N();", "N") == "acyclic";
