@@ -208,6 +208,13 @@ wrong data or an attacker recomputing the seal. It does not establish input-key 
 determinism, concurrent publication, self-host/corpus coverage or a speed gain. User-module K2
 remains opt-in; this focused proof is not default-on or full K2 certification.
 
+The current sealed-row compiler consumer passed two complete cold comparisons (572 C units,
+611 diagnostics each), then a native self-build/source-check chain. The warm replay restored
+272 modules, wrote none and kept 192; five engine refusals remained. The same-path/host manifests
+and sealed-byte accounting were checked. Measurements and exclusions: [TESTING.md, Current
+sealed-row large graph and native self-host](TESTING.md#edit-loop-check-costs). This is not a
+cross-path/host, concurrent-writer, full-suite or speed verdict.
+
 Why allow a checked dependency at all: losing one artifact need not invalidate an unchanged
 importer's result. The `checkedGroup` fixture evicts one member of a safe import cycle, checks
 both members, then restores its importer; C and JS bytes equal cold. Why keep eligibility
