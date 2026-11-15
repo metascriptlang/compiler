@@ -69,7 +69,7 @@ function zeroSlotRunsNoUserHook(t: Type | null, depth: int32): boolean {
 	};
 }
 
-function allRunNoUserHook(ts: Type[] | null, depth: int32): boolean {
+function allRunNoUserHook(ts: readonly Unowned<Type>[] | null, depth: int32): boolean {
 	if (ts == null) return true;
 	for (const c of ts) {
 		if (!zeroSlotRunsNoUserHook(c, depth + 1)) return false;

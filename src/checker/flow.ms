@@ -823,7 +823,7 @@ function getTypeAtBranchLabel(state: FlowState, antecedentList: FlowList | null)
 	return flowType(joinNarrowedTypes(state.declaredType, joined), anyIncomplete);
 }
 
-function declaredMembers(declared: Type): Type[] {
+function declaredMembers(declared: Type): readonly Unowned<Type>[] {
 	if (declared.kind == TypeKind.Union) return declared.typeChildren;
 	if (isMaybeType(declared) && declared.typeReturn != null) return [declared.typeReturn!, nullType()];
 	return [declared];
@@ -1380,7 +1380,7 @@ function narrowTypeByInstanceof(t: Type | null, left: Node, right: Node, refNode
 	return isNullableShape(kept) ? nullableUnionOf(kept) : createUnion(kept);
 }
 
-function sameMembers(a: Type[], b: Type[]): boolean {
+function sameMembers(a: Type[], b: readonly Unowned<Type>[]): boolean {
 	if (a.length != b.length) return false;
 	for (let i = 0; i < a.length; i += 1) {
 		if (a[i] != b[i]) return false;
@@ -1637,7 +1637,7 @@ function discriminantMemberKeys(md: MemberExprData): string[] | null {
 function literalMemberKeys(t: Type): string[] | null {
 	if (t.kind == TypeKind.Enum) return t.typeNames.map((name) => "e:" + t.typeName + "." + name);
 	if (t.kind == TypeKind.Boolean) return ["b:true", "b:false"];
-	const parts: Type[] = t.kind == TypeKind.Union && t.typeChildren != null ? t.typeChildren : [t];
+	const parts: readonly Unowned<Type>[] = t.kind == TypeKind.Union && t.typeChildren != null ? t.typeChildren : [t];
 	const keys: string[] = [];
 	for (const p of parts) {
 		if (p == null || (p.kind != TypeKind.StringLiteral && p.kind != TypeKind.NumberLiteral && p.kind != TypeKind.BooleanLiteral && p.kind != TypeKind.EnumLiteral)) return null;

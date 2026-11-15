@@ -152,20 +152,20 @@ export class Type {
 	kind: TypeKind;
 	typeName: string;
 	typeNames: string[];
-	typeChildren: Type[];
-	typeReturn: Type | null;
-	typeExtra: Type | null;
-	typeParamDefault: Type | null; // GenericParam: checked default, independent of its constraint.
+	typeChildren: Unowned<Type>[];
+	typeReturn: Unowned<Type> | null;
+	typeExtra: Unowned<Type> | null;
+	typeParamDefault: Unowned<Type> | null; // GenericParam: checked default, independent of its constraint.
 	typeFlags: BitSet<TypeFlag>;
 	typeValue: int32;
 	callConv: CallingConvention;
 	attachedOps: (Unowned<Symbol> | null)[];
 	sym: Unowned<Symbol> | null;
-	typeInst: Type | null;
-	readonlyView: Type | null;
-	mutableView: Type | null;
-	ownedType: Type | null;
-	plainType: Type | null;
+	typeInst: Unowned<Type> | null;
+	readonlyView: Unowned<Type> | null;
+	mutableView: Unowned<Type> | null;
+	ownedType: Unowned<Type> | null;
+	plainType: Unowned<Type> | null;
 	optionalFields: string[] | null; // Struct: the fields written `name?`, own and inherited
 }
 
@@ -412,7 +412,7 @@ export class Symbol {
 	itemModule: int32;     // Identity within one compilation: the owning module's index and the ordinal of this symbol in it
 	item: int32;
 	instantiatedFrom: Unowned<Symbol> | null;
-	instanceArgs: Type[] | null;
+	instanceArgs: readonly Unowned<Type>[] | null;
 	instanceParams: Type[] | null;
 	ctorRoutine: Owned<Symbol> | null;
 	ctorOwner: Unowned<Symbol> | null;

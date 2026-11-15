@@ -80,11 +80,11 @@ export function monoInstanceNameIn(roots: Readonly<ModuleNameRoots>, gi: Readonl
 	return monoInstanceNameOfIn(roots, gi.typeName, monoGenericOwner(roots, gi), gi.typeChildren);
 }
 
-export function monoInstanceNameOf(genericName: string, ownerPath: string, typeArgs: Readonly<Type[]>): string {
+export function monoInstanceNameOf(genericName: string, ownerPath: string, typeArgs: Readonly<Unowned<Type>[]>): string {
 	return monoInstanceNameOfIn(buildModuleNameRoots(), genericName, ownerPath, typeArgs);
 }
 
-function monoInstanceNameOfIn(roots: Readonly<ModuleNameRoots>, genericName: string, ownerPath: string, typeArgs: Readonly<Type[]>): string {
+function monoInstanceNameOfIn(roots: Readonly<ModuleNameRoots>, genericName: string, ownerPath: string, typeArgs: Readonly<Unowned<Type>[]>): string {
 	return mangleMonoNameIn(roots, monoBaseNameIn(roots, genericName, ownerPath), typeArgs);
 }
 
@@ -211,7 +211,7 @@ export function mangleMonoName(baseName: string, concreteTypes: Readonly<Type[]>
 	return mangleMonoNameIn(buildModuleNameRoots(), baseName, concreteTypes);
 }
 
-function mangleMonoNameIn(roots: Readonly<ModuleNameRoots>, baseName: string, concreteTypes: Readonly<Type[]>): string {
+function mangleMonoNameIn(roots: Readonly<ModuleNameRoots>, baseName: string, concreteTypes: Readonly<Unowned<Type>[]>): string {
 	const keys: string[] = [];
 	for (const t of concreteTypes) keys.push(monoTypeKeyIn(roots, t));
 	return baseName + "__" + keys.join("_");

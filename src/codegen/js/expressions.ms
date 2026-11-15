@@ -437,17 +437,17 @@ function emitPostfixBase(gen: JSGenerator, node: Node, formal: Type | null = nul
 	if (wrap) emit(gen, ")");
 }
 
-function nativeFormals(sym: Symbol | null): Type[] | null {
+function nativeFormals(sym: Symbol | null): readonly Unowned<Type>[] | null {
 	if (sym == null || sym.symbolType == null || sym.symbolType.kind != TypeKind.Function) return null;
 	return sym.symbolType.typeChildren;
 }
 
-function nativeFormal(formals: Type[] | null, idx: int32): Type | null {
+function nativeFormal(formals: readonly Unowned<Type>[] | null, idx: int32): Type | null {
 	if (formals == null || idx >= formals.length) return null;
 	return formals[idx];
 }
 
-function emitNativePattern(gen: JSGenerator, pattern: string, args: Node[], formals: Type[] | null = null, resultType: Type | null = null): void {
+function emitNativePattern(gen: JSGenerator, pattern: string, args: Node[], formals: readonly Unowned<Type>[] | null = null, resultType: Type | null = null): void {
 	const outCopy = nativeResultCopy(gen, resultType);
 	if (outCopy != "") emit(gen, outCopy + "(");
 	let argIdx = 0;

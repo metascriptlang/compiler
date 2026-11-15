@@ -48,7 +48,7 @@ function unionPair(node: Node): Type[] | null {
 	return convertsBetweenUnions(source, target) ? [source, target] : null;
 }
 
-function targetMembers(target: Type): Type[] {
+function targetMembers(target: Type): readonly Unowned<Type>[] {
 	return target.kind == TypeKind.Union ? target.typeChildren : [target];
 }
 
@@ -137,7 +137,7 @@ function storeNarrowedReads(node: Node, ctx: TransformContext): void {
 	}
 }
 
-function storeEach(values: Node[], formals: Type[] | null, ctx: TransformContext): void {
+function storeEach(values: Node[], formals: readonly Unowned<Type>[] | null, ctx: TransformContext): void {
 	for (let i = 0; i < values.length; i += 1) {
 		const v = values[i];
 		const narrowed = v.nodeType;

@@ -125,9 +125,17 @@ function refuseTypeDuringEmission(): void {
 	if (_queryCachesReadOnly) throw new Error(`internal: a type is created during emission, which reads only the types the checker built`);
 }
 
-export function emptyType(): Type {
+// Every type the compile makes stays alive until it exits: a type names the types it is built from Unowned.
+const heldTypes: Type[] = [];
+
+export function holdType(t: Type): Type {
 	refuseTypeDuringEmission();
-	return typeOfKind(TypeKind.None);
+	heldTypes.push(t);
+	return t;
+}
+
+export function emptyType(): Type {
+	return holdType(typeOfKind(TypeKind.None));
 }
 
 function typeOfKind(kind: TypeKind): Type {
@@ -156,7 +164,7 @@ export function createPrimitive(kind: TypeKind): Type {
 	return t;
 }
 
-export function createStruct(name: string, propNames: string[], propTypes: Type[], isInterface: boolean): Type {
+export function createStruct(name: string, propNames: string[], propTypes: Unowned<Type>[], isInterface: boolean): Type {
 	const t = emptyType();
 	t.kind = TypeKind.Struct;
 	t.typeName = name;
@@ -173,7 +181,7 @@ export function createStruct(name: string, propNames: string[], propTypes: Type[
 // Count prefix + double-underscore separators prevent collisions between
 // { x_y: 1 } (__anon1__x_yn) and { x: 1, y: 2 } (__anon2__xn__yn).
 // Type suffix prevents same-name different-type collisions.
-export function anonStructName(fieldNames: string[], fieldTypes: Type[]): string {
+export function anonStructName(fieldNames: string[], fieldTypes: readonly Unowned<Type>[]): string {
 	if (fieldNames.length == 0) return "";
 	let name = "__anon" + fieldNames.length;
 	let i = 0;
@@ -194,11 +202,11 @@ export function anonStructName(fieldNames: string[], fieldTypes: Type[]): string
 
 export function createArray(element: Type | null): Type {
 	refuseTypeDuringEmission();
-	return {
+	return holdType({
 		kind: TypeKind.Array, typeName: "", typeNames: [], typeChildren: [],
 		typeReturn: element, typeExtra: null, typeParamDefault: null, typeFlags: (0 as BitSet<TypeFlag>).incl(TypeFlag.HasAsgn),
 		callConv: CallingConvention.CcDefault, attachedOps: [],
-	};
+	});
 }
 
 // Reference parity (tyVarargs): wraps a rest parameter's user-written array
@@ -206,11 +214,11 @@ export function createArray(element: Type | null): Type {
 // is rest. Transparent to most type code via unwrapVarargs / isVarargs.
 export function createVarargs(arrayType: Type): Type {
 	refuseTypeDuringEmission();
-	return {
+	return holdType({
 		kind: TypeKind.Varargs, typeName: "", typeNames: [], typeChildren: [arrayType],
 		typeReturn: null, typeExtra: null, typeParamDefault: null, typeFlags: (0 as BitSet<TypeFlag>).incl(TypeFlag.HasAsgn),
 		callConv: CallingConvention.CcDefault, attachedOps: [],
-	};
+	});
 }
 
 export function isVarargs(t: Type): boolean {
@@ -242,7 +250,7 @@ export function createSpan(element: Type): Type {
 	return t;
 }
 
-export function createFunction(paramTypes: Type[], paramNames: string[], returnType: Type | null): Type {
+export function createFunction(paramTypes: readonly Unowned<Type>[], paramNames: string[], returnType: Type | null): Type {
 	refuseTypeDuringEmission();
 	// Clone caller's arrays — Function type owns its typeNames/typeChildren and
 	// must not share mutable references with FunctionDeclData.params. Without
@@ -250,7 +258,7 @@ export function createFunction(paramTypes: Type[], paramNames: string[], returnT
 	// leak into every Symbol whose Function type was built from those params.
 	const ownNames: string[] = [];
 	for (let i = 0; i < paramNames.length; i += 1) ownNames.push(paramNames[i]);
-	const ownTypes: Type[] = [];
+	const ownTypes: Unowned<Type>[] = [];
 	for (let i = 0; i < paramTypes.length; i += 1) ownTypes.push(paramTypes[i]);
 	// Reference parity (tyVarargs): if the last param name carries the legacy
 	// "..." prefix, strip it and wrap its type slot with TypeKind.Varargs. From
@@ -263,16 +271,16 @@ export function createFunction(paramTypes: Type[], paramNames: string[], returnT
 			ownTypes[last] = createVarargs(ownTypes[last]);
 		}
 	}
-	return {
+	return holdType({
 		kind: TypeKind.Function, typeName: "", typeNames: ownNames, typeChildren: ownTypes,
 		typeReturn: returnType, typeExtra: null, typeParamDefault: null, typeFlags: (0 as BitSet<TypeFlag>).incl(TypeFlag.HasAsgn),
 		callConv: CallingConvention.CcDefault, attachedOps: [],
-	};
+	});
 }
 
 // Standard reference parity: procedure type literals default to closure calling convention.
 // Named function declarations use createFunction which defaults to the default calling convention.
-export function createClosureType(paramTypes: Type[], paramNames: string[], returnType: Type): Type {
+export function createClosureType(paramTypes: readonly Unowned<Type>[], paramNames: string[], returnType: Type): Type {
 	const t = createFunction(paramTypes, paramNames, returnType);
 	t.callConv = CallingConvention.CcClosure;
 	return t;
@@ -307,7 +315,7 @@ export function createEnum(name: string, members: string[], values: number[] = [
 	t.typeName = name;
 	t.typeNames = members;
 	if (values.length > 0) {
-		const valTypes: Type[] = [];
+		const valTypes: Unowned<Type>[] = [];
 		let i = 0;
 		while (i < values.length) {
 			const vt = emptyType();
@@ -578,7 +586,7 @@ export function createTypeRef(name: string): Type {
 	return t;
 }
 
-export function nullableUnionOf(members: Type[]): Type {
+export function nullableUnionOf(members: readonly Unowned<Type>[]): Type {
 	let sawNull = false;
 	const parts: Type[] = [];
 	for (const member of members) {
@@ -601,7 +609,7 @@ export function nullableUnionOf(members: Type[]): Type {
 		parts.push(m);
 	}
 	if (!sawNull) return createUnion(members);
-	const kept: Type[] = [];
+	const kept: Unowned<Type>[] = [];
 	for (const p of parts) {
 		let dup = false;
 		for (const k of kept) {
@@ -622,7 +630,7 @@ export function nullableUnionOf(members: Type[]): Type {
 	return createMaybeType(createUnion(kept));
 }
 
-export function isNullableShape(members: Type[]): boolean {
+export function isNullableShape(members: readonly Unowned<Type>[]): boolean {
 	for (const m of members) {
 		if (m == null) continue;
 		if (m.kind == TypeKind.Null || isMaybeType(m) || hasNullMember(m)) return true;
@@ -638,11 +646,11 @@ export function hasNullMember(t: Readonly<Type>): boolean {
 	return false;
 }
 
-export function createUnion(types: Type[]): Type {
+export function createUnion(types: readonly Unowned<Type>[]): Type {
 	return buildUnion(types, true);
 }
 
-export function createUnionInOrder(types: Type[]): Type {
+export function createUnionInOrder(types: readonly Unowned<Type>[]): Type {
 	return buildUnion(types, false);
 }
 
@@ -655,7 +663,7 @@ function nestedUnionOf(t: Type | null): Type | null {
 	return seen.kind == TypeKind.Union ? seen : null;
 }
 
-function buildUnion(types: Type[], canonical: boolean): Type {
+function buildUnion(types: readonly Unowned<Type>[], canonical: boolean): Type {
 	// Flatten nested unions — `Union(Null, Union(A, B))` becomes `Union(Null, A, B)`.
 	// Without flattening, downstream shape checks miss the canonical form and
 	// codegen falls back to a literal tagged union.
@@ -663,19 +671,20 @@ function buildUnion(types: Type[], canonical: boolean): Type {
 	for (const ut of types) {
 		if (nestedUnionOf(ut) != null || (ut != null && peelTransparentInstance(ut) != ut)) { needsFlatten = true; break; }
 	}
-	let flat: Type[] = types;
+	let flat: readonly Unowned<Type>[] = types;
 	if (needsFlatten) {
-		flat = [];
+		const flattened: Unowned<Type>[] = [];
 		for (const ut of types) {
 			const nested = nestedUnionOf(ut);
 			if (nested != null && nested.typeChildren != null) {
 				for (const inner of nested.typeChildren) {
-					if (inner != null) flat.push(inner);
+					if (inner != null) flattened.push(inner);
 				}
 			} else if (ut != null) {
-				flat.push(peelTransparentInstance(ut));
+				flattened.push(peelTransparentInstance(ut));
 			}
 		}
+		flat = flattened;
 	}
 	// Dedup AFTER flatten — a branch join like `Null` + `Union(Null, Ref<T>)` has
 	// distinct top-level antecedents (no top-level dedup possible upstream) but
@@ -683,7 +692,7 @@ function buildUnion(types: Type[], canonical: boolean): Type {
 	// post-flatten dedup, `unwrapRefNullUnion` and other shape checks miss the
 	// canonical 2-variant form and DRC/codegen emit `msUnion_*` for what should
 	// collapse to a bare pointer.
-	const seen: Type[] = [];
+	const seen: Unowned<Type>[] = [];
 	for (const k of flat) {
 		if (k == null) continue;
 		let dup = false;
@@ -699,7 +708,11 @@ function buildUnion(types: Type[], canonical: boolean): Type {
 	if (foldBooleanLiterals(seen) && seen.length == 1) return seen[0];
 	if (dropEnumMembersOfPresentEnums(seen) && seen.length == 1) return seen[0];
 	if (dropBrandsOfPresentBases(seen) && seen.length == 1) return seen[0];
-	if (onlyViewsAndNull(seen)) return createReadonlyView(buildUnion(seen.map((m: Type): Type => withoutReadonlyView(m)), canonical));
+	if (onlyViewsAndNull(seen)) {
+		const mutable: Unowned<Type>[] = [];
+		for (const m of seen) mutable.push(withoutReadonlyView(m));
+		return createReadonlyView(buildUnion(mutable, canonical));
+	}
 	if (canonical && !extendsDeclaredSum(types)) sortUnionMembers(seen);
 	const t = emptyType();
 	t.kind = TypeKind.Union;
@@ -749,7 +762,7 @@ function buildUnion(types: Type[], canonical: boolean): Type {
 	return t;
 }
 
-function sourceWithMembers(types: Type[], members: Type[]): Type | null {
+function sourceWithMembers(types: readonly Unowned<Type>[], members: readonly Unowned<Type>[]): Type | null {
 	for (const ut of types) {
 		const nested = nestedUnionOf(ut);
 		if (nested == null || nested.typeChildren == null || nested.typeChildren.length != members.length) continue;
@@ -773,7 +786,7 @@ function isUnionOfViewsAndNull(t: Readonly<Type>): boolean {
 	return views > 0 && t.typeChildren.length > 1;
 }
 
-function onlyViewsAndNull(members: Type[]): boolean {
+function onlyViewsAndNull(members: readonly Unowned<Type>[]): boolean {
 	let views = 0;
 	for (const m of members) {
 		if (isReadonlyView(m)) views += 1;
@@ -784,7 +797,7 @@ function onlyViewsAndNull(members: Type[]): boolean {
 
 // `true | false` is `boolean`: both literal members, and a `boolean` beside them, become one
 // `boolean` member at the first one's position. Returns whether it folded.
-function foldBooleanLiterals(members: Type[]): boolean {
+function foldBooleanLiterals(members: Unowned<Type>[]): boolean {
 	let sawTrue = false;
 	let sawFalse = false;
 	for (const m of members) {
@@ -808,7 +821,7 @@ function foldBooleanLiterals(members: Type[]): boolean {
 	return true;
 }
 
-function dropEnumMembersOfPresentEnums(members: Type[]): boolean {
+function dropEnumMembersOfPresentEnums(members: Unowned<Type>[]): boolean {
 	let hasMember = false;
 	let hasEnum = false;
 	for (const m of members) {
@@ -830,7 +843,7 @@ function dropEnumMembersOfPresentEnums(members: Type[]): boolean {
 
 // A brand is the same value as its base (no run-time test tells them apart), so `Buffer | uint8[]` holds one
 // kind of value and is `uint8[]`; keeping both would give two slots of one representation.
-function dropBrandsOfPresentBases(members: Type[]): boolean {
+function dropBrandsOfPresentBases(members: Unowned<Type>[]): boolean {
 	let kept = 0;
 	for (let i = 0; i < members.length; i += 1) {
 		const m = members[i];
@@ -844,21 +857,21 @@ function dropBrandsOfPresentBases(members: Type[]): boolean {
 	return dropped;
 }
 
-function holdsType(members: Type[], t: Type): boolean {
+function holdsType(members: readonly Unowned<Type>[], t: Type): boolean {
 	for (const m of members) {
 		if (sameType(m, t)) return true;
 	}
 	return false;
 }
 
-function extendsDeclaredSum(types: Type[]): boolean {
+function extendsDeclaredSum(types: readonly Unowned<Type>[]): boolean {
 	for (const ut of types) {
 		if (ut != null && ut.kind == TypeKind.Union && ut.typeNames != null && ut.typeNames.length >= 2) return true;
 	}
 	return false;
 }
 
-export function sortUnionMembers(members: Type[]): void {
+export function sortUnionMembers(members: Unowned<Type>[]): void {
 	const keys: string[] = [];
 	for (const m of members) keys.push(unionMemberKey(m));
 	for (let i = 1; i < members.length; i += 1) {
@@ -895,7 +908,7 @@ function unionMemberKey(t: Readonly<Type>): string {
 // own identity and sound named-hook path; do NOT flag them (they double as
 // standalone user value types). Separate function on purpose: inlining this
 // loop into createUnion hangs the v0.2.24 analyzer on the enlarged var graph.
-function stampInlineDuVariants(seen: Type[]): void {
+function stampInlineDuVariants(seen: readonly Unowned<Type>[]): void {
 	for (const v of seen) {
 		if (v.kind == TypeKind.Struct && v.typeName == "") markDuVariant(v);
 	}
@@ -950,13 +963,13 @@ export function replayDuVariants(items: Type[]): void {
 // When fieldTypes is non-empty, also checks type kind to disambiguate variants with
 // same field names but different types (e.g., { value: number } vs { value: string }).
 // Returns the variant index, or -1 if no variant matches.
-export function findUnionVariant(unionType: Readonly<Type | null>, fieldNames: Readonly<string[]>, fieldTypes: Readonly<Type[]>): int32 {
+export function findUnionVariant(unionType: Readonly<Type | null>, fieldNames: Readonly<string[]>, fieldTypes: Readonly<Unowned<Type>[]>): int32 {
 	if (unionType == null || unionType.typeChildren == null || fieldNames.length == 0) return -1;
 	const exact = variantHoldingFields(unionType, fieldNames, fieldTypes, true);
 	return exact >= 0 ? exact : variantHoldingFields(unionType, fieldNames, fieldTypes, false);
 }
 
-function variantHoldingFields(unionType: Readonly<Type>, fieldNames: Readonly<string[]>, fieldTypes: Readonly<Type[]>, exact: boolean): int32 {
+function variantHoldingFields(unionType: Readonly<Type>, fieldNames: Readonly<string[]>, fieldTypes: Readonly<Unowned<Type>[]>, exact: boolean): int32 {
 	let vi = 0;
 	while (vi < unionType.typeChildren.length) {
 		const variant = peelToStruct(unionType.typeChildren[vi]);
@@ -2000,7 +2013,7 @@ export function ownedEdgeOf(t: Type | null, depth: int32 = 0): Type | null {
 	};
 }
 
-function firstOwnedEdge(parts: Type[], depth: int32): Type | null {
+function firstOwnedEdge(parts: readonly Unowned<Type>[], depth: int32): Type | null {
 	for (const part of parts) {
 		const edge = ownedEdgeOf(part, depth + 1);
 		if (edge != null) return edge;
@@ -2067,7 +2080,7 @@ function boxedReferenceIn(t: Type | null, seen: Cursor<Type>[], depth: int32): T
 	};
 }
 
-function firstBoxedReference(parts: Type[], seen: Cursor<Type>[], depth: int32): Type | null {
+function firstBoxedReference(parts: readonly Unowned<Type>[], seen: Cursor<Type>[], depth: int32): Type | null {
 	for (const part of parts) {
 		const found = boxedReferenceIn(part, seen, depth + 1);
 		if (found != null) return found;
@@ -2075,7 +2088,7 @@ function firstBoxedReference(parts: Type[], seen: Cursor<Type>[], depth: int32):
 	return null;
 }
 
-export function boundParamName(params: Type[], args: Type[], pointee: Type): string {
+export function boundParamName(params: Type[], args: readonly Unowned<Type>[], pointee: Type): string {
 	for (let i = 0; i < params.length && i < args.length; i += 1) {
 		if (args[i] == pointee) return params[i].typeName;
 	}
@@ -2542,7 +2555,7 @@ export function createSink(inner: Type): Type {
 	return t;
 }
 
-export function createTuple(elementTypes: Type[]): Type {
+export function createTuple(elementTypes: Unowned<Type>[]): Type {
 	const t = emptyType();
 	t.kind = TypeKind.Tuple;
 	t.typeChildren = elementTypes;
@@ -2853,10 +2866,10 @@ export function genericParamNamesOf(params: string): string {
 	return names.join(",");
 }
 
-export function createGenericInstance(baseType: Type, typeArgs: Type[]): Type {
+export function createGenericInstance(baseType: Type, typeArgs: Unowned<Type>[]): Type {
 	refuseTypeDuringEmission();
 	const innerBase = unwrapRefBase(baseType);
-	return {
+	return holdType({
 		kind: TypeKind.GenericInstance,
 		typeName: innerBase != null ? innerBase.typeName : "",
 		typeNames: [],
@@ -2868,13 +2881,13 @@ export function createGenericInstance(baseType: Type, typeArgs: Type[]): Type {
 		typeValue: 0,
 		callConv: CallingConvention.CcDefault,
 		attachedOps: [],
-	};
+	});
 }
 
 let _instantiatedBodies: int32 = 0;
 export function instantiatedBodyCount(): int32 { return _instantiatedBodies; }
 
-function bodyWouldShareTheDeclaration(base: Readonly<Type | null>, names: string[], args: Readonly<Type[]>): boolean {
+function bodyWouldShareTheDeclaration(base: Readonly<Type | null>, names: string[], args: Readonly<Unowned<Type>[]>): boolean {
 	if (base == null || !isDeclaredStruct(base) || symGenericParams(base.sym) == "") return false;
 	const declared = base.sym.typeParams;
 	for (let i = 0; i < names.length; i += 1) {
@@ -3222,7 +3235,7 @@ export function destrObjectRestNames(srcType: Type | null, taken: string[]): str
 export function destrObjectRestType(srcType: Type | null, taken: string[]): Type | null {
 	const names = destrObjectRestNames(srcType, taken);
 	if (names.length == 0) return null;
-	const types: Type[] = [];
+	const types: Unowned<Type>[] = [];
 	for (const fieldName of names) {
 		const ft = destrNamedFieldType(srcType, fieldName);
 		if (ft == null) return null;
@@ -3354,11 +3367,11 @@ export function createConditionalType(check: Type, extendsType: Type, trueType: 
 
 // The `infer` parameters a conditional's extends clause declares, kept as the elements of
 // typeReturn; every other parameter in the clause is an outer one, so the conditional defers.
-export function setInferParams(cond: Type, declared: Type[]): void {
+export function setInferParams(cond: Type, declared: Unowned<Type>[]): void {
 	if (declared.length > 0) cond.typeReturn = createTuple(declared);
 }
 
-function inferParamsOf(t: Type): Type[] {
+function inferParamsOf(t: Type): readonly Unowned<Type>[] {
 	return t.typeReturn != null ? t.typeReturn.typeChildren : [];
 }
 
@@ -3537,11 +3550,11 @@ export function createMappedType(param: Type, constraint: Type, template: Type, 
 
 // The members of a homomorphic mapped type's source that it maps one by one: the
 // members of a union, `null` included; none for any other type.
-function mappedSourceMembers(source: Type): Type[] {
+function mappedSourceMembers(source: Type): readonly Unowned<Type>[] {
 	if (source.kind == TypeKind.Union) return source.typeChildren;
 	if (isMaybeType(source) && source.typeReturn != null) {
 		const payload = source.typeReturn!;
-		const members: Type[] = payload.kind == TypeKind.Union ? [...payload.typeChildren] : [payload];
+		const members: Unowned<Type>[] = payload.kind == TypeKind.Union ? [...payload.typeChildren] : [payload];
 		members.push(nullType());
 		return members;
 	}
@@ -3578,7 +3591,7 @@ function mappedTemplateAt(t: Type, child: int32, key: Type): Type {
 
 // The keys the constraint names, as property-name literals; null when one is no property name.
 function mappedKeys(constraint: Type): Type[] | null {
-	const members: Type[] = constraint.kind == TypeKind.Union ? constraint.typeChildren : [constraint];
+	const members: readonly Unowned<Type>[] = constraint.kind == TypeKind.Union ? constraint.typeChildren : [constraint];
 	const keys: Type[] = [];
 	for (const m of members) {
 		if (m == null || m.kind == TypeKind.Never) continue;
@@ -3595,7 +3608,7 @@ function mappedArrayLike(t: Type, source: Type, mods: BitSet<MappedModifier>): T
 	const readonly = mods.has(MappedModifier.IncludeReadonly)
 		|| (!mods.has(MappedModifier.ExcludeReadonly) && isReadonlyView(source));
 	if (tuple.kind == TypeKind.Tuple) {
-		const elements: Type[] = [];
+		const elements: Unowned<Type>[] = [];
 		for (let i = 0; i < tuple.typeChildren.length; i += 1) {
 			const element = mappedTemplateAt(t, 1, createStringLiteral(String(i)));
 			if (hasGenericParams(element)) return t;
@@ -3644,7 +3657,7 @@ export function evaluateMappedType(t: Type): Type {
 	const optionalOfSource: string[] = modifiersStruct != null && modifiersStruct.kind == TypeKind.Struct && modifiersStruct.optionalFields != null
 		? modifiersStruct.optionalFields : [];
 	const names: string[] = [];
-	const types: Type[] = [];
+	const types: Unowned<Type>[] = [];
 	const optional: string[] = [];
 	for (const key of keys) {
 		const propNames: Type[] = [];
@@ -3710,7 +3723,7 @@ export function mappedRefusal(t: Type): string {
 	}
 	const keys = mappedKeys(constraint);
 	if (keys == null) {
-		const members: Type[] = constraint.kind == TypeKind.Union ? constraint.typeChildren : [constraint];
+		const members: readonly Unowned<Type>[] = constraint.kind == TypeKind.Union ? constraint.typeChildren : [constraint];
 		for (const m of members) {
 			if (m.kind == TypeKind.String || isNumeric(m)) return "its keys '" + shown + "' name no fixed set of properties: write '{ [key: " + typeDisplayName(m) + "]: V }' or 'Map<" + typeDisplayName(m) + ", V>'";
 			if (m.kind != TypeKind.StringLiteral && m.kind != TypeKind.Never) return "its key '" + typeDisplayName(m) + "' is no property name: a key is a string literal type";
@@ -4066,7 +4079,7 @@ function plainDataAt(t: Type | null, declaresHook: (owner: Type) => boolean, dep
 	};
 }
 
-function plainDataAll(ts: Type[], declaresHook: (owner: Type) => boolean, depth: int32): boolean {
+function plainDataAll(ts: readonly Unowned<Type>[], declaresHook: (owner: Type) => boolean, depth: int32): boolean {
 	for (const c of ts) {
 		if (!plainDataAt(c, declaresHook, depth + 1)) return false;
 	}
@@ -5012,7 +5025,7 @@ export function isUncountedElement(elem: Readonly<Type | null>): boolean {
 	return bare != null && (bare.kind == TypeKind.Cursor || (bare.kind == TypeKind.Ptr && !isCountedRef(bare.typeReturn)));
 }
 
-export function boundElement(formals: Type[], i: int32, args: Node[], receiverFormal: Type | null, callee: Node): Type | null {
+export function boundElement(formals: readonly Unowned<Type>[], i: int32, args: Node[], receiverFormal: Type | null, callee: Node): Type | null {
 	const formal = formals[i].typeReturn;
 	if (formal == null || formal.kind != TypeKind.GenericParam) return null;
 	const allFormals = receiverFormal == null ? formals : [receiverFormal, ...formals];
@@ -5261,7 +5274,7 @@ function copyTypeForSubst(t: Type): Type {
 
 // The bindings without `param`, so a parameter a type operator binds itself is not replaced by
 // a substitution from outside it.
-function withoutParam(params: Type[], concretes: Type[], param: Type | null): ParamBindings {
+function withoutParam(params: Type[], concretes: readonly Unowned<Type>[], param: Type | null): ParamBindings {
 	const out: ParamBindings = { params: [], concretes: [] };
 	for (let i = 0; i < params.length; i += 1) {
 		if (params[i] == param) continue;
@@ -5278,7 +5291,7 @@ interface ParamBindings {
 
 // The check type is substituted; a distributive conditional's parameter stays in the extends
 // type and the branches, bound to the check type when the conditional is evaluated.
-function substitutedConditionalAll(t: Type, params: Type[], concretes: Type[], active: Cursor<Type>[]): Type {
+function substitutedConditionalAll(t: Type, params: Type[], concretes: readonly Unowned<Type>[], active: Cursor<Type>[]): Type {
 	if (t.typeChildren.length != 4) return t;
 	const inner = withoutParam(params, concretes, distributiveParam(t));
 	const cond = copyTypeForSubst(t);
@@ -5291,7 +5304,7 @@ function substitutedConditionalAll(t: Type, params: Type[], concretes: Type[], a
 
 // Reference: instantiateMappedType — a homomorphic mapped type distributes over a union its
 // type variable is instantiated with; P is bound inside the template and the `as` clause only.
-function substitutedMapped(t: Type, params: Type[], concretes: Type[], active: Cursor<Type>[]): Type {
+function substitutedMapped(t: Type, params: Type[], concretes: readonly Unowned<Type>[], active: Cursor<Type>[]): Type {
 	const source = t.typeExtra;
 	const variable = mappedModifiers(t).has(MappedModifier.KeyOfDeclared) && source != null && source.kind == TypeKind.GenericParam
 		? params.indexOf(source) as int32 : -1;
@@ -5368,7 +5381,7 @@ export function substituteParamsProfile(): float64[] { return [_substCount]; }
 
 // Every binding is substituted in ONE tree walk: inferGenericReturn folds
 // bindings per call site, and a walk per binding cost ~56s on self-host.
-export function substituteParams(t: Type | null, params: Type[], concretes: Type[]): Type {
+export function substituteParams(t: Type | null, params: Type[], concretes: readonly Unowned<Type>[]): Type {
 	const seen: Cursor<Type>[] = [];
 	refuseProfiledQueryUnderSeal("substituteParams");
 	_substCount = _substCount + 1;
@@ -5387,7 +5400,7 @@ export function substituteBound(t: Type | null, b: UnifyBindings): Type {
 const _substitutingFrom: Type[] = [];
 const _substitutingTo: Type[] = [];
 
-function substituteAllParamsInner(t: Type | null, params: Type[], concretes: Type[], seen: Cursor<Type>[]): Type {
+function substituteAllParamsInner(t: Type | null, params: Type[], concretes: readonly Unowned<Type>[], seen: Cursor<Type>[]): Type {
 	if (t == null) return inferredType();
 	if (t.kind == TypeKind.GenericParam) {
 		const slot = params.indexOf(withoutReadonlyView(t));
@@ -5404,14 +5417,14 @@ function substituteAllParamsInner(t: Type | null, params: Type[], concretes: Typ
 	return result;
 }
 
-function substitutedUnionOrTupleAll(t: Type, params: Type[], concretes: Type[], active: Cursor<Type>[]): Type {
+function substitutedUnionOrTupleAll(t: Type, params: Type[], concretes: readonly Unowned<Type>[], active: Cursor<Type>[]): Type {
 	const copy = copyTypeForSubst(t);
 	substituteChildrenInPlaceAll(copy, params, concretes, active);
 	for (const child of copy.typeChildren) { propagateToOwner(copy, child); }
 	return t.kind == TypeKind.Union ? canonicalSubstitutedUnion(copy) : copy;
 }
 
-function substitutedInstanceAll(t: Type, params: Type[], concretes: Type[], active: Cursor<Type>[]): Type {
+function substitutedInstanceAll(t: Type, params: Type[], concretes: readonly Unowned<Type>[], active: Cursor<Type>[]): Type {
 	// typeExtra intentionally NOT walked (walking it cost ~20× compile time).
 	const reused = reusedPastLimit(t);
 	if (reused != null) return reused;
@@ -5437,7 +5450,7 @@ function substitutedInstanceAll(t: Type, params: Type[], concretes: Type[], acti
 	return gi;
 }
 
-function substituteAllParamsWalk(t: Type, params: Type[], concretes: Type[], active: Cursor<Type>[]): Type {
+function substituteAllParamsWalk(t: Type, params: Type[], concretes: readonly Unowned<Type>[], active: Cursor<Type>[]): Type {
 	const result = match (t.kind) {
 			TypeKind.Number | TypeKind.String | TypeKind.Boolean |
 			TypeKind.Void | TypeKind.Null | TypeKind.Unknown |
@@ -5502,15 +5515,15 @@ function substitutedDistinct(t: Type, inner: Type): Type {
 	return copy;
 }
 
-function substituteChildrenInPlaceAll(copy: Type, params: Type[], concretes: Type[], seen: Cursor<Type>[]): void {
+function substituteChildrenInPlaceAll(copy: Type, params: Type[], concretes: readonly Unowned<Type>[], seen: Cursor<Type>[]): void {
 	for (let ci = 0; ci < copy.typeChildren.length; ci += 1) {
 		copy.typeChildren[ci] = substituteAllParamsInner(copy.typeChildren[ci], params, concretes, seen);
 	}
 }
 
-function substituteStructAll(t: Type, params: Type[], concretes: Type[], seen: Cursor<Type>[]): Type {
+function substituteStructAll(t: Type, params: Type[], concretes: readonly Unowned<Type>[], seen: Cursor<Type>[]): Type {
 	if (isDeclaredStruct(t) && !t.typeFlags.has(TypeFlag.HasGenericParam)) return t;
-	const newFieldTypes: Type[] = [];
+	const newFieldTypes: Unowned<Type>[] = [];
 	let changed = false;
 	for (let ci = 0; ci < t.typeChildren.length; ci += 1) {
 		const sub = substituteAllParamsInner(t.typeChildren[ci], params, concretes, seen);
@@ -5524,7 +5537,7 @@ function substituteStructAll(t: Type, params: Type[], concretes: Type[], seen: C
 	return instanceStructOf(t, newFieldTypes);
 }
 
-function instanceStructOf(t: Type, newFieldTypes: Type[]): Type {
+function instanceStructOf(t: Type, newFieldTypes: Unowned<Type>[]): Type {
 	const newNames: string[] = [];
 	for (let ni = 0; ni < t.typeNames.length; ni += 1) {
 		newNames.push(t.typeNames[ni]);
@@ -6947,7 +6960,7 @@ test "getProperty" {
 	assert getProperty(numberType(), "x").kind == TypeKind.Inferred;
 }
 
-function declaredStruct(name: string, names: string[], types: Type[], isValue: boolean): Type {
+function declaredStruct(name: string, names: string[], types: Unowned<Type>[], isValue: boolean): Type {
 	const t = createStruct(name, names, types, isValue);
 	t.sym = makeSymbol(name, SymbolKind.Struct, t, false);
 	return t;

@@ -275,7 +275,7 @@ function liftClosure(body: Node, paramSyms: Symbol[], paramTypes: string[], flag
 
 		const envFieldSyms: Symbol[] = [];
 		const envFieldTypes: string[] = [];
-		const envResolvedTypes: Type[] = [];
+		const envResolvedTypes: Unowned<Type>[] = [];
 		// Up-chain field: pointer to lexical parent env. Wired to enclosing fn's
 		// shared env at closure construction time. Drives chain walk in rewriteNode.
 		envFieldSyms.push(null as unknown as Symbol);

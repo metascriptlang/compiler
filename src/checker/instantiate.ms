@@ -247,7 +247,7 @@ export function forgetInstanceHooks(owner: Symbol): void {
 }
 
 interface InstanceHook {
-	concreteTypes: Type[];
+	concreteTypes: readonly Unowned<Type>[];
 	op: AttachedOp;
 	sym: Symbol;
 }
@@ -258,7 +258,7 @@ let _hookInstanceTypes: HashMap<Symbol, Type[]> = new HashMap<Symbol, Type[]>();
 
 export class InstanceHookRows {
 	owners: Symbol[] = [];
-	concreteTypes: Type[][] = [];
+	concreteTypes: (readonly Unowned<Type>[])[] = [];
 	ops: AttachedOp[] = [];
 	syms: Symbol[] = [];
 	scannedOwners: Symbol[] = [];
@@ -309,7 +309,7 @@ export function localGenericCount(): int32 {
 	return (_localGenerics.size + _localInstances.size) as int32;
 }
 
-export function instanceArgsOf(sym: Symbol): Type[] {
+export function instanceArgsOf(sym: Symbol): readonly Unowned<Type>[] {
 	if (sym.instanceArgs == null) throw new Error(`internal: instance '${sym.name}' has no retained checked arguments`);
 	return sym.instanceArgs;
 }
@@ -325,7 +325,7 @@ export function sameCheckedInstance(a: Symbol, b: Symbol): boolean {
 		&& sameInstanceArgs(instanceArgsOf(a), instanceArgsOf(b));
 }
 
-function instanceHook(owner: Symbol, types: Type[], op: AttachedOp): Symbol | null {
+function instanceHook(owner: Symbol, types: readonly Unowned<Type>[], op: AttachedOp): Symbol | null {
 	const hooks = _instanceHooks.get(owner);
 	if (hooks == null) return null;
 	for (const hook of hooks) {
@@ -339,7 +339,7 @@ export function declaresInstanceHooks(owner: Symbol): boolean {
 	return hooks != null && hooks.length > 0;
 }
 
-function recordInstanceHook(owner: Symbol, types: Type[], op: AttachedOp, sym: Symbol): void {
+function recordInstanceHook(owner: Symbol, types: readonly Unowned<Type>[], op: AttachedOp, sym: Symbol): void {
 	let hooks = _instanceHooks.get(owner);
 	if (hooks == null) {
 		hooks = [];
@@ -378,7 +378,7 @@ export function declaresUserHook(t: Type): boolean {
 	return false;
 }
 
-function instantiateInstanceHooks(owner: Symbol, members: Node[], instanceName: string, params: Type[], types: Type[], ctx: CheckerContext, loc: SourceLocation): void {
+function instantiateInstanceHooks(owner: Symbol, members: Node[], instanceName: string, params: Type[], types: readonly Unowned<Type>[], ctx: CheckerContext, loc: SourceLocation): void {
 	for (const raw of members) {
 		const member = raw.kind == NodeKind.DecoratedDecl ? (raw.data as DecoratedDeclData).decoratedNode : raw;
 		if (member == null || member.kind != NodeKind.MethodDecl) continue;
@@ -652,7 +652,7 @@ function sameInstanceTypeBody(a: Type, b: Type): boolean {
 	return sameInstanceArgs(a.typeChildren, b.typeChildren);
 }
 
-export function sameInstanceArgs(a: Type[], b: Type[]): boolean {
+export function sameInstanceArgs(a: readonly Unowned<Type>[], b: readonly Unowned<Type>[]): boolean {
 	if (a.length != b.length) return false;
 	for (let i = 0; i < a.length; i += 1) {
 		if (!sameInstanceType(a[i], b[i])) return false;
@@ -660,7 +660,7 @@ export function sameInstanceArgs(a: Type[], b: Type[]): boolean {
 	return true;
 }
 
-function cachedInstance(cache: HashMap<Symbol, CheckedInstantiation[]>, generic: Symbol, types: Type[]): Symbol | null {
+function cachedInstance(cache: HashMap<Symbol, CheckedInstantiation[]>, generic: Symbol, types: readonly Unowned<Type>[]): Symbol | null {
 	const instances = cache.get(generic);
 	if (instances == null) return null;
 	for (const inst of instances) {
@@ -669,7 +669,7 @@ function cachedInstance(cache: HashMap<Symbol, CheckedInstantiation[]>, generic:
 	return null;
 }
 
-function cacheInstance(cache: HashMap<Symbol, CheckedInstantiation[]>, generic: Symbol, inst: Symbol, params: Type[], types: Type[]): void {
+function cacheInstance(cache: HashMap<Symbol, CheckedInstantiation[]>, generic: Symbol, inst: Symbol, params: Type[], types: readonly Unowned<Type>[]): void {
 	let instances: CheckedInstantiation[] = [];
 	const known = cache.get(generic);
 	if (known != null) instances = known;
@@ -703,9 +703,9 @@ export function retainCheckedInstances(ctxs: CheckerContext[]): void {
 }
 
 // Deduplicate unify bindings (K=string may appear twice from HashMap<K,V> + K params)
-function deduplicateBindings(names: string[], types: Type[]): { names: string[], types: Type[] } {
+function deduplicateBindings(names: string[], types: readonly Unowned<Type>[]): { names: string[], types: Unowned<Type>[] } {
 	const outNames: string[] = [];
-	const outTypes: Type[] = [];
+	const outTypes: Unowned<Type>[] = [];
 	for (let i = 0; i < names.length; i += 1) {
 		if (i >= types.length) break;
 		let dup = false;
@@ -823,7 +823,7 @@ function injectConcreteTypeSyms(t: Type | null, ctx: CheckerContext, callerCtx: 
 	}
 }
 
-function openInstanceScope(ctx: CheckerContext, params: Type[], types: Type[], outer: int32 = -1, declScope: Scope | null = null): Scope {
+function openInstanceScope(ctx: CheckerContext, params: Type[], types: readonly Unowned<Type>[], outer: int32 = -1, declScope: Scope | null = null): Scope {
 	const callerScope = ctx.table.current;
 	let top = callerScope;
 	while (top.scopeKind != ScopeKind.Module && top.parent != null) top = top.parent;
@@ -871,7 +871,7 @@ function receiverTypeParams(t: Type | null, found: Type[], seen: TypeVisitSet): 
 	receiverTypeParams(t.typeReturn, found, seen);
 }
 
-function routineBindings(ctx: CheckerContext, sym: Symbol, params: Type[], types: Type[]): RoutineBindings {
+function routineBindings(ctx: CheckerContext, sym: Symbol, params: Type[], types: readonly Unowned<Type>[]): RoutineBindings {
 	const given = createUnifyBindings();
 	for (let i = 0; i < params.length && i < types.length; i += 1) {
 		if (boundSlot(given, params[i]) < 0) bindParam(given, params[i], types[i]);
@@ -942,7 +942,7 @@ function truncateCallerExtensions(bodyCtx: CheckerContext, preCount: int32): voi
 	truncateExtensions(bodyCtx.extensionRegistry, preCount);
 }
 
-function displayTypeArgs(types: Type[]): string {
+function displayTypeArgs(types: readonly Unowned<Type>[]): string {
 	if (types.length == 0) return "";
 	let s = "<";
 	for (let i = 0; i < types.length; i += 1) {
@@ -1067,11 +1067,11 @@ function clearStateKeepingOuterBindings(node: Node, redeclared: Symbol[]): void 
 // new NodeKind cannot silently break generic instantiation.
 
 // Does NOT descend into children — that's forEachChild's job.
-function substNodeLocal(node: Node, params: Type[], concreteTypes: Type[]): void {
+function substNodeLocal(node: Node, params: Type[], concreteTypes: readonly Unowned<Type>[]): void {
 	if (node.nodeType != null && params.length > 0) node.nodeType = substituteParams(node.nodeType, params, concreteTypes);
 }
 
-export function replaceTypeVars(node: Node, params: Type[], concreteTypes: Type[]): void {
+export function replaceTypeVars(node: Node, params: Type[], concreteTypes: readonly Unowned<Type>[]): void {
 	if (node == null) return;
 	substNodeLocal(node, params, concreteTypes);
 	forEachChild(node, (child: Node): void => { replaceTypeVars(child, params, concreteTypes); });
@@ -1123,7 +1123,7 @@ export function instantiateTimings(): float64[] {
 	return [_igfTime, _igfBodyTime];
 }
 
-export function instantiateGenericFunction(sym: Symbol, params: Type[], concreteTypes: Type[], ctx: CheckerContext, callLoc: SourceLocation): Symbol {
+export function instantiateGenericFunction(sym: Symbol, params: Type[], concreteTypes: readonly Unowned<Type>[], ctx: CheckerContext, callLoc: SourceLocation): Symbol {
 	if (ctx.genericInstDepth > 50) {
 		addError(ctx, "generic instantiation too nested: instantiating '" + sym.name + "' goes deeper than 50 nested instantiations", callLoc.line, callLoc.column);
 		return null as unknown as Symbol;
@@ -1329,7 +1329,7 @@ function instanceFieldType(instStruct: Type, fieldName: string): Type | null {
 	return null;
 }
 
-function instanceFieldInits(members: Node[], params: Type[], types: Type[], instStruct: Type, classSym: Symbol, ctx: CheckerContext, loc: SourceLocation): Node[] {
+function instanceFieldInits(members: Node[], params: Type[], types: readonly Unowned<Type>[], instStruct: Type, classSym: Symbol, ctx: CheckerContext, loc: SourceLocation): Node[] {
 	const fields: Node[] = [];
 	let initialized = 0;
 	for (const raw of members) {
@@ -1384,7 +1384,7 @@ function instanceFieldInits(members: Node[], params: Type[], types: Type[], inst
 	return fields;
 }
 
-function canonicalInstance(base: Type, typeArgs: Type[], classSym: Symbol): Type {
+function canonicalInstance(base: Type, typeArgs: Unowned<Type>[], classSym: Symbol): Type {
 	const inst = createGenericInstance(base, typeArgs);
 	instantiateGenericBody(inst, symGenericParams(classSym));
 	return inst;
@@ -1441,7 +1441,7 @@ export function literalFieldInitializer(ctx: CheckerContext, classType: Type | n
 	return null;
 }
 
-function checkFieldInitializerCopy(ctx: CheckerContext, init: Node, fieldName: string, fieldType: Type, classSym: Symbol, params: Type[], types: Type[], loc: SourceLocation): Node {
+function checkFieldInitializerCopy(ctx: CheckerContext, init: Node, fieldName: string, fieldType: Type, classSym: Symbol, params: Type[], types: readonly Unowned<Type>[], loc: SourceLocation): Node {
 	let copy = monoCloneNode(init);
 	clearCheckerState(copy);
 	if (params.length > 0) replaceTypeVars(copy, params, types);
@@ -1477,7 +1477,7 @@ function checkFieldInitializerCopy(ctx: CheckerContext, init: Node, fieldName: s
 // Reference parity: on-demand proc instantiation (same pattern as standard generateInstance).
 // For classes with constructors, we generate a standalone FunctionDecl named ClassName_new.
 
-export function instantiateClassConstructor(classSym: Symbol, paramNames: string[], concreteTypes: Type[], ctx: CheckerContext, newSite: SourceLocation | null = null): Symbol | null {
+export function instantiateClassConstructor(classSym: Symbol, paramNames: string[], concreteTypes: Unowned<Type>[], ctx: CheckerContext, newSite: SourceLocation | null = null): Symbol | null {
 	// Refuse unresolved types
 	for (const ct of concreteTypes) {
 		if (ct == null || ct.kind == TypeKind.GenericParam || isUnresolvedType(ct)) return null;
@@ -1556,12 +1556,12 @@ function unwrapClassStruct(classSym: Symbol): Type {
 // Mono receiver: Ref<Struct{substituted fields}> named `mangledClass`. genClassDecl
 // reads non-static fields from node.nodeType's struct (typeNames/typeChildren); a
 // Ref<GenericInstance> peels to type-args not fields → an empty struct in the ctor's TU.
-function instanceStruct(structBase: Type, mangledClass: string, params: Type[], types: Type[]): Type {
+function instanceStruct(structBase: Type, mangledClass: string, params: Type[], types: readonly Unowned<Type>[]): Type {
 	let substStruct: Type = substituteParams(structBase, params, types);
 	if (substStruct == structBase) {
 		const newNames: string[] = [];
 		for (const n of substStruct.typeNames) newNames.push(n);
-		const newChildren: Type[] = [];
+		const newChildren: Unowned<Type>[] = [];
 		for (const c of substStruct.typeChildren) newChildren.push(c);
 		const copy = createStruct(mangledClass, newNames, newChildren, isStructType(substStruct));
 		if (substStruct.typeFlags.has(TypeFlag.HasInheritedFields)) copy.typeFlags = copy.typeFlags.incl(TypeFlag.HasInheritedFields);
@@ -1571,7 +1571,7 @@ function instanceStruct(structBase: Type, mangledClass: string, params: Type[], 
 	return substStruct;
 }
 
-function instanceCtorDecl(ctorNode: Node, classSym: Symbol, instSym: Symbol, names: string[], params: Type[], types: Type[], mangledClass: string, thisType: Type, ctx: CheckerContext, loc: SourceLocation, newSite: SourceLocation | null): Node {
+function instanceCtorDecl(ctorNode: Node, classSym: Symbol, instSym: Symbol, names: string[], params: Type[], types: Unowned<Type>[], mangledClass: string, thisType: Type, ctx: CheckerContext, loc: SourceLocation, newSite: SourceLocation | null): Node {
 	const ctorData = ctorNode.data as ConstructorDeclData;
 
 	// Clone the constructor body

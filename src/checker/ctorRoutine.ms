@@ -104,7 +104,7 @@ function registerCtorRoutine(owner: Symbol, routine: Symbol): void {
 	routine.ctorOwner = owner;
 }
 
-export function mintCtorRoutine(ctx: CheckerContext, owner: Symbol, ownerName: string, thisType: Type, userTypes: Type[], userNames: string[], declNode: Node | null, defaults: Node[]): Symbol {
+export function mintCtorRoutine(ctx: CheckerContext, owner: Symbol, ownerName: string, thisType: Type, userTypes: readonly Unowned<Type>[], userNames: string[], declNode: Node | null, defaults: Node[]): Symbol {
 	const routine = newCtorRoutine(ctx, owner, ownerName, thisType, userTypes, userNames, declNode, defaults);
 	registerCtorRoutine(owner, routine);
 	return routine;
@@ -114,14 +114,14 @@ export function isCtorSignature(member: Node): boolean {
 	return member.kind == NodeKind.ConstructorDecl && routineFlagSet((member.data as ConstructorDeclData).ctorFlags).has(RoutineFlag.Overload);
 }
 
-export function mintCtorSignature(ctx: CheckerContext, owner: Symbol, ownerName: string, thisType: Type, userTypes: Type[], userNames: string[], declNode: Node, defaults: Node[]): Symbol {
+export function mintCtorSignature(ctx: CheckerContext, owner: Symbol, ownerName: string, thisType: Type, userTypes: readonly Unowned<Type>[], userNames: string[], declNode: Node, defaults: Node[]): Symbol {
 	const routine = newCtorRoutine(ctx, owner, ownerName, thisType, userTypes, userNames, declNode, defaults);
 	setFlag(routine, SymbolFlag.OverloadSig);
 	setMinArity(routine.symbolType, requiredCtorArgs(userTypes, defaults) + 1);
 	return routine;
 }
 
-function newCtorRoutine(ctx: CheckerContext, owner: Symbol, ownerName: string, thisType: Type, userTypes: Type[], userNames: string[], declNode: Node | null, defaults: Node[]): Symbol {
+function newCtorRoutine(ctx: CheckerContext, owner: Symbol, ownerName: string, thisType: Type, userTypes: readonly Unowned<Type>[], userNames: string[], declNode: Node | null, defaults: Node[]): Symbol {
 	const types: Type[] = [thisType];
 	const names: string[] = ["this"];
 	for (const t of userTypes) types.push(t);
@@ -201,12 +201,12 @@ export function ctorRoutineFor(ctx: CheckerContext, owner: Symbol): Symbol | nul
 	return routine;
 }
 
-export function ctorFormalTypes(routine: Symbol | null): Type[] | null {
+export function ctorFormalTypes(routine: Symbol | null): Unowned<Type>[] | null {
 	if (routine == null || routine.symbolType == null || routine.symbolType.kind != TypeKind.Function) return null;
 	return routine.symbolType.typeChildren.slice(1);
 }
 
-export function requiredCtorArgs(formals: Type[], defaults: Node[] | null): int32 {
+export function requiredCtorArgs(formals: readonly Unowned<Type>[], defaults: Node[] | null): int32 {
 	let required: int32 = 0;
 	for (let i = 0; i < formals.length; i += 1) {
 		const hasDefault = defaults != null && i < defaults.length && defaults[i] != null;

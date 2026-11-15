@@ -1018,7 +1018,7 @@ export function makeFnDecl(name: string, paramSyms: Symbol[], paramTypes: string
 
 // Create interface declaration with pre-resolved Type objects.
 // Reference parity: all types are concrete by codegen, no forward/TypeReference.
-export function makeInterfaceDeclFromTypes(name: string, fields: string[], fieldTypes: string[], resolvedTypes: Type[], loc: SourceLocation): Node {
+export function makeInterfaceDeclFromTypes(name: string, fields: string[], fieldTypes: string[], resolvedTypes: Unowned<Type>[], loc: SourceLocation): Node {
 	const n = createNode(NodeKind.InterfaceDecl, {
 		interfaceName: name, interfaceFields: fields, interfaceFieldTypes: fieldTypes,
 		interfaceExtends: [] as string[],

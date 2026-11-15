@@ -45,7 +45,7 @@ function lowerRestNew(node: Node): Node {
 	return node;
 }
 
-function packCtorRest(args: Node[], ctorTypes: Type[] | null, line: int32): Node[] {
+function packCtorRest(args: Node[], ctorTypes: readonly Unowned<Type>[] | null, line: int32): Node[] {
 	if (ctorTypes == null || ctorTypes.length == 0) return args;
 	const lastType = ctorTypes[ctorTypes.length - 1];
 	if (lastType == null || lastType.kind != TypeKind.Varargs) return args;

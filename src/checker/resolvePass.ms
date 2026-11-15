@@ -102,7 +102,7 @@ function deferNullableUnion(members: Type[]): Type {
 	return target;
 }
 
-function recordForwardFields(owner: Type, fieldTypes: Type[]): void {
+function recordForwardFields(owner: Type, fieldTypes: readonly Unowned<Type>[]): void {
 	for (const t of fieldTypes) {
 		if (isForwardAlias(t) || isDeferredNullable(t)) _forwardOwners.push({ owner: owner, member: t });
 	}
@@ -419,7 +419,7 @@ function tryBrandIntersection(operandTypes: Type[]): Type | null {
 // Collision policy: error on duplicate name (Nim-style). Operand label flows
 // into error message so user sees which parent / intersection operand introduced
 // the colliding field.
-function appendStructFields(operandStruct: Type, operandLabel: string, accumNames: string[], accumTypes: Type[], ctx: CheckerContext, line: int32, col: int32, accumOptional: string[] = []): void {
+function appendStructFields(operandStruct: Type, operandLabel: string, accumNames: string[], accumTypes: Unowned<Type>[], ctx: CheckerContext, line: int32, col: int32, accumOptional: string[] = []): void {
 	if (operandStruct.typeNames == null || operandStruct.typeChildren == null) return;
 	if (operandStruct.optionalFields != null) {
 		for (const name of operandStruct.optionalFields) accumOptional.push(name);
@@ -445,7 +445,7 @@ function appendStructFields(operandStruct: Type, operandLabel: string, accumName
 // true/false branches resolve. A branch's bare `X` resolves against this stack to
 // a GenericParam (substituted by evaluateConditionalType) instead of erroring.
 let inferScope: Type[] = [];
-let inferDeclared: Type[] | null = null;
+let inferDeclared: Unowned<Type>[] | null = null;
 
 function inferScopeFind(name: string): Type | null {
 	for (let i = inferScope.length - 1; i >= 0; i -= 1) { if (inferScope[i].typeName == name) return inferScope[i]; }
@@ -607,7 +607,7 @@ function declaredByAnotherSymbol(t: Type, alias: Symbol): boolean {
 	return k == SymbolKind.Class || k == SymbolKind.Interface || k == SymbolKind.Struct || k == SymbolKind.Actor || k == SymbolKind.Enum;
 }
 
-function instanceOfAliasToNamedType(ctx: CheckerContext, alias: Symbol, baseName: string, genericParams: string, args: Type[], line: int32, col: int32): Type | null {
+function instanceOfAliasToNamedType(ctx: CheckerContext, alias: Symbol, baseName: string, genericParams: string, args: readonly Unowned<Type>[], line: int32, col: int32): Type | null {
 	if (alias.symbolKind != SymbolKind.TypeAlias) return null;
 	markUsedIn(ctx, alias);
 	ensureShaped(alias, ctx);
@@ -635,7 +635,7 @@ function resolveTypeTest(text: string, ctx: CheckerContext, line: int32, col: in
 	return tested;
 }
 
-function checkTypeArgConstraints(ctx: CheckerContext, sym: Symbol, baseName: string, args: Type[], line: int32, col: int32): void {
+function checkTypeArgConstraints(ctx: CheckerContext, sym: Symbol, baseName: string, args: readonly Unowned<Type>[], line: int32, col: int32): void {
 	for (let ci = 0; ci < sym.typeParams.length && ci < args.length; ci += 1) {
 		const declared = sym.typeParams[ci].typeExtra;
 		if (declared == null) continue;
@@ -752,7 +752,7 @@ function resolveIndexedAccess(objectText: string, indexText: string, ctx: Checke
 	return errorType();
 }
 
-function genericInstanceOf(ctx: CheckerContext, sym: Symbol, genericParams: string, args: Type[], line: int32, col: int32): Type {
+function genericInstanceOf(ctx: CheckerContext, sym: Symbol, genericParams: string, args: Unowned<Type>[], line: int32, col: int32): Type {
 	const isRefBase = sym.symbolType.kind == TypeKind.Ref && refWrapsNominal(sym.symbolType);
 	let baseType = sym.symbolType;
 	if (isRefBase && baseType.typeReturn != null) baseType = baseType.typeReturn;
@@ -1015,7 +1015,7 @@ function ownedAnnotationOf(ctx: CheckerContext, inner: Type, line: int32, col: i
 
 // Owned<A | B> owns whichever record or class the slot holds: each member is an owned edge.
 function ownedUnionOf(ctx: CheckerContext, written: Type, union: Type, line: int32, col: int32): Type {
-	const members: Type[] = [];
+	const members: Unowned<Type>[] = [];
 	for (const m of union.typeChildren) {
 		if (m.kind == TypeKind.Null) {
 			members.push(m);
@@ -1089,7 +1089,7 @@ function openingParenClosesAtEnd(text: string): boolean {
 	return false;
 }
 
-function checkConstructedInstance(ctx: CheckerContext, instance: Type, sym: Symbol, args: Type[], line: int32, col: int32): void {
+function checkConstructedInstance(ctx: CheckerContext, instance: Type, sym: Symbol, args: readonly Unowned<Type>[], line: int32, col: int32): void {
 	const pointee = boxedCountedReference(instance);
 	if (pointee == null || line <= 0) return;
 	addError(ctx, boxedReferenceRefusal("'" + typeDisplayName(instance) + "'", boundParamName(sym.typeParams, args, pointee), pointee), line, col);
@@ -1234,7 +1234,7 @@ function resolveLayer(text: string, ctx: CheckerContext, line: int32, col: int32
 				const falsePart = afterQ.slice(colonIdx + 1, afterQ.length).trim();
 				const checkType = resolveAnnotation(checkPart, ctx, line, col);
 				const outerDeclared = inferDeclared;
-				const declared: Type[] = [];
+				const declared: Unowned<Type>[] = [];
 				inferDeclared = declared;
 				const extendsType = resolveTypeTest(constraintPart, ctx, line, col);
 				inferDeclared = outerDeclared;
@@ -1279,7 +1279,7 @@ function resolveLayer(text: string, ctx: CheckerContext, line: int32, col: int32
 		}
 		if (operandTypes.length >= 2 && allObjectLike) {
 			const mergedNames: string[] = [];
-			const mergedTypes: Type[] = [];
+			const mergedTypes: Unowned<Type>[] = [];
 			const mergedOptional: string[] = [];
 			for (let oi = 0; oi < operandTypes.length; oi += 1) {
 				appendStructFields(unwrapToStruct(operandTypes[oi]), operandLabels[oi], mergedNames, mergedTypes, ctx, line, col, mergedOptional);
@@ -1387,7 +1387,7 @@ function resolveLayer(text: string, ctx: CheckerContext, line: int32, col: int32
 							const mapSym = stdSymbol(ctx, "Map");
 							if (mapSym == null) throw new Error("internal: the prelude declares no Map for an index signature");
 							ensureShaped(mapSym, ctx);
-							const args = [resolveAnnotation(keyType, ctx, line, col), resolveAnnotation(valueType, ctx, line, col)];
+							const args: Unowned<Type>[] = [resolveAnnotation(keyType, ctx, line, col), resolveAnnotation(valueType, ctx, line, col)];
 							return genericInstanceOf(ctx, mapSym, symGenericParams(mapSym), args, line, col);
 						}
 					}
@@ -1399,7 +1399,7 @@ function resolveLayer(text: string, ctx: CheckerContext, line: int32, col: int32
 		const hasSemicolon = inner.indexOf(";") >= 0;
 		const fields = splitTopLevel(inner, hasSemicolon ? ";" : ",");
 		const names: string[] = [];
-		const types: Type[] = [];
+		const types: Unowned<Type>[] = [];
 		const optionalFields: string[] = [];
 		for (const f of fields) {
 			const field = f.trim();
@@ -1443,7 +1443,7 @@ function resolveLayer(text: string, ctx: CheckerContext, line: int32, col: int32
 			const elements = splitTopLevel(tupleInner, ",");
 			// Single element with no comma is ambiguous with `[N]` size, but standalone
 			// `[N]` isn't valid TS — we treat it as a 1-element tuple. `[T]` works.
-			const tupleTypes: Type[] = [];
+			const tupleTypes: Unowned<Type>[] = [];
 			let firstOptional = -1;
 			for (const e of elements) {
 				const element = tupleElementText(e);
@@ -1587,7 +1587,7 @@ function resolveLayer(text: string, ctx: CheckerContext, line: int32, col: int32
 			// If so, preserve as generic type (don't instantiate).
 			// e.g. inside set<K,V>(this m: HashMap<K,V>), HashMap<K,V> stays generic.
 			let allGenericParams = true;
-			const resolvedArgs: Type[] = [];
+			const resolvedArgs: Unowned<Type>[] = [];
 			for (const arg of args) {
 				const resolved = resolveAnnotation(arg.trim(), ctx, line, col);
 				resolvedArgs.push(resolved);
@@ -1621,7 +1621,7 @@ function resolveLayer(text: string, ctx: CheckerContext, line: int32, col: int32
 			if (baseSym2 != null) {
 				markUsedIn(ctx, baseSym2);
 				ensureShaped(baseSym2, ctx);
-				const resolvedArgs: Type[] = [];
+				const resolvedArgs: Unowned<Type>[] = [];
 				for (const a of args) {
 					resolvedArgs.push(resolveAnnotation(a.trim(), ctx, line, col));
 				}
@@ -2714,7 +2714,7 @@ function hookTakes(hook: string): string {
 	return "the receiver only";
 }
 
-function hookParamFault(hook: string, paramTypes: Type[]): string {
+function hookParamFault(hook: string, paramTypes: readonly Unowned<Type>[]): string {
 	if (hook != "onDestroy" && hook != "onTrace" && paramTypes.length > 0) {
 		let recv = paramTypes[0];
 		if (recv.kind == TypeKind.Var && recv.typeReturn != null) recv = recv.typeReturn;
@@ -2741,7 +2741,7 @@ function hookParamFault(hook: string, paramTypes: Type[]): string {
 	return "";
 }
 
-function hookReturnFault(hook: string, paramTypes: Type[], returnType: Type): string {
+function hookReturnFault(hook: string, paramTypes: readonly Unowned<Type>[], returnType: Type): string {
 	if (hook == "onClone") {
 		if (returnType.kind == TypeKind.Var || !sameType(hookObjectOf(paramTypes[0]), hookObjectOf(returnType))) {
 			return "it returns '" + typeDisplayName(returnType) + "', a clone is a new value of the receiver's own type";
@@ -2752,7 +2752,7 @@ function hookReturnFault(hook: string, paramTypes: Type[], returnType: Type): st
 	return "";
 }
 
-function hookTypesAreResolved(paramTypes: Type[], returnType: Type | null): boolean {
+function hookTypesAreResolved(paramTypes: readonly Unowned<Type>[], returnType: Type | null): boolean {
 	if (paramTypes.length == 0) return false;
 	for (const t of paramTypes) {
 		if (t == null || isUnresolvedType(t)) return false;
@@ -2878,7 +2878,7 @@ export function resolveInterface(ctx: CheckerContext, node: Node): void {
 	// intersection path (resolveAnnotation) — both apply the same field-merging
 	// algorithm at type resolution time.
 	const mergedNames: string[] = [];
-	const mergedTypes: Type[] = [];
+	const mergedTypes: Unowned<Type>[] = [];
 	const optionalFields: string[] = [];
 	for (let xi = 0; xi < d.interfaceExtends.length; xi += 1) {
 		const parentExpr = d.interfaceExtends[xi];
@@ -3201,7 +3201,7 @@ function resolveDiscriminatedUnion(ctx: CheckerContext, d: TypeAliasDeclData, al
 			const discFieldType = isBooleanDisc ? createBooleanLiteral(d.variantKeys[vi] == "true") : createEnumLiteral(discType, bareKey);
 			const newNames: string[] = [d.discriminantName];
 			for (const n of body.typeNames) newNames.push(n);
-			const newChildren: Type[] = [discFieldType];
+			const newChildren: Unowned<Type>[] = [discFieldType];
 			for (const c of body.typeChildren) newChildren.push(c);
 			body.typeNames = newNames;
 			body.typeChildren = newChildren;
@@ -3261,7 +3261,7 @@ function resolveVariable(ctx: CheckerContext, node: Node): void {
 		if (sym != null && isUnresolvedType(sym.symbolType)) {
 			const objData = d.initializer.data as ObjectLiteralData;
 			const fieldNames: string[] = [];
-			const fieldTypes: Type[] = [];
+			const fieldTypes: Unowned<Type>[] = [];
 			for (let fi = 0; fi < objData.keys.length; fi += 1) {
 				fieldNames.push(objData.keys[fi]);
 				// Values are literals — resolve their types if annotated (e.g., 0x0001 as uint32)
@@ -3418,7 +3418,7 @@ export function resolveClass(ctx: CheckerContext, node: Node): void {
 
 	// Build Object type — collect members inline
 	const memberNames: string[] = [];
-	const memberTypes: Type[] = [];
+	const memberTypes: Unowned<Type>[] = [];
 	const ownOptional: string[] = [];
 	const optionalFields: string[] = [];
 	for (let mi = 0; mi < d.classBody.length; mi += 1) {
@@ -3535,7 +3535,7 @@ export function resolveClass(ctx: CheckerContext, node: Node): void {
 	// HasInheritedFields flag so destructorLifting suppresses parent destroy
 	// genCall (avoids double-free since fields walked inline by DRC walker).
 	let mergedNames = memberNames;
-	let mergedTypes = memberTypes;
+	let mergedTypes: Unowned<Type>[] = memberTypes;
 	let didMergeParent = false;
 	if (inner.typeExtra != null && inner.typeExtra.kind == TypeKind.TypeReference) {
 		const parentExpr = inner.typeExtra.typeName;
@@ -3606,7 +3606,7 @@ export function resolveClass(ctx: CheckerContext, node: Node): void {
 				addError(ctx, "class can only extend another class — '" + parentExpr + "' is not a class type", node.location.line, node.location.column);
 			} else {
 				const newNames: string[] = [];
-				const newTypes: Type[] = [];
+				const newTypes: Unowned<Type>[] = [];
 				appendStructFields(parentStruct, parentExpr, newNames, newTypes, ctx, node.location.line, node.location.column, optionalFields);
 				for (let oi = 0; oi < memberNames.length; oi += 1) {
 					const fname = memberNames[oi];
@@ -3663,7 +3663,7 @@ export function resolveActor(ctx: CheckerContext, node: Node): void {
 
 	// Build struct type — collect instance properties and resolve methods
 	const memberNames: string[] = [];
-	const memberTypes: Type[] = [];
+	const memberTypes: Unowned<Type>[] = [];
 	for (let mi = 0; mi < d.actorBody.length; mi += 1) {
 		let member = d.actorBody[mi];
 		if (member.kind == NodeKind.DecoratedDecl) {

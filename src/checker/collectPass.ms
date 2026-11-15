@@ -753,7 +753,7 @@ export function mintClass(ctx: CheckerContext, node: Node): void {
 	// Reference parity: struct contains DATA fields only, never methods.
 	// Methods are standalone procs resolved via extension registry.
 	const memberNames: string[] = [];
-	const memberTypes: Type[] = [];
+	const memberTypes: Unowned<Type>[] = [];
 	for (let i = 0; i < d.classBody.length; i += 1) {
 		const member = d.classBody[i];
 		if (member.kind == NodeKind.PropertyDecl) {
@@ -838,7 +838,7 @@ export function collectActor(ctx: CheckerContext, node: Node): void {
 export function mintActor(ctx: CheckerContext, node: Node): void {
 	const d = node.data as ActorDeclData;
 	const memberNames: string[] = [];
-	const memberTypes: Type[] = [];
+	const memberTypes: Unowned<Type>[] = [];
 	const nonisolatedFields: string[] = [];
 	for (const raw of d.actorBody) {
 		let member = raw;

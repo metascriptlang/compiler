@@ -630,6 +630,12 @@ function optionalNodesAt(ids: int32[], nodes: Node[]): (Node | null)[] {
 	return out;
 }
 
+function typeEdgesAt(ids: int32[], types: Type[]): Unowned<Type>[] {
+	const out: Unowned<Type>[] = [];
+	for (const k of ids) out.push(types[k]);
+	return out;
+}
+
 function typesAt(ids: int32[], types: Type[]): Type[] {
 	const out: Type[] = [];
 	for (const k of ids) out.push(types[k]);
@@ -985,7 +991,7 @@ export function idxs(this w: RowWriter, arr: Node[] | null): string {
 	return intListText(ids);
 }
 
-function typeIdxs(this w: RowWriter, ts: Type[] | null): string {
+function typeIdxs(this w: RowWriter, ts: readonly Unowned<Type>[] | null): string {
 	if (ts == null) return "-";
 	const ids: int32[] = [];
 	for (const t of ts) ids.push(w.idxType(t));
@@ -1339,7 +1345,7 @@ export function linkTypesAndSymbols(this a: RowReader): boolean {
 		if (a.typeWellKnown[i] >= 0) continue;
 		const t = types[i];
 		if (!refsFit(a.typeChildrenIdx[i], types.length, false) || !refsFit(a.typeOpsIdx[i], syms.length, true)) return false;
-		t.typeChildren = typesAt(a.typeChildrenIdx[i], types);
+		t.typeChildren = typeEdgesAt(a.typeChildrenIdx[i], types);
 		t.typeReturn = a.typeReturnIdx[i] >= 0 && a.typeReturnIdx[i] < types.length ? types[a.typeReturnIdx[i]] : null as unknown as Type;
 		t.typeExtra = a.typeExtraIdx[i] >= 0 && a.typeExtraIdx[i] < types.length ? types[a.typeExtraIdx[i]] : null as unknown as Type;
 		t.sym = a.typeSymIdx[i] >= 0 && a.typeSymIdx[i] < syms.length ? syms[a.typeSymIdx[i]] : null as unknown as Symbol;
@@ -1369,7 +1375,7 @@ export function linkTypesAndSymbols(this a: RowReader): boolean {
 		s.overloads = symsAt(a.symOverloadIdx[i], syms);
 		s.staticFields = symsAt(a.symStaticIdx[i], syms);
 		s.typeParams = typesAt(a.symTypeParamsIdx[i], types);
-		s.instanceArgs = args == null ? null : typesAt(args, types);
+		s.instanceArgs = args == null ? null : typeEdgesAt(args, types);
 		s.instanceParams = params == null ? null : typesAt(params, types);
 		s.subclasses = subs == null ? null : typesAt(subs, types);
 		s.staticOwner = a.symOwnerIdx[i] >= 0 && a.symOwnerIdx[i] < syms.length ? syms[a.symOwnerIdx[i]] : null;
@@ -1528,7 +1534,8 @@ test "rowCodec: a node keeps its type syntax and reads back without a flow node"
 }
 
 test "rowCodec: a well-known type reads back as the process's own object" {
-	const known = wellKnownTypes();
+	const known: Unowned<Type>[] = [];
+	for (const t of wellKnownTypes()) known.push(t);
 	const holder = emptyType();
 	holder.kind = TypeKind.Tuple;
 	holder.typeChildren = known;
@@ -1575,7 +1582,7 @@ function sameStrs(got: string[] | null, want: string[] | null): boolean {
 	return true;
 }
 
-function sameTypes(got: Type[] | null, want: Type[] | null): boolean {
+function sameTypes(got: readonly Unowned<Type>[] | null, want: readonly Unowned<Type>[] | null): boolean {
 	if (got == null || want == null) return got == null && want == null;
 	if (got.length != want.length) return false;
 	for (let k = 0; k < want.length; k += 1) {
@@ -1674,7 +1681,7 @@ test "rowCodec: a symbol's string lists keep empty strings and separators" {
 	}
 }
 
-function instanceRoundtrip(args: Type[] | null, params: Type[] | null): boolean {
+function instanceRoundtrip(args: readonly Unowned<Type>[] | null, params: Type[] | null): boolean {
 	const s = makeSymbolState("Box", SymbolKind.Class, null, false, SymbolState.Checked);
 	s.instanceArgs = args;
 	s.instanceParams = params;

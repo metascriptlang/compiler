@@ -17,7 +17,7 @@ function isStdProxy(sym: Symbol | null): boolean {
 }
 
 // The target and handler types of a `Proxy<T, H>`, null for any other type.
-export function proxyPartsOf(ctx: CheckerContext, t: Type | null): Type[] | null {
+export function proxyPartsOf(ctx: CheckerContext, t: Type | null): readonly Unowned<Type>[] | null {
 	const held = skipModifier(t);
 	const s = held != null ? peelTransparentInstance(held) : null;
 	if (s == null || s.kind != TypeKind.GenericInstance || s.typeChildren.length != 2) return null;
@@ -210,7 +210,7 @@ function readThrough(ctx: CheckerContext, node: Node, recv: Node, key: Node, han
 }
 
 // `p.key` → `get(target, "key")`, or `target.key` when H declares no `get`.
-export function readThroughProxy(ctx: CheckerContext, node: Node, parts: Type[], expected: Type | null): Type {
+export function readThroughProxy(ctx: CheckerContext, node: Node, parts: readonly Unowned<Type>[], expected: Type | null): Type {
 	const d = node.data as MemberExprData;
 	if (refuseUnknownKey(ctx, parts[0], d.property, node.location)) return errorType();
 	return readThrough(ctx, node, d.object, keyLiteral(d.property, node.location), parts[1], expected);

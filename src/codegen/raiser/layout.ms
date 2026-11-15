@@ -53,7 +53,7 @@ export function memKindOf(t: Type): MemKind {
 	};
 }
 
-function fieldSlots(tg: TargetInfo, owner: Type, names: string[], children: Type[]): VmSlot[] {
+function fieldSlots(tg: TargetInfo, owner: Type, names: string[], children: readonly Unowned<Type>[]): VmSlot[] {
 	const slots: VmSlot[] = [];
 	for (let i = 0; i < children.length; i += 1) {
 		if (storesNothing(owner, children[i])) continue;

@@ -216,7 +216,7 @@ export function openLoopEnv(body: Node, state: LiftState, loc: SourceLocation): 
 	if (parentSym != null && !iterationReachesPast(body, state)) parentSym = null;
 	const fieldSyms: Symbol[] = [];
 	const fieldTypes: string[] = [];
-	const resolved: Type[] = [];
+	const resolved: Unowned<Type>[] = [];
 	if (parentSym != null) {
 		fieldSyms.push(null as unknown as Symbol);
 		fieldTypes.push("");

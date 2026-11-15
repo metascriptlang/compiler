@@ -448,7 +448,7 @@ export function holdsNonNullRef(t: Type | null, depth: int32 = 0): boolean {
 	return (body.kind == TypeKind.Tuple || isStructType(body)) && anyHoldsNonNullRef(body.typeChildren, depth);
 }
 
-function anyHoldsNonNullRef(parts: Type[] | null, depth: int32): boolean {
+function anyHoldsNonNullRef(parts: readonly Unowned<Type>[] | null, depth: int32): boolean {
 	if (parts == null) return false;
 	for (const part of parts) {
 		if (holdsNonNullRef(part, depth + 1)) return true;

@@ -210,7 +210,7 @@ function referenceEntry(
 	return local;
 }
 
-function joinedTypes(state: DeclarationState, types: Type[], sep: string): string {
+function joinedTypes(state: DeclarationState, types: readonly Unowned<Type>[], sep: string): string {
 	const texts: string[] = [];
 	for (const type of types) texts.push(typeSyntax(state, type));
 	return texts.join(sep);

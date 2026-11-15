@@ -366,7 +366,7 @@ function literalHoldsFields(literal: Type, shape: Type): boolean {
 	return true;
 }
 
-export function unmetConstraint(param: Type, bound: Type, params: Type[], types: Type[]): Type | null {
+export function unmetConstraint(param: Type, bound: Type, params: Type[], types: readonly Unowned<Type>[]): Type | null {
 	if (bound == null || bound.kind == TypeKind.Error || isUnresolvedType(bound) || isUnknownType(bound) || hasGenericParams(bound)) return null;
 	const raw = param.typeExtra;
 	if (raw == null) return null;
@@ -1763,7 +1763,7 @@ function sameTypeAux(a: Readonly<Type | null>, b: Readonly<Type | null>, c: Same
 	return sameTypeInner(left, right, c);
 }
 
-function sameTypeList(a: Readonly<Type[]>, b: Readonly<Type[]>, c: SameTypeClosure): boolean {
+function sameTypeList(a: Readonly<Unowned<Type>[]>, b: Readonly<Unowned<Type>[]>, c: SameTypeClosure): boolean {
 	if (a == null && b == null) return true;
 	if (a == null || b == null) return false;
 	if (a.length != b.length) return false;
@@ -2221,7 +2221,7 @@ export function isNoMatch(score: CandidateScore): boolean {
 // Score a candidate function against actual arguments (Standard-aligned priority counters).
 // Maps TypeRelation → counter increments matching standard reference implementation.
 // minArity: minimum required args (default = paramTypes.length, i.e. all required).
-export function scoreCandidatePriority(paramTypes: Type[], argTypes: Type[], minArity: number): CandidateScore {
+export function scoreCandidatePriority(paramTypes: readonly Unowned<Type>[], argTypes: Type[], minArity: number): CandidateScore {
 	return scoreCandidateWithSkip(paramTypes, argTypes, minArity);
 }
 
@@ -2229,7 +2229,7 @@ export function scoreCandidatePriority(paramTypes: Type[], argTypes: Type[], min
 // matches (context-sensitive args in two-pass overload resolution — object
 // literals and arrow functions are re-checked with the winner's param types in
 // Pass 2, so Pass 1 scoring must not reject them for partial/incomplete typing).
-export function scoreCandidateWithSkip(paramTypes: Type[], argTypes: Type[], minArity: number, skipMask: boolean[] = [], literalRels: int32[] | null = null, restFrom: int32 = -1): CandidateScore {
+export function scoreCandidateWithSkip(paramTypes: readonly Unowned<Type>[], argTypes: Type[], minArity: number, skipMask: boolean[] = [], literalRels: int32[] | null = null, restFrom: int32 = -1): CandidateScore {
 	const score = emptyCandidateScore();
 	if (argTypes.length < minArity || argTypes.length > paramTypes.length) {
 		score.exactMatches = -1;
@@ -2486,7 +2486,7 @@ export function resolveOverloadIdx(candidates: Type[], argTypes: Type[],
 
 // Find first mismatch position between a candidate's params and actual arg types.
 // Returns 0-based position, or -1 if all match.
-export function findFirstMismatch(paramTypes: Type[], argTypes: Type[], minArity: number): number {
+export function findFirstMismatch(paramTypes: readonly Unowned<Type>[], argTypes: Type[], minArity: number): number {
 	if (argTypes.length > paramTypes.length) return paramTypes.length; // extra arg
 	if (argTypes.length < minArity) return argTypes.length; // missing required param
 	for (let i = 0; i < argTypes.length; i += 1) {
@@ -3046,7 +3046,7 @@ test "complexDisambiguation per-param contradiction returns 0" {
 	assert cmp == 0;
 }
 
-function declaredStruct(name: string, names: string[], types: Type[], isValue: boolean): Type {
+function declaredStruct(name: string, names: string[], types: Unowned<Type>[], isValue: boolean): Type {
 	const t = createStruct(name, names, types, isValue);
 	t.sym = makeSymbol(name, SymbolKind.Struct, t, false);
 	return t;

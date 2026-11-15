@@ -72,7 +72,7 @@ function typeMsgKind(t: Type | null): string {
 	return result;
 }
 
-function paramMsgKind(paramTypes: Type[], idx: number): string {
+function paramMsgKind(paramTypes: readonly Unowned<Type>[], idx: number): string {
 	if (paramTypes == null || idx >= paramTypes.length) return "ptr";
 	return typeMsgKind(paramTypes[idx]);
 }
@@ -130,12 +130,12 @@ function suspendReplyFnForReturn(retType: Type | null): string {
 }
 
 // "string" = 2 slots (16B inlined); "array"/"struct" = 1 slot (heap-boxed).
-function paramSlotWidth(paramTypes: Type[], idx: int32): int32 {
+function paramSlotWidth(paramTypes: readonly Unowned<Type>[], idx: int32): int32 {
 	const mk = paramMsgKind(paramTypes, idx);
 	return mk == "string" ? 2 : 1;
 }
 
-function markValueLayoutParamsAsMutated(sym: Symbol, paramTypes: Type[]): void {
+function markValueLayoutParamsAsMutated(sym: Symbol, paramTypes: readonly Unowned<Type>[]): void {
 	if (sym == null) return;
 	let bits: int32 = sym.mutatedParams;
 	const limit: number = paramTypes.length < 32 ? paramTypes.length : 32;
@@ -149,7 +149,7 @@ function markValueLayoutParamsAsMutated(sym: Symbol, paramTypes: Type[]): void {
 	sym.mutatedParams = bits;
 }
 
-function actorParamSyms(ctx: TransformContext, names: string[], types: Type[]): Symbol[] {
+function actorParamSyms(ctx: TransformContext, names: string[], types: readonly Unowned<Type>[]): Symbol[] {
 	const syms: Symbol[] = [];
 	for (let i = 0; i < names.length; i += 1) {
 		syms.push(mintSym(ctx, SymbolKind.Parameter, names[i], i < types.length ? types[i] : noneType()));
@@ -157,7 +157,7 @@ function actorParamSyms(ctx: TransformContext, names: string[], types: Type[]): 
 	return syms;
 }
 
-function totalSlotCount(params: Symbol[], paramTypes: Type[]): number {
+function totalSlotCount(params: Symbol[], paramTypes: readonly Unowned<Type>[]): number {
 	let total = 0;
 	for (let ai = 1; ai < params.length; ai = ai + 1) {
 		total = total + paramSlotWidth(paramTypes, ai);
@@ -166,7 +166,7 @@ function totalSlotCount(params: Symbol[], paramTypes: Type[]): number {
 }
 
 // Value-layout PARAMs ("struct"/"array") heap-boxed via msSinkBoxStruct → msMsgSetPtr.
-function packArgsIntoMsg(stmts: Node[], msgSym: Symbol, params: Symbol[], paramTypes: Type[], loc: SourceLocation): void {
+function packArgsIntoMsg(stmts: Node[], msgSym: Symbol, params: Symbol[], paramTypes: readonly Unowned<Type>[], loc: SourceLocation): void {
 	let slot = 0;
 	for (let ai = 1; ai < params.length; ai = ai + 1) {
 		const mk = paramMsgKind(paramTypes, ai);
@@ -197,7 +197,7 @@ function packArgsIntoMsg(stmts: Node[], msgSym: Symbol, params: Symbol[], paramT
 	}
 }
 
-function buildSendProxy(kind: number, params: Symbol[], paramTypes: Type[], dropSym: Symbol, ctx: TransformContext, loc: SourceLocation): Node {
+function buildSendProxy(kind: number, params: Symbol[], paramTypes: readonly Unowned<Type>[], dropSym: Symbol, ctx: TransformContext, loc: SourceLocation): Node {
 	const msgSym = freshTempSym(ctx, "amsg", VOID_PTR);
 	const slotCount = totalSlotCount(params, paramTypes);
 	const msgAlloc = makeCall(runtimeRef("msMsgAllocSized", loc), [
@@ -222,7 +222,7 @@ function buildSendProxy(kind: number, params: Symbol[], paramTypes: Type[], drop
 
 // ===== Build proxy body for a T-returning method (call semantics) =====
 
-function buildCallProxy(kind: number, params: Symbol[], paramTypes: Type[], retType: Type, dropSym: Symbol, ctx: TransformContext, loc: SourceLocation): Node {
+function buildCallProxy(kind: number, params: Symbol[], paramTypes: readonly Unowned<Type>[], retType: Type, dropSym: Symbol, ctx: TransformContext, loc: SourceLocation): Node {
 	const futSym = freshTempSym(ctx, "afut", VOID_PTR);
 	const msgSym = freshTempSym(ctx, "amsg", VOID_PTR);
 	// Only String needs typed-sized future (msMsgCompleteString writes the
@@ -518,7 +518,7 @@ function emitActorStruct(node: Node, d: ActorDeclData, ctx: TransformContext, lo
 // try/finally (not a trailing statement) so early returns AND async suspension
 // (finally rides the async body's completion) both release. Applies to
 // message-dispatched methods only — lifecycle hooks never cross the boundary.
-function wrapImplBodyWithShareRelease(body: Node, method: Node, paramTypes: Type[] | null, isVoid: boolean, ctx: TransformContext, loc: SourceLocation): Node {
+function wrapImplBodyWithShareRelease(body: Node, method: Node, paramTypes: readonly Unowned<Type>[] | null, isVoid: boolean, ctx: TransformContext, loc: SourceLocation): Node {
 	if (paramTypes == null) return body;
 	const methodName = (method.data as MethodDeclData).methodName;
 	const releases = boundaryReleases(methodName, (method.data as MethodDeclData).methodParams, method.paramSyms, paramTypes, isVoid, ctx, loc);
@@ -530,7 +530,7 @@ function wrapImplBodyWithShareRelease(body: Node, method: Node, paramTypes: Type
 	return makeBlock([boundaryRelease], loc);
 }
 
-function boundaryReleases(methodName: string, params: string[], paramSyms: Symbol[] | null, paramTypes: Type[], isVoid: boolean, ctx: TransformContext, loc: SourceLocation): Node[] {
+function boundaryReleases(methodName: string, params: string[], paramSyms: Symbol[] | null, paramTypes: readonly Unowned<Type>[], isVoid: boolean, ctx: TransformContext, loc: SourceLocation): Node[] {
 	const releases: Node[] = [];
 	for (let ai = 1; ai < params.length; ai = ai + 1) {
 		const t = ai < paramTypes.length ? paramTypes[ai] : null;

@@ -424,7 +424,7 @@ function connectStore(p: Partitions, targets: Symbol[], destType: Type | null, s
 	}
 }
 
-function callFormals(call: Node): Type[] | null {
+function callFormals(call: Node): readonly Unowned<Type>[] | null {
 	const sym = call.resolvedSym;
 	if (sym == null || sym.symbolType == null || sym.symbolType.kind != TypeKind.Function) return null;
 	return calledRoutineType(call)!.typeChildren;
@@ -436,11 +436,11 @@ function callsFieldValue(callee: Node): boolean {
 	return callee.nodeType != null && callee.nodeType.kind == TypeKind.Function;
 }
 
-function readOnlyFormal(formals: Type[] | null, i: int32): boolean {
+function readOnlyFormal(formals: readonly Unowned<Type>[] | null, i: int32): boolean {
 	return formals != null && i < formals.length && isReadonlyView(formals[i]);
 }
 
-function sinkFormal(formals: Type[] | null, i: int32): boolean {
+function sinkFormal(formals: readonly Unowned<Type>[] | null, i: int32): boolean {
 	return formals != null && i < formals.length && isSinkTypeForParam(formals[i]);
 }
 

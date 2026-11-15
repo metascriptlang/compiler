@@ -1949,7 +1949,7 @@ function emitLogicalNot(s: RaiserCompState, dest: int32, srcReg: int32): void {
 	emitLoadConst(s, dest, raiserBool(true));
 }
 
-function typeofVariants(t: Type | null): Type[] {
+function typeofVariants(t: Type | null): Unowned<Type>[] {
 	if (t == null) return [];
 	if (isMaybeType(t) && t.typeReturn != null) {
 		const variants = typeofVariants(t.typeReturn);
@@ -2179,7 +2179,7 @@ function hostValues(args: Node[]): Node[] {
 	return values;
 }
 
-function callBlock(s: RaiserCompState, resultType: Type | null, args: Node[], params: Type[] | null, fnType: Type | null = null): int32 {
+function callBlock(s: RaiserCompState, resultType: Type | null, args: Node[], params: readonly Unowned<Type>[] | null, fnType: Type | null = null): int32 {
 	const classes: RaiserRegClass[] = [regClassOf(s, resultType)];
 	for (let i = 0; i < args.length; i = i + 1) {
 		const declared = params != null && i < params.length ? params[i] : null;
@@ -2188,7 +2188,7 @@ function callBlock(s: RaiserCompState, resultType: Type | null, args: Node[], pa
 	return allocBlock(s, classes);
 }
 
-function calleeParamTypes(sym: Symbol | null): Type[] | null {
+function calleeParamTypes(sym: Symbol | null): readonly Unowned<Type>[] | null {
 	if (sym == null) return null;
 	const declared = placedInstanceOf(placedInstances(), sym).symbolType;
 	return declared != null && declared.kind == TypeKind.Function ? declared.typeChildren : null;
@@ -2303,7 +2303,7 @@ function makesFreshCell(s: RaiserCompState, node: Node): boolean {
 // as a scope's final destroys a temporary on every exit. The callee's registers overlap the
 // registers allocated after the call block, so the registers that keep the pairs across the
 // call are reserved before the block.
-function reserveClosureArgs(s: RaiserCompState, call: Node, args: Node[], callee: int32 = -1, params: Type[] | null = null, sinkParams: Type[] | null = null): ClosureArgs {
+function reserveClosureArgs(s: RaiserCompState, call: Node, args: Node[], callee: int32 = -1, params: readonly Unowned<Type>[] | null = null, sinkParams: readonly Unowned<Type>[] | null = null): ClosureArgs {
 	const held: int32[] = [];
 	let any = callee >= 0;
 	const declared = sinkParams ?? params;
@@ -2823,7 +2823,7 @@ function compileCallExprBody(s: RaiserCompState, node: Node): int32 {
 			}
 			const declaredParams = calleeParamTypes(calleeSym);
 			const runtimeArgs: Node[] = [];
-			const runtimeParams: Type[] = [];
+			const runtimeParams: Unowned<Type>[] = [];
 			for (let i = 0; i < d.arguments.length; i = i + 1) {
 				const arg = d.arguments[i];
 				const slotType = declaredParams != null && i < declaredParams.length ? declaredParams[i] : arg.nodeType;

@@ -617,7 +617,7 @@ function putSyms(this o: UnitOut, items: Symbol[]): void {
 	o.cols.push(intsCsv(idx));
 }
 
-function putTypes(this o: UnitOut, items: Type[]): void {
+function putTypes(this o: UnitOut, items: readonly Unowned<Type>[]): void {
 	if (!o.emitting) {
 		for (const t of items) o.w.enqType(t);
 		return;
@@ -1697,6 +1697,12 @@ function getTypes(this u: UnitIn): Type[] {
 	return out;
 }
 
+function getTypeEdges(this u: UnitIn): Unowned<Type>[] {
+	const out: Unowned<Type>[] = [];
+	for (const k of u.rd.ints()) out.push(typeAt(u, k) as Type);
+	return out;
+}
+
 function getNodes(this u: UnitIn): Node[] {
 	const out: Node[] = [];
 	for (const k of u.rd.ints()) out.push(nodeAt(u, k) as Node);
@@ -1844,7 +1850,7 @@ function readGlobals(u: UnitIn, out: StdUnitLoaded, cache: IdentCache): void {
 			hooks.owners.push(u.getSym() as Symbol);
 			hooks.ops.push(inEnum(u, u.getInt(), (AttachedOp.AttachedReach as int32) + 1, "attached op") as AttachedOp);
 			hooks.syms.push(u.getSym() as Symbol);
-			hooks.concreteTypes.push(u.getTypes());
+			hooks.concreteTypes.push(u.getTypeEdges());
 			u.close();
 		}
 	}
@@ -1929,7 +1935,7 @@ class WellKnownState {
 	typeFlags: uint32 = 0;
 	typeValue: int32 = 0;
 	callConv: int32 = 0;
-	children: Type[] | null = null;
+	children: Unowned<Type>[] | null = null;
 	typeReturn: Type | null = null;
 	typeExtra: Type | null = null;
 	typeParamDefault: Type | null = null;
@@ -1965,7 +1971,7 @@ function readWellKnown(u: UnitIn, out: StdUnitLoaded): void {
 		state.typeFlags = u.getInt() as uint32;
 		state.typeValue = u.getI32();
 		state.callConv = u.getI32();
-		const children = u.getTypes();
+		const children = u.getTypeEdges();
 		state.children = u.getBool() ? children : null;
 		state.typeReturn = u.getType();
 		state.typeExtra = u.getType();
@@ -1994,7 +2000,7 @@ function applyWellKnown(states: WellKnownState[]): void {
 		t.typeFlags = state.typeFlags as BitSet<TypeFlag>;
 		t.typeValue = state.typeValue;
 		t.callConv = state.callConv as CallingConvention;
-		t.typeChildren = state.children as Type[];
+		t.typeChildren = state.children as Unowned<Type>[];
 		t.typeReturn = state.typeReturn;
 		t.typeExtra = state.typeExtra;
 		t.typeParamDefault = state.typeParamDefault;
@@ -2599,7 +2605,7 @@ function readInstCache(u: UnitIn, headTag: string, rowTag: string, cache: HashMa
 		for (let j = 0; j < count && u.problem == ""; j += 1) {
 			const sym = u.getSym() as Symbol;
 			const params = u.getTypes();
-			const concreteTypes = u.getTypes();
+			const concreteTypes = u.getTypeEdges();
 			insts.push({ sym, params, concreteTypes });
 		}
 		cache.set(key, insts);

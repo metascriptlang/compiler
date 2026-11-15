@@ -274,7 +274,9 @@ function ownedResultType(t: Type): Type {
 	if (isReadonlyView(t) && t.mutableView != null) return t.mutableView;
 	const u = copyTypeShallow(t);
 	u.typeFlags = u.typeFlags.excl(TypeFlag.IsReadonly);
-	u.typeChildren = t.typeChildren.map((m: Type): Type => m == null ? m : ownedResultType(m));
+	const members: Unowned<Type>[] = [];
+	for (const m of t.typeChildren) members.push(m == null ? m : ownedResultType(m));
+	u.typeChildren = members;
 	return u;
 }
 

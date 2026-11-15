@@ -140,7 +140,7 @@ function resolveGenericNewExpr(ctx: CheckerContext, newNode: Node, callee: Node,
 	const supplied = suppliedTypeArgs(newNode, ctx);
 	const paramNames = splitTopLevel(genericParamNamesOf(genericParams), ",");
 	const trimmedParamNames: string[] = [];
-	const concreteTypes: Type[] = [];
+	const concreteTypes: Unowned<Type>[] = [];
 	let typeArgCol = ltCol + 1;
 	if (typeArgStr != "") {
 		// Source 1/2 — explicit type args spelled by user.
@@ -765,7 +765,7 @@ function cloneDefaultNode(node: Node): Node {
 
 
 function readEarlierParams(ctx: CheckerContext, cloned: Node, paramNames: string[], defIdx: number, args: Node[],
-	defaultOffset: number, paramTypes: Type[], receiverSlot: Node | null, reads: Node[]): Node {
+	defaultOffset: number, paramTypes: readonly Unowned<Type>[], receiverSlot: Node | null, reads: Node[]): Node {
 	const earlier: string[] = [];
 	for (let k = 0; k < defIdx && k < paramNames.length; k += 1) earlier.push(paramNames[k]);
 	const used = referencedParams(cloned, earlier);
@@ -780,7 +780,7 @@ function readEarlierParams(ctx: CheckerContext, cloned: Node, paramNames: string
 	return substituteParams(cloned, earlier, subs);
 }
 
-function readOfParam(ctx: CheckerContext, k: int32, name: string, args: Node[], defaultOffset: number, paramTypes: Type[],
+function readOfParam(ctx: CheckerContext, k: int32, name: string, args: Node[], defaultOffset: number, paramTypes: readonly Unowned<Type>[],
 	receiverSlot: Node | null, reads: Node[]): Node | null {
 	while (reads.length <= k) reads.push(null as unknown as Node);
 	if (reads[k] != null) return cloneNodeKeepSem(reads[k]);
@@ -848,7 +848,7 @@ function isDefaultArgTemp(n: Node): boolean {
 // Shared default-filling logic: clone defaults into args array.
 // Used by both function calls (fillDefaultArgsForNode) and constructor calls (checkNewExpr).
 export function fillDefaults(ctx: CheckerContext, args: Node[], defaults: Node[] | null,
-	totalParams: number, defaultOffset: number, paramTypes: Type[], definingModulePath: string = "",
+	totalParams: number, defaultOffset: number, paramTypes: readonly Unowned<Type>[], definingModulePath: string = "",
 	paramNames: string[] | null = null, receiverSlot: Node | null = null): void {
 	if (defaults == null) return;
 	const reads: Node[] = [];
@@ -892,7 +892,7 @@ export function fillDefaults(ctx: CheckerContext, args: Node[], defaults: Node[]
 
 // A callee with no declaration (a value of function type) has no default nodes, so an
 // omitted optional argument is the null its nullable parameter type carries.
-function fillNullableTail(ctx: CheckerContext, args: Node[], paramTypes: Type[], loc: SourceLocation): void {
+function fillNullableTail(ctx: CheckerContext, args: Node[], paramTypes: readonly Unowned<Type>[], loc: SourceLocation): void {
 	while (args.length < paramTypes.length) {
 		const expected = paramTypes[args.length];
 		if (expected.kind != TypeKind.Null && !isMaybeType(expected) && !unionHasMemberOfKind(expected, TypeKind.Null)) return;
@@ -938,7 +938,7 @@ function fillDefaultArgsForNode(ctx: CheckerContext, callNode: Node, fnName: str
 	const fnDefaults = signature != null && defSym != null ? defaultsThroughSignature(defSym, signature) : declaredDefaults(defSym);
 	// Pass parameter types so default expressions get correct type hints
 	// (e.g., empty array [] for string[] param → msStringArray, not msRefArray).
-	let paramTypes: Type[] = [];
+	let paramTypes: readonly Unowned<Type>[] = [];
 	let paramNames: string[] | null = null;
 	if (defSym != null && defSym.symbolType != null && defSym.symbolType.typeChildren != null) {
 		paramTypes = defSym.symbolType.typeChildren;
@@ -949,7 +949,7 @@ function fillDefaultArgsForNode(ctx: CheckerContext, callNode: Node, fnName: str
 	fillDefaults(ctx, cd.arguments, fnDefaults, totalParams, defaultOffset, paramTypes, definingModulePath, paramNames, receiverSlot);
 }
 
-function instanceBindings(params: Type[], args: Type[]): UnifyBindings {
+function instanceBindings(params: Type[], args: readonly Unowned<Type>[]): UnifyBindings {
 	const b = createUnifyBindings();
 	for (let i = 0; i < params.length; i += 1) bindParam(b, params[i], args[i]);
 	return b;
@@ -1382,7 +1382,7 @@ export function checkNewExpr(ctx: CheckerContext, node: Node, expected: Type | n
 	const pickedSig = signatures.length > 0 ? pickCtorSignature(ctx, node, d.newArguments, classSym!.name, signatureImpl!, signatures, expected) : null;
 	if (signatures.length > 0 && pickedSig == null) return resolvedType != null ? resolvedType : inferredType();
 	const declaredCtor = pickedSig != null ? pickedSig : implCtor;
-	let ctorFormals: Type[] | null = null;
+	let ctorFormals: readonly Unowned<Type>[] | null = null;
 	if (hasCtor && classSym != null) {
 		const rawCtorTypes = ctorFormalTypes(declaredCtor);
 		if (rawCtorTypes != null && rawCtorTypes.length > 0) {
@@ -1401,7 +1401,7 @@ export function checkNewExpr(ctx: CheckerContext, node: Node, expected: Type | n
 					? instanceBindings(ownTypeParams(classSym, classGenericNames), innerType.typeChildren)
 					: bindFromExplicitTypeArgs(node, ownTypeParams(classSym, classGenericNames), ctx);
 				if (classBindings.names.length > 0) {
-					const substituted: Type[] = [];
+					const substituted: Unowned<Type>[] = [];
 					for (const t of rawCtorTypes) {
 						substituted.push(substituteBound(t, classBindings));
 					}
@@ -1584,7 +1584,7 @@ function indexLiteral(index: int32, loc: SourceLocation): Node {
 		{ value: index, isFloat: false, intVal: index as int64, outOfRangeText: "", isBitPattern: false }, loc);
 }
 
-function optionalSpreadAt(args: Node[], formals: Type[], minArgs: number): int32 {
+function optionalSpreadAt(args: Node[], formals: readonly Unowned<Type>[], minArgs: number): int32 {
 	const at = args.length - 1;
 	if (at < minArgs || at >= fixedCount(formals) || args[at].kind != NodeKind.SpreadExpr) return -1;
 	for (let i = 0; i < at; i += 1) { if (args[i].kind == NodeKind.SpreadExpr) return -1; }
@@ -1592,7 +1592,7 @@ function optionalSpreadAt(args: Node[], formals: Type[], minArgs: number): int32
 	return source != null && source.kind == TypeKind.Array ? at : -1;
 }
 
-function fixedCount(formals: Type[]): int32 {
+function fixedCount(formals: readonly Unowned<Type>[]): int32 {
 	const n = formals.length;
 	return n > 0 && formals[n - 1].kind == TypeKind.Varargs ? n - 1 : n;
 }
@@ -1607,7 +1607,7 @@ function calleeDefaults(node: Node, chosen: Symbol | null, offset: int32, signat
 	return { defaults: signature != null && sym != null ? defaultsThroughSignature(sym, signature) : declaredDefaults(sym), names, offset };
 }
 
-function firstDefaulted(pd: ParamDefaults, formals: Type[]): int32 {
+function firstDefaulted(pd: ParamDefaults, formals: readonly Unowned<Type>[]): int32 {
 	const defaults = pd.defaults;
 	let from = fixedCount(formals);
 	while (defaults != null && from > 0 && from - 1 + pd.offset < defaults.length
@@ -1615,7 +1615,7 @@ function firstDefaulted(pd: ParamDefaults, formals: Type[]): int32 {
 	return from;
 }
 
-function defaultReadsSpreadSlot(ctx: CheckerContext, spread: Node, pd: ParamDefaults, at: int32, formals: Type[]): boolean {
+function defaultReadsSpreadSlot(ctx: CheckerContext, spread: Node, pd: ParamDefaults, at: int32, formals: readonly Unowned<Type>[]): boolean {
 	const defaults = pd.defaults;
 	if (defaults == null) return false;
 	const names = pd.names;
@@ -1670,7 +1670,7 @@ function spreadFitsCandidate(candType: Type, at: int32, element: Type, minArgs: 
 	return !hasRest || typeRelation(restElementOf(formals), element) != TypeRelation.None;
 }
 
-function restElementOf(formals: Type[]): Type {
+function restElementOf(formals: readonly Unowned<Type>[]): Type {
 	return getElementType(unwrapRef(unwrapVarargs(formals[formals.length - 1])));
 }
 
@@ -1680,10 +1680,10 @@ function takesRest(candType: Type): boolean {
 
 // A rest parameter takes each argument past the fixed ones as one element, so a call is scored against the
 // formals it would fill.
-function expandRest(formals: Type[], count: int32): Type[] {
+function expandRest(formals: readonly Unowned<Type>[], count: int32): readonly Unowned<Type>[] {
 	const fixed = fixedCount(formals);
 	if (fixed == formals.length) return formals;
-	const expanded: Type[] = [];
+	const expanded: Unowned<Type>[] = [];
 	for (let k = 0; k < fixed; k += 1) expanded.push(formals[k]);
 	const element = restElementOf(formals);
 	for (let k = fixed; k < count; k += 1) expanded.push(element);
@@ -1692,7 +1692,7 @@ function expandRest(formals: Type[], count: int32): Type[] {
 
 interface SpreadTake { spread: Node | null; at: int32; taken: boolean; }
 
-function takeOptionalSpread(ctx: CheckerContext, args: Node[], argTypes: Type[], pd: ParamDefaults, formals: Type[], minArgs: number): SpreadTake {
+function takeOptionalSpread(ctx: CheckerContext, args: Node[], argTypes: Type[], pd: ParamDefaults, formals: readonly Unowned<Type>[], minArgs: number): SpreadTake {
 	const at = optionalSpreadAt(args, formals, minArgs);
 	if (at < 0) return { spread: null, at, taken: false };
 	const spread = args[at];
@@ -1702,11 +1702,11 @@ function takeOptionalSpread(ctx: CheckerContext, args: Node[], argTypes: Type[],
 	return { spread, at, taken: true };
 }
 
-function fillTakenSpread(ctx: CheckerContext, args: Node[], argTypes: Type[], take: SpreadTake, formals: Type[]): void {
+function fillTakenSpread(ctx: CheckerContext, args: Node[], argTypes: Type[], take: SpreadTake, formals: readonly Unowned<Type>[]): void {
 	if (take.taken) fillFromSpread(ctx, args, argTypes, take.at, take.spread!, formals);
 }
 
-function fillFromSpread(ctx: CheckerContext, args: Node[], argTypes: Type[], at: int32, spread: Node, formals: Type[]): void {
+function fillFromSpread(ctx: CheckerContext, args: Node[], argTypes: Type[], at: int32, spread: Node, formals: readonly Unowned<Type>[]): void {
 	const fixed = fixedCount(formals);
 	if (args.length < fixed) return;
 	const source = (spread.data as SpreadExprData).spreadArg;
@@ -1786,7 +1786,7 @@ function spreadIntoOptionalRefusal(spread: Node): string {
 	return `an array spread fills optional parameters only as the last argument and the only spread: the length of ${named} is not known, so no later argument has a known parameter; pass the arguments one by one`;
 }
 
-function refuseMisplacedSpread(ctx: CheckerContext, args: Node[], formals: Type[], minArgs: number): boolean {
+function refuseMisplacedSpread(ctx: CheckerContext, args: Node[], formals: readonly Unowned<Type>[], minArgs: number): boolean {
 	const restAt = formals.length > 0 && formals[formals.length - 1].kind == TypeKind.Varargs ? formals.length - 1 : -1;
 	for (let i = 0; i < args.length; i += 1) {
 		const a = args[i];
@@ -1807,7 +1807,7 @@ function refuseMisplacedSpread(ctx: CheckerContext, args: Node[], formals: Type[
 // never a candidate itself, as in a call to an overloaded function.
 // A super call takes the signature's variant only when what it passes holds the variant's types,
 // since the signature was picked on the arguments alone; otherwise it runs the implementation.
-function argumentsFit(ctx: CheckerContext, args: Node[], formals: Type[] | null): boolean {
+function argumentsFit(ctx: CheckerContext, args: Node[], formals: readonly Unowned<Type>[] | null): boolean {
 	if (formals == null || hasSpreadArg(args)) return false;
 	const mark = ctx.errors.length;
 	let fits = true;
@@ -2286,7 +2286,9 @@ function checkCallExprInner(ctx: CheckerContext, node: Node, expectedType: Type 
 		let ctorParamTypes = ctorFormalTypes(d.callee.resolvedSym);
 		if (substNames.length > 0 && ctorParamTypes != null && parentInst != null) {
 			const substParams = declaredTypeParams(parentSym, substNames.length);
-			ctorParamTypes = ctorParamTypes.map((t: Type): Type => substituteTypeParams(t, substParams, parentInst.typeChildren));
+			const substituted: Unowned<Type>[] = [];
+			for (const t of ctorParamTypes) substituted.push(substituteTypeParams(t, substParams, parentInst.typeChildren));
+			ctorParamTypes = substituted;
 		}
 		const expectedCount = ctorParamTypes != null ? ctorParamTypes.length : 0;
 		const restAt = expectedCount > 0 && ctorParamTypes![expectedCount - 1].kind == TypeKind.Varargs ? expectedCount - 1 : -1;
@@ -3135,7 +3137,7 @@ function restAwaitsInstance(rest: Type): boolean {
 }
 
 function restArgsTuple(argTypes: Type[], from: int32): Type {
-	const elements: Type[] = [];
+	const elements: Unowned<Type>[] = [];
 	for (let i = from; i < argTypes.length; i += 1) elements.push(argTypes[i] != null ? argTypes[i] : inferredType());
 	return createTuple(elements);
 }
@@ -3162,7 +3164,7 @@ function fitRestTupleArgs(ctx: CheckerContext, node: Node, calleeType: Type, tup
 		const calleeNameForDef = getCalleeNameForDefaults(node);
 		if (calleeNameForDef != "") fillDefaultArgsForNode(ctx, node, calleeNameForDef, restIdx, 0);
 	}
-	const expanded: Type[] = calleeType.typeChildren.slice(0, restIdx);
+	const expanded: Unowned<Type>[] = calleeType.typeChildren.slice(0, restIdx);
 	for (const element of tuple.typeChildren) expanded.push(element);
 	fillNullableTail(ctx, args, expanded, node.location);
 }
@@ -4739,7 +4741,7 @@ function writtenName(sym: Symbol): string {
 	return sym.declNode != null && sym.declNode.kind == NodeKind.MethodDecl ? (sym.declNode.data as MethodDeclData).methodName : sym.name;
 }
 
-function firstViewParam(params: Type[]): int32 {
+function firstViewParam(params: readonly Unowned<Type>[]): int32 {
 	for (let pi = 0; pi < params.length; pi += 1) {
 		const p = params[pi];
 		if (isReadonlyView(p) || isReadonlyView(nonNullMemberOfNullable(p))) return pi;
@@ -4809,7 +4811,7 @@ function intLiteralArg(arg: Node): Node | null {
 	return null;
 }
 
-function literalRelations(paramTypes: Type[], args: Node[], argTypes: Type[]): int32[] {
+function literalRelations(paramTypes: readonly Unowned<Type>[], args: Node[], argTypes: Type[]): int32[] {
 	const rels: int32[] = [];
 	for (let i = 0; i < args.length; i += 1) {
 		rels.push(literalRelation(args[i], argTypes[i], i < paramTypes.length ? paramTypes[i] : null));
@@ -4858,14 +4860,14 @@ function beforeElementJoin(element: Node): Node {
 	return own;
 }
 
-function tupleRelation(elements: Node[], formals: Type[]): int32 {
+function tupleRelation(elements: Node[], formals: readonly Unowned<Type>[]): int32 {
 	for (const e of elements) {
 		if (!isLiteralTree(e)) return -1;
 	}
 	return elements.length == formals.length ? weakestElementRelation(elements, formals) : TypeRelation.None as int32;
 }
 
-function weakestElementRelation(elements: Node[], formals: Type[]): int32 {
+function weakestElementRelation(elements: Node[], formals: readonly Unowned<Type>[]): int32 {
 	let weakest = TypeRelation.Exact;
 	for (let i = 0; i < elements.length; i += 1) {
 		const e = elements[i];
@@ -6385,7 +6387,9 @@ function desugarSpawnMoveList(ctx: CheckerContext, d: CallExprData): string[] {
 	ctx.pendingSpawnThunk = true;
 	callCheckExpr(ctx, outer, createFunction(paramTypes, names, inferredType()));
 	if (outer.nodeType != null && outer.nodeType.kind == TypeKind.Function) {
-		outer.nodeType.typeChildren = outer.nodeType.typeChildren.map((t: Type): Type => createSink(t));
+		const sinks: Unowned<Type>[] = [];
+		for (const t of outer.nodeType.typeChildren) sinks.push(createSink(t));
+		outer.nodeType.typeChildren = sinks;
 	}
 	args[0] = createNodeAt(NodeKind.CallExpr, { callee: outer, arguments: moveArgs, isDirectCall: false, resolvedOverloadIdx: -1 }, thunk.location);
 	return movedKeys;

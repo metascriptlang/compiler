@@ -723,7 +723,7 @@ export function isReceiverMatch(ext: ExtensionMethod, objType: Type | null): boo
 	return typeRelation(addressed(withoutReadonlyView(recvT)), addressed(withoutReadonlyView(objT))) != TypeRelation.None;
 }
 
-function instanceArgs(t: Type): Type[] | null {
+function instanceArgs(t: Type): readonly Unowned<Type>[] | null {
 	const s = addressed(t);
 	return s.kind == TypeKind.GenericInstance ? s.typeChildren : null;
 }
@@ -1618,7 +1618,7 @@ export function sgSortRecords(records: SgSymRecord[]): void {
 export interface CheckedInstantiation {
 	sym: Symbol;
 	params: Type[];
-	concreteTypes: Type[];
+	concreteTypes: readonly Unowned<Type>[];
 }
 
 // LSP DiagnosticSeverity parity

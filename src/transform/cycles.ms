@@ -80,7 +80,7 @@ function identityOf(t: Type): string {
 
 // The output spelling of an instance is the same for `Vec<Owned<T>>` and `Vec<T>`, but an owned and a plain
 // element are different edges here, so the visited key carries each argument's edge kinds.
-function edgeKindsOf(args: Readonly<Type[]>): string {
+function edgeKindsOf(args: Readonly<Unowned<Type>[]>): string {
 	let marks = "";
 	for (const a of args) marks = marks + edgeKindAt(a, 0) + ",";
 	return edgeMarks(marks);

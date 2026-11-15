@@ -207,7 +207,7 @@ function checkAssignTarget(ctx: CheckerContext, target: Node): void {
 		return;
 	}
 	const d = target.data as ArrayLiteralData;
-	const types: Type[] = [];
+	const types: Unowned<Type>[] = [];
 	let restElem: Type | null = null;
 	let untyped = false;
 	for (let i = 0; i < d.elements.length; i += 1) {
@@ -2783,7 +2783,7 @@ function checkObjectLiteral(ctx: CheckerContext, node: Node, expectedType: Type 
 	} else {
 		// No expected type — synthesize anonymous struct from literal fields
 		const fieldNames: string[] = [];
-		const fieldTypes: Type[] = [];
+		const fieldTypes: Unowned<Type>[] = [];
 		const optionalNames: string[] = [];
 		let pi = 0;
 		let spreadSeen = false;
@@ -3371,7 +3371,7 @@ function checkArrayLiteral(ctx: CheckerContext, node: Node, expectedType: Type |
 	// for a `[T, U]` return type errors "expected Tuple, got Array"). Sibling of the
 	// Array / SizedArray / Ref<Array> contextual cases below.
 	if (arrExpected != null && arrExpected.kind == TypeKind.Tuple && arrExpected.typeChildren != null) {
-		const slots: Type[] = [];
+		const slots: Unowned<Type>[] = [];
 		let takesElementTypes = false;
 		for (let ti = 0; ti < d.elements.length; ti += 1) {
 			const te = ti < arrExpected.typeChildren.length ? arrExpected.typeChildren[ti] : null;
@@ -4595,7 +4595,7 @@ export function checkAnonymousFunction(ctx: CheckerContext, name: string, params
 	// IMPORTANT: only param types are contextually inferred. Return type is still inferred
 	// from body, because contextual return types may be generic (`() => T`) and would shadow
 	// the concrete inference from the body that downstream passes (lambda lifting) rely on.
-	let ctxParamTypes: Type[] = [];
+	let ctxParamTypes: readonly Unowned<Type>[] = [];
 	const fnExpected = functionSlotOf(expectedType);
 	if (fnExpected != null) ctxParamTypes = fnExpected.typeChildren;
 
@@ -5333,7 +5333,7 @@ function nullablePayload(t: Type): Type | null {
 	return t.kind == TypeKind.Union ? unwrapRefNullUnion(t) : null;
 }
 
-function containerParts(t: Type): Type[] {
+function containerParts(t: Type): readonly Unowned<Type>[] {
 	if (isResult(t)) return [getResultOkType(t) ?? voidType(), getResultErrType(t) ?? voidType()];
 	const payload = nullablePayload(t);
 	if (payload != null) return [payload];
@@ -5364,7 +5364,7 @@ function firstUnequalPart(source: Type, target: Type): Type[] {
 
 // A nullable `as` between unions whose members one holds of the other narrows or widens the
 // union by member, which builds the carrier and tests membership; it reads nothing in place.
-function unionMembers(t: Type): Type[] {
+function unionMembers(t: Type): readonly Unowned<Type>[] {
 	return t.kind == TypeKind.Union ? t.typeChildren : [t];
 }
 

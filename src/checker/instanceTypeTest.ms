@@ -24,7 +24,7 @@ export function decideInstanceTypeTests(generic: Node, clone: Node, names: strin
 	decideParameterTypeTests(gd.params, gd.fnParamTypes, (clone.data as FunctionDeclData).fnBody, names, params, types);
 }
 
-export function decideParameterTypeTests(paramNames: string[], paramTypes: string[], body: Node | null, names: string[], params: Type[], types: Type[]): void {
+export function decideParameterTypeTests(paramNames: string[], paramTypes: string[], body: Node | null, names: string[], params: Type[], types: readonly Unowned<Type>[]): void {
 	const tags = new Map<string, TypeTest>();
 	for (let i = 0; i < paramNames.length && i < paramTypes.length; i += 1) {
 		const at = names.indexOf(paramTypes[i].trim());
@@ -35,7 +35,7 @@ export function decideParameterTypeTests(paramNames: string[], paramTypes: strin
 	decideTags(body, tags);
 }
 
-export function decideSignatureTypeTests(paramNames: string[], declared: Type[], picked: Type[], body: Node | null): void {
+export function decideSignatureTypeTests(paramNames: string[], declared: readonly Unowned<Type>[], picked: Type[], body: Node | null): void {
 	const tags = new Map<string, TypeTest>();
 	for (let i = 0; i < paramNames.length && i < declared.length && i < picked.length; i += 1) {
 		if (picked[i] == declared[i]) continue;

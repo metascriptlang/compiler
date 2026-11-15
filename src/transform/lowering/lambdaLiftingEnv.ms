@@ -314,7 +314,7 @@ export function preRegisterVarTypes(body: Node, state: LiftState): void {
 // Inner (rewriteNode): captured vars → (*((EnvType*)_envP)).field (closure body)
 // Outer (rewriteOuterRef): captured vars → _envN->field (outer function, post-closure)
 
-export function makeEnvStruct(state: LiftState, envName: string, fieldSyms: Symbol[], fieldTypes: string[], resolvedTypes: Type[], loc: SourceLocation): Node {
+export function makeEnvStruct(state: LiftState, envName: string, fieldSyms: Symbol[], fieldTypes: string[], resolvedTypes: Unowned<Type>[], loc: SourceLocation): Node {
 	const fields: string[] = [];
 	for (let i = 0; i < fieldSyms.length; i += 1) {
 		const sym = fieldSyms[i];
@@ -660,7 +660,7 @@ export function createSnapshotPairEnv(captures: SymSet, capturedIdents: Node[], 
 	const envName = `$Env_${state.currentFnName}_${counter}`;
 	const envFieldSyms: Symbol[] = [];
 	const envFieldTypes: string[] = [];
-	const envResolvedTypes: Type[] = [];
+	const envResolvedTypes: Unowned<Type>[] = [];
 	envFieldSyms.push(null as unknown as Symbol);
 	envFieldTypes.push("unknown");
 	envResolvedTypes.push(createPtr(voidType()));
@@ -724,7 +724,7 @@ export function setupSharedEnv(state: LiftState, body: Node, allCaptures: SymSet
 	// Build env struct fields from all captured vars
 	const envFieldSyms: Symbol[] = [];
 	const envFieldTypes: string[] = [];
-	const envResolvedTypes: Type[] = [];
+	const envResolvedTypes: Unowned<Type>[] = [];
 	const wiresUp = outerEnvName != "" && outerEnvStructType != null && readsAncestorEnv(state, nestedReads, ownLocals, parentChainTypes);
 	const upType = lent.envEscapes ? createRef(outerEnvStructType) : createCursor(createRef(outerEnvStructType));
 	if (wiresUp) {

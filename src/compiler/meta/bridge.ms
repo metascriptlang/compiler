@@ -61,7 +61,7 @@ import {
 	// JSX (compile-time only — needs round-trip through macro VM)
 	JSXElementData, JSXFragmentData, JSXTextData, JSXExpressionContainerData, JSXAttributeData, JSXSpreadAttributeData, ComputedPropertyData, SatisfiesExprData, BuiltinKind, backEdges, strongNodes } from "../../ast/node";
 import { Token, TokenKind, createToken } from "../../lexer/token";
-import { actorHandleIndex, instantiateGenericBody, isMaybeType, genericParamsOf, nullType, voidType, unwrapRefBase, skipModifier, peelToRepr, unwrapMaybeType, isFloatType, numberLiteralBase } from "../../checker/types";
+import { holdType, actorHandleIndex, instantiateGenericBody, isMaybeType, genericParamsOf, nullType, voidType, unwrapRefBase, skipModifier, peelToRepr, unwrapMaybeType, isFloatType, numberLiteralBase } from "../../checker/types";
 import { isUnsignedIntegerType } from "../../checker/compat";
 import { adaptedValueOf } from "../../checker/fit";
 import { hasFlag, isTypeSymbol, SymbolFlag, symbolCarried, overloadWinner, holdSymbol } from "../../checker/symbol";
@@ -174,7 +174,7 @@ function atomicTypeNode(name: string, loc: SourceLocation): Node {
 
 // Recurse mapTypeToAst across an array of Types. Single chokepoint for child-type
 // expansion — threads the visited stack so cycles are detected uniformly.
-function mapTypes(types: Type[], loc: SourceLocation, visited: Type[], impl: boolean): Node[] {
+function mapTypes(types: readonly Unowned<Type>[], loc: SourceLocation, visited: Type[], impl: boolean): Node[] {
 	const out: Node[] = [];
 	for (const t of types) {
 		out.push(mapTypeToAstWith(t, loc, visited, impl, !impl));
@@ -3340,7 +3340,7 @@ test "round-trip ForOfStmt over a single name keeps no pattern" {
 // Local helper: construct a primitive Type without depending on checker/types.ms.
 // Mirrors the shape returned by emptyType() + a kind override.
 function makePrimType(k: TypeKind): Type {
-	return {
+	return holdType({
 		kind: k,
 		typeName: "",
 		typeNames: [],
@@ -3351,7 +3351,7 @@ function makePrimType(k: TypeKind): Type {
 		callConv: CallingConvention.CcDefault,
 		attachedOps: [],
 		sym: null,
-	};
+	});
 }
 
 test "mapTypeToAst — number primitive emits Identifier(\"number\")" {
@@ -3486,7 +3486,7 @@ test "mapTypeToAst — Tuple element that is a struct expands through the same c
 
 // ===== mapTypeToAst tests — Day 2 (Struct → TypeObject) =====
 
-function makeStructType(name: string, fieldNames: string[], fieldTypes: Type[]): Type {
+function makeStructType(name: string, fieldNames: string[], fieldTypes: Unowned<Type>[]): Type {
 	const t = makePrimType(TypeKind.Struct);
 	t.typeName = name;
 	t.typeNames = fieldNames;
@@ -3561,7 +3561,7 @@ function makeClassWithDecoratedFields(name: string, fieldNames: string[], fieldD
 	const t = makePrimType(TypeKind.Struct);
 	t.typeName = name;
 	t.typeNames = fieldNames;
-	const fieldTypes: Type[] = [];
+	const fieldTypes: Unowned<Type>[] = [];
 	for (let i = 0; i < fieldNames.length; i = i + 1) fieldTypes.push(makePrimType(TypeKind.String));
 	t.typeChildren = fieldTypes;
 	t.sym = makeSymbol(name, SymbolKind.Class);
@@ -3683,7 +3683,7 @@ test "mapTypeToAst — Array<Struct> embeds TypeObject as element" {
 
 // ===== mapTypeToAst tests — Day 4 (GenericInstance / GenericParam) =====
 
-function makeGenericInstance(name: string, args: Type[]): Type {
+function makeGenericInstance(name: string, args: Unowned<Type>[]): Type {
 	const t = makePrimType(TypeKind.GenericInstance);
 	t.typeName = name;
 	t.typeChildren = args;
@@ -3917,7 +3917,7 @@ test "mapTypeToAst — sibling references to same Struct expand independently (n
 
 // ===== mapTypeToAst tests — Day 6 (Union → TypeUnion) =====
 
-function makeUnionType(variants: Type[]): Type {
+function makeUnionType(variants: Unowned<Type>[]): Type {
 	const t = makePrimType(TypeKind.Union);
 	t.typeChildren = variants;
 	return t;

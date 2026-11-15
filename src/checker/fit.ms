@@ -75,7 +75,7 @@ function dropSubsumedEnumLiterals(members: Type[]): void {
 	members.shrink(kept);
 }
 
-export function joinBranchTypes(types: Type[]): Type {
+export function joinBranchTypes(types: readonly Unowned<Type>[]): Type {
 	const prepared: Type[] = [];
 	for (const t of types) {
 		if (!branchContributesToJoin(t)) continue;
@@ -212,7 +212,7 @@ function joinAnonLiteralStructs(members: Type[]): Type | null {
 			if (s.typeNames[i] != first.typeNames[i]) return null;
 		}
 	}
-	const joinedFields: Type[] = [];
+	const joinedFields: Unowned<Type>[] = [];
 	for (let i = 0; i < width; i++) {
 		const fields: Type[] = [];
 		for (const m of members) fields.push((anonLiteralStruct(m) as Type).typeChildren[i]);
@@ -2725,7 +2725,7 @@ function unionReadTypes(ctx: CheckerContext, operand: Node): Type[] {
 	return types;
 }
 
-function heldTestName(members: Type[], m: Type): string {
+function heldTestName(members: readonly Unowned<Type>[], m: Type): string {
 	const kind = primitiveKindName(m);
 	if (kind != "") return kind;
 	const tag = typeofTagOf(m);
@@ -3088,7 +3088,7 @@ function sameCarrier(held: Type | null, slot: Type | null): boolean {
 	return sameType(held, slot) && !convertsBetweenUnions(held, slot);
 }
 
-function unionMembers(t: Type): Type[] {
+function unionMembers(t: Type): readonly Unowned<Type>[] {
 	return t.kind == TypeKind.Union && t.typeChildren != null ? t.typeChildren : [t];
 }
 
@@ -3116,7 +3116,7 @@ function exactMemberSlot(target: Type, member: Type): int32 {
 	return numericWideningSlot(target, member);
 }
 
-function nearerBaseSlot(members: Type[], held: int32, next: int32): int32 {
+function nearerBaseSlot(members: readonly Unowned<Type>[], held: int32, next: int32): int32 {
 	if (held < 0 || !isClassRef(members[held]) || !isClassRef(members[next])) return -2;
 	if (derivesFrom(members[next], members[held])) return next;
 	return derivesFrom(members[held], members[next]) ? held : -2;
@@ -3437,7 +3437,7 @@ export function assertionNarrows(srcType: Type, target: Type): boolean {
 	return numberLiteralSet(to) != null && (isNumeric(from) || numberLiteralSet(from) != null) && !literalSetHolds(to, from);
 }
 
-function literalMembers(t: Type): Type[] {
+function literalMembers(t: Type): readonly Unowned<Type>[] {
 	if (t.kind == TypeKind.StringLiteral || t.kind == TypeKind.NumberLiteral) return [t];
 	return literalUnionBase(t) != null ? t.typeChildren : [];
 }
@@ -4097,7 +4097,7 @@ function implicitNumericMembers(exprType: Type, formal: Type): Type[] {
 	return formal.typeChildren == null ? [] as Type[] : numericMembersReached(exprType, formal.typeChildren);
 }
 
-function numericMembersReached(exprType: Type, candidates: Type[]): Type[] {
+function numericMembersReached(exprType: Type, candidates: readonly Unowned<Type>[]): Type[] {
 	const members: Type[] = [];
 	if (!isNumeric(exprType)) return members;
 	let best = TypeRelation.None;
@@ -4250,7 +4250,7 @@ export function settleYields(ctx: CheckerContext, name: string, at: SourceLocati
 
 import { makeSymbol, hasFlag, RoutineFlag, routineFlagSet } from "./symbol";
 
-function declaredStruct(name: string, names: string[], types: Type[], isValue: boolean): Type {
+function declaredStruct(name: string, names: string[], types: Unowned<Type>[], isValue: boolean): Type {
 	const t = createStruct(name, names, types, isValue);
 	t.sym = makeSymbol(name, SymbolKind.Struct, t, false);
 	return t;

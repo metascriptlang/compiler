@@ -535,10 +535,10 @@ function processCall(node: Node, dctx: DrcContext, mode: DrcMode): Node {
 	const sym = node.resolvedSym;
 
 	const routineType = calledRoutineType(node);
-	const routineParams: Type[] | null = routineType != null ? routineType.typeChildren : null;
+	const routineParams: readonly Unowned<Type>[] | null = routineType != null ? routineType.typeChildren : null;
 	const receiverCall = routineParams != null && routineParams.length > 0 && sym != null && sym.symbolType != null && sym.symbolType.kind == TypeKind.Function && node.flags.has(NodeFlag.ExtCall) && !node.flags.has(NodeFlag.ExtStatic) && cd.callee.kind == NodeKind.MemberExpr;
 	const receiverFormal: Type | null = receiverCall ? routineParams![0] : null;
-	const sinkParams: Type[] | null = receiverCall ? routineParams!.slice(1) : routineParams;
+	const sinkParams: Unowned<Type>[] | null = receiverCall ? routineParams!.slice(1) : routineParams;
 	const calleeSym = isCtorRoutine(cd.callee.resolvedSym) ? cd.callee.resolvedSym : sym;
 	const ctorCallee = isCtorRoutine(calleeSym) ? calleeSym : null;
 
@@ -2076,7 +2076,7 @@ function isLastReadFieldSafe(node: Node, idx: number, stmts: Node[], dctx: DrcCo
 // Register RC-typed function parameters for scope cleanup.
 // The function owns the parameter values — they need destroy at scope exit.
 
-function registerFuncParams(paramNames: string[], paramTypes: Type[], paramSyms: Symbol[] | null, dctx: DrcContext, loc: SourceLocation, body: Node, ctor: Symbol | null, receivers: int32): void {
+function registerFuncParams(paramNames: string[], paramTypes: readonly Unowned<Type>[], paramSyms: Symbol[] | null, dctx: DrcContext, loc: SourceLocation, body: Node, ctor: Symbol | null, receivers: int32): void {
 	if (dctx.ctx.checkerCtx == null) return;
 	for (let pi = 0; pi < paramNames.length && pi < paramTypes.length; pi += 1) {
 		const pRcInfo = classifyRc(paramTypes[pi], dctx);

@@ -2731,7 +2731,7 @@ test "interface emits struct" {
 	const propNames: string[] = [];
 	propNames.push("x");
 	propNames.push("y");
-	const propTypes: Type[] = [];
+	const propTypes: Unowned<Type>[] = [];
 	propTypes.push(createPrimitive(TypeKind.Int32));
 	propTypes.push(createPrimitive(TypeKind.Int32));
 	const facts = rootedFacts();
@@ -2746,7 +2746,7 @@ test "interface emits struct" {
 test "class (Ref<Object>) emits struct with pointer" {
 	const propNames: string[] = [];
 	propNames.push("name");
-	const propTypes: Type[] = [];
+	const propTypes: Unowned<Type>[] = [];
 	propTypes.push(createPrimitive(TypeKind.String));
 	const facts = rootedFacts();
 	const alive = createAliveSet();
@@ -2789,7 +2789,7 @@ test "anonymous type gets unique name" {
 	const names1: string[] = [];
 	names1.push("x");
 	names1.push("y");
-	const types1: Type[] = [];
+	const types1: Unowned<Type>[] = [];
 	types1.push(createPrimitive(TypeKind.Number));
 	types1.push(createPrimitive(TypeKind.Number));
 	const anon1 = createStruct("", names1, types1, true);
@@ -2802,7 +2802,7 @@ test "different anonymous types get different names" {
 	const names1: string[] = [];
 	names1.push("x");
 	names1.push("y");
-	const types1: Type[] = [];
+	const types1: Unowned<Type>[] = [];
 	types1.push(createPrimitive(TypeKind.Number));
 	types1.push(createPrimitive(TypeKind.Number));
 	const anon1 = createStruct("", names1, types1, true);
@@ -2810,7 +2810,7 @@ test "different anonymous types get different names" {
 	const names2: string[] = [];
 	names2.push("a");
 	names2.push("b");
-	const types2: Type[] = [];
+	const types2: Unowned<Type>[] = [];
 	types2.push(createPrimitive(TypeKind.String));
 	types2.push(createPrimitive(TypeKind.Boolean));
 	const anon2 = createStruct("", names2, types2, true);
@@ -2821,13 +2821,13 @@ test "different anonymous types get different names" {
 test "same anonymous type gets same name (deterministic)" {
 	const names1: string[] = [];
 	names1.push("x");
-	const types1: Type[] = [];
+	const types1: Unowned<Type>[] = [];
 	types1.push(createPrimitive(TypeKind.Int32));
 	const anon1 = createStruct("", names1, types1, true);
 
 	const names2: string[] = [];
 	names2.push("x");
-	const types2: Type[] = [];
+	const types2: Unowned<Type>[] = [];
 	types2.push(createPrimitive(TypeKind.Int32));
 	const anon2 = createStruct("", names2, types2, true);
 
@@ -2852,13 +2852,13 @@ test "anonymous type name tells generic arguments apart" {
 test "anonymous type cache key distinguishes" {
 	const names1: string[] = [];
 	names1.push("x");
-	const types1: Type[] = [];
+	const types1: Unowned<Type>[] = [];
 	types1.push(createPrimitive(TypeKind.Number));
 	const anon1 = createStruct("", names1, types1, true);
 
 	const names2: string[] = [];
 	names2.push("y");
-	const types2: Type[] = [];
+	const types2: Unowned<Type>[] = [];
 	types2.push(createPrimitive(TypeKind.String));
 	const anon2 = createStruct("", names2, types2, true);
 
@@ -2927,7 +2927,7 @@ test "anonymous type emits struct with hash name" {
 	const names1: string[] = [];
 	names1.push("x");
 	names1.push("y");
-	const types1: Type[] = [];
+	const types1: Unowned<Type>[] = [];
 	types1.push(createPrimitive(TypeKind.Number));
 	types1.push(createPrimitive(TypeKind.Number));
 	const anon = createStruct("", names1, types1, true);

@@ -89,7 +89,7 @@ function spanParamsOf(fnType: Type, names: string[]): ExpandedParam[] {
 }
 
 function flattenSpanFormals(fnType: Type, spanParams: ExpandedParam[]): Type {
-	const children: Type[] = [];
+	const children: Unowned<Type>[] = [];
 	let i = 0;
 	while (i < fnType.typeChildren.length) {
 		let elemType: Type | null = null;

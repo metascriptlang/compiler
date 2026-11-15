@@ -83,7 +83,7 @@ function putType(st: DigestState, out: TaText, t: Type | null): TaText {
 	return putType(st, out, t.typeInst);
 }
 
-function putTypes(st: DigestState, out: TaText, types: Type[] | null): TaText {
+function putTypes(st: DigestState, out: TaText, types: readonly Unowned<Type>[] | null): TaText {
 	if (types == null) return hNull(out);
 	out = putInt(out, types.length);
 	for (const t of types) out = putType(st, out, t);

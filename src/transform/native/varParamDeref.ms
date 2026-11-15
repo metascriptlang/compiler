@@ -20,7 +20,7 @@ function isGeneratedOp(n: Node): boolean {
 	return n.resolvedSym != null && hasFlag(n.resolvedSym, SymbolFlag.GeneratedOp);
 }
 
-function calleeFormals(d: CallExprData): Type[] {
+function calleeFormals(d: CallExprData): readonly Unowned<Type>[] {
 	let t = d.callee.nodeType;
 	if ((t == null || t.kind != TypeKind.Function) && d.callee.resolvedSym != null) {
 		t = d.callee.resolvedSym.symbolType;

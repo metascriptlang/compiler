@@ -3285,7 +3285,7 @@ test "enum" {
 
 test "named object" {
 	const propNames: string[] = ["x", "y"];
-	const propTypes: Type[] = [numberType(), numberType()];
+	const propTypes: Unowned<Type>[] = [numberType(), numberType()];
 	const t = createStruct("Point", propNames, propTypes, true);
 	assert sgTypeToString(t) == "Point";
 }
@@ -3592,7 +3592,7 @@ test "only returns types" {
 
 test "object properties" {
 	const propNames: string[] = ["x", "y", "z"];
-	const propTypes: Type[] = [numberType(), numberType(), stringType()];
+	const propTypes: Unowned<Type>[] = [numberType(), numberType(), stringType()];
 	const objType = createStruct("Point", propNames, propTypes, true);
 	const pr = parseSource("const a = 1;");
 	if (!pr.ok) { assert false; return; }
@@ -3613,7 +3613,7 @@ test "object properties" {
 
 test "object properties with prefix" {
 	const propNames: string[] = ["xPos", "yPos", "name"];
-	const propTypes: Type[] = [numberType(), numberType(), stringType()];
+	const propTypes: Unowned<Type>[] = [numberType(), numberType(), stringType()];
 	const objType = createStruct("Obj", propNames, propTypes, true);
 	const pr = parseSource("const a = 1;");
 	if (!pr.ok) { assert false; return; }

@@ -271,7 +271,7 @@ function instanceTestable(u: Type, cls: Symbol): boolean {
 	return true;
 }
 
-function tagOfKind(members: Type[], name: string): string | null {
+function tagOfKind(members: readonly Unowned<Type>[], name: string): string | null {
 	let tag: string | null = null;
 	for (const m of members) {
 		if (primitiveKindName(m) == name) tag = typeofTagOf(m);
@@ -279,7 +279,7 @@ function tagOfKind(members: Type[], name: string): string | null {
 	return tag;
 }
 
-function tagIsUnique(members: Type[], tag: string): boolean {
+function tagIsUnique(members: readonly Unowned<Type>[], tag: string): boolean {
 	let sharing = 0;
 	for (const m of members) {
 		if (typeofTagOf(m) == tag) sharing += 1;
@@ -300,7 +300,7 @@ function lowerSwitchOnKind(d: SwitchStmtData, ctx: TransformContext): void {
 	d.switchDisc = kindNameRead(operandOf(d.switchDisc), d.switchDisc, ctx);
 }
 
-function operandKinds(typeofNode: Node): Type[] {
+function operandKinds(typeofNode: Node): readonly Unowned<Type>[] {
 	const t = operandOf(typeofNode).nodeType;
 	return t != null ? kindsOf(t) : [];
 }
@@ -325,7 +325,7 @@ function testsNameKind(groups: Node[][]): boolean {
 	return false;
 }
 
-function kindsOf(t: Type): Type[] {
+function kindsOf(t: Type): readonly Unowned<Type>[] {
 	const v = peelTransparentInstance(t);
 	return match (shapeOf(v)) {
 		Shape.Union => v.typeChildren,
@@ -338,7 +338,7 @@ function kindsOf(t: Type): Type[] {
 	};
 }
 
-function expandTagTests(tests: Node[], kinds: Type[], seen: string[], claims: boolean): Node[] {
+function expandTagTests(tests: Node[], kinds: readonly Unowned<Type>[], seen: string[], claims: boolean): Node[] {
 	const out: Node[] = [];
 	for (const test of tests) {
 		out.push(test);
