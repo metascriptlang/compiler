@@ -155,6 +155,21 @@ function typeOfKind(kind: TypeKind): Type {
 }
 
 export function createPrimitive(kind: TypeKind): Type {
+	if (isSharedScalar(kind) && (kind as number) < _sysTypes.length) return _sysTypes[kind as number];
+	return freshPrimitive(kind);
+}
+
+function isSharedScalar(kind: TypeKind): boolean {
+	return match (kind) {
+		TypeKind.Number | TypeKind.Boolean | TypeKind.Void | TypeKind.Char | TypeKind.Null | TypeKind.Never
+			| TypeKind.Int8 | TypeKind.Int16 | TypeKind.Int32 | TypeKind.Int64
+			| TypeKind.Uint8 | TypeKind.Uint16 | TypeKind.Uint32 | TypeKind.Uint64
+			| TypeKind.Float32 | TypeKind.Float64 => true,
+		_ => false,
+	};
+}
+
+export function freshPrimitive(kind: TypeKind): Type {
 	const t = emptyType();
 	t.kind = kind;
 	// bigint is a managed primitive like string, but its ordinal sits past the
@@ -200,13 +215,48 @@ export function anonStructName(fieldNames: string[], fieldTypes: readonly Unowne
 	return name;
 }
 
-export function createArray(element: Type | null): Type {
-	refuseTypeDuringEmission();
+enum Wrapper { Array, Span, Ref, Arc, Ptr, Cursor, Borrow, Var, OutVar, Sink }
+
+const WRAPPER_KINDS: TypeKind[] = [TypeKind.Array, TypeKind.Span, TypeKind.Ref, TypeKind.Ref, TypeKind.Ptr, TypeKind.Cursor, TypeKind.Borrow, TypeKind.Var, TypeKind.Var, TypeKind.Sink];
+const _wrappers: HashMap<Type, Type>[] = WRAPPER_KINDS.map((kind: TypeKind): HashMap<Type, Type> => new HashMap<Type, Type>());
+
+function freshWrapper(kind: TypeKind, inner: Type | null, flags: BitSet<TypeFlag>): Type {
 	return holdType({
-		kind: TypeKind.Array, typeName: "", typeNames: [], typeChildren: [],
-		typeReturn: element, typeExtra: null, typeParamDefault: null, typeFlags: (0 as BitSet<TypeFlag>).incl(TypeFlag.HasAsgn),
+		kind, typeName: "", typeNames: [], typeChildren: [],
+		typeReturn: inner, typeExtra: null, typeParamDefault: null, typeFlags: flags,
 		callConv: CallingConvention.CcDefault, attachedOps: [],
 	});
+}
+
+function sharedWrapper(slot: Wrapper, inner: Type | null, flags: BitSet<TypeFlag>): Type {
+	const kind = WRAPPER_KINDS[slot as number];
+	if (inner == null) return freshWrapper(kind, inner, flags);
+	const known = _wrappers[slot as number].get(inner);
+	if (known != null && known.typeReturn == inner && known.typeFlags == flags) return known;
+	const t = freshWrapper(kind, inner, flags);
+	_wrappers[slot as number].set(inner, t);
+	return t;
+}
+
+function isPlainWrapper(t: Readonly<Type>): boolean {
+	if (t.sym != null) return false;
+	return match (t.kind) {
+		TypeKind.Array | TypeKind.Span | TypeKind.Ref | TypeKind.Ptr | TypeKind.Cursor | TypeKind.Borrow | TypeKind.Var | TypeKind.Sink => true,
+		_ => false,
+	};
+}
+
+export function isSharedWrapper(t: Readonly<Type>): boolean {
+	const inner = t.typeReturn;
+	if (inner == null) return false;
+	for (let slot = 0; slot < WRAPPER_KINDS.length; slot += 1) {
+		if (WRAPPER_KINDS[slot] == t.kind && _wrappers[slot].get(inner) == t) return true;
+	}
+	return false;
+}
+
+export function createArray(element: Type | null): Type {
+	return sharedWrapper(Wrapper.Array, element, (0 as BitSet<TypeFlag>).incl(TypeFlag.HasAsgn));
 }
 
 // Reference parity (tyVarargs): wraps a rest parameter's user-written array
@@ -244,10 +294,7 @@ export function createSizedArray(element: Type | null, size: int32): Type {
 }
 
 export function createSpan(element: Type): Type {
-	const t = emptyType();
-	t.kind = TypeKind.Span;
-	t.typeReturn = element;
-	return t;
+	return sharedWrapper(Wrapper.Span, element, 0 as BitSet<TypeFlag>);
 }
 
 export function createFunction(paramTypes: readonly Unowned<Type>[], paramNames: string[], returnType: Type | null): Type {
@@ -1136,7 +1183,60 @@ export function detectUnionDiscriminant(unionType: Type | null, fieldName: strin
 // (nullable) patterns would erroneously match the Ref variant's fields.
 let _fvbCount: float64 = 0;
 export function setConcurrentTypeQueries(enabled: boolean): void {
+	if (enabled) refuseWrittenSharedTypes();
 	_queryCachesReadOnly = enabled;
+}
+
+function writtenFieldOf(t: Type, kind: TypeKind, name: string, names: int32, base: Type | null, flags: BitSet<TypeFlag>): string {
+	if (t.kind != kind) return "kind";
+	if (t.typeName != name) return "typeName";
+	if (t.typeNames.length != names) return "typeNames";
+	if (t.typeChildren.length != 0) return "typeChildren";
+	if (t.typeReturn != base) return "typeReturn";
+	if (t.typeExtra != null) return "typeExtra";
+	if (t.typeParamDefault != null) return "typeParamDefault";
+	if (t.typeFlags != flags) return "typeFlags";
+	if (t.typeValue != 0) return "typeValue";
+	if (t.callConv != CallingConvention.CcDefault) return "callConv";
+	if (t.sym != null) return "sym";
+	if (t.typeInst != null) return "typeInst";
+	if (t.optionalFields != null) return "optionalFields";
+	for (const op of t.attachedOps) if (op != null) return "attachedOps";
+	return "";
+}
+
+function wrapperFlags(slot: Wrapper): BitSet<TypeFlag> {
+	const plain = 0 as BitSet<TypeFlag>;
+	return match (slot) {
+		Wrapper.Array | Wrapper.Ref => plain.incl(TypeFlag.HasAsgn),
+		Wrapper.Arc => plain.incl(TypeFlag.HasAsgn).incl(TypeFlag.IsAtomic),
+		Wrapper.OutVar => plain.incl(TypeFlag.OutParam),
+		_ => plain,
+	};
+}
+
+function refuseWritten(field: string, what: () => string): void {
+	if (field != "") throw new Error(`internal: the shared type ${what()} had its ${field} written after it was made; a type that is written gets its own instance (freshPrimitive, freshRef)`);
+}
+
+export function refuseWrittenSharedTypes(): void {
+	const plain = 0 as BitSet<TypeFlag>;
+	for (let i = 0; i < _sysTypes.length; i += 1) {
+		if (isSharedScalar(i as TypeKind)) refuseWritten(writtenFieldOf(_sysTypes[i], i as TypeKind, "", 0, null, plain), (): string => (i as TypeKind).toString());
+	}
+	for (const t of _sealedSysTypes) refuseWritten(writtenFieldOf(t, t.kind, "", 0, null, t.kind == TypeKind.Unknown ? plain.incl(TypeFlag.HasAsgn) : plain), (): string => t.kind.toString());
+	for (let slot = 0; slot < _wrappers.length; slot += 1) {
+		for (const [inner, t] of _wrappers[slot]) {
+			const flags = slot == (Wrapper.Sink as number) && t.typeFlags.has(TypeFlag.HasAsgn) ? plain.incl(TypeFlag.HasAsgn) : wrapperFlags(slot as Wrapper);
+			refuseWritten(writtenFieldOf(t, WRAPPER_KINDS[slot], "", 0, t.typeReturn, flags), (): string => `${WRAPPER_KINDS[slot].toString()} of ${inner.kind.toString()} ${inner.typeName}`);
+		}
+	}
+	for (const [value, t] of _stringLiterals) refuseWritten(writtenFieldOf(t, TypeKind.StringLiteral, value, 0, null, plain), (): string => `"${value}"`);
+	for (const [key, t] of _numberLiterals) refuseWritten(writtenFieldOf(t, TypeKind.NumberLiteral, t.typeName, 0, t.typeReturn, plain), (): string => key);
+	for (const t of _booleanLiterals) refuseWritten(writtenFieldOf(t, TypeKind.BooleanLiteral, t.typeName, 0, null, plain), (): string => t.typeName);
+	for (const [enumType, members] of _enumLiterals) {
+		for (const [member, t] of members) refuseWritten(writtenFieldOf(t, TypeKind.EnumLiteral, t.typeName, 1, enumType, plain), (): string => `${t.typeName}.${member}`);
+	}
 }
 function refuseProfiledQueryUnderSeal(query: string): void {
 	if (_queryCachesReadOnly) throw new Error(`internal: '${query}' counts into the checker profile and ran while C modules are emitted in parallel; emission calls '${query}Unprofiled'`);
@@ -1836,19 +1936,15 @@ function sameDeclarationParts(a: Type, b: Type, seenA: Type[], seenB: Type[]): b
 }
 
 export function createRef(inner: Type | null): Type {
-	const t = emptyType();
-	t.kind = TypeKind.Ref;
-	t.typeReturn = inner;
-	t.typeFlags = (0 as BitSet<TypeFlag>).incl(TypeFlag.HasAsgn);
-	return t;
+	return sharedWrapper(Wrapper.Ref, inner, (0 as BitSet<TypeFlag>).incl(TypeFlag.HasAsgn));
+}
+
+export function freshRef(inner: Type): Type {
+	return freshWrapper(TypeKind.Ref, inner, (0 as BitSet<TypeFlag>).incl(TypeFlag.HasAsgn));
 }
 
 export function createArc(inner: Type | null): Type {
-	const t = emptyType();
-	t.kind = TypeKind.Ref;
-	t.typeReturn = inner;
-	t.typeFlags = (0 as BitSet<TypeFlag>).incl(TypeFlag.HasAsgn).incl(TypeFlag.IsAtomic);
-	return t;
+	return sharedWrapper(Wrapper.Arc, inner, (0 as BitSet<TypeFlag>).incl(TypeFlag.HasAsgn).incl(TypeFlag.IsAtomic));
 }
 
 export function createOwned(ref: Type): Type {
@@ -2501,17 +2597,11 @@ export function refWrapperName(t: Readonly<Type>): string {
 }
 
 export function createPtr(inner: Type | null): Type {
-	const t = emptyType();
-	t.kind = TypeKind.Ptr;
-	t.typeReturn = inner;
-	return t;
+	return sharedWrapper(Wrapper.Ptr, inner, 0 as BitSet<TypeFlag>);
 }
 
 export function createCursor(inner: Type | null): Type {
-	const t = emptyType();
-	t.kind = TypeKind.Cursor;
-	t.typeReturn = inner;
-	return t;
+	return sharedWrapper(Wrapper.Cursor, inner, 0 as BitSet<TypeFlag>);
 }
 
 export function unwrapCursor(t: Type | null): Type | null {
@@ -2520,23 +2610,15 @@ export function unwrapCursor(t: Type | null): Type | null {
 }
 
 export function createBorrow(inner: Type): Type {
-	const t = emptyType();
-	t.kind = TypeKind.Borrow;
-	t.typeReturn = inner;
-	return t;
+	return sharedWrapper(Wrapper.Borrow, inner, 0 as BitSet<TypeFlag>);
 }
 
 export function createVar(inner: Type): Type {
-	const t = emptyType();
-	t.kind = TypeKind.Var;
-	t.typeReturn = inner;
-	return t;
+	return sharedWrapper(Wrapper.Var, inner, 0 as BitSet<TypeFlag>);
 }
 
 export function createOutVar(inner: Type): Type {
-	const t = createVar(inner);
-	t.typeFlags = t.typeFlags.incl(TypeFlag.OutParam);
-	return t;
+	return sharedWrapper(Wrapper.OutVar, inner, (0 as BitSet<TypeFlag>).incl(TypeFlag.OutParam));
 }
 
 export function isOutParam(t: Readonly<Type | null>): boolean {
@@ -2548,11 +2630,7 @@ function substitutedVar(t: Type, inner: Type): Type {
 }
 
 export function createSink(inner: Type): Type {
-	const t = emptyType();
-	t.kind = TypeKind.Sink;
-	t.typeReturn = inner;
-	propagateToOwner(t, inner);
-	return t;
+	return sharedWrapper(Wrapper.Sink, inner, carriesAsgn(inner) ? (0 as BitSet<TypeFlag>).incl(TypeFlag.HasAsgn) : 0 as BitSet<TypeFlag>);
 }
 
 export function createTuple(elementTypes: Unowned<Type>[]): Type {
@@ -3013,12 +3091,12 @@ const _sysTypes: Type[] = [];
 function initSysTypes(): void {
 	// Pre-allocate one Type per TypeKind (indices 0..Error)
 	for (let i = 0; i <= (TypeKind.Error as number); i += 1) {
-		_sysTypes.push(createPrimitive(i as TypeKind));
+		_sysTypes.push(freshPrimitive(i as TypeKind));
 	}
 	// Managed primitives get TypeFlag.HasAsgn (Reference parity: managed types have tfHasAsgn)
 	_sysTypes[TypeKind.String as number].typeFlags = (0 as BitSet<TypeFlag>).incl(TypeFlag.HasAsgn);
 	for (const kind of [TypeKind.Unknown, TypeKind.NonPrimitive, TypeKind.None, TypeKind.Inferred]) {
-		_sealedSysTypes.push(createPrimitive(kind));
+		_sealedSysTypes.push(freshPrimitive(kind));
 	}
 }
 const _sealedSysTypes: Type[] = [];
@@ -3030,16 +3108,20 @@ const INT32_TYPE_VIEW: Readonly<Type> = getSysType(TypeKind.Int32);
 export function getSysType(kind: TypeKind): Type {
 	const idx = kind as number;
 	if (idx >= 0 && idx < _sysTypes.length) return _sysTypes[idx];
-	if (!_queryCachesReadOnly) return createPrimitive(kind);
 	for (const t of _sealedSysTypes) {
 		if (t.kind == kind) return t;
 	}
+	if (!_queryCachesReadOnly) return createPrimitive(kind);
 	throw new Error(`internal: emission asked for the sys type ${kind.toString()}, which was not built before the seal`);
 }
 
 export function isSysType(t: Type): boolean {
 	const idx = t.kind as number;
 	return idx >= 0 && idx < _sysTypes.length && _sysTypes[idx] == t;
+}
+
+export function isSharedType(t: Type): boolean {
+	return isSysType(t) || _sealedSysTypes.includes(t) || isSharedWrapper(t);
 }
 
 export function wellKnownTypes(): Type[] {
@@ -3244,20 +3326,34 @@ export function destrObjectRestType(srcType: Type | null, taken: string[]): Type
 	return createRef(spelled(createStruct(anonStructName(names, types), names, types, false)));
 }
 
+const _stringLiterals = new Map<string, Type>();
+const _numberLiterals = new Map<string, Type>();
+const _booleanLiterals: Type[] = [];
+const _enumLiterals = new HashMap<Type, Map<string, Type>>();
+
 // StringLiteral: a specific string value as a type (TypeScript parity).
-// Not a singleton — each unique value creates a new instance.
 export function createStringLiteral(value: string): Type {
+	const known = _stringLiterals.get(value);
+	if (known != null) return known;
 	const t = emptyType();
 	t.kind = TypeKind.StringLiteral;
 	t.typeName = value;
+	_stringLiterals.set(value, t);
 	return t;
 }
 
 export function createNumberLiteral(name: string, base: Type): Type {
+	const shared = isSharedScalar(base.kind) && isSysType(base);
+	const key = shared ? name + "|" + (base.kind as number).toString() : "";
+	if (shared) {
+		const known = _numberLiterals.get(key);
+		if (known != null) return known;
+	}
 	const t = emptyType();
 	t.kind = TypeKind.NumberLiteral;
 	t.typeName = name;
 	t.typeReturn = base;
+	if (shared) _numberLiterals.set(key, t);
 	return t;
 }
 
@@ -3294,10 +3390,15 @@ export function isStringLiteral(t: Type | null): boolean {
 // typeName = "true" | "false" — the literal value as a string.
 // Required for discriminated union narrowing on `ok: true | false` discriminants.
 export function createBooleanLiteral(value: boolean): Type {
-	const t = emptyType();
-	t.kind = TypeKind.BooleanLiteral;
-	t.typeName = value ? "true" : "false";
-	return t;
+	if (_booleanLiterals.length == 0) {
+		for (const name of ["false", "true"]) {
+			const t = emptyType();
+			t.kind = TypeKind.BooleanLiteral;
+			t.typeName = name;
+			_booleanLiterals.push(t);
+		}
+	}
+	return _booleanLiterals[value ? 1 : 0];
 }
 
 export function booleanLiteralValue(t: Readonly<Type | null>): boolean {
@@ -3341,11 +3442,19 @@ function enumStorageOf(t: Readonly<Type>): TypeKind {
 }
 
 export function createEnumLiteral(enumType: Type, memberName: string): Type {
+	let members = _enumLiterals.get(enumType);
+	if (members == null) {
+		members = new Map<string, Type>();
+		_enumLiterals.set(enumType, members);
+	}
+	const known = members.get(memberName);
+	if (known != null && known.typeName == enumType.typeName) return known;
 	const t = emptyType();
 	t.kind = TypeKind.EnumLiteral;
 	t.typeName = enumType.typeName;
 	t.typeNames = [memberName];
 	t.typeReturn = enumType;
+	members.set(memberName, t);
 	return t;
 }
 
@@ -4411,7 +4520,7 @@ export function backendTypeKey(t: Readonly<Type>): string {
 function typeKeyIn(roots: Readonly<ModuleNameRoots>, t: Readonly<Type>, keying: Cursor<Readonly<Type>>[], considerOwned: boolean = true): string {
 	if (t == null) return "null";
 	for (let i = 0; i < keying.length; i += 1) {
-		if (keying[i] == t) return "rec" + (keying.length - i).toString();
+		if (keying[i] == t && !isPlainWrapper(t)) return "rec" + (keying.length - i).toString();
 	}
 	keying.push(t);
 	defer keying.pop();
@@ -5069,8 +5178,12 @@ export function evictionNeedsElementHook(elem: Type | null): boolean {
 	return countedEvictElement(elem) == null && !isUncountedElement(peelTransparentInstance(elem));
 }
 
+function carriesAsgn(child: Type | null): boolean {
+	return child != null && (child.typeFlags.has(TypeFlag.HasAsgn) || child.kind == TypeKind.StringLiteral || isAwaitable(child));
+}
+
 export function propagateToOwner(parent: Type, child: Type): void {
-	if (child != null && (child.typeFlags.has(TypeFlag.HasAsgn) || child.kind == TypeKind.StringLiteral || isAwaitable(child))) {
+	if (carriesAsgn(child)) {
 		parent.typeFlags = parent.typeFlags.incl(TypeFlag.HasAsgn);
 	}
 	if (isDeclaredStruct(parent)) propagateGenericParam(parent, child);
@@ -5407,7 +5520,7 @@ function substituteAllParamsInner(t: Type | null, params: Type[], concretes: rea
 		if (slot < 0) return t;
 		return isReadonlyView(t) ? createReadonlyView(concretes[slot]) : concretes[slot];
 	}
-	if (typeVisitHas(seen, t)) {
+	if (typeVisitHas(seen, t) && !isSharedWrapper(t)) {
 		const at = _substitutingFrom.lastIndexOf(t);
 		return at >= 0 ? _substitutingTo[at] : t;
 	}
@@ -6820,7 +6933,7 @@ test "a sys type not built before the seal is refused under it, naming the kind"
 	setConcurrentTypeQueries(false);
 	assert refused.contains("Mapped");
 	assert inferred.kind == TypeKind.Inferred;
-	assert inferredType() != inferred;
+	assert inferredType() == inferred;
 }
 
 test "under the seal a read-only view converts only through views built before it" {
@@ -7734,4 +7847,61 @@ test "an alias displays by its declared name" {
 	w.typeName = "W";
 	w.typeReturn = createStruct("Plain", [], [], false);
 	assert typeDisplayName(w) == "W", typeDisplayName(w);
+}
+
+test "a scalar and a literal type have one Type per kind or value, and another kind gets its own" {
+	assert createPrimitive(TypeKind.Int64) == createPrimitive(TypeKind.Int64);
+	assert createPrimitive(TypeKind.Int64) == getSysType(TypeKind.Int64);
+	assert freshPrimitive(TypeKind.Int64) != createPrimitive(TypeKind.Int64);
+	assert createPrimitive(TypeKind.Ref) != createPrimitive(TypeKind.Ref);
+	assert createStringLiteral("shared") == createStringLiteral("shared");
+	assert createStringLiteral("shared") != createStringLiteral("other");
+	assert createBooleanLiteral(true) == createBooleanLiteral(true);
+	assert createBooleanLiteral(true) != createBooleanLiteral(false);
+	assert createNumberLiteral("7", int32Type()) == createNumberLiteral("7", int32Type());
+	assert createNumberLiteral("7", int32Type()) != createNumberLiteral("7", createPrimitive(TypeKind.Int64));
+	const e = createEnum("SharedProbe", ["A", "B"]);
+	assert createEnumLiteral(e, "A") == createEnumLiteral(e, "A");
+	assert createEnumLiteral(e, "A") != createEnumLiteral(e, "B");
+	assert createEnumLiteral(e, "A") != createEnumLiteral(createEnum("SharedProbe", ["A", "B"]), "A");
+	assert inferredType() == inferredType() && noneType() == noneType() && unknownType() == unknownType();
+	assert freshPrimitive(TypeKind.Inferred) != inferredType();
+}
+
+test "a wrapper has one Type per wrapped type, and a declaration's reference gets its own" {
+	const inner = createStruct("WrappedProbe", [], [], false);
+	assert createRef(inner) == createRef(inner);
+	assert createRef(inner) != createArc(inner);
+	assert freshRef(inner) != createRef(inner);
+	assert createArray(inner) == createArray(inner);
+	assert createArray(inner) != createArray(createStruct("WrappedProbe", [], [], false));
+	assert createPtr(inner) == createPtr(inner) && createPtr(inner) != createCursor(inner);
+	assert createVar(inner) == createVar(inner) && createVar(inner) != createOutVar(inner);
+	assert isOutParam(createOutVar(inner)) && !isOutParam(createVar(inner));
+	assert createSink(stringType()).typeFlags.has(TypeFlag.HasAsgn) && !createSink(int32Type()).typeFlags.has(TypeFlag.HasAsgn);
+	assert createRef(null) != createRef(null);
+}
+
+test "a wrapper whose wrapped type was replaced is not handed out for the type it was made for" {
+	const brand = createStruct("ReplacedProbe", [], [], false);
+	const made = createArray(brand);
+	made.typeReturn = int32Type();
+	const again = createArray(brand);
+	assert again != made && again.typeReturn == brand;
+	assert isSharedWrapper(again) && !isSharedWrapper(made);
+	refuseWrittenSharedTypes();
+}
+
+test "a shared type written after it was made is refused at the seal" {
+	const shared = createStringLiteral("written probe");
+	shared.typeValue = 1;
+	let refused = "";
+	try {
+		refuseWrittenSharedTypes();
+	} catch (e) {
+		refused = e.message;
+	}
+	shared.typeValue = 0;
+	assert refused.contains("written probe") && refused.contains("typeValue"), refused;
+	refuseWrittenSharedTypes();
 }

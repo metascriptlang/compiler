@@ -28,7 +28,7 @@ import {
 	isValueLayoutType, makeHiddenAddr, makeHiddenDeref, makeHiddenStdConv, makeTryFinally, runtimeRef,
 	makeFnDecl, makeLocalDecl, addGeneratedFn, generatedFnCount, makeMoveExpr, makeDefaultValue, makeAssign,
 } from "../util";
-import { voidType, noneType, createFunction, createPromise, createSink, createRef, createStruct, createPtr, createPrimitive, copyTypeShallow, unwrapRefNullUnion, getSysType, isStructType, isAtomicRef, instantiateGenericBody, typeDisplayName } from "../../checker/types";
+import { voidType, noneType, createFunction, createPromise, createSink, createRef, createStruct, createPtr, createPrimitive, freshPrimitive, copyTypeShallow, unwrapRefNullUnion, getSysType, isStructType, isAtomicRef, instantiateGenericBody, typeDisplayName } from "../../checker/types";
 import { genericParamsOf, literalBase, setRepr } from "../../checker/types";
 import { ctorRoutineFor } from "../../checker/ctorRoutine";
 import { peelHidden } from "../../checker/sendable";
@@ -1261,7 +1261,7 @@ function referencedActor(t: Type): Symbol | null {
 function handleOf(h: ActorHandles, actor: Symbol): Type {
 	const known = h.handles.get(actor);
 	if (known != null) return known;
-	const handle = createPrimitive(TypeKind.Int64);
+	const handle = freshPrimitive(TypeKind.Int64);
 	handle.sym = actor;
 	h.handles.set(actor, handle);
 	return handle;

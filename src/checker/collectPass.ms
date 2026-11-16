@@ -4,7 +4,7 @@ import { extractDecoratorInfo, intrinsicBuiltinOf, hasIntrinsicDecorator, stripI
 import { expandAutoAccessors, isAutoAccessorField } from "./autoAccessor";
 import { expandParamProperties, hasParamProperties, isParamProperty } from "./paramProperty";
 import { isBuiltinStubHeader } from "../utils/path";
-import { inferredType, noneType, createModuleNamespace, emptyType, createStruct, createEnum, createTypeRef, createFunction, createRef, assignType, int32Type, getSysType, stringType } from "./types";
+import { inferredType, noneType, freshPrimitive, freshRef, createModuleNamespace, emptyType, createStruct, createEnum, createTypeRef, createFunction, createRef, assignType, int32Type, getSysType, stringType } from "./types";
 import { builtinKindName, builtinKindNamed, defineSymbol, defineSymbolAs, redefineSymbol, makeSymbol, makeSymbolState, initSymbol, lookupSymbol, lookupLocal, setFlag, hasFlag, SymbolFlag, openScope, closeScope, ScopeKind, RoutineFlag, routineFlagSet, isCTagSpelling } from "./symbol";
 import { constantLiteralOf } from "./constFold";
 import { makeIntNumber } from "./literalNodes";
@@ -254,7 +254,7 @@ function collectExportLocal(ctx: CheckerContext, node: Node): void {
 export function collectVariable(ctx: CheckerContext, node: Node): void {
 	const d = node.data as VariableDeclData;
 	const mutable = d.declKind != DeclKind.Const;
-	const sym = declSymbol(ctx, node, d.declName, SymbolKind.Variable, inferredType(), mutable);
+	const sym = declSymbol(ctx, node, d.declName, SymbolKind.Variable, freshPrimitive(TypeKind.Inferred), mutable);
 	sym.symbolType.sym = sym;
 	defineOrError(ctx, sym, node);
 	// Reference parity: attach symbol to VarDecl node (like FunctionDecl).
@@ -669,7 +669,7 @@ export function collectFunction(ctx: CheckerContext, node: Node): void {
 		return;
 	}
 	// Define symbol first — needed so extension can link to it
-	const sym = declSymbol(ctx, node, d.fnName, SymbolKind.Function, inferredType(), false);
+	const sym = declSymbol(ctx, node, d.fnName, SymbolKind.Function, freshPrimitive(TypeKind.Inferred), false);
 	sym.symbolType.sym = sym;
 	// Tier 1: overload signature (body-less) — typecheck-only, codegen skips emission
 	if (routineFlagSet(d.fnFlags).has(RoutineFlag.Overload)) {
@@ -768,7 +768,7 @@ export function mintClass(ctx: CheckerContext, node: Node): void {
 	if (d.classExtends != "") {
 		freshInner.typeExtra = createTypeRef(d.classExtends);
 	}
-	const classType = retainedRef(ctx, node, freshInner, createRef(freshInner));
+	const classType = retainedRef(ctx, node, freshInner, freshRef(freshInner));
 	const innerType = classType.typeReturn!;
 	const sym = declSymbol(ctx, node, d.className, SymbolKind.Class, classType, false);
 	classType.sym = sym;
@@ -858,7 +858,7 @@ export function mintActor(ctx: CheckerContext, node: Node): void {
 		}
 	}
 	const freshInner = createStruct(d.actorName, memberNames, memberTypes, true);
-	const actorType = retainedRef(ctx, node, freshInner, createRef(freshInner));
+	const actorType = retainedRef(ctx, node, freshInner, freshRef(freshInner));
 	const innerType = actorType.typeReturn!;
 	const sym = declSymbol(ctx, node, d.actorName, SymbolKind.Actor, actorType, false);
 	sym.nonisolatedFields = nonisolatedFields;
@@ -1098,7 +1098,7 @@ function collectStructLike(ctx: CheckerContext, node: Node, kind: SymbolKind, is
 	const freshInner = createStruct(d.interfaceName, [], [], true);
 	// Extern interfaces stay as value types (C header defines the struct layout)
 	const wrapped = isRef && !isExtern;
-	const symType = wrapped ? retainedRef(ctx, node, freshInner, createRef(freshInner)) : retainedType(ctx, node, freshInner);
+	const symType = wrapped ? retainedRef(ctx, node, freshInner, freshRef(freshInner)) : retainedType(ctx, node, freshInner);
 	const innerType = wrapped ? symType.typeReturn! : symType;
 	const sym = declSymbol(ctx, node, d.interfaceName, kind, symType, false);
 	symType.sym = sym;
@@ -1250,7 +1250,7 @@ function defineEnumMemberConst(ctx: CheckerContext, name: string, value: int64, 
 
 export function collectTypeAlias(ctx: CheckerContext, node: Node): void {
 	const d = node.data as TypeAliasDeclData;
-	const aliasType = retainedType(ctx, node, inferredType());
+	const aliasType = retainedType(ctx, node, freshPrimitive(TypeKind.Inferred));
 	const sym = declSymbol(ctx, node, d.aliasName, SymbolKind.TypeAlias, aliasType, false);
 	aliasType.sym = sym;
 	defineOrError(ctx, sym, node);
@@ -1276,7 +1276,7 @@ export function collectExtern(ctx: CheckerContext, node: Node): void {
 		node.resolvedSym = shared;
 		return;
 	}
-	const symType = d.externKind == ExternKind.Struct ? retainedType(ctx, node, createStruct(d.externName, [], [], true)) : inferredType();
+	const symType = d.externKind == ExternKind.Struct ? retainedType(ctx, node, createStruct(d.externName, [], [], true)) : freshPrimitive(TypeKind.Inferred);
 	const mutable = d.externKind == ExternKind.Var || d.externKind == ExternKind.Let;
 	const sym = declSymbol(ctx, node, d.externName, kind, symType, mutable);
 	sym.symbolType.sym = sym;
@@ -1298,7 +1298,7 @@ export function collectMacro(ctx: CheckerContext, node: Node): void {
 	// Phase B+: Use SymbolKind.Macro so checkCallExpr can detect macro calls
 	// and rewrite them to MacroInvocation (enables bare-call invocation: foo(args)
 	// instead of @foo(args)).
-	const sym = declSymbol(ctx, node, d.macroDeclName, SymbolKind.Macro, noneType(), false);
+	const sym = declSymbol(ctx, node, d.macroDeclName, SymbolKind.Macro, freshPrimitive(TypeKind.None), false);
 	sym.symbolType.sym = sym;
 	defineOrError(ctx, sym, node);
 	node.resolvedSym = sym;

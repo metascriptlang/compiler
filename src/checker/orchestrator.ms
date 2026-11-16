@@ -14,7 +14,7 @@ import { createFileSystemProvider, provideSource, loadModule, moduleIdentity, So
 import { backendOfExtension, createDefaultConfig, resolveImportWithConfig, ResolverConfig } from "../module/resolver";
 import { preludePackStats } from "./preludePack";
 import { isAssignableProfile } from "./compat";
-import { TargetInfo, hostTargetInfo, unifyTypeProfile, substituteParamsProfile, typeNameOfProfile, typeDisplayNameProfile, getPropertyProfile, findVariantByFieldNameProfile } from "./types";
+import { TargetInfo, hostTargetInfo, refuseWrittenSharedTypes, unifyTypeProfile, substituteParamsProfile, typeNameOfProfile, typeDisplayNameProfile, getPropertyProfile, findVariantByFieldNameProfile } from "./types";
 import { findAllExtensionsByNameProfile } from "./context";
 import { checkCallExprProfile } from "./callResolve";
 import { instantiateProfile, instantiateTimings, lookupModuleCtx, lookupModuleProgram, resetInstantiationState } from "./instantiate";
@@ -287,6 +287,7 @@ export function checkModuleGraph(graph: ModuleGraph, stdPath: string, backendExt
 		const fae = findAllExtensionsByNameProfile();
 		console.log(`    getProperty: n=${gp[0]} | findVariantByFieldName: n=${fvb[0]} | findAllExtByName: n=${fae[0]}`);
 	}
+	refuseWrittenSharedTypes();
 	return db.exportRegistry;
 }
 
