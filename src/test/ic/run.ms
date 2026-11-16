@@ -4,6 +4,8 @@
 // Env: MSC=<path to msc> (default ./msc, else installed msc), IC_ONLY=<case,names> (stdUnit names the std unit check,
 // segments the replay with a new process per step under MSC_SEGMENTS=1: of the cases IC_ONLY names beside it, else of every case).
 import { execFileResult, ExecFileResult, exit, env, cwd } from "std/process";
+import { spawn as spawnChild, ChildProcess, ChildStream } from "std/process/child";
+import { ProcessErrorKind } from "std/process/errors";
 import { readFile, writeFile, readDir, exists, ensureDir, remove, removeAll, copyFile, chmod } from "std/fs";
 import { parseJson } from "std/serialize/json/parser";
 import { at, length, getDynamicField } from "std/serialize/json/accessors";
@@ -910,6 +912,162 @@ function runSegmentsCheck(caseNames: string[], everyCase: boolean): string[] {
 	return reasons;
 }
 
+const ARTIFACT_WRITERS_CHECK = "artifactWriters";
+
+function artifactWriterEnv(work: string, cache: string, shared: boolean): void {
+	env.set("MSC_CACHE_DIR", `${work}/cache`);
+	env.set("MSC_GLOBAL_CACHE_DIR", cache);
+	env.set("MSC_NO_GLOBAL_CACHE", shared ? "" : "1");
+	env.set("MSC_SEGMENTS", shared ? "1" : "");
+	env.set("MSC_NO_STD_UNIT", "");
+	env.set("MSC_IC_VERIFY", "");
+}
+
+function concurrentArtifactBuilds(
+	args: string[], works: string[], cache: string, reasons: string[],
+): ExecFileResult[] {
+	if (works.length != 2) {
+		reasons.push("artifact publication check needs exactly two writers");
+		return [];
+	}
+	const children: ChildProcess[] = [];
+	const texts = ["", ""];
+	const ended = [false, false];
+	const problems = ["", ""];
+	const results: ExecFileResult[] = [];
+	try {
+		for (const work of works) {
+			artifactWriterEnv(work, cache, true);
+			const started = spawnChild(MSC, args, { cwd: work, mergeStderr: true });
+			if (!started.ok) {
+				reasons.push(`cannot start artifact writer: ${started.error.message}`);
+				return results;
+			}
+			children.push(started.value);
+		}
+		const deadline = performance.now() + 60000;
+		while ((!ended[0] || !ended[1]) && performance.now() < deadline) {
+			for (let i = 0; i < children.length; i += 1) {
+				if (ended[i]) continue;
+				const got = children[i].read(ChildStream.Stdout, 10);
+				if (got.ok) {
+					texts[i] += got.value.data;
+					ended[i] = got.value.ended;
+				} else if (got.error.kind != ProcessErrorKind.Timeout) {
+					problems[i] = got.error.message;
+					ended[i] = true;
+				}
+			}
+		}
+		for (let i = 0; i < children.length; i += 1) {
+			const status = ended[i] ? children[i].wait(30000) : children[i].kill();
+			if (!ended[i]) problems[i] = "artifact writer exceeded 60000 ms";
+			if (!status.ok) problems[i] += ` ${status.error.message}`;
+			results.push({
+				started: true,
+				pipeOk: ended[i] && problems[i] == "" && status.ok,
+				exitCode: status.ok ? status.value.code : -1,
+				signal: status.ok ? status.value.signal : 0,
+				output: texts[i], errorOutput: problems[i], startErrno: 0,
+			});
+		}
+		return results;
+	} finally {
+		for (const child of children) child.close();
+	}
+}
+
+function artifactWriterDifferences(
+	where: string, work: string, result: ExecFileResult,
+	coldWork: string, cold: ExecFileResult, reasons: string[],
+): void {
+	put(`${work}/build.log`, both(result));
+	if (!succeeded(result) || !succeeded(cold)) {
+		reasons.push(segmentFailure(where, result, cold));
+		return;
+	}
+	if (renderedDiagnostics(both(result)).join("\n") !=
+		renderedDiagnostics(both(cold)).join("\n")) {
+		reasons.push(`${where}: diagnostics differ from cold`);
+	}
+	const warmFiles = segmentFiles(`${work}/out/debug`);
+	const coldFiles = segmentFiles(`${coldWork}/out/debug`);
+	if (coldFiles.length == 0 || warmFiles.join(",") != coldFiles.join(",")) {
+		reasons.push(`${where}: emitted-file set differs from cold`);
+	}
+	for (const file of coldFiles) {
+		if (read(`${work}/out/debug/${file}`) !=
+			read(`${coldWork}/out/debug/${file}`)) {
+			reasons.push(`${where}: ${file} differs from cold`);
+		}
+	}
+}
+
+function runArtifactWritersCheck(): string[] {
+	const reasons: string[] = [];
+	const fixture = `${ROOT}/src/test/ic/fixtures/artifactWriters`;
+	const entry = `${fixture}/main.ms`;
+	const dir = `${TMP}/artifactWriters-${performance.now()}`;
+	if (exists(dir)) return [`artifact output root already exists: ${dir}`];
+	const works = [`${dir}/writer0`, `${dir}/writer1`];
+	const coldWork = `${dir}/cold`;
+	const readerWork = `${dir}/reader`;
+	for (const work of [...works, coldWork, readerWork]) ensureDir(work);
+	const cache = `${dir}/global`;
+	const args = ["build", entry, "--force", "--emit-jobs=1", "--time"];
+	if (SEGMENTS_TARGET == "js") {
+		args.push("--target=js");
+		args.push("--output=out/debug/app.js");
+	} else args.push("--emit=c");
+	const variables = [...STD_UNIT_ENV, "MSC_SEGMENTS"];
+	const previous = variables.map((name: string): string => env.get(name));
+	try {
+		artifactWriterEnv(coldWork, cache, false);
+		const cold = execFileResult(MSC, args, coldWork);
+		put(`${coldWork}/build.log`, both(cold));
+		if (!succeeded(cold)) return [segmentFailure("cold", cold, cold)];
+		const writers = concurrentArtifactBuilds(args, works, cache, reasons);
+		if (writers.length != 2) return reasons;
+		for (let i = 0; i < writers.length; i += 1) {
+			artifactWriterDifferences(
+				`writer ${i}`, works[i], writers[i], coldWork, cold, reasons,
+			);
+		}
+		if (stdUnitFiles(cache).length != 1) {
+			reasons.push("writers did not share exactly one std-unit key");
+		}
+		for (const module of [entry, `${fixture}/flag.ms`]) {
+			if (segmentsForModule(cache, module).length != 1) {
+				reasons.push(`writers did not share one segment key for ${module}`);
+			}
+		}
+		artifactWriterEnv(readerWork, cache, true);
+		const reader = execFileResult(MSC, args, readerWork);
+		artifactWriterDifferences("reader", readerWork, reader, coldWork, cold, reasons);
+		const log = both(reader);
+		if (segmentCount(log, "restored") != 2 ||
+			segmentCount(log, "written") != 0 ||
+			!lineWith(log, "stdUnit:").contains("state=hit")) {
+			reasons.push(`reader did not validate/reuse all artifacts:\n${log}`);
+		}
+		if (SEGMENTS_TARGET == "js") {
+			const ran = execFileResult("node", ["out/debug/app.js"], readerWork);
+			if (!succeeded(ran) || both(ran).trim() != "true") {
+				reasons.push(`reader JS runtime differs: ${both(ran)}`);
+			}
+		}
+		console.log(
+			`     artifactWriters(${SEGMENTS_TARGET == "js" ? "js" : "c"}): ` +
+			`two child starts before draining; evidence ${dir}`,
+		);
+		return reasons;
+	} finally {
+		for (let i = 0; i < variables.length; i += 1) {
+			restoreEnv(variables[i], previous[i]);
+		}
+	}
+}
+
 const only = env.get("IC_ONLY") == "" ? [] as string[] : env.get("IC_ONLY").split(",");
 const names: string[] = [];
 for (const e of readDir(CASES)) {
@@ -922,7 +1080,11 @@ const unitSelected = only.length == 0 || only.includes(STD_UNIT_CHECK);
 const segmentsSelected = only.length == 0 || only.includes(SEGMENTS_CHECK);
 const verifyCliSelected = only.length == 0 || only.includes(VERIFY_CLI_CHECK);
 const segmentEvidenceSelected = only.length == 0 || only.includes(SEGMENT_EVIDENCE_CHECK);
-const checks = names.length + (unitSelected ? 1 : 0) + (segmentsSelected ? 1 : 0) + (verifyCliSelected ? 1 : 0) + (segmentEvidenceSelected ? 1 : 0);
+const artifactWritersSelected = only.length == 0 ||
+	only.includes(ARTIFACT_WRITERS_CHECK);
+const checks = names.length + (unitSelected ? 1 : 0) +
+	(segmentsSelected ? 1 : 0) + (verifyCliSelected ? 1 : 0) +
+	(segmentEvidenceSelected ? 1 : 0) + (artifactWritersSelected ? 1 : 0);
 if (only.length > 0 && checks != only.length) {
 	console.log(`FAIL icRunner: IC_ONLY names ${only.length} case(s), ${checks} found`);
 	exit(1);
@@ -974,6 +1136,14 @@ if (segmentEvidenceSelected) {
 	else {
 		failed += 1;
 		for (const r of reasons) console.log(`FAIL ${SEGMENT_EVIDENCE_CHECK}: ${r}`);
+	}
+}
+if (artifactWritersSelected) {
+	const reasons = runArtifactWritersCheck();
+	if (reasons.length == 0) console.log(`ok   ${ARTIFACT_WRITERS_CHECK}`);
+	else {
+		failed += 1;
+		for (const r of reasons) console.log(`FAIL ${ARTIFACT_WRITERS_CHECK}: ${r}`);
 	}
 }
 if (segmentsSelected) {
