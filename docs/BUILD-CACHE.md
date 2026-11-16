@@ -215,6 +215,16 @@ and sealed-byte accounting were checked. Measurements and exclusions: [TESTING.m
 sealed-row large graph and native self-host](TESTING.md#edit-loop-check-costs). This is not a
 cross-path/host, concurrent-writer, full-suite or speed verdict.
 
+A separate bounded two-writer sample (`src/test/ic/run.ms`, `artifactWriters`) passed on RTX
+Linux with two admitted CPUs. For one absolute fixture project, both writers attempted the
+same unit key; one unit and two module keys remained. Their outputs and the final reader's
+outputs matched the cache-off cold build: 14 C files or one JS file, with the existing ordered
+diagnostic oracle; the JS also printed `true`. The reader restored both modules, wrote none
+and hit the unit; independent host-side hashing verified all six stored seals across C/JS.
+Commands, checked tree and costs are in [TESTING.md](TESTING.md#edit-loop-check-costs).
+This sample starts both children before draining, but does not force publication-critical-section
+overlap or certify arbitrary torn reads, other hosts/paths, full-suite coverage or speed.
+
 Why allow a checked dependency at all: losing one artifact need not invalidate an unchanged
 importer's result. The `checkedGroup` fixture evicts one member of a safe import cycle, checks
 both members, then restores its importer; C and JS bytes equal cold. Why keep eligibility
