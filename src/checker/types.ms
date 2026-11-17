@@ -3079,8 +3079,13 @@ export function instantiateGenericBody(gi: Type, declaredParams: string): void {
 	}
 	if (body != innerBase && body.kind == TypeKind.Union && isUnionAlias(innerBase)) body.typeInst = gi;
 	// Re-wrap in Ref if the base was Ref<Struct>
-	gi.typeReturn = isRefWrapped ? createRef(instBody) : instBody;
+	setInstanceBody(gi, isRefWrapped ? createRef(instBody) : instBody);
 	_instantiatedBodies = _instantiatedBodies + 1;
+}
+
+function setInstanceBody(gi: Type, body: Type): void {
+	gi.typeReturn = body;
+	propagateToOwner(gi, body);
 }
 
 // ===== System Types (Standard reference parity) =====
@@ -5553,7 +5558,7 @@ function substitutedInstanceAll(t: Type, params: Type[], concretes: readonly Uno
 	} else if (gi.typeReturn != null) {
 		_substitutingFrom.push(t);
 		_substitutingTo.push(gi);
-		gi.typeReturn = substituteAllParamsInner(gi.typeReturn, params, concretes, active);
+		setInstanceBody(gi, substituteAllParamsInner(gi.typeReturn, params, concretes, active));
 		_substitutingFrom.pop();
 		_substitutingTo.pop();
 		nameInstanceBody(gi, t);

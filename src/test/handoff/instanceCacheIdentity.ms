@@ -1,8 +1,21 @@
 import { checkSource } from "./helpers";
 import { lookupSymbol, makeSymbol } from "../../checker/symbol";
 import { sameInstanceType, sameInstanceArgs } from "../../checker/instantiate";
-import { createArray, createRef, createReadonlyView, createStruct, createEnum, createDistinct, int32Type, stringType } from "../../checker/types";
+import { createArray, createRef, createReadonlyView, createStruct, createEnum, createDistinct, int32Type, stringType, createGenericParam, createGenericInstance, instantiateGenericBody, hasAsgnFlag, substituteParams } from "../../checker/types";
 import { SymbolKind } from "../../ast/node";
+
+test "instanceCacheIdentity: an instance holding a managed field needs destruction from the moment its body is built" {
+	const param = createGenericParam("T");
+	const box = createStruct("AsgnProbe", ["item"], [param], false);
+	const ofString = createGenericInstance(box, [stringType()]);
+	instantiateGenericBody(ofString, "T");
+	const ofInt = createGenericInstance(box, [int32Type()]);
+	instantiateGenericBody(ofInt, "T");
+	assert hasAsgnFlag(ofString) && !hasAsgnFlag(ofInt);
+	const ofParam = createGenericInstance(box, [param]);
+	instantiateGenericBody(ofParam, "T");
+	assert hasAsgnFlag(substituteParams(ofParam, [param], [stringType()]));
+}
 
 test "instanceCacheIdentity: repeated checked arguments reuse function and class instances" {
 	const ctx = checkSource(`
