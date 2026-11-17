@@ -1,8 +1,17 @@
 import { checkSource } from "./helpers";
 import { lookupSymbol, makeSymbol } from "../../checker/symbol";
 import { sameInstanceType, sameInstanceArgs } from "../../checker/instantiate";
-import { createArray, createRef, createReadonlyView, createStruct, createEnum, createDistinct, int32Type, stringType, createGenericParam, createGenericInstance, instantiateGenericBody, hasAsgnFlag, substituteParams } from "../../checker/types";
+import { createArray, createRef, createReadonlyView, createStruct, createEnum, createDistinct, int32Type, stringType, instantiatedBodyCount, createGenericParam, createGenericInstance, instantiateGenericBody, hasAsgnFlag, substituteParams } from "../../checker/types";
 import { SymbolKind } from "../../ast/node";
+import { compileToC } from "../helpers";
+
+function bodiesBuiltByASecondCheck(source: string): int32 {
+	const first = compileToC(source);
+	if (!first.ok) throw new Error(first.error);
+	const before = instantiatedBodyCount();
+	compileToC(source);
+	return instantiatedBodyCount() - before;
+}
 
 test "instanceCacheIdentity: an instance holding a managed field needs destruction from the moment its body is built" {
 	const param = createGenericParam("T");
@@ -15,6 +24,13 @@ test "instanceCacheIdentity: an instance holding a managed field needs destructi
 	const ofParam = createGenericInstance(box, [param]);
 	instantiateGenericBody(ofParam, "T");
 	assert hasAsgnFlag(substituteParams(ofParam, [param], [stringType()]));
+}
+
+test "instanceCacheIdentity: a graph check builds the body of a generic instance once however often it is mentioned" {
+	const box = "interface Box<T> { item: T; }\n";
+	const once = bodiesBuiltByASecondCheck(box + "export function total(a: Box<int32>): int32 { return a.item; }");
+	const often = bodiesBuiltByASecondCheck(box + "export function total(a: Box<int32>, b: Box<int32>, c: Box<int32>): int32 { return a.item + b.item + c.item; }");
+	assert often == once, `${once} bodies for one mention, ${often} for three`;
 }
 
 test "instanceCacheIdentity: repeated checked arguments reuse function and class instances" {

@@ -14,7 +14,7 @@ import { createFileSystemProvider, provideSource, loadModule, moduleIdentity, So
 import { backendOfExtension, createDefaultConfig, resolveImportWithConfig, ResolverConfig } from "../module/resolver";
 import { preludePackStats } from "./preludePack";
 import { isAssignableProfile } from "./compat";
-import { TargetInfo, hostTargetInfo, refuseWrittenSharedTypes, unifyTypeProfile, substituteParamsProfile, typeNameOfProfile, typeDisplayNameProfile, getPropertyProfile, findVariantByFieldNameProfile } from "./types";
+import { TargetInfo, hostTargetInfo, refuseWrittenSharedTypes, refuseWrittenInstances, shareGenericInstances, unifyTypeProfile, substituteParamsProfile, typeNameOfProfile, typeDisplayNameProfile, getPropertyProfile, findVariantByFieldNameProfile } from "./types";
 import { findAllExtensionsByNameProfile } from "./context";
 import { checkCallExprProfile } from "./callResolve";
 import { instantiateProfile, instantiateTimings, lookupModuleCtx, lookupModuleProgram, resetInstantiationState } from "./instantiate";
@@ -155,6 +155,8 @@ function keptPrelude(db: TransAmDb): CheckerContext {
 // reason as targetOs: checks that depend on the runtime's capabilities (e.g. the
 // freestanding async gate) run inside this pass, long before applyGcMode.
 export function checkModuleGraph(graph: ModuleGraph, stdPath: string, backendExt: string = ".cms", targetOs: string = platform, targetInfo: TargetInfo = hostTargetInfo(), gcMode: GcMode = GcMode.Drc, config: ResolverConfig | null = null, session: CheckSession | null = null, strictNullChecks: boolean = false, appMode: string = "console"): ExportRegistry {
+	shareGenericInstances(true);
+	defer shareGenericInstances(false);
 	const unitWanted = stdUnitRequested();
 	const unitFresh = unitWanted ? processFreshness() : "";
 	const unitEngine = unitWanted ? engineMark() : "";
@@ -288,6 +290,7 @@ export function checkModuleGraph(graph: ModuleGraph, stdPath: string, backendExt
 		console.log(`    getProperty: n=${gp[0]} | findVariantByFieldName: n=${fvb[0]} | findAllExtByName: n=${fae[0]}`);
 	}
 	refuseWrittenSharedTypes();
+	refuseWrittenInstances();
 	return db.exportRegistry;
 }
 

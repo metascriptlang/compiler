@@ -10,7 +10,7 @@ import { isAsyncFunctionNode } from "./freestanding";
 import { Node, NodeKind, NodeData, NodeFlag, TypeAssertionData, SourceLocation, makeLoc, createNodeAt, FunctionDeclData, ReturnStmtData, MethodDeclData as MethodDeclDataLocal, ClassDeclData, ConstructorDeclData, ExportDeclData, DecoratedDeclData, PropertyDeclData, IdentifierData, HiddenDerefData, HiddenStdConvData, CallExprData, NewExprData, Type, TypeKind, Symbol, SymbolKind, SymbolState } from "../ast/node";
 import { forEachChild } from "../ast/visitor";
 import { decideInstanceTypeTests, decideParameterTypeTests, decideSignatureTypeTests } from "./instanceTypeTest";
-import { boxedCountedReference, boxedReferenceRefusal, boundParamName, getAttachedOp, setAttachedOp, isMaybeType, createGenericParam, inferredType, isUnresolvedType, createFunction, createRef, createStruct, isStructType, typeDisplayName, voidType, createEnum, createEnumLiteral, int32Type, createUnifyBindings, unifyType, hasGenericParams, createGenericInstance, isAwaitable, unwrapRef, genericParamsOf, instantiateGenericBody, symGenericParams, isReadonlyView, peelTransparentInstance, classParentOf, runtimeClassSym, genericParamNamesOf, substituteParams, substituteBound, declaredTypeParams, TypeVisitSet, typeVisitAdd, isDeclaredStruct, UnifyBindings, bindParam, bindAt, boundSlot, isBrandDistinct } from "./types";
+import { instanceIdentityFlags, boxedCountedReference, boxedReferenceRefusal, boundParamName, getAttachedOp, setAttachedOp, isMaybeType, createGenericParam, inferredType, isUnresolvedType, createFunction, createRef, createStruct, isStructType, typeDisplayName, voidType, createEnum, createEnumLiteral, int32Type, createUnifyBindings, unifyType, hasGenericParams, createGenericInstance, isAwaitable, unwrapRef, genericParamsOf, instantiateGenericBody, symGenericParams, isReadonlyView, peelTransparentInstance, classParentOf, runtimeClassSym, genericParamNamesOf, substituteParams, substituteBound, declaredTypeParams, TypeVisitSet, typeVisitAdd, isDeclaredStruct, UnifyBindings, bindParam, bindAt, boundSlot, isBrandDistinct } from "./types";
 import { ensureShaped, refuseHookInferredReturn } from "./resolvePass";
 import { lookupSymbol, makeSymbol, initFnName, addSymbolToScope, globalScope, SymbolFlag, hasFlag, setFlag, openScope, Scope, ScopeKind } from "./symbol";
 import { mintCtorRoutine, mintCtorVariant, resetCtorRoutines, ctorRoutineOf, ctorFormalTypes, signatureRoutine, linkSignatureRoutine } from "./ctorRoutine";
@@ -610,15 +610,11 @@ export function forgetInstances(ctx: CheckerContext): void {
 const _instanceLeft: Type[] = [];
 const _instanceRight: Type[] = [];
 
-function identityFlags(t: Type): BitSet<TypeFlag> {
-	return t.typeFlags.excl(TypeFlag.HasAsgn).excl(TypeFlag.HasGenericParam).excl(TypeFlag.HasInheritedFields);
-}
-
 export function sameInstanceType(a: Type | null, b: Type | null): boolean {
 	if (a == b) return true;
 	if (a == null || b == null) return false;
 	if (a.kind != b.kind) return sameType(a, b);
-	if (identityFlags(a) != identityFlags(b)) return false;
+	if (instanceIdentityFlags(a.typeFlags) != instanceIdentityFlags(b.typeFlags)) return false;
 	for (let i = 0; i < _instanceLeft.length; i += 1) {
 		if (_instanceLeft[i] == a && _instanceRight[i] == b) return true;
 	}
@@ -1533,8 +1529,7 @@ export function instantiateClassConstructor(classSym: Symbol, paramNames: string
 	addPendingInstance(host, classNode);
 	instantiateParentClass(parent, ctx);
 	instantiateInstanceHooks(structBase.sym != null ? structBase.sym : classSym, members, mangledClass, params, dedup.types, ctx, loc);
-	const instType = createGenericInstance(structBase, dedup.types);
-	instType.typeName = classSym.name;
+	const instType = createGenericInstance(structBase, dedup.types, classSym.name);
 	instantiateHooksInType(instType, ctx, loc, 0);
 	return instSym;
 }

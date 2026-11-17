@@ -391,7 +391,17 @@ export function createEnum(name: string, members: string[], values: number[] = [
 const _resultParams: Type[] = [createGenericParam("T"), createGenericParam("E")];
 const _iteratorResultParam: Type = createGenericParam("T");
 
-export function createResult(okType: Type, errType: Type): Type {
+const _builtinBases = new HashMap<string, Type>();
+
+function builtinBase(name: string, make: () => Type): Type {
+	const known = _builtinBases.get(name);
+	if (known != null) return known;
+	const base = make();
+	_builtinBases.set(name, base);
+	return base;
+}
+
+function resultBase(): Type {
 	// Concrete user types live ONLY in typeChildren; the variants keep Result's
 	// own parameters until an instance substitutes them by identity, so a user
 	// `T` inside `Result<T[], E>` is never confused with Result's `T`.
@@ -410,19 +420,29 @@ export function createResult(okType: Type, errType: Type): Type {
 	base.typeExtra = booleanType();
 	base.typeNames = ["ok", "true", "false"];
 	base.typeFlags = (0 as BitSet<TypeFlag>).incl(TypeFlag.HasAsgn).incl(TypeFlag.Spelled);
-	const gi = createGenericInstance(base, [okType, errType]);
+	return base;
+}
+
+export function createResult(okType: Type, errType: Type): Type {
+	const gi = createGenericInstance(builtinBase("Result", resultBase), [okType, errType]);
 	instantiateGenericBody(gi, "T,E");
 	return gi;
 }
 
-export function createPromise(innerType: Type | null): Type {
+function awaitableBase(flags: BitSet<TypeFlag>): Type {
 	const base = emptyType();
 	base.kind = TypeKind.Struct;
 	base.typeName = "Promise";
-	base.typeNames = [];
-	base.typeChildren = [];
-	base.typeFlags = (0 as BitSet<TypeFlag>).incl(TypeFlag.Spelled);
-	const gi = createGenericInstance(base, [innerType!]);
+	base.typeFlags = flags.incl(TypeFlag.Spelled);
+	return base;
+}
+
+function promiseBase(): Type {
+	return awaitableBase(0 as BitSet<TypeFlag>);
+}
+
+export function createPromise(innerType: Type | null): Type {
+	const gi = createGenericInstance(builtinBase("Promise", promiseBase), [innerType!]);
 	instantiateGenericBody(gi, "T");
 	return gi;
 }
@@ -433,36 +453,40 @@ export function createPromise(innerType: Type | null): Type {
 // AwaitableScopeBound), propagated through createGenericInstance onto every
 // instance. PARALOCK R1-R6 rules read these via isAffineAwaitable; compat.ms
 // implements the implicit upcast to a plain Promise (strips the flags).
-export function createSpawnHandle(innerType: Type | null): Type {
-	const base = emptyType();
-	base.kind = TypeKind.Struct;
-	base.typeName = "Promise";
-	base.typeNames = [];
-	base.typeChildren = [];
+function spawnHandleBase(): Type {
 	// Flag bits = source of truth for affine + scope-bound semantics.
 	// createGenericInstance propagates base.typeFlags onto the produced
 	// GenericInstance so isAffineAwaitable(t) can detect spawn-origin Promises
 	// anywhere they flow.
-	base.typeFlags = (0 as BitSet<TypeFlag>).incl(TypeFlag.AwaitableAffine).incl(TypeFlag.AwaitableScopeBound).incl(TypeFlag.Spelled);
-	const gi = createGenericInstance(base, [innerType!]);
+	return awaitableBase((0 as BitSet<TypeFlag>).incl(TypeFlag.AwaitableAffine).incl(TypeFlag.AwaitableScopeBound));
+}
+
+export function createSpawnHandle(innerType: Type | null): Type {
+	const gi = createGenericInstance(builtinBase("SpawnHandle", spawnHandleBase), [innerType!]);
 	instantiateGenericBody(gi, "T");
 	return gi;
 }
 
 // Iterator<T> — return type of function* generators. Wraps yield type T.
 // At runtime: { next: () => { value: T, done: boolean } }
+function iteratorResultBase(): Type {
+	return spelled(createStruct("IteratorResult", ["value", "done"], [_iteratorResultParam, createPrimitive(TypeKind.Boolean)], false));
+}
+
 export function createIteratorResult(yieldType: Type): Type {
-	const genericBase = spelled(createStruct("IteratorResult", ["value", "done"], [_iteratorResultParam, createPrimitive(TypeKind.Boolean)], false));
-	const gi = createGenericInstance(genericBase, [yieldType]);
+	const gi = createGenericInstance(builtinBase("IteratorResult", iteratorResultBase), [yieldType]);
 	instantiateGenericBody(gi, "T");
 	return gi;
 }
 
-export function createIterator(yieldType: Type): Type {
+function iteratorBase(): Type {
 	const stepFnType = createClosureType([], [], createIteratorResult(_iteratorResultParam));
 	const returnFnType = nullableUnionOf([createClosureType([], [], createIteratorResult(_iteratorResultParam)), nullType()]);
-	const genericBase = spelled(createStruct("Iterator", ["next", "return"], [stepFnType, returnFnType], false));
-	const gi = createGenericInstance(genericBase, [yieldType]);
+	return spelled(createStruct("Iterator", ["next", "return"], [stepFnType, returnFnType], false));
+}
+
+export function createIterator(yieldType: Type): Type {
+	const gi = createGenericInstance(builtinBase("Iterator", iteratorBase), [yieldType]);
 	instantiateGenericBody(gi, "T");
 	return gi;
 }
@@ -2944,22 +2968,85 @@ export function genericParamNamesOf(params: string): string {
 	return names.join(",");
 }
 
-export function createGenericInstance(baseType: Type, typeArgs: Unowned<Type>[]): Type {
+interface MadeInstance {
+	made: Type;
+	args: Unowned<Type>[];
+}
+
+let _sharingInstances = false;
+const _instances = new HashMap<Type, MadeInstance[]>();
+
+export function shareGenericInstances(sharing: boolean): void {
+	_sharingInstances = sharing;
+	_instances.clear();
+}
+
+export function instanceIdentityFlags(flags: BitSet<TypeFlag>): BitSet<TypeFlag> {
+	return flags.excl(TypeFlag.HasAsgn).excl(TypeFlag.HasGenericParam).excl(TypeFlag.HasInheritedFields);
+}
+
+function sameTypeObjects(a: readonly Unowned<Type>[], b: readonly Unowned<Type>[]): boolean {
+	if (a.length != b.length) return false;
+	for (let i = 0; i < a.length; i += 1) {
+		if (a[i] != b[i]) return false;
+	}
+	return true;
+}
+
+function madeInstance(base: Type | null, name: string, flags: BitSet<TypeFlag>, args: readonly Unowned<Type>[]): Type | null {
+	if (!_sharingInstances || base == null) return null;
+	const made = _instances.get(base);
+	if (made == null) return null;
+	for (const known of made) {
+		const inst = known.made;
+		if (inst.typeName != name || instanceIdentityFlags(inst.typeFlags) != instanceIdentityFlags(flags) || !sameTypeObjects(inst.typeChildren, args)) continue;
+		inst.typeFlags = inst.typeFlags.union(flags);
+		return inst;
+	}
+	return null;
+}
+
+function shareInstance(gi: Type): void {
+	const base = gi.typeExtra;
+	if (!_sharingInstances || base == null) return;
+	const record: MadeInstance = { made: gi, args: gi.typeChildren.slice() };
+	const made = _instances.get(base);
+	if (made != null) made.push(record);
+	else _instances.set(base, [record]);
+}
+
+export function refuseWrittenInstances(): void {
+	for (const [base, made] of _instances) {
+		for (const known of made) {
+			const inst = known.made;
+			const field = inst.kind != TypeKind.GenericInstance ? "kind" : inst.typeExtra != base ? "typeExtra" : !sameTypeObjects(inst.typeChildren, known.args) ? "typeChildren" : "";
+			if (field != "") throw new Error(`internal: the shared generic instance '${inst.typeName}' had its ${field} written after it was made; an instance that is written is made of its final arguments`);
+		}
+	}
+}
+
+export function createGenericInstance(baseType: Type, typeArgs: Unowned<Type>[], name: string = ""): Type {
 	refuseTypeDuringEmission();
 	const innerBase = unwrapRefBase(baseType);
-	return holdType({
+	const typeName = name != "" ? name : innerBase != null ? innerBase.typeName : "";
+	const typeFlags = innerBase != null ? innerBase.typeFlags : 0 as BitSet<TypeFlag>;
+	const known = madeInstance(baseType, typeName, typeFlags, typeArgs);
+	if (known != null) return known;
+	const gi = holdType({
 		kind: TypeKind.GenericInstance,
-		typeName: innerBase != null ? innerBase.typeName : "",
+		typeName,
 		typeNames: [],
 		typeChildren: typeArgs,
 		typeReturn: null as unknown as Type,
 		typeExtra: baseType,
 		typeParamDefault: null,
-		typeFlags: innerBase != null ? innerBase.typeFlags : 0 as BitSet<TypeFlag>,
+		typeFlags,
 		typeValue: 0,
 		callConv: CallingConvention.CcDefault,
 		attachedOps: [],
 	});
+	shareInstance(gi);
+	return gi;
 }
 
 let _instantiatedBodies: int32 = 0;
@@ -2981,12 +3068,12 @@ function bodyWouldShareTheDeclaration(base: Readonly<Type | null>, names: string
 // stored in typeReturn for direct field access — no lazy substitution at access time.
 const _instancesBuilding: Type[] = [];
 
-function instanceBeingBuilt(gi: Type): Type | null {
+function instanceBeingBuilt(base: Type | null, args: readonly Unowned<Type>[]): Type | null {
 	for (const building of _instancesBuilding) {
-		if (building.typeExtra != gi.typeExtra || building.typeChildren.length != gi.typeChildren.length) continue;
+		if (building.typeExtra != base || building.typeChildren.length != args.length) continue;
 		let same = true;
-		for (let i = 0; i < gi.typeChildren.length; i += 1) {
-			if (typeKey(building.typeChildren[i]) != typeKey(gi.typeChildren[i])) same = false;
+		for (let i = 0; i < args.length; i += 1) {
+			if (typeKey(building.typeChildren[i]) != typeKey(args[i])) same = false;
 		}
 		if (same) return building;
 	}
@@ -5546,21 +5633,36 @@ function substitutedInstanceAll(t: Type, params: Type[], concretes: readonly Uno
 	// typeExtra intentionally NOT walked (walking it cost ~20× compile time).
 	const reused = reusedPastLimit(t);
 	if (reused != null) return reused;
+	const args: Unowned<Type>[] = [];
+	for (const arg of t.typeChildren) args.push(substituteAllParamsInner(arg, params, concretes, active));
+	const known = madeInstance(t.typeExtra, t.typeName, t.typeFlags, args);
+	if (known != null) {
+		noteSessionInstance(t, known);
+		const inProgress = _instancesBuilding.includes(known) || _substitutingTo.includes(known);
+		if (known.typeReturn == null && !inProgress && !_queryCachesReadOnly) instantiateGenericBody(known, genericParamsOf(known));
+		return known;
+	}
+	const building = instanceBeingBuilt(t.typeExtra, args);
+	if (building != null) {
+		noteSessionInstance(t, building);
+		return building;
+	}
 	const gi = copyTypeForSubst(t);
+	gi.typeChildren = args;
+	gi.typeReturn = null;
 	noteSessionInstance(t, gi);
-	substituteChildrenInPlaceAll(gi, params, concretes, active);
-	const building = instanceBeingBuilt(gi);
-	if (building != null) return building;
-	if (gi.typeReturn != null && typeVisitHas(active, gi.typeReturn)) {
+	shareInstance(gi);
+	const sourceBody = t.typeReturn;
+	if (sourceBody != null && typeVisitHas(active, sourceBody)) {
 		if (_queryCachesReadOnly) throw new Error(`internal: generic instance '${typeDisplayName(gi)}' would reach emission without its body`);
-		gi.typeReturn = null as unknown as Type;
 		instantiateGenericBody(gi, genericParamsOf(gi));
-	} else if (gi.typeReturn != null) {
+	} else if (sourceBody != null) {
 		_substitutingFrom.push(t);
 		_substitutingTo.push(gi);
-		setInstanceBody(gi, substituteAllParamsInner(gi.typeReturn, params, concretes, active));
+		const body = substituteAllParamsInner(sourceBody, params, concretes, active);
 		_substitutingFrom.pop();
 		_substitutingTo.pop();
+		setInstanceBody(gi, body);
 		nameInstanceBody(gi, t);
 	} else if (!_queryCachesReadOnly) {
 		instantiateGenericBody(gi, genericParamsOf(gi));
@@ -7909,4 +8011,40 @@ test "a shared type written after it was made is refused at the seal" {
 	shared.typeValue = 0;
 	assert refused.contains("written probe") && refused.contains("typeValue"), refused;
 	refuseWrittenSharedTypes();
+}
+
+test "a generic instance has one Type per generic and arguments while a graph is checked, and its own outside one" {
+	const param = createGenericParam("T");
+	const box = createStruct("InstanceProbe", ["item"], [param], false);
+	shareGenericInstances(true);
+	defer shareGenericInstances(false);
+	const ofInt = createGenericInstance(box, [int32Type()]);
+	assert createGenericInstance(box, [int32Type()]) == ofInt;
+	assert createGenericInstance(box, [stringType()]) != ofInt;
+	assert createGenericInstance(box, [int32Type()], "Renamed") != ofInt;
+	assert createGenericInstance(createStruct("InstanceProbe", ["item"], [param], false), [int32Type()]) != ofInt;
+	assert substituteParams(createGenericInstance(box, [param]), [param], [int32Type()]) == ofInt;
+	assert createPromise(int32Type()) == createPromise(int32Type());
+	assert createPromise(int32Type()) != createSpawnHandle(int32Type());
+	assert createResult(int32Type(), stringType()) == createResult(int32Type(), stringType());
+	assert createIterator(int32Type()) == createIterator(int32Type());
+	refuseWrittenInstances();
+	shareGenericInstances(false);
+	assert createGenericInstance(box, [int32Type()]) != ofInt;
+}
+
+test "a generic instance whose arguments were replaced is not handed out again, and is refused when the graph check ends" {
+	const box = createStruct("InstanceWrittenProbe", ["item"], [createGenericParam("T")], false);
+	shareGenericInstances(true);
+	defer shareGenericInstances(false);
+	const made = createGenericInstance(box, [int32Type()]);
+	made.typeChildren[0] = stringType();
+	assert createGenericInstance(box, [int32Type()]) != made;
+	let refused = "";
+	try {
+		refuseWrittenInstances();
+	} catch (e) {
+		refused = e.message;
+	}
+	assert refused.contains("InstanceWrittenProbe") && refused.contains("typeChildren"), refused;
 }

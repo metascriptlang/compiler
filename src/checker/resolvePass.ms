@@ -756,8 +756,7 @@ function genericInstanceOf(ctx: CheckerContext, sym: Symbol, genericParams: stri
 	const isRefBase = sym.symbolType.kind == TypeKind.Ref && refWrapsNominal(sym.symbolType);
 	let baseType = sym.symbolType;
 	if (isRefBase && baseType.typeReturn != null) baseType = baseType.typeReturn;
-	const gi = createGenericInstance(baseType, args);
-	gi.typeName = sym.name;
+	const gi = createGenericInstance(baseType, args, sym.name);
 	instantiateGenericBody(gi, genericParams);
 	callTypeInstanceHooks(gi, ctx, line, col);
 	const instance = isRefBase ? createRef(gi) : gi;
@@ -1605,8 +1604,7 @@ function resolveLayer(text: string, ctx: CheckerContext, line: int32, col: int32
 					const isRefBase = baseSym.symbolType.kind == TypeKind.Ref && refWrapsNominal(baseSym.symbolType);
 					let baseType = baseSym.symbolType;
 					if (isRefBase && baseType.typeReturn != null) baseType = baseType.typeReturn;
-					const gi1 = createGenericInstance(baseType, resolvedArgs);
-					gi1.typeName = baseSym.name;
+					const gi1 = createGenericInstance(baseType, resolvedArgs, baseSym.name);
 					instantiateGenericBody(gi1, genericParams);
 					return isRefBase ? createRef(gi1) : gi1;
 				}
