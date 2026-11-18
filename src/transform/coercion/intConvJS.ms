@@ -5,14 +5,14 @@
 // nodes into the operator that truncates, or the fraction survives the
 // conversion: `const x: int32 = f` emitted `3.9` on JS against `3` on C.
 
-import { Node, NodeKind, NodeFlag, TypeAssertionData, HiddenStdConvData, BinaryExprData, ExprStmtData, SourceLocation, Type, TypeKind, VariableDeclData } from "../../ast/node";
+import { Node, NodeKind, NodeFlag, TypeAssertionData, HiddenStdConvData, BinaryExprData, CallExprData, ExprStmtData, SourceLocation, Type, TypeKind, VariableDeclData } from "../../ast/node";
 import { TransformContext } from "../context";
 import { walkNode } from "../walker";
-import { makeBinary, makeCall, makeMember, makeNumber, jsGlobalRef, runtimeRef } from "../util";
+import { makeBinary, makeCall, makeMember, makeNumber, jsGlobalRef, runtimeRef, isRuntimeProcCall } from "../util";
 import { createPrimitive, isWideningInt64Conv, peelToRepr, distinctNumericBase } from "../../checker/types";
 import { readsUnionMember } from "./bigIntJS";
 import { is64Kind, isFloatKind, isNarrowIntKind } from "../numKinds";
-import { rangeCheckHelper, makeRangeCheckFor } from "../native/rangeCheckInject";
+import { rangeCheckHelper, makeRangeCheckFor, indexConvOf } from "../native/rangeCheckInject";
 import { parseInput, makeJsCtx, getStmts, firstExprKindAfter, castOf } from "../testUtil";
 import { checkProgramJs } from "../../checker/checkPass";
 
@@ -27,6 +27,12 @@ export function injectRangeChecksJS(program: Node, ctx: TransformContext): Node 
 }
 
 function checkConvRange(node: Node, ctx: TransformContext): Node {
+	const conv = node.kind == NodeKind.ArrayAccess ? indexConvOf(node) : null;
+	if (conv != null) {
+		const d = conv.data as HiddenStdConvData;
+		if (d.convExpr != null && isRuntimeProcCall(d.convExpr, "msCheckRangeI64")) d.convExpr = checkedSource((d.convExpr.data as CallExprData).arguments[0], d.convType, ctx, true);
+		return node;
+	}
 	if (node.kind == NodeKind.TypeAssertion) {
 		const d = node.data as TypeAssertionData;
 		if (d.asExpr == null || node.nodeType == null) return node;
@@ -41,8 +47,8 @@ function checkConvRange(node: Node, ctx: TransformContext): Node {
 	return node;
 }
 
-function checkedSource(expr: Node, dest: Type, ctx: TransformContext): Node {
-	const fnName = rangeCheckHelper(expr.nodeType, dest, ctx.rangeChecks);
+function checkedSource(expr: Node, dest: Type, ctx: TransformContext, index: boolean = false): Node {
+	const fnName = rangeCheckHelper(expr.nodeType, dest, ctx.rangeChecks, index);
 	if (fnName == "") return expr;
 	const call = makeRangeCheckFor(fnName, expr, dest, expr.location);
 	call.nodeType = expr.nodeType;

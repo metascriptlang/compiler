@@ -58,7 +58,7 @@ import { lowerCallHoist } from "./lowering/callHoist";
 import { lowerValueParamSnapshot } from "./lowering/valueParamSnapshot";
 import { liftDestructors } from "./lowering/destructorLifting";
 import { lowerUnownedStores } from "./native/unownedStoreLower";
-import { injectEnumRangeChecks } from "./native/rangeCheckInject";
+import { injectRaiserRangeChecks } from "./native/rangeCheckInject";
 import { lowerStringOps } from "./native/stringOpLower";
 import { lowerStringIndexReads } from "./lowering/stringIndexLower";
 import { lowerBigIntOps } from "./native/bigIntOpLower";
@@ -148,7 +148,7 @@ function lowerForRaiser(program: Node, ctx: TransformContext, placed: boolean, n
 	result = lowerGenerator(result, ctx);
 	result = lowerLambda(result, ctx);
 	result = guardModuleTdzRaiser(result, ctx);
-	result = injectEnumRangeChecks(result, ctx);
+	result = injectRaiserRangeChecks(result, ctx);
 	result = lowerUnionConversions(result, ctx);
 	result = lowerStringIndexReads(result, ctx);
 	if (placed) result = lowerCallHoist(result, ctx);

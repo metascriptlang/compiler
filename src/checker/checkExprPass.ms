@@ -3678,7 +3678,7 @@ function checkArrayAccess(ctx: CheckerContext, node: Node, expectedType: Type | 
 	reportConstIndexBound(ctx, arrType, d.index, node);
 	const idxType = d.index.nodeType;
 	// Implicit number → int64 cast for array index (C requires integer subscript)
-	if (idxType != null && idxType.kind == TypeKind.Number && d.index.kind != NodeKind.BinaryExpr) {
+	if (idxType != null && idxType.kind == TypeKind.Number && !isRangeIndex(d.index)) {
 		d.index = wrapInConv(d.index, createPrimitive(TypeKind.Int64));
 	}
 	const rangeIndex = isRangeIndex(d.index);

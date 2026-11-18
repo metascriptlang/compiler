@@ -6,20 +6,21 @@
 //   s[i]    on String  → charAt(s, i)        (C emits msStringArrayAccess already)
 // Range access s[a..b] (Span<char>, byte tier) is left alone.
 
-import { Node, NodeKind, MemberExprData, ArrayAccessData, BinaryExprData, TypeKind } from "../../ast/node";
+import { Node, NodeKind, MemberExprData, ArrayAccessData, BinaryExprData, HiddenStdConvData, TypeKind } from "../../ast/node";
 import { TransformContext } from "../context";
 import { walkNode } from "../walker";
 import { makeCall, makeMember, runtimeRef } from "../util";
-import { unwrapRef, peelTransparentInstance } from "../../checker/types";
+import { unwrapRef, peelTransparentInstance, peelToRepr, createPrimitive } from "../../checker/types";
+import { isFloatKind } from "../numKinds";
 
 export function lowerStringLengthJS(program: Node, ctx: TransformContext): Node {
-	walkNode(program, rewriteStringTsTier);
+	walkNode(program, (n: Node): Node => rewriteStringTsTier(n, ctx));
 	return program;
 }
 
-function rewriteStringTsTier(node: Node): Node {
+function rewriteStringTsTier(node: Node, ctx: TransformContext): Node {
 	if (node.kind == NodeKind.MemberExpr) return rewriteLength(node);
-	if (node.kind == NodeKind.ArrayAccess) return rewriteIndex(node);
+	if (node.kind == NodeKind.ArrayAccess) return rewriteIndex(node, ctx);
 	return node;
 }
 
@@ -39,7 +40,7 @@ function rewriteLength(node: Node): Node {
 	return result;
 }
 
-function rewriteIndex(node: Node): Node {
+function rewriteIndex(node: Node, ctx: TransformContext): Node {
 	const d = node.data as ArrayAccessData;
 	const objType = d.array.nodeType;
 	if (objType == null || objType.kind != TypeKind.String) return node;
@@ -47,7 +48,22 @@ function rewriteIndex(node: Node): Node {
 		const bd = d.index.data as BinaryExprData;
 		if (bd.operator == ".." || bd.operator == "...") return node;
 	}
-	const result = makeCall(runtimeRef("charAt", node.location), [d.array, d.index], node.location);
+	const result = makeCall(runtimeRef("charAt", node.location), [d.array, charIndex(d.index, ctx)], node.location);
 	result.nodeType = node.nodeType;
 	return result;
+}
+
+function charIndex(index: Node, ctx: TransformContext): Node {
+	if (index.kind != NodeKind.HiddenStdConv) return index;
+	const d = index.data as HiddenStdConvData;
+	const src = d.convExpr != null ? peelToRepr(d.convExpr.nodeType) : null;
+	if (src == null || !isFloatKind(src.kind)) return index;
+	if (ctx.rangeChecks) {
+		const whole = makeCall(runtimeRef("msCheckIndexI64", index.location), [d.convExpr], index.location);
+		whole.nodeType = d.convExpr.nodeType;
+		d.convExpr = whole;
+	}
+	d.convType = createPrimitive(TypeKind.Int32);
+	index.nodeType = d.convType;
+	return index;
 }

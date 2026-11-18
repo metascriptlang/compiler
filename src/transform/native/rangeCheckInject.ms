@@ -6,7 +6,7 @@
 // TypeAssertion nodes (`expr as Type`) where the target type is a narrow integer
 // get wrapped with a runtime range check call.
 
-import { Node, NodeKind, SourceLocation, TypeAssertionData, HiddenStdConvData, Type, TypeKind, ExprStmtData, VariableDeclData, CallExprData, BlockStmtData, DeclKind, Symbol } from "../../ast/node";
+import { Node, NodeKind, SourceLocation, TypeAssertionData, HiddenStdConvData, ArrayAccessData, Type, TypeKind, ExprStmtData, VariableDeclData, CallExprData, BlockStmtData, DeclKind, Symbol } from "../../ast/node";
 import { integerRank, isIntegerType, peelToRepr, enumOrdinalBounds, createPrimitive, distinctNumericBase } from "../../checker/types";
 import { TransformContext, freshTempSym } from "../context";
 import { walkNode } from "../walker";
@@ -23,15 +23,23 @@ import { checkProgram } from "../../checker/checkPass";
 
 export function injectRangeChecks(program: Node, ctx: TransformContext): Node {
 	const twins = new HashMap<Symbol, Symbol>();
-	if (ctx.rangeChecks) twinIntegerNumbers(program, ctx, twins);
-	walkNode(program, (n: Node): Node => { return rangeCheckVisitor(n, ctx, twins); });
+	const indexes = new HashSet<Node>();
+	if (ctx.rangeChecks) twinIntegerNumbers(program, ctx, twins, indexes);
+	walkNode(program, (n: Node): Node => { return rangeCheckVisitor(n, ctx, twins, indexes); });
 	return program;
+}
+
+export function indexConvOf(access: Node): Node | null {
+	const index = (access.data as ArrayAccessData).index;
+	return index.kind == NodeKind.HiddenStdConv ? index : null;
 }
 
 // A const number converted from an integer keeps that integer in a const of its own, so a range check of the
 // number tests the integer and never converts back from a double.
-function twinIntegerNumbers(program: Node, ctx: TransformContext, twins: HashMap<Symbol, Symbol>): void {
+function twinIntegerNumbers(program: Node, ctx: TransformContext, twins: HashMap<Symbol, Symbol>, indexes: HashSet<Node>): void {
 	walkNode(program, (n: Node): Node => {
+		const conv = n.kind == NodeKind.ArrayAccess ? indexConvOf(n) : null;
+		if (conv != null) indexes.add(conv);
 		if (n.kind != NodeKind.BlockStmt) return n;
 		const d = n.data as BlockStmtData;
 		const out: Node[] = [];
@@ -119,9 +127,17 @@ function exactCheckName(fnName: string): string {
 	};
 }
 
-export function injectEnumRangeChecks(program: Node, ctx: TransformContext): Node {
+export function injectRaiserRangeChecks(program: Node, ctx: TransformContext): Node {
 	walkNode(program, (n: Node): Node => {
-		if (n.kind == NodeKind.TypeAssertion) {
+		const conv = n.kind == NodeKind.ArrayAccess && ctx.rangeChecks ? indexConvOf(n) : null;
+		if (conv != null) {
+			const d = conv.data as HiddenStdConvData;
+			if (d.convExpr != null && d.convType != null && isFloatSource(d.convExpr.nodeType)) {
+				const call = makeCall(runtimeRef("msCheckIndexI64", conv.location), [d.convExpr], conv.location);
+				call.nodeType = d.convType;
+				d.convExpr = call;
+			}
+		} else if (n.kind == NodeKind.TypeAssertion) {
 			const d = n.data as TypeAssertionData;
 			if (n.nodeType != null && n.nodeType.kind == TypeKind.Enum && d.asExpr != null) d.asExpr = checkedEnumSource(ctx, d.asExpr, n.nodeType, true);
 		} else if (n.kind == NodeKind.HiddenStdConv) {
@@ -217,7 +233,7 @@ function int64CheckFor(src: Type | null): string {
 }
 
 function isInt64Check(fnName: string): boolean {
-	return fnName == "msCheckRangeI64" || fnName == "msCheckRangeI64FromU64" || fnName == "msCheckRangeU64";
+	return fnName == "msCheckRangeI64" || fnName == "msCheckIndexI64" || fnName == "msCheckRangeI64FromU64" || fnName == "msCheckRangeU64";
 }
 
 function enumCovers(src: Type | null, dest: Type): boolean {
@@ -232,10 +248,10 @@ function enumCovers(src: Type | null, dest: Type): boolean {
 	return !isIntegerType(s) && s.kind != TypeKind.Number && s.kind != TypeKind.Float64 && s.kind != TypeKind.Float32;
 }
 
-export function rangeCheckHelper(src: Type | null, dest: Type, rangeChecks: boolean): string {
+export function rangeCheckHelper(src: Type | null, dest: Type, rangeChecks: boolean, index: boolean = false): string {
 	if (!rangeChecks) return "";
 	if (dest.kind == TypeKind.Enum) return dest.typeNames.length == 0 || enumCovers(src, dest) ? "" : "msCheckRangeI32";
-	if (dest.kind == TypeKind.Int64) return int64CheckFor(src);
+	if (dest.kind == TypeKind.Int64) return index && isFloatSource(src) ? "msCheckIndexI64" : int64CheckFor(src);
 	if (dest.kind == TypeKind.Uint64) return isFloatSource(src) ? "msCheckRangeU64" : "";
 	if (dest.kind == TypeKind.Char) return isNumericSource(src) && !destCovers(src, dest) ? "msCheckRangeU8" : "";
 	const fnName = getRangeCheckForTypeKind(dest.kind);
@@ -266,11 +282,12 @@ function checkedConv(
 	dest: Type,
 	node: Node,
 	twins: HashMap<Symbol, Symbol>,
+	index: boolean = false,
 ): Node {
-	const fnName = rangeCheckHelper(src, dest, ctx.rangeChecks);
+	const fnName = rangeCheckHelper(src, dest, ctx.rangeChecks, index);
 	if (fnName == "") return node;
 	const twin = expr != null && expr.kind == NodeKind.Identifier && expr.resolvedSym != null && twins.has(expr.resolvedSym) ? twins.get(expr.resolvedSym)! : null;
-	if (twin != null && fnName == "msCheckRangeI64") {
+	if (twin != null && (fnName == "msCheckRangeI64" || fnName == "msCheckIndexI64")) {
 		const exact = makeCall(runtimeRef("msExactI64", node.location), [makeIdentResolved(twin, node.location)], node.location);
 		exact.nodeType = dest;
 		return exact;
@@ -296,7 +313,7 @@ function checkedDistinctSource(ctx: TransformContext, expr: Node, base: Type, tw
 	return checked;
 }
 
-function rangeCheckVisitor(node: Node, ctx: TransformContext, twins: HashMap<Symbol, Symbol>): Node {
+function rangeCheckVisitor(node: Node, ctx: TransformContext, twins: HashMap<Symbol, Symbol>, indexes: HashSet<Node>): Node {
 	if (node.kind == NodeKind.TypeAssertion) {
 		const d = node.data as TypeAssertionData;
 		const src = d.asExpr != null ? d.asExpr.nodeType : null;
@@ -320,7 +337,7 @@ function rangeCheckVisitor(node: Node, ctx: TransformContext, twins: HashMap<Sym
 			d.convExpr = checkedEnumSource(ctx, d.convExpr, d.convType);
 			return node;
 		}
-		return checkedConv(ctx, d.convExpr, src, d.convType, node, twins);
+		return checkedConv(ctx, d.convExpr, src, d.convType, node, twins, indexes.has(node));
 	}
 	return node;
 }

@@ -25,7 +25,7 @@ test "E2E C: a const number of an int32 indexes and narrows through its integer"
 	assert c.contains("msExactI64(") && c.contains("msCheckRangeExactI8("), c.slice(0, 400);
 }
 
-test "E2E C: a const number a closure reads, a let and a number from a float keep the double check" {
+test "E2E C: a const number a closure reads, a let and a number from a float keep the double index check" {
 	const cases: string[] = [
 		"function f(xs: int32[], n: int32): int32 { const k: number = n; const g = (): int32 => xs[k]; return g(); }",
 		"function f(xs: int32[], n: int32): int32 { let k: number = n; k = k + 0.5; return xs[k]; }",
@@ -34,7 +34,7 @@ test "E2E C: a const number a closure reads, a let and a number from a float kee
 	for (const src of cases) {
 		const c = built("double", src);
 		assert !c.startsWith("error:"), c.slice(0, 400);
-		assert c.contains("msCheckRangeI64("), src;
+		assert c.contains("msCheckIndexI64("), src;
 		assert !c.contains("msExactI64("), src;
 	}
 }
