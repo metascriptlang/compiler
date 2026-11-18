@@ -179,6 +179,7 @@ import "./raiserTryFallsIntoFinally";
 import "./raiserClassIdentityBranches";
 import "./raiserLogicalValueBranches";
 import "./raiserReturnLeavesTries";
+import "./raiserScopeTryFollowsInferredRaises";
 import "./raiserRequiredField";
 import "./raiserRuntimeLayout";
 import "./raiserSpliceMovesElements";

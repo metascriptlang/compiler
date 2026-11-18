@@ -430,3 +430,36 @@ test "raiseChecks: unwinding clears the error flag around a release only when th
 	assert hooked.contains("msErr = MS_FALSE;"), hooked;
 	assert !silent.contains("msErr = MS_FALSE;"), silent;
 }
+
+const HELD_NEW_SRC = `
+class Held { v: int32 = 1; }
+function onDestroy(this h: Held): void { console.log("d"); }
+class Picky { v: int32; constructor(v: int32) { if (v > 5) throw new Error("big"); this.v = v; } }
+function onDestroy(this p: Picky): void { console.log("p"); }
+function same(n: int32): int32 { return n; }
+let seen: int32 = 0;
+function holdsQuietNew(n: int32): void {
+	const h = new Held();
+	seen = same(n) == 1 ? h.v : n;
+}
+function holdsRaisingNew(n: int32): void {
+	const p = new Picky(n);
+	seen = same(n) == 1 ? p.v : n;
+}
+holdsQuietNew(1);
+holdsRaisingNew(2);
+console.log(String(seen));
+`;
+
+test "raiseChecks: a scope holding an object whose constructor and calls cannot raise gets no unwinding scaffold" {
+	const result = compileToC(HELD_NEW_SRC);
+	assert result.ok, result.error;
+	const quiet = functionBody(result.value, "holdsQuietNew");
+	assert quiet != "" && !quiet.contains("msErr"), quiet;
+}
+
+test "raiseChecks: a scope holding an object whose constructor raises keeps its unwinding scaffold" {
+	const result = compileToC(HELD_NEW_SRC);
+	assert result.ok, result.error;
+	assert functionBody(result.value, "holdsRaisingNew").contains("msErr"), functionBody(result.value, "holdsRaisingNew");
+}
