@@ -479,6 +479,16 @@ plain build takes 34 to 38 s and prints `link restored`. Not verified: where the
 spends those seconds, and the same table on macOS and Windows, with LTO, or on a host with other
 work.
 
+Two builds of the compiler at once in one tree, into one output path, need no lock between them.
+Measured 2026-11-19 on rtx with other jobs on the host (load 9 to 43), tree `b7a25e3d8202`, three
+pairs from an empty cache and three pairs after a one-line edit, plain and through the graph: all
+24 builds exit 0, the output of every pair runs, and the store keeps no scratch directory. The two
+builders of a pair share no work: through the graph each took 49 to 52 s from an empty store where
+one alone took 53 s, so a pair costs the CPU of two builds, and a lock would only have the second
+wait those seconds and then reuse the first's output. None is built, because no failure is left
+for one to prevent and `std/fs` has no file lock. Not verified: macOS and Windows, more than two
+builders at once, and a pair with one builder killed midway.
+
 ### Recompiler's gate lanes as nodes
 
 Recompiler's root `build.ms` declares one log-producing node per land-gate lane (`lanes`, selected
