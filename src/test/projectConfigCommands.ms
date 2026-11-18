@@ -741,6 +741,41 @@ record("build --list shows a typed option's fallback", "-Dshards=…  how many r
 const grouped = [run(typed, ["build", "--colors=off", "say"]), run(typed, ["build", "--colors=off", "group"])];
 record("a step with make configures again, one without runs from the cached graph", "evaluated|cached", grouped.map(evaluated).join("|"));
 
+const chosen = `${root}/chosen`;
+ensureDir(`${chosen}/src`);
+const chosenBuild = (defines: string): string => [
+	"import { step, option, enumOption, executable, runArtifact, path } from \"std/build\";",
+	"enum Mode { Fast, Careful = 5, Slow }",
+	"const mode = enumOption<Mode>(\"mode\", \"how to run\", Mode.Careful);",
+	"const tags: string[] = option(\"tag\", \"what to tag\", [\"plain\"]);",
+	"export const say = step({ description: \"say\", make: (): void => { console.log(`${mode == Mode.Slow ? \"slow\" : mode == Mode.Careful ? \"careful\" : \"fast\"} ${mode as int32} ${tags.join(\"+\")}`); } });",
+	`const app = executable({ entry: path("src/main.ms"), defines: ${defines} });`,
+	"export const told = runArtifact(app);",
+	"told.captureStdOut();",
+	"",
+].join("\n");
+put(`${chosen}/build.ms`, chosenBuild("[\"tier=3\", \"fast\"]"));
+put(`${chosen}/src/main.ms`, [
+	"import { define } from \"std/meta\";",
+	"const tier = @comptime { return define(\"tier\"); };",
+	"let speed = \"slow\";",
+	"when (fast) {",
+	"	speed = \"fast\";",
+	"}",
+	`console.log(\`\${speed} \${tier} ${chosen}\`);`,
+	"",
+].join("\n"));
+record("an enum option and a list option have their fallbacks", "careful 5 plain", lastLine(run(chosen, ["build", "--colors=off", "say"])));
+record("-D names an enum member, and -D given twice makes a list", "slow 6 a+b", lastLine(run(chosen, ["build", "--colors=off", "-Dmode=Slow", "-Dtag=a", "-Dtag=b", "say"])));
+const chosenError = (args: string[]): string => errorLine(run(chosen, ["build", "--colors=off"].concat(args))).split("unhandled exception: ").pop().split("\n")[0];
+record("an enum option given another name stops configure and names the members", "mode: 'Quick' is not one of Fast, Careful, Slow", chosenError(["-Dmode=Quick", "say"]));
+record("an option that takes one value stops configure when given twice", "mode: given 2 times, and it takes one value", chosenError(["-Dmode=Fast", "-Dmode=Slow", "say"]));
+record("build --list shows an enum option's members and how a list is given", "-Dmode=…  how to run (Fast, Careful, Slow; default Careful)|-Dtag=…  what to tag (one -Dtag= for each; default plain)",
+	run(chosen, ["build", "--colors=off", "--list"]).split("\n").filter((l: string): boolean => l.startsWith("-D")).join("|"));
+const toldFirst = storedStdout(run(chosen, ["build", "--colors=off", "told"]));
+put(`${chosen}/build.ms`, chosenBuild("[\"tier=4\"]"));
+record("the defines of an executable reach its program, and other defines build it again", `fast 3 ${chosen}|slow 4 ${chosen}`, `${toldFirst}|${storedStdout(run(chosen, ["build", "--colors=off", "told"]))}`);
+
 let failures = 0;
 console.log(`root ${root}`);
 for (const r of results) {
