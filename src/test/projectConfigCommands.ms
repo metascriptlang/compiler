@@ -361,6 +361,60 @@ const silent = run(checks, ["build", "--colors=off", "silent"]);
 record("expectStdErrMatch fails when stderr lacks the text", "expected to find in stderr: loud",
 	silent.includes("========= expected to find in stderr: =========\nloud\n") && silent.includes("========= but stderr does not contain it: =====\nquiet") ? "expected to find in stderr: loud" : silent);
 
+const fed = `${root}/fed`;
+ensureDir(`${fed}/scratch/deep`);
+put(`${fed}/scratch/deep/left.txt`, "left\n");
+put(`${fed}/words.txt`, "from a file\n");
+put(`${fed}/fixed.txt`, "fixed\n");
+put(`${fed}/build.ms`, [
+	"import { systemCommand, checkFile, fail, removeDirTree, path } from \"std/build\";",
+	"export const typed = systemCommand([\"cat\"]);",
+	"typed.setStdIn(\"typed in\\n\");",
+	"typed.captureStdOut();",
+	"export const piped = systemCommand([\"cat\"]);",
+	"piped.setStdIn(path(\"words.txt\"));",
+	"piped.captureStdOut();",
+	"export const complained = systemCommand([\"sh\", \"-c\", \"echo kept; echo aside >&2\"]);",
+	"const aside = complained.captureStdErr();",
+	"export const bare = systemCommand([\"sh\", \"-c\", \"echo ${HOME:-none} ${DROPPED:-none} ${ONLY:-none}\"]);",
+	"bare.setEnvironmentVariable(\"DROPPED\", \"x\");",
+	"bare.clearEnvironment();",
+	"bare.setEnvironmentVariable(\"ONLY\", \"one\");",
+	"bare.captureStdOut();",
+	"export const found = checkFile(aside, { expectedMatches: [\"aside\"] });",
+	"export const exact = checkFile(path(\"fixed.txt\"), { expectedExact: \"fixed\\n\" });",
+	"export const lacking = checkFile(aside, { expectedMatches: [\"absent\"] });",
+	"export const differs = checkFile(path(\"fixed.txt\"), { expectedExact: \"other\\n\" });",
+	"export const stop = fail(\"not on this platform\");",
+	"export const cleared = removeDirTree(path(\"scratch\"));",
+	"",
+].join("\n"));
+
+function storedFile(out: string, name: string): string {
+	const text = readFile(`${out.split(" → ").pop()}/${name}`);
+	return text.ok ? text.value.trim() : `unreadable ${out}`;
+}
+
+record("setStdIn gives a command the bytes it names", "typed in", storedStdout(run(fed, ["build", "--colors=off", "typed"])));
+const pipedFirst = storedStdout(run(fed, ["build", "--colors=off", "piped"]));
+put(`${fed}/words.txt`, "from a changed file\n");
+record("setStdIn gives a command a file's contents and runs it again when the file changes", "from a file|from a changed file", `${pipedFirst}|${storedStdout(run(fed, ["build", "--colors=off", "piped"]))}`);
+const complained = run(fed, ["build", "--colors=off", "complained"]);
+record("captureStdErr keeps stderr as a file and leaves stdout printed", "aside|kept", `${storedFile(complained, "stderr")}|${complained.split("\n")[0]}`);
+record("clearEnvironment leaves a command only the variables set after it", "none none one", storedStdout(run(fed, ["build", "--colors=off", "bare"])));
+record("checkFile passes when a command's output contains the text", "passed", passes(run(fed, ["build", "--colors=off", "found"])));
+record("checkFile passes on the exact bytes of a source file", "passed", passes(run(fed, ["build", "--colors=off", "exact"])));
+const lacking = run(fed, ["build", "--colors=off", "lacking"]);
+record("checkFile fails when the file lacks the text and shows both", "expected to find: absent, file has: aside",
+	lacking.includes("========= expected to find: ===================\nabsent\n") && lacking.includes("========= but file does not contain it: =======\naside") ? "expected to find: absent, file has: aside" : lacking);
+const differs = run(fed, ["build", "--colors=off", "differs"]);
+record("checkFile fails on other bytes and names the file", "expected: other, found: fixed, from fixed.txt",
+	differs.includes("========= expected: =====================\nother\n") && differs.includes("========= but found: ====================\nfixed\n") && differs.includes(`========= from the following file: ======\n${fed}/fixed.txt`) ? "expected: other, found: fixed, from fixed.txt" : differs);
+record("fail stops the build with its message", "stop: unhandled exception: not on this platform", errorLine(run(fed, ["build", "--colors=off", "stop"])));
+run(fed, ["build", "--colors=off", "cleared"]);
+record("removeDirTree deletes a directory and everything under it", "gone", exists(`${fed}/scratch`) ? "still there" : "gone");
+record("removeDirTree passes when the directory is already gone", "passed", passes(run(fed, ["build", "--colors=off", "cleared"])));
+
 const staged = `${root}/staged`;
 ensureDir(`${staged}/src`);
 put(`${staged}/src/main.ms`, "console.log(1);\n");
