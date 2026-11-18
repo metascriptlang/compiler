@@ -4,6 +4,7 @@ import { checkSource } from "../../test/handoff/helpers";
 import { BoundaryKind } from "./boundaryKinds";
 import { BoundaryCallback, BoundaryFunction, BoundaryMode, Manifest, MemberAccess, copiesArgsIn, manifestFor } from "./manifest";
 import { jsBindings } from "./jsSide";
+import { JsCall } from "./jsCalls";
 import { wasmEntrySource } from "./wasmSide";
 import { ensureDir, writeFile } from "std/fs";
 import { execFileResult } from "std/process";
@@ -942,4 +943,40 @@ test "js side: a checked ref or out parameter is tested as a cell, then by its v
 	assert code.includes("\t__msbCell(a0, \"ref int32 | null as [object, key]\", \"maybe\", \"parameter 'n'\");\n\tif (a0[0][a0[1]] != null) __msbInt(a0[0][a0[1]], ");
 	const p = modeBindings(["bump"], true).prelude;
 	assert checkGlueBody(p, "__msbCell").startsWith("function __msbCell(v, t, f, p) {\n\tif (!Array.isArray(v) || v.length !== 2 || typeof v[0] !== \"object\" || v[0] === null) throw __msbBad(f, p, t, v);\n");
+}
+
+function jsCallOf(name: string, native: string): JsCall {
+	const callback: BoundaryCallback = {
+		params: [BoundaryKind.F64, BoundaryKind.String],
+		nullables: [false, false],
+		elements: [BoundaryKind.Void, BoundaryKind.Void],
+		modes: [BoundaryMode.Copied, BoundaryMode.Copied],
+		enums: [null, null],
+		result: BoundaryKind.I32,
+		resultEnum: null,
+		signature: "i_ds",
+	};
+	return { modulePath: "/p/calc.ms", name, exported: false, native, callback };
+}
+
+test "a JS function wasm calls: a fixed slot the prelude fills, behind a wasm function that rethrows its throw" {
+	const call = jsCallOf("jsMeasure", "measure(#, #)");
+	const m = manifestFrom(KEPT, ["sum"]);
+	const b = jsBindings(m, "./app.wasm.mjs", (f) => "bundled_" + f.name, { checked: (name) => false, jsCalls: [call], jsCallsChecked: true });
+	assert b.prelude.includes("__msb.push((x0, x1, x2) => __msbInt(((a0, a1) => (measure(a0, a1)))(x0, __msbDec(x1, x2)), \"number\",");
+	assert b.prelude.includes("\"jsMeasure\", \"result\"));\nconst __msbMod = await");
+	assert b.prelude.includes("throw new Error(s < 1 ? (\"a kept callback was called while '\" + this.span");
+	assert b.prelude.includes("function __msbInt(");
+	assert b.modules[0].code.includes("__msb.span = \"sum\";");
+	const unchecked = jsBindings(m, "./app.wasm.mjs", (f) => "bundled_" + f.name, { checked: (name) => false, jsCalls: [call] });
+	assert unchecked.prelude.includes("__msb.push((x0, x1, x2) => ((a0, a1) => (measure(a0, a1)))(x0, __msbDec(x1, x2)));");
+	const e = wasmEntrySource(m.functions, (p: string) => "./calc", [call.callback]);
+	assert e.jsCalls.includes("export function msbJs0(a0: float64, a1: string): int32 { const w = msb_cb_i_ds(0, a0, msbStrPtr(a1), a1.asBytes().length); msbCheck(); return w; }");
+	assert e.jsCalls.includes('@exportName("msb_fail")');
+	assert !e.source.includes("msb_fail") && !e.source.includes("msbCheck");
+	assert e.jsLibrary.includes("\tmsb_cb_i_ds: (id, a0, a1p, a1l) =>");
+	assert e.exportedFunctions.includes("_msb_fail") && e.exportedFunctions.includes("_malloc");
+	const beside = wasmEntrySource(manifestOf(["evaluate"]).functions, (p: string) => "./calc", [call.callback]);
+	assert beside.source.includes('import { msbCheck } from "./msbJsCalls";') && !beside.source.includes("msb_fail");
+	assert wasmEntrySource(m.functions, (p: string) => "./calc").jsCalls == "";
 }

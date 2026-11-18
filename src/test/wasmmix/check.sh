@@ -11,6 +11,7 @@ UNITS=(
 	src/compiler/wasmBoundary/wasmSideTest.ms
 	src/compiler/wasmBoundary/wireKindsTest.ms
 	src/compiler/wasmBoundary/placementBuild.ms
+	src/compiler/wasmBoundary/jsCalls.ms
 	src/test/js/wasmPlacement.ms
 	src/test/js/wasmRefusals.ms
 	src/test/wasmmix/spec.ms
