@@ -649,6 +649,7 @@ export function applyArgs(opts: CliOptions, args: string[], argStart: int32): Re
 			opts.graphJobs = parseIntStr(arg.slice(2, arg.length));
 			if (opts.graphJobs < 1 || `${opts.graphJobs}` != arg.slice(2, arg.length)) return Result.err(`${arg}: -j takes a whole number of processes, at least 1`);
 		} else if (arg.startsWith("-D") && arg.length > 2) {
+			if (arg.includes("\n")) return Result.err(`-D${arg.slice(2, arg.length).split("=")[0]}: a value takes no line break, since a line break separates the values of an option given more than once`);
 			opts.graphOptions.push(arg.includes("=") ? arg.slice(2, arg.length) : `${arg.slice(2, arg.length)}=true`);
 		} else if (arg == "--colors=on") {
 			setColorEnabled(true);

@@ -207,6 +207,7 @@ function runCompile(x: Execution, n: GraphNode, staticLib: boolean): Job | null 
 	for (const flag of targetFlags(n)) args.push(flag);
 	if (n.lto >= 0) args.push(`--lto=${["off", "full", "thin"][n.lto]}`);
 	if (staticLib) args.push("--app=staticlib");
+	for (const d of n.defines) args.push(`-d:${d}`);
 	for (const libId of n.link) args.push(`--passL=${x.outputs.get(libId)!}`);
 	const compiler = n.compiler >= 0 ? x.outputs.get(n.compiler)! : execPath;
 	if (x.dryRun) {

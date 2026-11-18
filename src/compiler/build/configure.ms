@@ -70,6 +70,7 @@ export interface GraphNode {
 	link: int32[];
 	lto: int32;
 	compiler: int32;
+	defines: string[];
 	argv: GraphArg[];
 	cwd: GraphPath | null;
 	inputs: GraphPath[];
@@ -121,7 +122,7 @@ interface GlobListing {
 	listing: string;
 }
 
-const CONFIGURE_FORMAT = "cfg10";
+const CONFIGURE_FORMAT = "cfg11";
 
 export interface GraphOption {
 	name: string;
@@ -186,7 +187,8 @@ function optionsGiven(opts: CliOptions): HashMap<string, string> {
 	const given = new HashMap<string, string>();
 	for (const o of opts.graphOptions) {
 		const at = o.indexOf("=", 0);
-		given.set(o.slice(0, at), o.slice(at + 1, o.length));
+		const earlier = given.get(o.slice(0, at));
+		given.set(o.slice(0, at), `${earlier == null ? "" : `${earlier}\n`}${o.slice(at + 1, o.length)}`);
 	}
 	const defaults = newCliOptions();
 	const implied = (name: string, value: string): void => { if (!given.has(name)) given.set(name, value); };
@@ -256,7 +258,7 @@ function shapeOf(n: GraphNode): string {
 	s = `${s}|${pathShape(n.cwd, n.id)}`;
 	for (const p of n.inputs) s = `${s}|in:${pathShape(p, n.id)}`;
 	for (const f of n.files) s = `${s}|file:${f.sub}:${hashContent(f.bytes)}:${pathShape(f.from, n.id)}:${pathShape(f.dest, n.id)}`;
-	return `${s}|${n.env.map((e: GraphEnv): string => `${e.name}=${e.value}:${pathShape(e.path, n.id)}`).join(",")}|${n.stdout}|${n.stderr}|${n.stdinBytes == null ? "-" : hashContent(n.stdinBytes)}|${pathShape(n.stdin, n.id)}|${n.clearEnv}|${n.sideEffects}|${n.expectExit}|${n.checks.map((c: GraphCheck): string => `${c.stderr}:${c.exact}:${hashContent(c.text)}`).join(",")}|${n.artifact}|${n.dest}`;
+	return `${s}|${n.env.map((e: GraphEnv): string => `${e.name}=${e.value}:${pathShape(e.path, n.id)}`).join(",")}|${n.stdout}|${n.stderr}|${n.stdinBytes == null ? "-" : hashContent(n.stdinBytes)}|${pathShape(n.stdin, n.id)}|${n.clearEnv}|${n.sideEffects}|${n.expectExit}|${n.checks.map((c: GraphCheck): string => `${c.stderr}:${c.exact}:${hashContent(c.text)}`).join(",")}|${n.artifact}|${n.dest}|${n.defines.join(",")}`;
 }
 
 // A node with the shape of one read before becomes that node, so a dependency's build function called
@@ -304,7 +306,7 @@ function readNode(r: Reader, v: RaiserHostValue): int32 {
 	r.seen.push(id);
 	const node: GraphNode = {
 		id, kind: v.field("kind").text(), name: "", description: v.field("description").text(), deps: [],
-		entry: null, from: null, os: "", cpu: "", abi: "", optimize: 0, linkage: 0, link: [], lto: -1, compiler: -1,
+		entry: null, from: null, os: "", cpu: "", abi: "", optimize: 0, linkage: 0, link: [], lto: -1, compiler: -1, defines: [],
 		argv: [], cwd: null, inputs: [], env: [], stdout: false, stderr: false, stdinBytes: null, stdin: null, clearEnv: false, sideEffects: false, expectExit: -1, checks: [], artifact: -1, dest: "", files: [],
 		maxRss: unboxFloat(v.field("maxRss").root), timeout: 0, hasMake: false,
 	};
@@ -326,6 +328,8 @@ function readNode(r: Reader, v: RaiserHostValue): int32 {
 		node.cpu = target.field("cpu").text();
 		node.abi = target.field("abi").text();
 		node.optimize = intOf(v.field("optimize"));
+		const defines = v.field("defines");
+		for (let i = 0; i < defines.length(); i += 1) node.defines.push(defines.at(i).text());
 	}
 	if (node.kind == "executable") {
 		const link = v.field("link");

@@ -109,6 +109,7 @@ export class Library extends BuildNode {
 	from: LazyPath | null;
 	target: Target;
 	optimize: Optimize;
+	defines: string[];
 	constructor(linkage: Linkage, entry: LazyPath | null, from: LazyPath | null, target: Target, optimize: Optimize) {
 		super("library", "");
 		this.linkage = linkage;
@@ -116,6 +117,7 @@ export class Library extends BuildNode {
 		this.from = from;
 		this.target = target;
 		this.optimize = optimize;
+		this.defines = [];
 		if (entry != null) dependOn(this, entry);
 		if (from != null) dependOn(this, from);
 	}
@@ -128,6 +130,7 @@ export class Executable extends BuildNode {
 	link: Library[];
 	lto: LtoMode | null;
 	compiler: Executable | null;
+	defines: string[];
 	constructor(entry: LazyPath, target: Target, optimize: Optimize, link: Library[], lto: LtoMode | null, compiler: Executable | null) {
 		super("executable", "");
 		this.entry = entry;
@@ -136,6 +139,7 @@ export class Executable extends BuildNode {
 		this.link = link;
 		this.lto = lto;
 		this.compiler = compiler;
+		this.defines = [];
 		dependOn(this, entry);
 		for (const lib of link) {
 			if (!this.deps.includes(lib)) this.deps.push(lib);
@@ -213,9 +217,16 @@ export function mscExe(): string {
 
 extern function msBuildOption(name: string, description: string): string;
 
-function given(name: string, description: string): string | null {
+function givenEach(name: string, description: string): string[] | null {
 	const text = msBuildOption(name, description);
-	return text == "" ? null : text.slice(1, text.length);
+	return text == "" ? null : text.slice(1, text.length).split("\n");
+}
+
+function given(name: string, description: string): string | null {
+	const each = givenEach(name, description);
+	if (each == null) return null;
+	if (each.length > 1) throw new Error(`${name}: given ${each.length} times, and it takes one value`);
+	return each[0];
 }
 
 // `msc build -Dname=value`; a bare `-Dname` gives "true". Null when the command line does not name it.
@@ -240,6 +251,40 @@ export function option(name: string, description: string, fallback: boolean): bo
 	if (text == null) return fallback;
 	if (text != "true" && text != "false") throw new Error(`${name}: '${text}' is not true or false`);
 	return text == "true";
+}
+
+export function option(name: string, description: string, fallback: string[]): string[] {
+	return givenEach(name, `${description} (one -D${name}= for each; default ${fallback.length == 0 ? "none" : fallback.join(", ")})`) ?? fallback;
+}
+
+export function enumOptionFrom(name: string, description: string, fallback: int32, values: int32[], names: string[]): int32 {
+	const text = given(name, `${description} (${names.join(", ")}; default ${names[values.indexOf(fallback)]})`);
+	if (text == null) return fallback;
+	const at = names.indexOf(text);
+	if (at < 0) throw new Error(`${name}: '${text}' is not one of ${names.join(", ")}`);
+	return values[at];
+}
+
+export macro enumOption(name: Node, description: Node, fallback: Node): Node {
+	const choices = getTypeArg();
+	if (choices.kind != NodeKind.EnumDecl) error("enumOption<E>(name, description, fallback): E must be an enum", choices);
+	const values: Node[] = [];
+	const names: Node[] = [];
+	for (let i = 0; i < choices.enumMembers.length; i += 1) {
+		const value: number = choices.enumValues.length == choices.enumMembers.length ? choices.enumValues[i] : i;
+		values.push({ kind: NodeKind.NumberLiteral, line: name.line, column: name.column, value: value as int64, isFloat: false, intVal: value as int64, outOfRangeText: "", isBitPattern: false });
+		names.push({ kind: NodeKind.StringLiteral, line: name.line, column: name.column, value: choices.enumMembers[i] });
+	}
+	const chosen: Node = {
+		kind: NodeKind.CallExpr, line: name.line, column: name.column, callee: bindSym("enumOptionFrom"), isDirectCall: false, resolvedOverloadIdx: -1,
+		arguments: [
+			name, description,
+			{ kind: NodeKind.TypeAssertion, line: name.line, column: name.column, asExpr: fallback, asType: "int32" },
+			{ kind: NodeKind.ArrayLiteral, line: name.line, column: name.column, elements: values },
+			{ kind: NodeKind.ArrayLiteral, line: name.line, column: name.column, elements: names },
+		],
+	};
+	return { kind: NodeKind.TypeAssertion, line: name.line, column: name.column, asExpr: chosen, asType: choices.enumName };
 }
 
 // `-Doptimize=Debug|ReleaseSafe|ReleaseFast`, or `--release` / `--danger`; Debug otherwise.
@@ -268,11 +313,13 @@ export interface ExecutableOptions {
 	lto?: LtoMode;
 	compiler?: Executable;
 	maxRss?: number;
+	defines?: string[];
 }
 
 export function executable(o: ExecutableOptions): Executable {
 	const made = new Executable(o.entry, o.target ?? host(), o.optimize ?? Optimize.Debug, o.link ?? [], o.lto ?? null, o.compiler ?? null);
 	made.maxRss = o.maxRss ?? 0;
+	made.defines = o.defines ?? [];
 	return made;
 }
 
@@ -282,13 +329,16 @@ export interface LibraryOptions {
 	from?: LazyPath;
 	target?: Target;
 	optimize?: Optimize;
+	defines?: string[];
 }
 
 export function library(o: LibraryOptions): Library {
 	const entry = o.entry ?? null;
 	const from = o.from ?? null;
 	if ((entry == null) == (from == null)) throw new Error("library() takes exactly one of entry (a MetaScript module to compile) or from (a built file)");
-	return new Library(o.linkage, entry, from, o.target ?? host(), o.optimize ?? Optimize.Debug);
+	const made = new Library(o.linkage, entry, from, o.target ?? host(), o.optimize ?? Optimize.Debug);
+	made.defines = o.defines ?? [];
+	return made;
 }
 
 export type Arg = string | LazyPath | Executable;
