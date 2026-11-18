@@ -374,7 +374,7 @@ put(`${fed}/build.ms`, [
 	"export const piped = systemCommand([\"cat\"]);",
 	"piped.setStdIn(path(\"words.txt\"));",
 	"piped.captureStdOut();",
-	"export const complained = systemCommand([\"sh\", \"-c\", \"echo kept; echo aside >&2\"]);",
+	`export const complained = systemCommand(["sh", "-c", "echo kept; echo aside >&2", "${fed}"]);`,
 	"const aside = complained.captureStdErr();",
 	"export const bare = systemCommand([\"sh\", \"-c\", \"echo ${HOME:-none} ${DROPPED:-none} ${ONLY:-none}\"]);",
 	"bare.setEnvironmentVariable(\"DROPPED\", \"x\");",
