@@ -455,6 +455,30 @@ Each of these is pinned in `src/test/projectConfigCommands.ms` (59 tests, candid
 `test -- src/utils/color.ms --tests-in-dir` reran after an edit to `color.ms` and was reused after
 the revert. Not verified: Windows and macOS, a check over a whole suite.
 
+### The compiler built plainly and through its graph
+
+What `msc build msc` (the root `build.ms`) gives over `msc build src/index.ms --danger --lto=off
+--output=out/plain/msc`, five steps in a fresh clone each. The edit is one word of a diagnostic
+string in `src/compiler/compile.ms`, taken back with `git checkout`. Measured 2026-11-19 on rtx
+(32 threads, nothing else running: load 0.6 at the start, 3 to 7 while the builds themselves ran),
+tree `c19dbcc5c947`, builder the gate checkout's `msc` (`0a7e7c56b830`), two rounds, the plain
+column first in round 1 and the graph column first in round 2:
+
+| step | plain, round 1 / 2 | graph, round 1 / 2 |
+|---|---|---|
+| first build | 48.1 s / 52.8 s | 58.3 s / 53.2 s |
+| no change | 0.2 s / 0.3 s | 0.9 s / 0.9 s |
+| after the one-line edit | 39.4 s / 42.4 s | 41.1 s / 40.9 s |
+| back to the earlier state | 33.6 s / 37.5 s (`link restored`) | 0.9 s / 0.9 s |
+| the edit again, seen before | 34.5 s / 38.5 s (`link restored`) | 0.3 s / 0.3 s |
+
+A build of a new state costs the same either way, and a no-change build is 0.6 s slower through
+the graph (the configure run). The graph wins where the plain build has only its latest output:
+a state built before comes back from the store of built outputs in under a second, where the
+plain build takes 34 to 38 s and prints `link restored`. Not verified: where the plain build
+spends those seconds, and the same table on macOS and Windows, with LTO, or on a host with other
+work.
+
 ### Recompiler's gate lanes as nodes
 
 Recompiler's root `build.ms` declares one log-producing node per land-gate lane (`lanes`, selected
