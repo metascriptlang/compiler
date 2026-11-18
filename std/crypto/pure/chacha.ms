@@ -235,6 +235,7 @@ function chachaXor(
 		cnt = cnt + 1;
 		const from = srcOff + done;
 		const to = dstOff + done;
+		if (from < 0 || to < 0 || from + 64 > src.length || to + 64 > dst.length) unreachable("chacha20: a block outside the source or the destination");
 		for (let j = 0; j < 16; j++) {
 			const word = w.block[j];
 			const at = 4 * j;

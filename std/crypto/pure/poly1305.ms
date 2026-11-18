@@ -129,14 +129,15 @@ function absorb(
 		let h9 = s.h[9];
 		let at = off;
 		for (let b = 0; b < blocks; b++) {
-			const t0 = load16LE(data, at);
-			const t1 = load16LE(data, at + 2);
-			const t2 = load16LE(data, at + 4);
-			const t3 = load16LE(data, at + 6);
-			const t4 = load16LE(data, at + 8);
-			const t5 = load16LE(data, at + 10);
-			const t6 = load16LE(data, at + 12);
-			const t7 = load16LE(data, at + 14);
+			if (at < 0 || at + 16 > data.length) unreachable("poly1305: a block outside the data");
+			const t0 = (data[at] as uint32) | ((data[at + 1] as uint32) << 8);
+			const t1 = (data[at + 2] as uint32) | ((data[at + 3] as uint32) << 8);
+			const t2 = (data[at + 4] as uint32) | ((data[at + 5] as uint32) << 8);
+			const t3 = (data[at + 6] as uint32) | ((data[at + 7] as uint32) << 8);
+			const t4 = (data[at + 8] as uint32) | ((data[at + 9] as uint32) << 8);
+			const t5 = (data[at + 10] as uint32) | ((data[at + 11] as uint32) << 8);
+			const t6 = (data[at + 12] as uint32) | ((data[at + 13] as uint32) << 8);
+			const t7 = (data[at + 14] as uint32) | ((data[at + 15] as uint32) << 8);
 			at += 16;
 			h0 += t0 & 0x1fff;
 			h1 += ((t0 >> 13) | (t1 << 3)) & 0x1fff;
