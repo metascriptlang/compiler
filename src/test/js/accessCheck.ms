@@ -270,3 +270,41 @@ test "a number index of a string stops unless it is a whole int64 and reaches ch
 	assert result.value.contains("msCheckIndexI64(k)"), result.value;
 	assert !result.value.contains("BigInt("), result.value;
 }
+
+function guardedSpan(body: string): string {
+	const result = compileToJSBare(`function f(s: Readonly<Span<uint8>>, t: Readonly<Span<uint8>>, at: int32): int32 { ${body} }`);
+	return result.ok ? result.value : "";
+}
+
+test "a span index a guard keeps inside the span's length is read without the index or the overflow check" {
+	const js = guardedSpan("if (at < 0 || at + 4 > s.length) return -1; return (s[at] as int32) ^ (s[at + 3] as int32);");
+	assert js != "" && !js.contains("msIndexFail"), js;
+	assert js.split("msOverflowI32").length == 2, "only the guard's own at + 4 keeps its overflow check";
+}
+
+test "a span index the guard does not cover keeps its check" {
+	for (const body of [
+		"if (at < 0 || at + 4 > s.length) return -1; return s[at + 4] as int32;",
+		"if (at + 4 > s.length) return -1; return s[at] as int32;",
+		"if (at < 0 || at + 4 > t.length) return -1; return s[at] as int32;",
+		"if (at < 0 || at + 4 > s.length) return -1; at = at + 1; return s[at + 3] as int32;",
+		"if (at < 0 || at + 4 > s.length) { at = 0; } return s[at + 3] as int32;",
+	]) {
+		const js = guardedSpan(body);
+		assert js != "" && js.contains("msIndexFail"), body;
+	}
+}
+
+test "a guard that stops with unreachable proves a span index as a return does" {
+	const js = guardedSpan("if (at < 0 || at + 4 > s.length) unreachable(\"short\"); return s[at + 3] as int32;");
+	assert js != "" && !js.contains("msIndexFail"), js;
+}
+
+test "a guard proves nothing about a symbol a closure can write or an address was taken of" {
+	for (const body of [
+		"let k = at; const bump = (): void => { k = k + 1; }; if (k < 0 || k + 4 > s.length) return -1; bump(); return s[k + 3] as int32;",
+	]) {
+		const js = guardedSpan(body);
+		assert js != "" && js.contains("msIndexFail"), body;
+	}
+}
