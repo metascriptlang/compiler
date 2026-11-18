@@ -415,6 +415,47 @@ run(fed, ["build", "--colors=off", "cleared"]);
 record("removeDirTree deletes a directory and everything under it", "gone", exists(`${fed}/scratch`) ? "still there" : "gone");
 record("removeDirTree passes when the directory is already gone", "passed", passes(run(fed, ["build", "--colors=off", "cleared"])));
 
+const placed = `${root}/placed`;
+ensureDir(`${placed}/assets/icons`);
+put(`${placed}/assets/a.txt`, "a\n");
+put(`${placed}/assets/icons/i.txt`, "i\n");
+put(`${placed}/notes.txt`, "notes\n");
+put(`${placed}/build.ms`, [
+	"import { installFile, installDirectory, systemCommand, path } from \"std/build\";",
+	"export const notes = installFile(path(\"notes.txt\"), \"share/notes.txt\");",
+	"export const assets = installDirectory({ source: path(\"assets\"), installSubdir: \"share/assets\" });",
+	"const made = systemCommand([\"sh\", \"-c\", \"echo made\"]);",
+	"export const madeFile = installFile(made.captureStdOut(), \"share/made.txt\");",
+	"export const listed = systemCommand([\"ls\"]);",
+	"listed.addFileArg(path(\"assets\"));",
+	"listed.captureStdOut();",
+	"listed.expectExitCode(0);",
+	"",
+].join("\n"));
+
+function textAt(path: string): string {
+	const text = readFile(path);
+	return text.ok ? text.value.trim() : "missing";
+}
+
+run(placed, ["build", "--colors=off", "notes"]);
+record("installFile places a file under out/ of the project", "notes", textAt(`${placed}/out/share/notes.txt`));
+run(placed, ["build", "--colors=off", "--prefix=stage", "assets"]);
+record("installDirectory places a tree, and --prefix names where", "a|i|not under out", `${textAt(`${placed}/stage/share/assets/a.txt`)}|${textAt(`${placed}/stage/share/assets/icons/i.txt`)}|${exists(`${placed}/out/share/assets`) ? "under out" : "not under out"}`);
+run(placed, ["build", "--colors=off", `--prefix=${placed}/abs`, "madeFile"]);
+record("installFile places a command's output under an absolute --prefix", "made", textAt(`${placed}/abs/share/made.txt`));
+const listedFirst = storedStdout(run(placed, ["build", "--colors=off", "listed"])).split("\n").join(",");
+const listedAgain = run(placed, ["build", "--colors=off", "listed"]).split("\n")[0];
+put(`${placed}/assets/icons/new.txt`, `${placed}\n`);
+record("a directory given to addFileArg is an input with everything under it", "a.txt,icons|reused: listed|ran",
+	`${listedFirst}|${listedAgain}|${run(placed, ["build", "--colors=off", "listed"]).split("\n")[0] == "reused: listed" ? "reused: listed" : "ran"}`);
+const outside = `${root}/outside`;
+ensureDir(outside);
+put(`${outside}/notes.txt`, "notes\n");
+put(`${outside}/build.ms`, "import { installFile, path } from \"std/build\";\nexport const up = installFile(path(\"notes.txt\"), \"../notes.txt\");\n");
+record("an install path that leaves the prefix stops configure", "installFile: '../notes.txt' is not a path under the install prefix",
+	errorLine(run(outside, ["build", "--colors=off", "up"])).split("unhandled exception: ").pop().split("\n")[0]);
+
 const staged = `${root}/staged`;
 ensureDir(`${staged}/src`);
 put(`${staged}/src/main.ms`, "console.log(1);\n");
