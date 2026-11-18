@@ -621,6 +621,7 @@ _Noreturn void msRaiseRangeError(int64_t val, int64_t lo, int64_t hi);
 _Noreturn void msRaiseRangeErrorF(double val, int64_t lo, int64_t hi);
 _Noreturn void msRaiseRangeErrorU64(uint64_t val, int64_t lo, int64_t hi);
 _Noreturn void msRaiseRangeErrorFToU64(double val);
+_Noreturn void msRaiseIndexNotInteger(double val);
 _Noreturn void msRaiseVariantError(int64_t tag, int64_t expected);
 _Noreturn void msRaiseFieldError(msString head, msString labels, int64_t tag);
 _Noreturn void msRaiseUnreachable(const char* text);

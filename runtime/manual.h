@@ -632,6 +632,11 @@ _Noreturn static inline void msRaiseRangeErrorU64(uint64_t val, int64_t lo, int6
     __builtin_trap();
 }
 
+_Noreturn static inline void msRaiseIndexNotInteger(double val) {
+    (void)val;
+    __builtin_trap();
+}
+
 _Noreturn static inline void msRaiseRangeErrorFToU64(double val) {
     (void)val;
     __builtin_trap();

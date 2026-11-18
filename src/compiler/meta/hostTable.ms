@@ -1619,6 +1619,22 @@ function _bridgeMsCheckRangeI32FromU64(vm: RaiserVM): void {
 	raiseFromHost(`value ${v.intVal as uint64} not in range ${_rangeBound(hostArg(vm, 1))} .. ${_rangeBound(hostArg(vm, 2))}`, true);
 }
 
+function _bridgeMsCheckIndexI64(vm: RaiserVM): void {
+	const v = hostArg(vm, 0);
+	if (v.kind != RaiserValueKind.Float) { hostReturn(vm, v); return; }
+	const f = v.floatVal;
+	if (!(f >= -9223372036854775808.0 && f < 9223372036854775808.0)) {
+		raiseFromHost(`value ${f} not in range -9223372036854775808 .. 9223372036854775807`, true);
+		return;
+	}
+	const i = f as int64;
+	if ((i as float64) != f) {
+		raiseFromHost(`index ${f} is not an integer`, true);
+		return;
+	}
+	hostReturn(vm, raiserInt(i));
+}
+
 function closureAdaptee(arrHeap: RaiserArrayHeap, objHeap: RaiserObjectHeap, closure: RaiserValue): RaiserValue {
 	let c = closure;
 	while (c.kind == RaiserValueKind.Object) {
@@ -1686,6 +1702,7 @@ export function ensureHostTableLoaded(): void {
 	registerInPlaceHostFn("msClosureSame", _bridgeMsClosureSame, HostCapability.Pure);
 	registerInPlaceHostFn("msCheckRangeI32", _bridgeMsCheckRangeI32, HostCapability.Pure);
 	registerInPlaceHostFn("msCheckRangeI32FromU64", _bridgeMsCheckRangeI32FromU64, HostCapability.Pure);
+	registerInPlaceHostFn("msCheckIndexI64", _bridgeMsCheckIndexI64, HostCapability.Pure);
 
 	// fs predicates
 	registerHostFn("msFsExists",         _bridgeMsFsExists, HostCapability.FileRead);
@@ -1965,6 +1982,16 @@ test "the enum range bridge raises for a float outside the range without convert
 	const inRange = callHost("msCheckRangeI32", [raiserFloat(2.5), raiserInt(0), raiserInt(2)]);
 	assert inRange.error == "", inRange.error;
 	assert inRange.exitValue.kind == RaiserValueKind.Int && inRange.exitValue.intVal == 2;
+}
+
+test "the index bridge stops a fractional, NaN or out-of-int64 number and passes a whole one as an int" {
+	ensureHostTableLoaded();
+	assert callHost("msCheckIndexI64", [raiserFloat(1.5)]).error == "index 1.5 is not an integer";
+	assert callHost("msCheckIndexI64", [raiserFloat(0.0 / 0.0)]).error == "value NaN not in range -9223372036854775808 .. 9223372036854775807";
+	assert callHost("msCheckIndexI64", [raiserFloat(1e300)]).error.endsWith(" not in range -9223372036854775808 .. 9223372036854775807");
+	const whole = callHost("msCheckIndexI64", [raiserFloat(2.0)]);
+	assert whole.error == "", whole.error;
+	assert whole.exitValue.kind == RaiserValueKind.Int && whole.exitValue.intVal == 2;
 }
 
 test "the enum range bridge for a uint64 source reports a value past int64 unsigned and refuses it" {

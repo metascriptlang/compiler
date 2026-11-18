@@ -809,6 +809,9 @@ extern function msCheckRangeU32(v: float64, lo: int64, hi: int64): uint32;
 extern function msCheckRangeI64(v: float64): int64;
 
 @compilerFunc
+extern function msCheckIndexI64(v: float64): int64;
+
+@compilerFunc
 extern function msCheckRangeExactI8(v: int64, lo: int64, hi: int64): int8;
 
 @compilerFunc

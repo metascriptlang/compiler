@@ -441,6 +441,13 @@ _Noreturn void msRaiseRangeErrorFToU64(double val) {
 	exit(1);
 }
 
+_Noreturn void msRaiseIndexNotInteger(double val) {
+	msString text = msNumberToString(val);
+	msErrorf("Error: index %.*s is not an integer\n", (int)msStrLen(text), msStrData(&text));
+	if (msFatalTrap != NULL) msFatalTrap();
+	exit(1);
+}
+
 _Noreturn void msRaiseRangeErrorU64(uint64_t val, int64_t lo, int64_t hi) {
 	msErrorf("Error: value %llu not in range %lld .. %lld\n",
 		(unsigned long long)val, (long long)lo, (long long)hi);

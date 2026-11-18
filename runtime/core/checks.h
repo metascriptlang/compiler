@@ -41,6 +41,12 @@ static inline int64_t msCheckRangeI64(double v) {
 	return (int64_t)v;
 }
 
+static inline int64_t msCheckIndexI64(double v) {
+	int64_t i = msCheckRangeI64(v);
+	if ((double)i != v) msRaiseIndexNotInteger(v);
+	return i;
+}
+
 static inline int64_t msCheckRangeExact_(int64_t v, int64_t lo, int64_t hi) {
 	if (v < lo || v > hi) msRaiseRangeErrorF((double)v, lo, hi);
 	return v;

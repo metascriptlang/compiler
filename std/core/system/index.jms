@@ -299,6 +299,14 @@ function msCheckRangeI64(v: float64): float64 {
 }
 
 @compilerFunc
+function msCheckIndexI64(v: float64): float64 {
+	@emit(`if (!(${v} >= -9223372036854775808 && ${v} < 9223372036854775808)) ${msDefect}("value " + ${v} + " not in range -9223372036854775808 .. 9223372036854775807");
+	if (${v} !== globalThis.Math.trunc(${v})) ${msDefect}("index " + ${v} + " is not an integer");
+	return ${v};`);
+	unreachable;
+}
+
+@compilerFunc
 function msCheckRangeU64(v: float64): float64 {
 	@emit(`if (!(${v} > -1 && ${v} < 18446744073709551616)) ${msDefect}("value " + ${v} + " not in range 0 .. 18446744073709551615");
 	return ${v};`);
