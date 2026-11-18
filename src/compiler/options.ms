@@ -116,6 +116,7 @@ export interface CliOptions {
 	graphJobs: int32;          // -j<n>: build graph processes at once; 0 = one per cpu
 	graphSeed: int32;          // --seed=<n>: start ready graph nodes in a shuffled order
 	graphMaxRss: number;
+	graphPrefix: string;
 	graphSummary: SummaryMode;
 	projectRoot: string;       // set by CLI main from findProjectRoot() — dir containing build.ms
 	resolve: ResolveSection;   // build.ms resolve section of projectRoot, set by applyProjectConfig
@@ -253,6 +254,7 @@ export function newCliOptions(): CliOptions {
 		graphJobs: 0,
 		graphSeed: 0,
 		graphMaxRss: 0,
+		graphPrefix: "",
 		graphSummary: SummaryMode.Failures,
 		projectRoot: "",
 		resolve: defaultResolveSection(),
@@ -638,6 +640,9 @@ export function applyArgs(opts: CliOptions, args: string[], argStart: int32): Re
 		} else if (arg.startsWith("--maxrss=")) {
 			opts.graphMaxRss = parseSize(arg.slice(9, arg.length));
 			if (opts.graphMaxRss < 1) return Result.err(`${arg}: --maxrss takes a byte count, at least 1, with an optional K, M, G or T (Ki, Mi, Gi, Ti for powers of 1024)`);
+		} else if (arg.startsWith("--prefix=")) {
+			opts.graphPrefix = arg.slice(9, arg.length);
+			if (opts.graphPrefix == "") return Result.err("--prefix takes the directory install nodes place their files in");
 		} else if (arg.startsWith("--summary=")) {
 			opts.graphSummary = try summaryNamed(arg);
 		} else if (arg.startsWith("-j") && arg.length > 2) {

@@ -453,19 +453,42 @@ function runLibrary(x: Execution, n: GraphNode): Job | null {
 	return runCompile(x, n, true);
 }
 
+function installPrefix(x: Execution): string {
+	const given = x.opts.graphPrefix;
+	if (given == "") return join(x.projectRoot, "out");
+	return isAbsolute(given) ? given : join(x.projectRoot, given);
+}
+
+function installTree(from: string, dest: string): boolean {
+	if (!isDir(from)) {
+		if (exists(dest) && !isDir(dest) && hashFile(dest) == hashFile(from)) return true;
+		ensureDir(dirname(dest));
+		return atomicCopyFile(from, dest);
+	}
+	ensureDir(dest);
+	for (const e of readDir(from)) {
+		const name = e.endsWith("/") ? e.slice(0, e.length - 1) : e;
+		if (!installTree(join(from, name), join(dest, name))) return false;
+	}
+	return true;
+}
+
 function installNode(x: Execution, n: GraphNode): void {
-	const from = x.outputs.get(n.artifact)!;
-	const artifact = nodeById(x.graph, n.artifact);
-	const name = n.name != "" ? n.name : label(artifact);
-	const dest = join(x.projectRoot, `out/${name}`);
+	let from = "";
+	let name = n.dest;
+	if (n.artifact >= 0) {
+		from = x.outputs.get(n.artifact)!;
+		name = n.name != "" ? n.name : label(nodeById(x.graph, n.artifact));
+	} else from = pathOf(x, n.from!);
+	const dest = join(installPrefix(x), name);
 	x.outputs.set(n.id, dest);
 	if (x.dryRun) {
 		console.log(`install ${from} -> ${dest}`);
 		return;
 	}
 	if (from == dest) return;
-	ensureDir(dirname(dest));
-	if (!atomicCopyFile(from, dest)) throw new Error(`${label(n)}: cannot install ${from} at ${dest}`);
+	if (!exists(from)) throw new Error(`${label(n)}: cannot install ${from}, which does not exist`);
+	if (!installTree(from, dest)) throw new Error(`${label(n)}: cannot install ${from} at ${dest}`);
 }
 
 function checkFileNode(x: Execution, n: GraphNode): void {

@@ -177,11 +177,16 @@ export class Command extends BuildNode {
 }
 
 export class Install extends BuildNode {
-	artifact: BuildNode;
-	constructor(artifact: BuildNode) {
+	artifact: BuildNode | null;
+	source: LazyPath | null;
+	dest: string;
+	constructor(artifact: BuildNode | null, source: LazyPath | null, dest: string) {
 		super("install", "");
 		this.artifact = artifact;
-		this.deps.push(artifact);
+		this.source = source;
+		this.dest = dest;
+		if (artifact != null) this.deps.push(artifact);
+		if (source != null) dependOn(this, source);
 	}
 }
 
@@ -482,7 +487,25 @@ export function test(o: TestOptions): Command {
 }
 
 export function installArtifact(artifact: BuildNode): Install {
-	return new Install(artifact);
+	return new Install(artifact, null, "");
+}
+
+function installed(source: LazyPath, dest: string, what: string): Install {
+	if (dest == "" || dest.startsWith("/") || dest.split("/").includes("..")) throw new Error(`${what}: '${dest}' is not a path under the install prefix`);
+	return new Install(null, source, dest);
+}
+
+export function installFile(source: LazyPath, destRelPath: string): Install {
+	return installed(source, destRelPath, "installFile");
+}
+
+export interface InstallDirectoryOptions {
+	source: LazyPath;
+	installSubdir: string;
+}
+
+export function installDirectory(o: InstallDirectoryOptions): Install {
+	return installed(o.source, o.installSubdir, "installDirectory");
 }
 
 export interface StepOptions {
