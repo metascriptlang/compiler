@@ -1,7 +1,7 @@
 // Transform Utilities — node-building helpers for AST transforms
 // Each helper wraps createNode with the correct NodeKind and data shape.
 
-import { Node, NodeKind, NodeFlag, ForStmtData, ArrayAccessData, DeclKind, SourceLocation, createNode, makeLoc, Symbol, AttachedOp, BlockStmtData, VariableDeclData, IdentifierData, BinaryExprData, UpdateExprData, UnaryExprData, NumberLiteralData, IfStmtData, WhileStmtData, TryCatchStmtData, DoWhileStmtData, SwitchStmtData, SwitchCaseData, ArrayLiteralData, Type, TypeKind, SymbolKind, CallExprData, MemberExprData, noFieldDecorators, BuiltinKind } from "../ast/node";
+import { Node, NodeKind, NodeFlag, ForStmtData, ArrayAccessData, DeclKind, SourceLocation, createNode, makeLoc, Symbol, AttachedOp, BlockStmtData, VariableDeclData, IdentifierData, BinaryExprData, UpdateExprData, UnaryExprData, NumberLiteralData, IfStmtData, WhileStmtData, TryCatchStmtData, DoWhileStmtData, SwitchStmtData, SwitchCaseData, ArrayLiteralData, Type, TypeKind, SymbolKind, CallExprData, MemberExprData, noFieldDecorators, BuiltinKind, isEmptyBlock } from "../ast/node";
 import { makeSymbol, setFlag, hasFlag, SymbolFlag } from "../checker/symbol";
 import { stdSymbol } from "../checker/context";
 import { literalBase, isOrdinalEnum, createFunction, createStruct, createArray, createPtr, numberType, int32Type, charType, stringType, booleanType, voidType, nullType, noneType, getSysType, isResult, getResultOkType, getResultErrType, isStringLike, setRepr, spelled, isAffineAwaitable, createClosureType, createVar, unwrapRefNullUnion, literalUnionBase, distinctBody, isNumeric, peelTransparentInstance, peelToRepr } from "../checker/types";
@@ -633,36 +633,187 @@ export function markBoundedCounterStep(sym: Symbol, test: Node, body: Node[], st
 type CounterRange = { sym: Symbol, lo: int64, hi: int64 };
 type Interval = { lo: int64, hi: int64 };
 
-export function markCounterProofs(program: Node): Node {
-	markProven(program, []);
+type WithinLength = { sym: Symbol | null, view: Symbol, plus: int64 };
+type AtLeast = { sym: Symbol, floor: int64 };
+type GuardFacts = { within: WithinLength[], atLeast: AtLeast[] };
+type Linear = { sym: Symbol | null, lo: int64, hi: int64 };
+type Proof = { ranges: CounterRange[], facts: GuardFacts, consts: HashMap<Symbol, Node> | null, routine: Node | null };
+
+export function markCounterProofs(program: Node, guardFacts: boolean = false): Node {
+	markProven(program, { ranges: [], facts: noFacts(), consts: guardFacts ? new HashMap<Symbol, Node>() : null, routine: null });
 	return program;
 }
 
-function markProven(node: Node, ranges: CounterRange[]): void {
+function markProven(node: Node, p: Proof): void {
 	if (node == null) return;
 	if (isRoutineNode(node)) {
-		forEachChild(node, (c: Node): void => markProven(c, []));
+		forEachChild(node, (c: Node): void => markProven(c, { ranges: [], facts: noFacts(), consts: p.consts, routine: node }));
 		return;
 	}
 	if (node.kind == NodeKind.ForStmt) {
 		const d = node.data as ForStmtData;
-		markProven(d.forInit, ranges);
-		markProven(d.forCondition, ranges);
-		markProven(d.forUpdate, ranges);
+		markProven(d.forInit, p);
+		markProven(d.forCondition, p);
+		markProven(d.forUpdate, p);
 		const r = literalCounterRange(d);
-		markProven(d.forBody, r == null ? ranges : [...ranges, r]);
+		markProven(d.forBody, r == null ? p : { ranges: [...p.ranges, r], facts: p.facts, consts: p.consts, routine: p.routine });
 		return;
 	}
-	forEachChild(node, (c: Node): void => markProven(c, ranges));
-	if (ranges.length == 0) return;
+	if (node.kind == NodeKind.BlockStmt && p.consts != null) {
+		let facts = p.facts;
+		for (const stmt of (node.data as BlockStmtData).statements) {
+			facts = factsSurviving(facts, stmt);
+			markProven(stmt, { ranges: p.ranges, facts, consts: p.consts, routine: p.routine });
+			facts = withGuardFacts(facts, stmt, p);
+		}
+		return;
+	}
+	if (node.kind == NodeKind.VariableDecl && p.consts != null && node.resolvedSym != null) {
+		const v = node.data as VariableDeclData;
+		if (v.declKind == DeclKind.Const && v.initializer != null) p.consts.set(node.resolvedSym, v.initializer);
+	}
+	forEachChild(node, (c: Node): void => markProven(c, p));
+	if (p.ranges.length == 0 && p.facts.within.length == 0) return;
 	if (node.kind == NodeKind.ArrayAccess) {
 		const d = node.data as ArrayAccessData;
 		const arr = sizedArrayType(d.array);
-		const at = arr == null ? null : intervalOf(d.index, ranges);
-		if (arr != null && at != null && at.lo >= 0 && at.hi < arr.typeValue) node.flags = node.flags.incl(NodeFlag.InBounds);
-	} else if (node.kind == NodeKind.BinaryExpr && isInt32(node.nodeType) && intervalOf(node, ranges) != null) {
+		const at = arr == null ? null : intervalOf(d.index, p.ranges);
+		if ((arr != null && at != null && at.lo >= 0 && at.hi < arr.typeValue) || spanIndexProven(d, p)) node.flags = node.flags.incl(NodeFlag.InBounds);
+	} else if (node.kind == NodeKind.BinaryExpr && isInt32(node.nodeType) && (intervalOf(node, p.ranges) != null || sumProven(node, p))) {
 		node.flags = node.flags.incl(NodeFlag.NoOverflowCheck);
 	}
+}
+
+function noFacts(): GuardFacts {
+	return { within: [], atLeast: [] };
+}
+
+function factsSurviving(facts: GuardFacts, stmt: Node): GuardFacts {
+	if (facts.within.length == 0 && facts.atLeast.length == 0) return facts;
+	return {
+		within: facts.within.filter((f: WithinLength): boolean => !writesSymbol(stmt, f.view) && (f.sym == null || !writesSymbol(stmt, f.sym))),
+		atLeast: facts.atLeast.filter((f: AtLeast): boolean => !writesSymbol(stmt, f.sym)),
+	};
+}
+
+function spanIndexProven(d: ArrayAccessData, p: Proof): boolean {
+	if (p.facts.within.length == 0 || d.array.kind != NodeKind.Identifier || d.array.resolvedSym == null || !isSpanTyped(d.array)) return false;
+	const at = linearOf(d.index, p);
+	if (at == null) return false;
+	const view = d.array.resolvedSym;
+	const below = at.sym == null ? at.lo >= 0 : p.facts.atLeast.some((f: AtLeast): boolean => f.sym == at.sym && f.floor + at.lo >= 0);
+	return below && p.facts.within.some((f: WithinLength): boolean => f.sym == at.sym && f.view == view && at.hi <= f.plus - 1);
+}
+
+function sumProven(node: Node, p: Proof): boolean {
+	if (p.facts.within.length == 0) return false;
+	const sum = linearOf(node, p);
+	if (sum == null || sum.sym == null) return false;
+	const sym = sum.sym;
+	return p.facts.atLeast.some((f: AtLeast): boolean => f.sym == sym && f.floor + sum.lo >= -2147483648)
+		&& p.facts.within.some((f: WithinLength): boolean => f.sym == sym && sum.lo >= 0 && sum.hi <= f.plus);
+}
+
+function isSpanTyped(node: Node): boolean {
+	if (node.nodeType == null) return false;
+	return peelTransparentInstance(node.nodeType).kind == TypeKind.Span;
+}
+
+function linearOf(node: Node, p: Proof): Linear | null {
+	const n = peelStdConv(node);
+	const known = intervalOf(n, p.ranges);
+	if (known != null) return { sym: null, lo: known.lo, hi: known.hi };
+	if (n.kind == NodeKind.Identifier) {
+		const sym = n.resolvedSym;
+		if (sym == null || !isInt32(n.nodeType)) return null;
+		const init = p.consts != null && p.consts.has(sym) ? p.consts.get(sym)! : null;
+		const value = init == null ? null : linearOf(init, p);
+		return value != null && value.sym == null ? value : { sym, lo: 0, hi: 0 };
+	}
+	if (n.kind != NodeKind.BinaryExpr || !isInt32(n.nodeType)) return null;
+	const d = n.data as BinaryExprData;
+	if (d.operator != "+" && d.operator != "-") return null;
+	const a = linearOf(d.left, p);
+	const b = linearOf(d.right, p);
+	if (a == null || b == null || b.sym != null && (a.sym != null || d.operator == "-")) return null;
+	const lo = d.operator == "+" ? a.lo + b.lo : a.lo - b.hi;
+	const hi = d.operator == "+" ? a.hi + b.hi : a.hi - b.lo;
+	if (lo < -2147483648 || hi > 2147483647) return null;
+	return { sym: a.sym ?? b.sym, lo, hi };
+}
+
+function withGuardFacts(facts: GuardFacts, stmt: Node, p: Proof): GuardFacts {
+	if (stmt.kind != NodeKind.IfStmt) return facts;
+	const d = stmt.data as IfStmtData;
+	if (!isEmptyBlock(d.alternate) || !exits(d.consequent)) return facts;
+	const found: GuardFacts = noFacts();
+	collectNegatedFacts(d.condition, p, found);
+	const stable = (sym: Symbol | null): boolean => sym == null || (p.routine != null && !writtenOutOfSight(p.routine, sym));
+	return {
+		within: [...facts.within, ...found.within.filter((f: WithinLength): boolean => stable(f.sym) && stable(f.view))],
+		atLeast: [...facts.atLeast, ...found.atLeast.filter((f: AtLeast): boolean => stable(f.sym))],
+	};
+}
+
+function writtenOutOfSight(node: Node, sym: Symbol): boolean {
+	if ((node.kind == NodeKind.HiddenAddr || node.kind == NodeKind.OutExpr) && mentionsSymbol(node, sym)) return true;
+	if (node.kind == NodeKind.UnaryExpr && (node.data as UnaryExprData).unaryOp == "&" && mentionsSymbol(node, sym)) return true;
+	let found = false;
+	forEachChild(node, (child: Node): void => {
+		if (!found) found = isRoutineNode(child) ? writesSymbol(child, sym) : writtenOutOfSight(child, sym);
+	});
+	return found;
+}
+
+function exits(node: Node): boolean {
+	if (node.kind == NodeKind.ThrowStmt || node.kind == NodeKind.ReturnStmt || node.kind == NodeKind.BreakStmt || node.kind == NodeKind.ContinueStmt || node.kind == NodeKind.UnreachableStmt) return true;
+	if (node.kind != NodeKind.BlockStmt) return false;
+	const stmts = (node.data as BlockStmtData).statements;
+	return stmts.length > 0 && exits(stmts[stmts.length - 1]);
+}
+
+function collectNegatedFacts(cond: Node, p: Proof, out: GuardFacts): void {
+	if (cond.kind != NodeKind.BinaryExpr) return;
+	const d = cond.data as BinaryExprData;
+	if (d.operator == "||") {
+		collectNegatedFacts(d.left, p, out);
+		collectNegatedFacts(d.right, p, out);
+		return;
+	}
+	const failed = d.operator;
+	const lenLeft = lengthView(d.left);
+	const lenRight = lengthView(d.right);
+	if (lenRight != null) {
+		const x = fixedLinear(d.left, p);
+		if (x != null && failed == ">") out.within.push({ sym: x.sym, view: lenRight, plus: x.lo });
+		if (x != null && failed == ">=") out.within.push({ sym: x.sym, view: lenRight, plus: x.lo + 1 });
+		return;
+	}
+	if (lenLeft != null) {
+		const x = fixedLinear(d.right, p);
+		if (x != null && failed == "<") out.within.push({ sym: x.sym, view: lenLeft, plus: x.lo });
+		if (x != null && failed == "<=") out.within.push({ sym: x.sym, view: lenLeft, plus: x.lo + 1 });
+		return;
+	}
+	const x = fixedLinear(d.left, p);
+	const c = fixedLinear(d.right, p);
+	if (x == null || x.sym == null || c == null || c.sym != null) return;
+	if (failed == "<") out.atLeast.push({ sym: x.sym, floor: c.lo - x.lo });
+	if (failed == "<=") out.atLeast.push({ sym: x.sym, floor: c.lo + 1 - x.lo });
+}
+
+
+function fixedLinear(node: Node, p: Proof): Linear | null {
+	const x = linearOf(node, p);
+	return x != null && x.lo == x.hi ? x : null;
+}
+
+function lengthView(node: Node): Symbol | null {
+	const n = peelStdConv(node);
+	if (n.kind != NodeKind.MemberExpr) return null;
+	const m = n.data as MemberExprData;
+	if (m.property != "length" || m.object.kind != NodeKind.Identifier || !isSpanTyped(m.object)) return null;
+	return m.object.resolvedSym;
 }
 
 function literalCounterRange(d: ForStmtData): CounterRange | null {
