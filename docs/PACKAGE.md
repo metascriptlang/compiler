@@ -176,9 +176,9 @@ Measured 2026-09-22, card `~/metascript/.inbox/compiler/2026-09-22-build-ms-decl
 A `build.ms` whose exports are build nodes is a program, not a literal. Each exported node is a
 command-line name (`msc build app`), and `export default` is what a bare `msc build` / `msc run`
 take. The vocabulary is Zig's `std.Build` without the `add` prefix (`executable`, `library`,
-`systemCommand`, `runArtifact`, `installArtifact`, `step`, `writeFiles`, `updateSourceFiles`,
-`option`, `standardOptimizeOption`, `standardTargetOptions`), and a command keeps Zig's `add…Arg`
-methods. The types are in `std/build/graph.ms`; the design and its decisions are in
+`systemCommand`, `runArtifact`, `installArtifact`, `installFile`, `installDirectory`, `step`,
+`writeFiles`, `updateSourceFiles`, `checkFile`, `fail`, `removeDirTree`, `option`, `enumOption`,
+`standardOptimizeOption`, `standardTargetOptions`), and a command keeps Zig's `add…Arg` methods. The types are in `std/build/graph.ms`; the design and its decisions are in
 `~/metascript/.inbox/compiler/2026-11-09-design-build-ms-typed-graph.md`. `msc init` writes the
 two-line form:
 
@@ -263,9 +263,18 @@ glob walked the whole worktree and kept visited directories in a list.
 fallback)` has the fallback's type, `number`, `boolean` or `string`, and its value when the
 command line is silent; text that is not of that type stops configure and names the option
 (`shards: 'many' is not a number`, `fast: 'maybe' is not true or false`), and `--list` shows the
-fallback. `--release`/`--danger` give `standardOptimizeOption()` ReleaseSafe/ReleaseFast, and
-`--os`,
-`--cpu`, `--abi` give `standardTargetOptions()`. An option the command line gives and `build.ms`
+fallback. A `string[]` fallback makes the option a list with one `-Dname=` for each element
+(`-Dtag=a -Dtag=b` gives `["a", "b"]`), while an option of one value given twice stops configure
+(`mode: given 2 times, and it takes one value`). `enumOption<E>(name, description, fallback)`
+reads a member of the enum `E` by its name (`-Dmode=Slow` for `enum Mode { Fast, Careful = 5,
+Slow }` gives `Mode.Slow`, 6), and another name stops configure with the members (`mode: 'Quick'
+is not one of Fast, Careful, Slow`); `--list` prints `-Dmode=…  how to run (Fast, Careful, Slow;
+default Careful)` and `-Dtag=…  what to tag (one -Dtag= for each; default plain)`. Zig's
+`b.option(T, …)` takes a list and an enum under one name; the enum is a macro here because it
+reads the members of a type. Measured 2026-11-19 on rtx, candidate of tree `c337b3b134df`, the
+six `chosen` cases of `src/test/projectConfigCommands.ms`. Not verified: macOS and Windows, an
+enum imported under another name. `--release`/`--danger` give `standardOptimizeOption()`
+ReleaseSafe/ReleaseFast, and `--os`, `--cpu`, `--abi` give `standardTargetOptions()`. An option the command line gives and `build.ms`
 never asks for stops the build: `the command line gives the option 'nope', which build.ms does
 not declare; it declares greeting, optimize`. `msc build --list` names each export and option:
 
@@ -448,6 +457,41 @@ merging by shape gives that result without intercepting calls (`keepOne`,
   unknown: the summary names no `MaxRSS` for it and a `maxRss` bound below `msc`'s own size
   (20–170 MB in these runs) is not enforced. Before, `true` with `maxRss = 20e6` failed as
   `peaked at 20 MiB`. Not verified: whether macOS inherits the same way.
+
+- `setStdIn(bytes)` or `setStdIn(path)` gives a command its stdin (a file's content is an input:
+  the command printed `from a file`, then `from a changed file` after the edit), `captureStdErr()`
+  keeps stderr as a file of the output and leaves stdout printed, and `clearEnvironment()` leaves
+  the command only the variables set after it (`echo ${HOME:-none} ${DROPPED:-none}
+  ${ONLY:-none}` printed `none none one`); these are Zig's `Run` methods of the same names
+  (`Run.zig` at 738d2be9d). The stdin is written within 60 s of the start, or the command fails
+  with `did not take its stdin`.
+- `checkFile(source, { expectedMatches, expectedExact })`, `fail(message)` and
+  `removeDirTree(dir)` are Zig's `CheckFile`, `Fail` and `RemoveDir` steps. A failed check
+  prints Zig's frames (`========= expected to find: ===================`, the text, `=========
+  but file does not contain it: =======`, the file; for exact bytes `========= expected:
+  =====================`, `========= but found: ====================` and `========= from the
+  following file: ======` with its path); `fail("not on this platform")` ends the build with
+  `stop: unhandled exception: not on this platform`; `removeDirTree` passes when the directory is
+  already gone.
+- `installFile(source, "share/notes.txt")` and `installDirectory({ source, installSubdir })`
+  place a file or a tree under the install prefix: `out/` of the project, or the directory
+  `--prefix=<dir>` names (relative to the project root, or absolute). A file whose content is
+  already there is left alone, and a path that leaves the prefix stops configure (`installFile:
+  '../notes.txt' is not a path under the install prefix`). There is no uninstall: Zig's own is
+  unimplemented at that commit (`Build.zig` `makeUninstall` panics with a TODO). There is no
+  `addDirectoryArg` either, because `addFileArg` of a directory already is an input with
+  everything under it: `ls` of one was reused, then ran again after a file was added two levels
+  down.
+- `executable({ defines: ["tier=3", "fast"] })` (and `library`) builds with `-d:tier=3 -d:fast`,
+  which the program reads as `define("tier")` and `when (fast)` ([LANG.md](LANG.md) "Flags");
+  this is where Zig has `addOptions`, a generated module of constants. The defines are part of
+  the node's key: the program printed `fast 3`, and `slow 4` after `build.ms` named `["tier=4"]`.
+
+The four groups above were measured 2026-11-19 on rtx, candidate of tree `c337b3b134df`: the 22
+cases of `src/test/projectConfigCommands.ms` they add pass (129 of 129, 153 s), on a store that
+earlier runs of the same file had filled. Not verified: macOS and Windows for any of them
+(`clearEnvironment` on Windows is written and not run), a stdin above the 16 MiB a child's pipes
+buffer, `installDirectory` over a tree with symlinks.
 
 Each of these is pinned in `src/test/projectConfigCommands.ms` (59 tests, candidate of tree
 `f8042fd5e`, rtx, 2026-11-10). A draft recompiler `build.ms` measured on a candidate of `b009bd13a`: `msc`
