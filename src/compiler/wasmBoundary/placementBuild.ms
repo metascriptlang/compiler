@@ -1,7 +1,7 @@
 import { execPath, execFileResult, cwd } from "std/process";
 import { ensureDir, writeFile, rename, exists, remove } from "std/fs";
 import { basename, isAbsolute, join, normalize } from "std/fs/path";
-import { LEDGER_EXPORT, ledgerEntryLines } from "./wasmSide";
+import { JS_CALLS_MODULE, LEDGER_EXPORT, ledgerEntryLines } from "./wasmSide";
 import {
 	CliOptions,
 	MODE_RELEASE,
@@ -9,12 +9,38 @@ import {
 	newCliOptions,
 } from "../options";
 import {
+	DefineTable,
+	createDefineTable,
 	defineSymbol,
 	definedValue,
 	initDefines,
 	isOptionDefine,
 	seedProjectDir,
 } from "../defines";
+
+function crossesToChild(opts: CliOptions, name: string): boolean {
+	return name == "projectDir" || !isOptionDefine(opts.defines, name);
+}
+
+export function wasmHalfDefines(opts: CliOptions): DefineTable {
+	const t = createDefineTable();
+	for (const name of opts.defines.names) {
+		if (crossesToChild(opts, name)) defineSymbol(t, name, definedValue(opts.defines, name));
+	}
+	initDefines(t, "c", "emcc", "wasm32", "drc", opts.mode);
+	return t;
+}
+
+function stagePaths(outStem: string): string[] {
+	const stem = isAbsolute(outStem)
+		? normalize(outStem)
+		: normalize(join(cwd(), outStem));
+	return [stem, `${stem}.wasmbuild`];
+}
+
+export function jsCallsModulePath(outStem: string): string {
+	return `${stagePaths(outStem)[1]}/${JS_CALLS_MODULE}.ms`.replaceAll("\\", "/");
+}
 
 function wasmHalfOptions(opts: CliOptions): Result<string[], string> {
 	if (opts.passC.includes("\0") || opts.passL.includes("\0")) {
@@ -23,7 +49,7 @@ function wasmHalfOptions(opts: CliOptions): Result<string[], string> {
 	const args = [`--passC=-msimd128 ${opts.passC}`];
 	if (opts.passL != "") args.push(`--passL=${opts.passL}`);
 	for (const name of opts.defines.names) {
-		if (name != "projectDir" && isOptionDefine(opts.defines, name)) continue;
+		if (!crossesToChild(opts, name)) continue;
 		const value = definedValue(opts.defines, name);
 		if (name.includes("=") || name.includes("\0") || value.includes("\0")) {
 			return Result.err("wasm half define cannot be passed to the child: names must not contain '=' or NUL, values must not contain NUL");
@@ -116,6 +142,7 @@ export function buildWasmHalf(
 	runtimeMethods: string[],
 	jsLibrary: string,
 	initThunks: string,
+	jsCalls: string,
 	outStem: string,
 	opts: CliOptions,
 ): Result<void, string> {
@@ -129,11 +156,8 @@ export function buildWasmHalf(
 		? entrySourceBase + ledgerEntryLines().join("\n") + "\n"
 		: entrySourceBase;
 	const exportedSymbols = ledger ? [...exportedBase, LEDGER_EXPORT] : exportedBase;
-	const stem = isAbsolute(outStem)
-		? normalize(outStem)
-		: normalize(join(cwd(), outStem));
+	const [stem, stage] = stagePaths(outStem);
 	const base = basename(stem);
-	const stage = `${stem}.wasmbuild`;
 	const entry = `${stage}/${base}.ms`;
 	const library = `${stage}/${base}.lib.js`;
 	const inits = `${stage}/${base}.inits`;
@@ -149,6 +173,13 @@ export function buildWasmHalf(
 	const wroteInits = writeFile(inits, initThunks);
 	if (!wroteInits.ok) {
 		return Result.err(`cannot write ${inits}: ${wroteInits.error.message}`);
+	}
+	if (jsCalls != "") {
+		const calls = `${stage}/${JS_CALLS_MODULE}.ms`;
+		const wroteCalls = writeFile(calls, jsCalls);
+		if (!wroteCalls.ok) {
+			return Result.err(`cannot write ${calls}: ${wroteCalls.error.message}`);
+		}
 	}
 	const wroteLibrary = writeFile(library, jsLibrary);
 	if (!wroteLibrary.ok) {
@@ -211,4 +242,14 @@ export function buildWasmHalf(
 		);
 	}
 	return Result.ok(null);
+}
+
+test "the JS build reads a when chain with the defines the wasm half is built with" {
+	const opts = newCliOptions();
+	initDefines(opts.defines, "js", "macos", "arm64", "manual", 0);
+	defineSymbol(opts.defines, "probeMarker", "true");
+	const t = wasmHalfDefines(opts);
+	assert definedValue(t, "backend") == "c" && definedValue(t, "os") == "emcc";
+	assert definedValue(t, "cpu") == "wasm32" && definedValue(t, "probeMarker") == "true";
+	assert definedValue(t, "js") == "" && definedValue(t, "macos") == "";
 }

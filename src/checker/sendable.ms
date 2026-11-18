@@ -871,6 +871,12 @@ function throughOf(use: StateUse): string {
 	return use.routine == use.root ? "" : ` through '${routineName(use.routine)}'`;
 }
 
+let wasmGlueModule = "";
+
+export function setWasmGlueModule(path: string): void {
+	wasmGlueModule = path;
+}
+
 function refuseExposedStateUse(ctx: CheckerContext, uses: StateUse[]): boolean {
 	for (const use of uses) {
 		const holder = staticOwnerOf(use.site) ?? use.sym;
@@ -1009,7 +1015,11 @@ function refuseSharedModuleState(
 	for (let i = 0; i < w.routines.length; i += 1) {
 		const sites: Node[] = [];
 		stateSites(routineBody(w.routines[i]), sites);
+		let touches = false;
 		for (const site of sites) {
+			const holder = staticOwnerOf(site) ?? site.resolvedSym!;
+			if (wasmGlueModule != "" && holder.modulePath == wasmGlueModule) continue;
+			touches = true;
 			uses.push({
 				sym: site.resolvedSym!,
 				site,
@@ -1017,7 +1027,7 @@ function refuseSharedModuleState(
 				root: w.rootOf[i],
 			});
 		}
-		if (sites.length > 0) touching.push(w.routines[i]);
+		if (touches) touching.push(w.routines[i]);
 	}
 	if (refuseExposedStateUse(ctx, uses)) return;
 	if (uses.length == 0) return;

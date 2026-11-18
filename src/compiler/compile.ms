@@ -88,12 +88,13 @@ import { CliOptions, Target, MODE_DANGER, MODE_RELEASE, MODE_DEBUG } from "./opt
 import { emitDeclarations, DeclarationModule } from "./declarations";
 import { callsWasmWrapper, wasmFunctionNames, wasmFunctionOf, withoutJsSideCode, withoutWasmFunctions } from "./wasmBoundary/placement";
 import { ThunkLine, applyInitThunks, callInitThunks, decodeThunks, encodeThunks, getterName, lineOf, movesToWasm, planInitThunks, thunkSource } from "./wasmBoundary/initOnce";
-import { buildWasmHalf } from "./wasmBoundary/placementBuild";
+import { buildWasmHalf, jsCallsModulePath, wasmHalfDefines } from "./wasmBoundary/placementBuild";
+import { JsOnlyDecl, WasmPlan, encodeAppends, jsCallAppends, namesDeclaredUnder, noteJsOnlyDecls, planJsCalls, splitPlan } from "./wasmBoundary/jsCalls";
 import { manifestFor, memberFunctions, initFunctions, BoundaryFunction, BoundaryRefusal, InitCopy, MemberAccess, MemberUse } from "./wasmBoundary/manifest";
-import { wasmEntrySource } from "./wasmBoundary/wasmSide";
+import { JS_CALLS_MODULE, wasmEntrySource } from "./wasmBoundary/wasmSide";
 import { jsBindings, JsBindings } from "./wasmBoundary/jsSide";
 import { placedModuleErrors, placedImportErrors, placedMemberUses } from "./wasmBoundary/refusals";
-import { wasmReachedRoutines } from "../checker/sendable";
+import { setWasmGlueModule, wasmReachedRoutines } from "../checker/sendable";
 import { flowStart, flowStop, flowAddMs, flowsEnabled, flowsWrite } from "./flows";
 import { atomicWriteFile, writeOutput, printTiming, verboseLog, replaceExt, ensureDir, exeSuffix, soSuffix, outDirForMode, stopBuild, setRecoverableBuild, BUILD_STOPPED } from "./io";
 import { compileC, compileCFile, trimRootList, withoutPreprocessorArgs, objectCompileArgs, compilePlanFor, useDriverPlans, driverPlansOn, NO_PLAN, CcPlan, includePrefix, buildPch, buildsPch, linkObjects, pdbLinkArg, dsymutilArgv, warmLinkPlan, archiveStatic, linkSolana, SBF_MAIN_NOINLINE_FLAG, reportsSbfFrameOverflow, appendFlag, foreignSourceFlags, cliCompileFlags, cliLinkFlags, resolveBpfClang, resolveSbfLinker, markCppCompile, isCppFile, getCompilerName, resolveLto, resolveSanitizerCC, toolchainHeaderRoot, resolveSbfObjcopy } from "./cc";
@@ -518,14 +519,18 @@ function moduleNameProjectRoot(entryPath: string, projectRoot: string): string {
 	return dirname(entry);
 }
 
-function readInitThunks(opts: CliOptions): ThunkLine[] {
-	if (opts.wasmInits == "") return [];
+function readWasmPlan(opts: CliOptions): WasmPlan {
+	if (opts.wasmInits == "") return { thunks: "", appends: [] };
 	const text = readFile(opts.wasmInits);
 	if (!text.ok) {
 		printError(`internal: cannot read ${opts.wasmInits}: ${text.error.message}`);
 		throw new Error(BUILD_STOPPED);
 	}
-	const lines = decodeThunks(text.value);
+	return splitPlan(text.value);
+}
+
+function readInitThunks(opts: CliOptions): ThunkLine[] {
+	const lines = decodeThunks(readWasmPlan(opts).thunks);
 	if (!lines.ok) {
 		printError(lines.error);
 		throw new Error(BUILD_STOPPED);
@@ -533,15 +538,18 @@ function readInitThunks(opts: CliOptions): ThunkLine[] {
 	return lines.value;
 }
 
-function appendInitThunks(provider: SourceProvider, lines: ThunkLine[]): void {
-	for (const line of lines) {
-		const source = provideSource(provider, line.modulePath);
-		if (!source.ok) {
-			printError(`internal: the wasm half cannot read '${line.modulePath}': ${source.error}`);
-			throw new Error(BUILD_STOPPED);
-		}
-		provider.sources.set(line.modulePath, source.value + thunkSource(line));
+function appendToModule(provider: SourceProvider, modulePath: string, text: string): void {
+	const source = provideSource(provider, modulePath);
+	if (!source.ok) {
+		printError(`internal: the wasm half cannot read '${modulePath}': ${source.error}`);
+		throw new Error(BUILD_STOPPED);
 	}
+	provider.sources.set(modulePath, source.value + text);
+}
+
+function appendWasmPlan(provider: SourceProvider, opts: CliOptions): void {
+	for (const line of readInitThunks(opts)) appendToModule(provider, line.modulePath, thunkSource(line));
+	for (const a of readWasmPlan(opts).appends) appendToModule(provider, a.modulePath, `\n${a.source}\n`);
 }
 
 function loadAndCheckGraph(entryPath: string, config: ResolverConfig, opts: CliOptions, targetInfo: TargetInfo = hostTargetInfo(), gcMode: GcMode = GcMode.Drc, session: CheckSession | null = null, testBuild: boolean = false): ModuleGraph {
@@ -555,7 +563,8 @@ function loadAndCheckGraph(entryPath: string, config: ResolverConfig, opts: CliO
 		uniqueNames: new HashMap<string, string>(),
 	});
 	const provider = createFileSystemProvider();
-	if (opts.wasmHalf) appendInitThunks(provider, readInitThunks(opts));
+	if (opts.wasmHalf) appendWasmPlan(provider, opts);
+	setWasmGlueModule(opts.wasmHalf ? canonicalModulePath(join(dirname(opts.wasmInits), `${JS_CALLS_MODULE}.ms`)) : "");
 
 	// Load preludes FIRST so they end up at the start of graph.loadOrder.
 	// loadOrder is the init order (see genProjectDispatcher in codegen/c/index.ms);
@@ -1953,15 +1962,18 @@ function moveInitializersToWasm(
 	errors: BoundaryRefusal[],
 	functions: BoundaryFunction[],
 	wrapperCalledIn: (file: string, wrapper: string) => void,
+	reachedJsOnly: JsOnlyDecl[],
 ): ThunkLine[] {
 	const programs: Node[] = [];
 	const paths: string[] = [];
+	const jsOnly = new HashMap<Node, JsOnlyDecl>();
 	for (const path of importerPaths) {
 		const program = lookupModuleProgram(path);
 		const ctx = lookupModuleCtx(path);
 		if (program == null || ctx == null || !isOutsideResolvedStd(ctx, path)) continue;
 		programs.push(program);
 		paths.push(path);
+		noteJsOnlyDecls(program, path, jsOnly);
 	}
 	const roots: Node[] = [];
 	for (const path of placed.paths) {
@@ -1975,7 +1987,12 @@ function moveInitializersToWasm(
 	for (const cls of handles) {
 		if (cls.declNode != null) roots.push(cls.declNode);
 	}
-	const thunks = planInitThunks(programs, paths, roots);
+	const thunks = planInitThunks(programs, paths, roots, (sym: Symbol): void => {
+		const decl = sym.declNode;
+		if (decl == null || !jsOnly.has(decl!)) return;
+		const found = jsOnly.get(decl!)!;
+		if (!reachedJsOnly.includes(found)) reachedJsOnly.push(found);
+	});
 	for (let i = 0; i < programs.length; i += 1) {
 		const own = thunks.filter((t) => t.unit.modulePath == paths[i]);
 		if (own.length == 0) continue;
@@ -2085,13 +2102,26 @@ function placeWasmModules(
 			break;
 		}
 	}
-	const thunks = moveInitializersToWasm(placed, importerPaths, handles, entryPath, errors, functions, wrapperCalledIn);
+	const reachedJsOnly: JsOnlyDecl[] = [];
+	const thunks = moveInitializersToWasm(placed, importerPaths, handles, entryPath, errors, functions, wrapperCalledIn, reachedJsOnly);
+	const wasmDefines = wasmHalfDefines(opts);
+	const wasmNames = new HashMap<string, Result<string[], string>>();
+	const jsCalls = planJsCalls(reachedJsOnly, entryPath, (path: string): Result<string[], string> => {
+		if (!wasmNames.has(path)) {
+			const mod = findModule(graph, path);
+			wasmNames.set(path, mod == null ? Result.err("it is not in the module graph") : namesDeclaredUnder(mod.rawSource, wasmDefines));
+		}
+		return wasmNames.get(path)!;
+	});
+	for (const e of jsCalls.errors) errors.push(e);
 	if (errors.length > 0) {
 		for (const e of errors) printBoundaryRefusal(graph, e);
 		stopBuild();
 	}
-	const entry = wasmEntrySource(functions, (path: string): string => path.replaceAll("\\", "/"));
-	const built = buildWasmHalf(entry.source, entry.exportedFunctions, entry.runtimeMethods, entry.jsLibrary, encodeThunks(thunks), outStem, opts);
+	const callsModule = jsCallsModulePath(outStem);
+	const entry = wasmEntrySource(functions, (path: string): string => path.replaceAll("\\", "/"), jsCalls.calls.map((c) => c.callback), callsModule);
+	const plan = encodeThunks(thunks) + encodeAppends(jsCallAppends(jsCalls.calls, callsModule));
+	const built = buildWasmHalf(entry.source, entry.exportedFunctions, entry.runtimeMethods, entry.jsLibrary, plan, entry.jsCalls, outStem, opts);
 	if (!built.ok) {
 		printError(built.error);
 		stopBuild();
@@ -2102,7 +2132,7 @@ function placeWasmModules(
 		}
 		throw new Error(`internal: boundary function '${f.name}' has no export in '${f.modulePath}'`);
 	};
-	return jsBindings({ functions, errors: [], handles: [] }, `./${basename(outStem)}.wasm.mjs`, (f: BoundaryFunction): string => f.member != null || f.initializes == true ? f.exportSymbol : nameOf(f, symOf(f)), { checked: (bundleName: string): boolean => opts.mode != MODE_DANGER && reachableFromForeignJs(bundleName), dev: opts.mode == MODE_DEBUG });
+	return jsBindings({ functions, errors: [], handles: [] }, `./${basename(outStem)}.wasm.mjs`, (f: BoundaryFunction): string => f.member != null || f.initializes == true ? f.exportSymbol : nameOf(f, symOf(f)), { checked: (bundleName: string): boolean => opts.mode != MODE_DANGER && reachableFromForeignJs(bundleName), dev: opts.mode == MODE_DEBUG, jsCalls: jsCalls.calls, jsCallsChecked: opts.mode != MODE_DANGER });
 }
 
 interface BundledModule {

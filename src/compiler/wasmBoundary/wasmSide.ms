@@ -24,8 +24,15 @@ import {
 
 const REGISTRY = "Module['msb']";
 
+export const JS_CALLS_MODULE = "msbJsCalls";
+
+export function jsCallName(index: int32): string {
+	return `msbJs${index}`;
+}
+
 export interface WasmEntry {
 	source: string;
+	jsCalls: string;
 	exportedFunctions: string[];
 	jsLibrary: string;
 	runtimeMethods: string[];
@@ -212,7 +219,18 @@ function typedResultLines(classes: string[]): string[] {
 const ADOPT_VEC_MACRO = '@emit("#define msbAdoptVec(v, b, l) ((v)->len = (l), '
 	+ '(v)->p = (l) > 0 ? (void*)(uintptr_t)(b) : NULL)");';
 
+interface ClosureParts {
+	sig: string;
+	result: string;
+	body: string;
+}
+
 function closureOf(cb: BoundaryCallback, idName: string, prefix: string): string {
+	const c = closurePartsOf(cb, idName, prefix);
+	return `(${c.sig}): ${c.result} => { ${c.body} }`;
+}
+
+function closurePartsOf(cb: BoundaryCallback, idName: string, prefix: string): ClosureParts {
 	const params = cb.params;
 	let sig = "";
 	let args = idName;
@@ -241,14 +259,13 @@ function closureOf(cb: BoundaryCallback, idName: string, prefix: string): string
 	}
 	const call = `msb_cb_${cb.signature}(${args})`;
 	if (cb.result == BoundaryKind.Void) {
-		return `(${sig}): void => { ${call}; msbCheck(); }`;
+		return { sig, result: "void", body: `${call}; msbCheck();` };
 	}
 	const alias = enumAliasOf(prefix, cb.resultEnum);
 	const result = alias != "" ? alias : msTypeOf(cb.result);
 	const wire = wireToMsValue(cb.result, "w");
 	const value = alias != "" ? `(${wire} as ${alias})` : wire;
-	return `(${sig}): ${result} => { const w = ${call}; msbCheck(); `
-		+ `return ${value}; }`;
+	return { sig, result, body: `const w = ${call}; msbCheck(); return ${value};` };
 }
 
 function wireArgsOut(
@@ -705,7 +722,7 @@ function failureLines(): string[] {
 		"\tmsbFailPtr = ptr;",
 		"\tmsbFailLen = len;",
 		"}",
-		"function msbCheck(): void {",
+		"export function msbCheck(): void {",
 		"\tif (msbFailed != 0) {",
 		"\t\tmsbFailed = 0;",
 		"\t\tthrow new Error(msbStrAdopt(msbFailPtr, msbFailLen));",
@@ -740,6 +757,7 @@ interface EntryUsage {
 	resultSlots: string[];
 	fieldHeaps: string[];
 	callbacks: BoundaryCallback[];
+	calls: BoundaryCallback[];
 	keeps: boolean;
 	handles: string[];
 	types: string[];
@@ -769,7 +787,7 @@ function addEnum(usage: EntryUsage, f: BoundaryFunction, e: BoundaryEnum | null)
 	if (e != null) addType(usage, f, e.name);
 }
 
-function usageOf(fns: BoundaryFunction[]): EntryUsage {
+function usageOf(fns: BoundaryFunction[], calls: BoundaryCallback[]): EntryUsage {
 	const usage: EntryUsage = {
 		modules: [],
 		hasString: true,
@@ -783,6 +801,7 @@ function usageOf(fns: BoundaryFunction[]): EntryUsage {
 		resultSlots: [],
 		fieldHeaps: [],
 		callbacks: [],
+		calls,
 		keeps: false,
 		handles: [],
 		types: [],
@@ -885,6 +904,7 @@ function usageOf(fns: BoundaryFunction[]): EntryUsage {
 		}
 	}
 	if (hasVecResult) usage.resultImports.push("msb_rv");
+	if (calls.some((cb) => cb.params.includes(BoundaryKind.Span))) usage.readsHeap = true;
 	return usage;
 }
 
@@ -966,8 +986,31 @@ function resultImportParams(name: string): string[] {
 	return params;
 }
 
+function crossingSignatures(usage: EntryUsage): string[] {
+	const signatures: string[] = [];
+	for (const cb of usage.callbacks.concat(usage.calls)) {
+		if (!signatures.includes(cb.signature)) signatures.push(cb.signature);
+	}
+	return signatures;
+}
+
+function jsCallsLines(calls: BoundaryCallback[]): string[] {
+	const lines = [...unsignedWireLines(), ...stringHelperLines(), ...failureLines()];
+	const declared: string[] = [];
+	for (const cb of calls) {
+		if (declared.includes(cb.signature)) continue;
+		declared.push(cb.signature);
+		for (const l of callbackLines(cb)) lines.push(l);
+	}
+	for (let i = 0; i < calls.length; i += 1) {
+		const c = closurePartsOf(calls[i], `${i}`, "");
+		lines.push(`export function ${jsCallName(i as int32)}(${c.sig}): ${c.result} { ${c.body} }`);
+	}
+	return lines;
+}
+
 function jsLibraryOf(usage: EntryUsage): string {
-	const signatures = usage.callbacks.map((cb) => cb.signature);
+	const signatures = crossingSignatures(usage);
 	const entries: string[] = [];
 	for (const s of signatures) entries.push(callbackImportJs(s));
 	for (const name of usage.resultImports) {
@@ -996,6 +1039,7 @@ function entryLines(
 	fns: BoundaryFunction[],
 	usage: EntryUsage,
 	importPathOf: (modulePath: string) => string,
+	callsModule: string,
 ): string[] {
 	const { modules, handles } = usage;
 	const types = handles.concat(usage.types);
@@ -1016,7 +1060,10 @@ function entryLines(
 		lines.push("export function msb_ret_some(): int32 { return msbRetSome; }");
 	}
 	for (const l of escapeLines()) lines.push(l);
-	if (usage.callbacks.length > 0) for (const l of failureLines()) lines.push(l);
+	if (usage.callbacks.length > 0) {
+		if (usage.calls.length > 0) lines.push(`import { msbCheck } from "${callsModule}";`);
+		else for (const l of failureLines()) lines.push(l);
+	}
 	if (usage.vecElements.length > 0) lines.push(ADOPT_VEC_MACRO);
 	for (const k of usage.vecElements) {
 		for (const l of vecFromLines(k)) lines.push(l);
@@ -1075,8 +1122,9 @@ function exportedSymbolsOf(
 		exported.push("_msb_vec_ptr_" + valueTypeOf(k));
 		exported.push("_msb_vec_len_" + valueTypeOf(k));
 	}
-	if (usage.callbacks.length > 0) exported.push("_msb_fail");
-	if (usage.copiesIn || usage.callbacks.length > 0) exported.push("_malloc");
+	const crosses = usage.callbacks.length > 0 || usage.calls.length > 0;
+	if (crosses) exported.push("_msb_fail");
+	if (usage.copiesIn || crosses) exported.push("_malloc");
 	if (usage.copiesIn) exported.push("_free");
 	exported.push("_MsMain");
 	return exported;
@@ -1095,10 +1143,13 @@ export function ledgerEntryLines(): string[] {
 export function wasmEntrySource(
 	fns: BoundaryFunction[],
 	importPathOf: (modulePath: string) => string,
+	calls: BoundaryCallback[] = [],
+	callsModule: string = `./${JS_CALLS_MODULE}`,
 ): WasmEntry {
-	const usage = usageOf(fns);
+	const usage = usageOf(fns, calls);
 	return {
-		source: entryLines(fns, usage, importPathOf).join("\n") + "\n",
+		source: entryLines(fns, usage, importPathOf, callsModule).join("\n") + "\n",
+		jsCalls: calls.length == 0 ? "" : jsCallsLines(calls).join("\n") + "\n",
 		exportedFunctions: exportedSymbolsOf(fns, usage),
 		jsLibrary: jsLibraryOf(usage),
 		runtimeMethods: runtimeMethodsOf(usage),

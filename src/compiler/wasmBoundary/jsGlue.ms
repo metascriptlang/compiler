@@ -521,6 +521,7 @@ export function preludeFor(
 	dev: boolean,
 	cells: boolean = false,
 	aliasing: boolean = false,
+	jsCalls: string[] = [],
 ): string {
 	const tagged = keeps && dev;
 	const tableFull = `boundary table full: ${SLOT_CAP} live entries`;
@@ -529,6 +530,11 @@ export function preludeFor(
 		return `\t\t\tif (${staleSlot}) throw new Error("${message}");`;
 	};
 	const rejectFull = `throw new RangeError("${tableFull}")`;
+	const held = (message: string): string => {
+		if (jsCalls.length == 0) return message;
+		return `s < ${jsCalls.length} ? (${message}).replace("a kept callback", "a JS function")`
+			+ `.replace("call the callback", "call it") : ${message}`;
+	};
 	const spanHeld = "\"a kept callback was called while '\" + this.span + \"' holds a copy "
 		+ "of its Span, so a JS write to the array would be lost: take a Vec in '\" + "
 		+ "this.span + \"', or call the callback from a function without a Span\"";
@@ -543,8 +549,8 @@ export function preludeFor(
 	const base = checked
 		? GLUE.concat(views).concat(CHECK_GLUE)
 		: GLUE.concat(views);
-	const held = aliasing ? base.concat(ALIAS_GLUE) : base;
-	const glue = handles ? held.concat(HANDLE_GLUE) : held;
+	const aliased = aliasing ? base.concat(ALIAS_GLUE) : base;
+	const glue = handles ? aliased.concat(HANDLE_GLUE) : aliased;
 	const factory = `(await import(${quoted(wasmModuleUrl)})).default`;
 	return [
 		"const __msb = (() => {",
@@ -585,8 +591,8 @@ export function preludeFor(
 		"\t\tcb(id) {",
 		`\t\t\tconst s = id & ${SLOT_MASK};`,
 		rejectStale("callback used after its call returned"),
-		...(keeps ? [`\t\t\tif (this.span !== null) throw new Error(${spanHeld});`] : []),
-		...(cells ? ["\t\t\tif (this.cell !== null) throw new Error(this.cell);"] : []),
+		...(keeps ? [`\t\t\tif (this.span !== null) throw new Error(${held(spanHeld)});`] : []),
+		...(cells ? [`\t\t\tif (this.cell !== null) throw new Error(${held("this.cell")});`] : []),
 		"\t\t\treturn vals[s];",
 		"\t\t},",
 		...(keeps ? ["\t\tspan: null,"] : []),
@@ -680,6 +686,7 @@ export function preludeFor(
 		"\t};",
 		"})();",
 		glue.join("\n"),
+		...jsCalls.map((call) => `__msb.push(${call});`),
 		`const __msbMod = await ${factory}({ msb: __msb });`,
 		"__msbMod._MsMain();",
 		...((handles || keeps) && dev ? LEAK_EXIT : []),

@@ -247,6 +247,7 @@ export function planInitThunks(
 	programs: Node[],
 	paths: string[],
 	roots: Node[],
+	reachedByWasm: (sym: Symbol) => void = (sym: Symbol): void => {},
 ): InitThunk[] {
 	const units: InitUnit[] = [];
 	const unitBySym = new HashMap<Symbol, InitUnit>();
@@ -273,6 +274,7 @@ export function planInitThunks(
 				u!.inWasm = true;
 				visitWasm(u!.shape == InitShape.Destructuring ? u!.decl : initializerOf(u!)!);
 			}
+			reachedByWasm(sym!);
 			reachSym(sym!, wasm);
 		}
 		forEachChild(node, visitWasm);

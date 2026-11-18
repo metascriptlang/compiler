@@ -425,6 +425,7 @@ function callbackOf(
 	c: Collector,
 	what: string,
 	t: Type,
+	role: string = "a callback crossing the boundary",
 ): BoundaryCallback | null {
 	let ok = true;
 	const params: BoundaryKind[] = [];
@@ -438,9 +439,9 @@ function callbackOf(
 			const mode = modeWord(declared);
 			const shown = describe(peeled(declared.typeReturn!));
 			const why = mode == "sink"
-				? "and a callback crossing the boundary takes its parameters as "
+				? `and ${role} takes its parameters as `
 					+ "copies, so it has nothing to take ownership of: drop 'sink'"
-				: "and a callback crossing the boundary cannot write a variable of its "
+				: `and ${role} cannot write a variable of its `
 					+ `wasm caller: drop '${mode}' and return the value from the callback`;
 			cannotCross(c, "callback-param-mode", `parameter ${i + 1} of ${what} is '${mode} ${shown}', ${why}`);
 			ok = false;
@@ -485,7 +486,7 @@ function callbackOf(
 				"callback-param",
 				`parameter ${i + 1} of ${what}`,
 				declared,
-				"and a callback crossing the boundary takes only bool, integer, "
+				`and ${role} takes only bool, integer, `
 					+ "float and string parameters, each also nullable, and "
 					+ "Span-of-number parameters",
 			);
@@ -521,7 +522,7 @@ function callbackOf(
 				"callback-result",
 				`the result of ${what}`,
 				rt,
-				"and a callback crossing the boundary returns only void, bool, "
+				`and ${role} returns only void, bool, `
 					+ "integer and float, never a nullable value",
 			);
 			ok = false;
@@ -1697,4 +1698,57 @@ export function initFunctions(
 		if (f != null) functions.push(f!);
 	}
 	return { functions, errors: c.errors, handles: c.handles };
+}
+
+export interface JsCallShape {
+	callback: BoundaryCallback | null;
+	errors: BoundaryRefusal[];
+}
+
+export function jsCallShape(
+	modulePath: string,
+	entryPath: string,
+	sym: Symbol,
+	at: SourceLocation,
+): JsCallShape {
+	const c: Collector = {
+		errors: [],
+		fnName: sym.name,
+		modulePath,
+		entryPath,
+		at,
+		exports: [],
+		handles: [],
+	};
+	const t = sym.symbolType;
+	if (t == null || t!.kind != TypeKind.Function || hasGenericParams(t!) || sym.overloads.length > 0) {
+		cannotCross(
+			c,
+			"js-call-shape",
+			"wasm-placed code calls it, it is declared for JS only, and a generic "
+				+ "or overloaded JS function has no single boundary form: declare one "
+				+ "extern function per signature",
+		);
+		return { callback: null, errors: c.errors };
+	}
+	const crossed = [...t!.typeChildren];
+	if (!isVoidType(t!.typeReturn)) crossed.push(t!.typeReturn!);
+	for (const declared of crossed) {
+		if (payloadOf(peeled(declared)).kind != TypeKind.Enum) continue;
+		cannotCross(
+			c,
+			"js-call-enum",
+			`wasm-placed code calls it, and it takes or returns '${describe(peeled(declared))}': `
+				+ "an enum does not cross to a JS function called from wasm; declare "
+				+ "the integer type and cast at the call",
+		);
+		return { callback: null, errors: c.errors };
+	}
+	const callback = callbackOf(
+		c,
+		"this JS function, which wasm-placed code calls,",
+		t!,
+		"a JS function called from wasm",
+	);
+	return { callback, errors: c.errors };
 }

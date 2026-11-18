@@ -1,4 +1,5 @@
 import { preludeFor, quoted, viewHelpers } from "./jsGlue";
+import { JsCall, jsCallTarget } from "./jsCalls";
 import {
 	BoundaryKind,
 	msTypeOf,
@@ -36,6 +37,8 @@ export interface JsBindings {
 export interface JsBindingOptions {
 	checked: (bundleName: string) => boolean;
 	dev?: boolean;
+	jsCalls?: JsCall[];
+	jsCallsChecked?: boolean;
 }
 
 function wireToJsValue(kind: BoundaryKind, expr: string): string {
@@ -867,7 +870,9 @@ export function jsBindings(
 	let anyChecked = false;
 	let handles = false;
 	const dev = options.dev ?? true;
-	const keeps = m.functions.some((f) => f.params.some((p) => p.mode == BoundaryMode.Kept));
+	const calls = options.jsCalls ?? [];
+	const keeps = calls.length > 0
+		|| m.functions.some((f) => f.params.some((p) => p.mode == BoundaryMode.Kept));
 	const cells = keeps && m.functions.some((f) => f.params.some(writesBack));
 	const aliasing = m.functions.some((f) => aliasGuard(f) != null);
 	const proxies: string[] = [];
@@ -923,6 +928,15 @@ export function jsBindings(
 	for (let i = 0; i < modules.length; i += 1) {
 		modules[i].code = lines[i].join("\n") + "\n";
 	}
+	const pushed: string[] = [];
+	for (const c of calls) {
+		const isVoid = c.callback.result == BoundaryKind.Void;
+		const checked = options.jsCallsChecked == true && !isVoid;
+		if (checked) anyChecked = true;
+		if (callbackSharesCopies(c.callback)) viewsOut = true;
+		const resultAt = checked ? `${quoted(c.name)}, ${quoted("result")}` : null;
+		pushed.push(adapterOf(c.callback, jsCallTarget(c), resultAt));
+	}
 	const views = viewHelpers(viewsIn, viewsOut);
 	const prelude = preludeFor(
 		wasmModuleUrl,
@@ -934,6 +948,7 @@ export function jsBindings(
 		dev,
 		cells,
 		aliasing,
+		pushed,
 	);
 	const members = proxies.map((key) => proxyClassLines(key, m.functions, bundleNameOf));
 	return { prelude: prelude + members.map((l) => l.join("\n") + "\n").join(""), modules };
