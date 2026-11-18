@@ -4327,6 +4327,7 @@ resetLiftedOps();
 	}
 	if (!session.keep && !opts.isHcr && gcModeOf(opts.gcMode) == GcMode.Drc) {
 		const trees = staged.map((st: { at: int32, job: A2Job, tree: Node }): Node => st.tree);
+		inferRaises(trees, graph.dispatchRegistry);
 		inferSinkParams(trees, staged.map((st: { at: int32, job: A2Job, tree: Node }): TransformContext => st.job.nativeCtx!));
 		noteProgramEdgeReads(writeTables, trees);
 	}
@@ -5086,6 +5087,7 @@ resetLiftedOps();
 		stagedTests.push({ cm, nativeCtx, tree: hcrResult });
 		noteUnitDecls(liftTables, modPath, hcrResult);
 	}
+	if (!opts.isHcr) inferRaises(stagedTests.map((st: { cm: { program: Node, ctx: CheckerContext, modPath: string, source: string }, nativeCtx: TransformContext, tree: Node }): Node => st.tree), graph.dispatchRegistry);
 	for (const st of stagedTests) {
 		const cm = st.cm;
 		const ctx = cm.ctx;
@@ -6073,6 +6075,7 @@ export function compileRaiser(filePath: string, opts: CliOptions, session: Build
 		noteUnitDecls(liftTables, unitPaths[i], transformed);
 		lowered.push(transformed);
 	}
+	if (!opts.isHcr) inferRaises(lowered, graph.dispatchRegistry);
 	for (let i = 0; i < unitPrograms.length; i += 1) {
 		const modCtx = unitCtxs[i];
 		const mod = findModule(graph, unitPaths[i]);

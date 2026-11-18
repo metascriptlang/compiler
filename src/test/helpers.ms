@@ -158,6 +158,7 @@ function compileToCIn(source: string, target: TargetInfo, manualGc: boolean, low
 	const nativeTransformed = transformForNative(transformed, nativeCtx);
 	if (hasErrors(checkerCtx)) return Result.err(collectErrors(checkerCtx.errors, "transform:"));
 	const preAnErrors = checkerCtx.errors.length;
+	if (!manualGc) inferRaises([nativeTransformed], checkerCtx.dispatchRegistry);
 	const analyzed = analyzeProgram(nativeTransformed, checkerCtx, createWriteSummaries(createRoutineDecls(), [], checkerCtx.dispatchRegistry));
 	if (checkerCtx.errors.length > preAnErrors) return Result.err(collectErrors(checkerCtx.errors, "analyze:"));
 	const lowered = lowerAccess ? lowerNativeAccess(analyzed, nativeCtx) : analyzed;

@@ -1912,6 +1912,8 @@ function processStmt(stmt: Node, idx: number, stmts: Node[], dctx: DrcContext, l
 }
 
 function callCanThrow(callExpr: Node): boolean {
+	const inferred = inferredVerdict(callExpr);
+	if (inferred != null) return inferred;
 	const cd = callExpr.data as CallExprData;
 	const sym = cd.callee.resolvedSym;
 	if (sym == null) return true;
@@ -1949,9 +1951,17 @@ function isRestArg(sym: Symbol | null, argIdx: int32, argCount: int32): boolean 
 	return argIdx == argCount - 1 && params.length > 0 && params[params.length - 1] != null && params[params.length - 1].kind == TypeKind.Varargs;
 }
 
-// The whole-program raise inference runs after this walk, so a constructor call is assumed to raise.
+// A build that infers raises before this walk (NIM-REF CK-83) leaves its verdict on the call; another keeps the conservative answer.
+function inferredVerdict(call: Readonly<Node>): boolean | null {
+	if (call.flags.has(NodeFlag.RaisingCall)) return true;
+	if (call.flags.has(NodeFlag.NonRaisingCall)) return false;
+	return null;
+}
+
 function newRunsConstructor(node: Node): boolean {
-	return node.kind == NodeKind.NewExpr && isCtorRoutine(node.resolvedSym);
+	if (node.kind != NodeKind.NewExpr) return false;
+	const inferred = inferredVerdict(node);
+	return inferred != null ? inferred : isCtorRoutine(node.resolvedSym);
 }
 
 function setNeedsTryIfRaises(node: Node, dctx: DrcContext): void {
@@ -1962,7 +1972,7 @@ function setNeedsTryIfRaises(node: Node, dctx: DrcContext): void {
 		|| node.kind == NodeKind.ClassDecl
 		|| node.kind == NodeKind.ActorDecl
 		|| node.kind == NodeKind.TestDecl) return;
-	if ((node.kind == NodeKind.CallExpr && callCanThrow(node)) || newRunsConstructor(node)) {
+	if ((node.kind == NodeKind.CallExpr && callCanThrow(node)) || newRunsConstructor(node) || node.kind == NodeKind.AwaitExpr) {
 		setNeedsTryAll(dctx);
 		return;
 	}
