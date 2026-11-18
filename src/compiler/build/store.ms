@@ -1,9 +1,11 @@
-import { exists, readFile, ensureDir, removeAll, rename } from "std/fs";
+import { exists, readFile, ensureDir, mkdirExclusive, removeAll, rename } from "std/fs";
+import { IoErrorKind } from "std/io/errors";
 import { join } from "std/fs/path";
 import { hashContent } from "../../utils/contentHash";
 import { globalCacheRoot } from "../../utils/cachePaths";
 import { markUsed, nowSeconds, collectStaleFlatEntries, collectStaleTrees } from "../../utils/stampDirs";
 import { atomicWriteFile } from "../io";
+import { tmpDir } from "../../utils/path";
 
 export function stepStoreRoot(): string {
 	const root = globalCacheRoot();
@@ -47,10 +49,19 @@ export function storedOutput(store: string, key: string, hashOf: ((path: string)
 	return "";
 }
 
-export function storeScratch(store: string, key: string): string {
-	const scratch = `${store}/tmp/${hashContent(`${key}${performance.now()}`)}`;
-	ensureDir(scratch);
-	return scratch;
+const SCRATCH_CLAIM_TRIES = 10000;
+
+export function storeScratch(store: string, key: string, stamp: float64 = performance.now()): string {
+	ensureDir(`${store}/tmp`);
+	let at = stamp;
+	for (let i = 0; i < SCRATCH_CLAIM_TRIES; i += 1) {
+		const scratch = `${store}/tmp/${hashContent(`${key}${at}`)}`;
+		const claimed = mkdirExclusive(scratch);
+		if (claimed.ok) return scratch;
+		if (claimed.error.kind != IoErrorKind.AlreadyExists) break;
+		at = performance.now();
+	}
+	throw new Error(`cannot create a scratch directory in ${store}/tmp`);
 }
 
 export function storePublish(store: string, key: string, scratch: string, digest: string, found: string[] = []): string {
@@ -79,4 +90,13 @@ export function collectStepStore(store: string): void {
 	const now = nowSeconds();
 	collectStaleFlatEntries(`${store}/m`, now, [".m"]);
 	collectStaleTrees(`${store}/o`, `${store}/tmp`, now);
+}
+
+test "two builders of one key at one clock reading get their own scratch directory" {
+	const store = `${tmpDir()}/msc-store-scratch-${performance.now()}`;
+	const a = storeScratch(store, "node", 7);
+	const b = storeScratch(store, "node", 7);
+	assert a == `${store}/tmp/${hashContent("node7")}`;
+	assert b != a && exists(a) && exists(b);
+	removeAll(store);
 }

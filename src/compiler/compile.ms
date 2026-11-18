@@ -102,6 +102,7 @@ import { resolveCC, requirePreparedToolchain } from "./toolchain";
 import { linkFlags as globalLinkFlags, linkObjects as globalLinkObjects } from "../utils/linkState";
 import { initCache, buildStartMark, stableOFileFp, fullCompileCmd, isCompileCached, objectStoreKey, nativeStoreSource, moduleStoreSource, restoreNativeObject, restoreModuleObject, publishToStore, computeFingerprint, publishNativeObject, nativeDepFile, registerNativeDependencies, projectCacheChanged, projectRecordCurrent, writeProjectCache, writeProjectDepFile, writeBuildDepFile, stableCFileFp, isCCodeCached, writeCSource, writeCompileFingerprintFp, moduleCompileFp, moduleObjectFp, moduleDepFile, publishModuleObject, headerSearch, invalidateCompileCache, isLinkCached, writeLinkCache, linkStoreKey, restoreLinked, publishLinked, cacheDir, headerModuleKey, lookupHeaderModule, storeHeaderModule, toolchainStamp, compilerStamp, objectStamp, stdTreeStamp, writePchManifest, pchManifestCurrent, setToolchainHeaderRoot } from "./cache";
 import { stampMemoRoot } from "../utils/cachePaths";
+import { writeTmp } from "../utils/stampDirs";
 import { hashContent } from "../utils/contentHash";
 import { lineText } from "../utils/sourceLines";
 import { splitCcFlags, quoteCcArg } from "../utils/commandLine";
@@ -1574,7 +1575,8 @@ function ensurePchs(jobs: ModuleCompileJob[], mode: number, ccOption: number, cc
 		if (files.length != 3 || currentPch(files)) continue;
 		ensureDir(dirname(files[1]));
 		if (!atomicWriteFile(files[1], files[0])) continue;
-		const depFile = `${files[2]}.${performance.now()}.d`;
+		const depFile = writeTmp(`${files[2]}.d`, "");
+		if (depFile == "") continue;
 		if (buildPch(files[1], files[2], depFile, j.flags, mode, ccOption, ccBinary)) writePchManifest(depFile, `${files[2]}.deps`);
 		remove(depFile);
 	}
@@ -6133,7 +6135,11 @@ function loadNativeBridges(demands: Symbol[], unitPaths: string[], unitCtxs: Che
 		ensureDir(dir);
 		const cFile = join(dir, `${key}.c`);
 		atomicWriteFile(cFile, bridges);
-		const staged = `${lib}.${performance.now()}.tmp`;
+		const staged = writeTmp(lib, "");
+		if (staged == "") {
+			printDiag(`${red("raiser error")}: cannot create a temp file beside ${lib}`);
+			stopBuild();
+		}
 		let ccFlags = flags.join(" ");
 		for (const source of sources) ccFlags = ccFlags + " " + quotedFlag(source);
 		const built = compileC(cFile, staged, ccFlags, opts.mode == MODE_DANGER ? MODE_DANGER : MODE_RELEASE, opts.ccCompiler, opts.ccBinary, opts.targetOs);
