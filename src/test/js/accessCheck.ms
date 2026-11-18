@@ -251,3 +251,22 @@ test "an index converted from a number to int64 is checked as the truncated doub
 	assert result.value.contains("Math.trunc(msCheckRangeI64(k))"), result.value;
 	assert !result.value.contains("BigInt("), result.value;
 }
+
+test "a number index stops unless it is a whole int64, written plain or as arithmetic" {
+	for (const body of [
+		"function f(xs: int32[], k: number): int32 { return xs[k]; }",
+		"function f(xs: int32[], k: number): int32 { return xs[k + 0.5]; }",
+	]) {
+		const result = compileToJSBare(body);
+		assert result.ok, body;
+		assert result.value.contains("msCheckIndexI64("), result.value;
+		assert !result.value.contains("msCheckRangeI64("), result.value;
+	}
+}
+
+test "a number index of a string stops unless it is a whole int64 and reaches charAt as a number, not a BigInt" {
+	const result = compileToJSBare("function f(s: string, k: number): string { return s[k]; }");
+	assert result.ok;
+	assert result.value.contains("msCheckIndexI64(k)"), result.value;
+	assert !result.value.contains("BigInt("), result.value;
+}

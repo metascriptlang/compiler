@@ -102,3 +102,21 @@ test "an enum member to its own enum needs no range check" {
 	assert c != "";
 	assert !c.contains("msCheckRange");
 }
+
+test "a number index stops unless it is a whole int64, written plain or as arithmetic" {
+	for (const body of [
+		"function f(xs: int32[], k: number): int32 { return xs[k]; }",
+		"function f(xs: int32[], k: number): int32 { return xs[k + 0.5]; }",
+	]) {
+		const c = cFor(body);
+		assert c != "", body;
+		assert c.contains("msCheckIndexI64("), body;
+	}
+}
+
+test "an index the author converts with as truncates under the plain range check" {
+	const c = cFor("function f(xs: int32[], k: number): int32 { return xs[k as int64]; }");
+	assert c != "";
+	assert c.contains("msCheckRangeI64(");
+	assert !c.contains("msCheckIndexI64(");
+}
