@@ -217,7 +217,7 @@ test "raiserPackedCalls: nested POD return rebuilds complete multiword span" {
 
 test "raiserPackedCalls: more than 127 words preserve last field through adapter" {
 	const names: string[] = [];
-	const types: Type[] = [];
+	const types: Unowned<Type>[] = [];
 	const values: RaiserValue[] = [];
 	for (let i = 0; i < 130; i += 1) {
 		names.push("f" + i.toString());

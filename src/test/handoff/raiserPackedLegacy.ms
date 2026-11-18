@@ -40,7 +40,7 @@ function floatBits(n: float64): int64 {
 
 function primitive(kind: TypeKind): Type { return createPrimitive(kind); }
 
-function record(names: string[], children: Type[]): Type {
+function record(names: string[], children: Unowned<Type>[]): Type {
 	return createStruct("", names, children, true);
 }
 
