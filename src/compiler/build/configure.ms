@@ -75,6 +75,10 @@ export interface GraphNode {
 	inputs: GraphPath[];
 	env: GraphEnv[];
 	stdout: boolean;
+	stderr: boolean;
+	stdinBytes: string | null;
+	stdin: GraphPath | null;
+	clearEnv: boolean;
 	sideEffects: boolean;
 	expectExit: int32;
 	checks: GraphCheck[];
@@ -116,7 +120,7 @@ interface GlobListing {
 	listing: string;
 }
 
-const CONFIGURE_FORMAT = "cfg8";
+const CONFIGURE_FORMAT = "cfg9";
 
 export interface GraphOption {
 	name: string;
@@ -251,7 +255,7 @@ function shapeOf(n: GraphNode): string {
 	s = `${s}|${pathShape(n.cwd, n.id)}`;
 	for (const p of n.inputs) s = `${s}|in:${pathShape(p, n.id)}`;
 	for (const f of n.files) s = `${s}|file:${f.sub}:${hashContent(f.bytes)}:${pathShape(f.from, n.id)}:${pathShape(f.dest, n.id)}`;
-	return `${s}|${n.env.map((e: GraphEnv): string => `${e.name}=${e.value}:${pathShape(e.path, n.id)}`).join(",")}|${n.stdout}|${n.sideEffects}|${n.expectExit}|${n.checks.map((c: GraphCheck): string => `${c.stderr}:${c.exact}:${hashContent(c.text)}`).join(",")}|${n.artifact}`;
+	return `${s}|${n.env.map((e: GraphEnv): string => `${e.name}=${e.value}:${pathShape(e.path, n.id)}`).join(",")}|${n.stdout}|${n.stderr}|${n.stdinBytes == null ? "-" : hashContent(n.stdinBytes)}|${pathShape(n.stdin, n.id)}|${n.clearEnv}|${n.sideEffects}|${n.expectExit}|${n.checks.map((c: GraphCheck): string => `${c.stderr}:${c.exact}:${hashContent(c.text)}`).join(",")}|${n.artifact}`;
 }
 
 // A node with the shape of one read before becomes that node, so a dependency's build function called
@@ -300,7 +304,7 @@ function readNode(r: Reader, v: RaiserHostValue): int32 {
 	const node: GraphNode = {
 		id, kind: v.field("kind").text(), name: "", description: v.field("description").text(), deps: [],
 		entry: null, from: null, os: "", cpu: "", abi: "", optimize: 0, linkage: 0, link: [], lto: -1, compiler: -1,
-		argv: [], cwd: null, inputs: [], env: [], stdout: false, sideEffects: false, expectExit: -1, checks: [], artifact: -1, files: [],
+		argv: [], cwd: null, inputs: [], env: [], stdout: false, stderr: false, stdinBytes: null, stdin: null, clearEnv: false, sideEffects: false, expectExit: -1, checks: [], artifact: -1, files: [],
 		maxRss: unboxFloat(v.field("maxRss").root), timeout: 0, hasMake: false,
 	};
 	r.nodes.push(node);
@@ -352,6 +356,11 @@ function readNode(r: Reader, v: RaiserHostValue): int32 {
 			node.env.push({ name: e.field("name").text(), value: e.field("value").text(), path: readPath(r, e.field("path")) });
 		}
 		node.stdout = v.field("stdout").root.intVal != 0;
+		node.stderr = v.field("stderr").root.intVal != 0;
+		const stdinBytes = optionalField(v, "stdinBytes");
+		if (stdinBytes != null) node.stdinBytes = stdinBytes.text();
+		node.stdin = readPath(r, v.field("stdinPath"));
+		node.clearEnv = v.field("clearEnv").root.intVal != 0;
 		node.sideEffects = v.field("hasSideEffects").root.intVal != 0;
 		node.timeout = unboxFloat(v.field("timeout").root);
 		const expectedExit = optionalField(v, "expectedExit");
@@ -363,6 +372,14 @@ function readNode(r: Reader, v: RaiserHostValue): int32 {
 		}
 	}
 	if (node.kind == "install") node.artifact = readNode(r, v.field("artifact"));
+	if (node.kind == "checkFile") {
+		node.from = readPath(r, v.field("source"));
+		const checks = v.field("checks");
+		for (let i = 0; i < checks.length(); i += 1) {
+			const c = checks.at(i);
+			node.checks.push({ stderr: false, exact: c.field("exact").root.intVal != 0, text: c.field("text").text() });
+		}
+	}
 	if (node.kind == "writeFiles" || node.kind == "updateSourceFiles") {
 		const files = v.field("files");
 		for (let i = 0; i < files.length(); i += 1) {

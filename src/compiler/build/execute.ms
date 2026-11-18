@@ -15,6 +15,7 @@ import { vmCallFunction } from "../../raiser/vm";
 import { field } from "../../raiser/marshal";
 
 const STORE_FORMAT = "bg1";
+const STDIN_WRITE_MS = 60000;
 
 export enum NodeState {
 	Success,
@@ -85,6 +86,7 @@ interface Job {
 	cwd: string;
 	shown: string;
 	env: Record<string, string> | null;
+	stdin: string;
 	child: ChildProcess | null;
 	out: string;
 	err: string;
@@ -100,7 +102,7 @@ interface Job {
 }
 
 function job(node: GraphNode, exe: string, args: string[], cwd: string, shown: string, finish: (j: Job) => void, abandon: () => void): Job {
-	return { node, exe, args, cwd, shown, env: null, child: null, out: "", err: "", outEnded: false, errEnded: false, live: false, expectExit: -1, startMark: 0, startedAt: 0, peakRss: 0, finish, abandon };
+	return { node, exe, args, cwd, shown, env: null, stdin: "", child: null, out: "", err: "", outEnded: false, errEnded: false, live: false, expectExit: -1, startMark: 0, startedAt: 0, peakRss: 0, finish, abandon };
 }
 
 function inheritedEnvironmentWith(x: Execution, set: GraphEnv[]): Record<string, string> {
@@ -112,6 +114,12 @@ function inheritedEnvironmentWith(x: Execution, set: GraphEnv[]): Record<string,
 		}
 		variables.set(e.name, e.path == null ? e.value : pathOf(x, e.path));
 	}
+	return variables;
+}
+
+function environmentOf(x: Execution, set: GraphEnv[]): Record<string, string> {
+	const variables = new Map<string, string>();
+	for (const e of set) variables.set(e.name, e.path == null ? e.value : pathOf(x, e.path));
 	return variables;
 }
 
@@ -268,7 +276,7 @@ function readSetUnchangedSinceStart(x: Execution, j: Job, depFiles: string[], cw
 }
 
 function writesOutput(n: GraphNode): boolean {
-	return n.stdout || n.argv.some((a: GraphArg): boolean => a.kind == ArgKind.OutputFile || a.kind == ArgKind.OutputDir || a.kind == ArgKind.DepFile);
+	return n.stdout || n.stderr || n.argv.some((a: GraphArg): boolean => a.kind == ArgKind.OutputFile || a.kind == ArgKind.OutputDir || a.kind == ArgKind.DepFile);
 }
 
 function runCommand(x: Execution, n: GraphNode): Job | null {
@@ -282,6 +290,10 @@ function runCommand(x: Execution, n: GraphNode): Job | null {
 	for (const e of n.env) key = `${key}${e.path == null ? `env:${e.name}=${e.value}` : `envPath:${e.name}:${inputHash(x, e.path)}`}\n`;
 	for (const p of n.inputs) key = `${key}in:${inputHash(x, p)}\n`;
 	key = `${key}stdout:${n.stdout}\nexpect:${n.expectExit}\n`;
+	if (n.stderr) key = `${key}stderr\n`;
+	if (n.clearEnv) key = `${key}clearEnv\n`;
+	if (n.stdinBytes != null) key = `${key}stdin:${hashContent(n.stdinBytes)}\n`;
+	if (n.stdin != null) key = `${key}stdinPath:${inputHash(x, n.stdin)}\n`;
 	for (const c of n.checks) key = `${key}check:${c.stderr}:${c.exact}:${hashContent(c.text)}\n`;
 	const store = storeDir(x);
 	const known = n.sideEffects || live ? "" : storedOutput(store, key, (path: string): string => {
@@ -316,8 +328,8 @@ function runCommand(x: Execution, n: GraphNode): Job | null {
 	let args = argv.slice(1, argv.length);
 	let exe = found;
 	const env = n.env.map((e: GraphEnv): string => `${e.name}=${e.path == null ? e.value : pathOf(x, e.path)}`);
-	if (env.length > 0 && platform != "windows") {
-		args = env.concat([found]).concat(args);
+	if ((env.length > 0 || n.clearEnv) && platform != "windows") {
+		args = (n.clearEnv ? ["-i"] : []).concat(env).concat([found]).concat(args);
 		exe = "/usr/bin/env";
 	}
 	const shown = env.concat(argv).join(" ");
@@ -339,6 +351,10 @@ function runCommand(x: Execution, n: GraphNode): Job | null {
 			writeFile(join(tmp, "stdout"), j.out);
 			j.out = "";
 		}
+		if (n.stderr) {
+			writeFile(join(tmp, "stderr"), j.err);
+			j.err = "";
+		}
 		for (const depFile of depFiles) {
 			if (exists(depFile)) continue;
 			removeAll(tmp);
@@ -358,7 +374,17 @@ function runCommand(x: Execution, n: GraphNode): Job | null {
 	}, (): void => { if (tmp != "") removeAll(tmp); });
 	started.live = live;
 	started.expectExit = n.expectExit;
-	if (env.length > 0 && platform == "windows") started.env = inheritedEnvironmentWith(x, n.env);
+	if (n.clearEnv && platform == "windows") started.env = environmentOf(x, n.env);
+	else if (env.length > 0 && platform == "windows") started.env = inheritedEnvironmentWith(x, n.env);
+	if (n.stdinBytes != null) started.stdin = n.stdinBytes;
+	else if (n.stdin != null) {
+		const given = readFile(pathOf(x, n.stdin));
+		if (!given.ok) {
+			if (tmp != "") removeAll(tmp);
+			throw new Error(`${label(n)}: cannot read its stdin from ${pathOf(x, n.stdin)}`);
+		}
+		started.stdin = given.value;
+	}
 	return started;
 }
 
@@ -442,6 +468,23 @@ function installNode(x: Execution, n: GraphNode): void {
 	if (!atomicCopyFile(from, dest)) throw new Error(`${label(n)}: cannot install ${from} at ${dest}`);
 }
 
+function checkFileNode(x: Execution, n: GraphNode): void {
+	const source = pathOf(x, n.from!);
+	x.outputs.set(n.id, source);
+	if (x.dryRun) {
+		console.log(`check ${source}`);
+		return;
+	}
+	const contents = readFile(source);
+	if (!contents.ok) throw new Error(`${label(n)}: unable to read '${source}'`);
+	for (const check of n.checks) {
+		if (check.exact ? contents.value == check.text : contents.value.includes(check.text)) continue;
+		if (check.exact) throw new Error(`${label(n)}:\n========= expected: =====================\n${check.text}\n========= but found: ====================\n${contents.value}\n========= from the following file: ======\n${source}`);
+		throw new Error(`${label(n)}:\n========= expected to find: ===================\n${check.text}\n========= but file does not contain it: =======\n${contents.value}\n===============================================`);
+	}
+	x.ran.push(label(n));
+}
+
 function callMake(x: Execution, n: GraphNode): void {
 	const vm = x.graph.run!.vm!;
 	const make = x.graph.steps.get(n.id)!.field("make");
@@ -473,6 +516,7 @@ function startNode(x: Execution, n: GraphNode): Job | null {
 	else if (n.kind == "step") runStep(x, n);
 	else if (n.kind == "writeFiles") runWriteFiles(x, n);
 	else if (n.kind == "updateSourceFiles") updateSources(x, n);
+	else if (n.kind == "checkFile") checkFileNode(x, n);
 	else throw new Error(`build.ms: msc does not know the node kind '${n.kind}' of ${label(n)}`);
 	return null;
 }
@@ -509,6 +553,11 @@ function pump(j: Job, timeoutMs: int32): boolean {
 	if (!j.outEnded) moved = drain(j, ChildStream.Stdout, timeoutMs);
 	if (!j.errEnded) moved = drain(j, ChildStream.Stderr, moved ? 0 : timeoutMs) || moved;
 	return j.outEnded && j.errEnded;
+}
+
+function stdinProblem(j: Job): string {
+	const fed = j.child!.write(j.stdin, STDIN_WRITE_MS);
+	return fed.ok ? "" : fed.error.message;
 }
 
 function expire(j: Job): string {
@@ -629,7 +678,15 @@ function executePlan(x: Execution, id: int32): string {
 					continue;
 				}
 				j.child = child.value;
+				const unfed = j.stdin == "" ? "" : stdinProblem(j);
 				j.child!.closeStdin();
+				if (unfed != "") {
+					j.child!.kill();
+					j.child!.close();
+					j.abandon();
+					fail(n, startedAt, `${label(n)}: ${j.shown} did not take its stdin: ${unfed}`);
+					continue;
+				}
 				x.claimedRss += n.maxRss;
 				running.push(j);
 			} catch (e) {

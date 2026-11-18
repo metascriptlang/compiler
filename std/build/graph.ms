@@ -1,5 +1,6 @@
 import { Node, NodeKind, bindSym, expansionFile } from "std/meta";
 import { resolve, join } from "std/fs/path";
+import { removeAll } from "std/fs";
 
 export enum Optimize { Debug, ReleaseSafe, ReleaseFast }
 
@@ -149,6 +150,10 @@ export class Command extends BuildNode {
 	inputs: LazyPath[];
 	env: EnvVar[];
 	stdout: boolean;
+	stderr: boolean;
+	stdinBytes: string | null;
+	stdinPath: LazyPath | null;
+	clearEnv: boolean;
 	hasSideEffects: boolean;
 	expectedExit: int32 | null;
 	checks: OutputCheck[];
@@ -160,6 +165,10 @@ export class Command extends BuildNode {
 		this.inputs = [];
 		this.env = [];
 		this.stdout = false;
+		this.stderr = false;
+		this.stdinBytes = null;
+		this.stdinPath = null;
+		this.clearEnv = false;
 		this.hasSideEffects = false;
 		this.expectedExit = null;
 		this.checks = [];
@@ -405,6 +414,27 @@ export function captureStdOut(this c: Command): LazyPath {
 	return generated(c, "stdout");
 }
 
+export function captureStdErr(this c: Command): LazyPath {
+	c.stderr = true;
+	return generated(c, "stderr");
+}
+
+export function setStdIn(this c: Command, input: string | LazyPath): void {
+	if (typeof input == "string") {
+		c.stdinBytes = input;
+		c.stdinPath = null;
+		return;
+	}
+	c.stdinBytes = null;
+	c.stdinPath = input;
+	dependOn(c, input);
+}
+
+export function clearEnvironment(this c: Command): void {
+	c.clearEnv = true;
+	c.env = [];
+}
+
 export function setCwd(this c: Command, p: LazyPath): void {
 	c.cwd = p;
 	dependOn(c, p);
@@ -463,6 +493,43 @@ export interface StepOptions {
 
 export function step(o: StepOptions): CustomStep {
 	return new CustomStep(o.description, o.inputs ?? [], o.make ?? null);
+}
+
+export function fail(message: string): CustomStep {
+	return step({ description: "fail", make: (): void => { throw new Error(message); } });
+}
+
+export function removeDirTree(dir: LazyPath): CustomStep {
+	const doomed = dir.resolved();
+	return step({
+		description: `RemoveDir ${dir.sub}`,
+		make: (): void => {
+			if (!removeAll(doomed).ok) throw new Error(`unable to recursively delete path '${doomed}'`);
+		},
+	});
+}
+
+export interface CheckFileOptions {
+	expectedMatches?: string[];
+	expectedExact?: string;
+}
+
+export class CheckFile extends BuildNode {
+	source: LazyPath;
+	checks: OutputCheck[];
+	constructor(source: LazyPath, checks: OutputCheck[]) {
+		super("checkFile", "");
+		this.source = source;
+		this.checks = checks;
+		dependOn(this, source);
+	}
+}
+
+export function checkFile(source: LazyPath, o: CheckFileOptions = {}): CheckFile {
+	const checks: OutputCheck[] = (o.expectedMatches ?? []).map((text: string): OutputCheck => ({ stream: CheckedStream.StdOut, exact: false, text }));
+	const exact = o.expectedExact;
+	if (exact != null) checks.push({ stream: CheckedStream.StdOut, exact: true, text: exact });
+	return new CheckFile(source, checks);
 }
 
 export function describe(this n: BuildNode, description: string): void {
