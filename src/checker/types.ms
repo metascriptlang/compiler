@@ -1012,6 +1012,7 @@ export function duVariantRegistry(): Type[] {
 
 export function resetDuVariantRegistry(): void {
 	_duVariantRegistry = { items: [] };
+	_builtinBases.clear();
 }
 
 export function duVariantMark(): int32 {
@@ -8047,4 +8048,13 @@ test "a generic instance whose arguments were replaced is not handed out again, 
 		refused = e.message;
 	}
 	assert refused.contains("InstanceWrittenProbe") && refused.contains("typeChildren"), refused;
+}
+
+test "a builtin generic made after the per-build tables reset registers its variants again" {
+	resetDuVariantRegistry();
+	createResult(int32Type(), stringType());
+	const first = duVariantRegistry().length;
+	resetDuVariantRegistry();
+	createResult(int32Type(), stringType());
+	assert first > 0 && duVariantRegistry().length == first, `${first} variants in the first build, ${duVariantRegistry().length} in the next`;
 }
