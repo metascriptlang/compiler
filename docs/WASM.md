@@ -34,6 +34,7 @@ unless its `@columns` says otherwise.
 | Callbacks | lent for the call; one the wasm side keeps (any use but a direct call of it, through helpers too) stays callable until the wasm side drops its last reference, which frees its JS slot; called while a `Span` copy is live it throws | `callback*`, `keptCallback*`, `closureEnvDestroy` |
 | A callback's `Span<T>` parameter | a typed array over wasm memory for the call, so a write lands in place, also one made before a throw, and two Spans of one Vec see each other's writes; a `Span<boolean>` is a copy written back after the call, two of them sharing one copy; a boundary call while it is open throws | `spanCallback`, `callbackSpanViews`, `spanOverlap`, `spanReentry`, `exportsHeap`, `typedSet` |
 | `ref`, `out` and `sink` parameters | `ref`/`out` of a number, bool, exported enum, string or struct of those (nullable too): copied in from the caller's variable and written back after the call and when it throws; refused beside a callback, and at the call when two arguments reach one variable or one names an element a `Span` argument views; a kept callback called during the call throws. `sink` of a string, struct or `Vec`: the adopted copy is moved into the parameter. A `ref`/`out` `Vec`, `Span`, `Handle` or callback and a callback's own mode are refused naming the mode | `refOutScalars`, `refOutStructs`, `sinkCopies`, `refAliased`, `keptCallbackDuringRef`, `refForeign`, `refusedModes` |
+| A JS function called by name | an `extern function` a `when` declares for JS only, reached by wasm-placed code, is called on the JS side through its `from` name or pattern; parameters and result as a callback's; its throw is catchable in wasm; a declaration of the same name for the wasm half wins; called while a `Span`, `ref` or `out` copy is live it throws | `jsImportCall`, `jsCallGuards`, `refusedJsCall` |
 | Errors | a JS throw in a callback reaches the JS caller as the same object; a wasm throw reaches it as an Error; a trap ends the instance and every later call says so | `callbackThrow*`, `spanThrow`, `handleTrap` |
 | Owner `Handle<T>` of an exported class | wasm owns it, JS holds a counted reference: `release`, `retain`, `[Symbol.dispose]`; a release while a call lends it waits for that call. The JS side reaches the object as `h.value().member`: a method call and a getter or setter run in wasm on the handle, a read or write of a number, boolean or enum field is done by the JS side in wasm memory, and any other field goes through a call; `h.value()` used any other way, and a write or method call through a copied struct or `Vec` field, are refused. `Handle.retain(new C(…))` written on the JS side builds the object in wasm; any other `Handle.retain`, `Handle.borrow` or `Handle.at` of the class there is refused, so a `Handle<C>` on the JS side always holds a wasm object | `handleBasic`, `handleRetain`, `handleMisuse`, `handleDestroy`, `handleMembers`, `handleMemberRelease`, `handleFieldKinds`, `handleFieldMisuse`, `handleConstruct`, `refusedHandleRead`, `refusedHandleCopyWrite`, `refusedHandleMake` |
 | `Handle<VecBox<T>>.view(f)` | a Span over wasm memory, no copy, only inside `f`; a boundary call while it is open throws (it could grow memory) | `handleView*`, `refusedKeptView*` |
@@ -95,6 +96,29 @@ created at … after release`; `handleMemberRelease` releases the handle from a 
 method of it and the object is destroyed when that method returns; `structResultNested` takes a
 struct result inside the callback of another call that returns one. Not measured: an inherited
 field, a field of a generic class, `--release`/`--danger` for these four programs.
+
+The JS function row was measured 2026-11-19 on m1m (Node 24.1.0, emcc from `~/projects/emsdk`)
+with a candidate of `wt/js-wasm-one-program` on main `9be3a5a01ed`: `wasmmix: 3/3 pass` for
+`jsImportCall`, `jsCallGuards` and `refusedJsCall` on JS, mixed and the tree build, and `0/3` on
+the installed compiler 4e6276765a2, whose wasm half stops at `Undefined variable 'jsNotesLength'`.
+`jsImportCall` calls a plain name (`Number.isInteger`), patterns with numbers, an `int64`, a
+string with non-ASCII text, a nullable string, a `Readonly<Span<float64>>` and a void result, one
+function exported by another module, one through a helper, one beside a callback parameter, and one
+whose `when` gives the wasm half its own declaration; a `RangeError` thrown by the JS function is
+caught in wasm (`caught [bad label]`) and, uncaught, reaches the JS caller (`threw bad é✓`).
+Not measured: Chrome, `--release`/`--danger`, a writable `Span`, a JS-only declaration in a `.jms`
+module, a pattern naming something the module `@import`s (in the tree build the pattern is emitted
+into `_wasm/placed.bound.mjs`, not into the declaring module), the cost of a call.
+
+How it is built: `jsCalls.ms` `planJsCalls` takes the `when`-picked declarations the wasm reach
+walk meets (`initOnce.ms` `planInitThunks`), drops each name the module declares when parsed with
+the wasm half's defines (`placementBuild.ms` `wasmHalfDefines`), and gives each remaining extern
+function a callback slot the prelude fills before `MsMain`, so the slot id is its index. The wasm
+half gets a generated module `msbJsCalls.ms` in the stage directory, holding the failure state
+and one function per slot, and the declaring module gets an import of that function under the
+extern's name (`@append` lines of the `--wasm-half` plan). Costs to know: one JS call in a program
+turns off the JS wrappers' no-JS fast path (`jsSide.ms` `runsNoJs`) and turns on the Span and
+`ref` guard for every wrapper, since any wasm function may now run JS.
 
 Dev builds (default mode) add: argument type checks on the functions the entry re-exports, and
 the site in handle messages (`use of Handle<Counter> created at core.ms:8 after release`); at exit
@@ -348,6 +372,20 @@ three handle checks and drop the site.
 - **No zero-copy path for JS-owned data.** Wasm cannot address a JS `ArrayBuffer`, so a `Span` of
   JS data is copied in and back, as wasm-bindgen's `&mut [f32]` glue does; data the wasm side
   holds is shared without a copy through `Handle<VecBox<T>>` (bench row `scaleBox`).
+- **A JS function called from wasm rides the callback path** (2026-11-19). wasm-bindgen decides
+  the "what" (an `extern "C"` import called by name, its throw catchable); the "how" is the kept
+  callback slot that already exists, filled by the prelude instead of by an argument. Rejected:
+  an emcc library import per function, because the library is evaluated in the wasm module's scope
+  and a pattern must be evaluated where the program's JS names are; the declaring module importing
+  its wrapper from the generated entry, because the entry imports that module and the child prints
+  `warning: circular import` (two-file probe on 4e6276765a2), hence the separate `msbJsCalls.ms`;
+  appending a function only when the child lacks the name, decided inside the child, because a
+  refusal must be printed by the JS build at the declaration, so the JS build parses the module
+  with the child's defines instead. The child's shared-state check exempts that one generated
+  module by its path (`sendable.ms` `setWasmGlueModule`): its failure flag is module state another
+  module's wasm-placed code reaches, and no JS-side code exists in the child. The Span and
+  `ref` guard is the kept callback's, kept for the same reason: nothing proves the JS function
+  cannot reach the caller's array or variable.
 
 ## Is it still green
 

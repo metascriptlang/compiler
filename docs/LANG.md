@@ -3436,6 +3436,34 @@ wasm up to its first suspension during the call, and the rest on the wasm half's
 which the JS side runs (timers and promise callbacks in the all-C order). A callback it takes is
 kept until its promise settles.
 
+**Wasm-placed code calls a JS function by name.** An `extern function` that a `when` declares for
+JS only is called on the JS side, through its `from` name or pattern, exactly as the all-JS
+program calls it:
+
+```ms
+when (js) {
+	extern function jsHypot(a: float64, b: float64): float64 from "Math.hypot(#, #)";
+}
+
+@wasm
+export function measure(a: float64, b: float64): float64 {
+	return jsHypot(a, b);
+}
+```
+
+Its parameters and result cross as a callback's do: a bool, an integer, a float or a string
+parameter, each also nullable, a `Span` of numbers as a view of wasm memory for the call, and a
+void, bool, integer or float result. A JS throw inside it is an `Error` with the same message that
+the wasm code can catch; uncaught, it reaches the JS caller as the same object. When the `when`
+chain also declares the name for the wasm half (`} else { function jsHypot… }`), wasm-placed code
+calls that declaration, as the all-C program does. A dev build checks the JS result
+against the declared type (`jsHalf: result expected int32, got 1.5`). Called while a wasm
+function holds the copy of a `Span` or of a `ref` or `out` variable, it throws like a kept
+callback, because the JS code could read or write the original: `a JS function was called while
+'bump' holds a copy of its Span, so a JS write to the array would be lost: take a Vec in 'bump',
+or call it from a function without a Span`. Refused for now, at the declaration: a string
+result, and an enum as a parameter or result.
+
 **Refused at compile time, with the reason and the fix in the message:**
 
 - a `view` kept past `f`;
@@ -3449,6 +3477,11 @@ kept until its promise settles.
   module to cross`), an enum member type such as `Color.Red` (`declare it as Color`), a union (a tag integer and the payload, or one `@wasm` function per variant), a function
   as a result or a struct field (a function crosses only as a parameter), and a callback that
   returns a nullable value;
+- a JS-only declaration wasm-placed code uses that is not an extern function (`'jsSide' in … cannot
+  cross the JS/wasm boundary: wasm-placed code uses it, and its 'when' declares it for JS only,
+  where wasm calls only an extern function`), and a JS function called from wasm whose parameter
+  or result has no callback form (`the result of this JS function, which wasm-placed code calls,
+  has type 'string'`);
 - a parameter mode with no copy form, each message naming the mode: a `ref` or `out` `Vec`
   (`parameter 'xs' is 'ref Vec<int32>', and a Vec crosses the boundary only as a copy for the
   call: take a Span to write its elements in place, or return the new Vec`), a `Span`, `Handle` or
