@@ -22,7 +22,10 @@
 #define msThreadAttach msHeapIdleProbeAttach
 #include <stdint.h>
 static int64_t probeNowMs = 1000300;
-#define MS_HEAP_NOW_MS() probeNowMs
+static unsigned probeClockReads;
+static unsigned probeClockEvery = 1;
+#define MS_HEAP_NOW_MS() (++probeClockReads, probeNowMs)
+#define MS_HEAP_CLOCK_EVERY probeClockEvery
 #include "../../../../runtime/allocator.c"
 #include <stdio.h>
 #include <stdlib.h>
@@ -751,6 +754,43 @@ static void remoteCellsGoHomeATurnsShareAtATime(void) {
     CHECK(region()->returnDue == 0);
 }
 
+static void bigOpsBetweenTurnsShareAClockReading(void) {
+    phase = "between loop turns an owner reads the clock at every MS_HEAP_CLOCK_EVERY-th big take or free and stamps a freed chunk from its last reading";
+    msHeapReturnIdle();
+    unsigned char* tick = msHeapAlloc(8192);
+    unsigned char* left = msHeapAlloc(8192);
+    unsigned char* stale = msHeapAlloc(MIB);
+    unsigned char* between = msHeapAlloc(8192);
+    unsigned char* fresh = msHeapAlloc(MIB);
+    memset(stale, 0x5a, MIB);
+    memset(fresh, 0x5a, MIB);
+    probeClockEvery = 4;
+    msHeapFree(fresh);
+    msHeapReturnUnused();
+    unsigned reads = probeClockReads;
+    size_t before = discardedBytes;
+    probeNowMs += 5000;
+    msHeapFree(tick);
+    tick = msHeapAlloc(8192);
+    msHeapFree(stale);
+    CHECK(probeClockReads == reads);
+    msHeapFree(tick);
+    CHECK(probeClockReads == reads + 1);
+    tick = msHeapAlloc(8192);
+    probeNowMs += AGE_MS - 5000;
+    msHeapFree(tick);
+    tick = msHeapAlloc(8192);
+    CHECK(probeClockReads == reads + 1 && discardedBytes == before);
+    msHeapReturnUnused();
+    CHECK(probeClockReads == reads + 2);
+    CHECK(discardedBytes - before >= 2 * (size_t)(MIB - MS_HEAP_PAGE_SIZE));
+    probeClockEvery = 1;
+    for (int i = 0; i < 4; ++i) msHeapFree(msHeapAlloc(8192));
+    msHeapFree(tick);
+    msHeapFree(left);
+    msHeapFree(between);
+}
+
 int32_t msAllocatorIdleChecks(void) {
     reserve();
     dirtyChunkGoesBack();
@@ -795,6 +835,8 @@ int32_t msAllocatorIdleChecks(void) {
     chunkLargerThanATurnsShareGoesBackInParts();
     freeChunksReadable();
     remoteCellsGoHomeATurnsShareAtATime();
+    freeChunksReadable();
+    bigOpsBetweenTurnsShareAClockReading();
     freeChunksReadable();
     return 0;
 }
