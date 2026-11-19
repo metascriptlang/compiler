@@ -2876,6 +2876,33 @@ the next line, 22 objects over 22 rows, identical in 20 of 20 runs and clean und
 TSan; the installed compiler `eb182f146fe` destroyed none of the 16 objects of the forms not
 awaited where written. Not checked: Windows and macOS, and what the count pair costs a call.
 
+A block that binds the promise of a lending CALL leaves only after the reply: a `return`, a
+throw from a callee, a `break` or a `continue` between the call and its `await` waits for the
+reply first, so the caller of that block cannot write what the actor still reads. The promise
+has to sit where the block's exit can find it: bound with `const`, awaited where it is
+written, or an element of a `Promise.all` list awaited at the top of a statement; a list
+awaited inside a larger expression is refused
+(`the promise of 'see' is kept where this scope's exit cannot join it`), and the fix is to bind
+the awaited value to a `const` first.
+
+```ts
+async function leavesEarly(w: Tally, st: State): Promise<int32> {
+	const p = w.slow(st, st.count);
+	if (st.count >= 0) return -1; // waits for the reply of slow, then returns -1
+	return await p;
+}
+```
+
+Measured 2026-11-20 on rtx, C, on a candidate of main `946f79a5a9b` carrying the change (corpus
+`actorCallLendJoinsAtEveryExit`: the actor records how much its lent object changed against the
+count the caller passed with the call, and the caller adds 5 as soon as the block has left): 0
+for an early return, a throw between, the lent object returned, a break and a continue, where
+the installed compiler `042e4d5e23e` printed 5 for each. Not the same on JS, which joins nothing
+at a scope exit (inbox `2026-11-19-a-lending-actor-call-left-before-its-reply-lets-the-caller-write-what-the-actor-reads`).
+Not checked: Windows and macOS; a `Promise.all` another input fails first, which aborts today
+(inbox `2026-11-19-promise-all-over-a-lending-actor-call-and-a-failing-one-aborts`); module-level
+statements outside a block.
+
 #### A thread-local module let
 
 `@threadLocal let name: T;` at module level is one copy per thread, zero when the thread starts.
