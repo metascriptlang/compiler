@@ -3,6 +3,8 @@ import { MINIMUM_MACOS_VERSION } from "./darwinConfig";
 export const DARWIN_HEADERS = "lib/libc/include/any-darwin-any";
 export const DARWIN_LIBSYSTEM = "lib/libc/darwin/libSystem.tbd";
 export const DARWIN_BUILTINS_NAME = "libclang_rt.osx.a";
+export const DARWIN_UBSAN_MINIMAL_NAME = "libclang_rt.ubsan_minimal_osx.a";
+export const DARWIN_UBSAN_MINIMAL_TARGET = "clang_rt.ubsan_minimal_osx";
 
 export struct DarwinSlice {
 	arch: string;
@@ -76,28 +78,19 @@ export function darwinBuiltinsTarget(slice: DarwinSlice): string {
 	return "clang_rt.builtins_" + slice.arch + "_osx";
 }
 
-export function darwinBuiltinsArguments(
-	sysroot: string, sdkVersion: string, flags: string,
-): string[] {
-	const archs: string[] = [];
-	for (const slice of DARWIN_SLICES) { archs.push(slice.arch); }
+function darwinRuntimeArguments(sysroot: string, sdkVersion: string): string[] {
 	const args: string[] = [
 		"-DCMAKE_SYSTEM_NAME=Darwin",
 		"-DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY",
 		"-DCMAKE_OSX_SYSROOT=" + sysroot,
 		"-DDARWIN_macosx_CACHED_SYSROOT=" + sysroot,
 		"-DDARWIN_macosx_OVERRIDE_SDK_VERSION=" + sdkVersion,
-		"-DDARWIN_osx_BUILTIN_ARCHS=" + archs.join(";"),
 		"-DCMAKE_OSX_DEPLOYMENT_TARGET=" + MINIMUM_MACOS_VERSION,
-		// compiler-rt's CMake empties CMAKE_C_FLAGS for its macOS builtins; the per-configuration flags survive.
-		"-DCMAKE_C_FLAGS_RELEASE=-O3 -DNDEBUG " + flags,
-		"-DCMAKE_ASM_FLAGS_RELEASE=" + flags,
 		"-DLLVM_ENABLE_RUNTIMES=compiler-rt", "-DLLVM_INCLUDE_TESTS=OFF",
 		"-DCOMPILER_RT_INCLUDE_TESTS=OFF",
 	];
 	for (const name of [
-		"SANITIZERS", "XRAY", "LIBFUZZER", "PROFILE", "CTX_PROFILE", "MEMPROF", "ORC",
-		"GWP_ASAN",
+		"XRAY", "LIBFUZZER", "PROFILE", "CTX_PROFILE", "MEMPROF", "ORC", "GWP_ASAN",
 	]) {
 		args.push("-DCOMPILER_RT_BUILD_" + name + "=OFF");
 	}
@@ -105,6 +98,33 @@ export function darwinBuiltinsArguments(
 		args.push("-DCOMPILER_RT_ENABLE_" + name + "=OFF");
 	}
 	return args;
+}
+
+export function darwinBuiltinsArguments(
+	sysroot: string, sdkVersion: string, flags: string,
+): string[] {
+	const archs: string[] = [];
+	for (const slice of DARWIN_SLICES) { archs.push(slice.arch); }
+	return [
+		...darwinRuntimeArguments(sysroot, sdkVersion),
+		"-DDARWIN_osx_BUILTIN_ARCHS=" + archs.join(";"),
+		// compiler-rt's CMake empties CMAKE_C_FLAGS for its macOS builtins; the per-configuration flags survive.
+		"-DCMAKE_C_FLAGS_RELEASE=-O3 -DNDEBUG " + flags,
+		"-DCMAKE_ASM_FLAGS_RELEASE=" + flags,
+		"-DCOMPILER_RT_BUILD_SANITIZERS=OFF",
+	];
+}
+
+// One architecture a build: for two, CMake hands clang both -arch flags and clang joins the objects with lipo.
+export function darwinUbsanMinimalArguments(
+	sysroot: string, sdkVersion: string, slice: DarwinSlice,
+): string[] {
+	return [
+		...darwinRuntimeArguments(sysroot, sdkVersion),
+		"-DDARWIN_osx_ARCHS=" + slice.arch, "-DDARWIN_osx_BUILTIN_ARCHS=" + slice.arch,
+		"-DCOMPILER_RT_BUILD_BUILTINS=OFF", "-DCOMPILER_RT_BUILD_SANITIZERS=ON",
+		"-DCOMPILER_RT_SANITIZERS_TO_BUILD=ubsan_minimal",
+	];
 }
 
 export function declaresSdkVersion(availabilityVersions: string, sdkVersion: string): boolean {

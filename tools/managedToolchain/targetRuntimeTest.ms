@@ -2,7 +2,8 @@ import { cwd, platform } from "std/process";
 import { ensureDir, exists, join, removeAll, writeFile } from "std/fs";
 import { randomUUIDSync } from "std/crypto";
 import {
-	TargetRuntimeRequest, compilerFlags, darwinBuiltinsCommand, darwinBuiltinsPath, hostNeutral,
+	TargetRuntimeRequest, compilerFlags, darwinBuiltinsCommand, darwinBuiltinsPath,
+	darwinCxxCommand, darwinUbsanMinimalCommand, darwinUbsanMinimalPath, hostNeutral,
 	muslConfigureCommand, muslCxxCommand, prepareTargetRuntime,
 	shellWord, targetConfigs, targetRecipe, wasmBuiltinsCommand, wasiLibcCommand,
 } from "./targetRuntime";
@@ -114,9 +115,13 @@ function darwinCases(): void {
 	const macos = targetRecipe("macos");
 	if (!macos.ok) { throw new Error(macos.error); }
 	const configs = targetConfigs(macos.value, "23");
-	expect(configs.length == 2 && configs[0].path == "runtime/darwin/aarch64-macos.cfg" &&
-		configs[1].path == "runtime/darwin/x86_64-macos.cfg" &&
-		configs[1].text == "--target=x86_64-apple-macos11.0\n-isysroot <CFGDIR>/sysroot\n" +
+	expect(configs.length == 4 && configs[0].path == "runtime/darwin/aarch64-macos.cfg" &&
+		configs[1].path == "runtime/darwin/aarch64-macos.cxx.cfg" &&
+		configs[2].path == "runtime/darwin/x86_64-macos.cfg" &&
+		configs[3].path == "runtime/darwin/x86_64-macos.cxx.cfg" && configs[3].text == configs[1].text &&
+		configs[1].text == "-nostdinc++\n-isystem <CFGDIR>/cxx/include/c++/v1\n-nostdlib++\n" +
+			"-Xlinker -L<CFGDIR>/cxx\n$-lc++\n$-lc++abi\n" &&
+		configs[2].text == "--target=x86_64-apple-macos11.0\n-isysroot <CFGDIR>/sysroot\n" +
 			"-fuse-ld=lld\n--ld-path=<CFGDIR>/../../bin/ld64.lld\n" &&
 		macos.value.sysroot == "runtime/darwin/sysroot",
 		"one macOS overlay holds both configs msc asks for over one sysroot, linked by the engine's lld");
@@ -131,9 +136,29 @@ function darwinCases(): void {
 		command.args.includes("-DDARWIN_osx_BUILTIN_ARCHS=x86_64;arm64") &&
 		command.args.includes("-DCMAKE_OSX_DEPLOYMENT_TARGET=11.0") &&
 		command.args.includes(releaseFlags) &&
+		command.args.includes("-DCMAKE_C_COMPILER_TARGET=arm64-apple-macos11.0") &&
 		command.args.some((arg: string): boolean => arg.startsWith("-DCMAKE_INSTALL_NAME_TOOL=/e/bin/")),
 		"the macOS builtins build against the pinned sysroot with both SDK answers given, " +
 		"and the flags that keep the work path out reach its libraries");
+	const ubsan = darwinUbsanMinimalCommand("cmake", "ninja", "/e", "/w/src/llvm", "/w", "/o/sysroot",
+		DARWIN_SLICES[1]);
+	expect(darwinUbsanMinimalPath("23") == "lib/clang/23/lib/darwin/libclang_rt.ubsan_minimal_osx.a" &&
+		ubsan.args.includes("/w/sanitizers-arm64") && ubsan.args.includes("-DDARWIN_osx_ARCHS=arm64") &&
+		ubsan.args.includes("-DCMAKE_CXX_COMPILER_TARGET=arm64-apple-macos11.0") &&
+		ubsan.args.includes("-DCOMPILER_RT_SANITIZERS_TO_BUILD=ubsan_minimal") &&
+		ubsan.args.includes("-DCOMPILER_RT_BUILD_BUILTINS=OFF") &&
+		ubsan.args.includes("-DCMAKE_C_FLAGS=" + compilerFlags("/w")) &&
+		command.args.includes("-DCOMPILER_RT_BUILD_SANITIZERS=OFF"),
+		"the minimal UBSan runtime is built as a static archive, one architecture a build directory");
+	const cxx = darwinCxxCommand("cmake", "ninja", "/e", "/w/src/llvm", "/w", "/o/sysroot",
+		DARWIN_SLICES[0]);
+	expect(cxx.args.includes("/w/cxx-x86_64") && cxx.args.includes("-DCMAKE_OSX_ARCHITECTURES=x86_64") &&
+		cxx.args.includes("-DCMAKE_CXX_COMPILER_TARGET=x86_64-apple-macos11.0") &&
+		cxx.args.includes("-DLLVM_ENABLE_RUNTIMES=libcxxabi;libcxx") &&
+		cxx.args.includes("-DLIBCXXABI_USE_LLVM_UNWINDER=OFF") &&
+		cxx.args.includes("-DLIBCXX_ENABLE_SHARED=OFF") &&
+		cxx.args.includes("-DCMAKE_INSTALL_PREFIX=/w/cxx-install-x86_64"),
+		"libc++ for macOS is static, unwinds through libSystem and is built once an architecture");
 	expect(declaresSdkVersion("#define __MAC_26_6  260600\n#define __MAC_27_0   270000\n", "27.0") &&
 		!declaresSdkVersion("#define __MAC_27_0_1 1\n// __MAC_27_0\n", "27.0"),
 		"the SDK version is the one the availability header defines");

@@ -20,7 +20,9 @@ import {
 	writeEngineText,
 } from "./engineFiles";
 import { readUtf8File } from "./textFile";
-import { DarwinTarget, darwinConfigName, renderDarwinConfig } from "./darwinConfig";
+import {
+	DarwinTarget, MINIMUM_MACOS_VERSION, darwinConfigName, renderDarwinConfig,
+} from "./darwinConfig";
 import { GLIBC_LIBRARIES, parseAbilists, selectStubs, stubAssembly, versionScript } from "./glibcStubs";
 import {
 	GLIBC_BUILTINS, GLIBC_HEADERS, GLIBC_SOURCES, GLIBC_VERSION, GlibcCommand, GlibcTarget, GlibcTools,
@@ -28,8 +30,9 @@ import {
 	startFileCommands, stubFileName, stubLinkCommand,
 } from "./glibcRuntime";
 import {
-	DARWIN_BUILTINS_NAME, DARWIN_HEADERS, DARWIN_LIBSYSTEM, DARWIN_SLICES, darwinBuiltinsArguments,
-	darwinBuiltinsTarget, declaresSdkVersion, universalArchive,
+	DARWIN_BUILTINS_NAME, DARWIN_HEADERS, DARWIN_LIBSYSTEM, DARWIN_SLICES, DARWIN_UBSAN_MINIMAL_NAME,
+	DARWIN_UBSAN_MINIMAL_TARGET, DarwinSlice, darwinBuiltinsArguments, darwinBuiltinsTarget,
+	darwinUbsanMinimalArguments, declaresSdkVersion, universalArchive,
 } from "./darwinRuntime";
 
 export const TARGET_RECEIPT_KIND = "local-source-target-runtime";
@@ -222,17 +225,30 @@ function wasmBuiltinsPath(recipe: TargetRecipe, major: string): string {
 	return `lib/clang/${major}/lib/${recipe.runtimeTriple}/libclang_rt.builtins.a`;
 }
 
+const DARWIN_CXX = DARWIN_RUNTIME + "/cxx";
+// The macOS SDK's own libc++ is a stub of the system's dylib and its headers; the pinned sysroot has neither.
+export const DARWIN_CXX_CONFIG = "-nostdinc++\n-isystem <CFGDIR>/cxx/include/c++/v1\n-nostdlib++\n" +
+	"-Xlinker -L<CFGDIR>/cxx\n$-lc++\n$-lc++abi\n";
+const DARWIN_CXX_ARCHIVES: string[] = ["libc++.a", "libc++abi.a"];
+const DARWIN_CXX_ALIASES: string[][] = [["libstdc++.a", "libc++.a"], ["libsupc++.a", "libc++abi.a"]];
+
 export function darwinBuiltinsPath(major: string): string {
 	return `lib/clang/${major}/lib/darwin/${DARWIN_BUILTINS_NAME}`;
+}
+
+export function darwinUbsanMinimalPath(major: string): string {
+	return `lib/clang/${major}/lib/darwin/${DARWIN_UBSAN_MINIMAL_NAME}`;
 }
 
 export function targetConfigs(recipe: TargetRecipe, major: string): TargetConfig[] {
 	if (recipe.family == RuntimeFamily.Darwin) {
 		const configs: TargetConfig[] = [];
 		for (const target of [DarwinTarget.Arm64, DarwinTarget.X64]) {
+			const name = darwinConfigName(target);
+			configs.push({ path: DARWIN_RUNTIME + "/" + name, text: renderDarwinConfig(target) });
 			configs.push({
-				path: DARWIN_RUNTIME + "/" + darwinConfigName(target),
-				text: renderDarwinConfig(target),
+				path: DARWIN_RUNTIME + "/" + name.slice(0, name.length - 4) + ".cxx.cfg",
+				text: DARWIN_CXX_CONFIG,
 			});
 		}
 		return configs;
@@ -632,21 +648,87 @@ function buildMusl(
 	return copyBundleTree(join(installed, "include"), headers, recipe.runtimeTriple, []);
 }
 
+// Off a Mac the engine's default target is not macOS, and compiler-rt's configure checks pass only -arch:
+// without a macOS triple they fail there and the build drops the sources they guard.
+function darwinCmake(
+	cmake: string, ninja: string, engine: string, llvm: string, work: string, build: string,
+	arch: string,
+): string[] {
+	const triple = arch + "-apple-macos" + MINIMUM_MACOS_VERSION;
+	return [
+		...crossCmake(cmake, ninja, engine, join(llvm, "runtimes"), join(work, build),
+			compilerFlags(work)),
+		"-DCMAKE_C_COMPILER_TARGET=" + triple, "-DCMAKE_CXX_COMPILER_TARGET=" + triple,
+		"-DCMAKE_ASM_COMPILER_TARGET=" + triple,
+		"-DCMAKE_ASM_COMPILER=" + tool(engine, "clang"), "-DCMAKE_ASM_COMPILER_WORKS=ON",
+		"-DCMAKE_LINKER=" + tool(engine, "ld64.lld"),
+		"-DCMAKE_INSTALL_NAME_TOOL=" + tool(engine, "llvm-install-name-tool"),
+	];
+}
+
 export function darwinBuiltinsCommand(
 	cmake: string, ninja: string, engine: string, llvm: string, work: string, sysroot: string,
 ): EngineCommand {
-	const args = crossCmake(cmake, ninja, engine, join(llvm, "runtimes"),
-		join(work, "builtins"), compilerFlags(work));
 	return {
 		file: cmake,
 		args: [
-			...args,
-			"-DCMAKE_ASM_COMPILER=" + tool(engine, "clang"), "-DCMAKE_ASM_COMPILER_WORKS=ON",
-			"-DCMAKE_LINKER=" + tool(engine, "ld64.lld"),
-			"-DCMAKE_INSTALL_NAME_TOOL=" + tool(engine, "llvm-install-name-tool"),
+			...darwinCmake(cmake, ninja, engine, llvm, work, "builtins", DARWIN_SLICES[1].arch),
 			...darwinBuiltinsArguments(sysroot, ZIG_DARWIN_SDK_VERSION, compilerFlags(work)),
 		],
 	};
+}
+
+function darwinUbsanBuild(slice: DarwinSlice): string {
+	return "sanitizers-" + slice.arch;
+}
+
+export function darwinUbsanMinimalCommand(
+	cmake: string, ninja: string, engine: string, llvm: string, work: string, sysroot: string,
+	slice: DarwinSlice,
+): EngineCommand {
+	return {
+		file: cmake,
+		args: [
+			...darwinCmake(cmake, ninja, engine, llvm, work, darwinUbsanBuild(slice), slice.arch),
+			...darwinUbsanMinimalArguments(sysroot, ZIG_DARWIN_SDK_VERSION, slice),
+		],
+	};
+}
+
+function darwinCxxInstall(slice: DarwinSlice): string {
+	return "cxx-install-" + slice.arch;
+}
+
+export function darwinCxxCommand(
+	cmake: string, ninja: string, engine: string, llvm: string, work: string, sysroot: string,
+	slice: DarwinSlice,
+): EngineCommand {
+	return {
+		file: cmake,
+		args: [
+			...darwinCmake(cmake, ninja, engine, llvm, work, "cxx-" + slice.arch, slice.arch),
+			"-DCMAKE_SYSTEM_NAME=Darwin", "-DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY",
+			"-DCMAKE_OSX_SYSROOT=" + sysroot, "-DCMAKE_OSX_ARCHITECTURES=" + slice.arch,
+			"-DCMAKE_OSX_DEPLOYMENT_TARGET=" + MINIMUM_MACOS_VERSION,
+			"-DCMAKE_INSTALL_PREFIX=" + join(work, darwinCxxInstall(slice)),
+			"-DLLVM_ENABLE_RUNTIMES=libcxxabi;libcxx", "-DLLVM_INCLUDE_TESTS=OFF",
+			"-DLIBCXXABI_ENABLE_SHARED=OFF", "-DLIBCXXABI_USE_LLVM_UNWINDER=OFF",
+			"-DLIBCXX_ENABLE_SHARED=OFF", "-DLIBCXX_ENABLE_STATIC=ON", "-DLIBCXX_CXX_ABI=libcxxabi",
+			"-DLIBCXX_INCLUDE_TESTS=OFF", "-DLIBCXX_INCLUDE_BENCHMARKS=OFF",
+		],
+	};
+}
+
+function writeUniversal(paths: string[], output: string): Result<void, string> {
+	const archives: Buffer[] = [];
+	for (const path of paths) {
+		const bytes = readFileBytes(path);
+		if (!bytes.ok) { return Result.err("the runtime build made no " + path); }
+		archives.push(bytes.value);
+	}
+	const universal = try universalArchive(DARWIN_SLICES, archives);
+	try engineIo(ensureDir(dirname(output)));
+	return engineIo(writeFileBytes(output, universal));
 }
 
 function buildDarwin(
@@ -662,26 +744,54 @@ function buildDarwin(
 		return Result.err("the pinned macOS headers do not declare SDK " + ZIG_DARWIN_SDK_VERSION);
 	}
 	try copyEngineFile(join(zig, DARWIN_LIBSYSTEM), join(sysroot, "usr/lib/libSystem.tbd"));
-	const targets: string[] = [];
-	for (const slice of DARWIN_SLICES) { targets.push(darwinBuiltinsTarget(slice)); }
-	for (const step of [
-		darwinBuiltinsCommand(request.cmake, request.ninja, engine, llvm, work, sysroot),
-		ninjaBuild(request.ninja, join(work, "builtins"), request.jobs, targets),
-	]) {
+	const run = (step: EngineCommand): Result<void, string> => {
 		try runCommand(step);
 		receipt.commands.push([step.file, ...step.args]);
+		return Result.ok(null);
+	};
+	const builtinTargets: string[] = [];
+	const builtins: string[] = [];
+	const sanitizers: string[] = [];
+	for (const slice of DARWIN_SLICES) {
+		builtinTargets.push(darwinBuiltinsTarget(slice));
+		builtins.push(join(work, "builtins/compiler-rt/lib/builtins/lib" +
+			darwinBuiltinsTarget(slice) + ".a"));
+		sanitizers.push(join(work, darwinUbsanBuild(slice) + "/compiler-rt/lib/darwin/" +
+			DARWIN_UBSAN_MINIMAL_NAME));
 	}
-	const archives: Buffer[] = [];
-	for (const target of targets) {
-		const path = join(work, "builtins/compiler-rt/lib/builtins/lib" + target + ".a");
-		const bytes = readFileBytes(path);
-		if (!bytes.ok) { return Result.err("the compiler-rt build made no " + path); }
-		archives.push(bytes.value);
+	try run(darwinBuiltinsCommand(request.cmake, request.ninja, engine, llvm, work, sysroot));
+	try run(ninjaBuild(request.ninja, join(work, "builtins"), request.jobs, builtinTargets));
+	for (const slice of DARWIN_SLICES) {
+		try run(darwinUbsanMinimalCommand(request.cmake, request.ninja, engine, llvm, work,
+			sysroot, slice));
+		try run(ninjaBuild(request.ninja, join(work, darwinUbsanBuild(slice)), request.jobs,
+			[DARWIN_UBSAN_MINIMAL_TARGET]));
 	}
-	const universal = try universalArchive(DARWIN_SLICES, archives);
-	const builtins = join(stage, darwinBuiltinsPath(receipt.engineVersion.split(".")[0]));
-	try engineIo(ensureDir(dirname(builtins)));
-	return engineIo(writeFileBytes(builtins, universal));
+	// compiler-rt gives its Apple sanitizer runtimes full debug info, which names the staged sysroot.
+	for (const archive of sanitizers) {
+		try run({ file: tool(engine, "llvm-strip"), args: ["--strip-debug", archive] });
+	}
+	const major = receipt.engineVersion.split(".")[0];
+	try writeUniversal(builtins, join(stage, darwinBuiltinsPath(major)));
+	try writeUniversal(sanitizers, join(stage, darwinUbsanMinimalPath(major)));
+	for (const slice of DARWIN_SLICES) {
+		try run(darwinCxxCommand(request.cmake, request.ninja, engine, llvm, work, sysroot, slice));
+		try run(ninjaBuild(request.ninja, join(work, "cxx-" + slice.arch), request.jobs, ["install"]));
+	}
+	const cxx = join(stage, DARWIN_CXX);
+	for (const archive of DARWIN_CXX_ARCHIVES) {
+		const slices: string[] = [];
+		for (const slice of DARWIN_SLICES) {
+			slices.push(join(work, darwinCxxInstall(slice) + "/lib/" + archive));
+		}
+		try writeUniversal(slices, join(cxx, archive));
+	}
+	for (const alias of DARWIN_CXX_ALIASES) {
+		try copyEngineFile(join(cxx, alias[1]), join(cxx, alias[0]));
+	}
+	try engineIo(ensureDir(join(cxx, "include/c++")));
+	return copyBundleTree(join(work, darwinCxxInstall(DARWIN_SLICES[0]) + "/include"),
+		join(cxx, "include"), "c++", []);
 }
 
 export function glibcHeaderFlags(engine: string, major: string, headers: string, target: GlibcTarget): string {
@@ -929,6 +1039,9 @@ function stageTarget(
 	const kernel = recipe.kernel;
 	if (recipe.family == RuntimeFamily.Darwin) {
 		try buildDarwin(request, recipe, engine, llvm, libc, work, stage, receipt);
+		for (const component of ["libcxxabi", "libcxx"]) {
+			try addNotices(stage, join(llvm, component), component, ["LICENSE.TXT"], recipe.target, receipt);
+		}
 	} else if (recipe.family == RuntimeFamily.Glibc) {
 		try buildGlibc(request, recipe, engine, llvm, libc, work, stage, receipt);
 		try addNotices(stage, join(libc, GLIBC_SOURCES), "glibc", ["LICENSES"], recipe.target, receipt);
@@ -999,7 +1112,8 @@ export function prepareTargetRuntime(request: TargetRuntimeRequest): Result<stri
 	env.set("PATH", pathWithToolDir(request.ninja, env.get("PATH") ?? "", platform));
 	for (const stale of [
 		"builtins", "builtins-install", "libc", "linux", "musl", "cxx", "cxx-install", "sanitizers",
-		"glibc",
+		"glibc", "sanitizers-x86_64", "sanitizers-arm64", "cxx-x86_64", "cxx-arm64",
+		"cxx-install-x86_64", "cxx-install-arm64",
 	]) {
 		try engineIo(removeAll(join(work, stale)));
 	}
