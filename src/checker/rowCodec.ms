@@ -145,9 +145,13 @@ export function intListText(items: int32[] | null): string {
 	return `${items.length}:${parts.join(",")}`;
 }
 
+function floatText(v: number): string {
+	return v == 0 && 1 / v < 0 ? "-0" : `${v}`;
+}
+
 function floatListText(items: number[]): string {
 	const parts: string[] = [];
-	for (const item of items) parts.push(`${item}`);
+	for (const item of items) parts.push(floatText(item));
 	return `${items.length}:${parts.join(",")}`;
 }
 
@@ -246,7 +250,7 @@ const emitSink: FieldSink = {
 		_payloadCols.push(strListText(a));
 	},
 	integer: (name: string, v: int64): void => { _payloadCols.push(`${v}`); },
-	float: (name: string, v: float64): void => { _payloadCols.push(`${v}`); },
+	float: (name: string, v: float64): void => { _payloadCols.push(floatText(v)); },
 	bool: (name: string, b: boolean): void => { _payloadCols.push(b ? "1" : "0"); },
 	loc: (name: string, l: SourceLocation | null): void => { _payloadCols.push(locText(l)); },
 	locs: (name: string, l: SourceLocation[] | null): void => {
@@ -2192,6 +2196,16 @@ test "rowCodec: a payload keeps float, location and node lists, null entries and
 	const e = r.nodes[w.idxNode(empty)].data as EnumDeclData;
 	assert e.enumValues.length == 0 && e.memberLocations.length == 0 && e.enumInits.length == 0 && e.enumMembers.length == 0;
 	assert e.nameLocation.line == 5 && e.nameLocation.column == 6 && e.nameLocation.endLine == 7 && e.nameLocation.endColumn == 8;
+}
+
+test "rowCodec: a float column keeps the sign of zero" {
+	const e = createNodeAt(NodeKind.EnumDecl, { enumName: "Z", enumMembers: ["a", "b"], enumValues: [-0.0, 0.0], nameLocation: makeLoc(1, 1), memberLocations: [makeLoc(1, 1), makeLoc(1, 1)], enumInits: [null as unknown as Node, null as unknown as Node] } as NodeData, makeLoc(1, 1));
+	const w = new RowWriter();
+	w.enqNode(e);
+	const r = roundtripRows(w);
+	assert r != null;
+	const z = r.nodes[w.idxNode(e)].data as EnumDeclData;
+	assert 1 / z.enumValues[0] < 0 && 1 / z.enumValues[1] > 0;
 }
 
 function refusalAtWrite(n: Node): string {
