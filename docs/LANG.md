@@ -2861,11 +2861,20 @@ on a candidate of main `93a3c7491db` carrying the hold (corpus
 0 during a spawn, a spawn with a string result, an all over two spawns and a CALL, in 10 of
 10 runs, against 14, 1, 23 and 14 on the compiler before, and ticked again afterwards; during
 a spawn that captures no reference and a CALL whose reference is moved it kept ticking. The
-held-promise CALL was 0 in 3 of 3 runs of a separate probe and is not in that program, because
-that form leaks its lent argument with or without the hold
-(inbox `2026-10-26-a-call-bound-to-a-const-and-never-awaited-leaks-its-argument`). Not the same on JS: its actors have no
+held-promise CALL is the program's `held` row: 0 on a candidate that also returns what such a
+call lends (next paragraph), 14 on the compiler before. Not the same on JS: its actors have no
 such hold, and the same program prints nonzero there
 (inbox `2026-11-19-js-an-actor-lend-does-not-hold-its-timers`).
+
+What a CALL lends stays alive until its reply reaches the caller, and is released there once:
+the reply holds a count on each reference argument from the call until then, whether the
+caller awaits it where it is written, later, in a `Promise.all`, after leaving the scope that
+made the call, or never gets a result because the receiver threw or had stopped. Measured
+2026-11-19 on rtx, C, on a candidate of main `76dc675460e` carrying the change (corpus
+`actorCallArgReleased`, `onDestroy` counted after each form): each form destroyed its object by
+the next line, 22 objects over 22 rows, identical in 20 of 20 runs and clean under ASan and
+TSan; the installed compiler `eb182f146fe` destroyed none of the 16 objects of the forms not
+awaited where written. Not checked: Windows and macOS, and what the count pair costs a call.
 
 #### A thread-local module let
 
