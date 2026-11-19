@@ -263,6 +263,10 @@ function extractGlobal(stmt: Node, ctx: TransformContext, index: int32): HcrGlob
 		reportTransformError(ctx, `internal: HCR state lifting met module variable '${d.declName}' without a symbol`, node.location);
 		return null as unknown as HcrGlobal;
 	}
+	if (hasFlag(sym, SymbolFlag.ThreadLocal)) {
+		reportTransformError(ctx, `'${d.declName}' is @threadLocal in a module that reloads under --hcr: a reload replaces the image that holds each thread's copy, so keep thread-local state in a module outside the reloaded project`, node.location);
+		return null as unknown as HcrGlobal;
+	}
 	const t = node.nodeType != null ? node.nodeType : sym.symbolType;
 	if (t == null || t.kind == TypeKind.None || isUnresolvedType(t)
 			|| sym.symbolType == null || sym.symbolType.kind == TypeKind.None || isUnresolvedType(sym.symbolType)) {
