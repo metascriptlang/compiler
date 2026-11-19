@@ -283,8 +283,37 @@ record("--lanes and a name that is no lane or no program end the same way in bot
 		"|the same lines, and no build lane: gate: unknown lane 'nope' in --with|exit 2|the same lines, and no build lane: gate: --programs names 'gamma', which is not a corpus program|exit 2",
 	[picks(["--lanes", "tsan"], ["--lanes=tsan"]), picks(["--with", "nope"], ["--with=nope"]), picks(["--programs", "gamma"], ["--programs=gamma"])].join("|"));
 
-const inline = execFileCapture(compiler, ["test", "tools/gate/select.ms", "--tests-in-dir"], cwd());
-record("the tests inside tools/gate pass", "passed", inline.ok ? "passed" : `${inline.error.output}${inline.error.errorOutput}`.trim());
+const heldRow = `"old [c]":{"since":"a","note":"n"}`;
+inPicked("bash", ["-c", `mkdir -p src/test && echo '{"corpus":{${heldRow}}}' >src/test/known-red.json && git add -A && ` + commit + ` -m known && echo w >src/lexer/c.ms && echo '{"corpus":{${heldRow},"new [c]":{"since":"b","note":"n"}}}' >src/test/known-red.json`]);
+const refused = picks(["--base", "HEAD"], ["--base=HEAD"]);
+inPicked("bash", ["-c", `echo '{"corpus":{${heldRow},"new [c]":{"since":"b","note":"n","approved":"2026-11-19 ok"}}}' >src/test/known-red.json`]);
+record("a known red added without the person's yes stops both before any lane, and one with it does not",
+	`the same lines, and no build lane: needs approval: corpus · new [c]|gate: RED (known red(s) added without the person's yes: record it in "approved" as the date and their words)|exit 1|the same lines`,
+	[refused, picks(["--base", "HEAD"], ["--base=HEAD"])].join("|"));
+
+function shKnown(body: string): string[] {
+	return inCheckout("bash", ["-c", `set -uo pipefail; source <(sed -n '/^known_format() {/,/^}/p;/^prune_known() {/,/^}/p' tools/gate.sh); ${body}`]);
+}
+const writtenBySh = shKnown("known_format <src/test/known-red.json");
+record("the known reds of this tree are written as tools/gate.sh writes them",
+	"more than 10 rows|the same rows",
+	`${writtenBySh.length > 10 ? "more than 10" : `${writtenBySh.length}`} rows|${firstDifference(writtenBySh, inCheckout(tool, ["known", "format", "src/test/known-red.json"]))}`);
+put(`${root}/known.json`, `{"guard":{"g":{"since":"x","note":"n"}},"flaky":{},"corpus":{"b [c]":{"since":"x","note":"é \\"q\\" <a&b>"},"a [c]":{"since":"y","note":"","approved":"2026-11-19 ok"}}}\n`);
+put(`${root}/stale`, "corpus\ta [c]\ntests\tnone\n");
+put(`${root}/stale.none`, "tests\tnone\ncorpus\tnone\n");
+function pruned(stale: string): string {
+	const bySh = shKnown(`KNOWN=${root}/known.json; prune_known ${root}/${stale} ${root}/${stale}.sh.json; echo "rc $?"; cat ${root}/${stale}.sh.json 2>/dev/null || echo no file`).join("|");
+	const byMs = inCheckout("bash", ["-c", `${tool} known prune ${root}/known.json ${root}/${stale} ${root}/${stale}.ms.json; echo "rc $?"; cat ${root}/${stale}.ms.json 2>/dev/null || echo no file`]).join("|");
+	return bySh == byMs ? `the same: ${bySh}` : `gate.sh: ${bySh} · gate.ms: ${byMs}`;
+}
+record("a known red that passes now is dropped from the file as tools/gate.sh drops it, and no file is written when none is held",
+	`the same: rc 0|{|  "corpus": {|    "b [c]": {"since":"x","note":"é \\"q\\" <a&b>"}|  },|  "flaky": {},|  "guard": {|    "g": {"since":"x","note":"n"}|  }|}||the same: rc 0|no file|`,
+	[pruned("stale"), pruned("stale.none")].join("|"));
+
+for (const module of ["select", "known"]) {
+	const inline = execFileCapture(compiler, ["test", `tools/gate/${module}.ms`, "--tests-in-dir"], cwd());
+	record(`the tests inside tools/gate/${module}.ms pass`, "passed", inline.ok ? "passed" : `${inline.error.output}${inline.error.errorOutput}`.trim());
+}
 
 let failures = 0;
 console.log(`root ${root}`);
