@@ -229,6 +229,63 @@ record("with a builder the tool runs the plan on both sides, from the merge base
 		inRepo("cat", [`${root}/repo.args`]),
 	].join(" after "));
 
+function inCheckout(program: string, args: string[]): string[] {
+	const r = execFileCapture(program, args, cwd());
+	return (r.ok ? r.value : `${r.error.output}${r.error.errorOutput}exit ${r.error.exitCode}`).split("\n");
+}
+const imagined = [
+	"LICENSE-MIT", "LICENSES/a.txt", ".gitignore", ".github/workflows/a.yml", "notes/x.md", "x.rms", "deep/in/a/tree.rms", "vendor/x/y.c",
+	"src/test/c/solanaLayout.ms", "src/test/c/solanaKit/a.ms", "src/transform/native/hcrPatch.ms", "src/transform/native/hcrKit/a.ms",
+	"runtime/drc.c", "runtime/drc.d/a.h", "runtime/arena.hpp", "runtime/manual.h", "runtime/manual.hx/a", "runtime/process.h", "runtime/processEnv.h",
+	"src/compiler/meta/hostTable.ms", "src/compiler/deep/a.ms", "src/compiler/a.txt", "std/serialize/json/a.ms", "examples/hcrProbe/a.ms", "tools/a/b/c.ms", "tools/a.msx",
+	"src/test/known-red.json", "src/test/corpus/run.ms", "src/test/corpus/programs/p/main.ms", "src/index.ms", "src/indexer.ms", "build.ms",
+];
+put(`${root}/paths`, inCheckout("bash", ["-c", "git ls-files 2>/dev/null | grep . || find src std runtime tools examples docs -type f -not -path '*/node_modules/*'"]).concat(imagined).join("\n"));
+const routedBySh = inCheckout("bash", ["-c", `bash tools/gate.sh --route <${root}/paths`]);
+const routedByMs = inCheckout(tool, ["route", `${root}/paths`]);
+function firstDifference(sh: string[], ms: string[]): string {
+	for (let i = 0; i < sh.length || i < ms.length; i++) {
+		if (i >= sh.length || i >= ms.length || sh[i] != ms[i]) return `row ${i + 1}: gate.sh '${i < sh.length ? sh[i] : "nothing"}', gate.ms '${i < ms.length ? ms[i] : "nothing"}'`;
+	}
+	return "the same rows";
+}
+record("every path of the tree, and paths at the edges of each rule, reach the lanes tools/gate.sh routes them to",
+	`more than 20000 rows|the same rows`, `${routedBySh.length > 20000 ? "more than 20000" : `${routedBySh.length}`} rows|${firstDifference(routedBySh, routedByMs)}`);
+
+ensureDir(`${root}/picked`);
+function inPicked(program: string, args: string[]): string {
+	const r = execFileCapture(program, args, `${root}/picked`);
+	return (r.ok ? r.value : `${r.error.output}${r.error.errorOutput}exit ${r.error.exitCode}`).trim().split("\n").map((l: string): string => l.trim()).join("|");
+}
+inPicked("bash", ["-c", [
+	"git init -q -b main . && mkdir -p src/checker src/compiler src/test/corpus/programs/alpha src/lexer docs tools",
+	"echo out/ >.gitignore && echo x >src/test/corpus/programs/alpha/main.ms && echo x >src/test/corpus/programs/beta.ms && echo x >docs/a.md && git add . && " + commit + " -m base && git checkout -q -b slice",
+	"echo y >src/checker/flow.ms && echo y >src/compiler/cache.ms && echo y >docs/a.md && git add . && " + commit + " -m slice",
+	"echo z >src/test/corpus/programs/alpha/main.ms && echo z >tools/new.ms",
+].join(" && ")]);
+const gateSh = `${cwd()}/tools/gate.sh`;
+function picks(sh: string[], ms: string[]): string {
+	const bySh = inPicked("bash", [gateSh, "--dry-run"].concat(sh));
+	const byMs = inPicked(tool, ["lanes"].concat(ms));
+	return bySh == byMs ? (bySh.includes("gate: build <- ") ? "the same lines" : `the same lines, and no build lane: ${bySh}`) : `gate.sh: ${bySh} · gate.ms: ${byMs}`;
+}
+record("a land gate picks the lanes tools/gate.sh --dry-run picks, for the same reasons",
+	["the same lines", "the same lines", "the same lines", "the same lines", "the same lines", "the same lines"].join("|"),
+	[picks([], []), picks(["--full"], ["--full"]), picks(["--with", "cache,tsan"], ["--with=cache,tsan"]), picks(["--programs", "beta"], ["--programs=beta"]),
+		picks(["--release"], ["--release"]), picks(["--base", "slice"], ["--base=slice"])].join("|"));
+inPicked("bash", ["-c", "git add -A && " + commit + " -m rest && echo w >src/lexer/a.ms"]);
+record("a change that touches no corpus program leaves corpus and san out in both, until tsan or --programs brings them",
+	"the same lines|the same lines|the same lines",
+	[picks(["--base", "HEAD"], ["--base=HEAD"]), picks(["--with", "tsan", "--base", "HEAD"], ["--with=tsan", "--base=HEAD"]),
+		picks(["--programs", "beta", "--base", "HEAD"], ["--programs=beta", "--base=HEAD"])].join("|"));
+record("--lanes and a name that is no lane or no program end the same way in both",
+	"the same lines, and no build lane: gate: san <- tsan reads the program list the san run writes|gate: tsan <- --lanes|gate: no narrowing for san (--lanes runs a lane whole)" +
+		"|the same lines, and no build lane: gate: unknown lane 'nope' in --with|exit 2|the same lines, and no build lane: gate: --programs names 'gamma', which is not a corpus program|exit 2",
+	[picks(["--lanes", "tsan"], ["--lanes=tsan"]), picks(["--with", "nope"], ["--with=nope"]), picks(["--programs", "gamma"], ["--programs=gamma"])].join("|"));
+
+const inline = execFileCapture(compiler, ["test", "tools/gate/select.ms", "--tests-in-dir"], cwd());
+record("the tests inside tools/gate pass", "passed", inline.ok ? "passed" : `${inline.error.output}${inline.error.errorOutput}`.trim());
+
 let failures = 0;
 console.log(`root ${root}`);
 for (const r of results) {
