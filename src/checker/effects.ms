@@ -8,7 +8,7 @@ import { forEachChild } from "../ast/visitor";
 import { CheckerContext, DispatchRegistry, ExtensionRegistry, LIFECYCLE_HOOK_NAMES, addError, hasErrors, isGenericFn, dispatchEntryFor, dispatchOverridesFor, extReceiverSym, findAllExtensionsByName, nominalTypeSym } from "./context";
 import { isAsyncFunctionNode, isSpawnCall } from "./freestanding";
 import { RoutineFlag, SymbolFlag, SymbolTable, findOverloadImpl, hasFlag, lookupSymbol, overloadWinner, parentClassSymOf, routineFlagSet, setFlag } from "./symbol";
-import { brandBase, declaredFieldType, functionSlotOf, hasGenericParams, isAtomicRef, isImmortalConstType, isNumeric, widenNumberLiteralType, isPrimitiveKind, isReadonlyView, isSendableFunction, isValueOnlyType, typeCarriesRef, typeNameOf } from "./types";
+import { brandBase, declaredFieldType, functionSlotOf, hasGenericParams, isAtomicRef, isImmortalConstType, isNumeric, widenNumberLiteralType, isPrimitiveKind, isReadonlyArray, isReadonlyView, isSendableFunction, isValueOnlyType, typeCarriesRef, typeNameOf } from "./types";
 import { constBindingInitializer } from "./constFold";
 import { isScalarPrimitive } from "./fit";
 import { isFrozenByConst } from "./assignable";
@@ -841,8 +841,14 @@ function isModuleState(sym: Symbol): boolean {
 // borrow of it cannot outlive or race a write.
 export function immortalConstShape(t: Type | null): boolean {
 	if (t == null) return false;
-	if (isImmortalConstType(t)) return true;
+	if (isImmortalConstType(t) || isReadonlyArrayOfFrozen(t)) return true;
 	return t.kind == TypeKind.Struct && !isReadonlyView(t) && typeCarriesRef(t) && isFrozenByConst(t);
+}
+
+// A `readonly T[]` whose elements the const rule freezes is as unwritable through every path as
+// `Readonly<T[]>`: neither its slots, its length nor anything an element reaches can change.
+function isReadonlyArrayOfFrozen(t: Type | null): boolean {
+	return t != null && isReadonlyArray(t) && isFrozenByConst(t.typeReturn);
 }
 
 export function isImmortalModuleConst(dispatchRegistry: DispatchRegistry, sym: Symbol): boolean {
@@ -857,7 +863,7 @@ export function isImmutableModuleConst(dispatchRegistry: DispatchRegistry, sym: 
 
 function immutableConstValue(dispatchRegistry: DispatchRegistry, sym: Symbol, t: Type): boolean {
 	if (hasFlag(sym, SymbolFlag.ImmutableModuleConst)) return true;
-	const immutable = isReadonlyView(t) ? builtFresh(dispatchRegistry, sym)
+	const immutable = isReadonlyView(t) || isReadonlyArrayOfFrozen(t) ? builtFresh(dispatchRegistry, sym)
 		: sym.symbolKind == SymbolKind.Variable && !hasFlag(sym, SymbolFlag.Mutable) && isFrozenByConst(t) && noTaskStartsBefore(dispatchRegistry, sym, Effect.StartsTask);
 	if (immutable) setFlag(sym, SymbolFlag.ImmutableModuleConst);
 	return immutable;
