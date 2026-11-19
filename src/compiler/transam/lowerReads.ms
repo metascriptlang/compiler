@@ -1,0 +1,148 @@
+import { env } from "std/process";
+import { appendFile, mkdir, mkdirExclusive, writeFile } from "std/fs";
+import { djb2 } from "std/hash";
+import { Node, Symbol, SymbolKind, Type, TypeKind } from "../../ast/node";
+import { forEachChild } from "../../ast/visitor";
+import { hasSymbolKey, symbolKey } from "../../checker/symbol";
+import { typeKey } from "../../checker/types";
+import { nodeText } from "./hash";
+
+const _dir = env.get("MSC_LOWER_READS");
+const _treesOf = env.get("MSC_LOWER_READS_TREES");
+let _current = "";
+let _rowsFile = "";
+const _reads = new HashMap<string, HashSet<string>>();
+const _nodeMemo = new HashMap<Node, string>();
+const _symMemo = new HashMap<Symbol, string>();
+const _typeMemo = new HashMap<Type, string>();
+
+export function lowerReadsOn(): boolean {
+	return _dir != "";
+}
+
+export function enterLowerReads(modulePath: string): string {
+	const previous = _current;
+	if (_dir != "") {
+		if (modulePath != previous) _nodeMemo.clear();
+		_current = modulePath;
+	}
+	return previous;
+}
+
+export function leaveLowerReads(previous: string): void {
+	if (_dir != "") _current = previous;
+}
+
+// A read of a fact the module under lowering did not produce itself; `producer` "" means not known cheaply and is always kept.
+export function recordLowerRead(producer: string, kind: string, key: string, digest: string): void {
+	if (_current == "" || producer == _current) return;
+	let rows = _reads.get(_current);
+	if (rows == null) {
+		rows = new HashSet<string>();
+		_reads.set(_current, rows);
+	}
+	rows.add(`${kind}\t${key}\t${digest}`);
+}
+
+export function lowerReadsOf(modulePath: string): string[] {
+	const rows: string[] = [];
+	const held = _reads.get(modulePath);
+	if (held != null) for (const row of held) rows.push(row);
+	rows.sort();
+	return rows;
+}
+
+export function lowerDigest(text: string): string {
+	return `${djb2(text)}.${text.length}`;
+}
+
+export function lowerNodeDigest(node: Node | null): string {
+	if (node == null) return "-";
+	const memo = _nodeMemo.get(node);
+	if (memo != null) return memo;
+	const digest = lowerDigest(nodeText(node));
+	_nodeMemo.set(node, digest);
+	return digest;
+}
+
+export function lowerSymKey(sym: Symbol | null): string {
+	if (sym == null) return "-";
+	const memo = _symMemo.get(sym);
+	if (memo != null) return memo;
+	let key: string;
+	if (hasSymbolKey(sym)) {
+		try {
+			key = symbolKey(sym);
+		} catch (e) {
+			key = `U:${sym.modulePath}:${sym.name}:${sym.disamb}`;
+		}
+	} else key = `L:${sym.symbolKind as number}:${sym.name}:${sym.disamb}:${sym.symFlags.toItems().join(",")}:${lowerTypeKey(sym.symbolType)}`;
+	_symMemo.set(sym, key);
+	return key;
+}
+
+export function lowerTypeKey(t: Type | null): string {
+	if (t == null) return "-";
+	const memo = _typeMemo.get(t);
+	if (memo != null) return memo;
+	let key: string;
+	try {
+		key = typeKey(t);
+	} catch (e) {
+		key = `T:${t.kind as number}:${t.typeName}`;
+	}
+	_typeMemo.set(t, key);
+	return key;
+}
+
+// Structure by content (nodeText) plus, per node in preorder, its flags, symbol key and type key; field layouts behind a nominal type key and side tables keyed by Node stay outside.
+export function loweredTreeText(tree: Node): string {
+	const parts: string[] = [nodeText(tree)];
+	const step = (n: Node): void => {
+		parts.push(`${n.kind as number}|${n.flags.toItems().join(",")}|${lowerSymKey(n.resolvedSym)}|${lowerTypeKey(n.nodeType)}`);
+		if (n.paramSyms != null) for (const p of n.paramSyms) parts.push(lowerSymKey(p));
+		forEachChild(n, step);
+	};
+	step(tree);
+	return parts.join("\n");
+}
+
+// Sink formals are rewritten program-wide between a module's transform and its analysis; analysis reads them through many call-type sites, so the module's foreign callees are listed once at its start.
+export function noteForeignSinkFormals(tree: Node): void {
+	const seen = new HashSet<Symbol>();
+	const step = (n: Node): void => {
+		const sym = n.resolvedSym;
+		if (sym != null && sym.symbolKind == SymbolKind.Function && sym.modulePath != _current && sym.symbolType != null && sym.symbolType.kind == TypeKind.Function && !seen.has(sym)) {
+			seen.add(sym);
+			recordLowerRead(sym.modulePath, "sinkFormals", lowerSymKey(sym), sym.symbolType.typeChildren.map((f: Type): string => f.kind == TypeKind.Sink ? "1" : "0").join(""));
+		}
+		forEachChild(n, step);
+	};
+	step(tree);
+}
+
+export function lowerTreeDigest(node: Node): string {
+	return lowerDigest(loweredTreeText(node));
+}
+
+export function recordLowerOracle(modulePath: string, source: string, closureText: string, config: string, instances: string, entry: string, lowered: Node): void {
+	const reads = lowerReadsOf(modulePath);
+	const lean = lowerDigest([modulePath, lowerDigest(source), config, instances, reads.join("\n")].join("\n--\n"));
+	const text = loweredTreeText(lowered);
+	const hash = lowerDigest(text);
+	appendOracleRow(lowerDigest(`${lean}\n${closureText}`), lean, hash, modulePath, entry, reads, instances.startsWith("unkeyed:") ? "unkeyed" : "keyed");
+	if (_treesOf != "" && modulePath.contains(_treesOf)) {
+		writeFile(`${_rowsFile}.${hash}.txt`, text);
+		writeFile(`${_rowsFile}.${hash}.inst.txt`, instances);
+	}
+}
+
+function appendOracleRow(inputKey: string, leanKey: string, loweredHash: string, modulePath: string, entry: string, reads: string[], instanceKind: string): void {
+	if (_rowsFile == "") {
+		mkdir(_dir);
+		let at = 0;
+		while (!mkdirExclusive(`${_dir}/p${at}`).ok) at += 1;
+		_rowsFile = `${_dir}/p${at}/rows.tsv`;
+	}
+	appendFile(_rowsFile, `${inputKey}\t${leanKey}\t${loweredHash}\t${modulePath}\t${entry}\t${instanceKind}\t${reads.map((row: string): string => row.replaceAll("\t", "\u001f")).join("\u001e")}\n`);
+}

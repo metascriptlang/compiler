@@ -8,12 +8,14 @@ import { callMayRaise, newMayRaise } from "../checker/raises";
 import { boundElement, createSink, getElementType, isUncountedElement } from "../checker/types";
 import { TransformContext } from "../transform/context";
 import { classifyType } from "./classify";
+import { enterLowerReads, lowerReadsOn, lowerSymKey, recordLowerRead } from "../compiler/transam/lowerReads";
 import { isGeneratorBody, isPtrField } from "./inject";
 
 class Routine {
 	decl: Node;
 	sym: Symbol;
 	ctx: TransformContext;
+	at: int32;
 }
 
 function routineDecl(stmt: Node): Node | null {
@@ -81,6 +83,7 @@ function noteSinkSite(n: Node, params: Symbol[], hits: boolean[], ctx: Transform
 	} else if (n.kind == NodeKind.CallExpr) {
 		const d = n.data as CallExprData;
 		const formals = calledRoutineType(n)?.typeChildren ?? null;
+		if (formals != null && n.resolvedSym != null && lowerReadsOn()) recordLowerRead(n.resolvedSym!.modulePath, "sinkFormals", lowerSymKey(n.resolvedSym), formals.map((f: Type): string => f.kind == TypeKind.Sink ? "1" : "0").join(""));
 		if (formals != null) {
 			for (let i = 0; i < d.arguments.length && i < formals.length; i += 1) {
 				const at = paramIndex(d.arguments[i], params);
@@ -127,16 +130,32 @@ export function inferSinkParams(trees: Node[], ctxs: TransformContext[]): void {
 	const routines: Routine[] = [];
 	const candidates = new HashSet<Symbol>();
 	for (let i = 0; i < trees.length; i += 1) {
+		if (lowerReadsOn()) enterLowerReads(ctxs[i].checkerCtx.modulePath);
 		for (const stmt of (trees[i].data as ProgramData).programStmts) {
 			const decl = routineDecl(stmt);
+			if (decl != null && decl.resolvedSym != null && lowerReadsOn()) recordLowerRead("", "sinkOverriding", lowerSymKey(decl.resolvedSym), overriding.has(decl.resolvedSym!) ? "1" : "0");
 			if (decl == null || !inferable(decl, overriding, ctxs[i])) continue;
-			routines.push({ decl, sym: decl.resolvedSym!, ctx: ctxs[i] });
+			routines.push({ decl, sym: decl.resolvedSym!, ctx: ctxs[i], at: i });
 			candidates.add(decl.resolvedSym!);
 		}
 	}
 	const observed = new HashSet<Symbol>();
 	for (const tree of trees) noteObserved(tree, candidates, observed);
+	const observedIn: HashSet<Symbol>[] = [];
+	if (lowerReadsOn()) {
+		for (const tree of trees) {
+			const seen = new HashSet<Symbol>();
+			noteObserved(tree, candidates, seen);
+			observedIn.push(seen);
+		}
+	}
 	for (const r of routines) {
+		if (lowerReadsOn()) {
+			enterLowerReads(r.ctx.checkerCtx.modulePath);
+			let outside = false;
+			for (let j = 0; j < observedIn.length; j += 1) if (j != r.at && observedIn[j].has(r.sym)) outside = true;
+			recordLowerRead("", "sinkObserved", lowerSymKey(r.sym), outside ? "1" : "0");
+		}
 		if (observed.has(r.sym)) continue;
 		const params = r.decl.paramSyms!;
 		const formals = r.sym.symbolType.typeChildren;
@@ -150,4 +169,5 @@ export function inferSinkParams(trees: Node[], ctxs: TransformContext[]): void {
 			if (hits[i] && !byAddress && r.sym.symbolType.typeNames[i] != "this" && movable(formals[i], r.ctx)) formals[i] = createSink(formals[i]);
 		}
 	}
+	if (lowerReadsOn()) enterLowerReads("");
 }

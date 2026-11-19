@@ -19,6 +19,7 @@ import { validateTypedAST } from "../checker/validate";
 import { transformProgram, transformProgramHead, transformProgramTail, TransformHead } from "../transform/index";
 import { scanJsCells } from "../transform/lowering/jsVarParamLower";
 import { analyzeProgram } from "../analyzer/index";
+import { enterLowerReads, leaveLowerReads, lowerDigest, lowerTreeDigest, lowerReadsOn, noteForeignSinkFormals, recordLowerOracle, recordLowerRead } from "./transam/lowerReads";
 import { inferSinkParams } from "../analyzer/sinkInference";
 import { WriteSummaries, contractClaims, createRoutineDecls, createWriteSummaries, noteProgramEdgeReads, noteUnitDecls, restoreContracts, reuseClones } from "../analyzer/writeEffects";
 import { monomorphizeProgram } from "../monomorphize/collect";
@@ -838,6 +839,37 @@ function importClosure(graph: ModuleGraph, modulePath: string): HashSet<string> 
 	return seen;
 }
 
+const _closureDigests = new HashMap<string, string>();
+
+function closureSourceText(graph: ModuleGraph, closure: HashSet<string>): string {
+	const paths: string[] = [];
+	for (const path of closure) paths.push(path);
+	paths.sort();
+	const rows: string[] = [];
+	for (const path of paths) {
+		const held = _closureDigests.get(path);
+		const mod = held == null ? findModule(graph, path) : null;
+		const digest: string = held != null ? held : mod != null ? lowerDigest(mod.rawSource) : "?";
+		_closureDigests.set(path, digest);
+		rows.push(`${path}:${digest}`);
+	}
+	return rows.join("\n");
+}
+
+function oracleInstances(session: BuildSession, instances: Node[] | undefined | null): string {
+	try {
+		return instancesFingerprint(session, instances ?? null);
+	} catch (e) {
+		let joined = "unkeyed:";
+		if (instances != null) for (const node of instances) joined = joined + lowerTreeDigest(node) + ";";
+		return joined;
+	}
+}
+
+function loweredConfigText(opts: CliOptions): string {
+	return `${opts.target as number}|${opts.mode}|${opts.gcMode}|${opts.targetOs}|${opts.cpuTarget}|${opts.abi}|${opts.isHcr}|${opts.sanitize}|${defineIdentity(opts.defines)}`;
+}
+
 function programWithInstances(program: Node, instances: Node[] | null): Node {
 	if (instances == null || instances.length == 0) return program;
 	const stmts: Node[] = [];
@@ -853,6 +885,7 @@ function transformModuleA2(checked: Node, ctx: CheckerContext, job: A2Job): Node
 
 function transformHeadA2(checked: Node, ctx: CheckerContext, job: A2Job): void {
 	job.ran = true;
+	const readsBefore = enterLowerReads(job.modPath);
 	enterModuleOps(job.modPath, job.opClosure);
 	job.opMarkAt = opMark();
 	const opts = job.opts;
@@ -902,12 +935,15 @@ function transformHeadA2(checked: Node, ctx: CheckerContext, job: A2Job): void {
 	job.timers.xform = job.timers.xform + (performance.now() - _tx0);
 	flowStop("a2.xform", _fx0);
 	job.errBase = errBase;
+	leaveLowerReads(readsBefore);
 }
 
 function transformTailA2(ctx: CheckerContext, job: A2Job): Node {
 	const head = job.head;
 	if (head == null) throw new Error(`internal: ${job.modPath} reached the second half of its transform before the first`);
 	job.head = null;
+	const readsBefore = enterLowerReads(job.modPath);
+	if (lowerReadsOn()) recordLowerRead("", "asyncBody", job.modPath, job.asyncModuleBody ? "1" : "0");
 	enterModuleOps(job.modPath, job.opClosure);
 	const opts = job.opts;
 	const modPath = job.modPath;
@@ -933,10 +969,13 @@ function transformTailA2(ctx: CheckerContext, job: A2Job): Node {
 	job.nativeCtx = nativeCtx;
 	job.transformOps = opsFrom(job.opMarkAt);
 	leaveModuleOps();
+	leaveLowerReads(readsBefore);
 	return hcrLifted;
 }
 
 function analyzeModuleA2(hcrLifted: Node, ctx: CheckerContext, job: A2Job): Node {
+	const readsBefore = enterLowerReads(job.modPath);
+	if (lowerReadsOn()) noteForeignSinkFormals(hcrLifted);
 	enterModuleOps(job.modPath, job.opClosure);
 	const keyedOpMark = opMark();
 	const opts = job.opts;
@@ -968,6 +1007,7 @@ function analyzeModuleA2(hcrLifted: Node, ctx: CheckerContext, job: A2Job): Node
 	for (const op of opsFrom(keyedOpMark)) ops.push(op);
 	leaveModuleOps();
 	job.claims = { ops, contracts: contractClaims(job.writeTables) };
+	leaveLowerReads(readsBefore);
 	return nativeLowered;
 }
 
@@ -4337,6 +4377,7 @@ resetLiftedOps();
 		const job = st.job;
 		const modT0 = performance.now();
 		const nativeLowered = analyzeModuleA2(st.tree, cm.ctx, job);
+		if (lowerReadsOn()) recordLowerOracle(modPath, cm.source, closureSourceText(graph, job.opClosure), loweredConfigText(opts), oracleInstances(session, instancesByOwner.get(modPath)), entryPath, nativeLowered);
 		if (session.keep) {
 			dbStoreLowered(session.check.db!, modPath, nativeLowered);
 			session.loweredCount = session.loweredCount + 1;

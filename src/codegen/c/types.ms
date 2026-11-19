@@ -15,6 +15,7 @@ import { SymbolFlag, hasFlag, makeSymbol, setFlag, lookupSymbolReadonly, isCTagS
 import { mangle, mangledTypeName, ownedGeneratedName, mangledFunctionName, mangleFieldName, safeName, resolveOverloadWinner, overloadAt, mangleQualified, mangleModuleName, buildModuleNameRoots, ModuleNameRoots, paramCName, rootedModuleKey } from "./names";
 import { CheckerContext, GcMode, addError, createContext } from "../../checker/context";
 import { cStringLiteral, escapeCString } from "./literals";
+import { lowerReadsOn, recordLowerRead } from "../../compiler/transam/lowerReads";
 
 function namingSym(t: Readonly<Type>): Readonly<Symbol | null> {
 	if (t.sym != null && hasFlag(t.sym, SymbolFlag.Anon)) return t.sym;
@@ -67,6 +68,7 @@ export interface KeyedOp {
 }
 
 class OpTable {
+	owner: string = "";
 	syms: HashMap<string, Symbol> = new HashMap<string, Symbol>();
 	keyOfSym: HashMap<Symbol, string> = new HashMap<Symbol, string>();
 	order: KeyedOp[] = [];
@@ -179,6 +181,7 @@ function opTableOf(modulePath: string): OpTable {
 	const held = _opTables.get(modulePath);
 	if (held != null) return held;
 	const table = new OpTable();
+	table.owner = modulePath;
 	_opTables.set(modulePath, table);
 	return table;
 }
@@ -223,8 +226,12 @@ function viewedOp(key: string): Symbol | null {
 	if (_opModule == "") return _opTables.size == 0 ? _opShared.syms.get(key) : mergedOps().get(key);
 	for (const table of _opView) {
 		const sym = table.syms.get(key);
-		if (sym != null) return sym;
+		if (sym != null) {
+			if (lowerReadsOn()) recordLowerRead(table.owner, "hookOp", key, `${table.owner}#${sym.name}#${sym.state as number}`);
+			return sym;
+		}
 	}
+	if (lowerReadsOn()) recordLowerRead("", "hookOp", key, "none");
 	return null;
 }
 

@@ -13,7 +13,7 @@ import { forEachChild } from "../../ast/visitor";
 import { cloneNodeKeepSem } from "../../monomorphize/clone";
 import { isLoopKind } from "./jumpRetarget";
 import { isRoutineOrTestNode } from "../../ast/shape";
-import { hasFlag, symbolKey } from "../../checker/symbol";
+import { hasFlag, hasSymbolKey, symbolKey } from "../../checker/symbol";
 import { placedInstanceOf, placedInstances } from "../../checker/instantiate";
 import { isStaticExtensionFlag } from "../../checker/context";
 import { bodyIsErrorBlind } from "../../checker/raises";
@@ -28,6 +28,7 @@ import {
 import { parseInput, getStmts, makeCtx, makeJsCtx } from "../testUtil";
 import { checkProgram, checkProgramJs } from "../../checker/checkPass";
 import { recordBodyRead } from "../../checker/bodyReads";
+import { lowerNodeDigest, lowerReadsOn, recordLowerRead } from "../../compiler/transam/lowerReads";
 import { hostRoutineKey } from "../../module/tiers";
 import { lookupHost } from "../../raiser/hostRegistry";
 
@@ -153,8 +154,12 @@ function seesModule(ctx: TransformContext, modulePath: string): boolean {
 
 function offersGenerators(ctx: TransformContext): boolean {
 	for (const modulePath of _offers.keys()) {
-		if (_offers.get(modulePath)!.generators.size > 0 && seesModule(ctx, modulePath)) return true;
+		if (_offers.get(modulePath)!.generators.size > 0 && seesModule(ctx, modulePath)) {
+			if (lowerReadsOn()) recordLowerRead(modulePath, "iterOffersAny", "generators", "true");
+			return true;
+		}
 	}
+	if (lowerReadsOn()) recordLowerRead("", "iterOffersAny", "generators", "false");
 	return false;
 }
 
@@ -162,20 +167,31 @@ enum OfferKind { Generator, Consumer, Forwarder }
 
 function offeredBody(sym: Symbol, kind: OfferKind, st: InlineState): Node | null {
 	recordBodyRead(sym.modulePath);
-	if (!_offerNames.has(sym.name)) return null;
+	if (!_offerNames.has(sym.name)) {
+		if (lowerReadsOn() && hasSymbolKey(sym) && offerKey(sym) != null) recordLowerRead(sym.modulePath, "iterOffer", `${kind as number}:${offerKey(sym)!}`, "none");
+		return null;
+	}
 	const key = offerKey(sym);
 	const homes = key != null ? _offerHomes.get(key!) : null;
-	if (homes == null) return null;
+	if (homes == null) {
+		if (key != null && lowerReadsOn()) recordLowerRead(sym.modulePath, "iterOffer", `${kind as number}:${key!}`, "none");
+		return null;
+	}
 	let home = "";
 	for (const modulePath of homes) {
 		if (seesModule(st.ctx, modulePath) && (home == "" || modulePath < home)) home = modulePath;
 	}
-	if (home == "") return null;
+	if (home == "") {
+		if (lowerReadsOn()) recordLowerRead(sym.modulePath, "iterOffer", `${kind as number}:${key!}`, "none");
+		return null;
+	}
 	recordBodyRead(home);
 	if (st.ctx.reloadableModules.indexOf(home) >= 0) return null;
 	const offers = _offers.get(home)!;
 	const table = kind == OfferKind.Generator ? offers.generators : kind == OfferKind.Consumer ? offers.consumers : offers.forwarders;
-	return table.get(key!);
+	const body = table.get(key!);
+	if (lowerReadsOn()) recordLowerRead(home, "iterOffer", `${kind as number}:${key!}`, `${home}#${body != null ? lowerNodeDigest(body) : "none"}`);
+	return body;
 }
 
 export function lowerIterInline(program: Node, ctx: TransformContext): Node {

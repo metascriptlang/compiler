@@ -21,6 +21,7 @@ import { isAssignable, sameType } from "../checker/compat";
 import { generatedRef, isRuntimeProcSym, makeAssign, makeBlock, makeCall, makeCallResolved, makeExprStmt, makeFnDecl, makeIdentResolved, makeReturn } from "../transform/util";
 import { cstringSource } from "../transform/native/cstringConvLower";
 import { recordBodyRead } from "../checker/bodyReads";
+import { lowerDigest, lowerNodeDigest, lowerReadsOn, lowerSymKey, lowerTypeKey, recordLowerRead } from "../compiler/transam/lowerReads";
 
 const ELEMENT_SLOT = "E";
 // An append moves the elements a value borrow copied out, so it can only strand a borrow that
@@ -175,7 +176,9 @@ function reloadsApart(w: WriteEffects, caller: WriteSummary, callee: WriteSummar
 function notLoweredYet(w: WriteEffects, s: WriteSummary): boolean {
 	if (!w.tables.unloweredWritesAnything || s.sym == null) return false;
 	const decls = w.tables.routineDecls;
-	return !decls.decls.has(s.sym!) && !decls.unitRoutines.has(s.sym!.modulePath);
+	const absent = !decls.decls.has(s.sym!) && !decls.unitRoutines.has(s.sym!.modulePath);
+	if (lowerReadsOn()) recordLowerRead(s.sym!.modulePath, "lowered", s.sym!.modulePath, absent ? "absent" : "present");
+	return absent;
 }
 
 function newSummary(kind: SummaryKind, sym: Symbol | null, hooks: Symbol[]): WriteSummary {
@@ -216,7 +219,9 @@ function routineBody(decl: Node | null): Node | null {
 
 function routineDecl(w: WriteEffects, sym: Symbol): Node | null {
 	readBodyOf(w, bodyUnit(w, sym));
-	return w.tables.routineDecls.decls.get(sym) ?? unpackDecl(sym.declNode);
+	const decl = w.tables.routineDecls.decls.get(sym) ?? unpackDecl(sym.declNode);
+	if (lowerReadsOn()) recordLowerRead(bodyUnit(w, sym), "writeBody", lowerSymKey(sym), lowerNodeDigest(decl));
+	return decl;
 }
 
 function bodyUnit(w: WriteEffects, sym: Symbol): string {
@@ -1303,9 +1308,31 @@ function constructionSummary(w: WriteEffects, cls: Symbol): WriteSummary {
 	return s;
 }
 
+const _summaryDigests = new HashMap<WriteSummary, string>();
+
+function summaryDigest(s: WriteSummary): string {
+	const memo = _summaryDigests.get(s);
+	if (memo != null) return memo;
+	const slots = s.slots.map((x: string): string => x).sort();
+	const edges = s.edgeReads.map((t: Type): string => lowerTypeKey(t)).sort();
+	const calls = s.paramCalls.map((p: Symbol): string => lowerSymKey(p)).sort();
+	const units: string[] = [];
+	for (const unit of s.reads) units.push(unit);
+	units.sort();
+	const digest = lowerDigest(`${s.unknown}|${s.callsOpenValue}|${s.refParamWrites}|${s.returnsFresh}|${slots.join(",")}|${edges.join(",")}|${calls.join(",")}|${units.join(",")}`);
+	if (s.done) _summaryDigests.set(s, digest);
+	return digest;
+}
+
+function noteSummaryRead(w: WriteEffects, s: WriteSummary): void {
+	if (s.kind == SummaryKind.Hooks) recordLowerRead("", "writeSummary", `hooks:${s.hooks.map((h: Symbol): string => lowerSymKey(h)).join(",")}`, summaryDigest(s));
+	else if (s.sym != null && s.kind != SummaryKind.Closure && s.kind != SummaryKind.Contract) recordLowerRead(unitOf(w, s), "writeSummary", `${s.kind as number}:${lowerSymKey(s.sym)}`, summaryDigest(s));
+}
+
 function settled(w: WriteEffects, s: WriteSummary): WriteSummary {
 	if (s.index < 0) visit(w, s);
 	readBodies(w, s);
+	if (lowerReadsOn()) noteSummaryRead(w, s);
 	return s;
 }
 
@@ -1349,12 +1376,16 @@ export function retainsParam(w: WriteEffects, sym: Symbol, i: int32): boolean {
 	if (i < 0 || i >= 31 || runsNativeOnC(w, sym) || dispatchEntryFor(w.tables.dispatchRegistry, sym) != null || suspendsAcrossLowering(w, sym)) return true;
 	const known = w.tables.retainedParams.get(sym);
 	readBodyOf(w, bodyUnit(w, sym));
-	if (known != null) return (known & (1 << i)) != 0;
+	if (known != null) {
+		if (lowerReadsOn()) recordLowerRead(bodyUnit(w, sym), "retainedParams", lowerSymKey(sym), `${known}`);
+		return (known & (1 << i)) != 0;
+	}
 	w.tables.retainedParams.set(sym, -1);
 	const decl = routineDecl(w, sym);
 	const body = routineBody(decl);
 	const bits = body != null && decl!.paramSyms != null ? retainedParams(w, body, decl!.paramSyms!) : -1;
 	w.tables.retainedParams.set(sym, bits);
+	if (lowerReadsOn()) recordLowerRead(bodyUnit(w, sym), "retainedParams", lowerSymKey(sym), `${bits}`);
 	return (bits & (1 << i)) != 0;
 }
 
@@ -1404,7 +1435,9 @@ function retainedParams(w: WriteEffects, body: Node, params: Symbol[]): int32 {
 export function viewReturnSlots(w: WriteEffects, call: Node): string[] | null {
 	const sym = calledRoutine(call);
 	if (sym == null || runsNativeOnC(w, sym) || dispatchEntryFor(w.tables.dispatchRegistry, sym) != null) return null;
-	return routineReturnSlots(w, sym);
+	const slots = routineReturnSlots(w, sym);
+	if (lowerReadsOn()) recordLowerRead(bodyUnit(w, sym), "viewReturns", lowerSymKey(sym), slots == null ? "null" : slots.join(","));
+	return slots;
 }
 
 function routineReturnSlots(w: WriteEffects, sym: Symbol): string[] | null {
@@ -1787,7 +1820,10 @@ function deathCanBeSeen(w: WriteEffects, owner: Type): boolean {
 	const reads = w.tables.programEdgeReads;
 	if (reads == null) return true;
 	const known = w.tables.deathSeenMemo.get(owner);
-	if (known != null) return known == 1;
+	if (known != null) {
+		if (lowerReadsOn()) recordLowerRead("", "edgeReads", lowerTypeKey(owner), `${known}`);
+		return known == 1;
+	}
 	let seen = false;
 	for (const t of reads) {
 		if (canOwn(w, t, owner)) {
@@ -1796,6 +1832,7 @@ function deathCanBeSeen(w: WriteEffects, owner: Type): boolean {
 		}
 	}
 	w.tables.deathSeenMemo.set(owner, seen ? 1 : 0);
+	if (lowerReadsOn()) recordLowerRead("", "edgeReads", lowerTypeKey(owner), seen ? "1" : "0");
 	return seen;
 }
 
@@ -2141,6 +2178,7 @@ export function cloneForCall(w: WriteEffects, call: Node, defs: LocalDefs | null
 	const sym = call.resolvedSym;
 	if (sym == null || call.kind != NodeKind.CallExpr) return null;
 	const contract = w.tables.contracts.get(sym);
+	if (lowerReadsOn()) recordLowerRead(bodyUnit(w, sym), "contract", lowerSymKey(sym), contract == null ? "none" : `${contract.clone != null ? contract.clone!.name : "-"}|${contract.params.join(",")}|${contract.reads.slots.map((x: string): string => x).sort().join(",")}`);
 	if (contract == null || contract.clone == null) return null;
 	if (w.tables.reloadableUnits.length > 0) {
 		const unit = w.tables.routineDecls.routineUnits.get(sym);

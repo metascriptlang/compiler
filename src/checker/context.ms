@@ -11,6 +11,7 @@ import { findChar, splitTopLevel } from "../utils/string";
 import { InitTracker, createInitTracker } from "./initTracker";
 import { AffineTracker, createAffineTracker } from "./spawnAffinity";
 import { mangle } from "../codegen/c/names";
+import { lowerReadsOn, recordLowerRead, lowerSymKey } from "../compiler/transam/lowerReads";
 
 // ===== Export Registry (cross-module type propagation) =====
 // Lives only during checkModuleGraph execution — NOT on Module/ModuleGraph (DRC constraint).
@@ -1191,7 +1192,9 @@ export function dispatchOverriddenEntry(registry: DispatchRegistry, classSym: Sy
 
 export function dispatchOverridesFor(registry: DispatchRegistry, classSym: Symbol, methodName: string): DispMethodEntry[] {
 	recordDispatchRead(registry, classSym, methodName);
-	return overridesAmong(registry.entries, classSym, methodName);
+	const overrides = overridesAmong(registry.entries, classSym, methodName);
+	if (lowerReadsOn()) recordLowerRead("", "overrides", `${lowerSymKey(classSym)}.${methodName}`, overrides.map((o: DispMethodEntry): string => lowerSymKey(o.sym)).sort().join(","));
+	return overrides;
 }
 
 // Every dispatched method with the overrides its dispatcher tries, deepest first, read once before emission.
