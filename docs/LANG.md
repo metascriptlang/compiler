@@ -2841,23 +2841,34 @@ and only the declaring module assigns it, as with any imported `let`. On the JS 
 Raiser there is one thread, so the declaration is a module `let` and a program whose result does
 not depend on the thread prints the same on every backend.
 
-Refused at the declaration, each with a message that names the case: an initializer (it would run
-on the main thread only), `const`, an argument, a function or a local declaration, a type that is
-not plain data, and a module reloaded under `--hcr` (a reload replaces the image that holds each
-thread's copy; a slot per thread kept by the reload engine, as the reference has, is not built).
-The type rule is forced: nothing destroys a thread-local value when its thread ends, and a thread
-that ends hands its memory region to the next thread instead of freeing it, so a string, an array
-or a class held there would never be freed. Hold numbers, booleans, enums, `Ptr<T>` or a struct of
-those.
+Refused at the declaration, each with a message that names the case: an initializer (it would run on
+the main thread only), `const`, an argument, a function or a local declaration, and a type that is
+not plain data. The type rule is forced: nothing destroys a thread-local value when its thread ends,
+and a thread that ends hands its memory region to the next thread instead of freeing it, so a
+string, an array or a class held there would never be freed. Hold numbers, booleans, enums, `Ptr<T>`
+or a struct of those.
+
+Under `--hcr` the variable has no storage in its module's image, because a reload replaces the
+image: the reload engine keeps a slot per thread, zero on the thread's first use and freed when the
+thread ends. Each thread's value survives a reload as a module `let`'s does, another module reads
+the same slot through its import, and a reload that changes the variable's type is rejected while
+a loaded module still binds the old one.
 
 Measured 2026-11-19 on candidates of `wt/std-ms-string`, rtx (Linux x86-64) and m1m (macOS arm64):
 pipeline `src/test/c/threadLocalEmit.ms` 10 of 10 on m1m (9 of 9 on rtx before the export and JS
 cases were added); corpus `threadLocalKeepsEachThreadsValue` (64 tasks write their id into an
 exported and a private thread-local, work, and read both back: `tasks 64 kept 64`) passes on c,
 danger, js, esm and the Raiser with identical output and under SAN on m1m, and does not build on
-the installed `eb182f146fe`; on macOS the variable sits in `(__DATA,__thread_vars)`. Not verified:
-Windows, Android and iOS, a thread the runtime did not start, and a `--hcr` build of a program whose
-std modules hold one.
+the installed `eb182f146fe`; on macOS the variable sits in `(__DATA,__thread_vars)`. The hcr case
+`hcrThreadLocal` (16 tasks each set an exported thread-local, add to it and read it back, before a
+reload and through the reloaded module: `tasks: 16` both times; the main thread's `8` reads `9`
+after the reload, from the reloaded module and across the import; a reload that makes it `int64` is
+`rejected` naming the binding) passes on macOS arm64 and on d87 (Windows x64), there on a candidate
+that also renames the `__in` local of `runtime/core/checkedArith.h`, without which no `--hcr` build
+compiles on Windows; the same d87 candidate passes the pipeline test 10 of 10 and the corpus
+program on c, danger, js and esm. Not verified: `--hcr` on Linux (no Linux host took a job when
+this was measured), the Raiser and SAN cells on Windows, Android and iOS, and a thread the runtime
+did not start.
 
 #### An immutable module const is shared (SHARE without atomics)
 
