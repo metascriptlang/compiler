@@ -5270,6 +5270,7 @@ function resolveOverloadCall(ctx: CheckerContext, primary: Symbol, callNode: Nod
 			if (refinedArgType != null) { argTypes[ai] = refinedArgType; }
 		}
 	}
+	recordOverloadArgContexts(ctx, args, candidates);
 
 	// Consume affine-Promise arguments now that arg checking has settled.
 	// Done AFTER Pass 2 so we only consume once (not once per pass).
