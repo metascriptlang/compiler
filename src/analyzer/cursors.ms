@@ -56,6 +56,8 @@ let viewSources: int32[][] = [];
 let writeSites: Node[] = [];
 let writeTimes: int32[] = [];
 let unownedViews: boolean[] = [];
+let boundByEdgeRead: boolean[] = [];
+let boundOtherwise: boolean[] = [];
 let restsOn: int32[][] = [];
 let bindSites: Node[] = [];
 let bindTimes: int32[] = [];
@@ -970,11 +972,28 @@ function unassignedTemp(p: Partitions, id: int32): boolean {
 	return v.sym != null && v.sym.symbolKind == SymbolKind.Temp && (v.flags & VF_ASSIGNED) == 0 && v.reassignedTo == null;
 }
 
+// NIM-REF AN-41: an Unowned target is owned by no location the read names, so what writes or ends
+// its holder leaves it alive and only a release in the live range decides the view.
+function bindEdgeRead(destId: int32): void {
+	boundByEdgeRead[destId] = true;
+	unownedViews[destId] = true;
+	if (!borrowedSlots[destId].includes(UNOWNED_TARGET_SLOT)) borrowedSlots[destId].push(UNOWNED_TARGET_SLOT);
+}
+
+function readsOnlyEdges(id: int32): boolean {
+	return boundByEdgeRead[id] && !boundOtherwise[id];
+}
+
 function deps(w: WriteEffects, p: Partitions, dest: Symbol | null, src: Node): void {
 	const destId = variableId(p, dest);
 	if (destId < 0) return;
 	if (src == null) return;
 
+	if (containsPointer(dest!.symbolType, 0) && readsUnownedEdge(skipConvDfa(src))) {
+		bindEdgeRead(destId);
+		return;
+	}
+	boundOtherwise[destId] = true;
 	// Classify: does dest own data or borrow?
 	destMightOwn(w, p, destId, src);
 	sourceSlots(w, p, src, borrowedSlots[destId]);
@@ -1270,11 +1289,11 @@ function computeCursorDecisions(w: WriteEffects, p: Partitions, defs: LocalDefs)
 		const r = ufRoot(p, i);
 		if (p.vars[r].con.kind == CK_ROOT_OF) {
 			const g = p.graphs[p.vars[r].con.target];
-			if (dangerousMutation(g, v)) { i += 1; continue; }
+			if (!readsOnlyEdges(i) && dangerousMutation(g, v)) { i += 1; continue; }
 		}
 		const slots = holdsAddress(v.sym) ? addressSlots(borrowedSlots[i]) : borrowedSlots[i].slice(0);
 		if (borrowedSlots[i].length > 0) valueFieldSlots(w, v.sym != null ? v.sym.symbolType : null, slots);
-		if (writtenWhileAlive(w, p, i, slots, defs)) { i += 1; continue; }
+		if (!readsOnlyEdges(i) && writtenWhileAlive(w, p, i, slots, defs)) { i += 1; continue; }
 		if (unownedViews[i] && releasedWhileAlive(w, p, i, defs)) { i += 1; continue; }
 
 		result.push(v.sym);
@@ -1376,11 +1395,15 @@ function inferCursorsIn(w: WriteEffects, body: Node, defs: LocalDefs): Symbol[] 
 	borrowedSlots = [];
 	viewSources = [];
 	unownedViews = [];
+	boundByEdgeRead = [];
+	boundOtherwise = [];
 	restsOn = [];
 	for (let i = 0; i < p.vars.length; i += 1) {
 		borrowedSlots.push([]);
 		viewSources.push([]);
 		unownedViews.push(false);
+		boundByEdgeRead.push(false);
+		boundOtherwise.push(false);
 		restsOn.push([]);
 	}
 	writeSites = [];
