@@ -1,48 +1,133 @@
 // std/os — System information (Node.js os module parity)
 
-@include("runtime/os.h");
+@include("runtime/core/cpus.h");
+@include("string.h");
 
 import { env } from "../process";
 
-extern struct CpuInfo {
+extern type CChar: uint8 from "char";
+
+extern function msStringFromCStr(s: cstring): string;
+extern function availableCpus(): int32 from "msAvailableCpus";
+extern function firstByte(ref to: uint8, ref from: uint16, size: uint64): Ptr<void> from "memcpy";
+
+struct CpuInfo {
 	model: string;
 	speed: int32;
 }
 
-export extern function hostname(): string from "msOsHostname";
-export extern function platform(): string from "msOsPlatform";
-export extern function arch(): string from "msOsArch";
-export extern function type(): string from "msOsType";
-export extern function release(): string from "msOsRelease";
-export extern function machine(): string from "msOsMachine";
-export extern function cpuCount(): int32 from "msOsCpuCount";
-export extern function availableParallelism(): int32 from "msOsAvailableParallelism";
-export extern function totalMem(): int64 from "msOsTotalMem";
-export extern function freeMem(): int64 from "msOsFreeMem";
-export extern function uptime(): number from "msOsUptime";
-export extern function endianness(): string from "msOsEndianness";
-
-// Span expansion: CpuInfo* buf, int64_t buf_len → out buf: Span<CpuInfo>
-extern function fillCpus(out buf: Span<CpuInfo>): int32 from "msOsCpus";
-
-export function cpus(): CpuInfo[] {
-	const count = cpuCount();
-	const result = new Array<CpuInfo>(count);
-	fillCpus(result);
-	return result;
-}
-
-export const EOL: string = "\n";
-
 when (windows) {
 	@include("windows.h");
+	@include("runtime/os.h");
 
 	import { allocWide, freeWide, utf8Of } from "../fs/widePath";
 
+	extern struct SystemInfo from "SYSTEM_INFO" {
+		wProcessorArchitecture: uint16;
+		dwNumberOfProcessors: uint32;
+	}
+	extern struct MemoryStatus from "MEMORYSTATUSEX" {
+		dwLength: uint32;
+		ullTotalPhys: uint64;
+		ullAvailPhys: uint64;
+	}
+	extern struct RegistryKey from "HKEY" {}
+	extern type Dword: uint32 from "DWORD";
+
+	struct Word {
+		value: uint32;
+	}
+
+	extern const PROCESSOR_ARCHITECTURE_AMD64: uint16;
+	extern const PROCESSOR_ARCHITECTURE_ARM64: uint16;
+	extern const PROCESSOR_ARCHITECTURE_INTEL: uint16;
+	extern const HKEY_LOCAL_MACHINE: RegistryKey;
+	extern const KEY_READ: uint32;
+	extern const ERROR_SUCCESS: int32;
+
+	extern function GetComputerNameA(name: Ptr<CChar>, ref size: Dword): int32;
+	extern function GetSystemInfo(ref info: SystemInfo): void;
+	extern function GlobalMemoryStatusEx(ref status: MemoryStatus): int32;
+	extern function GetTickCount64(): uint64;
 	extern function GetTempPathW(room: uint32, path: Ptr<uint16> | null): uint32;
+	extern function releaseKernel(): string from "msOsRelease";
+	extern function RegOpenKeyExA(root: RegistryKey, path: cstring, options: uint32, access: uint32, ref key: RegistryKey): int32;
+	extern function RegQueryValueExA(
+		key: RegistryKey, name: cstring, reserved: Ptr<Dword> | null, kind: Ptr<Dword> | null, at: Ptr<uint8>, ref size: Dword,
+	): int32;
+	extern function RegCloseKey(key: RegistryKey): int32;
 
 	const HOME_VARIABLE = "USERPROFILE";
 	const TEMP_FALLBACK = "C:\\Temp";
+	const PROCESSOR_KEY = "HARDWARE\\DESCRIPTION\\System\\CentralProcessor\\0";
+
+	function hostnameKernel(): string {
+		let buf: CChar[256] = [];
+		const at = (buf as Span<CChar>) as Ptr<CChar>;
+		let size: Dword = 256;
+		if (GetComputerNameA(at, size) == 0) return "";
+		return msStringFromCStr(at as cstring);
+	}
+
+	function platformKernel(): string {
+		return "windows";
+	}
+
+	function archKernel(): string {
+		let info: SystemInfo = {};
+		GetSystemInfo(info);
+		if (info.wProcessorArchitecture == PROCESSOR_ARCHITECTURE_AMD64) return "x86_64";
+		if (info.wProcessorArchitecture == PROCESSOR_ARCHITECTURE_ARM64) return "arm64";
+		if (info.wProcessorArchitecture == PROCESSOR_ARCHITECTURE_INTEL) return "x86";
+		return "unknown";
+	}
+
+	function typeKernel(): string {
+		return "Windows_NT";
+	}
+
+	function cpuCountKernel(): int32 {
+		let info: SystemInfo = {};
+		GetSystemInfo(info);
+		return info.dwNumberOfProcessors > 0 ? info.dwNumberOfProcessors as int32 : 1;
+	}
+
+	function cpuModel(): string {
+		let key: RegistryKey = {};
+		if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, PROCESSOR_KEY, 0, KEY_READ, key) != ERROR_SUCCESS) return "unknown";
+		let buf: uint8[256] = [];
+		const at = (buf as Span<uint8>) as Ptr<uint8>;
+		let size: Dword = 255;
+		const found = RegQueryValueExA(key, "ProcessorNameString", null, null, at, size) == ERROR_SUCCESS;
+		RegCloseKey(key);
+		return found ? msStringFromCStr(at as cstring) : "unknown";
+	}
+
+	function cpuSpeed(): int32 {
+		let key: RegistryKey = {};
+		if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, PROCESSOR_KEY, 0, KEY_READ, key) != ERROR_SUCCESS) return 0;
+		let mhz: Word = { value: 0 };
+		let size: Dword = 4;
+		const found = RegQueryValueExA(key, "~MHz", null, null, (mhz as Ptr<Word>) as Ptr<uint8>, size) == ERROR_SUCCESS;
+		RegCloseKey(key);
+		return found ? mhz.value as int32 : 0;
+	}
+
+	function totalMemKernel(): int64 {
+		let status: MemoryStatus = {};
+		status.dwLength = sizeof(MemoryStatus) as uint32;
+		return GlobalMemoryStatusEx(status) != 0 ? status.ullTotalPhys as int64 : 0;
+	}
+
+	function freeMemKernel(): int64 {
+		let status: MemoryStatus = {};
+		status.dwLength = sizeof(MemoryStatus) as uint32;
+		return GlobalMemoryStatusEx(status) != 0 ? status.ullAvailPhys as int64 : 0;
+	}
+
+	function uptimeKernel(): number {
+		return (GetTickCount64() as float64) / 1000.0;
+	}
 
 	function tmpDirKernel(): string {
 		const units = GetTempPathW(0, null);
@@ -55,13 +140,302 @@ when (windows) {
 		return text != "" ? text : TEMP_FALLBACK;
 	}
 } else {
+	@include("unistd.h");
+	@include("sys/utsname.h");
+	@include("time.h");
+
+	extern struct Utsname from "struct utsname" {
+		sysname: cstring;
+		release: cstring;
+		machine: cstring;
+	}
+
+	extern const _SC_NPROCESSORS_ONLN: int32;
+	extern const _SC_PAGE_SIZE: int32;
+
+	extern function gethostname(name: Ptr<CChar>, size: uint64): int32;
+	extern function uname(ref info: Utsname): int32;
+	extern function sysconf(name: int32): int64;
+
 	const HOME_VARIABLE = "HOME";
+
+	function hostnameKernel(): string {
+		let buf: CChar[256] = [];
+		const at = (buf as Span<CChar>) as Ptr<CChar>;
+		if (gethostname(at, 255) != 0) return "";
+		return msStringFromCStr(at as cstring);
+	}
+
+	function archKernel(): string {
+		let info: Utsname = {};
+		if (uname(info) != 0) return "";
+		return msStringFromCStr(info.machine);
+	}
+
+	function typeKernel(): string {
+		let info: Utsname = {};
+		if (uname(info) != 0) return "";
+		return msStringFromCStr(info.sysname);
+	}
+
+	function releaseKernel(): string {
+		let info: Utsname = {};
+		if (uname(info) != 0) return "";
+		return msStringFromCStr(info.release);
+	}
+
+	function cpuCountKernel(): int32 {
+		const n = sysconf(_SC_NPROCESSORS_ONLN);
+		return n > 0 ? n as int32 : 1;
+	}
 
 	function tmpDirKernel(): string {
 		const tmp = env.get("TMPDIR");
 		return tmp != "" ? tmp : "/tmp";
 	}
+
+	when (macos || ios) {
+		@include("sys/sysctl.h");
+		@include("mach/mach.h");
+
+		extern struct Timeval from "struct timeval" { tv_sec: int64; }
+		extern struct VmStatistics from "vm_statistics64_data_t" { free_count: uint32; }
+		extern type CSize: uint64 from "size_t";
+
+		extern const CTL_HW: int32;
+		extern const HW_MEMSIZE: int32;
+		extern const CTL_KERN: int32;
+		extern const KERN_BOOTTIME: int32;
+		extern const HOST_VM_INFO64: int32;
+		extern const HOST_VM_INFO64_COUNT: uint32;
+		extern const KERN_SUCCESS: int32;
+
+		extern function sysctlText(
+			name: cstring, at: Ptr<uint8>, ref size: CSize, next: Ptr<void> | null, nextSize: uint64,
+		): int32 from "sysctlbyname";
+		extern function sysctlNumber(
+			name: cstring, ref value: int64, ref size: CSize, next: Ptr<void> | null, nextSize: uint64,
+		): int32 from "sysctlbyname";
+		extern function sysctlMem(
+			name: Ptr<int32>, count: uint32, ref value: int64, ref size: CSize, next: Ptr<void> | null, nextSize: uint64,
+		): int32 from "sysctl";
+		extern function sysctlBoot(
+			name: Ptr<int32>, count: uint32, ref value: Timeval, ref size: CSize, next: Ptr<void> | null, nextSize: uint64,
+		): int32 from "sysctl";
+		extern function mach_host_self(): uint32;
+		extern function mach_task_self(): uint32;
+		extern function mach_port_deallocate(task: uint32, name: uint32): int32;
+		extern function host_statistics64(host: uint32, flavor: int32, info: Ptr<int32>, ref count: uint32): int32;
+		extern function cTime(at: Ptr<int64> | null): int64 from "time";
+
+		function platformKernel(): string {
+			return "darwin";
+		}
+
+		function cpuModel(): string {
+			let buf: uint8[256] = [];
+			const at = (buf as Span<uint8>) as Ptr<uint8>;
+			let size: CSize = 255;
+			if (sysctlText("machdep.cpu.brand_string", at, size, null, 0) != 0) return "unknown";
+			return msStringFromCStr(at as cstring);
+		}
+
+		function cpuSpeed(): int32 {
+			let hertz: int64 = 0;
+			let size: CSize = 8;
+			if (sysctlNumber("hw.cpufrequency", hertz, size, null, 0) != 0) return 0;
+			return (hertz / 1000000) as int32;
+		}
+
+		function totalMemKernel(): int64 {
+			let name: int32[2] = [CTL_HW, HW_MEMSIZE];
+			let bytes: int64 = 0;
+			let size: CSize = 8;
+			if (sysctlMem((name as Span<int32>) as Ptr<int32>, 2, bytes, size, null, 0) != 0) return 0;
+			return bytes;
+		}
+
+		function freeMemKernel(): int64 {
+			const host = mach_host_self();
+			let stats: VmStatistics = {};
+			let count: uint32 = HOST_VM_INFO64_COUNT;
+			const status = host_statistics64(host, HOST_VM_INFO64, (stats as Ptr<VmStatistics>) as Ptr<int32>, count);
+			mach_port_deallocate(mach_task_self(), host);
+			if (status != KERN_SUCCESS) return 0;
+			return (stats.free_count as int64) * sysconf(_SC_PAGE_SIZE);
+		}
+
+		function uptimeKernel(): number {
+			let name: int32[2] = [CTL_KERN, KERN_BOOTTIME];
+			let boot: Timeval = {};
+			let size: CSize = sizeof(Timeval) as uint64;
+			if (sysctlBoot((name as Span<int32>) as Ptr<int32>, 2, boot, size, null, 0) != 0) return 0.0;
+			return (cTime(null) - boot.tv_sec) as float64;
+		}
+	} else when (linux || android) {
+		@include("stdio.h");
+		@include("stdlib.h");
+
+		extern struct FILE;
+		extern struct Timespec from "struct timespec" { tv_sec: int64; tv_nsec: int64; }
+
+		extern const _SC_PHYS_PAGES: int32;
+		extern const _SC_AVPHYS_PAGES: int32;
+		extern const CLOCK_BOOTTIME: int32;
+
+		extern function fopen(path: cstring, mode: cstring): Ptr<FILE> | null;
+		extern function fgets(at: Ptr<CChar>, size: int32, file: Ptr<FILE>): Ptr<CChar> | null;
+		extern function fclose(file: Ptr<FILE>): int32;
+		extern function atof(text: cstring): float64;
+		extern function clock_gettime(clock: int32, ref ts: Timespec): int32;
+
+		function platformKernel(): string {
+			return "linux";
+		}
+
+		// The text after the colon of the first /proc/cpuinfo line that starts with `key`.
+		function cpuinfoValue(key: string): string | null {
+			const file = fopen("/proc/cpuinfo", "r");
+			if (file == null) return null;
+			let buf: CChar[256] = [];
+			const at = (buf as Span<CChar>) as Ptr<CChar>;
+			let value: string | null = null;
+			while (value == null && fgets(at, 256, file) != null) {
+				const line = msStringFromCStr(at as cstring);
+				const colon = line.byteIndexOf(":");
+				if (!line.startsWith(key) || colon < 0) continue;
+				const end = line.byteIndexOf("\n");
+				value = line.byteSlice(colon + 1, end < 0 ? line.byteLength() : end);
+			}
+			fclose(file);
+			return value;
+		}
+
+		function cpuModel(): string {
+			const value = cpuinfoValue("model name");
+			if (value == null) return "unknown";
+			let start = 0;
+			while (start < value.byteLength() && value.byteAt(start) == " ".code) start += 1;
+			return value.byteSlice(start, value.byteLength());
+		}
+
+		function cpuSpeed(): int32 {
+			const value = cpuinfoValue("cpu MHz");
+			return value != null ? atof(value as cstring) as int32 : 0;
+		}
+
+		function pages(name: int32): int64 {
+			const count = sysconf(name);
+			const size = sysconf(_SC_PAGE_SIZE);
+			return count < 0 || size < 0 ? 0 : count * size;
+		}
+
+		function totalMemKernel(): int64 {
+			return pages(_SC_PHYS_PAGES);
+		}
+
+		function freeMemKernel(): int64 {
+			return pages(_SC_AVPHYS_PAGES);
+		}
+
+		function uptimeKernel(): number {
+			let ts: Timespec = {};
+			if (clock_gettime(CLOCK_BOOTTIME, ts) != 0) return 0.0;
+			return (ts.tv_sec as float64) + (ts.tv_nsec as float64) / 1e9;
+		}
+	} else {
+		function platformKernel(): string {
+			when (freebsd) {
+				return "freebsd";
+			} else {
+				return "unknown";
+			}
+		}
+
+		function cpuModel(): string {
+			return "unknown";
+		}
+
+		function cpuSpeed(): int32 {
+			return 0;
+		}
+
+		function totalMemKernel(): int64 {
+			return 0;
+		}
+
+		function freeMemKernel(): int64 {
+			return 0;
+		}
+
+		function uptimeKernel(): number {
+			return 0.0;
+		}
+	}
 }
+
+export function hostname(): string {
+	return hostnameKernel();
+}
+
+export function platform(): string {
+	return platformKernel();
+}
+
+export function arch(): string {
+	return archKernel();
+}
+
+export function type(): string {
+	return typeKernel();
+}
+
+export function release(): string {
+	return releaseKernel();
+}
+
+export function cpuCount(): int32 {
+	return cpuCountKernel();
+}
+
+export function totalMem(): int64 {
+	return totalMemKernel();
+}
+
+export function freeMem(): int64 {
+	return freeMemKernel();
+}
+
+export function uptime(): number {
+	return uptimeKernel();
+}
+
+export function machine(): string {
+	return arch();
+}
+
+export function availableParallelism(): int32 {
+	const n = availableCpus();
+	return n > 0 ? n : 1;
+}
+
+export function endianness(): string {
+	let probe: uint16 = 1;
+	let low: uint8 = 0;
+	firstByte(low, probe, 1);
+	return low != 0 ? "LE" : "BE";
+}
+
+export function cpus(): CpuInfo[] {
+	const model = cpuModel();
+	const speed = cpuSpeed();
+	const count = cpuCount();
+	const result: CpuInfo[] = [];
+	for (let i = 0; i < count; i++) result.push({ model, speed });
+	return result;
+}
+
+export const EOL: string = "\n";
 
 export function homeDir(): string {
 	return env.get(HOME_VARIABLE);

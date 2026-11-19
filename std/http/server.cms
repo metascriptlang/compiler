@@ -3,7 +3,6 @@
 // Parallel across cores (spawn; every loop accepts on the one listening socket), concurrent within each (selector).
 
 @emit("#define MS_SELECTOR_BRIDGE");
-@include("runtime/os.h");
 @include("runtime/net/socket.h");
 @include("runtime/actor/selector.h");
 @include("runtime/net/eventLoopUring.h");
@@ -76,6 +75,7 @@ import { HttpError, socketError } from "./errors";
 import * as hdrs from "./headers";
 import { frameRequest, FrameResult, decodeChunked, tryDecodeChunked } from "./parser";
 import { acceptAsync, sendAsync } from "std/net";
+import { cpuCount } from "std/os";
 import { Buffer } from "std/core/buffer";
 import { utf8String, wellFormedString } from "std/core/string/bytes";
 import { lockedUpdate, lockedRead } from "std/core/promise";
@@ -84,7 +84,6 @@ extern function msIoEngineCancelFd_ms(fd: int32): void;
 extern function msIoEngineAddWakeFd_ms(fd: int32): void;
 extern function msGetWakePipeFd(): int32;
 extern function msMonoTimeMs(): int64 from "msMonoTimeMs";
-extern function msOsCpuCount(): int32;
 
 // ===== Server =====
 
@@ -822,7 +821,7 @@ function growClients(clients: ClientState[], cfg: Readonly<LoopConfig>, fd: int3
 
 export function serveConcurrent(server: HttpServer, threads: int32 = 0): void {
 	if (signalAborted(server)) { closeStopped(server); return; }
-	const n = threads > 0 ? threads : msOsCpuCount();
+	const n = threads > 0 ? threads : cpuCount();
 	const listenFd = takeListenFd(server);
 	if (listenFd < 0) { closeStopped(server); return; }
 	server.running = true;
@@ -1413,7 +1412,7 @@ async function handleConnAsync(cfg: Readonly<LoopConfig>, run: Locked<RunState>,
 
 export function serveConcurrentAsync(server: HttpServer, handler: AsyncRequestHandler, threads: int32 = 0): void {
 	if (signalAborted(server)) { closeStopped(server); return; }
-	const n = threads > 0 ? threads : msOsCpuCount();
+	const n = threads > 0 ? threads : cpuCount();
 	const listenFd = takeListenFd(server);
 	if (listenFd < 0) { closeStopped(server); return; }
 	server.running = true;
