@@ -2975,7 +2975,11 @@ interface MadeInstance {
 }
 
 let _sharingInstances = false;
-const _instances = new HashMap<Type, MadeInstance[]>();
+const _instances = new HashMap<Type, HashMap<Type, MadeInstance[]>>();
+
+function instanceBucket(base: Type, args: readonly Unowned<Type>[]): Type {
+	return args.length > 0 && args[0] != null ? args[0] : base;
+}
 
 export function shareGenericInstances(sharing: boolean): void {
 	_sharingInstances = sharing;
@@ -2996,7 +3000,9 @@ function sameTypeObjects(a: readonly Unowned<Type>[], b: readonly Unowned<Type>[
 
 function madeInstance(base: Type | null, name: string, flags: BitSet<TypeFlag>, args: readonly Unowned<Type>[]): Type | null {
 	if (!_sharingInstances || base == null) return null;
-	const made = _instances.get(base);
+	const byFirst = _instances.get(base);
+	if (byFirst == null) return null;
+	const made = byFirst.get(instanceBucket(base, args));
 	if (made == null) return null;
 	for (const known of made) {
 		const inst = known.made;
@@ -3011,17 +3017,25 @@ function shareInstance(gi: Type): void {
 	const base = gi.typeExtra;
 	if (!_sharingInstances || base == null) return;
 	const record: MadeInstance = { made: gi, args: gi.typeChildren.slice() };
-	const made = _instances.get(base);
+	let byFirst = _instances.get(base);
+	if (byFirst == null) {
+		byFirst = new HashMap<Type, MadeInstance[]>();
+		_instances.set(base, byFirst);
+	}
+	const bucket = instanceBucket(base, record.args);
+	const made = byFirst.get(bucket);
 	if (made != null) made.push(record);
-	else _instances.set(base, [record]);
+	else byFirst.set(bucket, [record]);
 }
 
 export function refuseWrittenInstances(): void {
-	for (const [base, made] of _instances) {
-		for (const known of made) {
-			const inst = known.made;
-			const field = inst.kind != TypeKind.GenericInstance ? "kind" : inst.typeExtra != base ? "typeExtra" : !sameTypeObjects(inst.typeChildren, known.args) ? "typeChildren" : "";
-			if (field != "") throw new Error(`internal: the shared generic instance '${inst.typeName}' had its ${field} written after it was made; an instance that is written is made of its final arguments`);
+	for (const [base, byFirst] of _instances) {
+		for (const made of byFirst.values()) {
+			for (const known of made) {
+				const inst = known.made;
+				const field = inst.kind != TypeKind.GenericInstance ? "kind" : inst.typeExtra != base ? "typeExtra" : !sameTypeObjects(inst.typeChildren, known.args) ? "typeChildren" : "";
+				if (field != "") throw new Error(`internal: the shared generic instance '${inst.typeName}' had its ${field} written after it was made; an instance that is written is made of its final arguments`);
+			}
 		}
 	}
 }
