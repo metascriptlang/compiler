@@ -15,7 +15,7 @@ import {
 
 import {
 	indexSourceLines, rawThroughBlockAt, printNullLiteral, printNumberLiteral, printStringLiteral, printBooleanLiteral, printIdentifier,
-	printBigIntLiteral, printRegexLiteral,
+	printBigIntLiteral, printRegexLiteral, printUnreachableStmt,
 } from "./literals";
 import {
 	printBinaryExpr, printUnaryExpr, printUpdateExpr,
@@ -146,7 +146,7 @@ export function printNode(node: Node, options: FormatOptions): Doc {
 		NodeKind.DeferStmt => printDeferStmt(node, options),
 		NodeKind.BreakStmt => printBreakStmt(node),
 		NodeKind.ContinueStmt => printContinueStmt(node),
-		NodeKind.UnreachableStmt => docText("unreachable;"),
+		NodeKind.UnreachableStmt => printUnreachableStmt(node, options),
 
 		// ===== Declarations =====
 		NodeKind.ImportDecl => printImportDecl(node, options),

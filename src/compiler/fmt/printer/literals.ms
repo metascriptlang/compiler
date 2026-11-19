@@ -1,6 +1,6 @@
 // Literal Printers — number, string, boolean, identifier
 
-import { Node, SourceLocation, NumberLiteralData, StringLiteralData, BooleanLiteralData, IdentifierData, BigIntLiteralData, RegexLiteralData } from "../../../ast/node";
+import { Node, SourceLocation, NumberLiteralData, StringLiteralData, UnreachableStmtData, BooleanLiteralData, IdentifierData, BigIntLiteralData, RegexLiteralData } from "../../../ast/node";
 import { FormatOptions } from "../options";
 import { Doc, docText } from "../doc";
 import { LineIndex, lineStart } from "../../../utils/sourceLines";
@@ -153,8 +153,11 @@ function normalizeKeyToken(raw: string, singleQuote: boolean): string {
 // If the preceding character is `}` (close of `${...}` interpolation) or
 // `\`` itself, we're inside a template.
 function extractRawStringToken(source: string, line: int32, col: int32): string {
-	const pos = sourceOffset(source, line, col);
-	if (pos < 0) return "";
+	return extractRawStringTokenAt(source, sourceOffset(source, line, col));
+}
+
+export function extractRawStringTokenAt(source: string, pos: int32): string {
+	if (pos < 0 || pos >= source.byteLength) return "";
 	// Expect a quote character at this position
 	const quote = source.byteAt(pos);
 	if (quote != "\"".code && quote != "'".code) return "";
@@ -465,6 +468,25 @@ export function printStringLiteral(node: Node, options: FormatOptions): Doc {
 	}
 	const q = options.singleQuote ? "'" : "\"";
 	return docText(q + escapeString(d.value, q.byteAt(0)) + q);
+}
+
+// `unreachable("message")` keeps only the decoded message, so its token is read back from the source after the keyword
+// and the parenthesis, as a string literal's is; the message is re-quoted from its value when the source shows no token there.
+export function printUnreachableStmt(node: Node, options: FormatOptions): Doc {
+	const raw = writtenUnreachableMessage(options.source, node.location);
+	if (raw != "") return docText(`unreachable(${normalizeStringToken(raw, options.singleQuote)});`);
+	const message = (node.data as UnreachableStmtData).unreachableMsg;
+	if (message.length == 0) return docText("unreachable;");
+	const q = options.singleQuote ? "'" : "\"";
+	return docText(`unreachable(${q}${escapeString(message, q.byteAt(0))}${q});`);
+}
+
+function writtenUnreachableMessage(source: string, at: SourceLocation): string {
+	const start = sourceOffset(source, at.line, at.column - 1);
+	if (start < 0 || source.byteSlice(start, start + 11) != "unreachable") return "";
+	const paren = skipBlanks(source, start + 11);
+	if (paren >= source.byteLength || source.byteAt(paren) != "(".code) return "";
+	return extractRawStringTokenAt(source, skipBlanks(source, paren + 1));
 }
 
 export function printBooleanLiteral(node: Node): Doc {

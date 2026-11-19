@@ -12,7 +12,7 @@ import {
 } from "../doc";
 import { SourceComment, CommentKind } from "../comments";
 import { commentsWithin } from "./commentDocs";
-import { sourceSpan, sourceOffset, sourceByteAt, blankLineBefore, normalizeStringToken, writtenMemberName } from "./literals";
+import { sourceSpan, sourceOffset, sourceByteAt, blankLineBefore, normalizeStringToken, extractRawStringTokenAt, writtenMemberName } from "./literals";
 
 enum TypeParent {
 	Annotation,
@@ -148,8 +148,9 @@ function leafText(node: Node, options: FormatOptions): string {
 	const written = sourceSpan(options.source, node.location.line, node.location.column, node.location.endLine, node.location.endColumn);
 	if (written == "") return name;
 	const first = written.byteAt(0);
-	if (first == "\"".code || first == "'".code) return normalizeStringToken(written, options.singleQuote);
-	return written;
+	if (first != "\"".code && first != "'".code) return written;
+	const token = extractRawStringTokenAt(written, 0);
+	return normalizeStringToken(token, options.singleQuote) + written.byteSlice(token.byteLength, written.byteLength);
 }
 
 function nameText(node: Node, options: FormatOptions): string {
