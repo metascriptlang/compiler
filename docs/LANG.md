@@ -2836,20 +2836,28 @@ keep state there whose result does not depend on the thread: a generator's state
 scratch buffer's address. A value written and read back inside one task is that task's own,
 because a task without an `await` stays on one thread (`same 1` on all twelve).
 
+It may be exported: another module reads it through its import, each thread reading its own copy,
+and only the declaring module assigns it, as with any imported `let`. On the JS target and in the
+Raiser there is one thread, so the declaration is a module `let` and a program whose result does
+not depend on the thread prints the same on every backend.
+
 Refused at the declaration, each with a message that names the case: an initializer (it would run
-on the main thread only), `const`, an argument, `export` (export a function that reads or writes
-it), a function or a local declaration, a type that is not plain data (a string, an array, a class:
-nothing destroys a thread-local value when its thread ends), the JS target (it runs every task on
-one thread, so the same program would read another value; declare it in a `.cms` file or inside
-`when (c)`), and a module reloaded under `--hcr` (a reload replaces the image that holds each
-thread's copy).
+on the main thread only), `const`, an argument, a function or a local declaration, a type that is
+not plain data, and a module reloaded under `--hcr` (a reload replaces the image that holds each
+thread's copy; a slot per thread kept by the reload engine, as the reference has, is not built).
+The type rule is forced: nothing destroys a thread-local value when its thread ends, and a thread
+that ends hands its memory region to the next thread instead of freeing it, so a string, an array
+or a class held there would never be freed. Hold numbers, booleans, enums, `Ptr<T>` or a struct of
+those.
 
 Measured 2026-11-19 on candidates of `wt/std-ms-string`, rtx (Linux x86-64) and m1m (macOS arm64):
-pipeline `src/test/c/threadLocalEmit.ms` 9 of 9 on both; corpus `threadLocalKeepsEachThreadsValue`
-(64 tasks write their id, work, and read it back: `tasks 64 kept 64`) passes on c, danger and the
-Raiser on both, and does not build on the installed `eb182f146fe`; on macOS the variable sits in
-`(__DATA,__thread_vars)`. Not verified: Windows, Android and iOS, a thread the runtime did not
-start, and a `--hcr` build of a program whose std modules hold one.
+pipeline `src/test/c/threadLocalEmit.ms` 10 of 10 on m1m (9 of 9 on rtx before the export and JS
+cases were added); corpus `threadLocalKeepsEachThreadsValue` (64 tasks write their id into an
+exported and a private thread-local, work, and read both back: `tasks 64 kept 64`) passes on c,
+danger, js, esm and the Raiser with identical output and under SAN on m1m, and does not build on
+the installed `eb182f146fe`; on macOS the variable sits in `(__DATA,__thread_vars)`. Not verified:
+Windows, Android and iOS, a thread the runtime did not start, and a `--hcr` build of a program whose
+std modules hold one.
 
 #### An immutable module const is shared (SHARE without atomics)
 
@@ -3069,7 +3077,7 @@ extern function ok<T>(val: T): Result<T, any>;
 | `@emit("...")` | statement | Inline raw C/JS code into output | PLANNED |
 | `@inline` | module-level function, extension, operator, constructor or static method of a class | C gives every module that calls the routine its own `static inline` copy, so the C compiler can inline it without LTO; see [`@inline`](#inline) | Verified on C, JS and Raiser (2026-10-05; constructor and static method 2026-11-06; of a generic class 2026-11-08) |
 | `@noinline` | function | Keep the function out of line on the C backend (`__attribute__((noinline))` on its prototype and definition); the JS backend emits it unchanged; anything but a function is an error ("@noinline applies to a function, not to 'x'"), and so is a function marked both `@inline` and `@noinline` | Verified on C and JS (2026-10-05) |
-| `@threadLocal` | module-level `let` without an initializer, C target | Every thread has its own copy, zero when the thread starts; see [A thread-local module let](#a-thread-local-module-let) | Verified on C (Linux, macOS) and the Raiser (2026-11-19) |
+| `@threadLocal` | module-level `let` without an initializer | Every thread has its own copy, zero when the thread starts; on JS, which has one thread, it is a module `let`; see [A thread-local module let](#a-thread-local-module-let) | Verified on C (Linux, macOS), JS, ESM and the Raiser (2026-11-19) |
 
 ##### Which of the three a declaration wants
 
