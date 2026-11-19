@@ -4438,9 +4438,10 @@ function heldEntry(slot: Type): HeldBeyond {
 // shares (a generic class on the declaration it is instantiated from too); a subclass checked again
 // replaces its earlier note.
 export function noteSubclass(parent: Type, sub: Type): void {
-	if (parent.sym == null) return;
-	noteSubclassOn(parent.sym, sub);
-	if (parent.sym.instantiatedFrom != null) noteSubclassOn(parent.sym.instantiatedFrom, sub);
+	const sym = genericOwnerOf(parent);
+	if (sym == null) return;
+	noteSubclassOn(sym, sub);
+	if (sym.instantiatedFrom != null) noteSubclassOn(sym.instantiatedFrom, sub);
 }
 
 interface SubclassNotesBefore {
@@ -4477,7 +4478,7 @@ function noteSubclassOn(parent: Symbol, sub: Type): void {
 
 // The subclasses noted for a class, null when none was (a class never extended, or one whose notes are lost).
 export function subclassesOf(t: Type): Type[] | null {
-	const sym = t.sym;
+	const sym = genericOwnerOf(t);
 	if (sym == null) return null;
 	if (sym.subclasses != null) return sym.subclasses;
 	return sym.instantiatedFrom != null ? sym.instantiatedFrom.subclasses : null;

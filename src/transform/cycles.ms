@@ -122,14 +122,14 @@ function cfaAux(t: Type | null, origKey: string, withRef: boolean, sawPlainEdge:
 		TypeKind.Function => !isOwnedClosure(t),
 		TypeKind.Unknown => true,
 		TypeKind.Struct => {
-			if (extendedWithoutNotes(t)) return true;
+			if (extendedWithoutNotes(t, t)) return true;
 			const key = typeIdentity(t, marker);
 			if (withRef && key != "" && key == origKey) return sawPlainEdge;
 			if (key != "") {
 				if (nameSetContains(marker, visitKey(key, sawPlainEdge))) return false;
 				nameSetAdd(marker, visitKey(key, sawPlainEdge));
 			}
-			return cfaStructFields(t, origKey, withRef, sawPlainEdge, marker);
+			return cfaStructFields(t, t, origKey, withRef, sawPlainEdge, marker);
 		},
 		TypeKind.Union => {
 			const key = typeIdentity(t, marker);
@@ -161,7 +161,7 @@ function cfaAux(t: Type | null, origKey: string, withRef: boolean, sawPlainEdge:
 				if (nameSetContains(marker, visitKey(key, sawPlainEdge))) return false;
 				nameSetAdd(marker, visitKey(key, sawPlainEdge));
 			}
-			return cfaInstanceBody(t.typeReturn, origKey, withRef, sawPlainEdge, marker, hopCounted);
+			return cfaInstanceBody(t.typeReturn, t, origKey, withRef, sawPlainEdge, marker, hopCounted);
 		},
 		TypeKind.Array | TypeKind.SizedArray | TypeKind.Span => {
 			const key = typeIdentity(t, marker);
@@ -202,45 +202,45 @@ function holdsNoCell(t: Type): boolean {
 }
 
 // A subclass holds its parent's fields flattened among its own, so its parent is no edge to walk.
-function cfaStructFields(t: Type, origKey: string, withRef: boolean, sawPlainEdge: boolean, marker: NameSet): boolean {
+function cfaStructFields(t: Type, noted: Type, origKey: string, withRef: boolean, sawPlainEdge: boolean, marker: NameSet): boolean {
 	if (t.typeExtra != null && !t.typeFlags.has(TypeFlag.HasInheritedFields) && cfaAux(t.typeExtra, origKey, withRef, sawPlainEdge, marker)) return true;
 	for (const child of t.typeChildren) {
 		if (cfaAux(child, origKey, withRef, sawPlainEdge, marker)) return true;
 	}
-	return cfaHeldBeyond(t, origKey, withRef, sawPlainEdge, marker);
+	return cfaHeldBeyond(t, noted, origKey, withRef, sawPlainEdge, marker);
 }
 
-function extendedWithoutNotes(t: Type): boolean {
-	return t.typeFlags.has(TypeFlag.OpenClass) && subclassesOf(t) == null;
+function extendedWithoutNotes(t: Type, noted: Type): boolean {
+	return t.typeFlags.has(TypeFlag.OpenClass) && subclassesOf(noted) == null;
 }
 
 // The object types a cell of `t` can be: those the checker accepted behind an interface or unnamed
 // record (noteHeldBeyond), and the subclasses of an extended class (noteSubclass).
-function heldOrSubclasses(t: Type): Type[] {
+function heldOrSubclasses(t: Type, noted: Type): Type[] {
 	const held = heldBeyond(t);
-	const subs = subclassesOf(t);
+	const subs = subclassesOf(noted);
 	return subs == null ? held : held.concat(subs);
 }
 
 // An interface, unnamed record or extended class stands for every object type a cell of it can be;
 // a cycle can run through any of them. One with generic parameters, or with no key to mark a walk
 // by, has fields no walk can see, so it counts as closing one.
-function cfaHeldBeyond(t: Type, origKey: string, withRef: boolean, sawPlainEdge: boolean, marker: NameSet): boolean {
-	for (const held of heldOrSubclasses(t)) {
+function cfaHeldBeyond(t: Type, noted: Type, origKey: string, withRef: boolean, sawPlainEdge: boolean, marker: NameSet): boolean {
+	for (const held of heldOrSubclasses(t, noted)) {
 		if (heldKey(held, marker) == "" || cfaAux(held, origKey, withRef, sawPlainEdge, marker)) return true;
 	}
 	return false;
 }
 
-function cfaInstanceBody(body: Type | null, origKey: string, withRef: boolean, sawPlainEdge: boolean, marker: NameSet, hopCounted: boolean = false): boolean {
+function cfaInstanceBody(body: Type | null, noted: Type, origKey: string, withRef: boolean, sawPlainEdge: boolean, marker: NameSet, hopCounted: boolean = false): boolean {
 	if (body == null) return false;
 	if (body.kind == TypeKind.Ref) {
 		if (body.typeReturn == null) return true;
-		return cfaInstanceBody(body.typeReturn, origKey, true, sawPlainEdge || !hopCounted, marker);
+		return cfaInstanceBody(body.typeReturn, noted, origKey, true, sawPlainEdge || !hopCounted, marker);
 	}
 	if (body.kind == TypeKind.Struct) {
-		if (extendedWithoutNotes(body)) return true;
-		return cfaStructFields(body, origKey, withRef, sawPlainEdge, marker);
+		if (extendedWithoutNotes(body, noted)) return true;
+		return cfaStructFields(body, noted, origKey, withRef, sawPlainEdge, marker);
 	}
 	if (body.kind == TypeKind.Union) {
 		for (const variant of body.typeChildren) {
@@ -296,7 +296,7 @@ function implementerCanFormAcycle(t: Type, cyclicCache: NameSet): boolean {
 		const inst = slot.kind == TypeKind.GenericInstance ? instanceBody(slot) : slot;
 		const body = inst != null && inst.kind == TypeKind.Ref ? inst.typeReturn : inst;
 		if (body == null || body.kind != TypeKind.Struct) continue;
-		for (const held of heldOrSubclasses(body)) {
+		for (const held of heldOrSubclasses(body, slot.kind == TypeKind.GenericInstance ? slot : body)) {
 			const key = heldKey(held, cyclicCache);
 			if (key == "") return true;
 			if (nameSetContains(seen, key)) continue;
@@ -407,11 +407,11 @@ function custodyEdgeAux(t: Type | null, top: boolean, cyclicCache: NameSet, acyc
 	}
 	return match (t.kind) {
 		TypeKind.Function | TypeKind.Unknown => true,
-		TypeKind.Struct | TypeKind.Union | TypeKind.Tuple => firstVisit(typeIdentity(t, marker), marker) && custodyEdgeFields(t, cyclicCache, acyclicCache, marker),
+		TypeKind.Struct | TypeKind.Union | TypeKind.Tuple => firstVisit(typeIdentity(t, marker), marker) && custodyEdgeFields(t, t, cyclicCache, acyclicCache, marker),
 		TypeKind.GenericInstance => {
 			const body = instanceBody(t);
 			if (body == null || !firstVisit(typeIdentity(t, marker), marker)) return false;
-			if (body.kind == TypeKind.Struct || body.kind == TypeKind.Union || body.kind == TypeKind.Tuple) return custodyEdgeFields(body, cyclicCache, acyclicCache, marker);
+			if (body.kind == TypeKind.Struct || body.kind == TypeKind.Union || body.kind == TypeKind.Tuple) return custodyEdgeFields(body, t, cyclicCache, acyclicCache, marker);
 			return custodyEdgeAux(body, top, cyclicCache, acyclicCache, marker);
 		},
 		TypeKind.Array | TypeKind.SizedArray => custodyEdgeAux(t.typeReturn, false, cyclicCache, acyclicCache, marker),
@@ -420,13 +420,13 @@ function custodyEdgeAux(t: Type | null, top: boolean, cyclicCache: NameSet, acyc
 	};
 }
 
-function custodyEdgeFields(t: Type, cyclicCache: NameSet, acyclicCache: NameSet, marker: NameSet): boolean {
+function custodyEdgeFields(t: Type, noted: Type, cyclicCache: NameSet, acyclicCache: NameSet, marker: NameSet): boolean {
 	const base = t.kind == TypeKind.Struct && t.typeExtra != null && t.typeExtra.kind == TypeKind.Ref ? t.typeExtra.typeReturn : t.typeExtra;
 	if (t.kind == TypeKind.Struct && custodyEdgeAux(base, true, cyclicCache, acyclicCache, marker)) return true;
 	for (const child of t.typeChildren) {
 		if (custodyEdgeAux(child, false, cyclicCache, acyclicCache, marker)) return true;
 	}
-	for (const held of heldOrSubclasses(t)) {
+	for (const held of heldOrSubclasses(t, noted)) {
 		if (heldKey(held, marker) == "" || custodyEdgeAux(held, true, cyclicCache, acyclicCache, marker)) return true;
 	}
 	return false;

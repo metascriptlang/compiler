@@ -3598,7 +3598,8 @@ export function resolveClass(ctx: CheckerContext, node: Node): void {
 			// subclass noted here.
 			if (parentStruct.kind == TypeKind.Struct) {
 				parentStruct.typeFlags = parentStruct.typeFlags.incl(TypeFlag.OpenClass);
-				if (replicaOriginOf(node) == null) noteSubclass(parentStruct, inner);
+				const written = unwrapRef(parentType);
+				if (replicaOriginOf(node) == null) noteSubclass(written.kind == TypeKind.GenericInstance ? written : parentStruct, inner);
 			}
 			// B8: only struct/class parents allowed.
 			if (parentStruct.kind != TypeKind.Struct) {

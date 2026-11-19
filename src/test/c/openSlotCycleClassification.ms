@@ -403,3 +403,54 @@ console.log(f(cs, "s"), h.r.length);
 `);
 	assert cyclicFlag(c, anonWithPointerField(c, "name")) == "acyclic";
 }
+
+const CELL = `class P { name: string = "p"; }
+class Cell<T> { v: T; constructor(v: T) { this.v = v; } }
+class Bag { c: Cell<P> | null = null; }
+class Other { c: Cell<string> | null = null; }
+`;
+
+test "E2E C: a holder of a generic instance stays acyclic when the class extending that instance cannot reach back" {
+	const c = compiled(CELL + `class Linked extends Cell<P> {
+	n: int32 = 1;
+	constructor(v: P) { super(v); }
+}
+const bag = new Bag();
+bag.c = new Linked(new P());
+console.log(bag.c != null);
+`);
+	assert cyclicFlag(c, "Bag") == "acyclic";
+	assert cyclicFlag(c, "Linked") == "acyclic";
+}
+
+test "E2E C: a class extending a generic instance that holds the instance's holder registers both, and no holder of another instance" {
+	const c = compiled(CELL + `class Linked extends Cell<P> {
+	bag: Bag | null = null;
+	constructor(v: P) { super(v); }
+}
+const bag = new Bag();
+const linked = new Linked(new P());
+linked.bag = bag;
+bag.c = linked;
+const other = new Other();
+other.c = new Cell<string>("s");
+console.log(bag.c != null, other.c != null);
+`);
+	assert cyclicFlag(c, "Bag") == "cyclic";
+	assert cyclicFlag(c, "Linked") == "cyclic";
+	assert cyclicFlag(c, "Other") == "acyclic";
+}
+
+test "E2E C: a generic class extending a generic class registers the cycle through a holder of an instance of the parent" {
+	const c = compiled(CELL + `class Linked<U> extends Cell<U> {
+	bag: Bag | null = null;
+	constructor(v: U) { super(v); }
+}
+const bag = new Bag();
+const linked = new Linked<P>(new P());
+linked.bag = bag;
+bag.c = linked;
+console.log(bag.c != null);
+`);
+	assert cyclicFlag(c, "Bag") == "cyclic";
+}
