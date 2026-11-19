@@ -1,9 +1,10 @@
 // An array built by a loop that pushes at most once per step keeps the push loop's result when the source grows,
-// shrinks or a callback raises midway, for plain and counted elements, pushed on every step or under a branch
-// (filter); a body that reads the array it builds keeps pushing (NIM-REF TR-41). The stdout is Node's.
+// shrinks or a callback raises midway, for plain and counted elements, pushed on every step, under a branch
+// (filter) or under a test of the counter that wraps the step; a body that reads the array it builds keeps pushing (NIM-REF TR-41). The stdout is Node's.
 //
 // @stdout: 2,4,6|1,2,3,11,12,13|1,2,3|ab-,cd-,ef-|boom 2|3,6,9|2,3|1,3,5|0|p1,p2,p3|x,x,y|1,3,5|1,2,3,4,5
 // @stdout: 1,3|10,20,40,50|1,3,5|0|ab-,ef-
+// @stdout: 1,2|1,2,4
 
 class P { v: string; constructor(v: string) { this.v = v; } }
 
@@ -66,3 +67,28 @@ function chainFilterGrows(): string { const a: int32[] = [1, 2, 3]; return a.val
 function filterNone(): string { const a: int32[] = [1, 2, 3]; return String(a.filter((x) => x > 9).length); }
 function filterStrings(): string { const a: string[] = ["ab", "cd", "ef"]; return a.filter((s) => s != "cd").map((s) => s + "-").join(","); }
 console.log([filterGrows(), forOfIf(), chainFilterGrows(), filterNone(), filterStrings()].join("|"));
+
+function guardedShrinks(): string {
+	const a: int32[] = [1, 2, 3, 4, 5, 6];
+	const out: int32[] = [];
+	const n = a.length as int64;
+	let i: int64 = 0;
+	while (i < n) {
+		if (i < (a.length as int64)) { const x = a[i]; if (x == 2) { a.pop(); a.pop(); a.pop(); } if (x != 3) out.push(x); }
+		i += 1;
+	}
+	return out.join(",");
+}
+function guardedBelowALocal(): string {
+	const a: int32[] = [1, 2, 3, 4, 5];
+	const out: int32[] = [];
+	let m: int64 = 4;
+	let i: int64 = 0;
+	while (i < (a.length as int64)) {
+		if (i < m) { const x = a[i]; if (x == 2) m = 3; if (x != 3) out.push(x); }
+		i += 1;
+	}
+	out.push(a[3]);
+	return out.join(",");
+}
+console.log([guardedShrinks(), guardedBelowALocal()].join("|"));

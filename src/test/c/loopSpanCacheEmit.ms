@@ -116,10 +116,25 @@ test "loop span cache: a for-of that sets a length through an alias keeps the le
 	assert c.includes(GUARD), "the guard of a loop that sets a length was dropped";
 }
 
-test "loop span cache: a checked build keeps the length guard" {
+test "loop span cache: a checked read-only for-of keeps the length guard" {
 	const c = emitted(loopIn("for (const x of a) n += x;"), false);
 	assert !c.startsWith("error:"), c.slice(0, 400);
-	assert c.includes(GUARD), "a checked build lost the guard";
+	assert c.includes(GUARD), "a checked read-only loop lost the guard its block reduction reads";
+}
+
+test "loop span cache: a checked for-of that stores an element drops the length guard and goes through spans" {
+	for (const body of ["for (const x of a) { out[n] = x; n += 1; }", "for (const x of a) { if (x > 1) { out[n] = x; n += 1; } }"]) {
+		const c = emitted(loopIn(body), false);
+		assert !c.startsWith("error:"), c.slice(0, 400);
+		assert !c.includes(GUARD), `the guard of a header-stable checked loop is still emitted: ${body}`;
+		assert c.includes("msSpanAccess(dollarspan_") && !c.includes("msSpanAccessUnchecked("), `the checked loop does not index a span, or lost a bound check: ${body}`;
+	}
+}
+
+test "loop span cache: a checked for-of that stores and pushes keeps the length guard" {
+	const c = emitted(loopIn("for (const x of a) { out[0] = x; if (x == 1) a.push(9); }"), false);
+	assert !c.startsWith("error:"), c.slice(0, 400);
+	assert c.includes(GUARD), "the guard of a checked loop that pushes was dropped";
 }
 
 function closureLoop(closure: string, use: string): string {

@@ -58,6 +58,27 @@ test "presized push: a filter writes its kept elements through a cursor and fits
 	}
 }
 
+test "presized push: a checked for-of that pushes under a test writes its kept elements through a span" {
+	const c = builtC("forofifchecked", "const out: int32[] = []; for (const x of a) { if (x > 1) out.push(x); } return out;", false);
+	assert !c.startsWith("error:"), c.slice(0, 400);
+	assert presizedForOverwrite(c), "expected the presize and the cut";
+	assert c.includes("msSpanAccess(dollarspan_") && !c.includes("msSpanAccessUnchecked("), "the checked presized loop does not store through a span, or lost its bound check";
+}
+
+test "presized push: a test of the counter that wraps the whole step joins the fast loop's condition" {
+	for (const [name, body] of [
+		["arrayfilterguard", "return a.filter((x) => x > 1);"],
+		["handguard", "const out: int32[] = []; const n = a.length as int64; let i: int64 = 0; while (i < n) { if (i < (a.length as int64)) { const x = a[i]; if (x > 1) out.push(x); } i += 1; } return out;"],
+	]) {
+		const c = builtC(name, body, true);
+		assert !c.startsWith("error:"), c.slice(0, 400);
+		assert presizedForOverwrite(c), `${name}: expected the presize and the cut`;
+		const fast = c.slice(c.indexOf(SET_LEN_UNINIT), c.indexOf(SET_LEN));
+		assert fast.includes(".len)))) break;"), `${name}: the fast loop's condition does not test the source length`;
+		assert !fast.includes(".len)) {"), `${name}: the fast loop still tests the source length inside its step`;
+	}
+}
+
 test "presized push: two pushes on one path keep the push loop" {
 	const c = emitted("const out: int32[] = []; for (const x of a) { if (x > 1) out.push(x); out.push(x); } return out;", true);
 	assert !c.startsWith("error:"), c.slice(0, 400);
