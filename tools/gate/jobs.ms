@@ -58,13 +58,18 @@ function expire(r: Running): Ended {
 	return { name: r.job.name, code: TIMED_OUT, output: `${r.output}\nTIMEOUT after ${r.job.limitSecs}s, process tree killed: ${shown}\n`, secs: r.job.limitSecs };
 }
 
-export function runJobs(jobs: Job[], slots: number, room: (startedAt: number[]) => boolean, ended: (job: Ended) => void): void {
+export function runJobs(jobs: Job[], slots: number, room: (next: Job, startedAt: number[]) => boolean, ended: (job: Ended) => void): void {
 	const waiting = jobs.slice();
 	const running: Running[] = [];
 	while (waiting.length > 0 || running.length > 0) {
 		let moved = false;
-		while (waiting.length > 0 && running.length < slots && (running.length == 0 || room(running.map((r: Running): number => r.startedAt)))) {
-			const job = waiting.shift()!;
+		while (waiting.length > 0 && running.length < slots) {
+			const startedAt = running.map((r: Running): number => r.startedAt);
+			let at = waiting.findIndex((next: Job): boolean => room(next, startedAt));
+			if (at < 0 && running.length > 0) break;
+			if (at < 0) at = 0;
+			const job = waiting[at];
+			waiting.splice(at, 1);
 			const child = start(job);
 			moved = true;
 			if (!child.ok) {
@@ -89,7 +94,7 @@ function sh(name: string, script: string, limitSecs: number = 30): Job {
 	return { name, program: "sh", args: ["-c", script], cwd: "", environment: null, limitSecs };
 }
 
-function always(startedAt: number[]): boolean {
+function always(next: Job, startedAt: number[]): boolean {
 	return true;
 }
 
@@ -111,7 +116,7 @@ test "a job waits while there is no room, and one job always runs" {
 	if (platform == "windows") return;
 	const order: string[] = [];
 	let asked = 0;
-	runJobs([sh("first", "sleep 1; echo first"), sh("second", "echo second")], 4, (startedAt: number[]): boolean => { asked += 1; return false; }, (e: Ended): void => { order.push(e.name); });
+	runJobs([sh("first", "sleep 1; echo first"), sh("second", "echo second")], 4, (next: Job, startedAt: number[]): boolean => { asked += 1; return false; }, (e: Ended): void => { order.push(e.name); });
 	assert order.join(",") == "first,second";
 	assert asked > 0;
 }
@@ -129,4 +134,11 @@ test "a job killed by a signal ends as a shell names it, and a program that is n
 	const seen: string[] = [];
 	runJobs([sh("killed", "kill -TERM $$"), { name: "absent", program: "/no/such/program", args: [], cwd: "", environment: null, limitSecs: 5 }], 2, always, (e: Ended): void => { seen.push(`${e.name} ${e.code}`); });
 	assert seen.slice().sort().join("|") == "absent 127|killed 143";
+}
+
+test "a job with no room does not hold back the one behind it" {
+	if (platform == "windows") return;
+	const order: string[] = [];
+	runJobs([sh("first", "sleep 1; echo first"), sh("held", "echo held"), sh("free", "echo free")], 4, (next: Job, startedAt: number[]): boolean => next.name != "held", (e: Ended): void => { order.push(e.name); });
+	assert order.join(",") == "free,first,held";
 }
