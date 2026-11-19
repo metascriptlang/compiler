@@ -1,6 +1,7 @@
 A class is accepted into a slot typed by another module's interface, and a cycle closes through that
 slot. The module that assigns makes the note of it, and the class that holds the slot is emitted from
 the module that declares it, so the note must reach every build in which neither is checked.
+The last edit changes a field default, which belongs to the class's surface, so its importer is rechecked too.
 #!FILE holder.ms
 export interface Named {
 	name: string;
@@ -44,4 +45,4 @@ export function tie(): Holder {
 	h.item = r;
 	return h;
 }
-#!STEP body-edit; expect: loop!
+#!STEP rechecked: main.ms ring.ms; expect: loop!

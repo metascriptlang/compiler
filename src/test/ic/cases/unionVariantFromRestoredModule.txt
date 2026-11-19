@@ -1,6 +1,6 @@
 A union whose variants are written inline is declared in one module and its values are made in
 another; both stay unchanged while the root is edited, so the variants are known to a build that
-checked neither, and the edited root writes literals of the variants itself.
+checked neither, and the edited root writes literals of the variants itself. The last edit makes the root the first module to hold an array of the union, so it lifts that array's copy and release operations, which the kept session does not hold, and answers with a full rebuild.
 #!FILE shape.ms
 export type Shape = { kind: "circle"; label: string; r: int32 } | { kind: "square"; label: string; side: int32 };
 export function describe(s: Shape): string {
@@ -39,4 +39,4 @@ for (let n = 0; n < 3; n += 1) made.push({ kind: "square", label: "k" + n.toStri
 const words: string[] = [];
 for (const s of made) words.push(describe(s));
 console.log(words.join(","), describe({ kind: "circle", label: "x", r: 2 }), rounds(1));
-#!STEP body-edit; expect: m 3,s2 4,k0 0,k1 1,k2 4 x 12 c1 3 q1 1
+#!STEP rebuilt; expect: m 3,s2 4,k0 0,k1 1,k2 4 x 12 c1 3 q1 1
