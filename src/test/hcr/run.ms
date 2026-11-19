@@ -1538,6 +1538,21 @@ function sharedVariable(): void {
 	]);
 }
 
+function threadLocal(): void {
+	const tag = "hcrThreadLocal";
+	const dir = buildLogicGenerations(tag, "threadLocal", ["logic.ms", "logicEdit.ms", "logicHitsType.ms"]);
+	runPrebuilt(tag, dir, ["logic", "support"], "HCR-TLS", [
+		"HCR-TLS tasks: 16",
+		"HCR-TLS start: 8 8 v1",
+		"HCR-TLS g2: reloaded logic",
+		"HCR-TLS kept across the reload: 9 9 v2",
+		"HCR-TLS tasks through the reloaded module: 16",
+		"HCR-TLS g3: rejected",
+		"HCR-TLS binding hits: app true symbol true",
+		"HCR-TLS after the type rejection: 21 21 v2",
+	]);
+}
+
 function namespaceVariable(): void {
 	const tag = "hcrNamespaceVariable";
 	const dir = buildLogicGenerations(tag, "namespaceVariable", ["logic.ms", "logicEdit.ms"]);
@@ -2702,6 +2717,7 @@ const CASES: { name: string, run: () => void }[] = [
 	{ name: "hcrCoreLinkClang", run: coreLinkClang },
 	{ name: "hcrIndirect", run: indirect },
 	{ name: "hcrSharedVariable", run: sharedVariable },
+	{ name: "hcrThreadLocal", run: threadLocal },
 	{ name: "hcrNamespaceVariable", run: namespaceVariable },
 	{ name: "hcrNamespaceShift", run: namespaceShift },
 	{ name: "hcrEngine", run: engine },
