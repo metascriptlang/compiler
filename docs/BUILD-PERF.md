@@ -117,14 +117,20 @@ One LSP session of 120 edits to one compiler module, a loaded rtx, one session p
 at 7,069 MB before the slice (edit 110) and at 4,305 MB with it (edit 70), sampled every tenth edit, ending
 at 5,171 and 3,859 MB.
 
-Measured, not landed: a variable bound only by direct reads of an `Unowned` edge decided by the release check
-alone, without the graph-mutation and slot-write checks. On a base before main's loop-fusion commits it took
-`rc.inc` of a check from 547,444,320 to 541,131,797 (−1.2%) and reaches fused push loops, which the stored view
-does not. Its safety evidence is `src/test/c/unownedEdge.ms`, `ownedEdge.ms` and 36 corpus programs, default
-and SAN; the release check has never decided alone, so it needs a full corpus before it lands.
+A local bound only by reads of `Unowned` edges is then decided by the release check alone (`readsOnlyEdges`,
+`src/analyzer/cursors.ms`): writing or ending the holder it was read from, or writing an `Unowned` slot or array,
+leaves its target alive, because the holder never owns the target. The release check was already the only check
+for an `Unowned` read passed as an argument (`unownedReadMayDie`, `src/analyzer/writeEffects.ms`). One check of
+the compiler on m1m, both arms built by themselves with `MS_DRC_STAT`, base tree `55a39324eb19` without and with
+the rule: `rc.inc` 538,028,435 → 532,417,241 (−1.04%), `rc.dec` 649,812,140 → 644,229,038 (−0.86%), allocations
+143,496,955 → 143,526,880 (+0.02%, not traced). Per loop iteration, a view pushed into an `Unowned` array, or read
+beside a push into or a `length = 0` of another array, takes no increment where it took one or two. Pushing the
+view into an owning `T[]` still takes its increment, as must a view across a call that can release a `T`.
+Rejected: also joining the holder into the view's partition in `deps`, which `connectStore` already does before
+`deps` runs.
 
-Pinned by `src/test/c/unownedEdge.ms` and the corpus programs `cycleThroughGenericSubclassOfGenericClass` and
-`cycleThroughGenericSubclassInAnotherModule`. Not measured: instructions retired (rtx forbids
+Pinned by `src/test/c/unownedEdge.ms` and the corpus programs `cycleThroughGenericSubclassOfGenericClass`,
+`cycleThroughGenericSubclassInAnotherModule` and `unownedViewOutlivesWritesToItsHolder`. Not measured: instructions retired (rtx forbids
 `perf` counters, `perf_event_paranoid` 4, on 2026-11-19), and macOS and Windows wall time. Not built: a
 per-build lifetime for `heldTypes`, which lives until the process exits; the LSP session with the slice showed
 no trend from edit 40 to 120 (2,932 to 4,305 MB).
