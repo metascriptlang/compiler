@@ -16,8 +16,36 @@ const _nodeMemo = new HashMap<Node, string>();
 const _symMemo = new HashMap<Symbol, string>();
 const _typeMemo = new HashMap<Type, string>();
 
+let _turn = "";
+let _recording = false;
+
+// Under the lowered unit store the head and the tail of every module record what they read, with no oracle files.
+export function recordLowerTurns(on: boolean): void {
+	_recording = on;
+}
+
 export function lowerReadsOn(): boolean {
+	return _dir != "" || _turn != "";
+}
+
+export function lowerOracleOn(): boolean {
 	return _dir != "";
+}
+
+export function beginTurnReads(modulePath: string): string {
+	const previous = _turn;
+	if (_recording) {
+		if (modulePath != _current) _nodeMemo.clear();
+		_turn = modulePath;
+		_current = modulePath;
+	}
+	return previous;
+}
+
+export function endTurnReads(previous: string): void {
+	if (!_recording) return;
+	_turn = previous;
+	_current = previous;
 }
 
 export function enterLowerReads(modulePath: string): string {
@@ -58,6 +86,8 @@ export function lowerDigest(text: string): string {
 
 export function lowerNodeDigest(node: Node | null): string {
 	if (node == null) return "-";
+	// The digests a head or tail records for the unit store are never asked again, and hashing every offered body is what they would cost.
+	if (_dir == "" && _turn != "") return "~";
 	const memo = _nodeMemo.get(node);
 	if (memo != null) return memo;
 	const digest = lowerDigest(nodeText(node));
@@ -154,4 +184,18 @@ function appendOracleRow(inputKey: string, leanKey: string, loweredHash: string,
 		_rowsFile = `${_dir}/p${at}/rows.tsv`;
 	}
 	appendFile(_rowsFile, `${inputKey}\t${leanKey}\t${loweredHash}\t${modulePath}\t${entry}\t${instanceKind}\t${reads.map((row: string): string => row.replaceAll("\t", "\u001f")).join("\u001e")}\n`);
+}
+
+// Which constructor signatures of the classes a module declares have been bound to a routine of their own, which an importer's check does when a call picks one and which decides the routines the module lowers.
+export function ctorBoundText(program: Node): string {
+	const parts: string[] = [];
+	const step = (n: Node): void => {
+		if (n.kind == NodeKind.ClassDecl && n.resolvedSym != null) {
+			const impl = n.resolvedSym!.ctorRoutine;
+			if (impl != null) parts.push(`${lowerSymKey(n.resolvedSym)}:${impl.overloads.map((sig: Symbol): string => sig.ctorRoutine == null ? "0" : sig.ctorRoutine == impl ? "i" : "v").join("")}`);
+		}
+		forEachChild(n, step);
+	};
+	step(program);
+	return lowerDigest(parts.join(","));
 }

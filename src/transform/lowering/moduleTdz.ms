@@ -285,6 +285,28 @@ function guardedWriteStmt(stmt: Node, assign: Node, ctx: TransformContext): Node
 }
 
 const _moduleFlags = new HashMap<Symbol, Symbol>();
+const _moduleFlagOrder: Symbol[] = [];
+
+export function moduleFlagMark(): int32 {
+	return _moduleFlagOrder.length as int32;
+}
+
+// The bindings given a flag since the mark, each with its flag, in the order they were given.
+export function moduleFlagsSince(mark: int32): Symbol[][] {
+	const pairs: Symbol[][] = [];
+	for (let i = mark; i < _moduleFlagOrder.length; i += 1) pairs.push([_moduleFlagOrder[i], _moduleFlags.get(_moduleFlagOrder[i])!]);
+	return pairs;
+}
+
+export function hasModuleFlag(binding: Symbol): boolean {
+	return _moduleFlags.has(binding);
+}
+
+export function replayModuleFlag(binding: Symbol, flag: Symbol): void {
+	if (_moduleFlags.has(binding)) throw new Error(`internal: the module flag of '${binding.name}' is replayed after another was made`);
+	_moduleFlags.set(binding, flag);
+	_moduleFlagOrder.push(binding);
+}
 
 function moduleFlagOf(binding: Symbol, modulePath: string, ctx: TransformContext): Symbol {
 	let flag = _moduleFlags.get(binding);
@@ -293,6 +315,7 @@ function moduleFlagOf(binding: Symbol, modulePath: string, ctx: TransformContext
 		flag.disamb = binding.disamb;
 		markModuleFlag(flag, modulePath);
 		_moduleFlags.set(binding, flag);
+		_moduleFlagOrder.push(binding);
 	}
 	ctx.tdzFlags.set(binding, flag);
 	return flag;
