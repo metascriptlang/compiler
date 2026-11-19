@@ -41,9 +41,10 @@ function pureCases(): void {
 	expect(darwin.contains("lib/clang/23/lib/darwin/libclang_rt.asan_osx_dynamic.dylib") &&
 		darwin.contains("libclang_rt.ubsan_osx_dynamic.dylib") &&
 		darwin.contains("libclang_rt.tsan_osx_dynamic.dylib") &&
-		!darwin.contains("libclang_rt.osx.a") && !darwin.contains("ubsan_minimal"),
-		"a macOS engine keeps the sanitizer dylibs built for its host; the builtins and the " +
-		"minimal UBSan come from the macOS overlay");
+		darwin.contains("libclang_rt.ubsan_minimal_osx_dynamic.dylib") &&
+		!darwin.contains("libclang_rt.osx.a") && !darwin.contains("ubsan_minimal_osx.a"),
+		"a macOS engine keeps the sanitizer dylibs built for its host, the minimal one too while an " +
+		"installed msc still links it; the builtins and the minimal UBSan archive come from the overlay");
 	expect(requiredResources("x86_64-linux", "23").join(" ") == "lib/clang/23/include/stddef.h",
 		"a Linux engine ships no runtime library: the glibc and musl overlays carry theirs");
 	expect(requiredTools("x86_64-linux").includes("ld.lld") &&

@@ -72,13 +72,17 @@ export function engineHostKey(os: string, cpu: string): Result<string, string> {
 	return Result.ok(machine + "-" + system);
 }
 
+const UBSAN_MINIMAL_DYLIB_UNTIL_MSC_LINKS_THE_ARCHIVE = "ubsan_minimal_osx_dynamic.dylib";
+
 // A target's builtins and static sanitizer runtimes come from its overlay, on every host. What an
 // overlay cannot hold stays with the engine: the macOS sanitizer dylibs, built for the host alone.
 export function resourceLibraries(host: string, major: string): string[] {
 	if (!host.endsWith("-macos")) { return []; }
 	const darwin = "lib/clang/" + major + "/lib/darwin/libclang_rt.";
-	return ["ubsan_osx_dynamic.dylib", "asan_osx_dynamic.dylib", "tsan_osx_dynamic.dylib"].map(
-		(name: string): string => darwin + name);
+	return [
+		"ubsan_osx_dynamic.dylib", "asan_osx_dynamic.dylib", "tsan_osx_dynamic.dylib",
+		UBSAN_MINIMAL_DYLIB_UNTIL_MSC_LINKS_THE_ARCHIVE,
+	].map((name: string): string => darwin + name);
 }
 
 export function requiredResources(host: string, major: string): string[] {
