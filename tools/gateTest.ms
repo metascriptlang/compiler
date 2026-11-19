@@ -1,9 +1,10 @@
 import { argv, cwd, envPairs, execFileCapture, exit } from "std/process";
-import { ensureDir, exists, isFile, readDirNames, readFile, removeAll, writeFile } from "std/fs";
+import { ensureDir, exists, isDir, isFile, readDirNames, readFile, removeAll, writeFile } from "std/fs";
 import { blindToTiers, compilerPath, laneLog, partName, testJobs, testNode, tierCompiles, toolsNodes } from "./gate/lanes";
 import { capJobs, freeCores, idleBetween, ramRoom, shareOfCores, TEST_JOB_KB } from "./gate/host";
 import { scopeKnown } from "./gate/verdict";
 import { busy, digestOf, green, keptFrom, logEnded, opened, resumeKey, ResumeFacts } from "./gate/resume";
+import { acquire, lockQueue, release, scanQueue } from "./gate/queue";
 
 interface CaseResult {
 	name: string;
@@ -336,7 +337,7 @@ record("gate lanes picks the same from a file of changed paths as from git",
 
 function shFunctions(names: string[], body: string): string[] {
 	const picked = names.map((name: string): string => `/^${name}() [{(]$/,/^[})]/p;/^${name}() {.*}$/p;/^${name}=/p`).join(";");
-	return inCheckout("bash", ["-c", `set -uo pipefail; source <(sed -n '${picked}' tools/gate.sh); ${body}`]);
+	return inCheckout("bash", ["-c", `set -uo pipefail; export LC_ALL=C; source <(sed -n '${picked}' tools/gate.sh); ${body}`]);
 }
 const toolPaths = inCheckout("bash", ["-c", "git ls-files tools 2>/dev/null | grep . || find tools -type f"]).filter((path: string): boolean => path != "")
 	.concat(["tools/bundler-plugin/gone.mjs", "src/test/js/declarationBundlers/gone.ts", "tools/gone.sh", "tools/gone.ms"]);
@@ -487,6 +488,140 @@ const touches = [["src/a.ms"], ["x", "std/b.ms"], ["src/a.msx"], ["a.ms"], [""]]
 const touchedBySh = shFunctions(["tier_touched"], touches.map((t: string[]): string => `printf '%s\\n' ${t.map((path: string): string => `'${path}'`).join(" ")} | tier_touched ${root}/tier/deps ${root}/top && echo yes || echo no`).join("; "));
 record("a tier is kept when it compiles a changed path, as tools/gate.sh keeps it",
 	"5 rows|the same rows", `${touchedBySh.length - 1} rows|${firstDifference(touchedBySh, touches.map((t: string[]): string => tierCompiles(`${root}/top/src/a.ms\n${root}/top/std/b.ms\n`, `${root}/top`, t) ? "yes" : "no").concat([""]))}`);
+
+const ME = "5000";
+const LIVE = ["1001", "1002", ME];
+const shQueue = "kill() { case \"$2\" in 1001|1002|$$) return 0 ;; *) return 1 ;; esac; }; die() { echo \"die: $*\"; exit 2; }; ";
+function named(name: string): string {
+	return name == ME ? "SELF" : name;
+}
+function shFixture(dir: string, entries: string[][]): string {
+	return [`mkdir -p ${dir}`].concat(entries.map((e: string[]): string => {
+		const at = `${dir}/${e[0].split(ME).join("$$")}`;
+		return e[1] == "<dir>" ? `mkdir -p ${at}` : `printf '%b' '${e[1].split("\n").join("\\n")}' >${at}`;
+	})).join("; ");
+}
+function shLeft(dir: string): string {
+	return "echo \"left $(cd " + dir + " && find . -mindepth 1 | sed \"s/$$/SELF/\" | LC_ALL=C sort | tr '\\n' ' ')\"";
+}
+function leftIn(dir: string): string {
+	const top = readDirNames(dir);
+	const seen: string[] = [];
+	for (const name of top.ok ? top.value : []) {
+		seen.push(`./${named(name)}`);
+		if (!isDir(`${dir}/${name}`)) continue;
+		const inner = readDirNames(`${dir}/${name}`);
+		for (const child of inner.ok ? inner.value : []) seen.push(`./${named(name)}/${named(child)}`);
+	}
+	return `left ${seen.sort().map((name: string): string => `${name} `).join("")}`;
+}
+function sameQueueRows(sh: string[], ms: string[], shDir: string, msDir: string): string {
+	const plain = (rows: string[], dir: string): string[] => rows.map((row: string): string => row.split(dir).join("<q>"));
+	return firstDifference(plain(sh, shDir), plain(ms, msDir).concat([""]));
+}
+
+const queueCases: string[][][] = [
+	[],
+	[["1001", "1 hold alpha\n"], [ME, "2 wait me\n"]],
+	[["1001", "1 wait alpha\n"], ["1002", "2 wait beta\n"], [ME, "3 wait me\n"]],
+	[["2001", "1 hold gone\n"], [ME, "2 wait me\n"]],
+	[["1001", ""], [ME, "1 wait me\n"]],
+	[["1001", "junk\n"]],
+	[["2001", "1 wait gone\n"], ["notapid", "x\n"]],
+	[[".w.2001", "9 wait gone\n"], [".m.2001", "<dir>"], [".w.1001", "1 wait alpha\n"], [".lock", "<dir>"]],
+	[["1001", "1 wait alpha\n"], ["1002", "2 wait beta\n"]],
+	[["1002", "1 wait beta\n"], ["1001", "1 wait alpha\n"], [ME, "2 wait me\n"]],
+	[["1001", "1 hold alpha"]],
+	[["1001", "4 hold  the tree  name \n"], [ME, "5 wait me\n"]],
+	[["1002", "x wait beta\n"]],
+	[["1001", "7 hold alpha\n"], ["1002", "3 hold\n"]],
+];
+const scanSh = `${root}/queueSh`;
+const scanMs = `${root}/queueMs`;
+const scannedBySh = shFunctions(["queue_scan"], shQueue + queueCases.map((entries: string[][], i: number): string =>
+	"( " + shFixture(`${scanSh}/${i}`, entries) + "; GATES_DIR=" + `${scanSh}/${i}` + "; queue_scan; echo \"$Q_MAX|$Q_HOLDERS|${Q_FIRST/#$$/SELF}|$Q_AHEAD|$Q_BEHIND|${Q_BEHIND_PID/#$$/SELF}\" ); " + shLeft(`${scanSh}/${i}`)).join("; "));
+const scannedByMs: string[] = [];
+for (let i = 0; i < queueCases.length; i++) {
+	const entries = queueCases[i];
+	const dir = `${scanMs}/${i}`;
+	const scan = scanQueue(dir, entries.map((e: string[]): string => e[0]), ME, (id: string): boolean => LIVE.includes(id), (name: string): string | null => {
+		const entry = entries.find((e: string[]): boolean => e[0] == name);
+		return entry == null ? null : entry[1];
+	});
+	scannedByMs.push(scan.refused != "" ? `die: ${scan.refused}` : `${scan.max}|${scan.holders}|${named(scan.first)}|${scan.ahead}|${scan.behind}|${named(scan.behindPid)}`);
+	const left = entries.map((e: string[]): string => e[0]).filter((name: string): boolean => !scan.dead.includes(name)).map((name: string): string => `./${named(name)} `);
+	scannedByMs.push(`left ${left.sort().join("")}`);
+}
+record("the registry of waiting and running gates is read as tools/gate.sh reads it: who holds, who is first, who is dead, what is refused",
+	"28 rows|the same rows", `${scannedBySh.length - 1} rows|${sameQueueRows(scannedBySh, scannedByMs, scanSh, scanMs)}`);
+
+const lockCases: string[][][] = [
+	[],
+	[[".lock", "<dir>"], [".lock/2001", "<dir>"]],
+	[[".lock", "<dir>"], [".lock/1001", "<dir>"]],
+	[[".lock", "<dir>"], [".lock/x", "<dir>"]],
+	[[".lock", "<dir>"]],
+	[[".lock", "<dir>"], [".lock/2001", "<dir>"], [".lock/1001", "<dir>"]],
+	[[".m.5000", "<dir>"], [".m.5000/9", "<dir>"]],
+];
+const lockSh = `${root}/lockSh`;
+const lockMs = `${root}/lockMs`;
+const lockedBySh = shFunctions(["queue_lock"], shQueue + lockCases.map((entries: string[][], i: number): string =>
+	"( " + shFixture(`${lockSh}/${i}`, entries) + "; GATES_DIR=" + `${lockSh}/${i}` + "; queue_lock; echo \"rc $?\" ); " + shLeft(`${lockSh}/${i}`)).join("; "));
+const lockedByMs: string[] = [];
+for (let i = 0; i < lockCases.length; i++) {
+	const entries = lockCases[i];
+	const dir = `${lockMs}/${i}`;
+	ensureDir(dir);
+	for (const e of entries) ensureDir(`${dir}/${e[0]}`);
+	const locked = lockQueue(dir, ME, (id: string): boolean => LIVE.includes(id));
+	lockedByMs.push(locked.ok ? `rc ${locked.value ? 0 : 1}` : `die: ${locked.error}`);
+	lockedByMs.push(leftIn(dir));
+}
+record("the queue's lock is taken, left to a live holder and taken over from a dead one as tools/gate.sh does it",
+	"14 rows|the same rows", `${lockedBySh.length - 1} rows|${sameQueueRows(lockedBySh, lockedByMs, lockSh, lockMs)}`);
+
+function waits(name: string, entries: string[][], atPause: (dir: string, live: string[]) => string): string {
+	const dir = `${root}/wait/${name}`;
+	for (const e of entries) {
+		if (e[1] == "<dir>") ensureDir(`${dir}/${e[0]}`);
+		else put(`${dir}/${e[0]}`, e[1]);
+	}
+	const live = LIVE.slice();
+	const said: string[] = [];
+	const seen: string[] = [];
+	let clock: number = 0;
+	const waited = acquire(dir, ME, "tree", {
+		alive: (id: string): boolean => live.includes(id),
+		pause: (): void => { clock += 61; seen.push(atPause(dir, live)); },
+		seconds: (): number => clock,
+		say: (line: string): void => { said.push(line); },
+	});
+	const row = readFile(`${dir}/${ME}`);
+	const held = `${waited.ok ? `waited ${waited.value}` : waited.error.split(dir).join("<q>")}, row '${row.ok ? row.value.trim() : "none"}', ${leftIn(dir).trim()}`;
+	release(dir, ME);
+	return [held, `said: ${said.join(" / ")}`, `at each pause: ${seen.join(" / ")}`, `after release: ${leftIn(dir).trim()}`].join("|");
+}
+function ends(id: string): (dir: string, live: string[]) => string {
+	return (dir: string, live: string[]): string => {
+		const mine = readFile(`${dir}/${ME}`);
+		const at = live.indexOf(id);
+		if (at >= 0) live.splice(at, 1);
+		return `${mine.ok ? mine.value.trim() : "no row"}, lock mine ${isDir(`${dir}/.lock/${ME}`)}`;
+	};
+}
+record("a gate with nobody ahead holds at once, says nothing, and leaves nothing behind",
+	"waited 0, row '1 hold tree', left ./.lock ./.lock/SELF ./SELF|said: |at each pause: |after release: left",
+	waits("free", [], (dir: string, live: string[]): string => "paused"));
+record("a gate waits behind a live holder, says whom it waits for, and takes over once that gate is dead",
+	"waited 61, row '2 hold tree', left ./.lock ./.lock/SELF ./SELF|said: gate: queued behind fake (pid 1001), 0 waiting ahead, 0s / gate: left the queue after 61s|at each pause: 2 wait tree, lock mine false|after release: left",
+	waits("held", [["1001", "1 hold fake\n"], [".lock/1001", "<dir>"]], ends("1001")));
+record("a gate does not pass an older waiter, and goes once that one is gone",
+	"waited 61, row '3 hold tree', left ./.lock ./.lock/SELF ./SELF|said: gate: queued behind older (pid 1002), 1 waiting ahead, 0s / gate: left the queue after 61s|at each pause: 3 wait tree, lock mine false|after release: left",
+	waits("fifo", [["1002", "2 wait older\n"]], ends("1002")));
+record("a gate that cannot read the registry stops with the file's name and leaves no row of its own",
+	"gate queue: unparseable registry file <q>/1001, row 'none', left ./1001|said: |at each pause: |after release: left ./1001",
+	waits("junk", [["1001", "junk\n"]], (dir: string, live: string[]): string => "paused"));
 
 for (const module of ["select", "known", "jobs", "lanes", "host", "resume", "verdict"]) {
 	const inline = execFileCapture(compiler, ["test", `tools/gate/${module}.ms`, "--tests-in-dir"], cwd());
