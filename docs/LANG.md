@@ -2814,6 +2814,22 @@ it, and lends it on to another actor in a CALL it awaits. The fix the error name
 at the call, a copy of the scalars the actor needs, or a reply the caller stores. Not checked:
 the accepted program on Windows (d87 showed the refusals only), and the repos that use actors.
 
+While an actor lends a reference, its own other work waits: timers and callbacks its other
+methods started, and new messages. What the lending method call itself started still runs, so
+a timeout it arms beside the lend fires. The lend is a spawn that captures a reference, or a
+CALL with a result that passes one without `move`, awaited where it is written or through a
+held promise; it ends when the method resumes past that await. Measured 2026-11-19 on rtx, C,
+on a candidate of main `93a3c7491db` carrying the hold (corpus
+`actorLendHoldsJobsOnEveryAwaitedForm`): a 1 ms interval that bumps the lent field moved it by
+0 during a spawn, a spawn with a string result, an all over two spawns and a CALL, in 10 of
+10 runs, against 14, 1, 23 and 14 on the compiler before, and ticked again afterwards; during
+a spawn that captures no reference and a CALL whose reference is moved it kept ticking. The
+held-promise CALL was 0 in 3 of 3 runs of a separate probe and is not in that program, because
+that form leaks its lent argument with or without the hold
+(inbox `2026-10-26-a-call-bound-to-a-const-and-never-awaited-leaks-its-argument`). Not the same on JS: its actors have no
+such hold, and the same program prints nonzero there
+(inbox `2026-11-19-js-an-actor-lend-does-not-hold-its-timers`).
+
 #### A thread-local module let
 
 `@threadLocal let name: T;` at module level is one copy per thread, zero when the thread starts.
