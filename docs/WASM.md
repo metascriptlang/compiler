@@ -31,7 +31,7 @@ unless its `@columns` says otherwise.
 | Structs, `Vec<T>` of scalars, nullable | copied; nested fields by leaf | `copies`, `nullableCopies`, `nullableScalars`, `structResultNested` |
 | A TS typed array result (`Float32Array`, `Int32Array`, … the nine classes), nullable | copied into a new array of the same class over a copy of its whole buffer, `byteOffset` and `length` kept; the call throws when the array is still held on the wasm side, when its `ArrayBuffer` is held by another view, or when its class extends the declared one. A typed array parameter takes a `Span<T>`, which a typed array passes to | `typedArrayResults`, `typedArrayMisuse` |
 | `Span<T>` | lent for the call; a writable Span is copied back; two views of one array share one copy | `spans`, `spanOverlap`, `spanLendResize`, `scratchArena` |
-| Callbacks | lent for the call; one the wasm side keeps (any use but a direct call of it, through helpers too) stays callable until the wasm side drops its last reference, which frees its JS slot; called while a `Span` copy is live it throws; it returns void, a number, a bool, an exported enum or a string, the string copied into wasm memory as the callback returns | `callback*`, `keptCallback*`, `closureEnvDestroy`, `callbackStringResult` |
+| Callbacks | lent for the call; one the wasm side keeps (any use but a direct call of it, through helpers too) stays callable until the wasm side drops its last reference, which frees its JS slot; called while a `Span` copy is live it throws; it returns void, a number, a bool, an exported enum or a string, each but void also nullable, the string copied into wasm memory as the callback returns | `callback*`, `keptCallback*`, `closureEnvDestroy`, `callbackStringResult`, `callbackNullableResult` |
 | A callback's `Span<T>` parameter | a typed array over wasm memory for the call, so a write lands in place, also one made before a throw, and two Spans of one Vec see each other's writes; a `Span<boolean>` is a copy written back after the call, two of them sharing one copy; a boundary call while it is open throws | `spanCallback`, `callbackSpanViews`, `spanOverlap`, `spanReentry`, `exportsHeap`, `typedSet` |
 | `ref`, `out` and `sink` parameters | `ref`/`out` of a number, bool, exported enum, string or struct of those (nullable too): copied in from the caller's variable and written back after the call and when it throws; refused beside a callback, and at the call when two arguments reach one variable or one names an element a `Span` argument views; a kept callback called during the call throws. `sink` of a string, struct or `Vec`: the adopted copy is moved into the parameter. A `ref`/`out` `Vec`, `Span`, `Handle` or callback and a callback's own mode are refused naming the mode | `refOutScalars`, `refOutStructs`, `sinkCopies`, `refAliased`, `keptCallbackDuringRef`, `refForeign`, `refusedModes` |
 | A JS function called by name | an `extern function` a `when` declares for JS only, reached by wasm-placed code, is called on the JS side through its `from` name or pattern; parameters and result as a callback's; its throw is catchable in wasm; a declaration of the same name for the wasm half wins; called while a `Span`, `ref` or `out` copy is live it throws | `jsImportCall`, `jsCallGuards`, `refusedJsCall` |
@@ -122,6 +122,21 @@ holds a `Span` view, which grows wasm memory after the view closed; a throw caug
 kept callback. A JS function declared `string` that returns a number throws `jsLabel: result
 expected string, found number` in a dev build. Not measured: Chrome, `--release`/`--danger`, the
 cost of a call, a JS function that returns a non-string where the result check is off.
+
+The nullable result of a callback and of a JS function was measured 2026-11-19 on m1m (Node
+24.1.0) with a candidate of `wt/js-wasm-one-program` on main `ff1c7fbbf0a`: `check.sh` units 86,
+34, 49, 10, 8, 3, 10, 4 and 11, and 112 of the 113 tracked programs on C, JS, mixed and the tree
+build; the 113th, `jsImportCall`, passed in a second run of the four programs of the slice, after
+its pattern returned `null` instead of `undefined` (the bullet on the presence cell says why).
+`callbackNullableResult`, `jsImportCall`, `jsCallGuards` and `refusedJsCall` are red on the
+installed compiler `eb182f146fe` (`wasmmix: 0/4 pass`). `callbackNullableResult` returns a present
+and an absent `int32`, `boolean`, `float64`, `int64`, `string` (an empty one too) and exported
+enum, alternating so that a present value follows an absent one and the reverse; an absent
+string from a callback that holds a `Span` view; and an absent result right after a call that
+threw. A JS function declared `int32 | null` that returns a string throws `jsMaybe: result
+expected int32, found string` in a dev build, and one that returns `undefined` gives null (mixed
+column only). Not measured: Chrome, `--release`/`--danger`, the cost of a call, a nullable result
+of a kept callback, a nullable `uint64`.
 
 How it is built: `jsCalls.ms` `planJsCalls` takes the `when`-picked declarations the wasm reach
 walk meets (`initOnce.ms` `planInitThunks`), drops each name the module declares when parsed with
@@ -408,7 +423,19 @@ three handle checks and drop the site.
   count drops and the bool copies are written back (`jsSide.ms` `adapterOf`): inside, an encode
   that grows wasm memory would be reported as a stale `Span` view, and a write-back that throws
   would leak the block already made. Both orders were reasoned, not run against each other.
-  A nullable string result stays refused with every nullable callback result.
+- **A nullable callback result is its plain wire plus a presence cell the JS side writes**
+  (2026-11-19). A wasm import returns one value, so the wasm caller passes the address of a
+  static cell as the first wire (`wasmSide.ms` `RESULT_SOME_LINES`) and the JS adapter writes 0 or
+  1 there through `HEAPU8` on every return that does not throw, after a string is encoded
+  (`jsSide.ms` `adapterOf`); wasm reads the cell after its failure check. This is the struct result
+  slot turned around: the caller names the memory, the callee writes it, no second crossing. The
+  leading wire makes `(x: int32) => int32 | null` share the import of `(a: int32, b: int32) =>
+  int32`, which is only a forwarder. One cell is enough because nothing runs between the write and
+  the read; a per-call cell on the wasm stack was not tried. A JS `undefined` crosses as null, as
+  `null` does. The all-JS program differs there, because the JS backend tests `!== null`: an
+  extern declared `int32 | null` that returns `undefined` printed `undefined` for `x ?? -1` in the
+  JS column and `-1` in the mixed one (m1m, wasmmix `jsImportCall` before its pattern returned
+  `null`); compiler card `2026-11-19-js-extern-returning-undefined-is-not-null-in-the-js-backend`.
 - **`_free` is exported wherever `_malloc` is** (2026-11-19). `__msbEncOwned` frees its block when
   a string of up to 24 characters turns out not to be ASCII, and it runs for every callback
   failure message. A program whose boundary carried a callback and no string or array argument

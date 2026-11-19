@@ -3397,7 +3397,7 @@ run();
 | a struct, `Vec<T>` of scalars, `T \| null` of these | a copy, nested fields included |
 | a typed array result (`Float32Array`, `Int32Array`, … the nine TS classes), nullable | a new array of the same class over a copy of the whole buffer, `byteOffset` and `length` kept |
 | `Span<T>` parameter (a `Vec<T>`, a slice `xs[1..3]` or a typed array passes to it) | lent for the call; a writable Span's writes are copied back; two views of one array share one copy |
-| a callback parameter | lent for the call, returning void, a number, a `boolean`, an exported enum or a `string`; re-entrant (a callback may call wasm again, except while it holds a `Span` it was handed: a `Span<T>` of numbers is a typed array over wasm memory for the call, written in place, and a `Span<boolean>` a copy written back); one the wasm side keeps (stores it, captures it, or passes it on to anything but a direct call of it) stays callable until the wasm side drops its last reference, and a dev build names at exit each one never dropped: `msb leak: callback 'visit' kept by listen at core.ms:4 never released` |
+| a callback parameter | lent for the call, returning void, a number, a `boolean`, an exported enum or a `string`, each but void also nullable; re-entrant (a callback may call wasm again, except while it holds a `Span` it was handed: a `Span<T>` of numbers is a typed array over wasm memory for the call, written in place, and a `Span<boolean>` a copy written back); one the wasm side keeps (stores it, captures it, or passes it on to anything but a direct call of it) stays callable until the wasm side drops its last reference, and a dev build names at exit each one never dropped: `msb leak: callback 'visit' kept by listen at core.ms:4 never released` |
 | a `ref` or `out` parameter of a number, `boolean`, an exported enum, `string` or a struct of those, nullable too | a copy of the caller's variable (a local, a module variable, a field or an element), written back to it after the call and also when the call throws, so a write before a `throw` reaches the caller as in the all-C program; an unassigned `out` variable crosses as its zero value |
 | a `sink` parameter (`string`, a struct, `Vec<T>`) | the copy, moved into the parameter, so a callee that stores or returns it makes no second copy |
 | `Handle<C>` of an exported class `C` (`std/ffi`) | wasm owns the object, JS holds a counted reference: `release()`, `retain()`, `[Symbol.dispose]`; `h.value().bump(7)`, `h.value().n`, `h.value().n = 3` and a getter or setter act on the object in wasm, and `h.value()` is refused anywhere else, since JS cannot hold the object itself; `Handle.retain(new C(…))` on the JS side builds the object in wasm, and another way of making a `Handle<C>` there is refused |
@@ -3453,7 +3453,8 @@ export function measure(a: float64, b: float64): float64 {
 
 Its parameters and result cross as a callback's do: a bool, an integer, a float or a string
 parameter, each also nullable, a `Span` of numbers as a view of wasm memory for the call, and a
-void, bool, integer, float or string result. A JS throw inside it is an `Error` with the same message that
+void, bool, integer, float or string result, each but void also nullable: a JS `null` or
+`undefined` arrives as null. A JS throw inside it is an `Error` with the same message that
 the wasm code can catch; uncaught, it reaches the JS caller as the same object. When the `when`
 chain also declares the name for the wasm half (`} else { function jsHypot… }`), wasm-placed code
 calls that declaration, as the all-C program does. A dev build checks the JS result
@@ -3461,8 +3462,8 @@ against the declared type (`jsHalf: result expected int32, got 1.5`). Called whi
 function holds the copy of a `Span` or of a `ref` or `out` variable, it throws like a kept
 callback, because the JS code could read or write the original: `a JS function was called while
 'bump' holds a copy of its Span, so a JS write to the array would be lost: take a Vec in 'bump',
-or call it from a function without a Span`. Refused for now, at the declaration: a nullable
-result, and an enum as a parameter or result.
+or call it from a function without a Span`. Refused for now, at the declaration: an enum as a
+parameter or result.
 
 **Refused at compile time, with the reason and the fix in the message:**
 
@@ -3474,14 +3475,13 @@ result, and an enum as a parameter or result.
   a class instance (`crosses as Handle<Counter>`, or return its values as a struct), an array
   reference `T[]` (a `Vec` of bool, integer or float elements), a `Map` or `Set` (its keys and
   values as `Vec` parameters), an enum the module does not export (`Color must be exported by this
-  module to cross`), an enum member type such as `Color.Red` (`declare it as Color`), a union (a tag integer and the payload, or one `@wasm` function per variant), a function
-  as a result or a struct field (a function crosses only as a parameter), and a callback that
-  returns a nullable value;
+  module to cross`), an enum member type such as `Color.Red` (`declare it as Color`), a union (a tag integer and the payload, or one `@wasm` function per variant), and a function
+  as a result or a struct field (a function crosses only as a parameter);
 - a JS-only declaration wasm-placed code uses that is not an extern function (`'jsSide' in … cannot
   cross the JS/wasm boundary: wasm-placed code uses it, and its 'when' declares it for JS only,
   where wasm calls only an extern function`), and a JS function called from wasm whose parameter
   or result has no callback form (`the result of this JS function, which wasm-placed code calls,
-  has type 'string | null'`);
+  has type 'Vec<int32>'`);
 - a parameter mode with no copy form, each message naming the mode: a `ref` or `out` `Vec`
   (`parameter 'xs' is 'ref Vec<int32>', and a Vec crosses the boundary only as a copy for the
   call: take a Span to write its elements in place, or return the new Vec`), a `Span`, `Handle` or
