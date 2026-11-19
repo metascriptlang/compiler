@@ -2051,18 +2051,28 @@ where the narrow type is asked for and into `Readonly<T>`. TypeScript also lets 
 here that is refused, because a write through `T` would leave the narrow member holding another value
 (`NIM-REF` CK-51, fields).
 
-Wider than TypeScript, each measured: a class or value-struct target, a union, `Record` and an array keep
-`T` (an array literal against `Kind[]` is `Kind[]`; `Record<string, number>` is a `Map`, so `m.a` is
-refused); an optional member the literal leaves out stays readable as `undefined`.
+Under a union target the literal is the variant it matches, narrowed the same way
+(`{ kind: "b", mode: "x" } satisfies U` reads `mode` as `"x"`), and it passes into `Readonly<U>` and into
+the variant's `Readonly`; `satisfies U | null` checks against `U` and keeps the value's own type. An
+instance of a generic object type or generic union (`Box<number>`, `Res<number>`) is a target like any
+other object type or union.
+
+An object value that is no member of a union but a structural subtype of one (the narrowed literal above,
+or an object type with more fields) is stored as that member, the one with the most fields when several
+take it and the first declared among equals, so `"b" in v` answers as it does in TypeScript.
+
+Wider than TypeScript, each measured: a class or value-struct target, `Record` and an array keep `T` (an
+array literal against `Kind[]` is `Kind[]`; `Record<string, number>` is a `Map`, so `m.a` is refused); an
+optional member the literal leaves out stays readable as `undefined`.
 
 `{ … } as const` takes the contextual type of the assertion, as TypeScript does, so `as const satisfies T`
 and `const r: Readonly<T> = { … } as const` check the literal against `T`. Every literal member keeps its
 own type (a string under `string` too) in `T`'s fields and order, and the value is `Readonly`, nested
 objects included: a write through it is refused, and so is passing it where a writable `T` is asked for,
 which TypeScript accepts. Wider than TypeScript: an integer literal under `number` reads as `number`, not
-`2`, because an integer literal type is stored as `int32` and the field as a double (`2.5` stays `2.5`);
-a union target keeps `T`. Without a contextual object type it is the anonymous read-only literal as
-before; `[ … ] as const` stays refused (it needs a readonly tuple type).
+`2`, because an integer literal type is stored as `int32` and the field as a double (`2.5` stays `2.5`).
+Without a contextual object type it is the anonymous read-only literal as before; `[ … ] as const` stays
+refused (it needs a readonly tuple type).
 
 Rejected: seeding a flow fact that `p.kind` is `"circle"` while `p` keeps type `T`, because TypeScript
 reads a property at its declared type unless an assignment or a guard narrows it (typescript-go
@@ -2075,7 +2085,19 @@ d87, 2026-11-13): corpus `satisfiesKeepsLiteralMembers` prints `circle 2 6`, `ci
 `true lib`; the refusals above are `handoff/satisfiesKeepsLiteralMembers.ms`. `as const` measured on C and
 JS with a candidate on rtx (2026-11-14): corpus `asConstSatisfiesKeepsLiteralMembers` prints `circle 2 6`,
 `square 2.5`, `6`, `circle 1 circle`, `true lib`, `x a`; tsc 5.9 accepts the same program and refuses the
-same writes. Generic targets were not probed.
+same writes.
+
+Union and generic targets measured on C, danger, JS, ESM and the Raiser with a candidate of `wt/ts-satisfies`
+on main `8912c12` (rtx, 2026-11-19), each program accepted by tsc 5.9.2 and printing the same lines under
+node: corpus `unionTakesStructuralSubtype` prints `x! x!`, `y y`, `y? x? x?`, `s 1`, `x! a`, `n n`;
+`satisfiesGenericObjectTarget` prints `box 1.5 1.5`, `x true`, `box`, `box`, `2.5 s`, `a bag`,
+`true 1.5 1.5`, `bad bad`; `genericObjectAliasIsStructural` prints `2.5 2.5`, `3.5 3.5`, `1.5 9.5`, `1.5`;
+`asConstSatisfiesKeepsLiteralMembers` now ends `x a x`. The installed build `eb182f1` failed all three new
+programs: clang refused the C (`incompatible pointer types`), JS read `undefined` from the undiscriminated
+union, and the checker read `b.tag` as `"bag" | "box"` under `Box<number>`. Also agreeing with tsc on the
+candidate: `x satisfies T` inside a generic function, `[1.5, 2.5] satisfies Array<number>`, a `Map` against
+`Map<string, number>`, and `satisfies U | null`. Not probed: a generic class target, and a generic target
+inside an async function or a generator.
 
 ## MetaScript-Specific Syntax
 
