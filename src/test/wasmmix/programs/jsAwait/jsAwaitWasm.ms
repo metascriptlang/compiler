@@ -50,11 +50,13 @@ export async function failing(label: string): Promise<int32> {
 
 @wasm
 export async function syncThrow(label: string): Promise<string> {
+	let where = "at the call";
 	try {
 		const pending = jsThrow(label);
+		where = "at the await";
 		return `no throw ${await pending}`;
 	} catch (e) {
-		return `threw [${e.message}]`;
+		return `threw ${where} [${e.message}]`;
 	}
 }
 

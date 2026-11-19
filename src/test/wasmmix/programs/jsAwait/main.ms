@@ -5,7 +5,7 @@
 // @stdout: hi! some none 9007199254740993 none 5
 // @stdout: caught [bad x]
 // @stdout: rejected bad y true
-// @stdout: threw [sync z]
+// @stdout: threw at the call [sync z]
 // @stdout: 22
 // @stdout: done
 import { doubled, described, recovered, failing, syncThrow, together } from "./jsAwaitWasm";
