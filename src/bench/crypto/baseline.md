@@ -182,3 +182,52 @@ The checks the default build keeps (overflow, bounds) cost 1.3 to 1.7 times; the
 `rotrHigh` and 12.2% in `rotrLow`, which take the rotation count as an argument, branch on it and are not inlined, and
 every `uint32` result is normalised with `>>> 0`, so values above 2^31 leave the int32 range. noble rotates with one
 function per constant count and computes in int32 (`| 0`).
+
+## rtx — the MetaScript port on JS against noble, after the JS pass
+
+Same arms and recipe as the table above (`src/bench/run.sh crypto 1`, arms `js-port noble`, node 24.1.0 with
+`crypto.subtle` removed, noble 2.4.0, one round), on main `0eaed8d8f6f`, 2026-11-20, with the host's copied `msc`
+(`042e4d5e23e`) loading this tree's std. rtx was shared with gates: load 16.2 before, 15.3 after, so compare ratios
+within this table, not absolute numbers against the one above.
+
+| row | unit | js-port | noble |
+|---|---|---|---|
+| sha256 digest 32 B | us/op | 1.783 | 0.774 |
+| sha256 digest 1 KB | MB/s | 171.174 | 266.176 |
+| sha256 digest 64 KB | MB/s | 224.175 | 319.796 |
+| sha256 digest 1 MB | MB/s | 229.368 | 302.493 |
+| sha512 digest 64 B | us/op | 2.281 | 1.411 |
+| sha512 digest 1 MB | MB/s | 125.13 | 164.193 |
+| sha256 digest 1 MB async | MB/s | 229.555 | 313.257 |
+| sha1 digest 1 MB | MB/s | 295.731 | 449.019 |
+| md5 digest 1 MB | MB/s | 358.84 | 122.578 |
+| blake2b-512 digest 1 MB | MB/s | 89.921 | 73.314 |
+| hmac-sha256 32 B | us/op | 3.035 | 2.843 |
+| pbkdf2-sha256 100k | us/op | 119887.263 | 64863.1 |
+| hkdf-sha256 32 B | us/op | 10.259 | 5.205 |
+| randomBytes 32 B | us/op | 1.519 | 1.438 |
+| argon2id t3 m4M p1 | us/op | 61902.765 | 33464.445 |
+| ed25519 sign 64 B | us/op | 305.55 | 325.123 |
+| ed25519 signSync 64 B | us/op | 327.056 | 310.532 |
+| ed25519 verify 64 B | us/op | 610.498 | 762.324 |
+| x25519 shared | us/op | 622.724 | 619.098 |
+| aes-256-gcm seal 1 MB | MB/s | 16.52 | 84.079 |
+| aes-256-gcm open 1 MB | MB/s | 16.035 | 92.395 |
+| aes-256-gcm sealSync 1 MB | MB/s | 16.368 | 93.213 |
+| aes-256-cbc encrypt 1 MB | MB/s | 12.074 | 176.349 |
+| chacha20-poly1305 seal 1 MB | MB/s | 145.148 | 278.128 |
+| chacha20-poly1305 open 1 MB | MB/s | 160.001 | 187.331 |
+| rsa-2048 sign pkcs1 64 B | us/op | 2397.402 | - |
+| rsa-2048 verify pkcs1 64 B | us/op | 116.576 | - |
+| rsa-2048 oaep decrypt 32 B | us/op | 2392.846 | - |
+| ecdsa-p256 sign 64 B | us/op | 132.476 | 309.486 |
+| ecdsa-p256 verify 64 B | us/op | 641.31 | 1272.655 |
+| ecdh-p256 shared | us/op | 569.288 | 1648.129 |
+| sha256 stream 16x64 KB | MB/s | 232.524 | 318.782 |
+
+Read: ahead of noble on ECDSA sign (2.3 times, the per-curve base table of `std/crypto/pure/bigCurve.ms` `mulBase`, a
+port of noble's own signed fixed window without its scalar blinding), ECDSA verify (2.0), ECDH (2.9), BLAKE2b (1.2),
+MD5 and Ed25519 verify; level on Ed25519 sign and X25519. Behind on the SHA-2 family (0.7 to 0.8 at 1 MB, 0.4 at 32 B),
+HMAC/HKDF at small sizes, PBKDF2 and Argon2id (0.54), ChaCha20-Poly1305 (0.52 seal), and AES (0.07 to 0.2): noble's
+AES reads secret-indexed tables, which std/crypto refuses. The async SHA-256 row now equals the sync one; in the table above it was 81.6
+against 107.4.
