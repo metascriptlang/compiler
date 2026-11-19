@@ -375,6 +375,7 @@ function cursorStep(b: Build, loc: SourceLocation): Node {
 
 // let n = A.length; out.length = n; let k = 0;
 // while (i < n && i < A.length) { body with out[i] = e, or out[k] = e; k += 1 when a step may skip it; i += 1 }
+//     (a test `i < B` that wraps the whole step joins this condition, and the loop below takes over where it fails)
 // if (i < n) out.length = i;    (or k < n, k)
 // while (i < A.length) { body with out.push(e); i += 1 }
 // fit out's capacity
@@ -397,9 +398,14 @@ function presize(b: Build, ctx: TransformContext): void {
 		before.push(kDecl);
 	}
 	const cond = (loop.data as WhileStmtData).whileCondition;
-	const fastCond = makeBinary(below(b, n, cond, loc), "&&", cloneNodeKeepSem(cond), loc);
+	let fastCond = makeBinary(below(b, n, cond, loc), "&&", cloneNodeKeepSem(cond), loc);
 	fastCond.nodeType = cond.nodeType;
 	const body = cloneFresh((loop.data as WhileStmtData).whileBody, new HashMap<Symbol, Symbol>(), ctx, true);
+	const guard = unwrapStepGuard(body, b);
+	if (guard != null) {
+		fastCond = makeBinary(fastCond, "&&", guard, loc);
+		fastCond.nodeType = booleanType();
+	}
 	if (!storeInstead(body, b, [b.out])) throw new Error("internal: a presized push loop lost its push when its body was copied");
 	const written = b.cursor != null ? cursorRead(b, loc) : counterRead(b, loop);
 	const short = b.cursor != null ? below(b, n, written, loc) : below(b, n, cond, loc);
@@ -407,6 +413,22 @@ function presize(b: Build, ctx: TransformContext): void {
 	before.push(makeIf(short, makeBlock([setLength(b, cloneNodeKeepSem(written), ctx, loc)], loc), null, loc));
 	for (let k: int32 = 0; k < before.length; k++) b.list.splice(b.at + k, 0, before[k]);
 	b.list.splice(b.at + before.length + 1, 0, fitCapacity(b, loc));
+}
+
+// `{ if (i < B) { step body } i += 1 }` becomes `{ step body; i += 1 }` and gives back the test.
+function unwrapStepGuard(body: Node, b: Build): Node | null {
+	const list = (body.data as BlockStmtData).statements;
+	if (list.length != 2 || list[0].kind != NodeKind.IfStmt || !isUnitStep(list[1], b.counter)) return null;
+	const d = list[0].data as IfStmtData;
+	if (!isEmptyBranch(d.alternate) || lengthBound(d.condition, b.counter) == null) return null;
+	const inner = (asBlock(d, true).data as BlockStmtData).statements;
+	list.splice(0, 1);
+	for (let k: int32 = 0; k < inner.length; k++) list.splice(k, 0, inner[k]);
+	return d.condition;
+}
+
+function isEmptyBranch(n: Node | null): boolean {
+	return n == null || (n.kind == NodeKind.BlockStmt && (n.data as BlockStmtData).statements.length == 0);
 }
 
 function fitCapacity(b: Build, loc: SourceLocation): Node {
