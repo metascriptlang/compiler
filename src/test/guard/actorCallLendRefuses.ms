@@ -10,8 +10,9 @@
 //   through a callee, a branch that skips the await and then writes, a module-level array lent to
 //   the actor, a promise that leaves the frame that owns the argument before its await (pushed into the
 //   caller's list, returned), and
-//   a write while an async helper that awaits the actor call is still pending, and a write after an
-//   async closure that lends a capture to the actor call is made.
+//   a write while an async helper that awaits the actor call is still pending, a write after an
+//   async closure that lends a capture to the actor call is made, and a group of lending calls awaited
+//   inside a larger expression, where no scope exit can join the calls a failing input leaves running.
 //
 // RED MEANS: the sender writes a buffer the actor reads on another thread at the same time, or a
 //   push reallocates it under the actor's reads, or the frame that owns the argument ends while the
@@ -30,6 +31,7 @@
 // GUARD-CHECK-FAIL the actor call of 'watch'
 // GUARD-CHECK-FAIL 'asyncArr' is lent to the actor call of 'watch'
 // GUARD-CHECK-FAIL 'closureArr' is lent to the actor call of 'watch'
+// GUARD-CHECK-FAIL the promise of 'see' is kept where this scope's exit cannot join it, while the actor it calls reads 'nestedBox' until its reply
 
 import { stop, ExitReason } from "std/actor";
 
@@ -121,12 +123,17 @@ async function viaClosure(r: Reader): Promise<int32> {
 	return await job();
 }
 
+async function nested(r: Reader): Promise<int32> {
+	const nestedBox = new Box();
+	return (await Promise.all([r.see(nestedBox), r.see(nestedBox)])).length; // GUARD-REFUSED
+}
+
 async function main(): Promise<void> {
 	const r = new Reader();
 	const ps: Promise<int32>[] = [];
 	stored(r, ps);
 	const t = await ps[0] + await write(r) + await push(r) + await field(r) + await alias(r) + await callee(r)
-		+ await branch(r, true) + await fromModule(r) + await returned(r) + await viaAsync(r) + await viaClosure(r);
+		+ await branch(r, true) + await fromModule(r) + await returned(r) + await viaAsync(r) + await viaClosure(r) + await nested(r);
 	stop(r.pid, ExitReason.Normal);
 	console.log(`t=${t}`);
 }
