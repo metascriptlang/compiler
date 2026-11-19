@@ -1,6 +1,6 @@
-import { AttachedOp, Node, NodeKind, NodeFlag, ProgramData, FunctionDeclData, CallExprData, NewExprData, TryCatchStmtData, MacroInvocationData, ExprStmtData, VariableDeclData, ReturnStmtData, BinaryExprData, ObjectLiteralData, OutExprData, HiddenDerefData, Symbol, SymbolKind, Type, TypeKind } from "../ast/node";
+import { AttachedOp, Node, NodeKind, NodeFlag, ProgramData, FunctionDeclData, MethodDeclData, CallExprData, IdentifierData, NewExprData, TryCatchStmtData, MacroInvocationData, ExprStmtData, VariableDeclData, ReturnStmtData, BinaryExprData, ObjectLiteralData, OutExprData, HiddenDerefData, Symbol, SymbolKind, Type, TypeKind } from "../ast/node";
 import { forEachChild } from "../ast/visitor";
-import { hasFlag, SymbolFlag } from "./symbol";
+import { hasFlag, SymbolFlag, parentClassSymOf } from "./symbol";
 import { DispatchRegistry, createDispatchRegistry, dispatchEntryFor, dispatchOverridesFor } from "./context";
 import { getOpByKeyIn, hookOps } from "../codegen/c/types";
 import { buildModuleNameRoots, ModuleNameRoots } from "../codegen/c/names";
@@ -54,6 +54,9 @@ let _callTargets: int32[] = [];
 let _callVerdicts: CallRaise[] = [];
 let _walkInfo: RoutineInfo | null = null;
 let _walkCaught = false;
+let _classesHoldRoutines = false;
+let _walkInClass = false;
+let _walkedClasses: RoutineInfo[] = [];
 let _holdFound = false;
 let _blindBroken = false;
 
@@ -168,8 +171,26 @@ function classifyCall(call: Readonly<Node>): CallRaise {
 // A `new` runs the constructor routine, so it raises as that routine does; one with no routine symbol keeps the check.
 function classifyNew(node: Readonly<Node>): CallRaise {
 	const sym = node.resolvedSym;
-	if (sym == null || !hasFlag(sym, SymbolFlag.ClassInit)) return CallRaise.Can;
-	return classifyTarget(sym, (node.data as NewExprData).newArguments);
+	if (sym != null && hasFlag(sym, SymbolFlag.ClassInit)) return classifyTarget(sym, (node.data as NewExprData).newArguments);
+	return walkedClassOf(node) != null ? CallRaise.AsBody : CallRaise.Can;
+}
+
+function walkedClassOf(node: Readonly<Node>): Readonly<Symbol | null> {
+	const callee = (node.data as NewExprData).newCallee;
+	const cls = callee != null ? callee.resolvedSym : null;
+	return cls != null && cls.symbolKind == SymbolKind.Class && _tables.bodies.has(cls) ? cls : null;
+}
+
+function walkedClassBaseOfSuperCall(call: Readonly<Node>, owner: int32): Symbol | null {
+	const callee = (call.data as CallExprData).callee;
+	if (owner < 0 || callee.kind != NodeKind.Identifier || (callee.data as IdentifierData).name != "super") return null;
+	const cls = _order[owner].sym;
+	return cls.symbolKind == SymbolKind.Class ? parentClassSymOf(cls) : null;
+}
+
+function newTarget(node: Readonly<Node>): Readonly<Symbol | null> {
+	const sym = node.resolvedSym;
+	return sym != null && hasFlag(sym, SymbolFlag.ClassInit) ? sym : walkedClassOf(node);
 }
 
 function classifyTarget(sym: Readonly<Symbol | null>, args: Readonly<Node[]>): CallRaise {
@@ -178,7 +199,7 @@ function classifyTarget(sym: Readonly<Symbol | null>, args: Readonly<Node[]>): C
 	if (hasFlag(sym, SymbolFlag.DestroyOp) || hasFlag(sym, SymbolFlag.GeneratedOp) || hasFlag(sym, SymbolFlag.WasMovedOp)) return CallRaise.Never;
 	if (hasFlag(sym, SymbolFlag.ImportC)) return passesRoutine(args) ? CallRaise.Can : CallRaise.Never;
 	if (hasFlag(sym, SymbolFlag.NeverRaises)) return CallRaise.Never;
-	if (sym.symbolKind != SymbolKind.Function) return CallRaise.Can;
+	if (sym.symbolKind != SymbolKind.Function && !_tables.bodies.has(sym)) return CallRaise.Can;
 	if (hasFlag(sym, SymbolFlag.Async) || hasFlag(sym, SymbolFlag.StateMachine)) return CallRaise.Can;
 	if (isDispatched(sym)) return CallRaise.Can;
 	return CallRaise.AsBody;
@@ -187,7 +208,8 @@ function classifyTarget(sym: Readonly<Symbol | null>, args: Readonly<Node[]>): C
 function isNestedRoutine(node: Node): boolean {
 	return node.kind == NodeKind.FunctionDecl || node.kind == NodeKind.ArrowFunction
 		|| node.kind == NodeKind.FunctionExpr || node.kind == NodeKind.ClassDecl
-		|| node.kind == NodeKind.ActorDecl || node.kind == NodeKind.TestDecl;
+		|| node.kind == NodeKind.ActorDecl || node.kind == NodeKind.TestDecl
+		|| node.kind == NodeKind.MethodDecl;
 }
 
 function noteVerdict(verdict: CallRaise, target: int32, owner: int32): void {
@@ -212,10 +234,19 @@ function resetWalk(): void {
 	_callVerdicts = [];
 	_walkInfo = null;
 	_walkCaught = false;
+	_walkInClass = false;
+	_walkedClasses = [];
+}
+
+function ownsRoutine(node: Node): boolean {
+	if (node.kind == NodeKind.FunctionDecl) return (node.data as FunctionDeclData).fnBody != null;
+	if (!_classesHoldRoutines) return false;
+	if (node.kind == NodeKind.MethodDecl) return _walkInClass && (node.data as MethodDeclData).methodBody != null;
+	return node.kind == NodeKind.ClassDecl && !node.flags.has(NodeFlag.ExternC);
 }
 
 function routineOf(node: Node): RoutineInfo | null {
-	if (node.kind != NodeKind.FunctionDecl || node.resolvedSym == null || (node.data as FunctionDeclData).fnBody == null) return null;
+	if (node.resolvedSym == null || !ownsRoutine(node)) return null;
 	const sym = node.resolvedSym!;
 	if (isOverloadSignature(sym)) return null;
 	const seen = _routines.get(sym);
@@ -288,12 +319,16 @@ function walkProgram(node: Node): void {
 	noteCall(node, info);
 	if (isNestedRoutine(node)) {
 		const caught = _walkCaught;
+		const inClass = _walkInClass;
 		_walkInfo = routineOf(node);
 		_walkCaught = false;
+		_walkInClass = node.kind == NodeKind.ClassDecl && _walkInfo != null;
 		_openValue = -1;
+		if (_walkInClass) _walkedClasses.push(_walkInfo!);
 		forEachChild(node, walkProgram);
 		_walkInfo = info;
 		_walkCaught = caught;
+		_walkInClass = inClass;
 	} else if (info != null && node.kind == NodeKind.TryCatchStmt) {
 		walkTry(node, info);
 	} else {
@@ -307,7 +342,7 @@ function classifyWalkedCalls(): void {
 	for (let i = 0; i < _calls.length; i += 1) {
 		const call = _calls[i];
 		const isNew = call.kind == NodeKind.NewExpr;
-		const callee = isNew ? call.resolvedSym : calleeTarget(_tables, call);
+		const callee = isNew ? newTarget(call) : walkedClassBaseOfSuperCall(call, _callOwners[i]) ?? calleeTarget(_tables, call);
 		const verdict = isNew ? classifyNew(call) : classifyTarget(callee, (call.data as CallExprData).arguments);
 		const target = verdict == CallRaise.AsBody ? _routines.get(callee!) : null;
 		_callVerdicts.push(verdict);
@@ -391,14 +426,26 @@ function collectMarkSites(node: Node): void {
 	forEachChild(node, collectMarkSites);
 }
 
-export function inferRaises(programs: Node[], dispatchRegistry: DispatchRegistry): void {
+function unseenOrRaisingBaseRaisesDerived(): void {
+	for (const derived of _walkedClasses) {
+		const parent = parentClassSymOf(derived.sym);
+		if (parent == null) continue;
+		const base = _routines.get(parent);
+		if (base != null) base.callers.push(derived.id);
+		else derived.raises = true;
+	}
+}
+
+export function inferRaises(programs: Node[], dispatchRegistry: DispatchRegistry, classesHoldRoutines: boolean = false): void {
 	resetRaises(dispatchRegistry);
 	resetWalk();
+	_classesHoldRoutines = classesHoldRoutines;
 	for (const program of programs) {
 		if (program == null) continue;
 		for (const stmt of (program.data as ProgramData).programStmts) walkProgram(stmt);
 	}
 	for (const info of _order) _tables.bodies.add(info.sym);
+	unseenOrRaisingBaseRaisesDerived();
 	classifyWalkedCalls();
 	const pending: RoutineInfo[] = [];
 	for (const info of _order) {
@@ -451,7 +498,7 @@ export function callCanRaise(call: Readonly<Node>): boolean {
 
 export function newCanRaise(node: Readonly<Node>): boolean {
 	const verdict = classifyNew(node);
-	if (verdict == CallRaise.AsBody) return !_tables.raisesNothing.has(node.resolvedSym!);
+	if (verdict == CallRaise.AsBody) return !_tables.raisesNothing.has(newTarget(node)!);
 	return verdict == CallRaise.Can;
 }
 

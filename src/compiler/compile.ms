@@ -6077,7 +6077,7 @@ export function compileRaiser(filePath: string, opts: CliOptions, session: Build
 		noteUnitDecls(liftTables, unitPaths[i], transformed);
 		lowered.push(transformed);
 	}
-	if (!opts.isHcr) inferRaises(lowered, graph.dispatchRegistry);
+	if (!opts.isHcr) inferRaises(lowered, graph.dispatchRegistry, true);
 	for (let i = 0; i < unitPrograms.length; i += 1) {
 		const modCtx = unitCtxs[i];
 		const mod = findModule(graph, unitPaths[i]);
