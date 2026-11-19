@@ -5,7 +5,7 @@
 
 import { Buffer } from "std/core/buffer";
 import { ByteInput } from "std/core/buffer/bytes";
-import { bytesOf } from "../pure/bytes";
+import { bytesOf, InputBytes } from "../pure/bytes";
 import { Blake2bState, newBlake2b, updateBlake2b, finishBlake2b, blake2bOf } from "../pure/blake2b";
 import { CryptoError, CryptoErrorKind, cryptoError } from "../errors";
 export { CryptoError, CryptoErrorKind } from "../errors";
@@ -28,46 +28,27 @@ export function blake2bSync<D extends ByteInput>(data: D, hashSize: int32 = 32):
 	when (nodejs) {
 		if (hashSize == 64) return Result.ok(nodeDigest("blake2b512", nodeInput(data)));
 	}
-	return blake2bSyncOwned(bytesOf(data), hashSize);
-}
-
-function blake2bSyncOwned(data: uint8[], hashSize: int32): Result<Buffer, CryptoError> {
 	const bad = badHashSize(hashSize, "blake2b");
 	if (bad != null) return Result.err(bad);
-	return Result.ok(Buffer.from(blake2bOf(hashSize, [], data)));
+	return Result.ok(Buffer.from(blake2bOf(hashSize, [], typeof data == "string" ? data.asBytes() : data)));
 }
 
 export function blake2bKeyedSync<K extends ByteInput, D extends ByteInput>(keyBytes: K, data: D, hashSize: int32 = 32): Result<Buffer, CryptoError> {
-	return blake2bKeyedSyncOwned(bytesOf(keyBytes), bytesOf(data), hashSize);
-}
-
-function blake2bKeyedSyncOwned(keyBytes: uint8[], data: uint8[], hashSize: int32): Result<Buffer, CryptoError> {
-	const key = keyBytes;
+	const key = bytesOf(keyBytes);
 	if (key.length < 1 || key.length > 64) {
 		return Result.err(cryptoError(CryptoErrorKind.InvalidKey, "blake2bKeyed", "key must be 1-64 bytes"));
 	}
 	const bad = badHashSize(hashSize, "blake2bKeyed");
 	if (bad != null) return Result.err(bad);
-	return Result.ok(Buffer.from(blake2bOf(hashSize, key, data)));
+	return Result.ok(Buffer.from(blake2bOf(hashSize, key, typeof data == "string" ? data.asBytes() : data)));
 }
 
 export function blake2b<D extends ByteInput>(data: D, hashSize: int32 = 32): Promise<Result<Buffer, CryptoError>> {
-	when (nodejs) {
-		if (hashSize == 64) return Promise.resolve(Result.ok(nodeDigest("blake2b512", nodeInput(data))));
-	}
-	return blake2bOwned(bytesOf(data), hashSize);
-}
-
-async function blake2bOwned(data: uint8[], hashSize: int32): Promise<Result<Buffer, CryptoError>> {
-	return blake2bSyncOwned(data, hashSize);
+	return Promise.resolve(blake2bSync(data, hashSize));
 }
 
 export function blake2bKeyed<K extends ByteInput, D extends ByteInput>(keyBytes: K, data: D, hashSize: int32 = 32): Promise<Result<Buffer, CryptoError>> {
-	return blake2bKeyedOwned(bytesOf(keyBytes), bytesOf(data), hashSize);
-}
-
-async function blake2bKeyedOwned(keyBytes: uint8[], data: uint8[], hashSize: int32): Promise<Result<Buffer, CryptoError>> {
-	return blake2bKeyedSyncOwned(keyBytes, data, hashSize);
+	return Promise.resolve(blake2bKeyedSync(keyBytes, data, hashSize));
 }
 
 // ===== Streaming (sync only) =====
@@ -77,7 +58,7 @@ export class Blake2b {
 
 	update<D extends ByteInput>(data: D): Blake2b {
 		if (this._state.finished) throw new Error("Blake2b.update: the hasher already produced its digest");
-		const bytes = bytesOf(data);
+		const bytes: InputBytes = typeof data == "string" ? data.asBytes() : data;
 		updateBlake2b(this._state, bytes, 0, bytes.length as int32);
 		return this;
 	}
