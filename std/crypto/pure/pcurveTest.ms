@@ -7,6 +7,10 @@ import {
 	encodePoint, sqrt, isSquare, p256Math, p384Math,
 } from "./pcurve";
 import { encodeHex } from "../../core/encoding";
+when (js) {
+	import { bigPublicPoint, bigEcdhShared } from "./bigCurve";
+	import { bigFromBytes, bigToBytes } from "./bigint";
+}
 
 // Expected values: Python integers on the SEC 2 constants (a and b below are
 // the repeated 0123456789abcdef and fedcba9876543210 words).
@@ -147,6 +151,27 @@ test "every entry of the native base table is j·16^i·G: the scalar j·16^i rea
 				}
 				base = dbl(cm, dbl(cm, dbl(cm, dbl(cm, base))));
 			}
+		}
+	}
+}
+
+test "the JS base table reads d·64^w·G for digits 1, 2, 31, 32 and 33, the last as -31 with a carry into window w + 1" {
+	when (js) {
+		for (const cm of [p256Math, p384Math]) {
+			const size = 4 * cm.field.words;
+			const n = bigFromBytes(toBytes(cm.order, cm.order.m));
+			const g = bigPublicPoint(size, bigToBytes(1n, size)) as uint8[];
+			for (let w = 0; 6 * w < 8 * size; w++) {
+				for (const d of [1, 2, 31, 32, 33]) {
+					const k = BigInt(d) << BigInt(6 * w);
+					if (k >= n) continue;
+					const scalar = bigToBytes(k, size);
+					const viaTable = bigPublicPoint(size, scalar) as uint8[];
+					assert encodeHex(viaTable.slice(1, 1 + size)) == encodeHex(bigEcdhShared(size, scalar, g) as uint8[]);
+				}
+			}
+			const last = bigToBytes(n - 1n, size);
+			assert encodeHex(bigPublicPoint(size, last) as uint8[]) == pointHex(cm, neg(cm, basePoint(cm)));
 		}
 	}
 }
