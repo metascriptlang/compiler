@@ -59,6 +59,31 @@ test "a uint8 index into a sized array of 255 is checked" {
 	assert result.value.contains("msIndexFail(b, t.length)"), result.value;
 }
 
+test "an index masked by a constant inside a sized array is not checked, with the mask on either side" {
+	const result = compileToJSBare("function f(i: int32, u: uint32): uint32 { let w: uint32[16] = [1]; w[(i + 9) & 15] = 1; return w[i & 15] ^ w[15 & (i + 1)] ^ w[u & 7]; }");
+	assert result.ok;
+	assert !result.value.contains("msIndexFail"), result.value;
+	assert result.value.contains("w[(i & 15)]"), result.value;
+}
+
+test "an index masked by a constant that reaches the length of the sized array is checked" {
+	const result = compileToJSBare("function f(w: uint32[16], i: int32): uint32 { return w[i & 16]; }");
+	assert result.ok;
+	assert result.value.contains("msIndexFail"), result.value;
+}
+
+test "a mask of a value that is itself inside the sized array is not checked" {
+	const result = compileToJSBare("function f(i: int32, m: int32): uint32 { let w: uint32[16] = [1]; return w[(i & 15) & m]; }");
+	assert result.ok;
+	assert !result.value.contains("msIndexFail"), result.value;
+}
+
+test "an index masked by a negative constant or by a variable is checked" {
+	const result = compileToJSBare("function f(w: uint32[16], i: int32, m: int32): uint32 { return w[i & -1] ^ w[i & m]; }");
+	assert result.ok;
+	assert result.value.split("msIndexFail").length == 3, result.value;
+}
+
 test "an int8 index into a sized array of 256 is checked" {
 	const result = compileToJSBare("function f(t: uint32[256], b: int8): uint32 { return t[b]; }");
 	assert result.ok;

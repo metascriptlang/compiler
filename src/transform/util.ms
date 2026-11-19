@@ -909,6 +909,11 @@ export function indexCannotLeave(index: Node, size: int32): boolean {
 		const lit = n.data as NumberLiteralData;
 		return !lit.isFloat && lit.intVal >= 0 && lit.intVal < size;
 	}
+	if (n.kind == NodeKind.BinaryExpr) {
+		const d = n.data as BinaryExprData;
+		if (d.operator == "&") return indexCannotLeave(d.left, size) || indexCannotLeave(d.right, size);
+		if (d.operator == ">>>" && isZero(d.right)) return indexCannotLeave(d.left, size);
+	}
 	const t = peelToRepr(n.nodeType);
 	if (t == null) return false;
 	return match (t.kind) {
@@ -916,6 +921,10 @@ export function indexCannotLeave(index: Node, size: int32): boolean {
 		TypeKind.Uint16 => size >= 65536,
 		_ => false,
 	};
+}
+
+function isZero(node: Node): boolean {
+	return node.kind == NodeKind.NumberLiteral && !(node.data as NumberLiteralData).isFloat && (node.data as NumberLiteralData).intVal == 0;
 }
 
 function isOne(node: Node): boolean {
