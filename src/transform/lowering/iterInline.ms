@@ -114,6 +114,53 @@ export function offerIterBodies(program: Node, ctx: TransformContext): void {
 	_offers.set(modulePath, offers);
 }
 
+export class PublishedOffers {
+	keys: string[][] = [[], [], []];
+	bodies: Node[][] = [[], [], []];
+}
+
+export function publishedOffers(modulePath: string): PublishedOffers {
+	const out = new PublishedOffers();
+	const held = _offers.get(modulePath);
+	if (held == null) return out;
+	const tables = [held.generators, held.consumers, held.forwarders];
+	for (let kind = 0; kind < 3; kind += 1) {
+		const keys: string[] = [];
+		for (const key of tables[kind].keys()) keys.push(key);
+		keys.sort();
+		for (const key of keys) {
+			out.keys[kind].push(key);
+			out.bodies[kind].push(tables[kind].get(key)!);
+		}
+	}
+	return out;
+}
+
+export function replayOffers(modulePath: string, offered: PublishedOffers): void {
+	const previous = _offers.get(modulePath);
+	if (previous != null) {
+		for (const kept of [previous.generators, previous.consumers, previous.forwarders]) {
+			for (const key of kept.keys()) dropHome(key, modulePath);
+		}
+	}
+	const offers = new ModuleOffers();
+	const tables = [offers.generators, offers.consumers, offers.forwarders];
+	for (let kind = 0; kind < 3; kind += 1) {
+		for (let i = 0; i < offered.keys[kind].length; i += 1) {
+			const key = offered.keys[kind][i];
+			const body = offered.bodies[kind][i];
+			const sym = body.resolvedSym;
+			if (sym == null || !key.startsWith(`${sym.name}.`)) throw new Error(`internal: offered body '${key}' of ${modulePath} names no routine of that key`);
+			tables[kind].set(key, body);
+			_offerNames.add(sym.name);
+			const homes = _offerHomes.get(key);
+			if (homes == null) _offerHomes.set(key, [modulePath]);
+			else if (!homes.includes(modulePath)) homes.push(modulePath);
+		}
+	}
+	_offers.set(modulePath, offers);
+}
+
 function ownModule(ctx: TransformContext): string {
 	return ctx.checkerCtx != null ? ctx.checkerCtx.modulePath : "";
 }
