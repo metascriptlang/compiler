@@ -1,5 +1,6 @@
 import { argv, cwd, execFileCapture, exit } from "std/process";
-import { readDir, readFile, removeAll } from "std/fs";
+import { isDir, isFile, readDir, readDirNames, readFile, removeAll } from "std/fs";
+import { Ask, choose, routeOf } from "./gate/select";
 import { JsonKind } from "std/serialize/json/types";
 
 interface Lane {
@@ -194,11 +195,62 @@ function readKnown(known: Map<string, string[]>, path: string): void {
 	}
 }
 
+function git(args: string[]): string[] {
+	const ran = execFileCapture("git", args, cwd());
+	if (!ran.ok) throw new Error(`gate: git ${args.join(" ")}: ${ran.error.errorOutput.trim()}`);
+	return ran.value.split("\n").filter((line: string): boolean => line != "");
+}
+
+function changedSince(base: string): string[] {
+	const sinceBase = execFileCapture("git", ["diff", "--name-only", "--no-renames", `${base}...HEAD`], cwd());
+	const paths = (sinceBase.ok ? sinceBase.value.split("\n") : []).concat(git(["diff", "--name-only", "--no-renames", "HEAD"])).concat(git(["ls-files", "--others", "--exclude-standard"]));
+	const listed: string[] = [];
+	for (const path of paths.sort()) if (path != "" && !listed.includes(path)) listed.push(path);
+	return listed;
+}
+
+function corpusPrograms(dir: string): string[] {
+	const names: string[] = [];
+	const listed = readDirNames(dir);
+	if (!listed.ok) return names;
+	const entries = listed.value;
+	const hidden = entries.filter((entry: string): boolean => entry.startsWith(".")).sort();
+	for (const entry of entries.filter((e: string): boolean => !e.startsWith(".")).sort().concat(hidden)) {
+		if (isDir(`${dir}/${entry}`)) {
+			if (isFile(`${dir}/${entry}/main.ms`)) names.push(entry);
+		} else if (entry.endsWith(".ms")) names.push(entry.substring(0, entry.length - 3));
+	}
+	return names;
+}
+
 const params = argv.slice(1).filter((a: string): boolean => !a.startsWith("--"));
 const flags = argv.slice(1).filter((a: string): boolean => a.startsWith("--"));
 function flag(name: string): string | null {
 	const given = flags.find((f: string): boolean => f.startsWith(`--${name}=`));
 	return given == null ? null : given.substring(name.length + 3);
+}
+function listFlag(name: string): string[] {
+	return (flag(name) ?? "").split(",").filter((item: string): boolean => item != "");
+}
+if (params.length > 0 && params[0] == "route") {
+	const listed = params.length == 2 ? linesOf(params[1]) : null;
+	if (listed == null) {
+		console.error("usage: gate route <file of paths, one per line>");
+		exit(2);
+	}
+	for (const path of listed ?? []) for (const lane of routeOf(path)) console.log(`${lane}\t${path}`);
+	exit(0);
+}
+if (params.length > 0 && params[0] == "lanes") {
+	const asked: Ask = { release: flags.includes("--release"), record: flags.includes("--record"), full: flags.includes("--full"), lanes: listFlag("lanes"), added: listFlag("with"), programs: listFlag("programs") };
+	const top = git(["rev-parse", "--show-toplevel"])[0];
+	const made = choose(changedSince(flag("base") ?? "main"), asked, corpusPrograms(`${top}/src/test/corpus/programs`));
+	if (!made.ok) {
+		console.error(`gate: ${made.error}`);
+		exit(2);
+	}
+	if (made.ok) for (const line of made.value.lines) console.log(line);
+	exit(0);
 }
 const planOnly = flags.includes("--plan");
 let mainRoot = flag("main");
@@ -256,11 +308,6 @@ function firstThree(names: string[]): string {
 	return names.slice(0, 3).join(", ");
 }
 
-function git(args: string[]): string[] {
-	const ran = execFileCapture("git", args, cwd());
-	if (!ran.ok) throw new Error(`gate: git ${args.join(" ")}: ${ran.error.errorOutput.trim()}`);
-	return ran.value.split("\n").filter((line: string): boolean => line != "");
-}
 const base = flag("base") ?? "main";
 const changed = builder == null ? linesOf(`${dir}/changed.paths`) :
 	git(["diff", "--name-only", "--no-renames", `${base}...HEAD`]).concat(git(["diff", "--name-only", "--no-renames", "HEAD"])).concat(git(["ls-files", "--others", "--exclude-standard"]));

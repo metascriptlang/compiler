@@ -1,0 +1,302 @@
+import { compileGlob, globMatch, Glob } from "std/fs/glob";
+
+export const ORDER = ["tools", "build", "boundary", "cache", "suite", "lsp", "hcr", "tests", "crypto", "fmt", "corpus", "san", "tsan", "guard", "solana"];
+export const LADDER = ["build", "boundary", "cache", "suite", "lsp", "hcr", "tests", "crypto", "fmt", "corpus", "san", "guard", "solana"];
+export const LAND_LANES = ["tools", "build", "suite", "tests", "lsp", "fmt", "solana", "guard", "hcr", "corpus", "san"];
+export const PHASES = [["build"], ["tools", "boundary", "cache", "suite", "tests", "crypto", "fmt", "lsp", "guard"], ["hcr"], ["corpus"], ["san"], ["tsan"], ["solana"]];
+const FLOOR = ["build", "suite"];
+const PROGRAMS = "src/test/corpus/programs/";
+
+function alternatives(pattern: string): string[] {
+	const open = pattern.indexOf("{");
+	if (open < 0) return [pattern];
+	const close = pattern.indexOf("}", open);
+	const made: string[] = [];
+	for (const choice of pattern.substring(open + 1, close).split(",")) {
+		for (const rest of alternatives(pattern.substring(close + 1))) made.push(`${pattern.substring(0, open)}${choice}${rest}`);
+	}
+	return made;
+}
+
+function globs(patterns: string[]): Glob[] {
+	const made: Glob[] = [];
+	for (const pattern of patterns) {
+		for (const one of alternatives(pattern)) {
+			const g = compileGlob(one);
+			if (!g.ok) throw new Error(`gate: the path pattern '${one}' does not compile: ${g.error}`);
+			made.push(g.value);
+		}
+	}
+	return made;
+}
+
+function matches(set: Glob[], path: string): boolean {
+	for (const g of set) if (globMatch(g, path)) return true;
+	return false;
+}
+
+const inert = globs(["*.md", "/docs/", "/.claude/", "/.github/", "/.gitignore", "/LICENSE*", "/LICENSE*/", "/src/test/known-red.json"]);
+const floorExempt = globs(["/tools/"]);
+const solanaSdk = ["/std/{solana,crypto,meta,serialize/json}/", "/runtime/{solana,freestanding}/", "/tools/solana/", "/examples/{escrow,anchorBench}/", "/runtime/manual.h", "/src/test/c/solana*", "/src/test/c/solana*/"];
+const solanaCompiler = ["/src/{checker,codegen/c,monomorphize}/", "/src/module/cparse/target.ms", "/src/compiler/meta/", "/src/compiler/{buildConfig,cc,compile,defines,options,toolchain}.ms"];
+const emits = ["/src/{analyzer,ast,binder,checker,codegen,diagnostics,lexer,module,monomorphize,parser,raiser,transform,utils}/", "/src/compiler/meta/", "/src/compiler/*.ms", "/src/index.ms", "/{std,runtime,vendor}/"];
+
+interface Rule {
+	lanes: string[];
+	paths: Glob[];
+}
+
+function rule(lanes: string, patterns: string[]): Rule {
+	return { lanes: lanes.split(","), paths: globs(patterns) };
+}
+
+const RULES: Rule[] = [
+	rule("tools", ["/tools/"]),
+	rule("build", ["/tools/**/*.ms"]),
+	rule("build,tools", ["/tools/bundler-plugin/", "/src/test/js/declarationBundlers/"]),
+	rule("hcr", ["/src/test/{hcr,ic}/", "/src/compiler/transam/", "/src/compiler/{cache,compile,hcrAbi}.ms", "/src/transform/native/hcr*", "/src/transform/native/hcr*/", "/{std,runtime}/", "/examples/hcrProbe/"]),
+	rule("tests", ["/src/test/{c,js,handoff,fmt,checker3pass,lang,crypto}/", "/src/test/helpers.ms", "/std/crypto/", "/runtime/crypto/", "/tools/crypto/"]),
+	rule("crypto", ["/std/crypto/pure/", "/runtime/crypto/", "/src/test/crypto/"]),
+	rule("lsp", ["/src/compiler/{lsp,transam}/", "/src/checker/", "/src/test/lsp/", "/std/process/", "/runtime/process.h"]),
+	rule("tests,corpus", emits),
+	rule("solana", solanaSdk.concat(solanaCompiler)),
+	rule("guard", ["/{std,runtime}/solana/"]),
+	rule("guard", ["/src/test/guard/", "/src/compiler/meta/", "/std/meta/", "/src/checker/bindNames.ms"]),
+	rule("corpus,san", ["/src/test/corpus/"]),
+	rule("san,guard", ["/src/analyzer/", "/runtime/drc.*", "/runtime/drc.*/", "/runtime/{arena,manual}.h*", "/runtime/{arena,manual}.h*/", "/runtime/{promise,actor}/", "/src/transform/lowering/{destructorLifting,deferLower,ctorLower}.ms"]),
+	rule("fmt", ["/src/compiler/fmt/", "/src/{parser,lexer}/", "/src/test/fmt/", "/std/meta/"]),
+	rule("cache", ["/src/compiler/{cache,cc,compile,toolchain}.ms", "/src/test/cache/"]),
+	rule("boundary", ["/src/compiler/{buildConfig,cache,cc,commands,compile,defines,options,toolchain}.ms", "/src/compiler/meta/{hostTable,typeQuery}.ms", "/src/compiler/package/", "/src/index.ms", "/src/test/nativeBuildBoundary.ms", "/{runtime,vendor}/", "/std/{fs,process}/"]),
+];
+const rcScanned = globs(["/{src,std,runtime}/"]);
+const reachesRaiser = globs(["/src/raiser/", "/src/codegen/raiser/", "/src/transform/raiserLowering.ms", "/src/compiler/meta/hostTable.ms", "*.rms", "/src/test/corpus/run.ms", `/${PROGRAMS}`]);
+
+export function isInert(path: string): boolean {
+	return path == "" || matches(inert, path);
+}
+
+export function routeOf(path: string): string[] {
+	const lanes: string[] = [];
+	if (isInert(path)) return lanes;
+	if (!matches(floorExempt, path)) for (const lane of FLOOR) lanes.push(lane);
+	for (const r of RULES) {
+		if (matches(r.paths, path)) for (const lane of r.lanes) lanes.push(lane);
+	}
+	return lanes;
+}
+
+export interface Ask {
+	release: boolean;
+	record: boolean;
+	full: boolean;
+	lanes: string[];
+	added: string[];
+	programs: string[];
+}
+
+export interface Choice {
+	lanes: string[];
+	why: string[][];
+	land: boolean;
+	narrowed: boolean;
+	touched: string[];
+	rcScan: boolean;
+	raiser: boolean;
+	lines: string[];
+}
+
+function unique(names: string[]): string[] {
+	const seen: string[] = [];
+	for (const name of names) if (!seen.includes(name)) seen.push(name);
+	return seen;
+}
+
+function touchedPrograms(paths: string[], named: string[], programs: string[]): string[] {
+	const names: string[] = named.filter((n: string): boolean => n != "");
+	for (const path of paths) {
+		if (!path.startsWith(PROGRAMS)) continue;
+		const first = path.substring(PROGRAMS.length).split("/")[0];
+		names.push(first.endsWith(".ms") ? first.substring(0, first.length - 3) : first);
+	}
+	return programs.filter((p: string): boolean => names.includes(p));
+}
+
+export function choose(paths: string[], ask: Ask, programs: string[]): Result<Choice, string> {
+	const why: string[][] = [];
+	const lines: string[] = [];
+	let chosen: string[] = [];
+	if (ask.lanes.length > 0) {
+		for (const lane of ask.lanes) {
+			if (!ORDER.includes(lane)) return Result.err(`unknown lane '${lane}'`);
+			why.push([lane, "--lanes"]);
+		}
+		chosen = ask.lanes.slice();
+	} else if (ask.release || ask.record) {
+		chosen = LADDER.slice();
+		for (const lane of chosen) why.push([lane, "the full ladder"]);
+	} else {
+		const rows: string[] = [];
+		for (const path of paths) for (const lane of routeOf(path)) rows.push(`${lane}\t${path}`);
+		for (const row of unique(rows.sort())) why.push(row.split("\t"));
+		chosen = unique(why.map((row: string[]): string => row[0]));
+	}
+	let land = false;
+	const touched = touchedPrograms(paths, ask.programs, programs);
+	if (ask.lanes.length == 0 && !ask.release && !ask.record && !ask.full) {
+		land = true;
+		let fullOnly = chosen.filter((lane: string): boolean => !LAND_LANES.includes(lane));
+		chosen = chosen.filter((lane: string): boolean => LAND_LANES.includes(lane));
+		if (touched.length == 0) chosen = chosen.filter((lane: string): boolean => lane != "corpus" && lane != "san");
+		for (const name of ask.programs) {
+			if (name != "" && !programs.includes(name)) return Result.err(`--programs names '${name}', which is not a corpus program`);
+		}
+		if (ask.programs.length > 0 && touched.length > 0) {
+			chosen = unique(chosen.concat(["corpus", "san"]));
+			why.push(["corpus", "--programs"]);
+			why.push(["san", "--programs"]);
+		}
+		for (const lane of ask.added) {
+			if (!ORDER.includes(lane)) return Result.err(`unknown lane '${lane}' in --with`);
+			chosen.push(lane);
+			why.push([lane, "--with (the owner pays for it)"]);
+			fullOnly = fullOnly.filter((other: string): boolean => other != lane);
+			if (lane == "corpus" || lane == "san") land = false;
+		}
+		if (fullOnly.length > 0) lines.push(`gate: core only; ${fullOnly.join(" ")} run in the full gate (--full or --release; gate-queue submit --full)`);
+	}
+	if (chosen.includes("tsan") && !chosen.includes("san")) {
+		why.push(["san", "tsan reads the program list the san run writes"]);
+		chosen.push("san");
+	}
+	if (ask.lanes.length == 0 && chosen.some((lane: string): boolean => lane != "tools" && lane != "build") && !chosen.includes("build")) {
+		why.push(["build", "the other lanes test the candidate; out/gate holds an earlier gate's"]);
+		chosen.push("build");
+	}
+	const lanes = ORDER.filter((lane: string): boolean => chosen.includes(lane));
+	const wholeLadder = ask.release || ask.record;
+	const narrowable = ["corpus", "san"].filter((lane: string): boolean => lanes.includes(lane));
+	let narrowed = false;
+	let notNarrowed = "";
+	if (narrowable.length > 0) {
+		if (ask.lanes.length > 0) notNarrowed = "--lanes runs a lane whole";
+		else if (wholeLadder) notNarrowed = "the full ladder";
+		else if (!land) notNarrowed = "the full gate runs them whole";
+		else narrowed = true;
+	}
+	const live = paths.filter((path: string): boolean => !isInert(path));
+	const scanned = live.filter((path: string): boolean => matches(rcScanned, path));
+	const rcScan = wholeLadder || scanned.length > 0;
+	const reaching = live.filter((path: string): boolean => matches(reachesRaiser, path));
+	const raiser = wholeLadder || reaching.length > 0;
+	const onlyPrograms = !wholeLadder && reaching.length > 0 && reaching.every((path: string): boolean => path.startsWith(PROGRAMS));
+	const raiserWhy = wholeLadder ? "the full ladder" : reaching.length > 0 ? reaching[0] : "";
+	if (lanes.length == 0) {
+		lines.push(`gate: GREEN (no lane: ${paths.filter((path: string): boolean => path != "").length} changed path(s), none reach the compiler or a tool)`);
+		return Result.ok({ lanes, why, land, narrowed, touched, rcScan, raiser, lines });
+	}
+	for (const lane of lanes) {
+		const reasons = why.filter((row: string[]): boolean => row[0] == lane).map((row: string[]): string => row[1]);
+		lines.push(`gate: ${lane} <- ${reasons.slice(0, 3).join(", ")}${reasons.length > 3 ? ` (+${reasons.length - 3} more)` : ""}`);
+	}
+	const label = narrowable.join(" and ");
+	if (narrowed && land) lines.push(`gate: ${label} narrowed to the corpus programs the change adds or edits and those --programs names: ${touched.join(" ")}`);
+	else if (narrowed) lines.push(`gate: ${label} narrowed to the programs with no recorded pass for their emits`);
+	else if (notNarrowed != "") lines.push(`gate: no narrowing for ${label} (${notNarrowed})`);
+	if (lanes.includes("build")) {
+		lines.push(rcScan ? `gate: build runs the emit rc scan <- ${wholeLadder ? "the full ladder" : scanned[0]}` : "gate: build without the emit rc scan (no change under src/, std/ or runtime/)");
+	}
+	if (lanes.includes("corpus")) {
+		if (onlyPrograms) lines.push(`gate: corpus runs the raiser lane <- ${raiserWhy}; only corpus programs reach it, so a pass recorded without the raiser lane skips its program`);
+		else if (raiser) lines.push(`gate: corpus runs the raiser lane <- ${raiserWhy}`);
+		else lines.push("gate: corpus without the raiser lane (no change reaches the Raiser VM)");
+	}
+	return Result.ok({ lanes, why, land, narrowed, touched, rcScan, raiser, lines });
+}
+
+function ask(lanes: string[] = [], added: string[] = [], programs: string[] = [], release: boolean = false): Ask {
+	return { release, record: false, full: false, lanes, added, programs };
+}
+
+function linesOf(paths: string[], asked: Ask, programs: string[] = []): string {
+	const made = choose(paths, asked, programs);
+	return made.ok ? made.value.lines.join("|") : `error: ${made.error}`;
+}
+
+test "a document reaches no lane and a compiler file gets the floor and its rules" {
+	assert routeOf("docs/PACKAGE.md").length == 0;
+	assert routeOf("src/checker/README.md").length == 0;
+	assert routeOf("LICENSE-MIT").length == 0;
+	assert routeOf("src/checker/flow.ms").join(",") == "build,suite,lsp,tests,corpus,solana";
+	assert routeOf("tools/gate.sh").join(",") == "tools";
+	assert routeOf("tools/gate/select.ms").join(",") == "tools,build";
+	assert routeOf("runtime/drc.h").join(",") == "build,suite,hcr,tests,corpus,san,guard,boundary";
+	assert routeOf("src/test/c/solanaLayout.ms").join(",") == "build,suite,tests,solana";
+}
+
+test "a land gate keeps the core lanes and names the ones left to the full gate" {
+	assert linesOf(["src/compiler/cache.ms"], ask()) == [
+		"gate: core only; boundary cache run in the full gate (--full or --release; gate-queue submit --full)",
+		"gate: build <- src/compiler/cache.ms",
+		"gate: suite <- src/compiler/cache.ms",
+		"gate: hcr <- src/compiler/cache.ms",
+		"gate: tests <- src/compiler/cache.ms",
+		"gate: build runs the emit rc scan <- src/compiler/cache.ms",
+	].join("|");
+}
+
+test "corpus and san run in a land gate only for a program the change touches or the owner names" {
+	const programs = ["alpha", "beta"];
+	assert linesOf(["src/test/corpus/programs/alpha/main.ms"], ask(), programs) == [
+		"gate: build <- src/test/corpus/programs/alpha/main.ms",
+		"gate: suite <- src/test/corpus/programs/alpha/main.ms",
+		"gate: corpus <- src/test/corpus/programs/alpha/main.ms",
+		"gate: san <- src/test/corpus/programs/alpha/main.ms",
+		"gate: corpus and san narrowed to the corpus programs the change adds or edits and those --programs names: alpha",
+		"gate: build runs the emit rc scan <- src/test/corpus/programs/alpha/main.ms",
+		"gate: corpus runs the raiser lane <- src/test/corpus/programs/alpha/main.ms; only corpus programs reach it, so a pass recorded without the raiser lane skips its program",
+	].join("|");
+	const named = ask([], [], ["beta"]);
+	assert linesOf(["src/utils/color.ms"], named, programs).includes("gate: corpus <- src/utils/color.ms, --programs|gate: san <- --programs|gate: corpus and san narrowed to the corpus programs the change adds or edits and those --programs names: beta");
+	assert linesOf(["src/utils/color.ms"], ask(), programs).includes("corpus") == false;
+	const stranger = ask([], [], ["gamma"]);
+	assert linesOf(["src/utils/color.ms"], stranger, programs) == "error: --programs names 'gamma', which is not a corpus program";
+}
+
+test "--with adds a lane the owner names, and corpus named there runs whole" {
+	const added = ask([], ["cache", "corpus"]);
+	assert linesOf(["src/compiler/cache.ms"], added) == [
+		"gate: core only; boundary run in the full gate (--full or --release; gate-queue submit --full)",
+		"gate: build <- src/compiler/cache.ms",
+		"gate: cache <- src/compiler/cache.ms, --with (the owner pays for it)",
+		"gate: suite <- src/compiler/cache.ms",
+		"gate: hcr <- src/compiler/cache.ms",
+		"gate: tests <- src/compiler/cache.ms",
+		"gate: corpus <- src/compiler/cache.ms, --with (the owner pays for it)",
+		"gate: no narrowing for corpus (the full gate runs them whole)",
+		"gate: build runs the emit rc scan <- src/compiler/cache.ms",
+		"gate: corpus without the raiser lane (no change reaches the Raiser VM)",
+	].join("|");
+	const unknown = ask([], ["nope"]);
+	assert linesOf(["src/compiler/cache.ms"], unknown) == "error: unknown lane 'nope' in --with";
+}
+
+test "--lanes runs exactly the lanes it names, tsan bringing san" {
+	const exact = ask(["tsan"]);
+	assert linesOf(["docs/a.md"], exact) == "gate: san <- tsan reads the program list the san run writes|gate: tsan <- --lanes|gate: no narrowing for san (--lanes runs a lane whole)";
+	const unknown = ask(["nope"]);
+	assert linesOf([], unknown) == "error: unknown lane 'nope'";
+}
+
+test "the full ladder runs whatever the diff says, and inert paths alone run nothing" {
+	const release = ask([], [], [], true);
+	const made = choose(["docs/a.md"], release, []);
+	assert made.ok && made.value.lanes.join(" ") == LADDER.join(" ");
+	assert made.ok && made.value.lines.includes("gate: no narrowing for corpus and san (the full ladder)");
+	assert made.ok && made.value.lines.includes("gate: build runs the emit rc scan <- the full ladder");
+	assert linesOf(["docs/a.md", "README.md"], ask()) == "gate: GREEN (no lane: 2 changed path(s), none reach the compiler or a tool)";
+}
+
+test "a tools-only change builds no candidate, and a fourth reason is counted" {
+	assert linesOf(["tools/wt.sh"], ask()) == "gate: tools <- tools/wt.sh";
+	assert linesOf(["src/lexer/a.ms", "src/lexer/b.ms", "src/lexer/c.ms", "src/lexer/d.ms"], ask()).includes("gate: fmt <- src/lexer/a.ms, src/lexer/b.ms, src/lexer/c.ms (+1 more)");
+}
