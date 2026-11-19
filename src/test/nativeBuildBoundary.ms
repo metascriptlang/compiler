@@ -2129,7 +2129,7 @@ function sameBytes(dir: string, a: string, b: string): boolean {
 
 function testBinaryIn(dir: string): string {
 	for (const name of readDir(`${dir}/out/debug`)) {
-		if (name.startsWith("_test_check_") && !name.endsWith("_link.rsp")) return `${dir}/out/debug/${name}`;
+		if (name.startsWith("_test_check_") && !name.endsWith("_link.rsp") && !name.endsWith("/")) return `${dir}/out/debug/${name}`;
 	}
 	return "";
 }
