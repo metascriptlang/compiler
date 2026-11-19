@@ -57,6 +57,78 @@ median difference +0.6% at noise 0.3% (no mark); wall time noise 17% and max rss
 time and rss under that load show nothing. Not measured: Linux (`perf stat` and the `/usr/bin/time -f`
 fallback are written, not run), and `rt:` programs.
 
+## Measured 2026-11-19 — the checker's `Type` leaves the cycle collector
+
+`Type` holds its edges `Unowned` and the type holders keep each `Type` alive (`std/meta`, `src/checker/types.ms`
+`heldTypes`), so no `Type` registers as a cycle root. Arms are main commits, each tree compiled by itself
+(the host `msc` builds stage 1, stage 1 builds the measured binary, both `--danger --lto=off`), each checking
+and emitting its own `src/index.ms` (`check src/index.ms`; `build src/index.ms --mm=drc --emit=c` into an
+empty directory).
+
+| arm | tree | what it adds |
+|---|---|---|
+| P | `e4b9801f5b61` | main before the slice |
+| T | `32b6937e89f6` | `Type` out of the collector, one `Type` per scalar, literal, wrapper and generic instance |
+| M | `2e91fd8d008c` | 38 commits of other arcs on T |
+| N | `e7bc6207bc38` | M plus: a view stored into an `Unowned` slot stays a view; a generic instance is looked up by its generic and first argument; a class extending a generic instance is noted on the generic |
+
+rtx, 32 CPUs, a quiet window (load 1.2, no gate), 5 interleaved rounds, medians of `/usr/bin/time` wall and
+max RSS:
+
+| arm | check | check RSS | self-emit | self-emit RSS |
+|---|---|---|---|---|
+| P | 7.38 s | 2,110,408 KB | 31.25 s | 5,034,096 KB |
+| T | 6.89 s (−6.6%) | 2,144,716 KB (+1.6%) | 29.97 s (−4.1%) | 4,914,024 KB (−2.4%) |
+| N | 6.87 s | 2,150,684 KB | 30.92 s | 4,923,932 KB |
+
+T was below P in every round of both flows (check by 0.45 to 0.58 s, self-emit by 1.03 to 1.70 s).
+
+N's self-emit second over T is not shown to be N's. A second window 75 minutes later (T, M, N in that order
+each round, every arm 2 to 3 s slower by round 5) gave self-emit medians T 31.59 s, M 32.75 s, N 32.76 s, so
+the second sits between T and M; N minus M per round was +0.48, +0.50, +0.99, +0.47, −0.93 s, with N always
+run after M on a host that was slowing. A run of 12 rounds with the order alternated, on 8 CPUs of a loaded rtx
+(load 4 to 15), gave a median N minus M of +0.40 s on self-emit (N higher in 6 rounds, lower in 5, quartiles
+−1.87 and +1.83 s) and −0.23 s on check (N lower in 9 of 12). A difference under about 1 s of self-emit is
+neither shown nor excluded; a quiet window of M and N with the order alternated would settle it.
+
+Exact counts of one run, from compilers built with `--passC=-DMS_DRC_STAT` (each arm built by itself, because
+the analyzer that compiles the counted binary is part of what is counted):
+
+| count | before | after | arms |
+|---|---|---|---|
+| `collect.traced`, check | 717,889 | 10,282 | main `8912c128b37` against the slice before it landed |
+| `collect.traced`, self-emit | 1,661,541 | 32,559 | same |
+| `cycle.register`, check | 1,768,610 | 16,228 | same |
+| `cycle.register`, self-emit | 5,729,416 | 2,865,454 | same |
+| increments inside `madeInstance`, check | 17,217,250 | 609,082 | the slice's instance cache, then looked up by generic and first argument |
+| `rc.inc`, check | 553,826,569 | 534,264,730 | N without and with the view stored into an `Unowned` slot (d87) |
+| increments inside `buildUnion`, check | 22,140,638 | 1,965,833 | same |
+
+`rc.inc` cannot be compared across the `Type` change itself: before it a `Type` increment counted as
+`rc.incCyclic`. Together the two are 539,408,170 per check before the slice (rtx) and 540,484,727 on N (d87).
+
+Why the stored view mattered: reading an `Unowned` edge yields a view only while the analyzer can prove its
+target alive. A census of the self-emit before that change kept 1,308 such views and refused 3,893: 551 because
+the graph is mutated while the view is alive, 13 because the target is released, 12 because the source slot is
+written, the rest by variable flags. The lowered edge store hid that its operand is only read, so a view
+stored into another `Unowned` slot was counted; `storesUnownedEdge` (`src/analyzer/writeEffects.ms`) names it.
+
+One LSP session of 120 edits to one compiler module, a loaded rtx, one session per arm: resident memory peaked
+at 7,069 MB before the slice (edit 110) and at 4,305 MB with it (edit 70), sampled every tenth edit, ending
+at 5,171 and 3,859 MB.
+
+Measured, not landed: a variable bound only by direct reads of an `Unowned` edge decided by the release check
+alone, without the graph-mutation and slot-write checks. On a base before main's loop-fusion commits it took
+`rc.inc` of a check from 547,444,320 to 541,131,797 (−1.2%) and reaches fused push loops, which the stored view
+does not. Its safety evidence is `src/test/c/unownedEdge.ms`, `ownedEdge.ms` and 36 corpus programs, default
+and SAN; the release check has never decided alone, so it needs a full corpus before it lands.
+
+Pinned by `src/test/c/unownedEdge.ms` and the corpus programs `cycleThroughGenericSubclassOfGenericClass` and
+`cycleThroughGenericSubclassInAnotherModule`. Not measured: instructions retired (rtx forbids
+`perf` counters, `perf_event_paranoid` 4, on 2026-11-19), and macOS and Windows wall time. Not built: a
+per-build lifetime for `heldTypes`, which lives until the process exits; the LSP session with the slice showed
+no trend from edit 40 to 120 (2,932 to 4,305 MB).
+
 ## Measured 2026-11-13 — an engine built on a Mac assumed that Mac's Apple linker
 
 Bundle `8d7d908f2630` (the engine built on m1m by the producer), installed on the Mac and m1m on 2026-11-12, left
