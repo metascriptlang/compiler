@@ -453,7 +453,7 @@ function buildWasm(
 const LINUX_RUNTIME_OFF: string[] = [
 	"LIBFUZZER", "PROFILE", "MEMPROF", "XRAY", "ORC", "GWP_ASAN", "CTX_PROFILE",
 ];
-const MUSL_SANITIZERS: string[] = ["ubsan_standalone", "ubsan_standalone_cxx", "ubsan_minimal"];
+const MUSL_SANITIZERS: string[] = ["ubsan_standalone", "ubsan_standalone_cxx"];
 // Each has a lower-case twin in its directory; a host whose file system folds case keeps one file of the two.
 const CASE_TWIN_LINUX_HEADERS: string[] = [
 	"linux/netfilter/xt_CONNMARK.h", "linux/netfilter/xt_DSCP.h", "linux/netfilter/xt_MARK.h",
@@ -984,9 +984,7 @@ function buildGlibc(
 	try run(ninjaBuild(request.ninja, join(work, "sanitizers"), request.jobs, sanitizerTargets));
 	const built = join(work, "sanitizers/compiler-rt/lib/" + recipe.runtimeTriple);
 	const resources = join(stage, "lib/clang/" + major + "/lib");
-	try copyNamed(built, join(resources, glibcSanitizerTriple(recipe.arch)), sanitizerFiles);
-	return copyNamed(built, join(resources, recipe.runtimeTriple),
-		["libclang_rt.ubsan_minimal.a", "libclang_rt.ubsan_minimal.a.syms"]);
+	return copyNamed(built, join(resources, glibcSanitizerTriple(recipe.arch)), sanitizerFiles);
 }
 
 export function hostNeutral(token: string, places: string[][]): string {
