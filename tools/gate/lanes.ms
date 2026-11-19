@@ -1,0 +1,214 @@
+export const TIERS = ["src/test/c/index.ms", "src/test/js/index.ms", "src/test/handoff/index.ms", "src/test/checker3pass/index.ms", "src/test/lang/index.ms", "src/test/fmt/index.ms", "src/test/helpers.ms", "src/test/crypto/index.ms"];
+const SHARDED_TIERS = ["src/test/c/index.ms"];
+
+export interface TestJob {
+	file: string;
+	shard: string;
+}
+
+export function testJobs(shards: number): TestJob[] {
+	const jobs: TestJob[] = [];
+	for (const file of TIERS) {
+		if (SHARDED_TIERS.includes(file) && shards > 1) {
+			for (let i = 0; i < shards; i++) jobs.push({ file, shard: `${i}/${shards}` });
+		} else jobs.push({ file, shard: "-" });
+	}
+	return jobs;
+}
+
+export function testNode(file: string, shard: string): string {
+	if (file == "src/index.ms") return "suite";
+	let name = file.startsWith("src/test/") ? file.substring(9) : file;
+	if (name.endsWith("/index.ms")) name = name.substring(0, name.length - 9);
+	if (name.endsWith(".ms")) name = name.substring(0, name.length - 3);
+	const cut = shard.lastIndexOf("/");
+	return `tests.${name}${shard == "-" ? "" : cut < 0 ? shard : shard.substring(0, cut)}`;
+}
+
+export function partName(lane: string, job: TestJob): string {
+	const of = job.shard == "-" ? job.file : `${job.file}.${job.shard}`;
+	return `${lane}.${of.split("/").join("_").split(".").join("_")}.part`;
+}
+
+export function toolNode(what: string): string {
+	return `tools.${what.split("/").join("_").split(": ").join(".").split(" ").join("_")}`;
+}
+
+function under(path: string, dir: string): boolean {
+	return path.startsWith(dir) && path.length > dir.length;
+}
+
+export function toolsNodes(changed: string[], isFile: (path: string) => boolean): string[] {
+	const nodes: string[] = [];
+	let queue = false;
+	let python = false;
+	let release = false;
+	let native = false;
+	for (const path of changed) {
+		if (under(path, "tools/bundler-plugin/") || under(path, "src/test/js/declarationBundlers/")) native = true;
+		if (!isFile(path)) continue;
+		if (path.endsWith(".sh")) {
+			nodes.push(toolNode(`${path}: bash -n`));
+			if (path == "tools/gate.sh") nodes.push(toolNode(`${path}: self-test`));
+			if (path == "tools/wt.sh" || path == "tools/landQueue.sh" || path == "tools/landQueueTest.sh") queue = true;
+			if (path == "tools/release.sh" || path == "tools/releaseToolchainTest.sh") release = true;
+		} else if (under(path, "tools/managedToolchain/") && path.endsWith(".py")) python = true;
+		else if (path.endsWith(".ms")) {
+			nodes.push(toolNode(`${path}: check`));
+			if (path == "tools/managedToolchain/archiveBatchContractTest.ms" || path == "tools/managedToolchain/windowsEngineProducerTest.ms") continue;
+			if (under(path, "tools/managedToolchain/") && path.endsWith("Test.ms")) nodes.push(toolNode(`${path}: run`));
+			else if (path == "tools/gate.ms" || path == "tools/gateTest.ms" || under(path, "tools/gate/")) nodes.push(toolNode("tools/gateTest.ms: run"));
+		}
+	}
+	if (release) nodes.push(toolNode("tools/releaseToolchainTest.sh: self-test"));
+	if (queue) nodes.push(toolNode("tools/landQueueTest.sh: self-test"));
+	if (python) nodes.push(toolNode("tools/managedToolchain: self-test"));
+	if (native) {
+		nodes.push(toolNode("tools/bundler-plugin/test.test.mjs: self-test"));
+		nodes.push(toolNode("tools/bundler-plugin/test.mjs: check"));
+	}
+	const unique: string[] = [];
+	for (const node of nodes.sort()) if (!unique.includes(node)) unique.push(node);
+	return unique;
+}
+
+export interface LaneRun {
+	subject: string;
+	limitSecs: number;
+	run: string;
+	par: number;
+	guardShards: number;
+	hcrShards: number;
+	testShards: number;
+	raiser: boolean;
+	only: string;
+	release: boolean;
+	solanaReplays: boolean;
+}
+
+export function laneOptions(lane: string, r: LaneRun): string[] {
+	if (lane == "build") return ["-DcandidateLto=1"];
+	if (lane.startsWith("tests.")) return [`-DtestShards=${r.testShards}`];
+	if (lane == "corpus" || lane == "san" || lane == "tsan") {
+		const more = lane == "corpus" ? [`-DcorpusRaiser=${r.raiser ? 1 : 0}`] : [];
+		if (r.only != "") more.push(`-DcorpusOnly=${r.only}`);
+		return more;
+	}
+	if (lane == "guard") return [`-DguardShards=${r.guardShards}`];
+	if (lane == "hcr") return [`-DhcrShards=${r.hcrShards}`];
+	if (lane == "solana") return r.solanaReplays ? [] : ["-DsolanaReplays=0"];
+	if (lane == "crypto") return r.release ? ["-DcryptoSlow=1"] : [];
+	return [];
+}
+
+export function graphArgs(lane: string, nodes: string, r: LaneRun): string[] {
+	return ["build", "--colors=off", `-Dlanes=${nodes}`, `-Dsubject=${r.subject}`, `-DlaneLimit=${r.limitSecs}`, `-DlaneRun=${r.run}`].concat(laneOptions(lane, r)).concat(["lanes"]);
+}
+
+export function builtDirectory(output: string): string | null {
+	let found: string | null = null;
+	for (const line of output.split("\n")) {
+		const at = line.indexOf("Built lanes → ");
+		if (at >= 0) found = line.substring(at + "Built lanes → ".length);
+	}
+	return found;
+}
+
+export function solanaWantsReplays(release: boolean, solanaPaths: string[]): boolean {
+	return release || solanaPaths.some((path: string): boolean => under(path, "tools/solana/") || under(path, "runtime/freestanding/"));
+}
+
+function digitsAfter(line: string, head: string): number | null {
+	if (!line.startsWith(head) || line.length == head.length) return null;
+	let n = 0;
+	for (let i = head.length; i < line.length; i++) {
+		const c = line.charCodeAt(i);
+		if (c < 48 || c > 57) return null;
+		n = n * 10 + (c - 48);
+	}
+	return n;
+}
+
+export interface LaneLog {
+	text: string;
+	rc: number;
+}
+
+export function laneLog(lane: string, files: string[], read: (name: string) => string | null): LaneLog {
+	const own = files.filter((name: string): boolean => name == `${lane}.log`);
+	const shards = files.filter((name: string): boolean => name.startsWith(`${lane}.`) && name.endsWith(".log") && name != `${lane}.log`).sort();
+	const logs: string[] = [];
+	for (const name of own.concat(shards)) if (read(name) != null) logs.push(name);
+	if (logs.length == 0) return { text: "", rc: -1 };
+	let rc: number = 0;
+	let text = "";
+	for (const name of logs) {
+		const body = read(name) ?? "";
+		const lines = body.split("\n");
+		if (lines.length > 0 && lines[lines.length - 1] == "") lines.pop();
+		const n = lines.length;
+		const trailed = n >= 3 && lines[n - 1] == "END" && digitsAfter(lines[n - 2], "RC=") != null && digitsAfter(lines[n - 3], "SECS=") != null;
+		for (const line of trailed ? lines.slice(0, n - 3) : lines) text += `${line}\n`;
+		let ended: number | null = null;
+		for (const line of lines.slice(n > 3 ? n - 3 : 0)) ended = digitsAfter(line, "RC=") ?? ended;
+		if (ended == null) text += `graph: ${name} ends without its SECS, RC and END lines\n`;
+		const code = ended ?? 1;
+		if (code != 0) rc = code;
+		if ((lane == "guard" || lane == "hcr") && code != 0 && !lines.some((line: string): boolean => line.startsWith("FAIL "))) {
+			const rest = name.substring(lane.length + 1);
+			text += `FAIL ${lane} shard ${rest.endsWith(".log") ? rest.substring(0, rest.length - 4) : rest}/${logs.length}: exit ${code} with no named failure\n`;
+		}
+	}
+	return { text, rc };
+}
+
+test "the c tier is sharded and the others run whole" {
+	assert testJobs(3).map((j: TestJob): string => `${j.file} ${j.shard}`).slice(0, 4).join("|") == "src/test/c/index.ms 0/3|src/test/c/index.ms 1/3|src/test/c/index.ms 2/3|src/test/js/index.ms -";
+	assert testJobs(3).length == 10 && testJobs(1).length == 8 && testJobs(1)[0].shard == "-";
+}
+
+test "a tier names its node by its directory or file, and a shard by its index" {
+	assert testNode("src/index.ms", "-") == "suite";
+	assert testNode("src/test/c/index.ms", "1/3") == "tests.c1";
+	assert testNode("src/test/handoff/index.ms", "-") == "tests.handoff";
+	assert testNode("src/test/helpers.ms", "-") == "tests.helpers";
+	assert partName("tests", { file: "src/test/c/index.ms", shard: "1/3" }) == "tests.src_test_c_index_ms_1_3.part";
+	assert partName("suite", { file: "src/index.ms", shard: "-" }) == "suite.src_index_ms.part";
+}
+
+test "a changed tool selects its checks, and the gate's own modules run the gate tool's tests" {
+	const there = (path: string): boolean => path != "tools/gone.ms";
+	assert toolsNodes(["tools/gate.sh", "tools/gate/select.ms", "tools/gate.ms", "tools/gone.ms"], there).join(" ")
+		== "tools.tools_gate.ms.check tools.tools_gate.sh.bash_-n tools.tools_gate.sh.self-test tools.tools_gateTest.ms.run tools.tools_gate_select.ms.check";
+	assert toolsNodes(["tools/bundler-plugin/gone.mjs"], (path: string): boolean => false).join(" ") == "tools.tools_bundler-plugin_test.mjs.check tools.tools_bundler-plugin_test.test.mjs.self-test";
+	assert toolsNodes(["tools/managedToolchain/a.py", "tools/managedToolchain/fooTest.ms", "tools/managedToolchain/archiveBatchContractTest.ms", "tools/wt.sh"], there).join(" ")
+		== "tools.tools_landQueueTest.sh.self-test tools.tools_managedToolchain.self-test tools.tools_managedToolchain_archiveBatchContractTest.ms.check tools.tools_managedToolchain_fooTest.ms.check tools.tools_managedToolchain_fooTest.ms.run tools.tools_wt.sh.bash_-n";
+}
+
+test "a lane's build names its nodes, the candidate, its limit and what the lane asks for" {
+	const r: LaneRun = { subject: "/c/msc", limitSecs: 5400, run: "7.1", par: 4, guardShards: 4, hcrShards: 2, testShards: 3, raiser: true, only: "a,b", release: false, solanaReplays: false };
+	assert graphArgs("corpus", "corpus", r).join(" ") == "build --colors=off -Dlanes=corpus -Dsubject=/c/msc -DlaneLimit=5400 -DlaneRun=7.1 -DcorpusRaiser=1 -DcorpusOnly=a,b lanes";
+	assert laneOptions("san", r).join(" ") == "-DcorpusOnly=a,b" && laneOptions("guard", r).join(" ") == "-DguardShards=4" && laneOptions("hcr", r).join(" ") == "-DhcrShards=2";
+	assert laneOptions("solana", r).join(" ") == "-DsolanaReplays=0" && laneOptions("crypto", r).length == 0 && laneOptions("build", r).join(" ") == "-DcandidateLto=1";
+	assert laneOptions("tests.c1", r).join(" ") == "-DtestShards=3" && laneOptions("lsp", r).length == 0;
+}
+
+test "the directory a build names last is the one read" {
+	assert builtDirectory("x\nBuilt lanes → /a/one\nnoise\n  Built lanes → /a/two\n") == "/a/two";
+	assert builtDirectory("nothing built") == null;
+}
+
+test "node logs join without their trailers, and the worst exit code is the lane's" {
+	const held = new Map<string, string>();
+	held.set("guard.0.log", "ok a\n\nSECS=3\nRC=0\nEND\n");
+	held.set("guard.1.log", "boom\n\nSECS=4\nRC=2\nEND\n");
+	held.set("guard.2.log", "cut short\n");
+	held.set("lsp.log", "FAIL x: y\nSECS=1\nRC=1\nEND\n");
+	const read = (name: string): string | null => held.get(name) ?? null;
+	const guard = laneLog("guard", ["guard.1.log", "lsp.log", "guard.0.log", "guard.2.log"], read);
+	assert guard.rc == 1;
+	assert guard.text == "ok a\n\nboom\n\nFAIL guard shard 1/3: exit 2 with no named failure\ncut short\ngraph: guard.2.log ends without its SECS, RC and END lines\nFAIL guard shard 2/3: exit 1 with no named failure\n";
+	const lsp = laneLog("lsp", ["lsp.log", "guard.0.log"], read);
+	assert lsp.rc == 1 && lsp.text == "FAIL x: y\n";
+	assert laneLog("fmt", ["lsp.log"], read).rc == -1;
+}
