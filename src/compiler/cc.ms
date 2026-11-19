@@ -1841,6 +1841,15 @@ export function pdbLinkArg(mode: number, targetOs: string, ccOption: number, out
 	return `-Wl,--pdb=${withoutExtension(outBinary)}.pdb`;
 }
 
+function missingDebugInfoTool(tool: string): ProcessError {
+	return nonZeroExit(tool, 127, "", `native toolchain: a macOS debug build collects its debug info with ${tool}, which the bundle does not carry\n  → build with --release, or install a bundle that ships it`);
+}
+
+test "a missing debug info tool is named, not left as a bare exit code" {
+	const missing = missingDebugInfoTool("/b/bin/dsymutil");
+	assert missing.exitCode == 127 && missing.errorOutput.contains("/b/bin/dsymutil") && missing.errorOutput.contains("--release");
+}
+
 // A prepared debug link to macOS leaves a debug map in the image; `dsymutil` of the bundle turns it
 // into `<out>.dSYM`, the step the clang driver runs after a `-g` link. Returns the argv, or [] for no step.
 export function dsymutilArgv(mode: number, targetOs: string, ccOption: number, compilerPath: string, outBinary: string): string[] {
@@ -1901,6 +1910,7 @@ export function linkObjects(oFiles: string[], outBinary: string, extraFlags: str
 	if (!r.ok) return Result.err(r.error);
 	const dsym = dsymutilArgv(mode, targetOs, ccOption, command.path, outBinary);
 	if (dsym.length > 0) {
+		if (!exists(dsym[0])) return Result.err(missingDebugInfoTool(dsym[0]));
 		const made = execFileCapture(dsym[0], dsym.slice(1, dsym.length));
 		if (!made.ok) return Result.err(made.error);
 	}
