@@ -53,6 +53,7 @@ export class LoweredPub {
 	diagnostics: ModuleError[] = [];
 	asyncHits: int32[] = [];
 	offers: PublishedOffers = new PublishedOffers();
+	ctxTexts: string[] = [];
 }
 
 export class LoweredGuard {
@@ -186,6 +187,9 @@ function putPub(o: UnitOut, pub: LoweredPub): void {
 	}
 	o.begin("a");
 	o.putIntList(pub.asyncHits);
+	o.end();
+	o.begin("x");
+	o.putTexts(pub.ctxTexts);
 	o.end();
 	let offered = 0;
 	for (const keys of pub.offers.keys) offered += keys.length;
@@ -483,6 +487,7 @@ class OpenUnit {
 	asyncHits: int32[] = [];
 	offers: PublishedOffers = new PublishedOffers();
 	offerDigests: string[] = [];
+	ctxTexts: string[] = [];
 }
 
 function checkHeader(text: string, modPath: string, expected: LoweredGuard): int32 {
@@ -586,6 +591,10 @@ function openUnit(dir: string, m: LoweredToLoad, config: string, compiler: strin
 	}
 	if (u.problem == "" && u.row("a")) {
 		p.asyncHits = u.getIntList();
+		u.close();
+	}
+	if (u.problem == "" && u.row("x")) {
+		p.ctxTexts = u.getTexts();
 		u.close();
 	}
 	if (u.problem == "" && u.row("h")) {
@@ -696,12 +705,18 @@ function finishUnit(p: OpenUnit, reg: LoweredHomes): LoadedLowered {
 	for (const i of p.adoptSym) adopted.add(i);
 	const fresh = new HashSet<Symbol>();
 	for (let i = 0; i < p.nameTexts.length; i += 1) if (!adopted.has(i as int32)) fresh.add(syms[i]);
+	const rewritten = new HashSet<Symbol>();
+	for (const i of p.adoptSym) rewritten.add(syms[i]);
 	for (const n of u.objs.nodes) {
 		if (!declaresRoutineOrType(n.kind)) continue;
 		const s = n.resolvedSym;
-		if (s != null && fresh.has(s)) {
+		if (s == null) continue;
+		if (fresh.has(s)) {
 			fresh.delete(s);
 			s.declNode = n;
+		} else if (rewritten.has(s)) {
+			rewritten.delete(s);
+			if (s.declNode != null && s.declNode.kind != n.kind) s.declNode = n;
 		}
 	}
 	for (let i = 0; i < p.nameTexts.length; i += 1) {
@@ -721,6 +736,7 @@ function finishUnit(p: OpenUnit, reg: LoweredHomes): LoadedLowered {
 	out.pub.diagnostics = p.diagnostics;
 	out.pub.asyncHits = p.asyncHits;
 	out.pub.offers = p.offers;
+	out.pub.ctxTexts = p.ctxTexts;
 	let at = 0;
 	for (let kind = 0; kind < 3; kind += 1) {
 		for (let i = 0; i < p.offers.keys[kind].length; i += 1) {
@@ -752,4 +768,25 @@ export function loweredCensusMoved(before: int32[], after: int32[]): string[] {
 	const moved: string[] = [];
 	for (let i = 0; i < CENSUS_TABLES.length; i += 1) if (before[i] != after[i]) moved.push(`${CENSUS_TABLES[i]} ${before[i]}->${after[i]}`);
 	return moved;
+}
+
+export function loweredCtxTexts(ctx: CheckerContext): string[] {
+	return [ctx.includeDirectives, ctx.compileDirectives, ctx.compilerFlags];
+}
+
+export function applyLoweredCtxTexts(ctx: CheckerContext, texts: string[]): void {
+	if (texts.length != 3) throw new Error(`internal: a lowered unit of ${ctx.modulePath} carries ${texts.length} context texts, expected 3`);
+	ctx.includeDirectives = texts[0];
+	ctx.compileDirectives = texts[1];
+	ctx.compilerFlags = texts[2];
+}
+
+const CTX_WATCHED = ["jsImportRegistry", "generatedInstances", "pendingLocalTypeDecls", "liftedLocalTypeDecls", "runtimeConverters", "outOfTree", "procInstCache", "typeInstCache", "macroConverters", "instantiationSites", "disambTable", "localTypeNames", "interf", "importSet", "usedImports", "adoptedDecls", "boundIdents", "expansionFriends", "converterTargetTypes", "flowNodes", "staticBlockPending"];
+
+export function loweredCtxWatch(ctx: CheckerContext): int32[] {
+	return [ctx.jsImportRegistry.length as int32, ctx.generatedInstances.length as int32, ctx.pendingLocalTypeDecls.length as int32, ctx.liftedLocalTypeDecls.length as int32, ctx.runtimeConverters.length as int32, ctx.outOfTree.length as int32, ctx.procInstCache.size as int32, ctx.typeInstCache.size as int32, ctx.macroConverters.length as int32, ctx.instantiationSites.length as int32, ctx.disambTable.size as int32, ctx.localTypeNames.size as int32, ctx.interf.length as int32, ctx.importSet.size as int32, ctx.usedImports.size as int32, ctx.adoptedDecls.size as int32, ctx.boundIdents.size as int32, ctx.expansionFriends.size as int32, ctx.converterTargetTypes.size as int32, ctx.flowNodes.length as int32, ctx.staticBlockPending.length as int32];
+}
+
+export function loweredCtxMoved(before: int32[], after: int32[], into: HashMap<string, int32>): void {
+	for (let i = 0; i < CTX_WATCHED.length; i += 1) if (before[i] != after[i]) into.set(CTX_WATCHED[i], (into.get(CTX_WATCHED[i]) ?? 0) + 1);
 }

@@ -21,7 +21,7 @@ import { scanJsCells } from "../transform/lowering/jsVarParamLower";
 import { analyzeProgram } from "../analyzer/index";
 import { enterLowerReads, leaveLowerReads, lowerDigest, lowerTreeDigest, lowerReadsOn, noteForeignSinkFormals, noteMacroBodies, recordLowerOracle, recordLowerRead } from "./transam/lowerReads";
 import { inferSinkParams } from "../analyzer/sinkInference";
-import { LoweredHomes, LoweredPub, LoweredToWrite, LoweredToLoad, loweredRoundTripOn, loweredRoundTripLine, stageLowered, readStagedLowered, loweredUnitsMode, loweredUnitsDir, writeLoweredUnits, loadLoweredUnits, loweredCensus, loweredCensusMoved } from "./transam/lowered";
+import { LoweredHomes, LoweredPub, LoweredToWrite, LoweredToLoad, loweredRoundTripOn, loweredRoundTripLine, stageLowered, readStagedLowered, loweredUnitsMode, loweredUnitsDir, writeLoweredUnits, loadLoweredUnits, loweredCensus, loweredCensusMoved, loweredCtxTexts, applyLoweredCtxTexts, loweredCtxWatch, loweredCtxMoved } from "./transam/lowered";
 import { WriteSummaries, contractClaims, createRoutineDecls, createWriteSummaries, noteProgramEdgeReads, noteUnitDecls, restoreContracts, reuseClones } from "../analyzer/writeEffects";
 import { monomorphizeProgram } from "../monomorphize/collect";
 import { generateJS, generateJSBundleModule, generateJSModule, hasTopLevelAwait, bundleModuleEvaluator, JsModuleResult } from "../codegen/js/jsgen";
@@ -4300,6 +4300,8 @@ resetLiftedOps();
 	if (unitsMode != "" && (session.keep || opts.isHcr)) throw new Error("internal: MSC_LOWER_UNITS does not support --watch or --hcr");
 	const censusBefore = unitsMode == "write" ? loweredCensus(graph.dispatchRegistry) : [];
 	const loadJobs: { at: int32, job: A2Job }[] = [];
+	const ctxBefore: int32[][] = [];
+	if (unitsMode == "write") for (const cm of checkedMods) ctxBefore.push(loweredCtxWatch(cm.ctx));
 	for (const at of lowerOrder) {
 		const cm = checkedMods[at];
 		const program = cm.program;
@@ -4397,6 +4399,7 @@ resetLiftedOps();
 			for (const shown of pub.diagnostics) renderModuleError(modPath, cm.source, shown);
 			for (let h = 0; h + 1 < pub.asyncHits.length; h += 2) fsAsyncHits.push({ modPath, source: cm.source, line: pub.asyncHits[h], column: pub.asyncHits[h + 1] });
 			bindCompilerFuncs(cm.ctx.compilerFuncs, cm.ctx.table.identCache);
+			applyLoweredCtxTexts(cm.ctx, pub.ctxTexts);
 			cm.ctx.gcMode = gcModeOf(opts.gcMode);
 			cm.ctx.targetOs = opts.targetOs;
 			cm.ctx.targetInfo = opts.targetInfo;
@@ -4450,13 +4453,17 @@ resetLiftedOps();
 			w.pub.ops = st.job.claims.ops;
 			w.pub.diagnostics = st.job.diagnostics;
 			w.pub.offers = publishedOffers(cm.modPath);
+			w.pub.ctxTexts = loweredCtxTexts(cm.ctx);
 			for (const h of fsAsyncHits) if (h.modPath == cm.modPath) {
 				w.pub.asyncHits.push(h.line);
 				w.pub.asyncHits.push(h.column);
 			}
 			toWrite.push(w);
 		}
+		const ctxMoved = new HashMap<string, int32>();
+		for (let k = 0; k < checkedMods.length; k += 1) loweredCtxMoved(ctxBefore[k], loweredCtxWatch(checkedMods[k].ctx), ctxMoved);
 		const moved = loweredCensusMoved(censusBefore, loweredCensus(graph.dispatchRegistry));
+		for (const name of ctxMoved.keys()) moved.push(`ctx.${name} in ${ctxMoved.get(name)!} modules`);
 		const writtenLine = writeLoweredUnits(loweredUnitsDir(), toWrite, loweredConfigText(opts), compilerStamp());
 		if (opts.showTime) {
 			console.log(`    lowered census moved: ${moved.length == 0 ? "nothing" : moved.join("; ")}`);
