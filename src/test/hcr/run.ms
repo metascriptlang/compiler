@@ -1622,13 +1622,14 @@ function layoutHolder(variant: string, grown: boolean): string[] {
 		"map" => ["let held = new HashMap<string, P>();", "held.set(\"k\", make());", "held = new HashMap<string, P>();"],
 		"alias" => ["export interface Q { a: int32; " + more + "c: int32; }\nlet held: P | null = null;", "const q: Q = { a: 7, " + moreValue + "c: 1 }; held = q;", "held = null;"],
 		"subclass" => ["export class Q extends P { z: int32 = 1; }\nlet held: P | null = null;", "held = new Q();", "held = null;"],
+		"husk" => ["class Holder { at: Unowned<P> | null = null; }\nconst held = new Holder();", "const p = make(); held.at = p;", "held.at = null;"],
 		_ => ["let held: P | null = null;", "held = make();", "held = null;"],
 	};
 }
 
 function layoutLogic(variant: string, generation: int32): string {
 	const grown = generation > 1;
-	const isClass = variant == "class" || variant == "subclass";
+	const isClass = variant == "class" || variant == "subclass" || variant == "husk";
 	let declaration = grown ? "export interface P { a: int32; b: string; }" : "export interface P { a: int32; }";
 	let literal = grown ? "{ a: 7, b: \"beta\" }" : "{ a: 7 }";
 	if (isClass) {
@@ -1711,7 +1712,7 @@ function layoutReload(): void {
 }
 
 function layoutVariants(): void {
-	for (const variant of ["class", "array", "closure", "list", "map"]) layoutVariant(variant, layoutHeld(OWN_LIVE));
+	for (const variant of ["class", "array", "closure", "list", "map", "husk"]) layoutVariant(variant, layoutHeld(OWN_LIVE));
 	layoutVariant("subclass", layoutHeld(`${OWN_LIVE}; type 'Q' in module 'logic' has 1 live values`));
 	layoutVariant("alias", layoutHeld(`${OWN_LIVE}; type 'Q' in module 'logic' has 1 live values`));
 	layoutVariant("struct", [
