@@ -287,7 +287,8 @@ if (params.length > 0 && params[0] == "route") {
 if (params.length > 0 && params[0] == "lanes") {
 	const asked: Ask = { release: flags.includes("--release"), record: flags.includes("--record"), full: flags.includes("--full"), lanes: listFlag("lanes"), added: listFlag("with"), programs: listFlag("programs") };
 	const top = git(["rev-parse", "--show-toplevel"])[0];
-	const made = choose(changedSince(flag("base") ?? "main"), asked, corpusPrograms(`${top}/src/test/corpus/programs`));
+	const given = flag("paths");
+	const made = choose(given == null ? changedSince(flag("base") ?? "main") : linesOf(given) ?? [], asked, corpusPrograms(`${top}/src/test/corpus/programs`));
 	if (!made.ok) {
 		console.error(`gate: ${made.error}`);
 		exit(2);

@@ -2605,7 +2605,7 @@ if [ -z "$lanes" ]; then
   say "gate: GREEN (no lane: $(printf '%s\n' "$paths" | grep -c . | tr -d ' ') changed path(s), none reach the compiler or a tool)"
   exit 0
 fi
-explain
+explain | tee "$OUT/explained"
 [ "$dry" -eq 0 ] || exit 0
 corpus_build_limit=${MSCORPUS_BUILD_JOBS:-}
 cap_jobs 1 "${GATE_PAR:-}" "$corpus_build_limit" >/dev/null
@@ -3227,6 +3227,18 @@ if [ -s "$OUT/stale" ] && [ "$verdict" = GREEN ]; then
     || say "  src/test/known-red.json without them: ${OUT#"$TOP"/}/known-red.pruned.json; tools/wt.sh land commits it as \"test: drop known-red entries that are green\""
   [ "$stale_local" -eq 0 ] || say "  $KNOWN_LOCAL: a gate host replaces this file every gate; a red only one platform or host shows gets a compiler inbox card (~/metascript/.inbox/compiler/), and --record runs on macOS on a clean main"
 fi
+shadow_lanes() {
+  local d=$1 args=(lanes "--base=$base" "--paths=$d/changed.paths")
+  [ "$release" -eq 0 ] || args+=(--release)
+  [ "$record" -eq 0 ] || args+=(--record)
+  [ "$full" -eq 0 ] || args+=(--full)
+  [ -z "$lanes_arg" ] || args+=("--lanes=$lanes_arg")
+  [ -z "$with_arg" ] || args+=("--with=$with_arg")
+  [ -z "$programs_arg" ] || args+=("--programs=$programs_arg")
+  "$d/verdict$EXE_SUFFIX" "${args[@]}" 2>&1 | grep -v '^gate: core only; ' >"$d/lanes.txt"
+  if cmp -s "$OUT/explained" "$d/lanes.txt"; then say "gate: shadow lanes: tools/gate.ms picks the same lanes for the same reasons"
+  else say "gate: shadow lanes differ ($d/lanes.txt against $OUT/explained)"; fi
+}
 shadow_verdict() {
   local d="$OUT/shadow" lane sh ms differs="" n=0 known=("$KNOWN")
   [ "${GATE_SHADOW:-1}" != 0 ] && [ -x "$CAND" ] && [ ! -s "$OUT/build.new" ] && [ -f tools/gate.ms ] && [ -n "$ran" ] || return 0
@@ -3251,6 +3263,7 @@ shadow_verdict() {
   done
   if [ -z "$differs" ]; then say "gate: shadow verdict: tools/gate.ms counts the same reds in $n lane(s)"
   else say "gate: shadow verdict differs:$differs ($d/verdict.txt)"; fi
+  shadow_lanes "$d"
 }
 shadow_verdict
 say "gate: $verdict ($(printf '%s' "$ran" | sed 's/^ //; s/ /, /g')) $(fmt_secs $((SECONDS - start)))${blocked:+ · not run on this host:$blocked}"
