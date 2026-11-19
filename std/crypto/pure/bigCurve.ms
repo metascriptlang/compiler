@@ -119,10 +119,6 @@ function multiplyWith(c: BigCurve, table: Jacobian[], scalar: bigint): Jacobian 
 	return result;
 }
 
-function generatorWindow(c: BigCurve): Jacobian[] {
-	return windowOf(c, jacobianOf(c.gx, c.gy));
-}
-
 interface Affine {
 	x: bigint;
 	y: bigint;
@@ -133,6 +129,103 @@ function affineOf(c: BigCurve, a: Jacobian): Affine | null {
 	const zi = modInverse(a.z, c.p);
 	const zi2 = (zi * zi) % c.p;
 	return { x: (a.x * zi2) % c.p, y: (a.y * zi2 * zi) % c.p };
+}
+
+function addAffine(c: BigCurve, a: Jacobian, b: Affine): Jacobian {
+	const p = c.p;
+	if (a.z == 0n) return jacobianOf(b.x, b.y);
+	const z1z1 = (a.z * a.z) % p;
+	const h = fmod((b.x * z1z1) % p - a.x, p);
+	const r = fmod((((b.y * a.z) % p) * z1z1) % p - a.y, p);
+	if (h == 0n) return r == 0n ? double(c, a) : infinity();
+	const hh = (h * h) % p;
+	const hhh = (h * hh) % p;
+	const v = (a.x * hh) % p;
+	const x = fmod(r * r - hhh - 2n * v, p);
+	const y = fmod(r * (v - x) - a.y * hhh, p);
+	return { x, y, z: (a.z * h) % p };
+}
+
+const baseW: int32 = 6;
+const baseHalf: int32 = 32;
+let p256Base: Affine[] = [];
+let p384Base: Affine[] = [];
+
+function baseWindows(c: BigCurve): int32 {
+	return Math.ceil((8 * c.size) / baseW) as int32 + 1;
+}
+
+/**
+ * For every window w, the multiples [1..2^(W-1)]·2^(w·W)·G, made affine with one inversion and built on the
+ * first use per curve, so a base-point multiplication is additions only.
+ */
+function baseTable(c: BigCurve): Affine[] {
+	const cached = c.size == 48 ? p384Base : p256Base;
+	if (cached.length > 0) return cached;
+	const comp: Jacobian[] = [];
+	let base = jacobianOf(c.gx, c.gy);
+	for (let w = 0; w < baseWindows(c); w++) {
+		let acc = base;
+		for (let i = 0; i < baseHalf; i++) {
+			comp.push(acc);
+			acc = add(c, acc, base);
+		}
+		base = double(c, comp[comp.length - 1]);
+	}
+	const table = affineAll(c, comp);
+	if (c.size == 48) p384Base = table;
+	else p256Base = table;
+	return table;
+}
+
+/** Montgomery's batch inversion: every point affine for one modular inverse. */
+function affineAll(c: BigCurve, points: Jacobian[]): Affine[] {
+	const p = c.p;
+	const prefix: bigint[] = [];
+	let acc = 1n;
+	for (const q of points) {
+		prefix.push(acc);
+		acc = (acc * q.z) % p;
+	}
+	let inv = modInverse(acc, p);
+	const out: Affine[] = [];
+	for (let i = points.length - 1; i >= 0; i--) {
+		const zi = (inv * prefix[i]) % p;
+		inv = (inv * points[i].z) % p;
+		const zi2 = (zi * zi) % p;
+		out.push({ x: (points[i].x * zi2) % p, y: (((points[i].y * zi2) % p) * zi) % p });
+	}
+	return out.reverse();
+}
+
+/**
+ * k·G over the cached table with signed digits in [-31, 32]: one addition per window, a zero digit adding into a
+ * discarded accumulator, and each window's entry found by touching all 32. BigInt arithmetic keeps this from being
+ * constant-time; the fixed sequence of point operations is what the shape buys.
+ */
+function mulBase(c: BigCurve, scalar: bigint): Jacobian {
+	const table = baseTable(c);
+	const windows = baseWindows(c);
+	let n = scalar;
+	let p = infinity();
+	let f = jacobianOf(c.gx, c.gy);
+	for (let w = 0; w < windows; w++) {
+		let digit = Number(n & 63n) as int32;
+		n >>= 6n;
+		if (digit > baseHalf) {
+			digit -= 2 * baseHalf;
+			n += 1n;
+		}
+		const start = w * baseHalf;
+		const idx = (digit < 0 ? -digit : digit) - 1;
+		let sel = table[start];
+		for (let i = 1; i < baseHalf; i++) sel = i == idx ? table[start + i] : sel;
+		const neg: Affine = { x: sel.x, y: c.p - sel.y };
+		if (digit == 0) f = addAffine(c, f, table[start]);
+		else p = addAffine(c, p, digit < 0 ? neg : sel);
+	}
+	if (n != 0n) throw new Error("mulBase: the scalar does not fit the table");
+	return p;
 }
 
 function decodePoint(c: BigCurve, point: Readonly<uint8[]>): Affine | null {
@@ -172,7 +265,7 @@ export function bigPublicPoint(size: int32, d: Readonly<uint8[]>): uint8[] | nul
 	const c = bigCurve(size);
 	const scalar = bigFromBytes(d);
 	if (scalar < 1n || scalar >= c.n) return null;
-	const point = affineOf(c, multiplyWith(c, generatorWindow(c), scalar));
+	const point = affineOf(c, mulBase(c, scalar));
 	if (point == null) return null;
 	return encodePoint(c, point);
 }
@@ -223,7 +316,7 @@ export function bigSignRaw(size: int32, kind: int32, d: Readonly<uint8[]>, diges
 	if (scalar < 1n || scalar >= c.n) return null;
 	const e = digestInt(c, digest);
 	const k = nonceFor(c, kind, d, digest);
-	const point = affineOf(c, multiplyWith(c, generatorWindow(c), k));
+	const point = affineOf(c, mulBase(c, k));
 	if (point == null) return null;
 	const r = point.x % c.n;
 	const s = (modInverse(k, c.n) * ((e + r * scalar) % c.n)) % c.n;
@@ -241,7 +334,7 @@ export function bigVerifyRaw(size: int32, point: Readonly<uint8[]>, digest: Read
 	const w = modInverse(s, c.n);
 	const u1 = (digestInt(c, digest) * w) % c.n;
 	const u2 = (r * w) % c.n;
-	const sum = add(c, multiplyWith(c, generatorWindow(c), u1), multiplyWith(c, windowOf(c, jacobianOf(q.x, q.y)), u2));
+	const sum = add(c, mulBase(c, u1), multiplyWith(c, windowOf(c, jacobianOf(q.x, q.y)), u2));
 	const found = affineOf(c, sum);
 	return found != null && found.x % c.n == r;
 }
