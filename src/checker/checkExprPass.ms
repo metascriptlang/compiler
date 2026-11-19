@@ -2915,7 +2915,7 @@ function frozenObjectAgainst(ctx: CheckerContext, operand: Node, expectedType: T
 	if (target == null) return null;
 	const mark = ctx.errors.length;
 	checkExpr(ctx, operand, target);
-	const shape = reportedErrorSince(ctx, mark) || isUnionObjectContext(target) ? null : ownLiteralShape(operand, true);
+	const shape = reportedErrorSince(ctx, mark) ? null : ownLiteralShape(operand, true);
 	if (shape != null) {
 		clearCheckerState(operand);
 		checkExpr(ctx, operand, shape);
@@ -3020,7 +3020,8 @@ function checkSatisfiesExpr(ctx: CheckerContext, node: Node): void {
 		checkExpr(ctx, node, literalShape);
 	}
 	const own = node.nodeType;
-	if (resolved && literalShape == null && !reportedErrorSince(ctx, operandMark) && own != null && !isUnresolvedType(own) && own.kind != TypeKind.Error && !isAssignable(own, createReadonlyView(target))) {
+	const held = own != null && isMaybeType(target) && target.typeReturn != null && !isMaybeType(own) && own.kind != TypeKind.Null ? target.typeReturn : target;
+	if (resolved && literalShape == null && !reportedErrorSince(ctx, operandMark) && own != null && !isUnresolvedType(own) && own.kind != TypeKind.Error && !isAssignable(own, createReadonlyView(held))) {
 		addError(ctx, "Type '" + typeDisplayName(own) + "' does not satisfy the expected type '" + typeDisplayName(target) + "'", node.location.line, node.location.column);
 	}
 }
