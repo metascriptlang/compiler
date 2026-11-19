@@ -17,7 +17,7 @@ import { taHashString, transAmHashNode } from "./transam/hash";
 import { KeyedOp } from "../codegen/c/types";
 import { ContractClaim } from "../analyzer/writeEffects";
 import { sameType } from "../checker/compat";
-import { symbolKey } from "../checker/symbol";
+import { hasSymbolKey, symbolKey } from "../checker/symbol";
 
 export enum BuildStatus {
 	Built,
@@ -280,6 +280,12 @@ function instanceFingerprint(session: BuildSession, node: Node): string {
 	const fingerprint = identity + "#" + String(foldTypes(session, node, transAmHashNode(node)));
 	session.instanceFingerprints.set(node, fingerprint);
 	return fingerprint;
+}
+
+// False for an instance of a generic local to its module, which no other module can name: its fingerprint has no content key.
+export function instanceIsKeyable(node: Node): boolean {
+	const sym = node.resolvedSym;
+	return sym == null || sym.instantiatedFrom == null || hasSymbolKey(sym.instantiatedFrom);
 }
 
 export function instancesFingerprint(session: BuildSession, instances: Node[] | null): string {

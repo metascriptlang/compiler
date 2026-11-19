@@ -82,7 +82,7 @@ import { ResolverConfig, createDefaultConfig, Backend } from "../module/resolver
 import { readLockfile, entryName } from "./package/lockfile";
 import { SourceKind } from "./package/version";
 import { registrySrcPath, gitSrcPath, cacheRoot } from "./package/cache";
-import { BuildSession, BuildStatus, DirectiveHit, LowerClaims, createBuildSession, startSessionBuild, instancesFingerprint, hcrTypeLayouts, sameClaims } from "./buildSession";
+import { BuildSession, BuildStatus, DirectiveHit, LowerClaims, createBuildSession, startSessionBuild, instancesFingerprint, instanceIsKeyable, hcrTypeLayouts, sameClaims } from "./buildSession";
 import { dbLower, dbStoreLowered } from "./transam/index";
 import { cloneNodeKeepSem } from "../monomorphize/clone";
 import { DepsSection, defaultDepsSection, loadBuildConfig, targetMemoryMode } from "./buildConfig";
@@ -857,13 +857,9 @@ function closureSourceText(graph: ModuleGraph, closure: HashSet<string>): string
 }
 
 function oracleInstances(session: BuildSession, instances: Node[] | undefined | null): string {
-	try {
-		return instancesFingerprint(session, instances ?? null);
-	} catch (e) {
-		let joined = "unkeyed:";
-		if (instances != null) for (const node of instances) joined = joined + lowerTreeDigest(node) + ";";
-		return joined;
-	}
+	const routed = instances ?? null;
+	if (routed == null || routed.every(instanceIsKeyable)) return instancesFingerprint(session, routed);
+	return "unkeyed:" + routed.map(lowerTreeDigest).join(";");
 }
 
 function loweredConfigText(opts: CliOptions): string {
