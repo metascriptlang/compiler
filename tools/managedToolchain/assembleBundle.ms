@@ -42,7 +42,6 @@ function main(): int32 {
 	const contract = packaged.value.contract;
 	console.log("assembled " + contract.host + " bundle " + contract.version +
 		" identity " + contract.identity + " files=" + String(contract.files) +
-		" targetRuntimeDirectories=" + packaged.value.targetRuntimeDirectories.join(",") +
 		" into " + packaged.value.output);
 	return 0;
 }

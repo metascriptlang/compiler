@@ -27,26 +27,6 @@ const CONTRACT: string[] = ["HOST", "VERSION", "FILES.sha256", "IDENTITY"];
 export struct AssembledBundle {
 	output: string;
 	contract: EngineContract;
-	targetRuntimeDirectories: string[];
-}
-
-// The -target triples the runtime's top-level configs name for Linux, the spelling clang
-// looks up its per-target runtime directory by.
-export function linuxConfigTriples(configTexts: string[]): string[] {
-	const triples: string[] = [];
-	for (const text of configTexts) {
-		for (const line of text.split("\n")) {
-			const words = line.trim().split(" ");
-			if (words.length != 2 || (words[0] != "-target" && words[0] != "--target")) {
-				continue;
-			}
-			if (words[1].indexOf("-linux") > 0 && !triples.includes(words[1])) {
-				triples.push(words[1]);
-			}
-		}
-	}
-	triples.sort();
-	return triples;
 }
 
 export function copyBundleTree(
@@ -91,31 +71,6 @@ function readJson(path: string): Result<JsonValue, string> {
 	if (!parsed.ok) { return Result.err(path + ": " + parsed.error); }
 	if (parsed.value.kind != JsonKind.Object) { return Result.err(path + " is not an object"); }
 	return Result.ok(parsed.value);
-}
-
-function addTargetRuntimeDirectories(
-	partial: string, host: string, major: string,
-): Result<string[], string> {
-	if (!host.endsWith("-linux")) { return Result.ok([]); }
-	const texts: string[] = [];
-	const runtime = join(partial, "runtime");
-	const names = readDirNames(runtime);
-	if (!names.ok) { return Result.err(names.error.message); }
-	for (const name of names.value) {
-		if (name.endsWith(".cfg") && isFile(join(runtime, name))) {
-			texts.push(try readUtf8File(join(runtime, name)));
-		}
-	}
-	const libraries = "lib/clang/" + major + "/lib/";
-	const engineTriple = host.slice(0, host.indexOf("-")) + "-unknown-linux-gnu";
-	const made: string[] = [];
-	for (const triple of linuxConfigTriples(texts)) {
-		if (triple == engineTriple) { continue; }
-		const directory = libraries + triple;
-		try copyBundleTree(join(partial, libraries + engineTriple), join(partial, directory), "", []);
-		made.push(directory);
-	}
-	return Result.ok(made);
 }
 
 function firstDiffering(source: string, target: string, rel: string): Result<string, string> {
@@ -190,8 +145,7 @@ function orderRuntimeLibraries(partial: string): Result<void, string> {
 
 function writeReceipt(
 	partial: string, runtimeBundle: string, engineIdentity: string,
-	runtimeIdentity: string, host: string, version: string, directories: string[],
-	overlayEntries: string[],
+	runtimeIdentity: string, host: string, version: string, overlayEntries: string[],
 ): Result<void, string> {
 	const receipt = runtimeBundle == "" ?
 		jsonObject(["kind", "redistributionCertified"],
@@ -218,7 +172,6 @@ function writeReceipt(
 	if (overlayEntries.length > 0) {
 		setDynamicField(receipt, "overlays", jsonArrayOfStrings(overlayEntries));
 	}
-	setDynamicField(receipt, "targetRuntimeDirectories", jsonArrayOfStrings(directories));
 	return writeEngineText(join(partial, RECEIPT),
 		asciiEngineJson(stringifyPretty(receipt, 2)) + "\n");
 }
@@ -238,16 +191,11 @@ function stage(
 	}
 	const host = engineContract.host;
 	const version = engineContract.version;
-	const directories = try addTargetRuntimeDirectories(partial, host,
-		version.split(".")[0]);
 	const overlayEntries = try addOverlays(partial, overlays);
 	try writeReceipt(partial, runtimeBundle, engineContract.identity,
-		runtimeIdentity, host, version, directories, overlayEntries);
+		runtimeIdentity, host, version, overlayEntries);
 	try writeEngineContract(partial, host, version);
-	return Result.ok({
-		output: "", contract: try verifyEngineContract(partial),
-		targetRuntimeDirectories: directories,
-	});
+	return Result.ok({ output: "", contract: try verifyEngineContract(partial) });
 }
 
 export function assembleBundle(

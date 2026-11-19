@@ -6,7 +6,7 @@ import { readStoredSiblingName } from "./nativeAlias";
 import { samePhysicalFile } from "./nativePath";
 import { writeEngineContract } from "./engineFiles";
 import { engineHostKey } from "./sourceEnginePackage";
-import { assembleBundle, caseTwins, linuxConfigTriples } from "./bundleAssembly";
+import { assembleBundle, caseTwins } from "./bundleAssembly";
 
 let cases: int32 = 0;
 
@@ -34,21 +34,11 @@ function sealed(root: string, host: string, version: string): void {
 	if (!done.ok) { throw new Error(done.error); }
 }
 
-function pureCases(): void {
-	const triples = linuxConfigTriples([
-		"-target x86_64-unknown-linux5.10.0-gnu2.31.0\n-Xclang -target-cpu\n",
-		"--target=aarch64-macos\n-target aarch64-apple-macos11.0\n",
-		"-target x86_64-unknown-linux5.10.0-gnu2.31.0\n",
-	]);
-	expect(triples.join(",") == "x86_64-unknown-linux5.10.0-gnu2.31.0",
-		"each Linux -target triple once, other targets ignored");
-}
-
 function engine(dir: string, host: string, version: string): string {
 	const root = join(dir, "engine");
 	written(join(root, "bin/llvm"), "engine");
 	if (!symlink("llvm", join(root, "bin/clang")).ok) { throw new Error("symlink"); }
-	written(join(root, "lib/clang/1/lib/x86_64-unknown-linux-gnu/libclang_rt.builtins.a"), "rt");
+	written(join(root, "lib/clang/1/include/stddef.h"), "headers");
 	written(join(root, "notices/provenance.json"), "{}\n");
 	sealed(root, host, version);
 	return root;
@@ -77,7 +67,7 @@ function assemblyCases(dir: string, host: string): void {
 	const output = join(dir, "bundle");
 	const assembled = assembleBundle(fresh, old, output);
 	if (!assembled.ok) { throw new Error("assembly refused: " + assembled.error); }
-	expect(isFile(join(output, "lib/clang/1/lib/x86_64-unknown-linux-gnu/libclang_rt.builtins.a")) &&
+	expect(isFile(join(output, "lib/clang/1/include/stddef.h")) &&
 		!exists(join(output, "lib/clang/1/lib/linux")), "the engine replaces the old engine whole");
 	const libc = readStoredSiblingName(join(output, "runtime/x86_64-linux-gnu.2.31/libc.so"));
 	expect(libc.ok && libc.value == "libc.so.6", "runtime aliases stay sibling links");
@@ -89,10 +79,8 @@ function assemblyCases(dir: string, host: string): void {
 	expect(text.ok && text.value.contains("runtime/notices/r.json") &&
 		text.value.contains("\"runtimeBundleIdentity\""),
 		"the receipt keeps the runtime's receipts and names the runtime bundle");
-	const linux = host.endsWith("-linux");
-	expect(linux == isFile(join(output,
-		"lib/clang/1/lib/x86_64-unknown-linux5.10.0-gnu2.31.0/libclang_rt.builtins.a")),
-		"a Linux bundle copies the engine's runtime libraries under each config triple");
+	expect(!exists(join(output, "lib/clang/1/lib/x86_64-unknown-linux5.10.0-gnu2.31.0")),
+		"a config's triple gets no runtime directory of the engine's: its overlay brings its own");
 	expect(assembled.value.contract.host == host, "the contract is the host's");
 	expectRefusal(assembleBundle(fresh, old, output), "exists", "an existing output");
 	const stale = join(dir, "stale");
@@ -199,7 +187,6 @@ function storedOnceCases(dir: string, host: string): void {
 }
 
 function run(): void {
-	pureCases();
 	const host = engineHostKey(platform, arch);
 	if (host.ok) {
 		const token = randomUUIDSync();
