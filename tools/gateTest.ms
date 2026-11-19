@@ -1,7 +1,8 @@
 import { argv, cwd, envPairs, execFileCapture, exit } from "std/process";
 import { ensureDir, exists, isFile, readDirNames, readFile, removeAll, writeFile } from "std/fs";
-import { laneLog, partName, testJobs, testNode, toolsNodes } from "./gate/lanes";
+import { blindToTiers, compilerPath, laneLog, partName, testJobs, testNode, tierCompiles, toolsNodes } from "./gate/lanes";
 import { capJobs, freeCores, idleBetween, ramRoom, shareOfCores, TEST_JOB_KB } from "./gate/host";
+import { scopeKnown } from "./gate/verdict";
 import { busy, digestOf, green, keptFrom, logEnded, opened, resumeKey, ResumeFacts } from "./gate/resume";
 
 interface CaseResult {
@@ -286,6 +287,20 @@ record("--lanes and a name that is no lane or no program end the same way in bot
 		"|the same lines, and no build lane: gate: unknown lane 'nope' in --with|exit 2|the same lines, and no build lane: gate: --programs names 'gamma', which is not a corpus program|exit 2",
 	[picks(["--lanes", "tsan"], ["--lanes=tsan"]), picks(["--with", "nope"], ["--with=nope"]), picks(["--programs", "gamma"], ["--programs=gamma"])].join("|"));
 
+function drives(words: string[]): string {
+	const bySh = inPicked("bash", [gateSh, "--dry-run"].concat(words));
+	const byMs = inPicked(tool, ["run", "--dry-run"].concat(words));
+	return bySh == byMs ? "the same lines" : `gate.sh: ${bySh} · gate.ms: ${byMs}`;
+}
+record("gate run takes the words of tools/gate.sh, and with --dry-run prints its lines and runs nothing",
+	"the same lines|the same lines|the same lines|the same lines|the same lines",
+	[drives(["--base", "HEAD"]), drives(["--with", "cache,tsan", "--base", "HEAD"]), drives(["--programs", "beta", "--base", "HEAD"]), drives(["--lanes", "build,lsp"]), drives(["--release"])].join("|"));
+const refusedRecord = inPicked(tool, ["run", "--record"]);
+const refusedWord = inPicked(tool, ["run", "--frobnicate"]);
+record("gate run refuses by name what it does not drive, and a word it does not know",
+	"gate: tools/gate.ms does not record known reds; --record runs through tools/gate.sh|exit 2 after usage: exit 2",
+	`${refusedRecord.substring(refusedRecord.indexOf("gate: tools/gate.ms"))} after ${refusedWord.startsWith("usage: gate run ") ? "usage: " : refusedWord}${refusedWord.substring(refusedWord.lastIndexOf("|") + 1)}`);
+
 const heldRow = `"old [c]":{"since":"a","note":"n"}`;
 inPicked("bash", ["-c", `mkdir -p src/test && echo '{"corpus":{${heldRow}}}' >src/test/known-red.json && git add -A && ` + commit + ` -m known && echo w >src/lexer/c.ms && echo '{"corpus":{${heldRow},"new [c]":{"since":"b","note":"n"}}}' >src/test/known-red.json`]);
 const refused = picks(["--base", "HEAD"], ["--base=HEAD"]);
@@ -441,7 +456,39 @@ record("the record of a gate stopped by a busy host is keyed, kept and dropped a
 	"13 rows|the same rows|kept [build suite]",
 	`${resumeBySh.length - 1} rows|${firstDifference(resumeBySh, resumeByMs().concat([""]))}|${resumeBySh.length > 7 ? resumeBySh[7] : ""}`);
 
-for (const module of ["select", "known", "jobs", "lanes", "host", "resume"]) {
+const scoped = `${root}/scoped`;
+const knownRows = ["a [c]", "a [raiser]", "b [c]", "b [js] late", "weird]x[raiser] y", "src/test/c/x.ms > t", "src/test/c/index.ms > i", "src/test/js/index.ms > u", "src/test/helpers.ms > v", "src/test/helpers.msx > w"];
+put(`${scoped}/rows`, knownRows.join("\n") + "\n");
+put(`${scoped}/kept/tier/keep`, "src/test/c/index.ms\nsrc/test/helpers.ms\n");
+const scopes = [["corpus", "", "0", "none"], ["corpus", "a", "1", "none"], ["san", "b,a", "0", "none"], ["tests", "", "0", "kept"], ["tests", "", "0", "none"], ["suite", "", "0", "kept"]];
+const scopedBySh = shFunctions(["scope_known"], scopes.map((c: string[]): string => `only_csv='${c[1]}' raiser_on=${c[2]} OUT=${scoped}/${c[3]}; echo "${c[0]}:"; scope_known ${c[0]} <${scoped}/rows`).join("; "));
+const scopedByMs: string[] = [];
+for (const c of scopes) {
+	scopedByMs.push(`${c[0]}:`);
+	const kept = scopeKnown(c[0], knownRows, { only: c[1] == "" ? [] : c[1].split(","), tiers: c[3] == "kept" ? ["src/test/c/index.ms", "src/test/helpers.ms"] : null, raiser: c[2] == "1" });
+	for (const row of kept) scopedByMs.push(row);
+}
+record("known rows are held to what a lane ran as tools/gate.sh holds them",
+	"more than 20 rows|the same rows", `${scopedBySh.length > 20 ? "more than 20" : `${scopedBySh.length}`} rows|${firstDifference(scopedBySh, scopedByMs.concat([""]))}`);
+
+const tierEdges = ["src/compiler/cc.ms", "src/compiler/ccx.ms", "src/compiler/deep/cc.ms", "src/raiser/a.ms", "src/codegen/raiser/a.ms", "src/codegen/raiserx/a.ms", "src/transform/raiserLowering.ms", "src/transform/raiserLowering.msx",
+	"src/test/corpus/", "src/test/corpus/run.ms", "src/test/corpus/programs/p/main.ms", "std/a.ms", "stdx/a.ms", "vendor/x/y.c", "runtime/a.h", "src/test/c/a.ms", "src/tests/a.ms", "src/a.ms", "srcs/a.ms", "tools/src/a.ms"];
+const everyPath = readFile(`${root}/paths`);
+const tierPaths = (everyPath.ok ? everyPath.value : "").split("\n").filter((path: string): boolean => path != "").concat(tierEdges);
+put(`${root}/tier.paths`, tierPaths.join("\n") + "\n");
+const blindBySh = shFunctions(["SELECT_BLIND", "compiler_changed"],
+	`grep -E "$SELECT_BLIND" <${root}/tier.paths | sed 's/^/blind /'; while read -r p; do printf '%s\\n' "$p" | compiler_changed && echo "compiler $p"; done <<'PATHS'\n${tierEdges.join("\n")}\nPATHS\ntrue`);
+const blindByMs = tierPaths.filter(blindToTiers).map((path: string): string => `blind ${path}`).concat(tierEdges.filter(compilerPath).map((path: string): string => `compiler ${path}`));
+record("the paths that stop tier selection are those tools/gate.sh stops on",
+	"more than 500 rows|the same rows", `${blindBySh.length > 500 ? "more than 500" : `${blindBySh.length}`} rows|${firstDifference(blindBySh, blindByMs.concat([""]))}`);
+
+put(`${root}/tier/deps`, `${root}/top/src/a.ms\n${root}/top/std/b.ms\n`);
+const touches = [["src/a.ms"], ["x", "std/b.ms"], ["src/a.msx"], ["a.ms"], [""]];
+const touchedBySh = shFunctions(["tier_touched"], touches.map((t: string[]): string => `printf '%s\\n' ${t.map((path: string): string => `'${path}'`).join(" ")} | tier_touched ${root}/tier/deps ${root}/top && echo yes || echo no`).join("; "));
+record("a tier is kept when it compiles a changed path, as tools/gate.sh keeps it",
+	"5 rows|the same rows", `${touchedBySh.length - 1} rows|${firstDifference(touchedBySh, touches.map((t: string[]): string => tierCompiles(`${root}/top/src/a.ms\n${root}/top/std/b.ms\n`, `${root}/top`, t) ? "yes" : "no").concat([""]))}`);
+
+for (const module of ["select", "known", "jobs", "lanes", "host", "resume", "verdict"]) {
 	const inline = execFileCapture(compiler, ["test", `tools/gate/${module}.ms`, "--tests-in-dir"], cwd());
 	record(`the tests inside tools/gate/${module}.ms pass`, "passed", inline.ok ? "passed" : `${inline.error.output}${inline.error.errorOutput}`.trim());
 }
