@@ -8,9 +8,6 @@
 
 import { Buffer } from "std/core/buffer";
 import { ByteInput } from "std/core/buffer/bytes";
-when (!nodejs) {
-	import { bytesOf } from "./pure/bytes";
-}
 import { CryptoError, hashFailed, hmacFailed, keyDerivationFailed } from "./errors";
 import { HashAlgorithm, digestSync, hmacSync } from "./pure/coreNative";
 import { pbkdf2Sync, hkdfSync, pbkdf2Refusal, hkdfRefusal } from "./pure/kdfNative";
@@ -34,24 +31,24 @@ async function msWcRun(job) {
 	}
 }
 function msWcDigest(name, data) {
-	return msWcRun((s) => s.digest(name, Uint8Array.from(data)));
+	return msWcRun((s) => s.digest(name, data));
 }
 function msWcHmac(name, key, data) {
 	return msWcRun(async (s) => {
-		const k = await s.importKey("raw", Uint8Array.from(key), { name: "HMAC", hash: name }, false, ["sign"]);
-		return s.sign("HMAC", k, Uint8Array.from(data));
+		const k = await s.importKey("raw", key, { name: "HMAC", hash: name }, false, ["sign"]);
+		return s.sign("HMAC", k, data);
 	});
 }
 function msWcPbkdf2(name, password, salt, iterations, length) {
 	return msWcRun(async (s) => {
-		const k = await s.importKey("raw", Uint8Array.from(password), "PBKDF2", false, ["deriveBits"]);
-		return s.deriveBits({ name: "PBKDF2", hash: name, salt: Uint8Array.from(salt), iterations }, k, length * 8);
+		const k = await s.importKey("raw", password, "PBKDF2", false, ["deriveBits"]);
+		return s.deriveBits({ name: "PBKDF2", hash: name, salt, iterations }, k, length * 8);
 	});
 }
 function msWcHkdf(name, ikm, salt, info, length) {
 	return msWcRun(async (s) => {
-		const k = await s.importKey("raw", Uint8Array.from(ikm), "HKDF", false, ["deriveBits"]);
-		return s.deriveBits({ name: "HKDF", hash: name, salt: Uint8Array.from(salt), info: Uint8Array.from(info) }, k, length * 8);
+		const k = await s.importKey("raw", ikm, "HKDF", false, ["deriveBits"]);
+		return s.deriveBits({ name: "HKDF", hash: name, salt, info }, k, length * 8);
 	});
 }`);
 
@@ -61,10 +58,16 @@ interface Settled {
 }
 
 extern function wcHasSubtle(): boolean from "msWcHasSubtle()";
-extern function wcDigest(name: string, data: Readonly<uint8[]>): Promise<Settled> from "msWcDigest(#, #)";
-extern function wcHmac(name: string, key: Readonly<uint8[]>, data: Readonly<uint8[]>): Promise<Settled> from "msWcHmac(#, #, #)";
-extern function wcPbkdf2(name: string, password: Readonly<uint8[]>, salt: Readonly<uint8[]>, iterations: number, length: number): Promise<Settled> from "msWcPbkdf2(#, #, #, #, #)";
-extern function wcHkdf(name: string, ikm: Readonly<uint8[]>, salt: Readonly<uint8[]>, info: Readonly<uint8[]>, length: number): Promise<Settled> from "msWcHkdf(#, #, #, #, #)";
+extern function wcDigest(name: string, data: Uint8Array): Promise<Settled> from "msWcDigest(#, #)";
+extern function wcHmac(name: string, key: Uint8Array, data: Uint8Array): Promise<Settled> from "msWcHmac(#, #, #)";
+extern function wcPbkdf2(name: string, password: Uint8Array, salt: Uint8Array, iterations: number, length: number): Promise<Settled> from "msWcPbkdf2(#, #, #, #, #)";
+extern function wcHkdf(name: string, ikm: Uint8Array, salt: Uint8Array, info: Uint8Array, length: number): Promise<Settled> from "msWcHkdf(#, #, #, #, #)";
+extern function copyOfSpan(data: Readonly<Span<uint8>>): Uint8Array from "(s => ArrayBuffer.isView(s.base) ? new Uint8Array(s.base.subarray(s.off, s.off + s.len)) : Uint8Array.from(s.off === 0 && s.len === s.base.length ? s.base : s.base.slice(s.off, s.off + s.len)))(#)";
+
+/** The caller's bytes copied once at the call, because WebCrypto reads some of them only after an await. */
+function snapshot<D extends ByteInput>(data: D): Uint8Array {
+	return copyOfSpan(typeof data == "string" ? data.asBytes() : data);
+}
 
 /** The WebCrypto name of a hash `crypto.subtle` runs here, or "" when the port runs it. */
 function subtleName(algorithm: string): string {
@@ -82,11 +85,11 @@ export function digest<D extends ByteInput>(algorithm: HashAlgorithm, data: D): 
 	} else {
 		const name = subtleName(algorithm);
 		if (name == "") return Promise.resolve(digestSync(algorithm, data));
-		return digestOwned(name, algorithm, bytesOf(data));
+		return digestOwned(name, algorithm, snapshot(data));
 	}
 }
 
-async function digestOwned(name: string, algorithm: HashAlgorithm, data: uint8[]): Promise<Result<Buffer, CryptoError>> {
+async function digestOwned(name: string, algorithm: HashAlgorithm, data: Uint8Array): Promise<Result<Buffer, CryptoError>> {
 	const done = await wcDigest(name, data);
 	if (done.error != "") return Result.err(hashFailed(algorithm, done.error));
 	return Result.ok(new Buffer(done.value));
@@ -104,11 +107,11 @@ export function hmac<K extends ByteInput, D extends ByteInput>(algorithm: HashAl
 	} else {
 		const name = subtleName(algorithm);
 		if (name == "") return Promise.resolve(hmacSync(algorithm, key, data));
-		return hmacOwned(name, algorithm, bytesOf(key), bytesOf(data));
+		return hmacOwned(name, algorithm, snapshot(key), snapshot(data));
 	}
 }
 
-async function hmacOwned(name: string, algorithm: HashAlgorithm, key: uint8[], data: uint8[]): Promise<Result<Buffer, CryptoError>> {
+async function hmacOwned(name: string, algorithm: HashAlgorithm, key: Uint8Array, data: Uint8Array): Promise<Result<Buffer, CryptoError>> {
 	// WebCrypto refuses an empty HMAC key, which HMAC itself allows.
 	if (key.length == 0) return hmacSync(algorithm, key, data);
 	const done = await wcHmac(name, key, data);
@@ -122,11 +125,11 @@ export function pbkdf2<P extends ByteInput, S extends ByteInput>(password: P, sa
 	} else {
 		const name = subtleName(digest);
 		if (name == "") return Promise.resolve(pbkdf2Sync(password, salt, iterations, keyLength, digest));
-		return pbkdf2Owned(name, bytesOf(password), bytesOf(salt), iterations, keyLength, digest);
+		return pbkdf2Owned(name, snapshot(password), snapshot(salt), iterations, keyLength, digest);
 	}
 }
 
-async function pbkdf2Owned(name: string, password: uint8[], salt: uint8[], iterations: int32, keyLength: int32, digest: HashAlgorithm): Promise<Result<Buffer, CryptoError>> {
+async function pbkdf2Owned(name: string, password: Uint8Array, salt: Uint8Array, iterations: int32, keyLength: int32, digest: HashAlgorithm): Promise<Result<Buffer, CryptoError>> {
 	const refusal = pbkdf2Refusal(iterations, keyLength, digest);
 	if (refusal != null) return Result.err(refusal);
 	const done = await wcPbkdf2(name, password, salt, iterations, keyLength);
@@ -140,11 +143,11 @@ export function hkdf<I extends ByteInput, S extends ByteInput, N extends ByteInp
 	} else {
 		const name = subtleName(algorithm);
 		if (name == "") return Promise.resolve(hkdfSync(algorithm, ikm, salt, info, length));
-		return hkdfOwned(name, algorithm, bytesOf(ikm), bytesOf(salt), bytesOf(info), length);
+		return hkdfOwned(name, algorithm, snapshot(ikm), snapshot(salt), snapshot(info), length);
 	}
 }
 
-async function hkdfOwned(name: string, algorithm: HashAlgorithm, ikm: uint8[], salt: uint8[], info: uint8[], length: int32): Promise<Result<Buffer, CryptoError>> {
+async function hkdfOwned(name: string, algorithm: HashAlgorithm, ikm: Uint8Array, salt: Uint8Array, info: Uint8Array, length: int32): Promise<Result<Buffer, CryptoError>> {
 	// WebCrypto refuses empty HKDF input keying material, which RFC 5869 allows.
 	if (ikm.length == 0) return hkdfSync(algorithm, ikm, salt, info, length);
 	const refusal = hkdfRefusal(algorithm, length);
