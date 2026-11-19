@@ -370,12 +370,11 @@ function acceptsThreadLocal(ctx: CheckerContext, dd: DecoratedDeclData): boolean
 
 function threadLocalMisuse(md: MacroInvocationData, decorated: Node): string {
 	if (md.macroArgs.length > 0) return "@threadLocal takes no arguments";
-	if (decorated.kind == NodeKind.ExportDecl) return "a @threadLocal variable stays inside its module: export a function that reads or writes it";
-	if (decorated.kind != NodeKind.VariableDecl) return "@threadLocal applies to a module-level let";
-	const d = decorated.data as VariableDeclData;
+	const decl = declOfStatement(decorated);
+	if (decl.kind != NodeKind.VariableDecl) return "@threadLocal applies to a module-level let";
+	const d = decl.data as VariableDeclData;
 	if (d.declKind != DeclKind.Let) return "@threadLocal applies to a module-level let: every thread writes its own copy";
 	if (d.initializer != null) return `a @threadLocal variable takes no initializer: it would run on the main thread only, and '${d.declName}' starts at zero on every thread`;
-	if (definedValue(getParserDefines(), "backend") == "js") return "@threadLocal needs the C target: the JS target runs every task on one thread, so the same program would read another value there; declare it in a .cms file or inside `when (c) { … }`";
 	return "";
 }
 
