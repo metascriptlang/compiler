@@ -1,4 +1,4 @@
-import { env, envPairs, execFileCapture, platform } from "std/process";
+import { env, envPairs, execFileCapture, pid, platform } from "std/process";
 import { appendFile, chmod, copyFile, ensureDir, fileSize, isDir, isExecutable, isFile, readDirNames, readFile, remove, removeAll, rename, writeFile } from "std/fs";
 import { cpuCount } from "std/os";
 import { Choice, PHASES } from "./select";
@@ -8,6 +8,7 @@ import { capJobs, freeCores, idleBetween, idleOfTop, ramRoom, shareOfCores, TEST
 import { busy, green, keptFrom, logEnded, opened, resumeKey, ResumeFacts } from "./resume";
 import { addLog, freshOf, judge, Judged, Lane, plain, readKnown, rerunLanes, rerunReds, rerunSubjects, rerunsWholeLane, Scope, summary } from "./verdict";
 import { formatKnown, heldRows, unnotedRows } from "./known";
+import { acquire, liveGates as liveGatesIn, release } from "./queue";
 
 export interface Asked {
 	base: string;
@@ -24,6 +25,7 @@ interface Called {
 }
 
 let stopCode: number = -1;
+let queuedIn: string = "";
 
 function call(program: string, args: string[], dir: string): Called {
 	const r = execFileCapture(program, args, dir);
@@ -157,15 +159,24 @@ function hostCores(): number {
 	return Math.max(1, cpuCount());
 }
 
+function alive(id: string): boolean {
+	return call("sh", ["-c", `kill -0 ${id} 2>/dev/null`], "").code == 0;
+}
+
 function liveGates(home: string): number {
-	const names = readDirNames(`${home}/.metascript/gates`);
-	let holders: number = 0;
-	for (const name of names.ok ? names.value : []) {
-		if (name.startsWith(".") || call("sh", ["-c", `kill -0 ${name} 2>/dev/null`], "").code != 0) continue;
-		const row = read(`${home}/.metascript/gates/${name}`) ?? "";
-		if (row == "" || row.split(" ")[1] == "hold") holders += 1;
+	const live = liveGatesIn(`${home}/.metascript/gates`, `${pid}`, alive);
+	if (!live.ok) die(live.error);
+	else return live.value;
+}
+
+function slowStarts(count: number): number {
+	let slow: number = 0;
+	for (let i = 0; i < count; i++) {
+		const since = performance.now();
+		call("/usr/bin/true", [], "");
+		if (performance.now() - since > 500) slow += 1;
 	}
-	return Math.max(1, holders);
+	return slow;
 }
 
 function freeNow(): string {
@@ -218,11 +229,14 @@ interface Running {
 
 export function drive(top: string, asked: Asked, choice: Choice): number {
 	stopCode = -1;
+	queuedIn = "";
 	try {
 		return driven(top, asked, choice);
 	} catch (e) {
 		if (stopCode < 0) throw e;
 		return stopCode;
+	} finally {
+		if (queuedIn != "") release(queuedIn, `${pid}`);
 	}
 }
 
@@ -273,9 +287,22 @@ function driven(top: string, asked: Asked, choice: Choice): number {
 	removeAll(`${out}/emit`);
 	remove(`${out}/stale`);
 	remove(`${out}/known-red.pruned.json`);
-	if (env.get("GATE_QUEUE") != "0" && lanes.join(" ") != "tools") die("tools/gate.ms does not wait behind this machine's other gates yet: run it with GATE_QUEUE=0, or run tools/gate.sh");
 
 	const started = performance.now();
+	if (lanes.join(" ") != "tools") {
+		if (env.get("GATE_QUEUE") != "0") {
+			queuedIn = `${home}/.metascript/gates`;
+			const queued = acquire(queuedIn, `${pid}`, tree, {
+				alive, say,
+				pause: (): void => { call("sleep", ["2"], ""); },
+				seconds: (): number => Math.floor(performance.now() / 1000),
+			});
+			if (!queued.ok) die(queued.error);
+			else waited += queued.value;
+		}
+		const slow = slowStarts(20);
+		if (slow >= 5) say(`gate: WARNING this host is stalling on process start (${slow} of 20 took over 0.5 s); every lane will run several times slower until a reboot clears it`);
+	}
 	let slots: number = 1;
 	const share = (): void => {
 		const given = env.get("GATE_PAR");
