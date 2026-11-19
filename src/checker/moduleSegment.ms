@@ -1,7 +1,7 @@
 import { ModuleGraph, findModule } from "../module/graph";
 import { hashContent } from "../utils/contentHash";
 import { MapEntry, createMapProvider, loadModuleGraph } from "../module/loader";
-import { escapeP, startRow, closeOver, emitObjectRows, readObjectRow, linkTypesAndSymbols, linkNodes, HomeTable, DefinedNames, ownedSymCount, definedNames, homeDefined, homeSymbols, forgetDefined } from "./rowCodec";
+import { escapeP, joinCsv, startRow, closeOver, emitObjectRows, readObjectRow, linkTypesAndSymbols, linkNodes, HomeTable, DefinedNames, ownedSymCount, definedNames, homeDefined, homeSymbols, forgetDefined } from "./rowCodec";
 import {
 	UnitOut, UnitIn, StdUnitInput, StdUnitModule,
 	fail, begin, end, putInt, putBool, putText, putTexts, putIntList, putSym, putType, putTypes, putNode, addExt, extRef, identRef,
@@ -38,6 +38,7 @@ export class SegmentGroups {
 
 class GroupWalk {
 	graph: ModuleGraph;
+	promotedBefore: HashMap<string, string[]> = new HashMap<string, string[]>();
 	order: HashMap<string, int32> = new HashMap<string, int32>();
 	low: HashMap<string, int32> = new HashMap<string, int32>();
 	open: string[] = [];
@@ -46,17 +47,26 @@ class GroupWalk {
 
 	constructor(graph: ModuleGraph) {
 		this.graph = graph;
+		let promoted: string[] = [];
+		for (const path of graph.loadOrder) {
+			if (promoted.length > 0) this.promotedBefore.set(path, promoted);
+			if (findModule(graph, path)?.extraPrelude == true) {
+				promoted = [...promoted, path];
+			}
+		}
 	}
 }
 
-function importedPaths(graph: ModuleGraph, path: string): string[] {
-	const mod = findModule(graph, path);
+function importedPaths(walk: GroupWalk, path: string): string[] {
 	const out: string[] = [];
+	const mod = findModule(walk.graph, path);
 	if (mod == null) return out;
 	for (const entry of mod.imports) {
 		const target = entry.sourcePath;
-		if (target != "" && findModule(graph, target) != null) out.push(target);
+		if (target != "" && findModule(walk.graph, target) != null) out.push(target);
 	}
+	const globals = walk.promotedBefore.get(path);
+	if (globals != null) for (const target of globals) out.push(target);
 	return out;
 }
 
@@ -66,7 +76,7 @@ function visit(walk: GroupWalk, path: string): void {
 	walk.low.set(path, index);
 	walk.open.push(path);
 	walk.isOpen.add(path);
-	for (const target of importedPaths(walk.graph, path)) {
+	for (const target of importedPaths(walk, path)) {
 		if (!walk.order.has(target)) {
 			visit(walk, target);
 			walk.low.set(path, Math.min(walk.low.get(path)!, walk.low.get(target)!));
@@ -94,7 +104,7 @@ function inLoadOrder(graph: ModuleGraph, group: string[]): string[] {
 }
 
 function groupKey(
-	graph: ModuleGraph,
+	walk: GroupWalk,
 	baseKey: string,
 	group: string[],
 	out: SegmentGroups,
@@ -103,14 +113,18 @@ function groupKey(
 	const parts: string[] = [baseKey];
 	const below: int32[] = [];
 	for (const path of [...group].sort()) {
-		const mod = findModule(graph, path)!;
+		const mod = findModule(walk.graph, path)!;
 		const imports: string[] = [];
 		for (const entry of mod.imports) {
 			imports.push(`${entry.sourceSpecifier}=${entry.sourcePath}`);
-			const at = out.groupOf.get(entry.sourcePath);
+		}
+		for (const target of importedPaths(walk, path)) {
+			const at = out.groupOf.get(target);
 			if (at != null && at != own && !below.includes(at)) below.push(at);
 		}
-		parts.push(`${path}\t${hashContent(mod.rawSource)}\t${imports.join(",")}`);
+		const raw = `${path}\t${hashContent(mod.rawSource)}\t${imports.join(",")}`;
+		const globals = walk.promotedBefore.get(path);
+		parts.push(globals == null ? raw : `${raw}\t${joinCsv(globals)}`);
 	}
 	const belowKeys: string[] = [];
 	for (const at of below) belowKeys.push(hashContent(out.keys[at]));
@@ -128,7 +142,7 @@ export function segmentGroups(graph: ModuleGraph, baseKey: string): SegmentGroup
 	for (const group of walk.groups) {
 		const own = out.keys.length as int32;
 		for (const path of group) out.groupOf.set(path, own);
-		const key = groupKey(graph, baseKey, group, out);
+		const key = groupKey(walk, baseKey, group, out);
 		out.members.push(inLoadOrder(graph, group));
 		out.keys.push(key);
 	}
