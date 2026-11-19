@@ -15,13 +15,18 @@ struct Plain { id: int32; code: Id; flag: boolean; slots: int32[2]; ptr: Ptr<voi
 struct Resource { plain: Plain; name: string; }
 
 let observations: string = "";
+let highestId: int32 = 100;
+function checkedId(id: int32): int32 {
+	if (id > highestId) throw new Error("id out of range");
+	return id;
+}
 function onDestroy(this x: Resource): void {
 	observations += x.plain.id.toString() + ":" + (x.plain.code as int32).toString() + ":" + (x.plain.flag ? "1" : "0") + ":" + x.plain.slots[0].toString() + ":" + x.plain.slots[1].toString() + ":" + (x.plain.ptr == null ? "0" : "1") + ":" + (x.plain.bits.isEmpty() ? "0" : "1") + "|";
 }
 
-function nested(): void {
+function nestedWhereACallCanRaise(): void {
 	const anchor = new Anchor();
-	let source: Resource = { plain: { id: 7, code: 9 as Id, flag: true, slots: [3, 4], ptr: anchor as Ptr<void>, bits: (0 as BitSet<WideFlag>).incl(WideFlag.High) }, name: "r" };
+	let source: Resource = { plain: { id: checkedId(7), code: 9 as Id, flag: true, slots: [3, 4], ptr: anchor as Ptr<void>, bits: (0 as BitSet<WideFlag>).incl(WideFlag.High) }, name: "r" };
 	const taken = move source;
 	if (taken.plain.id != 7 || (taken.plain.code as int32) != 9 || !taken.plain.flag
 		|| taken.plain.slots[0] != 3 || taken.plain.slots[1] != 4 || taken.plain.ptr == null
@@ -31,7 +36,7 @@ function nested(): void {
 	}
 }
 
-nested();
+nestedWhereACallCanRaise();
 if (observations != "7:9:1:3:4:1:1|0:0:0:0:0:0:0|") {
 	console.log("GUARD-FAIL moved fields " + observations);
 	process.exit(1);

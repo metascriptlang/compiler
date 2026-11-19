@@ -6,9 +6,14 @@ struct R { id: int32; name: string; }
 struct Holder { r: R; tag: string; }
 
 const log: string[] = [];
+let longestNote: int32 = 100;
 
 function onDestroy(this x: R): void { log.push(x.id.toString()); }
 function mk(n: int32): R { return { id: n, name: "n" }; }
+function noteOrRaise(what: string): void {
+	if (what.length > longestNote) throw new Error("note too long");
+	log.push(what);
+}
 
 function literal(): void {
 	const t: R = { id: 4, name: "n" };
@@ -23,7 +28,7 @@ function quiet(): void {
 function raisingAfter(): void {
 	const t = mk(9);
 	const h: Holder = { r: t, tag: "t" };
-	log.push("end");
+	noteOrRaise("end");
 }
 
 function callResult(): void {
@@ -32,7 +37,7 @@ function callResult(): void {
 
 function raisingBefore(): void {
 	const t = mk(7);
-	log.push("mid");
+	noteOrRaise("mid");
 	const h: Holder = { r: t, tag: "t" };
 }
 
@@ -47,7 +52,7 @@ log.push("|");
 raisingBefore();
 
 const got = log.join(",");
-if (got == "4,|,4,0,|,end,9,0,|,8,|,mid,7,0") {
+if (got == "4,|,4,|,end,9,0,|,8,|,mid,7,0") {
 	console.log("GUARD-OK");
 } else {
 	console.log("GUARD-RED " + got);
