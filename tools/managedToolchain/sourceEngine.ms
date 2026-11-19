@@ -348,6 +348,55 @@ struct OffloadJobsOpt {
 		"cl::desc(\"Suppress all warnings\"));\n",
 	after: "  static cl::opt<bool> NoWarn(\"no-warn\", cl::ValueOptional,\n" +
 		"                              cl::desc(\"Suppress all warnings\"));\n",
+}, {
+	file: "lld/MachO/Options.td",
+	reason: "ld64.lld parsed -stack_size, warned that it is not yet implemented and wrote " +
+		"stacksize 0 into LC_MAIN, so a macOS program kept the 8 MB main-thread stack whatever " +
+		"it asked for. The size is now written, for a main executable and a multiple of 4K as " +
+		"ld64 requires.",
+	before: "def stack_size : Separate<[\"-\"], \"stack_size\">,\n" +
+		"    MetaVarName<\"<size>\">,\n" +
+		"    HelpText<\"Maximum hex stack size for the main thread in a program. (default is 8MB)\">,\n" +
+		"    Flags<[HelpHidden]>,\n" +
+		"    Group<grp_main>;\n",
+	after: "def stack_size : Separate<[\"-\"], \"stack_size\">,\n" +
+		"    MetaVarName<\"<size>\">,\n" +
+		"    HelpText<\"Maximum hex stack size for the main thread in a program. (default is 8MB)\">,\n" +
+		"    Group<grp_main>;\n",
+}, {
+	file: "lld/MachO/Config.h",
+	reason: "ld64.lld parsed -stack_size, warned that it is not yet implemented and wrote " +
+		"stacksize 0 into LC_MAIN, so a macOS program kept the 8 MB main-thread stack whatever " +
+		"it asked for. The size is now written, for a main executable and a multiple of 4K as " +
+		"ld64 requires.",
+	before: "  uint32_t headerPad;\n" +
+		"  uint32_t dylibCompatibilityVersion = 0;\n",
+	after: "  uint32_t headerPad;\n" +
+		"  uint64_t stackSize = 0;\n" +
+		"  uint32_t dylibCompatibilityVersion = 0;\n",
+}, {
+	file: "lld/MachO/Driver.cpp",
+	reason: "ld64.lld parsed -stack_size, warned that it is not yet implemented and wrote " +
+		"stacksize 0 into LC_MAIN, so a macOS program kept the 8 MB main-thread stack whatever " +
+		"it asked for. The size is now written, for a main executable and a multiple of 4K as " +
+		"ld64 requires.",
+	before: "  config->headerPad = args::getHex(args, OPT_headerpad, /*Default=*/32);\n" +
+		"  config->headerPadMaxInstallNames =\n",
+	after: "  config->headerPad = args::getHex(args, OPT_headerpad, /*Default=*/32);\n" +
+		"  config->stackSize = args::getHex(args, OPT_stack_size, /*Default=*/0);\n" +
+		"  if (config->stackSize != 0 && config->outputType != MH_EXECUTE)\n" +
+		"    error(\"-stack_size can only be used when linking a main executable\");\n" +
+		"  if (config->stackSize % 4096 != 0)\n" +
+		"    error(\"-stack_size must be a multiple of 4K\");\n" +
+		"  config->headerPadMaxInstallNames =\n",
+}, {
+	file: "lld/MachO/Writer.cpp",
+	reason: "ld64.lld parsed -stack_size, warned that it is not yet implemented and wrote " +
+		"stacksize 0 into LC_MAIN, so a macOS program kept the 8 MB main-thread stack whatever " +
+		"it asked for. The size is now written, for a main executable and a multiple of 4K as " +
+		"ld64 requires.",
+	before: "    c->stacksize = 0;\n",
+	after: "    c->stacksize = config->stackSize;\n",
 }];
 
 export function digitsOnly(text: string): boolean {

@@ -334,6 +334,16 @@ function editCases(dir: string): void {
 			edit.after.contains("TakeNextArg = assemblerArgumentTakesValue(OriginalValue);")),
 		"the collector uses original spelling after argument translation");
 	expect(LLVM_SOURCE_EDITS.some((edit: SourceEdit): boolean =>
+		edit.file == "lld/MachO/Writer.cpp" &&
+		edit.after.contains("c->stacksize = config->stackSize;")) &&
+		LLVM_SOURCE_EDITS.some((edit: SourceEdit): boolean =>
+			edit.file == "lld/MachO/Driver.cpp" &&
+			edit.after.contains("args::getHex(args, OPT_stack_size, /*Default=*/0)") &&
+			edit.after.contains("config->outputType != MH_EXECUTE")) &&
+		LLVM_SOURCE_EDITS.some((edit: SourceEdit): boolean =>
+			edit.file == "lld/MachO/Options.td" && !edit.after.contains("HelpHidden")),
+		"the Mach-O linker writes the requested main-thread stack size");
+	expect(LLVM_SOURCE_EDITS.some((edit: SourceEdit): boolean =>
 		edit.file == "clang/lib/Driver/ToolChains/Arch/AArch64.cpp" &&
 		edit.after.contains("if (TakeNextArg) {") &&
 		edit.after.contains("TakeNextArg = false;\n          continue;") &&
