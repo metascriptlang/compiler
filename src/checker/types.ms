@@ -4365,6 +4365,11 @@ let _heldLog: HeldNote[] = [];
 let _heldBySym: HashMap<Symbol, HeldBeyond> = new HashMap<Symbol, HeldBeyond>();
 let _heldByFieldNames: HashMap<string, HashMap<Type, HeldBeyond>> = new HashMap<string, HashMap<Type, HeldBeyond>>();
 let _speculationDepth: int32 = 0;
+let _heldVersion: int32 = 0;
+let _heldAnswersVersion: int32 = -1;
+let _heldAnswersEpoch: int32 = -1;
+let _heldAnswers: HashMap<Type, Type[]> = new HashMap<Type, Type[]>();
+let _heldAnswersByIdentity: HashMap<string, Type[]> = new HashMap<string, Type[]>();
 
 export class HeldBeyondState {
 	bySym: HashMap<Symbol, HeldBeyond>;
@@ -4377,6 +4382,7 @@ export function swapHeldBeyond(next: HeldBeyondState | null): HeldBeyondState {
 	_heldBySym = next != null ? next.bySym : new HashMap<Symbol, HeldBeyond>();
 	_heldByFieldNames = next != null ? next.byFieldNames : new HashMap<string, HashMap<Type, HeldBeyond>>();
 	_heldLog = next != null ? next.log : [];
+	_heldVersion += 1;
 	return prev;
 }
 
@@ -4385,6 +4391,7 @@ export function resetHeldBeyond(): void {
 	_heldByFieldNames = new HashMap<string, HashMap<Type, HeldBeyond>>();
 	_heldLog = [];
 	_speculationDepth = 0;
+	_heldVersion += 1;
 }
 
 export function enterSpeculation(): void {
@@ -4440,6 +4447,7 @@ function heldFrom(types: Type[]): HeldBeyond {
 }
 
 export function replayHeldBeyond(rows: HeldBeyondRows): void {
+	_heldVersion += 1;
 	for (let i = 0; i < rows.syms.length; i += 1) _heldBySym.set(rows.syms[i], heldFrom(rows.symHeld[i]));
 	for (let i = 0; i < rows.slots.length; i += 1) {
 		let bucket = _heldByFieldNames.get(rows.fieldNames[i]);
@@ -4545,6 +4553,7 @@ export function noteHeldBeyond(slot: Type, held: Type): void {
 	if (entry.seen.has(held)) return;
 	entry.seen.add(held);
 	entry.held.push(held);
+	_heldVersion += 1;
 }
 
 // An unnamed record is one type wherever it is spelled, so the types held beyond it are those
@@ -4580,25 +4589,45 @@ export function heldNotesText(notes: HeldNote[]): string {
 	return keys.join(";");
 }
 
+function keepHeldAnswersCurrent(): void {
+	if (_heldAnswersVersion == _heldVersion && _heldAnswersEpoch == _instantiatedBodies) return;
+	_heldAnswersVersion = _heldVersion;
+	_heldAnswersEpoch = _instantiatedBodies;
+	_heldAnswers = new HashMap<Type, Type[]>();
+	_heldAnswersByIdentity = new HashMap<string, Type[]>();
+}
+
+// The answers for an unnamed record are kept until a note, a swap, a replay or a generic instantiation
+// can change them; its identity is built from types that instantiation may rewrite.
 export function heldBeyond(slot: Type): Type[] {
 	if (!opensToHeld(slot)) return [];
 	if (slot.sym != null) {
 		const entry = _heldBySym.get(slot.sym);
 		return entry != null ? entry.held : [];
 	}
-	const bucket = _heldByFieldNames.get(slot.typeNames.join(","));
+	const fieldNames = slot.typeNames.join(",");
+	const bucket = _heldByFieldNames.get(fieldNames);
 	if (bucket == null) return [];
+	keepHeldAnswersCurrent();
+	const known = _heldAnswers.get(slot);
+	if (known != null) return known;
 	const identity = anonStructName(slot.typeNames, slot.typeChildren);
-	const held: Type[] = [];
-	const seen = new HashSet<Type>();
-	for (const noted of bucket.keys()) {
-		if (anonStructName(noted.typeNames, noted.typeChildren) != identity) continue;
-		for (const t of bucket.get(noted)!.held) {
-			if (seen.has(t)) continue;
-			seen.add(t);
-			held.push(t);
+	const key = fieldNames + "\n" + identity;
+	let held = _heldAnswersByIdentity.get(key);
+	if (held == null) {
+		held = [];
+		const seen = new HashSet<Type>();
+		for (const noted of bucket.keys()) {
+			if (anonStructName(noted.typeNames, noted.typeChildren) != identity) continue;
+			for (const t of bucket.get(noted)!.held) {
+				if (seen.has(t)) continue;
+				seen.add(t);
+				held.push(t);
+			}
 		}
+		_heldAnswersByIdentity.set(key, held);
 	}
+	_heldAnswers.set(slot, held);
 	return held;
 }
 
@@ -8100,4 +8129,75 @@ test "a builtin generic made after the per-build tables reset registers its vari
 	resetDuVariantRegistry();
 	createResult(int32Type(), stringType());
 	assert first > 0 && duVariantRegistry().length == first, `${first} variants in the first build, ${duVariantRegistry().length} in the next`;
+}
+
+function heldProbeRecord(fieldType: Type): Type {
+	return createStruct("", ["x"], [fieldType], false);
+}
+
+function heldProbeNames(slot: Type): string {
+	return heldBeyond(slot).map((t: Type): string => t.typeName).sort().join(",");
+}
+
+test "the types held beyond an unnamed record are those noted under every slot with its identity" {
+	const outer = swapHeldBeyond(null);
+	const a = heldProbeRecord(numberType());
+	const b = heldProbeRecord(numberType());
+	const other = heldProbeRecord(stringType());
+	const h1 = createStruct("H1", ["x"], [numberType()], false);
+	const h2 = createStruct("H2", ["x"], [numberType()], false);
+	const h3 = createStruct("H3", ["x"], [numberType()], false);
+	noteHeldBeyond(a, h1);
+	noteHeldBeyond(b, h2);
+	noteHeldBeyond(a, h2);
+	noteHeldBeyond(b, h3);
+	noteHeldBeyond(other, h3);
+	assert heldProbeNames(a) == "H1,H2,H3", heldProbeNames(a);
+	assert heldProbeNames(b) == "H1,H2,H3", heldProbeNames(b);
+	assert heldProbeNames(heldProbeRecord(numberType())) == "H1,H2,H3", "a slot never noted takes its identity's types";
+	assert heldProbeNames(other) == "H3", heldProbeNames(other);
+	assert heldProbeNames(heldProbeRecord(booleanType())) == "", "equal field names, another field type";
+	swapHeldBeyond(outer);
+}
+
+test "a note made after a query shows in the next query" {
+	const outer = swapHeldBeyond(null);
+	const a = heldProbeRecord(numberType());
+	const b = heldProbeRecord(numberType());
+	const h1 = createStruct("H1", ["x"], [numberType()], false);
+	const h2 = createStruct("H2", ["x"], [numberType()], false);
+	const h3 = createStruct("H3", ["x"], [numberType()], false);
+	assert heldProbeNames(a) == "", "nothing noted yet";
+	noteHeldBeyond(a, h1);
+	assert heldProbeNames(b) == "H1", heldProbeNames(b);
+	noteHeldBeyond(a, h2);
+	assert heldProbeNames(b) == "H1,H2", heldProbeNames(b);
+	noteHeldBeyond(b, h3);
+	assert heldProbeNames(a) == "H1,H2,H3", heldProbeNames(a);
+	swapHeldBeyond(outer);
+}
+
+test "the tables kept apart by a swap answer on their own, and rows replay into the same answers" {
+	const outer = swapHeldBeyond(null);
+	const a = heldProbeRecord(numberType());
+	const h1 = createStruct("H1", ["x"], [numberType()], false);
+	const h2 = createStruct("H2", ["x"], [numberType()], false);
+	noteHeldBeyond(a, h1);
+	assert heldProbeNames(a) == "H1", heldProbeNames(a);
+	const first = swapHeldBeyond(null);
+	assert heldProbeNames(a) == "", "a fresh table holds nothing";
+	noteHeldBeyond(a, h2);
+	assert heldProbeNames(a) == "H2", heldProbeNames(a);
+	const second = swapHeldBeyond(first);
+	assert heldProbeNames(a) == "H1", heldProbeNames(a);
+	swapHeldBeyond(second);
+	assert heldProbeNames(a) == "H2", heldProbeNames(a);
+	const rows = heldBeyondRows();
+	swapHeldBeyond(null);
+	assert heldProbeNames(a) == "";
+	replayHeldBeyond(rows);
+	assert heldProbeNames(a) == "H2", heldProbeNames(a);
+	resetHeldBeyond();
+	assert heldProbeNames(a) == "";
+	swapHeldBeyond(outer);
 }
