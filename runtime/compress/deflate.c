@@ -1,6 +1,5 @@
 /*
  * MetaScript streaming deflate runtime (tdefl wrapper).
- * Mirrors runtime/compress/inflate.c's context/queue/drain pattern.
  */
 
 #include "runtime/compress/deflate.h"

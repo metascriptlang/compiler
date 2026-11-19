@@ -15,7 +15,7 @@
 #include "runtime/core/buffer.h"
 #include <stdint.h>
 
-/* Format selectors — must match runtime/compress/inflate.h and the MS enum. */
+/* Format selectors — must match the MS enum. */
 #define MS_COMPRESS_FORMAT_GZIP    0
 #define MS_COMPRESS_FORMAT_ZLIB    1
 #define MS_COMPRESS_FORMAT_DEFLATE 2

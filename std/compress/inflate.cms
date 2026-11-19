@@ -2,14 +2,11 @@
 //
 // Import directly as `std/compress/inflate` to leave zip out. Both miniz halves
 // compile: miniz.c names each, and lld-link refuses an unresolved name in dropped code.
-//
-// Wraps runtime/compress/inflate.c which drives miniz's low-level
-// tinfl_decompress state machine. Exposes one-shot helpers and a streaming
-// handle-based API for large inputs.
 
 @passC("-Iruntime/compress");
-@include("runtime/compress/inflate.h");
-@compile("runtime/compress/inflate.c");
+@include("string.h");
+@include("vendor/miniz/miniz.h");
+@include("runtime/compress/crc32.h");
 @compile("vendor/miniz/miniz.c");
 @compile("vendor/miniz/miniz_tdef.c");
 @compile("vendor/miniz/miniz_tinfl.c");
@@ -17,131 +14,516 @@
 import { adoptBuffer } from "std/core/buffer/bytes";
 import { Buffer } from "std/core/buffer";
 import { ByteInput } from "std/core/buffer/bytes";
-import { CompressError, CompressErrorKind, CompressFormat, compressError } from "./errors";
+import {
+	CompressError,
+	CompressErrorKind,
+	CompressFormat,
+	compressError,
+} from "./errors";
 
-// Re-export for convenience so callers don't need a separate `./errors` import.
 export { CompressFormat, CompressError, CompressErrorKind } from "./errors";
 
-// ===== Extern bindings =====
+extern type CSize: uint64 from "size_t";
+extern struct Inflater from "tinfl_decompressor" {
+	m_state: uint32;
+}
+extern function inflateSome(
+	state: Ptr<Inflater>,
+	input: Readonly<Ptr<uint8>> | null,
+	ref inputSize: CSize,
+	windowStart: Ptr<uint8>,
+	windowNext: Ptr<uint8>,
+	ref outputSize: CSize,
+	flags: uint32,
+): int32 from "tinfl_decompress";
+extern function crc32Update(
+	crc: uint32,
+	bytes: Readonly<Span<uint8>>,
+): uint32 from "msCrc32Update";
+extern function copyBytes(
+	to: Ptr<uint8>,
+	from: Readonly<Ptr<uint8>>,
+	size: uint64,
+): Ptr<uint8> from "memcpy";
+extern function growUninit(
+	this bytes: Vec<uint8>,
+	length: int64,
+): void from "&msGenericArraySetLenUninit";
 
-extern function msInflateNew(format: int32): int64;
-extern function msInflateFeed(handle: int64, chunk: Readonly<Span<uint8>>, isLast: int32): int32;
-extern function msInflateDrain(handle: int64, maxBytes: int32): Vec<uint8>;
-extern function msInflateFree(handle: int64): void;
+const WINDOW_SIZE: int32 = 32768;
+const QUEUE_LIMIT: int64 = 64 * 1024 * 1024;
 
-function feedBytes(handle: int64, chunk: Readonly<Span<uint8>>, isLast: int32): int32 {
-	return msInflateFeed(handle, chunk, isLast);
+const PARSE_ZLIB_HEADER: uint32 = 1;
+const HAS_MORE_INPUT: uint32 = 2;
+const COMPUTE_ADLER32: uint32 = 8;
+
+const INFLATE_DONE: int32 = 0;
+const INFLATE_NEEDS_INPUT: int32 = 1;
+const INFLATE_NO_PROGRESS: int32 = -4;
+const INFLATE_ADLER32_MISMATCH: int32 = -2;
+
+const GZIP_HEADER_CRC: uint8 = 0x02;
+const GZIP_EXTRA: uint8 = 0x04;
+const GZIP_NAME: uint8 = 0x08;
+const GZIP_COMMENT: uint8 = 0x10;
+const GZIP_RESERVED: uint8 = 0xE0;
+
+enum Phase {
+	Header,
+
+	Body,
+
+	Trailer,
+
+	Done,
+
+	Failed,
+}
+enum HeaderPart {
+	Fixed,
+	ExtraLength,
+	Extra,
+	Name,
+	Comment,
+	Crc,
+	End,
+}
+enum Fault {
+	None,
+	Invalid,
+	Truncated,
+	Checksum,
+	Length,
+	Trailing,
 }
 
-function inflateFailure(status: int32, invalid: string): CompressError {
-	if (status == -2) return compressError(CompressErrorKind.Truncated, "unexpected end of file");
-	if (status == -3) return compressError(CompressErrorKind.ChecksumMismatch, "incorrect data check");
-	if (status == -4) return compressError(CompressErrorKind.LengthMismatch, "incorrect length check");
-	if (status == -5) return compressError(CompressErrorKind.TrailingGarbage, "trailing garbage after the last gzip member");
-	return compressError(CompressErrorKind.InvalidInput, invalid);
+function partAfter(part: HeaderPart): HeaderPart {
+	return match (part) {
+		HeaderPart.Fixed => HeaderPart.ExtraLength,
+		HeaderPart.ExtraLength => HeaderPart.Extra,
+		HeaderPart.Extra => HeaderPart.Name,
+		HeaderPart.Name => HeaderPart.Comment,
+		HeaderPart.Comment => HeaderPart.Crc,
+		_ => HeaderPart.End,
+	};
 }
 
-function oneShot(data: Readonly<Span<uint8>>, format: int32, failure: string): Result<Buffer, CompressError> {
-	if (data.length == 0) {
-		return Result.err(compressError(CompressErrorKind.Truncated, "unexpected end of file"));
-	}
-	const handle = msInflateNew(format);
-	if (handle == 0) {
-		return Result.err(compressError(CompressErrorKind.OutOfMemory, "inflate context allocation failed"));
-	}
-	const status = feedBytes(handle, data, 1);
-	if (status < 0) {
-		msInflateFree(handle);
-		return Result.err(inflateFailure(status, failure));
-	}
-	const out = adoptBuffer(msInflateDrain(handle, 0));
-	msInflateFree(handle);
-	return Result.ok(out);
+function littleEndian32(bytes: Readonly<Span<uint8>>): uint32 {
+	return (
+		(bytes[0] as uint32) |
+		((bytes[1] as uint32) << 8) |
+		((bytes[2] as uint32) << 16) |
+		((bytes[3] as uint32) << 24)
+	);
 }
-
-// ===== Streaming API =====
 
 // Stream decoder state. Feed chunks with inflateFeed, receive decoded output,
 // terminate with inflateFinish. Safe for multi-megabyte inputs — internal
 // buffering is bounded by miniz's 32 KB LZ window.
-export interface InflateStream {
-	handle: int64;
-	finished: boolean;
+export class InflateStream {
+	finished: boolean = false;
+	private format: CompressFormat;
+	private phase: Phase;
+	private inflater: Vec<uint8>;
+	private window: uint8[32768];
+	private windowNext: int32 = 0;
+	private queue: Vec<uint8> = [];
+	private part: HeaderPart = HeaderPart.Fixed;
+	private fixedSeen: int32 = 0;
+	private flags: uint8 = 0;
+	private extraLengthSeen: int32 = 0;
+	private extraLeft: uint32 = 0;
+	private headerCrcSeen: int32 = 0;
+	private headerCrcRead: uint32 = 0;
+	private headerCrcBad: boolean = false;
+	private headerCrc: uint32 = 0;
+	private bodyCrc: uint32 = 0;
+	private bodySize: uint64 = 0;
+	private trailer: uint8[8];
+	private trailerSeen: int32 = 0;
+	private members: int32 = 0;
+	private padded: boolean = false;
+
+	constructor(format: CompressFormat) {
+		this.format = format;
+		this.phase = format == CompressFormat.Gzip ? Phase.Header : Phase.Body;
+		this.inflater = [];
+		this.inflater.growUninit(sizeof Inflater);
+		this.state().m_state = 0;
+	}
+
+	private state(): Ptr<Inflater> {
+		return ((this.inflater as Span<uint8>) as Ptr<uint8>) as Ptr<Inflater>;
+	}
+
+	private wants(part: HeaderPart): boolean {
+		return match (part) {
+			HeaderPart.ExtraLength => (this.flags & GZIP_EXTRA) != 0,
+			HeaderPart.Extra => (this.flags & GZIP_EXTRA) != 0 && this.extraLeft > 0,
+			HeaderPart.Name => (this.flags & GZIP_NAME) != 0,
+			HeaderPart.Comment => (this.flags & GZIP_COMMENT) != 0,
+			HeaderPart.Crc => (this.flags & GZIP_HEADER_CRC) != 0,
+			_ => true,
+		};
+	}
+
+	private nextPart(): void {
+		do {
+			this.part = partAfter(this.part);
+		} while (!this.wants(this.part));
+		if (this.part == HeaderPart.End) this.phase = Phase.Body;
+	}
+
+	private beginMember(): void {
+		this.state().m_state = 0;
+		this.windowNext = 0;
+		this.phase = Phase.Header;
+		this.part = HeaderPart.Fixed;
+		this.fixedSeen = 0;
+		this.flags = 0;
+		this.extraLengthSeen = 0;
+		this.extraLeft = 0;
+		this.headerCrcSeen = 0;
+		this.headerCrcRead = 0;
+		this.headerCrcBad = false;
+		this.headerCrc = 0;
+		this.bodyCrc = 0;
+		this.bodySize = 0;
+		this.trailerSeen = 0;
+	}
+
+	private headerByte(byte: uint8): void {
+		match (this.part) {
+			HeaderPart.Fixed => {
+				const at = this.fixedSeen;
+				if (
+					(at == 0 && byte != 0x1F) ||
+					(at == 1 && byte != 0x8B) ||
+					(at == 2 && byte != 0x08)
+				) {
+					this.phase = Phase.Failed;
+					return;
+				}
+				if (at == 3) {
+					this.flags = byte;
+					if ((byte & GZIP_RESERVED) != 0) {
+						this.phase = Phase.Failed;
+						return;
+					}
+				}
+				this.fixedSeen = at + 1;
+				if (this.fixedSeen == 10) this.nextPart();
+			},
+			HeaderPart.ExtraLength => {
+				this.extraLeft |=
+					(byte as uint32) << ((8 * this.extraLengthSeen) as uint32);
+				this.extraLengthSeen += 1;
+				if (this.extraLengthSeen == 2) this.nextPart();
+			},
+			HeaderPart.Extra => {
+				this.extraLeft -= 1;
+				if (this.extraLeft == 0) this.nextPart();
+			},
+			HeaderPart.Name | HeaderPart.Comment => {
+				if (byte == 0) this.nextPart();
+			},
+			HeaderPart.Crc => {
+				this.headerCrcRead |=
+					(byte as uint32) << ((8 * this.headerCrcSeen) as uint32);
+				this.headerCrcSeen += 1;
+				if (this.headerCrcSeen == 2) {
+					if (this.headerCrcRead != (this.headerCrc & 0xFFFF)) {
+						this.phase = Phase.Failed;
+						this.headerCrcBad = true;
+						return;
+					}
+					this.nextPart();
+				}
+			},
+			_ => {
+			},
+		};
+	}
+
+	private header(input: Readonly<Span<uint8>>): int64 {
+		let used: int64 = 0;
+		while (used < input.length && this.phase == Phase.Header) {
+			if (this.part != HeaderPart.Crc) this.headerCrc = crc32Update(
+				this.headerCrc,
+				input[used .. used + 1],
+			);
+			this.headerByte(input[used]);
+			used += 1;
+		}
+		return used;
+	}
+
+	private headerFault(): Fault {
+		if (this.headerCrcBad && this.members == 0) return Fault.Checksum;
+		return this.members > 0 ? Fault.Trailing : Fault.Invalid;
+	}
+
+	private gzipTrailer(input: Readonly<Span<uint8>>, ref used: int64): Fault {
+		const want = (8 - this.trailerSeen) as int64;
+		const take = input.length < want ? input.length as int64 : want;
+		for (let i: int64 = 0; i < take; i++) this.trailer[this.trailerSeen +
+			(i as int32)] = input[i];
+		this.trailerSeen += take as int32;
+		used = take;
+		if (this.trailerSeen < 8) return Fault.None;
+		if (littleEndian32(this.trailer[0 .. 4]) != this.bodyCrc) {
+			this.phase = Phase.Failed;
+			return Fault.Checksum;
+		}
+		if (littleEndian32(this.trailer[4 .. 8]) != (this.bodySize as uint32)) {
+			this.phase = Phase.Failed;
+			return Fault.Length;
+		}
+		this.members += 1;
+		this.phase = Phase.Done;
+		return Fault.None;
+	}
+
+	private keep(output: Readonly<Span<uint8>>): boolean {
+		const had = this.queue.length as int64;
+		const more = output.length as int64;
+		if (had + more > QUEUE_LIMIT) return false;
+		this.queue.growUninit(had + more);
+		const tail = ((this.queue as Span<uint8>) as Ptr<uint8>) + had;
+		copyBytes(tail, output as Readonly<Ptr<uint8>>, more as uint64);
+		return true;
+	}
+
+	private body(
+		input: Readonly<Span<uint8>>,
+		ref at: int64,
+		last: boolean,
+	): Fault {
+		const zlib: uint32 =
+			this.format == CompressFormat.Zlib
+				? PARSE_ZLIB_HEADER | COMPUTE_ADLER32
+				: 0;
+		const flags = last ? zlib : zlib | HAS_MORE_INPUT;
+		const window = (this.window as Span<uint8>) as Ptr<uint8>;
+		while (this.phase == Phase.Body && (at < input.length || last)) {
+			let inputSize: CSize = (input.length as int64 - at) as uint64;
+			let outputSize: CSize = (WINDOW_SIZE - this.windowNext) as uint64;
+			const rest = input[at .. input.length];
+			const status = inflateSome(
+				this.state(),
+				rest.length > 0 ? rest as Readonly<Ptr<uint8>> : null,
+				inputSize,
+				window,
+				window + this.windowNext,
+				outputSize,
+				flags,
+			);
+			at += inputSize as int64;
+			const made = outputSize as int32;
+			if (made > 0) {
+				const output: Readonly<Span<uint8>> =
+					this.window[this.windowNext .. this.windowNext + made];
+				if (this.format == CompressFormat.Gzip) {
+					this.bodyCrc = crc32Update(this.bodyCrc, output);
+					this.bodySize += made as uint64;
+				}
+				if (!this.keep(output)) {
+					this.phase = Phase.Failed;
+					return Fault.Invalid;
+				}
+				this.windowNext = (this.windowNext + made) & (WINDOW_SIZE - 1);
+			}
+			if (status < 0) {
+				this.phase = Phase.Failed;
+				if (status == INFLATE_NO_PROGRESS) return Fault.Truncated;
+				return status == INFLATE_ADLER32_MISMATCH
+					? Fault.Checksum
+					: Fault.Invalid;
+			}
+			if (status == INFLATE_DONE) {
+				this.phase =
+					this.format == CompressFormat.Gzip ? Phase.Trailer : Phase.Done;
+			} else if (status == INFLATE_NEEDS_INPUT) {
+				if (last && at >= input.length) {
+					this.phase = Phase.Failed;
+					return Fault.Truncated;
+				}
+				break;
+			}
+		}
+		return Fault.None;
+	}
+
+	feed(input: Readonly<Span<uint8>>, last: boolean): Fault {
+		if (this.phase == Phase.Failed) return Fault.Invalid;
+		let at: int64 = 0;
+		while (true) {
+			if (this.phase == Phase.Done) {
+				if (
+					this.format != CompressFormat.Gzip ||
+					this.padded ||
+					at >= input.length
+				) break;
+				if (input[at] == 0) {
+					this.padded = true;
+					break;
+				}
+				this.beginMember();
+			} else if (this.phase == Phase.Header) {
+				at += this.header(input[at .. input.length]);
+				if (this.phase == Phase.Failed) return this.headerFault();
+				if (this.phase == Phase.Header) break;
+			} else if (this.phase == Phase.Body) {
+				const fault = this.body(input, at, last);
+				if (fault != Fault.None) return fault;
+				if (this.phase == Phase.Body) break;
+			} else if (this.phase == Phase.Trailer) {
+				let used: int64 = 0;
+				const fault = this.gzipTrailer(input[at .. input.length], used);
+				at += used;
+				if (fault != Fault.None) return fault;
+				if (this.phase == Phase.Trailer) break;
+			} else {
+				break;
+			}
+		}
+		if (this.phase == Phase.Done) return Fault.None;
+		if (last) {
+			this.phase = Phase.Failed;
+			return Fault.Truncated;
+		}
+		return Fault.None;
+	}
+
+	drain(): Buffer {
+		const out = move this.queue;
+		this.queue = [];
+		return adoptBuffer(out);
+	}
 }
 
+function failure(fault: Fault, invalid: string): CompressError {
+	return match (fault) {
+		Fault.Truncated => compressError(
+			CompressErrorKind.Truncated,
+			"unexpected end of file",
+		),
+		Fault.Checksum => compressError(
+			CompressErrorKind.ChecksumMismatch,
+			"incorrect data check",
+		),
+		Fault.Length => compressError(
+			CompressErrorKind.LengthMismatch,
+			"incorrect length check",
+		),
+		Fault.Trailing => compressError(
+			CompressErrorKind.TrailingGarbage,
+			"trailing garbage after the last gzip member",
+		),
+		_ => compressError(CompressErrorKind.InvalidInput, invalid),
+	};
+}
+
+function oneShot(
+	data: Readonly<Span<uint8>>,
+	format: CompressFormat,
+	invalid: string,
+): Result<Buffer, CompressError> {
+	if (data.length == 0) {
+		return Result.err(
+			compressError(CompressErrorKind.Truncated, "unexpected end of file"),
+		);
+	}
+	const stream = new InflateStream(format);
+	const fault = stream.feed(data, true);
+	if (fault != Fault.None) return Result.err(failure(fault, invalid));
+	return Result.ok(stream.drain());
+}
+
+// ===== Streaming API =====
+
 // Create a streaming inflate context for the given format.
-export function createInflate(format: CompressFormat = CompressFormat.Gzip): InflateStream {
-	return { handle: msInflateNew(format as int32), finished: false };
+export function createInflate(
+	format: CompressFormat = CompressFormat.Gzip,
+): InflateStream {
+	return new InflateStream(format);
 }
 
 // Feed a chunk of compressed input. Returns any bytes decoded so far
 // (may be empty if more input is needed before any output is produced).
-export function inflateFeed<D extends ByteInput>(s: InflateStream, chunk: D): Result<Buffer, CompressError> {
+export function inflateFeed<D extends ByteInput>(
+	s: InflateStream,
+	chunk: D,
+): Result<Buffer, CompressError> {
 	return inflateFeedSpan(s, typeof chunk == "string" ? chunk.asBytes() : chunk);
 }
 
-function inflateFeedSpan(s: InflateStream, chunk: Readonly<Span<uint8>>): Result<Buffer, CompressError> {
+function inflateFeedSpan(
+	s: InflateStream,
+	chunk: Readonly<Span<uint8>>,
+): Result<Buffer, CompressError> {
 	if (s.finished) {
-		return Result.err(compressError(CompressErrorKind.InvalidInput, "feed after finish"));
+		return Result.err(
+			compressError(CompressErrorKind.InvalidInput, "feed after finish"),
+		);
 	}
-	if (s.handle == 0) {
-		return Result.err(compressError(CompressErrorKind.OutOfMemory, "inflate context allocation failed"));
-	}
-	const st = feedBytes(s.handle, chunk, 0);
-	if (st < 0) {
-		msInflateFree(s.handle);
-		s.handle = 0;
+	const fault = s.feed(chunk, false);
+	if (fault != Fault.None) {
 		s.finished = true;
-		return Result.err(inflateFailure(st, "decompression failed"));
+		return Result.err(failure(fault, "decompression failed"));
 	}
-	return Result.ok(adoptBuffer(msInflateDrain(s.handle, 0)));
+	return Result.ok(s.drain());
 }
 
-// Signal end of input, drain remaining output, and release the context.
+// Signal end of input and drain the remaining output.
 // The InflateStream must not be used after this call.
 export function inflateFinish(s: InflateStream): Result<Buffer, CompressError> {
 	if (s.finished) return Result.ok(Buffer.alloc(0));
-	if (s.handle == 0) {
-		return Result.err(compressError(CompressErrorKind.OutOfMemory, "inflate context allocation failed"));
-	}
 	s.finished = true;
-	const st = msInflateFeed(s.handle, "".asBytes(), 1);
-	if (st < 0) {
-		msInflateFree(s.handle);
-		s.handle = 0;
-		return Result.err(inflateFailure(st, "decompression failed"));
-	}
-	const tail = adoptBuffer(msInflateDrain(s.handle, 0));
-	msInflateFree(s.handle);
-	s.handle = 0;
-	return Result.ok(tail);
+	const fault = s.feed("".asBytes(), true);
+	if (fault != Fault.None) return Result.err(
+		failure(fault, "decompression failed"),
+	);
+	return Result.ok(s.drain());
 }
 
 // ===== One-shot helpers =====
 
 // Decompress a complete gzip blob (RFC 1952).
-export function gunzip<D extends ByteInput>(data: D): Result<Buffer, CompressError> {
+export function gunzip<D extends ByteInput>(
+	data: D,
+): Result<Buffer, CompressError> {
 	return gunzipSpan(typeof data == "string" ? data.asBytes() : data);
 }
 
-function gunzipSpan(data: Readonly<Span<uint8>>): Result<Buffer, CompressError> {
-	return oneShot(data, CompressFormat.Gzip as int32, "gzip decompression failed");
+function gunzipSpan(
+	data: Readonly<Span<uint8>>,
+): Result<Buffer, CompressError> {
+	return oneShot(data, CompressFormat.Gzip, "gzip decompression failed");
 }
 
 // Decompress a zlib-wrapped DEFLATE blob (RFC 1950).
-export function inflate<D extends ByteInput>(data: D): Result<Buffer, CompressError> {
+export function inflate<D extends ByteInput>(
+	data: D,
+): Result<Buffer, CompressError> {
 	return inflateSpan(typeof data == "string" ? data.asBytes() : data);
 }
 
-function inflateSpan(data: Readonly<Span<uint8>>): Result<Buffer, CompressError> {
-	return oneShot(data, CompressFormat.Zlib as int32, "zlib decompression failed");
+function inflateSpan(
+	data: Readonly<Span<uint8>>,
+): Result<Buffer, CompressError> {
+	return oneShot(data, CompressFormat.Zlib, "zlib decompression failed");
 }
 
 // Decompress a raw DEFLATE stream (RFC 1951).
-export function inflateRaw<D extends ByteInput>(data: D): Result<Buffer, CompressError> {
+export function inflateRaw<D extends ByteInput>(
+	data: D,
+): Result<Buffer, CompressError> {
 	return inflateRawSpan(typeof data == "string" ? data.asBytes() : data);
 }
 
-function inflateRawSpan(data: Readonly<Span<uint8>>): Result<Buffer, CompressError> {
-	return oneShot(data, CompressFormat.Deflate as int32, "deflate decompression failed");
+function inflateRawSpan(
+	data: Readonly<Span<uint8>>,
+): Result<Buffer, CompressError> {
+	return oneShot(data, CompressFormat.Deflate, "deflate decompression failed");
 }
