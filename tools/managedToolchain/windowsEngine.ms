@@ -27,11 +27,11 @@ const MACHINE_ARM64: uint16 = 0xaa64;
 const INSPECTOR = "llvm-readobj.exe";
 const RESOURCE_PREFIX = "lib/clang/";
 const LICENSE = "notices/LICENSE.TXT";
-const TOOLS: string[16] = [
+const TOOLS: string[17] = [
 	"clang.exe", "clang++.exe", "lld.exe", "ld.lld.exe", "ld64.lld.exe",
 	"lld-link.exe", "wasm-ld.exe", "llvm-ar.exe", "llvm-ranlib.exe",
 	"llvm-strip.exe", "llvm-objcopy.exe", "llvm-nm.exe", "llvm-dlltool.exe",
-	"llvm-symbolizer.exe", "llvm-rc.exe", INSPECTOR,
+	"llvm-symbolizer.exe", "llvm-rc.exe", "dsymutil.exe", INSPECTOR,
 ];
 const UCRT_API_SET = "api-ms-win-crt-";
 const SYSTEM_DLLS: string[10] = [

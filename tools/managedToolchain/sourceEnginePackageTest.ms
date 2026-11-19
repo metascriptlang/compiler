@@ -34,7 +34,8 @@ function pureCases(): void {
 		"a Windows engine ships no runtime library: the mingw runtime carries the builtins");
 	expect(requiredTools("x86_64-windows").includes("ld.lld.exe") &&
 		requiredTools("x86_64-windows").includes("llvm-readobj.exe") &&
-		requiredTools("x86_64-windows").length == 16, "Windows needs its whole tool family by .exe name");
+		requiredTools("x86_64-windows").includes("dsymutil.exe") &&
+		requiredTools("x86_64-windows").length == 17, "Windows needs its whole tool family by .exe name");
 	expectRefusal(engineHostKey("linux", "riscv64"), "no source engine packaging",
 		"an unknown machine");
 	const darwin = requiredResources("aarch64-macos", "23").join(" ");

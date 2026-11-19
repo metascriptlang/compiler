@@ -199,8 +199,9 @@ function main(): void {
 	check(asciiEngineJson("\"\\ud800\"") == "\"\\ud800\"",
 		"existing escapes are not re-escaped");
 	check(asciiEngineJson("plain ASCII") == "plain ASCII", "ASCII unchanged");
-	check(windowsTools().length == 16 &&
-		windowsTools().indexOf("llvm-symbolizer.exe") >= 0,
+	check(windowsTools().length == 17 &&
+		windowsTools().indexOf("llvm-symbolizer.exe") >= 0 &&
+		windowsTools().indexOf("dsymutil.exe") >= 0,
 		"exact required tool family");
 	check(windowsSystemDlls().join(",") ==
 		"advapi32.dll,crypt32.dll,kernel32.dll,ntdll.dll,ole32.dll," +

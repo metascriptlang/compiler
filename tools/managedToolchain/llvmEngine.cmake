@@ -14,7 +14,7 @@ if(CMAKE_HOST_WIN32)
   endfunction()
 
   set_final_stage_var(LLVM_DISTRIBUTION_COMPONENTS
-    "llvm-driver;clang;lld;llvm-ar;llvm-nm;llvm-objcopy;llvm-rc;llvm-symbolizer;llvm-readobj;clang-resource-headers"
+    "llvm-driver;clang;lld;llvm-ar;llvm-nm;llvm-objcopy;llvm-rc;dsymutil;llvm-symbolizer;llvm-readobj;clang-resource-headers"
     STRING)
 else()
   function(set_final_stage_var name value type)
