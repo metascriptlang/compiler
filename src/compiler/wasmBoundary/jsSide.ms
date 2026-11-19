@@ -300,7 +300,9 @@ function adapterOf(
 	const shared = callbackSharesCopies(cb);
 	const ranges: string[] = [];
 	let viewed = false;
-	let w = 0;
+	const nullable = cb.resultNullable == true;
+	if (nullable) names.push("x0");
+	let w = nullable ? 1 : 0;
 	for (let i = 0; i < cb.params.length; i += 1) {
 		if (cb.params[i] != BoundaryKind.Span) {
 			const read = wireRead(cb.params[i], cb.nullables[i], w);
@@ -342,27 +344,38 @@ function adapterOf(
 	if (shared) views = `const vs = __msbVecViews([${ranges.join(", ")}]); ${views}`;
 	let call = `${target}(${args.join(", ")})`;
 	const isVoid = cb.result == BoundaryKind.Void;
-	if (resultAt != null && !isVoid) {
-		call = valueCheck(cb.result, cb.resultEnum, call, resultAt);
-	}
+	const checked = resultAt != null && !isVoid;
+	if (checked && !nullable) call = valueCheck(cb.result, cb.resultEnum, call, resultAt!);
 	const isString = cb.result == BoundaryKind.String;
-	const returned = isVoid || isString ? "" : jsValueToWire(cb.result, call);
-	let body = isVoid ? `${call};` : isString ? `r = ${call};` : `return ${returned};`;
+	const late = isString || nullable;
+	const returned = isVoid || late ? "" : jsValueToWire(cb.result, call);
+	let body = isVoid ? `${call};` : late ? `r = ${call};` : `return ${returned};`;
 	if (viewed) {
 		views += "const mb = __msbMod.HEAPU8.buffer; ";
-		body = isVoid || isString
+		body = isVoid || late
 			? `${body} __msb.fresh(mb);`
 			: `const r = ${returned}; __msb.fresh(mb); return r;`;
+	}
+	let tail = "";
+	if (late) {
+		const some = checked && nullable ? valueCheck(cb.result, cb.resultEnum, "r", resultAt!) : "r";
+		const sent = isString ? `__msbEncOwned(${some})` : jsValueToWire(cb.result, some);
+		const absent = cb.signature.startsWith("j") ? "0n" : "0";
+		tail = nullable
+			? `if (r == null) { __msbMod.HEAPU8[x0 >>> 0] = 0; return ${absent}; } `
+				+ `const v = ${sent}; __msbMod.HEAPU8[x0 >>> 0] = 1; return v;`
+			: `return ${sent};`;
 	}
 	const params = names.join(", ");
 	if (views != "") {
 		const inner = writesBack != ""
 			? `${views}try { ${body} } finally { ${writesBack}}`
 			: `${views}${body}`;
-		if (isString) return `(${params}) => { let r; ${lentWhile(inner)} return __msbEncOwned(r); }`;
+		if (late) return `(${params}) => { let r; ${lentWhile(inner)} ${tail} }`;
 		return `(${params}) => { ${lentWhile(inner)} }`;
 	}
 	if (isVoid) return `(${params}) => { ${call}; }`;
+	if (nullable) return `(${params}) => { const r = ${call}; ${tail} }`;
 	if (isString) return `(${params}) => __msbEncOwned(${call})`;
 	return `(${params}) => ${returned}`;
 }

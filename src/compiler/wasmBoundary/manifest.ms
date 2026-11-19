@@ -83,6 +83,7 @@ export interface BoundaryCallback {
 	enums: (BoundaryEnum | null)[];
 	result: BoundaryKind;
 	resultEnum: BoundaryEnum | null;
+	resultNullable?: boolean;
 	signature: string;
 }
 
@@ -501,8 +502,11 @@ function callbackOf(
 	}
 	let result = BoundaryKind.Void;
 	let resultEnum: BoundaryEnum | null = null;
+	let resultNullable = false;
 	if (!isVoidType(t.typeReturn)) {
-		const rt = peeled(t.typeReturn!);
+		const returned = peeled(t.typeReturn!);
+		resultNullable = isMaybeType(returned);
+		const rt = payloadOf(returned);
 		const k = callbackValueKind(rt);
 		if (rt.kind == TypeKind.Enum) {
 			resultEnum = enumOf(c, `the result of ${what}`, rt);
@@ -521,9 +525,9 @@ function callbackOf(
 				c,
 				"callback-result",
 				`the result of ${what}`,
-				rt,
+				returned,
 				`and ${role} returns only void, bool, `
-					+ "integer, float and string, never a nullable value",
+					+ "integer, float and string, each but void also nullable",
 			);
 			ok = false;
 		} else {
@@ -535,8 +539,8 @@ function callbackOf(
 	for (let i = 0; i < params.length; i += 1) {
 		letters += (nullables[i] ? "i" : "") + signatureLetter(params[i]);
 	}
-	const signature = signatureLetter(result) + "_" + letters;
-	return { params, nullables, elements, modes, enums, result, resultEnum, signature };
+	const signature = signatureLetter(result) + "_" + (resultNullable ? "i" : "") + letters;
+	return { params, nullables, elements, modes, enums, result, resultEnum, resultNullable, signature };
 }
 
 export function leafLiteral(
@@ -1389,7 +1393,7 @@ function paramShape(p: BoundaryParam): string {
 	if (p.callback != null) {
 		const cb = p.callback!;
 		s += `/(${kindList(cb.params)})(${kindList(cb.elements)})`
-			+ cb.result.toString();
+			+ cb.result.toString() + (cb.resultNullable == true ? "?" : "");
 	}
 	return s;
 }

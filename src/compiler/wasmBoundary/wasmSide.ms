@@ -221,6 +221,18 @@ const ADOPT_VEC_MACRO = '@emit("#define msbAdoptVec(v, b, l) ((v)->len = (l), '
 const OWNED_STRING_MACRO = '@emit("#define msbStrOwned(b) msStringAdoptMalloced((uint32_t)(b), '
 	+ '(b) ? ((msStrPayload*)(uintptr_t)(uint32_t)(b))->cap : 0)");';
 
+const RESULT_SOME_LINES = [
+	'@emit("static int32_t msbCbSome;");',
+	'@emit("#define msbSomeAt() ((int32_t)(uintptr_t)&msbCbSome)");',
+	'@emit("#define msbSome() (msbCbSome)");',
+	"extern function msbSomeAt(): int32;",
+	"extern function msbSome(): int32;",
+];
+
+function returnsNullable(callbacks: BoundaryCallback[]): boolean {
+	return callbacks.some((cb) => cb.resultNullable == true);
+}
+
 interface ClosureParts {
 	sig: string;
 	result: string;
@@ -234,8 +246,9 @@ function closureOf(cb: BoundaryCallback, idName: string, prefix: string): string
 
 function closurePartsOf(cb: BoundaryCallback, idName: string, prefix: string): ClosureParts {
 	const params = cb.params;
+	const nullable = cb.resultNullable == true;
 	let sig = "";
-	let args = idName;
+	let args = nullable ? `${idName}, msbSomeAt()` : idName;
 	for (let i = 0; i < params.length; i += 1) {
 		if (i > 0) sig += ", ";
 		const nullable = cb.nullables[i];
@@ -263,13 +276,13 @@ function closurePartsOf(cb: BoundaryCallback, idName: string, prefix: string): C
 	if (cb.result == BoundaryKind.Void) {
 		return { sig, result: "void", body: `${call}; msbCheck();` };
 	}
-	if (cb.result == BoundaryKind.String) {
-		return { sig, result: "string", body: `const w = ${call}; msbCheck(); return msbStrOwned(w);` };
-	}
+	const isString = cb.result == BoundaryKind.String;
 	const alias = enumAliasOf(prefix, cb.resultEnum);
-	const result = alias != "" ? alias : msTypeOf(cb.result);
-	const wire = wireToMsValue(cb.result, "w");
-	const value = alias != "" ? `(${wire} as ${alias})` : wire;
+	const type = isString ? "string" : alias != "" ? alias : msTypeOf(cb.result);
+	const wire = isString ? "msbStrOwned(w)" : wireToMsValue(cb.result, "w");
+	const some = alias != "" ? `(${wire} as ${alias})` : wire;
+	const value = nullable ? orMaybe("msbSome()", some) : some;
+	const result = nullable ? `${type} | null` : type;
 	return { sig, result, body: `const w = ${call}; msbCheck(); return ${value};` };
 }
 
@@ -754,6 +767,7 @@ function unsignedWireLines(): string[] {
 interface EntryUsage {
 	modules: string[];
 	hasString: boolean;
+	callbackSome: boolean;
 	readsHeap: boolean;
 	copiesIn: boolean;
 	copiesFloat32: boolean;
@@ -798,6 +812,7 @@ function usageOf(fns: BoundaryFunction[], calls: BoundaryCallback[]): EntryUsage
 	const usage: EntryUsage = {
 		modules: [],
 		hasString: true,
+		callbackSome: false,
 		readsHeap: false,
 		copiesIn: false,
 		copiesFloat32: false,
@@ -878,6 +893,7 @@ function usageOf(fns: BoundaryFunction[], calls: BoundaryCallback[]): EntryUsage
 			if (p.kind == BoundaryKind.Callback) {
 				const cb = p.callback!;
 				if (p.mode == BoundaryMode.Kept) usage.keeps = true;
+				if (cb.resultNullable == true) usage.callbackSome = true;
 				for (const e of cb.enums) addEnum(usage, f, e);
 				addEnum(usage, f, cb.resultEnum);
 				if (cb.params.includes(BoundaryKind.String)) {
@@ -1003,6 +1019,7 @@ function crossingSignatures(usage: EntryUsage): string[] {
 
 function jsCallsLines(calls: BoundaryCallback[]): string[] {
 	const lines = [...unsignedWireLines(), ...stringHelperLines(), ...failureLines()];
+	if (returnsNullable(calls)) for (const l of RESULT_SOME_LINES) lines.push(l);
 	const declared: string[] = [];
 	for (const cb of calls) {
 		if (declared.includes(cb.signature)) continue;
@@ -1075,6 +1092,7 @@ function entryLines(
 	for (const k of usage.vecElements) {
 		for (const l of vecFromLines(k)) lines.push(l);
 	}
+	if (usage.callbackSome) for (const l of RESULT_SOME_LINES) lines.push(l);
 	for (const cb of usage.callbacks) {
 		for (const l of callbackLines(cb)) lines.push(l);
 	}
