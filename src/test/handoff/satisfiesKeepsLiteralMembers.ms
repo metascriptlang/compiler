@@ -84,3 +84,41 @@ test "satisfiesKeepsLiteralMembers: `as const` takes its context, keeps every li
 	assert hasError(SHAPE + "interface Outer { inner: { kind: Kind }; n: number }\nconst o = { inner: { kind: \"circle\" }, n: 1 } as const satisfies Outer;\no.inner.kind = \"square\";", "cannot write through Readonly<");
 	assert hasError(SHAPE + "function mutate(s: Shape): void { s.kind = \"square\"; }\nconst p = { kind: \"circle\", size: 2 } as const satisfies Shape;\nmutate(p);", "declare the parameter Readonly<Shape>");
 }
+
+const VARIANTS = "type A = { kind: \"a\"; n: number };\ntype B = { kind: \"b\"; s: string };\ntype U = A | B;\n";
+
+test "satisfiesKeepsLiteralMembers: under a union `as const` keeps every literal of the chosen variant, read-only" {
+	const source = VARIANTS +
+		"function show(u: Readonly<U>): string { return u.kind == \"a\" ? \"a\" : u.s; }\n" +
+		"function showB(b: Readonly<B>): string { return b.s; }\n" +
+		"const u = { kind: \"b\", s: \"x\" } as const satisfies U;\n" +
+		"const s: \"x\" = u.s;\n" +
+		"console.log(s, show(u), showB(u));";
+	assert strictErrorCount(source) == 0;
+	assert hasError(VARIANTS + "const u = { kind: \"b\", s: \"x\" } as const satisfies U;\nu.s = \"y\";", "cannot write through Readonly<");
+	assert hasError(VARIANTS + "function mutate(u: U): void {}\nconst u = { kind: \"b\", s: \"x\" } as const satisfies U;\nmutate(u);", "a read-only view never converts back");
+}
+
+test "satisfiesKeepsLiteralMembers: a nullable union target takes a value of one member" {
+	const source = VARIANTS +
+		"const q = { kind: \"b\", s: \"x\" } satisfies U | null;\n" +
+		"const b: B = { kind: \"b\", s: \"y\" };\n" +
+		"const v = b satisfies U | null;\n" +
+		"const n = 5 satisfies string | number | null;\n" +
+		"console.log(q.s, v.s, n);";
+	assert strictErrorCount(source) == 0;
+	assert hasError("const n = true satisfies string | number | null;", "does not satisfy the expected type");
+}
+
+test "satisfiesKeepsLiteralMembers: an instance of a generic object type keeps the literal members too" {
+	const source = "type Box<T> = { value: T; tag: \"box\" | \"bag\" };\n" +
+		"function readN(b: Readonly<Box<number>>): number { return b.value; }\n" +
+		"const b = { value: 1.5, tag: \"box\" } satisfies Box<number>;\n" +
+		"const t: \"box\" = b.tag;\n" +
+		"const c = { value: \"a\", tag: \"bag\" } as const satisfies Box<\"a\" | \"b\">;\n" +
+		"const v: \"a\" = c.value;\n" +
+		"console.log(t, v, readN(b));";
+	assert strictErrorCount(source) == 0;
+	assert hasError("type Box<T> = { value: T; tag: \"box\" | \"bag\" };\nfunction wr(b: Box<number>): void {}\nconst b = { value: 1.5, tag: \"box\" } satisfies Box<number>;\nwr(b);", "Argument type mismatch");
+	assert hasError("type Box<T> = { value: T; tag: \"box\" | \"bag\" };\nconst b = { value: \"s\", tag: \"box\" } satisfies Box<number>;", "is not assignable to type 'number'");
+}
