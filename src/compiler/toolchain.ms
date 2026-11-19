@@ -10,7 +10,7 @@ import { nowSeconds, markUsed } from "../utils/stampDirs";
 import { metascriptHome, resolveRuntimeDir } from "../utils/path";
 import { join } from "std/fs/path";
 import { readLine, writeStderr } from "std/io";
-import { CliOptions, CC_PREPARED, MODE_RELEASE, buildCpu, debugUbChecks, namesTarget, newCliOptions } from "./options";
+import { CliOptions, CC_PREPARED, MODE_DEBUG, MODE_RELEASE, buildCpu, debugUbChecks, namesTarget, newCliOptions } from "./options";
 
 @include("runtime/core/hostCpu.h");
 
@@ -854,7 +854,18 @@ function selectNativeToolchain(opts: CliOptions, path: string, stampRoot: string
 		const native = try hostCpuFlags(arch, msHostCpuSignature());
 		opts.passC = `${native} ${opts.passC}`;
 	}
-	const sdk = opts.targetOs == "darwin" || opts.targetOs == "macos" ? macosSdkPath(stampRoot) : "";
+	const darwin = opts.targetOs == "darwin" || opts.targetOs == "macos";
+	if (darwin && debugUbChecks(opts)) {
+		// clang links a macOS sanitizer runtime as a dylib found through an rpath into the bundle, so the program
+		// would start only on a machine with this bundle at this path; the minimal runtime is an archive instead.
+		const archive = `lib/clang/${bundle.version.split(".")[0]}/lib/darwin/libclang_rt.ubsan_minimal_osx.a`;
+		if (!exists(join(bundle.root, archive))) return Result.err(`native toolchain: a debug build for macOS links ${archive}, and ${bundle.root} does not ship it\n  → use a bundle that ships it, or build with --release`);
+		opts.passL = `-fno-sanitize-link-runtime ${quoteCcArg(join(bundle.root, archive))} ${opts.passL}`;
+	}
+	if (darwin) {
+		const missing = try darwinSanitizerGap(opts, bundle, hostKey());
+	}
+	const sdk = darwin ? macosSdkPath(stampRoot) : "";
 	if (sdk != "") {
 		opts.passC = `-isysroot ${quoteCcArg(sdk)} -resource-dir ${quoteCcArg(join(bundle.root, `lib/clang/${bundle.version.split(".")[0]}`))} -mlinker-version=${BUNDLE_LD64_VERSION} ${opts.passC}`;
 		opts.passL = `--ld-path=${quoteCcArg(join(bundle.root, "bin/ld64.lld"))} ${opts.passL}`;
@@ -896,6 +907,23 @@ function glibcSanitizerGap(opts: CliOptions, bundle: NativeToolchain, name: stri
 		const library = sanitizer == "address" ? "libclang_rt.asan.a" : sanitizer == "thread" ? "libclang_rt.tsan.a" : sanitizer == "undefined" ? "libclang_rt.ubsan_standalone.a" : "";
 		if (library != "" && !exists(join(bundle.root, `${folder}/${library}`))) {
 			return Result.err(`native toolchain: --sanitize=${sanitizer} on linux needs ${folder}/${library}, and ${bundle.root} does not ship it\n  → use a bundle that ships it, or a compiler that has the runtime: --cc=clang`);
+		}
+	}
+	return Result.ok(null);
+}
+
+// A macOS sanitizer runtime is a dylib the engine of a Mac builds for that Mac's CPU, and the program finds it through
+// an rpath into the bundle: built elsewhere or for the other CPU, it would link nothing or load nothing.
+function darwinSanitizerGap(opts: CliOptions, bundle: NativeToolchain, host: string): Result<void, string> {
+	const cpu = buildCpu(opts.targetOs, opts.cpuTarget);
+	const target = cpu == "arm64" || cpu == "aarch64" ? "aarch64-macos" : "x86_64-macos";
+	const folder = `lib/clang/${bundle.version.split(".")[0]}/lib/darwin`;
+	for (const sanitizer of opts.sanitize == "" ? [] : opts.sanitize.split(",")) {
+		const name = sanitizer == "address" ? "asan" : sanitizer == "thread" ? "tsan" : sanitizer == "undefined" ? "ubsan" : "";
+		if (name == "") continue;
+		const library = `${folder}/libclang_rt.${name}_osx_dynamic.dylib`;
+		if (host != target || !exists(join(bundle.root, library))) {
+			return Result.err(`native toolchain: --sanitize=${sanitizer} for ${target} needs ${library} built for that CPU, which only the bundle of such a Mac carries (this host is ${host})\n  → build on that Mac, or drop --sanitize`);
 		}
 	}
 	return Result.ok(null);
@@ -1062,8 +1090,41 @@ test "a macOS build through the bundle tells the driver which linker it links wi
 	const root = selectionProbe(true);
 	assert root != "";
 	const host = newCliOptions();
+	host.mode = MODE_RELEASE;
 	assert selectNativeToolchain(host, root, "").ok;
 	assert host.passC.contains("-mlinker-version=811.2") && host.passL.contains("ld64.lld");
+	verifySelectedToolchain();
+	assert removeAll(root).ok;
+}
+
+test "a macOS debug build links the bundle's minimal UBSan archive itself and refuses a bundle without it" {
+	const root = selectionProbe(true);
+	assert root != "";
+	assert ensureDir(join(root, "runtime/darwin")).ok && writeFile(join(root, "runtime/darwin/aarch64-macos.cfg"), "").ok;
+	const options = (mode: number): CliOptions => {
+		const opts = newCliOptions();
+		opts.targetOs = "macos";
+		opts.cpuTarget = "arm64";
+		opts.mode = mode;
+		return opts;
+	};
+	const gap = selectNativeToolchain(options(MODE_DEBUG), root, "");
+	assert !gap.ok && gap.error.contains("lib/clang/1/lib/darwin/libclang_rt.ubsan_minimal_osx.a") && gap.error.contains("--release");
+	const release = options(MODE_RELEASE);
+	assert selectNativeToolchain(release, root, "").ok && !release.passL.contains("sanitize");
+	assert ensureDir(join(root, "lib/clang/1/lib/darwin")).ok && writeFile(join(root, "lib/clang/1/lib/darwin/libclang_rt.ubsan_minimal_osx.a"), "").ok;
+	const debug = options(MODE_DEBUG);
+	assert selectNativeToolchain(debug, root, "").ok;
+	assert debug.passL.contains("-fno-sanitize-link-runtime") && debug.passL.contains("lib/clang/1/lib/darwin/libclang_rt.ubsan_minimal_osx.a");
+	const bundle: NativeToolchain = { root, version: "1.2.3", identity: "" };
+	const sanitized = options(MODE_DEBUG);
+	sanitized.sanitize = "thread";
+	const elsewhere = darwinSanitizerGap(sanitized, bundle, "x86_64-linux");
+	assert !elsewhere.ok && elsewhere.error.contains("--sanitize=thread for aarch64-macos") && elsewhere.error.contains("libclang_rt.tsan_osx_dynamic.dylib") && elsewhere.error.contains("this host is x86_64-linux");
+	assert !darwinSanitizerGap(sanitized, bundle, "aarch64-macos").ok;
+	assert writeFile(join(root, "lib/clang/1/lib/darwin/libclang_rt.tsan_osx_dynamic.dylib"), "").ok;
+	assert darwinSanitizerGap(sanitized, bundle, "aarch64-macos").ok;
+	assert !darwinSanitizerGap(sanitized, bundle, "x86_64-macos").ok;
 	verifySelectedToolchain();
 	assert removeAll(root).ok;
 }

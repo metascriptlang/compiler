@@ -172,6 +172,7 @@ function namedRefusal(compiler: string, text: string): string {
 	if (text.contains("is not available on wasm")) { return "msc refuses: a wasm build links no sanitizer runtime"; }
 	if (compiler != "bundle") { return ""; }
 	if (text.contains("is not installed in")) { return "bundle refuses: its runtime for this target is not installed"; }
+	if (text.contains("built for that CPU, which only the bundle of such a Mac carries")) { return "bundle refuses: a macOS sanitizer dylib exists for the building Mac's own CPU (zig has no ASan; its TSan and UBSan are found through an rpath into its cache)"; }
 	if (text.contains("is not available on windows")) { return "bundle refuses: mingw has no ASan or TSan runtime (zig fails it as well)"; }
 	if (text.contains("--sanitize=address on linux needs")) { return "bundle refuses: its glibc runtime has no ASan library (zig fails it at link as well)"; }
 	if (text.contains("is not available on linux-musl")) { return "bundle refuses: ASan and TSan need a dynamic executable and musl builds are static (zig fails ASan at link, TSan when run)"; }
@@ -348,6 +349,10 @@ function buildCell(out: string, results: string, cells: string, host: string, ho
 	}
 	if (consumer.source == "objcCompanion.ms" && target.os != "macos") {
 		note(results, [consumer.name, target.name, compiler, "build", host, "n/a", "0", "", "Objective-C and Foundation are a macOS target's"]);
+		return;
+	}
+	if (consumer.source == "objcCompanion.ms" && !hostTarget.startsWith("macos")) {
+		note(results, [consumer.name, target.name, compiler, "build", host, "n/a", "0", "", "Foundation comes from the Xcode SDK of a Mac; the pinned macOS headers hold libc alone, as zig's do"]);
 		return;
 	}
 	if (consumer.name == "stackSmash" && target.os == "windows" && compiler == "bundle") {
