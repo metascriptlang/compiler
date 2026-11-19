@@ -521,6 +521,7 @@ function isAssignableInner(source: Type | null, target: Type | null): boolean {
 				if (isReadonlyView(target) && source.typeReturn != null && target.typeReturn != null
 					&& source.typeReturn.kind == TypeKind.Struct && target.typeReturn.kind == TypeKind.Struct
 					&& !isReadonlyView(createReadonlyView(target.typeReturn))) return readOnlyObjectFits(source.typeReturn, target.typeReturn);
+				if (isReadonlyView(target) && source.typeReturn != null && target.typeReturn != null && readOnlyInstanceFits(source.typeReturn, target.typeReturn)) return true;
 				return isAssignable(source.typeReturn, isReadonlyView(target) ? createReadonlyView(target.typeReturn) : target.typeReturn);
 			},
 			TypeKind.Function => isFunctionAssignable(source, target),
@@ -564,6 +565,7 @@ function isAssignableInner(source: Type | null, target: Type | null): boolean {
 		if (body != target) {
 			for (const member of body.typeChildren) {
 				if (sameType(member, source)) return true;
+				if (isObjectRefPair(source, member) && isAssignable(source, isReadonlyView(target) ? createReadonlyView(member) : member)) return true;
 			}
 		}
 	}
@@ -1255,6 +1257,16 @@ function readOnlyObjectFits(source: Type, target: Type): boolean {
 	return heldLayoutFits(source, target, true, true);
 }
 
+function readOnlyInstanceFits(source: Type, target: Type): boolean {
+	if (source.kind != TypeKind.GenericInstance && target.kind != TypeKind.GenericInstance) return false;
+	if (source.kind == target.kind && sameGenericBase(source, target)) return false;
+	if (isReadonlyView(createReadonlyView(target)) || isAwaitable(source) != isAwaitable(target)) return false;
+	if (classOutsideLineage(source, target) || missingRoutine(source, target) != "") return false;
+	const from = structBodyOf(source);
+	const to = structBodyOf(target);
+	return from != null && to != null && from.kind == TypeKind.Struct && to.kind == TypeKind.Struct && readOnlyObjectFits(from, to);
+}
+
 // Object assignability: nominal first, then structural (source has all target properties)
 function isObjectAssignable(source: Type | null, target: Type | null): boolean {
 	// Identity: same object → trivially assignable
@@ -1701,6 +1713,11 @@ function sameGenericBase(a: Readonly<Type>, b: Readonly<Type>, c: SameTypeClosur
 		return sameNominalAux(unwrapRefBase(a.typeExtra), unwrapRefBase(b.typeExtra), c);
 	}
 	return a.typeName == b.typeName;
+}
+
+function isObjectRefPair(a: Type, b: Type): boolean {
+	return a.kind == TypeKind.Ref && b.kind == TypeKind.Ref && a.typeReturn != null && b.typeReturn != null
+		&& structBodyOf(a.typeReturn) != null && structBodyOf(b.typeReturn) != null;
 }
 
 function structBodyOf(t: Type): Type | null {
