@@ -31,7 +31,7 @@ unless its `@columns` says otherwise.
 | Structs, `Vec<T>` of scalars, nullable | copied; nested fields by leaf | `copies`, `nullableCopies`, `nullableScalars`, `structResultNested` |
 | A TS typed array result (`Float32Array`, `Int32Array`, … the nine classes), nullable | copied into a new array of the same class over a copy of its whole buffer, `byteOffset` and `length` kept; the call throws when the array is still held on the wasm side, when its `ArrayBuffer` is held by another view, or when its class extends the declared one. A typed array parameter takes a `Span<T>`, which a typed array passes to | `typedArrayResults`, `typedArrayMisuse` |
 | `Span<T>` | lent for the call; a writable Span is copied back; two views of one array share one copy | `spans`, `spanOverlap`, `spanLendResize`, `scratchArena` |
-| Callbacks | lent for the call; one the wasm side keeps (any use but a direct call of it, through helpers too) stays callable until the wasm side drops its last reference, which frees its JS slot; called while a `Span` copy is live it throws | `callback*`, `keptCallback*`, `closureEnvDestroy` |
+| Callbacks | lent for the call; one the wasm side keeps (any use but a direct call of it, through helpers too) stays callable until the wasm side drops its last reference, which frees its JS slot; called while a `Span` copy is live it throws; it returns void, a number, a bool, an exported enum or a string, the string copied into wasm memory as the callback returns | `callback*`, `keptCallback*`, `closureEnvDestroy`, `callbackStringResult` |
 | A callback's `Span<T>` parameter | a typed array over wasm memory for the call, so a write lands in place, also one made before a throw, and two Spans of one Vec see each other's writes; a `Span<boolean>` is a copy written back after the call, two of them sharing one copy; a boundary call while it is open throws | `spanCallback`, `callbackSpanViews`, `spanOverlap`, `spanReentry`, `exportsHeap`, `typedSet` |
 | `ref`, `out` and `sink` parameters | `ref`/`out` of a number, bool, exported enum, string or struct of those (nullable too): copied in from the caller's variable and written back after the call and when it throws; refused beside a callback, and at the call when two arguments reach one variable or one names an element a `Span` argument views; a kept callback called during the call throws. `sink` of a string, struct or `Vec`: the adopted copy is moved into the parameter. A `ref`/`out` `Vec`, `Span`, `Handle` or callback and a callback's own mode are refused naming the mode | `refOutScalars`, `refOutStructs`, `sinkCopies`, `refAliased`, `keptCallbackDuringRef`, `refForeign`, `refusedModes` |
 | A JS function called by name | an `extern function` a `when` declares for JS only, reached by wasm-placed code, is called on the JS side through its `from` name or pattern; parameters and result as a callback's; its throw is catchable in wasm; a declaration of the same name for the wasm half wins; called while a `Span`, `ref` or `out` copy is live it throws | `jsImportCall`, `jsCallGuards`, `refusedJsCall` |
@@ -109,6 +109,19 @@ caught in wasm (`caught [bad label]`) and, uncaught, reaches the JS caller (`thr
 Not measured: Chrome, `--release`/`--danger`, a writable `Span`, a JS-only declaration in a `.jms`
 module, a pattern naming something the module `@import`s (in the tree build the pattern is emitted
 into `_wasm/placed.bound.mjs`, not into the declaring module), the cost of a call.
+
+The string result of a callback and of a JS function was measured 2026-11-19 on m1m (Node 24.1.0)
+with a candidate of `wt/js-wasm-one-program` on main `8912c128b37`: `check.sh` passed the 113
+tracked programs on C, JS, mixed and the tree build, units 85, 34, 48, 10, 8, 3, 10, 4 and 11
+(without Chrome). `callbackStringResult`, `jsImportCall`, `jsCallGuards`, `refusedJsCall` and
+`callback` are red on the installed compiler `eb182f146fe` (`wasmmix: 0/5 pass`), the first four
+refused at the declaration. `callbackStringResult` returns an empty string, ASCII of 2 and 100
+characters, non-ASCII of 2, 40 and 5000 characters and a lone surrogate beside a NUL (the encoder
+is the one a string argument uses, `jsGlue.ms` `__msbEncOwned`); a 33554432-character result from a callback that
+holds a `Span` view, which grows wasm memory after the view closed; a throw caught in wasm; and a
+kept callback. A JS function declared `string` that returns a number throws `jsLabel: result
+expected string, found number` in a dev build. Not measured: Chrome, `--release`/`--danger`, the
+cost of a call, a JS function that returns a non-string where the result check is off.
 
 How it is built: `jsCalls.ms` `planJsCalls` takes the `when`-picked declarations the wasm reach
 walk meets (`initOnce.ms` `planInitThunks`), drops each name the module declares when parsed with
@@ -386,6 +399,22 @@ three handle checks and drop the site.
   module's wasm-placed code reaches, and no JS-side code exists in the child. The Span and
   `ref` guard is the kept callback's, kept for the same reason: nothing proves the JS function
   cannot reach the caller's array or variable.
+
+- **A callback's string result is one owned block, encoded after the callback's views close**
+  (2026-11-19). The JS adapter returns the block `__msbEncOwned` writes, the same payload a string
+  argument crosses in, and the wasm side reads the length from its header (`wasmSide.ms`
+  `OWNED_STRING_MACRO`), because a wasm import returns one value and a second import call for the
+  length would double the crossing; an empty string is block 0. The encode runs after the lend
+  count drops and the bool copies are written back (`jsSide.ms` `adapterOf`): inside, an encode
+  that grows wasm memory would be reported as a stale `Span` view, and a write-back that throws
+  would leak the block already made. Both orders were reasoned, not run against each other.
+  A nullable string result stays refused with every nullable callback result.
+- **`_free` is exported wherever `_malloc` is** (2026-11-19). `__msbEncOwned` frees its block when
+  a string of up to 24 characters turns out not to be ASCII, and it runs for every callback
+  failure message. A program whose boundary carried a callback and no string or array argument
+  exported `_malloc` alone, so a callback throwing `new Error("é")` reached the JS caller as
+  `__msbMod._free is not a function` (wasmmix `callback` on the installed compiler `eb182f146fe`,
+  mixed and tree columns).
 
 ## Is it still green
 
