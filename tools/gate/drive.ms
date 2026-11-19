@@ -1,0 +1,689 @@
+import { env, envPairs, execFileCapture, platform } from "std/process";
+import { appendFile, chmod, copyFile, ensureDir, fileSize, isDir, isExecutable, isFile, readDirNames, readFile, remove, removeAll, rename, writeFile } from "std/fs";
+import { cpuCount } from "std/os";
+import { Choice, PHASES } from "./select";
+import { Ended, Job, runJobs, TIMED_OUT } from "./jobs";
+import { blindToTiers, builtDirectory, compilerPath, graphArgs, laneLog, LaneLog, LaneRun, partName, solanaWantsReplays, TestJob, testJobs, testNode, tierCompiles, TIERS, toolsNodes } from "./lanes";
+import { capJobs, freeCores, idleBetween, idleOfTop, ramRoom, shareOfCores, TEST_JOB_KB } from "./host";
+import { busy, green, keptFrom, logEnded, opened, resumeKey, ResumeFacts } from "./resume";
+import { addLog, freshOf, judge, Judged, Lane, plain, readKnown, rerunLanes, rerunReds, rerunSubjects, rerunsWholeLane, Scope, summary } from "./verdict";
+import { formatKnown, heldRows, unnotedRows } from "./known";
+
+export interface Asked {
+	base: string;
+	release: boolean;
+	record: boolean;
+	reuse: boolean;
+	lanesAsked: string;
+	paths: string[];
+}
+
+interface Called {
+	code: number;
+	text: string;
+}
+
+let stopCode: number = -1;
+
+function call(program: string, args: string[], dir: string): Called {
+	const r = execFileCapture(program, args, dir);
+	return r.ok ? { code: 0, text: r.value } : { code: r.error.exitCode == 0 ? 1 : r.error.exitCode, text: `${r.error.output}${r.error.errorOutput}` };
+}
+
+function say(line: string): void {
+	console.log(line);
+}
+
+function die(message: string): never {
+	console.error(`gate: ${message}`);
+	stopCode = 2;
+	throw new Error(message);
+}
+
+function fmtSecs(secs: number): string {
+	const rest = secs % 60;
+	return `${Math.floor(secs / 60)}m${rest < 10 ? "0" : ""}${rest}s`;
+}
+
+function seconds(sinceMs: number): number {
+	return Math.floor((performance.now() - sinceMs) / 1000);
+}
+
+function linesOf(text: string): string[] {
+	return text.split("\n").filter((line: string): boolean => line != "");
+}
+
+function tail(text: string, count: number): string {
+	const lines = text.split("\n");
+	if (lines.length > 0 && lines[lines.length - 1] == "") lines.pop();
+	const kept = lines.slice(lines.length > count ? lines.length - count : 0);
+	return kept.length == 0 ? "" : `${kept.join("\n")}\n`;
+}
+
+function read(path: string): string | null {
+	const text = readFile(path);
+	return text.ok ? text.value : null;
+}
+
+function put(path: string, content: string): void {
+	if (!writeFile(path, content).ok) die(`cannot write ${path}`);
+}
+
+function fileDigest(path: string): string {
+	if (!isFile(path)) return "none";
+	const made = platform == "darwin" ? call("shasum", ["-a", "256", path], "") : call("sha256sum", [path], "");
+	return made.code == 0 ? made.text.split(" ")[0] : "none";
+}
+
+function treeKey(top: string, rev: string): string {
+	const rows = linesOf(call("git", ["ls-tree", rev, "src/"], top).text).filter((row: string): boolean => !row.endsWith("\tsrc/test"))
+		.concat(linesOf(call("git", ["ls-tree", rev, "std", "runtime"], top).text));
+	if (rows.length == 0) return "";
+	const held = `${top}/out/gate/tree.rows`;
+	put(held, `${rows.join("\n")}\n`);
+	const key = call("git", ["hash-object", held], top);
+	remove(held);
+	return key.code == 0 ? key.text.trim() : "";
+}
+
+function cleanUnder(top: string, paths: string[]): boolean {
+	return call("git", ["status", "--porcelain", "--"].concat(paths), top).text.trim() == "";
+}
+
+function stamp(): string {
+	return call("date", ["+%F %T"], "").text.trim();
+}
+
+function addRow(path: string, header: string, cells: string[]): void {
+	if (!isFile(path) || fileSize(path) == 0) writeFile(path, `${header}\n`);
+	appendFile(path, `${cells.join("\t")}\n`);
+}
+
+function refreshBuilder(source: string, dest: string, key: string): boolean {
+	const fresh = `${dest}.new`;
+	const previous = `${dest.endsWith(".exe") ? dest.substring(0, dest.length - 4) : dest}.prev`;
+	const keyFile = `${dest.endsWith(".exe") ? dest.substring(0, dest.length - 4) : dest}.key`;
+	if (!copyFile(source, fresh).ok) {
+		remove(fresh);
+		say(`gate: builder not refreshed: cannot copy ${source} to ${fresh}`);
+		return false;
+	}
+	chmod(fresh, 0o755);
+	if (isFile(dest)) {
+		remove(previous);
+		if (!rename(dest, previous).ok) {
+			remove(fresh);
+			say(`gate: builder not refreshed: cannot move ${dest} aside`);
+			return false;
+		}
+	}
+	if (!rename(fresh, dest).ok) {
+		remove(fresh);
+		if (isFile(previous)) rename(previous, dest);
+		say(`gate: builder not refreshed: cannot move the new builder to ${dest}`);
+		return false;
+	}
+	if (!writeFile(keyFile, `${key}\n`).ok) {
+		say(`gate: builder not refreshed: cannot write ${keyFile}`);
+		return false;
+	}
+	say(`gate: builder refreshed: ${dest} is the candidate for tree ${key.substring(0, 12)} (previous kept as ${previous.substring(previous.lastIndexOf("/") + 1)})`);
+	return true;
+}
+
+function promoteBuilder(top: string, base: string): void {
+	const windows = isFile(`${top}/msc.exe`);
+	const greenBuilder = windows ? `${top}/msc.green.exe` : `${top}/msc.green`;
+	if (!isFile(greenBuilder)) return;
+	const key = (read(`${top}/msc.green.key`) ?? "").trim();
+	if (key == "" || key != treeKey(top, base)) return;
+	if (!refreshBuilder(greenBuilder, windows ? `${top}/msc.exe` : `${top}/msc`, key)) return;
+	remove(greenBuilder);
+	remove(`${top}/msc.green.key`);
+	remove(`${top}/msc.green.prev`);
+}
+
+function adoptBuilder(top: string, cand: string, candKey: string, ran: string[]): void {
+	if (!ran.includes("build") || candKey == "" || (read(`${cand}.key`) ?? "").trim() != candKey) return;
+	if (!cleanUnder(top, ["src", "std", "runtime"]) || treeKey(top, "HEAD") != candKey) return;
+	if ((read(`${top}/msc.key`) ?? "").trim() == candKey || (read(`${top}/msc.green.key`) ?? "").trim() == candKey) {
+		say(`gate: builder already current for tree ${candKey.substring(0, 12)}`);
+		return;
+	}
+	refreshBuilder(cand, isFile(`${top}/msc.exe`) ? `${top}/msc.green.exe` : `${top}/msc.green`, candKey);
+}
+
+function hostCores(): number {
+	return Math.max(1, cpuCount());
+}
+
+function liveGates(home: string): number {
+	const names = readDirNames(`${home}/.metascript/gates`);
+	let holders: number = 0;
+	for (const name of names.ok ? names.value : []) {
+		if (name.startsWith(".") || call("sh", ["-c", `kill -0 ${name} 2>/dev/null`], "").code != 0) continue;
+		const row = read(`${home}/.metascript/gates/${name}`) ?? "";
+		if (row == "" || row.split(" ")[1] == "hold") holders += 1;
+	}
+	return Math.max(1, holders);
+}
+
+function freeNow(): string {
+	if (isFile("/proc/stat")) {
+		const first = call("head", ["-1", "/proc/stat"], "").text;
+		call("sleep", ["0.5"], "");
+		return freeCores(idleBetween(first, call("head", ["-1", "/proc/stat"], "").text), hostCores());
+	}
+	return freeCores(idleOfTop(call("top", ["-l", "2", "-n", "0", "-s", "1"], "").text), hostCores());
+}
+
+function roomForTier(young: number): boolean {
+	return !isFile("/proc/meminfo") || ramRoom(call("cat", ["/proc/meminfo"], "").text, TEST_JOB_KB, young);
+}
+
+function childEnvironment(buildJobs: number): Record<string, string> {
+	const variables = envPairs();
+	variables.delete("NO_COLOR");
+	variables.delete("FORCE_COLOR");
+	variables.set("MSCORPUS_BUILD_JOBS", `${buildJobs}`);
+	return variables;
+}
+
+function wholeNumber(text: string): number {
+	const trimmed = text.trim();
+	if (trimmed == "") return -1;
+	for (let i = 0; i < trimmed.length; i++) if (trimmed.charCodeAt(i) < 48 || trimmed.charCodeAt(i) > 57) return -1;
+	return trimmed.parseFloat();
+}
+
+function setting(name: string, otherwise: number): number {
+	const given = wholeNumber(env.get(name));
+	return given < 0 ? otherwise : given;
+}
+
+interface Part {
+	job: TestJob;
+	lane: string;
+	node: string;
+	file: string;
+}
+
+interface Running {
+	lane: string;
+	text: string;
+	rc: number;
+	secs: number;
+	done: boolean;
+}
+
+export function drive(top: string, asked: Asked, choice: Choice): number {
+	stopCode = -1;
+	try {
+		return driven(top, asked, choice);
+	} catch (e) {
+		if (stopCode < 0) throw e;
+		return stopCode;
+	}
+}
+
+function driven(top: string, asked: Asked, choice: Choice): number {
+	if (platform == "windows") die("tools/gate.ms does not drive a gate on Windows yet; tools/gate.sh does");
+	if (asked.record) die("tools/gate.ms does not record known reds; --record runs through tools/gate.sh");
+	const home = env.get("HOME");
+	const out = `${top}/out/gate`;
+	const cand = `${out}/msc`;
+	const known = `${top}/src/test/known-red.json`;
+	const hostKnown = env.get("GATE_KNOWN_LOCAL") != "" ? env.get("GATE_KNOWN_LOCAL") : `${home}/.metascript/known-red.local.json`;
+	const lanes = choice.lanes;
+	const buildLimit = env.get("MSCORPUS_BUILD_JOBS");
+	const checked = capJobs(1, [env.get("GATE_PAR"), buildLimit]);
+	if (!checked.ok) die(checked.error);
+	ensureDir(out);
+	put(`${out}/explained`, choice.lines.slice(choice.saidWhileChoosing).map((line: string): string => `${line}\n`).join(""));
+	promoteBuilder(top, asked.base);
+	const builder = isExecutable(`${top}/msc`) ? `${top}/msc` : call("sh", ["-c", "command -v msc"], "").text.trim();
+	if (builder == "") die("no ./msc and no msc on PATH");
+	const candKey = cleanUnder(top, ["src", "std", "runtime"]) ? treeKey(top, "HEAD") : "";
+	const compilerFlag = platform == "darwin" && env.get("MSC_NATIVE_TOOLCHAIN") == "" && call("sh", ["-c", "command -v clang"], "").code == 0 ? ["--cc=clang"] : [];
+
+	const knownFiles = [known, hostKnown].filter((file: string): boolean => isFile(file));
+	const rows = new Map<string, string[]>();
+	const heldOnHost = new Map<string, string[]>();
+	if (isFile(known)) {
+		if (isFile(hostKnown)) readKnown(heldOnHost, hostKnown);
+		const unnoted: string[] = [];
+		for (const file of knownFiles) {
+			const parsed = JSON.parseValue(read(file) ?? "");
+			if (!parsed.ok) die(`${file} is not readable JSON`);
+			else for (const row of unnotedRows(parsed.value, file)) unnoted.push(row);
+			readKnown(rows, file);
+		}
+		if (unnoted.length > 0) {
+			for (const row of unnoted) console.error(row);
+			die("known red(s) without a note: each one names why it is still red, or the card that owns it");
+		}
+	}
+	const gateLedger = env.get("GATE_LEDGER") != "" ? env.get("GATE_LEDGER") : `${home}/.metascript/gate.tsv`;
+	const selectLedger = env.get("GATE_SELECT_LEDGER") != "" ? env.get("GATE_SELECT_LEDGER") : `${home}/.metascript/gate-select.tsv`;
+	const tree = top.substring(top.lastIndexOf("/") + 1);
+	let waited: number = 0;
+	const ledger = (cells: string[]): void => addRow(gateLedger, "ts\ttree\tlane\tsecs\trc\tred\tknown\tnew\tflaky\twait", [stamp(), tree].concat(cells).concat([`${waited}`]));
+	const selectRow = (cells: string[]): void => addRow(selectLedger, "ts\ttree\tstep\tsecs\tkept\ttotal\tcached_corpus\tcached_san\tunkeyed", [stamp(), tree].concat(cells));
+	if (!choice.narrowed && (lanes.includes("corpus") || lanes.includes("san"))) selectRow(["select-off", "0", "", "", "", "", ""]);
+	removeAll(`${out}/emit`);
+	remove(`${out}/stale`);
+	remove(`${out}/known-red.pruned.json`);
+	if (env.get("GATE_QUEUE") != "0" && lanes.join(" ") != "tools") die("tools/gate.ms does not wait behind this machine's other gates yet: run it with GATE_QUEUE=0, or run tools/gate.sh");
+
+	const started = performance.now();
+	let slots: number = 1;
+	const share = (): void => {
+		const given = env.get("GATE_PAR");
+		const made = capJobs(given == "" ? shareOfCores(hostCores(), liveGates(home), 5) : given.parseFloat(), [given]);
+		if (!made.ok) die(made.error);
+		else slots = made.value;
+	};
+	share();
+	let parGiven = env.get("GATE_PAR");
+	let workersGiven = buildLimit;
+	const laneLimit = setting("GATE_LANE_LIMIT", 5400);
+	const graphRun = `${Math.floor(Date.now() / 1000)}.${Math.floor(performance.now())}`;
+
+	const environment: string[] = [];
+	for (const pair of envPairs()) environment.push(`${pair[0]}=${pair[1]}`);
+	const facts: ResumeFacts = {
+		head: call("git", ["rev-parse", "HEAD"], top).text.trim(), base: call("git", ["rev-parse", "--verify", "-q", `${asked.base}^{commit}`], top).text.trim(),
+		lanes, release: asked.release, lanesAsked: asked.lanesAsked, narrowed: choice.narrowed, raiser: choice.raiser,
+		builder: fileDigest(builder), known: fileDigest(known), hostKnown: fileDigest(hostKnown),
+		environment,
+	};
+	const key = cleanUnder(top, []) && facts.head != "" && facts.base != "" ? resumeKey(facts) : "";
+	const kept = keptFrom(read(`${out}/resume`), key, fileDigest(cand));
+	remove(`${out}/resume`);
+	if (key != "") put(`${out}/resume`, opened(key));
+	if (kept.length > 0) say(`gate: resuming after a load timeout on the same tree and candidate, kept green: ${kept.join(" ")}`);
+	const skips = (lane: string): boolean => (asked.reuse || kept.includes(lane)) && logEnded(read(`${out}/${lane}.log`));
+	const note = (text: string): void => {
+		if (key != "") appendFile(`${out}/resume`, text);
+	};
+
+	const ran: string[] = [];
+	const blocked: string[] = [];
+	let stopped = "";
+	let selected = false;
+	let redSum: number = 0;
+	let newSum: number = 0;
+	let flakySum: number = 0;
+	let staleOnHost = false;
+	const stale: string[] = [];
+	const toolPaths = choice.why.filter((row: string[]): boolean => row[0] == "tools").map((row: string[]): string => row[1]);
+	const solanaPaths = choice.why.filter((row: string[]): boolean => row[0] == "solana").map((row: string[]): string => row[1]);
+	const routed = choice.why.map((row: string[]): string => row[1]);
+
+	for (const phase of PHASES) {
+		const fromFile = wholeNumber(read(env.get("GATE_PAR_FILE")) ?? "");
+		if (env.get("GATE_PAR_FILE") != "" && fromFile >= 1 && `${fromFile}` != parGiven) {
+			say(`gate: ${fromFile} lanes from ${env.get("GATE_PAR_FILE")} (was ${parGiven == "" ? "unset" : parGiven})`);
+			parGiven = `${fromFile}`;
+			slots = fromFile;
+		}
+		const workers = wholeNumber(read(env.get("GATE_WORKERS_FILE")) ?? "");
+		if (env.get("GATE_WORKERS_FILE") != "" && workers >= 1) workersGiven = `${workers}`;
+		const todo = phase.filter((lane: string): boolean => lanes.includes(lane));
+		if (todo.length == 0) continue;
+		if (stopped != "") {
+			for (const lane of todo) say(`gate: ${lane} skipped, ${stopped} has a new red`);
+			continue;
+		}
+		if (todo.join(" ") != "tools" && todo.some((lane: string): boolean => !skips(lane))) {
+			const most = env.get("GATE_WAIT_MAX") == "" ? 1800 : env.get("GATE_WAIT_MAX").parseFloat();
+			const need = shareOfCores(hostCores(), liveGates(home), 5);
+			const since = performance.now();
+			let shown: number = -60;
+			while (most >= 0) {
+				const free = freeNow();
+				if (free.parseFloat() >= need) break;
+				if (seconds(since) >= most) {
+					waited += seconds(since);
+					ledger(["busy", "0", "75", "0", "0", "0", "0"]);
+					note(busy(fileDigest(cand)));
+					say(`gate: BUSY ${free} free cores < ${need} after ${seconds(since)}s`);
+					return 75;
+				}
+				if (seconds(since) - shown >= 60) {
+					shown = seconds(since);
+					say(`gate: waiting, ${free} free cores < ${need} (${shown}s/${most}s)`);
+				}
+				call("sleep", ["5"], "");
+			}
+			waited += seconds(since);
+		}
+		const heavy = Math.max(1, todo.filter((lane: string): boolean => lane == "corpus" || lane == "san" || lane == "tsan").length);
+		const width = capJobs(shareOfCores(hostCores(), liveGates(home), heavy), [workersGiven != "" ? workersGiven : parGiven]);
+		if (!width.ok) die(width.error);
+		const variables = childEnvironment(width.ok ? width.value : 1);
+		const programsOnly = (): void => {
+			if (selected || !choice.narrowed) return;
+			say(`gate: select core only · corpus and san run the ${choice.touched.length} program(s) the change adds or edits or --programs names`);
+			selected = true;
+		};
+		if (todo.some((lane: string): boolean => ["suite", "tests", "corpus", "san"].includes(lane)) && isExecutable(cand)) programsOnly();
+
+		const phaseStart = performance.now();
+		const jobs: Job[] = [];
+		const launched: string[] = [];
+		const scopes = new Map<string, string[]>();
+		const state = new Map<string, Running>();
+		const parts: Part[] = [];
+		const partText = new Map<string, string>();
+		const partCode = new Map<string, number>();
+		const nodeOf = new Map<string, string>();
+		let tiersKept: string[] | null = null;
+		let testsHead = "";
+		const laneRun = (only: string, run: string): LaneRun => ({
+			subject: cand, limitSecs: laneLimit, run, par: slots, guardShards: setting("GATE_GUARD_SHARDS", slots), hcrShards: setting("GATE_HCR_SHARDS", slots),
+			testShards: setting("GATE_TEST_SHARDS", 3), raiser: choice.raiser, only, release: asked.release, solanaReplays: solanaWantsReplays(asked.release, solanaPaths),
+		});
+		const graphJob = (name: string, node: string, nodes: string, only: string, run: string): Job =>
+			({ name, program: builder, args: graphArgs(node, nodes, laneRun(only, run)), cwd: top, environment: variables, limitSecs: laneLimit });
+		const outcome = (node: string, e: Ended): LaneLog => {
+			if (e.code == TIMED_OUT) return { text: tail(e.output, 40), rc: 124 };
+			if (e.code != 0) return { text: `${tail(e.output, 40)}graph: the build of lane ${node} failed\n`, rc: 1 };
+			const dir = builtDirectory(e.output);
+			if (dir == null || !isDir(dir)) return { text: `${tail(e.output, 40)}graph: the build of lane ${node} named no log directory\n`, rc: 1 };
+			const names = readDirNames(dir);
+			const made = laneLog(node, names.ok ? names.value : [], (name: string): string | null => read(`${dir}/${name}`));
+			if (made.rc < 0) return { text: `graph: the build wrote no log of lane ${node} in ${dir}\n`, rc: 1 };
+			if (node == "build") nodeOf.set("build", dir);
+			return made;
+		};
+		const testPart = (lane: string, job: TestJob): Part => ({ job, lane, node: testNode(job.file, job.shard), file: partName(lane, job) });
+
+		for (const lane of todo) {
+			put(`${out}/${lane}.scope`, "");
+			if (lane != "build" && lane != "tools" && !isExecutable(cand)) die(`lane '${lane}' tests the candidate compiler; include the build lane`);
+			if (lane == "tsan" && blocked.includes("san")) {
+				say("gate: tsan BLOCKED, the san run that writes its program list was blocked on this host");
+				blocked.push("tsan");
+				continue;
+			}
+			let only = "";
+			if (lane == "corpus" || lane == "san" || lane == "tsan") {
+				programsOnly();
+				if (choice.narrowed) {
+					only = choice.touched.join(",");
+					if (only == "") {
+						say(`gate: ${lane} skipped, every program has a recorded pass`);
+						continue;
+					}
+				}
+				put(`${out}/${lane}.scope`, `${only}\n`);
+				scopes.set(lane, only == "" ? [] : only.split(","));
+			}
+			launched.push(lane);
+			if (skips(lane)) continue;
+			state.set(lane, { lane, text: "", rc: 0, secs: 0, done: false });
+			if (lane == "build") {
+				remove(`${cand}.key`);
+				remove(`${cand}_link.rsp`);
+				jobs.push(graphJob(lane, lane, lane, "", graphRun));
+			} else if (lane == "tools") {
+				const nodes = toolsNodes(toolPaths, (path: string): boolean => isFile(`${top}/${path}`));
+				if (nodes.length > 0) jobs.push(graphJob(lane, lane, nodes.join(","), "", graphRun));
+			} else if (lane == "suite") {
+				parts.push(testPart(lane, { file: "src/index.ms", shard: "-" }));
+			} else if (lane == "tests") {
+				let tiers = testJobs(setting("GATE_TEST_SHARDS", 3));
+				if (asked.lanesAsked == "" && !asked.release) {
+					if (routed.some(blindToTiers)) {
+						testsHead = "tier-select: blind paths in the diff, whole\n";
+						selectRow(["tier-select", "0", `${TIERS.length}`, `${TIERS.length}`, "", "", ""]);
+					} else if (routed.some(compilerPath)) {
+						testsHead = "tier-select: the compiler changed, whole\n";
+						selectRow(["tier-select", "0", `${TIERS.length}`, `${TIERS.length}`, "", "", ""]);
+					} else {
+						const since = performance.now();
+						removeAll(`${out}/tier`);
+						const emits: Job[] = [];
+						for (let n = 1; n <= TIERS.length; n++) {
+							ensureDir(`${out}/tier/${n}`);
+							emits.push({ name: `${n}`, program: cand, args: ["build", `${top}/${TIERS[n - 1]}`, "--emit=c", "--gendeps"], cwd: `${out}/tier/${n}`, environment: variables, limitSecs: laneLimit });
+						}
+						runJobs(emits, emits.length, (next: Job, startedAt: number[]): boolean => true, (e: Ended): void => { writeFile(`${out}/tier/${e.name}/log`, e.output); });
+						const keep: string[] = [];
+						for (let n = 1; n <= TIERS.length; n++) {
+							const modes = readDirNames(`${out}/tier/${n}/out`);
+							let deps = "";
+							for (const mode of modes.ok ? modes.value.sort() : []) {
+								const files = readDirNames(`${out}/tier/${n}/out/${mode}`);
+								for (const file of files.ok ? files.value.sort() : []) if (deps == "" && file.endsWith(".deps")) deps = read(`${out}/tier/${n}/out/${mode}/${file}`) ?? "";
+							}
+							if (tierCompiles(deps, top, routed)) keep.push(TIERS[n - 1]);
+						}
+						put(`${out}/tier/keep`, keep.map((tier: string): string => `${tier}\n`).join(""));
+						testsHead = `tier-select: ${keep.length}/${TIERS.length} tiers compile a changed path, ${fmtSecs(seconds(since))}\n`;
+						ledger(["tier-select", `${seconds(since)}`, "0", "0", "0", "0", "0"]);
+						selectRow(["tier-select", `${seconds(since)}`, `${keep.length}`, `${TIERS.length}`, "", "", ""]);
+						tiersKept = keep;
+						const held = keep;
+						tiers = tiers.filter((job: TestJob): boolean => held.includes(job.file));
+					}
+				}
+				if (tiersKept == null) remove(`${out}/tier/keep`);
+				for (const job of tiers) parts.push(testPart(lane, job));
+			} else {
+				jobs.push(graphJob(lane, lane, lane, only, graphRun));
+			}
+		}
+		const tierStarts: number[] = [];
+		const testJob = (part: Part, run: string): Job => graphJob(`part ${part.file}`, part.node, part.node, "", run);
+		let tiersRunning: number = 0;
+		for (const part of parts) jobs.push(testJob(part, graphRun));
+		const partOf = (name: string): Part | null => parts.find((part: Part): boolean => `part ${part.file}` == name) ?? null;
+		const ended = (e: Ended): void => {
+			const part = partOf(e.name);
+			if (part != null) {
+				const made = outcome(part.node, e);
+				const shardWord = part.job.shard == "-" ? "" : ` --tests-shard=${part.job.shard}`;
+				partText.set(part.file, `gate: test job=${part.file}${part.lane == "tests" ? ` --tests-in-dir${shardWord}` : " "} node=${part.node}\n${made.text}${made.rc == 137 || made.rc == 143 ? `(exit ${made.rc})\n` : ""}`);
+				partCode.set(part.file, made.rc);
+				const held = state.get(part.lane);
+				if (held != null) held.secs = seconds(phaseStart);
+				if (part.lane == "tests") tiersRunning -= 1;
+				return;
+			}
+			const held = state.get(e.name);
+			if (held == null) return;
+			const made = outcome(e.name, e);
+			held.text = made.text;
+			held.rc = made.rc;
+			held.secs = seconds(phaseStart);
+			held.done = true;
+		};
+		const room = (next: Job, startedAt: number[]): boolean => {
+			const part = partOf(next.name);
+			if (part == null || part.lane != "tests") return true;
+			if (tiersRunning > 0 && !roomForTier(tierStarts.filter((at: number): boolean => performance.now() - at < 60000).length)) return false;
+			tierStarts.push(performance.now());
+			tiersRunning += 1;
+			return true;
+		};
+		runJobs(jobs, slots, room, ended);
+		for (const part of parts) {
+			const code = partCode.get(part.file) ?? 1;
+			if (code != 137 && code != 143) continue;
+			const held = state.get(part.lane);
+			const again = part.lane == "suite" ? "it again once the RAM holds it" : "it again alone";
+			if (held != null) held.text += `gate: ${part.file} was killed under host memory pressure; running ${again}\n`;
+			while (part.lane == "suite" && !roomForTier(0)) call("sleep", ["5"], "");
+			tiersRunning = 1;
+			runJobs([testJob(part, `${graphRun}.again`)], 1, (next: Job, startedAt: number[]): boolean => true, ended);
+		}
+		const buildState = state.get("build");
+		if (buildState != null && buildState.rc == 0) {
+			const dir = nodeOf.get("build") ?? "";
+			remove(cand);
+			if (!copyFile(`${dir}/candidate`, cand).ok || !chmod(cand, 0o755).ok) {
+				buildState.text += `FAIL self-host: the build graph left no candidate in ${dir}\n`;
+				buildState.rc = 1;
+			} else if (choice.rcScan) {
+				const before = fileDigest(cand);
+				const scan: Job = { name: "scan", program: cand, args: ["run"].concat(compilerFlag).concat(["src/test/emitRcScan.ms", cand]).concat(compilerFlag), cwd: top, environment: variables, limitSecs: laneLimit };
+				runJobs([scan], 1, (next: Job, startedAt: number[]): boolean => true, (e: Ended): void => {
+					buildState.text += e.output;
+					buildState.rc = e.code;
+				});
+				if (buildState.rc == 0 && fileDigest(cand) != before) {
+					buildState.text += "FAIL self-host: candidate changed during the emit rc scan\n";
+					buildState.rc = 1;
+				}
+			}
+			buildState.secs = seconds(phaseStart);
+			if (buildState.rc == 0 && candKey != "" && cleanUnder(top, ["src", "std", "runtime"]) && treeKey(top, "HEAD") == candKey) put(`${cand}.key`, `${candKey}\n`);
+		}
+		for (const lane of ["suite", "tests"]) {
+			const held = state.get(lane);
+			if (held == null) continue;
+			held.text += lane == "tests" ? testsHead : "";
+			const unresolved: string[] = [];
+			for (const part of parts.filter((p: Part): boolean => p.lane == lane)) {
+				const text = partText.get(part.file) ?? "";
+				held.text += text;
+				if ((partCode.get(part.file) ?? 1) != 0) held.rc = 1;
+				const counted = plain(text).split("\n").some((line: string): boolean => {
+					const words = line.trim().split(" ").filter((word: string): boolean => word != "");
+					return words.length > 2 && words[0] == "Test" && words[1] == "Files" && words[2].charCodeAt(0) >= 48 && words[2].charCodeAt(0) <= 57;
+				});
+				if (counted) continue;
+				if (!unresolved.includes(part.job.file)) {
+					held.text += `NORESULT ${part.job.file} > no result\n`;
+					unresolved.push(part.job.file);
+				}
+				const causes = plain(text).split("\n").filter((line: string): boolean =>
+					line.startsWith("error") || line.startsWith("Error") || line.startsWith("internal") || line.startsWith("fatal") || line.includes(": error: "));
+				for (const cause of causes.slice(0, 3)) held.text += `${cause}\n`;
+				held.rc = 1;
+			}
+			held.done = true;
+		}
+		for (const held of state.values()) {
+			if (held.lane == "corpus" || held.lane == "san" || held.lane == "tsan") {
+				const failed: string[] = [];
+				for (const line of held.text.split("\n")) {
+					const at = line.indexOf(" build failed — out/");
+					if (at >= 0 && !line.substring(at + 16).includes(" ") && failed.length < 5) failed.push(line.substring(at + 16));
+				}
+				for (const file of failed) {
+					const log = read(`${top}/${file}`);
+					if (log != null) held.text += `---- ${file} (last 40 lines)\n${linesOf(tail(log, 40)).map((line: string): string => `    | ${line}\n`).join("")}`;
+				}
+			}
+			put(`${out}/${held.lane}.log`, `${held.text}\nSECS=${held.secs}\nRC=${held.rc}\nEND\n`);
+		}
+
+		const read1: Lane[] = [];
+		const judgedOf = new Map<string, Judged>();
+		const scopeOf = (lane: string): Scope => ({ only: scopes.get(lane) ?? [], tiers: tiersKept, raiser: choice.raiser });
+		const texts = new Map<string, string>();
+		for (const lane of launched) {
+			const text = read(`${out}/${lane}.log`) ?? "";
+			texts.set(lane, text);
+			addLog(read1, `${lane}.log`, text, `${top}/`);
+		}
+		const wanting: string[] = [];
+		if (env.get("GATE_TRIAGE") != "0" && !asked.release) {
+			for (const lane of read1) {
+				const subjects = rerunSubjects(lane.name, freshOf(lane, rows, scopeOf(lane.name)), asked.paths);
+				if (subjects.length > 0) wanting.push(`${lane.name}=${rerunsWholeLane(lane.name) ? lane.name : subjects.join(",")}`);
+			}
+		}
+		let unjudged = "";
+		if (wanting.length > 0) {
+			const fork = call("git", ["merge-base", asked.base, "HEAD"], top).text.trim();
+			const limit = Math.floor(setting("GATE_TRIAGE_LIMIT", 1200) / 3);
+			removeAll(`${top}/out/reruns`);
+			const again = call(builder, ["build", "--colors=off", `-Drerun=${wanting.join(";")}`, `-DrerunBase=${fork}`, `-DlaneLimit=${limit}`, `-Dsubject=${cand}`, "reruns"], top);
+			if (again.code != 0) unjudged = `the build of the reruns failed: ${tail(again.text, 3).trim()}`;
+		}
+		for (const lane of read1) {
+			const text = texts.get(lane.name) ?? "";
+			const lines = text.split("\n");
+			const secs = lane.secs;
+			const rcLine = lines.filter((line: string): boolean => line.startsWith("RC=")).pop() ?? "RC=1";
+			const rc = wholeNumber(rcLine.substring(3)) < 0 ? 1 : wholeNumber(rcLine.substring(3));
+			if (lane.name == "san" && rc == 77 && lines.some((line: string): boolean => line.includes("!! SAN BLOCKED"))) {
+				const why = lines.find((line: string): boolean => line.includes("!! SAN BLOCKED — ")) ?? "";
+				say(`gate: san ${fmtSecs(secs)} · BLOCKED on this host, ${why.substring(why.indexOf("!! SAN BLOCKED — ") + 17)}`);
+				blocked.push("san");
+				ledger(["san", `${secs}`, `${rc}`, "0", "0", "0", "0"]);
+				continue;
+			}
+			let onMain: string[] | null = null;
+			let onSlice: string[] | null = null;
+			const subjects = wanting.length > 0 && unjudged == "" ? rerunSubjects(lane.name, freshOf(lane, rows, scopeOf(lane.name)), asked.paths) : [];
+			let cannot = unjudged;
+			if (subjects.length > 0) {
+				const main = rerunReds(lane.name, `${top}/out/gate-main`, subjects);
+				const slice = rerunReds(lane.name, top, subjects);
+				if (!main.ok) cannot = main.error;
+				else if (!slice.ok) cannot = slice.error;
+				else {
+					onMain = main.value;
+					onSlice = slice.value;
+				}
+			}
+			const judged = judge(lane, rows, asked.paths, onMain, onSlice, scopeOf(lane.name));
+			judgedOf.set(lane.name, judged);
+			const only = scopes.get(lane.name) ?? [];
+			const reused = `${asked.reuse ? "(reused log) " : kept.includes(lane.name) ? "(kept from the BUSY run) " : ""}${only.length > 0 ? `on ${only.length} program(s) ` : ""}`;
+			say(summary(lane, judged, `${reused}${fmtSecs(secs)}`));
+			const others = judged.others.length;
+			const flaky = judged.flakes.length + others;
+			redSum += judged.reds.length;
+			newSum += judged.owed.length;
+			flakySum += flaky;
+			ledger([lane.name, `${secs}`, `${rc}`, `${judged.reds.length}`, `${judged.reds.length - judged.owed.length - others}`, `${judged.owed.length}`, `${flaky}`]);
+			if (cannot != "" && freshOf(lane, rows, scopeOf(lane.name)).length > 0 && rerunLanes.includes(lane.name)) say(`  triage: a rerun could not judge (${cannot}), so the new reds stay the slice's`);
+			for (const other of judged.others) say(`  not the slice's: ${other.endsWith(")") ? `${other.substring(0, other.length - 1)}; ${top}/out/reruns)` : other}`);
+			ran.push(lane.name);
+			if (judged.owed.length == 0) note(green(lane.name));
+			for (const row of judged.fixed) {
+				const onHost = (heldOnHost.get(lane.name) ?? []).includes(row);
+				say(`  known-now-green: ${row} (${onHost ? hostKnown : "src/test/known-red.json"})`);
+				if (onHost) staleOnHost = true;
+				stale.push(`${lane.name}\t${row}`);
+			}
+			if (judged.owed.length > 0) {
+				stopped = lane.name;
+				for (const red of judged.owed) {
+					say(`  new: ${red}`);
+					const at = lines.findIndex((line: string): boolean => line.includes(red));
+					if (at >= 0) for (const line of lines.slice(at + 1, at + 4)) say(`       ${line}`);
+				}
+				say(`  log: ${out}/${lane.name}.log`);
+			}
+		}
+	}
+
+	remove(`${out}/resume`);
+	const verdict = stopped == "" ? "GREEN" : "RED";
+	if (stale.length > 0) put(`${out}/stale`, stale.map((row: string): string => `${row}\n`).join(""));
+	if (stale.length > 0 && verdict == "GREEN") {
+		say(`gate: ${stale.length} known red(s) pass now; each one masks a regression until it is dropped`);
+		const parsed = JSON.parseValue(read(known) ?? "{}");
+		if (!parsed.ok) die(`writing ${out}/known-red.pruned.json failed`);
+		const dropped = heldRows(parsed.value, stale);
+		const text = formatKnown(parsed.value, dropped);
+		if (!text.ok) die(`writing ${out}/known-red.pruned.json failed`);
+		if (dropped.length > 0 && text.ok) {
+			put(`${out}/known-red.pruned.json`, text.value);
+			say(`  src/test/known-red.json without them: out/gate/known-red.pruned.json; tools/wt.sh land commits it as "test: drop known-red entries that are green"`);
+		}
+		if (staleOnHost) say(`  ${hostKnown}: a gate host replaces this file every gate; a red only one platform or host shows gets a compiler inbox card (~/metascript/.inbox/compiler/), and --record runs on macOS on a clean main`);
+	}
+	const total = seconds(started);
+	say(`gate: ${verdict} (${ran.join(", ")}) ${fmtSecs(total)}${blocked.length > 0 ? ` · not run on this host: ${blocked.join(" ")}` : ""}`);
+	ledger(["total", `${total}`, verdict == "GREEN" ? "0" : "1", `${redSum}`, `${redSum - newSum}`, `${newSum}`, `${flakySum}`]);
+	if (verdict == "GREEN") adoptBuilder(top, cand, candKey, ran);
+	return verdict == "GREEN" ? 0 : 1;
+}

@@ -162,6 +162,24 @@ export function laneLog(lane: string, files: string[], read: (name: string) => s
 	return { text, rc };
 }
 
+export function blindToTiers(path: string): boolean {
+	if (path.startsWith("runtime/") || path.startsWith("std/") || path.startsWith("vendor/")) return true;
+	if (path.startsWith("src/test/corpus/") && !path.substring(16).includes("/")) return true;
+	if (path.startsWith("src/raiser/") || path.startsWith("src/codegen/raiser/")) return true;
+	if (path == "src/transform/raiserLowering.ms" || path == "src/compiler/meta/hostTable.ms") return true;
+	return ["buildConfig", "cache", "cc", "compile", "defines", "options", "toolchain"].some((name: string): boolean => path == `src/compiler/${name}.ms`);
+}
+
+export function compilerPath(path: string): boolean {
+	return path.startsWith("src/") && !path.startsWith("src/test/");
+}
+
+export function tierCompiles(deps: string, top: string, changed: string[]): boolean {
+	if (deps == "") return true;
+	const modules = deps.split("\n");
+	return changed.some((path: string): boolean => modules.includes(`${top}/${path}`));
+}
+
 test "the c tier is sharded and the others run whole" {
 	assert testJobs(3).map((j: TestJob): string => `${j.file} ${j.shard}`).slice(0, 4).join("|") == "src/test/c/index.ms 0/3|src/test/c/index.ms 1/3|src/test/c/index.ms 2/3|src/test/js/index.ms -";
 	assert testJobs(3).length == 10 && testJobs(1).length == 8 && testJobs(1)[0].shard == "-";

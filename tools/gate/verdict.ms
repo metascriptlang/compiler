@@ -1,0 +1,328 @@
+import { readDir, readFile } from "std/fs";
+import { JsonKind } from "std/serialize/json/types";
+
+export interface Lane {
+	name: string;
+	reds: string[];
+	secs: number;
+	passed: number;
+	cases: number;
+	counted: boolean;
+	xpass: number;
+}
+
+export function plain(text: string): string {
+	const parts = text.split("\x1b[");
+	for (let i = 1; i < parts.length; i++) parts[i] = parts[i].substring(parts[i].indexOf("m") + 1);
+	return parts.join("");
+}
+
+export function between(line: string, head: string, tail: string): string | null {
+	if (!line.startsWith(head)) return null;
+	const end = line.indexOf(tail, head.length);
+	return end < 0 ? null : line.substring(head.length, end);
+}
+
+export function redsOf(lane: string, lines: string[], top: string): string[] {
+	const reds: string[] = [];
+	let file = "";
+	for (const line of lines) {
+		let red: string | null = null;
+		if (lane == "boundary" || lane == "cache") {
+			red = between(line, "FAIL  ", "  expected=");
+			const setup = between(line, `${lane}: setup step failed: `, " (root ");
+			if (setup != null) red = `setup: ${setup}`;
+		} else if (lane == "suite" || lane == "tests") {
+			if (line.startsWith("NORESULT ")) red = line.substring(9);
+			else if (line.startsWith(" FAIL  ")) file = line.substring(7).startsWith(top) ? line.substring(7 + top.length) : line.substring(7);
+			else if (line.startsWith("  × ")) red = `${file} > ${line.substring(4)}`;
+		} else if (lane == "corpus" || lane == "san" || lane == "tsan") {
+			const mark = line.indexOf("✗ FAIL ");
+			const close = line.indexOf("]", mark);
+			if (mark >= 0 && close > mark && line.substring(0, mark).trim() == "") red = line.substring(mark + 7, close + 1);
+		} else if (lane == "guard" || lane == "hcr" || lane == "lsp") {
+			red = between(line, "FAIL ", ":");
+		} else if (lane == "solana") {
+			red = between(line, "FAIL solana ", ":");
+		} else if (lane == "tools") {
+			for (const kind of [": bash -n", ": self-test", ": check"]) {
+				if (line.startsWith("FAIL ") && line.endsWith(kind)) red = line.substring(5, line.length - kind.length);
+			}
+		} else if (lane == "build") {
+			if (line.startsWith("FAIL self-host: ")) {
+				const note = line.endsWith(")") ? line.lastIndexOf(" (") : line.length;
+				if (note > 5) red = line.substring(5, note);
+			}
+		} else if (lane == "crypto") {
+			const words = line.startsWith("RED ") ? line.substring(4).trim().split(" ") : [];
+			if (words.length > 2) red = `${words[0]} ${words[1]}`;
+		} else if (lane == "fmt") {
+			for (const kind of ["LOSSY ", "UNSTABLE ", "NO-FMT ", "UNREADABLE "]) {
+				const end = line.indexOf(".ms");
+				if (line.startsWith(kind) && end > 0) red = line.substring(kind.length, end + 3);
+			}
+		}
+		if (red != null && !reds.includes(red)) reds.push(red);
+	}
+	return reds;
+}
+
+export function trailer(lines: string[], key: string): number | null {
+	for (let i = lines.length - 1; i >= 0 && i >= lines.length - 6; i--) {
+		if (lines[i].startsWith(`${key}=`)) return Number(lines[i].substring(key.length + 1));
+	}
+	return null;
+}
+
+export const rerunLanes = ["corpus", "san", "tsan", "guard", "hcr", "lsp", "tests", "suite"];
+export const rerunCount = 3;
+
+export function linesOf(path: string): string[] | null {
+	const text = readFile(path);
+	return text.ok ? text.value.split("\n").filter((line: string): boolean => line != "") : null;
+}
+
+export function subjectOf(lane: string, red: string): string {
+	if (lane == "tests" || lane == "suite") return red.split(" > ")[0];
+	const cell = red.endsWith("]") ? red.lastIndexOf(" [") : -1;
+	return cell < 0 ? red : red.substring(0, cell);
+}
+
+export function rerunsWholeLane(lane: string): boolean {
+	return lane == "lsp";
+}
+
+export function rerunJudges(lane: string, red: string, changed: string[]): boolean {
+	if (red.endsWith("no result") || red.includes("no named failure") || red == "timed out" || red.startsWith("setup:") || red.startsWith("self-host: ")) return false;
+	const subject = subjectOf(lane, red);
+	if (subject == "" || (!rerunsWholeLane(lane) && (subject.includes(",") || subject.includes(";")))) return false;
+	return !changed.some((path: string): boolean => path.includes(subject));
+}
+
+export function rerunSubjects(lane: string, fresh: string[], changed: string[]): string[] {
+	const subjects: string[] = [];
+	if (!rerunLanes.includes(lane)) return subjects;
+	for (const red of fresh) {
+		if (rerunJudges(lane, red, changed) && !subjects.includes(subjectOf(lane, red))) subjects.push(subjectOf(lane, red));
+	}
+	return subjects.sort();
+}
+
+export function rerunReds(lane: string, root: string, subjects: string[]): Result<string[], string> {
+	const names: string[] = [];
+	for (let run = 1; run <= rerunCount; run++) {
+		const path = `${root}/out/reruns/${lane}.${run}.log`;
+		const text = readFile(path);
+		if (!text.ok) return Result.err(`${path} is missing`);
+		const lines = plain(text.value).split("\n");
+		const rc = trailer(lines, "RC");
+		if (rc == null) return Result.err(`${path} has no RC trailer`);
+		if (lines.some((line: string): boolean => line.startsWith("TIMEOUT after "))) return Result.err(`${path} timed out`);
+		const reds = redsOf(lane, lines, `${root}/`);
+		if (rc != 0 && reds.length == 0) return Result.err(`${path}: exit ${rc} with no named failure`);
+		for (const subject of subjects) {
+			if (!text.value.includes(subject)) return Result.err(`${path} never ran ${subject}`);
+		}
+		for (const red of reds) names.push(red);
+	}
+	return Result.ok(names);
+}
+
+export function notTheSlices(red: string, onMain: string[], onSlice: string[]): string | null {
+	const main = onMain.filter((name: string): boolean => name == red).length;
+	const slice = onSlice.filter((name: string): boolean => name == red).length;
+	if (main > 0) return `red on main ${main}/${rerunCount}`;
+	return slice < 2 ? `red ${slice}/${rerunCount} on this candidate, 0/${rerunCount} on main` : null;
+}
+
+export function digits(text: string): boolean {
+	if (text == "") return false;
+	for (let i = 0; i < text.length; i++) if (text[i] < "0" || text[i] > "9") return false;
+	return true;
+}
+
+export function casesOf(lane: string, lines: string[]): number[] {
+	let passed: number = 0;
+	let cases: number = 0;
+	let counted = false;
+	for (const line of lines) {
+		const words = line.split(" ").filter((word: string): boolean => word != "");
+		if (lane == "corpus" || lane == "san" || lane == "tsan") {
+			if (words.length > 4 && !line.startsWith(" ") && digits(words[0]) && words[1] == "pass" && words[2] == "·" && digits(words[3]) && words[4].startsWith("fail")) {
+				passed = Number(words[0]);
+				cases = passed + Number(words[3]);
+				counted = true;
+			}
+		} else if (lane == "crypto") {
+			const tally = line.startsWith("suite: ") && line.endsWith(" tests passed") ? line.substring(line.lastIndexOf(" cells green, ") + 14, line.length - 13).split("/") : [];
+			if (line.includes(" cells green, ") && tally.length == 2 && digits(tally[0]) && digits(tally[1])) {
+				passed = Number(tally[0]);
+				cases = Number(tally[1]);
+				counted = true;
+			}
+		} else if (lane == "suite" || lane == "tests") {
+			if (words.length > 1 && words[0] == "Tests" && digits(words[1].substring(0, 1))) {
+				for (let i = 2; i < words.length; i++) if (words[i] == "passed" && digits(words[i - 1])) passed += Number(words[i - 1]);
+				const total = line.endsWith(")") ? line.substring(line.lastIndexOf("(") + 1, line.length - 1) : "";
+				if (digits(total)) cases += Number(total);
+				counted = cases > 0;
+			}
+		}
+	}
+	return counted ? [passed, cases] : [];
+}
+
+export function xpassOf(lines: string[]): number {
+	let count: number = 0;
+	for (const line of lines) {
+		const words = line.split(" ");
+		if (words.length > 2 && words[words.length - 1] == "xpass" && digits(words[words.length - 2])) count = Number(words[words.length - 2]);
+	}
+	return count;
+}
+
+export function readKnown(known: Map<string, string[]>, path: string): void {
+	const text = readFile(path);
+	if (!text.ok) throw new Error(`gate: cannot read ${path}`);
+	const parsed = JSON.parseValue(text.value);
+	if (!parsed.ok || parsed.value.kind != JsonKind.Object) throw new Error(`gate: ${path} is not a JSON object of lanes`);
+	for (let i = 0; i < parsed.value.keys.length; i++) {
+		const rows = parsed.value.values[i];
+		if (rows.kind != JsonKind.Object) throw new Error(`gate: ${path}: lane ${parsed.value.keys[i]} is not an object of rows`);
+		known.set(parsed.value.keys[i], (known.get(parsed.value.keys[i]) ?? []).concat(rows.keys));
+	}
+}
+
+export function addLog(lanes: Lane[], entry: string, content: string, top: string): void {
+	const name = entry.split(".")[0];
+	const lines = plain(content).split("\n");
+	let lane = lanes.find((l: Lane): boolean => l.name == name);
+	if (lane == null) {
+		lane = { name, reds: [], secs: 0, passed: 0, cases: 0, counted: false, xpass: 0 };
+		lanes.push(lane);
+	}
+	const rc = trailer(lines, "RC");
+	const secs = trailer(lines, "SECS");
+	const part = entry.substring(0, entry.length - 4);
+	const reds = redsOf(name, lines, top);
+	const tally = casesOf(name, lines);
+	if (tally.length == 2) {
+		lane.passed += tally[0];
+		lane.cases += tally[1];
+		lane.counted = true;
+	}
+	lane.xpass += xpassOf(content.split("\n"));
+	if (lines.some((line: string): boolean => line.startsWith("TIMEOUT after "))) reds.push("timed out");
+	if (rc == null || secs == null) {
+		reds.push(`${part}: the log has no RC and SECS trailer`);
+	} else {
+		if (secs > lane.secs) lane.secs = secs;
+		if (rc != 0 && reds.length == 0) reds.push(name == "build" ? "build" : name == "crypto" ? "crypto setup" : `${part}: exit ${rc} with no named failure`);
+	}
+	for (const red of reds) if (!lane.reds.includes(red)) lane.reds.push(red);
+}
+
+export function readLanes(dir: string, top: string): Lane[] {
+	const lanes: Lane[] = [];
+	for (const entry of readDir(dir).sort()) {
+		if (!entry.endsWith(".log") || entry.startsWith(".")) continue;
+		const text = readFile(`${dir}/${entry}`);
+		if (!text.ok) throw new Error(`gate: cannot read ${dir}/${entry}`);
+		addLog(lanes, entry, text.value, top);
+	}
+	return lanes;
+}
+
+export interface Scope {
+	only: string[];
+	tiers: string[] | null;
+	raiser: boolean;
+}
+
+export function scopeKnown(lane: string, rows: string[], scope: Scope): string[] {
+	const tiers = lane == "tests" ? scope.tiers : null;
+	return rows.filter((row: string): boolean => {
+		const bracket = row.indexOf(" [");
+		const program = bracket < 0 ? row : row.substring(0, bracket);
+		const open = row.lastIndexOf("[");
+		const close = open < 0 ? -1 : row.indexOf("]", open);
+		const cell = open < 0 ? row : row.substring(open + 1, close < 0 ? row.length : close);
+		if (lane == "corpus" && !scope.raiser && cell == "raiser") return false;
+		if (tiers != null) {
+			const arrow = row.indexOf(" > ");
+			const file = arrow < 0 ? row : row.substring(0, arrow);
+			if (!tiers.some((tier: string): boolean => file == tier || (tier.endsWith("/index.ms") && file.startsWith(tier.substring(0, tier.length - 8))))) return false;
+		}
+		return scope.only.length == 0 || scope.only.includes(program);
+	});
+}
+
+export function steady(flaky: string[], name: string): boolean {
+	const cell = name.endsWith("]") ? name.lastIndexOf(" [") : -1;
+	return !flaky.includes(name) && (cell < 0 || !flaky.includes(name.substring(0, cell)));
+}
+
+function listedOf(lane: Lane, known: Map<string, string[]>, scope: Scope | null): string[] {
+	const flaky = known.get("flaky") ?? [];
+	const rows = known.get(lane.name) ?? [];
+	return (scope == null ? rows : scopeKnown(lane.name, rows, scope)).filter((row: string): boolean => steady(flaky, row));
+}
+
+export function freshOf(lane: Lane, known: Map<string, string[]>, scope: Scope | null = null): string[] {
+	const flaky = known.get("flaky") ?? [];
+	const listed = listedOf(lane, known, scope);
+	return lane.reds.filter((red: string): boolean => steady(flaky, red) && !listed.includes(red)).sort();
+}
+
+export interface Judged {
+	reds: string[];
+	fresh: string[];
+	owed: string[];
+	others: string[];
+	fixed: string[];
+	flakes: string[];
+}
+
+export function judge(lane: Lane, known: Map<string, string[]>, changed: string[] | null, onMain: string[] | null, onSlice: string[] | null, scope: Scope | null = null): Judged {
+	const flaky = known.get("flaky") ?? [];
+	const listed = listedOf(lane, known, scope);
+	const reds = lane.reds.filter((red: string): boolean => steady(flaky, red)).sort();
+	const fresh = freshOf(lane, known, scope);
+	if ((onMain == null) != (onSlice == null)) throw new Error(`gate: ${lane.name} has the reruns of one side only`);
+	const owed: string[] = [];
+	const others: string[] = [];
+	for (const red of fresh) {
+		let why: string | null = null;
+		if (onMain != null && onSlice != null) {
+			if (changed == null) throw new Error(`gate: ${lane.name} has reruns and the changed paths are missing`);
+			if (rerunJudges(lane.name, red, changed)) why = notTheSlices(red, onMain, onSlice);
+		}
+		if (why == null) owed.push(red);
+		else others.push(`${red} (${why})`);
+	}
+	return {
+		reds, fresh, owed, others,
+		fixed: listed.filter((row: string): boolean => !reds.includes(row)).sort(),
+		flakes: lane.reds.filter((red: string): boolean => !steady(flaky, red)).sort(),
+	};
+}
+
+export function summary(lane: Lane, j: Judged, took: string): string {
+	let line = `gate: ${lane.name} ${took} · ${j.reds.length} red · ${j.reds.length - j.fresh.length} known · ${j.owed.length} new`;
+	if (j.others.length > 0) line += ` · ${j.others.length} not the slice's`;
+	if (j.fixed.length > 0) line += ` · ${j.fixed.length} known-now-green (${j.fixed.slice(0, 3).join(", ")})`;
+	if (lane.xpass > 0) line += ` · ${lane.xpass} xpass`;
+	if (j.flakes.length > 0) line += ` · ${j.flakes.length} flaky (${j.flakes.slice(0, 3).join(", ")})`;
+	if (lane.counted) line += ` · ${lane.passed}/${lane.cases} case`;
+	return line;
+}
+
+test "known rows outside what a lane ran are not counted as green: a narrowed program list, the tiers kept, the raiser cell" {
+	const rows = ["a [c]", "a [raiser]", "b [c]", "b [js] late", "src/test/c/x.ms > t", "src/test/js/index.ms > u", "src/test/helpers.ms > v"];
+	assert scopeKnown("corpus", rows.slice(0, 4), { only: [], tiers: null, raiser: false }).join("|") == "a [c]|b [c]|b [js] late";
+	assert scopeKnown("corpus", rows.slice(0, 4), { only: ["a"], tiers: null, raiser: true }).join("|") == "a [c]|a [raiser]";
+	assert scopeKnown("san", rows.slice(0, 4), { only: ["b"], tiers: null, raiser: false }).join("|") == "b [c]|b [js] late";
+	assert scopeKnown("tests", rows.slice(4), { only: [], tiers: ["src/test/c/index.ms", "src/test/helpers.ms"], raiser: false }).join("|") == "src/test/c/x.ms > t|src/test/helpers.ms > v";
+	assert scopeKnown("tests", rows.slice(4), { only: [], tiers: null, raiser: false }).length == 3;
+	assert scopeKnown("suite", rows.slice(4), { only: [], tiers: ["src/test/c/index.ms"], raiser: false }).length == 3;
+}
