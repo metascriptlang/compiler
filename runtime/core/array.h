@@ -94,6 +94,7 @@ void* msArrayPayloadNewUninit(int64_t cap, int64_t elemSize);
 
 /* Ensure capacity >= cap with the length unchanged. */
 void* msArrayReserve(int64_t len, void* p, int64_t cap, int64_t elemSize);
+void* msArrayFitCap(int64_t len, void* p, int64_t elemSize);
 
 void msArrayRotateBytes(char* data, int64_t lo, int64_t mid, int64_t hi, int64_t elemSize);
 
@@ -233,6 +234,11 @@ void msUint8ArraySplice3(msUint8Array* arr, int64_t start, int64_t deleteCount, 
 #define msGenericArrayReserve(arr_ptr, n) do { \
 	(arr_ptr)->p = (__typeof__((arr_ptr)->p))msArrayReserve( \
 		(arr_ptr)->len, (arr_ptr)->p, (n), sizeof((arr_ptr)->p->data[0])); \
+} while(0)
+
+/* Give back the capacity past what a push loop reaching this length could hold. */
+#define msGenericArrayFitCap(arr_ptr) do { \
+	(arr_ptr)->p = (__typeof__((arr_ptr)->p))msArrayFitCap((arr_ptr)->len, (arr_ptr)->p, sizeof((arr_ptr)->p->data[0])); \
 } while(0)
 
 /* Make room for n more elements; the length is unchanged. */

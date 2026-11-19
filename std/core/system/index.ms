@@ -703,6 +703,9 @@ extern function msGenericArraySetLen(arr: Ptr<void>, newLen: int64): void;
 extern function msGenericArraySetLenUninit(arr: Ptr<void>, newLen: int64): void;
 
 @compilerFunc
+extern function msGenericArrayFitCap(arr: Ptr<void>): void;
+
+@compilerFunc
 extern function msNumberArraySetLen(arr: Ptr<void>, newLen: int64): void;
 
 @compilerFunc

@@ -92,6 +92,19 @@ void* msArrayPrepareAdd(int64_t len, void* p, int64_t addLen, int64_t elemSize) 
 	return q;
 }
 
+void* msArrayFitCap(int64_t len, void* p, int64_t elemSize) {
+	if (p == NULL || (((msArrayPayloadBase*)p)->cap & ~MS_CAP_MASK) != 0) return p;
+	int64_t cap = ((msArrayPayloadBase*)p)->cap;
+	if (cap <= msArrayResizeCap(len)) return p;
+	if (len == 0) {
+		msArrayPayloadFree(p);
+		return NULL;
+	}
+	msArrayPayloadBase* q = (msArrayPayloadBase*)msRealloc0(p, msArrayBytes(cap, elemSize), msArrayBytes(len, elemSize));
+	q->cap = len;
+	return q;
+}
+
 /* Capacity only: length is unchanged and slots past it are never read. */
 void* msArrayReserve(int64_t len, void* p, int64_t cap, int64_t elemSize) {
 	if (p == NULL) return msArrayPayloadNewUninit(cap, elemSize);
