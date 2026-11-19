@@ -252,3 +252,101 @@ The owner's own take and free of one cell in turn (`churn`, pinned, best of 5): 
 64 live cells: 2.20 → 2.31 at 32 B, 3.47 → 3.42 at 256 B, 3.64 → 3.58 at 1 KiB; one big chunk taken and freed in
 turn: 25.1 → 26.1 ns at 8 KiB. `src/bench` collections and json rows: within 3% either way.
 Not measured: m1m, Windows.
+
+## Big takes and frees share a clock reading — rtx and m1m, 2026-11-19
+
+A big free read the clock to stamp the chunk (`msHeapReleaseBig`) and a big take read it again while any chunk was
+due (`msHeapGetBig` → `msHeapReturnOld`), so a take and free of one block from 4 KiB up paid two readings. An owner
+now reads it on every loop turn and at every 64th big take or free between them (`MS_HEAP_CLOCK_EVERY`,
+`msHeapClockOfBigOp`), and stamps from its last reading. A chunk freed by a thread that did neither for a while reads
+that much older and can go back that much before its 10 s; `allocatorReturnsIdlePages`
+(`bigOpsBetweenTurnsShareAClockReading`) pins the count of readings, the stamp and the loop turn's own reading. The
+age comes from jemalloc, which runs its decay once per 1000 allocator events and not per call (5.3.0
+`include/jemalloc/internal/arena_inlines_b.h` `arena_decay_ticks`, `arena_types.h` `ARENA_DECAY_NTICKS_PER_UPDATE`);
+Pony returns by dirty-unit thresholds and a timer at park (`1addb14a5` `src/libponyrt/mem/POOL_ARENA.md` §Memory
+return); Nim's `lib/system/alloc.nim` reads no clock, having no return by age.
+
+One C driver over the allocator source alone takes and frees one block in turn with 64 live, 1M to 4M times. `old` is
+main `2a547e1ffec` (tree `ac3e6155938`), `new` tree `f1c88687294`, `no clock` the old source with `MS_HEAP_NOW_MS()` a
+constant, `Nim` 2.2.2 `alloc`/`dealloc` under `--mm:arc --threads:on -d:danger` through one more call. Medians of 11
+interleaved runs, ns per take and free; rtx cores 8-15 at load 29, m1m unpinned at load 15, so read each row across,
+not down:
+
+| size | rtx old → new | rtx no clock | rtx Nim | m1m old → new | m1m no clock | m1m Nim |
+|---|---|---|---|---|---|---|
+| 32 B | 5.1 → 5.0 | 5.1 | 7.3 | 5.8 → 5.8 | 5.8 | 6.7 |
+| 4 KiB | 33.7 → 26.6 | 26.3 | 21.5 | 26.4 → 22.2 | 20.9 | 17.8 |
+| 8 KiB | 34.7 → 27.6 | 24.1 | 21.0 | 30.9 → 20.6 | 19.2 | 17.6 |
+| 64 KiB | 34.0 → 26.1 | 25.0 | 20.8 | 32.0 → 21.9 | 20.3 | 21.4 |
+| 1 MiB | 36.5 → 26.1 | 25.0 | 21.2 | 32.9 → 22.4 | 21.3 | 19.6 |
+
+8 KiB blocks handed to freer threads over rings (the probe of §Remote frees in runs, a freer pausing 64 times on an
+empty ring): one freer 84.6 → 74.9 on rtx (Nim 73.4) and 83.1 → 80.3 on m1m (109.2); four freers 113.8 → 105.3
+(82.7) and 243.9 → 231.8 (263.8). Not measured: Windows, whose clock is `GetTickCount64`; a quiet host.
+
+## Against Nim's allocator — rtx and m1m, 2026-11-19
+
+The same driver, arms linked as `runtime/allocator.c` of main `8bf51707d07`, Nim 2.2.2 as above (not the reference
+commit `15dd34468`, which has no built compiler on these hosts) and libc. rtx cores 8-15 at load 13-17, medians of 7
+to 9 interleaved runs, ns per block, ours / Nim.
+
+One thread, take and free with 64 live: 32 B 3.5 / 6.5, 256 B 4.8 / 6.3, 2 KiB 5.0 / 7.0; zeroed 5.5 / 7.2, 5.6 / 7.3,
+14.3 / 14.2; 1M blocks taken then freed within 5% except 256 B (32.3 / 36.7); peak RSS equal. On m1m the small rows
+are within 17% either way.
+
+Another thread frees, each freer owning a region as a pool worker does and pausing on an empty ring:
+
+| size | one freer | two | four |
+|---|---|---|---|
+| 32 B | 24.0 / 15.1 | 18.1 / 26.9 | 19.7 / 41.7 |
+| 256 B | 16.0 / 22.3 | 12.2 / 26.2 | 14.6 / 33.5 |
+| 2 KiB | 24.7 / 24.7 | 23.6 / 27.2 | 26.8 / 36.3 |
+| 8 KiB | 56.7 / 60.5 | 63.6 / 58.1 | 75.1 / 58.2 |
+
+One freer at 32 B is the claim's price recorded in §Remote frees as claimed batches. At 8 KiB from two or four freers
+the clock above is 0 to 5 ns of the gap and the rest is not separated. Apart, without the ring (best of 18 rounds):
+a remote free costs 5.4 / 4.6 at 32 B and 26.8 / 11.8 at 2 KiB, where the 16 KiB cap posts a batch every 8 cells;
+taking the blocks again costs 3.5 / 2.1, 16.5 / 19.7 at 256 B and 80.8 / 722.8 at 8 KiB, where Nim frees at most 20
+deferred big chunks per take (`freeDeferredObjects`, `MaxSteps`) and asks the OS for the rest. A freer that polls its
+ring without a pause reverses several small rows (one freer 23.5 / 17.3 at 32 B, 41.0 / 29.8 at 2 KiB); the pause
+is how this runtime's consumers wait.
+
+A freeing thread that owns no region (it never allocated) takes the shared lock for every free
+(`msHeapSendAlone`), and every owner takes it before it receives (`msHeapPostAlone`). Ours without / with a region:
+one freer 52.1 / 24.0, 60.6 / 16.0, 156.5 / 24.7 at 32 B, 256 B and 2 KiB; two 87.7 / 18.1, 83.2 / 12.2, 74.9 / 23.6;
+four 85.5 / 19.7, 82.2 / 14.6, 144.7 / 26.8; Nim is the same with or without, a free needing nothing of the freeing
+thread (`addToSharedFreeList`). Not changed: a thread the runtime did not start and that never allocates is the
+only one on that path, and giving it a region on its first free, as Pony gives a thread that only frees its own
+chains flushed at thread exit (POOL_ARENA.md §Owner registry, §Thread cleanup) and snmalloc 0.7.1 initialises the
+allocator on a first remote free (`src/snmalloc/mem/localalloc.h` `dealloc_remote_slow`), would let it hold back up
+to 16 KiB of freed blocks until it frees again or exits, where today any owner posts the shared batches (ULTRALOCK
+M10). Swift takes its objects from the platform malloc (`524c8a3ac08` `stdlib/public/runtime/Heap.cpp`
+`swift_slowAlloc`); the libc arm ran 150 to 1130 ns on the ring rows.
+
+## The actor send's pid lookup — rtx and m1m, 2026-11-19
+
+A send resolves its pid through `msActorFromPidSlot`, which publishes the shell in a hazard slot and reads the
+generation again, both seq_cst. On arm64 that is `stlr` and `ldar`, the same two instructions a release store and an
+acquire load give on aarch64-linux, so there is no fence to drop; on x86-64 the store is an `xchg`. A probe sends 1M
+messages to one actor; rtx at load 2.5, cores pinned, medians of 21 to 31 interleaved runs, ns per message, with the
+seq_cst pair / with release and acquire (unsafe, the bound): same thread 25.8 / 21.7, another thread's actor
+49.6 / 31.1. On an M3 Max at load 28 the two do not differ. `msMpscPush` keeps its own seq_cst exchange either way.
+
+Not built, each measured or read:
+
+- Hazard eras kept between lookups (Ramalhete and Correia, `HazardEras.hpp` of pramalhe/ConcurrencyFreaks, read
+  2026-11-17): equal to the bound while no actor dies; with one actor created, sent to and stopped per round it
+  keeps 2.4 of the bound's 13.8 ns (130.3 → 127.9), because the reference bumps the clock at every retire
+  (`retire`) and clears the era after every operation (`clear`), which costs what the slot does. Keeping the era
+  instead delays a stopped actor's state until every thread that looked up parks or looks up again, and Erlang/OTP
+  `73ba6e0` `erts/emulator/beam/erl_thr_progress.c` makes a thread that may run long pay per lookup
+  (`erts_thr_progress_unmanaged_delay__`).
+- A barrier on the reaping side: `membarrier(MEMBARRIER_CMD_PRIVATE_EXPEDITED)` cost 35 ns alone and 637, 906 and
+  1745 ns with one, three and seven other running threads, against 130 to 145 ns for a whole create, send and stop;
+  folly drops the reader's fence on Linux only and pays the barrier per batch of retired objects
+  (`folly/synchronization/AsymmetricThreadFence.h`, `HazptrDomain.h` `kThreshold`, `kSyncTimePeriod`), liburcu
+  likewise (`src/urcu.c` `smp_mb_master`).
+- No slot when the sender runs on the scheduler that owns the target: same thread 29.3 → 24.8 on rtx and 22.1 → 21.2
+  on m1m, create, send and stop 144.9 → 137.9, another thread's actor 47.4 → 48.7. It holds only while one thread
+  owns a scheduler, and `msActorClaimEventLoopScheduler` gives scheduler 0 to any thread outside the pool whose loop
+  polls actors; the slot covers a send against a second such thread today. Read, not reproduced.
