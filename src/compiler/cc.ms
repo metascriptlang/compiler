@@ -834,6 +834,8 @@ export function trimRootList(opts: CliOptions): string[] {
 	return [opts.projectRoot, resolveRuntimeDir(), packages != "" ? `${packages}/extracted` : ""];
 }
 
+const MACOS_MAIN_THREAD_STACK_16MB = "-Wl,-stack_size,0x1000000";
+
 // Build link-phase flags (adds passL + strip on top of compile flags).
 //
 // forceExe: the caller needs an executable whatever --app / --hcr say. Only
@@ -886,8 +888,26 @@ export function cliLinkFlags(base: string, opts: CliOptions, forceExe: boolean =
 		}
 	} else if (opts.targetOs == "darwin" || opts.targetOs == "macos") {
 		flags = appendFlag(flags, "-Wl,-dead_strip");
+		if (opts.ccCompiler == CC_PREPARED && !flags.split(" ").includes("-shared")) flags = appendFlag(flags, MACOS_MAIN_THREAD_STACK_16MB);
 	}
 	return flags;
+}
+
+test "a prepared macOS executable asks for the 16 MB main-thread stack, a library and other compilers do not" {
+	const opts = newCliOptions();
+	opts.targetOs = "macos";
+	opts.ccCompiler = CC_PREPARED;
+	assert cliLinkFlags("", opts).contains("-Wl,-stack_size,0x1000000");
+	opts.appMode = "lib";
+	assert !cliLinkFlags("", opts).contains("-stack_size");
+	assert cliLinkFlags("", opts, true).contains("-Wl,-stack_size,0x1000000");
+	opts.appMode = "console";
+	opts.ccCompiler = 0;
+	opts.ccBinary = "zig cc";
+	assert !cliLinkFlags("", opts).contains("-stack_size");
+	opts.ccCompiler = CC_PREPARED;
+	opts.targetOs = "linux";
+	assert !cliLinkFlags("", opts).contains("-stack_size");
 }
 
 // Build all flags for single-file compile+link (cmdRun).
