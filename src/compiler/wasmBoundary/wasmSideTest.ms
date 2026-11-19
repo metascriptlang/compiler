@@ -22,6 +22,9 @@ export function twice(s: string): string { return s + s; }
 export function banner(): string { return "banner"; }
 export function report(cb: (s: string) => int32): int32 { return cb("x"); }
 export function nameBy(cb: (n: int32) => string): string { return cb(1); }
+export function maybeBy(cb: (n: int32) => string | null): int32 { return 0; }
+export function pickBy(cb: (x: int32) => int32 | null): int32 { return 0; }
+export function addBy(cb: (a: int32, b: int32) => int32): int32 { return 0; }
 export function sumBy(cb: (xs: Readonly<Span<float32>>) => float32): float32 { return 0; }
 export function edit(cb: (xs: Span<int32>, at: int32) => void): void {}
 export function editFloat(cb: (xs: Span<float32>) => void): void {}
@@ -190,6 +193,17 @@ test "wasm entry: a callback string result arrives as one owned block whose head
 	assert s.includes("#define msbStrOwned(b) msStringAdoptMalloced((uint32_t)(b), (b) ? ((msStrPayload*)(uintptr_t)(uint32_t)(b))->cap : 0)");
 	assert s.includes("extern function msbStrOwned(block: int32): string;");
 	assert e.jsLibrary.includes("\tmsb_cb_s_i: (id, a0) => { try { return Module['msb'].cb(id)(a0); } catch (e) { return Module['msb'].fail(e, 0); } },");
+}
+
+test "wasm entry: a nullable callback result passes the address of a presence cell first and is read only when the cell is set" {
+	const s = entryFor(["pickBy", "maybeBy"]).source;
+	assert s.includes("msbm0_pickBy((a0: int32): int32 | null => { const w = msb_cb_i_ii(cb, msbSomeAt(), a0); msbCheck(); return (msbSome() != 0 ? w : null); })");
+	assert s.includes("msbm0_maybeBy((a0: int32): string | null => { const w = msb_cb_s_ii(cb, msbSomeAt(), a0); msbCheck(); return (msbSome() != 0 ? msbStrOwned(w) : null); })");
+	assert s.includes("static int32_t msbCbSome;") && s.includes("#define msbSomeAt() ((int32_t)(uintptr_t)&msbCbSome)");
+	assert s.includes("extern function msbSomeAt(): int32;") && s.includes("extern function msbSome(): int32;");
+	const shared = entryFor(["addBy", "pickBy"]).source;
+	assert shared.split("extern function msb_cb_i_ii").length == 2 && shared.includes("static int32_t msbCbSome;");
+	assert !entryFor(["addBy", "nameBy"]).source.includes("msbCbSome");
 }
 
 test "wasm entry: a callback Span parameter passes ptr and len of the view, 0 for an empty one" {

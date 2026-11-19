@@ -8,7 +8,9 @@
 // @stdout: 2
 // @stdout: threw jsLabel: result expected string, found number
 // @stdout: one
-import { bump, add, tick, half, labelled } from "./jsCallGuardsWasm";
+// @stdout: threw jsMaybe: result expected int32, found string
+// @stdout: -1 -1
+import { bump, add, tick, half, labelled, maybe } from "./jsCallGuardsWasm";
 
 function attempt(run: () => void): string {
 	try {
@@ -38,3 +40,7 @@ console.log(attempt((): void => {
 	labelled(2);
 }));
 console.log(labelled(1));
+console.log(attempt((): void => {
+	maybe(2);
+}));
+console.log(`${maybe(1)} ${maybe(0)}`);

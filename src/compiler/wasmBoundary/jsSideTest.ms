@@ -38,6 +38,10 @@ export function judge(cb: (x: int32) => boolean): void { cb(1); }
 export function nameBy(cb: (n: int32) => string): string { return cb(1); }
 export function tagBy(cb: (xs: Span<int32>) => string): string { return ""; }
 export function flagBy(cb: (bs: Span<boolean>) => string): string { return ""; }
+export function pickBy(cb: (x: int32) => int32 | null): int32 { return 0; }
+export function wideBy(cb: (x: int32) => int64 | null): int32 { return 0; }
+export function maybeBy(cb: (n: int32) => string | null): int32 { return 0; }
+export function maybeTagBy(cb: (xs: Span<int32>) => string | null): int32 { return 0; }
 export function patch(cb: (xs: Span<int32>) => int32): int32 { return 0; }
 export function stamp(s: string, xs: Span<int32>): int32 { return 0; }
 export function cut(xs: Span<int32>): Vec<int32> { const out: Vec<int32> = []; return out; }
@@ -176,6 +180,18 @@ test "js side: a callback string result is encoded as an owned block after its v
 	const copied = bindingsFor(["flagBy"]).modules[0].code;
 	assert copied.includes("try { r = a0(s0); } finally { __msbCopyTo(");
 	assert copied.includes("} finally { __msb.lent -= 1; } return __msbEncOwned(r); }");
+}
+
+test "js side: a nullable callback result writes its presence into the cell wasm named, after the value is on the wire" {
+	const some = "__msbMod.HEAPU8[x0 >>> 0] = 1; return v; }";
+	assert bindingsFor(["pickBy"]).modules[0].code.includes("const id0 = __msb.push((x0, x1) => { const r = a0(x1); if (r == null) { __msbMod.HEAPU8[x0 >>> 0] = 0; return 0; } const v = r; " + some + ");");
+	assert bindingsFor(["wideBy"]).modules[0].code.includes("if (r == null) { __msbMod.HEAPU8[x0 >>> 0] = 0; return 0n; } const v = r; " + some);
+	assert bindingsFor(["maybeBy"]).modules[0].code.includes("return 0; } const v = __msbEncOwned(r); " + some);
+	const checked = bindingsFor(["pickBy"], true).modules[0].code;
+	assert checked.includes("{ const r = a0(x1); if (r == null) {") && checked.includes("const v = __msbInt(r, \"number\", -2147483648, 2147483647, \"int32\", \"pickBy\", \"result of callback 'cb'\"); " + some);
+	const viewed = bindingsFor(["maybeTagBy"]).modules[0].code;
+	assert viewed.includes("(x0, x1, x2) => { let r; __msb.lent += 1; try { const s0 = ");
+	assert viewed.includes("r = a0(s0); __msb.fresh(mb); } finally { __msb.lent -= 1; } if (r == null) {") && viewed.includes("const v = __msbEncOwned(r); " + some);
 }
 
 test "js side: one prelude awaits the wasm module once, hands it its own registry, and a stale callback id throws" {

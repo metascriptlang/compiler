@@ -6,7 +6,7 @@ export enum Mode {
 when (js) {
 	extern function jsMode(m: Mode): int32 from "(# + 1)";
 	extern function jsJoin(parts: string[]): int32 from "(#).join(',').length";
-	extern function jsTitle(n: int32): string | null from "String(#)";
+	extern function jsTitle(n: int32): Vec<int32> from "[#]";
 	function jsSide(): int32 {
 		return 1;
 	}
@@ -20,7 +20,7 @@ export function joined(n: int32): int32 {
 
 @wasm
 export function titled(n: int32): int32 {
-	return (jsTitle(n) ?? "").length;
+	return jsTitle(n).length;
 }
 
 @wasm

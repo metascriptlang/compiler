@@ -21,6 +21,10 @@ when (js) {
 	extern function jsTitle(n: int32): string from "String(#)";
 	extern function jsShout(s: string): string from "(#).toUpperCase()";
 	extern function jsBlank(): string from "('')";
+	extern function jsFind(s: string, part: string): string | null
+		from "((#).match(#)?.[0] ?? null)";
+	extern function jsHalved(n: int32): int32 | null
+		from "((n) => n % 2 == 0 ? n / 2 : null)(#)";
 	extern function answer(): int32 from "(40 + 2)";
 } else {
 	function answer(): int32 {
@@ -85,4 +89,10 @@ export function note(s: string): int32 {
 @wasm
 export function titled(n: int32, s: string): string {
 	return `${jsTitle(n)}|${jsShout(s)}|${jsBlank()}|${jsShout(jsTitle(n + 1)).length}`;
+}
+
+@wasm
+export function found(s: string): string {
+	return `${jsFind(s, "b+") ?? "none"} ${jsFind(s, "z") ?? "none"} `
+		+ `${jsHalved(4) ?? -1} ${jsHalved(3) ?? -1}`;
 }

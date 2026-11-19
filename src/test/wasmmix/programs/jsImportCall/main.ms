@@ -9,6 +9,7 @@
 // @stdout: 100 caught late
 // @stdout: 8
 // @stdout: 42|É✓AB||2
+// @stdout: bb none 2 -1
 import {
 	measure,
 	whole,
@@ -19,6 +20,7 @@ import {
 	mapped,
 	summed,
 	titled,
+	found,
 } from "./jsImportCallWasm";
 
 console.log(`${measure(3, 4)}`);
@@ -43,3 +45,4 @@ try {
 console.log(`${mapped(60, (x: int32): int32 => x * 2)} ${late}`);
 console.log(`${summed(4)}`);
 console.log(titled(42, "é✓ab"));
+console.log(found("abbc"));
