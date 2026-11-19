@@ -80,13 +80,13 @@ export function digest<D extends ByteInput>(algorithm: HashAlgorithm, data: D): 
 	when (nodejs) {
 		return Promise.resolve(digestSync(algorithm, data));
 	} else {
-		return digestOwned(algorithm, bytesOf(data));
+		const name = subtleName(algorithm);
+		if (name == "") return Promise.resolve(digestSync(algorithm, data));
+		return digestOwned(name, algorithm, bytesOf(data));
 	}
 }
 
-async function digestOwned(algorithm: HashAlgorithm, data: uint8[]): Promise<Result<Buffer, CryptoError>> {
-	const name = subtleName(algorithm);
-	if (name == "") return digestSync(algorithm, data);
+async function digestOwned(name: string, algorithm: HashAlgorithm, data: uint8[]): Promise<Result<Buffer, CryptoError>> {
 	const done = await wcDigest(name, data);
 	if (done.error != "") return Result.err(hashFailed(algorithm, done.error));
 	return Result.ok(new Buffer(done.value));
@@ -102,14 +102,15 @@ export function hmac<K extends ByteInput, D extends ByteInput>(algorithm: HashAl
 	when (nodejs) {
 		return Promise.resolve(hmacSync(algorithm, key, data));
 	} else {
-		return hmacOwned(algorithm, bytesOf(key), bytesOf(data));
+		const name = subtleName(algorithm);
+		if (name == "") return Promise.resolve(hmacSync(algorithm, key, data));
+		return hmacOwned(name, algorithm, bytesOf(key), bytesOf(data));
 	}
 }
 
-async function hmacOwned(algorithm: HashAlgorithm, key: uint8[], data: uint8[]): Promise<Result<Buffer, CryptoError>> {
-	const name = subtleName(algorithm);
+async function hmacOwned(name: string, algorithm: HashAlgorithm, key: uint8[], data: uint8[]): Promise<Result<Buffer, CryptoError>> {
 	// WebCrypto refuses an empty HMAC key, which HMAC itself allows.
-	if (name == "" || key.length == 0) return hmacSync(algorithm, key, data);
+	if (key.length == 0) return hmacSync(algorithm, key, data);
 	const done = await wcHmac(name, key, data);
 	if (done.error != "") return Result.err(hmacFailed(algorithm, done.error));
 	return Result.ok(new Buffer(done.value));
@@ -119,13 +120,13 @@ export function pbkdf2<P extends ByteInput, S extends ByteInput>(password: P, sa
 	when (nodejs) {
 		return Promise.resolve(pbkdf2Sync(password, salt, iterations, keyLength, digest));
 	} else {
-		return pbkdf2Owned(bytesOf(password), bytesOf(salt), iterations, keyLength, digest);
+		const name = subtleName(digest);
+		if (name == "") return Promise.resolve(pbkdf2Sync(password, salt, iterations, keyLength, digest));
+		return pbkdf2Owned(name, bytesOf(password), bytesOf(salt), iterations, keyLength, digest);
 	}
 }
 
-async function pbkdf2Owned(password: uint8[], salt: uint8[], iterations: int32, keyLength: int32, digest: HashAlgorithm): Promise<Result<Buffer, CryptoError>> {
-	const name = subtleName(digest);
-	if (name == "") return pbkdf2Sync(password, salt, iterations, keyLength, digest);
+async function pbkdf2Owned(name: string, password: uint8[], salt: uint8[], iterations: int32, keyLength: int32, digest: HashAlgorithm): Promise<Result<Buffer, CryptoError>> {
 	const refusal = pbkdf2Refusal(iterations, keyLength, digest);
 	if (refusal != null) return Result.err(refusal);
 	const done = await wcPbkdf2(name, password, salt, iterations, keyLength);
@@ -137,14 +138,15 @@ export function hkdf<I extends ByteInput, S extends ByteInput, N extends ByteInp
 	when (nodejs) {
 		return Promise.resolve(hkdfSync(algorithm, ikm, salt, info, length));
 	} else {
-		return hkdfOwned(algorithm, bytesOf(ikm), bytesOf(salt), bytesOf(info), length);
+		const name = subtleName(algorithm);
+		if (name == "") return Promise.resolve(hkdfSync(algorithm, ikm, salt, info, length));
+		return hkdfOwned(name, algorithm, bytesOf(ikm), bytesOf(salt), bytesOf(info), length);
 	}
 }
 
-async function hkdfOwned(algorithm: HashAlgorithm, ikm: uint8[], salt: uint8[], info: uint8[], length: int32): Promise<Result<Buffer, CryptoError>> {
-	const name = subtleName(algorithm);
+async function hkdfOwned(name: string, algorithm: HashAlgorithm, ikm: uint8[], salt: uint8[], info: uint8[], length: int32): Promise<Result<Buffer, CryptoError>> {
 	// WebCrypto refuses empty HKDF input keying material, which RFC 5869 allows.
-	if (name == "" || ikm.length == 0) return hkdfSync(algorithm, ikm, salt, info, length);
+	if (ikm.length == 0) return hkdfSync(algorithm, ikm, salt, info, length);
 	const refusal = hkdfRefusal(algorithm, length);
 	if (refusal != null) return Result.err(refusal);
 	const done = await wcHkdf(name, ikm, salt, info, length);
