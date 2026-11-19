@@ -1,4 +1,4 @@
-// E2E C: a loop that pushes once per step onto a fresh array presizes it and writes by index
+// E2E C: a loop that pushes at most once per step onto a fresh array presizes it and writes by index or cursor
 // (NIM-REF TR-41); runtime results across grow, shrink and raise: corpus presizedPushBuild.
 
 import { compileToC, builtModuleC } from "../helpers";
@@ -45,10 +45,23 @@ test "presized push: elements that hold a reference are presized zeroed" {
 	assert c.includes("ArraySetLen("), "the string push loop was not presized";
 }
 
-test "presized push: a filter keeps the push loop" {
-	const c = builtC("filtertoarray", "return a.values().filter((x) => x > 1).toArray();", true);
+test "presized push: a filter writes its kept elements through a cursor and fits the capacity it holds" {
+	for (const [name, body] of [
+		["filtertoarray", "return a.values().filter((x) => x > 1).toArray();"],
+		["arrayfilter", "return a.filter((x) => x > 1);"],
+		["forofif", "const out: int32[] = []; for (const x of a) { if (x > 1) out.push(x); } return out;"],
+	]) {
+		const c = builtC(name, body, true);
+		assert !c.startsWith("error:"), c.slice(0, 400);
+		assert presizedForOverwrite(c), `${name}: expected the presize and the cut`;
+		assert c.includes("dollark_") && c.includes("msGenericArrayFitCap("), `${name}: expected the cursor and the capacity fit`;
+	}
+}
+
+test "presized push: two pushes on one path keep the push loop" {
+	const c = emitted("const out: int32[] = []; for (const x of a) { if (x > 1) out.push(x); out.push(x); } return out;", true);
 	assert !c.startsWith("error:"), c.slice(0, 400);
-	assert !c.includes(SET_LEN), "a loop that pushes under a branch was presized";
+	assert !c.includes(SET_LEN), "a step that can push twice was presized";
 }
 
 test "presized push: a body that reads the array it builds keeps the push loop" {

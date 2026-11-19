@@ -1,8 +1,9 @@
-// An array built by a loop that pushes once per step keeps the push loop's result when the source grows, shrinks
-// or a callback raises midway, for plain and counted elements; a filter and a body that reads the array it
-// builds keep pushing (NIM-REF TR-41).
+// An array built by a loop that pushes at most once per step keeps the push loop's result when the source grows,
+// shrinks or a callback raises midway, for plain and counted elements, pushed on every step or under a branch
+// (filter); a body that reads the array it builds keeps pushing (NIM-REF TR-41). The stdout is Node's.
 //
 // @stdout: 2,4,6|1,2,3,11,12,13|1,2,3|ab-,cd-,ef-|boom 2|3,6,9|2,3|1,3,5|0|p1,p2,p3|x,x,y|1,3,5|1,2,3,4,5
+// @stdout: 1,3|10,20,40,50|1,3,5|0|ab-,ef-
 
 class P { v: string; constructor(v: string) { this.v = v; } }
 
@@ -58,3 +59,10 @@ function raisedInChain(): string {
 	return "none";
 }
 console.log([doubled(), grown(), shrunk(), strings(), raised(), forOf(), filtered(), readsOut(), empty(), objects(), raisedInChain(), twoSteps(), oneStep()].join("|"));
+
+function filterGrows(): string { const a: int32[] = [1, 2, 3]; return a.filter((x) => { if (a.length < 5) a.push(x + 10); return x != 2; }).join(","); }
+function forOfIf(): string { const a: int32[] = [1, 2, 3, 4, 5, 6]; const out: int32[] = []; for (const x of a) { if (x % 3 != 0) out.push(x * 10); } return out.join(","); }
+function chainFilterGrows(): string { const a: int32[] = [1, 2, 3]; return a.values().filter((x) => { if (a.length < 6) a.push(x + 3); return x % 2 == 1; }).toArray().join(","); }
+function filterNone(): string { const a: int32[] = [1, 2, 3]; return String(a.filter((x) => x > 9).length); }
+function filterStrings(): string { const a: string[] = ["ab", "cd", "ef"]; return a.filter((s) => s != "cd").map((s) => s + "-").join(","); }
+console.log([filterGrows(), forOfIf(), chainFilterGrows(), filterNone(), filterStrings()].join("|"));
