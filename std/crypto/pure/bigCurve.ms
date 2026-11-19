@@ -131,7 +131,7 @@ function affineOf(c: BigCurve, a: Jacobian): Affine | null {
 	return { x: (a.x * zi2) % c.p, y: (a.y * zi2 * zi) % c.p };
 }
 
-function addAffine(c: BigCurve, a: Jacobian, b: Affine): Jacobian {
+function addAffine(c: BigCurve, a: Jacobian, b: Readonly<Affine>): Jacobian {
 	const p = c.p;
 	if (a.z == 0n) return jacobianOf(b.x, b.y);
 	const z1z1 = (a.z * a.z) % p;
@@ -148,20 +148,15 @@ function addAffine(c: BigCurve, a: Jacobian, b: Affine): Jacobian {
 
 const baseW: int32 = 6;
 const baseHalf: int32 = 32;
-let p256Base: Affine[] = [];
-let p384Base: Affine[] = [];
-
 function baseWindows(c: BigCurve): int32 {
 	return Math.ceil((8 * c.size) / baseW) as int32 + 1;
 }
 
 /**
- * For every window w, the multiples [1..2^(W-1)]·2^(w·W)·G, made affine with one inversion and built on the
- * first use per curve, so a base-point multiplication is additions only.
+ * For every window w, the multiples [1..2^(W-1)]·2^(w·W)·G, made affine with one inversion, so a base-point
+ * multiplication is additions only.
  */
 function baseTable(c: BigCurve): Affine[] {
-	const cached = c.size == 48 ? p384Base : p256Base;
-	if (cached.length > 0) return cached;
 	const comp: Jacobian[] = [];
 	let base = jacobianOf(c.gx, c.gy);
 	for (let w = 0; w < baseWindows(c); w++) {
@@ -172,10 +167,7 @@ function baseTable(c: BigCurve): Affine[] {
 		}
 		base = double(c, comp[comp.length - 1]);
 	}
-	const table = affineAll(c, comp);
-	if (c.size == 48) p384Base = table;
-	else p256Base = table;
-	return table;
+	return affineAll(c, comp);
 }
 
 /** Montgomery's batch inversion: every point affine for one modular inverse. */
@@ -198,13 +190,16 @@ function affineAll(c: BigCurve, points: Jacobian[]): Affine[] {
 	return out.reverse();
 }
 
+const p256Base: Readonly<Affine[]> = baseTable(bigCurve(32));
+const p384Base: Readonly<Affine[]> = baseTable(bigCurve(48));
+
 /**
- * k·G over the cached table with signed digits in [-31, 32]: one addition per window, a zero digit adding into a
+ * k·G over the curve's table with signed digits in [-31, 32]: one addition per window, a zero digit adding into a
  * discarded accumulator, and each window's entry found by touching all 32. BigInt arithmetic keeps this from being
  * constant-time; the fixed sequence of point operations is what the shape buys.
  */
 function mulBase(c: BigCurve, scalar: bigint): Jacobian {
-	const table = baseTable(c);
+	const table = c.size == 48 ? p384Base : p256Base;
 	const windows = baseWindows(c);
 	let n = scalar;
 	let p = infinity();
