@@ -2,6 +2,8 @@ import { JsonKind, JsonValue } from "std/serialize/json/types";
 import { stringify } from "std/serialize/json/stringify";
 import { jsonString } from "std/serialize/json/builder";
 
+export const KNOWN_LANES = ["boundary", "cache", "suite", "lsp", "hcr", "tests", "crypto", "fmt", "corpus", "san", "tsan", "guard", "solana"];
+
 function member(of: JsonValue, key: string): JsonValue | null {
 	if (of.kind != JsonKind.Object) return null;
 	const at = of.keys.lastIndexOf(key);
@@ -66,6 +68,39 @@ export function formatKnown(known: JsonValue, dropped: string[]): Result<string,
 	return Result.ok(`{\n${lanes.join(",\n")}\n}\n`);
 }
 
+function held(row: JsonValue | null): boolean {
+	return row != null && row.kind != JsonKind.Null && !(row.kind == JsonKind.Bool && !row.boolVal);
+}
+
+export function recordedKnown(before: JsonValue, ran: string[][], since: string): Result<string, string> {
+	if (before.kind != JsonKind.Object) return Result.err("the known reds are not an object of lanes");
+	const lanes: string[] = [];
+	const texts: string[] = [];
+	const put = (lane: string, text: string): void => {
+		const at = lanes.indexOf(lane);
+		if (at >= 0) texts[at] = text;
+		else {
+			lanes.push(lane);
+			texts.push(text);
+		}
+	};
+	for (let i = 0; i < before.keys.length; i++) {
+		if (KNOWN_LANES.includes(before.keys[i]) || before.keys[i] == "flaky") put(before.keys[i], stringify(before.values[i]));
+	}
+	for (const reds of ran) {
+		if (!KNOWN_LANES.includes(reds[0])) continue;
+		const was = member(before, reds[0]);
+		const rows = reds.slice(1).map((name: string): string => {
+			const row = was == null ? null : member(was, name);
+			return `${quoted(name)}:${row != null && held(row) ? stringify(row) : `{"since":${quoted(since)},"note":""}`}`;
+		});
+		put(reds[0], `{${rows.join(",")}}`);
+	}
+	const merged = JSON.parseValue(`{${lanes.map((lane: string, i: number): string => `${quoted(lane)}:${texts[i]}`).join(",")}}`);
+	if (!merged.ok) return Result.err("the recorded reds do not make a JSON object");
+	return formatKnown(merged.value, []);
+}
+
 export function heldRows(known: JsonValue, rows: string[]): string[] {
 	return rows.filter((row: string): boolean => {
 		const cut = row.indexOf("\t");
@@ -103,6 +138,13 @@ test "a dropped row leaves its lane, and only rows the file holds count as held"
 	const text = formatKnown(known, ["corpus\ta [c]"]);
 	assert text.ok && text.value == `{\n  "corpus": {},\n  "guard": {\n    "g": {"since":"x","note":""}\n  }\n}\n`;
 	assert heldRows(known, ["corpus\ta [c]", "corpus\tnone", "tests\tg", "no tab"]).join("|") == "corpus\ta [c]";
+}
+
+test "a record keeps the rows a lane still shows, drops the ones it no longer shows, adds the new ones with no note, and leaves lanes that did not run" {
+	const before = parsed(`{"corpus":{"old [c]":{"since":"a","note":"n","approved":"yes"},"gone [c]":{"since":"a","note":"n"}},"guard":{"g":{"since":"a","note":"n"}},"flaky":{"f":{}},"build":{"x":{}},"nonsense":{"y":{}}}`);
+	const text = recordedKnown(before, [["build", "b"], ["corpus", "new \"q\" [c]", "old [c]"], ["lsp"]], "abc1234");
+	assert text.ok && text.value == `{\n  "corpus": {\n    "new \\"q\\" [c]": {"since":"abc1234","note":""},\n    "old [c]": {"since":"a","note":"n","approved":"yes"}\n  },\n  "flaky": {\n    "f": {}\n  },\n  "guard": {\n    "g": {"since":"a","note":"n"}\n  },\n  "lsp": {}\n}\n`;
+	assert !recordedKnown(parsed("[]"), [], "a").ok;
 }
 
 test "a row whose note is empty or missing is named with its file" {

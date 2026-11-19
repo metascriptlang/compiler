@@ -7,13 +7,15 @@ import { blindToTiers, builtDirectory, compilerPath, graphArgs, laneLog, LaneLog
 import { capJobs, freeCores, idleBetween, idleOfTop, ramRoom, shareOfCores, TEST_JOB_KB } from "./host";
 import { busy, green, keptFrom, logEnded, opened, resumeKey, ResumeFacts } from "./resume";
 import { addLog, freshOf, judge, Judged, Lane, plain, readKnown, rerunLanes, rerunReds, rerunSubjects, rerunsWholeLane, Scope, summary } from "./verdict";
-import { formatKnown, heldRows, unnotedRows } from "./known";
+import { formatKnown, heldRows, recordedKnown, unnotedRows } from "./known";
 import { acquire, liveGates as liveGatesIn, release } from "./queue";
 
 export interface Asked {
 	base: string;
 	release: boolean;
 	record: boolean;
+	local: boolean;
+	offMain: string[];
 	reuse: boolean;
 	lanesAsked: string;
 	paths: string[];
@@ -242,7 +244,6 @@ export function drive(top: string, asked: Asked, choice: Choice): number {
 
 function driven(top: string, asked: Asked, choice: Choice): number {
 	if (platform == "windows") die("tools/gate.ms does not drive a gate on Windows yet; tools/gate.sh does");
-	if (asked.record) die("tools/gate.ms does not record known reds; --record runs through tools/gate.sh");
 	const home = env.get("HOME");
 	const out = `${top}/out/gate`;
 	const cand = `${out}/msc`;
@@ -252,6 +253,9 @@ function driven(top: string, asked: Asked, choice: Choice): number {
 	const buildLimit = env.get("MSCORPUS_BUILD_JOBS");
 	const checked = capJobs(1, [env.get("GATE_PAR"), buildLimit]);
 	if (!checked.ok) die(checked.error);
+	if (asked.local && !asked.record) die("--local only modifies --record");
+	if (asked.record && !asked.local && platform != "darwin") die("--record rewrites the tracked set, which runs on macOS on a clean main; a red only one platform or host shows is not recorded: it gets a compiler inbox card (~/metascript/.inbox/compiler/)");
+	if (asked.record && asked.offMain.length > 0) die(`--record: this checkout differs from main on paths the lanes test:\n${asked.offMain.slice(0, 5).map((path: string): string => `  ${path}`).join("\n")}`);
 	ensureDir(out);
 	put(`${out}/explained`, choice.lines.slice(choice.saidWhileChoosing).map((line: string): string => `${line}\n`).join(""));
 	promoteBuilder(top, asked.base);
@@ -272,7 +276,7 @@ function driven(top: string, asked: Asked, choice: Choice): number {
 			else for (const row of unnotedRows(parsed.value, file)) unnoted.push(row);
 			readKnown(rows, file);
 		}
-		if (unnoted.length > 0) {
+		if (unnoted.length > 0 && !asked.record) {
 			for (const row of unnoted) console.error(row);
 			die("known red(s) without a note: each one names why it is still red, or the card that owns it");
 		}
@@ -324,7 +328,7 @@ function driven(top: string, asked: Asked, choice: Choice): number {
 		builder: fileDigest(builder), known: fileDigest(known), hostKnown: fileDigest(hostKnown),
 		environment,
 	};
-	const key = cleanUnder(top, []) && facts.head != "" && facts.base != "" ? resumeKey(facts) : "";
+	const key = !asked.record && cleanUnder(top, []) && facts.head != "" && facts.base != "" ? resumeKey(facts) : "";
 	const kept = keptFrom(read(`${out}/resume`), key, fileDigest(cand));
 	remove(`${out}/resume`);
 	if (key != "") put(`${out}/resume`, opened(key));
@@ -343,6 +347,7 @@ function driven(top: string, asked: Asked, choice: Choice): number {
 	let flakySum: number = 0;
 	let staleOnHost = false;
 	const stale: string[] = [];
+	const recorded: string[][] = [];
 	const toolPaths = choice.why.filter((row: string[]): boolean => row[0] == "tools").map((row: string[]): string => row[1]);
 	const solanaPaths = choice.why.filter((row: string[]): boolean => row[0] == "solana").map((row: string[]): string => row[1]);
 	const routed = choice.why.map((row: string[]): string => row[1]);
@@ -461,7 +466,7 @@ function driven(top: string, asked: Asked, choice: Choice): number {
 				parts.push(testPart(lane, { file: "src/index.ms", shard: "-" }));
 			} else if (lane == "tests") {
 				let tiers = testJobs(setting("GATE_TEST_SHARDS", 3));
-				if (asked.lanesAsked == "" && !asked.release) {
+				if (asked.lanesAsked == "" && !asked.release && !asked.record) {
 					if (routed.some(blindToTiers)) {
 						testsHead = "tier-select: blind paths in the diff, whole\n";
 						selectRow(["tier-select", "0", `${TIERS.length}`, `${TIERS.length}`, "", "", ""]);
@@ -618,7 +623,7 @@ function driven(top: string, asked: Asked, choice: Choice): number {
 			addLog(read1, `${lane}.log`, text, `${top}/`);
 		}
 		const wanting: string[] = [];
-		if (env.get("GATE_TRIAGE") != "0" && !asked.release) {
+		if (env.get("GATE_TRIAGE") != "0" && !asked.release && !asked.record) {
 			for (const lane of read1) {
 				const subjects = rerunSubjects(lane.name, freshOf(lane, rows, scopeOf(lane.name)), asked.paths);
 				if (subjects.length > 0) wanting.push(`${lane.name}=${rerunsWholeLane(lane.name) ? lane.name : subjects.join(",")}`);
@@ -673,7 +678,9 @@ function driven(top: string, asked: Asked, choice: Choice): number {
 			if (cannot != "" && freshOf(lane, rows, scopeOf(lane.name)).length > 0 && rerunLanes.includes(lane.name)) say(`  triage: a rerun could not judge (${cannot}), so the new reds stay the slice's`);
 			for (const other of judged.others) say(`  not the slice's: ${other.endsWith(")") ? `${other.substring(0, other.length - 1)}; ${top}/out/reruns)` : other}`);
 			ran.push(lane.name);
+			recorded.push([lane.name].concat(judged.reds));
 			if (judged.owed.length == 0) note(green(lane.name));
+			if (asked.record) continue;
 			for (const row of judged.fixed) {
 				const onHost = (heldOnHost.get(lane.name) ?? []).includes(row);
 				say(`  known-now-green: ${row} (${onHost ? hostKnown : "src/test/known-red.json"})`);
@@ -693,6 +700,29 @@ function driven(top: string, asked: Asked, choice: Choice): number {
 	}
 
 	remove(`${out}/resume`);
+	if (asked.record) {
+		const sha = call("git", ["rev-parse", "--short", "HEAD"], top).text.trim();
+		const target = asked.local ? hostKnown : known;
+		if (asked.local && !ensureDir(hostKnown.substring(0, hostKnown.lastIndexOf("/"))).ok) die(`--record --local: cannot create the directory of ${hostKnown}`);
+		put(`${target}.prev`, isFile(target) ? read(target) ?? "" : "{}\n");
+		const shared = new Map<string, string[]>();
+		if (asked.local && isFile(known)) readKnown(shared, known);
+		const lacking = recorded.map((reds: string[]): string[] => reds.filter((name: string, i: number): boolean => i == 0 || !(shared.get(reds[0]) ?? []).includes(name)));
+		const before = JSON.parseValue(read(`${target}.prev`) ?? "");
+		if (!before.ok) die(`--record: cannot read ${target}.prev`);
+		else {
+			const text = recordedKnown(before.value, lacking, sha);
+			if (!text.ok) die(`--record: writing ${target} failed`);
+			else put(target, text.value);
+		}
+		for (const line of linesOf(call("diff", ["-u", `${target}.prev`, target], "").text).slice(2)) say(line);
+		remove(`${target}.prev`);
+		const total = seconds(started);
+		const rowsNow = linesOf(read(target) ?? "").filter((line: string): boolean => line.startsWith("    ")).length;
+		say(`gate: RECORDED ${rowsNow} known red(s) at ${sha} (${fmtSecs(total)}) -> ${target.startsWith(`${top}/`) ? target.substring(top.length + 1) : target}`);
+		ledger(["total", `${total}`, "0", `${redSum}`, `${redSum - newSum}`, `${newSum}`, `${flakySum}`]);
+		return 0;
+	}
 	const verdict = stopped == "" ? "GREEN" : "RED";
 	if (stale.length > 0) put(`${out}/stale`, stale.map((row: string): string => `${row}\n`).join(""));
 	if (stale.length > 0 && verdict == "GREEN") {

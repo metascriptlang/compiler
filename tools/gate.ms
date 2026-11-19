@@ -110,7 +110,7 @@ if (driving) {
 	const known = ["--full", "--release", "--record", "--local", "--reuse", "--dry-run"];
 	const strange = flags.filter((f: string): boolean => !known.includes(f) && !["base", "lanes", "with", "programs"].some((name: string): boolean => f.startsWith(`--${name}=`)));
 	if (params.length > 1 || strange.length > 0) {
-		console.error(`usage: gate run [--base <rev>] [--lanes a,b | --full | --release | --with a,b] [--programs x,y] [--reuse] [--dry-run]; tools/gate.sh runs the rest (${strange.concat(params.slice(1)).join(" ")})`);
+		console.error(`usage: gate run [--base <rev>] [--lanes a,b | --full | --release | --record [--local] | --with a,b] [--programs x,y] [--reuse] [--dry-run]; tools/gate.sh runs the rest (${strange.concat(params.slice(1)).join(" ")})`);
 		exit(2);
 	}
 }
@@ -143,7 +143,14 @@ if (params.length > 0 && (params[0] == "lanes" || driving)) {
 	}
 	for (const line of said.slice(early)) console.log(line);
 	if (!driving || flags.includes("--dry-run") || !made.ok || made.value.lanes.length == 0) exit(0);
-	else exit(drive(top, { base: flag("base") ?? "main", release: asked.release, record: asked.record, reuse: flags.includes("--reuse"), lanesAsked: flag("lanes") ?? "", paths }, made.value));
+	else {
+		const offMain: string[] = [];
+		if (asked.record) for (const path of changedSince("main")) if (routeOf(path).some((lane: string): boolean => lane != "tools")) offMain.push(path);
+		exit(drive(top, {
+			base: asked.record ? "main" : flag("base") ?? "main", release: asked.release, record: asked.record, local: flags.includes("--local"), offMain,
+			reuse: flags.includes("--reuse"), lanesAsked: flag("lanes") ?? "", paths,
+		}, made.value));
+	}
 }
 if (params.length > 0 && params[0] == "known") exit(knownMode(params.slice(1)));
 const planOnly = flags.includes("--plan");
