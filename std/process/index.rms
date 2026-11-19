@@ -22,6 +22,7 @@ extern function msProcessUnsetEnv(name: string): number from "msProcessUnsetEnv"
 extern function msProcessEnvAt(index: int32): string from "msProcessEnvAt";
 extern function msProcessArgv(): string[] from "msProcessArgv";
 extern function msProcessExecPath(): string from "msProcessExecPath";
+extern function msProcessPid(): int32 from "msProcessPid";
 extern function msProcessSpawnSync(command: string): string from "msProcessSpawnSync";
 extern function msProcessSpawnSyncArgv(path: string, args: string[], cwd: string): string from "msProcessSpawnSyncArgv";
 extern function msProcessExecFile(path: string, args: string[]): number from "msProcessExecFile";
@@ -37,6 +38,7 @@ export extern function exit(code: number): never;
 
 export const argv: string[] = msProcessArgv();
 export const execPath: string = msProcessExecPath();
+export const pid: int32 = msProcessPid();
 
 export function cwd(): string {
 	return msProcessCwd();

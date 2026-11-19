@@ -72,7 +72,7 @@ import {
 	ensureDir, removeAll, copyFile, cwd, env, execPath,
 } from "../../utils/system";
 import { writeFileBytes, writeFileExclusive, copyFileExclusive, chmod, mkdirExclusive, readLines, writeLines } from "std/fs";
-import { platform, arch, env as machineEnv, envPairs, exec, argv, execFile, execFileResult } from "std/process";
+import { platform, arch, pid as ownPid, env as machineEnv, envPairs, exec, argv, execFile, execFileResult } from "std/process";
 import { readLine, readBytes, writeStdout, writeStderr, stdinHasData, stdinDisableBuffering } from "std/io";
 import { utf8String, findBytesFrom, byteEqAt, asciiWords } from "std/core/string/bytes";
 import { wellFormedPrefix } from "std/core/string/utf8Repair";
@@ -498,6 +498,10 @@ function _bridgeMsProcessArch(args: RaiserValue[]): RaiserValue {
 
 function _bridgeMsProcessExecPath(args: RaiserValue[]): RaiserValue {
 	return boxString(execPath());
+}
+
+function _bridgeMsProcessPid(args: RaiserValue[]): RaiserValue {
+	return boxInt(ownPid);
 }
 
 function _bridgeMsProcessGetEnv(args: RaiserValue[]): RaiserValue {
@@ -1762,6 +1766,7 @@ export function ensureHostTableLoaded(): void {
 	registerHostFn("msProcessPlatform",  _bridgeMsProcessPlatform, HostCapability.Local);
 	registerHostFn("msProcessArch",      _bridgeMsProcessArch, HostCapability.Local);
 	registerHostFn("msProcessExecPath",  _bridgeMsProcessExecPath);
+	registerHostFn("msProcessPid",       _bridgeMsProcessPid, HostCapability.Local);
 	registerHostFn("msProcessGetEnv",    _bridgeMsProcessGetEnv);
 	// process spawn/exec
 	registerHostFn("msProcessSpawnSync",    _bridgeMsProcessSpawnSync);
@@ -1802,6 +1807,7 @@ export function ensureHostTableLoaded(): void {
 	registerHostFn("std/process/host.platformName", _bridgeMsProcessPlatform, HostCapability.Local);
 	registerHostFn("std/process/host.archName", _bridgeMsProcessArch, HostCapability.Local);
 	registerHostFn("std/process/host.executablePath", _bridgeMsProcessExecPath);
+	registerHostFn("std/process/host.processId", _bridgeMsProcessPid, HostCapability.Local);
 	registerHostFn("std/process/host.getEnv", _bridgeMsProcessGetEnv);
 	registerHostFn("std/process/host.setEnv", _stdProcessSetEnv);
 	registerHostFn("std/process/host.unsetEnv", _stdProcessUnsetEnv);

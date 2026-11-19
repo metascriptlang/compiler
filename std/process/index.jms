@@ -17,6 +17,7 @@ extern class process {
 	static extern arch: string;
 	static extern argv: string[];
 	static extern execPath: string;
+	static extern pid: int32;
 }
 extern function spawnSync(cmd: string, args: string[], options: SpawnOpts): SpawnResult;
 extern function existsSync(path: string): boolean;
@@ -38,6 +39,7 @@ export { readFile, writeFile } from "../fs/index";
 const nodeArgv: string[] = process.argv;
 export const argv: string[] = nodeArgv.slice(1);
 export const execPath: string = process.execPath;
+export const pid: int32 = process.pid;
 
 // Platform identifier — normalize Node's "win32" to our "windows" so MS code
 // sees the same values across backends.

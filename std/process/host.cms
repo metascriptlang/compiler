@@ -52,6 +52,7 @@ when (windows) {
 	extern function CommandLineToArgvW(line: Ptr<uint16>, ref count: int32): Ptr<Ptr<uint16>> | null;
 	extern function LocalFree(at: Ptr<Ptr<uint16>>): Ptr<void> | null;
 	extern function GetModuleFileNameW(module: Ptr<void> | null, at: Ptr<uint16>, size: uint32): uint32;
+	extern function GetCurrentProcessId(): Dword;
 	extern function SetConsoleOutputCP(page: uint32): int32;
 	extern function SetConsoleCP(page: uint32): int32;
 	extern function GetStdHandle(which: uint32): Ptr<void> | null;
@@ -91,6 +92,10 @@ when (windows) {
 		return utf8OfWide(at);
 	}
 
+	export function processId(): int32 {
+		return GetCurrentProcessId() as int32;
+	}
+
 	function enableTerminalSequences(h: Ptr<void> | null): void {
 		let mode: Dword = 0;
 		if (h != null && GetConsoleMode(h, mode) != 0) SetConsoleMode(h, mode | ENABLE_VIRTUAL_TERMINAL_PROCESSING);
@@ -108,6 +113,7 @@ when (windows) {
 	extern function setenv(name: cstring, value: cstring, overwrite: int32): int32;
 	extern function unsetenv(name: cstring): int32;
 	extern function getcwd(at: Ptr<uint8>, size: uint64): Ptr<uint8> | null;
+	extern function getpid(): int32;
 	extern let cmdCount: int32;
 	extern let cmdLine: Ptr<cstring> | null;
 
@@ -124,6 +130,10 @@ when (windows) {
 		const at = (buf as Span<uint8>) as Ptr<uint8>;
 		if (getcwd(at, 4096) == null) return "";
 		return (at as cstring) as string;
+	}
+
+	export function processId(): int32 {
+		return getpid();
 	}
 
 	when (macos || ios) {

@@ -16,7 +16,7 @@ import {
 } from "./errors";
 import { ExecFileResult } from "./outcome";
 import {
-	archName, platformName, exitProcess, getEnv, setEnv, unsetEnv, currentDirectory, argvList, executablePath,
+	archName, platformName, exitProcess, getEnv, setEnv, unsetEnv, currentDirectory, argvList, executablePath, processId,
 } from "./host";
 import { captureShell, captureArgv, runInherited, spawnUnsupported, environmentEntries } from "./native";
 
@@ -41,6 +41,7 @@ export const argv: string[] = argvList();
 
 // The running executable as the OS reports it, however argv[0] was spelled; "" where the OS has no answer.
 export const execPath: string = executablePath();
+export const pid: int32 = processId();
 
 // =============================================================================
 // Process control
