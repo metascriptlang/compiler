@@ -2796,6 +2796,24 @@ immediately awaited value-returning CALL passed `msc check` on installed binary/
 argument shape. Use the [authoring recipes](LANG-PREFERENCE.md#9-one-awaitable-surface-three-execution-tools)
 and [boundary obligations](CONTRACTS.md), not a blanket “readonly means shareable” rule.
 
+The parameter that receives an awaited borrow is a read-only view for the call and does not
+outlive it; the caller may read what it lent while the actor runs. Checked 2026-11-19 on a
+candidate of main `8912c128b37` carrying this rule (guards `actorLentParamRejects` and
+`actorLentParamReadsRun`, C and JS, on rtx and m1m): `msc check` refuses, naming the method,
+the parameter and the site, a method that
+
+- writes through it: `b.n = …`, `a.push(…)`, a helper, a method of the lent object or a
+  callback that does (`writes through its parameter 'b'`);
+- keeps it: a field, a helper's store into the actor's container, a fresh container or a
+  spread the actor then keeps, a stored closure that reads it (`keeps its parameter 'b'`);
+- leaves code running that still reads it: a timer, a `.then`, an async call it does not await.
+
+It accepts a method that reads the parameter, hands it to a helper that writes only what the
+actor owns, puts it in a container that dies with the call, awaits an async helper that reads
+it, and lends it on to another actor in a CALL it awaits. The fix the error names is `move`
+at the call, a copy of the scalars the actor needs, or a reply the caller stores. Not checked:
+the accepted program on Windows (d87 showed the refusals only), and the repos that use actors.
+
 #### An immutable module const is shared (SHARE without atomics)
 
 A module const the checker judges immutable is one object every thread sees: an actor may keep it in
