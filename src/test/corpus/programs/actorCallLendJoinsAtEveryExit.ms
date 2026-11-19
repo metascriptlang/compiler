@@ -5,7 +5,7 @@
 // @stdout: continue 0
 // @exit: 0
 // @xfail(raiser): the Raiser VM has no actors: stdout empty, exit 1
-// @xfail(js): JS joins nothing at a scope exit, so the caller's write lands while the actor still holds the object (inbox 2026-11-19-a-lending-actor-call-left-before-its-reply-lets-the-caller-write-what-the-actor-reads)
+// @xfail(js): JS joins nothing at a scope exit, so the caller's write lands while the actor still holds the object (inbox 2026-11-20-js-a-scope-that-binds-a-lending-actor-call-leaves-before-its-reply)
 // @xfail(esm): the same JS gap as @xfail(js)
 // note: a scope that binds the promise of a lending actor CALL leaves only after the reply, by a return, a throw from a callee, a break or a continue. Each row is how much the actor saw its lent object change against the count the caller passed with the call; the caller adds 5 right after the scope has left (ULTRALOCK V6, T2; old compiler: 5 at every row)
 import { stop, ExitReason } from "std/actor";
