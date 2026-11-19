@@ -309,6 +309,7 @@ export function applyDecoratedInfo(ctx: CheckerContext, node: Node): void {
 	if (info.borrow) markBorrow(ctx, dd, sym);
 	if (info.compileTime && sym.symbolKind == SymbolKind.Function) setFlag(sym, SymbolFlag.CompileTime);
 	if (acceptsInline(ctx, dd)) setFlag(sym, SymbolFlag.Inline);
+	if (acceptsThreadLocal(ctx, dd)) setFlag(sym, SymbolFlag.ThreadLocal);
 	if (decoratorNamed(dd.decorators, "wasm") != null && sym.symbolKind == SymbolKind.Function) setFlag(sym, SymbolFlag.Wasm);
 	if (info.noInline) {
 		if (sym.symbolKind != SymbolKind.Function) addError(ctx, `@noinline applies to a function, not to '${declName}'`, node.location.line, node.location.column);
@@ -356,6 +357,26 @@ function acceptsInline(ctx: CheckerContext, dd: DecoratedDeclData): boolean {
 	if (problem == "") return true;
 	addError(ctx, problem, dec.location.line, dec.location.column);
 	return false;
+}
+
+function acceptsThreadLocal(ctx: CheckerContext, dd: DecoratedDeclData): boolean {
+	const dec = decoratorNamed(dd.decorators, "threadLocal");
+	if (dec == null) return false;
+	const problem = threadLocalMisuse(dec.data as MacroInvocationData, dd.decoratedNode);
+	if (problem == "") return true;
+	addError(ctx, problem, dec.location.line, dec.location.column);
+	return false;
+}
+
+function threadLocalMisuse(md: MacroInvocationData, decorated: Node): string {
+	if (md.macroArgs.length > 0) return "@threadLocal takes no arguments";
+	if (decorated.kind == NodeKind.ExportDecl) return "a @threadLocal variable stays inside its module: export a function that reads or writes it";
+	if (decorated.kind != NodeKind.VariableDecl) return "@threadLocal applies to a module-level let";
+	const d = decorated.data as VariableDeclData;
+	if (d.declKind != DeclKind.Let) return "@threadLocal applies to a module-level let: every thread writes its own copy";
+	if (d.initializer != null) return `a @threadLocal variable takes no initializer: it would run on the main thread only, and '${d.declName}' starts at zero on every thread`;
+	if (definedValue(getParserDefines(), "backend") == "js") return "@threadLocal needs the C target: the JS target runs every task on one thread, so the same program would read another value there; declare it in a .cms file or inside `when (c) { … }`";
+	return "";
 }
 
 function acceptsInlineMember(ctx: CheckerContext, dd: DecoratedDeclData, ownerKind: SymbolKind): boolean {

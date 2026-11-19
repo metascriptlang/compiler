@@ -832,6 +832,7 @@ export function receiverOf(call: Node): Node | null {
 
 function isModuleState(sym: Symbol): boolean {
 	if (sym.symbolKind != SymbolKind.Variable && sym.symbolKind != SymbolKind.Property) return false;
+	if (hasFlag(sym, SymbolFlag.ThreadLocal)) return false;
 	return hasFlag(sym, SymbolFlag.Global) || hasFlag(sym, SymbolFlag.StaticLocal) || hasFlag(sym, SymbolFlag.Static) || sym.staticOwner != null;
 }
 

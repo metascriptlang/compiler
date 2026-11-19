@@ -1212,6 +1212,7 @@ function reportMutableCapture(
 	// ran just before; fall back to the name match when it is absent).
 	const sym = lookupSymbol(ctx.table, d.name);
 	if (sym == null || (node.resolvedSym != null && node.resolvedSym != sym)) return;
+	if (hasFlag(sym, SymbolFlag.ThreadLocal)) return;
 	if (!hasFlag(sym, SymbolFlag.Mutable) && !(written && sym.symbolKind == SymbolKind.Parameter)) return;
 	addError(ctx, "mutable variable '" + d.name + "' cannot be captured by " + by + " — use const or move", node.location.line, node.location.column);
 	reported.push(d.name);

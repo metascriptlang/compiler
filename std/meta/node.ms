@@ -264,6 +264,7 @@ export enum SymbolFlag {
 	JsHost, // @jsHost class, and each of its members: on the JS backend the host's class of the same name is the value and its members
 	WholeArrayView, // a span the loop-span cache reads a whole array through from its first element: two of them share storage only when they view the same array
 	UnionMethod, // a method called on a union of classes: the checker's signature shared by every member's method; C and Raiser call it through a dispatcher on the union's tag
+	ThreadLocal, // @threadLocal module variable: every thread has its own storage, zero at thread start; never module state that crosses threads (reference: sfThread)
 }
 
 // The compiler-intercepted operation a symbol stands for: `@builtin("Name")` in the standard
