@@ -1,12 +1,12 @@
 // @xfail(raiser): the Raiser VM has no actors: stdout empty, exit 1
 // @xfail(js): the JS pump has no job hold, so the interval ticks during a lend (inbox 2026-11-19-js-an-actor-lend-does-not-hold-its-timers)
 // @xfail(esm): the same JS gap as @xfail(js)
-// @stdout: inline 0 into 0 all 0 call 0
+// @stdout: inline 0 into 0 all 0 call 0 held 0
 // @stdout: free: isolated true moved true
 // @stdout: ticked: true
 // @serial
 // note: an actor lends a field to a spawn it awaits where it is written (a number result, a
-// string result, an all over two), and to another actor's CALL it awaits. Its own interval is held for each lend and ticks again once the lends are over.
+// string result, an all over two), and to another actor's CALL it awaits where it is written or through a held promise. Its own interval is held for each lend and ticks again once the lends are over.
 // A spawn that captures no reference and a CALL whose reference is moved hold nothing, so the
 // interval ticks during them (ULTRALOCK A4, V6).
 import { stop, ExitReason } from "std/actor";
@@ -47,6 +47,11 @@ actor Lender {
 		const box = this.box;
 		return await this.reader.read(box);
 	}
+	callHeld(): int32 {
+		const box = this.box;
+		const pending = this.reader.read(box);
+		return await pending;
+	}
 	isolated(): boolean {
 		const before = this.ticks;
 		await spawn((): int32 => { await sleepAsync(15); return 1; });
@@ -69,7 +74,7 @@ async function main(): Promise<void> {
 	const l = new Lender();
 	await l.arm();
 	await sleepAsync(5);
-	console.log(`inline ${await l.inline()} into ${await l.into()} all ${await l.all()} call ${await l.call()}`);
+	console.log(`inline ${await l.inline()} into ${await l.into()} all ${await l.all()} call ${await l.call()} held ${await l.callHeld()}`);
 	console.log(`free: isolated ${await l.isolated()} moved ${await l.moved()}`);
 	await sleepAsync(5);
 	console.log(`ticked: ${await l.finish()}`);
