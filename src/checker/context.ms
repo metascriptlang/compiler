@@ -1999,11 +1999,36 @@ export function boundRead(sym: Symbol, loc: SourceLocation): Node {
 	return id;
 }
 
+let _mintJournal: string[] | null = null;
+
+// While a journal is open, every item and routine ordinal a context hands out is written to it as `i<TAB>module<TAB>item` or `d<TAB>module<TAB>count<TAB>key`, so a pass that mints them can be replayed without running.
+export function mintJournalOpen(): void {
+	_mintJournal = [];
+}
+
+export function mintJournalTake(): string[] {
+	const rows = _mintJournal == null ? [] : _mintJournal;
+	_mintJournal = null;
+	return rows;
+}
+
+export function replayMints(rows: string[], ctxOf: (modulePath: string) => CheckerContext | null): string {
+	for (const row of rows) {
+		const cols = row.split("\t");
+		const ctx = ctxOf(cols[1]);
+		if (ctx == null) return cols[1];
+		if (cols[0] == "i") ctx.nextItem = parseInt(cols[2]) as int32;
+		else ctx.disambTable.set(cols.slice(3).join("\t"), parseInt(cols[2]) as int32);
+	}
+	return "";
+}
+
 export function stampItem(ctx: CheckerContext, sym: Symbol): void {
 	const minter = mintingCtx(ctx);
 	minter.nextItem += 1;
 	sym.itemModule = minter.itemModule;
 	sym.item = minter.nextItem;
+	if (_mintJournal != null) _mintJournal.push(`i\t${minter.modulePath}\t${minter.nextItem}`);
 }
 
 export function mintingCtx(ctx: CheckerContext): CheckerContext {
@@ -2021,6 +2046,7 @@ export function nextDisamb(ctx: CheckerContext, modulePath: string, name: string
 	const table = mintingCtx(ctx).disambTable;
 	const next = table.get(key) ?? 0;
 	table.set(key, next + 1);
+	if (_mintJournal != null) _mintJournal.push(`d\t${mintingCtx(ctx).modulePath}\t${next + 1}\t${key}`);
 	return next;
 }
 

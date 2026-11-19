@@ -988,6 +988,11 @@ function isMintedAtItsUse(s: Symbol): boolean {
 		s.symbolKind == SymbolKind.Module || s.builtinKind == BuiltinKind.ToStringMethod;
 }
 
+// A constructor routine the check of a module that calls it made, which the lowering of the class's own module declares.
+export function isCtorVariantMintedAtUse(s: Symbol): boolean {
+	return ctorVariantIndex(s) >= 0 && !isMintedAtDeclaredHome(s);
+}
+
 function ownTypeHop(sym: Symbol, t: Type): int32 {
 	const own = sym.symbolType;
 	if (own == t) return 0;
@@ -1091,6 +1096,15 @@ export class RowWriter {
 	frameIdx: HashMap<InlineFrame, int32> = new HashMap<InlineFrame, int32>();
 	symClaims: HashMap<Symbol, string> | null = null;
 	typeClaims: HashMap<Type, string> | null = null;
+}
+
+const OWN_TYPE_OF_SYM: int32 = -2;
+
+// A lowered tree reads the type its symbol holds back as that very object, because a pass that rewrites a routine's formals in place (sink inference) is seen through every node that names the routine.
+function nodeTypeCol(this w: RowWriter, n: Node): int32 {
+	const s = n.resolvedSym;
+	if (w.lowered && s != null && n.nodeType != null && s.symbolType == n.nodeType) return OWN_TYPE_OF_SYM;
+	return w.idxType(n.nodeType);
 }
 
 function symName(this w: RowWriter, s: Symbol): string {
@@ -1343,7 +1357,7 @@ export function emitObjectRows(this w: RowWriter, lines: string[]): void {
 			for (const value of n.genericDefaults) ids.push(w.idxNode(value));
 			defaults = ids;
 		}
-		lines.push(`N\t${i}\t${n.kind as int32}\t${n.flags as uint64}\t${loc.line}\t${loc.column}\t${loc.endLine}\t${loc.endColumn}\t${w.idxType(n.nodeType)}\t${w.idxSym(n.resolvedSym)}\t${w.idxNode(n.typeExpr)}\t${w.idxs(n.typeExprs)}\t${locListText(n.paramLocations)}\t${escapeP(n.typeArg)}\t${n.variantSlot}\t${w.symIdxs(n.paramSyms)}\t${w.idxs(n.baseExprs)}\t${intListText(defaults)}\t${w.idxNode(n.nodeTypeAst)}\t${w.lowered ? w.withExtras(emitNodePayloadViaSink(i, n), n) : emitNodePayloadViaSink(i, n)}`);
+		lines.push(`N\t${i}\t${n.kind as int32}\t${n.flags as uint64}\t${loc.line}\t${loc.column}\t${loc.endLine}\t${loc.endColumn}\t${w.nodeTypeCol(n)}\t${w.idxSym(n.resolvedSym)}\t${w.idxNode(n.typeExpr)}\t${w.idxs(n.typeExprs)}\t${locListText(n.paramLocations)}\t${escapeP(n.typeArg)}\t${n.variantSlot}\t${w.symIdxs(n.paramSyms)}\t${w.idxs(n.baseExprs)}\t${intListText(defaults)}\t${w.idxNode(n.nodeTypeAst)}\t${w.lowered ? w.withExtras(emitNodePayloadViaSink(i, n), n) : emitNodePayloadViaSink(i, n)}`);
 	}
 
 	for (let i = 0; i < w.syms.length; i += 1) {
@@ -1688,6 +1702,10 @@ export function linkNodes(this a: RowReader, rd: PackReader): boolean {
 		const n = nodes[i];
 		n.nodeType = a.nodeTypeRef[i] >= 0 && a.nodeTypeRef[i] < types.length ? types[a.nodeTypeRef[i]] : null as unknown as Type;
 		n.resolvedSym = a.nodeSymRef[i] >= 0 && a.nodeSymRef[i] < syms.length ? syms[a.nodeSymRef[i]] : null as unknown as Symbol;
+		if (a.nodeTypeRef[i] == OWN_TYPE_OF_SYM) {
+			if (!a.lowered || n.resolvedSym == null) return false;
+			n.nodeType = n.resolvedSym.symbolType;
+		}
 		n.typeExpr = nd(a.nodeTeRef[i], nodes) as Node;
 		const tes = a.nodeTesIdx[i];
 		const bes = a.nodeBesIdx[i];
