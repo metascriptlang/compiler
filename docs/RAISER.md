@@ -70,7 +70,7 @@ A reached call the Raiser cannot run is a compile error at the call, naming the 
 | `run --target=raiser`, `import { blake2bSync } from "std/crypto/blake2b"` | `error: 'blake2bSync' from 'std/crypto/blake2b' cannot run on the Raiser: the module has no Raiser tier; it runs on C and JS` at the import line |
 | `run --target=raiser`, `import { cpus } from "std/os"` | `error: 'cpus' from 'std/os' cannot run on the Raiser: its Raiser tier does not declare it; it runs on C` at 1:10 |
 | `run --target=raiser`, a call to `extern function msOsHostname(): string` | `raiser error: … 'msOsHostname' cannot run on the Raiser: no host bridge for 'msOsHostname' at 3:13`, nothing printed |
-| `run --target=c`, a macro calling `cpus()` | `error: Macro 'probe' body: 'cpus' from 'std/os' cannot run on the Raiser: no host bridge for 'msOsCpuCount' (and 1 more); it runs on C` at the `cpus()` call |
+| `run --target=c`, a macro calling `cpus()` | `error: Macro 'probe' body: 'cpus' from 'std/os' cannot run on the Raiser: no host bridge for 'sysctlbyname' (and 5 more); it runs on C` at the `cpus()` call on macOS (m1m, 2026-11-19); the bridge it names is the platform's first C call, `'RegOpenKeyExA' (and 17 more)` on Windows (d87), `'fopen' (and 7 more)` on Linux (rtx) |
 | `run --target=c`, a macro calling `utf8String` of `std/core/string/bytes` | `… the Raiser tier of std/core/string/bytes does not declare 'utf8String'; it runs on C` at the call |
 
 Not verified: Windows and macOS hosts, and a std routine whose tier is a shared `.ms` (the message then names C and JS from the file alone).
