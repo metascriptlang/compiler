@@ -187,7 +187,7 @@ function parseTypeAtom(state: ParserState, leavesQuestion: boolean = false): Nod
 		return applyArraySuffix(state, parseTypeObjectLiteral(state));
 	}
 
-	if (token.kind == TokenKind.LBracket || isNegativeNumberAhead(state) || !isIdentLikeKind(token.kind)) return parseTypeLeaf(state);
+	if (token.kind == TokenKind.LBracket || isNegativeNumberAhead(state) || !isIdentLikeKind(token.kind)) return applyTypeSuffixes(state, parseTypeLeaf(state), leavesQuestion);
 
 	let result = parseTypeName(state);
 
@@ -1113,6 +1113,25 @@ test "positioned capture ends at the same conditional boundary as its scanner" {
 	const argument = (captured.expr.data as TypeGenericData).typExprArgs[0];
 	assert (argument.data as IdentifierData).name == "int32";
 	assert argument.location.column == 6;
+}
+
+test "a literal type keeps its array suffix in the positioned tree, as a name does" {
+	for (const written of ["\"a\"[]", "1[]", "-1[]"]) {
+		const lr = lex(written + " = value");
+		assert lr.ok;
+		if (!lr.ok) return;
+		const captured = captureType(createState(lr.value));
+		assert captured.expr.kind == NodeKind.TypeArray;
+		const leaf = (captured.expr.data as TypeArrayData).typExprElement;
+		assert leaf.kind == NodeKind.Identifier;
+		assert leaf.location.endColumn == written.length - 1;
+	}
+	const nested = lex("\"a\"[][] = value");
+	assert nested.ok;
+	if (!nested.ok) return;
+	const outer = captureType(createState(nested.value)).expr;
+	assert outer.kind == NodeKind.TypeArray;
+	assert (outer.data as TypeArrayData).typExprElement.kind == NodeKind.TypeArray;
 }
 
 test "ordinary capture retains optional markers and unnamed function parameters" {
