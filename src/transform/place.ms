@@ -1,7 +1,7 @@
 // Clones of a place expression: a name, a field chain, an index, a deref, so a
 // lowering can read or write the same location a second time.
 
-import { Node, NodeKind, NodeData, StringLiteralData, createNodeAt, TypeAssertionData, MemberExprData, ArrayAccessData, CallExprData, NumberLiteralData, HiddenDerefData, HiddenStdConvData, SourceLocation, TypeKind } from "../ast/node";
+import { Node, NodeKind, NodeData, StringLiteralData, createNodeAt, TypeAssertionData, MemberExprData, ArrayAccessData, CallExprData, NumberLiteralData, BigIntLiteralData, HiddenDerefData, HiddenStdConvData, SourceLocation, TypeKind } from "../ast/node";
 import { isMaybeType } from "../checker/types";
 import { makeCall, cloneIdent, makeMember, makeArrayAccess, makeNumber, makeHiddenDeref, makeHiddenAddr, isRuntimeProcCall } from "./util";
 
@@ -45,6 +45,11 @@ function cloneReread(node: Node, throughCasts: boolean): Node | null {
 	if (node.kind == NodeKind.NumberLiteral) {
 		const d = node.data as NumberLiteralData;
 		const c = makeNumber(d.value, node.location);
+		c.nodeType = node.nodeType;
+		return c;
+	}
+	if (node.kind == NodeKind.BigIntLiteral) {
+		const c = createNodeAt(NodeKind.BigIntLiteral, { bigintValue: (node.data as BigIntLiteralData).bigintValue }, node.location);
 		c.nodeType = node.nodeType;
 		return c;
 	}
