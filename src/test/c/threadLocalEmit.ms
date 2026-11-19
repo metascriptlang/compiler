@@ -5,6 +5,8 @@
 // The running consumer is corpus threadLocalKeepsEachThreadsValue.
 
 import { compileToC, compileToCWithStd, compileToJS, compileProjectToC, MapEntry } from "../helpers";
+import { setParserDefines, resetParserDefines } from "../../parser/context";
+import { createDefineTable, applyDefineSwitch } from "../../compiler/defines";
 
 const USE = "\nfunction bump(): int32 { hits += 1; return hits; }\nconst n = bump();\n";
 
@@ -80,4 +82,39 @@ test "C: a spawned thunk may reach a @threadLocal let and still not a plain one"
 	const shared = compileToCWithStd("let hits: int32 = 0;" + body);
 	assert !shared.ok;
 	assert shared.error.contains("uses module-level 'hits'"), shared.error;
+}
+
+const C_ERRNO = " extern let cErr: int32 from \"errno\";\n";
+
+test "C: a @threadLocal extern let names C's own thread-local and declares no storage" {
+	const c = compileToC("@threadLocal" + C_ERRNO + "function fail(): int32 { cErr = 2; return cErr; }\nconst n = fail();\n");
+	assert c.ok, c.ok ? "" : c.error;
+	assert c.value.contains("(errno = 2)"), c.value;
+	assert !c.value.contains("int32_t errno"), c.value;
+}
+
+test "C: a @threadLocal extern let inside a when block is accepted" {
+	const defines = createDefineTable();
+	applyDefineSwitch(defines, "-d:c");
+	setParserDefines(defines);
+	const c = compileToC("when (c) {\n\t@threadLocal" + C_ERRNO + "}\nfunction fail(): int32 { cErr = 2; return cErr; }\nconst n = fail();\n");
+	resetParserDefines();
+	assert c.ok, c.ok ? "" : c.error;
+	assert c.value.contains("(errno = 2)"), c.value;
+}
+
+test "C: a spawned thunk may write a @threadLocal extern let and still not a plain one" {
+	const body = "async function run(): Promise<int32> {\n\tconst a = spawn(() => { cErr = 7; return cErr; });\n\treturn await a;\n}\nconst n = await run();\n";
+	const local = compileToCWithStd("@threadLocal" + C_ERRNO + body);
+	assert local.ok, local.ok ? "" : local.error;
+	const shared = compileToCWithStd("extern let cErr: int32 from \"errno\";\n" + body);
+	assert !shared.ok;
+	assert shared.error.contains("mutable variable 'cErr' cannot be captured by spawn"), shared.error;
+}
+
+test "C: a @threadLocal extern let that needs destroying is refused by type, and an extern const is no thread-local" {
+	const text = refusal("@threadLocal extern let name: string;\nfunction read(): int32 { return name.length; }\nconst n = read();\n");
+	assert text.contains("'name' is @threadLocal and cannot hold string"), text;
+	const fixed = refusal("@threadLocal extern const LIMIT: int32;\nconst n: int32 = LIMIT;\n");
+	assert fixed.contains("@threadLocal applies to a module-level let"), fixed;
 }

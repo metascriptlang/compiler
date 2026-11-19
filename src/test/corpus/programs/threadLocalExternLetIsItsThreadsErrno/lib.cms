@@ -1,0 +1,33 @@
+@include("errno.h");
+
+@threadLocal extern let errno: int32;
+
+export function fail(code: int32): void {
+	errno = code;
+}
+
+export function lastError(): int32 {
+	return errno;
+}
+
+function carries(id: int32): int32 {
+	errno = id;
+	let spin: int32 = 0;
+	for (let i = 0; i < 20000; i++) spin = (spin + i) % 9973;
+	return errno == id && spin >= 0 ? 1 : 0;
+}
+
+export async function kept(count: int32): Promise<int32> {
+	const tasks: Promise<int32>[] = [];
+	for (let id = 1; id <= count; id++) {
+		const mine = id as int32;
+		tasks.push(spawn(() => {
+			const first = carries(mine);
+			errno = mine + 1000;
+			return errno == mine + 1000 ? first : 0;
+		}));
+	}
+	let sum = 0;
+	for (const ok of await Promise.all(tasks)) sum += ok;
+	return sum;
+}
