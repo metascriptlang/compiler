@@ -853,11 +853,9 @@ still gates every land; these nodes run beside it. What the code cannot say, mea
   `--dry-run`): the phases and their width, the host's admission and the BUSY record, tier
   selection, the reruns through `-DrerunBase`, the verdict, the ledgers, the pruned known reds and
   the builder a green gate leaves. It is not what `tools/wt.sh land` or the queue runs: `gate.sh`
-  still is. It refuses by name `--record`, Windows, and a run that would have to wait behind this
-  machine's other gates (`GATE_QUEUE=0` runs it; that queue needs the process's own id, which
-  `std/process` does not give). Each row is the two tools on two clones of one tree on rtx,
-  2026-11-19, `GATE_QUEUE=0 GATE_PAR=4`; "the same" is every `gate:` line after times and clone
-  paths are taken out:
+  still is. It refuses by name only Windows. Each row is the two tools on two clones of one tree
+  on rtx, 2026-11-19, `GATE_QUEUE=0 GATE_PAR=4`; "the same" is every `gate:` line after times and
+  clone paths are taken out:
 
   ```
   --lanes build,lsp,guard                                the same lines and ledger rows, but one flaky guard name
@@ -867,16 +865,114 @@ still gates every land; these nodes run beside it. What the code cannot say, mea
   --lanes build,guard with reruns                        the 8 reds that are red on main judged "not the slice's" by both
   --release --lanes build,crypto,solana,tests            GREEN both · the same 11 lines and ledgers · crypto 770/770 ·
                                                            solana 1233 and tests 912 result lines the same
+  --release, no reruns (GATE_TRIAGE=0), gate.ms alone,    RED at guard in 50m08s: build, boundary, cache, suite, tests,
+    then gate.sh --release --reuse over its logs            crypto, fmt and lsp 0 red, guard 10 red; gate.sh in 3 s: the
+                                                            same 20 lines
   ```
+
+  In the last row the ten guards are the nine that are red on main and `actorChurnReap [drc]`,
+  red now and then; with no reruns they count as new, so both tools skipped hcr, corpus, san and
+  solana.
 
   In the land row `tier-select` kept 1 of 8 tiers both ways and the tests logs have 6430 lines
   each. The one path: `gate.ms` printed the tracked known-red file with its checkout
   (`known-now-green: … (<clone>/src/test/known-red.json)`), fixed since and not run again; it
   also printed two `gate: waiting` lines while the host was busy. In the rerun row `gate.sh` ended
   RED on `rcFamilyMismatchAborts [drc]`, a guard that is red now and then, and `gate.ms` GREEN in
-  a run where that guard passed. Not run by
-  `gate.ms`: a whole `--release` ladder, a gate that ends BUSY and is resumed, a test part killed
-  for lack of RAM, a gate on macOS, a gate from the queue.
+  a run where that guard passed.
+
+- **`gate run` waits its turn among this machine's gates as `tools/gate.sh` does**
+  (`tools/gate/queue.ms`): one row per gate under `~/.metascript/gates`, named by the process's own
+  id (`pid` of `std/process`), the same ticket order and lock directory, and `GATE_QUEUE=0` to
+  leave it out. Whether another gate's process is alive it asks a shell (`kill -0`), once per row
+  per scan, because `std/process` cannot ask yet. The two tools in the machine's real registry,
+  `--lanes build,lsp`, 2026-11-19, the second started once the first held:
+
+  ```
+  host   first     second    registry while both ran         the second printed                 its ledger wait   both
+  M3     gate.sh   gate.ms   1 hold bsq-sh · 2 wait bsq-ms   left the queue after 497s          501 s             GREEN, verdict line of gate.ms not kept
+  M3     gate.ms   gate.sh   1 hold bsq-ms · 2 wait bsq-sh   left the queue after 109s          115 s             GREEN
+  rtx    gate.sh   gate.ms   1 hold lq-sh · 2 wait lq-ms     left the queue after 739s          739 s             GREEN
+  rtx    gate.ms   gate.sh   1 hold lq-ms · 2 wait lq-sh     left the queue after 212s          214 s             GREEN
+  ```
+
+  The waiting gate printed `gate: queued behind <tree> (pid N), 0 waiting ahead, <s>s` once a
+  minute, in the same words either way, and the registry and its lock were empty after each pair.
+  Not run with two real gates: three gates at once, a holder killed while another waits, a row
+  another tool left unreadable; `tools/gateTest.ms` holds those against `gate.sh`'s own functions
+  (28 registry rows and 14 lock rows the same).
+
+- **`gate run --record [--local]` writes the known reds as `gate.sh --record` does**, with its
+  refusals (`--local` alone, a checkout that differs from main on a tested path, the tracked set
+  off macOS). `gate.sh` runs a record's lanes directly and `gate run` through the graph. Two
+  clones of one tree whose `main` held a row no lane shows any more, 2026-11-19:
+
+  ```
+  M3, --record --lanes build,lsp,hcr           gate.sh 21m03s · gate.ms 15m36s · the same printed diff and
+                                                 "RECORDED 12 known red(s)" · the two files identical
+  rtx, --record --local --lanes build,guard    gate.sh 16m51s, 11 red · gate.ms 14m47s, 11 red · "RECORDED 10" both,
+    (one clone, one after the other)             nine names the same, one differing each
+  ```
+
+  On the M3 both wrote four new hcr rows with an empty note (`hcrFsWatch`, `hcrNewInstance`,
+  `hcrPrivateHelper`, `hcrWatchBrandUnion`), dropped the row no lane showed, left no `.prev` file,
+  and rewrote every tracked row onto one line: the tracked file is not in the form a record
+  writes. On rtx the differing names are `actorChurnReap [drc]` (direct) and
+  `rcFamilyMismatchAborts [drc]` (through the graph), guards that are red now and then; neither
+  run touched the tracked file. A first pair on rtx under a load of 57 on 32 cores is not a
+  comparison: the direct guard lane showed 27 reds there and the graph's, later, 10. Not run: a
+  record of the whole ladder, a record on Windows.
+
+- **A gate that ends BUSY is taken up again the same way by both tools.** On the M3, 2026-11-19,
+  `--lanes build,lsp` with `GATE_WAIT_MAX=0`, each tool in its own clone, and a stand-in `top` first
+  on `PATH` that reports 1 % idle once the build lane's log has ended (on macOS both tools read
+  idle CPU from `top`), then the same command again without it:
+
+  ```
+              first run                                              the same gate again
+  gate.sh     build 0 red · BUSY 0.1 free cores < 2 · exit 75        resuming …, kept green: build · build (kept from the
+                                                                       BUSY run) · lsp 0 red · GREEN · exit 0
+  gate.ms     the same lines and ledger rows (build, busy 75)        the same lines and ledger rows (build, lsp, total)
+  ```
+
+  Both wrote `out/gate/resume` as `key`, `green build`, `cand`, `busy` and removed it at the
+  GREEN. The one line `gate.ms` does not print in any gate is `gate: lanes run through the build
+  graph (GATE_GRAPH_LANES= runs them directly): …`, because it has no direct way. Not run: a BUSY
+  that a real load causes, a second BUSY in a row, BUSY on Linux (rtx's ledger has none in 515
+  gates; the M3's has 68 in 576).
+
+- **A test part killed inside a gate is run once more alone by both tools.** On rtx, 2026-11-19,
+  `--lanes build,tests` in one clone, `gate.sh` then `gate.ms`, while a loop sent `SIGKILL` to the
+  candidate's `test --time src/test/helpers.ms --tests-in-dir` process of that clone as soon as it
+  ran (823 s and 525 s after the gate began):
+
+  ```
+  gate.sh   tests 33m43s · 0 red · 6074/6074 case · GREEN 42m01s
+  gate.ms   tests 21m48s · 0 red · 6074/6074 case · GREEN 26m55s
+  ```
+
+  Both logs hold `gate: tests.src_test_helpers_ms.part was killed under host memory pressure;
+  running it again alone` once, and the same 20 `Test Files` and `Tests` lines. The host's load
+  was between 34 and 62, so the times do not compare. Not run: a kill by the host's own memory
+  guard, a part killed twice, the suite lane's part.
+
+- **A confined gate counts the CPUs it may run on in both tools** (`nproc` in `gate.sh`,
+  `availableParallelism` of `std/os` in `gate.ms`; a job of `run-remote.sh --cores 8` on rtx is
+  pinned to 8 of the 32). Before 2026-11-19 `gate.ms` counted every CPU of the host, so in such a
+  job it waited for 6 free cores where `gate.sh` waits for 1. On rtx, `GATE_WAIT_MAX=0` and a
+  stand-in `head` that reports no idle CPU, `--lanes build,lsp`:
+
+  ```
+                            gate.sh                  gate.ms before           gate.ms
+  pinned to 1 CPU           BUSY 0.0 free cores < 1  BUSY 0.0 free cores < 6  BUSY 0.0 free cores < 1
+  pinned to the job's 8     BUSY 0.0 free cores < 1  BUSY 0.0 free cores < 6  BUSY 0.0 free cores < 1
+  ```
+
+  The two `gate: waiting` lines noted above came from this. Not measured: the width of a phase
+  under the two counts, and macOS, where the runtime reads both std functions from the same
+  call (read in `runtime/os.h` and `runtime/core/cpus.h`, not run).
+
+  Not run by `gate.ms`: a gate from the queue, Windows.
 
 - **On macOS the lanes give the same verdicts through the graph**, measured with hand gates on
   the M3 (Apple M3 Max, 14 cores), 2026-11-19, on a candidate of main, `GATE_PAR=4 GATE_TRIAGE=0`,
