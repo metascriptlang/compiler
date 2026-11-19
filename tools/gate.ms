@@ -1,7 +1,8 @@
 import { argv, cwd, execFileCapture, exit } from "std/process";
-import { isDir, isFile, readDir, readDirNames, readFile, removeAll } from "std/fs";
+import { isDir, isFile, readDir, readDirNames, readFile, removeAll, writeFile } from "std/fs";
 import { Ask, choose, routeOf } from "./gate/select";
-import { JsonKind } from "std/serialize/json/types";
+import { formatKnown, heldRows, unapprovedRows } from "./gate/known";
+import { JsonKind, JsonValue } from "std/serialize/json/types";
 
 interface Lane {
 	name: string;
@@ -201,6 +202,48 @@ function git(args: string[]): string[] {
 	return ran.value.split("\n").filter((line: string): boolean => line != "");
 }
 
+function jsonOf(path: string): JsonValue | null {
+	const text = readFile(path);
+	const parsed = text.ok ? JSON.parseValue(text.value) : null;
+	return parsed != null && parsed.ok ? parsed.value : null;
+}
+
+function addedWithoutApproval(base: string, knownPath: string): Result<string[], string> {
+	const fork = execFileCapture("git", ["merge-base", base, "HEAD"], cwd());
+	if (!fork.ok) return Result.err("no merge base");
+	const was = execFileCapture("git", ["show", `${fork.value.trim()}:src/test/known-red.json`], cwd());
+	const before = JSON.parseValue(was.ok ? was.value : "{}");
+	const now = jsonOf(knownPath);
+	if (!before.ok || now == null) return Result.err("not JSON");
+	return unapprovedRows(before.value, now);
+}
+
+function knownMode(args: string[]): number {
+	const format = args.length == 2 && args[0] == "format";
+	const prune = args.length == 4 && args[0] == "prune";
+	if (!format && !prune) {
+		console.error("usage: gate known format <known-red.json> | gate known prune <known-red.json> <file of lane<TAB>name rows> <file to write>");
+		return 2;
+	}
+	const known = jsonOf(args[1]);
+	if (known == null) {
+		console.error(`gate: ${args[1]} is not readable JSON`);
+		return 2;
+	}
+	const dropped = prune ? heldRows(known, linesOf(args[2]) ?? []) : [];
+	const text = formatKnown(known, dropped);
+	if (!text.ok) {
+		console.error(`gate: ${args[1]}: ${text.error}`);
+		return 2;
+	}
+	if (format) console.log(text.value.trimEnd());
+	else if (dropped.length > 0 && !writeFile(args[3], text.value).ok) {
+		console.error(`gate: cannot write ${args[3]}`);
+		return 2;
+	}
+	return 0;
+}
+
 function changedSince(base: string): string[] {
 	const sinceBase = execFileCapture("git", ["diff", "--name-only", "--no-renames", `${base}...HEAD`], cwd());
 	const paths = (sinceBase.ok ? sinceBase.value.split("\n") : []).concat(git(["diff", "--name-only", "--no-renames", "HEAD"])).concat(git(["ls-files", "--others", "--exclude-standard"]));
@@ -249,9 +292,27 @@ if (params.length > 0 && params[0] == "lanes") {
 		console.error(`gate: ${made.error}`);
 		exit(2);
 	}
-	if (made.ok) for (const line of made.value.lines) console.log(line);
+	const said = made.ok ? made.value.lines : [];
+	const early = made.ok ? made.value.saidWhileChoosing : 0;
+	for (const line of said.slice(0, early)) console.log(line);
+	const knownPath = `${top}/src/test/known-red.json`;
+	if (!flags.includes("--record") && isFile(knownPath)) {
+		const base = flag("base") ?? "main";
+		const added = addedWithoutApproval(base, knownPath);
+		if (!added.ok) {
+			console.error(`gate: cannot compare src/test/known-red.json with its copy at the merge base with ${base}`);
+			exit(2);
+		}
+		if (added.ok && added.value.length > 0) {
+			for (const row of added.value) console.log(row);
+			console.log(`gate: RED (known red(s) added without the person's yes: record it in "approved" as the date and their words)`);
+			exit(1);
+		}
+	}
+	for (const line of said.slice(early)) console.log(line);
 	exit(0);
 }
+if (params.length > 0 && params[0] == "known") exit(knownMode(params.slice(1)));
 const planOnly = flags.includes("--plan");
 let mainRoot = flag("main");
 const sliceRoot = flag("slice") ?? cwd();

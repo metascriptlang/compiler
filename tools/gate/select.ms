@@ -103,6 +103,7 @@ export interface Choice {
 	rcScan: boolean;
 	raiser: boolean;
 	lines: string[];
+	saidWhileChoosing: number;
 }
 
 function unique(names: string[]): string[] {
@@ -172,6 +173,7 @@ export function choose(paths: string[], ask: Ask, programs: string[]): Result<Ch
 		why.push(["build", "the other lanes test the candidate; out/gate holds an earlier gate's"]);
 		chosen.push("build");
 	}
+	const saidWhileChoosing = lines.length;
 	const lanes = ORDER.filter((lane: string): boolean => chosen.includes(lane));
 	const wholeLadder = ask.release || ask.record;
 	const narrowable = ["corpus", "san"].filter((lane: string): boolean => lanes.includes(lane));
@@ -192,7 +194,7 @@ export function choose(paths: string[], ask: Ask, programs: string[]): Result<Ch
 	const raiserWhy = wholeLadder ? "the full ladder" : reaching.length > 0 ? reaching[0] : "";
 	if (lanes.length == 0) {
 		lines.push(`gate: GREEN (no lane: ${paths.filter((path: string): boolean => path != "").length} changed path(s), none reach the compiler or a tool)`);
-		return Result.ok({ lanes, why, land, narrowed, touched, rcScan, raiser, lines });
+		return Result.ok({ lanes, why, land, narrowed, touched, rcScan, raiser, lines, saidWhileChoosing });
 	}
 	for (const lane of lanes) {
 		const reasons = why.filter((row: string[]): boolean => row[0] == lane).map((row: string[]): string => row[1]);
@@ -210,7 +212,7 @@ export function choose(paths: string[], ask: Ask, programs: string[]): Result<Ch
 		else if (raiser) lines.push(`gate: corpus runs the raiser lane <- ${raiserWhy}`);
 		else lines.push("gate: corpus without the raiser lane (no change reaches the Raiser VM)");
 	}
-	return Result.ok({ lanes, why, land, narrowed, touched, rcScan, raiser, lines });
+	return Result.ok({ lanes, why, land, narrowed, touched, rcScan, raiser, lines, saidWhileChoosing });
 }
 
 function ask(lanes: string[] = [], added: string[] = [], programs: string[] = [], release: boolean = false): Ask {
