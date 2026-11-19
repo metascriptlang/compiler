@@ -2,9 +2,11 @@ import { cwd, platform } from "std/process";
 import { ensureDir, exists, join, removeAll, writeFile } from "std/fs";
 import { randomUUIDSync } from "std/crypto";
 import {
-	TargetRuntimeRequest, compilerFlags, hostNeutral, muslConfigureCommand, muslCxxCommand, prepareTargetRuntime,
+	TargetRuntimeRequest, compilerFlags, darwinBuiltinsCommand, darwinBuiltinsPath, hostNeutral,
+	muslConfigureCommand, muslCxxCommand, prepareTargetRuntime,
 	shellWord, targetConfigs, targetRecipe, wasmBuiltinsCommand, wasiLibcCommand,
 } from "./targetRuntime";
+import { DARWIN_SLICES, declaresSdkVersion, universalArchive } from "./darwinRuntime";
 
 let cases: int32 = 0;
 
@@ -103,6 +105,53 @@ function recipeCases(): void {
 	}
 }
 
+function big32(data: Buffer, at: int32): uint32 {
+	return ((data[at] as uint32) << 24) | ((data[at + 1] as uint32) << 16) |
+		((data[at + 2] as uint32) << 8) | (data[at + 3] as uint32);
+}
+
+function darwinCases(): void {
+	const macos = targetRecipe("macos");
+	if (!macos.ok) { throw new Error(macos.error); }
+	const configs = targetConfigs(macos.value, "23");
+	expect(configs.length == 2 && configs[0].path == "runtime/darwin/aarch64-macos.cfg" &&
+		configs[1].path == "runtime/darwin/x86_64-macos.cfg" &&
+		configs[1].text == "--target=x86_64-apple-macos11.0\n-isysroot <CFGDIR>/sysroot\n" +
+			"-fuse-ld=lld\n--ld-path=<CFGDIR>/../../bin/ld64.lld\n" &&
+		macos.value.sysroot == "runtime/darwin/sysroot",
+		"one macOS overlay holds both configs msc asks for over one sysroot, linked by the engine's lld");
+	expect(darwinBuiltinsPath("23") == "lib/clang/23/lib/darwin/libclang_rt.osx.a",
+		"the builtins sit where the clang driver looks for them on macOS");
+	const command = darwinBuiltinsCommand("cmake", "ninja", "/e", "/w/src/llvm", "/w", "/o/sysroot");
+	const releaseFlags = "-DCMAKE_C_FLAGS_RELEASE=-O3 -DNDEBUG " + compilerFlags("/w");
+	expect(command.args.includes("-DCMAKE_SYSTEM_NAME=Darwin") &&
+		command.args.includes("-DCMAKE_OSX_SYSROOT=/o/sysroot") &&
+		command.args.includes("-DDARWIN_macosx_CACHED_SYSROOT=/o/sysroot") &&
+		command.args.includes("-DDARWIN_macosx_OVERRIDE_SDK_VERSION=27.0") &&
+		command.args.includes("-DDARWIN_osx_BUILTIN_ARCHS=x86_64;arm64") &&
+		command.args.includes("-DCMAKE_OSX_DEPLOYMENT_TARGET=11.0") &&
+		command.args.includes(releaseFlags) &&
+		command.args.some((arg: string): boolean => arg.startsWith("-DCMAKE_INSTALL_NAME_TOOL=/e/bin/")),
+		"the macOS builtins build against the pinned sysroot with both SDK answers given, " +
+		"and the flags that keep the work path out reach its libraries");
+	expect(declaresSdkVersion("#define __MAC_26_6  260600\n#define __MAC_27_0   270000\n", "27.0") &&
+		!declaresSdkVersion("#define __MAC_27_0_1 1\n// __MAC_27_0\n", "27.0"),
+		"the SDK version is the one the availability header defines");
+	const thin = Buffer.concat(Buffer.fromString("!<arch>\n", "utf8"), Buffer.alloc(3));
+	const fat = universalArchive(DARWIN_SLICES, [thin, thin]);
+	if (!fat.ok) { throw new Error(fat.error); }
+	const data = fat.value;
+	expect(data.length == 48 + 11 + 5 + 11 && big32(data, 0) == 0xcafebabe && big32(data, 4) == 2 &&
+		big32(data, 8) == 0x01000007 && big32(data, 12) == 3 && big32(data, 16) == 48 &&
+		big32(data, 20) == 11 && big32(data, 24) == 3 &&
+		big32(data, 28) == 0x0100000c && big32(data, 32) == 0 && big32(data, 36) == 64 &&
+		big32(data, 40) == 11 && data[48] == 33 && data[64] == 33,
+		"a universal archive is a big-endian table of the slices, each on an 8-byte boundary");
+	expectRefusal(universalArchive(DARWIN_SLICES, [thin]), "one archive per slice", "a missing slice");
+	expectRefusal(universalArchive(DARWIN_SLICES, [thin, Buffer.alloc(16)]), "not an ar archive",
+		"a slice that is not an archive");
+}
+
 function receiptCases(): void {
 	const windows = [["C:\\w\\work", "<work>"], ["C:\\e\\bundle", "<engine>"], ["C:/tools/cmake.exe", "<cmake>"]];
 	const posix = [["/w/work", "<work>"], ["/e/bundle", "<engine>"], ["/usr/bin/cmake", "<cmake>"]];
@@ -135,6 +184,7 @@ function refusalCases(dir: string): void {
 
 function run(): void {
 	recipeCases();
+	darwinCases();
 	receiptCases();
 	const token = randomUUIDSync();
 	if (!token.ok) { throw new Error(token.error.message); }

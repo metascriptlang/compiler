@@ -1,5 +1,8 @@
 import { env, platform } from "std/process";
-import { dirname, ensureDir, isDir, isFile, join, readDirNames, remove, removeAll } from "std/fs";
+import {
+	dirname, ensureDir, isDir, isFile, join, readDirNames, readFileBytes, remove, removeAll,
+	writeFileBytes,
+} from "std/fs";
 import { jsonValueOf } from "std/serialize/json";
 import { stringifyPretty } from "std/serialize/json/stringify";
 import { sha256File } from "./fileDigest";
@@ -17,6 +20,17 @@ import {
 	writeEngineText,
 } from "./engineFiles";
 import { readUtf8File } from "./textFile";
+import { DarwinTarget, darwinConfigName, renderDarwinConfig } from "./darwinConfig";
+import { GLIBC_LIBRARIES, parseAbilists, selectStubs, stubAssembly, versionScript } from "./glibcStubs";
+import {
+	GLIBC_BUILTINS, GLIBC_HEADERS, GLIBC_SOURCES, GLIBC_VERSION, GlibcCommand, GlibcTarget, GlibcTools,
+	glibcConfigText, glibcHeaderDirectories, glibcTarget, nonsharedCommands, sourcesServe,
+	startFileCommands, stubFileName, stubLinkCommand,
+} from "./glibcRuntime";
+import {
+	DARWIN_BUILTINS_NAME, DARWIN_HEADERS, DARWIN_LIBSYSTEM, DARWIN_SLICES, darwinBuiltinsArguments,
+	darwinBuiltinsTarget, declaresSdkVersion, universalArchive,
+} from "./darwinRuntime";
 
 export const TARGET_RECEIPT_KIND = "local-source-target-runtime";
 
@@ -30,8 +44,16 @@ export struct PinnedSource {
 	licenses: string[];
 }
 
+export enum RuntimeFamily {
+	Wasm,
+	Musl,
+	Darwin,
+	Glibc,
+}
+
 export struct TargetRecipe {
 	target: string;
+	family: RuntimeFamily;
 	config: string;
 	sysroot: string;
 	clangTarget: string;
@@ -103,13 +125,27 @@ export const LINUX_HEADERS: PinnedSource = {
 	licenses: ["COPYING", "LICENSES/preferred/GPL-2.0", "LICENSES/exceptions/Linux-syscall-note"],
 };
 
+export const ZIG_LIBC: PinnedSource = {
+	name: "zig",
+	version: "16d31ceed5de91b469e010b4a8d515236ad6bf14",
+	file: "zig-16d31ceed5de91b469e010b4a8d515236ad6bf14.tar.gz",
+	url: "https://codeberg.org/ziglang/zig/archive/16d31ceed5de91b469e010b4a8d515236ad6bf14.tar.gz",
+	sha256: "0758414bdba8846d88bad6397696b6d316578f171f7dc47f043c45cd0d4b1bbe",
+	root: "zig",
+	licenses: ["LICENSE"],
+};
+export const ZIG_DARWIN_SDK_VERSION = "27.0";
+const DARWIN_RUNTIME = "runtime/darwin";
+
 const SOURCE_TARGETS =
-	"wasm32-bare, wasm32-wasi, x86_64-linux-musl, aarch64-linux-musl";
+	"wasm32-bare, wasm32-wasi, x86_64-linux-musl, aarch64-linux-musl, macos, " +
+	"x86_64-linux-gnu.2.31, aarch64-linux-gnu.2.31";
 
 export function targetRecipe(target: string): Result<TargetRecipe, string> {
 	if (target == "wasm32-bare") {
 		return Result.ok({
 			target,
+			family: RuntimeFamily.Wasm,
 			config: "runtime/wasm32-bare.cfg",
 			sysroot: "",
 			clangTarget: "wasm32-unknown-unknown",
@@ -122,6 +158,7 @@ export function targetRecipe(target: string): Result<TargetRecipe, string> {
 	if (target == "wasm32-wasi") {
 		return Result.ok({
 			target,
+			family: RuntimeFamily.Wasm,
 			config: "runtime/wasm32-wasi.cfg",
 			sysroot: "runtime/wasm32-wasip1",
 			clangTarget: "wasm32-wasip1",
@@ -135,6 +172,7 @@ export function targetRecipe(target: string): Result<TargetRecipe, string> {
 		const arch = target.slice(0, target.indexOf("-"));
 		return Result.ok({
 			target,
+			family: RuntimeFamily.Musl,
 			config: "runtime/" + target + ".cfg",
 			sysroot: "runtime/" + target,
 			clangTarget: arch + "-unknown-linux-musl",
@@ -142,6 +180,34 @@ export function targetRecipe(target: string): Result<TargetRecipe, string> {
 			arch,
 			libc: MUSL,
 			kernel: LINUX_HEADERS,
+		});
+	}
+	for (const arch of ["x86_64", "aarch64"]) {
+		const glibc = try glibcTarget(arch);
+		if (target != glibc.name) { continue; }
+		return Result.ok({
+			target,
+			family: RuntimeFamily.Glibc,
+			config: "runtime/" + target + ".cfg",
+			sysroot: "runtime/" + target,
+			clangTarget: glibc.clangTarget,
+			runtimeTriple: glibc.clangTarget,
+			arch,
+			libc: ZIG_LIBC,
+			kernel: null,
+		});
+	}
+	if (target == "macos") {
+		return Result.ok({
+			target,
+			family: RuntimeFamily.Darwin,
+			config: "",
+			sysroot: DARWIN_RUNTIME + "/sysroot",
+			clangTarget: "",
+			runtimeTriple: "darwin",
+			arch: "",
+			libc: ZIG_LIBC,
+			kernel: null,
 		});
 	}
 	return Result.err("no source runtime for " + target + ": the built targets are " + SOURCE_TARGETS);
@@ -156,13 +222,39 @@ function wasmBuiltinsPath(recipe: TargetRecipe, major: string): string {
 	return `lib/clang/${major}/lib/${recipe.runtimeTriple}/libclang_rt.builtins.a`;
 }
 
+export function darwinBuiltinsPath(major: string): string {
+	return `lib/clang/${major}/lib/darwin/${DARWIN_BUILTINS_NAME}`;
+}
+
 export function targetConfigs(recipe: TargetRecipe, major: string): TargetConfig[] {
+	if (recipe.family == RuntimeFamily.Darwin) {
+		const configs: TargetConfig[] = [];
+		for (const target of [DarwinTarget.Arm64, DarwinTarget.X64]) {
+			configs.push({
+				path: DARWIN_RUNTIME + "/" + darwinConfigName(target),
+				text: renderDarwinConfig(target),
+			});
+		}
+		return configs;
+	}
 	if (recipe.libc == null) {
 		return [{
 			path: recipe.config,
 			text: `-target ${recipe.clangTarget}\n` +
 				`$-Xlinker $<CFGDIR>/../${wasmBuiltinsPath(recipe, major)}\n`,
 		}];
+	}
+	if (recipe.family == RuntimeFamily.Glibc) {
+		const glibc = glibcTarget(recipe.arch);
+		if (!glibc.ok) { return []; }
+		const stem = recipe.config.slice(0, recipe.config.length - 4);
+		const cxx = glibcCxxConfigText(glibc.value);
+		return [
+			{ path: recipe.config, text: glibcConfigText(glibc.value, major, false) },
+			{ path: stem + ".so.cfg", text: glibcConfigText(glibc.value, major, true) },
+			{ path: stem + ".cxx.cfg", text: cxx },
+			{ path: stem + ".so.cxx.cfg", text: cxx },
+		];
 	}
 	const directory = recipe.sysroot.slice(dirname(recipe.config).length + 1);
 	const base = "-target " + recipe.clangTarget + "\n--sysroot=<CFGDIR>/" + directory + "\n";
@@ -540,6 +632,254 @@ function buildMusl(
 	return copyBundleTree(join(installed, "include"), headers, recipe.runtimeTriple, []);
 }
 
+export function darwinBuiltinsCommand(
+	cmake: string, ninja: string, engine: string, llvm: string, work: string, sysroot: string,
+): EngineCommand {
+	const args = crossCmake(cmake, ninja, engine, join(llvm, "runtimes"),
+		join(work, "builtins"), compilerFlags(work));
+	return {
+		file: cmake,
+		args: [
+			...args,
+			"-DCMAKE_ASM_COMPILER=" + tool(engine, "clang"), "-DCMAKE_ASM_COMPILER_WORKS=ON",
+			"-DCMAKE_LINKER=" + tool(engine, "ld64.lld"),
+			"-DCMAKE_INSTALL_NAME_TOOL=" + tool(engine, "llvm-install-name-tool"),
+			...darwinBuiltinsArguments(sysroot, ZIG_DARWIN_SDK_VERSION, compilerFlags(work)),
+		],
+	};
+}
+
+function buildDarwin(
+	request: TargetRuntimeRequest, recipe: TargetRecipe, engine: string, llvm: string,
+	zig: string, work: string, stage: string, receipt: TargetRuntimeReceipt,
+): Result<void, string> {
+	const sysroot = join(stage, recipe.sysroot);
+	const include = join(sysroot, "usr/include");
+	try engineIo(ensureDir(include));
+	try copyBundleTree(join(zig, DARWIN_HEADERS), include, "", []);
+	const versions = try readUtf8File(join(include, "AvailabilityVersions.h"));
+	if (!declaresSdkVersion(versions, ZIG_DARWIN_SDK_VERSION)) {
+		return Result.err("the pinned macOS headers do not declare SDK " + ZIG_DARWIN_SDK_VERSION);
+	}
+	try copyEngineFile(join(zig, DARWIN_LIBSYSTEM), join(sysroot, "usr/lib/libSystem.tbd"));
+	const targets: string[] = [];
+	for (const slice of DARWIN_SLICES) { targets.push(darwinBuiltinsTarget(slice)); }
+	for (const step of [
+		darwinBuiltinsCommand(request.cmake, request.ninja, engine, llvm, work, sysroot),
+		ninjaBuild(request.ninja, join(work, "builtins"), request.jobs, targets),
+	]) {
+		try runCommand(step);
+		receipt.commands.push([step.file, ...step.args]);
+	}
+	const archives: Buffer[] = [];
+	for (const target of targets) {
+		const path = join(work, "builtins/compiler-rt/lib/builtins/lib" + target + ".a");
+		const bytes = readFileBytes(path);
+		if (!bytes.ok) { return Result.err("the compiler-rt build made no " + path); }
+		archives.push(bytes.value);
+	}
+	const universal = try universalArchive(DARWIN_SLICES, archives);
+	const builtins = join(stage, darwinBuiltinsPath(receipt.engineVersion.split(".")[0]));
+	try engineIo(ensureDir(dirname(builtins)));
+	return engineIo(writeFileBytes(builtins, universal));
+}
+
+export function glibcHeaderFlags(engine: string, major: string, headers: string, target: GlibcTarget): string {
+	let flags = "-nostdinc -isystem " + join(engine, "lib/clang/" + major + "/include");
+	for (const name of glibcHeaderDirectories(target)) {
+		flags += " -isystem " + join(headers, name);
+	}
+	return flags + " -D__GLIBC_MINOR__=" + String(GLIBC_VERSION.minor);
+}
+
+export function glibcBuiltinsCommand(
+	cmake: string, ninja: string, engine: string, llvm: string, work: string,
+	recipe: TargetRecipe, headerFlags: string,
+): EngineCommand {
+	const flags = compilerFlags(work) + " " + headerFlags;
+	const args = linuxCmake(cmake, ninja, engine, llvm, join(work, "builtins"), recipe, "", flags, flags);
+	for (const name of LINUX_RUNTIME_OFF) { args.push("-DCOMPILER_RT_BUILD_" + name + "=OFF"); }
+	return {
+		file: cmake,
+		args: [
+			...args,
+			"-DLLVM_ENABLE_RUNTIMES=compiler-rt", "-DLLVM_RUNTIME_TARGETS=",
+			"-DCOMPILER_RT_DEFAULT_TARGET_ONLY=ON", "-DCOMPILER_RT_INCLUDE_TESTS=OFF",
+			"-DCOMPILER_RT_BUILD_SANITIZERS=OFF", "-DCOMPILER_RT_BUILD_CRT=OFF",
+		],
+	};
+}
+
+export function glibcCxxCommand(
+	cmake: string, ninja: string, engine: string, llvm: string, work: string,
+	recipe: TargetRecipe, headerFlags: string,
+): EngineCommand {
+	const flags = compilerFlags(work) + " " + headerFlags;
+	return {
+		file: cmake,
+		args: [
+			...linuxCmake(cmake, ninja, engine, llvm, join(work, "cxx"), recipe, "", flags, flags),
+			"-DCMAKE_INSTALL_PREFIX=" + join(work, "cxx-install"),
+			"-DCMAKE_POSITION_INDEPENDENT_CODE=ON",
+			"-DLLVM_ENABLE_RUNTIMES=libunwind;libcxxabi;libcxx",
+			"-DLIBUNWIND_USE_COMPILER_RT=ON", "-DLIBUNWIND_ENABLE_SHARED=OFF",
+			"-DLIBUNWIND_ENABLE_STATIC=ON",
+			"-DLIBCXXABI_USE_COMPILER_RT=ON", "-DLIBCXXABI_USE_LLVM_UNWINDER=ON",
+			"-DLIBCXXABI_ENABLE_SHARED=OFF", "-DLIBCXXABI_HAS_CXA_THREAD_ATEXIT_IMPL=ON",
+			"-DLIBCXX_USE_COMPILER_RT=ON", "-DLIBCXX_ENABLE_SHARED=OFF", "-DLIBCXX_ENABLE_STATIC=ON",
+			"-DLIBCXX_CXX_ABI=libcxxabi", "-DLIBCXX_HAS_MUSL_LIBC=OFF",
+			"-DLIBCXX_INCLUDE_TESTS=OFF", "-DLIBCXX_INCLUDE_BENCHMARKS=OFF",
+		],
+	};
+}
+
+const GLIBC_CXX_ALIASES: string[][] = [
+	["libstdc++.a", "libc++.a"], ["libsupc++.a", "libc++abi.a"],
+	["libgcc_eh.a", "libunwind.a"], ["libgcc_s.a", "libunwind.a"],
+];
+
+// The directory clang reads sanitizer runtimes from when msc names the plain triple for a sanitized build.
+export function glibcSanitizerTriple(arch: string): string {
+	return arch + "-unknown-linux-gnu";
+}
+
+export const GLIBC_SANITIZERS: string[] = [
+	"ubsan_minimal", "ubsan_standalone", "ubsan_standalone_cxx", "tsan", "tsan_cxx",
+];
+
+export function glibcSanitizerCommand(
+	cmake: string, ninja: string, engine: string, llvm: string, work: string,
+	recipe: TargetRecipe, headerFlags: string,
+): EngineCommand {
+	const flags = compilerFlags(work) + " " + headerFlags;
+	const headers = join(work, "cxx-install/include");
+	const cxxFlags = flags + " -isystem " + join(headers, recipe.runtimeTriple + "/c++/v1") +
+		" -isystem " + join(headers, "c++/v1");
+	const args = linuxCmake(cmake, ninja, engine, llvm, join(work, "sanitizers"), recipe, "",
+		flags, cxxFlags);
+	for (const name of ["BUILTINS", "CRT", ...LINUX_RUNTIME_OFF]) {
+		args.push("-DCOMPILER_RT_BUILD_" + name + "=OFF");
+	}
+	return {
+		file: cmake,
+		args: [
+			...args,
+			"-DLLVM_ENABLE_RUNTIMES=compiler-rt", "-DLLVM_RUNTIME_TARGETS=",
+			"-DCOMPILER_RT_DEFAULT_TARGET_ONLY=ON", "-DCOMPILER_RT_INCLUDE_TESTS=OFF",
+			"-DCOMPILER_RT_SANITIZERS_TO_BUILD=ubsan_minimal;tsan",
+		],
+	};
+}
+
+export function glibcCxxConfigText(target: GlibcTarget): string {
+	const directory = "<CFGDIR>/" + target.name + ".cxx";
+	const lines = [
+		"-isystem " + directory + "/include/" + target.clangTarget + "/c++/v1",
+		"-isystem " + directory + "/include/c++/v1",
+		"-Xlinker -L -Xlinker " + directory,
+		"$-lc++", "$-lc++abi", "$-lunwind",
+	];
+	return lines.join("\n") + "\n";
+}
+
+function runAll(commands: GlibcCommand[], receipt: TargetRuntimeReceipt): Result<void, string> {
+	for (const command of commands) {
+		try runCommand({ file: command.file, args: command.args });
+		receipt.commands.push([command.file, ...command.args]);
+	}
+	return Result.ok(null);
+}
+
+function buildGlibc(
+	request: TargetRuntimeRequest, recipe: TargetRecipe, engine: string, llvm: string,
+	zig: string, work: string, stage: string, receipt: TargetRuntimeReceipt,
+): Result<void, string> {
+	const target = try glibcTarget(recipe.arch);
+	if (!sourcesServe(GLIBC_VERSION)) {
+		return Result.err("the start file and libc_nonshared sources serve glibc up to 2.32");
+	}
+	const major = receipt.engineVersion.split(".")[0];
+	const headers = join(stage, "runtime/include/libc");
+	for (const name of glibcHeaderDirectories(target)) {
+		try engineIo(ensureDir(join(headers, name)));
+		try copyBundleTree(join(zig, GLIBC_HEADERS + "/" + name), join(headers, name), "", []);
+	}
+	const directory = join(stage, recipe.sysroot);
+	const objects = join(work, "glibc");
+	try engineIo(ensureDir(directory));
+	try engineIo(ensureDir(objects));
+	const tools: GlibcTools = {
+		clang: tool(engine, "clang"), archiver: tool(engine, "llvm-ar"),
+		linker: tool(engine, "ld.lld"),
+		resourceInclude: join(engine, "lib/clang/" + major + "/include"),
+		libc: join(zig, "lib/libc"), prefixMap: "-ffile-prefix-map=" + work + "=.",
+	};
+	try runAll(startFileCommands(tools, target, objects, join(directory, "crt1.o")), receipt);
+	try runAll(nonsharedCommands(tools, target, objects, join(directory, "libc_nonshared.a")),
+		receipt);
+	const abilists = readFileBytes(join(zig, GLIBC_SOURCES + "/abilists"));
+	if (!abilists.ok) { return Result.err("the pinned tree has no glibc abilists"); }
+	const abi = try parseAbilists(abilists.value);
+	const selection = try selectStubs(abi, target.abilistsTarget, GLIBC_VERSION);
+	const script = join(objects, "all.map");
+	try writeEngineText(script, versionScript(abi, selection));
+	for (let library: int32 = 0; library < GLIBC_LIBRARIES.length; library += 1) {
+		const assembly = join(objects, GLIBC_LIBRARIES[library].name + ".s");
+		try writeEngineText(assembly, stubAssembly(abi, library, selection));
+		try runAll([stubLinkCommand(tools, target, library, assembly, script,
+			join(directory, stubFileName(library)))], receipt);
+		try writeEngineText(join(directory, "lib" + GLIBC_LIBRARIES[library].name + ".so"),
+			"INPUT(" + stubFileName(library) + ")\n");
+	}
+	const headerFlags = glibcHeaderFlags(engine, major, headers, target);
+	const run = (step: EngineCommand): Result<void, string> => {
+		try runCommand(step);
+		receipt.commands.push([step.file, ...step.args]);
+		return Result.ok(null);
+	};
+	try run(glibcBuiltinsCommand(request.cmake, request.ninja, engine, llvm, work, recipe,
+		headerFlags));
+	try run(ninjaBuild(request.ninja, join(work, "builtins"), request.jobs, []));
+	try copyNamed(join(work, "builtins/compiler-rt/lib/" + recipe.runtimeTriple), directory,
+		[GLIBC_BUILTINS]);
+	const names = readDirNames(directory);
+	if (!names.ok) { return Result.err(names.error.message); }
+	const shared: string[] = [];
+	for (const name of names.value) {
+		if (name != "crt1.o") { shared.push(name); }
+	}
+	try copyNamed(directory, directory + ".so", shared);
+	try run(glibcCxxCommand(request.cmake, request.ninja, engine, llvm, work, recipe, headerFlags));
+	try run(ninjaBuild(request.ninja, join(work, "cxx"), request.jobs, ["install"]));
+	const installed = join(work, "cxx-install");
+	const cxx = directory + ".cxx";
+	try copyNamed(join(installed, "lib/" + recipe.runtimeTriple), cxx,
+		["libc++.a", "libc++abi.a", "libunwind.a"]);
+	for (const alias of GLIBC_CXX_ALIASES) {
+		try copyEngineFile(join(cxx, alias[1]), join(cxx, alias[0]));
+	}
+	try engineIo(ensureDir(join(cxx, "include/c++")));
+	try copyBundleTree(join(installed, "include"), join(cxx, "include"), "c++", []);
+	try engineIo(ensureDir(join(cxx, "include/" + recipe.runtimeTriple)));
+	try copyBundleTree(join(installed, "include"), join(cxx, "include"), recipe.runtimeTriple, []);
+	try run(glibcSanitizerCommand(request.cmake, request.ninja, engine, llvm, work, recipe,
+		headerFlags));
+	const sanitizerTargets: string[] = [];
+	const sanitizerFiles: string[] = [];
+	for (const name of GLIBC_SANITIZERS) {
+		sanitizerTargets.push("clang_rt." + name + "-" + recipe.arch);
+		sanitizerTargets.push("clang_rt." + name + "-" + recipe.arch + "-symbols");
+		sanitizerFiles.push("libclang_rt." + name + ".a");
+		sanitizerFiles.push("libclang_rt." + name + ".a.syms");
+	}
+	try run(ninjaBuild(request.ninja, join(work, "sanitizers"), request.jobs, sanitizerTargets));
+	const built = join(work, "sanitizers/compiler-rt/lib/" + recipe.runtimeTriple);
+	const resources = join(stage, "lib/clang/" + major + "/lib");
+	try copyNamed(built, join(resources, glibcSanitizerTriple(recipe.arch)), sanitizerFiles);
+	return copyNamed(built, join(resources, recipe.runtimeTriple),
+		["libclang_rt.ubsan_minimal.a", "libclang_rt.ubsan_minimal.a.syms"]);
+}
+
 export function hostNeutral(token: string, places: string[][]): string {
 	let text = token.replaceAll("\\", "/");
 	for (const place of places) { text = text.replaceAll(place[0].replaceAll("\\", "/"), place[1]); }
@@ -587,7 +927,15 @@ function stageTarget(
 			file: libcSource.file, url: libcSource.url, sha256: libcSource.sha256 });
 	}
 	const kernel = recipe.kernel;
-	if (kernel == null) {
+	if (recipe.family == RuntimeFamily.Darwin) {
+		try buildDarwin(request, recipe, engine, llvm, libc, work, stage, receipt);
+	} else if (recipe.family == RuntimeFamily.Glibc) {
+		try buildGlibc(request, recipe, engine, llvm, libc, work, stage, receipt);
+		try addNotices(stage, join(libc, GLIBC_SOURCES), "glibc", ["LICENSES"], recipe.target, receipt);
+		for (const component of CXX_COMPONENTS) {
+			try addNotices(stage, join(llvm, component), component, ["LICENSE.TXT"], recipe.target, receipt);
+		}
+	} else if (kernel == null) {
 		try buildWasm(request, recipe, engine, llvm, libc, work, stage, receipt);
 	} else {
 		const linux = try extractPinned(kernel, request.sources, work);
@@ -651,6 +999,7 @@ export function prepareTargetRuntime(request: TargetRuntimeRequest): Result<stri
 	env.set("PATH", pathWithToolDir(request.ninja, env.get("PATH") ?? "", platform));
 	for (const stale of [
 		"builtins", "builtins-install", "libc", "linux", "musl", "cxx", "cxx-install", "sanitizers",
+		"glibc",
 	]) {
 		try engineIo(removeAll(join(work, stale)));
 	}
