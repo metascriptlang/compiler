@@ -34,7 +34,7 @@ type Fast = { bad: Symbol, counters: HashSet<Symbol>, guarded: Node[], spans: Bl
 type StoreLoop = { index: Node, bounds: Node[], guard: Node[], body: Node[], states: Symbol[], views: Symbol[] };
 type BoundedBody = { index: Node, bounds: Node[], guard: Node[], stmts: Node[] };
 type Range = { lo: int64, hi: int64 };
-type Wrapped = { op: string, a: Symbol, b: Symbol | null, overflow: Symbol };
+type Wrapped = { op: string, a: Symbol, b: Symbol | null, overflow: Symbol | null, fixed: Range | null, fixedFirst: boolean, varyingNonNegative: boolean };
 
 export function versionSumLoop(loop: Node, ctx: TransformContext): Node | null {
 	const s = matchSumLoop(loop);
@@ -441,6 +441,10 @@ function ones(x: int64): int64 {
 	return m;
 }
 
+function narrowRange(r: Range | null): boolean {
+	return r != null && small(r, 2147483648) && r.lo * REDUCE_BLOCK > -2147483648 && r.hi * REDUCE_BLOCK < 2147483647;
+}
+
 function small(r: Range, limit: int64): boolean {
 	return r.lo >= -limit && r.hi <= limit;
 }
@@ -542,7 +546,7 @@ function sumLoop(s: SumLoop, loop: Node, ctx: TransformContext): Node {
 	}
 	const termCopy = cloneFresh(s.term, renames, ctx, true);
 	const termRange = rangeOf(termCopy, f);
-	const narrowTerm = termRange != null && small(termRange, 2147483648) && termRange.lo * REDUCE_BLOCK > -2147483648 && termRange.hi * REDUCE_BLOCK < 2147483647;
+	const narrowTerm = narrowRange(termRange);
 	const folded = narrowTerm ? null : foldedCheck(termCopy, f);
 	const valueRange = folded != null ? computedRange(termCopy, f) : termRange;
 	const nonNegative = valueRange != null && valueRange.lo >= 0;
@@ -557,11 +561,13 @@ function sumLoop(s: SumLoop, loop: Node, ctx: TransformContext): Node {
 	termDecl.resolvedSym = termSym;
 	termDecl.nodeType = termType;
 	fast.push(termDecl);
-	if (wrapped != null) fast.push(assignTo(wrapped.overflow, typed(makeBinary(makeIdentResolved(wrapped.overflow, loc), "|", overflowBits(wrapped, termSym, loc), loc), i32), loc));
+	if (wrapped != null && wrapped.overflow != null) fast.push(assignTo(wrapped.overflow!, typed(makeBinary(makeIdentResolved(wrapped.overflow!, loc), "|", overflowBits(wrapped, termSym, loc), loc), i32), loc));
 	fast.push(assignTo(sum, typed(makeBinary(makeIdentResolved(sum, loc), "+", convert(makeIdentResolved(termSym, loc), sumType, loc), loc), sumType), loc));
 	const magType = wrappingSumType(termType);
 	const magnitude = narrowTerm ? null : declareLocal(head, ctx, "mag", magType, zero(magType, loc), DeclKind.Let, loc);
-	if (magnitude != null) fast.push(assignTo(magnitude, typed(makeBinary(makeIdentResolved(magnitude, loc), "|", convert(magnitudeBits(termSym, nonNegative, loc), magType, loc), loc), magType), loc));
+	const varying = wrapped != null && wrapped.fixed != null ? (wrapped.fixedFirst ? wrapped.b! : wrapped.a) : null;
+	const bits = varying != null ? magnitudeBits(varying, wrapped!.varyingNonNegative, loc) : magnitudeBits(termSym, nonNegative, loc);
+	if (magnitude != null) fast.push(assignTo(magnitude, typed(makeBinary(makeIdentResolved(magnitude, loc), "|", convert(bits, magType, loc), loc), magType), loc));
 	const one = makeIntNumber(1, loc);
 	one.nodeType = indexType;
 	fast.push(makeExprStmt(makeAssign(makeIdentResolved(j, loc), typed(makeBinary(makeIdentResolved(j, loc), "+", one, loc), indexType), loc), loc));
@@ -589,8 +595,19 @@ function sumLoop(s: SumLoop, loop: Node, ctx: TransformContext): Node {
 		head.push(markBad(bad, typed(makeUnaryNot(fits, loc), booleanType()), loc));
 	}
 	const hi = magnitude == null ? null : declareLocal(head, ctx, "hi", i64, typed(makeCall(runtimeRef("msBlockMagnitude", loc), [makeIdentResolved(magnitude, loc)], loc), i64), DeclKind.Const, loc);
-	if (wrapped != null) {
-		head.push(markBad(bad, typed(makeBinary(makeIdentResolved(wrapped.overflow, loc), "<", zero(i32, loc), loc), booleanType()), loc));
+	let low = blockLow(hi, nonNegative, termRange, loc);
+	let high = blockHigh(hi, termRange, loc);
+	if (varying != null) {
+		const range = typeRange(termType)!;
+		const lowSym = declareLocal(head, ctx, "lo", i64, operandBound(wrapped!, hi!, false, loc), DeclKind.Const, loc);
+		const highSym = declareLocal(head, ctx, "hi", i64, operandBound(wrapped!, hi!, true, loc), DeclKind.Const, loc);
+		const below = typed(makeBinary(makeIdentResolved(lowSym, loc), "<", int64(range.lo, loc), loc), booleanType());
+		const above = typed(makeBinary(makeIdentResolved(highSym, loc), ">", int64(range.hi, loc), loc), booleanType());
+		head.push(markBad(bad, typed(makeBinary(below, "||", above, loc), booleanType()), loc));
+		low = makeIdentResolved(lowSym, loc);
+		high = makeIdentResolved(highSym, loc);
+	} else if (wrapped != null) {
+		head.push(markBad(bad, typed(makeBinary(makeIdentResolved(wrapped.overflow!, loc), "<", zero(i32, loc), loc), booleanType()), loc));
 	} else if (folded != null) {
 		const below = typed(makeBinary(blockLow(hi, nonNegative, termRange, loc), "<", int64(folded.lo, loc), loc), booleanType());
 		const above = typed(makeBinary(blockHigh(hi, termRange, loc), ">", int64(folded.hi, loc), loc), booleanType());
@@ -601,7 +618,7 @@ function sumLoop(s: SumLoop, loop: Node, ctx: TransformContext): Node {
 	const accType = s.acc.nodeType!;
 	const accRange = typeRange(accType)!;
 	const count = typed(makeBinary(makeIdentResolved(end, loc), "-", wide(cloneIdent(s.index, loc), loc), loc), i64);
-	const fitsCall = typed(makeCall(runtimeRef("msBlockRangeFits", loc), [cloneIdent(s.acc, loc), count, blockLow(hi, nonNegative, termRange, loc), blockHigh(hi, termRange, loc), makeBool(s.sub, loc), int64(accRange.lo, loc), int64(accRange.hi, loc)], loc), booleanType());
+	const fitsCall = typed(makeCall(runtimeRef("msBlockRangeFits", loc), [cloneIdent(s.acc, loc), count, low, high, makeBool(s.sub, loc), int64(accRange.lo, loc), int64(accRange.hi, loc)], loc), booleanType());
 	const clean = typed(makeUnaryNot(makeIdentResolved(bad, loc), loc), booleanType());
 	const fits = typed(makeBinary(clean, "&&", fitsCall, loc), booleanType());
 	const total = narrowTerm
@@ -822,11 +839,26 @@ function wrappedOperands(term: Node, f: Fast, head: Node[], out: Node[], ctx: Tr
 	for (const a of args) {
 		if (!within(rangeOf(a, f), typeRange(term.nodeType)!)) return null;
 	}
+	const first = rangeOf(args[0], f);
+	const second = op == "neg" ? null : rangeOf(args[1], f);
+	const fixedFirst = narrowRange(first) && !narrowRange(second);
+	const fixed = fixedFirst ? first : narrowRange(second) && !narrowRange(first) ? second : null;
+	const varyingRange = fixedFirst ? second : first;
 	const i32 = term.nodeType!;
-	const overflow = declareLocal(head, ctx, "ovf", i32, zero(i32, loc), DeclKind.Let, loc);
+	const overflow = fixed != null ? null : declareLocal(head, ctx, "ovf", i32, zero(i32, loc), DeclKind.Let, loc);
 	const a = declareLocal(out, ctx, "a", i32, convert(sticky(args[0], f), i32, loc), DeclKind.Const, loc);
 	const b = op == "neg" ? null : declareLocal(out, ctx, "b", i32, convert(sticky(args[1], f), i32, loc), DeclKind.Const, loc);
-	return { op, a, b, overflow };
+	return { op, a, b, overflow, fixed, fixedFirst, varyingNonNegative: varyingRange != null && varyingRange.lo >= 0 };
+}
+
+function operandBound(w: Wrapped, mag: Symbol, upper: boolean, loc: SourceLocation): Node {
+	const i64 = getSysType(TypeKind.Int64);
+	const r = w.fixed!;
+	const vlo = w.varyingNonNegative ? int64(0, loc) : typed(makeBinary(int64(-1, loc), "-", makeIdentResolved(mag, loc), loc), i64);
+	const vhi = makeIdentResolved(mag, loc);
+	if (w.op == "+") return typed(makeBinary(upper ? vhi : vlo, "+", int64(upper ? r.hi : r.lo, loc), loc), i64);
+	if (!w.fixedFirst) return typed(makeBinary(upper ? vhi : vlo, "-", int64(upper ? r.lo : r.hi, loc), loc), i64);
+	return typed(makeBinary(int64(upper ? r.hi : r.lo, loc), "-", upper ? vlo : vhi, loc), i64);
 }
 
 function wrappedValue(w: Wrapped, loc: SourceLocation): Node {
