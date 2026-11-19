@@ -6,10 +6,10 @@ import {
 	ObjectLiteralData, ArrayLiteralData, NewExprData, MoveExprData, OutExprData, DeferStmtData,
 	TypeAssertionData, HiddenStdConvData, ConditionalExprData, FunctionDeclData, MethodDeclData, ConstructorDeclData,
 	ArrowFunctionData, FunctionExprData, TestDeclData, ProgramData, ReturnStmtData, AwaitExprData, SpreadExprData,
-	MatchExprData, MatchCaseData, ExprStmtData, IfStmtData, TryCatchStmtData, DestructuringDeclData, ObjectPatternData,
+	MatchExprData, MatchCaseData, TryExprData, ExprStmtData, IfStmtData, TryCatchStmtData, DestructuringDeclData, ObjectPatternData,
 	ObjectPatternPropData, ArrayPatternData, ActorDeclData, createNodeAt, BuiltinKind } from "../ast/node";
 import { forEachChild } from "../ast/visitor";
-import { receiverOf, returnsView, routineBody, viewCallSources, isViewCall, aliasTarget, boundRoutine, isImmortalModuleConst, moduleSourceOf, moduleStateCause, mayStoreIntoReceiver, runsVisibleBody, calledRoutine, unpackDecl, installResultReach, noteSourceCut, EffectCause, cause, through } from "./effects";
+import { receiverOf, returnsView, routineBody, viewCallSources, isViewCall, aliasTarget, boundRoutine, isImmortalModuleConst, moduleSourceOf, moduleStateCause, mayStoreIntoReceiver, runsVisibleBody, calledRoutine, unpackDecl, installResultReach, noteSourceCut, EffectCause, cause, through, LentUse, installLentUse, foreignTakesNothing, calledRoutineType } from "./effects";
 import { isAwaitable, isOwnedRef, ownsNoStorage, typeVisitAdd, viewStructChangesInPlace, isPrimitiveKind, isViewType, isViewStruct, nestedViewType, nestedViewShown, ownedAlternativeOf, holdsViewSkippingClear, TypeVisitSet, isReadonlyView, isStructType, typeDisplayName, isLockedRef, isAtomicRef, typeCarriesRef, withoutReadonlyView, withoutNullMember, isSendableFunction } from "./types";
 import { hasFlag, SymbolFlag, RoutineFlag, routineFlagSet } from "./symbol";
 import { CheckerContext, DispatchRegistry, addError, dispatchEntryFor, dispatchOverridesFor } from "./context";
@@ -73,12 +73,20 @@ export interface Partitions {
 	lentTemps: Symbol[];
 	lentInits: Node[];
 	moduleSources: int32;
+	joins: RegionJoin[];
+	site: Node | null;
+}
+
+export interface RegionJoin {
+	a: Symbol;
+	b: Symbol;
+	site: Node | null;
 }
 
 export function createPartitions(): Partitions {
 	return {
 		abstractTime: 0, vars: [], graphs: [],
-		inConstructor: 0, inConditional: 0, inLoop: 0, inAsgnSource: 0, lentTemps: [], lentInits: [], moduleSources: 0,
+		inConstructor: 0, inConditional: 0, inLoop: 0, inAsgnSource: 0, lentTemps: [], lentInits: [], moduleSources: 0, joins: [], site: null,
 	};
 }
 
@@ -170,6 +178,7 @@ export function ufConnect(p: Partitions, a: Symbol, b: Symbol): void {
 	const ra = ufRoot(p, aid);
 	const rb = ufRoot(p, bid);
 	if (ra == rb) return;
+	p.joins.push({ a, b, site: p.site });
 	joinModuleSources(p, ra, rb);
 
 	let rbFlags: int32 = 0;
@@ -358,6 +367,11 @@ export function resetResizeSummaries(): void {
 	reachSettling = 0;
 	reachLate = [];
 	leaverScansOpen = [];
+	idleReach = emptyReachTables();
+	lentScan = false;
+	lentMemo = [];
+	lentOpen = [];
+	lentCut = false;
 }
 
 function noResize(): ResizeSummary {
@@ -1165,6 +1179,7 @@ interface BorrowUnit {
 interface Relay {
 	root: Symbol;
 	fn: Symbol;
+	site: Node;
 }
 
 interface CallWrite {
@@ -1269,8 +1284,8 @@ function rootsOf(node: Node | null, out: Symbol[]): void {
 			rootsOf(d.ternaryConsequent, out);
 			rootsOf(d.ternaryAlternate, out);
 		},
-		NodeKind.ArrayLiteral => { for (const e of (node.data as ArrayLiteralData).elements) { if (carriesPointer(e.nodeType)) rootsOf(e, out); } },
-		NodeKind.ObjectLiteral => { for (const e of (node.data as ObjectLiteralData).properties) { if (carriesPointer(e.nodeType)) rootsOf(e, out); } },
+		NodeKind.ArrayLiteral => { for (const e of (node.data as ArrayLiteralData).elements) { if (carriesPointer(e.nodeType) || e.kind == NodeKind.SpreadExpr) rootsOf(e, out); } },
+		NodeKind.ObjectLiteral => { for (const e of (node.data as ObjectLiteralData).properties) { if (carriesPointer(e.nodeType) || e.kind == NodeKind.SpreadExpr) rootsOf(e, out); } },
 		NodeKind.NewExpr => {
 			if (carriesPointer(node.nodeType)) {
 				for (const a of (node.data as NewExprData).newArguments) {
@@ -1279,7 +1294,7 @@ function rootsOf(node: Node | null, out: Symbol[]): void {
 			}
 		},
 		NodeKind.CallExpr => {
-			if (carriesPointer(node.nodeType)) {
+			if (carriesPointer(node.nodeType) && !(lentScan && resultRoots(node, out))) {
 				const d = node.data as CallExprData;
 				const recv = receiverOf(node);
 				if (recv != null && carriesPointer(recv.nodeType)) rootsOf(recv, out);
@@ -1288,8 +1303,60 @@ function rootsOf(node: Node | null, out: Symbol[]): void {
 				}
 			}
 		},
+		_ => { if (lentScan) valueRoots(node, out); },
+	};
+}
+
+function valueRoots(node: Node, out: Symbol[]): void {
+	match (node.kind) {
+		NodeKind.AwaitExpr => rootsOf((node.data as AwaitExprData).awaitArg, out),
+		NodeKind.TryExpr => rootsOf((node.data as TryExprData).tryArg, out),
+		NodeKind.BinaryExpr => {
+			const d = node.data as BinaryExprData;
+			if (d.operator == "??" || d.operator == "||" || d.operator == "&&") {
+				rootsOf(d.left, out);
+				rootsOf(d.right, out);
+			}
+		},
+		NodeKind.SpreadExpr => {
+			const arg = (node.data as SpreadExprData).spreadArg;
+			let t = arg.nodeType;
+			while (t != null && (t.kind == TypeKind.Ref || t.kind == TypeKind.Var) && t.typeReturn != null) t = t.typeReturn;
+			if (t == null || t.kind != TypeKind.Array || carriesPointer(t.typeReturn)) rootsOf(arg, out);
+		},
+		NodeKind.MatchExpr => {
+			for (const c of (node.data as MatchExprData).matchCases) rootsOf((c.data as MatchCaseData).caseBody, out);
+		},
 		_ => {},
 	};
+}
+
+function actualOfInput(call: Node, decl: Node, e: ReachInput): Node | null {
+	if (e.input == CAPTURE_INPUT) return e.capture != null && e.capture.name == "this" ? receiverOf(call) : null;
+	return actualAt(call, decl, e.input);
+}
+
+function actualAt(call: Node, decl: Node, param: int32): Node | null {
+	const params = decl.paramSyms ?? [];
+	const ownThis = params.length > 0 && params[0].name == "this" && !call.flags.has(NodeFlag.ExtCall);
+	if (!ownThis) return lentArgument(call, param);
+	return param == 0 ? receiverOf(call) : lentArgument(call, param - 1);
+}
+
+function resultRoots(call: Node, out: Symbol[]): boolean {
+	if (reachContext == null || isSpawnCall(call) || isMessageSend(call)) return false;
+	const bodies = calledBodies(call);
+	if (bodies.length == 0) return false;
+	for (const b of bodies) {
+		for (const e of reachOf(reachContext, b.decl)) {
+			if (!e.returned) continue;
+			const actual = actualOfInput(call, b.decl, e);
+			if (actual != null && carriesPointer(actual.nodeType)) rootsOf(actual, out);
+			else if (actual == null && e.capture != null) out.push(e.capture);
+			for (const rest of restArguments(call, e.input)) { if (carriesPointer(rest.nodeType)) rootsOf(rest, out); }
+		}
+	}
+	return true;
 }
 
 function supplies(t: Type | null): boolean {
@@ -1922,6 +1989,7 @@ interface ReachInput {
 	cause: EffectCause | null;
 	group: int32;
 	relayedTo: Symbol[];
+	returned: boolean;
 }
 
 interface Actual {
@@ -1942,10 +2010,49 @@ let reachLate: Node[] = [];
 
 const REACH_SETTLE_ROUNDS: int32 = 64;
 
+interface ReachTables {
+	done: HashMap<Node, ReachInput[]>;
+	open: HashMap<Node, ReachInput[]>;
+	index: HashMap<Node, int32>;
+	low: HashMap<Node, int32>;
+	stack: Node[];
+	counter: int32;
+	current: Node | null;
+	self: Node[];
+	settling: int32;
+	late: Node[];
+}
+
+function emptyReachTables(): ReachTables {
+	return { done: new HashMap<Node, ReachInput[]>(), open: new HashMap<Node, ReachInput[]>(), index: new HashMap<Node, int32>(), low: new HashMap<Node, int32>(),
+		stack: [], counter: 0, current: null, self: [], settling: 0, late: [] };
+}
+
+// Summaries made under lentScan read a call's result by what the callee returns; sharing them
+// with the module-state rule would make its refusals depend on which scan ran first.
+let idleReach: ReachTables = emptyReachTables();
+let lentScan = false;
+
+function swapReachTables(): void {
+	const mine: ReachTables = { done: reachDone, open: reachOpen, index: reachIndex, low: reachLow, stack: reachStack, counter: reachCounter,
+		current: reachCurrent, self: reachSelf, settling: reachSettling, late: reachLate };
+	reachDone = idleReach.done;
+	reachOpen = idleReach.open;
+	reachIndex = idleReach.index;
+	reachLow = idleReach.low;
+	reachStack = idleReach.stack;
+	reachCounter = idleReach.counter;
+	reachCurrent = idleReach.current;
+	reachSelf = idleReach.self;
+	reachSettling = idleReach.settling;
+	reachLate = idleReach.late;
+	idleReach = mine;
+}
+
 function reachShape(entries: ReachInput[]): string {
 	let shape = "";
 	for (const e of entries) {
-		shape += `${e.input}/${e.capture != null ? e.capture.name : ""}/${e.cause != null}/${e.group}/${e.relayedTo.length};`;
+		shape += `${e.input}/${e.capture != null ? e.capture.name : ""}/${e.cause != null}/${e.group}/${e.relayedTo.length}/${e.returned};`;
 	}
 	return shape;
 }
@@ -2045,6 +2152,7 @@ function scanReach(ctx: CheckerContext, decl: Node): ReachInput[] {
 	runPass(u, body, 2);
 	if (ctx.errors.length > reported) throw new Error(`internal: the module-state reach scan of the routine at ${decl.location.line}:${decl.location.column} reported an error`);
 	const params = decl.paramSyms ?? [];
+	const back: int32[] = lentScan ? returnedGroups(u, body) : [];
 	const all: ReachInput[] = [];
 	for (let i = 0; i < u.p.vars.length; i += 1) {
 		const v = u.p.vars[i];
@@ -2056,13 +2164,30 @@ function scanReach(ctx: CheckerContext, decl: Node): ReachInput[] {
 		for (const r of u.relays) {
 			if (ufRoot(u.p, variableId(u.p, r.root)) == group && !relayedTo.includes(r.fn)) relayedTo.push(r.fn);
 		}
-		all.push({ input, capture: input == CAPTURE_INPUT ? v.sym : null, cause: moduleSourceIn(u, i), group, relayedTo });
+		all.push({ input, capture: input == CAPTURE_INPUT ? v.sym : null, cause: moduleSourceIn(u, i), group, relayedTo, returned: back.includes(group) });
 	}
-	const kept = all.filter((e: ReachInput): boolean => e.cause != null || e.relayedTo.length > 0
+	const kept = all.filter((e: ReachInput): boolean => e.cause != null || e.relayedTo.length > 0 || e.returned
 		|| all.some((o: ReachInput): boolean => o != e && o.group == e.group));
 	const result = returnedSource(u, body);
-	if (result != null) kept.push({ input: RESULT_INPUT, capture: null, cause: result, group: -1, relayedTo: [] });
+	if (result != null) kept.push({ input: RESULT_INPUT, capture: null, cause: result, group: -1, relayedTo: [], returned: false });
 	return kept;
+}
+
+function returnedGroups(u: BorrowUnit, body: Node): int32[] {
+	const values: Node[] = [];
+	if (body.kind == NodeKind.BlockStmt) returnedValues(body, values);
+	else values.push(body);
+	const out: int32[] = [];
+	for (const value of values) {
+		if (!carriesPointer(value.nodeType)) continue;
+		const roots: Symbol[] = [];
+		rootsOf(value, roots);
+		for (const r of roots) {
+			const id = variableId(u.p, r);
+			if (id >= 0) out.push(ufRoot(u.p, id));
+		}
+	}
+	return out;
 }
 
 function returnedSource(u: BorrowUnit, body: Node): EffectCause | null {
@@ -2090,6 +2215,7 @@ let reachContext: CheckerContext | null = null;
 export function prepareResultReach(ctx: CheckerContext): void {
 	reachContext = ctx;
 	installResultReach(resultReachOf);
+	installLentUse(receiverLentUse);
 }
 
 function reachedCause(ctx: CheckerContext, decl: Node, input: int32): EffectCause | null {
@@ -2231,7 +2357,7 @@ function handToParameter(u: BorrowUnit, site: Node, fn: Symbol, handed: Actual):
 		return;
 	}
 	for (const r of handed.roots) {
-		if (variableId(u.p, r) >= 0) u.relays.push({ root: r, fn });
+		if (variableId(u.p, r) >= 0) u.relays.push({ root: r, fn, site });
 	}
 }
 
@@ -2701,6 +2827,7 @@ function walk(u: BorrowUnit, node: Node | null): void {
 			if (u.pass == 2 && u.tracksReach) {
 				const made = boundRoutine(node.resolvedSym);
 				if (made != null) {
+					u.p.site = node;
 					recordBodyRead(node.resolvedSym!.modulePath);
 					tieCaptures(u, node, made, "is captured by '" + node.resolvedSym!.name + "'", u.runByCall.includes(node));
 				}
@@ -2710,6 +2837,7 @@ function walk(u: BorrowUnit, node: Node | null): void {
 			const d = node.data as VariableDeclData;
 			walk(u, d.initializer);
 			u.p.abstractTime += 1;
+			u.p.site = node;
 			declare(u, node.resolvedSym, u.p.inLoop > 0);
 			if (full && u.pass == 1) nameLend(u, node.resolvedSym, d.initializer);
 			if (u.pass == 1 && node.resolvedSym != null && peelConv(d.initializer) != null) {
@@ -2723,12 +2851,14 @@ function walk(u: BorrowUnit, node: Node | null): void {
 			const d = node.data as DestructuringDeclData;
 			walk(u, d.destrInit);
 			u.p.abstractTime += 1;
+			u.p.site = node;
 			bindPattern(u, d.destrPattern, d.destrInit, null);
 		},
 		NodeKind.BinaryExpr => {
 			const d = node.data as BinaryExprData;
 			walk(u, d.left);
 			walk(u, d.right);
+			u.p.site = node;
 			if (u.pass == 2 && isAssignOp(d.operator)) {
 				if (full) assign(u, node, d);
 				else reachAssign(u, d);
@@ -2751,6 +2881,7 @@ function walk(u: BorrowUnit, node: Node | null): void {
 				}
 			}
 			for (const a of d.arguments) { walk(u, a); }
+			u.p.site = node;
 			if (full && u.pass == 1 && isSpawnCall(node) && d.arguments.length > 0) openLend(u, node, d.arguments[0]);
 			if (full && u.pass == 1 && opensCallLend(u.ctx.dispatchRegistry, node)) openCallLend(u, node);
 			else if (full && u.pass == 1 && node.kind == NodeKind.CallExpr) refuseGlobalCallLends(u, node);
@@ -2761,6 +2892,7 @@ function walk(u: BorrowUnit, node: Node | null): void {
 			const d = node.data as NewExprData;
 			walk(u, d.newCallee);
 			for (const a of d.newArguments) { walk(u, a); }
+			u.p.site = node;
 			if (u.pass == 2 && full) {
 				const summary = newSummary(u.ctx.dispatchRegistry, node);
 				for (const a of d.newArguments) { argEffect(u, a, null, false, summary); }
@@ -2814,6 +2946,7 @@ function walk(u: BorrowUnit, node: Node | null): void {
 		NodeKind.ForOfStmt => {
 			const d = node.data as ForOfStmtData;
 			walk(u, d.forOfIterable);
+			u.p.site = node;
 			openScope(u, node);
 			for (let round = 0; round < 2; round += 1) {
 				if (round == 1) u.p.inLoop += 1;
@@ -2845,6 +2978,7 @@ function walk(u: BorrowUnit, node: Node | null): void {
 		},
 		NodeKind.FunctionDecl | NodeKind.ArrowFunction | NodeKind.FunctionExpr => {
 			u.p.abstractTime -= 1;
+			u.p.site = node;
 			if (full && u.pass == 1 && lendsCapturesToActors(u.ctx.dispatchRegistry, node)) openCaptureLend(u, node);
 			if (full && u.pass == 2) recordClosure(u, node);
 			if (u.pass == 2 && u.tracksReach && !isBoundHere(u, node)) tieCaptures(u, node, node, "is captured by the function made", u.runByCall.includes(node));
@@ -3941,6 +4075,325 @@ function isOwnParam(routine: Node, sym: Symbol): boolean {
 		for (const p of routine.paramSyms) { if (p == sym) return true; }
 	}
 	return sym.name == "this";
+}
+
+interface LentMemo {
+	decl: Node;
+	input: int32;
+	use: LentUse | null;
+}
+
+interface LentWalk {
+	u: BorrowUnit;
+	roots: int32[];
+	fresh: Symbol[];
+}
+
+let lentMemo: LentMemo[] = [];
+let lentOpen: LentMemo[] = [];
+let lentCut = false;
+
+function lentHit(site: Node, writes: boolean, action: string): LentUse {
+	return { site, writes, action };
+}
+
+function inLent(w: LentWalk, sym: Symbol | null): boolean {
+	const id = variableId(w.u.p, sym);
+	return id >= 0 && w.roots.includes(ufRoot(w.u.p, id));
+}
+
+function rootedInLent(w: LentWalk, node: Node | null): boolean {
+	const roots: Symbol[] = [];
+	rootsOf(node, roots);
+	return roots.some((r: Symbol): boolean => inLent(w, r));
+}
+
+function reachesLent(w: LentWalk, node: Node | null): boolean {
+	return node != null && carriesPointer(node.nodeType) && rootedInLent(w, node);
+}
+
+function peelPlace(node: Node | null): Node | null {
+	let n = peelConv(node);
+	while (n != null && (n.kind == NodeKind.HiddenDeref || n.kind == NodeKind.HiddenAddr || n.kind == NodeKind.TypeAssertion)) {
+		n = peelConv(n.kind == NodeKind.TypeAssertion ? (n.data as TypeAssertionData).asExpr : (n.data as { expr: Node }).expr);
+	}
+	return n;
+}
+
+function placeName(node: Node | null): string {
+	const n = peelPlace(node);
+	if (n == null) return "a value";
+	return match (n.kind) {
+		NodeKind.Identifier => (n.data as IdentifierData).name,
+		NodeKind.MemberExpr => placeName((n.data as MemberExprData).object) + "." + (n.data as MemberExprData).property,
+		NodeKind.ArrayAccess => placeName((n.data as ArrayAccessData).array) + "[]",
+		_ => "a value",
+	};
+}
+
+function isFreshLocal(w: LentWalk, node: Node | null): boolean {
+	const n = peelPlace(node);
+	return n != null && n.kind == NodeKind.Identifier && n.resolvedSym != null && w.fresh.includes(n.resolvedSym);
+}
+
+function writtenLentPlace(w: LentWalk, target: Node | null): Node | null {
+	const t = peelPlace(target);
+	if (t == null) return null;
+	if (t.kind == NodeKind.ArrayLiteral) {
+		for (const e of (t.data as ArrayLiteralData).elements) {
+			const hit = writtenLentPlace(w, e);
+			if (hit != null) return hit;
+		}
+		return null;
+	}
+	if (t.kind != NodeKind.MemberExpr && t.kind != NodeKind.ArrayAccess) return null;
+	const base = t.kind == NodeKind.MemberExpr ? (t.data as MemberExprData).object : (t.data as ArrayAccessData).array;
+	return !isFreshLocal(w, base) && rootedInLent(w, base) ? t : null;
+}
+
+function lentWrite(w: LentWalk, target: Node | null): LentUse | null {
+	const place = writtenLentPlace(w, target);
+	return place != null ? lentHit(place, true, "writes '" + placeName(place) + "'") : null;
+}
+
+function mentionsLent(w: LentWalk, node: Node | null): boolean {
+	if (node == null) return false;
+	if (node.kind == NodeKind.Identifier) return inLent(w, node.resolvedSym);
+	let found = false;
+	forEachChild(node, (child: Node): void => { if (!found) found = mentionsLent(w, child); });
+	return found;
+}
+
+function lentCaptures(w: LentWalk, node: Node | null, out: Symbol[]): void {
+	if (node == null) return;
+	if (node.kind == NodeKind.Identifier && node.resolvedSym != null && inLent(w, node.resolvedSym) && !out.includes(node.resolvedSym)) out.push(node.resolvedSym);
+	forEachChild(node, (child: Node): void => { lentCaptures(w, child, out); });
+}
+
+function tyingSite(p: Partitions, lent: Symbol[], anchor: Symbol): Node | null {
+	const syms: Symbol[] = [];
+	const parent: int32[] = [];
+	const idOf = (sym: Symbol): int32 => {
+		let at = syms.indexOf(sym) as int32;
+		if (at < 0) {
+			at = syms.length as int32;
+			syms.push(sym);
+			parent.push(at);
+		}
+		while (parent[at] != at) at = parent[at];
+		return at;
+	};
+	for (const j of p.joins) {
+		parent[idOf(j.a)] = idOf(j.b);
+		const held = idOf(anchor);
+		if (lent.some((l: Symbol): boolean => idOf(l) == held)) return j.site;
+	}
+	return null;
+}
+
+function keptAction(site: Node | null): string {
+	if (site == null) return "joins it to the actor's own state";
+	return match (site.kind) {
+		NodeKind.BinaryExpr => "stores it in '" + placeName((site.data as BinaryExprData).left) + "'",
+		NodeKind.CallExpr => "passes it to '" + placeName((site.data as CallExprData).callee) + "'",
+		NodeKind.NewExpr => "passes it to 'new " + placeName((site.data as NewExprData).newCallee) + "'",
+		NodeKind.Identifier | NodeKind.MemberExpr | NodeKind.ArrayAccess => "stores it in '" + placeName(site) + "'",
+		_ => "joins it to the actor's own state",
+	};
+}
+
+function keptByReceiver(w: LentWalk, lent: Symbol[], body: Node): LentUse | null {
+	const p = w.u.p;
+	for (const v of p.vars) {
+		if (v.sym.name != "this" || !inLent(w, v.sym)) continue;
+		const site = tyingSite(p, lent, v.sym);
+		return lentHit(site ?? body, false, keptAction(site));
+	}
+	for (const l of lent) {
+		const id = variableId(p, l);
+		const c = id >= 0 ? moduleSourceIn(w.u, id) : null;
+		if (c != null) return lentHit(c.site, false, keptAction(c.site));
+	}
+	for (const r of w.u.relays) {
+		if (inLent(w, r.root)) return lentHit(r.site, false, "hands it to the function value '" + r.fn.name + "'");
+	}
+	return null;
+}
+
+function joinedCall(u: BorrowUnit, call: Node, parent: Node | null): boolean {
+	if (parent != null && (parent.kind == NodeKind.AwaitExpr || parent.kind == NodeKind.ReturnStmt)) return true;
+	if (u.joins.includes(call)) return true;
+	const at = u.named.indexOf(call);
+	if (at < 0) return false;
+	const handle = u.namedSyms[at];
+	return u.joins.some((op: Node): boolean => op.kind == NodeKind.Identifier && op.resolvedSym == handle);
+}
+
+function lentClosureUse(w: LentWalk, made: Node, handed: boolean): LentUse | null {
+	const lent: Symbol[] = [];
+	lentCaptures(w, made, lent);
+	if (handed) {
+		for (const p of made.paramSyms ?? []) { if (carriesPointer(p.symbolType)) lent.push(p); }
+	}
+	const body = routineBody(made);
+	return lent.length == 0 || body == null ? null : scanLent(w.u.ctx, made, body, lent, false);
+}
+
+function lentCallUse(w: LentWalk, call: Node, parent: Node | null): LentUse | null {
+	if (isSpawnCall(call) || isMessageSend(call)) return null;
+	const ctx = w.u.ctx;
+	const d = call.data as CallExprData;
+	const recv = receiverOf(call);
+	const name = calleeName(call);
+	if (recv != null && resizesReceiver(call, recv) && !isFreshLocal(w, recv) && rootedInLent(w, recv)) {
+		return lentHit(call, true, "calls '" + placeName(d.callee) + "'");
+	}
+	const passed: Node[] = call.flags.has(NodeFlag.ExtCall) && recv != null ? [recv] : [];
+	for (const a of d.arguments) { passed.push(a); }
+	const fnType = calledRoutineType(call) ?? (d.callee != null ? d.callee.nodeType : null);
+	for (let i = 0; i < passed.length; i += 1) {
+		const formal = formalAt(fnType, i);
+		if (formal != null && formal.kind == TypeKind.Var && rootedInLent(w, passed[i])) {
+			return lentHit(call, true, "passes '" + placeName(passed[i]) + "' to '" + name + "', which may change it");
+		}
+	}
+	const handsLent = (recv != null && reachesLent(w, recv)) || d.arguments.some((a: Node): boolean => reachesLent(w, a));
+	const kept = keepsRoutine(ctx.dispatchRegistry, call);
+	const fns: Node[] = [];
+	const called = madeRoutine(peelConv(d.callee));
+	if (called != null) fns.push(called);
+	for (const a of d.arguments) {
+		const made = a.nodeType != null && a.nodeType.kind == TypeKind.Function ? madeRoutine(peelConv(a)) : null;
+		if (made != null) fns.push(made);
+	}
+	for (const made of fns) {
+		if (kept && made != called && mentionsLent(w, made)) return lentHit(call, false, "hands a function that reads it to '" + name + "'");
+		const inner = lentClosureUse(w, made, handsLent);
+		if (inner != null) return lentHit(call, inner.writes, "passes it to '" + name + "' with a function that " + inner.action);
+	}
+	const bodies = calledBodies(call);
+	for (const b of bodies) {
+		const params = b.decl.paramSyms ?? [];
+		for (let i = 0; i < params.length; i += 1) {
+			if (!reachesLent(w, actualAt(call, b.decl, i as int32))) continue;
+			const use = lentParamUse(ctx, b.decl, i as int32);
+			if (use != null) return lentHit(call, use.writes, "passes it to '" + name + "', which " + use.action);
+		}
+	}
+	const sym = call.resolvedSym;
+	if (bodies.length == 0 && sym != null && (sym.symbolKind == SymbolKind.Function || sym.symbolKind == SymbolKind.Method) && !hasFlag(sym, SymbolFlag.GeneratedOp)) {
+		for (let i = 0; i < passed.length; i += 1) {
+			if (recv != null && (passed[i] != recv || isFreshLocal(w, recv))) continue;
+			if (reachesLent(w, passed[i]) && !foreignTakesNothing(sym, formalAt(fnType, i), passed[i])) {
+				return lentHit(call, true, "passes it to the external '" + name + "', which may write or keep what it receives");
+			}
+		}
+	}
+	if (staysPending(call) && handsLent && !joinedCall(w.u, call, parent)) return lentHit(call, false, "starts '" + name + "' with it and does not await it");
+	return null;
+}
+
+function lentNewUse(w: LentWalk, node: Node): LentUse | null {
+	const ctor = constructedBy(node);
+	const args = (node.data as NewExprData).newArguments;
+	if (ctor == null) return null;
+	for (let i = 0; i < args.length; i += 1) {
+		if (!reachesLent(w, args[i])) continue;
+		const use = lentParamUse(w.u.ctx, ctor, (i + 1) as int32);
+		if (use != null) return lentHit(node, use.writes, "passes it to 'new " + placeName((node.data as NewExprData).newCallee) + "', which " + use.action);
+	}
+	return null;
+}
+
+function lentUseAt(w: LentWalk, node: Node, parent: Node | null): LentUse | null {
+	const here: LentUse | null = match (node.kind) {
+		NodeKind.BinaryExpr => lentWrite(w, isAssignOp((node.data as BinaryExprData).operator) ? (node.data as BinaryExprData).left : null),
+		NodeKind.UpdateExpr => lentWrite(w, (node.data as UpdateExprData).updateArg),
+		NodeKind.MoveExpr => rootedInLent(w, (node.data as MoveExprData).moveArg)
+			? lentHit(node, true, "moves '" + placeName((node.data as MoveExprData).moveArg) + "'") : null,
+		NodeKind.CallExpr => lentCallUse(w, node, parent),
+		NodeKind.NewExpr => lentNewUse(w, node),
+		_ => null,
+	};
+	if (here != null) return here;
+	let kept: LentUse | null = null;
+	forEachChild(node, (child: Node): void => {
+		if (kept != null || !leavesItsMaker(node, child)) return;
+		const made = madeRoutine(peelConv(child));
+		if (made == null || !mentionsLent(w, made)) return;
+		kept = lentHit(node, false, node.kind == NodeKind.BinaryExpr ? "stores a function that reads it in '" + placeName((node.data as BinaryExprData).left) + "'"
+			: node.kind == NodeKind.ReturnStmt ? "returns a function that reads it" : "keeps a function that reads it");
+	});
+	return kept;
+}
+
+function lentWalk(w: LentWalk, node: Node | null, parent: Node | null): LentUse | null {
+	if (node == null || isNestedRoutineNode(node)) return null;
+	const here = lentUseAt(w, node, parent);
+	if (here != null) return here;
+	const transparent = node.kind == NodeKind.HiddenStdConv || node.kind == NodeKind.HiddenSubConv;
+	let found: LentUse | null = null;
+	forEachChild(node, (child: Node): void => { if (found == null) found = lentWalk(w, child, transparent ? parent : node); });
+	return found;
+}
+
+function scanLent(ctx: CheckerContext, decl: Node, body: Node, lent: Symbol[], receiver: boolean): LentUse | null {
+	const entered = !lentScan;
+	if (entered) {
+		lentScan = true;
+		swapReachTables();
+	}
+	const reported = ctx.errors.length;
+	const u = newUnit(ctx, [], false);
+	u.tracksReach = true;
+	u.reachFor = decl;
+	for (const l of lent) { registerVariable(u.p, l, true, 0); }
+	runPass(u, body, 1);
+	runPass(u, body, 2);
+	if (ctx.errors.length > reported) ctx.errors = ctx.errors.slice(0, reported);
+	const roots: int32[] = [];
+	for (const l of lent) {
+		const root = ufRoot(u.p, variableId(u.p, l));
+		if (!roots.includes(root)) roots.push(root);
+	}
+	const fresh: Symbol[] = [];
+	freshLocals(body, fresh);
+	const w: LentWalk = { u, roots, fresh };
+	const use = (receiver ? keptByReceiver(w, lent, body) : null) ?? lentWalk(w, body, null);
+	if (entered) {
+		swapReachTables();
+		lentScan = false;
+	}
+	return use;
+}
+
+function lentParamUse(ctx: CheckerContext, decl: Node, input: int32): LentUse | null {
+	for (const m of lentMemo) { if (m.decl == decl && m.input == input) return m.use; }
+	for (const m of lentOpen) {
+		if (m.decl != decl || m.input != input) continue;
+		lentCut = true;
+		return null;
+	}
+	const body = routineBody(decl);
+	const params = decl.paramSyms ?? [];
+	if (body == null || input < 0 || input >= params.length) return null;
+	const entry: LentMemo = { decl, input, use: null };
+	const outerCut = lentCut;
+	lentCut = false;
+	lentOpen.push(entry);
+	entry.use = scanLent(ctx, decl, body, [params[input]], false);
+	lentOpen.pop();
+	if (entry.use != null || !lentCut) lentMemo.push(entry);
+	lentCut = lentOpen.length > 0 && (lentCut || outerCut);
+	return entry.use;
+}
+
+function receiverLentUse(method: Node, param: int32): LentUse | null {
+	const ctx = reachContext;
+	const body = routineBody(method);
+	const params = method.paramSyms ?? [];
+	if (ctx == null || body == null || param < 0 || param >= params.length) return null;
+	return scanLent(ctx, method, body, [params[param]], true);
 }
 
 function scanUnits(ctx: CheckerContext, node: Node | null, actor: string = ""): void {

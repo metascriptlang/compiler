@@ -102,6 +102,22 @@ export function installResultReach(reach: ((value: Node) => EffectCause | null) 
 	resultReach = reach;
 }
 
+export interface LentUse {
+	site: Node;
+	writes: boolean;
+	action: string;
+}
+
+let lentUse: ((method: Node, param: int32) => LentUse | null) | null = null;
+
+export function installLentUse(use: ((method: Node, param: int32) => LentUse | null) | null): void {
+	lentUse = use;
+}
+
+export function receiverLentUse(method: Node, param: int32): LentUse | null {
+	return lentUse != null ? lentUse(method, param) : null;
+}
+
 export function noteSourceCut(): void {
 	sourceCuts += 1;
 }
@@ -1972,12 +1988,10 @@ function passedViewEffect(dispatchRegistry: DispatchRegistry, call: Node, passed
 		if (lent == null) continue;
 		for (const t of targets) {
 			if (isExternalRoutine(t)) {
-				if (isStdBuiltinWritingNothing(t)) continue;
 				if (storedBorrow(dispatchRegistry, lent) == null && isGenericArrayByteMover(t)) continue;
 				const sig = call.kind == NodeKind.CallExpr && t == targets[0] ? calledRoutineType(call) : t.symbolType;
 				const formal = sig != null && i < sig.typeChildren.length ? sig.typeChildren[i] : null;
-				if (jsSlotTakesNothing(t, formal)) continue;
-				if (!foreignSlotTakesNothing(formal, passed[i]!.nodeType) && !elementHoldsNoCount(passed[i]!.nodeType)) return lentToForeign(call, lent, name, "through a parameter of type '" + typeNameOf(formal) + "'");
+				if (!foreignTakesNothing(t, formal, passed[i]!)) return lentToForeign(call, lent, name, "through a parameter of type '" + typeNameOf(formal) + "'");
 				continue;
 			}
 			if (what == null) continue;
@@ -2006,6 +2020,11 @@ const FOREIGN_ADVICE = "C may count or write what it receives there while anothe
 function lentToForeign(call: Node, what: BorrowSource, name: string, how: string): EffectCause {
 	const c = cause(call, "passes " + borrowText(what) + " to the external '" + name + "' " + how);
 	return { site: c.site, text: c.text, advice: FOREIGN_ADVICE };
+}
+
+export function foreignTakesNothing(routine: Symbol, formal: Type | null, passed: Node): boolean {
+	return isStdBuiltinWritingNothing(routine) || jsSlotTakesNothing(routine, formal)
+		|| foreignSlotTakesNothing(formal, passed.nodeType) || elementHoldsNoCount(passed.nodeType);
 }
 
 function jsSlotTakesNothing(routine: Symbol, formal: Type | null): boolean {

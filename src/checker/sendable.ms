@@ -6,7 +6,7 @@ import { forEachChild } from "../ast/visitor";
 import { exportedFunctionOf, decoratorNamed } from "./decoratorHelpers";
 import { CheckerContext, DispatchRegistry, addError, addWarning, dispatchEntryFor, dispatchOverridesFor, isGenericFn, isOutsideResolvedStd } from "./context";
 import { isAsyncFunctionNode } from "./freestanding";
-import { Effect, EffectCause, FreshScope, isImmortalModuleConst, moduleSourceOf, aliasTarget, boundRoutine, callEffect, deferEffectCheck, isFreshValue, newEffect, peelView, receiverOf, routineEffect, walkEffect, walkWithViews } from "./effects";
+import { Effect, EffectCause, FreshScope, isImmortalModuleConst, moduleSourceOf, aliasTarget, boundRoutine, callEffect, deferEffectCheck, isFreshValue, newEffect, peelView, receiverOf, receiverLentUse, routineEffect, walkEffect, walkWithViews } from "./effects";
 import { constBindingInitializer } from "./constFold";
 import { MOVED_PREFIX, markConsumedName, symbolConsumeKey } from "./spawnAffinity";
 import { ScopeKind, SymbolFlag, hasFlag, lookupSymbol, scopeHolding, isPromiseBuiltin } from "./symbol";
@@ -697,19 +697,32 @@ function keptSiteAction(site: Node): string {
 		: "passes it to '" + describeExpr((site.data as CallExprData).callee) + "'";
 }
 
-// The receiving parameter of an awaited CALL is lent for the call only, so the
-// actor must not keep it in its own state or in module state.
+// The receiving parameter of an awaited CALL is lent for the call only: the actor neither
+// writes through it nor keeps it, and leaves no code running that still reads it.
 function refuseKeptBorrow(call: Node, argNode: Node, pi: number): void {
 	const method = routineParts(call.resolvedSym);
 	if (method == null || method.kind != NodeKind.MethodDecl) return;
 	deferEffectCheck(argNode, "keptBorrow", (ctx: CheckerContext): void => {
-		if (method.paramSyms == null || firstArgParam(method, call) + pi >= method.paramSyms!.length) return;
-		const param = method.paramSyms![firstArgParam(method, call) + pi];
-		const site = findKeptSite(routineBody(method), { lent: [param], held: [], seen: [method] });
-		if (site == null) return;
-		const what = keptSiteAction(site);
+		const index = (firstArgParam(method, call) + pi) as int32;
+		if (method.paramSyms == null || index >= method.paramSyms!.length) return;
+		const param = method.paramSyms![index];
+		const name = (method.data as MethodDeclData).methodName;
 		const arg = argNode.kind == NodeKind.Identifier ? (argNode.data as IdentifierData).name : "the argument";
-		addError(ctx, `actor method '${(method.data as MethodDeclData).methodName}' keeps its parameter '${param.name}': it ${what} at ${site.location.line}:${site.location.column}, but '${arg}' is only lent for the awaited call\nsend ownership with \`move ${arg}\`, or copy the scalar fields it needs into the actor's state (PARALOCK I21)`,
+		const lentOnly = `but '${arg}' is only lent for the awaited call`;
+		const keepAdvice = `\nsend ownership with \`move ${arg}\`, or copy the scalar fields it needs into the actor's state (PARALOCK I21)`;
+		if (param.symbolType != null && param.symbolType.kind == TypeKind.Function) {
+			if (!callbackOnlyCalled(method, param)) {
+				addError(ctx, `actor method '${name}' keeps its parameter '${param.name}': it does more with the function than call it, ${lentOnly}${keepAdvice}`,
+					argNode.location.line, argNode.location.column);
+			}
+			return;
+		}
+		const use = receiverLentUse(method, index);
+		if (use == null) return;
+		const at = `${use.site.location.line}:${use.site.location.column}`;
+		addError(ctx, use.writes
+			? `actor method '${name}' writes through its parameter '${param.name}': it ${use.action} at ${at}, ${lentOnly}, where '${param.name}' is a read-only view (PARALOCK E24)\nsend ownership with \`move ${arg}\`, or reply with the new value and let the caller store it`
+			: `actor method '${name}' keeps its parameter '${param.name}': it ${use.action} at ${at}, ${lentOnly}${keepAdvice}`,
 			argNode.location.line, argNode.location.column);
 	});
 }

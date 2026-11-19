@@ -21,7 +21,7 @@
 // GUARD-CHECK-FAIL actor method 'note' keeps its parameter 's': it stores it in 'last'
 // GUARD-CHECK-FAIL actor method 'alias' keeps its parameter 's': it stores it in 'this.keep'
 // GUARD-CHECK-FAIL actor method 'relay' keeps its parameter 's': it passes it to 'park'
-// GUARD-CHECK-FAIL actor method 'hook' keeps its parameter 's': it stores it in 'this.cb'
+// GUARD-CHECK-FAIL actor method 'hook' keeps its parameter 's': it stores a function that reads it in 'this.cb'
 // GUARD-CHECK-FAIL actor method 'stack' keeps its parameter 's': it passes it to 'xs.push'
 // GUARD-CHECK-FAIL actor method 'pick' keeps its parameter 's': it stores it in 'this.keep'
 // GUARD-CHECK-FAIL actor method 'pickLocal' keeps its parameter 's': it stores it in 'this.keep'
