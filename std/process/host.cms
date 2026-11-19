@@ -113,7 +113,6 @@ when (windows) {
 	extern function setenv(name: cstring, value: cstring, overwrite: int32): int32;
 	extern function unsetenv(name: cstring): int32;
 	extern function getcwd(at: Ptr<uint8>, size: uint64): Ptr<uint8> | null;
-	extern function getpid(): int32;
 	extern let cmdCount: int32;
 	extern let cmdLine: Ptr<cstring> | null;
 
@@ -130,10 +129,6 @@ when (windows) {
 		const at = (buf as Span<uint8>) as Ptr<uint8>;
 		if (getcwd(at, 4096) == null) return "";
 		return (at as cstring) as string;
-	}
-
-	export function processId(): int32 {
-		return getpid();
 	}
 
 	when (macos || ios) {
@@ -209,5 +204,13 @@ when (windows) {
 		export function executablePath(): string {
 			return "";
 		}
+	}
+}
+
+when (!windows && !wasm) {
+	extern function getpid(): int32;
+
+	export function processId(): int32 {
+		return getpid();
 	}
 }
