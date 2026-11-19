@@ -39,10 +39,14 @@ export function findLastIndex<T>(this arr: Vec<T>, fn: (x: T, i: number) => bool
 @inline
 export function filter<T>(this arr: Vec<T>, fn: (x: T, i: number) => boolean): T[] {
 	const out: T[] = [];
-	const n = arr.length;
-	for (let i = 0; i < n && i < arr.length; i += 1) {
-		const x = arr[i];
-		if (fn(x, i)) out.push(x);
+	const n = arr.length as int64;
+	let i: int64 = 0;
+	while (i < n) {
+		if (i < (arr.length as int64)) {
+			const x = arr[i];
+			if (fn(x, i as number)) out.push(x);
+		}
+		i += 1;
 	}
 	return out;
 }
