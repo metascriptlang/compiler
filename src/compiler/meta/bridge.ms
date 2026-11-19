@@ -1005,6 +1005,7 @@ export function nodeToValue(nodeIn: Node, objHeap: RaiserObjectHeap, arrHeap: Ra
 			setNode(objHeap, arrHeap, handle, "arrowBody", d.arrowBody);
 			setStr(objHeap, arrHeap, handle, "arrowFlags", d.arrowFlags);
 			setStr(objHeap, arrHeap, handle, "arrowReturnType", d.arrowReturnType);
+			setDefaults(objHeap, arrHeap, handle, "arrowDefaults", d.arrowDefaults, includeTypeAst);
 		},
 		NodeKind.FunctionExpr => {
 			const d = node.data as FunctionExprData;
@@ -1884,7 +1885,7 @@ function deserializeObjectLiteral(handle: int64, shape: Type | null, objHeap: Ra
 	return fromTemplate(createNodeAt(NodeKind.ObjectLiteral, { properties: values, keys, keyLocations: [] }, loc));
 }
 
-const PARSER_NODE_FLAGS: BitSet<NodeFlag> = NodeFlag.QuoteSplice | NodeFlag.ExportDefault | NodeFlag.ExternC | NodeFlag.Converter | NodeFlag.StaticStorage | NodeFlag.Parenthesized | NodeFlag.WhenPicked | NodeFlag.ExplicitDeref | NodeFlag.CommaWritten | NodeFlag.Accessor | NodeFlag.AutoAccessor | NodeFlag.ContinuesList | NodeFlag.ValueUnion;
+const PARSER_NODE_FLAGS: BitSet<NodeFlag> = NodeFlag.QuoteSplice | NodeFlag.ExportDefault | NodeFlag.ExternC | NodeFlag.Converter | NodeFlag.StaticStorage | NodeFlag.Parenthesized | NodeFlag.WhenPicked | NodeFlag.ExplicitDeref | NodeFlag.CommaWritten | NodeFlag.Accessor | NodeFlag.AutoAccessor | NodeFlag.ContinuesList | NodeFlag.ValueUnion | NodeFlag.WhenDeferred | NodeFlag.OptionalChainEnd | NodeFlag.TypeModifier | NodeFlag.Optional | NodeFlag.OptionalLink | NodeFlag.Abstract | NodeFlag.TemplateStep;
 
 export interface WireRefusal {
 	message: string;
@@ -2056,15 +2057,9 @@ function readNodeFromObject(h: int64, kind: NodeKind, objHeap: RaiserObjectHeap,
 			const arrowBody = readNode(objHeap, arrHeap, h, "arrowBody", loc);
 			const arrowFlags = readStr(objHeap, arrHeap, h, "arrowFlags");
 			const arrowReturnType = readStr(objHeap, arrHeap, h, "arrowReturnType");
-			// Invariant: arrowDefaults.length === arrowParams.length. Macros emitting
-			// arrows can't (yet) carry defaults through serialization; pad with null
-			// per param to maintain the invariant for downstream consumers.
-			const arrowDefaults: Node[] = [];
-			let dpi = 0;
-			while (dpi < arrowParams.length) {
-				arrowDefaults.push(null as unknown as Node);
-				dpi = dpi + 1;
-			}
+			// A macro that builds an arrow may leave arrowDefaults short; the missing defaults are none.
+			const arrowDefaults = readDefaults(objHeap, arrHeap, h, "arrowDefaults", loc);
+			while (arrowDefaults.length < arrowParams.length) arrowDefaults.push(null as unknown as Node);
 			rebindRedeclaredLocals(wireParamSyms(objHeap, arrHeap, h), arrowBody);
 			return createNodeAt(NodeKind.ArrowFunction, {
 				arrowParams, arrowParamTypes, arrowBody, arrowFlags, arrowReturnType,
