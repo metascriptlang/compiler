@@ -60,6 +60,8 @@ import "./cases/anonymousParamModifiers";
 import "./cases/statementEndLines";
 import "./cases/awaitYieldAtom";
 import "./cases/assertEscape";
+import "./cases/literalTypeSuffix";
+import "./cases/unreachableMessage";
 import "./cases/deferBlock";
 import "./cases/externFunction";
 import "./cases/macroReceiver";
