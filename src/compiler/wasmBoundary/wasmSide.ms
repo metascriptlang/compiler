@@ -18,6 +18,7 @@ import {
 	fieldInWasmMemory,
 	leafLetters,
 	leafLiteral,
+	waitKeyOf,
 	structResultInSlots,
 	writesBack,
 } from "./manifest";
@@ -229,6 +230,63 @@ const RESULT_SOME_LINES = [
 	"extern function msbSome(): int32;",
 ];
 
+function settledTypeOf(cb: BoundaryCallback): string {
+	const type = cb.result == BoundaryKind.String ? "string" : msTypeOf(cb.result);
+	return cb.resultNullable == true ? `${type} | null` : type;
+}
+
+function waitKeysOf(calls: BoundaryCallback[]): string[] {
+	const keys: string[] = [];
+	for (const cb of calls) {
+		if (cb.resultAwaited == true && !keys.includes(waitKeyOf(cb))) keys.push(waitKeyOf(cb));
+	}
+	return keys;
+}
+
+function waitLines(calls: BoundaryCallback[]): string[] {
+	const keys = waitKeysOf(calls);
+	if (keys.length == 0) return [];
+	const lines = [
+		"let msbWaitSeq: int32 = 0;",
+		"function msbWaitNext(): int32 {",
+		"\tmsbWaitSeq += 1;",
+		"\treturn msbWaitSeq;",
+		"}",
+	];
+	for (const key of keys) {
+		const cb = calls.find((c) => c.resultAwaited == true && waitKeyOf(c) == key)!;
+		const type = settledTypeOf(cb);
+		const sigs = ["id: int32"];
+		const isVoid = cb.result == BoundaryKind.Void;
+		const value = isVoid ? "" : wireArgsIn(sigs, "v", cb.result, cb.resultNullable == true, "", null);
+		const forget = [`\tmsbWait_${key}.delete(id);`, `\tmsbLost_${key}.delete(id);`];
+		const waiter = [
+			`const msbWait_${key} = new Map<int32, (${isVoid ? "" : `value: ${type}`}) => void>();`,
+			`const msbLost_${key} = new Map<int32, (reason: string | Error) => void>();`,
+			`function msbWaited_${key}(id: int32): Promise<${type}> {`,
+			`\treturn new Promise<${type}>((resolve, reject) => {`,
+			`\t\tmsbWait_${key}.set(id, resolve);`,
+			`\t\tmsbLost_${key}.set(id, reject);`,
+			"\t});",
+			"}",
+			`@exportName("msb_got_${key}")`,
+			`export function msb_got_${key}(${sigs.join(", ")}): void {`,
+			`\tconst resolve = msbWait_${key}.get(id)!;`,
+			...forget,
+			`\tresolve(${value});`,
+			"}",
+			`@exportName("msb_lost_${key}")`,
+			`export function msb_lost_${key}(id: int32, ptr: uint32, len: int32): void {`,
+			`\tconst reject = msbLost_${key}.get(id)!;`,
+			...forget,
+			"\treject(msbStrAdopt(ptr, len));",
+			"}",
+		];
+		for (const l of waiter) lines.push(l);
+	}
+	return lines;
+}
+
 function returnsNullable(callbacks: BoundaryCallback[]): boolean {
 	return callbacks.some((cb) => cb.resultNullable == true);
 }
@@ -247,8 +305,9 @@ function closureOf(cb: BoundaryCallback, idName: string, prefix: string): string
 function closurePartsOf(cb: BoundaryCallback, idName: string, prefix: string): ClosureParts {
 	const params = cb.params;
 	const nullable = cb.resultNullable == true;
+	const awaited = cb.resultAwaited == true;
 	let sig = "";
-	let args = nullable ? `${idName}, msbSomeAt()` : idName;
+	let args = awaited ? `${idName}, w` : nullable ? `${idName}, msbSomeAt()` : idName;
 	for (let i = 0; i < params.length; i += 1) {
 		if (i > 0) sig += ", ";
 		const nullable = cb.nullables[i];
@@ -273,6 +332,10 @@ function closurePartsOf(cb: BoundaryCallback, idName: string, prefix: string): C
 		args += ", " + wireArgsOut(params[i], nullable, `a${i}`, zero);
 	}
 	const call = `msb_cb_${cb.signature}(${args})`;
+	if (awaited) {
+		const waited = `msbWaited_${waitKeyOf(cb)}(w)`;
+		return { sig, result: `Promise<${settledTypeOf(cb)}>`, body: `const w = msbWaitNext(); ${call}; msbCheck(); return ${waited};` };
+	}
 	if (cb.result == BoundaryKind.Void) {
 		return { sig, result: "void", body: `${call}; msbCheck();` };
 	}
@@ -1020,6 +1083,7 @@ function crossingSignatures(usage: EntryUsage): string[] {
 function jsCallsLines(calls: BoundaryCallback[]): string[] {
 	const lines = [...unsignedWireLines(), ...stringHelperLines(), ...failureLines()];
 	if (returnsNullable(calls)) for (const l of RESULT_SOME_LINES) lines.push(l);
+	for (const l of waitLines(calls)) lines.push(l);
 	const declared: string[] = [];
 	for (const cb of calls) {
 		if (declared.includes(cb.signature)) continue;
@@ -1149,6 +1213,10 @@ function exportedSymbolsOf(
 	}
 	const crosses = usage.callbacks.length > 0 || usage.calls.length > 0;
 	if (crosses) exported.push("_msb_fail");
+	for (const key of waitKeysOf(usage.calls)) {
+		exported.push(`_msb_got_${key}`);
+		exported.push(`_msb_lost_${key}`);
+	}
 	if (usage.copiesIn || crosses) {
 		exported.push("_malloc");
 		exported.push("_free");

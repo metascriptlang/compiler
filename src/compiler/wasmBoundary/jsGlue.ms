@@ -506,6 +506,29 @@ function scratchLines(used: boolean): string[] {
 	];
 }
 
+const WAIT_METHODS = [
+	"\t\twait(id, p, k, w) {",
+	"\t\t\tPromise.resolve(p).then((v) => {",
+	"\t\t\t\tlet a;",
+	"\t\t\t\ttry { a = w(v); } catch (e) { this.lost(id, k, e); return; }",
+	"\t\t\t\tthis.back(() => __msbMod[\"_msb_got_\" + k](id, ...a));",
+	"\t\t\t}, (e) => this.lost(id, k, e));",
+	"\t\t},",
+	"\t\tlost(id, k, e) {",
+	"\t\t\tconst m = String(e?.message ?? e);",
+	"\t\t\tthis.back(() => {",
+	"\t\t\t\tpending = [e, m];",
+	"\t\t\t\tthis.dirty = true;",
+	"\t\t\t\tconst b = __msbEncOwned(m);",
+	"\t\t\t\t__msbMod[\"_msb_lost_\" + k](id, b, __msbLen);",
+	"\t\t\t});",
+	"\t\t},",
+	"\t\tback(f) {",
+	"\t\t\tif (dead) return;",
+	"\t\t\ttry { f(); } catch (e) { throw this.die(e); }",
+	"\t\t},",
+];
+
 const SLOT_BITS: int32 = 16;
 const SLOT_CAP: int32 = 1 << SLOT_BITS;
 const SLOT_MASK: int32 = SLOT_CAP - 1;
@@ -522,6 +545,7 @@ export function preludeFor(
 	cells: boolean = false,
 	aliasing: boolean = false,
 	jsCalls: string[] = [],
+	waits: boolean = false,
 ): string {
 	const tagged = keeps && dev;
 	const tableFull = `boundary table full: ${SLOT_CAP} live entries`;
@@ -674,6 +698,7 @@ export function preludeFor(
 		"\t\t\t\te[0](v);",
 		"\t\t\t}",
 		"\t\t},",
+		...(waits ? WAIT_METHODS : []),
 		"\t\tleave() {",
 		"\t\t\tthis.dirty = false;",
 		"\t\t\tconst p = pending;",

@@ -94,7 +94,7 @@ import { manifestFor, memberFunctions, initFunctions, BoundaryFunction, Boundary
 import { JS_CALLS_MODULE, wasmEntrySource } from "./wasmBoundary/wasmSide";
 import { jsBindings, JsBindings } from "./wasmBoundary/jsSide";
 import { placedModuleErrors, placedImportErrors, placedMemberUses } from "./wasmBoundary/refusals";
-import { setWasmGlueModule, wasmReachedRoutines } from "../checker/sendable";
+import { isWasmGlueModule, setWasmGlueModule, wasmReachedRoutines } from "../checker/sendable";
 import { flowStart, flowStop, flowAddMs, flowsEnabled, flowsWrite } from "./flows";
 import { atomicWriteFile, writeOutput, printTiming, verboseLog, replaceExt, ensureDir, exeSuffix, soSuffix, outDirForMode, stopBuild, setRecoverableBuild, BUILD_STOPPED } from "./io";
 import { compileC, compileCFile, trimRootList, withoutPreprocessorArgs, objectCompileArgs, compilePlanFor, useDriverPlans, driverPlansOn, NO_PLAN, CcPlan, includePrefix, buildPch, buildsPch, linkObjects, pdbLinkArg, dsymutilArgv, warmLinkPlan, archiveStatic, linkSolana, SBF_MAIN_NOINLINE_FLAG, reportsSbfFrameOverflow, appendFlag, foreignSourceFlags, cliCompileFlags, cliLinkFlags, resolveBpfClang, resolveSbfLinker, markCppCompile, isCppFile, getCompilerName, resolveLto, resolveSanitizerCC, toolchainHeaderRoot, resolveSbfObjcopy } from "./cc";
@@ -4169,7 +4169,7 @@ resetLiftedOps();
 	if (opts.wasmHalf) {
 		const lines = readInitThunks(opts);
 		for (const cm of checkedMods) {
-			if (cm.modPath == entryPath || !isOutsideResolvedStd(cm.ctx, cm.modPath)) continue;
+			if (cm.modPath == entryPath || isWasmGlueModule(cm.modPath) || !isOutsideResolvedStd(cm.ctx, cm.modPath)) continue;
 			const applied = applyInitThunks(withoutJsSideCode(cm.program), cm.modPath, lines);
 			if (!applied.ok) {
 				printError(applied.error);

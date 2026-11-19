@@ -890,6 +890,10 @@ export function setWasmGlueModule(path: string): void {
 	wasmGlueModule = path;
 }
 
+export function isWasmGlueModule(path: string): boolean {
+	return wasmGlueModule != "" && path == wasmGlueModule;
+}
+
 function refuseExposedStateUse(ctx: CheckerContext, uses: StateUse[]): boolean {
 	for (const use of uses) {
 		const holder = staticOwnerOf(use.site) ?? use.sym;
@@ -1031,7 +1035,7 @@ function refuseSharedModuleState(
 		let touches = false;
 		for (const site of sites) {
 			const holder = staticOwnerOf(site) ?? site.resolvedSym!;
-			if (wasmGlueModule != "" && holder.modulePath == wasmGlueModule) continue;
+			if (isWasmGlueModule(holder.modulePath)) continue;
 			touches = true;
 			uses.push({
 				sym: site.resolvedSym!,

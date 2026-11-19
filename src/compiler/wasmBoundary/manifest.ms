@@ -84,7 +84,12 @@ export interface BoundaryCallback {
 	result: BoundaryKind;
 	resultEnum: BoundaryEnum | null;
 	resultNullable?: boolean;
+	resultAwaited?: boolean;
 	signature: string;
+}
+
+export function waitKeyOf(cb: BoundaryCallback): string {
+	return BoundaryKind[cb.result] + (cb.resultNullable == true ? "N" : "");
 }
 
 export interface BoundaryParam {
@@ -427,6 +432,7 @@ function callbackOf(
 	what: string,
 	t: Type,
 	role: string = "a callback crossing the boundary",
+	awaitable: boolean = false,
 ): BoundaryCallback | null {
 	let ok = true;
 	const params: BoundaryKind[] = [];
@@ -503,8 +509,10 @@ function callbackOf(
 	let result = BoundaryKind.Void;
 	let resultEnum: BoundaryEnum | null = null;
 	let resultNullable = false;
-	if (!isVoidType(t.typeReturn)) {
-		const returned = peeled(t.typeReturn!);
+	const resultAwaited = awaitable && isAwaitable(t.typeReturn);
+	const settled = resultAwaited ? awaitedType(t.typeReturn) : t.typeReturn;
+	if (!isVoidType(settled)) {
+		const returned = peeled(settled!);
 		resultNullable = isMaybeType(returned);
 		const rt = payloadOf(returned);
 		const k = callbackValueKind(rt);
@@ -539,8 +547,9 @@ function callbackOf(
 	for (let i = 0; i < params.length; i += 1) {
 		letters += (nullables[i] ? "i" : "") + signatureLetter(params[i]);
 	}
-	const signature = signatureLetter(result) + "_" + (resultNullable ? "i" : "") + letters;
-	return { params, nullables, elements, modes, enums, result, resultEnum, resultNullable, signature };
+	const lead = resultAwaited || resultNullable ? "i" : "";
+	const signature = (resultAwaited ? "v" : signatureLetter(result)) + "_" + lead + letters;
+	return { params, nullables, elements, modes, enums, result, resultEnum, resultNullable, resultAwaited, signature };
 }
 
 export function leafLiteral(
@@ -1736,7 +1745,8 @@ export function jsCallShape(
 		return { callback: null, errors: c.errors };
 	}
 	const crossed = [...t!.typeChildren];
-	if (!isVoidType(t!.typeReturn)) crossed.push(t!.typeReturn!);
+	const settled = isAwaitable(t!.typeReturn) ? awaitedType(t!.typeReturn) : t!.typeReturn;
+	if (!isVoidType(settled)) crossed.push(settled!);
 	for (const declared of crossed) {
 		if (payloadOf(peeled(declared)).kind != TypeKind.Enum) continue;
 		cannotCross(
@@ -1753,6 +1763,7 @@ export function jsCallShape(
 		"this JS function, which wasm-placed code calls,",
 		t!,
 		"a JS function called from wasm",
+		true,
 	);
 	return { callback, errors: c.errors };
 }
