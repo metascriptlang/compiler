@@ -2169,11 +2169,20 @@ the refused ones are rejected through the C pipeline (handoff `bindingOwnership`
 JS or the Raiser.
 
 A struct `onDestroy` hook must tolerate a zeroed, moved-from value: a moved-from value is reset field by
-field (plain fields too) and its hook still runs on the zeros. The `wasMoved`/destroy pair is elided only inside
-one block; a scope whose calls can raise keeps its destroys in a `finally`, so the pair stays. Hooks run on C
-and the Raiser; JS runs none. Measured on the same candidate: `const t = mk(9); const h = { r: t, tag: "t" }; console.log("end");`
-prints `end`, `destroy R 9`, `destroy R 0` on C and `end`, `destroy R 9` on the Raiser, which runs no hook on
-the moved-from zeros (inbox card `2026-11-02-raiser-skips-hook-of-moved-from-value.md`);
+field (plain fields too), and its hook runs on the zeros wherever the scope keeps its destroys in a `finally`,
+which it does when a call in it can raise. Where no call can raise, the `wasMoved`/destroy pair sits in one
+block and is elided, so the hook does not run on the moved-from value; a `wasMoved` in a try body never pairs
+with the destroy in its `finally`. Whether a call can raise is inferred, so one scope can keep the hook run in
+one build and drop it in another: a hook must be correct either way. Hooks run on C and the Raiser; JS runs
+none. Measured on tree b7568b0e3351 (C and `--danger` on macOS arm64, C and the Raiser on Windows x86-64),
+with `function mk(id: int32): R { return { id: id }; }` and a hook that prints `destroy R <id>`:
+`const t = mk(1); const h: Holder = { r: t, tag: "t" };` prints `destroy R 1` once; followed by
+`seen = picky(3)`, where `picky` can throw, it prints `destroy R 3`, `destroy R 0`; followed by
+`console.log("log")` it prints the hook line once. Followed by `const p = new Plain()`, whose constructor
+cannot raise, C prints the hook line once and the Raiser adds `destroy R 0`, because the Raiser's inference
+does not read a constructor yet. Before the inference ran ahead of the destroy injection, every call to a
+MetaScript function counted as raising and each of these printed the `destroy R 0` line. Not measured: an
+HCR or kept-session build, which infers no raises (`compile.ms`, the `inferRaises` calls).
 `const h: Holder = { r: mk(8), tag: "t" }` prints `destroy R 8` once on both.
 
 ### Defer
