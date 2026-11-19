@@ -1,7 +1,7 @@
 import { env } from "std/process";
 import { appendFile, mkdir, mkdirExclusive, writeFile } from "std/fs";
 import { djb2 } from "std/hash";
-import { Node, Symbol, SymbolKind, Type, TypeKind } from "../../ast/node";
+import { Node, NodeKind, ExportDeclData, MacroDeclData, ProgramData, Symbol, SymbolKind, Type, TypeKind } from "../../ast/node";
 import { forEachChild } from "../../ast/visitor";
 import { hasSymbolKey, symbolKey } from "../../checker/symbol";
 import { typeKey } from "../../checker/types";
@@ -93,6 +93,15 @@ export function lowerTypeKey(t: Type | null): string {
 	}
 	_typeMemo.set(t, key);
 	return key;
+}
+
+// An importer's expansion prepares a library macro's body in place, and the passes lower that body like any other (its temporaries shift the numbering of every later routine of the library), so the body as it stands when a phase of the library starts is an input of that phase.
+export function noteMacroBodies(tree: Node, phase: string): void {
+	if (tree.kind != NodeKind.Program) return;
+	for (const stmt of (tree.data as ProgramData).programStmts) {
+		const decl = stmt.kind == NodeKind.ExportDecl ? (stmt.data as ExportDeclData).exportedDecl : stmt;
+		if (decl.kind == NodeKind.MacroDecl) recordLowerRead("", "macroBody", `${phase}:${(decl.data as MacroDeclData).macroDeclName}`, lowerNodeDigest(decl));
+	}
 }
 
 // Structure by content (nodeText) plus, per node in preorder, its flags, symbol key and type key; field layouts behind a nominal type key and side tables keyed by Node stay outside.

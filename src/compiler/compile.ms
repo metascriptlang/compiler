@@ -19,7 +19,7 @@ import { validateTypedAST } from "../checker/validate";
 import { transformProgram, transformProgramHead, transformProgramTail, TransformHead } from "../transform/index";
 import { scanJsCells } from "../transform/lowering/jsVarParamLower";
 import { analyzeProgram } from "../analyzer/index";
-import { enterLowerReads, leaveLowerReads, lowerDigest, lowerTreeDigest, lowerReadsOn, noteForeignSinkFormals, recordLowerOracle, recordLowerRead } from "./transam/lowerReads";
+import { enterLowerReads, leaveLowerReads, lowerDigest, lowerTreeDigest, lowerReadsOn, noteForeignSinkFormals, noteMacroBodies, recordLowerOracle, recordLowerRead } from "./transam/lowerReads";
 import { inferSinkParams } from "../analyzer/sinkInference";
 import { WriteSummaries, contractClaims, createRoutineDecls, createWriteSummaries, noteProgramEdgeReads, noteUnitDecls, restoreContracts, reuseClones } from "../analyzer/writeEffects";
 import { monomorphizeProgram } from "../monomorphize/collect";
@@ -882,6 +882,7 @@ function transformModuleA2(checked: Node, ctx: CheckerContext, job: A2Job): Node
 function transformHeadA2(checked: Node, ctx: CheckerContext, job: A2Job): void {
 	job.ran = true;
 	const readsBefore = enterLowerReads(job.modPath);
+	if (lowerReadsOn()) noteMacroBodies(checked, "head");
 	enterModuleOps(job.modPath, job.opClosure);
 	job.opMarkAt = opMark();
 	const opts = job.opts;
@@ -940,6 +941,7 @@ function transformTailA2(ctx: CheckerContext, job: A2Job): Node {
 	job.head = null;
 	const readsBefore = enterLowerReads(job.modPath);
 	if (lowerReadsOn()) recordLowerRead("", "asyncBody", job.modPath, job.asyncModuleBody ? "1" : "0");
+	if (lowerReadsOn()) noteMacroBodies(head.program, "tail");
 	enterModuleOps(job.modPath, job.opClosure);
 	const opts = job.opts;
 	const modPath = job.modPath;

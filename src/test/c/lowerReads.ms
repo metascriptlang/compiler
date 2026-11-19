@@ -100,3 +100,21 @@ test "a JS build runs no lowering that records reads" {
 	assert built.exitCode == 0, `${built.output}${built.errorOutput}`;
 	assert readDir(`${dir}/reads`).length == 0, "no rows directory is made";
 }
+
+const MACRO_LIB = `import { Node, NodeKind } from "std/meta";
+export macro nonNegative(value: Node): Node {
+	if (value.line < 0) error("a position before the first line", value);
+	return value;
+}
+export function twice(n: int32): int32 { return n * 2; }
+`;
+
+test "an importer that expands a library macro changes the macro body the library's lowering started from" {
+	const unused = libRows(project("macroUnused", MACRO_LIB, "import { twice } from \"./lib\";\nconsole.log(twice(2));\n"));
+	const used = libRows(project("macroUsed", MACRO_LIB, "import { twice, nonNegative } from \"./lib\";\nconsole.log(twice(nonNegative(2)));\n"));
+	assert unused.built && used.built && unused.found && used.found, "lib.ms has a row in both builds";
+	const a = onlyIn(unused, used).filter((r: string): boolean => r.startsWith("macroBody\t"));
+	const b = onlyIn(used, unused).filter((r: string): boolean => r.startsWith("macroBody\t"));
+	assert a.length > 0 && b.length > 0, `${a.join("|")} ## ${b.join("|")}`;
+	assert unused.reads.some((r: string): boolean => r.startsWith("macroBody\ttail:nonNegative\t")), "the macro is recorded by name";
+}
