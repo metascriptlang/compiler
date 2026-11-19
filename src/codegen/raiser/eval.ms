@@ -263,6 +263,7 @@ function keepEngineNodes(checkerCtx: CheckerContext, transformed: Node): void {
 	if (_engine == null) return;
 	_engine.kept.push(transformed);
 	for (const node of checkerCtx.outOfTree) _engine.kept.push(node);
+	for (const node of checkerCtx.generatedInstances) _engine.kept.push(node);
 }
 
 function keepEngineInstances(checkerCtx: CheckerContext): void {
