@@ -348,5 +348,10 @@ Not built, each measured or read:
   likewise (`src/urcu.c` `smp_mb_master`).
 - No slot when the sender runs on the scheduler that owns the target: same thread 29.3 → 24.8 on rtx and 22.1 → 21.2
   on m1m, create, send and stop 144.9 → 137.9, another thread's actor 47.4 → 48.7. It holds only while one thread
-  owns a scheduler, and `msActorClaimEventLoopScheduler` gives scheduler 0 to any thread outside the pool whose loop
-  polls actors; the slot covers a send against a second such thread today. Read, not reproduced.
+  owns a scheduler, and scheduler 0 can have two. A second loop outside the pool aborts (`msClaimLoopThread`, corpus
+  `foreignThreadAwaitFailsLoud`), but a thread the runtime did not start that creates the process's first actor
+  takes id 0 in `msActorSystemInit` without opening a loop. A program whose C fixture does that, on the installed
+  `eb182f146fe`, 2026-11-19: on macOS (m1m) that thread and the main thread both read `msMySchedulerID` 0 and the
+  program exits 0; on Windows (d87) it aborts with exit 127 on the loop claim. The slot covers a send against such
+  a second owner today. Not reproduced: damage from the two owners; Linux not run. Compiler inbox card
+  `2026-11-19-a-foreign-thread-that-creates-the-first-actor-takes-scheduler-0.md` holds the program and its output.
