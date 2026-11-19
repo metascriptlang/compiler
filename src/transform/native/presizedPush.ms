@@ -1,12 +1,13 @@
-// A counted loop over an array that pushes exactly once per step onto a fresh empty array builds that array the
-// way the reference's `map` does (NIM-REF TR-41): sized to the source length up front, written by index, cut to
-// what was written when the source shrank, and continued by the unchanged push loop when the source grew.
+// A counted loop over an array that pushes at most once per step onto a fresh empty array builds that array the
+// way the reference's `map` and `keepIf` do (NIM-REF TR-41): sized to the source length up front, written by index
+// (by a cursor when the push is conditional), cut once to what was written, continued by the unchanged push loop
+// when the source grew, and left holding no more capacity than the push loop would.
 
-import { Node, NodeKind, DeclKind, Symbol, SourceLocation, Type, SymbolKind, TypeKind, ProgramData, BlockStmtData, VariableDeclData, ArrayLiteralData, WhileStmtData, DoWhileStmtData, BinaryExprData, UpdateExprData, ExprStmtData, CallExprData, MemberExprData, HiddenDerefData, HiddenStdConvData, TypeAssertionData, BooleanLiteralData, NumberLiteralData } from "../../ast/node";
+import { Node, NodeKind, DeclKind, Symbol, SourceLocation, Type, SymbolKind, TypeKind, ProgramData, BlockStmtData, IfStmtData, VariableDeclData, ArrayLiteralData, WhileStmtData, DoWhileStmtData, BinaryExprData, UpdateExprData, ExprStmtData, CallExprData, MemberExprData, HiddenDerefData, HiddenStdConvData, TypeAssertionData, BooleanLiteralData, NumberLiteralData } from "../../ast/node";
 import { isRoutineNode } from "../../ast/shape";
 import { isAssignOp } from "../../ast/operators";
 import { forEachChild } from "../../ast/visitor";
-import { peelTransparentInstance, isPlainDataType } from "../../checker/types";
+import { peelTransparentInstance, isPlainDataType, booleanType } from "../../checker/types";
 import { declaresUserHook } from "../../checker/instantiate";
 import { cloneNodeKeepSem } from "../../monomorphize/clone";
 import { TransformContext, freshTemp, newLoweredSym } from "../context";
@@ -24,6 +25,8 @@ class Build {
 	counter: Symbol;
 	bound: Node;
 	pushAfterStep: boolean;
+	everyStep: boolean;
+	cursor: Symbol | null;
 }
 
 export function lowerPresizedPushes(program: Node, ctx: TransformContext): Node {
@@ -117,9 +120,9 @@ function isOnceLoop(s: Node): boolean {
 	return c.kind == NodeKind.BooleanLiteral && !(c.data as BooleanLiteralData).boolValue;
 }
 
-// `let i = 0; while (i < A.length) { body }`, where `body` holds one top-level `i += 1`, runs `out.push(e)` once
-// on every path that finishes the step, reads `out` nowhere else, and nothing in it leaves the step early or
-// writes `i` again. A push after the step stores at `i - 1`.
+// `let i = 0; while (i < A.length) { body }`, where `body` holds one top-level `i += 1`, runs `out.push(e)` at most
+// once on every path that finishes the step, reads `out` nowhere else, and nothing in it leaves the step early or
+// writes `i` again. A push run on every path after the step stores at `i - 1`; any other push stores at a cursor.
 function countedBuild(out: Symbol, stmts: Node[], at: int32): Build | null {
 	const loop = stmts[at].data as WhileStmtData;
 	const counter = zeroCounterBefore(loop.whileCondition, stmts, at);
@@ -138,12 +141,13 @@ function countedBuild(out: Symbol, stmts: Node[], at: int32): Build | null {
 		}
 		if (noteAlias(body[i], owners)) continue;
 		if (!stepSafe(body[i], counter) || (bound.kind == NodeKind.Identifier && !stepSafe(body[i], bound.resolvedSym!))) return null;
-		const n = straightPushes(body[i], owners);
+		const n = pathPushes(body[i], owners);
 		if (n < 0 || (n > 0 && pushAt >= 0) || n > 1) return null;
 		if (n == 1) pushAt = i;
 	}
 	if (step < 0 || pushAt < 0) return null;
-	return { out, list: stmts, at, counter, bound, pushAfterStep: pushAt > step };
+	const everyStep = straightPushes(body[pushAt], owners) == 1;
+	return { out, list: stmts, at, counter, bound, pushAfterStep: pushAt > step, everyStep, cursor: null };
 }
 
 // The counter the condition tests, declared at 0 before the loop with only other declarations in between.
@@ -238,6 +242,30 @@ function straightPushes(s: Node, owners: Symbol[]): int32 {
 	return mentionsAny(s, owners) ? -1 : 0;
 }
 
+// The most pushes onto `out` any one path through `s` runs, or -1 when `out` is read anywhere else in `s`.
+function pathPushes(s: Node, owners: Symbol[]): int32 {
+	if (s.kind == NodeKind.BlockStmt) {
+		let n: int32 = 0;
+		for (const c of (s.data as BlockStmtData).statements) {
+			if (noteAlias(c, owners)) continue;
+			const k = pathPushes(c, owners);
+			if (k < 0) return -1;
+			n += k;
+		}
+		return n;
+	}
+	if (s.kind == NodeKind.IfStmt) {
+		const d = s.data as IfStmtData;
+		if (mentionsAny(d.condition, owners)) return -1;
+		const yes = pathPushes(d.consequent, owners);
+		const no = d.alternate != null ? pathPushes(d.alternate, owners) : 0;
+		return yes < 0 || no < 0 ? -1 : yes > no ? yes : no;
+	}
+	const v = pushedValue(s, owners);
+	if (v != null) return mentionsAny(v, owners) ? -1 : 1;
+	return mentionsAny(s, owners) ? -1 : 0;
+}
+
 function noteAlias(s: Node, owners: Symbol[]): boolean {
 	if (s.kind != NodeKind.VariableDecl || s.resolvedSym == null) return false;
 	const d = s.data as VariableDeclData;
@@ -285,16 +313,29 @@ function pushedValue(s: Node, owners: Symbol[]): Node | null {
 
 function storeInstead(s: Node, b: Build, owners: Symbol[]): boolean {
 	if (s.kind == NodeKind.BlockStmt) {
-		for (const c of (s.data as BlockStmtData).statements) {
-			if (noteAlias(c, owners)) continue;
-			if (storeInstead(c, b, owners)) return true;
+		const list = (s.data as BlockStmtData).statements;
+		let stored = false;
+		for (let k: int32 = 0; k < list.length; k++) {
+			if (noteAlias(list[k], owners)) continue;
+			if (b.cursor != null && pushedValue(list[k], owners) != null) {
+				storeInstead(list[k], b, owners);
+				list.splice(k + 1, 0, cursorStep(b, list[k].location));
+				return true;
+			}
+			if (storeInstead(list[k], b, owners)) stored = true;
 		}
-		return false;
+		return stored;
+	}
+	if (s.kind == NodeKind.IfStmt) {
+		const d = s.data as IfStmtData;
+		const yes = storeInstead(asBlock(d, true), b, owners);
+		const no = d.alternate != null && storeInstead(asBlock(d, false), b, owners);
+		return yes || no;
 	}
 	const v = pushedValue(s, owners);
 	if (v == null) return false;
-	let index = counterRead(b, s);
-	if (b.pushAfterStep) {
+	let index = b.cursor != null ? cursorRead(b, s.location) : counterRead(b, s);
+	if (b.cursor == null && b.pushAfterStep) {
 		index = makeBinary(index, "-", makeNumber(1, s.location), s.location);
 		index.nodeType = b.counter.symbolType;
 	}
@@ -306,10 +347,37 @@ function storeInstead(s: Node, b: Build, owners: Symbol[]): boolean {
 	return true;
 }
 
-// let n = A.length; out.length = n;
-// while (i < n && i < A.length) { body with out[i] = e; i += 1 }
-// if (i < n) out.length = i;
+// A branch is a block, so the cursor step lands beside the store it follows.
+function asBlock(d: IfStmtData, consequent: boolean): Node {
+	const branch = consequent ? d.consequent : d.alternate!;
+	if (branch.kind == NodeKind.BlockStmt) return branch;
+	const block = makeBlock([branch], branch.location);
+	if (consequent) d.consequent = block;
+	else d.alternate = block;
+	return block;
+}
+
+function cursorRead(b: Build, loc: SourceLocation): Node {
+	const r = makeIdentResolved(b.cursor!, loc);
+	r.nodeType = b.cursor!.symbolType;
+	return r;
+}
+
+function cursorStep(b: Build, loc: SourceLocation): Node {
+	const one = makeNumber(1, loc);
+	one.nodeType = b.cursor!.symbolType;
+	const sum = makeBinary(cursorRead(b, loc), "+", one, loc);
+	sum.nodeType = b.cursor!.symbolType;
+	const assign = makeAssign(cursorRead(b, loc), sum, loc);
+	assign.nodeType = b.cursor!.symbolType;
+	return makeExprStmt(assign, loc);
+}
+
+// let n = A.length; out.length = n; let k = 0;
+// while (i < n && i < A.length) { body with out[i] = e, or out[k] = e; k += 1 when a step may skip it; i += 1 }
+// if (i < n) out.length = i;    (or k < n, k)
 // while (i < A.length) { body with out.push(e); i += 1 }
+// fit out's capacity
 function presize(b: Build, ctx: TransformContext): void {
 	const loop = b.list[b.at];
 	const loc = loop.location;
@@ -318,21 +386,41 @@ function presize(b: Build, ctx: TransformContext): void {
 	const nDecl = makeVarDecl(n.name, cloneNodeKeepSem(b.bound), DeclKind.Const, loc);
 	nDecl.nodeType = lenType;
 	nDecl.resolvedSym = n;
+	const before = [nDecl, growForOverwrite(b, makeIdentResolved(n, loc), ctx, loc)];
+	if (!b.everyStep) {
+		b.cursor = newLoweredSym(ctx, SymbolKind.Variable, freshTemp(ctx, "k"), b.counter.symbolType);
+		const zero = makeNumber(0, loc);
+		zero.nodeType = b.counter.symbolType;
+		const kDecl = makeVarDecl(b.cursor!.name, zero, DeclKind.Let, loc);
+		kDecl.nodeType = b.counter.symbolType;
+		kDecl.resolvedSym = b.cursor;
+		before.push(kDecl);
+	}
 	const cond = (loop.data as WhileStmtData).whileCondition;
 	const fastCond = makeBinary(below(b, n, cond, loc), "&&", cloneNodeKeepSem(cond), loc);
 	fastCond.nodeType = cond.nodeType;
 	const body = cloneFresh((loop.data as WhileStmtData).whileBody, new HashMap<Symbol, Symbol>(), ctx, true);
 	if (!storeInstead(body, b, [b.out])) throw new Error("internal: a presized push loop lost its push when its body was copied");
-	const cut = makeIf(below(b, n, cond, loc), makeBlock([setLength(b, counterRead(b, loop), ctx, loc)], loc), null, loc);
-	const before = [nDecl, growForOverwrite(b, makeIdentResolved(n, loc), ctx, loc), makeWhile(fastCond, body, loc), cut];
+	const written = b.cursor != null ? cursorRead(b, loc) : counterRead(b, loop);
+	const short = b.cursor != null ? below(b, n, written, loc) : below(b, n, cond, loc);
+	before.push(makeWhile(fastCond, body, loc));
+	before.push(makeIf(short, makeBlock([setLength(b, cloneNodeKeepSem(written), ctx, loc)], loc), null, loc));
 	for (let k: int32 = 0; k < before.length; k++) b.list.splice(b.at + k, 0, before[k]);
+	b.list.splice(b.at + before.length + 1, 0, fitCapacity(b, loc));
 }
 
-function below(b: Build, n: Symbol, cond: Node, loc: SourceLocation): Node {
+function fitCapacity(b: Build, loc: SourceLocation): Node {
+	const call = makeCall(runtimeRef("msGenericArrayFitCap", loc), [makeHiddenAddr(arrayRead(b, loc), loc)], loc);
+	call.nodeType = b.bound.nodeType;
+	return makeExprStmt(call, loc);
+}
+
+function below(b: Build, n: Symbol, at: Node, loc: SourceLocation): Node {
 	const bound = makeIdentResolved(n, loc);
 	bound.nodeType = n.symbolType;
-	const e = makeBinary(counterRead(b, cond), "<", bound, loc);
-	e.nodeType = cond.nodeType;
+	const left = b.cursor != null && at.kind == NodeKind.Identifier && at.resolvedSym == b.cursor ? cursorRead(b, loc) : counterRead(b, at);
+	const e = makeBinary(left, "<", bound, loc);
+	e.nodeType = booleanType();
 	return e;
 }
 
