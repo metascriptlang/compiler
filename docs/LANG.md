@@ -2814,6 +2814,43 @@ it, and lends it on to another actor in a CALL it awaits. The fix the error name
 at the call, a copy of the scalars the actor needs, or a reply the caller stores. Not checked:
 the accepted program on Windows (d87 showed the refusals only), and the repos that use actors.
 
+#### A thread-local module let
+
+`@threadLocal let name: T;` at module level is one copy per thread, zero when the thread starts.
+It is not module state that crosses threads, so a spawned task or an actor may read and write it,
+directly or through a function it calls, where a plain module `let` is refused
+(`uses module-level 'hits'`).
+
+```ts
+struct Seen { last: int32; writes: int32; }
+@threadLocal let current: int32;
+@threadLocal let seen: Seen;
+```
+
+What a task reads there depends on the thread that runs it, and that is not always a worker: a
+thread waiting on its tasks runs some of them itself. Twelve spawned tasks that print their thread
+and the value they find before writing their own id, with the main thread's copy set to 99 first
+(m1m, macOS arm64, `--danger`): ten ran on the main thread and found `99`, then each other's id;
+the two on worker threads found `0`, and each thread printed its own address for the variable. So
+keep state there whose result does not depend on the thread: a generator's state, a cache, a
+scratch buffer's address. A value written and read back inside one task is that task's own,
+because a task without an `await` stays on one thread (`same 1` on all twelve).
+
+Refused at the declaration, each with a message that names the case: an initializer (it would run
+on the main thread only), `const`, an argument, `export` (export a function that reads or writes
+it), a function or a local declaration, a type that is not plain data (a string, an array, a class:
+nothing destroys a thread-local value when its thread ends), the JS target (it runs every task on
+one thread, so the same program would read another value; declare it in a `.cms` file or inside
+`when (c)`), and a module reloaded under `--hcr` (a reload replaces the image that holds each
+thread's copy).
+
+Measured 2026-11-19 on candidates of `wt/std-ms-string`, rtx (Linux x86-64) and m1m (macOS arm64):
+pipeline `src/test/c/threadLocalEmit.ms` 9 of 9 on both; corpus `threadLocalKeepsEachThreadsValue`
+(64 tasks write their id, work, and read it back: `tasks 64 kept 64`) passes on c, danger and the
+Raiser on both, and does not build on the installed `eb182f146fe`; on macOS the variable sits in
+`(__DATA,__thread_vars)`. Not verified: Windows, Android and iOS, a thread the runtime did not
+start, and a `--hcr` build of a program whose std modules hold one.
+
 #### An immutable module const is shared (SHARE without atomics)
 
 A module const the checker judges immutable is one object every thread sees: an actor may keep it in
@@ -3032,6 +3069,7 @@ extern function ok<T>(val: T): Result<T, any>;
 | `@emit("...")` | statement | Inline raw C/JS code into output | PLANNED |
 | `@inline` | module-level function, extension, operator, constructor or static method of a class | C gives every module that calls the routine its own `static inline` copy, so the C compiler can inline it without LTO; see [`@inline`](#inline) | Verified on C, JS and Raiser (2026-10-05; constructor and static method 2026-11-06; of a generic class 2026-11-08) |
 | `@noinline` | function | Keep the function out of line on the C backend (`__attribute__((noinline))` on its prototype and definition); the JS backend emits it unchanged; anything but a function is an error ("@noinline applies to a function, not to 'x'"), and so is a function marked both `@inline` and `@noinline` | Verified on C and JS (2026-10-05) |
+| `@threadLocal` | module-level `let` without an initializer, C target | Every thread has its own copy, zero when the thread starts; see [A thread-local module let](#a-thread-local-module-let) | Verified on C (Linux, macOS) and the Raiser (2026-11-19) |
 
 ##### Which of the three a declaration wants
 
