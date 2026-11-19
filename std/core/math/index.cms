@@ -83,9 +83,24 @@ export function max(this typeof Math, ...values: float64[]): float64 {
 	return best;
 }
 
-@include("runtime/core/random.h");
-extern function msMathRandom(): float64;
+struct RandomState { x: uint64; }
+
+@threadLocal let randomState: RandomState;
+
+@include("time.h");
+extern function secondsNow(into: Ptr<void> | null): int64 from "time";
+
+function firstRandomState(): uint64 {
+	const where = (randomState as Ptr<RandomState>) as uint64;
+	return (((secondsNow(null) as uint64) * 6364136223846793005) ^ (where * 0x9E3779B97F4A7C15)) | 1;
+}
 
 export function random(this typeof Math): float64 {
-	return msMathRandom();
+	let x = randomState.x;
+	if (x == 0) x = firstRandomState();
+	x ^= x << 13;
+	x ^= x >> 7;
+	x ^= x << 17;
+	randomState.x = x;
+	return ((x >> 11) as float64) / 9007199254740992.0;
 }
