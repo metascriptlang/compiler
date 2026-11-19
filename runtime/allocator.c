@@ -270,6 +270,8 @@ struct msHeapRegion {
 #if MS_HEAP_THREADS
     int64_t returnDue;
     int64_t agedSince;
+    int64_t clockMs;
+    uint32_t clockLeft;
     msHeapBatch* received;
     size_t receivedAt;
 #endif
@@ -699,11 +701,32 @@ static int64_t msHeapNowMs(void) {
 #endif
 #define MS_HEAP_NOW_MS() msHeapNowMs()
 #endif
+#ifndef MS_HEAP_CLOCK_EVERY
+#define MS_HEAP_CLOCK_EVERY 64
+#endif
+
+static int64_t msHeapReadClock(msHeapRegion* a) {
+    a->clockLeft = MS_HEAP_CLOCK_EVERY;
+    return a->clockMs = MS_HEAP_NOW_MS();
+}
+
+static inline int64_t msHeapClockOfBigOp(msHeapRegion* a) {
+    if (a->clockLeft > 1) {
+        --a->clockLeft;
+        return a->clockMs;
+    }
+    return msHeapReadClock(a);
+}
 
 static int64_t* msHeapUnusedSince(msHeapBig* chunk) { return (int64_t*)chunk->data; }
 
 static int64_t msHeapUnusedNow(void) {
     int64_t now = MS_HEAP_NOW_MS();
+    return now - now % MS_HEAP_RETURN_STEP_MS;
+}
+
+static int64_t msHeapUnusedAtBigOp(msHeapRegion* a) {
+    int64_t now = msHeapClockOfBigOp(a);
     return now - now % MS_HEAP_RETURN_STEP_MS;
 }
 
@@ -739,6 +762,7 @@ static void msHeapInsertUnused(msHeapRegion* a, msHeapBig* chunk, int64_t since)
 static void msHeapReturnOld(msHeapRegion* a);
 #else
 #define msHeapUnusedNow() 0
+#define msHeapUnusedAtBigOp(a) 0
 #define msHeapJoinedSince(joined, size, since) (since)
 #define msHeapInsertUnused(a, chunk, since) msHeapInsertBig(a, chunk)
 #define msHeapReturnOld(a) ((void)0)
@@ -872,7 +896,7 @@ static void msHeapReleaseBigSince(msHeapRegion* a, msHeapBig* chunk, int64_t sin
 }
 
 static void msHeapReleaseBig(msHeapRegion* a, msHeapBig* chunk) {
-    msHeapReleaseBigSince(a, chunk, msHeapUnusedNow());
+    msHeapReleaseBigSince(a, chunk, msHeapUnusedAtBigOp(a));
 }
 
 static __attribute__((noinline)) void msHeapDeallocBig(msHeapRegion* a, msHeapBig* chunk) {
@@ -1262,11 +1286,13 @@ static void msHeapReturn(msHeapRegion* a, int64_t now) {
     if (cellsLeft) a->returnDue = now;
 }
 
-static void msHeapReturnOld(msHeapRegion* a) {
-    if (!a->returnDue && !a->empties) return;
-    int64_t now = MS_HEAP_NOW_MS();
+static void msHeapReturnOldAt(msHeapRegion* a, int64_t now) {
     msHeapAgeEmpties(a, now);
     if (a->returnDue && now >= a->returnDue) msHeapReturn(a, now);
+}
+
+static void msHeapReturnOld(msHeapRegion* a) {
+    if (a->returnDue || a->empties) msHeapReturnOldAt(a, msHeapClockOfBigOp(a));
 }
 
 void msHeapReturnIdle(void) {
@@ -1274,7 +1300,9 @@ void msHeapReturnIdle(void) {
 }
 
 void msHeapReturnUnused(void) {
-    if (msHeapCurrent) msHeapReturnOld(MS_HEAP_REGION(msHeapCurrent));
+    if (!msHeapCurrent) return;
+    msHeapRegion* a = MS_HEAP_REGION(msHeapCurrent);
+    if (a->returnDue || a->empties) msHeapReturnOldAt(a, msHeapReadClock(a));
 }
 
 int msHeapIdleWaitMs(int waitMs) {
@@ -1282,7 +1310,7 @@ int msHeapIdleWaitMs(int waitMs) {
     if (waitMs == 0 || !here) return waitMs;
     msHeapRegion* a = MS_HEAP_REGION(here);
     if (!a->returnDue && !a->empties) return waitMs;
-    int64_t now = MS_HEAP_NOW_MS();
+    int64_t now = msHeapReadClock(a);
     msHeapAgeEmpties(a, now);
     if (!a->returnDue) return waitMs;
     int64_t left = a->returnDue - now;
