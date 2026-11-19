@@ -186,8 +186,8 @@ static inline int64_t msBlockEndOf(int64_t b, int64_t len, int64_t size) {
 #define msStickyRangeI32(v, lo, hi, bad) ((int32_t)msStickyRange_(v, lo, hi, bad))
 #define msStickyRangeU32(v, lo, hi, bad) ((uint32_t)msStickyRange_(v, lo, hi, bad))
 #define msStickyExactI64(v, bad) ({ int64_t __v = (v); (bad) |= (__v <= -9007199254740992LL) | (__v >= 9007199254740992LL); __v; })
-#define msStickyAt(a, i, bad) ({ int64_t __i = (i); int __in = (uint64_t)__i < (uint64_t)(a).len; (bad) |= !__in; __in ? (a).p->data[__i] : 0; })
-#define msStickySpanAt(s, i, bad) ({ int64_t __i = (i); int __in = (uint64_t)__i < (uint64_t)(s).len; (bad) |= !__in; __in ? (s).data[__i] : 0; })
+#define msStickyAt(a, i, bad) ({ int64_t __i = (i); int __inside = (uint64_t)__i < (uint64_t)(a).len; (bad) |= !__inside; __inside ? (a).p->data[__i] : 0; })
+#define msStickySpanAt(s, i, bad) ({ int64_t __i = (i); int __inside = (uint64_t)__i < (uint64_t)(s).len; (bad) |= !__inside; __inside ? (s).data[__i] : 0; })
 /* After k of a block's n terms, each in [lo, hi], the partial sum lies between acc + n * min(lo, 0) and
    acc + n * max(hi, 0), so when both ends fit no step of the block overflows. */
 static inline int msBlockRangeFits(int64_t acc, int64_t n, int64_t lo, int64_t hi, int sub, int64_t min, int64_t max) {
