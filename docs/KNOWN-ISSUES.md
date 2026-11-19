@@ -689,7 +689,7 @@ constructor writes a `let`. Accepted: an actor's own fields, a module `const` sc
 readonly` assigned in its static block or built fresh in its initializer (`Readonly<int32[]>`), a
 message to an actor held by a module `const` (bare, `Readonly<A>`, `Readonly<A[]>`) in either
 declaration order, and `Math.random()` in an actor or spawn thunk on C and JS (its state is per
-thread, `runtime/core/random.h`). Pinned by guards `actorModuleStateRefused`,
+thread, `std/core/math/index.cms`). Pinned by guards `actorModuleStateRefused`,
 `staticReadonlyFromBlockCrossesThreads`, `moduleConstActorMessaged`,
 `moduleConstActorInitOrderRefused`, `userOperatorReachRefused`, `actorConstructionReachRefused`,
 `mathRandomOnAnyThread`, `effectWalkKeepsTypeError` (C and JS). Not covered: a job an actor
