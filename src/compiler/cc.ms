@@ -1910,7 +1910,7 @@ export function linkObjects(oFiles: string[], outBinary: string, extraFlags: str
 	if (!r.ok) return Result.err(r.error);
 	const dsym = dsymutilArgv(mode, targetOs, ccOption, command.path, outBinary);
 	if (dsym.length > 0) {
-		if (!exists(dsym[0])) return Result.err(missingDebugInfoTool(dsym[0]));
+		if (!exists(dsym[0]) && !(platform == "windows" && exists(dsym[0] + ".exe"))) return Result.err(missingDebugInfoTool(dsym[0]));
 		const made = execFileCapture(dsym[0], dsym.slice(1, dsym.length));
 		if (!made.ok) return Result.err(made.error);
 	}
