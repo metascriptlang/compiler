@@ -13,15 +13,18 @@ import { isAlphanumeric, isDigit } from "../lexer/chars";
 import { BinaryExprData, CallExprData, NewExprData, ClassDeclData, DecoratedDeclData, EnumDeclData, ExportDeclData, IdentifierData, ImportDeclData, InterfaceDeclData, MacroInvocationData, FunctionDeclData, UpdateExprData, Node, NodeKind, ProgramData, StructDeclData, Symbol, SymbolKind, Type, VariableDeclData, createNodeAt } from "../ast/node";
 import { forEachChild } from "../ast/visitor";
 import { exportedFunctionOf } from "../checker/decoratorHelpers";
-import { CheckerContext, CheckerError, ExportedSymInfo, GcMode, hasErrors, hasFatalErrors, errorCount, findModuleExports, isGenericFn, isOutsideResolvedStd, isStaticExtensionSym, Severity, ExportRegistry } from "../checker/context";
+import { duVariantMark, duVariantsFrom, replayDuVariants } from "../checker/types";
+import { CheckerContext, CheckerError, mintJournalOpen, mintJournalTake, replayMints, ExportedSymInfo, GcMode, dispatchOverridesFor, dispatchRegistryVersion, routineFlagTextMark, routineFlagTextKeysFrom, prewarmRoutineFlagTexts, hasErrors, hasFatalErrors, errorCount, findModuleExports, isGenericFn, isOutsideResolvedStd, isStaticExtensionSym, Severity, ExportRegistry } from "../checker/context";
 import { checkModuleGraph, getPreludeContext, setGraphCheckTiming, loadStdGlobalImportModules, loadExtraGlobalImportModules, noteStdGlobalImportModules, CheckSession } from "../checker/orchestrator";
 import { validateTypedAST } from "../checker/validate";
 import { transformProgram, transformProgramHead, transformProgramTail, TransformHead } from "../transform/index";
 import { scanJsCells } from "../transform/lowering/jsVarParamLower";
 import { analyzeProgram } from "../analyzer/index";
-import { enterLowerReads, leaveLowerReads, lowerDigest, lowerTreeDigest, lowerReadsOn, noteForeignSinkFormals, noteMacroBodies, recordLowerOracle, recordLowerRead } from "./transam/lowerReads";
+import { enterLowerReads, leaveLowerReads, lowerDigest, lowerTreeDigest, lowerReadsOn, lowerOracleOn, lowerSymKey, beginTurnReads, endTurnReads, recordLowerTurns, noteForeignSinkFormals, noteMacroBodies, recordLowerOracle, recordLowerRead, loweredTreeText, ctorBoundText } from "./transam/lowerReads";
+import { RwState, RwCapture, RwVerdict, rwOpen, rwPlan, rwProbeAll, rwLoad, rwEncode, rwFlush, rwLine, rwCount, rwSensitive } from "./transam/loweredRw";
+import { moduleFlagMark, moduleFlagsSince, replayModuleFlag } from "../transform/lowering/moduleTdz";
 import { inferSinkParams } from "../analyzer/sinkInference";
-import { LoweredHomes, LoweredPub, LoweredToWrite, LoweredToLoad, loweredRoundTripOn, loweredRoundTripLine, stageLowered, readStagedLowered, loweredUnitsMode, loweredUnitsDir, writeLoweredUnits, loadLoweredUnits, loweredCensus, loweredCensusMoved, loweredCtxTexts, applyLoweredCtxTexts, loweredCtxWatch, loweredCtxMoved } from "./transam/lowered";
+import { LoweredHomes, LoweredPub, LoweredToWrite, LoweredToLoad, loweredSourceDigest, homeCheckedModule, homeCheckerOps, stageTApply, loweredRoundTripOn, loweredRoundTripLine, stageLowered, readStagedLowered, loweredUnitsMode, loweredUnitsDir, writeLoweredUnits, loadLoweredUnits, loweredCensus, loweredCensusMoved, loweredCensusTables, loweredCtxTexts, applyLoweredCtxTexts, loweredCtxWatch, loweredCtxMoved } from "./transam/lowered";
 import { WriteSummaries, contractClaims, createRoutineDecls, createWriteSummaries, noteProgramEdgeReads, noteUnitDecls, restoreContracts, reuseClones } from "../analyzer/writeEffects";
 import { monomorphizeProgram } from "../monomorphize/collect";
 import { generateJS, generateJSBundleModule, generateJSModule, hasTopLevelAwait, bundleModuleEvaluator, JsModuleResult } from "../codegen/js/jsgen";
@@ -56,7 +59,7 @@ import { refusePointerOpsOnJs } from "../checker/byteViews";
 import { checkJsBundleExports, BundleExport } from "../checker/jsBundleExports";
 import { jsBundleReferenceName, jsTreeFunctionName } from "../codegen/js/expressions";
 import { jsEnumObject } from "../codegen/js/declarations";
-import { KeyedOp, getSimpleTypeDesc, sealHookSyms, opCName, opMark, opsFrom, replayOps, reuseOps, rankOpModules, enterModuleOps, leaveModuleOps } from "../codegen/c/types";
+import { KeyedOp, getSimpleTypeDesc, sealHookSyms, opCName, opMark, opsFrom, replayOps, reuseOps, rankOpModules, opCanonRows, enterModuleOps, leaveModuleOps } from "../codegen/c/types";
 import { sealRuntimeProcs, compilerFuncSym, bindCompilerFuncs } from "../transform/util";
 import { TargetInfo, hostTargetInfo, hasGenericParams, isAwaitable, setConcurrentTypeQueries } from "../checker/types";
 import { SymbolFlag, hasFlag, sealRoutineFlags, sealSymbols } from "../checker/symbol";
@@ -67,7 +70,7 @@ import { lowerNativeAccess } from "../transform/native/nativeLower";
 import { liftHcrState } from "../transform/native/hcrLift";
 import { HcrIndirectModule, HcrTypeLayout, HcrStorageTable, declaredTypeLayouts, hcrFunctions, lowerHcrIndirection, createHcrStorageTable, buildHcrStorage } from "../transform/native/hcrIndirect";
 import { hcrTypeCounts } from "./hcrCount";
-import { lookupModuleCtx, lookupModuleProgram, drainPendingInstances, distinctInstances, placeInstance, retainCheckedInstances, setInstanceHome } from "../checker/instantiate";
+import { lookupModuleCtx, lookupModuleProgram, registerModuleProgram, drainPendingInstances, distinctInstances, placeInstance, retainCheckedInstances, setInstanceHome } from "../checker/instantiate";
 import { setOuterProgramForComptime, setOuterCheckContext } from "./meta/callbacks";
 import { markTypeOnlyImports } from "../checker/importElision";
 import { markVmOnlyRoutines } from "../checker/vmOnly";
@@ -791,6 +794,9 @@ interface A2Job {
 	transformOps: KeyedOp[];
 	opClosure: HashSet<string>;
 	opMarkAt: int32;
+	opHeadEnd: int32;
+	ctorBound: string;
+	headOps: KeyedOp[];
 	head: TransformHead | null;
 }
 
@@ -883,7 +889,9 @@ function transformModuleA2(checked: Node, ctx: CheckerContext, job: A2Job): Node
 function transformHeadA2(checked: Node, ctx: CheckerContext, job: A2Job): void {
 	job.ran = true;
 	const readsBefore = enterLowerReads(job.modPath);
+	const turnBefore = beginTurnReads(job.modPath);
 	if (lowerReadsOn()) noteMacroBodies(checked, "head");
+	if (lowerReadsOn()) recordLowerRead("", "ctorBound", job.modPath, job.ctorBound);
 	enterModuleOps(job.modPath, job.opClosure);
 	job.opMarkAt = opMark();
 	const opts = job.opts;
@@ -933,6 +941,9 @@ function transformHeadA2(checked: Node, ctx: CheckerContext, job: A2Job): void {
 	job.timers.xform = job.timers.xform + (performance.now() - _tx0);
 	flowStop("a2.xform", _fx0);
 	job.errBase = errBase;
+	job.opHeadEnd = opMark();
+	job.headOps = opsFrom(job.opMarkAt);
+	endTurnReads(turnBefore);
 	leaveLowerReads(readsBefore);
 }
 
@@ -941,6 +952,7 @@ function transformTailA2(ctx: CheckerContext, job: A2Job): Node {
 	if (head == null) throw new Error(`internal: ${job.modPath} reached the second half of its transform before the first`);
 	job.head = null;
 	const readsBefore = enterLowerReads(job.modPath);
+	const turnBefore = beginTurnReads(job.modPath);
 	if (lowerReadsOn()) recordLowerRead("", "asyncBody", job.modPath, job.asyncModuleBody ? "1" : "0");
 	if (lowerReadsOn()) noteMacroBodies(head.program, "tail");
 	enterModuleOps(job.modPath, job.opClosure);
@@ -968,6 +980,7 @@ function transformTailA2(ctx: CheckerContext, job: A2Job): Node {
 	job.nativeCtx = nativeCtx;
 	job.transformOps = opsFrom(job.opMarkAt);
 	leaveModuleOps();
+	endTurnReads(turnBefore);
 	leaveLowerReads(readsBefore);
 	return hcrLifted;
 }
@@ -4004,6 +4017,18 @@ export function buildC(entryPath: string, opts: CliOptions, session: BuildSessio
 	return status;
 }
 
+function nativeCtxDirty(nc: TransformContext): string {
+	if (nc.pendingTupleOps.length > 0) return "pending tuple operations";
+	if (nc.pendingUnionEqs.length > 0) return "pending union comparisons";
+	if (nc.liftCounter != 0 || nc.liftedEnvNames.length > 0) return "lifted environments";
+	if (nc.actorImpls.size > 0) return "actor handlers";
+	if (nc.jsEnumToStrings.length > 0) return "enum text copies";
+	if (nc.tdzFlags.size > 0) return "module flags";
+	if (nc.frameReach != null) return "frame reach";
+	if (nc.factsCollected) return "collected facts";
+	return "";
+}
+
 function buildCPhases(entryPath: string, opts: CliOptions, session: BuildSession): BuildStatus {
 	const fSetup = flowStart();
 	startSessionBuild(session);
@@ -4300,6 +4325,62 @@ resetLiftedOps();
 	if (unitsMode != "" && (session.keep || opts.isHcr)) throw new Error("internal: MSC_LOWER_UNITS does not support --watch or --hcr");
 	const censusBefore = unitsMode == "write" ? loweredCensus(graph.dispatchRegistry) : [];
 	const loadJobs: { at: int32, job: A2Job }[] = [];
+	let rw: RwState | null = null;
+	const rwCaptures = new HashMap<string, RwCapture>();
+	const rwLoaded = new HashMap<string, RwVerdict>();
+	const rwClosures = new HashMap<string, HashSet<string>>();
+	const rwClassByKey = new HashMap<string, Symbol>();
+	const rwCtxOf = new HashMap<string, CheckerContext>();
+	const rwCtorBound = new HashMap<string, string>();
+	let rwRegistryAt: int32 = -1;
+	const rwOrder: string[] = [];
+	if (unitsMode == "rw") {
+		rw = rwOpen(loweredUnitsDir(), loweredConfigText(opts), compilerStamp());
+		recordLowerTurns(true);
+		const fps = new HashMap<string, string>();
+		const order: string[] = [];
+		for (const at of lowerOrder) {
+			const cm = checkedMods[at];
+			const routed = instancesByOwner.get(cm.modPath);
+			const inst = routed == null || routed.every(instanceIsKeyable) ? loweredSourceDigest(instancesFingerprint(session, routed)) : "unkeyed";
+			fps.set(cm.modPath, `${loweredSourceDigest(cm.source)}|${loweredSourceDigest(loweredTreeText(cm.program))}|${inst}|${asyncBodies.has(cm.modPath) ? "a" : "s"}`);
+			rwClosures.set(cm.modPath, importClosure(graph, cm.modPath));
+			order.push(cm.modPath);
+		}
+		rwPlan(rw, order, fps, rwClosures);
+		for (const path of order) rwOrder.push(path);
+		for (const cm of checkedMods) {
+			homeCheckedModule(rw.reg, cm.modPath, cm.program);
+			rwCtxOf.set(cm.modPath, cm.ctx);
+			rwCtorBound.set(cm.modPath, ctorBoundText(cm.program));
+		}
+		const checkerOps = opCanonRows();
+		const homedOps: Symbol[] = [];
+		for (const sym of checkerOps.syms) if (rwCtxOf.has(sym.modulePath)) homedOps.push(sym);
+		homeCheckerOps(rw.reg, homedOps);
+	}
+	const overridesNow = (key: string): string | null => {
+		const version = dispatchRegistryVersion(graph.dispatchRegistry);
+		if (version != rwRegistryAt) {
+			rwRegistryAt = version;
+			rwClassByKey.clear();
+			for (const e of graph.dispatchRegistry.entries) rwClassByKey.set(lowerSymKey(e.classSym), e.classSym);
+		}
+		const dot = key.lastIndexOf(".");
+		const cls = rwClassByKey.get(key.substring(0, dot));
+		if (cls == null) return null;
+		const keys: string[] = [];
+		for (const o of dispatchOverridesFor(graph.dispatchRegistry, cls, key.substring(dot + 1))) keys.push(lowerSymKey(o.sym));
+		keys.sort();
+		return keys.join(",");
+	};
+	let rwRegistryStart: int32 = -1;
+	if (rw != null) {
+		const raws = new HashMap<string, string>();
+		for (const cm of checkedMods) raws.set(cm.modPath, cm.source);
+		rwProbeAll(rw, rwOrder, raws, asyncBodies, rwClosures, overridesNow, rwCtorBound);
+		rwRegistryStart = dispatchRegistryVersion(graph.dispatchRegistry);
+	}
 	const ctxBefore: int32[][] = [];
 	if (unitsMode == "write") for (const cm of checkedMods) ctxBefore.push(loweredCtxWatch(cm.ctx));
 	for (const at of lowerOrder) {
@@ -4329,8 +4410,11 @@ resetLiftedOps();
 			errBase: 0,
 			nativeCtx: null,
 			transformOps: [],
-			opClosure: importClosure(graph, modPath),
+			opClosure: rwClosures.has(modPath) ? rwClosures.get(modPath)! : importClosure(graph, modPath),
 			opMarkAt: 0,
+			opHeadEnd: 0,
+			ctorBound: rwCtorBound.get(modPath) ?? "",
+			headOps: [],
 			head: null,
 		};
 		liftTables.unitClosures.set(modPath, job.opClosure);
@@ -4363,15 +4447,134 @@ resetLiftedOps();
 			}
 			leaveModuleOps();
 		} else {
+			if (rw != null) {
+				const verdict = rwLoad(rw, modPath, ctx);
+				if (verdict.loaded) {
+					const pub = verdict.pub!;
+					enterModuleOps(modPath, job.opClosure);
+					replayOps(pub.pub.ops.slice(0, pub.pub.headOps));
+					leaveModuleOps();
+					replayOffers(modPath, pub.pub.offers);
+					for (const shown of pub.pub.diagnostics) renderModuleError(modPath, cm.source, shown);
+					for (let h = 0; h + 1 < pub.pub.asyncHits.length; h += 2) fsAsyncHits.push({ modPath, source: cm.source, line: pub.pub.asyncHits[h], column: pub.pub.asyncHits[h + 1] });
+					for (let f = 0; f < pub.pub.flagBindings.length; f += 1) replayModuleFlag(pub.pub.flagBindings[f], pub.pub.flagSyms[f]);
+					const unminted = replayMints(pub.pub.mints.slice(0, pub.pub.mintsHead), (path: string): CheckerContext | null => rwCtxOf.get(path) ?? null);
+					if (unminted != "") throw new Error(`internal: lowered unit of ${modPath} counts items of ${unminted}, which this build has no context for`);
+					replayDuVariants(pub.pub.duVariants.slice(0, pub.pub.duHead));
+					prewarmRoutineFlagTexts(pub.pub.flagTexts.slice(0, pub.pub.textsHead));
+					bindCompilerFuncs(ctx.compilerFuncs, ctx.table.identCache);
+					job.ran = true;
+					job.errBase = ctx.errors.length;
+					rw.loaded += 1;
+					rw.listing.push(`lowered unit: loaded ${modPath}`);
+					rwLoaded.set(modPath, verdict);
+					staged.push({ at, job, tree: program });
+					continue;
+				}
+				rwCount(rw, verdict.reason);
+				rw.listing.push(`lowered unit: transformed ${modPath} (${verdict.reason}${verdict.detail != "" ? "; " + verdict.detail : ""})`);
+				rw.transformed += 1;
+				const cap = new RwCapture();
+				cap.sensitive = rwSensitive(program, ctx);
+				cap.census = loweredCensus(graph.dispatchRegistry);
+				cap.flagMark = moduleFlagMark();
+				cap.duMark = duVariantMark();
+				cap.textMark = routineFlagTextMark();
+				cap.asyncAt = fsAsyncHits.length;
+				rwCaptures.set(modPath, cap);
+			}
+			if (rw != null) mintJournalOpen();
 			transformHeadA2(program, ctx, job);
 			leaveModuleOps();
+			if (rw != null) {
+				const cap = rwCaptures.get(modPath)!;
+				cap.pub.mints = mintJournalTake();
+				cap.pub.mintsHead = cap.pub.mints.length as int32;
+				cap.moved = loweredCensusTables(cap.census, loweredCensus(graph.dispatchRegistry), true);
+				cap.pub.headOps = job.opHeadEnd - job.opMarkAt;
+				cap.pub.duVariants = duVariantsFrom(cap.duMark);
+				cap.pub.duHead = cap.pub.duVariants.length as int32;
+				cap.pub.flagTexts = routineFlagTextKeysFrom(cap.textMark);
+				cap.pub.textsHead = cap.pub.flagTexts.length as int32;
+				cap.pub.offers = publishedOffers(modPath);
+				for (const d of job.diagnostics) cap.pub.diagnostics.push(d);
+				for (let h = cap.asyncAt; h < fsAsyncHits.length; h += 1) {
+					cap.pub.asyncHits.push(fsAsyncHits[h].line);
+					cap.pub.asyncHits.push(fsAsyncHits[h].column);
+				}
+				for (const pair of moduleFlagsSince(cap.flagMark)) {
+					cap.pub.flagBindings.push(pair[0]);
+					cap.pub.flagSyms.push(pair[1]);
+					rw.reg.mintedBy.set(pair[1], modPath);
+				}
+				for (const op of job.headOps) rw.reg.mintedBy.set(op.sym, modPath);
+			}
 			staged.push({ at, job, tree: program });
 		}
 	}
 	if (!session.keep) {
 		for (const st of staged) {
-			st.tree = transformTailA2(checkedMods[st.at].ctx, st.job);
-			noteUnitDecls(liftTables, st.job.modPath, st.tree);
+			const tailCm = checkedMods[st.at];
+			const tailPath = tailCm.modPath;
+			const loadedUnit = rwLoaded.get(tailPath);
+			if (loadedUnit != null) {
+				const pub = loadedUnit.pub!;
+				stageTApply(loadedUnit.open!);
+				registerModuleProgram(tailPath, pub.tree);
+				enterModuleOps(tailPath, st.job.opClosure);
+				replayOps(pub.pub.ops.slice(pub.pub.headOps, pub.pub.ops.length));
+				leaveModuleOps();
+				const unminted = replayMints(pub.pub.mints.slice(pub.pub.mintsHead, pub.pub.mints.length), (path: string): CheckerContext | null => rwCtxOf.get(path) ?? null);
+				if (unminted != "") throw new Error(`internal: lowered unit of ${tailPath} counts items of ${unminted}, which this build has no context for`);
+				replayDuVariants(pub.pub.duVariants.slice(pub.pub.duHead, pub.pub.duVariants.length));
+				prewarmRoutineFlagTexts(pub.pub.flagTexts.slice(pub.pub.textsHead, pub.pub.flagTexts.length));
+				bindCompilerFuncs(tailCm.ctx.compilerFuncs, tailCm.ctx.table.identCache);
+				applyLoweredCtxTexts(tailCm.ctx, pub.pub.ctxTexts);
+				const nativeCtx = createTransformContextWithChecker(tailCm.ctx);
+				nativeCtx.rangeChecks = opts.mode != MODE_DANGER;
+				nativeCtx.boundChecks = opts.mode != MODE_DANGER;
+				nativeCtx.objChecks = opts.mode != MODE_DANGER;
+				nativeCtx.tempCounter = pub.pub.tempCounter;
+				st.job.nativeCtx = nativeCtx;
+				st.job.transformOps = pub.pub.ops;
+				st.tree = pub.tree;
+				noteUnitDecls(liftTables, tailPath, st.tree);
+				continue;
+			}
+			const tailCap = rwCaptures.get(tailPath);
+			if (tailCap != null) {
+				tailCap.census = loweredCensus(graph.dispatchRegistry);
+				tailCap.duMark = duVariantMark();
+				tailCap.textMark = routineFlagTextMark();
+			}
+			if (rw != null && tailCap != null) mintJournalOpen();
+			st.tree = transformTailA2(tailCm.ctx, st.job);
+			noteUnitDecls(liftTables, tailPath, st.tree);
+			if (rw != null && tailCap != null) {
+				for (const row of mintJournalTake()) tailCap.pub.mints.push(row);
+				const moved = tailCap.moved;
+				for (const m of loweredCensusTables(tailCap.census, loweredCensus(graph.dispatchRegistry), true)) if (!moved.includes(m)) moved.push(m);
+				for (const t of duVariantsFrom(tailCap.duMark)) tailCap.pub.duVariants.push(t);
+				for (const k of routineFlagTextKeysFrom(tailCap.textMark)) tailCap.pub.flagTexts.push(k);
+				let refusal = tailCap.sensitive != "" ? `the module ${tailCap.sensitive}` : "";
+				if (refusal == "" && moved.length > 0) refusal = `its transform moves ${moved.join(", ")}`;
+				if (refusal == "") for (const row of tailCap.pub.mints) if (!rwCtxOf.has(row.split("\t")[1])) refusal = `it counts items of ${row.split("\t")[1]}, which is no module of this build`;
+				const dirty = nativeCtxDirty(st.job.nativeCtx!);
+				if (refusal == "" && dirty != "") refusal = `its native context holds ${dirty}`;
+				tailCap.pub.ops = st.job.transformOps;
+				for (const op of st.job.transformOps) rw.reg.mintedBy.set(op.sym, tailPath);
+				tailCap.pub.ctxTexts = loweredCtxTexts(tailCm.ctx);
+				tailCap.pub.tempCounter = st.job.nativeCtx!.tempCounter as int32;
+				rwEncode(rw, tailPath, tailCm.source, st.tree, tailCm.ctx, tailCap.pub, refusal);
+			}
+		}
+		if (rw != null) {
+			const byPath = new HashMap<string, string>();
+			for (const cm of checkedMods) byPath.set(cm.modPath, cm.source);
+			rwFlush(rw, byPath);
+			if (rw.loaded > 0 && dispatchRegistryVersion(graph.dispatchRegistry) != rwRegistryStart) throw new Error("internal: a module lowered in this build changed the dispatch registry after the loaded modules read it");
+			if (opts.showTime) console.log(`    ${rwLine(rw)}`);
+			if (env.get("MSC_LOWER_UNITS_LIST") == "1") for (const line of rw.listing) console.log(line);
 		}
 	}
 	if (unitsMode == "load") {
@@ -4406,6 +4609,7 @@ resetLiftedOps();
 			loweredByPath.set(modPath, loaded[k].tree);
 		}
 	}
+
 	if (unitsMode != "load" && !session.keep && !opts.isHcr && gcModeOf(opts.gcMode) == GcMode.Drc) {
 		const trees = staged.map((st: { at: int32, job: A2Job, tree: Node }): Node => st.tree);
 		inferRaises(trees, graph.dispatchRegistry);
@@ -4421,7 +4625,7 @@ resetLiftedOps();
 		const analyzedTree = analyzeModuleA2(st.tree, cm.ctx, job);
 		const nativeLowered = analyzedTree;
 		if (loweredHomes != null) stageLowered(modPath, analyzedTree, cm.ctx, loweredHomes);
-		if (lowerReadsOn()) recordLowerOracle(modPath, cm.source, closureSourceText(graph, job.opClosure), loweredConfigText(opts), oracleInstances(session, instancesByOwner.get(modPath)), entryPath, nativeLowered);
+		if (lowerOracleOn()) recordLowerOracle(modPath, cm.source, closureSourceText(graph, job.opClosure), loweredConfigText(opts), oracleInstances(session, instancesByOwner.get(modPath)), entryPath, nativeLowered);
 		if (session.keep) {
 			dbStoreLowered(session.check.db!, modPath, nativeLowered);
 			session.loweredCount = session.loweredCount + 1;
@@ -4440,6 +4644,7 @@ resetLiftedOps();
 		}
 		loweredByPath.set(modPath, nativeLowered);
 	}
+
 	if (loweredHomes != null) readStagedLowered(loweredHomes, loweredByPath);
 	if (unitsMode == "write") {
 		const toWrite: LoweredToWrite[] = [];
@@ -4536,6 +4741,7 @@ resetLiftedOps();
 	const fRaises = flowStart();
 	if (opts.isHcr) markEveryBodyMayRaise(transformedPrograms, graph.dispatchRegistry);
 	else inferRaises(transformedPrograms, graph.dispatchRegistry);
+
 	flowStop("b.raises", fRaises);
 	const fAlive = flowStart();
 	const exportRootModules: string[] = [];
