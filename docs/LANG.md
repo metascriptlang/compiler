@@ -2091,13 +2091,19 @@ Union and generic targets measured on C, danger, JS, ESM and the Raiser with a c
 on main `8912c12` (rtx, 2026-11-19), each program accepted by tsc 5.9.2 and printing the same lines under
 node: corpus `unionTakesStructuralSubtype` prints `x! x!`, `y y`, `y? x? x?`, `s 1`, `x! a`, `n n`;
 `satisfiesGenericObjectTarget` prints `box 1.5 1.5`, `x true`, `box`, `box`, `2.5 s`, `a bag`,
-`true 1.5 1.5`, `bad bad`; `genericObjectAliasIsStructural` prints `2.5 2.5`, `3.5 3.5`, `1.5 9.5`, `1.5`;
+`true 1.5 1.5`, `bad bad`, then with the same values held in a local across a `yield` and across an `await`
+`1.5`, `box`, `1.5`, `s`, `box`, `s`, `bag`, `bag`, `3.5`, `box 1.5 1.5`, `true 3.5 3.5 bad bad`, `box`, `box`,
+`2.5 s` (those 14 lines measured with a candidate on main `1e63eb9`, d87, the same day, SAN too);
+`genericObjectAliasIsStructural` prints `2.5 2.5`, `3.5 3.5`, `1.5 9.5`, `1.5`;
 `asConstSatisfiesKeepsLiteralMembers` now ends `x a x`. The installed build `eb182f1` failed all three new
 programs: clang refused the C (`incompatible pointer types`), JS read `undefined` from the undiscriminated
 union, and the checker read `b.tag` as `"bag" | "box"` under `Box<number>`. Also agreeing with tsc on the
 candidate: `x satisfies T` inside a generic function, `[1.5, 2.5] satisfies Array<number>`, a `Map` against
-`Map<string, number>`, and `satisfies U | null`. Not probed: a generic class target, and a generic target
-inside an async function or a generator.
+`Map<string, number>`, and `satisfies U | null`. A generic class target is a class target (C and JS, a
+candidate of `c0faa56` on m1m): `new Cell(1.5, "box") satisfies Cell<number>` agrees with tsc, and an object
+literal against `Cell<number>` keeps `Cell<number>`, so `const g: "bag" = d.tag` is refused (`Type '"bag" |
+"box"' is not assignable to type '"bag"'`) where tsc accepts it. Not probed: a generic target inside an async
+generator.
 
 ## MetaScript-Specific Syntax
 
