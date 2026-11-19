@@ -3363,7 +3363,7 @@ function scanUnitBody(dispatchRegistry: DispatchRegistry, node: Node | null, sca
 	if (node.kind == NodeKind.FunctionDecl || node.kind == NodeKind.ArrowFunction || node.kind == NodeKind.FunctionExpr
 		|| node.kind == NodeKind.ClassDecl || node.kind == NodeKind.MethodDecl || node.kind == NodeKind.ConstructorDecl) return;
 	if (!scan.spawn && (isSpawnCall(node) || (node.kind == NodeKind.CallExpr && isMessageSend(node)))) scan.spawn = true;
-	if (node.kind == NodeKind.CallExpr && lendsPastCall(dispatchRegistry, node, scan.module)) {
+	if (node.kind == NodeKind.CallExpr && (lendsPastCall(dispatchRegistry, node, scan.module) || isActorLend(dispatchRegistry, node))) {
 		node.flags = node.flags.incl(NodeFlag.LendsPastCall);
 		scan.spawn = true;
 	} else if (!scan.spawn && node.kind == NodeKind.CallExpr && lendsGlobal(dispatchRegistry, node)) scan.spawn = true;
@@ -3556,10 +3556,12 @@ function refuseLeavingLends(ctx: CheckerContext, node: Node | null, up: Node[]):
 		callLentRoots(ctx.dispatchRegistry, node, roots, tasks);
 		const lent = roots.length > 0 ? `'${roots[0].name}'` : "what it is passed";
 		const spawnAt = tasks.length > 0 ? `${tasks[0].location.line}:${tasks[0].location.column}` : "?";
+		const toActor = isMessageSend(node);
 		if (parent.kind == NodeKind.ExprStmt) {
-			addError(ctx, `the promise of '${calleeName(node)}' is discarded, but the spawn at ${spawnAt} that the call starts still reads ${lent} after the call returns, so the promise has to be awaited before this scope changes or leaves it; bind it and await it`, node.location.line, node.location.column);
+			if (!toActor) addError(ctx, `the promise of '${calleeName(node)}' is discarded, but the spawn at ${spawnAt} that the call starts still reads ${lent} after the call returns, so the promise has to be awaited before this scope changes or leaves it; bind it and await it`, node.location.line, node.location.column);
 		} else if (!heldWhere(up, node) && !escapeReported(up, node)) {
-			addError(ctx, `the promise of '${calleeName(node)}' is kept where this scope's exit cannot join it, while the spawn at ${spawnAt} that the call starts reads ${lent}; bind it to a local with const or let, or await it where it is written`, node.location.line, node.location.column);
+			const reader = toActor ? `the actor it calls reads ${lent} until its reply` : `the spawn at ${spawnAt} that the call starts reads ${lent}`;
+			addError(ctx, `the promise of '${calleeName(node)}' is kept where this scope's exit cannot join it, while ${reader}; bind it to a local with const or let, or await it where it is written`, node.location.line, node.location.column);
 		}
 	}
 	const transparent = node.kind == NodeKind.HiddenStdConv || node.kind == NodeKind.HiddenSubConv;
