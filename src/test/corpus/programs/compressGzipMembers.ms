@@ -5,7 +5,7 @@
 //
 // @skip-js: std/compress has no JS surface
 // @xfail(raiser): std/compress resolves only its zip submodule on Raiser
-// @stdout: extra ok|all ok|plain ok|two ok first second|zeros ok|badcrc checksum|badsize length|badhcrc checksum|trunc truncated|garbage trailing|stream extra ok|stream all ok|stream two ok first second|stream badcrc checksum|stream trunc truncated|stream garbage trailing|zlib ok hello zlib|zlib badadler checksum
+// @stdout: extra ok|all ok|plain ok|two ok first second|zeros ok|badcrc checksum|badsize length|badhcrc checksum|trunc truncated|garbage trailing|stream extra ok|stream all ok|stream two ok first second|stream badcrc checksum|stream trunc truncated|stream cutbody truncated|stream garbage trailing|zlib ok hello zlib|zlib badadler checksum
 // @exit: 0
 
 import { Buffer } from "std/core/buffer";
@@ -26,6 +26,7 @@ blobs.set("badcrc", "1f8b0800000000000003cb48cdc9c95748afca2c50c84dcd4d4a2d2ad65
 blobs.set("badsize", "1f8b0800000000000003cb48cdc9c95748afca2c50c84dcd4d4a2d2ad651c8c010e30200df67002c05000000");
 blobs.set("badhcrc", "1f8b080a0000000000036f002334" + member);
 blobs.set("trunc", "1f8b0800000000000003cb48cdc9c95748afca2c50c84dcd4d4a2d2ad651c8c010e30200df6700");
+blobs.set("cutbody", "1f8b0800000000000003cb48cdc9c95748afca2c50c84dcd4d");
 blobs.set("garbage", "1f8b08000000000000" + "03" + member + "6a756e6b");
 
 function kindName(e: CompressError): string {
@@ -62,7 +63,7 @@ function streamed(name: string): string {
 	for (let j = 0; j < collected.length; j++) out[j] = collected[j] as uint8;
 	return show(Result.ok(out));
 }
-for (const name of ["extra", "all", "two", "badcrc", "trunc", "garbage"]) {
+for (const name of ["extra", "all", "two", "badcrc", "trunc", "cutbody", "garbage"]) {
 	lines.push("stream " + name + " " + streamed(name));
 }
 lines.push("zlib " + show(inflate(hex("789ccb48cdc9c957a8cac94c0200159503e6"))));
