@@ -3108,7 +3108,7 @@ function exactMemberSlot(target: Type, member: Type): int32 {
 			found = ti;
 		} else if ((member.kind == TypeKind.StringLiteral && child.kind == TypeKind.String)
 			|| sameType(brandArrayBase(member), child)
-			|| refUpcasts(member, child)) {
+			|| refUpcasts(member, child, target.kind == TypeKind.Union)) {
 			widened = widened == -1 ? ti : nearerBaseSlot(members, widened, ti);
 		}
 	}
@@ -3123,16 +3123,16 @@ function nearerBaseSlot(members: readonly Unowned<Type>[], held: int32, next: in
 		if (derivesFrom(members[next], members[held])) return next;
 		return derivesFrom(members[held], members[next]) ? held : -2;
 	}
-	if (!isObjectRef(members[held]) || !isObjectRef(members[next])) return -2;
+	if (!isConcreteObjectRef(members[held]) || !isConcreteObjectRef(members[next])) return -2;
 	return fieldCountOf(members[next]) > fieldCountOf(members[held]) ? next : held;
 }
 
-function refUpcasts(from: Type, to: Type): boolean {
+function refUpcasts(from: Type, to: Type, amongUnionMembers: boolean): boolean {
 	if (isClassRef(from) && isClassRef(to)) return derivesFrom(from, to);
-	return isObjectRef(from) && isObjectRef(to) && isAssignable(from, to);
+	return amongUnionMembers && isConcreteObjectRef(from) && isConcreteObjectRef(to) && isAssignable(from, to);
 }
 
-function isObjectRef(t: Type): boolean {
+function isConcreteObjectRef(t: Type): boolean {
 	if (t.kind != TypeKind.Ref || hasGenericParams(t)) return false;
 	const body = nominalBodyOf(t.typeReturn);
 	return body != null && body.kind == TypeKind.Struct;
