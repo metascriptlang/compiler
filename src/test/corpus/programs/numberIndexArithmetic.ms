@@ -1,5 +1,7 @@
 // @stdout: read=dcc sum=60 xs=a,b,c,z ys=10,25,130,41 f32=c int=c
-// An index that is a number computed at run time picks the element its value names, read and written.
+// @stdout: steps=12,25,130,39
+// An index that is a number computed at run time picks the element its value names, read and written; a step through
+// a constant index, number or int64, reads and stores the one element it names.
 
 function bump(ref slot: int32): void { slot += 100; }
 
@@ -23,5 +25,12 @@ function run(): void {
 	const i: int32 = 1;
 	const fromInt = xs[i + 1];
 	console.log(`read=${read} sum=${sum} xs=${xs.join(",")} ys=${ys.join(",")} f32=${fromF32} int=${fromInt}`);
+	const at: number = 0;
+	const last: int64 = 3;
+	ys[at] += 1;
+	ys[at]++;
+	ys[last] -= 1;
+	ys[last]--;
+	console.log(`steps=${ys.join(",")}`);
 }
 run();
