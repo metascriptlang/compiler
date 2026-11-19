@@ -1324,12 +1324,15 @@ static inline void msMsgCompleteVoid(void* fut) {
     msMsgReplyDispatch(fut);
 }
 
+/* The shell forgets the reply before it is published: a completed reply is its caller's, who
+ * may free it at once, so the stopped lane of msActorResumeFromFut must not find it. */
 #define MS_DEFINE_SUSPEND_REPLY(name, valueType) \
 static inline void name##_resume(void* raw, ...) { \
     typedef struct { msFutureBase base; valueType value; } layout; \
     msActor* a = (msActor*)raw; \
     layout* src = (layout*)atomic_load_explicit(&a->suspendedFut, memory_order_acquire); \
     layout* dst = (layout*)a->suspendedReplyFut; \
+    a->suspendedReplyFut = NULL; \
     if (dst != NULL && !atomic_load_explicit(&dst->base.finished, memory_order_acquire)) { \
         if (src->base.failed) { \
             dst->base.error = src->base.error; \
