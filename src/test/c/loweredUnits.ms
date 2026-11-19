@@ -233,3 +233,22 @@ console.log(area(a), area(b));
 `]], "12 12\n");
 	assert moved == "", moved;
 }
+
+test "an actor class built in an importer is the same from loaded units" {
+	const moved = same("actor", [
+		["keeper.ms", `export actor Keeper {
+	last: string = "";
+	put(name: string): void { this.last = name; }
+	get(): string { return this.last; }
+}
+`],
+		["main.ms", `import { Keeper } from "./keeper";
+async function main(): Promise<void> {
+	const k = new Keeper();
+	k.put("x");
+	console.log(await k.get());
+}
+await main();
+`]], "x\n");
+	assert moved == "", moved;
+}
