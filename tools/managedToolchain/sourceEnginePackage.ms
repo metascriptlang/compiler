@@ -72,21 +72,13 @@ export function engineHostKey(os: string, cpu: string): Result<string, string> {
 	return Result.ok(machine + "-" + system);
 }
 
-// macOS builds link sanitizers from the engine (always shared, so each has its dylib); Linux
-// builds take them from the runtime's glibc 2.31 sysroot, and these per-target copies would win.
-// On ELF a sanitized link without the archive's .syms exports every symbol.
+// A target's builtins and static sanitizer runtimes come from its overlay, on every host. What an
+// overlay cannot hold stays with the engine: the macOS sanitizer dylibs, built for the host alone.
 export function resourceLibraries(host: string, major: string): string[] {
-	if (host.endsWith("-windows")) { return []; }
-	if (host.endsWith("-macos")) {
-		const darwin = "lib/clang/" + major + "/lib/darwin/libclang_rt.";
-		return ["osx.a", "ubsan_minimal_osx_dynamic.dylib", "ubsan_osx_dynamic.dylib",
-			"asan_osx_dynamic.dylib", "tsan_osx_dynamic.dylib"].map(
-			(name: string): string => darwin + name);
-	}
-	const triple = "lib/clang/" + major + "/lib/" + host.slice(0, host.indexOf("-")) +
-		"-unknown-linux-gnu/libclang_rt.";
-	return ["builtins.a", "ubsan_minimal.a", "ubsan_minimal.a.syms"].map(
-		(name: string): string => triple + name);
+	if (!host.endsWith("-macos")) { return []; }
+	const darwin = "lib/clang/" + major + "/lib/darwin/libclang_rt.";
+	return ["ubsan_osx_dynamic.dylib", "asan_osx_dynamic.dylib", "tsan_osx_dynamic.dylib"].map(
+		(name: string): string => darwin + name);
 }
 
 export function requiredResources(host: string, major: string): string[] {

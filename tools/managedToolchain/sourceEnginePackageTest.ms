@@ -38,15 +38,14 @@ function pureCases(): void {
 	expectRefusal(engineHostKey("linux", "riscv64"), "no source engine packaging",
 		"an unknown machine");
 	const darwin = requiredResources("aarch64-macos", "23").join(" ");
-	expect(darwin.contains("lib/clang/23/lib/darwin/libclang_rt.osx.a") &&
-		darwin.contains("libclang_rt.ubsan_minimal_osx_dynamic.dylib") &&
-		darwin.contains("libclang_rt.tsan_osx_dynamic.dylib"),
-		"darwin needs the builtins and the shared sanitizers");
-	const elf = requiredResources("x86_64-linux", "23").join(" ");
-	expect(elf.contains("lib/clang/23/lib/x86_64-unknown-linux-gnu/libclang_rt.builtins.a") &&
-		elf.contains("x86_64-unknown-linux-gnu/libclang_rt.ubsan_minimal.a.syms"),
-		"Linux needs the per-target builtins and the minimal UBSan dynamic list");
-	expect(!elf.contains("asan"), "Linux sanitizers come from the runtime");
+	expect(darwin.contains("lib/clang/23/lib/darwin/libclang_rt.asan_osx_dynamic.dylib") &&
+		darwin.contains("libclang_rt.ubsan_osx_dynamic.dylib") &&
+		darwin.contains("libclang_rt.tsan_osx_dynamic.dylib") &&
+		!darwin.contains("libclang_rt.osx.a") && !darwin.contains("ubsan_minimal"),
+		"a macOS engine keeps the sanitizer dylibs built for its host; the builtins and the " +
+		"minimal UBSan come from the macOS overlay");
+	expect(requiredResources("x86_64-linux", "23").join(" ") == "lib/clang/23/include/stddef.h",
+		"a Linux engine ships no runtime library: the glibc and musl overlays carry theirs");
 	expect(requiredTools("x86_64-linux").includes("ld.lld") &&
 		requiredTools("aarch64-macos").includes("ld64.lld"), "each host's linker");
 	const tree = llvmTreeVersion("if(1)\n  set(LLVM_VERSION_MAJOR 23)\nendif()\n" +
@@ -66,6 +65,8 @@ function written(path: string, text: string): void {
 	}
 }
 
+const TARGET_LIBRARY = "lib/clang/1/lib/x86_64-unknown-linux-gnu/libclang_rt.builtins.a";
+
 function fixture(dir: string, host: string, aliasTarget: string): string[] {
 	const install = join(dir, "install");
 	const source = join(dir, "llvm-project-1.2.3.src");
@@ -81,8 +82,7 @@ function fixture(dir: string, host: string, aliasTarget: string): string[] {
 		if (!symlink(aliasTarget, join(install, "bin/" + tool)).ok) { throw new Error("symlink"); }
 	}
 	for (const rel of requiredResources(host, "1")) { written(join(install, rel), rel); }
-	const libraries = requiredResources(host, "1")[1];
-	written(join(install, libraries.slice(0, libraries.lastIndexOf("/")) + "/libclang_rt.lsan.a"), "lsan");
+	written(join(install, TARGET_LIBRARY), "a target's builtins");
 	written(join(install, "PROVENANCE.json"), "{\"cacheFile\": \"llvmEngine.cmake\", " +
 		"\"cacheSha256\": \"" + "a".repeat(64) + "\", \"llvmVersion\": \"1.2.3\", " +
 		"\"sourceEdits\": [], \"sourceSha256\": \"" + "b".repeat(64) + "\", " +
@@ -112,10 +112,10 @@ function packagingCases(dir: string, host: string): void {
 	expect(copy.ok && copy.value, "a tool installed as a copy of another is stored once");
 	const text = samePhysicalFile(join(output, "bin/llvm"), join(output, "bin/llvm.txt"));
 	expect(text.ok && !text.value, "a file that is not executable never shares a tool's mode");
-	const shipped = requiredResources(host, "1")[1];
-	expect(isFile(join(output, shipped)) && !exists(join(output,
-		shipped.slice(0, shipped.lastIndexOf("/")) + "/libclang_rt.lsan.a")),
-		"only the host's resource libraries ship");
+	let shipped = true;
+	for (const rel of requiredResources(host, "1")) { shipped = shipped && isFile(join(output, rel)); }
+	expect(shipped && !exists(join(output, TARGET_LIBRARY)),
+		"the engine ships its headers and no target's runtime library");
 	expectRefusal(packageSourceEngine(install, source, output), "exists",
 		"an existing output is never replaced");
 	const [strayInstall, straySource] = fixture(join(dir, "stray"), host, "../outside");
@@ -128,10 +128,10 @@ function packagingCases(dir: string, host: string): void {
 	expectRefusal(packageSourceEngine(oldInstall, oldSource, join(dir, "oldEngine")),
 		"source tree is LLVM 1.2.4", "a source tree of another release");
 	const [bareInstall, bareSource] = fixture(join(dir, "bare"), host, "llvm");
-	const missing = requiredResources(host, "1")[1];
+	const missing = requiredResources(host, "1")[0];
 	if (!removeAll(join(bareInstall, missing)).ok) { throw new Error("remove"); }
 	expectRefusal(packageSourceEngine(bareInstall, bareSource, join(dir, "bareEngine")),
-		"install lacks " + missing, "an install without the host's compiler-rt");
+		"install lacks " + missing, "an install without the compiler's own headers");
 }
 
 function run(): void {
