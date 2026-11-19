@@ -21,6 +21,7 @@ import { scanJsCells } from "../transform/lowering/jsVarParamLower";
 import { analyzeProgram } from "../analyzer/index";
 import { enterLowerReads, leaveLowerReads, lowerDigest, lowerTreeDigest, lowerReadsOn, noteForeignSinkFormals, noteMacroBodies, recordLowerOracle, recordLowerRead } from "./transam/lowerReads";
 import { inferSinkParams } from "../analyzer/sinkInference";
+import { LoweredHomes, loweredRoundTripOn, loweredRoundTripLine, stageLowered, readStagedLowered } from "./transam/lowered";
 import { WriteSummaries, contractClaims, createRoutineDecls, createWriteSummaries, noteProgramEdgeReads, noteUnitDecls, restoreContracts, reuseClones } from "../analyzer/writeEffects";
 import { monomorphizeProgram } from "../monomorphize/collect";
 import { generateJS, generateJSBundleModule, generateJSModule, hasTopLevelAwait, bundleModuleEvaluator, JsModuleResult } from "../codegen/js/jsgen";
@@ -4369,12 +4370,15 @@ resetLiftedOps();
 		inferSinkParams(trees, staged.map((st: { at: int32, job: A2Job, tree: Node }): TransformContext => st.job.nativeCtx!));
 		noteProgramEdgeReads(writeTables, trees);
 	}
+	const loweredHomes = loweredRoundTripOn() ? new LoweredHomes() : null;
 	for (const st of staged) {
 		const cm = checkedMods[st.at];
 		const modPath = cm.modPath;
 		const job = st.job;
 		const modT0 = performance.now();
-		const nativeLowered = analyzeModuleA2(st.tree, cm.ctx, job);
+		const analyzedTree = analyzeModuleA2(st.tree, cm.ctx, job);
+		const nativeLowered = analyzedTree;
+		if (loweredHomes != null) stageLowered(modPath, analyzedTree, cm.ctx, loweredHomes);
 		if (lowerReadsOn()) recordLowerOracle(modPath, cm.source, closureSourceText(graph, job.opClosure), loweredConfigText(opts), oracleInstances(session, instancesByOwner.get(modPath)), entryPath, nativeLowered);
 		if (session.keep) {
 			dbStoreLowered(session.check.db!, modPath, nativeLowered);
@@ -4394,6 +4398,7 @@ resetLiftedOps();
 		}
 		loweredByPath.set(modPath, nativeLowered);
 	}
+	if (loweredHomes != null) readStagedLowered(loweredHomes, loweredByPath);
 	for (const cm of checkedMods) {
 		const ctx = cm.ctx;
 		const modPath = cm.modPath;
@@ -4430,6 +4435,7 @@ resetLiftedOps();
 
 	}
 
+	if (opts.showTime && loweredHomes != null) console.log(`    ${loweredRoundTripLine(loweredHomes)}`);
 	if (opts.showTime) printTiming("phase A (parse+check+transform)", tA);
 	flowStop("phase.A", fA);
 	if (opts.showTime) {
