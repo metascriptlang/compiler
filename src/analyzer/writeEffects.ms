@@ -1641,6 +1641,10 @@ export function readsUnownedEdge(n: Node | null): boolean {
 	return n != null && n.kind == NodeKind.CallExpr && (isRuntimeProcSym(n.resolvedSym, "msUnownedPeek") || isRuntimeProcSym(n.resolvedSym, "msUnownedPeekRo"));
 }
 
+export function storesUnownedEdge(n: Node | null): boolean {
+	return n != null && n.kind == NodeKind.CallExpr && UNOWNED_EDGE_STORES.some((name: string): boolean => isRuntimeProcSym(n.resolvedSym, name));
+}
+
 export function holdsUnownedRead(n: Node | null): boolean {
 	if (n == null || isRoutineNode(n)) return false;
 	if (readsUnownedEdge(n)) return true;
@@ -1692,7 +1696,7 @@ export function releasesAnything(w: WriteEffects, site: Node, held: Type | null,
 		}
 		return partsMayRelease(w, callWriteParts(w, site, defs), held);
 	}
-	if (site.kind != NodeKind.CallExpr || readsUnownedEdge(site) || UNOWNED_EDGE_STORES.some((name: string): boolean => isRuntimeProcSym(site.resolvedSym, name))) return false;
+	if (site.kind != NodeKind.CallExpr || readsUnownedEdge(site) || storesUnownedEdge(site)) return false;
 	return takesOwnerOrAddress(w, site, held) || partsMayRelease(w, callWriteParts(w, site, defs), held);
 }
 

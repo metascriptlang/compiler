@@ -199,6 +199,21 @@ test "a push into an array of Cursor elements hands over nothing an Unowned view
 	assert bodyOf(owners, "g").contains("msIncref"), bodyOf(owners, "g");
 }
 
+test "an Unowned read stored into another Unowned slot stays a view: the store counts on the second count" {
+	const head = "class T { id: int32 = 4; at: Unowned<T> | null = null; }\nclass R { items: T[] = []; }\nfunction drop(r: R): int32 { r.items = []; return 0; }\n";
+	const tail = "const t = new T();\nconst flat: Unowned<T>[] = [t, t];\nconst r = new R();\nr.items.push(t);\nconsole.log(f(flat, t, r));\n";
+	const pushed = emitted(head + "function f(flat: readonly Unowned<T>[], h: T, r: R): int32 { const seen: Unowned<T>[] = []; for (const k of flat) { let dup = false; for (const u of seen) { if (u == k) dup = true; } if (!dup) seen.push(k); } return seen.length; }\n" + tail);
+	assert !bodyOf(pushed, "f").contains("msIncref"), bodyOf(pushed, "f");
+	const field = emitted(head + "function f(flat: readonly Unowned<T>[], h: T, r: R): int32 { let n = 0; for (const k of flat) { h.at = k; n += k.id; } return n; }\n" + tail);
+	assert !bodyOf(field, "f").contains("msIncref"), bodyOf(field, "f");
+	const local = emitted(head + "function f(flat: readonly Unowned<T>[], h: T, r: R): int32 { const seen: Unowned<T>[] = []; const k = h.at; if (k != null) seen.push(k); return seen.length; }\n" + tail);
+	assert !bodyOf(local, "f").contains("msIncref"), bodyOf(local, "f");
+	const owner = emitted(head + "function f(flat: readonly Unowned<T>[], h: T, r: R): int32 { for (const k of flat) { if (r.items.length < 4) r.items.push(k); } return r.items.length; }\n" + tail);
+	assert bodyOf(owner, "f").contains("msIncref"), bodyOf(owner, "f");
+	const released = emitted(head + "function f(flat: readonly Unowned<T>[], h: T, r: R): int32 { let n = 0; for (const k of flat) { h.at = k; drop(r); n += k.id; } return n; }\n" + tail);
+	assert bodyOf(released, "f").contains("msIncref"), bodyOf(released, "f");
+}
+
 test "a view a routine returns through an Unowned edge stays uncounted until a call can release its type" {
 	const head = VIEWS_HEAD + "class L { names: string[] = []; }\nconst log = new L();\nfunction atOf(h: H): Readonly<T> | null { return h.at; }\nfunction note(l: L, s: string): int32 { l.names.push(s); l.names = []; return 0; }\n";
 	const unrelated = emitted(head + "function f(h: H, r: R): int32 { const p = atOf(h); note(log, \"x\"); return p != null ? p.id : 0; }\n" + VIEWS_TAIL);
