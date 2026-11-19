@@ -938,7 +938,13 @@ function concurrentArtifactBuilds(
 	try {
 		for (const work of works) {
 			artifactWriterEnv(work, cache, true);
-			const started = spawnChild(MSC, args, { cwd: work, mergeStderr: true });
+			let childArgs = args;
+			if (SEGMENTS_TARGET != "js" && children.length == 1) {
+				childArgs = [...args, "--emit-jobs=2"];
+			}
+			const started = spawnChild(MSC, childArgs, {
+				cwd: work, mergeStderr: true,
+			});
 			if (!started.ok) {
 				reasons.push(`cannot start artifact writer: ${started.error.message}`);
 				return results;
@@ -1026,12 +1032,31 @@ function runArtifactWritersCheck(): string[] {
 		const cold = execFileResult(MSC, args, coldWork);
 		put(`${coldWork}/build.log`, both(cold));
 		if (!succeeded(cold)) return [segmentFailure("cold", cold, cold)];
+		const coldTwoWork = `${dir}/cold2`;
+		const twoArgs = [...args, "--emit-jobs=2"];
+		let coldTwo = cold;
+		if (SEGMENTS_TARGET != "js") {
+			ensureDir(coldTwoWork);
+			artifactWriterEnv(coldTwoWork, cache, false);
+			coldTwo = execFileResult(MSC, twoArgs, coldTwoWork);
+			put(`${coldTwoWork}/build.log`, both(coldTwo));
+			if (!succeeded(coldTwo)) {
+				return [segmentFailure("cold2", coldTwo, coldTwo)];
+			}
+		}
 		const writers = concurrentArtifactBuilds(args, works, cache, reasons);
 		if (writers.length != 2) return reasons;
 		for (let i = 0; i < writers.length; i += 1) {
+			const two = SEGMENTS_TARGET != "js" && i == 1;
 			artifactWriterDifferences(
-				`writer ${i}`, works[i], writers[i], coldWork, cold, reasons,
+				`writer ${i}`, works[i], writers[i],
+				two ? coldTwoWork : coldWork, two ? coldTwo : cold, reasons,
 			);
+			if (SEGMENTS_TARGET != "js" &&
+				!lineWith(both(writers[i]), "emit workers=")
+					.startsWith(`emit workers=${i + 1} `)) {
+				reasons.push(`writer ${i}: emitter width not observed`);
+			}
 		}
 		if (stdUnitFiles(cache).length != 1) {
 			reasons.push("writers did not share exactly one std-unit key");
@@ -1049,6 +1074,26 @@ function runArtifactWritersCheck(): string[] {
 			segmentCount(log, "written") != 0 ||
 			!lineWith(log, "stdUnit:").contains("state=hit")) {
 			reasons.push(`reader did not validate/reuse all artifacts:\n${log}`);
+		}
+		if (SEGMENTS_TARGET != "js") {
+			const readerTwoWork = `${dir}/reader2`;
+			ensureDir(readerTwoWork);
+			artifactWriterEnv(readerTwoWork, cache, true);
+			const readerTwo = execFileResult(MSC, twoArgs, readerTwoWork);
+			artifactWriterDifferences(
+				"reader2", readerTwoWork, readerTwo,
+				coldTwoWork, coldTwo, reasons,
+			);
+			const twoLog = both(readerTwo);
+			if (segmentCount(twoLog, "restored") != 2 ||
+				segmentCount(twoLog, "written") != 0 ||
+				!lineWith(twoLog, "stdUnit:").contains("state=hit")) {
+				reasons.push(`reader2 did not reuse all artifacts:\n${twoLog}`);
+			}
+			if (!lineWith(log, "emit workers=").startsWith("emit workers=1 ") ||
+				!lineWith(twoLog, "emit workers=").startsWith("emit workers=2 ")) {
+				reasons.push("reader emitter widths not observed");
+			}
 		}
 		if (SEGMENTS_TARGET == "js") {
 			const ran = execFileResult("node", ["out/debug/app.js"], readerWork);
