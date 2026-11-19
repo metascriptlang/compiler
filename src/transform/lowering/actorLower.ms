@@ -29,7 +29,7 @@ import {
 	makeFnDecl, makeLocalDecl, addGeneratedFn, generatedFnCount, makeMoveExpr, makeDefaultValue, makeAssign,
 } from "../util";
 import { voidType, noneType, createFunction, createPromise, createSink, createRef, createStruct, createPtr, createPrimitive, freshPrimitive, copyTypeShallow, unwrapRefNullUnion, getSysType, isStructType, isAtomicRef, instantiateGenericBody, typeDisplayName } from "../../checker/types";
-import { genericParamsOf, literalBase, setRepr } from "../../checker/types";
+import { genericParamsOf, literalBase, setRepr, isReadonlyView } from "../../checker/types";
 import { ctorRoutineFor } from "../../checker/ctorRoutine";
 import { peelHidden } from "../../checker/sendable";
 
@@ -222,6 +222,18 @@ function buildSendProxy(kind: number, params: Symbol[], paramTypes: readonly Uno
 
 // ===== Build proxy body for a T-returning method (call semantics) =====
 
+const LENT_CYCLIC = 1;
+const LENT_READONLY = 2;
+
+function lentReturnOp(t: Type | null, ctx: TransformContext): int32 {
+	if (t == null) return -1;
+	const inner = t.kind == TypeKind.Union ? unwrapRefNullUnion(t) : t;
+	if (inner == null || inner.kind != TypeKind.Ref || isAtomicRef(inner)) return -1;
+	if (inner.sym != null && inner.sym.symbolKind == SymbolKind.Actor) return -1;
+	const cyclic = canFormAcycle(t, ctx.cyclicCache, ctx.acyclicCache) ? LENT_CYCLIC : 0;
+	return cyclic + (isReadonlyView(t) || isReadonlyView(inner) ? LENT_READONLY : 0);
+}
+
 function buildCallProxy(kind: number, params: Symbol[], paramTypes: readonly Unowned<Type>[], retType: Type, dropSym: Symbol, ctx: TransformContext, loc: SourceLocation): Node {
 	const futSym = freshTempSym(ctx, "afut", VOID_PTR);
 	const msgSym = freshTempSym(ctx, "amsg", VOID_PTR);
@@ -254,6 +266,13 @@ function buildCallProxy(kind: number, params: Symbol[], paramTypes: readonly Uno
 	msgDecl.nodeType = VOID_PTR;
 	const stmts: Node[] = [futDecl, msgDecl];
 	packArgsIntoMsg(stmts, msgSym, params, paramTypes, loc);
+	for (let ai = 1; ai < params.length; ai += 1) {
+		const op = ai < paramTypes.length ? lentReturnOp(paramTypes[ai], ctx) : -1;
+		if (op < 0) continue;
+		const handedOver = makeMoveExpr(makeTypedIdentResolved(params[ai], paramTypes[ai], loc), loc);
+		handedOver.nodeType = paramTypes[ai];
+		stmts.push(makeExprStmt(makeCall(runtimeRef("msFutureKeepLent", loc), [makeIdentResolved(futSym, loc), handedOver, makeNumber(op, loc)], loc), loc));
+	}
 	const actorPtr2 = makeCall(runtimeRef("msActorFromPid", loc), [makeTypedIdentResolved(params[0], null, loc)], loc);
 	const sendCall = makeCall(runtimeRef("msActorSendOrDrop", loc), [actorPtr2, makeIdentResolved(msgSym, loc), makeIdentResolved(dropSym, loc)], loc);
 	stmts.push(makeExprStmt(sendCall, loc));
@@ -637,7 +656,8 @@ function emitActorMethods(d: ActorDeclData, name: string, methods: Node[], lower
 			for (let pi = 0; pi < methodParamTypes.length; pi += 1) {
 				const mk = pi >= 1 ? paramMsgKind(methodParamTypes, pi) : "ptr";
 				const boxedIntoMsg = (mk == "array" || mk == "struct") && methodParamTypes[pi].kind != TypeKind.Sink;
-				proxyParamTypes.push(boxedIntoMsg ? createSink(methodParamTypes[pi]) : methodParamTypes[pi]);
+				const keptByReply = !isVoid && pi >= 1 && lentReturnOp(methodParamTypes[pi], ctx) >= 0;
+				proxyParamTypes.push(boxedIntoMsg || keptByReply ? createSink(methodParamTypes[pi]) : methodParamTypes[pi]);
 			}
 			// Proxy returns the reply Promise<T>, not T directly. The user-visible
 			// type at the call site MUST be Promise<T> so:

@@ -154,6 +154,7 @@ void* msActorStampEnvRelease(void* env) {
 }
 
 static void msFutureSettleOnActor(void* fut) {
+    msFutureEndLend((msFutureBase*)fut);
     msFutureFireCallbacks((msFutureBase*)fut);
     msFutureDrcDestroy(fut);
 }

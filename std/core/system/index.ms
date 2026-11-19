@@ -1424,6 +1424,9 @@ extern function msFutureDropUnread(sink fp: Ptr<void>, drop: () => void): Ptr<vo
 extern function msActorLendFuture(sink fp: Ptr<void>): Ptr<void>;
 
 @compilerFunc
+extern function msFutureKeepLent(fp: Ptr<void>, sink lent: Ptr<void>, op: int32): void;
+
+@compilerFunc
 extern function msFutureTakeRaw(fp: Ptr<void>): Ptr<void>;
 
 @compilerFunc

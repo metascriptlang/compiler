@@ -481,6 +481,7 @@ static void msIocpDispatchMsg(msCompletionMsg* msg) {
 		if (msg->value != NULL) msFutureDrcDestroy(msg->value);
 	} else if (msg->kind == -1 || msg->kind == 0) {
 		if (msg->fut != NULL) {
+			msFutureEndLend((msFutureBase*)msg->fut);
 			msFutureFireCallbacks((msFutureBase*)msg->fut);
 			msFutureDrcDestroy(msg->fut);
 		}
@@ -764,6 +765,7 @@ static bool msChannelDrain(msLoopChannel* c) {
              * msFutureFail here would hit its finished-guard and strand async
              * steppers awaiting a failed spawn (I15). Every isFail producer MUST
              * pre-set failed/error/finished before pushing. */
+            msFutureEndLend((msFutureBase*)fut);
             msFutureFireCallbacks((msFutureBase*)fut);
             msFutureDrcDestroy(fut);  /* release the queue's in-flight ref (paired with push incref) */
         }
@@ -1256,6 +1258,12 @@ static void msExitUnsettledAwait(void) {
 	exit(13);
 }
 
+/* A blocked caller that owns the reply ends the lend where it resumes, as the drain does for
+ * a caller that waits by callback. */
+static inline void msWaitEndsLend(msFutureBase* fut) {
+	if (fut->lent != NULL && !fut->actorOwned && fut->completionQueue == msLoopCompletionQueue()) msFutureReturnLent(fut);
+}
+
 void* msWaitFor(void* fp) {
 	msFutureBase* fut = (msFutureBase*)fp;
 	bool worker = msIsWorkerWait();
@@ -1277,6 +1285,7 @@ void* msWaitFor(void* fp) {
 	}
 	if (spare) msPoolCompensateEnd();
 	if (dec) msPoolBusyInc();  /* back to own work */
+	msWaitEndsLend(fut);
 	if (!worker) msResumeBehindQueuedCallbacks(fp);
 	return msFutureRead(fp);
 }
@@ -1310,6 +1319,7 @@ void msWaitForReady(void* fp) {
 	}
 	if (spare) msPoolCompensateEnd();
 	if (dec) msPoolBusyInc();  /* back to own work */
+	msWaitEndsLend(fut);
 	if (!worker) msResumeBehindQueuedCallbacks(fp);
 }
 

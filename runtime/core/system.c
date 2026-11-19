@@ -338,6 +338,22 @@ void msFutureDropError(msFutureBase* f) {
 	msDecrefAny(err);
 }
 
+void msFutureReturnLent(msFutureBase* f) {
+	msFutureLent* l = f->lent;
+	f->lent = NULL;
+	while (l != NULL) {
+		msFutureLent* next = l->next;
+		switch (l->op) {
+			case 0: msDecref(l->ref); break;
+			case MS_LENT_CYCLIC: msDecrefCyclic(l->ref); break;
+			case MS_LENT_READONLY: msDecrefRo(l->ref); break;
+			default: msDecrefCyclicRo(l->ref); break;
+		}
+		msMemFree(l);
+		l = next;
+	}
+}
+
 void (*msFatalTrap)(void) = NULL;
 
 _Noreturn void msRaiseOutOfMemory(void) {

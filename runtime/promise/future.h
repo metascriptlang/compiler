@@ -222,6 +222,7 @@ typedef struct msFutureBase {
 	 * while the dispatcher fires callbacks on the main thread. */
 	_Atomic(bool) errorObserved;
 	_Atomic(msFutureEdge*) edge;
+	struct msFutureLent* lent;
 } msFutureBase;
 
 /* Verify: finished is the first field. awaitGroup.c uses msFutureBaseMinimal
@@ -324,6 +325,24 @@ static inline void* msFutureCreate(void) {
 
 void msFutureDropError(msFutureBase* f);
 
+/* What a CALL lends, counted by its caller into the reply future (ULTRALOCK V6). A published
+ * reply future is destroyed through its own completion queue or its actor's job, so the counts
+ * are returned on the caller's side and after the reply. */
+typedef struct msFutureLent { struct msFutureLent* next; void* ref; int32_t op; } msFutureLent;
+enum { MS_LENT_CYCLIC = 1, MS_LENT_READONLY = 2 };
+static inline void msFutureKeepLent(void* fp, void* ref, int32_t op) {
+	if (ref == NULL) return;
+	msFutureLent* l = (msFutureLent*)msMemAlloc(sizeof(msFutureLent));
+	l->ref = ref;
+	l->op = op;
+	l->next = ((msFutureBase*)fp)->lent;
+	((msFutureBase*)fp)->lent = l;
+}
+void msFutureReturnLent(msFutureBase* f);
+static inline void msFutureEndLend(msFutureBase* f) {
+	if (__builtin_expect(f->lent != NULL, 0)) msFutureReturnLent(f);
+}
+
 /* Destroy future — clean up value (if destructor set), callbacks, free via ARC header.
  * Works generically on any future type via msFutureBase* cast.
  * valueDestructor is set by combinators (Promise.all) to free the values array. */
@@ -337,6 +356,7 @@ static inline void msFutureDestroyInner(void* fp) {
 		if (val != NULL) f->valueDestructor(val);
 	}
 	if (f->valueDrop != NULL) f->valueDrop(fp);
+	msFutureReturnLent(f);
 	msFutureDropError(f);
 	msFutureCb* cb = f->callbacks;
 	msActorJobsForget(cb);
