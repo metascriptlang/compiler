@@ -2,8 +2,9 @@
 // header, so its arrays are read through a local Span. Admitting any other node kind here breaks
 // that rule: a header change inside the loop would go unseen. The calls admitted are an integer check
 // (it reads and writes scalars or an element, and raises), and one to a routine of this module, named or
-// bound to a const, whose body keeps the same rule with no array of its own. A checked build caches
-// only a loop that stores an element: a read-only loop gains nothing, and its reduction is blockReduce's.
+// bound to a const, whose body keeps the same rule with no array of its own. A checked build caches, and
+// drops the length guard of, only a loop that stores an element: a read-only loop gains nothing, and its
+// reduction is blockReduce's, which reads the guard.
 
 import { Node, NodeKind, DeclKind, Symbol, SymbolKind, SymbolFlag, Type, TypeKind, ProgramData, BlockStmtData, HiddenDerefData, HiddenStdConvData, VariableDeclData, BinaryExprData, UnaryExprData, UpdateExprData, ArrayAccessData, MemberExprData, WhileStmtData, CallExprData, FunctionDeclData, ReturnStmtData } from "../../ast/node";
 import { isRoutineNode } from "../../ast/shape";
@@ -39,7 +40,7 @@ export function lowerLoopSpans(program: Node, ctx: TransformContext): Node {
 	if (ctx.jsBackend || ctx.raiserBackend) return program;
 	const st: LoopCache = { ctx, bound: createSymSet(), cached: [], closures: new HashMap<Symbol, Symbol>(), routines: new HashMap<Symbol, Node>(), visiting: new HashSet<Symbol>() };
 	collectCallees(program, st);
-	if (!ctx.boundChecks) dropProvenLengthGuards(program, st);
+	dropProvenLengthGuards(program, st);
 	scan(program, st);
 	return program;
 }
@@ -86,6 +87,7 @@ function dropProvenLengthGuards(n: Node, st: LoopCache): void {
 	const body = d.whileBody.data as BlockStmtData;
 	const last = body.statements.length - 1;
 	if (last < 0 || !isArrayLengthGuard(body.statements[last])) return;
+	if (st.ctx.boundChecks && !storesElement(n)) return;
 	st.cached = [];
 	let stable = isHeaderStable(d.whileCondition, st);
 	for (let i = 0; stable && i < last; i++) stable = isHeaderStable(body.statements[i], st);
