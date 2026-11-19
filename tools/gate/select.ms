@@ -64,7 +64,7 @@ const RULES: Rule[] = [
 	rule("guard", ["/src/test/guard/", "/src/compiler/meta/", "/std/meta/", "/src/checker/bindNames.ms"]),
 	rule("corpus,san", ["/src/test/corpus/"]),
 	rule("san,guard", ["/src/analyzer/", "/runtime/drc.*", "/runtime/drc.*/", "/runtime/{arena,manual}.h*", "/runtime/{arena,manual}.h*/", "/runtime/{promise,actor}/", "/src/transform/lowering/{destructorLifting,deferLower,ctorLower}.ms"]),
-	rule("fmt", ["/src/compiler/fmt/", "/src/{parser,lexer}/", "/src/test/fmt/", "/std/meta/"]),
+	rule("fmt", ["/src/compiler/fmt/", "/src/{parser,lexer}/", "/src/test/fmt/", "/std/meta/", "/{src,std}/**/*.ms"]),
 	rule("cache", ["/src/compiler/{cache,cc,compile,toolchain}.ms", "/src/test/cache/"]),
 	rule("boundary", ["/src/compiler/{buildConfig,cache,cc,commands,compile,defines,options,toolchain}.ms", "/src/compiler/meta/{hostTable,typeQuery}.ms", "/src/compiler/package/", "/src/index.ms", "/src/test/nativeBuildBoundary.ms", "/{runtime,vendor}/", "/std/{fs,process}/"]),
 ];
@@ -228,11 +228,11 @@ test "a document reaches no lane and a compiler file gets the floor and its rule
 	assert routeOf("docs/PACKAGE.md").length == 0;
 	assert routeOf("src/checker/README.md").length == 0;
 	assert routeOf("LICENSE-MIT").length == 0;
-	assert routeOf("src/checker/flow.ms").join(",") == "build,suite,lsp,tests,corpus,solana";
+	assert routeOf("src/checker/flow.ms").join(",") == "build,suite,lsp,tests,corpus,solana,fmt";
 	assert routeOf("tools/gate.sh").join(",") == "tools";
 	assert routeOf("tools/gate/select.ms").join(",") == "tools,build";
 	assert routeOf("runtime/drc.h").join(",") == "build,suite,hcr,tests,corpus,san,guard,boundary";
-	assert routeOf("src/test/c/solanaLayout.ms").join(",") == "build,suite,tests,solana";
+	assert routeOf("src/test/c/solanaLayout.ms").join(",") == "build,suite,tests,solana,fmt";
 }
 
 test "a land gate keeps the core lanes and names the ones left to the full gate" {
@@ -242,6 +242,7 @@ test "a land gate keeps the core lanes and names the ones left to the full gate"
 		"gate: suite <- src/compiler/cache.ms",
 		"gate: hcr <- src/compiler/cache.ms",
 		"gate: tests <- src/compiler/cache.ms",
+		"gate: fmt <- src/compiler/cache.ms",
 		"gate: build runs the emit rc scan <- src/compiler/cache.ms",
 	].join("|");
 }
@@ -251,6 +252,7 @@ test "corpus and san run in a land gate only for a program the change touches or
 	assert linesOf(["src/test/corpus/programs/alpha/main.ms"], ask(), programs) == [
 		"gate: build <- src/test/corpus/programs/alpha/main.ms",
 		"gate: suite <- src/test/corpus/programs/alpha/main.ms",
+		"gate: fmt <- src/test/corpus/programs/alpha/main.ms",
 		"gate: corpus <- src/test/corpus/programs/alpha/main.ms",
 		"gate: san <- src/test/corpus/programs/alpha/main.ms",
 		"gate: corpus and san narrowed to the corpus programs the change adds or edits and those --programs names: alpha",
@@ -273,6 +275,7 @@ test "--with adds a lane the owner names, and corpus named there runs whole" {
 		"gate: suite <- src/compiler/cache.ms",
 		"gate: hcr <- src/compiler/cache.ms",
 		"gate: tests <- src/compiler/cache.ms",
+		"gate: fmt <- src/compiler/cache.ms",
 		"gate: corpus <- src/compiler/cache.ms, --with (the owner pays for it)",
 		"gate: no narrowing for corpus (the full gate runs them whole)",
 		"gate: build runs the emit rc scan <- src/compiler/cache.ms",
