@@ -21,7 +21,7 @@ RULES=(
   'guard|^src/test/guard/|^src/compiler/meta/|^std/meta/|^src/checker/bindNames\.ms$'
   'corpus,san|^src/test/corpus/'
   'san,guard|^src/analyzer/|^runtime/(drc\.|arena\.h|manual\.h|promise/|actor/)|^src/transform/lowering/(destructorLifting|deferLower|ctorLower)\.ms$'
-  'fmt|^src/(compiler/fmt|parser|lexer)/|^src/test/fmt/|^std/meta/'
+  'fmt|^src/(compiler/fmt|parser|lexer)/|^src/test/fmt/|^std/meta/|^(src|std)/.*\.ms$'
   'cache|^src/compiler/(cache|cc|compile|toolchain)\.ms$|^src/test/cache/'
   'boundary|^src/compiler/(buildConfig|cache|cc|commands|compile|defines|options|toolchain)\.ms$|^src/compiler/(meta/(hostTable|typeQuery)\.ms$|package/)|^src/index\.ms$|^src/test/nativeBuildBoundary\.ms$|^(runtime|vendor)/|^std/(fs|process)/'
 )
@@ -2163,55 +2163,55 @@ reread_share_self_test() (
 self_test() {
   local bad=0 cases got want log
   cases=$(cat <<'CASES'
-src/checker/checkPass.ms|build corpus lsp solana suite tests
-src/checker/bindNames.ms|build corpus guard lsp solana suite tests
+src/checker/checkPass.ms|build corpus fmt lsp solana suite tests
+src/checker/bindNames.ms|build corpus fmt guard lsp solana suite tests
 src/parser/parser.ms|build corpus fmt suite tests
 src/lexer/lexer.ms|build corpus fmt suite tests
 std/meta/node.ms|build corpus fmt guard hcr solana suite tests
-std/fs/index.ms|boundary build corpus hcr suite tests
+std/fs/index.ms|boundary build corpus fmt hcr suite tests
 vendor/miniz/miniz.c|boundary build corpus suite tests
-src/module/loader.ms|build corpus suite tests
-src/monomorphize/index.ms|build corpus solana suite tests
-src/utils/path.ms|build corpus suite tests
-src/index.ms|boundary build corpus suite tests
-src/analyzer/inject.ms|build corpus guard san suite tests
+src/module/loader.ms|build corpus fmt suite tests
+src/monomorphize/index.ms|build corpus fmt solana suite tests
+src/utils/path.ms|build corpus fmt suite tests
+src/index.ms|boundary build corpus fmt suite tests
+src/analyzer/inject.ms|build corpus fmt guard san suite tests
 runtime/drc.h|boundary build corpus guard hcr san suite tests
 runtime/promise/future.h|boundary build corpus guard hcr san suite tests
 runtime/actor/actor.h|boundary build corpus guard hcr san suite tests
 runtime/hcr.c|boundary build corpus hcr suite tests
-src/codegen/c/expressions.ms|build corpus solana suite tests
-src/transform/lowering/deferLower.ms|build corpus guard san suite tests
-src/compiler/cc.ms|boundary build cache corpus solana suite tests
-src/compiler/compile.ms|boundary build cache corpus hcr solana suite tests
-src/compiler/meta/comptime.ms|build corpus guard solana suite tests
-src/compiler/lsp/server.ms|build lsp suite
-src/compiler/transam/query.ms|build hcr lsp suite
-src/test/lsp/run.ms|build lsp suite
+src/codegen/c/expressions.ms|build corpus fmt solana suite tests
+src/transform/lowering/deferLower.ms|build corpus fmt guard san suite tests
+src/compiler/cc.ms|boundary build cache corpus fmt solana suite tests
+src/compiler/compile.ms|boundary build cache corpus fmt hcr solana suite tests
+src/compiler/meta/comptime.ms|build corpus fmt guard solana suite tests
+src/compiler/lsp/server.ms|build fmt lsp suite
+src/compiler/transam/query.ms|build fmt hcr lsp suite
+src/test/lsp/run.ms|build fmt lsp suite
 std/process/child.cms|boundary build corpus hcr lsp suite tests
 runtime/process.h|boundary build corpus hcr lsp suite tests
-src/compiler/package/install.ms|boundary build suite
-src/compiler/meta/hostTable.ms|boundary build corpus guard solana suite tests
-src/test/nativeBuildBoundary.ms|boundary build suite
-src/test/cache/run.ms|build cache suite
-src/compiler/cache.ms|boundary build cache corpus hcr suite tests
+src/compiler/package/install.ms|boundary build fmt suite
+src/compiler/meta/hostTable.ms|boundary build corpus fmt guard solana suite tests
+src/test/nativeBuildBoundary.ms|boundary build fmt suite
+src/test/cache/run.ms|build cache fmt suite
+src/compiler/cache.ms|boundary build cache corpus fmt hcr suite tests
 src/compiler/fmt/printer.ms|build fmt suite
-src/test/c/json.ms|build suite tests
-src/test/helpers.ms|build suite tests
+src/test/c/json.ms|build fmt suite tests
+src/test/helpers.ms|build fmt suite tests
 src/test/fmt/run.ms|build fmt suite tests
-src/test/corpus/programs/804-enumNegativeValue.ms|build corpus san suite
-src/test/corpus/run.ms|build corpus san suite
+src/test/corpus/programs/804-enumNegativeValue.ms|build corpus fmt san suite
+src/test/corpus/run.ms|build corpus fmt san suite
 src/test/corpus/hammerAsan.sh|build corpus san suite
-src/test/guard/run.ms|build guard suite
-src/test/hcr/run.ms|build hcr suite
-src/test/ic/run.ms|build hcr suite
-src/test/native/programs/x.ms|build suite
+src/test/guard/run.ms|build fmt guard suite
+src/test/hcr/run.ms|build fmt hcr suite
+src/test/ic/run.ms|build fmt hcr suite
+src/test/native/programs/x.ms|build fmt suite
 examples/hcrProbe/main.ms|build hcr suite
 tools/gate.sh|tools
 tools/bundler-plugin/vite.js|build tools
 tools/bundler-plugin/package.json|build tools
 tools/bundler-plugin/test.mjs|build tools
 src/test/js/declarationBundlers/run.mjs|build suite tests tools
-src/test/js/declarationBundlers/fixtures/primary.ms|build suite tests tools
+src/test/js/declarationBundlers/fixtures/primary.ms|build fmt suite tests tools
 tools/managedToolchain/prepareBundle.py|tools
 tools/syncLocalBinary.ms|build tools
 tools/crypto/genPcurveTables.ms|build tests tools
@@ -2220,16 +2220,16 @@ tools/solana/heapProbe.ms|build solana tools
 examples/escrow/program.ms|build solana suite
 examples/anchorBench/helloworld/program.ms|build solana suite
 examples/anchorBench/vault/program.ms|build solana suite
-src/test/c/solanaVaultHost.ms|build solana suite tests
-src/test/guard/solanaCpiFrame.ms|build guard suite
-src/codegen/js/expressions.ms|build corpus suite tests
-std/crypto/sha256.ms|build corpus hcr solana suite tests
-std/crypto/pure/sha512.ms|build corpus crypto hcr solana suite tests
+src/test/c/solanaVaultHost.ms|build fmt solana suite tests
+src/test/guard/solanaCpiFrame.ms|build fmt guard suite
+src/codegen/js/expressions.ms|build corpus fmt suite tests
+std/crypto/sha256.ms|build corpus fmt hcr solana suite tests
+std/crypto/pure/sha512.ms|build corpus crypto fmt hcr solana suite tests
 src/test/crypto/suite.sh|build crypto suite tests
 runtime/manual.h|boundary build corpus guard hcr san solana suite tests
 runtime/solana/host.c|boundary build corpus guard hcr solana suite tests
-std/solana/core.ms|build corpus guard hcr solana suite tests
-std/solana/test.ms|build corpus guard hcr solana suite tests
+std/solana/core.ms|build corpus fmt guard hcr solana suite tests
+std/solana/test.ms|build corpus fmt guard hcr solana suite tests
 runtime/solana/solana.h|boundary build corpus guard hcr solana suite tests
 runtime/freestanding/musl/pow.c|boundary build corpus hcr solana suite tests
 docs/TESTING.md|
