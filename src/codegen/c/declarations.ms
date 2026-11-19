@@ -14,7 +14,7 @@ import {
 } from "./context";
 import { genExpr } from "./expressions";
 import { emitCallRaiseCheck, genStmt, isComptimeOnlyVarDecl, readonlyDataBracedInit, resolveEmitArgs } from "./statements";
-import { mangle, mangledTypeName, mangleFieldName, mangledFunctionName, mangledGlobalName, safeName, paramCName, staticFieldCName, isModuleGlobalVar, isStdModule } from "./names";
+import { mangle, mangledTypeName, mangleFieldName, mangledFunctionName, mangledGlobalName, safeName, paramCName, staticFieldCName, threadStorageOf, isModuleGlobalVar, isStdModule } from "./names";
 import { getTypeDesc, isNrvoReturnType, ccgIntroducedPtr, shouldIndirectParam, shouldConstParam, typeInfoRef, ensureRefArrayCellTypeInfo, isHcrImageModule, isNilableValueType, procHeader, assertExternLayout, isOpenArrayParam, returnsBorrow, openArrayDataName, openArrayLenName, isTypeBoundOp, enumCTypeName, hcrTypeInfoRef, zeroInit, defineDeferredElements } from "./types";
 import { genTestDeclNode } from "./test";
 import { formatCNumberLit, cBoolLiteral, cStringLiteral, msStringPoolRef, cStringByteLen } from "./literals";
@@ -551,7 +551,7 @@ function genGlobalVar(g: CGen, node: Readonly<Node>): void {
 	// Slots that are not module globals keep a bare name that can repeat across modules —
 	// static linkage is what makes them collision-free; nothing outside this module can
 	// reference them.
-	const staticPfx = isModuleSlot ? "" : "static ";
+	const staticPfx = (isModuleSlot ? "" : "static ") + threadStorageOf(node.resolvedSym);
 	// Literal initializers → fold to C global initializer. This makes the global
 	// READY at program load time instead of waiting for Init000 dispatch order.
 	// Critical for things like `const INITIAL_CAPACITY: int32 = 32;` — if left to

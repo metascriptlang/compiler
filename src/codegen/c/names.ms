@@ -414,6 +414,10 @@ export function isModuleGlobalVar(sym: Readonly<Symbol | null>): boolean {
 	return true;
 }
 
+export function threadStorageOf(sym: Readonly<Symbol | null>): string {
+	return sym != null && hasFlag(sym, SymbolFlag.ThreadLocal) ? "MS_THREAD_LOCAL " : "";
+}
+
 // ===== Symbol → C Name for module-level globals =====
 // Mirrors mangledFunctionName for `const`/`let` at module scope. Fixes latent
 // cross-module C linker collision when two modules declare same-named constants
