@@ -716,14 +716,21 @@ function holdSpawns(n: Node | null, ctx: TransformContext): void {
 		forEachChild(sp, (c: Node): void => { holdSpawns(c, ctx); });
 		return;
 	}
+	if (_heldFrame.held != null && n.kind == NodeKind.BlockStmt) {
+		joinHeldInBlock(n, ctx);
+		return;
+	}
 	forEachChild(n, (c: Node): void => { holdSpawns(c, ctx); });
 	if (_heldFrame.held != null && isSpawnNode(n) && !n.flags.has(NodeFlag.Isolated)) {
-		const list = makeIdentResolved(_heldFrame.held!, n.location);
-		list.nodeType = VOID_PTR_TYPE;
-		(n.data as CallExprData).arguments.push(list);
+		(n.data as CallExprData).arguments.push(heldList(_heldFrame.held!, n.location));
 		_heldUsed = true;
 	}
-	if (_heldFrame.held != null && n.kind == NodeKind.BlockStmt) keepLendingCalls(n, ctx);
+}
+
+function heldList(list: Symbol, loc: SourceLocation): Node {
+	const held = makeIdentResolved(list, loc);
+	held.nodeType = VOID_PTR_TYPE;
+	return held;
 }
 
 function isLendingCall(n: Node | null): boolean {
@@ -747,6 +754,16 @@ function boundLendingCall(s: Node): Symbol | null {
 	return d.operator == "=" && target != null && target.kind == NodeKind.Identifier && isLendingCall(d.right) ? target.resolvedSym : null;
 }
 
+function awaitedGroup(awaited: Node | null): Node | null {
+	const join = peelConvNode(awaited);
+	if (join == null || join.kind != NodeKind.CallExpr) return null;
+	const sym = join.resolvedSym != null ? join.resolvedSym : (join.data as CallExprData).callee.resolvedSym;
+	if (sym == null || (sym.builtinKind != BuiltinKind.PromiseAll && sym.builtinKind != BuiltinKind.PromiseAllSettled)) return null;
+	const args = (join.data as CallExprData).arguments;
+	const list = args.length > 0 ? peelConvNode(args[0]) : null;
+	return list != null && list.kind == NodeKind.ArrayLiteral ? list : null;
+}
+
 function joinedLendingList(s: Node): Node | null {
 	const top = match (s.kind) {
 		NodeKind.VariableDecl => (s.data as VariableDeclData).initializer,
@@ -756,29 +773,61 @@ function joinedLendingList(s: Node): Node | null {
 	};
 	const a = peelConvNode(top);
 	if (a == null || a.kind != NodeKind.AwaitExpr) return null;
-	const join = peelConvNode((a.data as AwaitExprData).awaitArg);
-	if (join == null || join.kind != NodeKind.CallExpr) return null;
-	const sym = join.resolvedSym != null ? join.resolvedSym : (join.data as CallExprData).callee.resolvedSym;
-	if (sym == null || (sym.builtinKind != BuiltinKind.PromiseAll && sym.builtinKind != BuiltinKind.PromiseAllSettled)) return null;
-	const args = (join.data as CallExprData).arguments;
-	const list = args.length > 0 ? peelConvNode(args[0]) : null;
-	if (list == null || list.kind != NodeKind.ArrayLiteral) return null;
+	const list = awaitedGroup((a.data as AwaitExprData).awaitArg);
+	if (list == null) return null;
 	return (list.data as ArrayLiteralData).elements.some((e: Node): boolean => isLendingCall(e)) ? list : null;
 }
 
-function keepStmt(lends: Symbol, promise: Symbol, loc: SourceLocation): Node {
-	const held = makeIdentResolved(lends, loc);
-	held.nodeType = VOID_PTR_TYPE;
-	return makeExprStmt(makeCall(runtimeRef("msSpawnHeldKeep", loc), [held, makeIdentResolved(promise, loc)], loc), loc);
+function boundSpawn(s: Node): Node | null {
+	if (s.kind != NodeKind.VariableDecl || s.resolvedSym == null || (s.data as VariableDeclData).declKind != DeclKind.Const) return null;
+	const sp = peelConvNode((s.data as VariableDeclData).initializer);
+	return sp != null && isSpawnNode(sp) && !sp.flags.has(NodeFlag.Isolated) ? sp : null;
 }
 
-function keepLendingCalls(block: Node, ctx: TransformContext): void {
+function scanJoins(n: Node | null, nested: boolean, awaited: SymSet, others: SymSet): void {
+	if (n == null) return;
+	if (n.kind == NodeKind.Identifier) {
+		if (n.resolvedSym != null) symSetAdd(others, n.resolvedSym);
+		return;
+	}
+	if (!nested && n.kind == NodeKind.AwaitExpr) {
+		const arg = (n.data as AwaitExprData).awaitArg;
+		const group = awaitedGroup(arg);
+		const joined = group != null ? (group.data as ArrayLiteralData).elements : [arg];
+		for (const e of joined) {
+			const p = peelConvNode(e);
+			if (p != null && p.kind == NodeKind.Identifier && p.resolvedSym != null) symSetAdd(awaited, p.resolvedSym);
+			else scanJoins(p, false, awaited, others);
+		}
+		return;
+	}
+	const inner = nested || isRoutineNode(n);
+	forEachChild(n, (c: Node): void => { scanJoins(c, inner, awaited, others); });
+}
+
+function keepStmt(lends: Symbol, promise: Symbol, loc: SourceLocation): Node {
+	return makeExprStmt(makeCall(runtimeRef("msSpawnHeldKeep", loc), [heldList(lends, loc), makeIdentResolved(promise, loc)], loc), loc);
+}
+
+function joinHeldInBlock(block: Node, ctx: TransformContext): void {
 	const d = block.data as BlockStmtData;
 	const loc = block.location;
 	const lends = freshTempSym(ctx, "lends", VOID_PTR_TYPE);
+	const awaited = createSymSet();
+	const others = createSymSet();
+	if (d.statements.some((s: Node): boolean => boundSpawn(s) != null || boundLendingCall(s) != null)) scanJoins(block, false, awaited, others);
 	const out: Node[] = [];
 	let kept = false;
 	for (const s of d.statements) {
+		const sp = isSlotJoined(s) ? null : boundSpawn(s);
+		if (sp != null && symSetContains(awaited, s.resolvedSym!) && !symSetContains(others, s.resolvedSym!)) {
+			forEachChild(sp, (c: Node): void => { holdSpawns(c, ctx); });
+			(sp.data as CallExprData).arguments.push(heldList(lends, sp.location));
+			out.push(s);
+			kept = true;
+			continue;
+		}
+		holdSpawns(s, ctx);
 		const list = joinedLendingList(s);
 		if (list != null) {
 			const elems = (list.data as ArrayLiteralData).elements;
@@ -793,11 +842,13 @@ function keepLendingCalls(block: Node, ctx: TransformContext): void {
 		}
 		out.push(s);
 		const bound = boundLendingCall(s);
-		if (bound != null) {
-			out.push(keepStmt(lends, bound, s.location));
-			kept = true;
-		}
+		if (bound == null) continue;
+		const here = symSetContains(awaited, bound);
+		out.push(keepStmt(here ? lends : _heldFrame.held!, bound, s.location));
+		if (here) kept = true;
+		else _heldUsed = true;
 	}
+	d.statements = out;
 	if (!kept) return;
 	const decl = makeVarDecl(lends.name, makeCall(runtimeRef("msSpawnHeldCreate", loc), [], loc), DeclKind.Const, loc);
 	decl.resolvedSym = lends;
