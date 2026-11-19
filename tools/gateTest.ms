@@ -296,11 +296,22 @@ function drives(words: string[]): string {
 record("gate run takes the words of tools/gate.sh, and with --dry-run prints its lines and runs nothing",
 	"the same lines|the same lines|the same lines|the same lines|the same lines",
 	[drives(["--base", "HEAD"]), drives(["--with", "cache,tsan", "--base", "HEAD"]), drives(["--programs", "beta", "--base", "HEAD"]), drives(["--lanes", "build,lsp"]), drives(["--release"])].join("|"));
-const refusedRecord = inPicked(tool, ["run", "--record"]);
+function stops(words: string[], from: string): string {
+	const cut = (text: string): string => text.indexOf(from) < 0 ? `no '${from}' in: ${text}` : text.substring(text.indexOf(from));
+	const bySh = cut(inPicked("bash", [gateSh].concat(words)));
+	const byMs = cut(inPicked(tool, ["run"].concat(words)));
+	return bySh == byMs ? byMs : `gate.sh: ${bySh} · gate.ms: ${byMs}`;
+}
+const offMain = stops(["--record", "--local"], "gate: --record: this checkout differs from main");
+const offPlatform = stops(["--record"], "gate: --record");
+record("a record is refused as tools/gate.sh refuses it: --local alone, a checkout that differs from main, and the tracked set off macOS",
+	"gate: --local only modifies --record|exit 2 · names the paths and exits 2 · the same refusal",
+	[stops(["--local"], "gate: --local"),
+		offMain.startsWith("gate: --record: this checkout differs from main on paths the lanes test:|src/checker/flow.ms|") && offMain.endsWith("|exit 2") ? "names the paths and exits 2" : offMain,
+		offPlatform.startsWith("gate: --record") && offPlatform.endsWith("|exit 2") ? "the same refusal" : offPlatform].join(" · "));
 const refusedWord = inPicked(tool, ["run", "--frobnicate"]);
-record("gate run refuses by name what it does not drive, and a word it does not know",
-	"gate: tools/gate.ms does not record known reds; --record runs through tools/gate.sh|exit 2 after usage: exit 2",
-	`${refusedRecord.substring(refusedRecord.indexOf("gate: tools/gate.ms"))} after ${refusedWord.startsWith("usage: gate run ") ? "usage: " : refusedWord}${refusedWord.substring(refusedWord.lastIndexOf("|") + 1)}`);
+record("gate run refuses a word it does not know",
+	"usage: exit 2", `${refusedWord.startsWith("usage: gate run ") ? "usage: " : refusedWord}${refusedWord.substring(refusedWord.lastIndexOf("|") + 1)}`);
 
 const heldRow = `"old [c]":{"since":"a","note":"n"}`;
 inPicked("bash", ["-c", `mkdir -p src/test && echo '{"corpus":{${heldRow}}}' >src/test/known-red.json && git add -A && ` + commit + ` -m known && echo w >src/lexer/c.ms && echo '{"corpus":{${heldRow},"new [c]":{"since":"b","note":"n"}}}' >src/test/known-red.json`]);
