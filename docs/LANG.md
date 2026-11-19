@@ -2543,6 +2543,22 @@ function borrowing(d: Data): Promise<int32> {
 - **Isolated** — the thunk captures only copies (numbers, strings, plain structs), moved values, `Arc<T>` or `Locked<T>`. Its handle is an ordinary promise: it may be stored, passed and returned, nothing joins or cancels the task when the scope exits, and the program does not end before the task finishes. A failure nobody awaited is reported as an unhandled rejection at exit, exit code 1.
 - **Borrowing** — the thunk reads a reference the parent lends it. Every exit of the scope cancels the tasks no worker has started and waits for the rest, so the handle stays in that scope: returning it, storing it in a field, a module variable or an object, or passing it to a function or a constructor is a compile error. Keeping it in a local array or `Map` and passing it to `Promise.all` stays inside the scope and is accepted.
 
+The scope that waits is the block that binds the handle when that block only awaits it, by name or
+as an element of an awaited `Promise.all` or `Promise.allSettled` list: a `break`, a `continue` or
+a callee's throw that leaves the block before the `await` waits for the task there, so the code
+after the block cannot write what the task still reads. A handle the block hands to an outer
+holder, such as an array of an enclosing block, is joined when the function exits, so tasks started
+in a loop still run together.
+
+Measured 2026-11-20 on rtx, C, on a candidate of main `f4731dcbe68` carrying the change (corpus
+`spawnJoinsAtEveryBlockExit`: the task records how much its borrowed object changed against the
+count the caller passed, and the caller adds 5 as soon as the block has left): 0 for a break, a
+continue and a throw between in an async function, and for a group left by a break in an async
+and in a plain function, where the installed compiler `042e4d5e23e` printed 5 for each; 20 of 20
+runs, clean under ASan and TSan. A loop of 200000 awaited spawns in an async function took 157,
+137 and 159 ms against 159, 120 and 154 ms before, `--release`, with other jobs on the host. Not
+checked: Windows and macOS. JS has no exit join.
+
 The same `Promise<T>` produced by `async function`s, actor CALLs, and `spawn(...)` all interoperate: you can mix them in arrays, pass them through generic code, etc. When a spawn-origin `Promise<T>` flows into a context that drops the affine guarantee (mixed array, generic parameter, explicit upcast), the compiler emits a lint so the safety loss is visible.
 
 **An await nothing can settle** ends the program with exit code 13 and the warning `Detected unsettled await` on stderr, as Node does for a top-level await, instead of waiting forever. The program is ended when the awaiting thread finds no pending task, timer, interval, loop message, actor run, actor idle timeout, pending stop or I/O request; a suspended actor counts only through what will settle its own await. So an actor CALL cycle (A awaits B, and B awaits a CALL back into A, which stays frozen under A2) ends with exit 13 on C and the Raiser. While a timer, an interval or a server keeps the program alive, the cycle is not detected and waits: a live `setInterval` held it past 20 s on C and JS (measured 2026-11-13). A method bounds its own wait by racing the call against a sleep, `await Promise.race([this.peer.back(), late(100)])`: it resumes with the sleep's value and its actor serves the next call (`hit -99`, `tail 1` on C and JS, corpus `actorCallCycleEndsAtTheCallersTimeout`). Pinned by the corpus programs `unsettledAwaitExits`, `unsettledAwaitActorCycle`, `unsettledAwaitLiveSources` and `unsettledAwaitLiveActors`.
@@ -2912,6 +2928,11 @@ awaited inside a larger expression is refused
 (`the promise of 'see' is kept where this scope's exit cannot join it`), and the fix is to bind
 the awaited value to a `const` first.
 
+A block that binds the promise of a call lending to a spawn and does not await it, pushing it to
+an outer array instead, leaves at once; the function's exit joins that promise, so calls started
+in a loop overlap (corpus `spawnJoinsAtEveryBlockExit`, last row `true`; the compiler of
+`3bfb2e1d6fa` waited at the end of each iteration and printed `false`, this Mac, 2 of 2).
+
 ```ts
 async function leavesEarly(w: Tally, st: State): Promise<int32> {
 	const p = w.slow(st, st.count);
@@ -2925,7 +2946,7 @@ Measured 2026-11-20 on rtx, C, on a candidate of main `946f79a5a9b` carrying the
 count the caller passed with the call, and the caller adds 5 as soon as the block has left): 0
 for an early return, a throw between, the lent object returned, a break and a continue, where
 the installed compiler `042e4d5e23e` printed 5 for each. Not the same on JS, which joins nothing
-at a scope exit (inbox `2026-11-19-a-lending-actor-call-left-before-its-reply-lets-the-caller-write-what-the-actor-reads`).
+at a scope exit (inbox `2026-11-20-js-a-scope-that-binds-a-lending-actor-call-leaves-before-its-reply`).
 Not checked: Windows and macOS; a `Promise.all` another input fails first, which aborts today
 (inbox `2026-11-19-promise-all-over-a-lending-actor-call-and-a-failing-one-aborts`); module-level
 statements outside a block.
