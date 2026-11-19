@@ -1,6 +1,6 @@
 import { env, envPairs, execFileCapture, pid, platform } from "std/process";
 import { appendFile, chmod, copyFile, ensureDir, fileSize, isDir, isExecutable, isFile, readDirNames, readFile, remove, removeAll, rename, writeFile } from "std/fs";
-import { cpuCount } from "std/os";
+import { availableParallelism } from "std/os";
 import { Choice, PHASES } from "./select";
 import { Ended, Job, runJobs, TIMED_OUT } from "./jobs";
 import { blindToTiers, builtDirectory, compilerPath, graphArgs, laneLog, LaneLog, LaneRun, partName, solanaWantsReplays, TestJob, testJobs, testNode, tierCompiles, TIERS, toolsNodes } from "./lanes";
@@ -158,7 +158,7 @@ function adoptBuilder(top: string, cand: string, candKey: string, ran: string[])
 }
 
 function hostCores(): number {
-	return Math.max(1, cpuCount());
+	return Math.max(1, availableParallelism());
 }
 
 function alive(id: string): boolean {
