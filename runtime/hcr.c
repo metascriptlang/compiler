@@ -241,6 +241,63 @@ int32_t msHcrRegisterVariable(const char* moduleId, const char* symbol, const ch
 	return fresh ? 1 : 0;
 }
 
+typedef struct MsHcrThreadSlot {
+	struct MsHcrThreadSlot* next;
+	const MsHcrCell* cell;
+	int32_t size;
+	max_align_t data[];
+} MsHcrThreadSlot;
+
+static void msHcrFreeThreadSlots(void* first) {
+	MsHcrThreadSlot* slot = (MsHcrThreadSlot*)first;
+	while (slot != NULL) {
+		MsHcrThreadSlot* next = slot->next;
+		free(slot);
+		slot = next;
+	}
+}
+
+#if defined(_WIN32)
+static DWORD msHcrThreadSlotsKey = FLS_OUT_OF_INDEXES;
+static void WINAPI msHcrFreeThreadSlotsAtExit(void* first) { msHcrFreeThreadSlots(first); }
+static MsHcrThreadSlot* msHcrFirstThreadSlot(void) { return (MsHcrThreadSlot*)FlsGetValue(msHcrThreadSlotsKey); }
+static int msHcrSetFirstThreadSlot(MsHcrThreadSlot* slot) { return FlsSetValue(msHcrThreadSlotsKey, slot) ? 1 : 0; }
+static int msHcrThreadSlotsKeyReady(void) {
+	if (msHcrThreadSlotsKey == FLS_OUT_OF_INDEXES) msHcrThreadSlotsKey = FlsAlloc(msHcrFreeThreadSlotsAtExit);
+	return msHcrThreadSlotsKey != FLS_OUT_OF_INDEXES;
+}
+#else
+#include <pthread.h>
+static pthread_key_t msHcrThreadSlotsKey;
+static int msHcrThreadSlotsKeyMade = 0;
+static MsHcrThreadSlot* msHcrFirstThreadSlot(void) { return (MsHcrThreadSlot*)pthread_getspecific(msHcrThreadSlotsKey); }
+static int msHcrSetFirstThreadSlot(MsHcrThreadSlot* slot) { return pthread_setspecific(msHcrThreadSlotsKey, slot) == 0; }
+static int msHcrThreadSlotsKeyReady(void) {
+	if (!msHcrThreadSlotsKeyMade) msHcrThreadSlotsKeyMade = pthread_key_create(&msHcrThreadSlotsKey, msHcrFreeThreadSlots) == 0;
+	return msHcrThreadSlotsKeyMade;
+}
+#endif
+
+MsHcrCell* msHcrBindThreadVariable(const char* moduleId, const char* symbol, const char* key) {
+	if (!msHcrThreadSlotsKeyReady()) msHcrFail(moduleId, "cannot make the key of the thread variable slots");
+	return msHcrBind(moduleId, symbol, key);
+}
+
+void* msHcrThreadVariable(const MsHcrCell* cell, int32_t size) {
+	for (MsHcrThreadSlot* slot = msHcrFirstThreadSlot(); slot != NULL; slot = slot->next) {
+		if (slot->cell != cell) continue;
+		if (slot->size != size) msHcrFail(NULL, "thread variable size changed without a changed contract key");
+		return (void*)slot->data;
+	}
+	if (size <= 0) msHcrFail(NULL, "invalid thread variable size");
+	MsHcrThreadSlot* slot = (MsHcrThreadSlot*)msHcrAllocate(offsetof(MsHcrThreadSlot, data) + (size_t)size);
+	slot->cell = cell;
+	slot->size = size;
+	slot->next = msHcrFirstThreadSlot();
+	if (!msHcrSetFirstThreadSlot(slot)) msHcrFail(NULL, "cannot store a thread variable slot");
+	return (void*)slot->data;
+}
+
 void msHcrStageBegin(void) {
 	if (msHcrStaging) msHcrFail(NULL, "nested staging is invalid");
 	for (size_t i = 0; i < 256; ++i) {

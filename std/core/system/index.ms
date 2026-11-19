@@ -1427,6 +1427,9 @@ extern function msFutureTakeStringRaw(fp: Ptr<void>): string;
 extern function msHcrVariableStorage(cell: Ptr<void>): Ptr<void>;
 
 @compilerFunc
+extern function msHcrThreadVariable(cell: Ptr<void>, size: int32): Ptr<void>;
+
+@compilerFunc
 extern function msActorSuspendReplyDouble(a: Ptr<void>, implFut: Ptr<void>, replyFut: Ptr<void>): void;
 
 @compilerFunc
