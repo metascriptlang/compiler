@@ -21,7 +21,7 @@ import { scanJsCells } from "../transform/lowering/jsVarParamLower";
 import { analyzeProgram } from "../analyzer/index";
 import { enterLowerReads, leaveLowerReads, lowerDigest, lowerTreeDigest, lowerReadsOn, noteForeignSinkFormals, noteMacroBodies, recordLowerOracle, recordLowerRead } from "./transam/lowerReads";
 import { inferSinkParams } from "../analyzer/sinkInference";
-import { LoweredHomes, loweredRoundTripOn, loweredRoundTripLine, stageLowered, readStagedLowered } from "./transam/lowered";
+import { LoweredHomes, LoweredPub, LoweredToWrite, LoweredToLoad, loweredRoundTripOn, loweredRoundTripLine, stageLowered, readStagedLowered, loweredUnitsMode, loweredUnitsDir, writeLoweredUnits, loadLoweredUnits, loweredCensus, loweredCensusMoved } from "./transam/lowered";
 import { WriteSummaries, contractClaims, createRoutineDecls, createWriteSummaries, noteProgramEdgeReads, noteUnitDecls, restoreContracts, reuseClones } from "../analyzer/writeEffects";
 import { monomorphizeProgram } from "../monomorphize/collect";
 import { generateJS, generateJSBundleModule, generateJSModule, hasTopLevelAwait, bundleModuleEvaluator, JsModuleResult } from "../codegen/js/jsgen";
@@ -57,12 +57,12 @@ import { checkJsBundleExports, BundleExport } from "../checker/jsBundleExports";
 import { jsBundleReferenceName, jsTreeFunctionName } from "../codegen/js/expressions";
 import { jsEnumObject } from "../codegen/js/declarations";
 import { KeyedOp, getSimpleTypeDesc, sealHookSyms, opCName, opMark, opsFrom, replayOps, reuseOps, rankOpModules, enterModuleOps, leaveModuleOps } from "../codegen/c/types";
-import { sealRuntimeProcs, compilerFuncSym } from "../transform/util";
+import { sealRuntimeProcs, compilerFuncSym, bindCompilerFuncs } from "../transform/util";
 import { TargetInfo, hostTargetInfo, hasGenericParams, isAwaitable, setConcurrentTypeQueries } from "../checker/types";
 import { SymbolFlag, hasFlag, sealRoutineFlags, sealSymbols } from "../checker/symbol";
 import { transformForNative } from "../transform/native/index";
 import { transformForRaiser } from "../transform/raiserLowering";
-import { CallInlining } from "../transform/lowering/iterInline";
+import { CallInlining, publishedOffers, replayOffers } from "../transform/lowering/iterInline";
 import { lowerNativeAccess } from "../transform/native/nativeLower";
 import { liftHcrState } from "../transform/native/hcrLift";
 import { HcrIndirectModule, HcrTypeLayout, HcrStorageTable, declaredTypeLayouts, hcrFunctions, lowerHcrIndirection, createHcrStorageTable, buildHcrStorage } from "../transform/native/hcrIndirect";
@@ -4296,6 +4296,10 @@ resetLiftedOps();
 	}
 	const loweredByPath = new HashMap<string, Node>();
 	const staged: { at: int32, job: A2Job, tree: Node }[] = [];
+	const unitsMode = loweredUnitsMode();
+	if (unitsMode != "" && (session.keep || opts.isHcr)) throw new Error("internal: MSC_LOWER_UNITS does not support --watch or --hcr");
+	const censusBefore = unitsMode == "write" ? loweredCensus(graph.dispatchRegistry) : [];
+	const loadJobs: { at: int32, job: A2Job }[] = [];
 	for (const at of lowerOrder) {
 		const cm = checkedMods[at];
 		const program = cm.program;
@@ -4328,6 +4332,10 @@ resetLiftedOps();
 			head: null,
 		};
 		liftTables.unitClosures.set(modPath, job.opClosure);
+		if (unitsMode == "load") {
+			loadJobs.push({ at, job });
+			continue;
+		}
 		if (session.keep) {
 			enterModuleOps(modPath, job.opClosure);
 			const earlier = session.lowerClaims.get(modPath);
@@ -4364,7 +4372,38 @@ resetLiftedOps();
 			noteUnitDecls(liftTables, st.job.modPath, st.tree);
 		}
 	}
-	if (!session.keep && !opts.isHcr && gcModeOf(opts.gcMode) == GcMode.Drc) {
+	if (unitsMode == "load") {
+		const mods: LoweredToLoad[] = [];
+		for (const lj of loadJobs) {
+			const cm = checkedMods[lj.at];
+			const m = new LoweredToLoad();
+			m.modPath = cm.modPath;
+			m.program = cm.program;
+			m.ctx = cm.ctx;
+			m.rawSource = findModule(graph, cm.modPath)!.rawSource;
+			mods.push(m);
+		}
+		const tLoad = performance.now();
+		const loaded = loadLoweredUnits(loweredUnitsDir(), mods, loweredConfigText(opts), compilerStamp());
+		if (opts.showTime) console.log(`    lowered units loaded: ${loaded.length} modules in ${Math.round(performance.now() - tLoad)}ms`);
+		for (let k = 0; k < loadJobs.length; k += 1) {
+			const cm = checkedMods[loadJobs[k].at];
+			const modPath = cm.modPath;
+			const pub = loaded[k].pub;
+			enterModuleOps(modPath, loadJobs[k].job.opClosure);
+			replayOps(pub.ops);
+			leaveModuleOps();
+			replayOffers(modPath, pub.offers);
+			for (const shown of pub.diagnostics) renderModuleError(modPath, cm.source, shown);
+			for (let h = 0; h + 1 < pub.asyncHits.length; h += 2) fsAsyncHits.push({ modPath, source: cm.source, line: pub.asyncHits[h], column: pub.asyncHits[h + 1] });
+			bindCompilerFuncs(cm.ctx.compilerFuncs, cm.ctx.table.identCache);
+			cm.ctx.gcMode = gcModeOf(opts.gcMode);
+			cm.ctx.targetOs = opts.targetOs;
+			cm.ctx.targetInfo = opts.targetInfo;
+			loweredByPath.set(modPath, loaded[k].tree);
+		}
+	}
+	if (unitsMode != "load" && !session.keep && !opts.isHcr && gcModeOf(opts.gcMode) == GcMode.Drc) {
 		const trees = staged.map((st: { at: int32, job: A2Job, tree: Node }): Node => st.tree);
 		inferRaises(trees, graph.dispatchRegistry);
 		inferSinkParams(trees, staged.map((st: { at: int32, job: A2Job, tree: Node }): TransformContext => st.job.nativeCtx!));
@@ -4399,6 +4438,31 @@ resetLiftedOps();
 		loweredByPath.set(modPath, nativeLowered);
 	}
 	if (loweredHomes != null) readStagedLowered(loweredHomes, loweredByPath);
+	if (unitsMode == "write") {
+		const toWrite: LoweredToWrite[] = [];
+		for (const st of staged) {
+			const cm = checkedMods[st.at];
+			const w = new LoweredToWrite();
+			w.modPath = cm.modPath;
+			w.tree = loweredByPath.get(cm.modPath)!;
+			w.ctx = cm.ctx;
+			w.rawSource = findModule(graph, cm.modPath)!.rawSource;
+			w.pub.ops = st.job.claims.ops;
+			w.pub.diagnostics = st.job.diagnostics;
+			w.pub.offers = publishedOffers(cm.modPath);
+			for (const h of fsAsyncHits) if (h.modPath == cm.modPath) {
+				w.pub.asyncHits.push(h.line);
+				w.pub.asyncHits.push(h.column);
+			}
+			toWrite.push(w);
+		}
+		const moved = loweredCensusMoved(censusBefore, loweredCensus(graph.dispatchRegistry));
+		const writtenLine = writeLoweredUnits(loweredUnitsDir(), toWrite, loweredConfigText(opts), compilerStamp());
+		if (opts.showTime) {
+			console.log(`    lowered census moved: ${moved.length == 0 ? "nothing" : moved.join("; ")}`);
+			console.log(`    ${writtenLine}`);
+		}
+	}
 	for (const cm of checkedMods) {
 		const ctx = cm.ctx;
 		const modPath = cm.modPath;

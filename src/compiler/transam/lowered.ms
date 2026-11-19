@@ -1,15 +1,29 @@
 import { env } from "std/process";
-import { Node, Symbol, Type, InlineFrame } from "../../ast/node";
+import { Node, NodeKind, Symbol, Type, InlineFrame } from "../../ast/node";
 import { CheckerContext } from "../../checker/context";
 import { identName, getIdentId } from "../../checker/idents";
 import { wellKnownTypes } from "../../checker/types";
-import { escapeP, startRow, closeOver, emitObjectRows, readObjectRow, linkTypesAndSymbols, linkNodes, HomeTable, DefinedNames, ownedSymCount, definedNames, homeDefined } from "../../checker/rowCodec";
+import { RowWriter, escapeP, startRow, closeOver, emitObjectRows, readObjectRow, linkTypesAndSymbols, linkNodes, HomeTable, DefinedNames, ownedSymCount, definedNames, homeDefined, homeSymbols } from "../../checker/rowCodec";
 import {
 	UnitOut, UnitIn,
 	begin, end, putInt, putText, putIntList, putNode,
 	row, close, getI32, getCount, getText, getIntList, getNode,
 } from "../../checker/stdUnit";
 import { flowStart, flowStop, flowTally } from "../flows";
+import { writeFile, ensureDir, readFile } from "std/fs";
+import { sha256 } from "std/crypto/sha256";
+import { hashContent } from "../../utils/contentHash";
+import { PublishedOffers } from "../../transform/lowering/iterInline";
+import { lowerNodeDigest } from "./lowerReads";
+import { KeyedOp } from "../../codegen/c/types";
+import { ModuleError, ErrorSeverity } from "../../module/graph";
+import { heldNoteMark, maybeMark, duVariantMark } from "../../checker/types";
+import { hookScanMark, hookChangeMark, localGenericCount } from "../../checker/instantiate";
+import { DispatchRegistry, defaultsMark, routineFlagTextMark, dispatchRegistryVersion } from "../../checker/context";
+import { routineFlagMark } from "../../checker/symbol";
+import { ctorVariantRoutines } from "../../checker/ctorRoutine";
+import { forwardTablesPending } from "../../checker/resolvePass";
+import { linkFlags, linkObjects } from "../../utils/linkState";
 
 const LOWERED_MAGIC = "MSLW1";
 
@@ -34,6 +48,19 @@ export class LoweredHomes {
 	nodeRows: Node[][] = [];
 }
 
+export class LoweredPub {
+	ops: KeyedOp[] = [];
+	diagnostics: ModuleError[] = [];
+	asyncHits: int32[] = [];
+	offers: PublishedOffers = new PublishedOffers();
+}
+
+export class LoweredGuard {
+	source: string = "";
+	config: string = "";
+	compiler: string = "";
+}
+
 export class LoweredEncoded {
 	text: string = "";
 	claimedSyms: int32[] = [];
@@ -47,7 +74,7 @@ function collectFrames(frames: InlineFrame[], at: HashMap<InlineFrame, int32>, f
 	frames.push(f);
 }
 
-export function encodeLowered(modPath: string, tree: Node, ctx: CheckerContext, reg: LoweredHomes): string {
+export function encodeLowered(modPath: string, tree: Node, ctx: CheckerContext, reg: LoweredHomes, pub: LoweredPub | null = null, guard: LoweredGuard | null = null): string {
 	const o = new UnitOut();
 	const w = o.w;
 	w.ownPath = modPath;
@@ -55,6 +82,8 @@ export function encodeLowered(modPath: string, tree: Node, ctx: CheckerContext, 
 	w.symClaims = reg.symClaims;
 	w.typeClaims = reg.typeClaims;
 	w.enqNode(tree);
+	if (pub != null) for (const op of pub.ops) w.enqSym(op.sym, false);
+	if (pub != null) for (const bodies of pub.offers.bodies) for (const body of bodies) w.enqNode(body);
 	w.closeOver();
 	const frames: InlineFrame[] = [];
 	for (const n of w.nodes) collectFrames(frames, w.frameIdx, n.inlineFrame);
@@ -74,6 +103,11 @@ export function encodeLowered(modPath: string, tree: Node, ctx: CheckerContext, 
 	}
 	o.emitting = true;
 	o.lines = [LOWERED_MAGIC, `K\t${escapeP(modPath)}`];
+	if (guard != null) {
+		o.lines.push(`G\tsource\t${guard.source}`);
+		o.lines.push(`G\tconfig\t${escapeP(guard.config)}`);
+		o.lines.push(`G\tcompiler\t${escapeP(guard.compiler)}`);
+	}
 	for (let i = 0; i < frames.length; i += 1) {
 		const f = frames[i];
 		o.lines.push(`F\t${i}\t${escapeP(f.name)}\t${f.parent == null ? -1 : w.frameIdx.get(f.parent!)!}\t${f.callLine}`);
@@ -108,6 +142,7 @@ export function encodeLowered(modPath: string, tree: Node, ctx: CheckerContext, 
 	o.begin("p");
 	o.putNode(tree);
 	o.end();
+	if (pub != null) putPub(o, pub);
 	o.begin(".");
 	o.end();
 	if (o.problem != "") throw new Error(`internal: lowered tree of ${modPath} cannot be written: ${o.problem}`);
@@ -127,6 +162,48 @@ export function encodeLowered(modPath: string, tree: Node, ctx: CheckerContext, 
 	return o.lines.join("\n");
 }
 
+function putPub(o: UnitOut, pub: LoweredPub): void {
+	o.begin("o");
+	o.putInt(pub.ops.length);
+	o.end();
+	for (const op of pub.ops) {
+		o.begin("O");
+		o.putText(op.key);
+		o.putSym(op.sym);
+		o.putBool(op.canon);
+		o.end();
+	}
+	o.begin("g");
+	o.putInt(pub.diagnostics.length);
+	o.end();
+	for (const d of pub.diagnostics) {
+		o.begin("E");
+		o.putText(d.message);
+		o.putInt(d.line);
+		o.putInt(d.column);
+		o.putInt(d.severity as int32);
+		o.end();
+	}
+	o.begin("a");
+	o.putIntList(pub.asyncHits);
+	o.end();
+	let offered = 0;
+	for (const keys of pub.offers.keys) offered += keys.length;
+	o.begin("h");
+	o.putInt(offered);
+	o.end();
+	for (let kind = 0; kind < 3; kind += 1) {
+		for (let i = 0; i < pub.offers.keys[kind].length; i += 1) {
+			o.begin("H");
+			o.putInt(kind);
+			o.putText(pub.offers.keys[kind][i]);
+			o.putNode(pub.offers.bodies[kind][i]);
+			o.putText(lowerNodeDigest(pub.offers.bodies[kind][i]));
+			o.end();
+		}
+	}
+}
+
 function movedSymbol(written: Symbol, live: Symbol): boolean {
 	return written.state != live.state || written.symFlags != live.symFlags || written.mutatedParams != live.mutatedParams || written.sunkParams != live.sunkParams || written.duVariantSlot != live.duVariantSlot;
 }
@@ -144,6 +221,22 @@ function sameSymbol(a: Symbol, b: Symbol): string {
 	if (a.itemModule != b.itemModule) return "itemModule";
 	if (a.item != b.item) return "item";
 	if (a.builtinKind != b.builtinKind) return "builtinKind";
+	return "";
+}
+
+function sameIdentity(a: Symbol, b: Symbol): string {
+	if (a.name != b.name) return "name";
+	if (a.symbolKind != b.symbolKind) return "symbolKind";
+	if (a.modulePath != b.modulePath) return "modulePath";
+	if (a.disamb != b.disamb) return "disamb";
+	if (a.itemModule != b.itemModule) return "itemModule";
+	if (a.item != b.item) return "item";
+	return "";
+}
+
+function sameTypeIdentity(a: Type, b: Type): string {
+	if (a.kind != b.kind) return "kind";
+	if (a.typeName != b.typeName) return "typeName";
 	return "";
 }
 
@@ -309,4 +402,354 @@ export function readStagedLowered(reg: LoweredHomes, into: HashMap<string, Node>
 
 export function loweredRoundTripLine(reg: LoweredHomes): string {
 	return `lowered round trip: ${reg.modules} modules, encode ${Math.round(reg.encodeMs)}ms, decode ${Math.round(reg.decodeMs)}ms, ${reg.bytes} bytes, ${reg.nodes} nodes, ${reg.syms} symbols, ${reg.types} types, ${reg.movedSyms} symbols whose state moved after their unit was written`;
+}
+
+export function loweredUnitsDir(): string {
+	return env.get("MSC_LOWER_UNITS");
+}
+
+export function loweredUnitsMode(): string {
+	const mode = env.get("MSC_LOWER_UNITS_MODE");
+	if (loweredUnitsDir() == "") return "";
+	if (mode != "write" && mode != "load") throw new Error(`internal: MSC_LOWER_UNITS_MODE is '${mode}', expected write or load`);
+	return mode;
+}
+
+export function loweredSourceDigest(rawSource: string): string {
+	return sha256(rawSource.asBytes()).toHex();
+}
+
+function unitFile(dir: string, modPath: string): string {
+	return `${dir}/${hashContent(modPath)}.lu`;
+}
+
+export class LoweredToWrite {
+	modPath: string = "";
+	tree: Node = null as unknown as Node;
+	ctx: CheckerContext = null as unknown as CheckerContext;
+	rawSource: string = "";
+	pub: LoweredPub = new LoweredPub();
+}
+
+export function writeLoweredUnits(dir: string, mods: LoweredToWrite[], config: string, compiler: string): string {
+	const made = ensureDir(dir);
+	if (!made.ok) throw new Error(`internal: the lowered unit directory ${dir} cannot be made`);
+	const reg = new LoweredHomes();
+	let bytes = 0;
+	const t0 = performance.now();
+	for (const m of mods) {
+		const guard = new LoweredGuard();
+		guard.source = loweredSourceDigest(m.rawSource);
+		guard.config = config;
+		guard.compiler = compiler;
+		const text = encodeLowered(m.modPath, m.tree, m.ctx, reg, m.pub, guard);
+		const wrote = writeFile(unitFile(dir, m.modPath), text);
+		if (!wrote.ok) throw new Error(`internal: the lowered unit of ${m.modPath} cannot be written`);
+		bytes += text.length;
+	}
+	return `lowered units written: ${mods.length} modules, ${bytes} bytes, ${Math.round(performance.now() - t0)}ms`;
+}
+
+export class LoweredToLoad {
+	modPath: string = "";
+	program: Node = null as unknown as Node;
+	ctx: CheckerContext = null as unknown as CheckerContext;
+	rawSource: string = "";
+}
+
+export class LoadedLowered {
+	modPath: string = "";
+	tree: Node = null as unknown as Node;
+	pub: LoweredPub = new LoweredPub();
+}
+
+class OpenUnit {
+	modPath: string = "";
+	ctx: CheckerContext = null as unknown as CheckerContext;
+	u: UnitIn = null as unknown as UnitIn;
+	nameTexts: string[] = [];
+	names: DefinedNames = new DefinedNames();
+	claimedSyms: int32[] = [];
+	claimedTypes: int32[] = [];
+	root: Node = null as unknown as Node;
+	adoptSym: int32[] = [];
+	adoptSymShell: Symbol[] = [];
+	adoptType: int32[] = [];
+	adoptTypeShell: Type[] = [];
+	opKeys: string[] = [];
+	opSyms: int32[] = [];
+	opCanon: boolean[] = [];
+	diagnostics: ModuleError[] = [];
+	asyncHits: int32[] = [];
+	offers: PublishedOffers = new PublishedOffers();
+	offerDigests: string[] = [];
+}
+
+function checkHeader(text: string, modPath: string, expected: LoweredGuard): int32 {
+	const want = [LOWERED_MAGIC, `K\t${escapeP(modPath)}`, `G\tsource\t${expected.source}`, `G\tconfig\t${escapeP(expected.config)}`, `G\tcompiler\t${escapeP(expected.compiler)}`];
+	const which = ["format", "module path", "module source", "config", "compiler"];
+	let at = 0;
+	for (let k = 0; k < want.length; k += 1) {
+		const stop = text.indexOf("\n", at);
+		const line = stop < 0 ? text.substring(at) : text.substring(at, stop);
+		if (line != want[k]) throw new Error(`internal: lowered unit of ${modPath} was written for other inputs: ${which[k]}`);
+		at = stop < 0 ? text.length : stop;
+		if (k + 1 < want.length) at += 1;
+	}
+	return at as int32;
+}
+
+function homeChecked(reg: LoweredHomes, modPath: string, program: Node): void {
+	const w = new RowWriter();
+	w.ownPath = modPath;
+	w.enqNode(program);
+	w.closeOver();
+	const own: Symbol[] = [];
+	for (const s of w.syms) if (s.modulePath == modPath) own.push(s);
+	const twice = reg.homes.homeSymbols(own);
+	if (twice != "") throw new Error(`internal: the checked tree of ${modPath} defines ${twice} twice`);
+}
+
+function openUnit(dir: string, m: LoweredToLoad, config: string, compiler: string, reg: LoweredHomes): OpenUnit {
+	const modPath = m.modPath;
+	const file = readFile(unitFile(dir, modPath));
+	if (!file.ok) throw new Error(`internal: lowered unit of ${modPath} is missing from ${dir}`);
+	const text = file.value;
+	const expected = new LoweredGuard();
+	expected.source = loweredSourceDigest(m.rawSource);
+	expected.config = config;
+	expected.compiler = compiler;
+	const headerEnd = checkHeader(text, modPath, expected);
+	const p = new OpenUnit();
+	p.modPath = modPath;
+	p.ctx = m.ctx;
+	const u = new UnitIn(text);
+	p.u = u;
+	u.rd.pos = headerEnd;
+	u.objs.homes = reg.homes;
+	u.objs.lowered = true;
+	let tag = u.rd.startRow();
+	while (tag >= 0 && u.objs.readObjectRow(tag, u.rd)) {
+		if (u.rd.bad) throw new Error(`internal: lowered unit of ${modPath} has a malformed object row`);
+		tag = u.rd.startRow();
+	}
+	u.peeked = tag;
+	if (u.row("i")) {
+		p.nameTexts = u.getTexts();
+		u.close();
+	}
+	if (u.problem == "" && u.row("d")) {
+		const n = u.getCount();
+		u.close();
+		for (let i = 0; i < n && u.problem == ""; i += 1) {
+			if (!u.row("D")) break;
+			p.names.keys.push(u.getText());
+			p.names.syms.push(u.getI32());
+			p.names.ownTypes.push(u.getI32());
+			p.names.nominalTypes.push(u.getI32());
+			u.close();
+		}
+	}
+	if (u.problem == "" && u.row("c")) {
+		p.claimedSyms = u.getIntList();
+		p.claimedTypes = u.getIntList();
+		u.close();
+	}
+	if (u.problem == "" && u.row("p")) {
+		const root = u.getNode();
+		u.close();
+		if (root != null) p.root = root;
+	}
+	if (u.problem == "" && u.row("o")) {
+		const n = u.getCount();
+		u.close();
+		for (let i = 0; i < n && u.problem == ""; i += 1) {
+			if (!u.row("O")) break;
+			p.opKeys.push(u.getText());
+			p.opSyms.push(u.getI32());
+			p.opCanon.push(u.getBool());
+			u.close();
+		}
+	}
+	if (u.problem == "" && u.row("g")) {
+		const n = u.getCount();
+		u.close();
+		for (let i = 0; i < n && u.problem == ""; i += 1) {
+			if (!u.row("E")) break;
+			const message = u.getText();
+			const line = u.getI32();
+			const column = u.getI32();
+			const severity = u.getI32();
+			u.close();
+			p.diagnostics.push({ message, line, column, severity: severity as ErrorSeverity });
+		}
+	}
+	if (u.problem == "" && u.row("a")) {
+		p.asyncHits = u.getIntList();
+		u.close();
+	}
+	if (u.problem == "" && u.row("h")) {
+		const n = u.getCount();
+		u.close();
+		for (let i = 0; i < n && u.problem == ""; i += 1) {
+			if (!u.row("H")) break;
+			const kind = u.getI32();
+			const key = u.getText();
+			const body = u.getNode();
+			const digest = u.getText();
+			u.close();
+			if (kind < 0 || kind > 2 || body == null) throw new Error(`internal: lowered unit of ${modPath} offers '${key}' as kind ${kind}`);
+			p.offers.keys[kind].push(key);
+			p.offers.bodies[kind].push(body);
+			p.offerDigests.push(digest);
+		}
+	}
+	if (u.problem != "" || p.root == null) throw new Error(`internal: lowered unit of ${modPath} cannot be read: ${u.problem != "" ? u.problem : "no root"}`);
+	const syms = u.objs.syms;
+	const types = u.objs.types;
+	if (p.nameTexts.length > syms.length) throw new Error(`internal: lowered unit of ${modPath} names ${p.nameTexts.length} symbols of ${syms.length}`);
+	for (let i = 0; i < p.names.keys.length; i += 1) {
+		const key = p.names.keys[i];
+		const si = p.names.syms[i];
+		if (si < 0 || si >= syms.length) throw new Error(`internal: lowered unit of ${modPath} defines ${key} at a symbol outside it`);
+		const shell = syms[si];
+		if (reg.homes.symsByName.has(key)) {
+			const live = reg.homes.symsByName.get(key)!;
+			const moved = sameIdentity(shell, live);
+			if (moved != "") throw new Error(`internal: lowered unit of ${modPath} reads ${key} back with another ${moved}`);
+			p.adoptSym.push(si);
+			p.adoptSymShell.push(shell);
+			syms[si] = live;
+		} else if (!reg.homes.homeSym(key, shell)) throw new Error(`internal: lowered unit of ${modPath} defines ${key} twice`);
+		const tis: int32[] = [p.names.ownTypes[i], p.names.nominalTypes[i]];
+		for (let k = 0; k < 2; k += 1) {
+			const ti = tis[k];
+			if (ti < 0) continue;
+			if (ti >= types.length) throw new Error(`internal: lowered unit of ${modPath} defines ${key}#${k} at a type outside it`);
+			const name = `${key}#${k}`;
+			const shellType = types[ti];
+			if (reg.homes.typesByName.has(name)) {
+				const live = reg.homes.typesByName.get(name)!;
+				const moved = sameTypeIdentity(shellType, live);
+				if (moved != "") throw new Error(`internal: lowered unit of ${modPath} reads ${name} back with another ${moved}`);
+				if (live != shellType) {
+					p.adoptType.push(ti);
+					p.adoptTypeShell.push(shellType);
+					if (u.objs.typeWellKnown[ti] < 0) types[ti] = live;
+				}
+			} else if (!reg.homes.homeType(name, shellType)) throw new Error(`internal: lowered unit of ${modPath} defines ${name} twice`);
+		}
+	}
+	for (const i of p.claimedSyms) {
+		if (i < 0 || i >= syms.length) throw new Error(`internal: lowered unit of ${modPath} claims a symbol outside it`);
+		if (!reg.homes.homeSym(`@${modPath}#${i}`, syms[i])) throw new Error(`internal: lowered unit of ${modPath} claims @${modPath}#${i} twice`);
+	}
+	for (const i of p.claimedTypes) {
+		if (i < 0 || i >= types.length) throw new Error(`internal: lowered unit of ${modPath} claims a type outside it`);
+		if (!reg.homes.homeType(`@${modPath}#t${i}`, types[i])) throw new Error(`internal: lowered unit of ${modPath} claims @${modPath}#t${i} twice`);
+	}
+	return p;
+}
+
+function declaresRoutineOrType(kind: NodeKind): boolean {
+	return kind == NodeKind.FunctionDecl || kind == NodeKind.MethodDecl || kind == NodeKind.ConstructorDecl || kind == NodeKind.ClassDecl || kind == NodeKind.StructDecl
+		|| kind == NodeKind.InterfaceDecl || kind == NodeKind.EnumDecl || kind == NodeKind.VariableDecl || kind == NodeKind.TypeAliasDecl || kind == NodeKind.ActorDecl;
+}
+
+function finishUnit(p: OpenUnit, reg: LoweredHomes): LoadedLowered {
+	const modPath = p.modPath;
+	const u = p.u;
+	missingNames(modPath, u, reg);
+	if (!u.objs.linkTypesAndSymbols()) throw new Error(`internal: lowered unit of ${modPath}: a type or symbol row does not link${u.objs.missing != "" ? ` (${u.objs.missing})` : ""}`);
+	if (!u.objs.linkNodes(u.rd)) throw new Error(`internal: lowered unit of ${modPath}: a node row does not link (first bad: node ${u.objs.badNode} of kind ${u.objs.badNode >= 0 ? u.objs.nodes[u.objs.badNode].kind.toString() : "?"})`);
+	const syms = u.objs.syms;
+	for (let k = 0; k < p.adoptSym.length; k += 1) {
+		const live = syms[p.adoptSym[k]];
+		const shell = p.adoptSymShell[k];
+		live.nativeName = shell.nativeName;
+		live.exportName = shell.exportName;
+		live.headerPath = shell.headerPath;
+		live.jsModulePath = shell.jsModulePath;
+		live.overloadIdx = shell.overloadIdx;
+		live.builtinKind = shell.builtinKind;
+		live.location = shell.location;
+		live.state = shell.state;
+		live.symFlags = shell.symFlags;
+		live.mutatedParams = shell.mutatedParams;
+		live.sunkParams = shell.sunkParams;
+		live.duVariantSlot = shell.duVariantSlot;
+		live.fieldDecoratorNames = shell.fieldDecoratorNames;
+		live.metaKeys = shell.metaKeys;
+		live.nonisolatedFields = shell.nonisolatedFields;
+	}
+	for (let k = 0; k < p.adoptType.length; k += 1) {
+		const live = u.objs.types[p.adoptType[k]];
+		const shell = p.adoptTypeShell[k];
+		live.typeValue = shell.typeValue;
+		live.callConv = shell.callConv;
+		live.typeFlags = shell.typeFlags;
+		live.typeNames = shell.typeNames;
+		live.optionalFields = shell.optionalFields;
+	}
+	const cache = p.ctx.table.identCache;
+	const adopted = new HashSet<int32>();
+	for (const i of p.adoptSym) adopted.add(i);
+	const fresh = new HashSet<Symbol>();
+	for (let i = 0; i < p.nameTexts.length; i += 1) if (!adopted.has(i as int32)) fresh.add(syms[i]);
+	for (const n of u.objs.nodes) {
+		if (!declaresRoutineOrType(n.kind)) continue;
+		const s = n.resolvedSym;
+		if (s != null && fresh.has(s)) {
+			fresh.delete(s);
+			s.declNode = n;
+		}
+	}
+	for (let i = 0; i < p.nameTexts.length; i += 1) {
+		if (adopted.has(i as int32) || syms[i].nameId > 0) {
+			const held = syms[i].nameId > 0 ? identName(cache, syms[i].nameId) : "";
+			if (held != p.nameTexts[i]) throw new Error(`internal: lowered unit of ${modPath} reads symbol '${syms[i].name}' back with the name id of '${p.nameTexts[i]}', not '${held}'`);
+		} else if (p.nameTexts[i] != "") syms[i].nameId = getIdentId(cache, p.nameTexts[i]);
+	}
+	const out = new LoadedLowered();
+	out.modPath = modPath;
+	out.tree = p.root;
+	for (let i = 0; i < p.opKeys.length; i += 1) {
+		const at = p.opSyms[i];
+		if (at < 0 || at >= syms.length) throw new Error(`internal: lowered unit of ${modPath} lifts an operation on a symbol outside it`);
+		out.pub.ops.push({ key: p.opKeys[i], sym: syms[at], canon: p.opCanon[i] });
+	}
+	out.pub.diagnostics = p.diagnostics;
+	out.pub.asyncHits = p.asyncHits;
+	out.pub.offers = p.offers;
+	let at = 0;
+	for (let kind = 0; kind < 3; kind += 1) {
+		for (let i = 0; i < p.offers.keys[kind].length; i += 1) {
+			if (lowerNodeDigest(p.offers.bodies[kind][i]) != p.offerDigests[at]) throw new Error(`internal: lowered unit of ${modPath} reads the offered body '${p.offers.keys[kind][i]}' back as another tree`);
+			at += 1;
+		}
+	}
+	return out;
+}
+
+export function loadLoweredUnits(dir: string, mods: LoweredToLoad[], config: string, compiler: string): LoadedLowered[] {
+	const reg = new LoweredHomes();
+	for (const m of mods) homeChecked(reg, m.modPath, m.program);
+	const open: OpenUnit[] = [];
+	for (const m of mods) open.push(openUnit(dir, m, config, compiler, reg));
+	const out: LoadedLowered[] = [];
+	for (const p of open) out.push(finishUnit(p, reg));
+	return out;
+}
+
+const CENSUS_TABLES = ["held notes", "hook scans", "maybe types", "du variants", "checked defaults", "stored defaults", "routine flags", "routine flag texts", "dispatch registry", "instance hooks", "constructor variants", "local generics", "forward tables", "link state"];
+
+export function loweredCensus(registry: DispatchRegistry): int32[] {
+	const defaults = defaultsMark();
+	return [heldNoteMark(), hookScanMark(), maybeMark(), duVariantMark(), defaults.checked, defaults.stored, routineFlagMark(), routineFlagTextMark(), dispatchRegistryVersion(registry), hookChangeMark(), ctorVariantRoutines().length as int32, localGenericCount(), forwardTablesPending(), (linkFlags().size + linkObjects().size) as int32];
+}
+
+export function loweredCensusMoved(before: int32[], after: int32[]): string[] {
+	const moved: string[] = [];
+	for (let i = 0; i < CENSUS_TABLES.length; i += 1) if (before[i] != after[i]) moved.push(`${CENSUS_TABLES[i]} ${before[i]}->${after[i]}`);
+	return moved;
 }
