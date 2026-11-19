@@ -922,7 +922,7 @@ export const NODE_FIELD_ROLES: { [K in keyof Node]-?: FieldRole } = {
 	typeArg: encoded("N typeArg"),
 	flowNode: new FieldRole(FieldRoleKind.WrittenAsNull, "narrowing graph of its own module's check; a clone of the tree is bound again by bindFunctionFlow"),
 	nodeTypeAst: encoded("N typeAstIdx"),
-	inlineFrame: new FieldRole(FieldRoleKind.MustBeNull, "set only by transform-time inlining, after the check whose trees the codec writes"),
+	inlineFrame: new FieldRole(FieldRoleKind.MustBeNull, "set only by transform-time inlining, after the check whose trees the codec writes; a RowWriter marked lowered writes it as an F row and a trailing N column"),
 };
 
 // ===== Object rows: writer =====
@@ -996,10 +996,12 @@ function ownTypeHop(sym: Symbol, t: Type): int32 {
 }
 
 function namesSym(this w: RowWriter, s: Symbol): boolean {
+	if (w.symClaims != null && w.symClaims.has(s)) return true;
 	return w.ownPath != "" && s.modulePath != w.ownPath && !isMintedAtItsUse(s) && hasSymbolKey(s);
 }
 
 function namesType(this w: RowWriter, t: Type): boolean {
+	if (w.typeClaims != null && w.typeClaims.has(t)) return true;
 	const sym = t.sym;
 	return sym != null && w.namesSym(sym) && ownTypeHop(sym, t) >= 0;
 }
@@ -1085,6 +1087,38 @@ export class RowWriter {
 	symCursor: int32 = 0;
 	typeCursor: int32 = 0;
 	nodeCursor: int32 = 0;
+	lowered: boolean = false;
+	frameIdx: HashMap<InlineFrame, int32> = new HashMap<InlineFrame, int32>();
+	symClaims: HashMap<Symbol, string> | null = null;
+	typeClaims: HashMap<Type, string> | null = null;
+}
+
+function symName(this w: RowWriter, s: Symbol): string {
+	const claimed = w.symClaims == null ? null : w.symClaims.get(s);
+	return claimed != null ? claimed : symbolKey(s);
+}
+
+function frameAt(this w: RowWriter, f: InlineFrame | null): int32 {
+	if (f == null) return -1;
+	const v = w.frameIdx.get(f);
+	return v == null ? -1 : v;
+}
+
+function withExtras(this w: RowWriter, payload: string, n: Node): string {
+	return _payloadCols.length == 0 ? w.loweredExtras(n) : `${payload}\t${w.loweredExtras(n)}`;
+}
+
+function loweredExtras(this w: RowWriter, n: Node): string {
+	const kind = n.kind;
+	let cols = "";
+	if (kind == NodeKind.ForStmt) cols = `${escapeP((n.data as ForStmtData).forLabel)}\t`;
+	else if (kind == NodeKind.ForOfStmt) cols = `${escapeP((n.data as ForOfStmtData).forOfLabel)}\t`;
+	else if (kind == NodeKind.ForInStmt) cols = `${escapeP((n.data as ForInStmtData).forInLabel)}\t`;
+	else if (kind == NodeKind.DoWhileStmt) {
+		const d = n.data as DoWhileStmtData;
+		cols = `${escapeP(d.dwLabel)}\t${d.dwSwitchWrapper ? 1 : 0}\t`;
+	} else if (kind == NodeKind.SwitchStmt) cols = `${(n.data as SwitchStmtData).switchLowered ? 1 : 0}\t`;
+	return `${cols}${w.frameAt(n.inlineFrame)}`;
 }
 
 // Index at enqueue time so every later index read is guaranteed present
@@ -1202,12 +1236,14 @@ export function closeOver(this w: RowWriter): void {
 			if (s.staticFields != null) {
 				for (const sf of s.staticFields) w.enqSym(sf, false);
 			}
-			w.enqNode(s.declNode);
-			for (const dp of s.defaultParams) w.enqNode(dp);
-			for (const row of s.fieldDecorators) {
-				for (const d of row) w.enqNode(d);
+			if (!w.lowered) {
+				w.enqNode(s.declNode);
+				for (const dp of s.defaultParams) w.enqNode(dp);
+				for (const row of s.fieldDecorators) {
+					for (const d of row) w.enqNode(d);
+				}
+				for (const v of s.metaValues) w.enqNode(v);
 			}
-			for (const v of s.metaValues) w.enqNode(v);
 			w.enqSym(s.ctorRoutine, false);
 			w.enqSym(s.ctorOwner, false);
 			w.enqSym(s.borrowedFrom, false);
@@ -1275,8 +1311,13 @@ export function emitObjectRows(this w: RowWriter, lines: string[]): void {
 	for (let i = 0; i < w.types.length; i += 1) {
 		const t = w.types[i];
 		const named = t.sym;
+		const claimedType = w.typeClaims == null ? null : w.typeClaims.get(t);
+		if (claimedType != null) {
+			lines.push(`L\t${i}\t${escapeP(claimedType)}`);
+			continue;
+		}
 		if (named != null && w.namesType(t)) {
-			lines.push(`L\t${i}\t${escapeP(`${symbolKey(named)}#${ownTypeHop(named, t)}`)}`);
+			lines.push(`L\t${i}\t${escapeP(`${w.symName(named)}#${ownTypeHop(named, t)}`)}`);
 			continue;
 		}
 		const nullList = t.typeNames == null ? "typeNames" : t.typeChildren == null ? "typeChildren" : t.attachedOps == null ? "attachedOps" : "";
@@ -1290,9 +1331,11 @@ export function emitObjectRows(this w: RowWriter, lines: string[]): void {
 	_wtypeIdx = w.typeIdx;
 	for (let i = 0; i < w.nodes.length; i += 1) {
 		const n = w.nodes[i];
-		if (n.inlineFrame != null) throw new Error(`internal: ${nodeOwner(i, n)} carries an inlineFrame, which only transform-time inlining sets; the object rows hold checked trees`);
-		const unwritten = transformOnlyField(n);
-		if (unwritten != "") throw new Error(`internal: ${nodeOwner(i, n)} sets ${unwritten}, which only a transform writes and the object rows do not carry`);
+		if (!w.lowered) {
+			if (n.inlineFrame != null) throw new Error(`internal: ${nodeOwner(i, n)} carries an inlineFrame, which only transform-time inlining sets; the object rows hold checked trees`);
+			const unwritten = transformOnlyField(n);
+			if (unwritten != "") throw new Error(`internal: ${nodeOwner(i, n)} sets ${unwritten}, which only a transform writes and the object rows do not carry`);
+		}
 		const loc = n.location;
 		let defaults: int32[] | null = null;
 		if (n.genericDefaults != null) {
@@ -1300,19 +1343,19 @@ export function emitObjectRows(this w: RowWriter, lines: string[]): void {
 			for (const value of n.genericDefaults) ids.push(w.idxNode(value));
 			defaults = ids;
 		}
-		lines.push(`N\t${i}\t${n.kind as int32}\t${n.flags as uint64}\t${loc.line}\t${loc.column}\t${loc.endLine}\t${loc.endColumn}\t${w.idxType(n.nodeType)}\t${w.idxSym(n.resolvedSym)}\t${w.idxNode(n.typeExpr)}\t${w.idxs(n.typeExprs)}\t${locListText(n.paramLocations)}\t${escapeP(n.typeArg)}\t${n.variantSlot}\t${w.symIdxs(n.paramSyms)}\t${w.idxs(n.baseExprs)}\t${intListText(defaults)}\t${w.idxNode(n.nodeTypeAst)}\t${emitNodePayloadViaSink(i, n)}`);
+		lines.push(`N\t${i}\t${n.kind as int32}\t${n.flags as uint64}\t${loc.line}\t${loc.column}\t${loc.endLine}\t${loc.endColumn}\t${w.idxType(n.nodeType)}\t${w.idxSym(n.resolvedSym)}\t${w.idxNode(n.typeExpr)}\t${w.idxs(n.typeExprs)}\t${locListText(n.paramLocations)}\t${escapeP(n.typeArg)}\t${n.variantSlot}\t${w.symIdxs(n.paramSyms)}\t${w.idxs(n.baseExprs)}\t${intListText(defaults)}\t${w.idxNode(n.nodeTypeAst)}\t${w.lowered ? w.withExtras(emitNodePayloadViaSink(i, n), n) : emitNodePayloadViaSink(i, n)}`);
 	}
 
 	for (let i = 0; i < w.syms.length; i += 1) {
 		const s = w.syms[i];
 		if (w.namesSym(s)) {
-			lines.push(`Q\t${i}\t${escapeP(symbolKey(s))}`);
+			lines.push(`Q\t${i}\t${escapeP(w.symName(s))}`);
 			continue;
 		}
 		const nullList = symbolNullList(s);
 		if (nullList != "") throw nullListError(`symbol ${i} (${s.name})`, nullList);
 		const loc = s.location;
-		lines.push(`S\t${i}\t${s.symbolKind as int32}\t${s.state as int32}\t${s.symFlags as uint64}\t${s.overloadIdx}\t${s.mutatedParams}\t${s.sunkParams}\t${s.duVariantSlot}\t${loc !== null ? loc.line : 0}\t${loc !== null ? loc.column : 0}\t${loc !== null ? loc.endLine : 0}\t${loc !== null ? loc.endColumn : 0}\t${w.roots.has(s) ? 1 : 0}\t${escapeP(s.name)}\t${escapeP(s.modulePath)}\t${escapeP(s.nativeName)}\t${escapeP(builtinKindName(s.builtinKind))}\t${escapeP(s.headerPath)}\t${escapeP(s.jsModulePath)}\t${w.idxType(s.symbolType)}\t${w.symIdxs(s.overloads)}\t${w.symIdxs(s.staticFields)}\t${w.idxNode(s.declNode)}\t${w.idxs(strongOrNull(s.defaultParams))}\t${s.disamb}\t${escapeP(s.exportName)}\t${w.idxSym(s.staticOwner)}\t${w.typeIdxs(s.typeParams)}\t${w.idxSym(s.instantiatedFrom)}\t${w.idxSym(s.typeParamOwner)}\t${w.typeIdxs(s.instanceArgs)}\t${w.typeIdxs(s.instanceParams)}\t${strListText(s.fieldDecoratorNames)}\t${nestedIdxsP(strongRows(s.fieldDecorators))}\t${strListText(s.metaKeys)}\t${w.idxs(strongOrNull(s.metaValues))}\t${strListText(s.nonisolatedFields)}\t${s.itemModule}\t${s.item}\t${w.idxSym(s.ctorRoutine)}\t${w.idxSym(s.ctorOwner)}\t${w.idxSym(s.borrowedFrom)}\t${w.typeIdxs(s.subclasses)}`);
+		lines.push(`S\t${i}\t${s.symbolKind as int32}\t${s.state as int32}\t${s.symFlags as uint64}\t${s.overloadIdx}\t${s.mutatedParams}\t${s.sunkParams}\t${s.duVariantSlot}\t${loc !== null ? loc.line : 0}\t${loc !== null ? loc.column : 0}\t${loc !== null ? loc.endLine : 0}\t${loc !== null ? loc.endColumn : 0}\t${w.roots.has(s) ? 1 : 0}\t${escapeP(s.name)}\t${escapeP(s.modulePath)}\t${escapeP(s.nativeName)}\t${escapeP(builtinKindName(s.builtinKind))}\t${escapeP(s.headerPath)}\t${escapeP(s.jsModulePath)}\t${w.idxType(s.symbolType)}\t${w.symIdxs(s.overloads)}\t${w.symIdxs(s.staticFields)}\t${w.lowered ? -1 : w.idxNode(s.declNode)}\t${w.lowered ? w.idxs([]) : w.idxs(strongOrNull(s.defaultParams))}\t${s.disamb}\t${escapeP(s.exportName)}\t${w.idxSym(s.staticOwner)}\t${w.typeIdxs(s.typeParams)}\t${w.idxSym(s.instantiatedFrom)}\t${w.idxSym(s.typeParamOwner)}\t${w.typeIdxs(s.instanceArgs)}\t${w.typeIdxs(s.instanceParams)}\t${strListText(s.fieldDecoratorNames)}\t${w.lowered ? nestedIdxsP([]) : nestedIdxsP(strongRows(s.fieldDecorators))}\t${strListText(s.metaKeys)}\t${w.lowered ? w.idxs([]) : w.idxs(strongOrNull(s.metaValues))}\t${strListText(s.nonisolatedFields)}\t${s.itemModule}\t${s.item}\t${w.idxSym(s.ctorRoutine)}\t${w.idxSym(s.ctorOwner)}\t${w.idxSym(s.borrowedFrom)}\t${w.typeIdxs(s.subclasses)}`);
 	}
 }
 
@@ -1386,10 +1429,24 @@ export class RowReader {
 	nodePssIdx: (int32[] | null)[] = [];
 	nodeTypeAstRef: int32[] = [];
 	nodePayloadPos: int32[] = [];
+	lowered: boolean = false;
+	keptSym: HashSet<int32> = new HashSet<int32>();
+	frames: InlineFrame[] = [];
+	badNode: int32 = -1;
 	placeholder: NodeData = { nullPlaceholder: true } as NodeData;
 }
 
 export function readObjectRow(this a: RowReader, tag: int32, rd: PackReader): boolean {
+	if (tag == 70) {
+		rd.skip();
+		const name = unescapeP(rd.str());
+		const parent = rd.dec();
+		const callLine = rd.dec();
+		if (parent < -1 || parent >= a.frames.length) rd.bad = true;
+		a.frames.push(new InlineFrame(name, parent >= 0 && parent < a.frames.length ? a.frames[parent] : null, callLine));
+		rd.endRow();
+		return true;
+	}
 	if (tag == 76 || tag == 81) {
 		if (a.homes == null) return false;
 		rd.skip();
@@ -1569,6 +1626,7 @@ export function linkTypesAndSymbols(this a: RowReader): boolean {
 	}
 
 	for (let i = 0; i < a.symTypeIdx.length; i += 1) {
+		if (a.keptSym.has(i as int32)) continue;
 		const s = syms[i];
 		s.symbolType = a.symTypeIdx[i] >= 0 && a.symTypeIdx[i] < types.length ? types[a.symTypeIdx[i]] : null as unknown as Type;
 		const args = a.symInstanceArgsIdx[i];
@@ -1604,6 +1662,21 @@ export function linkTypesAndSymbols(this a: RowReader): boolean {
 	return true;
 }
 
+function readLoweredExtras(this a: RowReader, n: Node, rd: PackReader): void {
+	const kind = n.kind;
+	if (kind == NodeKind.ForStmt) (n.data as ForStmtData).forLabel = rd.text();
+	else if (kind == NodeKind.ForOfStmt) (n.data as ForOfStmtData).forOfLabel = rd.text();
+	else if (kind == NodeKind.ForInStmt) (n.data as ForInStmtData).forInLabel = rd.text();
+	else if (kind == NodeKind.DoWhileStmt) {
+		const d = n.data as DoWhileStmtData;
+		d.dwLabel = rd.text();
+		d.dwSwitchWrapper = rd.flag();
+	} else if (kind == NodeKind.SwitchStmt) (n.data as SwitchStmtData).switchLowered = rd.flag();
+	const at = rd.dec();
+	if (at < -1 || at >= a.frames.length) rd.bad = true;
+	n.inlineFrame = at >= 0 && at < a.frames.length ? a.frames[at] : null;
+}
+
 export function linkNodes(this a: RowReader, rd: PackReader): boolean {
 	const types = a.types;
 	const syms = a.syms;
@@ -1627,6 +1700,8 @@ export function linkNodes(this a: RowReader, rd: PackReader): boolean {
 		rd.pos = a.nodePayloadPos[i] < 0 ? rd.b.length : a.nodePayloadPos[i];
 		rd.last = a.nodePayloadPos[i] < 0 ? 10 : 9;
 		n.data = buildNodeData(n.kind, rd, nodes, types);
+		if (a.lowered) a.readLoweredExtras(n, rd);
+		if (rd.bad && a.badNode < 0) a.badNode = i;
 	}
 	return !rd.bad;
 }
