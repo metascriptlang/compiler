@@ -1,0 +1,44 @@
+The module an importer reads is a member of an import cycle. A private body edit of the other member
+leaves the cycle's interface unchanged, so both importers restore; an interface edit of the member
+checks the middle importer again and main restores.
+#!FILE a.ms
+import { plus } from "./b";
+export interface Pair { value: int32; }
+export function take(p: Pair): int32 {
+	return plus(p) + 40;
+}
+#!FILE b.ms
+import { Pair } from "./a";
+export function plus(p: Pair): int32 {
+	return p.value + 2;
+}
+#!FILE c.ms
+import { Pair, take } from "./a";
+export function viaC(): int32 {
+	const p: Pair = { value: 1 };
+	return take(p) + 1;
+}
+#!FILE main.ms
+import { viaC } from "./c";
+console.log(viaC());
+#!STEP expect: 44; segments-restored: 0
+#!FILE b.ms
+import { Pair } from "./a";
+export function plus(p: Pair): int32 {
+	return p.value + 3;
+}
+#!STEP expect: 45; segments-restored: 2
+#!FILE main.ms
+import { viaC } from "./c";
+console.log(viaC());
+#!STEP noop; expect: 45; segments-restored: 4
+#!FILE a.ms
+import { plus } from "./b";
+export interface Pair { value: int32; }
+export function take(p: Pair): int32 {
+	return plus(p) + 40;
+}
+export function extra(): int32 {
+	return 0;
+}
+#!STEP expect: 45; segments-restored: 1

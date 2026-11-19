@@ -1,0 +1,36 @@
+In a chain main -> b -> a, a process-boundary build restores a module whose own text is unchanged
+when every module its check read kept the output that check read: a private body edit of a leaves
+b and main restored; an interface edit of a that b's interface does not show leaves main restored;
+reverting the edit restores a, and b is checked again against the interface it now sees.
+#!FILE a.ms
+export function base(): int32 {
+	return 1;
+}
+#!FILE b.ms
+import { base } from "./a";
+export function mid(): string {
+	return `${base() + 10}`;
+}
+#!FILE main.ms
+import { mid } from "./b";
+console.log(mid());
+#!STEP expect: 11; segments-restored: 0
+#!FILE main.ms
+import { mid } from "./b";
+console.log(mid());
+#!STEP noop; expect: 11; segments-restored: 3
+#!FILE a.ms
+export function base(): int32 {
+	return 7;
+}
+#!STEP body-edit; expect: 17; segments-restored: 2
+#!FILE a.ms
+export function base(): int64 {
+	return 7;
+}
+#!STEP iface-edit; rechecked: a.ms b.ms; expect: 17; segments-restored: 1
+#!FILE a.ms
+export function base(): int32 {
+	return 7;
+}
+#!STEP iface-edit; rechecked: a.ms b.ms; expect: 17; segments-restored: 2

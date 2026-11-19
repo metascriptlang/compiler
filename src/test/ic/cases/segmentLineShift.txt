@@ -1,0 +1,33 @@
+A private edit of a adds lines above the exported declaration b uses. b and main restore, and the
+build's output and diagnostics, including the warning b's own unused local raises, equal a cold build.
+#!FILE a.ms
+export function base(): int32 {
+	return 1;
+}
+#!FILE b.ms
+import { base } from "./a";
+export function mid(): string {
+	const unused = 3;
+	return `${base() + 10}`;
+}
+#!FILE main.ms
+import { mid } from "./b";
+console.log(mid());
+#!STEP expect: 11; segments-restored: 0
+#!FILE a.ms
+// one
+// two
+// three
+const hidden: int32 = 5;
+function helper(): int32 {
+	return hidden;
+}
+export function base(): int32 {
+	return helper() + 2;
+}
+#!STEP expect: 17; segments-restored: 2
+#!FILE a.ms
+export function base(): int32 {
+	return 1;
+}
+#!STEP expect: 11; segments-restored: 3

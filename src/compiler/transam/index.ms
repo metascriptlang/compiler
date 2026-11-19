@@ -1482,6 +1482,11 @@ export function dbRestoreCheck(db: TransAmDb, filePath: string, ctx: CheckerCont
 	registerModuleCtx(filePath, ctx);
 }
 
+export function dbFileTextOf(db: TransAmDb, filePath: string): string | null {
+	const fileId = getFileId(db.fileInput, filePath);
+	return fileId < 0 ? null : getFileText(db.fileInput, fileId);
+}
+
 export function dbExportsCollected(db: TransAmDb, filePath: string): boolean {
 	const fileId = getFileId(db.fileInput, filePath);
 	return fileId >= 0 && collectedAtOf(db.exportStore, fileId) != null;

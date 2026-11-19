@@ -32,7 +32,7 @@ console.log(`${both()}!`);
 #!STEP noop; expect: Green!; segments-restored: 4
 #!FILE d.ms
 export enum Color { Red, Green, Blue }
-#!STEP iface-edit; rebuilt; expect: Green!; segments-restored: 0
+#!STEP iface-edit; rebuilt; expect: Green!; segments-restored: 1
 #!FILE d.ms
 export enum Color { Red, Green, Blue }
 #!STEP noop; expect: Green!; segments-restored: 4

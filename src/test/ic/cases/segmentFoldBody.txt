@@ -1,0 +1,28 @@
+main folds a constant of b that b computes by a call into a. A body edit of the called function
+reaches main's fold, so main is checked again (it also writes no segment, because its compile-time
+fold moves the engine) while b, whose initializer is not evaluated at b's check, restores; an edit
+of a private constant b's exported constant names reaches main's fold the same way.
+#!VERIFY
+#!FILE a.ms
+export function base(): int32 {
+	return 4;
+}
+#!FILE b.ms
+import { base } from "./a";
+const L: int32 = 1;
+export const K: int32 = base() + L;
+#!FILE main.ms
+import { K } from "./b";
+const folded = @comptime { return K * 10; };
+console.log(folded);
+#!STEP expect: 50; segments-restored: 0
+#!FILE a.ms
+export function base(): int32 {
+	return 5;
+}
+#!STEP expect: 60; segments-restored: 1
+#!FILE b.ms
+import { base } from "./a";
+const L: int32 = 2;
+export const K: int32 = base() + L;
+#!STEP expect: 70; segments-restored: 1

@@ -1,0 +1,33 @@
+Two importers instantiate one generic of pick. An edit of the generic's body reaches both
+instances, so both importers are checked again and only main restores; an edit of one importer
+leaves the other restored.
+#!FILE pick.ms
+export function first<T>(xs: T[]): T {
+	return xs[0];
+}
+#!FILE one.ms
+import { first } from "./pick";
+export function fromOne(): int32 {
+	return first<int32>([5, 6, 7]);
+}
+#!FILE two.ms
+import { first } from "./pick";
+export function fromTwo(): int32 {
+	return first<int32>([8, 9]) + 1;
+}
+#!FILE main.ms
+import { fromOne } from "./one";
+import { fromTwo } from "./two";
+console.log(`${fromOne()} ${fromTwo()}`);
+#!STEP expect: 5 9; segments-restored: 0
+#!FILE pick.ms
+export function first<T>(xs: T[]): T {
+	return xs[xs.length - 1];
+}
+#!STEP expect: 7 10; segments-restored: 1
+#!FILE two.ms
+import { first } from "./pick";
+export function fromTwo(): int32 {
+	return first<int32>([8, 9]) + 2;
+}
+#!STEP body-edit; expect: 7 11; segments-restored: 3

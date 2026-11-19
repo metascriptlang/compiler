@@ -1,5 +1,9 @@
 import { ModuleGraph, findModule } from "../module/graph";
 import { hashContent } from "../utils/contentHash";
+import { sha256, toHex } from "std/crypto/sha256";
+import { flowAddMs } from "../compiler/flows";
+import { ifaceDigest } from "../compiler/transam/digest";
+import { TaQueryKind } from "../compiler/transam/revision";
 import { MapEntry, createMapProvider, loadModuleGraph } from "../module/loader";
 import { escapeP, joinCsv, startRow, closeOver, emitObjectRows, readObjectRow, linkTypesAndSymbols, linkNodes, HomeTable, DefinedNames, ownedSymCount, definedNames, homeDefined, homeSymbols, forgetDefined } from "./rowCodec";
 import {
@@ -21,12 +25,12 @@ import { linkFlags, linkObjects } from "../utils/linkState";
 import { DispatchRecords } from "./dispatchRegistry";
 import { getIdentId } from "./idents";
 import { importedExtensionRegistry, preludeContextFor } from "./checkPass";
-import { TransAmDb, createTransAmDb, dbBindGraph, dbTypeCheck, dbCheckRecord, dbCheckRecordMissing, dbRestoreCheck, dbHoldsCheck, dbExportsCollected } from "../compiler/transam/index";
+import { TransAmDb, createTransAmDb, dbBindGraph, dbTypeCheck, dbFileTextOf, dbCheckRecord, dbCheckRecordMissing, dbRestoreCheck, dbHoldsCheck, dbExportsCollected } from "../compiler/transam/index";
 import { Symbol, Type } from "../ast/node";
 import { noteEffectsChecked } from "./effects";
 import { globalCacheRoot } from "../utils/cachePaths";
 import { markUsed, nowSeconds } from "../utils/stampDirs";
-import { readFile, exists } from "std/fs";
+import { readFile } from "std/fs";
 import { env } from "std/process";
 
 export class SegmentGroups {
@@ -103,6 +107,10 @@ function inLoadOrder(graph: ModuleGraph, group: string[]): string[] {
 	return out;
 }
 
+function textFingerprint(text: string): string {
+	return sha256(text.asBytes()).toHex();
+}
+
 function groupKey(
 	walk: GroupWalk,
 	baseKey: string,
@@ -112,6 +120,7 @@ function groupKey(
 	const own = out.keys.length as int32;
 	const parts: string[] = [baseKey];
 	const below: int32[] = [];
+	const globalKeys: string[] = [];
 	for (const path of [...group].sort()) {
 		const mod = findModule(walk.graph, path)!;
 		const imports: string[] = [];
@@ -122,13 +131,17 @@ function groupKey(
 			const at = out.groupOf.get(target);
 			if (at != null && at != own && !below.includes(at)) below.push(at);
 		}
-		const raw = `${path}\t${hashContent(mod.rawSource)}\t${imports.join(",")}`;
 		const globals = walk.promotedBefore.get(path);
+		if (globals != null) {
+			for (const target of globals) {
+				const at = out.groupOf.get(target);
+				if (at != null && at != own) globalKeys.push(textFingerprint(out.keys[at]));
+			}
+		}
+		const raw = `${path}\t${textFingerprint(mod.rawSource)}\t${imports.join(",")}`;
 		parts.push(globals == null ? raw : `${raw}\t${joinCsv(globals)}`);
 	}
-	const belowKeys: string[] = [];
-	for (const at of below) belowKeys.push(hashContent(out.keys[at]));
-	parts.push(belowKeys.sort().join(","));
+	parts.push(globalKeys.sort().join(","));
 	out.below.push(below);
 	return parts.join("\n");
 }
@@ -198,7 +211,7 @@ export function movedTable(before: string[], after: string[]): string {
 	return "";
 }
 
-const SEGMENT_MAGIC = "MSSG1";
+const SEGMENT_MAGIC = "MSSG2";
 
 function segmentHeader(keyText: string): string {
 	return `${SEGMENT_MAGIC}\nK\t${escapeP(keyText)}\n`;
@@ -214,6 +227,8 @@ export class WindowRecords {
 	defaults: DefaultsRows = new DefaultsRows();
 	flagKeys: string[] = [];
 	flagTextKeys: string[] = [];
+	iface: string = "";
+	edges: string[] = [];
 }
 
 export class WindowOpen {
@@ -378,7 +393,7 @@ function putSegment(o: UnitOut, u: StdUnitInput, m: StdUnitModule, reg: Extensio
 	if (o.emitting && o.identNames != null && o.identNames.length != interned) o.fail("a name was interned after the names were written");
 }
 
-export function writeModuleSegment(u: StdUnitInput, m: StdUnitModule, records: WindowRecords): SegmentWritten {
+export function writeModuleSegment(u: StdUnitInput, m: StdUnitModule, records: WindowRecords, emit: boolean = true): SegmentWritten {
 	const out = new SegmentWritten();
 	const reg = m.ctx.extensionRegistry;
 	const at = u.db.exportRegistry.moduleIndex.get(m.path);
@@ -412,10 +427,16 @@ export function writeModuleSegment(u: StdUnitInput, m: StdUnitModule, records: W
 		}
 		for (const source of defaults.sources) o.w.enqNode(source);
 		o.w.closeOver();
-		o.emitting = true;
-		o.lines = [SEGMENT_MAGIC, `K\t${escapeP(u.keyText)}`];
-		o.w.emitObjectRows(o.lines);
-		putSegment(o, u, m, reg, exports, records);
+		if (emit) {
+			o.emitting = true;
+			o.lines = [SEGMENT_MAGIC, `K\t${escapeP(u.keyText)}`];
+			o.begin("E");
+			o.putText(records.iface);
+			o.putTexts(records.edges);
+			o.end();
+			o.w.emitObjectRows(o.lines);
+			putSegment(o, u, m, reg, exports, records);
+		}
 	} catch (e) {
 		o.fail(`the writer threw: ${(e as Error).message}`);
 	}
@@ -424,7 +445,7 @@ export function writeModuleSegment(u: StdUnitInput, m: StdUnitModule, records: W
 	}
 	out.refusal = o.problem;
 	if (o.problem != "") return out;
-	out.text = o.lines.join("\n");
+	out.text = emit ? o.lines.join("\n") : "";
 	const owned = o.w.ownedSymCount();
 	for (let i = 0; i < owned; i += 1) out.owned.push(o.w.syms[i]);
 	return out;
@@ -434,6 +455,8 @@ export class SegmentIn {
 	u: UnitIn;
 	names: DefinedNames = new DefinedNames();
 	items: HashMap<int32, int32> = new HashMap<int32, int32>();
+	iface: string = "";
+	edges: string[] = [];
 
 	constructor(body: string) {
 		this.u = new UnitIn(body);
@@ -511,7 +534,7 @@ function readNames(seg: SegmentIn, base: CheckerContext, homes: HomeTable): void
 	if (held != "") u.miss(`the name ${held} is defined twice or outside the segment's rows`);
 }
 
-export function openSegment(body: string, keyText: string, base: CheckerContext, homes: HomeTable): SegmentIn {
+export function segmentInputs(body: string, keyText: string): SegmentIn {
 	const seg = new SegmentIn(body);
 	const header = segmentHeader(keyText);
 	if (!body.startsWith(header)) {
@@ -519,12 +542,30 @@ export function openSegment(body: string, keyText: string, base: CheckerContext,
 		return seg;
 	}
 	seg.u.rd.pos = header.byteLength as int32;
+	try {
+		if (seg.u.row("E")) {
+			seg.iface = seg.u.getText();
+			seg.edges = seg.u.getTexts();
+			seg.u.close();
+		}
+	} catch (e) {
+		seg.u.miss(`the reader threw: ${(e as Error).message}`);
+	}
+	return seg;
+}
+
+export function openSegmentRows(seg: SegmentIn, base: CheckerContext, homes: HomeTable): void {
 	seg.u.objs.homes = homes;
 	try {
 		readNames(seg, base, homes);
 	} catch (e) {
 		seg.u.miss(`the reader threw: ${(e as Error).message}`);
 	}
+}
+
+export function openSegment(body: string, keyText: string, base: CheckerContext, homes: HomeTable): SegmentIn {
+	const seg = segmentInputs(body, keyText);
+	if (seg.u.problem == "") openSegmentRows(seg, base, homes);
 	return seg;
 }
 
@@ -561,6 +602,8 @@ function readLinked(seg: SegmentIn, db: TransAmDb, graph: ModuleGraph, base: Che
 	const exports = readModuleExports(u);
 	const m = u.problem == "" ? readModuleRecord(u) : null;
 	const records = new WindowRecords();
+	records.iface = seg.iface;
+	records.edges = seg.edges;
 	const dispatch = records.dispatch;
 	if (u.problem == "" && u.row("R")) {
 		const n = u.getCount();
@@ -752,11 +795,13 @@ export class GraphSegments {
 	ctors: HashMap<string, CtorRow[]> = new HashMap<string, CtorRow[]>();
 	earlyBinder: HashMap<string, string> = new HashMap<string, string>();
 	collectedBy: HashMap<string, string> = new HashMap<string, string>();
-	unreadable: HashSet<int32> = new HashSet<int32>();
+	ifaces: HashMap<string, string> = new HashMap<string, string>();
+	texts: HashMap<string, string> = new HashMap<string, string>();
 	turn: SegmentTurn | null = null;
 	restored: int32 = 0;
 	written: int32 = 0;
 	kept: int32 = 0;
+	ifaceMs: float64 = 0;
 	reasons: Map<string, int32> = new Map<string, int32>();
 	readMs: float64 = 0;
 	writeMs: float64 = 0;
@@ -825,6 +870,39 @@ export function ownWrittenBase(this s: GraphSegments, base: CheckerContext, unit
 	s.off = "";
 }
 
+function inputFingerprint(this s: GraphSegments, kind: TaQueryKind, path: string): string | null {
+	if (kind == TaQueryKind.TypeCheck) {
+		const iface = s.ifaces.get(path);
+		if (iface != null) return iface;
+		const mod = findModule(s.graph, path);
+		if (mod == null || !mod.stdPrelude) return null;
+	} else if (kind != TaQueryKind.FileText && kind != TaQueryKind.Parse && kind != TaQueryKind.Preprocess) {
+		return null;
+	}
+	const known = s.texts.get(path);
+	if (known != null) return known;
+	const text = dbFileTextOf(s.db, path);
+	const fingerprint = text == null ? "absent" : textFingerprint(text);
+	s.texts.set(path, fingerprint);
+	return fingerprint;
+}
+
+function inputsMoved(this s: GraphSegments, group: int32, edges: string[]): string {
+	if (edges.length % 3 != 0) return "a segment's inputs are malformed";
+	for (let i = 0; i < edges.length; i += 3) {
+		const kind = parseInt(edges[i]) as TaQueryKind;
+		const target = edges[i + 1];
+		if (s.groups.groupOf.get(target) == group) continue;
+		const now = s.inputFingerprint(kind, target);
+		if (now == null) return "an input this check read has no fingerprint in this build";
+		if (now == edges[i + 2]) continue;
+		if (kind == TaQueryKind.TypeCheck) return "an import's interface changed";
+		if (kind == TaQueryKind.Impl) return "a body this check read changed";
+		return "an input this check read changed";
+	}
+	return "";
+}
+
 function restoreGroup(this s: GraphSegments, group: int32, homes: HomeTable): string {
 	const key = s.groups.keys[group];
 	const paths = s.userMembers(group);
@@ -842,7 +920,11 @@ function restoreGroup(this s: GraphSegments, group: int32, homes: HomeTable): st
 			why = "the segment payload checksum does not match";
 			break;
 		}
-		const seg = openSegment(body, key, s.base, homes);
+		const seg = segmentInputs(body, key);
+		why = seg.u.problem;
+		if (why == "") why = s.inputsMoved(group, seg.edges);
+		if (why != "") break;
+		openSegmentRows(seg, s.base, homes);
 		opened.push(seg);
 		why = seg.u.problem;
 		if (why != "") break;
@@ -862,6 +944,7 @@ function restoreGroup(this s: GraphSegments, group: int32, homes: HomeTable): st
 		restoreSegment(reads[i], s.db);
 		noteEffectsChecked(paths[i]);
 		s.reads.set(paths[i], reads[i]);
+		s.ifaces.set(paths[i], reads[i].records.iface);
 		const objs = opened[i].u.objs;
 		for (let k = 0; k < objs.symTypeIdx.length; k += 1) s.owners.set(objs.syms[k], group);
 		markUsed(segmentPath(key, paths[i]), nowSeconds());
@@ -893,7 +976,6 @@ function decide(this s: GraphSegments, group: int32): void {
 	s.readMs += performance.now() - started;
 	if (why == "") s.fate[group] = FATE_RESTORED;
 	else s.note(`miss: ${why}`);
-	if (why != "" && why != "no segment") s.unreadable.add(group);
 }
 
 export function beginTurn(this s: GraphSegments, path: string): void {
@@ -945,9 +1027,31 @@ export function endTurn(this s: GraphSegments, path: string, ctx: CheckerContext
 		return;
 	}
 	s.checked.set(path, ctx);
+	const started = performance.now();
+	s.ifaces.set(path, textFingerprint(ifaceDigest(ctx)));
+	const spent = performance.now() - started;
+	s.ifaceMs += spent;
+	flowAddMs("segments.iface", spent);
 	const moved = movedTable(turn.marks, tableMarks(s.db));
 	if (moved != "") s.refuse(turn.group, `a check moved ${moved}`);
 	if ((s.db.contexts.size as int32) - turn.contexts != (turn.held ? 0 : 1)) s.refuse(turn.group, "another module was checked inside a module's check");
+}
+
+function sameTexts(a: string[], b: string[]): boolean {
+	if (a.length != b.length) return false;
+	for (let i = 0; i < a.length; i += 1) {
+		if (a[i] != b[i]) return false;
+	}
+	return true;
+}
+
+function holdsSegment(this s: GraphSegments, keyText: string, path: string, records: WindowRecords): boolean {
+	const stored = try readFile(segmentPath(keyText, path)) catch "";
+	if (stored == "") return false;
+	const body = checkedRowPayload(stored);
+	if (body == null) return false;
+	const seg = segmentInputs(body, keyText);
+	return seg.u.problem == "" && seg.iface == records.iface && sameTexts(seg.edges, records.edges);
 }
 
 function writeGroup(this s: GraphSegments, group: int32, paths: string[]): string {
@@ -966,6 +1070,7 @@ function writeGroup(this s: GraphSegments, group: int32, paths: string[]): strin
 	const owned: Symbol[] = [];
 	const lifted = new HashSet<Symbol>();
 	const texts: string[] = [];
+	const kept: boolean[] = [];
 	for (const path of paths) {
 		const mod = findModule(s.graph, path);
 		const ctx = s.checked.get(path);
@@ -984,7 +1089,21 @@ function writeGroup(this s: GraphSegments, group: int32, paths: string[]): strin
 		m.exportNames = mod.exportNames;
 		m.record = record;
 		records.ops = groupOpsByOwner.get(path)!;
-		const out = writeModuleSegment(u, m, records);
+		const iface = s.ifaces.get(path);
+		if (iface == null) return "a module has no interface fingerprint";
+		records.iface = iface;
+		records.edges = [];
+		for (let i = 0; i < record.kinds.length; i += 1) {
+			if (s.groups.groupOf.get(record.paths[i]) == group) continue;
+			const fingerprint = s.inputFingerprint(record.kinds[i], record.paths[i]);
+			if (fingerprint == null) return `an input a check read has no fingerprint (kind ${record.kinds[i] as int32})`;
+			records.edges.push(`${record.kinds[i] as int32}`);
+			records.edges.push(record.paths[i]);
+			records.edges.push(fingerprint);
+		}
+		const keep = s.holdsSegment(u.keyText, path, records);
+		kept.push(keep);
+		const out = writeModuleSegment(u, m, records, !keep);
 		if (out.refusal != "") return out.refusal.split(path).join("<module>");
 		for (const op of records.ops) lifted.add(op.sym);
 		texts.push(out.text);
@@ -1005,9 +1124,16 @@ function writeGroup(this s: GraphSegments, group: int32, paths: string[]): strin
 	}
 	for (const sym of owned) s.owners.set(sym, group);
 	for (let i = 0; i < paths.length; i += 1) {
-		if (!publishRows(segmentPath(u.keyText, paths[i]), texts[i])) return "a segment could not be published";
+		const file = segmentPath(u.keyText, paths[i]);
+		if (kept[i]) {
+			markUsed(file, nowSeconds());
+			s.kept += 1;
+		} else if (publishRows(file, texts[i])) {
+			s.written += 1;
+		} else {
+			return "a segment could not be published";
+		}
 	}
-	s.written += paths.length;
 	const homes = s.homes;
 	if (homes != null && s.importsReady(group)) {
 		const twice = homes.homeSymbols(owned);
@@ -1030,21 +1156,15 @@ export function finishTurn(this s: GraphSegments, path: string, exportNames: str
 	s.turnsLeft[group] -= 1;
 	if (s.turnsLeft[group] != 0 || s.fate[group] != FATE_CHECKED || s.refusals.has(group)) return;
 	const started = performance.now();
-	const paths = s.userMembers(group);
-	let held = !s.unreadable.has(group);
-	for (const member of paths) held = held && exists(segmentPath(s.groups.keys[group], member));
-	if (held) s.kept += paths.length;
-	else {
-		const why = s.writeGroup(group, paths);
-		if (why != "") s.refuse(group, why);
-	}
+	const why = s.writeGroup(group, s.userMembers(group));
+	if (why != "") s.refuse(group, why);
 	s.writeMs += performance.now() - started;
 }
 
 export function segmentsReport(this s: GraphSegments): string {
 	let reasons = s.off != "" ? ` [${s.off}]` : "";
 	for (const [why, count] of s.reasons) reasons = `${reasons} [${why}]x${count}`;
-	return `restored=${s.restored} written=${s.written} kept=${s.kept} read=${s.readMs}ms write=${s.writeMs}ms${reasons}`;
+	return `restored=${s.restored} written=${s.written} kept=${s.kept} iface=${s.ifaceMs}ms read=${s.readMs}ms write=${s.writeMs}ms${reasons}`;
 }
 
 function chainWithCycle(top: string, cycleSide: string): ModuleGraph {
@@ -1077,7 +1197,7 @@ test "an import cycle is one group, placed before the group that imports it" {
 	assert groups.members[1][0] == "/p/a.ms";
 }
 
-test "a group's key follows its members and what they import, not its importers" {
+test "a group's key follows its members and their import lists, not the text of what they import or of their importers" {
 	const first = segmentGroups(
 		chainWithCycle("export const a = b;", "export const c = 2;"),
 		"base",
@@ -1093,7 +1213,7 @@ test "a group's key follows its members and what they import, not its importers"
 		"base",
 	);
 	assert keyOf(cycleEdited, "/p/b.ms") != keyOf(first, "/p/b.ms");
-	assert keyOf(cycleEdited, "/p/a.ms") != keyOf(first, "/p/a.ms");
+	assert keyOf(cycleEdited, "/p/a.ms") == keyOf(first, "/p/a.ms");
 	assert keyOf(first, "/p/b.ms") == keyOf(first, "/p/c.ms");
 }
 
@@ -1230,6 +1350,27 @@ test "a module restored from its segment is written again as the same segment, w
 	assert dbTypeCheck(warm.db, "/s/app.ms") == appRead.module.ctx;
 	assert segmentOf(warm, libRead.module, libRead.records) == libText;
 	assert segmentOf(warm, appRead.module, appRead.records) == appText;
+}
+
+test "a module's segment carries its own interface fingerprint and one fingerprint per input its check read, read back as written" {
+	const cold = new CheckedPair();
+	const lib = checkOf(cold, "/s/lib.ms");
+	const app = checkOf(cold, "/s/app.ms");
+	const record = dbCheckRecord(cold.db, "/s/app.ms")!;
+	const records = cold.records.get("/s/app.ms")!;
+	records.iface = "own";
+	for (let i = 0; i < record.kinds.length; i += 1) {
+		records.edges.push(`${record.kinds[i] as int32}`);
+		records.edges.push(record.paths[i]);
+		records.edges.push(`fingerprint ${i}\tof`);
+	}
+	assert records.edges.length > 0 && records.edges.length % 3 == 0;
+	const text = segmentOf(cold, checkedModule(cold, "/s/app.ms", app), records);
+	const warm = new CheckedPair();
+	const homes = baseHomes(warm);
+	restored(warm, homes, segmentOf(cold, checkedModule(cold, "/s/lib.ms", lib), cold.records.get("/s/lib.ms")!));
+	const read = restored(warm, homes, text);
+	assert read.records.iface == "own" && read.records.edges.join("\n") == records.edges.join("\n");
 }
 
 test "a module checked against a restored import is the module checked against the checked import" {
