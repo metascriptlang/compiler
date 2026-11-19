@@ -1,0 +1,41 @@
+Float literals whose text does not survive a plain number-to-string round trip (negative zero above all,
+which prints as 0) sit in a module that stays unchanged while the root is edited, so the root's build
+restores them from the module's segment and must emit the same sign and exponent as a cold build.
+#!FILE nums.ms
+export function negZero(): float64 {
+	return -0.0;
+}
+export function negZeroInArray(): float64[] {
+	return [1.5, -0.0];
+}
+export function negZeroDefault(x: float64 = -0.0): float64 {
+	return x;
+}
+const FOLDED = -0.0;
+const PRODUCT = 0.0 * -1.0;
+export function negZeroConst(): float64 {
+	return FOLDED;
+}
+export function negZeroProduct(): float64 {
+	return PRODUCT;
+}
+export function nan(): float64 {
+	return 0.0 / 0.0;
+}
+export function inf(): float64 {
+	return 1.0 / 0.0;
+}
+export function tiny(): float64 {
+	return 1.5e-300;
+}
+export function huge(): float64 {
+	return 1.5e300;
+}
+#!FILE main.ms
+import { negZero, negZeroInArray, negZeroDefault, negZeroConst, negZeroProduct, nan, inf, tiny, huge } from "./nums";
+console.log(`${1 / negZero()} ${1 / negZeroInArray()[1]} ${1 / negZeroDefault()} ${1 / negZeroConst()} ${1 / negZeroProduct()} ${nan()} ${inf()} ${-inf()} ${tiny()} ${huge()}`);
+#!STEP expect: -Infinity -Infinity -Infinity -Infinity -Infinity NaN Infinity -Infinity 1.5e-300 1.5e+300; segments-restored: 0
+#!FILE main.ms
+import { negZero, negZeroInArray, negZeroDefault, negZeroConst, negZeroProduct, nan, inf, tiny, huge } from "./nums";
+console.log(`${1 / negZero()} ${1 / negZeroInArray()[1]} ${1 / negZeroDefault()} ${1 / negZeroConst()} ${1 / negZeroProduct()} ${nan()} ${inf()} ${-inf()} ${tiny()} ${huge()}.`);
+#!STEP body-edit; expect: -Infinity -Infinity -Infinity -Infinity -Infinity NaN Infinity -Infinity 1.5e-300 1.5e+300.; segments-restored: 1
