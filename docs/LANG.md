@@ -2178,9 +2178,9 @@ none. Measured on tree b7568b0e3351 (C and `--danger` on macOS arm64, C and the 
 with `function mk(id: int32): R { return { id: id }; }` and a hook that prints `destroy R <id>`:
 `const t = mk(1); const h: Holder = { r: t, tag: "t" };` prints `destroy R 1` once; followed by
 `seen = picky(3)`, where `picky` can throw, it prints `destroy R 3`, `destroy R 0`; followed by
-`console.log("log")` it prints the hook line once. Followed by `const p = new Plain()`, whose constructor
-cannot raise, C prints the hook line once and the Raiser adds `destroy R 0`, because the Raiser's inference
-does not read a constructor yet. Before the inference ran ahead of the destroy injection, every call to a
+`console.log("log")` it prints the hook line once. Followed by `const p = new Plain()` whose field
+initializers and constructor cannot raise, or by an instance or static method call that cannot raise, it
+prints the hook line once on C and on the Raiser (tree 048e18bff46b, Linux x86-64). Before the inference ran ahead of the destroy injection, every call to a
 MetaScript function counted as raising and each of these printed the `destroy R 0` line. Not measured: an
 HCR or kept-session build, which infers no raises (`compile.ms`, the `inferRaises` calls).
 `const h: Holder = { r: mk(8), tag: "t" }` prints `destroy R 8` once on both.
