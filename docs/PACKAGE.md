@@ -865,14 +865,19 @@ still gates every land; these nodes run beside it. What the code cannot say, mea
   --lanes build,guard with reruns                        the 8 reds that are red on main judged "not the slice's" by both
   --release --lanes build,crypto,solana,tests            GREEN both · the same 11 lines and ledgers · crypto 770/770 ·
                                                            solana 1233 and tests 912 result lines the same
-  --release, no reruns (GATE_TRIAGE=0), gate.ms alone,    RED at guard in 50m08s: build, boundary, cache, suite, tests,
+  --release, gate.ms alone,                               RED at guard in 50m08s: build, boundary, cache, suite, tests,
     then gate.sh --release --reuse over its logs            crypto, fmt and lsp 0 red, guard 10 red; gate.sh in 3 s: the
                                                             same 20 lines
+  --release --lanes build,hcr,corpus,san,solana,          RED at hcr in 23m31s: build 0 red, hcr 4 red; gate.sh in 1 s:
+    gate.ms alone, then gate.sh --reuse over its logs       the same 2 lane lines and RED
   ```
 
-  In the last row the ten guards are the nine that are red on main and `actorChurnReap [drc]`,
-  red now and then; with no reruns they count as new, so both tools skipped hcr, corpus, san and
-  solana.
+  A release gate reruns nothing in either tool, so a red of main ends it: in the first of these
+  two rows the ten guards are the nine that are red on main and `actorChurnReap [drc]`, red now
+  and then, and in the second hcr showed `hcrStepCrash`, `hcrStepJoinCrash`, `hcrStepSpareCrash`
+  and `hcrWatchOwnOutput` under a host load of 33 to 48 (their cause was not read: the logs went
+  with the clone). Both tools then skipped the lanes after it, so no release ladder ran to its
+  end here.
 
   In the land row `tier-select` kept 1 of 8 tiers both ways and the tests logs have 6430 lines
   each. The one path: `gate.ms` printed the tracked known-red file with its checkout
@@ -969,10 +974,13 @@ still gates every land; these nodes run beside it. What the code cannot say, mea
   ```
 
   The two `gate: waiting` lines noted above came from this. Not measured: the width of a phase
-  under the two counts, and macOS, where the runtime reads both std functions from the same
-  call (read in `runtime/os.h` and `runtime/core/cpus.h`, not run).
+  under the two counts. On the M3 (build `042e4d5e23e`) `cpuCount()`, `availableParallelism()`
+  and `sysctl -n hw.ncpu` all answer 14, so the change moves nothing on macOS.
 
-  Not run by `gate.ms`: a gate from the queue, Windows.
+  Not run by `gate.ms`: a gate from the queue, Windows, and the corpus and san lanes whole (one
+  run, pinned to 8 CPUs under a host load of 36 to 62, was stopped 43 minutes into the corpus
+  lane, short of an answer; narrowed to the programs a change touches they are the land row
+  above).
 
 - **On macOS the lanes give the same verdicts through the graph**, measured with hand gates on
   the M3 (Apple M3 Max, 14 cores), 2026-11-19, on a candidate of main, `GATE_PAR=4 GATE_TRIAGE=0`,
