@@ -5,12 +5,12 @@ import { hasFlag, SymbolFlag, RoutineFlag, routineFlagSet } from "../../checker/
 import { isGenericFn } from "../../checker/context";
 import { mangledFunctionName, mangledGlobalName, isModuleGlobalVar, referenceName, mangleModuleName, safeName, buildModuleNameRoots, overloadAt, staticFieldCName, paramCName } from "../../codegen/c/names";
 import { isNrvoReturnType, opCName, callOverloadWinner, hasNoRuntimeRepr, isOpenArrayParam, openArrayDataName, openArrayLenName } from "../../codegen/c/types";
-import { hcrSignatureKey } from "../../compiler/hcrAbi";
+import { hcrSignatureKey, hcrVariableKey } from "../../compiler/hcrAbi";
 import { walkNode } from "../walker";
 import { syntheticToken, makeHiddenDeref, makeTypedIdent, makeMember, makeCall, runtimeRef } from "../util";
 import { AliveSet, CEmissionFacts } from "../../codegen/c/context";
 import { functionDeclIsAlive } from "../../checker/reachability";
-import { hcrStorageDecl } from "./hcrLift";
+import { hcrStorageDecl, hcrThreadSlot } from "./hcrLift";
 import { ctorRoutineOf } from "../../checker/ctorRoutine";
 
 export struct HcrTypeLayout {
@@ -69,7 +69,7 @@ function importedVariable(n: Node, own: HcrIndirectModule, modules: HcrIndirectM
 	const symbol = isStaticField(sym)
 		? staticFieldCName(buildModuleNameRoots(), sym)
 		: mangledGlobalName(buildModuleNameRoots(), sym, referenceName(sym, referenceText(n)));
-	return { targetId: target.moduleId, symbol, key: "v:" + hcrSignatureKey(sym.symbolType) };
+	return { targetId: target.moduleId, symbol, key: hcrVariableKey(sym) };
 }
 
 function storageId(own: HcrIndirectModule, v: HcrImportedVariable): string {
@@ -313,10 +313,11 @@ export function lowerHcrIndirection(
 					const storage = storageTable.byBinding.get(variableStorageId);
 					if (storage == null) throw new Error(`internal: HCR bind slot ${bindSlot} for '${targetId}::${symbol}' has no storage type built before emission`);
 					storageTypes.set(id, storage);
+					const bind = hasFlag(sym, SymbolFlag.ThreadLocal) ? "msHcrBindThreadVariable" : "msHcrBind";
 					emitted.push(hcrStorageDecl(storage.value, loc));
 					emitted.push(makeEmitStmt(`/*VARSECTION*/static MsHcrCell* ${pointer};`, loc));
 					emitted.push(makeEmitStmt(
-						`/*DATINITSECTION*/  ${pointer} = msHcrBind(${cString(targetId)}, ${cString(symbol)}, ${cString(key)});`,
+						`/*DATINITSECTION*/  ${pointer} = ${bind}(${cString(targetId)}, ${cString(symbol)}, ${cString(key)});`,
 						loc,
 					));
 				} else {
@@ -332,10 +333,15 @@ export function lowerHcrIndirection(
 			if (!isVariable) return n;
 			const storage = storageTypes.get(id);
 			if (storage == null) throw new Error(`internal: missing HCR storage type for '${targetId}::${symbol}'`);
-			const raw = makeCall(runtimeRef("msHcrVariableStorage", n.location), [makeTypedIdent(pointer, storageTable.voidPointer, n.location)], n.location);
-			raw.nodeType = storageTable.voidPointer;
-			const cast = createNode(NodeKind.TypeAssertion, { asExpr: raw, asType: storage.value.typeName }, syntheticToken(n.location));
-			cast.nodeType = storage.pointer;
+			let cast: Node;
+			if (hasFlag(sym, SymbolFlag.ThreadLocal)) {
+				cast = hcrThreadSlot(pointer, storage.value, storage.pointer, storageTable.voidPointer, n.location);
+			} else {
+				const raw = makeCall(runtimeRef("msHcrVariableStorage", n.location), [makeTypedIdent(pointer, storageTable.voidPointer, n.location)], n.location);
+				raw.nodeType = storageTable.voidPointer;
+				cast = createNode(NodeKind.TypeAssertion, { asExpr: raw, asType: storage.value.typeName }, syntheticToken(n.location));
+				cast.nodeType = storage.pointer;
+			}
 			const value = makeMember(makeHiddenDeref(cast, n.location), "value", n.location);
 			value.nodeType = n.nodeType != null ? n.nodeType : sym.symbolType;
 			return value;

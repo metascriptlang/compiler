@@ -1,5 +1,6 @@
-import { Type, TypeKind } from "../ast/node";
+import { Symbol, SymbolFlag, Type, TypeKind } from "../ast/node";
 import { createFunction, createPrimitive, int32Type, stringType } from "../checker/types";
+import { hasFlag } from "../checker/symbol";
 import { monoTypeKey } from "../monomorphize/registry";
 import { djb2, fingerprint, hashToHex } from "std/hash";
 import { JsonKind, JsonValue, jsonArray, jsonNumber, jsonObject, jsonString, parseJson, stringifyPretty } from "std/core/json";
@@ -52,6 +53,11 @@ export struct HcrReloadDecision {
 
 export function hcrSignatureKey(t: Readonly<Type | null>): string {
 	return monoTypeKey(t);
+}
+
+export function hcrVariableKey(sym: Symbol): string {
+	const storage = hasFlag(sym, SymbolFlag.ThreadLocal) ? "@threadLocal " : "";
+	return "v:" + storage + hcrSignatureKey(sym.symbolType);
 }
 
 export function hcrLayoutKey(t: Type | null): string {
