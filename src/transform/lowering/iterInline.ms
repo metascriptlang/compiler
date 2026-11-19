@@ -1867,17 +1867,19 @@ function nodeCount(node: Node): int32 {
 
 function passesAsIs(arg: Node, param: Symbol): boolean {
 	if (arg.kind == NodeKind.NumberLiteral || arg.kind == NodeKind.BooleanLiteral) return sameType(arg.nodeType, param.symbolType);
-	if (arg.kind == NodeKind.HiddenStdConv) return sameType(arg.nodeType, param.symbolType) && isFloatOfLocal(arg);
+	if (isFloatOfLocal(arg)) return sameType(arg.nodeType, param.symbolType);
 	return isLocalRead(arg) && sameType(arg.resolvedSym!.symbolType, param.symbolType) && sameType(arg.nodeType, param.symbolType);
 }
 
 function droppable(arg: Node): boolean {
-	if (arg.kind == NodeKind.Identifier || arg.kind == NodeKind.NumberLiteral) return true;
-	return arg.kind == NodeKind.HiddenStdConv && isFloatOfLocal(arg);
+	return arg.kind == NodeKind.Identifier || arg.kind == NodeKind.NumberLiteral || isFloatOfLocal(arg);
 }
 
 function isFloatOfLocal(conv: Node): boolean {
-	const read = (conv.data as HiddenStdConvData).convExpr;
+	let read: Node;
+	if (conv.kind == NodeKind.HiddenStdConv) read = (conv.data as HiddenStdConvData).convExpr;
+	else if (conv.kind == NodeKind.TypeAssertion && !conv.flags.has(NodeFlag.ObjCheck) && !conv.flags.has(NodeFlag.ConvCheck)) read = (conv.data as TypeAssertionData).asExpr;
+	else return false;
 	return isFloatRepr(conv.nodeType) && isLocalRead(read) && (isIntegerType(read.nodeType) || isFloatRepr(read.nodeType));
 }
 
