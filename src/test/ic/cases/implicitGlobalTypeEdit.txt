@@ -1,0 +1,21 @@
+A type re-exported by a global import changes without changing the implicit import's spelling.
+#!VERIFY
+#!FILE build.ms
+export default { globalImports: ["./ambient"] };
+#!FILE ambientType.ms
+export type AmbientValue = int32;
+#!FILE ambient.ms
+export { AmbientValue } from "./ambientType";
+#!FILE main.ms
+const x: AmbientValue = 123;
+console.log(x);
+#!STEP expect: 123
+#!FILE ambientType.ms
+export type AmbientValue = int32;
+#!STEP expect: 123; noop; segments-restored: 1
+#!FILE ambientType.ms
+export type AmbientValue = string;
+#!STEP fails: Type 'int32' is not assignable to type 'string'; segments-restored: 0
+#!FILE ambientType.ms
+export type AmbientValue = int32;
+#!STEP expect: 123; rebuilt; segments-restored: 1

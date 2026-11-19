@@ -203,7 +203,8 @@ export function checkModuleGraph(graph: ModuleGraph, stdPath: string, backendExt
 	if (kept != null && session != null && session.rebuildsWhenStale) {
 		for (const path of graph.loadOrder) {
 			const mod = findModule(graph, path);
-			if (mod == null || !mod.stdPrelude || !checkedInGraph(mod) || dbCheckCurrent(db, path)) continue;
+			if (mod == null || (!mod.stdPrelude && !mod.extraPrelude)) continue;
+			if (!checkedInGraph(mod) || dbCheckCurrent(db, path)) continue;
 			session.preludeStale = path;
 			return db.exportRegistry;
 		}
