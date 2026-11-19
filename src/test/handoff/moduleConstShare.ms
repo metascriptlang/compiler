@@ -123,3 +123,18 @@ test "moduleConstShare: a call through the field, a view result and a return out
 		assert result.ok, item.name + ": " + (result.ok ? "" : result.error);
 	}
 }
+
+test "moduleConstShare: a readonly array const crosses threads when its elements are values and it is built in its own initializer" {
+	const probe = "function probe(i: uint32): uint32 { let n: uint32 = 0; for (const x of RO) n = n + 1; return n + i; }" + TASKS;
+	const shared = [
+		{ name: "numbers", decls: "export const RO: readonly uint32[] = [1, 2];\n" },
+		{ name: "strings", decls: "export const RO: readonly string[] = [\"a\", \"b\"];\n" },
+		{ name: "enum members", decls: "enum K { A, B }\nexport const RO: readonly K[] = [K.A, K.B];\n" },
+	];
+	for (const item of shared) assert !refuses(item.decls + probe, "uses module-level 'RO'"), item.name;
+	const refused = [
+		{ name: "class elements stay writable through it", decls: "class Cell { n: int32 = 1; }\nexport const RO: readonly Cell[] = [new Cell()];\n" },
+		{ name: "an alias of a writable array", decls: "export const SRC: uint32[] = [1, 2];\nexport const RO: readonly uint32[] = SRC;\n" },
+	];
+	for (const item of refused) assert refuses(item.decls + probe, "uses module-level 'RO'"), item.name;
+}
