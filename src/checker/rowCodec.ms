@@ -1622,6 +1622,7 @@ export function linkTypesAndSymbols(this a: RowReader): boolean {
 		if (badRef(a.typeOwnedIdx[i], types.length) || badRef(a.typePlainIdx[i], types.length)) return false;
 		t.ownedType = a.typeOwnedIdx[i] >= 0 ? types[a.typeOwnedIdx[i]] : null;
 		t.plainType = a.typePlainIdx[i] >= 0 ? types[a.typePlainIdx[i]] : null;
+		if (a.lowered) while (t.attachedOps.length > 0) t.attachedOps.pop();
 		for (const k of a.typeOpsIdx[i]) t.attachedOps.push(k >= 0 ? syms[k] : null);
 	}
 
@@ -1648,12 +1649,14 @@ export function linkTypesAndSymbols(this a: RowReader): boolean {
 		s.staticOwner = a.symOwnerIdx[i] >= 0 && a.symOwnerIdx[i] < syms.length ? syms[a.symOwnerIdx[i]] : null;
 		s.instantiatedFrom = a.symOriginIdx[i] >= 0 && a.symOriginIdx[i] < syms.length ? syms[a.symOriginIdx[i]] : null;
 		s.typeParamOwner = a.symParamOwnerIdx[i] >= 0 && a.symParamOwnerIdx[i] < syms.length ? syms[a.symParamOwnerIdx[i]] : null;
-		s.declNode = a.symDeclIdx[i] >= 0 && a.symDeclIdx[i] < nodes.length ? nodes[a.symDeclIdx[i]] : null as unknown as Node;
-		s.defaultParams = backEdges(nodesAt(a.symDpIdx[i], nodes));
-		const decorators: Unowned<Node>[][] = [];
-		for (const row of a.symFieldDecoratorsIdx[i]) decorators.push(backEdges(nodesAt(row, nodes)));
-		s.fieldDecorators = decorators;
-		s.metaValues = backEdges(nodesAt(a.symMetaValuesIdx[i], nodes));
+		if (!a.lowered) {
+			s.declNode = a.symDeclIdx[i] >= 0 && a.symDeclIdx[i] < nodes.length ? nodes[a.symDeclIdx[i]] : null as unknown as Node;
+			s.defaultParams = backEdges(nodesAt(a.symDpIdx[i], nodes));
+			const decorators: Unowned<Node>[][] = [];
+			for (const row of a.symFieldDecoratorsIdx[i]) decorators.push(backEdges(nodesAt(row, nodes)));
+			s.fieldDecorators = decorators;
+			s.metaValues = backEdges(nodesAt(a.symMetaValuesIdx[i], nodes));
+		}
 		if (badRef(a.symCtorRoutineIdx[i], syms.length) || badRef(a.symCtorOwnerIdx[i], syms.length) || badRef(a.symBorrowedFromIdx[i], syms.length)) return false;
 		s.ctorRoutine = a.symCtorRoutineIdx[i] >= 0 ? syms[a.symCtorRoutineIdx[i]] : null;
 		s.ctorOwner = a.symCtorOwnerIdx[i] >= 0 ? syms[a.symCtorOwnerIdx[i]] : null;
