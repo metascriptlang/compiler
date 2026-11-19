@@ -2857,9 +2857,16 @@ and only the declaring module assigns it, as with any imported `let`. On the JS 
 Raiser there is one thread, so the declaration is a module `let` and a program whose result does
 not depend on the thread prints the same on every backend.
 
+`@threadLocal extern let errno: int32;` says that a C variable is one the C side keeps per thread.
+The compiler declares nothing for it, as for any `extern let`: the header spells the name, a macro
+included. The decorator carries what the header cannot tell the checker, so a spawned task or an
+actor may read and write the variable, where a plain `extern let` is refused
+(`mutable variable 'errno' cannot be captured by spawn`). It is the author's word about the C side:
+on a C variable that every thread shares, it lets tasks write that variable without a lock.
+
 Refused at the declaration, each with a message that names the case: an initializer (it would run on
-the main thread only), `const`, an argument, a function or a local declaration, and a type that is
-not plain data. The type rule is forced: nothing destroys a thread-local value when its thread ends,
+the main thread only), `const` and `extern const`, an argument, a function or a local declaration,
+and a type that is not plain data. The type rule is forced: nothing destroys a thread-local value when its thread ends,
 and a thread that ends hands its memory region to the next thread instead of freeing it, so a
 string, an array or a class held there would never be freed. Hold numbers, booleans, enums, `Ptr<T>`
 or a struct of those.
@@ -2885,6 +2892,17 @@ compiles on Windows; the same d87 candidate passes the pipeline test 10 of 10 an
 program on c, danger, js and esm. Not verified: `--hcr` on Linux (no Linux host took a job when
 this was measured), the Raiser and SAN cells on Windows, Android and iOS, and a thread the runtime
 did not start.
+
+The extern form, measured 2026-11-19 on candidates of `wt/std-ms-string` over main `aa6ba2ee3c6`:
+corpus `threadLocalExternLetIsItsThreadsErrno` (64 tasks each write their code to `errno` through a
+`.cms` module, work, and read it back: `tasks 64 kept 64`) passes on c and danger with identical
+output and under SAN on rtx (Linux x86-64), this Mac (macOS arm64) and d87 (Windows x64), where
+`errno` is three different macros; its emitted C reads `(errno = id_p0)` under `#include "errno.h"`
+with no declaration of the name. The candidate before the change refuses the program twice
+(`@threadLocal applies to a module-level let`, `mutable variable 'errno' cannot be captured by
+spawn`). Pipeline `src/test/c/threadLocalEmit.ms` 14 of 14 on rtx and d87. Under `--hcr` the same
+module emits the same `errno` lines and no slot (emitted C read on the Mac, the program not run
+through a reload). Not verified: a C variable that is not thread-local declared so, Android and iOS.
 
 #### An immutable module const is shared (SHARE without atomics)
 
@@ -3104,7 +3122,7 @@ extern function ok<T>(val: T): Result<T, any>;
 | `@emit("...")` | statement | Inline raw C/JS code into output | PLANNED |
 | `@inline` | module-level function, extension, operator, constructor or static method of a class | C gives every module that calls the routine its own `static inline` copy, so the C compiler can inline it without LTO; see [`@inline`](#inline) | Verified on C, JS and Raiser (2026-10-05; constructor and static method 2026-11-06; of a generic class 2026-11-08) |
 | `@noinline` | function | Keep the function out of line on the C backend (`__attribute__((noinline))` on its prototype and definition); the JS backend emits it unchanged; anything but a function is an error ("@noinline applies to a function, not to 'x'"), and so is a function marked both `@inline` and `@noinline` | Verified on C and JS (2026-10-05) |
-| `@threadLocal` | module-level `let` without an initializer | Every thread has its own copy, zero when the thread starts; on JS, which has one thread, it is a module `let`; see [A thread-local module let](#a-thread-local-module-let) | Verified on C (Linux, macOS), JS, ESM and the Raiser (2026-11-19) |
+| `@threadLocal` | module-level `let` without an initializer, or an `extern let` | Every thread has its own copy, zero when the thread starts; on JS, which has one thread, it is a module `let`; see [A thread-local module let](#a-thread-local-module-let) | Verified on C (Linux, macOS), JS, ESM and the Raiser (2026-11-19) |
 
 ##### Which of the three a declaration wants
 
