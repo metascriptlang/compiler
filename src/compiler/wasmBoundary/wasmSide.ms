@@ -1124,8 +1124,10 @@ function exportedSymbolsOf(
 	}
 	const crosses = usage.callbacks.length > 0 || usage.calls.length > 0;
 	if (crosses) exported.push("_msb_fail");
-	if (usage.copiesIn || crosses) exported.push("_malloc");
-	if (usage.copiesIn) exported.push("_free");
+	if (usage.copiesIn || crosses) {
+		exported.push("_malloc");
+		exported.push("_free");
+	}
 	exported.push("_MsMain");
 	return exported;
 }

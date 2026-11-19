@@ -135,7 +135,7 @@ test "wasm entry: a kept callback's closure captures an owner whose destroy free
 test "wasm entry: a shared callback signature is declared once; exports and library follow the functions" {
 	const e = entryFor(["evaluate", "add64"]);
 	assert e.source.split("extern function msb_cb_i_i").length == 2;
-	assert e.exportedFunctions.join(",") == "_msb_calc_evaluate,_msb_calc_add64,_msb_fail,_malloc,_MsMain";
+	assert e.exportedFunctions.join(",") == "_msb_calc_evaluate,_msb_calc_add64,_msb_fail,_malloc,_free,_MsMain";
 	assert e.jsLibrary == "addToLibrary({\n\tmsb_cb_i_i: (id, a0) => { try { return Module['msb'].cb(id)(a0); } catch (e) { return Module['msb'].fail(e, 0); } },\n\tmsb_esc: (a0p, a0l) => { try { return Module['msb'].escape(a0p, a0l); } catch (e) { throw Module['msb'].die(e); } },\n\tmsb_wake: (d) => { try { return Module['msb'].wake(d); } catch (e) { throw Module['msb'].die(e); } },\n\tmsb_cb_i_i__postset: \"if (!Module['msb']) throw new Error('msb registry missing: pass { msb } to the wasm module factory');\",\n});\n";
 	const plain = entryFor(["add64"]).jsLibrary;
 	assert plain.includes("\tmsb_esc: (a0p, a0l) => { try { return Module['msb'].escape(a0p, a0l); } catch (e) { throw Module['msb'].die(e); } },") && plain.includes("\tmsb_esc__postset:");
@@ -176,7 +176,7 @@ test "wasm entry: a callback string parameter passes ptr and len of a value aliv
 	assert s.includes('extern function msb_cb_i_s(id: int32, a0p: uint32, a0l: int32): int32 from "msb_cb_i_s";');
 	assert s.includes("int32_t msb_cb_i_s(int32_t id, uint32_t a0p, int32_t a0l);");
 	assert s.includes("msbRet") == false;
-	assert e.exportedFunctions.join(",") == "_msb_calc_report,_msb_fail,_malloc,_MsMain";
+	assert e.exportedFunctions.join(",") == "_msb_calc_report,_msb_fail,_malloc,_free,_MsMain";
 	assert e.runtimeMethods.join(",") == "HEAPU8";
 }
 
@@ -186,7 +186,7 @@ test "wasm entry: a callback Span parameter passes ptr and len of the view, 0 fo
 	assert s.includes("msbm0_sumBy((a0: Readonly<Span<float32>>): float32 => { const w = msb_cb_f_p(cb, (a0.length == 0 ? 0 : a0 as Readonly<Ptr<float32>> as uint64 as uint32), a0.length as int32); msbCheck(); return w; })");
 	assert s.includes("msbm0_edit((a0: Span<int32>, a1: int32): void => { msb_cb_v_pi(cb, (a0.length == 0 ? 0 : a0 as Ptr<int32> as uint64 as uint32), a0.length as int32, a1); msbCheck(); })");
 	assert s.includes('extern function msb_cb_v_pi(id: int32, a0p: uint32, a0l: int32, a1: int32): void from "msb_cb_v_pi";');
-	assert e.exportedFunctions.join(",") == "_msb_calc_sumBy,_msb_calc_edit,_msb_fail,_malloc,_MsMain";
+	assert e.exportedFunctions.join(",") == "_msb_calc_sumBy,_msb_calc_edit,_msb_fail,_malloc,_free,_MsMain";
 	assert e.runtimeMethods.join(",") == "HEAPU8";
 }
 
@@ -270,8 +270,7 @@ test "wasm entry: each runtime export is used by the js glue of that function an
 		const callback = code.includes("__msb.push(");
 		let want = "_" + m.functions[0].exportSymbol;
 		if (callback) want += ",_msb_fail";
-		if (allocates || callback) want += ",_malloc";
-		if (allocates) want += ",_free";
+		if (allocates || callback) want += ",_malloc,_free";
 		want += ",_MsMain";
 		assert e.exportedFunctions.join(",") == want;
 		const copiesFloat32 = ["scale", "total"].includes(name);
