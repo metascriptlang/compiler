@@ -3,8 +3,8 @@
 // @stdout: 6
 // @stdout: circle 1 circle
 // @stdout: true lib
-// @stdout: x a
-// note: `{…} as const` takes the contextual type of the assertion, as TypeScript does: under an object type T every literal member keeps its own type in T's fields and order and the whole value is read-only, so it reaches Readonly<T>. Covered: `as const satisfies`, an annotated Readonly<T>, a nested literal, boolean, enum and string members, a union target (keeps T).
+// @stdout: x a x
+// note: `{…} as const` takes the contextual type of the assertion, as TypeScript does: under an object type T every literal member keeps its own type in T's fields and order and the whole value is read-only, so it reaches Readonly<T>. Covered: `as const satisfies`, an annotated Readonly<T>, a nested literal, boolean, enum and string members, a union target, whose chosen variant keeps every literal too.
 type Kind = "circle" | "square";
 interface Shape { kind: Kind; size: number }
 type Circle = { kind: "circle"; size: number };
@@ -34,5 +34,6 @@ const yes: true = t.ok;
 const nm: "lib" = t.name;
 console.log(a == K.A && yes, nm);
 const u = { kind: "b", s: "x" } as const satisfies U;
+const us: "x" = u.s;
 const w: Readonly<U> = { kind: "a", n: 1 } as const;
-console.log(show(u), show(w));
+console.log(show(u), show(w), us);
