@@ -1,0 +1,102 @@
+// The lowering of a module records every fact of another module it read, so an importer that changes
+// one of them shows in the recorded reads of the library and nowhere else. Each test builds two small
+// projects with the compiler under test ($MSC, else `./msc`) and MSC_LOWER_READS set, and compares the
+// rows the build wrote for lib.ms.
+import { execFileResult, cwd, env } from "std/process";
+import { writeFile, ensureDir, removeAll, readFile, readDir } from "std/fs";
+
+const root = cwd();
+const mscEnv = env.get("MSC");
+const msc = mscEnv != "" ? mscEnv : `${root}/msc`;
+
+class Rows {
+	hash: string = "";
+	reads: string[] = [];
+	found: boolean = false;
+	built: boolean = false;
+}
+
+function project(name: string, lib: string, main: string): string {
+	const dir = `${root}/out/lowerReads/${name == "js" ? "js" : "p"}`;
+	removeAll(dir);
+	ensureDir(dir);
+	writeFile(`${dir}/lib.ms`, lib);
+	writeFile(`${dir}/main.ms`, main);
+	return dir;
+}
+
+function libRows(dir: string): Rows {
+	env.set("MSC_LOWER_READS", `${dir}/reads`);
+	const built = execFileResult(msc, ["build", `${dir}/main.ms`, "--emit=c", "--output=prog"], dir);
+	env.set("MSC_LOWER_READS", "");
+	const rows = new Rows();
+	rows.built = built.exitCode == 0;
+	for (const folder of readDir(`${dir}/reads`)) {
+		const text = readFile(`${dir}/reads/${folder.replace("/", "")}/rows.tsv`);
+		if (!text.ok) continue;
+		for (const line of text.value.split("\n")) {
+			const f = line.split("\t");
+			if (f.length < 7 || !f[3].endsWith("/lib.ms")) continue;
+			rows.hash = f[2];
+			rows.reads = f[6].split("\u001e").map((r: string): string => r.replaceAll("\u001f", "\t"));
+			rows.found = true;
+		}
+	}
+	return rows;
+}
+
+function onlyIn(a: Rows, b: Rows): string[] {
+	return a.reads.filter((r: string): boolean => !b.reads.includes(r));
+}
+
+const SINK_LIB = `export class Box { n: int32 = 0; }
+let kept: Box | null = null;
+export function keep(b: Box): void { kept = b; }
+export function count(): int32 { return kept == null ? 0 : kept!.n; }
+`;
+
+test "an importer that takes a library routine as a value changes only that routine's observed fact" {
+	const called = libRows(project("sinkCall", SINK_LIB, "import { Box, keep, count } from \"./lib\";\nkeep(new Box());\nconsole.log(count());\n"));
+	const value = libRows(project("sinkValue", SINK_LIB, "import { Box, keep, count } from \"./lib\";\nconst f = keep;\nf(new Box());\nconsole.log(count());\n"));
+	assert called.built && value.built && called.found && value.found, "lib.ms has a row in both builds";
+	const a = onlyIn(called, value);
+	const b = onlyIn(value, called);
+	assert a.some((r: string): boolean => r.startsWith("sinkObserved\tkeep.") && r.endsWith("\t0")), a.join("|");
+	assert b.some((r: string): boolean => r.startsWith("sinkObserved\tkeep.") && r.endsWith("\t1")), b.join("|");
+	const other = a.concat(b).filter((r: string): boolean => !r.startsWith("sinkObserved\tkeep.") && !r.startsWith("edgeReads\t"));
+	assert other.length == 0, other.join("|");
+	assert called.hash != value.hash, "the observed fact moves the lowered tree";
+}
+
+const OVERRIDE_LIB = `export class Animal { sound(): int32 { return 1; } }
+export function hear(a: Animal): int32 { return a.sound(); }
+`;
+
+test "an importer that overrides a library virtual changes that method's override set" {
+	const plain = libRows(project("overridePlain", OVERRIDE_LIB, "import { Animal, hear } from \"./lib\";\nconsole.log(hear(new Animal()));\n"));
+	const over = libRows(project("overrideDog", OVERRIDE_LIB, "import { Animal, hear } from \"./lib\";\nclass Dog extends Animal { sound(): int32 { return 2; } }\nconsole.log(hear(new Dog()));\n"));
+	assert plain.built && over.built && plain.found && over.found, "lib.ms has a row in both builds";
+	const a = onlyIn(plain, over);
+	const b = onlyIn(over, plain);
+	assert a.some((r: string): boolean => r.startsWith("overrides\tAnimal.") && !r.contains("Dog")), a.join("|");
+	assert b.some((r: string): boolean => r.startsWith("overrides\tAnimal.") && r.contains("Dog_sound")), b.join("|");
+	assert !a.some((r: string): boolean => r.startsWith("sinkObserved\thear.")) && !b.some((r: string): boolean => r.startsWith("sinkObserved\thear.")), "the observed fact of hear is untouched";
+}
+
+test "an importer that changes none of them leaves the library's reads and lowered tree equal" {
+	const first = libRows(project("controlA", SINK_LIB, "import { Box, keep, count } from \"./lib\";\nkeep(new Box());\nconsole.log(count());\n"));
+	const second = libRows(project("controlB", SINK_LIB, "import { Box, keep, count } from \"./lib\";\nkeep(new Box());\nkeep(new Box());\nconsole.log(count(), 2);\n"));
+	assert first.built && second.built && first.found && second.found, "lib.ms has a row in both builds";
+	assert first.reads.join("\n") == second.reads.join("\n"), `${onlyIn(first, second).join("|")} ## ${onlyIn(second, first).join("|")}`;
+	assert first.hash == second.hash, "equal reads, equal lowered tree";
+	assert first.reads.length > 0, "the sink recorded something";
+}
+
+test "a JS build runs no lowering that records reads" {
+	const dir = project("js", SINK_LIB, "import { Box, keep, count } from \"./lib\";\nkeep(new Box());\nconsole.log(count());\n");
+	env.set("MSC_LOWER_READS", `${dir}/reads`);
+	const built = execFileResult(msc, ["build", `${dir}/main.ms`, "--target=js", "--output=out.js"], dir);
+	env.set("MSC_LOWER_READS", "");
+	assert built.exitCode == 0, `${built.output}${built.errorOutput}`;
+	assert readDir(`${dir}/reads`).length == 0, "no rows directory is made";
+}
