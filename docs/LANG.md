@@ -3529,6 +3529,16 @@ callback, because the JS code could read or write the original: `a JS function w
 or call it from a function without a Span`. Refused for now, at the declaration: an enum as a
 parameter or result.
 
+**A JS function that returns a `Promise<T>` is awaited in wasm.** Declared `extern function
+jsLoad(key: string): Promise<string>` under `when (js)`, `await jsLoad(k)` in wasm-placed code
+suspends that function until the JS promise settles, with `T` any result a JS function returns to
+wasm, void and nullable included; `Promise.all` over several such calls waits for all of them. A
+rejection is an `Error` with the rejection's message that the wasm code can catch; uncaught, it
+rejects the `@wasm` function's promise with the object the JS promise was rejected with. A JS
+function declared `Promise<T>` that returns a plain value resolves with it, as `await` does on JS,
+and one that throws before it returns throws at the call, not at the `await`. A callback
+parameter that returns a `Promise` is refused at the declaration.
+
 **Refused at compile time, with the reason and the fix in the message:**
 
 - a `view` kept past `f`;

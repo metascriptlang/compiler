@@ -34,7 +34,7 @@ unless its `@columns` says otherwise.
 | Callbacks | lent for the call; one the wasm side keeps (any use but a direct call of it, through helpers too) stays callable until the wasm side drops its last reference, which frees its JS slot; called while a `Span` copy is live it throws; it returns void, a number, a bool, an exported enum or a string, each but void also nullable, the string copied into wasm memory as the callback returns | `callback*`, `keptCallback*`, `closureEnvDestroy`, `callbackStringResult`, `callbackNullableResult` |
 | A callback's `Span<T>` parameter | a typed array over wasm memory for the call, so a write lands in place, also one made before a throw, and two Spans of one Vec see each other's writes; a `Span<boolean>` is a copy written back after the call, two of them sharing one copy; a boundary call while it is open throws | `spanCallback`, `callbackSpanViews`, `spanOverlap`, `spanReentry`, `exportsHeap`, `typedSet` |
 | `ref`, `out` and `sink` parameters | `ref`/`out` of a number, bool, exported enum, string or struct of those (nullable too): copied in from the caller's variable and written back after the call and when it throws; refused beside a callback, and at the call when two arguments reach one variable or one names an element a `Span` argument views; a kept callback called during the call throws. `sink` of a string, struct or `Vec`: the adopted copy is moved into the parameter. A `ref`/`out` `Vec`, `Span`, `Handle` or callback and a callback's own mode are refused naming the mode | `refOutScalars`, `refOutStructs`, `sinkCopies`, `refAliased`, `keptCallbackDuringRef`, `refForeign`, `refusedModes` |
-| A JS function called by name | an `extern function` a `when` declares for JS only, reached by wasm-placed code, is called on the JS side through its `from` name or pattern; parameters and result as a callback's; its throw is catchable in wasm; a declaration of the same name for the wasm half wins; called while a `Span`, `ref` or `out` copy is live it throws | `jsImportCall`, `jsCallGuards`, `refusedJsCall` |
+| A JS function called by name | an `extern function` a `when` declares for JS only, reached by wasm-placed code, is called on the JS side through its `from` name or pattern; parameters and result as a callback's; its throw is catchable in wasm; a `Promise<T>` result is awaited in wasm, a rejection being a catchable `Error` that, uncaught, reaches the JS caller as the same object; a declaration of the same name for the wasm half wins; called while a `Span`, `ref` or `out` copy is live it throws | `jsImportCall`, `jsCallGuards`, `refusedJsCall`, `jsAwait` |
 | Errors | a JS throw in a callback reaches the JS caller as the same object; a wasm throw reaches it as an Error; a trap ends the instance and every later call says so | `callbackThrow*`, `spanThrow`, `handleTrap` |
 | Owner `Handle<T>` of an exported class | wasm owns it, JS holds a counted reference: `release`, `retain`, `[Symbol.dispose]`; a release while a call lends it waits for that call. The JS side reaches the object as `h.value().member`: a method call and a getter or setter run in wasm on the handle, a read or write of a number, boolean or enum field is done by the JS side in wasm memory, and any other field goes through a call; `h.value()` used any other way, and a write or method call through a copied struct or `Vec` field, are refused. `Handle.retain(new C(…))` written on the JS side builds the object in wasm; any other `Handle.retain`, `Handle.borrow` or `Handle.at` of the class there is refused, so a `Handle<C>` on the JS side always holds a wasm object | `handleBasic`, `handleRetain`, `handleMisuse`, `handleDestroy`, `handleMembers`, `handleMemberRelease`, `handleFieldKinds`, `handleFieldMisuse`, `handleConstruct`, `refusedHandleRead`, `refusedHandleCopyWrite`, `refusedHandleMake` |
 | `Handle<VecBox<T>>.view(f)` | a Span over wasm memory, no copy, only inside `f`; a boundary call while it is open throws (it could grow memory) | `handleView*`, `refusedKeptView*` |
@@ -138,6 +138,21 @@ expected int32, found string` in a dev build, and one that returns `undefined` g
 column only). Not measured: Chrome, `--release`/`--danger`, the cost of a call, a nullable result
 of a kept callback, a nullable `uint64`.
 
+A JS promise awaited in wasm was measured 2026-11-19 on m1m with a candidate of
+`wt/js-wasm-one-program` on main `1e63eb96762`: `check.sh` units 87, 34, 49, 10, 8, 3, 10, 4 and
+11, all 114 tracked programs on C, JS, mixed and the tree build, and the 840 tests of
+`src/checker/sendable.ms`. `jsAwait` is refused by the installed compiler `eb182f146fe`
+(`wasmmix: 0/1 pass`). In its js and mixed columns it awaits an `int32` twice in a row, a
+`string` resolved from a timer, a void, a present and an absent `string | null` and `int64 |
+null` (9007199254740993 exact), a plain value from a function declared `Promise<int32>`, a
+rejection caught in wasm (`caught [bad x]`), one left uncaught, which the JS caller receives as
+the object the JS promise was rejected with (`rejected bad y true`), a throw before the promise
+exists (`threw at the call [sync z]`, the `try` telling the call from the `await`), and two
+promises under `Promise.all`. Not measured: Chrome, `--release`/`--danger`, the cost of an await,
+a JS promise that never settles (its resolver pair stays in the maps), a rejection with a value
+that is not an `Error`, a trap inside a settlement (it would throw from a promise reaction),
+`Promise<enum>`, and the order of a settlement against other JS promise reactions.
+
 How it is built: `jsCalls.ms` `planJsCalls` takes the `when`-picked declarations the wasm reach
 walk meets (`initOnce.ms` `planInitThunks`), drops each name the module declares when parsed with
 the wasm half's defines (`placementBuild.ms` `wasmHalfDefines`), and gives each remaining extern
@@ -238,7 +253,7 @@ three handle checks and drop the site.
   Promise-returning sync function). Full `check.sh` before the last two pins: `wasmmix: 107/108
   pass`, the one red being the all-JS column of `asyncFrameRelease`, which has no `onDestroy`
   (inbox card `2026-11-10-js-backend-runs-no-struct-ondestroy-where-nim-js-does.md`), so that pin
-  runs in c and mixed. Not done: wasm awaiting a JS Promise (needs wasm to call JS, item A).
+  runs in c and mixed. Wasm awaiting a JS Promise is the bullet "A JS promise awaited in wasm".
 - **Copies by default; zero copy only through a view.** A writable Span copied back measured
   2680 ns for 1000 floats where a view measured 1090 (table below), so views exist; a view is
   only safe because nothing can grow memory while it is open, which is enforced at runtime by the
@@ -442,6 +457,27 @@ three handle checks and drop the site.
   exported `_malloc` alone, so a callback throwing `new Error("é")` reached the JS caller as
   `__msbMod._free is not a function` (wasmmix `callback` on the installed compiler `eb182f146fe`,
   mixed and tree columns).
+- **A JS promise awaited in wasm settles a wasm promise through an export** (2026-11-19).
+  wasm-bindgen's `JsFuture` hands the promise two one-shot closures that store the outcome and
+  wake the task (`crates/js-sys/src/futures/mod.rs`, `then_with_reject` at line 258, 706a03dc).
+  Ours: the JS function's slot returns nothing; the wasm caller allocates a wait id
+  (`wasmSide.ms` `waitLines`, `msbWaitNext`), passes it as the first wire and returns a wasm
+  promise whose resolver it keeps by that id, and the JS adapter hands the JS promise to the
+  registry (`jsGlue.ms` `WAIT_METHODS`), which calls the export `msb_got_<key>` or
+  `msb_lost_<key>` when it settles, the value as that export's arguments (a string as the owned
+  block a callback returns, a nullable as a presence flag and the value). The id comes
+  from wasm so that the JS side keeps no table. There is one export pair per result shape
+  (`manifest.ms` `waitKeyOf`), because a wasm export has one signature. A rejection sets the
+  registry's `pending` pair as a callback's throw does, which is why an uncaught rejection reaches
+  the JS caller as the same object. The resolver maps are module variables of the generated
+  `msbJsCalls.ms`, so the wasm half keeps that module's top-level code (`sendable.ms`
+  `isWasmGlueModule`): stripped like a user module's, the build stopped with `internal: the wasm
+  half left module variable 'msbWait_I32' of …/msbJsCalls.ms uninitialized because no code it keeps
+  names it, yet wasm-placed code reaches it`. A callback that returns a Promise stays refused: its
+  resolvers would live in the entry module, and two modules cannot both export `msb_lost_<key>`.
+  Reasoned, not measured: a settlement enters wasm from a JS promise reaction and the wasm
+  dispatcher then wakes the awaiting frame, so its order against other JS promise reactions is
+  not the all-JS program's.
 
 ## Is it still green
 
