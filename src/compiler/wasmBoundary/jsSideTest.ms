@@ -1017,3 +1017,28 @@ test "a JS function wasm calls: a fixed slot the prelude fills, behind a wasm fu
 	assert te.jsCalls.includes("export function msbJs0(a0: int32): string { const w = msb_cb_s_i(0, a0); msbCheck(); return msbStrOwned(w); }");
 	assert te.jsCalls.includes("extern function msbStrOwned(block: int32): string;");
 }
+
+test "a JS function wasm awaits: the adapter hands its promise to the registry, which settles a wasm promise through an export per result shape" {
+	const awaited = (name: string, result: BoundaryKind, resultNullable: boolean): JsCall => {
+		return { modulePath: "/p/calc.ms", name, exported: false, native: name, callback: { params: [BoundaryKind.I32], nullables: [false], elements: [BoundaryKind.Void], modes: [BoundaryMode.Copied], enums: [null], result, resultEnum: null, resultNullable, resultAwaited: true, signature: "v_ii" } };
+	};
+	const calls = [awaited("jsText", BoundaryKind.String, false), awaited("jsMaybe", BoundaryKind.I64, true), awaited("jsDone", BoundaryKind.Void, false), awaited("jsOther", BoundaryKind.String, false)];
+	const m = manifestFrom(KEPT, ["sum"]);
+	const b = jsBindings(m, "./app.wasm.mjs", (f) => "bundled_" + f.name, { checked: (name) => false, jsCalls: calls, jsCallsChecked: true });
+	assert b.prelude.includes("__msb.push((x0, x1) => { const r = ((a0) => (jsText(a0)))(x1); __msb.wait(x0, r, \"String\", (v) => { const b = __msbEncOwned(__msbType(v, \"string\", \"string\", \"jsText\", \"result\")); return [b, __msbLen]; }); });");
+	assert b.prelude.includes("__msb.wait(x0, r, \"I64N\", (v) => v == null ? [0, 0n] : [1, __msbWide(v, true, \"int64\", \"jsMaybe\", \"result\")]); });");
+	assert b.prelude.includes("__msb.wait(x0, r, \"Void\", () => []); });");
+	assert b.prelude.includes("\t\twait(id, p, k, w) {") && b.prelude.includes("this.back(() => __msbMod[\"_msb_got_\" + k](id, ...a));");
+	assert b.prelude.includes("\t\t\t\tpending = [e, m];") && b.prelude.includes("__msbMod[\"_msb_lost_\" + k](id, b, __msbLen);");
+	const none = jsBindings(m, "./app.wasm.mjs", (f) => "bundled_" + f.name, { checked: (name) => false, jsCalls: [jsCallOf("jsMeasure", "measure(#, #)")] });
+	assert !none.prelude.includes("wait(id, p, k, w)");
+	const e = wasmEntrySource(m.functions, (p: string) => "./calc", calls.map((c) => c.callback));
+	assert e.jsCalls.includes("export function msbJs0(a0: int32): Promise<string> { const w = msbWaitNext(); msb_cb_v_ii(0, w, a0); msbCheck(); return msbWaited_String(w); }");
+	assert e.jsCalls.includes("export function msbJs1(a0: int32): Promise<int64 | null> { const w = msbWaitNext(); msb_cb_v_ii(1, w, a0); msbCheck(); return msbWaited_I64N(w); }");
+	assert e.jsCalls.includes("export function msbJs2(a0: int32): Promise<void> {") && e.jsCalls.includes("const msbWait_Void = new Map<int32, () => void>();");
+	assert e.jsCalls.split("function msbWaited_String(").length == 2;
+	assert e.jsCalls.includes("export function msb_got_String(id: int32, vPtr: uint32, vLen: int32): void {") && e.jsCalls.includes("\tresolve(msbStrAdopt(vPtr, vLen));");
+	assert e.jsCalls.includes("export function msb_got_I64N(id: int32, vSome: int32, v: int64): void {") && e.jsCalls.includes("\tresolve((vSome != 0 ? v : null));");
+	assert e.jsCalls.includes("export function msb_lost_Void(id: int32, ptr: uint32, len: int32): void {") && e.jsCalls.includes("\treject(msbStrAdopt(ptr, len));");
+	for (const name of ["_msb_got_String", "_msb_lost_String", "_msb_got_I64N", "_msb_lost_I64N", "_msb_got_Void", "_msb_lost_Void"]) assert e.exportedFunctions.includes(name), name;
+}

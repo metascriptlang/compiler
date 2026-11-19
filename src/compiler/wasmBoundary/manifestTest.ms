@@ -56,15 +56,17 @@ export function takesBox(b: Box): int32 { return 0; }
 export function maybe(cb: ((x: int32) => int32) | null): int32 { return 0; }
 export function wide(): Box { return new Box(); }
 export function cbBox(cb: (n: int32) => Box): int32 { return 0; }
+export function cbLater(cb: (n: int32) => Promise<int32>): int32 { return 0; }
 `;
-	const m = manifestFor(MODULE, ENTRY, exportsOf(src, ["takesArray", "takesBox", "maybe", "wide", "cbBox"]), ["takesArray", "takesBox", "maybe", "wide", "cbBox"]);
+	const m = manifestFor(MODULE, ENTRY, exportsOf(src, ["takesArray", "takesBox", "maybe", "wide", "cbBox", "cbLater"]), ["takesArray", "takesBox", "maybe", "wide", "cbBox", "cbLater"]);
 	assert m.functions.length == 0;
-	assert m.errors.length == 5, m.errors.map((e) => e.message).join("; ");
+	assert m.errors.length == 6, m.errors.map((e) => e.message).join("; ");
 	assert m.errors[0].message.includes("'takesArray'") && m.errors[0].message.includes("parameter 'xs'");
 	assert m.errors[1].message.includes("'takesBox'") && m.errors[1].message.includes("parameter 'b'") && m.errors[1].message.includes("'Box'");
 	assert m.errors[2].message.includes("'maybe'") && m.errors[2].message.includes("parameter 'cb'") && m.errors[2].message.includes("cannot be null");
 	assert m.errors[3].message.includes("'wide'") && m.errors[3].message.includes("the result");
 	assert m.errors[4].message.includes("'cbBox'") && m.errors[4].message.includes("the result of parameter 'cb'") && m.errors[4].message.includes("float and string, each but void also nullable");
+	assert m.errors[5].message.includes("'cbLater'") && m.errors[5].message.includes("the result of parameter 'cb'") && m.errors[5].message.includes("Promise<int32>");
 }
 
 function errorFor(errors: BoundaryRefusal[], fn: string): string {
