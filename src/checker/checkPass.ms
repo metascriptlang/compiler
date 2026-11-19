@@ -457,7 +457,11 @@ function checkDecoratedStmt(ctx: CheckerContext, node: Node): void {
 // from the module-level walk, so an unlifted extern links against nothing.
 function checkExternStmt(ctx: CheckerContext, node: Node): void {
 	const k = ctx.table.current.scopeKind;
-	if (k == ScopeKind.Module || k == ScopeKind.Global) return;
+	if (k == ScopeKind.Module || k == ScopeKind.Global) {
+		const sym = node.resolvedSym;
+		if (sym != null) refuseThreadLocalShape(ctx, sym, sym.symbolType, node.location);
+		return;
+	}
 	if (!claimLocalTypeName(ctx, node, "extern")) return;
 	collectExtern(ctx, node);
 	resolveExtern(ctx, node);
@@ -921,7 +925,7 @@ function checkVariableDecl(ctx: CheckerContext, node: Node): void {
 		checkStaticStorageDecl(ctx, node, d);
 	}
 	refuseStoredView(ctx, node, d, varType);
-	refuseThreadLocalShape(ctx, node, d, varType);
+	if (node.resolvedSym != null) refuseThreadLocalShape(ctx, node.resolvedSym, varType, d.nameLocation);
 	if (binding != null) binding.state = SymbolState.Checked;
 	// `let x;` with no initializer → NOT marked → will warn on use
 }
@@ -933,11 +937,11 @@ function declaredTypeOfEnumInit(d: VariableDeclData, varType: Type | null): Type
 	return varType;
 }
 
-function refuseThreadLocalShape(ctx: CheckerContext, node: Node, d: VariableDeclData, varType: Type | null): void {
-	if (node.resolvedSym == null || varType == null || !hasFlag(node.resolvedSym, SymbolFlag.ThreadLocal)) return;
-	if (isPlainDataType(varType, declaresUserHook)) return;
-	addError(ctx, `'${d.declName}' is @threadLocal and cannot hold ${typeDisplayName(varType)}: nothing destroys a thread-local value when its thread ends, so it holds numbers, booleans, enums, Ptr<T> or a struct of those`,
-		d.nameLocation.line, d.nameLocation.column);
+function refuseThreadLocalShape(ctx: CheckerContext, sym: Symbol, held: Type | null, at: SourceLocation): void {
+	if (held == null || !hasFlag(sym, SymbolFlag.ThreadLocal)) return;
+	if (isPlainDataType(held, declaresUserHook)) return;
+	addError(ctx, `'${sym.name}' is @threadLocal and cannot hold ${typeDisplayName(held)}: nothing destroys a thread-local value when its thread ends, so it holds numbers, booleans, enums, Ptr<T> or a struct of those`,
+		at.line, at.column);
 }
 
 function refuseStoredView(ctx: CheckerContext, node: Node, d: VariableDeclData, varType: Type | null): void {

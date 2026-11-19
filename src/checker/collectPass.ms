@@ -371,6 +371,7 @@ function acceptsThreadLocal(ctx: CheckerContext, dd: DecoratedDeclData): boolean
 function threadLocalMisuse(md: MacroInvocationData, decorated: Node): string {
 	if (md.macroArgs.length > 0) return "@threadLocal takes no arguments";
 	const decl = declOfStatement(decorated);
+	if (decl.kind == NodeKind.ExternDecl && (decl.data as ExternDeclData).externKind == ExternKind.Let) return "";
 	if (decl.kind != NodeKind.VariableDecl) return "@threadLocal applies to a module-level let";
 	const d = decl.data as VariableDeclData;
 	if (d.declKind != DeclKind.Let) return "@threadLocal applies to a module-level let: every thread writes its own copy";
