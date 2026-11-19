@@ -127,9 +127,10 @@ when (js) {
 	];
 
 	function compressMd5Block(h: HashState, data: HashBytes, off: int32): void {
+		if (off < 0 || off + 64 > data.length) unreachable("md5: a block outside the input");
 		for (let i = 0; i < 16; i++) {
-			const at = off + i * 4;
-			h.schedule[i] = (data[at] as uint32) | ((data[at + 1] as uint32) << 8) | ((data[at + 2] as uint32) << 16) | ((data[at + 3] as uint32) << 24);
+			const at = 4 * i;
+			h.schedule[i] = (data[off + at] as uint32) | ((data[off + at + 1] as uint32) << 8) | ((data[off + at + 2] as uint32) << 16) | ((data[off + at + 3] as uint32) << 24);
 		}
 		let a = h.state[0];
 		let b = h.state[1];

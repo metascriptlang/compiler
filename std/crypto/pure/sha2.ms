@@ -713,10 +713,12 @@ when (!js) {
 }
 
 when (js) {
-	import { load32BE } from "./endian";
-
 	function compress256Block(h: HashState, data: HashBytes, off: int32): void {
-		for (let i = 0; i < 16; i++) h.schedule[i] = load32BE(data, off + i * 4);
+		if (off < 0 || off + 64 > data.length) unreachable("sha256: a block outside the input");
+		for (let i = 0; i < 16; i++) {
+			const at = 4 * i;
+			h.schedule[i] = ((data[off + at] as uint32) << 24) | ((data[off + at + 1] as uint32) << 16) | ((data[off + at + 2] as uint32) << 8) | (data[off + at + 3] as uint32);
+		}
 		for (let i = 16; i < 64; i++) {
 			const w15 = h.schedule[i - 15];
 			const w2 = h.schedule[i - 2];
@@ -783,7 +785,11 @@ when (js) {
 	}
 
 	function compress512Block(h: HashState, data: HashBytes, off: int32): void {
-		for (let i = 0; i < 32; i++) h.schedule[i] = load32BE(data, off + i * 4);
+		if (off < 0 || off + 128 > data.length) unreachable("sha512: a block outside the input");
+		for (let i = 0; i < 32; i++) {
+			const at = 4 * i;
+			h.schedule[i] = ((data[off + at] as uint32) << 24) | ((data[off + at + 1] as uint32) << 16) | ((data[off + at + 2] as uint32) << 8) | (data[off + at + 3] as uint32);
+		}
 		for (let i = 16; i < 80; i++) {
 			const w15h = h.schedule[(i - 15) * 2];
 			const w15l = h.schedule[(i - 15) * 2 + 1];
