@@ -37,7 +37,7 @@ export struct TargetRecipe {
 	clangTarget: string;
 	runtimeTriple: string;
 	arch: string;
-	libc: PinnedSource;
+	libc: PinnedSource | null;
 	kernel: PinnedSource | null;
 }
 
@@ -103,9 +103,22 @@ export const LINUX_HEADERS: PinnedSource = {
 	licenses: ["COPYING", "LICENSES/preferred/GPL-2.0", "LICENSES/exceptions/Linux-syscall-note"],
 };
 
-const SOURCE_TARGETS = "wasm32-wasi, x86_64-linux-musl, aarch64-linux-musl";
+const SOURCE_TARGETS =
+	"wasm32-bare, wasm32-wasi, x86_64-linux-musl, aarch64-linux-musl";
 
 export function targetRecipe(target: string): Result<TargetRecipe, string> {
+	if (target == "wasm32-bare") {
+		return Result.ok({
+			target,
+			config: "runtime/wasm32-bare.cfg",
+			sysroot: "",
+			clangTarget: "wasm32-unknown-unknown",
+			runtimeTriple: "wasm32-unknown-unknown",
+			arch: "wasm32",
+			libc: null,
+			kernel: null,
+		});
+	}
 	if (target == "wasm32-wasi") {
 		return Result.ok({
 			target,
@@ -139,7 +152,18 @@ export struct TargetConfig {
 	text: string;
 }
 
-export function targetConfigs(recipe: TargetRecipe): TargetConfig[] {
+function wasmBuiltinsPath(recipe: TargetRecipe, major: string): string {
+	return `lib/clang/${major}/lib/${recipe.runtimeTriple}/libclang_rt.builtins.a`;
+}
+
+export function targetConfigs(recipe: TargetRecipe, major: string): TargetConfig[] {
+	if (recipe.libc == null) {
+		return [{
+			path: recipe.config,
+			text: `-target ${recipe.clangTarget}\n` +
+				`$-Xlinker $<CFGDIR>/../${wasmBuiltinsPath(recipe, major)}\n`,
+		}];
+	}
 	const directory = recipe.sysroot.slice(dirname(recipe.config).length + 1);
 	const base = "-target " + recipe.clangTarget + "\n--sysroot=<CFGDIR>/" + directory + "\n";
 	if (recipe.kernel == null) { return [{ path: recipe.config, text: base }]; }
@@ -184,13 +208,28 @@ export function compilerFlags(work: string): string {
 	return "--no-default-config -ffile-prefix-map=" + work + "=.";
 }
 
-export function wasiBuiltinsCommand(
+export function wasmBuiltinsCommand(
 	cmake: string, ninja: string, engine: string, llvm: string, work: string,
 	recipe: TargetRecipe, sysroot: string,
 ): EngineCommand {
-	const args = crossCmake(cmake, ninja, engine, join(llvm, "compiler-rt"),
-		join(work, "builtins"), compilerFlags(work));
-	for (const name of WASI_SYSTEM) { args.push(name); }
+	const bare = recipe.libc == null;
+	const flags = compilerFlags(work) + (bare ? " -ffreestanding" : "");
+	const args = crossCmake(cmake, ninja, engine,
+		join(llvm, bare ? "runtimes" : "compiler-rt"),
+		join(work, "builtins"), flags);
+	if (bare) {
+		for (const arg of [
+			"-DCMAKE_SYSTEM_NAME=Generic", "-DCMAKE_SYSTEM_PROCESSOR=wasm32",
+			"-DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY",
+			"-DLLVM_ENABLE_RUNTIMES=compiler-rt",
+			"-DCMAKE_ASM_COMPILER=" + tool(engine, "clang"),
+			"-DCMAKE_CXX_COMPILER_TARGET=" + recipe.clangTarget,
+			"-DCMAKE_ASM_COMPILER_TARGET=" + recipe.clangTarget,
+		]) { args.push(arg); }
+	} else {
+		for (const name of WASI_SYSTEM) { args.push(name); }
+		args.push("-DCMAKE_SYSROOT=" + sysroot);
+	}
 	for (const name of [
 		"SANITIZERS", "XRAY", "LIBFUZZER", "PROFILE", "CTX_PROFILE", "MEMPROF", "ORC", "GWP_ASAN",
 	]) {
@@ -205,7 +244,6 @@ export function wasiBuiltinsCommand(
 			"-DCOMPILER_RT_DEFAULT_TARGET_ONLY=ON",
 			"-DCMAKE_C_COMPILER_TARGET=" + recipe.clangTarget,
 			"-DCMAKE_INSTALL_PREFIX=" + join(work, "builtins-install"),
-			"-DCMAKE_SYSROOT=" + sysroot,
 		],
 	};
 }
@@ -271,30 +309,34 @@ function writeHeadersWithUnixNewlines(include: string): Result<void, string> {
 	return Result.ok(null);
 }
 
-function buildWasi(
+function buildWasm(
 	request: TargetRuntimeRequest, recipe: TargetRecipe, engine: string, llvm: string,
 	libc: string, work: string, stage: string, receipt: TargetRuntimeReceipt,
 ): Result<void, string> {
-	const sysroot = join(stage, recipe.sysroot);
-	try engineIo(ensureDir(sysroot));
+	const sysroot = recipe.sysroot == "" ? "" : join(stage, recipe.sysroot);
+	if (sysroot != "") try engineIo(ensureDir(sysroot));
 	const builtins = join(work, "builtins-install/lib/" + recipe.runtimeTriple +
 		"/libclang_rt.builtins.a");
 	const steps: EngineCommand[] = [
-		wasiBuiltinsCommand(request.cmake, request.ninja, engine, llvm, work, recipe, sysroot),
+		wasmBuiltinsCommand(request.cmake, request.ninja, engine, llvm, work, recipe, sysroot),
 		ninjaInstall(request.ninja, join(work, "builtins"), request.jobs),
-		wasiLibcCommand(request.cmake, request.ninja, engine, libc, work, recipe, sysroot, builtins),
-		ninjaInstall(request.ninja, join(work, "libc"), request.jobs),
 	];
+	if (recipe.libc != null) {
+		steps.push(wasiLibcCommand(request.cmake, request.ninja, engine, libc,
+			work, recipe, sysroot, builtins));
+		steps.push(ninjaInstall(request.ninja, join(work, "libc"), request.jobs));
+	}
 	for (const step of steps) {
 		try runCommand(step);
 		receipt.commands.push([step.file, ...step.args]);
 	}
 	if (!isFile(builtins)) { return Result.err("the compiler-rt build installed no " + builtins); }
-	try writeEmptyArchivesAlike(engine, join(sysroot, "lib/" + recipe.clangTarget));
-	try writeHeadersWithUnixNewlines(join(sysroot, "include"));
-	return copyEngineFile(builtins, join(stage, "lib/clang/" +
-		receipt.engineVersion.split(".")[0] + "/lib/" + recipe.runtimeTriple +
-		"/libclang_rt.builtins.a"));
+	if (recipe.libc != null) {
+		try writeEmptyArchivesAlike(engine, join(sysroot, "lib/" + recipe.clangTarget));
+		try writeHeadersWithUnixNewlines(join(sysroot, "include"));
+	}
+	return copyEngineFile(builtins, join(stage,
+		wasmBuiltinsPath(recipe, receipt.engineVersion.split(".")[0])));
 }
 
 const LINUX_RUNTIME_OFF: string[] = [
@@ -522,7 +564,9 @@ function stageTarget(
 	llvmTarball: string, work: string, stage: string,
 ): Result<void, string> {
 	const llvm = try extractLlvmSource(llvmTarball, version, work);
-	const libc = try extractPinned(recipe.libc, request.sources, work);
+	const libcSource = recipe.libc;
+	const libc = libcSource == null ? "" :
+		try extractPinned(libcSource, request.sources, work);
 	const receipt: TargetRuntimeReceipt = {
 		kind: TARGET_RECEIPT_KIND,
 		target: recipe.target,
@@ -533,16 +577,18 @@ function stageTarget(
 		sources: [
 			{ name: "llvm-project", version, file: llvmTarball.slice(dirname(llvmTarball).length + 1),
 				url: "", sha256: request.llvmSha256 },
-			{ name: recipe.libc.name, version: recipe.libc.version, file: recipe.libc.file,
-				url: recipe.libc.url, sha256: recipe.libc.sha256 },
 		],
 		commands: [],
 		notices: [],
 		redistributionCertified: false,
 	};
+	if (libcSource != null) {
+		receipt.sources.push({ name: libcSource.name, version: libcSource.version,
+			file: libcSource.file, url: libcSource.url, sha256: libcSource.sha256 });
+	}
 	const kernel = recipe.kernel;
 	if (kernel == null) {
-		try buildWasi(request, recipe, engine, llvm, libc, work, stage, receipt);
+		try buildWasm(request, recipe, engine, llvm, libc, work, stage, receipt);
 	} else {
 		const linux = try extractPinned(kernel, request.sources, work);
 		receipt.sources.push({ name: kernel.name, version: kernel.version, file: kernel.file,
@@ -553,10 +599,15 @@ function stageTarget(
 			try addNotices(stage, join(llvm, component), component, ["LICENSE.TXT"], recipe.target, receipt);
 		}
 	}
-	for (const config of targetConfigs(recipe)) {
-		try writeEngineText(join(stage, config.path), config.text);
+	for (const config of targetConfigs(recipe, version.split(".")[0])) {
+		const path = join(stage, config.path);
+		try engineIo(ensureDir(dirname(path)));
+		try writeEngineText(path, config.text);
 	}
-	try addNotices(stage, libc, recipe.libc.name, recipe.libc.licenses, recipe.target, receipt);
+	if (libcSource != null) {
+		try addNotices(stage, libc, libcSource.name, libcSource.licenses,
+			recipe.target, receipt);
+	}
 	try addNotices(stage, join(llvm, "compiler-rt"), "compiler-rt", ["LICENSE.TXT"], recipe.target, receipt);
 	const places: string[][] = [
 		[stage, "<overlay>"], [work, "<work>"], [engine, "<engine>"],

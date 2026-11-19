@@ -3,7 +3,7 @@ import { ensureDir, exists, join, removeAll, writeFile } from "std/fs";
 import { randomUUIDSync } from "std/crypto";
 import {
 	TargetRuntimeRequest, compilerFlags, hostNeutral, muslConfigureCommand, muslCxxCommand, prepareTargetRuntime,
-	shellWord, targetConfigs, targetRecipe, wasiBuiltinsCommand, wasiLibcCommand,
+	shellWord, targetConfigs, targetRecipe, wasmBuiltinsCommand, wasiLibcCommand,
 } from "./targetRuntime";
 
 let cases: int32 = 0;
@@ -22,20 +22,40 @@ function expectRefusal<T>(result: Result<T, string>, needle: string, what: strin
 }
 
 function recipeCases(): void {
+	const bare = targetRecipe("wasm32-bare");
+	if (!bare.ok) { throw new Error(bare.error); }
+	expect(bare.value.libc == null && bare.value.sysroot == "",
+		"bare Wasm does not have a libc or sysroot");
+	const bareConfigs = targetConfigs(bare.value, "23");
+	expect(bareConfigs.length == 1 &&
+		bareConfigs[0].path == "runtime/wasm32-bare.cfg" &&
+		bareConfigs[0].text == "-target wasm32-unknown-unknown\n" +
+			"$-Xlinker $<CFGDIR>/../lib/clang/23/lib/" +
+			"wasm32-unknown-unknown/libclang_rt.builtins.a\n",
+		"bare Wasm config gives only the matching builtins to the linker");
+	const bareBuiltins = wasmBuiltinsCommand(
+		"cmake", "ninja", "/e", "/w/src/llvm", "/w", bare.value, "",
+	);
+	expect(bareBuiltins.args.includes("/w/src/llvm/runtimes") &&
+		bareBuiltins.args.includes("-DCMAKE_SYSTEM_NAME=Generic") &&
+		bareBuiltins.args.includes("-DLLVM_ENABLE_RUNTIMES=compiler-rt") &&
+		bareBuiltins.args.includes("-DCMAKE_C_COMPILER_TARGET=wasm32-unknown-unknown") &&
+		!bareBuiltins.args.some((arg: string): boolean => arg.startsWith("-DCMAKE_SYSROOT=")),
+		"bare compiler-rt builds for unknown OS without a sysroot");
 	const wasi = targetRecipe("wasm32-wasi");
 	if (!wasi.ok) { throw new Error(wasi.error); }
 	expect(wasi.value.config == "runtime/wasm32-wasi.cfg" &&
 		wasi.value.sysroot == "runtime/wasm32-wasip1" &&
 		wasi.value.runtimeTriple == "wasm32-unknown-wasip1",
 		"the wasi recipe keeps msc's config name and clang's directory names");
-	const wasiConfigs = targetConfigs(wasi.value);
+	const wasiConfigs = targetConfigs(wasi.value, "23");
 	expect(wasiConfigs.length == 1 && wasiConfigs[0].path == "runtime/wasm32-wasi.cfg" &&
 		wasiConfigs[0].text == "-target wasm32-wasip1\n--sysroot=<CFGDIR>/wasm32-wasip1\n",
 		"the config names the target and a sysroot beside itself");
 	expectRefusal(targetRecipe("riscv64-linux-musl"), "the built targets are", "a target without a recipe");
 	const musl = targetRecipe("aarch64-linux-musl");
 	if (!musl.ok) { throw new Error(musl.error); }
-	const configs = targetConfigs(musl.value);
+	const configs = targetConfigs(musl.value, "23");
 	expect(configs.length == 4 && configs[0].path == "runtime/aarch64-linux-musl.cfg" &&
 		configs[0].text == "-target aarch64-unknown-linux-musl\n--sysroot=<CFGDIR>/aarch64-linux-musl\n" +
 		"--rtlib=compiler-rt\n--ld-path=<CFGDIR>/../bin/ld.lld\n-static\n" &&
@@ -61,7 +81,7 @@ function recipeCases(): void {
 		cxx.args.includes("-DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY") &&
 		cxx.args.includes("-DCMAKE_SYSROOT=/o/runtime/aarch64-linux-musl"),
 		"libc++abi is told musl has no __cxa_thread_atexit_impl, which a static try-compile cannot find out");
-	const builtins = wasiBuiltinsCommand("cmake", "ninja", "/e", "/w/src/llvm", "/w", wasi.value, "/o/runtime/wasm32-wasip1");
+	const builtins = wasmBuiltinsCommand("cmake", "ninja", "/e", "/w/src/llvm", "/w", wasi.value, "/o/runtime/wasm32-wasip1");
 	expect(builtins.file == "cmake" && builtins.args.includes("-S") &&
 		builtins.args.includes("/w/src/llvm/compiler-rt") &&
 		builtins.args.includes("-DCOMPILER_RT_BAREMETAL_BUILD=ON") &&

@@ -768,6 +768,7 @@ function nativeRuntimeConfig(targetOs: string, cpu: string, abi: string): string
 		return "";
 	}
 	if (targetOs == "wasm" && cpu == "wasm32") return "wasm32-wasi.cfg";
+	if (targetOs == "bare" && cpu == "wasm32") return "wasm32-bare.cfg";
 	if (targetOs == "linux" && (cpu == "amd64" || cpu == "x86_64")) return "x86_64-linux-gnu.2.31.cfg";
 	if (targetOs == "linux" && (cpu == "arm64" || cpu == "aarch64")) return "aarch64-linux-gnu.2.31.cfg";
 	if (targetOs == "windows" && (cpu == "amd64" || cpu == "x86_64")) return "windows/x86_64-windows-gnu.cfg";
@@ -844,7 +845,9 @@ function selectNativeToolchain(opts: CliOptions, path: string, stampRoot: string
 	pendingConfig = "";
 	opts.ccBinary = `${quoteCcArg(join(bundle.root, "bin/clang"))} --no-default-config`;
 	opts.passC = `-DMSC_NATIVE_TOOLCHAIN_${bundle.identity}=1 ${opts.passC}`;
-	if (opts.targetOs == "bare") return Result.ok(null);
+	if (opts.targetOs == "bare" && opts.cpuTarget != "wasm32") {
+		return Result.ok(null);
+	}
 	if (!namesTarget(opts)) {
 		const native = try hostCpuFlags(arch, msHostCpuSignature());
 		opts.passC = `${native} ${opts.passC}`;
@@ -971,6 +974,23 @@ test "a wasm bundle build keeps the console startup for every app mode and refus
 	const refused = selectNativeToolchain(hcr, root, "");
 	assert !refused.ok;
 	assert refused.error.contains("wasm32-wasi.cfg does not supply HCR startup");
+	verifySelectedToolchain();
+	assert removeAll(root).ok;
+}
+
+test "bare Wasm uses its own prepared config, not a WASI runtime" {
+	const root = selectionProbe(true);
+	assert root != "";
+	const opts = newCliOptions();
+	opts.targetOs = "bare";
+	opts.cpuTarget = "wasm32";
+	assert writeFile(join(root, "runtime/wasm32-wasi.cfg"), "").ok;
+	assert !bundleCarries(root, opts);
+	assert writeFile(join(root, "runtime/wasm32-bare.cfg"), "").ok;
+	assert bundleCarries(root, opts);
+	assert selectNativeToolchain(opts, root, "").ok;
+	assert opts.ccConfigOwnsTarget;
+	assert opts.ccBinary.contains("runtime/wasm32-bare.cfg");
 	verifySelectedToolchain();
 	assert removeAll(root).ok;
 }
@@ -1400,7 +1420,8 @@ function resolveCCIn(opts: CliOptions, stampRoot: string, compilerRoot: string, 
 	if (opts.targetOs == "solana" || opts.targetOs == "emcc") return;
 
 	const native = requestedBundle(compilerRoot, explicit, opts.autoYes, home);
-	if (native.ok && !wantBundle && explicit == "" && !bundleCarries(native.value, opts)) {
+	const bareWasm = opts.targetOs == "bare" && opts.cpuTarget == "wasm32";
+	if (native.ok && !wantBundle && explicit == "" && !bareWasm && !bundleCarries(native.value, opts)) {
 		if (ensureZig(opts.autoYes) == "") stopBuild();
 		return;
 	}
