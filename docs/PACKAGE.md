@@ -647,9 +647,10 @@ still gates every land; these nodes run beside it. What the code cannot say, mea
 - **`GATE_GRAPH_LANES="boundary build cache corpus crypto fmt guard hcr lsp san solana suite tests tools tsan"`
   makes `tools/gate.sh` run those lanes as these nodes**: the gate's builder runs `msc build -Dlanes=<lane> -Dsubject=<candidate>
   -DlaneLimit=<limit> lanes`, the node logs one after another are the lane log, and a node's `RC` is
-  the lane's. On Linux, outside `--release` and `--record`, an unset variable names all of them
-  (since `094bfb7bdc5`) and the gate prints `gate: lanes run through the build graph`; set empty, and
-  on macOS and Windows, the gate runs its lanes directly. A lane named there that has no such run
+  the lane's. Outside `--record`, an unset variable names all of them on Linux (since
+  `094bfb7bdc5`; under `--release` too since 2026-11-19) and all but tsan on macOS (since
+  2026-11-19), and the gate prints `gate: lanes run through the build graph`; set empty, under
+  `--record` and on Windows, the gate runs its lanes directly. A lane named there that has no such run
   stops the gate with an error that names it. Each pair below is two fresh checkouts of one tree on rtx, 2026-11-15,
   `GATE_TRIAGE=0`, the second with the variable:
 
@@ -702,8 +703,9 @@ still gates every land; these nodes run beside it. What the code cannot say, mea
   build (no path asked for it); `tools/gateBuildReuseTest.sh` covers the direct lane only.
 
   Under `--release` the crypto node takes `-DcryptoSlow=1`, the suite's `--slow`: with it and
-  `-DlaneLimit=20` the log opens `suite: … 11 cells` (6 without). The slow cells were not run to
-  their end through the graph.
+  `-DlaneLimit=20` the log opens `suite: … 11 cells` (6 without). Run to their end on rtx,
+  2026-11-19, `--release --lanes build,crypto,solana`, two clones of one tree: crypto 3m07s direct
+  and 2m56s through the graph, 11 of 11 cells and `770/770 case` both ways, the same 11 result lines.
 
   The corpus lanes take the gate's narrowing as `-DcorpusOnly=<programs>` (the node's
   `MSCORPUS_ONLY`) and the corpus lane its raiser cells as `-DcorpusRaiser=<0|1>`; the runner is the
@@ -767,7 +769,9 @@ still gates every land; these nodes run beside it. What the code cannot say, mea
   runners claim guards from one list. The solana lane runs its host tests at once (the direct lane
   one after another) and leaves the on-chain programs and replays out (`-DsolanaReplays=0`) unless
   the gate's own rule asks for them (`--release`, or a path under `tools/solana` or
-  `runtime/freestanding`); a gate with that rule true was not run through the graph.
+  `runtime/freestanding`). With the rule true (`--release --lanes build,solana`, rtx, 2026-11-19,
+  two clones with the replay packages): solana 3m00s direct and 1m01s through the graph, GREEN
+  both, logs of 3580 lines both, and 937 result lines that differ only in the checkout's path.
 
   The three hcr reds both runs name are the ones a card records as failing under `run-remote.sh` and in no
   land gate, and `hcrWatchOwnOutput` is red now and then on Linux in either way of running the
@@ -844,11 +848,89 @@ still gates every land; these nodes run beside it. What the code cannot say, mea
   subject /bin/false:    run a 1 s RC=1 · run a again 0 s, reused · run b 1 s RC=1, ran again
   ```
 
+- **`tools/gate.ms run` drives a whole gate through these nodes and takes the words of
+  `tools/gate.sh`** (`--base`, `--lanes`, `--with`, `--programs`, `--full`, `--release`, `--reuse`,
+  `--dry-run`): the phases and their width, the host's admission and the BUSY record, tier
+  selection, the reruns through `-DrerunBase`, the verdict, the ledgers, the pruned known reds and
+  the builder a green gate leaves. It is not what `tools/wt.sh land` or the queue runs: `gate.sh`
+  still is. It refuses by name `--record`, Windows, and a run that would have to wait behind this
+  machine's other gates (`GATE_QUEUE=0` runs it; that queue needs the process's own id, which
+  `std/process` does not give). Each row is the two tools on two clones of one tree on rtx,
+  2026-11-19, `GATE_QUEUE=0 GATE_PAR=4`; "the same" is every `gate:` line after times and clone
+  paths are taken out:
+
+  ```
+  --lanes build,lsp,guard                                the same lines and ledger rows, but one flaky guard name
+  land gate: a known row that passes, a corpus program,   GREEN both · the same 23 lines but one path · the same ledgers,
+    a test and a tool touched (--base HEAD~1)               explained, tier/keep, scope files, known-red.pruned.json, stale
+  a land gate red at its tools lane, then with --reuse    the same 19 lines and ledgers, both times
+  --lanes build,guard with reruns                        the 8 reds that are red on main judged "not the slice's" by both
+  --release --lanes build,crypto,solana,tests            GREEN both · the same 11 lines and ledgers · crypto 770/770 ·
+                                                           solana 1233 and tests 912 result lines the same
+  ```
+
+  In the land row `tier-select` kept 1 of 8 tiers both ways and the tests logs have 6430 lines
+  each. The one path: `gate.ms` printed the tracked known-red file with its checkout
+  (`known-now-green: … (<clone>/src/test/known-red.json)`), fixed since and not run again; it
+  also printed two `gate: waiting` lines while the host was busy. In the rerun row `gate.sh` ended
+  RED on `rcFamilyMismatchAborts [drc]`, a guard that is red now and then, and `gate.ms` GREEN in
+  a run where that guard passed. Not run by
+  `gate.ms`: a whole `--release` ladder, a gate that ends BUSY and is resumed, a test part killed
+  for lack of RAM, a gate on macOS, a gate from the queue.
+
+- **On macOS the lanes give the same verdicts through the graph**, measured with hand gates on
+  the M3 (Apple M3 Max, 14 cores), 2026-11-19, on a candidate of main, `GATE_PAR=4 GATE_TRIAGE=0`,
+  two clones of one tree, the second with the variable:
+
+  ```
+  lanes                                 direct               through the graph
+  build, tools, suite, tests, solana    31m42s · 0 red       25m59s · 0 red
+  build                                 3m27s                4m28s
+  boundary                              18m18s · 0 red       17m08s · 0 red
+  cache                                 18m07s · 0 red       20m21s · 0 red
+  crypto                                2m31s · 680/680      3m24s · 680/680
+  hcr                                   8m50s · 4 red        7m14s · 4 red
+  suite                                 9m55s · 6226/6226    8m10s · 6226/6226
+  fmt                                   8m27s · 0 red        7m16s · 0 red
+  corpus on 3 touched programs          0m18s · 14/14        0m26s · 14/14
+  san on the same 3                     0m12s · 3/3          0m13s · 3/3
+  lsp                                   1m34s · 0 red        2m10s · 0 red
+  guard                                 13m34s · 11 red      19m50s · 10 red
+  ```
+
+  The corpus and san result lines are the same both ways. The hcr reds are `hcrFsWatch`,
+  `hcrNewInstance` and `hcrPrivateHelper` both ways, with `hcrStdFirstUse` direct and
+  `hcrWatchBrandUnion` through the graph; the guard reds are the same ten names, with
+  `timerClearedLetsLoopIdle [drc]` red only in the direct run. The host's load was between 10 and
+  31 from other jobs, so the times compare loosely. The direct build lane names `--cc=clang` on
+  macOS and the graph's builds the candidate with the default compiler. `tools/gate.sh` needs bash
+  4 (`local -A`, `mapfile`), so m1m, with bash 3.2, ran none of these. Not run on macOS: tsan,
+  which stays direct there, and a gate from the queue.
+
+- **A gate does not reuse a lane log of an earlier gate, and the corpus is one node, not one per
+  program and cell: both were measured from the queue's logs and not built.** A lane log could be
+  reused only by a gate on a `src`, `std` and `runtime` tree that an earlier gate ran. Counted over
+  the 265 queue gates of 2026-11-10 to 2026-11-19 by the tree each prints
+  (`gate: builder refreshed: … is the candidate for tree <key>`):
+
+  ```
+  gates on a tree an earlier gate ran:  39 of 265  (33 trees)
+  lane seconds in those gates:          58620 of 593211  (9.9 %)
+  of them corpus:                       6496 of 54576, in 17 gates
+  ```
+
+  That 9.9 % is a ceiling: it counts every lane of those gates, also the lanes the second gate ran
+  because its slice changed a tool, `build.ms` or a test the first did not have. A corpus cell as a
+  node is reused under the same condition (the candidate is the same binary), so its ceiling is the
+  corpus line; a land gate already runs only the programs its slice adds or edits. Not measured: an
+  edit loop that runs the whole corpus twice on one candidate, where a node per cell would be reused.
+
 Not verified: every lane as nodes of one build with a verdict that matches `gate.sh` (one run,
 2026-11-15, did not: card `2026-11-13-gate-through-the-build-graph-remaining-steps.md`; the pairs
-above run each lane as a build of its own, from `gate.sh`), fmt in a queue gate through these
-nodes, a tier of the tests lane that `tier-select` keeps in such a gate, a gate under `--release`,
-macOS, and any lane but lsp on Windows.
+above run each lane as a build of its own, from `gate.sh`), a whole `--release` ladder through
+these nodes (its build, crypto, solana and tests lanes were), tsan and a queue gate on macOS, and
+any lane but lsp on Windows. Since run: fmt in a queue gate through these nodes
+(`q1119022846-rtx`, `gate: fmt 4m54s · 0 red`).
 
 ## Packages
 
