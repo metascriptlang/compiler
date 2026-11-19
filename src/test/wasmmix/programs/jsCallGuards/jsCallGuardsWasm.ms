@@ -2,6 +2,7 @@ when (js) {
 	extern function jsTick(): int32
 		from "(globalThis.jsTicks = (globalThis.jsTicks ?? 0) + 1)";
 	extern function jsHalf(n: int32): int32 from "(# / 2)";
+	extern function jsLabel(n: int32): string from "((n) => n > 1 ? n : 'one')(#)";
 }
 
 @wasm
@@ -24,4 +25,9 @@ export function add(ref sum: int32, n: int32): int32 {
 @wasm
 export function tick(): int32 {
 	return jsTick();
+}
+
+@wasm
+export function labelled(n: int32): string {
+	return jsLabel(n);
 }

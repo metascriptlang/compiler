@@ -6,7 +6,9 @@
 // @stdout: 1
 // @stdout: threw jsHalf: result expected int32, got 1.5
 // @stdout: 2
-import { bump, add, tick, half } from "./jsCallGuardsWasm";
+// @stdout: threw jsLabel: result expected string, found number
+// @stdout: one
+import { bump, add, tick, half, labelled } from "./jsCallGuardsWasm";
 
 function attempt(run: () => void): string {
 	try {
@@ -32,3 +34,7 @@ console.log(attempt((): void => {
 	half(3);
 }));
 console.log(`${half(4)}`);
+console.log(attempt((): void => {
+	labelled(2);
+}));
+console.log(labelled(1));

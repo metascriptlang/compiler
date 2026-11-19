@@ -49,7 +49,7 @@ function accepts(kind: BoundaryKind, at: Position, jsSide: boolean): boolean {
 			| BoundaryKind.F64 => true,
 		BoundaryKind.Void => at == Position.Result || at == Position.CallbackResult,
 		BoundaryKind.String => at == Position.Param || at == Position.Result || at == Position.CallbackParam
-			|| at == Position.StructLeaf || at == Position.StructResultLeaf,
+			|| at == Position.CallbackResult || at == Position.StructLeaf || at == Position.StructResultLeaf,
 		BoundaryKind.Callback => at == Position.Param,
 		BoundaryKind.Struct | BoundaryKind.Vec => at == Position.Param || at == Position.Result,
 		BoundaryKind.Span => at == Position.Param || at == Position.CallbackParam,

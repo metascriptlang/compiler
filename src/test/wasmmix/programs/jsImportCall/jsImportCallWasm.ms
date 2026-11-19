@@ -18,6 +18,9 @@ when (js) {
 		from "(globalThis.jsImportNotes.length)";
 	extern function jsSum(xs: Readonly<Span<float64>>): float64
 		from "((s) => { let t = 0; for (let i = 0; i < s.len; i += 1) t += s.base[s.off + i]; return t; })(#)";
+	extern function jsTitle(n: int32): string from "String(#)";
+	extern function jsShout(s: string): string from "(#).toUpperCase()";
+	extern function jsBlank(): string from "('')";
 	extern function answer(): int32 from "(40 + 2)";
 } else {
 	function answer(): int32 {
@@ -77,4 +80,9 @@ export function note(s: string): int32 {
 	jsNote(s);
 	jsNote("é✓");
 	return jsNotesLength();
+}
+
+@wasm
+export function titled(n: int32, s: string): string {
+	return `${jsTitle(n)}|${jsShout(s)}|${jsBlank()}|${jsShout(jsTitle(n + 1)).length}`;
 }

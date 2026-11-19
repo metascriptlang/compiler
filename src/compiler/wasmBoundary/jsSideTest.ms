@@ -35,6 +35,9 @@ export function drain(cb: (x: int64, y: float32) => int64): int64 { return cb(1,
 export function noArg(cb: () => void): void { cb(); }
 export function onByte(cb: (x: uint8, y: int32) => void): void { cb(1, 2); }
 export function judge(cb: (x: int32) => boolean): void { cb(1); }
+export function nameBy(cb: (n: int32) => string): string { return cb(1); }
+export function tagBy(cb: (xs: Span<int32>) => string): string { return ""; }
+export function flagBy(cb: (bs: Span<boolean>) => string): string { return ""; }
 export function patch(cb: (xs: Span<int32>) => int32): int32 { return 0; }
 export function stamp(s: string, xs: Span<int32>): int32 { return 0; }
 export function cut(xs: Span<int32>): Vec<int32> { const out: Vec<int32> = []; return out; }
@@ -161,6 +164,18 @@ test "js side: a callback that converts a parameter or a result keeps its adapte
 	for (const n of ["onByte", "judge", "pick", "sumBy", "edit"]) {
 		assert !bindingsFor([n]).modules[0].code.includes("__msb.push(a");
 	}
+}
+
+test "js side: a callback string result is encoded as an owned block after its views closed and its copies were written back" {
+	assert bindingsFor(["nameBy"]).modules[0].code.includes("const id0 = __msb.push((x0) => __msbEncOwned(a0(x0)));");
+	const checked = bindingsFor(["nameBy"], true).modules[0].code;
+	assert checked.includes("__msb.push((x0) => __msbEncOwned(__msbType(a0(x0), \"string\", \"string\", \"nameBy\", \"result of callback 'cb'\")));");
+	const viewed = bindingsFor(["tagBy"]).modules[0].code;
+	assert viewed.includes("(x0, x1) => { let r; __msb.lent += 1; try { const s0 = ");
+	assert viewed.includes("const mb = __msbMod.HEAPU8.buffer; r = a0(s0); __msb.fresh(mb); } finally { __msb.lent -= 1; } return __msbEncOwned(r); }");
+	const copied = bindingsFor(["flagBy"]).modules[0].code;
+	assert copied.includes("try { r = a0(s0); } finally { __msbCopyTo(");
+	assert copied.includes("} finally { __msb.lent -= 1; } return __msbEncOwned(r); }");
 }
 
 test "js side: one prelude awaits the wasm module once, hands it its own registry, and a stale callback id throws" {
@@ -979,4 +994,10 @@ test "a JS function wasm calls: a fixed slot the prelude fills, behind a wasm fu
 	const beside = wasmEntrySource(manifestOf(["evaluate"]).functions, (p: string) => "./calc", [call.callback]);
 	assert beside.source.includes('import { msbCheck } from "./msbJsCalls";') && !beside.source.includes("msb_fail");
 	assert wasmEntrySource(m.functions, (p: string) => "./calc").jsCalls == "";
+	const titled: JsCall = { modulePath: "/p/calc.ms", name: "jsTitle", exported: false, native: "String(#)", callback: { params: [BoundaryKind.I32], nullables: [false], elements: [BoundaryKind.Void], modes: [BoundaryMode.Copied], enums: [null], result: BoundaryKind.String, resultEnum: null, signature: "s_i" } };
+	const t = jsBindings(m, "./app.wasm.mjs", (f) => "bundled_" + f.name, { checked: (name) => false, jsCalls: [titled], jsCallsChecked: true });
+	assert t.prelude.includes("__msb.push((x0) => __msbEncOwned(__msbType(((a0) => (String(a0)))(x0), \"string\", \"string\", \"jsTitle\", \"result\")));");
+	const te = wasmEntrySource(m.functions, (p: string) => "./calc", [titled.callback]);
+	assert te.jsCalls.includes("export function msbJs0(a0: int32): string { const w = msb_cb_s_i(0, a0); msbCheck(); return msbStrOwned(w); }");
+	assert te.jsCalls.includes("extern function msbStrOwned(block: int32): string;");
 }

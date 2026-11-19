@@ -21,6 +21,7 @@ export function visit(n: int32, cb: (x: int32, y: float64) => void): void { cb(n
 export function twice(s: string): string { return s + s; }
 export function banner(): string { return "banner"; }
 export function report(cb: (s: string) => int32): int32 { return cb("x"); }
+export function nameBy(cb: (n: int32) => string): string { return cb(1); }
 export function sumBy(cb: (xs: Readonly<Span<float32>>) => float32): float32 { return 0; }
 export function edit(cb: (xs: Span<int32>, at: int32) => void): void {}
 export function editFloat(cb: (xs: Span<float32>) => void): void {}
@@ -178,6 +179,17 @@ test "wasm entry: a callback string parameter passes ptr and len of a value aliv
 	assert s.includes("msbRet") == false;
 	assert e.exportedFunctions.join(",") == "_msb_calc_report,_msb_fail,_malloc,_free,_MsMain";
 	assert e.runtimeMethods.join(",") == "HEAPU8";
+}
+
+test "wasm entry: a callback string result arrives as one owned block whose header holds its length, adopted after the failure check" {
+	const e = entryFor(["nameBy"]);
+	const s = e.source;
+	assert s.includes("msbm0_nameBy((a0: int32): string => { const w = msb_cb_s_i(cb, a0); msbCheck(); return msbStrOwned(w); })");
+	assert s.includes('extern function msb_cb_s_i(id: int32, a0: int32): int32 from "msb_cb_s_i";');
+	assert s.includes("int32_t msb_cb_s_i(int32_t id, int32_t a0);");
+	assert s.includes("#define msbStrOwned(b) msStringAdoptMalloced((uint32_t)(b), (b) ? ((msStrPayload*)(uintptr_t)(uint32_t)(b))->cap : 0)");
+	assert s.includes("extern function msbStrOwned(block: int32): string;");
+	assert e.jsLibrary.includes("\tmsb_cb_s_i: (id, a0) => { try { return Module['msb'].cb(id)(a0); } catch (e) { return Module['msb'].fail(e, 0); } },");
 }
 
 test "wasm entry: a callback Span parameter passes ptr and len of the view, 0 for an empty one" {

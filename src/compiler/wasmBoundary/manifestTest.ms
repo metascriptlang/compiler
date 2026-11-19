@@ -55,16 +55,16 @@ export function takesArray(xs: int32[]): int32 { return 0; }
 export function takesBox(b: Box): int32 { return 0; }
 export function maybe(cb: ((x: int32) => int32) | null): int32 { return 0; }
 export function wide(): Box { return new Box(); }
-export function cbString(cb: (n: int32) => string): int32 { return 0; }
+export function cbBox(cb: (n: int32) => Box): int32 { return 0; }
 `;
-	const m = manifestFor(MODULE, ENTRY, exportsOf(src, ["takesArray", "takesBox", "maybe", "wide", "cbString"]), ["takesArray", "takesBox", "maybe", "wide", "cbString"]);
+	const m = manifestFor(MODULE, ENTRY, exportsOf(src, ["takesArray", "takesBox", "maybe", "wide", "cbBox"]), ["takesArray", "takesBox", "maybe", "wide", "cbBox"]);
 	assert m.functions.length == 0;
 	assert m.errors.length == 5, m.errors.map((e) => e.message).join("; ");
 	assert m.errors[0].message.includes("'takesArray'") && m.errors[0].message.includes("parameter 'xs'");
 	assert m.errors[1].message.includes("'takesBox'") && m.errors[1].message.includes("parameter 'b'") && m.errors[1].message.includes("'Box'");
 	assert m.errors[2].message.includes("'maybe'") && m.errors[2].message.includes("parameter 'cb'") && m.errors[2].message.includes("cannot be null");
 	assert m.errors[3].message.includes("'wide'") && m.errors[3].message.includes("the result");
-	assert m.errors[4].message.includes("'cbString'") && m.errors[4].message.includes("callback");
+	assert m.errors[4].message.includes("'cbBox'") && m.errors[4].message.includes("the result of parameter 'cb'") && m.errors[4].message.includes("float and string, never a nullable value");
 }
 
 function errorFor(errors: BoundaryRefusal[], fn: string): string {
@@ -352,6 +352,20 @@ test "manifest: a plain value is not nullable" {
 	assert m.errors.length == 0, m.errors.map((e) => e.message).join("; ");
 	assert !m.functions[0].params[0].nullable && !m.functions[0].resultNullable;
 	assert !m.functions[1].params[0].nullable && !m.functions[1].resultNullable;
+}
+
+test "manifest: a callback that returns a string has the result letter s, and a nullable string result is refused" {
+	const src = `
+export function nameBy(cb: (n: int32) => string): string { return cb(1); }
+export function maybeBy(cb: (n: int32) => string | null): int32 { return 0; }
+`;
+	const names = ["nameBy", "maybeBy"];
+	const m = manifestFor(MODULE, ENTRY, exportsOf(src, names), names);
+	assert m.functions.length == 1 && m.errors.length == 1, m.errors.map((e) => e.message).join("; ");
+	const cb = m.functions[0].params[0].callback!;
+	assert cb.result == BoundaryKind.String && cb.signature == "s_i";
+	assert m.errors[0].message.includes("'maybeBy'") && m.errors[0].message.includes("string | null");
+	assert m.errors[0].message.includes("returns only void, bool, integer, float and string, never a nullable value");
 }
 
 test "manifest: a nullable callback result, a nullable struct field and a Vec of nullable elements are refused naming the type" {
