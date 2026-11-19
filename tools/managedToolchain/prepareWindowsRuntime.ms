@@ -1,6 +1,6 @@
 import { argv, exit } from "std/process";
 import { prepareWindowsRuntime } from "./windowsRuntime";
-import { builtWindowsTarget } from "./windowsRuntimePlan";
+import { parseWindowsTarget } from "./windowsConfig";
 
 const USAGE = "prepareWindowsRuntime --engine ENGINE_DIR --mingw-source DIR " +
 	"--mingw-sha256 HEX --llvm-source DIR --llvm-sha256 HEX --cmake CMAKE " +
@@ -59,9 +59,12 @@ function jobs(text: string): Result<int32, string> {
 }
 
 function run(options: Map<string, string>): Result<void, string> {
-	try builtWindowsTarget(options.get("--target") ?? "x86_64-windows-gnu");
+	const target = try parseWindowsTarget(
+		options.get("--target") ?? "x86_64-windows-gnu",
+	);
 	const value = (key: string): string => options.get(key) ?? "";
 	const receipt = try prepareWindowsRuntime({
+		target,
 		engine: value("--engine"), mingwSource: value("--mingw-source"),
 		mingwSha256: value("--mingw-sha256"), llvmSource: value("--llvm-source"),
 		llvmSha256: value("--llvm-sha256"), cmake: value("--cmake"),

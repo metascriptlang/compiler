@@ -1,9 +1,9 @@
 import { join, ensureDir, writeFile, removeAll, isFile } from "std/fs";
 import { argv, cwd } from "std/process";
 import { resolve } from "std/fs/path";
-import { WindowsTarget } from "./windowsConfig";
+import { WindowsTarget, parseWindowsTarget } from "./windowsConfig";
 import {
-	mingwVersion, llvmSourceVersion, builtWindowsTarget, builtinsDirectory,
+	mingwVersion, llvmSourceVersion, builtinsDirectory,
 	builtinsCmakeArguments, linkEngineAround, sanitizerArchives, sanitizerCmakeArguments,
 } from "./windowsRuntimePlan";
 
@@ -45,17 +45,24 @@ function main(): void {
 		"  set(LLVM_VERSION_MINOR 1)\n  set(LLVM_VERSION_PATCH 4)\n");
 	check(must(llvmSourceVersion(llvm)) == "23.1.4", "LLVM version from LLVMVersion.cmake");
 
-	check(must(builtWindowsTarget("x86_64-windows-gnu")) == WindowsTarget.X64, "x86_64 is built");
-	const arm = builtWindowsTarget("aarch64-windows-gnu");
-	check(!arm.ok && arm.error.indexOf("deferred") >= 0, "arm64 is refused as deferred");
-	check(!builtWindowsTarget("x86_64-linux-gnu").ok, "a non-Windows target is refused");
-	check(builtinsDirectory(WindowsTarget.X64, "23") == "lib/clang/23/lib/x86_64-w64-windows-gnu",
-		"builtins sit where --rtlib=compiler-rt looks for the triple");
+	check(!parseWindowsTarget("x86_64-linux-gnu").ok, "a non-Windows target is refused");
+	for (const name of ["x86_64-windows-gnu", "aarch64-windows-gnu"]) {
+		const target = must(parseWindowsTarget(name));
+		const x64 = name.startsWith("x86_64");
+		const triple = x64 ? "x86_64-w64-windows-gnu" : "aarch64-w64-windows-gnu";
+		const arch = x64 ? "AMD64" : "ARM64";
+		const flags = builtinsCmakeArguments(target, "/s", "/stage", "/config", "/b", "/n", []);
+		check(builtinsDirectory(target, "23") == "lib/clang/23/lib/" + triple &&
+			flags.includes("-DCMAKE_C_COMPILER_TARGET=" + triple) &&
+			flags.includes("-DCMAKE_SYSTEM_PROCESSOR=" + arch),
+			name + " uses the requested compiler-rt triple and machine");
+	}
 
 	const args = builtinsCmakeArguments(WindowsTarget.X64, "/s", "/stage", "/stage/runtime/windows/x.cfg",
 		"/b", "/n", ["-ffile-prefix-map=/s=/llvm-project"]);
-	check(args.indexOf("-DCMAKE_C_FLAGS=--no-default-config --config=/stage/runtime/windows/x.cfg -gcodeview -gno-codeview-command-line -fdebug-compilation-dir=. " +
-		"-ffile-prefix-map=/s=/llvm-project") >= 0, "compiler-rt compiles through the shipped config");
+	check(args.includes("-DCMAKE_C_FLAGS=--no-default-config " +
+		"--config=/stage/runtime/windows/x.cfg -g0 -ffile-prefix-map=/s=/llvm-project"),
+		"compiler-rt uses the shipped config without debug info");
 	check(args.indexOf("-DCOMPILER_RT_BUILD_SANITIZERS=OFF") >= 0, "sanitizers are not built");
 	check(args.indexOf("-DCOMPILER_RT_BUILD_BUILTINS=OFF") < 0, "builtins are built");
 	check(args.indexOf("-DCMAKE_C_COMPILER=/stage/bin/clang") >= 0, "the stage's clang compiles");

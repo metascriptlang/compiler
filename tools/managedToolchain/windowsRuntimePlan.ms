@@ -73,17 +73,6 @@ export function llvmSourceVersion(source: string): Result<string, string> {
 	return version;
 }
 
-export function builtWindowsTarget(name: string): Result<WindowsTarget, string> {
-	if (name == "aarch64-windows-gnu") {
-		return Result.err("aarch64-windows-gnu is deferred until a Windows arm64 " +
-			"host consumes it; only x86_64-windows-gnu is built");
-	}
-	if (name != "x86_64-windows-gnu") {
-		return Result.err("unsupported Windows target: " + name);
-	}
-	return Result.ok(WindowsTarget.X64);
-}
-
 export function builtinsDirectory(target: WindowsTarget, major: string): string {
 	return "lib/clang/" + major + "/lib/" + windowsClangTriple(target);
 }
@@ -116,7 +105,7 @@ function compilerRtCmakeArguments(
 	target: WindowsTarget, source: string, stage: string, config: string,
 	build: string, ninja: string, prefixMaps: string[], disabled: string[],
 ): string[] {
-	const flags = ["--no-default-config", "--config=" + config, "-gcodeview", "-gno-codeview-command-line", "-fdebug-compilation-dir=.", ...prefixMaps].join(" ");
+	const flags = ["--no-default-config", "--config=" + config, "-g0", ...prefixMaps].join(" ");
 	const triple = windowsClangTriple(target);
 	const tool = (name: string): string => join(stage, "bin/" + name);
 	const args = [

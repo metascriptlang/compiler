@@ -7,7 +7,6 @@ import { IoErrorKind } from "std/io/errors";
 import { jsonValueOf } from "std/serialize/json";
 import { stringifyPretty } from "std/serialize/json/stringify";
 import { sha256File } from "./fileDigest";
-import { readUtf8File } from "./textFile";
 import { captureToolUtf8 } from "./processCapture";
 import { parsePe, PeInfo } from "./peImage";
 import { renameNoReplace } from "./nativePublication";
@@ -30,16 +29,27 @@ import {
 
 export const WINDOWS_RUNTIME_KIND = "local-source-windows-runtime";
 export const WINDOWS_RUNTIME_RECEIPT = "runtime/windows/notices/windows-provenance.json";
+
+function windowsRuntimeReceiptPath(target: WindowsTarget): string {
+	return target == WindowsTarget.X64 ? WINDOWS_RUNTIME_RECEIPT :
+		"runtime/windows/notices/" + windowsTargetName(target) + "-provenance.json";
+}
+
 const ENGINE_RELATIVE = "../..";
 const COMPILER_RT_LICENSE = "notices/compiler-rt/LICENSE.TXT";
 const MACHINE_X64: uint16 = 0x8664;
+const MACHINE_ARM64: uint16 = 0xaa64;
 const DLL_CHARACTERISTIC: uint16 = 0x2000;
 const SUBSYSTEM_CONSOLE: uint16 = 3;
 const HEADER_OPTIONS = ["--with-default-msvcrt=ucrt", "--with-default-win32-winnt=0x0a00"];
-const CRT_OPTIONS = [
-	"--with-default-msvcrt=ucrt", "--enable-lib64", "--disable-lib32",
-	"--disable-libarm32", "--disable-libarm64",
-];
+function crtOptions(target: WindowsTarget): string[] {
+	return [
+		"--with-default-msvcrt=ucrt",
+		target == WindowsTarget.X64 ? "--enable-lib64" : "--disable-lib64",
+		"--disable-lib32", "--disable-libarm32",
+		target == WindowsTarget.Arm64 ? "--enable-libarm64" : "--disable-libarm64",
+	];
+}
 // [source in the mingw-w64 tree, name under notices/mingw-w64]
 const MINGW_NOTICES: string[][] = [
 	["COPYING", "COPYING"], ["COPYING.MinGW-w64/COPYING.MinGW-w64.txt", "COPYING.MinGW-w64.txt"],
@@ -62,7 +72,7 @@ const DRIVER_ARCHIVES = ["libmingw32.a", "libmingwex.a", "libmoldname.a", "libms
 // Symbols the zig runtime defined in its own archives; an archive the driver links must define each.
 const MOVED_SYMBOLS = [
 	"mempcpy", "strtok_r", "sinl", "expl", "sqrtl", "frexpl", "strnlen", "nanl",
-	"___chkstk_ms", "__udivti3", "__floattidf", "__divxc3",
+	"__udivti3", "__floattidf",
 ];
 const USER_LIBRARIES = ["-lws2_32", "-lbcrypt", "-lmswsock"];
 const MINGW_LIBRARIES = [
@@ -72,12 +82,12 @@ const MINGW_LIBRARIES = [
 const LIMITS = [
 	"the producer links and inspects; executing the runtime is the bundle's proof on a Windows host",
 	"the archives are a local build of the release sources with the engine's clang, not upstream binaries; two runs on one host gave identical bytes, other hosts are not compared",
-	"aarch64-windows-gnu is not built: no Windows arm64 host consumes it",
 	"of the sanitizers only the standalone UBSan is built: compiler-rt has no mingw ASan or TSan",
 	"libc++, libc++abi and libunwind are static archives only",
 ];
 
 export struct WindowsRuntimeInputs {
+	target: WindowsTarget;
 	engine: string;
 	mingwSource: string;
 	mingwSha256: string;
@@ -177,21 +187,8 @@ function definedSymbols(nm: string, archive: string): Result<string[], string> {
 	return Result.ok(symbols);
 }
 
-// A DWARF section in an archive every sanitized program links hides that program's PDB from debuggers.
-function refuseDwarf(readobj: string, archive: string): Result<void, string> {
-	const done = captureToolUtf8(readobj, ["--sections", archive]);
-	if (!done.ok) { return Result.err(done.error); }
-	if (done.value.returnCode != 0) {
-		return Result.err("llvm-readobj " + archive + ": " + done.value.errorOutput);
-	}
-	if (done.value.output.contains(".debug_info")) {
-		return Result.err(basename(archive) + " carries DWARF");
-	}
-	return Result.ok(null);
-}
-
-export function checkMovedSymbols(
-	nm: string, libraries: string, builtins: string,
+function checkMovedSymbols(
+	nm: string, libraries: string, builtins: string, target: WindowsTarget,
 ): Result<void, string> {
 	const archives = new Map<string, string[]>();
 	for (const name of DRIVER_ARCHIVES) {
@@ -199,7 +196,9 @@ export function checkMovedSymbols(
 	}
 	archives.set("libclang_rt.builtins.a", try definedSymbols(nm, builtins));
 	const missing: string[] = [];
-	for (const symbol of MOVED_SYMBOLS) {
+	const targetSymbols = target == WindowsTarget.X64 ?
+		["___chkstk_ms", "__divxc3"] : ["__chkstk", "__divdc3"];
+	for (const symbol of [...MOVED_SYMBOLS, ...targetSymbols]) {
 		let found = false;
 		for (const name of archives) {
 			if ((archives.get(name) ?? []).indexOf(symbol) >= 0) { found = true; }
@@ -283,8 +282,13 @@ function fileStartsWith(path: string, text: string): Result<boolean, string> {
 	return Result.ok(true);
 }
 
-function peProblem(variant: WindowsVariant, info: PeInfo): string | null {
-	if (info.machine != MACHINE_X64) { return "machine is not AMD64"; }
+function peProblem(
+	target: WindowsTarget, variant: WindowsVariant, info: PeInfo,
+): string | null {
+	const machine = target == WindowsTarget.X64 ? MACHINE_X64 : MACHINE_ARM64;
+	if (info.machine != machine) {
+		return "wrong PE machine for " + windowsTargetName(target);
+	}
 	const isDll = (info.characteristics & DLL_CHARACTERISTIC) != 0;
 	if (isDll != (variant == WindowsVariant.Dll)) {
 		return "characteristics do not match the variant";
@@ -313,6 +317,7 @@ function peProblem(variant: WindowsVariant, info: PeInfo): string | null {
 // error. Returns the linked files.
 export function checkWindowsRuntime(
 	clang: string, windows: string, fixtures: string, work: string,
+	target: WindowsTarget = WindowsTarget.X64,
 ): Result<string[], string> {
 	const linked: string[] = [];
 	const environment = childEnvironment(work);
@@ -320,7 +325,7 @@ export function checkWindowsRuntime(
 		const dll = variant == WindowsVariant.Dll;
 		const name = dll ? "dll" : "exe";
 		const config = ["--no-default-config", "--config",
-			join(windows, windowsVariantDirectory(WindowsTarget.X64, variant) + ".cfg")];
+			join(windows, windowsVariantDirectory(target, variant) + ".cfg")];
 		const fixture = join(fixtures, dll ? "runtimeWindowsDll.c" : "runtimeWindows.c");
 		const object = join(work, name + ".o");
 		const output = join(work, name + (dll ? ".dll" : ".exe"));
@@ -359,14 +364,14 @@ export function checkWindowsRuntime(
 			const data = readFileBytes(path);
 			if (!data.ok) { return Result.err(data.error.message); }
 			const info = try parsePe(data.value);
-			const problem = peProblem(variant, info);
+			const problem = peProblem(target, variant, info);
 			if (problem != null) { return Result.err(path + ": " + problem); }
 			linked.push(path);
 		}
 	}
 	const thread = join(work, "thread.exe");
 	const threadArgs = ["--no-default-config", "--config",
-		join(windows, windowsVariantDirectory(WindowsTarget.X64, WindowsVariant.Exe) + ".cfg"), "-O2",
+		join(windows, windowsVariantDirectory(target, WindowsVariant.Exe) + ".cfg"), "-O2",
 		join(fixtures, "runtimeWindowsThread.c"), "-Wl,-Bstatic", "-lpthread", "-o", thread];
 	const threaded = captureToolUtf8(clang, threadArgs, { env: environment });
 	if (!threaded.ok) { return Result.err(threaded.error); }
@@ -388,11 +393,12 @@ export function checkWindowsRuntime(
 // gives them. Any failure or stderr is an error. Returns the executable.
 export function checkCxxRuntime(
 	clangxx: string, windows: string, fixtures: string, work: string,
+	target: WindowsTarget = WindowsTarget.X64,
 ): Result<string, string> {
 	const program = join(work, "cpp.exe");
 	for (const variant of [WindowsVariant.Exe, WindowsVariant.Dll]) {
 		const dll = variant == WindowsVariant.Dll;
-		const stem = join(windows, windowsVariantDirectory(WindowsTarget.X64, variant));
+		const stem = join(windows, windowsVariantDirectory(target, variant));
 		const args = ["--no-default-config", "--config", stem + ".cxx.cfg", "--config", stem + ".cfg",
 			"-std=c++20", "-O2", join(fixtures, dll ? "runtimeCppDll.cpp" : "runtimeCpp.cpp"),
 			"-o", dll ? join(work, "cpp.dll") : program];
@@ -416,7 +422,8 @@ function produce(
 	inputs: WindowsRuntimeInputs, engine: string, host: string, major: string, version: string,
 	stage: string, work: string,
 ): Result<WindowsRuntimeReceipt, string> {
-	const target = WindowsTarget.X64;
+	const target = inputs.target;
+	const crt = crtOptions(target);
 	const majorNumber = decimal(major);
 	if (majorNumber == null) { return Result.err("engine major " + major + " is not a number"); }
 	const windows = join(stage, "runtime/windows");
@@ -429,6 +436,9 @@ function produce(
 	}
 	const config = join(windows, windowsVariantDirectory(target, WindowsVariant.Exe) + ".cfg");
 	const environment = toolEnvironment(work, []);
+	environment["CFLAGS"] = "-O2 -g0";
+	environment["CXXFLAGS"] = "-O2 -g0";
+	environment["CCASFLAGS"] = "-g0";
 	const prefixMaps = [
 		"-ffile-prefix-map=" + inputs.mingwSource + "=/mingw-w64",
 		"-ffile-prefix-map=" + inputs.llvmSource + "=/llvm-project",
@@ -447,7 +457,7 @@ function produce(
 	try engineIo(ensureDir(crtBuild));
 	const tool = (name: string): string => join(engine, "bin/" + name);
 	try runStep(join(inputs.mingwSource, "mingw-w64-crt/configure"), [
-		"--host=" + autoconfHost, "--prefix=" + crtPrefix, ...CRT_OPTIONS,
+		"--host=" + autoconfHost, "--prefix=" + crtPrefix, ...crt,
 		"CC=" + [join(stage, "bin/clang"), "--no-default-config", "--config=" + config, ...prefixMaps].join(" "),
 		"AR=" + tool("llvm-ar"), "RANLIB=" + tool("llvm-ranlib"), "DLLTOOL=" + tool("llvm-dlltool"),
 	], crtBuild, environment);
@@ -461,7 +471,9 @@ function produce(
 		"--host=" + autoconfHost, "--prefix=" + crtPrefix, ...WINPTHREADS_OPTIONS,
 		"CC=" + [join(stage, "bin/clang"), "--no-default-config", "--config=" + config, ...prefixMaps].join(" "),
 		"AR=" + tool("llvm-ar"), "RANLIB=" + tool("llvm-ranlib"), "DLLTOOL=" + tool("llvm-dlltool"),
-		"RC=" + tool("llvm-windres") + " --target=pe-x86-64 --preprocessor-arg=-nostdinc -I" +
+		"RC=" + tool("llvm-windres") + " --target=" +
+			(target == WindowsTarget.X64 ? "pe-x86-64" : autoconfHost) +
+			" --preprocessor-arg=-nostdinc -I" +
 			join(windows, "include/libc/mingw-w64"),
 	], threadsBuild, environment);
 	try runStep("/usr/bin/make", ["-j" + String(inputs.jobs)], threadsBuild, environment);
@@ -485,7 +497,7 @@ function produce(
 	try runStep(inputs.ninja, ["-C", build, "-j", String(inputs.jobs), archive], work, cmakeEnvironment);
 	const builtins = join(build, archive);
 	if (!isFile(builtins)) { return Result.err("the build made no libclang_rt.builtins.a"); }
-	try checkMovedSymbols(tool("llvm-nm"), libraries, builtins);
+	try checkMovedSymbols(tool("llvm-nm"), libraries, builtins, target);
 	const sanitizerBuild = join(work, "sanitizers");
 	try runStep(inputs.cmake, sanitizerCmakeArguments(target, inputs.llvmSource, stage, config,
 		sanitizerBuild, inputs.ninja, prefixMaps), work, cmakeEnvironment);
@@ -494,7 +506,8 @@ function produce(
 	for (const archive of sanitizerArchives(target)) {
 		const built = join(sanitizerBuild, archive);
 		if (!isFile(built)) { return Result.err("the build made no " + basename(archive)); }
-		try refuseDwarf(tool("llvm-readobj"), built);
+		try runStep(tool("llvm-strip"), ["--strip-debug", built], work,
+			cmakeEnvironment);
 		try engineIo(copyFile(built, join(libraries, basename(archive))));
 	}
 	for (const variant of [WindowsVariant.Exe, WindowsVariant.Dll]) {
@@ -513,8 +526,14 @@ function produce(
 	try runStep(inputs.cmake, cxxConfigureArguments(inputs.ninja, inputs.llvmSource, cxxBuild, cxxInstall,
 		stage, config, triple, prefixMaps), work, cmakeEnvironment);
 	try runStep(inputs.ninja, ["-C", cxxBuild, "-j", String(inputs.jobs), "install"], work, cmakeEnvironment);
+	const layout = cxxLayout(windowsTargetName(target));
+	for (const archive of layout.archives) {
+		try runStep(tool("llvm-strip"),
+			["--strip-debug", join(cxxInstall, archive.built)], work,
+			cmakeEnvironment);
+	}
 	const cxx = try installCxxRuntime(cxxInstall, inputs.llvmSource, windows,
-		cxxLayout(windowsTargetName(target)), cxxCmakeArguments(triple));
+		layout, cxxCmakeArguments(triple));
 	const notices: string[] = [...cxx.notices];
 	for (const notice of MINGW_NOTICES) {
 		const source = join(inputs.mingwSource, notice[0]);
@@ -532,7 +551,7 @@ function produce(
 		limits: LIMITS,
 		llvm: { archiveSha256: inputs.llvmSha256, options: BUILTINS_DISABLED,
 			version: try llvmSourceVersion(inputs.llvmSource) },
-		mingw: { archiveSha256: inputs.mingwSha256, options: [...HEADER_OPTIONS, ...CRT_OPTIONS, ...WINPTHREADS_OPTIONS],
+		mingw: { archiveSha256: inputs.mingwSha256, options: [...HEADER_OPTIONS, ...crt, ...WINPTHREADS_OPTIONS],
 			version: try mingwVersion(inputs.mingwSource) },
 		notices, producerHost: host, redistributionCertified: false,
 		sanitizers: WINDOWS_SANITIZERS,
@@ -564,7 +583,7 @@ function publish(
 	try engineIo(copyFile(join(inputs.llvmSource, "compiler-rt/LICENSE.TXT"),
 		join(partial, COMPILER_RT_LICENSE)));
 	const text = asciiEngineJson(stringifyPretty(jsonValueOf(receipt), 2)) + "\n";
-	return writeEngineText(join(partial, WINDOWS_RUNTIME_RECEIPT), text);
+	return writeEngineText(join(partial, windowsRuntimeReceiptPath(inputs.target)), text);
 }
 
 // No file of the overlay may name a path of the producer's machine: it would reach every program's debug info.
@@ -586,18 +605,19 @@ function buildOverlay(
 	work: string, partial: string, fixtures: string,
 ): Result<WindowsRuntimeReceipt, string> {
 	const stage = join(work, "stage");
-	try linkEngineAround(engine, stage, builtinsDirectory(WindowsTarget.X64, major));
+	const target = inputs.target;
+	try linkEngineAround(engine, stage, builtinsDirectory(target, major));
 	const receipt = try produce(inputs, engine, host, major, version, stage, work);
 	const verify = join(work, "verify");
+	const windows = join(stage, "runtime/windows");
 	try engineIo(ensureDir(verify));
-	try checkWindowsRuntime(join(stage, "bin/clang"), join(stage, "runtime/windows"), fixtures, verify);
-	try checkCxxRuntime(join(stage, "bin/clang++"), join(stage, "runtime/windows"), fixtures, verify);
+	try checkWindowsRuntime(join(stage, "bin/clang"), windows, fixtures, verify, target);
+	try checkCxxRuntime(join(stage, "bin/clang++"), windows, fixtures, verify, target);
 	try publish(stage, partial, receipt, inputs);
 	try refuseLeakedPaths(partial, [inputs.mingwSource, inputs.llvmSource, work, engine]);
 	return Result.ok(receipt);
 }
 
-// Write the bundle-root overlay of the x86_64-windows-gnu runtime to the new directory inputs.output.
 export function prepareWindowsRuntime(
 	given: WindowsRuntimeInputs, fixtures: string,
 ): Result<WindowsRuntimeReceipt, string> {
