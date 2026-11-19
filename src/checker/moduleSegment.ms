@@ -790,6 +790,7 @@ export class GraphSegments {
 	turnsLeft: int32[] = [];
 	reads: HashMap<string, SegmentRead> = new HashMap<string, SegmentRead>();
 	refusals: HashMap<int32, string> = new HashMap<int32, string>();
+	unhomeable: HashSet<int32> = new HashSet<int32>();
 	checked: HashMap<string, CheckerContext> = new HashMap<string, CheckerContext>();
 	records: HashMap<string, WindowRecords> = new HashMap<string, WindowRecords>();
 	ctors: HashMap<string, CtorRow[]> = new HashMap<string, CtorRow[]>();
@@ -830,10 +831,15 @@ function note(this s: GraphSegments, why: string): void {
 	s.reasons.set(why, (s.reasons.get(why) ?? 0) + 1);
 }
 
-function refuse(this s: GraphSegments, group: int32, why: string): void {
+function refuseWriting(this s: GraphSegments, group: int32, why: string): void {
 	if (s.refusals.has(group)) return;
 	s.refusals.set(group, why);
 	s.note(why);
+}
+
+function refuse(this s: GraphSegments, group: int32, why: string): void {
+	s.unhomeable.add(group);
+	s.refuseWriting(group, why);
 }
 
 function userMembers(this s: GraphSegments, group: int32): string[] {
@@ -1033,7 +1039,7 @@ export function endTurn(this s: GraphSegments, path: string, ctx: CheckerContext
 	s.ifaceMs += spent;
 	flowAddMs("segments.iface", spent);
 	const moved = movedTable(turn.marks, tableMarks(s.db));
-	if (moved != "") s.refuse(turn.group, `a check moved ${moved}`);
+	if (moved != "") s.refuseWriting(turn.group, `a check moved ${moved}`);
 	if ((s.db.contexts.size as int32) - turn.contexts != (turn.held ? 0 : 1)) s.refuse(turn.group, "another module was checked inside a module's check");
 }
 
@@ -1054,7 +1060,7 @@ function holdsSegment(this s: GraphSegments, keyText: string, path: string, reco
 	return seg.u.problem == "" && seg.iface == records.iface && sameTexts(seg.edges, records.edges);
 }
 
-function writeGroup(this s: GraphSegments, group: int32, paths: string[]): string {
+function writeGroup(this s: GraphSegments, group: int32, paths: string[], publish: boolean): string {
 	const groupOpsByOwner = new HashMap<string, KeyedOp[]>();
 	for (const path of paths) groupOpsByOwner.set(path, []);
 	for (const path of paths) {
@@ -1089,21 +1095,24 @@ function writeGroup(this s: GraphSegments, group: int32, paths: string[]): strin
 		m.exportNames = mod.exportNames;
 		m.record = record;
 		records.ops = groupOpsByOwner.get(path)!;
-		const iface = s.ifaces.get(path);
-		if (iface == null) return "a module has no interface fingerprint";
-		records.iface = iface;
-		records.edges = [];
-		for (let i = 0; i < record.kinds.length; i += 1) {
-			if (s.groups.groupOf.get(record.paths[i]) == group) continue;
-			const fingerprint = s.inputFingerprint(record.kinds[i], record.paths[i]);
-			if (fingerprint == null) return `an input a check read has no fingerprint (kind ${record.kinds[i] as int32})`;
-			records.edges.push(`${record.kinds[i] as int32}`);
-			records.edges.push(record.paths[i]);
-			records.edges.push(fingerprint);
+		let keep = false;
+		if (publish) {
+			const iface = s.ifaces.get(path);
+			if (iface == null) return "a module has no interface fingerprint";
+			records.iface = iface;
+			records.edges = [];
+			for (let i = 0; i < record.kinds.length; i += 1) {
+				if (s.groups.groupOf.get(record.paths[i]) == group) continue;
+				const fingerprint = s.inputFingerprint(record.kinds[i], record.paths[i]);
+				if (fingerprint == null) return `an input a check read has no fingerprint (kind ${record.kinds[i] as int32})`;
+				records.edges.push(`${record.kinds[i] as int32}`);
+				records.edges.push(record.paths[i]);
+				records.edges.push(fingerprint);
+			}
+			keep = s.holdsSegment(u.keyText, path, records);
 		}
-		const keep = s.holdsSegment(u.keyText, path, records);
 		kept.push(keep);
-		const out = writeModuleSegment(u, m, records, !keep);
+		const out = writeModuleSegment(u, m, records, publish && !keep);
 		if (out.refusal != "") return out.refusal.split(path).join("<module>");
 		for (const op of records.ops) lifted.add(op.sym);
 		texts.push(out.text);
@@ -1123,7 +1132,7 @@ function writeGroup(this s: GraphSegments, group: int32, paths: string[]): strin
 		}
 	}
 	for (const sym of owned) s.owners.set(sym, group);
-	for (let i = 0; i < paths.length; i += 1) {
+	for (let i = 0; publish && i < paths.length; i += 1) {
 		const file = segmentPath(u.keyText, paths[i]);
 		if (kept[i]) {
 			markUsed(file, nowSeconds());
@@ -1135,7 +1144,7 @@ function writeGroup(this s: GraphSegments, group: int32, paths: string[]): strin
 		}
 	}
 	const homes = s.homes;
-	if (homes != null && s.importsReady(group)) {
+	if (homes != null) {
 		const twice = homes.homeSymbols(owned);
 		if (twice != "") {
 			s.off = `a checked group defines ${twice} twice`;
@@ -1154,9 +1163,9 @@ export function finishTurn(this s: GraphSegments, path: string, exportNames: str
 		throw new Error(`internal: the segment restored ${path} with exports [${exportNames.join(", ")}], its check collected [${read.module.exportNames.join(", ")}]`);
 	}
 	s.turnsLeft[group] -= 1;
-	if (s.turnsLeft[group] != 0 || s.fate[group] != FATE_CHECKED || s.refusals.has(group)) return;
+	if (s.turnsLeft[group] != 0 || s.fate[group] != FATE_CHECKED || s.unhomeable.has(group)) return;
 	const started = performance.now();
-	const why = s.writeGroup(group, s.userMembers(group));
+	const why = s.writeGroup(group, s.userMembers(group), !s.refusals.has(group));
 	if (why != "") s.refuse(group, why);
 	s.writeMs += performance.now() - started;
 }

@@ -1,0 +1,48 @@
+A dependency whose check runs a compile-time fold is never persisted, so it is checked in every build. Its
+importers restore against the fresh check when the interface they read is unchanged, including a generic
+instance first minted in the fresh dependency and the folded constant the dependency exports; editing the
+folded constant changes the interface the importer read, so the importer is checked again and main restores.
+#!FILE lib.ms
+export class Box<T> {
+	v: T;
+	constructor(v: T) {
+		this.v = v;
+	}
+}
+export const K: int32 = @comptime { return 21 * 2; };
+export function boxed(): Box<int32> {
+	return new Box<int32>(K);
+}
+#!FILE imp.ms
+import { Box, K, boxed } from "./lib";
+export function unboxed(): int32 {
+	const b: Box<int32> = boxed();
+	return b.v + K;
+}
+#!FILE main.ms
+import { unboxed } from "./imp";
+console.log(`${unboxed()}`);
+#!STEP expect: 84; segments-restored: 0
+#!FILE main.ms
+import { unboxed } from "./imp";
+console.log(`${unboxed()}!`);
+#!STEP expect: 84!; segments-restored: 1
+#!FILE imp.ms
+import { Box, K, boxed } from "./lib";
+export function unboxed(): int32 {
+	const b: Box<int32> = boxed();
+	return b.v + K + 1;
+}
+#!STEP expect: 85!; segments-restored: 1
+#!FILE lib.ms
+export class Box<T> {
+	v: T;
+	constructor(v: T) {
+		this.v = v;
+	}
+}
+export const K: int32 = @comptime { return 20 * 2; };
+export function boxed(): Box<int32> {
+	return new Box<int32>(K);
+}
+#!STEP expect: 81!; segments-restored: 1

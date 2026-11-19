@@ -1,0 +1,54 @@
+A declaration moves from one module to another and back: no name may be homed twice, and the output and diagnostics equal a cold build at every step.
+#!FILE a.ms
+export interface Shape { w: int32; }
+export function area(s: Shape): int32 {
+	return s.w * s.w;
+}
+#!FILE b.ms
+export function other(): int32 {
+	return 3;
+}
+#!FILE c.ms
+import { Shape, area } from "./a";
+export function viaC(): int32 {
+	const s: Shape = { w: 3 };
+	return area(s);
+}
+#!FILE main.ms
+import { viaC } from "./c";
+import { other } from "./b";
+console.log(`${viaC() + other()}`);
+#!STEP expect: 12
+#!FILE a.ms
+export function area(s: { w: int32 }): int32 {
+	return s.w * s.w;
+}
+#!FILE b.ms
+export interface Shape { w: int32; }
+export function other(): int32 {
+	return 3;
+}
+#!FILE c.ms
+import { area } from "./a";
+import { Shape } from "./b";
+export function viaC(): int32 {
+	const s: Shape = { w: 3 };
+	return area(s);
+}
+#!STEP rebuilt; expect: 12
+#!FILE a.ms
+export interface Shape { w: int32; }
+export function area(s: Shape): int32 {
+	return s.w * s.w;
+}
+#!FILE b.ms
+export function other(): int32 {
+	return 3;
+}
+#!FILE c.ms
+import { Shape, area } from "./a";
+export function viaC(): int32 {
+	const s: Shape = { w: 3 };
+	return area(s);
+}
+#!STEP rebuilt; expect: 12

@@ -1,0 +1,31 @@
+A module checked again whose own import is a never-persisted fresh check is still found by its importers:
+top and main restore above mid although mid and lib are both checked in this build.
+#!FILE lib.ms
+export const K: int32 = @comptime { return 5; };
+export function twice(x: int32): int32 {
+	return x * 2;
+}
+#!FILE mid.ms
+import { K, twice } from "./lib";
+export function mid(): int32 {
+	return twice(K) + 1;
+}
+#!FILE top.ms
+import { mid } from "./mid";
+export function top(): string {
+	return `${mid() * 10}`;
+}
+#!FILE main.ms
+import { top } from "./top";
+console.log(top());
+#!STEP expect: 110; segments-restored: 0
+#!FILE mid.ms
+import { K, twice } from "./lib";
+export function mid(): int32 {
+	return twice(K) + 2;
+}
+#!STEP expect: 120; segments-restored: 2
+#!FILE main.ms
+import { top } from "./top";
+console.log(`${top()}.`);
+#!STEP expect: 120.; segments-restored: 2
