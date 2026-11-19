@@ -39,7 +39,7 @@ export function windowsAutoconfHost(target: WindowsTarget): string {
 	};
 }
 
-export function windowsVariantDirectory(
+export function windowsVariantStem(
 	target: WindowsTarget,
 	variant: WindowsVariant,
 ): string {
@@ -55,7 +55,7 @@ export function windowsConfigPath(
 	variant: WindowsVariant,
 	cpp: boolean = false,
 ): string {
-	return "windows/" + windowsVariantDirectory(target, variant) +
+	return "windows/" + windowsVariantStem(target, variant) +
 		(cpp ? ".cxx.cfg" : ".cfg");
 }
 
@@ -65,7 +65,7 @@ export function renderWindowsSourceConfig(
 	major: int32,
 ): Result<string, string> {
 	if (major < 1) { return Result.err("LLVM major must be positive"); }
-	const directory = windowsVariantDirectory(target, variant);
+	const directory = windowsTargetName(target);
 	const resourceDirectory = "<CFGDIR>/../../lib/clang/" + String(major);
 	const triple = windowsClangTriple(target);
 	const imageBase = match (variant) {

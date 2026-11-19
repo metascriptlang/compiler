@@ -1,6 +1,6 @@
 import {
 	WindowsTarget, WindowsVariant, windowsTargetName, parseWindowsTarget,
-	windowsVariantDirectory, windowsConfigPath, renderWindowsSourceConfig,
+	windowsVariantStem, windowsConfigPath, renderWindowsSourceConfig,
 	renderWindowsCppConfig,
 } from "./windowsConfig";
 
@@ -55,22 +55,21 @@ for (const target of [WindowsTarget.X64, WindowsTarget.Arm64]) {
 	for (const major of [22, 23]) {
 		for (const variant of [WindowsVariant.Exe, WindowsVariant.Dll]) {
 			let golden = targetExe.replaceAll("/23", "/" + String(major));
-			const directory = name + (variant == WindowsVariant.Dll ? ".dll" : "");
+			const stem = name + (variant == WindowsVariant.Dll ? ".dll" : "");
 			if (variant == WindowsVariant.Dll) {
 				golden = golden
 					.replaceAll("--unwindlib=none\n", "--unwindlib=none\n-shared\n")
-					.replaceAll("<CFGDIR>/" + name, "<CFGDIR>/" + directory)
 					.replaceAll("-Xlinker --stack=16777216\n", "")
 					.replaceAll("0x140000000", "0x180000000");
 			}
 			const rendered = renderWindowsSourceConfig(target, variant, major);
 			if (!rendered.ok) { throw new Error(rendered.error); }
 			equal(rendered.value, golden);
-			equal(windowsVariantDirectory(target, variant), directory);
+			equal(windowsVariantStem(target, variant), stem);
 			equal(windowsConfigPath(target, variant),
-				"windows/" + directory + ".cfg");
+				"windows/" + stem + ".cfg");
 			equal(windowsConfigPath(target, variant, true),
-				"windows/" + directory + ".cxx.cfg");
+				"windows/" + stem + ".cxx.cfg");
 			rejectPolicies(rendered.value, [
 				"-nostdlib", "-nodefaultlibs", "-nostartfiles", "-nolibc",
 				"-fsanitize", "asan", "ubsan", "crt2", "$-l", "-lgcc",

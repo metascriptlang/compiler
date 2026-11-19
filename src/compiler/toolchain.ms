@@ -945,7 +945,7 @@ function windowsSanitizerGap(opts: CliOptions, root: string, name: string): Resu
 		if (sanitizer != "undefined") return Result.err(`native toolchain: --sanitize=${sanitizer} is not available on windows: mingw has no ${sanitizer} runtime, zig cc fails it as well\n  → use --sanitize=undefined, or drop --sanitize`);
 	}
 	if (opts.sanitize == "" && !debugUbChecks(opts)) return Result.ok(null);
-	const folder = `runtime/${name.slice(0, name.length - 4)}${opts.appMode == "lib" ? ".dll" : ""}`;
+	const folder = `runtime/${name.slice(0, name.length - 4)}`;
 	for (const library of ["libclang_rt.ubsan_standalone.a", "libclang_rt.ubsan_standalone_cxx.a"]) {
 		if (!exists(join(join(root, folder), library))) return Result.err(`native toolchain: UBSan on windows needs ${folder}/${library}, and ${root} does not ship it\n  → use a bundle that ships it, or build with --release`);
 	}
@@ -1201,8 +1201,7 @@ test "a prepared Windows build takes UBSan only where the bundle ships the stand
 		assert selectNativeToolchain(windowsOptions(cpu, "", 0), root, "").ok;
 		const dll = windowsOptions(cpu, "undefined", 0);
 		dll.appMode = "lib";
-		const dllGap = selectNativeToolchain(dll, root, "");
-		assert !dllGap.ok && dllGap.error.contains(`runtime/windows/${stem}-windows-gnu.dll/libclang_rt.ubsan_standalone.a`);
+		assert selectNativeToolchain(dll, root, "").ok;
 	}
 	verifySelectedToolchain();
 	assert removeAll(root).ok;

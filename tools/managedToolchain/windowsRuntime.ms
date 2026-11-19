@@ -21,7 +21,7 @@ import {
 } from "./windowsRuntimePlan";
 import {
 	WindowsTarget, WindowsVariant, windowsTargetName, windowsClangTriple,
-	windowsAutoconfHost, windowsVariantDirectory, renderWindowsSourceConfig,
+	windowsAutoconfHost, windowsVariantStem, renderWindowsSourceConfig,
 } from "./windowsConfig";
 import {
 	CxxRecord, cxxCmakeArguments, cxxConfigureArguments, cxxLayout, installCxxRuntime,
@@ -73,6 +73,25 @@ const DRIVER_ARCHIVES = ["libmingw32.a", "libmingwex.a", "libmoldname.a", "libms
 const MOVED_SYMBOLS = [
 	"mempcpy", "strtok_r", "sinl", "expl", "sqrtl", "frexpl", "strnlen", "nanl",
 	"__udivti3", "__floattidf",
+];
+// What a mingw-w64 build installs beside these (some 830 import libraries a CPU: old C runtimes, drivers,
+// server roles, API sets) no MetaScript program links, and the overlay leaves it out.
+const C_RUNTIME_LIBRARIES = [
+	"mingw32", "mingwex", "mingwthrd", "moldname", "msvcrt", "msvcrt-os", "ucrt", "ucrtbase", "ucrtapp",
+	"m", "pthread", "winpthread", "ssp", "ssp_nonshared", "largeint", "delayimp", "ntdllcrt",
+];
+export const WINDOWS_SYSTEM_LIBRARIES = [
+	"advapi32", "avrt", "bcrypt", "bcryptprimitives", "cabinet", "cfgmgr32", "comctl32", "comdlg32",
+	"credui", "crypt32", "d2d1", "d3d11", "d3d12", "d3dcompiler", "d3dcompiler_47", "dbghelp", "dcomp",
+	"dinput8", "dnsapi", "dsound", "dwmapi", "dwrite", "dxcore", "dxgi", "dxguid", "dxva2", "gdi32",
+	"gdiplus", "glu32", "hid", "imagehlp", "imm32", "iphlpapi", "kernel32", "ksuser", "ktmw32", "mf",
+	"mfplat", "mfreadwrite", "mfuuid", "mmdevapi", "mpr", "msimg32", "mswsock", "ncrypt", "netapi32",
+	"normaliz", "ntdll", "ole32", "oleacc", "oleaut32", "opengl32", "pathcch", "pdh", "powrprof",
+	"propsys", "psapi", "rpcrt4", "rstrtmgr", "runtimeobject", "secur32", "setupapi", "shcore",
+	"shell32", "shlwapi", "strmiids", "synchronization", "uiautomationcore", "urlmon", "user32",
+	"userenv", "usp10", "uuid", "uxtheme", "version", "wbemuuid", "windowscodecs", "winhttp",
+	"wininet", "winmm", "winspool", "wintrust", "wlanapi", "ws2_32", "wsock32", "wtsapi32", "xinput",
+	"xinput1_4", "xaudio2_9", "xmllite",
 ];
 const USER_LIBRARIES = ["-lws2_32", "-lbcrypt", "-lmswsock"];
 const MINGW_LIBRARIES = [
@@ -219,13 +238,32 @@ function checkMovedSymbols(
 	return Result.ok(null);
 }
 
-function copyRegularFiles(source: string, target: string): Result<BuiltFile[], string> {
+export function keptWindowsLibraries(target: WindowsTarget): string[] {
+	const kept: string[] = [];
+	for (const name of [...C_RUNTIME_LIBRARIES, ...WINDOWS_SYSTEM_LIBRARIES]) {
+		kept.push("lib" + name + ".a");
+	}
+	for (const archive of sanitizerArchives(target)) { kept.push(basename(archive)); }
+	return kept;
+}
+
+function copyKeptLibraries(
+	source: string, target: string, kept: string[],
+): Result<BuiltFile[], string> {
 	try engineIo(ensureDir(target));
 	const names = readDirNames(source);
 	if (!names.ok) { return Result.err(names.error.message); }
+	for (const name of kept) {
+		if (!names.value.includes(name)) { return Result.err("the mingw-w64 build made no " + name); }
+	}
+	for (const name of DRIVER_FILES) {
+		if (!name.endsWith(".o") && !kept.includes(name)) {
+			return Result.err("the kept libraries omit " + name + ", which the driver links");
+		}
+	}
 	const files: BuiltFile[] = [];
 	for (const name of names.value) {
-		if (name.endsWith(".la")) { continue; }
+		if (!name.endsWith(".o") && !kept.includes(name)) { continue; }
 		const path = join(source, name);
 		const linked = isLinkLike(path);
 		if (!linked.ok) { return Result.err(linked.error.message); }
@@ -325,7 +363,7 @@ export function checkWindowsRuntime(
 		const dll = variant == WindowsVariant.Dll;
 		const name = dll ? "dll" : "exe";
 		const config = ["--no-default-config", "--config",
-			join(windows, windowsVariantDirectory(target, variant) + ".cfg")];
+			join(windows, windowsVariantStem(target, variant) + ".cfg")];
 		const fixture = join(fixtures, dll ? "runtimeWindowsDll.c" : "runtimeWindows.c");
 		const object = join(work, name + ".o");
 		const output = join(work, name + (dll ? ".dll" : ".exe"));
@@ -371,7 +409,7 @@ export function checkWindowsRuntime(
 	}
 	const thread = join(work, "thread.exe");
 	const threadArgs = ["--no-default-config", "--config",
-		join(windows, windowsVariantDirectory(target, WindowsVariant.Exe) + ".cfg"), "-O2",
+		join(windows, windowsVariantStem(target, WindowsVariant.Exe) + ".cfg"), "-O2",
 		join(fixtures, "runtimeWindowsThread.c"), "-Wl,-Bstatic", "-lpthread", "-o", thread];
 	const threaded = captureToolUtf8(clang, threadArgs, { env: environment });
 	if (!threaded.ok) { return Result.err(threaded.error); }
@@ -398,7 +436,7 @@ export function checkCxxRuntime(
 	const program = join(work, "cpp.exe");
 	for (const variant of [WindowsVariant.Exe, WindowsVariant.Dll]) {
 		const dll = variant == WindowsVariant.Dll;
-		const stem = join(windows, windowsVariantDirectory(target, variant));
+		const stem = join(windows, windowsVariantStem(target, variant));
 		const args = ["--no-default-config", "--config", stem + ".cxx.cfg", "--config", stem + ".cfg",
 			"-std=c++20", "-O2", join(fixtures, dll ? "runtimeCppDll.cpp" : "runtimeCpp.cpp"),
 			"-o", dll ? join(work, "cpp.dll") : program];
@@ -430,11 +468,10 @@ function produce(
 	const variants: VariantReceipt[] = [];
 	try engineIo(ensureDir(windows));
 	for (const variant of [WindowsVariant.Exe, WindowsVariant.Dll]) {
-		const directory = windowsVariantDirectory(target, variant);
-		try writeEngineText(join(windows, directory + ".cfg"),
+		try writeEngineText(join(windows, windowsVariantStem(target, variant) + ".cfg"),
 			try renderWindowsSourceConfig(target, variant, majorNumber));
 	}
-	const config = join(windows, windowsVariantDirectory(target, WindowsVariant.Exe) + ".cfg");
+	const config = join(windows, windowsVariantStem(target, WindowsVariant.Exe) + ".cfg");
 	const environment = toolEnvironment(work, []);
 	environment["CFLAGS"] = "-O2 -g0";
 	environment["CXXFLAGS"] = "-O2 -g0";
@@ -510,11 +547,11 @@ function produce(
 			cmakeEnvironment);
 		try engineIo(copyFile(built, join(libraries, basename(archive))));
 	}
+	const directory = windowsTargetName(target);
+	const files = try copyKeptLibraries(libraries, join(windows, directory), keptWindowsLibraries(target));
 	for (const variant of [WindowsVariant.Exe, WindowsVariant.Dll]) {
-		const directory = windowsVariantDirectory(target, variant);
 		variants.push({
-			config: directory + ".cfg", directory,
-			files: try copyRegularFiles(libraries, join(windows, directory)),
+			config: windowsVariantStem(target, variant) + ".cfg", directory, files,
 			variant: variant == WindowsVariant.Dll ? "dll" : "exe",
 		});
 	}
