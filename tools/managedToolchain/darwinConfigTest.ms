@@ -5,9 +5,11 @@ import {
 
 const ARM64_CONFIG = "--target=aarch64-apple-macos11.0\n" +
 	"-isysroot <CFGDIR>/sysroot\n" +
+	"-fuse-ld=lld\n" +
 	"--ld-path=<CFGDIR>/../../bin/ld64.lld\n";
 const X64_CONFIG = "--target=x86_64-apple-macos11.0\n" +
 	"-isysroot <CFGDIR>/sysroot\n" +
+	"-fuse-ld=lld\n" +
 	"--ld-path=<CFGDIR>/../../bin/ld64.lld\n";
 const ARM64_NAME = "aarch64-macos";
 const X64_NAME = "x86_64-macos";
@@ -63,8 +65,8 @@ for (let index: int32 = 0; index < targets.length; index += 1) {
 		throw new Error("config does not end in exactly one LF");
 	}
 	cases += 1;
-	if (rendered.split("\n").length != 4) {
-		throw new Error("config is not three lines");
+	if (rendered.split("\n").length != 5) {
+		throw new Error("config is not four lines");
 	}
 	cases += 1;
 	for (const forbidden of [

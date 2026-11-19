@@ -40,6 +40,7 @@ export function renderDarwinConfig(target: DarwinTarget): string {
 	return [
 		"--target=" + arch + "-apple-macos" + MINIMUM_MACOS_VERSION,
 		"-isysroot <CFGDIR>/" + DARWIN_SYSROOT,
+		"-fuse-ld=lld",
 		"--ld-path=<CFGDIR>/" + DARWIN_ENGINE_RELATIVE + "/bin/ld64.lld",
 	].join("\n") + "\n";
 }
