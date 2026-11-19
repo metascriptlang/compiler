@@ -18,7 +18,50 @@ prebuilt: Rust 1.98.1 for darwin arm64, Nim 2.2.2 for darwin arm64 (Apple clang)
 -target x86_64-linux-gnu.2.28`, zig 0.16.0, `-O3`). The hosts are shared, so a table carries its load; compare a new
 run against the table of the same host only.
 
-## rtx — AMD Ryzen 9 9950X, Linux x86_64, node 24.1.0, rustc 1.99.1
+## rtx, both arms for the host CPU — AMD Ryzen 9 9950X, Linux x86_64, rustc 1.99.1
+
+Main `53607cfef40`, 2026-11-19, `src/bench/run.sh iter 7` (median of seven runs) in a quiet window
+(`run-remote.sh --host rtx --quiet 20`): load 1.3 before, 22.6 after, so other jobs started beside the last rows;
+both arms rose about 5% on the chain rows against the 2026-11-14 window, and the ratios held. `candidate` is
+`--release` with the compiler's default `-march=native`; `rust` is `rustc -C opt-level=3 -C target-cpu=native`.
+Nim and node were not rerun.
+
+| row | candidate us/op | rust | ms/rust |
+|---|---|---|---|
+| indexed for int32[] | 1.012 | 1.017 | 1.00 |
+| for-of int32[] | 0.985 | 1.049 | 0.94 |
+| for-of Vec<int32> | 0.976 | 1.039 | 0.94 |
+| for-of values() | 0.987 | 1.01 | 0.98 |
+| for-of keys() | 0.975 | 0.996 | 0.98 |
+| for-of entries() | 1.274 | 1.058 | 1.20 **slower** |
+| for-of nested 256x256 | 2.141 | 1.769 | 1.21 **slower** |
+| generator | 0.787 | 0.627 | 1.26 **slower** |
+| nested generator | 0.79 | 0.626 | 1.26 **slower** |
+| Iterator.range float64 | 37.04 | 33.701 | 1.10 |
+| chain for-of | 21.933 | 15.569 | 1.41 **slower** |
+| chain reduce | 22.336 | 15.143 | 1.47 **slower** |
+| chain stored in a function | 21.887 | 15.231 | 1.44 **slower** |
+| map toArray | 2.931 | 2.577 | 1.14 **slower** |
+| zip product | 2.484 | 1.727 | 1.44 **slower** |
+| eager map filter reduce | 32.018 | 16.131 | 1.98 **slower** |
+
+The eager row by stage, same window, spread under 1% (us/op; the filter stage alone, 43,647 of 65,536 kept):
+
+| filter stage | us/op |
+|---|---|
+| `a.filter(f)`, `--release` | 27.6 |
+| `a.filter(f)`, `--danger` | 21.0 |
+| `for (const x of a) if (f(x)) out.push(x)`, `--release` | 29.7 |
+| the same loop, `--danger` | 13.9 |
+| C model of the presized cursor loop, `clang -O2 -march=native` | 14.0 |
+| Rust `iter().copied().filter(f).collect()` | 23.4 |
+| Rust `Vec::with_capacity(n)` and a push under the test | 24.6 |
+| Rust in-place `into_iter().filter(f).collect()`, less the copy that feeds it | 13.7 |
+
+Rust's eager row runs the in-place collect, which writes without a capacity check and allocates nothing; a
+`--release` build keeps the bound check on the cursor's store.
+
+## rtx, 2026-11-06 — node 24.1.0, rustc 1.99.1 without `target-cpu=native`
 
 Main `39e4132d6c2` (the same patch measured on its tree before a docs-only rebase), 2026-11-06, load 5.3 before,
 3.4 after (32 threads). The Nim twin was cross-built on the Mac: `nim c -d:danger --opt:speed --cpu:amd64 --os:linux
