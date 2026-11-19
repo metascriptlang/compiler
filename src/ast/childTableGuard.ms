@@ -25,7 +25,7 @@ const KNOWN_GAPS: string[] = [
 	"visitor:methodDefaults",
 	"walker:arrowDefaults", "walker:ctorDefaults", "walker:fnDefaults", "walker:interfaceFieldDecorators",
 	"walker:methodDefaults",
-	"bridge:arrowDefaults", "bridge:enumInits",
+	"bridge:enumInits",
 ];
 
 function refersToNode(t: string): boolean {
