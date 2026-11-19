@@ -2950,7 +2950,7 @@ export function widenVariantToUnion(expr: Node, formalSlot: Type, exprType: Type
 	}
 	const valueType = unwrapRef(exprType);
 	const exactSlot = unionSlotOf(formal, exprType);
-	const vi = exactSlot >= 0 || formal.kind != TypeKind.Union || !isClassRef(exprType) ? exactSlot : exactMemberSlot(formal, exprType);
+	const vi = exactSlot >= 0 || formal.kind != TypeKind.Union || exprType.kind != TypeKind.Ref ? exactSlot : exactMemberSlot(formal, exprType);
 	if (vi < 0) {
 		const base = brandBase(exprType);
 		if (base == null) return null as unknown as Node;
@@ -3107,7 +3107,7 @@ function exactMemberSlot(target: Type, member: Type): int32 {
 			found = ti;
 		} else if ((member.kind == TypeKind.StringLiteral && child.kind == TypeKind.String)
 			|| sameType(brandArrayBase(member), child)
-			|| (isClassRef(member) && isClassRef(child) && derivesFrom(member, child))) {
+			|| refUpcasts(member, child)) {
 			widened = widened == -1 ? ti : nearerBaseSlot(members, widened, ti);
 		}
 	}
@@ -3117,9 +3117,28 @@ function exactMemberSlot(target: Type, member: Type): int32 {
 }
 
 function nearerBaseSlot(members: readonly Unowned<Type>[], held: int32, next: int32): int32 {
-	if (held < 0 || !isClassRef(members[held]) || !isClassRef(members[next])) return -2;
-	if (derivesFrom(members[next], members[held])) return next;
-	return derivesFrom(members[held], members[next]) ? held : -2;
+	if (held < 0) return -2;
+	if (isClassRef(members[held]) && isClassRef(members[next])) {
+		if (derivesFrom(members[next], members[held])) return next;
+		return derivesFrom(members[held], members[next]) ? held : -2;
+	}
+	if (!isObjectRef(members[held]) || !isObjectRef(members[next])) return -2;
+	return fieldCountOf(members[next]) > fieldCountOf(members[held]) ? next : held;
+}
+
+function refUpcasts(from: Type, to: Type): boolean {
+	if (isClassRef(from) && isClassRef(to)) return derivesFrom(from, to);
+	return isObjectRef(from) && isObjectRef(to) && isAssignable(from, to);
+}
+
+function isObjectRef(t: Type): boolean {
+	if (t.kind != TypeKind.Ref || hasGenericParams(t)) return false;
+	const body = nominalBodyOf(t.typeReturn);
+	return body != null && body.kind == TypeKind.Struct;
+}
+
+function fieldCountOf(objectRef: Type): int32 {
+	return nominalBodyOf(objectRef.typeReturn)!.typeNames.length;
 }
 
 function numericWideningSlot(target: Type, member: Type): int32 {
