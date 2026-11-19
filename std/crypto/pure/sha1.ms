@@ -274,16 +274,14 @@ when (js) {
 			const at = 4 * i;
 			h.schedule[i] = ((data[off + at] as uint32) << 24) | ((data[off + at + 1] as uint32) << 16) | ((data[off + at + 2] as uint32) << 8) | (data[off + at + 3] as uint32);
 		}
-		for (let i = 16; i < 80; i++) {
-			h.schedule[i] = rotl(h.schedule[i - 3] ^ h.schedule[i - 8] ^ h.schedule[i - 14] ^ h.schedule[i - 16], 1);
-		}
 		let a = h.state[0];
 		let b = h.state[1];
 		let c = h.state[2];
 		let d = h.state[3];
 		let e = h.state[4];
 		for (let i = 0; i < 20; i++) {
-			const next = rotl(a, 5) + ((b & c) ^ (~b & d)) + e + 0x5a827999 + h.schedule[i];
+			if (i >= 16) h.schedule[i & 15] = rotl(h.schedule[(i + 13) & 15] ^ h.schedule[(i + 8) & 15] ^ h.schedule[(i + 2) & 15] ^ h.schedule[i & 15], 1);
+			const next = rotl(a, 5) + ((b & c) ^ (~b & d)) + e + 0x5a827999 + h.schedule[i & 15];
 			e = d;
 			d = c;
 			c = rotl(b, 30);
@@ -291,7 +289,8 @@ when (js) {
 			a = next;
 		}
 		for (let i = 20; i < 40; i++) {
-			const next = rotl(a, 5) + (b ^ c ^ d) + e + 0x6ed9eba1 + h.schedule[i];
+			h.schedule[i & 15] = rotl(h.schedule[(i + 13) & 15] ^ h.schedule[(i + 8) & 15] ^ h.schedule[(i + 2) & 15] ^ h.schedule[i & 15], 1);
+			const next = rotl(a, 5) + (b ^ c ^ d) + e + 0x6ed9eba1 + h.schedule[i & 15];
 			e = d;
 			d = c;
 			c = rotl(b, 30);
@@ -299,7 +298,8 @@ when (js) {
 			a = next;
 		}
 		for (let i = 40; i < 60; i++) {
-			const next = rotl(a, 5) + ((b & c) ^ (b & d) ^ (c & d)) + e + 0x8f1bbcdc + h.schedule[i];
+			h.schedule[i & 15] = rotl(h.schedule[(i + 13) & 15] ^ h.schedule[(i + 8) & 15] ^ h.schedule[(i + 2) & 15] ^ h.schedule[i & 15], 1);
+			const next = rotl(a, 5) + ((b & c) ^ (b & d) ^ (c & d)) + e + 0x8f1bbcdc + h.schedule[i & 15];
 			e = d;
 			d = c;
 			c = rotl(b, 30);
@@ -307,7 +307,8 @@ when (js) {
 			a = next;
 		}
 		for (let i = 60; i < 80; i++) {
-			const next = rotl(a, 5) + (b ^ c ^ d) + e + 0xca62c1d6 + h.schedule[i];
+			h.schedule[i & 15] = rotl(h.schedule[(i + 13) & 15] ^ h.schedule[(i + 8) & 15] ^ h.schedule[(i + 2) & 15] ^ h.schedule[i & 15], 1);
+			const next = rotl(a, 5) + (b ^ c ^ d) + e + 0xca62c1d6 + h.schedule[i & 15];
 			e = d;
 			d = c;
 			c = rotl(b, 30);

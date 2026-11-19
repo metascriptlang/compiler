@@ -719,13 +719,6 @@ when (js) {
 			const at = 4 * i;
 			h.schedule[i] = ((data[off + at] as uint32) << 24) | ((data[off + at + 1] as uint32) << 16) | ((data[off + at + 2] as uint32) << 8) | (data[off + at + 3] as uint32);
 		}
-		for (let i = 16; i < 64; i++) {
-			const w15 = h.schedule[i - 15];
-			const w2 = h.schedule[i - 2];
-			const s0 = rotr(w15, 7) ^ rotr(w15, 18) ^ (w15 >> 3);
-			const s1 = rotr(w2, 17) ^ rotr(w2, 19) ^ (w2 >> 10);
-			h.schedule[i] = s1 + h.schedule[i - 7] + s0 + h.schedule[i - 16];
-		}
 		let a = h.state[0];
 		let b = h.state[1];
 		let c = h.state[2];
@@ -735,8 +728,15 @@ when (js) {
 		let g = h.state[6];
 		let hh = h.state[7];
 		for (let i = 0; i < 64; i++) {
+			if (i >= 16) {
+				const w15 = h.schedule[(i + 1) & 15];
+				const w2 = h.schedule[(i + 14) & 15];
+				const s0 = rotr(w15, 7) ^ rotr(w15, 18) ^ (w15 >> 3);
+				const s1 = rotr(w2, 17) ^ rotr(w2, 19) ^ (w2 >> 10);
+				h.schedule[i & 15] = s1 + h.schedule[(i + 9) & 15] + s0 + h.schedule[i & 15];
+			}
 			const sigma1 = rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25);
-			const t1 = hh + sigma1 + ((e & f) ^ (~e & g)) + k256[i] + h.schedule[i];
+			const t1 = hh + sigma1 + ((e & f) ^ (~e & g)) + k256[i] + h.schedule[i & 15];
 			const sigma0 = rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22);
 			const t2 = sigma0 + ((a & b) ^ (a & c) ^ (b & c));
 			hh = g;
@@ -786,30 +786,10 @@ when (js) {
 
 	function compress512Block(h: HashState, data: HashBytes, off: int32): void {
 		if (off < 0 || off + 128 > data.length) unreachable("sha512: a block outside the input");
-		for (let i = 0; i < 32; i++) {
-			const at = 4 * i;
+		for (let i = 0; i < 16; i++) {
+			const at = 8 * i;
 			h.schedule[i] = ((data[off + at] as uint32) << 24) | ((data[off + at + 1] as uint32) << 16) | ((data[off + at + 2] as uint32) << 8) | (data[off + at + 3] as uint32);
-		}
-		for (let i = 16; i < 80; i++) {
-			const w15h = h.schedule[(i - 15) * 2];
-			const w15l = h.schedule[(i - 15) * 2 + 1];
-			const s0h = rotrSH(w15h, w15l, 1) ^ rotrSH(w15h, w15l, 8) ^ (w15h >> 7);
-			const s0l = rotrSL(w15h, w15l, 1) ^ rotrSL(w15h, w15l, 8) ^ shrLow(w15h, w15l, 7);
-			const w2h = h.schedule[(i - 2) * 2];
-			const w2l = h.schedule[(i - 2) * 2 + 1];
-			const s1h = rotrSH(w2h, w2l, 19) ^ rotrBH(w2h, w2l, 61) ^ (w2h >> 6);
-			const s1l = rotrSL(w2h, w2l, 19) ^ rotrBL(w2h, w2l, 61) ^ shrLow(w2h, w2l, 6);
-			let lo = s0l + s1l;
-			let hi = s0h + s1h + carry(lo, s0l);
-			const x7l = h.schedule[(i - 7) * 2 + 1];
-			const l7 = lo + x7l;
-			hi = hi + h.schedule[(i - 7) * 2] + carry(l7, lo);
-			lo = l7;
-			const x16l = h.schedule[(i - 16) * 2 + 1];
-			const l16 = lo + x16l;
-			hi = hi + h.schedule[(i - 16) * 2] + carry(l16, lo);
-			h.schedule[i * 2] = hi;
-			h.schedule[i * 2 + 1] = l16;
+			h.scheduleLow[i] = ((data[off + at + 4] as uint32) << 24) | ((data[off + at + 5] as uint32) << 16) | ((data[off + at + 6] as uint32) << 8) | (data[off + at + 7] as uint32);
 		}
 		let ah = h.state[0];
 		let al = h.state[1];
@@ -828,6 +808,25 @@ when (js) {
 		let hh = h.state[14];
 		let hl = h.state[15];
 		for (let i = 0; i < 80; i++) {
+			if (i >= 16) {
+				const w15h = h.schedule[(i + 1) & 15];
+				const w15l = h.scheduleLow[(i + 1) & 15];
+				const s0h = rotrSH(w15h, w15l, 1) ^ rotrSH(w15h, w15l, 8) ^ (w15h >> 7);
+				const s0l = rotrSL(w15h, w15l, 1) ^ rotrSL(w15h, w15l, 8) ^ shrLow(w15h, w15l, 7);
+				const w2h = h.schedule[(i + 14) & 15];
+				const w2l = h.scheduleLow[(i + 14) & 15];
+				const s1h = rotrSH(w2h, w2l, 19) ^ rotrBH(w2h, w2l, 61) ^ (w2h >> 6);
+				const s1l = rotrSL(w2h, w2l, 19) ^ rotrBL(w2h, w2l, 61) ^ shrLow(w2h, w2l, 6);
+				let lo = s0l + s1l;
+				let hi = s0h + s1h + carry(lo, s0l);
+				const l7 = lo + h.scheduleLow[(i + 9) & 15];
+				hi = hi + h.schedule[(i + 9) & 15] + carry(l7, lo);
+				lo = l7;
+				const l16 = lo + h.scheduleLow[i & 15];
+				hi = hi + h.schedule[i & 15] + carry(l16, lo);
+				h.schedule[i & 15] = hi;
+				h.scheduleLow[i & 15] = l16;
+			}
 			const s1h = rotrSH(eh, el, 14) ^ rotrSH(eh, el, 18) ^ rotrBH(eh, el, 41);
 			const s1l = rotrSL(eh, el, 14) ^ rotrSL(eh, el, 18) ^ rotrBL(eh, el, 41);
 			const chooseh = (eh & fh) ^ (~eh & gh);
@@ -841,8 +840,8 @@ when (js) {
 			next = t1l + k512[i * 2 + 1];
 			t1h = t1h + k512[i * 2] + carry(next, t1l);
 			t1l = next;
-			next = t1l + h.schedule[i * 2 + 1];
-			t1h = t1h + h.schedule[i * 2] + carry(next, t1l);
+			next = t1l + h.scheduleLow[i & 15];
+			t1h = t1h + h.schedule[i & 15] + carry(next, t1l);
 			t1l = next;
 			const s0h = rotrSH(ah, al, 28) ^ rotrBH(ah, al, 34) ^ rotrBH(ah, al, 39);
 			const s0l = rotrSL(ah, al, 28) ^ rotrBL(ah, al, 34) ^ rotrBL(ah, al, 39);

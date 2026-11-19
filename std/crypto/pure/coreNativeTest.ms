@@ -289,6 +289,7 @@ test "Hmac.digest wipes old-six key-cache state on consume" {
 				]) {
 					for (const word of state.state) assert word == 0;
 					for (const word of state.schedule) assert word == 0;
+					for (const word of state.scheduleLow) assert word == 0;
 					for (const byte of state.block) assert byte == 0;
 				}
 				for (const byte of ctx.innerDigest) assert byte == 0;

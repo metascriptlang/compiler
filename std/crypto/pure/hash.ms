@@ -124,16 +124,8 @@ export function updateHash(h: HashState, data: HashBytes): void {
 	h.filled = filled;
 }
 
-/**
- * Pads the last `filled` bytes of a message of `length` bytes in `block`: 0x80, zeros, then the
- * length in bits in the last eight bytes, little-endian for MD5 and big-endian for the others. The blocks to compress.
- */
-function padInto(block: Span<uint8>, filled: int32, size: int32, length: number, md5: boolean): int32 {
-	const lengthBytes = size == 128 ? 16 : 8;
-	block[filled] = 0x80;
-	const blocks = ((filled + lengthBytes) / size) as int32 + 1;
-	const end = blocks * size;
-	for (let i = filled + 1; i < end - 8; i++) block[i] = 0;
+/** The length in bits of a message of `length` bytes in the eight bytes of `block` from `at`, little-endian for MD5 and big-endian for the others. */
+function writeBitLength(block: Span<uint8>, at: int32, length: number, md5: boolean): void {
 	let high: uint32 = 0;
 	let low: uint32 = 0;
 	when (js) {
@@ -145,7 +137,6 @@ function padInto(block: Span<uint8>, filled: int32, size: int32, length: number,
 		high = (bytes >> 29) as uint32;
 		low = (bytes << 3) as uint32;
 	}
-	const at = end - 8;
 	for (let i = 0; i < 4; i++) {
 		const shift = (8 * i) as uint32;
 		if (md5) {
@@ -156,7 +147,43 @@ function padInto(block: Span<uint8>, filled: int32, size: int32, length: number,
 			block[at + 3 - i] = ((high >> shift) & 255) as uint8;
 		}
 	}
-	return blocks;
+}
+
+when (!js) {
+	/**
+	 * Pads the last `filled` bytes of a message of `length` bytes in `block`: 0x80, zeros, then the
+	 * length in bits in the last eight bytes. The blocks to compress.
+	 */
+	function padInto(block: Span<uint8>, filled: int32, size: int32, length: number, md5: boolean): int32 {
+		const lengthBytes = size == 128 ? 16 : 8;
+		block[filled] = 0x80;
+		const blocks = ((filled + lengthBytes) / size) as int32 + 1;
+		const end = blocks * size;
+		for (let i = filled + 1; i < end - 8; i++) block[i] = 0;
+		writeBitLength(block, end - 8, length, md5);
+		return blocks;
+	}
+
+	function compressPadded(h: HashState, md5: boolean): void {
+		const blocks = padInto(h.block, h.filled, h.blockSize, h.length, md5);
+		compressRun(h, h.block, 0, blocks);
+	}
+} else {
+	/** Pads and compresses the pending block, and a second one when the length does not fit behind the 0x80. */
+	function compressPadded(h: HashState, md5: boolean): void {
+		const size = h.blockSize;
+		let filled = h.filled;
+		h.block[filled] = 0x80;
+		filled += 1;
+		if (filled + (size == 128 ? 16 : 8) > size) {
+			for (let i = filled; i < size; i++) h.block[i] = 0;
+			compressRun(h, h.block, 0, 1);
+			filled = 0;
+		}
+		for (let i = filled; i < size - 8; i++) h.block[i] = 0;
+		writeBitLength(h.block, size - 8, h.length, md5);
+		compressRun(h, h.block, 0, 1);
+	}
 }
 
 /** The first `words` chaining words as digest bytes: little-endian words for MD5, big-endian for the others. */
@@ -184,8 +211,7 @@ export function finishHashInto(h: HashState, out: Span<uint8>): void {
 		throw new Error("hash: output is shorter than the digest");
 	}
 	const md5 = h.kind == kindMd5;
-	const blocks = padInto(h.block, h.filled, h.blockSize, h.length, md5);
-	compressRun(h, h.block, 0, blocks);
+	compressPadded(h, md5);
 	h.filled = 0;
 	h.finished = true;
 	writeDigest(h.state, out, h.outputSize >> 2, md5);

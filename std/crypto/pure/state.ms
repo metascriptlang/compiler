@@ -29,43 +29,29 @@ export function stateWords(kind: int32): int32 {
 	return 8;
 }
 
+/** The bytes a compression reads: the caller's input or the state's pending block. */
+export type HashBytes = Readonly<Span<uint8>>;
+
 // On C the compression keeps its message schedule in locals and the pending block lives inside
-// the state, so a digest allocates nothing but the state itself; the JS kernels loop over a
-// schedule kept in the state and a block array. The block holds two blocks, so the padding that
-// spills into a second block is compressed in one run.
+// the state, so a digest allocates nothing but the state itself; the block holds two blocks, so
+// the padding that spills into a second block is compressed in one run. On JS the schedule is
+// 16 words and the pending block one block, because V8 allocates a typed array over 64 bytes off
+// its heap: sha256 of 32 B took 0.98 us with a 160-word schedule against 0.49 (node 24.1, 2026-11-20).
 when (!js) {
-	/** The bytes a compression reads: the caller's input or the state's pending block. */
-	export type HashBytes = Readonly<Span<uint8>>;
-	type HashBlock = uint8[256];
 	type HashSchedule = uint32[1];
+	type HashBlock = uint8[256];
 
 	function zeroBlock(size: int32): HashBlock {
-		return [0];
-	}
-
-	function zeroSchedule(): HashSchedule {
 		return [0];
 	}
 } else {
-	export type HashBytes = Readonly<Span<uint8>>;
-	type HashBlock = uint8[];
-	type HashSchedule = uint32[160];
+	import { Buffer } from "std/core/buffer";
+
+	type HashSchedule = uint32[16];
+	type HashBlock = Buffer;
 
 	function zeroBlock(size: int32): HashBlock {
-		return new Array<uint8>(2 * size);
-	}
-
-	function zeroSchedule(): HashSchedule {
-		return [
-			0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-			0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-			0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-			0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-			0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-			0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-			0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-			0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-		];
+		return Buffer.alloc(size);
 	}
 }
 
@@ -76,6 +62,7 @@ export class HashState {
 	outputSize: int32;
 	state: uint32[16];
 	schedule: HashSchedule;
+	scheduleLow: HashSchedule;
 	block: HashBlock;
 	filled: int32;
 	length: number;
@@ -89,7 +76,8 @@ export function newHashState(kind: int32): HashState {
 		blockSize,
 		outputSize: hashOutputSize(kind),
 		state: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-		schedule: zeroSchedule(),
+		schedule: [0],
+		scheduleLow: [0],
 		block: zeroBlock(blockSize),
 		filled: 0,
 		length: 0,
@@ -101,5 +89,10 @@ export function newHashState(kind: int32): HashState {
 export function wipeHashState(h: HashState): void {
 	wipeWords(h.state[0..stateWords(h.kind)]);
 	wipeWords(h.schedule);
-	wipeBytes(h.block[0..2 * h.blockSize]);
+	wipeWords(h.scheduleLow);
+	when (js) {
+		wipeBytes(h.block);
+	} else {
+		wipeBytes(h.block[0..2 * h.blockSize]);
+	}
 }
