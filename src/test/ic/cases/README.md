@@ -19,6 +19,8 @@ sources at every step. The format follows the reference compiler's metamorphic I
   `segments-flip-bool: <path>` changes one persisted true literal to false before that replay step,
   leaving its seal untouched; `artifactPayloadIntegrity.txt` pins the checksum miss and healed hit
   under the same cold-byte/diagnostic oracle.
+- `lowered-loaded: <a.ms b.ms>` pins which of the case's own modules the `lowered` replay loads from the units of the steps
+  before instead of lowering them (sorted, space separated; empty for none). Std modules are not listed.
 - `#!VERIFY` runs the warm session under `MSC_IC_VERIFY=1`: after each warm build the session builds the
   same sources cold in a child process and compares every C unit and the diagnostics, in order; a failed
   warm build is compared by its diagnostics alone. The runner checks that verdict against
@@ -36,6 +38,11 @@ Backend selection and the exact emitted-file/diagnostic/restore-count oracle liv
 `src/test/ic/run.ms` (`runSegmentsCase`). A `noop` step still needs a `#!FILE` rewrite with identical
 contents: `checkedGroup.txt` is the example. `checkedInputs.txt` requires native rebuilds because
 its external input changes a held fixed-size array layout; it must not make a refused import reusable.
+
+`IC_ONLY=lowered` replays the cases with a new process per step and one units directory kept across steps
+(`MSC_LOWER_UNITS=<dir> MSC_LOWER_UNITS_MODE=rw`): a module whose unit is valid is loaded in place of its transform,
+and the C and the diagnostics of every step must equal those of a build with no units. A case that carries
+`lowered-loaded` runs a second time under `--danger`.
 
 At every step the warm build's C must equal the cold build's byte for byte, its diagnostics (from its
 build event) must equal those the cold build prints, in order, and a step after the

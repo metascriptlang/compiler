@@ -2,7 +2,8 @@
 // Each case in cases/ is a sequence of edits; every step's warm build must emit the same C as a cold build
 // of the same sources, and its counts must match what the step declares. Format: cases/README.md.
 // Env: MSC=<path to msc> (default ./msc, else installed msc), IC_ONLY=<case,names> (stdUnit names the std unit check,
-// segments the replay with a new process per step under MSC_SEGMENTS=1: of the cases IC_ONLY names beside it, else of every case).
+// segments the replay with a new process per step under MSC_SEGMENTS=1: of the cases IC_ONLY names beside it, else of every case;
+// lowered the same replay with a lowered-unit directory kept across the steps).
 import { execFileResult, ExecFileResult, exit, env, cwd } from "std/process";
 import { spawn as spawnChild, ChildProcess, ChildStream } from "std/process/child";
 import { ProcessErrorKind } from "std/process/errors";
@@ -91,7 +92,7 @@ function parseAttrs(text: string): HashMap<string, string> {
 	return attrs;
 }
 
-const KNOWN_ATTRS = ["expect", "noop", "body-edit", "iface-edit", "modules", "rechecked", "lowered", "rebuilt", "fails", "segments-restored", "segments-evict", "segments-flip-bool"];
+const KNOWN_ATTRS = ["expect", "noop", "body-edit", "iface-edit", "modules", "rechecked", "lowered", "rebuilt", "fails", "segments-restored", "segments-evict", "segments-flip-bool", "lowered-loaded"];
 
 interface IcCase {
 	steps: IcStep[];
@@ -912,6 +913,118 @@ function runSegmentsCheck(caseNames: string[], everyCase: boolean): string[] {
 	return reasons;
 }
 
+
+const LOWERED_CHECK = "lowered";
+
+class LoweredTotals {
+	steps: int32 = 0;
+	loaded: int32 = 0;
+	transformed: int32 = 0;
+}
+
+function loweredCount(log: string, field: string): int32 {
+	const line = lineWith(log, "lowered: loaded=");
+	const at = line.indexOf(`${field}=`);
+	if (at < 0) return 0;
+	let end = at + field.length + 1;
+	while (end < line.length && isDigits(line.charAt(end))) end += 1;
+	return parseInt(line.slice(at + field.length + 1, end)) as int32;
+}
+
+function cFilesUnder(dir: string, prefix: string, out: string[]): void {
+	if (!exists(dir)) return;
+	for (const e of readDir(dir)) {
+		if (e.endsWith("/")) cFilesUnder(`${dir}/${e.slice(0, e.length - 1)}`, `${prefix}${e}`, out);
+		else if (e.endsWith(".c")) out.push(`${prefix}${e}`);
+	}
+	out.sort();
+}
+
+// Every step builds in a new process against one units directory that the steps share, and must emit what a build with no units emits.
+function runLoweredCase(name: string, steps: IcStep[], danger: boolean, totals: LoweredTotals): string[] {
+	const reasons: string[] = [];
+	const dir = `${TMP}/${LOWERED_CHECK}${danger ? "-danger" : ""}/${name.replace(".txt", "")}`;
+	removeAll(dir);
+	const work = `${dir}/work`;
+	ensureDir(work);
+	const emitted = `${work}/out/${danger ? "release" : "debug"}`;
+	const build = ["build", "main.ms", "--emit=c"];
+	if (danger) build.push("--danger");
+	const everWritten = new HashSet<string>();
+	for (const s of steps) for (const f of s.writes.keys()) everWritten.add(f);
+	const state = new HashMap<string, string>();
+	env.set("MSC_NO_GLOBAL_CACHE", "1");
+	for (let k = 0; k < steps.length; k += 1) {
+		const step = steps[k];
+		const where = `step ${k + 1} (line ${step.line})`;
+		for (const [f, text] of step.writes) state.set(f, text);
+		materialize(work, state, everWritten);
+		removeAll(`${work}/out`);
+		env.set("MSC_LOWER_UNITS", `${dir}/units`);
+		env.set("MSC_LOWER_UNITS_MODE", "rw");
+		env.set("MSC_LOWER_UNITS_LIST", "1");
+		env.set("MSC_CACHE_DIR", `${dir}/warmCache${k}`);
+		const warm = execFileResult(MSC, [...build, "--time"], work);
+		env.delete("MSC_LOWER_UNITS");
+		env.delete("MSC_LOWER_UNITS_MODE");
+		env.delete("MSC_LOWER_UNITS_LIST");
+		const warmFiles: string[] = [];
+		cFilesUnder(emitted, "", warmFiles);
+		for (const f of warmFiles) put(`${dir}/warm${k}/${f}`, read(`${emitted}/${f}`));
+		removeAll(`${work}/out`);
+		env.set("MSC_CACHE_DIR", `${dir}/coldCache${k}`);
+		const cold = execFileResult(MSC, build, work);
+		totals.steps += 1;
+		const loaded = loweredCount(both(warm), "loaded");
+		totals.loaded += loaded;
+		totals.transformed += loweredCount(both(warm), "transformed");
+		const expectedLoaded = step.attrs.get("lowered-loaded");
+		if (expectedLoaded != null) {
+			const own: string[] = [];
+			for (const line of both(warm).split("\n")) {
+				if (line.startsWith(`lowered unit: loaded ${work}/`)) own.push(line.slice(`lowered unit: loaded ${work}/`.length, line.length));
+			}
+			own.sort();
+			if (own.join(" ") != expectedLoaded) reasons.push(`${where}: loaded [${own.join(" ")}] of the project's modules, declared [${expectedLoaded}]; ${lineWith(both(warm), "lowered: loaded=")}`);
+		}
+		const warmKeys = renderedDiagnostics(both(warm));
+		const coldKeys = renderedDiagnostics(both(cold));
+		if (warmKeys.join("\n") != coldKeys.join("\n")) reasons.push(`${where}: diagnostics differ from a cold build:\nwith units:\n${warmKeys.join("\n")}\ncold:\n${coldKeys.join("\n")}`);
+		if (succeeded(warm) != succeeded(cold)) {
+			reasons.push(`${where}: the build with units ${succeeded(warm) ? "passed" : "failed"}, the build without ${succeeded(cold) ? "passed" : "failed"}:\n${both(warm)}\n--\n${both(cold)}`);
+			continue;
+		}
+		if (!succeeded(cold)) {
+			if (!step.attrs.has("fails")) reasons.push(`${where}: the cold build failed:\n${both(cold)}`);
+			continue;
+		}
+		const coldFiles: string[] = [];
+		cFilesUnder(emitted, "", coldFiles);
+		if (coldFiles.length == 0) reasons.push(`${where}: the cold build emitted no C, so nothing was compared`);
+		if (warmFiles.join(",") != coldFiles.join(",")) reasons.push(`${where}: with units the build emitted [${warmFiles.join(", ")}], without [${coldFiles.join(", ")}]`);
+		for (const f of coldFiles) {
+			if (warmFiles.includes(f) && read(`${dir}/warm${k}/${f}`) != read(`${emitted}/${f}`)) reasons.push(`${where}: ${f} differs from a build without units (diff ${dir}/warm${k}/${f} ${emitted}/${f}); ${lineWith(both(warm), "lowered: loaded=")}`);
+		}
+	}
+	env.delete("MSC_CACHE_DIR");
+	return reasons;
+}
+
+function runLoweredCheck(caseNames: string[], everyCase: boolean): string[] {
+	const reasons: string[] = [];
+	const totals = new LoweredTotals();
+	for (const name of caseNames) {
+		const c = parseCase(`${CASES}/${name}`);
+		for (const r of runLoweredCase(name, c.steps, false, totals)) reasons.push(`${name.replace(".txt", "")}: ${r}`);
+		let pinned = false;
+		for (const st of c.steps) if (st.attrs.has("lowered-loaded")) pinned = true;
+		if (pinned) for (const r of runLoweredCase(name, c.steps, true, totals)) reasons.push(`${name.replace(".txt", "")} (danger): ${r}`);
+	}
+	console.log(`     ${LOWERED_CHECK}: ${caseNames.length} cases, ${totals.steps} builds, ${totals.loaded} modules loaded, ${totals.transformed} transformed`);
+	if (everyCase && totals.loaded == 0) reasons.push("no build loaded a module, so the replay compared nothing a unit produced");
+	return reasons;
+}
+
 const ARTIFACT_WRITERS_CHECK = "artifactWriters";
 
 function artifactWriterEnv(work: string, cache: string, shared: boolean): void {
@@ -1125,11 +1238,12 @@ const unitSelected = only.length == 0 || only.includes(STD_UNIT_CHECK);
 const segmentsSelected = only.length == 0 || only.includes(SEGMENTS_CHECK);
 const verifyCliSelected = only.length == 0 || only.includes(VERIFY_CLI_CHECK);
 const segmentEvidenceSelected = only.length == 0 || only.includes(SEGMENT_EVIDENCE_CHECK);
+const loweredSelected = only.length == 0 || only.includes(LOWERED_CHECK);
 const artifactWritersSelected = only.length == 0 ||
 	only.includes(ARTIFACT_WRITERS_CHECK);
 const checks = names.length + (unitSelected ? 1 : 0) +
 	(segmentsSelected ? 1 : 0) + (verifyCliSelected ? 1 : 0) +
-	(segmentEvidenceSelected ? 1 : 0) + (artifactWritersSelected ? 1 : 0);
+	(segmentEvidenceSelected ? 1 : 0) + (artifactWritersSelected ? 1 : 0) + (loweredSelected ? 1 : 0);
 if (only.length > 0 && checks != only.length) {
 	console.log(`FAIL icRunner: IC_ONLY names ${only.length} case(s), ${checks} found`);
 	exit(1);
@@ -1204,6 +1318,21 @@ if (segmentsSelected) {
 	} else {
 		failed += 1;
 		for (const r of reasons) console.log(`FAIL ${SEGMENTS_CHECK}: ${r}`);
+	}
+}
+if (loweredSelected) {
+	const all: string[] = [];
+	for (const e of readDir(CASES)) {
+		if (e.endsWith(".txt")) all.push(e);
+	}
+	all.sort();
+	const named = names.length > 0 && only.length > 0;
+	const reasons = runLoweredCheck(named ? names : all, !named);
+	if (reasons.length == 0) {
+		console.log(`ok   ${LOWERED_CHECK}`);
+	} else {
+		failed += 1;
+		for (const r of reasons) console.log(`FAIL ${LOWERED_CHECK}: ${r}`);
 	}
 }
 console.log(`ic: ${checks - failed - expected} passed, ${expected} expected red, ${failed} failed`);

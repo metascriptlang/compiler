@@ -1,0 +1,24 @@
+An importer adds an instantiation of a library generic: the instance is homed in the importer, so the
+library is not lowered again and neither is an unrelated module; only the importer is.
+#!FILE box.ms
+export class Box<T> {
+	v: T;
+	constructor(v: T) { this.v = v; }
+}
+export function unbox<T>(b: Box<T>): T {
+	return b.v;
+}
+#!FILE other.ms
+export function other(): int32 {
+	return 7;
+}
+#!FILE main.ms
+import { Box, unbox } from "./box";
+import { other } from "./other";
+console.log(unbox(new Box<int32>(3)) + other());
+#!STEP expect: 10; lowered-loaded:
+#!FILE main.ms
+import { Box, unbox } from "./box";
+import { other } from "./other";
+console.log(unbox(new Box<int32>(3)) + other(), unbox(new Box<string>("s")));
+#!STEP expect: 10 s; lowered-loaded: box.ms other.ms; rebuilt

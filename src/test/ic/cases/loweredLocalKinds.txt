@@ -1,0 +1,30 @@
+Locals declared by a loop binding, a catch clause and a plain declaration move into arrays the
+same way whether the module that holds them was lowered in this build or loaded from the units of the build before.
+#!FILE lib.ms
+export function gather(items: string[][]): string[][] {
+	const out: string[][] = [];
+	for (const row of items) {
+		const copy = row;
+		out.push(copy);
+	}
+	try {
+		out.push(["try"]);
+	} catch (e) {
+		out.push(["caught"]);
+	}
+	for (let i = 0; i < 2; i += 1) {
+		const t = [`${i}`];
+		out.push(t);
+	}
+	let last = [`end`];
+	out.push(last);
+	return out;
+}
+#!FILE main.ms
+import { gather } from "./lib";
+console.log(gather([["a"], ["b"]]).length);
+#!STEP expect: 6; lowered-loaded:
+#!FILE main.ms
+import { gather } from "./lib";
+console.log(gather([["a"], ["b"]]).length + 1);
+#!STEP expect: 7; lowered-loaded: lib.ms

@@ -1,0 +1,31 @@
+An edit of a module others import lowers its importers again, since the key of a unit covers the sources of
+everything the module imports; a module that does not import it is loaded, and reverting the edit loads the
+units of the first build again.
+#!FILE a.ms
+export function base(): int32 {
+	return 4;
+}
+#!FILE b.ms
+import { base } from "./a";
+export function twice(): int32 {
+	return base() * 2;
+}
+#!FILE c.ms
+export function other(): int32 {
+	return 7;
+}
+#!FILE main.ms
+import { twice } from "./b";
+import { other } from "./c";
+console.log(twice() + other());
+#!STEP expect: 15; lowered-loaded:
+#!FILE a.ms
+export function base(): int32 {
+	return 5;
+}
+#!STEP expect: 17; lowered-loaded: c.ms
+#!FILE a.ms
+export function base(): int32 {
+	return 4;
+}
+#!STEP expect: 15; lowered-loaded: a.ms b.ms c.ms main.ms

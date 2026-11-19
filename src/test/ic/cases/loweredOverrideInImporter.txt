@@ -1,0 +1,33 @@
+An importer adds an override of a method of a library class: the library modules that read the override
+set of that method are lowered again, the modules that do not are loaded.
+#!FILE shape.ms
+export class Shape {
+	name(): string {
+		return "shape";
+	}
+}
+export function describe(s: Shape): string {
+	return s.name();
+}
+#!FILE other.ms
+export function other(): int32 {
+	return 7;
+}
+#!FILE circle.ms
+import { Shape } from "./shape";
+export class Circle extends Shape {
+}
+#!FILE main.ms
+import { describe } from "./shape";
+import { Circle } from "./circle";
+import { other } from "./other";
+console.log(describe(new Circle()), other());
+#!STEP expect: shape 7; lowered-loaded:
+#!FILE circle.ms
+import { Shape } from "./shape";
+export class Circle extends Shape {
+	override name(): string {
+		return "circle";
+	}
+}
+#!STEP expect: circle 7; lowered-loaded: other.ms

@@ -1,0 +1,21 @@
+A private body edit of the module nothing imports: the modules it imports are loaded from the units of
+the build before, and only the edited module is lowered again.
+#!FILE a.ms
+export function base(): int32 {
+	return 4;
+}
+#!FILE b.ms
+import { base } from "./a";
+export function twice(): int32 {
+	return base() * 2;
+}
+#!FILE main.ms
+import { twice } from "./b";
+import { base } from "./a";
+console.log(twice() + base());
+#!STEP expect: 12; lowered-loaded:
+#!FILE main.ms
+import { twice } from "./b";
+import { base } from "./a";
+console.log(twice() + base() + 1);
+#!STEP expect: 13; lowered-loaded: a.ms b.ms

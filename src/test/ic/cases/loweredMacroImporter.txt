@@ -1,0 +1,25 @@
+An importer starts to expand a macro its library declares: the library prepares the macro's body in place
+when it is expanded, so a library that declares a macro is never loaded and the expansion lowers as it
+does without units.
+#!FILE lib.ms
+import { Node } from "std/meta";
+export macro five(): Node {
+	return quote { 5 };
+}
+export function plain(): int32 {
+	return 5;
+}
+#!FILE other.ms
+export function other(): int32 {
+	return 7;
+}
+#!FILE main.ms
+import { plain } from "./lib";
+import { other } from "./other";
+console.log(plain() + other());
+#!STEP expect: 12; lowered-loaded:
+#!FILE main.ms
+import { plain, five } from "./lib";
+import { other } from "./other";
+console.log(plain() + other() + five());
+#!STEP expect: 17; lowered-loaded: other.ms
