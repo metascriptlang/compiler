@@ -214,6 +214,30 @@ test "an Unowned read stored into another Unowned slot stays a view: the store c
 	assert bodyOf(released, "f").contains("msIncref"), bodyOf(released, "f");
 }
 
+test "a local bound only by Unowned reads stays a view whatever writes or ends its holder; a release still counts it" {
+	const head = "class T { id: int32 = 4; at: Unowned<T> | null = null; next: T | null = null; }\nclass R { items: T[] = []; }\nfunction drop(r: R): int32 { r.items = []; return 0; }\nfunction bump(h: T): int32 { h.id += 1; return h.id; }\nfunction cut(t: T): int32 { t.next = null; return 0; }\nclass H { at: Unowned<T> | null = null; }\nlet gh = new H();\n";
+	const tail = "const t = new T();\nconst flat: Unowned<T>[] = [t, t];\nconst r = new R();\nr.items.push(t);\nconsole.log(f(flat, t, r));\n";
+	const kept = [
+		"function f(flat: readonly Unowned<T>[], h: T, r: R): int32 { const seen: Unowned<T>[] = []; for (const k of flat) { seen.push(k); } return seen.length; }\n",
+		"function f(flat: readonly Unowned<T>[], h: T, r: R): int32 { const seen: Unowned<T>[] = []; let n = 0; for (const k of flat) { seen.push(k); n += k.id; } return n; }\n",
+		"function f(flat: readonly Unowned<T>[], h: T, r: R): int32 { const other: Unowned<T>[] = []; let n = 0; for (const k of flat) { n += k.id; other.length = 0; } return n; }\n",
+		"function f(flat: readonly Unowned<T>[], h: T, r: R): int32 { const k = h.at; bump(h); return k != null ? k.id : 0; }\n",
+		"function f(flat: readonly Unowned<T>[], h: T, r: R): int32 { const k = gh.at; gh = new H(); return k != null ? k.id : 0; }\n",
+	];
+	const counted = [
+		"function f(flat: readonly Unowned<T>[], h: T, r: R): int32 { const k = h.at; drop(r); return k != null ? k.id : 0; }\n",
+		"function f(flat: readonly Unowned<T>[], h: T, r: R): int32 { const v = h.next; const k = h.at; if (v == null || k == null) return 0; cut(k); return v.id; }\n",
+	];
+	const wrong: string[] = [];
+	for (const body of kept) {
+		if (bodyOf(emitted(head + body + tail), "f").contains("msIncref")) wrong.push("counted: " + body);
+	}
+	for (const body of counted) {
+		if (!bodyOf(emitted(head + body + tail), "f").contains("msIncref")) wrong.push("uncounted: " + body);
+	}
+	assert wrong.length == 0, wrong.join("");
+}
+
 test "a view a routine returns through an Unowned edge stays uncounted until a call can release its type" {
 	const head = VIEWS_HEAD + "class L { names: string[] = []; }\nconst log = new L();\nfunction atOf(h: H): Readonly<T> | null { return h.at; }\nfunction note(l: L, s: string): int32 { l.names.push(s); l.names = []; return 0; }\n";
 	const unrelated = emitted(head + "function f(h: H, r: R): int32 { const p = atOf(h); note(log, \"x\"); return p != null ? p.id : 0; }\n" + VIEWS_TAIL);
