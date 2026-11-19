@@ -21,7 +21,7 @@
 // — shared by asyncBridge, builtinLower, and promiseLower. Keeping it in any one
 // of them would create a circular import.
 
-import { Node, NodeKind, SourceLocation, CallExprData, MemberExprData, NewExprData, Type, TypeKind, SymbolKind, BuiltinKind } from "../../ast/node";
+import { Node, NodeKind, NodeFlag, SourceLocation, CallExprData, MemberExprData, NewExprData, Type, TypeKind, SymbolKind, BuiltinKind } from "../../ast/node";
 import { isAwaitable, awaitedType, unwrapRef, createFunction, typeDisplayName, literalBase } from "../../checker/types";
 import { TransformContext, mintSym } from "../context";
 import { promisePendingAlloc, makeRetFutAlloc, ownedCompletion } from "./asyncBridge";
@@ -196,6 +196,7 @@ function lowerPromiseSpawn(node: Node, loc: SourceLocation, raiser: boolean): No
 	// turned its identifier into a field read by now, so its type names it.
 	const last = cd.arguments.length == 2 ? cd.arguments[1] : null;
 	const held = last != null && last.nodeType != null && last.nodeType.kind == TypeKind.Ptr ? last : null;
+	const lends = !raiser && !node.flags.has(NodeFlag.Isolated);
 	if (inlineInFuture(innerType, raiser)) {
 		const futAlloc = makeCall(runtimeRef("msFutureCreateInline", loc), [], loc);
 		futAlloc.nodeType = node.nodeType;  // Promise<T>
@@ -203,13 +204,19 @@ function lowerPromiseSpawn(node: Node, loc: SourceLocation, raiser: boolean): No
 			? makeCall(runtimeRef("msSpawnIntoHeldSubmit", loc), [futAlloc, cd.arguments[0], held], loc)
 			: makeCall(runtimeRef("msSpawnInto", loc), [futAlloc, cd.arguments[0]], loc);
 		spawnInto.nodeType = node.nodeType;  // Promise<T>
-		return spawnInto;
+		return held == null && lends ? lendFuture(spawnInto, loc) : spawnInto;
 	}
 	const spawnCall = held != null
 		? makeCall(runtimeRef("msSpawnHeldSubmit", loc), [held, cd.arguments[0]], loc)
 		: makeCall(runtimeRef("msSpawn", loc), cd.arguments, loc);
 	spawnCall.nodeType = node.nodeType;
-	return spawnCall;
+	return held == null && lends ? lendFuture(spawnCall, loc) : spawnCall;
+}
+
+export function lendFuture(fut: Node, loc: SourceLocation): Node {
+	const noted = makeCall(runtimeRef("msActorLendFuture", loc), [fut], loc);
+	noted.nodeType = fut.nodeType;
+	return noted;
 }
 
 // T4: a spawn future drops a result nobody took when the future is destroyed,

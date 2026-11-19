@@ -140,8 +140,18 @@ static inline msActor* msActorStepOut(void) {
 static inline void msActorStepBack(msActor* a) {
 	if (__builtin_expect(a != NULL, 0)) msActorVisitResume(a);
 }
+
+/* The future that ends a lend the running actor makes: the reply of a CALL that borrows, or
+ * a borrowing task it awaits where it is written (ULTRALOCK A4, V6). */
+static inline void* msActorLendFuture(void* fut) {
+	if (__builtin_expect(msActorCurrentForJobs() != NULL, 0)) msActorLendNote(fut);
+	return fut;
+}
 #else
 #define MS_ACTOR_JOBS 0
+static inline void* msActorLendFuture(void* fut) {
+	return fut;
+}
 static inline msClosure msActorStampIf(msClosure cb, void (*drop)(void*), void* chain) {
 	(void)drop; (void)chain;
 	return cb;

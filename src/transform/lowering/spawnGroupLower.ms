@@ -35,6 +35,7 @@ import { cloneIdent, makeCall, makeExprStmt, makeNumber, makeNull, makeObjectLit
 import { awaitedType, createPromise, createPtr, voidType } from "../../checker/types";
 import { getSpawnInfo, makeTempDecl, emitAwaitGroupWait, armGroupDeadline, throwIfTimedOut, readGroupSlot, VOID_PTR_TYPE } from "./awaitLower";
 import { injectCancelSafePoints } from "./cancelSafePoints";
+import { lendFuture } from "./promiseLower";
 import { boxReturns, boxForType, disownResult, ownTaskResult, disownMovedCaptures, spawnThunk, mayHoldCycleRoot, callingThunk, needsBoxing } from "./spawnLower";
 
 // ===== Async Context Tracking =====
@@ -58,6 +59,7 @@ interface SpawnSlot {
 	closure: Node;
 	timeout: Node | null;
 	innerType: Type | null;
+	lends: boolean;
 }
 
 function getMultiSpawnSlots(awaitArg: Node): SpawnSlot[] {
@@ -76,7 +78,7 @@ function getMultiSpawnSlots(awaitArg: Node): SpawnSlot[] {
 		const info = getSpawnInfo(elem);
 		if (info.closure == null) return [] as SpawnSlot[];
 		const innerType = awaitedType(elem.nodeType);
-		slots.push({ closure: info.closure, timeout: info.timeout, innerType });
+		slots.push({ closure: info.closure, timeout: info.timeout, innerType, lends: !elem.flags.has(NodeFlag.Isolated) });
 	}
 	return slots;
 }
@@ -86,7 +88,7 @@ function awaitedSpawnSlots(awaitArg: Node): SpawnSlot[] {
 	if (slots.length > 0 || !_isAsync) return slots;
 	const info = getSpawnInfo(awaitArg);
 	if (info.closure == null || info.timeout == null) return slots;
-	return [{ closure: info.closure!, timeout: info.timeout, innerType: awaitedType(awaitArg.nodeType) }];
+	return [{ closure: info.closure!, timeout: info.timeout, innerType: awaitedType(awaitArg.nodeType), lends: !awaitArg.flags.has(NodeFlag.Isolated) }];
 }
 
 // ===== Expansion =====
@@ -104,9 +106,10 @@ function expandSpawnGroup(slots: SpawnSlot[], loc: SourceLocation, ctx: Transfor
 	// The last slot completes doneFut only if it is set when that slot finishes.
 	let doneFut: { decl: Node, ident: Node } | null = null;
 	if (isAsync) {
-		doneFut = makeTempDecl(ctx, "doneFut",
-			makeCall(runtimeRef("msFutureCreate", loc), [], loc),
-			createPromise(voidType()), loc);
+		const created = makeCall(runtimeRef("msFutureCreate", loc), [], loc);
+		created.nodeType = createPromise(voidType());
+		const lends = !ctx.raiserBackend && slots.some((s: SpawnSlot): boolean => s.lends);
+		doneFut = makeTempDecl(ctx, "doneFut", lends ? lendFuture(created, loc) : created, createPromise(voidType()), loc);
 		stmts.push(doneFut.decl);
 		stmts.push(makeExprStmt(
 			makeCall(runtimeRef("msAwaitGroupSetDoneFut", loc), [cloneIdent(ag.ident, loc), doneFut.ident], loc), loc));

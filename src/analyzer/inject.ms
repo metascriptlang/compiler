@@ -555,10 +555,13 @@ function processCall(node: Node, dctx: DrcContext, mode: DrcMode): Node {
 		isActorSendHandoff = true;
 	}
 
+	const replies = sym != null && hasFlag(sym, SymbolFlag.ActorProxy) && !dctx.ctx.raiserBackend && isAwaitable(node.nodeType);
+	let borrows = false;
 	const lent = cloneForCall(dctx.writes, node, dctx.callerDefs);
 	const keepAlive = borrowedArgsToCopy(dctx.writes, node, dctx.callerDefs);
 	const marks: Node[] = [];
 	for (let i = 0; i < cd.arguments.length; i += 1) {
+		if (replies && i >= 1 && borrowsPlainRef(cd.arguments[i], dctx)) borrows = true;
 		let argMode = DrcMode.Normal;
 		if (ctorCallee != null ? ctorTakesArg(ctorCallee, i, cd.arguments.length) : (sinkParams != null && i < sinkParams.length && isSinkTypeForParam(sinkParams[i]) && !isUncountedElement(boundElement(sinkParams, i, cd.arguments, receiverFormal, cd.callee)))) {
 			argMode = DrcMode.SinkArg;
@@ -584,7 +587,18 @@ function processCall(node: Node, dctx: DrcContext, mode: DrcMode): Node {
 	if ((mode == DrcMode.SinkArg || mode == DrcMode.Consumed) && (isCursorSlot(node.nodeType) || isViewCall(node) || readsMemberInPlace(node))) {
 		return passCopyToSink(node, dctx, mode == DrcMode.SinkArg);
 	}
-	return node;
+	if (!borrows) return node;
+	const noted = makeCall(runtimeRef("msActorLendFuture", node.location), [node], node.location);
+	noted.nodeType = node.nodeType;
+	return noted;
+}
+
+function borrowsPlainRef(arg: Node | null, dctx: DrcContext): boolean {
+	let a = arg;
+	while (a != null && (a.kind == NodeKind.HiddenStdConv || a.kind == NodeKind.HiddenSubConv)) a = (a.data as HiddenStdConvData).convExpr;
+	if (a == null || a.kind == NodeKind.MoveExpr || a.nodeType == null || isAtomicRef(a.nodeType)) return false;
+	const rc = classifyRc(a.nodeType, dctx);
+	return rc.needsCleanup && rc.rcKind == RcKind.Ref;
 }
 
 function keepArgumentAlive(arg: Node, dctx: DrcContext): Node {
