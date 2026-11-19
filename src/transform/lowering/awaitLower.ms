@@ -766,14 +766,16 @@ function joinedLendingList(s: Node): Node | null {
 	return (list.data as ArrayLiteralData).elements.some((e: Node): boolean => isLendingCall(e)) ? list : null;
 }
 
-function keepStmt(promise: Symbol, loc: SourceLocation): Node {
-	const held = makeIdentResolved(_heldFrame.held!, loc);
+function keepStmt(lends: Symbol, promise: Symbol, loc: SourceLocation): Node {
+	const held = makeIdentResolved(lends, loc);
 	held.nodeType = VOID_PTR_TYPE;
 	return makeExprStmt(makeCall(runtimeRef("msSpawnHeldKeep", loc), [held, makeIdentResolved(promise, loc)], loc), loc);
 }
 
 function keepLendingCalls(block: Node, ctx: TransformContext): void {
 	const d = block.data as BlockStmtData;
+	const loc = block.location;
+	const lends = freshTempSym(ctx, "lends", VOID_PTR_TYPE);
 	const out: Node[] = [];
 	let kept = false;
 	for (const s of d.statements) {
@@ -784,7 +786,7 @@ function keepLendingCalls(block: Node, ctx: TransformContext): void {
 				const e = elems[i];
 				const t = makeTempDecl(ctx, "lent", e, e.nodeType, e.location);
 				out.push(t.decl);
-				if (isLendingCall(e)) out.push(keepStmt(t.sym, e.location));
+				if (isLendingCall(e)) out.push(keepStmt(lends, t.sym, e.location));
 				elems[i] = t.ident;
 			}
 			kept = true;
@@ -792,13 +794,18 @@ function keepLendingCalls(block: Node, ctx: TransformContext): void {
 		out.push(s);
 		const bound = boundLendingCall(s);
 		if (bound != null) {
-			out.push(keepStmt(bound, s.location));
+			out.push(keepStmt(lends, bound, s.location));
 			kept = true;
 		}
 	}
 	if (!kept) return;
-	d.statements = out;
-	_heldUsed = true;
+	const decl = makeVarDecl(lends.name, makeCall(runtimeRef("msSpawnHeldCreate", loc), [], loc), DeclKind.Const, loc);
+	decl.resolvedSym = lends;
+	decl.nodeType = VOID_PTR_TYPE;
+	const settle = makeExprStmt(makeCall(runtimeRef("msSpawnHeldSettle", loc), [makeIdentResolved(lends, loc)], loc), loc);
+	const deferData: NodeData = { deferExpr: makeBlock([settle], loc) };
+	noteFact(ctx, ModuleFact.Defer);
+	d.statements = [decl, createNodeAt(NodeKind.DeferStmt, deferData, loc)].concat(out);
 }
 
 function hasOwnSpawn(n: Node | null): boolean {
