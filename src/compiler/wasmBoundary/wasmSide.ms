@@ -124,12 +124,11 @@ function importLines(
 }
 
 function callbackLines(cb: BoundaryCallback): string[] {
-	if (cb.result == BoundaryKind.String || cb.result == BoundaryKind.Span) {
-		unwiredKind(cb.result, "callback result letter");
-	}
+	if (cb.result == BoundaryKind.Span) unwiredKind(cb.result, "callback result letter");
 	const name = "msb_cb_" + cb.signature;
 	const letters = cb.signature.slice(2);
-	return importLines(name, letters, cb.signature.slice(0, 1), true);
+	const result = cb.result == BoundaryKind.String ? "i" : cb.signature.slice(0, 1);
+	return importLines(name, letters, result, true);
 }
 
 function callbackImportJs(signature: string): string {
@@ -219,6 +218,9 @@ function typedResultLines(classes: string[]): string[] {
 const ADOPT_VEC_MACRO = '@emit("#define msbAdoptVec(v, b, l) ((v)->len = (l), '
 	+ '(v)->p = (l) > 0 ? (void*)(uintptr_t)(b) : NULL)");';
 
+const OWNED_STRING_MACRO = '@emit("#define msbStrOwned(b) msStringAdoptMalloced((uint32_t)(b), '
+	+ '(b) ? ((msStrPayload*)(uintptr_t)(uint32_t)(b))->cap : 0)");';
+
 interface ClosureParts {
 	sig: string;
 	result: string;
@@ -260,6 +262,9 @@ function closurePartsOf(cb: BoundaryCallback, idName: string, prefix: string): C
 	const call = `msb_cb_${cb.signature}(${args})`;
 	if (cb.result == BoundaryKind.Void) {
 		return { sig, result: "void", body: `${call}; msbCheck();` };
+	}
+	if (cb.result == BoundaryKind.String) {
+		return { sig, result: "string", body: `const w = ${call}; msbCheck(); return msbStrOwned(w);` };
 	}
 	const alias = enumAliasOf(prefix, cb.resultEnum);
 	const result = alias != "" ? alias : msTypeOf(cb.result);
@@ -369,6 +374,8 @@ function stringHelperLines(): string[] {
 		"function msbStrAdopt(ptr: uint32, len: int32): string {",
 		"\treturn msStringAdoptMalloced(ptr as uint64, len as int64);",
 		"}",
+		OWNED_STRING_MACRO,
+		"extern function msbStrOwned(block: int32): string;",
 		"function msbStrPtr(s: string): uint32 {",
 		"\treturn (s as cstring) as Ptr<uint8> as uint64 as uint32;",
 		"}",

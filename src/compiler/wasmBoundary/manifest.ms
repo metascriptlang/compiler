@@ -411,7 +411,7 @@ function enumOf(c: Collector, what: string, t: Type): BoundaryEnum | null {
 	return { name, low: bounds[0], high: bounds[1] };
 }
 
-function callbackParamKind(pt: Type): BoundaryKind | null {
+function callbackValueKind(pt: Type): BoundaryKind | null {
 	if (isMaybeType(pt)) return null;
 	return pt.kind == TypeKind.String ? BoundaryKind.String : scalarKind(pt);
 }
@@ -462,7 +462,7 @@ function callbackOf(
 			enums.push(e);
 			continue;
 		}
-		let k = callbackParamKind(pt);
+		let k = callbackValueKind(pt);
 		let element = BoundaryKind.Void;
 		if (!nullable && pt.kind == TypeKind.Span && pt.typeReturn != null) {
 			const et = peeled(pt.typeReturn!);
@@ -503,7 +503,7 @@ function callbackOf(
 	let resultEnum: BoundaryEnum | null = null;
 	if (!isVoidType(t.typeReturn)) {
 		const rt = peeled(t.typeReturn!);
-		const k = isMaybeType(rt) ? null : scalarKind(rt);
+		const k = callbackValueKind(rt);
 		if (rt.kind == TypeKind.Enum) {
 			resultEnum = enumOf(c, `the result of ${what}`, rt);
 			if (resultEnum == null) ok = false;
@@ -523,7 +523,7 @@ function callbackOf(
 				`the result of ${what}`,
 				rt,
 				`and ${role} returns only void, bool, `
-					+ "integer and float, never a nullable value",
+					+ "integer, float and string, never a nullable value",
 			);
 			ok = false;
 		} else {

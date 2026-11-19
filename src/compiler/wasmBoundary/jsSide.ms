@@ -110,6 +110,7 @@ function valueCheck(
 	if (e != null) {
 		return `__msbInt(${expr}, "number", ${e.low}, ${e.high}, ${quoted(e.name)}, ${at})`;
 	}
+	if (kind == BoundaryKind.String) return `__msbType(${expr}, "string", "string", ${at})`;
 	const facts = scalarFacts(kind, "JS type check");
 	const jsType = quoted(facts.jsType);
 	const msType = quoted(facts.msType);
@@ -344,12 +345,13 @@ function adapterOf(
 	if (resultAt != null && !isVoid) {
 		call = valueCheck(cb.result, cb.resultEnum, call, resultAt);
 	}
-	const returned = isVoid ? "" : jsValueToWire(cb.result, call);
-	let body = isVoid ? `${call};` : `return ${returned};`;
+	const isString = cb.result == BoundaryKind.String;
+	const returned = isVoid || isString ? "" : jsValueToWire(cb.result, call);
+	let body = isVoid ? `${call};` : isString ? `r = ${call};` : `return ${returned};`;
 	if (viewed) {
 		views += "const mb = __msbMod.HEAPU8.buffer; ";
-		body = isVoid
-			? `${call}; __msb.fresh(mb);`
+		body = isVoid || isString
+			? `${body} __msb.fresh(mb);`
 			: `const r = ${returned}; __msb.fresh(mb); return r;`;
 	}
 	const params = names.join(", ");
@@ -357,9 +359,11 @@ function adapterOf(
 		const inner = writesBack != ""
 			? `${views}try { ${body} } finally { ${writesBack}}`
 			: `${views}${body}`;
+		if (isString) return `(${params}) => { let r; ${lentWhile(inner)} return __msbEncOwned(r); }`;
 		return `(${params}) => { ${lentWhile(inner)} }`;
 	}
 	if (isVoid) return `(${params}) => { ${call}; }`;
+	if (isString) return `(${params}) => __msbEncOwned(${call})`;
 	return `(${params}) => ${returned}`;
 }
 
