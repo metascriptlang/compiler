@@ -1,5 +1,8 @@
-import { argv, cwd, execFileCapture, exit } from "std/process";
-import { ensureDir, exists, removeAll, writeFile } from "std/fs";
+import { argv, cwd, envPairs, execFileCapture, exit } from "std/process";
+import { ensureDir, exists, isFile, readDirNames, readFile, removeAll, writeFile } from "std/fs";
+import { laneLog, partName, testJobs, testNode, toolsNodes } from "./gate/lanes";
+import { capJobs, freeCores, idleBetween, ramRoom, shareOfCores, TEST_JOB_KB } from "./gate/host";
+import { busy, digestOf, green, keptFrom, logEnded, opened, resumeKey, ResumeFacts } from "./gate/resume";
 
 interface CaseResult {
 	name: string;
@@ -310,7 +313,135 @@ record("a known red that passes now is dropped from the file as tools/gate.sh dr
 	`the same: rc 0|{|  "corpus": {|    "b [c]": {"since":"x","note":"é \\"q\\" <a&b>"}|  },|  "flaky": {},|  "guard": {|    "g": {"since":"x","note":"n"}|  }|}||the same: rc 0|no file|`,
 	[pruned("stale"), pruned("stale.none")].join("|"));
 
-for (const module of ["select", "known"]) {
+inPicked("bash", ["-c", `{ git diff --name-only --no-renames HEAD; git ls-files --others --exclude-standard; } | sort -u >${root}/picked.paths`]);
+const fromGit = inPicked(tool, ["lanes", "--base=HEAD"]);
+record("gate lanes picks the same from a file of changed paths as from git",
+	"the same lines, with a build lane",
+	fromGit == inPicked(tool, ["lanes", "--base=HEAD", `--paths=${root}/picked.paths`]) ? `the same lines, ${fromGit.includes("gate: build <- ") ? "with" : "without"} a build lane` : fromGit);
+
+function shFunctions(names: string[], body: string): string[] {
+	const picked = names.map((name: string): string => `/^${name}() [{(]$/,/^[})]/p;/^${name}() {.*}$/p;/^${name}=/p`).join(";");
+	return inCheckout("bash", ["-c", `set -uo pipefail; source <(sed -n '${picked}' tools/gate.sh); ${body}`]);
+}
+const toolPaths = inCheckout("bash", ["-c", "git ls-files tools 2>/dev/null | grep . || find tools -type f"]).filter((path: string): boolean => path != "")
+	.concat(["tools/bundler-plugin/gone.mjs", "src/test/js/declarationBundlers/gone.ts", "tools/gone.sh", "tools/gone.ms"]);
+put(`${root}/tools.out/why`, toolPaths.map((path: string): string => `tools\t${path}`).concat(["build\ttools/gate.ms", ""]).join("\n"));
+const nodesBySh = shFunctions(["tool_node", "tools_nodes"], `OUT=${root}/tools.out; tools_nodes | sort -u`);
+record("every tool of the tree selects the checks tools/gate.sh selects for it",
+	"more than 20 rows|the same rows",
+	`${nodesBySh.length > 20 ? "more than 20" : `${nodesBySh.length}`} rows|${firstDifference(nodesBySh, toolsNodes(toolPaths, (path: string): boolean => isFile(`${cwd()}/${path}`)).concat([""]))}`);
+
+const jobsBySh = shFunctions(["TIERS", "SHARDED_TIERS", "test_jobs", "test_node", "part_of"],
+	`OUT=o; for TEST_SHARDS in 3 1; do test_jobs | while read -r f s; do if [ "$s" = - ]; then echo "$f $s $(test_node "$f" --tests-in-dir) $(part_of tests "$f")"; else echo "$f $s $(test_node "$f" --tests-in-dir "--tests-shard=$s") $(part_of tests "$f.$s")"; fi; done; done; echo "$(test_node src/index.ms) $(part_of suite src/index.ms)"`);
+const jobsByMs: string[] = [];
+for (const shards of [3, 1]) for (const job of testJobs(shards)) jobsByMs.push(`${job.file} ${job.shard} ${testNode(job.file, job.shard)} o/${partName("tests", job)}`);
+jobsByMs.push(`${testNode("src/index.ms", "-")} o/${partName("suite", { file: "src/index.ms", shard: "-" })}`);
+record("the tiers, their shards, their nodes and their part files are those of tools/gate.sh",
+	"19 rows|the same rows", `${jobsBySh.length - 1} rows|${firstDifference(jobsBySh, jobsByMs.concat([""]))}`);
+
+const nodeLogs = `${root}/nodelogs`;
+put(`${nodeLogs}/guard.0.log`, "ok a\n\nSECS=3\nRC=0\nEND\n");
+put(`${nodeLogs}/guard.1.log`, "boom\n\nSECS=4\nRC=2\nEND\n");
+put(`${nodeLogs}/guard.10.log`, "FAIL g: named\nSECS=4\nRC=1\nEND\n");
+put(`${nodeLogs}/guard.2.log`, "cut short\n");
+put(`${nodeLogs}/lsp.log`, "FAIL x: y\nSECS=1\nRC=1\nEND\n");
+put(`${nodeLogs}/hcr.log`, "quiet\n\nSECS=9\nRC=143\nEND\n");
+put(`${nodeLogs}/cache.log`, "SECS=9\nRC=0\nEND\n");
+function joined(lane: string): string {
+	const bySh = shFunctions(["graph_lane_log"], `graph_lane_log ${nodeLogs} ${lane}; echo "rc $?"`).join("|");
+	const names = readDirNames(nodeLogs);
+	const made = laneLog(lane, names.ok ? names.value : [], (name: string): string | null => { const text = readFile(`${nodeLogs}/${name}`); return text.ok ? text.value : null; });
+	const byMs = made.rc < 0 ? `graph: the build wrote no log of lane ${lane} in ${nodeLogs}|rc 1|` : `${made.text}rc ${made.rc}\n`.split("\n").join("|");
+	return bySh == byMs ? "the same" : `gate.sh: ${bySh} · gate.ms: ${byMs}`;
+}
+record("the logs of a lane's nodes join into the lane log tools/gate.sh reads, with its exit code",
+	"the same|the same|the same|the same|the same", ["guard", "lsp", "hcr", "cache", "fmt"].map((lane: string): string => joined(lane)).join("|"));
+
+const limits = [["12", "", "8", "010", "30"], ["12"], ["3", "4"], ["12", "4", "0"], ["12", "many"], ["12", "-2"]];
+const limitsBySh = shFunctions(["die", "say", "cap_jobs"], limits.map((l: string[]): string => `(cap_jobs ${l.map((a: string): string => `'${a}'`).join(" ")}) 2>&1; echo "rc $?"`).join("; "));
+const limitsByMs: string[] = [];
+for (const l of limits) {
+	const least = capJobs(l[0].parseFloat(), l.slice(1));
+	limitsByMs.push(least.ok ? `${least.value}` : `gate: ${least.error}`);
+	limitsByMs.push(`rc ${least.ok ? 0 : 2}`);
+}
+record("the worker limits of a gate hold, and are refused, as tools/gate.sh holds and refuses them",
+	"12 rows|the same rows", `${limitsBySh.length - 1} rows|${firstDifference(limitsBySh, limitsByMs.concat([""]))}`);
+
+const shares: number[][] = [[32, 1, 5], [32, 3, 5], [4, 3, 5], [16, 2, 5], [10, 1, 3], [1, 1, 5]];
+const sharesBySh = shFunctions(["share_of_cores"], shares.map((s: number[]): string => `cores() { echo ${s[0]}; }; live_gates() { echo ${s[1]}; }; share_of_cores ${s[2]}`).join("; "));
+record("a gate takes the share of the host's cores tools/gate.sh takes",
+	"6 rows|the same rows", `${sharesBySh.length - 1} rows|${firstDifference(sharesBySh, shares.map((s: number[]): string => `${shareOfCores(s[0], s[1], s[2])}`).concat([""]))}`);
+
+const readings = [
+	["cpu  100 0 100 700 100 0 0 0 0 0", "cpu  150 0 150 1050 150 0 0 0 0 0", "32"],
+	["cpu  9812345 1200 2412345 90123456 41234 0 51234 0 0 0", "cpu  9812501 1200 2412390 90124999 41240 0 51236 0 0 0", "32"],
+	["cpu 5 0 5 0 0 0 0", "cpu 55 0 55 0 0 0 0", "8"],
+	["cpu  1 0 1 10 0 0 0 0", "cpu  2 0 2 409 0 0 0 0", "6"],
+];
+for (let i = 0; i < readings.length; i++) {
+	put(`${root}/stat/${i}.1`, `${readings[i][0]}\nrest\n`);
+	put(`${root}/stat/${i}.2`, `${readings[i][1]}\nrest\n`);
+}
+const freeBySh = inCheckout("bash", ["-c", `set -uo pipefail; source <(sed -n '/^idle_pct() {/,/^}/p;/^free_cores() {.*}$/p' tools/gate.sh | sed 's|-r /proc/stat|-d /|'); sleep() { :; }; ` + readings.map((r: string[], i: number): string =>
+	`n=0; head() { n=$((n + 1)); command head -1 ${root}/stat/${i}.$n; }; cores() { echo ${r[2]}; }; free_cores`).join("; ")]);
+record("the free cores of a host are read from two readings of its processor times as tools/gate.sh reads them",
+	"4 rows|the same rows", `${freeBySh.length - 1} rows|${firstDifference(freeBySh, readings.map((r: string[]): string => freeCores(idleBetween(r[0], r[1]), r[2].parseFloat())).concat([""]))}`);
+
+const memory = (available: number): string => `MemTotal:       100000000 kB\nMemFree:         1000 kB\nMemAvailable:   ${available} kB\nSwapTotal: 0 kB\n`;
+const rooms: number[][] = [[21000000, 0], [21000000, 2], [21000000, 3], [13584000, 0], [13583999, 0], [9000000, 0]];
+for (let i = 0; i < rooms.length; i++) put(`${root}/mem/${i}`, memory(rooms[i][0]));
+const roomBySh = inCheckout("bash", ["-c", `set -uo pipefail; ` + rooms.map((r: number[], i: number): string =>
+	`source <(sed -n '/^TEST_JOB_KB=/p;/^test_ram_room() {/,/^}/p' tools/gate.sh | sed 's|/proc/meminfo|${root}/mem/${i}|g'); test_ram_room ${r[1]}; echo "rc $?"`).join("; ")]);
+record("a tier test starts while the RAM holds it, by the reckoning of tools/gate.sh",
+	"6 rows|the same rows", `${roomBySh.length - 1} rows|${firstDifference(roomBySh, rooms.map((r: number[]): string => `rc ${ramRoom(memory(r[0]), TEST_JOB_KB, r[1]) ? 0 : 1}`).concat([""]))}`);
+
+const resumed = `${root}/resume`;
+put(`${resumed}/builder`, "builder\n");
+put(`${resumed}/known`, "{}\n");
+put(`${resumed}/cand`, "cand\n");
+const exported = ["MSCORPUS_FILTER=leak", "GUARD_X=1", "HCR_SHARD=2", "MSCORPUS_BUILD_JOBS=3"];
+const resumeBySh = shFunctions(["say", "digest", "file_digest", "resume_key", "resume_open", "resume_kept", "resume_green", "resume_busy", "skip_lane"], [
+	`git() { case "$1" in status) ;; rev-parse) if [ "$2" = HEAD ]; then echo headsha; else echo basesha; fi ;; esac; }`,
+	`record=0 base=main lanes="build suite" release=0 lanes_arg="" select=1 raiser_on=0 reuse=0 OUT=${resumed} CAND=${resumed}/cand BUILDER=${resumed}/builder KNOWN=${resumed}/known KNOWN_LOCAL=${resumed}/absent`,
+	`export ${exported.join(" ")}`,
+	`resume_key; resume_open; echo "kept [$KEPT]"; resume_green build; resume_green suite; resume_busy; cat ${resumed}/resume`,
+	`resume_open >/dev/null; echo "kept [$KEPT]"`,
+	`printf 'x\\nEND\\n' >${resumed}/build.log; printf 'x\\n' >${resumed}/suite.log; for l in build suite corpus; do skip_lane $l; echo "skip $l $?"; done`,
+	`resume_green build; resume_busy; printf 'other\\n' >${resumed}/cand; resume_open; echo "kept [$KEPT]"`,
+	`lanes="build"; resume_key`,
+].join("; "));
+function resumeByMs(): string[] {
+	const names = exported.map((entry: string): string => entry.substring(0, entry.indexOf("=")));
+	const environment = exported.slice();
+	for (const pair of envPairs()) if (!names.includes(pair[0])) environment.push(`${pair[0]}=${pair[1]}`);
+	const facts: ResumeFacts = { head: "headsha", base: "basesha", lanes: ["build", "suite"], release: false, lanesAsked: "", narrowed: true, raiser: false,
+		builder: digestOf("builder\n"), known: digestOf("{}\n"), hostKnown: "none", environment };
+	const key = resumeKey(facts);
+	const out = [key];
+	let kept = keptFrom(null, key, digestOf("cand\n"));
+	let held = opened(key);
+	out.push(`kept [${kept.join(" ")}]`);
+	held += green("build") + green("suite") + busy(digestOf("cand\n"));
+	for (const line of held.trim().split("\n")) out.push(line);
+	kept = keptFrom(held, key, digestOf("cand\n"));
+	held = opened(key);
+	out.push(`kept [${kept.join(" ")}]`);
+	const logs = new Map<string, string>();
+	logs.set("build", "x\nEND\n");
+	logs.set("suite", "x\n");
+	for (const lane of ["build", "suite", "corpus"]) out.push(`skip ${lane} ${kept.includes(lane) && logEnded(logs.get(lane) ?? null) ? 0 : 1}`);
+	held += green("build") + busy(digestOf("cand\n"));
+	out.push(`kept [${keptFrom(held, key, digestOf("other\n")).join(" ")}]`);
+	facts.lanes = ["build"];
+	out.push(resumeKey(facts));
+	return out;
+}
+record("the record of a gate stopped by a busy host is keyed, kept and dropped as tools/gate.sh does",
+	"13 rows|the same rows|kept [build suite]",
+	`${resumeBySh.length - 1} rows|${firstDifference(resumeBySh, resumeByMs().concat([""]))}|${resumeBySh.length > 7 ? resumeBySh[7] : ""}`);
+
+for (const module of ["select", "known", "jobs", "lanes", "host", "resume"]) {
 	const inline = execFileCapture(compiler, ["test", `tools/gate/${module}.ms`, "--tests-in-dir"], cwd());
 	record(`the tests inside tools/gate/${module}.ms pass`, "passed", inline.ok ? "passed" : `${inline.error.output}${inline.error.errorOutput}`.trim());
 }
