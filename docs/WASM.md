@@ -35,6 +35,7 @@ unless its `@columns` says otherwise.
 | A callback's `Span<T>` parameter | a typed array over wasm memory for the call, so a write lands in place, also one made before a throw, and two Spans of one Vec see each other's writes; a `Span<boolean>` is a copy written back after the call, two of them sharing one copy; a boundary call while it is open throws | `spanCallback`, `callbackSpanViews`, `spanOverlap`, `spanReentry`, `exportsHeap`, `typedSet` |
 | `ref`, `out` and `sink` parameters | `ref`/`out` of a number, bool, exported enum, string or struct of those (nullable too): copied in from the caller's variable and written back after the call and when it throws; refused beside a callback, and at the call when two arguments reach one variable or one names an element a `Span` argument views; a kept callback called during the call throws. `sink` of a string, struct or `Vec`: the adopted copy is moved into the parameter. A `ref`/`out` `Vec`, `Span`, `Handle` or callback and a callback's own mode are refused naming the mode | `refOutScalars`, `refOutStructs`, `sinkCopies`, `refAliased`, `keptCallbackDuringRef`, `refForeign`, `refusedModes` |
 | A JS function called by name | an `extern function` a `when` declares for JS only, reached by wasm-placed code, is called on the JS side through its `from` name or pattern; parameters and result as a callback's; its throw is catchable in wasm; a `Promise<T>` result is awaited in wasm, a rejection being a catchable `Error` that, uncaught, reaches the JS caller as the same object; a declaration of the same name for the wasm half wins; called while a `Span`, `ref` or `out` copy is live it throws | `jsImportCall`, `jsCallGuards`, `refusedJsCall`, `jsAwait` |
+| A JS object held by wasm | an `extern class` a `when` declares for JS only is a parameter or result of a JS function called by name, nullable and as a `Promise` value too; wasm-placed code holds a reference whose `==`, `Map` key and `includes` are the JS object's identity; the JS side keeps the object until wasm drops its last reference; a member, a cast and `instanceof` on it in wasm-placed code are refused | `jsObjectHeld`, `refusedJsObject` |
 | Errors | a JS throw in a callback reaches the JS caller as the same object; a wasm throw reaches it as an Error; a trap ends the instance and every later call says so | `callbackThrow*`, `spanThrow`, `handleTrap` |
 | Owner `Handle<T>` of an exported class | wasm owns it, JS holds a counted reference: `release`, `retain`, `[Symbol.dispose]`; a release while a call lends it waits for that call. The JS side reaches the object as `h.value().member`: a method call and a getter or setter run in wasm on the handle, a read or write of a number, boolean or enum field is done by the JS side in wasm memory, and any other field goes through a call; `h.value()` used any other way, and a write or method call through a copied struct or `Vec` field, are refused. `Handle.retain(new C(…))` written on the JS side builds the object in wasm; any other `Handle.retain`, `Handle.borrow` or `Handle.at` of the class there is refused, so a `Handle<C>` on the JS side always holds a wasm object | `handleBasic`, `handleRetain`, `handleMisuse`, `handleDestroy`, `handleMembers`, `handleMemberRelease`, `handleFieldKinds`, `handleFieldMisuse`, `handleConstruct`, `refusedHandleRead`, `refusedHandleCopyWrite`, `refusedHandleMake` |
 | `Handle<VecBox<T>>.view(f)` | a Span over wasm memory, no copy, only inside `f`; a boundary call while it is open throws (it could grow memory) | `handleView*`, `refusedKeptView*` |
@@ -152,6 +153,24 @@ promises under `Promise.all`. Not measured: Chrome, `--release`/`--danger`, the 
 a JS promise that never settles (its resolver pair stays in the maps), a rejection with a value
 that is not an `Error`, a trap inside a settlement (it would throw from a promise reaction),
 `Promise<enum>`, and the order of a settlement against other JS promise reactions.
+
+A JS object held by wasm was measured 2026-11-19 on m1m with a candidate of
+`wt/js-wasm-one-program` on main `51f3aeffa02`: `check.sh` units 88, 34, 49, 10, 8, 3, 10, 4 and
+11 and all 116 tracked programs on C, JS, mixed and the tree build. The installed compiler
+`eb182f146fe` refuses `jsObjectHeld` (`parameter 1 of this JS function … has type 'Bag'`). In its
+js and mixed columns the program holds an object across three JS calls, in a module variable
+across wasm calls, and three in an array; takes a present and an absent `Bag | null` and passes
+both back; gets one JS object from two calls and has JS compare them (`true false 2`); catches a
+JS throw and uses the object after it; makes and drops 70000 objects one by one, which stays
+inside the 65536-slot table only because each slot is freed; compares in wasm (`a == b`, `a !=
+other`, a `Map<Bag, int32>` key, `includes`, `indexOf`: `true true 7 false true 1`); takes an
+exported `extern class` of another module; and awaits a `Promise<Bag>` and a `Promise<Bag | null>`
+whose value is an object wasm already holds (`z 1 true false`). `refusedJsObject` pins the four
+refusals of a member, a cast and `instanceof` (the last also as a use of the JS-only class).
+Not measured: Chrome, `--release`/`--danger`, the cost of a crossing with the two `Map` lookups, a
+JS function declared `Bag` that returns `null` (a dev build throws `result expected Bag, found
+null` by `__msbObj`, unit only), `new` of the class in wasm-placed code, an object held at exit,
+a JS value that is not an object under an `extern class` type.
 
 How it is built: `jsCalls.ms` `planJsCalls` takes the `when`-picked declarations the wasm reach
 walk meets (`initOnce.ms` `planInitThunks`), drops each name the module declares when parsed with
@@ -478,6 +497,34 @@ three handle checks and drop the site.
   Reasoned, not measured: a settlement enters wasm from a JS promise reaction and the wasm
   dispatcher then wakes the awaiting frame, so its order against other JS promise reactions is
   not the all-JS program's.
+- **A JS object wasm holds is one JS slot and one wasm object** (2026-11-19). wasm-bindgen's
+  `JsValue` is an index into a table the JS glue owns; `Drop` frees the slot, `Clone` takes a
+  second one, `==` calls JS `===`, and an imported JS type is an opaque wrapper of it
+  (`src/lib.rs` `impl Drop for JsValue` at line 1417, `impl PartialEq` at 591, 706a03dc; guide
+  `contributing/design/importing-js-struct.md`). Ours takes the parts that exist: the slot table
+  of kept callbacks (`jsGlue.ms` `push`/`pop`) and a wasm class whose `onDestroy` frees the slot
+  (`wasmSide.ms` `jsObjectLines`, as `keptLines` does for a callback). The surface is the
+  `extern class` the all-JS program already writes under `when (js)`, so there is no std type;
+  `jsCalls.ms` `planJsCalls` finds such a class in the signature of a JS function wasm calls,
+  because a type annotation is not a use the wasm reach walk meets, and the wasm half binds the
+  generated class under the declared name with an `@append` import. The object rides on the
+  `int32` wire of its slot id (`manifest.ms` `BoundaryCallback.objects`, as an enum rides on its
+  storage integer). Not taken from wasm-bindgen: a slot per crossing with `==` sent to JS. Here
+  one JS object is one slot (`jsGlue.ms` `OBJECT_METHODS` `hold`, a JS `Map` from the object to its
+  id) and one slot is one wasm object (`msbObjLive`, a `Map` from the id to a `Handle.borrow` of the
+  live object, which its `onDestroy` clears), so the reference comparison the wasm half already
+  compiles for `==`, a `Map` key, `includes` and generic code is the JS identity. Refusing `==` in
+  wasm-placed code instead was rejected: a scan of wasm-placed code cannot see the comparison inside
+  a generic function or a `Map`. Every JS-only class is the same wasm class (`MsbObj`), because one
+  JS object can reach wasm under two declared classes and must still be one wasm object; the JS
+  build has already type-checked the program with the declared classes. A probe of the live table
+  on the C backend (`a == b`, a `Map<MsbObj, int32>` key, `includes`, `indexOf`, each object
+  destroyed once, the table empty after) printed `true false 10 true 1 live=2` then `drop2 drop1
+  live=0` (installed compiler `eb182f146fe`, this Mac). A held object is pushed without a tag, so
+  the dev leak report at exit does not list it, unlike a kept callback: wasm releases it by itself,
+  and one held in a module variable for the whole run is not a leak. Reasoned, not measured: two overloads or two extension
+  functions that differ only by JS class are one signature in the wasm half, which its build would
+  refuse; a JS object held only through a JS-to-wasm cycle is never freed, as with a kept callback.
 
 ## Is it still green
 

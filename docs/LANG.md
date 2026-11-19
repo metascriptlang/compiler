@@ -3584,6 +3584,34 @@ function declared `Promise<T>` that returns a plain value resolves with it, as `
 and one that throws before it returns throws at the call, not at the `await`. A callback
 parameter that returns a `Promise` is refused at the declaration.
 
+**A JS object stays on the JS side and wasm-placed code holds it.** An `extern class` that a `when`
+declares for JS only is a parameter or a result of a JS function wasm-placed code calls, also
+nullable and as the value of a `Promise`:
+
+```ms
+when (js) {
+	extern class Bag {}
+	extern function jsBag(label: string): Bag from "({ label: #, hits: 0 })";
+	extern function jsHit(b: Bag): int32 from "(++(#).hits)";
+}
+
+@wasm
+export function twice(label: string): int32 {
+	const bag = jsBag(label);
+	jsHit(bag);
+	return jsHit(bag);
+}
+```
+
+Wasm-placed code keeps it in a variable, a module variable, an array or a `Map` and passes it back
+to a JS function; `a == b`, a `Map` key and `includes` mean the JS object's identity, as in the
+all-JS program. The JS side keeps the object alive until wasm-placed code drops its last
+reference. Reaching into the object from wasm is refused for now, the message naming the fix: a
+member (`'href' is a member of 'URL', a JS object that wasm-placed code holds, and wasm reaches a JS
+object only by passing it to a JS function: declare an extern function for JS that takes the URL
+and reads or calls 'href'`), a cast to or from it and an `instanceof` test. It is not yet a
+parameter or a result of an exported `@wasm` function or of a callback.
+
 **Refused at compile time, with the reason and the fix in the message:**
 
 - a `view` kept past `f`;
