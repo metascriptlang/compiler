@@ -66,7 +66,10 @@ function recipeCases(): void {
 		!configs[1].text.contains("-static") &&
 		configs[2].path == "runtime/aarch64-linux-musl.cxx.cfg" &&
 		configs[3].path == "runtime/aarch64-linux-musl.so.cxx.cfg" &&
-		configs[2].text == "-stdlib=libc++\n--unwindlib=libunwind\n" && configs[3].text == configs[2].text,
+		configs[2].text == "-nostdinc++\n" +
+			"-isystem <CFGDIR>/aarch64-linux-musl/usr/include/aarch64-unknown-linux-musl/c++/v1\n" +
+			"-isystem <CFGDIR>/include/c++/v1\n-stdlib=libc++\n--unwindlib=libunwind\n" &&
+		configs[3].text == configs[2].text,
 		"a musl target has the executable, shared and C++ configs msc asks for, and only C++ links the unwinder");
 	const configure = muslConfigureCommand("/e", "/w/src/musl-1.2.5", "/w", musl.value, "/o/runtime/aarch64-linux-musl", "/w/b.a");
 	expect(configure.ok && configure.value.file == "sh" &&
@@ -119,7 +122,8 @@ function darwinCases(): void {
 		configs[1].path == "runtime/darwin/aarch64-macos.cxx.cfg" &&
 		configs[2].path == "runtime/darwin/x86_64-macos.cfg" &&
 		configs[3].path == "runtime/darwin/x86_64-macos.cxx.cfg" && configs[3].text == configs[1].text &&
-		configs[1].text == "-nostdinc++\n-isystem <CFGDIR>/cxx/include/c++/v1\n-nostdlib++\n" +
+		configs[1].text == "-nostdinc++\n-isystem <CFGDIR>/cxx/include/c++/v1\n" +
+			"-isystem <CFGDIR>/../include/c++/v1\n-nostdlib++\n" +
 			"-Xlinker -L<CFGDIR>/cxx\n$-lc++\n$-lc++abi\n" &&
 		configs[2].text == "--target=x86_64-apple-macos11.0\n-isysroot <CFGDIR>/sysroot\n" +
 			"-fuse-ld=lld\n--ld-path=<CFGDIR>/../../bin/ld64.lld\n" &&

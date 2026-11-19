@@ -123,7 +123,7 @@ function run(): void {
 		configs[3].text == configs[2].text && configs[2].text ==
 		"-isystem <CFGDIR>/aarch64-linux-gnu.2.31.cxx/include/" +
 		"aarch64-unknown-linux5.10.0-gnu2.31.0/c++/v1\n" +
-		"-isystem <CFGDIR>/aarch64-linux-gnu.2.31.cxx/include/c++/v1\n" +
+		"-isystem <CFGDIR>/include/c++/v1\n" +
 		"-Xlinker -L -Xlinker <CFGDIR>/aarch64-linux-gnu.2.31.cxx\n$-lc++\n$-lc++abi\n$-lunwind\n",
 		"a glibc overlay holds the executable, shared and C++ configs msc asks for, and the C++ one " +
 		"names its own headers because the C config searches no standard directory");

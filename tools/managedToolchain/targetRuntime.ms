@@ -10,6 +10,7 @@ import { containsExistingRoot } from "./nativePath";
 import { renameNoReplace } from "./nativePublication";
 import { asciiEngineJson, claimPartial } from "./windowsEngine";
 import { copyBundleTree } from "./bundleAssembly";
+import { installCxxSiteConfig, installSharedCxxHeaders } from "./cxxHeaders";
 import { captureToolUtf8 } from "./processCapture";
 import {
 	EngineCommand, existingFile, extractLlvmSource, extractTarball, hostTool, isSha256Hex,
@@ -227,7 +228,8 @@ function wasmBuiltinsPath(recipe: TargetRecipe, major: string): string {
 
 const DARWIN_CXX = DARWIN_RUNTIME + "/cxx";
 // The macOS SDK's own libc++ is a stub of the system's dylib and its headers; the pinned sysroot has neither.
-export const DARWIN_CXX_CONFIG = "-nostdinc++\n-isystem <CFGDIR>/cxx/include/c++/v1\n-nostdlib++\n" +
+export const DARWIN_CXX_CONFIG = "-nostdinc++\n-isystem <CFGDIR>/cxx/include/c++/v1\n" +
+	"-isystem <CFGDIR>/../include/c++/v1\n-nostdlib++\n" +
 	"-Xlinker -L<CFGDIR>/cxx\n$-lc++\n$-lc++abi\n";
 const DARWIN_CXX_ARCHIVES: string[] = ["libc++.a", "libc++abi.a"];
 const DARWIN_CXX_ALIASES: string[][] = [["libstdc++.a", "libc++.a"], ["libsupc++.a", "libc++abi.a"]];
@@ -277,7 +279,8 @@ export function targetConfigs(recipe: TargetRecipe, major: string): TargetConfig
 	if (recipe.kernel == null) { return [{ path: recipe.config, text: base }]; }
 	const stem = recipe.config.slice(0, recipe.config.length - 4);
 	const linux = base + "--rtlib=compiler-rt\n--ld-path=<CFGDIR>/../bin/ld.lld\n";
-	const cxx = "-stdlib=libc++\n--unwindlib=libunwind\n";
+	const cxx = "-nostdinc++\n-isystem <CFGDIR>/" + directory + "/usr/include/" + recipe.runtimeTriple +
+		"/c++/v1\n-isystem <CFGDIR>/include/c++/v1\n-stdlib=libc++\n--unwindlib=libunwind\n";
 	return [
 		{ path: recipe.config, text: linux + "-static\n" },
 		{ path: stem + ".so.cfg", text: linux + "-shared\n" },
@@ -640,12 +643,9 @@ function buildMusl(
 	const installed = join(work, "cxx-install");
 	try copyNamed(join(installed, "lib/" + recipe.runtimeTriple),
 		join(stage, "lib/" + recipe.runtimeTriple), ["libc++.a", "libc++abi.a", "libunwind.a"]);
-	// libc++'s headers go into the sysroot: under the bundle's own include/ every target's C++ build would find them.
-	const headers = join(sysroot, "usr/include");
-	try engineIo(ensureDir(join(headers, "c++")));
-	try copyBundleTree(join(installed, "include"), headers, "c++", []);
-	try engineIo(ensureDir(join(headers, recipe.runtimeTriple)));
-	return copyBundleTree(join(installed, "include"), headers, recipe.runtimeTriple, []);
+	try installSharedCxxHeaders(join(installed, "include/c++/v1"), stage);
+	return installCxxSiteConfig(join(installed, "include/" + recipe.runtimeTriple + "/c++/v1"),
+		join(sysroot, "usr/include/" + recipe.runtimeTriple + "/c++/v1"));
 }
 
 // Off a Mac the engine's default target is not macOS, and compiler-rt's configure checks pass only -arch:
@@ -789,9 +789,9 @@ function buildDarwin(
 	for (const alias of DARWIN_CXX_ALIASES) {
 		try copyEngineFile(join(cxx, alias[1]), join(cxx, alias[0]));
 	}
-	try engineIo(ensureDir(join(cxx, "include/c++")));
-	return copyBundleTree(join(work, darwinCxxInstall(DARWIN_SLICES[0]) + "/include"),
-		join(cxx, "include"), "c++", []);
+	const installed = join(work, darwinCxxInstall(DARWIN_SLICES[0]) + "/include/c++/v1");
+	try installSharedCxxHeaders(installed, stage);
+	return installCxxSiteConfig(installed, join(cxx, "include/c++/v1"));
 }
 
 export function glibcHeaderFlags(engine: string, major: string, headers: string, target: GlibcTarget): string {
@@ -885,7 +885,7 @@ export function glibcCxxConfigText(target: GlibcTarget): string {
 	const directory = "<CFGDIR>/" + target.name + ".cxx";
 	const lines = [
 		"-isystem " + directory + "/include/" + target.clangTarget + "/c++/v1",
-		"-isystem " + directory + "/include/c++/v1",
+		"-isystem <CFGDIR>/include/c++/v1",
 		"-Xlinker -L -Xlinker " + directory,
 		"$-lc++", "$-lc++abi", "$-lunwind",
 	];
@@ -968,10 +968,9 @@ function buildGlibc(
 	for (const alias of GLIBC_CXX_ALIASES) {
 		try copyEngineFile(join(cxx, alias[1]), join(cxx, alias[0]));
 	}
-	try engineIo(ensureDir(join(cxx, "include/c++")));
-	try copyBundleTree(join(installed, "include"), join(cxx, "include"), "c++", []);
-	try engineIo(ensureDir(join(cxx, "include/" + recipe.runtimeTriple)));
-	try copyBundleTree(join(installed, "include"), join(cxx, "include"), recipe.runtimeTriple, []);
+	try installSharedCxxHeaders(join(installed, "include/c++/v1"), stage);
+	try installCxxSiteConfig(join(installed, "include/" + recipe.runtimeTriple + "/c++/v1"),
+		join(cxx, "include/" + recipe.runtimeTriple + "/c++/v1"));
 	try run(glibcSanitizerCommand(request.cmake, request.ninja, engine, llvm, work, recipe,
 		headerFlags));
 	const sanitizerTargets: string[] = [];

@@ -1,6 +1,7 @@
 import { ensureDir, isFile, join } from "std/fs";
 import { sha256File } from "./fileDigest";
 import { copyBundleTree } from "./bundleAssembly";
+import { installCxxSiteConfig, installSharedCxxHeaders } from "./cxxHeaders";
 import { copyEngineFile, engineFileSize, engineIo, writeEngineText } from "./engineFiles";
 
 const COMPONENTS: string[] = ["libcxx", "libcxxabi", "libunwind"];
@@ -56,6 +57,7 @@ export function cxxLayout(target: string): CxxLayout {
 
 export function cxxConfigText(layout: CxxLayout): string {
 	return "-isystem <CFGDIR>/" + layout.directory + "/include/c++/v1\n" +
+		"-isystem <CFGDIR>/../include/c++/v1\n" +
 		"-idirafter <CFGDIR>/" + layout.directory + "/include\n" +
 		"-Xlinker -L -Xlinker <CFGDIR>/" + layout.directory + "\n" +
 		"$-lc++\n$-lc++abi\n$-lunwind\n";
@@ -116,11 +118,14 @@ export function cxxConfigureArguments(
 // Lay the runtimes install out beside the C runtime in configDir: headers, archives under the names a link line
 // may spell, the C++ configs and each component's notice.
 export function installCxxRuntime(
-	install: string, source: string, configDir: string, layout: CxxLayout, cmakeArguments: string[],
+	install: string, source: string, stage: string, configDir: string, layout: CxxLayout,
+	cmakeArguments: string[],
 ): Result<CxxRecord, string> {
 	const directory = join(configDir, layout.directory);
 	try engineIo(ensureDir(join(directory, "include")));
-	try copyBundleTree(join(install, "include"), join(directory, "include"), "", []);
+	try copyBundleTree(join(install, "include"), join(directory, "include"), "", ["c++"]);
+	try installSharedCxxHeaders(join(install, "include/c++/v1"), stage);
+	try installCxxSiteConfig(join(install, "include/c++/v1"), join(directory, "include/c++/v1"));
 	const files: CxxFile[] = [];
 	for (const archive of layout.archives) {
 		const built = join(install, archive.built);

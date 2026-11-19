@@ -532,7 +532,7 @@ function produce(
 			["--strip-debug", join(cxxInstall, archive.built)], work,
 			cmakeEnvironment);
 	}
-	const cxx = try installCxxRuntime(cxxInstall, inputs.llvmSource, windows,
+	const cxx = try installCxxRuntime(cxxInstall, inputs.llvmSource, stage, windows,
 		layout, cxxCmakeArguments(triple));
 	const notices: string[] = [...cxx.notices];
 	for (const notice of MINGW_NOTICES) {

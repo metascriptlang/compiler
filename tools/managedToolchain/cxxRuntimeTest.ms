@@ -22,9 +22,11 @@ function layoutCases(): void {
 	expect(names == "stdc++.lib>c++.lib supc++.lib>c++abi.lib gcc_eh.lib>unwind.lib gcc_s.lib>unwind.lib",
 		"the GNU spellings a link line may name still resolve");
 	expect(cxxConfigText(windows) == "-isystem <CFGDIR>/x86_64-windows-gnu.cxx/include/c++/v1\n" +
+		"-isystem <CFGDIR>/../include/c++/v1\n" +
 		"-idirafter <CFGDIR>/x86_64-windows-gnu.cxx/include\n" +
 		"-Xlinker -L -Xlinker <CFGDIR>/x86_64-windows-gnu.cxx\n$-lc++\n$-lc++abi\n$-lunwind\n",
-		"the config names the installed headers, libunwind's behind every system one, and link-only archives");
+		"the config names the target's site config, the shared headers, libunwind's behind every system one, " +
+		"and link-only archives");
 }
 
 function commandCases(): void {
@@ -57,20 +59,29 @@ function installCases(dir: string): void {
 	const windows = join(dir, "runtime/windows");
 	const layout = cxxLayout("x86_64-windows-gnu");
 	write(join(install, "include/c++/v1/vector"), "v");
+	write(join(install, "include/c++/v1/__algorithm/sort.h"), "s");
+	write(join(install, "include/c++/v1/__config_site"), "site");
+	write(join(install, "include/c++/v1/module.modulemap"), "map");
 	write(join(install, "include/libunwind.h"), "u");
 	write(join(install, "lib/libc++.a"), "c++");
 	write(join(install, "lib/libc++abi.a"), "abi");
 	for (const component of ["libcxx", "libcxxabi", "libunwind"]) {
 		write(join(source, component + "/LICENSE.TXT"), component);
 	}
-	const partial = installCxxRuntime(install, source, join(dir, "partial"), layout, []);
+	const partial = installCxxRuntime(install, source, join(dir, "partialStage"), join(dir, "partial"), layout, []);
 	expect(!partial.ok && partial.error.contains("lib/libunwind.a"), "a build without an archive is refused by name");
 	write(join(install, "lib/libunwind.a"), "unwind");
-	const record = installCxxRuntime(install, source, windows, layout, ["-DX=1"]);
+	const record = installCxxRuntime(install, source, dir, windows, layout, ["-DX=1"]);
 	if (!record.ok) { throw new Error(record.error); }
 	const directory = join(windows, "x86_64-windows-gnu.cxx");
-	expect(isFile(join(directory, "include/c++/v1/vector")) && isFile(join(directory, "include/libunwind.h")),
-		"libc++'s and libunwind's headers are installed");
+	const sharedHeaders = join(dir, "runtime/include/c++/v1");
+	expect(isFile(join(sharedHeaders, "vector")) && isFile(join(sharedHeaders, "__algorithm/sort.h")) &&
+		!isFile(join(directory, "include/c++/v1/vector")) && isFile(join(directory, "include/libunwind.h")),
+		"libc++'s headers are installed once for every target, libunwind's beside the runtime");
+	expect(isFile(join(directory, "include/c++/v1/__config_site")) &&
+		!isFile(join(sharedHeaders, "__config_site")) && !isFile(join(sharedHeaders, "module.modulemap")) &&
+		!isFile(join(directory, "include/c++/v1/module.modulemap")),
+		"the target keeps its own __config_site and no module map is shipped");
 	const alias = readUtf8File(join(directory, "gcc_s.lib"));
 	expect(alias.ok && alias.value == "unwind", "an alias holds its target's bytes");
 	const config = readUtf8File(join(windows, "x86_64-windows-gnu.dll.cxx.cfg"));
