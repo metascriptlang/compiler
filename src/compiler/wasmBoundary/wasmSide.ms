@@ -19,6 +19,7 @@ import {
 	leafLetters,
 	leafLiteral,
 	waitKeyOf,
+	holdsJsObject,
 	structResultInSlots,
 	writesBack,
 } from "./manifest";
@@ -26,6 +27,8 @@ import {
 const REGISTRY = "Module['msb']";
 
 export const JS_CALLS_MODULE = "msbJsCalls";
+
+export const JS_OBJECT_CLASS = "MsbObj";
 
 export function jsCallName(index: int32): string {
 	return `msbJs${index}`;
@@ -231,8 +234,31 @@ const RESULT_SOME_LINES = [
 ];
 
 function settledTypeOf(cb: BoundaryCallback): string {
-	const type = cb.result == BoundaryKind.String ? "string" : msTypeOf(cb.result);
+	const type = cb.resultObject != null
+		? JS_OBJECT_CLASS
+		: cb.result == BoundaryKind.String ? "string" : msTypeOf(cb.result);
 	return cb.resultNullable == true ? `${type} | null` : type;
+}
+
+function jsObjectLines(): string[] {
+	return [
+		'import { Handle } from "std/ffi";',
+		...importLines("msb_obj_free", "i", "v", false),
+		`export class ${JS_OBJECT_CLASS} { id: int32 = 0; }`,
+		`const msbObjLive = new Map<int32, Handle<${JS_OBJECT_CLASS}>>();`,
+		`function onDestroy(this o: ${JS_OBJECT_CLASS}): void {`,
+		"	msbObjLive.delete(o.id);",
+		"	msb_obj_free(o.id);",
+		"}",
+		`function msbObjOf(id: int32): ${JS_OBJECT_CLASS} {`,
+		"	const live = msbObjLive.get(id);",
+		"	if (live != null) return live.value();",
+		`	const o = new ${JS_OBJECT_CLASS}();`,
+		"	o.id = id;",
+		"	msbObjLive.set(id, Handle.borrow(o));",
+		"	return o;",
+		"}",
+	];
 }
 
 function waitKeysOf(calls: BoundaryCallback[]): string[] {
@@ -258,7 +284,10 @@ function waitLines(calls: BoundaryCallback[]): string[] {
 		const type = settledTypeOf(cb);
 		const sigs = ["id: int32"];
 		const isVoid = cb.result == BoundaryKind.Void;
-		const value = isVoid ? "" : wireArgsIn(sigs, "v", cb.result, cb.resultNullable == true, "", null);
+		const wired = isVoid ? "" : wireArgsIn(sigs, "v", cb.result, cb.resultNullable == true, "", null);
+		const value = cb.resultObject == null
+			? wired
+			: cb.resultNullable == true ? orMaybe("vSome", "msbObjOf(v)") : "msbObjOf(v)";
 		const forget = [`\tmsbWait_${key}.delete(id);`, `\tmsbLost_${key}.delete(id);`];
 		const waiter = [
 			`const msbWait_${key} = new Map<int32, (${isVoid ? "" : `value: ${type}`}) => void>();`,
@@ -316,6 +345,13 @@ function closurePartsOf(cb: BoundaryCallback, idName: string, prefix: string): C
 			args += ", " + wireArgsOut(BoundaryKind.String, nullable, `a${i}`, "");
 			continue;
 		}
+		if (cb.objects != null && cb.objects![i] != null) {
+			sig += `a${i}: ${JS_OBJECT_CLASS}${nullable ? " | null" : ""}`;
+			args += nullable
+				? `, (a${i} != null ? 1 : 0), (a${i} != null ? a${i}.id : 0)`
+				: `, a${i}.id`;
+			continue;
+		}
 		if (params[i] == BoundaryKind.Span) {
 			const t = valueTypeOf(cb.elements[i]);
 			const shared = cb.modes[i] == BoundaryMode.Shared;
@@ -340,9 +376,10 @@ function closurePartsOf(cb: BoundaryCallback, idName: string, prefix: string): C
 		return { sig, result: "void", body: `${call}; msbCheck();` };
 	}
 	const isString = cb.result == BoundaryKind.String;
+	const isObject = cb.resultObject != null;
 	const alias = enumAliasOf(prefix, cb.resultEnum);
-	const type = isString ? "string" : alias != "" ? alias : msTypeOf(cb.result);
-	const wire = isString ? "msbStrOwned(w)" : wireToMsValue(cb.result, "w");
+	const type = isObject ? JS_OBJECT_CLASS : isString ? "string" : alias != "" ? alias : msTypeOf(cb.result);
+	const wire = isObject ? "msbObjOf(w)" : isString ? "msbStrOwned(w)" : wireToMsValue(cb.result, "w");
 	const some = alias != "" ? `(${wire} as ${alias})` : wire;
 	const value = nullable ? orMaybe("msbSome()", some) : some;
 	const result = nullable ? `${type} | null` : type;
@@ -1083,6 +1120,7 @@ function crossingSignatures(usage: EntryUsage): string[] {
 function jsCallsLines(calls: BoundaryCallback[]): string[] {
 	const lines = [...unsignedWireLines(), ...stringHelperLines(), ...failureLines()];
 	if (returnsNullable(calls)) for (const l of RESULT_SOME_LINES) lines.push(l);
+	if (calls.some(holdsJsObject)) for (const l of jsObjectLines()) lines.push(l);
 	for (const l of waitLines(calls)) lines.push(l);
 	const declared: string[] = [];
 	for (const cb of calls) {
@@ -1109,6 +1147,10 @@ function jsLibraryOf(usage: EntryUsage): string {
 	if (usage.keeps) {
 		const free = wireNames(0, "i");
 		entries.push(guardedImportJs("msb_cb_free", free, `${REGISTRY}.pop(${free[0]})`));
+	}
+	if (usage.calls.some(holdsJsObject)) {
+		const free = wireNames(0, "i");
+		entries.push(guardedImportJs("msb_obj_free", free, `${REGISTRY}.drop(${free[0]})`));
 	}
 	const escape = `${REGISTRY}.escape(a0p, a0l)`;
 	entries.push(guardedImportJs("msb_esc", ["a0p", "a0l"], escape));

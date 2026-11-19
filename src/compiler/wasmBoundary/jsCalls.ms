@@ -2,6 +2,9 @@ import {
 	Node,
 	NodeKind,
 	NodeFlag,
+	Symbol,
+	SymbolKind,
+	Type,
 	ProgramData,
 	ExportDeclData,
 	DecoratedDeclData,
@@ -18,7 +21,7 @@ import "../../parser/statements/core";
 import { DefineTable } from "../defines";
 import { BoundaryKind } from "./boundaryKinds";
 import { BoundaryCallback, BoundaryRefusal, jsCallShape } from "./manifest";
-import { jsCallName } from "./wasmSide";
+import { JS_OBJECT_CLASS, jsCallName } from "./wasmSide";
 
 export interface JsCall {
 	modulePath: string;
@@ -105,8 +108,16 @@ function isExternFunction(decl: Node): boolean {
 		&& routineFlagSet((decl.data as FunctionDeclData).fnFlags).has(RoutineFlag.Extern);
 }
 
+export interface JsObjectClass {
+	modulePath: string;
+	name: string;
+	exported: boolean;
+	sym: Symbol;
+}
+
 export interface JsCallPlan {
 	calls: JsCall[];
+	objects: JsObjectClass[];
 	errors: BoundaryRefusal[];
 }
 
@@ -114,8 +125,23 @@ export function planJsCalls(
 	reached: JsOnlyDecl[],
 	entryPath: string,
 	wasmNamesOf: (modulePath: string) => Result<string[], string>,
+	jsOnlyOf: (decl: Node) => JsOnlyDecl | null = (decl: Node): JsOnlyDecl | null => null,
 ): JsCallPlan {
-	const plan: JsCallPlan = { calls: [], errors: [] };
+	const plan: JsCallPlan = { calls: [], objects: [], errors: [] };
+	const jsObjectOf = (t: Type): string | null => {
+		const sym = t.sym;
+		if (sym == null || sym!.symbolKind != SymbolKind.Class) return null;
+		const decl = sym!.declNode;
+		if (decl == null || !decl!.flags.has(NodeFlag.ExternC)) return null;
+		const only = jsOnlyOf(decl!);
+		if (only == null) return null;
+		const inWasm = wasmNamesOf(only!.modulePath);
+		if (!inWasm.ok || inWasm.value.includes(sym!.name)) return null;
+		if (!plan.objects.some((o) => o.sym == sym!)) {
+			plan.objects.push({ modulePath: only!.modulePath, name: sym!.name, exported: only!.exported, sym: sym! });
+		}
+		return sym!.name;
+	};
 	for (const r of reached) {
 		const at = r.decl.location;
 		const refuse = (code: string, message: string): void => {
@@ -139,7 +165,7 @@ export function planJsCalls(
 			);
 			continue;
 		}
-		const shape = jsCallShape(r.modulePath, entryPath, sym!, at);
+		const shape = jsCallShape(r.modulePath, entryPath, sym!, at, jsObjectOf);
 		for (const e of shape.errors) plan.errors.push(e);
 		if (shape.callback == null) continue;
 		plan.calls.push({
@@ -189,15 +215,21 @@ export interface PlanAppend {
 
 const APPEND_TAG = "@append";
 
-export function jsCallAppends(calls: JsCall[], callsModule: string): PlanAppend[] {
+export function jsCallAppends(
+	calls: JsCall[],
+	callsModule: string,
+	objects: JsObjectClass[] = [],
+): PlanAppend[] {
 	const appends: PlanAppend[] = [];
-	for (let i = 0; i < calls.length; i += 1) {
-		const c = calls[i];
-		const bound = `${c.exported ? "export" : "import"} { ${jsCallName(i as int32)} as ${c.name} } `
-			+ `from "${callsModule}";`;
-		const own = appends.find((a) => a.modulePath == c.modulePath);
+	const bind = (modulePath: string, exported: boolean, from: string, name: string): void => {
+		const bound = `${exported ? "export" : "import"} { ${from} as ${name} } from "${callsModule}";`;
+		const own = appends.find((a) => a.modulePath == modulePath);
 		if (own != null) own!.source += " " + bound;
-		else appends.push({ modulePath: c.modulePath, source: bound });
+		else appends.push({ modulePath, source: bound });
+	};
+	for (const o of objects) bind(o.modulePath, o.exported, JS_OBJECT_CLASS, o.name);
+	for (let i = 0; i < calls.length; i += 1) {
+		bind(calls[i].modulePath, calls[i].exported, jsCallName(i as int32), calls[i].name);
 	}
 	return appends;
 }

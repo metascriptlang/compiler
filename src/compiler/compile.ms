@@ -93,7 +93,7 @@ import { JsOnlyDecl, WasmPlan, encodeAppends, jsCallAppends, namesDeclaredUnder,
 import { manifestFor, memberFunctions, initFunctions, BoundaryFunction, BoundaryRefusal, InitCopy, MemberAccess, MemberUse } from "./wasmBoundary/manifest";
 import { JS_CALLS_MODULE, wasmEntrySource } from "./wasmBoundary/wasmSide";
 import { jsBindings, JsBindings } from "./wasmBoundary/jsSide";
-import { placedModuleErrors, placedImportErrors, placedMemberUses } from "./wasmBoundary/refusals";
+import { placedModuleErrors, placedImportErrors, placedMemberUses, placedObjectUses } from "./wasmBoundary/refusals";
 import { isWasmGlueModule, setWasmGlueModule, wasmReachedRoutines } from "../checker/sendable";
 import { flowStart, flowStop, flowAddMs, flowsEnabled, flowsWrite } from "./flows";
 import { atomicWriteFile, writeOutput, printTiming, verboseLog, replaceExt, ensureDir, exeSuffix, soSuffix, outDirForMode, stopBuild, setRecoverableBuild, BUILD_STOPPED } from "./io";
@@ -1963,10 +1963,10 @@ function moveInitializersToWasm(
 	functions: BoundaryFunction[],
 	wrapperCalledIn: (file: string, wrapper: string) => void,
 	reachedJsOnly: JsOnlyDecl[],
+	jsOnly: HashMap<Node, JsOnlyDecl>,
 ): ThunkLine[] {
 	const programs: Node[] = [];
 	const paths: string[] = [];
-	const jsOnly = new HashMap<Node, JsOnlyDecl>();
 	for (const path of importerPaths) {
 		const program = lookupModuleProgram(path);
 		const ctx = lookupModuleCtx(path);
@@ -2037,6 +2037,11 @@ function moveInitializersToWasm(
 	return thunks.map(lineOf);
 }
 
+interface PlacedRoutines {
+	path: string;
+	inWasm: Node[];
+}
+
 function placeWasmModules(
 	placed: PlacedModules,
 	graph: ModuleGraph,
@@ -2073,12 +2078,14 @@ function placeWasmModules(
 		for (const h of manifest.handles) handles.push(h);
 	}
 	const uses: MemberUse[] = [];
+	const reachedIn: PlacedRoutines[] = [];
 	for (const path of importerPaths) {
 		const program = lookupModuleProgram(path);
 		const ctx = lookupModuleCtx(path);
 		if (program == null || ctx == null) continue;
 		if (!isOutsideResolvedStd(ctx, path)) continue;
 		const inWasm = wasmReachedRoutines(ctx, program);
+		reachedIn.push({ path, inWasm });
 		for (const e of placedMemberUses(handles, path, program, inWasm, uses)) {
 			errors.push(e);
 		}
@@ -2103,7 +2110,8 @@ function placeWasmModules(
 		}
 	}
 	const reachedJsOnly: JsOnlyDecl[] = [];
-	const thunks = moveInitializersToWasm(placed, importerPaths, handles, entryPath, errors, functions, wrapperCalledIn, reachedJsOnly);
+	const jsOnly = new HashMap<Node, JsOnlyDecl>();
+	const thunks = moveInitializersToWasm(placed, importerPaths, handles, entryPath, errors, functions, wrapperCalledIn, reachedJsOnly, jsOnly);
 	const wasmDefines = wasmHalfDefines(opts);
 	const wasmNames = new HashMap<string, Result<string[], string>>();
 	const jsCalls = planJsCalls(reachedJsOnly, entryPath, (path: string): Result<string[], string> => {
@@ -2112,15 +2120,19 @@ function placeWasmModules(
 			wasmNames.set(path, mod == null ? Result.err("it is not in the module graph") : namesDeclaredUnder(mod.rawSource, wasmDefines));
 		}
 		return wasmNames.get(path)!;
-	});
+	}, (decl: Node): JsOnlyDecl | null => jsOnly.has(decl) ? jsOnly.get(decl)! : null);
 	for (const e of jsCalls.errors) errors.push(e);
+	const heldClasses = jsCalls.objects.map((o) => o.sym);
+	for (const r of reachedIn) {
+		for (const e of placedObjectUses(heldClasses, r.path, r.inWasm)) errors.push(e);
+	}
 	if (errors.length > 0) {
 		for (const e of errors) printBoundaryRefusal(graph, e);
 		stopBuild();
 	}
 	const callsModule = jsCallsModulePath(outStem);
 	const entry = wasmEntrySource(functions, (path: string): string => path.replaceAll("\\", "/"), jsCalls.calls.map((c) => c.callback), callsModule);
-	const plan = encodeThunks(thunks) + encodeAppends(jsCallAppends(jsCalls.calls, callsModule));
+	const plan = encodeThunks(thunks) + encodeAppends(jsCallAppends(jsCalls.calls, callsModule, jsCalls.objects));
 	const built = buildWasmHalf(entry.source, entry.exportedFunctions, entry.runtimeMethods, entry.jsLibrary, plan, entry.jsCalls, outStem, opts);
 	if (!built.ok) {
 		printError(built.error);

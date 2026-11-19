@@ -23,6 +23,7 @@ import {
 	leafLiteral,
 	writesBack,
 	waitKeyOf,
+	holdsJsObject,
 } from "./manifest";
 
 export interface JsModuleBindings {
@@ -267,10 +268,13 @@ interface WireRead {
 	width: int32;
 }
 
-function wireRead(kind: BoundaryKind, nullable: boolean, w: int32): WireRead {
+function wireRead(kind: BoundaryKind, nullable: boolean, w: int32, held: boolean = false): WireRead {
 	const flag = nullable ? `x${w}` : "";
 	const at = nullable ? w + 1 : w;
 	const prefix = nullable ? `${flag}, ` : "";
+	if (held) {
+		return { names: `${prefix}x${at}`, value: guarded(flag, `__msb.obj(x${at})`), width: at + 1 - w };
+	}
 	if (kind == BoundaryKind.String) {
 		return {
 			names: `${prefix}x${at}, x${at + 1}`,
@@ -287,6 +291,15 @@ function wireRead(kind: BoundaryKind, nullable: boolean, w: int32): WireRead {
 
 function lentWhile(statements: string): string {
 	return `__msb.lent += 1; try { ${statements} } finally { __msb.lent -= 1; }`;
+}
+
+function resultCheck(cb: BoundaryCallback, expr: string, at: string): string {
+	if (cb.resultObject == null) return valueCheck(cb.result, cb.resultEnum, expr, at);
+	return `__msbObj(${expr}, ${quoted(cb.resultObject!)}, ${at})`;
+}
+
+function resultWire(cb: BoundaryCallback, expr: string): string {
+	return cb.resultObject == null ? jsValueToWire(cb.result, expr) : `__msb.hold(${expr})`;
 }
 
 function adapterOf(
@@ -307,7 +320,8 @@ function adapterOf(
 	let w = nullable || awaited ? 1 : 0;
 	for (let i = 0; i < cb.params.length; i += 1) {
 		if (cb.params[i] != BoundaryKind.Span) {
-			const read = wireRead(cb.params[i], cb.nullables[i], w);
+			const held = cb.objects != null && cb.objects![i] != null;
+			const read = wireRead(cb.params[i], cb.nullables[i], w, held);
 			names.push(read.names);
 			args.push(read.value);
 			w += read.width;
@@ -347,10 +361,10 @@ function adapterOf(
 	let call = `${target}(${args.join(", ")})`;
 	const isVoid = cb.result == BoundaryKind.Void && !awaited;
 	const checked = resultAt != null && cb.result != BoundaryKind.Void;
-	if (checked && !nullable && !awaited) call = valueCheck(cb.result, cb.resultEnum, call, resultAt!);
+	if (checked && !nullable && !awaited) call = resultCheck(cb, call, resultAt!);
 	const isString = cb.result == BoundaryKind.String;
 	const late = isString || nullable || awaited;
-	const returned = isVoid || late ? "" : jsValueToWire(cb.result, call);
+	const returned = isVoid || late ? "" : resultWire(cb, call);
 	let body = isVoid ? `${call};` : late ? `r = ${call};` : `return ${returned};`;
 	if (viewed) {
 		views += "const mb = __msbMod.HEAPU8.buffer; ";
@@ -363,8 +377,8 @@ function adapterOf(
 		const wires = waitWires(cb, checked ? resultAt : null);
 		tail = `__msb.wait(x0, r, ${quoted(waitKeyOf(cb))}, ${wires});`;
 	} else if (late) {
-		const some = checked && nullable ? valueCheck(cb.result, cb.resultEnum, "r", resultAt!) : "r";
-		const sent = isString ? `__msbEncOwned(${some})` : jsValueToWire(cb.result, some);
+		const some = checked && nullable ? resultCheck(cb, "r", resultAt!) : "r";
+		const sent = isString ? `__msbEncOwned(${some})` : resultWire(cb, some);
 		const absent = cb.signature.startsWith("j") ? "0n" : "0";
 		tail = nullable
 			? `if (r == null) { __msbMod.HEAPU8[x0 >>> 0] = 0; return ${absent}; } `
@@ -388,12 +402,12 @@ function adapterOf(
 function waitWires(cb: BoundaryCallback, at: string | null): string {
 	if (cb.result == BoundaryKind.Void) return "() => []";
 	const nullable = cb.resultNullable == true;
-	const v = at != null ? valueCheck(cb.result, cb.resultEnum, "v", at!) : "v";
+	const v = at != null ? resultCheck(cb, "v", at!) : "v";
 	if (cb.result == BoundaryKind.String) {
 		const some = `const b = __msbEncOwned(${v}); return [${nullable ? "1, " : ""}b, __msbLen];`;
 		return nullable ? `(v) => { if (v == null) return [0, 0, 0]; ${some} }` : `(v) => { ${some} }`;
 	}
-	const wire = jsValueToWire(cb.result, v);
+	const wire = resultWire(cb, v);
 	if (!nullable) return `(v) => [${wire}]`;
 	return `(v) => v == null ? [0, ${scalarFacts(cb.result, "zero").jsZero}] : [1, ${wire}]`;
 }
@@ -985,6 +999,7 @@ export function jsBindings(
 		aliasing,
 		pushed,
 		calls.some((c) => c.callback.resultAwaited == true),
+		calls.some((c) => holdsJsObject(c.callback)),
 	);
 	const members = proxies.map((key) => proxyClassLines(key, m.functions, bundleNameOf));
 	return { prelude: prelude + members.map((l) => l.join("\n") + "\n").join(""), modules };

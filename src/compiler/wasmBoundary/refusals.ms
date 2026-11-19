@@ -14,6 +14,7 @@ import {
 	ArrayAccessData,
 	HiddenDerefData,
 	HiddenStdConvData,
+	TypeAssertionData,
 	ProgramData,
 } from "../../ast/node";
 import { forEachChild } from "../../ast/visitor";
@@ -24,6 +25,7 @@ import {
 	BoundaryRefusal,
 	MemberAccess,
 	MemberUse,
+	classSymOf,
 	handleTarget,
 	isHandleType,
 } from "./manifest";
@@ -315,5 +317,63 @@ export function placedMemberUses(
 	for (const stmt of (program.data as ProgramData).programStmts) {
 		scanMembers(s, stmt, []);
 	}
+	return s.errors;
+}
+
+interface ObjectScan {
+	path: string;
+	objects: Symbol[];
+	inWasm: Node[];
+	errors: BoundaryRefusal[];
+}
+
+function heldClassOf(s: ObjectScan, t: Type | null): Symbol | null {
+	const cls = t == null ? null : classSymOf(t!);
+	return cls != null && s.objects.includes(cls!) ? cls : null;
+}
+
+function refuseObjectUse(s: ObjectScan, node: Node, code: string, cls: Symbol, what: string, fix: string): void {
+	const at = node.location;
+	const message = `${what} '${cls.name}', a JS object that wasm-placed code holds, and wasm reaches `
+		+ `a JS object only by passing it to a JS function: ${fix}`;
+	s.errors.push({ file: s.path, code, message, line: at.line, column: at.column, endLine: at.line, endColumn: at.column });
+}
+
+function scanObjectUses(s: ObjectScan, node: Node): void {
+	if (node.kind == NodeKind.MemberExpr) {
+		const d = node.data as MemberExprData;
+		const cls = heldClassOf(s, d.object.nodeType);
+		if (cls != null) {
+			refuseObjectUse(s, node, "js-object-member", cls!, `'${d.property}' is a member of`,
+				`declare an extern function for JS that takes the ${cls!.name} and reads or calls '${d.property}'`);
+		}
+	} else if (node.kind == NodeKind.TypeAssertion && (node.data as TypeAssertionData).asType != "!") {
+		const from = heldClassOf(s, (node.data as TypeAssertionData).asExpr.nodeType);
+		const to = heldClassOf(s, node.nodeType);
+		if (from != to) {
+			refuseObjectUse(s, node, "js-object-cast", (to ?? from)!, "this is a cast to or from",
+				"declare an extern function for JS that converts it");
+		}
+	} else if (node.kind == NodeKind.BinaryExpr && (node.data as BinaryExprData).operator == "instanceof") {
+		const d = node.data as BinaryExprData;
+		const cls = heldClassOf(s, d.left.nodeType) ?? heldClassOf(s, d.right.nodeType);
+		if (cls != null) {
+			refuseObjectUse(s, node, "js-object-test", cls!, "this is an instanceof test of",
+				"declare an extern function for JS that tests it");
+		}
+	}
+	forEachChild(node, (child: Node): void => {
+		if (!s.inWasm.includes(child)) scanObjectUses(s, child);
+	});
+}
+
+export function placedObjectUses(
+	objects: Symbol[],
+	path: string,
+	inWasm: Node[],
+): BoundaryRefusal[] {
+	const s: ObjectScan = { path, objects, inWasm, errors: [] };
+	if (objects.length == 0) return s.errors;
+	for (const routine of inWasm) scanObjectUses(s, routine);
 	return s.errors;
 }

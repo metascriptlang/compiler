@@ -85,11 +85,18 @@ export interface BoundaryCallback {
 	resultEnum: BoundaryEnum | null;
 	resultNullable?: boolean;
 	resultAwaited?: boolean;
+	objects?: (string | null)[];
+	resultObject?: string | null;
 	signature: string;
 }
 
+export function holdsJsObject(cb: BoundaryCallback): boolean {
+	return cb.resultObject != null || (cb.objects != null && cb.objects!.some((o) => o != null));
+}
+
 export function waitKeyOf(cb: BoundaryCallback): string {
-	return BoundaryKind[cb.result] + (cb.resultNullable == true ? "N" : "");
+	const kind = cb.resultObject != null ? "Obj" : BoundaryKind[cb.result];
+	return kind + (cb.resultNullable == true ? "N" : "");
 }
 
 export interface BoundaryParam {
@@ -433,6 +440,7 @@ function callbackOf(
 	t: Type,
 	role: string = "a callback crossing the boundary",
 	awaitable: boolean = false,
+	jsObjectOf: ((t: Type) => string | null) | null = null,
 ): BoundaryCallback | null {
 	let ok = true;
 	const params: BoundaryKind[] = [];
@@ -440,6 +448,10 @@ function callbackOf(
 	const elements: BoundaryKind[] = [];
 	const modes: BoundaryMode[] = [];
 	const enums: (BoundaryEnum | null)[] = [];
+	const objects: (string | null)[] = [];
+	const objectAt = (t: Type): string | null => jsObjectOf == null ? null : jsObjectOf!(classTargetOf(t));
+	const nullRefOf = (t: Type): Type | null => t.kind == TypeKind.Union ? unwrapRefNullUnion(t) : null;
+	const orObject = jsObjectOf == null ? "" : ", or an extern class declared for JS only";
 	for (let i = 0; i < t.typeChildren.length; i += 1) {
 		const declared = peeled(t.typeChildren[i]);
 		if (isModeWrapper(declared)) {
@@ -456,6 +468,17 @@ function callbackOf(
 		}
 		const nullable = isMaybeType(declared);
 		const pt = payloadOf(declared);
+		const nullRef = nullRefOf(declared);
+		const held = objectAt(nullRef ?? pt);
+		if (held != null) {
+			params.push(BoundaryKind.I32);
+			nullables.push(nullRef != null);
+			elements.push(BoundaryKind.Void);
+			modes.push(BoundaryMode.Copied);
+			enums.push(null);
+			objects.push(held);
+			continue;
+		}
 		if (pt.kind == TypeKind.Enum) {
 			const e = enumOf(c, `parameter ${i + 1} of ${what}`, pt);
 			if (e == null) {
@@ -467,6 +490,7 @@ function callbackOf(
 			elements.push(BoundaryKind.Void);
 			modes.push(BoundaryMode.Copied);
 			enums.push(e);
+			objects.push(null);
 			continue;
 		}
 		let k = callbackValueKind(pt);
@@ -495,7 +519,7 @@ function callbackOf(
 				declared,
 				`and ${role} takes only bool, integer, `
 					+ "float and string parameters, each also nullable, and "
-					+ "Span-of-number parameters",
+					+ "Span-of-number parameters" + orObject,
 			);
 			ok = false;
 		} else {
@@ -504,11 +528,13 @@ function callbackOf(
 			elements.push(element);
 			modes.push(callbackParamMode(k, pt));
 			enums.push(null);
+			objects.push(null);
 		}
 	}
 	let result = BoundaryKind.Void;
 	let resultEnum: BoundaryEnum | null = null;
 	let resultNullable = false;
+	let resultObject: string | null = null;
 	const resultAwaited = awaitable && isAwaitable(t.typeReturn);
 	const settled = resultAwaited ? awaitedType(t.typeReturn) : t.typeReturn;
 	if (!isVoidType(settled)) {
@@ -516,7 +542,12 @@ function callbackOf(
 		resultNullable = isMaybeType(returned);
 		const rt = payloadOf(returned);
 		const k = callbackValueKind(rt);
-		if (rt.kind == TypeKind.Enum) {
+		const nullRef = nullRefOf(returned);
+		resultObject = objectAt(nullRef ?? rt);
+		if (resultObject != null) {
+			result = BoundaryKind.I32;
+			resultNullable = nullRef != null;
+		} else if (rt.kind == TypeKind.Enum) {
 			resultEnum = enumOf(c, `the result of ${what}`, rt);
 			if (resultEnum == null) ok = false;
 			else result = enumStorage(rt);
@@ -535,7 +566,7 @@ function callbackOf(
 				`the result of ${what}`,
 				returned,
 				`and ${role} returns only void, bool, `
-					+ "integer, float and string, each but void also nullable",
+					+ "integer, float and string, each but void also nullable" + orObject,
 			);
 			ok = false;
 		} else {
@@ -549,7 +580,12 @@ function callbackOf(
 	}
 	const lead = resultAwaited || resultNullable ? "i" : "";
 	const signature = (resultAwaited ? "v" : signatureLetter(result)) + "_" + lead + letters;
-	return { params, nullables, elements, modes, enums, result, resultEnum, resultNullable, resultAwaited, signature };
+	const made: BoundaryCallback = { params, nullables, elements, modes, enums, result, resultEnum, resultNullable, resultAwaited, signature };
+	if (resultObject != null || objects.some((o) => o != null)) {
+		made.objects = objects;
+		made.resultObject = resultObject;
+	}
+	return made;
 }
 
 export function leafLiteral(
@@ -677,6 +713,13 @@ function classTargetOf(t: Type): Type {
 	return t.kind == TypeKind.Ref && t.typeReturn != null
 		? peeled(t.typeReturn!)
 		: t;
+}
+
+export function classSymOf(t: Type): Symbol | null {
+	const whole = peeled(t);
+	const held = whole.kind == TypeKind.Union ? unwrapRefNullUnion(whole) : null;
+	const target = classTargetOf(held ?? payloadOf(whole));
+	return isClassTarget(target) ? target.sym : null;
 }
 
 const TYPED_ARRAY_CLASSES = [
@@ -1723,6 +1766,7 @@ export function jsCallShape(
 	entryPath: string,
 	sym: Symbol,
 	at: SourceLocation,
+	jsObjectOf: ((t: Type) => string | null) | null = null,
 ): JsCallShape {
 	const c: Collector = {
 		errors: [],
@@ -1764,6 +1808,7 @@ export function jsCallShape(
 		t!,
 		"a JS function called from wasm",
 		true,
+		jsObjectOf,
 	);
 	return { callback, errors: c.errors };
 }

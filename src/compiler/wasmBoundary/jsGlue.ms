@@ -288,6 +288,10 @@ const CHECK_GLUE = [
 	"\tif (typeof v !== k || v === null) throw __msbBad(f, p, t, v);",
 	"\treturn v;",
 	"}",
+	"function __msbObj(v, t, f, p) {",
+	"\tif (v == null) throw __msbBad(f, p, t, v);",
+	"\treturn v;",
+	"}",
 	"function __msbInt(v, k, lo, hi, t, f, p) {",
 	"\tif (typeof v !== k) throw __msbBad(f, p, t, v);",
 	"\tif (v < lo || v > hi || (k === \"number\" && !Number.isInteger(v))) "
@@ -529,6 +533,21 @@ const WAIT_METHODS = [
 	"\t\t},",
 ];
 
+const OBJECT_METHODS = [
+	"\t\thold(v) {",
+	"\t\t\tlet id = held.get(v);",
+	"\t\t\tif (id === undefined) {",
+	"\t\t\t\tid = this.push(v);",
+	"\t\t\t\theld.set(v, id);",
+	"\t\t\t}",
+	"\t\t\treturn id;",
+	"\t\t},",
+	"\t\tdrop(id) {",
+	"\t\t\theld.delete(this.obj(id));",
+	"\t\t\tthis.pop(id);",
+	"\t\t},",
+];
+
 const SLOT_BITS: int32 = 16;
 const SLOT_CAP: int32 = 1 << SLOT_BITS;
 const SLOT_MASK: int32 = SLOT_CAP - 1;
@@ -546,6 +565,7 @@ export function preludeFor(
 	aliasing: boolean = false,
 	jsCalls: string[] = [],
 	waits: boolean = false,
+	objects: boolean = false,
 ): string {
 	const tagged = keeps && dev;
 	const tableFull = `boundary table full: ${SLOT_CAP} live entries`;
@@ -582,6 +602,7 @@ export function preludeFor(
 		"\tconst gens = [];",
 		"\tconst free = [];",
 		...(tagged ? ["\tconst tags = [];"] : []),
+		...(objects ? ["\tconst held = new Map();"] : []),
 		"\tlet dead = false;",
 		"\tlet cause;",
 		"\tconst vw = [];",
@@ -699,6 +720,14 @@ export function preludeFor(
 		"\t\t\t}",
 		"\t\t},",
 		...(waits ? WAIT_METHODS : []),
+		...(objects ? [
+			"\t\tobj(id) {",
+			`\t\t\tconst s = id & ${SLOT_MASK};`,
+			rejectStale("JS object used after wasm dropped its last reference"),
+			"\t\t\treturn vals[s];",
+			"\t\t},",
+			...OBJECT_METHODS,
+		] : []),
 		"\t\tleave() {",
 		"\t\t\tthis.dirty = false;",
 		"\t\t\tconst p = pending;",
