@@ -23,3 +23,23 @@ export function cast(s: string): string {
 	const u: unknown = jsUrl(s);
 	return jsHost(u as URL);
 }
+
+export struct Stamped {
+	n: int32;
+	at: URL;
+}
+
+@wasm
+export function swapped(ref u: URL): string {
+	return jsHost(u);
+}
+
+@wasm
+export function stamped(s: Stamped): string {
+	return jsHost(s.at);
+}
+
+export function hosts(s: string): string {
+	let u = jsUrl(s);
+	return `${swapped(u)} ${stamped({ n: 1, at: u })}`;
+}
