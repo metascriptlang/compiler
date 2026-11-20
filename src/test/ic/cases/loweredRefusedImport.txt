@@ -1,0 +1,45 @@
+Two importers of a library that is lowered again because it declares a macro each keep a unit while the library is lowered fresh: the hook routines of the result type the library returns are the library's, and no loaded importer calls a routine of its own.
+#!FILE lib.ms
+import { Node } from "std/meta";
+export macro five(): Node {
+	return quote { 5 };
+}
+export class Box {
+	n: int32 = 3;
+}
+export function make(n: int32): Result<Box, string> {
+	if (n < 0) return Result.err(`negative ${n}`);
+	return Result.ok(new Box());
+}
+#!FILE first.ms
+import { make, Box } from "./lib";
+export function first(n: int32): Result<Box, string> {
+	return make(n);
+}
+#!FILE second.ms
+import { first } from "./first";
+export function second(n: int32): int32 {
+	let total = 0;
+	try {
+		const again = first(n);
+		if (!again.ok) return -2;
+		total += again.value.n;
+	} finally {
+		total += 1;
+	}
+	return total;
+}
+#!FILE other.ms
+export function other(): int32 {
+	return 7;
+}
+#!FILE main.ms
+import { second } from "./second";
+import { other } from "./other";
+console.log(second(1) + other());
+#!STEP expect: 11; lowered-loaded:
+#!FILE main.ms
+import { second } from "./second";
+import { other } from "./other";
+console.log(second(1) + other() + 1);
+#!STEP expect: 12; lowered-loaded: other.ms
