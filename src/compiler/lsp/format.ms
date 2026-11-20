@@ -53,12 +53,17 @@ export function lspFmtMultiLineTextEdit(line: number, col: number, endLine: numb
 export function lspFmtCompletionItem(
 	label: string, kind: number, detail: string,
 	sortText: string, isDeprecated: boolean, commitChars: string,
-	documentation: string, additionalEdits: string, data: string = ""
+	documentation: string, additionalEdits: string, data: string = "", labelDescription: string = ""
 ): string {
 	const b = jsonObj();
 	jStr(b, "label", label);
+	if (labelDescription.length > 0) {
+		const labelDetails = jsonObj();
+		jStr(labelDetails, "description", labelDescription);
+		jRaw(b, "labelDetails", jEnd(labelDetails));
+	}
 	jNum(b, "kind", kind);
-	jStr(b, "detail", detail);
+	jStrIf(b, "detail", detail);
 	jStrIf(b, "data", data);
 	jStr(b, "insertText", label);
 	jNum(b, "insertTextFormat", 1);
