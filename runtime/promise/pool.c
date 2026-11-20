@@ -222,6 +222,16 @@ static inline void msPoolSignal(msThreadPool* pool, int i) {
 	if (msPoolParkEngine[i] != NULL) msIoEngineWake(msPoolParkEngine[i]);
 }
 
+/* Set by a thief wake before it looks for a sleeper and taken by a worker before it parks, so
+ * a worker that was starting or busy when the wake looked polls once more and steals. */
+static _Atomic(bool) msPoolStealWanted = false;
+
+static inline bool msPoolStealTaken(void) {
+	atomic_thread_fence(memory_order_seq_cst);
+	return atomic_load_explicit(&msPoolStealWanted, memory_order_relaxed)
+		&& atomic_exchange_explicit(&msPoolStealWanted, false, memory_order_relaxed);
+}
+
 extern bool msWorkerIoPending(void);  /* dispatchFull.c */
 extern int msWorkerEnginePoll(int timeoutMs);  /* dispatchFull.c */
 
@@ -441,22 +451,24 @@ static void* msPoolWorkerLoop(void* arg) {
 			!msWorkerLoopPending() &&
 			!pool->shutdown) {
 			if (!retired) msPoolIdleSet(pool, myWorkerIdx);
+			if (spare || retired || !msPoolStealTaken()) {
 #if MS_HEAP_ENABLED
-			msHeapThreadFlush();
+				msHeapThreadFlush();
 #endif
 #if MS_HEAP_THREADS
-			timerMs = msHeapIdleWaitMs(timerMs);
+				timerMs = msHeapIdleWaitMs(timerMs);
 #endif
-			if (atomic_load_explicit(&msActorsRetirePending, memory_order_acquire) > 0 && (timerMs < 0 || timerMs > MS_POOL_RETIRE_RETRY_MS))
-				timerMs = MS_POOL_RETIRE_RETRY_MS;
-			if (parkEngine != NULL) {
-				msPoolParkEngine[myWorkerIdx] = parkEngine;
-				MS_UNLOCK(pool);
-				(void)msWorkerEnginePoll(timerMs >= 0 && timerMs < MS_POOL_ENGINE_PARK_MS ? timerMs : MS_POOL_ENGINE_PARK_MS);
-				MS_LOCK(pool);
-				msPoolParkEngine[myWorkerIdx] = NULL;
-			} else if (timerMs >= 0) MS_WAIT_MS(pool->workerConds[myWorkerIdx], pool, timerMs);
-			else MS_WAIT(pool->workerConds[myWorkerIdx], pool);
+				if (atomic_load_explicit(&msActorsRetirePending, memory_order_acquire) > 0 && (timerMs < 0 || timerMs > MS_POOL_RETIRE_RETRY_MS))
+					timerMs = MS_POOL_RETIRE_RETRY_MS;
+				if (parkEngine != NULL) {
+					msPoolParkEngine[myWorkerIdx] = parkEngine;
+					MS_UNLOCK(pool);
+					(void)msWorkerEnginePoll(timerMs >= 0 && timerMs < MS_POOL_ENGINE_PARK_MS ? timerMs : MS_POOL_ENGINE_PARK_MS);
+					MS_LOCK(pool);
+					msPoolParkEngine[myWorkerIdx] = NULL;
+				} else if (timerMs >= 0) MS_WAIT_MS(pool->workerConds[myWorkerIdx], pool, timerMs);
+				else MS_WAIT(pool->workerConds[myWorkerIdx], pool);
+			}
 			if (!retired) msPoolIdleClear(pool, myWorkerIdx);
 		}
 		/* Clear actor wake flag after waking (inside lock, before poll) */
@@ -578,6 +590,8 @@ void msPoolWakeThief(int ownerSchedulerID) {
 	msThreadPool* pool = gPool;
 	if (pool == NULL) return;
 	int owners = msSchedulerCount - 1 < pool->workerCount ? msSchedulerCount - 1 : pool->workerCount;
+	atomic_store_explicit(&msPoolStealWanted, true, memory_order_relaxed);
+	atomic_thread_fence(memory_order_seq_cst);
 	uint64_t idle = atomic_load_explicit(&pool->idleMask[0], memory_order_acquire) & (((uint64_t)1 << owners) - 1);
 	if (ownerSchedulerID >= 1) idle &= ~((uint64_t)1 << (ownerSchedulerID - 1));
 	for (; idle != 0; idle &= idle - 1) {

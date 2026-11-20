@@ -2034,7 +2034,8 @@ static inline bool msActorPollLocal(void) {
             a = msSchedRunPop(other);
             if (a != NULL) {
                 atomic_fetch_add_explicit(&msActorStealCount, 1, memory_order_relaxed);
-                msActorWakeThiefIfQueued(other, s);
+                /* A stopping actor goes back on top of its owner's queue: waking for it would bounce. */
+                if (!atomic_load_explicit(&a->stopRequested, memory_order_relaxed)) msActorWakeThiefIfQueued(other, s);
                 int n = msActorProcess(a, MS_ACTOR_BATCH);
                 if (n > 0) didWork = true;
                 break;  /* stole one actor, return to own work */
