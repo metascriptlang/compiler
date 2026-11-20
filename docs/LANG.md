@@ -3720,10 +3720,10 @@ export function measure(a: float64, b: float64): float64 {
 }
 ```
 
-Its parameters and result cross as a callback's do: a bool, an integer, a float or a string
-parameter, each also nullable, a `Span` of numbers as a view of wasm memory for the call, and a
-void, bool, integer, float or string result, each but void also nullable: a JS `null` or
-`undefined` arrives as null. A JS throw inside it is an `Error` with the same message that
+Its parameters and result cross as a callback's do: a bool, an integer, a float, a string or an
+enum its module exports, each also nullable, a `Span` of numbers as a view of wasm memory for the
+call, and a void, bool, integer, float, string or exported enum result, each but void also
+nullable: a JS `null` or `undefined` arrives as null. A JS throw inside it is an `Error` with the same message that
 the wasm code can catch; uncaught, it reaches the JS caller as the same object. When the `when`
 chain also declares the name for the wasm half (`} else { function jsHypot… }`), wasm-placed code
 calls that declaration, as the all-C program does. A dev build checks the JS result
@@ -3731,8 +3731,8 @@ against the declared type (`jsHalf: result expected int32, got 1.5`). Called whi
 function holds the copy of a `Span` or of a `ref` or `out` variable, it throws like a kept
 callback, because the JS code could read or write the original: `a JS function was called while
 'bump' holds a copy of its Span, so a JS write to the array would be lost: take a Vec in 'bump',
-or call it from a function without a Span`. Refused for now, at the declaration: an enum as a
-parameter or result.
+or call it from a function without a Span`. An awaited `Promise` of an enum does not compile on C
+yet (compiler card `2026-11-21-await-of-a-promise-of-an-enum-does-not-compile-on-c`).
 
 **A JS function that returns a `Promise<T>` is awaited in wasm.** Declared `extern function
 jsLoad(key: string): Promise<string>` under `when (js)`, `await jsLoad(k)` in wasm-placed code
