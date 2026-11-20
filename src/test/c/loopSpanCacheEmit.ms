@@ -127,7 +127,8 @@ test "loop span cache: a checked for-of that stores an element drops the length 
 		const c = emitted(loopIn(body), false);
 		assert !c.startsWith("error:"), c.slice(0, 400);
 		assert !c.includes(GUARD), `the guard of a header-stable checked loop is still emitted: ${body}`;
-		assert c.includes("msSpanAccess(dollarspan_") && !c.includes("msSpanAccessUnchecked("), `the checked loop does not index a span, or lost a bound check: ${body}`;
+		assert c.includes("msSpanAccess(dollarspan_"), `the checked loop does not index a span: ${body}`;
+		assert !c.includes("msSpanAccessUnchecked(") || c.includes("msBlockRoomSpan("), `the checked loop drops a bound check outside a block that checked the room: ${body}`;
 	}
 }
 

@@ -62,7 +62,8 @@ test "presized push: a checked for-of that pushes under a test writes its kept e
 	const c = builtC("forofifchecked", "const out: int32[] = []; for (const x of a) { if (x > 1) out.push(x); } return out;", false);
 	assert !c.startsWith("error:"), c.slice(0, 400);
 	assert presizedForOverwrite(c), "expected the presize and the cut";
-	assert c.includes("msSpanAccess(dollarspan_") && !c.includes("msSpanAccessUnchecked("), "the checked presized loop does not store through a span, or lost its bound check";
+	assert c.includes("msSpanAccess(dollarspan_"), "the checked presized loop does not store through a span";
+	assert !c.includes("msSpanAccessUnchecked(") || c.includes("msBlockRoomSpan("), "the checked presized loop drops a bound check outside a block that checked the room";
 }
 
 test "presized push: a test of the counter that wraps the whole step joins the fast loop's condition" {

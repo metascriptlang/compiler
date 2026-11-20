@@ -35,3 +35,33 @@ test "E2E C: a store loop that reads the array it writes, stores off its index, 
 		assert !c.contains("msBlockSameData("), body;
 	}
 }
+
+const CURSOR = "let n: int32 = 0; for (let i = 0; i < a.length; i++) { const x = a[i]; ";
+
+test "E2E C: a checked store at a cursor under a test runs in blocks that check the array's room once" {
+	const bodies: string[] = [
+		"return a.filter((x) => x % 3 != 0);",
+		"const out: int32[] = []; for (const x of a) { if (x % 3 != 0) out.push(x); } return out;",
+		CURSOR + "if (x > k) { b[n] = x * 2; n += 1; } } return b;",
+	];
+	for (const body of bodies) {
+		const c = built("cursor", body);
+		assert !c.startsWith("error:"), c.slice(0, 400);
+		assert c.contains("msBlockRoomSpan(") && c.contains("msBlockSameData("), body;
+	}
+}
+
+test "E2E C: a cursor read by its own test or store, or a store that reads the array it fills, keeps the checked loop alone" {
+	const bodies: string[] = [
+		CURSOR + "if (x > n) { b[n] = x; n += 1; } } return b;",
+		CURSOR + "if (x > k) { b[n] = x + n; n += 1; } } return b;",
+		CURSOR + "if (x > k) { b[n] = b[0] + x; n += 1; } } return b;",
+		CURSOR + "if (x > k) { b[n] = x; n += 1; } if (n > 2) b[0] = x; } return b;",
+		CURSOR + "if (x % k != 0) { b[n] = x; n += 1; } } return b;",
+	];
+	for (const body of bodies) {
+		const c = built("cursorchecked", body);
+		assert !c.startsWith("error:"), c.slice(0, 400);
+		assert !c.contains("msBlockRoomSpan("), body;
+	}
+}
