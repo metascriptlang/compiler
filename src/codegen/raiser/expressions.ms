@@ -2544,12 +2544,6 @@ function compileCallExprBody(s: RaiserCompState, node: Node): int32 {
 	if (isArrayPush(node)) {
 		return compileArrayPushCall(s, node);
 	}
-	if (isLoweredArrayPush(d.callee)) {
-		const pushArgs = hostValues(d.arguments);
-		const arrReg = compileExpr(s, pushArgs[0]);
-		emitInst(s, raiserABC(RaiserOpcode.ArrayPush, arrReg, compileExpr(s, pushArgs[1]), 0));
-		return arrReg;
-	}
 
 	// arr.setLength(n) — arrays only; strings fall through (their setLength
 	// is a C-backend in-place mutation with no comptime meaning).
@@ -3602,10 +3596,6 @@ function compileArrayKernelCall(s: RaiserCompState, node: Node): int32 {
 	return arrReg;
 }
 
-function isLoweredArrayPush(callee: Node): boolean {
-	return callee.kind == NodeKind.Identifier && callee.resolvedSym != null && callee.resolvedSym.nativeName == "msGenericArrayPush";
-}
-
 // A lowering that turns a value into text writes `.toString()` with no symbol; a checked call
 // carries the one it resolved to, and only the universal builtin is the text of the receiver.
 function isToStringCall(call: Node): boolean {
@@ -3625,7 +3615,7 @@ export function isStrIndexReadCall(node: Node): boolean {
 
 function isInterceptedCall(s: RaiserCompState, node: Node): boolean {
 	const d = node.data as CallExprData;
-	return isArrayPush(node) || isLoweredArrayPush(d.callee)
+	return isArrayPush(node)
 		|| (isArraySetLengthCall(node) && d.arguments.length == 1)
 		|| isArrayKernelCall(node)
 		|| (isToStringCall(node) && d.arguments.length == 0)
