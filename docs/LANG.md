@@ -2061,9 +2061,24 @@ An object value that is no member of a union but a structural subtype of one (th
 or an object type with more fields) is stored as that member, the one with the most fields when several
 take it and the first declared among equals, so `"b" in v` answers as it does in TypeScript.
 
+A fresh object literal against an undiscriminated union of object types must be one member whole, because
+a union value is stored as one member. A key no member declares is the error TypeScript reports
+(`'c' does not exist in type '{ a: number; } | { a: number; b: string; }'`); keys that only different
+members declare (`{ a: 1, b: "s" }` into `{ a: number } | { b: string }`) are refused too, where TypeScript
+keeps both on the one object. A literal with a spread or a computed key, and the empty literal (`{} as U`), are not checked this way.
+
+An instance of a generic object type reaches `Readonly` of an instance with wider arguments as the same
+object, as the object types written out do: `Box<"a">` into `Readonly<Box<"a" | "b">>`, a nested
+`Box<Box<"a">>`, a `Box<Puppy>` read as `Readonly<Box<Dog>>`. Into the writable `Box<"a" | "b">` it is
+refused (TypeScript accepts it), and an instance of a generic class stays invariant in its arguments.
+
 Wider than TypeScript, each measured: a class or value-struct target, `Record` and an array keep `T` (an
 array literal against `Kind[]` is `Kind[]`; `Record<string, number>` is a `Map`, so `m.a` is refused); an
-optional member the literal leaves out stays readable as `undefined`.
+optional member the literal leaves out stays readable as `undefined`, because the value keeps `T`'s
+fields and order. Kept that way after measuring what the TypeScript result would need (a candidate of main
+`f4731dc`, rtx, 2026-11-20): the narrower array `("a" | "b")[]` reaches no `Kind[]` slot, since arrays are
+invariant in their element; an integer literal under `number` would be the literal `2` in a second
+representation beside the `int32` one, and the two compare by name.
 
 `{ … } as const` takes the contextual type of the assertion, as TypeScript does, so `as const satisfies T`
 and `const r: Readonly<T> = { … } as const` check the literal against `T`. Every literal member keeps its
@@ -2102,8 +2117,20 @@ candidate: `x satisfies T` inside a generic function, `[1.5, 2.5] satisfies Arra
 `Map<string, number>`, and `satisfies U | null`. A generic class target is a class target (C and JS, a
 candidate of `c0faa56` on m1m): `new Cell(1.5, "box") satisfies Cell<number>` agrees with tsc, and an object
 literal against `Cell<number>` keeps `Cell<number>`, so `const g: "bag" = d.tag` is refused (`Type '"bag" |
-"box"' is not assignable to type '"bag"'`) where tsc accepts it. Not probed: a generic target inside an async
-generator.
+"box"' is not assignable to type '"bag"'`) where tsc accepts it. A generic target inside an async generator
+has no consumer to measure: `for await (const x of each(1.5))` is `Parse: Expected '(' after 'for'`.
+
+The union check and generic instances under `Readonly` measured with a candidate of tree `add77c38942a`
+(rtx, 2026-11-20), each accepted program also accepted by tsc 5.9.2 and printing the same lines under node:
+`const v: P | Q = { a: 1, b: "s", c: true }` is the one error above on C and JS, as an initializer, an
+argument and under `P | Q | null` (before: clang `assigning to 'V…' from incompatible type` on C, `true`
+printed on JS); corpus `genericObjectAliasIsStructural` ends `a a 1`, `a b`, `rex 1` on C, danger, JS, ESM,
+the Raiser and SAN (before: `Argument type mismatch … got Box<"a">, expected Readonly<Box<"a" | "b">>`);
+a generic union `Res<"a">` into `Readonly<Res<"a" | "b">>` prints `a` on C and JS. Refusals are
+`handoff/unionContextual.ms` and `handoff/writableViewInvariant.ms`. `[ … ] as const` stays refused, with
+what a readonly tuple would still lack measured on main `f4731dc`: a tuple has no `length`, no `for … of`
+and no `includes`, `(typeof t)[number]` is not a type query, and a `Readonly<[number, string]>` local
+takes `t[0] = 2`.
 
 ## MetaScript-Specific Syntax
 
