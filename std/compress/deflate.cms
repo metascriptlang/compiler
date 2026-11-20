@@ -2,14 +2,10 @@
 //
 // Import directly as `std/compress/deflate` to leave zip out. Both miniz halves
 // compile: miniz.c names each, and lld-link refuses an unresolved name in dropped code.
-//
-// Wraps runtime/compress/deflate.c which drives miniz's low-level
-// tdefl_compress state machine. Exposes one-shot helpers and a streaming
-// handle-based API for large inputs.
 
 @passC("-Iruntime/compress");
-@include("runtime/compress/deflate.h");
-@compile("runtime/compress/deflate.c");
+@include("vendor/miniz/miniz.h");
+@include("runtime/compress/crc32.h");
 @compile("vendor/miniz/miniz.c");
 @compile("vendor/miniz/miniz_tdef.c");
 @compile("vendor/miniz/miniz_tinfl.c");
@@ -17,121 +13,272 @@
 import { adoptBuffer } from "std/core/buffer/bytes";
 import { Buffer } from "std/core/buffer";
 import { ByteInput } from "std/core/buffer/bytes";
-import { CompressError, CompressErrorKind, CompressFormat, compressError } from "./errors";
+import {
+	CompressError,
+	CompressErrorKind,
+	CompressFormat,
+	compressError,
+} from "./errors";
+import { growUninit, keep } from "./outputQueue";
 
-// Re-export for convenience so callers don't need a separate `./errors` import.
 export { CompressFormat, CompressError, CompressErrorKind } from "./errors";
 
-// ===== Extern bindings =====
+extern type CSize: uint64 from "size_t";
+extern struct Compressor from "tdefl_compressor";
+extern function compressorFlags(
+	level: int32,
+	windowBits: int32,
+	strategy: int32,
+): uint32 from "tdefl_create_comp_flags_from_zip_params";
+extern function compressorInit(
+	state: Ptr<Compressor>,
+	put: Ptr<void> | null,
+	user: Ptr<void> | null,
+	flags: int32,
+): int32 from "tdefl_init";
+extern function compressSome(
+	state: Ptr<Compressor>,
+	input: Readonly<Ptr<uint8>> | null,
+	ref inputSize: CSize,
+	output: Ptr<uint8>,
+	ref outputSize: CSize,
+	flush: int32,
+): int32 from "tdefl_compress";
+extern function crc32Update(
+	crc: uint32,
+	bytes: Readonly<Span<uint8>>,
+): uint32 from "msCrc32Update";
 
-extern function msDeflateNew(format: int32, level: int32): int64;
-extern function msDeflateFeed(handle: int64, chunk: Readonly<Span<uint8>>, isLast: int32): int32;
-extern function msDeflateDrain(handle: int64, maxBytes: int32): Vec<uint8>;
-extern function msDeflateFree(handle: int64): void;
-extern function msDeflateOneShot(data: Readonly<Span<uint8>>, format: int32, level: int32): Vec<uint8>;
+const STAGING_SIZE: int32 = 32768;
 
-function feedBytes(handle: int64, chunk: Readonly<Span<uint8>>, isLast: int32): int32 {
-	return msDeflateFeed(handle, chunk, isLast);
+const RAW_WINDOW_BITS: int32 = -15;
+const WRITE_ZLIB_HEADER: uint32 = 0x01000;
+const COMPRESS_DONE: int32 = 1;
+const NO_FLUSH: int32 = 0;
+const FINISH: int32 = 4;
+
+// magic, CM = 8 (deflate), FLG = 0, MTIME = 0, XFL = 0, OS = 3 (Unix)
+const GZIP_HEADER: Readonly<uint8[]> = [
+	0x1F,
+	0x8B,
+	0x08,
+	0x00,
+	0x00,
+	0x00,
+	0x00,
+	0x00,
+	0x00,
+	0x03,
+];
+
+// Stream encoder state. Feed chunks with deflateFeed, receive compressed
+// output, terminate with deflateFinish.
+export class DeflateStream {
+	finished: boolean = false;
+	private format: CompressFormat;
+	private compressor: Vec<uint8>;
+	private staging: uint8[32768];
+	private queue: Vec<uint8> = [];
+	private crc: uint32 = 0;
+	private inputSize: uint64 = 0;
+	private done: boolean = false;
+	private failed: boolean = false;
+
+	constructor(format: CompressFormat, level: int32) {
+		this.format = format;
+		this.compressor = [];
+		this.compressor.growUninit(sizeof Compressor);
+		const bounded = level < 0 ? 6 : level > 10 ? 10 : level;
+		const raw = compressorFlags(bounded, RAW_WINDOW_BITS, 0);
+		const flags = format == CompressFormat.Zlib ? raw | WRITE_ZLIB_HEADER : raw;
+		if (
+			compressorInit(this.state(), null, null, flags as int32) != 0
+		) this.failed = true;
+		if (
+			format == CompressFormat.Gzip && !this.queue.keep(GZIP_HEADER)
+		) this.failed = true;
+	}
+
+	private state(): Ptr<Compressor> {
+		return ((this.compressor as Span<uint8>) as Ptr<uint8>) as Ptr<Compressor>;
+	}
+
+	feed(input: Readonly<Span<uint8>>, last: boolean): boolean {
+		if (this.failed) return false;
+		if (this.done) return true;
+		if (this.format == CompressFormat.Gzip && input.length > 0) {
+			this.crc = crc32Update(this.crc, input);
+			this.inputSize += input.length as uint64;
+		}
+		const staging = (this.staging as Span<uint8>) as Ptr<uint8>;
+		let at: int64 = 0;
+		while (true) {
+			let inputSize: CSize = (input.length as int64 - at) as uint64;
+			let outputSize: CSize = STAGING_SIZE as uint64;
+			const rest = input[at .. input.length];
+			const status = compressSome(
+				this.state(),
+				rest.length > 0 ? rest as Readonly<Ptr<uint8>> : null,
+				inputSize,
+				staging,
+				outputSize,
+				last ? FINISH : NO_FLUSH,
+			);
+			at += inputSize as int64;
+			const made = outputSize as int32;
+			if (made > 0 && !this.queue.keep(this.staging[0 .. made])) {
+				this.failed = true;
+				return false;
+			}
+			if (status == COMPRESS_DONE) {
+				this.done = true;
+				break;
+			}
+			if (status < 0) {
+				this.failed = true;
+				return false;
+			}
+			if (!last && at >= input.length && made == 0) break;
+		}
+		// ISIZE is the input size mod 2^32 (RFC 1952): an input past 4 GiB round-trips with a reduced ISIZE.
+		if (this.done && this.format == CompressFormat.Gzip) {
+			const size = (this.inputSize & 0xFFFFFFFF) as uint32;
+			let trailer: uint8[8] = [];
+			for (let i = 0; i < 4; i++) {
+				trailer[i] = ((this.crc >> ((8 * i) as uint32)) & 0xFF) as uint8;
+				trailer[4 + i] = ((size >> ((8 * i) as uint32)) & 0xFF) as uint8;
+			}
+			if (!this.queue.keep(trailer)) {
+				this.failed = true;
+				return false;
+			}
+		}
+		return true;
+	}
+
+	drain(): Buffer {
+		const bytes = move this.queue;
+		this.queue = [];
+		return adoptBuffer(bytes);
+	}
 }
 
-function oneShot(data: Readonly<Span<uint8>>, format: int32, level: int32): Buffer {
-	return adoptBuffer(msDeflateOneShot(data, format, level));
+function oneShot(
+	data: Readonly<Span<uint8>>,
+	format: CompressFormat,
+	level: int32,
+	failed: string,
+): Result<Buffer, CompressError> {
+	const stream = new DeflateStream(format, level);
+	if (!stream.feed(data, true)) return Result.err(
+		compressError(CompressErrorKind.CompressionFailed, failed),
+	);
+	const bytes = stream.drain();
+	if (bytes.length == 0) return Result.err(
+		compressError(CompressErrorKind.CompressionFailed, failed),
+	);
+	return Result.ok(bytes);
 }
 
 // ===== Streaming API =====
 
-// Stream encoder state. Feed chunks with deflateFeed, receive compressed
-// output, terminate with deflateFinish.
-export interface DeflateStream {
-	handle: int64;
-	finished: boolean;
-}
-
 // Create a streaming deflate context.
 //   format: gzip / zlib / raw deflate (default: gzip)
 //   level:  0-10 (0 = none, 1 = fastest, 6 = default, 9 = best, 10 = uber)
-export function createDeflate(format: CompressFormat = CompressFormat.Gzip, level: int32 = 6): DeflateStream {
-	return { handle: msDeflateNew(format as int32, level), finished: false };
+export function createDeflate(
+	format: CompressFormat = CompressFormat.Gzip,
+	level: int32 = 6,
+): DeflateStream {
+	return new DeflateStream(format, level);
 }
 
 // Feed a chunk of uncompressed input. Returns any compressed bytes produced
 // so far (may be empty while the compressor buffers input internally).
-export function deflateFeed<D extends ByteInput>(s: DeflateStream, chunk: D): Result<Buffer, CompressError> {
+export function deflateFeed<D extends ByteInput>(
+	s: DeflateStream,
+	chunk: D,
+): Result<Buffer, CompressError> {
 	return deflateFeedSpan(s, typeof chunk == "string" ? chunk.asBytes() : chunk);
 }
 
-function deflateFeedSpan(s: DeflateStream, chunk: Readonly<Span<uint8>>): Result<Buffer, CompressError> {
-	if (s.handle == 0) {
-		return Result.err(compressError(CompressErrorKind.OutOfMemory, "deflate context allocation failed"));
-	}
+function deflateFeedSpan(
+	s: DeflateStream,
+	chunk: Readonly<Span<uint8>>,
+): Result<Buffer, CompressError> {
 	if (s.finished) {
-		return Result.err(compressError(CompressErrorKind.InvalidInput, "feed after finish"));
+		return Result.err(
+			compressError(CompressErrorKind.InvalidInput, "feed after finish"),
+		);
 	}
-	const st = feedBytes(s.handle, chunk, 0);
-	if (st < 0) {
-		return Result.err(compressError(CompressErrorKind.CompressionFailed, "compression failed"));
+	if (!s.feed(chunk, false)) {
+		return Result.err(
+			compressError(CompressErrorKind.CompressionFailed, "compression failed"),
+		);
 	}
-	return Result.ok(adoptBuffer(msDeflateDrain(s.handle, 0)));
+	return Result.ok(s.drain());
 }
 
-// Signal end of input, flush the compressor, drain the remaining output,
-// and release the context. For gzip, appends the CRC32 + ISIZE trailer.
+// Signal end of input, flush the compressor and drain the remaining output.
+// For gzip, appends the CRC32 + ISIZE trailer.
 export function deflateFinish(s: DeflateStream): Result<Buffer, CompressError> {
-	if (s.handle == 0) {
-		return Result.err(compressError(CompressErrorKind.OutOfMemory, "deflate context allocation failed"));
-	}
-	if (s.finished) return Result.ok(Buffer.alloc(0));
 	s.finished = true;
-	const st = msDeflateFeed(s.handle, "".asBytes(), 1);
-	if (st < 0) {
-		msDeflateFree(s.handle);
-		s.handle = 0;
-		return Result.err(compressError(CompressErrorKind.CompressionFailed, "flush failed"));
+	if (!s.feed("".asBytes(), true)) {
+		return Result.err(
+			compressError(CompressErrorKind.CompressionFailed, "flush failed"),
+		);
 	}
-	const tail = adoptBuffer(msDeflateDrain(s.handle, 0));
-	msDeflateFree(s.handle);
-	s.handle = 0;
-	return Result.ok(tail);
+	return Result.ok(s.drain());
 }
 
 // ===== One-shot helpers =====
 
 // Compress to a complete gzip blob (RFC 1952).
-export function gzip<D extends ByteInput>(data: D, level: int32 = 6): Result<Buffer, CompressError> {
+export function gzip<D extends ByteInput>(
+	data: D,
+	level: int32 = 6,
+): Result<Buffer, CompressError> {
 	return gzipSpan(typeof data == "string" ? data.asBytes() : data, level);
 }
 
-function gzipSpan(data: Readonly<Span<uint8>>, level: int32): Result<Buffer, CompressError> {
-	const out = oneShot(data, CompressFormat.Gzip as int32, level);
-	if (out.length == 0) {
-		return Result.err(compressError(CompressErrorKind.CompressionFailed, "gzip compression failed"));
-	}
-	return Result.ok(out);
+function gzipSpan(
+	data: Readonly<Span<uint8>>,
+	level: int32,
+): Result<Buffer, CompressError> {
+	return oneShot(data, CompressFormat.Gzip, level, "gzip compression failed");
 }
 
 // Compress to a zlib-wrapped DEFLATE blob (RFC 1950).
-export function deflate<D extends ByteInput>(data: D, level: int32 = 6): Result<Buffer, CompressError> {
+export function deflate<D extends ByteInput>(
+	data: D,
+	level: int32 = 6,
+): Result<Buffer, CompressError> {
 	return deflateSpan(typeof data == "string" ? data.asBytes() : data, level);
 }
 
-function deflateSpan(data: Readonly<Span<uint8>>, level: int32): Result<Buffer, CompressError> {
-	const out = oneShot(data, CompressFormat.Zlib as int32, level);
-	if (out.length == 0) {
-		return Result.err(compressError(CompressErrorKind.CompressionFailed, "zlib compression failed"));
-	}
-	return Result.ok(out);
+function deflateSpan(
+	data: Readonly<Span<uint8>>,
+	level: int32,
+): Result<Buffer, CompressError> {
+	return oneShot(data, CompressFormat.Zlib, level, "zlib compression failed");
 }
 
 // Compress to a raw DEFLATE stream (RFC 1951). Empty input is allowed and
 // produces a 2-byte end-of-stream marker.
-export function deflateRaw<D extends ByteInput>(data: D, level: int32 = 6): Result<Buffer, CompressError> {
+export function deflateRaw<D extends ByteInput>(
+	data: D,
+	level: int32 = 6,
+): Result<Buffer, CompressError> {
 	return deflateRawSpan(typeof data == "string" ? data.asBytes() : data, level);
 }
 
-function deflateRawSpan(data: Readonly<Span<uint8>>, level: int32): Result<Buffer, CompressError> {
-	const out = oneShot(data, CompressFormat.Deflate as int32, level);
-	if (out.length == 0) {
-		return Result.err(compressError(CompressErrorKind.CompressionFailed, "deflate compression failed"));
-	}
-	return Result.ok(out);
+function deflateRawSpan(
+	data: Readonly<Span<uint8>>,
+	level: int32,
+): Result<Buffer, CompressError> {
+	return oneShot(
+		data,
+		CompressFormat.Deflate,
+		level,
+		"deflate compression failed",
+	);
 }

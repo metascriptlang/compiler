@@ -4,7 +4,7 @@
 // in any miniz source — each submodule (inflate.cms / deflate.cms / zip.cms)
 // owns its own vendor imports so tree-shaking stays per-feature.
 
-// Format selector — values mirrored in runtime/compress/deflate.h.
+// Format selector.
 export enum CompressFormat {
 	Gzip,     // = 0 — RFC 1952 gzip container (magic 1F 8B)
 	Zlib,     // = 1 — RFC 1950 zlib container
