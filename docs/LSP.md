@@ -88,7 +88,7 @@ MetaScript follows standard reference patterns where the compiler is the primary
 ### Phase 7: Advanced IDE Experience (Parity with `typescript-go`)
 *   **Goal**: Reach professional ergonomics and refactoring maturity.
 *   **Tasks**:
-    - ~~[x] **Global Auto-Imports**: `textDocument/completion` offers exports of modules the session has loaded and the prelude's exports as items carrying the import as `additionalTextEdits`, also resolved through `completionItem/resolve` (measured: a prefix of an export of another open file answers `uniqueHelperZz`, detail `() => int32 (from ./dep)`, edit inserting `import { uniqueHelperZz } from "./dep";`). Not measured: a `textDocument/codeAction` import fix.~~
+    - ~~[x] **Global Auto-Imports**: `textDocument/completion` offers the exports of the project's sources (collected, not type-checked) and the prelude's, each item carrying only its name, kind and its module as `labelDetails.description`; `completionItem/resolve` adds the type as detail and the import as `additionalTextEdits`, computed against the file as it is then, as typescript-go resolves an auto-import. Documentation of every item also waits for resolve. Measured 2026-11-21 through `msc lsp` on neon's `todoList.ms` (m1m): 960 items in 12-18 ms; resolving the auto-import `TypeKind` answers detail `TypeKind (from std/meta)` and one import edit in 4.6 ms the first time, 0.2-0.3 ms after. Not measured: a `textDocument/codeAction` import fix.~~
     - [ ] **Smart Code Actions (Refactoring)**: "Implement Interface" stubs, "Exhaustiveness Fix" for enums, and "Extract to Variable/Function".
     - [ ] **Semantic Search**: `workspace/symbol` support searching all symbols in the project using the Trans-Am index.
 
