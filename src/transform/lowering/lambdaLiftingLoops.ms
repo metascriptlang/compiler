@@ -11,7 +11,7 @@ import { hasFlag, SymbolFlag } from "../../checker/symbol";
 import { iterationBodyOf, collectIterationDecls } from "./lambdaLiftingDetect";
 import {
 	UP_FIELD, freshEnvVarSym, envVarRef, envVarDeref, PendingEnvRewrite, LoopEnv, LiftState, typeToEnvStr,
-	makeEnvStruct, envHasField, chainIndexOf, isRoutineSym, routineInfoOf,
+	makeEnvStruct, envHasField, chainIndexOf, isRoutineSym, routineInfoOf, capturedFieldType,
 } from "./lambdaLiftingEnv";
 
 function collectClosureReads(n: Node | null, inClosure: boolean, syms: SymSet, out: SymSet): void {
@@ -230,7 +230,7 @@ export function openLoopEnv(body: Node, state: LiftState, loc: SourceLocation): 
 		const t = d.nodeType != null ? d.nodeType : resolveSimpleTypeStr(vd.declType);
 		fieldSyms.push(d.resolvedSym!);
 		fieldTypes.push(vd.declType != "" ? vd.declType : typeToEnvStr(t));
-		resolved.push(t);
+		resolved.push(capturedFieldType(state, d.resolvedSym!, t));
 	}
 	const envDecl = makeEnvStruct(state, envName, fieldSyms, fieldTypes, resolved, loc);
 	state.envStructs.push(envDecl);

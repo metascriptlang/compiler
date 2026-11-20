@@ -104,6 +104,7 @@ export interface LiftState {
 	sharedEnvCapturedIdents: Node[];    // captured ident nodes from detection pre-pass
 	sharedEnvChainNames: string[];      // enclosing shared-env names, immediate-parent first ($up walk)
 	sharedEnvChainTypes: Type[];        // parallel: enclosing shared-env struct types
+	sharedEnvLent: HashSet<Symbol>;     // captured locals and params the frame's env and its loop envs hold as views
 	loopEnvs: LoopEnv[];                // per-iteration envs open in the current frame, innermost last
 	// Pass 1 result: pre-computed per-FunctionDecl captures (consumed by lift's
 	// FunctionDecl path instead of running detection inline).
@@ -218,6 +219,7 @@ export function createLiftState(ctx: TransformContext): LiftState {
 		sharedEnvCapturedIdents: [],
 		sharedEnvChainNames: [],
 		sharedEnvChainTypes: [],
+		sharedEnvLent: new HashSet<Symbol>(),
 		loopEnvs: [],
 		detection: createDetectionState(),
 		pendingRoutine: null,
@@ -240,6 +242,10 @@ export function liftWrites(ctx: TransformContext): WriteEffects {
 		rcOf: (t: Type | null): RcInfo => classifyType(t, ctx, false),
 		aliasMemo: new HashMap<Type, HashMap<Type, int32>>(),
 	};
+}
+
+export function capturedFieldType(state: LiftState, sym: Symbol, held: Type): Type {
+	return state.sharedEnvLent.has(sym) && heldUncounted(state, held) ? createCursor(held) : held;
 }
 
 function heldUncounted(state: LiftState, t: Type | null): boolean {
@@ -789,6 +795,7 @@ export function setupSharedEnv(state: LiftState, body: Node, allCaptures: SymSet
 	state.sharedEnvName = freshSharedEnvName(state);
 	state.sharedEnvVarSym = freshEnvVarSym(state.ctx, `_env_${state.currentFnName}_`, null);
 	state.sharedEnvCapturedSyms = allCaptures;
+	state.sharedEnvLent = lent.lent;
 	state.sharedEnvCapturedIdents = allCapturedIdents;
 	const parentChainNames: string[] = [];
 	const parentChainTypes: Type[] = [];
@@ -830,7 +837,7 @@ export function setupSharedEnv(state: LiftState, body: Node, allCaptures: SymSet
 			const fallback = lookupVarResolvedType(state, sym);
 			held = fallback != null ? fallback : resolveSimpleTypeStr(lookupVarType(state, sym));
 		}
-		envResolvedTypes.push(lent.lent.has(sym) && heldUncounted(state, held) ? createCursor(held) : held);
+		envResolvedTypes.push(capturedFieldType(state, sym, held));
 	}
 	const envDecl = makeEnvStruct(state, state.sharedEnvName, envFieldSyms, envFieldTypes, envResolvedTypes, loc);
 	if (envDecl.nodeType != null) { state.sharedEnvStructType = envDecl.nodeType; }

@@ -987,6 +987,7 @@ interface SharedEnvSnapshot {
 	capturedIdents: Node[];
 	chainNames: string[];
 	chainTypes: Type[];
+	lent: HashSet<Symbol>;
 	loopEnvs: LoopEnv[];
 }
 
@@ -1000,6 +1001,7 @@ function currentSharedEnv(state: LiftState): SharedEnvSnapshot {
 		capturedIdents: state.sharedEnvCapturedIdents,
 		chainNames: state.sharedEnvChainNames,
 		chainTypes: state.sharedEnvChainTypes,
+		lent: state.sharedEnvLent,
 		loopEnvs: state.loopEnvs,
 	};
 }
@@ -1007,6 +1009,7 @@ function currentSharedEnv(state: LiftState): SharedEnvSnapshot {
 function saveSharedEnv(state: LiftState): SharedEnvSnapshot {
 	const snap = currentSharedEnv(state);
 	state.sharedEnvActive = false;
+	state.sharedEnvLent = new HashSet<Symbol>();
 	state.loopEnvs = [];
 	return snap;
 }
@@ -1020,6 +1023,7 @@ function restoreSharedEnv(state: LiftState, snap: SharedEnvSnapshot): void {
 	state.sharedEnvCapturedIdents = snap.capturedIdents;
 	state.sharedEnvChainNames = snap.chainNames;
 	state.sharedEnvChainTypes = snap.chainTypes;
+	state.sharedEnvLent = snap.lent;
 	state.loopEnvs = snap.loopEnvs;
 }
 
