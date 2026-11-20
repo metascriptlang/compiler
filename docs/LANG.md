@@ -3748,8 +3748,11 @@ all-JS program. The JS side keeps the object alive until wasm-placed code drops 
 reference. Reaching into the object from wasm is refused for now, the message naming the fix: a
 member (`'href' is a member of 'URL', a JS object that wasm-placed code holds, and wasm reaches a JS
 object only by passing it to a JS function: declare an extern function for JS that takes the URL
-and reads or calls 'href'`), a cast to or from it and an `instanceof` test. It is not yet a
-parameter or a result of an exported `@wasm` function or of a callback.
+and reads or calls 'href'`), a cast to or from it and an `instanceof` test. It is also a parameter
+or a result of an exported `@wasm` function, its `Promise` result and its callbacks, nullable too,
+and crosses as the object itself: JS gets back the object it passed. A `ref` or `out` of it is
+refused (`drop 'ref' and return the object`), and so is a struct field of it at the boundary
+(`pass it as a separate parameter`).
 
 **Refused at compile time, with the reason and the fix in the message:**
 
