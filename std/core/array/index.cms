@@ -22,7 +22,7 @@ export class Array<T> {
 }
 
 export { toString } from "./shared";
-import { holdsArray } from "std/typetraits";
+import { holdsArray, isPlainData } from "std/typetraits";
 import { spliceStart, spliceCount } from "./shared";
 import { utf8String } from "../string/bytes";
 
@@ -269,6 +269,17 @@ extern function rotate<T>(this arr: T[], lo: int64, mid: int64, hi: int64): void
 extern function swap<T>(this arr: T[], i: int64, j: int64): void from "&msGenericArraySwap";
 extern function swapWith<T>(this arr: T[], i: int64, other: T[], j: int64): void from "&msGenericArraySwapWith";
 extern function growEmpty<T>(this arr: T[], n: int64): void from "&msGenericArraySetLen";
+extern function growUninit<T>(this arr: T[], n: int64): void from "&msGenericArraySetLenUninit";
+
+/** Grows an empty result its caller writes slot by slot before anyone reads it; plain data skips the zero fill. */
+@inline
+function growForWrites<T>(this arr: T[], n: int64): void {
+	when (isPlainData<T>()) {
+		arr.growUninit(n);
+	} else {
+		arr.growEmpty(n);
+	}
+}
 
 /** Removes deleteCount elements starting at index start; a negative start counts from the end. */
 export function splice<T>(this arr: T[], start: number, deleteCount: number): void {
@@ -360,7 +371,7 @@ export function sort<T>(this arr: T[], cmp: (a: T, b: T) => number): Borrow<T[]>
 export function map<T, U>(this arr: Vec<T>, fn: (x: T, i: number) => U): U[] {
 	const n = arr.length;
 	const out: U[] = [];
-	out.growEmpty(n as int64);
+	out.growForWrites(n as int64);
 	let i = 0;
 	while (i < n && i < arr.length) {
 		const x = arr[i];
@@ -413,7 +424,7 @@ export function slice<T>(this arr: Vec<T>, start: number = 0, end: number = 9007
 	if (lo >= hi) return out;
 	const count = (hi - lo) as int64;
 	const from = lo as int64;
-	out.growEmpty(count);
+	out.growForWrites(count);
 	let k: int64 = 0;
 	while (k < count) {
 		out[k] = arr[from + k];
