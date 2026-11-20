@@ -110,3 +110,42 @@ test "writableViewInvariant: a fresh literal array takes the span's element type
 	assert strictErrorCount(prelude + "const only: \"vertex\"[] = [\"vertex\"];\nconst ro: Readonly<Step[]> = only;\nconsole.log(count(only), ro.length);") == 0;
 	assert hasError(prelude + "const only: \"vertex\"[] = [\"vertex\"];\nfill(only);", "Argument type mismatch in 'fill'");
 }
+
+test "writableViewInvariant: an instance of a generic object type reaches Readonly of an instance with wider arguments, never the writable one" {
+	const BOX = "type Box<T> = { value: T; n: number };\n";
+	assert strictErrorCount(BOX +
+		"function rd(b: Readonly<Box<\"a\" | \"b\">>): string { return b.value; }\n" +
+		"const b: Box<\"a\"> = { value: \"a\", n: 1 };\n" +
+		"const r: Readonly<Box<\"a\" | \"b\">> = b;\n" +
+		"console.log(rd(b), r.value);") == 0;
+	assert strictErrorCount(BOX +
+		"function rd(b: Readonly<Box<Box<\"a\" | \"b\">>>): string { return b.value.value; }\n" +
+		"const inner: Box<\"a\"> = { value: \"a\", n: 1 };\n" +
+		"const outer: Box<Box<\"a\">> = { value: inner, n: 2 };\n" +
+		"console.log(rd(outer));") == 0;
+	assert strictErrorCount(BOX +
+		"class Dog { name: string = \"rex\"; }\nclass Puppy extends Dog { age: number = 1; }\n" +
+		"function nameOf(b: Readonly<Box<Dog>>): string { return b.value.name; }\n" +
+		"const pb: Box<Puppy> = { value: new Puppy(), n: 1 };\n" +
+		"console.log(nameOf(pb));") == 0;
+	assert strictErrorCount(BOX +
+		"function wr(b: Box<\"a\" | \"b\">): void { b.value = \"b\"; }\n" +
+		"const b: Box<\"a\"> = { value: \"a\", n: 1 };\n" +
+		"wr(b);") == 1;
+	assert strictErrorCount(BOX +
+		"function rd(b: Readonly<Box<\"a\">>): string { return b.value; }\n" +
+		"const b: Box<\"a\" | \"b\"> = { value: \"a\", n: 1 };\n" +
+		"rd(b);") == 1;
+	assert strictErrorCount(BOX +
+		"function rd(b: Readonly<Box<number>>): number { return b.value; }\n" +
+		"const b: Box<int32> = { value: 1, n: 1 };\n" +
+		"rd(b);") == 1;
+}
+
+test "writableViewInvariant: an instance of a generic class stays invariant in its arguments under Readonly" {
+	assert strictErrorCount(
+		"class Cell<T> { value: T; constructor(value: T) { this.value = value; } has(x: T): boolean { return this.value == x; } }\n" +
+		"function rd(c: Readonly<Cell<\"a\" | \"b\">>): string { return c.value; }\n" +
+		"const c = new Cell<\"a\">(\"a\");\n" +
+		"rd(c);") == 1;
+}
