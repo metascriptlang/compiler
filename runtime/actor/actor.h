@@ -583,6 +583,7 @@ extern _Atomic(int) msActorsRetirePending;
 extern void msActorWakeEventLoop(void);  /* dispatch.c */
 extern void msEnsureWakePipe(void);      /* dispatch.c — init wake pipe early for actor sends */
 extern void msPoolWakeWorker(int schedulerID);  /* pool.c — targeted, no spurious wakeups */
+extern void msPoolWakeThief(int ownerSchedulerID);  /* pool.c — one idle worker other than the owner */
 extern void msSetActorIdleCap(int ms);  /* dispatch.c — caps event loop sleep for idle timeouts */
 
 /* Forward declarations */
@@ -1993,6 +1994,12 @@ static inline void msActorRegister(msActor* a) {
     msHazardClear(a);
 }
 
+/* A run queue that still holds an actor after a pop has work for another thread: wake one
+ * idle worker to steal it, so actors queued on one scheduler run side by side (ULTRALOCK A9). */
+static inline void msActorWakeThiefIfQueued(msSchedActors* sched, int owner) {
+    if (atomic_load_explicit(&sched->runHead, memory_order_relaxed) != NULL) msPoolWakeThief(owner);
+}
+
 /*
  * Poll actors on THIS scheduler thread only.
  * Called from: main thread (via msRunOnce hook) and pool workers (after spawn tasks).
@@ -2007,6 +2014,7 @@ static inline bool msActorPollLocal(void) {
     msSchedActors* sched = &msSchedulers[id];
     msActor* a;
     while ((a = msSchedRunPop(sched)) != NULL) {
+        msActorWakeThiefIfQueued(sched, id);
         int n = msActorProcess(a, MS_ACTOR_BATCH);
         if (n > 0) didWork = true;
     }
@@ -2026,6 +2034,7 @@ static inline bool msActorPollLocal(void) {
             a = msSchedRunPop(other);
             if (a != NULL) {
                 atomic_fetch_add_explicit(&msActorStealCount, 1, memory_order_relaxed);
+                msActorWakeThiefIfQueued(other, s);
                 int n = msActorProcess(a, MS_ACTOR_BATCH);
                 if (n > 0) didWork = true;
                 break;  /* stole one actor, return to own work */

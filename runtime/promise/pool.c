@@ -201,6 +201,7 @@ static _Atomic(msPoolActorPollHook) msPoolActorPollFn = NULL;
 MS_TLS_EXTERN(int, msMySchedulerID);  /* actor.c */
 /* A pid pin lasts one runtime call, so a worker whose actor's state waits on one looks again soon. */
 extern _Atomic(int) msActorsRetirePending;  /* actor.c */
+extern int msSchedulerCount;  /* actor.c */
 enum { MS_POOL_RETIRE_RETRY_MS = 1 };
 
 
@@ -546,6 +547,23 @@ void msPoolWakeWorker(int schedulerID) {
 	if (schedulerID >= 0 && schedulerID < MS_SCHED_WAKE_MAX) {
 		msIoEngine* e = atomic_load_explicit(&gSchedWakeEngine[schedulerID], memory_order_acquire);
 		if (e != NULL) msIoEngineWake(e);
+	}
+}
+
+/* One parked worker other than the run queue's owner, so its actor poll steals (ULTRALOCK A9).
+ * A worker already woken is on its way and is skipped; a spare owns no scheduler. Every
+ * scheduler's worker sits in the first idle word: schedulers stop at MS_SCHED_WAKE_MAX. */
+void msPoolWakeThief(int ownerSchedulerID) {
+	msThreadPool* pool = gPool;
+	if (pool == NULL) return;
+	int owners = msSchedulerCount - 1 < pool->workerCount ? msSchedulerCount - 1 : pool->workerCount;
+	uint64_t idle = atomic_load_explicit(&pool->idleMask[0], memory_order_acquire) & (((uint64_t)1 << owners) - 1);
+	if (ownerSchedulerID >= 1) idle &= ~((uint64_t)1 << (ownerSchedulerID - 1));
+	for (; idle != 0; idle &= idle - 1) {
+		int w = msCtz64(idle);
+		if (atomic_load_explicit(&msPoolActorWake[w], memory_order_relaxed)) continue;
+		msPoolWakeWorker(w + 1);
+		return;
 	}
 }
 
