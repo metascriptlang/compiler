@@ -2822,6 +2822,24 @@ counter.increment();
 const value = await counter.get();    // call: returns Promise<number>
 ```
 
+A method that throws rejects its own CALL, before or after it suspends, so the error reaches the
+`catch` around that call's `await` and no other: after `const q = v.fails();`, `await w.ping()`
+gives its value and `await q` throws. A SEND whose method throws has no caller to reach: the error
+is an unhandled rejection reported when the program ends, exit code 1, as for an isolated task
+nobody awaits, and the actor keeps serving. Node ends the process at that rejection instead, so on
+JS nothing after it runs.
+
+Measured 2026-11-20 on rtx, C, on a candidate of main `fe5fda8aec1` carrying the change (corpus
+`actorMethodThrowRejectsItsReply`, `actorSendThatThrowsIsAnUnhandledRejection`, 20 of 20 runs
+each): the held call, a `Promise.all` over a suspending CALL and a failing one, and a string and
+an array reply each reach their `catch`, as JS prints. The installed compiler `f4731dcbe68`
+resolved a throwing CALL that does not suspend with its default value and raised the error at the
+caller's next `await` (`ping threw no`, then `fails gave 0`), which aborted when that `await` was a
+suspending CALL to another actor; it raised a throwing SEND at the sender's next `await` and
+dropped a SEND that threw after suspending. Not checked: Windows and macOS. `Promise.allSettled`
+over actor calls is not covered: it aborts on C whatever its inputs (inbox
+`2026-10-17-promise-allsettled-is-typed-as-the-values-but-gives-settle-records`).
+
 #### Actor Isolation
 
 An actor's mutable state is only accessible from within the actor itself. External access goes through the mailbox:
