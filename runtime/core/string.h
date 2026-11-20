@@ -159,6 +159,7 @@ void msStringAppendNumber(msString* dest, double value);
 
 /* Substring [start, end) by character position. TypeScript parity. */
 msString msStringSlice(msString s, int64_t start, int64_t end);
+bool msStringSliceEquals(msString s, int64_t start, int64_t end, msString t);
 
 /* Substring [start, end) by byte offset. For lexer/binary protocols. */
 msString msStringByteSlice(msString s, int64_t start, int64_t end);

@@ -5,7 +5,7 @@
 
 @include("runtime/core/string.h");
 
-import { asBytes, byteSlice, byteIsAscii } from "./bytes";
+import { asBytes, byteSlice, byteIsAscii, byteEqAt } from "./bytes";
 
 extern function msStringNew(data: cstring, length: int64): string;
 extern function msStringAsciiChar(byte: uint8): string;
@@ -211,6 +211,24 @@ export function stringSlice(s: string, start: int64, end: int64): string {
 	}
 	if (highSuffix) putSurrogate(out, at + middle, highHalf(hiCp));
 	return buf.asString();
+}
+
+@exportName("msStringSliceEquals")
+export function stringSliceEquals(s: string, start: int64, end: int64, t: string): boolean {
+	const tb = t.asBytes();
+	if (!byteIsAscii(s)) {
+		const piece = stringSlice(s, start, end);
+		const pb = piece.asBytes();
+		return pb.length == tb.length && byteEqAt(pb, 0, tb);
+	}
+	const sb = s.asBytes();
+	const n = sb.length as int64;
+	let from = start < 0 ? n + start : start;
+	let to = end < 0 ? n + end : end;
+	if (from < 0) from = 0;
+	if (to > n) to = n;
+	if (from >= to) return tb.length == 0;
+	return to - from == tb.length && byteEqAt(sb, from, tb);
 }
 
 function encodeCodePoint(out: Span<uint8>, cp: int64): int32 {

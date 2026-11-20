@@ -481,6 +481,9 @@ extern function msStringAppendChar(dest: Ptr<void>, ch: char): void;
 extern function msStringAppendCodePoint(dest: Ptr<void>, cp: number): void;
 
 @compilerFunc
+extern function msStringSliceEquals(s: string, start: int64, end: int64, t: string): boolean;
+
+@compilerFunc
 extern function msStringConcat(a: string, b: string): string;
 
 @compilerFunc
