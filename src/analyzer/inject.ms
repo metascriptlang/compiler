@@ -1029,6 +1029,20 @@ function processNew(node: Node, dctx: DrcContext, mode: DrcMode): Node {
 	return node;
 }
 
+// NIM-REF AN-34: an explicit move empties its slot. A field path inside a value local the async
+// split lifted into the frame is the local's own storage, not an alias the last-read analysis
+// must clear, so it is emptied like the same path of a local that was not lifted.
+function isFieldOfLiftedValue(n: Node): boolean {
+	let p = n;
+	while (p.kind == NodeKind.MemberExpr) {
+		const object = (p.data as MemberExprData).object;
+		if (holdsCapturedLocals(object.nodeType)) return p != n;
+		if (object.nodeType == null || object.nodeType.kind != TypeKind.Struct) return false;
+		p = object;
+	}
+	return false;
+}
+
 function isPathSlot(n: Node): boolean {
 	if (n.kind == NodeKind.ArrayAccess || n.kind == NodeKind.HiddenDeref) return true;
 	if (n.kind != NodeKind.MemberExpr) return false;
@@ -1084,7 +1098,7 @@ function processMove(node: Node, dctx: DrcContext, mode: DrcMode): Node {
 	}
 	if (consume && isPathSlot(md.moveArg) && holdsNonNullRef(declaredSlotType(md.moveArg))) {
 		md.moveArg = processNode(md.moveArg, dctx, DrcMode.Normal);
-		if (isMovableLastRead(md.moveArg, dctx)) {
+		if (isMovableLastRead(md.moveArg, dctx) || isFieldOfLiftedValue(md.moveArg)) {
 			const rc = md.moveArg.kind == NodeKind.MemberExpr ? classifyMemberFieldRc(md.moveArg, dctx) : sinkClassify(md.moveArg.nodeType, dctx);
 			md.moveArg = destructiveMoveVar(md.moveArg, rc, dctx);
 		} else if (!reportUnsharableMove(md.moveArg, dctx)) {
