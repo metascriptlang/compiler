@@ -31,7 +31,8 @@ type SumLoop = { acc: Node, sub: boolean, index: Node, bounds: Node[], guard: No
 type Guard = { cond: Node, length: int32 };
 type BlockSpan = { array: Symbol, source: Node, span: Symbol };
 type Fast = { bad: Symbol, counters: HashSet<Symbol>, guarded: Node[], spans: BlockSpan[], ranges: HashMap<Symbol, Range>, counterChecks: Range[], products: Symbol[] | null, ctx: TransformContext, loc: SourceLocation };
-type StoreLoop = { index: Node, bounds: Node[], guard: Node[], body: Node[], states: Symbol[], views: Symbol[] };
+type StoreLoop = { index: Node, bounds: Node[], guard: Node[], body: Node[], states: Symbol[], views: Symbol[], cursors: CursorBlock[] };
+type CursorBlock = { stmt: Node, cond: Node, stores: Node[], cursor: Node };
 type BoundedBody = { index: Node, bounds: Node[], guard: Node[], stmts: Node[] };
 type Range = { lo: int64, hi: int64 };
 type Wrapped = { op: string, a: Symbol, b: Symbol | null, overflow: Symbol | null, fixed: Range | null, fixedFirst: boolean, varyingNonNegative: boolean };
@@ -184,7 +185,8 @@ function isPure(n: Node, acc: Node | null): boolean {
 	}
 	if (n.kind == NodeKind.BinaryExpr) {
 		const d = n.data as BinaryExprData;
-		return PURE_BINARY.has(d.operator) && (isIntegral(n.nodeType) || isBoolean(n.nodeType)) && isPure(d.left, acc) && isPure(d.right, acc);
+		if ((d.operator == "%" || d.operator == "/") && !dividesSafely(d.right)) return false;
+		return (PURE_BINARY.has(d.operator) || d.operator == "%" || d.operator == "/") && (isIntegral(n.nodeType) || isBoolean(n.nodeType)) && isPure(d.left, acc) && isPure(d.right, acc);
 	}
 	if (n.kind == NodeKind.UnaryExpr) {
 		const op = (n.data as UnaryExprData).unaryOp;
@@ -215,6 +217,13 @@ function isPure(n: Node, acc: Node | null): boolean {
 		return true;
 	}
 	return false;
+}
+
+// A divisor that can neither be zero nor turn the smallest value into an overflow.
+function dividesSafely(divisor: Node): boolean {
+	if (divisor.kind != NodeKind.NumberLiteral || (divisor.data as NumberLiteralData).isFloat) return false;
+	const v = (divisor.data as NumberLiteralData).intVal;
+	return v != 0 && v != -1;
 }
 
 const PURE_BINARY: HashSet<string> = pureBinary();
@@ -643,9 +652,11 @@ function matchStoreLoop(loop: Node): StoreLoop | null {
 	const b = boundedBody(loop);
 	if (b == null) return null;
 	const { index, bounds, stmts } = b;
-	if (stmts.length < 2 || !isStep(stmts[stmts.length - 1], index)) return null;
-	const body = stmts.slice(0, stmts.length - 1);
+	const stepAt = soleStepAt(stmts, index);
+	if (stmts.length < 2 || stepAt < 0) return null;
+	const body = stmts.slice(0, stepAt).concat(stmts.slice(stepAt + 1));
 	const states: Symbol[] = [];
+	const cursors: CursorBlock[] = [];
 	let stores = 0;
 	for (const st of body) {
 		if (st.kind == NodeKind.VariableDecl) {
@@ -654,12 +665,21 @@ function matchStoreLoop(loop: Node): StoreLoop | null {
 		} else if (storedView(st, index) != null) {
 			stores += 1;
 		} else {
+			const block = cursorBlock(st, index);
+			if (block != null) {
+				cursors.push(block);
+				stores += 1;
+				continue;
+			}
 			const state = steppedState(st, index);
 			if (state == null) return null;
 			states.push(state);
 		}
 	}
 	if (stores == 0) return null;
+	for (const c of cursors) {
+		if (!cursorStandsAlone(c, body, bounds, index)) return null;
+	}
 	for (const v of states) {
 		let readsIt = 0;
 		for (const st of body) {
@@ -684,7 +704,78 @@ function matchStoreLoop(loop: Node): StoreLoop | null {
 	for (const b of bounds) {
 		if (reads(b, index.resolvedSym!) && !sameLocal(b, index)) return null;
 	}
-	return { index, bounds, guard: b.guard, body, states, views };
+	return { index, bounds, guard: b.guard, body, states, views, cursors };
+}
+
+// The one step of the index, with no read of the index after it, so the body runs as if the step came last.
+function soleStepAt(stmts: Node[], index: Node): int32 {
+	let at: int32 = -1;
+	for (let k: int32 = 0; k < stmts.length; k++) {
+		if (isStep(stmts[k], index) || isPlainStep(stmts[k], index)) {
+			if (at >= 0) return -1;
+			at = k;
+		} else if (at >= 0 && reads(stmts[k], index.resolvedSym!)) return -1;
+	}
+	return at;
+}
+
+function isPlainStep(stmt: Node, local: Node): boolean {
+	if (stmt.kind != NodeKind.ExprStmt) return false;
+	const e = (stmt.data as ExprStmtData).expr;
+	if (e.kind != NodeKind.BinaryExpr || (e.data as BinaryExprData).operator != "=") return false;
+	const d = e.data as BinaryExprData;
+	if (!sameLocal(d.left, local) || d.right.kind != NodeKind.BinaryExpr) return false;
+	const sum = d.right.data as BinaryExprData;
+	const one = sum.right.kind == NodeKind.HiddenStdConv ? (sum.right.data as HiddenStdConvData).convExpr : sum.right;
+	return sum.operator == "+" && sameLocal(sum.left, local) && one.kind == NodeKind.NumberLiteral && !(one.data as NumberLiteralData).isFloat && (one.data as NumberLiteralData).intVal == 1;
+}
+
+// `if (C) { view[k] = e; ...; k = k + 1 }`: stores at a cursor that a step may skip.
+function cursorBlock(st: Node, index: Node): CursorBlock | null {
+	if (st.kind != NodeKind.IfStmt) return null;
+	const d = st.data as IfStmtData;
+	if (d.alternate != null && (d.alternate.kind != NodeKind.BlockStmt || flatStatements(d.alternate).length != 0)) return null;
+	if (d.consequent.kind != NodeKind.BlockStmt || !isBoolean(d.condition.nodeType) || !isPure(d.condition, null)) return null;
+	const inner = flatStatements(d.consequent);
+	if (inner.length < 2 || inner[0].kind != NodeKind.ExprStmt) return null;
+	const first = (inner[0].data as ExprStmtData).expr;
+	if (first.kind != NodeKind.BinaryExpr || (first.data as BinaryExprData).left.kind != NodeKind.ArrayAccess) return null;
+	const cursor = ((first.data as BinaryExprData).left.data as ArrayAccessData).index;
+	if (!isSignedLocal(cursor) || sameLocal(cursor, index)) return null;
+	const last = inner[inner.length - 1];
+	if (!isStep(last, cursor) && !isPlainStep(last, cursor)) return null;
+	const stores = inner.slice(0, inner.length - 1);
+	for (const s of stores) {
+		if (storedView(s, cursor) == null) return null;
+	}
+	return { stmt: st, cond: d.condition, stores, cursor };
+}
+
+function storedValue(store: Node): Node {
+	return ((store.data as ExprStmtData).expr.data as BinaryExprData).right;
+}
+
+// Nothing but the block itself reads its cursor or the views it stores into, and no store of it reads either.
+function cursorStandsAlone(c: CursorBlock, body: Node[], bounds: Node[], index: Node): boolean {
+	const owned: Symbol[] = [c.cursor.resolvedSym!];
+	for (const s of c.stores) {
+		const view = storedView(s, c.cursor)!;
+		if (storesInto(body, view, index)) return false;
+		if (!owned.includes(view)) owned.push(view);
+	}
+	for (const sym of owned) {
+		if (reads(c.cond, sym)) return false;
+		for (const s of c.stores) {
+			if (reads(storedValue(s), sym)) return false;
+		}
+		for (const st of body) {
+			if (st != c.stmt && reads(st, sym)) return false;
+		}
+		for (const b of bounds) {
+			if (reads(b, sym)) return false;
+		}
+	}
+	return true;
 }
 
 function storedView(stmt: Node, index: Node): Symbol | null {
@@ -757,7 +848,33 @@ function storeLoop(s: StoreLoop, loop: Node, ctx: TransformContext): Node {
 	f.counters.add(j);
 	const fast: Node[] = [];
 	const stored: Symbol[] = [];
+	const taken: Node[] = [];
 	for (const st of s.body) {
+		const block = cursorBlockOf(s, st);
+		if (block != null) {
+			const cursor = block.cursor.resolvedSym!;
+			const room = typed(makeBinary(makeIdentResolved(end, loc), "-", wide(cloneIdent(s.index, loc), loc), loc), i64);
+			const copy = declareLocal(head, ctx, "cursor", cursor.symbolType!, cloneIdent(block.cursor, loc), DeclKind.Let, loc);
+			renames.set(cursor, copy);
+			const kept: Node[] = [];
+			for (const store of block.stores) {
+				const target = storedView(store, block.cursor)!;
+				const slot = makeCall(generatedRef("msSpanAccessUnchecked", loc), [makeIdentResolved(target, loc), makeIdentResolved(copy, loc)], loc);
+				slot.nodeType = ((store.data as ExprStmtData).expr.data as BinaryExprData).left.nodeType;
+				kept.push(makeExprStmt(makeAssign(slot, sticky(cloneFresh(storedValue(store), renames, ctx, true), f), loc), loc));
+				if (!stored.includes(target)) {
+					stored.push(target);
+					const fits = typed(makeCall(runtimeRef("msBlockRoomSpan", loc), [makeIdentResolved(target, loc), wide(cloneIdent(block.cursor, loc), loc), cloneNodeKeepSem(room)], loc), booleanType());
+					head.push(markBad(bad, typed(makeUnaryNot(fits, loc), booleanType()), loc));
+				}
+			}
+			const next = makeIntNumber(1, loc);
+			next.nodeType = cursor.symbolType!;
+			kept.push(makeExprStmt(makeAssign(makeIdentResolved(copy, loc), typed(makeBinary(makeIdentResolved(copy, loc), "+", next, loc), cursor.symbolType!), loc), loc));
+			fast.push(makeIf(sticky(cloneFresh(block.cond, renames, ctx, true), f), makeBlock(kept, loc), null, loc));
+			taken.push(assignTo(cursor, makeIdentResolved(copy, loc), loc));
+			continue;
+		}
 		const view = storedView(st, s.index);
 		if (view != null) {
 			const d = (st.data as ExprStmtData).expr.data as BinaryExprData;
@@ -802,12 +919,20 @@ function storeLoop(s: StoreLoop, loop: Node, ctx: TransformContext): Node {
 	head.push(makeIf(typed(makeUnaryNot(makeIdentResolved(bad, loc), loc), booleanType()), makeBlock([fastLoop], loc), null, loc));
 	const take: Node[] = [];
 	for (let k = 0; k < s.states.length; k++) take.push(assignTo(s.states[k], makeIdentResolved(copies[k], loc), loc));
+	for (const t of taken) take.push(t);
 	take.push(makeExprStmt(makeAssign(cloneIdent(s.index, loc), narrow(makeIdentResolved(end, loc), indexType, loc), loc), loc));
 	const inBlock = typed(makeBinary(wide(cloneIdent(s.index, loc), loc), "<", makeIdentResolved(end, loc), loc), booleanType());
 	const checked = makeBlock([makeWhile(inBlock, w.whileBody, loc)], loc);
 	head.push(makeIf(typed(makeUnaryNot(makeIdentResolved(bad, loc), loc), booleanType()), makeBlock(take, loc), checked, loc));
 	const guard = s.guard.length > 0 ? (cloneFresh(makeBlock(s.guard, loc), new HashMap<Symbol, Symbol>(), ctx, true).data as BlockStmtData).statements : [];
 	return makeWhile(w.whileCondition, makeBlock(guard.concat(head), loc), loc);
+}
+
+function cursorBlockOf(s: StoreLoop, st: Node): CursorBlock | null {
+	for (const c of s.cursors) {
+		if (c.stmt == st) return c;
+	}
+	return null;
 }
 
 function blockEnd(index: Node, bounds: Node[], loc: SourceLocation): Node {
