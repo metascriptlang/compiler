@@ -303,3 +303,12 @@ boundary: a box of the cell, a kind check, and per field a lookup by name into a
 narrowing. It was haro's `changes`, `rect: p.rect` of each placed pane. Same probe: haro 5.43M VM block allocations
 (6.69M; `LoadFieldRequired` 1.02M and `Box` 0.27M became 0.01M and 0.02M), 0.865G instructions (0.873G). Wall time
 not yet taken in a quiet window.
+
+`s.slice(a, b) == t` and `!=` compare the range in place instead of building the slice, on C and the Raiser
+(`fuseSliceCompares` in `src/transform/native/stringOpLower.ms`, `msStringSliceEquals`, Raiser opcode `StrSliceEq`); a `t`
+with an effect keeps the slice, because the source evaluates `t` after it. It was haro's `schemeAt`. Same probe, rtx,
+checksums equal: haro 1.75M VM block allocations (5.43M; `StrSlice` 3.68M became none), `RcDec` 3.06M (4.90M), but
+0.979G instructions (0.857G): the fused call is a call, and an `&&` whose right operand has an effect becomes an
+if/else assigning a `$cond` temp in the analyzer (`processGuardedBool`), one more instruction on each scheme the first
+character rejects. Wall, rtx at load 8-12, one round each, two alternations: haro raiser 2942 and 2980 ms before,
+3015 and 2975 ms after; no change measurable at that load.
