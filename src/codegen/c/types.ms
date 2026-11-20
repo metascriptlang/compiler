@@ -426,6 +426,26 @@ export function opRanks(): HashMap<string, int32> {
 	return ranks;
 }
 
+// A routine another module owns replaces the symbol this module lifted for the same hook, so what the module looks up afterwards names the owner's.
+export function rebindOps(to: HashMap<Symbol, Symbol>): void {
+	for (const path of _opTables.keys()) {
+		const table = _opTables.get(path)!;
+		for (const key of table.syms.keys()) {
+			const held = table.syms.get(key)!;
+			const owner = to.get(held);
+			if (owner == null) continue;
+			table.syms.set(key, owner);
+			if (!table.keyOfSym.has(owner)) table.keyOfSym.set(owner, key);
+			if (!_opKeyOfAny.has(owner)) _opKeyOfAny.set(owner, key);
+		}
+		for (const row of table.order) {
+			const owner = to.get(row.sym);
+			if (owner != null) row.sym = owner;
+		}
+	}
+	_opMerged = null;
+}
+
 export function hookOps(): HashMap<string, Symbol> {
 	return mergedOps();
 }

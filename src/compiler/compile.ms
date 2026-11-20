@@ -67,7 +67,7 @@ import { refusePointerOpsOnJs } from "../checker/byteViews";
 import { checkJsBundleExports, BundleExport } from "../checker/jsBundleExports";
 import { jsBundleReferenceName, jsTreeFunctionName } from "../codegen/js/expressions";
 import { jsEnumObject } from "../codegen/js/declarations";
-import { KeyedOp, sealHookSyms, opMark, opsFrom, replayOps, opsReplayable, reuseOps, rankOpModules, opCanonRows, enterModuleOps, leaveModuleOps } from "../codegen/c/types";
+import { KeyedOp, sealHookSyms, opMark, opsFrom, replayOps, opsReplayable, reuseOps, rankOpModules, opCanonRows, hookHomes, rebindOps, enterModuleOps, leaveModuleOps } from "../codegen/c/types";
 import { sealRuntimeProcs, compilerFuncSym, bindCompilerFuncs } from "../transform/util";
 import { TargetInfo, hostTargetInfo, hasGenericParams, setConcurrentTypeQueries } from "../checker/types";
 import { SymbolFlag, hasFlag, sealRoutineFlags, sealSymbols } from "../checker/symbol";
@@ -769,6 +769,54 @@ function coreBeforeImages(paths: string[], imagePaths: string[]): int32[] {
 	for (let at: int32 = 0; at < paths.length; at += 1) if (!imagePaths.includes(paths[at])) order.push(at);
 	for (let at: int32 = 0; at < paths.length; at += 1) if (imagePaths.includes(paths[at])) order.push(at);
 	return order;
+}
+
+// Every module lifted the hooks it uses; the owner of each keeps its body and the others lose theirs, and the calls that named a
+// lost routine name the owner's, so the passes after lowering walk each hook once and see the one routine they saw before.
+// Trees come in the order modules lower, which is the order owners are ranked.
+function dropNonOwnedHooks(trees: Node[], paths: string[]): void {
+	const homes = hookHomes();
+	const owner = new HashMap<string, int32>();
+	for (let i = 0; i < trees.length; i += 1) {
+		for (const stmt of (trees[i].data as ProgramData).programStmts) {
+			const sym = stmt.kind == NodeKind.FunctionDecl ? stmt.resolvedSym : null;
+			if (sym == null || !hasFlag(sym, SymbolFlag.GeneratedOp)) continue;
+			const held = owner.get(sym.name);
+			if (held == null || (homes.get(sym.name) == paths[i] && homes.get(sym.name) != paths[held])) owner.set(sym.name, i as int32);
+		}
+	}
+	const ownerSym = new HashMap<string, Symbol>();
+	for (let i = 0; i < trees.length; i += 1) {
+		for (const stmt of (trees[i].data as ProgramData).programStmts) {
+			const sym = stmt.kind == NodeKind.FunctionDecl ? stmt.resolvedSym : null;
+			if (sym != null && hasFlag(sym, SymbolFlag.GeneratedOp) && owner.get(sym.name) == (i as int32)) ownerSym.set(sym.name, sym);
+		}
+	}
+	const rebind = new HashMap<Symbol, Symbol>();
+	for (let i = 0; i < trees.length; i += 1) {
+		const data = trees[i].data as ProgramData;
+		const kept: Node[] = [];
+		for (const stmt of data.programStmts) {
+			const sym = stmt.kind == NodeKind.FunctionDecl ? stmt.resolvedSym : null;
+			if (sym != null && hasFlag(sym, SymbolFlag.GeneratedOp) && owner.get(sym.name) != (i as int32)) {
+				rebind.set(sym, ownerSym.get(sym.name)!);
+				continue;
+			}
+			kept.push(stmt);
+		}
+		data.programStmts = kept;
+	}
+	if (rebind.size == 0) return;
+	rebindOps(rebind);
+	const rebound = (n: Node): void => {
+		const sym = n.resolvedSym;
+		if (sym != null) {
+			const to = rebind.get(sym);
+			if (to != null) n.resolvedSym = to;
+		}
+		forEachChild(n, rebound);
+	};
+	for (const tree of trees) rebound(tree);
 }
 
 function importClosure(graph: ModuleGraph, modulePath: string): HashSet<string> {
@@ -5062,6 +5110,9 @@ resetLiftedOps();
 		}
 	}
 
+	if (unitsMode != "load" && !session.keep) {
+		dropNonOwnedHooks(staged.map((st: { at: int32, job: A2Job, tree: Node }): Node => st.tree), staged.map((st: { at: int32, job: A2Job, tree: Node }): string => st.job.modPath));
+	}
 	if (unitsMode != "load" && !session.keep && !opts.isHcr && gcModeOf(opts.gcMode) == GcMode.Drc) {
 		const trees = staged.map((st: { at: int32, job: A2Job, tree: Node }): Node => st.tree);
 		inferRaises(trees, graph.dispatchRegistry);

@@ -2188,7 +2188,7 @@ function pushHook(lctx: LiftCtx, decl: Node): void {
 }
 
 function ensureHooks(typeName: string, objType: Type, refType: Type, orig: Type, declaring: boolean, lctx: LiftCtx, loc: SourceLocation): void {
-	const before = setSeeding(declaring || declaresHere(objType));
+	const before = setSeeding(declaresHere(objType));
 	ensureHooksOf(typeName, objType, refType, orig, lctx, loc);
 	setSeeding(before);
 }
