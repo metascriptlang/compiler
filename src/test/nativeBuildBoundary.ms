@@ -45,8 +45,8 @@ const cacheRootGroups = [
 	"cache-roots-native-build", "cache-roots-native-test", "cache-symlink", "cache-shared-source",
 ];
 if (!cacheRootGroups.includes(group) && group != "cache-preservation" &&
-	group != "argv" && group != "compile-cache" && group != "link-cache" && group != "link-store" && group != "audit" && group != "run-cache" && group != "manual-cross-module-throw" && group != "comptime-cache" && group != "object-store" && group != "project-cache" && group != "directive-paths" && group != "spawn-drain" && group != "upcast-cast" && group != "byte-order" && group != "emcc-argv-fs" && group != "emcc-watch-process" && group != "emcc-jspi" && group != "module-names" && group != "wasi-platform" && group != "ios-process" && group != "flows" && group != "test-scope" && group != "test-dynamic-import" && group != "support-alias" && group != "reproducible-link" && group != "test-timing" && group != "windows-cross" && group != "all") {
-	console.log("group must be argv, compile-cache, link-cache, link-store, run-cache, manual-cross-module-throw, audit, comptime-cache, object-store, project-cache, directive-paths, spawn-drain, upcast-cast, byte-order, emcc-argv-fs, emcc-watch-process, emcc-jspi, module-names, wasi-platform, ios-process, flows, test-scope, test-dynamic-import, support-alias, reproducible-link, test-timing, windows-cross, or all");
+	group != "argv" && group != "compile-cache" && group != "link-cache" && group != "link-store" && group != "audit" && group != "run-cache" && group != "manual-cross-module-throw" && group != "comptime-cache" && group != "object-store" && group != "project-cache" && group != "directive-paths" && group != "spawn-drain" && group != "upcast-cast" && group != "byte-order" && group != "emcc-argv-fs" && group != "emcc-watch-process" && group != "emcc-jspi" && group != "module-names" && group != "wasi-platform" && group != "ios-process" && group != "flows" && group != "test-scope" && group != "test-dynamic-import" && group != "support-alias" && group != "reproducible-link" && group != "test-timing" && group != "test-report" && group != "windows-cross" && group != "all") {
+	console.log("group must be argv, compile-cache, link-cache, link-store, run-cache, manual-cross-module-throw, audit, comptime-cache, object-store, project-cache, directive-paths, spawn-drain, upcast-cast, byte-order, emcc-argv-fs, emcc-watch-process, emcc-jspi, module-names, wasi-platform, ios-process, flows, test-scope, test-dynamic-import, support-alias, reproducible-link, test-timing, test-report, windows-cross, or all");
 	console.log(`cache-preservation and ${cacheRootGroups.join(", ")} are also supported`);
 	exit(2);
 }
@@ -2001,6 +2001,20 @@ function runFlows(): void {
 	recordTrue("MSC_FLOWS splits a test run into graph, phase A, cc, link and the run of the test binary", flowRow(testRows, "phase.graph", "ms") > 0 && flowRow(testRows, "phase.A", "ms") > 0 && flowRow(testRows, "cc", "count") > 0 && flowRow(testRows, "phase.link", "ms") > 0 && flowRow(testRows, "test.run", "ms") > 0 && flowRow(testRows, "total", "ms") >= flowRow(testRows, "test.run", "ms"));
 }
 
+function runTestReport(): void {
+	const dir = `${root}/test-report`;
+	ensureDir(dir);
+	put(
+		`${dir}/report.ms`,
+		"test \"message\" { const text = \"m\".repeat(1500) + \"END\"; assert 1 == 2, text; }\n",
+	);
+	const ran = command(dir, "report", compiler, ["test", "--tests-in-dir", "report.ms"]);
+	recordTrue(
+		"a failed test shows its whole message",
+		ran.code == 1 && ran.stdout.includes(`AssertionError: ${"m".repeat(1500)}END`),
+	);
+}
+
 function runTestTiming(): void {
 	const dir = `${root}/test-timing`;
 	ensureDir(dir);
@@ -2200,6 +2214,7 @@ if (group == "ios-process" || group == "all") runIosProcess();
 if (group == "windows-cross" || group == "all") runWindowsCross();
 if (group == "flows" || group == "all") runFlows();
 if (group == "test-timing" || group == "all") runTestTiming();
+if (group == "test-report" || group == "all") runTestReport();
 
 let failures = 0;
 console.log(`root ${root}`);
