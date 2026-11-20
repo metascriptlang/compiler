@@ -1451,7 +1451,7 @@ export class RowReader {
 }
 
 export function readObjectRow(this a: RowReader, tag: int32, rd: PackReader): boolean {
-	if (tag == 70) {
+	if (tag == 70 && a.lowered) {
 		rd.skip();
 		const name = unescapeP(rd.str());
 		const parent = rd.dec();
