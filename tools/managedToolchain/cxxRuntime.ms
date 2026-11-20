@@ -47,8 +47,6 @@ export function cxxLayout(target: string): CxxLayout {
 			{ name: "unwind.lib", built: "lib/libunwind.a" },
 		],
 		aliases: [
-			{ alias: "stdc++.lib", target: "c++.lib" },
-			{ alias: "supc++.lib", target: "c++abi.lib" },
 			{ alias: "gcc_eh.lib", target: "unwind.lib" },
 			{ alias: "gcc_s.lib", target: "unwind.lib" },
 		],
@@ -59,7 +57,7 @@ export function cxxConfigText(layout: CxxLayout): string {
 	return "-isystem <CFGDIR>/" + layout.directory + "/include/c++/v1\n" +
 		"-isystem <CFGDIR>/../include/c++/v1\n" +
 		"-idirafter <CFGDIR>/" + layout.directory + "/include\n" +
-		"-Xlinker -L -Xlinker <CFGDIR>/" + layout.directory + "\n" +
+		"-nostdlib++\n-Xlinker -L -Xlinker <CFGDIR>/" + layout.directory + "\n" +
 		"$-lc++\n$-lc++abi\n$-lunwind\n";
 }
 

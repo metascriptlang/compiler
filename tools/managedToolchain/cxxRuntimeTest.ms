@@ -19,14 +19,14 @@ function layoutCases(): void {
 	expect(windows.configs.join(" ") == "x86_64-windows-gnu.cxx.cfg x86_64-windows-gnu.dll.cxx.cfg",
 		"executables and DLLs each get a C++ config");
 	const names = windows.aliases.map((a) => a.alias + ">" + a.target).join(" ");
-	expect(names == "stdc++.lib>c++.lib supc++.lib>c++abi.lib gcc_eh.lib>unwind.lib gcc_s.lib>unwind.lib",
-		"the GNU spellings a link line may name still resolve");
+	expect(names == "gcc_eh.lib>unwind.lib gcc_s.lib>unwind.lib",
+		"the GNU unwinder spellings resolve; msc sends the GNU C++ library spellings to libc++ itself");
 	expect(cxxConfigText(windows) == "-isystem <CFGDIR>/x86_64-windows-gnu.cxx/include/c++/v1\n" +
 		"-isystem <CFGDIR>/../include/c++/v1\n" +
 		"-idirafter <CFGDIR>/x86_64-windows-gnu.cxx/include\n" +
-		"-Xlinker -L -Xlinker <CFGDIR>/x86_64-windows-gnu.cxx\n$-lc++\n$-lc++abi\n$-lunwind\n",
+		"-nostdlib++\n-Xlinker -L -Xlinker <CFGDIR>/x86_64-windows-gnu.cxx\n$-lc++\n$-lc++abi\n$-lunwind\n",
 		"the config names the target's site config, the shared headers, libunwind's behind every system one, " +
-		"and link-only archives");
+		"and its own link-only archives in place of the libstdc++ the MinGW driver would name");
 }
 
 function commandCases(): void {

@@ -232,7 +232,6 @@ export const DARWIN_CXX_CONFIG = "-nostdinc++\n-isystem <CFGDIR>/cxx/include/c++
 	"-isystem <CFGDIR>/../include/c++/v1\n-nostdlib++\n" +
 	"-Xlinker -L<CFGDIR>/cxx\n$-lc++\n$-lc++abi\n";
 const DARWIN_CXX_ARCHIVES: string[] = ["libc++.a", "libc++abi.a"];
-const DARWIN_CXX_ALIASES: string[][] = [["libstdc++.a", "libc++.a"], ["libsupc++.a", "libc++abi.a"]];
 
 export function darwinBuiltinsPath(major: string): string {
 	return `lib/clang/${major}/lib/darwin/${DARWIN_BUILTINS_NAME}`;
@@ -786,9 +785,6 @@ function buildDarwin(
 		}
 		try writeUniversal(slices, join(cxx, archive));
 	}
-	for (const alias of DARWIN_CXX_ALIASES) {
-		try copyEngineFile(join(cxx, alias[1]), join(cxx, alias[0]));
-	}
 	const installed = join(work, darwinCxxInstall(DARWIN_SLICES[0]) + "/include/c++/v1");
 	try installSharedCxxHeaders(installed, stage);
 	return installCxxSiteConfig(installed, join(cxx, "include/c++/v1"));
@@ -843,10 +839,7 @@ export function glibcCxxCommand(
 	};
 }
 
-const GLIBC_CXX_ALIASES: string[][] = [
-	["libstdc++.a", "libc++.a"], ["libsupc++.a", "libc++abi.a"],
-	["libgcc_eh.a", "libunwind.a"], ["libgcc_s.a", "libunwind.a"],
-];
+const GLIBC_CXX_ALIASES: string[][] = [["libgcc_eh.a", "libunwind.a"], ["libgcc_s.a", "libunwind.a"]];
 
 // The directory clang reads sanitizer runtimes from when msc names the plain triple for a sanitized build.
 export function glibcSanitizerTriple(arch: string): string {
