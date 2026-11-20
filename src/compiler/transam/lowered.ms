@@ -15,6 +15,7 @@ import { sha256 } from "std/crypto/sha256";
 import { hashContent } from "../../utils/contentHash";
 import { PublishedOffers } from "../../transform/lowering/iterInline";
 import { lowerNodeDigest, lowerReadsOf } from "./lowerReads";
+import { takenOverDecl } from "../../transform/util";
 import { KeyedOp } from "../../codegen/c/types";
 import { ModuleError, ErrorSeverity } from "../../module/graph";
 import { heldNoteMark, maybeMark, duVariantMark } from "../../checker/types";
@@ -290,7 +291,8 @@ export function encodeLowered(modPath: string, tree: Node, ctx: CheckerContext, 
 	if (stageT) for (let i = 0; i < owned; i += 1) {
 		const s = w.syms[i];
 		if (s.declNode == null) continue;
-		const at = w.idxNode(s.declNode);
+		const held = takenOverDecl(s);
+		const at = w.idxNode(held != null ? held : s.declNode);
 		if (at >= 0) {
 			out.declPairs.push(i as int32);
 			out.declPairs.push(at);
