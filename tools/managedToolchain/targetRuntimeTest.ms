@@ -1,13 +1,14 @@
 import { cwd, platform } from "std/process";
-import { ensureDir, exists, join, removeAll, writeFile } from "std/fs";
+import { dirname, ensureDir, exists, isDir, isFile, join, readFile, removeAll, writeFile } from "std/fs";
 import { randomUUIDSync } from "std/crypto";
 import {
 	TargetRuntimeRequest, compilerFlags, darwinBuiltinsCommand, darwinBuiltinsPath,
 	darwinCxxCommand, darwinUbsanMinimalCommand, darwinUbsanMinimalPath, hostNeutral,
-	muslConfigureCommand, muslCxxCommand, prepareTargetRuntime,
+	installKernelHeaders, muslConfigureCommand, muslCxxCommand, prepareTargetRuntime, removeKernelHeaders,
 	shellWord, targetConfigs, targetRecipe, wasmBuiltinsCommand, wasiLibcCommand,
 } from "./targetRuntime";
 import { DARWIN_SLICES, declaresSdkVersion, universalArchive } from "./darwinRuntime";
+import { EngineCommand } from "./sourceEngine";
 
 let cases: int32 = 0;
 
@@ -61,7 +62,9 @@ function recipeCases(): void {
 	const configs = targetConfigs(musl.value, "23");
 	expect(configs.length == 4 && configs[0].path == "runtime/aarch64-linux-musl.cfg" &&
 		configs[0].text == "-target aarch64-unknown-linux-musl\n--sysroot=<CFGDIR>/aarch64-linux-musl\n" +
-		"--rtlib=compiler-rt\n--ld-path=<CFGDIR>/../bin/ld.lld\n-static\n" &&
+		"--rtlib=compiler-rt\n--ld-path=<CFGDIR>/../bin/ld.lld\n" +
+		"-idirafter <CFGDIR>/include/libc/aarch64-linux-any\n-idirafter <CFGDIR>/include/libc/any-linux-any\n" +
+		"-static\n" &&
 		configs[1].path == "runtime/aarch64-linux-musl.so.cfg" && configs[1].text.endsWith("-shared\n") &&
 		!configs[1].text.contains("-static") &&
 		configs[2].path == "runtime/aarch64-linux-musl.cxx.cfg" &&
@@ -70,7 +73,8 @@ function recipeCases(): void {
 			"-isystem <CFGDIR>/aarch64-linux-musl/usr/include/aarch64-unknown-linux-musl/c++/v1\n" +
 			"-isystem <CFGDIR>/include/c++/v1\n-stdlib=libc++\n--unwindlib=libunwind\n" &&
 		configs[3].text == configs[2].text,
-		"a musl target has the executable, shared and C++ configs msc asks for, and only C++ links the unwinder");
+		"a musl target has the executable, shared and C++ configs msc asks for, reads the kernel headers every " +
+		"Linux target shares, and only C++ links the unwinder");
 	const configure = muslConfigureCommand("/e", "/w/src/musl-1.2.5", "/w", musl.value, "/o/runtime/aarch64-linux-musl", "/w/b.a");
 	expect(configure.ok && configure.value.file == "sh" &&
 		configure.value.args[1].startsWith("cd '/w/musl' && CC='/e/bin/clang" +
@@ -211,6 +215,48 @@ function refusalCases(dir: string): void {
 		"a refused request extracts and publishes nothing");
 }
 
+function put(path: string, text: string): void {
+	if (!ensureDir(dirname(path)).ok || !writeFile(path, text).ok) { throw new Error("write " + path); }
+}
+
+function read(path: string): string {
+	const text = readFile(path);
+	return text.ok ? text.value : "";
+}
+
+function kernelHeaderCases(dir: string): void {
+	const work = join(dir, "kernel");
+	put(join(work, "kernel-x86/include/linux/types.h"), "shared");
+	put(join(work, "kernel-arm64/include/linux/types.h"), "shared");
+	put(join(work, "kernel-x86/include/asm/unistd.h"), "x86 numbers");
+	put(join(work, "kernel-arm64/include/asm/unistd.h"), "arm64 numbers");
+	put(join(work, "kernel-x86/include/linux/a.out.h"), "x86 only");
+	const libc = join(dir, "runtime/include/libc");
+	const refuse = (step: EngineCommand): Result<void, string> => Result.err("ran " + step.file);
+	for (const arch of ["x86_64", "aarch64"]) {
+		const own = installKernelHeaders("make", "/linux", work, arch, libc, refuse);
+		expect(own.ok && own.value == join(work, arch == "x86_64" ? "kernel-x86/include" : "kernel-arm64/include"),
+			"an installed pair of kernel trees is split without running make again");
+	}
+	expect(read(join(libc, "any-linux-any/linux/types.h")) == "shared" &&
+		read(join(libc, "x86-linux-any/asm/unistd.h")) == "x86 numbers" &&
+		read(join(libc, "aarch64-linux-any/asm/unistd.h")) == "arm64 numbers" &&
+		read(join(libc, "x86-linux-any/linux/a.out.h")) == "x86 only" &&
+		!isFile(join(libc, "any-linux-any/linux/a.out.h")) && !isFile(join(libc, "any-linux-any/asm/unistd.h")),
+		"a header both CPUs hold alike is shipped once, in any-linux-any, and the rest under its CPU");
+	expectRefusal(installKernelHeaders("make", "/linux", work, "riscv64", libc, refuse), "riscv64",
+		"a CPU without kernel headers is refused by name");
+	const include = join(dir, "sysroot/usr/include");
+	put(join(include, "linux/types.h"), "shared");
+	put(join(include, "linux/a.out.h"), "x86 only");
+	put(join(include, "asm/unistd.h"), "x86 numbers");
+	put(join(include, "stdio.h"), "musl");
+	const removed = removeKernelHeaders(join(work, "kernel-x86/include"), include);
+	expect(removed.ok && isFile(join(include, "stdio.h")) && !isDir(join(include, "linux")) &&
+		!isDir(join(include, "asm")),
+		"the kernel headers leave a musl sysroot after its build, with their emptied directories, and musl's stay");
+}
+
 function run(): void {
 	recipeCases();
 	darwinCases();
@@ -219,6 +265,7 @@ function run(): void {
 	if (!token.ok) { throw new Error(token.error.message); }
 	const dir = join(join(cwd(), "out"), "targetRuntimeTest-" + token.value);
 	refusalCases(dir);
+	kernelHeaderCases(dir);
 	if (!removeAll(dir).ok) { throw new Error("cannot remove " + dir); }
 	console.log("targetRuntime: " + String(cases) + " cases OK");
 }

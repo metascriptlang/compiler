@@ -43,11 +43,13 @@ export function sourcesServe(version: GlibcVersion): boolean {
 	return version.major == 2 && version.minor <= 32;
 }
 
+// The glibc headers come from the pinned zig tree; the kernel headers that follow them, from the pinned kernel.
+export function glibcLibcHeaderDirectories(target: GlibcTarget): string[] {
+	return [target.headerArch + "-linux-gnu", "generic-glibc"];
+}
+
 export function glibcHeaderDirectories(target: GlibcTarget): string[] {
-	return [
-		target.headerArch + "-linux-gnu", "generic-glibc", target.headerArch + "-linux-any",
-		"any-linux-any",
-	];
+	return [...glibcLibcHeaderDirectories(target), target.headerArch + "-linux-any", "any-linux-any"];
 }
 
 function archDirectories(target: GlibcTarget, base: string, suffix: string): string[] {

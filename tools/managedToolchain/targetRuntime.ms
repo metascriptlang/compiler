@@ -1,6 +1,6 @@
 import { env, platform } from "std/process";
 import {
-	dirname, ensureDir, isDir, isFile, join, readDirNames, readFileBytes, remove, removeAll,
+	dirname, ensureDir, isDir, isFile, join, readDirNames, readFileBytes, remove, removeAll, rmdir,
 	writeFileBytes,
 } from "std/fs";
 import { jsonValueOf } from "std/serialize/json";
@@ -27,7 +27,7 @@ import {
 import { GLIBC_LIBRARIES, parseAbilists, selectStubs, stubAssembly, versionScript } from "./glibcStubs";
 import {
 	GLIBC_BUILTINS, GLIBC_HEADERS, GLIBC_SOURCES, GLIBC_VERSION, GlibcCommand, GlibcTarget, GlibcTools,
-	glibcConfigText, glibcHeaderDirectories, glibcTarget, nonsharedCommands, sourcesServe,
+	glibcConfigText, glibcHeaderDirectories, glibcLibcHeaderDirectories, glibcTarget, nonsharedCommands, sourcesServe,
 	startFileCommands, stubFileName, stubLinkCommand,
 } from "./glibcRuntime";
 import {
@@ -121,11 +121,11 @@ export const MUSL: PinnedSource = {
 
 export const LINUX_HEADERS: PinnedSource = {
 	name: "linux",
-	version: "6.19",
-	file: "linux-6.19.tar.xz",
-	url: "https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-6.19.tar.xz",
-	sha256: "303079a8250b8f381f82b03f90463d12ac98d4f6b149b761ea75af1323521357",
-	root: "linux-6.19",
+	version: "7.3",
+	file: "linux-7.3.tar.xz",
+	url: "https://cdn.kernel.org/pub/linux/kernel/v7.x/linux-7.3.tar.xz",
+	sha256: "87363c24f10e06321eb362765521094e94471f6bff8bce2d6b3e40f39f004953",
+	root: "linux-7.3",
 	licenses: ["COPYING", "LICENSES/preferred/GPL-2.0", "LICENSES/exceptions/Linux-syscall-note"],
 };
 
@@ -198,7 +198,7 @@ export function targetRecipe(target: string): Result<TargetRecipe, string> {
 			runtimeTriple: glibc.clangTarget,
 			arch,
 			libc: ZIG_LIBC,
-			kernel: null,
+			kernel: LINUX_HEADERS,
 		});
 	}
 	if (target == "macos") {
@@ -277,7 +277,9 @@ export function targetConfigs(recipe: TargetRecipe, major: string): TargetConfig
 	const base = "-target " + recipe.clangTarget + "\n--sysroot=<CFGDIR>/" + directory + "\n";
 	if (recipe.kernel == null) { return [{ path: recipe.config, text: base }]; }
 	const stem = recipe.config.slice(0, recipe.config.length - 4);
-	const linux = base + "--rtlib=compiler-rt\n--ld-path=<CFGDIR>/../bin/ld.lld\n";
+	const kernelHeaders = "-idirafter <CFGDIR>/include/libc/" + kernelHeaderArch(recipe.arch).directory +
+		"\n-idirafter <CFGDIR>/include/libc/" + KERNEL_SHARED_HEADERS + "\n";
+	const linux = base + "--rtlib=compiler-rt\n--ld-path=<CFGDIR>/../bin/ld.lld\n" + kernelHeaders;
 	const cxx = "-nostdinc++\n-isystem <CFGDIR>/" + directory + "/usr/include/" + recipe.runtimeTriple +
 		"/c++/v1\n-isystem <CFGDIR>/include/c++/v1\n-stdlib=libc++\n--unwindlib=libunwind\n";
 	return [
@@ -461,6 +463,82 @@ const CASE_TWIN_LINUX_HEADERS: string[] = [
 	"linux/netfilter_ipv6/ip6t_HL.h",
 ];
 const CXX_COMPONENTS: string[] = ["libunwind", "libcxxabi", "libcxx"];
+export const KERNEL_SHARED_HEADERS = "any-linux-any";
+
+export struct KernelHeaderArch {
+	arch: string;
+	make: string;
+	directory: string;
+}
+
+const KERNEL_HEADER_ARCHES: KernelHeaderArch[] = [
+	{ arch: "x86_64", make: "x86", directory: "x86-linux-any" },
+	{ arch: "aarch64", make: "arm64", directory: "aarch64-linux-any" },
+];
+
+export function kernelHeaderArch(arch: string): KernelHeaderArch {
+	for (const entry of KERNEL_HEADER_ARCHES) { if (entry.arch == arch) { return entry; } }
+	return { arch, make: "", directory: "" };
+}
+
+// Every Linux overlay installs the kernel headers of both CPUs and ships a file the two hold alike once, in
+// any-linux-any, and the rest under its own CPU's directory; so the glibc and musl overlays of both CPUs
+// write the same bytes there and a bundle carries one set. Returns this CPU's whole install, for its build.
+export function installKernelHeaders(
+	make: string, linux: string, work: string, arch: string, libcHeaders: string,
+	run: (step: EngineCommand) => Result<void, string>,
+): Result<string, string> {
+	const mine = kernelHeaderArch(arch);
+	if (mine.make == "") { return Result.err("no Linux kernel headers for " + arch); }
+	const installs = new Map<string, string>();
+	for (const entry of KERNEL_HEADER_ARCHES) {
+		const install = join(work, "kernel-" + entry.make);
+		if (!isDir(install)) {
+			try run({ file: make, args: [
+				"-s", "-C", linux, "O=" + join(work, "kernel-build-" + entry.make), "ARCH=" + entry.make,
+				"INSTALL_HDR_PATH=" + install, "headers_install",
+			] });
+			for (const header of CASE_TWIN_LINUX_HEADERS) {
+				try engineIo(remove(join(install, "include/" + header)));
+			}
+		}
+		installs.set(entry.make, join(install, "include"));
+	}
+	const own = installs.get(mine.make)!;
+	const others: string[] = [];
+	for (const entry of KERNEL_HEADER_ARCHES) {
+		if (entry.make != mine.make) { others.push(installs.get(entry.make)!); }
+	}
+	for (const file of try listEngineFiles(own)) {
+		let shared = true;
+		const digest = try sha256File(join(own, file));
+		for (const other of others) {
+			if (!isFile(join(other, file)) || (try sha256File(join(other, file))) != digest) { shared = false; }
+		}
+		const directory = shared ? KERNEL_SHARED_HEADERS : mine.directory;
+		try copyEngineFile(join(own, file), join(libcHeaders, directory + "/" + file));
+	}
+	return Result.ok(own);
+}
+
+// The kernel headers a musl build read from its sysroot leave it, because the bundle ships them once.
+export function removeKernelHeaders(kernel: string, include: string): Result<void, string> {
+	const directories: string[] = [];
+	for (const file of try listEngineFiles(kernel)) {
+		try engineIo(remove(join(include, file)));
+		let directory = dirname(file);
+		while (directory != "." && directory != "" && !directories.includes(directory)) {
+			directories.push(directory);
+			directory = dirname(directory);
+		}
+	}
+	directories.sort((a: string, b: string): number => b.length - a.length);
+	for (const directory of directories) {
+		const names = readDirNames(join(include, directory));
+		if (names.ok && names.value.length == 0) { try engineIo(rmdir(join(include, directory))); }
+	}
+	return Result.ok(null);
+}
 
 function linuxCmake(
 	cmake: string, ninja: string, engine: string, llvm: string, build: string,
@@ -608,13 +686,9 @@ function buildMusl(
 		receipt.commands.push([step.file, ...step.args]);
 		return Result.ok(null);
 	};
-	try run({ file: make, args: [
-		"-s", "-C", linux, "O=" + join(work, "linux"), "ARCH=" + arch,
-		"INSTALL_HDR_PATH=" + join(sysroot, "usr"), "headers_install",
-	] });
-	for (const header of CASE_TWIN_LINUX_HEADERS) {
-		try engineIo(remove(join(sysroot, "usr/include/" + header)));
-	}
+	const kernel = try installKernelHeaders(make, linux, work, recipe.arch, join(stage, "runtime/include/libc"), run);
+	try engineIo(ensureDir(join(sysroot, "usr/include")));
+	try copyBundleTree(kernel, join(sysroot, "usr/include"), "", []);
 	try run(try muslConfigureCommand(engine, musl, work, recipe, sysroot, ""));
 	try run({ file: make, args: ["-s", "-C", muslBuild, "install-headers", "DESTDIR=" + sysroot] });
 	try run(linuxBuiltinsCommand(request.cmake, request.ninja, engine, llvm, work, recipe, sysroot));
@@ -642,6 +716,7 @@ function buildMusl(
 	const installed = join(work, "cxx-install");
 	try copyNamed(join(installed, "lib/" + recipe.runtimeTriple),
 		join(stage, "lib/" + recipe.runtimeTriple), ["libc++.a", "libc++abi.a", "libunwind.a"]);
+	try removeKernelHeaders(kernel, join(sysroot, "usr/include"));
 	try installSharedCxxHeaders(join(installed, "include/c++/v1"), stage);
 	return installCxxSiteConfig(join(installed, "include/" + recipe.runtimeTriple + "/c++/v1"),
 		join(sysroot, "usr/include/" + recipe.runtimeTriple + "/c++/v1"));
@@ -895,7 +970,7 @@ function runAll(commands: GlibcCommand[], receipt: TargetRuntimeReceipt): Result
 
 function buildGlibc(
 	request: TargetRuntimeRequest, recipe: TargetRecipe, engine: string, llvm: string,
-	zig: string, work: string, stage: string, receipt: TargetRuntimeReceipt,
+	zig: string, linux: string, work: string, stage: string, receipt: TargetRuntimeReceipt,
 ): Result<void, string> {
 	const target = try glibcTarget(recipe.arch);
 	if (!sourcesServe(GLIBC_VERSION)) {
@@ -903,10 +978,16 @@ function buildGlibc(
 	}
 	const major = receipt.engineVersion.split(".")[0];
 	const headers = join(stage, "runtime/include/libc");
-	for (const name of glibcHeaderDirectories(target)) {
+	for (const name of glibcLibcHeaderDirectories(target)) {
 		try engineIo(ensureDir(join(headers, name)));
 		try copyBundleTree(join(zig, GLIBC_HEADERS + "/" + name), join(headers, name), "", []);
 	}
+	try installKernelHeaders(try hostTool("make"), linux, work, recipe.arch, headers,
+		(step: EngineCommand): Result<void, string> => {
+			try runCommand(step);
+			receipt.commands.push([step.file, ...step.args]);
+			return Result.ok(null);
+		});
 	const directory = join(stage, recipe.sysroot);
 	const objects = join(work, "glibc");
 	try engineIo(ensureDir(directory));
@@ -1032,8 +1113,12 @@ function stageTarget(
 		for (const component of ["libcxxabi", "libcxx"]) {
 			try addNotices(stage, join(llvm, component), component, ["LICENSE.TXT"], recipe.target, receipt);
 		}
-	} else if (recipe.family == RuntimeFamily.Glibc) {
-		try buildGlibc(request, recipe, engine, llvm, libc, work, stage, receipt);
+	} else if (recipe.family == RuntimeFamily.Glibc && kernel != null) {
+		const linux = try extractPinned(kernel, request.sources, work);
+		receipt.sources.push({ name: kernel.name, version: kernel.version, file: kernel.file,
+			url: kernel.url, sha256: kernel.sha256 });
+		try buildGlibc(request, recipe, engine, llvm, libc, linux, work, stage, receipt);
+		try addNotices(stage, linux, kernel.name, kernel.licenses, recipe.target, receipt);
 		try addNotices(stage, join(libc, GLIBC_SOURCES), "glibc", ["LICENSES"], recipe.target, receipt);
 		for (const component of CXX_COMPONENTS) {
 			try addNotices(stage, join(llvm, component), component, ["LICENSE.TXT"], recipe.target, receipt);
