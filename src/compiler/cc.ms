@@ -707,12 +707,13 @@ function isCrossZig(opts: CliOptions): boolean {
 }
 
 // zig cc panics with a message on signed overflow and its siblings in a -O0 build; the prepared
-// toolchain matches it with the compiler-rt runtime its bundle ships: the minimal one on macOS and
-// glibc Linux, the standalone one (file and line in the message, as zig's) on Windows and musl. A wasm build is forced to release, as zig's is, so it has none.
+// toolchain matches it with the compiler-rt runtime its bundle ships: the standalone one (file and line in
+// the message, as zig's) on Linux and Windows, the minimal one on macOS, where compiler-rt builds the
+// standalone one only as a dylib. A wasm build is forced to release, as zig's is, so it has none.
 export function debugUbFlags(opts: CliOptions): string {
 	if (opts.ccCompiler != CC_PREPARED || !debugUbChecks(opts)) return "";
 	const checks = `-fsanitize=${DEBUG_UB_CHECKS}`;
-	if (opts.targetOs == "windows" || opts.abi == "musl") return `${checks} -fno-sanitize-recover=undefined`;
+	if (opts.targetOs == "windows" || opts.targetOs == "linux") return `${checks} -fno-sanitize-recover=undefined`;
 	return `${checks} -fsanitize-minimal-runtime -fno-sanitize-recover=undefined`;
 }
 
@@ -2022,16 +2023,16 @@ function debugUbOptions(os: string, mode: number, sanitize: string): CliOptions 
 
 test "a prepared debug build reports signed overflow with the runtime its target has, and nothing else does" {
 	const listed = `-fsanitize=${DEBUG_UB_CHECKS}`;
-	for (const os of ["linux", "macos", "darwin"]) {
+	for (const os of ["macos", "darwin"]) {
 		const flags = cliCompileFlags(debugUbOptions(os, MODE_DEBUG, ""));
 		assert flags.contains(`${listed} -fsanitize-minimal-runtime -fno-sanitize-recover=undefined`);
 	}
 	const musl = debugUbOptions("linux", MODE_DEBUG, "");
 	musl.abi = "musl";
-	const muslFlags = cliCompileFlags(musl);
-	assert muslFlags.contains(`${listed} -fno-sanitize-recover=undefined`) && !muslFlags.contains("minimal");
-	const windows = cliCompileFlags(debugUbOptions("windows", MODE_DEBUG, ""));
-	assert windows.contains(`${listed} -fno-sanitize-recover=undefined`) && !windows.contains("minimal");
+	for (const standalone of [debugUbOptions("linux", MODE_DEBUG, ""), musl, debugUbOptions("windows", MODE_DEBUG, "")]) {
+		const flags = cliCompileFlags(standalone);
+		assert flags.contains(`${listed} -fno-sanitize-recover=undefined`) && !flags.contains("minimal");
+	}
 	assert !cliCompileFlags(debugUbOptions("wasm", MODE_DEBUG, "")).contains("-fsanitize");
 	for (const os of ["linux", "macos", "windows", "wasm"]) {
 		for (const mode of [MODE_RELEASE, MODE_DANGER]) assert !cliCompileFlags(debugUbOptions(os, mode, "")).contains("-fsanitize");
