@@ -403,3 +403,46 @@ test "E2E C: an element passed to a callee whose local closure stores into the a
 		assert body.split("msIncref(dollarborrow").length == 3, store + body;
 	}
 }
+
+const CLOSURE_OVER_VIEW = (shape: string) => `
+class N { v: int32 = 1; next: N | null = null; }
+function reads(items: Readonly<N[]>): int32 {
+	let s: int32 = 0;
+	${shape}
+	return s;
+}
+async function round(): Promise<int32> {
+	const items: N[] = [new N(), new N()];
+	items[0].next = items[1];
+	items[1].next = items[0];
+	const t = spawn((): int32 => reads(items));
+	return await t;
+}
+console.log(\`\${await round()}\`);
+`;
+
+function countsInReadsOrItsEnvs(c: string): string {
+	let fn = "";
+	let out = "";
+	for (const line of c.split("\n")) {
+		if (line.endsWith(") {") && !line.startsWith(" ") && !line.startsWith("\t")) fn = line;
+		else if (line.contains("Cyclic") && (line.contains("msIncref") || line.contains("msDecref")) && (fn.contains("dollarEnv_reads_") || fn.contains(" reads__"))) out = out + fn + ": " + line.trim() + "\n";
+	}
+	return out;
+}
+
+test "E2E C: a task's closure built in a loop over a view of a lent graph counts no cell of it, in the per-iteration env included" {
+	for (const shape of [
+		"for (let r: int32 = 0; r < 3; r++) { const pick = items[1]; const f = (): int32 => pick.v; s += f(); }",
+		"let r: int32 = 0; while (r < 3) { const pick = items[1]; const f = (): int32 => pick.v; s += f(); r++; }",
+		"for (const it of items) { const f = (): int32 => it.v; s += f(); }",
+		"for (let r: int32 = 0; r < 3; r++) { const outer = items[0]; for (const it of items) { const f = (): int32 => outer.v + it.v; s += f(); } }",
+	]) {
+		const r = compileToC(CLOSURE_OVER_VIEW(shape));
+		assert r.ok, shape;
+		const c = r.ok ? r.value : "";
+		assert c.contains("dollarEnv_reads_loop"), shape;
+		const fault = countsInReadsOrItsEnvs(c);
+		assert fault == "", shape + "\n" + fault;
+	}
+}
