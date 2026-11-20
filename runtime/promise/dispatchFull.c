@@ -272,9 +272,9 @@ static MS_THREAD_LOCAL msIoPollFn msIoEnginePollFn = NULL;
 int msWorkerEnginePoll(int timeoutMs) { return msIoEnginePollFn != NULL ? msIoEnginePollFn(timeoutMs) : 0; }
 
 /* A timer fires on the thread that armed it (ULTRALOCK A1). gTimers is the main
- * thread's heap; on POSIX a pool worker arms onto the heap of its own loop
- * channel and services it in msWorkerLoopPump, which every worker wait runs. On
- * Windows a worker still arms onto gTimers, which the loop thread services.
+ * thread's heap; a pool worker arms onto the heap of its own loop channel (its
+ * loop port on Windows) and services it in msWorkerLoopPump, which every worker
+ * wait runs.
  *
  * `msDispatcher.timers` is consequently NOT COMPILED on this target — the
  * field is gated to the single-threaded dispatchers (wasm/emcc/bare) in
@@ -348,12 +348,20 @@ static void msDispatcherCallSoon(msClosure cb) {
 static HANDLE volatile gWakeIocps[MS_WAKE_IOCP_MAX];
 static volatile LONG gWakeIocpCount = 0;
 
-/* A pool thread gets a loop port when it opens an io engine. The futures it publishes name the
- * port (msLoopCompletionQueue), so a completion another thread posts for them goes there and wakes
- * the thread, as a POSIX worker's channel does (ULTRALOCK A3); every other future names no port
- * and completes on the main loop. Never freed: a future may name it until the process ends. */
-typedef struct msWorkerLoopPort { HANDLE iocp; int schedId; } msWorkerLoopPort;
+/* A pool thread gets a loop port when it opens an io engine, arms a timer or publishes a future.
+ * The futures it publishes name the port (msLoopCompletionQueue), so a completion another thread
+ * posts for them goes there and wakes the thread, and its timers fire there, as a POSIX worker's
+ * channel does (ULTRALOCK A1, A3); a future made off any port completes on the main loop. Never
+ * freed: a future may name it until the process ends, reachable from gWorkerPorts for the
+ * shutdown drain. */
+typedef struct msWorkerLoopPort {
+	HANDLE iocp;
+	int schedId;
+	msTimerHeap timers;
+	struct msWorkerLoopPort* nextWorker;
+} msWorkerLoopPort;
 static MS_THREAD_LOCAL msWorkerLoopPort* tlWorkerLoopPort = NULL;
+static _Atomic(msWorkerLoopPort*) gWorkerPorts = NULL;
 
 msDispatcher* msGetDispatcher(void) {
 	if (gDispatcher == NULL) {
@@ -364,6 +372,10 @@ msDispatcher* msGetDispatcher(void) {
 			msWorkerLoopPort* port = (msWorkerLoopPort*)msMemAlloc0(sizeof(msWorkerLoopPort));
 			port->iocp = gDispatcher->iocp;
 			port->schedId = msPoolWorkerSchedId;
+			msWorkerLoopPort* head = atomic_load_explicit(&gWorkerPorts, memory_order_relaxed);
+			do {
+				port->nextWorker = head;
+			} while (!atomic_compare_exchange_weak_explicit(&gWorkerPorts, &head, port, memory_order_release, memory_order_relaxed));
 			tlWorkerLoopPort = port;
 		} else {
 			/* Register in the wake registry — the IOCP mirror of POSIX's
@@ -389,10 +401,15 @@ static HANDLE msLoopPortOf(void* queue) {
 	return queue != NULL ? ((msWorkerLoopPort*)queue)->iocp : msFirstLoopIocp();
 }
 
+/* A message for a worker's port is pending pool work until that worker ran it, as a POSIX
+ * worker channel's message is (msChannelCount). */
 static void msPostToLoop(void* queue, HANDLE iocp, msCompletionMsg* msg) {
-	PostQueuedCompletionStatus(iocp, 0, 0, (LPOVERLAPPED)msg);
 	msWorkerLoopPort* port = (msWorkerLoopPort*)queue;
-	if (port != NULL && port != tlWorkerLoopPort) msPoolWakeWorker(port->schedId);
+	if (port != NULL) msPoolPendingAdd(1);
+	PostQueuedCompletionStatus(iocp, 0, 0, (LPOVERLAPPED)msg);
+	if (port == NULL) return;
+	if (port == tlWorkerLoopPort) tlOwnLoopWoken = true;
+	else msPoolWakeWorker(port->schedId);
 }
 
 /* Init the cross-thread wake channel early — called by msActorRegister before
@@ -566,6 +583,7 @@ void msDispatcherCompleteEntry(const OVERLAPPED_ENTRY* entry) {
 		}
 		gIocpEngineEntry(entry);
 	} else if (entry->lpOverlapped != NULL) {
+		if (tlWorkerLoopPort != NULL) gWorkerTakenWork++;
 		msIocpDispatchMsg((msCompletionMsg*)entry->lpOverlapped);
 	}
 }
@@ -585,13 +603,37 @@ bool msCompletionQueueDrain(void) {
 	return didWork;
 }
 
-bool msCompletionQueueDrainAll(void) { return msCompletionQueueDrain(); }
-void* msLoopCompletionQueue(void) { return tlWorkerLoopPort; }
+/* Pool shutdown, after every worker has joined: the main thread is the only thread left, so it
+ * runs what was still queued for a worker's loop. An io completion still on a port has no engine
+ * left to finish it. */
+bool msCompletionQueueDrainAll(void) {
+	bool didWork = msCompletionQueueDrain();
+	for (msWorkerLoopPort* port = atomic_load_explicit(&gWorkerPorts, memory_order_acquire); port != NULL; port = port->nextWorker) {
+		OVERLAPPED_ENTRY entries[64];
+		ULONG count = 0;
+		while (GetQueuedCompletionStatusEx(port->iocp, entries, 64, &count, 0, FALSE)) {
+			for (ULONG i = 0; i < count; i++) {
+				if (entries[i].lpOverlapped == NULL || entries[i].lpCompletionKey == MS_IOCP_ENGINE_KEY) continue;
+				didWork = true;
+				gWorkerTakenWork++;
+				msIocpDispatchMsg((msCompletionMsg*)entries[i].lpOverlapped);
+			}
+		}
+		if (port->timers.live == 0 && port->timers.len > 0) (void)msProcessTimersIn(gDispatcher, &port->timers, &didWork);
+	}
+	return didWork;
+}
+
+void* msLoopCompletionQueue(void) {
+	if (msIsPoolWorker && tlWorkerLoopPort == NULL) (void)msGetDispatcher();
+	return tlWorkerLoopPort;
+}
 bool msWorkerLoopPump(void) {
 	if (tlWorkerLoopPort == NULL) return false;
 	const msTaskFrame* frame = msPoolFrameSwap(NULL);
 	msActor* actor = msActorStepOut();
 	bool didWork = msCompletionQueueDrain();
+	if (tlWorkerLoopPort->timers.len > 0) (void)msProcessTimers(gDispatcher, &didWork);
 	msProcessCallbacks(gDispatcher, &didWork);
 	msFutureReleaseFlush();
 	msSettleWorkerWork();
@@ -600,12 +642,19 @@ bool msWorkerLoopPump(void) {
 	return didWork;
 }
 bool msWorkerLoopPending(void) { return msLoopHasReadyWork(); }
-int msWorkerTimerDelayMs(void) { return -1; }
+int msWorkerTimerDelayMs(void) {
+	if (tlWorkerLoopPort == NULL || tlWorkerLoopPort->timers.len == 0) return -1;
+	return msNextTimerDelayMs();
+}
 void msDispatcherWatchIoEngine(int engineFd, msIoPollFn poll) {
 	(void)engineFd;
 	if (msIsPoolWorker) msIoEnginePollFn = poll;
 }
-static msTimerHeap* msThreadTimers(void) { return &gTimers; }
+static msTimerHeap* msThreadTimers(void) {
+	if (!msIsPoolWorker) return &gTimers;
+	if (tlWorkerLoopPort == NULL) (void)msGetDispatcher();
+	return &tlWorkerLoopPort->timers;
+}
 
 #else
 /* POSIX: MPSC queue for cross-thread completion + wake-only self-pipe.
@@ -1448,29 +1497,21 @@ void msPostEnvRelease(void* env) {
  * dispatcher (msDrainUntilIdle's msHasDispatcher guard), so a top-level
  * `await sleepAsync(...)` needs the dispatcher created here as before.
  *
- * A POSIX pool worker's timer counts as pending pool work until it is popped,
- * so the exit drain waits for it as it waits for a running task. On Windows a
- * worker arms onto the loop thread's heap and wakes that loop, so it recomputes
- * its poll timeout against a deadline that may now be sooner. */
+ * A pool worker's timer counts as pending pool work until it is popped, so the
+ * exit drain waits for it as it waits for a running task. */
 static void msTimerArm(msTimer t) {
-	bool worker = msIsPoolWorker;
-	if (!worker) (void)msGetDispatcher();
+	if (!msIsPoolWorker) (void)msGetDispatcher();
 	msTimerHeap* heap = msThreadTimers();
 	if (heap != &gTimers) msPoolPendingAdd(1);
 	msTimerLock();
 	msTimerPush(heap, t);
 	heap->live++;
 	msTimerUnlock();
-	if (worker && heap == &gTimers) msActorWakeEventLoop();
 }
 
 /* True when `fut` is a timer on the heap this thread's own loop fires: a wait on it
- * settles on this thread, whatever the pool does. A Windows worker arms onto the loop
- * thread's heap, which the loop thread fires. */
+ * settles on this thread, whatever the pool does. */
 bool msTimerFiresHere(const void* fut) {
-#ifdef _WIN32
-	if (msIsPoolWorker) return false;
-#endif
 	msTimerHeap* heap = msThreadTimers();
 	bool found = false;
 	msTimerLock();
@@ -1564,7 +1605,11 @@ int64_t msArmGroupTimer(struct msAwaitGroup* g, int64_t finishAtMs) {
 static void msCancelTimer(int64_t id) {
 	msTimerLock();
 	bool found = msCancelTimerIn(&gTimers, id);
-#ifndef _WIN32
+#ifdef _WIN32
+	for (msWorkerLoopPort* c = atomic_load_explicit(&gWorkerPorts, memory_order_acquire); c != NULL && !found; c = c->nextWorker) {
+		found = msCancelTimerIn(&c->timers, id);
+	}
+#else
 	for (msLoopChannel* c = atomic_load_explicit(&gWorkerChannels, memory_order_acquire); c != NULL && !found; c = c->nextWorker) {
 		found = msCancelTimerIn(&c->timers, id);
 	}
