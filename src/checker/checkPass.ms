@@ -4767,6 +4767,30 @@ export function importedExtensionRegistry(preludeCtx: CheckerContext, globalImpo
 	return layer != null ? createLayeredExtensionRegistry(layer) : createExtensionRegistry();
 }
 
+// Every context that resolves a module's declarations sees the names its check sees: a dependency's exports
+// registered ahead of its check resolve the same annotations, or a class field typed by a prelude class is unknown.
+export function openModuleScope(ctx: CheckerContext, preludeCtx: CheckerContext, globalImports: CheckerContext | null): void {
+	ctx.extensionRegistry = importedExtensionRegistry(preludeCtx, globalImports);
+	injectPrelude(ctx, preludeCtx);
+	if (globalImports != null) injectPreludeExports(ctx, globalImports);
+	ctx.preludeCtx = preludeCtx;  // friend modules — access private prelude symbols during instantiation
+	ctx.globalImportsCtx = globalImports;
+	const consoleClass = lookupSymbol(ctx.table, "console");
+	if (consoleClass != null) {
+		const consoleGlobal = makeSymbol("console", SymbolKind.Variable, consoleClass.symbolType, false);
+		defineSymbol(ctx.table, consoleGlobal);
+		consoleGlobal.state = SymbolState.Shaped;
+	}
+	const promiseClass = lookupSymbol(ctx.table, "Promise");
+	if (promiseClass != null) {
+		const promiseGlobal = makeSymbol("Promise", SymbolKind.Variable, promiseClass.symbolType, false);
+		defineSymbol(ctx.table, promiseGlobal);
+		promiseGlobal.state = SymbolState.Shaped;
+	}
+	defineBuiltinConstants(ctx);
+	openScope(ctx.table, ScopeKind.Module);
+}
+
 export function bindModuleForCheck(
 	program: Node,
 	registry: ExportRegistry | null,
@@ -4795,29 +4819,11 @@ export function bindModuleForCheck(
 			throw new Error("internal: prelude dispatch has no compilation seed");
 		}
 	}
-	ctx.extensionRegistry = importedExtensionRegistry(preludeCtx, globalImports);
 	if (registry != null) ctx.exportRegistry = registry;  // override empty default with caller's registry
 	if (cancelCtx != null) { ctx.cancelCtx = cancelCtx; ctx.cancelVersion = cancelVersion; }
 	if (adoptedDecls != null) ctx.adoptedDecls = adoptedDecls;
 	ctx.adoptStmt = adoptStmt;
-	injectPrelude(ctx, preludeCtx);
-	if (globalImports != null) injectPreludeExports(ctx, globalImports);
-	ctx.preludeCtx = preludeCtx;  // friend modules — access private prelude symbols during instantiation
-	ctx.globalImportsCtx = globalImports;
-	const consoleClass = lookupSymbol(ctx.table, "console");
-	if (consoleClass != null) {
-		const consoleGlobal = makeSymbol("console", SymbolKind.Variable, consoleClass.symbolType, false);
-		defineSymbol(ctx.table, consoleGlobal);
-		consoleGlobal.state = SymbolState.Shaped;
-	}
-	const promiseClass = lookupSymbol(ctx.table, "Promise");
-	if (promiseClass != null) {
-		const promiseGlobal = makeSymbol("Promise", SymbolKind.Variable, promiseClass.symbolType, false);
-		defineSymbol(ctx.table, promiseGlobal);
-		promiseGlobal.state = SymbolState.Shaped;
-	}
-	defineBuiltinConstants(ctx);
-	openScope(ctx.table, ScopeKind.Module);
+	openModuleScope(ctx, preludeCtx, globalImports);
 	drainSeedSymbols(ctx);
 	const outerGensym = beginGensymUnit();
 	if (applyModulePasses) callApplyModulePasses(ctx, program);

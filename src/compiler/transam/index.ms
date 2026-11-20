@@ -14,8 +14,9 @@ import { installCompileTimeReadSink } from "../meta/compileTimeReads";
 import { TaAbsentProbes, createAbsentProbes, enterCheckProbes, leaveCheckProbes, knownAbsentAt, recordAbsentAt, recordDiskProbe } from "./absentProbes";
 import { ResolverConfig, createDefaultConfig, resolveImportWithConfig, Backend, backendName } from "../../module/resolver";
 import { parseAsBuildOf, getParserDefines, setParserDefines } from "../../parser/context";
-import { CheckerContext, CheckerError, CancelCtx, createContext, nextDisamb, extensionsOf, isCancelled } from "../../checker/context";
-import { SymbolFlag, hasFlag, lookupLocal, lookupSymbol, defineSymbolAs, builtinKindName } from "../../checker/symbol";
+import { CheckerContext, CheckerError, CancelCtx, createContext, createContextWithCache, nextDisamb, extensionsOf, isCancelled } from "../../checker/context";
+import { SymbolFlag, hasFlag, lookupLocal, lookupSymbol, defineSymbolAs, builtinKindName, openScope, ScopeKind } from "../../checker/symbol";
+import { intrinsicBuiltins } from "../../checker/decoratorHelpers";
 import {
 	TaQueryKey, TaQueryKind, TaQueryState, TaDurability,
 	TaRevision, createRevision, incrementRevision, nextRevision, TA_REVISION_MAX,
@@ -24,7 +25,6 @@ import {
 import { taHashString } from "./hash";
 import { ifaceDigest, implDigest } from "./digest";
 import { TaExportStore, createExportStore, keepPreviousExports, previousExports, forgetPreviousExports, forgetCollected, forgetAllCollected, markCollected, collectedAtOf, knownImplChangedAt, recordImpl, closureChangedAt, setClosureChangedAt } from "./exportStore";
-import { intrinsicBuiltins } from "../../checker/decoratorHelpers";
 import { installBodyReadSink } from "../../checker/bodyReads";
 import {
 	TaCacheEntry, createCacheEntry,
@@ -53,7 +53,7 @@ import {
 } from "./cancel";
 
 import { parseSource, parseSourceLenient } from "../../parser/statements/validation";
-import { preludeContextFor, bindModuleForCheck, finishModuleCheck, BoundModule, sharedPreludeOwns, buildGlobalImportsLayer, bindModulePassesFrom } from "../../checker/checkPass";
+import { preludeContextFor, bindModuleForCheck, finishModuleCheck, BoundModule, sharedPreludeOwns, buildGlobalImportsLayer, bindModulePassesFrom, openModuleScope } from "../../checker/checkPass";
 import { resetCapturedAssignments, capturedAssignmentCount } from "../../checker/flow";
 import { registerModuleProgram, registerModuleCtx, lookupModuleProgram, lookupModuleCtx, resetInstantiationState } from "../../checker/instantiate";
 import { registerBoundModuleFn, callDecoratorDefers } from "../../checker/checkerCallbacks";
@@ -73,7 +73,6 @@ import { ExportRegistry, ExportedSymInfo, createExportRegistry, findModuleExport
 import { collectTopLevel } from "../../checker/collectPass";
 import { Adoption, adoptDecls, adoptStmt, moduleSymbols, verifyAdoption } from "./adopt";
 import { resolveDeclarations } from "../../checker/resolvePass";
-import { openScope, ScopeKind } from "../../checker/symbol";
 import { ProgramData, ClassDeclData } from "../../ast/node";
 import { ModuleGraph, createModule, createModuleGraph, addModule, findModule, findModuleIndex, ImportEntry, createImportEntry, ParsedModule } from "../../module/graph";
 import { getDirectImports } from "./moduleDeps";
@@ -911,6 +910,16 @@ function sameDeclaration(a: Symbol, b: Symbol): boolean {
 // Create a minimal CheckerContext for Phase 1 collection (no imports, no type checking)
 function createTempCollectContext(db: TransAmDb, modulePath: string): CheckerContext {
 	const prelude = dbPrelude(db);
+	if (prelude.preludeModuleScopes.has(modulePath)) return preludeModuleCollectContext(db, prelude, modulePath);
+	const ctx = createContextWithCache(prelude.table.identCache, db.dispatchRegistry);
+	ctx.modulePath = modulePath;
+	openModuleScope(ctx, prelude, globalImportsLayer(db, checkGlobalImports(db, modulePath, [])));
+	return ctx;
+}
+
+// A module the prelude holds declares prelude names: its importers receive the prelude's copies (`checkedByPrelude`),
+// and opening the prelude over it would make each of its declarations an overload of its own copy.
+function preludeModuleCollectContext(db: TransAmDb, prelude: CheckerContext, modulePath: string): CheckerContext {
 	const ctx = createContext(db.dispatchRegistry);
 	ctx.modulePath = modulePath;
 	for (const kind of intrinsicBuiltins) {
