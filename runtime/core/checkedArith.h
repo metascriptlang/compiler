@@ -204,6 +204,7 @@ static inline int64_t msBlockMagnitude(uint64_t bits) {
 }
 #define msBlockWithin(a, b, e) ((b) >= 0 && (e) <= (int64_t)(a).len)
 #define msBlockWithinSpan(s, b, e) ((b) >= 0 && (e) <= (int64_t)(s).len)
+#define msBlockRoomSpan(s, b, n) ((b) >= 0 && (b) <= (int64_t)(s).len && (n) <= (int64_t)(s).len - (b))
 #define msBlockSameData(a, b) ((void*)(a).data == (void*)(b).data)
 #define msBlockSumOf(acc, sum, sub) ((sub) ? (int64_t)(acc) - (sum) : (int64_t)(acc) + (sum))
 
