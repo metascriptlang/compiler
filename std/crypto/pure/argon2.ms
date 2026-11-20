@@ -51,14 +51,14 @@ function mulHigh(a: uint32, b: uint32): uint32 {
 
 /** The BlaMka G of RFC 9106 3.6 on words a, b, c and d of the block, each held as its `w.low` and `w.high` halves. */
 function mixG(w: Argon2Work, a: int32, b: int32, c: int32, d: int32): void {
-	let al = w.low[a];
-	let ah = w.high[a];
-	let bl = w.low[b];
-	let bh = w.high[b];
-	let cl = w.low[c];
-	let ch = w.high[c];
-	let dl = w.low[d];
-	let dh = w.high[d];
+	let al = w.low[a & 127];
+	let ah = w.high[a & 127];
+	let bl = w.low[b & 127];
+	let bh = w.high[b & 127];
+	let cl = w.low[c & 127];
+	let ch = w.high[c & 127];
+	let dl = w.low[d & 127];
+	let dh = w.high[d & 127];
 	{
 		const ml = al * bl;
 		const sum = al + bl;
@@ -106,14 +106,14 @@ function mixG(w: Argon2Work, a: int32, b: int32, c: int32, d: int32): void {
 		bh = (xh << 1) | (xl >> 31);
 		bl = (xl << 1) | (xh >> 31);
 	}
-	w.low[a] = al;
-	w.high[a] = ah;
-	w.low[b] = bl;
-	w.high[b] = bh;
-	w.low[c] = cl;
-	w.high[c] = ch;
-	w.low[d] = dl;
-	w.high[d] = dh;
+	w.low[a & 127] = al;
+	w.high[a & 127] = ah;
+	w.low[b & 127] = bl;
+	w.high[b & 127] = bh;
+	w.low[c & 127] = cl;
+	w.high[c & 127] = ch;
+	w.low[d & 127] = dl;
+	w.high[d & 127] = dh;
 }
 
 function permute(w: Argon2Work, i0: int32, i1: int32, i2: int32, i3: int32, i4: int32, i5: int32, i6: int32, i7: int32, i8: int32, i9: int32, i10: int32, i11: int32, i12: int32, i13: int32, i14: int32, i15: int32): void {
@@ -689,24 +689,20 @@ function compressBlock(w: Argon2Work, x: uint32[], xPos: int32, yPos: int32, out
 
 /** The compression function on (low, high) 32-bit halves, for a backend whose 64-bit integers are not machine words. */
 function compressPairs(w: Argon2Work, x: uint32[], xPos: int32, yPos: int32, outPos: int32, needXor: boolean): void {
-	let xi = xPos;
-	let yi = yPos;
-	let oi = outPos;
+	const v: Span<uint32> = x;
+	if (xPos < 0 || yPos < 0 || outPos < 0 || xPos + 256 > v.length || yPos + 256 > v.length || outPos + 256 > v.length) unreachable("argon2: a block outside the memory");
 	for (let i = 0; i < 128; i++) {
-		const low = x[xi] ^ x[yi];
-		const high = x[xi + 1] ^ x[yi + 1];
+		const low = v[xPos + 2 * i] ^ v[yPos + 2 * i];
+		const high = v[xPos + 2 * i + 1] ^ v[yPos + 2 * i + 1];
 		w.low[i] = low;
 		w.high[i] = high;
 		if (needXor) {
-			x[oi] = x[oi] ^ low;
-			x[oi + 1] = x[oi + 1] ^ high;
+			v[outPos + 2 * i] = v[outPos + 2 * i] ^ low;
+			v[outPos + 2 * i + 1] = v[outPos + 2 * i + 1] ^ high;
 		} else {
-			x[oi] = low;
-			x[oi + 1] = high;
+			v[outPos + 2 * i] = low;
+			v[outPos + 2 * i + 1] = high;
 		}
-		xi += 2;
-		yi += 2;
-		oi += 2;
 	}
 	for (let i = 0; i < 128; i += 16) {
 		permute(w, i, i + 1, i + 2, i + 3, i + 4, i + 5, i + 6, i + 7, i + 8, i + 9, i + 10, i + 11, i + 12, i + 13, i + 14, i + 15);
@@ -714,11 +710,9 @@ function compressPairs(w: Argon2Work, x: uint32[], xPos: int32, yPos: int32, out
 	for (let i = 0; i < 16; i += 2) {
 		permute(w, i, i + 1, i + 16, i + 17, i + 32, i + 33, i + 48, i + 49, i + 64, i + 65, i + 80, i + 81, i + 96, i + 97, i + 112, i + 113);
 	}
-	oi = outPos;
 	for (let i = 0; i < 128; i++) {
-		x[oi] = x[oi] ^ w.low[i];
-		x[oi + 1] = x[oi + 1] ^ w.high[i];
-		oi += 2;
+		v[outPos + 2 * i] = v[outPos + 2 * i] ^ w.low[i];
+		v[outPos + 2 * i + 1] = v[outPos + 2 * i + 1] ^ w.high[i];
 	}
 }
 
