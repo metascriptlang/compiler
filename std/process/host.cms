@@ -113,8 +113,8 @@ when (windows) {
 	extern function setenv(name: cstring, value: cstring, overwrite: int32): int32;
 	extern function unsetenv(name: cstring): int32;
 	extern function getcwd(at: Ptr<uint8>, size: uint64): Ptr<uint8> | null;
-	extern let cmdCount: int32;
-	extern let cmdLine: Ptr<cstring> | null;
+	extern const cmdCount: int32;
+	extern const cmdLine: Ptr<cstring> | null;
 
 	export function setEnv(name: string, value: string): boolean {
 		return setenv(name as cstring, value as cstring, 1) == 0;

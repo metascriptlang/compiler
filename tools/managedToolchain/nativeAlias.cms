@@ -170,7 +170,7 @@ when (windows) {
 } else {
 	@include("unistd.h");
 
-	extern let errno: int32;
+	@threadLocal extern let errno: int32;
 	extern function cReadlink(
 		path: cstring, output: Ptr<void>, size: uint64,
 	): int64 from "readlink";

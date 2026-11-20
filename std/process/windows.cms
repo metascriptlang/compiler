@@ -14,7 +14,6 @@ when (windows) {
 	} from "./outcome";
 	import { windowsCommandLine, quotedCommandLine, runsThroughCmd } from "./winCommandLine";
 
-	extern struct SrwLock from "SRWLOCK" {}
 	extern type Dword: uint32 from "DWORD";
 	extern struct SecurityAttributes from "SECURITY_ATTRIBUTES" {
 		nLength: uint32;
@@ -43,7 +42,6 @@ when (windows) {
 	}
 	extern struct LargeInteger from "LARGE_INTEGER" { QuadPart: int64; }
 
-	extern let _msSpawnCreateLock: SrwLock;
 	extern const EACCES: int32;
 	extern const EAGAIN: int32;
 	extern const EINVAL: int32;
@@ -75,8 +73,8 @@ when (windows) {
 	extern const CP_UTF8: uint32;
 	extern const CSTR_EQUAL: int32;
 
-	extern function AcquireSRWLockExclusive(ref lock: SrwLock): void;
-	extern function ReleaseSRWLockExclusive(ref lock: SrwLock): void;
+	extern function msSpawnLockTake(): void;
+	extern function msSpawnLockRelease(): void;
 	extern function GetStdHandle(which: uint32): Ptr<void> | null;
 	extern function CloseHandle(h: Ptr<void>): int32;
 	extern function GetLastError(): uint32;
@@ -362,10 +360,10 @@ when (windows) {
 	// concurrent spawn would leak this one's pipe write ends; the lock runs until both are closed here.
 	// /d skips cmd's AutoRun; /s with the whole command quoted keeps cmd from stripping its first and last quote.
 	export function captureShell(command: string): ExecFileResult {
-		AcquireSRWLockExclusive(_msSpawnCreateLock);
+		msSpawnLockTake();
 		let pipes = capturePipes();
 		if (!pipes.ok) {
-			ReleaseSRWLockExclusive(_msSpawnCreateLock);
+			msSpawnLockRelease();
 			return notStarted(0);
 		}
 		const line = `cmd.exe /d /s /c "${command}"`;
@@ -374,7 +372,7 @@ when (windows) {
 		const ok = CreateProcessA(null, (line as cstring) as Ptr<uint8>, null, null, 1, 0, null, null, si, info) != 0;
 		closeHandle(pipes.outWrite);
 		closeHandle(pipes.errWrite);
-		ReleaseSRWLockExclusive(_msSpawnCreateLock);
+		msSpawnLockRelease();
 		if (!ok) {
 			closeHandle(pipes.outRead);
 			closeHandle(pipes.errRead);
@@ -387,10 +385,10 @@ when (windows) {
 	// a non-empty `cwd` is the child's directory.
 	export function captureArgv(path: string, args: Readonly<string[]>, cwd: string): ExecFileResult {
 		if (runsThroughCmd(path)) return notStarted(EINVAL);
-		AcquireSRWLockExclusive(_msSpawnCreateLock);
+		msSpawnLockTake();
 		let pipes = capturePipes();
 		if (!pipes.ok) {
-			ReleaseSRWLockExclusive(_msSpawnCreateLock);
+			msSpawnLockRelease();
 			return notStarted(0);
 		}
 		const wideLine = wideOf(windowsCommandLine(path, args), false);
@@ -399,7 +397,7 @@ when (windows) {
 			freeWide(wideLine);
 			freeWide(wideCwd);
 			closeCapturePipes(pipes);
-			ReleaseSRWLockExclusive(_msSpawnCreateLock);
+			msSpawnLockRelease();
 			return notStarted(0);
 		}
 		let si = startupW(GetStdHandle(STD_INPUT_HANDLE), pipes.outWrite, pipes.errWrite);
@@ -410,7 +408,7 @@ when (windows) {
 		freeWide(wideCwd);
 		closeHandle(pipes.outWrite);
 		closeHandle(pipes.errWrite);
-		ReleaseSRWLockExclusive(_msSpawnCreateLock);
+		msSpawnLockRelease();
 		if (!ok) {
 			closeHandle(pipes.outRead);
 			closeHandle(pipes.errRead);
@@ -439,9 +437,9 @@ when (windows) {
 		const full = quotedCommandLine(path, args);
 		let si = startupA(GetStdHandle(STD_INPUT_HANDLE), GetStdHandle(STD_OUTPUT_HANDLE), GetStdHandle(STD_ERROR_HANDLE));
 		let info = noProcess();
-		AcquireSRWLockExclusive(_msSpawnCreateLock);
+		msSpawnLockTake();
 		const ok = CreateProcessA(path as cstring, (full as cstring) as Ptr<uint8>, null, null, 1, 0, null, null, si, info) != 0;
-		ReleaseSRWLockExclusive(_msSpawnCreateLock);
+		msSpawnLockRelease();
 		if (!ok) return -1;
 		return reap(info) as number;
 	}
@@ -1028,7 +1026,7 @@ when (windows) {
 		let errWrite: Ptr<void> | null = null;
 		let nowait: Dword = PIPE_NOWAIT;
 		let info = noProcess();
-		AcquireSRWLockExclusive(_msSpawnCreateLock);
+		msSpawnLockTake();
 		if (CreatePipe(inRead, inWrite, sa, PIPE_SIZE) == 0 || !notInherited(inWrite)) failed = EMFILE;
 		if (failed == 0 && (CreatePipe(outRead, outWrite, sa, PIPE_SIZE) == 0 || !notInherited(outRead))) failed = EMFILE;
 		if (failed == 0 && !mergeStderr && (CreatePipe(errRead, errWrite, sa, PIPE_SIZE) == 0 || !notInherited(errRead))) {
@@ -1047,7 +1045,7 @@ when (windows) {
 		closeHandle(inRead);
 		closeHandle(outWrite);
 		closeHandle(errWrite);
-		ReleaseSRWLockExclusive(_msSpawnCreateLock);
+		msSpawnLockRelease();
 		freeWide(wideLine);
 		freeWide(wideCwd);
 		freeWide(block);

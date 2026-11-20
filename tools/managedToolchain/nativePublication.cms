@@ -2,7 +2,7 @@
 
 import { IoError, ioErrorFromErrno } from "std/io/errors";
 
-extern let errno: int32;
+@threadLocal extern let errno: int32;
 extern const EINVAL: int32;
 
 when (windows) {

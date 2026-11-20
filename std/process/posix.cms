@@ -19,7 +19,6 @@ when (posix) {
 		CHILD_BUFFER_CAP, SPAWN_MERGE_STDERR, SPAWN_OWN_GROUP,
 	} from "./outcome";
 
-	extern struct Mutex from "pthread_mutex_t" {}
 	extern struct SigSet from "sigset_t" {}
 	extern struct SigAction from "struct sigaction" { sa_handler: Ptr<void>; }
 	extern struct FileActions from "posix_spawn_file_actions_t" {}
@@ -28,8 +27,7 @@ when (posix) {
 	extern struct Timespec from "struct timespec" { tv_sec: int64; tv_nsec: int64; }
 	extern struct Rusage from "struct rusage" { ru_maxrss: int64; }
 
-	extern let _msSpawnCreateLock: Mutex;
-	extern let errno: int32;
+	@threadLocal extern let errno: int32;
 	extern const EACCES: int32;
 	extern const EAGAIN: int32;
 	extern const EINTR: int32;
@@ -64,8 +62,8 @@ when (posix) {
 	extern const CLOCK_MONOTONIC: int32;
 	extern const RUSAGE_SELF: int32;
 
-	extern function pthread_mutex_lock(ref m: Mutex): int32;
-	extern function pthread_mutex_unlock(ref m: Mutex): int32;
+	extern function msSpawnLockTake(): void;
+	extern function msSpawnLockRelease(): void;
 	extern function cPipe(fds: Ptr<int32>): int32 from "pipe";
 	extern function fcntl(fd: int32, command: int32, arg: int32): int32;
 	extern function cClose(fd: int32): int32 from "close";
@@ -133,7 +131,7 @@ when (posix) {
 			execvp(file, argv);
 		}
 	} else {
-		extern let environ: Ptr<cstring>;
+		extern const environ: Ptr<cstring>;
 		extern function execvpe(file: cstring, argv: Ptr<cstring>, envp: Ptr<cstring>): int32;
 		extern function sigpending(ref set: SigSet): int32;
 		extern function pthread_sigmask(how: int32, ref set: SigSet, ref old: SigSet): int32;
@@ -348,14 +346,14 @@ when (posix) {
 	// so pipe creation and every spawn share one lock: no spawn lands between pipe() and FD_CLOEXEC.
 	function spawnPipe(): Pipe {
 		let fds: int32[2] = [];
-		pthread_mutex_lock(_msSpawnCreateLock);
+		msSpawnLockTake();
 		const made = cPipe((fds as Span<int32>) as Ptr<int32>) == 0;
 		const error = made ? 0 : errno;
 		if (made) {
 			fcntl(fds[0], F_SETFD, FD_CLOEXEC);
 			fcntl(fds[1], F_SETFD, FD_CLOEXEC);
 		}
-		pthread_mutex_unlock(_msSpawnCreateLock);
+		msSpawnLockRelease();
 		return { error: error, read: made ? fds[0] : -1, write: made ? fds[1] : -1 };
 	}
 
@@ -377,9 +375,9 @@ when (posix) {
 	function spawnLocked(
 		ref plan: Plan, file: cstring, search: boolean, argv: Ptr<cstring>, envp: Ptr<cstring>, ref pid: int32,
 	): int32 {
-		pthread_mutex_lock(_msSpawnCreateLock);
+		msSpawnLockTake();
 		const err = launch(plan, file, search, argv, envp, pid);
-		pthread_mutex_unlock(_msSpawnCreateLock);
+		msSpawnLockRelease();
 		return err;
 	}
 
@@ -961,11 +959,11 @@ when (posix) {
 			addClose(plan, out.write);
 			if (!mergeStderr) addClose(plan, err.write);
 			if (cwd != "") addStep(plan, STEP_CHDIR, 0, 0, cwd as cstring);
-			pthread_mutex_lock(_msSpawnCreateLock);
+			msSpawnLockTake();
 			failed = environment != null && envp != null
 				? spawnInEnvironment(plan, path, argv, envp, environment, pid)
 				: launch(plan, path as cstring, true, argv, parentEnvironment(), pid);
-			pthread_mutex_unlock(_msSpawnCreateLock);
+			msSpawnLockRelease();
 		}
 		if (argv != null) cFreeArgv(argv);
 		if (envp != null) cFreeArgv(envp);

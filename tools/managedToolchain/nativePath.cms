@@ -154,7 +154,7 @@ when (windows) {
 	@include("sys/stat.h");
 	import { resolve } from "std/fs";
 	import { cwd } from "std/process";
-	extern let errno: int32;
+	@threadLocal extern let errno: int32;
 	when (macos) {
 		extern struct NativeStat from "struct stat" {
 			st_dev: int32;

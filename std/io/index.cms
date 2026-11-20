@@ -23,9 +23,9 @@ extern function msWriteStderr(s: string): void;
 @include("string.h");
 
 extern struct FILE;
-extern let errno: int32;
+@threadLocal extern let errno: int32;
 extern const EINTR: int32;
-extern let stdin: Ptr<FILE>;
+extern const stdin: Ptr<FILE>;
 extern function cFgets(s: Ptr<uint8>, size: int32, file: Ptr<FILE>): Ptr<uint8> | null from "fgets";
 extern function cClearerr(file: Ptr<FILE>): void from "clearerr";
 extern function cMemset(p: Ptr<uint8>, value: int32, size: uint64): Ptr<uint8> from "memset";
