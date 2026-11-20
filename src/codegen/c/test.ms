@@ -2,12 +2,12 @@
 //
 // Handles test-build-only emission:
 //   - genTestDeclNode: TestDecl → static wrapper function + register entry
-//   - emitTestHeader: #include "runtime/core/test.h"
+//   - emitTestHeader: #include "runtime/core/testRunner.h"
 //   - emitTestTable: MsTestEntry[] (non-static, referenced by dispatcher)
 //   - genTestDispatcher: replaces genProjectDispatcher for test builds
 //
 // Only active when isTestBuild=true. Production builds strip TestDecl entirely.
-// Runtime: runtime/test.h (header-only, not linked into production binaries).
+// Runner: std/test/runner.cms, loaded only into a test build; its C ABI is runtime/core/testRunner.h.
 
 import { Node, NodeKind, TestDeclData, BlockStmtData } from "../../ast/node";
 import {
@@ -55,7 +55,7 @@ export function genTestDeclNode(g: CGen, node: Readonly<Node>): void {
 
 export function emitTestHeader(g: CGen): void {
 	if (!g.isTestBuild) return;
-	addLine(sec(g, CSection.Headers), "#include \"runtime/core/test.h\"");
+	addLine(sec(g, CSection.Headers), "#include \"runtime/core/testRunner.h\"");
 }
 
 // ===== Test Table =====
@@ -100,7 +100,7 @@ export function genTestDispatcher(
 
 	addLine(b, "#define MS_TEST_BUILD 1");
 	addLine(b, "#include \"runtime/core/system.h\"");
-	addLine(b, "#include \"runtime/core/test.h\"");
+	addLine(b, "#include \"runtime/core/testRunner.h\"");
 	addNewline(b);
 
 	// Forward declarations: init functions + test entry tables
@@ -112,16 +112,6 @@ export function genTestDispatcher(
 	for (const mp of testedPaths) {
 		addLine(b, `extern MsTestEntry __ms_tests_${mangleModuleName(buildModuleNameRoots(), mp)}[];`);
 	}
-	addNewline(b);
-
-	// Global test failure flag
-	addLine(b, "int __ms_test_failed = 0;");
-	// Cross-TU shared state (extern in test.h, defined here)
-	addLine(b, "const char* __ms_last_assert_msg = NULL;");
-	addLine(b, "const char* __ms_last_assert_file = NULL;");
-	addLine(b, "int __ms_last_assert_line = 0;");
-	addLine(b, "char __ms_pa_buffer[MS_PA_DIAG_SIZE];");
-	addLine(b, "int __ms_pa_pending = 0;");
 	addNewline(b);
 
 	// Globals needed by module init code
@@ -159,7 +149,7 @@ export function genTestDispatcher(
 	addLine(b, "    {NULL, NULL}");
 	addLine(b, "  };");
 	const runner = timings ? "ms_test_main_timed" : "ms_test_main";
-	addLine(b, `  return ${runner}(__ms_modules, argc, argv);`);
+	addLine(b, `  return ${runner}(__ms_modules, argc, (const char**)argv);`);
 	addLine(b, "}");
 
 	return extract(b);
@@ -168,7 +158,7 @@ export function genTestDispatcher(
 test "test dispatcher keeps the legacy runner by default" {
 	const generated = genTestDispatcher([], [], "");
 	assert generated == genTestDispatcher([], [], "", false);
-	assert generated.includes("return ms_test_main(__ms_modules, argc, argv);");
+	assert generated.includes("return ms_test_main(__ms_modules, argc, (const char**)argv);");
 	assert !generated.includes("ms_test_main_timed");
 }
 
@@ -185,7 +175,7 @@ test "test dispatcher registers module records and leaves a lazy module's body t
 
 test "timed test dispatcher preserves the native argv" {
 	const generated = genTestDispatcher([], [], "", true);
-	assert generated.includes("return ms_test_main_timed(__ms_modules, argc, argv);");
+	assert generated.includes("return ms_test_main_timed(__ms_modules, argc, (const char**)argv);");
 	assert generated.includes("cmdLine = argv;");
 	assert generated.includes("cmdCount = argc;");
 }

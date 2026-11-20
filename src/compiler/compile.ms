@@ -571,6 +571,10 @@ function appendWasmPlan(provider: SourceProvider, opts: CliOptions): void {
 	for (const a of readWasmPlan(opts).appends) appendToModule(provider, a.modulePath, `\n${a.source}\n`);
 }
 
+function testRunnerPath(stdPath: string): string {
+	return canonicalModulePath(join(stdPath, "test/runner.cms"));
+}
+
 function loadAndCheckGraph(entryPath: string, config: ResolverConfig, opts: CliOptions, targetInfo: TargetInfo = hostTargetInfo(), gcMode: GcMode = GcMode.Drc, session: CheckSession | null = null, testBuild: boolean = false): ModuleGraph {
 	if (opts.verbose) verboseLog(`loading module graph from ${entryPath}`);
 	setOwnedCycleCheck(opts.mode == MODE_DEBUG);
@@ -598,6 +602,7 @@ function loadAndCheckGraph(entryPath: string, config: ResolverConfig, opts: CliO
 	const _gl0 = performance.now();
 	if (config.stdPath != "") {
 		loadPreludeModules(graph, provider, config);
+		if (testBuild) loadModule(graph, testRunnerPath(config.stdPath), provider, config, 1);
 	}
 	const _pl0 = performance.now();
 	const _r = loadModule(graph, entryPath, provider, config, 1);

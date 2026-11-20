@@ -1740,7 +1740,7 @@ extern function __FILE__(): cstring from "__FILE__";
 @compilerFunc
 extern function strlen(s: cstring): uint64;
 
-// ===== Power-assert reporting (runtime/core/test.h) =====
+// ===== Power-assert reporting (JS test builds) =====
 
 @compilerFunc
 extern function __paBegin(source: cstring): void;

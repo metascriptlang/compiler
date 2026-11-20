@@ -1,0 +1,188 @@
+// The runner of `msc test` on C. The dispatcher passes it the test tables codegen emits
+// per module (runtime/core/testRunner.h); what it prints is what the test lanes parse.
+
+@include("runtime/core/testRunner.h");
+@include("stdio.h");
+@include("unistd.h");
+
+import { encodeHex } from "std/core/encoding";
+import { asBytes } from "std/core/string/bytes";
+import { writeStdout } from "std/io";
+
+extern struct FILE;
+extern struct TestEntry from "MsTestEntry" {
+	name: cstring;
+	fn: Ptr<void>;
+}
+extern struct TestModule from "MsTestModule" {
+	file_path: cstring;
+	entries: Ptr<TestEntry>;
+}
+extern const stdout: Ptr<FILE>;
+extern function isatty(fd: int32): int32;
+extern function fileno(file: Ptr<FILE>): int32;
+extern function getenv(name: cstring): cstring | null;
+extern function msTestCall(fn: Ptr<void>): void;
+extern function msTestRaised(): boolean;
+extern function msTestRaise(): void;
+extern function msDiscardCurrentException(): void;
+
+struct Failure {
+	testName: string;
+	filePath: string;
+	message: string;
+	assertFile: string | null;
+	assertLine: int32;
+}
+
+let colorChecked = false;
+let colorEnabled = false;
+let testFailed = false;
+let lastMessage: string | null = null;
+let lastFile: string | null = null;
+let lastLine: int32 = 0;
+let failures: Failure[] = [];
+
+function paint(code: string): string {
+	if (!colorChecked) {
+		const noColor = getenv("NO_COLOR");
+		const refused = noColor != null && (noColor as string) != "";
+		colorEnabled = !refused && isatty(fileno(stdout)) != 0;
+		colorChecked = true;
+	}
+	return colorEnabled ? `\x1b[${code}m` : "";
+}
+
+function clockMs(): int64 {
+	return Math.floor(performance.now()) as int64;
+}
+
+function hex(text: string): string {
+	return text.asBytes().encodeHex();
+}
+
+@exportName("msAssertFail")
+function assertFail(message: cstring, file: cstring, line: int32): void {
+	testFailed = true;
+	lastMessage = message as string;
+	lastFile = file as string;
+	lastLine = line;
+	msTestRaise();
+}
+
+function recordFailure(testName: string, filePath: string): void {
+	failures.push({
+		testName,
+		filePath,
+		message: lastMessage ?? "",
+		assertFile: lastFile,
+		assertLine: lastLine,
+	});
+}
+
+function runTest(entry: TestEntry, filePath: string): boolean {
+	testFailed = false;
+	lastMessage = null;
+	lastFile = null;
+	lastLine = 0;
+	msTestCall(entry.fn);
+	if (msTestRaised()) {
+		if (lastMessage == null) {
+			lastMessage = "uncaught exception escaped the test body";
+		}
+		testFailed = true;
+		msDiscardCurrentException();
+	}
+	if (testFailed) recordFailure(entry.name as string, filePath);
+	return !testFailed;
+}
+
+function moduleLine(filePath: string, count: int32, failed: boolean, elapsed: int64): string {
+	const color = paint(failed ? "31" : "32");
+	const mark = failed ? "×" : "✓";
+	const reset = paint("0");
+	const time = `${paint("36")}${elapsed}ms${reset}`;
+	return `${color}${mark}${reset} ${color}${filePath}${reset} (${count}) ${time}\n`;
+}
+
+function failureReport(): string {
+	let report = "";
+	let lastPath: string | null = null;
+	for (const failure of failures) {
+		if (lastPath == null || lastPath != failure.filePath) {
+			if (lastPath != null) report += "\n";
+			const fail = `${paint("1;31")}${paint("1")}FAIL${paint("0")}`;
+			report += `\n ${fail}  ${failure.filePath}\n\n`;
+			lastPath = failure.filePath;
+		}
+		report += `  ${paint("31")}× ${failure.testName}${paint("0")}\n`;
+		if (failure.message != "") {
+			report += `    AssertionError: ${failure.message}\n`;
+		}
+		if (failure.assertFile != null) {
+			const at = `at ${failure.assertFile}:${failure.assertLine}`;
+			report += `\n      ${paint("2")}${at}${paint("0")}\n`;
+		}
+		report += "\n";
+	}
+	return report;
+}
+
+function countLine(label: string, passed: int32, failed: int32, total: int32): string {
+	let line = `${label}  ${paint("32")}${passed} passed${paint("0")}`;
+	if (failed > 0) line += ` | ${paint("31")}${failed} failed${paint("0")}`;
+	return `${line} (${total})\n`;
+}
+
+function run(modules: Ptr<TestModule>, argc: int32, argv: Ptr<cstring>, timings: boolean): int32 {
+	const filter = argc > 1 ? argv[1] as string : null;
+	const startAll = clockMs();
+	let testsPassed: int32 = 0;
+	let testsFailed: int32 = 0;
+	let filesPassed: int32 = 0;
+	let filesFailed: int32 = 0;
+	for (let m = 0; modules[m].entries != null; m++) {
+		const module = modules[m];
+		const filePath = module.file_path as string;
+		const startModule = clockMs();
+		let passed: int32 = 0;
+		let failed: int32 = 0;
+		for (let i: int32 = 0; module.entries[i].fn != null; i++) {
+			const entry = module.entries[i];
+			if (filter != null && !(entry.name as string).includes(filter)) continue;
+			const startTest = timings ? clockMs() : 0;
+			if (runTest(entry, filePath)) passed++;
+			else failed++;
+			if (timings) {
+				const took = clockMs() - startTest;
+				writeStdout(`TESTTIME\t${took}\t${i}\t${hex(filePath)}\t${hex(entry.name as string)}\n`);
+			}
+		}
+		if (passed + failed == 0) continue;
+		const elapsed = clockMs() - startModule;
+		writeStdout(moduleLine(filePath, passed + failed, failed > 0, elapsed));
+		if (failed > 0) filesFailed++;
+		else filesPassed++;
+		testsPassed += passed;
+		testsFailed += failed;
+	}
+	writeStdout(failureReport());
+	const files = filesPassed + filesFailed;
+	const tests = testsPassed + testsFailed;
+	const duration = `${paint("36")}${clockMs() - startAll}ms${paint("0")}`;
+	writeStdout("\n");
+	writeStdout(countLine(" Test Files", filesPassed, filesFailed, files));
+	writeStdout(countLine("      Tests", testsPassed, testsFailed, tests));
+	writeStdout(`   Duration  ${duration}\n\n`);
+	return testsFailed > 0 ? 1 : 0;
+}
+
+@exportName("ms_test_main")
+function testMain(modules: Ptr<TestModule>, argc: int32, argv: Ptr<cstring>): int32 {
+	return run(modules, argc, argv, false);
+}
+
+@exportName("ms_test_main_timed")
+function testMainTimed(modules: Ptr<TestModule>, argc: int32, argv: Ptr<cstring>): int32 {
+	return run(modules, argc, argv, true);
+}
