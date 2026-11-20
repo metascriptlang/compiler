@@ -58,6 +58,7 @@ static msIoRequest* allocRequest(msIoEngine* e) {
 }
 
 static void freeRequest(msIoEngine* e, msIoRequest* r) {
+	msIoReleaseFuture(r);
 	msIoOpsAdd(-1);
 	r->next = e->freeList;
 	e->freeList = r;
@@ -165,7 +166,7 @@ void* msIoAccept(msIoEngine* e, int listenFd) {
 	req->op = MS_IO_ACCEPT;
 	req->fd = listenFd;
 	msFuture_int32* fut = msFutureCreateT(msFuture_int32);
-	req->fut = fut;
+	req->fut = msIoHoldFuture(fut);
 	armRequest(e, req);
 	return fut;
 }
@@ -179,7 +180,7 @@ void* msIoRecv(msIoEngine* e, int fd, int32_t maxBytes) {
 	req->buf = (char*)msMemAlloc((size_t)maxBytes + 1);
 	req->len = maxBytes;
 	msFuture_msString* fut = msIoStringFutureCreate();
-	req->fut = fut;
+	req->fut = msIoHoldFuture(fut);
 	armRequest(e, req);
 	return fut;
 }
@@ -192,7 +193,7 @@ void* msIoSend(msIoEngine* e, int fd, const char* data, int32_t len) {
 	req->len = len;
 	req->offset = 0;
 	msFuture_int32* fut = msFutureCreateT(msFuture_int32);
-	req->fut = fut;
+	req->fut = msIoHoldFuture(fut);
 	armRequest(e, req);
 	return fut;
 }
@@ -224,7 +225,7 @@ void* msIoSendString(msIoEngine* e, int fd, msString data) {
 	req->offset = 0;
 	req->strRef = data;  /* stored for decref on completion */
 	msFuture_int32* fut = msFutureCreateT(msFuture_int32);
-	req->fut = fut;
+	req->fut = msIoHoldFuture(fut);
 	armRequest(e, req);
 	return fut;
 }
@@ -619,7 +620,7 @@ void* msIoWatchNext(msIoEngine* e, int32_t handle, int32_t recursive) {
 	req->op = MS_IO_WATCH;
 	req->fd = w->readFd;
 	req->offset = handle;
-	req->fut = fut;
+	req->fut = msIoHoldFuture(fut);
 	fsWatchArm(e, w, req);
 	return fut;
 }

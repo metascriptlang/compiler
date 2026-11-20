@@ -48,10 +48,22 @@ typedef struct msIoRequest {
 	char* buf;             /* recv: engine-allocated buffer. send: borrowed data pointer */
 	int32_t len;           /* recv: buffer capacity. send: data length */
 	int32_t offset;        /* send: offset for partial writes */
-	void* fut;             /* msFuture* to complete with result */
+	void* fut;             /* msFuture* to complete with result; counted while the request is out, as a timer counts its future */
 	msString strRef;       /* send: incref'd string (decref on completion to prevent use-after-free) */
 	struct msIoRequest* next;  /* free-list chain */
 } msIoRequest;
+
+/* A pending request is what will settle its future, so it holds a count on it until the
+ * request is freed: a future awaited by a frame nothing else holds stays reachable from here. */
+static inline void* msIoHoldFuture(void* fut) {
+	msIncRef(fut);
+	return fut;
+}
+static inline void msIoReleaseFuture(msIoRequest* r) {
+	void* fut = r->fut;
+	r->fut = NULL;
+	msFutureDrcDestroy(fut);
+}
 
 /* ===== Engine (opaque, backend-specific) ===== */
 
