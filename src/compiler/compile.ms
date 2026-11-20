@@ -2042,6 +2042,12 @@ interface PlacedRoutines {
 	inWasm: Node[];
 }
 
+interface PlacedImporter {
+	path: string;
+	program: Node;
+	ctx: CheckerContext;
+}
+
 function placeWasmModules(
 	placed: PlacedModules,
 	graph: ModuleGraph,
@@ -2065,11 +2071,13 @@ function placeWasmModules(
 		for (const e of placedImportErrors(importer, mod.imports, placed.paths)) errors.push(e);
 	}
 	const jsOnly = new HashMap<Node, JsOnlyDecl>();
+	const importers: PlacedImporter[] = [];
 	for (const path of importerPaths) {
 		const program = lookupModuleProgram(path);
 		const ctx = lookupModuleCtx(path);
 		if (program == null || ctx == null || !isOutsideResolvedStd(ctx, path)) continue;
-		noteJsOnlyDecls(program, path, jsOnly);
+		importers.push({ path, program: program!, ctx: ctx! });
+		noteJsOnlyDecls(program!, path, jsOnly);
 	}
 	const wasmDefines = wasmHalfDefines(opts);
 	const wasmNames = new HashMap<string, Result<string[], string>>();
@@ -2097,14 +2105,10 @@ function placeWasmModules(
 	}
 	const uses: MemberUse[] = [];
 	const reachedIn: PlacedRoutines[] = [];
-	for (const path of importerPaths) {
-		const program = lookupModuleProgram(path);
-		const ctx = lookupModuleCtx(path);
-		if (program == null || ctx == null) continue;
-		if (!isOutsideResolvedStd(ctx, path)) continue;
-		const inWasm = wasmReachedRoutines(ctx, program);
-		reachedIn.push({ path, inWasm });
-		for (const e of placedMemberUses(handles, path, program, inWasm, uses)) {
+	for (const m of importers) {
+		const inWasm = wasmReachedRoutines(m.ctx, m.program);
+		reachedIn.push({ path: m.path, inWasm });
+		for (const e of placedMemberUses(handles, m.path, m.program, inWasm, uses)) {
 			errors.push(e);
 		}
 	}
