@@ -14,11 +14,13 @@
 // keeps the loop alone.
 
 import {
-	Node, NodeKind, DeclKind, SourceLocation, createNode,
+	Node, NodeKind, NodeFlag, DeclKind, SourceLocation, createNode,
 	ArrayLiteralData, SpreadExprData, IdentifierData, Type, TypeKind, Symbol,
 } from "../../ast/node";
 import { TransformContext, freshTempSym, reportTransformError } from "../context";
-import { int32Type, isPrimitiveKind, peelTransparentInstance, typeDisplayName } from "../../checker/types";
+import { int32Type, voidType, isPrimitiveKind, peelTransparentInstance, typeDisplayName } from "../../checker/types";
+import { findAllExtensionsByName, findFirstMatchingExt } from "../../checker/context";
+import { lowerExtNode } from "../lowering/extensionMethodLower";
 import { walkExpandBlocks, walkOnceEvaluated, OnceEvalState } from "../walker";
 import {
 	makeVarDecl, makeIdentResolved, makeCall, makeMember, makeExprStmt, makeBlock,
@@ -80,10 +82,24 @@ function viewRef(sym: Symbol, t: Type | null, loc: SourceLocation): Node {
 	return deref;
 }
 
-function pushStmt(accSym: Symbol, accT: Type | null, arg: Node, loc: SourceLocation): Node {
-	const acc = typedRef(accSym, accT, loc);
-	const target = isRefArray(accT) ? acc : makeHiddenAddr(acc, loc);
-	return makeExprStmt(makeCall(runtimeRef("msGenericArrayPush", loc), [target, arg], loc), loc);
+// The push a written `acc.push(value)` binds, in the shape extension lowering gives it, so the element
+// type decides whether the push counts it and a caller after that pass (ternary hoisting) emits it too.
+export function boundPushStmt(acc: Node, value: Node, ctx: TransformContext, loc: SourceLocation): Node {
+	const accT = acc.nodeType != null ? peelTransparentInstance(acc.nodeType) : null;
+	const ext = accT != null ? findFirstMatchingExt(findAllExtensionsByName(ctx.checkerCtx!.extensionRegistry, "push"), accT) : null;
+	if (ext == null || ext.sym == null) throw new Error(`internal: no push extension takes the '${typeDisplayName(acc.nodeType)}' a spread or rest element fills`);
+	const method = makeMember(acc, "push", loc);
+	method.resolvedSym = ext.sym;
+	method.flags = method.flags.incl(NodeFlag.BoundSym);
+	const call = makeCall(method, [value], loc);
+	call.resolvedSym = ext.sym;
+	call.flags = call.flags.incl(NodeFlag.ExtCall);
+	call.nodeType = voidType();
+	return makeExprStmt(lowerExtNode(call, ctx), loc);
+}
+
+function pushStmt(accSym: Symbol, accT: Type | null, arg: Node, ctx: TransformContext, loc: SourceLocation): Node {
+	return boundPushStmt(typedRef(accSym, accT, loc), arg, ctx, loc);
 }
 
 function plainRunAfter(elements: Node[], index: number): number {
@@ -126,7 +142,7 @@ export function expandSpreadElement(lit: Node, at: number, accSym: Symbol, ctx: 
 	const e = d.elements[at];
 	if (e == null) return;
 	if (e.kind != NodeKind.SpreadExpr) {
-		out.push(pushStmt(accSym, litT, e, loc));
+		out.push(pushStmt(accSym, litT, e, ctx, loc));
 		return;
 	}
 	const sd = e.data as SpreadExprData;
@@ -145,7 +161,7 @@ export function expandSpreadElement(lit: Node, at: number, accSym: Symbol, ctx: 
 		for (let i = 0; i < tuple.typeChildren.length; i += 1) {
 			const item = makeArrayAccess(typedRef(srcSym, srcT, loc), makeNumber(i, loc), loc);
 			item.nodeType = tuple.typeChildren[i];
-			out.push(pushStmt(accSym, litT, item, loc));
+			out.push(pushStmt(accSym, litT, item, ctx, loc));
 		}
 		return;
 	}
@@ -171,7 +187,7 @@ export function expandSpreadElement(lit: Node, at: number, accSym: Symbol, ctx: 
 	out.push(iDecl);
 	const elemAccess = makeArrayAccess(viewRef(srcSym, srcT, loc), typedRef(iSym, indexType, loc), loc);
 	elemAccess.nodeType = srcElem;
-	const bodyStmts = [pushStmt(accSym, litT, elemAccess, loc), makeCounterStep(iSym, indexType, loc)];
+	const bodyStmts = [pushStmt(accSym, litT, elemAccess, ctx, loc), makeCounterStep(iSym, indexType, loc)];
 	const lenMember = makeMember(viewRef(srcSym, srcT, loc), "length", loc);
 	lenMember.nodeType = int32Type();
 	const cond = makeBinary(typedRef(iSym, indexType, loc), "<", lenMember, loc);

@@ -19,7 +19,7 @@ import { createTransformContext, createTransformContextWithChecker } from "../co
 
 // ===== Visitor =====
 
-function lowerExtNode(node: Node, ctx: TransformContext): Node {
+export function lowerExtNode(node: Node, ctx: TransformContext): Node {
 	if (node.kind != NodeKind.CallExpr) return node;
 	// NF_ExtCall set by checker — no registry lookup needed
 	if (!node.flags.has(NodeFlag.ExtCall)) return node;

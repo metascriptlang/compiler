@@ -11,7 +11,8 @@ import { walkExpandBlocks } from "../walker";
 import { cloneNodeKeepSem } from "../../monomorphize/clone";
 import { cloneIfPure } from "../place";
 import { nullishLowered } from "../coercion/nullishCoalesce";
-import { makeIdentResolved, makeVarDecl, makeNumber, makeArrayAccess, makeMember, makeCall, boolToDeclKind, makeWhile, makeBinary, makeAssign, makeExprStmt, makeBlock, makeHiddenAddr, makeTypedObjectLiteral, makeConditional, syntheticToken, runtimeRef, counterType, makeCounterStep } from "../util";
+import { boundPushStmt } from "./arraySpreadLower";
+import { makeIdentResolved, makeVarDecl, makeNumber, makeArrayAccess, makeMember, makeCall, boolToDeclKind, makeWhile, makeBinary, makeAssign, makeExprStmt, makeBlock, makeTypedObjectLiteral, makeConditional, syntheticToken, counterType, makeCounterStep } from "../util";
 import { stmtCountAfter, firstStmtKindAfter, parseInput, makeCtx, getStmts } from "../testUtil";
 
 const REST_NOT_LAST_REACHED = "internal: a rest element before the end of a destructuring pattern reached the lowering; the checker refuses it";
@@ -41,7 +42,7 @@ function arrayRestValue(base: Node, from: int32, restType: Type | null, loc: Sou
 	if (restType == null) return null;
 	// C backend: slice is a std method the checker resolves at check time;
 	// transform-built member calls bypass that, so mirror lowerArraySpread's
-	// accumulator + msGenericArrayPush loop instead.
+	// accumulator + push loop instead.
 	const accSym = freshTempSym(ctx, "destr", restType);
 	const emptyLit = createNode(NodeKind.ArrayLiteral, { elements: [] }, syntheticToken(loc));
 	emptyLit.nodeType = restType;
@@ -67,8 +68,7 @@ function arrayRestValue(base: Node, from: int32, restType: Type | null, loc: Sou
 	elemAccess.nodeType = refAcc ? restType.typeReturn.typeReturn : restType.typeReturn;
 	const accRef = makeIdentResolved(accSym, loc);
 	accRef.nodeType = restType;
-	const pushCall = makeCall(runtimeRef("msGenericArrayPush", loc), [refAcc ? accRef : makeHiddenAddr(accRef, loc), elemAccess], loc);
-	const pushStmt = makeExprStmt(pushCall, loc);
+	const pushStmt = boundPushStmt(accRef, elemAccess, ctx, loc);
 	items.push(makeWhile(cond, makeBlock([pushStmt, makeCounterStep(iSym, indexType, loc)], loc), loc));
 	const restRef = makeIdentResolved(accSym, loc);
 	restRef.nodeType = restType;
