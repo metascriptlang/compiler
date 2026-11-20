@@ -859,6 +859,7 @@ static void msHeapReleaseBigSince(msHeapRegion* a, msHeapBig* chunk, int64_t sin
 #endif
         return;
     }
+    int joined = 0;
     size_t prevSize = chunk->base.prevSize;
     if (prevSize) {
         uintptr_t address = (uintptr_t)chunk - prevSize;
@@ -867,6 +868,7 @@ static void msHeapReleaseBigSince(msHeapRegion* a, msHeapBig* chunk, int64_t sin
             if (!(left->base.prevSize & 1) && left->base.size == prevSize && !(left->zeroed & MS_HEAP_DISCARDED) &&
                 left->base.size < MS_HEAP_MAX_BIG) {
                 msHeapRemoveBig(a, left);
+                joined = 1;
                 since = msHeapJoinedSince(left, chunk->base.size, since);
                 msHeapSetSize(&left->base, left->base.size + chunk->base.size);
                 msHeapExclude(a, (uintptr_t)chunk);
@@ -885,6 +887,7 @@ static void msHeapReleaseBigSince(msHeapRegion* a, msHeapBig* chunk, int64_t sin
         msHeapBig* right = (msHeapBig*)address;
         if (!(right->base.prevSize & 1) && !(right->zeroed & MS_HEAP_DISCARDED) && chunk->base.size < MS_HEAP_MAX_BIG) {
             msHeapRemoveBig(a, right);
+            joined = 1;
             since = msHeapJoinedSince(right, chunk->base.size, since);
             msHeapSetSize(&chunk->base, chunk->base.size + right->base.size);
             msHeapExclude(a, address);
@@ -892,7 +895,7 @@ static void msHeapReleaseBigSince(msHeapRegion* a, msHeapBig* chunk, int64_t sin
                 msHeapInsertUnused(a, msHeapSplit(a, chunk, MS_HEAP_MAX_BIG), since);
         }
     }
-    msHeapUpdateNext(a, chunk);
+    if (joined) msHeapUpdateNext(a, chunk);
     msHeapInsertUnused(a, chunk, since);
 }
 
