@@ -30,7 +30,7 @@ import { mapChildren, isFuncBoundary } from "../walker";
 import { forEachChild, initializerHoldsClosure, anyDescendant, Visit } from "../../ast/visitor";
 import {
 	makeTypedIdentResolved, makeMember, makeReturn, makeBlock, makeVarDecl, makeFnDecl, makeObjectLiteral,
-	makeHiddenDeref, makeNull, makeDefaultValue, makeAssign, makeExprStmt, syntheticToken, resolveSimpleTypeStr,
+	makeHiddenDeref, makeNull, makeDefaultValue, makeAssign, makeExprStmt, syntheticToken, resolveSimpleTypeStr, takeOverDecl,
 } from "../util";
 import { createPtr, createRef, voidType, isUnresolvedType, isOwnedClosure } from "../../checker/types";
 import { RoutineFlag, routineFlagSet } from "../../checker/symbol";
@@ -233,6 +233,7 @@ function buildRoutineClosuresAtUse(state: LiftState, stmts: Node[], si: number):
 	for (let k = si + 1; k < stmts.length; k += 1) {
 		stmts[k] = rewriteFrameRoutineUses(stmts[k], info.sym, (ref: Node): Node => routineClosure(info.liftedSym, envVarRef(envVarSym, envType, ref.location), ref));
 	}
+	takeOverDecl(info.liftedSym.declNode, info.sym);
 	return true;
 }
 
@@ -490,6 +491,12 @@ function drainPendingRewrites(state: LiftState, pendingBefore: number, result: N
 	}
 }
 
+// The hoisted declaration of an env variable: the node a captured binding's symbol points at once its own declaration became a write into that env.
+function hoistedDeclOf(state: LiftState, envVarSym: Symbol | null): Node | null {
+	for (const d of state.hoistedEnvDecls) if (d.kind == NodeKind.VariableDecl && d.resolvedSym == envVarSym) return d;
+	return null;
+}
+
 function walkLiftStmtList(stmts: Node[], state: LiftState, isTopLevel: boolean): Node[] {
 	if (!isTopLevel) defineLocalRoutines(state.ss, stmts);
 	const result: Node[] = [];
@@ -518,7 +525,10 @@ function walkLiftStmtList(stmts: Node[], state: LiftState, isTopLevel: boolean):
 			const vd = stmts[si].data as VariableDeclData;
 			const declSym = stmts[si].resolvedSym;
 			const loopEnv = loopEnvOf(state, declSym);
-			if (loopEnv != null) keepOutOfTree(state.ctx, stmts[si]);
+			if (loopEnv != null) {
+				keepOutOfTree(state.ctx, stmts[si]);
+				takeOverDecl(hoistedDeclOf(state, loopEnv.envVarSym), declSym);
+			}
 			if (loopEnv != null && vd.initializer == null) {
 				stmts[si] = makeBlock([], stmts[si].location);
 			} else if (loopEnv != null) {
@@ -564,6 +574,7 @@ function walkLiftStmtList(stmts: Node[], state: LiftState, isTopLevel: boolean):
 				else if (stmts[si].nodeType != null) lhs.nodeType = stmts[si].nodeType;
 				const init = (vd.initializer != null) ? vd.initializer : makeDefaultValue(declSym.symbolType, stmtLoc);
 				keepOutOfTree(state.ctx, stmts[si]);
+				takeOverDecl(hoistedDeclOf(state, state.sharedEnvVarSym), declSym);
 				stmts[si] = makeExprStmt(makeAssign(lhs, init, stmtLoc), stmtLoc);
 			}
 		}
