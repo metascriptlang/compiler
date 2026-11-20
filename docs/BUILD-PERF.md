@@ -374,6 +374,37 @@ in a debug build. Left as it is: a `--release` build on macOS keeps clang's own 
 a character array of 8 bytes or more), which zig turns off; the historical default-bundle build measured
 0.99 to 1.03 of zig's time there with it.
 
+### Recheck 2026-11-21 — Windows debug builds guarded, glibc debug UB reports its line
+
+Every installed bundle now carries `libssp.a` and `libssp_nonshared.a` for both Windows CPUs, so
+`debugStackProtector` passes the pair on Windows too. Every glibc runtime carries
+`libclang_rt.ubsan_standalone.a`, so `debugUbFlags` gives glibc the standalone runtime that musl and Windows
+already had, and a debug report names the file and line as zig's does; macOS keeps the minimal one, because
+compiler-rt builds the standalone runtime there only as a dylib. Candidate of main `a644e0a5866` with both
+changes, final bundles (rtx `8d670fd86dd5`, d87 `4ad3c0ebd49f`); `./msc test src/compiler/cc.ms --tests-in-dir`
+222 passed on both hosts.
+
+- d87, `stackSmash.exe` built by the candidate: prints `*** stack smashing detected ***: terminated` and
+  exits `0xC0000409`. The matrix cannot read that cell yet: std throws converting the exit code to `int32`
+  (card `fix-win-exit-code`).
+- rtx, `ubsanCompanion` in a debug build: before, `ubsan: add-overflow by 0x000000000101a3e9`; now,
+  `ubsanCompanion.c:5:16: runtime error: signed integer overflow: 2147483647 + 1 cannot be represented in type
+  'int'`. zig: `panic: signed integer overflow: …` with the same location.
+- Matrix cells `hello`, `ubsanDefault`, `stackSmash`, `stackSmashOff` with the candidate on rtx: 44 ok, no FAIL
+  (`stackSmash` exits -6 on glibc, -11 on musl).
+
+What a debug build of the matrix program costs, wall of each of 5 rebuilds after a one-line edit of its C file,
+and the size of the executable (rtx not quiet, load about 1; d87 beside other jobs):
+
+| | installed msc | candidate | `--cc=zig` |
+|---|---|---|---|
+| rtx glibc `ubsanCompanion` | 1.41-1.44 s, 765,872 B | 1.44-1.53 s, 1,515,368 B | 1.48-1.50 s, 4,524,648 B |
+| rtx glibc `hello` | 1.49-1.50 s, 882,072 B | 1.48-1.52 s, 1,679,544 B | 1.45-1.50 s, 4,688,536 B |
+| d87 `ubsanCompanion` | 4.0-5.3 s, 325,120 B | 3.7-4.5 s, 327,168 B | 4.2-4.6 s, 2,312,704 B |
+| d87 `hello` | 3.7-4.9 s, 397,312 B | 3.8-4.6 s, 401,408 B | 3.7-4.2 s, 2,331,136 B |
+
+Not measured: the cost of the guard in the running program; a Windows arm64 or Linux arm64 run.
+
 ## Measured 2026-11-13 — a host build compiles for this machine's CPU
 
 A build through the bundle that names no OS, CPU or musl now passes `-march=native` (`-mcpu=native` on arm64)
@@ -797,8 +828,8 @@ What the same msc build passes to the compiler under `--cc=zig` and under the in
 | `--release` LTO | none on macOS and Windows | thin on all three |
 | frame pointer, release | kept (`-mframe-pointer=all`; `non-leaf` on macOS) | `none` (`non-leaf-no-reserve` on macOS) |
 | debug info, release | DWARF 4 (CodeView on Windows) | none; `hello --release` on rtx is 34,656 bytes against 250,008 |
-| stack protector | strong in a debug build, off in release | off on Linux and Windows; clang's basic one in every mode on macOS |
-| debug UBSan runtime | zig's, with recovery | compiler-rt's minimal one (standalone on Windows and musl) |
+| stack protector | strong in a debug build, off in release | strong in a debug build on Linux, macOS and Windows (2026-11-13, 2026-11-21 above); clang's basic one in release on macOS |
+| debug UBSan runtime | zig's, with recovery | compiler-rt's standalone one, without recovery, on Linux and Windows (file and line in the report, 2026-11-21 above); the minimal one on macOS |
 | glibc of a host build | the host's (rtx: triple `gnu2.43.0`, the program needs `GLIBC_2.34` to `2.36`) | 2.31 (the program needs `GLIBC_2.17`) |
 | link, Linux | `EXEC`, `BIND_NOW`, RELRO, `PT_GNU_STACK` size 16 MB, no build id | the same |
 | main-thread stack, Linux | 8 MB: the kernel takes it from `ulimit -s` (8192 on rtx) and ignores the 16 MB `PT_GNU_STACK` size zig writes (`link/Lld.zig:221`, `-z stack-size`) | the same |
