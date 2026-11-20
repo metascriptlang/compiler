@@ -16,6 +16,7 @@ static inline int64_t msVmTextCharCodeAt(int64_t addr, int64_t idx) { return msS
 static inline int64_t msVmTextEquals(int64_t a, int64_t b) { return msStringEquals(MS_VM_STRING_AT(a), MS_VM_STRING_AT(b)); }
 static inline int64_t msVmTextCompare(int64_t a, int64_t b) { return msStringCompare(MS_VM_STRING_AT(a), MS_VM_STRING_AT(b)); }
 static inline msString msVmTextSlice(int64_t addr, int64_t start, int64_t end) { return msStringSlice(MS_VM_STRING_AT(addr), start, end); }
+static inline int64_t msVmTextSliceEquals(int64_t addr, int64_t start, int64_t end, int64_t other) { return msStringSliceEquals(MS_VM_STRING_AT(addr), start, end, MS_VM_STRING_AT(other)); }
 
 static inline msString msVmTextLoad(int64_t addr) {
 	msString s = MS_VM_STRING_AT(addr);

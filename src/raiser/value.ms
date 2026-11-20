@@ -6,7 +6,7 @@ import { SEQ_TYPE_INDEX, seqNew, seqNewView, seqNewViewAs, seqFree, seqDynKind, 
 import { RaiserRegClass, ElemWidth, regClassLetter, TYPED_SLOTS } from "./bytecode";
 import { VmMemory, createVmMemory, reserveSlots, st64, liveCellBlocks, refBlockOffset, ld64, ldByte, isHeapBlock, isConstMemory, cellRc, setCellRc, cellTypeIndex, disposeCell, newCell, setCellRootIdx, cellRootIdx, copyBytes } from "./memory";
 import { bigToString, bigIsZero } from "./bigint";
-import { EMPTY_TEXT, constMemory, allocConstText, allocHeapText, freeHeapText, textRc, setTextRc, textLoad, textByteLength, textLength, textEquals, textLess, textLessEq, textSlice, textCharCodeAt, textByteAt, textConcat, textAppend, allocHeapTextToFill, textDataAt } from "./vmString";
+import { EMPTY_TEXT, constMemory, allocConstText, allocHeapText, freeHeapText, textRc, setTextRc, textLoad, textByteLength, textLength, textEquals, textLess, textLessEq, textSlice, textSliceEquals, textCharCodeAt, textByteAt, textConcat, textAppend, allocHeapTextToFill, textDataAt } from "./vmString";
 
 @include("runtime/core/hashBits.h");
 extern function msBitsFloat64(u: int64): float64;
@@ -379,6 +379,14 @@ export function heapAllocStringOfBytes(arr: RaiserArrayHeap, at: int64, len: int
 
 export function heapStringSlice(arr: RaiserArrayHeap, v: RaiserValue, start: int32, end: int32): string {
 	return textSlice(textOfValue(v), start, end);
+}
+
+export function heapStringSliceEquals(v: RaiserValue, start: int64, end: int64, other: RaiserValue): boolean {
+	return textSliceEquals(textOfValue(v), start, end, textOfValue(other));
+}
+
+export function heapHandleSliceEquals(h: int64, start: int64, end: int64, other: int64): boolean {
+	return textSliceEquals(textOf(h), start, end, textOf(other));
 }
 
 function concatText(arr: RaiserArrayHeap, a: int64, b: int64): int64 {

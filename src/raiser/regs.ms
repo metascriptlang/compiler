@@ -38,7 +38,7 @@ function roleMask(role: RaiserRole): int32 {
 		RaiserRole.Float => CLASS_FLOAT,
 		RaiserRole.Bool => CLASS_BOOL,
 		RaiserRole.Word => CLASS_WORD | CLASS_FLOAT | CLASS_BOOL,
-		RaiserRole.Ref => CLASS_REF,
+		RaiserRole.Ref | RaiserRole.RefPair => CLASS_REF,
 		RaiserRole.Dyn => CLASS_DYN,
 		RaiserRole.Slot => CLASS_REF | CLASS_DYN,
 		RaiserRole.Route => CLASS_WORD,
@@ -238,6 +238,7 @@ export function inferClasses(name: string, code: RaiserInstruction[], constants:
 				const reg = registerOf(inst, slot);
 				if (narrowMask(mask, reg, roleMask(role))) changed = true;
 				if (role == RaiserRole.IntPair && narrowMask(mask, reg + 1, CLASS_WORD)) changed = true;
+				if (role == RaiserRole.RefPair && narrowMask(mask, reg + 1, CLASS_REF)) changed = true;
 				if (role == RaiserRole.Route && narrowMask(mask, reg + 1, CLASS_DYN)) changed = true;
 			}
 		}
@@ -335,6 +336,7 @@ export function layoutRegisters(name: string, code: RaiserInstruction[], constan
 			const cls = classes[reg];
 			if ((roleMask(role) & classBit(cls)) == 0) throw classMismatch(name, pc, inst, slot, reg, cls, role);
 			if (role == RaiserRole.IntPair && (reg + 1 >= regCount || classes[reg + 1] != RaiserRegClass.Word)) throw classMismatch(name, pc, inst, slot, reg + 1, reg + 1 < regCount ? classes[reg + 1] : RaiserRegClass.Dyn, role);
+			if (role == RaiserRole.RefPair && (reg + 1 >= regCount || classes[reg + 1] != RaiserRegClass.Ref)) throw classMismatch(name, pc, inst, slot, reg + 1, reg + 1 < regCount ? classes[reg + 1] : RaiserRegClass.Dyn, role);
 			if (role == RaiserRole.Route) {
 				if (reg + 1 >= regCount || classes[reg + 1] != RaiserRegClass.Dyn) throw classMismatch(name, pc, inst, slot, reg + 1, reg + 1 < regCount ? classes[reg + 1] : RaiserRegClass.Word, role);
 				fields[1] = regOps[reg + 1] >> 3;

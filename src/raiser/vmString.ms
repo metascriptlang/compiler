@@ -8,6 +8,7 @@ extern function msVmTextCharCodeAt(addr: int64, idx: int64): int64;
 extern function msVmTextEquals(a: int64, b: int64): int64;
 extern function msVmTextCompare(a: int64, b: int64): int64;
 extern function msVmTextSlice(addr: int64, start: int64, end: int64): string;
+extern function msVmTextSliceEquals(addr: int64, start: int64, end: int64, other: int64): int64;
 extern function msVmTextLoad(addr: int64): string;
 extern function msVmTextStore(payloadData: int64, s: string): void;
 extern function msVmTextTryAppend(dst: int64, src: int64): int64;
@@ -121,6 +122,11 @@ export function textLessEq(a: int64, b: int64): boolean {
 
 export function textSlice(at: int64, start: int64, end: int64): string {
 	return msVmTextSlice(at, start, end);
+}
+
+@inline
+export function textSliceEquals(at: int64, start: int64, end: int64, other: int64): boolean {
+	return msVmTextSliceEquals(at, start, end, other) != 0;
 }
 
 export function textCharCodeAt(at: int64, idx: int64): int64 {

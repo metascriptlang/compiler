@@ -2589,6 +2589,7 @@ function compileCallExprBody(s: RaiserCompState, node: Node): int32 {
 		emitInst(s, raiserABC(RaiserOpcode.Move, dest, bits, 0));
 		return dest;
 	}
+	if (isRuntimeProcCall(node, "msStringSliceEquals") && d.arguments.length == 4) return compileStrSliceEq(s, d.arguments);
 	if (isRuntimeProcCall(node, "msMaybeGet") && d.arguments.length == 3
 		&& d.arguments[1].kind == NodeKind.StringLiteral && d.arguments[2].kind == NodeKind.StringLiteral) {
 		return compileMaybeGetCall(s, node);
@@ -3821,6 +3822,23 @@ function compileStrSlice(s: RaiserCompState, node: Node): int32 {
 	}
 	const dest = allocRef(s);
 	emitInst(s, raiserABC(RaiserOpcode.StrSlice, dest, strReg, slotStart));
+	return dest;
+}
+
+function compileStrSliceEq(s: RaiserCompState, args: Node[]): int32 {
+	const text = compileExpr(s, args[0]);
+	const start = compileExpr(s, args[1]);
+	const end = compileExpr(s, args[2]);
+	const other = compileExpr(s, args[3]);
+	const texts = allocBlock(s, [RaiserRegClass.Ref, RaiserRegClass.Ref]);
+	const range = allocBlock(s, [RaiserRegClass.Word, RaiserRegClass.Word]);
+	const from: int32[] = [text, other, start, end];
+	const into: int32[] = [texts, texts + 1, range, range + 1];
+	for (let i = 0; i < 4; i += 1) {
+		if (from[i] != into[i]) emitInst(s, raiserABC(RaiserOpcode.Move, into[i], from[i], 0));
+	}
+	const dest = allocBool(s);
+	emitInst(s, raiserABC(RaiserOpcode.StrSliceEq, dest, texts, range));
 	return dest;
 }
 

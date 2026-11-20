@@ -80,6 +80,7 @@ export function opName(op: RaiserOpcode): string {
 		RaiserOpcode.StrLen => "StrLen",
 		RaiserOpcode.StrCharAt => "StrCharAt",
 		RaiserOpcode.StrSlice => "StrSlice",
+		RaiserOpcode.StrSliceEq => "StrSliceEq",
 		RaiserOpcode.ArraySlice => "ArraySlice",
 		RaiserOpcode.CallIndirect => "CallIndirect",
 		RaiserOpcode.CallClosure => "CallClosure",

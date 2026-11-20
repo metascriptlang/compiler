@@ -250,9 +250,10 @@ export enum RaiserOpcode {
 	StrCharCodeAtImm, // ABC: words[A] = UTF-16 code unit at the immediate index in C of the string refs[B], -1 outside it
 	BrNilR,           // ABC: if refs[A] is nil pc += branchOffset(C)
 	BrLiveR,          // ABC: if refs[A] is not nil pc += branchOffset(C)
+	StrSliceEq,       // ABC: bools[A] = refs[B].text.slice(words[C], words[C+1]) == refs[B+1].text
 }
 
-export const LAST_RAISER_OPCODE: RaiserOpcode = RaiserOpcode.BrLiveR;
+export const LAST_RAISER_OPCODE: RaiserOpcode = RaiserOpcode.StrSliceEq;
 
 export const FINALLY_LEAVE: int32 = 1;
 
@@ -315,6 +316,7 @@ export enum RaiserRole {
 	Slot,     // any Ref or Dyn register, class equal to the other operand
 	Any,      // a register of any class, tagged
 	IntPair,  // a Word register followed by the next Word register
+	RefPair,  // a Ref register followed by the next Ref register
 	Route,    // a Word register followed by a Dyn register, the second named by B
 }
 
@@ -331,6 +333,7 @@ function roleOf(letter: string): RaiserRole {
 		"y" => RaiserRole.Slot,
 		"x" => RaiserRole.Any,
 		"p" => RaiserRole.IntPair,
+		"q" => RaiserRole.RefPair,
 		"e" => RaiserRole.Route,
 		_ => { throw new Error(`internal: role letter '${letter}' is not defined`); },
 	};
@@ -412,6 +415,7 @@ export function opRoleLetters(op: RaiserOpcode): string {
 		RaiserOpcode.StrLen | RaiserOpcode.StrByteLen => "ir-",
 		RaiserOpcode.StrCharAt => "rri",
 		RaiserOpcode.StrSlice => "rrp",
+		RaiserOpcode.StrSliceEq => "bqp",
 		RaiserOpcode.AddrReg => "dx-",
 		RaiserOpcode.AddrGlobal => "d--",
 		RaiserOpcode.AddrIndex => "dri",
@@ -443,6 +447,10 @@ export function opRole(op: RaiserOpcode, slot: int32): RaiserRole {
 	return ROLE_TABLE[(op as int32) * 3 + slot];
 }
 
+export function roleNamesNextRegister(role: RaiserRole): boolean {
+	return role == RaiserRole.IntPair || role == RaiserRole.RefPair || role == RaiserRole.Route;
+}
+
 // What a generic handler finds in an operand once it is retagged: 0..4 is the class a fixed role names,
 // OPERAND_TAGGED an operand that already carries its class, OPERAND_RAW one that is no register, and
 // OPERAND_BARE a bare rank whose class the role leaves open (only the typed handlers read those).
@@ -456,7 +464,7 @@ export function operandKind(op: RaiserOpcode, slot: int32): int32 {
 		RaiserRole.Int | RaiserRole.IntPair | RaiserRole.Route => RaiserRegClass.Word as int32,
 		RaiserRole.Float => RaiserRegClass.Float as int32,
 		RaiserRole.Bool => RaiserRegClass.Bool as int32,
-		RaiserRole.Ref => RaiserRegClass.Ref as int32,
+		RaiserRole.Ref | RaiserRole.RefPair => RaiserRegClass.Ref as int32,
 		RaiserRole.Dyn => RaiserRegClass.Dyn as int32,
 		RaiserRole.Any => OPERAND_TAGGED,
 		_ => OPERAND_BARE,
@@ -902,7 +910,8 @@ test "the last opcodes have their roles in the table" {
 	assert opRole(RaiserOpcode.LoadFieldRequired, 1) == RaiserRole.Ref;
 	assert opRole(RaiserOpcode.LoadFieldRequired, 2) == RaiserRole.None;
 	assert opRole(RaiserOpcode.HiXorLo, 0) == RaiserRole.Int && opRole(RaiserOpcode.HiXorLo, 1) == RaiserRole.Int && opRole(RaiserOpcode.HiXorLo, 2) == RaiserRole.Int;
-	assert LAST_RAISER_OPCODE == RaiserOpcode.BrLiveR;
+	assert LAST_RAISER_OPCODE == RaiserOpcode.StrSliceEq;
+	assert opRole(RaiserOpcode.StrSliceEq, 0) == RaiserRole.Bool && opRole(RaiserOpcode.StrSliceEq, 1) == RaiserRole.RefPair && opRole(RaiserOpcode.StrSliceEq, 2) == RaiserRole.IntPair;
 	assert opRole(RaiserOpcode.BrNilR, 0) == RaiserRole.Ref && opRole(RaiserOpcode.BrNilR, 1) == RaiserRole.None && isBranchI64(RaiserOpcode.BrLiveR);
 	assert opRole(RaiserOpcode.StrCharCodeAtImm, 0) == RaiserRole.Int && opRole(RaiserOpcode.StrCharCodeAtImm, 1) == RaiserRole.Ref && opRole(RaiserOpcode.StrCharCodeAtImm, 2) == RaiserRole.None;
 }

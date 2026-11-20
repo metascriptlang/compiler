@@ -11,7 +11,7 @@ import {
 	SwitchStmtData, SwitchCaseData,
 	TryCatchStmtData, ThrowStmtData,
 } from "../../ast/node";
-import { RaiserOpcode, RaiserRegClass, RaiserRole, RaiserInstruction, raiserABC, raiserAx, immValue, branchField, branchOffset, isBranchI64, getBx, getSignedAx, opRole, opHasSite, siteArgCount, immField, FINALLY_LEAVE } from "../../raiser/bytecode";
+import { RaiserOpcode, RaiserRegClass, RaiserRole, RaiserInstruction, raiserABC, raiserAx, immValue, branchField, branchOffset, isBranchI64, getBx, getSignedAx, opRole, roleNamesNextRegister, opHasSite, siteArgCount, immField, FINALLY_LEAVE } from "../../raiser/bytecode";
 import { raiserNil, raiserInt, raiserConstString, RaiserValueKind } from "../../raiser/value";
 import {
 	RaiserCompState, RaiserTryInfo, emitInst, allocReg, allocBlock, allocWord, allocRef, allocDyn, classOfReg, emitLoadConst, emitRet, emitReturnNothing,
@@ -546,7 +546,7 @@ function overwrites(inst: RaiserInstruction, reg: number): boolean {
 	const fields = [inst.b, inst.c];
 	for (let slot = 1; slot < 3; slot += 1) {
 		const role = opRole(inst.op, slot as int32);
-		if (role != RaiserRole.None && (fields[slot - 1] == reg || ((role == RaiserRole.IntPair || role == RaiserRole.Route) && fields[slot - 1] + 1 == reg))) return false;
+		if (role != RaiserRole.None && (fields[slot - 1] == reg || (roleNamesNextRegister(role) && fields[slot - 1] + 1 == reg))) return false;
 	}
 	return !opHasSite(inst.op);
 }
@@ -624,7 +624,7 @@ function namesRegister(inst: RaiserInstruction, reg: number): boolean {
 	for (let slot = 0; slot < 3; slot += 1) {
 		const role = opRole(inst.op, slot as int32);
 		if (role == RaiserRole.None) continue;
-		if (fields[slot] == reg || ((role == RaiserRole.IntPair || role == RaiserRole.Route) && fields[slot] + 1 == reg)) return true;
+		if (fields[slot] == reg || (roleNamesNextRegister(role) && fields[slot] + 1 == reg)) return true;
 	}
 	return opHasSite(inst.op) && reg > inst.a && reg <= inst.a + siteArgCount(inst);
 }
