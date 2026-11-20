@@ -1,13 +1,12 @@
 import { InputBytes, OutputBytes } from "./bytes";
-import { load32LE } from "./endian";
 // 64-bit words are (low, high) uint32 pairs, as in sha2: JS has no cheap 64-bit integer.
 const iv: uint32[16] = [
 	0xf3bcc908, 0x6a09e667, 0x84caa73b, 0xbb67ae85, 0xfe94f82b, 0x3c6ef372, 0x5f1d36f1, 0xa54ff53a,
 	0xade682d1, 0x510e527f, 0x2b3e6c1f, 0x9b05688c, 0xfb41bd6b, 0x1f83d9ab, 0x137e2179, 0x5be0cd19,
 ];
 
-// The message word order of rounds 0..9; rounds 10 and 11 reuse rows 0 and 1.
-const sigma: uint8[160] = [
+// The message word order of rounds 0..11.
+const sigma: uint8[192] = [
 	0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
 	14, 10, 4, 8, 9, 15, 13, 6, 1, 12, 0, 2, 11, 7, 5, 3,
 	11, 8, 12, 0, 5, 2, 15, 13, 10, 14, 3, 6, 7, 1, 9, 4,
@@ -18,13 +17,17 @@ const sigma: uint8[160] = [
 	13, 11, 7, 14, 12, 1, 3, 9, 5, 0, 15, 4, 8, 6, 2, 10,
 	6, 15, 14, 9, 11, 3, 0, 8, 12, 2, 13, 7, 1, 4, 10, 5,
 	10, 2, 8, 4, 7, 6, 1, 5, 15, 11, 9, 14, 3, 12, 13, 0,
+	0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
+	14, 10, 4, 8, 9, 15, 13, 6, 1, 12, 0, 2, 11, 7, 5, 3,
 ];
 
-/** The running state of one BLAKE2b hash, with fixed typed storage so no call allocates a table. */
+/** The running state of one BLAKE2b hash, with fixed typed storage so no call allocates a table; the working vector and message words are split into low and high halves. */
 export class Blake2bState {
 	h: uint32[16];
-	v: uint32[32];
-	m: uint32[32];
+	vl: uint32[16];
+	vh: uint32[16];
+	ml: uint32[16];
+	mh: uint32[16];
 	block: uint8[];
 	outputSize: int32;
 	filled: int32;
@@ -36,14 +39,10 @@ export class Blake2bState {
 export function newBlake2b(outputSize: int32, key: Readonly<uint8[]>): Blake2bState {
 	const s: Blake2bState = {
 		h: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-		v: [
-			0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-			0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-		],
-		m: [
-			0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-			0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-		],
+		vl: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+		vh: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+		ml: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+		mh: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
 		block: new Array<uint8>(128),
 		outputSize,
 		filled: 0,
@@ -66,20 +65,20 @@ function carry(sum: uint32, addend: uint32): uint32 {
 
 /** One quarter-round (both halves) on the working vector, with message words `x` and `y` read from `m`. */
 function mix(s: Blake2bState, a: int32, b: int32, c: int32, d: int32, x: int32, y: int32): void {
-	let al = s.v[2 * a];
-	let ah = s.v[2 * a + 1];
-	let bl = s.v[2 * b];
-	let bh = s.v[2 * b + 1];
-	let cl = s.v[2 * c];
-	let ch = s.v[2 * c + 1];
-	let dl = s.v[2 * d];
-	let dh = s.v[2 * d + 1];
+	let al = s.vl[a & 15];
+	let ah = s.vh[a & 15];
+	let bl = s.vl[b & 15];
+	let bh = s.vh[b & 15];
+	let cl = s.vl[c & 15];
+	let ch = s.vh[c & 15];
+	let dl = s.vl[d & 15];
+	let dh = s.vh[d & 15];
 
 	let sum = al + bl;
 	ah = ah + bh + carry(sum, bl);
 	al = sum;
-	sum = al + s.m[2 * x];
-	ah = ah + s.m[2 * x + 1] + carry(sum, s.m[2 * x]);
+	sum = al + s.ml[x & 15];
+	ah = ah + s.mh[x & 15] + carry(sum, s.ml[x & 15]);
 	al = sum;
 	let xh = dh ^ ah;
 	let xl = dl ^ al;
@@ -96,8 +95,8 @@ function mix(s: Blake2bState, a: int32, b: int32, c: int32, d: int32, x: int32, 
 	sum = al + bl;
 	ah = ah + bh + carry(sum, bl);
 	al = sum;
-	sum = al + s.m[2 * y];
-	ah = ah + s.m[2 * y + 1] + carry(sum, s.m[2 * y]);
+	sum = al + s.ml[y & 15];
+	ah = ah + s.mh[y & 15] + carry(sum, s.ml[y & 15]);
 	al = sum;
 	xh = dh ^ ah;
 	xl = dl ^ al;
@@ -111,42 +110,51 @@ function mix(s: Blake2bState, a: int32, b: int32, c: int32, d: int32, x: int32, 
 	bh = (xh << 1) | (xl >> 31);
 	bl = (xl << 1) | (xh >> 31);
 
-	s.v[2 * a] = al;
-	s.v[2 * a + 1] = ah;
-	s.v[2 * b] = bl;
-	s.v[2 * b + 1] = bh;
-	s.v[2 * c] = cl;
-	s.v[2 * c + 1] = ch;
-	s.v[2 * d] = dl;
-	s.v[2 * d + 1] = dh;
+	s.vl[a & 15] = al;
+	s.vh[a & 15] = ah;
+	s.vl[b & 15] = bl;
+	s.vh[b & 15] = bh;
+	s.vl[c & 15] = cl;
+	s.vh[c & 15] = ch;
+	s.vl[d & 15] = dl;
+	s.vh[d & 15] = dh;
 }
 
 function compress(s: Blake2bState, data: InputBytes, off: int32, isLast: boolean): void {
-	for (let i = 0; i < 32; i++) s.m[i] = load32LE(data, off + i * 4);
+	if (off < 0 || off + 128 > data.length) unreachable("blake2b: a block outside the input");
 	for (let i = 0; i < 16; i++) {
-		s.v[i] = s.h[i];
-		s.v[16 + i] = iv[i];
+		const at = 8 * i;
+		s.ml[i] = (data[off + at] as uint32) | ((data[off + at + 1] as uint32) << 8) | ((data[off + at + 2] as uint32) << 16) | ((data[off + at + 3] as uint32) << 24);
+		s.mh[i] = (data[off + at + 4] as uint32) | ((data[off + at + 5] as uint32) << 8) | ((data[off + at + 6] as uint32) << 16) | ((data[off + at + 7] as uint32) << 24);
+	}
+	for (let i = 0; i < 8; i++) {
+		s.vl[i] = s.h[2 * i];
+		s.vh[i] = s.h[2 * i + 1];
+		s.vl[8 + i] = iv[2 * i];
+		s.vh[8 + i] = iv[2 * i + 1];
 	}
 	const high = Math.floor(s.length / 4294967296) as uint32;
 	const low = (s.length - Math.floor(s.length / 4294967296) * 4294967296) as uint32;
-	s.v[24] = s.v[24] ^ low;
-	s.v[25] = s.v[25] ^ high;
+	s.vl[12] = s.vl[12] ^ low;
+	s.vh[12] = s.vh[12] ^ high;
 	if (isLast) {
-		s.v[28] = ~s.v[28];
-		s.v[29] = ~s.v[29];
+		s.vl[14] = ~s.vl[14];
+		s.vh[14] = ~s.vh[14];
 	}
 	for (let r = 0; r < 12; r++) {
-		const row = (r % 10) * 16;
-		mix(s, 0, 4, 8, 12, sigma[row], sigma[row + 1]);
-		mix(s, 1, 5, 9, 13, sigma[row + 2], sigma[row + 3]);
-		mix(s, 2, 6, 10, 14, sigma[row + 4], sigma[row + 5]);
-		mix(s, 3, 7, 11, 15, sigma[row + 6], sigma[row + 7]);
-		mix(s, 0, 5, 10, 15, sigma[row + 8], sigma[row + 9]);
-		mix(s, 1, 6, 11, 12, sigma[row + 10], sigma[row + 11]);
-		mix(s, 2, 7, 8, 13, sigma[row + 12], sigma[row + 13]);
-		mix(s, 3, 4, 9, 14, sigma[row + 14], sigma[row + 15]);
+		mix(s, 0, 4, 8, 12, sigma[16 * r], sigma[16 * r + 1]);
+		mix(s, 1, 5, 9, 13, sigma[16 * r + 2], sigma[16 * r + 3]);
+		mix(s, 2, 6, 10, 14, sigma[16 * r + 4], sigma[16 * r + 5]);
+		mix(s, 3, 7, 11, 15, sigma[16 * r + 6], sigma[16 * r + 7]);
+		mix(s, 0, 5, 10, 15, sigma[16 * r + 8], sigma[16 * r + 9]);
+		mix(s, 1, 6, 11, 12, sigma[16 * r + 10], sigma[16 * r + 11]);
+		mix(s, 2, 7, 8, 13, sigma[16 * r + 12], sigma[16 * r + 13]);
+		mix(s, 3, 4, 9, 14, sigma[16 * r + 14], sigma[16 * r + 15]);
 	}
-	for (let i = 0; i < 16; i++) s.h[i] = s.h[i] ^ s.v[i] ^ s.v[16 + i];
+	for (let i = 0; i < 8; i++) {
+		s.h[2 * i] = s.h[2 * i] ^ s.vl[i] ^ s.vl[8 + i];
+		s.h[2 * i + 1] = s.h[2 * i + 1] ^ s.vh[i] ^ s.vh[8 + i];
+	}
 }
 
 export function updateBlake2b(s: Blake2bState, data: InputBytes, off: int32, length: int32): void {
@@ -189,8 +197,12 @@ export function finishBlake2bInto(s: Blake2bState, out: OutputBytes, outOff: int
 export function wipeBlake2b(s: Blake2bState): void {
 	s.finished = true;
 	for (let i = 0; i < 128; i++) s.block[i] = 0;
-	for (let i = 0; i < 32; i++) s.m[i] = 0;
-	for (let i = 0; i < 32; i++) s.v[i] = 0;
+	for (let i = 0; i < 16; i++) {
+		s.ml[i] = 0;
+		s.mh[i] = 0;
+		s.vl[i] = 0;
+		s.vh[i] = 0;
+	}
 	for (let i = 0; i < 16; i++) s.h[i] = 0;
 }
 
