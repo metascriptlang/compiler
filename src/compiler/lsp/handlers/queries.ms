@@ -113,7 +113,7 @@ export function handleHover(id: string, params: string, db: TransAmDb): string {
 	}
 	let hoverDoc = sgFormatHoverDoc(suggest, docComment);
 	const boundary = suggest.kind == SymbolKind.Function
-		? boundaryHoverSection(ctx, suggest.sym, boundaryOverload)
+		? boundaryHoverSection(db, ctx, suggest.sym, boundaryOverload)
 		: "";
 	if (boundary != "") {
 		hoverDoc = hoverDoc == "" ? boundary : hoverDoc + "\n\n" + boundary;
@@ -281,7 +281,7 @@ export function handleInlayHint(id: string, params: string, db: TransAmDb): stri
 
 	const hintsList = sgCollectInlayHints(ctx, program, startLine, endLine);
 
-	const crossings = collectBoundaryHints(ctx, program, startLine, endLine);
+	const crossings = collectBoundaryHints(db, ctx, program, startLine, endLine);
 	if (hintsList.length == 0 && crossings.length == 0) {
 		return lspResponse(id, "[]");
 	}

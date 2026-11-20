@@ -1,6 +1,9 @@
 import {
-	createTransAmDb, dbSetFileText, dbSetStdPath, getFileId, recordModuleImport,
+	TransAmDb, createTransAmDb, dbSetFileText, dbSetResolverConfig, dbSetStdPath, getFileId, recordModuleImport,
 } from "../../transam/index";
+import { Backend, createDefaultConfig } from "../../../module/resolver";
+import { getParserDefines, setParserDefines } from "../../../parser/context";
+import { createDefineTable, initDefines } from "../../defines";
 import { resolveRuntimeDir } from "../../../utils/path";
 import { lspUriToPath } from "../protocol";
 import { handleHover, handleInlayHint } from "./queries";
@@ -160,6 +163,79 @@ test "a call to an overload set hints the overload it resolved to" {
 test "a call through an import alias hints like the exported name" {
 	const r = hintsOn("const aliased");
 	assert r.indexOf("wasm: copy Vec") >= 0, r;
+}
+
+const JS_API_URI = "file:///jsApi.ms";
+const JS_USER_URI = "file:///jsUser.ms";
+
+const JS_API = [
+	"when (js) {",
+	"\texport extern class Bag {}",
+	"}",
+	"export extern class Shared {}",
+	"",
+].join("\n");
+
+const JS_USER = [
+	"import { Bag, Shared } from \"./jsApi\";",
+	"@wasm",
+	"export function touch(b: Bag): Bag { return b; }",
+	"@wasm",
+	"export function both(s: Shared): int32 { return 1; }",
+	"function relay(b: Bag): Bag { return touch(b); }",
+	"",
+].join("\n");
+
+function onJsBuild(run: (db: TransAmDb, line: int32) => string, lineText: string): string {
+	const saved = getParserDefines();
+	const onJs = createDefineTable();
+	initDefines(onJs, "js", "linux", "x86_64", "drc", 0);
+	setParserDefines(onJs);
+	try {
+		const db = createTransAmDb(100);
+		dbSetResolverConfig(db, createDefaultConfig(Backend.JS, resolveRuntimeDir() + "/std"));
+		dbSetFileText(db, lspUriToPath(JS_API_URI), JS_API);
+		dbSetFileText(db, lspUriToPath(JS_USER_URI), JS_USER);
+		recordModuleImport(db.moduleDeps, getFileId(db.fileInput, lspUriToPath(JS_USER_URI)), getFileId(db.fileInput, lspUriToPath(JS_API_URI)));
+		const lines = JS_USER.split("\n");
+		let line = -1;
+		for (let i = 0; i < lines.length; i += 1) {
+			if (lines[i].indexOf(lineText) >= 0) line = i;
+		}
+		return run(db, line);
+	} finally {
+		setParserDefines(saved);
+	}
+}
+
+function hoverOnJsBuild(lineText: string, name: string): string {
+	return onJsBuild((db: TransAmDb, line: int32): string => {
+		const character = JS_USER.split("\n")[line].indexOf(name) + 1;
+		return handleHover("3", `{"textDocument":{"uri":"${JS_USER_URI}"},"position":{"line":${line},"character":${character}}}`, db);
+	}, lineText);
+}
+
+function hintsOnJsBuild(lineText: string): string {
+	return onJsBuild((db: TransAmDb, line: int32): string => handleInlayHint(
+		"4", `{"textDocument":{"uri":"${JS_USER_URI}"},"range":{"start":{"line":${line},"character":0},"end":{"line":${line},"character":0}}}`, db,
+	), lineText);
+}
+
+test "hover on a function taking a JS-only extern class says the JS object itself crosses" {
+	const r = hoverOnJsBuild("function touch(", "touch");
+	assert r.indexOf("`b: Bag`: the JS object itself, held by the wasm side") >= 0, r;
+	assert r.indexOf("result: the JS object itself") >= 0, r;
+	assert r.indexOf("cannot cross") < 0, r;
+}
+
+test "a call from JS-side code passing a JS-only object hints that wasm holds it" {
+	const r = hintsOnJsBuild("function relay(");
+	assert r.indexOf("wasm: hold JS object") >= 0, r;
+}
+
+test "hover on a function taking an extern class the wasm half also declares keeps the refusal" {
+	const r = hoverOnJsBuild("function both(", "both");
+	assert r.indexOf("cannot cross: 'both'") >= 0, r;
 }
 
 test "the boundary hint carries no kind, so type-hint filters keep it" {

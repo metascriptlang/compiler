@@ -6,14 +6,21 @@ import {
 	Node, NodeKind, Symbol, SymbolFlag, CallExprData, ProgramData,
 } from "../../../ast/node";
 import { forEachChild } from "../../../ast/visitor";
-import { CheckerContext, buildExportInfo } from "../../../checker/context";
+import { CheckerContext, buildExportInfo, isOutsideResolvedStd } from "../../../checker/context";
 import { wasmReachedRoutines } from "../../../checker/sendable";
 import { hasFlag } from "../../../checker/symbol";
 import { typeDisplayName } from "../../../checker/types";
 import { BoundaryKind } from "../../wasmBoundary/boundaryKinds";
 import {
-	BoundaryFunction, BoundaryMode, BoundaryParam, Manifest, manifestFor, writesBack,
+	BoundaryFunction, BoundaryMode, BoundaryParam, JsObjectOf, Manifest, manifestFor, writesBack,
 } from "../../wasmBoundary/manifest";
+import {
+	JsOnlyDecl, jsObjectFinder, namesDeclaredUnder, noteJsOnlyDecls,
+} from "../../wasmBoundary/jsCalls";
+import { wasmHalfDefinesOf } from "../../wasmBoundary/placementBuild";
+import { TransAmDb, dbGetCheckedProgram } from "../../transam/index";
+import { getParserDefines } from "../../../parser/context";
+import { dbGetSource } from "./shared";
 
 export interface BoundaryHint {
 	line: int32;
@@ -29,11 +36,37 @@ function placesWasm(sym: Symbol): boolean {
 	return isWasmSym(sym) || sym.overloads.some(isWasmSym);
 }
 
-function manifestOf(ctx: CheckerContext, sym: Symbol): Manifest {
+function sameDeclarationSite(a: Node, b: Node): boolean {
+	return a.kind == b.kind
+		&& a.location.line == b.location.line
+		&& a.location.column == b.location.column;
+}
+
+function jsObjectsOf(db: TransAmDb, ctx: CheckerContext): JsObjectOf {
+	const wasmDefines = wasmHalfDefinesOf(getParserDefines(), 0);
+	const wasmNamesOf = (path: string): Result<string[], string> =>
+		namesDeclaredUnder(dbGetSource(db, path), wasmDefines);
+	const jsOnlyOf = (sym: Symbol, decl: Node): JsOnlyDecl | null => {
+		if (!isOutsideResolvedStd(ctx, sym.modulePath)) return null;
+		const program = dbGetCheckedProgram(db, sym.modulePath);
+		if (program == null) return null;
+		const noted = new HashMap<Node, JsOnlyDecl>();
+		noteJsOnlyDecls(program!, sym.modulePath, noted);
+		for (const only of noted.values()) {
+			if (sameDeclarationSite(only.decl, decl)) return only;
+		}
+		return null;
+	};
+	return jsObjectFinder(wasmNamesOf, jsOnlyOf).classOf;
+}
+
+function manifestOf(db: TransAmDb, ctx: CheckerContext, sym: Symbol): Manifest {
 	const exported = buildExportInfo(
 		sym, ctx.extensionRegistry, sym.modulePath, ctx,
 	);
-	return manifestFor(sym.modulePath, ctx.modulePath, [exported], [sym.name]);
+	return manifestFor(
+		sym.modulePath, ctx.modulePath, [exported], [sym.name], jsObjectsOf(db, ctx),
+	);
 }
 
 function crossing(
@@ -110,10 +143,10 @@ function overloadSym(sym: Symbol, overloadIndex: int32): Symbol {
 // `overloadAt` is the overload a call resolved to, or -1 when the hover names
 // the whole function.
 export function boundaryHoverSection(
-	ctx: CheckerContext, sym: Symbol | null, overloadAt: int32,
+	db: TransAmDb, ctx: CheckerContext, sym: Symbol | null, overloadAt: int32,
 ): string {
 	if (sym == null || !placesWasm(sym!)) return "";
-	const manifest = manifestOf(ctx, sym!);
+	const manifest = manifestOf(db, ctx, sym!);
 	const lines: string[] = [
 		`**JS/wasm boundary**: \`${sym!.name}\` runs in wasm when the JS build `
 			+ "places it; a call from JS-side code crosses.",
@@ -203,6 +236,7 @@ function calleeSym(call: CallExprData): Symbol | null {
 }
 
 function collect(
+	db: TransAmDb,
 	ctx: CheckerContext,
 	node: Node | null,
 	inWasm: Node[],
@@ -219,26 +253,26 @@ function collect(
 				&& placesWasm(sym!)) {
 			const resolved = cd.resolvedOverloadIdx;
 			const idx = resolved > 0 ? resolved as int32 : 0;
-			for (const f of manifestOf(ctx, sym!).functions) {
+			for (const f of manifestOf(db, ctx, sym!).functions) {
 				if (f.overloadIndex != idx) continue;
 				out.push({ line: at.line, col: at.column, label: hintLabel(f) });
 			}
 		}
 	}
 	forEachChild(node, (child: Node): void => {
-		collect(ctx, child, inWasm, lines, out);
+		collect(db, ctx, child, inWasm, lines, out);
 	});
 }
 
 // A routine wasm code reaches is compiled into wasm, so its calls to an @wasm
 // function stay inside wasm and do not cross.
 export function collectBoundaryHints(
-	ctx: CheckerContext, program: Node, startLine: int32, endLine: int32,
+	db: TransAmDb, ctx: CheckerContext, program: Node, startLine: int32, endLine: int32,
 ): BoundaryHint[] {
 	const out: BoundaryHint[] = [];
 	const inWasm = wasmReachedRoutines(ctx, program);
 	for (const stmt of (program.data as ProgramData).programStmts) {
-		collect(ctx, stmt, inWasm, [startLine, endLine], out);
+		collect(db, ctx, stmt, inWasm, [startLine, endLine], out);
 	}
 	return out;
 }
