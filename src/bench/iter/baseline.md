@@ -20,46 +20,51 @@ run against the table of the same host only.
 
 ## rtx, both arms for the host CPU — AMD Ryzen 9 9950X, Linux x86_64, rustc 1.99.1
 
-Main `53607cfef40`, 2026-11-19, `src/bench/run.sh iter 7` (median of seven runs) in a quiet window
-(`run-remote.sh --host rtx --quiet 20`): load 1.3 before, 22.6 after, so other jobs started beside the last rows;
-both arms rose about 5% on the chain rows against the 2026-11-14 window, and the ratios held. `candidate` is
-`--release` with the compiler's default `-march=native`; `rust` is `rustc -C opt-level=3 -C target-cpu=native`.
-Nim and node were not rerun.
+Main `29ab5cd360b`, 2026-11-22, `src/bench/run.sh iter 7` (median of seven runs) in a quiet window
+(`run-remote.sh --host rtx --quiet 20`): load 5.2 before, 1.6 after. `candidate` is `--release` with the
+compiler's default `-march=native`; `rust` is `rustc -C opt-level=3 -C target-cpu=native`. Nim and node were
+not rerun. The table of 2026-11-19 on main `53607cfef40` read 32.018 on the eager row and 1.012 on the indexed
+row.
 
 | row | candidate us/op | rust | ms/rust |
 |---|---|---|---|
-| indexed for int32[] | 1.012 | 1.017 | 1.00 |
-| for-of int32[] | 0.985 | 1.049 | 0.94 |
-| for-of Vec<int32> | 0.976 | 1.039 | 0.94 |
-| for-of values() | 0.987 | 1.01 | 0.98 |
-| for-of keys() | 0.975 | 0.996 | 0.98 |
-| for-of entries() | 1.274 | 1.058 | 1.20 **slower** |
-| for-of nested 256x256 | 2.141 | 1.769 | 1.21 **slower** |
-| generator | 0.787 | 0.627 | 1.26 **slower** |
-| nested generator | 0.79 | 0.626 | 1.26 **slower** |
-| Iterator.range float64 | 37.04 | 33.701 | 1.10 |
-| chain for-of | 21.933 | 15.569 | 1.41 **slower** |
-| chain reduce | 22.336 | 15.143 | 1.47 **slower** |
-| chain stored in a function | 21.887 | 15.231 | 1.44 **slower** |
-| map toArray | 2.931 | 2.577 | 1.14 **slower** |
-| zip product | 2.484 | 1.727 | 1.44 **slower** |
-| eager map filter reduce | 32.018 | 16.131 | 1.98 **slower** |
+| indexed for int32[] | 1.694 | 0.988 | 1.71 **slower** |
+| for-of int32[] | 1.011 | 1.005 | 1.01 |
+| for-of Vec<int32> | 0.99 | 1 | 0.99 |
+| for-of values() | 1.01 | 0.998 | 1.01 |
+| for-of keys() | 1.01 | 0.994 | 1.02 |
+| for-of entries() | 1.285 | 1.019 | 1.26 **slower** |
+| for-of nested 256x256 | 2.185 | 1.701 | 1.28 **slower** |
+| generator | 0.786 | 0.602 | 1.31 **slower** |
+| nested generator | 0.782 | 0.602 | 1.30 **slower** |
+| Iterator.range float64 | 36.117 | 31.858 | 1.13 **slower** |
+| chain for-of | 20.844 | 14.943 | 1.39 **slower** |
+| chain reduce | 20.957 | 14.995 | 1.40 **slower** |
+| chain stored in a function | 20.936 | 15.043 | 1.39 **slower** |
+| map toArray | 2.967 | 2.527 | 1.17 **slower** |
+| zip product | 2.642 | 1.694 | 1.56 **slower** |
+| eager map filter reduce | 19.247 | 16.084 | 1.20 **slower** |
 
-The eager row by stage, same window, spread under 1% (us/op; the filter stage alone, 43,647 of 65,536 kept):
+The indexed row depends on the binary, not on this compiler's code for the loop: the same function in a smaller
+program built by the same candidate in the same window read 1.03, and on 2026-11-19 the two programs read the
+other way round (this kit 1.012, the smaller program 1.53). Not traced.
+
+The eager row by stage, same window, spread under 2% (us/op; the filter stage alone, 43,647 of 65,536 kept):
 
 | filter stage | us/op |
 |---|---|
-| `a.filter(f)`, `--release` | 27.6 |
-| `a.filter(f)`, `--danger` | 21.0 |
-| `for (const x of a) if (f(x)) out.push(x)`, `--release` | 29.7 |
-| the same loop, `--danger` | 13.9 |
-| C model of the presized cursor loop, `clang -O2 -march=native` | 14.0 |
-| Rust `iter().copied().filter(f).collect()` | 23.4 |
-| Rust `Vec::with_capacity(n)` and a push under the test | 24.6 |
-| Rust in-place `into_iter().filter(f).collect()`, less the copy that feeds it | 13.7 |
+| `a.filter(f)`, `--release` | 14.4 |
+| `a.filter(f)`, `--danger` | 14.1 |
+| `for (const x of a) if (f(x)) out.push(x)`, `--release` | 14.4 |
+| the same loop, `--danger` | 14.2 |
+| C model of the presized cursor loop, `clang -O2 -march=native` | 13.9 |
+| Rust `iter().copied().filter(f).collect()` | 23.5 |
+| Rust `Vec::with_capacity(n)` and a push under the test | 25.1 |
+| Rust in-place `into_iter().filter(f).collect()`, less the copy that feeds it | 14.2 |
 
-Rust's eager row runs the in-place collect, which writes without a capacity check and allocates nothing; a
-`--release` build keeps the bound check on the cursor's store.
+A `--release` build keeps the bound check of the cursor's store and asks it once per block of 1024 steps. Rust's
+eager row runs the in-place collect, which allocates nothing; the candidate's row allocates the mapped and the
+filtered array (map 3.6, filter 14.4, reduce 1.2 measured apart, 19.2 together).
 
 ## rtx, 2026-11-06 — node 24.1.0, rustc 1.99.1 without `target-cpu=native`
 
