@@ -1,6 +1,6 @@
 // MetaScript Compiler — managed C toolchain provisioning (locate + install Zig).
 
-import { stopBuild, atomicWriteFile } from "./io";
+import { stopBuild, setRecoverableBuild, atomicWriteFile } from "./io";
 import { exec, execFileCapture, env, platform, arch, exit, cwd, cmdExists } from "std/process";
 import { exists, ensureDir, remove, readFile, readDir, realpath, isDir, isExecutable, rmdir, rename, changeStamp, changedTime, modifiedTime, writeFile, removeAll, symlink, readFileBytes } from "std/fs";
 import { quoteCcArg } from "../utils/commandLine";
@@ -855,6 +855,12 @@ function selectNativeToolchain(opts: CliOptions, path: string, stampRoot: string
 		opts.passC = `${native} ${opts.passC}`;
 	}
 	const darwin = opts.targetOs == "darwin" || opts.targetOs == "macos";
+	const sdk = darwin ? macosSdkPath(stampRoot) : "";
+	const cpu = buildCpu(opts.targetOs, opts.cpuTarget);
+	const name = nativeRuntimeConfig(opts.targetOs, cpu, opts.abi);
+	const config = join(bundle.root, `runtime/${name}`);
+	const target = opts.abi == "musl" ? `${opts.targetOs}-musl/${cpu}` : `${opts.targetOs}/${cpu}`;
+	if (sdk == "" && (name == "" || !exists(config))) return Result.err(`native toolchain: prepared runtime for ${target} is not installed in ${bundle.root}\n  → install a bundle that carries it, or select another compiler with --cc=zig or --cc=<path>`);
 	if (darwin && debugUbChecks(opts)) {
 		// clang links a macOS sanitizer runtime as a dylib found through an rpath into the bundle, so the program
 		// would start only on a machine with this bundle at this path; the minimal runtime is an archive instead.
@@ -865,17 +871,11 @@ function selectNativeToolchain(opts: CliOptions, path: string, stampRoot: string
 	if (darwin) {
 		const missing = try darwinSanitizerGap(opts, bundle, hostKey());
 	}
-	const sdk = darwin ? macosSdkPath(stampRoot) : "";
 	if (sdk != "") {
 		opts.passC = `-isysroot ${quoteCcArg(sdk)} -resource-dir ${quoteCcArg(join(bundle.root, `lib/clang/${bundle.version.split(".")[0]}`))} -mlinker-version=${BUNDLE_LD64_VERSION} ${opts.passC}`;
 		opts.passL = `--ld-path=${quoteCcArg(join(bundle.root, "bin/ld64.lld"))} ${opts.passL}`;
 		return Result.ok(null);
 	}
-	const cpu = buildCpu(opts.targetOs, opts.cpuTarget);
-	const name = nativeRuntimeConfig(opts.targetOs, cpu, opts.abi);
-	const config = join(bundle.root, `runtime/${name}`);
-	const target = opts.abi == "musl" ? `${opts.targetOs}-musl/${cpu}` : `${opts.targetOs}/${cpu}`;
-	if (name == "" || !exists(config)) return Result.err(`native toolchain: prepared runtime for ${target} is not installed in ${bundle.root}`);
 	if (opts.targetOs == "windows") {
 		const missing = try windowsSanitizerGap(opts, bundle.root, name);
 	}
@@ -1015,9 +1015,8 @@ test "bare Wasm uses its own prepared config, not a WASI runtime" {
 	opts.targetOs = "bare";
 	opts.cpuTarget = "wasm32";
 	assert writeFile(join(root, "runtime/wasm32-wasi.cfg"), "").ok;
-	assert !bundleCarries(root, opts);
+	assert !selectNativeToolchain(opts, root, "").ok;
 	assert writeFile(join(root, "runtime/wasm32-bare.cfg"), "").ok;
-	assert bundleCarries(root, opts);
 	assert selectNativeToolchain(opts, root, "").ok;
 	assert opts.ccConfigOwnsTarget;
 	assert opts.ccBinary.contains("runtime/wasm32-bare.cfg");
@@ -1421,12 +1420,6 @@ function nativeToolchainPath(compilerRoot: string, explicit: string, home: strin
 	return "";
 }
 
-// Whether the bundle at root carries a runtime for the build's target; a target it lacks builds with Zig.
-function bundleCarries(root: string, opts: CliOptions): boolean {
-	const name = nativeRuntimeConfig(opts.targetOs, buildCpu(opts.targetOs, opts.cpuTarget), opts.abi);
-	return name != "" && exists(join(root, `runtime/${name}`));
-}
-
 test "native bundle discovery preserves explicit selection and notices an incomplete adjacent bundle" {
 	const root = join(cwd(), `out/nativeToolchainProbe-${performance.now()}`);
 	assert ensureDir(root).ok;
@@ -1469,8 +1462,8 @@ export function resolveCC(opts: CliOptions, stampRoot: string): void {
 	resolveCCIn(opts, stampRoot, resolveRuntimeDir(), env.get("MSC_NATIVE_TOOLCHAIN"), metascriptHome());
 }
 
-// With no --cc the prepared bundle builds every target it carries a runtime for; a target it lacks (Wasm, bare,
-// musl, another OS or CPU) builds with Zig, and a host with no bundle fails naming the alternatives.
+// With no --cc the prepared bundle builds every target; a target it carries no runtime for and a host with no
+// bundle both fail naming the alternatives, and Zig is used only when --cc=zig asks for it.
 function resolveCCIn(opts: CliOptions, stampRoot: string, compilerRoot: string, explicit: string, home: string = ""): void {
 	if (opts.ccBinary == "zig") {
 		selectZig(opts);
@@ -1482,11 +1475,6 @@ function resolveCCIn(opts: CliOptions, stampRoot: string, compilerRoot: string, 
 	if (opts.targetOs == "solana" || opts.targetOs == "emcc") return;
 
 	const native = requestedBundle(compilerRoot, explicit, opts.autoYes, home);
-	const bareWasm = opts.targetOs == "bare" && opts.cpuTarget == "wasm32";
-	if (native.ok && !wantBundle && explicit == "" && !bareWasm && !bundleCarries(native.value, opts)) {
-		if (ensureZig(opts.autoYes) == "") stopBuild();
-		return;
-	}
 	const selected: Result<void, string> = native.ok ? selectNativeToolchain(opts, native.value, stampRoot) : Result.err(native.error);
 	if (!selected.ok) {
 		eprintln(`error: ${selected.error}`);
@@ -1617,7 +1605,7 @@ test "the bundle source is the table row of the host, or the override, and fails
 	assert localArchivePath("https://example.com/x.tar") == "";
 }
 
-test "an adjacent bundle builds by default the target it carries, and Zig a target it lacks" {
+test "an adjacent bundle builds by default the target it carries, and refuses a target it lacks without Zig" {
 	const root = installRoot();
 	assert root != "";
 	const bundle = selectionProbe(true);
@@ -1636,10 +1624,18 @@ test "an adjacent bundle builds by default the target it carries, and Zig a targ
 	const wasm = linuxOptions();
 	wasm.targetOs = "wasm";
 	wasm.cpuTarget = "wasm32";
-	resolveCCIn(wasm, "", root, "");
+	setRecoverableBuild(true);
+	let stopped = false;
+	try {
+		resolveCCIn(wasm, "", root, "");
+	} catch (error) {
+		stopped = true;
+	}
+	setRecoverableBuild(false);
 	env.set("HOME", home);
-	assert wasm.ccCompiler == 0;
-	assert wasm.ccBinary == "";
+	assert stopped;
+	const refused = selectNativeToolchain(wasm, join(root, "msc-toolchain"), "");
+	assert !refused.ok && refused.error.contains("is not installed in") && refused.error.contains("--cc=zig");
 	assert removeAll(root).ok;
 }
 
