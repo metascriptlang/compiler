@@ -22,7 +22,7 @@ for unit in "${UNITS[@]}"; do
 	out=$("$MSC" test "$unit" --tests-in-dir 2>&1)
 	rc=$?
 	echo "unit $unit: $(grep -E 'Tests ' <<< "$out" | tail -1 | sed 's/^ *//')"
-	[ $rc -eq 0 ] || { red=1; grep -E '×|FAIL' <<< "$out" | head -10; }
+	[ $rc -eq 0 ] || { red=1; grep -E '×|FAIL|^error' <<< "$out" | head -10; }
 done
 
 MSC="$MSC" "$HARNESS" run src/test/wasmmix/run.ms || red=1
