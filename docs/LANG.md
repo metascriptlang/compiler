@@ -2179,6 +2179,15 @@ const k = move w.leaf;           // ok: w is a local never named again
 w.leaf.v;                        // with this line the move is refused: 'w' is used again at line …
 ```
 
+The same holds for a local that lives across an `await` in an async function or actor method: its
+storage moves into the routine's frame, and `move answered.body` still empties the field there, so a
+reply built from it carries the only reference. Measured 2026-11-20 on rtx, C, on a candidate of main
+`aef232e24cf` carrying the change (corpus `actorReplyMovesAFieldOfALocalKeptAcrossAnAwait`, a cyclic
+class and a JSON body): every row prints, where the installed compiler `f4731dcbe68` shared the field
+and aborted with `M1 owner violation at free`. Not covered: a struct copied out of a frame temporary at
+its last read keeps a count in the frame (`let o: Outer = { inner: await build() }`; inbox
+`2026-11-20-a-value-local-kept-across-an-await-is-copied-at-its-last-read-and-the-frame-keeps-a-count`).
+
 Where the move hands its value on (a binding, an assignment, a return, a throw, a sink or constructor
 argument, a literal), C, JS and the Raiser all leave the field empty, and all three keep the value of a
 number field or a plain-number struct field (corpus `fieldMoveLeavesZero`, `movedPathEmptiesItsSlot`).
