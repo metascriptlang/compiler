@@ -589,6 +589,11 @@ export function makeVarDecl(varName: string, init: Node, declKind: DeclKind, loc
 	return n;
 }
 
+// A declaration that replaces a dropped one takes over its symbol's back-pointer, so the symbol still names a node of the tree.
+export function takeOverDecl(decl: Node | null, sym: Symbol | null): void {
+	if (decl != null && sym != null && sym.declNode != null) sym.declNode = decl;
+}
+
 export function makeExprStmt(exprNode: Node, loc: SourceLocation): Node {
 	return createNode(NodeKind.ExprStmt, { expr: exprNode }, syntheticToken(loc));
 }

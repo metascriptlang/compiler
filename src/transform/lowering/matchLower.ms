@@ -21,7 +21,7 @@ import { frameReach } from "./operandOrder";
 import {
 	makeIdentResolved, makeTypedIdentResolved, makeBlock, makeVarDecl, makeExprStmt,
 	makeReturn, makeIf, makeBinary, makeAssign, makeBool, makeUnary,
-	makeCall, makeNumber, makeSwitch, makeSwitchCase, isCSwitchableType, runtimeRef, resultPlaceholder,
+	makeCall, makeNumber, makeSwitch, makeSwitchCase, isCSwitchableType, runtimeRef, resultPlaceholder, takeOverDecl,
 } from "../util";
 import { booleanType, int32Type } from "../../checker/types";
 import { stmtCountAfter, firstStmtKindAfter, parseInput, makeCtx, getStmts } from "../testUtil";
@@ -156,6 +156,7 @@ function lowerMatchExprInVar(stmt: Node, ctx: TransformContext): Node[] {
 	const placeholder = resultPlaceholder(stmt.nodeType, loc);
 	const letDecl = makeVarDecl(varData.declName, placeholder, DeclKind.Let, loc);
 	letDecl.resolvedSym = stmt.resolvedSym;
+	takeOverDecl(letDecl, stmt.resolvedSym);
 	if (stmt.nodeType != null) {
 		letDecl.nodeType = stmt.nodeType;
 	}

@@ -40,7 +40,7 @@ import {
 	makeIf, makeWhile, makeBinary, makeAssign, makeContinue, makeCall,
 	makeObjectLiteral, syntheticToken, extractBodyStmts,
 	makeTryCatch, makeTryFinally, makeCatchSym, makeMoveExpr, makeString,
-	makeSwitch, makeSwitchCase, makeDefaultValue,
+	makeSwitch, makeSwitchCase, makeDefaultValue, takeOverDecl,
 } from "../util";
 import { createRef, int32Type, booleanType, numberType, hasAsgnFlag, isCountedRef, peelTransparentInstance, skipModifier } from "../../checker/types";
 import { cloneNodeKeepSem } from "../../monomorphize/clone";
@@ -1451,6 +1451,7 @@ function transformGeneratorFn(params: string[], paramTypes: string[], body: Node
 		const dtIdx = lookupDeclIdx(dtSyms, sym);
 		const decl = makeVarDecl(sym.name, dtIdx >= 0 ? makeDefaultValue(dtTypes[dtIdx], loc) : makeNull(loc), DeclKind.Let, loc);
 		decl.resolvedSym = sym;
+		takeOverDecl(decl, sym);
 		if (dtIdx >= 0) decl.nodeType = dtTypes[dtIdx];
 		newBodyStmts.push(decl);
 	}

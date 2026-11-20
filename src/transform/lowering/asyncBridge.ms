@@ -73,7 +73,7 @@ function promiseTypeFor(inner: Type | null): Type {
 	return inner != null ? createPromise(inner) : createPromise(voidType());
 }
 
-import { isStructLikeType, inlineInFuture, boxedInFuture, ownedInFuture, makeValueDropStmts, makeFutureDropClosure, typedFutureReadFn } from "../util";
+import { isStructLikeType, inlineInFuture, boxedInFuture, ownedInFuture, makeValueDropStmts, makeFutureDropClosure, typedFutureReadFn, takeOverDecl } from "../util";
 
 // $retFut allocation: String needs the 16-byte inline slot; everything else uses
 // the 8-byte generic future (boxed types store a void*). nodeType carries
@@ -452,6 +452,7 @@ function buildAsyncStateDispatch(sc: StateCollector, yfs: YieldFuture[], lifted:
 				const resumeDecl = makeVarDecl(varSym.name, makeDefaultValue(varType!, loc), DeclKind.Let, loc);
 				resumeDecl.nodeType = varType;
 				resumeDecl.resolvedSym = varSym;
+				takeOverDecl(resumeDecl, varSym);
 				stateStmts.push(resumeDecl);
 			}
 			const takeStmt = makeExprStmt(makeAssign(makeTypedIdentResolved(varSym, varType, loc), readExpr, loc), loc);
@@ -706,6 +707,7 @@ function rewriteAwaitAsyncBody(body: Node, fnReturnInner: Type | null, ctx: Tran
 			localDecl.nodeType = origType;
 		}
 		localDecl.resolvedSym = sym;
+		takeOverDecl(localDecl, sym);
 		outerStmts.push(localDecl);
 	}
 

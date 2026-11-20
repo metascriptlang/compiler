@@ -12,7 +12,7 @@ import { cloneNodeKeepSem } from "../../monomorphize/clone";
 import { cloneIfPure } from "../place";
 import { nullishLowered } from "../coercion/nullishCoalesce";
 import { boundPushStmt } from "./arraySpreadLower";
-import { makeIdentResolved, makeVarDecl, makeNumber, makeArrayAccess, makeMember, makeCall, boolToDeclKind, makeWhile, makeBinary, makeAssign, makeExprStmt, makeBlock, makeTypedObjectLiteral, makeConditional, syntheticToken, counterType, makeCounterStep } from "../util";
+import { makeIdentResolved, makeVarDecl, makeNumber, makeArrayAccess, makeMember, makeCall, boolToDeclKind, makeWhile, makeBinary, makeAssign, makeExprStmt, makeBlock, makeTypedObjectLiteral, makeConditional, syntheticToken, counterType, makeCounterStep, takeOverDecl } from "../util";
 import { stmtCountAfter, firstStmtKindAfter, parseInput, makeCtx, getStmts } from "../testUtil";
 
 const REST_NOT_LAST_REACHED = "internal: a rest element before the end of a destructuring pattern reached the lowering; the checker refuses it";
@@ -109,6 +109,7 @@ export function expandArrayRet(
 					const restDecl = makeVarDecl(id.name, restValue, declKind, loc);
 					if (!ctx.jsBackend) restDecl.nodeType = restType;
 					restDecl.resolvedSym = idNode.resolvedSym;
+					takeOverDecl(restDecl, idNode.resolvedSym);
 					items.push(restDecl);
 				}
 			}
@@ -146,6 +147,7 @@ export function expandArrayRet(
 				}
 				const elemDecl = makeVarDecl(id.name, init, declKind, loc);
 				elemDecl.resolvedSym = elem.resolvedSym;
+				takeOverDecl(elemDecl, elem.resolvedSym);
 				items.push(elemDecl);
 			}
 		}
@@ -185,6 +187,7 @@ export function expandObjectRet(
 			const restDecl = makeVarDecl(restId.name, makeTypedObjectLiteral(restNames, restValues, restType, loc), declKind, loc);
 			restDecl.nodeType = restType;
 			restDecl.resolvedSym = inner.resolvedSym;
+			takeOverDecl(restDecl, inner.resolvedSym);
 			items.push(restDecl);
 			continue;
 		}
@@ -206,6 +209,7 @@ export function expandObjectRet(
 			if (p.propDefault != null) init = nullishLowered(memberAccess, p.propDefault, loc, fieldType, ctx);
 			const propDecl = makeVarDecl(id.name, init, declKind, loc);
 			propDecl.resolvedSym = p.propAlias.resolvedSym;
+			takeOverDecl(propDecl, p.propAlias.resolvedSym);
 			items.push(propDecl);
 		}
 	}
