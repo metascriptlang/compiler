@@ -10,15 +10,21 @@
 #include "engine.h"
 #include "runtime/promise/pool.h"
 
-#if MS_IO_HAS_ENGINE && !defined(_WIN32)
+#if MS_IO_HAS_ENGINE
 #include "runtime/promise/dispatch.h"
+MS_TLS_EXTERN(bool, msIsPoolWorker);  /* pool.c */
 
-static int msIoPollThreadEngine(void) {
+static int msIoPollThreadEngine(int timeoutMs) {
 	msIoEngine* e = msGetIoEngineIfExists();
-	return e == NULL ? 0 : msIoEnginePoll(e, 0);
+	return e == NULL ? 0 : msIoEnginePoll(e, timeoutMs);
 }
 
-static void msIoEngineCreated(int engineFd) { msDispatcherWatchIoEngine(engineFd, msIoPollThreadEngine); }
+/* A pool thread parks in its engine while a read is pending (ULTRALOCK A9), wired as a serve
+ * loop wires its engine, so a loop message or a targeted wake breaks the poll. */
+static void msIoEngineCreated(int engineFd) {
+	msDispatcherWatchIoEngine(engineFd, msIoPollThreadEngine);
+	if (msIsPoolWorker) msIoEngineAddWakeFd(msGetIoEngineIfExists(), msGetWakePipeFd());
+}
 #endif
 
 

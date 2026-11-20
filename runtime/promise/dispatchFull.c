@@ -221,12 +221,6 @@ static void msClaimLoopThread(void) {
 	}
 }
 
-static int32_t msMainIoOps = 0;
-void msIoOpsAdd(int32_t delta) {
-	if (msIsPoolWorker) return;
-	if (atomic_load_explicit(&msLoopThread, memory_order_relaxed) != msLockedSelf()) msClaimLoopThread();
-	msMainIoOps += delta;
-}
 extern _Thread_local int msPoolWorkerSchedId;
 extern void msPoolWakeWorker(int schedulerID);
 extern void msPoolPendingAdd(int32_t delta);
@@ -240,11 +234,42 @@ static MS_THREAD_LOCAL int32_t gWorkerTakenWork = 0;
 
 static MS_THREAD_LOCAL bool tlOwnLoopWoken = false;
 
+/* Io requests pending on the pool threads' engines. A finished one leaves the count at the
+ * thread's next settle, after its callbacks ran, as a taken timer leaves the pending work. */
+static _Atomic(int32_t) gWorkerIoOps = 0;
+static MS_THREAD_LOCAL int32_t tlWorkerIoOps = 0;
+static MS_THREAD_LOCAL int32_t tlWorkerIoDone = 0;
+
+__attribute__((noinline)) static void msSettleWorkerIo(void) {
+	atomic_fetch_sub_explicit(&gWorkerIoOps, tlWorkerIoDone, memory_order_release);
+	tlWorkerIoDone = 0;
+}
+
 static void msSettleWorkerWork(void) {
+	if (tlWorkerIoDone != 0) msSettleWorkerIo();
 	if (gWorkerTakenWork == 0) return;
 	msPoolPendingAdd(-gWorkerTakenWork);
 	gWorkerTakenWork = 0;
 }
+
+static int32_t msMainIoOps = 0;
+void msIoOpsAdd(int32_t delta) {
+	if (msIsPoolWorker) {
+		tlWorkerIoOps += delta;
+		if (delta > 0) atomic_fetch_add_explicit(&gWorkerIoOps, delta, memory_order_relaxed);
+		else tlWorkerIoDone -= delta;
+		return;
+	}
+	if (atomic_load_explicit(&msLoopThread, memory_order_relaxed) != msLockedSelf()) msClaimLoopThread();
+	msMainIoOps += delta;
+}
+
+bool msWorkerIoPending(void) { return tlWorkerIoOps > 0; }
+
+/* The calling thread's io engine poll, set when the engine is created (engineSelect.c). */
+static MS_THREAD_LOCAL msIoPollFn msIoEnginePollFn = NULL;
+
+int msWorkerEnginePoll(int timeoutMs) { return msIoEnginePollFn != NULL ? msIoEnginePollFn(timeoutMs) : 0; }
 
 /* A timer fires on the thread that armed it (ULTRALOCK A1). gTimers is the main
  * thread's heap; on POSIX a pool worker arms onto the heap of its own loop
@@ -528,9 +553,23 @@ bool msCompletionQueueDrain(void) {
 
 bool msCompletionQueueDrainAll(void) { return msCompletionQueueDrain(); }
 void* msLoopCompletionQueue(void) { return NULL; }
-bool msWorkerLoopPump(void) { return false; }
+bool msWorkerLoopPump(void) {
+	if (!msWorkerIoPending()) return false;
+	const msTaskFrame* frame = msPoolFrameSwap(NULL);
+	msActor* actor = msActorStepOut();
+	bool didWork = msWorkerEnginePoll(0) > 0;
+	msFutureReleaseFlush();
+	msSettleWorkerWork();
+	msActorStepBack(actor);
+	msPoolFrameSwap(frame);
+	return didWork;
+}
 bool msWorkerLoopPending(void) { return msLoopHasReadyWork(); }
 int msWorkerTimerDelayMs(void) { return -1; }
+void msDispatcherWatchIoEngine(int engineFd, msIoPollFn poll) {
+	(void)engineFd;
+	if (msIsPoolWorker) msIoEnginePollFn = poll;
+}
 static msTimerHeap* msThreadTimers(void) { return &gTimers; }
 
 #else
@@ -791,13 +830,17 @@ bool msWorkerLoopPending(void) {
 }
 
 bool msWorkerLoopPump(void) {
-    if (tlWorkerChannel == NULL) return false;
+    bool io = msWorkerIoPending();
+    if (tlWorkerChannel == NULL && !io) return false;
     const msTaskFrame* frame = msPoolFrameSwap(NULL);
     msActor* actor = msActorStepOut();
-    char buf[64];
-    while (read(tlWorkerChannel->wake[0], buf, sizeof(buf)) > 0) {}
-    bool didWork = msChannelDrain(tlWorkerChannel);
-    if (tlWorkerChannel->timers.len > 0) (void)msProcessTimers(msGetDispatcher(), &didWork);
+    bool didWork = io && msWorkerEnginePoll(0) > 0;
+    if (tlWorkerChannel != NULL) {
+        char buf[64];
+        while (read(tlWorkerChannel->wake[0], buf, sizeof(buf)) > 0) {}
+        if (msChannelDrain(tlWorkerChannel)) didWork = true;
+        if (tlWorkerChannel->timers.len > 0) (void)msProcessTimers(msGetDispatcher(), &didWork);
+    }
     if (gDispatcher != NULL) msProcessCallbacks(gDispatcher, &didWork);
     msFutureReleaseFlush();
     msSettleWorkerWork();
@@ -851,10 +894,13 @@ msDispatcher* msGetDispatcher(void) {
 }
 
 static MS_THREAD_LOCAL int msIoEngineFd = -1;
-static MS_THREAD_LOCAL msIoPollFn msIoEnginePollFn = NULL;
 
 void msDispatcherWatchIoEngine(int engineFd, msIoPollFn poll) {
-	if (msIsPoolWorker || engineFd < 0) return;
+	if (msIsPoolWorker) {
+		msIoEnginePollFn = poll;
+		return;
+	}
+	if (engineFd < 0) return;
 	msDispatcher* d = msGetDispatcher();
 	if (d->selector == NULL) return;
 	if (msSelectorRegister(d->selector, engineFd, MS_EVENT_READ, NULL) < 0) {
@@ -1161,7 +1207,7 @@ static bool msRunOnceIn(int timeoutMs) {
 				msFutureCompleteVoid(ud);
 			}
 		}
-		if (ioEngineReady) (void)msIoEnginePollFn();
+		if (ioEngineReady) (void)msIoEnginePollFn(0);
 		/* Post-poll: drain completions that arrived during selector block */
 		if (msCompletionQueueDrain()) didWork = true;
 	} else if (adj > 0 && msDequeLen(&d->callbacks) == 0) {
@@ -1231,7 +1277,7 @@ static inline bool msFutureHasEdge(msFutureBase* f) {
 /* Read under the pool lock with every worker parked (msPoolQuiescentWith). */
 static bool msMainLoopIdle(void) {
 	msDispatcher* d = msGetDispatcher();
-	if (msDequeLen(&d->callbacks) != 0 || msMainIoOps != 0) return false;
+	if (msDequeLen(&d->callbacks) != 0 || msMainIoOps != 0 || atomic_load_explicit(&gWorkerIoOps, memory_order_relaxed) != 0) return false;
 	msTimerLock();
 	bool timers = gTimers.live != 0;
 	msTimerUnlock();

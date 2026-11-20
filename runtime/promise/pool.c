@@ -211,6 +211,20 @@ enum { MS_POOL_RETIRE_RETRY_MS = 1 };
  * The flag survives across the race window and prevents the worker from sleeping. */
 static _Atomic(bool) msPoolActorWake[MS_POOL_MAX_WORKERS] = {false};
 
+/* The io engine a pool thread parks in instead of its condvar while a read it started is
+ * pending (ULTRALOCK A1); written and read under the pool lock, so a signal reaches either. */
+static msIoEngine* msPoolParkEngine[MS_POOL_MAX_WORKERS];
+/* The serve loop's DRIVER_POLL_MS: a selector with no wake primitive still returns this often. */
+enum { MS_POOL_ENGINE_PARK_MS = 10 };
+
+static inline void msPoolSignal(msThreadPool* pool, int i) {
+	MS_SIGNAL(pool->workerConds[i]);
+	if (msPoolParkEngine[i] != NULL) msIoEngineWake(msPoolParkEngine[i]);
+}
+
+extern bool msWorkerIoPending(void);  /* dispatchFull.c */
+extern int msWorkerEnginePoll(int timeoutMs);  /* dispatchFull.c */
+
 /* Called by actor.h to register the poll function */
 void msPoolSetActorPollHook(bool (*pollFn)(void)) {
     atomic_store_explicit(&msPoolActorPollFn, pollFn, memory_order_release);
@@ -408,6 +422,7 @@ static void* msPoolWorkerLoop(void* arg) {
 	extern bool msWorkerLoopPending(void);
 	while (1) {
 		int timerMs = msWorkerTimerDelayMs();
+		msIoEngine* parkEngine = msWorkerIoPending() ? msGetIoEngineIfExists() : NULL;
 #if MS_HEAP_THREADS
 		msHeapReturnUnused();
 #endif
@@ -434,7 +449,13 @@ static void* msPoolWorkerLoop(void* arg) {
 #endif
 			if (atomic_load_explicit(&msActorsRetirePending, memory_order_acquire) > 0 && (timerMs < 0 || timerMs > MS_POOL_RETIRE_RETRY_MS))
 				timerMs = MS_POOL_RETIRE_RETRY_MS;
-			if (timerMs >= 0) MS_WAIT_MS(pool->workerConds[myWorkerIdx], pool, timerMs);
+			if (parkEngine != NULL) {
+				msPoolParkEngine[myWorkerIdx] = parkEngine;
+				MS_UNLOCK(pool);
+				(void)msWorkerEnginePoll(timerMs >= 0 && timerMs < MS_POOL_ENGINE_PARK_MS ? timerMs : MS_POOL_ENGINE_PARK_MS);
+				MS_LOCK(pool);
+				msPoolParkEngine[myWorkerIdx] = NULL;
+			} else if (timerMs >= 0) MS_WAIT_MS(pool->workerConds[myWorkerIdx], pool, timerMs);
 			else MS_WAIT(pool->workerConds[myWorkerIdx], pool);
 			if (!retired) msPoolIdleClear(pool, myWorkerIdx);
 		}
@@ -473,7 +494,7 @@ static void* msPoolWorkerLoop(void* arg) {
 			 * fast enough). Chain-wake ensures each queued task gets a worker. */
 			if (pool->head != pool->tail) {
 				int wake = msPoolIdleFirst(pool, 0);
-				if (wake >= 0) MS_SIGNAL(pool->workerConds[wake]);
+				if (wake >= 0) msPoolSignal(pool, wake);
 			}
 		}
 		MS_UNLOCK(pool);
@@ -538,7 +559,7 @@ void msPoolWakeWorker(int schedulerID) {
 	/* Set wake flag BEFORE signaling — survives if worker hasn't entered wait yet */
 	atomic_store_explicit(&msPoolActorWake[idx], true, memory_order_release);
 	MS_LOCK(pool);
-	MS_SIGNAL(pool->workerConds[idx]);
+	msPoolSignal(pool, idx);
 	MS_UNLOCK(pool);
 	/* Amendment B: a serve-loop worker parks in its I/O engine poll, where the condvar
 	 * above is invisible — also break this scheduler's registered engine poll. Targeted
@@ -593,7 +614,7 @@ void msPoolWakeWorkers(void) {
 	MS_LOCK(pool);
 	int count = atomic_load_explicit(&msPoolThreadCount, memory_order_relaxed);
 	for (int i = 0; i < count; i++) {
-		MS_SIGNAL(pool->workerConds[i]);
+		msPoolSignal(pool, i);
 	}
 	MS_UNLOCK(pool);
 }
@@ -739,7 +760,7 @@ void msPoolSubmit(struct msSpawnCtx* ctx) {
 	atomic_fetch_add_explicit(&msPoolPendingCount, 1, memory_order_relaxed);
 	/* Signal one IDLE worker (find via bitmask — guaranteed to be sleeping) */
 	int wake = msPoolIdleFirst(pool, 0);
-	if (wake >= 0) MS_SIGNAL(pool->workerConds[wake]);
+	if (wake >= 0) msPoolSignal(pool, wake);
 	/* If no idle workers, task waits in queue — next worker finishing a task will dequeue it */
 	MS_UNLOCK(pool);
 }
@@ -921,7 +942,7 @@ static bool msPoolCompensateStart(const void* awaited, const char* wait) {
 	}
 	int idle = msPoolIdleFirst(pool, 0);
 	if (idle >= 0) {
-		MS_SIGNAL(pool->workerConds[idle]);
+		msPoolSignal(pool, idle);
 		MS_UNLOCK(pool);
 		return false;
 	}
@@ -935,7 +956,7 @@ static bool msPoolCompensateStart(const void* awaited, const char* wait) {
 		msPoolSparesWanted++;
 		msPoolSpares++;
 		atomic_store_explicit(&msPoolActorWake[i], true, memory_order_release);
-		MS_SIGNAL(pool->workerConds[i]);
+		msPoolSignal(pool, i);
 		MS_UNLOCK(pool);
 		return true;
 	}
@@ -979,7 +1000,7 @@ void msPoolCompensateEnd(void) {
 	 * signal per end is not enough: ends that come before the signalled spare runs
 	 * would all signal that same spare. */
 	for (int idle = msPoolIdleFirst(pool, pool->workerCount); idle >= 0; idle = idle + 1 < MS_POOL_MAX_WORKERS ? msPoolIdleFirst(pool, idle + 1) : -1) {
-		MS_SIGNAL(pool->workerConds[idle]);
+		msPoolSignal(pool, idle);
 	}
 	MS_UNLOCK(pool);
 }
@@ -1017,7 +1038,7 @@ void msPoolShutdown(void) {
 	gPool->shutdown = true;
 	int threads = atomic_load_explicit(&msPoolThreadCount, memory_order_relaxed);
 	for (int i = 0; i < threads; i++) {
-		MS_SIGNAL(gPool->workerConds[i]);
+		msPoolSignal(gPool, i);
 	}
 	MS_BROADCAST(gPool->space);
 	MS_UNLOCK(gPool);

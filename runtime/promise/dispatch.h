@@ -150,7 +150,7 @@ void msNotifyFutureComplete(void);
  * Used by dual-path msWaitForReady on worker threads (no event loop). */
 void msWorkerWaitOnFuture(void* fut);
 
-typedef int (*msIoPollFn)(void);
+typedef int (*msIoPollFn)(int timeoutMs);
 void msDispatcherWatchIoEngine(int engineFd, msIoPollFn poll);
 
 #if defined(_WIN32) && !defined(MSOS_EMCC) && !defined(MSOS_WASM) && !defined(MSOS_BARE)
