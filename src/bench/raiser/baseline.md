@@ -322,3 +322,18 @@ Quiet rtx window after both (`26f8f1c3374` against `a9ee76c8b9c`, the main befor
 alternations, load 7.4 at the start falling to 1.5: haro c 81 and 83 ms before, 73 and 73 ms after (C stops building
 the slice too); haro raiser 2689 and 2716 ms before, 2613 and 2623 ms after (-3.1%); rowsEl raiser 2849 and 2870 ms
 before, 2839 and 2840 ms after. haro's ratio to C rose from 33x to 36x because the C arm gained more.
+
+Where rowsEl's count operations come from (probe of 2026-11-20 on `f4731dcbe68`, rtx; rowsEl `RcDec` 59.0M, `RcInc`
+28.5M). The top function is Neon's lifted `effectPhase` closure (`neon/src/core/effect.ms`), 9.68M count operations, about
+6 `RcInc` and 16 `RcDec` per call; then `recompute` 7.6M, `runEffectNode` 5.2M, `actualInsertIntoHeap` 4.8M, `link` 4.7M.
+In `effectPhase`, `const held = state.latest` and the read of `self.error` are copied and destroyed at every exit,
+because the closure calls in their scope (`effect(...)`, `last()`, `onError(...)`) may rewrite `state.latest` and release
+the object they point at: a function value or an unknown callee counts as a release while a borrowed local lives
+(`writtenWhileAlive` in `src/analyzer/cursors.ms`, `releasesAnything` in `src/analyzer/writeEffects.ms`). Nim would make
+`held` a cursor in the `boolean` instance, since only a call argument that carries a pointer marks the borrowed graph
+mutated (`compiler/varpartitions.nim:718-724`, `computeCursors` `:1050-1066` @ 15dd34468), which leaves it dangling when
+`last()` rewrites `state.latest`; ours keeps the copy for that reason. Fewer counts there need per-closure write summaries
+(which closures reach `effect`, what they write), which neither compiler has. `actualInsertIntoHeap`
+(`neon/src/core/runtime.ms`) counts as the reference does: four stores of counted references into fields and module
+arrays, each an increment of the new value and a decrement of the old, and `tail` read from the module-level `heapTail`,
+which Nim does not borrow from (`varpartitions.nim:690-696`). `recompute`, `runEffectNode` and `link` were not traced.
