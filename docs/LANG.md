@@ -2927,6 +2927,18 @@ call lends (next paragraph), 14 on the compiler before. Not the same on JS: its 
 such hold, and the same program prints nonzero there
 (inbox `2026-11-19-js-an-actor-lend-does-not-hold-its-timers`).
 
+A method that keeps what its CALL lends across an `await`, the parameter itself or a value read
+from it by a field or element path, holds it as a view: the actor takes no count on it and roots
+nothing, so the caller frees it later without an owner fault. A value read from the actor's own
+state is still counted across the `await`, because the actor's timers may change that state
+meanwhile. Measured 2026-11-20 on rtx, C, on a candidate of main `de1c9363674` carrying the change
+(corpus `actorLentArgumentKeptAcrossAnAwait`, a cyclic graph): the element, the parameter and a
+two-step path print their values and the program ends, 20 of 20 runs, clean under ASan and TSan;
+the installed compiler `f4731dcbe68` aborted at exit with `M1 owner violation at free`. Not covered:
+an async function the method awaits that keeps the view across its own `await` still counts it
+(inbox `2026-11-20-a-view-an-actor-lends-to-an-async-callee-is-counted-in-the-callees-frame`).
+Not checked: Windows and macOS.
+
 What a CALL lends stays alive until its reply reaches the caller, and is released there once:
 the reply holds a count on each reference argument from the call until then, whether the
 caller awaits it where it is written, later, in a `Promise.all`, after leaving the scope that
