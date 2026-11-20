@@ -50,7 +50,9 @@ export function newHash(kind: int32): HashState {
 
 export function copyHash(from: Readonly<HashState>, to: HashState): void {
 	for (let i = 0; i < 16; i++) to.state[i] = from.state[i];
-	for (let i = 0; i < from.filled; i++) to.block[i] = from.block[i];
+	const source: Readonly<Span<uint8>> = from.block;
+	const target: Span<uint8> = to.block;
+	for (let i = 0; i < from.filled; i++) target[i] = source[i];
 	to.filled = from.filled;
 	to.length = from.length;
 	to.finished = from.finished;
@@ -101,7 +103,8 @@ export function updateHash(h: HashState, data: HashBytes): void {
 	h.length += end;
 	if (filled > 0) {
 		const take = end < size - filled ? end : size - filled;
-		for (let i = 0; i < take; i++) h.block[filled + i] = data[i];
+		const block: Span<uint8> = h.block;
+		for (let i = 0; i < take; i++) block[filled + i] = data[i];
 		filled += take;
 		at = take;
 		if (filled < size) {
@@ -116,8 +119,9 @@ export function updateHash(h: HashState, data: HashBytes): void {
 		compressRun(h, data, at, blocks);
 		at += blocks * size;
 	}
+	const pending: Span<uint8> = h.block;
 	while (at < end) {
-		h.block[filled] = data[at];
+		pending[filled] = data[at];
 		filled += 1;
 		at += 1;
 	}
@@ -129,9 +133,8 @@ function writeBitLength(block: Span<uint8>, at: int32, length: number, md5: bool
 	let high: uint32 = 0;
 	let low: uint32 = 0;
 	when (js) {
-		const bits = length * 8;
-		high = Math.floor(bits / 4294967296) as uint32;
-		low = (bits - Math.floor(bits / 4294967296) * 4294967296) as uint32;
+		high = Math.floor(length / 536870912) as uint32;
+		low = ((length % 536870912) * 8) as uint32;
 	} else {
 		const bytes = length as uint64;
 		high = (bytes >> 29) as uint32;
@@ -172,17 +175,18 @@ when (!js) {
 	/** Pads and compresses the pending block, and a second one when the length does not fit behind the 0x80. */
 	function compressPadded(h: HashState, md5: boolean): void {
 		const size = h.blockSize;
+		const block: Span<uint8> = h.block;
 		let filled = h.filled;
-		h.block[filled] = 0x80;
+		block[filled] = 0x80;
 		filled += 1;
 		if (filled + (size == 128 ? 16 : 8) > size) {
-			for (let i = filled; i < size; i++) h.block[i] = 0;
-			compressRun(h, h.block, 0, 1);
+			for (let i = filled; i < size; i++) block[i] = 0;
+			compressRun(h, block, 0, 1);
 			filled = 0;
 		}
-		for (let i = filled; i < size - 8; i++) h.block[i] = 0;
-		writeBitLength(h.block, size - 8, h.length, md5);
-		compressRun(h, h.block, 0, 1);
+		for (let i = filled; i < size - 8; i++) block[i] = 0;
+		writeBitLength(block, size - 8, h.length, md5);
+		compressRun(h, block, 0, 1);
 	}
 }
 
@@ -351,4 +355,12 @@ test "a million a fed in uneven chunks gives the NIST sha256" {
 	for (let i = 0; i < 71428; i++) updateHash(h, odd);
 	for (let i = 0; i < 4; i++) updateHash(h, odd.slice(0, 1));
 	assert finishHash(h).encodeHex() == "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0";
+}
+
+test "the bit length of a message past 2^29 bytes splits into its high and low words in either byte order" {
+	const block: uint8[] = [0, 0, 0, 0, 0, 0, 0, 0];
+	writeBitLength(block, 0, 4294967301, false);
+	assert block[0] == 0 && block[3] == 8 && block[4] == 0 && block[7] == 40;
+	writeBitLength(block, 0, 536870913, true);
+	assert block[0] == 8 && block[3] == 0 && block[4] == 1 && block[7] == 0;
 }
