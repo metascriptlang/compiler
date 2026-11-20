@@ -52,6 +52,11 @@ export class LoweredHomes {
 	nodeRows: Node[][] = [];
 }
 
+// The first module to record an op minted its routine: a later module that records the same symbol under its own key only names it.
+export function noteMinter(reg: LoweredHomes, sym: Symbol, modPath: string): void {
+	if (!reg.mintedBy.has(sym)) reg.mintedBy.set(sym, modPath);
+}
+
 export class LoweredPub {
 	ops: KeyedOp[] = [];
 	diagnostics: ModuleError[] = [];

@@ -24,7 +24,7 @@ import { enterLowerReads, leaveLowerReads, lowerDigest, lowerTreeDigest, lowerRe
 import { RwState, RwCapture, RwVerdict, rwOpen, rwPlan, rwProbeAll, rwLoad, rwEncode, rwFlush, rwLine, rwCount, rwSensitive } from "./transam/loweredRw";
 import { moduleFlagMark, moduleFlagsSince, replayModuleFlag } from "../transform/lowering/moduleTdz";
 import { inferSinkParams } from "../analyzer/sinkInference";
-import { LoweredHomes, LoweredPub, LoweredToWrite, LoweredToLoad, loweredSourceDigest, homeCheckedModule, homeCheckerOps, stageTApply, loweredRoundTripOn, loweredRoundTripLine, stageLowered, readStagedLowered, loweredUnitsMode, loweredUnitsDir, writeLoweredUnits, loadLoweredUnits, loweredCensus, loweredCensusMoved, loweredCensusTables, loweredCtxTexts, applyLoweredCtxTexts, loweredCtxWatch, loweredCtxMoved } from "./transam/lowered";
+import { LoweredHomes, LoweredPub, LoweredToWrite, LoweredToLoad, loweredSourceDigest, homeCheckedModule, homeCheckerOps, stageTApply, loweredRoundTripOn, loweredRoundTripLine, stageLowered, readStagedLowered, loweredUnitsMode, loweredUnitsDir, writeLoweredUnits, loadLoweredUnits, loweredCensus, loweredCensusMoved, loweredCensusTables, loweredCtxTexts, applyLoweredCtxTexts, loweredCtxWatch, loweredCtxMoved, noteMinter } from "./transam/lowered";
 import { WriteSummaries, contractClaims, createRoutineDecls, createWriteSummaries, noteProgramEdgeReads, noteUnitDecls, restoreContracts, reuseClones } from "../analyzer/writeEffects";
 import { monomorphizeProgram } from "../monomorphize/collect";
 import { generateJS, generateJSBundleModule, generateJSModule, hasTopLevelAwait, bundleModuleEvaluator, JsModuleResult } from "../codegen/js/jsgen";
@@ -4507,7 +4507,7 @@ resetLiftedOps();
 					cap.pub.flagSyms.push(pair[1]);
 					rw.reg.mintedBy.set(pair[1], modPath);
 				}
-				for (const op of job.headOps) rw.reg.mintedBy.set(op.sym, modPath);
+				for (const op of job.headOps) noteMinter(rw.reg, op.sym, modPath);
 			}
 			staged.push({ at, job, tree: program });
 		}
@@ -4562,7 +4562,7 @@ resetLiftedOps();
 				const dirty = nativeCtxDirty(st.job.nativeCtx!);
 				if (refusal == "" && dirty != "") refusal = `its native context holds ${dirty}`;
 				tailCap.pub.ops = st.job.transformOps;
-				for (const op of st.job.transformOps) rw.reg.mintedBy.set(op.sym, tailPath);
+				for (const op of st.job.transformOps) noteMinter(rw.reg, op.sym, tailPath);
 				tailCap.pub.ctxTexts = loweredCtxTexts(tailCm.ctx);
 				tailCap.pub.tempCounter = st.job.nativeCtx!.tempCounter as int32;
 				rwEncode(rw, tailPath, tailCm.source, st.tree, tailCm.ctx, tailCap.pub, refusal);

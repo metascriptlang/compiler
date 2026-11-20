@@ -5,7 +5,7 @@ import { invokedMacroSym } from "../../checker/callResolve";
 import { hasModuleFlag } from "../../transform/lowering/moduleTdz";
 import {
 	LoweredHomes, LoweredGuard, LoweredPub, LoweredSnap, LoadedLowered, OpenUnit, UnitProbe,
-	snapMoved, SnapMoves, unitOwners, probeStageT, openStageT, stageTPub, stageTStub, writeStageT, encodeLowered, loweredSourceDigest, loweredReadRows,
+	snapMoved, SnapMoves, noteMinter, unitOwners, probeStageT, openStageT, stageTPub, stageTStub, writeStageT, encodeLowered, loweredSourceDigest, loweredReadRows,
 } from "./lowered";
 
 // Partial hits before analysis (MSC_LOWER_UNITS_MODE=rw): a module whose unit is valid is loaded in place of its transform head and tail.
@@ -176,7 +176,7 @@ export function rwLoad(rw: RwState, modPath: string, ctx: CheckerContext): RwVer
 		}
 	}
 	rw.reg.unitIds.set(modPath, rw.keys.get(modPath)!);
-	for (const op of pub.pub.ops) rw.reg.mintedBy.set(op.sym, modPath);
+	for (const op of pub.pub.ops) noteMinter(rw.reg, op.sym, modPath);
 	for (const f of pub.pub.flagSyms) rw.reg.mintedBy.set(f, modPath);
 	rw.probes.delete(modPath);
 	rw.loadMs += performance.now() - t0;
