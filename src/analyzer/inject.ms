@@ -636,11 +636,36 @@ function isGuardedBoolValue(node: Node): boolean {
 	return (bd.operator == "||" || bd.operator == "&&") && node.nodeType != null && isBoolType(node.nodeType) && hasEffect(bd.right);
 }
 
-function processGuardedBool(node: Node, dctx: DrcContext, mode: DrcMode): Node {
+function processGuardedBool(node: Node, dctx: DrcContext): Node {
 	const bd = node.data as BinaryExprData;
-	const asConditional = bd.operator == "||" ? makeConditional(bd.left, makeBool(true, node.location), bd.right, node.location) : makeConditional(bd.left, bd.right, makeBool(false, node.location), node.location);
-	asConditional.nodeType = node.nodeType;
-	return processConditional(asConditional, dctx, mode, true);
+	const loc = node.location;
+	const resultType = node.nodeType!;
+	bd.left = processNode(bd.left, dctx, DrcMode.Normal);
+	const tmpSym = freshTempSym(dctx.ctx, "cond", resultType);
+	registerVar(dctx, classifyRc(resultType, dctx), false, tmpSym);
+	markUninitialized(dctx, tmpSym);
+	const rightArm = processBranchAssign(tmpSym, resultType, bd.right, dctx, loc);
+	const sole = soleAssignedValue(rightArm, tmpSym);
+	if (sole != null) {
+		bd.right = sole;
+		return node;
+	}
+	const tmpDecl = makeVarDecl(tmpSym.name, null as unknown as Node, DeclKind.Let, loc);
+	tmpDecl.nodeType = resultType;
+	tmpDecl.resolvedSym = tmpSym;
+	addPre(dctx, tmpDecl);
+	const isAnd = bd.operator == "&&";
+	const decided = processBranchAssign(tmpSym, resultType, makeBool(!isAnd, loc), dctx, loc);
+	addPre(dctx, makeIf(bd.left, makeBlock(isAnd ? rightArm : decided, loc), makeBlock(isAnd ? decided : rightArm, loc), loc));
+	return makeIdentResolved(tmpSym, loc);
+}
+
+function soleAssignedValue(stmts: Node[], target: Symbol): Node | null {
+	if (stmts.length != 1 || stmts[0].kind != NodeKind.ExprStmt) return null;
+	const e = (stmts[0].data as ExprStmtData).expr;
+	if (e.kind != NodeKind.BinaryExpr) return null;
+	const d = e.data as BinaryExprData;
+	return d.operator == "=" && d.left.kind == NodeKind.Identifier && d.left.resolvedSym == target ? d.right : null;
 }
 
 function isCountedAssignValue(node: Node, dctx: DrcContext): boolean {
@@ -662,7 +687,7 @@ function processBinary(node: Node, dctx: DrcContext, mode: DrcMode): Node {
 	const bd = node.data as BinaryExprData;
 	if (mode != DrcMode.Normal && isCountedShortCircuitValue(node, dctx)) return processShortCircuitValue(node, dctx, mode);
 	if (isCountedAssignValue(node, dctx)) return processAssignValue(node, dctx);
-	if (isGuardedBoolValue(node)) return processGuardedBool(node, dctx, mode);
+	if (isGuardedBoolValue(node)) return processGuardedBool(node, dctx);
 	bd.left = processNode(bd.left, dctx, bd.operator == "=" ? DrcMode.Consumed : DrcMode.Normal);
 	const ordered = !isAssignOp(bd.operator) && bd.operator != "&&" && bd.operator != "||" && bd.operator != "??";
 	if (!ordered) {
