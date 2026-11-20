@@ -111,25 +111,40 @@ export function fillCompletionCache(
 	storeCompletion(cache, pos, kind, prefix, items);
 }
 
-// Resolve cache: maps an item's data key to additionalTextEdits JSON for completionItem/resolve.
-// nvim-cmp strips additionalTextEdits from initial response and expects them on resolve.
-let _resolveCache: HashMap<string, string> = new HashMap<string, string>();
-
-// An auto-import candidate is an export of one module: its key is the exporting module and the export name.
-export function resolveKey(modulePath: string, exportName: string): string {
-	return modulePath + "\t" + exportName;
+// What completionItem/resolve fills in for one listed item: a name in scope (`suggest`), or an
+// export of another module (`exportModule`, or the prelude's `exportSym`) with its import edit.
+export class CompletionResolve {
+	path: string;
+	suggest: SgSuggest | null;
+	exportModule: string;
+	exportSym: Symbol | null;
+	name: string;
+	importSpec: string;
 }
 
-export function cacheResolveEdit(key: string, editsJson: string): void {
-	_resolveCache.set(key, editsJson);
+// The items listed since the last edit; an item's data key is `<generation>:<index>`, so a key
+// from before an edit or a reset finds nothing.
+let _resolveItems: CompletionResolve[] = [];
+let _resolveGeneration: int32 = 0;
+const RESOLVE_ITEMS_KEPT = 65536;
+
+function resetResolveItems(): void {
+	_resolveItems = [];
+	_resolveGeneration += 1;
 }
 
-export function lookupResolveEdit(key: string): string {
-	const cached = _resolveCache.get(key);
-	if (cached != null) {
-		return cached;
-	}
-	return "";
+export function registerResolve(entry: CompletionResolve): string {
+	if (_resolveItems.length >= RESOLVE_ITEMS_KEPT) resetResolveItems();
+	_resolveItems.push(entry);
+	return `${_resolveGeneration}:${_resolveItems.length - 1}`;
+}
+
+export function lookupResolve(key: string): CompletionResolve | null {
+	const colon = key.indexOf(":", 0);
+	if (colon < 0) return null;
+	const index = parseInt(key.slice(colon + 1, key.length)) as int32;
+	if (index < 0 || index >= _resolveItems.length || key != `${_resolveGeneration}:${index}`) return null;
+	return _resolveItems[index];
 }
 
 export function createCompletionCache(): CompletionCache {
@@ -186,8 +201,7 @@ let _changedFiles: ChangedFile[] = [];
 let _changedPaths: HashSet<string> = new HashSet<string>();
 
 export function markFileChanged(path: string, uri: string): void {
-	// Clear resolve cache on edit — stale textEdits from previous content
-	_resolveCache = new HashMap<string, string>();
+	resetResolveItems();
 	if (_changedPaths.has(path)) {
 		return;
 	}

@@ -310,7 +310,7 @@ export function lspDispatch(method: string, id: string, params: string, db: Tran
 		"workspace/didChangeWatchedFiles" => handleDidChangeWatchedFiles(params, db),
 		"textDocument/hover" => handleHover(id, params, db),
 		"textDocument/completion" => handleCompletion(id, params, db, cache, scope),
-		"completionItem/resolve" => handleCompletionResolve(id, params),
+		"completionItem/resolve" => handleCompletionResolve(id, params, db),
 		"textDocument/definition" => handleDefinition(id, params, db),
 		"textDocument/documentSymbol" => handleDocumentSymbol(id, params, db),
 		"textDocument/signatureHelp" => handleSignatureHelp(id, params, db),

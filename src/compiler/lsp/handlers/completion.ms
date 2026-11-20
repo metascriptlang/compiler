@@ -1,6 +1,6 @@
 // LSP Handlers — Completion, completion resolve, import path/name completion.
 
-import { TransAmDb, createTransAmDb, dbSetFileText, dbParse, dbTypeCheck, dbEnsureModuleExports, dbEnsurePrelude, dbResolveImport, dbSetStdPath } from "../../transam/index";
+import { TransAmDb, createTransAmDb, dbSetFileText, dbParse, dbTypeCheck, dbEnsureModuleExports, dbEnsurePrelude, dbResolveImport, dbSetStdPath, dbSetGlobalImports } from "../../transam/index";
 import { resolveRuntimeDir } from "../../../utils/path";
 import { readDir } from "std/fs";
 import {
@@ -22,7 +22,7 @@ import {
 } from "../../../checker/suggest";
 import { CheckerContext, findModuleExports, isCancelled, extensionsOf } from "../../../checker/context";
 import { sharedPreludeOwns } from "../../../checker/checkPass";
-import { defaultGlobalImports, extraGlobalImports } from "../../../checker/prelude";
+import { defaultGlobalImports } from "../../../checker/prelude";
 import { completionSources } from "../projectUniverse";
 import { requestCancel, resetCancel } from "../../transam/cancel";
 import { sgJsxSiteAt, sgCompleteJsx, sgFieldDeclLine } from "../../../checker/suggest";
@@ -37,7 +37,7 @@ import { lspPositionIn } from "../position";
 import { isMsModuleExtension, stripMsModuleExtension } from "../../../module/resolver";
 import {
 	dbGetSource, lspExtractPosition, lspEnsureFileLoaded,
-	cacheResolveEdit, lookupResolveEdit, resolveKey, lspHasBuiltinDoc,
+	CompletionResolve, registerResolve, lookupResolve, lspHasBuiltinDoc,
 	CompletionCache, CompletionSnapshot, createCompletionCache, LspCursorParams, completionCacheServes,
 	completionSnapshotOf, completionSnapshotCurrent, fillCompletionCache, markDocumentOpen, markDocumentClosed,
 } from "./shared";
@@ -172,39 +172,44 @@ function lspModulePathToImportSpec(db: TransAmDb, currentPath: string, targetPat
 	return targetPath;
 }
 
-function lspIsPreludeModule(db: TransAmDb, modulePath: string): boolean {
+// The sources an auto-import offers: every project source but the current file and the modules
+// the prelude brings into scope. A global import names the same module from every importer, as
+// dbSetGlobalImports resolves the project's from the prelude.
+function lspAutoImportSources(db: TransAmDb, sources: string[], currentPath: string): string[] {
 	const prelude = db.preludeCtx;
-	if (prelude == null) return false;
-	if (sharedPreludeOwns(prelude, modulePath)) return true;
-	for (const specifier of [...defaultGlobalImports(), ...extraGlobalImports()]) {
-		if (dbResolveImport(db, modulePath, specifier) == modulePath) return true;
+	const globals = new HashSet<string>();
+	if (prelude != null) {
+		for (const specifier of defaultGlobalImports()) globals.add(dbResolveImport(db, "virtual:prelude", specifier));
+		for (const global of db.globalImports) globals.add(global.path);
 	}
-	return false;
+	const offered: string[] = [];
+	for (const modulePath of sources) {
+		if (modulePath == currentPath || globals.has(modulePath) || sharedPreludeOwns(prelude, modulePath)) continue;
+		offered.push(modulePath);
+	}
+	return offered;
 }
 
-function lspEnsureSourceExports(db: TransAmDb, sources: string[], currentPath: string): void {
-	for (const modulePath of sources) {
-		if (modulePath == currentPath || lspIsPreludeModule(db, modulePath)) continue;
-		dbTypeCheck(db, modulePath);
-		if (findModuleExports(db.exportRegistry, modulePath) == null) dbEnsureModuleExports(db, modulePath);
-	}
+// An auto-import item lists its name, kind and module; completionItem/resolve adds its type
+// and the import edit.
+function lspAutoImportItem(path: string, name: string, kind: SymbolKind, sortText: string, importSpec: string, exportModule: string, exportSym: Symbol | null): string {
+	const data = registerResolve({ path, suggest: null, exportModule, exportSym, name, importSpec });
+	return lspFmtCompletionItem(name, lspCompletionItemKind(kind, false), "", sortText, false, "", "", "", data, importSpec);
 }
 
 function lspCrossModuleCandidates(
 	db: TransAmDb, prefix: string, currentPath: string,
-	program: Node, source: string, kind: SgCompletionKind, inScopeSet: HashSet<string>, sources: string[]
+	program: Node, kind: SgCompletionKind, inScopeSet: HashSet<string>, sources: string[]
 ): string[] {
 	const items: string[] = [];
-	const lines = LineIndex.build(source);
-	const clientLines = LineIndex.buildLsp(source);
 	if (db.exportRegistry == null) return items;
 	const isTypeCtx = kind == SgCompletionKind.TypeAnnotation;
 
 	for (const modulePath of sources) {
-		if (modulePath == currentPath || lspIsPreludeModule(db, modulePath)) continue;
 		const entry = findModuleExports(db.exportRegistry, modulePath);
 		if (entry == null) continue;
 		const importSpec = lspModulePathToImportSpec(db, currentPath, entry.modulePath);
+		const sortText = sgFindImportBySource(program, importSpec) != null ? "20" : "25";
 
 		for (let si = 0; si < entry.symbols.length; si = si + 1) {
 			const sym = entry.symbols[si];
@@ -222,18 +227,7 @@ function lspCrossModuleCandidates(
 				if (k != SymbolKind.Interface && k != SymbolKind.Class
 					&& k != SymbolKind.Actor && k != SymbolKind.Enum && k != SymbolKind.TypeAlias) continue;
 			}
-			// Compute import edit — included in initial response AND cached for resolve
-			const edit = sgComputeImportEdit(program, source, sym.name, importSpec);
-			const from = lspPositionIn(lines, clientLines, source, edit.line + 1, edit.col + 1);
-			const to = lspPositionIn(lines, clientLines, source, edit.line + 1, edit.endCol + 1);
-			const editJson = "[" + lspFmtMultiLineTextEdit(from.line, from.character, to.line, to.character, edit.newText) + "]";
-			const detail = sgTypeToString(sym.sym.symbolType) + " (from " + importSpec + ")";
-			const key = resolveKey(entry.modulePath, sym.name);
-			cacheResolveEdit(key, editJson);
-			const kindNum = lspCompletionItemKind(sym.sym.symbolKind, false);
-			const hasExistingImport = sgFindImportBySource(program, importSpec) != null;
-			const sortText = hasExistingImport ? "20" : "25";
-			items.push(lspFmtCompletionItem(sym.name, kindNum, detail, sortText, false, "", "", editJson, key));
+			items.push(lspAutoImportItem(currentPath, sym.name, sym.sym.symbolKind, sortText, importSpec, entry.modulePath, null));
 		}
 	}
 
@@ -262,17 +256,7 @@ function lspCrossModuleCandidates(
 			// Determine import spec from symbol's modulePath
 			const modPath = sym.modulePath != null ? sym.modulePath : "";
 			if (modPath == "" || modPath == currentPath) continue;
-			const importSpec = lspModulePathToImportSpec(db, currentPath, modPath);
-			const edit = sgComputeImportEdit(program, source, sym.name, importSpec);
-			const from = lspPositionIn(lines, clientLines, source, edit.line + 1, edit.col + 1);
-			const to = lspPositionIn(lines, clientLines, source, edit.line + 1, edit.endCol + 1);
-			const editJson = "[" + lspFmtMultiLineTextEdit(from.line, from.character, to.line, to.character, edit.newText) + "]";
-			const detail = sgTypeToString(sym.symbolType) + " (from " + importSpec + ")";
-			const key = resolveKey(modPath, sym.name);
-			cacheResolveEdit(key, editJson);
-			const kindNum = lspCompletionItemKind(sym.symbolKind, false);
-			const sortText = "22";
-			items.push(lspFmtCompletionItem(sym.name, kindNum, detail, sortText, false, "", "", editJson, key));
+			items.push(lspAutoImportItem(currentPath, sym.name, sym.symbolKind, "22", lspModulePathToImportSpec(db, currentPath, modPath), "", sym));
 		}
 	}
 
@@ -379,8 +363,8 @@ export function handleCompletion(id: string, params: string, db: TransAmDb, cach
 	}
 
 	const offersImports = kind == SgCompletionKind.Identifier || kind == SgCompletionKind.TypeAnnotation;
-	const sources = offersImports ? completionSources(db, entryRoots != null ? entryRoots : [], path) : [];
-	if (offersImports) lspEnsureSourceExports(db, sources, path);
+	const sources = offersImports ? lspAutoImportSources(db, completionSources(db, entryRoots != null ? entryRoots : [], path), path) : [];
+	for (const modulePath of sources) dbEnsureModuleExports(db, modulePath);
 
 	const reuseScope = completionCacheServes(cache, pos, kind as int32, prefix) && completionSnapshotCurrent(cache.snapshot, db, path);
 	if (reuseScope && !offersImports && prefix == cache.prefix) return lspResponse(id, joinJsonItems(cache.items));
@@ -390,7 +374,7 @@ export function handleCompletion(id: string, params: string, db: TransAmDb, cach
 		// Type check failed (incomplete code) — still try cross-module/prelude suggestions
 		if (offersImports) {
 			const emptyScope: HashSet<string> = new HashSet<string>();
-			const fallbackItems = lspCrossModuleCandidates(db, prefix, path, program, source, kind, emptyScope, sources);
+			const fallbackItems = lspCrossModuleCandidates(db, prefix, path, program, kind, emptyScope, sources);
 			for (const kwItem of lspKeywordItems(kind, prefix)) {
 				fallbackItems.push(kwItem);
 			}
@@ -467,8 +451,7 @@ export function handleCompletion(id: string, params: string, db: TransAmDb, cach
 		for (let ci = 0; ci < candidates.length; ci = ci + 1) {
 			inScopeSet.add(candidates[ci].name);
 		}
-		const source = dbGetSource(db, path);
-		const autoImportItems = lspCrossModuleCandidates(db, prefix, path, program, source, kind, inScopeSet, sources);
+		const autoImportItems = lspCrossModuleCandidates(db, prefix, path, program, kind, inScopeSet, sources);
 		for (let ai = 0; ai < autoImportItems.length; ai = ai + 1) {
 			cachedItems.push(autoImportItems[ai]);
 		}
@@ -485,17 +468,42 @@ export function handleCompletion(id: string, params: string, db: TransAmDb, cach
 	return lspResponse(id, joinJsonItems(cachedItems));
 }
 
-// completionItem/resolve — attach additionalTextEdits for auto-import items.
-// nvim-cmp strips additionalTextEdits from initial response and requests them here.
-export function handleCompletionResolve(id: string, params: string): string {
-	const edits = lookupResolveEdit(lspGetField(params, "data"));
-	if (edits.length > 0) {
-		let result = params;
-		const closeIdx = result.length - 1;
-		result = result.slice(0, closeIdx) + ",\"additionalTextEdits\":" + edits + "}";
-		return lspResponse(id, result);
+// completionItem/resolve: the documentation of a name in scope; the type and the import edit
+// of an auto-import, computed against the file as it is now.
+export function handleCompletionResolve(id: string, params: string, db: TransAmDb): string {
+	const entry = lookupResolve(lspGetField(params, "data"));
+	if (entry == null) return lspResponse(id, params);
+	let fields = "";
+	if (entry.suggest != null) {
+		const doc = lspCompletionDoc(db, entry.path, entry.suggest);
+		if (doc.length > 0) fields = ",\"documentation\":{\"kind\":\"markdown\",\"value\":" + lspJsonString(doc) + "}";
+	} else {
+		let sym = entry.exportSym;
+		if (entry.exportModule != "") {
+			dbTypeCheck(db, entry.exportModule);
+			const exports = findModuleExports(db.exportRegistry, entry.exportModule);
+			if (exports != null) {
+				for (const exported of exports.symbols) {
+					if (exported.name == entry.name && exported.ext == null) {
+						sym = exported.sym;
+						break;
+					}
+				}
+			}
+		}
+		if (sym != null) fields = ",\"detail\":" + lspJsonString(sgTypeToString(sym.symbolType) + " (from " + entry.importSpec + ")");
+		const program = dbParse(db, entry.path);
+		if (program != null) {
+			const source = dbGetSource(db, entry.path);
+			const lines = LineIndex.build(source);
+			const clientLines = LineIndex.buildLsp(source);
+			const edit = sgComputeImportEdit(program, source, entry.name, entry.importSpec);
+			const from = lspPositionIn(lines, clientLines, source, edit.line + 1, edit.col + 1);
+			const to = lspPositionIn(lines, clientLines, source, edit.line + 1, edit.endCol + 1);
+			fields = fields + ",\"additionalTextEdits\":[" + lspFmtMultiLineTextEdit(from.line, from.character, to.line, to.character, edit.newText) + "]";
+		}
 	}
-	return lspResponse(id, params);
+	return lspResponse(id, params.slice(0, params.length - 1) + fields + "}");
 }
 
 // TypeScript-style sortText: lower number = higher priority
@@ -517,31 +525,22 @@ function lspCommitCharsForKind(kind: SymbolKind): string {
 	};
 }
 
-// Format each candidate as an individual JSON item string for caching.
+function lspCompletionDoc(db: TransAmDb, path: string, item: SgSuggest): string {
+	const modPath = item.modulePath;
+	const declaredIn = modPath != null && modPath != "" && modPath != path ? modPath : path;
+	if (declaredIn != path) lspEnsureFileLoaded(db, declaredIn);
+	const doc = sgExtractDocComment(dbGetSource(db, declaredIn), item.location.line);
+	if (doc == "" && lspHasBuiltinDoc(db, item.sym)) return sgBuiltinDoc(item.name, item.containerName);
+	return doc;
+}
+
+// Format each candidate as an individual JSON item string for caching; its documentation
+// waits for completionItem/resolve.
 function formatCompletionItemsArray(candidates: SgSuggest[], db: TransAmDb, path: string): string[] {
 	const result: string[] = [];
-	// Pre-fetch current file source for doc comment extraction
-	const currentSource = dbGetSource(db, path);
-	for (let i = 0; i < candidates.length; i = i + 1) {
-		const item = candidates[i];
-		const typeStr = sgTypeToString(item.symType);
-		const kindNum = lspCompletionItemKind(item.kind, item.isMutable);
-		const sortText = lspCompletionSortText(item);
-		const commitChars = lspCommitCharsForKind(item.kind);
-		// Extract doc comment from declaration site
-		let doc = "";
-		const modPath = item.modulePath;
-		if (modPath != null && modPath != "" && modPath != path) {
-			lspEnsureFileLoaded(db, modPath);
-			const modSource = dbGetSource(db, modPath);
-			doc = sgExtractDocComment(modSource, item.location.line);
-		} else {
-			doc = sgExtractDocComment(currentSource, item.location.line);
-		}
-		if (doc == "" && lspHasBuiltinDoc(db, item.sym)) {
-			doc = sgBuiltinDoc(item.name, item.containerName);
-		}
-		result.push(lspFmtCompletionItem(item.name, kindNum, typeStr, sortText, false, commitChars, doc, ""));
+	for (const item of candidates) {
+		const data = registerResolve({ path, suggest: item, exportModule: "", exportSym: null, name: item.name, importSpec: "" });
+		result.push(lspFmtCompletionItem(item.name, lspCompletionItemKind(item.kind, item.isMutable), sgTypeToString(item.symType), lspCompletionSortText(item), false, lspCommitCharsForKind(item.kind), "", "", data));
 	}
 	return result;
 }
@@ -1002,22 +1001,60 @@ test "keyword completion: prebuilt empty-prefix includes const" {
 	assert r.indexOf("\"label\":\"const\"", 0) >= 0;
 }
 
-test "completion resolve: same-named exports of two modules keep their own import edit" {
-	const keyA = resolveKey("/m/a.ms", "shared");
-	const keyB = resolveKey("/m/b.ms", "shared");
-	cacheResolveEdit(keyA, "[A]");
-	cacheResolveEdit(keyB, "[B]");
-	const fromA = handleCompletionResolve("1", `{"label":"shared","detail":"same","data":${lspJsonString(keyA)}}`);
-	const fromB = handleCompletionResolve("2", `{"label":"shared","detail":"same","data":${lspJsonString(keyB)}}`);
-	assert fromA.indexOf("\"additionalTextEdits\":[A]", 0) >= 0;
-	assert fromB.indexOf("\"additionalTextEdits\":[B]", 0) >= 0;
-	assert fromA.indexOf("[B]", 0) < 0;
+// completionItem/resolve of the listed item labelled `label` in a completion response.
+function resolveListed(db: TransAmDb, response: string, label: string): string {
+	const at = response.indexOf(`"label":${lspJsonString(label)}`, 0);
+	if (at < 0) return "no item " + label;
+	const data = lspGetField(response.slice(at, response.length), "data");
+	return handleCompletionResolve("9", `{"label":${lspJsonString(label)},"data":${lspJsonString(data)}}`, db);
 }
 
-test "completion resolve: an item without its data key gets no edit" {
-	cacheResolveEdit(resolveKey("/m/c.ms", "lonely"), "[C]");
-	const r = handleCompletionResolve("1", `{"label":"lonely"}`);
-	assert r.indexOf("additionalTextEdits", 0) < 0;
+test "completion resolve: same-named exports of two modules keep their own import edit" {
+	const db = createTransAmDb(100);
+	dbSetFileText(db, "/twin/a.ms", "export function twinShared(): int32 { return 1; }\n");
+	dbSetFileText(db, "/twin/b.ms", "export function twinShared(): string { return \"b\"; }\n");
+	dbSetFileText(db, "/twin/main.ms", "import { } from \"./a\";\nimport { } from \"./b\";\ntwin");
+	recordFixtureImports(db, "/twin/main.ms");
+	const r = handleCompletion("1", cacheProbeParams("file:///twin/main.ms", 2, 4), db, createCompletionCache());
+	const first = r.indexOf("\"label\":\"twinShared\"", 0);
+	const second = r.indexOf("\"label\":\"twinShared\"", first + 1);
+	assert first >= 0 && second > first, r;
+	const dataOf = (at: int32): string => lspGetField(r.slice(at, r.length), "data");
+	const resolved = [dataOf(first), dataOf(second)].map((data: string): string =>
+		handleCompletionResolve("2", `{"label":"twinShared","data":${lspJsonString(data)}}`, db));
+	const fromA = resolved.find((x: string): boolean => x.indexOf("(from ./a)", 0) >= 0);
+	const fromB = resolved.find((x: string): boolean => x.indexOf("(from ./b)", 0) >= 0);
+	assert fromA != null && fromA.indexOf("\"detail\":\"() => int32 (from ./a)\"", 0) >= 0, resolved.join("\n");
+	assert fromB != null && fromB.indexOf("\"detail\":\"() => string (from ./b)\"", 0) >= 0, resolved.join("\n");
+	assert fromA.indexOf("\"start\":{\"line\":0,", 0) >= 0 && fromB.indexOf("\"start\":{\"line\":1,", 0) >= 0, resolved.join("\n");
+}
+
+test "completion resolve: an item without a data key, or one listed before an edit, is returned as sent" {
+	const db = sourcesDb("/resolvestale");
+	const listed = sourcesComplete(db, createCompletionCache(), "/resolvestale");
+	assert resolveListed(db, listed, "alpLib").indexOf("additionalTextEdits", 0) >= 0;
+	assert handleCompletionResolve("1", `{"label":"alpLib"}`, db) == lspResponse("1", `{"label":"alpLib"}`);
+	handleDidChange(`{"textDocument":{"uri":"file:///resolvestale/main.ms","version":2},"contentChanges":[{"text":${lspJsonString(SOURCES_MAIN + "L")}}]}`, db);
+	assert resolveListed(db, listed, "alpLib").indexOf("additionalTextEdits", 0) < 0;
+}
+
+test "completion resolve: a name in scope lists no documentation and resolves its doc comment" {
+	const db = createTransAmDb(100);
+	dbSetFileText(db, "/resolvedoc/main.ms", "/** Counts the docs. */\nconst docCount = 1;\ndocC");
+	const r = handleCompletion("1", cacheProbeParams("file:///resolvedoc/main.ms", 2, 4), db, createCompletionCache());
+	assert r.indexOf("\"label\":\"docCount\"", 0) >= 0 && r.indexOf("documentation", 0) < 0, r;
+	assert resolveListed(db, r, "docCount").indexOf("Counts the docs.", 0) >= 0;
+}
+
+// A completion answer with each item's resolve key blanked: every list registers its own keys,
+// as the replay comparison treats `data` as opaque.
+function withoutResolveKeys(response: string): string {
+	const parts = response.split("\"data\":\"");
+	let out = parts[0];
+	for (let i = 1; i < parts.length; i++) {
+		out += "\"data\":\"\"" + parts[i].slice(parts[i].indexOf("\"", 0) + 1, parts[i].length);
+	}
+	return out;
 }
 
 function cacheProbeParams(uri: string, line: int32, col: int32): string {
@@ -1069,7 +1106,7 @@ test "completion cache: stable prefixes keep case and substring matches" {
 		const cached = handleCompletion("1", cacheProbeParams(uri, 1, 2), db, cache);
 		const direct = handleCompletion("1", cacheProbeParams(uri, 1, 2), db, createCompletionCache());
 		assert direct.indexOf("\"label\":\"Foobar\"", 0) >= 0;
-		assert cached == direct;
+		assert withoutResolveKeys(cached) == withoutResolveKeys(direct);
 	}
 }
 
@@ -1174,13 +1211,13 @@ test "completion cache: a prebuilt list answers the payload an uncached completi
 	assert cache.snapshot != null;
 	_prebuiltCache = new HashMap<string, PrebuiltCompletion>();
 	const uncached = handleCompletion("1", params, db, createCompletionCache());
-	assert viaPrebuilt == uncached;
+	assert withoutResolveKeys(viaPrebuilt) == withoutResolveKeys(uncached);
 	assert viaPrebuilt.indexOf("\"label\":\"pinglobal\"", 0) >= 0;
 	assert viaPrebuilt.indexOf("\"label\":\"pinlocal\"", 0) >= 0;
 	assert viaPrebuilt.indexOf("\"label\":\"pinparam\"", 0) >= 0;
 	const labels = viaPrebuilt.split("\"label\":").length - 1;
 	assert labels > 100;
-	assert viaPrebuilt.split("\"detail\":").length - 1 == labels;
+	assert viaPrebuilt.split("\"data\":").length - 1 == labels - viaPrebuilt.split("\"detail\":\"keyword\"").length + 1;
 }
 
 test "completion cache: a computation cancelled or overtaken by an input change is not stored" {
@@ -1235,8 +1272,8 @@ test "auto-import sources: a module no import reaches stays out whatever earlier
 	const cache = createCompletionCache();
 	const warm = sourcesComplete(db, cache, "/srcpin1");
 	assert warm.indexOf("\"label\":\"alpOutside\"", 0) < 0;
-	assert warm == fresh;
-	assert sourcesComplete(db, cache, "/srcpin1") == fresh;
+	assert withoutResolveKeys(warm) == withoutResolveKeys(fresh);
+	assert withoutResolveKeys(sourcesComplete(db, cache, "/srcpin1")) == withoutResolveKeys(fresh);
 }
 
 test "auto-import sources: opening and closing a root with unchanged text moves the list without a new revision" {
@@ -1255,8 +1292,9 @@ test "auto-import sources: opening and closing a root with unchanged text moves 
 	assert db.revision.value == revision;
 	assert base.indexOf("\"label\":\"alpOutside\"", 0) < 0;
 	assert opened.indexOf("\"label\":\"alpOutside\"", 0) >= 0;
-	assert opened.indexOf("additionalTextEdits", 0) >= 0 && opened.indexOf("./outside", 0) >= 0;
-	assert closed == base;
+	assert opened.indexOf("\"labelDetails\":{\"description\":\"./outside\"}", 0) >= 0;
+	assert resolveListed(db, opened, "alpOutside").indexOf("additionalTextEdits", 0) >= 0;
+	assert withoutResolveKeys(closed) == withoutResolveKeys(base);
 	assert sameCandidate && cache.scopeCandidates[0] == scopeCandidate;
 }
 
@@ -1267,12 +1305,14 @@ test "auto-import sources: an inferred return type reads the same before and aft
 	assert dbTypeCheck(db, "/srcpin3/lib.ms") != null;
 	const warm = sourcesComplete(db, createCompletionCache(), "/srcpin3");
 	assert fresh.indexOf("\"label\":\"alpInfer\"", 0) >= 0;
-	assert warm == fresh;
+	assert withoutResolveKeys(warm) == withoutResolveKeys(fresh);
 }
 
-test "auto-import sources: an inferred return type carries its checked type" {
-	const fresh = sourcesComplete(sourcesDb("/srcpin4"), createCompletionCache(), "/srcpin4");
-	assert fresh.indexOf("\"label\":\"alpInfer\",\"kind\":3,\"detail\":\"() => int32 (from ./lib)\"", 0) >= 0;
+test "auto-import sources: an inferred return type resolves to its checked type" {
+	const db = sourcesDb("/srcpin4");
+	const fresh = sourcesComplete(db, createCompletionCache(), "/srcpin4");
+	assert fresh.indexOf("\"label\":\"alpInfer\",\"labelDetails\":{\"description\":\"./lib\"},\"kind\":3,\"data\":", 0) >= 0, fresh;
+	assert resolveListed(db, fresh, "alpInfer").indexOf("\"detail\":\"() => int32 (from ./lib)\"", 0) >= 0;
 }
 
 test "auto-import sources: a re-export under an alias and a reachable unopened module both stay offered" {
@@ -1282,7 +1322,7 @@ test "auto-import sources: a re-export under an alias and a reachable unopened m
 	recordFixtureImports(db, "/srcpin5/main.ms");
 	const r = handleCompletion("1", cacheProbeParams("file:///srcpin5/main.ms", 3, 3), db, createCompletionCache());
 	assert r.indexOf("\"label\":\"alpAlias\"", 0) >= 0;
-	assert r.indexOf("(from ./barrel)", 0) >= 0;
+	assert r.indexOf("\"description\":\"./barrel\"", 0) >= 0;
 	assert r.indexOf("\"label\":\"alpLib\"", 0) >= 0;
 	assert r.indexOf("\"label\":\"alpOutside\"", 0) < 0;
 }
@@ -1294,7 +1334,7 @@ test "auto-import sources: a std module a file imports explicitly stays offered"
 	recordFixtureImports(db, "/srcpin6/main.ms");
 	const r = handleCompletion("1", cacheProbeParams("file:///srcpin6/main.ms", 2, 7), db, createCompletionCache());
 	assert r.indexOf("\"label\":\"writeFile\"", 0) >= 0;
-	assert r.indexOf("(from std/fs)", 0) >= 0;
+	assert r.indexOf("\"description\":\"std/fs\"", 0) >= 0;
 }
 
 test "auto-import sources: the configured entry roots the sources of a file the entry does not import" {
@@ -1305,18 +1345,21 @@ test "auto-import sources: the configured entry roots the sources of a file the 
 	const inferred = handleCompletion("1", params, db, createCompletionCache());
 	const configured = handleCompletion("1", params, db, createCompletionCache(), ["/srcpin7/app.ms"]);
 	assert inferred.indexOf("\"label\":\"alpUse\"", 0) < 0;
-	assert configured.indexOf("\"label\":\"alpUse\"", 0) >= 0 && configured.indexOf("(from ./use)", 0) >= 0;
+	assert configured.indexOf("\"label\":\"alpUse\"", 0) >= 0 && configured.indexOf("\"description\":\"./use\"", 0) >= 0;
 	assert configured.indexOf("\"label\":\"alpLib\"", 0) >= 0;
 	assert configured.indexOf("\"label\":\"alpOutside\"", 0) < 0;
 }
 
-test "auto-import sources: a module the shared prelude holds is no source, a std module outside it is" {
+test "auto-import sources: a module the prelude or a project global import brings is no source, a std module outside them is" {
 	const db = createTransAmDb(100);
 	dbSetStdPath(db, resolveRuntimeDir() + "/std");
+	dbSetFileText(db, "/srcpin8/implicit.ms", "export const implicitOne = 1;\n");
+	dbSetFileText(db, "/srcpin8/lib/explicit.ms", "export const explicitOne = 1;\n");
+	assert dbSetGlobalImports(db, ["/srcpin8/implicit.ms"]).length == 0;
 	dbEnsurePrelude(db);
-	assert lspIsPreludeModule(db, dbResolveImport(db, "/srcpin8/main.ms", "std/core/string"));
-	assert lspIsPreludeModule(db, dbResolveImport(db, "/srcpin8/main.ms", "std/core/system"));
-	assert !lspIsPreludeModule(db, dbResolveImport(db, "/srcpin8/main.ms", "std/fs"));
+	const fs = dbResolveImport(db, "/srcpin8/main.ms", "std/fs");
+	const candidates = [dbResolveImport(db, "/srcpin8/main.ms", "std/core/string"), dbResolveImport(db, "/srcpin8/lib/explicit.ms", "std/core/system"), fs, "/srcpin8/implicit.ms", "/srcpin8/lib/explicit.ms", "/srcpin8/main.ms"];
+	assert lspAutoImportSources(db, candidates, "/srcpin8/main.ms").join(",") == fs + ",/srcpin8/lib/explicit.ms";
 }
 
 function literalCompletionAt(tail: string): string {
