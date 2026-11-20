@@ -1259,8 +1259,11 @@ function readOnlyObjectFits(source: Type, target: Type): boolean {
 
 function readOnlyInstanceFits(source: Type, target: Type): boolean {
 	if (source.kind != TypeKind.GenericInstance && target.kind != TypeKind.GenericInstance) return false;
-	if (source.kind == target.kind && sameGenericBase(source, target)) return false;
-	if (isReadonlyView(createReadonlyView(target)) || isAwaitable(source) != isAwaitable(target)) return false;
+	if (classBodyOf(source) != null || classBodyOf(target) != null) {
+		if (source.kind == target.kind && sameGenericBase(source, target)) return false;
+		if (isReadonlyView(createReadonlyView(target))) return false;
+	}
+	if (isAwaitable(source) != isAwaitable(target)) return false;
 	if (classOutsideLineage(source, target) || missingRoutine(source, target) != "") return false;
 	const from = structBodyOf(source);
 	const to = structBodyOf(target);
