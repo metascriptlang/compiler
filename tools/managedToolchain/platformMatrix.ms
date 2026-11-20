@@ -55,6 +55,7 @@ const CONSUMERS: Consumer[] = [
 	{ name: "crypto", source: "crypto.ms", flags: "", kind: "exe", expect: CRYPTO, code: 0, report: "" },
 	{ name: "cCompanion", source: "cCompanion.ms", flags: "", kind: "exe", expect: "matrix-c 1428", code: 0, report: "" },
 	{ name: "cppCompanion", source: "cppCompanion.ms", flags: "", kind: "exe", expect: "matrix-cpp 48", code: 0, report: "" },
+	{ name: "cppGnuName", source: "cppCompanion.ms", flags: "--passL=-lstdc++", kind: "exe", expect: "matrix-cpp 48", code: 0, report: "" },
 	{ name: "objcCompanion", source: "objcCompanion.ms", flags: "", kind: "exe", expect: "matrix-objc 8", code: 0, report: "" },
 	{ name: "objcRelease", source: "objcCompanion.ms", flags: "--release", kind: "exe", expect: "matrix-objc 8", code: 0, report: "" },
 	{ name: "sharedLibrary", source: "sharedLibrary.ms", flags: "--app=lib", kind: "lib", expect: "matrix-lib 42", code: 0, report: "" },
@@ -353,6 +354,10 @@ function buildCell(out: string, results: string, cells: string, host: string, ho
 	}
 	if (consumer.source == "objcCompanion.ms" && !hostTarget.startsWith("macos")) {
 		note(results, [consumer.name, target.name, compiler, "build", host, "n/a", "0", "", "Foundation comes from the Xcode SDK of a Mac; the pinned macOS headers hold libc alone, as zig's do"]);
+		return;
+	}
+	if (consumer.name == "cppGnuName" && target.os == "wasm") {
+		note(results, [consumer.name, target.name, compiler, "build", host, "n/a", "0", "", "wasm32-wasi has no C++ runtime; cppCompanion is its row"]);
 		return;
 	}
 	if (consumer.name == "stackSmash" && target.os == "windows" && compiler == "bundle") {
