@@ -409,7 +409,7 @@ export function isModuleGlobalVar(sym: Readonly<Symbol | null>): boolean {
 	// (2) importSymFromRegistry for imported Variable syms (exports can only be
 	// module-level). Distinguishes module-level globals from locals — both have
 	// modulePath set (defineOrError stamps it), only globals carry this flag.
-	if (!hasFlag(sym, SymbolFlag.Global)) return false;
+	if (!hasFlag(sym, SymbolFlag.Global) || hasFlag(sym, SymbolFlag.ImportC)) return false;
 	if (sym.modulePath == null || sym.modulePath == "") return false;
 	return true;
 }

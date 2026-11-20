@@ -5449,6 +5449,14 @@ extern class console {
 }
 ```
 
+A module-level `extern let` or `extern var` is module state with static storage, as a module
+`let` is: its address may be returned or kept in a module slot (corpus
+`externLetAddressOutlivesTheCall`), and a task that reaches it through a function it calls is
+refused (`… which uses module-level 'guardCounter'`, guard
+`externVariableReachedFromTaskRefused`; Linux, macOS, 2026-11-20). A C variable each thread keeps
+for itself is declared `@threadLocal extern let` ([A thread-local module let](#a-thread-local-module-let)).
+`extern const` is not covered: taking its address is still refused as a stack escape.
+
 The `from` string is formatted once, at the declaration, on every backend: `$1` becomes the
 declared name and `$$` a literal `$`; any other `$` sequence is refused there. So
 `extern function abs(x: int32): int32 from "$1"` names C's `abs` and `from "to$1"` on a function
