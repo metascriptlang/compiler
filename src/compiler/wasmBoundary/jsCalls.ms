@@ -20,7 +20,7 @@ import { parseSource } from "../../parser/statements/validation";
 import "../../parser/statements/core";
 import { DefineTable } from "../defines";
 import { BoundaryKind } from "./boundaryKinds";
-import { BoundaryCallback, BoundaryRefusal, jsCallShape } from "./manifest";
+import { BoundaryCallback, BoundaryRefusal, JsObjectOf, jsCallShape } from "./manifest";
 import { JS_OBJECT_CLASS, jsCallName } from "./wasmSide";
 
 export interface JsCall {
@@ -115,20 +115,17 @@ export interface JsObjectClass {
 	sym: Symbol;
 }
 
-export interface JsCallPlan {
-	calls: JsCall[];
-	objects: JsObjectClass[];
-	errors: BoundaryRefusal[];
+export interface JsObjectFinder {
+	classOf: JsObjectOf;
+	found: JsObjectClass[];
 }
 
-export function planJsCalls(
-	reached: JsOnlyDecl[],
-	entryPath: string,
+export function jsObjectFinder(
 	wasmNamesOf: (modulePath: string) => Result<string[], string>,
-	jsOnlyOf: (decl: Node) => JsOnlyDecl | null = (decl: Node): JsOnlyDecl | null => null,
-): JsCallPlan {
-	const plan: JsCallPlan = { calls: [], objects: [], errors: [] };
-	const jsObjectOf = (t: Type): string | null => {
+	jsOnlyOf: (decl: Node) => JsOnlyDecl | null,
+): JsObjectFinder {
+	const found: JsObjectClass[] = [];
+	const classOf = (t: Type): string | null => {
 		const sym = t.sym;
 		if (sym == null || sym!.symbolKind != SymbolKind.Class) return null;
 		const decl = sym!.declNode;
@@ -137,11 +134,26 @@ export function planJsCalls(
 		if (only == null) return null;
 		const inWasm = wasmNamesOf(only!.modulePath);
 		if (!inWasm.ok || inWasm.value.includes(sym!.name)) return null;
-		if (!plan.objects.some((o) => o.sym == sym!)) {
-			plan.objects.push({ modulePath: only!.modulePath, name: sym!.name, exported: only!.exported, sym: sym! });
+		if (!found.some((o) => o.sym == sym!)) {
+			found.push({ modulePath: only!.modulePath, name: sym!.name, exported: only!.exported, sym: sym! });
 		}
 		return sym!.name;
 	};
+	return { classOf, found };
+}
+
+export interface JsCallPlan {
+	calls: JsCall[];
+	errors: BoundaryRefusal[];
+}
+
+export function planJsCalls(
+	reached: JsOnlyDecl[],
+	entryPath: string,
+	wasmNamesOf: (modulePath: string) => Result<string[], string>,
+	jsObjectOf: JsObjectOf | null = null,
+): JsCallPlan {
+	const plan: JsCallPlan = { calls: [], errors: [] };
 	for (const r of reached) {
 		const at = r.decl.location;
 		const refuse = (code: string, message: string): void => {

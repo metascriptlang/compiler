@@ -20,6 +20,7 @@ import {
 	leafLiteral,
 	waitKeyOf,
 	holdsJsObject,
+	crossesJsObject,
 	structResultInSlots,
 	writesBack,
 } from "./manifest";
@@ -250,7 +251,7 @@ function jsObjectLines(): string[] {
 		"	msbObjLive.delete(o.id);",
 		"	msb_obj_free(o.id);",
 		"}",
-		`function msbObjOf(id: int32): ${JS_OBJECT_CLASS} {`,
+		`export function msbObjOf(id: int32): ${JS_OBJECT_CLASS} {`,
 		"	const live = msbObjLive.get(id);",
 		"	if (live != null) return live.value();",
 		`	const o = new ${JS_OBJECT_CLASS}();`,
@@ -495,6 +496,8 @@ function stringHelperLines(): string[] {
 	];
 }
 
+const OBJECT_RESULT = "msb_rs_i";
+
 function takenBody(f: BoundaryFunction, call: string, take: string): string[] {
 	const lines = [`const r = ${call};`];
 	if (f.resultNullable) {
@@ -659,6 +662,11 @@ function wrapperLines(
 				const view = `(${p.name}Ptr as uint64 as Ptr<${element}>)`;
 				argList.push(`${view}[0..${p.name}Len]`);
 			}
+			BoundaryKind.Object => {
+				if (p.nullable) sigs.push(`${some}: int32`);
+				sigs.push(`${p.name}: int32`);
+				argList.push(present(`msbObjOf(${p.name})`));
+			}
 			_ => {
 				const alias = enumAliasOf(prefix, p.enumOf);
 				pass(wireArgsIn(sigs, p.name, p.kind, p.nullable, alias, unset));
@@ -715,6 +723,10 @@ function wrapperLines(
 			const take = "msb_rs_s(msbStrPtr(r), r.asBytes().length);";
 			guardedExport(f, sig, keeps, "void", takenBody(f, call, take), "", cells, backs)
 		},
+		BoundaryKind.Object => {
+			const take = `${OBJECT_RESULT}(r.id);`;
+			guardedExport(f, sig, keeps, "void", takenBody(f, call, take), "", cells, backs)
+		},
 		_ => {
 			const type = f.result == BoundaryKind.Void ? "void" : msTypeOf(f.result);
 			const zero = f.result == BoundaryKind.Void ? "" : zeroOf(f.result);
@@ -754,6 +766,8 @@ function settledTypeOf(f: BoundaryFunction, prefix: string, modules: string[]): 
 		? `Handle<${handleAliasOf(modules, f, f.resultHandle!)}>`
 		: f.result == BoundaryKind.Typed
 		? f.resultClass
+		: f.result == BoundaryKind.Object
+		? JS_OBJECT_CLASS
 		: valueTypeOf(f.result);
 	return f.resultNullable ? `${t} | null` : t;
 }
@@ -884,6 +898,8 @@ interface EntryUsage {
 	types: string[];
 	viewElements: BoundaryKind[];
 	awaits: boolean;
+	objects: boolean;
+	entryObjects: boolean;
 }
 
 function addHandle(
@@ -929,6 +945,8 @@ function usageOf(fns: BoundaryFunction[], calls: BoundaryCallback[]): EntryUsage
 		types: [],
 		viewElements: [],
 		awaits: false,
+		objects: calls.some(holdsJsObject) || fns.some(crossesJsObject),
+		entryObjects: fns.some(crossesJsObject),
 	};
 	let hasVecResult = false;
 	const addResultImport = (name: string): void => {
@@ -943,7 +961,9 @@ function usageOf(fns: BoundaryFunction[], calls: BoundaryCallback[]): EntryUsage
 			const heap = scalarFacts(field, "wasm heap view").heap;
 			if (!usage.fieldHeaps.includes(heap)) usage.fieldHeaps.push(heap);
 		}
-		if (f.result == BoundaryKind.String) {
+		if (f.result == BoundaryKind.Object) {
+			addResultImport(OBJECT_RESULT);
+		} else if (f.result == BoundaryKind.String) {
 			usage.hasString = true;
 			addResultImport("msb_rs_s");
 		} else if (
@@ -1117,10 +1137,14 @@ function crossingSignatures(usage: EntryUsage): string[] {
 	return signatures;
 }
 
-function jsCallsLines(calls: BoundaryCallback[]): string[] {
+function hasGlueModule(usage: EntryUsage): boolean {
+	return usage.calls.length > 0 || usage.objects;
+}
+
+function jsCallsLines(calls: BoundaryCallback[], objects: boolean): string[] {
 	const lines = [...unsignedWireLines(), ...stringHelperLines(), ...failureLines()];
 	if (returnsNullable(calls)) for (const l of RESULT_SOME_LINES) lines.push(l);
-	if (calls.some(holdsJsObject)) for (const l of jsObjectLines()) lines.push(l);
+	if (objects) for (const l of jsObjectLines()) lines.push(l);
 	for (const l of waitLines(calls)) lines.push(l);
 	const declared: string[] = [];
 	for (const cb of calls) {
@@ -1148,7 +1172,7 @@ function jsLibraryOf(usage: EntryUsage): string {
 		const free = wireNames(0, "i");
 		entries.push(guardedImportJs("msb_cb_free", free, `${REGISTRY}.pop(${free[0]})`));
 	}
-	if (usage.calls.some(holdsJsObject)) {
+	if (usage.objects) {
 		const free = wireNames(0, "i");
 		entries.push(guardedImportJs("msb_obj_free", free, `${REGISTRY}.drop(${free[0]})`));
 	}
@@ -1190,9 +1214,17 @@ function entryLines(
 		lines.push("export function msb_ret_some(): int32 { return msbRetSome; }");
 	}
 	for (const l of escapeLines()) lines.push(l);
+	const glued: string[] = [];
 	if (usage.callbacks.length > 0) {
-		if (usage.calls.length > 0) lines.push(`import { msbCheck } from "${callsModule}";`);
+		if (hasGlueModule(usage)) glued.push("msbCheck");
 		else for (const l of failureLines()) lines.push(l);
+	}
+	if (usage.entryObjects) {
+		glued.push(JS_OBJECT_CLASS);
+		glued.push("msbObjOf");
+	}
+	if (glued.length > 0) {
+		lines.push(`import { ${glued.join(", ")} } from "${callsModule}";`);
 	}
 	if (usage.vecElements.length > 0) lines.push(ADOPT_VEC_MACRO);
 	for (const k of usage.vecElements) {
@@ -1286,7 +1318,9 @@ export function wasmEntrySource(
 	const usage = usageOf(fns, calls);
 	return {
 		source: entryLines(fns, usage, importPathOf, callsModule).join("\n") + "\n",
-		jsCalls: calls.length == 0 ? "" : jsCallsLines(calls).join("\n") + "\n",
+		jsCalls: hasGlueModule(usage)
+			? jsCallsLines(calls, usage.objects).join("\n") + "\n"
+			: "",
 		exportedFunctions: exportedSymbolsOf(fns, usage),
 		jsLibrary: jsLibraryOf(usage),
 		runtimeMethods: runtimeMethodsOf(usage),

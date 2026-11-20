@@ -18,6 +18,7 @@ export enum BoundaryKind {
 	Span,
 	Handle,
 	Typed,
+	Object,
 }
 
 export function unwiredKind(kind: BoundaryKind, what: string): never {
@@ -163,7 +164,8 @@ export function scalarFacts(kind: BoundaryKind, what: string): ScalarFacts {
 			| BoundaryKind.Vec
 			| BoundaryKind.Span
 			| BoundaryKind.Handle
-			| BoundaryKind.Typed => { unwiredKind(kind, what); },
+			| BoundaryKind.Typed
+			| BoundaryKind.Object => { unwiredKind(kind, what); },
 	};
 }
 
@@ -172,6 +174,7 @@ export function signatureLetter(kind: BoundaryKind): string {
 		BoundaryKind.Void => "v",
 		BoundaryKind.String => "s",
 		BoundaryKind.Span => "p",
+		BoundaryKind.Object => "i",
 		_ => scalarFacts(kind, "callback signature letter").letter,
 	};
 }

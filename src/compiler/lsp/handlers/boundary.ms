@@ -68,6 +68,7 @@ function crossing(
 		BoundaryKind.Handle => resultSide
 			? "an owner handle to release"
 			: "lent by its handle for the call",
+		BoundaryKind.Object => "the JS object itself, held by the wasm side",
 	};
 }
 
@@ -138,6 +139,7 @@ function costRank(p: BoundaryParam): int32 {
 		BoundaryKind.String => 2,
 		BoundaryKind.Callback => 1,
 		BoundaryKind.Handle => 1,
+		BoundaryKind.Object => 1,
 		BoundaryKind.Bool
 			| BoundaryKind.I8
 			| BoundaryKind.I16
@@ -162,6 +164,7 @@ function costLabel(p: BoundaryParam): string {
 		BoundaryKind.String => "encode string",
 		BoundaryKind.Callback => "borrow callback",
 		BoundaryKind.Handle => "lend handle",
+		BoundaryKind.Object => "hold JS object",
 		BoundaryKind.Bool
 			| BoundaryKind.I8
 			| BoundaryKind.I16

@@ -24,6 +24,7 @@ import {
 	writesBack,
 	waitKeyOf,
 	holdsJsObject,
+	crossesJsObject,
 } from "./manifest";
 
 export interface JsModuleBindings {
@@ -63,7 +64,8 @@ function wireToJsValue(kind: BoundaryKind, expr: string): string {
 			| BoundaryKind.Vec
 			| BoundaryKind.Span
 			| BoundaryKind.Handle
-			| BoundaryKind.Typed => {
+			| BoundaryKind.Typed
+			| BoundaryKind.Object => {
 				unwiredKind(kind, "scalar conversion from the wasm side");
 			},
 	};
@@ -89,7 +91,8 @@ function jsValueToWire(kind: BoundaryKind, expr: string): string {
 			| BoundaryKind.Vec
 			| BoundaryKind.Span
 			| BoundaryKind.Handle
-			| BoundaryKind.Typed => {
+			| BoundaryKind.Typed
+			| BoundaryKind.Object => {
 				unwiredKind(kind, "scalar conversion to the wasm side");
 			},
 	};
@@ -204,6 +207,9 @@ function paramChecks(f: BoundaryFunction): string[] {
 			BoundaryKind.Handle => {
 				const type = quoted(`Handle<${p.handle!}>`);
 				out.push(`__msbType(${x}, "object", ${type}, ${at(label)});`);
+			}
+			BoundaryKind.Object => {
+				out.push(`__msbObj(${x}, ${quoted(p.object!)}, ${at(label)});`);
 			}
 			_ => {
 				const e = ranged ? p.enumOf : null;
@@ -426,6 +432,7 @@ function forwardsUnchanged(
 }
 
 function takerOf(f: BoundaryFunction): string {
+	if (f.result == BoundaryKind.Object) return "(x) => { r = __msb.obj(x); }";
 	if (f.result == BoundaryKind.String) {
 		return "(p, n) => { r = __msbDec(p >>> 0, n); }";
 	}
@@ -639,6 +646,7 @@ function wrapperLines(
 	};
 	const cellTakers: string[] = [];
 	const writes: string[] = [];
+	const holds: string[] = [];
 	const aliased = aliasGuard(f);
 	if (aliased != null) lines.push(`\t${aliased}`);
 	for (let i = 0; i < f.params.length; i += 1) {
@@ -725,6 +733,11 @@ function wrapperLines(
 				}
 				argList.push(`p${i}`);
 			}
+			BoundaryKind.Object => {
+				const id = own == "" ? `__msb.hold(${x})` : `${own} ? 0 : __msb.hold(${x})`;
+				holds.push(`const o${i} = ${id}; `);
+				argList.push(`o${i}`);
+			}
 			_ => {
 				argList.push(scalarArg(p.kind, x, own));
 			}
@@ -758,7 +771,7 @@ function wrapperLines(
 	const wasmArgs = slots ? ["rp", ...argList] : argList;
 	const call = `__msbMod._${f.exportSymbol}(${wasmArgs.join(", ")})`;
 	const guardedCall = (target: string): string => {
-		return `try { ${target}${call}; } catch (e) { throw __msb.die(e); }`;
+		return `${holds.join("")}try { ${target}${call}; } catch (e) { throw __msb.die(e); }`;
 	};
 	const takers: string[] = [];
 	const body: string[] = match (f.result) {
@@ -766,7 +779,8 @@ function wrapperLines(
 		BoundaryKind.String
 			| BoundaryKind.Struct
 			| BoundaryKind.Vec
-			| BoundaryKind.Typed => {
+			| BoundaryKind.Typed
+			| BoundaryKind.Object => {
 			lines.push(f.resultNullable ? "	let r = null;" : "	let r;");
 			if (!slots) takers.push(takerOf(f));
 			const flagged = slots && f.resultNullable;
@@ -999,7 +1013,7 @@ export function jsBindings(
 		aliasing,
 		pushed,
 		calls.some((c) => c.callback.resultAwaited == true),
-		calls.some((c) => holdsJsObject(c.callback)),
+		calls.some((c) => holdsJsObject(c.callback)) || m.functions.some(crossesJsObject),
 	);
 	const members = proxies.map((key) => proxyClassLines(key, m.functions, bundleNameOf));
 	return { prelude: prelude + members.map((l) => l.join("\n") + "\n").join(""), modules };

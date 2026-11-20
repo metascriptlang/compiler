@@ -94,6 +94,14 @@ export function holdsJsObject(cb: BoundaryCallback): boolean {
 	return cb.resultObject != null || (cb.objects != null && cb.objects!.some((o) => o != null));
 }
 
+export function crossesJsObject(f: BoundaryFunction): boolean {
+	if (f.result == BoundaryKind.Object) return true;
+	return f.params.some((p) => {
+		return p.kind == BoundaryKind.Object
+			|| (p.callback != null && holdsJsObject(p.callback!));
+	});
+}
+
 export function waitKeyOf(cb: BoundaryCallback): string {
 	const kind = cb.resultObject != null ? "Obj" : BoundaryKind[cb.result];
 	return kind + (cb.resultNullable == true ? "N" : "");
@@ -111,6 +119,7 @@ export interface BoundaryParam {
 	enumOf: BoundaryEnum | null;
 	keptLabel: string | null;
 	structName: string | null;
+	object: string | null;
 }
 
 export enum MemberAccess {
@@ -172,7 +181,10 @@ interface Collector {
 	at: SourceLocation;
 	exports: ExportedSymInfo[];
 	handles: Symbol[];
+	jsObjectOf: JsObjectOf | null;
 }
+
+export type JsObjectOf = (t: Type) => string | null;
 
 export function writesBack(p: BoundaryParam): boolean {
 	return p.mode == BoundaryMode.Ref || p.mode == BoundaryMode.Out;
@@ -424,6 +436,21 @@ function enumOf(c: Collector, what: string, t: Type): BoundaryEnum | null {
 	return { name, low: bounds[0], high: bounds[1] };
 }
 
+interface HeldObject {
+	name: string;
+	nullable: boolean;
+}
+
+function heldObjectOf(c: Collector, declared: Type): HeldObject | null {
+	if (c.jsObjectOf == null) return null;
+	const nullRef = declared.kind == TypeKind.Union
+		? unwrapRefNullUnion(declared)
+		: null;
+	const name = c.jsObjectOf!(classTargetOf(nullRef ?? payloadOf(declared)));
+	if (name == null) return null;
+	return { name: name!, nullable: nullRef != null || isMaybeType(declared) };
+}
+
 function callbackValueKind(pt: Type): BoundaryKind | null {
 	if (isMaybeType(pt)) return null;
 	return pt.kind == TypeKind.String ? BoundaryKind.String : scalarKind(pt);
@@ -440,7 +467,6 @@ function callbackOf(
 	t: Type,
 	role: string = "a callback crossing the boundary",
 	awaitable: boolean = false,
-	jsObjectOf: ((t: Type) => string | null) | null = null,
 ): BoundaryCallback | null {
 	let ok = true;
 	const params: BoundaryKind[] = [];
@@ -449,9 +475,9 @@ function callbackOf(
 	const modes: BoundaryMode[] = [];
 	const enums: (BoundaryEnum | null)[] = [];
 	const objects: (string | null)[] = [];
-	const objectAt = (t: Type): string | null => jsObjectOf == null ? null : jsObjectOf!(classTargetOf(t));
+	const objectAt = (t: Type): string | null => c.jsObjectOf == null ? null : c.jsObjectOf!(classTargetOf(t));
 	const nullRefOf = (t: Type): Type | null => t.kind == TypeKind.Union ? unwrapRefNullUnion(t) : null;
-	const orObject = jsObjectOf == null ? "" : ", or an extern class declared for JS only";
+	const orObject = c.jsObjectOf == null ? "" : ", or an extern class declared for JS only";
 	for (let i = 0; i < t.typeChildren.length; i += 1) {
 		const declared = peeled(t.typeChildren[i]);
 		if (isModeWrapper(declared)) {
@@ -667,7 +693,10 @@ function structLeaves(
 		} else if (!nullable && isStructType(ft) && !isMaybeType(ft)) {
 			ok = structLeaves(c, fieldWhat, ft, fieldPath, out) && ok;
 		} else {
-			const why = structFieldWhy(ft, nullable);
+			const why = heldObjectOf(c, declared) != null
+				? "and a struct crosses the boundary as a copy of its values, which a "
+					+ "JS object is not: pass it as a separate parameter"
+				: structFieldWhy(ft, nullable);
 			refuse(c, "struct-field", fieldWhat, declared, why);
 			ok = false;
 		}
@@ -935,6 +964,7 @@ function plainParam(
 		enumOf: null,
 		keptLabel: null,
 		structName: null,
+		object: null,
 	};
 }
 
@@ -960,6 +990,10 @@ function modeWhy(mode: string, kind: BoundaryKind): string | null {
 			? null
 			: "and a Vec crosses the boundary only as a copy for the call: take a "
 				+ "Span to write its elements in place, or return the new Vec",
+		BoundaryKind.Object => mode == "sink"
+			? null
+			: "and a JS object crosses as itself, so the callee cannot put another "
+				+ `one in the caller's variable: ${drop} and return the object`,
 		_ => null,
 	};
 }
@@ -1008,6 +1042,17 @@ function paramOf(
 	const nullable = isMaybeType(declared);
 	const t = payloadOf(declared);
 	const what = `parameter '${name}'`;
+	const held = heldObjectOf(c, declared);
+	if (held != null) {
+		const param = plainParam(
+			name,
+			BoundaryKind.Object,
+			held.nullable,
+			BoundaryMode.Copied,
+		);
+		param.object = held.name;
+		return param;
+	}
 	const scalar = scalarKind(t);
 	if (scalar != null) {
 		return plainParam(name, scalar, nullable, BoundaryMode.Copied);
@@ -1117,6 +1162,12 @@ function resultOf(
 	const declared = peeled(type!);
 	const nullable = isMaybeType(declared);
 	const t = payloadOf(declared);
+	const held = heldObjectOf(c, declared);
+	if (held != null) {
+		const shape = plainShape(BoundaryKind.Object, held.nullable);
+		shape.className = held.name;
+		return shape;
+	}
 	const scalar = scalarKind(t);
 	if (scalar != null) return plainShape(scalar, nullable);
 	if (t.kind == TypeKind.String) {
@@ -1525,6 +1576,7 @@ export function manifestFor(
 	entryPath: string,
 	exports: ExportedSymInfo[],
 	placed: string[],
+	jsObjectOf: JsObjectOf | null = null,
 ): Manifest {
 	const key = moduleKeyOf(modulePath, entryPath);
 	const at = makeLoc(0, 0);
@@ -1536,6 +1588,7 @@ export function manifestFor(
 		at,
 		exports,
 		handles: [],
+		jsObjectOf,
 	};
 	const functions: BoundaryFunction[] = [];
 	const locs: SourceLocation[] = [];
@@ -1670,6 +1723,7 @@ export function memberFunctions(
 	exports: ExportedSymInfo[],
 	className: string,
 	uses: MemberUse[],
+	jsObjectOf: JsObjectOf | null = null,
 ): Manifest {
 	const key = moduleKeyOf(modulePath, entryPath);
 	const c: Collector = {
@@ -1680,6 +1734,7 @@ export function memberFunctions(
 		at: makeLoc(0, 0),
 		exports,
 		handles: [],
+		jsObjectOf,
 	};
 	const functions: BoundaryFunction[] = [];
 	for (const use of uses) {
@@ -1718,6 +1773,7 @@ export function initFunctions(
 	modulePath: string,
 	entryPath: string,
 	copies: InitCopy[],
+	jsObjectOf: JsObjectOf | null = null,
 ): Manifest {
 	const key = moduleKeyOf(modulePath, entryPath);
 	const c: Collector = {
@@ -1728,6 +1784,7 @@ export function initFunctions(
 		at: makeLoc(0, 0),
 		exports: [],
 		handles: [],
+		jsObjectOf,
 	};
 	const what = "its value, which JS-side code reads while wasm-placed code "
 		+ "reads it too, so its initializer runs once in wasm and JS gets a copy,";
@@ -1766,7 +1823,7 @@ export function jsCallShape(
 	entryPath: string,
 	sym: Symbol,
 	at: SourceLocation,
-	jsObjectOf: ((t: Type) => string | null) | null = null,
+	jsObjectOf: JsObjectOf | null = null,
 ): JsCallShape {
 	const c: Collector = {
 		errors: [],
@@ -1776,6 +1833,7 @@ export function jsCallShape(
 		at,
 		exports: [],
 		handles: [],
+		jsObjectOf,
 	};
 	const t = sym.symbolType;
 	if (t == null || t!.kind != TypeKind.Function || hasGenericParams(t!) || sym.overloads.length > 0) {
@@ -1808,7 +1866,6 @@ export function jsCallShape(
 		t!,
 		"a JS function called from wasm",
 		true,
-		jsObjectOf,
 	);
 	return { callback, errors: c.errors };
 }
