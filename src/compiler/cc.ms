@@ -1722,7 +1722,10 @@ test "written C++ library requests select runtime without guessing from archive 
 	assert !resolveCppLibraries(["-l"], "windows");
 	const canonical = ["-lC++", "-l", "SUPC++", "-lM"];
 	assert resolveCppLibraries(canonical, "windows");
-	assert canonical.join("|") == "-lc++|-l|supc++|-lM";
+	assert canonical.join("|") == "-lc++|-l|c++abi|-lM";
+	const gnuNames = ["-lstdc++", "-l", "supc++", "-lc++abi"];
+	assert resolveCppLibraries(gnuNames, "linux");
+	assert gnuNames.join("|") == "-lc++|-l|c++abi|-lc++abi";
 }
 
 test "forwarded linker tokens are not direct C++ runtime requests" {
@@ -1748,9 +1751,10 @@ function resolveCppLibraries(args: string[], targetOs: string): boolean {
 		} else if (args[i].startsWith("-l")) {
 			name = args[i].slice(2);
 		}
-		const canonical = foldCase ? name.toLowerCase() : name;
-		if (canonical == "c++" || canonical == "stdc++" || canonical == "c++abi" || canonical == "supc++") {
-			if (name != canonical) args[i] = separate ? canonical : "-l" + canonical;
+		const written = foldCase ? name.toLowerCase() : name;
+		const library = written == "stdc++" ? "c++" : written == "supc++" ? "c++abi" : written;
+		if (library == "c++" || library == "c++abi") {
+			if (name != library) args[i] = separate ? library : "-l" + library;
 			requested = true;
 		}
 	}
