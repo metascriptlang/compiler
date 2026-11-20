@@ -2291,6 +2291,35 @@ function literalFields(ctx: CheckerContext, d: ObjectLiteralData, names: string[
 	}
 }
 
+function refuseLiteralNoMemberHolds(ctx: CheckerContext, node: Node, d: ObjectLiteralData, union: Type, names: string[]): boolean {
+	if (d.keys.length == 0 || d.keys.includes("...") || d.keys.includes("__computed__")) return false;
+	for (const member of union.typeChildren) {
+		if (objectTypeBody(member) == null) return false;
+	}
+	const shown = typeDisplayName(union);
+	let unknownKey = false;
+	for (let ki = 0; ki < d.keys.length; ki += 1) {
+		const key = d.keys[ki];
+		let declared = false;
+		for (const member of union.typeChildren) {
+			if (objectTypeBody(member)!.typeNames.includes(key)) declared = true;
+		}
+		if (declared) continue;
+		unknownKey = true;
+		if (d.keyLocations != null && ki < d.keyLocations.length) {
+			const kl = d.keyLocations[ki];
+			addErrorRange(ctx, `'${key}' does not exist in type '${shown}'`, kl.line, kl.column, kl.column + key.length);
+		} else {
+			addError(ctx, `'${key}' does not exist in type '${shown}'`, node.location.line, node.location.column);
+		}
+	}
+	if (!unknownKey) {
+		addError(ctx, `no member of '${shown}' declares '${names.join("' and '")}' together — a value of the union is one member, so give the fields of one member`, node.location.line, node.location.column);
+	}
+	for (const value of d.properties) checkExpr(ctx, value, null);
+	return true;
+}
+
 // A field written `name?` holds null when the key was left out; a spread of it then keeps
 // the value given before it, as a spread skips a missing key (reference: getSpreadType).
 function spreadFieldOptional(entry: Node, name: string): boolean {
@@ -2746,6 +2775,7 @@ function checkObjectLiteral(ctx: CheckerContext, node: Node, expectedType: Type 
 				const refined = findUnionVariant(objExpected, probedNames, probedTypes);
 				if (refined >= 0) varIdx = refined;
 			}
+			if (varIdx < 0 && numberDiscName == "" && refuseLiteralNoMemberHolds(ctx, node, d, objExpected, fieldNames)) return;
 		}
 		// Single pass: check properties WITH variant field types as expectedType
 		// (reference: fitNode(field.typ, value) — proper literal coercion).
