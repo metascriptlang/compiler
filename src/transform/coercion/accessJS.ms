@@ -37,7 +37,8 @@ function checkedCount(node: Node): Node {
 function holdPlacesStmt(stmt: Node, ctx: TransformContext): Node[] {
 	const temps: Node[] = [];
 	holdPlaces(stmt, temps, ctx);
-	temps.push(walkWithinStatement(stmt, (node: Node): Node => isRuntimeProcCall(node, "msOverflowI32") ? inlineOverflowCheck(node, temps, ctx) : inlineIndexCheck(node, temps, ctx)));
+	const read = walkWithinStatement(stmt, (node: Node): Node => heldPlace(node, temps, ctx));
+	temps.push(walkWithinStatement(read, (node: Node): Node => isRuntimeProcCall(node, "msOverflowI32") ? inlineOverflowCheck(node, temps, ctx) : inlineIndexCheck(node, temps, ctx)));
 	return temps;
 }
 

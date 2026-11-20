@@ -162,10 +162,22 @@ test "a write with a computed array and a computed index holds the array in a te
 	assert !result.value.contains("msArrayAt(");
 }
 
-test "a read with a computed array and a computed index goes through the read helper" {
+test "a read with a computed array and a computed index holds the array in a temporary" {
 	const result = compileToJSBare("function g(): int32[] { return [1]; } function h(): int32 { return 0; } function f(): int32 { return g()[h()]; }");
 	assert result.ok;
-	assert result.value.contains("msArrayAt(g");
+	const at = result.value.indexOf("var $place_") + 4;
+	assert at >= 4, result.value;
+	const place = result.value.slice(at, result.value.indexOf(" ", at));
+	assert result.value.contains("(" + place + " = g"), result.value;
+	assert !result.value.contains("msArrayAt("), result.value;
+}
+
+test "a number index read through a computed array is checked as the truncated double, not a BigInt" {
+	const result = compileToJSBare("function g(): int32[] { return [1]; } function f(k: number): int32 { return g()[k as int64]; }");
+	assert result.ok;
+	assert result.value.contains("Math.trunc(msCheckRangeI64(k))"), result.value;
+	assert !result.value.contains("BigInt("), result.value;
+	assert !result.value.contains("msArrayAt("), result.value;
 }
 
 test "a value struct read through the read helper is copied" {
