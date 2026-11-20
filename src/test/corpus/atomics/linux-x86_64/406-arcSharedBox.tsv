@@ -11,6 +11,7 @@
 1	msLoopCompletionQueue
 1	msPoolRunQueued
 1	msPoolSubmit
+1	msSettleWorkerIo
 1	msThreadTimers
 1	msWorkerLoopPump
 10	msHeapReceive
@@ -19,7 +20,7 @@
 2	msChannelPostOne
 2	msCompletionQueuePushOwned
 2	msCompletionQueuePushReleaseBatch
-2	msHeapFree
+2	msHeapFreeRemote
 2	msHeapReturn
 2	msPoolRunEdgeQueued
 2	msSpawnWorkerSettle
@@ -28,8 +29,8 @@
 3	msAwaitSlotWait
 3	msPoolCompensateStart
 3	msRunOnce
-4	msPoolWorkerLoop
 4	msProcessTimersIn
 5	main__SsrcZtestZcorpusZprogramsZ406U2DarcU53haredU42oxOms_u0
 6	msHeapSendFree
+6	msPoolWorkerLoop
 8	msHeapPostBatches

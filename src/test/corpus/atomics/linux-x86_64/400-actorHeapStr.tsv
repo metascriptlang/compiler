@@ -8,11 +8,13 @@
 1	msFutureSettleOnActor
 1	msGetDispatcher
 1	msLoopCompletionQueue
+1	msPoolWakeThief
+1	msSettleWorkerIo
 1	msThreadTimers
 1	msWorkerLoopPump
-10	msActorPollLocal
 10	msHeapReceive
 11	msActorDestroyWithReason
+11	msActorPollLocal
 11	msCDDispatch
 2	SsrcZtestZcorpusZprogramsZ400U2DactorU48eapU53trOms__Init000
 2	msActorCreate
@@ -26,7 +28,7 @@
 2	msChannelPostOne
 2	msCompletionQueuePushOwned
 2	msCompletionQueuePushReleaseBatch
-2	msHeapFree
+2	msHeapFreeRemote
 2	msHeapReturn
 2	msMainLoopIdle
 2	msPidTableFull
@@ -46,6 +48,6 @@
 6	msActorSendOrDrop
 6	msActorVisitEnd
 6	msHeapSendFree
-6	msPoolWorkerLoop
 7	msActorPostJob
 8	msHeapPostBatches
+8	msPoolWorkerLoop

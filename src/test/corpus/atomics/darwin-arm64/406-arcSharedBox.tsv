@@ -6,12 +6,13 @@
 1	_msActorJobEnvIdle
 1	_msLoopCompletionQueue
 1	_msPoolShutdown
+1	_msSettleWorkerIo
 1	_msThreadExitRun
 1	_msThreadTimers
 1	_msWorkerLoopPump
 10	_msHeapReceive
 11	_msAwaitSlotSettle
-11	_msPoolWorkerLoop
+12	_msPoolWorkerLoop
 13	_msPoolRunEdgeQueued
 19	_msPoolCompensateStart
 19	_msProcessTimersIn
@@ -19,7 +20,7 @@
 2	_msActorJobAbandon
 2	_msActorJobTick
 2	_msDrainUntilIdle
-2	_msHeapFree
+2	_msHeapFreeRemote
 2	_msHeapReturn
 2	_msInitQueueOnce
 2	_msNoteOrphanFailure
