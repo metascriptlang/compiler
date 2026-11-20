@@ -95,10 +95,13 @@ of the same host:
 | Mac, tree `6d238199cf55` | 326.2 MB | 9,128 | 50.3 MB | |
 | d87, before | | | 67.2 MB | 97.2 MB (zip) |
 | d87, tree `6d238199cf55` | 327.6 MB | 9,132 | 51.7 MB | |
+| rtx, one set of kernel headers, no GPL header for Windows (main `920e1b66c42`) | 328.5 MB | 7,095 | 54.2 MB | 55.5 MB |
+| Mac, main `920e1b66c42` | 311.8 MB | 7,099 | 47.1 MB | 52.2 MB |
+| d87, main `920e1b66c42` | 313.2 MB | 7,103 | 48.7 MB | 97.2 MB (zip) |
 
 On d87 the 27 tool names in `bin` are hard links of one 102 MB `llvm.exe` (`fsutil hardlink list` prints 27
-names), counted once here. Of the rtx 342.9 MB, `bin/llvm` is 116.6, the mingw-w64 headers 80.0, `lib/clang` 37.0, the libc and libc++ headers 22.6,
-and each musl sysroot 10.9.
+names), counted once here. Of the rtx 328.5 MB, `bin/llvm` is 116.6, the mingw-w64 headers 80.0, `lib/clang` 37.0,
+the libc, kernel and libc++ headers 22.7, and each musl sysroot 3.7.
 
 - **`llvm-strip` on a COFF object stores its `.bss` in the file** (llvm-objcopy 23.1.4): a file with one 4 MB
   static array compiles to 1,516 bytes for `x86_64-windows-gnu` and is 4,194,831 after `llvm-strip
@@ -118,9 +121,21 @@ and each musl sysroot 10.9.
   (`WINDOWS_SYSTEM_LIBRARIES`) has 95 names; about 25 are named by a `-l` in a workspace repo or opened in a
   traced build. The other 70 weigh 2.4 MB a CPU, and without them `winmm`, `version`, `crypt32`, `winhttp`,
   `iphlpapi` and `userenv` are refused, which zig serves.
-- **Open: two sets of Linux kernel headers ship.** glibc targets read zig's (Linux 7.2,
-  `runtime/include/libc/any-linux-any`, 9.4 MB, under zig's notice alone) and each musl sysroot holds
-  linux-6.19's (9.5 MB a CPU, with the Linux notices). One set would save about 19 MB.
+- **One set of Linux kernel headers, from the pinned kernel.** glibc targets read zig's copy (Linux 7.2,
+  shipped under zig's MIT notice alone, though the headers are GPL-2.0 WITH Linux-syscall-note) and each musl
+  sysroot held linux-6.19's (9.5 MB a CPU). Every Linux overlay now installs the headers of both CPUs from
+  linux-7.3 (`LINUX_HEADERS`, sha256 as kernel.org lists it), ships a file both hold alike once in
+  `runtime/include/libc/any-linux-any` and the rest under its CPU (`installKernelHeaders` in
+  `targetRuntime.ms`), and carries the kernel's `COPYING` and `LICENSES`; a musl config reads them with
+  `-idirafter`. rtx, main `920e1b66c42`: a file including `linux/version.h`, `asm/unistd.h` and
+  `linux/io_uring.h` compiles through all six Linux configs, each from that one directory, and no musl sysroot
+  holds `linux/` or `asm/`. The syscall note keeps a program that includes them free of the GPL.
+- **No GPL header for Windows.** Of the mingw-w64 headers (ZPL 2.1 and public domain, their notices shipped)
+  one is GPL: GCC's `stdarg.h`, under the GCC runtime exception. clang reads its own first (`-H` through both
+  Windows configs shows `lib/clang/23/include/stdarg.h`), so the overlay leaves it out and refuses any other GPL
+  header (`dropGplHeaders` in `windowsRuntime.ms`); `runtime/windows/include` then holds no GPL text. The
+  kernel (GPL-2.0 WITH Linux-syscall-note) and glibc (LGPL) headers under `runtime/include` keep theirs, with
+  their notices.
 
 ## Measured 2026-11-19 — the checker's `Type` leaves the cycle collector
 
