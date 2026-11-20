@@ -4,14 +4,15 @@ import {
 	ForOfStmtData, ForInStmtData, TryCatchStmtData, VariableDeclData, DestructuringDeclData,
 	ArrayPatternData, ObjectPatternData, ObjectPatternPropData, SpreadExprData, MatchCaseData,
 	IdentifierData, BlockStmtData, FunctionDeclData, ArrowFunctionData, FunctionExprData,
-	EnumDeclData, ClassDeclData, MethodDeclData, ConstructorDeclData, TypeAliasDeclData, CallExprData, MemberExprData, BuiltinKind } from "../ast/node";
+	EnumDeclData, ClassDeclData, MethodDeclData, ConstructorDeclData, TypeAliasDeclData, CallExprData, MemberExprData, BuiltinKind, SymbolFlag, TypeKind, DecoratedDeclData } from "../ast/node";
 import { forEachChild } from "../ast/visitor";
 import { inferredType } from "./types";
-import { isMetaBuiltin, makeSymbol, initSymbol, lookupSymbol, lookupSymbolInDefiningScope, scopeDefining, isFrameValue, ScopeKind } from "./symbol";
+import { isMetaBuiltin, makeSymbol, initSymbol, lookupSymbol, lookupSymbolInDefiningScope, scopeDefining, isFrameValue, ScopeKind, hasFlag } from "./symbol";
 import { CheckerContext, findExportedSymbol, macroPreludeSym, stampItem } from "./context";
 
 class BindScope {
 	names: Map<string, Symbol> = new Map<string, Symbol>();
+	shadows: string[] = [];
 }
 
 class NameBinder {
@@ -57,6 +58,42 @@ function lookupBound(b: NameBinder, name: string): Symbol | null {
 		i -= 1;
 	}
 	return null;
+}
+
+function blockValueName(stmt: Node): string {
+	return match (stmt.kind) {
+		NodeKind.FunctionDecl => (stmt.data as FunctionDeclData).fnName,
+		NodeKind.ClassDecl => (stmt.data as ClassDeclData).className,
+		NodeKind.EnumDecl => (stmt.data as EnumDeclData).enumName,
+		NodeKind.VariableDecl => (stmt.data as VariableDeclData).declName,
+		NodeKind.DecoratedDecl => blockValueName((stmt.data as DecoratedDeclData).decoratedNode),
+		_ => "",
+	};
+}
+
+function shadowedHere(b: NameBinder, name: string): boolean {
+	for (const scope of b.scopes) {
+		if (scope.shadows.includes(name)) return true;
+	}
+	return false;
+}
+
+function returnsNever(sym: Symbol): boolean {
+	const t = sym.symbolType;
+	return hasFlag(sym, SymbolFlag.NoReturn) || (t != null && t.kind == TypeKind.Function && t.typeReturn != null && t.typeReturn.kind == TypeKind.Never);
+}
+
+// A binding checked ahead of its statement (`demandBindingType`) reads flow through calls not yet
+// checked, so a call to a function that never returns is bound here, as a variable read is.
+function bindNeverCallee(b: NameBinder, callee: Node | null): void {
+	if (callee == null || callee.kind != NodeKind.Identifier || callee.flags.has(NodeFlag.BoundSym)) return;
+	const name = (callee.data as IdentifierData).name;
+	if (lookupBound(b, name) != null || shadowedHere(b, name)) return;
+	const sym = lookupSymbol(b.ctx.table, name);
+	if (sym == null || sym.symbolKind != SymbolKind.Function || sym.overloads.length > 0 || !returnsNever(sym)) return;
+	callee.resolvedSym = sym;
+	b.ctx.boundIdents.set(callee, sym);
+	b.keys.push(callee);
 }
 
 function boundUnlessLeftToPreludes(b: NameBinder, name: string): Symbol | null {
@@ -192,6 +229,13 @@ export function declaredNames(node: Node | null, out: string[]): void {
 
 function bindBlockLike(b: NameBinder, node: Node): void {
 	openBindScope(b);
+	if (b.metaBound == null && node.kind == NodeKind.BlockStmt) {
+		const scope = b.scopes[b.scopes.length - 1];
+		for (const stmt of (node.data as BlockStmtData).statements) {
+			const name = blockValueName(stmt);
+			if (name != "") scope.shadows.push(name);
+		}
+	}
 	if (b.metaBound != null && node.kind == NodeKind.BlockStmt) {
 		for (const stmt of (node.data as BlockStmtData).statements) {
 			match (stmt.kind) {
@@ -221,6 +265,10 @@ function bindNode(b: NameBinder, node: Node): void {
 			}
 		},
 		NodeKind.BlockStmt => bindBlockLike(b, node),
+		NodeKind.CallExpr => {
+			if (b.metaBound == null && !b.atDefinition) bindNeverCallee(b, (node.data as CallExprData).callee);
+			forEachChild(node, (child: Node): void => { bindNode(b, child); });
+		},
 		NodeKind.FunctionDecl | NodeKind.ArrowFunction | NodeKind.FunctionExpr => {
 			if (b.metaBound != null) bindNestedMetaBody(b, node);
 		},
