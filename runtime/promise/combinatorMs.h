@@ -129,16 +129,26 @@ static inline void* msPromiseFinallyEnvNew(void) {
 
 static inline void msPromiseEnvFree(void* env) { msDecrefCyclic(env); }
 
+static const msFutureCbOps msFutureThenCbOps = { .drop = msFutureThenEnvDrop, .trace = msFutureTraceCell };
+static const msFutureCbOps msFutureCatchCbOps = { .drop = msFutureCatchEnvDrop, .trace = msFutureTraceCell };
+static const msFutureCbOps msFutureFinallyCbOps = { .drop = msFutureFinallyEnvDrop, .trace = msFutureTraceCell };
+
+/* The node holds the env's count unless an actor job took it (msActorStampIf): the job then drops it. */
+static inline void msPromiseEnvWatch(void* fut, msClosureFn fn, void* env, void (*drop)(void*), const msFutureCbOps* ops) {
+	msClosure cb = msActorStampIf((msClosure){ .fn = fn, .env = env }, drop, NULL);
+	msFutureAddCallbackOwned(fut, cb, cb.env == env ? ops : NULL);
+}
+
 static inline void msPromiseThenWatch(void* fut, void* env) {
-	msFutureAddCallback(fut, msActorStampIf((msClosure){ .fn = (msClosureFn)msFutureThenCb, .env = env }, msFutureThenEnvDrop, NULL));
+	msPromiseEnvWatch(fut, (msClosureFn)msFutureThenCb, env, msFutureThenEnvDrop, &msFutureThenCbOps);
 }
 
 static inline void msPromiseCatchWatch(void* fut, void* env) {
-	msFutureAddCallback(fut, msActorStampIf((msClosure){ .fn = (msClosureFn)msFutureCatchCb, .env = env }, msFutureCatchEnvDrop, NULL));
+	msPromiseEnvWatch(fut, (msClosureFn)msFutureCatchCb, env, msFutureCatchEnvDrop, &msFutureCatchCbOps);
 }
 
 static inline void msPromiseFinallyWatch(void* fut, void* env) {
-	msFutureAddCallback(fut, msActorStampIf((msClosure){ .fn = (msClosureFn)msFutureFinallyCb, .env = env }, msFutureFinallyEnvDrop, NULL));
+	msPromiseEnvWatch(fut, (msClosureFn)msFutureFinallyCb, env, msFutureFinallyEnvDrop, &msFutureFinallyCbOps);
 }
 
 static inline void msPromiseInvokeRun(void* run, void* env) { ((void (*)(void*))run)(env); }

@@ -1639,11 +1639,26 @@ static MS_THREAD_LOCAL msAsyncCbEnv* gAsyncChain = NULL;
 
 void* msAsyncCurrentChain(void) { return gAsyncChain; }
 
-static void msAsyncCbEnvDrop(void* raw) {
-	msAsyncCbEnv* e = (msAsyncCbEnv*)raw;
+/* The env holds a count on the stepper's frame and on the function's result future. The
+ * result's wait edge points at the awaited future without a count, so a stepper dropped
+ * while suspended clears it before the awaited future can be freed (pool.c gEdgeLock). */
+static void msAsyncCbEnvRelease(msAsyncCbEnv* e) {
 	if (e->stepper.env != NULL) msDecrefAny(e->stepper.env);
+	msFutureDecref(e->retFut);
 	msMemFree(e);
 }
+
+static void msAsyncCbEnvDrop(void* raw) {
+	msAsyncCbEnv* e = (msAsyncCbEnv*)raw;
+	msFutureEdgeAwait(e->retFut, NULL);
+	msAsyncCbEnvRelease(e);
+}
+
+static void msAsyncCbEnvTrace(void** slot, void* visit) {
+	msFutureTraceCell(&((msAsyncCbEnv*)*slot)->stepper.env, visit);
+}
+
+static const msFutureCbOps msAsyncCbOps = { .drop = msAsyncCbEnvDrop, .trace = msAsyncCbEnvTrace };
 
 /* A step that suspends returns while the tasks it submitted are still queued, so no
  * frame of the thread it runs on joins them: they are submitted with no ancestor. */
@@ -1706,8 +1721,7 @@ static inline __attribute__((always_inline)) void msAsyncStepAs(msAsyncCbEnv* e,
 		 * +1 (this decref here). After this msDecref, msDecRefIsLast sees rc=0
 		 * → destroyFn fires → memory freed. The raw msAsyncCbEnv* pointer that
 		 * carried env through the callback chain is then released via free(e). */
-		if (e->stepper.env != NULL) msDecrefAny(e->stepper.env);
-		msMemFree(e);
+		msAsyncCbEnvRelease(e);
 		return;
 	}
 
@@ -1715,8 +1729,12 @@ static inline __attribute__((always_inline)) void msAsyncStepAs(msAsyncCbEnv* e,
 	 * then drop our +1 ref (env field keeps the future alive while suspended). */
 	msFutureEdgeAwait(e->retFut, next);
 	msClosure resume = { .fn = (msClosureFn)msAsyncCb, .env = e };
-	if (__builtin_expect(actor != NULL, 0)) resume = msActorStamp(resume, msAsyncCbEnvDrop, e);
-	msFutureAddCallback(next, resume);
+	const msFutureCbOps* ops = &msAsyncCbOps;
+	if (__builtin_expect(actor != NULL, 0)) {
+		resume = msActorStamp(resume, msAsyncCbEnvDrop, e);
+		ops = NULL;
+	}
+	msFutureAddCallbackOwned(next, resume, ops);
 	msFutureDrcDestroy(next);
 }
 
@@ -1753,6 +1771,7 @@ void msAsyncStart(void* retFut, msClosure stepper) {
 	env->retFut = retFut;
 	env->scope = msActorCurrentForJobs() != NULL ? msActorScopeNew() : (msActorScope){0};
 	if (stepper.env) msIncRef(stepper.env);
+	msIncRef(retFut);
 	msAsyncCb(env);
 }
 

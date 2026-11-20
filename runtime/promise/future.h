@@ -149,6 +149,7 @@ static inline void* msActorLendFuture(void* fut) {
 }
 #else
 #define MS_ACTOR_JOBS 0
+static inline bool msActorMaybeCurrent(void) { return false; }
 static inline void* msActorLendFuture(void* fut) {
 	return fut;
 }
@@ -164,9 +165,19 @@ static inline msClosure msActorStampCollectorIf(msClosure cb, void (*drop)(void*
 
 /* ===== Callback list (Standard reference CallbackList pattern — singly-linked) ===== */
 
+/* What a pending callback's env holds, as a closure's env does: drop releases it when the
+ * future is destroyed or cancelled before the callback runs, trace visits its counted edges
+ * for the cycle collector. A callback without ops holds nothing counted (an actor, a stack
+ * slot) or is an actor job, which releases its env itself. */
+typedef struct msFutureCbOps {
+	void (*drop)(void* env);
+	void (*trace)(void** envSlot, void* visit);
+} msFutureCbOps;
+
 typedef struct msFutureCb {
 	void (*fn)(void*);
 	void* env;
+	const msFutureCbOps* ops;
 	struct msFutureCb* next;
 } msFutureCb;
 
@@ -214,6 +225,7 @@ typedef struct msFutureBase {
 	 * completes across threads: there every reader takes the value, so the drop
 	 * meets only a result nobody read. */
 	void (*valueDrop)(void* fut);
+	void (*valueTrace)(void* fut, void* visit); /* set beside valueDrop when the value can close a cycle */
 	msFutureCb* callbacks;
 	msFutureCb* cbTail;   /* tail pointer for O(1) append */
 	/* Set when a reader consumes the failure (msFutureRaiseFrom) or a callback
@@ -250,16 +262,20 @@ _Static_assert(sizeof(msFutureBase) % _Alignof(int64_t) == 0,
 
 /* Amendment H: type info tag for futures so msDecref can detect them and
  * route to msFutureDeferredRelease (deferred decref to dispatcher).
- * destroyFn is NULL — the actual destroy (msFutureDestroyInner) is called by
- * msFutureDrcDestroy on the dispatcher drain, not by msDecref's destroyFn path. */
+ * A future can close a cycle through its value, its error and its callbacks' envs
+ * (NIM-REF AN-20), so it is cyclic: msFutureDrcDestroy remembers it on a decref that is
+ * not the last, and the collector traces it and destroys it through destroyFn. */
 void msFutureDecref(void* fut);
+static inline void msFutureTrace(void* fp, void* visit);
+static inline void msFutureRelease(void* fp);
 
 static const msTypeInfo msFutureTypeInfo = {
 	.name = "msFuture",
-	.isCyclic = false,
-	.traceFn = NULL,
-	.destroyFn = NULL,
+	.isCyclic = true,
+	.traceFn = msFutureTrace,
+	.destroyFn = msFutureRelease,
 	.flags = MS_TYPE_FLAG_FUTURE,
+	.custodyFn = msFutureTrace,
 	.decrefFn = msFutureDecref,
 };
 
@@ -308,7 +324,7 @@ typedef msFuture_ptr msFuture;
  *   - asyncBridge.ms:makeRetFutAlloc    selects allocator by return type
  *   - builtinLower.ms:PromiseSpawn      selects msSpawn vs msSpawnInto
  *   - actorLower.ms:buildCallProxy      selects allocator for reply futures
- *   - combinator.h:MS_DEFINE_FUTURE_*   uses msAlloc(sizeof(fut_type))
+ *   - combinator.h:MS_DEFINE_FUTURE_*   uses msFutureCreateT(fut_type)
  *
  * When adding a new future allocation site, check isStructLikeType()
  * (exported from builtinLower.ms) to determine which allocator to use.
@@ -347,13 +363,22 @@ static inline void msFutureEndLend(msFutureBase* f) {
 	if (__builtin_expect(f->lent != NULL, 0)) msFutureReturnLent(f);
 }
 
-/* Destroy future — clean up value (if destructor set), callbacks, free via ARC header.
+/* Callbacks that never ran: each releases what its env holds, as a destroyed closure does. */
+static inline void msFutureDropCallbacks(msFutureCb* cb) {
+	msActorJobsForget(cb);
+	while (cb) {
+		msFutureCb* next = cb->next;
+		if (cb->ops != NULL && cb->env != NULL) cb->ops->drop(cb->env);
+		msMemFree(cb);
+		cb = next;
+	}
+}
+
+/* The future's destroyFn: clean up value (if destructor set), error, callbacks.
  * Works generically on any future type via msFutureBase* cast.
  * valueDestructor is set by combinators (Promise.all) to free the values array. */
-static inline void msFutureDestroyInner(void* fp) {
+static inline void msFutureRelease(void* fp) {
 	msFutureBase* f = (msFutureBase*)fp;
-	if (f == NULL) return;
-	MS_DESTROY_DISPATCH(msHeader(fp)->type, fp);
 	if (f->valueDestructor != NULL) {
 		/* Value is the first field after base — access via msFuture_ptr layout */
 		void* val = ((msFuture_ptr*)fp)->value;
@@ -363,14 +388,39 @@ static inline void msFutureDestroyInner(void* fp) {
 	msFutureReturnLent(f);
 	msFutureDropError(f);
 	msFutureCb* cb = f->callbacks;
-	msActorJobsForget(cb);
-	while (cb) {
-		msFutureCb* next = cb->next;
-		msMemFree(cb);
-		cb = next;
-	}
+	f->callbacks = NULL;
+	f->cbTail = NULL;
+	msFutureDropCallbacks(cb);
 	msMemFree(atomic_load_explicit(&f->edge, memory_order_relaxed));
-	msDestroyAndDispose(f);
+}
+
+/* A counted edge to a cell that can close a cycle, read from its own header: an error, a
+ * callback's env and a value are typed by what they hold, not by the future. */
+static inline void msFutureTraceCell(void** slot, void* visit) {
+	void* child = *slot;
+	if (child == NULL || msIsImmortal(child)) return;
+	const msTypeInfo* t = msHeader(child)->type;
+	if (t != NULL && t->isCyclic && (t->flags & MS_TYPE_FLAG_ATOMIC) == 0) msOrcTraceRef(slot, visit);
+}
+
+/* A future another thread can complete is not traced: the worker writes its value, error
+ * and callbacks without the owner, so a trace could read them changing between the gray and
+ * the scan phase (ULTRALOCK M2). Its counted edges stay external and keep their targets (M5).
+ * crossThreadPublished is set by the owner before the publication and never cleared. */
+static inline void msFutureTrace(void* fp, void* visit) {
+	msFutureBase* f = (msFutureBase*)fp;
+	if (f->crossThreadPublished) return;
+	msFutureTraceCell(&f->error, visit);
+	if (f->valueTrace != NULL) f->valueTrace(fp, visit);
+	for (msFutureCb* cb = f->callbacks; cb != NULL; cb = cb->next) {
+		if (cb->ops != NULL && cb->ops->trace != NULL) cb->ops->trace(&cb->env, visit);
+	}
+}
+
+static inline void msFutureDestroyInner(void* fp) {
+	if (fp == NULL) return;
+	MS_DESTROY_DISPATCH(msHeader(fp)->type, fp);
+	msDestroyAndDispose(fp);
 }
 
 /* Non-DRC destroy (direct call) */
@@ -457,12 +507,7 @@ static inline void msFutureCancel(void* fp) {
 	f->callbacks = NULL;
 	f->cbTail = NULL;
 	msFutCbUnlock();
-	msActorJobsForget(cb);
-	while (cb) {
-		msFutureCb* next = cb->next;
-		msMemFree(cb);
-		cb = next;
-	}
+	msFutureDropCallbacks(cb);
 	f->cancelled = true;
 	atomic_store_explicit(&f->finished, true, memory_order_release);
 	msNotifyFutureComplete();
@@ -486,7 +531,7 @@ void msEnsureOwnerDispatcher(void);
  * or after it (we see finished and take the callSoon path). Without it, a node
  * appended between the fire's grab and its NULL-store is stranded forever on
  * the finished future — the lost wakeup behind the spawn-inside-actor hang. */
-static inline void msFutureAddCallback(void* fp, msClosure cb) {
+static inline void msFutureAddCallbackOwned(void* fp, msClosure cb, const msFutureCbOps* ops) {
 	msFutureBase* f = (msFutureBase*)fp;
 	if (msCallSoonProc == NULL) msEnsureOwnerDispatcher();
 	if (atomic_load_explicit(&f->finished, memory_order_acquire)) {
@@ -510,6 +555,7 @@ static inline void msFutureAddCallback(void* fp, msClosure cb) {
 	msFutureCb* node = (msFutureCb*)msMemAlloc(sizeof(msFutureCb));
 	node->fn = (void(*)(void*))cb.fn;
 	node->env = cb.env;
+	node->ops = ops;
 	node->next = NULL;
 	if (f->cbTail == NULL) {
 		f->callbacks = node;
@@ -519,6 +565,10 @@ static inline void msFutureAddCallback(void* fp, msClosure cb) {
 		f->cbTail = node;
 	}
 	msFutCbUnlock();
+}
+
+static inline void msFutureAddCallback(void* fp, msClosure cb) {
+	msFutureAddCallbackOwned(fp, cb, NULL);
 }
 
 /* ===== Typed Complete / Read (monomorphic — no boxing) ===== */
@@ -654,6 +704,24 @@ static inline bool msFutureOwnsValue(void* fp) {
 static inline void msFutureSetValueDrop(void* fp, msClosure drop) {
 	((msFutureBase*)fp)->valueDrop = (void (*)(void*))drop.fn;
 }
+/* The value an owning future holds, traced as Future[T].value is (NIM-REF AN-20): a reference,
+ * or a closure in its box. Set after its drop, so a future that does not own its value (one a
+ * pool worker completes) leaves it untraced. */
+static inline void msFutureTraceRefValue(void* fp, void* visit) {
+	msFutureTraceCell(&((msFuture*)fp)->value, visit);
+}
+static inline void msFutureTraceClosureValue(void* fp, void* visit) {
+	msClosure* box = (msClosure*)((msFuture*)fp)->value;
+	if (box != NULL) msFutureTraceCell(&box->env, visit);
+}
+static inline void msFutureValueTracedAsRef(void* fp) {
+	msFutureBase* f = (msFutureBase*)fp;
+	if (f->valueDrop != NULL) f->valueTrace = msFutureTraceRefValue;
+}
+static inline void msFutureValueTracedAsClosure(void* fp) {
+	msFutureBase* f = (msFutureBase*)fp;
+	if (f->valueDrop != NULL) f->valueTrace = msFutureTraceClosureValue;
+}
 static inline void* msFutureDropUnread(void* fp, msClosure drop) {
 	((msFutureBase*)fp)->valueDrop = (void (*)(void*))drop.fn;
 	return fp;
@@ -684,7 +752,20 @@ static inline void* msFutureBoxAt(void* fp) {
 /* DRC scope cleanup: decref and destroy only if last reference.
  * Futures may escape via return values (msIncRef'd), so unconditional
  * destroy is wrong — must respect refcount. */
-#define msFutureDrcDestroy(f) do { if ((f) != NULL && msDecRefIsLast(f)) { msFutureDestroyInner(f); } } while(0)
+/* A future is a cycle root only while every future has one owning executor (ULTRALOCK M1).
+ * A future an actor makes is released by runtime plumbing that runs outside the actor's visit
+ * (msActorResumeFromFut), so once a program has entered an actor no future becomes a root;
+ * each stays reachable from cells that do, and the collector still traces it. */
+static inline void msFutureRememberCycle(void* fp) {
+	if (!((msFutureBase*)fp)->crossThreadPublished && !msActorMaybeCurrent()) msRememberCycle(false, fp, msHeader(fp)->type);
+}
+#define msFutureDrcDestroy(f) do { \
+	void* msFutureDrcP_ = (void*)(f); \
+	if (msFutureDrcP_ != NULL) { \
+		if (msDecRefIsLast(msFutureDrcP_)) msFutureDestroyInner(msFutureDrcP_); \
+		else msFutureRememberCycle(msFutureDrcP_); \
+	} \
+} while(0)
 #define msFutureDrcWasMoved(f) do { (f) = NULL; } while(0)
 
 /* (Boxing functions moved above per-type read functions for forward declaration order) */

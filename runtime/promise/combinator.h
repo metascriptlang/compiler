@@ -263,7 +263,7 @@ static inline void name##_ok(void* output, void* input) { \
     msFutureCompleteT(dstT, srcT->value); \
 } \
 static inline void* name(void* input, msClosure onRejected) { \
-    return msFutureCatchAttach(input, msAlloc(sizeof(fut_type)), onRejected, name##_ok); \
+    return msFutureCatchAttach(input, msFutureCreateT(fut_type), onRejected, name##_ok); \
 }
 
 MS_DEFINE_FUTURE_THEN(msFutureThen_double, msFuture_double, double, double, MS_NO_DROP)
