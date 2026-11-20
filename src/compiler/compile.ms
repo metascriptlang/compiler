@@ -2133,7 +2133,7 @@ function placeWasmModules(
 	}
 	const reachedJsOnly: JsOnlyDecl[] = [];
 	const thunks = moveInitializersToWasm(placed, importerPaths, handles, entryPath, errors, functions, wrapperCalledIn, reachedJsOnly, jsOnly, jsObjects.classOf);
-	const jsCalls = planJsCalls(reachedJsOnly, entryPath, wasmNamesOf, jsObjects.classOf);
+	const jsCalls = planJsCalls(reachedJsOnly, entryPath, wasmNamesOf, jsObjects.classOf, exportsOf);
 	for (const e of jsCalls.errors) errors.push(e);
 	const heldClasses = jsObjects.found.map((o) => o.sym);
 	for (const r of reachedIn) {
@@ -2144,7 +2144,7 @@ function placeWasmModules(
 		stopBuild();
 	}
 	const callsModule = jsCallsModulePath(outStem);
-	const entry = wasmEntrySource(functions, (path: string): string => path.replaceAll("\\", "/"), jsCalls.calls.map((c) => c.callback), callsModule);
+	const entry = wasmEntrySource(functions, (path: string): string => path.replaceAll("\\", "/"), jsCalls.calls.map((c) => c.callback), callsModule, jsCalls.calls.map((c) => c.modulePath));
 	const plan = encodeThunks(thunks) + encodeAppends(jsCallAppends(jsCalls.calls, callsModule, jsObjects.found));
 	const built = buildWasmHalf(entry.source, entry.exportedFunctions, entry.runtimeMethods, entry.jsLibrary, plan, entry.jsCalls, outStem, opts);
 	if (!built.ok) {

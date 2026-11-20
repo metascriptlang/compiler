@@ -371,7 +371,10 @@ function closurePartsOf(cb: BoundaryCallback, idName: string, prefix: string): C
 	const call = `msb_cb_${cb.signature}(${args})`;
 	if (awaited) {
 		const waited = `msbWaited_${waitKeyOf(cb)}(w)`;
-		return { sig, result: `Promise<${settledTypeOf(cb)}>`, body: `const w = msbWaitNext(); ${call}; msbCheck(); return ${waited};` };
+		const alias = enumAliasOf(prefix, cb.resultEnum);
+		const settled = alias == "" ? settledTypeOf(cb) : nullable ? `${alias} | null` : alias;
+		const value = alias == "" ? waited : `${awaitedEnumName(alias, nullable)}(${waited})`;
+		return { sig, result: `Promise<${settled}>`, body: `const w = msbWaitNext(); ${call}; msbCheck(); return ${value};` };
 	}
 	if (cb.result == BoundaryKind.Void) {
 		return { sig, result: "void", body: `${call}; msbCheck();` };
@@ -1141,7 +1144,35 @@ function hasGlueModule(usage: EntryUsage): boolean {
 	return usage.calls.length > 0 || usage.objects;
 }
 
-function jsCallsLines(calls: BoundaryCallback[], objects: boolean): string[] {
+function enumsOf(cb: BoundaryCallback): BoundaryEnum[] {
+	const found: BoundaryEnum[] = [];
+	for (const e of cb.enums) if (e != null) found.push(e!);
+	if (cb.resultEnum != null) found.push(cb.resultEnum!);
+	return found;
+}
+
+function awaitedEnumName(alias: string, nullable: boolean): string {
+	return `msbAwaited_${alias}${nullable ? "N" : ""}`;
+}
+
+function awaitedEnumLines(cb: BoundaryCallback, alias: string): string[] {
+	const nullable = cb.resultNullable == true;
+	const settled = nullable ? `${alias} | null` : alias;
+	const value = nullable ? `v != null ? v as ${alias} : null` : `v as ${alias}`;
+	return [
+		`async function ${awaitedEnumName(alias, nullable)}(p: Promise<${settledTypeOf(cb)}>): Promise<${settled}> {`,
+		"\tconst v = await p;",
+		`\treturn ${value};`,
+		"}",
+	];
+}
+
+function jsCallsLines(
+	calls: BoundaryCallback[],
+	objects: boolean,
+	callPaths: string[],
+	importPathOf: (modulePath: string) => string,
+): string[] {
 	const lines = [...unsignedWireLines(), ...stringHelperLines(), ...failureLines()];
 	if (returnsNullable(calls)) for (const l of RESULT_SOME_LINES) lines.push(l);
 	if (objects) for (const l of jsObjectLines()) lines.push(l);
@@ -1152,9 +1183,38 @@ function jsCallsLines(calls: BoundaryCallback[], objects: boolean): string[] {
 		declared.push(cb.signature);
 		for (const l of callbackLines(cb)) lines.push(l);
 	}
+	const modules: string[] = [];
+	const imported: string[][] = [];
+	const awaited: string[] = [];
 	for (let i = 0; i < calls.length; i += 1) {
-		const c = closurePartsOf(calls[i], `${i}`, "");
+		const enums = enumsOf(calls[i]);
+		let prefix = "";
+		if (enums.length > 0) {
+			if (i >= callPaths.length) {
+				throw new Error(`internal: JS call ${i} crosses enum ${enums[0].name} but its module path is missing`);
+			}
+			if (!modules.includes(callPaths[i])) {
+				modules.push(callPaths[i]);
+				imported.push([]);
+			}
+			const at = modules.indexOf(callPaths[i]);
+			prefix = `msbj${at}_`;
+			for (const e of enums) {
+				const name = `${e.name} as ${prefix}${e.name}`;
+				if (!imported[at].includes(name)) imported[at].push(name);
+			}
+			const alias = enumAliasOf(prefix, calls[i].resultEnum);
+			const helper = awaitedEnumName(alias, calls[i].resultNullable == true);
+			if (calls[i].resultAwaited == true && alias != "" && !awaited.includes(helper)) {
+				awaited.push(helper);
+				for (const l of awaitedEnumLines(calls[i], alias)) lines.push(l);
+			}
+		}
+		const c = closurePartsOf(calls[i], `${i}`, prefix);
 		lines.push(`export function ${jsCallName(i as int32)}(${c.sig}): ${c.result} { ${c.body} }`);
+	}
+	for (let k = 0; k < modules.length; k += 1) {
+		lines.push(`import { ${imported[k].join(", ")} } from "${importPathOf(modules[k])}";`);
 	}
 	return lines;
 }
@@ -1314,12 +1374,13 @@ export function wasmEntrySource(
 	importPathOf: (modulePath: string) => string,
 	calls: BoundaryCallback[] = [],
 	callsModule: string = `./${JS_CALLS_MODULE}`,
+	callPaths: string[] = [],
 ): WasmEntry {
 	const usage = usageOf(fns, calls);
 	return {
 		source: entryLines(fns, usage, importPathOf, callsModule).join("\n") + "\n",
 		jsCalls: hasGlueModule(usage)
-			? jsCallsLines(calls, usage.objects).join("\n") + "\n"
+			? jsCallsLines(calls, usage.objects, callPaths, importPathOf).join("\n") + "\n"
 			: "",
 		exportedFunctions: exportedSymbolsOf(fns, usage),
 		jsLibrary: jsLibraryOf(usage),

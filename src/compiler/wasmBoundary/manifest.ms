@@ -1824,6 +1824,7 @@ export function jsCallShape(
 	sym: Symbol,
 	at: SourceLocation,
 	jsObjectOf: JsObjectOf | null = null,
+	exports: ExportedSymInfo[] = [],
 ): JsCallShape {
 	const c: Collector = {
 		errors: [],
@@ -1831,7 +1832,7 @@ export function jsCallShape(
 		modulePath,
 		entryPath,
 		at,
-		exports: [],
+		exports,
 		handles: [],
 		jsObjectOf,
 	};
@@ -1843,20 +1844,6 @@ export function jsCallShape(
 			"wasm-placed code calls it, it is declared for JS only, and a generic "
 				+ "or overloaded JS function has no single boundary form: declare one "
 				+ "extern function per signature",
-		);
-		return { callback: null, errors: c.errors };
-	}
-	const crossed = [...t!.typeChildren];
-	const settled = isAwaitable(t!.typeReturn) ? awaitedType(t!.typeReturn) : t!.typeReturn;
-	if (!isVoidType(settled)) crossed.push(settled!);
-	for (const declared of crossed) {
-		if (payloadOf(peeled(declared)).kind != TypeKind.Enum) continue;
-		cannotCross(
-			c,
-			"js-call-enum",
-			`wasm-placed code calls it, and it takes or returns '${describe(peeled(declared))}': `
-				+ "an enum does not cross to a JS function called from wasm; declare "
-				+ "the integer type and cast at the call",
 		);
 		return { callback: null, errors: c.errors };
 	}

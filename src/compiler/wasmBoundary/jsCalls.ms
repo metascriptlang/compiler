@@ -13,7 +13,7 @@ import {
 	ClassDeclData,
 	ImportDeclData,
 } from "../../ast/node";
-import { isNativePattern } from "../../checker/context";
+import { ExportedSymInfo, isNativePattern } from "../../checker/context";
 import { RoutineFlag, routineFlagSet } from "../../checker/symbol";
 import { getParserDefines, setParserDefines } from "../../parser/context";
 import { parseSource } from "../../parser/statements/validation";
@@ -152,6 +152,7 @@ export function planJsCalls(
 	entryPath: string,
 	wasmNamesOf: (modulePath: string) => Result<string[], string>,
 	jsObjectOf: JsObjectOf | null = null,
+	exportsOf: (modulePath: string) => ExportedSymInfo[] = (modulePath: string): ExportedSymInfo[] => [],
 ): JsCallPlan {
 	const plan: JsCallPlan = { calls: [], errors: [] };
 	for (const r of reached) {
@@ -177,7 +178,7 @@ export function planJsCalls(
 			);
 			continue;
 		}
-		const shape = jsCallShape(r.modulePath, entryPath, sym!, at, jsObjectOf);
+		const shape = jsCallShape(r.modulePath, entryPath, sym!, at, jsObjectOf, exportsOf(r.modulePath));
 		for (const e of shape.errors) plan.errors.push(e);
 		if (shape.callback == null) continue;
 		plan.calls.push({
