@@ -5542,6 +5542,14 @@ test "string DU if-narrowing allows correct variant field" {
 	assert checkOk("type S = { kind: \"a\", x: number } | { kind: \"b\", y: string }; function f(s: S): string { if (s.kind === \"b\") { return s.y; } return \"\"; }");
 }
 
+test "a module binding read ahead of its statement keeps the narrowing of a call that never returns" {
+	const head = "const r: string | null = \"x\" as string | null;\nfunction g(): int32 { return lines + 1; }\nfunction fail(): never { throw new Error(\"no\"); }\n";
+	assert checkOk(head + "if (r == null) fail();\nconst lines = r.length;\nconsole.log(g());");
+	assert checkOk(head + "if (r == null) { console.log(\"none\"); fail(); }\nconst lines = r.length;\nconsole.log(g());");
+	assert !checkOk(head + "if (r == null) { function fail(): void {} fail(); }\nconst lines = r.length;\nconsole.log(g());");
+	assert !checkOk(head + "if (r == null) { const fail = (): void => {}; fail(); }\nconst lines = r.length;\nconsole.log(g());");
+}
+
 test "string DU subset field outside if is rejected" {
 	// Outside a narrowed block, s.x reads reinterpreted bytes when the "b"
 	// variant is active — must error demanding discriminant narrowing.
