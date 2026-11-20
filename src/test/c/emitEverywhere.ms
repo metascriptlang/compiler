@@ -33,8 +33,12 @@ function hookReads(): string[] {
 	writeFile(`${dir}/mid.ms`, MID);
 	writeFile(`${dir}/main.ms`, MAIN);
 	env.set("MSC_LOWER_READS", `${dir}/reads`);
+	env.set("MSC_LOWER_UNITS", `${dir}/units`);
+	env.set("MSC_LOWER_UNITS_MODE", "rw");
 	const built = execFileResult(msc, ["build", `${dir}/main.ms`, "--emit=c", "--output=prog"], dir);
 	env.set("MSC_LOWER_READS", "");
+	env.set("MSC_LOWER_UNITS", "");
+	env.set("MSC_LOWER_UNITS_MODE", "");
 	if (built.exitCode != 0) throw new Error(`${built.output}${built.errorOutput}`);
 	const reads: string[] = [];
 	for (const folder of readDir(`${dir}/reads`)) {

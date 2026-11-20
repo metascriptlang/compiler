@@ -67,7 +67,7 @@ import { refusePointerOpsOnJs } from "../checker/byteViews";
 import { checkJsBundleExports, BundleExport } from "../checker/jsBundleExports";
 import { jsBundleReferenceName, jsTreeFunctionName } from "../codegen/js/expressions";
 import { jsEnumObject } from "../codegen/js/declarations";
-import { KeyedOp, sealHookSyms, opMark, opsFrom, replayOps, opsReplayable, reuseOps, rankOpModules, opCanonRows, hookHomes, rebindOps, enterModuleOps, leaveModuleOps } from "../codegen/c/types";
+import { KeyedOp, sealHookSyms, opMark, opsFrom, replayOps, opsReplayable, reuseOps, rankOpModules, setEmitEverywhere, opCanonRows, hookHomes, rebindOps, enterModuleOps, leaveModuleOps } from "../codegen/c/types";
 import { sealRuntimeProcs, compilerFuncSym, bindCompilerFuncs } from "../transform/util";
 import { TargetInfo, hostTargetInfo, hasGenericParams, setConcurrentTypeQueries } from "../checker/types";
 import { SymbolFlag, hasFlag, sealRoutineFlags, sealSymbols } from "../checker/symbol";
@@ -4604,6 +4604,7 @@ function buildCPhases(entryPath: string, opts: CliOptions, session: BuildSession
 
 // Before the graph check: enum toString ops register during checking, and this resets the op tables.
 resetLiftedOps();
+	setEmitEverywhere(loweredUnitsMode() == "rw");
 	const graph = loadAndCheckGraph(entryPath, config, opts, opts.targetInfo, gcModeOf(opts.gcMode), session.check);
 	if (session.check.preludeStale != "") {
 		session.staleReason = `${session.check.preludeStale} of the prelude changed`;
@@ -5110,7 +5111,7 @@ resetLiftedOps();
 		}
 	}
 
-	if (unitsMode != "load" && !session.keep) {
+	if (unitsMode == "rw" && !session.keep) {
 		dropNonOwnedHooks(staged.map((st: { at: int32, job: A2Job, tree: Node }): Node => st.tree), staged.map((st: { at: int32, job: A2Job, tree: Node }): string => st.job.modPath));
 	}
 	if (unitsMode != "load" && !session.keep && !opts.isHcr && gcModeOf(opts.gcMode) == GcMode.Drc) {
@@ -5855,6 +5856,7 @@ export function cmdTest(filePath: string, opts: CliOptions): void {
 // Reference parity: global hook ownership registry shared across all modules.
 // Before the graph check: enum toString ops register during checking, and this resets the op table.
 resetLiftedOps();
+	setEmitEverywhere(false);
 	const fGraph = flowStart();
 	const graph = loadAndCheckGraph(filePath, config, opts, opts.targetInfo, gcModeOf(opts.gcMode), null, true);
 	flowStop("phase.graph", fGraph);

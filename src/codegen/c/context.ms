@@ -631,6 +631,7 @@ export class CEmissionFacts {
 	moduleNameRoots: ModuleNameRoots | null = null;
 	hookOps: HashMap<string, Symbol> | null = null;
 	hookHomes: HashMap<string, string> | null = null;
+	emitEverywhere: boolean = false;
 	opRanks: HashMap<string, int32> | null = null;
 	placedInstances: HashMap<Symbol, Symbol> | null = null;
 	inlineDecls: HashMap<Symbol, Node> = new HashMap<Symbol, Node>();

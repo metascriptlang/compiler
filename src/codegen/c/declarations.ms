@@ -103,7 +103,7 @@ function genFunctionDecl(g: CGen, node: Readonly<Node>, exported: boolean, inlin
 	const isExternFn = (sym != null && hasFlag(sym, SymbolFlag.ImportC)) || decodeRoutineFlags(d.fnFlags).has(RoutineFlag.Extern);
 
 	// A hook another module owns is declared where it is called and defined by its owner.
-	if (sym != null && hasFlag(sym, SymbolFlag.GeneratedOp) && !inlineCopy && !g.preparingDeclarations) {
+	if (g.emissionFacts.emitEverywhere && sym != null && hasFlag(sym, SymbolFlag.GeneratedOp) && !inlineCopy && !g.preparingDeclarations) {
 		const owner = g.emissionFacts.genericOwners.readonlyGet(name);
 		if (owner != null && owner != g.modulePath) return;
 	}

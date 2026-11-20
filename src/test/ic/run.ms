@@ -945,7 +945,11 @@ function runSegmentsCase(name: string, steps: IcStep[], totals: SegmentTotals): 
 			remove(`${debug}/${f}`);
 		}
 		env.set("MSC_CACHE_DIR", `${dir}/coldCache${k}`);
+		env.set("MSC_LOWER_UNITS", `${dir}/coldUnits${k}`);
+		env.set("MSC_LOWER_UNITS_MODE", "rw");
 		const cold = execFileResult(MSC, [...build, ...defineArgs(steps, k)], work);
+		env.delete("MSC_LOWER_UNITS");
+		env.delete("MSC_LOWER_UNITS_MODE");
 		totals.steps += 1;
 		const restored = segmentCount(both(warm), "restored");
 		totals.restored += restored;
@@ -1015,7 +1019,7 @@ function cFilesUnder(dir: string, prefix: string, out: string[]): void {
 	out.sort();
 }
 
-// Every step builds in a new process against one units directory that the steps share, and must emit what a build with no units emits.
+// Every step builds in a new process against one units directory that the steps share, and must emit what a units-mode build with no unit present emits.
 function runLoweredCase(name: string, steps: IcStep[], danger: boolean, totals: LoweredTotals): string[] {
 	const reasons: string[] = [];
 	const dir = `${TMP}/${LOWERED_CHECK}${danger ? "-danger" : ""}/${name.replace(".txt", "")}`;
@@ -1049,7 +1053,11 @@ function runLoweredCase(name: string, steps: IcStep[], danger: boolean, totals: 
 		for (const f of warmFiles) put(`${dir}/warm${k}/${f}`, read(`${emitted}/${f}`));
 		removeAll(`${work}/out`);
 		env.set("MSC_CACHE_DIR", `${dir}/coldCache${k}`);
+		env.set("MSC_LOWER_UNITS", `${dir}/coldUnits${k}`);
+		env.set("MSC_LOWER_UNITS_MODE", "rw");
 		const cold = execFileResult(MSC, [...build, ...defineArgs(steps, k)], work);
+		env.delete("MSC_LOWER_UNITS");
+		env.delete("MSC_LOWER_UNITS_MODE");
 		totals.steps += 1;
 		const loaded = loweredCount(both(warm), "loaded");
 		totals.loaded += loaded;
@@ -1086,7 +1094,7 @@ function runLoweredCase(name: string, steps: IcStep[], danger: boolean, totals: 
 		if (coldFiles.length == 0) reasons.push(`${where}: the cold build emitted no C, so nothing was compared`);
 		if (warmFiles.join(",") != coldFiles.join(",")) reasons.push(`${where}: with units the build emitted [${warmFiles.join(", ")}], without [${coldFiles.join(", ")}]`);
 		for (const f of coldFiles) {
-			if (warmFiles.includes(f) && read(`${dir}/warm${k}/${f}`) != read(`${emitted}/${f}`)) reasons.push(`${where}: ${f} differs from a build without units (diff ${dir}/warm${k}/${f} ${emitted}/${f}); ${lineWith(both(warm), "lowered: loaded=")}`);
+			if (warmFiles.includes(f) && read(`${dir}/warm${k}/${f}`) != read(`${emitted}/${f}`)) reasons.push(`${where}: ${f} differs from a build with no unit present (diff ${dir}/warm${k}/${f} ${emitted}/${f}); ${lineWith(both(warm), "lowered: loaded=")}`);
 		}
 	}
 	env.delete("MSC_CACHE_DIR");

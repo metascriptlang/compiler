@@ -25,12 +25,12 @@ import { TransformContext, NameSet, nameSetContains, nameSetAdd, createNameSet, 
 import { resetTakenOverDecls, attachedOpSym, isRuntimeProcSym, isRuntimeProcCall, makeIdentResolved, makeTypedIdentResolved, makeBlock, makeExprStmt, makeCall, makeMember, makeAssign, makeFnDecl, makeVarDecl, makeReturn, makeIf, makeBinary, makeUnary, makeNull, makeString, makeBool, makeNumber, makeObjectLiteral, makeHiddenAddr, makeHiddenDeref, makeHiddenSubConv, makeWhile, makeArrayAccess, runtimeRef } from "../util";
 import { isForeignPointer, isUnownedSlot, isReadonlyUnownedSlot, createReadonlyView, copyTypeShallow, isPlainFunctionPointer, int32Type, peelTransparentInstance, distinctBody, distinctLayerBody, isPrimitiveKind, isPrimitiveUnionMember, getAttachedOp, unwrapRef, unwrapRefNullUnion, hasAsgnFlag, isAllStringLiteralUnion, createArray, createPtr, createVar, createPrimitive, createRef, stringType, isStringLike, isAwaitable, isAtomicRef, isUnownedRef, instantiatedBodyCount, resetHeldBeyond, inlineVariantStruct, tupleTypeName, voidType, hasGenericParams, isTagCarriedUnion, isMaybeType, unwrapMaybeType, numberType, arrayElementNeedsCleanup, isUncountedElement, setRepr, hasTypeIdentity, classParentOf, isReadonlyView, isSendableFunction, typeCarriesRef, readonlyCountedElement, storesNothing, isNullableBigInt, propagateToOwner, swapHeldBeyond, copyHeldBeyond, HeldBeyondState, literalTagDiscriminant, peelToStruct, enumMemberValue, runtimeClassSym, typeDisplayName, booleanType, jsMemberKind } from "../../checker/types";
 import { storesUnionTag } from "../../checker/fit";
-import { arrayHookSuffix, noteHookDecl, setSeeding, declaresHere, anonTypeName, isAnonTypeName, arrayCTypeName, isReadonlyStructView, viewedArrayElement, refArrayCellName, hookBaseCName, resetHookSyms, copyHookSyms, anonUnionCName, setOpByKey, aliasOpByKey, requireOpByKey, getOpByKey, bindOpByKey, arrayOpElement, isRuntimeArrayFamily, liftedOp, unrecordedOp, opKey, opTypeKey, hasLiftedOp, swapHookSyms, HookSymsState } from "../../codegen/c/types";
+import { arrayHookSuffix, emitEverywhere, noteHookDecl, setSeeding, declaresHere, anonTypeName, isAnonTypeName, arrayCTypeName, isReadonlyStructView, viewedArrayElement, refArrayCellName, hookBaseCName, copyHookSyms, resetHookSyms, anonUnionCName, setOpByKey, aliasOpByKey, requireOpByKey, getOpByKey, bindOpByKey, arrayOpElement, isRuntimeArrayFamily, liftedOp, unrecordedOp, opKey, opTypeKey, hasLiftedOp, swapHookSyms, HookSymsState } from "../../codegen/c/types";
 import { TAG_FIELD, VALUE_FIELD } from "./unionTagLower";
 import { mayCarryForeignAlignment } from "../../codegen/c/types";
 import { parseNumberLiteral } from "../../utils/string";
 import { monoInstanceName } from "../../monomorphize/registry";
-import { lookupInstanceHook } from "../../checker/instantiate";
+import { instanceHomeOf, lookupInstanceHook } from "../../checker/instantiate";
 import { walkNode } from "../walker";
 import { canFormAcycle, isAcyclicRefElement, traceReachesCycle, cellTraceHasEdge, custodyReaches, custodyAddsEdge, formsOnlyOwnedCycles, canFormAcycleCountingOwned } from "../cycles";
 import { makeSymbol, setFlag, hasFlag, SymbolFlag } from "../../checker/symbol";
@@ -2189,11 +2189,11 @@ function pushHook(lctx: LiftCtx, decl: Node): void {
 
 function ensureHooks(typeName: string, objType: Type, refType: Type, orig: Type, declaring: boolean, lctx: LiftCtx, loc: SourceLocation): void {
 	const before = setSeeding(declaresHere(objType));
-	ensureHooksOf(typeName, objType, refType, orig, lctx, loc);
+	ensureHooksOf(typeName, objType, refType, orig, declaring, lctx, loc);
 	setSeeding(before);
 }
 
-function ensureHooksOf(typeName: string, objType: Type, refType: Type, orig: Type, lctx: LiftCtx, loc: SourceLocation): void {
+function ensureHooksOf(typeName: string, objType: Type, refType: Type, orig: Type, declaring: boolean, lctx: LiftCtx, loc: SourceLocation): void {
 	// ----- Guards (order matches old ensureTypeHooks for perf parity) -----
 	if (typeName == "") return;
 	if (hasGenericParams(objType)) return;
@@ -2215,6 +2215,7 @@ function ensureHooksOf(typeName: string, objType: Type, refType: Type, orig: Typ
 
 	// ----- Resolve category via symbol lookup (matches old ensureTypeHooks) -----
 	let isClassOrInterface = refType != null;
+	let isCrossModuleClass = false;
 	if (lctx.checkerCtx != null) {
 		const sym = objType.sym;
 		if (sym != null) {
@@ -2223,8 +2224,16 @@ function ensureHooksOf(typeName: string, objType: Type, refType: Type, orig: Typ
 				|| sym.symbolKind == SymbolKind.Interface) {
 				isClassOrInterface = true;
 				if (refType == null) refType = sym.symbolType;
+				const home = instanceHomeOf(sym);
+				isCrossModuleClass = !emitEverywhere() && home != "" && home != lctx.checkerCtx.modulePath;
 			}
 		}
+	}
+
+	if (isCrossModuleClass && !declaring) {
+		aliasLiftedOps(orig, objType);
+		nameSetAdd(lctx.generated, typeId);
+		return;
 	}
 
 	// Exception (Nim parity, `produceSym` in liftdestructors.nim:1180): plain

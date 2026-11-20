@@ -96,6 +96,17 @@ export function declaresHere(t: Readonly<Type>): boolean {
 
 // While a module lifts the hooks of a type it declares, what it lifts is its own to define: the merge keeps its copy over any other module's.
 let _seeding = false;
+let _emitEverywhere = false;
+
+// Under the lowered-units cache every module lifts the hooks it uses into its own table and the merge keeps one owner per hook; a plain build keeps the first demander's ownership.
+export function setEmitEverywhere(on: boolean): void {
+	_emitEverywhere = on;
+}
+
+export function emitEverywhere(): boolean {
+	return _emitEverywhere;
+}
+
 let _opKeyOfAny: HashMap<Symbol, string> = new HashMap<Symbol, string>();
 
 export function sealHookSyms(sealed: boolean): void {
@@ -182,12 +193,25 @@ export function resetHookSyms(): void {
 export function rankOpModules(paths: Readonly<string[]>, images: Readonly<string[]>): void {
 	_opRanked = [];
 	_opRank = new HashMap<string, int32>();
-	for (const image of [false, true]) {
-		for (const path of paths) {
-			if (images.includes(path) != image) continue;
-			_opRank.set(path, _opRanked.length as int32);
-			_opRanked.push(path);
+	if (_emitEverywhere) {
+		for (const image of [false, true]) {
+			for (const path of paths) {
+				if (images.includes(path) != image) continue;
+				_opRank.set(path, _opRanked.length as int32);
+				_opRanked.push(path);
+			}
 		}
+		_opMerged = null;
+		return;
+	}
+	const roots = buildModuleNameRoots();
+	const keyed: string[] = [];
+	for (const path of paths) keyed.push(`${images.includes(path) ? "1" : "0"}${rootedModuleKey(roots, path)}\t${path}`);
+	keyed.sort();
+	for (const entry of keyed) {
+		const path = entry.substring(entry.indexOf("\t") + 1);
+		_opRank.set(path, _opRanked.length as int32);
+		_opRanked.push(path);
 	}
 	_opMerged = null;
 }
@@ -210,7 +234,15 @@ function opTableOf(modulePath: string): OpTable {
 export function enterModuleOps(modulePath: string, closure: Readonly<HashSet<string>>): void {
 	_opModule = modulePath;
 	_opWriting = opTableOf(modulePath);
-	_opView = [_opWriting, _opShared];
+	if (_emitEverywhere) {
+		_opView = [_opWriting, _opShared];
+		return;
+	}
+	_opView = [_opWriting];
+	for (const path of _opRanked) {
+		if (path != modulePath && closure.has(path)) _opView.push(opTableOf(path));
+	}
+	_opView.push(_opShared);
 }
 
 export function leaveModuleOps(): void {
@@ -252,7 +284,7 @@ function viewedOp(key: string): Symbol | null {
 			return sym;
 		}
 	}
-	if (lowerReadsOn() && _opView.length > 2) recordLowerRead("", "hookOp", key, "none");
+	if (lowerReadsOn() && !_emitEverywhere) recordLowerRead("", "hookOp", key, "none");
 	return null;
 }
 
@@ -353,7 +385,7 @@ function recordOp(key: string, sym: Symbol, canon: boolean, seeded: boolean = fa
 			throw new Error(`internal: generated op '${sym.name}' serves two types: ${heldKey} and ${key}`);
 		}
 		if (heldKey == null) table.keyOfSym.set(sym, key);
-		_opKeyOfAny.set(sym, key);
+		if (_emitEverywhere) _opKeyOfAny.set(sym, key);
 		setFlag(sym, SymbolFlag.TypeBoundOp);
 	}
 	if (held == sym) return;
@@ -401,7 +433,7 @@ export function opMergeWinner(sym: Symbol): Symbol {
 
 export function setSeeding(on: boolean): boolean {
 	const before = _seeding;
-	_seeding = on;
+	_seeding = on && _emitEverywhere;
 	return before;
 }
 
