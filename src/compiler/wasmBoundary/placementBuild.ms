@@ -18,16 +18,20 @@ import {
 	seedProjectDir,
 } from "../defines";
 
-function crossesToChild(opts: CliOptions, name: string): boolean {
-	return name == "projectDir" || !isOptionDefine(opts.defines, name);
+function crossesToChild(defines: DefineTable, name: string): boolean {
+	return name == "projectDir" || !isOptionDefine(defines, name);
 }
 
 export function wasmHalfDefines(opts: CliOptions): DefineTable {
+	return wasmHalfDefinesOf(opts.defines, opts.mode);
+}
+
+export function wasmHalfDefinesOf(defines: DefineTable, mode: number): DefineTable {
 	const t = createDefineTable();
-	for (const name of opts.defines.names) {
-		if (crossesToChild(opts, name)) defineSymbol(t, name, definedValue(opts.defines, name));
+	for (const name of defines.names) {
+		if (crossesToChild(defines, name)) defineSymbol(t, name, definedValue(defines, name));
 	}
-	initDefines(t, "c", "emcc", "wasm32", "drc", opts.mode);
+	initDefines(t, "c", "emcc", "wasm32", "drc", mode);
 	return t;
 }
 
@@ -49,7 +53,7 @@ function wasmHalfOptions(opts: CliOptions): Result<string[], string> {
 	const args = [`--passC=-msimd128 ${opts.passC}`];
 	if (opts.passL != "") args.push(`--passL=${opts.passL}`);
 	for (const name of opts.defines.names) {
-		if (!crossesToChild(opts, name)) continue;
+		if (!crossesToChild(opts.defines, name)) continue;
 		const value = definedValue(opts.defines, name);
 		if (name.includes("=") || name.includes("\0") || value.includes("\0")) {
 			return Result.err("wasm half define cannot be passed to the child: names must not contain '=' or NUL, values must not contain NUL");

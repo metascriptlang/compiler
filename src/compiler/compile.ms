@@ -2088,7 +2088,7 @@ function placeWasmModules(
 		}
 		return wasmNames.get(path)!;
 	};
-	const jsObjects = jsObjectFinder(wasmNamesOf, (decl: Node): JsOnlyDecl | null => jsOnly.has(decl) ? jsOnly.get(decl)! : null);
+	const jsObjects = jsObjectFinder(wasmNamesOf, (sym: Symbol, decl: Node): JsOnlyDecl | null => jsOnly.has(decl) ? jsOnly.get(decl)! : null);
 	const functions: BoundaryFunction[] = [];
 	const handles: Symbol[] = [];
 	for (let i = 0; i < placed.paths.length; i += 1) {

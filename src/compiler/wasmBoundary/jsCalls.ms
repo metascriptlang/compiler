@@ -122,7 +122,7 @@ export interface JsObjectFinder {
 
 export function jsObjectFinder(
 	wasmNamesOf: (modulePath: string) => Result<string[], string>,
-	jsOnlyOf: (decl: Node) => JsOnlyDecl | null,
+	jsOnlyOf: (sym: Symbol, decl: Node) => JsOnlyDecl | null,
 ): JsObjectFinder {
 	const found: JsObjectClass[] = [];
 	const classOf = (t: Type): string | null => {
@@ -130,7 +130,7 @@ export function jsObjectFinder(
 		if (sym == null || sym!.symbolKind != SymbolKind.Class) return null;
 		const decl = sym!.declNode;
 		if (decl == null || !decl!.flags.has(NodeFlag.ExternC)) return null;
-		const only = jsOnlyOf(decl!);
+		const only = jsOnlyOf(sym!, decl!);
 		if (only == null) return null;
 		const inWasm = wasmNamesOf(only!.modulePath);
 		if (!inWasm.ok || inWasm.value.includes(sym!.name)) return null;
