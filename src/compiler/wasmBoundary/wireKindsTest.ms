@@ -20,7 +20,7 @@ const ALL_KINDS: BoundaryKind[] = [
 	BoundaryKind.Bool, BoundaryKind.I8, BoundaryKind.I16, BoundaryKind.I32, BoundaryKind.U8, BoundaryKind.U16,
 	BoundaryKind.U32, BoundaryKind.I64, BoundaryKind.U64, BoundaryKind.F32, BoundaryKind.F64, BoundaryKind.Void,
 	BoundaryKind.Callback, BoundaryKind.String, BoundaryKind.Struct, BoundaryKind.Vec, BoundaryKind.Span,
-	BoundaryKind.Handle, BoundaryKind.Typed,
+	BoundaryKind.Handle, BoundaryKind.Typed, BoundaryKind.Object,
 ];
 
 const SCALARS: BoundaryKind[] = [
@@ -55,6 +55,7 @@ function accepts(kind: BoundaryKind, at: Position, jsSide: boolean): boolean {
 		BoundaryKind.Span => at == Position.Param || at == Position.CallbackParam,
 		BoundaryKind.Handle => (at == Position.Param || at == Position.Result),
 		BoundaryKind.Typed => at == Position.Result,
+		BoundaryKind.Object => at == Position.Param || at == Position.Result,
 	};
 }
 
