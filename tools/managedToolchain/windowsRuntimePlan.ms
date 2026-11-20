@@ -93,6 +93,7 @@ export function sanitizerCmakeArguments(
 		...compilerRtCmakeArguments(target, source, stage, config, build, ninja, prefixMaps,
 			SANITIZERS_DISABLED),
 		"-DCOMPILER_RT_SANITIZERS_TO_BUILD=ubsan_minimal",
+		"-DCOMPILER_RT_HAS_GLINE_TABLES_ONLY_FLAG=OFF", "-DCOMPILER_RT_HAS_G_FLAG=OFF",
 	];
 }
 

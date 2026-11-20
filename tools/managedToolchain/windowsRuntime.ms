@@ -206,6 +206,19 @@ function definedSymbols(nm: string, archive: string): Result<string[], string> {
 	return Result.ok(symbols);
 }
 
+function refuseDebugSections(readobj: string, archive: string): Result<void, string> {
+	const done = captureToolUtf8(readobj, ["--sections", archive]);
+	if (!done.ok) { return Result.err(done.error); }
+	if (done.value.returnCode != 0) {
+		return Result.err("llvm-readobj " + archive + ": " + done.value.errorOutput);
+	}
+	if (done.value.output.contains("Name: .debug_")) {
+		return Result.err(basename(archive) + " was built with DWARF; llvm-strip would store each COFF " +
+			"object's .bss in the file, so turn the debug info off where the build asks for it");
+	}
+	return Result.ok(null);
+}
+
 function checkMovedSymbols(
 	nm: string, libraries: string, builtins: string, target: WindowsTarget,
 ): Result<void, string> {
@@ -543,8 +556,7 @@ function produce(
 	for (const archive of sanitizerArchives(target)) {
 		const built = join(sanitizerBuild, archive);
 		if (!isFile(built)) { return Result.err("the build made no " + basename(archive)); }
-		try runStep(tool("llvm-strip"), ["--strip-debug", built], work,
-			cmakeEnvironment);
+		try refuseDebugSections(tool("llvm-readobj"), built);
 		try engineIo(copyFile(built, join(libraries, basename(archive))));
 	}
 	const directory = windowsTargetName(target);
@@ -565,9 +577,7 @@ function produce(
 	try runStep(inputs.ninja, ["-C", cxxBuild, "-j", String(inputs.jobs), "install"], work, cmakeEnvironment);
 	const layout = cxxLayout(windowsTargetName(target));
 	for (const archive of layout.archives) {
-		try runStep(tool("llvm-strip"),
-			["--strip-debug", join(cxxInstall, archive.built)], work,
-			cmakeEnvironment);
+		try refuseDebugSections(tool("llvm-readobj"), join(cxxInstall, archive.built));
 	}
 	const cxx = try installCxxRuntime(cxxInstall, inputs.llvmSource, stage, windows,
 		layout, cxxCmakeArguments(triple));

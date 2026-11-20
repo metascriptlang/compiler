@@ -72,6 +72,9 @@ function main(): void {
 		sanitizer.indexOf("-DCOMPILER_RT_BUILD_BUILTINS=OFF") >= 0 &&
 		sanitizer.indexOf("-DCOMPILER_RT_SANITIZERS_TO_BUILD=ubsan_minimal") >= 0,
 		"the sanitizer build makes UBSan alone, through the same config");
+	check(sanitizer.indexOf("-DCOMPILER_RT_HAS_GLINE_TABLES_ONLY_FLAG=OFF") >= 0 &&
+		sanitizer.indexOf("-DCOMPILER_RT_HAS_G_FLAG=OFF") >= 0,
+		"compiler-rt adds no line tables of its own to a sanitizer runtime, so no archive needs a strip");
 	check(sanitizerArchives(WindowsTarget.X64).join(" ") ==
 		"compiler-rt/lib/x86_64-w64-windows-gnu/libclang_rt.ubsan_standalone.a " +
 		"compiler-rt/lib/x86_64-w64-windows-gnu/libclang_rt.ubsan_standalone_cxx.a",
