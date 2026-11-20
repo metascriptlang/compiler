@@ -25,7 +25,7 @@ import { mayHoldCycleRoot, disownStmt, disownReturns } from "./spawnLower";
 import {
 	syntheticToken, makeIdentResolved, makeTypedIdentResolved, makeCall, makeExprStmt, makeReturn,
 	makeVarDecl, makeMember, makeNumber, makeNull, makeAbsent, makeBlock, makeBinary,
-	isValueLayoutType, makeHiddenAddr, makeHiddenDeref, makeHiddenStdConv, makeTryFinally, runtimeRef,
+	isValueLayoutType, makeHiddenAddr, makeHiddenDeref, makeHiddenStdConv, makeTryFinally, makeTryCatch, makeCatchSym, runtimeRef,
 	makeFnDecl, makeLocalDecl, addGeneratedFn, generatedFnCount, makeMoveExpr, makeDefaultValue, makeAssign,
 } from "../util";
 import { voidType, noneType, createFunction, createPromise, createSink, createRef, createStruct, createPtr, createPrimitive, freshPrimitive, copyTypeShallow, unwrapRefNullUnion, getSysType, isStructType, isAtomicRef, instantiateGenericBody, typeDisplayName } from "../../checker/types";
@@ -340,6 +340,16 @@ function messageArgs(m: Node, msgParamSym: Symbol, loc: SourceLocation): Node[] 
 	return args;
 }
 
+function replyOf(msgParamSym: Symbol, loc: SourceLocation): Node {
+	return makeCall(runtimeRef("msMsgReplyFuture", loc), [makeTypedIdentResolved(msgParamSym, null, loc)], loc);
+}
+
+function thrownInto(ctx: TransformContext, tryBody: Node, sink: string, before: Node[], loc: SourceLocation): Node {
+	const excSym = makeCatchSym(ctx, "$e");
+	const take = makeCall(runtimeRef(sink, loc), before.concat([makeTypedIdentResolved(excSym, null, loc)]), loc);
+	return makeTryCatch(tryBody, excSym, makeBlock([makeExprStmt(take, loc)], loc), makeBlock([], loc), loc);
+}
+
 function buildDispatchBody(methods: Node[], actorRefType: Type, thisSym: Symbol, msgParamSym: Symbol, ctx: TransformContext, loc: SourceLocation): Node {
 	const stmts: Node[] = [];
 	// Cast void* this to actor's Ref type via HiddenStdConv (no C cast emitted — just type annotation).
@@ -406,7 +416,7 @@ function buildDispatchBody(methods: Node[], actorRefType: Type, thisSym: Symbol,
 				makeCall(runtimeRef(suspendFn, loc), [actorPtr, makeIdentResolved(implFutSym, loc), replyFutArg], loc), loc));
 			body = makeBlock(bodyStmts, loc);
 		} else if (isVoid) {
-			body = makeBlock([makeExprStmt(handlerCall, loc)], loc);
+			body = makeBlock([thrownInto(ctx, makeBlock([makeExprStmt(handlerCall, loc)], loc), "msNoteOrphanError", [], loc)], loc);
 		} else {
 			const retType = m.nodeType != null && m.nodeType.typeReturn != null ? m.nodeType.typeReturn : null;
 			const retMk = typeMsgKind(retType);
@@ -431,10 +441,10 @@ function buildDispatchBody(methods: Node[], actorRefType: Type, thisSym: Symbol,
 				boxDecl.nodeType = VOID_PTR;
 				boxDecl.resolvedSym = boxedSym;
 				const completeCall = makeCall(runtimeRef(completeFn, loc), [futAccessCall, makeIdentResolved(boxedSym, loc)], loc);
-				body = makeBlock([resultDecl, lentArgumentsEndBeforeTheReply, boxDecl, makeExprStmt(completeCall, loc)], loc);
+				body = makeBlock([resultDecl, thrownInto(ctx, makeBlock([lentArgumentsEndBeforeTheReply, boxDecl, makeExprStmt(completeCall, loc)], loc), "msMsgCompleteFailed", [replyOf(msgParamSym, loc)], loc)], loc);
 			} else {
 				const completeCall = makeCall(runtimeRef(completeFn, loc), [futAccessCall, makeIdentResolved(resultSym, loc)], loc);
-				body = makeBlock([resultDecl, lentArgumentsEndBeforeTheReply, makeExprStmt(completeCall, loc)], loc);
+				body = makeBlock([resultDecl, thrownInto(ctx, makeBlock([lentArgumentsEndBeforeTheReply, makeExprStmt(completeCall, loc)], loc), "msMsgCompleteFailed", [replyOf(msgParamSym, loc)], loc)], loc);
 			}
 		}
 		const emptyBlock = makeBlock([], loc);
@@ -771,7 +781,6 @@ function emitActorDispatch(d: ActorDeclData, name: string, actorType: Type, meth
 	fnNode.nodeType = dispatchType;
 	fnNode.paramSyms = dispatchParamSyms;
 	const dispatchSym = mintSym(ctx, SymbolKind.Function, dispatchName, dispatchType);
-	setFlag(dispatchSym, SymbolFlag.NeverRaises);
 	fnNode.resolvedSym = dispatchSym;
 	return fnNode;
 }
