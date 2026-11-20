@@ -3,7 +3,9 @@
 //   node runPage.mjs <dir> <entry.mjs> [--timeout-ms N]
 //
 // <dir> is served on a free localhost port; <entry.mjs> is a path inside it. The page imports the
-// entry, then signals done; an uncaught error or a timeout prints FAIL on stderr and exits 1.
+// entry, then signals done; lines printed after that, from promise callbacks and timers, are kept
+// until SETTLE_MS pass without one, because a page has no empty event loop to exit on as node does.
+// An uncaught error or a timeout prints FAIL on stderr and exits 1.
 // CHROME overrides the Chrome path. Console-only: the page gets no GPU (--disable-gpu).
 import { spawn } from 'node:child_process';
 import { createServer } from 'node:http';
@@ -34,6 +36,7 @@ try {
 `;
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const SETTLE_MS = 500;
 
 export async function runPage(dir, entry, timeoutMs = 30000) {
 	const root = resolve(dir);
@@ -103,6 +106,11 @@ export async function runPage(dir, entry, timeoutMs = 30000) {
 			done = (await send('Runtime.evaluate', { expression: 'window.__wasmmixDone === true', returnByValue: true })).result?.result?.value === true;
 		}
 		if (error === null && !done) error = `timeout after ${timeoutMs} ms without __wasmmixDone`;
+		for (let quiet = 0, seen = lines.length; done && error === null && quiet < SETTLE_MS;) {
+			await sleep(50);
+			quiet = lines.length === seen ? quiet + 50 : 0;
+			seen = lines.length;
+		}
 		await send('Browser.close');
 		ws.close();
 	} catch (e) {
