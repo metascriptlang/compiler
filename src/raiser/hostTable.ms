@@ -82,7 +82,7 @@ import { IoError, IoErrorKind } from "std/io/errors";
 import { ProcessErrorKind } from "std/process/errors";
 import { ChildCore, spawnChild, spawnUnsupported, captureShell, captureArgv, runInherited } from "std/process/native";
 import { ExecFileResult } from "std/process/outcome";
-import "std/compress/zip";
+import { ZipReader, ZipWriter } from "std/compress/zip";
 import { HashAlgorithm, init as cryptoInit, cleanup as cryptoCleanup, encodedHash, digestSync, isHashSupported } from "std/crypto/pure/coreNative";
 
 // What a build records about the files, variables and processes compile-time code reaches; a loaded program records nothing.
@@ -840,69 +840,100 @@ function _bridgeMsStdinDisableBuffering(args: RaiserValue[]): RaiserValue {
 }
 
 // --- std/compress/zip bridges ---
+// The VM sees an index into _zipReaders or _zipWriters, never the object; 0 is
+// the handle a closed or failed open leaves, and answers as no archive does.
 
-@include("runtime/compress/zip.h");
+const _zipReaders: (ZipReader | null)[] = [];
+const _zipWriters: (ZipWriter | null)[] = [];
 
-extern function msZipReaderOpen(data: Readonly<Span<uint8>>): int64;
-extern function msZipReaderCount(handle: int64): int32;
-extern function msZipReaderEntryName(handle: int64, index: int32): string;
-extern function msZipReaderEntrySize(handle: int64, index: int32): int64;
-extern function msZipReaderEntryIsDir(handle: int64, index: int32): int32;
-extern function msZipReaderFind(handle: int64, name: string): int32;
-extern function msZipReaderExtract(handle: int64, index: int32): string;
-extern function msZipReaderClose(handle: int64): void;
-extern function msZipWriterNew(): int64;
-extern function msZipWriterAdd(handle: int64, name: string, data: Readonly<Span<uint8>>, level: int32): int32;
-extern function msZipWriterFinalize(handle: int64): string;
-extern function msZipWriterClose(handle: int64): void;
+function _zipReaderOf(v: RaiserValue): ZipReader | null {
+	const id = unboxInt(v) as int64;
+	if (id == 0) return null;
+	const reader = id >= 1 && id <= _zipReaders.length ? _zipReaders[id - 1] : null;
+	if (reader == null) raiseFromHost(`zip reader handle ${id} is not an open archive of this run`, true);
+	return reader;
+}
+
+function _zipWriterOf(v: RaiserValue): ZipWriter | null {
+	const id = unboxInt(v) as int64;
+	if (id == 0) return null;
+	const writer = id >= 1 && id <= _zipWriters.length ? _zipWriters[id - 1] : null;
+	if (writer == null) raiseFromHost(`zip writer handle ${id} is not an open writer of this run`, true);
+	return writer;
+}
 
 function _bridgeMsZipReaderOpen(args: RaiserValue[]): RaiserValue {
-	return raiserInt(msZipReaderOpen(unboxString(args[0]).asBytes()));
+	const reader = new ZipReader();
+	if (!reader.start(unboxString(args[0]).asBytes())) return raiserInt(0);
+	_zipReaders.push(reader);
+	return raiserInt(_zipReaders.length as int64);
 }
 
 function _bridgeMsZipReaderCount(args: RaiserValue[]): RaiserValue {
-	return boxInt(msZipReaderCount(unboxInt(args[0]) as int64));
+	const reader = _zipReaderOf(args[0]);
+	return boxInt(reader != null ? reader.count() : -1);
 }
 
 function _bridgeMsZipReaderEntryName(args: RaiserValue[]): RaiserValue {
-	return boxString(msZipReaderEntryName(unboxInt(args[0]) as int64, unboxInt(args[1]) as int32));
+	const reader = _zipReaderOf(args[0]);
+	return boxString(reader != null ? reader.entryName(unboxInt(args[1]) as int32) : "");
 }
 
 function _bridgeMsZipReaderEntrySize(args: RaiserValue[]): RaiserValue {
-	return raiserInt(msZipReaderEntrySize(unboxInt(args[0]) as int64, unboxInt(args[1]) as int32));
+	const reader = _zipReaderOf(args[0]);
+	return raiserInt(reader != null ? reader.entrySize(unboxInt(args[1]) as int32) : -1);
 }
 
 function _bridgeMsZipReaderEntryIsDir(args: RaiserValue[]): RaiserValue {
-	return boxInt(msZipReaderEntryIsDir(unboxInt(args[0]) as int64, unboxInt(args[1]) as int32));
+	const reader = _zipReaderOf(args[0]);
+	return boxInt(reader != null ? reader.entryIsDir(unboxInt(args[1]) as int32) : -1);
 }
 
 function _bridgeMsZipReaderFind(args: RaiserValue[]): RaiserValue {
-	return boxInt(msZipReaderFind(unboxInt(args[0]) as int64, unboxString(args[1])));
+	const reader = _zipReaderOf(args[0]);
+	return boxInt(reader != null ? reader.find(unboxString(args[1])) : -1);
 }
 
 function _bridgeMsZipReaderExtract(args: RaiserValue[]): RaiserValue {
-	return boxString(msZipReaderExtract(unboxInt(args[0]) as int64, unboxInt(args[1]) as int32));
+	const reader = _zipReaderOf(args[0]);
+	const data = reader != null ? reader.extract(unboxInt(args[1]) as int32) : null;
+	return boxString(data != null ? rawString(data) : "");
 }
 
 function _bridgeMsZipReaderClose(args: RaiserValue[]): RaiserValue {
-	msZipReaderClose(unboxInt(args[0]) as int64);
+	const reader = _zipReaderOf(args[0]);
+	if (reader != null) {
+		reader.close();
+		_zipReaders[(unboxInt(args[0]) as int64) - 1] = null;
+	}
 	return raiserNil();
 }
 
 function _bridgeMsZipWriterNew(args: RaiserValue[]): RaiserValue {
-	return raiserInt(msZipWriterNew());
+	const writer = new ZipWriter();
+	if (!writer.isOpen()) return raiserInt(0);
+	_zipWriters.push(writer);
+	return raiserInt(_zipWriters.length as int64);
 }
 
 function _bridgeMsZipWriterAdd(args: RaiserValue[]): RaiserValue {
-	return boxInt(msZipWriterAdd(unboxInt(args[0]) as int64, unboxString(args[1]), unboxString(args[2]).asBytes(), unboxInt(args[3]) as int32));
+	const writer = _zipWriterOf(args[0]);
+	const added = writer != null && writer.add(unboxString(args[1]), unboxString(args[2]).asBytes(), unboxInt(args[3]) as int32);
+	return boxInt(added ? 0 : -1);
 }
 
 function _bridgeMsZipWriterFinalize(args: RaiserValue[]): RaiserValue {
-	return boxString(msZipWriterFinalize(unboxInt(args[0]) as int64));
+	const writer = _zipWriterOf(args[0]);
+	const data = writer != null ? writer.finalize() : null;
+	return boxString(data != null ? rawString(data) : "");
 }
 
 function _bridgeMsZipWriterClose(args: RaiserValue[]): RaiserValue {
-	msZipWriterClose(unboxInt(args[0]) as int64);
+	const writer = _zipWriterOf(args[0]);
+	if (writer != null) {
+		writer.close();
+		_zipWriters[(unboxInt(args[0]) as int64) - 1] = null;
+	}
 	return raiserNil();
 }
 

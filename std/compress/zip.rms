@@ -1,7 +1,7 @@
-// std/compress/zip — Raiser tier. Same contract as zip.cms: miniz kernels
-// are host bridges (hostTable.ms) over the same runtime/compress/zip.c the
-// C tier links; reader/writer state is int64 handles, all Result/object
-// construction stays in portable MS on this side.
+// std/compress/zip — Raiser tier. Same contract as zip.cms: the host bridges
+// (hostTable.ms) run the compiler's own ZipReader and ZipWriter of zip.cms;
+// reader/writer state is int64 handles, all Result/object construction stays
+// in portable MS on this side.
 
 import { CompressError, CompressErrorKind, compressError } from "./errors";
 
