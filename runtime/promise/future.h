@@ -194,7 +194,7 @@ typedef struct msFutureEdge {
 /* ===== Future Base (shared fields — used by event loop, callbacks, dispatch) ===== */
 
 typedef struct msFutureBase {
-	_Atomic(bool) finished; /* atomic: cross-thread visibility for worker await */
+	_Alignas(int64_t) _Atomic(bool) finished; /* atomic: cross-thread visibility for worker await */
 	bool failed;          /* set by msFutureFail (even when error payload is NULL) */
 	bool cancelled;       /* set by msFutureCancel */
 	bool crossThreadPublished; /* Amendment H: set on owner thread at submit incref
@@ -228,6 +228,9 @@ typedef struct msFutureBase {
 /* Verify: finished is the first field. awaitGroup.c uses msFutureBaseMinimal
  * (a 1-field struct) to set finished without including all of future.h. */
 _Static_assert(offsetof(msFutureBase, finished) == 0, "msFutureBase.finished must be at offset 0");
+_Static_assert(sizeof(msFutureBase) % _Alignof(int64_t) == 0,
+	"msFutureBase must end on an int64 boundary on every target: msFutureValueAt reads msFuture.value "
+	"at sizeof(msFutureBase), where a typed future also keeps an int64-aligned value (msString, double)");
 
 /* Primitive boxing stores value bits IN the void* pointer. Reading those bits
  * as typed inline fields (msFuture_double.value, msFuture_int32.value) is only
