@@ -632,6 +632,22 @@ static inline void msMsgReplyDispatch(void* fut) {
 #endif
 }
 
+static inline void msMsgCompleteFailed(void* fut, void* err) {
+    msFutureBase* f = (msFutureBase*)fut;
+    if (f == NULL) {
+        msNoteOrphanError(err);
+        return;
+    }
+    if (atomic_load_explicit(&f->finished, memory_order_acquire)) {
+        msDecrefAny(err);
+        return;
+    }
+    f->error = err;
+    f->failed = true;
+    atomic_store_explicit(&f->finished, true, memory_order_release);
+    msMsgReplyDispatch(fut);
+}
+
 /* Fail a CALL reply from any fail site (stop-during-suspend, teardown drain)
  * and release the mailbox's in-flight ref. The release is DEFERRED through
  * the completion queue (Amendment H): these sites can run on an actor-
@@ -717,8 +733,19 @@ static inline void msActorSuspendOn(msActor* a, void* implFut, void* replyFut, m
     msHazardClear(a);
 }
 
+static inline void msActorSuspendNoReply_resume(void* raw, ...) {
+    msActor* a = (msActor*)raw;
+    msFutureBase* impl = (msFutureBase*)atomic_load_explicit(&a->suspendedFut, memory_order_acquire);
+    if (impl->failed && impl->error != NULL) {
+        void* err = impl->error;
+        impl->error = NULL;
+        msNoteOrphanError(err);
+    }
+    msActorResumeFromFut(a);
+}
+
 static inline void msActorSuspend(msActor* a, void* implFut, void* replyFut) {
-    msActorSuspendOn(a, implFut, replyFut, (msClosureFn)msActorResumeFromFut);
+    msActorSuspendOn(a, implFut, replyFut, (msClosureFn)msActorSuspendNoReply_resume);
 }
 
 /* Name registry data (forward declaration — functions defined after monitors section) */

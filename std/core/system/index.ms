@@ -1678,6 +1678,12 @@ extern function msMsgKind(msg: Ptr<void>): int32;
 extern function msMsgReplyFuture(msg: Ptr<void>): Ptr<void>;
 
 @compilerFunc
+extern function msMsgCompleteFailed(fut: Ptr<void>, err: Ptr<void>): void;
+
+@compilerFunc
+extern function msNoteOrphanError(err: Ptr<void>): void;
+
+@compilerFunc
 extern function msMsgGetDouble(m: Ptr<void>, idx: int32): float64;
 
 @compilerFunc
