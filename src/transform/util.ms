@@ -4,7 +4,8 @@
 import { Node, NodeKind, NodeFlag, ForStmtData, ArrayAccessData, DeclKind, SourceLocation, createNode, makeLoc, Symbol, AttachedOp, BlockStmtData, VariableDeclData, IdentifierData, BinaryExprData, UpdateExprData, UnaryExprData, NumberLiteralData, IfStmtData, WhileStmtData, TryCatchStmtData, DoWhileStmtData, SwitchStmtData, SwitchCaseData, ArrayLiteralData, Type, TypeKind, SymbolKind, CallExprData, MemberExprData, noFieldDecorators, BuiltinKind, isEmptyBlock } from "../ast/node";
 import { makeSymbol, setFlag, hasFlag, SymbolFlag } from "../checker/symbol";
 import { stdSymbol } from "../checker/context";
-import { literalBase, isOrdinalEnum, createFunction, createStruct, createArray, createPtr, numberType, int32Type, charType, stringType, booleanType, voidType, nullType, noneType, getSysType, isResult, getResultOkType, getResultErrType, isStringLike, setRepr, spelled, isAffineAwaitable, createClosureType, createVar, unwrapRefNullUnion, literalUnionBase, distinctBody, isNumeric, peelTransparentInstance, peelToRepr } from "../checker/types";
+import { canFormAcycle } from "./cycles";
+import { isAtomicRef, literalBase, isOrdinalEnum, createFunction, createStruct, createArray, createPtr, numberType, int32Type, charType, stringType, booleanType, voidType, nullType, noneType, getSysType, isResult, getResultOkType, getResultErrType, isStringLike, setRepr, spelled, isAffineAwaitable, createClosureType, createVar, unwrapRefNullUnion, literalUnionBase, distinctBody, isNumeric, peelTransparentInstance, peelToRepr } from "../checker/types";
 import { TransformContext, freshTempSym, mintSym, NameSet, nameSetAdd } from "./context";
 import { requireOpByKey } from "../codegen/c/types";
 import { forEachChild } from "../ast/visitor";
@@ -213,6 +214,22 @@ export function makeFutureDropClosure(t: Type | null, ctx: TransformContext, loc
 	fnNode.resolvedSym = sym;
 	_shareFnDecls.push(fnNode);
 	return pair(makeTypedIdentResolved(sym, fnNode.nodeType, loc));
+}
+
+// The future traces the value it owns when the value can close a cycle back to it (NIM-REF
+// AN-20): a counted reference, or a closure in its box. The runtime sets the trace only on a
+// future that took the drop, so the statement follows the one that sets the drop.
+export function makeValueTraceStmt(fut: Node, t: Type | null, ctx: TransformContext, loc: SourceLocation): Node | null {
+	if (t == null || !ownedInFuture(t, ctx.raiserBackend)) return null;
+	const repr = futureRepr(t)!;
+	let proc = "";
+	if (refInFuture(t, ctx.raiserBackend) && !isAtomicRef(repr) && !(repr.sym != null && repr.sym.symbolKind == SymbolKind.Actor) && canFormAcycle(repr, ctx.cyclicCache, ctx.acyclicCache)) {
+		proc = "msFutureValueTracedAsRef";
+	} else if (repr.kind == TypeKind.Function && canFormAcycle(repr, ctx.cyclicCache, ctx.acyclicCache)) {
+		proc = "msFutureValueTracedAsClosure";
+	}
+	if (proc == "") return null;
+	return makeExprStmt(makeCall(runtimeRef(proc, loc), [fut], loc), loc);
 }
 
 export function makeOwnsValueCheck(fut: Node, loc: SourceLocation): Node {

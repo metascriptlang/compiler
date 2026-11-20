@@ -73,7 +73,7 @@ function promiseTypeFor(inner: Type | null): Type {
 	return inner != null ? createPromise(inner) : createPromise(voidType());
 }
 
-import { isStructLikeType, inlineInFuture, boxedInFuture, ownedInFuture, makeValueDropStmts, makeFutureDropClosure, typedFutureReadFn, takeOverDecl } from "../util";
+import { isStructLikeType, inlineInFuture, boxedInFuture, ownedInFuture, makeValueDropStmts, makeFutureDropClosure, makeValueTraceStmt, typedFutureReadFn, takeOverDecl } from "../util";
 
 // $retFut allocation: String needs the 16-byte inline slot; everything else uses
 // the 8-byte generic future (boxed types store a void*). nodeType carries
@@ -112,7 +112,8 @@ function makeOwnValueStmt(retFutSym: Symbol, retFutType: Type, fnReturnInner: Ty
 	if (!ownedInFuture(fnReturnInner, ctx.raiserBackend)) return null;
 	const call = makeCall(runtimeRef("msFutureSetValueDrop", loc),
 		[makeTypedIdentResolved(retFutSym, retFutType, loc), makeValueDropFn(fnReturnInner!, ctx, loc)], loc);
-	return makeExprStmt(call, loc);
+	const trace = makeValueTraceStmt(makeTypedIdentResolved(retFutSym, retFutType, loc), fnReturnInner, ctx, loc);
+	return trace != null ? makeBlock([makeExprStmt(call, loc), trace], loc) : makeExprStmt(call, loc);
 }
 
 // Zero value for a type — used as fallback in msFutureReadT(f, zeroval) when future failed
@@ -222,6 +223,8 @@ export function ownedCompletion(futSym: Symbol, held: Type | null, written: Node
 	const out: Node[] = [];
 	if (!isVoid && ownedInFuture(held, ctx.raiserBackend)) {
 		out.push(makeExprStmt(makeCall(runtimeRef("msFutureOwnResult", loc), [makeTypedIdentResolved(futSym, promiseType, loc), makeFutureDropClosure(held, ctx, loc)], loc), loc));
+		const trace = makeValueTraceStmt(makeTypedIdentResolved(futSym, promiseType, loc), held, ctx, loc);
+		if (trace != null) out.push(trace);
 	}
 	for (const s of makeFutureCompleteStmts(written, isVoid, promiseType, held, loc, futSym, ctx)) out.push(s);
 	return out;

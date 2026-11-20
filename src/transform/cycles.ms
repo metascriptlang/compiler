@@ -150,7 +150,9 @@ function cfaAux(t: Type | null, origKey: string, withRef: boolean, sawPlainEdge:
 			return false;
 		},
 		TypeKind.GenericInstance => {
-			if (isAwaitable(t)) return false;
+			// A Promise is a reference to a future, an inheritable object holding its value and
+			// its callbacks' closures, as Nim's Future[T] (NIM-REF AN-20).
+			if (isAwaitable(t)) return true;
 			if (t.typeReturn == null) {
 				const params = genericParamsOf(t);
 				if (params != "") instantiateGenericBody(t, params);
@@ -343,7 +345,7 @@ function traceEdgeAux(t: Type | null, top: boolean, cyclicCache: NameSet, acycli
 		TypeKind.Function | TypeKind.Unknown => true,
 		TypeKind.Struct | TypeKind.Union | TypeKind.Tuple => firstVisit(typeIdentity(t, marker), marker) && traceEdgeFields(t, cyclicCache, acyclicCache, marker),
 		TypeKind.GenericInstance => {
-			if (isAwaitable(t)) return false;
+			if (isAwaitable(t)) return true;
 			if (t.typeReturn == null) {
 				const params = genericParamsOf(t);
 				if (params != "") instantiateGenericBody(t, params);
@@ -409,6 +411,7 @@ function custodyEdgeAux(t: Type | null, top: boolean, cyclicCache: NameSet, acyc
 		TypeKind.Function | TypeKind.Unknown => true,
 		TypeKind.Struct | TypeKind.Union | TypeKind.Tuple => firstVisit(typeIdentity(t, marker), marker) && custodyEdgeFields(t, t, cyclicCache, acyclicCache, marker),
 		TypeKind.GenericInstance => {
+			if (isAwaitable(t)) return true;
 			const body = instanceBody(t);
 			if (body == null || !firstVisit(typeIdentity(t, marker), marker)) return false;
 			if (body.kind == TypeKind.Struct || body.kind == TypeKind.Union || body.kind == TypeKind.Tuple) return custodyEdgeFields(body, t, cyclicCache, acyclicCache, marker);

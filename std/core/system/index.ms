@@ -1429,6 +1429,12 @@ extern function msFutureSetValueDrop(fp: Ptr<void>, drop: () => void): void;
 extern function msFutureDropUnread(sink fp: Ptr<void>, drop: () => void): Ptr<void>;
 
 @compilerFunc
+extern function msFutureValueTracedAsRef(fp: Ptr<void>): void;
+
+@compilerFunc
+extern function msFutureValueTracedAsClosure(fp: Ptr<void>): void;
+
+@compilerFunc
 extern function msActorLendFuture(sink fp: Ptr<void>): Ptr<void>;
 
 @compilerFunc

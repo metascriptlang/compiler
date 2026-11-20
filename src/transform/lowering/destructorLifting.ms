@@ -993,7 +993,7 @@ function fillBody(hook: string, x: Node, y: Node, fieldName: string, fieldType: 
 		},
 		TypeKind.GenericInstance => {
 			if (isAwaitable(fieldType)) {
-				refOp(hook, xf, yf, empties, fieldType, false, false, lctx, buf, loc);
+				refOp(hook, xf, yf, empties, fieldType, isCyclicType(fieldType, lctx, visited), false, lctx, buf, loc);
 				return;
 			}
 			if (distinctBody(fieldType) != null) {
