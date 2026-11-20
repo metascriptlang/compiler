@@ -87,6 +87,7 @@ let _opRank: HashMap<string, int32> = new HashMap<string, int32>();
 let _opMerged: HashMap<string, Symbol> | null = null;
 let _reusedOps: HashMap<string, Symbol> = new HashMap<string, Symbol>();
 let _opNameKey: HashMap<string, string> = new HashMap<string, string>();
+let _opKeyOfAny: HashMap<Symbol, string> = new HashMap<Symbol, string>();
 
 export function sealHookSyms(sealed: boolean): void {
 	_hookSymsSealed = sealed;
@@ -164,6 +165,7 @@ export function resetHookSyms(): void {
 	_opMerged = null;
 	_reusedOps = new HashMap<string, Symbol>();
 	_opNameKey = new HashMap<string, string>();
+	_opKeyOfAny = new HashMap<Symbol, string>();
 }
 
 export function rankOpModules(paths: Readonly<string[]>, images: Readonly<string[]>): void {
@@ -342,6 +344,7 @@ function recordOp(key: string, sym: Symbol, canon: boolean): void {
 			throw new Error(`internal: generated op '${sym.name}' serves two types: ${heldKey} and ${key}`);
 		}
 		if (heldKey == null) table.keyOfSym.set(sym, key);
+		_opKeyOfAny.set(sym, key);
 		setFlag(sym, SymbolFlag.TypeBoundOp);
 	}
 	if (held == sym) return;
@@ -369,6 +372,14 @@ export function hasLiftedOp(t: Type, op: AttachedOp): boolean {
 
 export function getOpByKey(t: Readonly<Type>, op: AttachedOp): Symbol | null {
 	return viewedOp(opKey(t, op));
+}
+
+// Two modules that both mint a hook hold two symbols of one key; the merge keeps the lowest-ranked one.
+export function sameOpSym(held: Symbol | null, sym: Symbol | null): boolean {
+	if (held == sym) return true;
+	if (held == null || sym == null) return false;
+	const key = _opKeyOfAny.get(held);
+	return key != null && key == _opKeyOfAny.get(sym);
 }
 
 export function hookOps(): HashMap<string, Symbol> {
