@@ -21,10 +21,10 @@
 // conservative syntactic match. Side-effecting indexes (arr[i++]) fall through.
 
 import { Node, NodeKind, SourceLocation, Symbol, BinaryExprData, ArrayAccessData, StringLiteralData, IdentifierData, MemberExprData, NumberLiteralData, CallExprData, HiddenDerefData, UpdateExprData, ExprStmtData, TypeKind } from "../../ast/node";
-import { isNumeric, isStringLike, isIntegerType, peelTransparentInstance, stringType } from "../../checker/types";
+import { isNumeric, isStringLike, isIntegerType, peelTransparentInstance, stringType, booleanType } from "../../checker/types";
 import { TransformContext, reportTransformError } from "../context";
-import { walkNode, isFuncBoundary } from "../walker";
-import { makeCall, makeNumber, makeHiddenAddr, runtimeRef, isRuntimeProcCall } from "../util";
+import { walkNode, isFuncBoundary, hasEffect } from "../walker";
+import { makeCall, makeNumber, makeHiddenAddr, makeUnary, runtimeRef, isRuntimeProcCall } from "../util";
 import { clonePlace } from "../place";
 import { anyDescendant, Visit } from "../../ast/visitor";
 import { isAssignOp } from "../../ast/operators";
@@ -39,6 +39,30 @@ export function lowerStringOps(program: Node, ctx: TransformContext): Node {
 	walkNode(program, (node: Node): Node => rewriteStringOp(node, w, readFirst, ctx));
 	for (const n of readFirst) { concatReadingTargetFirst(n, ctx); }
 	return program;
+}
+
+export function fuseSliceCompares(program: Node): Node {
+	return walkNode(program, fuseSliceCompare);
+}
+
+function fuseSliceCompare(node: Node): Node {
+	if (node.kind != NodeKind.BinaryExpr) return node;
+	const d = node.data as BinaryExprData;
+	const negated = d.operator == "!=" || d.operator == "!==";
+	if (!negated && d.operator != "==" && d.operator != "===") return node;
+	const parts = stringSliceParts(d.left);
+	if (parts == null || !isStringTyped(d.right) || hasEffect(d.right)) return node;
+	const loc = node.location;
+	const fused = makeCall(runtimeRef("msStringSliceEquals", loc), [parts![0], parts![1], parts![2], d.right], loc);
+	fused.nodeType = booleanType();
+	return negated ? makeUnary("!", fused, loc) : fused;
+}
+
+function stringSliceParts(n: Node): Node[] | null {
+	if (n.kind != NodeKind.CallExpr || n.resolvedSym == null || n.resolvedSym!.nativeName != "msStringSlice") return null;
+	const d = n.data as CallExprData;
+	const parts: Node[] = d.callee.kind == NodeKind.MemberExpr ? [(d.callee.data as MemberExprData).object].concat(d.arguments) : d.arguments.slice(0);
+	return parts.length == 3 && isStringTyped(parts[0]) ? parts : null;
 }
 
 // ===== Rewriter =====

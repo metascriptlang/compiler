@@ -101,7 +101,7 @@ import { lowerBuiltins } from "./native/builtinLower";
 import { lowerCStringConv } from "./native/cstringConvLower";
 import { lowerOperators, lowerUserOperators, lowerClosureEqualities, bindCollectionKeyOps } from "./lowering/operatorLower";
 import { lowerBigIntOps } from "./native/bigIntOpLower";
-import { lowerStringOps } from "./native/stringOpLower";
+import { lowerStringOps, fuseSliceCompares } from "./native/stringOpLower";
 import { lowerConditionalExpr } from "./lowering/conditionalExprLower";
 import { planModuleTdz } from "./lowering/moduleTdz";
 import { lowerUpdateExpr } from "./lowering/updateExprLower";
@@ -372,6 +372,7 @@ export function transformProgramTail(head: TransformHead, asyncModuleBody: boole
 	// them (fixes `const has = provide(path).ok` leaking the Result). C/DRC only.
 	result = lowerUnionConversions(result, ctx);
 	flowLap("pass.lowerUnionConversions");
+	if (!jsBackend) { result = fuseSliceCompares(result); flowLap("pass.fuseSliceCompares"); }
 	if (!jsBackend) { result = lowerCallHoist(result, ctx); flowLap("pass.lowerCallHoist"); }
 	result = lowerBuiltins(result, ctx);
 	flowLap("pass.lowerBuiltins");

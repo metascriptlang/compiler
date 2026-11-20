@@ -60,3 +60,27 @@ test "E2E C: string param and return" {
 	assert c.ok;
 	assert c.value.contains("msString");
 }
+
+test "E2E C: a slice compared with == or != is compared in place, never built" {
+	const c = compileToC(`
+		function at(s: string, i: int32, t: string): boolean { return s.slice(i, i + 2) == t; }
+		function off(s: string, i: int32, t: string): boolean { return s.slice(i, i + 2) != t; }
+		console.log(at("abc", 0, "ab"), off("abc", 1, "bc"));
+	`);
+	assert c.ok;
+	assert c.value.contains("msStringSliceEquals(") && !c.value.contains("msStringSlice("), c.value;
+}
+
+test "E2E C: a slice compared with a right side that has an effect is built before that side runs" {
+	const c = compileToC(`
+		let seen = "";
+		function next(): string {
+			seen += "x";
+			return "ab";
+		}
+		function first(s: string): boolean { return s.slice(0, 2) == next(); }
+		console.log(first("abc"));
+	`);
+	assert c.ok;
+	assert c.value.contains("msStringSlice(") && !c.value.contains("msStringSliceEquals("), c.value;
+}

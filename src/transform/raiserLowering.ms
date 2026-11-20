@@ -59,7 +59,7 @@ import { lowerValueParamSnapshot } from "./lowering/valueParamSnapshot";
 import { liftDestructors } from "./lowering/destructorLifting";
 import { lowerUnownedStores } from "./native/unownedStoreLower";
 import { injectRaiserRangeChecks } from "./native/rangeCheckInject";
-import { lowerStringOps } from "./native/stringOpLower";
+import { lowerStringOps, fuseSliceCompares } from "./native/stringOpLower";
 import { lowerStringIndexReads } from "./lowering/stringIndexLower";
 import { lowerBigIntOps } from "./native/bigIntOpLower";
 import { enterCompilerFuncs, leaveCompilerFuncs, callBuiltinKind } from "./util";
@@ -151,6 +151,7 @@ function lowerForRaiser(program: Node, ctx: TransformContext, placed: boolean, n
 	result = injectRaiserRangeChecks(result, ctx);
 	result = lowerUnionConversions(result, ctx);
 	result = lowerStringIndexReads(result, ctx);
+	result = fuseSliceCompares(result);
 	if (placed) result = lowerCallHoist(result, ctx);
 	result = lowerClosureEqualities(result, ctx);
 	result = lowerBigIntOps(result, ctx);
