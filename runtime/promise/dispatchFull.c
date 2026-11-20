@@ -348,17 +348,31 @@ static void msDispatcherCallSoon(msClosure cb) {
 static HANDLE volatile gWakeIocps[MS_WAKE_IOCP_MAX];
 static volatile LONG gWakeIocpCount = 0;
 
+/* A pool thread gets a loop port when it opens an io engine. The futures it publishes name the
+ * port (msLoopCompletionQueue), so a completion another thread posts for them goes there and wakes
+ * the thread, as a POSIX worker's channel does (ULTRALOCK A3); every other future names no port
+ * and completes on the main loop. Never freed: a future may name it until the process ends. */
+typedef struct msWorkerLoopPort { HANDLE iocp; int schedId; } msWorkerLoopPort;
+static MS_THREAD_LOCAL msWorkerLoopPort* tlWorkerLoopPort = NULL;
+
 msDispatcher* msGetDispatcher(void) {
 	if (gDispatcher == NULL) {
 		if (!msIsPoolWorker) msClaimLoopThread();
 		gDispatcher = (msDispatcher*)msMemAlloc0(sizeof(msDispatcher));
 		gDispatcher->iocp = CreateIoCompletionPort(INVALID_HANDLE_VALUE, NULL, 0, 0);
-		/* Register in the wake registry — the IOCP mirror of POSIX's
-		 * msSelectorRegister(gDispatcher->selector, <main channel wake fd>, …) in the
-		 * #else branch below. */
-		LONG idx = InterlockedIncrement(&gWakeIocpCount) - 1;
-		if (idx >= 0 && idx < MS_WAKE_IOCP_MAX) {
-			gWakeIocps[idx] = gDispatcher->iocp;
+		if (msIsPoolWorker) {
+			msWorkerLoopPort* port = (msWorkerLoopPort*)msMemAlloc0(sizeof(msWorkerLoopPort));
+			port->iocp = gDispatcher->iocp;
+			port->schedId = msPoolWorkerSchedId;
+			tlWorkerLoopPort = port;
+		} else {
+			/* Register in the wake registry — the IOCP mirror of POSIX's
+			 * msSelectorRegister(gDispatcher->selector, <main channel wake fd>, …) in the
+			 * #else branch below. */
+			LONG idx = InterlockedIncrement(&gWakeIocpCount) - 1;
+			if (idx >= 0 && idx < MS_WAKE_IOCP_MAX) {
+				gWakeIocps[idx] = gDispatcher->iocp;
+			}
 		}
 		msCallSoonProc = msDispatcherCallSoon;
 		msArmExitDrain();
@@ -369,6 +383,16 @@ msDispatcher* msGetDispatcher(void) {
 static HANDLE msFirstLoopIocp(void) {
 	LONG n = InterlockedCompareExchange(&gWakeIocpCount, 0, 0);
 	return n > 0 ? gWakeIocps[0] : NULL;
+}
+
+static HANDLE msLoopPortOf(void* queue) {
+	return queue != NULL ? ((msWorkerLoopPort*)queue)->iocp : msFirstLoopIocp();
+}
+
+static void msPostToLoop(void* queue, HANDLE iocp, msCompletionMsg* msg) {
+	PostQueuedCompletionStatus(iocp, 0, 0, (LPOVERLAPPED)msg);
+	msWorkerLoopPort* port = (msWorkerLoopPort*)queue;
+	if (port != NULL && port != tlWorkerLoopPort) msPoolWakeWorker(port->schedId);
 }
 
 /* Init the cross-thread wake channel early — called by msActorRegister before
@@ -428,8 +452,8 @@ void msEnsureLoopChannel(void) {
  * steppers hang (Amendment A / I15). */
 void msCompletionQueuePushOwned(void* fut, bool isFail, void* error) {
 	if (msCompletionOnActor(fut)) return;
-	HANDLE iocp = gDispatcher != NULL ? gDispatcher->iocp : NULL;
-	if (iocp == NULL) iocp = msFirstLoopIocp();
+	void* queue = ((msFutureBase*)fut)->completionQueue;
+	HANDLE iocp = msLoopPortOf(queue);
 	if (iocp == NULL) {
 		if (isFail) msFutureFail(fut, error);
 		else msFutureComplete(fut, NULL);
@@ -441,15 +465,25 @@ void msCompletionQueuePushOwned(void* fut, bool isFail, void* error) {
 	msg->isFail = isFail;
 	msg->error = error;
 	msg->kind = 0;
-	PostQueuedCompletionStatus(iocp, 0, 0, (LPOVERLAPPED)msg);
+	msPostToLoop(queue, iocp, msg);
 }
 
 /* Amendment H (Windows): deferred closure-env release — same kind=-3 message
  * msPostEnvRelease posts, reached through the queue-named API thread.h calls
  * under MS_FUTURE_SUBMIT_REF. */
 void msCompletionQueuePushEnvRelease(void* env, void* ownerQueue) {
-	(void)ownerQueue;
-	msPostEnvRelease(env);
+	HANDLE iocp = msLoopPortOf(ownerQueue);
+	if (iocp == NULL) {
+		msDecrefAny(env);
+		return;
+	}
+	msCompletionMsg* msg = (msCompletionMsg*)msMemAlloc(sizeof(msCompletionMsg));
+	msg->fut = NULL;
+	msg->value = env;
+	msg->isFail = false;
+	msg->error = NULL;
+	msg->kind = -3;
+	msPostToLoop(ownerQueue, iocp, msg);
 }
 
 /* Amendment H on Windows: deferred future releases ride the same IOCP as
@@ -458,23 +492,23 @@ void msCompletionQueuePushEnvRelease(void* env, void* ownerQueue) {
  * loop thread, serializing with the drain's own decref. */
 void msCompletionQueuePushReleaseBatch(void** futs, int count) {
 	if (count <= 0) return;
-	HANDLE iocp = gDispatcher != NULL ? gDispatcher->iocp : NULL;
-	if (iocp == NULL) iocp = msFirstLoopIocp();
-	if (iocp == NULL) {
-		/* No loop exists yet — single-threaded process, inline decref is safe. */
-		for (int i = 0; i < count; i++) msFutureDrcDestroy(futs[i]);
-		return;
-	}
 	for (int i = 0; i < count; i++) {
 		if (futs[i] == NULL) continue;
 		msRefuseActorOwnedOnChannel(futs[i], "a deferred release");
+		void* queue = ((msFutureBase*)futs[i])->completionQueue;
+		HANDLE iocp = msLoopPortOf(queue);
+		if (iocp == NULL) {
+			/* No loop exists yet — single-threaded process, inline decref is safe. */
+			msFutureDrcDestroy(futs[i]);
+			continue;
+		}
 		msCompletionMsg* msg = (msCompletionMsg*)msMemAlloc(sizeof(msCompletionMsg));
 		msg->fut = NULL;
 		msg->value = futs[i];
 		msg->isFail = false;
 		msg->error = NULL;
 		msg->kind = -2;
-		PostQueuedCompletionStatus(iocp, 0, 0, (LPOVERLAPPED)msg);
+		msPostToLoop(queue, iocp, msg);
 	}
 }
 
@@ -482,8 +516,8 @@ void msCompletionQueuePushReleaseBatch(void** futs, int count) {
  * thread adopts it behind the mailbox release the same poster queues next. */
 void msCompletionQueuePushOrphanNote(void* fut) {
 	msRefuseActorOwnedOnChannel(fut, "an orphan note");
-	HANDLE iocp = gDispatcher != NULL ? gDispatcher->iocp : NULL;
-	if (iocp == NULL) iocp = msFirstLoopIocp();
+	void* queue = ((msFutureBase*)fut)->completionQueue;
+	HANDLE iocp = msLoopPortOf(queue);
 	if (iocp == NULL) {
 		fputs("internal: orphan note posted with no loop to adopt it\n", stderr);
 		abort();
@@ -494,7 +528,7 @@ void msCompletionQueuePushOrphanNote(void* fut) {
 	msg->isFail = false;
 	msg->error = NULL;
 	msg->kind = -4;
-	PostQueuedCompletionStatus(iocp, 0, 0, (LPOVERLAPPED)msg);
+	msPostToLoop(queue, iocp, msg);
 }
 
 static void msIocpDispatchMsg(msCompletionMsg* msg) {
@@ -552,12 +586,13 @@ bool msCompletionQueueDrain(void) {
 }
 
 bool msCompletionQueueDrainAll(void) { return msCompletionQueueDrain(); }
-void* msLoopCompletionQueue(void) { return NULL; }
+void* msLoopCompletionQueue(void) { return tlWorkerLoopPort; }
 bool msWorkerLoopPump(void) {
-	if (!msWorkerIoPending()) return false;
+	if (tlWorkerLoopPort == NULL) return false;
 	const msTaskFrame* frame = msPoolFrameSwap(NULL);
 	msActor* actor = msActorStepOut();
-	bool didWork = msWorkerEnginePoll(0) > 0;
+	bool didWork = msCompletionQueueDrain();
+	msProcessCallbacks(gDispatcher, &didWork);
 	msFutureReleaseFlush();
 	msSettleWorkerWork();
 	msActorStepBack(actor);
@@ -1385,8 +1420,7 @@ void msRunForever(void) {
  * through the IOCP here. POSIX keeps its native queue path. */
 #ifdef _WIN32
 void msPostEnvRelease(void* env) {
-	HANDLE iocp = gDispatcher != NULL ? gDispatcher->iocp : NULL;
-	if (iocp == NULL) iocp = msFirstLoopIocp();
+	HANDLE iocp = msFirstLoopIocp();
 	if (iocp == NULL) {
 		/* No loop exists yet — the process is effectively single-threaded at
 		 * this point, so an inline decref is race-free. */
