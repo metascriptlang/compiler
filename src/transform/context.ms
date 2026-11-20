@@ -44,6 +44,7 @@ export class TransformContext {
 	liftCounter: number;
 	liftedEnvNames: string[];
 	actorImpls: HashMap<Symbol, Symbol>;  // actor method → its _impl handler (actor lowering emits async ones in lowerActorPre)
+	lendingImpls: HashSet<Symbol>;  // suspending _impl of an actor CALL: its parameters are lent until the reply (ULTRALOCK V6)
 	jsEnumToStrings: EnumToStringCopy[];
 	tdzFlags: HashMap<Symbol, Symbol>;  // module binding → its initialized flag (moduleTdz); every read and write inside a function is guarded by it
 	liftTables: WriteSummaries | null;
@@ -64,7 +65,7 @@ export interface EnumToStringCopy {
 }
 
 export function createTransformContext(): TransformContext {
-	return { tempCounter: 0, checkerCtx: null as unknown as CheckerContext, jsBackend: false, raiserBackend: false, reloadableModules: [], rangeChecks: true, jsOverflowChecks: true, boundChecks: true, objChecks: true, keepBuiltinMemberCalls: false, pendingTupleOps: [], pendingUnionEqs: [], cyclicCache: createNameSet(), acyclicCache: createNameSet(), liftCounter: 0, liftedEnvNames: [], actorImpls: new HashMap<Symbol, Symbol>(), jsEnumToStrings: [], tdzFlags: new HashMap<Symbol, Symbol>(), liftTables: null, importClosure: null, frameReach: null, facts: 0 as BitSet<ModuleFact>, factsCollected: false };
+	return { tempCounter: 0, checkerCtx: null as unknown as CheckerContext, jsBackend: false, raiserBackend: false, reloadableModules: [], rangeChecks: true, jsOverflowChecks: true, boundChecks: true, objChecks: true, keepBuiltinMemberCalls: false, pendingTupleOps: [], pendingUnionEqs: [], cyclicCache: createNameSet(), acyclicCache: createNameSet(), liftCounter: 0, liftedEnvNames: [], actorImpls: new HashMap<Symbol, Symbol>(), lendingImpls: new HashSet<Symbol>(), jsEnumToStrings: [], tdzFlags: new HashMap<Symbol, Symbol>(), liftTables: null, importClosure: null, frameReach: null, facts: 0 as BitSet<ModuleFact>, factsCollected: false };
 }
 
 export function createTransformContextWithChecker(cc: CheckerContext): TransformContext {

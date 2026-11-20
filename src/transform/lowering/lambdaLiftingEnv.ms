@@ -1,4 +1,4 @@
-import { Node, NodeKind, DeclKind, SourceLocation, NodeFlag, SymbolKind, Symbol, createNode, BlockStmtData, VariableDeclData, IfStmtData, WhileStmtData, Type, TypeKind } from "../../ast/node";
+import { Node, NodeKind, DeclKind, SourceLocation, NodeFlag, SymbolKind, Symbol, createNode, BlockStmtData, VariableDeclData, MemberExprData, ArrayAccessData, HiddenDerefData, HiddenStdConvData, BinaryExprData, UpdateExprData, MoveExprData, IfStmtData, WhileStmtData, Type, TypeKind } from "../../ast/node";
 import {
 	TransformContext, SymSet, createSymSet, symSetAdd, symSetContains, reportTransformError, mintSym,
 	newLoweredSym,
@@ -10,8 +10,9 @@ import {
 	resolveSimpleTypeStr,
 } from "../util";
 import {
-	createCursor, createPtr, createRef, isAwaitable, unwrapRefNullUnion, voidType,
+	createCursor, createPtr, createRef, isAwaitable, unwrapRefNullUnion, voidType, isSinkTypeForParam,
 } from "../../checker/types";
+import { forEachChild } from "../../ast/visitor";
 import { CaptureCursors, inferCaptureCursors } from "../../analyzer/cursors";
 import { WriteEffects, createRoutineDecls, createWriteSummaries } from "../../analyzer/writeEffects";
 import { RcInfo, RcKind, classifyType } from "../../analyzer/classify";
@@ -696,11 +697,86 @@ function envStructNamed(state: LiftState, name: string): boolean {
 	return state.ctx.liftedEnvNames.includes(name);
 }
 
+// ULTRALOCK V6 freezes only the CALL's lent partition until the reply; code that runs during a
+// suspension may change anything else, so a local rooted in `this` or module state stays owned.
+function lentAcrossSuspensions(body: Node, captures: SymSet, params: SymSet): HashSet<Symbol> {
+	const lent = new HashSet<Symbol>();
+	const bound = new HashMap<Symbol, Node[]>();
+	const written = new HashSet<Symbol>();
+	collectBinds(body, captures, bound, written);
+	for (const p of params.items) {
+		if (symSetContains(captures, p) && p.name != "this" && !written.has(p) && !bound.has(p) && borrowedParam(p)) lent.add(p);
+	}
+	let grew = true;
+	while (grew) {
+		grew = false;
+		for (const sym of bound.keys()) {
+			if (lent.has(sym) || written.has(sym) || symSetContains(params, sym)) continue;
+			const vs = bound.get(sym)!;
+			if (vs.some((v: Node): boolean => v.kind != NodeKind.NullLiteral) && vs.every((v: Node): boolean => { if (v.kind == NodeKind.NullLiteral) return true; const r = pathRoot(v); return r != null && lent.has(r); })) {
+				lent.add(sym);
+				grew = true;
+			}
+		}
+	}
+	return lent;
+}
+
+function borrowedParam(p: Symbol): boolean {
+	const t = p.symbolType;
+	return t != null && !isSinkTypeForParam(t) && t.kind != TypeKind.Var;
+}
+
+function pathRoot(n: Node | null): Symbol | null {
+	let p = n;
+	while (p != null) {
+		match (p.kind) {
+			NodeKind.Identifier => { return p.resolvedSym; },
+			NodeKind.MemberExpr => { p = (p.data as MemberExprData).object; },
+			NodeKind.ArrayAccess => { p = (p.data as ArrayAccessData).array; },
+			NodeKind.HiddenDeref => { p = (p.data as HiddenDerefData).expr; },
+			NodeKind.HiddenStdConv | NodeKind.HiddenSubConv => { p = (p.data as HiddenStdConvData).convExpr; },
+			_ => { return null; },
+		};
+	}
+	return null;
+}
+
+function bindTo(bound: HashMap<Symbol, Node[]>, sym: Symbol, value: Node): void {
+	const vs = bound.get(sym);
+	if (vs != null) vs.push(value);
+	else bound.set(sym, [value]);
+}
+
+function collectBinds(n: Node | null, captures: SymSet, bound: HashMap<Symbol, Node[]>, written: HashSet<Symbol>): void {
+	if (n == null) return;
+	if (n.kind == NodeKind.VariableDecl && n.resolvedSym != null && symSetContains(captures, n.resolvedSym)) {
+		const init = (n.data as VariableDeclData).initializer;
+		if (init != null) bindTo(bound, n.resolvedSym, init);
+	} else if (n.kind == NodeKind.BinaryExpr) {
+		const d = n.data as BinaryExprData;
+		const target = d.left.kind == NodeKind.Identifier ? d.left.resolvedSym : null;
+		if (target != null && symSetContains(captures, target)) {
+			if (d.operator == "=") bindTo(bound, target, d.right);
+			else if (d.operator.endsWith("=") && d.operator != "==" && d.operator != "!=" && d.operator != "===" && d.operator != "!==" && d.operator != "<=" && d.operator != ">=") written.add(target);
+		}
+	} else if (n.kind == NodeKind.UpdateExpr) {
+		const arg = (n.data as UpdateExprData).updateArg;
+		if (arg.kind == NodeKind.Identifier && arg.resolvedSym != null) written.add(arg.resolvedSym);
+	} else if (n.kind == NodeKind.MoveExpr) {
+		const arg = (n.data as MoveExprData).moveArg;
+		if (arg != null && arg.kind == NodeKind.Identifier && arg.resolvedSym != null) written.add(arg.resolvedSym);
+	}
+	forEachChild(n, (c: Node): void => { collectBinds(c, captures, bound, written); });
+}
+
 // Creates the shared env struct type and hoisted declaration for a function.
 // Called after detectAllCaptures finds captures, before walkLiftBody.
 
-export function setupSharedEnv(state: LiftState, body: Node, allCaptures: SymSet, allCapturedIdents: Node[], loc: SourceLocation, entryChainNames: string[], entryChainTypes: Type[], ownLocals: SymSet | null, loopSyms: SymSet, suspends: boolean): void {
-	const lent: CaptureCursors = suspends ? { lent: new HashSet<Symbol>(), envEscapes: true } : inferCaptureCursors(state.writes, body, state.currentParams.items);
+export function setupSharedEnv(state: LiftState, body: Node, allCaptures: SymSet, allCapturedIdents: Node[], loc: SourceLocation, entryChainNames: string[], entryChainTypes: Type[], ownLocals: SymSet | null, loopSyms: SymSet, suspends: boolean, lendsUntilReply: boolean): void {
+	const lent: CaptureCursors = lendsUntilReply ? { lent: lentAcrossSuspensions(body, allCaptures, state.currentParams), envEscapes: true }
+		: suspends ? { lent: new HashSet<Symbol>(), envEscapes: true }
+		: inferCaptureCursors(state.writes, body, state.currentParams.items);
 	const outerEnvName = entryChainNames.length > 0 ? entryChainNames[0] : "";
 	const outerEnvStructType = entryChainTypes.length > 0 ? entryChainTypes[0] : (null as unknown as Type);
 	const frameCaptures = createSymSet();

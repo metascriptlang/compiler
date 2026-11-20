@@ -1249,6 +1249,7 @@ export function lowerActorPre(program: Node, ctx: TransformContext): Node {
 			const implSym = mintSym(ctx, SymbolKind.Function, implName, implType != null ? implType : noneType());
 			implNode.resolvedSym = implSym;
 			recordActorImpl(ctx, m, implSym);
+			if (!implVoid) ctx.lendingImpls.add(implSym);
 			extracted.push(implNode);
 
 			// Mark as extracted so emitActorMethods (Phase B) skips _impl creation.
