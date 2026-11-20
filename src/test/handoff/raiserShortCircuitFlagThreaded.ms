@@ -6,11 +6,11 @@ import { mkdirExclusive, removeAll, writeFile } from "std/fs";
 import { tmpDir } from "std/os";
 
 const TESTS = `function andAt(text: string, i: int32, word: string): boolean {
-	if (text.charCodeAt(i) == word.charCodeAt(0) && text.slice(i, i + word.length) == word) return true;
+	if (text.charCodeAt(i) == word.charCodeAt(0) && word == text.slice(i, i + word.length)) return true;
 	return false;
 }
 function orAt(text: string, i: int32, word: string): boolean {
-	if (text.charCodeAt(i) != word.charCodeAt(0) || text.slice(i, i + word.length) != word) return false;
+	if (text.charCodeAt(i) != word.charCodeAt(0) || word != text.slice(i, i + word.length)) return false;
 	return true;
 }
 console.log(andAt("a-ab", 2, "ab") && orAt("a-ab", 2, "ab"));

@@ -8,7 +8,7 @@ import { tmpDir } from "std/os";
 const SCANS = `const NAMES: Readonly<string[]> = ["https://", "http://", "mailto:"];
 function prefixAt(text: string, i: int32): int32 {
 	for (const name of NAMES) {
-		if (text.charCodeAt(i) == name.charCodeAt(0) && text.slice(i, i + name.length) == name) return name.length as int32;
+		if (text.charCodeAt(i) == name.charCodeAt(0) && name == text.slice(i, i + name.length)) return name.length as int32;
 	}
 	return 0;
 }
