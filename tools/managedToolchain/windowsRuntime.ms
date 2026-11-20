@@ -1,6 +1,6 @@
 import {
 	basename, dirname, join, isDir, isFile, isLinkLike, readDirNames,
-	ensureDir, removeAll, copyFile, chmod, readFileBytes,
+	ensureDir, remove, removeAll, copyFile, chmod, readFileBytes,
 } from "std/fs";
 import { platform, env } from "std/process";
 import { IoErrorKind } from "std/io/errors";
@@ -529,6 +529,7 @@ function produce(
 	try runStep("/usr/bin/make", ["-j" + String(inputs.jobs)], threadsBuild, environment);
 	try runStep("/usr/bin/make", ["install"], threadsBuild, environment);
 	try copyTree(join(crtPrefix, "include"), join(windows, "include/libc/mingw-w64"));
+	try dropGplHeaders(join(windows, "include/libc/mingw-w64"));
 	const libraries = join(crtPrefix, "lib");
 	for (const name of SSP_ARCHIVES) {
 		try runStep(tool("llvm-ar"), ["rcs", join(libraries, name)], crtBuild, environment);
@@ -631,6 +632,24 @@ function publish(
 		join(partial, COMPILER_RT_LICENSE)));
 	const text = asciiEngineJson(stringifyPretty(jsonValueOf(receipt), 2)) + "\n";
 	return writeEngineText(join(partial, windowsRuntimeReceiptPath(inputs.target)), text);
+}
+
+// mingw-w64 installs GCC's stdarg.h, its one GPL header; clang reads its own from the resource directory
+// first, so the overlay leaves it out instead of shipping GPL text no build reads. Any other GPL header is refused.
+const UNREACHED_GPL_HEADERS = ["stdarg.h"];
+
+function dropGplHeaders(include: string): Result<void, string> {
+	for (const header of UNREACHED_GPL_HEADERS) {
+		if (!isFile(join(include, header))) { return Result.err("mingw-w64 installed no " + header + " to leave out"); }
+		try engineIo(remove(join(include, header)));
+	}
+	const done = captureToolUtf8("/usr/bin/grep", ["-rlIE", "GNU (Lesser )?General Public License", include]);
+	if (!done.ok) { return Result.err(done.error); }
+	if (done.value.returnCode == 1) { return Result.ok(null); }
+	if (done.value.returnCode == 0) {
+		return Result.err("mingw-w64 headers under the GPL: " + done.value.output.split("\n").slice(0, 5).join(", "));
+	}
+	return Result.err("grep failed: " + done.value.errorOutput);
 }
 
 // No file of the overlay may name a path of the producer's machine: it would reach every program's debug info.
