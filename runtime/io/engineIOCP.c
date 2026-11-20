@@ -42,6 +42,7 @@ typedef struct msIocpOv {
 	WSABUF wsaBuf;         /* buffer descriptor for WSARecv/WSASend */
 	SOCKET acceptSocket;   /* pre-created socket for AcceptEx */
 	char acceptBuf[2 * (sizeof(struct sockaddr_storage) + 16)];   /* address buffer for AcceptEx */
+	struct msIoEngine* owner;  /* the engine that issued the operation and completes it */
 } msIocpOv;
 
 #define ENGINE_INIT_POOL 64
@@ -90,6 +91,7 @@ static msIocpOv* allocOv(msIoEngine* e, msIoRequest* req) {
 		iov = (msIocpOv*)msMemAlloc0(sizeof(msIocpOv));
 	}
 	iov->req = req;
+	iov->owner = e;
 	return iov;
 }
 
@@ -100,13 +102,25 @@ static void freeOv(msIoEngine* e, msIocpOv* iov) {
 }
 
 /* ===== IOCP Socket Association ===== */
-/* A socket can only be associated with one IOCP port.
- * Calling CreateIoCompletionPort on an already-associated socket
- * returns NULL with ERROR_INVALID_PARAMETER — we treat that as success. */
+/* A socket completes on one port, so a read an actor starts on another thread's visit moves the
+ * socket to that thread's port and completes there, as the readiness and io_uring engines do
+ * (ULTRALOCK A9). CreateIoCompletionPort binds a socket once; FileReplaceCompletionInformation
+ * (Windows 8.1) moves a bound socket, and refuses while any operation on it is pending, as on a
+ * listen socket several serve loops accept on. The socket then stays on its port, and that port's
+ * engine hands each completion to the engine that issued it (completeEntries). */
+
+typedef struct { HANDLE port; ULONG_PTR key; } msIocpCompletionInfo;
+typedef struct { LONG_PTR status; ULONG_PTR information; } msIocpStatusBlock;
+typedef LONG (NTAPI* msNtSetInformationFileFn)(HANDLE, msIocpStatusBlock*, void*, ULONG, int);
+enum { MS_FILE_REPLACE_COMPLETION_INFORMATION = 61 };
 
 static void iocpAssociate(msIoEngine* e, SOCKET s) {
-	HANDLE h = CreateIoCompletionPort((HANDLE)s, e->iocp, MS_IOCP_ENGINE_KEY, 0);
-	(void)h; /* NULL is OK if socket was already associated */
+	if (CreateIoCompletionPort((HANDLE)s, e->iocp, MS_IOCP_ENGINE_KEY, 0) != NULL) return;
+	static msNtSetInformationFileFn setInfo = NULL;
+	if (setInfo == NULL) setInfo = (msNtSetInformationFileFn)(void*)GetProcAddress(GetModuleHandleA("ntdll.dll"), "NtSetInformationFile");
+	msIocpCompletionInfo info = { e->iocp, MS_IOCP_ENGINE_KEY };
+	msIocpStatusBlock status;
+	(void)setInfo((HANDLE)s, &status, &info, sizeof(info), MS_FILE_REPLACE_COMPLETION_INFORMATION);
 }
 
 /* ===== Create / Destroy ===== */
@@ -453,6 +467,11 @@ static int completeEntries(msIoEngine* e, const OVERLAPPED_ENTRY* entries, ULONG
 		if (lpOv == NULL) continue;
 
 		msIocpOv* iov = (msIocpOv*)lpOv;
+		if (iov->owner != e) {
+			/* Issued by another engine on a socket bound to this port: its own engine completes it. */
+			PostQueuedCompletionStatus(iov->owner->iocp, entries[i].dwNumberOfBytesTransferred, MS_IOCP_ENGINE_KEY, lpOv);
+			continue;
+		}
 		msIoRequest* req = iov->req;
 		DWORD bytes = entries[i].dwNumberOfBytesTransferred;
 		bool failed = lpOv->Internal != 0;
