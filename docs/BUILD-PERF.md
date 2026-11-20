@@ -57,6 +57,69 @@ median difference +0.6% at noise 0.3% (no mark); wall time noise 17% and max rss
 time and rss under that load show nothing. Not measured: Linux (`perf stat` and the `/usr/bin/time -f`
 fallback are written, not run), and `rt:` programs.
 
+## Measured 2026-11-20 — the bundle with every target against `zig cc`: speed, stack, size
+
+Each host's bundle is its engine (the PGO multicall LLVM 23.1.4 its producer builds: rtx 1051 s at 24 jobs,
+d87 2929 s at 8, a Mac 3174 s at 10) plus the nine target overlays, which are the same bytes on every host. The
+scoreboard is `tools/managedToolchain/platformMatrix.ms` run from the host with no zig on `PATH`; on rtx, d87
+and a Mac its only FAIL is `cppCompanion` on wasm32-wasi (libc++ 23 has no wasi branch; zig fails that row too).
+
+**Speed of the built program**, `src/bench/iter/bench.ms`, time of the default bundle build over `--cc=zig`
+0.16.0, geomean of 16 rows, both arms with their own `MSC_CACHE_DIR`:
+
+| host | `--release` | `--danger` | conditions |
+|---|---|---|---|
+| rtx | 0.910 (rounds 0.914, 0.908, 0.908, 0.910; worst `zip product` 1.08, best `for-of values()` 0.62) | 0.954 (0.936, 0.953, 0.955, 0.954; worst `for-of nested 256x256` 1.04, best `nested generator` 0.79) | quiet window, load 0.8 to 1.1, tree `2e91fd8d008c` |
+| d87 | 0.941 (first run 0.965; worst `chain for-of` 1.28, best `eager map filter reduce` 0.45) | 0.967 (0.934) | not quiet, two runs |
+| Mac (M-series) | 1.016, 0.996, 0.995 | 0.994, 1.005, 0.999 | not quiet, load 7 falling, tree `b62d7df82989` |
+
+A run on rtx outside a quiet window read 1.60 on a row that is 1.00 quiet, so a ratio from a loaded host says
+nothing about one row. Not measured: a quiet window on d87 and on a Mac.
+
+**The macOS main-thread stack** is 16 MB again. `ld64.lld` 23.1.4 dropped `-stack_size` with a warning, so a
+bundle link wrote `LC_MAIN` `stacksize 0` and a 120000-deep recursion segfaulted at the 8 MB default; the engine
+source now carries the edit that writes it (`LLVM_SOURCE_EDITS` in `tools/managedToolchain/sourceEngine.ms`) and
+msc asks for it on a macOS executable (`src/compiler/cc.ms`). With the rebuilt engines a link made on rtx, on
+d87 and on a Mac writes `stacksize 16777216` when asked and 0 when not, and the recursion prints `depth 120000`
+on arm64 and under Rosetta.
+
+**Size.** What a bundle weighs installed and as its `.tar.xz` (`packBundle`), against the zig 0.16.0 download
+of the same host:
+
+| | installed | files | archive | zig 0.16.0 download |
+|---|---|---|---|---|
+| rtx, every runtime file under each name a link might spell | 622 MB | 21,820 | 75.1 MB | 55.5 MB |
+| rtx, one copy of the libc++ headers, one Windows library directory, no dead UBSan copies (`f58f126e03b`) | 385.0 MB | 9,134 | 58.0 MB | |
+| rtx, no `libstdc++` alias copies, no stored `.bss` (tree `6d238199cf55`) | 342.9 MB | 9,124 | 56.8 MB | |
+| Mac, before | 605 MB | | 66.8 MB | 52.2 MB |
+| Mac, tree `6d238199cf55` | 326.2 MB | 9,128 | 50.3 MB | |
+
+Not measured yet: the d87 bundle of that tree (before: archive 67.2 MB against zig's 97.2 MB zip). Of the rtx
+342.9 MB, `bin/llvm` is 116.6, the mingw-w64 headers 80.0, `lib/clang` 37.0, the libc and libc++ headers 22.6,
+and each musl sysroot 10.9.
+
+- **`llvm-strip` on a COFF object stores its `.bss` in the file** (llvm-objcopy 23.1.4): a file with one 4 MB
+  static array compiles to 1,516 bytes for `x86_64-windows-gnu` and is 4,194,831 after `llvm-strip
+  --strip-debug`; ELF and Mach-O objects keep their size. The Windows producer stripped the sanitizer archives,
+  so each `libclang_rt.ubsan_standalone.a` was 10.7 MB, 9.9 MB of it zeros. It now builds them without DWARF
+  (compiler-rt adds `-gline-tables-only` to a sanitizer runtime unless its two flag checks are preset off) and
+  refuses an archive that has any, `refuseDebugSections` in `windowsRuntime.ms`. A `.debug$S` section is not
+  that: every COFF object carries one, `-g0` included.
+- **The GNU spellings of the C++ library are names, not files.** zig drops `-lstdc++` and `-lsupc++` from the
+  link line and links its libc++ (`isLibCxxLibName`, `lib/std/zig/target.zig`; the `name_query` loop of
+  `src/main.zig`, zig `16d31ceed5`); the bundle had a copy of `libc++.a` under each name in every C++ runtime,
+  about 21 MB. msc now rewrites the two names (`resolveCppLibraries`), and the Windows C++ config says
+  `-nostdlib++`, because the MinGW driver names `-lstdc++` by itself. The scoreboard row `cppGnuName` links
+  through `--passL=-lstdc++` on eight targets; with the msc before the rewrite and a bundle without the copies
+  it fails its link for Windows, glibc and macOS.
+- **Rejected: cutting the Windows import libraries to the ones the workspace links.** The list
+  (`WINDOWS_SYSTEM_LIBRARIES`) has 95 names; about 25 are named by a `-l` in a workspace repo or opened in a
+  traced build. The other 70 weigh 2.4 MB a CPU, and without them `winmm`, `version`, `crypt32`, `winhttp`,
+  `iphlpapi` and `userenv` are refused, which zig serves.
+- **Open: two sets of Linux kernel headers ship.** glibc targets read zig's (Linux 7.2,
+  `runtime/include/libc/any-linux-any`, 9.4 MB, under zig's notice alone) and each musl sysroot holds
+  linux-6.19's (9.5 MB a CPU, with the Linux notices). One set would save about 19 MB.
+
 ## Measured 2026-11-19 — the checker's `Type` leaves the cycle collector
 
 `Type` holds its edges `Unowned` and the type holders keep each `Type` alive (`std/meta`, `src/checker/types.ms`
@@ -722,7 +785,7 @@ What the same msc build passes to the compiler under `--cc=zig` and under the in
 | glibc of a host build | the host's (rtx: triple `gnu2.43.0`, the program needs `GLIBC_2.34` to `2.36`) | 2.31 (the program needs `GLIBC_2.17`) |
 | link, Linux | `EXEC`, `BIND_NOW`, RELRO, `PT_GNU_STACK` size 16 MB, no build id | the same |
 | main-thread stack, Linux | 8 MB: the kernel takes it from `ulimit -s` (8192 on rtx) and ignores the 16 MB `PT_GNU_STACK` size zig writes (`link/Lld.zig:221`, `-z stack-size`) | the same |
-| main-thread stack, macOS | 16 MB (`LC_MAIN` `stacksize 16777216`, zig's own linker, `link/MachO.zig:184`) | 8 MB (`stacksize 0`): `ld64.lld` 23.1.4 warns `-stack_size is not yet implemented` and drops it |
+| main-thread stack, macOS | 16 MB (`LC_MAIN` `stacksize 16777216`, zig's own linker, `link/MachO.zig:184`) | 8 MB (`stacksize 0`) on that bundle: `ld64.lld` 23.1.4 warns `-stack_size is not yet implemented` and drops it; 16 MB since the engines of 2026-11-20 (above) |
 | main-thread stack, Windows | not measured | 16 MB, `-Xlinker --stack=16777216` (`windowsConfig.ms:92`) |
 
 Main-thread stack, measured with a non-tail recursion `down(n)` (`1 + down(n - 1)`, about 76 bytes a frame at `-O0`; msc `c62ba752f7de`; one run each, depth 150000 unless noted). macOS bundle link: `LC_MAIN` `stacksize 0`, segfault (139); the same binary under `ulimit -s 16384` returns 150000 and 190000; `--cc=zig` on `hello` links `stacksize 16777216` (the run was not made). Linux rtx, bundle and `--cc=zig`: `readelf -lW` shows `GNU_STACK … 0x1000000 RW` and both segfault. Windows d87 bundle: returns 150000. So the default Linux and macOS links crash on a program Windows runs, and the `PT_GNU_STACK` size is no main-thread stack.
