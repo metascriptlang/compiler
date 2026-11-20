@@ -4,7 +4,6 @@
 // @stdout: array reply: caught no list
 // @stdout: after it: 1 2 ok 3
 // @exit: 0
-// @xfail(raiser): the Raiser VM has no actors: stdout empty, exit 1
 // note: an actor method that throws without suspending rejects its own reply, so the caller's catch at that await sees the error and no other await does; the calls sent around it keep their values (old compiler on C: the call resolved with the default value and the error surfaced at the next await on that thread, and a suspending call dispatched after it aborted)
 import { stop, ExitReason } from "std/actor";
 
