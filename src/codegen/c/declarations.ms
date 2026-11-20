@@ -102,6 +102,12 @@ function genFunctionDecl(g: CGen, node: Readonly<Node>, exported: boolean, inlin
 	// Module-qualified name (Standard reference implementation parity)
 	const isExternFn = (sym != null && hasFlag(sym, SymbolFlag.ImportC)) || decodeRoutineFlags(d.fnFlags).has(RoutineFlag.Extern);
 
+	// A hook another module owns is declared where it is called and defined by its owner.
+	if (sym != null && hasFlag(sym, SymbolFlag.GeneratedOp) && !inlineCopy && !g.preparingDeclarations) {
+		const owner = g.emissionFacts.genericOwners.readonlyGet(name);
+		if (owner != null && owner != g.modulePath) return;
+	}
+
 	// Track whether we already emitted the proto or the body
 	const alreadyDeclared = nameSetHas(g.declaredProcs, name);
 	nameSetAdd(g.declaredProcs, name);
@@ -115,7 +121,7 @@ function genFunctionDecl(g: CGen, node: Readonly<Node>, exported: boolean, inlin
 	const claimed = isGenericInstance || isDrcHookFn;
 	if (g.preparingDeclarations) {
 		const home = isDrcHookFn || (sym != null && sym.modulePath == g.modulePath);
-		if (claimed && g.preparationFacts != null && genericClaimWins(g.preparationFacts, name, g.modulePath, home)) {
+		if (claimed && g.preparationFacts != null && genericClaimWins(g.preparationFacts, name, g.modulePath, home, isDrcHookFn)) {
 			factClaimGeneric(g.preparationFacts, name, g.modulePath, home);
 		}
 		return;

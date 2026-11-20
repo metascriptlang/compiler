@@ -13,7 +13,7 @@ import { isBuiltinDirective } from "./decoratorHelpers";
 import { AliveSet, CTypeInfoDemand, TypeInfoKind, createAliveSet, aliveSetAddSym, aliveSetHasSym, aliveSetAddModule, aliveSetHasDecl, aliveSetHasModule, aliveSetModuleCount } from "../codegen/c/context";
 import { ModuleGraph, findModule, createModuleGraph, createModule, addModule, createImportEntry } from "../module/graph";
 import { isCHeaderPath } from "../module/loader";
-import { refArrayCellKey, refArrayCellOp, getOpByKey, typeInfoSubject, objectTypeInfoKey, arcCellKey, promiseAllShape, PromiseAllShape, valueCustodyOp } from "../codegen/c/types";
+import { opMergeWinner, refArrayCellKey, refArrayCellOp, getOpByKey, typeInfoSubject, objectTypeInfoKey, arcCellKey, promiseAllShape, PromiseAllShape, valueCustodyOp } from "../codegen/c/types";
 import { hasFlag, SymbolFlag, makeSymbol } from "./symbol";
 import { hasGenericParams, isIntegerType, isFloatType, isMaybeType, arrayElementNeedsCleanup, unwrapPointerLikeForVariant, unwrapRefNullUnion, awaitedType, createArray, createRef, peelTransparentInstance, classParentOf, runtimeClassSym, storesNothing, fieldTypeView, peelToStructOrUnion, isReadonlyView, declaredFieldType } from "./types";
 import { SymbolKind, Symbol, Type, CallingConvention, AttachedOp } from "../ast/node";
@@ -450,6 +450,8 @@ function markReferenced(dispatchRegistry: DispatchRegistry, sym: Symbol, moduleP
 function markSymAndWalk(dispatchRegistry: DispatchRegistry, sym: Symbol, modulePath: string): void {
 	if (_visitedSyms.has(sym)) return;
 	_visitedSyms.add(sym);
+	const winner = opMergeWinner(sym);
+	if (winner != sym) markSymAndWalk(dispatchRegistry, winner, modulePath);
 	if (sym.name == "msImmortalize" || sym.name == "msImmortalEnd" || sym.name == "msImmortalizeClosure") _immortalizes = true;
 	aliveSetAddSym(_aliveSet, sym);
 	const home = sym.modulePath != "" ? sym.modulePath : modulePath;

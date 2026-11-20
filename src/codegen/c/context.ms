@@ -630,6 +630,8 @@ export class CEmissionFacts {
 	dispatchOverrides: HashMap<Symbol, Symbol[]> | null = null;
 	moduleNameRoots: ModuleNameRoots | null = null;
 	hookOps: HashMap<string, Symbol> | null = null;
+	hookHomes: HashMap<string, string> | null = null;
+	opRanks: HashMap<string, int32> | null = null;
 	placedInstances: HashMap<Symbol, Symbol> | null = null;
 	inlineDecls: HashMap<Symbol, Node> = new HashMap<Symbol, Node>();
 	exportedCNames: HashMap<string, Symbol> = new HashMap<string, Symbol>();
@@ -652,13 +654,21 @@ export function factClaimGeneric(facts: CEmissionFacts, name: string, owner: str
 	noteFactWrite(facts, `g\t${name}\t${owner}\t${home ? "h" : "n"}`);
 }
 
-export function genericClaimWins(facts: Readonly<CEmissionFacts>, name: string, claimant: string, home: boolean): boolean {
+export function genericClaimWins(facts: Readonly<CEmissionFacts>, name: string, claimant: string, home: boolean, hook: boolean = false): boolean {
 	const prev = facts.genericOwners.readonlyGet(name);
 	if (prev == null) return true;
 	if (!home) return false;
 	if (!facts.genericOwnedByHome.has(name)) return true;
 	const core = facts.hcrCoreUnits.has(claimant);
 	if (core != facts.hcrCoreUnits.has(prev)) return core;
+	const homes = facts.hookHomes;
+	if (hook && homes != null && homes.has(name)) {
+		const hookHome = homes.readonlyGet(name)!;
+		if (claimant == hookHome) return true;
+		if (prev == hookHome) return false;
+	}
+	const ranks = facts.opRanks;
+	if (hook && ranks != null && ranks.has(claimant) && ranks.has(prev)) return ranks.readonlyGet(claimant)! < ranks.readonlyGet(prev)!;
 	const roots = facts.moduleNameRoots;
 	if (roots == null) throw new Error(`internal: generic instance '${name}' is claimed before the build's module roots are set`);
 	return rootedModuleKey(roots, claimant) < rootedModuleKey(roots, prev);

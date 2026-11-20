@@ -68,12 +68,15 @@ export interface KeyedOp {
 	key: string;
 	sym: Symbol;
 	canon: boolean;
+	seeded?: boolean;
 }
 
 class OpTable {
 	owner: string = "";
 	syms: HashMap<string, Symbol> = new HashMap<string, Symbol>();
 	keyOfSym: HashMap<Symbol, string> = new HashMap<Symbol, string>();
+	seededKeys: HashSet<string> = new HashSet<string>();
+	seededNames: HashSet<string> = new HashSet<string>();
 	order: KeyedOp[] = [];
 }
 
@@ -87,6 +90,12 @@ let _opRank: HashMap<string, int32> = new HashMap<string, int32>();
 let _opMerged: HashMap<string, Symbol> | null = null;
 let _reusedOps: HashMap<string, Symbol> = new HashMap<string, Symbol>();
 let _opNameKey: HashMap<string, string> = new HashMap<string, string>();
+export function declaresHere(t: Readonly<Type>): boolean {
+	return _opModule != "" && t.sym != null && t.typeInst == null && t.sym.modulePath == _opModule;
+}
+
+// While a module lifts the hooks of a type it declares, what it lifts is its own to define: the merge keeps its copy over any other module's.
+let _seeding = false;
 let _opKeyOfAny: HashMap<Symbol, string> = new HashMap<Symbol, string>();
 
 export function sealHookSyms(sealed: boolean): void {
@@ -168,17 +177,17 @@ export function resetHookSyms(): void {
 	_opKeyOfAny = new HashMap<Symbol, string>();
 }
 
+// A hook minted by several modules is owned by the one that lowers first, so the owner is the module whose
+// lowering would have minted it alone and does not move when a later module starts to mint it too.
 export function rankOpModules(paths: Readonly<string[]>, images: Readonly<string[]>): void {
-	const roots = buildModuleNameRoots();
-	const keyed: string[] = [];
-	for (const path of paths) keyed.push(`${images.includes(path) ? "1" : "0"}${rootedModuleKey(roots, path)}\t${path}`);
-	keyed.sort();
 	_opRanked = [];
 	_opRank = new HashMap<string, int32>();
-	for (const entry of keyed) {
-		const path = entry.substring(entry.indexOf("\t") + 1);
-		_opRank.set(path, _opRanked.length as int32);
-		_opRanked.push(path);
+	for (const image of [false, true]) {
+		for (const path of paths) {
+			if (images.includes(path) != image) continue;
+			_opRank.set(path, _opRanked.length as int32);
+			_opRanked.push(path);
+		}
 	}
 	_opMerged = null;
 }
@@ -201,11 +210,7 @@ function opTableOf(modulePath: string): OpTable {
 export function enterModuleOps(modulePath: string, closure: Readonly<HashSet<string>>): void {
 	_opModule = modulePath;
 	_opWriting = opTableOf(modulePath);
-	_opView = [_opWriting];
-	for (const path of _opRanked) {
-		if (path != modulePath && closure.has(path)) _opView.push(opTableOf(path));
-	}
-	_opView.push(_opShared);
+	_opView = [_opWriting, _opShared];
 }
 
 export function leaveModuleOps(): void {
@@ -225,7 +230,11 @@ function mergedOps(): HashMap<string, Symbol> {
 		for (const key of table.syms.keys()) {
 			if (merged.has(key) && !winners.has(key)) continue;
 			const held = winners.get(key);
-			if (held != null && opRankOf(path) > opRankOf(held)) continue;
+			if (held != null) {
+				const heldSeeded = _opTables.get(held)!.seededKeys.has(key);
+				const seeded = table.seededKeys.has(key);
+				if (heldSeeded != seeded ? heldSeeded : opRankOf(path) > opRankOf(held)) continue;
+			}
 			merged.set(key, table.syms.get(key)!);
 			winners.set(key, path);
 		}
@@ -243,7 +252,7 @@ function viewedOp(key: string): Symbol | null {
 			return sym;
 		}
 	}
-	if (lowerReadsOn()) recordLowerRead("", "hookOp", key, "none");
+	if (lowerReadsOn() && _opView.length > 2) recordLowerRead("", "hookOp", key, "none");
 	return null;
 }
 
@@ -332,7 +341,7 @@ export function opKey(t: Readonly<Type>, op: AttachedOp): string {
 	return opKeyIn(buildModuleNameRoots(), t, op);
 }
 
-function recordOp(key: string, sym: Symbol, canon: boolean): void {
+function recordOp(key: string, sym: Symbol, canon: boolean, seeded: boolean = false): void {
 	const table = _opWriting;
 	const held = table.syms.get(key);
 	if (held != null && held != sym) {
@@ -349,12 +358,13 @@ function recordOp(key: string, sym: Symbol, canon: boolean): void {
 	}
 	if (held == sym) return;
 	table.syms.set(key, sym);
-	table.order.push({ key, sym, canon });
+	if (seeded) table.seededKeys.add(key);
+	table.order.push({ key, sym, canon, seeded });
 	_opMerged = null;
 }
 
 export function setOpByKey(t: Type, op: AttachedOp, sym: Symbol): void {
-	recordOp(opKey(t, op), sym, true);
+	recordOp(opKey(t, op), sym, true, _seeding && _opModule != "");
 }
 
 export function bindOpByKey(t: Type, op: AttachedOp, sym: Symbol): void {
@@ -380,6 +390,40 @@ export function sameOpSym(held: Symbol | null, sym: Symbol | null): boolean {
 	if (held == null || sym == null) return false;
 	const key = _opKeyOfAny.get(held);
 	return key != null && key == _opKeyOfAny.get(sym);
+}
+
+// The symbol the merge keeps for the key a hook symbol was lifted under, so reaching any module's copy keeps the owner's.
+export function opMergeWinner(sym: Symbol): Symbol {
+	const key = _opKeyOfAny.get(sym);
+	if (key == null || _opTables.size == 0) return sym;
+	return mergedOps().get(key) ?? sym;
+}
+
+export function setSeeding(on: boolean): boolean {
+	const before = _seeding;
+	_seeding = on;
+	return before;
+}
+
+// A routine lifted while the declaring module lifts its own type's hooks is that module's to define.
+export function noteHookDecl(name: string): void {
+	if (_seeding && _opModule != "") _opWriting.seededNames.add(name);
+}
+
+export function hookHomes(): HashMap<string, string> {
+	const homes = new HashMap<string, string>();
+	for (const path of _opTables.keys()) {
+		const table = _opTables.get(path)!;
+		for (const row of table.order) if (row.canon && row.seeded == true) homes.set(row.sym.name, path);
+		for (const name of table.seededNames) homes.set(name, path);
+	}
+	return homes;
+}
+
+export function opRanks(): HashMap<string, int32> {
+	const ranks = new HashMap<string, int32>();
+	for (const path of _opRank.keys()) ranks.set(path, _opRank.get(path)!);
+	return ranks;
 }
 
 export function hookOps(): HashMap<string, Symbol> {
@@ -431,7 +475,7 @@ export function opsReplayable(ops: KeyedOp[]): boolean {
 }
 
 export function replayOps(ops: KeyedOp[]): void {
-	for (const op of ops) recordOp(op.key, op.sym, op.canon);
+	for (const op of ops) recordOp(op.key, op.sym, op.canon, op.seeded == true);
 }
 
 export class OpCanonRows {
@@ -465,7 +509,7 @@ export function liftedOp(t: Type, op: AttachedOp, name: string, fnType: Type | n
 		return held;
 	}
 	const sym = newOp(key, op, name, fnType);
-	recordOp(key, sym, true);
+	recordOp(key, sym, true, _seeding && _opModule != "");
 	return sym;
 }
 

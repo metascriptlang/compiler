@@ -25,7 +25,7 @@ import { emitTestHeader, emitTestTable, emitModuleRecords } from "./test";
 import { emitIncludeDirectives, emitIncludes } from "./context";
 import { placedInstances } from "../../checker/instantiate";
 import { headerIncludeTable } from "../../module/cimport/emit";
-import { emitOwnedTypeInfos, refArrayCellName, arcCellName, typeInfoCName, defineDeferredElements, isHcrImageModule, objectTypeInfoKey, hookOps } from "./types";
+import { emitOwnedTypeInfos, refArrayCellName, arcCellName, typeInfoCName, defineDeferredElements, isHcrImageModule, objectTypeInfoKey, hookOps, hookHomes, opRanks } from "./types";
 import { collectModuleTypeInfoDemands } from "../../checker/reachability";
 import { DynamicModulePlan } from "../../module/graph";
 
@@ -95,6 +95,8 @@ function bindRegistryFacts(facts: CEmissionFacts, dispatchRegistry: DispatchRegi
 	if (facts.dispatchOverrides == null) facts.dispatchOverrides = dispatchOverrideTable(dispatchRegistry);
 	if (facts.moduleNameRoots == null) facts.moduleNameRoots = buildModuleNameRoots();
 	if (facts.hookOps == null) facts.hookOps = hookOps();
+	if (facts.hookHomes == null) facts.hookHomes = hookHomes();
+	if (facts.opRanks == null) facts.opRanks = opRanks();
 	if (facts.placedInstances == null) facts.placedInstances = placedInstances();
 	if (facts.headerIncludes == null) facts.headerIncludes = headerIncludeTable();
 }
