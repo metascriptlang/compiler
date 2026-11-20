@@ -4,7 +4,6 @@
 // compile: miniz.c names each, and lld-link refuses an unresolved name in dropped code.
 
 @passC("-Iruntime/compress");
-@include("string.h");
 @include("vendor/miniz/miniz.h");
 @include("runtime/compress/crc32.h");
 @compile("vendor/miniz/miniz.c");
@@ -20,6 +19,7 @@ import {
 	CompressFormat,
 	compressError,
 } from "./errors";
+import { growUninit, keep } from "./outputQueue";
 
 export { CompressFormat, CompressError, CompressErrorKind } from "./errors";
 
@@ -40,18 +40,7 @@ extern function crc32Update(
 	crc: uint32,
 	bytes: Readonly<Span<uint8>>,
 ): uint32 from "msCrc32Update";
-extern function copyBytes(
-	to: Ptr<uint8>,
-	from: Readonly<Ptr<uint8>>,
-	size: uint64,
-): Ptr<uint8> from "memcpy";
-extern function growUninit(
-	this bytes: Vec<uint8>,
-	length: int64,
-): void from "&msGenericArraySetLenUninit";
-
 const WINDOW_SIZE: int32 = 32768;
-const QUEUE_LIMIT: int64 = 64 * 1024 * 1024;
 
 const PARSE_ZLIB_HEADER: uint32 = 1;
 const HAS_MORE_INPUT: uint32 = 2;
@@ -284,16 +273,6 @@ export class InflateStream {
 		return Fault.None;
 	}
 
-	private keep(output: Readonly<Span<uint8>>): boolean {
-		const had = this.queue.length as int64;
-		const more = output.length as int64;
-		if (had + more > QUEUE_LIMIT) return false;
-		this.queue.growUninit(had + more);
-		const tail = ((this.queue as Span<uint8>) as Ptr<uint8>) + had;
-		copyBytes(tail, output as Readonly<Ptr<uint8>>, more as uint64);
-		return true;
-	}
-
 	private body(
 		input: Readonly<Span<uint8>>,
 		ref at: int64,
@@ -327,7 +306,7 @@ export class InflateStream {
 					this.bodyCrc = crc32Update(this.bodyCrc, output);
 					this.bodySize += made as uint64;
 				}
-				if (!this.keep(output)) {
+				if (!this.queue.keep(output)) {
 					this.phase = Phase.Failed;
 					return Fault.Invalid;
 				}

@@ -1,0 +1,27 @@
+@include("string.h");
+
+extern function copyBytes(
+	to: Ptr<uint8>,
+	from: Readonly<Ptr<uint8>>,
+	size: uint64,
+): Ptr<uint8> from "memcpy";
+export extern function growUninit(
+	this bytes: Vec<uint8>,
+	length: int64,
+): void from "&msGenericArraySetLenUninit";
+
+const QUEUE_LIMIT: int64 = 64 * 1024 * 1024;
+
+export function keep(
+	this ref queue: Vec<uint8>,
+	output: Readonly<Span<uint8>>,
+): boolean {
+	const had = queue.length as int64;
+	const more = output.length as int64;
+	if (more == 0) return true;
+	if (had + more > QUEUE_LIMIT) return false;
+	queue.growUninit(had + more);
+	const tail = ((queue as Span<uint8>) as Ptr<uint8>) + had;
+	copyBytes(tail, output as Readonly<Ptr<uint8>>, more as uint64);
+	return true;
+}
