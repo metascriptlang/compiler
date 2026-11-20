@@ -675,3 +675,51 @@ export const pair: [int32, int32] = [1, 2];
 	assert m.errors[0].message.includes("'total'") && m.errors[0].message.includes("is mutable");
 	assert m.errors[1].message.includes("'pair'") && m.errors[1].message.includes("has type");
 }
+
+const HELD = `
+extern class Bag {}
+class Box { v: int32 = 0; }
+export struct Pair { n: int32; b: Bag; }
+export function touch(b: Bag): Bag { return b; }
+export function pick(a: Bag | null, n: int32): Bag | null { return a; }
+export function each(see: (b: Bag) => Bag | null): void {}
+export function keep(sink b: Bag): void {}
+export function swap(ref b: Bag): void {}
+export function paired(p: Pair): int32 { return 0; }
+export function boxed(b: Box): int32 { return 0; }
+export function plain(n: int32): int32 { return n; }
+export function plain(b: Bag): int32 { return 0; }
+`;
+
+function heldBag(t: Type): string | null {
+	return t.sym != null && t.sym!.name == "Bag" ? "Bag" : null;
+}
+
+test "manifest: an extern class declared for JS only crosses an exported function and its callback as the object itself" {
+	const names = ["touch", "pick", "each", "keep", "plain"];
+	const m = manifestFor(MODULE, ENTRY, exportsOf(HELD, names), names, heldBag);
+	assert m.errors.length == 0, m.errors.map((e) => e.message).join("; ");
+	const touch = m.functions[0];
+	assert touch.params[0].kind == BoundaryKind.Object && touch.params[0].object == "Bag" && !touch.params[0].nullable;
+	assert touch.result == BoundaryKind.Object && touch.resultClass == "Bag" && !touch.resultNullable;
+	const pick = m.functions[1];
+	assert pick.params[0].kind == BoundaryKind.Object && pick.params[0].nullable;
+	assert pick.result == BoundaryKind.Object && pick.resultNullable;
+	const cb = m.functions[2].params[0].callback!;
+	assert cb.objects![0] == "Bag" && cb.resultObject == "Bag" && cb.resultNullable == true && cb.signature == "i_ii";
+	assert m.functions[3].params[0].kind == BoundaryKind.Object;
+	assert m.functions[4].params[0].kind == BoundaryKind.I32 && m.functions[5].params[0].kind == BoundaryKind.Object;
+}
+
+test "manifest: a JS object is refused where the boundary makes a copy or writes back, and a class of the program still names Handle" {
+	const names = ["swap", "paired", "boxed"];
+	const m = manifestFor(MODULE, ENTRY, exportsOf(HELD, ["Pair", ...names]), names, heldBag);
+	assert m.functions.length == 0;
+	assert errorFor(m.errors, "swap").includes("is 'ref Bag', and a JS object crosses as itself");
+	assert errorFor(m.errors, "paired").includes("field 'b' of parameter 'p' has type 'Bag'") && errorFor(m.errors, "paired").includes("which a JS object is not: pass it as a separate parameter");
+	assert errorFor(m.errors, "boxed").includes("it crosses as Handle<Box>");
+	const without = manifestFor(MODULE, ENTRY, exportsOf(HELD, ["touch"]), ["touch"]);
+	assert without.functions.length == 0 && without.errors.length == 2;
+}
+
+import { Type } from "../../ast/node";
