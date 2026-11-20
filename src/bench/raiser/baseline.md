@@ -312,3 +312,13 @@ checksums equal: haro 1.75M VM block allocations (5.43M; `StrSlice` 3.68M became
 if/else assigning a `$cond` temp in the analyzer (`processGuardedBool`), one more instruction on each scheme the first
 character rejects. Wall, rtx at load 8-12, one round each, two alternations: haro raiser 2942 and 2980 ms before,
 3015 and 2975 ms after; no change measurable at that load.
+
+An `&&` or `||` whose right operand is a call that needs no statement stays one expression in the analyzer
+(`processGuardedBool` in `src/analyzer/inject.ms`), so on the Raiser `if (a && f())` is a chain of branches again
+instead of a `$cond` bool and a branch on it; an operand that builds a temporary keeps the if/else. Same probe, rtx,
+checksums equal: haro 0.845G instructions (0.979G after the slice compare, 0.857G before it), rowsEl 0.908G (0.910G).
+
+Quiet rtx window after both (`26f8f1c3374` against `a9ee76c8b9c`, the main before them), five rounds per arm, two
+alternations, load 7.4 at the start falling to 1.5: haro c 81 and 83 ms before, 73 and 73 ms after (C stops building
+the slice too); haro raiser 2689 and 2716 ms before, 2613 and 2623 ms after (-3.1%); rowsEl raiser 2849 and 2870 ms
+before, 2839 and 2840 ms after. haro's ratio to C rose from 33x to 36x because the C arm gained more.
