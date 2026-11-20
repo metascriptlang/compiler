@@ -47,7 +47,12 @@ row.
 
 The indexed row depends on the binary, not on this compiler's code for the loop: the same function in a smaller
 program built by the same candidate in the same window read 1.03, and on 2026-11-19 the two programs read the
-other way round (this kit 1.012, the smaller program 1.53). Not traced.
+other way round (this kit 1.012, the smaller program 1.53). Traced on rtx 2026-11-21: the two binaries read 1.72 and
+1.09 over three rounds, while the C of `indexedSum` and the machine code of both bench closures are the same but for
+addresses, the array's data sits at the same address in both (gdb), and a C model of the loop reads 1.00 to 1.06 us at
+every data offset mod 64. Only the code's placement differs (the kit's loop starts on a 64-byte boundary, the smaller
+program's 48 bytes past one), so the row moves with the binary's layout on this CPU, not with the compiler's loop; read
+any row against its stage binary before acting on it.
 
 The eager row by stage, same window, spread under 2% (us/op; the filter stage alone, 43,647 of 65,536 kept):
 
