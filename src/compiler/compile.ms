@@ -26,7 +26,7 @@ import { scanJsCells } from "../transform/lowering/jsVarParamLower";
 import { declareProgramActorsJs, resetProgramActorsJs } from "../transform/lowering/awaitLower";
 import { analyzeProgram, injectPrepared, prepareAnalysis, settleCallbackReaders } from "../analyzer/index";
 import { enterLowerReads, leaveLowerReads, lowerDigest, lowerTreeDigest, lowerReadsOn, lowerOracleOn, lowerSymKey, beginTurnReads, endTurnReads, recordLowerTurns, noteForeignSinkFormals, noteMacroBodies, recordLowerOracle, recordLowerRead, loweredTreeText, ctorBoundText } from "./transam/lowerReads";
-import { RwState, RwCapture, RwVerdict, rwOpen, rwPlan, rwProbeAll, rwLoad, rwEncode, rwFlush, rwLine, rwCount, rwSensitive } from "./transam/loweredRw";
+import { RwState, RwCapture, RwVerdict, rwOpen, unitKeyText, rwPlan, rwProbeAll, rwLoad, rwEncode, rwFlush, rwLine, rwCount, rwSensitive } from "./transam/loweredRw";
 import { moduleFlagMark, moduleFlagsSince, replayModuleFlag } from "../transform/lowering/moduleTdz";
 import { inferSinkParams } from "../analyzer/sinkInference";
 import { LoweredHomes, LoweredToWrite, LoweredToLoad, loweredSourceDigest, homeCheckedModule, homeCheckerOps, stageTApply, loweredRoundTripOn, loweredRoundTripLine, stageLowered, readStagedLowered, loweredUnitsMode, loweredUnitsDir, writeLoweredUnits, loadLoweredUnits, loweredCensus, loweredCensusMoved, loweredCensusTables, loweredCtxTexts, applyLoweredCtxTexts, loweredCtxWatch, loweredCtxMoved, noteMinter } from "./transam/lowered";
@@ -67,7 +67,7 @@ import { refusePointerOpsOnJs } from "../checker/byteViews";
 import { checkJsBundleExports, BundleExport } from "../checker/jsBundleExports";
 import { jsBundleReferenceName, jsTreeFunctionName } from "../codegen/js/expressions";
 import { jsEnumObject } from "../codegen/js/declarations";
-import { KeyedOp, sealHookSyms, opMark, opsFrom, replayOps, opsReplayable, reuseOps, rankOpModules, setEmitEverywhere, opCanonRows, hookHomes, rebindOps, enterModuleOps, leaveModuleOps } from "../codegen/c/types";
+import { KeyedOp, sealHookSyms, opMark, opsFrom, replayOps, opsReplayable, reuseOps, rankOpModules, setEmitEverywhere, sharedOpRead, opCanonRows, hookHomes, rebindOps, enterModuleOps, leaveModuleOps } from "../codegen/c/types";
 import { sealRuntimeProcs, compilerFuncSym, bindCompilerFuncs } from "../transform/util";
 import { TargetInfo, hostTargetInfo, hasGenericParams, setConcurrentTypeQueries } from "../checker/types";
 import { SymbolFlag, hasFlag, sealRoutineFlags, sealSymbols } from "../checker/symbol";
@@ -84,6 +84,8 @@ import { markTypeOnlyImports } from "../checker/importElision";
 import { markVmOnlyRoutines } from "../checker/vmOnly";
 import { TransformContext, createTransformContextWithChecker, swapCheckedDecls, restoreCheckedDecls, checkedDeclMark, pointedSince, pointDeclAt } from "../transform/context";
 import { resetLiftedOps, setJsProgramScope, swapLiftedOps, copyLiftedOps } from "../transform/lowering/destructorLifting";
+import { offerReadNow } from "../transform/lowering/iterInline";
+import { ifaceDigest } from "./transam/digest";
 import { setOwnedCycleCheck } from "../transform/cycles";
 import { createModuleGraph, findModule, addModule, ModuleGraph, Module, createModule, ModuleError, ErrorSeverity, planDynamicModules, DynamicModulePlan } from "../module/graph";
 import { canonicalModulePath, createFileSystemProvider, isCHeaderPath, loadModule, provideSource, SourceProvider, takeHeaderTimings, registerHeaderCache, useImportRecords, importRecordReport } from "../module/loader";
@@ -4817,20 +4819,37 @@ resetLiftedOps();
 	const rwCtorBound = new HashMap<string, string>();
 	let rwRegistryAt: int32 = -1;
 	const rwOrder: string[] = [];
+	const ownUnitFp = (cm: { program: Node, ctx: CheckerContext, modPath: string, source: string }): string => {
+		const routed = instancesByOwner.get(cm.modPath);
+		const inst = routed == null || routed.every(instanceIsKeyable) ? loweredSourceDigest(instancesFingerprint(session, routed)) : "unkeyed";
+		return `${loweredSourceDigest(cm.source)}|${loweredSourceDigest(loweredTreeText(cm.program))}|${inst}|${asyncBodies.has(cm.modPath) ? "a" : "s"}`;
+	};
+	const oracleUnitKey = (cm: { program: Node, ctx: CheckerContext, modPath: string, source: string }, closure: HashSet<string>): string => {
+		const fps = new HashMap<string, string>();
+		const ifs = new HashMap<string, string>();
+		const order: string[] = [];
+		for (const at of lowerOrder) {
+			const other = checkedMods[at];
+			order.push(other.modPath);
+			if (other.modPath == cm.modPath) fps.set(other.modPath, ownUnitFp(other));
+			else if (closure.has(other.modPath)) ifs.set(other.modPath, loweredSourceDigest(ifaceDigest(other.ctx)));
+		}
+		return lowerDigest(unitKeyText(cm.modPath, order, fps, ifs, closure));
+	};
 	if (unitsMode == "rw") {
 		rw = rwOpen(loweredUnitsDir(), loweredConfigText(opts), compilerStamp());
 		recordLowerTurns(true);
 		const fps = new HashMap<string, string>();
+		const ifs = new HashMap<string, string>();
 		const order: string[] = [];
 		for (const at of lowerOrder) {
 			const cm = checkedMods[at];
-			const routed = instancesByOwner.get(cm.modPath);
-			const inst = routed == null || routed.every(instanceIsKeyable) ? loweredSourceDigest(instancesFingerprint(session, routed)) : "unkeyed";
-			fps.set(cm.modPath, `${loweredSourceDigest(cm.source)}|${loweredSourceDigest(loweredTreeText(cm.program))}|${inst}|${asyncBodies.has(cm.modPath) ? "a" : "s"}`);
+			fps.set(cm.modPath, ownUnitFp(cm));
+			ifs.set(cm.modPath, loweredSourceDigest(ifaceDigest(cm.ctx)));
 			rwClosures.set(cm.modPath, importClosure(graph, cm.modPath));
 			order.push(cm.modPath);
 		}
-		rwPlan(rw, order, fps, rwClosures);
+		rwPlan(rw, order, fps, ifs, rwClosures);
 		for (const path of order) rwOrder.push(path);
 		for (const cm of checkedMods) {
 			homeCheckedModule(rw.reg, cm.modPath, cm.program);
@@ -4942,7 +4961,7 @@ resetLiftedOps();
 			leaveModuleOps();
 		} else {
 			if (rw != null) {
-				const verdict = rwLoad(rw, modPath, ctx);
+				const verdict = rwLoad(rw, modPath, ctx, (kind: string, key: string): string => kind == "hookOp" ? sharedOpRead(key) : offerReadNow(kind, key, modPath, job.opClosure));
 				if (verdict.loaded) {
 					const pub = verdict.pub!;
 					enterModuleOps(modPath, job.opView);
@@ -5131,10 +5150,11 @@ resetLiftedOps();
 		const modPath = cm.modPath;
 		const job = st.job;
 		const modT0 = performance.now();
+		const preHash = lowerOracleOn() ? lowerDigest(loweredTreeText(st.tree)) : "";
 		const analyzedTree = analyzeModuleA2(st.tree, cm.ctx, job);
 		const nativeLowered = analyzedTree;
 		if (loweredHomes != null) stageLowered(modPath, analyzedTree, cm.ctx, loweredHomes);
-		if (lowerOracleOn()) recordLowerOracle(modPath, cm.source, closureSourceText(graph, job.opClosure), loweredConfigText(opts), oracleInstances(session, instancesByOwner.get(modPath)), entryPath, nativeLowered);
+		if (lowerOracleOn()) recordLowerOracle(modPath, cm.source, closureSourceText(graph, job.opClosure), loweredConfigText(opts), oracleInstances(session, instancesByOwner.get(modPath)), entryPath, nativeLowered, oracleUnitKey(cm, job.opClosure), preHash);
 		if (session.keep) {
 			dbStoreLowered(session.check.db!, modPath, nativeLowered);
 			session.loweredCount = session.loweredCount + 1;

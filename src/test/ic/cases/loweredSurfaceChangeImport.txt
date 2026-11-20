@@ -1,0 +1,37 @@
+A change of an import's interface lowers its importer again and the module that imports that, while a module that
+does not import it is loaded: the key of a unit covers the interface digest of each module it imports.
+#!FILE a.ms
+export function sum(n: int32): int32 {
+	let s = 0;
+	for (let i = 0; i < n; i += 1) {
+		s += i;
+	}
+	return s;
+}
+#!FILE b.ms
+import { sum } from "./a";
+export function total(n: int32): int32 {
+	let t = 0;
+	for (let i = 0; i < 2; i += 1) {
+		t += sum(n);
+	}
+	return t;
+}
+#!FILE c.ms
+export function other(): int32 {
+	return 7;
+}
+#!FILE main.ms
+import { total } from "./b";
+import { other } from "./c";
+console.log(total(4) + other());
+#!STEP expect: 19; lowered-loaded:
+#!FILE a.ms
+export function sum(n: int32, k: int32 = 0): int32 {
+	let s = 0;
+	for (let i = 0; i < n; i += 1) {
+		s += i;
+	}
+	return s + k;
+}
+#!STEP expect: 19; lowered-loaded: c.ms

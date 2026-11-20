@@ -15,7 +15,7 @@ import { ensureDir, readFile, exists } from "std/fs";
 import { sha256 } from "std/crypto/sha256";
 import { hashContent } from "../../utils/contentHash";
 import { PublishedOffers } from "../../transform/lowering/iterInline";
-import { lowerNodeDigest, lowerReadsOf } from "./lowerReads";
+import { lowerNodeDigest, lowerReadsOf, UNIT_READ_KINDS } from "./lowerReads";
 import { takenOverDecl } from "../../transform/util";
 import { KeyedOp } from "../../codegen/c/types";
 import { ModuleError, ErrorSeverity } from "../../module/graph";
@@ -1326,16 +1326,14 @@ export function homeCheckedModule(reg: LoweredHomes, modPath: string, program: N
 	homeChecked(reg, modPath, program);
 }
 
-const T_READ_KINDS = ["overrides", "asyncBody"];
-
-// The reads of a module's head and tail that can be asked again before its head runs, as rows of the unit.
+// The reads of a module's head and tail that a unit records, as rows of the unit.
 export function loweredReadRows(modPath: string): string[] {
 	const rows: string[] = [];
 	for (const row of lowerReadsOf(modPath)) {
 		const first = row.indexOf("\t");
 		const last = row.lastIndexOf("\t");
 		const kind = row.substring(0, first);
-		if (!T_READ_KINDS.includes(kind)) continue;
+		if (!UNIT_READ_KINDS.includes(kind)) continue;
 		rows.push(`${escapeP(kind)}\t${escapeP(row.substring(first + 1, last))}\t${escapeP(row.substring(last + 1))}`);
 	}
 	return rows;

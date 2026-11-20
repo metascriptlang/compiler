@@ -91,8 +91,6 @@ export function lowerDigest(text: string): string {
 
 export function lowerNodeDigest(node: Node | null): string {
 	if (node == null) return "-";
-	// The digests a head or tail records for the unit store are never asked again, and hashing every offered body is what they would cost.
-	if (_dir == "" && _turn != "") return "~";
 	const memo = _nodeMemo.get(node);
 	if (memo != null) return memo;
 	const digest = lowerDigest(nodeText(node));
@@ -169,26 +167,31 @@ export function lowerTreeDigest(node: Node): string {
 	return lowerDigest(loweredTreeText(node));
 }
 
-export function recordLowerOracle(modulePath: string, source: string, closureText: string, config: string, instances: string, entry: string, lowered: Node): void {
+// The reads of a module's head and tail that a stored unit records and checks again before it is loaded.
+export const UNIT_READ_KINDS = ["overrides", "asyncBody", "ctorBound", "iterOffer", "iterOffersAny", "hookOp"];
+
+export function recordLowerOracle(modulePath: string, source: string, closureText: string, config: string, instances: string, entry: string, lowered: Node, unitKey: string, preHash: string): void {
 	const reads = lowerReadsOf(modulePath);
+	const unitReads = reads.filter((row: string): boolean => UNIT_READ_KINDS.includes(row.substring(0, row.indexOf("\t"))));
+	const unit = lowerDigest(`${unitKey}\n${unitReads.join("\n")}`);
 	const lean = lowerDigest([modulePath, lowerDigest(source), config, instances, reads.join("\n")].join("\n--\n"));
 	const text = loweredTreeText(lowered);
 	const hash = lowerDigest(text);
-	appendOracleRow(lowerDigest(`${lean}\n${closureText}`), lean, hash, modulePath, entry, reads, instances.startsWith("unkeyed:") ? "unkeyed" : "keyed");
+	appendOracleRow(lowerDigest(`${lean}\n${closureText}`), lean, hash, modulePath, entry, reads, instances.startsWith("unkeyed:") ? "unkeyed" : "keyed", unit, preHash);
 	if (_treesOf != "" && modulePath.contains(_treesOf)) {
 		writeFile(`${_rowsFile}.${hash}.txt`, text);
 		writeFile(`${_rowsFile}.${hash}.inst.txt`, instances);
 	}
 }
 
-function appendOracleRow(inputKey: string, leanKey: string, loweredHash: string, modulePath: string, entry: string, reads: string[], instanceKind: string): void {
+function appendOracleRow(inputKey: string, leanKey: string, loweredHash: string, modulePath: string, entry: string, reads: string[], instanceKind: string, unitKey: string, preHash: string): void {
 	if (_rowsFile == "") {
 		mkdir(_dir);
 		let at = 0;
 		while (!mkdirExclusive(`${_dir}/p${at}`).ok) at += 1;
 		_rowsFile = `${_dir}/p${at}/rows.tsv`;
 	}
-	appendFile(_rowsFile, `${inputKey}\t${leanKey}\t${loweredHash}\t${modulePath}\t${entry}\t${instanceKind}\t${reads.map((row: string): string => row.replaceAll("\t", "\u001f")).join("\u001e")}\n`);
+	appendFile(_rowsFile, `${inputKey}\t${leanKey}\t${loweredHash}\t${modulePath}\t${entry}\t${instanceKind}\t${reads.map((row: string): string => row.replaceAll("\t", "\u001f")).join("\u001e")}\t${unitKey}\t${preHash}\n`);
 }
 
 // Which constructor signatures of the classes a module declares have been bound to a routine of their own, which an importer's check does when a call picks one and which decides the routines the module lowers.

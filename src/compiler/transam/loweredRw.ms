@@ -46,21 +46,23 @@ export function rwCount(rw: RwState, reason: string): void {
 	rw.reasons.set(reason, (rw.reasons.get(reason) ?? 0) + 1);
 }
 
-// One key per module over the sources, routed instances and async plan of its import closure, in the order the modules are lowered.
-export function rwPlan(rw: RwState, order: string[], fps: HashMap<string, string>, closures: HashMap<string, HashSet<string>>): void {
+// What a module's unit depends on from the modules it imports: their interface digests, in the order the modules are lowered. Reads of an import's lowered facts (inlined bodies, shared hooks) are recorded in the unit and asked again when the module's head turn comes.
+export function unitKeyText(modPath: string, order: string[], fps: HashMap<string, string>, ifs: HashMap<string, string>, closure: HashSet<string>): string {
+	const rows: string[] = [];
+	for (const path of order) {
+		if (path == modPath) rows.push(`${path}\t${fps.get(path) ?? "?"}`);
+		else if (closure.has(path)) rows.push(`${path}\t${ifs.get(path) ?? "?"}`);
+	}
+	return rows.join("\n");
+}
+
+// One key per module over its own source, checked tree, routed instances and async plan, and the interface of each module it imports.
+export function rwPlan(rw: RwState, order: string[], fps: HashMap<string, string>, ifs: HashMap<string, string>, closures: HashMap<string, HashSet<string>>): void {
 	for (let i = 0; i < order.length; i += 1) rw.position.set(order[i], i as int32);
 	for (const modPath of order) {
-		const closure = closures.get(modPath)!;
-		const rows: string[] = [];
-		let unkeyed = "";
-		for (const path of order) {
-			if (path != modPath && !closure.has(path)) continue;
-			const fp = fps.get(path) ?? "?";
-			if (fp.includes("unkeyed")) unkeyed = path;
-			rows.push(`${path}\t${fp}`);
-		}
-		rw.keys.set(modPath, unkeyed == "" ? loweredSourceDigest(rows.join("\n")) : "");
-		rw.unkeyed.set(modPath, unkeyed == "" ? "" : `instances routed to ${unkeyed} have no content key`);
+		const unkeyed = (fps.get(modPath) ?? "?").includes("unkeyed");
+		rw.keys.set(modPath, unkeyed ? "" : loweredSourceDigest(unitKeyText(modPath, order, fps, ifs, closures.get(modPath)!)));
+		rw.unkeyed.set(modPath, unkeyed ? `instances routed to ${modPath} have no content key` : "");
 	}
 }
 
@@ -103,7 +105,7 @@ export class RwVerdict {
 	pub: LoadedLowered | null = null;
 }
 
-// Before any head runs: whether each module's key and recorded reads still hold, and from that which modules are valid, a module being valid when it and everything it imports still match.
+// Before any head runs: whether each module's key and the recorded reads that can be asked now still hold. The reads of what an import lowered are asked at the module's head turn.
 export function rwProbeAll(rw: RwState, order: string[], raws: HashMap<string, string>, asyncBodies: HashSet<string>, closures: HashMap<string, HashSet<string>>, overridesNow: (key: string) => string | null, ctorBound: HashMap<string, string>): void {
 	const t0 = performance.now();
 	const own = new HashMap<string, boolean>();
@@ -126,6 +128,10 @@ export function rwProbeAll(rw: RwState, order: string[], raws: HashMap<string, s
 			} else if (r[0] == "overrides") {
 				const now = overridesNow(r[1]);
 				if (now == null || now != r[2]) why = "overrides changed";
+			} else if (r[0] == "ctorBound") {
+				if (r[2] != (ctorBound.get(modPath) ?? "")) why = "constructor bindings changed";
+			} else if (r[0] == "iterOffer" || r[0] == "iterOffersAny" || r[0] == "hookOp") {
+				continue;
 			} else throw new Error(`internal: lowered unit of ${modPath} records a read of kind '${r[0]}' that nothing can ask again`);
 		}
 		if (why != "") {
@@ -135,18 +141,12 @@ export function rwProbeAll(rw: RwState, order: string[], raws: HashMap<string, s
 		own.set(modPath, true);
 		rw.probes.set(modPath, probe);
 	}
-	for (const modPath of order) {
-		if (own.get(modPath) != true) continue;
-		let bad = "";
-		for (const path of closures.get(modPath)!) if (own.get(path) != true) bad = path;
-		if (bad != "") rw.why.set(modPath, "an import is not valid");
-		else rw.valid.set(modPath, true);
-	}
+	for (const modPath of order) if (own.get(modPath) == true) rw.valid.set(modPath, true);
 	rw.loadMs += performance.now() - t0;
 }
 
 // At the module's head turn: load its unit in place of its head and tail, or say why not.
-export function rwLoad(rw: RwState, modPath: string, ctx: CheckerContext): RwVerdict {
+export function rwLoad(rw: RwState, modPath: string, ctx: CheckerContext, readNow: (kind: string, key: string) => string): RwVerdict {
 	const v = new RwVerdict();
 	if (rw.valid.get(modPath) != true) {
 		v.reason = rw.why.get(modPath) ?? "not valid";
@@ -159,6 +159,14 @@ export function rwLoad(rw: RwState, modPath: string, ctx: CheckerContext): RwVer
 		return v;
 	}
 	const t0 = performance.now();
+	for (const r of probe.reads) {
+		if (r[0] != "iterOffer" && r[0] != "iterOffersAny" && r[0] != "hookOp") continue;
+		if (readNow(r[0], r[1]) != r[2]) {
+			v.reason = "a fact of an import changed";
+			v.detail = `${r[0]} ${r[1]}`;
+			return v;
+		}
+	}
 	for (const r of probe.refs) {
 		if (rw.reg.unitIds.get(r[0]) != r[1]) {
 			v.reason = "claims from a module that is not loaded";

@@ -213,6 +213,28 @@ function offersGenerators(ctx: TransformContext): boolean {
 
 enum OfferKind { Generator, Consumer, Forwarder }
 
+// What a recorded read of the offers returns now, for a module whose import closure is `closure`: the digest the read recorded, so a unit whose reads all still return theirs lowers as it did.
+export function offerReadNow(kind: string, key: string, modulePath: string, closure: Readonly<HashSet<string>>): string {
+	const sees = (m: string): boolean => m == modulePath || closure.has(m);
+	if (kind == "iterOffersAny") {
+		for (const m of _offers.keys()) if (_offers.get(m)!.generators.size > 0 && sees(m)) return "true";
+		return "false";
+	}
+	const colon = key.indexOf(":");
+	const offerKind = parseInt(key.substring(0, colon)) as OfferKind;
+	const symKey = key.substring(colon + 1);
+	if (!_offerNames.has(symKey.substring(0, symKey.indexOf(".")))) return "none";
+	const homes = _offerHomes.get(symKey);
+	if (homes == null) return "none";
+	let home = "";
+	for (const m of homes) if (sees(m) && (home == "" || m < home)) home = m;
+	if (home == "") return "none";
+	const offers = _offers.get(home)!;
+	const table = offerKind == OfferKind.Generator ? offers.generators : offerKind == OfferKind.Consumer ? offers.consumers : offers.forwarders;
+	const body = table.get(symKey);
+	return `${home}#${body != null ? lowerNodeDigest(body) : "none"}`;
+}
+
 function offeredBody(sym: Symbol, kind: OfferKind, st: InlineState): Node | null {
 	recordBodyRead(sym.modulePath);
 	if (!_offerNames.has(sym.name)) {

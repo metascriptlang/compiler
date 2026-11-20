@@ -99,6 +99,12 @@ let _seeding = false;
 let _emitEverywhere = false;
 
 // Under the lowered-units cache every module lifts the hooks it uses into its own table and the merge keeps one owner per hook; a plain build keeps the first demander's ownership.
+// What a read of the shared table's hook for `key` recorded, asked again.
+export function sharedOpRead(key: string): string {
+	const sym = _opShared.syms.get(key);
+	return sym == null ? "none" : `#${sym.name}#${sym.state as number}`;
+}
+
 export function setEmitEverywhere(on: boolean): void {
 	_emitEverywhere = on;
 }
