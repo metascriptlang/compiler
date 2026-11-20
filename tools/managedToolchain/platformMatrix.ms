@@ -360,10 +360,6 @@ function buildCell(out: string, results: string, cells: string, host: string, ho
 		note(results, [consumer.name, target.name, compiler, "build", host, "n/a", "0", "", "wasm32-wasi has no C++ runtime; cppCompanion is its row"]);
 		return;
 	}
-	if (consumer.name == "stackSmash" && target.os == "windows" && compiler == "bundle") {
-		note(results, [consumer.name, target.name, compiler, "build", host, "n/a", "0", "", "msc passes no stack protector on Windows until a bundle's runtime has libssp.a"]);
-		return;
-	}
 	if ((consumer.name == "ubsanDefault" || consumer.name == "stackSmash") && target.os == "wasm") {
 		note(results, [consumer.name, target.name, compiler, "build", host, "n/a", "0", "", "a wasm build is forced to release, with zig as well"]);
 		return;

@@ -717,11 +717,11 @@ export function debugUbFlags(opts: CliOptions): string {
 }
 
 // zig cc guards every frame that holds an array in a -O0 build that links libc; the prepared toolchain passes
-// the same pair. A wasm build is forced to release, so it has none. Windows waits for a bundle whose runtime
-// has libssp.a and libssp_nonshared.a, which clang's MinGW driver links for a protected frame.
+// the same pair. A wasm build is forced to release, so it has none. On Windows clang's MinGW driver links
+// libssp.a and libssp_nonshared.a for a protected frame, which the bundle's Windows runtime carries.
 export function debugStackProtector(opts: CliOptions): string {
 	if (opts.ccCompiler != CC_PREPARED || opts.mode != MODE_DEBUG) return "";
-	if (opts.targetOs != "linux" && opts.targetOs != "macos" && opts.targetOs != "darwin") return "";
+	if (opts.targetOs != "linux" && opts.targetOs != "macos" && opts.targetOs != "darwin" && opts.targetOs != "windows") return "";
 	return "-fstack-protector-strong --param ssp-buffer-size=4";
 }
 
@@ -2066,8 +2066,8 @@ test "a library hides what it does not export, and a C source of the project kee
 	assert foreignSourceFlags(`${program} -fvisibility=hidden`).contains("-fvisibility=hidden");
 }
 
-test "a prepared debug build guards its stack frames on Linux and macOS, and nothing else does" {
-	for (const os of ["linux", "macos", "darwin"]) {
+test "a prepared debug build guards its stack frames on Linux, macOS and Windows, and nothing else does" {
+	for (const os of ["linux", "macos", "darwin", "windows"]) {
 		assert cliCompileFlags(debugUbOptions(os, MODE_DEBUG, "")).contains("-fstack-protector-strong --param ssp-buffer-size=4");
 		assert cliCompileFlags(debugUbOptions(os, MODE_DEBUG, "address")).contains("-fstack-protector-strong");
 		for (const mode of [MODE_RELEASE, MODE_DANGER]) assert !cliCompileFlags(debugUbOptions(os, mode, "")).contains("stack-protector");
@@ -2075,7 +2075,7 @@ test "a prepared debug build guards its stack frames on Linux and macOS, and not
 	const library = debugUbOptions("linux", MODE_DEBUG, "");
 	library.appMode = "lib";
 	assert cliCompileFlags(library).contains("-fstack-protector-strong");
-	for (const os of ["windows", "wasm", "bare"]) assert !cliCompileFlags(debugUbOptions(os, MODE_DEBUG, "")).contains("stack-protector");
+	for (const os of ["wasm", "bare"]) assert !cliCompileFlags(debugUbOptions(os, MODE_DEBUG, "")).contains("stack-protector");
 	const zig = debugUbOptions("linux", MODE_DEBUG, "");
 	zig.ccCompiler = 0;
 	assert !cliCompileFlags(zig).contains("stack-protector");
