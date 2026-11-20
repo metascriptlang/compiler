@@ -93,9 +93,11 @@ of the same host:
 | rtx, no `libstdc++` alias copies, no stored `.bss` (tree `6d238199cf55`) | 342.9 MB | 9,124 | 56.8 MB | |
 | Mac, before | 605 MB | | 66.8 MB | 52.2 MB |
 | Mac, tree `6d238199cf55` | 326.2 MB | 9,128 | 50.3 MB | |
+| d87, before | | | 67.2 MB | 97.2 MB (zip) |
+| d87, tree `6d238199cf55` | 327.6 MB | 9,132 | 51.7 MB | |
 
-Not measured yet: the d87 bundle of that tree (before: archive 67.2 MB against zig's 97.2 MB zip). Of the rtx
-342.9 MB, `bin/llvm` is 116.6, the mingw-w64 headers 80.0, `lib/clang` 37.0, the libc and libc++ headers 22.6,
+On d87 the 27 tool names in `bin` are hard links of one 102 MB `llvm.exe` (`fsutil hardlink list` prints 27
+names), counted once here. Of the rtx 342.9 MB, `bin/llvm` is 116.6, the mingw-w64 headers 80.0, `lib/clang` 37.0, the libc and libc++ headers 22.6,
 and each musl sysroot 10.9.
 
 - **`llvm-strip` on a COFF object stores its `.bss` in the file** (llvm-objcopy 23.1.4): a file with one 4 MB

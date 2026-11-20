@@ -124,7 +124,7 @@ git push origin v$V
 ./tools/release.sh --upload
 ```
 
-The script builds every target from the worktree it runs in, with the `msc` on `PATH`, and publishes a pre-release. It needs `msc`, `zig`, `zip`, `gh`, and GNU tar on macOS. When the release carries a compiler fix the installed `msc` lacks, put the fixed binary first on `PATH` (`mkdir relbin && cp msc relbin/msc && PATH=$PWD/relbin:$PATH ./tools/release.sh --upload`). Test the published archives, then promote:
+The script builds every target from the worktree it runs in, with the `msc` on `PATH`, and publishes a pre-release. It needs `msc` with its prepared bundle, `zip`, `gh`, and GNU tar on macOS; no zig (rtx, main `325607447f9`, 2026-11-20, bundle `eb0eb38a4af4`, no zig on `PATH`: `msc build src/index.ms --release` for each of the six targets built in 61 to 68 s, 22.6 to 25.5 MB; the script itself was not run). When the release carries a compiler fix the installed `msc` lacks, put the fixed binary first on `PATH` (`mkdir relbin && cp msc relbin/msc && PATH=$PWD/relbin:$PATH ./tools/release.sh --upload`). Test the published archives, then promote:
 
 ```bash
 gh release edit v$V --latest=true --prerelease=false
