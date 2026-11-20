@@ -66,6 +66,7 @@ import "./returnedCallResultSlot";
 import "./comptimeBlockStaticType";
 import "./nrvoOutTempZero";
 import "./emissionOwnership";
+import "./arrayResultFillEmit";
 import "./arraySpliceEmit";
 import "./arrayLengthAssignEmit";
 import "./matchIntoNamedUnionEmit";

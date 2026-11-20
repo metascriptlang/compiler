@@ -85,7 +85,7 @@ test "array filter, find, findLastIndex and map: a callback that shrinks the arr
 		shrink(x, i);
 		return x * 10;
 	});
-	assert mapped[0] == 10 && mapped[1] == 20;
+	assert mapped.length == 2 && mapped[0] == 10 && mapped[1] == 20;
 }
 
 test "array reduce: without an initial value starts at index 1" {
