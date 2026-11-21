@@ -284,6 +284,40 @@ not down:
 empty ring): one freer 84.6 → 74.9 on rtx (Nim 73.4) and 83.1 → 80.3 on m1m (109.2); four freers 113.8 → 105.3
 (82.7) and 243.9 → 231.8 (263.8). Not measured: Windows, whose clock is `GetTickCount64`; a quiet host.
 
+Until main `6ac62943dda` (2026-11-21) a loop turn read the clock only while something was due, and a region another
+thread took over kept the last owner's reading, so a chunk freed after a quiet spell was stamped that whole spell old
+and went back at the next turn. A turn with nothing due and a released region now make the next big take or free read
+the clock, and every big take counts toward the 64th; `quietTurnsKeepTheNextStampFresh` was red before (a chunk freed
+after 60 s of quiet turns was discarded at the next turn) and red without the release reset on Linux (drc, tsan), and
+is green after on Linux (drc, tsan), Windows (drc) and macOS (drc, tsan).
+
+## A big free that joins nothing leaves its right neighbour unwritten — 2026-11-21
+
+A big free rewrote the right neighbour's left size (`msHeapUpdateNext`) even when it joined nothing; it now does so only
+after a join (main `c76e32c10fe`). Nim's `freeBigChunk` (`15dd34468` `lib/system/alloc.nim:711-747`) writes no
+neighbour at all and lets the field go stale; ours keeps it exact after every size change (split, join, grow in place,
+request), which `allocatorCoreContracts` pins, a grow in place without a split included. Under an allocator that aborts
+when a free that joins nothing finds a right neighbour whose left size is not its own, a candidate building itself
+(g2 building g3) made 262 to 286 thousand such frees on Linux, Windows and macOS, every one exact. The write the free
+dropped could also mend a chunk requested from the OS whose left neighbour `msHeapRequest` could not name (left size
+0, as Nim's `requestOsChunks` leaves it); that case did not occur in those runs.
+
+Retired instructions per take and free of one block with 64 live (macOS `time -l`, the difference between 2M and 1M
+iterations, so load does not move it), Apple clang on an M3 Max; `before` is main `91cdab5d468`'s allocator, `after`
+tree `1ec7fce610e`'s, `Nim` 2.2.2 as above; times are medians of 15 interleaved runs:
+
+| size | instructions before → after | Nim | ns before → after | Nim ns |
+|---|---|---|---|---|
+| 4 KiB | 448 → 432 | 309 | 16.9 → 16.8 | 18.6 |
+| 8 KiB | 414 → 399 | 313 | 17.2 → 15.9 | 18.3 |
+| 64 KiB | 412 → 407 | 317 | 16.0 → 15.9 | 18.9 |
+| 1 MiB | 422 → 406 | 323 | 17.5 → 17.2 | 18.8 |
+
+On rtx (gcc 15.2, load 8 to 20) the same arms ran 0.5 to 1 ns faster after, at 13 to 15 ns against Nim's 11 to 13.
+Tried and left: a multiply in place of the payload spread's division (no instruction or time change) and forcing the
+matrix helpers inline (none). The remaining 90 instructions over Nim sit, by reading the path and not measured one by
+one, in what Nim does not do: the second-free state word, the payload spread, zero tracking and the return clock.
+
 ## Against Nim's allocator — rtx and m1m, 2026-11-19
 
 The same driver, arms linked as `runtime/allocator.c` of main `8bf51707d07`, Nim 2.2.2 as above (not the reference
