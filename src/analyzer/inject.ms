@@ -464,6 +464,11 @@ function readsAnyOf(n: Node, writes: Symbol[]): boolean {
 function captureOperand(n: Node, captured: Node[], writes: Symbol[], dctx: DrcContext): Node {
 	if (n == null || isFunctionNode(n)) return n;
 	if (!hasEffect(n) && !readsAnyOf(n, writes)) return n;
+	if (n.kind == NodeKind.HiddenAddr) {
+		const ad = n.data as HiddenDerefData;
+		ad.expr = captureOperand(ad.expr, captured, writes, dctx);
+		return n;
+	}
 	const t = n.nodeType;
 	const rcInfo = t != null ? classifyRc(t, dctx) : noRcInfo();
 	if (rcInfo.needsCleanup && !isFreshExpr(n.kind)) {
@@ -477,7 +482,7 @@ function captureOperand(n: Node, captured: Node[], writes: Symbol[], dctx: DrcCo
 				ad.array = captureOperand(ad.array, captured, writes, dctx);
 				ad.index = captureOperand(ad.index, captured, writes, dctx);
 			},
-			NodeKind.HiddenDeref | NodeKind.HiddenAddr => {
+			NodeKind.HiddenDeref => {
 				const hd = n.data as HiddenDerefData;
 				hd.expr = captureOperand(hd.expr, captured, writes, dctx);
 			},
