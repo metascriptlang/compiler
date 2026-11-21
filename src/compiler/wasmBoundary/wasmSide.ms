@@ -275,7 +275,7 @@ function waitLines(calls: BoundaryCallback[]): string[] {
 	if (keys.length == 0) return [];
 	const lines = [
 		"let msbWaitSeq: int32 = 0;",
-		"function msbWaitNext(): int32 {",
+		"export function msbWaitNext(): int32 {",
 		"\tmsbWaitSeq += 1;",
 		"\treturn msbWaitSeq;",
 		"}",
@@ -293,7 +293,7 @@ function waitLines(calls: BoundaryCallback[]): string[] {
 		const waiter = [
 			`const msbWait_${key} = new Map<int32, (${isVoid ? "" : `value: ${type}`}) => void>();`,
 			`const msbLost_${key} = new Map<int32, (reason: string | Error) => void>();`,
-			`function msbWaited_${key}(id: int32): Promise<${type}> {`,
+			`export function msbWaited_${key}(id: int32): Promise<${type}> {`,
 			`\treturn new Promise<${type}>((resolve, reject) => {`,
 			`\t\tmsbWait_${key}.set(id, resolve);`,
 			`\t\tmsbLost_${key}.set(id, reject);`,
@@ -895,6 +895,7 @@ interface EntryUsage {
 	resultSlots: string[];
 	fieldHeaps: string[];
 	callbacks: BoundaryCallback[];
+	awaitedCallbacks: BoundaryCallback[];
 	calls: BoundaryCallback[];
 	keeps: boolean;
 	handles: string[];
@@ -942,6 +943,7 @@ function usageOf(fns: BoundaryFunction[], calls: BoundaryCallback[]): EntryUsage
 		resultSlots: [],
 		fieldHeaps: [],
 		callbacks: [],
+		awaitedCallbacks: [],
 		calls,
 		keeps: false,
 		handles: [],
@@ -1027,6 +1029,9 @@ function usageOf(fns: BoundaryFunction[], calls: BoundaryCallback[]): EntryUsage
 				}
 				if (!usage.callbacks.some((c) => c.signature == cb.signature)) {
 					usage.callbacks.push(cb);
+				}
+				if (cb.resultAwaited == true && !usage.awaitedCallbacks.some((c) => waitKeyOf(c) == waitKeyOf(cb))) {
+					usage.awaitedCallbacks.push(cb);
 				}
 			}
 			if (
@@ -1141,7 +1146,7 @@ function crossingSignatures(usage: EntryUsage): string[] {
 }
 
 function hasGlueModule(usage: EntryUsage): boolean {
-	return usage.calls.length > 0 || usage.objects;
+	return usage.calls.length > 0 || usage.objects || usage.awaitedCallbacks.length > 0;
 }
 
 function enumsOf(cb: BoundaryCallback): BoundaryEnum[] {
@@ -1167,16 +1172,34 @@ function awaitedEnumLines(cb: BoundaryCallback, alias: string): string[] {
 	];
 }
 
+function awaitedEnumCallbackLines(fns: BoundaryFunction[], modules: string[]): string[] {
+	const lines: string[] = [];
+	const made: string[] = [];
+	for (const f of fns) {
+		for (const p of f.params) {
+			const cb = p.callback;
+			if (cb == null || cb!.resultAwaited != true || cb!.resultEnum == null) continue;
+			const alias = enumAliasOf(`msbm${modules.indexOf(f.modulePath)}_`, cb!.resultEnum);
+			const helper = awaitedEnumName(alias, cb!.resultNullable == true);
+			if (made.includes(helper)) continue;
+			made.push(helper);
+			for (const l of awaitedEnumLines(cb!, alias)) lines.push(l);
+		}
+	}
+	return lines;
+}
+
 function jsCallsLines(
 	calls: BoundaryCallback[],
 	objects: boolean,
 	callPaths: string[],
 	importPathOf: (modulePath: string) => string,
+	awaitedCallbacks: BoundaryCallback[],
 ): string[] {
 	const lines = [...unsignedWireLines(), ...stringHelperLines(), ...failureLines()];
 	if (returnsNullable(calls)) for (const l of RESULT_SOME_LINES) lines.push(l);
 	if (objects) for (const l of jsObjectLines()) lines.push(l);
-	for (const l of waitLines(calls)) lines.push(l);
+	for (const l of waitLines(calls.concat(awaitedCallbacks))) lines.push(l);
 	const declared: string[] = [];
 	for (const cb of calls) {
 		if (declared.includes(cb.signature)) continue;
@@ -1283,6 +1306,10 @@ function entryLines(
 		glued.push(JS_OBJECT_CLASS);
 		glued.push("msbObjOf");
 	}
+	if (usage.awaitedCallbacks.length > 0) {
+		glued.push("msbWaitNext");
+		for (const key of waitKeysOf(usage.awaitedCallbacks)) glued.push(`msbWaited_${key}`);
+	}
 	if (glued.length > 0) {
 		lines.push(`import { ${glued.join(", ")} } from "${callsModule}";`);
 	}
@@ -1294,6 +1321,7 @@ function entryLines(
 	for (const cb of usage.callbacks) {
 		for (const l of callbackLines(cb)) lines.push(l);
 	}
+	for (const l of awaitedEnumCallbackLines(fns, modules)) lines.push(l);
 	if (usage.keeps) for (const l of keptLines()) lines.push(l);
 	for (const name of usage.resultImports) {
 		for (const l of importLines(name, resultLettersOf(name), "v", false)) lines.push(l);
@@ -1380,7 +1408,7 @@ export function wasmEntrySource(
 	return {
 		source: entryLines(fns, usage, importPathOf, callsModule).join("\n") + "\n",
 		jsCalls: hasGlueModule(usage)
-			? jsCallsLines(calls, usage.objects, callPaths, importPathOf).join("\n") + "\n"
+			? jsCallsLines(calls, usage.objects, callPaths, importPathOf, usage.awaitedCallbacks).join("\n") + "\n"
 			: "",
 		exportedFunctions: exportedSymbolsOf(fns, usage),
 		jsLibrary: jsLibraryOf(usage),

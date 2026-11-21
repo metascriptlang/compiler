@@ -1078,7 +1078,7 @@ function paramOf(
 			);
 			return null;
 		}
-		const cb = callbackOf(c, what, t);
+		const cb = callbackOf(c, what, t, "a callback crossing the boundary", true);
 		if (cb == null) return null;
 		const param = plainParam(
 			name,

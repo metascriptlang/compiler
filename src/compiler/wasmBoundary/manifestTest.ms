@@ -56,17 +56,28 @@ export function takesBox(b: Box): int32 { return 0; }
 export function maybe(cb: ((x: int32) => int32) | null): int32 { return 0; }
 export function wide(): Box { return new Box(); }
 export function cbBox(cb: (n: int32) => Box): int32 { return 0; }
-export function cbLater(cb: (n: int32) => Promise<int32>): int32 { return 0; }
 `;
-	const m = manifestFor(MODULE, ENTRY, exportsOf(src, ["takesArray", "takesBox", "maybe", "wide", "cbBox", "cbLater"]), ["takesArray", "takesBox", "maybe", "wide", "cbBox", "cbLater"]);
+	const m = manifestFor(MODULE, ENTRY, exportsOf(src, ["takesArray", "takesBox", "maybe", "wide", "cbBox"]), ["takesArray", "takesBox", "maybe", "wide", "cbBox"]);
 	assert m.functions.length == 0;
-	assert m.errors.length == 6, m.errors.map((e) => e.message).join("; ");
+	assert m.errors.length == 5, m.errors.map((e) => e.message).join("; ");
 	assert m.errors[0].message.includes("'takesArray'") && m.errors[0].message.includes("parameter 'xs'");
 	assert m.errors[1].message.includes("'takesBox'") && m.errors[1].message.includes("parameter 'b'") && m.errors[1].message.includes("'Box'");
 	assert m.errors[2].message.includes("'maybe'") && m.errors[2].message.includes("parameter 'cb'") && m.errors[2].message.includes("cannot be null");
 	assert m.errors[3].message.includes("'wide'") && m.errors[3].message.includes("the result");
 	assert m.errors[4].message.includes("'cbBox'") && m.errors[4].message.includes("the result of parameter 'cb'") && m.errors[4].message.includes("float and string, each but void also nullable");
-	assert m.errors[5].message.includes("'cbLater'") && m.errors[5].message.includes("the result of parameter 'cb'") && m.errors[5].message.includes("Promise<int32>");
+}
+
+test "manifest: a callback returning a Promise is awaited on the wasm side" {
+	const src = `
+export async function cbLater(cb: (n: int32) => Promise<int32>): Promise<int32> { return await cb(1); }
+export async function cbText(cb: () => Promise<string | null>): Promise<int32> { await cb(); return 0; }
+`;
+	const m = manifestFor(MODULE, ENTRY, exportsOf(src, ["cbLater", "cbText"]), ["cbLater", "cbText"]);
+	assert m.errors.length == 0, m.errors.map((e) => e.message).join("; ");
+	const later = m.functions[0].params[0].callback!;
+	assert later.resultAwaited == true && later.result == BoundaryKind.I32 && later.resultNullable != true;
+	const text = m.functions[1].params[0].callback!;
+	assert text.resultAwaited == true && text.result == BoundaryKind.String && text.resultNullable == true;
 }
 
 function errorFor(errors: BoundaryRefusal[], fn: string): string {

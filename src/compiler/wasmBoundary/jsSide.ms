@@ -1012,7 +1012,8 @@ export function jsBindings(
 		cells,
 		aliasing,
 		pushed,
-		calls.some((c) => c.callback.resultAwaited == true),
+		calls.some((c) => c.callback.resultAwaited == true)
+			|| m.functions.some((f) => f.params.some((p) => p.callback != null && p.callback!.resultAwaited == true)),
 		calls.some((c) => holdsJsObject(c.callback)) || m.functions.some(crossesJsObject),
 	);
 	const members = proxies.map((key) => proxyClassLines(key, m.functions, bundleNameOf));
