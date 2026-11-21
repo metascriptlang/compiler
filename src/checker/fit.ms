@@ -2895,8 +2895,11 @@ function arrayDisplay(t: Type | null): string {
 	if (inner != null && inner.kind == TypeKind.Ref) { inner = inner.typeReturn; peeledRef = true; }
 	if (inner != null && (inner.kind == TypeKind.Array || inner.kind == TypeKind.Span
 			|| inner.kind == TypeKind.Ptr || inner.kind == TypeKind.SizedArray)) {
-		if (inner.kind == TypeKind.Array && !peeledRef) return "Vec<" + arrayDisplay(inner.typeReturn) + ">";
-		return arrayDisplay(inner.typeReturn) + "[]";
+		if (inner.kind == TypeKind.Array && peeledRef) return typeDisplayName(t);
+		if (inner.kind == TypeKind.Array) return "Vec<" + arrayDisplay(inner.typeReturn) + ">";
+		const elem = skipModifier(inner.typeReturn);
+		const elemText = elem != null && elem.kind == TypeKind.Function ? signatureText(elem) : arrayDisplay(inner.typeReturn);
+		return (spellsTopLevelOperator(elemText) ? "(" + elemText + ")" : elemText) + "[]";
 	}
 	return typeDisplayName(t);
 }
@@ -4284,6 +4287,15 @@ test "a union of two structs stores its tag" {
 	assert storesUnionTag(createUnion([p, q]));
 }
 
+test "the assignability diagnostic parenthesises the element of an array of a union or a function" {
+	const optional = createUnion([stringType(), nullType()]);
+	assert arrayDisplay(createRef(createArray(optional))) == "(string | null)[]", arrayDisplay(createRef(createArray(optional)));
+	assert arrayDisplay(createReadonlyArray(createRef(createArray(optional)))) == "readonly (string | null)[]", arrayDisplay(createReadonlyArray(createRef(createArray(optional))));
+	const fn = createRef(createArray(createFunction([int32Type()], ["x"], int32Type())));
+	assert arrayDisplay(fn) == "((x: int32) => int32)[]", arrayDisplay(fn);
+	assert arrayDisplay(createRef(createArray(stringType()))) == "string[]";
+}
+
 test "a union of two numbers stores its tag" {
 	assert storesUnionTag(createUnion([int32Type(), float64Type()]));
 }
@@ -4300,7 +4312,7 @@ test "a union whose members the value names keeps no tag" {
 	assert !storesUnionTag(createUnion([p, stringType()]));
 }
 
-import { getElementType, createNumberLiteral, layoutFromC, unwrapRefBase, classBodyOf, declaredBasesOf } from "./types";
+import { spellsTopLevelOperator, signatureText, createFunction, createReadonlyArray, getElementType, createNumberLiteral, layoutFromC, unwrapRefBase, classBodyOf, declaredBasesOf } from "./types";
 
 test "an as into a literal union is checked only when the source can hold a value outside it" {
 	const narrow = createUnion([createStringLiteral("a"), createStringLiteral("b")]);

@@ -6724,7 +6724,33 @@ export function typeDisplayName(t: Readonly<Type | null>): string {
 export function typeDisplayNameUnprofiled(t: Readonly<Type | null>): string {
 	return typeDisplayNameInner(t, 0 as BitSet<TypeFlag>, [], 0);
 }
-function spellsTopLevelOperator(text: string): boolean {
+export function paramModeWord(t: Readonly<Type>): string {
+	if (isOutParam(t)) return "out";
+	if (t.kind == TypeKind.Var) return "ref";
+	if (t.kind == TypeKind.Sink) return "sink";
+	if (t.kind == TypeKind.Lent) return "lent";
+	return "";
+}
+
+export function signatureText(t: Readonly<Type>): string {
+	return signatureTextInner(t, [], 0);
+}
+
+function signatureTextInner(t: Readonly<Type>, open: Cursor<Readonly<Type>>[], shapes: int32): string {
+	if (t.kind != TypeKind.Function) return typeDisplayNameInner(t, 0 as BitSet<TypeFlag>, open, shapes);
+	const parts: string[] = [];
+	for (let i = 0; i < t.typeChildren.length; i += 1) {
+		const param = t.typeChildren[i];
+		if (param != null && param.kind == TypeKind.Void) continue;
+		const mode = param != null ? paramModeWord(param) : "";
+		const text = param == null ? "?" : signatureTextInner(mode != "" && param.typeReturn != null ? param.typeReturn : param, open, shapes);
+		const named = i < t.typeNames.length && t.typeNames[i] != "" ? t.typeNames[i] + ": " + text : text;
+		parts.push(mode != "" ? mode + " " + named : named);
+	}
+	return "(" + parts.join(", ") + ") => " + (t.typeReturn != null ? signatureTextInner(t.typeReturn, open, shapes) : "void");
+}
+
+export function spellsTopLevelOperator(text: string): boolean {
 	let depth = 0;
 	for (let i = 0; i < text.length; i += 1) {
 		const c = text[i];
@@ -6803,7 +6829,7 @@ function typeDisplayNameInner(t: Readonly<Type | null>, shown: BitSet<TypeFlag>,
 	if (t.kind == TypeKind.Ref && t.typeReturn != null && t.typeReturn.kind == TypeKind.Array) {
 		const refElem = t.typeReturn.typeReturn;
 		if (refElem != null) {
-			const elemText = typeDisplayNameInner(refElem, 0 as BitSet<TypeFlag>, open, shapes);
+			const elemText = refElem.kind == TypeKind.Function ? signatureTextInner(refElem, open, shapes) : typeDisplayNameInner(refElem, 0 as BitSet<TypeFlag>, open, shapes);
 			const grouped = spellsTopLevelOperator(elemText) ? "(" + elemText + ")" : elemText;
 			return (isReadonlyArray(t) ? "readonly " : "") + grouped + "[]";
 		}
@@ -8105,6 +8131,8 @@ test "an array of a union or a function displays its element in parentheses, as 
 	const optional = createRef(createArray(createUnion([stringType(), nullType()])));
 	assert typeDisplayName(optional) == "(string | null)[]", typeDisplayName(optional);
 	assert typeDisplayName(createRef(createArray(stringType()))) == "string[]";
+	const fnArray = createRef(createArray(createFunction([int32Type()], ["x"], int32Type())));
+	assert typeDisplayName(fnArray) == "((x: int32) => int32)[]", typeDisplayName(fnArray);
 	assert spellsTopLevelOperator("() => void") && spellsTopLevelOperator("A & B");
 	assert !spellsTopLevelOperator("Map<string, A | B>") && !spellsTopLevelOperator("[A | B, C]") && !spellsTopLevelOperator("(A | B)");
 }

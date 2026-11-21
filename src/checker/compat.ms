@@ -3,7 +3,7 @@
 import { membersOf } from "./unitsInCheck";
 import { Type, TypeKind, TypeFlag, SymbolKind, CallingConvention, Node, NodeKind, NodeFlag, MethodDeclData, DecoratedDeclData } from "../ast/node";
 import { makeSymbol, classDeclNodeOf } from "./symbol";
-import { isReadonlyArray, createReadonlyArray, noteHeldBeyond, classDistance, isNumeric, createPromise, neverType, isIntegerType, isFloatType, integerRank, skipModifier, numberType, stringType, booleanType, voidType, nullType, inferredType, createPrimitive, createArray, createFunction, createStruct, createUnion, createEnum, createResult, createRef, createPtr, createCursor, createDistinct, createGenericParam, createSizedArray, createSpan, createEnumLiteral, getMinArity, isAtomicRef, isReadonlyView, createReadonlyView, propagateReadonlyView, isAllStringLiteralUnion, isBrandDistinct, distinctWidenBody, unwrapRefBase, isMaybeType, unwrapRef, isTagCarriedUnion, isPrimitiveUnionMember, primitiveMemberIndexInUnion, peelToStruct, peelTransparentInstance, hasGenericParams, unwrapRefNullUnion, createBitSet, isUnresolvedType, isUnknownType, unknownType, isNonPrimitiveType, unknownRefusal, UnknownRefusal, substituteParams, typeDisplayName, isValuePointee, classAncestorInstance, isAwaitable, variantKeyMember, literalUnionBase, numberLiteralBase, matchUnionBehindInstance, storesNothing, createBooleanLiteral, int32Type, classBodyOf, derivesFromClass, peelToStructOrUnion, isVarargs, unwrapVarargs, UnifyBindings, instantiatedUnionBehind, createUnifyBindings, sameDeclaredSym, isOwnedRef, isUnownedSlot, withoutUnowned, isOutParam, isStringLike, isArrayType, typedArrayElement } from "./types";
+import { signatureText, paramModeWord, isReadonlyArray, createReadonlyArray, noteHeldBeyond, classDistance, isNumeric, createPromise, neverType, isIntegerType, isFloatType, integerRank, skipModifier, numberType, stringType, booleanType, voidType, nullType, inferredType, createPrimitive, createArray, createFunction, createStruct, createUnion, createEnum, createResult, createRef, createPtr, createCursor, createDistinct, createGenericParam, createSizedArray, createSpan, createEnumLiteral, getMinArity, isAtomicRef, isReadonlyView, createReadonlyView, propagateReadonlyView, isAllStringLiteralUnion, isBrandDistinct, distinctWidenBody, unwrapRefBase, isMaybeType, unwrapRef, isTagCarriedUnion, isPrimitiveUnionMember, primitiveMemberIndexInUnion, peelToStruct, peelTransparentInstance, hasGenericParams, unwrapRefNullUnion, createBitSet, isUnresolvedType, isUnknownType, unknownType, isNonPrimitiveType, unknownRefusal, UnknownRefusal, substituteParams, typeDisplayName, isValuePointee, classAncestorInstance, isAwaitable, variantKeyMember, literalUnionBase, numberLiteralBase, matchUnionBehindInstance, storesNothing, createBooleanLiteral, int32Type, classBodyOf, derivesFromClass, peelToStructOrUnion, isVarargs, unwrapVarargs, UnifyBindings, instantiatedUnionBehind, createUnifyBindings, sameDeclaredSym, isOwnedRef, isUnownedSlot, withoutUnowned, isOutParam, isStringLike, isArrayType, typedArrayElement } from "./types";
 import { resolveRuntimeDir } from "../utils/path";
 import { join } from "std/fs/path";
 
@@ -1196,14 +1196,6 @@ function paramRefusal(source: Type | null, target: Type | null): string {
 	return " — the function returns '" + signatureText(held) + "', but the expected function returns '" + signatureText(slot) + "'";
 }
 
-function paramModeWord(t: Type): string {
-	if (isOutParam(t)) return "out";
-	if (t.kind == TypeKind.Var) return "ref";
-	if (t.kind == TypeKind.Sink) return "sink";
-	if (t.kind == TypeKind.Lent) return "lent";
-	return "";
-}
-
 function paramPassing(t: Type): string {
 	const word = paramModeWord(t);
 	return word == "" ? "by value" : word == "ref" ? "by reference" : "as '" + word + "'";
@@ -1212,20 +1204,6 @@ function paramPassing(t: Type): string {
 function paramPassingBeside(t: Type, other: Type): string {
 	if (paramModeWord(t) != "" || paramModeWord(other) != "" || takesOwnership(t) == takesOwnership(other)) return paramPassing(t);
 	return takesOwnership(t) ? "as its owner" : "lent";
-}
-
-function signatureText(t: Type): string {
-	if (t.kind != TypeKind.Function) return typeDisplayName(t);
-	const parts: string[] = [];
-	for (let i = 0; i < t.typeChildren.length; i += 1) {
-		const param = t.typeChildren[i];
-		if (param != null && param.kind == TypeKind.Void) continue;
-		const mode = param != null ? paramModeWord(param) : "";
-		const text = param == null ? "?" : signatureText(mode != "" && param.typeReturn != null ? param.typeReturn : param);
-		const named = i < t.typeNames.length && t.typeNames[i] != "" ? t.typeNames[i] + ": " + text : text;
-		parts.push(mode != "" ? mode + " " + named : named);
-	}
-	return "(" + parts.join(", ") + ") => " + (t.typeReturn != null ? signatureText(t.typeReturn) : "void");
 }
 
 // A literal bound without an annotation freezes as `__anonN__...` (anonStructName).
