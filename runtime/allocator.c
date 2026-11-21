@@ -377,6 +377,7 @@ void msHeapThreadRelease(void) {
     msHeapHandle* handle = msHeapCurrent;
     if (!handle) return;
     msHeapReturnIdle();
+    MS_HEAP_REGION(handle)->clockLeft = 0;
     msHeapCurrent = NULL;
     msHeapLock();
     handle->nextRetired = msHeapRetired;
@@ -1292,7 +1293,8 @@ static void msHeapReturnOldAt(msHeapRegion* a, int64_t now) {
 }
 
 static void msHeapReturnOld(msHeapRegion* a) {
-    if (a->returnDue || a->empties) msHeapReturnOldAt(a, msHeapClockOfBigOp(a));
+    int64_t now = msHeapClockOfBigOp(a);
+    if (a->returnDue || a->empties) msHeapReturnOldAt(a, now);
 }
 
 void msHeapReturnIdle(void) {
@@ -1303,6 +1305,7 @@ void msHeapReturnUnused(void) {
     if (!msHeapCurrent) return;
     msHeapRegion* a = MS_HEAP_REGION(msHeapCurrent);
     if (a->returnDue || a->empties) msHeapReturnOldAt(a, msHeapReadClock(a));
+    else a->clockLeft = 0;
 }
 
 int msHeapIdleWaitMs(int waitMs) {
