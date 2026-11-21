@@ -22,6 +22,7 @@ import { parseInput } from "../testUtil";
 import { anyDescendant, Visit } from "../../ast/visitor";
 import { setFlag, SymbolFlag, RoutineFlag, routineFlagSet } from "../../checker/symbol";
 import { mayHoldCycleRoot, disownStmt, disownReturns } from "./spawnLower";
+import { methodToFunctionDecl } from "./methodToFunction";
 import {
 	syntheticToken, makeIdentResolved, makeTypedIdentResolved, makeCall, makeExprStmt, makeReturn,
 	makeVarDecl, makeMember, makeNumber, makeNull, makeAbsent, makeBlock, makeBinary,
@@ -601,6 +602,10 @@ function emitActorMethods(d: ActorDeclData, name: string, methods: Node[], lower
 		}
 		if (m.kind == NodeKind.MethodDecl) {
 			const md = m.data as MethodDeclData;
+			if (md.methodIsStatic) {
+				result.push(methodToFunctionDecl(m, ""));
+				continue;
+			}
 			// Lifecycle hooks — NOT message-dispatched. Emit as standalone _impl.
 			if (isLifecycleHook(md.methodName)) {
 				const implName = name + "_" + md.methodName + "_impl";
@@ -869,7 +874,7 @@ function messageMethods(d: ActorDeclData): Node[] {
 			const dd = m.data as DecoratedDeclData;
 			if (dd.decoratedNode != null) m = dd.decoratedNode;
 		}
-		if (m.kind == NodeKind.MethodDecl && !isLifecycleHook((m.data as MethodDeclData).methodName)) methods.push(m);
+		if (m.kind == NodeKind.MethodDecl && !(m.data as MethodDeclData).methodIsStatic && !isLifecycleHook((m.data as MethodDeclData).methodName)) methods.push(m);
 	}
 	return methods;
 }
@@ -1210,7 +1215,7 @@ export function lowerActorPre(program: Node, ctx: TransformContext): Node {
 			if (m.kind != NodeKind.MethodDecl) continue;
 			const md = m.data as MethodDeclData;
 			// Skip lifecycle hooks — not message-dispatched
-			if (isLifecycleHook(md.methodName)) continue;
+			if (md.methodIsStatic || isLifecycleHook(md.methodName)) continue;
 			// Detect: method is explicitly async OR its body contains await
 			const isAsync = routineFlagSet(md.methodFlags).has(RoutineFlag.Async) || bodyContainsAwait(md.methodBody);
 			if (!isAsync) continue;
@@ -1252,6 +1257,7 @@ export function lowerActorPre(program: Node, ctx: TransformContext): Node {
 			implNode.paramSyms = m.paramSyms;
 			const implSym = mintSym(ctx, SymbolKind.Function, implName, implType != null ? implType : noneType());
 			implNode.resolvedSym = implSym;
+			if (implType != null) markValueLayoutParamsAsMutated(implSym, implType.typeChildren);
 			recordActorImpl(ctx, m, implSym);
 			if (!implVoid) ctx.lendingImpls.add(implSym);
 			extracted.push(implNode);

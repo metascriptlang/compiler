@@ -15,7 +15,7 @@ import { classInitCName, mangledTypeName, buildModuleNameRoots } from "../../cod
 // mutatedParams / defaultParams / nativeName / declNode / state already wired —
 // re-use it as-is on the synthesized FunctionDecl so codegen, default-fill,
 // and cross-module lookup all behave identically.
-function methodToFunctionDecl(methodNode: Node, classGenerics: string): Node {
+export function methodToFunctionDecl(methodNode: Node, classGenerics: string): Node {
 	const md = methodNode.data as MethodDeclData;
 	// Method's resolvedSym already has the mangled name `<class>_<method>`.
 	// Caller side (after extensionMethodLower) issues `<class>_<method>(receiver, args)`;

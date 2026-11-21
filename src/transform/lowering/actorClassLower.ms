@@ -138,7 +138,7 @@ function convert(node: Node, ctx: TransformContext): void {
 	const body: Node[] = [pid];
 	for (const member of d.actorBody) {
 		const method = methodOf(member);
-		if (method != null && !isHook((method.data as MethodDeclData).methodName)) proxify(method, ctx);
+		if (method != null && !(method.data as MethodDeclData).methodIsStatic && !isHook((method.data as MethodDeclData).methodName)) proxify(method, ctx);
 		body.push(member);
 	}
 	addPidField(node.resolvedSym);
