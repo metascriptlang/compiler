@@ -42,7 +42,6 @@ function under(path: string, dir: string): boolean {
 export function toolsNodes(changed: string[], isFile: (path: string) => boolean): string[] {
 	const nodes: string[] = [];
 	let queue = false;
-	let python = false;
 	let release = false;
 	let native = false;
 	for (const path of changed) {
@@ -53,8 +52,7 @@ export function toolsNodes(changed: string[], isFile: (path: string) => boolean)
 			if (path == "tools/gate.sh") nodes.push(toolNode(`${path}: self-test`));
 			if (path == "tools/wt.sh" || path == "tools/landQueue.sh" || path == "tools/landQueueTest.sh") queue = true;
 			if (path == "tools/release.sh" || path == "tools/releaseToolchainTest.sh") release = true;
-		} else if (under(path, "tools/managedToolchain/") && path.endsWith(".py")) python = true;
-		else if (path.endsWith(".ms")) {
+		} else if (path.endsWith(".ms")) {
 			nodes.push(toolNode(`${path}: check`));
 			if (path == "tools/managedToolchain/archiveBatchContractTest.ms" || path == "tools/managedToolchain/windowsEngineProducerTest.ms") continue;
 			if (under(path, "tools/managedToolchain/") && path.endsWith("Test.ms")) nodes.push(toolNode(`${path}: run`));
@@ -63,7 +61,6 @@ export function toolsNodes(changed: string[], isFile: (path: string) => boolean)
 	}
 	if (release) nodes.push(toolNode("tools/releaseToolchainTest.sh: self-test"));
 	if (queue) nodes.push(toolNode("tools/landQueueTest.sh: self-test"));
-	if (python) nodes.push(toolNode("tools/managedToolchain: self-test"));
 	if (native) {
 		nodes.push(toolNode("tools/bundler-plugin/test.test.mjs: self-test"));
 		nodes.push(toolNode("tools/bundler-plugin/test.mjs: check"));
@@ -200,8 +197,8 @@ test "a changed tool selects its checks, and the gate's own modules run the gate
 	assert toolsNodes(["tools/gate.sh", "tools/gate/select.ms", "tools/gate.ms", "tools/gone.ms"], there).join(" ")
 		== "tools.tools_gate.ms.check tools.tools_gate.sh.bash_-n tools.tools_gate.sh.self-test tools.tools_gateTest.ms.run tools.tools_gate_select.ms.check";
 	assert toolsNodes(["tools/bundler-plugin/gone.mjs"], (path: string): boolean => false).join(" ") == "tools.tools_bundler-plugin_test.mjs.check tools.tools_bundler-plugin_test.test.mjs.self-test";
-	assert toolsNodes(["tools/managedToolchain/a.py", "tools/managedToolchain/fooTest.ms", "tools/managedToolchain/archiveBatchContractTest.ms", "tools/wt.sh"], there).join(" ")
-		== "tools.tools_landQueueTest.sh.self-test tools.tools_managedToolchain.self-test tools.tools_managedToolchain_archiveBatchContractTest.ms.check tools.tools_managedToolchain_fooTest.ms.check tools.tools_managedToolchain_fooTest.ms.run tools.tools_wt.sh.bash_-n";
+	assert toolsNodes(["tools/managedToolchain/fooTest.ms", "tools/managedToolchain/archiveBatchContractTest.ms", "tools/wt.sh"], there).join(" ")
+		== "tools.tools_landQueueTest.sh.self-test tools.tools_managedToolchain_archiveBatchContractTest.ms.check tools.tools_managedToolchain_fooTest.ms.check tools.tools_managedToolchain_fooTest.ms.run tools.tools_wt.sh.bash_-n";
 }
 
 test "a lane's build names its nodes, the candidate, its limit and what the lane asks for" {

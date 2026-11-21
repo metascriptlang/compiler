@@ -13,6 +13,7 @@
 import { argv, cwd, env, execFileResult, exit, platform } from "std/process";
 import { chmod, copyFile, ensureDir, exists, fileSize, isDir, modifiedTime, readDir, readFile, readFileBytes, realpath, removeAll, rename, writeFile } from "std/fs";
 import { rawString } from "std/core/buffer/bytes";
+import { renameNoReplace as renameWithoutReplacing } from "./managedToolchain/nativePublication";
 
 const windows = platform == "windows";
 
@@ -418,9 +419,8 @@ function probeBundle(bundle: string, scratch: string): string {
 }
 
 function renameNoReplace(from: string, to: string): string {
-	const code = "import sys; sys.path.insert(0, sys.argv[1]); import prepareRuntime as pr; pr.renameNoReplace(sys.argv[2], sys.argv[3])";
-	const r = execFileResult("python3", ["-I", "-c", code, `${SRC}/tools/managedToolchain`, from, to]);
-	return r.started && r.exitCode == 0 ? "" : `${r.output}${r.errorOutput}`;
+	const moved = renameWithoutReplacing(from, to);
+	return moved.ok ? "" : moved.error.message;
 }
 
 function syncToolchain(): void {
@@ -431,7 +431,7 @@ function syncToolchain(): void {
 	}
 	const to = `${DEST}/msc-toolchain`;
 	const identity = bundleIdentity(from);
-	if (identity == "") die(`${from} has no IDENTITY; prepare it with tools/managedToolchain/prepareBundle.py`);
+	if (identity == "") die(`${from} has no IDENTITY; assemble it with tools/managedToolchain/assembleBundle.ms`);
 	const installed = exists(to) ? bundleIdentity(to) : "";
 	if (exists(to) && installed != identity) die(`${to} holds bundle ${installed == "" ? "without IDENTITY" : installed.slice(0, 12)}, not ${identity.slice(0, 12)}; replacing an installed bundle is not supported yet`);
 	if (check) {

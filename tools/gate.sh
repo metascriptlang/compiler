@@ -2011,7 +2011,7 @@ graph_lane_log() {
 tool_node() { printf 'tools.%s\n' "$(printf '%s' "$1" | sed 's|/|_|g; s|: |.|g; s| |_|g')"; }
 
 tools_nodes() {
-  local p queue=0 py=0 release=0 native=0
+  local p queue=0 release=0 native=0
   while IFS=$'\t' read -r _ p; do
     case "$p" in tools/bundler-plugin/* | src/test/js/declarationBundlers/*) native=1 ;; esac
     [ -f "$p" ] || continue
@@ -2021,7 +2021,6 @@ tools_nodes() {
         [ "$p" != tools/gate.sh ] || tool_node "$p: self-test"
         case "$p" in tools/wt.sh | tools/landQueue.sh | tools/landQueueTest.sh) queue=1 ;; esac
         case "$p" in tools/release.sh | tools/releaseToolchainTest.sh) release=1 ;; esac ;;
-      tools/managedToolchain/*.py) py=1 ;;
       *.ms)
         tool_node "$p: check"
         case "$p" in
@@ -2033,7 +2032,6 @@ tools_nodes() {
   done < <(awk -F'\t' '$1=="tools"' "$OUT/why")
   [ "$release" -eq 0 ] || tool_node "tools/releaseToolchainTest.sh: self-test"
   [ "$queue" -eq 0 ] || tool_node "tools/landQueueTest.sh: self-test"
-  [ "$py" -eq 0 ] || tool_node "tools/managedToolchain: self-test"
   [ "$native" -eq 0 ] || { tool_node "tools/bundler-plugin/test.test.mjs: self-test"; tool_node "tools/bundler-plugin/test.mjs: check"; }
 }
 
@@ -2235,7 +2233,6 @@ tools/bundler-plugin/package.json|build tools
 tools/bundler-plugin/test.mjs|build tools
 src/test/js/declarationBundlers/run.mjs|build suite tests tools
 src/test/js/declarationBundlers/fixtures/primary.ms|build fmt suite tests tools
-tools/managedToolchain/prepareBundle.py|tools
 tools/syncLocalBinary.ms|build tools
 tools/crypto/genPcurveTables.ms|build tests tools
 tools/solana/escrow.mjs|solana tools
@@ -2671,7 +2668,7 @@ run_tool_test() {
 }
 
 run_tools_lane() {
-  local p rc=0 queue=0 py=0 release=0 native=0
+  local p rc=0 queue=0 release=0 native=0
   while IFS=$'\t' read -r _ p; do
     case "$p" in tools/bundler-plugin/* | src/test/js/declarationBundlers/*) native=1 ;; esac
     [ -f "$p" ] || continue
@@ -2682,7 +2679,6 @@ run_tools_lane() {
         fi
         case "$p" in tools/wt.sh | tools/landQueue.sh | tools/landQueueTest.sh) queue=1 ;; esac
         case "$p" in tools/release.sh | tools/releaseToolchainTest.sh) release=1 ;; esac ;;
-      tools/managedToolchain/*.py) py=1 ;;
       *.ms)
         if [ ! -x "$CAND" ]; then echo "tools: $p is checked by the candidate compiler; include the build lane"; printf 'FAIL %s: check\n' "$p"; rc=1
         elif ! "$CAND" check $(case "$p" in src/test/js/*) echo --target=js ;; esac) "$p"; then printf 'FAIL %s: check\n' "$p"; rc=1
@@ -2692,7 +2688,6 @@ run_tools_lane() {
   done < <(awk -F'\t' '$1=="tools"' "$OUT/why")
   if [ "$release" -eq 1 ] && ! bash tools/releaseToolchainTest.sh; then printf 'FAIL %s: self-test\n' tools/releaseToolchainTest.sh; rc=1; fi
   if [ "$queue" -eq 1 ] && ! bash tools/landQueueTest.sh; then printf 'FAIL %s: self-test\n' tools/landQueueTest.sh; rc=1; fi
-  if [ "$py" -eq 1 ] && ! (cd tools/managedToolchain && python3 -I -m unittest discover -s . -p '*Test.py'); then printf 'FAIL %s: self-test\n' tools/managedToolchain; rc=1; fi
   if [ "$native" -eq 1 ]; then
     if ! command -v node >/dev/null 2>&1 || ! node -e 'process.exit(Number(process.versions.node.split(".")[0]) >= 24 ? 0 : 1)'; then
       echo 'native-adapters: Node >=24 test tooling is required; provision Node 24+ on PATH before the gate'

@@ -365,7 +365,7 @@ function buildCell(out: string, results: string, cells: string, host: string, ho
 		return;
 	}
 	if (compiler == "bundle" && (bundle == "" || !exists(bundle))) {
-		note(results, [consumer.name, target.name, compiler, "build", host, "n/a", "0", "", "no host bundle (the only bundle is aarch64-macos)"]);
+		note(results, [consumer.name, target.name, compiler, "build", host, "n/a", "0", "", bundle == "" ? "no --bundle given for this host" : `no bundle at ${bundle}`]);
 		return;
 	}
 	if (consumer.kind == "hcr" && target.name != hostTarget) {
