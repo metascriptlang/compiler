@@ -312,8 +312,9 @@ function isValueStruct(t: Type | null): boolean {
 	return t != null && t.kind == TypeKind.Struct && !isClassType(t);
 }
 
-// A struct is a counted cell when its backend sets valueCells, so a view of one reads every field it holds
-// and a write to any field of it, scalar or not, changes what the view shows.
+// A view of a value struct reads every field it holds, so a write to any field of it, scalar or not,
+// changes what the view shows. A struct argument is such a view on every backend; a struct local is one
+// only where the backend makes structs counted cells (valueCells).
 export function valueFieldSlots(w: WriteEffects, t: Type | null, out: string[]): void {
 	if (!w.tables.valueCells) return;
 	valueFieldSlotsAt(w, holderType(t), out, 0);
@@ -514,7 +515,7 @@ function writeTarget(w: WriteEffects, s: WriteSummary, target: Node | null, para
 		NodeKind.MemberExpr => {
 			const md = t.data as MemberExprData;
 			if ((inCtor && isThis(md.object)) || freshBase(md.object, fresh)) return false;
-			const field = (!freesNothing(w, t.nodeType) || (w.tables.valueCells && isValueStruct(holderType(md.object.nodeType)))) && addSlot(s, heldSlot(w, fieldSlot(md.property), md.object.nodeType));
+			const field = (!freesNothing(w, t.nodeType) || isValueStruct(holderType(md.object.nodeType))) && addSlot(s, heldSlot(w, fieldSlot(md.property), md.object.nodeType));
 			const elements = md.property == "length" && addSlot(s, heldSlot(w, ELEMENT_SLOT, md.object.nodeType));
 			return field || elements;
 		},
@@ -1634,6 +1635,7 @@ export function borrowedArgsToCopy(w: WriteEffects, call: Node, defs: LocalDefs 
 	const roots: (Symbol | null)[] = [];
 	const slots: string[][] = [];
 	const byAddress: boolean[] = [];
+	const fieldReads: string[][] = [];
 	const receiverByAddress = call.resolvedSym != null && call.resolvedSym!.nativeName.startsWith("&");
 	const fnType = call.resolvedSym != null && call.resolvedSym!.symbolType != null && call.resolvedSym!.symbolType!.kind == TypeKind.Function ? call.resolvedSym!.symbolType : null;
 	const params = fnType == null ? null : (isNew ? fnType.typeChildren.slice(1) : fnType.typeChildren);
@@ -1646,11 +1648,14 @@ export function borrowedArgsToCopy(w: WriteEffects, call: Node, defs: LocalDefs 
 		const source = cstringSource(a);
 		roots.push(a != null ? pathSlots(w, source ?? a, s) : null);
 		slots.push(s);
+		const viewed: string[] = [];
+		fieldReads.push(viewed);
 		if (source != null) {
 			flags.push(s.length > 0);
 			continue;
 		}
-		const borrowed = a != null && !byAddress[byAddress.length - 1] && w.rcOf(a.nodeType).needsCleanup;
+		if (s.length > 0 && !byAddress[byAddress.length - 1]) valueFieldSlotsAt(w, holderType(a.nodeType), viewed, 0);
+		const borrowed = a != null && !byAddress[byAddress.length - 1] && (w.rcOf(a.nodeType).needsCleanup || viewed.length > 0);
 		flags.push(borrowed);
 		if (borrowed) any = true;
 	}
@@ -1665,7 +1670,7 @@ export function borrowedArgsToCopy(w: WriteEffects, call: Node, defs: LocalDefs 
 		}
 		const reads = reachesCalleeByValue(w, call, args[i], i) ? slots[i] : addressSlots(slots[i]);
 		const immutable = slots[i].length > 0 && slots[i].every((slot: string): boolean => isImmutableEnvSlot(w, slot));
-		if (!keep && slots[i].length > 0 && !immutable) keep = partsMayWrite(w, writes, reads);
+		if (!keep && slots[i].length > 0 && !immutable) keep = partsMayWrite(w, writes, fieldReads[i].length > 0 ? reads.concat(fieldReads[i]) : reads);
 		for (let j = i + 1; j < args.length && !keep && slots[i].length > 0 && !immutable; j += 1) {
 			if (args[j] != null) keep = evaluationMayWrite(w, args[j], reads, defs);
 		}

@@ -606,12 +606,23 @@ function borrowsPlainRef(arg: Node | null, dctx: DrcContext): boolean {
 	return rc.needsCleanup && rc.rcKind == RcKind.Ref;
 }
 
+// A struct argument the callee reads in place keeps the value it had at the call, as a struct local does.
+function copyValueView(arg: Node, dctx: DrcContext): Node {
+	const tmpSym = freshTempSym(dctx.ctx, "view", arg.nodeType);
+	const decl = makeVarDecl(tmpSym.name, arg, DeclKind.Const, arg.location);
+	decl.nodeType = arg.nodeType;
+	decl.resolvedSym = tmpSym;
+	addPre(dctx, decl);
+	return makeIdentResolved(tmpSym, arg.location);
+}
+
 function keepArgumentAlive(arg: Node, dctx: DrcContext): Node {
 	const source = cstringSource(arg);
 	if (source != null) {
 		(arg.data as CallExprData).arguments[0] = keepArgumentAlive(source, dctx);
 		return arg;
 	}
+	if (!classifyRc(arg.nodeType, dctx).needsCleanup) return copyValueView(arg, dctx);
 	const copied = passCopyToSink(arg, dctx, false);
 	if (copied === arg || copied.resolvedSym == null) return arg;
 	registerVar(dctx, classifyRc(arg.nodeType, dctx), false, copied.resolvedSym);
