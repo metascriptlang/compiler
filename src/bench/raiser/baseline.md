@@ -369,3 +369,9 @@ shell is now the store alone, written in the arm (`storedWithoutShells` in `src/
 and 3030 ms before, 3005 and 2899 after; haro 2625 and 2616 before, 2599 and 2572 after; `field ref store 1k` 9.70 and
 9.65 us/op before, 9.31 and 9.25 after; `union number tag 1k` 42.9 and 43.1, 41.8 and 41.4. Loading a nil constant as
 `LoadNil` instead of `LoadConst` measured nothing beyond that (rowsEl 2964 and 3006, haro 2565 and 2574) and was not kept.
+
+A call into a frame and its return whose Ref registers hold no shell now only zero those registers in the arm
+(`enteredWithoutShells`, `leftWithoutShells` in `src/raiser/vm.ms`), where `enterFrame` and `leaveFrame` were out-of-line
+calls. rtx, quiet window (load 5.7 falling to 2.6), two alternations: `fib(25)` 2438 and 2426 us/op before, 2389 and 2377
+after; `closure call 1k` 17.0 and 16.2, 15.3 and 15.5; rowsEl raiser 3067 and 3118 ms before, 3036 and 3059 after; haro
+2603 and 2611 before, 2591 and 2585 after.
