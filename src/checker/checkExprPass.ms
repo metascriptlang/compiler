@@ -2291,8 +2291,32 @@ function literalFields(ctx: CheckerContext, d: ObjectLiteralData, names: string[
 	}
 }
 
+function memberBuiltFromSpread(d: ObjectLiteralData, union: Type, names: string[]): int32 {
+	if (!d.keys.includes("...") || d.keys.includes("__computed__") || names.includes("...")) return -1;
+	let built: int32 = -1;
+	for (let mi: int32 = 0; mi < union.typeChildren.length; mi += 1) {
+		const body = objectTypeBody(union.typeChildren[mi]);
+		if (body == null) return -1;
+		let whole = true;
+		for (const field of body.typeNames) {
+			if (!names.includes(field) && (body.optionalFields == null || !body.optionalFields.includes(field))) whole = false;
+		}
+		if (whole && (built < 0 || body.typeNames.length > objectTypeBody(union.typeChildren[built])!.typeNames.length)) built = mi;
+	}
+	if (built < 0) return -1;
+	const kept = objectTypeBody(union.typeChildren[built])!.typeNames;
+	for (const name of names) {
+		if (kept.includes(name)) continue;
+		if (d.keys.includes(name)) return -1;
+		for (const member of union.typeChildren) {
+			if (objectTypeBody(member)!.typeNames.includes(name)) return -1;
+		}
+	}
+	return built;
+}
+
 function refuseLiteralNoMemberHolds(ctx: CheckerContext, node: Node, d: ObjectLiteralData, union: Type, names: string[]): boolean {
-	if (d.keys.length == 0 || d.keys.includes("...") || d.keys.includes("__computed__")) return false;
+	if (d.keys.length == 0 || d.keys.includes("__computed__") || names.includes("...")) return false;
 	for (const member of union.typeChildren) {
 		if (objectTypeBody(member) == null) return false;
 	}
@@ -2300,7 +2324,7 @@ function refuseLiteralNoMemberHolds(ctx: CheckerContext, node: Node, d: ObjectLi
 	let unknownKey = false;
 	for (let ki = 0; ki < d.keys.length; ki += 1) {
 		const key = d.keys[ki];
-		let declared = false;
+		let declared = key == "...";
 		for (const member of union.typeChildren) {
 			if (objectTypeBody(member)!.typeNames.includes(key)) declared = true;
 		}
@@ -2314,9 +2338,12 @@ function refuseLiteralNoMemberHolds(ctx: CheckerContext, node: Node, d: ObjectLi
 		}
 	}
 	if (!unknownKey) {
-		addError(ctx, `no member of '${shown}' declares '${names.join("' and '")}' together — a value of the union is one member, so give the fields of one member`, node.location.line, node.location.column);
+		const fit = d.keys.includes("...") ? `the fields '${names.join("', '")}' fit no single member of '${shown}'` : `no member of '${shown}' declares '${names.join("' and '")}' together`;
+		addError(ctx, `${fit} — a value of the union is one member, so give the fields of one member`, node.location.line, node.location.column);
 	}
-	for (const value of d.properties) checkExpr(ctx, value, null);
+	for (const value of d.properties) {
+		if (value.kind != NodeKind.SpreadExpr) checkExpr(ctx, value, null);
+	}
 	return true;
 }
 
@@ -2775,7 +2802,11 @@ function checkObjectLiteral(ctx: CheckerContext, node: Node, expectedType: Type 
 				const refined = findUnionVariant(objExpected, probedNames, probedTypes);
 				if (refined >= 0) varIdx = refined;
 			}
-			if (varIdx < 0 && numberDiscName == "" && refuseLiteralNoMemberHolds(ctx, node, d, objExpected, fieldNames)) return;
+			if (varIdx < 0 && numberDiscName == "") {
+				const built = memberBuiltFromSpread(d, objExpected, fieldNames);
+				if (built >= 0) varIdx = built;
+				else if (refuseLiteralNoMemberHolds(ctx, node, d, objExpected, fieldNames)) return;
+			}
 		}
 		// Single pass: check properties WITH variant field types as expectedType
 		// (reference: fitNode(field.typ, value) — proper literal coercion).
