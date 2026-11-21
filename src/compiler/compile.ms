@@ -63,7 +63,7 @@ import { transformForRaiser } from "../transform/raiserLowering";
 import { CallInlining } from "../transform/lowering/iterInline";
 import { lowerNativeAccess } from "../transform/native/nativeLower";
 import { liftHcrState } from "../transform/native/hcrLift";
-import { HcrIndirectModule, HcrTypeLayout, HcrStorageTable, hcrFunctions, lowerHcrIndirection, createHcrStorageTable, buildHcrStorage } from "../transform/native/hcrIndirect";
+import { HcrIndirectModule, HcrTypeLayout, HcrStorageTable, declaredTypeLayouts, hcrFunctions, lowerHcrIndirection, createHcrStorageTable, buildHcrStorage } from "../transform/native/hcrIndirect";
 import { hcrTypeCounts } from "./hcrCount";
 import { lookupModuleCtx, lookupModuleProgram, drainPendingInstances, distinctInstances, placeInstance, retainCheckedInstances, setInstanceHome } from "../checker/instantiate";
 import { setOuterProgramForComptime, setOuterCheckContext } from "./meta/callbacks";
@@ -2888,25 +2888,6 @@ function hcrTypeLayoutKeys(layouts: HcrTypeLayout[]): string[] {
 	return pairs;
 }
 
-function hcrTypeLayouts(program: Node | null): HcrTypeLayout[] {
-	const layouts: HcrTypeLayout[] = [];
-	if (program == null) return layouts;
-	for (const stmt of (program.data as ProgramData).programStmts) {
-		let decl = stmt;
-		if (decl.kind == NodeKind.ExportDecl) {
-			const exported = decl.data as ExportDeclData;
-			if (exported.exportedDecl != null) decl = exported.exportedDecl;
-		}
-		let name = "";
-		if (decl.kind == NodeKind.ClassDecl) name = (decl.data as ClassDeclData).className;
-		else if (decl.kind == NodeKind.InterfaceDecl) name = (decl.data as InterfaceDeclData).interfaceName;
-		else if (decl.kind == NodeKind.StructDecl) name = (decl.data as StructDeclData).interfaceName;
-		if (name == "" || decl.resolvedSym == null || hasFlag(decl.resolvedSym, SymbolFlag.Anon)) continue;
-		layouts.push({ name, subject: decl.resolvedSym.symbolType, byValue: decl.kind == NodeKind.StructDecl });
-	}
-	return layouts;
-}
-
 function hcrReloadHandlers(program: Node | null, flag: SymbolFlag): string[] {
 	const names: string[] = [];
 	if (program == null) return names;
@@ -4229,7 +4210,7 @@ resetLiftedOps();
 		const path = hcrModulePaths[i];
 		const checkedProgram = programByPath.has(path) ? programByPath.get(path) : null;
 		const program = session.keep && checkedProgram != null ? programWithInstances(checkedProgram, instancesByOwner.get(path)) : checkedProgram;
-		hcrModules[i].typeLayouts = hcrTypeLayouts(program);
+		hcrModules[i].typeLayouts = declaredTypeLayouts(program);
 		hcrModules[i].typeKeys = hcrTypeLayoutKeys(hcrModules[i].typeLayouts);
 		hcrModules[i].beforeReload = hcrReloadHandlers(program, SymbolFlag.BeforeReload);
 		hcrModules[i].afterReload = hcrReloadHandlers(program, SymbolFlag.AfterReload);

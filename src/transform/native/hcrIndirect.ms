@@ -1,4 +1,4 @@
-import { Node, NodeKind, NodeFlag, ProgramData, FunctionDeclData, BlockStmtData, IdentifierData, MemberExprData, NewExprData, ObjectLiteralData, CallExprData, Symbol, createNode, SourceLocation, SymbolKind, Type, TypeKind } from "../../ast/node";
+import { Node, NodeKind, NodeFlag, ProgramData, ExportDeclData, ClassDeclData, InterfaceDeclData, StructDeclData, FunctionDeclData, BlockStmtData, IdentifierData, MemberExprData, NewExprData, ObjectLiteralData, CallExprData, Symbol, createNode, SourceLocation, SymbolKind, Type, TypeKind } from "../../ast/node";
 import { exportedFunctionOf } from "../../checker/decoratorHelpers";
 import { hasGenericParams, createPtr, createStruct, spelled, voidType } from "../../checker/types";
 import { hasFlag, SymbolFlag, RoutineFlag, routineFlagSet } from "../../checker/symbol";
@@ -17,6 +17,26 @@ export struct HcrTypeLayout {
 	name: string;
 	subject: Type;
 	byValue: boolean;
+}
+
+// Each class, interface and struct a module declares at its top level, the types whose layout decides a restart.
+export function declaredTypeLayouts(program: Node | null): HcrTypeLayout[] {
+	const layouts: HcrTypeLayout[] = [];
+	if (program == null) return layouts;
+	for (const stmt of (program.data as ProgramData).programStmts) {
+		let decl = stmt;
+		if (decl.kind == NodeKind.ExportDecl) {
+			const exported = decl.data as ExportDeclData;
+			if (exported.exportedDecl != null) decl = exported.exportedDecl;
+		}
+		let name = "";
+		if (decl.kind == NodeKind.ClassDecl) name = (decl.data as ClassDeclData).className;
+		else if (decl.kind == NodeKind.InterfaceDecl) name = (decl.data as InterfaceDeclData).interfaceName;
+		else if (decl.kind == NodeKind.StructDecl) name = (decl.data as StructDeclData).interfaceName;
+		if (name == "" || decl.resolvedSym == null || hasFlag(decl.resolvedSym, SymbolFlag.Anon)) continue;
+		layouts.push({ name, subject: decl.resolvedSym.symbolType, byValue: decl.kind == NodeKind.StructDecl });
+	}
+	return layouts;
 }
 
 export struct HcrIndirectModule {
