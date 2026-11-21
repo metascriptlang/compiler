@@ -68,7 +68,7 @@ import { transformForRaiser } from "../transform/raiserLowering";
 import { CallInlining, publishedOffers, replayOffers } from "../transform/lowering/iterInline";
 import { lowerNativeAccess } from "../transform/native/nativeLower";
 import { liftHcrState } from "../transform/native/hcrLift";
-import { HcrIndirectModule, HcrTypeLayout, HcrStorageTable, declaredTypeLayouts, hcrFunctions, lowerHcrIndirection, createHcrStorageTable, buildHcrStorage } from "../transform/native/hcrIndirect";
+import { HcrIndirectModule, HcrTypeLayout, HcrStorageTable, declaredTypeLayouts, hcrFunctions, lowerHcrIndirection, createHcrStorageTable, buildHcrStorage, coreUsesOfImages } from "../transform/native/hcrIndirect";
 import { hcrTypeCounts } from "./hcrCount";
 import { lookupModuleCtx, lookupModuleProgram, registerModuleProgram, drainPendingInstances, distinctInstances, placeInstance, retainCheckedInstances, setInstanceHome } from "../checker/instantiate";
 import { setOuterProgramForComptime, setOuterCheckContext } from "./meta/callbacks";
@@ -3143,7 +3143,23 @@ function refuseCoreCallsIntoImageOps(unit: ProcessedModule, imagePaths: string[]
 	}
 }
 
-function bindHcrUnits(modules: HcrIndirectModule[], processed: ProcessedModule[], aliveSet: Readonly<AliveSet>, facts: CEmissionFacts, counted: boolean, storage: HcrStorageTable): void {
+function refuseCoreUsesOfImages(graph: ModuleGraph, modules: HcrIndirectModule[], processed: ProcessedModule[], imagePaths: string[], owners: HashMap<string, string>, aliveSet: Readonly<AliveSet>): void {
+	let refused = false;
+	for (const unit of processed) {
+		if (imagePaths.includes(unit.modPath) || !aliveSetHasModule(aliveSet, unit.modPath)) continue;
+		for (const use of coreUsesOfImages(unit.program, unit.modPath, modules, owners, aliveSet)) {
+			const mod = findModule(graph, unit.modPath);
+			renderModuleError(unit.modPath, mod != null ? mod.rawSource : "", {
+				message: `'${unit.modPath}' is outside the project, so --hcr builds it into the core image, which starts before every project module and cannot use '${use.name}' of '${use.imagePath}'; move '${unit.modPath}' into the project, or move '${use.name}' out of it`,
+				line: use.line, column: use.column, severity: ErrorSeverity.Error,
+			});
+			refused = true;
+		}
+	}
+	if (refused) throw new Error(BUILD_STOPPED);
+}
+
+function bindHcrUnits(graph: ModuleGraph, modules: HcrIndirectModule[], processed: ProcessedModule[], aliveSet: Readonly<AliveSet>, facts: CEmissionFacts, counted: boolean, storage: HcrStorageTable): void {
 	const imagePaths: string[] = [];
 	for (const module of modules) {
 		imagePaths.push(module.modulePath);
@@ -3175,6 +3191,7 @@ function bindHcrUnits(modules: HcrIndirectModule[], processed: ProcessedModule[]
 			}
 		}
 	}
+	refuseCoreUsesOfImages(graph, modules, processed, imagePaths, owners, aliveSet);
 	for (const module of modules) {
 		for (const unit of processed) {
 			if (unit.modPath != module.modulePath) continue;
@@ -4878,7 +4895,7 @@ resetLiftedOps();
 				if (session.keep) session.prepareMemos.set(p.modPath, { program: p.program, alive: aliveKey, before, writes });
 			}
 		}
-		if (opts.isHcr) bindHcrUnits(hcrModules, processed, aliveSet, emissionFacts, gcModeOf(opts.gcMode) == GcMode.Drc, hcrStorage);
+		if (opts.isHcr) bindHcrUnits(graph, hcrModules, processed, aliveSet, emissionFacts, gcModeOf(opts.gcMode) == GcMode.Drc, hcrStorage);
 	} catch (e) {
 		setConcurrentTypeQueries(false);
 		throw e;

@@ -7,6 +7,7 @@ import { mangledFunctionName, mangledGlobalName, isModuleGlobalVar, referenceNam
 import { isNrvoReturnType, opCName, callOverloadWinner, hasNoRuntimeRepr, isOpenArrayParam, openArrayDataName, openArrayLenName } from "../../codegen/c/types";
 import { hcrSignatureKey, hcrVariableKey } from "../../compiler/hcrAbi";
 import { walkNode } from "../walker";
+import { forEachChild } from "../../ast/visitor";
 import { syntheticToken, makeHiddenDeref, makeTypedIdent, makeMember, makeCall, runtimeRef } from "../util";
 import { AliveSet, CEmissionFacts } from "../../codegen/c/context";
 import { functionDeclIsAlive } from "../../checker/reachability";
@@ -162,6 +163,125 @@ function moduleForPath(modules: HcrIndirectModule[], path: string): HcrIndirectM
 	return null;
 }
 
+struct HcrOverloadWinners {
+	callees: HashMap<Node, Symbol>;
+	idxs: HashMap<Node, number>;
+}
+
+function overloadWinners(stmt: Node): HcrOverloadWinners {
+	const winners: HcrOverloadWinners = { callees: new HashMap<Node, Symbol>(), idxs: new HashMap<Node, number>() };
+	walkNode(stmt, (n: Node): Node => {
+		if (n.kind != NodeKind.CallExpr || n.resolvedSym == null) return n;
+		const winnerIdx = callOverloadWinner(n);
+		if (winnerIdx < 0) return n;
+		const callee = (n.data as CallExprData).callee;
+		winners.callees.set(callee, overloadAt(n.resolvedSym!, winnerIdx));
+		winners.idxs.set(callee, winnerIdx);
+		return n;
+	});
+	return winners;
+}
+
+struct HcrImageName {
+	sym: Symbol;
+	shown: string;
+	targetId: string;
+	symbol: string;
+	key: string;
+	variable: HcrImportedVariable | null;
+}
+
+function imageNameOf(n: Node, own: HcrIndirectModule, modules: HcrIndirectModule[], owners: HashMap<string, string>, ownFunctions: HashSet<string>, winners: HcrOverloadWinners): HcrImageName | null {
+	if (n.kind != NodeKind.Identifier && n.kind != NodeKind.MemberExpr && n.kind != NodeKind.NewExpr) return null;
+	const constructed = n.kind == NodeKind.NewExpr ? (n.data as NewExprData).newCallee.resolvedSym : null;
+	const winner = winners.callees.get(n);
+	const sym = winner != null ? winner : n.kind == NodeKind.NewExpr ? constructorRoutineOfNew(n, constructed) : n.resolvedSym;
+	if (sym == null) return null;
+	const isVariable = constructed == null && readsModuleState(n, sym);
+	if (n.kind == NodeKind.MemberExpr && !isVariable) {
+		const baseSym = (n.data as MemberExprData).object.resolvedSym;
+		if (baseSym == null || baseSym.symbolKind != SymbolKind.Module) return null;
+	}
+	const shown = constructed != null ? constructed.name : sym.name;
+	if (isVariable) {
+		const v = importedVariable(n, own, modules);
+		if (v == null) return null;
+		return { sym, shown, targetId: v.targetId, symbol: v.symbol, key: v.key, variable: v };
+	}
+	const text = constructed != null ? sym.name : referenceText(n);
+	const symbol = mangledFunctionName(buildModuleNameRoots(), sym, referenceName(sym, text), winner != null ? winners.idxs.get(n)! : sym.overloadIdx);
+	if (sym.symbolKind != SymbolKind.Function || ownFunctions.has(symbol)) return null;
+	const owner = owners.get(symbol);
+	if (owner == null || owner == own.moduleId) return null;
+	return { sym, shown, targetId: owner, symbol, key: "f:" + hcrSignatureKey(sym.symbolType), variable: null };
+}
+
+export struct HcrCoreImageUse {
+	name: string;
+	imagePath: string;
+	line: int32;
+	column: int32;
+}
+
+struct HcrCoreScan {
+	own: HcrIndirectModule;
+	modules: HcrIndirectModule[];
+	owners: HashMap<string, string>;
+	aliveSet: Readonly<AliveSet>;
+	winners: HcrOverloadWinners;
+	noFunctions: HashSet<string>;
+	seen: HashSet<string>;
+	uses: HcrCoreImageUse[];
+}
+
+export function coreUsesOfImages(program: Node, modulePath: string, modules: HcrIndirectModule[], owners: HashMap<string, string>, aliveSet: Readonly<AliveSet>): HcrCoreImageUse[] {
+	let scan: HcrCoreScan = {
+		own: { moduleId: "", modulePath, typeInfos: [], typeKeys: [], typeLayouts: [], typeCounts: [], boundNames: [], imports: [], beforeReload: [], afterReload: [] },
+		modules, owners, aliveSet,
+		winners: { callees: new HashMap<Node, Symbol>(), idxs: new HashMap<Node, number>() },
+		noFunctions: new HashSet<string>(),
+		seen: new HashSet<string>(),
+		uses: [],
+	};
+	for (const stmt of (program.data as ProgramData).programStmts) {
+		scan.winners = overloadWinners(stmt);
+		scanCoreNode(scan, stmt);
+	}
+	return scan.uses;
+}
+
+function namesImageRoutine(scan: HcrCoreScan, sym: Readonly<Symbol>): boolean {
+	return !hasFlag(sym, SymbolFlag.GeneratedOp) && moduleForPath(scan.modules, sym.modulePath) != null;
+}
+
+function scanCoreNode(scan: HcrCoreScan, n: Node): void {
+	if (n.kind == NodeKind.FunctionDecl && !functionDeclIsAlive(scan.aliveSet, scan.own.modulePath, n)) return;
+	forEachChild(n, (child: Node): void => { scanCoreNode(scan, child); });
+	let name = "";
+	let targetId = "";
+	const closed = n.kind == NodeKind.ObjectLiteral ? closureFunction(n) : null;
+	if (closed != null) {
+		const sym = closed.resolvedSym;
+		const owner = scan.owners.get(mangledFunctionName(buildModuleNameRoots(), sym, referenceName(sym, referenceText(closed)), sym.overloadIdx));
+		if (owner != null && namesImageRoutine(scan, sym!)) {
+			name = sym.name;
+			targetId = owner;
+		}
+	} else {
+		const named = imageNameOf(n, scan.own, scan.modules, scan.owners, scan.noFunctions, scan.winners);
+		if (named != null && (named.variable != null || namesImageRoutine(scan, named.sym))) {
+			name = named.shown;
+			targetId = named.targetId;
+		}
+	}
+	if (name == "") return;
+	let imagePath = "";
+	for (const module of scan.modules) if (module.moduleId == targetId) imagePath = module.modulePath;
+	if (scan.seen.has(imagePath + "\n" + name)) return;
+	scan.seen.add(imagePath + "\n" + name);
+	scan.uses.push({ name, imagePath, line: n.location.line, column: n.location.column });
+}
+
 export function lowerHcrIndirection(
 	program: Node,
 	own: HcrIndirectModule,
@@ -259,17 +379,7 @@ export function lowerHcrIndirection(
 			const cell = selfCells.get(symbol);
 			if (cell != null) forwardToCurrent(fn, symbol, cell);
 		}
-		const overloadCallees = new HashMap<Node, Symbol>();
-		const overloadIdxs = new HashMap<Node, number>();
-		walkNode(pd.programStmts[i], (n: Node): Node => {
-			if (n.kind != NodeKind.CallExpr || n.resolvedSym == null) return n;
-			const winnerIdx = callOverloadWinner(n);
-			if (winnerIdx < 0) return n;
-			const callee = (n.data as CallExprData).callee;
-			overloadCallees.set(callee, overloadAt(n.resolvedSym!, winnerIdx));
-			overloadIdxs.set(callee, winnerIdx);
-			return n;
-		});
+		const winners = overloadWinners(pd.programStmts[i]);
 		pd.programStmts[i] = walkNode(pd.programStmts[i], (n: Node): Node => {
 			if (n.kind == NodeKind.ObjectLiteral) {
 				const target = closureFunction(n);
@@ -291,36 +401,14 @@ export function lowerHcrIndirection(
 				(n.data as ObjectLiteralData).properties[0] = makeTypedIdent(value, target.nodeType, target.location);
 				return n;
 			}
-			if (n.kind != NodeKind.Identifier && n.kind != NodeKind.MemberExpr && n.kind != NodeKind.NewExpr) return n;
-			const constructed = n.kind == NodeKind.NewExpr ? (n.data as NewExprData).newCallee.resolvedSym : null;
-			const winner = overloadCallees.get(n);
-			const sym = winner != null ? winner : n.kind == NodeKind.NewExpr ? constructorRoutineOfNew(n, constructed) : n.resolvedSym;
-			if (sym == null) return n;
-			const isVariable = constructed == null && readsModuleState(n, sym);
-			if (n.kind == NodeKind.MemberExpr && !isVariable) {
-				const baseSym = (n.data as MemberExprData).object.resolvedSym;
-				if (baseSym == null || baseSym.symbolKind != SymbolKind.Module) return n;
-			}
-			let targetId = "";
-			let symbol = "";
-			let key = "";
-			let variableStorageId = "";
-			if (isVariable) {
-				const v = importedVariable(n, own, modules);
-				if (v == null) return n;
-				targetId = v.targetId;
-				symbol = v.symbol;
-				key = v.key;
-				variableStorageId = storageId(own, v);
-			} else {
-				const text = constructed != null ? sym.name : referenceText(n);
-				symbol = mangledFunctionName(buildModuleNameRoots(), sym, referenceName(sym, text), winner != null ? overloadIdxs.get(n)! : sym.overloadIdx);
-				if (sym.symbolKind != SymbolKind.Function || ownFunctions.has(symbol)) return n;
-				const owner = owners.get(symbol);
-				if (owner == null || owner == own.moduleId) return n;
-				targetId = owner;
-				key = "f:" + hcrSignatureKey(sym.symbolType);
-			}
+			const named = imageNameOf(n, own, modules, owners, ownFunctions, winners);
+			if (named == null) return n;
+			const sym = named.sym;
+			const isVariable = named.variable != null;
+			const targetId = named.targetId;
+			const symbol = named.symbol;
+			const key = named.key;
+			const variableStorageId = isVariable ? storageId(own, named.variable!) : "";
 			if (!own.imports.includes(targetId)) own.imports.push(targetId);
 			const id = targetId + "\n" + symbol + "\n" + key;
 			const cachedPointer = bound.get(id);
