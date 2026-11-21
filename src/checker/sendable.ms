@@ -2002,20 +2002,23 @@ export function checkActorStoredClosures(actorName: string, body: Node[]): void 
 				refuseModuleInitializer(actorName, pd.propName, pd.propInitializer!);
 			}
 		} else if (m.kind == NodeKind.ConstructorDecl) {
-			collectThisStores(actorName, (m.data as ConstructorDeclData).ctorBody);
+			collectCtorKeptClosures(actorName, (m.data as ConstructorDeclData).ctorBody);
 		}
 	}
 }
 
-function collectThisStores(actorName: string, node: Node | null): void {
+function collectCtorKeptClosures(actorName: string, node: Node | null): void {
 	if (node == null) return;
 	if (node.kind == NodeKind.BinaryExpr) {
 		const d = node.data as BinaryExprData;
 		if (d.operator == "=" && d.left.kind == NodeKind.MemberExpr && isThisIdent((d.left.data as MemberExprData).object)) {
-			refuseStoredClosureReach(actorName, (d.left.data as MemberExprData).property, d.right);
+			refuseStoredClosureReach(actorName, "stored in '" + (d.left.data as MemberExprData).property + "'", d.right);
 		}
+	} else if (node.kind == NodeKind.CallExpr || node.kind == NodeKind.NewExpr) {
+		const args = node.kind == NodeKind.NewExpr ? (node.data as NewExprData).newArguments : (node.data as CallExprData).arguments;
+		for (const a of args) refuseStoredClosureReach(actorName, "its constructor hands to the call at " + node.location.line + ":" + node.location.column + ", which may keep it as the actor's job,", a);
 	}
-	forEachChild(node, (child: Node): void => { collectThisStores(actorName, child); });
+	forEachChild(node, (child: Node): void => { collectCtorKeptClosures(actorName, child); });
 }
 
 function refuseModuleInitializer(actorName: string, field: string, value: Node): void {
@@ -2026,7 +2029,7 @@ function refuseModuleInitializer(actorName: string, field: string, value: Node):
 	});
 }
 
-function refuseStoredClosureReach(actorName: string, field: string, value: Node): void {
+function refuseStoredClosureReach(actorName: string, held: string, value: Node): void {
 	const v = peelHidden(value);
 	const closure = v.kind == NodeKind.ArrowFunction || v.kind == NodeKind.FunctionExpr ? v
 		: v.kind == NodeKind.Identifier ? boundRoutine(v.resolvedSym) : null;
@@ -2034,7 +2037,7 @@ function refuseStoredClosureReach(actorName: string, field: string, value: Node)
 	deferEffectCheck(closure, "actorModuleState", (ctx: CheckerContext): void => {
 		const c = walkEffect(ctx.dispatchRegistry, closure, Effect.ActorReach);
 		if (c == null) return;
-		addError(ctx, "actor '" + actorName + "' runs the closure stored in '" + field + "' on whichever thread takes its message, but it " + c.text + (c.advice ?? MODULE_STATE_RULE), closure.location.line, closure.location.column);
+		addError(ctx, "actor '" + actorName + "' runs the closure " + held + " on whichever thread takes its message, but it " + c.text + (c.advice ?? MODULE_STATE_RULE), closure.location.line, closure.location.column);
 	});
 }
 
