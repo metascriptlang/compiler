@@ -12,15 +12,9 @@ import {
 	VariableDeclData,
 	ClassDeclData,
 	ImportDeclData,
-	CallExprData,
-	MethodDeclData,
-	TypeKind,
 } from "../../ast/node";
-import { forEachChild } from "../../ast/visitor";
-import { ExportedSymInfo, isNativePattern, nominalTypeSym, LIFECYCLE_HOOK_NAMES } from "../../checker/context";
+import { ExportedSymInfo, isNativePattern } from "../../checker/context";
 import { RoutineFlag, routineFlagSet } from "../../checker/symbol";
-import { PEEL_ALIAS, peelThrough } from "../../checker/types";
-import { Reach, reachDecl, reachSym } from "./initOnce";
 import { getParserDefines, setParserDefines } from "../../parser/context";
 import { parseSource } from "../../parser/statements/validation";
 import "../../parser/statements/core";
@@ -146,117 +140,6 @@ export function jsObjectFinder(
 		return sym!.name;
 	};
 	return { classOf, found };
-}
-
-function mayResume(decl: Node): boolean {
-	const flags = decl.kind == NodeKind.FunctionDecl
-		? (decl.data as FunctionDeclData).fnFlags
-		: decl.kind == NodeKind.MethodDecl ? (decl.data as MethodDeclData).methodFlags : "";
-	const set = routineFlagSet(flags);
-	return set.has(RoutineFlag.Async) || set.has(RoutineFlag.Generator);
-}
-
-function holdsFunctionValue(node: Node): boolean {
-	if (node.kind != NodeKind.Identifier && node.kind != NodeKind.MemberExpr) return false;
-	const sym = node.resolvedSym;
-	if (sym == null || node.nodeType == null) return false;
-	const k = sym!.symbolKind;
-	if (k != SymbolKind.Variable && k != SymbolKind.Parameter && k != SymbolKind.Property && k != SymbolKind.Temp) {
-		return false;
-	}
-	const t = peelThrough(node.nodeType!, PEEL_ALIAS);
-	return t == null || t!.kind == TypeKind.Function;
-}
-
-function calleeIsUnknown(node: Node): boolean {
-	if (node.kind != NodeKind.CallExpr) return false;
-	const k = (node.data as CallExprData).callee.kind;
-	return k != NodeKind.Identifier && k != NodeKind.MemberExpr
-		&& k != NodeKind.ArrowFunction && k != NodeKind.FunctionExpr;
-}
-
-export function jsReacher(
-	programs: Node[],
-	jsOnly: HashMap<Node, JsOnlyDecl>,
-	objectClasses: () => Symbol[],
-): (root: Node | null) => boolean {
-	const methodsNamed = new HashMap<string, Node[]>();
-	const subclassesOf = new HashMap<string, Node[]>();
-	const hooks: Node[] = [];
-	const noteMethod = (name: string, decl: Node): void => {
-		if (!methodsNamed.has(name)) methodsNamed.set(name, []);
-		methodsNamed.get(name)!.push(decl);
-		if (LIFECYCLE_HOOK_NAMES.includes(name)) hooks.push(decl);
-	};
-	for (const program of programs) {
-		for (const stmt of (program.data as ProgramData).programStmts) {
-			const decl = bareDecl(stmt).decl;
-			if (decl.kind == NodeKind.FunctionDecl) {
-				const name = (decl.data as FunctionDeclData).fnName;
-				if (LIFECYCLE_HOOK_NAMES.includes(name)) hooks.push(decl);
-			}
-			if (decl.kind != NodeKind.ClassDecl) continue;
-			const cls = decl.data as ClassDeclData;
-			if (cls.classExtends != "") {
-				if (!subclassesOf.has(cls.classExtends)) subclassesOf.set(cls.classExtends, []);
-				subclassesOf.get(cls.classExtends)!.push(decl);
-			}
-			for (const m of cls.classBody) {
-				const member = bareDecl(m).decl;
-				if (member.kind == NodeKind.MethodDecl) noteMethod((member.data as MethodDeclData).methodName, member);
-			}
-		}
-	}
-	const walk = (root: Node | null): boolean => {
-		if (root == null || root!.kind != NodeKind.FunctionDecl) return true;
-		const r: Reach = { seen: new HashSet<Node>(), visit: (n: Node): void => {} };
-		let hit = false;
-		const reachClassOf = (decl: Node): void => {
-			reachDecl(decl, r);
-			const subs = subclassesOf.get((decl.data as ClassDeclData).className);
-			if (subs != null) for (const s of subs!) reachClassOf(s);
-		};
-		const visit = (node: Node): void => {
-			if (hit) return;
-			const k = node.kind;
-			if (k == NodeKind.AwaitExpr || k == NodeKind.YieldExpr || calleeIsUnknown(node) || holdsFunctionValue(node)) {
-				hit = true;
-				return;
-			}
-			if (node.nodeType != null) {
-				const typed = nominalTypeSym(node.nodeType!);
-				if (typed != null) {
-					if (objectClasses().includes(typed!)) {
-						hit = true;
-						return;
-					}
-					const decl = typed!.declNode;
-					if (decl != null && decl!.kind == NodeKind.ClassDecl) reachClassOf(decl!);
-				}
-			}
-			const sym = node.resolvedSym;
-			if (sym != null) {
-				const decl = sym!.declNode;
-				if (decl != null && (jsOnly.has(decl!) || mayResume(decl!))) {
-					hit = true;
-					return;
-				}
-				if (sym!.symbolKind == SymbolKind.Method && methodsNamed.has(sym!.name)) {
-					for (const d of methodsNamed.get(sym!.name)!) reachDecl(d, r);
-				}
-				reachSym(sym!, r);
-			}
-			forEachChild(node, visit);
-		};
-		r.visit = visit;
-		reachDecl(root, r);
-		return hit;
-	};
-	let hooked: boolean | null = null;
-	return (root: Node | null): boolean => {
-		if (hooked == null) hooked = hooks.some((h) => walk(h));
-		return hooked! || walk(root);
-	};
 }
 
 export interface JsCallPlan {
@@ -450,73 +333,3 @@ test "a plan carries module appends beside the initializer lines" {
 }
 
 import { createDefineTable, initDefines } from "../defines";
-
-import { parseInput } from "../../transform/testUtil";
-import { checkProgram } from "../../checker/checkPass";
-
-function reachProgram(lines: string[]): Node {
-	const parsed = parseInput(lines.join("\n"));
-	if (!parsed.ok) throw new Error(parsed.error);
-	checkProgram(parsed.value);
-	return parsed.value;
-}
-
-function declNamed(program: Node, name: string): Node {
-	for (const stmt of (program.data as ProgramData).programStmts) {
-		const decl = bareDecl(stmt).decl;
-		if (decl.kind == NodeKind.FunctionDecl && (decl.data as FunctionDeclData).fnName == name) return decl;
-	}
-	throw new Error("internal: test source lacks " + name);
-}
-
-function reachOf(program: Node): (name: string) => boolean {
-	const only = new HashMap<Node, JsOnlyDecl>();
-	const now = declNamed(program, "now");
-	only.set(now, { modulePath: "m.ms", decl: now, exported: false });
-	const reaches = jsReacher([program], only, (): Symbol[] => []);
-	return (name: string): boolean => reaches(declNamed(program, name));
-}
-
-test "a function reaches a JS call only through its own call chain" {
-	const reaches = reachOf(reachProgram([
-		'extern function now(): float64 from "performance.now()";',
-		"function helper(): float64 { return now(); }",
-		"function deeper(): float64 { return helper() + 1; }",
-		"function twice(x: float64): float64 { return x * 2; }",
-		"function pure(x: float64): float64 { return twice(x) + twice(x); }",
-		"function direct(): float64 { return now(); }",
-		"function chained(): float64 { return deeper(); }",
-		"function sums(xs: float64[]): float64 { let t = 0; for (let i = 0; i < xs.length; i += 1) t += xs[i]; return t; }",
-	]));
-	assert !reaches("pure") && !reaches("sums");
-	assert reaches("direct") && reaches("chained") && reaches("helper");
-}
-
-test "a call the walk cannot follow counts as reaching JS" {
-	const reaches = reachOf(reachProgram([
-		'extern function now(): float64 from "performance.now()";',
-		"let hook = (): float64 => 1;",
-		"function viaVariable(): float64 { return hook(); }",
-		"function viaParameter(f: () => float64): float64 { return f(); }",
-		"function viaLambda(): float64 { const g = (): float64 => 1; return g(); }",
-		"class Base { run(): float64 { return 1; } }",
-		"class Sub extends Base { run(): float64 { return now(); } }",
-		"function viaBase(b: Base): float64 { return b.run(); }",
-		"async function later(): Promise<float64> { return 1; }",
-		"function starts(): void { later(); }",
-		"function plain(x: float64): float64 { return x + 1; }",
-	]));
-	assert reaches("viaVariable") && reaches("viaParameter") && reaches("viaLambda");
-	assert reaches("viaBase") && reaches("starts");
-	assert !reaches("plain");
-}
-
-test "a lifecycle hook that reaches JS puts every function in reach" {
-	const reaches = reachOf(reachProgram([
-		'extern function now(): float64 from "performance.now()";',
-		"class Box { n: int32 = 0; }",
-		"function onDestroy(this x: Box): void { now(); }",
-		"function plain(x: float64): float64 { return x + 1; }",
-	]));
-	assert reaches("plain");
-}
