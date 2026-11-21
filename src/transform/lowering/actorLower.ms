@@ -27,6 +27,7 @@ import {
 	makeVarDecl, makeMember, makeNumber, makeNull, makeAbsent, makeBlock, makeBinary,
 	isValueLayoutType, makeHiddenAddr, makeHiddenDeref, makeHiddenStdConv, makeTryFinally, makeTryCatch, makeCatchSym, runtimeRef,
 	makeFnDecl, makeLocalDecl, addGeneratedFn, generatedFnCount, makeMoveExpr, makeDefaultValue, makeAssign,
+	ownedInFuture, makeFutureDropClosure,
 } from "../util";
 import { voidType, noneType, createFunction, createPromise, createSink, createRef, createStruct, createPtr, createPrimitive, freshPrimitive, copyTypeShallow, unwrapRefNullUnion, getSysType, isStructType, isAtomicRef, instantiateGenericBody, typeDisplayName } from "../../checker/types";
 import { genericParamsOf, literalBase, setRepr, isReadonlyView } from "../../checker/types";
@@ -265,6 +266,9 @@ function buildCallProxy(kind: number, params: Symbol[], paramTypes: readonly Uno
 	msgDecl.resolvedSym = msgSym;
 	msgDecl.nodeType = VOID_PTR;
 	const stmts: Node[] = [futDecl, msgDecl];
+	if (ownedInFuture(retType, ctx.raiserBackend)) {
+		stmts.push(makeExprStmt(makeCall(runtimeRef("msFutureSetValueDrop", loc), [makeIdentResolved(futSym, loc), makeFutureDropClosure(retType, ctx, loc)], loc), loc));
+	}
 	packArgsIntoMsg(stmts, msgSym, params, paramTypes, loc);
 	for (let ai = 1; ai < params.length; ai += 1) {
 		const op = ai < paramTypes.length ? lentReturnOp(paramTypes[ai], ctx) : -1;
