@@ -14,6 +14,7 @@ import "./float32";
 import "./intConv";
 import "./intArith";
 import "./intArithRun";
+import "./uint32BitsRun";
 import "./asConversion";
 import "./downConversion";
 import "./genericClassInstance";
