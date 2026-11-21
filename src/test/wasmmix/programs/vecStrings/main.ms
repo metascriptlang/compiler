@@ -18,7 +18,7 @@ function sig(s: string): string {
 }
 
 function sigs(ws: Vec<string>): string {
-	const parts: Vec<string> = [];
+	let parts: Vec<string> = [];
 	for (const w of ws) parts.push(sig(w));
 	return `${ws.length}:${parts.join("|")}`;
 }

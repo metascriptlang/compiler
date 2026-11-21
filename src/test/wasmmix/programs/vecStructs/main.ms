@@ -20,7 +20,7 @@ function show(c: Card): string {
 }
 
 function showAll(cs: Vec<Card>): string {
-	const parts: Vec<string> = [];
+	let parts: Vec<string> = [];
 	for (const c of cs) parts.push(show(c));
 	return parts.join(" | ");
 }

@@ -6,7 +6,7 @@ let kept: Vec<Card> = [];
 
 @wasm
 export function bumped(cs: Vec<Card>): Vec<Card> {
-	const out: Vec<Card> = [];
+	let out: Vec<Card> = [];
 	for (const c of cs) {
 		const s = c.score;
 		let nextScore: float64 | null = null;
@@ -31,7 +31,7 @@ export function sumIds(cs: Vec<Card> | null): int32 {
 @wasm
 export function make(n: int32): Vec<Card> | null {
 	if (n < 0) { return null; }
-	const out: Vec<Card> = [];
+	let out: Vec<Card> = [];
 	for (let i = 0; i < n; i += 1) {
 		let score: float64 | null = null;
 		if (i > 0) { score = i * 1.5; }
