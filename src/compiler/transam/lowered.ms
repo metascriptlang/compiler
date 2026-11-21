@@ -1,9 +1,9 @@
 import { env } from "std/process";
-import { Node, NodeKind, Symbol, Type, InlineFrame } from "../../ast/node";
+import { Node, NodeKind, Symbol, Type, TypeKind, InlineFrame } from "../../ast/node";
 import { CheckerContext, moduleItemPaths, moduleItemId } from "../../checker/context";
 import { identName, getIdentId } from "../../checker/idents";
 import { wellKnownTypes } from "../../checker/types";
-import { RowWriter, escapeP, unescapeP, startRow, closeOver, emitObjectRows, readObjectRow, linkTypesAndSymbols, linkNodes, HomeTable, DefinedNames, ownedSymCount, definedNames, homeDefined, homeSymbols, isCtorVariantMintedAtUse } from "../../checker/rowCodec";
+import { RowWriter, escapeP, unescapeP, startRow, closeOver, emitObjectRows, readObjectRow, linkTypesAndSymbols, linkNodes, HomeTable, DefinedNames, ownedSymCount, definedNames, homeDefined, homeSymbols, isCtorVariantMintedAtUse, isKeyedAtHome } from "../../checker/rowCodec";
 import {
 	UnitOut, UnitIn,
 	begin, end, putInt, putText, putIntList, putNode,
@@ -15,7 +15,7 @@ import { ensureDir, readFile, exists } from "std/fs";
 import { sha256 } from "std/crypto/sha256";
 import { hashContent } from "../../utils/contentHash";
 import { PublishedOffers } from "../../transform/lowering/iterInline";
-import { lowerNodeDigest, lowerReadsOf, UNIT_READ_KINDS } from "./lowerReads";
+import { lowerNodeDigest, lowerReadsOf, lowerTypeKey, UNIT_READ_KINDS } from "./lowerReads";
 import { takenOverDecl } from "../../transform/util";
 import { KeyedOp } from "../../codegen/c/types";
 import { ModuleError, ErrorSeverity } from "../../module/graph";
@@ -42,6 +42,8 @@ export class LoweredHomes {
 	mintedBy: HashMap<Symbol, string> = new HashMap<Symbol, string>();
 	keyed: HashMap<string, Symbol> = new HashMap<string, Symbol>();
 	unitIds: HashMap<string, string> = new HashMap<string, string>();
+	fnTypesOf: HashMap<string, Type[]> = new HashMap<string, Type[]>();
+	fnTypeName: HashMap<Type, string> = new HashMap<Type, string>();
 	encodeMs: number = 0;
 	decodeMs: number = 0;
 	bytes: number = 0;
@@ -192,6 +194,7 @@ export class LoweredEncoded {
 	text: string = "";
 	claimedSyms: int32[] = [];
 	claimedTypes: int32[] = [];
+	claimedTypeNames: string[] = [];
 }
 
 // A runtime procedure a pass names is made again by name wherever it is asked for, so each unit holds its own copy and no unit depends on another for it.
@@ -219,7 +222,21 @@ function holdKey(reg: LoweredHomes, modPath: string, key: string, sym: Symbol): 
 	else if (held != sym) throw new Error(`internal: the lowered unit of ${modPath} holds '${sym.name}' under the key ${key}, which another Symbol of this build already holds`);
 }
 
+// The function type of a routine a module defines is named by the routine's key wherever another unit holds it, and the module that defines it writes it as a row of its own.
 export function encodeLowered(modPath: string, tree: Node, ctx: CheckerContext, reg: LoweredHomes, pub: LoweredPub | null = null, guard: LoweredGuard | null = null, snap: LoweredSnap | null = null): string {
+	const own = reg.fnTypesOf.get(modPath);
+	if (own != null) for (const t of own) reg.typeClaims.delete(t);
+	try {
+		return encodeLoweredOf(modPath, tree, ctx, reg, pub, guard, snap);
+	} finally {
+		if (own != null) for (const t of own) {
+			const name = reg.fnTypeName.get(t);
+			if (name != null) reg.typeClaims.set(t, name);
+		}
+	}
+}
+
+function encodeLoweredOf(modPath: string, tree: Node, ctx: CheckerContext, reg: LoweredHomes, pub: LoweredPub | null, guard: LoweredGuard | null, snap: LoweredSnap | null): string {
 	const stageT = guard != null && guard.key != "";
 	reg.refusal = "";
 	const o = new UnitOut();
@@ -261,6 +278,7 @@ export function encodeLowered(modPath: string, tree: Node, ctx: CheckerContext, 
 	const claimed = new HashSet<int32>();
 	for (let i = 0; i < owned; i += 1) if (!definedSyms.has(i as int32)) claimed.add(i as int32);
 	const owners = new HashSet<string>();
+	const needs = new HashSet<string>();
 	const ownerLabels = new HashMap<string, string[]>();
 	const labelClaim = (owner: string, label: string): void => {
 		const held = ownerLabels.get(owner);
@@ -292,10 +310,11 @@ export function encodeLowered(modPath: string, tree: Node, ctx: CheckerContext, 
 		}
 		for (let i = 0; i < w.types.length; i += 1) {
 			const claim = reg.typeClaims.get(w.types[i]);
-			if (claim != null) {
+			if (claim != null && !claim.startsWith("@")) needs.add(claim);
+			else if (claim != null) {
 				const owner = claim.substring(1, claim.lastIndexOf("#t"));
 				owners.add(owner);
-				labelClaim(owner, `type ${w.types[i].typeName}`);
+				labelClaim(owner, `type k${w.types[i].kind as number} ${lowerTypeKey(w.types[i]).substring(0, 90)}`);
 			}
 		}
 	}
@@ -312,6 +331,10 @@ export function encodeLowered(modPath: string, tree: Node, ctx: CheckerContext, 
 		const sorted: string[] = [];
 		for (const owner of owners) sorted.push(owner);
 		sorted.sort();
+		const sortedNeeds: string[] = [];
+		for (const n of needs) sortedNeeds.push(n);
+		sortedNeeds.sort();
+		for (const n of sortedNeeds) o.lines.push(`W\t${escapeP(n)}`);
 		for (const owner of sorted) o.lines.push(`S\t${escapeP(owner)}\t${reg.unitIds.get(owner) ?? "?"}\t${escapeP((ownerLabels.get(owner) ?? []).join(", "))}`);
 	}
 	for (let i = 0; i < frames.length; i += 1) {
@@ -339,7 +362,10 @@ export function encodeLowered(modPath: string, tree: Node, ctx: CheckerContext, 
 		}
 	}
 	const ownedTypes = w.types.length - namedTypes;
-	for (let i = 0; i < ownedTypes; i += 1) if (!definedTypes.has(i as int32) && !wellKnown.has(w.types[i])) out.claimedTypes.push(i as int32);
+	for (let i = 0; i < ownedTypes; i += 1) if (!definedTypes.has(i as int32) && !wellKnown.has(w.types[i])) {
+		out.claimedTypes.push(i as int32);
+		out.claimedTypeNames.push(stageT ? (reg.fnTypeName.get(w.types[i]) ?? `@${modPath}#t${i}`) : `@${modPath}#t${i}`);
+	}
 	o.begin("i");
 	o.putTexts(nameTexts);
 	o.end();
@@ -358,6 +384,7 @@ export function encodeLowered(modPath: string, tree: Node, ctx: CheckerContext, 
 	o.putIntList(out.claimedSyms);
 	o.putIntList(out.claimedTypes);
 	o.putIntList(out.declPairs);
+	o.putTexts(out.claimedTypeNames);
 	o.end();
 	o.begin("p");
 	o.putNode(tree);
@@ -414,8 +441,13 @@ export function encodeLowered(modPath: string, tree: Node, ctx: CheckerContext, 
 		reg.symClaims.set(w.syms[i], name);
 		if (!reg.homes.homeSym(name, w.syms[i])) throw new Error(`internal: lowered tree of ${modPath} claims ${name} twice`);
 	}
-	for (const i of out.claimedTypes) {
-		const name = `@${modPath}#t${i}`;
+	for (let k = 0; k < out.claimedTypes.length; k += 1) {
+		const i = out.claimedTypes[k];
+		const name = out.claimedTypeNames[k];
+		if (!name.startsWith("@")) {
+			reg.homes.typesByName.set(name, w.types[i]);
+			continue;
+		}
 		reg.typeClaims.set(w.types[i], name);
 		if (!reg.homes.homeType(name, w.types[i])) throw new Error(`internal: lowered tree of ${modPath} claims ${name} twice`);
 	}
@@ -603,10 +635,12 @@ export function decodeLowered(text: string, modPath: string, ctx: CheckerContext
 	}
 	let claimedSyms: int32[] = [];
 	let claimedTypes: int32[] = [];
+	let claimedTypeNames: string[] = [];
 	if (u.problem == "" && u.row("c")) {
 		claimedSyms = u.getIntList();
 		claimedTypes = u.getIntList();
 		u.getIntList();
+		claimedTypeNames = u.getTexts();
 		u.close();
 	}
 	let root: Node | null = null;
@@ -652,8 +686,9 @@ export function decodeLowered(text: string, modPath: string, ctx: CheckerContext
 		adopted.add(i);
 		u.objs.keptSym.add(i);
 	}
-	for (const i of claimedTypes) {
-		const name = `@${modPath}#t${i}`;
+	for (let k = 0; k < claimedTypes.length; k += 1) {
+		const i = claimedTypes[k];
+		const name = claimedTypeNames[k];
 		const live = reg.homes.typesByName.get(name);
 		if (live == null || i < 0 || i >= types.length) throw new Error(`internal: lowered tree of ${modPath} claims ${name}, which no module of this build holds`);
 		const moved = sameType(types[i], live);
@@ -783,6 +818,7 @@ export class OpenUnit {
 	names: DefinedNames = new DefinedNames();
 	claimedSyms: int32[] = [];
 	claimedTypes: int32[] = [];
+	claimedTypeNames: string[] = [];
 	declPairs: int32[] = [];
 	root: Node = null as unknown as Node;
 	adoptSym: int32[] = [];
@@ -829,7 +865,7 @@ function checkHeader(text: string, modPath: string, expected: LoweredGuard): int
 	return at as int32;
 }
 
-function homeChecked(reg: LoweredHomes, modPath: string, program: Node): void {
+function homeChecked(reg: LoweredHomes, modPath: string, program: Node): Symbol[] {
 	const w = new RowWriter();
 	w.ownPath = modPath;
 	w.enqNode(program);
@@ -838,6 +874,7 @@ function homeChecked(reg: LoweredHomes, modPath: string, program: Node): void {
 	for (const s of w.syms) if (s.modulePath == modPath) own.push(s);
 	const twice = reg.homes.homeSymbols(own);
 	if (twice != "") throw new Error(`internal: the checked tree of ${modPath} defines ${twice} twice${holdersOf(reg, twice, own)}`);
+	return own;
 }
 
 function openUnit(dir: string, m: LoweredToLoad, config: string, compiler: string, reg: LoweredHomes): OpenUnit {
@@ -892,6 +929,7 @@ function parseUnit(text: string, headerEnd: int32, modPath: string, ctx: Checker
 		p.claimedSyms = u.getIntList();
 		p.claimedTypes = u.getIntList();
 		p.declPairs = u.getIntList();
+		p.claimedTypeNames = u.getTexts();
 		u.close();
 	}
 	if (u.problem == "" && u.row("p")) {
@@ -1038,10 +1076,17 @@ function parseUnit(text: string, headerEnd: int32, modPath: string, ctx: Checker
 		if (!reg.homes.homeSym(`@${modPath}#${i}`, syms[i])) throw new Error(`internal: lowered unit of ${modPath} claims @${modPath}#${i} twice`);
 		if (stageT) reg.symClaims.set(syms[i], `@${modPath}#${i}`);
 	}
-	for (const i of p.claimedTypes) {
+	for (let k = 0; k < p.claimedTypes.length; k += 1) {
+		const i = p.claimedTypes[k];
+		const name = p.claimedTypeNames[k];
 		if (i < 0 || i >= types.length) throw new Error(`internal: lowered unit of ${modPath} claims a type outside it`);
-		if (!reg.homes.homeType(`@${modPath}#t${i}`, types[i])) throw new Error(`internal: lowered unit of ${modPath} claims @${modPath}#t${i} twice`);
-		if (stageT) reg.typeClaims.set(types[i], `@${modPath}#t${i}`);
+		if (!name.startsWith("@")) {
+			reg.homes.typesByName.set(name, types[i]);
+			if (stageT) reg.typeClaims.set(types[i], name);
+			continue;
+		}
+		if (!reg.homes.homeType(name, types[i])) throw new Error(`internal: lowered unit of ${modPath} claims ${name} twice`);
+		if (stageT) reg.typeClaims.set(types[i], name);
 	}
 	return p;
 }
@@ -1252,6 +1297,7 @@ export class UnitProbe {
 	headerEnd: int32 = 0;
 	reads: string[][] = [];
 	refs: string[][] = [];
+	needs: string[] = [];
 	refused: string = "";
 	late: string[][] = [];
 }
@@ -1297,7 +1343,8 @@ export function probeStageT(dir: string, modPath: string, expected: LoweredGuard
 			const cols = line.substring(2).split("\t");
 			if (cols.length != 3) throw new Error(`internal: lowered unit of ${modPath} has a malformed owner row`);
 			probe.refs.push([unescapeP(cols[0]), cols[1], unescapeP(cols[2])]);
-		} else if (line.startsWith("Z\t")) probe.refused = unescapeP(line.substring(2));
+		} else if (line.startsWith("W\t")) probe.needs.push(unescapeP(line.substring(2)));
+		else if (line.startsWith("Z\t")) probe.refused = unescapeP(line.substring(2));
 		else break;
 		at = stop < 0 ? text.length : stop + 1;
 	}
@@ -1349,8 +1396,20 @@ export function homeCheckerOps(reg: LoweredHomes, syms: Symbol[]): void {
 	if (twice != "") throw new Error(`internal: the operations the checker made define ${twice} twice${holdersOf(reg, twice, syms)}`);
 }
 
+// The function type of each routine the module defines is held under the routine's key from the start, so a unit that names it finds it before the module is lowered.
 export function homeCheckedModule(reg: LoweredHomes, modPath: string, program: Node): void {
-	homeChecked(reg, modPath, program);
+	const own = homeChecked(reg, modPath, program);
+	const types: Type[] = [];
+	for (const s of own) {
+		const t = s.symbolType;
+		if (!isKeyedAtHome(s) || t == null || t.kind != TypeKind.Function || t.sym == s || reg.fnTypeName.has(t)) continue;
+		const name = `${symbolKey(s)}#2`;
+		reg.homes.typesByName.set(name, t);
+		reg.typeClaims.set(t, name);
+		reg.fnTypeName.set(t, name);
+		types.push(t);
+	}
+	reg.fnTypesOf.set(modPath, types);
 }
 
 // The reads of a module's head and tail that a unit records, as rows of the unit.

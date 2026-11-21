@@ -167,6 +167,13 @@ export function rwLoad(rw: RwState, modPath: string, ctx: CheckerContext, readNo
 			return v;
 		}
 	}
+	for (const n of probe.needs) {
+		if (!rw.reg.homes.typesByName.has(n)) {
+			v.reason = "a type of an import is not defined";
+			v.detail = n;
+			return v;
+		}
+	}
 	for (const r of probe.refs) {
 		if (rw.reg.unitIds.get(r[0]) != r[1]) {
 			v.reason = "claims from a module that is not loaded";

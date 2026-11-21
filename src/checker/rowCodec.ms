@@ -999,6 +999,11 @@ function isMintedAtItsUse(s: Symbol): boolean {
 		s.symbolKind == SymbolKind.Module || s.builtinKind == BuiltinKind.ToStringMethod;
 }
 
+// A symbol another module names by its key, which its own module defines.
+export function isKeyedAtHome(s: Symbol): boolean {
+	return hasSymbolKey(s) && !isMintedAtItsUse(s);
+}
+
 // A constructor routine the check of a module that calls it made, which the lowering of the class's own module declares.
 export function isCtorVariantMintedAtUse(s: Symbol): boolean {
 	return ctorVariantIndex(s) >= 0 && !isMintedAtDeclaredHome(s);
