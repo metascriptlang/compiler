@@ -6705,6 +6705,18 @@ export function typeDisplayName(t: Readonly<Type | null>): string {
 export function typeDisplayNameUnprofiled(t: Readonly<Type | null>): string {
 	return typeDisplayNameInner(t, 0 as BitSet<TypeFlag>, [], 0);
 }
+function spellsTopLevelOperator(text: string): boolean {
+	let depth = 0;
+	for (let i = 0; i < text.length; i += 1) {
+		const c = text[i];
+		if (c == "<" || c == "(" || c == "[" || c == "{") depth += 1;
+		else if (c == ">" && i > 0 && text[i - 1] == "=") { if (depth == 0) return true; }
+		else if (c == ">" || c == ")" || c == "]" || c == "}") depth -= 1;
+		else if (depth == 0 && (c == "|" || c == "&")) return true;
+	}
+	return false;
+}
+
 function typeDisplayNameInner(t: Readonly<Type | null>, shown: BitSet<TypeFlag>, open: Cursor<Readonly<Type>>[], shapes: int32): string {
 	if (t == null) return "<null>";
 	if (t.typeInst != null) return typeDisplayNameInner(t.typeInst, 0 as BitSet<TypeFlag>, open, shapes);
@@ -6771,7 +6783,11 @@ function typeDisplayNameInner(t: Readonly<Type | null>, shown: BitSet<TypeFlag>,
 	}
 	if (t.kind == TypeKind.Ref && t.typeReturn != null && t.typeReturn.kind == TypeKind.Array) {
 		const refElem = t.typeReturn.typeReturn;
-		if (refElem != null) return (isReadonlyArray(t) ? "readonly " : "") + typeDisplayNameInner(refElem, 0 as BitSet<TypeFlag>, open, shapes) + "[]";
+		if (refElem != null) {
+			const elemText = typeDisplayNameInner(refElem, 0 as BitSet<TypeFlag>, open, shapes);
+			const grouped = spellsTopLevelOperator(elemText) ? "(" + elemText + ")" : elemText;
+			return (isReadonlyArray(t) ? "readonly " : "") + grouped + "[]";
+		}
 	}
 	if (t.kind == TypeKind.Tuple && t.typeChildren.length > 0) {
 		const parts: string[] = [];
@@ -8064,6 +8080,14 @@ test "an optional of a type holding one copy of a generic parameter is never the
 		assert second != first && second.typeReturn == secondPayload, `depth ${depth}: the second copy got the first copy's optional`;
 		assert createMaybeType(secondPayload) == second, `depth ${depth}: the same payload is not interned`;
 	}
+}
+
+test "an array of a union or a function displays its element in parentheses, as tsc does" {
+	const optional = createRef(createArray(createUnion([stringType(), nullType()])));
+	assert typeDisplayName(optional) == "(string | null)[]", typeDisplayName(optional);
+	assert typeDisplayName(createRef(createArray(stringType()))) == "string[]";
+	assert spellsTopLevelOperator("() => void") && spellsTopLevelOperator("A & B");
+	assert !spellsTopLevelOperator("Map<string, A | B>") && !spellsTopLevelOperator("[A | B, C]") && !spellsTopLevelOperator("(A | B)");
 }
 
 test "an alias displays by its declared name" {
