@@ -140,6 +140,19 @@ export function listen(cb: (x: int32) => void): void { saved = cb; }
 export function once(cb: (x: int32) => void): void { cb(1); }
 `;
 
+const AWAITED = `
+export async function relay(cb: (n: int32) => Promise<int32>, n: int32): Promise<int32> { return (await cb(n)) + 1; }
+export async function relayText(cb: (s: string) => Promise<string | null>): Promise<int32> { const s = await cb("a"); return s == null ? 0 : 1; }
+`;
+
+test "wasm entry: every settlement a callback returning a Promise waits on is exported beside its waiter" {
+	const e = wasmEntrySource(manifestFrom(AWAITED, ["relay", "relayText"]).functions, (p: string) => "./calc");
+	for (const key of ["I32", "StringN"]) {
+		assert e.jsCalls.includes(`export function msb_got_${key}(`), e.jsCalls;
+		assert e.exportedFunctions.includes(`_msb_got_${key}`) && e.exportedFunctions.includes(`_msb_lost_${key}`), e.exportedFunctions.join(",");
+	}
+}
+
 test "wasm entry: a kept callback's closure captures an owner whose destroy frees its slot, a lent one does not" {
 	const e = wasmEntrySource(manifestFrom(KEPT, ["listen", "once"]).functions, (p: string) => "./calc");
 	const s = e.source;

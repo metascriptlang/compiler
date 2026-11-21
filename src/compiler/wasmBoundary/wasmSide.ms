@@ -1489,7 +1489,7 @@ function exportedSymbolsOf(
 	}
 	const crosses = usage.callbacks.length > 0 || usage.calls.length > 0;
 	if (crosses) exported.push("_msb_fail");
-	for (const key of waitKeysOf(usage.calls)) {
+	for (const key of waitKeysOf(usage.calls.concat(usage.awaitedCallbacks))) {
 		exported.push(`_msb_got_${key}`);
 		exported.push(`_msb_lost_${key}`);
 	}
