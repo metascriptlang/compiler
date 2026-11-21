@@ -487,6 +487,13 @@ function writeRef(vm: RaiserVM, abs: int64, handle: int64): void {
 	releaseShell(vm, old);
 }
 
+@inline
+function storedWithoutShells(slots: Ptr<int64>, at: int64, handle: int64): boolean {
+	if (isShell(slots[at]) || isShell(handle)) return false;
+	slots[at] = handle;
+	return true;
+}
+
 // The store of a handle into a Ref slot, in the order writeRef keeps.
 @inline
 function storeCellRef(vm: RaiserVM, cell: int64, idx: int32, handle: int64): void {
@@ -2719,7 +2726,8 @@ function dispatch(vm: RaiserVM, code: Span<int64>, slots: Ptr<int64>, objects: S
 					} else if (cls == CLS_FLOAT) {
 						slots[fb + (ia >> 3)] = msFloat64Bits(val.floatVal);
 					} else {
-						writeRef(vm, fb + (ia >> 3), val.kind == RaiserValueKind.Nil ? 0 : val.intVal);
+						const h = val.kind == RaiserValueKind.Nil ? 0 : val.intVal;
+						if (!storedWithoutShells(slots, fb + (ia >> 3), h)) writeRef(vm, fb + (ia >> 3), h);
 					}
 				}
 				break;
@@ -2750,7 +2758,7 @@ function dispatch(vm: RaiserVM, code: Span<int64>, slots: Ptr<int64>, objects: S
 			case RaiserOpcode.MoveR: {
 				const ia = ((word >> 8) & 65535) as int32;
 				const ib = ((word >> 24) & 65535) as int32;
-				writeRef(vm, fb + ia, slots[fb + ib]);
+				if (!storedWithoutShells(slots, fb + ia, slots[fb + ib])) writeRef(vm, fb + ia, slots[fb + ib]);
 				break;
 			}
 			case RaiserOpcode.LoadNil: {
@@ -3447,7 +3455,7 @@ function dispatch(vm: RaiserVM, code: Span<int64>, slots: Ptr<int64>, objects: S
 					when (mode != "danger") { if (obj.classType.fields[idx] != func.names[ic]) { slow = true; break; } }
 					const cls = ia & 7;
 					if ((slotKind(obj, idx) as int32) != cls || cls == CLS_DYN) { slow = true; break; }
-					if (cls == CLS_REF) writeRef(vm, fb + (ia >> 3), obj.slots[idx]);
+					if (cls == CLS_REF) { if (!storedWithoutShells(slots, fb + (ia >> 3), obj.slots[idx])) writeRef(vm, fb + (ia >> 3), obj.slots[idx]); }
 					else slots[fb + (ia >> 3)] = obj.slots[idx];
 				} else if (handleTag(handle) == (RaiserHeapKind.Seq as int64)) {
 					const t = objectCellClass(handle);
@@ -3455,7 +3463,7 @@ function dispatch(vm: RaiserVM, code: Span<int64>, slots: Ptr<int64>, objects: S
 					when (mode != "danger") { if (t.fields[idx] != func.names[ic]) { slow = true; break; } }
 					const cls = ia & 7;
 					if ((t.kinds[idx] as int32) != cls || cls == CLS_DYN) { slow = true; break; }
-					if (cls == CLS_REF) writeRef(vm, fb + (ia >> 3), objectCellSlot(seqCellOf(handle), idx));
+					if (cls == CLS_REF) { const h = objectCellSlot(seqCellOf(handle), idx); if (!storedWithoutShells(slots, fb + (ia >> 3), h)) writeRef(vm, fb + (ia >> 3), h); }
 					else slots[fb + (ia >> 3)] = objectCellSlot(seqCellOf(handle), idx);
 				} else {
 					slow = true;
@@ -3521,10 +3529,11 @@ function dispatch(vm: RaiserVM, code: Span<int64>, slots: Ptr<int64>, objects: S
 					when (mode != "danger") { if (((obj.refSlots >> (idx as int64)) & 1) == 0) { slow = true; break; } }
 					when (mode == "danger") { if (idx >= obj.slots.length) { slow = true; break; } }
 					when (mode != "danger") { if (obj.classType.fields[idx] != func.names[((word >> 40) & 65535) as int32]) { slow = true; break; } }
-					writeRef(vm, fb + ia, obj.slots[idx]);
+					if (!storedWithoutShells(slots, fb + ia, obj.slots[idx])) writeRef(vm, fb + ia, obj.slots[idx]);
 				} else if (handleTag(handle) == (RaiserHeapKind.Seq as int64)) {
 					when (mode != "danger") { const t = objectCellClass(handle); if (idx >= t.kinds.length || t.kinds[idx] != RaiserRegClass.Ref || t.fields[idx] != func.names[((word >> 40) & 65535) as int32]) { slow = true; break; } }
-					writeRef(vm, fb + ia, objectCellSlot(seqCellOf(handle), idx));
+					const h = objectCellSlot(seqCellOf(handle), idx);
+					if (!storedWithoutShells(slots, fb + ia, h)) writeRef(vm, fb + ia, h);
 				} else {
 					slow = true;
 				}
@@ -3581,7 +3590,7 @@ function dispatch(vm: RaiserVM, code: Span<int64>, slots: Ptr<int64>, objects: S
 				when (mode != "danger") { if (!isLiveCell(cell)) { slow = true; break; } }
 				const cls = ia & 7;
 				if (seqClassWidth(cell) != (cls as int64) || cls == CLS_DYN || idx < 0 || idx >= seqCount(cell)) { slow = true; break; }
-				if (cls == CLS_REF) writeRef(vm, fb + (ia >> 3), seqLoadWide(cell, idx));
+				if (cls == CLS_REF) { const h = seqLoadWide(cell, idx); if (!storedWithoutShells(slots, fb + (ia >> 3), h)) writeRef(vm, fb + (ia >> 3), h); }
 				else slots[fb + (ia >> 3)] = seqLoadWide(cell, idx);
 				break;
 			}
