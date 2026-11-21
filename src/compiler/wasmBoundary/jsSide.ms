@@ -42,6 +42,7 @@ export interface JsBindingOptions {
 	dev?: boolean;
 	jsCalls?: JsCall[];
 	jsCallsChecked?: boolean;
+	reachesJs?: (f: BoundaryFunction) => boolean;
 }
 
 function wireToJsValue(kind: BoundaryKind, expr: string): string {
@@ -934,8 +935,14 @@ export function jsBindings(
 	let handles = false;
 	const dev = options.dev ?? true;
 	const calls = options.jsCalls ?? [];
-	const keeps = calls.length > 0
-		|| m.functions.some((f) => f.params.some((p) => p.mode == BoundaryMode.Kept));
+	const keptCallbacks = m.functions.some((f) => f.params.some((p) => p.mode == BoundaryMode.Kept));
+	const keeps = calls.length > 0 || keptCallbacks;
+	const mayRunJs = (f: BoundaryFunction): boolean => {
+		if (keptCallbacks) return true;
+		if (calls.length == 0) return false;
+		return f.awaits == true || crossesJsObject(f)
+			|| options.reachesJs == null || options.reachesJs!(f);
+	};
 	const cells = keeps && m.functions.some((f) => f.params.some(writesBack));
 	const aliasing = m.functions.some((f) => aliasGuard(f) != null);
 	const proxies: string[] = [];
@@ -977,7 +984,8 @@ export function jsBindings(
 		const bundleName = awaited == null ? named : named + awaitedSuffix(awaited!, f);
 		const checked = options.checked(named);
 		if (checked) anyChecked = true;
-		for (const l of wrapperLines(f, bundleName, checked, dev, keeps, proxies)) {
+		const runsJs = mayRunJs(awaited ?? f);
+		for (const l of wrapperLines(f, bundleName, checked, dev, runsJs, proxies)) {
 			lines[at].push(l);
 		}
 		if (awaited != null && awaitedSuffix(awaited!, f) == "$start") {

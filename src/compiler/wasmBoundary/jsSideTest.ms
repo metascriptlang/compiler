@@ -805,6 +805,47 @@ test "js side: a Handle parameter of a call that runs no JS is only checked live
 	assert !code.includes("__msb.lend(a0.ptr)");
 }
 
+const PAIR = `
+export function quiet(xs: Span<int32>): int32 { return xs.length as int32; }
+export function loud(xs: Span<int32>): int32 { return xs.length as int32; }
+`;
+
+function reaching(names: string[]): (f: BoundaryFunction) => boolean {
+	return (f) => names.includes(f.name);
+}
+
+test "js side: with a JS call in the module, a Handle parameter of a function that cannot reach it keeps the no-JS fast path" {
+	const m = manifestFrom(HANDLES, ["open", "bump", "peek"], ["Counter"]);
+	const call = jsCallOf("jsMeasure", "measure(#, #)");
+	const code = jsBindings(m, "./app.wasm.mjs", (f) => "bundled_" + f.name, { checked: (name) => false, jsCalls: [call], reachesJs: reaching(["peek"]) }).modules[0].code;
+	assert code.includes("function bundled_bump(a0, a1) {\n\tif (__msb.lent !== 0) __msb.enter();\n\tconst p0 = __msb.at(a0.ptr);\n"), code;
+	assert code.includes("function bundled_peek(a0) {\n\tif (__msb.lent !== 0) __msb.enter();\n\tlet l0 = null;\n");
+	assert code.includes("\t\tconst p0 = __msb.lend(a0.ptr); l0 = a0.ptr;");
+}
+
+test "js side: a JS call with no reach answer leaves every function on the lend path" {
+	const m = manifestFrom(HANDLES, ["open", "bump", "peek"], ["Counter"]);
+	const call = jsCallOf("jsMeasure", "measure(#, #)");
+	const code = jsBindings(m, "./app.wasm.mjs", (f) => "bundled_" + f.name, { checked: (name) => false, jsCalls: [call] }).modules[0].code;
+	assert !code.includes("__msb.at(a0.ptr)");
+	assert code.split("__msb.lend(a0.ptr)").length == 3;
+}
+
+test "js side: the Span guard is taken only by a function that can reach a JS call, and a callback parameter never takes the fast path" {
+	const call = jsCallOf("jsMeasure", "measure(#, #)");
+	const code = jsBindings(manifestFrom(PAIR, ["quiet", "loud"]), "./app.wasm.mjs", (f) => "bundled_" + f.name, { checked: (name) => false, jsCalls: [call], reachesJs: reaching(["loud"]) }).modules[0].code;
+	const quiet = code.split("function bundled_loud")[0];
+	assert !quiet.includes("__msb.span") && code.split("__msb.span = \"loud\"").length == 2, code;
+	const handles = jsBindings(manifestFrom(HANDLES, ["open", "bump", "bumpThen"], ["Counter"]), "./app.wasm.mjs", (f) => "bundled_" + f.name, { checked: (name) => false, jsCalls: [call], reachesJs: reaching([]) }).modules[0].code;
+	assert handles.includes("function bundled_bump(a0, a1) {\n\tif (__msb.lent !== 0) __msb.enter();\n\tconst p0 = __msb.at(a0.ptr);");
+	assert handles.includes("function bundled_bumpThen(a0, a1) {\n\tif (__msb.lent !== 0) __msb.enter();\n\tlet l0 = null;");
+}
+
+test "js side: a kept callback in the module keeps every function on the guarded path whatever the reach answer says" {
+	const code = jsBindings(manifestFrom(KEPT, ["listen", "sum"]), "./app.wasm.mjs", (f) => "bundled_" + f.name, { checked: (name) => false, jsCalls: [jsCallOf("jsMeasure", "measure(#, #)")], reachesJs: reaching([]) }).modules[0].code;
+	assert code.includes("const span = __msb.span; __msb.span = \"sum\";"), code;
+}
+
 test "js side: a member the JS half reaches is a method of the class's proxy, which a Handle result of that class builds" {
 	const m = manifestFrom(HANDLES, ["open", "bump"], ["Counter"]);
 	m.functions[0].resultClass = "calc$Counter";

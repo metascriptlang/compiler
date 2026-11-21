@@ -98,7 +98,7 @@ import { emitDeclarations, DeclarationModule } from "./declarations";
 import { callsWasmWrapper, wasmFunctionNames, wasmFunctionOf, withoutJsSideCode, withoutWasmFunctions } from "./wasmBoundary/placement";
 import { ThunkLine, applyInitThunks, callInitThunks, decodeThunks, encodeThunks, getterName, lineOf, movesToWasm, planInitThunks, thunkSource } from "./wasmBoundary/initOnce";
 import { buildWasmHalf, jsCallsModulePath, wasmHalfDefines } from "./wasmBoundary/placementBuild";
-import { JsOnlyDecl, WasmPlan, encodeAppends, jsCallAppends, jsObjectFinder, namesDeclaredUnder, noteJsOnlyDecls, planJsCalls, splitPlan } from "./wasmBoundary/jsCalls";
+import { JsOnlyDecl, WasmPlan, encodeAppends, jsCallAppends, jsObjectFinder, jsReacher, namesDeclaredUnder, noteJsOnlyDecls, planJsCalls, splitPlan } from "./wasmBoundary/jsCalls";
 import { manifestFor, memberFunctions, initFunctions, BoundaryFunction, BoundaryRefusal, InitCopy, JsObjectOf, MemberAccess, MemberUse } from "./wasmBoundary/manifest";
 import { JS_CALLS_MODULE, wasmEntrySource } from "./wasmBoundary/wasmSide";
 import { jsBindings, JsBindings } from "./wasmBoundary/jsSide";
@@ -2213,7 +2213,9 @@ function placeWasmModules(
 		}
 		throw new Error(`internal: boundary function '${f.name}' has no export in '${f.modulePath}'`);
 	};
-	return jsBindings({ functions, errors: [], handles: [] }, `./${basename(outStem)}.wasm.mjs`, (f: BoundaryFunction): string => f.member != null || f.initializes == true ? f.exportSymbol : nameOf(f, symOf(f)), { checked: (bundleName: string): boolean => opts.mode != MODE_DANGER && reachableFromForeignJs(bundleName), dev: opts.mode == MODE_DEBUG, jsCalls: jsCalls.calls, jsCallsChecked: opts.mode != MODE_DANGER });
+	const reaches = jsReacher(importers.map((m) => m.program), jsOnly, (): Symbol[] => heldClasses);
+	const reachesJs = (f: BoundaryFunction): boolean => f.member != null || f.initializes == true || reaches(symOf(f).declNode);
+	return jsBindings({ functions, errors: [], handles: [] }, `./${basename(outStem)}.wasm.mjs`, (f: BoundaryFunction): string => f.member != null || f.initializes == true ? f.exportSymbol : nameOf(f, symOf(f)), { checked: (bundleName: string): boolean => opts.mode != MODE_DANGER && reachableFromForeignJs(bundleName), dev: opts.mode == MODE_DEBUG, jsCalls: jsCalls.calls, jsCallsChecked: opts.mode != MODE_DANGER, reachesJs });
 }
 
 interface BundledModule {
