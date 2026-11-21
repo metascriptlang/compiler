@@ -57,6 +57,21 @@ median difference +0.6% at noise 0.3% (no mark); wall time noise 17% and max rss
 time and rss under that load show nothing. Not measured: Linux (`perf stat` and the `/usr/bin/time -f`
 fallback are written, not run), and `rt:` programs.
 
+## Measured 2026-11-21 — compile time of the final bundles against the bundles before them
+
+One msc (tree `a8fb2d8f5f4`, built by the installed msc `26f8f1c3374`) drives both arms in turn, each with its own
+caches (`.probe/compileAB065.sh` over `engineAB.py`), in a `run-remote --quiet` window; seconds are wall, the
+first-use payload verify of each arm runs before its cold cells.
+
+| host, final bundle against | cold self-build `--lto=off` | edit rebuild, 3 reps | `--danger` default (thin LTO) | C-companion fixture cold (38-39 objects) | first-use verify |
+|---|---|---|---|---|---|
+| rtx `8d670fd86dd5` against `managed-full-035` (the engine before the 2026-11-20 rebuild) | 42.2, 48.6 / 43.3, 45.1 s | 30.5-31.1 / 30.7-31.1 s | 49.4 / 49.3 s | 2.3-2.5 / 2.4 s | 3.8 / 6.2 s |
+| d87 `4ad3c0ebd49f` against `managed-full-044` (earlier engine) | 128.0, 152.3 / 128.1, 135.9 s | 60.4-62.5 / 64.5-66.4 s | 190.1 / 182.5 s | 9.1, 9.9 / 10.1 s | 41.2 / 123.2 s |
+| m1m `80f4dcc31fcd` against the slim bundle `38f4517c58f5` (same engine) | 75.2, 76.6 / 75.3, 75.8 s | 40.0-40.2 / 39.4-40.0 s | 84.9 / 85.1 s | 3.8, 4.0 / 3.8 s | 7.6 / 7.9 s |
+
+Within noise everywhere; the d87 second cold rep and `--danger` ran with 2.8 to 3.2 foreign cores. The produced
+msc is the same size in both arms of each host. Not measured: a quiet window on d87.
+
 ## Measured 2026-11-20 — the bundle with every target against `zig cc`: speed, stack, size
 
 Each host's bundle is its engine (the PGO multicall LLVM 23.1.4 its producer builds: rtx 1051 s at 24 jobs,
