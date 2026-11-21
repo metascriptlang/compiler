@@ -494,6 +494,31 @@ function storedWithoutShells(slots: Ptr<int64>, at: int64, handle: int64): boole
 	return true;
 }
 
+@inline
+function enteredWithoutShells(slots: Ptr<int64>, base: int64, callee: RaiserFunction, argc: int32): boolean {
+	const own = callee.ownRefs;
+	const params = callee.firstLocalRef;
+	for (let i = 0; i < params; i += 1) {
+		const r = own[i];
+		if (r < argc) {
+			if (isShell(slots[base + r])) return false;
+		} else slots[base + r] = 0;
+	}
+	for (let i = params; i < own.length; i += 1) slots[base + own[i]] = 0;
+	return true;
+}
+
+@inline
+function leftWithoutShells(slots: Ptr<int64>, base: int64, own: int32[]): boolean {
+	for (let i = 0; i < own.length; i += 1) {
+		const h = slots[base + own[i]];
+		if (h == 0) continue;
+		if (isShell(h)) return false;
+		slots[base + own[i]] = 0;
+	}
+	return true;
+}
+
 // The store of a handle into a Ref slot, in the order writeRef keeps.
 @inline
 function storeCellRef(vm: RaiserVM, cell: int64, idx: int32, handle: int64): void {
@@ -2849,7 +2874,7 @@ function dispatch(vm: RaiserVM, code: Span<int64>, slots: Ptr<int64>, objects: S
 					const argc = func.blocks[ic + 1] as int32;
 					const args = fb + (func.blocks[ic] as int32);
 					for (let i = 0; i < argc; i += 1) slots[nb + i] = slots[args + i];
-					if (callee.ownRefs.length != 0) enterFrame(vm, slots, nb as int64, callee, argc);
+					if (callee.ownRefs.length != 0 && !enteredWithoutShells(slots, nb as int64, callee, argc)) enterFrame(vm, slots, nb as int64, callee, argc);
 					if (!callee.touched) touchFunction(mod, callee, target);
 					fb = nb;
 					funcIdx = target;
@@ -2906,7 +2931,7 @@ function dispatch(vm: RaiserVM, code: Span<int64>, slots: Ptr<int64>, objects: S
 					const argc = func.blocks[ic + 1] as int32;
 					const args = fb + (func.blocks[ic] as int32);
 					for (let i = 0; i < argc; i += 1) slots[nb + i] = slots[args + i];
-					if (callee.ownRefs.length != 0) enterFrame(vm, slots, nb as int64, callee, argc);
+					if (callee.ownRefs.length != 0 && !enteredWithoutShells(slots, nb as int64, callee, argc)) enterFrame(vm, slots, nb as int64, callee, argc);
 					if (!callee.touched) touchFunction(mod, callee, target as int32);
 					fb = nb;
 					funcIdx = target as int32;
@@ -2954,7 +2979,7 @@ function dispatch(vm: RaiserVM, code: Span<int64>, slots: Ptr<int64>, objects: S
 					const argc = func.blocks[ic + 1] as int32;
 					const args = fb + (func.blocks[ic] as int32);
 					for (let i = 0; i < argc; i += 1) slots[nb + i] = slots[args + i];
-					if (callee.ownRefs.length != 0) enterFrame(vm, slots, nb as int64, callee, argc);
+					if (callee.ownRefs.length != 0 && !enteredWithoutShells(slots, nb as int64, callee, argc)) enterFrame(vm, slots, nb as int64, callee, argc);
 					if (!callee.touched) touchFunction(mod, callee, target as int32);
 					fb = nb;
 					funcIdx = target as int32;
@@ -2985,7 +3010,7 @@ function dispatch(vm: RaiserVM, code: Span<int64>, slots: Ptr<int64>, objects: S
 						} else {
 							slots[frame.base + (dest >> 3)] = slots[fb + (ia >> 3)];
 						}
-						if (func.ownRefs.length != 0) leaveFrame(vm, fb as int64, func);
+						if (func.ownRefs.length != 0 && !leftWithoutShells(slots, fb as int64, func.ownRefs)) leaveFrame(vm, fb as int64, func);
 						const caller: Cursor<RaiserFunction> = mod.functions[frame.funcIdx];
 						vm.callStack.depth = depth - 1;
 						fb = frame.base;
