@@ -186,3 +186,61 @@ test "given, optional and nullable interface and function fields, and a distinct
 	const errors = checkOnly(SRC_ALIAS_ACCEPTED).errors;
 	assert errors.length == 0, errors.join("\n");
 }
+
+const SRC_LITERAL_SET_REFUSED = `
+type F = "a" | "b";
+type N = 3 | 4;
+type Mixed = "Z" | 1;
+type Spaced = 1 | "";
+struct S { f: F; n: int32; s: string; }
+struct T { s: S; }
+struct Nums { k: N; one: 7; yes: true; n: int32; }
+struct Mixes { m: Mixed; sp: Spaced; n: int32; }
+class C { f: F; n: int32 = 0; }
+export function make(): S { return { n: 1 }; }
+const y: S = { n: 2 };
+const t: T = {};
+const ns: Nums = { n: 1 };
+const ms: Mixes = { n: 1 };
+const c = new C();
+const lit: C = { n: 1 };
+const grown = new Array<S>(2);
+const letters = new Array<F>(2);
+let v: Vec<S> = [];
+v.length = 3;
+const sized: F[2] = [];
+`;
+
+const SRC_LITERAL_SET_KEPT = `
+type F = "a" | "b";
+type E = "" | "x";
+type Z = 0 | 3;
+struct K { e: E; o: F | null; z: Z; no: false; n: int32; }
+interface Loose { opt?: F; n: int32; }
+const k: K = { n: 1 };
+const l: Loose = { n: 1 };
+const es = new Array<E>(2);
+let ks: Vec<K> = [];
+ks.length = 2;
+const given: K[] = [];
+given.push({ e: "x", o: "a", z: 3, no: false, n: 2 });
+`;
+
+test "a field whose literal type or literal union leaves out its zero has no default value" {
+	const errors = checkOnly(SRC_LITERAL_SET_REFUSED).errors;
+	assert errors.filter((e: string): boolean => e.contains("field 'f'") && e.contains(LITERAL)).length == 3, "both S literals and the class literal: " + errors.join("\n");
+	for (const name of ["s", "k", "one", "yes", "m", "sp"]) {
+		assert hasLine(errors, `field '${name}'`, LITERAL), `'${name}' must be refused: ` + errors.join("\n");
+	}
+	assert hasLine(errors, "'new C()' leaves 'f' without", NEW_LEAVES), errors.join("\n");
+	assert hasLine(errors, "new Array<S>(count) would fill the array with default values", "type 'S' has no default value"), errors.join("\n");
+	assert hasLine(errors, "new Array<F>(count) would fill the array with default values", "has no default value"), errors.join("\n");
+	assert hasLine(errors, "'length' cannot be assigned on an array whose elements have no default value", "type 'S' has no default value"), errors.join("\n");
+	assert hasLine(errors, "2 of 2 slots are left without a value", "has no default value"), errors.join("\n");
+	assert !hasLine(errors, "field 'n'", LITERAL), errors.join("\n");
+}
+
+test "a literal union holding its zero, a nullable or optional one, and a false literal keep their default value" {
+	const errors = checkOnly(SRC_LITERAL_SET_KEPT).errors;
+	assert errors.length == 0, errors.join("\n");
+}
