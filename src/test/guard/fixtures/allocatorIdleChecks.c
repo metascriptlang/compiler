@@ -791,6 +791,52 @@ static void bigOpsBetweenTurnsShareAClockReading(void) {
     msHeapFree(between);
 }
 
+static void freeAfterAQuietSpell(void* unused) {
+    (void)unused;
+    unsigned char* p = msHeapAlloc(MIB);
+    memset(p, 0x5a, MIB);
+    size_t before = discardedBytes;
+    msHeapFree(p);
+    msHeapReturnUnused();
+    CHECK(discardedBytes == before);
+    msHeapIdleProbeRelease();
+}
+
+static void readOnceAndRelease(void* unused) {
+    (void)unused;
+    msHeapFree(msHeapAlloc(8192));
+    msHeapIdleProbeRelease();
+}
+
+static void quietTurnsKeepTheNextStampFresh(void) {
+    phase = "after loop turns with nothing due, and in a region another thread takes over, a freed chunk is stamped from a fresh reading and waits its whole age";
+    msHeapReturnIdle();
+    probeClockEvery = 4;
+    unsigned char* early = msHeapAlloc(MIB);
+    unsigned char* fence = msHeapAlloc(8192);
+    unsigned char* late = msHeapAlloc(MIB);
+    memset(early, 0x5a, MIB);
+    memset(late, 0x5a, MIB);
+    msHeapFree(early);
+    probeNowMs += AGE_MS;
+    msHeapReturnUnused();
+    CHECK(region()->returnDue == 0 && region()->clockLeft > 1);
+    probeNowMs += 60000;
+    msHeapReturnUnused();
+    size_t before = discardedBytes;
+    msHeapFree(late);
+    msHeapReturnUnused();
+    CHECK(discardedBytes == before);
+    probeNowMs += AGE_MS;
+    msHeapReturnUnused();
+    CHECK(discardedBytes - before >= MIB - MS_HEAP_PAGE_SIZE);
+    probeJoin(probeSpawn(readOnceAndRelease, NULL));
+    probeNowMs += 60000;
+    probeJoin(probeSpawn(freeAfterAQuietSpell, NULL));
+    probeClockEvery = 1;
+    msHeapFree(fence);
+}
+
 int32_t msAllocatorIdleChecks(void) {
     reserve();
     dirtyChunkGoesBack();
@@ -837,6 +883,8 @@ int32_t msAllocatorIdleChecks(void) {
     remoteCellsGoHomeATurnsShareAtATime();
     freeChunksReadable();
     bigOpsBetweenTurnsShareAClockReading();
+    freeChunksReadable();
+    quietTurnsKeepTheNextStampFresh();
     freeChunksReadable();
     return 0;
 }
