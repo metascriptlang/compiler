@@ -7,7 +7,7 @@ import { RaiserModule } from "../raiser/module";
 import { RaiserContext } from "../raiser/context";
 import { RaiserValue, RaiserValueKind } from "../raiser/value";
 import { RaiserHostFn, RaiserHostValue, boxVoid, copyToHost, copyToVm, returnToVm } from "../raiser/marshal";
-import { registerHostFn, routeHostFnThroughSystem, raiseFromHost, activeHostArrayHeap, activeHostObjectHeap, setActiveHostHeaps } from "../raiser/hostRegistry";
+import { HostCapability, registerHostFn, routeHostFnThroughSystem, raiseFromHost, activeHostArrayHeap, activeHostObjectHeap, setActiveHostHeaps } from "../raiser/hostRegistry";
 import { RaiserVM, RaiserInPlaceHostFn, registerInPlaceHostFn, vmCallHeld, vmDumpStack, vmReleaseRun, vmRunDueTimers, vmNextTimerDelayMs, vmDropPendingWork } from "../raiser/vm";
 import { liveCellBlocks } from "../raiser/memory";
 import { ledgerAudits } from "../raiser/ledger";
@@ -277,7 +277,8 @@ export function nextTimerDelayMs(interp: Interpreter): number {
 	return run == null || run.vm == null ? -1 : vmNextTimerDelayMs(run.vm!);
 }
 
-export function implementRoutine(nativeName: string, impl: RaiserHostFn): void {
+// `signature` is the extern's type as a loaded program records it, `(int32, string) => int32`; a loaded program refuses a routine whose signature differs or was not declared.
+export function implementRoutine(nativeName: string, impl: RaiserHostFn, signature: string = ""): void {
 	registerHostFn(nativeName, (args: RaiserValue[]): RaiserValue => {
 		try {
 			return impl(args);
@@ -285,11 +286,11 @@ export function implementRoutine(nativeName: string, impl: RaiserHostFn): void {
 			raiseFromHost(e.message, false);
 			return boxVoid();
 		}
-	});
+	}, HostCapability.Unsafe, signature);
 	routeHostFnThroughSystem(nativeName);
 }
 
-export function implementRoutineInPlace(nativeName: string, impl: RaiserInPlaceHostFn): void {
+export function implementRoutineInPlace(nativeName: string, impl: RaiserInPlaceHostFn, signature: string = ""): void {
 	registerInPlaceHostFn(nativeName, (call: RaiserVM): void => {
 		const outerObjects = activeHostObjectHeap();
 		const outerArrays = activeHostArrayHeap();
@@ -300,7 +301,7 @@ export function implementRoutineInPlace(nativeName: string, impl: RaiserInPlaceH
 			raiseFromHost(e.message, false);
 		}
 		setActiveHostHeaps(outerObjects, outerArrays);
-	});
+	}, HostCapability.Unsafe, signature);
 	routeHostFnThroughSystem(nativeName);
 }
 

@@ -2,7 +2,7 @@
 
 import { RaiserValue, RaiserValueKind, RaiserObjectHeap, RaiserArrayHeap, raiserNil, raiserInt, heapStringText } from "../../raiser/value";
 import { RaiserVM, registerInPlaceHostFn, hostArg, hostArgCount, hostReturn, hostReturnFloat, hostReturnInt, hostReturnString, hostReturnBool } from "../../raiser/vm";
-import { HostCapability, isHostRegistryInitialized, lookupHost, raiseFromHost, _resetHostRegistryForTests } from "../../raiser/hostRegistry";
+import { HostCapability, isHostRegistryInitialized, lookupHost, raiseFromHost, registeringRuntimeHosts, _resetHostRegistryForTests } from "../../raiser/hostRegistry";
 import { registerRuntimeHosts, observeCompileTime } from "../../raiser/hostTable";
 import { wireGet } from "../../raiser/wire";
 import { wireLiteralIsFloat, wireLiteralInteger, wireLiteralIntegerRefusal, wireLiteralFloat, boundTypeOfObject, boundSymOfObject } from "./bridge";
@@ -116,10 +116,12 @@ function _bridgeMsNodeStringValue(vm: RaiserVM): void {
 export function ensureHostTableLoaded(): void {
 	if (isHostRegistryInitialized() && lookupHost("msNodeIntValue") != null) return;
 	registerRuntimeHosts();
+	registeringRuntimeHosts(true);
 	registerInPlaceHostFn("msNodeIsFloatLiteral", _bridgeMsNodeIsFloatLiteral, HostCapability.Pure);
 	registerInPlaceHostFn("msNodeIntValue",        _bridgeMsNodeIntValue, HostCapability.Pure);
 	registerInPlaceHostFn("msNodeFloatValue",      _bridgeMsNodeFloatValue, HostCapability.Pure);
 	registerInPlaceHostFn("msNodeStringValue",     _bridgeMsNodeStringValue, HostCapability.Pure);
+	registeringRuntimeHosts(false);
 	observeCompileTime({ read: registerCompileTimeRead, env: registerCompileTimeEnv, process: registerCompileTimeProcess });
 }
 

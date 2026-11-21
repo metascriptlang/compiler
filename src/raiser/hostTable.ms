@@ -49,7 +49,7 @@ import {
 } from "./vm";
 import { copyBytes } from "./memory";
 import {
-	HostCapability, registerHostFn, routeHostFnThroughSystem, markHostRegistryInitialized, isHostRegistryInitialized, setActiveHostHeaps,
+	HostCapability, registerHostFn, routeHostFnThroughSystem, markHostRegistryInitialized, registeringRuntimeHosts, isHostRegistryInitialized, setActiveHostHeaps,
 	activeHostObjectHeap, activeHostArrayHeap, activeProgramArgv, raiseFromHost,
 } from "./hostRegistry";
 import {
@@ -1619,6 +1619,7 @@ const SYSTEM_ROUTED: string[] = [
 
 export function registerRuntimeHosts(): void {
 	if (isHostRegistryInitialized()) return;
+	registeringRuntimeHosts(true);
 
 	registerInPlaceHostFn("msUnionRead", _bridgeMsUnionRead, HostCapability.Pure);
 	registerInPlaceHostFn("msUnionReadMaybe", _bridgeMsUnionReadMaybe, HostCapability.Pure);
@@ -1839,6 +1840,7 @@ export function registerRuntimeHosts(): void {
 	registerInPlaceHostFn("atanh", _bridgeAtanh, HostCapability.Pure);
 	registerInPlaceHostFn("fmod",  _bridgeFmod, HostCapability.Pure);
 	for (const name of SYSTEM_ROUTED) routeHostFnThroughSystem(name);
+	registeringRuntimeHosts(false);
 	markHostRegistryInitialized();
 }
 

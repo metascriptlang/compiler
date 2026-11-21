@@ -28,11 +28,19 @@ export interface HostEntry {
 	leaf: boolean;  // in place and spawns no child: it cannot run the VM again, so a call saves no floor and resumes no run
 	live: boolean;  // false once _resetHostRegistryForTests dropped it, so a call site that cached it resolves again
 	viaSystem: boolean;
+	signature: string;  // what the registering host declared the routine takes and returns; "" when it declared nothing
+	runtime: boolean;   // a bridge the runtime itself registers, which the runtime fingerprint covers instead of a signature
 }
 
 interface HostRegistry {
 	entries: Map<string, HostEntry>;
 	initialized: boolean;
+}
+
+let _registeringRuntime = false;
+
+export function registeringRuntimeHosts(on: boolean): void {
+	_registeringRuntime = on;
 }
 
 // Module-level singleton. Initialized empty; populated by registerHostFn.
@@ -44,6 +52,7 @@ export function registerHostFn(
 	name: string,
 	fn: RaiserHostFn,
 	capability: HostCapability = HostCapability.Unsafe,
+	signature: string = "",
 ): void {
 	// Last write wins and the entry object stays, so a call site that cached it sees the new fn.
 	if (_registry.entries.has(name)) {
@@ -53,9 +62,11 @@ export function registerHostFn(
 		entry.capability = capability;
 		entry.leaf = false;
 		entry.viaSystem = false;
+		entry.signature = signature;
+		entry.runtime = _registeringRuntime;
 		return;
 	}
-	const newEntry: HostEntry = { name, fn, inPlace: -1, capability, leaf: false, live: true, viaSystem: false };
+	const newEntry: HostEntry = { name, fn, inPlace: -1, capability, leaf: false, live: true, viaSystem: false, signature, runtime: _registeringRuntime };
 	_registry.entries.set(name, newEntry);
 }
 

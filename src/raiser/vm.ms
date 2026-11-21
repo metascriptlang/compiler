@@ -5841,8 +5841,8 @@ function boxedCallOfInPlace(args: RaiserValue[]): RaiserValue {
 	return raiserNil();
 }
 
-export function registerInPlaceHostFn(name: string, inPlace: RaiserInPlaceHostFn, capability: HostCapability = HostCapability.Unsafe): void {
-	registerHostFn(name, boxedCallOfInPlace, capability);
+export function registerInPlaceHostFn(name: string, inPlace: RaiserInPlaceHostFn, capability: HostCapability = HostCapability.Unsafe, signature: string = ""): void {
+	registerHostFn(name, boxedCallOfInPlace, capability, signature);
 	setHostEntryInPlace(name, _inPlaceHostFns.length as int32);
 	_inPlaceHostFns.push(inPlace);
 	_inPlaceHostNames.push(name);
