@@ -204,12 +204,16 @@ function emitClassDeclInner(gen: JSGenerator, node: Node, assigned: boolean = fa
 						// Self-bootstrapping: a program may use actors WITHOUT
 						// importing std/actor, so the registrar installs itself
 						// on first construction. std/actor's stop() reads the
-						// same globalThis registry.
+						// same globalThis registry and posts exit signals
+						// through the mailbox runtime installed here.
 						emit(gen, "pid = (globalThis.__msActorRegister || (globalThis.__msActorRegister = (function () {\n");
 						for (const line of ACTOR_EXIT_STOP) {
 							emitIndent(gen);
 							emit(gen, `\t${line}\n`);
 						}
+						useActorRuntime(gen);
+						emitIndent(gen);
+						emit(gen, "\tmsActorRt();\n");
 						emitIndent(gen);
 						emit(gen, "\treturn function (a) {\n");
 						emitIndent(gen);
