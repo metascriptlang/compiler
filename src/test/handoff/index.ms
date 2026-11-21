@@ -183,6 +183,7 @@ import "./raiserGuardedBoolStaysJumps";
 import "./raiserFixedLengthForOf";
 import "./raiserTryFallsIntoFinally";
 import "./raiserClassIdentityBranches";
+import "./raiserChunks";
 import "./raiserLogicalValueBranches";
 import "./raiserReturnLeavesTries";
 import "./raiserScopeTryFollowsInferredRaises";
