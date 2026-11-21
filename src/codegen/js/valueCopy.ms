@@ -11,7 +11,7 @@ import {
 	ArrayAccessData, BinaryExprData, ConditionalExprData, HiddenDerefData, MemberExprData, SpreadExprData, TypeAssertionData,
 } from "../../ast/node";
 import { isViewBinding } from "../../checker/symbol";
-import { findSharedUnitDiscriminant, isNullableShape, isStructType, needsValueCopy, peelToStruct, setRepr, valueCopyRepr } from "../../checker/types";
+import { findSharedUnitDiscriminant, isAllStringLiteralUnion, isNullableShape, isStructType, needsValueCopy, peelToStruct, setRepr, valueCopyRepr } from "../../checker/types";
 import { emit, emitNode, JSGenerator, jsTypedArrayName, jsPropertyKey, jsPropertyAccess, escapeJSString, identFromKey } from "./emit";
 
 export function jsDefaultValue(t: Type | null): string {
@@ -83,6 +83,10 @@ function defaultValueOf(declared: Type | null, open: Type[]): string {
 	if (t.kind == TypeKind.Int64 || t.kind == TypeKind.Uint64 || t.kind == TypeKind.BigInt) return "0n";
 	if (t.kind == TypeKind.Boolean) return "false";
 	if (t.kind == TypeKind.String) return "\"\"";
+	if (t.kind == TypeKind.StringLiteral || isAllStringLiteralUnion(t)) return "\"\"";
+	if (t.kind == TypeKind.NumberLiteral || (t.kind == TypeKind.Union && t.typeChildren.length > 0
+			&& t.typeChildren.every((m: Type): boolean => m.kind == TypeKind.NumberLiteral))) return "0";
+	if (t.kind == TypeKind.BooleanLiteral) return "false";
 	if (t.kind == TypeKind.Ref || t.kind == TypeKind.Ptr || t.kind == TypeKind.Borrow
 			|| t.kind == TypeKind.Function || t.kind == TypeKind.CString || t.kind == TypeKind.Null) return "null";
 	return "";
