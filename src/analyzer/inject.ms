@@ -470,7 +470,7 @@ function captureOperand(n: Node, captured: Node[], writes: Symbol[], dctx: DrcCo
 		return n;
 	}
 	const t = n.nodeType;
-	const rcInfo = t != null ? classifyRc(t, dctx) : noRcInfo();
+	const rcInfo = dctx.writes.rcOf(t);
 	if (rcInfo.needsCleanup && !isFreshExpr(n.kind)) {
 		match (n.kind) {
 			NodeKind.MemberExpr => {
