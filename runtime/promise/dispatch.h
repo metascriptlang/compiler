@@ -128,6 +128,7 @@ int32_t msPoolThreadPeek(void);
 bool msPoolSetWorkerCount(int32_t count);
 
 bool msRunOnce(int timeoutMs);
+bool msNothingCanSettle(void);
 int32_t msGetWakePipeFd(void);
 void msPoll(int timeoutMs);
 void* msWaitFor(void* fut);

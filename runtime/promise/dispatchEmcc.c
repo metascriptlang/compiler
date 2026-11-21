@@ -225,6 +225,8 @@ EMSCRIPTEN_KEEPALIVE int32_t msb_pump(void) {
 
 void msPoll(int timeoutMs) { (void)msRunOnce(timeoutMs); }
 
+bool msNothingCanSettle(void) { return !msRunOnce(0); }
+
 void msWaitForReady(void* fp) {
     msFutureBase* fut = (msFutureBase*)fp;
     msGetDispatcher();

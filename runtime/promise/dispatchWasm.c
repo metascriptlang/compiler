@@ -165,6 +165,8 @@ bool msRunOnce(int timeoutMs) {
 
 void msPoll(int timeoutMs) { (void)msRunOnce(timeoutMs); }
 
+bool msNothingCanSettle(void) { return !msRunOnce(0); }
+
 void* msWaitFor(void* fp) {
     msFutureBase* fut = (msFutureBase*)fp;
     msGetDispatcher();

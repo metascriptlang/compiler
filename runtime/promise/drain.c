@@ -171,23 +171,19 @@ extern bool msCompletionQueueDrain(void);
 void msDrainUntilIdle(void) {
 	if (!msHasDispatcher() && msPoolPendingPeek() == 0 && !msCompletionQueueDrain()) return;
 	msDispatcher* d = msGetDispatcher();
-	int idleSweeps = 0;
-	while (idleSweeps < 2) {
+	for (;;) {
 		bool didWork = false;
 		msProcessCallbacks(d, &didWork);
 		int nextTimer = msProcessTimers(d, &didWork);
 		msProcessCallbacks(d, &didWork);
-		if (didWork) { idleSweeps = 0; continue; }
+		if (didWork) continue;
 		bool tasksPending = msPoolPendingPeek() > 0;
 		if (nextTimer >= 0 || tasksPending) {
-			idleSweeps = 0;
 			msRunOnce(tasksPending && nextTimer < 0 ? 10 : nextTimer);
 			continue;
 		}
-		/* Fully idle per the cheap checks — one non-blocking sweep catches
-		 * cross-thread completions posted between the checks and here. */
-		if (msRunOnce(0)) { idleSweeps = 0; continue; }
-		idleSweeps++;
+		if (msNothingCanSettle()) return;
+		msRunOnce(10);
 	}
 }
 

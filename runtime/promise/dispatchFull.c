@@ -1370,7 +1370,7 @@ static bool msMainLoopIdle(void) {
 /* A main-thread wait that found nothing left to run. With every worker parked only
  * this thread can wake one, so a last pass that does no work proves no posted
  * completion was missed between the snapshot and here. */
-static bool msNothingCanSettle(void) {
+bool msNothingCanSettle(void) {
 	return msPoolQuiescentWith(msMainLoopIdle) && !msRunOnce(0);
 }
 
