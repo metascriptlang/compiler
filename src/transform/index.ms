@@ -46,6 +46,7 @@ import { lowerIntConvJS, injectRangeChecksJS } from "./coercion/intConvJS";
 import { lowerNumberBitwiseOperands } from "./native/intCheckInject";
 import { lowerIntArithJS } from "./coercion/intArithJS";
 import { lowerAccessJS } from "./coercion/accessJS";
+import { holdUint32BitsJS } from "./coercion/uint32BitsJS";
 import { lowerFloat32JS } from "./coercion/float32JS";
 import { lowerBigIntJS } from "./coercion/bigIntJS";
 import { refuseUnfoldedSizeofJS } from "./coercion/sizeofJS";
@@ -429,6 +430,7 @@ export function transformProgramTail(head: TransformHead, asyncModuleBody: boole
 	if (jsBackend) { result = lowerIntArithJS(result, ctx); flowLap("pass.lowerIntArithJS"); }
 	if (jsBackend) { result = lowerIntConvJS(result, ctx); flowLap("pass.lowerIntConvJS"); }
 	if (jsBackend) { result = lowerAccessJS(result, ctx); flowLap("pass.lowerAccessJS"); }
+	if (jsBackend) { result = holdUint32BitsJS(result); flowLap("pass.holdUint32BitsJS"); }
 	// Definitions for the `EnumName_toString` calls the lowerings above emit
 	// (enum reverse index + `.toString()`). C injects the same functions at the
 	// tail of its native pipeline (transform/native/index.ms); JS has no native
