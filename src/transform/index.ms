@@ -319,7 +319,8 @@ export function transformProgramTail(head: TransformHead, asyncModuleBody: boole
 		if (runs(result, ctx, fact(ModuleFact.Await), "pass.lowerSpawnGroup")) result = lowerSpawnGroup(result, ctx);
 		flowLap("pass.lowerSpawnGroup");
 	}
-	if (!jsBackend) { result = lowerHeldSpawns(result, ctx); flowLap("pass.lowerHeldSpawns"); }
+	result = lowerHeldSpawns(result, ctx);
+	flowLap("pass.lowerHeldSpawns");
 	result = lowerPointerAddresses(result, ctx, !jsBackend);
 	flowLap("pass.lowerPointerAddresses");
 	if (!jsBackend) {

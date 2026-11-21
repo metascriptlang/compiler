@@ -39,9 +39,10 @@ import { TransformContext, ModuleFact, freshTempSym, freshOwnedSym, SymSet, crea
 import { skipsModule } from "../moduleFacts";
 import { forEachChild, anyDescendant, Visit } from "../../ast/visitor";
 import { walkExpandBlocksHooked, containsExprKind, walkNode } from "../walker";
-import { cloneIdent, makeCall, makeVarDecl, makeExprStmt, makeNumber, makeIdentResolved, makeBlock, makeReturn, makeString, makeIf, makeBinary, makeAssign, makeDefaultValue, unboxVoidPtrToTyped, runtimeRef, attachedOpSym, makeTypedIdentResolved, isRuntimeProcSym, ownedInFuture, isSoleFutureRead, makeFutureCopyRead, makeOwnsValueCheck, typedFutureReadFn, makeBool, makeUnary } from "../util";
+import { cloneIdent, makeCall, makeVarDecl, makeExprStmt, makeNumber, makeIdentResolved, makeBlock, makeReturn, makeString, makeIf, makeBinary, makeAssign, makeDefaultValue, unboxVoidPtrToTyped, runtimeRef, makeNull, attachedOpSym, makeTypedIdentResolved, isRuntimeProcSym, ownedInFuture, isSoleFutureRead, makeFutureCopyRead, makeOwnsValueCheck, typedFutureReadFn, makeBool, makeUnary } from "../util";
 import { lowerDefer } from "./deferLower";
 import { createPtr, createPrimitive, awaitedType, booleanType, closureStorageType } from "../../checker/types";
+import { isActorMessageCall } from "../../checker/sendable";
 import { TypeKind, AttachedOp, FunctionExprData, ArrowFunctionData, IdentifierData } from "../../ast/node";
 import { injectCancelSafePoints } from "./cancelSafePoints";
 import { RoutineFlag, routineFlagSet, setFlag, SymbolFlag } from "../../checker/symbol";
@@ -665,11 +666,14 @@ export function lowerAwait(program: Node, ctx: TransformContext): Node {
 // scope-exit defer cancels what no worker has admitted and waits for the rest,
 // on every exit. Runs before asyncDesugar, so the defer of an async routine runs
 // when the routine ends, not at each suspension.
+// On JS only the lending CALLs of a routine that already suspends are kept, and
+// the defer awaits them, because a JS routine waits only by suspending.
 
 interface HeldFrame { held: Symbol | null; awaitOnly: SymSet | null; }
 
 let _heldFrame: HeldFrame = { held: null, awaitOnly: null };
 let _heldUsed = false;
+let _heldJs = false;
 
 function isSpawnNode(n: Node): boolean {
 	if (n.kind != NodeKind.CallExpr) return false;
@@ -711,7 +715,7 @@ function holdSpawns(n: Node | null, ctx: TransformContext): void {
 		joinHeldInRoutine(n, ctx);
 		return;
 	}
-	if (_heldFrame.held != null && isSlotJoined(n)) {
+	if (!_heldJs && _heldFrame.held != null && isSlotJoined(n)) {
 		const sp = n.kind == NodeKind.VariableDecl ? (n.data as VariableDeclData).initializer! : (n.data as AwaitExprData).awaitArg!;
 		forEachChild(sp, (c: Node): void => { holdSpawns(c, ctx); });
 		return;
@@ -721,7 +725,7 @@ function holdSpawns(n: Node | null, ctx: TransformContext): void {
 		return;
 	}
 	forEachChild(n, (c: Node): void => { holdSpawns(c, ctx); });
-	if (_heldFrame.held != null && isSpawnNode(n) && !n.flags.has(NodeFlag.Isolated)) {
+	if (!_heldJs && _heldFrame.held != null && isSpawnNode(n) && !n.flags.has(NodeFlag.Isolated)) {
 		(n.data as CallExprData).arguments.push(heldList(_heldFrame.held!, n.location));
 		_heldUsed = true;
 	}
@@ -819,7 +823,7 @@ function joinHeldInBlock(block: Node, ctx: TransformContext): void {
 	const out: Node[] = [];
 	let kept = false;
 	for (const s of d.statements) {
-		const sp = isSlotJoined(s) ? null : boundSpawn(s);
+		const sp = _heldJs || isSlotJoined(s) ? null : boundSpawn(s);
 		if (sp != null && symSetContains(awaited, s.resolvedSym!) && !symSetContains(others, s.resolvedSym!)) {
 			forEachChild(sp, (c: Node): void => { holdSpawns(c, ctx); });
 			(sp.data as CallExprData).arguments.push(heldList(lends, sp.location));
@@ -850,13 +854,28 @@ function joinHeldInBlock(block: Node, ctx: TransformContext): void {
 	}
 	d.statements = out;
 	if (!kept) return;
-	const decl = makeVarDecl(lends.name, makeCall(runtimeRef("msSpawnHeldCreate", loc), [], loc), DeclKind.Const, loc);
-	decl.resolvedSym = lends;
+	d.statements = heldListOpens(lends, ctx, loc).concat(out);
+}
+
+function heldListOpens(list: Symbol, ctx: TransformContext, loc: SourceLocation): Node[] {
+	const decl = makeVarDecl(list.name, makeCall(runtimeRef("msSpawnHeldCreate", loc), [], loc), DeclKind.Const, loc);
+	decl.resolvedSym = list;
 	decl.nodeType = VOID_PTR_TYPE;
-	const settle = makeExprStmt(makeCall(runtimeRef("msSpawnHeldSettle", loc), [makeIdentResolved(lends, loc)], loc), loc);
+	const join = makeCall(runtimeRef("msSpawnHeldSettle", loc), [makeIdentResolved(list, loc)], loc);
+	const settle = makeExprStmt(_heldJs ? createNodeAt(NodeKind.AwaitExpr, { awaitArg: join }, loc) : join, loc);
 	const deferData: NodeData = { deferExpr: makeBlock([settle], loc) };
 	noteFact(ctx, ModuleFact.Defer);
-	d.statements = [decl, createNodeAt(NodeKind.DeferStmt, deferData, loc)].concat(out);
+	return [decl, createNodeAt(NodeKind.DeferStmt, deferData, loc)];
+}
+
+function suspendsOnJs(fn: Node, body: Node): boolean {
+	const kind = routineFlagSet(routineFlags(fn));
+	if (kind.has(RoutineFlag.Async)) return true;
+	if (kind.has(RoutineFlag.Generator)) return false;
+	return anyDescendant(body, (c: Node): Visit => {
+		if (c.kind == NodeKind.AwaitExpr) return Visit.Hit;
+		return c !== body && (isRoutineNode(c) || c.kind == NodeKind.ClassDecl) ? Visit.Skip : Visit.Descend;
+	});
 }
 
 function hasOwnSpawn(n: Node | null): boolean {
@@ -894,21 +913,13 @@ function joinHeldInRoutine(fn: Node, ctx: TransformContext): void {
 	const savedUsed = _heldUsed;
 	const loc = body.location;
 	const isAsync = routineFlagSet(routineFlags(fn)).has(RoutineFlag.Async);
-	const held = freshTempSym(ctx, "held", VOID_PTR_TYPE);
+	const held = _heldJs && !suspendsOnJs(fn, body) ? null : freshTempSym(ctx, "held", VOID_PTR_TYPE);
 	_heldFrame = { held, awaitOnly: isAsync ? null : awaitOnlyHandles(fn) };
 	_heldUsed = false;
 	holdSpawns(body, ctx);
 	if (_heldUsed) {
-		const decl = makeVarDecl(held.name, makeCall(runtimeRef("msSpawnHeldCreate", loc), [], loc), DeclKind.Const, loc);
-		decl.resolvedSym = held;
-		decl.nodeType = VOID_PTR_TYPE;
-		const settle = makeExprStmt(makeCall(runtimeRef("msSpawnHeldSettle", loc), [makeIdentResolved(held, loc)], loc), loc);
-		const deferData: NodeData = { deferExpr: makeBlock([settle], loc) };
 		const bd = body.data as BlockStmtData;
-		const stmts: Node[] = [decl, createNodeAt(NodeKind.DeferStmt, deferData, loc)];
-		noteFact(ctx, ModuleFact.Defer);
-		for (const s of bd.statements) stmts.push(s);
-		bd.statements = stmts;
+		bd.statements = heldListOpens(held!, ctx, loc).concat(bd.statements);
 	}
 	_heldFrame = saved;
 	_heldUsed = savedUsed;
@@ -917,7 +928,23 @@ function joinHeldInRoutine(fn: Node, ctx: TransformContext): void {
 export function lowerHeldSpawns(program: Node, ctx: TransformContext): Node {
 	_heldFrame = { held: null, awaitOnly: null };
 	_heldUsed = false;
+	_heldJs = ctx.jsBackend;
 	holdSpawns(program, ctx);
 	if (!skipsModule(program, ctx, (0 as BitSet<ModuleFact>).incl(ModuleFact.Defer), "pass.lowerHeldSpawns.lowerDefer")) lowerDefer(program, ctx);
-	return program;
+	return _heldJs ? walkNode(program, noteActorLendJs) : program;
+}
+
+// JS runs no analyzer, so the lends the C analyzer and spawn lowering note on the
+// running actor (`msActorLendFuture`) are noted here from the checker's facts: an
+// actor CALL that lends past the call, and a spawn whose closure is not isolated.
+// Any other call that lends past the call is only watched, so its join observes it.
+function noteActorLendJs(n: Node): Node {
+	if (n.kind != NodeKind.CallExpr) return n;
+	const actorLend = isSpawnNode(n) ? !n.flags.has(NodeFlag.Isolated) : n.flags.has(NodeFlag.LendsPastCall) && isActorMessageCall(n);
+	if (!actorLend && !n.flags.has(NodeFlag.LendsPastCall)) return n;
+	const noted = actorLend
+		? makeCall(runtimeRef("msActorLendFuture", n.location), [n], n.location)
+		: makeCall(runtimeRef("msLendWatch", n.location), [n, makeNull(n.location)], n.location);
+	noted.nodeType = n.nodeType;
+	return noted;
 }
