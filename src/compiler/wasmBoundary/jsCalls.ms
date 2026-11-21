@@ -20,6 +20,7 @@ import { parseSource } from "../../parser/statements/validation";
 import "../../parser/statements/core";
 import { exists, readFile } from "std/fs";
 import { DefineTable } from "../defines";
+import { createDefaultConfig, Backend } from "../../module/resolver";
 import { BoundaryKind } from "./boundaryKinds";
 import { BoundaryCallback, BoundaryRefusal, JsObjectOf, jsCallShape } from "./manifest";
 import { JS_OBJECT_CLASS, jsCallName } from "./wasmSide";
@@ -59,7 +60,7 @@ function bareDecl(stmt: Node): BareDecl {
 }
 
 const JS_ONLY_FILE = ".jms";
-const WASM_SIBLING_FILES = [".cms", ".ms", ".ts", ".js"];
+const WASM_HALF_FILES = createDefaultConfig(Backend.Wasm, "").extensions;
 
 function isJsOnlyFile(modulePath: string): boolean {
 	return modulePath.endsWith(JS_ONLY_FILE);
@@ -76,7 +77,7 @@ export function wasmPlaceOf(
 ): WasmPlace {
 	if (!isJsOnlyFile(modulePath)) return { path: modulePath, created: false };
 	const stem = modulePath.slice(0, modulePath.length - JS_ONLY_FILE.length);
-	for (const ext of WASM_SIBLING_FILES) {
+	for (const ext of WASM_HALF_FILES) {
 		if (siblingExists(stem + ext)) return { path: stem + ext, created: false };
 	}
 	return { path: stem + ".ms", created: true };
@@ -401,7 +402,6 @@ test "a plan carries module appends beside the initializer lines" {
 import { createDefineTable, initDefines } from "../defines";
 
 import { MapEntry, createMapProvider, loadModuleGraphWithConfig, canonicalModulePath } from "../../module/loader";
-import { createDefaultConfig, Backend } from "../../module/resolver";
 import { checkModuleGraph } from "../../checker/orchestrator";
 import { resetBuildState } from "../buildSession";
 import { lookupModuleProgram, lookupModuleCtx } from "../../checker/instantiate";
@@ -558,6 +558,7 @@ test "the wasm half resolves a .jms to its sibling, or to a module the plan crea
 	assert wasmPlaceOf("/p/dom.jms", only(["/p/dom.ms", "/p/dom.cms"])).path == "/p/dom.cms";
 	assert !wasmPlaceOf("/p/dom.jms", only(["/p/dom.ms"])).created;
 	assert wasmPlaceOf("/p/dom.jms", only(["/p/dom.ts"])).path == "/p/dom.ts";
+	assert wasmPlaceOf("/p/dom.jms", only(["/p/dom.cms", "/p/dom.wms"])).path == "/p/dom.wms";
 	assert wasmPlaceOf("/p/a.ms", only([])).path == "/p/a.ms" && !wasmPlaceOf("/p/a.ms", only([])).created;
 }
 
