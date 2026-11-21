@@ -1,14 +1,15 @@
 import { argv, exit } from "std/process";
 import { decimal } from "./windowsRuntimePlan";
 import { prepareTargetRuntime } from "./targetRuntime";
+import { LLVM_PROJECT } from "./sourceEngine";
 
-const USAGE = "prepareTargetRuntime --engine ENGINE_OR_BUNDLE_DIR --target T --llvm-tarball T " +
-	"--llvm-sha256 H --sources DIR --cmake CMAKE --ninja NINJA --work DIR --output NEW_DIR [--jobs N]\n" +
+const USAGE = "prepareTargetRuntime --engine ENGINE_OR_BUNDLE_DIR --target T --llvm-tarball " +
+	LLVM_PROJECT.file + " --sources DIR --cmake CMAKE --ninja NINJA --work DIR --output NEW_DIR [--jobs N]\n" +
 	"builds the C runtime and builtins of target T from pinned upstream source with the engine's " +
 	"clang and writes them into NEW_DIR as an overlay of bundle paths; DIR of --sources holds the " +
 	"pinned source archives under their upstream file names";
 const KEYS = [
-	"--engine", "--target", "--llvm-tarball", "--llvm-sha256", "--sources", "--cmake", "--ninja",
+	"--engine", "--target", "--llvm-tarball", "--sources", "--cmake", "--ninja",
 	"--work", "--output", "--jobs",
 ];
 
@@ -41,7 +42,6 @@ function main(): int32 {
 		engine: options.get("--engine") ?? "",
 		target: options.get("--target") ?? "",
 		llvmTarball: options.get("--llvm-tarball") ?? "",
-		llvmSha256: options.get("--llvm-sha256") ?? "",
 		sources: options.get("--sources") ?? "",
 		cmake: options.get("--cmake") ?? "",
 		ninja: options.get("--ninja") ?? "",

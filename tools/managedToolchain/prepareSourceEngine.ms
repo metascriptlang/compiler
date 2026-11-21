@@ -1,18 +1,18 @@
 import { argv, exit, platform } from "std/process";
-import { prepareSourceEngine } from "./sourceEngine";
+import { LLVM_PROJECT, prepareSourceEngine } from "./sourceEngine";
 
-const USAGE = "prepareSourceEngine --source-tarball T --source-sha256 H " +
+const USAGE = "prepareSourceEngine --source-tarball " + LLVM_PROJECT.file + " " +
 	"--cache llvmEngine.cmake --cmake CMAKE --ninja NINJA --work DIR " +
 	"--output NEW_DIR [--jobs N] [--cc CC] [--cxx CXX] [--linker LD] [--bundle DIR]\n" +
 	"--linker defaults to lld, and to the system linker on macOS\n" +
 	"on Windows --bundle names the prepared bundle whose clang and mingw runtime build the " +
 	"first stage, and --cc, --cxx and --linker are refused";
 const KEYS = [
-	"--source-tarball", "--source-sha256", "--cache", "--cmake", "--ninja",
+	"--source-tarball", "--cache", "--cmake", "--ninja",
 	"--work", "--output", "--jobs", "--cc", "--cxx", "--linker", "--bundle",
 ];
 const REQUIRED = [
-	"--source-tarball", "--source-sha256", "--cache", "--cmake", "--ninja",
+	"--source-tarball", "--cache", "--cmake", "--ninja",
 	"--work", "--output",
 ];
 
@@ -69,7 +69,6 @@ function run(options: Map<string, string>): Result<void, string> {
 	}
 	const record = try prepareSourceEngine({
 		tarball: value("--source-tarball"),
-		sha256: value("--source-sha256"),
 		cache: value("--cache"),
 		cmake: value("--cmake"),
 		ninja: value("--ninja"),

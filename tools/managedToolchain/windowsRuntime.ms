@@ -15,6 +15,9 @@ import {
 } from "./engineFiles";
 import { claimPartial, asciiEngineJson } from "./windowsEngine";
 import {
+	LLVM_PROJECT, MINGW_W64, existingFile, extractLlvmSource, extractTarball, verifyPinned,
+} from "./sourceEngine";
+import {
 	BUILTINS_DISABLED, WINDOWS_SANITIZERS, decimal, mingwVersion, llvmSourceVersion,
 	builtinsDirectory, builtinsCmakeArguments, linkEngineAround, sanitizerArchives,
 	sanitizerCmakeArguments,
@@ -108,19 +111,23 @@ const LIMITS = [
 export struct WindowsRuntimeInputs {
 	target: WindowsTarget;
 	engine: string;
-	mingwSource: string;
-	mingwSha256: string;
-	llvmSource: string;
-	llvmSha256: string;
+	mingwTarball: string;
+	llvmTarball: string;
 	cmake: string;
 	ninja: string;
 	output: string;
 	jobs: int32;
 }
 
+struct ExtractedSources {
+	llvm: string;
+	mingw: string;
+}
+
 struct SourceReceipt {
 	archiveSha256: string;
 	options: string[];
+	url: string;
 	version: string;
 }
 
@@ -470,8 +477,8 @@ function toolVersion(tool: string): Result<string, string> {
 }
 
 function produce(
-	inputs: WindowsRuntimeInputs, engine: string, host: string, major: string, version: string,
-	stage: string, work: string,
+	inputs: WindowsRuntimeInputs, sources: ExtractedSources, engine: string, host: string, major: string,
+	version: string, stage: string, work: string,
 ): Result<WindowsRuntimeReceipt, string> {
 	const target = inputs.target;
 	const crt = crtOptions(target);
@@ -490,15 +497,15 @@ function produce(
 	environment["CXXFLAGS"] = "-O2 -g0";
 	environment["CCASFLAGS"] = "-g0";
 	const prefixMaps = [
-		"-ffile-prefix-map=" + inputs.mingwSource + "=/mingw-w64",
-		"-ffile-prefix-map=" + inputs.llvmSource + "=/llvm-project",
 		"-ffile-prefix-map=" + work + "=/build",
+		"-ffile-prefix-map=" + sources.mingw + "=/mingw-w64",
+		"-ffile-prefix-map=" + sources.llvm + "=/llvm-project",
 	];
 	const autoconfHost = windowsAutoconfHost(target);
 	const headersBuild = join(work, "headers-build");
 	const headersPrefix = join(work, "headers-prefix");
 	try engineIo(ensureDir(headersBuild));
-	try runStep(join(inputs.mingwSource, "mingw-w64-headers/configure"),
+	try runStep(join(sources.mingw, "mingw-w64-headers/configure"),
 		["--host=" + autoconfHost, "--prefix=" + headersPrefix, ...HEADER_OPTIONS], headersBuild, environment);
 	try runStep("/usr/bin/make", ["install"], headersBuild, environment);
 	try copyTree(join(headersPrefix, "include"), join(windows, "include/libc/mingw-w64"));
@@ -506,7 +513,7 @@ function produce(
 	const crtPrefix = join(work, "crt-prefix");
 	try engineIo(ensureDir(crtBuild));
 	const tool = (name: string): string => join(engine, "bin/" + name);
-	try runStep(join(inputs.mingwSource, "mingw-w64-crt/configure"), [
+	try runStep(join(sources.mingw, "mingw-w64-crt/configure"), [
 		"--host=" + autoconfHost, "--prefix=" + crtPrefix, ...crt,
 		"CC=" + [join(stage, "bin/clang"), "--no-default-config", "--config=" + config, ...prefixMaps].join(" "),
 		"AR=" + tool("llvm-ar"), "RANLIB=" + tool("llvm-ranlib"), "DLLTOOL=" + tool("llvm-dlltool"),
@@ -517,7 +524,7 @@ function produce(
 	// order a mingw-w64 toolchain installs them in.
 	const threadsBuild = join(work, "winpthreads-build");
 	try engineIo(ensureDir(threadsBuild));
-	try runStep(join(inputs.mingwSource, "mingw-w64-libraries/winpthreads/configure"), [
+	try runStep(join(sources.mingw, "mingw-w64-libraries/winpthreads/configure"), [
 		"--host=" + autoconfHost, "--prefix=" + crtPrefix, ...WINPTHREADS_OPTIONS,
 		"CC=" + [join(stage, "bin/clang"), "--no-default-config", "--config=" + config, ...prefixMaps].join(" "),
 		"AR=" + tool("llvm-ar"), "RANLIB=" + tool("llvm-ranlib"), "DLLTOOL=" + tool("llvm-dlltool"),
@@ -541,7 +548,7 @@ function produce(
 	}
 	const build = join(work, "builtins");
 	const cmakeEnvironment = toolEnvironment(work, [inputs.cmake, inputs.ninja]);
-	try runStep(inputs.cmake, builtinsCmakeArguments(target, inputs.llvmSource, stage, config,
+	try runStep(inputs.cmake, builtinsCmakeArguments(target, sources.llvm, stage, config,
 		build, inputs.ninja, prefixMaps), work, cmakeEnvironment);
 	const triple = windowsClangTriple(target);
 	const archive = "compiler-rt/lib/" + triple + "/libclang_rt.builtins.a";
@@ -550,7 +557,7 @@ function produce(
 	if (!isFile(builtins)) { return Result.err("the build made no libclang_rt.builtins.a"); }
 	try checkMovedSymbols(tool("llvm-nm"), libraries, builtins, target);
 	const sanitizerBuild = join(work, "sanitizers");
-	try runStep(inputs.cmake, sanitizerCmakeArguments(target, inputs.llvmSource, stage, config,
+	try runStep(inputs.cmake, sanitizerCmakeArguments(target, sources.llvm, stage, config,
 		sanitizerBuild, inputs.ninja, prefixMaps), work, cmakeEnvironment);
 	try runStep(inputs.ninja, ["-C", sanitizerBuild, "-j", String(inputs.jobs),
 		...sanitizerArchives(target)], work, cmakeEnvironment);
@@ -573,34 +580,34 @@ function produce(
 	// The C++ runtime goes in last: its configure links against the finished C runtime of the stage.
 	const cxxBuild = join(work, "cxx");
 	const cxxInstall = join(work, "cxx-install");
-	try runStep(inputs.cmake, cxxConfigureArguments(inputs.ninja, inputs.llvmSource, cxxBuild, cxxInstall,
+	try runStep(inputs.cmake, cxxConfigureArguments(inputs.ninja, sources.llvm, cxxBuild, cxxInstall,
 		stage, config, triple, prefixMaps), work, cmakeEnvironment);
 	try runStep(inputs.ninja, ["-C", cxxBuild, "-j", String(inputs.jobs), "install"], work, cmakeEnvironment);
 	const layout = cxxLayout(windowsTargetName(target));
 	for (const archive of layout.archives) {
 		try refuseDebugSections(tool("llvm-readobj"), join(cxxInstall, archive.built));
 	}
-	const cxx = try installCxxRuntime(cxxInstall, inputs.llvmSource, stage, windows,
+	const cxx = try installCxxRuntime(cxxInstall, sources.llvm, stage, windows,
 		layout, cxxCmakeArguments(triple));
 	const notices: string[] = [...cxx.notices];
 	for (const notice of MINGW_NOTICES) {
-		const source = join(inputs.mingwSource, notice[0]);
+		const source = join(sources.mingw, notice[0]);
 		if (!isFile(source)) { return Result.err("mingw-w64 notice " + notice[0] + " is missing"); }
 		const copy = "notices/mingw-w64/" + notice[1];
 		try engineIo(ensureDir(join(windows, "notices/mingw-w64")));
 		try engineIo(copyFile(source, join(windows, copy)));
 		notices.push(copy);
 	}
-	const license = join(inputs.llvmSource, "compiler-rt/LICENSE.TXT");
+	const license = join(sources.llvm, "compiler-rt/LICENSE.TXT");
 	return Result.ok({
 		builtins: builtinsPath, builtinsSha256: try sha256File(builtins),
 		compilerRtLicenseSha256: try sha256File(license),
 		cxx, engineRelative: ENGINE_RELATIVE, engineVersion: version, kind: WINDOWS_RUNTIME_KIND,
 		limits: LIMITS,
-		llvm: { archiveSha256: inputs.llvmSha256, options: BUILTINS_DISABLED,
-			version: try llvmSourceVersion(inputs.llvmSource) },
-		mingw: { archiveSha256: inputs.mingwSha256, options: [...HEADER_OPTIONS, ...crt, ...WINPTHREADS_OPTIONS],
-			version: try mingwVersion(inputs.mingwSource) },
+		llvm: { archiveSha256: LLVM_PROJECT.sha256, options: BUILTINS_DISABLED, url: LLVM_PROJECT.url,
+			version: try llvmSourceVersion(sources.llvm) },
+		mingw: { archiveSha256: MINGW_W64.sha256, options: [...HEADER_OPTIONS, ...crt, ...WINPTHREADS_OPTIONS],
+			url: MINGW_W64.url, version: try mingwVersion(sources.mingw) },
 		notices, producerHost: host, redistributionCertified: false,
 		sanitizers: WINDOWS_SANITIZERS,
 		statement: "Built with the engine's clang from the named mingw-w64 and llvm-project release " +
@@ -611,24 +618,16 @@ function produce(
 	});
 }
 
-function isDigest(text: string): boolean {
-	if (text.length != 64) { return false; }
-	for (let i: int32 = 0; i < 64; i += 1) {
-		const code = text.charCodeAt(i);
-		if (!((code >= 48 && code <= 57) || (code >= 97 && code <= 102))) { return false; }
-	}
-	return true;
-}
-
 function publish(
 	stage: string, partial: string, receipt: WindowsRuntimeReceipt, inputs: WindowsRuntimeInputs,
+	sources: ExtractedSources,
 ): Result<void, string> {
 	try copyTree(join(stage, "runtime"), join(partial, "runtime"));
 	const builtins = join(partial, receipt.builtins);
 	try engineIo(ensureDir(dirname(builtins)));
 	try engineIo(copyFile(join(stage, receipt.builtins), builtins));
 	try engineIo(ensureDir(join(partial, "notices/compiler-rt")));
-	try engineIo(copyFile(join(inputs.llvmSource, "compiler-rt/LICENSE.TXT"),
+	try engineIo(copyFile(join(sources.llvm, "compiler-rt/LICENSE.TXT"),
 		join(partial, COMPILER_RT_LICENSE)));
 	const text = asciiEngineJson(stringifyPretty(jsonValueOf(receipt), 2)) + "\n";
 	return writeEngineText(join(partial, windowsRuntimeReceiptPath(inputs.target)), text);
@@ -672,32 +671,35 @@ function buildOverlay(
 ): Result<WindowsRuntimeReceipt, string> {
 	const stage = join(work, "stage");
 	const target = inputs.target;
+	const sources: ExtractedSources = {
+		llvm: try extractLlvmSource(inputs.llvmTarball, LLVM_PROJECT.version, work),
+		mingw: join(join(work, "src"), MINGW_W64.root),
+	};
+	try extractTarball(inputs.mingwTarball, join(work, "src"));
+	try mingwVersion(sources.mingw);
 	try linkEngineAround(engine, stage, builtinsDirectory(target, major));
-	const receipt = try produce(inputs, engine, host, major, version, stage, work);
+	const receipt = try produce(inputs, sources, engine, host, major, version, stage, work);
 	const verify = join(work, "verify");
 	const windows = join(stage, "runtime/windows");
 	try engineIo(ensureDir(verify));
 	try checkWindowsRuntime(join(stage, "bin/clang"), windows, fixtures, verify, target);
 	try checkCxxRuntime(join(stage, "bin/clang++"), windows, fixtures, verify, target);
-	try publish(stage, partial, receipt, inputs);
-	try refuseLeakedPaths(partial, [inputs.mingwSource, inputs.llvmSource, work, engine]);
+	try publish(stage, partial, receipt, inputs, sources);
+	try refuseLeakedPaths(partial, [sources.mingw, sources.llvm, work, engine]);
 	return Result.ok(receipt);
 }
 
 export function prepareWindowsRuntime(
 	given: WindowsRuntimeInputs, fixtures: string,
 ): Result<WindowsRuntimeReceipt, string> {
-	const inputs: WindowsRuntimeInputs = {
-		...given,
-		mingwSource: try absoluteEnginePath(given.mingwSource),
-		llvmSource: try absoluteEnginePath(given.llvmSource),
-	};
 	if (platform == "windows") {
 		return Result.err("the mingw-w64 build needs sh and make; run the producer on Linux or macOS");
 	}
-	if (!isDigest(inputs.mingwSha256) || !isDigest(inputs.llvmSha256)) {
-		return Result.err("--mingw-sha256 and --llvm-sha256 must be sha256 digests");
-	}
+	const inputs: WindowsRuntimeInputs = {
+		...given,
+		mingwTarball: try existingFile("--mingw-tarball", given.mingwTarball),
+		llvmTarball: try existingFile("--llvm-tarball", given.llvmTarball),
+	};
 	const engine = try absoluteEnginePath(inputs.engine);
 	const output = try absoluteEnginePath(inputs.output);
 	if (isLinkLike(output).ok) {
@@ -708,12 +710,12 @@ export function prepareWindowsRuntime(
 	}
 	const contract = try verifyEngineContract(engine);
 	const major = contract.version.split(".")[0];
-	const source = try llvmSourceVersion(inputs.llvmSource);
-	if (source != contract.version) {
-		return Result.err("source " + inputs.llvmSource + " is LLVM " + source +
+	if (LLVM_PROJECT.version != contract.version) {
+		return Result.err("the pinned " + LLVM_PROJECT.file + " is LLVM " + LLVM_PROJECT.version +
 			", the engine is " + contract.version);
 	}
-	try mingwVersion(inputs.mingwSource);
+	try verifyPinned(LLVM_PROJECT, inputs.llvmTarball);
+	try verifyPinned(MINGW_W64, inputs.mingwTarball);
 	const work = try claimPartial(join(dirname(output), "." + basename(output) + "-work"));
 	const partial = claimPartial(output);
 	if (!partial.ok) {

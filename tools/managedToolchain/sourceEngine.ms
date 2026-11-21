@@ -15,7 +15,6 @@ import {
 } from "./windowsConfig";
 
 const SOURCE_PREFIX = "llvm-project-";
-const SOURCE_SUFFIX = ".src.tar.xz";
 const DARWIN_SANITIZERS = "asan;tsan;ubsan_minimal";
 const INSTRUMENTED_STAGE = "BOOTSTRAP_";
 const ENGINE_STAGE = "BOOTSTRAP_BOOTSTRAP_";
@@ -47,9 +46,47 @@ export struct EngineCommand {
 	args: string[];
 }
 
+export struct PinnedSource {
+	name: string;
+	version: string;
+	file: string;
+	url: string;
+	sha256: string;
+	root: string;
+	licenses: string[];
+}
+
+export const LLVM_PROJECT: PinnedSource = {
+	name: "llvm-project",
+	version: "23.1.4",
+	file: "llvm-project-23.1.4.src.tar.xz",
+	url: "https://github.com/llvm/llvm-project/releases/download/llvmorg-23.1.4/llvm-project-23.1.4.src.tar.xz",
+	sha256: "819ecf7351f1a66f76b2d701d8942faaf5faeb324cb90c9d5b090de142434bb2",
+	root: "llvm-project-23.1.4.src",
+	licenses: ["LICENSE.TXT"],
+};
+
+export const MINGW_W64: PinnedSource = {
+	name: "mingw-w64",
+	version: "v13.0.0",
+	file: "mingw-w64-v13.0.0.tar.bz2",
+	url: "https://downloads.sourceforge.net/project/mingw-w64/mingw-w64/mingw-w64-release/mingw-w64-v13.0.0.tar.bz2",
+	sha256: "5afe822af5c4edbf67daaf45eec61d538f49eef6b19524de64897c6b95828caf",
+	root: "mingw-w64-v13.0.0",
+	licenses: ["COPYING"],
+};
+
+export function verifyPinned(pinned: PinnedSource, file: string): Result<void, string> {
+	const actual = try sha256File(file);
+	if (actual != pinned.sha256) {
+		return Result.err(file + ": sha256 " + actual + ", expected " + pinned.sha256 + ", the pinned " +
+			pinned.file);
+	}
+	return Result.ok(null);
+}
+
 export struct SourceEngineRequest {
 	tarball: string;
-	sha256: string;
 	cache: string;
 	cmake: string;
 	ninja: string;
@@ -404,34 +441,6 @@ export function digitsOnly(text: string): boolean {
 	for (let i: int32 = 0; i < text.length; i += 1) {
 		const code = text.charCodeAt(i);
 		if (code < 48 || code > 57) { return false; }
-	}
-	return true;
-}
-
-export function llvmSourceVersion(tarball: string): Result<string, string> {
-	const name = basename(tarball);
-	const refused: Result<string, string> = Result.err(tarball +
-		": not an llvm-project-X.Y.Z.src.tar.xz source tarball");
-	if (!name.startsWith(SOURCE_PREFIX) || !name.endsWith(SOURCE_SUFFIX)) {
-		return refused;
-	}
-	const version = name.slice(SOURCE_PREFIX.length,
-		name.length - SOURCE_SUFFIX.length);
-	const parts = version.split(".");
-	if (parts.length != 3) { return refused; }
-	for (const part of parts) {
-		if (!digitsOnly(part)) { return refused; }
-	}
-	return Result.ok(version);
-}
-
-export function isSha256Hex(text: string): boolean {
-	if (text.length != 64) { return false; }
-	for (let i: int32 = 0; i < text.length; i += 1) {
-		const code = text.charCodeAt(i);
-		const digit = code >= 48 && code <= 57;
-		const lower = code >= 97 && code <= 102;
-		if (!digit && !lower) { return false; }
 	}
 	return true;
 }
@@ -795,15 +804,7 @@ export function prepareSourceEngine(
 	const ninja = try existingFile("--ninja", request.ninja);
 	const work = try absoluteEnginePath(request.work);
 	const output = try absoluteEnginePath(request.output);
-	const version = try llvmSourceVersion(tarball);
-	if (!isSha256Hex(request.sha256)) {
-		return Result.err("--source-sha256 must be 64 lowercase hex digits");
-	}
-	const actual = try sha256File(tarball);
-	if (actual != request.sha256) {
-		return Result.err(tarball + ": sha256 " + actual +
-			", expected " + request.sha256);
-	}
+	const version = LLVM_PROJECT.version;
 	try refuseExisting(output);
 	const windows = platform == "windows";
 	if (!windows && request.bundle != "") {
@@ -814,6 +815,7 @@ export function prepareSourceEngine(
 	const install = try buildCommand(ninja, build, request.jobs, nice);
 	const stages = windows ?
 		try windowsStagesOf(arch, cmake, ninja, work, request.bundle, request.jobs) : null;
+	try verifyPinned(LLVM_PROJECT, tarball);
 	const source = try extractLlvmSource(tarball, version, work);
 	env.set("PATH", pathWithToolDir(ninja, env.get("PATH") ?? "", platform));
 	if (stages != null) {
@@ -828,7 +830,7 @@ export function prepareSourceEngine(
 		cacheSha256: try sha256File(cache),
 		llvmVersion: version,
 		sourceEdits: try sourceEditRecords(source, LLVM_SOURCE_EDITS),
-		sourceSha256: request.sha256,
+		sourceSha256: LLVM_PROJECT.sha256,
 		sourceTarball: basename(tarball),
 	};
 	try writeEngineText(join(output, "PROVENANCE.json"),

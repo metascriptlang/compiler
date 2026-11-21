@@ -1,18 +1,17 @@
 import { argv, exit } from "std/process";
 import { prepareWindowsRuntime } from "./windowsRuntime";
 import { parseWindowsTarget } from "./windowsConfig";
+import { LLVM_PROJECT, MINGW_W64 } from "./sourceEngine";
 
-const USAGE = "prepareWindowsRuntime --engine ENGINE_DIR --mingw-source DIR " +
-	"--mingw-sha256 HEX --llvm-source DIR --llvm-sha256 HEX --cmake CMAKE " +
+const USAGE = "prepareWindowsRuntime --engine ENGINE_DIR --mingw-tarball " + MINGW_W64.file +
+	" --llvm-tarball " + LLVM_PROJECT.file + " --cmake CMAKE " +
 	"--ninja NINJA --fixtures DIR --output NEW_DIR [--jobs N] [--target T]";
 const KEYS = [
-	"--engine", "--mingw-source", "--mingw-sha256", "--llvm-source",
-	"--llvm-sha256", "--cmake", "--ninja", "--fixtures", "--output", "--jobs",
+	"--engine", "--mingw-tarball", "--llvm-tarball", "--cmake", "--ninja", "--fixtures", "--output", "--jobs",
 	"--target",
 ];
 const REQUIRED = [
-	"--engine", "--mingw-source", "--mingw-sha256", "--llvm-source",
-	"--llvm-sha256", "--cmake", "--ninja", "--fixtures", "--output",
+	"--engine", "--mingw-tarball", "--llvm-tarball", "--cmake", "--ninja", "--fixtures", "--output",
 ];
 
 function parseOptions(args: string[]): Result<Map<string, string>, string> {
@@ -65,9 +64,8 @@ function run(options: Map<string, string>): Result<void, string> {
 	const value = (key: string): string => options.get(key) ?? "";
 	const receipt = try prepareWindowsRuntime({
 		target,
-		engine: value("--engine"), mingwSource: value("--mingw-source"),
-		mingwSha256: value("--mingw-sha256"), llvmSource: value("--llvm-source"),
-		llvmSha256: value("--llvm-sha256"), cmake: value("--cmake"),
+		engine: value("--engine"), mingwTarball: value("--mingw-tarball"),
+		llvmTarball: value("--llvm-tarball"), cmake: value("--cmake"),
 		ninja: value("--ninja"), output: value("--output"),
 		jobs: try jobs(options.get("--jobs") ?? "8"),
 	}, value("--fixtures"));

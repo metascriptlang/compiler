@@ -3,8 +3,8 @@ import { ensureDir, exists, join, removeAll, writeFile } from "std/fs";
 import { randomUUIDSync } from "std/crypto";
 import { sha256File } from "./fileDigest";
 import {
-	LLVM_SOURCE_EDITS, SourceEdit, SourceEngineRequest, SourceTools, WindowsStages,
-	applySourceEdits, buildCommand, configureCommand, isSha256Hex, llvmSourceVersion, onlySymlinkFailures,
+	LLVM_PROJECT, LLVM_SOURCE_EDITS, SourceEdit, SourceEngineRequest, SourceTools, WindowsStages,
+	applySourceEdits, buildCommand, configureCommand, onlySymlinkFailures,
 	mergeProfilesCommand, pathWithToolDir, tarExtractArgs, prepareSourceEngine, sourceEditRecords,
 	windowsStageConfig, windowsStageConfigs, windowsStagePlan, windowsStagesOf,
 } from "./sourceEngine";
@@ -29,21 +29,6 @@ function expectRefusal<T>(
 	if (!result.error.contains(needle)) {
 		throw new Error(what + ": " + result.error + " lacks " + needle);
 	}
-}
-
-function versionCases(): void {
-	const version = llvmSourceVersion("/w/llvm-project-23.1.4.src.tar.xz");
-	expect(version.ok && version.value == "23.1.4", "official tarball name");
-	for (const name of [
-		"/w/llvm-23.1.4.tar.xz", "/w/llvm-project-23.1.src.tar.xz",
-		"/w/llvm-project-23.1.x.src.tar.xz", "/w/llvm-project-.src.tar.xz",
-	]) {
-		expectRefusal(llvmSourceVersion(name), "not an llvm-project", name);
-	}
-	expect(isSha256Hex("0123456789abcdef".repeat(4)), "lowercase digest");
-	expect(!isSha256Hex("0123456789ABCDEF".repeat(4)), "uppercase digest");
-	expect(!isSha256Hex("0123456789abcdef".repeat(3)), "short digest");
-	expect(!isSha256Hex("0123456789abcdeg".repeat(4)), "non-hex digest");
 }
 
 function commandCases(): void {
@@ -138,20 +123,17 @@ function refusalCases(dir: string): void {
 	const work = join(dir, "work");
 	const output = join(dir, "engine");
 	const request: SourceEngineRequest = {
-		tarball, sha256: "0".repeat(64), cache, cmake: cache, ninja: cache,
+		tarball, cache, cmake: cache, ninja: cache,
 		work, output, jobs: 4, tools: TOOLS, bundle: "",
 	};
 	const mismatch = prepareSourceEngine(request);
-	expectRefusal(mismatch,
-		"expected " + "0".repeat(64), "a digest mismatch");
+	expectRefusal(mismatch, tarball + ": sha256 " + digest.value + ", expected " + LLVM_PROJECT.sha256,
+		"a tarball whose digest differs from the pinned llvm-project, named with both digests");
 	expect(!exists(join(work, "src")),
 		"a digest mismatch is refused before extraction");
-	const malformed = prepareSourceEngine({ ...request, sha256: "ABC" });
-	expectRefusal(malformed,
-		"64 lowercase hex digits", "a malformed digest");
 	const made = ensureDir(output);
 	if (!made.ok) { throw new Error(made.error.message); }
-	const existing = prepareSourceEngine({ ...request, sha256: digest.value });
+	const existing = prepareSourceEngine(request);
 	expectRefusal(existing,
 		"exists; --output names a new directory", "an existing output");
 	expect(!exists(join(work, "src")),
@@ -267,10 +249,8 @@ function windowsConfigCases(dir: string): void {
 		"a bundle with its tools and Windows configs carries its LLVM major");
 	if (platform != "windows") {
 		const tarball = written(join(dir, "llvm-project-1.2.3.src.tar.xz"), "not a tarball");
-		const digest = sha256File(tarball);
-		if (!digest.ok) { throw new Error(digest.error); }
 		expectRefusal(prepareSourceEngine({
-			tarball, sha256: digest.value, cache: tarball, cmake: tarball, ninja: tarball,
+			tarball, cache: tarball, cmake: tarball, ninja: tarball,
 			work: join(dir, "bundleWork"), output: join(dir, "bundleEngine"), jobs: 4, tools: TOOLS,
 			bundle,
 		}), "--bundle builds the first stage on Windows only", "a bundle on a host that bootstraps");
@@ -369,7 +349,6 @@ function editCases(dir: string): void {
 }
 
 function run(): void {
-	versionCases();
 	commandCases();
 	windowsPlanCases();
 	const dir = scratch();

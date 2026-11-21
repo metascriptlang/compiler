@@ -13,8 +13,8 @@ import { copyBundleTree } from "./bundleAssembly";
 import { installCxxSiteConfig, installSharedCxxHeaders } from "./cxxHeaders";
 import { captureToolUtf8 } from "./processCapture";
 import {
-	EngineCommand, existingFile, extractLlvmSource, extractTarball, hostTool, isSha256Hex,
-	llvmSourceVersion, pathWithToolDir, refuseExisting, runCommand,
+	EngineCommand, LLVM_PROJECT, PinnedSource, existingFile, extractLlvmSource, extractTarball, hostTool,
+	pathWithToolDir, refuseExisting, runCommand, verifyPinned,
 } from "./sourceEngine";
 import {
 	absoluteEnginePath, copyEngineFile, engineIo, listEngineFiles, verifyEngineContract,
@@ -37,16 +37,6 @@ import {
 } from "./darwinRuntime";
 
 export const TARGET_RECEIPT_KIND = "local-source-target-runtime";
-
-export struct PinnedSource {
-	name: string;
-	version: string;
-	file: string;
-	url: string;
-	sha256: string;
-	root: string;
-	licenses: string[];
-}
 
 export enum RuntimeFamily {
 	Wasm,
@@ -71,7 +61,6 @@ export struct TargetRuntimeRequest {
 	engine: string;
 	target: string;
 	llvmTarball: string;
-	llvmSha256: string;
 	sources: string;
 	cmake: string;
 	ninja: string;
@@ -383,10 +372,7 @@ function ninjaInstall(ninja: string, build: string, jobs: int32): EngineCommand 
 
 function extractPinned(pinned: PinnedSource, sources: string, work: string): Result<string, string> {
 	const tarball = try existingFile("the " + pinned.name + " source", join(sources, pinned.file));
-	const actual = try sha256File(tarball);
-	if (actual != pinned.sha256) {
-		return Result.err(tarball + ": sha256 " + actual + ", expected " + pinned.sha256);
-	}
+	try verifyPinned(pinned, tarball);
 	const extracted = join(work, "src");
 	try extractTarball(tarball, extracted);
 	const root = join(extracted, pinned.root);
@@ -1096,8 +1082,8 @@ function stageTarget(
 			" built from the named upstream sources by the engine's own clang; no Zig. " +
 			"Not an upstream-published build.",
 		sources: [
-			{ name: "llvm-project", version, file: llvmTarball.slice(dirname(llvmTarball).length + 1),
-				url: "", sha256: request.llvmSha256 },
+			{ name: LLVM_PROJECT.name, version, file: LLVM_PROJECT.file, url: LLVM_PROJECT.url,
+				sha256: LLVM_PROJECT.sha256 },
 		],
 		commands: [],
 		notices: [],
@@ -1167,10 +1153,7 @@ export function prepareTargetRuntime(request: TargetRuntimeRequest): Result<stri
 	try existingFile("--ninja", request.ninja);
 	const work = try absoluteEnginePath(request.work);
 	const output = try absoluteEnginePath(request.output);
-	const version = try llvmSourceVersion(llvmTarball);
-	if (!isSha256Hex(request.llvmSha256)) {
-		return Result.err("--llvm-sha256 must be 64 lowercase hex digits");
-	}
+	const version = LLVM_PROJECT.version;
 	if (request.jobs < 1) { return Result.err("--jobs must be at least 1"); }
 	const contract = try verifyEngineContract(engine);
 	if (contract.version != version) {
@@ -1180,10 +1163,7 @@ export function prepareTargetRuntime(request: TargetRuntimeRequest): Result<stri
 	const inside = containsExistingRoot(engine, dirname(output));
 	if (!inside.ok) { return Result.err(inside.error.message); }
 	if (inside.value) { return Result.err("output must not be inside " + engine); }
-	const actual = try sha256File(llvmTarball);
-	if (actual != request.llvmSha256) {
-		return Result.err(llvmTarball + ": sha256 " + actual + ", expected " + request.llvmSha256);
-	}
+	try verifyPinned(LLVM_PROJECT, llvmTarball);
 	env.set("PATH", pathWithToolDir(request.ninja, env.get("PATH") ?? "", platform));
 	for (const stale of [
 		"builtins", "builtins-install", "libc", "linux", "musl", "cxx", "cxx-install", "sanitizers",

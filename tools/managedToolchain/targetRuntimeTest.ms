@@ -8,7 +8,9 @@ import {
 	shellWord, targetConfigs, targetRecipe, wasmBuiltinsCommand, wasiLibcCommand,
 } from "./targetRuntime";
 import { DARWIN_SLICES, declaresSdkVersion, universalArchive } from "./darwinRuntime";
-import { EngineCommand } from "./sourceEngine";
+import { EngineCommand, LLVM_PROJECT } from "./sourceEngine";
+import { writeEngineContract } from "./engineFiles";
+import { sha256File } from "./fileDigest";
 
 let cases: int32 = 0;
 
@@ -201,16 +203,23 @@ function refusalCases(dir: string): void {
 	const file = join(dir, "llvm-project-1.2.3.src.tar.xz");
 	if (!writeFile(file, "not a tarball").ok) { throw new Error("write"); }
 	const request: TargetRuntimeRequest = {
-		engine: dir, target: "wasm32-wasi", llvmTarball: file, llvmSha256: "0".repeat(64),
+		engine: dir, target: "wasm32-wasi", llvmTarball: file,
 		sources: dir, cmake: file, ninja: file, work: join(dir, "work"),
 		output: join(dir, "overlay"), jobs: 4,
 	};
 	expectRefusal(prepareTargetRuntime({ ...request, target: "riscv64-linux-gnu" }),
 		"no source runtime for riscv64-linux-gnu", "an unknown target");
-	expectRefusal(prepareTargetRuntime({ ...request, llvmSha256: "ABC" }),
-		"64 lowercase hex digits", "a malformed digest");
 	expectRefusal(prepareTargetRuntime({ ...request, jobs: 0 }), "--jobs", "no jobs");
 	expectRefusal(prepareTargetRuntime(request), "HOST", "an engine without its contract");
+	const engine = join(dir, "engine");
+	if (!ensureDir(engine).ok) { throw new Error("cannot make " + engine); }
+	const sealed = writeEngineContract(engine, "x86_64-linux", LLVM_PROJECT.version);
+	if (!sealed.ok) { throw new Error(sealed.error); }
+	const digest = sha256File(file);
+	if (!digest.ok) { throw new Error(digest.error); }
+	expectRefusal(prepareTargetRuntime({ ...request, engine }),
+		file + ": sha256 " + digest.value + ", expected " + LLVM_PROJECT.sha256,
+		"a tarball whose digest differs from the pinned llvm-project, named with both digests");
 	expect(!exists(join(dir, "work")) && !exists(join(dir, "overlay")),
 		"a refused request extracts and publishes nothing");
 }
