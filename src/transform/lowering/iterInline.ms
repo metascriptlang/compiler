@@ -1657,6 +1657,7 @@ function retargetConsumer(node: Node, plan: JumpPlan, inLoop: boolean, inSwitch:
 export class CallInlining {
 	reloadable: string[];
 	leaves: HashMap<string, Node> = new HashMap<string, Node>();
+	keepsCarriedBodies: boolean = false;   // a Raiser chunk carries instance, minted and generated bodies into other modules' chunks
 	constructor(reloadable: string[]) {
 		this.reloadable = reloadable;
 	}
@@ -1669,10 +1670,11 @@ interface LeafState {
 	own: HashMap<Symbol, Node>;
 	checked: HashSet<Symbol>;
 	leafDecls: HashMap<Symbol, Node>;
+	carried: boolean;
 }
 
 export function lowerCallInline(program: Node, inlining: CallInlining): Node {
-	const st: LeafState = { inlining, own: new HashMap<Symbol, Node>(), checked: new HashSet<Symbol>(), leafDecls: new HashMap<Symbol, Node>() };
+	const st: LeafState = { inlining, own: new HashMap<Symbol, Node>(), checked: new HashSet<Symbol>(), leafDecls: new HashMap<Symbol, Node>(), carried: false };
 	collectRoutines(program, st.own);
 	for (const sym of st.own.keys()) ownLeaf(sym, st);
 	const result = inlineLeafCalls(program, st);
@@ -1744,13 +1746,20 @@ function collectRoutines(node: Node, out: HashMap<Symbol, Node>): void {
 	forEachChild(node, (child: Node): void => { collectRoutines(child, out); });
 }
 
+function isCarriedBody(sym: Symbol | null): boolean {
+	return sym != null && (sym.instantiatedFrom != null || hasFlag(sym, SymbolFlag.Anon) || hasFlag(sym, SymbolFlag.GeneratedOp));
+}
+
 function ownLeaf(sym: Symbol, st: LeafState): Node | null {
 	if (st.leafDecls.has(sym)) return st.leafDecls.get(sym);
 	if (st.checked.has(sym)) return null;
 	st.checked.add(sym);
 	const decl = st.own.get(sym)!;
 	const fd = decl.data as FunctionDeclData;
+	const outer = st.carried;
+	st.carried = st.inlining.keepsCarriedBodies && isCarriedBody(sym);
 	fd.fnBody = inlineLeafCalls(fd.fnBody, st);
+	st.carried = outer;
 	if (leafValue(decl) == null) return null;
 	st.leafDecls.set(sym, decl);
 	return decl;
@@ -1766,7 +1775,10 @@ function foreignLeaf(sym: Symbol, st: LeafState): Node | null {
 function inlineLeafCalls(node: Node, st: LeafState): Node {
 	if (node == null) return node;
 	if (node.kind == NodeKind.FunctionDecl && node.resolvedSym != null && st.checked.has(node.resolvedSym)) return node;
+	const outer = st.carried;
+	if (st.inlining.keepsCarriedBodies && (node.kind == NodeKind.FunctionDecl || node.kind == NodeKind.ClassDecl) && isCarriedBody(node.resolvedSym)) st.carried = true;
 	mapChildren(node, (child: Node): Node => inlineLeafCalls(child, st));
+	st.carried = outer;
 	if (node.kind != NodeKind.CallExpr) return node;
 	const inlined = inlinedCall(node, st);
 	return inlined != null ? inlined : node;
@@ -1775,6 +1787,7 @@ function inlineLeafCalls(node: Node, st: LeafState): Node {
 function inlinedCall(call: Node, st: LeafState): Node | null {
 	const target = callTarget(call);
 	if (target == null || target.sym.symbolKind != SymbolKind.Function) return null;
+	if (st.carried && st.inlining.reloadable.includes(target.sym.modulePath)) return null;
 	const decl = st.own.has(target.sym) ? ownLeaf(target.sym, st) : foreignLeaf(target.sym, st);
 	if (decl == null) return null;
 	const fd = decl.data as FunctionDeclData;
