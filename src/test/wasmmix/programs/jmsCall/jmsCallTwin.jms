@@ -1,0 +1,1 @@
+export extern function jmsAnswer(): int32 from "(40 + 2)";

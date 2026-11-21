@@ -1,0 +1,6 @@
+export extern function jmsHypot(a: float64, b: float64): float64 from "Math.hypot(#, #)";
+export extern function jmsShout(s: string): string from "(#).toUpperCase()";
+export extern function jmsFind(s: string, part: string): string | null
+	from "((#).match(#)?.[0] ?? null)";
+export extern function jmsFail(label: string): int32
+	from "(() => { throw new RangeError('bad ' + #); })()";
