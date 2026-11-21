@@ -1,6 +1,6 @@
 1	_msThreadExitRun
 10	_msHeapReceive
-2	_msHeapFree
+2	_msHeapFreeRemote
 2	_msHeapReturn
 3	_main
 6	_msHeapSendFree

@@ -1,5 +1,5 @@
 10	msHeapReceive
-2	msHeapFree
+2	msHeapFreeRemote
 2	msHeapReturn
 6	msHeapSendFree
 8	msHeapPostBatches

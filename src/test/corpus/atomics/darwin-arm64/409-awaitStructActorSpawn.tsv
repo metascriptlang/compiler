@@ -23,7 +23,6 @@
 2	_Svc_dispatch__SsrcZtestZcorpusZprogramsZ409U2DawaitU53tructU41ctorU53pawnOms_u0
 2	_msActorJobAbandon
 2	_msActorJobTick
-2	_msDrainUntilIdle
 2	_msFutureSettleOnActor
 2	_msHeapFreeRemote
 2	_msHeapReturn
@@ -36,6 +35,7 @@
 3	_msChannelPostOne
 3	_msCompletionQueuePushOwned
 3	_msCompletionQueuePushReleaseBatch
+3	_msDrainUntilIdle
 3	_msGetDispatcher
 3	_msPoolWakeWorker
 30	_msActorShutdownAtExit
@@ -54,6 +54,7 @@
 51	_msCDDispatch
 6	_msChannelDrain
 6	_msHeapSendFree
+6	_msNothingCanSettle
 7	_msPoolSubmit
 7	_msRunUntilNothingCanSettle
 8	_msActorCreate

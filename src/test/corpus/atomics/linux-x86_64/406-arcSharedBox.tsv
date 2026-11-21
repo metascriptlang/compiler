@@ -22,6 +22,7 @@
 2	msCompletionQueuePushReleaseBatch
 2	msHeapFreeRemote
 2	msHeapReturn
+2	msMainLoopIdle
 2	msPoolRunEdgeQueued
 2	msSpawnWorkerSettle
 2	msTimerDelayFrom
