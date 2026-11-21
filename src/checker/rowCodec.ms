@@ -743,7 +743,7 @@ function buildNodeData(kind: NodeKind, rd: PackReader, nodes: Node[], types: Typ
 	if (kind == NodeKind.ObjectLiteral) return { properties: rd.nodeList(nodes), keys: rd.strList(), keyLocations: rd.locList() } as NodeData;
 	if (kind == NodeKind.ArrayLiteral) return { elements: rd.nodeList(nodes) } as NodeData;
 	if (kind == NodeKind.ArrowFunction) return { arrowParams: rd.strList(), arrowParamTypes: rd.strList(), arrowBody: rd.nodeRef(nodes) as Node, arrowFlags: rd.text(), arrowReturnType: rd.text(), arrowDefaults: rd.nodeList(nodes) } as NodeData;
-	if (kind == NodeKind.FunctionExpr) return { funcExprParams: rd.strList(), funcExprParamTypes: rd.strList(), funcExprBody: rd.nodeRef(nodes) as Node, funcExprFlags: rd.text(), funcExprReturnType: rd.text() } as NodeData;
+	if (kind == NodeKind.FunctionExpr) return { funcExprParams: rd.strList(), funcExprParamTypes: rd.strList(), funcExprBody: rd.nodeRef(nodes) as Node, funcExprFlags: rd.text(), funcExprReturnType: rd.text(), funcExprDefaults: rd.nodeList(nodes) } as NodeData;
 	if (kind == NodeKind.TypeAssertion) return { asExpr: rd.nodeRef(nodes) as Node, asType: rd.text() } as NodeData;
 	if (kind == NodeKind.ConditionalExpr) return { ternaryCondition: rd.nodeRef(nodes) as Node, ternaryConsequent: rd.nodeRef(nodes) as Node, ternaryAlternate: rd.nodeRef(nodes) as Node } as NodeData;
 	if (kind == NodeKind.SpreadExpr) return { spreadArg: rd.nodeRef(nodes) as Node } as NodeData;

@@ -197,7 +197,7 @@ function rewriteNestedFunctionDecl(ctx: CheckerContext, node: Node): void {
 			break;
 		}
 	}
-	const fnExpr = createNodeAt(NodeKind.FunctionExpr, { funcExprParams: d.params, funcExprParamTypes: d.fnParamTypes, funcExprBody: d.fnBody, funcExprFlags: d.fnFlags, funcExprReturnType: d.fnReturnType }, node.location);
+	const fnExpr = createNodeAt(NodeKind.FunctionExpr, { funcExprParams: d.params, funcExprParamTypes: d.fnParamTypes, funcExprBody: d.fnBody, funcExprFlags: d.fnFlags, funcExprReturnType: d.fnReturnType, funcExprDefaults: d.fnDefaults }, node.location);
 	// Synthesize the fn-type annotation so checkVariableDecl's self-ref
 	// pre-registration fires (it requires a declared type) — recursion parity.
 	let fnAnnot = "";

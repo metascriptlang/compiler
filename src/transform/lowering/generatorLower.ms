@@ -1336,6 +1336,7 @@ function makeResultFn(body: Node, fnType: Type | null, loc: SourceLocation): Nod
 		funcExprBody: body,
 		funcExprFlags: "",
 		funcExprReturnType: "",
+		funcExprDefaults: [] as Node[],
 	}, syntheticToken(loc));
 	if (fnType != null) fn.nodeType = fnType;
 	fn.paramSyms = [];

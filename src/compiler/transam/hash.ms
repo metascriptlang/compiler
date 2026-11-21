@@ -248,7 +248,7 @@ function hashInto(h: TaText, node: Node | null, bodies: boolean): TaText {
 		NodeKind.FunctionExpr => {
 			const d = node.data as FunctionExprData;
 			h = hStrings(h, d.funcExprParams); h = hStrings(h, d.funcExprParamTypes);
-			h = hN(h, d.funcExprBody); h = hS(h, d.funcExprFlags); h = hS(h, d.funcExprReturnType);
+			h = hN(h, d.funcExprBody); h = hS(h, d.funcExprFlags); h = hS(h, d.funcExprReturnType); h = hNodes(h, d.funcExprDefaults);
 		},
 		NodeKind.TypeAssertion => {
 			const d = node.data as TypeAssertionData;

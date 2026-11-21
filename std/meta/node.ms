@@ -619,7 +619,7 @@ export type NodeData =
 	| { properties: Owned<Node>[], keys: string[], keyLocations: SourceLocation[] } // ObjectLiteral
 	| { elements: Owned<Node>[] }                                         // ArrayLiteral
 	| { arrowParams: string[], arrowParamTypes: string[], arrowBody: Owned<Node>, arrowFlags: string, arrowReturnType: string, arrowDefaults: Owned<Node>[] } // ArrowFunction
-	| { funcExprParams: string[], funcExprParamTypes: string[], funcExprBody: Owned<Node>, funcExprFlags: string, funcExprReturnType: string } // FunctionExpr
+	| { funcExprParams: string[], funcExprParamTypes: string[], funcExprBody: Owned<Node>, funcExprFlags: string, funcExprReturnType: string, funcExprDefaults: Owned<Node>[] } // FunctionExpr
 	| { asExpr: Owned<Node>, asType: string }                              // TypeAssertion
 	| { ternaryCondition: Owned<Node>, ternaryConsequent: Owned<Node>, ternaryAlternate: Owned<Node> } // ConditionalExpr
 	| { spreadArg: Owned<Node> }                                          // SpreadExpr
@@ -860,7 +860,7 @@ export type ArrayAccessData = { array: Owned<Node>, index: Owned<Node> };
 export type ObjectLiteralData = { properties: Owned<Node>[], keys: string[], keyLocations: SourceLocation[] };
 export type ArrayLiteralData = { elements: Owned<Node>[] };
 export type ArrowFunctionData = { arrowParams: string[], arrowParamTypes: string[], arrowBody: Owned<Node>, arrowFlags: string, arrowReturnType: string, arrowDefaults: Owned<Node>[] };
-export type FunctionExprData = { funcExprParams: string[], funcExprParamTypes: string[], funcExprBody: Owned<Node>, funcExprFlags: string, funcExprReturnType: string };
+export type FunctionExprData = { funcExprParams: string[], funcExprParamTypes: string[], funcExprBody: Owned<Node>, funcExprFlags: string, funcExprReturnType: string, funcExprDefaults: Owned<Node>[] };
 export type TypeAssertionData = { asExpr: Owned<Node>, asType: string };
 export type ConditionalExprData = { ternaryCondition: Owned<Node>, ternaryConsequent: Owned<Node>, ternaryAlternate: Owned<Node> };
 export type SpreadExprData = { spreadArg: Owned<Node> };

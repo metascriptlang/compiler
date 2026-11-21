@@ -129,6 +129,7 @@ export function astShape(node: Node | null): string {
 			for (let i = 0; i < d.funcExprParams.length; i = i + 1) {
 				if (i > 0) ps = ps + ",";
 				ps = ps + d.funcExprParams[i] + ":" + d.funcExprParamTypes[i];
+				if (i < d.funcExprDefaults.length && d.funcExprDefaults[i] !== null) ps = ps + "=" + astShape(d.funcExprDefaults[i]);
 			}
 			return k + "[" + d.funcExprFlags + "](" + ps + "):" + d.funcExprReturnType + "(" + astShape(d.funcExprBody) + ")";
 		},

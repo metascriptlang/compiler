@@ -100,6 +100,7 @@ function makeValueDropFn(t: Type, ctx: TransformContext, loc: SourceLocation): N
 		funcExprBody: makeBlock(makeValueDropStmts(t, futSym, ctx, loc), loc),
 		funcExprFlags: "",
 		funcExprReturnType: "void",
+		funcExprDefaults: [] as Node[],
 	}, syntheticToken(loc));
 	fnExpr.nodeType = createClosureType([voidPtrType], ["fut"], voidType());
 	fnExpr.paramSyms = [futSym];
@@ -667,6 +668,7 @@ function rewriteAwaitAsyncBody(body: Node, fnReturnInner: Type | null, ctx: Tran
 		funcExprBody: stepperBody,
 		funcExprFlags: "",
 		funcExprReturnType: "void*",  // returns msFuture* (next future) or NULL (done)
+		funcExprDefaults: [] as Node[],
 	}, syntheticToken(loc));
 	stepperFnExpr.nodeType = closureType;
 	stepperFnExpr.paramSyms = [];

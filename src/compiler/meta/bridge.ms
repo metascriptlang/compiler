@@ -1014,6 +1014,7 @@ export function nodeToValue(nodeIn: Node, objHeap: RaiserObjectHeap, arrHeap: Ra
 			setNode(objHeap, arrHeap, handle, "funcExprBody", d.funcExprBody);
 			setStr(objHeap, arrHeap, handle, "funcExprFlags", d.funcExprFlags);
 			setStr(objHeap, arrHeap, handle, "funcExprReturnType", d.funcExprReturnType);
+			setDefaults(objHeap, arrHeap, handle, "funcExprDefaults", d.funcExprDefaults, includeTypeAst);
 		},
 
 		// === Other expressions ===
@@ -2072,9 +2073,11 @@ function readNodeFromObject(h: int64, kind: NodeKind, objHeap: RaiserObjectHeap,
 			const funcExprBody = readNode(objHeap, arrHeap, h, "funcExprBody", loc);
 			const funcExprFlags = readStr(objHeap, arrHeap, h, "funcExprFlags");
 			const funcExprReturnType = readStr(objHeap, arrHeap, h, "funcExprReturnType");
+			const funcExprDefaults = readDefaults(objHeap, arrHeap, h, "funcExprDefaults", loc);
+			while (funcExprDefaults.length < funcExprParams.length) funcExprDefaults.push(null as unknown as Node);
 			rebindRedeclaredLocals(wireParamSyms(objHeap, arrHeap, h), funcExprBody);
 			return createNodeAt(NodeKind.FunctionExpr, {
-				funcExprParams, funcExprParamTypes, funcExprBody, funcExprFlags, funcExprReturnType,
+				funcExprParams, funcExprParamTypes, funcExprBody, funcExprFlags, funcExprReturnType, funcExprDefaults,
 			}, loc);
 		},
 

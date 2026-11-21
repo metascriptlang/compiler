@@ -855,15 +855,14 @@ export function functionExprPieces(node: Node, options: FormatOptions): Function
 	const isAsync = flagHas(d.funcExprFlags, "async") || flagHas(d.funcExprFlags, "async_generator");
 	const isGen = flagHas(d.funcExprFlags, "generator") || flagHas(d.funcExprFlags, "async_generator");
 	const head: Doc[] = [docText((isAsync ? "async " : "") + "function" + (isGen ? "*" : "") + " ")];
-	const noDefaults: Node[] = [];
-	const params = buildParamList(modeNames(d.funcExprParams, d.funcExprFlags), d.funcExprParamTypes, noDefaults, options, node.paramLocations, node.typeExprs, parameterPatterns(d.funcExprBody, d.funcExprParams));
+	const params = buildParamList(modeNames(d.funcExprParams, d.funcExprFlags), d.funcExprParamTypes, d.funcExprDefaults, options, node.paramLocations, node.typeExprs, parameterPatterns(d.funcExprBody, d.funcExprParams));
 	const returnType: Doc[] = [];
 	if (d.funcExprReturnType != "") {
 		returnType.push(docText(": "));
 		returnType.push(printTypeAnnotation(node.typeExpr, d.funcExprReturnType, options));
 	}
 	const groupParams = groupsParameters(flagGet(d.funcExprFlags, "gen"), params.length, node.typeExpr, d.funcExprReturnType, returnType, options);
-	const signature = paramListInParens(params, options, hugsObjectParam(d.funcExprParams, d.funcExprParamTypes, noDefaults, node.typeExprs, options), groupParams);
+	const signature = paramListInParens(params, options, hugsObjectParam(d.funcExprParams, d.funcExprParamTypes, d.funcExprDefaults, node.typeExprs, options), groupParams);
 	for (const part of returnType) signature.push(part);
 	head.push(docGroup(signature));
 	head.push(docText(" "));

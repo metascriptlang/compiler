@@ -6,7 +6,7 @@ import { ParserState, createState, current, advance, peek, isAtEnd, finishNode, 
 import { lex } from "../../lexer/lexer";
 import { captureGenericTypeArgs } from "../generics";
 import { captureType, captureTypeText, isGenericCallAhead } from "../typeAnnotation";
-import { parseParamList, extractParamNames, extractParamTypes, captureOptionalType, getLastTypeExpr, getLastParamTypeExprs, getLastParamLocations, getLastParamPatterns, prependParamPatterns, isIdentLike, continuesIdentifierOrSign, liftParamModifiers } from "../util";
+import { parseParamList, extractParamNames, extractParamTypes, captureOptionalType, getLastTypeExpr, getLastParamTypeExprs, getLastParamLocations, getLastParamPatterns, getLastParsedDefaults, prependParamPatterns, isIdentLike, continuesIdentifierOrSign, liftParamModifiers } from "../util";
 import { getPrecedence, isBinaryOperator, isRightAssociative } from "./precedence";
 import { parseMatchExpr } from "./match";
 import { ArrowShape, arrowShape, parseArrowFunction, tryParseArrowFunction, parseBareIdentArrow } from "./arrow";
@@ -272,11 +272,14 @@ function parseFuncExprBody(state: ParserState, token: Token, feFlags: string): E
 	const funcExprParams = extractParamNames(raw);
 	feFlags = liftParamModifiers(funcExprParams, 0, feFlags);
 	const funcExprParamTypes = extractParamTypes(raw);
+	const rawDefaults = getLastParsedDefaults();
+	const funcExprDefaults: Node[] = [];
+	for (let i = 0; i < funcExprParams.length; i += 1) funcExprDefaults.push(i < rawDefaults.length ? rawDefaults[i] : null as unknown as Node);
 	// Optional return type
 	const funcExprReturnType = captureOptionalType(state);
 	const funcExprRetTypeExpr = getLastTypeExpr();
 	const feBody = prependParamPatterns(try parseBlockStmt(state), fePatterns, feParamLocs);
-	const feNode = createNode(NodeKind.FunctionExpr, { funcExprParams, funcExprParamTypes, funcExprBody: feBody, funcExprFlags: feFlags, funcExprReturnType }, token);
+	const feNode = createNode(NodeKind.FunctionExpr, { funcExprParams, funcExprParamTypes, funcExprBody: feBody, funcExprFlags: feFlags, funcExprReturnType, funcExprDefaults }, token);
 	feNode.typeExpr = funcExprRetTypeExpr;
 	feNode.typeExprs = feParamTypeExprs;
 	feNode.paramLocations = feParamLocs;

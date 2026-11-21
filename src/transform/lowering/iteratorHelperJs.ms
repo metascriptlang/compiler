@@ -43,14 +43,14 @@ function startTrackedBody(body: Node, source: Symbol, ctx: TransformContext, loc
 
 	const stmts = (body.data as BlockStmtData).statements;
 	const genFn = createNode(NodeKind.FunctionExpr, {
-		funcExprParams: [], funcExprParamTypes: [], funcExprBody: makeBlock([markStarted(), ...stmts], loc), funcExprFlags: "generator", funcExprReturnType: "",
+		funcExprParams: [], funcExprParamTypes: [], funcExprBody: makeBlock([markStarted(), ...stmts], loc), funcExprFlags: "generator", funcExprReturnType: "", funcExprDefaults: [] as Node[],
 	}, syntheticToken(loc));
 	genFn.paramSyms = [];
 
 	const closeBeforeStart = makeIf(makeUnary("!", makeIdentResolved(started, loc), loc), makeBlock([markStarted(), closeIterator(source, loc)], loc), null as unknown as Node, loc);
 	const forward = makeCall(makeMember(makeIdentResolved(close, loc), "call", loc), [makeIdentResolved(gen, loc), makeIdentResolved(value, loc)], loc);
 	const returnFn = createNode(NodeKind.FunctionExpr, {
-		funcExprParams: [value.name], funcExprParamTypes: [""], funcExprBody: makeBlock([closeBeforeStart, makeReturn(forward, loc)], loc), funcExprFlags: "", funcExprReturnType: "",
+		funcExprParams: [value.name], funcExprParamTypes: [""], funcExprBody: makeBlock([closeBeforeStart, makeReturn(forward, loc)], loc), funcExprFlags: "", funcExprReturnType: "", funcExprDefaults: [] as Node[],
 	}, syntheticToken(loc));
 	returnFn.paramSyms = [value];
 
