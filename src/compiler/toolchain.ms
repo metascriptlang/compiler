@@ -883,8 +883,7 @@ function selectNativeToolchain(opts: CliOptions, path: string, stampRoot: string
 		const missing = try muslSanitizerGap(opts);
 	}
 	const sanitizing = opts.sanitize != "" || debugUbChecks(opts);
-	const minimal = opts.sanitize == "" && opts.abi != "musl";
-	if (opts.targetOs == "linux" && sanitizing && !minimal) {
+	if (opts.targetOs == "linux" && sanitizing) {
 		const cxxConfig = `runtime/${name.slice(0, name.length - 4)}.cxx.cfg`;
 		if (!exists(join(bundle.root, cxxConfig))) return Result.err(`native toolchain: UBSan or a sanitizer on ${target} links its runtime against the C++ runtime, and ${bundle.root} has no ${cxxConfig}\n  → use a bundle that ships it, or build with --release`);
 	}
@@ -908,6 +907,10 @@ function glibcSanitizerGap(opts: CliOptions, bundle: NativeToolchain, name: stri
 		if (library != "" && !exists(join(bundle.root, `${folder}/${library}`))) {
 			return Result.err(`native toolchain: --sanitize=${sanitizer} on linux needs ${folder}/${library}, and ${bundle.root} does not ship it\n  → use a bundle that ships it, or a compiler that has the runtime: --cc=clang`);
 		}
+	}
+	const standalone = `${folder}/libclang_rt.ubsan_standalone.a`;
+	if (opts.sanitize == "" && debugUbChecks(opts) && !exists(join(bundle.root, standalone))) {
+		return Result.err(`native toolchain: a debug build on linux reports undefined behaviour through ${standalone}, and ${bundle.root} does not ship it\n  → use a bundle that ships it, or build with --release`);
 	}
 	return Result.ok(null);
 }
@@ -961,6 +964,9 @@ function selectionProbe(manifest: boolean): string {
 	if (!writeFile(join(root, "IDENTITY"), `${identity}\n`).ok) return "";
 	if (manifest && !writeFile(join(root, "FILES.sha256"), "not a manifest\n").ok) return "";
 	if (!ensureDir(join(root, "runtime")).ok || !writeFile(join(root, "runtime/x86_64-linux-gnu.2.31.cfg"), "").ok) return "";
+	if (!writeFile(join(root, "runtime/x86_64-linux-gnu.2.31.cxx.cfg"), "").ok) return "";
+	const resources = join(root, "lib/clang/1/lib/x86_64-unknown-linux-gnu");
+	if (!ensureDir(resources).ok || !writeFile(join(resources, "libclang_rt.ubsan_standalone.a"), "").ok) return "";
 	return root;
 }
 
@@ -1206,9 +1212,11 @@ test "a prepared Windows build takes UBSan only where the bundle ships the stand
 	assert removeAll(root).ok;
 }
 
-test "a prepared Linux sanitizer link names its target after the config, and a non-minimal one needs the C++ config" {
+test "a prepared Linux sanitizer link names its target after the config and needs the C++ config, a debug one included" {
 	const root = selectionProbe(true);
 	assert root != "";
+	assert remove(join(root, "runtime/x86_64-linux-gnu.2.31.cxx.cfg")).ok;
+	assert remove(join(root, "lib/clang/1/lib/x86_64-unknown-linux-gnu/libclang_rt.ubsan_standalone.a")).ok;
 	for (const abi of ["gnu", "musl"]) {
 		const stem = abi == "gnu" ? "x86_64-linux-gnu.2.31" : "x86_64-linux-musl";
 		assert writeFile(join(root, `runtime/${stem}.cfg`), "").ok;
@@ -1218,22 +1226,12 @@ test "a prepared Linux sanitizer link names its target after the config, and a n
 		plain.mode = MODE_RELEASE;
 		assert selectNativeToolchain(plain, root, "").ok;
 		assert !plain.ccBinary.contains("--target=");
-		const debug = linuxOptions();
-		debug.abi = abi;
-		if (abi == "musl") {
-			const muslGap = selectNativeToolchain(debug, root, "");
-			assert !muslGap.ok && muslGap.error.contains(`runtime/${stem}.cxx.cfg`);
-			assert writeFile(join(root, `runtime/${stem}.cxx.cfg`), "").ok;
-		}
-		assert selectNativeToolchain(debug, root, "").ok;
-		assert debug.ccBinary.endsWith(triple) && debug.ccBinary.indexOf(".cfg") < debug.ccBinary.indexOf(triple);
-		const explicit = linuxOptions();
-		explicit.abi = abi;
-		explicit.sanitize = abi == "gnu" ? "address" : "undefined";
+		const cxxGap = linuxOptions();
+		cxxGap.abi = abi;
+		const noCxx = selectNativeToolchain(cxxGap, root, "");
+		assert !noCxx.ok && noCxx.error.contains(`runtime/${stem}.cxx.cfg`);
+		assert writeFile(join(root, `runtime/${stem}.cxx.cfg`), "").ok;
 		if (abi == "gnu") {
-			const refused = selectNativeToolchain(explicit, root, "");
-			assert !refused.ok && refused.error.contains(`runtime/${stem}.cxx.cfg`);
-			assert writeFile(join(root, `runtime/${stem}.cxx.cfg`), "").ok;
 			const resources = join(root, "lib/clang/1/lib/x86_64-unknown-linux-gnu");
 			assert ensureDir(resources).ok;
 			for (const pair of [["address", "libclang_rt.asan.a"], ["thread", "libclang_rt.tsan.a"], ["undefined", "libclang_rt.ubsan_standalone.a"]]) {
@@ -1241,10 +1239,21 @@ test "a prepared Linux sanitizer link names its target after the config, and a n
 				wanted.sanitize = pair[0];
 				const gap = selectNativeToolchain(wanted, root, "");
 				assert !gap.ok && gap.error.contains(`--sanitize=${pair[0]} on linux needs lib/clang/1/lib/x86_64-unknown-linux-gnu/${pair[1]}`) && gap.error.contains("--cc=clang");
+				if (pair[0] == "undefined") {
+					const debugGap = selectNativeToolchain(linuxOptions(), root, "");
+					assert !debugGap.ok && debugGap.error.contains("a debug build on linux reports undefined behaviour through lib/clang/1/lib/x86_64-unknown-linux-gnu/libclang_rt.ubsan_standalone.a") && debugGap.error.contains("--release");
+				}
 				assert writeFile(join(resources, pair[1]), "").ok;
 				assert selectNativeToolchain(wanted, root, "").ok;
 			}
 		}
+		const debug = linuxOptions();
+		debug.abi = abi;
+		assert selectNativeToolchain(debug, root, "").ok;
+		assert debug.ccBinary.endsWith(triple) && debug.ccBinary.indexOf(".cfg") < debug.ccBinary.indexOf(triple);
+		const explicit = linuxOptions();
+		explicit.abi = abi;
+		explicit.sanitize = abi == "gnu" ? "address" : "undefined";
 		assert selectNativeToolchain(explicit, root, "").ok;
 		assert explicit.ccBinary.endsWith(triple);
 	}
