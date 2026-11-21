@@ -1,0 +1,73 @@
+@include("errno.h");
+@include("stdio.h");
+
+import { IoError, ioErrorFromErrno } from "std/io/errors";
+
+extern let errno: int32;
+extern const EINVAL: int32;
+extern const EIO: int32;
+extern struct FILE;
+extern function cFwrite(
+	data: Readonly<Ptr<uint8>>, size: uint64, count: uint64, file: Ptr<FILE>,
+): uint64 from "fwrite";
+extern function cFclose(file: Ptr<FILE>): int32 from "fclose";
+
+when (windows) {
+	import { freeWide, widePath } from "std/fs/widePath";
+
+	extern function cWfopen(
+		path: Ptr<uint16>, mode: Ptr<uint16>,
+	): Ptr<FILE> | null from "_wfopen";
+
+	function openAppend(path: string, ref error: int32): Ptr<FILE> | null {
+		const wide = widePath(path);
+		const mode = widePath("ab");
+		if (wide == null || mode == null) {
+			freeWide(wide);
+			freeWide(mode);
+			error = EINVAL;
+			return null;
+		}
+		const file = cWfopen(wide, mode);
+		error = errno;
+		freeWide(wide);
+		freeWide(mode);
+		return file;
+	}
+} else {
+	extern function cFopen(
+		path: cstring, mode: cstring,
+	): Ptr<FILE> | null from "fopen";
+
+	function openAppend(path: string, ref error: int32): Ptr<FILE> | null {
+		const file = cFopen(path as cstring, "ab");
+		error = errno;
+		return file;
+	}
+}
+
+function failure(error: int32): int32 {
+	return error != 0 ? error : EIO;
+}
+
+export function appendBytes(
+	path: string, bytes: Readonly<Span<uint8>>,
+): Result<void, IoError> {
+	if (path.indexOf("\0") >= 0) {
+		return Result.err(ioErrorFromErrno(EINVAL, path));
+	}
+	let openError: int32 = 0;
+	const file = openAppend(path, openError);
+	if (file == null) {
+		return Result.err(ioErrorFromErrno(failure(openError), path));
+	}
+	const length = bytes.length as uint64;
+	let error: int32 = 0;
+	if (length > 0 &&
+		cFwrite(bytes as Readonly<Ptr<uint8>>, 1, length, file) != length) {
+		error = failure(errno);
+	}
+	if (cFclose(file) != 0 && error == 0) { error = failure(errno); }
+	if (error != 0) { return Result.err(ioErrorFromErrno(error, path)); }
+	return Result.ok(null);
+}
