@@ -337,7 +337,8 @@ export function blockSize(mem: VmMemory, p: int64): int64 {
 
 export function heapDealloc(mem: VmMemory, p: int64): boolean {
 	if (p == 0) return true;
-	if (!isHeapBlock(mem, p)) return false;
+	when (mode != "danger") { if (!isHeapBlock(mem, p)) return false; }
+	when (mode == "danger") { if (ld64(p - 8) != STATE_ALLOCATED && ld64(p - 8) != STATE_CELL) return false; }
 	const b = p - BLOCK_HEADER_SIZE;
 	const bs = ld64(b);
 	mem.bytesInUse = mem.bytesInUse - bs;
