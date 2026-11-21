@@ -3695,7 +3695,7 @@ run();
 | numbers, `boolean` | the value; `int64`/`uint64` as an exact BigInt on the JS side |
 | an enum the module exports, also as a struct field, nullable, or a callback's parameter or result | the same member; a foreign JS caller passing a number outside it gets `RangeError: name: parameter 'c' expected Color, got 3` |
 | `string` | a copy, as WTF-8 both ways: lone surrogates, a BOM and NUL survive |
-| a struct, `Vec<T>` of scalars, `T \| null` of these | a copy, nested fields included |
+| a struct, `Vec<T>` of scalars, `Vec<string>`, a `Vec` of a struct the module exports, `T \| null` of these | a copy, nested fields included; a `Vec` of strings or structs reaches the other side as a plain array of strings or of the struct's objects |
 | a typed array result (`Float32Array`, `Int32Array`, … the nine TS classes), nullable | a new array of the same class over a copy of the whole buffer, `byteOffset` and `length` kept |
 | `Span<T>` parameter (a `Vec<T>`, a slice `xs[1..3]` or a typed array passes to it) | lent for the call; a writable Span's writes are copied back; two views of one array share one copy |
 | a callback parameter | lent for the call, returning void, a number, a `boolean`, an exported enum or a `string`, each but void also nullable; re-entrant (a callback may call wasm again, except while it holds a `Span` it was handed: a `Span<T>` of numbers is a typed array over wasm memory for the call, written in place, and a `Span<boolean>` a copy written back); one the wasm side keeps (stores it, captures it, or passes it on to anything but a direct call of it) stays callable until the wasm side drops its last reference, and a dev build names at exit each one never dropped: `msb leak: callback 'visit' kept by listen at core.ms:4 never released` |
@@ -3758,7 +3758,10 @@ call, and a void, bool, integer, float, string or exported enum result, each but
 nullable: a JS `null` or `undefined` arrives as null. A JS throw inside it is an `Error` with the same message that
 the wasm code can catch; uncaught, it reaches the JS caller as the same object. When the `when`
 chain also declares the name for the wasm half (`} else { function jsHypot… }`), wasm-placed code
-calls that declaration, as the all-C program does. A dev build checks the JS result
+calls that declaration, as the all-C program does. A module that is JS-only by its file (`dom.jms`) is read
+the same way: an `extern function` it declares, reached by wasm-placed code, is called on the JS
+side, and when a sibling the wasm half resolves (`dom.wms`, `dom.cms` or `dom.ms`) declares the
+name, wasm-placed code calls the sibling's declaration. A dev build checks the JS result
 against the declared type (`jsHalf: result expected int32, got 1.5`). Called while a wasm
 function holds the copy of a `Span` or of a `ref` or `out` variable, it throws like a kept
 callback, because the JS code could read or write the original: `a JS function was called while
@@ -3774,7 +3777,11 @@ rejection is an `Error` with the rejection's message that the wasm code can catc
 rejects the `@wasm` function's promise with the object the JS promise was rejected with. A JS
 function declared `Promise<T>` that returns a plain value resolves with it, as `await` does on JS,
 and one that throws before it returns throws at the call, not at the `await`. A callback
-parameter that returns a `Promise` is refused at the declaration.
+parameter of an `async` `@wasm` function that returns a `Promise<T>` is awaited the same way:
+`await cb(n)` suspends the wasm function until the promise the JS callback returned settles, with
+`T` any result a callback returns, void and nullable included; `Promise.all` over several calls of
+it waits for all of them, and a rejection is an `Error` with its message that the wasm code can
+catch.
 
 **A JS object stays on the JS side and wasm-placed code holds it.** An `extern class` that a `when`
 declares for JS only is a parameter or a result of a JS function wasm-placed code calls, also
@@ -3819,9 +3826,15 @@ refused (`drop 'ref' and return the object`), and so is a struct field of it at 
   values as `Vec` parameters), an enum the module does not export (`Color must be exported by this
   module to cross`), an enum member type such as `Color.Red` (`declare it as Color`), a union (a tag integer and the payload, or one `@wasm` function per variant), and a function
   as a result or a struct field (a function crosses only as a parameter);
+- a `Vec` of a type with no copy form, each message naming the fix: a `Vec` of `Vec` or of
+  nullable elements, a `Vec` of a struct the module does not export or that has a hook or a field
+  with no copy form, a `Vec` of a struct with no fields, a `Promise` of a `Vec` of strings or
+  structs, and a `Vec` of strings or structs as a parameter of a callback or of a JS function
+  wasm calls;
 - a JS-only declaration wasm-placed code uses that is not an extern function (`'jsSide' in … cannot
   cross the JS/wasm boundary: wasm-placed code uses it, and its 'when' declares it for JS only,
-  where wasm calls only an extern function`), and a JS function called from wasm whose parameter
+  where wasm calls only an extern function`; a function with a body in a `.jms` module likewise,
+  the fix naming a `.cms` or `.ms` sibling), and a JS function called from wasm whose parameter
   or result has no callback form (`the result of this JS function, which wasm-placed code calls,
   has type 'Vec<int32>'`);
 - a parameter mode with no copy form, each message naming the mode: a `ref` or `out` `Vec`

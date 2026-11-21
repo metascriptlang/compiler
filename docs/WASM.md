@@ -28,7 +28,7 @@ unless its `@columns` says otherwise.
 | Numbers, bool | typed scalars; `int64`/`uint64` as BigInt, exact | `scalars`, `wireMatrix` |
 | Enums | an exported enum as itself, on the wire as its storage integer; the wasm side rebuilds it with the checked `as`, and a foreign JS caller's value outside it is a `RangeError` naming the enum; an unexported enum and an enum member type are refused | `enumCrossing`, `enumAsInt` |
 | Strings | copied as WTF-8 both ways; lone surrogates, BOM, NUL survive | `strings`, `stringsLong`, `bomStrings`, `decodeWtf8`, `interned` |
-| Structs, `Vec<T>` of scalars, nullable | copied; nested fields by leaf | `copies`, `nullableCopies`, `nullableScalars`, `structResultNested` |
+| Structs, `Vec<T>` of scalars, `Vec<string>`, a `Vec` of exported structs, nullable | copied; nested fields by leaf; a `Vec` of strings or structs as columns, each a `Vec` of scalars | `copies`, `nullableCopies`, `nullableScalars`, `structResultNested`, `vecStrings`, `vecStructs` |
 | A TS typed array result (`Float32Array`, `Int32Array`, … the nine classes), nullable | copied into a new array of the same class over a copy of its whole buffer, `byteOffset` and `length` kept; the call throws when the array is still held on the wasm side, when its `ArrayBuffer` is held by another view, or when its class extends the declared one. A typed array parameter takes a `Span<T>`, which a typed array passes to | `typedArrayResults`, `typedArrayMisuse` |
 | `Span<T>` | lent for the call; a writable Span is copied back; two views of one array share one copy | `spans`, `spanOverlap`, `spanLendResize`, `scratchArena` |
 | Callbacks | lent for the call; one the wasm side keeps (any use but a direct call of it, through helpers too) stays callable until the wasm side drops its last reference, which frees its JS slot; called while a `Span` copy is live it throws; it returns void, a number, a bool, an exported enum or a string, each but void also nullable, the string copied into wasm memory as the callback returns | `callback*`, `keptCallback*`, `closureEnvDestroy`, `callbackStringResult`, `callbackNullableResult` |
@@ -107,8 +107,12 @@ string with non-ASCII text, a nullable string, a `Readonly<Span<float64>>` and a
 function exported by another module, one through a helper, one beside a callback parameter, and one
 whose `when` gives the wasm half its own declaration; a `RangeError` thrown by the JS function is
 caught in wasm (`caught [bad label]`) and, uncaught, reaches the JS caller (`threw bad é✓`).
-Not measured: Chrome, `--release`/`--danger`, a writable `Span`, a JS-only declaration in a `.jms`
-module, a pattern naming something the module `@import`s (in the tree build the pattern is emitted
+A `.jms` module (2026-11-22, wasmmix `jmsCall`, node and Chrome, m1m): an extern of a `.jms` with no
+sibling runs on the JS side, one whose `.ms` sibling declares the name runs the sibling in wasm,
+and a JS throw inside it is caught in wasm. The wasm half has no module for a `.jms` with no
+sibling, so the plan creates an empty `<stem>.ms` (`@create` line, `jsCalls.ms` `wasmPlaceOf`,
+the sibling order taken from the resolver's wasm config) and the extern's binding is appended
+there. Not measured: `--release`/`--danger`, a writable `Span`, a pattern naming something the module `@import`s (in the tree build the pattern is emitted
 into `_wasm/placed.bound.mjs`, not into the declaring module), the cost of a call.
 
 An enum to and from a JS function was measured 2026-11-21 on m1m (emcc from `~/projects/emsdk`,
@@ -207,9 +211,13 @@ the wasm half's defines (`placementBuild.ms` `wasmHalfDefines`), and gives each 
 function a callback slot the prelude fills before `MsMain`, so the slot id is its index. The wasm
 half gets a generated module `msbJsCalls.ms` in the stage directory, holding the failure state
 and one function per slot, and the declaring module gets an import of that function under the
-extern's name (`@append` lines of the `--wasm-half` plan). Costs to know: one JS call in a program
-turns off the JS wrappers' no-JS fast path (`jsSide.ms` `runsNoJs`) and turns on the Span and
-`ref` guard for every wrapper, since any wasm function may now run JS.
+extern's name (`@append` lines of the `--wasm-half` plan). Costs to know: a JS call turns off the
+no-JS fast path (`jsSide.ms` `runsNoJs`) and turns on the Span and `ref` guard only for the `@wasm`
+functions whose effect walk reaches it (2026-11-22, `checker/effects.ms` `Effect.RunsJs`, the
+walk the other effects use: call chain, function values, dynamic dispatch, `await`, lifecycle
+hooks, held JS objects); a member or initializer wrapper counts as reaching it, and a kept
+callback anywhere still turns them on for every wrapper. Pins: the `jsCalls.ms` reach tests,
+`jsSideTest`, wasmmix `noJsMixed`.
 
 Dev builds (default mode) add: argument type checks on the functions the entry re-exports, and
 the site in handle messages (`use of Handle<Counter> created at core.ms:8 after release`); at exit
@@ -521,11 +529,21 @@ three handle checks and drop the site.
   `msbJsCalls.ms`, so the wasm half keeps that module's top-level code (`sendable.ms`
   `isWasmGlueModule`): stripped like a user module's, the build stopped with `internal: the wasm
   half left module variable 'msbWait_I32' of …/msbJsCalls.ms uninitialized because no code it keeps
-  names it, yet wasm-placed code reaches it`. A callback that returns a Promise stays refused: its
-  resolvers would live in the entry module, and two modules cannot both export `msb_lost_<key>`.
+  names it, yet wasm-placed code reaches it`. A callback that returns a Promise (2026-11-22) uses
+  the same resolvers: they stay in `msbJsCalls.ms`, which exports `msbWaitNext` and
+  `msbWaited_<key>` to the entry module's callback trampolines (`wasmSide.ms`
+  `usage.awaitedCallbacks`), so one module still exports each `msb_lost_<key>`; pin `callbackPromise`.
   Reasoned, not measured: a settlement enters wasm from a JS promise reaction and the wasm
   dispatcher then wakes the awaiting frame, so its order against other JS promise reactions is
   not the all-JS program's.
+- **A `Vec` of strings or of exported structs crosses as columns** (2026-11-22). Each column is
+  the existing `Vec` of scalars copy (`__msbCopyInOwned` in, `msbVecFrom_<T>` adopting it in
+  wasm): a pointer and a length column per string leaf, each string an owned block wasm adopts
+  (`msbStrAdopt`), a `uint8` flag column before a nullable leaf, one value column per scalar or
+  enum leaf. A result returns through the `msb_rs_<letters>` taker, one `p` per column.
+  wasm-bindgen converts a `Vec<String>` element by element too, but passes a struct element as a
+  boxed handle; a struct here crosses as a copy of its leaves, so the elements split into one
+  column per leaf (`manifest.ms` `rowColumns`).
 - **A JS object wasm holds is one JS slot and one wasm object** (2026-11-19). wasm-bindgen's
   `JsValue` is an index into a table the JS glue owns; `Drop` frees the slot, `Clone` takes a
   second one, `==` calls JS `===`, and an imported JS type is an opaque wrapper of it
