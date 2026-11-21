@@ -57,6 +57,7 @@ export interface CliOptions {
 	errorMax: int32;
 	vmIterations: number;    // --max-vm-iterations=<n>: Raiser VM loop budget (0 = VM default, 10M iterations)
 	viaChunks: boolean;      // --via-chunks: the Raiser compile emits one chunk per module and links them into the module it runs
+	viaArtifact: boolean;    // --via-artifact: as --via-chunks, then the run loads the module back from the saved artifact bytes
 	mode: number;
 	ccCompiler: number;
 	ccBinary: string;          // --cc=<path>: explicit C compiler binary (cross-compile)
@@ -200,6 +201,7 @@ export function newCliOptions(): CliOptions {
 		errorMax: 0,
 		vmIterations: 0,
 		viaChunks: false,
+		viaArtifact: false,
 		mode: MODE_DEBUG,
 		ccCompiler: 0,
 		ccBinary: "",
@@ -484,6 +486,9 @@ export function applyArgs(opts: CliOptions, args: string[], argStart: int32): Re
 			setDefaultLoopLimit(opts.vmIterations);
 		} else if (arg == "--via-chunks") {
 			opts.viaChunks = true;
+		} else if (arg == "--via-artifact") {
+			opts.viaChunks = true;
+			opts.viaArtifact = true;
 		} else if (arg == "--release") {
 			opts.mode = MODE_RELEASE;
 		} else if (arg == "--danger") {

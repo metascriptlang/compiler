@@ -63,6 +63,8 @@
 //
 // MSCORPUS_RAISER_CHUNKS=1 compiles each raiser cell through `--via-chunks`: one chunk per
 // module, linked into the module the VM runs; its output is compared as any raiser cell's.
+// MSCORPUS_RAISER_ARTIFACT=1 goes further, through `--via-artifact`: the chunks are saved as a
+// program artifact and the module the VM runs is the one those bytes load back as.
 //
 // MSCORPUS_SAN=1 runs the SAN lane instead: every program built once
 // (drc) with ASan + slab-off + the DRC ledger, asserting exit + @stdout +
@@ -500,7 +502,7 @@ function commaList(text: string): string[] {
 const ONLY: string[] = commaList(envOr("MSCORPUS_ONLY", ""));
 const LANES: string[] = commaList(envOr("MSCORPUS_LANES", ""));
 const RAISER = envOr("MSCORPUS_RAISER", "") == "1" || listHas(LANES, "raiser");
-const RAISER_FLAGS = envOr("MSCORPUS_RAISER_CHUNKS", "") == "1" ? " --via-chunks" : "";
+const RAISER_FLAGS = envOr("MSCORPUS_RAISER_ARTIFACT", "") == "1" ? " --via-artifact" : envOr("MSCORPUS_RAISER_CHUNKS", "") == "1" ? " --via-chunks" : "";
 const PARITY_LANES: string[] = ["c", "danger", "js", "esm", "raiser"];
 
 function narrowingError(specs: Spec[]): string {

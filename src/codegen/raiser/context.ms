@@ -10,6 +10,7 @@ import { RaiserValue, RaiserValueKind, RaiserClassType, createClassType, CLOSURE
 import { Node, Symbol, SymbolKind, SymbolFlag, Type, TypeKind, InlineFrame } from "../../ast/node";
 import { RaiserCopyPlan } from "../../raiser/valueCopy";
 import { RaiserInlineSite, RaiserFunction, createRaiserFunction } from "../../raiser/module";
+import { CHUNK_IMPORT_BASE, RaiserFunctionSource, classIdOf } from "../../raiser/chunk";
 import { CheckerError, Severity, DispatchRegistry, createDispatchRegistry } from "../../checker/context";
 import { placedInstanceOf, placedInstances } from "../../checker/instantiate";
 import { raiserRefusal, stdModuleName, tiersDeclaring } from "../../module/tiers";
@@ -164,6 +165,7 @@ export interface RaiserCompState {
 	siteIds: HashMap<InlineFrame, int32>;
 	defaultResult: int32;   // a module init's register for its `export default` value, returned after the rest of the body; -1 outside one
 	routineRefs: int32[];   // the constants that hold a function index, which a chunk linker relocates
+	hostSignatures: string[];   // name, signature pairs of the embedder-supplied host routines this code calls
 }
 
 export interface RaiserTryInfo {
@@ -181,7 +183,7 @@ export function createCompState(): RaiserCompState {
 	const loopItems: RaiserLoopInfo[] = [];
 	const loopStack: RaiserLoopStack = { items: loopItems };
 	return { code, constants, nextReg: 0, regClasses: [], layouts: createVmLayouts(), legacyRoots: new HashSet<Symbol>(), resultType: null, resultShape: null, lentParam: null, locals, loopStack,
-		funcMap: createFuncMap(), copyTypes: [], copyPlans: [], classTypes: [], globals: { items: [] }, receiverReg: -1, hookMovedAt: -1, hookMovedReg: -1, moveTempAt: -1, moveTempReg: -1, moveTempSource: null, packedMoveAt: -1, packedMoveSource: null, tries: [], cellNodes: [], cellRegs: [], loopReadNodes: [], loopReadRegs: [], argSlices: [], argViews: [], site: 0, inlineSites: [], siteIds: new HashMap<InlineFrame, int32>(), defaultResult: -1, routineRefs: [] };
+		funcMap: createFuncMap(), copyTypes: [], copyPlans: [], classTypes: [], globals: { items: [] }, receiverReg: -1, hookMovedAt: -1, hookMovedReg: -1, moveTempAt: -1, moveTempReg: -1, moveTempSource: null, packedMoveAt: -1, packedMoveSource: null, tries: [], cellNodes: [], cellRegs: [], loopReadNodes: [], loopReadRegs: [], argSlices: [], argViews: [], site: 0, inlineSites: [], siteIds: new HashMap<InlineFrame, int32>(), defaultResult: -1, routineRefs: [], hostSignatures: [] };
 }
 
 export function enterSite(s: RaiserCompState, node: Node): void {
@@ -212,7 +214,7 @@ export function classSymOfType(t: Type | null): Symbol | null {
 
 // --- Chunk links ---
 
-export const CHUNK_IMPORT_BASE: int32 = 32768;
+export { CHUNK_IMPORT_BASE, RaiserFunctionSource } from "../../raiser/chunk";
 
 export enum RaiserRoutineKind {
 	Routine,
@@ -245,19 +247,6 @@ export function chunkDispatcher(sym: Symbol | null): int32 {
 	return links != null && sym != null ? links.dispatcher(sym) : -1;
 }
 
-export interface RaiserFunctionSource {
-	name: string;
-	code: RaiserInstruction[];
-	constants: RaiserValue[];
-	arity: number;
-	regCount: int32;
-	classes: RaiserRegClass[];
-	inlineSites: RaiserInlineSite[];
-	callShape: RaiserCallShape | null;
-	copyPlans: RaiserCopyPlan[];
-	classTypes: RaiserClassType[];
-	routineRefs: int32[];
-}
 
 let _sources: RaiserFunctionSource[] | null = null;
 
@@ -274,7 +263,7 @@ export function createCompiledFunction(s: RaiserCompState, name: string, arity: 
 	func.classTypes = s.classTypes;
 	const sources = _sources;
 	if (sources != null) {
-		sources.push({ name, code: s.code, constants: s.constants, arity, regCount: s.regClasses.length as int32, classes: s.regClasses, inlineSites: s.inlineSites, callShape, copyPlans: s.copyPlans, classTypes: s.classTypes, routineRefs: s.routineRefs });
+		sources.push({ name, code: s.code, constants: s.constants, arity, regCount: s.regClasses.length as int32, classes: s.regClasses, inlineSites: s.inlineSites, callShape, copyPlans: s.copyPlans, classTypes: s.classTypes, routineRefs: s.routineRefs, hostSignatures: s.hostSignatures });
 	}
 	return func;
 }
@@ -290,18 +279,11 @@ export function emitLoadRoutine(s: RaiserCompState, reg: int32, funcIdx: int32):
 	emitInst(s, raiserABx(RaiserOpcode.LoadConst, reg, ci));
 }
 
-const _classIds = new Map<string, int64>();
-
 // A class key keeps one id for the life of the process, so a class compiled into a live image
 // after its ancestors carries the ancestors' ids.
 export function raiserClassId(key: string): int64 {
 	const links = _chunkLinks;
-	if (links != null) return links.classId(key);
-	const known = _classIds.get(key);
-	if (known != null) return known;
-	const id = _classIds.size + 1;
-	_classIds.set(key, id);
-	return id;
+	return links != null ? links.classId(key) : classIdOf(key);
 }
 
 export function raiserClassKey(classSym: Symbol): string {

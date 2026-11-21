@@ -1,7 +1,8 @@
 import { compileRaiser, compileRaiserChunks, runRaiser } from "../../compiler/compile";
 import { newCliOptions } from "../../compiler/options";
 import { createBuildSession, BuildSession } from "../../compiler/buildSession";
-import { RaiserChunkSet, linkRaiserChunks, encodeRaiserChunk, encodeRaiserProgram } from "../../codegen/raiser/chunks";
+import { RaiserBuiltChunks, linkRaiserChunks } from "../../codegen/raiser/chunks";
+import { encodeRaiserChunk, encodeRaiserProgram } from "../../raiser/chunk";
 import { RaiserModule } from "../../raiser/module";
 import { mkdirExclusive, ensureDir, removeAll, writeFile, readFile } from "std/fs";
 import { tmpDir } from "std/os";
@@ -144,7 +145,8 @@ interface Encoded {
 }
 
 // Library chunks are left out: their bytes still depend on what the process built before (instance numbering, lifted destroys).
-function encoded(set: RaiserChunkSet): Encoded {
+function encoded(built: RaiserBuiltChunks): Encoded {
+	const set = built.set;
 	const ids: string[] = [];
 	const bytes: uint8[][] = [];
 	for (const c of set.chunks) {

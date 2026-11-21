@@ -23,7 +23,7 @@ import { RaiserValueKind, createClassType, raiserInt, raiserFloat, raiserNil, ra
 import { lookupHost } from "../../raiser/hostRegistry";
 import { opName } from "../../raiser/disasm";
 import { raiserRefusal, stdModuleName, hostRoutineKey } from "../../module/tiers";
-import { demandNativeBridge } from "./nativeBridge";
+import { demandNativeBridge, isNativeExtern } from "./nativeBridge";
 import { emitAggregateAssign, structShapeOperand, emitValueAssign, needsValueAssign, regClassOf, allocFor, joinClass, heldByLocation, slotClassesOf, layoutOf, slotKindsOf, slotCyclicOf, slotUncountedOf, fieldInst, newArrayInst, borrowHoldsReference, elemWidthOf } from "./valueCopy";
 import { placedInstanceOf, placedInstances } from "../../checker/instantiate";
 import { nonNullMemberOfNullable } from "../../checker/compat";
@@ -88,6 +88,23 @@ export function compileHostForward(s: RaiserCompState, hostName: string, params:
 	for (let i = 0; i < params.length; i += 1) emitInst(s, raiserABC(RaiserOpcode.Move, dest + 1 + i, resolveLocal(s, params[i]), 0));
 	emitInst(s, raiserABC(RaiserOpcode.CallHost, dest, addConst(s, raiserConstString(hostName)), params.length));
 	return dest;
+}
+
+// A routine an embedder supplies (not a runtime bridge, not the program's own C) is recorded with its type, which the loading host's registration must declare.
+export function noteHostSignature(s: RaiserCompState, sym: Symbol, hostName: string): void {
+	if (stdModuleName(sym.modulePath) != "" || sym.symbolType == null || sym.symbolType.kind != TypeKind.Function) return;
+	if (isNativeExtern(sym)) return;
+	const entry = lookupHost(hostName);
+	if (entry != null && entry.runtime) return;
+	for (let i = 0; i < s.hostSignatures.length; i += 2) if (s.hostSignatures[i] == hostName) return;
+	s.hostSignatures.push(hostName);
+	s.hostSignatures.push(hostSignatureText(sym.symbolType));
+}
+
+export function hostSignatureText(fnType: Type): string {
+	const params: string[] = [];
+	for (const p of fnType.typeChildren) params.push(typeDisplayName(p));
+	return `(${params.join(", ")}) => ${typeDisplayName(fnType.typeReturn)}`;
 }
 
 export function runtimeHostName(sym: Symbol): string {
@@ -2759,6 +2776,7 @@ function compileCallExprBody(s: RaiserCompState, node: Node): int32 {
 			const nameIdx = addConst(s, raiserConstString(hostName));
 			emitInst(s, raiserABC(RaiserOpcode.CallHost, dest, nameIdx, d.arguments.length));
 			releaseClosureArgs(s, closures);
+			noteHostSignature(s, sym, hostName);
 			return dest;
 		}
 		refuseUnknownRuntimeProc(sym);

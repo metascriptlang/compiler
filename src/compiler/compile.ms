@@ -28,7 +28,10 @@ import { BundleUnit, liveUnits } from "../codegen/js/reach";
 import { stringify, jsonString } from "std/core/json";
 import { createJSHelpers, escapeJSString, JsTreeLayout, createJsTreeLayout, relSpecBetween } from "../codegen/js/emit";
 import { generateRaiserProject, analyzeForRaiser, RaiserModuleInput } from "../codegen/raiser/rgen";
-import { RaiserChunkSet, generateRaiserChunks, linkRaiserChunks, encodeRaiserChunk, encodeRaiserProgram } from "../codegen/raiser/chunks";
+import { RaiserBuiltChunks, generateRaiserChunks, linkRaiserChunks } from "../codegen/raiser/chunks";
+import { RaiserChunkSet, encodeRaiserChunk, encodeRaiserProgram } from "../raiser/chunk";
+import { encodeRaiserArtifact, loadRaiserArtifact } from "../raiser/artifact";
+import { RAISER_RUNTIME_FINGERPRINT } from "../raiser/fingerprint";
 import { takeRaiserCompileErrors } from "../codegen/raiser/context";
 import { collectNativeDemands, takeNativeDemands, bridgeSource, isProgramModule } from "../codegen/raiser/nativeBridge";
 import { loadBridgeLibrary } from "../raiser/nativeBridge";
@@ -6121,10 +6124,10 @@ function lowerRaiserUnits(filePath: string, opts: CliOptions, session: BuildSess
 	return { graph, modules, unitPaths, unitCtxs, plan: planDynamicModules(graph, entryCanonical, unitPaths, config.stdPath), exported: exportRoutines ? entryExports(unitCtxs, unitPaths, entryCanonical) : [] };
 }
 
-export function compileRaiserChunks(filePath: string, opts: CliOptions, session: BuildSession | null = null): RaiserChunkSet {
+export function compileRaiserChunks(filePath: string, opts: CliOptions, session: BuildSession | null = null, exportRoutines: boolean = false): RaiserBuiltChunks {
 	opts.viaChunks = true;
-	const units = lowerRaiserUnits(filePath, opts, session, false, null);
-	return generateRaiserChunks(units.modules, units.graph.dispatchRegistry, units.plan, units.exported, false);
+	const units = lowerRaiserUnits(filePath, opts, session, exportRoutines, null);
+	return generateRaiserChunks(units.modules, units.graph.dispatchRegistry, units.plan, units.exported, exportRoutines);
 }
 
 export function compileRaiser(filePath: string, opts: CliOptions, session: BuildSession | null = null, exportRoutines: boolean = false, buildNative: boolean = false, loaded: string[] | null = null): RaiserModule {
@@ -6141,14 +6144,15 @@ export function compileRaiser(filePath: string, opts: CliOptions, session: Build
 	let demands: Symbol[] = [];
 	let queued: CheckerError[] = [];
 	if (opts.viaChunks) {
-		const set = generateRaiserChunks(modules, graph.dispatchRegistry, plan, exported, exportRoutines);
+		const built = generateRaiserChunks(modules, graph.dispatchRegistry, plan, exported, exportRoutines);
 		collectNativeDemands(false);
-		dumpRaiserChunks(set);
-		const linked = linkRaiserChunks(set);
+		dumpRaiserChunks(built.set);
+		const linked = linkRaiserChunks(built);
 		raiserMod = linked.module;
 		demands = linked.nativeDemands;
 		queued = linked.diagnostics;
 		for (const e of takeRaiserCompileErrors()) queued.push(e);
+		if (opts.viaArtifact && !queued.some((e: CheckerError): boolean => e.fatal)) raiserMod = throughArtifact(built.set);
 	} else {
 		raiserMod = generateRaiserProject(modules, graph.dispatchRegistry, plan, exported, exportRoutines);
 		collectNativeDemands(false);
@@ -6168,6 +6172,19 @@ export function compileRaiser(filePath: string, opts: CliOptions, session: Build
 	if (refused > 0) stopBuild();
 	if (demands.length > 0) loadNativeBridges(demands, unitPaths, unitCtxs, opts);
 	return raiserMod;
+}
+
+// --via-artifact: the module the run gets is the one the saved bytes load back as.
+function throughArtifact(set: RaiserChunkSet): RaiserModule {
+	const bytes = encodeRaiserArtifact(set, RAISER_RUNTIME_FINGERPRINT);
+	const dump = env.get("MSC_RAISER_ARTIFACT_DUMP");
+	if (dump != "") {
+		const written = writeFileBytes(dump, bytes);
+		if (!written.ok) throw new Error(`cannot write the artifact to ${dump}: ${written.error.message}`);
+	}
+	const loaded = loadRaiserArtifact(bytes, RAISER_RUNTIME_FINGERPRINT);
+	if (!loaded.ok) throw new Error(`internal: the saved program does not load: ${loaded.error.message}`);
+	return loaded.value;
 }
 
 function chunkFileName(id: string): string {

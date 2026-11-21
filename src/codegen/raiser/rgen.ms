@@ -33,7 +33,7 @@ import {
 } from "./context";
 import { compileStmt, compileBodyReleasingOnRaise, threadConstantTests, dropDeadConstantLoads } from "./statements";
 import { bodyIsErrorBlind } from "../../checker/raises";
-import { compilePackedExpr, compileExpr, classTargetKey, emitsRoutine, classTypeOperand, compileHostForward, runtimeHostName } from "./expressions";
+import { compilePackedExpr, compileExpr, classTargetKey, emitsRoutine, classTypeOperand, compileHostForward, runtimeHostName, noteHostSignature } from "./expressions";
 import { createLegacyEntry, locationResult } from "./packedCalls";
 import { packedSlotShapeOf } from "./valueCopy";
 import { createVmLayouts } from "./layout";
@@ -259,6 +259,7 @@ export function compileFuncBody(funcMap: RaiserFuncMap, fnName: string, paramSym
 	const hostName = routine != null ? runtimeHostName(routine) : "";
 	if (hostName != "") {
 		emitRet(s, compileHostForward(s, hostName, paramSyms, routine!.symbolType != null ? routine!.symbolType.typeReturn : null));
+		noteHostSignature(s, routine!, hostName);
 	} else if (isExpressionBody(body)) {
 		if (s.resultShape != null && s.resultShape.block) emitRet(s, compilePackedExpr(s, body, s.resultType!).base, s.resultShape);
 		else emitRet(s, compileExpr(s, body));

@@ -32,40 +32,33 @@ import { regClassOf, zeroScalar } from "./valueCopy";
 import { lentFirstLocation } from "./lentFirst";
 import { isScalarClass } from "./context";
 import { takeNativeDemands } from "./nativeBridge";
+import {
+	RaiserChunkRef, RaiserChunkImport, RaiserChunkExport, RaiserChunk, RaiserChunkGlobal, RaiserProgramRecord, RaiserChunkSet, RaiserChunkLink,
+	LinkNode, linkChunks, resolveFunc, functionEdges, nodeName, chunkRefKey,
+} from "../../raiser/chunk";
 
-extern function msFloat64Bits(d: float64): int64;
 
 
-export enum RaiserChunkRef {
-	Routine,
-	Global,
-	Init,
-	Deinit,
-	Dispatch,
-}
-
-export interface RaiserChunkImport {
-	kind: RaiserChunkRef;
-	module: string;   // the owning chunk; "" for a dispatcher or a carried copy, which the program or the chunk itself holds
-	symbol: string;
-	key: string;
-}
-
-export interface RaiserChunkExport {
-	kind: RaiserChunkRef;
-	module: string;   // "" for the exporting chunk; a dispatcher names the base routine's chunk
-	symbol: string;
-	key: string;
-	local: int32;     // a function or global slot of this chunk; an import slot makes the export an alias
-}
-
-export interface RaiserChunkFunction {
+interface BuiltFunction {
 	source: RaiserFunctionSource;
-	copyKey: string;   // "" for a routine this chunk owns; otherwise every chunk that needs it carries one
+	copyKey: string;
 	diagnostics: CheckerError[];   // what compiling it queued, reported only when the program reaches it
 	stdCalls: RaiserStdCall[];
 	nativeDemands: Symbol[];
 	inStd: boolean;   // compiled as a std routine: a refusal in it is reported at the call that reached it
+}
+
+// What compiling a chunk function left for the compiler to report; a saved program carries none of it.
+export interface RaiserFunctionNote {
+	diagnostics: CheckerError[];
+	stdCalls: RaiserStdCall[];
+	nativeDemands: Symbol[];
+	inStd: boolean;
+}
+
+export interface RaiserBuiltChunks {
+	set: RaiserChunkSet;
+	notes: RaiserFunctionNote[][];   // per chunk in set order, then the program chunk; per function
 }
 
 export interface RaiserStdCall {
@@ -75,39 +68,6 @@ export interface RaiserStdCall {
 	column: int32;
 }
 
-export interface RaiserChunkGlobal {
-	init: RaiserValue;
-	copyKey: string;  // "" for a global this chunk owns; a carried copy's state is one global per key
-}
-
-export interface RaiserChunk {
-	id: string;
-	library: boolean;
-	functions: RaiserChunkFunction[];
-	imports: RaiserChunkImport[];        // function slot CHUNK_IMPORT_BASE + i
-	globals: RaiserChunkGlobal[];
-	globalImports: RaiserChunkImport[];  // global slot CHUNK_IMPORT_BASE + i
-	classes: string[];                   // class id i + 1
-	exports: RaiserChunkExport[];
-	init: int32;
-	deinit: int32;
-	inStd: boolean;
-}
-
-export interface RaiserProgramRecord {
-	name: string;
-	init: int32;   // a function slot of the program chunk; -1 for a module initialized at startup
-	requested: int32[];
-	hasTLA: boolean;
-}
-
-export interface RaiserChunkSet {
-	chunks: RaiserChunk[];   // one per module, in load order
-	program: RaiserChunk;
-	entry: int32;
-	records: RaiserProgramRecord[];
-	exports: RaiserExport[];   // funcIdx and global are slots of the program chunk
-}
 
 
 enum ChunkDeclKind {
@@ -145,6 +105,7 @@ interface ChunkDecls {
 	globals: HashMap<Symbol, int32>;        // a global some module owns → that module
 	copyGlobals: HashMap<Symbol, int32>;    // a static of a carried declaration → that declaration
 	copyStmts: HashSet<Node>;
+	notes: RaiserFunctionNote[][];
 	registry: DispatchRegistry;
 }
 
@@ -222,7 +183,7 @@ function addDecl(table: ChunkDecls, decl: ChunkDecl, byKind: HashMap<Symbol, int
 }
 
 function collectDecls(modules: RaiserModuleInput[], registry: DispatchRegistry): ChunkDecls {
-	const table: ChunkDecls = { modules, moduleIds: [], decls: [], routines: new HashMap<Symbol, int32>(), ctors: new HashMap<Symbol, int32>(), inits: new HashMap<Symbol, int32>(), globals: new HashMap<Symbol, int32>(), copyGlobals: new HashMap<Symbol, int32>(), copyStmts: new HashSet<Node>(), registry };
+	const table: ChunkDecls = { modules, moduleIds: [], decls: [], routines: new HashMap<Symbol, int32>(), ctors: new HashMap<Symbol, int32>(), inits: new HashMap<Symbol, int32>(), globals: new HashMap<Symbol, int32>(), copyGlobals: new HashMap<Symbol, int32>(), copyStmts: new HashSet<Node>(), notes: [], registry };
 	for (const m of modules) table.moduleIds.push(chunkModuleId(m.modulePath));
 	const keys = new HashMap<string, int32>();
 	const noNodes: Node[] = [];
@@ -328,7 +289,8 @@ interface ChunkState {
 	table: ChunkDecls;
 	chunk: RaiserChunk;
 	funcMap: RaiserFuncMap;
-	slots: (RaiserChunkFunction | null)[];
+	slots: (BuiltFunction | null)[];
+	inStd: boolean;
 	own: HashMap<int32, int32>;
 	imports: HashMap<string, int32>;
 	globalSlots: HashMap<Symbol, ChunkGlobalSlot>;
@@ -342,7 +304,7 @@ interface ChunkState {
 }
 
 function refKey(kind: RaiserChunkRef, module: string, symbol: string, key: string): string {
-	return `${kind as int32}|${module}|${symbol}|${key}`;
+	return chunkRefKey(kind, module, symbol, key);
 }
 
 function importSlot(st: ChunkState, kind: RaiserChunkRef, module: string, symbol: string, key: string): int32 {
@@ -537,7 +499,7 @@ function compileSources(st: ChunkState, local: int32, name: string, inStd: boole
 	st.stdCalls = calls;
 	if (failed != "") {
 		diagnostics.push({ message: `[${st.chunk.id}] ${name}: ${failed}`, line: 0, column: 0, endLine: 0, endColumn: 0, fatal: true, severity: Severity.Error, tags: 0 });
-		const failedFn: RaiserChunkFunction = { source: failedSource(name, failed), copyKey: "", diagnostics, stdCalls, nativeDemands: takeNativeDemands(), inStd };
+		const failedFn: BuiltFunction = { source: failedSource(name, failed), copyKey: "", diagnostics, stdCalls, nativeDemands: takeNativeDemands(), inStd };
 		st.slots[local] = failedFn;
 		return [];
 	}
@@ -573,8 +535,8 @@ function compileDecl(st: ChunkState, at: int32): void {
 }
 
 function newChunkState(table: ChunkDecls, id: string, inStd: boolean, library: boolean, dispatchBases: HashMap<string, Symbol>, dispatchOrder: string[]): ChunkState {
-	const chunk: RaiserChunk = { id, library, functions: [], imports: [], globals: [], globalImports: [], classes: [], exports: [], init: -1, deinit: -1, inStd };
-	return { table, chunk, funcMap: createFuncMap(table.registry), slots: [], own: new HashMap<int32, int32>(), imports: new HashMap<string, int32>(), globalSlots: new HashMap<Symbol, ChunkGlobalSlot>(), globalImports: new HashMap<string, int32>(), classes: new HashMap<string, int32>(), pending: [], compilingInStd: false, stdCalls: [], dispatchBases, dispatchOrder };
+	const chunk: RaiserChunk = { id, library, functions: [], imports: [], globals: [], globalImports: [], classes: [], exports: [], init: -1, deinit: -1 };
+	return { table, chunk, funcMap: createFuncMap(table.registry), slots: [], inStd, own: new HashMap<int32, int32>(), imports: new HashMap<string, int32>(), globalSlots: new HashMap<Symbol, ChunkGlobalSlot>(), globalImports: new HashMap<string, int32>(), classes: new HashMap<string, int32>(), pending: [], compilingInStd: false, stdCalls: [], dispatchBases, dispatchOrder };
 }
 
 function drainCarried(st: ChunkState): void {
@@ -585,11 +547,14 @@ function drainCarried(st: ChunkState): void {
 }
 
 function finishChunk(st: ChunkState): void {
+	const notes: RaiserFunctionNote[] = [];
 	for (let i = 0; i < st.slots.length; i += 1) {
 		const slot = st.slots[i];
 		if (slot == null) throw new Error(`internal: function ${i} of chunk ${st.chunk.id} was reserved but never compiled`);
-		st.chunk.functions.push(slot!);
+		st.chunk.functions.push({ source: slot!.source, copyKey: slot!.copyKey });
+		notes.push({ diagnostics: slot!.diagnostics, stdCalls: slot!.stdCalls, nativeDemands: slot!.nativeDemands, inStd: slot!.inStd });
 	}
+	st.table.notes.push(notes);
 }
 
 function isLibraryModule(id: string): boolean {
@@ -820,14 +785,15 @@ function compileProgramChunk(table: ChunkDecls, chunks: RaiserChunk[], plan: Dyn
 	}
 }
 
-export function generateRaiserChunks(modules: RaiserModuleInput[], dispatchRegistry: DispatchRegistry, plan: DynamicModulePlan = new DynamicModulePlan(), exported: ExportedSymInfo[] = [], keepGlobals: boolean = false): RaiserChunkSet {
+export function generateRaiserChunks(modules: RaiserModuleInput[], dispatchRegistry: DispatchRegistry, plan: DynamicModulePlan = new DynamicModulePlan(), exported: ExportedSymInfo[] = [], keepGlobals: boolean = false): RaiserBuiltChunks {
 	const table = collectDecls(modules, dispatchRegistry);
 	const hostKeepsGlobals = keepGlobals || exported.length > 0;
 	const dispatchBases = new HashMap<string, Symbol>();
 	const dispatchOrder: string[] = [];
 	const chunks: RaiserChunk[] = [];
 	for (let mi: int32 = 0; mi < modules.length; mi += 1) chunks.push(compileModuleChunk(table, mi, hostKeepsGlobals, dispatchBases, dispatchOrder));
-	return compileProgramChunk(table, chunks, plan, exported, dispatchBases, dispatchOrder);
+	const set = compileProgramChunk(table, chunks, plan, exported, dispatchBases, dispatchOrder);
+	return { set, notes: table.notes };
 }
 
 
@@ -837,172 +803,11 @@ export interface RaiserLinked {
 	nativeDemands: Symbol[];
 }
 
-interface LinkNode {
-	chunk: int32;
-	local: int32;
-}
-
-interface LinkState {
-	set: RaiserChunkSet;
-	all: RaiserChunk[];
-	exports: HashMap<string, LinkNode>;
-	copies: HashMap<string, LinkNode>;
-	globalBase: int32[];
-	globalCopies: HashMap<string, int32>;
-	globalSlots: int32[][];
-	funcIndex: HashMap<string, int32>;
-}
-
-function nodeName(n: LinkNode): string {
-	return `${n.chunk}:${n.local}`;
-}
-
-function exportKeyOf(kind: RaiserChunkRef, module: string, symbol: string, key: string): string {
-	return refKey(kind, module, symbol, key);
-}
-
-function indexExports(ls: LinkState): void {
-	for (let ci: int32 = 0; ci < ls.all.length; ci += 1) {
-		const c = ls.all[ci];
-		for (const e of c.exports) {
-			const named = exportKeyOf(e.kind, e.module != "" ? e.module : c.id, e.symbol, e.key);
-			if (ls.exports.has(named)) throw new Error(`internal: two chunks export ${named}`);
-			ls.exports.set(named, { chunk: ci, local: e.local });
-		}
-		for (let fi: int32 = 0; fi < c.functions.length; fi += 1) {
-			const key = c.functions[fi].copyKey;
-			if (key != "" && !ls.copies.has(key)) ls.copies.set(key, { chunk: ci, local: fi });
-		}
-	}
-}
-
-function resolveFunc(ls: LinkState, chunk: int32, operand: int32, depth: int32 = 0): LinkNode {
-	if (depth > 8) throw new Error(`internal: chunk exports alias each other in a loop at ${ls.all[chunk].id}:${operand}`);
-	const c = ls.all[chunk];
-	if (operand < CHUNK_IMPORT_BASE) {
-		if (operand < 0 || operand >= c.functions.length) throw new Error(`internal: chunk ${c.id} names function ${operand} of ${c.functions.length}`);
-		const key = c.functions[operand].copyKey;
-		if (key != "") return ls.copies.get(key)!;
-		return { chunk, local: operand };
-	}
-	const imp = c.imports[operand - CHUNK_IMPORT_BASE];
-	if (imp.module == "" && imp.kind == RaiserChunkRef.Routine) {
-		const copy = ls.copies.get(imp.symbol);
-		if (copy == null) throw new Error(`internal: no chunk carries ${imp.symbol}`);
-		return copy!;
-	}
-	const target = ls.exports.get(exportKeyOf(imp.kind, imp.module, imp.symbol, imp.key));
-	if (target == null) throw new Error(`internal: chunk ${c.id} imports ${imp.module}::${imp.symbol} (${imp.key}), which no chunk exports`);
-	return resolveFunc(ls, target.chunk, target.local, depth + 1);
-}
-
-function resolveGlobalSlot(ls: LinkState, chunk: int32, operand: int32): int32 {
-	const c = ls.all[chunk];
-	if (operand < CHUNK_IMPORT_BASE) return ls.globalSlots[chunk][operand];
-	const imp = c.globalImports[operand - CHUNK_IMPORT_BASE];
-	const target = ls.exports.get(exportKeyOf(RaiserChunkRef.Global, imp.module, imp.symbol, imp.key));
-	if (target == null) throw new Error(`internal: chunk ${c.id} imports global ${imp.module}::${imp.symbol} (${imp.key}), which no chunk exports`);
-	return resolveGlobalSlot(ls, target.chunk, target.local);
-}
-
-function relocatedClassId(ls: LinkState, chunk: int32, local: int64): int64 {
-	const classes = ls.all[chunk].classes;
-	if (local < 1 || local > classes.length) throw new Error(`internal: chunk ${ls.all[chunk].id} names class ${local} of ${classes.length}`);
-	return raiserClassId(classes[(local - 1) as int32]);
-}
-
-function relocatedPackedKey(ls: LinkState, chunk: int32, packed: int64): int64 {
-	return relocatedClassId(ls, chunk, packed >> 6) * 64 + (packed & 63);
-}
-
-// A union conversion plan names each class member as `c<packed key>` between `+`/`-` and `;`.
-function relocatedPlan(ls: LinkState, chunk: int32, plan: string): string {
-	let out = "";
-	let at = 0;
-	while (at < plan.length) {
-		const sign = plan.charAt(at);
-		const semi = plan.indexOf(";", at);
-		const colon = plan.indexOf(":", semi);
-		const len = plan.slice(semi + 1, colon).parseInt() as int32;
-		const token = plan.slice(at + 1, semi);
-		const shown = plan.slice(colon + 1, colon + 1 + len);
-		const moved = token.startsWith("c") ? "c" + relocatedPackedKey(ls, chunk, token.slice(1, token.length).parseInt() as int64).toString() : token;
-		out += sign + moved + ";" + shown.length.toString() + ":" + shown;
-		at = colon + 1 + len;
-	}
-	return out;
-}
-
-function functionEdges(ls: LinkState, n: LinkNode): LinkNode[] {
-	const f = ls.all[n.chunk].functions[n.local].source;
-	const out: LinkNode[] = [];
-	for (const inst of f.code) {
-		if (inst.op == RaiserOpcode.Call || inst.op == RaiserOpcode.CallDirect) out.push(resolveFunc(ls, n.chunk, inst.b as int32));
-	}
-	for (const ci of f.routineRefs) out.push(resolveFunc(ls, n.chunk, f.constants[ci].intVal as int32));
-	for (const t of f.classTypes) {
-		if (t.destroyFn >= 0) out.push(resolveFunc(ls, n.chunk, t.destroyFn));
-	}
-	return out;
-}
-
-function relocatedClassType(ls: LinkState, chunk: int32, t: RaiserClassType): RaiserClassType {
-	const display: int64[] = [];
-	for (const id of t.display) display.push(relocatedClassId(ls, chunk, id));
-	const moved = createClassType(t.name, t.depth, display, t.fields, t.kinds);
-	for (let i = 0; i < t.cyclic.length && i < moved.cyclic.length; i += 1) moved.cyclic[i] = t.cyclic[i];
-	for (let i = 0; i < t.uncounted.length && i < moved.uncounted.length; i += 1) moved.uncounted[i] = t.uncounted[i];
-	moved.destroyFn = t.destroyFn >= 0 ? ls.funcIndex.get(nodeName(resolveFunc(ls, chunk, t.destroyFn)))! : -1;
-	moved.ownedCycle = t.ownedCycle;
-	return moved;
-}
-
-function linkFunction(ls: LinkState, n: LinkNode, name: string): RaiserFunction {
-	const f = ls.all[n.chunk].functions[n.local].source;
-	const constants: RaiserValue[] = f.constants.slice(0);
-	const classKeys: int32[] = [];
-	const plans: int32[] = [];
-	const code: RaiserInstruction[] = [];
-	for (const inst of f.code) {
-		const moved = raiserABC(inst.op, inst.a, inst.b, inst.c);
-		moved.line = inst.line;
-		moved.slot = inst.slot;
-		moved.site = inst.site;
-		if (inst.op == RaiserOpcode.Call || inst.op == RaiserOpcode.CallDirect) {
-			moved.b = ls.funcIndex.get(nodeName(resolveFunc(ls, n.chunk, inst.b as int32)))!;
-		} else if (inst.op == RaiserOpcode.LoadGlobal || inst.op == RaiserOpcode.StoreGlobal) {
-			moved.b = resolveGlobalSlot(ls, n.chunk, inst.b as int32);
-		} else if (inst.op == RaiserOpcode.AddrGlobal) {
-			const slot = resolveGlobalSlot(ls, n.chunk, (inst.b * 256 + inst.c) as int32);
-			const abx = raiserABx(inst.op, inst.a, slot);
-			moved.b = abx.b;
-			moved.c = abx.c;
-		} else if (inst.op == RaiserOpcode.InstanceOf) {
-			if (!classKeys.includes(inst.c as int32)) classKeys.push(inst.c as int32);
-		} else if (inst.op == RaiserOpcode.ObjConv) {
-			if (!classKeys.includes(inst.b as int32)) classKeys.push(inst.b as int32);
-		} else if (inst.op == RaiserOpcode.UnionConv) {
-			if (!plans.includes(inst.b as int32)) plans.push(inst.b as int32);
-		}
-		code.push(moved);
-	}
-	for (const ci of classKeys) constants[ci] = raiserInt(relocatedPackedKey(ls, n.chunk, f.constants[ci].intVal));
-	for (const ci of plans) constants[ci] = raiserConstString(relocatedPlan(ls, n.chunk, constStringText(f.constants[ci])));
-	for (const ci of f.routineRefs) constants[ci] = raiserInt(ls.funcIndex.get(nodeName(resolveFunc(ls, n.chunk, f.constants[ci].intVal as int32)))! as int64);
-	const linked = createRaiserFunction(name, code, constants, f.arity, 0, f.regCount, f.classes, f.inlineSites, f.callShape);
-	linked.copyPlans = f.copyPlans;
-	const types: RaiserClassType[] = [];
-	for (const t of f.classTypes) types.push(relocatedClassType(ls, n.chunk, t));
-	linked.classTypes = types;
-	return linked;
-}
-
-function reportStdCalls(ls: LinkState, order: LinkNode[], out: CheckerError[]): HashSet<string> {
+function reportStdCalls(ls: RaiserChunkLink, notes: RaiserFunctionNote[][], out: CheckerError[]): HashSet<string> {
 	const refused = new HashSet<string>();
 	const covered = new HashSet<string>();
-	for (const n of order) {
-		const c = ls.all[n.chunk];
-		for (const call of c.functions[n.local].stdCalls) {
+	for (const n of ls.order) {
+		for (const call of notes[n.chunk][n.local].stdCalls) {
 			const target = resolveFunc(ls, n.chunk, call.slot);
 			if (refused.has(nodeName(target))) continue;
 			const reasons: CheckerError[] = [];
@@ -1010,10 +815,10 @@ function reportStdCalls(ls: LinkState, order: LinkNode[], out: CheckerError[]): 
 			const stack: LinkNode[] = [target];
 			while (stack.length > 0) {
 				const at = stack.pop()!;
-				if (seen.has(nodeName(at)) || !ls.all[at.chunk].functions[at.local].inStd) continue;
+				if (seen.has(nodeName(at)) || !notes[at.chunk][at.local].inStd) continue;
 				seen.add(nodeName(at));
 				covered.add(nodeName(at));
-				for (const d of ls.all[at.chunk].functions[at.local].diagnostics) reasons.push(d);
+				for (const d of notes[at.chunk][at.local].diagnostics) reasons.push(d);
 				for (const next of functionEdges(ls, at)) stack.push(next);
 			}
 			const refusal = stdCallRefusal(call.routine, reasons);
@@ -1025,260 +830,19 @@ function reportStdCalls(ls: LinkState, order: LinkNode[], out: CheckerError[]): 
 	return covered;
 }
 
-function functionName(ls: LinkState, n: LinkNode): string {
-	const c = ls.all[n.chunk];
-	const ordinal = n.chunk;
-	if (n.chunk < ls.set.chunks.length) {
-		if (n.local == c.init) return `__init_${ordinal}`;
-		if (n.local == c.deinit) return `__deinit_${ordinal}`;
-	}
-	return c.functions[n.local].source.name;
-}
-
-export function linkRaiserChunks(set: RaiserChunkSet): RaiserLinked {
-	const all: RaiserChunk[] = set.chunks.slice(0);
-	all.push(set.program);
-	const programAt = (all.length - 1) as int32;
-	const ls: LinkState = { set, all, exports: new HashMap<string, LinkNode>(), copies: new HashMap<string, LinkNode>(), globalBase: [], globalCopies: new HashMap<string, int32>(), globalSlots: [], funcIndex: new HashMap<string, int32>() };
-	indexExports(ls);
-
-	const globalInit: RaiserValue[] = [];
-	for (const c of all) {
-		const slots: int32[] = [];
-		for (const g of c.globals) {
-			if (g.copyKey != "") {
-				const known = ls.globalCopies.get(g.copyKey);
-				if (known != null) {
-					slots.push(known);
-					continue;
-				}
-				ls.globalCopies.set(g.copyKey, globalInit.length as int32);
-			}
-			slots.push(globalInit.length as int32);
-			globalInit.push(g.init);
-		}
-		ls.globalSlots.push(slots);
-	}
-
-	const roots: LinkNode[] = [{ chunk: programAt, local: set.entry }];
-	for (const r of set.records) if (r.init >= 0) roots.push(resolveFunc(ls, programAt, r.init));
-	for (const e of set.exports) if (e.funcIdx >= 0) roots.push(resolveFunc(ls, programAt, e.funcIdx));
-	const reached = new HashSet<string>();
-	const order: LinkNode[] = [];
-	const stack: LinkNode[] = [];
-	for (let i = roots.length - 1; i >= 0; i -= 1) stack.push(roots[i]);
-	while (stack.length > 0) {
-		const n = stack.pop()!;
-		if (reached.has(nodeName(n))) continue;
-		reached.add(nodeName(n));
-		order.push(n);
-		const edges = functionEdges(ls, n);
-		for (let i = edges.length - 1; i >= 0; i -= 1) stack.push(edges[i]);
-	}
-
-	const kept: LinkNode[] = [];
-	for (let ci: int32 = 0; ci < all.length; ci += 1) {
-		for (let fi: int32 = 0; fi < all[ci].functions.length; fi += 1) {
-			const n: LinkNode = { chunk: ci, local: fi };
-			if (!reached.has(nodeName(n))) continue;
-			ls.funcIndex.set(nodeName(n), kept.length as int32);
-			kept.push(n);
-		}
-	}
-	const functions: RaiserFunction[] = [];
-	for (const n of kept) functions.push(linkFunction(ls, n, functionName(ls, n)));
-
+export function linkRaiserChunks(built: RaiserBuiltChunks): RaiserLinked {
+	const ls = linkChunks(built.set);
 	const diagnostics: CheckerError[] = [];
 	const nativeDemands: Symbol[] = [];
-	for (const n of order) {
-		const fn = all[n.chunk].functions[n.local];
+	for (const n of ls.order) {
+		const fn = built.notes[n.chunk][n.local];
 		for (const d of fn.diagnostics) if (!fn.inStd || !d.fatal) diagnostics.push(d);
 		for (const sym of fn.nativeDemands) if (!nativeDemands.includes(sym)) nativeDemands.push(sym);
 	}
-	const covered = reportStdCalls(ls, order, diagnostics);
-	for (const n of order) {
-		const fn = all[n.chunk].functions[n.local];
+	const covered = reportStdCalls(ls, built.notes, diagnostics);
+	for (const n of ls.order) {
+		const fn = built.notes[n.chunk][n.local];
 		if (fn.inStd && !covered.has(nodeName(n))) for (const d of fn.diagnostics) if (d.fatal) diagnostics.push(d);
 	}
-
-	const linked = createRaiserModule("project", functions, ls.funcIndex.get(nodeName({ chunk: programAt, local: set.entry }))!);
-	linked.globalCount = globalInit.length as int32;
-	linked.globalInit = globalInit;
-	for (const r of set.records) {
-		linked.records.push({ name: r.name, init: r.init >= 0 ? ls.funcIndex.get(nodeName(resolveFunc(ls, programAt, r.init)))! : -1, requested: r.requested, hasTLA: r.hasTLA });
-	}
-	for (const e of set.exports) {
-		linked.exports.push({ name: e.name, funcIdx: e.funcIdx >= 0 ? ls.funcIndex.get(nodeName(resolveFunc(ls, programAt, e.funcIdx)))! : -1, arity: e.arity, sinks: e.sinks, global: e.global >= 0 ? resolveGlobalSlot(ls, programAt, e.global) : -1 });
-	}
-	return { module: linked, diagnostics, nativeDemands };
-}
-
-
-class ChunkWriter {
-	bytes: uint8[] = [];
-}
-
-function putByte(w: ChunkWriter, b: int32): void {
-	w.bytes.push((b & 255) as uint8);
-}
-
-function putVar(w: ChunkWriter, value: int64): void {
-	let v: uint64 = ((value << 1) ^ (value >> 63)) as uint64;
-	while (v >= 128) {
-		putByte(w, ((v & 127) | 128) as int32);
-		v = v >> 7;
-	}
-	putByte(w, v as int32);
-}
-
-function putText(w: ChunkWriter, text: string): void {
-	putVar(w, text.byteLength as int64);
-	for (let i = 0; i < text.byteLength; i += 1) putByte(w, text.byteAt(i) as int32);
-}
-
-function putBool(w: ChunkWriter, b: boolean): void {
-	putByte(w, b ? 1 : 0);
-}
-
-function putValue(w: ChunkWriter, v: RaiserValue): void {
-	putByte(w, v.kind as int32);
-	match (v.kind) {
-		RaiserValueKind.Nil => {},
-		RaiserValueKind.Int | RaiserValueKind.Bool => putVar(w, v.intVal),
-		RaiserValueKind.Float => putVar(w, msFloat64Bits(v.floatVal)),
-		RaiserValueKind.String => putText(w, constStringText(v)),
-		_ => { throw new Error(`internal: a chunk constant of value kind ${v.kind as int32}`); },
-	};
-}
-
-function putRef(w: ChunkWriter, r: RaiserChunkImport): void {
-	putByte(w, r.kind as int32);
-	putText(w, r.module);
-	putText(w, r.symbol);
-	putText(w, r.key);
-}
-
-function putCopyPlan(w: ChunkWriter, p: RaiserCopyPlan): void {
-	putByte(w, p.kind as int32);
-	putVar(w, p.names.length as int64);
-	for (const n of p.names) putText(w, n);
-	putVar(w, p.children.length as int64);
-	for (const c of p.children) putVar(w, c as int64);
-	putVar(w, p.discriminants.length as int64);
-	for (const d of p.discriminants) putVar(w, d);
-}
-
-function putClassType(w: ChunkWriter, t: RaiserClassType): void {
-	putText(w, t.name);
-	putVar(w, t.depth as int64);
-	putVar(w, t.display.length as int64);
-	for (const id of t.display) putVar(w, id);
-	putVar(w, t.fields.length as int64);
-	for (let i = 0; i < t.fields.length; i += 1) {
-		putText(w, t.fields[i]);
-		putByte(w, t.kinds[i] as int32);
-		putBool(w, i < t.cyclic.length && t.cyclic[i]);
-		putBool(w, i < t.uncounted.length && t.uncounted[i]);
-	}
-	putVar(w, t.destroyFn as int64);
-	putBool(w, t.ownedCycle);
-}
-
-function putFunction(w: ChunkWriter, fn: RaiserChunkFunction): void {
-	const f = fn.source;
-	putText(w, f.name);
-	putText(w, fn.copyKey);
-	putVar(w, f.arity as int64);
-	putVar(w, f.regCount as int64);
-	for (const c of f.classes) putByte(w, c as int32);
-	const shape = f.callShape;
-	putBool(w, shape != null);
-	if (shape != null) {
-		putVar(w, shape!.params.length as int64);
-		for (const p of shape!.params) {
-			putVar(w, p.words as int64);
-			putBool(w, p.block);
-		}
-		putVar(w, shape!.result.words as int64);
-		putBool(w, shape!.result.block);
-	}
-	putVar(w, f.inlineSites.length as int64);
-	for (const site of f.inlineSites) {
-		putText(w, site.name);
-		putVar(w, site.parent as int64);
-		putVar(w, site.callLine as int64);
-	}
-	putVar(w, f.code.length as int64);
-	for (const inst of f.code) {
-		putByte(w, inst.op as int32);
-		putVar(w, inst.a as int64);
-		putVar(w, inst.b as int64);
-		putVar(w, inst.c as int64);
-		putVar(w, inst.line as int64);
-		putVar(w, inst.slot as int64);
-		putVar(w, inst.site as int64);
-	}
-	putVar(w, f.constants.length as int64);
-	for (const c of f.constants) putValue(w, c);
-	putVar(w, f.routineRefs.length as int64);
-	for (const r of f.routineRefs) putVar(w, r as int64);
-	putVar(w, f.copyPlans.length as int64);
-	for (const p of f.copyPlans) putCopyPlan(w, p);
-	putVar(w, f.classTypes.length as int64);
-	for (const t of f.classTypes) putClassType(w, t);
-}
-
-export function encodeRaiserChunk(chunk: RaiserChunk): uint8[] {
-	const w = new ChunkWriter();
-	putText(w, "RCK1");
-	putText(w, chunk.id);
-	putBool(w, chunk.library);
-	putVar(w, chunk.init as int64);
-	putVar(w, chunk.deinit as int64);
-	putVar(w, chunk.classes.length as int64);
-	for (const k of chunk.classes) putText(w, k);
-	putVar(w, chunk.imports.length as int64);
-	for (const r of chunk.imports) putRef(w, r);
-	putVar(w, chunk.globalImports.length as int64);
-	for (const r of chunk.globalImports) putRef(w, r);
-	putVar(w, chunk.globals.length as int64);
-	for (const g of chunk.globals) {
-		putValue(w, g.init);
-		putText(w, g.copyKey);
-	}
-	putVar(w, chunk.exports.length as int64);
-	for (const e of chunk.exports) {
-		putByte(w, e.kind as int32);
-		putText(w, e.module);
-		putText(w, e.symbol);
-		putText(w, e.key);
-		putVar(w, e.local as int64);
-	}
-	putVar(w, chunk.functions.length as int64);
-	for (const fn of chunk.functions) putFunction(w, fn);
-	return w.bytes;
-}
-
-export function encodeRaiserProgram(set: RaiserChunkSet): uint8[] {
-	const w = new ChunkWriter();
-	for (const b of encodeRaiserChunk(set.program)) w.bytes.push(b);
-	putVar(w, set.entry as int64);
-	putVar(w, set.records.length as int64);
-	for (const r of set.records) {
-		putText(w, r.name);
-		putVar(w, r.init as int64);
-		putVar(w, r.requested.length as int64);
-		for (const q of r.requested) putVar(w, q as int64);
-		putBool(w, r.hasTLA);
-	}
-	putVar(w, set.exports.length as int64);
-	for (const e of set.exports) {
-		putText(w, e.name);
-		putVar(w, e.funcIdx as int64);
-		putVar(w, e.arity as int64);
-		putVar(w, e.sinks.length as int64);
-		for (const s of e.sinks) putBool(w, s);
-		putVar(w, e.global as int64);
-	}
-	return w.bytes;
+	return { module: ls.module, diagnostics, nativeDemands };
 }
