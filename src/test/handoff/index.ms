@@ -264,6 +264,7 @@ import "./forOfPattern";
 import "./viewBorrows";
 import "./viewBorrowPaths";
 import "./comptimeStaticMemberTier";
+import "./comptimeGenericTier";
 import "./computedObjectKey";
 import "./constructorArity";
 import "./b4ErrorRecovery";

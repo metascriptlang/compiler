@@ -689,7 +689,7 @@ let _tierInstanceHost: CheckerContext | null = null;
 
 function tierInstanceOf(inst: Symbol, tier: Symbol[]): Symbol | null {
 	const generic = tierGenericOf(inst.instantiatedFrom!, tier);
-	if (generic == null || _tierInstanceHost == null) return null;
+	if (generic == null) return null;
 	const params = instanceParamsOf(inst);
 	const args = instanceArgsOf(inst);
 	const types: Type[] = [];
@@ -702,7 +702,7 @@ function tierInstanceOf(inst: Symbol, tier: Symbol[]): Symbol | null {
 }
 
 function tierGenericAt(generic: Symbol, built: Symbol, builtShape: string): Symbol | null {
-	if (!isRoutineSym(generic) || generic.typeParams.length == 0 || built.typeParams.length != 0 || _tierInstanceHost == null) return null;
+	if (!isRoutineSym(generic) || generic.typeParams.length == 0 || built.typeParams.length != 0) return null;
 	const bindings = createUnifyBindings();
 	unifyType(generic.symbolType, built.symbolType, bindings);
 	const types: Type[] = [];
@@ -717,7 +717,7 @@ function tierGenericAt(generic: Symbol, built: Symbol, builtShape: string): Symb
 }
 
 function instantiateTier(generic: Symbol, types: Type[], built: Symbol): Symbol | null {
-	const at = _tierInstanceHost!;
+	const at = _tierInstanceHost ?? preludeBodyCtx(raiserPreludeCtx(), generic.modulePath);
 	const errorsBefore = at.errors.length;
 	const tierInst = instantiateGenericFunction(generic, generic.typeParams, types, at, built.declNode != null ? built.declNode.location : makeLoc(1, 1));
 	for (let i = errorsBefore; i < at.errors.length; i += 1) {
