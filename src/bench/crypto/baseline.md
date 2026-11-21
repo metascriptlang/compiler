@@ -231,3 +231,63 @@ MD5 and Ed25519 verify; level on Ed25519 sign and X25519. Behind on the SHA-2 fa
 HMAC/HKDF at small sizes, PBKDF2 and Argon2id (0.54), ChaCha20-Poly1305 (0.52 seal), and AES (0.07 to 0.2): noble's
 AES reads secret-indexed tables, which std/crypto refuses. The async SHA-256 row now equals the sync one; in the table above it was 81.6
 against 107.4.
+
+## rtx — the MetaScript port on JS against noble, at the close of the JS work
+
+Same arms and recipe as the two tables above (`src/bench/run.sh crypto 1`, arms `js-port noble`, node 24.1.0 with
+`crypto.subtle` removed, noble 2.4.0, one round), main `63f7a0c7e42` (tree `34795a673042`), 2026-11-21, the
+candidate built from that tree. rtx was shared with gates at load 25.5 before and 15.6 after, heavier than the table
+above, so read the ratios.
+
+| row | unit | js-port | noble |
+|---|---|---|---|
+| sha256 digest 32 B | us/op | 0.455 | 0.985 |
+| sha256 digest 1 KB | MB/s | 237.526 | 274.984 |
+| sha256 digest 64 KB | MB/s | 265.769 | 331.897 |
+| sha256 digest 1 MB | MB/s | 292.28 | 337.081 |
+| sha512 digest 64 B | us/op | 1.621 | 1.625 |
+| sha512 digest 1 MB | MB/s | 162.007 | 180.066 |
+| sha256 digest 1 MB async | MB/s | 286.585 | 336.914 |
+| sha1 digest 1 MB | MB/s | 435.502 | 458.871 |
+| md5 digest 1 MB | MB/s | 528.957 | 133.334 |
+| blake2b-512 digest 1 MB | MB/s | 110.102 | 77.423 |
+| hmac-sha256 32 B | us/op | 2.075 | 3.165 |
+| pbkdf2-sha256 100k | us/op | 80819.936 | 60303.957 |
+| hkdf-sha256 32 B | us/op | 5.336 | 5.791 |
+| randomBytes 32 B | us/op | 1.505 | 1.52 |
+| argon2id t3 m4M p1 | us/op | 37969.154 | 30676.274 |
+| ed25519 sign 64 B | us/op | 243.153 | 279.971 |
+| ed25519 signSync 64 B | us/op | 252.569 | 280.216 |
+| ed25519 verify 64 B | us/op | 653.751 | 639.68 |
+| x25519 shared | us/op | 527.093 | 563.22 |
+| aes-256-gcm seal 1 MB | MB/s | 16.726 | 102.33 |
+| aes-256-gcm open 1 MB | MB/s | 16.471 | 102.878 |
+| aes-256-gcm sealSync 1 MB | MB/s | 16.41 | 101.721 |
+| aes-256-cbc encrypt 1 MB | MB/s | 10.974 | 189.114 |
+| chacha20-poly1305 seal 1 MB | MB/s | 137.689 | 215.989 |
+| chacha20-poly1305 open 1 MB | MB/s | 149.798 | 245.022 |
+| rsa-2048 sign pkcs1 64 B | us/op | 2196.202 | - |
+| rsa-2048 verify pkcs1 64 B | us/op | 108.902 | - |
+| rsa-2048 oaep decrypt 32 B | us/op | 2330.23 | - |
+| ecdsa-p256 sign 64 B | us/op | 120.808 | 418.273 |
+| ecdsa-p256 verify 64 B | us/op | 651.742 | 1937.901 |
+| ecdh-p256 shared | us/op | 569.537 | 2303.887 |
+| sha256 stream 16x64 KB | MB/s | 259.68 | 342.063 |
+
+Read: ahead of noble on SHA-256 at 32 B (2.2 times), HMAC (1.5), HKDF (1.1), BLAKE2b (1.4), MD5, ECDSA sign (3.5),
+ECDSA verify (3.0), ECDH (4.0), Ed25519 sign (1.15) and X25519; level on SHA-512 at 64 B, SHA-1, randomBytes and
+Ed25519 verify. Behind on SHA-256/512 at 1 KB and up (0.86 to 0.9), PBKDF2 (0.75), Argon2id (0.81), ChaCha20-Poly1305
+(0.6 to 0.64 in this run; 0.85 seal in a one-row bench on a quiet oci-u, 207 against 244 MB/s) and AES
+(0.06 to 0.16), which reads secret-indexed tables in noble and none in std/crypto.
+
+What the JS work tried and dropped, rtx and oci-u, node 24.1, each against the same tree without it:
+
+- `| 0` in a kernel whose loads stay uint32, and holding only some of a routine's uint32 locals as int32 bits: slower,
+  the engine merging the two representations at every loop phi (sha512 64 B 1.30 -> 1.46 us; Argon2id 32 -> 52 ms with
+  its straight-line `mulHigh` held). The JS pass holds a whole routine or none (docs/LANG.md §Sized Integer Types).
+- Writing ChaCha's rotation inline instead of the `rotl` helper: no gain on rtx once the pass holds the kernel.
+- A 160-word SHA-512 schedule together with a two-block pending Uint8Array per hash state: twice the time at 32 B.
+- `fill(0)` for wipes instead of the byte loop: no gain.
+- A module-level schedule shared by every hash state: refused under `spawn`, which may run two states at once.
+- noble's float `mulHigh` in Argon2id: 55 against 45 ms for the 16-bit halves kept.
+- A transform rule proving `for (i = k; i < view.length; i++)` span reads in bounds: 1% on PBKDF2 and HKDF, not built.
