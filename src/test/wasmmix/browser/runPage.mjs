@@ -90,7 +90,14 @@ export async function runPage(dir, entry, timeoutMs = 30000) {
 				error ??= d.exception?.description ?? d.text;
 			}
 		};
+		let closing = false;
+		ws.onclose = () => {
+			if (!closing) error ??= 'Chrome closed its DevTools connection';
+			for (const r of pending.values()) r({});
+			pending.clear();
+		};
 		const send = (method, params = {}) => new Promise((r) => {
+			if (ws.readyState !== WebSocket.OPEN) return r({});
 			const id = next++;
 			pending.set(id, r);
 			ws.send(JSON.stringify({ id, method, params }));
@@ -111,13 +118,14 @@ export async function runPage(dir, entry, timeoutMs = 30000) {
 			quiet = lines.length === seen ? quiet + 50 : 0;
 			seen = lines.length;
 		}
+		closing = true;
 		await send('Browser.close');
 		ws.close();
 	} catch (e) {
 		error ??= e.message;
 	} finally {
 		browser.kill();
-		await new Promise((r) => (browser.exitCode === null ? browser.once('exit', r) : r()));
+		await new Promise((r) => (browser.exitCode === null && browser.signalCode === null ? browser.once('exit', r) : r()));
 		server.close();
 		rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
 	}
