@@ -126,8 +126,13 @@ Rejected foundations:
   binary-format-specific stale-frame repair;
 - writable executable jump tables: architecture-specific instruction encoding plus
   MAP_JIT/codesign constraints on Apple Silicon;
-- Raiser as the primary Neon runtime: suitable for logic-only eval, not the native render
-  path.
+- Raiser as the Neon render path. The Raiser runs the app's logic, Neon's guest-side modules
+  included (signals, owners, the element tree a view describes); the host, layout, paint, Void
+  and Pulse stay native, reached from the guest through host routines. Measured 2026-11-21 on
+  m1m with the slice-2 chunk-format candidate: Neon `tests/platform/raiserBridge.test.ms` passes
+  19 of 19, a guest compiled to Raiser bytecode mounting Neon views whose nodes the native host
+  creates through `ui.*` routines; the Alloium editor guest compiles to 108 Raiser chunks, 43 of
+  them Neon modules. Not measured: a guest driving Void or Pulse directly.
 
 ### Per-symbol registry (selected 2026-09-30)
 
