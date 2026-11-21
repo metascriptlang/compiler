@@ -18,11 +18,12 @@ import { hmacOf, hkdfOf, pbkdf2Of } from "std/crypto/pure/hmac";
 import { kindSha256, kindSha512 } from "std/crypto/pure/state";
 import { blake2bOf } from "std/crypto/pure/blake2b";
 import { Buffer } from "std/core/buffer";
-import { expandKey, expandKeyDecrypt, gcmSealWithNonce, gcmOpen, cbcEncrypt, cbcDecrypt } from "std/crypto/pure/aes";
+import { expandKey, expandKeyDecrypt, gcmSealWithNonce, gcmOpen, cbcEncrypt, cbcDecrypt, KeySchedule, wipeKeySchedule } from "std/crypto/pure/aes";
 import { keyWords, xchachaSealInto, xchachaOpenInto } from "std/crypto/pure/chacha";
 import { argon2Raw, Argon2Mode } from "std/crypto/pure/argon2";
 import { pemDecode } from "std/crypto/pure/pem";
-import { RsaPrivateData } from "std/crypto/pure/rsaKey";
+import { RsaPrivateData, rsaWipePrivate } from "std/crypto/pure/rsaKey";
+import { wipeBytes, wipeWords } from "std/crypto/pure/secret";
 import { rsaPrivateFromPkcs8, rsaSignPkcs1, rsaOaepDecrypt } from "std/crypto/pure/rsa";
 import { Modulus } from "std/crypto/pure/ff";
 import { keyAPkcs8, oaepSha256 } from "std/crypto/pure/rsaFixtures";
@@ -40,9 +41,35 @@ function fixed(seed: int32, length: int32): uint8[] {
 	return out;
 }
 
+/**
+ * The secrets a tainted run marked, held until its output is read and then wiped, as a caller wipes what it holds
+ * before letting it go: freeing a block still marked would report the allocator's own look at it, not the primitive.
+ */
+const heldSecrets: uint8[][] = [];
+const heldKeys: RsaPrivateData[] = [];
+const heldSchedules: KeySchedule[] = [];
+const heldWords: uint32[][] = [];
+
+function held(schedule: KeySchedule): KeySchedule {
+	heldSchedules.push(schedule);
+	return schedule;
+}
+
+function holdSecret(s: uint8[]): void {
+	markSecret(s);
+	heldSecrets.push(s);
+}
+
+function wipeHeld(): void {
+	for (const s of heldSecrets) wipeBytes(s);
+	for (const key of heldKeys) rsaWipePrivate(key);
+	for (const schedule of heldSchedules) wipeKeySchedule(schedule);
+	for (const words of heldWords) wipeWords(words);
+}
+
 function secretOf(seed: int32, length: int32, taint: boolean): uint8[] {
 	const s = fixed(seed, length);
-	if (taint) markSecret(s);
+	if (taint) holdSecret(s);
 	return s;
 }
 
@@ -51,9 +78,12 @@ function or(found: uint8[] | null, what: string): uint8[] {
 	return found;
 }
 
+/** The bytes of a result buffer, which is wiped after the copy as a caller wipes a plaintext it is done with. */
 function orBytes(found: Buffer | null, what: string): uint8[] {
 	if (found == null) throw new Error(`${what} returned null`);
-	return [...found];
+	const copy = [...found];
+	wipeBytes(found);
+	return copy;
 }
 
 function rsaKey(): RsaPrivateData {
@@ -80,6 +110,7 @@ function rsaKeyTainted(taint: boolean): RsaPrivateData {
 		for (const part of [key.d, key.p, key.q, key.dp, key.dq, key.qi]) markSecret(part);
 		markModulus(key.pModulus);
 		markModulus(key.qModulus);
+		heldKeys.push(key);
 	}
 	return key;
 }
@@ -110,24 +141,25 @@ function run(name: string, taint: boolean): uint8[] {
 	if (name == "p384Ecdh") return or(ecdhShared(p384, secretOf(5, 48, taint), or(ecPublicPoint(p384, fixed(7, 48)), "peer")), name);
 	if (name == "rsaSignPkcs1") return or(rsaSignPkcs1(rsaKeyTainted(taint), "sha256", message), name);
 	if (name == "rsaOaepDecrypt") return or(rsaOaepDecrypt(rsaKeyTainted(taint), oaepSha256.decodeHex()), name);
-	if (name == "aesGcmSeal") return [...gcmSealWithNonce(expandKey(secretOf(8, 32, taint)), nonce12, secretOf(9, 100, taint), message)];
+	if (name == "aesGcmSeal") return orBytes(gcmSealWithNonce(held(expandKey(secretOf(8, 32, taint))), nonce12, secretOf(9, 100, taint), message), name);
 	if (name == "aesGcmOpen") {
 		const sealed = gcmSealWithNonce(expandKey(fixed(8, 32)), nonce12, fixed(9, 100), message);
-		return orBytes(gcmOpen(expandKey(secretOf(8, 32, taint)), sealed, message), name);
+		return orBytes(gcmOpen(held(expandKey(secretOf(8, 32, taint))), sealed, message), name);
 	}
-	if (name == "aesCbcEncrypt") return [...cbcEncrypt(expandKey(secretOf(10, 16, taint)), iv16, secretOf(11, 64, taint))];
+	if (name == "aesCbcEncrypt") return orBytes(cbcEncrypt(held(expandKey(secretOf(10, 16, taint))), iv16, secretOf(11, 64, taint)), name);
 	if (name == "aesCbcDecrypt") {
 		const cipher = cbcEncrypt(expandKey(fixed(10, 16)), iv16, fixed(11, 64));
-		return orBytes(cbcDecrypt(expandKeyDecrypt(secretOf(10, 16, taint)), iv16, cipher), name);
+		return orBytes(cbcDecrypt(held(expandKeyDecrypt(secretOf(10, 16, taint))), iv16, cipher), name);
 	}
 	if (name == "xchachaSeal" || name == "xchachaOpen") {
 		const words = new Array<uint32>(8);
+		if (taint) heldWords.push(words);
 		const plain = fixed(13, 100);
 		const sealed = new Array<uint8>(24 + plain.length + 16);
 		for (let i = 0; i < 24; i++) sealed[i] = (i + 1) as uint8;
 		if (name == "xchachaSeal") {
 			keyWords(secretOf(12, 32, taint), words);
-			if (taint) markSecret(plain);
+			if (taint) holdSecret(plain);
 			xchachaSealInto(words, message, plain, sealed);
 			return sealed;
 		}
@@ -208,6 +240,7 @@ function main(): int32 {
 		console.log(`the tainted run of ${name} changed its output`);
 		return 15;
 	}
+	wipeHeld();
 	console.log(`STAGE taint ok ${name} (${tainted} of ${out.length} output bytes carried the secret)`);
 	return 0;
 }
