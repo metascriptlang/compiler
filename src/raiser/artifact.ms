@@ -23,6 +23,7 @@ export enum LoadErrorKind {
 	DangerBuild,
 	Init,
 	RestartRequired,
+	Rejected,   // an in-place reload whose handler or initializer threw: the running program was put back as it was
 }
 
 export interface LoadError {

@@ -3,7 +3,8 @@ import { linkRaiserChunks } from "../codegen/raiser/chunks";
 import { encodeRaiserArtifact, readRaiserArtifact } from "../raiser/artifact";
 import { RaiserOpcode } from "../raiser/bytecode";
 import { RAISER_RUNTIME_FINGERPRINT } from "../raiser/fingerprint";
-import { LoadError, LoadErrorKind, LoadedArtifact, LoadedRun, runSavedProgram, rerunSavedProgram } from "./load";
+import { LoadError, LoadErrorKind, LoadedArtifact, LoadedRun, runSavedProgram, rerunSavedProgram, swapSavedProgram } from "./load";
+import { RaiserRegistry } from "../raiser/registry";
 import { ensureHostTableLoaded } from "../compiler/meta/hostTable";
 import { Uint8Array } from "std/core/typed/core";
 import { setRecoverableBuild, BUILD_STOPPED } from "../compiler/io";
@@ -47,11 +48,13 @@ export interface Interpreter {
 	output: string[];
 	system: System | null;
 	artifact: LoadedArtifact | null;   // the saved program loadProgram or reloadProgram ran last
+	registry: RaiserRegistry | null;   // its symbols, which an in-place reload keeps
 }
 
 export interface Reload {
 	output: string[];
 	reloaded: string[];   // the chunks this reload read and checked; the others came from the running program
+	reset: string[];      // module variables an in-place reload gave new storage because their type changed
 }
 
 export interface Routine {
@@ -155,7 +158,7 @@ export function createInterpreter(runtimeRoot: string, searchPaths: string[] = [
 	}
 	setHostRuntimeDir(runtimeRoot);
 	const sandbox = system != null ? readingRuntimeFromMachine(system, [runtimeRoot, resolveRuntimeDir()]) : null;
-	return Result.ok({ opts, session: createBuildSession(true), run: null, output: [], system: sandbox, artifact: null });
+	return Result.ok({ opts, session: createBuildSession(true), run: null, output: [], system: sandbox, artifact: null, registry: null });
 }
 
 function errorAt(file: string, message: string): Diagnostic {
@@ -205,6 +208,7 @@ function evaluate(interp: Interpreter, path: string): Result<Evaluation, Diagnos
 	const exitCode = ctx.lastResult.kind == RaiserValueKind.Int ? ctx.lastResult.intVal as int32 : 0;
 	interp.run = ctx;
 	interp.artifact = null;
+	interp.registry = null;
 	interp.output = lines;
 	return Result.ok({ output, exitCode, warnings: diagnostics });
 }
@@ -258,7 +262,7 @@ export function loadProgram(bytes: Uint8Array, system: System | null = null): Re
 		if (!loaded.ok) return Result.err(loaded.error);
 		const run = startedRun(loaded.value);
 		if (!run.ok) return Result.err(run.error);
-		return Result.ok({ opts: newCliOptions(), session: createBuildSession(true), run: run.value, output: loaded.value.output, system, artifact: loaded.value.artifact });
+		return Result.ok({ opts: newCliOptions(), session: createBuildSession(true), run: run.value, output: loaded.value.output, system, artifact: loaded.value.artifact, registry: loaded.value.registry });
 	} finally {
 		setActiveSystem(outer);
 	}
@@ -281,7 +285,28 @@ export function reloadProgram(interp: Interpreter, bytes: Uint8Array): Result<Re
 		interp.run = run.value;
 		interp.output = loaded.value.output;
 		interp.artifact = read;
-		return Result.ok({ output: loaded.value.output, reloaded });
+		interp.registry = loaded.value.registry;
+		return Result.ok({ output: loaded.value.output, reloaded, reset: [] });
+	} finally {
+		setActiveSystem(outer);
+	}
+}
+
+// A changed program for the one `interp` runs, swapped into its VM in place (docs/HCR.md): module variables keep their
+// values, routines already selected or held reach the new code, and `@beforeReload` / `@afterReload` handlers run around
+// the swap. A changed class layout or library chunk is refused as needing a restart; a refusal, or a handler or
+// initializer that throws, leaves the running program and its state as they were.
+export function reloadProgramInPlace(interp: Interpreter, bytes: Uint8Array): Result<Reload, LoadError> {
+	if (interp.artifact == null || interp.registry == null || interp.run == null) return Result.err({ kind: LoadErrorKind.Init, message: "the interpreter runs no loaded program; loadProgram starts one" });
+	ensureHostTableLoaded();
+	const outer = activeSystem();
+	setActiveSystem(interp.system);
+	try {
+		const running: LoadedRun = { run: interp.run!, output: interp.output, artifact: interp.artifact!, registry: interp.registry! };
+		const swapped = swapSavedProgram(rawBytes(bytes), running);
+		if (!swapped.ok) return Result.err(swapped.error);
+		interp.artifact = running.artifact;
+		return Result.ok({ output: swapped.value.output, reloaded: swapped.value.reloaded, reset: swapped.value.reset });
 	} finally {
 		setActiveSystem(outer);
 	}
@@ -1377,5 +1402,157 @@ test "a changed library chunk needs a restart, and the running program keeps run
 	const refused = reloadProgram(app, savedBytes(editor, `${dir}/app/main.ms`));
 	assert !refused.ok && refused.error.kind == LoadErrorKind.RestartRequired && refused.error.message.includes("logic.ms"), refused.ok ? "reloaded" : refused.error.message;
 	assert textCall(app, "step") == "v1 2";
+	removeAll(dir);
+}
+
+function refusal(r: Result<Reload, LoadError>): string {
+	return r.ok ? "" : `refused (${r.error.kind}): ${r.error.message}`;
+}
+
+// The text a routine returns, or its failure, so an assertion shows which.
+function textOf(interp: Interpreter, name: string): string {
+	const r = callRoutine(interp, routineOf(interp, name), []);
+	return r.ok ? r.value.text() : `failed: ${r.error}`;
+}
+
+function intOf(interp: Interpreter, routine: Routine): string {
+	const r = callRoutine(interp, routine, []);
+	return r.ok ? `${unboxInt(r.value.root)}` : `failed: ${r.error}`;
+}
+
+function appChunks(reload: Result<Reload, LoadError>): string {
+	return reload.ok ? reload.value.reloaded.filter((id: string): boolean => id != "").join(",") : refusal(reload);
+}
+
+const INDIRECT_LOGIC = `export struct Pair {\n\tfirst: int32;\n\tsecond: int32;\n}\n\nlet calls: int32 = 0;\n\n`
+	+ `export function base(): int32 { return 7; }\n\nexport function tick(): int32 {\n\tcalls += 1;\n\treturn calls;\n}\n\n`
+	+ `function offset(): int32 { return 3; }\n\nexport function value(): int32 { return base() + offset(); }\n\n`
+	+ `export function pair(scale: int32): Pair { return { first: scale, second: scale * 2 }; }\n`;
+
+test "an in-place reload runs an edited body, keeps each module variable's value, and a held routine reaches the new body" {
+	const dir = projectDir();
+	writeFile(`${dir}/logic.ms`, INDIRECT_LOGIC);
+	writeFile(`${dir}/main.ms`, `import { base, pair, tick, value } from "./logic";\nconst held: () => int32 = base;\n`
+		+ `export function indirect(): int32 { return value() + pair(10).second + held(); }\nexport function ticks(): int32 { return tick(); }\n`);
+	const editor = testInterpreter();
+	const loaded = loadProgram(savedBytes(editor, `${dir}/main.ms`));
+	assert loaded.ok, loaded.ok ? "" : loaded.error.message;
+	const app = loaded.value;
+	const indirect = routineOf(app, "indirect");
+	const ticks = routineOf(app, "ticks");
+	assert intOf(app, indirect) == "37", intOf(app, indirect);
+	assert intOf(app, ticks) == "1", intOf(app, ticks);
+	assert intOf(app, ticks) == "2", intOf(app, ticks);
+	writeFile(`${dir}/logic.ms`, INDIRECT_LOGIC.replace("return 7;", "return 70;").replace("calls += 1;", "calls += 10;"));
+	const swapped = reloadProgramInPlace(app, savedBytes(editor, `${dir}/main.ms`));
+	assert appChunks(swapped) == "logic.ms", appChunks(swapped);
+	assert intOf(app, indirect) == "163", intOf(app, indirect);
+	assert intOf(app, ticks) == "12", intOf(app, ticks);
+	removeAll(dir);
+}
+
+const CELL = `let hits: int32 = 0;\n\nexport class Cell<T> {\n\tprivate value: T;\n\n\tconstructor(value: T) {\n\t\tthis.value = value;\n\t}\n\n`
+	+ `\tget(): T {\n\t\thits += 1;\n\t\treturn this.value;\n\t}\n}\n\nexport function hitCount(): int32 { return hits; }\n\n`
+	+ `export function wrap<T>(value: T): Cell<T> {\n\thits += 1;\n\treturn new Cell<T>(value);\n}\n`;
+
+test "an in-place reload adds an instance of another module's generic over the app's own type" {
+	const dir = projectDir();
+		ensureDir(`${dir}/app`);
+	writeFile(`${dir}/app/cell.ms`, CELL);
+	const before = `import { Cell, wrap, hitCount } from "./cell";\n\nclass Item {\n\tname: string = "i";\n}\n\n`;
+	writeFile(`${dir}/app/logic.ms`, before + `export function run(): int32 {\n\tconst items = new Map<string, Item>();\n\titems.set("a", new Item());\n`
+		+ `\tconst c = wrap(new Cell<int32>(5).get());\n\treturn (c.get() + hitCount() + items.size) as int32;\n}\n`);
+	writeFile(`${dir}/app/main.ms`, `import { run } from "./logic";\nexport function runs(): int32 { return run(); }\n`);
+	const editor = testInterpreter();
+	const loaded = loadProgram(savedBytes(editor, `${dir}/app/main.ms`));
+	assert loaded.ok, loaded.ok ? "" : loaded.error.message;
+	const app = loaded.value;
+	const runs = routineOf(app, "runs");
+	assert intOf(app, runs) == "9", intOf(app, runs);
+	writeFile(`${dir}/app/logic.ms`, before + `class Tag {\n\tlabel: string = "tag";\n}\n\n`
+		+ `export function run(): int32 {\n\tconst items = new Map<string, Item>();\n\titems.set("a", new Item());\n\tconst tag = wrap(new Tag());\n`
+		+ `\tconst c = wrap(new Cell<int32>(5).get());\n\treturn (c.get() + hitCount() + items.size + tag.get().label.length) as int32;\n}\n`);
+	const swapped = reloadProgramInPlace(app, savedBytes(editor, `${dir}/app/main.ms`));
+	assert appChunks(swapped).includes("logic.ms") && !appChunks(swapped).includes("main.ms") && !appChunks(swapped).includes("refused"), appChunks(swapped);
+	assert intOf(app, runs) == "16", intOf(app, runs);
+	removeAll(dir);
+}
+
+test "an in-place reload keeps a generic's state across new instances and an edit of its private helper" {
+	const dir = projectDir();
+	const cell = `let hits: int32 = 0;\n\nfunction advance(n: int32): int32 { return n + 1; }\n\n`
+		+ `export function echo<T>(value: T): T {\n\thits = advance(hits);\n\treturn value;\n}\n\nexport function hitCount(): int32 { return hits; }\n`;
+	writeFile(`${dir}/cell.ms`, cell);
+	writeFile(`${dir}/a.ms`, `import { echo } from "./cell";\nexport function runA(): string { return echo<int32>(5).toString(); }\n`);
+	writeFile(`${dir}/b.ms`, `import { echo } from "./cell";\nexport function runB(): string { return echo<int32>(7).toString(); }\n`);
+	writeFile(`${dir}/main.ms`, `import { runA } from "./a";\nimport { runB } from "./b";\nimport { hitCount } from "./cell";\n`
+		+ "export function show(): string { const a = runA(); const b = runB(); return `${a} ${b} hits ${hitCount()}`; }\n");
+	const editor = testInterpreter();
+	const loaded = loadProgram(savedBytes(editor, `${dir}/main.ms`));
+	assert loaded.ok, loaded.ok ? "" : loaded.error.message;
+	const app = loaded.value;
+	assert textOf(app, "show") == "5 7 hits 2", textOf(app, "show");
+	writeFile(`${dir}/a.ms`, `import { echo } from "./cell";\nexport function runA(): string {\n\tconst text = echo<string>("new");\n\treturn text + echo<int64>(9).toString();\n}\n`);
+	writeFile(`${dir}/b.ms`, `import { echo } from "./cell";\nexport function runB(): string {\n\tconst text = echo<string>("b");\n\treturn text + echo<int32>(8).toString();\n}\n`);
+	const generics = appChunks(reloadProgramInPlace(app, savedBytes(editor, `${dir}/main.ms`)));
+	assert generics == "a.ms,b.ms", generics;
+	assert textOf(app, "show") == "new9 b8 hits 6", textOf(app, "show");
+	writeFile(`${dir}/cell.ms`, cell.replace("let hits: int32 = 0;", "let hits: int32 = 999;").replace("n + 1", "n + 10"));
+	const helper = appChunks(reloadProgramInPlace(app, savedBytes(editor, `${dir}/main.ms`)));
+	assert helper == "cell.ms", helper;
+	assert textOf(app, "show") == "new9 b8 hits 46", textOf(app, "show");
+	removeAll(dir);
+}
+
+const SHAPES = `export class Shape {\n\tside: int32;\n\n\tconstructor(side: int32) {\n\t\tthis.side = side;\n\t}\n\n\tarea(): int32 { return 0; }\n}\n\n`
+	+ `export class Square extends Shape {\n\tarea(): int32 { return this.side * this.side; }\n}\n\n`
+	+ `export function makeSquare(side: int32): Shape { return new Square(side); }\n`;
+
+test "an in-place reload that changes a class layout is refused as needing a restart, and the program keeps its state" {
+	const dir = projectDir();
+	writeFile(`${dir}/shapes.ms`, SHAPES);
+	writeFile(`${dir}/main.ms`, `import { Shape, makeSquare } from "./shapes";\nconst kept: Shape = makeSquare(3);\nlet count: int32 = 0;\n`
+		+ "export function step(): string { count += 1; return `${kept.area()} ${count}`; }\n");
+	const editor = testInterpreter();
+	const loaded = loadProgram(savedBytes(editor, `${dir}/main.ms`));
+	assert loaded.ok, loaded.ok ? "" : loaded.error.message;
+	const app = loaded.value;
+	assert textOf(app, "step") == "9 1", textOf(app, "step");
+	writeFile(`${dir}/shapes.ms`, SHAPES.replace("\tside: int32;\n", "\tside: int32;\n\tlabel: string = \"s\";\n"));
+	const refused = reloadProgramInPlace(app, savedBytes(editor, `${dir}/main.ms`));
+	assert !refused.ok && refused.error.kind == LoadErrorKind.RestartRequired, refused.ok ? "reloaded" : refused.error.message;
+	if (!refused.ok) assert refused.error.message.includes("'Shape'") && refused.error.message.includes("shapes.ms"), refused.error.message;
+	assert textOf(app, "step") == "9 2", textOf(app, "step");
+	writeFile(`${dir}/shapes.ms`, SHAPES.replace("this.side * this.side", "this.side * this.side * 2"));
+	const edited = reloadProgramInPlace(app, savedBytes(editor, `${dir}/main.ms`));
+	assert edited.ok, refusal(edited);
+	assert textOf(app, "step") == "18 3", textOf(app, "step");
+	removeAll(dir);
+}
+
+const LIFECYCLE = `@beforeReload\nfunction quiesce(): void { console.log("before v1"); }\n\n@afterReload\nfunction resume(): void { console.log("after v1"); }\n\n`
+	+ `export function label(): string { return "v1"; }\n`;
+
+test "an in-place reload quiesces the old generation and resumes the new one, and a throwing handler rolls it back" {
+	const dir = projectDir();
+	writeFile(`${dir}/lifecycle.ms`, LIFECYCLE);
+	writeFile(`${dir}/main.ms`, `import { label } from "./lifecycle";\nlet count: int32 = 0;\n`
+		+ "export function step(): string { count += 1; return `${label()} ${count}`; }\n");
+	const editor = testInterpreter();
+	const loaded = loadProgram(savedBytes(editor, `${dir}/main.ms`));
+	assert loaded.ok, loaded.ok ? "" : loaded.error.message;
+	const app = loaded.value;
+	assert textOf(app, "step") == "v1 1", textOf(app, "step");
+	writeFile(`${dir}/lifecycle.ms`, LIFECYCLE.replaceAll("v1", "v2"));
+	const swapped = reloadProgramInPlace(app, savedBytes(editor, `${dir}/main.ms`));
+	assert swapped.ok, refusal(swapped);
+	const printed = (swapped.ok ? swapped.value.output : []).map((line: string): string => line.trim()).join("|");
+	assert printed == "before v1|after v2", printed;
+	assert textOf(app, "step") == "v2 2", textOf(app, "step");
+	writeFile(`${dir}/lifecycle.ms`, LIFECYCLE.replaceAll("v1", "v3").replace(`console.log("after v3");`, `throw new Error("cannot resume");`));
+	const refused = reloadProgramInPlace(app, savedBytes(editor, `${dir}/main.ms`));
+	assert !refused.ok && refused.error.kind == LoadErrorKind.Rejected, refused.ok ? "reloaded" : refused.error.message;
+	if (!refused.ok) assert refused.error.message.includes("after-reload handler") && refused.error.message.includes("rolled back lifecycle.ms"), refused.error.message;
+	assert textOf(app, "step") == "v2 3", textOf(app, "step");
 	removeAll(dir);
 }
