@@ -94,7 +94,7 @@ export function isAnalysableFieldAccess(orig: Node): boolean {
 			NodeKind.Identifier => {
 				const sym = n.resolvedSym;
 				if (sym == null) return false;
-				if (sym.symbolKind != SymbolKind.Variable && sym.symbolKind != SymbolKind.Temp) return false;
+				if (sym.symbolKind != SymbolKind.Variable && sym.symbolKind != SymbolKind.Temp && sym.symbolKind != SymbolKind.Parameter) return false;
 				if (hasFlag(sym, SymbolFlag.Global)) return false;
 				if (isCursorSym(sym)) return false;
 				return true;
@@ -337,10 +337,10 @@ test "isAnalysableFieldAccess: field of a local = true" {
 	assert isAnalysableFieldAccess(n);
 }
 
-test "isAnalysableFieldAccess: field of a parameter = false" {
+test "isAnalysableFieldAccess: field of a parameter = true, its ownership is the injector's to decide" {
 	const n = getExpr("x.f;");
 	attachSymAll(n, "x", makeSymbol("x", SymbolKind.Parameter, noneType(), false));
-	assert !isAnalysableFieldAccess(n);
+	assert isAnalysableFieldAccess(n);
 }
 
 test "isAnalysableFieldAccess: static field of a class or module = false" {

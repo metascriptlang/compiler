@@ -2095,18 +2095,12 @@ function ownsMovableValue(sym: Symbol, dctx: DrcContext): boolean {
 
 function isLastReadFieldSafe(node: Node, idx: number, stmts: Node[], dctx: DrcContext): boolean {
 	if (node == null) return false;
-	// Gate: must be analysable field access (local, not global, not cursor, not param)
 	if (!isAnalysableFieldAccess(node)) return false;
 	if (unownedSlotOf(node)) return false;
 	const rootSym = getRootSym(node);
-	if (rootSym == null) return false;
-	// Standard safety checks (same as isLastReadSafe)
-	if (rootSym.symbolKind == SymbolKind.Parameter) return false;
-	const vi = findVarInfoInContext(dctx, rootSym);
-	if (vi != null && vi.isCursor) return false;
+	if (rootSym == null || !ownsMovableValue(rootSym, dctx)) return false;
 	const rootBorrowsItsFields = !classifyRc(rootSym.symbolType, dctx).needsCleanup;
 	if (rootBorrowsItsFields) return false;
-	if (symListHas(dctx.finallyProtectedVars, rootSym)) return false;
 	// Field-level CFG query with alias-aware BFS
 	if (dctx.currentFuncBody != null) {
 		return isLastReadCfgNodeCached(rootSym, node, dctx.currentFuncBody, dctx.cfgCache);

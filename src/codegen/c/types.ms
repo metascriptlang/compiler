@@ -1047,10 +1047,10 @@ function abiTypeOf(inner: Readonly<Type | null>): Readonly<Type | null> {
 }
 
 // Should this promoted param use const qualifier?
-// Only unmutated struct params get const — all other promoted types use plain T*.
+// Only unmutated, borrowed struct params get const — a sink param is the callee's to move out of and destroy.
 export function shouldConstParam(paramType: Readonly<Type>, isMutated: boolean): boolean {
 	if (isMutated) return false;
-	if (paramType == null) return false;
+	if (paramType == null || paramType.kind == TypeKind.Sink) return false;
 	const inner = paramAbiType(paramType);
 	return inner != null && isStructType(inner);
 }
