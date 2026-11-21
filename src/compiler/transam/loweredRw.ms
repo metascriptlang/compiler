@@ -171,7 +171,7 @@ export function rwLoad(rw: RwState, modPath: string, ctx: CheckerContext, readNo
 		if (rw.reg.unitIds.get(r[0]) != r[1]) {
 			v.reason = "claims from a module that is not loaded";
 			const have = rw.reg.unitIds.get(r[0]);
-			v.detail = `${r[0]} wanted ${r[1].substring(0, 8)}, ${have == null ? "not loaded" : "loaded as " + have.substring(0, 8)}, position ${rw.position.get(r[0]) ?? -1} of ${rw.position.get(modPath) ?? -1}`;
+			v.detail = `${r[0]} (${r[2]}) wanted ${r[1].substring(0, 8)}, ${have == null ? "not loaded" : "loaded as " + have.substring(0, 8)}, position ${rw.position.get(r[0]) ?? -1} of ${rw.position.get(modPath) ?? -1}`;
 			return v;
 		}
 	}

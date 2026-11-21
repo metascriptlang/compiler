@@ -1069,7 +1069,7 @@ function runLoweredCase(name: string, steps: IcStep[], danger: boolean, totals: 
 				if (line.startsWith(`lowered unit: loaded ${work}/`)) own.push(line.slice(`lowered unit: loaded ${work}/`.length, line.length));
 			}
 			own.sort();
-			if (own.join(" ") != expectedLoaded) reasons.push(`${where}: loaded [${own.join(" ")}] of the project's modules, declared [${expectedLoaded}]; ${lineWith(both(warm), "lowered: loaded=")}`);
+			if (own.join(" ") != expectedLoaded) reasons.push(`${where}: loaded [${own.join(" ")}] of the project's modules, declared [${expectedLoaded}]; ${lineWith(both(warm), "lowered: loaded=")}\n${both(warm).split("\n").filter((l: string): boolean => l.startsWith(`lowered unit: transformed ${work}/`)).join("\n")}`);
 		}
 		const refused = step.attrs.get("lowered-refused");
 		if (refused != null) {

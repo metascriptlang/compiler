@@ -105,6 +105,20 @@ export function sharedOpRead(key: string): string {
 	return sym == null ? "none" : `#${sym.name}#${sym.state as number}`;
 }
 
+// The routine names a module lifted while it lifted the hooks of a type it declares, kept in its unit so a loaded module still owns them.
+export function seededNamesOf(modulePath: string): string[] {
+	const names: string[] = [];
+	const table = _opTables.get(modulePath);
+	if (table != null) for (const n of table.seededNames) names.push(n);
+	names.sort();
+	return names;
+}
+
+export function replaySeededNames(modulePath: string, names: string[]): void {
+	const table = opTableOf(modulePath);
+	for (const n of names) table.seededNames.add(n);
+}
+
 export function setEmitEverywhere(on: boolean): void {
 	_emitEverywhere = on;
 }

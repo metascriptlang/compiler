@@ -79,6 +79,7 @@ export class LoweredPub {
 	textsHead: int32 = 0;
 	mints: string[] = [];
 	mintsHead: int32 = 0;
+	seededNames: string[] = [];
 }
 
 export class LoweredGuard {
@@ -260,6 +261,12 @@ export function encodeLowered(modPath: string, tree: Node, ctx: CheckerContext, 
 	const claimed = new HashSet<int32>();
 	for (let i = 0; i < owned; i += 1) if (!definedSyms.has(i as int32)) claimed.add(i as int32);
 	const owners = new HashSet<string>();
+	const ownerLabels = new HashMap<string, string[]>();
+	const labelClaim = (owner: string, label: string): void => {
+		const held = ownerLabels.get(owner);
+		if (held == null) ownerLabels.set(owner, [label]);
+		else if (held.length < 8 && !held.includes(label)) held.push(label);
+	};
 	if (stageT) {
 		for (const i of claimed) {
 			const s = w.syms[i];
@@ -277,11 +284,19 @@ export function encodeLowered(modPath: string, tree: Node, ctx: CheckerContext, 
 		}
 		for (let i = owned; i < w.syms.length; i += 1) {
 			const claim = reg.symClaims.get(w.syms[i]);
-			if (claim != null) owners.add(claim.substring(1, claim.lastIndexOf("#")));
+			if (claim != null) {
+				const owner = claim.substring(1, claim.lastIndexOf("#"));
+				owners.add(owner);
+				labelClaim(owner, `sym ${w.syms[i].name}`);
+			}
 		}
 		for (let i = 0; i < w.types.length; i += 1) {
 			const claim = reg.typeClaims.get(w.types[i]);
-			if (claim != null) owners.add(claim.substring(1, claim.lastIndexOf("#t")));
+			if (claim != null) {
+				const owner = claim.substring(1, claim.lastIndexOf("#t"));
+				owners.add(owner);
+				labelClaim(owner, `type ${w.types[i].typeName}`);
+			}
 		}
 	}
 	o.emitting = true;
@@ -297,7 +312,7 @@ export function encodeLowered(modPath: string, tree: Node, ctx: CheckerContext, 
 		const sorted: string[] = [];
 		for (const owner of owners) sorted.push(owner);
 		sorted.sort();
-		for (const owner of sorted) o.lines.push(`S\t${escapeP(owner)}\t${reg.unitIds.get(owner) ?? "?"}`);
+		for (const owner of sorted) o.lines.push(`S\t${escapeP(owner)}\t${reg.unitIds.get(owner) ?? "?"}\t${escapeP((ownerLabels.get(owner) ?? []).join(", "))}`);
 	}
 	for (let i = 0; i < frames.length; i += 1) {
 		const f = frames[i];
@@ -448,6 +463,7 @@ function putPub(o: UnitOut, pub: LoweredPub): void {
 		o.putText(op.key);
 		o.putSym(op.sym);
 		o.putBool(op.canon);
+		o.putBool(op.seeded == true);
 		o.end();
 	}
 	o.begin("g");
@@ -466,6 +482,9 @@ function putPub(o: UnitOut, pub: LoweredPub): void {
 	o.end();
 	o.begin("x");
 	o.putTexts(pub.ctxTexts);
+	o.end();
+	o.begin("z");
+	o.putTexts(pub.seededNames);
 	o.end();
 	let offered = 0;
 	for (const keys of pub.offers.keys) offered += keys.length;
@@ -773,6 +792,8 @@ export class OpenUnit {
 	opKeys: string[] = [];
 	opSyms: int32[] = [];
 	opCanon: boolean[] = [];
+	opSeeded: boolean[] = [];
+	seededNames: string[] = [];
 	diagnostics: ModuleError[] = [];
 	asyncHits: int32[] = [];
 	offers: PublishedOffers = new PublishedOffers();
@@ -886,6 +907,7 @@ function parseUnit(text: string, headerEnd: int32, modPath: string, ctx: Checker
 			p.opKeys.push(u.getText());
 			p.opSyms.push(u.getI32());
 			p.opCanon.push(u.getBool());
+			p.opSeeded.push(u.getBool());
 			u.close();
 		}
 	}
@@ -908,6 +930,10 @@ function parseUnit(text: string, headerEnd: int32, modPath: string, ctx: Checker
 	}
 	if (u.problem == "" && u.row("x")) {
 		p.ctxTexts = u.getTexts();
+		u.close();
+	}
+	if (u.problem == "" && u.row("z")) {
+		p.seededNames = u.getTexts();
 		u.close();
 	}
 	if (u.problem == "" && u.row("h")) {
@@ -1110,12 +1136,13 @@ function unitPub(p: OpenUnit): LoadedLowered {
 	for (let i = 0; i < p.opKeys.length; i += 1) {
 		const at = p.opSyms[i];
 		if (at < 0 || at >= syms.length) throw new Error(`internal: lowered unit of ${modPath} lifts an operation on a symbol outside it`);
-		out.pub.ops.push({ key: p.opKeys[i], sym: syms[at], canon: p.opCanon[i] });
+		out.pub.ops.push({ key: p.opKeys[i], sym: syms[at], canon: p.opCanon[i], seeded: p.opSeeded[i] });
 	}
 	out.pub.diagnostics = p.diagnostics;
 	out.pub.asyncHits = p.asyncHits;
 	out.pub.offers = p.offers;
 	out.pub.ctxTexts = p.ctxTexts;
+	out.pub.seededNames = p.seededNames;
 	let at = 0;
 	for (let kind = 0; kind < 3; kind += 1) {
 		for (let i = 0; i < p.offers.keys[kind].length; i += 1) {
@@ -1268,8 +1295,8 @@ export function probeStageT(dir: string, modPath: string, expected: LoweredGuard
 			probe.reads.push([unescapeP(cols[0]), unescapeP(cols[1]), unescapeP(cols[2])]);
 		} else if (line.startsWith("S\t")) {
 			const cols = line.substring(2).split("\t");
-			if (cols.length != 2) throw new Error(`internal: lowered unit of ${modPath} has a malformed owner row`);
-			probe.refs.push([unescapeP(cols[0]), cols[1]]);
+			if (cols.length != 3) throw new Error(`internal: lowered unit of ${modPath} has a malformed owner row`);
+			probe.refs.push([unescapeP(cols[0]), cols[1], unescapeP(cols[2])]);
 		} else if (line.startsWith("Z\t")) probe.refused = unescapeP(line.substring(2));
 		else break;
 		at = stop < 0 ? text.length : stop + 1;
