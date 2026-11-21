@@ -113,7 +113,7 @@ test "comptime values: an unsigned right shift of an int32 or a number is uint32
 
 test "comptime values: unsupported evaluation" {
 	const cases = [
-		{ name: "an operator the engine cannot evaluate is a compile error, not a silent 0 r", source: "const o = { x: 1 }; return \"x\" in o;", low: 0, high: 0 },
+		{ name: "an operator the engine cannot evaluate is a compile error, not a silent 0 r", source: "const xs: number[] = [1]; return \"x\" in xs;", low: 0, high: 0 },
 	];
 	for (const item of cases) {
 		const result = evalSourceFull(item.source);
@@ -127,7 +127,7 @@ test "comptime values: a constant narrowing outside its target is refused before
 }
 
 test "comptime values: an operator the engine cannot evaluate is reported by name" {
-	const result = evalSourceFull("const o = { x: 1 }; return \"x\" in o;");
+	const result = evalSourceFull("const xs: number[] = [1]; return \"x\" in xs;");
 	const expected = "cannot evaluate operator 'in' at comptime";
 	assert result.lastError.contains(expected), result.lastError;
 }
