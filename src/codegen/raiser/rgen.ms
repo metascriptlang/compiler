@@ -591,11 +591,24 @@ function compileReloadPiece(s: RaiserCompState, stmt: Node, piece: ReloadPiece, 
 
 // A chunk's top-level code under reload: each piece keeps its own guard, and a statement temporary runs with every
 // statement up to its last reader when one of their guards is unset (the module's first load, or a new variable).
+// A statement inside such a group runs with it, unguarded: it is the temporary's own move, clear or destroy, which
+// must run whenever the temporary is made. Consecutive statements share one guard, because the move-out peepholes
+// (moveTempOf, movedIntoPackedStorage) fuse a statement with the one emitted right before it.
 function compileReloadableBody(s: RaiserCompState, stmts: Node[], firstLoad: int32, kept: int32): void {
 	const pieces: ReloadPiece[] = [];
 	for (const stmt of stmts) pieces.push(reloadPieceOf(s, stmt));
 	let i = 0;
 	while (i < stmts.length) {
+		if (pieces[i] == ReloadPiece.Statement) {
+			const past = emitUnlessAnyUnset(s, [firstLoad]);
+			while (i < stmts.length && pieces[i] == ReloadPiece.Statement) {
+				compileStmt(s, stmts[i]);
+				resetTemps(s, kept);
+				i += 1;
+			}
+			patchJumpTo(s, past, codeLen(s));
+			continue;
+		}
 		if (pieces[i] != ReloadPiece.Temp) {
 			compileReloadPiece(s, stmts[i], pieces[i], firstLoad);
 			resetTemps(s, kept);
@@ -628,7 +641,10 @@ function compileReloadableBody(s: RaiserCompState, stmts: Node[], firstLoad: int
 		}
 		if (guards.length == 0) guards.push(firstLoad);
 		const past = unconditional ? -1 : emitUnlessAnyUnset(s, guards);
-		for (let k = i; k <= end; k += 1) compileReloadPiece(s, stmts[k], pieces[k], firstLoad);
+		for (let k = i; k <= end; k += 1) {
+			if (pieces[k] == ReloadPiece.Statement) compileStmt(s, stmts[k]);
+			else compileReloadPiece(s, stmts[k], pieces[k], firstLoad);
+		}
 		if (past >= 0) patchJumpTo(s, past, codeLen(s));
 		resetTemps(s, kept);
 		i = end + 1;
