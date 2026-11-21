@@ -29,7 +29,7 @@ import {
 	registerRaiserFuncDemand, clearRaiserFuncDemand,
 	setRaiserModulePath, getRaiserModulePath,
 	resolveRoutine, RaiserCompState,
-	isScalarClass, allocBool, emitBranchIfFalsy, emitJumpPlaceholder, patchJumpTo, codeLen
+	isScalarClass, allocBool, emitBranchIfFalsy, emitJumpPlaceholder, patchJumpTo, codeLen, createCompiledFunction
 } from "./context";
 import { compileStmt, compileBodyReleasingOnRaise, threadConstantTests, dropDeadConstantLoads } from "./statements";
 import { bodyIsErrorBlind } from "../../checker/raises";
@@ -141,7 +141,7 @@ function isExpressionBody(node: Node): boolean {
 }
 
 
-function paramSymbolsOf(decl: Node, name: string): Symbol[] {
+export function paramSymbolsOf(decl: Node, name: string): Symbol[] {
 	if (decl.paramSyms == null) throw new Error(`internal: the Raiser routine '${name}' reached codegen without parameter symbols`);
 	return decl.paramSyms!;
 }
@@ -152,7 +152,7 @@ function ctorArity(ctorSyms: Symbol[]): int32 {
 
 // --- Compile a function body ---
 
-function runtimeParamSyms(decl: Node, name: string): Symbol[] {
+export function runtimeParamSyms(decl: Node, name: string): Symbol[] {
 	const params = paramSymbolsOf(decl, name);
 	const fnType = decl.nodeType;
 	if (fnType == null || fnType.kind != TypeKind.Function) return params;
@@ -213,7 +213,7 @@ function collectRootsIn(s: RaiserCompState, node: Node, aliases: Symbol[]): void
 	forEachChild(node, (child: Node): void => collectRootsIn(s, child, aliases));
 }
 
-function planPackedRoutine(funcMap: RaiserFuncMap, idx: int32, params: Symbol[], body: Node, routine: Symbol | null, entryIdx: int32): boolean {
+export function planPackedRoutine(funcMap: RaiserFuncMap, idx: int32, params: Symbol[], body: Node, routine: Symbol | null, entryIdx: int32): boolean {
 	if (routine == null || routine.symbolType == null || runtimeHostName(routine) != "" || routine.symFlags.has(SymbolFlag.GeneratedOp) || dispatchEntryFor(funcMap.dispatchRegistry, routine) != null) return false;
 	const resultType = routine.symbolType.typeReturn;
 	const s = createCompState();
@@ -270,10 +270,7 @@ export function compileFuncBody(funcMap: RaiserFuncMap, fnName: string, paramSym
 	threadConstantTests(s);
 	dropDeadConstantLoads(s);
 
-	const compiled = createRaiserFunction(fnName, s.code, s.constants, paramSyms.length, 0, s.regClasses.length, s.regClasses, s.inlineSites, packed != null ? packed.shape : null);
-	compiled.copyPlans = s.copyPlans;
-	compiled.classTypes = s.classTypes;
-	return compiled;
+	return createCompiledFunction(s, fnName, paramSyms.length, packed != null ? packed.shape : null);
 }
 
 // --- Class constructor compilation ---
@@ -304,7 +301,7 @@ function zeroedByNewObject(s: RaiserCompState, thisType: Type | null, name: stri
 	return (zero.kind == RaiserValueKind.Int || zero.kind == RaiserValueKind.Bool) && zero.intVal == 0 || zero.kind == RaiserValueKind.Float && zero.floatVal == 0.0;
 }
 
-function compileClassInit(
+export function compileClassInit(
 	funcMap: RaiserFuncMap,
 	className: string, classBody: Node[],
 	ctorSyms: Symbol[], ctorBody: Node | null, globals: RaiserGlobalMap | null = null
@@ -323,14 +320,11 @@ function compileClassInit(
 		compileStmt(s, ctorBody);
 	}
 	emitImplicitReturn(s);
-	const compiled = createRaiserFunction(className + "_init", s.code, s.constants, ctorArity(ctorSyms) + 1, 0, s.regClasses.length, s.regClasses, s.inlineSites);
-	compiled.copyPlans = s.copyPlans;
-	compiled.classTypes = s.classTypes;
-	return compiled;
+	return createCompiledFunction(s, className + "_init", ctorArity(ctorSyms) + 1);
 }
 
 
-function compileClassConstructor(
+export function compileClassConstructor(
 	funcMap: RaiserFuncMap,
 	className: string, classBody: Node[],
 	ctorSyms: Symbol[], ctorBody: Node | null, globals: RaiserGlobalMap | null = null,
@@ -365,10 +359,7 @@ function compileClassConstructor(
 	// Always return this
 	emitRet(s, thisReg);
 
-	const compiled = createRaiserFunction(className + "_new", s.code, s.constants, arity, 0, s.regClasses.length, s.regClasses, s.inlineSites);
-	compiled.copyPlans = s.copyPlans;
-	compiled.classTypes = s.classTypes;
-	return compiled;
+	return createCompiledFunction(s, className + "_new", arity);
 }
 
 // --- Incremental append into a shared image (comptime engine) ---
@@ -491,7 +482,7 @@ function hasGlobal(globals: RaiserGlobalMap, symbol: Symbol): boolean {
 	return false;
 }
 
-function collectRaiserGlobals(node: Node, globals: RaiserGlobalMap, nextSlot: int32): int32 {
+export function collectRaiserGlobals(node: Node, globals: RaiserGlobalMap, nextSlot: int32): int32 {
 	const isStaticField = node.kind == NodeKind.PropertyDecl && (node.data as PropertyDeclData).propIsStatic;
 	if ((node.kind == NodeKind.VariableDecl || isStaticField) && node.resolvedSym != null
 			&& (node.resolvedSym.symFlags.has(SymbolFlag.Global) || isStaticField) && !hasGlobal(globals, node.resolvedSym)) {
@@ -520,8 +511,51 @@ function topLevelAwaitVerdict(n: Node): Visit {
 	};
 }
 
-function hasTopLevelAwait(node: Node): boolean {
+export function hasTopLevelAwait(node: Node): boolean {
 	return anyDescendant(node, topLevelAwaitVerdict);
+}
+
+export interface RaiserModuleBody {
+	init: RaiserFunction;
+	deinit: RaiserFunction | null;
+}
+
+// A module's top-level code as its `__init<suffix>`, and the destruction of its globals as its `__deinit<suffix>`.
+export function compileModuleBody(program: Node, funcMap: RaiserFuncMap, globals: RaiserGlobalMap, suffix: string, hostKeepsGlobals: boolean): RaiserModuleBody {
+	const pd = program.data as ProgramData;
+	const s = createCompState();
+	s.funcMap = funcMap;
+	s.globals = globals;
+	collectLegacyRoots(s, program);
+	s.defaultResult = allocDyn(s);
+	emitLoadConst(s, s.defaultResult, raiserNil());
+	const deinit = createCompState();
+	deinit.funcMap = funcMap;
+	deinit.globals = globals;
+
+	for (let i = 0; i < pd.programStmts.length; i += 1) {
+		const atExit = pd.programStmts[i].flags.has(NodeFlag.GlobalDestroys);
+		compileStmt(atExit ? deinit : s, pd.programStmts[i]);
+		if (atExit) resetTemps(deinit);
+		else resetTemps(s, s.defaultResult + 1);
+	}
+	let deinitFunc: RaiserFunction | null = null;
+	if (deinit.code.length > 0 && !hostKeepsGlobals) {
+		const deinitNil = allocDyn(deinit);
+		emitLoadConst(deinit, deinitNil, raiserNil());
+		emitRet(deinit, deinitNil);
+		deinitFunc = createCompiledFunction(deinit, "__deinit" + suffix, 0);
+	}
+
+	// Post-process: convert Halt → Ret (init functions return to caller)
+	for (let j = 0; j < s.code.length; j += 1) {
+		if (s.code[j].op == RaiserOpcode.Halt && s.code[j].b != 1) {
+			s.code[j] = raiserABC(RaiserOpcode.Ret, s.code[j].a, 0, 0);
+		}
+	}
+
+	emitRet(s, s.defaultResult);
+	return { init: createCompiledFunction(s, "__init" + suffix, 0), deinit: deinitFunc };
 }
 
 export function generateRaiserProject(modules: RaiserModuleInput[], dispatchRegistry: DispatchRegistry, plan: DynamicModulePlan = new DynamicModulePlan(), exported: ExportedSymInfo[] = [], keepGlobals: boolean = false): RaiserModule {
@@ -665,48 +699,13 @@ export function generateRaiserProject(modules: RaiserModuleInput[], dispatchRegi
 	const initIndices: number[] = [];
 	const deinitIndices: number[] = [];
 	for (let mi = 0; mi < modules.length; mi += 1) {
-		const pd = modules[mi].program.data as ProgramData;
 		setRaiserModulePath(modules[mi].modulePath);
-		const s = createCompState();
-		s.funcMap = globalFuncMap;
-		s.globals = globals;
-		collectLegacyRoots(s, modules[mi].program);
-		s.defaultResult = allocDyn(s);
-		emitLoadConst(s, s.defaultResult, raiserNil());
-		const deinit = createCompState();
-		deinit.funcMap = globalFuncMap;
-		deinit.globals = globals;
-
-		for (let i = 0; i < pd.programStmts.length; i += 1) {
-			const atExit = pd.programStmts[i].flags.has(NodeFlag.GlobalDestroys);
-			compileStmt(atExit ? deinit : s, pd.programStmts[i]);
-			if (atExit) resetTemps(deinit);
-			else resetTemps(s, s.defaultResult + 1);
-		}
-		if (deinit.code.length > 0 && !hostKeepsGlobals) {
-			const deinitNil = allocDyn(deinit);
-			emitLoadConst(deinit, deinitNil, raiserNil());
-			emitRet(deinit, deinitNil);
-			const deinitFunc = createRaiserFunction("__deinit_" + mi, deinit.code, deinit.constants, 0, 0, deinit.regClasses.length, deinit.regClasses, deinit.inlineSites);
-			deinitFunc.copyPlans = deinit.copyPlans;
-			deinitFunc.classTypes = deinit.classTypes;
-			functions.push(deinitFunc);
+		const body = compileModuleBody(modules[mi].program, globalFuncMap, globals, `_${mi}`, hostKeepsGlobals);
+		if (body.deinit != null) {
+			functions.push(body.deinit!);
 			deinitIndices.push(functions.length - 1);
 		}
-
-		// Post-process: convert Halt → Ret (init functions return to caller)
-		for (let j = 0; j < s.code.length; j += 1) {
-			if (s.code[j].op == RaiserOpcode.Halt && s.code[j].b != 1) {
-				s.code[j] = raiserABC(RaiserOpcode.Ret, s.code[j].a, 0, 0);
-			}
-		}
-
-		emitRet(s, s.defaultResult);
-
-		const initFunc = createRaiserFunction("__init_" + mi, s.code, s.constants, 0, 0, s.regClasses.length, s.regClasses, s.inlineSites);
-		initFunc.copyPlans = s.copyPlans;
-		initFunc.classTypes = s.classTypes;
-		functions.push(initFunc);
+		functions.push(body.init);
 		initIndices.push(functions.length - 1);
 	}
 	for (const exported of exports) {
@@ -744,8 +743,7 @@ export function generateRaiserProject(modules: RaiserModuleInput[], dispatchRegi
 		emitInst(entryS, raiserABC(RaiserOpcode.Call, allocDyn(entryS), deinitIndices[di], 0));
 	}
 	emitInst(entryS, raiserABC(RaiserOpcode.Halt, lastResultReg, 0, 0));
-	const entryFunc = createRaiserFunction("__entry", entryS.code, entryS.constants, 0, 0, entryS.regClasses.length, entryS.regClasses, entryS.inlineSites);
-	functions.push(entryFunc);
+	functions.push(createCompiledFunction(entryS, "__entry", 0));
 
 	const compiled = createRaiserModule("project", functions, functions.length - 1);
 	compiled.globalCount = globalCount;
@@ -772,8 +770,8 @@ export function generateRaiserProject(modules: RaiserModuleInput[], dispatchRegi
 	return compiled;
 }
 
-const ACTOR_EXIT_STOP = "msActorStopLive";
-const ACTOR_RUNTIME_MODULE = "std/core/promise/index.rms";
+export const ACTOR_EXIT_STOP = "msActorStopLive";
+export const ACTOR_RUNTIME_MODULE = "std/core/promise/index.rms";
 
 function runProgram(program: Node, dispatchRegistry: DispatchRegistry): RaiserContext {
 	const mod = generateRaiser(program, dispatchRegistry);

@@ -15,7 +15,8 @@ import { isMetaWireSym } from "../../compiler/meta/nodeSym";
 import { peelToRepr, unwrapRef, isUncountedElement, getElementType, isAwaitable, unwrapRefNullUnion, isPlainFunctionPointer, isCountedRef, isUnownedSlot } from "../../checker/types";
 import { createNameSet } from "../../transform/context";
 import { canFormAcycle } from "../../transform/cycles";
-import { RaiserCompState, emitInst, allocReg, allocWord, allocBool, allocRef, allocDyn, classOfReg, addConst, emitLoadConst, classOfConstant, emitBranchIfFalsy, emitJumpPlaceholder, patchJumpTo, codeLen, queueRaiserCompileError, emitTrap, emitTrapNil, resolveRoutine, slotInst, CLOSURE_PAIR, CLOSURE_PAIR_KINDS, classSymOfType, layoutOperand } from "./context";
+import { RaiserCompState, emitInst, allocReg, allocWord, allocBool, allocRef, allocDyn, classOfReg, addConst, emitLoadConst, classOfConstant, emitBranchIfFalsy, emitJumpPlaceholder, patchJumpTo, codeLen, queueRaiserCompileError, emitTrap, emitTrapNil, resolveRoutine, slotInst, CLOSURE_PAIR, CLOSURE_PAIR_KINDS, classSymOfType, layoutOperand, compilingChunk } from "./context";
+import { sameType } from "../../checker/compat";
 
 export function packedSlotShapeOf(
 	layouts: VmLayouts,
@@ -47,8 +48,9 @@ function copyPlan(s: RaiserCompState, valueType: Readonly<Type | null>): int32 {
 		if (valueType.typeReturn != null && valueType.typeReturn.kind == TypeKind.Union) return copyPlan(s, valueType.typeReturn);
 	}
 	if (valueType == null) return -1;
+	const byShape = compilingChunk();
 	for (let i = 0; i < s.copyTypes.length; i += 1) {
-		if (s.copyTypes[i] == valueType) return i;
+		if (s.copyTypes[i] == valueType || (byShape && sameType(s.copyTypes[i], valueType))) return i;
 	}
 	const plan: RaiserCopyPlan = { kind: RaiserCopyKind.Preserve, names: [], children: [], discriminants: [], laid: RAISER_NO_CLASS, laidChildren: [] };
 	const index = s.copyPlans.length;

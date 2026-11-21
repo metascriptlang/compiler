@@ -34,7 +34,7 @@ import { isCtorSignature } from "../../checker/ctorRoutine";
 import { byteViewRefusal, NO_BYTE_MEMORY, pointerOpRefusal, NO_ADDRESS_ARITHMETIC } from "../../checker/byteViews";
 import { dispatchEntryFor, dispatchOverridesFor, isGenericFn } from "../../checker/context";
 import {
-	RaiserCompState, localSlotShape, legacyRoutineIndex, emitInst, allocReg, allocBlock, allocWord, allocFloat, allocBool, convDestClass, allocRef, allocDyn, classOfReg, addConst, emitLoadConst, resolveLocal,
+	RaiserCompState, localSlotShape, legacyRoutineIndex, emitLoadRoutine, chunkDispatcher, emitInst, allocReg, allocBlock, allocWord, allocFloat, allocBool, convDestClass, allocRef, allocDyn, classOfReg, addConst, emitLoadConst, resolveLocal,
 	isLocalString, declareLocal,
 	emitBranchIfFalsy, emitJumpPlaceholder, patchJumpTo, patchJumpsTo, codeLen,
 	callRaiserOnDemand, queueRaiserCompileError, resolveRoutine, resolveConstructor, resolveClassInit, setRaiserCallSite, inStdDemand, stdRoutineRefusal, refusalAt,
@@ -1063,7 +1063,7 @@ function compileExprRaw(s: RaiserCompState, node: Node): int32 {
 				const missing = node.resolvedSym!.nativeName != "" ? checkHostBridgeCoverage(node.resolvedSym!, node) : "";
 				if (missing != "") return emitTrapValue(s, missing, node.nodeType);
 				const r = allocWord(s);
-				emitLoadConst(s, r, raiserInt(legacyRoutineIndex(s, funcIdx)));
+				emitLoadRoutine(s, r, legacyRoutineIndex(s, funcIdx));
 				return r;
 			}
 			// Module-level const — the reference inlines skConst through the
@@ -2833,8 +2833,10 @@ function compileCallExprBody(s: RaiserCompState, node: Node): int32 {
 			const closures = reserveClosureArgs(s, node, runtimeArgs, -1, declaredParams != null ? runtimeParams : null);
 			const dest = callBlock(s, node.nodeType, runtimeArgs, declaredParams != null ? runtimeParams : null, calleeSym != null ? placedInstanceOf(placedInstances(), calleeSym).symbolType : null);
 			for (let i = 0; i < runtimeArgs.length; i = i + 1) compileClosureArg(s, runtimeArgs[i], dest + 1 + i, closures.held[i]);
-			const pastBase = runtimeArgs.length > 0 && !d.callee.flags.has(NodeFlag.NoDispatch) ? emitOverrideCalls(s, node, dest, dispatchOverrides(s, calleeSym), runtimeArgs.length) : [];
-			emitInst(s, raiserABC(RaiserOpcode.Call, dest, funcIdx, runtimeArgs.length));
+			const dispatches = runtimeArgs.length > 0 && !d.callee.flags.has(NodeFlag.NoDispatch);
+			const dispatcher = dispatches ? chunkDispatcher(calleeSym) : -1;
+			const pastBase = dispatches && dispatcher < 0 ? emitOverrideCalls(s, node, dest, dispatchOverrides(s, calleeSym), runtimeArgs.length) : [];
+			emitInst(s, raiserABC(RaiserOpcode.Call, dest, dispatcher >= 0 ? dispatcher : funcIdx, runtimeArgs.length));
 			patchJumpsTo(s, pastBase, codeLen(s));
 			releaseClosureArgs(s, closures);
 			releaseCells(s, cells);
@@ -3906,7 +3908,7 @@ function classPackedKey(t: Type | null, key: string): int64 {
 }
 
 // The operand InstanceOf and ObjConv carry: the id of the class `t` names and its depth, packed.
-function classTargetOperand(s: RaiserCompState, t: Type | null, key: string): int32 {
+export function classTargetOperand(s: RaiserCompState, t: Type | null, key: string): int32 {
 	return addConst(s, raiserInt(classPackedKey(t, key)));
 }
 

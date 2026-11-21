@@ -4,9 +4,10 @@ import {
 	RaiserCallShape, RaiserSlotShape, RaiserRegClass, RaiserOpcode,
 	raiserABC,
 } from "../../raiser/bytecode";
-import { RaiserFunction, createRaiserFunction } from "../../raiser/module";
+import { RaiserFunction } from "../../raiser/module";
 import {
 	RaiserCompState, createCompState, allocBlock, allocReg, emitInst,
+	createCompiledFunction,
 } from "./context";
 import { createVmLayouts, VmLayouts } from "./layout";
 import { packedSlotShapeOf, regClassOf, heldByLocation } from "./valueCopy";
@@ -196,10 +197,5 @@ export function createLegacyEntry(
 		? emitPackedToLegacy(s, layouts, packedFramePlace(s, layouts,
 			result, resultType!, actual.result)).reg : result;
 	emitInst(s, raiserABC(RaiserOpcode.Ret, returned, 0, 0));
-	const entry = createRaiserFunction(body.name + "_legacy", s.code,
-		s.constants, paramTypes.length, 0, s.regClasses.length, s.regClasses,
-		s.inlineSites);
-	entry.classTypes = s.classTypes;
-	entry.copyPlans = s.copyPlans;
-	return entry;
+	return createCompiledFunction(s, body.name + "_legacy", paramTypes.length);
 }

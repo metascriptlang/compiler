@@ -9,7 +9,7 @@ import {
 import { RaiserValue, RaiserValueKind, RaiserClassType, createClassType, CLOSURE_LAYOUT, raiserInt, raiserFloat, raiserBool, raiserConstString, raiserNil } from "../../raiser/value";
 import { Node, Symbol, SymbolKind, SymbolFlag, Type, TypeKind, InlineFrame } from "../../ast/node";
 import { RaiserCopyPlan } from "../../raiser/valueCopy";
-import { RaiserInlineSite } from "../../raiser/module";
+import { RaiserInlineSite, RaiserFunction, createRaiserFunction } from "../../raiser/module";
 import { CheckerError, Severity, DispatchRegistry, createDispatchRegistry } from "../../checker/context";
 import { placedInstanceOf, placedInstances } from "../../checker/instantiate";
 import { raiserRefusal, stdModuleName, tiersDeclaring } from "../../module/tiers";
@@ -163,6 +163,7 @@ export interface RaiserCompState {
 	inlineSites: RaiserInlineSite[];
 	siteIds: HashMap<InlineFrame, int32>;
 	defaultResult: int32;   // a module init's register for its `export default` value, returned after the rest of the body; -1 outside one
+	routineRefs: int32[];   // the constants that hold a function index, which a chunk linker relocates
 }
 
 export interface RaiserTryInfo {
@@ -180,7 +181,7 @@ export function createCompState(): RaiserCompState {
 	const loopItems: RaiserLoopInfo[] = [];
 	const loopStack: RaiserLoopStack = { items: loopItems };
 	return { code, constants, nextReg: 0, regClasses: [], layouts: createVmLayouts(), legacyRoots: new HashSet<Symbol>(), resultType: null, resultShape: null, lentParam: null, locals, loopStack,
-		funcMap: createFuncMap(), copyTypes: [], copyPlans: [], classTypes: [], globals: { items: [] }, receiverReg: -1, hookMovedAt: -1, hookMovedReg: -1, moveTempAt: -1, moveTempReg: -1, moveTempSource: null, packedMoveAt: -1, packedMoveSource: null, tries: [], cellNodes: [], cellRegs: [], loopReadNodes: [], loopReadRegs: [], argSlices: [], argViews: [], site: 0, inlineSites: [], siteIds: new HashMap<InlineFrame, int32>(), defaultResult: -1 };
+		funcMap: createFuncMap(), copyTypes: [], copyPlans: [], classTypes: [], globals: { items: [] }, receiverReg: -1, hookMovedAt: -1, hookMovedReg: -1, moveTempAt: -1, moveTempReg: -1, moveTempSource: null, packedMoveAt: -1, packedMoveSource: null, tries: [], cellNodes: [], cellRegs: [], loopReadNodes: [], loopReadRegs: [], argSlices: [], argViews: [], site: 0, inlineSites: [], siteIds: new HashMap<InlineFrame, int32>(), defaultResult: -1, routineRefs: [] };
 }
 
 export function enterSite(s: RaiserCompState, node: Node): void {
@@ -209,11 +210,93 @@ export function classSymOfType(t: Type | null): Symbol | null {
 	return cur.sym;
 }
 
+// --- Chunk links ---
+
+export const CHUNK_IMPORT_BASE: int32 = 32768;
+
+export enum RaiserRoutineKind {
+	Routine,
+	Constructor,
+	ClassInit,
+}
+
+export interface RaiserChunkLinks {
+	routine: (kind: RaiserRoutineKind, sym: Symbol) => int32;
+	dispatcher: (sym: Symbol) => int32;
+	global: (sym: Symbol) => int32;
+	initGuard: (sym: Symbol) => int32;
+	classId: (key: string) => int64;
+}
+
+let _chunkLinks: RaiserChunkLinks | null = null;
+
+export function setRaiserChunkLinks(links: RaiserChunkLinks | null): RaiserChunkLinks | null {
+	const outer = _chunkLinks;
+	_chunkLinks = links;
+	return outer;
+}
+
+export function compilingChunk(): boolean {
+	return _chunkLinks != null;
+}
+
+export function chunkDispatcher(sym: Symbol | null): int32 {
+	const links = _chunkLinks;
+	return links != null && sym != null ? links.dispatcher(sym) : -1;
+}
+
+export interface RaiserFunctionSource {
+	name: string;
+	code: RaiserInstruction[];
+	constants: RaiserValue[];
+	arity: number;
+	regCount: int32;
+	classes: RaiserRegClass[];
+	inlineSites: RaiserInlineSite[];
+	callShape: RaiserCallShape | null;
+	copyPlans: RaiserCopyPlan[];
+	classTypes: RaiserClassType[];
+	routineRefs: int32[];
+}
+
+let _sources: RaiserFunctionSource[] | null = null;
+
+export function captureFunctionSources(into: RaiserFunctionSource[] | null): RaiserFunctionSource[] | null {
+	const outer = _sources;
+	_sources = into;
+	return outer;
+}
+
+// A chunk keeps the code before layout, because layout's output (tagged operands, site indices) cannot be laid out again.
+export function createCompiledFunction(s: RaiserCompState, name: string, arity: number, callShape: RaiserCallShape | null = null): RaiserFunction {
+	const func = createRaiserFunction(name, s.code, s.constants, arity, 0, s.regClasses.length, s.regClasses, s.inlineSites, callShape);
+	func.copyPlans = s.copyPlans;
+	func.classTypes = s.classTypes;
+	const sources = _sources;
+	if (sources != null) {
+		sources.push({ name, code: s.code, constants: s.constants, arity, regCount: s.regClasses.length as int32, classes: s.regClasses, inlineSites: s.inlineSites, callShape, copyPlans: s.copyPlans, classTypes: s.classTypes, routineRefs: s.routineRefs });
+	}
+	return func;
+}
+
+// Inside a chunk a function value stays a constant, never an immediate, so its linker can relocate it.
+export function emitLoadRoutine(s: RaiserCompState, reg: int32, funcIdx: int32): void {
+	if (_chunkLinks == null) {
+		emitLoadConst(s, reg, raiserInt(funcIdx));
+		return;
+	}
+	const ci = addConst(s, raiserInt(funcIdx));
+	s.routineRefs.push(ci);
+	emitInst(s, raiserABx(RaiserOpcode.LoadConst, reg, ci));
+}
+
 const _classIds = new Map<string, int64>();
 
 // A class key keeps one id for the life of the process, so a class compiled into a live image
 // after its ancestors carries the ancestors' ids.
 export function raiserClassId(key: string): int64 {
+	const links = _chunkLinks;
+	if (links != null) return links.classId(key);
 	const known = _classIds.get(key);
 	if (known != null) return known;
 	const id = _classIds.size + 1;
@@ -230,6 +313,8 @@ export function raiserClassKey(classSym: Symbol): string {
 
 export function resolveGlobal(s: RaiserCompState, sym: Symbol | null): int32 {
 	if (sym == null || !(sym.symFlags.has(SymbolFlag.Global) || sym.symFlags.has(SymbolFlag.Static))) return -1;
+	const links = _chunkLinks;
+	if (links != null) return links.global(sym);
 	for (const entry of s.globals.items) {
 		if (entry.symbol == sym) return entry.index;
 	}
@@ -238,6 +323,8 @@ export function resolveGlobal(s: RaiserCompState, sym: Symbol | null): int32 {
 
 export function resolveStaticInitGuard(s: RaiserCompState, sym: Symbol | null): int32 {
 	if (sym == null || !sym.symFlags.has(SymbolFlag.StaticLocal)) return -1;
+	const links = _chunkLinks;
+	if (links != null) return links.initGuard(sym);
 	for (const entry of s.globals.items) {
 		if (entry.symbol == sym) return entry.initGuard;
 	}
@@ -660,6 +747,16 @@ export function inStdDemand(): boolean {
 	return _stdDemandDepth > 0;
 }
 
+export function currentRaiserCallSite(): Node | null {
+	return _callSite;
+}
+
+export function compileInsideStd<T>(body: () => T): T {
+	_stdDemandDepth += 1;
+	defer { _stdDemandDepth -= 1; }
+	return body();
+}
+
 function untagged(message: string): string {
 	const close = message.startsWith("[") ? message.indexOf("] ") : -1;
 	return close > 0 ? message.slice(close + 2) : message;
@@ -668,6 +765,13 @@ function untagged(message: string): string {
 export function stdRoutineRefusal(sym: Symbol, reason: string): string {
 	const origin = sym.instantiatedFrom != null ? sym.instantiatedFrom : sym;
 	return raiserRefusal(`'${origin.name}' from '${stdModuleName(origin.modulePath)}'`, reason, tiersDeclaring(origin.modulePath, origin.name));
+}
+
+export function stdCallRefusal(sym: Symbol, reasons: CheckerError[]): string {
+	const fatal = reasons.find((e: CheckerError): boolean => e.fatal);
+	if (fatal == null) return "";
+	const more = reasons.length > 1 ? ` (and ${reasons.length - 1} more)` : "";
+	return stdRoutineRefusal(sym, untagged(fatal.message) + more);
 }
 
 function demandInsideStd(demand: () => int32): int32 {
@@ -682,12 +786,10 @@ function demandStd(sym: Symbol, demand: () => int32): int32 {
 	const idx = demandInsideStd(demand);
 	const site = _callSite;
 	if (_stdDemandDepth > 0 || site == null || mark >= _raiserCompileErrors.length) return idx;
-	const reasons = _raiserCompileErrors.slice(mark);
-	const fatal = reasons.find((e: CheckerError): boolean => e.fatal);
-	if (fatal == null) return idx;
+	const refusal = stdCallRefusal(sym, _raiserCompileErrors.slice(mark));
+	if (refusal == "") return idx;
 	_raiserCompileErrors = _raiserCompileErrors.slice(0, mark);
-	const more = reasons.length > 1 ? ` (and ${reasons.length - 1} more)` : "";
-	_refusal = stdRoutineRefusal(sym, untagged(fatal.message) + more);
+	_refusal = refusal;
 	_refusedSite = site;
 	queueRaiserCompileError(_refusal, site.location.line, site.location.column, true);
 	return idx;
@@ -696,6 +798,8 @@ function demandStd(sym: Symbol, demand: () => int32): int32 {
 export function resolveRoutine(s: RaiserCompState, sym: Symbol | null): int32 {
 	if (sym == null || !isRoutineSym(sym)) return -1;
 	const routine: Symbol = sym;
+	const links = _chunkLinks;
+	if (links != null) return links.routine(RaiserRoutineKind.Routine, placedInstanceOf(placedInstances(), routine));
 	return demandStd(routine, (): int32 => demandIndex(s.funcMap.symbolIndices.get(placedInstanceOf(placedInstances(), routine))));
 }
 
@@ -705,10 +809,14 @@ export function legacyRoutineIndex(s: RaiserCompState, bodyIdx: int32): int32 {
 }
 
 export function resolveConstructor(s: RaiserCompState, classSym: Symbol): int32 {
+	const links = _chunkLinks;
+	if (links != null) return links.routine(RaiserRoutineKind.Constructor, placedInstanceOf(placedInstances(), classSym));
 	return demandStd(classSym, (): int32 => demandIndex(s.funcMap.ctorIndices.get(placedInstanceOf(placedInstances(), classSym))));
 }
 
 export function resolveClassInit(s: RaiserCompState, classSym: Symbol): int32 {
+	const links = _chunkLinks;
+	if (links != null) return links.routine(RaiserRoutineKind.ClassInit, placedInstanceOf(placedInstances(), classSym));
 	return demandStd(classSym, (): int32 => demandIndex(s.funcMap.initIndices.get(placedInstanceOf(placedInstances(), classSym))));
 }
 
@@ -741,7 +849,7 @@ export function emitClosurePair(s: RaiserCompState, funcIdx: int32, envReg: int3
 	const pairReg = allocRef(s);
 	emitInst(s, raiserABC(RaiserOpcode.NewObject, pairReg, layoutOperand(s, CLOSURE_PAIR, CLOSURE_PAIR_KINDS, CLOSURE_LAYOUT), 0));
 	const fnReg = allocWord(s);
-	emitLoadConst(s, fnReg, raiserInt(legacyRoutineIndex(s, funcIdx)));
+	emitLoadRoutine(s, fnReg, legacyRoutineIndex(s, funcIdx));
 	const fnConst = addConst(s, raiserConstString("fn"));
 	emitInst(s, slotInst(RaiserOpcode.StoreSlot, pairReg, fnConst, fnReg, 0));
 	const envConst = addConst(s, raiserConstString("env"));
