@@ -56,6 +56,7 @@ export interface CliOptions {
 	verbose: boolean;
 	errorMax: int32;
 	vmIterations: number;    // --max-vm-iterations=<n>: Raiser VM loop budget (0 = VM default, 10M iterations)
+	viaChunks: boolean;      // --via-chunks: the Raiser compile emits one chunk per module and links them into the module it runs
 	mode: number;
 	ccCompiler: number;
 	ccBinary: string;          // --cc=<path>: explicit C compiler binary (cross-compile)
@@ -198,6 +199,7 @@ export function newCliOptions(): CliOptions {
 		verbose: false,
 		errorMax: 0,
 		vmIterations: 0,
+		viaChunks: false,
 		mode: MODE_DEBUG,
 		ccCompiler: 0,
 		ccBinary: "",
@@ -480,6 +482,8 @@ export function applyArgs(opts: CliOptions, args: string[], argStart: int32): Re
 			// Applied at parse time: the comptime engine builds its VM lazily
 			// long after parsing, and createVM reads this default.
 			setDefaultLoopLimit(opts.vmIterations);
+		} else if (arg == "--via-chunks") {
+			opts.viaChunks = true;
 		} else if (arg == "--release") {
 			opts.mode = MODE_RELEASE;
 		} else if (arg == "--danger") {

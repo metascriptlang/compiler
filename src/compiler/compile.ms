@@ -2,7 +2,7 @@
 
 import { exit, exec, execFile, execFileCapture, execFileResult, execPath, findOnPath, argv, platform, cwd, env, ProcessError } from "std/process";
 import { watch, nextChanges, msIoRunOnce, writeSettled, writerCloseObservable, FsWatch, FsChanges } from "std/fs/watch";
-import { exists, isDir, readDir, readFile, writeFile, appendFile, remove, rename } from "std/fs";
+import { exists, isDir, readDir, readFile, writeFile, writeFileBytes, appendFile, remove, rename } from "std/fs";
 import { parseJson } from "std/serialize/json/parser";
 import { getDynamicField, jsonToStringArray } from "std/serialize/json/accessors";
 import { asString } from "std/serialize/json/types";
@@ -13,7 +13,7 @@ import { isAlphanumeric, isDigit } from "../lexer/chars";
 import { BinaryExprData, CallExprData, NewExprData, ClassDeclData, DecoratedDeclData, EnumDeclData, ExportDeclData, IdentifierData, ImportDeclData, InterfaceDeclData, MacroInvocationData, FunctionDeclData, UpdateExprData, Node, NodeKind, ProgramData, StructDeclData, Symbol, SymbolKind, Type, VariableDeclData, createNodeAt } from "../ast/node";
 import { forEachChild } from "../ast/visitor";
 import { exportedFunctionOf } from "../checker/decoratorHelpers";
-import { CheckerContext, ExportedSymInfo, GcMode, hasErrors, hasFatalErrors, errorCount, findModuleExports, isGenericFn, isOutsideResolvedStd, isStaticExtensionSym, Severity, ExportRegistry } from "../checker/context";
+import { CheckerContext, CheckerError, ExportedSymInfo, GcMode, hasErrors, hasFatalErrors, errorCount, findModuleExports, isGenericFn, isOutsideResolvedStd, isStaticExtensionSym, Severity, ExportRegistry } from "../checker/context";
 import { checkModuleGraph, getPreludeContext, setGraphCheckTiming, loadStdGlobalImportModules, loadExtraGlobalImportModules, noteStdGlobalImportModules, CheckSession } from "../checker/orchestrator";
 import { validateTypedAST } from "../checker/validate";
 import { transformProgram, transformProgramHead, transformProgramTail, TransformHead } from "../transform/index";
@@ -28,6 +28,7 @@ import { BundleUnit, liveUnits } from "../codegen/js/reach";
 import { stringify, jsonString } from "std/core/json";
 import { createJSHelpers, escapeJSString, JsTreeLayout, createJsTreeLayout, relSpecBetween } from "../codegen/js/emit";
 import { generateRaiserProject, analyzeForRaiser, RaiserModuleInput } from "../codegen/raiser/rgen";
+import { RaiserChunkSet, generateRaiserChunks, linkRaiserChunks, encodeRaiserChunk, encodeRaiserProgram } from "../codegen/raiser/chunks";
 import { takeRaiserCompileErrors } from "../codegen/raiser/context";
 import { collectNativeDemands, takeNativeDemands, bridgeSource, isProgramModule } from "../codegen/raiser/nativeBridge";
 import { loadBridgeLibrary } from "../raiser/nativeBridge";
@@ -6029,7 +6030,16 @@ function entryExports(unitCtxs: CheckerContext[], unitPaths: string[], entryPath
 	return entry != null ? entry.symbols : [];
 }
 
-export function compileRaiser(filePath: string, opts: CliOptions, session: BuildSession | null = null, exportRoutines: boolean = false, buildNative: boolean = false, loaded: string[] | null = null): RaiserModule {
+interface RaiserUnits {
+	graph: ModuleGraph;
+	modules: RaiserModuleInput[];
+	unitPaths: string[];
+	unitCtxs: CheckerContext[];
+	plan: DynamicModulePlan;
+	exported: ExportedSymInfo[];
+}
+
+function lowerRaiserUnits(filePath: string, opts: CliOptions, session: BuildSession | null, exportRoutines: boolean, loaded: string[] | null): RaiserUnits {
 	if (session != null) startSessionBuild(session);
 	const config = buildResolverConfig(Target.Raiser, opts);
 	const graph = loadAndCheckGraph(filePath, config, opts, hostTargetInfo(), GcMode.Drc, session != null ? session.check : null);
@@ -6072,11 +6082,13 @@ export function compileRaiser(filePath: string, opts: CliOptions, session: Build
 	} else {
 		placePendingInstances((path: string): Node | null => unitProgramAt(unitPaths, unitPrograms, path), unitCtxs);
 	}
+	const reloadable = opts.isHcr || opts.viaChunks ? hcrReloadablePaths(graph, entryCanonical, opts, config.stdPath) : [];
 	const writeTables = createWriteSummaries(createRoutineDecls(), [], graph.dispatchRegistry);
 	const liftTables = createWriteSummaries(createRoutineDecls(), [], graph.dispatchRegistry);
 	liftTables.unloweredWritesAnything = true;
 	ensureHostTableLoaded();
-	const inlining = new CallInlining(opts.isHcr ? hcrReloadablePaths(graph, entryCanonical, opts, config.stdPath) : []);
+	const inlining = new CallInlining(reloadable);
+	inlining.keepsCarriedBodies = opts.viaChunks;
 	const lowered: Node[] = [];
 	for (let i = 0; i < unitPrograms.length; i += 1) {
 		const modCtx = unitCtxs[i];
@@ -6090,7 +6102,8 @@ export function compileRaiser(filePath: string, opts: CliOptions, session: Build
 		noteUnitDecls(liftTables, unitPaths[i], transformed);
 		lowered.push(transformed);
 	}
-	if (!opts.isHcr) inferRaises(lowered, graph.dispatchRegistry, true);
+	if (opts.viaChunks) inferRaises(lowered, graph.dispatchRegistry, true, unitPaths.map((path: string): boolean => reloadable.includes(path)));
+	else if (!opts.isHcr) inferRaises(lowered, graph.dispatchRegistry, true);
 	for (let i = 0; i < unitPrograms.length; i += 1) {
 		const modCtx = unitCtxs[i];
 		const mod = findModule(graph, unitPaths[i]);
@@ -6105,16 +6118,48 @@ export function compileRaiser(filePath: string, opts: CliOptions, session: Build
 	// resolves every extern's bridge at the call site, and execution dispatches
 	// through the same registry — load it first or both see an empty table.
 	ensureHostTableLoaded();
+	return { graph, modules, unitPaths, unitCtxs, plan: planDynamicModules(graph, entryCanonical, unitPaths, config.stdPath), exported: exportRoutines ? entryExports(unitCtxs, unitPaths, entryCanonical) : [] };
+}
+
+export function compileRaiserChunks(filePath: string, opts: CliOptions, session: BuildSession | null = null): RaiserChunkSet {
+	opts.viaChunks = true;
+	const units = lowerRaiserUnits(filePath, opts, session, false, null);
+	return generateRaiserChunks(units.modules, units.graph.dispatchRegistry, units.plan, units.exported, false);
+}
+
+export function compileRaiser(filePath: string, opts: CliOptions, session: BuildSession | null = null, exportRoutines: boolean = false, buildNative: boolean = false, loaded: string[] | null = null): RaiserModule {
+	const units = lowerRaiserUnits(filePath, opts, session, exportRoutines, loaded);
+	const graph = units.graph;
+	const modules = units.modules;
+	const unitPaths = units.unitPaths;
+	const unitCtxs = units.unitCtxs;
 	if (opts.verbose) verboseLog(`generating bytecode (${modules.length} modules)`);
 	collectNativeDemands(buildNative);
-	const raiserMod = generateRaiserProject(modules, graph.dispatchRegistry, planDynamicModules(graph, entryCanonical, unitPaths, config.stdPath), exportRoutines ? entryExports(unitCtxs, unitPaths, entryCanonical) : [], exportRoutines);
-	collectNativeDemands(false);
-	const demands = takeNativeDemands();
+	const plan = units.plan;
+	const exported = units.exported;
+	let raiserMod: RaiserModule;
+	let demands: Symbol[] = [];
+	let queued: CheckerError[] = [];
+	if (opts.viaChunks) {
+		const set = generateRaiserChunks(modules, graph.dispatchRegistry, plan, exported, exportRoutines);
+		collectNativeDemands(false);
+		dumpRaiserChunks(set);
+		const linked = linkRaiserChunks(set);
+		raiserMod = linked.module;
+		demands = linked.nativeDemands;
+		queued = linked.diagnostics;
+		for (const e of takeRaiserCompileErrors()) queued.push(e);
+	} else {
+		raiserMod = generateRaiserProject(modules, graph.dispatchRegistry, plan, exported, exportRoutines);
+		collectNativeDemands(false);
+		demands = takeNativeDemands();
+		queued = takeRaiserCompileErrors();
+	}
 	// Only a call the Raiser cannot run stops the build: other queued errors stay
 	// warnings, because a demanded std body can hold a site the run never reaches.
 	const hook = _diagnosticHook;
 	let refused = 0;
-	for (const e of takeRaiserCompileErrors()) {
+	for (const e of queued) {
 		if (e.fatal) refused += 1;
 		const severity = e.fatal ? ErrorSeverity.Error : ErrorSeverity.Warning;
 		if (hook != null) hook("", { message: e.message, line: e.line, column: e.column, severity });
@@ -6123,6 +6168,28 @@ export function compileRaiser(filePath: string, opts: CliOptions, session: Build
 	if (refused > 0) stopBuild();
 	if (demands.length > 0) loadNativeBridges(demands, unitPaths, unitCtxs, opts);
 	return raiserMod;
+}
+
+function chunkFileName(id: string): string {
+	let name = "";
+	for (let i = 0; i < id.length; i += 1) {
+		const c = id.charAt(i);
+		name += (c >= "a" && c <= "z") || (c >= "A" && c <= "Z") || (c >= "0" && c <= "9") || (c == "." && i > 0) || c == "-" ? c : "_";
+	}
+	return name + ".rck";
+}
+
+// MSC_RAISER_CHUNKS_DUMP=<dir> writes each chunk's canonical bytes, so a check can compare and measure them.
+function dumpRaiserChunks(set: RaiserChunkSet): void {
+	const dir = env.get("MSC_RAISER_CHUNKS_DUMP");
+	if (dir == "") return;
+	ensureDir(dir);
+	for (const chunk of set.chunks) {
+		const written = writeFileBytes(join(dir, chunkFileName(chunk.id)), encodeRaiserChunk(chunk));
+		if (!written.ok) throw new Error(`cannot write the chunk of ${chunk.id} to ${dir}: ${written.error.message}`);
+	}
+	const program = writeFileBytes(join(dir, "program.rck"), encodeRaiserProgram(set));
+	if (!program.ok) throw new Error(`cannot write the program chunk to ${dir}: ${program.error.message}`);
 }
 
 function includesHeader(including: string, header: string): boolean {

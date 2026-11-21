@@ -61,6 +61,9 @@
 // compiler's path and checksum and the program selection; any other list fails loud),
 // built --sanitize=thread and run; pass = exit + @stdout + no ThreadSanitizer report.
 //
+// MSCORPUS_RAISER_CHUNKS=1 compiles each raiser cell through `--via-chunks`: one chunk per
+// module, linked into the module the VM runs; its output is compared as any raiser cell's.
+//
 // MSCORPUS_SAN=1 runs the SAN lane instead: every program built once
 // (drc) with ASan + slab-off + the DRC ledger, asserting exit + @stdout +
 // no ASan report + no DOUBLE-DESTROY + per-type ledger balance. Balance
@@ -497,6 +500,7 @@ function commaList(text: string): string[] {
 const ONLY: string[] = commaList(envOr("MSCORPUS_ONLY", ""));
 const LANES: string[] = commaList(envOr("MSCORPUS_LANES", ""));
 const RAISER = envOr("MSCORPUS_RAISER", "") == "1" || listHas(LANES, "raiser");
+const RAISER_FLAGS = envOr("MSCORPUS_RAISER_CHUNKS", "") == "1" ? " --via-chunks" : "";
 const PARITY_LANES: string[] = ["c", "danger", "js", "esm", "raiser"];
 
 function narrowingError(specs: Spec[]): string {
@@ -766,7 +770,7 @@ function cellInner(c: Readonly<Cell>, q: (p: string) => string): string {
 		return "node " + q(esmEntryJs(c)) + " > " + q(c.dir + "out.log") + " 2>&1";
 	}
 	if (c.lane == "raiser") {
-		return MSC_CMD + " run --target=raiser " + q(c.bin) + " > " + q(c.dir + "out.log") + " 2> " + q(c.dir + "err.log");
+		return MSC_CMD + " run --target=raiser" + RAISER_FLAGS + " " + q(c.bin) + " > " + q(c.dir + "out.log") + " 2> " + q(c.dir + "err.log");
 	}
 	if (c.spec.maxRssMb >= 0.0) {
 		// wintime prints the `time -l` RSS line to stderr, same as macOS.
