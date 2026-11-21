@@ -4,7 +4,7 @@
 // on the held member, one routine per union and table.
 
 import { Node, NodeKind, Type, TypeKind, Symbol, SymbolKind, SourceLocation, ProgramData, UnaryExprData, CallExprData, BinaryExprData, StringLiteralData, SwitchStmtData, SwitchCaseData, MatchExprData, MatchStmtData, MatchCaseData, BuiltinKind } from "../../ast/node";
-import { isArrayType, unwrapRefNullUnion, peelTransparentInstance, isTagCarriedUnion, isMaybeType, isUnknownType, hasGenericParams, typeofTagOf, primitiveKindName, isPrimitiveKindName, typeofNameMatches, typeDisplayName, stringType, booleanType, nullType, setRepr, createFunction, symGenericParams, genericInstanceMembers, derivesFromClass, isAwaitable, withoutOwned } from "../../checker/types";
+import { isArrayType, unwrapRefNullUnion, peelTransparentInstance, isTagCarriedUnion, isMaybeType, isUnknownType, hasGenericParams, typeofTagOf, primitiveKindName, isPrimitiveKindName, typeofNameMatches, typeDisplayName, stringType, booleanType, nullType, setRepr, createFunction, symGenericParams, genericInstanceMembers, derivesFromClass, isAwaitable, withoutOwned, unwrapRefBase } from "../../checker/types";
 import { isTypeofExpr, primitiveNameLiteral, readInStoredLayout, releaseOwnedRead } from "../../checker/fit";
 import { declaresProperty } from "../../checker/compat";
 import { hashToBase36, typeKey } from "../../codegen/c/types";
@@ -245,6 +245,8 @@ function lowerGenericInstanceof(node: Node, ctx: TransformContext): Node | null 
 function lowerInKeyword(node: Node, ctx: TransformContext): Node | null {
 	const d = node.data as BinaryExprData;
 	if (d.operator != "in" || d.right.nodeType == null) return null;
+	const single = declaredByOneObjectType(node, ctx);
+	if (single != null) return single;
 	if (shapeOf(peelTransparentInstance(d.right.nodeType)) != Shape.Union) return null;
 	const u = peelTransparentInstance(readInStoredLayout(d.right, peelTransparentInstance(d.right.nodeType)));
 	const loc = node.location;
@@ -256,6 +258,23 @@ function lowerInKeyword(node: Node, ctx: TransformContext): Node | null {
 	const operand = lowerNode(d.right, ctx);
 	const held: Type = u;
 	return routineCall("msIn_" + hashToBase36(name) + "_", operand, ctx, loc, (x: Symbol): Node[] => memberAnswers(held, x, (member: Type): Node => makeBool(declaresProperty(peelTransparentInstance(member), name), loc), ctx, loc), booleanType());
+}
+
+function declaredByOneObjectType(node: Node, ctx: TransformContext): Node | null {
+	const d = node.data as BinaryExprData;
+	const held = peelTransparentInstance(d.right.nodeType!);
+	if (shapeOf(held) != Shape.Single || d.left.kind != NodeKind.StringLiteral) return null;
+	const shape = unwrapRefBase(held);
+	if ((held.kind != TypeKind.Ref && held.kind != TypeKind.Struct) || shape.kind != TypeKind.Struct || shape.typeNames == null) return null;
+	const loc = node.location;
+	const name = (d.left.data as StringLiteralData).value;
+	const declared = declaresProperty(held, name);
+	if (cloneIfPure(d.right) != null) {
+		const answer = makeBool(declared, loc);
+		answer.nodeType = booleanType();
+		return answer;
+	}
+	return routineCall("msIn_" + hashToBase36(name) + "_", lowerNode(d.right, ctx), ctx, loc, (x: Symbol): Node[] => [makeReturn(makeBool(declared, loc), loc)], booleanType());
 }
 
 function holdsAwaitable(u: Type): boolean {
