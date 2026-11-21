@@ -20,7 +20,7 @@ import {
 } from "./value";
 import {
 	RaiserModule, RaiserFunction,
-	makeTestModule, assertPacked, callSiteMatches, getFuncConst, getFuncConstLen, getModuleFunc, createRaiserFunction, createRaiserModule, touchFunction,
+	makeTestModule, assertPacked, callSiteMatches, getFuncConst, getFuncConstLen, getModuleFunc, createRaiserFunction, createRaiserModule, touchFunction, currentBody,
 } from "./module";
 import { objectCellSlot, objectCellSetSlot } from "./objectCell";
 import { orcRegisterCandidate, orcUnregister, orcCollect } from "./orc";
@@ -664,6 +664,7 @@ export function vmCallFunction(vm: RaiserVM, funcIdx: number, args: RaiserValue[
 		vmError(vm, `vmCallFunction: function index out of bounds: ${funcIdx}`);
 		return raiserNil();
 	}
+	funcIdx = currentBody(vm.mod, funcIdx);
 	if (refusedInPlaceRerun(vm)) return raiserNil();
 	const callee = getModuleFunc(vm.mod, funcIdx);
 	if (refuseShapeBoundary(vm, callee, "vmCallFunction RaiserValue entry/return")) return raiserNil();
@@ -999,7 +1000,7 @@ function thenStart(vm: RaiserVM, t: RaiserThen, closure: RaiserValue, input: Rai
 		vmError(vm, `.then: function index out of bounds: ${fnField.intVal}`);
 		return;
 	}
-	const funcIdx = fnField.intVal as number;
+	const funcIdx = currentBody(vm.mod, fnField.intVal as number);
 	const callee = getModuleFunc(vm.mod, funcIdx);
 	if (refuseShapeBoundary(vm, callee, "future callback")) return;
 	const regs = strandRegFile(vm, callee);
@@ -1994,6 +1995,7 @@ export function vmSpawnStrand(vm: RaiserVM, funcIdx: number): number {
 		vmError(vm, `vmSpawnStrand: function index out of bounds: ${funcIdx}`);
 		return -1;
 	}
+	funcIdx = currentBody(vm.mod, funcIdx);
 	const regs = createRegFile(vm.mod);
 	const frames: RaiserCallFrame[] = [];
 	const callStack: RaiserCallFrames = { items: frames, depth: 0 };
@@ -2028,11 +2030,12 @@ function closureStrand(vm: RaiserVM, closure: RaiserValue, starter: string, resu
 		return -1;
 	}
 	const fnField = heapObjectGetField(vm.arrayHeap, vm.objectHeap, closure.intVal, "fn");
-	const funcIdx = fnField.intVal;
+	let funcIdx = fnField.intVal;
 	if (fnField.kind != RaiserValueKind.Int || funcIdx < 0 || funcIdx >= vm.mod.functions.length) {
 		vmError(vm, `${starter}: function index out of bounds: ${funcIdx}`);
 		return -1;
 	}
+	funcIdx = currentBody(vm.mod, funcIdx as number) as int64;
 	const callee = getModuleFunc(vm.mod, funcIdx as number);
 	if (refuseShapeBoundary(vm, callee, `${starter} strand`)) return -1;
 	const regs = strandRegFile(vm, callee);
@@ -2215,6 +2218,7 @@ function vmHandleModuleImport(vm: RaiserVM, ia: int32, bx: int32, func: RaiserFu
 }
 
 function moduleNewStrand(vm: RaiserVM, funcIdx: number): number {
+	funcIdx = currentBody(vm.mod, funcIdx);
 	const main = vm.sched.strands.items[0];
 	const regs = createRegFile(vm.mod);
 	const frames: RaiserCallFrame[] = [];
@@ -2269,6 +2273,7 @@ function moduleFail(vm: RaiserVM, error: RaiserValue): void {
 }
 
 function moduleRunBody(vm: RaiserVM, funcIdx: number): void {
+	funcIdx = currentBody(vm.mod, funcIdx);
 	const body = getModuleFunc(vm.mod, funcIdx);
 	if (!body.touched) touchFunction(vm.mod, body, funcIdx as int32);
 	startFrame(vm.regs, 0, body);
@@ -2815,7 +2820,12 @@ function dispatch(vm: RaiserVM, code: Span<int64>, slots: Ptr<int64>, objects: S
 				const ic = ((word >> 40) & 65535) as int32;
 				const depth = vm.callStack.depth;
 				if (depth < MAX_CALL_DEPTH) {
-					const callee: Cursor<RaiserFunction> = mod.functions[ib];
+					let target = ib;
+					let callee: Cursor<RaiserFunction> = mod.functions[target];
+					if (callee.forward >= 0) {
+						target = callee.forward;
+						callee = mod.functions[target];
+					}
 					if (depth == vm.callStack.items.length) {
 						vm.callStack.items.push({ funcIdx: 0, returnIp: 0, returnDest: 0, base: 0, spBase: 0 });
 					}
@@ -2832,9 +2842,9 @@ function dispatch(vm: RaiserVM, code: Span<int64>, slots: Ptr<int64>, objects: S
 					const args = fb + (func.blocks[ic] as int32);
 					for (let i = 0; i < argc; i += 1) slots[nb + i] = slots[args + i];
 					if (callee.ownRefs.length != 0) enterFrame(vm, slots, nb as int64, callee, argc);
-					if (!callee.touched) touchFunction(mod, callee, ib);
+					if (!callee.touched) touchFunction(mod, callee, target);
 					fb = nb;
-					funcIdx = ib;
+					funcIdx = target;
 					func = callee;
 					code = callee.packed;
 					ip = 0;
@@ -2866,9 +2876,13 @@ function dispatch(vm: RaiserVM, code: Span<int64>, slots: Ptr<int64>, objects: S
 				const ib = ((word >> 24) & 65535) as int32;
 				const ic = ((word >> 40) & 65535) as int32;
 				const depth = vm.callStack.depth;
-				const target = depth < MAX_CALL_DEPTH ? closureTarget(vm, func, slots[fb + ib], fb, ic) : -1;
+				let target = depth < MAX_CALL_DEPTH ? closureTarget(vm, func, slots[fb + ib], fb, ic) : -1;
 				if (target >= 0) {
-					const callee: Cursor<RaiserFunction> = mod.functions[target];
+					let callee: Cursor<RaiserFunction> = mod.functions[target];
+					if (callee.forward >= 0) {
+						target = callee.forward;
+						callee = mod.functions[target];
+					}
 					if (depth == vm.callStack.items.length) {
 						vm.callStack.items.push({ funcIdx: 0, returnIp: 0, returnDest: 0, base: 0, spBase: 0 });
 					}
@@ -2900,12 +2914,16 @@ function dispatch(vm: RaiserVM, code: Span<int64>, slots: Ptr<int64>, objects: S
 				const ia = ((word >> 8) & 65535) as int32;
 				const ib = ((word >> 24) & 65535) as int32;
 				const ic = ((word >> 40) & 65535) as int32;
-				const target = op == RaiserOpcode.CallIndirect ? slots[fb + ib] : ib;
+				let target = op == RaiserOpcode.CallIndirect ? slots[fb + ib] : ib;
 				const depth = vm.callStack.depth;
 				let ok = depth < MAX_CALL_DEPTH;
 				let callee: Cursor<RaiserFunction> = func;
 				if (target >= 0 && target < mod.functions.length) {
 					callee = mod.functions[target];
+					if (callee.forward >= 0) {
+						target = callee.forward;
+						callee = mod.functions[target];
+					}
 					const argc = func.blocks[ic + 1];
 					const sig = func.blocks[ic + 2];
 					ok = ok && sig >= 0 && argc < callee.sigs.length && callee.sigs[argc] == sig;
@@ -4416,6 +4434,7 @@ function vmHandleRetN(vm: RaiserVM, source: int32, words: int32): void {
 // An argument whose class matches its parameter is copied into the callee's frame as a word; one that differs is read
 // out as a value and written in the callee's own class.
 function enterCallee(vm: RaiserVM, dest: int32, calleeFuncIdx: number, site: int32, withoutLast: boolean = false): void {
+	calleeFuncIdx = currentBody(vm.mod, calleeFuncIdx);
 	const caller = getModuleFunc(vm.mod, vm.funcIdx);
 	const callee = vm.mod.functions[calleeFuncIdx];
 	const blocks = caller.blocks;
@@ -4755,6 +4774,7 @@ function vmDrain(vm: RaiserVM): void {
 }
 
 function vmEnterDestroy(vm: RaiserVM, handle: int64, fn: int32): void {
+	fn = currentBody(vm.mod, fn) as int32;
 	const callee = vm.mod.functions[fn];
 	if (refuseShapeBoundary(vm, callee, "destroy callback")) return;
 	if (callee.arity < 1 || callee.regClasses.length == 0 || !inRefFile(callee.regClasses[0])) {

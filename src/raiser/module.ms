@@ -37,6 +37,7 @@ export interface RaiserFunction {
 	copyPlans: RaiserCopyPlan[];
 	classTypes: RaiserClassType[];
 	touched: boolean;     // entered since the module's touched list was last taken
+	forward: int32;       // -1, or the index of the generation a call to this one runs instead (docs/HCR.md §Per-symbol registry)
 }
 
 export interface RaiserInlineSite {
@@ -122,7 +123,7 @@ export function createRaiserFunction(name: string, code: RaiserInstruction[], co
 		ownRefs.push(r);
 		if (r < paramWords) firstLocalRef += 1;
 	}
-	const func: RaiserFunction = { name, code: layout.code, packed, lines, inlined, inlineSites, fieldCache, constants, constWords, hostCache, nameIds, names, arity, paramWords, callShape, localsCount, frameSize: regCount as int32, ownRefs, firstLocalRef, regClasses: layout.regClasses, regOps: layout.regOps, blocks: layout.blocks, sigs: callShape == null ? layout.sigs : [], copyPlans: [], classTypes: [], touched: false };
+	const func: RaiserFunction = { name, code: layout.code, packed, lines, inlined, inlineSites, fieldCache, constants, constWords, hostCache, nameIds, names, arity, paramWords, callShape, localsCount, frameSize: regCount as int32, ownRefs, firstLocalRef, regClasses: layout.regClasses, regOps: layout.regOps, blocks: layout.blocks, sigs: callShape == null ? layout.sigs : [], copyPlans: [], classTypes: [], touched: false, forward: -1 };
 	validateShapeClasses(func);
 	bindReturns(func);
 	return func;
@@ -207,6 +208,21 @@ export function createRaiserModule(name: string, functions: RaiserFunction[], en
 		bindDirectCalls(func, functions);
 	}
 	return { name, functions, entry, globalCount: 0, globalInit: [], records: [], exports: [], touched: [] };
+}
+
+// Adds the functions a reload links after the ones the module holds, binding each call they make against the whole table.
+export function appendFunctions(mod: RaiserModule, added: RaiserFunction[]): void {
+	for (const func of added) {
+		assertPacked(func);
+		mod.functions.push(func);
+	}
+	for (const func of added) bindDirectCalls(func, mod.functions);
+}
+
+// The index a call to `funcIdx` runs: a replaced generation forwards to the current one.
+export function currentBody(mod: RaiserModule, funcIdx: number): number {
+	const forward = mod.functions[funcIdx].forward;
+	return forward >= 0 ? forward : funcIdx;
 }
 
 export function touchFunction(mod: RaiserModule, func: RaiserFunction, funcIdx: int32): void {
