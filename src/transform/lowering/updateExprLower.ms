@@ -1,6 +1,6 @@
 // Update Expression Lowering — statement `x++` becomes `x += 1`.
 
-import { Node, NodeKind, ExprStmtData, UpdateExprData, BinaryExprData } from "../../ast/node";
+import { Node, NodeKind, ExprStmtData, UpdateExprData, UnaryExprData, BinaryExprData } from "../../ast/node";
 import { TransformContext } from "../context";
 import { walkNode } from "../walker";
 import { makeExprStmt, makeBinary, makeNumber } from "../util";
@@ -9,6 +9,7 @@ import { makeCtx, firstStmtKindAfter, stmtCountAfter, firstExprKindAfter, parseI
 function lowerUpdateNode(node: Node): Node {
 	if (node.kind != NodeKind.ExprStmt) return node;
 	const d = node.data as ExprStmtData;
+	if (d.expr.kind == NodeKind.UnaryExpr && (d.expr.data as UnaryExprData).unaryOp == "void") return makeExprStmt((d.expr.data as UnaryExprData).operand, node.location);
 	if (d.expr.kind != NodeKind.UpdateExpr) return node;
 	const ud = d.expr.data as UpdateExprData;
 	const loc = node.location;
@@ -53,6 +54,8 @@ test "--x becomes assignment" { assert innerExprKindAfterUpdate("--x;") == NodeK
 test "x-- becomes assignment" { assert innerExprKindAfterUpdate("x--;") == NodeKind.BinaryExpr; }
 
 test "++x becomes assignment" { assert innerExprKindAfterUpdate("++x;") == NodeKind.BinaryExpr; }
+
+test "void of a call becomes the call" { assert innerExprKindAfterUpdate("void f();") == NodeKind.CallExpr; }
 
 test "non-update ExprStmt unchanged" { assert firstExprKindAfter("f();", lowerUpdateExpr) == NodeKind.CallExpr; }
 

@@ -1187,6 +1187,7 @@ export function inferUnaryOp(op: string, operandType: Type): Type {
 			return int32Type();
 		},
 		"typeof" => typeofResultType(),
+		"void" => voidType(),
 		_ => inferredType(),
 	};
 }
