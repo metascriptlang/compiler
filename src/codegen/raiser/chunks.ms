@@ -1,8 +1,8 @@
 // Raiser codegen — one chunk per module and the linker that builds a RaiserModule from them (docs/HCR.md keys).
 
 import {
-	Node, NodeKind, ProgramData, FunctionDeclData, ClassDeclData, MethodDeclData, ConstructorDeclData,
-	Symbol, SymbolFlag, SymbolKind, Type, TypeKind,
+	Node, NodeKind, ProgramData, FunctionDeclData, ClassDeclData, MethodDeclData, ConstructorDeclData, VariableDeclData,
+	Symbol, SymbolFlag, SymbolKind, Type, TypeKind, DeclKind,
 } from "../../ast/node";
 import { RaiserOpcode, RaiserInstruction, RaiserRegClass, raiserABC, raiserABx } from "../../raiser/bytecode";
 import { RaiserValue, RaiserValueKind, RaiserClassType, createClassType, raiserInt, raiserNil, raiserConstString, constStringText } from "../../raiser/value";
@@ -14,6 +14,7 @@ import { CheckerError, Severity, DispatchRegistry, ExportedSymInfo, dispatchEntr
 import { mangleModuleName, buildModuleNameRoots, rootedModuleKey } from "../c/names";
 import { hcrSignatureKey, hcrVariableKey, hcrLayoutKey } from "../../compiler/hcrAbi";
 import { declaredTypeLayouts } from "../../transform/native/hcrIndirect";
+import { isLiteralAlias } from "../../transform/native/hcrLift";
 import {
 	RaiserFuncMap, RaiserGlobalMap, RaiserCompState, RaiserFunctionSource, RaiserChunkLinks, RaiserRoutineKind,
 	CHUNK_IMPORT_BASE, createFuncMap, createCompState, setRaiserChunkLinks, captureFunctionSources, createCompiledFunction,
@@ -344,6 +345,16 @@ function pushGlobal(st: ChunkState, init: RaiserValue, copyKey: string, symbol: 
 	return at;
 }
 
+// A module variable or static field keeps its value across a reload, so its initializer runs only for new storage;
+// a const whose initializer is a literal is re-assigned on every load (docs/HCR.md §Per-symbol registry).
+function keptAcrossReloads(sym: Symbol): boolean {
+	if (sym.symFlags.has(SymbolFlag.StaticLocal)) return false;
+	const decl = sym.declNode;
+	if (decl == null || decl.kind != NodeKind.VariableDecl) return true;
+	const d = decl.data as VariableDeclData;
+	return !(d.declKind == DeclKind.Const && isLiteralAlias(d.initializer));
+}
+
 function addOwnGlobals(st: ChunkState, node: Node, copyKey: string): void {
 	const found: RaiserGlobalMap = { items: [] };
 	collectRaiserGlobals(node, found, 0);
@@ -355,7 +366,7 @@ function addOwnGlobals(st: ChunkState, node: Node, copyKey: string): void {
 		const keyed = copyKey != "" ? `${copyKey}/${symbol}/${key}` : "";
 		const t = entry.symbol.symbolType;
 		const index = pushGlobal(st, isScalarClass(regClassOf(zero, t)) ? zeroScalar(t) : raiserNil(), keyed, symbol, key);
-		const guarded = entry.initGuard >= 0;
+		const guarded = entry.initGuard >= 0 || (copyKey == "" && keptAcrossReloads(entry.symbol));
 		const initGuard = guarded ? pushGlobal(st, raiserNil(), keyed != "" ? keyed + "/guard" : "", symbol + "/guard", key) : -1;
 		st.globalSlots.set(entry.symbol, { index, initGuard });
 	}
@@ -588,8 +599,9 @@ function compileModuleChunk(table: ChunkDecls, mi: int32, hostKeepsGlobals: bool
 		const initAt = reserveSlot(st);
 		const globals: RaiserGlobalMap = { items: [] };
 		let deinitSource: RaiserFunctionSource | null = null;
+		const firstLoad = pushGlobal(st, raiserNil(), "", "__loaded", "");
 		const sources = compileSources(st, initAt, "__init", false, (): void => {
-			compileModuleBody(input.program, st.funcMap, globals, "", hostKeepsGlobals);
+			compileModuleBody(input.program, st.funcMap, globals, "", hostKeepsGlobals, firstLoad);
 		});
 		if (sources.length == 2) {
 			deinitSource = sources[0];

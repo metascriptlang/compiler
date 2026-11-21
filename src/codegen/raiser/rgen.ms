@@ -4,14 +4,14 @@
 
 import {
 	Node, NodeKind, NodeFlag, ProgramData, FunctionDeclData, Symbol, SymbolFlag, SymbolKind, DeclKind, VariableDeclData, Type, TypeKind,
-	ExportDeclData, DecoratedDeclData,
+	ExportDeclData, DecoratedDeclData, ExprStmtData,
 	ClassDeclData, MethodDeclData, ConstructorDeclData, PropertyDeclData
 } from "../../ast/node";
 import { forEachChild, anyDescendant, Visit } from "../../ast/visitor";
 import { parseSource } from "../../parser/statements/validation";
 import { RaiserOpcode, RaiserInstruction, RaiserRegClass, raiserABC } from "../../raiser/bytecode";
 import {
-	RaiserValue, RaiserValueKind, raiserNil, raiserConstString,
+	RaiserValue, RaiserValueKind, raiserNil, raiserInt, raiserConstString,
 	heapObjectGetField, heapObjectGetString, heapObjectGetObjectHandle, heapStringText,
 	heapArrayGet, heapArrayLen
 } from "../../raiser/value";
@@ -29,7 +29,8 @@ import {
 	registerRaiserFuncDemand, clearRaiserFuncDemand,
 	setRaiserModulePath, getRaiserModulePath,
 	resolveRoutine, RaiserCompState,
-	isScalarClass, allocBool, emitBranchIfFalsy, emitJumpPlaceholder, patchJumpTo, codeLen, createCompiledFunction
+	isScalarClass, allocBool, emitBranchIfFalsy, emitJumpPlaceholder, patchJumpTo, codeLen, createCompiledFunction,
+	resolveStaticInitGuard,
 } from "./context";
 import { compileStmt, compileBodyReleasingOnRaise, threadConstantTests, dropDeadConstantLoads } from "./statements";
 import { bodyIsErrorBlind } from "../../checker/raises";
@@ -521,8 +522,123 @@ export interface RaiserModuleBody {
 	deinit: RaiserFunction | null;
 }
 
+// What a top-level statement is to a reload (docs/HCR.md §Per-symbol registry, "Init runs on every load").
+enum ReloadPiece {
+	Declaration,   // emits no code
+	Global,        // a module variable: its initializer runs when its storage is new
+	StaticSet,     // a static field's initializer, likewise
+	Temp,          // a statement temporary: runs with the statements that read it
+	Statement,     // runs on the module's first load only
+}
+
+function declarationOf(stmt: Node): Node {
+	let decl = stmt;
+	if (decl.kind == NodeKind.ExportDecl && (decl.data as ExportDeclData).exportedDecl.kind != NodeKind.ExprStmt) decl = (decl.data as ExportDeclData).exportedDecl;
+	if (decl.kind == NodeKind.DecoratedDecl) decl = (decl.data as DecoratedDeclData).decoratedNode;
+	return decl;
+}
+
+function staticSetGuard(s: RaiserCompState, stmt: Node): int32 {
+	if (stmt.kind != NodeKind.ExprStmt) return -1;
+	const expr = (stmt.data as ExprStmtData).expr;
+	if (expr == null || expr.kind != NodeKind.BinaryExpr || (expr.data as BinaryExprData).operator != "=") return -1;
+	const target = (expr.data as BinaryExprData).left;
+	if (target.kind != NodeKind.MemberExpr || target.resolvedSym == null || !target.resolvedSym.symFlags.has(SymbolFlag.Static)) return -1;
+	return resolveStaticInitGuard(s, target.resolvedSym);
+}
+
+function reloadPieceOf(s: RaiserCompState, stmt: Node): ReloadPiece {
+	const decl = declarationOf(stmt);
+	return match (decl.kind) {
+		NodeKind.FunctionDecl | NodeKind.ImportDecl | NodeKind.ClassDecl | NodeKind.EnumDecl | NodeKind.InterfaceDecl | NodeKind.StructDecl | NodeKind.TypeAliasDecl => ReloadPiece.Declaration,
+		NodeKind.VariableDecl => decl.resolvedSym != null && decl.resolvedSym.symFlags.has(SymbolFlag.Global) ? ReloadPiece.Global : ReloadPiece.Temp,
+		_ => staticSetGuard(s, decl) >= 0 ? ReloadPiece.StaticSet : ReloadPiece.Statement,
+	};
+}
+
+function readsSymbol(stmt: Node, sym: Symbol): boolean {
+	return anyDescendant(stmt, (n: Node): Visit => n.kind == NodeKind.Identifier && n.resolvedSym == sym ? Visit.Hit : Visit.Descend);
+}
+
+// Jumps past what follows unless one of `guards` (global slots, read as "not yet set") is unset.
+function emitUnlessAnyUnset(s: RaiserCompState, guards: int32[]): int32 {
+	const run: int32[] = [];
+	for (const guard of guards) {
+		const held = allocDyn(s);
+		emitInst(s, raiserABC(RaiserOpcode.LoadGlobal, held, guard, 0));
+		run.push(emitBranchIfFalsy(s, held));
+	}
+	const past = emitJumpPlaceholder(s);
+	for (const at of run) patchJumpTo(s, at, codeLen(s));
+	return past;
+}
+
+function compileReloadPiece(s: RaiserCompState, stmt: Node, piece: ReloadPiece, firstLoad: int32): void {
+	if (piece == ReloadPiece.Statement || piece == ReloadPiece.StaticSet) {
+		const guard = piece == ReloadPiece.Statement ? firstLoad : staticSetGuard(s, declarationOf(stmt));
+		const past = emitUnlessAnyUnset(s, [guard]);
+		if (piece == ReloadPiece.StaticSet) {
+			const set = allocDyn(s);
+			emitLoadConst(s, set, raiserInt(1));
+			emitInst(s, raiserABC(RaiserOpcode.StoreGlobal, set, guard, 0));
+		}
+		compileStmt(s, stmt);
+		patchJumpTo(s, past, codeLen(s));
+		return;
+	}
+	compileStmt(s, stmt);
+}
+
+// A chunk's top-level code under reload: each piece keeps its own guard, and a statement temporary runs with every
+// statement up to its last reader when one of their guards is unset (the module's first load, or a new variable).
+function compileReloadableBody(s: RaiserCompState, stmts: Node[], firstLoad: int32, kept: int32): void {
+	const pieces: ReloadPiece[] = [];
+	for (const stmt of stmts) pieces.push(reloadPieceOf(s, stmt));
+	let i = 0;
+	while (i < stmts.length) {
+		if (pieces[i] != ReloadPiece.Temp) {
+			compileReloadPiece(s, stmts[i], pieces[i], firstLoad);
+			resetTemps(s, kept);
+			i += 1;
+			continue;
+		}
+		let end = i;
+		for (let k = i; k <= end; k += 1) {
+			if (pieces[k] != ReloadPiece.Temp) continue;
+			const temp = declarationOf(stmts[k]).resolvedSym;
+			if (temp == null) continue;
+			for (let j = stmts.length - 1; j > end; j -= 1) {
+				if (readsSymbol(stmts[j], temp!)) {
+					end = j;
+					break;
+				}
+			}
+		}
+		const guards: int32[] = [];
+		let unconditional = false;
+		for (let k = i; k <= end; k += 1) {
+			let guard: int32 = -1;
+			if (pieces[k] == ReloadPiece.Statement) guard = firstLoad;
+			else if (pieces[k] == ReloadPiece.StaticSet) guard = staticSetGuard(s, declarationOf(stmts[k]));
+			else if (pieces[k] == ReloadPiece.Global) {
+				guard = resolveStaticInitGuard(s, declarationOf(stmts[k]).resolvedSym);
+				if (guard < 0) unconditional = true;
+			}
+			if (guard >= 0 && !guards.includes(guard)) guards.push(guard);
+		}
+		if (guards.length == 0) guards.push(firstLoad);
+		const past = unconditional ? -1 : emitUnlessAnyUnset(s, guards);
+		for (let k = i; k <= end; k += 1) compileReloadPiece(s, stmts[k], pieces[k], firstLoad);
+		if (past >= 0) patchJumpTo(s, past, codeLen(s));
+		resetTemps(s, kept);
+		i = end + 1;
+	}
+}
+
 // A module's top-level code as its `__init<suffix>`, and the destruction of its globals as its `__deinit<suffix>`.
-export function compileModuleBody(program: Node, funcMap: RaiserFuncMap, globals: RaiserGlobalMap, suffix: string, hostKeepsGlobals: boolean): RaiserModuleBody {
+// `firstLoad` >= 0 is a chunk's global marking that its init has run once, so a reload runs the init again without
+// repeating first-load work.
+export function compileModuleBody(program: Node, funcMap: RaiserFuncMap, globals: RaiserGlobalMap, suffix: string, hostKeepsGlobals: boolean, firstLoad: int32 = -1): RaiserModuleBody {
 	const pd = program.data as ProgramData;
 	const s = createCompState();
 	s.funcMap = funcMap;
@@ -534,11 +650,24 @@ export function compileModuleBody(program: Node, funcMap: RaiserFuncMap, globals
 	deinit.funcMap = funcMap;
 	deinit.globals = globals;
 
+	const body: Node[] = [];
 	for (let i = 0; i < pd.programStmts.length; i += 1) {
 		const atExit = pd.programStmts[i].flags.has(NodeFlag.GlobalDestroys);
-		compileStmt(atExit ? deinit : s, pd.programStmts[i]);
-		if (atExit) resetTemps(deinit);
-		else resetTemps(s, s.defaultResult + 1);
+		if (atExit) {
+			compileStmt(deinit, pd.programStmts[i]);
+			resetTemps(deinit);
+		} else if (firstLoad >= 0) {
+			body.push(pd.programStmts[i]);
+		} else {
+			compileStmt(s, pd.programStmts[i]);
+			resetTemps(s, s.defaultResult + 1);
+		}
+	}
+	if (firstLoad >= 0) {
+		compileReloadableBody(s, body, firstLoad, s.defaultResult + 1);
+		const done = allocDyn(s);
+		emitLoadConst(s, done, raiserInt(1));
+		emitInst(s, raiserABC(RaiserOpcode.StoreGlobal, done, firstLoad, 0));
 	}
 	let deinitFunc: RaiserFunction | null = null;
 	if (deinit.code.length > 0 && !hostKeepsGlobals) {

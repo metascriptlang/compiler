@@ -343,7 +343,7 @@ function staticFieldSet(stmt: Node, globals: HashMap<Symbol, HcrGlobal>): HcrGlo
 	return g != null ? g : null;
 }
 
-function isLiteralAlias(initializer: Node): boolean {
+export function isLiteralAlias(initializer: Node): boolean {
 	return initializer != null && (constantLiteralOf(initializer, 0) != null || isStringLiteralAlias(initializer, 0));
 }
 

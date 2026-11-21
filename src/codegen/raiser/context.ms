@@ -303,10 +303,13 @@ export function resolveGlobal(s: RaiserCompState, sym: Symbol | null): int32 {
 	return -1;
 }
 
+// The global that marks `sym` initialized: a static local's; in a chunk also a module variable's or a static field's,
+// whose initializer a reload runs only for new storage.
 export function resolveStaticInitGuard(s: RaiserCompState, sym: Symbol | null): int32 {
-	if (sym == null || !sym.symFlags.has(SymbolFlag.StaticLocal)) return -1;
+	if (sym == null) return -1;
 	const links = _chunkLinks;
 	if (links != null) return links.initGuard(sym);
+	if (!sym.symFlags.has(SymbolFlag.StaticLocal)) return -1;
 	for (const entry of s.globals.items) {
 		if (entry.symbol == sym) return entry.initGuard;
 	}
