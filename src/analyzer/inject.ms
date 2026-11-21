@@ -2104,6 +2104,7 @@ function isLastReadFieldSafe(node: Node, idx: number, stmts: Node[], dctx: DrcCo
 	if (unownedSlotOf(node)) return false;
 	const rootSym = getRootSym(node);
 	if (rootSym == null || !ownsMovableValue(rootSym, dctx)) return false;
+	if (rootSym.symbolKind == SymbolKind.Parameter && !dctx.sinkFormalParams.has(rootSym)) return false;
 	const rootBorrowsItsFields = !classifyRc(rootSym.symbolType, dctx).needsCleanup;
 	if (rootBorrowsItsFields) return false;
 	// Field-level CFG query with alias-aware BFS
@@ -2135,6 +2136,7 @@ function registerFuncParams(paramNames: string[], paramTypes: readonly Unowned<T
 			// the parameters its callers sink (ctorOwnsParam); `receivers` is how many leading
 			// parameters of the routine this list leaves out.
 			const owned = ctor != null ? pi + receivers > 0 && ctorOwnsParam(ctor, pi + receivers) : isSinkTypeForParam(paramTypes[pi]);
+			if (paramTypes[pi].kind == TypeKind.Sink) dctx.sinkFormalParams.add(paramSyms[pi]);
 			registerVar(dctx, pRcInfo, !owned || paramTypes[pi].kind == TypeKind.Varargs, paramSyms[pi]);
 		}
 	}

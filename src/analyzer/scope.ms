@@ -57,6 +57,7 @@ export interface DrcContext {
 	currentStmtIdx: number;      // Index of the statement currently being processed
 	currentStmtList: Node[];     // The list containing the current statement
 	finallyProtectedVars: Symbol[];   // vars in enclosing finally blocks — never last-read (Phase A); identity by Symbol
+	sinkFormalParams: HashSet<Symbol>; // parameters whose formal is Sink: the callee holds them by plain pointer and may move out of them
 	cfgCache: CfgCache;             // CFG cache per variable — Phase C
 	callerDefs: LocalDefs | null;   // function-value definitions of the body being processed
 	writes: WriteEffects;
@@ -91,6 +92,7 @@ export function createDrcContext(ctx: TransformContext, tables: WriteSummaries):
 		currentStmtIdx: 0,
 		currentStmtList: [],
 		finallyProtectedVars: [],
+		sinkFormalParams: new HashSet<Symbol>(),
 		cfgCache: createCfgCache(),
 		callerDefs: null,
 		writes: { tables, checker, unit: checker.modulePath, rcOf: (t: Type | null): RcInfo => classifyBeforeLift(t, ctx, rcMemo), aliasMemo: new HashMap<Type, HashMap<Type, int32>>() },
