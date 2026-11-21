@@ -10,6 +10,7 @@ enum CallRaise { Never, Can, AsBody }
 interface RoutineInfo {
 	id: int32;
 	sym: Symbol;
+	unit: int32;
 	raises: boolean;
 	readsErrorFlag: boolean;
 	callers: int32[];
@@ -52,6 +53,9 @@ let _callOwners: int32[] = [];
 let _callValues: int32[] = [];
 let _callTargets: int32[] = [];
 let _callVerdicts: CallRaise[] = [];
+let _callUnits: int32[] = [];
+let _walkUnit: int32 = 0;
+let _reloadable: boolean[] = [];
 let _walkInfo: RoutineInfo | null = null;
 let _walkCaught = false;
 let _classesHoldRoutines = false;
@@ -232,6 +236,8 @@ function resetWalk(): void {
 	_callValues = [];
 	_callTargets = [];
 	_callVerdicts = [];
+	_callUnits = [];
+	_walkUnit = 0;
 	_walkInfo = null;
 	_walkCaught = false;
 	_walkInClass = false;
@@ -254,7 +260,7 @@ function routineOf(node: Node): RoutineInfo | null {
 		seen.raises = true;
 		return null;
 	}
-	const info: RoutineInfo = { id: _order.length, sym: sym, raises: false, readsErrorFlag: false, callers: [], destroyCallers: [] };
+	const info: RoutineInfo = { id: _order.length, sym: sym, unit: _walkUnit, raises: false, readsErrorFlag: false, callers: [], destroyCallers: [] };
 	_routines.set(sym, info);
 	_order.push(info);
 	return info;
@@ -284,6 +290,7 @@ function noteCall(node: Node, info: RoutineInfo | null): void {
 	_calls.push(node);
 	_callValues.push(_openValue);
 	_callOwners.push(info != null && !_walkCaught ? info.id : -1);
+	_callUnits.push(_walkUnit);
 }
 
 function walkTry(node: Node, info: RoutineInfo): void {
@@ -343,12 +350,15 @@ function classifyWalkedCalls(): void {
 		const call = _calls[i];
 		const isNew = call.kind == NodeKind.NewExpr;
 		const callee = isNew ? newTarget(call) : walkedClassBaseOfSuperCall(call, _callOwners[i]) ?? calleeTarget(_tables, call);
-		const verdict = isNew ? classifyNew(call) : classifyTarget(callee, (call.data as CallExprData).arguments);
-		const target = verdict == CallRaise.AsBody ? _routines.get(callee!) : null;
+		const classified = isNew ? classifyNew(call) : classifyTarget(callee, (call.data as CallExprData).arguments);
+		const reached = classified == CallRaise.AsBody ? _routines.get(callee!) : null;
+		const apart = reached != null && reloadsApart(reached, _callUnits[i]);
+		const verdict = apart ? CallRaise.Can : classified;
+		const target = apart ? null : reached;
 		_callVerdicts.push(verdict);
 		_callTargets.push(target != null ? target.id : -1);
 		if (_callOwners[i] >= 0) noteVerdict(verdict, _callTargets[i], _callOwners[i]);
-		if (_callOwners[i] >= 0 && !isNew && isDestroyCall(call)) noteDestroyCaller(callee, _callOwners[i]);
+		if (_callOwners[i] >= 0 && !isNew && isDestroyCall(call)) noteDestroyCaller(callee, _callOwners[i], _callUnits[i]);
 	}
 }
 
@@ -357,9 +367,16 @@ function isDestroyCall(call: Readonly<Node>): boolean {
 	return sym != null && hasFlag(sym, SymbolFlag.DestroyOp);
 }
 
-function noteDestroyCaller(reached: Readonly<Symbol | null>, owner: int32): void {
+function noteDestroyCaller(reached: Readonly<Symbol | null>, owner: int32, unit: int32): void {
 	const info = reached != null ? _routines.get(reached!) : null;
-	if (info != null) info.destroyCallers.push(owner);
+	if (info == null) return;
+	if (reloadsApart(info, unit)) _order[owner].readsErrorFlag = true;
+	else info.destroyCallers.push(owner);
+}
+
+// A body in another reloadable unit can be replaced without recompiling this one, so a call into it is taken to raise (the unit rule of reloadsApart in writeEffects).
+function reloadsApart(target: RoutineInfo, unit: int32): boolean {
+	return target.unit != unit && target.unit < _reloadable.length && _reloadable[target.unit];
 }
 
 function spreadErrorFlagReads(): void {
@@ -436,12 +453,15 @@ function unseenOrRaisingBaseRaisesDerived(): void {
 	}
 }
 
-export function inferRaises(programs: Node[], dispatchRegistry: DispatchRegistry, classesHoldRoutines: boolean = false): void {
+export function inferRaises(programs: Node[], dispatchRegistry: DispatchRegistry, classesHoldRoutines: boolean = false, reloadable: boolean[] = []): void {
 	resetRaises(dispatchRegistry);
 	resetWalk();
 	_classesHoldRoutines = classesHoldRoutines;
-	for (const program of programs) {
+	_reloadable = reloadable;
+	for (let unit: int32 = 0; unit < programs.length; unit += 1) {
+		const program = programs[unit];
 		if (program == null) continue;
+		_walkUnit = unit;
 		for (const stmt of (program.data as ProgramData).programStmts) walkProgram(stmt);
 	}
 	for (const info of _order) _tables.bodies.add(info.sym);
