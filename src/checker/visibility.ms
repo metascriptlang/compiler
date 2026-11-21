@@ -2,7 +2,7 @@ import { membersOf } from "./unitsInCheck";
 import { Node, NodeKind, NodeFlag, Symbol, SymbolKind, Type, TypeKind, ClassDeclData, PropertyDeclData, MethodDeclData, ConstructorDeclData, DecoratedDeclData, ExportDeclData, InterfaceDeclData, CallExprData, MemberExprData, HiddenStdConvData, IdentifierData, FunctionDeclData, TypeObjectData } from "../ast/node";
 import { classDeclNodeOf, parentClassSymOf, Scope, SymbolFlag, hasFlag } from "./symbol";
 import { CheckerContext, addError, extReceiverSym, isLifecycleHookName, getExtReceiverType, isNativePattern, extensionOfSym } from "./context";
-import { skipModifier, distinctBody, isStructType, isMaybeType, hasNullMember, typeDisplayName } from "./types";
+import { skipModifier, distinctBody, isStructType, isMaybeType, hasNullMember, typeDisplayName, literalSetLacksZero } from "./types";
 import { markInitialized } from "./initTracker";
 
 export function unwrapDecl(node: Node | null): Node | null {
@@ -463,7 +463,7 @@ function noDefaultAt(ctx: CheckerContext, t: Type | null, depth: int32): Type | 
 	const wrapped = distinctBody(inner);
 	if (wrapped != null) return noDefaultAt(ctx, wrapped, depth + 1) != null ? inner : null;
 	const body = inner.kind == TypeKind.GenericInstance && inner.typeReturn != null ? inner.typeReturn : inner;
-	if (body.kind == TypeKind.Function || body.kind == TypeKind.Ref || (body.kind == TypeKind.Struct && !isStructType(body))) return inner;
+	if (body.kind == TypeKind.Function || body.kind == TypeKind.Ref || (body.kind == TypeKind.Struct && !isStructType(body)) || literalSetLacksZero(body)) return inner;
 	if (!isStructType(body) || body.typeChildren == null) return null;
 	if (body.typeNames != null && hiddenPrivateField(ctx, declaringSymOf(inner), body.typeNames) != "") return inner;
 	for (const field of body.typeChildren) {

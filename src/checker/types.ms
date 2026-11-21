@@ -91,6 +91,34 @@ export function isLiteralSet(t: Type | null): boolean {
 	return t != null && (t.kind == TypeKind.StringLiteral || t.kind == TypeKind.NumberLiteral || literalUnionBase(t) != null);
 }
 
+export function literalSetLacksZero(t: Readonly<Type>): boolean {
+	if (t.kind != TypeKind.Union) return literalZeroBaseKind(t) != TypeKind.Unknown && !isZeroLiteral(t);
+	if (t.typeChildren == null || t.typeChildren.length == 0) return false;
+	const base = literalZeroBaseKind(t.typeChildren[0]);
+	let hasZero = false;
+	let mixed = false;
+	for (const member of t.typeChildren) {
+		const own = literalZeroBaseKind(member);
+		if (own == TypeKind.Unknown) return false;
+		if (own != base) mixed = true;
+		if (isZeroLiteral(member)) hasZero = true;
+	}
+	return mixed || !hasZero;
+}
+
+function literalZeroBaseKind(t: Readonly<Type | null>): TypeKind {
+	if (t == null) return TypeKind.Unknown;
+	if (t.kind == TypeKind.StringLiteral || t.kind == TypeKind.BooleanLiteral) return t.kind;
+	return t.kind == TypeKind.NumberLiteral ? numberLiteralBase(t).kind : TypeKind.Unknown;
+}
+
+function isZeroLiteral(t: Readonly<Type>): boolean {
+	if (t.kind == TypeKind.StringLiteral) return t.typeName == "";
+	if (t.kind == TypeKind.BooleanLiteral) return t.typeName == "false";
+	const digits = t.typeName.startsWith("-") ? t.typeName.substring(1) : t.typeName;
+	return parseNumberLiteral(digits) == 0;
+}
+
 function literalMemberBase(child: Readonly<Type | null>): Readonly<Type | null> {
 	if (child == null) return null;
 	if (child.kind == TypeKind.StringLiteral) return STRING_TYPE_VIEW;
