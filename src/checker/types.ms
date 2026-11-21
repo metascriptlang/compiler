@@ -2977,6 +2977,22 @@ export function declaredTypeParams(sym: Symbol, count: int32): Type[] {
 	return sym.typeParams.length == count ? sym.typeParams : [];
 }
 
+export function defaultTypeArg(params: Type[], at: int32, earlier: readonly Unowned<Type>[]): Type {
+	return substituteParams(params[at].typeParamDefault, params.slice(0, at), earlier.slice(0, at));
+}
+
+export function withDefaultTypeArgs(params: Type[], args: Unowned<Type>[]): Unowned<Type>[];
+export function withDefaultTypeArgs(params: Type[], args: readonly Unowned<Type>[]): readonly Unowned<Type>[];
+export function withDefaultTypeArgs(params: Type[], args: readonly Unowned<Type>[]): readonly Unowned<Type>[] {
+	if (args.length >= params.length) return args;
+	const filled = args.slice();
+	for (let i = args.length; i < params.length; i += 1) {
+		if (params[i].typeParamDefault == null) return args;
+		filled.push(defaultTypeArg(params, i, filled));
+	}
+	return filled;
+}
+
 export function declaredParamsOf(t: Type, count: int32): Type[] {
 	const cur = (t.kind == TypeKind.Ref || t.kind == TypeKind.Ptr) && t.typeReturn != null ? t.typeReturn : t;
 	const owner = genericOwnerOf(cur);
@@ -3064,11 +3080,12 @@ export function refuseWrittenInstances(): void {
 	}
 }
 
-export function createGenericInstance(baseType: Type, typeArgs: Unowned<Type>[], name: string = ""): Type {
+export function createGenericInstance(baseType: Type, writtenArgs: Unowned<Type>[], name: string = ""): Type {
 	refuseTypeDuringEmission();
 	const innerBase = unwrapRefBase(baseType);
 	const typeName = name != "" ? name : innerBase != null ? innerBase.typeName : "";
 	const typeFlags = innerBase != null ? innerBase.typeFlags : 0 as BitSet<TypeFlag>;
+	const typeArgs = innerBase != null && innerBase.sym != null ? withDefaultTypeArgs(innerBase.sym.typeParams, writtenArgs) : writtenArgs;
 	const known = madeInstance(baseType, typeName, typeFlags, typeArgs);
 	if (known != null) return known;
 	const gi = holdType({
