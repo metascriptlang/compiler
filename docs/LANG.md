@@ -919,6 +919,8 @@ function shifted(v: Vec2): float64 {
 }
 ```
 
+The parameter keeps the value it had at the call: when the callee writes the caller's struct through another path (a module variable, an object field, an array element), the caller copies the argument first, so `v` reads as a copy would on every backend (corpus `structParameterKeepsItsValueWhenTheCallWritesItsSource`, C, danger, JS, ESM, Raiser and SAN, 2026-11-22). Not covered: a later argument of the same call that writes the source (`f(g, setsG())`) is seen by the callee on every backend.
+
 Writing `v.x = 0` in a plain parameter is `cannot mutate value-type parameter 'v': value parameters are read-only views; copy it locally first`. Measured 2026-10-30 with installed msc 73e18a165a: the example above prints `5`, `10 3`, `0 0` on C and with `--target=js`.
 
 | Parameter | C output (measured on the same build) |
