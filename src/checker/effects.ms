@@ -27,6 +27,7 @@ export enum Effect {
 	StartsTask,
 	RunsElsewhere,
 	Throws,
+	RunsJs,
 }
 
 enum BorrowKind {
@@ -73,6 +74,7 @@ let suspendTable: EffectTable = emptyTable();
 let sharedConstTable: EffectTable = emptyTable();
 let startTable: EffectTable = emptyTable();
 let throwTable: EffectTable = emptyTable();
+let runsJsTable: EffectTable = emptyTable();
 let startsByModule = new HashMap<string, boolean>();
 let cycles = new HashMap<string, string[]>();
 let freshConsts = new HashMap<Symbol, boolean>();
@@ -100,6 +102,40 @@ let resultReach: ((value: Node) => EffectCause | null) | null = null;
 
 export function installResultReach(reach: ((value: Node) => EffectCause | null) | null): void {
 	resultReach = reach;
+}
+
+let jsOnlyDecl: ((decl: Node) => boolean) | null = null;
+
+export function installJsOnly(isJsOnly: ((decl: Node) => boolean) | null): void {
+	jsOnlyDecl = isJsOnly;
+}
+
+function isJsOnly(sym: Symbol | null): boolean {
+	if (jsOnlyDecl == null || sym == null || sym.declNode == null) return false;
+	return jsOnlyDecl!(sym.declNode!) || jsOnlyDecl!(unpackDecl(sym.declNode)!);
+}
+
+function jsObjectUse(t: Type | null): boolean {
+	if (t == null) return false;
+	return isJsOnly(nominalTypeSym(t));
+}
+
+function jsLeaf(node: Node, sym: Symbol | null): EffectCause | null {
+	if (isJsOnly(sym)) return cause(node, "uses the JS-only '" + sym!.name + "'");
+	if (node.kind == NodeKind.MemberExpr && jsObjectUse((node.data as MemberExprData).object.nodeType)) return cause(node, "uses a JS object");
+	if (node.kind == NodeKind.CallExpr) {
+		const recv = receiverOf(node);
+		if (recv != null && jsObjectUse(recv.nodeType)) return cause(node, "calls a method of a JS object");
+	}
+	return null;
+}
+
+export function runsJs(ctx: CheckerContext, sym: Symbol): EffectCause | null {
+	const outer = hookRegistry;
+	hookRegistry = ctx.extensionRegistry;
+	const c = routineEffect(ctx.dispatchRegistry, sym, Effect.RunsJs);
+	hookRegistry = outer;
+	return c;
 }
 
 export interface LentUse {
@@ -157,6 +193,7 @@ function tableFor(e: Effect): EffectTable {
 		Effect.StoresBorrowed => sharedConstTable,
 		Effect.StartsTask => startTable,
 		Effect.Throws => throwTable,
+		Effect.RunsJs => runsJsTable,
 	};
 }
 
@@ -216,6 +253,7 @@ export function runDeferredEffectChecks(ctx: CheckerContext, program: Node): voi
 	sharedConstTable = emptyTable();
 	startTable = emptyTable();
 	throwTable = emptyTable();
+	runsJsTable = emptyTable();
 	startsByModule = new HashMap<string, boolean>();
 	cycles = new HashMap<string, string[]>();
 	freshConsts = new HashMap<Symbol, boolean>();
@@ -598,7 +636,7 @@ function argumentEffect(dispatchRegistry: DispatchRegistry, site: Node, arg: Nod
 	const a = peelConv(arg);
 	if (a.kind == NodeKind.NullLiteral || isRoutineNode(a) || isOwnParam(a) || isOwnParamField(a, e)) return null;
 	if (a.kind == NodeKind.Identifier && a.resolvedSym != null) {
-		if (isRoutine(a.resolvedSym)) return null;
+		if (isRoutine(a.resolvedSym)) return e == Effect.RunsJs ? through(arg, "passes '" + a.resolvedSym!.name + "'", routineEffect(dispatchRegistry, a.resolvedSym!, e)) : null;
 		if (boundRoutine(a.resolvedSym) != null) return boundRoutineEffect(dispatchRegistry, a.resolvedSym!, e);
 	}
 	return e == Effect.StoresBorrowed || e == Effect.ActorReach ? null : cause(arg, "passes a function value");
@@ -1290,6 +1328,11 @@ export function callEffect(dispatchRegistry: DispatchRegistry, call: Node, e: Ef
 		return e == Effect.SideEffect ? cause(call, "imports '" + callee.resolvedSym.modulePath + "'") : null;
 	}
 	const sym = call.resolvedSym;
+	if (e == Effect.RunsJs) {
+		const js = jsLeaf(call, sym);
+		if (js != null) return js;
+		if (isRoutine(sym) && hasFlag(sym!, SymbolFlag.Async)) return cause(call, "calls the async '" + sym!.name + "'");
+	}
 	if (!isRoutine(sym)) {
 		if (call.nodeType == null && (callee == null || callee.nodeType == null)) {
 			if (uncheckedBodiesReported) return null;
@@ -1408,6 +1451,7 @@ function isScalarToString(call: Node, sym: Symbol): boolean {
 
 export function newEffect(dispatchRegistry: DispatchRegistry, newNode: Node, e: Effect): EffectCause | null {
 	const classSym = (newNode.data as NewExprData).newCallee.resolvedSym;
+	if (e == Effect.RunsJs && isJsOnly(classSym)) return cause(newNode, "constructs the JS-only '" + classSym!.name + "'");
 	if (e == Effect.StartsTask && classSym != null && classSym.symbolKind == SymbolKind.Actor) return cause(newNode, "starts the actor '" + classSym.name + "'");
 	if (reachesModuleState(e) && classSym != null && (classSym.symbolKind == SymbolKind.Class || classSym.symbolKind == SymbolKind.Actor)) {
 		for (const arg of (newNode.data as NewExprData).newArguments) {
@@ -1424,21 +1468,37 @@ export function newEffect(dispatchRegistry: DispatchRegistry, newNode: Node, e: 
 }
 
 function ownedValueHookEffect(dispatchRegistry: DispatchRegistry, site: Node, e: Effect): EffectCause | null {
-	if (!reachesModuleState(e) || hookRegistry == null || site.nodeType == null) return null;
+	if (!(reachesModuleState(e) || e == Effect.RunsJs) || hookRegistry == null || site.nodeType == null) return null;
 	const typeSym = nominalTypeSym(site.nodeType!);
 	if (typeSym == null) return null;
-	for (const name of TASK_DROP_HOOKS) {
+	for (const name of e == Effect.RunsJs ? LIFECYCLE_HOOK_NAMES : TASK_DROP_HOOKS) {
 		for (const m of findAllExtensionsByName(hookRegistry!, name)) {
 			if (m.isStatic || m.sym == null || extReceiverSym(m) != typeSym) continue;
 			const c = through(site, "owns a '" + typeSym.name + "' whose '" + name + "' runs here", routineEffect(dispatchRegistry, m.sym!, e));
 			if (c != null) return c;
 		}
 	}
+	const decl = e == Effect.RunsJs ? unpackDecl(typeSym.declNode) : null;
+	if (decl == null || decl.kind != NodeKind.ClassDecl) return null;
+	for (const m of membersOf(decl)) {
+		const member = unpackDecl(m);
+		if (member == null || member.kind != NodeKind.MethodDecl || member.resolvedSym == null) continue;
+		const name = (member.data as MethodDeclData).methodName;
+		if (!LIFECYCLE_HOOK_NAMES.includes(name)) continue;
+		const c = through(site, "owns a '" + typeSym.name + "' whose '" + name + "' runs here", routineEffect(dispatchRegistry, member.resolvedSym!, e));
+		if (c != null) return c;
+	}
 	return null;
 }
 
 function useEffect(dispatchRegistry: DispatchRegistry, node: Node, e: Effect): EffectCause | null {
 	const sym = node.resolvedSym;
+	if (e == Effect.RunsJs) {
+		const js = jsLeaf(node, sym);
+		if (js != null) return js;
+		if (sym == null || !isRoutine(sym)) return null;
+		return through(node, "refers to '" + sym!.name + "'", routineEffect(dispatchRegistry, sym!, e) ?? dispatchedEffect(dispatchRegistry, node, sym!, e));
+	}
 	if (sym == null) return null;
 	if ((e == Effect.Suspends || e == Effect.StoresBorrowed || e == Effect.StartsTask || e == Effect.RunsElsewhere || e == Effect.Throws) && sym.symbolKind != SymbolKind.Function) return null;
 	if (isModuleState(sym)) return isConstantValue(dispatchRegistry, sym, e) ? null : cause(node, "uses " + stateName(sym));
@@ -1658,7 +1718,8 @@ export function walkEffect(dispatchRegistry: DispatchRegistry, node: Node | null
 		NodeKind.Identifier | NodeKind.MemberExpr => useEffect(dispatchRegistry, node, e),
 		NodeKind.CallExpr => e == Effect.StoresBorrowed ? sinkStoreOf(dispatchRegistry, node) ?? viewArgEffect(dispatchRegistry, node) ?? callEffect(dispatchRegistry, node, e) : callEffect(dispatchRegistry, node, e),
 		NodeKind.NewExpr => e == Effect.StoresBorrowed ? newViewArgEffect(dispatchRegistry, node) ?? newEffect(dispatchRegistry, node, e) : newEffect(dispatchRegistry, node, e),
-		NodeKind.AwaitExpr => e == Effect.Suspends && !inAsync ? cause(node, "awaits") : null,
+		NodeKind.AwaitExpr => e == Effect.Suspends && !inAsync || e == Effect.RunsJs ? cause(node, "awaits") : null,
+		NodeKind.YieldExpr => e == Effect.RunsJs ? cause(node, "yields") : null,
 		NodeKind.ThrowStmt => e == Effect.Throws ? cause(node, "throws") : null,
 		NodeKind.BinaryExpr | NodeKind.ArrayLiteral | NodeKind.ObjectLiteral => e == Effect.StoresBorrowed ? slotStoreOf(dispatchRegistry, node) : null,
 		NodeKind.ReturnStmt => e == Effect.StoresBorrowed ? resultStoreOf(dispatchRegistry, (node.data as ReturnStmtData).argument) : null,

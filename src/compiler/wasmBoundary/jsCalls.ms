@@ -333,3 +333,106 @@ test "a plan carries module appends beside the initializer lines" {
 }
 
 import { createDefineTable, initDefines } from "../defines";
+
+import { MapEntry, createMapProvider, loadModuleGraphWithConfig, canonicalModulePath } from "../../module/loader";
+import { createDefaultConfig, Backend } from "../../module/resolver";
+import { checkModuleGraph } from "../../checker/orchestrator";
+import { resetBuildState } from "../buildSession";
+import { lookupModuleProgram, lookupModuleCtx } from "../../checker/instantiate";
+import { resolveRuntimeDir } from "../../utils/path";
+import { join } from "std/fs/path";
+import { installJsOnly, runsJs } from "../../checker/effects";
+import { CheckerContext } from "../../checker/context";
+
+function declNamed(program: Node, name: string): Node {
+	for (const stmt of (program.data as ProgramData).programStmts) {
+		const decl = bareDecl(stmt).decl;
+		if (decl.kind == NodeKind.FunctionDecl && (decl.data as FunctionDeclData).fnName == name) return decl;
+	}
+	throw new Error("internal: test source lacks " + name);
+}
+
+function reachOf(main: string, others: MapEntry[] = []): (name: string) => boolean {
+	resetBuildState();
+	const entryPath = canonicalModulePath("src/m.ms");
+	const entries: MapEntry[] = [{ entryPath, entrySource: main }];
+	for (const o of others) entries.push({ entryPath: canonicalModulePath(o.entryPath), entrySource: o.entrySource });
+	const provider = createMapProvider(entries);
+	provider.useFileSystem = true;
+	const root = resolveRuntimeDir();
+	const stdPath = root != "" ? join(root, "std") : "std";
+	const graph = loadModuleGraphWithConfig(entryPath, provider, createDefaultConfig(Backend.C, stdPath));
+	checkModuleGraph(graph, stdPath);
+	const program = lookupModuleProgram(entryPath)!;
+	const ctx: CheckerContext = lookupModuleCtx(entryPath)!;
+	if (ctx.errors.length > 0) throw new Error(ctx.errors.map((e) => e.message).join("; "));
+	const now = declNamed(program, "now");
+	installJsOnly((decl: Node): boolean => decl == now);
+	return (name: string): boolean => runsJs(ctx, declNamed(program, name).resolvedSym!) != null;
+}
+
+const EXTERN_NOW = 'extern function now(): float64 from "performance.now()";';
+
+test "a function reaches a JS call only through its own call chain" {
+	const reaches = reachOf([
+		EXTERN_NOW,
+		"function helper(): float64 { return now(); }",
+		"function deeper(): float64 { return helper() + 1; }",
+		"function twice(x: float64): float64 { return x * 2; }",
+		"function pure(x: float64): float64 { return twice(x) + twice(x); }",
+		"function direct(): float64 { return now(); }",
+		"function chained(): float64 { return deeper(); }",
+		"function sums(xs: float64[]): float64 { let t: float64 = 0; for (let i = 0; i < xs.length; i += 1) t += xs[i]; return t; }",
+	].join("\n"));
+	assert !reaches("pure") && !reaches("sums");
+	assert reaches("direct") && reaches("chained") && reaches("helper");
+	installJsOnly(null);
+}
+
+test "a function value, a passed routine and an async start count as reaching JS" {
+	const reaches = reachOf([
+		EXTERN_NOW,
+		"let hook = (): float64 => 1;",
+		"function viaVariable(): float64 { return hook(); }",
+		"function viaParameter(f: () => float64): float64 { return f(); }",
+		"function viaLambda(): float64 { const g = (): float64 => 1; return g(); }",
+		"function apply(f: () => float64): float64 { return f(); }",
+		"function helper(): float64 { return now(); }",
+		"function passes(): float64 { return apply(helper); }",
+		"async function later(): Promise<float64> { return 1; }",
+		"function starts(): void { later(); }",
+		"function plain(x: float64): float64 { return x + 1; }",
+	].join("\n"));
+	assert reaches("viaVariable") && reaches("passes") && reaches("starts");
+	assert !reaches("plain");
+	installJsOnly(null);
+}
+
+test "an override that runs JS is reached by a call through its base, imported under an alias" {
+	const reaches = reachOf([
+		'import { Base as B } from "./b";',
+		EXTERN_NOW,
+		"class Sub extends B { run(): float64 { return now(); } }",
+		"function viaBase(b: B): float64 { return b.run(); }",
+		"function plain(x: float64): float64 { return x + 1; }",
+	].join("\n"), [{ entryPath: "src/b.ms", entrySource: "export class Base { run(): float64 { return 1; } }" }]);
+	assert reaches("viaBase") && !reaches("plain");
+	installJsOnly(null);
+}
+
+test "a getter, a constructor, a field initializer and a lifecycle hook that run JS are reached" {
+	const reaches = reachOf([
+		EXTERN_NOW,
+		"class Gets { get v(): float64 { return now(); } }",
+		"function reads(g: Gets): float64 { return g.v; }",
+		"class Builds { n: float64 = now(); }",
+		"function builds(): float64 { return new Builds().n; }",
+		"class Drops { n: int32 = 0; onDestroy(): void { now(); } }",
+		"function drops(): int32 { const d = new Drops(); return d.n; }",
+		"class Quiet { n: int32 = 0; }",
+		"function quiet(): int32 { const q = new Quiet(); return q.n; }",
+	].join("\n"));
+	assert reaches("reads") && reaches("builds") && reaches("drops");
+	assert !reaches("quiet");
+	installJsOnly(null);
+}
