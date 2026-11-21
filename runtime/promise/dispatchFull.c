@@ -348,11 +348,11 @@ static void msDispatcherCallSoon(msClosure cb) {
 static HANDLE volatile gWakeIocps[MS_WAKE_IOCP_MAX];
 static volatile LONG gWakeIocpCount = 0;
 
-/* A pool thread gets a loop port when it opens an io engine, arms a timer or publishes a future.
- * The futures it publishes name the port (msLoopCompletionQueue), so a completion another thread
- * posts for them goes there and wakes the thread, and its timers fire there, as a POSIX worker's
- * channel does (ULTRALOCK A1, A3); a future made off any port completes on the main loop. Never
- * freed: a future may name it until the process ends, reachable from gWorkerPorts for the
+/* A pool thread gets a loop port when it opens an io engine or arms a timer. The futures it
+ * publishes after that name the port (msLoopCompletionQueue), so a completion another thread posts
+ * for them goes there and wakes the thread, and its timers fire there, as a POSIX worker's channel
+ * does (ULTRALOCK A1, A3); a future a thread without a port publishes completes on the main loop.
+ * Never freed: a future may name it until the process ends, reachable from gWorkerPorts for the
  * shutdown drain. */
 typedef struct msWorkerLoopPort {
 	HANDLE iocp;
@@ -624,10 +624,7 @@ bool msCompletionQueueDrainAll(void) {
 	return didWork;
 }
 
-void* msLoopCompletionQueue(void) {
-	if (msIsPoolWorker && tlWorkerLoopPort == NULL) (void)msGetDispatcher();
-	return tlWorkerLoopPort;
-}
+void* msLoopCompletionQueue(void) { return tlWorkerLoopPort; }
 bool msWorkerLoopPump(void) {
 	if (tlWorkerLoopPort == NULL) return false;
 	const msTaskFrame* frame = msPoolFrameSwap(NULL);
