@@ -49,7 +49,7 @@
 47	_msActorDestroyWithReason
 5	_msActorReapLocalQueue
 5	_msAwaitGroupFailSlot
-5	_msFutureAddCallback
+5	_msFutureAddCallbackOwned
 5	_msSpawnWorkerSettle
 51	_msCDDispatch
 6	_msChannelDrain
