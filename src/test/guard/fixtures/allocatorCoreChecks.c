@@ -230,6 +230,20 @@ int32_t msAllocatorCoreChecks(void) {
 	msHeapFree(after);
 	msHeapFree(grown);
 
+	phase = "a chunk grown in place without a split tells its right neighbour, so a free of the neighbour joins it";
+	unsigned char* gx = msHeapAlloc(2 * 4096 - sizeof(msHeapBig));
+	unsigned char* gy = msHeapAlloc(4096 - sizeof(msHeapBig));
+	unsigned char* gr = msHeapAlloc(3 * 4096 - sizeof(msHeapBig));
+	CHECK((unsigned char*)msHeapPage(gy) == (unsigned char*)msHeapPage(gx) + 2 * 4096);
+	CHECK((unsigned char*)msHeapPage(gr) == (unsigned char*)msHeapPage(gy) + 4096);
+	msHeapFree(gy);
+	CHECK(msHeapRealloc(gx, 2 * 4096 - sizeof(msHeapBig), 3 * 4096 - sizeof(msHeapBig)) == gx);
+	CHECK(msHeapPage(gx)->size == 3 * 4096);
+	CHECK((msHeapPage(gr)->prevSize & ~(size_t)1) == 3 * 4096);
+	msHeapFree(gx);
+	msHeapFree(gr);
+	CHECK(!msHeapContains(msHeapHere(), (uintptr_t)msHeapPage(gr)));
+
 	phase = "realloc prefix and zero-size";
 	unsigned char* p = msHeapAlloc(512);
 	for (unsigned i = 0; i < 512; ++i) p[i] = (unsigned char)i;
