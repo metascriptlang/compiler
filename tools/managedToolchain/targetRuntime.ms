@@ -128,6 +128,19 @@ export const ZIG_LIBC: PinnedSource = {
 	licenses: ["LICENSE"],
 };
 export const ZIG_DARWIN_SDK_VERSION = "27.0";
+
+// The macOS headers come from Apple's open-source releases under APSL 2.0, whose text zig's tree does not carry.
+export const APPLE_LICENSE: PinnedSource = {
+	name: "apple-libc",
+	version: "Libc-1752.120.2",
+	file: "APPLE_LICENSE-Libc-1752.120.2",
+	url: "https://raw.githubusercontent.com/apple-oss-distributions/Libc/Libc-1752.120.2/APPLE_LICENSE",
+	sha256: "e5881019d8766c1e88a5fe1dbca4ba40c78011d41fcb18f6e9f50df60182685b",
+	root: "",
+	licenses: ["APPLE_LICENSE"],
+};
+// glibc's crt files and its libc_nonshared.a are LGPL 2.1; the pinned kernel tarball carries the licence's text.
+const LGPL_TEXT = "LICENSES/preferred/LGPL-2.1";
 const DARWIN_RUNTIME = "runtime/darwin";
 
 const SOURCE_TARGETS =
@@ -1090,6 +1103,19 @@ function addNotices(
 	return Result.ok(null);
 }
 
+function addPinnedFileNotice(
+	stage: string, sources: string, pinned: PinnedSource, target: string, receipt: TargetRuntimeReceipt,
+): Result<void, string> {
+	const file = try existingFile("the " + pinned.name + " licence", join(sources, pinned.file));
+	try verifyPinned(pinned, file);
+	const copy = "runtime/notices/" + target + "/" + pinned.name + "/" + pinned.licenses[0];
+	try copyEngineFile(file, join(stage, copy));
+	receipt.notices.push(copy);
+	receipt.sources.push({ name: pinned.name, version: pinned.version, file: pinned.file, url: pinned.url,
+		sha256: pinned.sha256 });
+	return Result.ok(null);
+}
+
 function stageTarget(
 	request: TargetRuntimeRequest, recipe: TargetRecipe, engine: string, version: string,
 	llvmTarball: string, work: string, stage: string,
@@ -1120,6 +1146,7 @@ function stageTarget(
 	const kernel = recipe.kernel;
 	if (recipe.family == RuntimeFamily.Darwin) {
 		try buildDarwin(request, recipe, engine, llvm, libc, work, stage, receipt);
+		try addPinnedFileNotice(stage, request.sources, APPLE_LICENSE, recipe.target, receipt);
 		for (const component of ["libcxxabi", "libcxx"]) {
 			try addNotices(stage, join(llvm, component), component, ["LICENSE.TXT"], recipe.target, receipt);
 		}
@@ -1130,6 +1157,9 @@ function stageTarget(
 		try buildGlibc(request, recipe, engine, llvm, libc, linux, work, stage, receipt);
 		try addNotices(stage, linux, kernel.name, kernel.licenses, recipe.target, receipt);
 		try addNotices(stage, join(libc, GLIBC_SOURCES), "glibc", ["LICENSES"], recipe.target, receipt);
+		const lgpl = "runtime/notices/" + recipe.target + "/glibc/COPYING.LIB";
+		try copyEngineFile(join(linux, LGPL_TEXT), join(stage, lgpl));
+		receipt.notices.push(lgpl);
 		for (const component of CXX_COMPONENTS) {
 			try addNotices(stage, join(llvm, component), component, ["LICENSE.TXT"], recipe.target, receipt);
 		}
