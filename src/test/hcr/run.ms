@@ -1939,6 +1939,31 @@ function coreOp(): void {
 	console.log(`ok   ${tag}`);
 }
 
+function coreUsesProject(): void {
+	const tag = "hcrCoreUsesProject";
+	const variants = [
+		{ name: "value", plain: "#ffcc00 true #dddddd false", used: "TITLE" },
+		{ name: "fn", plain: "9", used: "twice" },
+	];
+	for (const v of variants) {
+		const dir = freshDir(`${TMP}/coreUsesProject${v.name}`);
+		for (const sub of ["app", "lib"]) ensureDir(`${dir}/${sub}`);
+		for (const f of ["app/build.ms", "app/look.ms", "app/main.ms", "lib/pick.ms"]) {
+			copy(`${FIXTURES}/coreUsesProject/${v.name}/${f}`, `${dir}/${f}`);
+		}
+		const plain = msc(`${dir}/app`, ["run", "main.ms"]);
+		need(tag, succeeded(plain) && lines(plain.output.trim()).includes(v.plain), `${v.name}: the plain run printed '${both(plain).trim()}'`);
+		const built = msc(`${dir}/app`, ["build", "main.ms", "--hcr", `--output=out/main${sharedLibraryExt()}`]);
+		const text = both(built);
+		const refused = text.contains("lib/pick.ms' is outside the project") && text.contains(`cannot use '${v.used}' of '`) && text.contains("app/look.ms'");
+		if (succeeded(built) || !refused) {
+			console.log(text);
+			failWith(tag, `${v.name}: a module outside the project that uses a project value was not refused by name before the link`);
+		}
+	}
+	console.log(`ok   ${tag}`);
+}
+
 function coreStd(): void {
 	const tag = "hcrCoreStd";
 	const dir = freshDir(`${TMP}/coreStd`);
@@ -2785,6 +2810,7 @@ const CASES: { name: string, run: () => void }[] = [
 	{ name: "hcrCoreCell", run: coreCell },
 	{ name: "hcrCoreOp", run: coreOp },
 	{ name: "hcrCoreStd", run: coreStd },
+	{ name: "hcrCoreUsesProject", run: coreUsesProject },
 	{ name: "hcrCoreGenericInit", run: coreGenericInit },
 	{ name: "hcrMacroHelper", run: macroHelper },
 	{ name: "hcrOverloadCall", run: overloadCall },
