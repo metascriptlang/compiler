@@ -206,7 +206,7 @@ export function getterName(u: InitUnit, at: int32): string {
 	return `msbInit${u.ordinal}_${at}`;
 }
 
-interface Reach {
+export interface Reach {
 	seen: HashSet<Node>;
 	visit: (node: Node) => void;
 }
@@ -222,7 +222,7 @@ function reachClass(decl: Node, r: Reach): void {
 	}
 }
 
-function reachSym(sym: Symbol, r: Reach): void {
+export function reachSym(sym: Symbol, r: Reach): void {
 	if (sym.ctorOwner != null && sym.ctorOwner!.declNode != null) {
 		reachDecl(sym.ctorOwner!.declNode, r);
 	}
@@ -230,7 +230,7 @@ function reachSym(sym: Symbol, r: Reach): void {
 	for (const o of sym.overloads) reachDecl(o.declNode, r);
 }
 
-function reachDecl(decl: Node | null, r: Reach): void {
+export function reachDecl(decl: Node | null, r: Reach): void {
 	if (decl == null || r.seen.has(decl)) return;
 	match (decl.kind) {
 		NodeKind.ClassDecl => reachClass(decl, r),
