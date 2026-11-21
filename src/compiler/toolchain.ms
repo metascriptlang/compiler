@@ -44,11 +44,6 @@ function hasManagedZig(): boolean {
 	return b != "" && exists(b);
 }
 
-export function managedZigCompiler(): string {
-	if (!hasManagedZig()) return "";
-	return `${managedZigBinary()} cc`;
-}
-
 function hostArch(): string {
 	return arch == "arm64" ? "aarch64" : "x86_64";
 }

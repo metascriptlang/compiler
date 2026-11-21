@@ -19,7 +19,7 @@ import {
 	ProcessError,
 	ProcessErrorKind,
 } from "std/process";
-import { writeFile, ensureDir, exists, readDir, remove, readFileBytes } from "std/fs";
+import { writeFile, ensureDir, exists, readDir, remove, readFileBytes, chmod } from "std/fs";
 import { join, dirname, basename } from "std/fs/path";
 import { writeStderr } from "std/io";
 import { CliOptions, CC_PREPARED, MODE_DEBUG, MODE_DANGER, MODE_RELEASE, DEBUG_UB_CHECKS, debugUbChecks, buildCpu, namesTarget, newCliOptions, applyArgs } from "./options";
@@ -27,7 +27,6 @@ import { renameReplace, atomicWriteFile, stopBuild, setRecoverableBuild, BUILD_S
 import { writeTmp } from "../utils/stampDirs";
 import { resolveRuntimeDir } from "../utils/path";
 import { cacheRoot } from "./package/cache";
-import { managedZigCompiler } from "./toolchain";
 import { splitCcFlags, quoteCcArg } from "../utils/commandLine";
 
 // -- Runtime resolution --
@@ -39,19 +38,8 @@ function resolveRuntime(): string {
 }
 
 // -- C compiler detection --
-// 0=undetected, 1=clang, 2=gcc, 3=cc (fallback), 4=zig cc
+// 0=undetected, 1=clang, 2=gcc, 3=cc (fallback)
 let detectedCC = 0;
-let managedCC = "";
-let hasZigCC = false;
-let zigCCChecked = false;
-
-function checkZigCC(): boolean {
-	if (!zigCCChecked) {
-		zigCCChecked = true;
-		hasZigCC = cmdExists("zig");
-	}
-	return hasZigCC;
-}
 
 // -- Solana SBF toolchain detection --
 //
@@ -369,17 +357,10 @@ export function getCompilerName(ccOption: number, ccBinary: string): string {
 	if (ccBinary != "") return ccBinary;
 	if (ccOption == 1) return "clang";
 	if (ccOption == 2) return "gcc";
-	// auto-detect: zig cc > clang > gcc > cc
-	// zig cc preferred: unified experience, cross-compile ready, bundled sysroots.
-	// Override with --cc=clang or --cc=gcc if needed.
+	// Reached only where resolveCC selects no compiler (an SBF build) or before it runs; zig is never chosen
+	// here, only by --cc=zig.
 	if (detectedCC == 0) {
-		const mz = managedZigCompiler();
-		if (mz != "") {
-			managedCC = mz;
-			detectedCC = 4;
-		} else if (checkZigCC()) {
-			detectedCC = 4;
-		} else if (cmdExists("clang")) {
+		if (cmdExists("clang")) {
 			detectedCC = 1;
 		} else if (cmdExists("gcc")) {
 			detectedCC = 2;
@@ -387,7 +368,6 @@ export function getCompilerName(ccOption: number, ccBinary: string): string {
 			detectedCC = 3;
 		}
 	}
-	if (detectedCC == 4) return managedCC != "" ? managedCC : "zig cc";
 	if (detectedCC == 1) return "clang";
 	if (detectedCC == 2) return "gcc";
 	return "cc";
@@ -651,9 +631,8 @@ export function tsanBroken(cc: string, targetOs: string): boolean {
 	return targetOs == "darwin" || targetOs == "macos";
 }
 
-// Runs right after resolveCC, before the header root is read from opts.ccCompiler.
-// An auto-detected compiler that cannot run TSan is swapped for clang with a
-// notice; an explicit --cc= against a proven-broken pair fails loud.
+// Runs right after resolveCC, before the header root is read from opts.ccCompiler; zig is only ever an
+// explicit --cc=zig, so a proven-broken pair fails loud.
 export function wasmSanitizerGap(opts: CliOptions): string {
 	const wasm = opts.targetOs == "wasm" || (opts.targetOs == "bare" && opts.cpuTarget == "wasm32");
 	if (opts.sanitize == "" || !wasm) return "";
@@ -667,16 +646,10 @@ export function resolveSanitizerCC(opts: CliOptions): void {
 		stopBuild();
 	}
 	if (!opts.sanitize.split(",").includes("thread")) return;
-	const cc = getCompilerName(opts.ccCompiler, opts.ccBinary);
-	if (!tsanBroken(cc, opts.targetOs)) return;
-	const explicit = opts.ccBinary != "" || opts.ccCompiler != 0;
-	if (explicit || !cmdExists("clang")) {
-		writeStderr(`error: zig cc cannot run --sanitize=thread targeting ${opts.targetOs}.\n`);
-		writeStderr(`  → ${explicit ? "re-run with --cc=clang" : "install clang"}, or drop --sanitize=thread.\n`);
-		stopBuild();
-	}
-	opts.ccCompiler = 1;
-	writeStderr(`note: --sanitize=thread builds with clang: zig cc cannot run TSan targeting ${opts.targetOs}.\n`);
+	if (!tsanBroken(getCompilerName(opts.ccCompiler, opts.ccBinary), opts.targetOs)) return;
+	writeStderr(`error: zig cc cannot run --sanitize=thread targeting ${opts.targetOs}.\n`);
+	writeStderr(`  → build without --cc=zig, or drop --sanitize=thread.\n`);
+	stopBuild();
 }
 
 // -- LTO strategy flags --
@@ -698,12 +671,6 @@ export function appendFlag(base: string, flag: string): string {
 	if (flag == "") return base;
 	if (base.length > 0) return `${base} ${flag}`;
 	return flag;
-}
-
-// Build compile-phase flags from CLI options (sanitize + passC + cross-compile target).
-// Is this a cross-compilation using zig cc?
-function isCrossZig(opts: CliOptions): boolean {
-	return opts.targetOs != platform && opts.ccBinary == "" && checkZigCC();
 }
 
 // zig cc panics with a message on signed overflow and its siblings in a -O0 build; the prepared
@@ -2123,6 +2090,29 @@ test "a release build takes thin LTO where its compiler links it, and leaves it 
 	assert resolvedLto(["--cc=clang", "--os=linux"]) == "off";
 }
 
+test "with no --cc the compiler is never zig, even with zig on PATH and in the MetaScript home" {
+	const root = join(resolveRuntimeDir(), `out/noImplicitZig-${performance.now()}`);
+	const bin = join(root, "bin");
+	assert ensureDir(bin).ok && ensureDir(join(root, ".metascript/zig")).ok;
+	const zig = platform == "windows" ? "zig.exe" : "zig";
+	assert writeFile(join(bin, zig), "").ok && writeFile(join(join(root, ".metascript/zig"), zig), "").ok;
+	if (platform != "windows") assert chmod(join(bin, zig), 493).ok && chmod(join(join(root, ".metascript/zig"), zig), 493).ok;
+	const path = env.get("PATH");
+	const home = env.get("HOME");
+	env.set("PATH", `${bin}${platform == "windows" ? ";" : ":"}${path}`);
+	env.set("HOME", root);
+	assert findOnPath("zig") != "";
+	const saved = detectedCC;
+	detectedCC = 0;
+	const name = getCompilerName(0, "");
+	detectedCC = saved;
+	env.set("PATH", path);
+	env.set("HOME", home);
+	assert !isZigCC(name) && !name.contains("zig");
+	remove(join(bin, zig));
+	remove(join(join(root, ".metascript/zig"), zig));
+}
+
 test "TSan is broken for zig cc on Mach-O only" {
 	assert tsanBroken("zig cc", "darwin");
 	assert tsanBroken("zig cc", "macos");
@@ -2341,6 +2331,7 @@ test "a Windows compile plan writes the object zig would have staged in its own 
 }
 
 test "a precompiled header zig serves from its cache after the header is rewritten still loads" {
+	if (!cmdExists("zig")) return;
 	const base = env.get("TEMP") != "" ? env.get("TEMP") : "/tmp";
 	const dir = `${base}/msc-pch-${performance.now()}`;
 	ensureDir(dir);
@@ -2348,12 +2339,12 @@ test "a precompiled header zig serves from its cache after the header is rewritt
 	const source = `${dir}/use.c`;
 	writeFile(header, "#include <string.h>\n");
 	writeFile(source, "int size(void) { return (int)strlen(\"abc\"); }\n");
-	assert buildPch(header, `${dir}/first.pch`, `${dir}/first.pch.d`, "", 0, 0, "");
+	assert buildPch(header, `${dir}/first.pch`, `${dir}/first.pch.d`, "", 0, 0, "zig cc");
 	const nextSecond = (Math.floor(Date.now() / 1000) + 1) * 1000;
 	while (Date.now() < nextSecond) {}
 	writeFile(header, "#include <string.h>\n");
-	assert buildPch(header, `${dir}/second.pch`, `${dir}/second.pch.d`, "", 0, 0, "");
-	const parts = objectCompileArgs(0, "", false, 0, "");
+	assert buildPch(header, `${dir}/second.pch`, `${dir}/second.pch.d`, "", 0, 0, "zig cc");
+	const parts = objectCompileArgs(0, "zig cc", false, 0, "");
 	assert parts.ok;
 	const args = objectCompileArgv(parts.value, source, `${dir}/use.o`, "");
 	args.push("-include-pch");
