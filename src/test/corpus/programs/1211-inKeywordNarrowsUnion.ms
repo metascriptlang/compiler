@@ -1,5 +1,8 @@
 // @stdout: A1 b-x B2 c-y
 // @stdout: h2 h4 n-z w5 r7 dot
+// @stdout: leaf pair
+// @stdout: made
+// @stdout: true false true true
 interface Circle { radius: int32 }
 interface Label { text: string }
 interface Pin { text: string; size?: int32 }
@@ -41,3 +44,22 @@ function width(u: Box | Disc | Dot): string {
 }
 
 console.log(height({ w: 1, h: 2 }), height({ r: 3, h: 4 }), height({ name: "z" }), width({ w: 5, h: 6 }), width({ r: 7, h: 8 }), width({ name: "q" }));
+
+type Arm = { l: int32 } | { x: int32 };
+
+function armOf(d: Arm): string {
+	if ("l" in d) return "pair";
+	if ("x" in d) return "leaf";
+	return "none";
+}
+
+console.log(armOf({ x: 1 }), armOf({ l: 1 }));
+
+function made(): Pin {
+	console.log("made");
+	return { text: "t", size: 1 };
+}
+
+const pin: Pin = { text: "p" };
+const held: Circle | Label = { text: "x" };
+console.log("text" in pin, "radius" in pin, "text" in held, "size" in made());

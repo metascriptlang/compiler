@@ -2,8 +2,10 @@
 // @stdout: named plain
 // @stdout: inherited silent
 // @stdout: B C
+// @stdout: true true false
 // `"name" in u` holds for a member whose class declares `name` as a method or an accessor, its own or
-// inherited, as it does for a field; narrowing an enum-discriminated union by `in` keeps the discriminant readable.
+// inherited, as it does for a field; narrowing an enum-discriminated union by `in` keeps the discriminant readable;
+// over one class instance it answers whether the class declares the name.
 class Cat { speak(): string { return "meow"; } }
 class Rock { weight: number = 1; }
 
@@ -38,3 +40,6 @@ function kindOf(u: U): string {
 	return "C";
 }
 console.log(kindOf({ kind: K.B, x: 5 }), kindOf({ kind: K.C, y: 1 }));
+
+const puppy = new Puppy();
+console.log("speak" in puppy, "age" in puppy, "tail" in puppy);
