@@ -10,7 +10,7 @@ import { utf8String } from "std/core/string/bytes";
 import { Buffer } from "std/core/buffer";
 
 export const CHUNK_IMPORT_BASE: int32 = 32768;
-export const CHUNK_MAGIC = "RCK2";
+export const CHUNK_MAGIC = "RCK3";
 
 // The code a function was compiled to before layout, with what layout and the linker read beside it.
 export interface RaiserFunctionSource {
@@ -71,6 +71,13 @@ export interface RaiserChunkFunction {
 export interface RaiserChunkGlobal {
 	init: RaiserValue;
 	copyKey: string;  // "" for a global this chunk owns; a carried copy's state is one global per key
+	symbol: string;   // an owned global's name and type key, its identity across reloads (docs/HCR.md §Per-symbol registry)
+	key: string;
+}
+
+export interface RaiserChunkLayout {
+	name: string;
+	key: string;   // the fields in order with their types, inherited ones included (docs/HCR.md §TypeInfo across reloads)
 }
 
 export interface RaiserChunk {
@@ -84,6 +91,9 @@ export interface RaiserChunk {
 	exports: RaiserChunkExport[];
 	init: int32;
 	deinit: int32;
+	layouts: RaiserChunkLayout[];   // each class, interface and struct the module declares
+	beforeReload: int32[];          // the module's @beforeReload routines, as function slots
+	afterReload: int32[];
 }
 
 export interface RaiserProgramRecord {
@@ -302,6 +312,10 @@ export function linkChunks(set: RaiserChunkSet): RaiserChunkLink {
 	const roots: LinkNode[] = [{ chunk: programAt, local: set.entry }];
 	for (const r of set.records) if (r.init >= 0) roots.push(resolveFunc(ls, programAt, r.init));
 	for (const e of set.exports) if (e.funcIdx >= 0) roots.push(resolveFunc(ls, programAt, e.funcIdx));
+	for (let ci: int32 = 0; ci < all.length; ci += 1) {
+		for (const at of all[ci].beforeReload) roots.push({ chunk: ci, local: at });
+		for (const at of all[ci].afterReload) roots.push({ chunk: ci, local: at });
+	}
 	const reached = new HashSet<string>();
 	const order: LinkNode[] = [];
 	const stack: LinkNode[] = [];
@@ -481,6 +495,8 @@ export function encodeRaiserChunk(chunk: RaiserChunk): uint8[] {
 	for (const g of chunk.globals) {
 		putValue(w, g.init);
 		putText(w, g.copyKey);
+		putText(w, g.symbol);
+		putText(w, g.key);
 	}
 	putVar(w, chunk.exports.length as int64);
 	for (const e of chunk.exports) {
@@ -492,6 +508,15 @@ export function encodeRaiserChunk(chunk: RaiserChunk): uint8[] {
 	}
 	putVar(w, chunk.functions.length as int64);
 	for (const fn of chunk.functions) putFunction(w, fn);
+	putVar(w, chunk.layouts.length as int64);
+	for (const l of chunk.layouts) {
+		putText(w, l.name);
+		putText(w, l.key);
+	}
+	putVar(w, chunk.beforeReload.length as int64);
+	for (const at of chunk.beforeReload) putVar(w, at as int64);
+	putVar(w, chunk.afterReload.length as int64);
+	for (const at of chunk.afterReload) putVar(w, at as int64);
 	return w.bytes;
 }
 
@@ -730,7 +755,11 @@ export function readChunk(r: ChunkReader): RaiserChunk {
 	const globalImports: RaiserChunkImport[] = [];
 	for (let n = getCount(r, "a global import count"); n > 0; n -= 1) globalImports.push(getRef(r));
 	const globals: RaiserChunkGlobal[] = [];
-	for (let n = getCount(r, "a global count"); n > 0; n -= 1) globals.push({ init: getValue(r), copyKey: getText(r) });
+	for (let n = getCount(r, "a global count"); n > 0; n -= 1) {
+		const global: RaiserChunkGlobal = { init: getValue(r), copyKey: getText(r), symbol: getText(r), key: getText(r) };
+		if (global.copyKey == "" && global.symbol == "") throw readFailure(r, "an owned global without its name");
+		globals.push(global);
+	}
 	const exports: RaiserChunkExport[] = [];
 	for (let n = getCount(r, "an export count"); n > 0; n -= 1) {
 		const ref = getRef(r);
@@ -738,7 +767,13 @@ export function readChunk(r: ChunkReader): RaiserChunk {
 	}
 	const functions: RaiserChunkFunction[] = [];
 	for (let n = getCount(r, "a function count"); n > 0; n -= 1) functions.push(getFunction(r));
-	return { id, library, functions, imports, globals, globalImports, classes, exports, init, deinit };
+	const layouts: RaiserChunkLayout[] = [];
+	for (let n = getCount(r, "a layout count"); n > 0; n -= 1) layouts.push({ name: getText(r), key: getText(r) });
+	const beforeReload: int32[] = [];
+	for (let n = getCount(r, "a before-reload count"); n > 0; n -= 1) beforeReload.push(getInt(r, 0, (functions.length - 1) as int64, "a before-reload routine"));
+	const afterReload: int32[] = [];
+	for (let n = getCount(r, "an after-reload count"); n > 0; n -= 1) afterReload.push(getInt(r, 0, (functions.length - 1) as int64, "an after-reload routine"));
+	return { id, library, functions, imports, globals, globalImports, classes, exports, init, deinit, layouts, beforeReload, afterReload };
 }
 
 export interface RaiserProgramPart {

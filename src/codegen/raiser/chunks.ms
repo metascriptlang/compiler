@@ -12,7 +12,8 @@ import { DynamicModulePlan } from "../../module/graph";
 import { stdModuleName } from "../../module/tiers";
 import { CheckerError, Severity, DispatchRegistry, ExportedSymInfo, dispatchEntryFor, dispatchOverridesFor } from "../../checker/context";
 import { mangleModuleName, buildModuleNameRoots, rootedModuleKey } from "../c/names";
-import { hcrSignatureKey, hcrVariableKey } from "../../compiler/hcrAbi";
+import { hcrSignatureKey, hcrVariableKey, hcrLayoutKey } from "../../compiler/hcrAbi";
+import { declaredTypeLayouts } from "../../transform/native/hcrIndirect";
 import {
 	RaiserFuncMap, RaiserGlobalMap, RaiserCompState, RaiserFunctionSource, RaiserChunkLinks, RaiserRoutineKind,
 	CHUNK_IMPORT_BASE, createFuncMap, createCompState, setRaiserChunkLinks, captureFunctionSources, createCompiledFunction,
@@ -335,10 +336,11 @@ function reserveSlot(st: ChunkState): int32 {
 	return at;
 }
 
-function pushGlobal(st: ChunkState, init: RaiserValue, copyKey: string): int32 {
+// An owned global is named by its symbol and type key; a carried one by its copy key alone.
+function pushGlobal(st: ChunkState, init: RaiserValue, copyKey: string, symbol: string, key: string): int32 {
 	const at = st.chunk.globals.length as int32;
 	if (at >= CHUNK_IMPORT_BASE) throw new Error(`internal: chunk ${st.chunk.id} holds more globals than its index space`);
-	st.chunk.globals.push({ init, copyKey });
+	st.chunk.globals.push(copyKey != "" ? { init, copyKey, symbol: "", key: "" } : { init, copyKey, symbol, key });
 	return at;
 }
 
@@ -348,10 +350,13 @@ function addOwnGlobals(st: ChunkState, node: Node, copyKey: string): void {
 	const zero = createCompState();
 	for (const entry of found.items) {
 		if (st.globalSlots.has(entry.symbol)) continue;
-		const keyed = copyKey != "" ? `${copyKey}/${globalSymbolName(entry.symbol)}/${variableKey(entry.symbol)}` : "";
+		const symbol = globalSymbolName(entry.symbol);
+		const key = variableKey(entry.symbol);
+		const keyed = copyKey != "" ? `${copyKey}/${symbol}/${key}` : "";
 		const t = entry.symbol.symbolType;
-		const index = pushGlobal(st, isScalarClass(regClassOf(zero, t)) ? zeroScalar(t) : raiserNil(), keyed);
-		const initGuard = entry.initGuard >= 0 ? pushGlobal(st, raiserNil(), keyed != "" ? keyed + "/guard" : "") : -1;
+		const index = pushGlobal(st, isScalarClass(regClassOf(zero, t)) ? zeroScalar(t) : raiserNil(), keyed, symbol, key);
+		const guarded = entry.initGuard >= 0;
+		const initGuard = guarded ? pushGlobal(st, raiserNil(), keyed != "" ? keyed + "/guard" : "", symbol + "/guard", key) : -1;
 		st.globalSlots.set(entry.symbol, { index, initGuard });
 	}
 }
@@ -535,7 +540,7 @@ function compileDecl(st: ChunkState, at: int32): void {
 }
 
 function newChunkState(table: ChunkDecls, id: string, inStd: boolean, library: boolean, dispatchBases: HashMap<string, Symbol>, dispatchOrder: string[]): ChunkState {
-	const chunk: RaiserChunk = { id, library, functions: [], imports: [], globals: [], globalImports: [], classes: [], exports: [], init: -1, deinit: -1 };
+	const chunk: RaiserChunk = { id, library, functions: [], imports: [], globals: [], globalImports: [], classes: [], exports: [], init: -1, deinit: -1, layouts: [], beforeReload: [], afterReload: [] };
 	return { table, chunk, funcMap: createFuncMap(table.registry), slots: [], inStd, own: new HashMap<int32, int32>(), imports: new HashMap<string, int32>(), globalSlots: new HashMap<Symbol, ChunkGlobalSlot>(), globalImports: new HashMap<string, int32>(), classes: new HashMap<string, int32>(), pending: [], compilingInStd: false, stdCalls: [], dispatchBases, dispatchOrder };
 }
 
@@ -602,8 +607,13 @@ function compileModuleChunk(table: ChunkDecls, mi: int32, hostKeepsGlobals: bool
 			const decl = table.decls[at];
 			const local = st.own.get(at)!;
 			const packed = st.funcMap.packed.get(local);
-			st.chunk.exports.push({ kind: RaiserChunkRef.Routine, module: "", symbol: decl.symbol, key: decl.key, local: packed != null ? packed.entryIdx : local });
+			const entry = packed != null ? packed.entryIdx : local;
+			st.chunk.exports.push({ kind: RaiserChunkRef.Routine, module: "", symbol: decl.symbol, key: decl.key, local: entry });
+			if (decl.kind != ChunkDeclKind.Function) continue;
+			if (decl.sym.symFlags.has(SymbolFlag.BeforeReload)) st.chunk.beforeReload.push(entry);
+			if (decl.sym.symFlags.has(SymbolFlag.AfterReload)) st.chunk.afterReload.push(entry);
 		}
+		for (const layout of declaredTypeLayouts(input.program)) st.chunk.layouts.push({ name: layout.name, key: hcrLayoutKey(layout.subject) });
 		const exported = new HashSet<Symbol>();
 		for (const stmt of pd.programStmts) {
 			if (table.copyStmts.has(stmt)) continue;
