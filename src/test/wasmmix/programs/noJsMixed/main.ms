@@ -9,13 +9,13 @@ import { Handle } from "std/ffi";
 import { Counter, open, bump, bumpThenDrop, ticks } from "./noJsMixedWasm";
 
 when (js) {
-	extern function stash(h: Handle<Counter>): void from "(globalThis.noJsHeld = #)";
+	extern function onDrop(drop: () => void): void from "(globalThis.noJsDrop = #)";
 }
 
 const a = open(5);
 console.log(`${bump(a, 2)}`);
 console.log(`${ticks()}`);
-stash(a);
+onDrop((): void => { a.release(); });
 console.log(`${bumpThenDrop(a, 3)}`);
 console.log(`${ticks()}`);
 const c = open(20);

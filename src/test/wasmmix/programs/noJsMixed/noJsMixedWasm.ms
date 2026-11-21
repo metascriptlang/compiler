@@ -1,7 +1,7 @@
 import { Handle } from "std/ffi";
 
 when (js) {
-	extern function jsDrop(): int32 from "(globalThis.noJsHeld.release(), 1)";
+	extern function jsDrop(): int32 from "(globalThis.noJsDrop(), 1)";
 	extern function jsTick(): int32
 		from "(globalThis.noJsTicks = (globalThis.noJsTicks ?? 0) + 1)";
 }
