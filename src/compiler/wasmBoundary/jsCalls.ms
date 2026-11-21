@@ -18,6 +18,7 @@ import { RoutineFlag, routineFlagSet } from "../../checker/symbol";
 import { getParserDefines, setParserDefines } from "../../parser/context";
 import { parseSource } from "../../parser/statements/validation";
 import "../../parser/statements/core";
+import { exists, readFile } from "std/fs";
 import { DefineTable } from "../defines";
 import { BoundaryKind } from "./boundaryKinds";
 import { BoundaryCallback, BoundaryRefusal, JsObjectOf, jsCallShape } from "./manifest";
@@ -57,13 +58,51 @@ function bareDecl(stmt: Node): BareDecl {
 	}
 }
 
+const JS_ONLY_FILE = ".jms";
+const WASM_SIBLING_FILES = [".cms", ".ms", ".ts", ".js"];
+
+function isJsOnlyFile(modulePath: string): boolean {
+	return modulePath.endsWith(JS_ONLY_FILE);
+}
+
+export interface WasmPlace {
+	path: string;
+	created: boolean;
+}
+
+export function wasmPlaceOf(
+	modulePath: string,
+	siblingExists: (path: string) => boolean = exists,
+): WasmPlace {
+	if (!isJsOnlyFile(modulePath)) return { path: modulePath, created: false };
+	const stem = modulePath.slice(0, modulePath.length - JS_ONLY_FILE.length);
+	for (const ext of WASM_SIBLING_FILES) {
+		if (siblingExists(stem + ext)) return { path: stem + ext, created: false };
+	}
+	return { path: stem + ".ms", created: true };
+}
+
+export function wasmNamesOfModule(
+	modulePath: string,
+	source: string,
+	defines: DefineTable,
+): Result<string[], string> {
+	if (!isJsOnlyFile(modulePath)) return namesDeclaredUnder(source, defines);
+	const place = wasmPlaceOf(modulePath);
+	if (place.created) return Result.ok([]);
+	const text = readFile(place.path);
+	if (!text.ok) return Result.err(`cannot read ${place.path}: ${text.error.message}`);
+	return namesDeclaredUnder(text.value, defines);
+}
+
 export function noteJsOnlyDecls(
 	program: Node,
 	modulePath: string,
 	out: HashMap<Node, JsOnlyDecl>,
 ): void {
+	const whole = isJsOnlyFile(modulePath);
 	for (const stmt of (program.data as ProgramData).programStmts) {
-		if (!stmt.flags.has(NodeFlag.WhenPicked)) continue;
+		if (!whole && !stmt.flags.has(NodeFlag.WhenPicked)) continue;
 		const bare = bareDecl(stmt);
 		out.set(bare.decl, { modulePath, decl: bare.decl, exported: bare.exported });
 	}
@@ -172,13 +211,18 @@ export function planJsCalls(
 			refuse(
 				"js-only",
 				`'${name}' in '${r.modulePath}' cannot cross the JS/wasm boundary: `
-					+ "wasm-placed code uses it, and its 'when' declares it for JS only, "
-					+ "where wasm calls only an extern function: declare it for the wasm "
-					+ "half in the same 'when' chain, or use it from JS-side code",
+					+ (isJsOnlyFile(r.modulePath)
+						? "wasm-placed code uses it, and its module is JS-only by its file, "
+							+ "where wasm calls only an extern function: declare it for the wasm "
+							+ "half in a '.cms' or '.ms' sibling of the module, make it an extern "
+							+ "function, or use it from JS-side code"
+						: "wasm-placed code uses it, and its 'when' declares it for JS only, "
+							+ "where wasm calls only an extern function: declare it for the wasm "
+							+ "half in the same 'when' chain, or use it from JS-side code"),
 			);
 			continue;
 		}
-		const shape = jsCallShape(r.modulePath, entryPath, sym!, at, jsObjectOf, exportsOf(r.modulePath));
+		const shape = jsCallShape(r.modulePath, entryPath, sym!, at, jsObjectOf, isJsOnlyFile(r.modulePath) ? [] : exportsOf(r.modulePath));
 		for (const e of shape.errors) plan.errors.push(e);
 		if (shape.callback == null) continue;
 		plan.calls.push({
@@ -227,6 +271,7 @@ export interface PlanAppend {
 }
 
 const APPEND_TAG = "@append";
+const CREATE_TAG = "@create";
 
 export function jsCallAppends(
 	calls: JsCall[],
@@ -234,7 +279,8 @@ export function jsCallAppends(
 	objects: JsObjectClass[] = [],
 ): PlanAppend[] {
 	const appends: PlanAppend[] = [];
-	const bind = (modulePath: string, exported: boolean, from: string, name: string): void => {
+	const bind = (declaredIn: string, exported: boolean, from: string, name: string): void => {
+		const modulePath = wasmPlaceOf(declaredIn).path;
 		const bound = `${exported ? "export" : "import"} { ${from} as ${name} } from "${callsModule}";`;
 		const own = appends.find((a) => a.modulePath == modulePath);
 		if (own != null) own!.source += " " + bound;
@@ -247,6 +293,21 @@ export function jsCallAppends(
 	return appends;
 }
 
+export function jsCallCreates(calls: JsCall[], objects: JsObjectClass[] = []): string[] {
+	const paths: string[] = [];
+	for (const declaredIn of [...objects.map((o) => o.modulePath), ...calls.map((c) => c.modulePath)]) {
+		const place = wasmPlaceOf(declaredIn);
+		if (place.created && !paths.includes(place.path)) paths.push(place.path);
+	}
+	return paths;
+}
+
+export function encodeCreates(paths: string[]): string {
+	let text = "";
+	for (const p of paths) text += `${CREATE_TAG}\t${p}\n`;
+	return text;
+}
+
 export function encodeAppends(appends: PlanAppend[]): string {
 	let text = "";
 	for (const a of appends) text += `${APPEND_TAG}\t${a.modulePath}\t${a.source}\n`;
@@ -256,11 +317,16 @@ export function encodeAppends(appends: PlanAppend[]): string {
 export interface WasmPlan {
 	thunks: string;
 	appends: PlanAppend[];
+	creates: string[];
 }
 
 export function splitPlan(text: string): WasmPlan {
-	const plan: WasmPlan = { thunks: "", appends: [] };
+	const plan: WasmPlan = { thunks: "", appends: [], creates: [] };
 	for (const line of text.split("\n")) {
+		if (line.startsWith(CREATE_TAG + "\t")) {
+			plan.creates.push(line.slice(CREATE_TAG.length + 1));
+			continue;
+		}
 		if (!line.startsWith(APPEND_TAG + "\t")) {
 			plan.thunks += line + "\n";
 			continue;
@@ -435,4 +501,69 @@ test "a getter, a constructor, a field initializer and a lifecycle hook that run
 	assert reaches("reads") && reaches("builds") && reaches("drops");
 	assert !reaches("quiet");
 	installJsOnly(null);
+}
+
+function jmsPlan(domSource: string, reachedNames: string[], wasmNames: string[]): JsCallPlan {
+	resetBuildState();
+	const entryPath = canonicalModulePath("src/m.ms");
+	const domPath = canonicalModulePath("src/dom.jms");
+	const provider = createMapProvider([
+		{ entryPath, entrySource: 'import { hyp } from "./dom";' },
+		{ entryPath: domPath, entrySource: domSource },
+	]);
+	provider.useFileSystem = true;
+	const root = resolveRuntimeDir();
+	const stdPath = root != "" ? join(root, "std") : "std";
+	const graph = loadModuleGraphWithConfig(entryPath, provider, createDefaultConfig(Backend.JS, stdPath));
+	checkModuleGraph(graph, stdPath);
+	const program = lookupModuleProgram(domPath)!;
+	const noted = new HashMap<Node, JsOnlyDecl>();
+	noteJsOnlyDecls(program, domPath, noted);
+	const reached = reachedNames.map((n: string): JsOnlyDecl => noted.get(declNamed(program, n))!);
+	return planJsCalls(reached, entryPath, (modulePath: string): Result<string[], string> => Result.ok(wasmNames));
+}
+
+test "an extern function of a module that is JS-only by its file becomes a JS call" {
+	const plan = jmsPlan('export extern function hyp(a: float64, b: float64): float64 from "Math.hypot(#, #)";', ["hyp"], []);
+	assert plan.errors.length == 0;
+	assert plan.calls.length == 1 && plan.calls[0].name == "hyp" && plan.calls[0].exported;
+	assert plan.calls[0].modulePath.endsWith("src/dom.jms");
+}
+
+test "a sibling that declares the name for the wasm half takes the call from the .jms" {
+	const plan = jmsPlan('export extern function hyp(a: float64, b: float64): float64 from "Math.hypot(#, #)";', ["hyp"], ["hyp"]);
+	assert plan.errors.length == 0 && plan.calls.length == 0;
+}
+
+test "a function with a body in a .jms module reached by wasm is refused with the fix named" {
+	const plan = jmsPlan("export function hyp(a: float64, b: float64): float64 { return a + b; }", ["hyp"], []);
+	assert plan.calls.length == 0 && plan.errors.length == 1;
+	assert plan.errors[0].code == "js-only";
+	assert plan.errors[0].message.includes("JS-only by its file");
+	assert plan.errors[0].message.includes("'.cms' or '.ms' sibling");
+}
+
+test "a .jms extern with a nullable string result and a string parameter crosses, a sibling lacking the name still gets the call" {
+	const source = 'export extern function label(s: string, n: float64): string | null from "lookup(#, #)";';
+	const plan = jmsPlan(source, ["label"], ["other"]);
+	assert plan.errors.length == 0 && plan.calls.length == 1;
+	assert plan.calls[0].callback.params.length == 2;
+	assert plan.calls[0].callback.resultNullable == true;
+}
+
+test "the wasm half resolves a .jms to its sibling, or to a module the plan creates beside it" {
+	const only = (have: string[]) => (path: string): boolean => have.includes(path);
+	assert wasmPlaceOf("/p/dom.jms", only([])).path == "/p/dom.ms";
+	assert wasmPlaceOf("/p/dom.jms", only([])).created;
+	assert wasmPlaceOf("/p/dom.jms", only(["/p/dom.ms", "/p/dom.cms"])).path == "/p/dom.cms";
+	assert !wasmPlaceOf("/p/dom.jms", only(["/p/dom.ms"])).created;
+	assert wasmPlaceOf("/p/dom.jms", only(["/p/dom.ts"])).path == "/p/dom.ts";
+	assert wasmPlaceOf("/p/a.ms", only([])).path == "/p/a.ms" && !wasmPlaceOf("/p/a.ms", only([])).created;
+}
+
+test "a plan carries the modules the wasm half must create" {
+	const text = encodeCreates(["/p/dom.ms"]) + "/p/m.ms\t0\tx\t0\t\n";
+	const plan = splitPlan(text);
+	assert plan.creates.length == 1 && plan.creates[0] == "/p/dom.ms";
+	assert plan.thunks == "/p/m.ms\t0\tx\t0\t\n\n";
 }

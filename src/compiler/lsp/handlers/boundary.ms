@@ -15,7 +15,7 @@ import {
 	BoundaryFunction, BoundaryMode, BoundaryParam, JsObjectOf, Manifest, manifestFor, writesBack,
 } from "../../wasmBoundary/manifest";
 import {
-	JsOnlyDecl, jsObjectFinder, namesDeclaredUnder, noteJsOnlyDecls,
+	JsOnlyDecl, jsObjectFinder, noteJsOnlyDecls, wasmNamesOfModule,
 } from "../../wasmBoundary/jsCalls";
 import { wasmHalfDefinesOf } from "../../wasmBoundary/placementBuild";
 import { TransAmDb, dbGetCheckedProgram } from "../../transam/index";
@@ -45,7 +45,7 @@ function sameDeclarationSite(a: Node, b: Node): boolean {
 function jsObjectsOf(db: TransAmDb, ctx: CheckerContext): JsObjectOf {
 	const wasmDefines = wasmHalfDefinesOf(getParserDefines(), 0);
 	const wasmNamesOf = (path: string): Result<string[], string> =>
-		namesDeclaredUnder(dbGetSource(db, path), wasmDefines);
+		wasmNamesOfModule(path, dbGetSource(db, path), wasmDefines);
 	const jsOnlyOf = (sym: Symbol, decl: Node): JsOnlyDecl | null => {
 		if (!isOutsideResolvedStd(ctx, sym.modulePath)) return null;
 		const program = dbGetCheckedProgram(db, sym.modulePath);

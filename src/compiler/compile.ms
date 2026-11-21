@@ -99,7 +99,7 @@ import { callsWasmWrapper, wasmFunctionNames, wasmFunctionOf, withoutJsSideCode,
 import { ThunkLine, applyInitThunks, callInitThunks, decodeThunks, encodeThunks, getterName, lineOf, movesToWasm, planInitThunks, thunkSource } from "./wasmBoundary/initOnce";
 import { buildWasmHalf, jsCallsModulePath, wasmHalfDefines } from "./wasmBoundary/placementBuild";
 import { installJsOnly, runsJs } from "../checker/effects";
-import { JsOnlyDecl, WasmPlan, encodeAppends, jsCallAppends, jsObjectFinder, namesDeclaredUnder, noteJsOnlyDecls, planJsCalls, splitPlan } from "./wasmBoundary/jsCalls";
+import { JsOnlyDecl, WasmPlan, encodeAppends, encodeCreates, jsCallAppends, jsCallCreates, jsObjectFinder, noteJsOnlyDecls, planJsCalls, splitPlan, wasmNamesOfModule, wasmPlaceOf } from "./wasmBoundary/jsCalls";
 import { manifestFor, memberFunctions, initFunctions, BoundaryFunction, BoundaryRefusal, InitCopy, JsObjectOf, MemberAccess, MemberUse } from "./wasmBoundary/manifest";
 import { JS_CALLS_MODULE, wasmEntrySource } from "./wasmBoundary/wasmSide";
 import { jsBindings, JsBindings } from "./wasmBoundary/jsSide";
@@ -530,7 +530,7 @@ function moduleNameProjectRoot(entryPath: string, projectRoot: string): string {
 }
 
 function readWasmPlan(opts: CliOptions): WasmPlan {
-	if (opts.wasmInits == "") return { thunks: "", appends: [] };
+	if (opts.wasmInits == "") return { thunks: "", appends: [], creates: [] };
 	const text = readFile(opts.wasmInits);
 	if (!text.ok) {
 		printError(`internal: cannot read ${opts.wasmInits}: ${text.error.message}`);
@@ -557,7 +557,16 @@ function appendToModule(provider: SourceProvider, modulePath: string, text: stri
 	provider.sources.set(modulePath, source.value + text);
 }
 
+function createWasmPlanModule(provider: SourceProvider, modulePath: string): void {
+	if (provideSource(provider, modulePath).ok) {
+		printError(`internal: the wasm half was told to create '${modulePath}', which already exists`);
+		throw new Error(BUILD_STOPPED);
+	}
+	provider.sources.set(modulePath, "");
+}
+
 function appendWasmPlan(provider: SourceProvider, opts: CliOptions): void {
+	for (const path of readWasmPlan(opts).creates) createWasmPlanModule(provider, path);
 	for (const line of readInitThunks(opts)) appendToModule(provider, line.modulePath, thunkSource(line));
 	for (const a of readWasmPlan(opts).appends) appendToModule(provider, a.modulePath, `\n${a.source}\n`);
 }
@@ -2141,7 +2150,7 @@ function placeWasmModules(
 	const wasmNamesOf = (path: string): Result<string[], string> => {
 		if (!wasmNames.has(path)) {
 			const mod = findModule(graph, path);
-			wasmNames.set(path, mod == null ? Result.err("it is not in the module graph") : namesDeclaredUnder(mod.rawSource, wasmDefines));
+			wasmNames.set(path, mod == null ? Result.err("it is not in the module graph") : wasmNamesOfModule(path, mod.rawSource, wasmDefines));
 		}
 		return wasmNames.get(path)!;
 	};
@@ -2201,8 +2210,8 @@ function placeWasmModules(
 		stopBuild();
 	}
 	const callsModule = jsCallsModulePath(outStem);
-	const entry = wasmEntrySource(functions, (path: string): string => path.replaceAll("\\", "/"), jsCalls.calls.map((c) => c.callback), callsModule, jsCalls.calls.map((c) => c.modulePath));
-	const plan = encodeThunks(thunks) + encodeAppends(jsCallAppends(jsCalls.calls, callsModule, jsObjects.found));
+	const entry = wasmEntrySource(functions, (path: string): string => path.replaceAll("\\", "/"), jsCalls.calls.map((c) => c.callback), callsModule, jsCalls.calls.map((c) => wasmPlaceOf(c.modulePath).path));
+	const plan = encodeThunks(thunks) + encodeCreates(jsCallCreates(jsCalls.calls, jsObjects.found)) + encodeAppends(jsCallAppends(jsCalls.calls, callsModule, jsObjects.found));
 	const built = buildWasmHalf(entry.source, entry.exportedFunctions, entry.runtimeMethods, entry.jsLibrary, plan, entry.jsCalls, outStem, opts);
 	if (!built.ok) {
 		printError(built.error);
