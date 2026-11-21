@@ -92,3 +92,19 @@ test "a default-argument temp is named by its own module, whatever other module 
 		assert dfltNamesOf(emit(false), "userOms") == alone, `${toJs ? "js" : "c"} on a second build: ${dfltNamesOf(emit(false), "userOms")} vs ${alone}`;
 	}
 }
+
+test "an arrow or a function expression is called without its defaulted arguments" {
+	assert strictErrorCount("const b = (n: int32 = 7): int32 => n;\nconst f = function (s: string = \"x\"): string { return s; };\nconst t = (x: int32, y: int32 = x * 2): int32 => x + y;\nconst r = b() + t(1);\nconst s = f();") == 0;
+}
+
+test "a default of an arrow that reads a local of the enclosing function is refused, though a module binding has its name" {
+	assert hasError("const base: int32 = 1;\nfunction make(): int32 {\n\tconst base: int32 = 9;\n\tconst g = (x: int32 = base): int32 => x;\n\treturn g();\n}", "the default of parameter 'x' reads 'base', a local of an enclosing scope");
+}
+
+test "a nested function's default that reads a parameter of the enclosing function is refused" {
+	assert hasError("function make(seed: int32): int32 {\n\tfunction inner(k: int32 = seed): int32 { return k; }\n\treturn inner();\n}", "the default of parameter 'k' reads 'seed', a local of an enclosing scope");
+}
+
+test "a nested function's default that reads a module binding is accepted" {
+	assert strictErrorCount("const base: int32 = 1;\nfunction make(): int32 {\n\tfunction inner(k: int32 = base): int32 { return k; }\n\treturn inner();\n}") == 0;
+}

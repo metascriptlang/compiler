@@ -14,8 +14,13 @@ test "a function whose extra parameter is optional fills a shorter slot" {
 	assert strictErrorCount(OPTIONAL + "const f: (s: string) => string = o;\nconst k = o;\nconst h: (s: string) => string = k;") == 0;
 }
 
-test "a default read through a function value is refused, since the value does not carry it" {
-	assert hasError(DEFAULTED + "const h = g;\nconst f: (s: string) => string = h;", "a default does not travel with a function value");
+test "a function value whose left-out parameter has a default is refused in a shorter slot, naming that parameter" {
+	assert hasError(DEFAULTED + "const h = g;\nconst f: (s: string) => string = h;", "leaves out 'b', which has a default");
+	assert hasError("const add = (a: int32, b: int32 = 2): int32 => a + b;\nfunction apply(g: (a: int32) => int32): int32 { return g(1); }\nconst r = apply(add);", "write '(a) => add(a)' so the call fills it");
+}
+
+test "a function value whose left-out parameter is optional still fills a shorter slot" {
+	assert strictErrorCount("const n = (a: int32, b: int32 | null = null): int32 => b == null ? a : a + b;\nconst f: (a: int32) => int32 = n;") == 0;
 }
 
 test "a required extra parameter is refused" {
