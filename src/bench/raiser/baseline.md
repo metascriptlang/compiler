@@ -337,3 +337,25 @@ mutated (`compiler/varpartitions.nim:718-724`, `computeCursors` `:1050-1066` @ 1
 (`neon/src/core/runtime.ms`) counts as the reference does: four stores of counted references into fields and module
 arrays, each an increment of the new value and a decrement of the old, and `tail` read from the module-level `heapTail`,
 which Nim does not borrow from (`varpartitions.nim:690-696`). `recompute`, `runEffectNode` and `link` were not traced.
+
+What one count costs (2026-11-21). `field ref store 1k` stores a held object into a field 1000 times, alternating two
+objects, so each iteration is one `RcInc` of the new value and one `RcDec` of the old; on the Raiser that is five
+instructions (`LoadSlotR` of the old value, `StoreSlotR`, `LoadSlotR` of the new value, `RcInc`, `RcDec`) where an
+`int64` store is one, because the analyzer places a ref copy into a field as save, store, increment of the stored
+field, release of the saved value. rtx, candidate built as it ships (thin LTO): raiser 9.9 us/op, about 1 ns per
+instruction like the other rows; C `--release` 0.84 us/op (measured from a scratch copy of the row); LuaJIT not yet
+measured on this row. A build without LTO measured 25.4 us/op, because `rcIncrefHandle` and `rcDecUnlessLast` sit in
+another module. Count arms that do the object, array and string cases in the dispatch loop measured 9.4 and 9.6 us/op
+against 9.9 and 10.0, and nothing on the apps (rowsEl 3177 and 3183 ms against 3390 and 3181), so they were not kept.
+rowsEl's 87.5M count operations are about 4% of its time.
+
+Where rowsEl's time goes on the Raiser (`sample` on macOS, 4913 samples over 6 s of a 60-iteration run): `dispatch`
+itself 62%; destroying the cells a last release frees (`vmDestroyWalk`, `vmReleaseContents`) about 10%; cycle
+collection from `RcDec` (`vmCondemnCycles` and the `orc.ms` trace) 5 to 8%, on the reference's threshold rule; and
+`findRegion` 5%, a binary search over VM memory regions that every `heapDealloc` ran to check its pointer. Every caller
+uses that answer only to raise an `internal:` error, and the reference's free takes the chunk from the address alone,
+so a `--danger` build now checks only the block's state word (a double free still answers false). m1m, load 38 falling
+to 15, two alternations: rowsEl raiser 4084 and 3747 ms before, 3883 and 3533 ms after (-5%); haro unchanged (3853 and
+3799, 3811 and 3861); `object alloc 1k` 80.3 and 79.7 us/op, 76.1 and 77.1 after; `field ref store 1k`, which frees
+nothing, 14.2 and 14.3 before, 15.2 and 15.3 after, not explained (code placement in `dispatch` is a guess, not
+measured). Not yet taken on rtx in a quiet window.
