@@ -49,9 +49,12 @@ function accepts(kind: BoundaryKind, at: Position, jsSide: boolean): boolean {
 			| BoundaryKind.F64 => true,
 		BoundaryKind.Void => at == Position.Result || at == Position.CallbackResult,
 		BoundaryKind.String => at == Position.Param || at == Position.Result || at == Position.CallbackParam
-			|| at == Position.CallbackResult || at == Position.StructLeaf || at == Position.StructResultLeaf,
+			|| at == Position.CallbackResult || at == Position.StructLeaf || at == Position.StructResultLeaf
+			|| at == Position.VecElement || at == Position.VecResultElement,
 		BoundaryKind.Callback => at == Position.Param,
-		BoundaryKind.Struct | BoundaryKind.Vec => at == Position.Param || at == Position.Result,
+		BoundaryKind.Struct => at == Position.Param || at == Position.Result
+			|| at == Position.VecElement || at == Position.VecResultElement,
+		BoundaryKind.Vec => at == Position.Param || at == Position.Result,
 		BoundaryKind.Span => at == Position.Param || at == Position.CallbackParam,
 		BoundaryKind.Handle => (at == Position.Param || at == Position.Result),
 		BoundaryKind.Typed => at == Position.Result,
@@ -87,6 +90,17 @@ function leavesOf(kind: BoundaryKind): BoundaryLeaf[] {
 	return [{ path: ["x"], kind }];
 }
 
+function rowLeavesOf(element: BoundaryKind): BoundaryLeaf[] {
+	if (element == BoundaryKind.String) return [{ path: [], kind: BoundaryKind.String }];
+	return element == BoundaryKind.Struct ? leavesOf(BoundaryKind.I32) : [];
+}
+
+function rowsParamOf(element: BoundaryKind): BoundaryParam {
+	const p = paramOf("a", BoundaryKind.Vec, rowLeavesOf(element), element);
+	if (element == BoundaryKind.Struct) p.structName = "Row";
+	return p;
+}
+
 function functionOf(params: BoundaryParam[], result: BoundaryKind, resultLeaves: BoundaryLeaf[], resultElement: BoundaryKind): BoundaryFunction {
 	return { modulePath: "/p/calc.ms", moduleKey: "calc", name: "f", exportSymbol: "msb_calc_f", params, result, resultLeaves, resultElement, resultHandle: result == BoundaryKind.Handle ? "Counter" : null, resultLabel: "", resultClass: result == BoundaryKind.Typed ? "Float32Array" : "" };
 }
@@ -102,8 +116,8 @@ function functionAt(kind: BoundaryKind, at: Position): BoundaryFunction {
 		Position.CallbackResult => functionOfCallback(callbackOf([], [], [], kind)),
 		Position.StructLeaf => functionOf([paramOf("a", BoundaryKind.Struct, leavesOf(kind), none)], none, [], none),
 		Position.StructResultLeaf => functionOf([], BoundaryKind.Struct, leavesOf(kind), none),
-		Position.VecElement => functionOf([paramOf("a", BoundaryKind.Vec, [], kind)], none, [], none),
-		Position.VecResultElement => functionOf([], BoundaryKind.Vec, [], kind),
+		Position.VecElement => functionOf([rowsParamOf(kind)], none, [], none),
+		Position.VecResultElement => functionOf([], BoundaryKind.Vec, rowLeavesOf(kind), kind),
 		Position.SpanElement => functionOf([paramOf("a", BoundaryKind.Span, [], kind)], none, [], none),
 		Position.CallbackSpanElement => functionOfCallback(callbackOf([BoundaryKind.Span], [kind], [BoundaryMode.Shared], none)),
 	};

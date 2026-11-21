@@ -206,7 +206,7 @@ export function sum(xs: Vec<float32>): Vec<int32> { const out: Vec<int32> = []; 
 	assert sum.result == BoundaryKind.Vec && sum.resultElement == BoundaryKind.I32;
 }
 
-test "manifest: a struct with a hook, a nullable struct field or a Vec of strings fails naming the field" {
+test "manifest: a struct with a hook or a nullable struct field fails naming the field" {
 	const src = `
 struct Owned { n: int32; }
 function onDestroy(this o: Owned): void {}
@@ -214,14 +214,74 @@ struct Inner { n: int32; }
 struct Loose { n: Inner | null; }
 export function own(o: Owned): int32 { return 0; }
 export function loose(l: Loose): int32 { return 0; }
-export function words(ws: Vec<string>): int32 { return 0; }
 `;
-	const m = manifestFor(MODULE, ENTRY, exportsOf(src, ["own", "loose", "words"]), ["own", "loose", "words"]);
+	const m = manifestFor(MODULE, ENTRY, exportsOf(src, ["own", "loose"]), ["own", "loose"]);
 	assert m.functions.length == 0;
-	assert m.errors.length == 3, m.errors.map((e) => e.message).join("; ");
+	assert m.errors.length == 2, m.errors.map((e) => e.message).join("; ");
 	assert m.errors[0].message.includes("'own'") && m.errors[0].message.includes("lifecycle hook");
 	assert m.errors[1].message.includes("'loose'") && m.errors[1].message.includes("field 'n'") && m.errors[1].message.includes("Inner | null");
-	assert m.errors[2].message.includes("'words'") && m.errors[2].message.includes("Vec");
+}
+
+const ROWS = `
+export enum Tone { Warm, Cool }
+export struct Pos { x: int32; y: int32 | null; }
+export struct Tag { name: string; n: int32; tone: Tone; at: Pos; note: string | null; }
+export function words(ws: Vec<string>): Vec<string> { return ws; }
+export function maybeWords(ws: Vec<string> | null): Vec<string> | null { return ws; }
+export function tags(ts: Vec<Tag>): Vec<Tag> { return ts; }
+export function eat(sink ts: Vec<Tag>): int32 { return 0; }
+`;
+
+test "manifest: a Vec of strings and a Vec of exported structs are Vec rows, one leaf per string or field, parameter and result" {
+	const names = ["words", "maybeWords", "tags", "eat"];
+	const m = manifestFor(MODULE, ENTRY, exportsOf(ROWS, ["Tone", "Pos", "Tag", ...names]), names);
+	assert m.errors.length == 0, m.errors.map((e) => e.message).join("; ");
+	assert m.functions.length == 4;
+	const words = m.functions[0];
+	assert words.params[0].kind == BoundaryKind.Vec && words.params[0].element == BoundaryKind.String && !words.params[0].nullable;
+	assert words.params[0].leaves.length == 1 && words.params[0].leaves[0].path.length == 0 && words.params[0].leaves[0].kind == BoundaryKind.String;
+	assert words.result == BoundaryKind.Vec && words.resultElement == BoundaryKind.String && words.resultLeaves.length == 1;
+	const maybe = m.functions[1];
+	assert maybe.params[0].nullable && maybe.resultNullable && maybe.result == BoundaryKind.Vec;
+	const tags = m.functions[2];
+	assert tags.params[0].kind == BoundaryKind.Vec && tags.params[0].element == BoundaryKind.Struct && tags.params[0].structName == "Tag";
+	assert tags.params[0].leaves.map((l) => l.path.join(".")).join(",") == "name,n,tone,at.x,at.y,note";
+	assert tags.params[0].leaves[2].enumOf != null && tags.params[0].leaves[4].nullable && tags.params[0].leaves[5].nullable;
+	assert tags.resultElement == BoundaryKind.Struct && tags.resultClass == "Tag" && tags.resultLeaves.length == 6;
+	assert m.functions[3].params[0].kind == BoundaryKind.Vec && m.functions[3].params[0].element == BoundaryKind.Struct;
+}
+
+test "manifest: a Vec of a type with no row form fails naming the element and the fix" {
+	const src = `
+struct Hidden { n: int32; }
+export struct Held { n: int32 | null; inner: Hidden | null; }
+export struct Owned { n: int32; }
+function onDestroy(this o: Owned): void {}
+export struct Bare {}
+export function nested(xs: Vec<Vec<int32>>): int32 { return 0; }
+export function hidden(xs: Vec<Hidden>): int32 { return 0; }
+export function held(xs: Vec<Held>): int32 { return 0; }
+export function owned(xs: Vec<Owned>): int32 { return 0; }
+export function bare(xs: Vec<Bare>): int32 { return 0; }
+export function maybeWords(xs: Vec<string | null>): int32 { return 0; }
+export function refWords(ref xs: Vec<string>): int32 { return 0; }
+export async function later(xs: Vec<string>): Promise<Vec<string>> { return xs; }
+export function visit(cb: (xs: Vec<string>) => void): void {}
+`;
+	const names = ["nested", "hidden", "held", "owned", "bare", "maybeWords", "refWords", "later", "visit"];
+	const m = manifestFor(MODULE, ENTRY, exportsOf(src, ["Held", "Owned", "Bare", ...names]), names);
+	assert m.functions.length == 0;
+	assert m.errors.length == 9, m.errors.map((e) => e.message).join("; ");
+	const say = (i: int32): string => m.errors[i].message;
+	assert say(0).includes("'nested'") && say(0).includes("Vec<Vec<int32>>") && say(0).includes("separate Vec parameters");
+	assert say(1).includes("'hidden'") && say(1).includes("Hidden must be exported by this module") && say(1).includes("export { Hidden }");
+	assert say(2).includes("'held'") && say(2).includes("field 'inner'") && say(2).includes("Hidden | null");
+	assert say(3).includes("'owned'") && say(3).includes("lifecycle hook");
+	assert say(4).includes("'bare'") && say(4).includes("no fields");
+	assert say(5).includes("'maybeWords'") && say(5).includes("Vec<string | null>");
+	assert say(6).includes("'refWords'") && say(6).includes("ref Vec<string>") && say(6).includes("take a Span");
+	assert say(7).includes("'later'") && say(7).includes("Promise of a Vec") && say(7).includes("not async");
+	assert say(8).includes("'visit'") && say(8).includes("parameter 1 of parameter 'cb'") && say(8).includes("call the callback once per element");
 }
 
 test "manifest: a Span parameter is borrowed when read-only and shared when writable, and a Span result is refused" {

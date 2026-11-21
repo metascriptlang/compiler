@@ -101,6 +101,22 @@ function manifestFrom(source: string, names: string[], also: string[] = []): Man
 	return m;
 }
 
+const ROWS = `
+export enum Tone { Soft, Loud }
+export struct Pos { x: int32; y: int32 | null; }
+export struct Tag { name: string; n: int32; tone: Tone; at: Pos; note: string | null; }
+export function names(ws: Vec<string>, k: int32): Vec<string> { return ws; }
+export function maybeNames(ws: Vec<string> | null): Vec<string> | null { return ws; }
+export function tags(ts: Vec<Tag>): Vec<Tag> { return ts; }
+export function eat(sink ts: Vec<Tag>): int32 { return 0; }
+`;
+const ROW_NAMES = ["names", "maybeNames", "tags", "eat"];
+const ROW_TYPES = ["Tone", "Pos", "Tag"];
+
+function rowsBindings(checked: boolean = false) {
+	return jsBindings(manifestFrom(ROWS, ROW_NAMES, ROW_TYPES), "./app.wasm.mjs", (f) => "bundled_" + f.name, { checked: (name) => checked });
+}
+
 function manifestOf(names: string[]): Manifest {
 	return manifestFrom(SOURCE, names);
 }
@@ -1166,4 +1182,49 @@ test "a JS object through a callback and a Promise of an exported function: the 
 	const b = jsBindings(m, "./app.wasm.mjs", (f) => "bundled_" + f.name, { checked: (name) => false });
 	assert b.modules[0].code.includes("__msb.push((x0) => __msb.hold(a0(__msb.obj(x0))))");
 	assert b.modules[0].code.includes("function bundled_later$start(a0, a1) {") && b.modules[0].code.includes("const o1 = __msb.hold(a1); try { __msbMod._msb_calc_later(a0, o1); }");
+}
+
+test "js side: a Vec of strings crosses as a table of owned string blocks and their lengths, two Vec columns wasm adopts, and is read back by a taker over the same two columns" {
+	const code = rowsBindings().modules[0].code;
+	assert code.includes("\t\tconst r0 = a0;\n\t\ts0_0 = []; const l0_0 = [];\n\t\tfor (const e of r0) { const v = e; { s0_0.push(__msbEncOwned(v)); l0_0.push(__msbLen); } }\n");
+	assert code.includes("\t\te0_0 = __msbCopyInOwned(s0_0, 0, s0_0.length, Uint32Array); e0_0n = __msbLen;\n\t\te0_1 = __msbCopyInOwned(l0_0, 0, l0_0.length, Int32Array); e0_1n = __msbLen;\n");
+	assert code.includes("__msbMod._msb_calc_names(e0_0, e0_0n, e0_1, e0_1n, a1);");
+	assert code.includes("\tif (s0_0 && !sent) for (const q of s0_0) if (q) __msbMod._free(q);\n\tif (e0_0 && !sent) __msbMod._free(e0_0);\n");
+	assert code.includes("(x0, x1, x2, x3) => { const c0 = __msbVecOut(x0 >>> 0, x1, Uint32Array, false), c1 = __msbVecOut(x2 >>> 0, x3, Int32Array, false); const o = []; for (let i = 0; i < c0.length; i++) o.push(__msbDec(c0[i], c1[i])); r = o; }");
+	assert code.includes("let s0_0, e0_0, e0_0n, e0_1, e0_1n, sent = false;");
+}
+
+test "js side: a nullable Vec of strings is sent as an empty table with its presence flag first, and a nullable result starts as null" {
+	const code = rowsBindings().modules[0].code;
+	assert code.includes("\t\tconst r0 = a0 ?? [];\n");
+	assert code.includes("__msbMod._msb_calc_maybeNames(a0 == null ? 0 : 1, e0_0, e0_0n, e0_1, e0_1n);");
+	assert code.includes("function bundled_maybeNames(a0) {\n\tif (__msb.lent !== 0) __msb.enter();\n\tlet r = null;\n");
+}
+
+test "js side: a Vec of structs is one Vec column per scalar leaf, a flag column before each nullable leaf, and a pointer and a length column per string leaf, in leaf order" {
+	const code = rowsBindings().modules[0].code;
+	assert code.includes("const q0_2 = r0.map((e) => e.n);\n\t\te0_2 = __msbCopyInOwned(q0_2, 0, q0_2.length, Int32Array); e0_2n = __msbLen;\n");
+	assert code.includes("const q0_3 = r0.map((e) => e.tone);\n\t\te0_3 = __msbCopyInOwned(q0_3, 0, q0_3.length, Uint8Array); e0_3n = __msbLen;\n");
+	assert code.includes("const q0_4 = r0.map((e) => e.at.x);");
+	assert code.includes("const q0_5 = r0.map((e) => e.at.y == null ? 0 : 1);");
+	assert code.includes("const q0_6 = r0.map((e) => e.at.y == null ? 0 : e.at.y);");
+	assert code.includes("const q0_7 = r0.map((e) => e.note == null ? 0 : 1);");
+	assert code.includes("s0_5 = []; const l0_5 = [];\n\t\tfor (const e of r0) { const v = e.note; if (v == null) { s0_5.push(0); l0_5.push(0); } else { s0_5.push(__msbEncOwned(v)); l0_5.push(__msbLen); } }\n");
+	assert code.includes("__msbMod._msb_calc_tags(e0_0, e0_0n, e0_1, e0_1n, e0_2, e0_2n, e0_3, e0_3n, e0_4, e0_4n, e0_5, e0_5n, e0_6, e0_6n, e0_7, e0_7n, e0_8, e0_8n, e0_9, e0_9n);");
+	assert code.includes("__msbMod._msb_calc_eat(e0_0, e0_0n,");
+}
+
+test "js side: a Vec of structs result is rebuilt row by row from its columns, nested fields and null fields included" {
+	const code = rowsBindings().modules[0].code;
+	assert code.includes("const o = []; for (let i = 0; i < c0.length; i++) o.push({ name: __msbDec(c0[i], c1[i]), n: c2[i], tone: c3[i], at: { x: c4[i], y: c5[i] !== 0 ? c6[i] : null }, note: c7[i] !== 0 ? __msbDec(c8[i], c9[i]) : null }); r = o; }");
+}
+
+test "js side: a checked Vec of strings or structs is tested as a list, then element by element and field by field" {
+	const code = rowsBindings(true).modules[0].code;
+	assert code.includes("\t__msbList(a0, \"Vec<string>\", \"names\", \"parameter 'ws'\");\n\tfor (let k = 0; k < a0.length; k++) { const e = a0[k]; __msbType(e, \"string\", \"string\", \"names\", \"parameter 'ws' element\"); }\n");
+	assert code.includes("\tif (a0 != null) __msbList(a0, \"Vec<string>\", \"maybeNames\", \"parameter 'ws'\");\n\tif (a0 != null) for (let k = 0; k < a0.length; k++)");
+	assert code.includes("\t__msbList(a0, \"Vec<Tag>\", \"tags\", \"parameter 'ts'\");\n\tfor (let k = 0; k < a0.length; k++) { const e = a0[k]; __msbType(e, \"object\", \"object\", \"tags\", \"parameter 'ts' element\"); __msbType(e.name, \"string\", \"string\", \"tags\", \"parameter 'ts' element field 'name'\");");
+	assert code.includes("__msbType(e.at, \"object\", \"object\", \"tags\", \"parameter 'ts' element field 'at'\");");
+	assert code.includes("if (e.note != null) __msbType(e.note, \"string\", \"string\", \"tags\", \"parameter 'ts' element field 'note'\");");
+	assert code.includes("__msbInt(e.tone, \"number\", 0, 1, \"Tone\", \"tags\", \"parameter 'ts' element field 'tone'\");");
 }
