@@ -1,8 +1,9 @@
 import { compileRaiser, compileRaiserChunks, runRaiser, setDiagnosticHook } from "../compiler/compile";
 import { linkRaiserChunks } from "../codegen/raiser/chunks";
-import { encodeRaiserArtifact } from "../raiser/artifact";
+import { encodeRaiserArtifact, readRaiserArtifact } from "../raiser/artifact";
+import { RaiserOpcode } from "../raiser/bytecode";
 import { RAISER_RUNTIME_FINGERPRINT } from "../raiser/fingerprint";
-import { LoadError, LoadErrorKind, runSavedProgram } from "./load";
+import { LoadError, LoadErrorKind, LoadedArtifact, LoadedRun, runSavedProgram, rerunSavedProgram } from "./load";
 import { ensureHostTableLoaded } from "../compiler/meta/hostTable";
 import { Uint8Array } from "std/core/typed/core";
 import { setRecoverableBuild, BUILD_STOPPED } from "../compiler/io";
@@ -20,6 +21,7 @@ import { ledgerAudits } from "../raiser/ledger";
 import { setHostRuntimeDir, resolveRuntimeDir } from "../utils/path";
 import { System, machineSystem, activeSystem, setActiveSystem } from "../utils/system";
 import { writeFile, ensureDir, removeAll, exists } from "std/fs";
+import { tmpDir } from "std/os";
 import { IoError, notFound } from "std/io/errors";
 import { Buffer } from "std/core/buffer";
 import { join } from "std/fs/path";
@@ -44,6 +46,12 @@ export interface Interpreter {
 	run: RaiserContext | null;
 	output: string[];
 	system: System | null;
+	artifact: LoadedArtifact | null;   // the saved program loadProgram or reloadProgram ran last
+}
+
+export interface Reload {
+	output: string[];
+	reloaded: string[];   // the chunks this reload read and checked; the others came from the running program
 }
 
 export interface Routine {
@@ -147,7 +155,7 @@ export function createInterpreter(runtimeRoot: string, searchPaths: string[] = [
 	}
 	setHostRuntimeDir(runtimeRoot);
 	const sandbox = system != null ? readingRuntimeFromMachine(system, [runtimeRoot, resolveRuntimeDir()]) : null;
-	return Result.ok({ opts, session: createBuildSession(true), run: null, output: [], system: sandbox });
+	return Result.ok({ opts, session: createBuildSession(true), run: null, output: [], system: sandbox, artifact: null });
 }
 
 function errorAt(file: string, message: string): Diagnostic {
@@ -196,6 +204,7 @@ function evaluate(interp: Interpreter, path: string): Result<Evaluation, Diagnos
 	for (const line of lines) output = output + line + "\n";
 	const exitCode = ctx.lastResult.kind == RaiserValueKind.Int ? ctx.lastResult.intVal as int32 : 0;
 	interp.run = ctx;
+	interp.artifact = null;
 	interp.output = lines;
 	return Result.ok({ output, exitCode, warnings: diagnostics });
 }
@@ -232,23 +241,56 @@ export function saveProgram(interp: Interpreter, entryPath: string): Result<Uint
 	return Result.ok(new Uint8Array(bytes!));
 }
 
+function startedRun(loaded: LoadedRun): Result<RaiserContext, LoadError> {
+	const run = loaded.run;
+	if (run.lastError != "") return Result.err({ kind: LoadErrorKind.Init, message: `raiser runtime error: ${run.lastError}` });
+	if (run.orphanFailures.length > 0) return Result.err({ kind: LoadErrorKind.Init, message: `unhandled rejection: ${run.orphanFailures[0]}` });
+	return Result.ok(run);
+}
+
 // A program `saveProgram` wrote, checked and run as `evalModule` runs one; the host routines it calls must be registered first.
 export function loadProgram(bytes: Uint8Array, system: System | null = null): Result<Interpreter, LoadError> {
 	ensureHostTableLoaded();
-	const raw: uint8[] = [];
-	for (let i = 0; i < bytes.length; i += 1) raw.push(bytes[i]);
 	const outer = activeSystem();
 	setActiveSystem(system);
 	try {
-		const loaded = runSavedProgram(raw, ["program"]);
+		const loaded = runSavedProgram(rawBytes(bytes), ["program"]);
 		if (!loaded.ok) return Result.err(loaded.error);
-		const run = loaded.value.run;
-		if (run.lastError != "") return Result.err({ kind: LoadErrorKind.Init, message: `raiser runtime error: ${run.lastError}` });
-		if (run.orphanFailures.length > 0) return Result.err({ kind: LoadErrorKind.Init, message: `unhandled rejection: ${run.orphanFailures[0]}` });
-		return Result.ok({ opts: newCliOptions(), session: createBuildSession(true), run, output: loaded.value.output, system });
+		const run = startedRun(loaded.value);
+		if (!run.ok) return Result.err(run.error);
+		return Result.ok({ opts: newCliOptions(), session: createBuildSession(true), run: run.value, output: loaded.value.output, system, artifact: loaded.value.artifact });
 	} finally {
 		setActiveSystem(outer);
 	}
+}
+
+// A changed program for the one `interp` runs, in a fresh VM: its module state starts over. A refusal leaves the running program as it was.
+export function reloadProgram(interp: Interpreter, bytes: Uint8Array): Result<Reload, LoadError> {
+	if (interp.artifact == null) return Result.err({ kind: LoadErrorKind.Init, message: "the interpreter runs no loaded program; loadProgram starts one" });
+	ensureHostTableLoaded();
+	const outer = activeSystem();
+	setActiveSystem(interp.system);
+	try {
+		const loaded = rerunSavedProgram(rawBytes(bytes), ["program"], interp.artifact!);
+		if (!loaded.ok) return Result.err(loaded.error);
+		const run = startedRun(loaded.value);
+		if (!run.ok) return Result.err(run.error);
+		const read = loaded.value.artifact;
+		const reloaded: string[] = [];
+		for (let i = 0; i < read.ids.length; i += 1) if (read.fresh[i]) reloaded.push(read.ids[i]);
+		interp.run = run.value;
+		interp.output = loaded.value.output;
+		interp.artifact = read;
+		return Result.ok({ output: loaded.value.output, reloaded });
+	} finally {
+		setActiveSystem(outer);
+	}
+}
+
+function rawBytes(bytes: Uint8Array): uint8[] {
+	const raw: uint8[] = [];
+	for (let i = 0; i < bytes.length; i += 1) raw.push(bytes[i]);
+	return raw;
 }
 
 export function selectRoutine(interp: Interpreter, name: string): Result<Routine, string> {
@@ -1246,5 +1288,94 @@ test "saveProgram returns a type error as a diagnostic and writes nothing" {
 	const saved = saveProgram(testInterpreter(), `${dir}/main.ms`);
 	assert !saved.ok;
 	if (!saved.ok) assert saved.error.some((d: Diagnostic): boolean => d.severity == ErrorSeverity.Error);
+	removeAll(dir);
+}
+
+function savedBytes(interp: Interpreter, path: string): Uint8Array {
+	const saved = saveProgram(interp, path);
+	if (!saved.ok) throw new Error(saved.error[0].message);
+	return saved.value;
+}
+
+function textCall(interp: Interpreter, name: string): string {
+	const r = callRoutine(interp, routineOf(interp, name), []);
+	if (!r.ok) throw new Error(r.error);
+	return r.value.text();
+}
+
+const STEPPER = `import { label } from "./logic";\nlet count: int32 = 0;\n`
+	+ `export function step(): string {\n\tcount += 1;\n\treturn \`\${label()} \${count}\`;\n}\n`;
+
+// A project under the runtime root is part of the library, so the reload pins work outside it.
+function projectDir(): string {
+	const dir = `${tmpDir()}/ms-reload-${performance.now()}`;
+	ensureDir(dir);
+	return dir;
+}
+
+test "a reloaded program runs its edited chunk in a fresh VM and reads no unchanged chunk again" {
+	const dir = projectDir();
+	writeFile(`${dir}/logic.ms`, `export function label(): string { return "v1"; }\n`);
+	writeFile(`${dir}/main.ms`, STEPPER);
+	const editor = testInterpreter();
+	const loaded = loadProgram(savedBytes(editor, `${dir}/main.ms`));
+	assert loaded.ok, loaded.ok ? "" : loaded.error.message;
+	const app = loaded.value;
+	assert textCall(app, "step") == "v1 1";
+	assert textCall(app, "step") == "v1 2";
+	writeFile(`${dir}/logic.ms`, `export function label(): string { return "v2"; }\n`);
+	const reloaded = reloadProgram(app, savedBytes(editor, `${dir}/main.ms`));
+	assert reloaded.ok, reloaded.ok ? "" : reloaded.error.message;
+	const read = reloaded.value.reloaded.join(",");
+	assert read.includes("logic.ms") && !read.includes("main.ms") && !read.includes("//"), read;
+	assert textCall(app, "step") == "v2 1";
+	removeAll(dir);
+}
+
+test "a reload whose changed chunk does not verify is refused and the running program keeps running" {
+	const dir = projectDir();
+	writeFile(`${dir}/logic.ms`, `export function label(): string { return "v1"; }\n`);
+	writeFile(`${dir}/main.ms`, STEPPER);
+	const editor = testInterpreter();
+	const loaded = loadProgram(savedBytes(editor, `${dir}/main.ms`));
+	assert loaded.ok, loaded.ok ? "" : loaded.error.message;
+	const app = loaded.value;
+	assert textCall(app, "step") == "v1 1";
+	writeFile(`${dir}/logic.ms`, `export function label(): string { return "v2"; }\nexport function other(): int32 { return 1; }\n`);
+	const read = readRaiserArtifact(rawBytes(savedBytes(editor, `${dir}/main.ms`)), RAISER_RUNTIME_FINGERPRINT);
+	assert read.ok, read.ok ? "" : read.error.message;
+	let broken = 0;
+	for (const c of read.value.chunks) {
+		if (!c.id.endsWith("logic.ms")) continue;
+		for (const fn of c.functions) for (const inst of fn.source.code) {
+			if (broken == 0 && inst.op == RaiserOpcode.LoadConst) {
+				inst.b = 255;
+				inst.c = 255;
+				broken += 1;
+			}
+		}
+	}
+	assert broken == 1;
+	const refused = reloadProgram(app, new Uint8Array(encodeRaiserArtifact(read.value, RAISER_RUNTIME_FINGERPRINT)));
+	assert !refused.ok && refused.error.kind == LoadErrorKind.Malformed, refused.ok ? "reloaded" : refused.error.message;
+	assert textCall(app, "step") == "v1 2";
+	removeAll(dir);
+}
+
+test "a changed library chunk needs a restart, and the running program keeps running" {
+	const dir = projectDir();
+	ensureDir(`${dir}/lib`);
+	ensureDir(`${dir}/app`);
+	writeFile(`${dir}/lib/logic.ms`, `export function label(): string { return "v1"; }\n`);
+	writeFile(`${dir}/app/main.ms`, STEPPER.replace("./logic", "../lib/logic"));
+	const editor = testInterpreter();
+	const loaded = loadProgram(savedBytes(editor, `${dir}/app/main.ms`));
+	assert loaded.ok, loaded.ok ? "" : loaded.error.message;
+	const app = loaded.value;
+	assert textCall(app, "step") == "v1 1";
+	writeFile(`${dir}/lib/logic.ms`, `export function label(): string { return "v2"; }\n`);
+	const refused = reloadProgram(app, savedBytes(editor, `${dir}/app/main.ms`));
+	assert !refused.ok && refused.error.kind == LoadErrorKind.RestartRequired && refused.error.message.includes("logic.ms"), refused.ok ? "reloaded" : refused.error.message;
+	assert textCall(app, "step") == "v1 2";
 	removeAll(dir);
 }
