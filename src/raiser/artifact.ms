@@ -22,6 +22,7 @@ export enum LoadErrorKind {
 	UnknownHost,
 	DangerBuild,
 	Init,
+	RestartRequired,
 }
 
 export interface LoadError {
@@ -99,8 +100,23 @@ interface ChunkEntry {
 	hash: uint8[];
 }
 
-function refuse(kind: LoadErrorKind, message: string): Result<RaiserChunkSet, LoadError> {
+function refuse(kind: LoadErrorKind, message: string): Result<LoadedArtifact, LoadError> {
 	return Result.err({ kind, message });
+}
+
+// A read artifact: its chunks with the manifest hash of each (program chunk last), and which of them this read decoded and checked.
+export interface LoadedArtifact {
+	set: RaiserChunkSet;
+	ids: string[];
+	hashes: string[];
+	fresh: boolean[];
+}
+
+function hashText(hash: uint8[]): string {
+	const digits = "0123456789abcdef";
+	let out = "";
+	for (const b of hash) out += digits.charAt((b >> 4) as int32) + digits.charAt((b & 15) as int32);
+	return out;
 }
 
 // Reads, checks and links an artifact; a refusal names what was wrong and where, and nothing reached the VM.
@@ -167,8 +183,40 @@ export function chunkBodyRanges(bytes: uint8[]): int32[] {
 }
 
 export function readRaiserArtifact(bytes: uint8[], fingerprint: string): Result<RaiserChunkSet, LoadError> {
+	const read = readArtifactOver(bytes, fingerprint, null);
+	return read.ok ? Result.ok(read.value.set) : Result.err(read.error);
+}
+
+// A changed program for a running one: chunks whose id and hash the running program already holds are taken from it unread;
+// a changed, added or removed library chunk needs a restart; the rest is checked as a first load is, links included.
+export function reloadRaiserArtifact(bytes: uint8[], fingerprint: string, running: LoadedArtifact): Result<LoadedArtifact, LoadError> {
+	const read = readArtifactOver(bytes, fingerprint, running);
+	if (!read.ok) return read;
+	const next = read.value;
+	const all = next.set.chunks.slice(0);
+	all.push(next.set.program);
+	for (let i = 0; i < all.length; i += 1) {
+		if (!next.fresh[i] || i == all.length - 1) continue;
+		const before = running.ids.indexOf(next.ids[i]);
+		const library = all[i].library || (before >= 0 && runningChunk(running, before as int32).library);
+		if (library) return refuse(LoadErrorKind.RestartRequired, `library chunk '${next.ids[i]}' changed; a library change needs a restart`);
+	}
+	for (let i = 0; i < running.ids.length - 1; i += 1) {
+		if (!next.ids.includes(running.ids[i]) && runningChunk(running, i as int32).library) return refuse(LoadErrorKind.RestartRequired, `library chunk '${running.ids[i]}' is gone; a library change needs a restart`);
+	}
+	return read;
+}
+
+function runningChunk(running: LoadedArtifact, i: int32): RaiserChunk {
+	return i < running.set.chunks.length ? running.set.chunks[i] : running.set.program;
+}
+
+export function readArtifactOver(bytes: uint8[], fingerprint: string, running: LoadedArtifact | null): Result<LoadedArtifact, LoadError> {
 	const r = new ChunkReader(bytes, 0, bytes.length as int32);
 	let set: RaiserChunkSet | null = null;
+	const ids: string[] = [];
+	const hashes: string[] = [];
+	const fresh: boolean[] = [];
 	try {
 		r.section = "header";
 		let magic = "";
@@ -204,6 +252,18 @@ export function readRaiserArtifact(bytes: uint8[], fingerprint: string): Result<
 		const chunks: RaiserChunk[] = [];
 		for (const e of entries) {
 			if (r.end - r.at < e.length) throw readFailure(r, `chunk '${e.id}' needs ${e.length} bytes`);
+			const named = hashText(e.hash);
+			ids.push(e.id);
+			hashes.push(named);
+			const held = running != null ? running!.ids.indexOf(e.id) : -1;
+			const programHere = chunks.length == entries.length - 1;
+			if (held >= 0 && running!.hashes[held] == named && (held == running!.ids.length - 1) == programHere) {
+				chunks.push(runningChunk(running!, held as int32));
+				fresh.push(false);
+				r.at += e.length;
+				continue;
+			}
+			fresh.push(true);
 			const body = bytes.slice(r.at, r.at + e.length);
 			const hash = hashOf(body);
 			for (let i = 0; i < HASH_BYTES; i += 1) if (hash[i] != e.hash[i]) throw readFailure(r, `chunk '${e.id}' does not hash to the manifest's hash`);
@@ -231,12 +291,12 @@ export function readRaiserArtifact(bytes: uint8[], fingerprint: string): Result<
 				return refuse(LoadErrorKind.UnknownHost, `the program calls host routine '${h.name}' as ${h.signature}; it is ${declared}`);
 			}
 		}
-		const refusal = verifyChunkSet(set!);
+		const refusal = verifyChunkSet(set!, fresh);
 		if (refusal != "") return refuse(LoadErrorKind.Malformed, refusal);
 	} catch (e) {
 		return refuse(LoadErrorKind.Malformed, e.message);
 	}
-	return Result.ok(set!);
+	return Result.ok({ set: set!, ids, hashes, fresh });
 }
 
 // --- Verification ---
@@ -394,7 +454,8 @@ function globalOperand(vs: VerifyState, ci: int32, v: int64): string {
 	return vs.exports.has(chunkRefKey(RaiserChunkRef.Global, imp.module, imp.symbol, imp.key)) ? "" : `imports global ${imp.module}::${imp.symbol} (${imp.key}), which no chunk exports`;
 }
 
-export function verifyChunkSet(set: RaiserChunkSet): string {
+// `fresh[i]` false: chunk i was checked when it first loaded, so only its imports are resolved again, against this set.
+export function verifyChunkSet(set: RaiserChunkSet, fresh: boolean[] | null = null): string {
 	const all: RaiserChunk[] = set.chunks.slice(0);
 	all.push(set.program);
 	const vs: VerifyState = { set, all, exports: new HashSet<string>(), copies: new HashSet<string>() };
@@ -413,6 +474,18 @@ export function verifyChunkSet(set: RaiserChunkSet): string {
 		if (c.init >= c.functions.length || c.deinit >= c.functions.length) return `chunk '${c.id}' names an init or deinit it does not hold`;
 	}
 	for (let ci: int32 = 0; ci < all.length; ci += 1) {
+		if (fresh != null && !fresh![ci]) {
+			const c = all[ci];
+			for (let i = 0; i < c.imports.length; i += 1) {
+				const refused = functionOperand(vs, ci, (CHUNK_IMPORT_BASE + i) as int64);
+				if (refused != "") return `chunk '${c.id}' ${refused}`;
+			}
+			for (let i = 0; i < c.globalImports.length; i += 1) {
+				const refused = globalOperand(vs, ci, (CHUNK_IMPORT_BASE + i) as int64);
+				if (refused != "") return `chunk '${c.id}' ${refused}`;
+			}
+			continue;
+		}
 		for (let fi: int32 = 0; fi < all[ci].functions.length; fi += 1) {
 			const refused = verifyFunction(vs, ci, fi);
 			if (refused != "") return refused;
