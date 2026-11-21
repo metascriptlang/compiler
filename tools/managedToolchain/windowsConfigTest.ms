@@ -16,7 +16,7 @@ const EXE = "-target x86_64-w64-windows-gnu\n" +
 	"--sysroot=<CFGDIR>/x86_64-windows-gnu\n" +
 	"-B<CFGDIR>/x86_64-windows-gnu\n" +
 	"-Xlinker --error-limit=0\n-Xlinker --stack=16777216\n" +
-	"-Xlinker --image-base=0x140000000\n-Xlinker --build-id=none\n";
+	"-Xlinker --image-base=0x140000000\n-Xlinker --build-id=none\n-Xlinker --Xlink=-Brepro\n";
 const CXX = "-stdlib=libc++\n" +
 	"-isystem <CFGDIR>/x86_64-windows-gnu.cxx/include/c++/v1\n" +
 	"-idirafter <CFGDIR>/x86_64-windows-gnu.cxx/include\n" +

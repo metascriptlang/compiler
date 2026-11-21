@@ -93,6 +93,7 @@ export function renderWindowsSourceConfig(
 	}
 	lines.push("-Xlinker --image-base=" + imageBase);
 	lines.push("-Xlinker --build-id=none");
+	lines.push("-Xlinker --Xlink=-Brepro");
 	return Result.ok(lines.join("\n") + "\n");
 }
 
