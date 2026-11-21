@@ -108,6 +108,7 @@ export interface WriteSummaries {
 	reusedClones: HashMap<Symbol, Symbol>;
 	lending: Lending;
 	envStores: HashMap<string, HashMap<Type, HashMap<string, Node[]>>>;
+	literalFrames: HashMap<Node, LocalDefs>;
 	unloweredWritesAnything: boolean;
 	valueCells: boolean;
 	programEdgeReads: Type[] | null;
@@ -122,7 +123,7 @@ export function createWriteSummaries(routineDecls: RoutineDecls, reloadableUnits
 		slotHolders: [], slotHolderIds: new HashMap<Type, int32>(), freesNothingGlobals: new HashSet<string>(), globalSlotTypes: new HashMap<string, Type>(), ownMemo: new HashMap<Type, HashMap<Type, int32>>(), deathSeenMemo: new HashMap<Type, int32>(), heldMemo: new HashMap<Type, Type[]>(), unitClosures: new HashMap<string, HashSet<string>>(), stack: [], nextIndex: 0,
 		contracts: new HashMap<Symbol, CallbackContract>(), cloneContracts: new HashMap<Symbol, CallbackContract>(), unitContracts: [],
 		reusedClones: new HashMap<Symbol, Symbol>(), lending: { callbacks: [], contract: null, held: null }, valueCells: false,
-		envStores: new HashMap<string, HashMap<Type, HashMap<string, Node[]>>>(), unloweredWritesAnything: false, programEdgeReads: null,
+		envStores: new HashMap<string, HashMap<Type, HashMap<string, Node[]>>>(), literalFrames: new HashMap<Node, LocalDefs>(), unloweredWritesAnything: false, programEdgeReads: null,
 	};
 }
 
@@ -838,6 +839,7 @@ function walkBody(w: WriteEffects, s: WriteSummary, body: Node | null, params: S
 	const fnArgs: Node[] = [];
 	const own: OwnCalls = { params, called: [] };
 	const d = localDefs(w, body);
+	if (s.literal != null) d.outer = w.tables.literalFrames.get(s.literal!) ?? null;
 	const passFunctions = (args: Node[]): void => {
 		for (const a of args) {
 			if (a != null && mayBeFunctionValue(a.nodeType)) fnArgs.push(a);
@@ -939,13 +941,18 @@ function routinesOf(w: WriteEffects, value: Node, params: Symbol[] | null, assig
 		return true;
 	}
 	if (assigned != null && paramIndex(params, sym) >= 0 && !assigned.has(sym)) return true;
-	if (d == null || depth >= 8 || !isLocal(sym) || d.spoiled.has(sym)) return false;
+	if (d == null || depth >= 8 || !isLocal(sym)) return false;
 	const k = d.index.get(sym) ?? -1;
-	if (k < 0) return false;
+	if (k < 0) return routinesOf(w, t, params, assigned, d.outer, depth + 1, out);
+	if (d.spoiled.has(sym) && !isConstFunction(sym)) return false;
 	for (const src of d.sources[k]) {
 		if (!routinesOf(w, src, params, assigned, d, depth + 1, out)) return false;
 	}
 	return true;
+}
+
+function isConstFunction(sym: Symbol): boolean {
+	return sym.symbolKind == SymbolKind.Variable && !hasFlag(sym, SymbolFlag.Mutable) && sym.symbolType != null && sym.symbolType.kind == TypeKind.Function;
 }
 
 function linkFunctionValue(w: WriteEffects, s: WriteSummary, value: Node, params: Symbol[] | null, assigned: HashSet<Symbol>, d: LocalDefs): void {
@@ -980,6 +987,7 @@ export class LocalDefs {
 	index: HashMap<Symbol, int32>;
 	sources: Node[][];
 	spoiled: HashSet<Symbol>;
+	outer: LocalDefs | null;
 }
 
 function addDef(d: LocalDefs, target: Node | null, source: Node): void {
@@ -1006,6 +1014,7 @@ function spoilLocal(d: LocalDefs, n: Node | null): void {
 // A local a nested routine names, a local passed by address and a local given a compound
 // assignment can change behind the definitions this walk sees, so none of them is fresh.
 function collectDefs(w: WriteEffects, d: LocalDefs, n: Node, nested: boolean): void {
+	if (!nested && (n.kind == NodeKind.ArrowFunction || n.kind == NodeKind.FunctionExpr)) w.tables.literalFrames.set(n, d);
 	if (nested || isRoutineNode(n)) {
 		if (n.kind == NodeKind.Identifier) spoilLocal(d, n);
 		forEachChild(n, (c: Node): void => { collectDefs(w, d, c, true); });
@@ -1065,7 +1074,7 @@ function isFreshExpr(w: WriteEffects, s: WriteSummary, e: Node | null, fresh: Ha
 // A local is fresh when every value it is given is an object allocated during this call:
 // a construction, a literal, a call that returns a new object, or another fresh local.
 function localDefs(w: WriteEffects, body: Node): LocalDefs {
-	const d: LocalDefs = { syms: [], index: new HashMap<Symbol, int32>(), sources: [], spoiled: new HashSet<Symbol>() };
+	const d: LocalDefs = { syms: [], index: new HashMap<Symbol, int32>(), sources: [], spoiled: new HashSet<Symbol>(), outer: null };
 	collectDefs(w, d, body, false);
 	return d;
 }
@@ -1307,7 +1316,7 @@ function callWriteParts(w: WriteEffects, call: Node, defs: LocalDefs | null): Wr
 	if (call.kind == NodeKind.CallExpr) addressWrites(w, s, call, null, false);
 	const callees = call.kind == NodeKind.NewExpr ? constructionsOf(w, call) : calleesOf(w, call, s, null, null, defs);
 	for (const a of call.kind == NodeKind.NewExpr ? (call.data as NewExprData).newArguments : (call.data as CallExprData).arguments) {
-		if (a != null && mayBeFunctionValue(a.nodeType) && !isLentCallback(w, a) && !routinesOf(w, a, null, null, null, 0, callees)) markUnknown(s);
+		if (a != null && mayBeFunctionValue(a.nodeType) && !isLentCallback(w, a) && !routinesOf(w, a, null, null, defs, 0, callees)) markUnknown(s);
 	}
 	for (const c of callees) {
 		if (reloadsApart(w, s, c)) markUnknown(s);

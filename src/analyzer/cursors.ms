@@ -790,9 +790,16 @@ function liveRanges(p: Partitions, node: Node | null): void {
 
 function keepAlive(p: Partitions, names: Symbol[] | null): void {
 	if (names == null) return;
-	for (const sym of names!) {
+	const reached = new HashSet<Symbol>();
+	const pending: Symbol[] = names!.slice(0);
+	while (pending.length > 0) {
+		const sym = pending.pop()!;
+		if (reached.has(sym)) continue;
+		reached.add(sym);
 		const id = variableId(p, sym);
 		if (id >= 0 && p.abstractTime > p.vars[id].aliveEnd) p.vars[id].aliveEnd = p.abstractTime;
+		const held = holderNames.get(sym);
+		if (held != null) for (const h of held!) pending.push(h);
 	}
 }
 
@@ -891,7 +898,7 @@ function scanClosures(w: WriteEffects, body: Node | null, top: boolean, outer: H
 		}
 		return false;
 	};
-	const isHolder = (n: Node): boolean => n.kind == NodeKind.Identifier && n.resolvedSym != null && holders.has(n.resolvedSym!);
+	const isHolder = (n: Node): boolean => n.kind == NodeKind.Identifier && n.resolvedSym != null && isVisible(n.resolvedSym!);
 	const routine = (lit: Node, holder: Symbol | null): void => {
 		if (literalSuspends(lit)) envEscapes = true;
 		if (top && !moduleScope.has(lit)) {
@@ -1986,8 +1993,33 @@ test "a closure a nested closure returns ends the cursor of the env it reads" {
 	assert !isCursorNamed(body, "best");
 }
 
-test "a closure named inside another closure ends the cursor" {
+test "a closure another closure only calls keeps the cursor" {
 	const body = inferredNamed(CAPTURES + "function f(a: Link[]): int32 { const best = a[0]; const get = (): int32 => best.v; const twice = (): int32 => get() + get(); return twice(); }", "f");
+	assert isCursorNamed(body, "best");
+}
+
+test "a local a closure reads lives until the last call of a closure that calls it" {
+	const body = inferredNamed(CAPTURES + "function f(a: Link[]): int32 { const best = a[0]; const get = (): int32 => best.v; const twice = (): int32 => get() + get(); a[0] = new Link(); return twice(); }", "f");
+	assert !isCursorNamed(body, "best");
+}
+
+test "a closure another closure hands out ends the cursor" {
+	const body = inferredNamed(CAPTURES + "function f(a: Link[]): int32 { const best = a[0]; const get = (): int32 => best.v; const out = (): (() => int32) => get; return out()(); }", "f");
+	assert !isCursorNamed(body, "best");
+}
+
+test "a closure handed to a callee that only calls it keeps the cursor" {
+	const body = inferredNamed(CAPTURES + "function apply(g: () => int32): int32 { return g(); }\nfunction f(a: Readonly<Link[]>): int32 { const best = a[0]; const get = (): int32 => best.v; return apply(get) + apply((): int32 => get() + 1); }", "f");
+	assert isCursorNamed(body, "best");
+}
+
+test "a closure that writes the source and calls a closure over the local ends the cursor" {
+	const body = inferredNamed(CAPTURES + "function f(a: Link[]): int32 { const best = a[0]; const get = (): int32 => best.v; const bump = (): int32 => { a[0] = new Link(); return get(); }; return bump(); }", "f");
+	assert !isCursorNamed(body, "best");
+}
+
+test "a closure another closure passes to a retaining callee ends the cursor" {
+	const body = inferredNamed(CAPTURES + "function f(a: Link[]): int32 { const best = a[0]; const get = (): int32 => best.v; const stash = (): void => { keep(get); }; stash(); return 0; }", "f");
 	assert !isCursorNamed(body, "best");
 }
 
