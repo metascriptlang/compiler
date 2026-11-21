@@ -113,7 +113,18 @@ function noteTempWrites(node: Node): void {
 	} else if (node.kind == NodeKind.HiddenAddr) {
 		const sym = tempOf((node.data as HiddenDerefData).expr);
 		if (sym != null) noteTempWrite(sym, null);
+	} else if (node.kind == NodeKind.CallExpr) {
+		const sym = tempOf(externHookDestination(node));
+		if (sym != null) noteTempWrite(sym, null);
 	}
+}
+
+function externHookDestination(call: Node): Node | null {
+	const d = call.data as CallExprData;
+	const sym = d.callee.resolvedSym;
+	if (sym == null || !hasFlag(sym, SymbolFlag.ImportC) || d.arguments.length == 0) return null;
+	if (hasFlag(sym, SymbolFlag.DestroyOp) || hasFlag(sym, SymbolFlag.WasMovedOp)) return null;
+	return d.arguments[0];
 }
 
 function calleeTarget(tables: Readonly<RaiseTables>, call: Readonly<Node>): Readonly<Symbol | null> {

@@ -374,7 +374,7 @@ test "raiseChecks: a local written once with a closure takes its routine's verdi
 	assert checksIn(result.value, "quietHeld") == 0, functionBody(result.value, "quietHeld");
 	assert checksIn(result.value, "quietChain") == 0, functionBody(result.value, "quietChain");
 	assert checksIn(result.value, "raisingHeld") == 1, functionBody(result.value, "raisingHeld");
-	assert checksIn(result.value, "rebound") == 1, functionBody(result.value, "rebound");
+	assert checksIn(result.value, "rebound") == 2, functionBody(result.value, "rebound");
 }
 
 const HOOKED_RELEASE_SRC = `
@@ -462,4 +462,35 @@ test "raiseChecks: a scope holding an object whose constructor raises keeps its 
 	const result = compileToC(HELD_NEW_SRC);
 	assert result.ok, result.error;
 	assert functionBody(result.value, "holdsRaisingNew").contains("msErr"), functionBody(result.value, "holdsRaisingNew");
+}
+
+const REBOUND_MODULE_SRC = `
+type Pick = (n: int32) => int32;
+let picker: Pick = (n: int32): int32 => n + 1;
+function rebind(f: Pick): void { picker = f; }
+function viaPicker(n: int32): int32 { return picker(n); }
+function useViaPicker(n: int32): int32 {
+	const v = viaPicker(n);
+	return v + 1;
+}
+let other: Pick = (n: int32): int32 => n + 2;
+function viaOther(n: int32): int32 { return other(n); }
+function useViaOther(n: int32): int32 {
+	const v = viaOther(n);
+	return v + 1;
+}
+function picky(n: int32): int32 {
+	if (n > 5) throw new Error("big");
+	return n;
+}
+rebind(picky);
+other = (n: int32): int32 => { if (n > 5) throw new Error("big"); return n; };
+console.log(String(useViaPicker(1) + useViaOther(1)));
+`;
+
+test "raiseChecks: a module closure rebound after its declaration keeps the check of a call through it" {
+	const result = compileToC(REBOUND_MODULE_SRC);
+	assert result.ok, result.error;
+	assert checksIn(result.value, "useViaPicker") == 1, functionBody(result.value, "useViaPicker");
+	assert checksIn(result.value, "useViaOther") == 1, functionBody(result.value, "useViaOther");
 }
