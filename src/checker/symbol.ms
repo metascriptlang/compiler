@@ -450,6 +450,12 @@ export function globalScope(table: SymbolTable): Scope {
 	return scope;
 }
 
+export function moduleScopeOf(table: SymbolTable): Cursor<Scope> {
+	let scope = table.current;
+	while (scope != null && scope.scopeKind != ScopeKind.Module) scope = scope.parent;
+	return scope != null ? scope : table.current;
+}
+
 export function moduleScopeSymbols(table: SymbolTable): Symbol[] {
 	let scope = table.current;
 	while (scope != null && scope.scopeKind != ScopeKind.Module) {
