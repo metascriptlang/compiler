@@ -41,12 +41,20 @@ var own = function (arm, periodic) {
 		var a = g.cur;
 		if (a === undefined || g.next !== g.curNext) return arm.apply(globalThis, arguments);
 		var args = Array.prototype.slice.call(arguments, 2);
-		var id = arm(function () {
+		var by = a.__msCall;
+		var job = function () {
+			if (!a.__msTimers.has(id)) return;
 			if (!periodic) { g.timerOwner.delete(id); a.__msTimers.delete(id); }
-			var prev = g.cur, prevNext = g.curNext;
+			var prev = g.cur, prevNext = g.curNext, prevCall = a.__msCall;
 			g.cur = a;
 			g.curNext = g.next;
-			try { return fn.apply(this, args); } finally { g.cur = prev; g.curNext = prevNext; }
+			a.__msCall = by;
+			try { return fn.apply(this, args); } finally { g.cur = prev; g.curNext = prevNext; a.__msCall = prevCall; }
+		};
+		var id = arm(function () {
+			var rt = globalThis.__msActorRt;
+			if (rt !== undefined && rt.holds(a, by, id, job)) return;
+			return job.call(this);
 		}, ms);
 		g.timerOwner.set(id, a);
 		(a.__msTimers || (a.__msTimers = new Set())).add(id);

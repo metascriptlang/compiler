@@ -141,6 +141,43 @@ function msClosureAdapt(source: unknown, thunk: unknown): unknown {
 }
 
 @compilerFunc
+function msSpawnHeldCreate(): unknown {
+	@emit(`return [];`);
+	unreachable;
+}
+
+@compilerFunc
+function msSpawnHeldKeep(list: unknown, p: unknown): void {
+	@emit(`${list}.push(${p}.__msSettled !== undefined ? ${p}.__msSettled : ${p});`);
+}
+
+@compilerFunc
+function msSpawnHeldSettle(list: unknown): unknown {
+	@emit(`return globalThis.Promise.allSettled(${list});`);
+	unreachable;
+}
+
+// The program holds `q`, so a rejection nobody awaits stays unhandled on it; the
+// scope-exit join waits on `__msSettled`, which handles only the original.
+@compilerFunc
+function msLendWatch(p: unknown, end: unknown): unknown {
+	@emit(`var src = ${p}, done = ${end};
+if (src === null || typeof src !== "object" || typeof src.then !== "function") return src;
+var q = src.finally(function () { if (done != null) done(); });
+q.__msSettled = src.then(function () {}, function () {});
+return q;`);
+	unreachable;
+}
+
+@compilerFunc
+function msActorLendFuture(p: unknown): unknown {
+	@emit(`var g = globalThis.__msActors, rt = globalThis.__msActorRt;
+var lends = g !== undefined && g.cur !== undefined && g.next === g.curNext && rt !== undefined;
+return ${msLendWatch}(${p}, lends ? rt.lend(g.cur) : null);`);
+	unreachable;
+}
+
+@compilerFunc
 function msCharToString(c: char): string {
 	@emit(`return ${c} < 128 ? String.fromCharCode(${c}) : "\\uFFFD";`);
 	unreachable;
