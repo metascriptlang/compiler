@@ -22,12 +22,13 @@
 //   instead of a compiler diagnostic about the operator, which is why the check
 //   pins the message text, not merely the failure.
 //
-// SPECIMEN: `in`, an operator the checker types but the C backend cannot emit
-//   (JS emits it natively); re-specimen when it gets its C emit.
+// SPECIMEN: `in` over an array, an operand the checker types but the C backend
+//   cannot emit (JS emits it natively); re-specimen when it gets its C emit.
 // GUARD-CHECK-FAIL operator 'in' reached codegen unresolved
 
 export function main(): void {
-	const has: boolean = "x" in { x: 1 };
+	const xs: number[] = [1];
+	const has: boolean = "x" in xs;
 	console.log("in=" + has.toString());
 }
 
