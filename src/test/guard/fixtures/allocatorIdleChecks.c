@@ -40,7 +40,7 @@ static const char* phase;
 
 /* The strictest page source: one reservation carved front to back, whose discarded pages fault
  * on any access until reused and come back holding 0xa5, the bytes no OS promises to clear. */
-enum { RESERVED = 256 << 20, UNCLEARED = 0xa5 };
+enum { RESERVED = 1536 << 20, UNCLEARED = 0xa5 };
 static unsigned char* reserved;
 static size_t carved;
 static size_t discardedBytes, reusedBytes;
@@ -116,11 +116,24 @@ static msHeapRegion* region(void) { return MS_HEAP_REGION(msHeapCurrent); }
 
 /* A free chunk without the discarded flag must be readable on every page: a flag lost while
  * its pages were still discarded faults here. */
-static void freeChunksReadable(void) {
+static void freeChunksSound(void) {
     msHeapRegion* a = MS_HEAP_REGION(msHeapCurrent);
     for (unsigned fl = 0; fl < MS_HEAP_FL_COUNT; ++fl)
         for (unsigned sl = 0; sl < MS_HEAP_SL_COUNT; ++sl)
             for (msHeapBig* chunk = a->matrix[fl][sl]; chunk; chunk = chunk->next) {
+                CHECK(chunk->base.size <= MS_HEAP_MAX_BIG && chunk->base.size % MS_HEAP_PAGE_SIZE == 0);
+                size_t leftSize = chunk->base.prevSize & ~(size_t)1;
+                if (leftSize) {
+                    uintptr_t left = (uintptr_t)chunk - leftSize;
+                    CHECK(msHeapContains(a, left));
+                    size_t size = ((msHeapChunk*)left)->size;
+                    CHECK(size == leftSize || (leftSize == MS_HEAP_PAGE_SIZE && size <= MS_HEAP_SMALL_ROOM));
+                }
+                uintptr_t right = (uintptr_t)chunk + chunk->base.size;
+                if (msHeapContains(a, right)) {
+                    size_t link = ((msHeapChunk*)right)->prevSize & ~(size_t)1;
+                    CHECK(link == 0 || link == chunk->base.size);
+                }
                 if (chunk->zeroed & MS_HEAP_DISCARDED) continue;
                 volatile unsigned char* bytes = (volatile unsigned char*)chunk;
                 for (size_t at = 0; at < chunk->base.size; at += MS_HEAP_PAGE_SIZE) (void)bytes[at];
@@ -212,11 +225,11 @@ static void coalesceWithDiscardedNeighbour(void) {
     size_t restSize = rest->base.size, reused = reusedBytes;
     msHeapFree(right);
     CHECK(reusedBytes == reused && (rest->zeroed & MS_HEAP_DISCARDED) && rest->base.size == restSize);
-    freeChunksReadable();
+    freeChunksSound();
     probeNowMs += AGE_MS;
     msHeapReturnUnused();
     CHECK((rest->zeroed & MS_HEAP_DISCARDED) && rest->base.size >= restSize + SIDE);
-    freeChunksReadable();
+    freeChunksSound();
     checkZeroWritable(msHeapCalloc(1, SIDE), SIDE);
     msHeapFree(fronts[front]);
     phase = "a chunk freed beside a discarded right neighbour reads zero";
@@ -226,7 +239,7 @@ static void coalesceWithDiscardedNeighbour(void) {
     msHeapReturnIdle();
     CHECK(rightChunk->zeroed & MS_HEAP_DISCARDED);
     msHeapFree(left);
-    freeChunksReadable();
+    freeChunksSound();
     checkZeroWritable(msHeapCalloc(1, 2 * SIDE), 2 * SIDE);
 }
 
@@ -473,6 +486,25 @@ static void smallChunkBesideDiscardedJoinsIt(void) {
     msHeapFree(left);
 }
 
+static void smallChunkBesideADiscardedLeftOneJoinsIt(void) {
+    phase = "a free chunk too small to discard joins the discarded chunk on its left once its age is reached";
+    enum { SIDE = 200 * 1024, SMALL = 32 * 1024 };
+    unsigned char* left;
+    unsigned char* right;
+    CHECK(adjacentPair(SIDE, SMALL, &left, &right));
+    msHeapBig* discarded = (msHeapBig*)msHeapPage(left);
+    msHeapBig* small = (msHeapBig*)msHeapPage(right);
+    msHeapFree(left);
+    msHeapReturnIdle();
+    CHECK(discarded->zeroed & MS_HEAP_DISCARDED);
+    size_t whole = discarded->base.size + small->base.size;
+    msHeapFree(right);
+    CHECK(small->base.size - MS_HEAP_PAGE_SIZE < MS_HEAP_DISCARD_MIN_BYTES && !small->zeroed && region()->returnDue != 0);
+    probeNowMs += AGE_MS;
+    msHeapReturnUnused();
+    CHECK((discarded->zeroed & MS_HEAP_DISCARDED) && discarded->base.size == whole && !msHeapContains(region(), (uintptr_t)small));
+}
+
 static msHeapBig* chunkHolding(void* p) {
     uintptr_t at = (uintptr_t)msHeapPage(p);
     while (!msHeapContains(region(), at)) at -= MS_HEAP_PAGE_SIZE;
@@ -526,7 +558,7 @@ static void emptiedSmallChunksGoBack(void) {
     CHECK(kept >= SMALL_RETAKEN && kept <= SMALL_RETAKEN + SMALL_PER_PAGE);
     for (int i = 0; i < SMALL_RETAKEN; ++i) CHECK(isSmallChunkOf(retaken[i], SMALL_CELL));
     CHECK(discardedBytes - before >= 2 * MIB);
-    freeChunksReadable();
+    freeChunksSound();
     for (int i = 0; i < SMALL_CELLS; ++i) {
         smallCells[i] = msHeapAlloc(SMALL_CELL);
         memset(smallCells[i], 0x5a, SMALL_CELL);
@@ -724,6 +756,58 @@ static void chunkLargerThanATurnsShareGoesBackInParts(void) {
     msHeapReturnIdle();
 }
 
+static void cutAndJoinKeepTheRightNeighboursLink(void) {
+    phase = "a chunk cut for a turn's share and joined back keeps its right neighbour's link";
+    enum { PAGES = MS_HEAP_TURN_PAGES + MS_HEAP_TURN_PAGES / 2 };
+    unsigned char* p;
+    unsigned char* wall;
+    msHeapReturnIdle();
+    CHECK(adjacentPair((size_t)PAGES * MS_HEAP_PAGE_SIZE - sizeof(msHeapBig), 2 * MS_HEAP_PAGE_SIZE, &p, &wall));
+    msHeapBig* chunk = (msHeapBig*)msHeapPage(p);
+    msHeapChunk* right = msHeapPage(wall);
+    msHeapFree(p);
+    probeNowMs += AGE_MS;
+    msHeapReturnUnused();
+    msHeapBig* rest = (msHeapBig*)((uintptr_t)chunk + chunk->base.size);
+    CHECK((uintptr_t)rest < (uintptr_t)right && (uintptr_t)rest + rest->base.size == (uintptr_t)right);
+    CHECK((right->prevSize & ~(size_t)1) == rest->base.size);
+    turnsUntilNothingIsDue();
+    CHECK((chunk->zeroed & MS_HEAP_DISCARDED) && (uintptr_t)chunk + chunk->base.size == (uintptr_t)right);
+    CHECK((right->prevSize & ~(size_t)1) == chunk->base.size);
+    msHeapFree(wall);
+    msHeapReturnIdle();
+}
+
+static void joinPastTheCapSplitsAtIt(void) {
+    phase = "a free joined with its left neighbour past the size cap splits at the cap";
+    enum { HALF = 1 << 29 };
+    _Static_assert(2 * (size_t)HALF > MS_HEAP_MAX_BIG && HALF < MS_HEAP_MAX_BIG, "two halves join past the cap");
+    unsigned char* a = msHeapAlloc(HALF - sizeof(msHeapBig));
+    unsigned char* b = msHeapAlloc(HALF - sizeof(msHeapBig));
+    msHeapBig* left = (msHeapBig*)msHeapPage(a);
+    msHeapBig* right = (msHeapBig*)msHeapPage(b);
+    CHECK((uintptr_t)left + HALF == (uintptr_t)right && (right->base.prevSize & ~(size_t)1) == HALF);
+    left->base.prevSize &= 1;
+    uintptr_t cap = (uintptr_t)left + MS_HEAP_MAX_BIG;
+    msHeapFree(a);
+    msHeapFree(b);
+    CHECK(left->base.size == MS_HEAP_MAX_BIG && msHeapContains(region(), cap) && !msHeapContains(region(), (uintptr_t)right));
+    CHECK(((msHeapChunk*)cap)->size == 2 * (size_t)HALF - MS_HEAP_MAX_BIG && ((msHeapChunk*)cap)->prevSize == MS_HEAP_MAX_BIG);
+    freeChunksSound();
+    phase = "a free joined with its right neighbour past the size cap splits at the cap";
+    a = msHeapAlloc(HALF - sizeof(msHeapBig));
+    b = msHeapAlloc(MS_HEAP_MAX_BIG - HALF - sizeof(msHeapBig));
+    CHECK(msHeapPage(a) == &left->base && msHeapPage(b) == &right->base);
+    msHeapFree(b);
+    CHECK(right->base.size == HALF);
+    msHeapFree(a);
+    CHECK(left->base.size == MS_HEAP_MAX_BIG && ((msHeapChunk*)cap)->size == 2 * (size_t)HALF - MS_HEAP_MAX_BIG);
+    CHECK(((msHeapChunk*)cap)->prevSize == MS_HEAP_MAX_BIG);
+    freeChunksSound();
+    CHECK(msHeapPage(msHeapAlloc(MS_HEAP_MAX_BIG - sizeof(msHeapBig))) == &left->base);
+    CHECK(msHeapPage(msHeapAlloc(2 * (size_t)HALF - MS_HEAP_MAX_BIG - sizeof(msHeapBig))) == (msHeapChunk*)cap);
+}
+
 enum { AWAY_CELLS = MS_HEAP_TURN_CELLS + 4096 };
 static void* awayCells[AWAY_CELLS];
 static void freeAwayCells(void* arg) {
@@ -840,51 +924,57 @@ static void quietTurnsKeepTheNextStampFresh(void) {
 int32_t msAllocatorIdleChecks(void) {
     reserve();
     dirtyChunkGoesBack();
-    freeChunksReadable();
+    freeChunksSound();
     discardedChunkReadsZero();
-    freeChunksReadable();
+    freeChunksSound();
     splitOfDiscardedChunk();
-    freeChunksReadable();
+    freeChunksSound();
     coalesceWithDiscardedNeighbour();
-    freeChunksReadable();
+    freeChunksSound();
     growIntoDiscardedNeighbour();
-    freeChunksReadable();
+    freeChunksSound();
     remoteFreesRaceIdleReturns();
-    freeChunksReadable();
+    freeChunksSound();
     releasingThreadReturnsPages();
     unusedChunkWaitsItsAge();
-    freeChunksReadable();
+    freeChunksSound();
     splitRestKeepsItsAge();
-    freeChunksReadable();
+    freeChunksSound();
     joinedChunkKeepsTheOlderAge();
-    freeChunksReadable();
+    freeChunksSound();
     laterChunkJoinsTheOlderOneOnItsLeft();
-    freeChunksReadable();
+    freeChunksSound();
     youngerChunkWaitsItsOwnAge();
-    freeChunksReadable();
+    freeChunksSound();
     smallChunkBesideDiscardedJoinsIt();
-    freeChunksReadable();
+    freeChunksSound();
+    smallChunkBesideADiscardedLeftOneJoinsIt();
+    freeChunksSound();
     smallChunkJoinsANeighbourDiscardedInTheSameReturn();
-    freeChunksReadable();
+    freeChunksSound();
     largeChunkKeepsItsAgeBesideAnOlderSmallOne();
-    freeChunksReadable();
+    freeChunksSound();
     emptiedSmallChunksGoBack();
-    freeChunksReadable();
+    freeChunksSound();
     chunkWaitsForACellInAnotherThreadsBatch();
-    freeChunksReadable();
+    freeChunksSound();
     chunkWaitsForACellItsOwnerHasNotReceived();
-    freeChunksReadable();
+    freeChunksSound();
     agedChunksLeaveATurnsShareAtATime();
-    freeChunksReadable();
+    freeChunksSound();
     dueChunksGoBackATurnsShareAtATime();
-    freeChunksReadable();
+    freeChunksSound();
     chunkLargerThanATurnsShareGoesBackInParts();
-    freeChunksReadable();
+    freeChunksSound();
+    cutAndJoinKeepTheRightNeighboursLink();
+    freeChunksSound();
     remoteCellsGoHomeATurnsShareAtATime();
-    freeChunksReadable();
+    freeChunksSound();
     bigOpsBetweenTurnsShareAClockReading();
-    freeChunksReadable();
+    freeChunksSound();
     quietTurnsKeepTheNextStampFresh();
-    freeChunksReadable();
+    freeChunksSound();
+    joinPastTheCapSplitsAtIt();
+    freeChunksSound();
     return 0;
 }
