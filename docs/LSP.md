@@ -94,6 +94,11 @@ MetaScript follows standard reference patterns where the compiler is the primary
 
 ### Phase 8: Hardening & Performance
 *   **Goal**: 99.9th percentile reliability.
+*   **Measured responsiveness** (`LSP_PERF=1 LSP_PERF_REPS=5 msc run src/test/lsp/run.ms`, budgets in its `BUDGETS`; rtx, load rising 9 to 20, 2026-11-21, compiler tree `d893a0a20fa0`). p50 / p95 ms:
+    - small fixture: startup 130 / 196, open 1.2 / 67, edit 1.0 / 2.2, hover 0.09 / 0.29, completion 1.2 / 2.4, queue delay 0.007 / 0.09. All within budget.
+    - neon `todoList.ms` (pinned app, 41 project sources, 39 offered for auto-import): startup 129 / 424, open 445 / 1457, edit 75 / 146, hover 0.2 / 0.5, completion 8.7 / 14.7, queue delay 0.01 / 0.09. Startup and open exceed their budgets (250, 1200) only at p95, from scattered spikes while the load rose: their last two repetitions are flat at 117-135 and 393-484.
+    - todoList completion before the change below: 44 / 707 (rtx, 2026-11-12). The first completion after open type-checked every auto-import source (225-391 ms; `[LSP-STATS]` recomputed TypeCheck 7 -> 41); every later one cost 35-60 ms in formatting type strings, doc comments and import edits for ~900 items and in resolving the 19 default global imports again for each source. Now the list carries name, kind, sort text and module only and the sources are collected, not checked (TypeCheck 7 -> 9, the edits' own); `completionItem/resolve` type-checks the one exporting module (4.6 ms the first time, 0.2-0.3 ms after). The global imports resolve once, from the prelude, as `dbSetGlobalImports` does.
+    - Reference followed: typescript-go 89d5d5b28 lists items without detail or documentation (`internal/ls/completions.go:2440-2461`), computes an auto-import's edit and detail in `ResolveCompletionItem` (`completions.go:5483-5536`), and builds its export index from binder exports (`internal/ls/autoimport/extract.go:137-151`). Kept: an in-scope item still lists its type as detail, because the replay scenarios pin it and formatting 432 of them costs 0.8 ms.
 *   **Tasks**:
     - [ ] **Partial Check Recovery**: Ensure a type error in `module_a.ms` does not return `unknown` for symbols in `module_b.ms` using Trans-Am red-green isolation.
     - [ ] **Memory Cap**: Implement a memory-aware LRU for `TransAmDb` to prevent memory ballooning on massive projects.
