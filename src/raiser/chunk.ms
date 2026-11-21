@@ -2,7 +2,7 @@
 
 import { RaiserOpcode, RaiserInstruction, RaiserRegClass, RaiserCallShape, RaiserSlotShape, LAST_RAISER_OPCODE, raiserABC, raiserABx } from "./bytecode";
 import { RaiserValue, RaiserValueKind, RaiserClassType, createClassType, raiserInt, raiserFloat, raiserBool, raiserNil, raiserConstString, constStringText, RAISER_NO_CLASS } from "./value";
-import { RaiserFunction, RaiserModule, RaiserExport, RaiserInlineSite, createRaiserFunction, createRaiserModule } from "./module";
+import { RaiserFunction, RaiserModule, RaiserExport, RaiserModuleRecord, RaiserInlineSite, createRaiserFunction, createRaiserModule } from "./module";
 import { RaiserCopyPlan, RaiserCopyKind } from "./valueCopy";
 import { wellFormedPrefix } from "std/core/string/utf8Repair";
 import { decodeUtf8 } from "std/core/typed/utf8";
@@ -117,17 +117,33 @@ export interface LinkNode {
 	local: int32;
 }
 
+// The tables of a running program a link over it reuses (docs/HCR.md §Per-symbol registry): a function of an unchanged
+// chunk keeps its index, a global keeps its slot by identity, and the rest is numbered after what the program holds.
+export interface RaiserRunningTables {
+	functionCount: int32;
+	globalCount: int32;
+	placed: HashMap<string, int32[]>;   // per unchanged chunk id, the index of each of its functions, -1 for one never linked
+	globals: HashMap<string, int32>;    // a global's identity → its slot
+}
+
 export interface RaiserChunkLink {
-	module: RaiserModule;
+	module: RaiserModule;   // the whole program; empty for a link over a running one
 	order: LinkNode[];   // the reached functions, depth first from the entry
 	set: RaiserChunkSet;
 	all: RaiserChunk[];
 	exports: HashMap<string, LinkNode>;
+	exportOf: HashMap<string, string>;   // a function node → the first export naming it
 	copies: HashMap<string, LinkNode>;
-	globalBase: int32[];
-	globalCopies: HashMap<string, int32>;
 	globalSlots: int32[][];
 	funcIndex: HashMap<string, int32>;
+	added: RaiserFunction[];         // the functions this link numbers after the running ones
+	addedGlobals: RaiserValue[];     // the initial values of the globals it numbers after the running ones
+	placed: HashMap<string, int32[]>;
+	globalIds: HashMap<string, int32>;
+	cells: HashMap<string, int32>;   // a reached function's identity → its index
+	entry: int32;
+	records: RaiserModuleRecord[];
+	programExports: RaiserExport[];
 }
 
 export function nodeName(n: LinkNode): string {
@@ -145,6 +161,8 @@ function indexExports(ls: RaiserChunkLink): void {
 			const named = chunkRefKey(e.kind, e.module != "" ? e.module : c.id, e.symbol, e.key);
 			if (ls.exports.has(named)) throw new Error(`internal: two chunks export ${named}`);
 			ls.exports.set(named, { chunk: ci, local: e.local });
+			const node = nodeName({ chunk: ci, local: e.local });
+			if (e.kind != RaiserChunkRef.Global && e.local < CHUNK_IMPORT_BASE && !ls.exportOf.has(node)) ls.exportOf.set(node, named);
 		}
 		for (let fi: int32 = 0; fi < c.functions.length; fi += 1) {
 			const key = c.functions[fi].copyKey;
@@ -284,30 +302,60 @@ function functionName(ls: RaiserChunkLink, n: LinkNode): string {
 	return c.functions[n.local].source.name;
 }
 
-export function linkChunks(set: RaiserChunkSet): RaiserChunkLink {
-	const all: RaiserChunk[] = set.chunks.slice(0);
-	all.push(set.program);
-	const programAt = (all.length - 1) as int32;
-	const ls: RaiserChunkLink = { module: createRaiserModule("project", [], 0), order: [], set, all, exports: new HashMap<string, LinkNode>(), copies: new HashMap<string, LinkNode>(), globalBase: [], globalCopies: new HashMap<string, int32>(), globalSlots: [], funcIndex: new HashMap<string, int32>() };
-	indexExports(ls);
+// A global's identity across reloads: a carried copy's key, or the owning chunk with the global's name and type key.
+export function globalIdentity(c: RaiserChunk, g: RaiserChunkGlobal): string {
+	return g.copyKey != "" ? `copy|${g.copyKey}` : `${c.id}|${g.symbol}|${g.key}`;
+}
 
-	const globalInit: RaiserValue[] = [];
-	for (const c of all) {
+// A function's identity across reloads, "" for one that keeps its generation (a lifted lambda, a packed body).
+export function functionIdentity(ls: RaiserChunkLink, n: LinkNode): string {
+	const c = ls.all[n.chunk];
+	const copyKey = c.functions[n.local].copyKey;
+	if (copyKey != "") return `copy|${copyKey}`;
+	if (n.chunk == ls.all.length - 1 && n.local == ls.set.entry) return "entry";
+	return ls.exportOf.get(nodeName(n)) ?? "";
+}
+
+function linkGlobals(ls: RaiserChunkLink, over: RaiserRunningTables | null): void {
+	const base = over != null ? over!.globalCount : 0;
+	for (const c of ls.all) {
 		const slots: int32[] = [];
 		for (const g of c.globals) {
-			if (g.copyKey != "") {
-				const known = ls.globalCopies.get(g.copyKey);
-				if (known != null) {
-					slots.push(known);
-					continue;
-				}
-				ls.globalCopies.set(g.copyKey, globalInit.length as int32);
+			const identity = globalIdentity(c, g);
+			const known = ls.globalIds.get(identity);
+			if (known != null) {
+				if (g.copyKey == "") throw new Error(`internal: chunk ${c.id} declares global ${g.symbol} (${g.key}) twice`);
+				slots.push(known);
+				continue;
 			}
-			slots.push(globalInit.length as int32);
-			globalInit.push(g.init);
+			const kept = over != null ? over!.globals.get(identity) : null;
+			let slot: int32 = 0;
+			if (kept != null) slot = kept;
+			else {
+				slot = (base + ls.addedGlobals.length) as int32;
+				ls.addedGlobals.push(g.init);
+			}
+			ls.globalIds.set(identity, slot);
+			slots.push(slot);
 		}
 		ls.globalSlots.push(slots);
 	}
+}
+
+function heldIndex(ls: RaiserChunkLink, over: RaiserRunningTables | null, n: LinkNode): int32 {
+	if (over == null) return -1;
+	const held = over!.placed.get(ls.all[n.chunk].id);
+	return held != null && n.local < held!.length ? held![n.local] : -1;
+}
+
+// Links a chunk set into one program, or, over a running program's tables, into the functions and globals a reload adds.
+export function linkChunks(set: RaiserChunkSet, over: RaiserRunningTables | null = null): RaiserChunkLink {
+	const all: RaiserChunk[] = set.chunks.slice(0);
+	all.push(set.program);
+	const programAt = (all.length - 1) as int32;
+	const ls: RaiserChunkLink = { module: createRaiserModule("project", [], 0), order: [], set, all, exports: new HashMap<string, LinkNode>(), exportOf: new HashMap<string, string>(), copies: new HashMap<string, LinkNode>(), globalSlots: [], funcIndex: new HashMap<string, int32>(), added: [], addedGlobals: [], placed: new HashMap<string, int32[]>(), globalIds: new HashMap<string, int32>(), cells: new HashMap<string, int32>(), entry: -1, records: [], programExports: [] };
+	indexExports(ls);
+	linkGlobals(ls, over);
 
 	const roots: LinkNode[] = [{ chunk: programAt, local: set.entry }];
 	for (const r of set.records) if (r.init >= 0) roots.push(resolveFunc(ls, programAt, r.init));
@@ -329,32 +377,47 @@ export function linkChunks(set: RaiserChunkSet): RaiserChunkLink {
 		for (let i = edges.length - 1; i >= 0; i -= 1) stack.push(edges[i]);
 	}
 
-	const kept: LinkNode[] = [];
+	const base = over != null ? over!.functionCount : 0;
+	const fresh: LinkNode[] = [];
 	for (let ci: int32 = 0; ci < all.length; ci += 1) {
+		const indices: int32[] = [];
 		for (let fi: int32 = 0; fi < all[ci].functions.length; fi += 1) {
 			const n: LinkNode = { chunk: ci, local: fi };
-			if (!reached.has(nodeName(n))) continue;
-			ls.funcIndex.set(nodeName(n), kept.length as int32);
-			kept.push(n);
+			if (!reached.has(nodeName(n))) {
+				indices.push(-1);
+				continue;
+			}
+			let index = heldIndex(ls, over, n);
+			if (index < 0) {
+				index = (base + fresh.length) as int32;
+				fresh.push(n);
+			}
+			ls.funcIndex.set(nodeName(n), index);
+			indices.push(index);
+			const identity = functionIdentity(ls, n);
+			if (identity != "") ls.cells.set(identity, index);
 		}
+		ls.placed.set(all[ci].id, indices);
 	}
-	const functions: RaiserFunction[] = [];
-	for (const n of kept) functions.push(linkFunction(ls, n, functionName(ls, n)));
+	for (const n of fresh) ls.added.push(linkFunction(ls, n, functionName(ls, n)));
 
-	const linked = createRaiserModule("project", functions, ls.funcIndex.get(nodeName({ chunk: programAt, local: set.entry }))!);
-	linked.globalCount = globalInit.length as int32;
-	linked.globalInit = globalInit;
+	ls.entry = ls.funcIndex.get(nodeName({ chunk: programAt, local: set.entry }))!;
 	for (const r of set.records) {
-		linked.records.push({ name: r.name, init: r.init >= 0 ? ls.funcIndex.get(nodeName(resolveFunc(ls, programAt, r.init)))! : -1, requested: r.requested, hasTLA: r.hasTLA });
+		ls.records.push({ name: r.name, init: r.init >= 0 ? ls.funcIndex.get(nodeName(resolveFunc(ls, programAt, r.init)))! : -1, requested: r.requested, hasTLA: r.hasTLA });
 	}
 	for (const e of set.exports) {
-		linked.exports.push({ name: e.name, funcIdx: e.funcIdx >= 0 ? ls.funcIndex.get(nodeName(resolveFunc(ls, programAt, e.funcIdx)))! : -1, arity: e.arity, sinks: e.sinks, global: e.global >= 0 ? resolveGlobalSlot(ls, programAt, e.global) : -1 });
+		ls.programExports.push({ name: e.name, funcIdx: e.funcIdx >= 0 ? ls.funcIndex.get(nodeName(resolveFunc(ls, programAt, e.funcIdx)))! : -1, arity: e.arity, sinks: e.sinks, global: e.global >= 0 ? resolveGlobalSlot(ls, programAt, e.global) : -1 });
 	}
-	ls.module = linked;
 	ls.order = order;
+	if (over != null) return ls;
+	const linked = createRaiserModule("project", ls.added, ls.entry);
+	linked.globalCount = ls.addedGlobals.length as int32;
+	linked.globalInit = ls.addedGlobals;
+	linked.records = ls.records;
+	linked.exports = ls.programExports;
+	ls.module = linked;
 	return ls;
 }
-
 
 export class ChunkWriter {
 	bytes: uint8[] = [];
