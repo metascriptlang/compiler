@@ -5,7 +5,7 @@ export LC_ALL=C
 INERT='\.md$|^docs/|^\.claude/|^\.github/|^\.gitignore$|^LICENSE|^src/test/known-red\.json$'
 FLOOR_EXEMPT='^tools/'
 SOLANA_SDK='^(std/(solana|crypto|meta|serialize/json)|runtime/(solana|freestanding)|tools/solana|examples/(escrow|anchorBench))/|^runtime/manual\.h$|^src/test/c/solana'
-SOLANA_COMPILER='^src/(checker|codegen/c|monomorphize)/|^src/module/cparse/target\.ms$|^src/compiler/(meta/|(buildConfig|cc|compile|defines|options|toolchain)\.ms$)'
+SOLANA_COMPILER='^src/(checker|codegen/c|monomorphize)/|^src/module/cparse/target\.ms$|^src/compiler/(meta/|(buildConfig|cc|compile|defines|options|toolchain)\.ms$)|^src/raiser/(hostTable|wire|bigintHost)\.ms$'
 EMITS='^src/(analyzer|ast|binder|checker|codegen|diagnostics|lexer|module|monomorphize|parser|raiser|transform|utils)/|^src/compiler/(meta/|[^/]+\.ms$)|^src/index\.ms$|^(std|runtime|vendor)/'
 RULES=(
   'tools|^tools/'
@@ -18,12 +18,12 @@ RULES=(
   "tests,corpus|$EMITS"
   "solana|$SOLANA_SDK|$SOLANA_COMPILER"
   'guard|^(std|runtime)/solana/'
-  'guard|^src/test/guard/|^src/compiler/meta/|^std/meta/|^src/checker/bindNames\.ms$'
+  'guard|^src/test/guard/|^src/compiler/meta/|^src/raiser/(hostTable|wire|bigintHost)\.ms$|^std/meta/|^src/checker/bindNames\.ms$'
   'corpus,san|^src/test/corpus/'
   'san,guard|^src/analyzer/|^runtime/(drc\.|arena\.h|manual\.h|promise/|actor/)|^src/transform/lowering/(destructorLifting|deferLower|ctorLower)\.ms$'
   'fmt|^src/(compiler/fmt|parser|lexer)/|^src/test/fmt/|^std/meta/|^(src|std)/.*\.ms$'
   'cache|^src/compiler/(cache|cc|compile|toolchain)\.ms$|^src/test/cache/'
-  'boundary|^src/compiler/(buildConfig|cache|cc|commands|compile|defines|options|toolchain)\.ms$|^src/compiler/(meta/(hostTable|typeQuery)\.ms$|package/)|^src/index\.ms$|^src/test/nativeBuildBoundary\.ms$|^(runtime|vendor)/|^std/(fs|process)/'
+  'boundary|^src/compiler/(buildConfig|cache|cc|commands|compile|defines|options|toolchain)\.ms$|^src/compiler/(meta/(hostTable|typeQuery)\.ms$|package/)|^src/raiser/hostTable\.ms$|^src/index\.ms$|^src/test/nativeBuildBoundary\.ms$|^(runtime|vendor)/|^std/(fs|process)/'
 )
 DEFAULT_LANES="build suite"
 ORDER="tools build boundary cache suite lsp hcr tests crypto fmt corpus san tsan guard solana"
@@ -2194,6 +2194,7 @@ std/process/child.cms|boundary build corpus hcr lsp suite tests
 runtime/process.h|boundary build corpus hcr lsp suite tests
 src/compiler/package/install.ms|boundary build fmt suite
 src/compiler/meta/hostTable.ms|boundary build corpus fmt guard solana suite tests
+src/raiser/hostTable.ms|boundary build corpus fmt guard solana suite tests
 src/test/nativeBuildBoundary.ms|boundary build fmt suite
 src/test/cache/run.ms|build cache fmt suite
 src/compiler/cache.ms|boundary build cache corpus fmt hcr suite tests

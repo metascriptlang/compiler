@@ -7,12 +7,12 @@
 // Adding a metadata key to nodeToASTLiteral without adding it here would
 // silently turn it into a phantom child.
 
-import { RaiserRegClass } from "../../raiser/bytecode";
+import { RaiserRegClass } from "./bytecode";
 import {
 	RaiserValue, RaiserValueKind, RaiserObjectData, RaiserObjectHeap, RaiserArrayHeap, RaiserClassType, handleIndex, raiserNil, raiserInt, createStructHeap, createArrayHeap,
 	createClassType, layOutObject, heapAllocObject, fieldIndex, fieldValueAt, fieldStoreAt, appendField,
 	isObjectCell, heapObjectGetField, heapObjectSetField, heapNewObjectCell, objectCellHandle, OWNED_BY_RECEIVER_RC,
-} from "../../raiser/value";
+} from "./value";
 
 const NODE_WIRE_META: string[] = ["kind", "line", "column", "endLine", "endColumn", "argOrigin", "declSymHandle", "paramSymHandles",
 	"symHandle", "typeHandle", "nodeType", "resolvedSym", "gensym"];

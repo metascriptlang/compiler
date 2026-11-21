@@ -76,7 +76,7 @@ import {
 	createStructHeap, createArrayHeap, heapObjectFieldNameAt, heapObjectFieldCount, heapObjectFieldValueAt
 } from "../../raiser/value";
 import { bigToString } from "../../raiser/bigint";
-import { allocWireObject, wireGet, wireSet, WIRE_LOC, WIRE_SYMBOL } from "./wire";
+import { allocWireObject, wireGet, wireSet, WIRE_LOC, WIRE_SYMBOL } from "../../raiser/wire";
 
 // ===== Synthetic location/token helpers =====
 

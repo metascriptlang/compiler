@@ -173,9 +173,10 @@ them through a **name-keyed registry of MS host functions** — no dlopen, no ge
 **Two layers:**
 - **Layer 1** — pure-MS wrappers in `std/*` (`readFile`, `exec`, `env`), compiled to bytecode,
   run inside the VM.
-- **Layer 2** — host bridges: `src/compiler/meta/hostTable.ms` registers
+- **Layer 2** — host bridges: `src/raiser/hostTable.ms` (`registerRuntimeHosts()`) registers
   `RaiserHostFn` wrappers under the extern's native name
-  (`registerHostFn("msFsReadFile", …)`).
+  (`registerHostFn("msFsReadFile", …)`); `src/compiler/meta/hostTable.ms` adds the bridges that
+  read a macro's AST nodes through the checker, which a loaded program does not link.
 
 **Mechanism:**
 - Loading (lazy): the first `@comptime`/macro evaluation calls

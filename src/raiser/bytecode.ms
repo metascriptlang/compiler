@@ -86,7 +86,7 @@ export enum RaiserOpcode {
 	// Generic native-call opcode. Name is looked up in the host registry at
 	// dispatch time; arguments are marshalled per the registered signature.
 	// New stdlib externs require zero VM/codegen edits — they self-register
-	// through the host table (see src/compiler/meta/hostTable.ms).
+	// through the host table (see src/raiser/hostTable.ms).
 	CallHost,         // ABC: R[A] = hostFn[constants[B].text](R[A+1]..R[A+C])
 
 	// Kind test (1)

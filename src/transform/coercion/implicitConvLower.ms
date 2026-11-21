@@ -10,7 +10,7 @@ import { walkNode } from "../walker";
 import { runtimeRef, makeNull, makeTypedObjectLiteral, makeHiddenAddr, makeHiddenDeref, makeTypedIdentResolved, makeMember, makeCall, makeReturn, makeExprStmt, makeBlock, makeFnDecl, makeInterfaceDeclFromTypes, syntheticToken } from "../util";
 import { wrapMaybeValue } from "../maybeCarrier";
 
-export const ADAPTEE_FIELD: string = "$adaptee";
+import { ADAPTEE_FIELD } from "../../raiser/marshal";
 
 export function lowerImplicitConv(program: Node, ctx: TransformContext): Node {
 	const adapterDecls: Node[] = [];

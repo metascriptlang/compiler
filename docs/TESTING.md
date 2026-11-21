@@ -261,7 +261,7 @@ come with it:
 
 The table covers what a binary *reads* when it compiles a program. What it
 *carries* is the std/ + runtime/ of the compiler that built it, compiled in:
-Raiser host bridges (`src/compiler/meta/hostTable.ms`) run that copy. A
+Raiser host bridges (`src/raiser/hostTable.ms`) run that copy. A
 candidate built by `msc build … --output=msc` carries `~/.metascript/`, the
 last sync, and its link response file `msc_link.rsp` names that root in every
 `-iquote <root>/std/…` flag. Measured 2026-10-21 on 60cddf0ab: such a build ran

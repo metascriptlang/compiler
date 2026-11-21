@@ -31,7 +31,7 @@ The VM that runs Raiser bytecode: `@comptime` blocks and macros, and whole progr
 - **A parked strand rewinds to its `Await` and runs it again on resume** — no partial-instruction state is saved anywhere.
 - **`Halt` with `b = 1` skips the strand drain** — that is `process.exit`; a plain `Halt` lets the remaining strands finish first.
 - **The budget counts back-edges, not instructions** — `loopLimit` (default 10M, `--max-vm-iterations=<n>`) counts backward jumps; recursion is capped by `MAX_CALL_DEPTH`; `vmCallFunction` resets the count, so each macro call gets a fresh budget.
-- **A std operation lands in the lowest tier that can express it** — VM opcode for representation only, host bridge in `src/compiler/meta/hostTable.ms` only with a written reason, portable MS otherwise.
+- **A std operation lands in the lowest tier that can express it** — VM opcode for representation only, host bridge in `src/raiser/hostTable.ms` only with a written reason, portable MS otherwise.
 - **`cmdRunRaiser` prints the program's output after the VM stops** — a run that hangs prints nothing; `timeout` it before reading silence as a crash.
 
 ## Tests

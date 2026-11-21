@@ -5719,7 +5719,7 @@ function vmHandleConv(vm: RaiserVM, ia: int32, ib: int32, ic: int32): void {
 // --- CallHost handler ---
 // Generic name-resolved native call. The only host-call mechanism. A call
 // site resolves its registry entry once, into func.hostCache at its constant
-// index; the registered wrappers (in src/compiler/meta/hostTable.ms) own all
+// index; the registered wrappers (in src/raiser/hostTable.ms) own all
 // type-specific marshalling.
 
 function resolveHostEntry(vm: RaiserVM, func: RaiserFunction, ib: int32): HostEntry | null {

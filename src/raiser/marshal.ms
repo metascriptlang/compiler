@@ -25,6 +25,9 @@ import {
 } from "./value";
 import { activeHostArrayHeap, setActiveHostHeaps } from "./hostRegistry";
 
+// The field of a lowered adapter closure's env that holds the closure it adapts.
+export const ADAPTEE_FIELD: string = "$adaptee";
+
 export { RaiserHostFn } from "./hostRegistry";
 
 export type RaiserPrintSink = (text: string) => void;

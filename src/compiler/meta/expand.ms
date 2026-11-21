@@ -616,7 +616,7 @@ function nodeToASTLiteral(node: Node | null, loc: SourceLocation, includeTypeAst
 	}, loc);
 }
 
-import { isNodeWireMetaField } from "./wire";
+import { isNodeWireMetaField } from "../../raiser/wire";
 
 // A kind-data field named like a wire metadata key would be misread as
 // metadata by the msNodeChildCount/At bridges (hostTable.ms) — fail loud

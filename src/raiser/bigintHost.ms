@@ -1,14 +1,14 @@
 // Host bridges for the bigint runtime entries (runtime/bigint/bigint.h); src/raiser/bigint.ms does the work.
 
-import { RaiserValue, raiserInt, heapAllocString, heapAllocBigInt, heapBigIntText } from "../../raiser/value";
-import { HostCapability, raiseFromHost } from "../../raiser/hostRegistry";
-import { RaiserVM, registerInPlaceHostFn, hostArg, hostArgFloat, hostArgInt, hostArgString, hostReturn, hostReturnInt, hostReturnFloat, hostReturnString, hostReturnBool } from "../../raiser/vm";
+import { RaiserValue, raiserInt, heapAllocString, heapAllocBigInt, heapBigIntText } from "./value";
+import { HostCapability, raiseFromHost } from "./hostRegistry";
+import { RaiserVM, registerInPlaceHostFn, hostArg, hostArgFloat, hostArgInt, hostArgString, hostReturn, hostReturnInt, hostReturnFloat, hostReturnString, hostReturnBool } from "./vm";
 import {
 	bigFromLit, bigParses, bigParse, bigToString, bigToDebug, bigFromInt64, bigFromUint64, bigFromFloat64,
 	bigToInt64, bigToSigned, bigToFloat32, bigToFloat64, bigAsIntN, bigAsUintN, bigAdd, bigSub, bigMul,
 	bigDiv, bigMod, bigPow, bigAnd, bigOr, bigXor, bigShl, bigShr, bigNeg, bigNot, bigCmp, bigIsZero,
 	bigCompareFloat64, float64CompareBig,
-} from "../../raiser/bigint";
+} from "./bigint";
 
 function guarded(vm: RaiserVM, run: () => RaiserValue): void {
 	try {
