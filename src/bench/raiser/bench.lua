@@ -79,6 +79,7 @@ end
 local scale = makeScale(3)
 local point = { x = 0, y = 0 }
 local origin = { x = 1, y = 2 }
+local holder = { p = point }
 local counter = 1
 local sqrt = math.sqrt
 
@@ -123,6 +124,13 @@ bench("field read/write 1k", 0, function()
 		p.y = p.y + 1
 	end
 	sink = sink + p.x
+end)
+bench("field ref store 1k", 0, function()
+	local h, a, b = holder, point, origin
+	for i = 0, 999 do
+		if i % 2 == 0 then h.p = a else h.p = b end
+	end
+	sink = sink + h.p.x
 end)
 bench("ms call 1k", 0, function()
 	local s = 0

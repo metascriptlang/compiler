@@ -63,9 +63,17 @@ function tArea(s: Tagged): float64 {
 	}
 }
 
+class Holder {
+	p: P;
+	constructor(p: P) {
+		this.p = p;
+	}
+}
+
 const scale = makeScale(3);
 const point = new P(0, 0);
 const origin = new P(1, 2);
+const holder = new Holder(point);
 let counter: int64 = 1;
 
 const ints: int64[] = [];
@@ -127,6 +135,16 @@ bench("field read/write 1k", 0, () => {
 		p.y = p.y + 1;
 	}
 	sink += p.x as float64;
+});
+bench("field ref store 1k", 0, () => {
+	const h = holder;
+	const a = point;
+	const b = origin;
+	for (let i: int64 = 0; i < 1000; i = i + 1) {
+		if ((i & 1) == 0) h.p = a;
+		else h.p = b;
+	}
+	sink += h.p.x as float64;
 });
 bench("ms call 1k", 0, () => {
 	let s: int64 = 0;
