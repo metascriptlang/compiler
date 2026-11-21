@@ -144,6 +144,7 @@ export function assignType(target: Type, source: Type): void {
 	target.callConv = source.callConv;
 	target.attachedOps = source.attachedOps;
 	target.optionalFields = source.optionalFields;
+	target.defaultsFrom = source.defaultsFrom;
 }
 
 // ===== Constructors =====
@@ -366,6 +367,7 @@ export function closureStorageType(t: Type): Type {
 	const c = createClosureType(t.typeChildren, t.typeNames, t.typeReturn != null ? t.typeReturn : voidType());
 	c.typeValue = t.typeValue;
 	c.typeFlags = t.typeFlags;
+	c.defaultsFrom = t.defaultsFrom;
 	return c;
 }
 
@@ -1254,6 +1256,7 @@ function writtenFieldOf(t: Type, kind: TypeKind, name: string, names: int32, bas
 	if (t.sym != null) return "sym";
 	if (t.typeInst != null) return "typeInst";
 	if (t.optionalFields != null) return "optionalFields";
+	if (t.defaultsFrom != null) return "defaultsFrom";
 	for (const op of t.attachedOps) if (op != null) return "attachedOps";
 	return "";
 }
@@ -4269,7 +4272,7 @@ export function callMinArity(t: Type | null): number {
 	return min;
 }
 
-function acceptsVoid(t: Type | null): boolean {
+export function acceptsVoid(t: Type | null): boolean {
 	if (t == null) return false;
 	if (t.kind == TypeKind.Void) return true;
 	if (t.kind != TypeKind.Union) return false;
@@ -5598,6 +5601,7 @@ function copyTypeForSubst(t: Type): Type {
 	result.typeExtra = t.typeExtra;
 	result.typeFlags = t.typeFlags;
 	result.typeValue = t.typeValue;
+	result.defaultsFrom = t.defaultsFrom;
 	result.callConv = t.callConv;
 	for (let ci = 0; ci < t.typeChildren.length; ci += 1) {
 		result.typeChildren.push(null as unknown as Type);

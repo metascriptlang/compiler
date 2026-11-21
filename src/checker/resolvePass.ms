@@ -2585,6 +2585,7 @@ export function resolveFunction(ctx: CheckerContext, node: Node): void {
 				// Copy defaults to overload sym for cross-module availability
 				if (d.fnDefaults != null && d.fnDefaults.length > 0) {
 					overload.defaultParams = backEdges(d.fnDefaults);
+					if (getMinArity(fnType) < fnType.typeChildren.length) fnType.defaultsFrom = overload;
 				}
 				if (bindsGenericTypeHook) callGenericTypeHook(ctx, node.resolvedSym!, paramTypes[0], d.fnName, d.nameLocation);
 				return;
@@ -2597,6 +2598,7 @@ export function resolveFunction(ctx: CheckerContext, node: Node): void {
 	// Copy defaults to primary sym for cross-module availability
 	if (d.fnDefaults != null && d.fnDefaults.length > 0) {
 		sym.defaultParams = backEdges(d.fnDefaults);
+		if (getMinArity(fnType) < fnType.typeChildren.length) fnType.defaultsFrom = sym;
 	}
 	if (bindsGenericTypeHook) callGenericTypeHook(ctx, node.resolvedSym!, paramTypes[0], d.fnName, d.nameLocation);
 }

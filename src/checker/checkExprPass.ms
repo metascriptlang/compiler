@@ -4,13 +4,13 @@
 import { membersOf } from "./unitsInCheck";
 import { refuseUnassignedRead, refuseHookValue, refusePatternExternValue, requiresInit, noDefaultReason, hiddenHolder, refusePrivateField, refuseActorAsObject, declaresReadonlyField, hiddenPrivateField, declaringSymOf, fieldDeclarer, befriend, unfriend, expansionOf, markExpansion } from "./visibility";
 import { callCheckStmt, checkInTypeSlot, registerCheckExpr, registerReadonlyFieldWrite, callDemandReturn, callDemandBinding, callUndefinedVariableMessage, callExpandMacroInvocation, callEvalComptimeBlock, callInstantiateGeneric } from "./checkerCallbacks";
-import { Node, NodeKind, NodeData, DeclKind, createNode, createNodeAt, NodeFlag, makeLoc, SourceLocation, IdentifierData, TestDeclData, WhileStmtData, DoWhileStmtData, ForStmtData, ForOfStmtData, ForInStmtData, BinaryExprData, UnaryExprData, UpdateExprData, NumberLiteralData, CallExprData, MemberExprData, ArrayAccessData, ObjectLiteralData, ArrayLiteralData, ConditionalExprData, TypeAssertionData, SatisfiesExprData, SpreadExprData, NewExprData, TryExprData, AwaitExprData, YieldExprData, MoveExprData, OutExprData, SizeofExprData, HiddenDerefData, HiddenStdConvData, MacroInvocationData, StringLiteralData, BigIntLiteralData, ArrowFunctionData, FunctionExprData, MatchCaseData, MatchExprData, FunctionDeclData, MethodDeclData, ActorDeclData, PropertyDeclData, DecoratedDeclData, BlockStmtData, ExprStmtData, ReturnStmtData, IfStmtData, SpliceManyData, VariableDeclData, Type, TypeKind, CallingConvention, Symbol, SymbolKind, SymbolState, BooleanLiteralData, collectConcatParts, JSXElementData, JSXFragmentData, JSXExpressionContainerData, JSXAttributeData, JSXSpreadAttributeData, ComputedPropertyData, AttachedOp, BuiltinKind } from "../ast/node";
+import { Node, NodeKind, NodeData, backEdges, DeclKind, createNode, createNodeAt, NodeFlag, makeLoc, SourceLocation, IdentifierData, TestDeclData, WhileStmtData, DoWhileStmtData, ForStmtData, ForOfStmtData, ForInStmtData, BinaryExprData, UnaryExprData, UpdateExprData, NumberLiteralData, CallExprData, MemberExprData, ArrayAccessData, ObjectLiteralData, ArrayLiteralData, ConditionalExprData, TypeAssertionData, SatisfiesExprData, SpreadExprData, NewExprData, TryExprData, AwaitExprData, YieldExprData, MoveExprData, OutExprData, SizeofExprData, HiddenDerefData, HiddenStdConvData, MacroInvocationData, StringLiteralData, BigIntLiteralData, ArrowFunctionData, FunctionExprData, MatchCaseData, MatchExprData, FunctionDeclData, MethodDeclData, ActorDeclData, PropertyDeclData, DecoratedDeclData, BlockStmtData, ExprStmtData, ReturnStmtData, IfStmtData, SpliceManyData, VariableDeclData, Type, TypeKind, CallingConvention, Symbol, SymbolKind, SymbolState, BooleanLiteralData, collectConcatParts, JSXElementData, JSXFragmentData, JSXExpressionContainerData, JSXAttributeData, JSXSpreadAttributeData, ComputedPropertyData, AttachedOp, BuiltinKind } from "../ast/node";
 import { getIdentId } from "./idents";
 import { isAssignOp, isLogicalAssignOp } from "../ast/operators";
 import { TokenKind, Token, createToken } from "../lexer/token";
 import { isReadonlyArray, READONLY_ARRAY_WRITE, genericParamsOf, unownedSlotOf, ownedSlotOf, withoutOwned, isOwnedRef, peelTransparentInstance, isStdCollection, isTagCarriedUnion, symGenericParams, genericParamNamesOf, runtimeClassSym, soleUnionMember, isFunctionKind, isArrayShaped, inferredType, noneType, numberType, int32Type, float64Type, isFloatType, createReadonlyView, propagateReadonlyView, isReadonlyView, isNodeGraphType, createRef, createStruct, stringType, booleanType, charType, voidType, nullType, errorType, createArray, createTuple, isAtomicRef, createSpan, createFunction, createClosureType, closureStorageType, createPrimitive, anonStructName, isNumeric, isIntegerType, getElementType, getProperty, sizeOfType, typeNameOf, isIndexableMapType, unwrapRef, unwrapRefNullUnion, isDiscriminatedUnion, getDiscriminantName, findVariantByStringDiscriminant, findSharedStringDiscriminant, findSharedNumberDiscriminant, findVariantByNumberDiscriminant, findFieldInVariant, findUnionVariant, isAmbiguousVariant, unifyType, hasGenericParams, getMinArity, setMinArity, skipModifier, createPromise, isAwaitable, isAffineAwaitable, awaitedType, asyncBodyType, isResult, getResultOkType, getAttachedOp, instantiateGenericBody, isStringLike, isPrimitiveKind, isStructType, isMaybeType, unwrapMaybeType, typeDisplayName, booleanLiteralValue, peelToStructOrUnion, unknownRefusal, unknownRefusalText, UnknownRefusal, smuggledIntoUnknown, objectConversion, ObjConv, isUnknownType, isUnresolvedType, distinctCallTarget, literalTagDiscriminant, withoutReadonlyView, isViewType, unwrapRefBase, spelled, peelThrough, PEEL_ALL, PEEL_ALIAS, literalBase, getResultErrType, isValuePointee, classParentOf, isNullableShape, isOutParam, distinctBody, genericInstanceMembers, functionSlotOf, holdsInferred, createNumberLiteral, numberLiteralBase, integerLiteralName, fractionLiteralName, widenNumberLiteralType, isIterator, isLockedRef, getIteratorYieldType, getBuiltinKind, withoutNullMember, nullableUnionOf, createUnion, createArc, createTypeRef, createMaybeType, isMaybeWrappable, isPrimitiveUnionMember, createGenericInstance, getReturnType, unwrapVarargs, detectUnionDiscriminant, collectStringDiscriminantValues, unionVariantHasProperty, findVariantByFieldName, duSharedFieldOffsetDiffers, createUnifyBindings, mergeUnifyBindings, UnifyBindings, isNarrowingIntConv, integerRank, createSpawnHandle, createEnumLiteral, isBrandDistinct, isSendableFunction, copyTypeShallow, isLiteralSet, isEnumLiteral, substituteBound, withoutUnowned, classBodyOf, instantiatedUnionBehind } from "./types";
-import { ScopeKind, SymbolFlag, defineSymbol, isCapturableValue, isCapturedAcross, isFrameValue, lookupSymbol, makeSymbol, makeSymbolState, openScope, closeScope, hasOverloads, hasFlag, setFlag, markConsumed, classDeclNodeOf, parentClassSymOf, isVisibleSymbol, Scope, RoutineFlag, routineFlagSet } from "./symbol";
-import { stdSymbol, markUsedIn, CheckerContext, ExportedSymInfo, Severity, addError, addErrorRange, addWarning, findAllExtensionsByName, resolveOperatorCall, resolveUserOperator, ExtensionMethod, isCancelled, filterExtsByReceiverType, findFirstMatchingExt, getExtFnType, stripReceiverParam, sgRecordSym, findExportedSymbol, extractGenericNames, isGenericFn, isEngineCheckMode, macroConverterFor, isGeneratorFlags, routineFlags, routineSuspends, refusesTypeAsValue, extDeclaresReceiver, addFatalError, hasAccessor, dispatchMethodOf } from "./context";
+import { ScopeKind, SymbolFlag, defineSymbol, isCapturableValue, isCapturedAcross, isFrameValue, lookupSymbol, makeSymbol, makeSymbolState, openScope, closeScope, hasOverloads, hasFlag, setFlag, markConsumed, classDeclNodeOf, parentClassSymOf, isVisibleSymbol, scopeHolding, Scope, RoutineFlag, routineFlagSet } from "./symbol";
+import { stdSymbol, markUsedIn, noteDefaultSource, noteDefaultCheckedAtDeclaration, CheckerContext, ExportedSymInfo, Severity, addError, addErrorRange, addWarning, findAllExtensionsByName, resolveOperatorCall, resolveUserOperator, ExtensionMethod, isCancelled, filterExtsByReceiverType, findFirstMatchingExt, getExtFnType, stripReceiverParam, sgRecordSym, findExportedSymbol, extractGenericNames, isGenericFn, isEngineCheckMode, macroConverterFor, isGeneratorFlags, routineFlags, routineSuspends, refusesTypeAsValue, extDeclaresReceiver, addFatalError, hasAccessor, dispatchMethodOf } from "./context";
 import {
 	isAssignable, isReinterpretUnsafe, nonNullMemberOfNullable, needsStdConv, findFirstMismatch,
 	scoreCandidatePriority, scoreCandidateWithSkip, isNoMatch, emptyCandidateScore, cmpCandidates, typeRelation, TypeRelation, arityAdapts,
@@ -4638,7 +4638,7 @@ function writtenAt(typeExpr: Node | null, fallback: SourceLocation): SourceLocat
 	return typeExpr != null && typeExpr.location.line > 0 ? typeExpr.location : fallback;
 }
 
-export function checkAnonymousFunction(ctx: CheckerContext, name: string, params: string[], paramTypes: string[], body: Node, paramLocs: SourceLocation[], returnTypeAnnotation: string, expectedType: Type | null, fnFlags: string, fnNode: Node): Type {
+export function checkAnonymousFunction(ctx: CheckerContext, name: string, params: string[], paramTypes: string[], body: Node, paramLocs: SourceLocation[], returnTypeAnnotation: string, expectedType: Type | null, fnFlags: string, fnNode: Node, defaults: Node[] | null = null): Type {
 	const routine = routineFlagSet(fnFlags);
 	const isAsync = routine.has(RoutineFlag.Async);
 	const isGenerator = routine.has(RoutineFlag.Generator);
@@ -4749,6 +4749,7 @@ export function checkAnonymousFunction(ctx: CheckerContext, name: string, params
 			pType = ctxParamTypes[pi];
 		}
 		paramValueTypes.push(pType);
+		if (defaults != null && pi < defaults.length && defaults[pi] != null) checkAnonymousDefault(ctx, defaults, pi, p, pType);
 		const paramSym = paramSymbol(ctx, body, pi, p, SymbolKind.Parameter, pType);
 		if (paramLocs != null && pi < paramLocs.length && paramLocs[pi] != null) {
 			paramSym.location = paramLocs[pi];
@@ -4900,12 +4901,65 @@ function padLiteralParams(params: string[], paramTypes: string[], node: Node, ex
 	}
 }
 
-// Index where the trailing run of `null` defaults begins (`x?: T` parses to one): the
-// arrow may be called without those arguments, and each is filled with null at the call.
-function firstOfNullDefaultTail(defaults: Node[]): int32 {
-	let first = defaults.length;
-	while (first > 0 && defaults[first - 1] != null && defaults[first - 1].kind == NodeKind.NullLiteral) first -= 1;
+export function checkDefaultInParamScope(ctx: CheckerContext, defaults: Node[], at: int32, paramType: Type): void {
+	const def = defaults[at];
+	if (paramType == null || hasGenericParams(paramType) || ctx.inGenericContext > 0) return;
+	const hoistMark = ctx.pendingHoisted.length;
+	const source = cloneNodeForCheck(def);
+	checkExpr(ctx, def, paramType);
+	const checked = def.nodeType != null ? fitNode(ctx, def, paramType, def.nodeType) : def;
+	noteDefaultSource(checked, source);
+	ctx.pendingHoisted.shrink(hoistMark);
+	noteDefaultCheckedAtDeclaration(def);
+	noteDefaultCheckedAtDeclaration(checked);
+	defaults[at] = checked;
+}
+
+// `x?: T` parses to a null default, so it counts as defaulted here.
+function firstOfDefaultTail(defaults: Node[] | null, count: int32): int32 {
+	if (defaults == null) return count;
+	let first = defaults.length < count ? defaults.length : count;
+	if (first < count) return count;
+	while (first > 0 && defaults[first - 1] != null) first -= 1;
 	return first;
+}
+
+export function carryDefaults(ctx: CheckerContext, fnType: Type, name: string, defaults: Node[] | null): void {
+	if (fnType.kind != TypeKind.Function) return;
+	const optionalFrom = firstOfDefaultTail(defaults, fnType.typeChildren.length);
+	if (optionalFrom >= fnType.typeChildren.length) return;
+	setMinArity(fnType, optionalFrom);
+	const routine = makeSymbol(name, SymbolKind.Function, fnType, false);
+	setFlag(routine, SymbolFlag.Anon);
+	routine.modulePath = ctx.modulePath;
+	routine.defaultParams = backEdges(defaults!);
+	fnType.defaultsFrom = routine;
+}
+
+function checkAnonymousDefault(ctx: CheckerContext, defaults: Node[], at: int32, param: string, paramType: Type): void {
+	if (!isUnresolvedType(paramType)) {
+		checkDefaultInParamScope(ctx, defaults, at, paramType);
+	} else {
+		const hoistMark = ctx.pendingHoisted.length;
+		checkExpr(ctx, defaults[at], null);
+		ctx.pendingHoisted.shrink(hoistMark);
+	}
+	refuseCapturedDefaultRead(ctx, defaults[at], param, ctx.table.current);
+}
+
+// A default is filled at each call in the module scope of the function that declares it, so a
+// default that reads a local of an enclosing function or block would find no such local there.
+function refuseCapturedDefaultRead(ctx: CheckerContext, def: Node, param: string, fnScope: Scope): void {
+	const sym = def.resolvedSym;
+	if (sym != null && def.kind != NodeKind.MemberExpr) {
+		const holder = scopeHolding(ctx.table, sym);
+		if (holder != null && holder != fnScope && holder.scopeKind != ScopeKind.Module && holder.scopeKind != ScopeKind.Global) {
+			const what = def.kind == NodeKind.Identifier ? `'${(def.data as IdentifierData).name}'` : "'this'";
+			addError(ctx, `the default of parameter '${param}' reads ${what}, a local of an enclosing scope: an arrow or function expression fills its defaults at each call, where that local is not in scope; pass it as an argument, or declare it at module level`, def.location.line, def.location.column);
+			return;
+		}
+	}
+	forEachChild(def, (child: Node): void => { refuseCapturedDefaultRead(ctx, child, param, fnScope); });
 }
 
 function checkArrowExpr(ctx: CheckerContext, node: Node, expectedType: Type | null): Type {
@@ -4913,9 +4967,8 @@ function checkArrowExpr(ctx: CheckerContext, node: Node, expectedType: Type | nu
 	resolveTypeExpr(node.typeExpr, ctx);
 	resolveTypeExprs(node.typeExprs, ctx);
 	padLiteralParams(d.arrowParams, d.arrowParamTypes, node, expectedType);
-	const fnType = checkAnonymousFunction(ctx, "<arrow>", d.arrowParams, d.arrowParamTypes, d.arrowBody, node.paramLocations!, d.arrowReturnType, expectedType, d.arrowFlags, node);
-	const optionalFrom = firstOfNullDefaultTail(d.arrowDefaults);
-	if (optionalFrom < d.arrowDefaults.length) setMinArity(fnType, optionalFrom);
+	const fnType = checkAnonymousFunction(ctx, "<arrow>", d.arrowParams, d.arrowParamTypes, d.arrowBody, node.paramLocations!, d.arrowReturnType, expectedType, d.arrowFlags, node, d.arrowDefaults);
+	carryDefaults(ctx, fnType, "<arrow>", d.arrowDefaults);
 	// The implicit return of an expression body is a fit position like any
 	// ReturnStmt (checkReturnStmt:1229) — reseat the body through fitNode so
 	// no coercion (Maybe wrap, closure wrap) is forgotten.
@@ -4933,7 +4986,9 @@ function checkFuncExpr(ctx: CheckerContext, node: Node, expectedType: Type | nul
 	resolveTypeExpr(node.typeExpr, ctx);
 	resolveTypeExprs(node.typeExprs, ctx);
 	padLiteralParams(d.funcExprParams, d.funcExprParamTypes, node, expectedType);
-	return checkAnonymousFunction(ctx, "(anon)", d.funcExprParams, d.funcExprParamTypes, d.funcExprBody, node.paramLocations!, d.funcExprReturnType, expectedType, d.funcExprFlags, node);
+	const fnType = checkAnonymousFunction(ctx, "(anon)", d.funcExprParams, d.funcExprParamTypes, d.funcExprBody, node.paramLocations!, d.funcExprReturnType, expectedType, d.funcExprFlags, node, d.funcExprDefaults);
+	carryDefaults(ctx, fnType, "(anon)", d.funcExprDefaults);
+	return fnType;
 }
 
 // ===== @emit Backtick Interpolation (reference emit processing parity) =====

@@ -148,6 +148,9 @@ export enum AttachedOp {
 //                    getAttachedOp in src/checker/types.ms.
 //   sym            — back-pointer to the declaring Symbol (Class/Interface/Enum decls).
 //   typeInst       — a union built as a generic instance's body: that instance, which names it.
+//   defaultsFrom   — Function: the routine whose parameter defaults a call through this type
+//                    fills (its defaultParams, read in its modulePath); null when none. Like
+//                    minArity it is not part of the type's identity.
 export class Type {
 	kind: TypeKind;
 	typeName: string;
@@ -167,6 +170,7 @@ export class Type {
 	ownedType: Unowned<Type> | null;
 	plainType: Unowned<Type> | null;
 	optionalFields: string[] | null; // Struct: the fields written `name?`, own and inherited
+	defaultsFrom: Unowned<Symbol> | null;
 }
 
 // ===== Symbol Kind =====

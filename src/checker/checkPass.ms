@@ -9,7 +9,7 @@ import { linkFlags, linkObjects } from "../utils/linkState";
 import { errorType, stringType, booleanType, inferredType, noneType, isUnresolvedType, charType, createReadonlyView, propagateReadonlyView, isReadonlyView, float64Type, voidType, nullType, createFunction, createClosureType, closureStorageType, withoutUnowned, withoutOwned, createPromise, typeDisplayName, isAwaitable, isAffineAwaitable, awaitedType, asyncBodyType, isIterator, getIteratorYieldType, isResult, detectUnionDiscriminant, collectStringDiscriminantValues, destrPositionalElemType, destrNamedFieldType, destrRestElemType, destrObjectRestType, destrDefaultedType, PEEL_MAX_DEPTH, isMaybeType, peelToStructOrUnion, hasGenericParams, createArray, substituteParams, unwrapRef, numberType, findViewType, viewShown, ownedAlternativeOf, getProperty, declGenericParams, duVariantMark, duVariantsFrom, peelTransparentInstance, withoutReadonlyView, symGenericParams, classParentOf, classDeclaredParentOf, isOutParam, typedArrayElement, createSpan, isPlainDataType } from "./types";
 import { AffineTracker, saveConsumeState, restoreConsumeState, collectNewConsumes, mergeConsumeBranches, isConsumedName, removeConsumedName, symbolConsumeKey, leaveConsumeScope, markConsumedName, isMovedKey, MOVED_PREFIX } from "./spawnAffinity";
 import { Scope, ScopeKind, SymbolTable, classDeclNodeOf, defineSymbol, lookupSymbol, lookupLocal, isFrameValue, makeSymbol, openScope, closeScope, addSymbolToScope, setFlag, hasFlag, markConsumed, SymbolFlag, globalScope, moduleScopeSymbols, RoutineFlag, routineFlagSet, NamedSymbol, parentClassSymOf } from "./symbol";
-import { findAllExtensionsByName, getExtFnType, getExtTypeName, isStaticExtensionFlag, markUsedIn, CheckerContext, CheckerError, startDispatchCapture, endDispatchCapture, isExportedBy, isPreludeExport, CancelCtx, addRuntimeConverter, JsImportEntry, createContext, createContextWithCache, createModuleContextWithCache, addError, addFatalError, addWarning, addWarningRange, addHintRange, hasErrors, errorCount, createExtensionRegistry, registerExtension, createExtMethod, reexportExt, ExtensionMethod, ExportRegistry, ExportedSymInfo, registerModuleExports, findModuleExports, buildExportInfo, collectExports, isCancelled, stopForInput, isGenericFn, sgRecordSym, isEngineCheckMode, dispatchOverriddenEntry, dispatchDeclaredEntry, DispMethodEntry, isLifecycleHookName, ACTOR_HOOK_NAMES, getExtReceiverType, stampOwner, nextDisamb, noteDefaultCheckedAtDeclaration, stdSymbol, createExportRegistry, createLayeredExtensionRegistry, exportedExtensionLayer, extensionsOf, ExtensionRegistry, filterExtsByReceiverType, hasAccessor, extDeclaresReceiver, noteDefaultSource } from "./context";
+import { findAllExtensionsByName, getExtFnType, getExtTypeName, isStaticExtensionFlag, markUsedIn, CheckerContext, CheckerError, startDispatchCapture, endDispatchCapture, isExportedBy, isPreludeExport, CancelCtx, addRuntimeConverter, JsImportEntry, createContext, createContextWithCache, createModuleContextWithCache, addError, addFatalError, addWarning, addWarningRange, addHintRange, hasErrors, errorCount, createExtensionRegistry, registerExtension, createExtMethod, reexportExt, ExtensionMethod, ExportRegistry, ExportedSymInfo, registerModuleExports, findModuleExports, buildExportInfo, collectExports, isCancelled, stopForInput, isGenericFn, sgRecordSym, isEngineCheckMode, dispatchOverriddenEntry, dispatchDeclaredEntry, DispMethodEntry, isLifecycleHookName, ACTOR_HOOK_NAMES, getExtReceiverType, stampOwner, nextDisamb, stdSymbol, createExportRegistry, createLayeredExtensionRegistry, exportedExtensionLayer, extensionsOf, ExtensionRegistry, filterExtsByReceiverType, hasAccessor, extDeclaresReceiver } from "./context";
 import { collectFunction, collectClass, collectActor, collectInterface, collectStruct, collectEnumDecl, collectTypeAlias, collectExtern, collectMacro, collectExport, collectDecorated, collectVariable, mintClass, fillClass, mintActor, fillActor, collectTopLevel, collectTopLevelStmt, isComptimeNodeAliasDecl, defineOrError, declSymbol, registerConverter, getDeclName, classMemberDecl, declOfStatement } from "./collectPass";
 import { IdentCache, createIdentCache, getIdentId } from "./idents";
 import { Module, ModuleGraph, createModuleGraph, createModule } from "../module/graph";
@@ -42,7 +42,7 @@ import { listMovePaths } from "./movePathsList";
 import { checkActorHookEffects, runDeferredEffectChecks } from "./effects";
 import { checkPointerEscapes } from "./pointerAddress";
 import { splitCcFlags, quoteCcArg } from "../utils/commandLine";
-import { REST_NOT_LAST, checkExpr, checkComptimeStmt, refuseFallingOffEnd, refuseBareAsyncReturn, formatTypeBrief, awaitReturnedPromise, refuseGeneratorReturnValue, checkBareReturn, giveBareReturnsNull, refuseReturnedPromise, readIsDeferred, usedBeforeDeclaration, enterOwnInitializer, exitOwnInitializer, jsxComponentSym, returnsFromAsyncBody, jsxTagPath } from "./checkExprPass";
+import { REST_NOT_LAST, checkExpr, checkDefaultInParamScope, carryDefaults, checkComptimeStmt, refuseFallingOffEnd, refuseBareAsyncReturn, formatTypeBrief, awaitReturnedPromise, refuseGeneratorReturnValue, checkBareReturn, giveBareReturnsNull, refuseReturnedPromise, readIsDeferred, usedBeforeDeclaration, enterOwnInitializer, exitOwnInitializer, jsxComponentSym, returnsFromAsyncBody, jsxTagPath } from "./checkExprPass";
 import { engineNodeVirtualKeyType, resolveBorrow, checkEnumExhaustiveness, checkDuplicatePatterns, engineIsCompileErrorSentinel, engineReturnMarshalsToNode, estimateExprEndCol, foldComptimeNodeAliasArgs, macroDepthExceeded, resolveCalleeIdent, rewriteCallAsMacroInvocation, stampCallSite, spliceEndsInValue, unwrapSpliceManyAtExpr, hoistedPrefixSyms, bindRefsTo, coversEveryLiteral, mustCoverEveryValue, reportUncoveredMatch, checkPropagatedErrorAgainst, invokedMacroSym, isDirectiveInvocation, macroDeclOf, markNamesUsed, adoptExpansionResult, foldUserOperatorConstant, typeTraitOf, takeDefaultArgTemps, refusesTypeArm, refuseUnwrittenOut, awaitReturnedThenable, raisedOperand, carriesLength, checkOverloadSets } from "./callResolve";
 import { cloneNodeForCheck } from "../monomorphize/clone";
 import { gensymSplicePrefix, rewindTemplateGensym, beginGensymUnit, templateGensymMark } from "./template";
@@ -191,12 +191,6 @@ function detectSequentialAwaitSpawn(ctx: CheckerContext, node: Node): void {
 // capture detection/lifting reuse the FunctionExpr path (decl-before-use).
 function rewriteNestedFunctionDecl(ctx: CheckerContext, node: Node): void {
 	const d = node.data as FunctionDeclData;
-	for (const def of d.fnDefaults) {
-		if (def != null) {
-			addError(ctx, "nested function '" + d.fnName + "' cannot have default parameters — use an arrow or hoist to module level", d.nameLocation.line, d.nameLocation.column);
-			break;
-		}
-	}
 	const fnExpr = createNodeAt(NodeKind.FunctionExpr, { funcExprParams: d.params, funcExprParamTypes: d.fnParamTypes, funcExprBody: d.fnBody, funcExprFlags: d.fnFlags, funcExprReturnType: d.fnReturnType, funcExprDefaults: d.fnDefaults }, node.location);
 	// Synthesize the fn-type annotation so checkVariableDecl's self-ref
 	// pre-registration fires (it requires a declared type) — recursion parity.
@@ -731,16 +725,19 @@ function signatureTypeOf(fn: Node, ctx: CheckerContext): Type | null {
 	let paramNames: string[] = [];
 	let paramTypeStrs: string[] = [];
 	let returnTypeStr = "";
+	let defaults: Node[] = [];
 	if (fn.kind == NodeKind.ArrowFunction) {
 		const ad = fn.data as ArrowFunctionData;
 		paramNames = ad.arrowParams;
 		paramTypeStrs = ad.arrowParamTypes;
 		returnTypeStr = ad.arrowReturnType;
+		defaults = ad.arrowDefaults;
 	} else {
 		const fd = fn.data as FunctionExprData;
 		paramNames = fd.funcExprParams;
 		paramTypeStrs = fd.funcExprParamTypes;
 		returnTypeStr = fd.funcExprReturnType;
+		defaults = fd.funcExprDefaults;
 	}
 	if (returnTypeStr == "") return null;
 	if (paramTypeStrs.length != paramNames.length) return null;
@@ -755,6 +752,7 @@ function signatureTypeOf(fn: Node, ctx: CheckerContext): Type | null {
 	const predicate = predicateReturnOf(returnTypeStr, ctx, 0, 0, fn.typeExpr);
 	const closure = createClosureType(paramTypes, paramNames, predicate != null ? predicate.returnType : annotatedType(returnTypeStr, fn.typeExpr, ctx, 0, 0));
 	if (predicate != null) closure.typeExtra = predicate.sentinel;
+	carryDefaults(ctx, closure, fn.kind == NodeKind.ArrowFunction ? "<arrow>" : "(anon)", defaults);
 	return closure;
 }
 
@@ -3312,20 +3310,6 @@ function checkMatchStmt(ctx: CheckerContext, node: Node): void {
 // checking. Enabled via -t (setGraphCheckTiming → setSlowTrace).
 let _slowTrace: boolean = false;
 export function setSlowTrace(on: boolean): void { _slowTrace = on; }
-
-function checkDefaultInParamScope(ctx: CheckerContext, defaults: Node[], at: int32, paramType: Type): void {
-	const def = defaults[at];
-	if (paramType == null || hasGenericParams(paramType) || ctx.inGenericContext > 0) return;
-	const hoistMark = ctx.pendingHoisted.length;
-	const source = cloneNodeForCheck(def);
-	checkExpr(ctx, def, paramType);
-	const checked = def.nodeType != null ? fitNode(ctx, def, paramType, def.nodeType) : def;
-	noteDefaultSource(checked, source);
-	ctx.pendingHoisted.shrink(hoistMark);
-	noteDefaultCheckedAtDeclaration(def);
-	noteDefaultCheckedAtDeclaration(checked);
-	defaults[at] = checked;
-}
 
 export function checkFunctionBody(ctx: CheckerContext, sym: Symbol, params: string[], body: Node, paramLocs: SourceLocation[] | null, defaults: Node[] | null = null): Symbol[] {
 	const paramSyms: Symbol[] = [];

@@ -1362,13 +1362,21 @@ function arityAdapterConv(ctx: CheckerContext | null, expr: Node, formal: Type, 
 		params.push(sym);
 		if (i < sourceCount || takesRest) args.push(boundParamRead(sym, expr.location));
 	}
+	const byDeclaration = expr.resolvedSym != null && expr.resolvedSym.symbolKind == SymbolKind.Function;
+	const leftOut = byDeclaration ? [] as string[] : defaultedParamsLeftOut(exprType, slotParams.length, sourceCount);
 	const call = createNodeAt(NodeKind.CallExpr, { callee: cloneNodeKeepSem(expr), arguments: args } as NodeData, expr.location);
+	const mark = ctx.errors.length;
 	callCheckExpr(ctx, call, null);
 	(call.data as CallExprData).callee = expr;
 	const filled = (call.data as CallExprData).arguments.length;
-	if (filled < sourceCount) {
+	if (leftOut.length > 0) {
+		ctx.errors.shrink(mark);
+		addError(ctx, "this function value fills a slot of " + String(slotParams.length) + " parameter(s) and leaves out " + leftOut.join(", ")
+			+ (leftOut.length > 1 ? ", which have defaults" : ", which has a default") + ": a function value's default is not filled through a slot with fewer parameters; " + wrapAdvice(expr, exprType, slotParams.length), expr.location.line, expr.location.column);
+	} else if (filled < sourceCount) {
+		ctx.errors.shrink(mark);
 		addError(ctx, "parameter '" + runtimeParamName(exprType, filled) + "' of this function value has no value in a slot of " + String(slotParams.length)
-			+ " parameter(s): a default does not travel with a function value, so only an optional parameter can be left out", expr.location.line, expr.location.column);
+			+ " parameter(s): a default does not travel with this function value, so only an optional parameter can be left out", expr.location.line, expr.location.column);
 	}
 	const conv = hiddenFnConv(call, formal);
 	conv.paramSyms = params;
@@ -1381,6 +1389,28 @@ export function adaptedValueOf(n: Node): Node | null {
 	if (n.kind != NodeKind.HiddenStdConv || n.paramSyms == null) return null;
 	const inner = (n.data as HiddenStdConvData).convExpr;
 	return inner != null && inner.kind == NodeKind.CallExpr ? (inner.data as CallExprData).callee : null;
+}
+
+// A value's defaulted parameters a shorter slot leaves out, quoted: the adapter refuses them (NIM-REF CK-38).
+function defaultedParamsLeftOut(source: Type, from: int32, to: int32): string[] {
+	const names: string[] = [];
+	const routine = source.defaultsFrom;
+	if (routine == null) return names;
+	const defaults = routine.defaultParams;
+	for (let i = from; i < to && i < defaults.length; i += 1) {
+		const def = defaults[i];
+		if (def != null && def.kind != NodeKind.NullLiteral) names.push("'" + runtimeParamName(source, i) + "'");
+	}
+	return names;
+}
+
+function wrapAdvice(expr: Node, source: Type, count: int32): string {
+	if (expr.kind != NodeKind.Identifier) return "pass a function of the slot's parameters that calls it";
+	const params: string[] = [];
+	for (let i = 0; i < count; i += 1) params.push(runtimeParamName(source, i));
+	const list = params.join(", ");
+	const name = (expr.data as IdentifierData).name;
+	return `write '(${list}) => ${name}(${list})' so the call fills it`;
 }
 
 function runtimeParamName(fn: Type, index: int32): string {

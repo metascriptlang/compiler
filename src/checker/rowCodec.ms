@@ -903,6 +903,7 @@ export const TYPE_FIELD_ROLES: { [K in keyof Type]-?: FieldRole } = {
 	ownedType: encoded("T ownedType"),
 	plainType: encoded("T plainType"),
 	optionalFields: encoded("T optionalFieldsCsv"),
+	defaultsFrom: encoded("T defaultsFromIdx"),
 };
 
 export const NODE_FIELD_ROLES: { [K in keyof Node]-?: FieldRole } = {
@@ -929,7 +930,7 @@ export const NODE_FIELD_ROLES: { [K in keyof Node]-?: FieldRole } = {
 //
 // Line format (tab-separated; \1.. prefixes keep the reader dumb):
 //   T idx kind flags value callConv typeName typeNamesCsv childrenCsv ret extra symIdx optionalFieldsCsv
-//     opsCsv readonlyView mutableView typeInst typeParamDefault ownedType plainType wellKnown
+//     opsCsv readonlyView mutableView typeInst typeParamDefault ownedType plainType wellKnown defaultsFromIdx
 //   N idx kind flags l c el ec typeIdx symIdx typeExprIdx typeExprsCsv paramLocsCsv typeArg variantSlot paramSymsCsv baseExprsCsv genericDefaultsCsv typeAstIdx <payload...>
 //   S idx kind state flags overloadIdx mutatedParams sunkParams duVariantSlot
 //     locLine locCol locEndLine locEndCol inScope
@@ -1300,6 +1301,7 @@ export function closeOver(this w: RowWriter): void {
 		w.enqType(t.ownedType);
 		w.enqType(t.plainType);
 		w.enqSym(t.sym, false);
+		w.enqSym(t.defaultsFrom, false);
 		for (const op of t.attachedOps) w.enqSym(op, false);
 	}
 	if (w.ownPath != "") w.namedLast();
@@ -1338,7 +1340,7 @@ export function emitObjectRows(this w: RowWriter, lines: string[]): void {
 		if (nullList != "") throw nullListError(`type ${i} (${t.typeName})`, nullList);
 		const ops: int32[] = [];
 		for (const o of t.attachedOps) ops.push(w.idxSym(o));
-		lines.push(`T\t${i}\t${t.kind as int32}\t${t.typeFlags as uint32}\t${t.typeValue}\t${t.callConv as int32}\t${escapeP(t.typeName)}\t${strListText(t.typeNames)}\t${w.typeIdxs(t.typeChildren)}\t${w.idxType(t.typeReturn)}\t${w.idxType(t.typeExtra)}\t${w.idxSym(t.sym)}\t${strListText(t.optionalFields)}\t${intListText(ops)}\t${w.idxType(t.readonlyView)}\t${w.idxType(t.mutableView)}\t${w.idxType(t.typeInst)}\t${w.idxType(t.typeParamDefault)}\t${w.idxType(t.ownedType)}\t${w.idxType(t.plainType)}\t${wellKnownIndex(wellKnown, t)}`);
+		lines.push(`T\t${i}\t${t.kind as int32}\t${t.typeFlags as uint32}\t${t.typeValue}\t${t.callConv as int32}\t${escapeP(t.typeName)}\t${strListText(t.typeNames)}\t${w.typeIdxs(t.typeChildren)}\t${w.idxType(t.typeReturn)}\t${w.idxType(t.typeExtra)}\t${w.idxSym(t.sym)}\t${strListText(t.optionalFields)}\t${intListText(ops)}\t${w.idxType(t.readonlyView)}\t${w.idxType(t.mutableView)}\t${w.idxType(t.typeInst)}\t${w.idxType(t.typeParamDefault)}\t${w.idxType(t.ownedType)}\t${w.idxType(t.plainType)}\t${wellKnownIndex(wellKnown, t)}\t${w.idxSym(t.defaultsFrom)}`);
 	}
 
 	_wnodeIdx = w.nodeIdx;
@@ -1415,6 +1417,7 @@ export class RowReader {
 	typeDefaultIdx: int32[] = [];
 	typeOwnedIdx: int32[] = [];
 	typePlainIdx: int32[] = [];
+	typeDefaultsFromIdx: int32[] = [];
 	typeWellKnown: int32[] = [];
 	wellKnown: Type[] = wellKnownTypes();
 	symTypeIdx: int32[] = [];
@@ -1497,6 +1500,7 @@ export function readObjectRow(this a: RowReader, tag: int32, rd: PackReader): bo
 		a.typeOwnedIdx.push(rd.dec());
 		a.typePlainIdx.push(rd.dec());
 		const wk = rd.dec();
+		a.typeDefaultsFromIdx.push(rd.dec());
 		a.typeWellKnown.push(wk);
 		if (wk == -1) a.types.push(t);
 		else if (wk >= 0 && wk < a.wellKnown.length && a.wellKnown[wk].kind == t.kind) a.types.push(a.wellKnown[wk]);
@@ -1633,9 +1637,10 @@ export function linkTypesAndSymbols(this a: RowReader): boolean {
 		t.mutableView = a.typeMutableIdx[i] >= 0 && a.typeMutableIdx[i] < types.length ? types[a.typeMutableIdx[i]] : null;
 		t.typeParamDefault = a.typeDefaultIdx[i] >= 0 && a.typeDefaultIdx[i] < types.length ? types[a.typeDefaultIdx[i]] : null;
 		t.typeInst = a.typeInstIdx[i] >= 0 && a.typeInstIdx[i] < types.length ? types[a.typeInstIdx[i]] : null;
-		if (badRef(a.typeOwnedIdx[i], types.length) || badRef(a.typePlainIdx[i], types.length)) return false;
+		if (badRef(a.typeOwnedIdx[i], types.length) || badRef(a.typePlainIdx[i], types.length) || badRef(a.typeDefaultsFromIdx[i], syms.length)) return false;
 		t.ownedType = a.typeOwnedIdx[i] >= 0 ? types[a.typeOwnedIdx[i]] : null;
 		t.plainType = a.typePlainIdx[i] >= 0 ? types[a.typePlainIdx[i]] : null;
+		t.defaultsFrom = a.typeDefaultsFromIdx[i] >= 0 ? syms[a.typeDefaultsFromIdx[i]] : null;
 		if (a.lowered) while (t.attachedOps.length > 0) t.attachedOps.pop();
 		for (const k of a.typeOpsIdx[i]) t.attachedOps.push(k >= 0 ? syms[k] : null);
 	}
