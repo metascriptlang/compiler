@@ -2,6 +2,7 @@ import { join, exists, isDir, isFile, readDir, ensureDir, symlink } from "std/fs
 import { IoError } from "std/io/errors";
 import { readUtf8File } from "./textFile";
 import { WindowsTarget, windowsClangTriple } from "./windowsConfig";
+import { ATOMIC_BUILTINS } from "./targetRuntime";
 
 export const BUILTINS_DISABLED = [
 	"SANITIZERS", "CRT", "LIBFUZZER", "PROFILE", "MEMPROF", "XRAY", "ORC",
@@ -81,8 +82,10 @@ export function builtinsCmakeArguments(
 	target: WindowsTarget, source: string, stage: string, config: string,
 	build: string, ninja: string, prefixMaps: string[],
 ): string[] {
-	return compilerRtCmakeArguments(target, source, stage, config, build, ninja, prefixMaps,
-		BUILTINS_DISABLED);
+	return [
+		...compilerRtCmakeArguments(target, source, stage, config, build, ninja, prefixMaps, BUILTINS_DISABLED),
+		ATOMIC_BUILTINS,
+	];
 }
 
 export function sanitizerCmakeArguments(

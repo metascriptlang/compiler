@@ -68,6 +68,7 @@ function main(): void {
 		"--config=/stage/runtime/windows/x.cfg -g0 -ffile-prefix-map=/s=/llvm-project"),
 		"compiler-rt uses the shipped config without debug info");
 	check(args.indexOf("-DCOMPILER_RT_BUILD_SANITIZERS=OFF") >= 0, "sanitizers are not built");
+	check(args.includes("-DCOMPILER_RT_EXCLUDE_ATOMIC_BUILTIN=OFF"), "compiler-rt carries the __atomic_* calls");
 	check(args.indexOf("-DCOMPILER_RT_BUILD_BUILTINS=OFF") < 0, "builtins are built");
 	check(args.indexOf("-DCMAKE_C_COMPILER=/stage/bin/clang") >= 0, "the stage's clang compiles");
 	const sanitizer = sanitizerCmakeArguments(WindowsTarget.X64, "/s", "/stage", "/stage/runtime/windows/x.cfg",

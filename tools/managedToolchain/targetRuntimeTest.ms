@@ -5,7 +5,8 @@ import {
 	TargetRuntimeRequest, compilerFlags, darwinBuiltinsCommand, darwinBuiltinsPath,
 	darwinCxxCommand, darwinUbsanMinimalCommand, darwinUbsanMinimalPath, hostNeutral,
 	installKernelHeaders, muslConfigureCommand, muslCxxCommand, prepareTargetRuntime, removeKernelHeaders,
-	shellWord, targetConfigs, targetRecipe, wasmBuiltinsCommand, wasiLibcCommand,
+	shellWord, targetConfigs, targetRecipe, wasmBuiltinsCommand, wasiLibcCommand, ATOMIC_BUILTINS,
+	linuxBuiltinsCommand, glibcBuiltinsCommand,
 } from "./targetRuntime";
 import { DARWIN_SLICES, declaresSdkVersion, universalArchive } from "./darwinRuntime";
 import { EngineCommand, LLVM_PROJECT } from "./sourceEngine";
@@ -35,10 +36,11 @@ function recipeCases(): void {
 	const bareConfigs = targetConfigs(bare.value, "23");
 	expect(bareConfigs.length == 1 &&
 		bareConfigs[0].path == "runtime/wasm32-bare.cfg" &&
-		bareConfigs[0].text == "-target wasm32-unknown-unknown\n" +
+		bareConfigs[0].text == "-target wasm32-unknown-unknown\n-mcpu=lime1\n" +
+			"-Xlinker -z\n-Xlinker stack-size=1048576\n" +
 			"$-Xlinker $<CFGDIR>/../lib/clang/23/lib/" +
 			"wasm32-unknown-unknown/libclang_rt.builtins.a\n",
-		"bare Wasm config gives only the matching builtins to the linker");
+		"bare Wasm config asks zig's freestanding 1 MiB stack and gives only the matching builtins to the linker");
 	const bareBuiltins = wasmBuiltinsCommand(
 		"cmake", "ninja", "/e", "/w/src/llvm", "/w", bare.value, "",
 	);
@@ -46,7 +48,8 @@ function recipeCases(): void {
 		bareBuiltins.args.includes("-DCMAKE_SYSTEM_NAME=Generic") &&
 		bareBuiltins.args.includes("-DLLVM_ENABLE_RUNTIMES=compiler-rt") &&
 		bareBuiltins.args.includes("-DCMAKE_C_COMPILER_TARGET=wasm32-unknown-unknown") &&
-		!bareBuiltins.args.some((arg: string): boolean => arg.startsWith("-DCMAKE_SYSROOT=")),
+		!bareBuiltins.args.some((arg: string): boolean => arg.startsWith("-DCMAKE_SYSROOT=")) &&
+		bareBuiltins.args.includes("-DCOMPILER_RT_EXCLUDE_ATOMIC_BUILTIN=OFF"),
 		"bare compiler-rt builds for unknown OS without a sysroot");
 	const wasi = targetRecipe("wasm32-wasi");
 	if (!wasi.ok) { throw new Error(wasi.error); }
@@ -56,8 +59,9 @@ function recipeCases(): void {
 		"the wasi recipe keeps msc's config name and clang's directory names");
 	const wasiConfigs = targetConfigs(wasi.value, "23");
 	expect(wasiConfigs.length == 1 && wasiConfigs[0].path == "runtime/wasm32-wasi.cfg" &&
-		wasiConfigs[0].text == "-target wasm32-wasip1\n--sysroot=<CFGDIR>/wasm32-wasip1\n",
-		"the config names the target and a sysroot beside itself");
+		wasiConfigs[0].text == "-target wasm32-wasip1\n--sysroot=<CFGDIR>/wasm32-wasip1\n-mcpu=lime1\n" +
+			"-Xlinker -z\n-Xlinker stack-size=16777216\n",
+		"the config names the target, a sysroot beside itself and zig's 16 MiB stack");
 	expectRefusal(targetRecipe("riscv64-linux-musl"), "the built targets are", "a target without a recipe");
 	const musl = targetRecipe("aarch64-linux-musl");
 	if (!musl.ok) { throw new Error(musl.error); }
@@ -66,9 +70,10 @@ function recipeCases(): void {
 		configs[0].text == "-target aarch64-unknown-linux-musl\n--sysroot=<CFGDIR>/aarch64-linux-musl\n" +
 		"--rtlib=compiler-rt\n--ld-path=<CFGDIR>/../bin/ld.lld\n" +
 		"-idirafter <CFGDIR>/include/libc/aarch64-linux-any\n-idirafter <CFGDIR>/include/libc/any-linux-any\n" +
-		"-static\n" &&
+		"-Xlinker -z\n-Xlinker now\n-static\n-fno-PIE\n-Xlinker -z\n-Xlinker stack-size=16777216\n" &&
 		configs[1].path == "runtime/aarch64-linux-musl.so.cfg" && configs[1].text.endsWith("-shared\n") &&
-		!configs[1].text.contains("-static") &&
+		!configs[1].text.contains("-static") && !configs[1].text.contains("stack-size") &&
+		!configs[1].text.contains("-fno-PIE") && configs[1].text.contains("-Xlinker now\n") &&
 		configs[2].path == "runtime/aarch64-linux-musl.cxx.cfg" &&
 		configs[3].path == "runtime/aarch64-linux-musl.so.cxx.cfg" &&
 		configs[2].text == "-nostdinc++\n" +
@@ -101,6 +106,12 @@ function recipeCases(): void {
 		builtins.args.includes("-DCOMPILER_RT_BUILD_SANITIZERS=OFF") &&
 		builtins.args.includes("-DCMAKE_INSTALL_PREFIX=/w/builtins-install"),
 		"the builtins are a bare-metal compiler-rt for the target, installed in the work directory");
+	const glibc = targetRecipe("x86_64-linux-gnu.2.31");
+	if (!glibc.ok) { throw new Error(glibc.error); }
+	expect(builtins.args.includes(ATOMIC_BUILTINS) &&
+		linuxBuiltinsCommand("cmake", "ninja", "/e", "/w/src/llvm", "/w", musl.value, "/o").args.includes(ATOMIC_BUILTINS) &&
+		glibcBuiltinsCommand("cmake", "ninja", "/e", "/w/src/llvm", "/w", glibc.value, "").args.includes(ATOMIC_BUILTINS),
+		"compiler-rt carries the __atomic_* calls on wasi, musl and glibc");
 	const libc = wasiLibcCommand("cmake", "ninja", "/e", "/w/src/wasi-libc", "/w", wasi.value,
 		"/o/runtime/wasm32-wasip1", "/w/b/libclang_rt.builtins.a");
 	expect(libc.args.includes("-DTARGET_TRIPLE=wasm32-wasip1") &&

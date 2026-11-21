@@ -230,6 +230,19 @@ export function darwinUbsanMinimalPath(major: string): string {
 	return `lib/clang/${major}/lib/darwin/${DARWIN_UBSAN_MINIMAL_NAME}`;
 }
 
+// The stack an executable asks its loader for: musl sizes every thread it starts from it, and a wasm program
+// has no other stack. zig asks 16 MiB, and 1 MiB for a freestanding wasm module.
+const PROGRAM_STACK = 16777216;
+// Every relocation resolved at load, so RELRO covers the GOT, as zig links every ELF image.
+const BIND_NOW = "-Xlinker -z\n-Xlinker now\n";
+// zig's wasm baseline: the features every current engine runs, without reference types.
+const WASM_CPU = "-mcpu=lime1\n";
+const FREESTANDING_STACK = 1048576;
+
+function stackSize(bytes: int32): string {
+	return `-Xlinker -z\n-Xlinker stack-size=${bytes}\n`;
+}
+
 export function targetConfigs(recipe: TargetRecipe, major: string): TargetConfig[] {
 	if (recipe.family == RuntimeFamily.Darwin) {
 		const configs: TargetConfig[] = [];
@@ -246,7 +259,7 @@ export function targetConfigs(recipe: TargetRecipe, major: string): TargetConfig
 	if (recipe.libc == null) {
 		return [{
 			path: recipe.config,
-			text: `-target ${recipe.clangTarget}\n` +
+			text: `-target ${recipe.clangTarget}\n${WASM_CPU}` + stackSize(FREESTANDING_STACK) +
 				`$-Xlinker $<CFGDIR>/../${wasmBuiltinsPath(recipe, major)}\n`,
 		}];
 	}
@@ -264,15 +277,15 @@ export function targetConfigs(recipe: TargetRecipe, major: string): TargetConfig
 	}
 	const directory = recipe.sysroot.slice(dirname(recipe.config).length + 1);
 	const base = "-target " + recipe.clangTarget + "\n--sysroot=<CFGDIR>/" + directory + "\n";
-	if (recipe.kernel == null) { return [{ path: recipe.config, text: base }]; }
+	if (recipe.kernel == null) { return [{ path: recipe.config, text: base + WASM_CPU + stackSize(PROGRAM_STACK) }]; }
 	const stem = recipe.config.slice(0, recipe.config.length - 4);
 	const kernelHeaders = "-idirafter <CFGDIR>/include/libc/" + kernelHeaderArch(recipe.arch).directory +
 		"\n-idirafter <CFGDIR>/include/libc/" + KERNEL_SHARED_HEADERS + "\n";
-	const linux = base + "--rtlib=compiler-rt\n--ld-path=<CFGDIR>/../bin/ld.lld\n" + kernelHeaders;
+	const linux = base + "--rtlib=compiler-rt\n--ld-path=<CFGDIR>/../bin/ld.lld\n" + kernelHeaders + BIND_NOW;
 	const cxx = "-nostdinc++\n-isystem <CFGDIR>/" + directory + "/usr/include/" + recipe.runtimeTriple +
 		"/c++/v1\n-isystem <CFGDIR>/include/c++/v1\n-stdlib=libc++\n--unwindlib=libunwind\n";
 	return [
-		{ path: recipe.config, text: linux + "-static\n" },
+		{ path: recipe.config, text: linux + "-static\n-fno-PIE\n" + stackSize(PROGRAM_STACK) },
 		{ path: stem + ".so.cfg", text: linux + "-shared\n" },
 		{ path: stem + ".cxx.cfg", text: cxx },
 		{ path: stem + ".so.cxx.cfg", text: cxx },
@@ -304,6 +317,17 @@ const WASI_SYSTEM: string[] = [
 	"-DCMAKE_SYSTEM_NAME=WASI", "-DCMAKE_SYSTEM_VERSION=1", "-DCMAKE_SYSTEM_PROCESSOR=wasm32",
 	"-DCMAKE_C_LINKER_DEPFILE_SUPPORTED=OFF", "-DCMAKE_CXX_LINKER_DEPFILE_SUPPORTED=OFF",
 ];
+
+// compiler-rt leaves out the __atomic_* calls clang emits for an atomic wider than the CPU's; zig's compiler-rt
+// carries them on every target, so ours does too.
+export const ATOMIC_BUILTINS = "-DCOMPILER_RT_EXCLUDE_ATOMIC_BUILTIN=OFF";
+
+// A static C++ runtime keeps its symbols out of the dynamic symbol table, so a shared library linked with it exports
+// only its own API, as under zig, whose libc++, libc++abi and libunwind are built with hidden visibility.
+export const HERMETIC_CXX: string[] = [
+	"-DLIBCXX_HERMETIC_STATIC_LIBRARY=ON", "-DLIBCXXABI_HERMETIC_STATIC_LIBRARY=ON",
+];
+export const HIDDEN_UNWINDER = "-DLIBUNWIND_HIDE_SYMBOLS=ON";
 
 export function compilerFlags(work: string): string {
 	return "--no-default-config -ffile-prefix-map=" + work + "=.";
@@ -340,7 +364,7 @@ export function wasmBuiltinsCommand(
 		file: cmake,
 		args: [
 			...args,
-			"-DLLVM_ENABLE_PER_TARGET_RUNTIME_DIR=ON", "-DCOMPILER_RT_BAREMETAL_BUILD=ON",
+			"-DLLVM_ENABLE_PER_TARGET_RUNTIME_DIR=ON", "-DCOMPILER_RT_BAREMETAL_BUILD=ON", ATOMIC_BUILTINS,
 			"-DCOMPILER_RT_INCLUDE_TESTS=OFF", "-DCOMPILER_RT_HAS_FPIC_FLAG=OFF",
 			"-DCOMPILER_RT_DEFAULT_TARGET_ONLY=ON",
 			"-DCMAKE_C_COMPILER_TARGET=" + recipe.clangTarget,
@@ -560,7 +584,7 @@ export function linuxBuiltinsCommand(
 			...args,
 			"-DLLVM_ENABLE_RUNTIMES=compiler-rt", "-DLLVM_RUNTIME_TARGETS=",
 			"-DCOMPILER_RT_DEFAULT_TARGET_ONLY=ON", "-DCOMPILER_RT_INCLUDE_TESTS=OFF",
-			"-DCOMPILER_RT_BUILD_SANITIZERS=OFF", "-DCOMPILER_RT_BUILD_CRT=ON",
+			"-DCOMPILER_RT_BUILD_SANITIZERS=OFF", "-DCOMPILER_RT_BUILD_CRT=ON", ATOMIC_BUILTINS,
 		],
 	};
 }
@@ -584,7 +608,7 @@ export function muslCxxCommand(
 			"-DLIBCXX_USE_COMPILER_RT=ON", "-DLIBCXX_ENABLE_SHARED=OFF", "-DLIBCXX_ENABLE_STATIC=ON",
 			"-DLIBCXX_ENABLE_STATIC_ABI_LIBRARY=ON", "-DLIBCXX_CXX_ABI=libcxxabi",
 			"-DLIBCXX_HAS_MUSL_LIBC=ON", "-DLIBCXX_INCLUDE_TESTS=OFF",
-			"-DLIBCXX_INCLUDE_BENCHMARKS=OFF",
+			"-DLIBCXX_INCLUDE_BENCHMARKS=OFF", ...HERMETIC_CXX, HIDDEN_UNWINDER,
 		],
 	};
 }
@@ -774,7 +798,7 @@ export function darwinCxxCommand(
 			"-DLLVM_ENABLE_RUNTIMES=libcxxabi;libcxx", "-DLLVM_INCLUDE_TESTS=OFF",
 			"-DLIBCXXABI_ENABLE_SHARED=OFF", "-DLIBCXXABI_USE_LLVM_UNWINDER=OFF",
 			"-DLIBCXX_ENABLE_SHARED=OFF", "-DLIBCXX_ENABLE_STATIC=ON", "-DLIBCXX_CXX_ABI=libcxxabi",
-			"-DLIBCXX_INCLUDE_TESTS=OFF", "-DLIBCXX_INCLUDE_BENCHMARKS=OFF",
+			"-DLIBCXX_INCLUDE_TESTS=OFF", "-DLIBCXX_INCLUDE_BENCHMARKS=OFF", ...HERMETIC_CXX,
 		],
 	};
 }
@@ -872,7 +896,7 @@ export function glibcBuiltinsCommand(
 			...args,
 			"-DLLVM_ENABLE_RUNTIMES=compiler-rt", "-DLLVM_RUNTIME_TARGETS=",
 			"-DCOMPILER_RT_DEFAULT_TARGET_ONLY=ON", "-DCOMPILER_RT_INCLUDE_TESTS=OFF",
-			"-DCOMPILER_RT_BUILD_SANITIZERS=OFF", "-DCOMPILER_RT_BUILD_CRT=OFF",
+			"-DCOMPILER_RT_BUILD_SANITIZERS=OFF", "-DCOMPILER_RT_BUILD_CRT=OFF", ATOMIC_BUILTINS,
 		],
 	};
 }
@@ -895,7 +919,7 @@ export function glibcCxxCommand(
 			"-DLIBCXXABI_ENABLE_SHARED=OFF", "-DLIBCXXABI_HAS_CXA_THREAD_ATEXIT_IMPL=ON",
 			"-DLIBCXX_USE_COMPILER_RT=ON", "-DLIBCXX_ENABLE_SHARED=OFF", "-DLIBCXX_ENABLE_STATIC=ON",
 			"-DLIBCXX_CXX_ABI=libcxxabi", "-DLIBCXX_HAS_MUSL_LIBC=OFF",
-			"-DLIBCXX_INCLUDE_TESTS=OFF", "-DLIBCXX_INCLUDE_BENCHMARKS=OFF",
+			"-DLIBCXX_INCLUDE_TESTS=OFF", "-DLIBCXX_INCLUDE_BENCHMARKS=OFF", ...HERMETIC_CXX, HIDDEN_UNWINDER,
 		],
 	};
 }
