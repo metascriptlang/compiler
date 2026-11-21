@@ -1,4 +1,10 @@
-import { compileRaiser, runRaiser, setDiagnosticHook } from "../compiler/compile";
+import { compileRaiser, compileRaiserChunks, runRaiser, setDiagnosticHook } from "../compiler/compile";
+import { linkRaiserChunks } from "../codegen/raiser/chunks";
+import { encodeRaiserArtifact } from "../raiser/artifact";
+import { RAISER_RUNTIME_FINGERPRINT } from "../raiser/fingerprint";
+import { LoadError, LoadErrorKind, runSavedProgram } from "./load";
+import { ensureHostTableLoaded } from "../compiler/meta/hostTable";
+import { Uint8Array } from "std/core/typed/core";
 import { setRecoverableBuild, BUILD_STOPPED } from "../compiler/io";
 import { CliOptions, newCliOptions } from "../compiler/options";
 import { BuildSession, createBuildSession, holdsBuildState } from "../compiler/buildSession";
@@ -48,6 +54,7 @@ export interface Routine {
 }
 
 export { RaiserValue, RaiserValueKind } from "../raiser/value";
+export { LoadError, LoadErrorKind } from "./load";
 export { System, machineSystem } from "../utils/system";
 export {
 	RaiserVM,
@@ -191,6 +198,57 @@ function evaluate(interp: Interpreter, path: string): Result<Evaluation, Diagnos
 	interp.run = ctx;
 	interp.output = lines;
 	return Result.ok({ output, exitCode, warnings: diagnostics });
+}
+
+// The program `entryPath` starts, compiled from source and saved as one artifact: a manifest naming each module chunk by its
+// SHA-256, the runtime fingerprint and the host routines it calls, then the chunks. `loadProgram` takes the bytes back.
+export function saveProgram(interp: Interpreter, entryPath: string): Result<Uint8Array, Diagnostic[]> {
+	const diagnostics: Diagnostic[] = [];
+	setDiagnosticHook((file: string, e: ModuleError): void => {
+		diagnostics.push({ file, line: e.line, column: e.column, message: e.message, severity: e.severity });
+	});
+	setRecoverableBuild(true);
+	if (!holdsBuildState(interp.session)) interp.session = createBuildSession(true);
+	let bytes: uint8[] | null = null;
+	const viaChunks = interp.opts.viaChunks;
+	try {
+		const built = compileRaiserChunks(entryPath, interp.opts, interp.session, true);
+		const linked = linkRaiserChunks(built);
+		for (const e of linked.diagnostics) {
+			diagnostics.push({ file: entryPath, line: e.line, column: e.column, message: e.message, severity: e.fatal ? ErrorSeverity.Error : ErrorSeverity.Warning });
+		}
+		if (linked.nativeDemands.length > 0) diagnostics.push(errorAt(entryPath, `the program builds its own C (${linked.nativeDemands[0].name}), which a saved program cannot carry`));
+		if (!diagnostics.some((d: Diagnostic): boolean => d.severity == ErrorSeverity.Error)) bytes = encodeRaiserArtifact(built.set, RAISER_RUNTIME_FINGERPRINT);
+	} catch (e) {
+		if (e.message != BUILD_STOPPED) {
+			diagnostics.push(errorAt(entryPath, `internal: ${e.message}`));
+			interp.session = createBuildSession(true);
+		}
+	}
+	interp.opts.viaChunks = viaChunks;
+	setRecoverableBuild(false);
+	setDiagnosticHook(null);
+	if (bytes == null) return Result.err(diagnostics);
+	return Result.ok(new Uint8Array(bytes!));
+}
+
+// A program `saveProgram` wrote, checked and run as `evalModule` runs one; the host routines it calls must be registered first.
+export function loadProgram(bytes: Uint8Array, system: System | null = null): Result<Interpreter, LoadError> {
+	ensureHostTableLoaded();
+	const raw: uint8[] = [];
+	for (let i = 0; i < bytes.length; i += 1) raw.push(bytes[i]);
+	const outer = activeSystem();
+	setActiveSystem(system);
+	try {
+		const loaded = runSavedProgram(raw, ["program"]);
+		if (!loaded.ok) return Result.err(loaded.error);
+		const run = loaded.value.run;
+		if (run.lastError != "") return Result.err({ kind: LoadErrorKind.Init, message: `raiser runtime error: ${run.lastError}` });
+		if (run.orphanFailures.length > 0) return Result.err({ kind: LoadErrorKind.Init, message: `unhandled rejection: ${run.orphanFailures[0]}` });
+		return Result.ok({ opts: newCliOptions(), session: createBuildSession(true), run, output: loaded.value.output, system });
+	} finally {
+		setActiveSystem(outer);
+	}
 }
 
 export function selectRoutine(interp: Interpreter, name: string): Result<Routine, string> {
@@ -1159,5 +1217,34 @@ test "two interpreters in one process each recompile after the other compiled" {
 	writeFile(`${dir}/app.ms`, "enum Tone { Low, High }\n" + kinds("JsonKind.Null") + "console.log(`app ${Tone.Low} ${kinds[0]}`);\n");
 	const again = outputOf(app, `${dir}/app.ms`);
 	assert again == "app Low Null\n", again;
+	removeAll(dir);
+}
+
+test "a saved program loads without its sources, runs its module bodies and serves its routines" {
+	const twice = (args: RaiserValue[]): RaiserValue => boxInt(unboxInt(args[0]) * 2);
+	implementRoutine("embedTest.savedTwice", twice, "(int32) => int32");
+	const dir = scratchDir();
+	writeFile(`${dir}/main.ms`, `extern function twice(n: int32): int32 from "embedTest.savedTwice";\n`
+		+ `console.log(\`loaded \${twice(3)}\`);\n`
+		+ `export function four(n: int32): int32 { return twice(twice(n)); }\n`);
+	const saved = saveProgram(testInterpreter(), `${dir}/main.ms`);
+	assert saved.ok, saved.ok ? "" : saved.error[0].message;
+	removeAll(dir);
+	const loaded = loadProgram(saved.value);
+	assert loaded.ok, loaded.ok ? "" : loaded.error.message;
+	assert loaded.value.output.join("|") == "loaded 6", loaded.value.output.join("|");
+	assert intCall(loaded.value, routineOf(loaded.value, "four"), [hostValue(boxInt(5))]) == 20;
+	implementRoutine("embedTest.savedTwice", twice, "(string) => int32");
+	const refused = loadProgram(saved.value);
+	assert !refused.ok && refused.error.kind == LoadErrorKind.UnknownHost, refused.ok ? "loaded" : refused.error.message;
+	implementRoutine("embedTest.savedTwice", twice, "(int32) => int32");
+}
+
+test "saveProgram returns a type error as a diagnostic and writes nothing" {
+	const dir = scratchDir();
+	writeFile(`${dir}/main.ms`, `const n: int32 = "text";\n`);
+	const saved = saveProgram(testInterpreter(), `${dir}/main.ms`);
+	assert !saved.ok;
+	if (!saved.ok) assert saved.error.some((d: Diagnostic): boolean => d.severity == ErrorSeverity.Error);
 	removeAll(dir);
 }
