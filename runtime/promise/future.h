@@ -205,6 +205,7 @@ typedef struct msFutureBase {
 	                            * to serialize with the dispatcher drain. */
 	bool spawned;         /* completed by a spawned task: a waiter on it waits on that task */
 	bool actorOwned;      /* made in an actor's visit: completionQueue holds the actor job that settles it (ULTRALOCK M1) */
+	bool actorReply;      /* an actor CALL's reply: every count op runs on the sender, so it owns its value (I15/I16) */
 	void* completionQueue;
 	void* error;          /* error payload (may be NULL even when failed) */
 	void (*valueDestructor)(void*); /* optional: frees value on destroy (combinators) */
@@ -648,7 +649,7 @@ static inline void* msFutureRead(void* fp) {
  * finished/failed checks: an unfinished or failed future holds an empty slot. */
 static inline bool msFutureOwnsValue(void* fp) {
 	msFutureBase* f = (msFutureBase*)fp;
-	return f->valueDrop != NULL && !f->failed && !f->crossThreadPublished;
+	return f->valueDrop != NULL && !f->failed && (!f->crossThreadPublished || f->actorReply);
 }
 static inline void msFutureSetValueDrop(void* fp, msClosure drop) {
 	((msFutureBase*)fp)->valueDrop = (void (*)(void*))drop.fn;

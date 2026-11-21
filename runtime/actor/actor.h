@@ -821,6 +821,7 @@ static inline void msActorPush(msActor* a, msMessage* msg) {
     if (msg->replyFuture != NULL) {
         msIncRef(msg->replyFuture);
         msFuturePublishCrossThread(msg->replyFuture);
+        ((msFutureBase*)msg->replyFuture)->actorReply = true;
     }
 #endif
     bool wasEmpty = msMpscPush(&a->mailbox, msg);
