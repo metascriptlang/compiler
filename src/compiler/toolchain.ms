@@ -10,7 +10,7 @@ import { nowSeconds, markUsed } from "../utils/stampDirs";
 import { metascriptHome, resolveRuntimeDir } from "../utils/path";
 import { join } from "std/fs/path";
 import { readLine, writeStderr } from "std/io";
-import { CliOptions, CC_PREPARED, MODE_DEBUG, MODE_RELEASE, buildCpu, debugUbChecks, namesTarget, newCliOptions } from "./options";
+import { CliOptions, CC_PREPARED, MODE_DEBUG, MODE_RELEASE, MODE_DANGER, buildCpu, debugUbChecks, namesTarget, newCliOptions } from "./options";
 
 @include("runtime/core/hostCpu.h");
 
@@ -832,6 +832,12 @@ function hostCpuFlags(cpu: string, signature: string): Result<string, string> {
 	return Result.ok(`${native} -DMSC_HOST_CPU_${bundleDigest(signature).slice(0, 16)}=1`);
 }
 
+// A release build's bytes must not depend on when it ran, as under zig cc.
+const REPRODUCIBLE_RELEASE = "-Werror=date-time";
+// A debug build keeps its frame chain for debuggers and profilers on every target, Windows x64 included, where
+// clang omits it by default; zig cc keeps it too.
+const DEBUG_FRAMES = "-fno-omit-frame-pointer";
+
 function selectNativeToolchain(opts: CliOptions, path: string, stampRoot: string): Result<void, string> {
 	selectedBundle = null;
 	const bundle = try readNativeToolchain(path);
@@ -842,6 +848,7 @@ function selectNativeToolchain(opts: CliOptions, path: string, stampRoot: string
 	pendingConfig = "";
 	opts.ccBinary = `${quoteCcArg(join(bundle.root, "bin/clang"))} --no-default-config`;
 	opts.passC = `-DMSC_NATIVE_TOOLCHAIN_${bundle.identity}=1 ${opts.passC}`;
+	opts.passC = `${opts.mode == MODE_DEBUG ? DEBUG_FRAMES : REPRODUCIBLE_RELEASE} ${opts.passC}`;
 	if (opts.targetOs == "bare" && opts.cpuTarget != "wasm32") {
 		return Result.ok(null);
 	}
@@ -997,6 +1004,20 @@ test "selecting a bundle reads its identity and leaves payload verification to t
 		assert selected != null && selected.root == root && selected.identity == SEAL_LINES[0].slice(0, 64);
 		assert removeAll(root).ok;
 	}
+}
+
+test "a prepared release or danger build refuses __DATE__ and __TIME__, a debug build keeps its frame pointer" {
+	const root = selectionProbe(true);
+	assert root != "";
+	for (const mode of [MODE_DEBUG, MODE_RELEASE, MODE_DANGER]) {
+		const opts = linuxOptions();
+		opts.mode = mode;
+		assert selectNativeToolchain(opts, root, "").ok;
+		assert opts.passC.contains("-Werror=date-time") == (mode != MODE_DEBUG);
+		assert opts.passC.contains("-fno-omit-frame-pointer") == (mode == MODE_DEBUG);
+	}
+	verifySelectedToolchain();
+	assert removeAll(root).ok;
 }
 
 test "a wasm bundle build keeps the console startup for every app mode and refuses only HCR" {

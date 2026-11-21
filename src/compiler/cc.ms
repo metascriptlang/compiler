@@ -1830,7 +1830,9 @@ function linkCommand(extraFlags: string, ccOption: number, ccBinary: string, tar
 // writes DWARF into the image otherwise); the zig driver rejects `--pdb`, so it keeps DWARF.
 export function pdbLinkArg(mode: number, targetOs: string, ccOption: number, outBinary: string): string {
 	if (mode != MODE_DEBUG || targetOs != "windows" || ccOption != CC_PREPARED) return "";
-	return `-Wl,--pdb=${withoutExtension(outBinary)}.pdb`;
+	const pdb = `${withoutExtension(outBinary)}.pdb`;
+	// The image names its PDB by file name, as zig links it, so the build directory stays out of the executable.
+	return `-Wl,--pdb=${pdb},--Xlink=-pdbaltpath:${basename(pdb)}`;
 }
 
 function missingDebugInfoTool(tool: string): ProcessError {
@@ -2420,8 +2422,8 @@ test "a macOS link strips after linking, unless zig strips inside its linker" {
 }
 
 test "a prepared debug link to Windows asks for a PDB beside the image, nothing else does" {
-	assert pdbLinkArg(0, "windows", CC_PREPARED, "/w/app.exe") == "-Wl,--pdb=/w/app.pdb";
-	assert pdbLinkArg(0, "windows", CC_PREPARED, "/w/lib.dll") == "-Wl,--pdb=/w/lib.pdb";
+	assert pdbLinkArg(0, "windows", CC_PREPARED, "/w/app.exe") == "-Wl,--pdb=/w/app.pdb,--Xlink=-pdbaltpath:app.pdb";
+	assert pdbLinkArg(0, "windows", CC_PREPARED, "/w/lib.dll") == "-Wl,--pdb=/w/lib.pdb,--Xlink=-pdbaltpath:lib.pdb";
 	for (const mode of [1, 2]) assert pdbLinkArg(mode, "windows", CC_PREPARED, "/w/app.exe") == "";
 	for (const os of ["linux", "macos"]) assert pdbLinkArg(0, os, CC_PREPARED, "/w/app") == "";
 	assert pdbLinkArg(0, "windows", 0, "/w/app.exe") == "";
