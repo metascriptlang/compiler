@@ -1997,6 +1997,16 @@ function getOrCompileMacroBody(ctx: CheckerContext, regCtx: CheckerContext, macr
 }
 
 export function invokeMacro(node: Node, ctx: CheckerContext): Node {
+	try {
+		return invokeMacroOrThrow(node, ctx);
+	} catch (e) {
+		const name = (node.data as MacroInvocationData).macroName;
+		addError(ctx, `Macro '${name}' stopped the compiler: ${(e as Error).message}`, node.location.line, node.location.column);
+		return node;
+	}
+}
+
+function invokeMacroOrThrow(node: Node, ctx: CheckerContext): Node {
 	const d = node.data as MacroInvocationData;
 
 	if (isDirectiveInvocation(node)) return node;

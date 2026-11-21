@@ -8,6 +8,8 @@ import { Type } from "../../ast/node";
 import { mkdir, ensureDir, readFile, writeFile, remove, removeAll, exists, fileSize, modifiedTime, changeStamp } from "std/fs";
 import { join } from "std/fs/path";
 import { cwd } from "std/process";
+import { registerHostFn, HostCapability, RaiserHostFn } from "../../raiser/hostRegistry";
+import { RaiserValue } from "../../raiser/value";
 
 test "macro diagnostics: rejection crosses frames once and cannot be caught" {
 	const bodies = [
@@ -440,4 +442,12 @@ test "macro exception operands: only error values and strings enter catch" {
 		'function f(value: int32): void { throw `value=${value}`; }',
 	];
 	for (const source of accepted) assert compileToCWithStd(source).ok, source;
+}
+
+test "macro diagnostics: an exception the compiler raises under expansion is an error at the macro call" {
+	const forced: RaiserHostFn = (args: RaiserValue[]): RaiserValue => { throw new Error("internal: forced under expansion"); };
+	registerHostFn("macroDiagnosticsForcedThrow", forced, HostCapability.Pure);
+	const result = compileToCWithStd('import { Node } from "std/meta";\nextern function macroDiagnosticsForcedThrow(): void;\nmacro forcing(n: Node): Node { macroDiagnosticsForcedThrow(); return n; }\nconst value = forcing(1);');
+	assert !result.ok;
+	assert result.error.contains("Macro 'forcing' stopped the compiler: internal: forced under expansion"), result.error;
 }
