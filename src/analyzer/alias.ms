@@ -146,6 +146,13 @@ export function getRootSym(node: Node): Symbol | null {
 // Walk from a node to its root, collecting path components.
 // Result: path[0] = leaf (deepest access), path[len-1] = root (Identifier).
 
+function readsElementStorage(md: MemberExprData): boolean {
+	let t: Type | null = md.object.nodeType != null ? md.object.nodeType : (md.object.resolvedSym != null ? md.object.resolvedSym.symbolType : null);
+	while (t != null && (t.kind == TypeKind.Var || t.kind == TypeKind.Ref || t.kind == TypeKind.Ptr) && t.typeReturn != null) t = t.typeReturn;
+	if (t == null) return false;
+	return (t.kind == TypeKind.Array && md.property == "p") || ((t.kind == TypeKind.Span || t.kind == TypeKind.SizedArray) && md.property == "data");
+}
+
 function decomposePath(n: Node): Node[] {
 	const path: Node[] = [];
 	let cur = skipConvDfa(n);
@@ -156,7 +163,7 @@ function decomposePath(n: Node): Node[] {
 				return path;
 			},
 			NodeKind.MemberExpr => {
-				path.push(cur);
+				if (!readsElementStorage(cur.data as MemberExprData)) path.push(cur);
 				cur = skipConvDfa((cur.data as MemberExprData).object);
 			},
 			NodeKind.ArrayAccess => {
