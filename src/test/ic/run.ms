@@ -1087,7 +1087,7 @@ function concurrentArtifactBuilds(
 			results.push({
 				started: true,
 				pipeOk: ended[i] && problems[i] == "" && status.ok,
-				exitCode: status.ok ? status.value.code : -1,
+				exitCode: status.ok ? status.value.code as int32 : -1,
 				signal: status.ok ? status.value.signal : 0,
 				output: texts[i], errorOutput: problems[i], startErrno: 0,
 			});

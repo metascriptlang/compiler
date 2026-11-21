@@ -34,7 +34,7 @@ export enum ChildStream {
 }
 
 export struct ExitStatus {
-	code: int32;
+	code: int64;
 	signal: int32;
 }
 
@@ -236,6 +236,17 @@ test "cwd sets the child's working directory" {
 	assert r.ok;
 	if (r.ok) {
 		assert readAll(r.value, ChildStream.Stdout) == (onWindows ? "C:\\\r\n" : "/\n");
+		r.value.close();
+	}
+}
+
+test "a Windows exit status above int32 reads as its unsigned DWORD" {
+	if (!onWindows) return;
+	const r = spawn("cmd", ["/c", "exit -1073740791"]);
+	assert r.ok;
+	if (r.ok) {
+		const status = r.value.wait(5000);
+		assert status.ok && status.value.code == 0xC0000409 && status.value.signal == 0;
 		r.value.close();
 	}
 }

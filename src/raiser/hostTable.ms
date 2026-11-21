@@ -773,7 +773,7 @@ function _bridgeMsProcChildKill(args: RaiserValue[]): RaiserValue {
 
 function _bridgeMsProcChildExitCode(args: RaiserValue[]): RaiserValue {
 	const c = _childOf(args[0]);
-	return c == null ? raiserNil() : boxInt(c.exitCode());
+	return c == null ? raiserNil() : boxInt(c.exitCode() as number);
 }
 
 function _bridgeMsProcChildSignal(args: RaiserValue[]): RaiserValue {

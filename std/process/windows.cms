@@ -471,7 +471,7 @@ when (windows) {
 		private input: Ptr<void> | null;
 		private streams: PipeBuffer[2];
 		private reaped: boolean;
-		private code: int32;
+		private code: int64;
 		private killedBy: int32;
 		private peak: int64;
 		private closed: boolean;
@@ -627,7 +627,7 @@ when (windows) {
 				this.peak = memory.PeakWorkingSetSize as int64;
 			}
 			this.reaped = true;
-			this.code = killed ? 0 : code as int32;
+			this.code = killed ? 0 : code as int64;
 			this.killedBy = killed ? 9 : 0;
 		}
 
@@ -672,7 +672,7 @@ when (windows) {
 			return CHILD_OK;
 		}
 
-		exitCode(): int32 {
+		exitCode(): int64 {
 			return this.code;
 		}
 

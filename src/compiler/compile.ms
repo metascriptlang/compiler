@@ -3848,7 +3848,9 @@ function sayFlushed(line: string): void {
 const HOST_DRAIN_MS = 50;
 
 function hostStatusCode(status: ExitStatus): int32 {
-	return status.signal != 0 ? 128 + status.signal : status.code;
+	if (status.signal != 0) return 128 + status.signal;
+	const sameDwordBits = status.code > 2147483647 ? status.code - 4294967296 : status.code;
+	return sameDwordBits as int32;
 }
 
 function finishHost(ctl: Locked<HostCtl>, code: int32): int32 {

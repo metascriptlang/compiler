@@ -47,7 +47,7 @@ extern function msProcChildRead(h: int64, stream: int32, timeoutMs: int64): int3
 extern function msProcChildTake(h: int64, stream: int32): string from "msProcChildTake";
 extern function msProcChildWait(h: int64, timeoutMs: int64): int32 from "msProcChildWait";
 extern function msProcChildKill(h: int64): int32 from "msProcChildKill";
-extern function msProcChildExitCode(h: int64): int32 from "msProcChildExitCode";
+extern function msProcChildExitCode(h: int64): int64 from "msProcChildExitCode";
 extern function msProcChildSignal(h: int64): int32 from "msProcChildSignal";
 extern function msProcChildPeakRss(h: int64): int64 from "msProcChildPeakRss";
 extern function msProcChildClose(h: int64): void from "msProcChildClose";
@@ -67,7 +67,7 @@ export enum ChildStream {
 }
 
 export struct ExitStatus {
-	code: int32;
+	code: int64;
 	signal: int32;
 }
 

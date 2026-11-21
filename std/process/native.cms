@@ -45,7 +45,7 @@ when (windows) {
 		take(s: int32): string { return ""; }
 		wait(timeoutMs: int64): int32 { return CHILD_ERROR; }
 		kill(): int32 { return CHILD_ERROR; }
-		exitCode(): int32 { return -1; }
+		exitCode(): int64 { return -1; }
 		signal(): int32 { return 0; }
 		peakRss(): int64 { return -1; }
 		close(): void {}

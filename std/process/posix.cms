@@ -888,7 +888,7 @@ when (posix) {
 			return CHILD_OK;
 		}
 
-		exitCode(): int32 {
+		exitCode(): int64 {
 			let st = this.rawStatus;
 			if (WIFEXITED(st)) return WEXITSTATUS(st);
 			return WIFSIGNALED(st) ? 0 : -1;

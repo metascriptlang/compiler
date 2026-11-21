@@ -761,7 +761,7 @@ function replayOnProcess(s: Session, scenario: LspScenario, drains: string[][], 
 		return `stdout ends inside a frame at byte ${s.parsedTo} of ${s.received.byteLength}`;
 	}
 	const output = projectDir == "" ? s.received : replaceInFrames(s.received, projectUri(projectDir), PROJECT_URI);
-	const r = lspTranscript(output, status.value.code, driven.value);
+	const r = lspTranscript(output, status.value.code as int32, driven.value);
 	r.messages = r.messages.filter((m: JsonValue) => !isQueryAnswer(m));
 	return verdict(scenario, r);
 }

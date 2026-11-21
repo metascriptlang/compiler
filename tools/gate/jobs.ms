@@ -48,7 +48,7 @@ function settle(r: Running): Ended {
 	const status = r.child.wait(60000);
 	r.child.close();
 	const code = !status.ok ? 1 : status.value.signal != 0 ? 128 + status.value.signal : status.value.code;
-	return { name: r.job.name, code, output: r.output, secs: Math.floor((performance.now() - r.startedAt) / 1000) };
+	return { name: r.job.name, code: code as number, output: r.output, secs: Math.floor((performance.now() - r.startedAt) / 1000) };
 }
 
 function stopTree(child: ChildProcess): void {
