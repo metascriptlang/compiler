@@ -146,6 +146,20 @@ test "a load refuses another format, another runtime and host routines it cannot
 	}
 }
 
+const SPANS = `extern function spans(parts: (string | null)[]): int32 from "test.spans";
+console.log(spans(["a", null]));
+`;
+
+test "a host routine whose parameter is an array of a union loads with the signature written as TypeScript spells it" {
+	registerHostFn("test.spans", (args: RaiserValue[]): RaiserValue => raiserInt(2), HostCapability.Pure, "((string | null)[]) => int32");
+	const dir = project(SPANS);
+	try {
+		assert refusal(saved(dir)) == "", refusal(saved(dir));
+	} finally {
+		removeAll(dir);
+	}
+}
+
 test "every checked operand out of its range is refused at load" {
 	registerTwice(TWICE);
 	const dir = project(MAIN);
