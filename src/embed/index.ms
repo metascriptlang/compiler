@@ -8,7 +8,8 @@ import { RaiserRegistry } from "../raiser/registry";
 import { ensureHostTableLoaded } from "../compiler/meta/hostTable";
 import { Uint8Array } from "std/core/typed/core";
 import { setRecoverableBuild, BUILD_STOPPED } from "../compiler/io";
-import { CliOptions, newCliOptions } from "../compiler/options";
+import { CliOptions, Target, newCliOptions, seedOptionDefines } from "../compiler/options";
+import { getParserDefines, setParserDefines } from "../parser/context";
 import { BuildSession, createBuildSession, holdsBuildState } from "../compiler/buildSession";
 import { ModuleError, ErrorSeverity } from "../module/graph";
 import { RaiserModule } from "../raiser/module";
@@ -146,11 +147,29 @@ function readingRuntimeFromMachine(system: System, runtimeRoots: string[]): Syst
 	};
 }
 
+function raiserOptions(): CliOptions {
+	const opts = newCliOptions();
+	opts.target = Target.Raiser;
+	opts.targetExplicit = true;
+	seedOptionDefines(opts);
+	return opts;
+}
+
+function underGuestDefines<T>(interp: Interpreter, compile: () => T): T {
+	const host = getParserDefines();
+	setParserDefines(interp.opts.defines);
+	try {
+		return compile();
+	} finally {
+		setParserDefines(host);
+	}
+}
+
 export function createInterpreter(runtimeRoot: string, searchPaths: string[] = [], system: System | null = null): Result<Interpreter, string> {
 	if (!exists(join(runtimeRoot, "std/core/system/index.ms"))) {
 		return Result.err(`no MetaScript std under ${runtimeRoot}: expected ${runtimeRoot}/std/core/system/index.ms`);
 	}
-	const opts = newCliOptions();
+	const opts = raiserOptions();
 	for (const dir of searchPaths) {
 		const present = system != null ? system.isDir(dir) : exists(dir);
 		if (!present) return Result.err(`no search path ${dir}: the directory does not exist`);
@@ -184,7 +203,7 @@ function evaluate(interp: Interpreter, path: string): Result<Evaluation, Diagnos
 	if (!holdsBuildState(interp.session)) interp.session = createBuildSession(true);
 	let compiled: RaiserModule | null = null;
 	try {
-		compiled = compileRaiser(path, interp.opts, interp.session, true);
+		compiled = underGuestDefines(interp, (): RaiserModule => compileRaiser(path, interp.opts, interp.session, true));
 	} catch (e) {
 		if (e.message != BUILD_STOPPED) {
 			diagnostics.push(errorAt(path, `internal: ${e.message}`));
@@ -225,7 +244,7 @@ export function saveProgram(interp: Interpreter, entryPath: string): Result<Uint
 	let bytes: uint8[] | null = null;
 	const viaChunks = interp.opts.viaChunks;
 	try {
-		const built = compileRaiserChunks(entryPath, interp.opts, interp.session, true);
+		const built = underGuestDefines(interp, () => compileRaiserChunks(entryPath, interp.opts, interp.session, true));
 		const linked = linkRaiserChunks(built);
 		for (const e of linked.diagnostics) {
 			diagnostics.push({ file: entryPath, line: e.line, column: e.column, message: e.message, severity: e.fatal ? ErrorSeverity.Error : ErrorSeverity.Warning });
@@ -262,7 +281,7 @@ export function loadProgram(bytes: Uint8Array, system: System | null = null): Re
 		if (!loaded.ok) return Result.err(loaded.error);
 		const run = startedRun(loaded.value);
 		if (!run.ok) return Result.err(run.error);
-		return Result.ok({ opts: newCliOptions(), session: createBuildSession(true), run: run.value, output: loaded.value.output, system, artifact: loaded.value.artifact, registry: loaded.value.registry });
+		return Result.ok({ opts: raiserOptions(), session: createBuildSession(true), run: run.value, output: loaded.value.output, system, artifact: loaded.value.artifact, registry: loaded.value.registry });
 	} finally {
 		setActiveSystem(outer);
 	}
@@ -484,6 +503,20 @@ test "evalModule takes a value a macro computed" {
 		+ `macro sameTag(): Node { const a: string[] = ["m", "n"]; return { kind: NodeKind.BooleanLiteral, line: 1, column: 1, boolValue: a[0] + a[1] == "mn" }; }\n`
 		+ `console.log(\`\${sameTag()}\`);\n`);
 	assert outputOf(testInterpreter(), `${dir}/main.ms`) == "true\n";
+	removeAll(dir);
+}
+
+test "a guest's macros see the raiser backend as its when blocks do, compiled in place and saved then loaded" {
+	const dir = scratchDir();
+	writeFile(`${dir}/main.ms`, `import { Node, NodeKind, define } from "std/meta";\n`
+		+ `macro backendAtMacro(): Node { return { kind: NodeKind.StringLiteral, line: 1, column: 1, value: define("backend") }; }\n`
+		+ `let atWhen = "";\nwhen (raiser) { atWhen = "raiser"; } else { atWhen = "other"; }\n`
+		+ `export function seen(): string { return \`when=\${atWhen} macro=\${backendAtMacro()}\`; }\n`
+		+ `console.log(seen());\n`);
+	assert outputOf(testInterpreter(), `${dir}/main.ms`) == "when=raiser macro=raiser\n", outputOf(testInterpreter(), `${dir}/main.ms`);
+	const loaded = loadProgram(savedBytes(testInterpreter(), `${dir}/main.ms`));
+	assert loaded.ok, loaded.ok ? "" : loaded.error.message;
+	assert textCall(loaded.value, "seen") == "when=raiser macro=raiser", textCall(loaded.value, "seen");
 	removeAll(dir);
 }
 
