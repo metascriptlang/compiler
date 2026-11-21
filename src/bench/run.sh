@@ -16,6 +16,7 @@ mkdir -p "$OUT"
 # An area lists its arms in $HERE/arms; base is the first arm's build by MSBENCH_BASE.
 read -r -a wanted <<< "$(cat "$HERE/arms" 2>/dev/null || echo candidate node)"
 [ -z "${MSBENCH_BASE:-}" ] || wanted=("${wanted[0]}" base "${wanted[@]:1}")
+nodeFlags=${MSBENCH_NODE_FLAGS-$(cat "$HERE/nodeFlags" 2>/dev/null || true)}
 case " ${wanted[*]} " in *" lua"*) src/bench/buildLua.sh out/bench/lua ;; esac
 
 build() { # <arm> <msc> <output>
@@ -49,22 +50,22 @@ runArm() { # <arm>
 		base)
 			case ${wanted[0]} in
 				raiser) "$MSBENCH_BASE" run --target=raiser "$HERE/bench.ms" ;;
-				js | mixed | jsonly) "$NODE" "$OUT/base.mjs" ;;
+				js | mixed | jsonly) "$NODE" $nodeFlags "$OUT/base.mjs" ;;
 				*) "$OUT/base" ;;
 			esac ;;
 		raiser) "$MSC" run --target=raiser "$HERE/bench.ms" ;;
-		js) "$NODE" "$OUT/js.mjs" ;;
+		js) "$NODE" $nodeFlags "$OUT/js.mjs" ;;
 		# js-node: the js build with -d:nodejs, as `msc run --target=js` builds it, so std/crypto calls node:crypto.
-		js-node) "$NODE" "$OUT/js-node.mjs" ;;
+		js-node) "$NODE" $nodeFlags "$OUT/js-node.mjs" ;;
 		# js-port: the js build with crypto.subtle removed, so every row, async included, runs the MetaScript port.
-		js-port) "$NODE" --import "data:text/javascript,Object.defineProperty(globalThis.crypto,'subtle',{value:undefined,configurable:true})" "$OUT/js-port.mjs" ;;
-		noble) MSBENCH_NOBLE="$PWD/$NOBLE" "$NODE" "$HERE/bench.noble.mjs" ;;
-		mixed | jsonly) "$NODE" "$OUT/$1.mjs" ;;
-		neon) NEON_ADDON="$PWD/$OUT/neon.node" "$NODE" "$HERE/neon/bench.mjs" ;;
-		wasmbindgen) WB_MODULE="$PWD/$OUT/wb/wbbench.js" "$NODE" "$HERE/wasmbindgen/bench.mjs" ;;
+		js-port) "$NODE" $nodeFlags --import "data:text/javascript,Object.defineProperty(globalThis.crypto,'subtle',{value:undefined,configurable:true})" "$OUT/js-port.mjs" ;;
+		noble) MSBENCH_NOBLE="$PWD/$NOBLE" "$NODE" $nodeFlags "$HERE/bench.noble.mjs" ;;
+		mixed | jsonly) "$NODE" $nodeFlags "$OUT/$1.mjs" ;;
+		neon) NEON_ADDON="$PWD/$OUT/neon.node" "$NODE" $nodeFlags "$HERE/neon/bench.mjs" ;;
+		wasmbindgen) WB_MODULE="$PWD/$OUT/wb/wbbench.js" "$NODE" $nodeFlags "$HERE/wasmbindgen/bench.mjs" ;;
 		mixed-chrome) "$NODE" src/test/wasmmix/browser/runPage.mjs . "$OUT/mixed-chrome.mjs" --timeout-ms 900000 ;;
 		wasmbindgen-chrome) "$NODE" src/test/wasmmix/browser/runPage.mjs . "$HERE/wasmbindgen/browser.mjs" --timeout-ms 900000 ;;
-		node) "$NODE" "$HERE/bench.node.mjs" ;;
+		node) "$NODE" $nodeFlags "$HERE/bench.node.mjs" ;;
 		luajit-joff) "$LUAJIT" -joff "$HERE/bench.lua" ;;
 		luajit-jon) "$LUAJIT" -jon "$HERE/bench.lua" ;;
 		lua54) "$LUA54" "$HERE/bench.lua" ;;
@@ -111,6 +112,7 @@ done
 cpu=$( (sysctl -n machdep.cpu.brand_string 2>/dev/null || grep -m1 'model name' /proc/cpuinfo | cut -d: -f2) | sed 's/^ *//')
 echo "host $(hostname -s) · $cpu · $(uname -sm)"
 echo "commit ${MSBENCH_COMMIT:-$(git rev-parse --short HEAD 2>/dev/null || echo unknown)} · $("$MSC" --version 2>/dev/null | head -1)$versions"
+[ -z "$nodeFlags" ] || echo "node flags $nodeFlags"
 echo "load before $(uptime | sed 's/.*load averages*: //')"
 
 : > "$OUT/runs.tsv"
