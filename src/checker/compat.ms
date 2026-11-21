@@ -565,7 +565,7 @@ function isAssignableInner(source: Type | null, target: Type | null): boolean {
 		if (body != target) {
 			for (const member of body.typeChildren) {
 				if (sameType(member, source)) return true;
-				if (isObjectRefPair(source, member) && isAssignable(source, isReadonlyView(target) ? createReadonlyView(member) : member)) return true;
+				if (isObjectRefPair(source, member) && isAssignable(source, isReadonlyView(target) ? createReadonlyView(member) : member)) return keyDroppedIntoUnion(source, body) == "";
 			}
 		}
 	}
@@ -652,7 +652,7 @@ function isAssignableInner(source: Type | null, target: Type | null): boolean {
 	//    Null member instead of falling into the legacy bare-target rule.
 	if (target.kind == TypeKind.Union) {
 		for (const member of target.typeChildren) {
-			if (isAssignable(source, member)) return true;
+			if (isAssignable(source, member)) return keyDroppedIntoUnion(source, target) == "";
 		}
 		return false;
 	}
@@ -1502,6 +1502,9 @@ export function explainStructuralPrefix(source: Type | null, target: Type | null
 	if (writable != "") return writable;
 	const order = unionOrderHint(source, target);
 	if (order != "") return order;
+	const unionTarget = skipModifier(target);
+	const dropped = keyDroppedIntoUnion(source, unionTarget != null && isMaybeType(unionTarget) ? unionTarget.typeReturn : unionTarget);
+	if (dropped != "") return ` — it would be stored as a member without '${dropped}', which another member declares, so "${dropped}" in the value would answer for the wrong member: convert it to one member first (as)`;
 	const lineage = classLineageHint(skipModifier(source), skipModifier(objectShapeTarget(source, target)));
 	if (lineage != "") return lineage;
 	return explainMemberPrefix(source, target);
@@ -1716,6 +1719,34 @@ function sameGenericBase(a: Readonly<Type>, b: Readonly<Type>, c: SameTypeClosur
 		return sameNominalAux(unwrapRefBase(a.typeExtra), unwrapRefBase(b.typeExtra), c);
 	}
 	return a.typeName == b.typeName;
+}
+
+function plainObjectFields(t: Type | null): readonly string[] | null {
+	const bare = skipModifier(t);
+	if (bare == null || bare.kind != TypeKind.Ref || bare.typeReturn == null || classBodyOf(bare) != null) return null;
+	const body = structBodyOf(bare.typeReturn);
+	return body != null ? unwrapRefBase(body).typeNames : null;
+}
+
+export function keyDroppedIntoUnion(source: Type | null, union: Type | null): string {
+	const own = plainObjectFields(source);
+	if (own == null || union == null || union.kind != TypeKind.Union) return "";
+	let stored: readonly string[] | null = null;
+	for (const member of union.typeChildren) {
+		if (sameType(member, source)) return "";
+		const names = plainObjectFields(member);
+		if (names == null || !isAssignable(source, member)) continue;
+		if (stored == null || names.length > stored.length) stored = names;
+	}
+	if (stored == null) return "";
+	for (const key of own) {
+		if (stored.includes(key)) continue;
+		for (const member of union.typeChildren) {
+			const names = plainObjectFields(member);
+			if (names != null && names.includes(key)) return key;
+		}
+	}
+	return "";
 }
 
 function isObjectRefPair(a: Type, b: Type): boolean {
