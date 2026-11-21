@@ -144,13 +144,14 @@ interface Encoded {
 	bytes: uint8[][];
 }
 
-// Library chunks are left out: their bytes still depend on what the process built before (instance numbering, lifted destroys).
-function encoded(built: RaiserBuiltChunks): Encoded {
+// An edit that adds an instance over a std generic still changes that std module's init chunk (card
+// 2026-11-21-raiser-chunks-write-summaries-and-std-chunk-history, limit 3), so the edit pins read app chunks only.
+function encoded(built: RaiserBuiltChunks, library: boolean = true): Encoded {
 	const set = built.set;
 	const ids: string[] = [];
 	const bytes: uint8[][] = [];
 	for (const c of set.chunks) {
-		if (c.library) continue;
+		if (c.library && !library) continue;
 		ids.push(c.id);
 		bytes.push(encodeRaiserChunk(c));
 	}
@@ -175,8 +176,8 @@ function changed(before: Encoded, after: Encoded): string {
 	return out.join(",");
 }
 
-function chunksOf(entry: string, session: BuildSession = createBuildSession(true)): Encoded {
-	return encoded(compileRaiserChunks(entry, newCliOptions(), session));
+function chunksOf(entry: string, session: BuildSession = createBuildSession(true), library: boolean = true): Encoded {
+	return encoded(compileRaiserChunks(entry, newCliOptions(), session), library);
 }
 
 function bothWays(files: string[][]): string {
@@ -198,9 +199,9 @@ function editChanges(files: string[][], entryAt: string, edit: string[][]): stri
 		writeProject(dir, files);
 		const entry = `${dir}/${entryAt}`;
 		const session = createBuildSession(true);
-		const before = chunksOf(entry, session);
+		const before = chunksOf(entry, session, false);
 		writeProject(dir, edit);
-		return changed(before, chunksOf(entry, session));
+		return changed(before, chunksOf(entry, session, false));
 	} finally {
 		removeAll(dir);
 	}
@@ -273,5 +274,25 @@ test "every app chunk is the same from a fresh compile, a warm session and anoth
 	} finally {
 		removeAll(first);
 		removeAll(second);
+	}
+}
+
+test "library chunks are the same from a fresh compile and from later compiles in one session" {
+	const dir = freshDir("library");
+	const other = freshDir("other");
+	try {
+		const entry = writeProject(dir, registryFiles());
+		const otherEntry = writeProject(other, [["main.ms", "const m = new Map<string, int32>();\nm.set(\"a\", 1);\nconst xs: int32[] = [3, 1, 2];\nxs.sort((a: int32, b: int32): number => a - b);\nconsole.log(m.size, xs.join(\",\"));\n"]]);
+		const fresh = chunksOf(entry);
+		const session = createBuildSession(true);
+		chunksOf(entry, session);
+		const second = chunksOf(entry, session);
+		chunksOf(otherEntry, session);
+		const third = chunksOf(entry, session);
+		assert changed(fresh, second) == "", changed(fresh, second);
+		assert changed(fresh, third) == "", changed(fresh, third);
+	} finally {
+		removeAll(dir);
+		removeAll(other);
 	}
 }

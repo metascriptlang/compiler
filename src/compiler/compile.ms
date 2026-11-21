@@ -70,7 +70,7 @@ import { setOuterProgramForComptime, setOuterCheckContext } from "./meta/callbac
 import { markTypeOnlyImports } from "../checker/importElision";
 import { markVmOnlyRoutines } from "../checker/vmOnly";
 import { TransformContext, createTransformContextWithChecker } from "../transform/context";
-import { resetLiftedOps, setJsProgramScope } from "../transform/lowering/destructorLifting";
+import { resetLiftedOps, setJsProgramScope, swapLiftedOps, copyLiftedOps } from "../transform/lowering/destructorLifting";
 import { setOwnedCycleCheck } from "../transform/cycles";
 import { createModuleGraph, findModule, addModule, ModuleGraph, Module, ModuleState, createModule, createImportEntry, ModuleError, ErrorSeverity, planDynamicModules, DynamicModulePlan } from "../module/graph";
 import { canonicalModulePath, createFileSystemProvider, loadModule, provideSource, SourceProvider, takeHeaderTimings, registerHeaderCache, headerModuleSource, isCHeaderPath } from "../module/loader";
@@ -6040,6 +6040,25 @@ interface RaiserUnits {
 	unitCtxs: CheckerContext[];
 	plan: DynamicModulePlan;
 	exported: ExportedSymInfo[];
+	restore: () => void;   // puts back the state the check left, which the lowering and codegen of these units wrote a copy of
+}
+
+// A kept session's next build lowers from what its check left, not from what this build's lowering adds: the lowering and
+// codegen write copies of the lifted ops and of each unit's disambiguation table, and `restore` puts the check's back.
+function lowerFromCheck(ctxs: CheckerContext[], kept: boolean): () => void {
+	if (!kept) return (): void => {};
+	const tables: HashMap<string, int32>[] = [];
+	for (const ctx of ctxs) {
+		tables.push(ctx.disambTable);
+		const copy = new HashMap<string, int32>();
+		for (const [name, count] of ctx.disambTable) copy.set(name, count);
+		ctx.disambTable = copy;
+	}
+	const checked = swapLiftedOps(copyLiftedOps());
+	return (): void => {
+		swapLiftedOps(checked);
+		for (let i = 0; i < ctxs.length; i += 1) ctxs[i].disambTable = tables[i];
+	};
 }
 
 function lowerRaiserUnits(filePath: string, opts: CliOptions, session: BuildSession | null, exportRoutines: boolean, loaded: string[] | null): RaiserUnits {
@@ -6085,6 +6104,7 @@ function lowerRaiserUnits(filePath: string, opts: CliOptions, session: BuildSess
 	} else {
 		placePendingInstances((path: string): Node | null => unitProgramAt(unitPaths, unitPrograms, path), unitCtxs);
 	}
+	const restore = lowerFromCheck(unitCtxs, kept != null);
 	const reloadable = opts.isHcr || opts.viaChunks ? hcrReloadablePaths(graph, entryCanonical, opts, config.stdPath) : [];
 	const writeTables = createWriteSummaries(createRoutineDecls(), [], graph.dispatchRegistry);
 	const liftTables = createWriteSummaries(createRoutineDecls(), [], graph.dispatchRegistry);
@@ -6121,13 +6141,17 @@ function lowerRaiserUnits(filePath: string, opts: CliOptions, session: BuildSess
 	// resolves every extern's bridge at the call site, and execution dispatches
 	// through the same registry — load it first or both see an empty table.
 	ensureHostTableLoaded();
-	return { graph, modules, unitPaths, unitCtxs, plan: planDynamicModules(graph, entryCanonical, unitPaths, config.stdPath), exported: exportRoutines ? entryExports(unitCtxs, unitPaths, entryCanonical) : [] };
+	return { graph, modules, unitPaths, unitCtxs, plan: planDynamicModules(graph, entryCanonical, unitPaths, config.stdPath), exported: exportRoutines ? entryExports(unitCtxs, unitPaths, entryCanonical) : [], restore };
 }
 
 export function compileRaiserChunks(filePath: string, opts: CliOptions, session: BuildSession | null = null, exportRoutines: boolean = false): RaiserBuiltChunks {
 	opts.viaChunks = true;
 	const units = lowerRaiserUnits(filePath, opts, session, exportRoutines, null);
-	return generateRaiserChunks(units.modules, units.graph.dispatchRegistry, units.plan, units.exported, exportRoutines);
+	try {
+		return generateRaiserChunks(units.modules, units.graph.dispatchRegistry, units.plan, units.exported, exportRoutines);
+	} finally {
+		units.restore();
+	}
 }
 
 export function compileRaiser(filePath: string, opts: CliOptions, session: BuildSession | null = null, exportRoutines: boolean = false, buildNative: boolean = false, loaded: string[] | null = null): RaiserModule {
@@ -6140,24 +6164,28 @@ export function compileRaiser(filePath: string, opts: CliOptions, session: Build
 	collectNativeDemands(buildNative);
 	const plan = units.plan;
 	const exported = units.exported;
-	let raiserMod: RaiserModule;
+	let raiserMod: RaiserModule | null = null;
 	let demands: Symbol[] = [];
 	let queued: CheckerError[] = [];
-	if (opts.viaChunks) {
-		const built = generateRaiserChunks(modules, graph.dispatchRegistry, plan, exported, exportRoutines);
-		collectNativeDemands(false);
-		dumpRaiserChunks(built.set);
-		const linked = linkRaiserChunks(built);
-		raiserMod = linked.module;
-		demands = linked.nativeDemands;
-		queued = linked.diagnostics;
-		for (const e of takeRaiserCompileErrors()) queued.push(e);
-		if (opts.viaArtifact && !queued.some((e: CheckerError): boolean => e.fatal)) raiserMod = throughArtifact(built.set);
-	} else {
-		raiserMod = generateRaiserProject(modules, graph.dispatchRegistry, plan, exported, exportRoutines);
-		collectNativeDemands(false);
-		demands = takeNativeDemands();
-		queued = takeRaiserCompileErrors();
+	try {
+		if (opts.viaChunks) {
+			const built = generateRaiserChunks(modules, graph.dispatchRegistry, plan, exported, exportRoutines);
+			collectNativeDemands(false);
+			dumpRaiserChunks(built.set);
+			const linked = linkRaiserChunks(built);
+			raiserMod = linked.module;
+			demands = linked.nativeDemands;
+			queued = linked.diagnostics;
+			for (const e of takeRaiserCompileErrors()) queued.push(e);
+			if (opts.viaArtifact && !queued.some((e: CheckerError): boolean => e.fatal)) raiserMod = throughArtifact(built.set);
+		} else {
+			raiserMod = generateRaiserProject(modules, graph.dispatchRegistry, plan, exported, exportRoutines);
+			collectNativeDemands(false);
+			demands = takeNativeDemands();
+			queued = takeRaiserCompileErrors();
+		}
+	} finally {
+		units.restore();
 	}
 	// Only a call the Raiser cannot run stops the build: other queued errors stay
 	// warnings, because a demanded std body can hold a site the run never reaches.
@@ -6171,7 +6199,7 @@ export function compileRaiser(filePath: string, opts: CliOptions, session: Build
 	}
 	if (refused > 0) stopBuild();
 	if (demands.length > 0) loadNativeBridges(demands, unitPaths, unitCtxs, opts);
-	return raiserMod;
+	return raiserMod!;
 }
 
 // --via-artifact: the module the run gets is the one the saved bytes load back as.

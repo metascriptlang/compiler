@@ -4431,6 +4431,25 @@ export function swapHeldBeyond(next: HeldBeyondState | null): HeldBeyondState {
 	return prev;
 }
 
+// The current notes as a state a lowering can extend without changing them.
+export function copyHeldBeyond(): HeldBeyondState {
+	const bySym = new HashMap<Symbol, HeldBeyond>();
+	for (const [sym, held] of _heldBySym) bySym.set(sym, copyHeld(held));
+	const byFieldNames = new HashMap<string, HashMap<Type, HeldBeyond>>();
+	for (const [names, byType] of _heldByFieldNames) {
+		const copied = new HashMap<Type, HeldBeyond>();
+		for (const [t, held] of byType) copied.set(t, copyHeld(held));
+		byFieldNames.set(names, copied);
+	}
+	return { bySym, byFieldNames, log: _heldLog.slice(0) };
+}
+
+function copyHeld(held: HeldBeyond): HeldBeyond {
+	const seen = new HashSet<Type>();
+	for (const t of held.seen) seen.add(t);
+	return { held: held.held.slice(0), seen };
+}
+
 export function resetHeldBeyond(): void {
 	_heldBySym = new HashMap<Symbol, HeldBeyond>();
 	_heldByFieldNames = new HashMap<string, HashMap<Type, HeldBeyond>>();

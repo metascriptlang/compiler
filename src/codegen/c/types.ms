@@ -121,6 +121,27 @@ export function swapHookSyms(next: HookSymsState | null): HookSymsState {
 	return prev;
 }
 
+function copyOpTable(table: OpTable): OpTable {
+	const copy = new OpTable();
+	for (const [key, sym] of table.syms) copy.syms.set(key, sym);
+	for (const [sym, key] of table.keyOfSym) copy.keyOfSym.set(sym, key);
+	for (const op of table.order) copy.order.push(op);
+	return copy;
+}
+
+// The current ops as a state a lowering can write without changing them.
+export function copyHookSyms(): HookSymsState {
+	const tables = new HashMap<string, OpTable>();
+	for (const [path, table] of _opTables) tables.set(path, copyOpTable(table));
+	const shared = copyOpTable(_opShared);
+	const writing = _opWriting == _opShared ? shared : tables.get(_opModule) ?? copyOpTable(_opWriting);
+	const view: OpTable[] = [];
+	for (const table of _opView) view.push(table == _opShared ? shared : table);
+	const rank = new HashMap<string, int32>();
+	for (const [path, at] of _opRank) rank.set(path, at);
+	return { shared, tables, module: _opModule, writing, view, ranked: _opRanked.slice(0), rank, merged: null };
+}
+
 export function resetHookSyms(): void {
 	_opShared = new OpTable();
 	_opTables = new HashMap<string, OpTable>();
