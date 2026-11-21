@@ -261,7 +261,7 @@ function rowsIn(
 	for (let k = 0; k < columns.length; k += 1) {
 		sigs.push(`${p.name}_${k}Ptr: uint32, ${p.name}_${k}Len: int32`);
 	}
-	lines.push(`const msbRows${i}: Vec<${type}> = [];`);
+	lines.push(`let msbRows${i}: Vec<${type}> = [];`);
 	lines.push("{");
 	for (let k = 0; k < columns.length; k += 1) {
 		const from = `msbVecFrom_${valueTypeOf(columns[k].kind)}`;
@@ -294,21 +294,20 @@ function rowsOut(f: BoundaryFunction, prefix: string): string {
 	const columns = rowColumns(f.resultLeaves);
 	const parts: string[] = [];
 	for (let k = 0; k < columns.length; k += 1) {
-		parts.push(`const msbC${k}: Vec<${valueTypeOf(columns[k].kind)}> = [];`);
+		parts.push(`let msbC${k}: Vec<${valueTypeOf(columns[k].kind)}> = [];`);
 	}
 	const pushes: string[] = [];
 	let at = 0;
 	for (const leaf of f.resultLeaves) {
-		const value = rowAt(leaf, "msbE");
+		const value = rowAt(leaf, "r[msbAt]");
 		const zero = enumZeroOf(prefix, leaf.enumOf);
 		if (leaf.nullable) {
 			pushes.push(`msbC${at++}.push(((${value} != null ? 1 : 0) as uint8));`);
 		}
 		if (leaf.kind == BoundaryKind.String) {
-			const ptr = leaf.nullable ? `(${value} != null ? msbStrPtr(${value}) : 0)` : `msbStrPtr(${value})`;
-			const len = leaf.nullable ? `(${value} != null ? ${value}.asBytes().length as int32 : 0)` : `${value}.asBytes().length as int32`;
-			pushes.push(`msbC${at}.push(${ptr});`);
-			pushes.push(`msbC${at + 1}.push(${len});`);
+			const held = leaf.nullable ? "OrZero" : "";
+			pushes.push(`msbC${at}.push(msbStrPtr${held}(${value}));`);
+			pushes.push(`msbC${at + 1}.push(msbStrBytes${held}(${value}));`);
 			at += 2;
 		} else {
 			const type = valueTypeOf(leaf.kind);
@@ -318,7 +317,7 @@ function rowsOut(f: BoundaryFunction, prefix: string): string {
 			at += 1;
 		}
 	}
-	parts.push(`for (const msbE of r) { ${pushes.join(" ")} }`);
+	parts.push(`for (let msbAt = 0; msbAt < r.length; msbAt += 1) { ${pushes.join(" ")} }`);
 	const args: string[] = [];
 	for (let c = 0; c < columns.length; c += 1) {
 		const t = valueTypeOf(columns[c].kind);
@@ -590,6 +589,15 @@ function stringHelperLines(): string[] {
 		"extern function msbStrOwned(block: int32): string;",
 		"function msbStrPtr(s: string): uint32 {",
 		"\treturn (s as cstring) as Ptr<uint8> as uint64 as uint32;",
+		"}",
+		"function msbStrBytes(s: string): int32 {",
+		"\treturn s.asBytes().length as int32;",
+		"}",
+		"function msbStrPtrOrZero(s: string | null): uint32 {",
+		"\treturn s != null ? msbStrPtr(s) : 0;",
+		"}",
+		"function msbStrBytesOrZero(s: string | null): int32 {",
+		"\treturn s != null ? msbStrBytes(s) : 0;",
 		"}",
 	];
 }

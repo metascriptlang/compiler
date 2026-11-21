@@ -593,8 +593,8 @@ test "wasm entry: a Vec of strings parameter adopts a pointer column and a lengt
 	const e = rowsEntry();
 	const s = e.source;
 	assert s.includes("export function msb_calc_names(ws_0Ptr: uint32, ws_0Len: int32, ws_1Ptr: uint32, ws_1Len: int32, k: int32): void {");
-	assert s.includes("\t\tconst msbRows0: Vec<string> = [];\n\t\t{\n\t\t\tconst ws_c0 = msbVecFrom_uint32(ws_0Ptr, ws_0Len);\n\t\t\tconst ws_c1 = msbVecFrom_int32(ws_1Ptr, ws_1Len);\n\t\t\tfor (let msbAt = 0; msbAt < ws_c0.length; msbAt += 1) {\n\t\t\t\tmsbRows0.push(msbStrAdopt(ws_c0[msbAt], ws_c1[msbAt]));\n\t\t\t}\n\t\t}\n\t\tconst r = msbm0_names(msbRows0, k);\n");
-	assert s.includes("const msbC0: Vec<uint32> = []; const msbC1: Vec<int32> = []; for (const msbE of r) { msbC0.push(msbStrPtr(msbE)); msbC1.push(msbE.asBytes().length as int32); } msb_rs_pp((msbC0 as Span<uint32>) as Ptr<void> as uint64 as uint32, msbC0.length as int32, (msbC1 as Span<int32>) as Ptr<void> as uint64 as uint32, msbC1.length as int32);");
+	assert s.includes("\t\tlet msbRows0: Vec<string> = [];\n\t\t{\n\t\t\tconst ws_c0 = msbVecFrom_uint32(ws_0Ptr, ws_0Len);\n\t\t\tconst ws_c1 = msbVecFrom_int32(ws_1Ptr, ws_1Len);\n\t\t\tfor (let msbAt = 0; msbAt < ws_c0.length; msbAt += 1) {\n\t\t\t\tmsbRows0.push(msbStrAdopt(ws_c0[msbAt], ws_c1[msbAt]));\n\t\t\t}\n\t\t}\n\t\tconst r = msbm0_names(msbRows0, k);\n");
+	assert s.includes("let msbC0: Vec<uint32> = []; let msbC1: Vec<int32> = []; for (let msbAt = 0; msbAt < r.length; msbAt += 1) { msbC0.push(msbStrPtr(r[msbAt])); msbC1.push(msbStrBytes(r[msbAt])); } msb_rs_pp((msbC0 as Span<uint32>) as Ptr<void> as uint64 as uint32, msbC0.length as int32, (msbC1 as Span<int32>) as Ptr<void> as uint64 as uint32, msbC1.length as int32);");
 	assert s.split("extern function msb_rs_pp(").length == 2;
 	assert e.jsLibrary.includes("\tmsb_rs_pp: (a0p, a0l, a1p, a1l) => Module['msb'].takes.pop()(a0p, a0l, a1p, a1l),");
 	assert e.runtimeMethods.join(",") == "HEAPU8";
@@ -604,16 +604,16 @@ test "wasm entry: a Vec of strings parameter adopts a pointer column and a lengt
 test "wasm entry: a nullable Vec of strings is rebuilt only when present and its result skips the result import when absent" {
 	const s = rowsEntry().source;
 	assert s.includes("export function msb_calc_maybeNames(wsSome: int32, ws_0Ptr: uint32,");
-	assert s.includes("const r = msbm0_maybeNames((wsSome != 0 ? msbRows0 : null));\n\t\tif (r != null) {\n\t\t\tconst msbC0: Vec<uint32> = [];");
+	assert s.includes("const r = msbm0_maybeNames((wsSome != 0 ? msbRows0 : null));\n\t\tif (r != null) {\n\t\t\tlet msbC0: Vec<uint32> = [];");
 }
 
 test "wasm entry: a Vec of structs parameter is rebuilt row by row from one column per scalar leaf, flag, and string pointer and length, and its result is split into the same columns" {
 	const e = rowsEntry();
 	const s = e.source;
 	assert s.includes("export function msb_calc_tags(ts_0Ptr: uint32, ts_0Len: int32, ts_1Ptr: uint32, ts_1Len: int32, ts_2Ptr: uint32, ts_2Len: int32, ts_3Ptr: uint32, ts_3Len: int32, ts_4Ptr: uint32, ts_4Len: int32, ts_5Ptr: uint32, ts_5Len: int32, ts_6Ptr: uint32, ts_6Len: int32, ts_7Ptr: uint32, ts_7Len: int32, ts_8Ptr: uint32, ts_8Len: int32, ts_9Ptr: uint32, ts_9Len: int32): void {");
-	assert s.includes("const msbRows0: Vec<msbm0_Tag> = [];");
+	assert s.includes("let msbRows0: Vec<msbm0_Tag> = [];");
 	assert s.includes("msbRows0.push({ name: msbStrAdopt(ts_c0[msbAt], ts_c1[msbAt]), n: ts_c2[msbAt], tone: (ts_c3[msbAt] as msbm0_Tone), at: { x: ts_c4[msbAt], y: (ts_c5[msbAt] != 0 ? ts_c6[msbAt] : null) }, note: (ts_c7[msbAt] != 0 ? msbStrAdopt(ts_c8[msbAt], ts_c9[msbAt]) : null) });");
-	assert s.includes("for (const msbE of r) { msbC0.push(msbStrPtr(msbE.name)); msbC1.push(msbE.name.asBytes().length as int32); msbC2.push(msbE.n); msbC3.push((msbE.tone as uint8)); msbC4.push(msbE.at.x); msbC5.push(((msbE.at.y != null ? 1 : 0) as uint8)); msbC6.push((msbE.at.y ?? 0)); msbC7.push(((msbE.note != null ? 1 : 0) as uint8)); msbC8.push((msbE.note != null ? msbStrPtr(msbE.note) : 0)); msbC9.push((msbE.note != null ? msbE.note.asBytes().length as int32 : 0)); }");
+	assert s.includes("for (let msbAt = 0; msbAt < r.length; msbAt += 1) { msbC0.push(msbStrPtr(r[msbAt].name)); msbC1.push(msbStrBytes(r[msbAt].name)); msbC2.push(r[msbAt].n); msbC3.push((r[msbAt].tone as uint8)); msbC4.push(r[msbAt].at.x); msbC5.push(((r[msbAt].at.y != null ? 1 : 0) as uint8)); msbC6.push((r[msbAt].at.y ?? 0)); msbC7.push(((r[msbAt].note != null ? 1 : 0) as uint8)); msbC8.push(msbStrPtrOrZero(r[msbAt].note)); msbC9.push(msbStrBytesOrZero(r[msbAt].note)); }");
 	assert s.includes("msb_rs_pppppppppp(");
 	assert s.includes("Tone as msbm0_Tone") && s.includes("Tag as msbm0_Tag");
 	for (const kind of ["uint32", "int32", "uint8"]) assert s.split(`function msbVecFrom_${kind}(`).length == 2, kind;
