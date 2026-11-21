@@ -867,7 +867,9 @@ function selectNativeToolchain(opts: CliOptions, path: string, stampRoot: string
 		const missing = try darwinSanitizerGap(opts, bundle, hostKey());
 	}
 	if (sdk != "") {
-		opts.passC = `-isysroot ${quoteCcArg(sdk)} -resource-dir ${quoteCcArg(join(bundle.root, `lib/clang/${bundle.version.split(".")[0]}`))} -mlinker-version=${BUNDLE_LD64_VERSION} ${opts.passC}`;
+		const triple = try darwinConfigTarget(config);
+		opts.ccConfigOwnsTarget = true;
+		opts.passC = `${triple} -isysroot ${quoteCcArg(sdk)} -resource-dir ${quoteCcArg(join(bundle.root, `lib/clang/${bundle.version.split(".")[0]}`))} -mlinker-version=${BUNDLE_LD64_VERSION} ${opts.passC}`;
 		opts.passL = `--ld-path=${quoteCcArg(join(bundle.root, "bin/ld64.lld"))} ${opts.passL}`;
 		return Result.ok(null);
 	}
@@ -891,6 +893,15 @@ function selectNativeToolchain(opts: CliOptions, path: string, stampRoot: string
 	if (opts.targetOs == "linux" && sanitizing) opts.ccBinary = `${opts.ccBinary} --target=${name.slice(0, name.indexOf("-"))}-unknown-linux-${opts.abi == "musl" ? "musl" : "gnu"}`;
 	opts.ccConfigOwnsTarget = true;
 	return Result.ok(null);
+}
+
+// A build against the Mac's own SDK keeps the bundle's deployment floor: without it clang takes the SDK's version,
+// and the same build would refuse to start on older Macs only where Xcode is installed.
+function darwinConfigTarget(config: string): Result<string, string> {
+	const text = readFile(config);
+	const triple = text.ok ? text.value.split("\n").find((line) => line.startsWith("--target=")) : undefined;
+	if (triple == undefined) return Result.err(`native toolchain: ${config} names no --target, so a build against the macOS SDK would take the SDK's deployment version\n  → install a bundle whose macOS config names its target`);
+	return Result.ok(triple.trim());
 }
 
 // clang links a glibc sanitizer runtime from the engine's resource directory; without the archive the build
@@ -1038,7 +1049,7 @@ test "a build that names no target compiles for this machine's CPU ahead of --pa
 	const root = selectionProbe(true);
 	assert root != "";
 	const config = join(root, `runtime/${nativeRuntimeConfig(platform, arch, "")}`);
-	assert ensureDir(config.slice(0, config.lastIndexOf("/"))).ok && writeFile(config, "").ok;
+	assert ensureDir(config.slice(0, config.lastIndexOf("/"))).ok && writeFile(config, `--target=${hostArch()}-apple-macos11.0\n`).ok;
 	const host = newCliOptions();
 	host.mode = MODE_RELEASE;
 	host.passC = "-march=x86-64-v3";
@@ -1085,14 +1096,22 @@ test "the macOS SDK memo answers only for the developer directory it was taken u
 	assert removeAll(stamps).ok;
 }
 
-test "a macOS build through the bundle tells the driver which linker it links with" {
+test "a macOS build against the Mac's SDK keeps the bundle's deployment target and tells the driver its linker" {
 	if (platform != "darwin") return;
 	const root = selectionProbe(true);
 	assert root != "";
+	const config = join(root, `runtime/darwin/${hostArch()}-macos.cfg`);
+	assert ensureDir(join(root, "runtime/darwin")).ok && writeFile(config, "-isysroot <CFGDIR>/sysroot\n").ok;
+	const untargeted = newCliOptions();
+	untargeted.mode = MODE_RELEASE;
+	const refused = selectNativeToolchain(untargeted, root, "");
+	assert !refused.ok && refused.error.contains("names no --target");
+	assert writeFile(config, `--target=${hostArch()}-apple-macos11.0\n-isysroot <CFGDIR>/sysroot\n`).ok;
 	const host = newCliOptions();
 	host.mode = MODE_RELEASE;
 	assert selectNativeToolchain(host, root, "").ok;
 	assert host.passC.contains("-mlinker-version=811.2") && host.passL.contains("ld64.lld");
+	assert host.passC.startsWith(`--target=${hostArch()}-apple-macos11.0 -isysroot `) && host.ccConfigOwnsTarget;
 	verifySelectedToolchain();
 	assert removeAll(root).ok;
 }
@@ -1100,7 +1119,7 @@ test "a macOS build through the bundle tells the driver which linker it links wi
 test "a macOS debug build links the bundle's minimal UBSan archive itself and refuses a bundle without it" {
 	const root = selectionProbe(true);
 	assert root != "";
-	assert ensureDir(join(root, "runtime/darwin")).ok && writeFile(join(root, "runtime/darwin/aarch64-macos.cfg"), "").ok;
+	assert ensureDir(join(root, "runtime/darwin")).ok && writeFile(join(root, "runtime/darwin/aarch64-macos.cfg"), "--target=aarch64-apple-macos11.0\n").ok;
 	const options = (mode: number): CliOptions => {
 		const opts = newCliOptions();
 		opts.targetOs = "macos";
