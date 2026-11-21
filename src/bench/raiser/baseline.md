@@ -359,3 +359,13 @@ to 15, two alternations: rowsEl raiser 4084 and 3747 ms before, 3883 and 3533 ms
 3799, 3811 and 3861); `object alloc 1k` 80.3 and 79.7 us/op, 76.1 and 77.1 after; `field ref store 1k`, which frees
 nothing, 14.2 and 14.3 before, 15.2 and 15.3 after, not explained (code placement in `dispatch` is a guess, not
 measured). Not yet taken on rtx in a quiet window.
+
+Inside `dispatch` (2026-11-22). A line-level profile of rowsEl (`xctrace` Time Profiler on macOS, a thin-LTO build with
+`-g`, 10569 samples including the compile) puts 36% of the run in `dispatch`, 37% of that on no source line (the jump
+and decode), and calls `writeRef` (6.4%), `enterFrame` (4.1%) and `leaveFrame` (3.7%) out of line although each is
+`@inline`, which is a hint the C compiler declines inside a function this large. A Ref register write that moves no
+shell is now the store alone, written in the arm (`storedWithoutShells` in `src/raiser/vm.ms`, at `LoadConst`, `MoveR`,
+`LoadSlot`, `LoadSlotR` and `LoadIndex`). rtx, quiet window (load 5 falling to 1.4), two alternations: rowsEl raiser 3021
+and 3030 ms before, 3005 and 2899 after; haro 2625 and 2616 before, 2599 and 2572 after; `field ref store 1k` 9.70 and
+9.65 us/op before, 9.31 and 9.25 after; `union number tag 1k` 42.9 and 43.1, 41.8 and 41.4. Loading a nil constant as
+`LoadNil` instead of `LoadConst` measured nothing beyond that (rowsEl 2964 and 3006, haro 2565 and 2574) and was not kept.
