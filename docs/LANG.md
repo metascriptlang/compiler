@@ -2061,13 +2061,25 @@ other object type or union.
 
 An object value that is no member of a union but a structural subtype of one (the narrowed literal above,
 or an object type with more fields) is stored as that member, the one with the most fields when several
-take it and the first declared among equals, so `"b" in v` answers as it does in TypeScript.
+take it and the first declared among equals. `"b" in v` asks which member is held, where TypeScript reads
+the object's own keys, so the two agree as long as the stored member has every key of the value that some
+member declares (`{ a; b; c }` into `{ a } | { a; b }` is stored as the second). A value whose stored
+member would lack such a key is refused: `AB = { a: number; b: string }` into `{ a: number } | { b: string }`
+is `… it would be stored as a member without 'b', which another member declares …`, where TypeScript accepts
+it and answers `"b" in v` true. `c as A` chooses the member; `"b" in v` is then false (TypeScript: true).
+Over one object type or class, `"k" in x` answers whether the type declares `k`, an optional member
+included, so a `size?:` the value leaves out answers true where TypeScript answers false.
 
 A fresh object literal against an undiscriminated union of object types must be one member whole, because
 a union value is stored as one member. A key no member declares is the error TypeScript reports
 (`'c' does not exist in type '{ a: number; } | { a: number; b: string; }'`); keys that only different
 members declare (`{ a: 1, b: "s" }` into `{ a: number } | { b: string }`) are refused too, where TypeScript
-keeps both on the one object. A literal with a spread or a computed key, and the empty literal (`{} as U`), are not checked this way.
+keeps both on the one object. A literal with a spread is built as the member the spread gives every
+required field of, the one with the most fields, and leaves out what that member lacks, as a spread into
+one object type does; a spread whose fields fit no member, or that would leave out a field another member
+declares, is refused (`the fields 'a', 'b' fit no single member of …`), where TypeScript accepts it. A
+literal with a computed key, a spread whose fields are not known, and the empty literal (`{} as U`) are not
+checked this way.
 
 An instance of a generic object type reaches `Readonly` of an instance with wider arguments as the same
 object, as the object types written out do: `Box<"a">` into `Readonly<Box<"a" | "b">>`, a nested
@@ -2133,6 +2145,22 @@ a generic union `Res<"a">` into `Readonly<Res<"a" | "b">>` prints `a` on C and J
 what a readonly tuple would still lack measured on main `f4731dc`: a tuple has no `length`, no `for … of`
 and no `includes`, `(typeof t)[number]` is not a type query, and a `Readonly<[number, string]>` local
 takes `t[0] = 2`.
+
+The stored member, spreads and `in` measured with a candidate of `wt/ts-satisfies` on main `a644e0a` (m1m,
+2026-11-21; the corpus programs on C, danger, JS, ESM, the Raiser and SAN, each accepted by tsc 5.9.2):
+`AB` into `{ a: number } | { b: string }` is one error as an initializer, an assignment, a return, an array
+element, a field, under `| null`, under `Readonly` and as an argument, where tsc accepts each and node prints
+`ba` (the installed build `26f8f1c` accepted it and stored it as the member without `b`). Corpus
+`unionTakesStructuralSubtype` now ends `s 1 2 s`, `a a`; node prints `s 1 2 s`, `ba ba`, the second line
+being the `as` above (before: `processNode: unhandled kind SpreadExpr` on C, exit 1 on JS).
+`1211-inKeywordNarrowsUnion` ends `leaf pair`, `made`, `true false true true` and
+`1260-inKeywordSeesMethodsAndAccessors` ends `true true false`, as node prints (before, on C: `operator 'in'
+reached codegen unresolved`). `"size" in pin` for `const pin: Pin = { text: "p" }` with `size?: int32` prints
+`true` on C and JS, as the installed build's JS did, where node prints `false`. `"x" in xs` over an array or
+a `Map` still stops the C build with `internal: operator 'in' reached codegen unresolved` (JS prints
+`false`); guard `operatorUnresolvedGate` holds that message. Refusals are `handoff/unionContextual.ms`. Not
+measured: `in` over an instance of a generic object type or a value struct, and a spread of a value with an
+optional member.
 
 ## MetaScript-Specific Syntax
 
