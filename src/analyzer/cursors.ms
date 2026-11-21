@@ -93,6 +93,7 @@ function graphCanHold(holder: Type | null, part: Type | null): boolean {
 function lentSources(call: Node): Node[] {
 	const sources: Node[] = [];
 	viewCallSources(call, sources);
+	if (call.nodeType != null && call.nodeType.kind == TypeKind.Borrow) return borrowedFirstSource(call, sources);
 	const formals = calledRoutineType(call)?.typeChildren ?? null;
 	const args = (call.data as CallExprData).arguments;
 	const shift = call.flags.has(NodeFlag.ExtCall) ? 1 : 0;
@@ -103,6 +104,13 @@ function lentSources(call: Node): Node[] {
 		if (formals == null || fi < 0 || fi >= formals.length || graphCanHold(formals[fi], call.nodeType)) out.push(a);
 	}
 	return out;
+}
+
+function borrowedFirstSource(call: Node, sources: Node[]): Node[] {
+	const recv = receiverOf(call);
+	const first = recv != null ? recv : ((call.data as CallExprData).arguments.length > 0 ? (call.data as CallExprData).arguments[0] : null);
+	if (first == null || !sources.includes(first)) throw new Error(`internal: a call returning Borrow<T> has no first argument to root its view in`);
+	return [first];
 }
 
 function lentTempInit(p: Partitions, sym: Symbol | null): Node | null {
