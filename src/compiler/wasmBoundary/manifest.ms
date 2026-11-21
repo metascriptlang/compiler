@@ -198,6 +198,43 @@ export function leafLetters(leaves: BoundaryLeaf[]): string {
 	return letters;
 }
 
+export function isRows(kind: BoundaryKind, element: BoundaryKind): boolean {
+	return kind == BoundaryKind.Vec
+		&& (element == BoundaryKind.String || element == BoundaryKind.Struct);
+}
+
+export enum RowRole {
+	Flag,
+	Value,
+	Ptr,
+	Len,
+}
+
+export interface RowColumn {
+	leaf: int32;
+	role: RowRole;
+	kind: BoundaryKind;
+}
+
+export function rowColumns(leaves: BoundaryLeaf[]): RowColumn[] {
+	const columns: RowColumn[] = [];
+	for (let j = 0; j < leaves.length; j += 1) {
+		const leaf = leaves[j];
+		if (leaf.nullable) columns.push({ leaf: j, role: RowRole.Flag, kind: BoundaryKind.U8 });
+		if (leaf.kind == BoundaryKind.String) {
+			columns.push({ leaf: j, role: RowRole.Ptr, kind: BoundaryKind.U32 });
+			columns.push({ leaf: j, role: RowRole.Len, kind: BoundaryKind.I32 });
+		} else {
+			columns.push({ leaf: j, role: RowRole.Value, kind: leaf.kind });
+		}
+	}
+	return columns;
+}
+
+export function rowLettersOf(leaves: BoundaryLeaf[]): string {
+	return "p".repeat(rowColumns(leaves).length);
+}
+
 const SLOT_LETTERS = "ijfd";
 
 export function structResultInSlots(f: BoundaryFunction): boolean {
@@ -461,6 +498,12 @@ function callbackParamMode(k: BoundaryKind, pt: Type): BoundaryMode {
 	return isReadonlyView(pt) ? BoundaryMode.Borrowed : BoundaryMode.Shared;
 }
 
+function arrayFix(pt: Type): string {
+	if (pt.kind != TypeKind.Array) return "";
+	return "; a Vec of strings or structs crosses only as a parameter or result "
+		+ "of an exported function, so call the callback once per element";
+}
+
 function callbackOf(
 	c: Collector,
 	what: string,
@@ -545,7 +588,7 @@ function callbackOf(
 				declared,
 				`and ${role} takes only bool, integer, `
 					+ "float and string parameters, each also nullable, and "
-					+ "Span-of-number parameters" + orObject,
+					+ "Span-of-number parameters" + orObject + arrayFix(pt),
 			);
 			ok = false;
 		} else {
@@ -912,22 +955,68 @@ function valueShape(
 	if (t.kind == TypeKind.Array && t.typeReturn != null) {
 		const et = peeled(t.typeReturn!);
 		const element = isMaybeType(et) ? null : scalarKind(et);
-		if (element == null) {
-			refuse(
-				c,
-				"vec-element",
-				what,
-				t,
-				"and a Vec crosses the boundary as a copy of bool, integer or float "
-					+ "elements",
-			);
-			return null;
-		}
 		const handle = null;
 		const kind = BoundaryKind.Vec;
-		return { kind, nullable, leaves: [], element, handle, className: "", enumOf: null };
+		if (element != null) {
+			return { kind, nullable, leaves: [], element, handle, className: "", enumOf: null };
+		}
+		if (!isMaybeType(et) && et.kind == TypeKind.String) {
+			const leaf: BoundaryLeaf = { path: [], kind: BoundaryKind.String, nullable: false, enumOf: null };
+			return { kind, nullable, leaves: [leaf], element: BoundaryKind.String, handle, className: "", enumOf: null };
+		}
+		if (!isMaybeType(et) && isStructType(et)) {
+			return rowsOfStruct(c, what, t, et, nullable);
+		}
+		refuse(
+			c,
+			"vec-element",
+			what,
+			t,
+			"and a Vec crosses the boundary as a copy of bool, integer or float "
+				+ "elements, of strings, or of structs the module exports; for "
+				+ "anything else pass the elements as separate Vec parameters of "
+				+ "numbers",
+		);
+		return null;
 	}
 	return null;
+}
+
+function rowsOfStruct(
+	c: Collector,
+	what: string,
+	vec: Type,
+	et: Type,
+	nullable: boolean,
+): ValueShape | null {
+	if (!isExportedTarget(c, et)) {
+		const shown = describe(et);
+		refuse(
+			c,
+			"vec-struct-unexported",
+			what,
+			vec,
+			`and ${shown} must be exported by this module for a Vec of it to cross: `
+				+ `export it, or re-export it with export { ${shown} }`,
+		);
+		return null;
+	}
+	const leaves: BoundaryLeaf[] = [];
+	if (!structLeaves(c, what, et, [], leaves)) return null;
+	if (leaves.length == 0) {
+		refuse(
+			c,
+			"vec-struct-empty",
+			what,
+			vec,
+			`and ${describe(et)} has no fields, so a Vec of it has no values to copy: `
+				+ "pass its length as an int32",
+		);
+		return null;
+	}
+	const kind = BoundaryKind.Vec;
+	const element = BoundaryKind.Struct;
+	return { kind, nullable, leaves, element, handle: null, className: et.sym!.name, enumOf: null };
 }
 
 function keepsCallback(decl: Node | null, at: int32): boolean {
@@ -1136,6 +1225,7 @@ function paramOf(
 		const param = plainParam(name, shape.kind, nullable, BoundaryMode.Copied);
 		param.leaves = shape.leaves;
 		param.element = shape.element;
+		if (isRows(shape.kind, shape.element) && shape.className != "") param.structName = shape.className;
 		return param;
 	}
 	if (c.errors.length == errorsBefore) {
@@ -1232,7 +1322,13 @@ function crossesAsPointerAndLength(kind: BoundaryKind): boolean {
 function wireNamesOf(p: BoundaryParam): string[] {
 	const names: string[] = [];
 	if (p.nullable) names.push(p.name + "Some");
-	if (crossesAsPointerAndLength(p.kind)) {
+	if (isRows(p.kind, p.element)) {
+		const columns = rowColumns(p.leaves);
+		for (let k = 0; k < columns.length; k += 1) {
+			names.push(`${p.name}_${k}Ptr`);
+			names.push(`${p.name}_${k}Len`);
+		}
+	} else if (crossesAsPointerAndLength(p.kind)) {
 		names.push(p.name + "Ptr");
 		names.push(p.name + "Len");
 	} else if (p.kind == BoundaryKind.Struct) {
@@ -1350,6 +1446,15 @@ function boundaryFunction(
 	const settled = awaits ? awaitedType(ft.typeReturn) : ft.typeReturn;
 	const result = resultOf(c, settled);
 	if (!ok || result == null) return null;
+	if (awaits && isRows(result!.kind, result!.element)) {
+		cannotCross(
+			c,
+			"vec-rows-promise",
+			"it returns a Promise of a Vec of strings or structs, which has no "
+				+ "boundary form yet: return the Vec from a function that is not async",
+		);
+		return null;
+	}
 	const settledStruct = awaits && result!.kind == BoundaryKind.Struct ? payloadOf(peeled(settled!)) : null;
 	if (settledStruct != null && !isExportedTarget(c, settledStruct!)) {
 		const shown = describe(settledStruct!);

@@ -18,6 +18,10 @@ import {
 	fieldInWasmMemory,
 	leafLetters,
 	leafLiteral,
+	isRows,
+	rowColumns,
+	rowLettersOf,
+	RowRole,
 	waitKeyOf,
 	holdsJsObject,
 	crossesJsObject,
@@ -233,6 +237,97 @@ const RESULT_SOME_LINES = [
 	"extern function msbSomeAt(): int32;",
 	"extern function msbSome(): int32;",
 ];
+
+function vecTake(element: BoundaryKind): string {
+	const t = valueTypeOf(element);
+	const base = `(r as Span<${t}>) as Ptr<void> as uint64 as int32`;
+	return `msb_rv(${base}, r.length as int32);`;
+}
+
+function rowAt(leaf: BoundaryLeaf, base: string): string {
+	return leaf.path.length == 0 ? base : `${base}.${leaf.path.join(".")}`;
+}
+
+function rowsIn(
+	p: BoundaryParam,
+	i: int32,
+	prefix: string,
+	sigs: string[],
+): string[] {
+	const columns = rowColumns(p.leaves);
+	const lines: string[] = [];
+	const type = p.element == BoundaryKind.String ? "string" : prefix + p.structName!;
+	const col = (k: int32): string => `${p.name}_c${k}`;
+	for (let k = 0; k < columns.length; k += 1) {
+		sigs.push(`${p.name}_${k}Ptr: uint32, ${p.name}_${k}Len: int32`);
+	}
+	lines.push(`const msbRows${i}: Vec<${type}> = [];`);
+	lines.push("{");
+	for (let k = 0; k < columns.length; k += 1) {
+		const from = `msbVecFrom_${valueTypeOf(columns[k].kind)}`;
+		lines.push(`\tconst ${col(k)} = ${from}(${p.name}_${k}Ptr, ${p.name}_${k}Len);`);
+	}
+	const values: string[] = [];
+	let at = 0;
+	for (const leaf of p.leaves) {
+		const flag = leaf.nullable ? `${col(at++)}[msbAt]` : "";
+		let value = "";
+		if (leaf.kind == BoundaryKind.String) {
+			value = `msbStrAdopt(${col(at)}[msbAt], ${col(at + 1)}[msbAt])`;
+			at += 2;
+		} else {
+			const alias = enumAliasOf(prefix, leaf.enumOf);
+			value = alias == "" ? `${col(at)}[msbAt]` : `(${col(at)}[msbAt] as ${alias})`;
+			at += 1;
+		}
+		values.push(flag == "" ? value : orMaybe(flag, value));
+	}
+	const row = p.element == BoundaryKind.String ? values[0] : leafLiteral(p.leaves, values, 0);
+	lines.push(`\tfor (let msbAt = 0; msbAt < ${col(0)}.length; msbAt += 1) {`);
+	lines.push(`\t\tmsbRows${i}.push(${row});`);
+	lines.push("\t}");
+	lines.push("}");
+	return lines;
+}
+
+function rowsOut(f: BoundaryFunction, prefix: string): string {
+	const columns = rowColumns(f.resultLeaves);
+	const parts: string[] = [];
+	for (let k = 0; k < columns.length; k += 1) {
+		parts.push(`const msbC${k}: Vec<${valueTypeOf(columns[k].kind)}> = [];`);
+	}
+	const pushes: string[] = [];
+	let at = 0;
+	for (const leaf of f.resultLeaves) {
+		const value = rowAt(leaf, "msbE");
+		const zero = enumZeroOf(prefix, leaf.enumOf);
+		if (leaf.nullable) {
+			pushes.push(`msbC${at++}.push(((${value} != null ? 1 : 0) as uint8));`);
+		}
+		if (leaf.kind == BoundaryKind.String) {
+			const ptr = leaf.nullable ? `(${value} != null ? msbStrPtr(${value}) : 0)` : `msbStrPtr(${value})`;
+			const len = leaf.nullable ? `(${value} != null ? ${value}.asBytes().length as int32 : 0)` : `${value}.asBytes().length as int32`;
+			pushes.push(`msbC${at}.push(${ptr});`);
+			pushes.push(`msbC${at + 1}.push(${len});`);
+			at += 2;
+		} else {
+			const type = valueTypeOf(leaf.kind);
+			const held = leaf.nullable ? `(${value} ?? ${zero == "" ? zeroOf(leaf.kind) : zero})` : value;
+			const stored = zero == "" ? held : `(${held} as ${type})`;
+			pushes.push(`msbC${at}.push(${stored});`);
+			at += 1;
+		}
+	}
+	parts.push(`for (const msbE of r) { ${pushes.join(" ")} }`);
+	const args: string[] = [];
+	for (let c = 0; c < columns.length; c += 1) {
+		const t = valueTypeOf(columns[c].kind);
+		args.push(`(msbC${c} as Span<${t}>) as Ptr<void> as uint64 as uint32`);
+		args.push(`msbC${c}.length as int32`);
+	}
+	parts.push(`msb_rs_${rowLettersOf(f.resultLeaves)}(${args.join(", ")});`);
+	return parts.join(" ");
+}
 
 function settledTypeOf(cb: BoundaryCallback): string {
 	const type = cb.resultObject != null
@@ -655,9 +750,14 @@ function wrapperLines(
 			}
 			BoundaryKind.Vec => {
 				if (p.nullable) sigs.push(`${some}: int32`);
-				sigs.push(`${p.name}Ptr: uint32, ${p.name}Len: int32`);
-				const from = `msbVecFrom_${valueTypeOf(p.element)}`;
-				argList.push(present(`${from}(${p.name}Ptr, ${p.name}Len)`));
+				if (isRows(p.kind, p.element)) {
+					for (const l of rowsIn(p, i, prefix, sigs)) keeps.push(l);
+					argList.push(present(`msbRows${i}`));
+				} else {
+					sigs.push(`${p.name}Ptr: uint32, ${p.name}Len: int32`);
+					const from = `msbVecFrom_${valueTypeOf(p.element)}`;
+					argList.push(present(`${from}(${p.name}Ptr, ${p.name}Len)`));
+				}
 			}
 			BoundaryKind.Span => {
 				sigs.push(`${p.name}Ptr: uint32, ${p.name}Len: int32`);
@@ -708,9 +808,9 @@ function wrapperLines(
 			}
 		},
 		BoundaryKind.Vec => {
-			const t = valueTypeOf(f.resultElement);
-			const base = `(r as Span<${t}>) as Ptr<void> as uint64 as int32`;
-			const take = `msb_rv(${base}, r.length as int32);`;
+			const take = isRows(f.result, f.resultElement)
+				? rowsOut(f, prefix)
+				: vecTake(f.resultElement);
 			guardedExport(f, sig, keeps, "void", takenBody(f, call, take), "", cells, backs)
 		},
 		BoundaryKind.Typed => {
@@ -993,7 +1093,12 @@ function usageOf(fns: BoundaryFunction[], calls: BoundaryCallback[]): EntryUsage
 		for (const leaf of f.resultLeaves) addEnum(usage, f, leaf.enumOf);
 		if (f.result == BoundaryKind.Vec) {
 			usage.readsHeap = true;
-			hasVecResult = true;
+			if (isRows(f.result, f.resultElement)) {
+				usage.hasString = true;
+				addResultImport("msb_rs_" + rowLettersOf(f.resultLeaves));
+			} else {
+				hasVecResult = true;
+			}
 		}
 		if (f.result == BoundaryKind.Struct) {
 			const letters = leafLetters(f.resultLeaves);
@@ -1041,13 +1146,22 @@ function usageOf(fns: BoundaryFunction[], calls: BoundaryCallback[]): EntryUsage
 				usage.hasString = true;
 				usage.copiesIn = true;
 			}
-			if (p.kind == BoundaryKind.Vec || p.kind == BoundaryKind.Span) {
+			if (isRows(p.kind, p.element)) {
+				usage.readsHeap = true;
+				usage.copiesIn = true;
+				usage.hasString = true;
+				for (const col of rowColumns(p.leaves)) {
+					if (col.kind == BoundaryKind.F32) usage.copiesFloat32 = true;
+					if (!usage.vecElements.includes(col.kind)) usage.vecElements.push(col.kind);
+				}
+			} else if (p.kind == BoundaryKind.Vec || p.kind == BoundaryKind.Span) {
 				usage.readsHeap = true;
 				usage.copiesIn = true;
 				if (p.element == BoundaryKind.F32) usage.copiesFloat32 = true;
 			}
 			if (
 				p.kind == BoundaryKind.Vec
+				&& !isRows(p.kind, p.element)
 				&& !usage.vecElements.includes(p.element)
 			) {
 				usage.vecElements.push(p.element);

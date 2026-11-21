@@ -10,6 +10,7 @@ import {
 	BoundaryCallback,
 	BoundaryEnum,
 	BoundaryFunction,
+	BoundaryLeaf,
 	BoundaryMode,
 	BoundaryParam,
 	Manifest,
@@ -25,6 +26,9 @@ import {
 	waitKeyOf,
 	holdsJsObject,
 	crossesJsObject,
+	isRows,
+	rowColumns,
+	RowRole,
 } from "./manifest";
 
 export interface JsModuleBindings {
@@ -148,6 +152,43 @@ function elementsCheck(
 	return `__msbElems(${source}, ${range}, ${elementArgs(element)}, ${at});`;
 }
 
+function rowTypeLabel(p: BoundaryParam): string {
+	return p.element == BoundaryKind.String ? "string" : p.structName!;
+}
+
+function leafChecks(
+	x: string,
+	leaves: BoundaryLeaf[],
+	ranged: boolean,
+	at: (what: string) => string,
+	label: string,
+): string[] {
+	const out: string[] = [];
+	const seen: string[] = [];
+	for (const leaf of leaves) {
+		for (let d = 1; d < leaf.path.length; d += 1) {
+			const prefix = leaf.path.slice(0, d).join(".");
+			if (seen.includes(prefix)) continue;
+			seen.push(prefix);
+			const where = at(`${label} field '${prefix}'`);
+			out.push(objectCheck(`${x}.${prefix}`, where));
+		}
+		const path = leaf.path.join(".");
+		const where = at(`${label} field '${path}'`);
+		const skip = leaf.nullable ? `if (${x}.${path} != null) ` : "";
+		if (leaf.kind == BoundaryKind.String) {
+			const value = `${x}.${path}`;
+			const check = `__msbType(${value}, "string", "string", ${where});`;
+			out.push(skip + check);
+		} else {
+			const e = ranged ? leaf.enumOf : null;
+			const check = valueCheck(leaf.kind, e, `${x}.${path}`, where);
+			out.push(skip + check + ";");
+		}
+	}
+	return out;
+}
+
 function paramChecks(f: BoundaryFunction): string[] {
 	const out: string[] = [];
 	for (let i = 0; i < f.params.length; i += 1) {
@@ -171,33 +212,22 @@ function paramChecks(f: BoundaryFunction): string[] {
 			}
 			BoundaryKind.Struct => {
 				out.push(objectCheck(x, at(label)));
-				const seen: string[] = [];
-				for (const leaf of p.leaves) {
-					for (let d = 1; d < leaf.path.length; d += 1) {
-						const prefix = leaf.path.slice(0, d).join(".");
-						if (seen.includes(prefix)) continue;
-						seen.push(prefix);
-						const where = at(`${label} field '${prefix}'`);
-						out.push(objectCheck(`${x}.${prefix}`, where));
-					}
-					const path = leaf.path.join(".");
-					const where = at(`${label} field '${path}'`);
-					const skip = leaf.nullable ? `if (${x}.${path} != null) ` : "";
-					if (leaf.kind == BoundaryKind.String) {
-						const value = `${x}.${path}`;
-						const check = `__msbType(${value}, "string", "string", ${where});`;
-						out.push(skip + check);
-					} else {
-						const e = ranged ? leaf.enumOf : null;
-						const check = valueCheck(leaf.kind, e, `${x}.${path}`, where);
-						out.push(skip + check + ";");
-					}
-				}
+				for (const l of leafChecks(x, p.leaves, ranged, at, label)) out.push(l);
 			}
 			BoundaryKind.Vec => {
-				const type = quoted(`Vec<${msTypeOf(p.element)}>`);
-				const list = `__msbList(${x}, ${type}, ${at(label)})`;
-				out.push(elementsCheck(list, `0, ${x}.length`, p.element, at(label)));
+				if (isRows(p.kind, p.element)) {
+					const type = quoted(`Vec<${rowTypeLabel(p)}>`);
+					out.push(`__msbList(${x}, ${type}, ${at(label)});`);
+					const each = at(`${label} element`);
+					const inner: string[] = p.element == BoundaryKind.Struct
+						? [objectCheck("e", each), ...leafChecks("e", p.leaves, ranged, at, `${label} element`)]
+						: [`__msbType(e, "string", "string", ${each});`];
+					out.push(`for (let k = 0; k < ${x}.length; k++) { const e = ${x}[k]; ${inner.join(" ")} }`);
+				} else {
+					const type = quoted(`Vec<${msTypeOf(p.element)}>`);
+					const list = `__msbList(${x}, ${type}, ${at(label)})`;
+					out.push(elementsCheck(list, `0, ${x}.length`, p.element, at(label)));
+				}
 			}
 			BoundaryKind.Span => {
 				const type = quoted(`Span<${msTypeOf(p.element)}>`);
@@ -432,10 +462,47 @@ function forwardsUnchanged(
 		|| adapter == `(${list}) => { ${call}; }`;
 }
 
+function leafAt(base: string, leaf: BoundaryLeaf): string {
+	return leaf.path.length == 0 ? base : `${base}.${leaf.path.join(".")}`;
+}
+
+function rowsTaker(f: BoundaryFunction): string {
+	const columns = rowColumns(f.resultLeaves);
+	const names: string[] = [];
+	const reads: string[] = [];
+	for (let k = 0; k < columns.length; k += 1) {
+		names.push(`x${2 * k}`);
+		names.push(`x${2 * k + 1}`);
+		reads.push(`c${k} = ${vecOut(`x${2 * k} >>> 0`, `x${2 * k + 1}`, columns[k].kind)}`);
+	}
+	const values: string[] = [];
+	let at = 0;
+	for (const leaf of f.resultLeaves) {
+		const flag = leaf.nullable ? `c${at++}` : "";
+		let value = "";
+		if (leaf.kind == BoundaryKind.String) {
+			value = `__msbDec(c${at}[i], c${at + 1}[i])`;
+			at += 2;
+		} else {
+			value = `c${at}[i]`;
+			at += 1;
+		}
+		values.push(flag == "" ? value : `${flag}[i] !== 0 ? ${value} : null`);
+	}
+	const row = f.resultElement == BoundaryKind.String
+		? values[0]
+		: leafLiteral(f.resultLeaves, values, 0);
+	const loop = `for (let i = 0; i < c0.length; i++) o.push(${row});`;
+	return `(${names.join(", ")}) => { const ${reads.join(", ")}; const o = []; ${loop} r = o; }`;
+}
+
 function takerOf(f: BoundaryFunction): string {
 	if (f.result == BoundaryKind.Object) return "(x) => { r = __msb.obj(x); }";
 	if (f.result == BoundaryKind.String) {
 		return "(p, n) => { r = __msbDec(p >>> 0, n); }";
+	}
+	if (f.result == BoundaryKind.Vec && isRows(f.result, f.resultElement)) {
+		return rowsTaker(f);
 	}
 	if (f.result == BoundaryKind.Vec) {
 		return `(p, n) => { r = ${vecOut("p >>> 0", "n", f.resultElement)}; }`;
@@ -540,6 +607,7 @@ function functionSharesViews(f: BoundaryFunction): boolean {
 	let views = 0;
 	let written = false;
 	for (const p of f.params) {
+		if (isRows(p.kind, p.element)) continue;
 		if (p.kind == BoundaryKind.Vec || p.kind == BoundaryKind.Span) views += 1;
 		if (p.kind == BoundaryKind.Span && p.mode == BoundaryMode.Shared) {
 			written = true;
@@ -645,6 +713,39 @@ function wrapperLines(
 			argList.push(`${name} ? ${name}[0] : 0, ${name} ? ${name}[1] : 0`);
 		}
 	};
+	const encodeRows = (i: int32, p: BoundaryParam, x: string): void => {
+		const rows = `r${i}`;
+		encodes.push(`\t\tconst ${rows} = ${p.nullable ? `${x} ?? []` : x};`);
+		const columns = rowColumns(p.leaves);
+		for (let k = 0; k < columns.length; k += 1) {
+			const col = columns[k];
+			const leaf = p.leaves[col.leaf];
+			const le = leafAt("e", leaf);
+			const names = `${i}_${k}`;
+			let array = `q${names}`;
+			if (col.role == RowRole.Flag) {
+				encodes.push(`\t\tconst ${array} = ${rows}.map((e) => ${le} == null ? 0 : 1);`);
+			} else if (col.role == RowRole.Value) {
+				const zero = scalarFacts(col.kind, "zero").jsZero;
+				const value = leaf.nullable ? `${le} == null ? ${zero} : ${le}` : le;
+				encodes.push(`\t\tconst ${array} = ${rows}.map((e) => ${value});`);
+			} else if (col.role == RowRole.Ptr) {
+				const table = `s${i}_${col.leaf}`;
+				const lens = `l${i}_${col.leaf}`;
+				encoded.push(table);
+				cleanup.push(`if (${table} && !sent) for (const q of ${table}) if (q) __msbMod._free(q);`);
+				const absent = leaf.nullable ? `if (v == null) { ${table}.push(0); ${lens}.push(0); } else ` : "";
+				const put = `{ ${table}.push(__msbEncOwned(v)); ${lens}.push(__msbLen); }`;
+				encodes.push(`\t\t${table} = []; const ${lens} = [];`);
+				encodes.push(`\t\tfor (const e of ${rows}) { const v = ${le}; ${absent}${put} }`);
+				array = table;
+			} else {
+				array = `l${i}_${col.leaf}`;
+			}
+			const view = `${array}, 0, ${array}.length, ${typedArrayOf(col.kind)}`;
+			encode(`e${names}`, view, "__msbCopyInOwned", true, "");
+		}
+	};
 	const cellTakers: string[] = [];
 	const writes: string[] = [];
 	const holds: string[] = [];
@@ -702,14 +803,18 @@ function wrapperLines(
 				}
 			}
 			BoundaryKind.Vec => {
-				const view = `a${i}, 0, a${i}.length, ${typedArrayOf(p.element)}`;
-				if (shared) {
-					const entry = `${view}, "copy", ${quoted(`parameter '${p.name}'`)}`;
-					encoded.push(`c${i}`);
-					sharedNames.push(`c${i}`);
-					sharedViews.push(own == "" ? `[${entry}]` : `${own} ? null : [${entry}]`);
+				if (isRows(p.kind, p.element)) {
+					encodeRows(i, p, x);
+				} else {
+					const view = `a${i}, 0, a${i}.length, ${typedArrayOf(p.element)}`;
+					if (shared) {
+						const entry = `${view}, "copy", ${quoted(`parameter '${p.name}'`)}`;
+						encoded.push(`c${i}`);
+						sharedNames.push(`c${i}`);
+						sharedViews.push(own == "" ? `[${entry}]` : `${own} ? null : [${entry}]`);
+					}
+					encode(`e${i}`, view, "__msbCopyInOwned", true, own);
 				}
-				encode(`e${i}`, view, "__msbCopyInOwned", true, own);
 			}
 			BoundaryKind.Span => {
 				const array = typedArrayOf(p.element);
