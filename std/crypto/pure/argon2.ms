@@ -29,10 +29,6 @@ function put32(out: uint8[], at: int32, value: number): void {
 	out[at + 3] = ((v >> 24) & 255) as uint8;
 }
 
-function carry(sum: uint32, addend: uint32): uint32 {
-	return sum < addend ? 1 : 0;
-}
-
 /** The high 32 bits of a * b: one 64-bit product on C, 16-bit halves elsewhere so no step leaves 32 bits. */
 function mulHigh(a: uint32, b: uint32): uint32 {
 	when (c) {
@@ -49,82 +45,127 @@ function mulHigh(a: uint32, b: uint32): uint32 {
 	}
 }
 
-/** The BlaMka G of RFC 9106 3.6 on words a, b, c and d of the block, each held as its `w.low` and `w.high` halves. */
-function mixG(w: Argon2Work, a: int32, b: int32, c: int32, d: int32): void {
-	let al = w.low[a & 127];
-	let ah = w.high[a & 127];
-	let bl = w.low[b & 127];
-	let bh = w.high[b & 127];
-	let cl = w.low[c & 127];
-	let ch = w.high[c & 127];
-	let dl = w.low[d & 127];
-	let dh = w.high[d & 127];
-	{
-		const ml = al * bl;
-		const sum = al + bl;
-		const twice = ml << 1;
-		const total = sum + twice;
-		ah = ah + bh + ((mulHigh(al, bl) << 1) | (ml >> 31)) + carry(sum, bl) + carry(total, twice);
-		al = total;
-		const xl = dl ^ al;
-		dl = dh ^ ah;
-		dh = xl;
-	}
-	{
-		const ml = cl * dl;
-		const sum = cl + dl;
-		const twice = ml << 1;
-		const total = sum + twice;
-		ch = ch + dh + ((mulHigh(cl, dl) << 1) | (ml >> 31)) + carry(sum, dl) + carry(total, twice);
-		cl = total;
-		const xl = bl ^ cl;
-		const xh = bh ^ ch;
-		bh = (xh >> 24) | (xl << 8);
-		bl = (xl >> 24) | (xh << 8);
-	}
-	{
-		const ml = al * bl;
-		const sum = al + bl;
-		const twice = ml << 1;
-		const total = sum + twice;
-		ah = ah + bh + ((mulHigh(al, bl) << 1) | (ml >> 31)) + carry(sum, bl) + carry(total, twice);
-		al = total;
-		const xl = dl ^ al;
-		const xh = dh ^ ah;
-		dh = (xh >> 16) | (xl << 16);
-		dl = (xl >> 16) | (xh << 16);
-	}
-	{
-		const ml = cl * dl;
-		const sum = cl + dl;
-		const twice = ml << 1;
-		const total = sum + twice;
-		ch = ch + dh + ((mulHigh(cl, dl) << 1) | (ml >> 31)) + carry(sum, dl) + carry(total, twice);
-		cl = total;
-		const xl = bl ^ cl;
-		const xh = bh ^ ch;
-		bh = (xh << 1) | (xl >> 31);
-		bl = (xl << 1) | (xh >> 31);
-	}
-	w.low[a & 127] = al;
-	w.high[a & 127] = ah;
-	w.low[b & 127] = bl;
-	w.high[b & 127] = bh;
-	w.low[c & 127] = cl;
-	w.high[c & 127] = ch;
-	w.low[d & 127] = dl;
-	w.high[d & 127] = dh;
+/** The word of a group at register `r`, in rows (consecutive words) or in columns (pairs a row apart). */
+function slot(columns: boolean, base: int32, r: int32): int32 {
+	return columns ? base + 16 * (r >> 1) + (r & 1) : base + r;
 }
 
-function permute(w: Argon2Work, i0: int32, i1: int32, i2: int32, i3: int32, i4: int32, i5: int32, i6: int32, i7: int32, i8: int32, i9: int32, i10: int32, i11: int32, i12: int32, i13: int32, i14: int32, i15: int32): void {
-	mixG(w, i0, i4, i8, i12);
-	mixG(w, i1, i5, i9, i13);
-	mixG(w, i2, i6, i10, i14);
-	mixG(w, i3, i7, i11, i15);
-	mixG(w, i0, i5, i10, i15);
-	mixG(w, i1, i6, i11, i12);
-	mixG(w, i2, i7, i8, i13);
-	mixG(w, i3, i4, i9, i14);
+/** The BlaMka rounds of RFC 9106 3.6 over the 8 groups of `w`, G written with bitwise operators only so the JS build keeps every half as int32 bits. */
+function rounds(w: Argon2Work, columns: boolean): void {
+	for (let blk = 0; blk < 8; blk++) {
+		const base = columns ? 2 * blk : 16 * blk;
+		for (let g = 0; g < 8; g++) {
+			const j = g & 3;
+			const diag = g >> 2;
+			const a = slot(columns, base, j);
+			const b = slot(columns, base, 4 + ((j + diag) & 3));
+			const c = slot(columns, base, 8 + ((j + 2 * diag) & 3));
+			const d = slot(columns, base, 12 + ((j + 3 * diag) & 3));
+			let al = w.low[a & 127];
+			let ah = w.high[a & 127];
+			let bl = w.low[b & 127];
+			let bh = w.high[b & 127];
+			let cl = w.low[c & 127];
+			let ch = w.high[c & 127];
+			let dl = w.low[d & 127];
+			let dh = w.high[d & 127];
+			{
+				const ml = al * bl;
+				const sum = al + bl;
+				const twice = ml << 1;
+				const total = sum + twice;
+				const a0 = al & 0xffff;
+				const a1 = al >>> 16;
+				const b0 = bl & 0xffff;
+				const b1 = bl >>> 16;
+				const lh = a0 * b1;
+				const hl = a1 * b0;
+				const mid = ((a0 * b0) >>> 16) + (lh & 0xffff) + (hl & 0xffff);
+				const high = (a1 * b1) + (lh >>> 16) + (hl >>> 16) + (mid >>> 16);
+				const c1 = ((al & bl) | ((al | bl) & ~sum)) >>> 31;
+				const c2 = ((sum & twice) | ((sum | twice) & ~total)) >>> 31;
+				ah = ah + bh + ((high << 1) | (ml >>> 31)) + c1 + c2;
+				al = total;
+				const xl = dl ^ al;
+				dl = dh ^ ah;
+				dh = xl;
+			}
+			{
+				const ml = cl * dl;
+				const sum = cl + dl;
+				const twice = ml << 1;
+				const total = sum + twice;
+				const a0 = cl & 0xffff;
+				const a1 = cl >>> 16;
+				const b0 = dl & 0xffff;
+				const b1 = dl >>> 16;
+				const lh = a0 * b1;
+				const hl = a1 * b0;
+				const mid = ((a0 * b0) >>> 16) + (lh & 0xffff) + (hl & 0xffff);
+				const high = (a1 * b1) + (lh >>> 16) + (hl >>> 16) + (mid >>> 16);
+				const c1 = ((cl & dl) | ((cl | dl) & ~sum)) >>> 31;
+				const c2 = ((sum & twice) | ((sum | twice) & ~total)) >>> 31;
+				ch = ch + dh + ((high << 1) | (ml >>> 31)) + c1 + c2;
+				cl = total;
+				const xl = bl ^ cl;
+				const xh = bh ^ ch;
+				bh = (xh >>> 24) | (xl << 8);
+				bl = (xl >>> 24) | (xh << 8);
+			}
+			{
+				const ml = al * bl;
+				const sum = al + bl;
+				const twice = ml << 1;
+				const total = sum + twice;
+				const a0 = al & 0xffff;
+				const a1 = al >>> 16;
+				const b0 = bl & 0xffff;
+				const b1 = bl >>> 16;
+				const lh = a0 * b1;
+				const hl = a1 * b0;
+				const mid = ((a0 * b0) >>> 16) + (lh & 0xffff) + (hl & 0xffff);
+				const high = (a1 * b1) + (lh >>> 16) + (hl >>> 16) + (mid >>> 16);
+				const c1 = ((al & bl) | ((al | bl) & ~sum)) >>> 31;
+				const c2 = ((sum & twice) | ((sum | twice) & ~total)) >>> 31;
+				ah = ah + bh + ((high << 1) | (ml >>> 31)) + c1 + c2;
+				al = total;
+				const xl = dl ^ al;
+				const xh = dh ^ ah;
+				dh = (xh >>> 16) | (xl << 16);
+				dl = (xl >>> 16) | (xh << 16);
+			}
+			{
+				const ml = cl * dl;
+				const sum = cl + dl;
+				const twice = ml << 1;
+				const total = sum + twice;
+				const a0 = cl & 0xffff;
+				const a1 = cl >>> 16;
+				const b0 = dl & 0xffff;
+				const b1 = dl >>> 16;
+				const lh = a0 * b1;
+				const hl = a1 * b0;
+				const mid = ((a0 * b0) >>> 16) + (lh & 0xffff) + (hl & 0xffff);
+				const high = (a1 * b1) + (lh >>> 16) + (hl >>> 16) + (mid >>> 16);
+				const c1 = ((cl & dl) | ((cl | dl) & ~sum)) >>> 31;
+				const c2 = ((sum & twice) | ((sum | twice) & ~total)) >>> 31;
+				ch = ch + dh + ((high << 1) | (ml >>> 31)) + c1 + c2;
+				cl = total;
+				const xl = bl ^ cl;
+				const xh = bh ^ ch;
+				bh = (xh << 1) | (xl >>> 31);
+				bl = (xl << 1) | (xh >>> 31);
+			}
+			w.low[a & 127] = al >>> 0;
+			w.high[a & 127] = ah >>> 0;
+			w.low[b & 127] = bl >>> 0;
+			w.high[b & 127] = bh >>> 0;
+			w.low[c & 127] = cl >>> 0;
+			w.high[c & 127] = ch >>> 0;
+			w.low[d & 127] = dl >>> 0;
+			w.high[d & 127] = dh >>> 0;
+		}
+	}
 }
 
 when (c) {
@@ -710,12 +751,8 @@ function compressPairs(w: Argon2Work, x: Span<uint32>, xPos: int32, yPos: int32,
 			v[outPos + 2 * i + 1] = high;
 		}
 	}
-	for (let i = 0; i < 128; i += 16) {
-		permute(w, i, i + 1, i + 2, i + 3, i + 4, i + 5, i + 6, i + 7, i + 8, i + 9, i + 10, i + 11, i + 12, i + 13, i + 14, i + 15);
-	}
-	for (let i = 0; i < 16; i += 2) {
-		permute(w, i, i + 1, i + 16, i + 17, i + 32, i + 33, i + 48, i + 49, i + 64, i + 65, i + 80, i + 81, i + 96, i + 97, i + 112, i + 113);
-	}
+	rounds(w, false);
+	rounds(w, true);
 	for (let i = 0; i < 128; i++) {
 		v[outPos + 2 * i] = v[outPos + 2 * i] ^ w.low[i];
 		v[outPos + 2 * i + 1] = v[outPos + 2 * i + 1] ^ w.high[i];
