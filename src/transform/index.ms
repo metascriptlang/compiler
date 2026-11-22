@@ -74,6 +74,7 @@ import { lowerReturnThroughFinally } from "./lowering/returnThroughFinallyLower"
 import { lowerJsVarParam } from "./lowering/jsVarParamLower";
 import { lowerValueParamSnapshot } from "./lowering/valueParamSnapshot";
 import { lowerJsPointers } from "./lowering/jsPointerLower";
+import { markJsCursors } from "./lowering/jsCursorMark";
 import { lowerPointerAddresses } from "./lowering/pointerAddressLower";
 import { lowerAwaitSpill } from "./lowering/awaitSpill";
 import { lowerAsyncModuleBody } from "./lowering/asyncModuleBody";
@@ -421,6 +422,7 @@ export function transformProgramTail(head: TransformHead, asyncModuleBody: boole
 	flowLap("pass.lowerBitSet");
 	result = lowerDCE(result, ctx);
 	flowLap("pass.lowerDCE");
+	if (jsBackend) { result = markJsCursors(result, ctx); flowLap("pass.markJsCursors"); }
 	// The 64-bit pass runs first so the width passes below never see the nodes
 	// it consumed.
 	if (jsBackend) { result = refuseUnfoldedSizeofJS(result, ctx); flowLap("pass.refuseUnfoldedSizeofJS"); }

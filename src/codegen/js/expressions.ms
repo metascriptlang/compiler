@@ -15,7 +15,7 @@ import { emit, emitNode, mark, markNamed, JSGenerator, escapeJSString, emitJoine
 import { mangleProcName, mangledFunctionName, mangledGlobalName, isModuleGlobalVar, resolveOverloadWinner, referenceName, mangleQualified, mangleModuleName, overloadAt, buildModuleNameRoots } from "../c/names";
 import { arrayOf, emitArrayElement, emitCopyOnRead, emitNativeArg, emitValueAssign, jsDefaultValue, jsMovedValue, nativeResultCopy } from "./valueCopy";
 import { emitCollectionNew, emitCollectionFromPairs } from "./valueKey";
-import { enumMemberName, hasFlag, SymbolFlag } from "../../checker/symbol";
+import { enumMemberName, hasFlag, isCursorSym, SymbolFlag } from "../../checker/symbol";
 import { isExtensionRoutine, isNativePattern, routineKindFlag } from "../../checker/context";
 import { int64ToDecimal } from "../../utils/string";
 import { isRuntimeProcSym, runtimeRef } from "../../transform/util";
@@ -341,7 +341,11 @@ export function emitBinaryExpr(gen: JSGenerator, node: Node): void {
 	const d = node.data as BinaryExprData;
 	// Assignment doesn't need outer parens
 	if (d.operator == "=") {
-		if (!emitValueAssign(gen, d.left, d.right)) {
+		if (d.left.kind == NodeKind.Identifier && isCursorSym(d.left.resolvedSym)) {
+			emitNode(gen, d.left);
+			emit(gen, " = ");
+			emitNode(gen, d.right);
+		} else if (!emitValueAssign(gen, d.left, d.right)) {
 			emitNode(gen, d.left);
 			emit(gen, " = ");
 			emitCopyOnRead(gen, d.right);

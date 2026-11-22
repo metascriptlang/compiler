@@ -12,7 +12,7 @@ import { runtimeRef } from "../../transform/util";
 import { emit, emitNode, emitIndent, emitNewline, emitLine, JSGenerator, emitBlockInline, emitBlockOrStmt, escapeJSString, declareBinding } from "./emit";
 import { safeJsName, jsSymbolName } from "./expressions";
 import { emitCopyOnRead, jsDefaultValue } from "./valueCopy";
-import { hasFlag, SymbolFlag } from "../../checker/symbol";
+import { hasFlag, isCursorSym, SymbolFlag } from "../../checker/symbol";
 
 // A failing assert must abandon the rest of its test body — the C harness does
 // this with `goto` after setting msErr, so the JS side throws and lets the
@@ -66,7 +66,8 @@ function emitVariableBinding(gen: JSGenerator, node: Node): void {
 	emit(gen, jsSymbolName(gen, node.resolvedSym, d.declName));
 	if (d.initializer != null) {
 		emit(gen, " = ");
-		emitCopyOnRead(gen, d.initializer);
+		if (isCursorSym(node.resolvedSym)) emitNode(gen, d.initializer);
+		else emitCopyOnRead(gen, d.initializer);
 	} else {
 		let declType = node.nodeType;
 		if (declType == null && node.resolvedSym != null) declType = node.resolvedSym.symbolType;
