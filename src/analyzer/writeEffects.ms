@@ -2807,12 +2807,18 @@ function neverWritten(w: WriteEffects, slot: string): boolean {
 	const bare = bareSlot(slot);
 	if (written == null || !bare.startsWith("F:")) return false;
 	const holders = written.get(bare);
-	if (holders == null) return true;
-	const read = slotHolder(w, slot);
-	for (const h of holders) {
-		if (mayBePartOf(w, h, read, 0)) return false;
+	let never = true;
+	if (holders != null) {
+		const read = slotHolder(w, slot);
+		for (const h of holders) {
+			if (mayBePartOf(w, h, read, 0)) {
+				never = false;
+				break;
+			}
+		}
 	}
-	return true;
+	if (lowerReadsOn()) recordLowerRead("", "writtenField", slot, never ? "0" : "1");
+	return never;
 }
 
 function deathCanBeSeen(w: WriteEffects, owner: Type): boolean {
