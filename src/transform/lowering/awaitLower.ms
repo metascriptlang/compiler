@@ -39,11 +39,11 @@ import { TransformContext, ModuleFact, freshTempSym, freshOwnedSym, SymSet, crea
 import { skipsModule } from "../moduleFacts";
 import { forEachChild, anyDescendant, Visit, mapChildren } from "../../ast/visitor";
 import { walkExpandBlocksHooked, containsExprKind, walkNode } from "../walker";
-import { cloneIdent, makeCall, makeVarDecl, makeExprStmt, makeNumber, makeIdentResolved, makeBlock, makeReturn, makeString, makeIf, makeBinary, makeAssign, makeDefaultValue, unboxVoidPtrToTyped, runtimeRef, makeNull, attachedOpSym, makeTypedIdentResolved, isRuntimeProcSym, ownedInFuture, isSoleFutureRead, makeFutureCopyRead, makeOwnsValueCheck, typedFutureReadFn, makeBool, makeUnary, makeTryFinally, makeMember, jsGlobalRef } from "../util";
+import { cloneIdent, makeCall, makeVarDecl, makeExprStmt, makeNumber, makeIdentResolved, makeBlock, makeReturn, makeString, makeIf, makeBinary, makeAssign, makeDefaultValue, unboxVoidPtrToTyped, runtimeRef, makeNull, attachedOpSym, makeTypedIdentResolved, isRuntimeProcSym, ownedInFuture, isSoleFutureRead, makeFutureCopyRead, makeOwnsValueCheck, typedFutureReadFn, makeBool, makeUnary, makeTryFinally } from "../util";
 import { lowerDefer } from "./deferLower";
-import { createPtr, createPrimitive, awaitedType, isAwaitable, booleanType, closureStorageType } from "../../checker/types";
+import { createPtr, createPrimitive, awaitedType, isAwaitable, needsValueCopy, booleanType, closureStorageType } from "../../checker/types";
 import { isActorMessageCall } from "../../checker/sendable";
-import { TypeKind, AttachedOp, FunctionExprData, ArrowFunctionData, IdentifierData, MemberExprData } from "../../ast/node";
+import { TypeKind, AttachedOp, FunctionExprData, ArrowFunctionData, IdentifierData, MemberExprData, TryCatchStmtData } from "../../ast/node";
 import { injectCancelSafePoints } from "./cancelSafePoints";
 import { RoutineFlag, routineFlagSet, setFlag, SymbolFlag } from "../../checker/symbol";
 import { Symbol } from "../../ast/node";
@@ -931,39 +931,22 @@ export function lowerHeldSpawns(program: Node, ctx: TransformContext): Node {
 	_heldJs = ctx.jsBackend;
 	holdSpawns(program, ctx);
 	if (!skipsModule(program, ctx, (0 as BitSet<ModuleFact>).incl(ModuleFact.Defer), "pass.lowerHeldSpawns.lowerDefer")) lowerDefer(program, ctx);
-	return _heldJs ? noteLendsJs(program, ctx, false) : program;
+	return _heldJs ? noteLendsJs(program, ctx) : program;
 }
 
 // JS runs no analyzer, so the lends the C analyzer and spawn lowering note on the
 // running actor (`msActorLendFuture`) are noted here from the checker's facts: an
 // actor CALL that lends past the call, and a spawn whose closure is not isolated.
 // Any other call that lends past the call is only watched, so its join observes it.
-function noteLendsJs(n: Node, ctx: TransformContext, inActor: boolean): Node {
-	const below = inActor || n.kind == NodeKind.ActorDecl;
-	mapChildren(n, (c: Node): Node => c == null ? c : noteLendsJs(c, ctx, below));
-	if (inActor && isRoutineNode(n)) scopeAwaitsJs(n, ctx);
-	if (inActor && n.kind == NodeKind.CallExpr) stampPromiseHandlersJs(n);
-	return n.kind == NodeKind.CallExpr ? noteActorLendJs(n) : n;
-}
-
-// A `.then`, `.catch` or `.finally` handler an actor registers runs under the actor's right
-// too: it is stamped with the scope it was registered in (`msActorStamp`).
-function stampPromiseHandlersJs(call: Node): void {
-	const cd = call.data as CallExprData;
-	if (cd.callee.kind != NodeKind.MemberExpr) return;
-	const member = cd.callee.data as MemberExprData;
-	if ((member.property != "then" && member.property != "catch" && member.property != "finally") || !isAwaitable(member.object.nodeType)) return;
-	const loc = call.location;
-	for (let i = 0; i < cd.arguments.length; i += 1) {
-		const handler = cd.arguments[i];
-		const stamped = makeCall(makeMember(jsGlobalRef("__msActorRt", loc), "stamp", loc), [handler], loc);
-		stamped.nodeType = handler.nodeType;
-		cd.arguments[i] = stamped;
-	}
+function noteLendsJs(n: Node, ctx: TransformContext): Node {
+	mapChildren(n, (c: Node): Node => c == null ? c : noteLendsJs(c, ctx));
+	if (isRoutineNode(n)) scopeAwaitsJs(n, ctx);
+	if (n.kind != NodeKind.CallExpr) return n;
+	stampPromiseHandlersJs(n);
+	return noteActorLendJs(n);
 }
 
 function noteActorLendJs(n: Node): Node {
-	if (n.kind != NodeKind.CallExpr) return n;
 	const actorLend = isSpawnNode(n) ? !n.flags.has(NodeFlag.Isolated) : n.flags.has(NodeFlag.LendsPastCall) && isActorMessageCall(n);
 	if (!actorLend && !n.flags.has(NodeFlag.LendsPastCall)) return n;
 	const noted = actorLend
@@ -973,11 +956,28 @@ function noteActorLendJs(n: Node): Node {
 	return noted;
 }
 
+// A `.then`, `.catch` or `.finally` handler runs under the scope it was registered in, as C's
+// `msActorStamp` stamps a callback (a no-op where no actor was running).
+function stampPromiseHandlersJs(call: Node): void {
+	const cd = call.data as CallExprData;
+	if (cd.callee.kind != NodeKind.MemberExpr) return;
+	const member = cd.callee.data as MemberExprData;
+	if ((member.property != "then" && member.property != "catch" && member.property != "finally") || !isAwaitable(member.object.nodeType)) return;
+	for (let i = 0; i < cd.arguments.length; i += 1) {
+		const handler = cd.arguments[i];
+		const stamped = makeCall(runtimeRef("msScopeStamp", call.location), [handler], call.location);
+		stamped.nodeType = handler.nodeType;
+		cd.arguments[i] = stamped;
+	}
+}
+
 // A JS await resumes its routine as a plain microtask, outside the actor's processing right
 // that its jobs run under (ULTRALOCK A4). C stamps a continuation with the scope it started in
 // and swaps that scope in around each step (`msActorScopeSwap`, actor.h `msActorJobCall`); here
-// the routine captures the scope it starts in, leaves it before each suspension, re-enters it
-// when the await resumes (a rejection included) and leaves it in a finally at its end.
+// every routine with an await captures the scope it starts in, leaves it as the await suspends
+// (the awaited value is untouched, so the await takes the ticks it always took), re-enters it
+// when the await resumes and at the entry of each catch and finally block, and leaves it in a
+// finally at its end.
 function scopeAwaitsJs(fn: Node, ctx: TransformContext): void {
 	if (routineFlagSet(routineFlags(fn)).has(RoutineFlag.Generator)) return;
 	const loc = fn.location;
@@ -989,26 +989,39 @@ function scopeAwaitsJs(fn: Node, ctx: TransformContext): void {
 		(fn.data as ArrowFunctionData).arrowBody = block;
 	}
 	const scope = freshTempSym(ctx, "scope", VOID_PTR_TYPE);
-	const rt = (name: string, args: Node[]): Node => makeCall(makeMember(jsGlobalRef("__msActorRt", loc), name, loc), args, loc);
+	const scopeRef = (): Node => makeIdentResolved(scope, loc);
+	const back = (): Node => makeExprStmt(makeCall(runtimeRef("msScopeBack", loc), [scopeRef()], loc), loc);
+	const reenter = (b: Node): void => {
+		if (b != null && b.kind == NodeKind.BlockStmt) (b.data as BlockStmtData).statements = [back()].concat((b.data as BlockStmtData).statements);
+	};
 	const wrap = (c: Node): Node => {
 		if (c == null) return c;
 		if (isRoutineNode(c) || c.kind == NodeKind.ClassDecl) return c;
 		mapChildren(c, wrap);
+		if (c.kind == NodeKind.TryCatchStmt) {
+			const t = c.data as TryCatchStmtData;
+			if (t.hasCatchClause) reenter(t.catchBody);
+			reenter(t.finallyBody);
+			return c;
+		}
 		if (c.kind != NodeKind.AwaitExpr) return c;
 		const d = c.data as AwaitExprData;
 		const resumed = d.awaitArg;
-		const out = rt("scopeOut", [makeIdentResolved(scope, loc), resumed]);
+		const out = makeCall(runtimeRef("msScopeOut", loc), [scopeRef(), resumed], loc);
 		out.nodeType = resumed.nodeType;
 		d.awaitArg = out;
-		const entered = rt("scopeIn", [makeIdentResolved(scope, loc), c]);
+		// open: a value-typed await stays unscoped after it resumes, because JS codegen copies a value read
+		// only where the node is not a call, and a call around the await would drop that copy.
+		if (needsValueCopy(c.nodeType)) return c;
+		const entered = makeCall(runtimeRef("msScopeIn", loc), [scopeRef(), c], loc);
 		entered.nodeType = c.nodeType;
 		return entered;
 	};
 	mapChildren(block, wrap);
-	const decl = makeVarDecl(scope.name, rt("scope", []), DeclKind.Const, loc);
+	const decl = makeVarDecl(scope.name, makeCall(runtimeRef("msScopeCapture", loc), [], loc), DeclKind.Const, loc);
 	decl.resolvedSym = scope;
 	decl.nodeType = VOID_PTR_TYPE;
-	const end = makeBlock([makeExprStmt(rt("scopeEnd", [makeIdentResolved(scope, loc)]), loc)], loc);
+	const end = makeBlock([makeExprStmt(makeCall(runtimeRef("msScopeEnd", loc), [scopeRef()], loc), loc)], loc);
 	const inner = makeTryFinally(makeBlock((block.data as BlockStmtData).statements, loc), end, loc);
 	(block.data as BlockStmtData).statements = [decl, inner];
 }

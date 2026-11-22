@@ -169,6 +169,71 @@ return q;`);
 	unreachable;
 }
 
+// An async routine's continuation resumes as a plain microtask, outside the actor right its jobs
+// run under (ULTRALOCK A4). The routine captures the scope it starts in (null when it starts
+// outside any actor), leaves it before each suspension and re-enters it on resume, at the entry
+// of a catch or finally block, and leaves it when the routine ends, so no other microtask sees it.
+@compilerFunc
+function msScopeCapture(): unknown {
+	@emit(`var g = globalThis.__msActors, a = g !== undefined ? g.cur : undefined;
+if (a === undefined || g.next !== g.curNext) return null;
+return { a: a, call: a.__msCall, on: true, prev: { cur: a, curNext: g.curNext, call: a.__msCall } };`);
+	unreachable;
+}
+
+function msScopeLeave(sc: unknown): void {
+	@emit(`if (!${sc}.on) return;
+${sc}.on = false;
+var g = globalThis.__msActors, p = ${sc}.prev;
+g.cur = p.cur;
+g.curNext = p.curNext;
+${sc}.a.__msCall = p.call;`);
+}
+
+@compilerFunc
+function msScopeBack(sc: unknown): void {
+	@emit(`if (${sc} === null || ${sc}.on) return;
+var g = globalThis.__msActors, a = ${sc}.a;
+${sc}.prev = { cur: g.cur, curNext: g.curNext, call: a.__msCall };
+g.cur = a;
+g.curNext = g.next;
+a.__msCall = ${sc}.call;
+${sc}.on = true;`);
+}
+
+@compilerFunc
+function msScopeOut(sc: unknown, v: unknown): unknown {
+	@emit(`if (${sc} !== null) ${msScopeLeave}(${sc});
+return ${v};`);
+	unreachable;
+}
+
+@compilerFunc
+function msScopeIn(sc: unknown, v: unknown): unknown {
+	@emit(`${msScopeBack}(${sc});
+return ${v};`);
+	unreachable;
+}
+
+@compilerFunc
+function msScopeEnd(sc: unknown): void {
+	@emit(`if (${sc} !== null) ${msScopeLeave}(${sc});`);
+}
+
+@compilerFunc
+function msScopeStamp(f: unknown): unknown {
+	@emit(`var sc = ${msScopeCapture}();
+if (sc === null || typeof ${f} !== "function") return ${f};
+sc.on = false;
+var fn = ${f};
+return function () {
+	var on = sc.on;
+	${msScopeBack}(sc);
+	try { return fn.apply(this, arguments); } finally { if (!on) ${msScopeLeave}(sc); }
+};`);
+	unreachable;
+}
+
 @compilerFunc
 function msActorLendFuture(p: unknown): unknown {
 	@emit(`var g = globalThis.__msActors, rt = globalThis.__msActorRt;
