@@ -762,3 +762,151 @@ export function getOutputDir(this h: ConfigHeader): LazyPath {
 export function getOutputFile(this h: ConfigHeader): LazyPath {
 	return generated(h, h.includePath);
 }
+
+export enum ObjCopyFormat { Bin, Hex, Elf }
+
+export enum ObjCopyStrip { None, Debug, DebugAndSymbols }
+
+export interface SectionFlags {
+	alloc?: boolean;
+	contents?: boolean;
+	load?: boolean;
+	readonly?: boolean;
+	code?: boolean;
+	exclude?: boolean;
+	large?: boolean;
+	merge?: boolean;
+	strings?: boolean;
+}
+
+export interface AddSection {
+	sectionName: string;
+	file: LazyPath;
+}
+
+export interface SetSectionAlignment {
+	sectionName: string;
+	alignment: number;
+}
+
+export interface SetSectionFlags {
+	sectionName: string;
+	flags: SectionFlags;
+}
+
+export interface ObjCopyOptions {
+	basename?: string;
+	format?: ObjCopyFormat;
+	onlySection?: string;
+	padTo?: number;
+	compressDebug?: boolean;
+	strip?: ObjCopyStrip;
+	extractToSeparateFile?: boolean;
+	addSection?: AddSection;
+	setSectionAlignment?: SetSectionAlignment;
+	setSectionFlags?: SetSectionFlags;
+}
+
+export class ObjCopy extends BuildNode {
+	input: LazyPath;
+	basename: string;
+	argv: CommandArg[];
+	separateDebug: boolean;
+	constructor(input: LazyPath, basename: string, separateDebug: boolean) {
+		super("objCopy", "");
+		this.input = input;
+		this.basename = basename;
+		this.argv = [];
+		this.separateDebug = separateDebug;
+		dependOn(this, input);
+	}
+}
+
+function sectionFlagList(f: SectionFlags): string {
+	const names: string[] = [];
+	if (f.alloc ?? false) names.push("alloc");
+	if (f.contents ?? false) names.push("contents");
+	if (f.load ?? false) names.push("load");
+	if (f.readonly ?? false) names.push("readonly");
+	if (f.code ?? false) names.push("code");
+	if (f.exclude ?? false) names.push("exclude");
+	if (f.large ?? false) names.push("large");
+	if (f.merge ?? false) names.push("merge");
+	if (f.strings ?? false) names.push("strings");
+	return names.join(",");
+}
+
+function checkSectionName(option: string, name: string): void {
+	if (name == "" || name.includes("=")) throw new Error(`objCopy: ${option} names the section '${name}'; a section name is not empty and has no '='`);
+}
+
+function checkCount(option: string, value: number, least: number): void {
+	if (Math.floor(value) != value || value < least || value > 9007199254740991) throw new Error(`objCopy: ${option} is ${value}, which is not a whole number of at least ${least}`);
+}
+
+function textArg(text: string): CommandArg {
+	return { kind: ArgKind.Text, text, path: null };
+}
+
+export function objCopy(input: LazyPath, o: ObjCopyOptions = {}): ObjCopy {
+	const strip = o.strip ?? ObjCopyStrip.None;
+	const separate = o.extractToSeparateFile ?? false;
+	const padTo = o.padTo ?? null;
+	if (padTo != null) {
+		checkCount("padTo", padTo, 0);
+		if (o.format != ObjCopyFormat.Bin) throw new Error("objCopy: padTo pads a raw binary; set format: ObjCopyFormat.Bin");
+	}
+	if (separate && strip == ObjCopyStrip.None) throw new Error("objCopy: extractToSeparateFile has debug sections to move only when strip is Debug or DebugAndSymbols");
+	if (o.basename != null && (o.basename == "" || o.basename.includes("/"))) throw new Error(`objCopy: basename '${o.basename}' is not a file name`);
+	const made = new ObjCopy(input, o.basename ?? "", separate);
+	const argv = made.argv;
+	if (o.onlySection != null) {
+		argv.push(textArg("-j"));
+		argv.push(textArg(o.onlySection));
+	}
+	if (strip == ObjCopyStrip.Debug) argv.push(textArg("--strip-debug"));
+	if (strip == ObjCopyStrip.DebugAndSymbols) argv.push(textArg("--strip-all"));
+	if (padTo != null) {
+		argv.push(textArg("--pad-to"));
+		argv.push(textArg(`${padTo}`));
+	}
+	if (o.format == ObjCopyFormat.Bin) {
+		argv.push(textArg("-O"));
+		argv.push(textArg("binary"));
+	}
+	if (o.format == ObjCopyFormat.Hex) {
+		argv.push(textArg("-O"));
+		argv.push(textArg("ihex"));
+	}
+	if (o.compressDebug ?? false) argv.push(textArg("--compress-debug-sections"));
+	const add = o.addSection ?? null;
+	if (add != null) {
+		checkSectionName("addSection", add.sectionName);
+		argv.push(textArg("--add-section"));
+		argv.push({ kind: ArgKind.File, text: `${add.sectionName}=`, path: add.file });
+		dependOn(made, add.file);
+	}
+	const align = o.setSectionAlignment ?? null;
+	if (align != null) {
+		checkSectionName("setSectionAlignment", align.sectionName);
+		checkCount("setSectionAlignment.alignment", align.alignment, 1);
+		argv.push(textArg("--set-section-alignment"));
+		argv.push(textArg(`${align.sectionName}=${align.alignment}`));
+	}
+	const flags = o.setSectionFlags ?? null;
+	if (flags != null) {
+		checkSectionName("setSectionFlags", flags.sectionName);
+		argv.push(textArg("--set-section-flags"));
+		argv.push(textArg(`${flags.sectionName}=${sectionFlagList(flags.flags)}`));
+	}
+	made.description = `objcopy ${input.sub == "" ? "output" : input.sub}`;
+	return made;
+}
+
+export function getOutput(this c: ObjCopy): LazyPath {
+	return generated(c, "");
+}
+
+export function getOutputSeparatedDebug(this c: ObjCopy): LazyPath | null {
+	return c.separateDebug ? generated(c, ".debug") : null;
+}

@@ -6,7 +6,8 @@ import { stepStoreRoot, storedOutput, storeScratch, storePublish } from "./store
 import { atomicCopyFile, atomicWriteFile } from "../io";
 import { exists, isDir, readDir, readFile, writeFile, ensureDir, removeAll } from "std/fs";
 import { join, dirname, basename, isAbsolute } from "std/fs/path";
-import { execPath, platform, findOnPath, envPairs } from "std/process";
+import { execPath, platform, findOnPath, envPairs, execFileCapture } from "std/process";
+import { metascriptHome, resolveRuntimeDir } from "../../utils/path";
 import { spawn, ChildProcess, ChildStream } from "std/process/child";
 import { totalMem } from "std/os";
 import { writeStdout, writeStderr } from "std/io";
@@ -50,6 +51,7 @@ export interface Execution {
 	hashed: string[];
 	maxRss: number;
 	claimedRss: number;
+	baseNames: HashMap<int32, string>;
 }
 
 function buildMaxRss(opts: CliOptions): number {
@@ -63,7 +65,7 @@ function bytes(n: number): string {
 }
 
 export function newExecution(graph: BuildGraph, opts: CliOptions, projectRoot: string, dryRun: boolean, passArgs: string[], target: int32, jobs: int32): Execution {
-	return { graph, opts, projectRoot, outputs: new HashMap<int32, string>(), digests: new HashMap<int32, string>(), dryRun, ran: [], reused: [], fromStore: new HashSet<int32>(), results: new HashMap<int32, NodeResult>(), succeeded: 0, failures: 0, passArgs, target, jobs, seed: opts.graphSeed, hashed: [], maxRss: buildMaxRss(opts), claimedRss: 0 };
+	return { graph, opts, projectRoot, outputs: new HashMap<int32, string>(), digests: new HashMap<int32, string>(), dryRun, ran: [], reused: [], fromStore: new HashSet<int32>(), results: new HashMap<int32, NodeResult>(), succeeded: 0, failures: 0, passArgs, target, jobs, seed: opts.graphSeed, hashed: [], maxRss: buildMaxRss(opts), claimedRss: 0, baseNames: new HashMap<int32, string>() };
 }
 
 function shuffle(plan: GraphNode[], seed: int32): void {
@@ -144,6 +146,7 @@ function pathOf(x: Execution, p: GraphPath): string {
 	const out = x.outputs.get(p.producer);
 	if (out == null) throw new Error(`internal: node ${p.producer} has not run before a consumer read ${p.sub}`);
 	const producer = nodeById(x.graph, p.producer);
+	if (producer.kind == "objCopy") return join(out, `${x.baseNames.get(p.producer)!}${p.sub}`);
 	if (producer.kind == "command" || producer.kind == "writeFiles" || producer.kind == "configHeader") return p.sub == "" ? out : join(out, p.sub);
 	return out;
 }
@@ -749,6 +752,72 @@ function runConfigHeader(x: Execution, n: GraphNode): void {
 	x.ran.push(label(n));
 }
 
+function bundledTool(name: string): string {
+	const file = `${name}${platform == "windows" ? ".exe" : ""}`;
+	const roots = [envPairs().get("MSC_NATIVE_TOOLCHAIN") ?? "", join(resolveRuntimeDir(), "msc-toolchain"), join(metascriptHome(), "msc-toolchain")];
+	for (const root of roots) {
+		if (root == "" || root == "msc-toolchain") continue;
+		const found = join(join(root, "bin"), file);
+		if (exists(found)) return found;
+	}
+	return "";
+}
+
+function objcopyTool(n: GraphNode): string {
+	const bundled = bundledTool("llvm-objcopy");
+	if (bundled != "") return bundled;
+	for (const name of ["llvm-objcopy", "objcopy"]) {
+		const found = findOnPath(name);
+		if (found != "") return found;
+	}
+	throw new Error(`${label(n)}: no objcopy to run: the native toolchain bundle carries no llvm-objcopy, and neither llvm-objcopy nor objcopy is on PATH`);
+}
+
+function runObjCopy(x: Execution, n: GraphNode): void {
+	const input = pathOf(x, n.from!);
+	const name = n.dest != "" ? n.dest : basename(input);
+	x.baseNames.set(n.id, name);
+	const store = storeDir(x);
+	if (x.dryRun) {
+		console.log(`objcopy ${name}`);
+		x.outputs.set(n.id, `${store}/tmp/dry-run`);
+		x.digests.set(n.id, `dry:${n.id}`);
+		return;
+	}
+	const tool = objcopyTool(n);
+	let key = `${STORE_FORMAT}\nobjCopy\n${platform}\n${toolIdentity(tool)}\n${name}\n${n.separateDebug}\n${inputHash(x, n.from!)}\n`;
+	for (const a of n.argv) key = `${key}${a.kind}:${a.text}:${a.path == null ? "" : inputHash(x, a.path)}\n`;
+	const known = storedOutput(store, key);
+	if (known != "") {
+		x.outputs.set(n.id, known);
+		x.digests.set(n.id, basename(known));
+		reuse(x, n);
+		return;
+	}
+	const tmp = storeScratch(store, key);
+	const run = (args: string[]): void => {
+		const r = execFileCapture(tool, args, x.projectRoot);
+		if (r.ok) return;
+		removeAll(tmp);
+		const said = `${r.error.output}${r.error.errorOutput}`.trim();
+		throw new Error(`${label(n)}: ${basename(tool)} ${args.join(" ")} exited with ${r.error.exitCode}${said == "" ? "" : `\n${said}`}`);
+	};
+	const args: string[] = [];
+	for (const a of n.argv) args.push(a.kind == ArgKind.File ? `${a.text}${pathOf(x, a.path!)}` : a.text);
+	if (n.separateDebug) {
+		const debug = join(tmp, `${name}.debug`);
+		run(["--only-keep-debug", input, debug]);
+		args.push(`--add-gnu-debuglink=${debug}`);
+	}
+	run(args.concat([input, join(tmp, name)]));
+	const digest = treeHash(tmp, []).slice(2);
+	const placed = storePublish(store, key, tmp, digest);
+	if (placed == "") throw new Error(`${label(n)}: cannot place its output in ${store}/o`);
+	x.outputs.set(n.id, placed);
+	x.digests.set(n.id, digest);
+	x.ran.push(label(n));
+}
+
 function updateSources(x: Execution, n: GraphNode): void {
 	x.outputs.set(n.id, "");
 	for (const f of n.files) {
@@ -865,6 +934,7 @@ function startNode(x: Execution, n: GraphNode): Job | null {
 	else if (n.kind == "step") runStep(x, n);
 	else if (n.kind == "writeFiles") runWriteFiles(x, n);
 	else if (n.kind == "configHeader") runConfigHeader(x, n);
+	else if (n.kind == "objCopy") runObjCopy(x, n);
 	else if (n.kind == "updateSourceFiles") updateSources(x, n);
 	else if (n.kind == "checkFile") checkFileNode(x, n);
 	else throw new Error(`build.ms: msc does not know the node kind '${n.kind}' of ${label(n)}`);

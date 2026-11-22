@@ -95,6 +95,7 @@ export interface GraphNode {
 	style: int32;
 	guard: string | null;
 	values: GraphConfigValue[];
+	separateDebug: boolean;
 	maxRss: number;
 	timeout: number;
 	hasMake: boolean;
@@ -131,7 +132,7 @@ interface GlobListing {
 	listing: string;
 }
 
-const CONFIGURE_FORMAT = "cfg12";
+const CONFIGURE_FORMAT = "cfg13";
 
 export interface GraphOption {
 	name: string;
@@ -267,7 +268,7 @@ function shapeOf(n: GraphNode): string {
 	s = `${s}|${pathShape(n.cwd, n.id)}`;
 	for (const p of n.inputs) s = `${s}|in:${pathShape(p, n.id)}`;
 	for (const f of n.files) s = `${s}|file:${f.sub}:${hashContent(f.bytes)}:${pathShape(f.from, n.id)}:${pathShape(f.dest, n.id)}`;
-	return `${s}|${n.env.map((e: GraphEnv): string => `${e.name}=${e.value}:${pathShape(e.path, n.id)}`).join(",")}|${n.stdout}|${n.stderr}|${n.stdinBytes == null ? "-" : hashContent(n.stdinBytes)}|${pathShape(n.stdin, n.id)}|${n.clearEnv}|${n.sideEffects}|${n.expectExit}|${n.checks.map((c: GraphCheck): string => `${c.stderr}:${c.exact}:${hashContent(c.text)}`).join(",")}|${n.artifact}|${n.dest}|${n.defines.join(",")}|${n.style}|${n.guard == null ? "-" : n.guard}|${n.values.map((c: GraphConfigValue): string => `${c.name}:${c.kind}:${c.text}`).join("\n")}`;
+	return `${s}|${n.env.map((e: GraphEnv): string => `${e.name}=${e.value}:${pathShape(e.path, n.id)}`).join(",")}|${n.stdout}|${n.stderr}|${n.stdinBytes == null ? "-" : hashContent(n.stdinBytes)}|${pathShape(n.stdin, n.id)}|${n.clearEnv}|${n.sideEffects}|${n.expectExit}|${n.checks.map((c: GraphCheck): string => `${c.stderr}:${c.exact}:${hashContent(c.text)}`).join(",")}|${n.artifact}|${n.dest}|${n.defines.join(",")}|${n.separateDebug}|${n.style}|${n.guard == null ? "-" : n.guard}|${n.values.map((c: GraphConfigValue): string => `${c.name}:${c.kind}:${c.text}`).join("\n")}`;
 }
 
 // A node with the shape of one read before becomes that node, so a dependency's build function called
@@ -316,7 +317,7 @@ function readNode(r: Reader, v: RaiserHostValue): int32 {
 	const node: GraphNode = {
 		id, kind: v.field("kind").text(), name: "", description: v.field("description").text(), deps: [],
 		entry: null, from: null, os: "", cpu: "", abi: "", optimize: 0, linkage: 0, link: [], lto: -1, compiler: -1, defines: [],
-		argv: [], cwd: null, inputs: [], env: [], stdout: false, stderr: false, stdinBytes: null, stdin: null, clearEnv: false, sideEffects: false, expectExit: -1, checks: [], artifact: -1, dest: "", files: [], style: 0, guard: null, values: [],
+		argv: [], cwd: null, inputs: [], env: [], stdout: false, stderr: false, stdinBytes: null, stdin: null, clearEnv: false, sideEffects: false, expectExit: -1, checks: [], artifact: -1, dest: "", files: [], style: 0, guard: null, values: [], separateDebug: false,
 		maxRss: unboxFloat(v.field("maxRss").root), timeout: 0, hasMake: false,
 	};
 	r.nodes.push(node);
@@ -409,6 +410,16 @@ function readNode(r: Reader, v: RaiserHostValue): int32 {
 		for (let i = 0; i < values.length(); i += 1) {
 			const c = values.at(i);
 			node.values.push({ name: c.field("name").text(), kind: intOf(c.field("kind")), text: c.field("text").text() });
+		}
+	}
+	if (node.kind == "objCopy") {
+		node.from = readPath(r, v.field("input"));
+		node.dest = v.field("basename").text();
+		node.separateDebug = v.field("separateDebug").root.intVal != 0;
+		const argv = v.field("argv");
+		for (let i = 0; i < argv.length(); i += 1) {
+			const a = argv.at(i);
+			node.argv.push({ kind: intOf(a.field("kind")) as ArgKind, text: a.field("text").text(), path: readPath(r, a.field("path")) });
 		}
 	}
 	if (node.kind == "writeFiles" || node.kind == "updateSourceFiles") {
