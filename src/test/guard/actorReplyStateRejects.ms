@@ -21,6 +21,7 @@
 // GUARD-CHECK-FAIL the reply of 'wrappedAlias' may cross to the caller while the actor still reaches it — 'r' is not the sole owner
 // GUARD-CHECK-FAIL the reply of 'refs' may cross to the caller while the actor still reaches it
 // GUARD-CHECK-FAIL the reply of 'holder' may cross to the caller while the actor still reaches it
+// GUARD-CHECK-FAIL the reply of 'pushedState' may cross to the caller while the actor still reaches it
 // GUARD-CHECK-FAIL actor method 'echo' is generic, so the reply of each instance cannot be checked before it crosses to the caller
 
 import { stop, ExitReason } from "std/actor";
@@ -32,6 +33,7 @@ actor Scene {
 	top: Node = new Node();
 	last: Node | null = null;
 	hits: int32[] = [];
+	keys: Vec<uint8> = [1, 2];
 	root(): Node { return this.top; } // GUARD-REFUSED
 	maybe(): Node | null { return this.last; } // GUARD-REFUSED
 	all(): int32[] { return this.hits; } // GUARD-REFUSED
@@ -53,6 +55,11 @@ actor Scene {
 	holder(): Vec<Holder> {
 		let out: Vec<Holder> = [];
 		out.push({ n: this.top, tag: 1 });
+		return out; // GUARD-REFUSED
+	}
+	pushedState(): Vec<Vec<uint8>> {
+		let out: Vec<Vec<uint8>> = [];
+		out.push(this.keys);
 		return out; // GUARD-REFUSED
 	}
 	echo<T>(x: T): T { return x; } // GUARD-REFUSED

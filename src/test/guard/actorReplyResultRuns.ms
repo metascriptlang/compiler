@@ -22,6 +22,7 @@ actor Scene {
 		rows.push(this.count);
 		return Result.ok(rows);
 	}
+	literal(): Result<Vec<uint8>, string> { return Result.ok([1, 2]); }
 	node(): Result<Node, string> { return Result.ok(new Node()); }
 	copy(): Result<Node, string> {
 		const n = new Node();
@@ -39,11 +40,12 @@ async function main(): Promise<void> {
 	const s = new Scene();
 	const failed = await s.rows(true);
 	const rows = await s.rows(false);
+	const literal = await s.literal();
 	const node = await s.node();
 	const copy = await s.copy();
 	const bound = await s.bound();
 	stop(s.pid, ExitReason.Normal);
-	if (failed.ok || failed.error != "refused 3" || !rows.ok || rows.value.length != 1 || !node.ok || !copy.ok || !bound.ok || bound.value.length != 1) throw new Error("result reply");
+	if (failed.ok || failed.error != "refused 3" || !rows.ok || rows.value.length != 1 || !literal.ok || literal.value.length != 2 || !node.ok || !copy.ok || !bound.ok || bound.value.length != 1) throw new Error("result reply");
 	console.log("GUARD-OK");
 }
 
