@@ -69,6 +69,7 @@ extern function cMemcmp(a: Ptr<uint8>, b: Ptr<uint8>, size: uint64): int32 from 
 
 // ===== Byte access =====
 
+@inline
 function bytePointer(this buf: Buffer): Ptr<uint8> {
 	const bytes: Span<uint8> = buf;
 	return (bytes as Ptr<void>) as Ptr<uint8>;
@@ -91,8 +92,42 @@ export function byteAt(this buf: Buffer, index: number): int32 {
 	return at >= 0 && at < buf.byteCount() ? buf.bytePointer()[at] as int32 : -1;
 }
 
-function loadField(this buf: Buffer, at: int64, width: int64, bigEndian: boolean): uint64 {
-	const bytes = buf.bytePointer() + at;
+extern function swap16(value: uint16): uint16 from "__builtin_bswap16";
+extern function swap32(value: uint32): uint32 from "__builtin_bswap32";
+extern function swap64(value: uint64): uint64 from "__builtin_bswap64";
+
+// The C compiler prices a field op by its body when it decides whether to inline it: byte-by-byte
+// loads priced 395 to 630 against a threshold of 325 at -O2 and left every op a call, so a fixed width
+// is one memcpy of a constant size, which folds to one load, and a swap when the order is not the host's.
+@inline
+function hostIsBigEndian(): boolean {
+	let cell: uint16[1] = [1];
+	return (((cell as Span<uint16>) as Ptr<uint16>) as Ptr<uint8>)[0] == 0;
+}
+
+@inline
+function load16(bytes: Ptr<uint8>, bigEndian: boolean): uint64 {
+	let cell: uint16[1] = [0];
+	cMemcpy(((cell as Span<uint16>) as Ptr<uint16>) as Ptr<uint8>, bytes, 2);
+	return (bigEndian == hostIsBigEndian() ? cell[0] : swap16(cell[0])) as uint64;
+}
+
+@inline
+function load32(bytes: Ptr<uint8>, bigEndian: boolean): uint64 {
+	let cell: uint32[1] = [0];
+	cMemcpy(((cell as Span<uint32>) as Ptr<uint32>) as Ptr<uint8>, bytes, 4);
+	return (bigEndian == hostIsBigEndian() ? cell[0] : swap32(cell[0])) as uint64;
+}
+
+@inline
+function load64(bytes: Ptr<uint8>, bigEndian: boolean): uint64 {
+	let cell: uint64[1] = [0];
+	cMemcpy(((cell as Span<uint64>) as Ptr<uint64>) as Ptr<uint8>, bytes, 8);
+	return bigEndian == hostIsBigEndian() ? cell[0] : swap64(cell[0]);
+}
+
+@noinline
+function loadLoop(bytes: Ptr<uint8>, width: int64, bigEndian: boolean): uint64 {
 	let value: uint64 = 0;
 	for (let i: int64 = 0; i < width; i++) {
 		const byte = bigEndian ? bytes[width - 1 - i] : bytes[i];
@@ -101,6 +136,47 @@ function loadField(this buf: Buffer, at: int64, width: int64, bigEndian: boolean
 	return value;
 }
 
+@inline
+function loadField(this buf: Buffer, at: int64, width: int64, bigEndian: boolean): uint64 {
+	const bytes = buf.bytePointer() + at;
+	if (width == 1) return bytes[0] as uint64;
+	if (width == 2) return load16(bytes, bigEndian);
+	if (width == 4) return load32(bytes, bigEndian);
+	if (width == 8) return load64(bytes, bigEndian);
+	return loadLoop(bytes, width, bigEndian);
+}
+
+@inline
+function store16(bytes: Ptr<uint8>, value: int64, bigEndian: boolean): void {
+	const whole = value as uint16;
+	let cell: uint16[1] = [bigEndian == hostIsBigEndian() ? whole : swap16(whole)];
+	cMemcpy(bytes, ((cell as Span<uint16>) as Ptr<uint16>) as Ptr<uint8>, 2);
+}
+
+@inline
+function store32(bytes: Ptr<uint8>, value: int64, bigEndian: boolean): void {
+	const whole = value as uint32;
+	let cell: uint32[1] = [bigEndian == hostIsBigEndian() ? whole : swap32(whole)];
+	cMemcpy(bytes, ((cell as Span<uint32>) as Ptr<uint32>) as Ptr<uint8>, 4);
+}
+
+@inline
+function store64(bytes: Ptr<uint8>, value: int64, bigEndian: boolean): void {
+	const whole = value as uint64;
+	let cell: uint64[1] = [bigEndian == hostIsBigEndian() ? whole : swap64(whole)];
+	cMemcpy(bytes, ((cell as Span<uint64>) as Ptr<uint64>) as Ptr<uint8>, 8);
+}
+
+@noinline
+function storeLoop(bytes: Ptr<uint8>, width: int64, bigEndian: boolean, value: int64): void {
+	for (let i: int64 = 0; i < width; i++) {
+		const byte = (value >> (i << 3)) as uint8;
+		if (bigEndian) bytes[width - 1 - i] = byte;
+		else bytes[i] = byte;
+	}
+}
+
+@inline
 function storeField(
 	this buf: Buffer,
 	at: int64,
@@ -109,37 +185,43 @@ function storeField(
 	value: int64,
 ): void {
 	const bytes = buf.bytePointer() + at;
-	for (let i: int64 = 0; i < width; i++) {
-		const byte = (value >> (i << 3)) as uint8;
-		if (bigEndian) bytes[width - 1 - i] = byte;
-		else bytes[i] = byte;
-	}
+	if (width == 1) bytes[0] = value as uint8;
+	else if (width == 2) store16(bytes, value, bigEndian);
+	else if (width == 4) store32(bytes, value, bigEndian);
+	else if (width == 8) store64(bytes, value, bigEndian);
+	else storeLoop(bytes, width, bigEndian, value);
 }
 
+@inline
 function signExtend(value: uint64, bits: int64): int64 {
 	const sign = (1 as int64) << (bits - 1);
 	return ((value as int64) ^ sign) - sign;
 }
 
+@inline
 function bitsToInt64(value: uint64): int64 {
 	return value > 0x7FFFFFFFFFFFFFFF ? -((~value) as int64) - 1 : value as int64;
 }
 
+@inline
 function floatFromBits(bits: uint32): float32 {
 	let cell: uint32[1] = [bits];
 	return (((cell as Span<uint32>) as Ptr<uint32>) as Ptr<float32>)[0];
 }
 
+@inline
 function floatBits(value: float32): uint32 {
 	let cell: float32[1] = [value];
 	return (((cell as Span<float32>) as Ptr<float32>) as Ptr<uint32>)[0];
 }
 
+@inline
 function doubleFromBits(bits: uint64): number {
 	let cell: uint64[1] = [bits];
 	return (((cell as Span<uint64>) as Ptr<uint64>) as Ptr<number>)[0];
 }
 
+@inline
 function doubleBits(value: number): uint64 {
 	let cell: number[1] = [value];
 	return (((cell as Span<number>) as Ptr<number>) as Ptr<uint64>)[0];
@@ -157,16 +239,19 @@ function fieldError(this buf: Buffer, offset: number, width: int64): RangeError 
 	return offsetError(offset, buf.length - (width as number));
 }
 
+@inline
 function readField(this buf: Buffer, offset: number, width: int64, bigEndian: boolean): uint64 {
 	if (!buf.fits(offset, width)) throw buf.fieldError(offset, width);
 	return buf.loadField(offset as int64, width, bigEndian);
 }
 
+@inline
 function readSigned(this buf: Buffer, offset: number, width: int64, bigEndian: boolean): number {
 	if (!buf.fits(offset, width)) throw buf.fieldError(offset, width);
 	return signExtend(buf.loadField(offset as int64, width, bigEndian), width << 3) as number;
 }
 
+@inline
 function writeField(
 	this buf: Buffer,
 	value: int64,
@@ -180,6 +265,7 @@ function writeField(
 	return (at + width) as number;
 }
 
+@inline
 function writeInt(
 	this buf: Buffer,
 	value: number,
@@ -195,6 +281,15 @@ function writeInt(
 	const at = offset as int64;
 	buf.storeField(at, width, bigEndian, storedInt(value));
 	return at + width;
+}
+
+@inline
+function writeByte(this buf: Buffer, value: number, offset: number, isSigned: boolean): int64 {
+	const outside = value > fieldHigh(1, isSigned) || value < fieldLow(1, isSigned);
+	if (outside || !buf.fits(offset, 1)) throw writeError(value, offset, buf.length - 1, 1, isSigned);
+	const at = offset as int64;
+	buf.bytePointer()[at] = storedInt(value) as uint8;
+	return at + 1;
 }
 
 function copyBytes(
@@ -740,54 +835,70 @@ function fillPattern(this buf: Buffer, value: Buffer, first: int64, last: int64)
 
 // --- Read Unsigned Integers ---
 
+@inline
 export function readUInt8(this buf: Buffer, offset: number): number {
-	return buf.readField(offset, 1, false) as number;
+	if (!buf.fits(offset, 1)) throw buf.fieldError(offset, 1);
+	return buf.bytePointer()[offset as int64] as number;
 }
+@inline
 export function readUInt16LE(this buf: Buffer, offset: number): number {
 	return buf.readField(offset, 2, false) as number;
 }
+@inline
 export function readUInt16BE(this buf: Buffer, offset: number): number {
 	return buf.readField(offset, 2, true) as number;
 }
+@inline
 export function readUInt32LE(this buf: Buffer, offset: number): number {
 	return buf.readField(offset, 4, false) as number;
 }
+@inline
 export function readUInt32BE(this buf: Buffer, offset: number): number {
 	return buf.readField(offset, 4, true) as number;
 }
 
 // --- Read Signed Integers ---
 
+@inline
 export function readInt8(this buf: Buffer, offset: number): number {
-	return buf.readSigned(offset, 1, false);
+	if (!buf.fits(offset, 1)) throw buf.fieldError(offset, 1);
+	return signExtend(buf.bytePointer()[offset as int64] as uint64, 8) as number;
 }
+@inline
 export function readInt16LE(this buf: Buffer, offset: number): number {
 	return buf.readSigned(offset, 2, false);
 }
+@inline
 export function readInt16BE(this buf: Buffer, offset: number): number {
 	return buf.readSigned(offset, 2, true);
 }
+@inline
 export function readInt32LE(this buf: Buffer, offset: number): number {
 	return buf.readSigned(offset, 4, false);
 }
+@inline
 export function readInt32BE(this buf: Buffer, offset: number): number {
 	return buf.readSigned(offset, 4, true);
 }
 
 // --- Read Float/Double ---
 
+@inline
 export function readFloatLE(this buf: Buffer, offset: number): number {
 	if (!buf.fits(offset, 4)) throw buf.fieldError(offset, 4);
 	return floatFromBits(buf.loadField(offset as int64, 4, false) as uint32) as number;
 }
+@inline
 export function readFloatBE(this buf: Buffer, offset: number): number {
 	if (!buf.fits(offset, 4)) throw buf.fieldError(offset, 4);
 	return floatFromBits(buf.loadField(offset as int64, 4, true) as uint32) as number;
 }
+@inline
 export function readDoubleLE(this buf: Buffer, offset: number): number {
 	if (!buf.fits(offset, 8)) throw buf.fieldError(offset, 8);
 	return doubleFromBits(buf.loadField(offset as int64, 8, false));
 }
+@inline
 export function readDoubleBE(this buf: Buffer, offset: number): number {
 	if (!buf.fits(offset, 8)) throw buf.fieldError(offset, 8);
 	return doubleFromBits(buf.loadField(offset as int64, 8, true));
@@ -812,51 +923,65 @@ when (!bare && !solana) {
 
 // --- Write Unsigned Integers ---
 
+@inline
 export function writeUInt8(this buf: Buffer, value: number, offset: number): number {
-	return buf.writeInt(value, offset, 1, false, false) as number;
+	return buf.writeByte(value, offset, false) as number;
 }
+@inline
 export function writeUInt16LE(this buf: Buffer, value: number, offset: number): number {
 	return buf.writeInt(value, offset, 2, false, false) as number;
 }
+@inline
 export function writeUInt16BE(this buf: Buffer, value: number, offset: number): number {
 	return buf.writeInt(value, offset, 2, false, true) as number;
 }
+@inline
 export function writeUInt32LE(this buf: Buffer, value: number, offset: number): number {
 	return buf.writeInt(value, offset, 4, false, false) as number;
 }
+@inline
 export function writeUInt32BE(this buf: Buffer, value: number, offset: number): number {
 	return buf.writeInt(value, offset, 4, false, true) as number;
 }
 
 // --- Write Signed Integers ---
 
+@inline
 export function writeInt8(this buf: Buffer, value: number, offset: number): number {
-	return buf.writeInt(value, offset, 1, true, false) as number;
+	return buf.writeByte(value, offset, true) as number;
 }
+@inline
 export function writeInt16LE(this buf: Buffer, value: number, offset: number): number {
 	return buf.writeInt(value, offset, 2, true, false) as number;
 }
+@inline
 export function writeInt16BE(this buf: Buffer, value: number, offset: number): number {
 	return buf.writeInt(value, offset, 2, true, true) as number;
 }
+@inline
 export function writeInt32LE(this buf: Buffer, value: number, offset: number): number {
 	return buf.writeInt(value, offset, 4, true, false) as number;
 }
+@inline
 export function writeInt32BE(this buf: Buffer, value: number, offset: number): number {
 	return buf.writeInt(value, offset, 4, true, true) as number;
 }
 
 // --- Write Float/Double ---
 
+@inline
 export function writeFloatLE(this buf: Buffer, value: number, offset: number): number {
 	return buf.writeField(floatBits(value as float32) as int64, offset, 4, false);
 }
+@inline
 export function writeFloatBE(this buf: Buffer, value: number, offset: number): number {
 	return buf.writeField(floatBits(value as float32) as int64, offset, 4, true);
 }
+@inline
 export function writeDoubleLE(this buf: Buffer, value: number, offset: number): number {
 	return buf.writeField(bitsToInt64(doubleBits(value)), offset, 8, false);
 }
+@inline
 export function writeDoubleBE(this buf: Buffer, value: number, offset: number): number {
 	return buf.writeField(bitsToInt64(doubleBits(value)), offset, 8, true);
 }
@@ -975,18 +1100,23 @@ function writeVariable(
 	return buf.writeField(storedInt(value), offset, width, bigEndian);
 }
 
+@inline
 export function readUIntLE(this buf: Buffer, offset: number, byteLength: number): number {
 	return buf.readVariable(offset, byteLength, false, false);
 }
+@inline
 export function readUIntBE(this buf: Buffer, offset: number, byteLength: number): number {
 	return buf.readVariable(offset, byteLength, true, false);
 }
+@inline
 export function readIntLE(this buf: Buffer, offset: number, byteLength: number): number {
 	return buf.readVariable(offset, byteLength, false, true);
 }
+@inline
 export function readIntBE(this buf: Buffer, offset: number, byteLength: number): number {
 	return buf.readVariable(offset, byteLength, true, true);
 }
+@inline
 export function writeUIntLE(
 	this buf: Buffer,
 	value: number,
@@ -995,6 +1125,7 @@ export function writeUIntLE(
 ): number {
 	return buf.writeVariable(value, offset, byteLength, false, false);
 }
+@inline
 export function writeUIntBE(
 	this buf: Buffer,
 	value: number,
@@ -1003,6 +1134,7 @@ export function writeUIntBE(
 ): number {
 	return buf.writeVariable(value, offset, byteLength, true, false);
 }
+@inline
 export function writeIntLE(
 	this buf: Buffer,
 	value: number,
@@ -1011,6 +1143,7 @@ export function writeIntLE(
 ): number {
 	return buf.writeVariable(value, offset, byteLength, false, true);
 }
+@inline
 export function writeIntBE(
 	this buf: Buffer,
 	value: number,
