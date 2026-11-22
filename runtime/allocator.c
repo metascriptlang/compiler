@@ -1369,6 +1369,25 @@ static int msHeapGrowInPlace(void* p, size_t newSize, size_t* zeroFrom) {
     return 1;
 }
 
+/* A resize refuses a block a free on this thread would refuse, before it keeps, grows or copies it. */
+static void msHeapCheckLive(void* p) {
+    msHeapChunk* base = msHeapPage(p);
+    size_t size = msHeapSizeOf(base);
+    if (size > MS_HEAP_SMALL_ROOM) {
+        if (msHeapBigState((msHeapBig*)base) != MS_HEAP_BIG_IN_USE) msHeapFreedTwice(p);
+        return;
+    }
+    msHeapSmall* chunk = (msHeapSmall*)base;
+    if (!size || size % MS_HEAP_ALIGN || msHeapCellOffset(chunk, p) >= msHeapHandedOut(chunk)) msHeapFreedTwice(p);
+    uintptr_t mark = msHeapMarkOf(p);
+    if (mark == msHeapSentMark(chunk)) msHeapFreedTwice(p);
+    if (mark != msHeapHomeMark(chunk)) return;
+#if MS_HEAP_THREADS
+    if (__atomic_load_n(&base->owner, __ATOMIC_RELAXED) != msHeapCurrent) msHeapFreedTwice(p);
+#endif
+    msHeapCheckFree(chunk, p);
+}
+
 static void* msHeapResize(void* p, size_t newSize, size_t* zeroFrom) {
     *zeroFrom = newSize;
     if (!newSize) {
@@ -1381,6 +1400,7 @@ static void* msHeapResize(void* p, size_t newSize, size_t* zeroFrom) {
         if (zeroed) *zeroFrom = 0;
         return fresh;
     }
+    msHeapCheckLive(p);
     size_t usable = msHeapUsable(p);
     if (newSize <= usable && newSize >= usable / 2) return p;
     if (newSize > usable && msHeapGrowInPlace(p, newSize, zeroFrom)) return p;
