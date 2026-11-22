@@ -337,7 +337,7 @@ std unit and the prelude pack: one day), and a temporary file of an entry left o
 | `stamps/` | `<key>.sum`, `.files`, `.exe` | no; a miss recomputes the memo |
 | `stdunit/<format>/` | `<key>.su`, unused for a day, units of an older format included | yes, at most hourly, on a unit load |
 | `prelude/<stamp>/` | `<key>.pk` with its `.deps`, after each pack write, unused for a day | yes, at most hourly, on a pack hit |
-| `build/` | `m/<key>.m` (a node's manifest: per input state, the output digest, then `path<TAB>hash` per depfile input); `o/<digest>/` with its stamp `o/<digest>.u`; scratch `tmp/<id>/` after an hour | yes, on a hit (`collectStepStore`, `src/compiler/build/store.ms`) |
+| `build/` | `m/<key>.m` (a node's manifest: per input state, the output digest, then `path<TAB>hash` per depfile input); `o/<digest>/` with its stamp `o/<digest>.u`; scratch `tmp/<id>/` after an hour, which a node that still runs keeps from happening by refreshing its own scratch once it is half that old (`keepFresh`; pin `projectConfigCommands.ms` "a node running past the store's scratch age") | yes, on a hit (`collectStepStore`, `src/compiler/build/store.ms`) |
 
 The collector deletes only files with those names, record before companion, so a reader never
 finds a companion without its record; it never enters a directory whose real path leaves the
