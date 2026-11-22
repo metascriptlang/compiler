@@ -734,21 +734,6 @@ static inline void msActorSuspendOn(msActor* a, void* implFut, void* replyFut, m
     msHazardClear(a);
 }
 
-static inline void msActorSuspendNoReply_resume(void* raw, ...) {
-    msActor* a = (msActor*)raw;
-    msFutureBase* impl = (msFutureBase*)atomic_load_explicit(&a->suspendedFut, memory_order_acquire);
-    if (impl->failed && impl->error != NULL) {
-        void* err = impl->error;
-        impl->error = NULL;
-        msNoteOrphanError(err);
-    }
-    msActorResumeFromFut(a);
-}
-
-static inline void msActorSuspend(msActor* a, void* implFut, void* replyFut) {
-    msActorSuspendOn(a, implFut, replyFut, (msClosureFn)msActorSuspendNoReply_resume);
-}
-
 /* Name registry data (forward declaration — functions defined after monitors section) */
 #define MS_NAME_REGISTRY_INIT_CAP 256
 typedef struct { msString name; int64_t pid; } msNameEntry;
@@ -1386,6 +1371,34 @@ MS_DEFINE_SUSPEND_REPLY(msActorSuspendReplyInt64, int64_t)
 MS_DEFINE_SUSPEND_REPLY(msActorSuspendReplyBool, bool)
 MS_DEFINE_SUSPEND_REPLY(msActorSuspendReplyString, msString)
 MS_DEFINE_SUSPEND_REPLY(msActorSuspendReplyPtr, void*)
+
+/* A void method suspends with the reply its caller awaits, or with none when it was sent: a
+ * failure with no reply to carry it is an orphan error, as msActorSuspendNoReply_resume notes it. */
+static inline void msActorSuspendReplyVoid_resume(void* raw, ...) {
+    msActor* a = (msActor*)raw;
+    msFutureBase* src = (msFutureBase*)atomic_load_explicit(&a->suspendedFut, memory_order_acquire);
+    msFutureBase* dst = (msFutureBase*)a->suspendedReplyFut;
+    a->suspendedReplyFut = NULL;
+    if (dst == NULL) {
+        if (src->failed && src->error != NULL) {
+            void* err = src->error;
+            src->error = NULL;
+            msNoteOrphanError(err);
+        }
+    } else if (!atomic_load_explicit(&dst->finished, memory_order_acquire)) {
+        if (src->failed) {
+            dst->error = src->error;
+            src->error = NULL;
+            dst->failed = true;
+        }
+        atomic_store_explicit(&dst->finished, true, memory_order_release);
+        msMsgReplyDispatch(dst);
+    }
+    msActorResumeFromFut(a);
+}
+static inline void msActorSuspendReplyVoid(void* actor, void* implFut, void* replyFut) {
+    msActorSuspendOn((msActor*)actor, implFut, replyFut, (msClosureFn)msActorSuspendReplyVoid_resume);
+}
 
 /* Set onTerminate callback (called by actorLower wiring).
  * Takes void* for fn to avoid function pointer type mismatch — _impl takes ActorType* not void*. */

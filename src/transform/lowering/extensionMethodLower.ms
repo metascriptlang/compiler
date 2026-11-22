@@ -12,7 +12,8 @@ import { mapChildren } from "../walker";
 import { makeTypedIdentResolved, makeCall, makeMember, makeHiddenSubConv } from "../util";
 import { isSuperReceiver } from "../../checker/visibility";
 import { defineSymbol, makeSymbol } from "../../checker/symbol";
-import { inferredType, createFunction } from "../../checker/types";
+import { inferredType, createFunction, isAwaitable } from "../../checker/types";
+import { makeBool } from "../../checker/literalNodes";
 import { createContext, registerExtension, ExtensionMethod } from "../../checker/context";
 import { parseInput, getStmts, firstCalleeKind, firstCallArgCount } from "../testUtil";
 import { createTransformContext, createTransformContextWithChecker } from "../context";
@@ -66,6 +67,7 @@ export function lowerExtNode(node: Node, ctx: TransformContext): Node {
 	for (let ai = 0; ai < call.arguments.length; ai += 1) {
 		newArgs.push(call.arguments[ai]);
 	}
+	if (hasFlag(target, SymbolFlag.ActorReplyProxy)) newArgs.push(makeBool(node.nodeType != null && isAwaitable(node.nodeType), loc));
 	const callee = makeTypedIdentResolved(target, null, loc);
 	if (viaSuper) callee.flags = callee.flags.incl(NodeFlag.NoDispatch);
 	const newCall = makeCall(callee, newArgs, loc);

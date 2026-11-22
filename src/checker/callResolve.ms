@@ -2089,6 +2089,7 @@ export function checkCallExpr(ctx: CheckerContext, node: Node, expectedType: Typ
 	refuseHookCall(ctx, node);
 	refuseSuspendingLockCallback(ctx, node);
 	refuseKeptView(ctx, node);
+	if (r.kind == TypeKind.Void && ctx.awaitedCall === node && sendsActorMessage(node)) r = createPromise(voidType());
 	return evalCompileTimeCall(ctx, node, foldTypeTrait(ctx, node, r));
 }
 
@@ -4777,6 +4778,18 @@ function returnHeldBy(from: Type, to: Type): boolean {
 
 function isFreeFunctionExtension(sym: Symbol | null): boolean {
 	return sym != null && sym.declNode != null && sym.declNode.kind == NodeKind.FunctionDecl;
+}
+
+// A call that posts a message to another actor: an instance method of an actor reached through
+// a receiver that is not the running actor itself.
+function sendsActorMessage(node: Node): boolean {
+	if (node.kind != NodeKind.CallExpr || !node.flags.has(NodeFlag.ExtCall) || node.flags.has(NodeFlag.ExtStatic) || node.flags.has(NodeFlag.ActorSelfCall)) return false;
+	const callee = (node.data as CallExprData).callee;
+	const method = node.resolvedSym;
+	if (callee.kind != NodeKind.MemberExpr || method == null || method.declNode == null || method.declNode.kind != NodeKind.MethodDecl) return false;
+	const me = callee.data as MemberExprData;
+	const received = me.object.nodeType;
+	return isActorReceiverOf(me, received != null ? peelTransparentInstance(unwrapCursor(received) ?? received) : null, null);
 }
 
 function isActorReceiverOf(me: MemberExprData, objType: Type | null, receiverSym: Symbol | null): boolean {

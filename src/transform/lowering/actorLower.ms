@@ -27,11 +27,11 @@ import {
 	syntheticToken, makeIdentResolved, makeTypedIdentResolved, makeCall, makeExprStmt, makeReturn,
 	makeVarDecl, makeMember, makeNumber, makeNull, makeAbsent, makeBlock, makeBinary,
 	isValueLayoutType, makeHiddenAddr, makeHiddenDeref, makeHiddenStdConv, makeTryFinally, makeTryCatch, makeCatchSym, runtimeRef,
-	makeFnDecl, makeLocalDecl, addGeneratedFn, generatedFnCount, makeMoveExpr, makeDefaultValue, makeAssign,
+	makeFnDecl, makeLocalDecl, addGeneratedFn, generatedFnCount, makeMoveExpr, makeDefaultValue, makeAssign, makeIf,
 	ownedInFuture, makeFutureDropClosure,
 } from "../util";
 import { voidType, noneType, createFunction, createPromise, createSink, createRef, createStruct, createPtr, createPrimitive, freshPrimitive, copyTypeShallow, unwrapRefNullUnion, getSysType, isStructType, isAtomicRef, instantiateGenericBody, typeDisplayName } from "../../checker/types";
-import { genericParamsOf, literalBase, setRepr, isReadonlyView, declGenericParams } from "../../checker/types";
+import { genericParamsOf, literalBase, setRepr, isReadonlyView, declGenericParams, booleanType } from "../../checker/types";
 import { ctorRoutineFor } from "../../checker/ctorRoutine";
 import { peelHidden } from "../../checker/sendable";
 
@@ -199,19 +199,29 @@ function packArgsIntoMsg(stmts: Node[], msgSym: Symbol, params: Symbol[], paramT
 	}
 }
 
-function buildSendProxy(kind: number, params: Symbol[], paramTypes: readonly Unowned<Type>[], dropSym: Symbol, ctx: TransformContext, loc: SourceLocation): Node {
+function buildSendProxy(kind: number, proxyParams: Symbol[], paramTypes: readonly Unowned<Type>[], dropSym: Symbol, ctx: TransformContext, loc: SourceLocation): Node {
+	const params = proxyParams.slice(0, proxyParams.length - 1);
+	const replySym = proxyParams[proxyParams.length - 1];
+	const futSym = freshTempSym(ctx, "afut", VOID_PTR);
+	const futDecl = makeVarDecl(futSym.name, makeNull(loc), DeclKind.Let, loc);
+	futDecl.resolvedSym = futSym;
+	futDecl.nodeType = VOID_PTR;
+	const futCreate = makeCall(runtimeRef("msFutureCreate", loc), [], loc);
+	futCreate.nodeType = createPromise(voidType());
+	const createReply = makeIf(makeTypedIdentResolved(replySym, booleanType(), loc),
+		makeBlock([makeExprStmt(makeAssign(makeIdentResolved(futSym, loc), futCreate, loc), loc)], loc), null, loc);
 	const msgSym = freshTempSym(ctx, "amsg", VOID_PTR);
 	const slotCount = totalSlotCount(params, paramTypes);
 	const msgAlloc = makeCall(runtimeRef("msMsgAllocSized", loc), [
 		makeNumber(kind, loc),
-		makeNull(loc),
+		makeIdentResolved(futSym, loc),
 		makeNumber(slotCount, loc),
 	], loc);
 	msgAlloc.nodeType = VOID_PTR;
 	const msgDecl = makeVarDecl(msgSym.name, msgAlloc, DeclKind.Const, loc);
 	msgDecl.resolvedSym = msgSym;
 	msgDecl.nodeType = VOID_PTR;
-	const stmts: Node[] = [msgDecl];
+	const stmts: Node[] = [futDecl, createReply, msgDecl];
 	for (let ai = 1; ai < params.length; ai += 1) {
 		if (paramMsgKind(paramTypes, ai) == "ptr" && mayHoldCycleRoot(paramTypes[ai], ctx)) stmts.push(disownStmt(makeTypedIdentResolved(params[ai], paramTypes[ai], loc), paramTypes[ai], loc));
 	}
@@ -219,6 +229,7 @@ function buildSendProxy(kind: number, params: Symbol[], paramTypes: readonly Uno
 	const actorPtr = makeCall(runtimeRef("msActorFromPid", loc), [makeTypedIdentResolved(params[0], null, loc)], loc);
 	const sendCall = makeCall(runtimeRef("msActorSendOrDrop", loc), [actorPtr, makeIdentResolved(msgSym, loc), makeIdentResolved(dropSym, loc)], loc);
 	stmts.push(makeExprStmt(sendCall, loc));
+	stmts.push(makeReturn(makeIdentResolved(futSym, loc), loc));
 	return makeBlock(stmts, loc);
 }
 
@@ -396,21 +407,14 @@ function buildDispatchBody(methods: Node[], actorRefType: Type, thisSym: Symbol,
 			implFutDecl.nodeType = VOID_PTR;
 			implFutDecl.resolvedSym = implFutSym;
 			bodyStmts.push(implFutDecl);
-			let replyFutArg: Node = makeNull(loc);
-			let suspendFn = "msActorSuspend";
-			if (!isVoid) {
-				// CALL: the resume moves _impl's value into the reply future; the typed
-				// variant follows the declared return type so msString (16B) and other
-				// typed values are moved whole.
-				suspendFn = suspendReplyFnForReturn(m.nodeType);
-				const futAccessCall = makeCall(runtimeRef("msMsgReplyFuture", loc), [makeTypedIdentResolved(msgParamSym, null, loc)], loc);
-				const replyFutSym = mintSym(ctx, SymbolKind.Variable, "_replyFut", VOID_PTR);
-				const replyDecl = makeVarDecl(replyFutSym.name, futAccessCall, DeclKind.Const, loc);
-				replyDecl.nodeType = VOID_PTR;
-				replyDecl.resolvedSym = replyFutSym;
-				bodyStmts.push(replyDecl);
-				replyFutArg = makeIdentResolved(replyFutSym, loc);
-			}
+			const suspendFn = isVoid ? "msActorSuspendReplyVoid" : suspendReplyFnForReturn(m.nodeType);
+			const futAccessCall = makeCall(runtimeRef("msMsgReplyFuture", loc), [makeTypedIdentResolved(msgParamSym, null, loc)], loc);
+			const replyFutSym = mintSym(ctx, SymbolKind.Variable, "_replyFut", VOID_PTR);
+			const replyDecl = makeVarDecl(replyFutSym.name, futAccessCall, DeclKind.Const, loc);
+			replyDecl.nodeType = VOID_PTR;
+			replyDecl.resolvedSym = replyFutSym;
+			bodyStmts.push(replyDecl);
+			const replyFutArg = makeIdentResolved(replyFutSym, loc);
 			// Derive msActor* from _self.pid, pass reply future for R1 stop
 			const selfPid = makeMember(makeIdentResolved(selfSym, loc), "pid", loc);
 			selfPid.nodeType = getSysType(TypeKind.Int64);
@@ -421,7 +425,8 @@ function buildDispatchBody(methods: Node[], actorRefType: Type, thisSym: Symbol,
 				makeCall(runtimeRef(suspendFn, loc), [actorPtr, makeIdentResolved(implFutSym, loc), replyFutArg], loc), loc));
 			body = makeBlock(bodyStmts, loc);
 		} else if (isVoid) {
-			body = makeBlock([thrownInto(ctx, makeBlock([makeExprStmt(handlerCall, loc)], loc), "msNoteOrphanError", [], loc)], loc);
+			const completeCall = makeCall(runtimeRef("msMsgCompleteVoid", loc), [replyOf(msgParamSym, loc)], loc);
+			body = makeBlock([thrownInto(ctx, makeBlock([makeExprStmt(handlerCall, loc), makeExprStmt(completeCall, loc)], loc), "msMsgCompleteFailed", [replyOf(msgParamSym, loc)], loc)], loc);
 		} else {
 			const retType = m.nodeType != null && m.nodeType.typeReturn != null ? m.nodeType.typeReturn : null;
 			const retMk = typeMsgKind(retType);
@@ -667,7 +672,8 @@ function emitActorMethods(d: ActorDeclData, name: string, methods: Node[], lower
 			// Proxy: enqueues message (what extensionMethodLower resolves to)
 			const methodParamTypes = m.nodeType != null ? m.nodeType.typeChildren : [];
 			const methodRetType = m.nodeType != null && m.nodeType.typeReturn != null ? m.nodeType.typeReturn : voidType();
-			const proxySyms = actorParamSyms(ctx, md.methodParams, methodParamTypes);
+			const proxyNames = isVoid ? md.methodParams.concat(["$reply"]) : md.methodParams;
+			const proxySyms = actorParamSyms(ctx, proxyNames, isVoid ? methodParamTypes.concat([booleanType()]) : methodParamTypes);
 			const proxyBody = isVoid
 				? buildSendProxy(messageKind(methods, m), proxySyms, methodParamTypes, lowered.drop, ctx, loc)
 				: buildCallProxy(messageKind(methods, m), proxySyms, methodParamTypes, methodRetType, lowered.drop, ctx, loc);
@@ -678,6 +684,7 @@ function emitActorMethods(d: ActorDeclData, name: string, methods: Node[], lower
 				const keptByReply = !isVoid && pi >= 1 && lentReturnOp(methodParamTypes[pi], ctx) >= 0;
 				proxyParamTypes.push(boxedIntoMsg || keptByReply ? createSink(methodParamTypes[pi]) : methodParamTypes[pi]);
 			}
+			if (isVoid) proxyParamTypes.push(booleanType());
 			// Proxy returns the reply Promise<T>, not T directly. The user-visible
 			// type at the call site MUST be Promise<T> so:
 			//   1. await can unwrap correctly (looks for awaitable)
@@ -687,16 +694,15 @@ function emitActorMethods(d: ActorDeclData, name: string, methods: Node[], lower
 			//      calling convention for value-layout T (Result/struct/tuple),
 			//      but the proxy's actual C signature returns void* — argument
 			//      count mismatch at the call site.
-			const proxyRetType = isVoid ? voidType()
-				: methodRetType != null ? createPromise(methodRetType) : noneType();
-			const proxyFnType = createFunction(proxyParamTypes, md.methodParams, proxyRetType);
+			const proxyRetType = methodRetType != null ? createPromise(methodRetType) : noneType();
+			const proxyFnType = createFunction(proxyParamTypes, proxyNames, proxyRetType);
 			const proxyNode = createNode(NodeKind.FunctionDecl, {
 				fnName: name + "_" + md.methodName,
-				params: md.methodParams,
-				fnParamTypes: md.methodParamTypes,
+				params: proxyNames,
+				fnParamTypes: isVoid ? md.methodParamTypes.concat(["boolean"]) : md.methodParamTypes,
 				fnBody: proxyBody,
 				fnFlags: md.methodFlags,
-				fnReturnType: isVoid ? "void" : "unknown",
+				fnReturnType: "unknown",
 				fnDefaults: [],
 				nativeName: "",
 				nameLocation: md.nameLocation,
@@ -716,7 +722,9 @@ function emitActorMethods(d: ActorDeclData, name: string, methods: Node[], lower
 				// The analyzer reads this to classify UNPARKED calls to the proxy as
 				// SEND-class handoffs (plain-ref args consumed into the message);
 				// parked calls carry NodeFlag.AwaitParked instead and stay borrows.
+				// A void method's proxy takes `reply`, true on an awaited call.
 				setFlag(m.resolvedSym, SymbolFlag.ActorProxy);
+				if (isVoid) setFlag(m.resolvedSym, SymbolFlag.ActorReplyProxy);
 			}
 			proxyNode.typeExprs = m.typeExprs;
 			proxyNode.paramLocations = m.paramLocations;

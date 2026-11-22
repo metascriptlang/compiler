@@ -222,6 +222,9 @@ extern function msMsgCompletePtr(fut: Ptr<void>, sink val: Ptr<void>): void from
 @compilerFunc
 extern function msMsgCompleteString(fut: Ptr<void>, sink val: string): void from "msMsgCompleteString";
 
+@compilerFunc
+extern function msMsgCompleteVoid(fut: Ptr<void>): void from "msMsgCompleteVoid";
+
 extern function codePointString(cp: int64): string from "msStringFromCodePoint";
 
 @compilerFunc
@@ -1476,6 +1479,9 @@ extern function msActorSuspendReplyString(a: Ptr<void>, implFut: Ptr<void>, repl
 extern function msActorSuspendReplyPtr(a: Ptr<void>, implFut: Ptr<void>, replyFut: Ptr<void>): void;
 
 @compilerFunc
+extern function msActorSuspendReplyVoid(a: Ptr<void>, implFut: Ptr<void>, replyFut: Ptr<void>): void;
+
+@compilerFunc
 extern function msFutureThen_double(input: Ptr<void>, onFulfilled: () => void): Ptr<void>;
 
 @compilerFunc
@@ -1672,9 +1678,6 @@ extern function msActorCtorLeave(pid: int64): void;
 
 @compilerFunc
 extern function msActorSendOrDrop(a: Ptr<void>, msg: Ptr<void>, drop: Ptr<void>): void;
-
-@compilerFunc
-extern function msActorSuspend(a: Ptr<void>, implFut: Ptr<void>, replyFut: Ptr<void>): void;
 
 @compilerFunc
 extern function msActorTrapExits(pid: int64, trap: boolean): void;

@@ -5,7 +5,7 @@ import {
 	ConstructorDeclData, ImportDeclData, ExportDeclData, VariableDeclData, DecoratedDeclData, PropertyDeclData, ActorDeclData, ExprStmtData, createNodeAt, SymbolKind,
 } from "../../ast/node";
 import { emit, emitNode, emitIndent, emitNewline, emitBlockInline, markNamed, JSGenerator, convertImportPath, emitJoinedSafeStrings, emitJoinedSafeParams, emitBodyOrEmpty, lookupImportSpec, needsAutoAsync, escapeJSString, declareBinding, jsPropertyKey } from "./emit";
-import { safeJsName, exportedBindingName, jsSymbolName, jsMethodMemberName, jsExportedFunctionName, jsEnumMemberName } from "./expressions";
+import { safeJsName, exportedBindingName, jsSymbolName, jsMethodMemberName, JS_ACTOR_CALL_PREFIX, isVoidMessage, jsExportedFunctionName, jsEnumMemberName } from "./expressions";
 import { ACTOR_EXIT_STOP, useActorRuntime } from "./actorMailbox";
 import { hasEffect } from "../../transform/walkEffects";
 import { hasGenericParams, runtimeClassSym, unwrapRef } from "../../checker/types";
@@ -407,9 +407,16 @@ function emitActorMessageMethod(gen: JSGenerator, node: Node): void {
 	const implName = "$impl_" + memberName;
 	emitMethodDeclNamed(gen, node, implName);
 	const params = skipThisParams(d.methodParams);
-	const isVoid = d.methodReturnType == "" || d.methodReturnType == "void";
+	emitActorMessageEntry(gen, node, memberName, implName, params, isVoidMessage(d) ? "send" : "call");
+	if (isVoidMessage(d)) emitActorMessageEntry(gen, node, JS_ACTOR_CALL_PREFIX + memberName, implName, params, "call");
+}
+
+// A void method's `send` entry is what an unawaited call reaches; an awaited call reaches its
+// `call` entry, which settles when the method has run.
+function emitActorMessageEntry(gen: JSGenerator, node: Node, entryName: string, implName: string, params: string[], verb: string): void {
+	const d = node.data as MethodDeclData;
 	emitIndent(gen);
-	emit(gen, memberName);
+	emit(gen, entryName);
 	emit(gen, "(");
 	emitJoinedSafeParams(gen, node, params, ", ", safeJsName);
 	emit(gen, ") { ");
@@ -419,7 +426,7 @@ function emitActorMessageMethod(gen: JSGenerator, node: Node): void {
 		const copyFn = sym != null ? valueCopyFnName(gen, sym.symbolType) : "";
 		if (copyFn != "") emit(gen, `${safeJsName(params[i])} = ${copyFn}(${safeJsName(params[i])}); `);
 	}
-	emit(gen, isVoid ? "msActorRt().send(this, () => this." : "return msActorRt().call(this, () => this.");
+	emit(gen, verb == "send" ? "msActorRt().send(this, () => this." : "return msActorRt().call(this, () => this.");
 	emit(gen, implName);
 	emit(gen, "(");
 	emitJoinedSafeParams(gen, node, params, ", ", safeJsName);

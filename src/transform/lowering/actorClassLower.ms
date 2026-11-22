@@ -7,7 +7,8 @@
 // future its callers already see in its type. The body moves into a closure the mailbox
 // runs one message at a time, after the sender's turn.
 //
-//   void method        msActorPost(this.pid, () => { body })
+//   void method        msActorPost(this.pid, () => { body }); an awaited call (its `$reply` argument is true)
+//                      posts a CALL whose reply settles when the body has run
 //
 // A body that awaits runs in async closures and the mailbox waits for it before the next
 // message, so a suspended actor keeps its place. `onTerminate`, `onExit` and `onDown` register with
@@ -19,10 +20,10 @@ import {
 	ProgramData, BlockStmtData, ExprStmtData, BinaryExprData, MemberExprData, ConstructorDeclData,
 	Symbol, SymbolKind, Type, TypeKind,
 } from "../../ast/node";
-import { TransformContext, newLoweredSym, freshOwnedSym } from "../context";
-import { makeCall, makeBlock, makeExprStmt, makeReturn, makeMember, makeIdentResolved, makeTypedIdentResolved, makeLocalDecl, runtimeRef, syntheticToken } from "../util";
-import { createFunction, createClosureType, createPromise, voidType, getSysType, isAwaitable, awaitedType } from "../../checker/types";
-import { routineFlagSet, RoutineFlag } from "../../checker/symbol";
+import { TransformContext, newLoweredSym, freshOwnedSym, mintSym } from "../context";
+import { makeCall, makeBlock, makeExprStmt, makeReturn, makeMember, makeIdentResolved, makeTypedIdentResolved, makeLocalDecl, makeIf, runtimeRef, syntheticToken } from "../util";
+import { createFunction, createClosureType, createPromise, voidType, booleanType, getSysType, isAwaitable, awaitedType } from "../../checker/types";
+import { routineFlagSet, RoutineFlag, setFlag, SymbolFlag } from "../../checker/symbol";
 import { bodyContainsAwait } from "./actorLower";
 
 function methodOf(member: Node): Node | null {
@@ -84,8 +85,40 @@ function proxify(method: Node, ctx: TransformContext): void {
 	const original = md.methodBody;
 	const stmts: Node[] = [];
 	if (isVoid) {
-		const job = makeArrow([], [], original, waits ? createPromise(voidType()) : voidType(), waits, loc);
-		stmts.push(makeExprStmt(typedCall(waits ? "msActorPostAsync" : "msActorPost", [pidOf(thisSym, loc), job], voidType(), loc), loc));
+		const replyParam = mintSym(ctx, SymbolKind.Parameter, "$reply", booleanType());
+		const runSym = freshOwnedSym(ctx, "run", createClosureType([], [], waits ? createPromise(voidType()) : voidType()));
+		const promised = createPromise(voidType());
+		const replySym = freshOwnedSym(ctx, "reply", promised);
+		const ran = makeCall(makeIdentResolved(runSym, loc), [], loc);
+		ran.nodeType = waits ? promised : voidType();
+		let ranValue = ran;
+		if (waits) {
+			ranValue = createNode(NodeKind.AwaitExpr, { awaitArg: ran }, syntheticToken(loc));
+			ranValue.nodeType = voidType();
+		}
+		const settle = typedCall("msActorReplySettle", [makeIdentResolved(replySym, loc)], voidType(), loc);
+		const callJob = makeArrow([], [], makeBlock([makeExprStmt(ranValue, loc), makeExprStmt(settle, loc)], loc), waits ? promised : voidType(), waits, loc);
+		const callPost = typedCall(waits ? "msActorPostCallAsync" : "msActorPostCall", [pidOf(thisSym, loc), callJob, makeIdentResolved(replySym, loc)], voidType(), loc);
+		const awaited = makeBlock([
+			makeLocalDecl(replySym, typedCall("msActorReplyNew", [], promised, loc), promised, loc),
+			makeExprStmt(callPost, loc),
+			makeReturn(makeIdentResolved(replySym, loc), loc),
+		], loc);
+		const sendPost = typedCall(waits ? "msActorPostAsync" : "msActorPost", [pidOf(thisSym, loc), makeIdentResolved(runSym, loc)], voidType(), loc);
+		stmts.push(makeLocalDecl(runSym, makeArrow([], [], original, waits ? promised : voidType(), waits, loc), runSym.symbolType!, loc));
+		stmts.push(makeIf(makeTypedIdentResolved(replyParam, booleanType(), loc), awaited, null, loc));
+		stmts.push(makeExprStmt(sendPost, loc));
+		const proxyType = createFunction(declared.typeChildren.concat([booleanType()]), declared.typeNames.concat(["$reply"]), promised);
+		method.nodeType = proxyType;
+		method.paramSyms = method.paramSyms.concat([replyParam]);
+		md.methodParams = md.methodParams.concat(["$reply"]);
+		md.methodParamTypes = md.methodParamTypes.concat(["boolean"]);
+		if (method.paramLocations != null) method.paramLocations = method.paramLocations.concat([loc]);
+		if (method.resolvedSym != null) {
+			method.resolvedSym.symbolType = proxyType;
+			setFlag(method.resolvedSym, SymbolFlag.ActorReplyProxy);
+		}
+		md.methodReturnType = "unknown";
 	} else {
 		const held = isAwaitable(declaredRet) ? awaitedType(declaredRet)! : declaredRet;
 		const promised = createPromise(held);

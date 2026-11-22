@@ -273,6 +273,7 @@ export enum SymbolFlag {
 	WholeArrayView, // a span the loop-span cache reads a whole array through from its first element: two of them share storage only when they view the same array
 	UnionMethod, // a method called on a union of classes: the checker's signature shared by every member's method; C and Raiser call it through a dispatcher on the union's tag
 	ThreadLocal, // @threadLocal module variable: every thread has its own storage, zero at thread start; never module state that crosses threads (reference: sfThread)
+	ActorReplyProxy, // the proxy of a void actor method: its last parameter, added by actorLower, says whether this call is awaited and so gets a reply future
 }
 
 // The compiler-intercepted operation a symbol stands for: `@builtin("Name")` in the standard

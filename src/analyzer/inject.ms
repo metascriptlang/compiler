@@ -557,11 +557,11 @@ function processCall(node: Node, dctx: DrcContext, mode: DrcMode): Node {
 	// impl-side release already balance it, and an extra consume would strand
 	// the cell at rc=0-alive.
 	let isActorSendHandoff = false;
-	if (sym != null && hasFlag(sym, SymbolFlag.ActorProxy) && dctx.parkedInitDepth == 0) {
+	if (sym != null && hasFlag(sym, SymbolFlag.ActorProxy) && (dctx.parkedInitDepth == 0 || hasFlag(sym, SymbolFlag.ActorReplyProxy))) {
 		isActorSendHandoff = true;
 	}
 
-	const replies = sym != null && hasFlag(sym, SymbolFlag.ActorProxy) && !dctx.ctx.raiserBackend && isAwaitable(node.nodeType);
+	const replies = sym != null && hasFlag(sym, SymbolFlag.ActorProxy) && !hasFlag(sym, SymbolFlag.ActorReplyProxy) && !dctx.ctx.raiserBackend && isAwaitable(node.nodeType);
 	let borrows = false;
 	const lent = cloneForCall(dctx.writes, node, dctx.callerDefs);
 	const keepAlive = borrowedArgsToCopy(dctx.writes, node, dctx.callerDefs);

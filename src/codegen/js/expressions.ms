@@ -10,7 +10,7 @@ import {
 	ArrowFunctionData, FunctionExprData, FunctionDeclData,
 	TypeAssertionData, ConditionalExprData,
 	SpreadExprData, NewExprData, MoveExprData,
-	AwaitExprData, YieldExprData, HiddenDerefData, HiddenStdConvData, SourceLocation, createNodeAt, BuiltinKind } from "../../ast/node";
+	AwaitExprData, YieldExprData, HiddenDerefData, HiddenStdConvData, MethodDeclData, SourceLocation, createNodeAt, BuiltinKind } from "../../ast/node";
 import { emit, emitNode, mark, markNamed, JSGenerator, escapeJSString, emitJoinedSafeStrings, emitJoinedNodes, jsTypedArrayName, recordNeededImport, recordNamespaceImport, moduleExportsName, needsAutoAsync, createJSGenerator, lookupModuleSpec, recordNamespaceExport, jsPropertyKey, jsPropertyAccess, fileDeclaring } from "./emit";
 import { mangleProcName, mangledFunctionName, mangledGlobalName, isModuleGlobalVar, resolveOverloadWinner, referenceName, mangleQualified, mangleModuleName, overloadAt, buildModuleNameRoots } from "../c/names";
 import { arrayOf, emitArrayElement, emitCopyOnRead, emitNativeArg, emitValueAssign, jsDefaultValue, jsMovedValue, nativeResultCopy } from "./valueCopy";
@@ -20,7 +20,7 @@ import { isExtensionRoutine, isNativePattern, routineKindFlag } from "../../chec
 import { int64ToDecimal } from "../../utils/string";
 import { isRuntimeProcSym, runtimeRef } from "../../transform/util";
 import { spreadStructOf } from "../../transform/desugar/objectSpreadLower";
-import { unwrapRefNullUnion, isMaybeType, isStringLike, numberLiteralSet, isTagCarriedUnion, typeDisplayName, hasGenericParams, runtimeClassSym, unionMemberDisplay, isArrayShaped, classParentOf, peelToRepr, jsMemberKind, peelThrough, PEEL_ALL, unwrapRef, isAtomicRef, isLockedRef } from "../../checker/types";
+import { unwrapRefNullUnion, isMaybeType, isStringLike, numberLiteralSet, isAwaitable, isTagCarriedUnion, typeDisplayName, hasGenericParams, runtimeClassSym, unionMemberDisplay, isArrayShaped, classParentOf, peelToRepr, jsMemberKind, peelThrough, PEEL_ALL, unwrapRef, isAtomicRef, isLockedRef } from "../../checker/types";
 import { DYNAMIC_IMPORT } from "../../checker/importCall";
 import { isAssignOp, isLogicalAssignOp } from "../../ast/operators";
 import { enumMemberLiteral } from "../../checker/constFold";
@@ -581,6 +581,18 @@ export function emitCallExpr(gen: JSGenerator, node: Node): void {
 	}
 
 	const memberOverloadSym = node.resolvedSym;
+	if (d.callee.kind == NodeKind.MemberExpr && node.nodeType != null && isAwaitable(node.nodeType)
+			&& memberOverloadSym != null && memberOverloadSym.declNode != null && memberOverloadSym.declNode.kind == NodeKind.MethodDecl
+			&& isVoidMessage(memberOverloadSym.declNode.data as MethodDeclData)) {
+		const mem = d.callee.data as MemberExprData;
+		emitPostfixBase(gen, mem.object);
+		emit(gen, mem.isOptional ? "?." : ".");
+		emit(gen, JS_ACTOR_CALL_PREFIX + jsMethodMemberName(mem.property, memberOverloadSym));
+		emit(gen, "(");
+		emitJoinedNodes(gen, d.arguments, ", ");
+		emit(gen, ")");
+		return;
+	}
 	if (d.callee.kind == NodeKind.MemberExpr && memberOverloadSym != null
 			&& (memberOverloadSym.overloadIdx > 0 || node.flags.has(NodeFlag.ActorSelfCall))
 			&& memberOverloadSym.declNode != null
@@ -614,6 +626,12 @@ function emitDynamicImport(gen: JSGenerator, modulePath: string): void {
 }
 
 // ===== Member Expression =====
+
+export const JS_ACTOR_CALL_PREFIX = "$call_";
+
+export function isVoidMessage(d: MethodDeclData): boolean {
+	return d.methodReturnType == "" || d.methodReturnType == "void";
+}
 
 export function jsMethodMemberName(methodName: string, sym: Symbol | null): string {
 	if (sym == null || sym.overloadIdx <= 0) return methodName;
