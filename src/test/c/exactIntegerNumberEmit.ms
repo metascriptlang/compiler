@@ -38,3 +38,33 @@ test "E2E C: a const number a closure reads, a let and a number from a float kee
 		assert !c.contains("msExactI64("), src;
 	}
 }
+
+function builtDanger(name: string, body: string): string {
+	return builtModuleC("exactIntegerNumber", name, `${body}\nconsole.log(f([1, 2, 3], 1));\n`, ["--danger"]);
+}
+
+test "E2E C: danger indexes and narrows an int-sourced const number through its integer" {
+	const cases: string[] = [
+		"function f(xs: int32[], n: int32): int32 { let t: int32 = 0; for (const k of xs.keys()) t += xs[k]; return t; }",
+		"function f(xs: int32[], n: int32): int32 { let t: int32 = 0; for (const [i, x] of xs.entries()) t += xs[i] + x; return t; }",
+		"function f(xs: int32[], n: int32): int32 { const k: number = n; return xs[k]; }",
+	];
+	for (const src of cases) {
+		const c = builtDanger("danger", src);
+		assert !c.startsWith("error:"), c.slice(0, 400);
+		assert !c.contains("msExactI64Unchecked("), src;
+		assert !c.contains("(int64_t)(i_1_)") && !c.contains("(int64_t)(k_1_)"), src;
+	}
+	const wide = builtDanger("dangerwide", "function f(xs: int32[], n: int32): int32 { const k: number = n; return (k as int64) as int32; }");
+	assert !wide.startsWith("error:"), wide.slice(0, 400);
+	assert wide.contains("msExactI64Unchecked("), wide.slice(0, 400);
+	const narrow = builtDanger("dangernarrow", "function f(xs: int32[], n: int32): int32 { const k: number = n; return (k as int8); }");
+	assert !narrow.startsWith("error:"), narrow.slice(0, 400);
+	assert !narrow.contains("(int8_t)(k_1_)"), narrow.slice(0, 400);
+}
+
+test "E2E C: danger keeps the double conversion of a number that holds a fraction" {
+	const c = builtDanger("dangerfrac", "function f(xs: int32[], n: int32): int32 { const k: number = n * 0.5; return xs[k]; }");
+	assert !c.startsWith("error:"), c.slice(0, 400);
+	assert c.contains("(int64_t)(k"), c.slice(0, 400);
+}
