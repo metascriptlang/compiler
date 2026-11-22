@@ -217,7 +217,6 @@ function hostBuildSystemIntegration(args: RaiserValue[]): RaiserValue {
 
 const WINDOWS_PROGRAM_EXTENSIONS = [".bat", ".cmd", ".com", ".exe"];
 
-// The name as written, then on Windows the name plus each PATHEXT extension a program can have.
 function programIn(dir: string, name: string): string {
 	const full = join(dir, name);
 	if (exists(full)) return realpath(full);
