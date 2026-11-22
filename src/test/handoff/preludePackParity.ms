@@ -1,6 +1,7 @@
 // The pack a build reads back holds what the fresh check of the std tree produced: every scope
 // symbol with its type, flags and overloads, its declaration tree down to the macro bodies, and
-// the tables the checker consults (extensions, interfaces, module scopes, compiler functions).
+// the tables the checker consults (extensions, interfaces, module scopes, module exports, compiler
+// functions), so a std module a macro loads later resolves its imports as it does without a pack.
 import { env } from "std/process";
 import { join } from "std/fs/path";
 import { readFile, writeFile, removeAll } from "std/fs";
@@ -8,7 +9,8 @@ import { Symbol, Type, NodeKind } from "../../ast/node";
 import { pkDumpNode } from "../../ast/fieldspec";
 import { CheckerContext, extensionsOf, createDispatchRegistry, dispatchEntryCount, dispatchOverridesFor, startDispatchCapture, endDispatchCapture, resetDispatchRegistry } from "../../checker/context";
 import { identName } from "../../checker/idents";
-import { checkPreludeFromSource, checkProgram } from "../../checker/checkPass";
+import { checkPreludeFromSource, checkProgram, loadPreludeStdModule } from "../../checker/checkPass";
+import { typeDisplayName } from "../../checker/types";
 import { lookupSymbol } from "../../checker/symbol";
 import { parseSource } from "../../parser/statements/validation";
 import { writePreludePack, tryLoadPreludePack, packRoot, emptyPreludeTables } from "../../checker/preludePack";
@@ -92,6 +94,11 @@ function tableRows(ctx: CheckerContext): string[] {
 		rows.push(`cfn|${name}|${s != null ? s.name : "-"}`);
 	}
 	for (const path of ctx.ownModules) rows.push(`own|${path}`);
+	for (const entry of ctx.exportRegistry.entries) {
+		for (const info of entry.symbols) {
+			rows.push(`export|${entry.modulePath}|${info.name}|${info.sym.name}/${info.sym.symFlags as uint32}|${typeText(info.sym.symbolType, 2)}|ext=${info.ext != null ? info.ext.methodName : "-"}|conv=${typeText(info.converterTargetType, 1)}`);
+		}
+	}
 	rows.push(`counts|${ctx.importSet.size}|${ctx.interfSet.size}|${ctx.interf.length}|${ctx.converterTargetTypes.size}|${ctx.preludeExports.size}`);
 	rows.push(`dir|${ctx.includeDirectives}|${ctx.compilerFlags}|${ctx.compileDirectives}`);
 	rows.sort();
@@ -146,6 +153,40 @@ test "a pack read back holds the symbols, types, declaration trees and tables of
 		assert damaged != null;
 		const damage = firstMismatch(sameScopeText(fresh), sameScopeText(damaged)) + firstMismatch(tableRows(fresh), tableRows(damaged));
 		assert damage != "", "a pack with two operands swapped matched the fresh check";
+	} finally {
+		const home = env.get("HOME");
+		if (prevHome == "") env.delete("HOME");
+		else env.set("HOME", prevHome);
+		removeAll(home);
+	}
+}
+
+function routineShapeIn(ctx: CheckerContext, moduleSuffix: string, name: string): string {
+	for (const path of ctx.preludeModuleScopes.keys()) {
+		if (!path.endsWith(moduleSuffix)) continue;
+		for (const s of ctx.preludeModuleScopes.get(path) ?? []) {
+			const t = s.symbolType;
+			if (s.name == name && t != null) return `(${t.typeChildren.map((p: Type): string => typeDisplayName(p)).join(", ")}) => ${typeDisplayName(t.typeReturn)}`;
+		}
+	}
+	return `no ${name} in ${moduleSuffix}`;
+}
+
+test "a std module loaded after the pack resolves its imports as it does after the fresh check" {
+	const prevHome = env.get("HOME");
+	env.set("HOME", `out/test/preludePackLateModule.${performance.now()}`);
+	try {
+		const std = join(resolveRuntimeDir(), "std");
+		const fresh = checkPreludeFromSource(std, ".rms");
+		writePreludePack(KEY, STAMP, fresh, emptyPreludeTables());
+		const loaded = tryLoadPreludePack(KEY, STAMP);
+		assert loaded != null;
+		loadPreludeStdModule(fresh, "std/fs", std, ".rms");
+		loadPreludeStdModule(loaded, "std/fs", std, ".rms");
+		const want = routineShapeIn(fresh, "/fs/index.rms", "readFileBytes");
+		assert want == "(string) => Result<Buffer, IoError>", want;
+		const got = routineShapeIn(loaded, "/fs/index.rms", "readFileBytes");
+		assert got == want, `after the pack: ${got}, after the fresh check: ${want}`;
 	} finally {
 		const home = env.get("HOME");
 		if (prevHome == "") env.delete("HOME");
