@@ -67,7 +67,7 @@ export function injectIntChecks(program: Node, ctx: TransformContext): Node {
 
 function intCheckVisitor(node: Node, ctx: TransformContext): Node {
 	if (node.kind == NodeKind.UnaryExpr) return ctx.rangeChecks ? checkedNegate(node) : node;
-	if (node.kind == NodeKind.UpdateExpr) return ctx.rangeChecks ? checkedStep(node) : node;
+	if (node.kind == NodeKind.UpdateExpr) return ctx.rangeChecks && !node.flags.has(NodeFlag.NoOverflowCheck) ? checkedStep(node) : node;
 	if (node.kind != NodeKind.BinaryExpr) return node;
 	const d = node.data as BinaryExprData;
 	if (d.operator == "**") return lowerPow(node, d, ctx);
@@ -100,7 +100,7 @@ function intCheckVisitor(node: Node, ctx: TransformContext): Node {
 		return checkedCall(ownWidthName(arith, t), [d.left, d.right], node, false);
 	}
 	const assign = overflowAssign(d.operator);
-	if (assign != "" && (signedRepr(d.left.nodeType) != null || isChar(d.left.nodeType))) {
+	if (assign != "" && !node.flags.has(NodeFlag.NoOverflowCheck) && (signedRepr(d.left.nodeType) != null || isChar(d.left.nodeType))) {
 		const call = makeCall(runtimeRef(assign, node.location), [d.left, d.right], node.location);
 		call.nodeType = d.left.nodeType;
 		return marked(call, true, true);

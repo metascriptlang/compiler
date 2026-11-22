@@ -61,6 +61,7 @@ import "./staticConstLiteralData";
 import "./arraySpreadBlock";
 import "./sizedArrayResultSlot";
 import "./counterProvenIndex";
+import "./guardFactProofs";
 import "./objectLiteralDestination";
 import "./returnedCallResultSlot";
 import "./comptimeBlockStaticType";

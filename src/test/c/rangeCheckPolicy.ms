@@ -122,8 +122,8 @@ test "an index the author converts with as truncates under the plain range check
 	assert !c.contains("msCheckIndexI64(");
 }
 
-test "a span index a guard keeps inside the span's length keeps its check on C" {
+test "a span index a guard keeps inside the span's length drops its check on C, as on JS" {
 	const c = compileToC("function f(s: Readonly<Span<uint8>>, at: int32): int32 { if (at < 0 || at + 4 > s.length) return -1; return s[at + 3] as int32; }", hostTargetInfo(), false, true);
 	assert c.ok;
-	assert c.value.contains("msSpanAccess("), c.value;
+	assert !c.value.contains("msSpanAccess("), c.value;
 }

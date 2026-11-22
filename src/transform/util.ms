@@ -1,7 +1,7 @@
 // Transform Utilities — node-building helpers for AST transforms
 // Each helper wraps createNode with the correct NodeKind and data shape.
 
-import { Node, NodeKind, NodeFlag, ForStmtData, ArrayAccessData, DeclKind, SourceLocation, createNode, makeLoc, Symbol, AttachedOp, BlockStmtData, VariableDeclData, IdentifierData, BinaryExprData, UpdateExprData, UnaryExprData, NumberLiteralData, IfStmtData, WhileStmtData, TryCatchStmtData, DoWhileStmtData, SwitchStmtData, SwitchCaseData, ArrayLiteralData, Type, TypeKind, SymbolKind, CallExprData, MemberExprData, noFieldDecorators, BuiltinKind, isEmptyBlock } from "../ast/node";
+import { Node, NodeKind, NodeFlag, ForStmtData, ArrayAccessData, DeclKind, SourceLocation, createNode, makeLoc, Symbol, AttachedOp, BlockStmtData, VariableDeclData, IdentifierData, BinaryExprData, UpdateExprData, UnaryExprData, NumberLiteralData, IfStmtData, WhileStmtData, TryCatchStmtData, DoWhileStmtData, SwitchStmtData, SwitchCaseData, ArrayLiteralData, Type, TypeKind, SymbolKind, CallExprData, MemberExprData, ExprStmtData, TypeAssertionData, HiddenStdConvData, noFieldDecorators, BuiltinKind, isEmptyBlock } from "../ast/node";
 import { makeSymbol, setFlag, hasFlag, SymbolFlag } from "../checker/symbol";
 import { stdSymbol } from "../checker/context";
 import { canFormAcycle } from "./cycles";
@@ -9,6 +9,7 @@ import { isAtomicRef, literalBase, isOrdinalEnum, createFunction, createStruct, 
 import { TransformContext, freshTempSym, mintSym, NameSet, nameSetAdd } from "./context";
 import { requireOpByKey } from "../codegen/c/types";
 import { forEachChild } from "../ast/visitor";
+import { isFloatKind } from "./numKinds";
 import { peelStdConv, isRoutineNode } from "../ast/shape";
 import { isAssignOp } from "../ast/operators";
 import { mangleQualified, mangleModuleName, buildModuleNameRoots } from "../codegen/c/names";
@@ -665,21 +666,30 @@ export function markBoundedCounterStep(sym: Symbol, test: Node, body: Node[], st
 type CounterRange = { sym: Symbol, lo: int64, hi: int64 };
 type Interval = { lo: int64, hi: int64 };
 
-type WithinLength = { sym: Symbol | null, view: Symbol, plus: int64 };
+// `sym + plus <= view` (its length when ofLength); `reach` is the offset the guard's own checked sum added to sym, so sym + reach fits sym's type
+type WithinLength = { sym: Symbol | null, view: Symbol, ofLength: boolean, plus: int64, reach: int64, sameWidth: boolean };
 type AtLeast = { sym: Symbol, floor: int64 };
-type GuardFacts = { within: WithinLength[], atLeast: AtLeast[] };
-type Linear = { sym: Symbol | null, lo: int64, hi: int64 };
-type Proof = { ranges: CounterRange[], facts: GuardFacts, consts: HashMap<Symbol, Node> | null, routine: Node | null };
+type AtMost = { sym: Symbol, ceil: int64 };
+type GuardFacts = { within: WithinLength[], atLeast: AtLeast[], atMost: AtMost[] };
+// sym + [lo, hi]; a constant has sym null and kind TypeKind.Void
+type Linear = { sym: Symbol | null, kind: TypeKind, lo: int64, hi: int64 };
+type Bound = { sym: Symbol, ofLength: boolean, kind: TypeKind };
+type Proof = { ranges: CounterRange[], facts: GuardFacts, consts: HashMap<Symbol, Node> | null, routine: Node | null, wide: boolean };
 
-export function markCounterProofs(program: Node, guardFacts: boolean = false): Node {
-	markProven(program, { ranges: [], facts: noFacts(), consts: guardFacts ? new HashMap<Symbol, Node>() : null, routine: null });
+const maxOffset: int64 = 2147483647;
+const maxConstant: int64 = 1099511627776;
+const castCeiling: int64 = 4611686018427387904;
+
+// `wide` lets a proof drop the check of an Int64 sum; the JS lowering has no plain Int64 add to leave behind, so only native passes it
+export function markCounterProofs(program: Node, wide: boolean): Node {
+	markProven(program, { ranges: [], facts: noFacts(), consts: new HashMap<Symbol, Node>(), routine: null, wide });
 	return program;
 }
 
 function markProven(node: Node, p: Proof): void {
 	if (node == null) return;
 	if (isRoutineNode(node)) {
-		forEachChild(node, (c: Node): void => markProven(c, { ranges: [], facts: noFacts(), consts: p.consts, routine: node }));
+		forEachChild(node, (c: Node): void => markProven(c, { ranges: [], facts: noFacts(), consts: p.consts, routine: node, wide: p.wide }));
 		return;
 	}
 	if (node.kind == NodeKind.ForStmt) {
@@ -688,43 +698,93 @@ function markProven(node: Node, p: Proof): void {
 		markProven(d.forCondition, p);
 		markProven(d.forUpdate, p);
 		const r = literalCounterRange(d);
-		markProven(d.forBody, r == null ? p : { ranges: [...p.ranges, r], facts: p.facts, consts: p.consts, routine: p.routine });
+		const inside: Proof = r == null ? p : { ranges: [...p.ranges, r], facts: p.facts, consts: p.consts, routine: p.routine, wide: p.wide };
+		markProven(d.forBody, withCondition(inside, d.forCondition, true, d.forBody));
 		return;
 	}
-	if (node.kind == NodeKind.BlockStmt && p.consts != null) {
+	if (node.kind == NodeKind.WhileStmt) {
+		const d = node.data as WhileStmtData;
+		markProven(d.whileCondition, p);
+		markProven(d.whileBody, withCondition(p, d.whileCondition, true, d.whileBody));
+		return;
+	}
+	if (node.kind == NodeKind.IfStmt) {
+		const d = node.data as IfStmtData;
+		markProven(d.condition, p);
+		markProven(d.consequent, withCondition(p, d.condition, true, d.consequent));
+		if (d.alternate != null) markProven(d.alternate, withCondition(p, d.condition, false, d.alternate));
+		return;
+	}
+	if (node.kind == NodeKind.BinaryExpr && ((node.data as BinaryExprData).operator == "&&" || (node.data as BinaryExprData).operator == "||")) {
+		const d = node.data as BinaryExprData;
+		markProven(d.left, p);
+		markProven(d.right, withCondition(p, d.left, d.operator == "&&", d.right));
+		return;
+	}
+	if (node.kind == NodeKind.BlockStmt) {
 		let facts = p.facts;
 		for (const stmt of (node.data as BlockStmtData).statements) {
+			markOwnStep(stmt, { ranges: p.ranges, facts, consts: p.consts, routine: p.routine, wide: p.wide });
 			facts = factsSurviving(facts, stmt);
-			markProven(stmt, { ranges: p.ranges, facts, consts: p.consts, routine: p.routine });
+			markProven(stmt, { ranges: p.ranges, facts, consts: p.consts, routine: p.routine, wide: p.wide });
 			facts = withGuardFacts(facts, stmt, p);
 		}
 		return;
 	}
-	if (node.kind == NodeKind.VariableDecl && p.consts != null && node.resolvedSym != null) {
+	if (node.kind == NodeKind.VariableDecl && node.resolvedSym != null) {
 		const v = node.data as VariableDeclData;
-		if (v.declKind == DeclKind.Const && v.initializer != null) p.consts.set(node.resolvedSym, v.initializer);
+		if (v.declKind == DeclKind.Const && v.initializer != null) p.consts!.set(node.resolvedSym, v.initializer);
 	}
 	forEachChild(node, (c: Node): void => markProven(c, p));
-	if (p.ranges.length == 0 && p.facts.within.length == 0) return;
+	if (p.ranges.length == 0 && !hasFacts(p.facts)) return;
 	if (node.kind == NodeKind.ArrayAccess) {
 		const d = node.data as ArrayAccessData;
 		const arr = sizedArrayType(d.array);
 		const at = arr == null ? null : intervalOf(d.index, p.ranges);
-		if ((arr != null && at != null && at.lo >= 0 && at.hi < arr.typeValue) || spanIndexProven(d, p)) node.flags = node.flags.incl(NodeFlag.InBounds);
-	} else if (node.kind == NodeKind.BinaryExpr && isInt32(node.nodeType) && (intervalOf(node, p.ranges) != null || sumProven(node, p))) {
+		if (arr != null && at != null && at.lo >= 0 && at.hi < arr.typeValue) node.flags = node.flags.incl(NodeFlag.InBounds);
+		else if (spanIndexProven(d, p)) node.flags = node.flags.incl(NodeFlag.InBounds).incl(NodeFlag.NoOverflowCheck);
+	} else if (node.kind == NodeKind.BinaryExpr && ((isInt32(node.nodeType) && intervalOf(node, p.ranges) != null) || sumProven(node, p))) {
+		node.flags = node.flags.incl(NodeFlag.NoOverflowCheck);
+	} else if ((node.kind == NodeKind.TypeAssertion || node.kind == NodeKind.HiddenStdConv) && castProven(node, p)) {
 		node.flags = node.flags.incl(NodeFlag.NoOverflowCheck);
 	}
 }
 
 function noFacts(): GuardFacts {
-	return { within: [], atLeast: [] };
+	return { within: [], atLeast: [], atMost: [] };
+}
+
+function hasFacts(facts: GuardFacts): boolean {
+	return facts.within.length != 0 || facts.atLeast.length != 0 || facts.atMost.length != 0;
 }
 
 function factsSurviving(facts: GuardFacts, stmt: Node): GuardFacts {
-	if (facts.within.length == 0 && facts.atLeast.length == 0) return facts;
+	if (!hasFacts(facts)) return facts;
 	return {
 		within: facts.within.filter((f: WithinLength): boolean => !writesSymbol(stmt, f.view) && (f.sym == null || !writesSymbol(stmt, f.sym))),
 		atLeast: facts.atLeast.filter((f: AtLeast): boolean => !writesSymbol(stmt, f.sym)),
+		atMost: facts.atMost.filter((f: AtMost): boolean => !writesSymbol(stmt, f.sym)),
+	};
+}
+
+// A scope that is not a block keeps only the facts it never writes: no statement order puts its reads before its writes, and a loop body reruns.
+function withCondition(p: Proof, cond: Node | null, truthy: boolean, scope: Node | null): Proof {
+	const found = noFacts();
+	if (cond != null) holdFacts(cond, truthy, p, found);
+	const kept = cond == null ? found : stableFacts(factsSurviving(found, cond), p);
+	const before = cond == null ? p.facts : factsSurviving(p.facts, cond);
+	const merged: GuardFacts = !hasFacts(kept) ? before : { within: [...before.within, ...kept.within], atLeast: [...before.atLeast, ...kept.atLeast], atMost: [...before.atMost, ...kept.atMost] };
+	const facts: GuardFacts = scope == null || scope.kind == NodeKind.BlockStmt ? merged : factsSurviving(merged, scope);
+	return facts == p.facts ? p : { ranges: p.ranges, facts, consts: p.consts, routine: p.routine, wide: p.wide };
+}
+
+function stableFacts(facts: GuardFacts, p: Proof): GuardFacts {
+	const routine = p.routine;
+	const stable = (sym: Symbol | null): boolean => sym == null || (routine != null && !hasFlag(sym, SymbolFlag.Global) && declaredIn(routine, sym) && !writtenOutOfSight(routine, sym));
+	return {
+		within: facts.within.filter((f: WithinLength): boolean => stable(f.sym) && stable(f.view)),
+		atLeast: facts.atLeast.filter((f: AtLeast): boolean => stable(f.sym)),
+		atMost: facts.atMost.filter((f: AtMost): boolean => stable(f.sym)),
 	};
 }
 
@@ -734,16 +794,70 @@ function spanIndexProven(d: ArrayAccessData, p: Proof): boolean {
 	if (at == null) return false;
 	const view = d.array.resolvedSym;
 	const below = at.sym == null ? at.lo >= 0 : p.facts.atLeast.some((f: AtLeast): boolean => f.sym == at.sym && f.floor + at.lo >= 0);
-	return below && p.facts.within.some((f: WithinLength): boolean => f.sym == at.sym && f.view == view && at.hi <= f.plus - 1);
+	return below && p.facts.within.some((f: WithinLength): boolean => f.ofLength && f.sym == at.sym && f.view == view && at.hi <= f.plus - 1);
 }
 
 function sumProven(node: Node, p: Proof): boolean {
-	if (p.facts.within.length == 0) return false;
+	const kind = signedKind(node.nodeType);
+	if (kind == TypeKind.Void || (kind == TypeKind.Int64 && !p.wide)) return false;
 	const sum = linearOf(node, p);
-	if (sum == null || sum.sym == null) return false;
+	return sum != null && sum.kind == kind && sumFits(sum, p);
+}
+
+function markOwnStep(stmt: Node, p: Proof): void {
+	if (stmt.kind != NodeKind.ExprStmt || !hasFacts(p.facts)) return;
+	const step = (stmt.data as ExprStmtData).expr;
+	const sum = stepSum(step);
+	if (sum != null && (sum.kind == TypeKind.Int32 || p.wide) && sumFits(sum, p)) step.flags = step.flags.incl(NodeFlag.NoOverflowCheck);
+}
+
+function stepSum(step: Node): Linear | null {
+	let target: Node | null = null;
+	let by: int64 = 0;
+	if (step.kind == NodeKind.UpdateExpr) {
+		const u = step.data as UpdateExprData;
+		if (u.updateOp != "++" && u.updateOp != "--") return null;
+		target = u.updateArg;
+		by = u.updateOp == "++" ? 1 : -1;
+	} else if (step.kind == NodeKind.BinaryExpr) {
+		const b = step.data as BinaryExprData;
+		if (b.operator != "+=" && b.operator != "-=") return null;
+		const amount = intervalOf(b.right, []);
+		if (amount == null || amount.lo != amount.hi || amount.lo > maxOffset || amount.lo < -maxOffset) return null;
+		target = b.left;
+		by = b.operator == "+=" ? amount.lo : -amount.lo;
+	}
+	if (target == null || target.kind != NodeKind.Identifier || target.resolvedSym == null) return null;
+	const kind = signedKind(target.nodeType);
+	return kind == TypeKind.Void ? null : { sym: target.resolvedSym, kind, lo: by, hi: by };
+}
+
+function sumFits(sum: Linear, p: Proof): boolean {
 	const sym = sum.sym;
-	return p.facts.atLeast.some((f: AtLeast): boolean => f.sym == sym && f.floor + sum.lo >= -2147483648)
-		&& p.facts.within.some((f: WithinLength): boolean => f.sym == sym && sum.lo >= 0 && sum.hi <= f.plus);
+	if (sym == null) return false;
+	const upper = sum.hi <= 0
+		|| p.facts.within.some((f: WithinLength): boolean => f.sym == sym && sum.hi <= (f.sameWidth ? f.plus : min64(f.plus, f.reach)))
+		|| p.facts.atMost.some((f: AtMost): boolean => f.sym == sym && f.ceil + sum.hi <= kindMax(sum.kind));
+	const lower = sum.lo >= 0 || p.facts.atLeast.some((f: AtLeast): boolean => f.sym == sym && f.floor + sum.lo >= kindMin(sum.kind));
+	return upper && lower;
+}
+
+function min64(a: int64, b: int64): int64 {
+	return a < b ? a : b;
+}
+
+// Int64 is bounded at +-2^62 so that a fact's offset plus a sum's offset cannot overflow the proof's own int64 arithmetic.
+function signedKind(t: Type | null): TypeKind {
+	const r = peelToRepr(t);
+	return r != null && (r.kind == TypeKind.Int32 || r.kind == TypeKind.Int64) ? r.kind : TypeKind.Void;
+}
+
+function kindMax(kind: TypeKind): int64 {
+	return kind == TypeKind.Int32 ? 2147483647 : 4611686018427387904;
+}
+
+function kindMin(kind: TypeKind): int64 {
+	return kind == TypeKind.Int32 ? -2147483648 : -4611686018427387904;
 }
 
 function isSpanTyped(node: Node): boolean {
@@ -754,38 +868,42 @@ function isSpanTyped(node: Node): boolean {
 function linearOf(node: Node, p: Proof): Linear | null {
 	const n = peelStdConv(node);
 	const known = intervalOf(n, p.ranges);
-	if (known != null) return { sym: null, lo: known.lo, hi: known.hi };
+	if (known != null) return known.lo < -maxConstant || known.hi > maxConstant ? null : { sym: null, kind: TypeKind.Void, lo: known.lo, hi: known.hi };
 	if (n.kind == NodeKind.Identifier) {
 		const sym = n.resolvedSym;
-		if (sym == null || !isInt32(n.nodeType)) return null;
-		const init = p.consts != null && p.consts.has(sym) ? p.consts.get(sym)! : null;
+		const r = peelToRepr(n.nodeType);
+		if (sym == null || r == null) return null;
+		if (isFloatKind(r.kind)) return { sym, kind: r.kind, lo: 0, hi: 0 };
+		const kind = signedKind(n.nodeType);
+		if (kind == TypeKind.Void) return null;
+		const init = p.consts!.has(sym) ? p.consts!.get(sym)! : null;
 		const value = init == null ? null : linearOf(init, p);
-		return value != null && value.sym == null ? value : { sym, lo: 0, hi: 0 };
+		return value != null && value.sym == null ? value : { sym, kind, lo: 0, hi: 0 };
 	}
-	if (n.kind != NodeKind.BinaryExpr || !isInt32(n.nodeType)) return null;
+	const kind = n.kind == NodeKind.BinaryExpr ? signedKind(n.nodeType) : TypeKind.Void;
+	if (kind == TypeKind.Void) return null;
 	const d = n.data as BinaryExprData;
 	if (d.operator != "+" && d.operator != "-") return null;
 	const a = linearOf(d.left, p);
 	const b = linearOf(d.right, p);
 	if (a == null || b == null || b.sym != null && (a.sym != null || d.operator == "-")) return null;
+	const named = a.sym ?? b.sym;
+	if (named != null && (a.sym != null ? a.kind : b.kind) != kind) return null;
 	const lo = d.operator == "+" ? a.lo + b.lo : a.lo - b.hi;
 	const hi = d.operator == "+" ? a.hi + b.hi : a.hi - b.lo;
-	if (lo < -2147483648 || hi > 2147483647) return null;
-	return { sym: a.sym ?? b.sym, lo, hi };
+	if (!offsetFits(kind, lo, hi)) return null;
+	return { sym: named, kind: named == null ? TypeKind.Void : kind, lo, hi };
+}
+
+function offsetFits(kind: TypeKind, lo: int64, hi: int64): boolean {
+	return kind == TypeKind.Int32 ? lo >= -2147483648 && hi <= 2147483647 : lo >= -maxConstant && hi <= maxConstant;
 }
 
 function withGuardFacts(facts: GuardFacts, stmt: Node, p: Proof): GuardFacts {
 	if (stmt.kind != NodeKind.IfStmt) return facts;
 	const d = stmt.data as IfStmtData;
 	if (!isEmptyBlock(d.alternate) || !exits(d.consequent)) return facts;
-	const found: GuardFacts = noFacts();
-	collectNegatedFacts(d.condition, p, found);
-	const routine = p.routine;
-	const stable = (sym: Symbol | null): boolean => sym == null || (routine != null && !hasFlag(sym, SymbolFlag.Global) && declaredIn(routine, sym) && !writtenOutOfSight(routine, sym));
-	return {
-		within: [...facts.within, ...found.within.filter((f: WithinLength): boolean => stable(f.sym) && stable(f.view))],
-		atLeast: [...facts.atLeast, ...found.atLeast.filter((f: AtLeast): boolean => stable(f.sym))],
-	};
+	return withCondition({ ranges: p.ranges, facts, consts: p.consts, routine: p.routine, wide: p.wide }, d.condition, false, null).facts;
 }
 
 // A local or parameter of this routine itself: a module variable or another routine's local can be written by any call the routine makes.
@@ -819,40 +937,80 @@ function exits(node: Node): boolean {
 	return stmts.length > 0 && exits(stmts[stmts.length - 1]);
 }
 
-function collectNegatedFacts(cond: Node, p: Proof, out: GuardFacts): void {
+// A float comparison holds as written only where it was evaluated true: `!(x < 0)` is not `x >= 0` for NaN, so a float symbol takes facts from a relation read `direct` only.
+function holdFacts(cond: Node, truthy: boolean, p: Proof, out: GuardFacts): void {
+	if (cond.kind == NodeKind.UnaryExpr && (cond.data as UnaryExprData).unaryOp == "!") {
+		holdFacts((cond.data as UnaryExprData).operand, !truthy, p, out);
+		return;
+	}
 	if (cond.kind != NodeKind.BinaryExpr) return;
 	const d = cond.data as BinaryExprData;
-	if (d.operator == "||") {
-		collectNegatedFacts(d.left, p, out);
-		collectNegatedFacts(d.right, p, out);
+	if (d.operator == "&&" || d.operator == "||") {
+		if (truthy == (d.operator == "&&")) {
+			holdFacts(d.left, truthy, p, out);
+			holdFacts(d.right, truthy, p, out);
+		}
 		return;
 	}
-	const failed = d.operator;
-	const lenLeft = lengthView(d.left);
-	const lenRight = lengthView(d.right);
-	if (lenRight != null) {
-		const x = fixedLinear(d.left, p);
-		if (x != null && failed == ">") out.within.push({ sym: x.sym, view: lenRight, plus: x.lo });
-		if (x != null && failed == ">=") out.within.push({ sym: x.sym, view: lenRight, plus: x.lo + 1 });
-		return;
-	}
-	if (lenLeft != null) {
-		const x = fixedLinear(d.right, p);
-		if (x != null && failed == "<") out.within.push({ sym: x.sym, view: lenLeft, plus: x.lo });
-		if (x != null && failed == "<=") out.within.push({ sym: x.sym, view: lenLeft, plus: x.lo + 1 });
-		return;
-	}
-	const x = fixedLinear(d.left, p);
-	const c = fixedLinear(d.right, p);
-	if (x == null || x.sym == null || c == null || c.sym != null) return;
-	if (failed == "<") out.atLeast.push({ sym: x.sym, floor: c.lo - x.lo });
-	if (failed == "<=") out.atLeast.push({ sym: x.sym, floor: c.lo + 1 - x.lo });
+	const rel = truthy ? d.operator : negatedRelation(d.operator);
+	if (rel == "<" || rel == "<=") relationFacts(d.left, d.right, rel == "<", truthy, p, out);
+	else if (rel == ">" || rel == ">=") relationFacts(d.right, d.left, rel == ">", truthy, p, out);
 }
 
+function negatedRelation(op: string): string {
+	return match (op) {
+		"<" => ">=",
+		"<=" => ">",
+		">" => "<=",
+		">=" => "<",
+		_ => "",
+	};
+}
 
-function fixedLinear(node: Node, p: Proof): Linear | null {
+function relationFacts(lesser: Node, greater: Node, strict: boolean, direct: boolean, p: Proof, out: GuardFacts): void {
+	const x = fixedLinear(lesser, p, direct);
+	if (x == null) return;
+	const step: int64 = strict ? 1 : 0;
+	const g = fixedLinear(greater, p, direct);
+	if (g != null && g.sym == null && x.sym != null) {
+		out.atMost.push({ sym: x.sym, ceil: g.lo - x.lo - step });
+		return;
+	}
+	if (g != null && g.sym != null && x.sym == null) {
+		out.atLeast.push({ sym: g.sym, floor: x.lo - g.lo + step });
+		return;
+	}
+	if (isFloatKind(x.kind)) return;
+	const b = boundPlus(greater, p);
+	if (b == null || x.sym == null && !b.bound.ofLength || x.sym == b.bound.sym) return;
+	out.within.push({ sym: x.sym, view: b.bound.sym, ofLength: b.bound.ofLength, plus: x.lo - b.off + step, reach: x.lo > 0 ? x.lo : 0, sameWidth: b.bound.kind == x.kind });
+}
+
+function fixedLinear(node: Node, p: Proof, direct: boolean): Linear | null {
 	const x = linearOf(node, p);
-	return x != null && x.lo == x.hi ? x : null;
+	if (x == null || x.lo != x.hi || (isFloatKind(x.kind) && !direct)) return null;
+	return x;
+}
+
+function boundPlus(node: Node, p: Proof): { bound: Bound, off: int64 } | null {
+	const n = peelStdConv(node);
+	if (n.kind == NodeKind.BinaryExpr) {
+		const d = n.data as BinaryExprData;
+		const c = d.operator == "+" || d.operator == "-" ? linearOf(d.right, p) : null;
+		const b = c == null || c.sym != null || c.lo != c.hi ? null : boundOf(d.left);
+		return b == null || c == null ? null : { bound: b, off: d.operator == "+" ? c.lo : -c.lo };
+	}
+	const b = boundOf(n);
+	return b == null ? null : { bound: b, off: 0 };
+}
+
+function boundOf(node: Node): Bound | null {
+	const n = peelStdConv(node);
+	const view = lengthView(n);
+	if (view != null) return { sym: view, ofLength: true, kind: signedKind(n.nodeType) };
+	const kind = signedKind(n.nodeType);
+	if (n.kind != NodeKind.Identifier || n.resolvedSym == null || kind == TypeKind.Void) return null;
+	return { sym: n.resolvedSym, ofLength: false, kind };
 }
 
 function lengthView(node: Node): Symbol | null {
@@ -861,6 +1019,71 @@ function lengthView(node: Node): Symbol | null {
 	const m = n.data as MemberExprData;
 	if (m.property != "length" || m.object.kind != NodeKind.Identifier || !isSpanTyped(m.object)) return null;
 	return m.object.resolvedSym;
+}
+
+function castProven(node: Node, p: Proof): boolean {
+	let operand: Node | null = null;
+	let dest: Type | null = null;
+	if (node.kind == NodeKind.TypeAssertion) {
+		operand = (node.data as TypeAssertionData).asExpr;
+		dest = node.nodeType;
+	} else {
+		operand = (node.data as HiddenStdConvData).convExpr;
+		dest = (node.data as HiddenStdConvData).convType;
+	}
+	const target = peelToRepr(dest);
+	if (operand == null || target == null || dest!.kind == TypeKind.Set) return false;
+	const range = castRange(target.kind);
+	const at = range == null ? null : operandRange(operand, p);
+	return range != null && at != null && at.lo >= range.lo && at.hi <= range.hi;
+}
+
+function castRange(kind: TypeKind): Interval | null {
+	return match (kind) {
+		TypeKind.Int8 => interval(-128, 127),
+		TypeKind.Int16 => interval(-32768, 32767),
+		TypeKind.Int32 => interval(-2147483648, 2147483647),
+		TypeKind.Uint8 => interval(0, 255),
+		TypeKind.Uint16 => interval(0, 65535),
+		TypeKind.Uint32 => interval(0, 4294967295),
+		TypeKind.Int64 => interval(-castCeiling, castCeiling),
+		TypeKind.Uint64 => interval(0, castCeiling),
+		_ => null,
+	};
+}
+
+function interval(lo: int64, hi: int64): Interval {
+	return { lo, hi };
+}
+
+function operandRange(operand: Node, p: Proof): Interval | null {
+	const at = linearOf(operand, p);
+	if (at == null) return null;
+	if (at.sym == null) return { lo: at.lo, hi: at.hi };
+	const sym = at.sym;
+	let lo: int64 = 0;
+	let hi: int64 = 0;
+	let haveLo = false;
+	let haveHi = false;
+	if (at.kind == TypeKind.Int32) {
+		lo = -2147483648 + at.lo;
+		hi = 2147483647 + at.hi;
+		haveLo = true;
+		haveHi = true;
+	}
+	for (const f of p.facts.atLeast) {
+		if (f.sym == sym && (!haveLo || f.floor + at.lo > lo)) {
+			lo = f.floor + at.lo;
+			haveLo = true;
+		}
+	}
+	for (const f of p.facts.atMost) {
+		if (f.sym == sym && (!haveHi || f.ceil + at.hi < hi)) {
+			hi = f.ceil + at.hi;
+			haveHi = true;
+		}
+	}
+	return haveLo && haveHi ? { lo, hi } : null;
 }
 
 function literalCounterRange(d: ForStmtData): CounterRange | null {

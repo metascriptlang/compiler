@@ -172,6 +172,10 @@ function rewriteNewExpr(node: Node): Node {
 	return node;
 }
 
+function indexProvenByFacts(node: Node): boolean {
+	return node.flags.has(NodeFlag.InBounds) && node.flags.has(NodeFlag.NoOverflowCheck);
+}
+
 function uncheckedSliceLen(node: Node): Node {
 	const d = node.data as CallExprData;
 	const result = makeCall(runtimeRef("msSliceLenUnchecked", node.location), d.arguments, node.location);
@@ -207,7 +211,7 @@ function rewriteArrayAccess(node: Node, boundChecks: boolean): Node {
 	}
 
 	if (arrType.kind == TypeKind.Span) {
-		const result = makeCall(generatedRef(boundChecks ? "msSpanAccess" : "msSpanAccessUnchecked", loc), [d.array, d.index], loc);
+		const result = makeCall(generatedRef(boundChecks && !indexProvenByFacts(node) ? "msSpanAccess" : "msSpanAccessUnchecked", loc), [d.array, d.index], loc);
 		result.nodeType = node.nodeType;
 		return result;
 	}

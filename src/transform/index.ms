@@ -269,7 +269,7 @@ export function transformProgramHead(program: Node, checkerCtx: CheckerContext, 
 	flowLap("pass.lowerRestParams");
 	result = lowerDestructuring(result, ctx);
 	flowLap("pass.lowerDestructuring");
-	result = markCounterProofs(result, jsBackend);
+	result = markCounterProofs(result, !jsBackend);
 	flowLap("pass.markCounterProofs");
 	if (!jsBackend) { result = lowerForLoop(result, ctx); flowLap("pass.lowerForLoop"); }
 	offerIterBodies(result, ctx);

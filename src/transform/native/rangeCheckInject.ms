@@ -6,7 +6,7 @@
 // TypeAssertion nodes (`expr as Type`) where the target type is a narrow integer
 // get wrapped with a runtime range check call.
 
-import { Node, NodeKind, SourceLocation, TypeAssertionData, HiddenStdConvData, ArrayAccessData, Type, TypeKind, ExprStmtData, VariableDeclData, CallExprData, BlockStmtData, DeclKind, Symbol } from "../../ast/node";
+import { Node, NodeKind, NodeFlag, SourceLocation, TypeAssertionData, HiddenStdConvData, ArrayAccessData, Type, TypeKind, ExprStmtData, VariableDeclData, CallExprData, BlockStmtData, DeclKind, Symbol } from "../../ast/node";
 import { integerRank, isIntegerType, peelToRepr, enumOrdinalBounds, createPrimitive, distinctNumericBase } from "../../checker/types";
 import { TransformContext, freshTempSym } from "../context";
 import { walkNode } from "../walker";
@@ -325,6 +325,7 @@ function checkedDistinctSource(ctx: TransformContext, expr: Node, base: Type, tw
 }
 
 function rangeCheckVisitor(node: Node, ctx: TransformContext, twins: HashMap<Symbol, Symbol>, indexes: HashSet<Node>): Node {
+	if (node.flags.has(NodeFlag.NoOverflowCheck) && (node.kind == NodeKind.TypeAssertion || (node.kind == NodeKind.HiddenStdConv && !indexes.has(node)))) return node;
 	if (node.kind == NodeKind.TypeAssertion) {
 		const d = node.data as TypeAssertionData;
 		const src = d.asExpr != null ? d.asExpr.nodeType : null;

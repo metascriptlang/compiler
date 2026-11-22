@@ -205,8 +205,12 @@ function checkedSpanPlace(view: Node, index: Node, inBounds: boolean, loc: Sourc
 	const lenView = cloneIfPure(view);
 	const offView = cloneIfPure(view);
 	if (lenView == null || offView == null) return null;
-	const at = makeBinary(makeMember(offView, "off", loc), "+", inBounds ? index : checkedIndex(index, makeMember(lenView, "len", loc), loc), loc);
+	const at = makeBinary(makeMember(offView, "off", loc), "+", inBounds ? numberIndex(index, loc) : checkedIndex(index, makeMember(lenView, "len", loc), loc), loc);
 	return makeArrayAccess(makeMember(view, "base", loc), at, loc);
+}
+
+function numberIndex(index: Node, loc: SourceLocation): Node {
+	return isWideInteger(peelToRepr(index.nodeType)) ? makeCall(jsGlobalRef("Number", loc), [index], loc) : index;
 }
 
 function checkedArrayPlace(arr: Node, index: Node, loc: SourceLocation): Node | null {

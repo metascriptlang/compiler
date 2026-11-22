@@ -346,6 +346,19 @@ test "a guard proves nothing about a symbol a closure can write or an address wa
 	}
 }
 
+test "a loop condition and the left of && prove a span index on JS, and a bound of another span does not" {
+	const both = guardedSpan("return at >= 0 && at + 4 <= s.length && s[at + 3] == 1 ? 1 : 0;");
+	assert both != "" && !both.contains("msIndexFail"), both;
+	const other = guardedSpan("return at >= 0 && at + 4 <= t.length && s[at + 3] == 1 ? 1 : 0;");
+	assert other != "" && other.contains("msIndexFail"), other;
+	const proven = guardedSpan("let t = 0; while (at >= 0 && at + 4 <= s.length) { t = t + (s[at + 3] as int32); at = at + 4; } return t;");
+	assert proven != "" && !proven.contains("msIndexFail"), proven;
+	const written = guardedSpan("let t = 0; while (at >= 0 && at + 4 <= s.length) { at = at + 1; t = t + (s[at + 3] as int32); } return t;");
+	assert written != "" && written.contains("msIndexFail"), written;
+	const branch = guardedSpan("let k = 0; let r = 0; if (at >= 0 && at + 4 <= s.length) while (k < 3) { r = r + (s[at + 3] as int32); at = at + 1; k = k + 1; } return r;");
+	assert branch != "" && branch.contains("msIndexFail"), "a loop that is the whole branch writes at on its second turn";
+}
+
 test "a guard proves nothing about a module variable or a captured local, which a call can write" {
 	for (const source of [
 		"let g: int32 = 0;\nfunction bump(): void { g = 100; }\nfunction f(s: Readonly<Span<uint8>>): int32 { if (g < 0 || g + 4 > s.length) return -1; bump(); return s[g + 3] as int32; }",
@@ -354,4 +367,9 @@ test "a guard proves nothing about a module variable or a captured local, which 
 		const result = compileToJSBare(source);
 		assert result.ok && result.value.contains("msIndexFail"), source;
 	}
+}
+
+test "an int64 span index a guard keeps inside the length is read as a number without its check" {
+	const result = compileToJSBare("function f(s: Readonly<Span<uint8>>, at: int64): int64 { if (at < 0 || at + 4 > s.length) return -1; return s[at + 3] as int64; }");
+	assert result.ok && !result.value.contains("msIndexFail") && result.value.contains("Number("), result.ok ? result.value : "";
 }
