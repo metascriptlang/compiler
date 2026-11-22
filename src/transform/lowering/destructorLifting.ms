@@ -27,6 +27,7 @@ import { isUnownedSlot, isReadonlyUnownedSlot, createReadonlyView, copyTypeShall
 import { storesUnionTag } from "../../checker/fit";
 import { anonTypeName, isAnonTypeName, arrayCTypeName, isReadonlyStructView, viewedArrayElement, refArrayCellName, hookBaseCName, resetHookSyms, copyHookSyms, anonUnionCName, setOpByKey, aliasOpByKey, requireOpByKey, getOpByKey, bindOpByKey, arrayOpElement, isRuntimeArrayFamily, liftedOp, unrecordedOp, opKey, opTypeKey, hasLiftedOp, swapHookSyms, HookSymsState } from "../../codegen/c/types";
 import { VALUE_FIELD } from "./unionTagLower";
+import { mayCarryForeignAlignment } from "../../codegen/c/types";
 import { parseNumberLiteral } from "../../utils/string";
 import { monoInstanceName } from "../../monomorphize/registry";
 import { instanceHomeOf, lookupInstanceHook } from "../../checker/instantiate";
@@ -587,7 +588,7 @@ function registerArrayOps(arrT: Type, lctx: LiftCtx): void {
 		}
 		lctx.seqTypes.push(canon);
 		const pointerElem = elem != null && (elem.kind == TypeKind.Ref || elem.kind == TypeKind.Ptr || elem.kind == TypeKind.String || elem.kind == TypeKind.Function);
-		if (!pointerElem && elem != null && arrayElementNeedsCleanup(elem)) cellDestroy = requireOpByKey(canon, AttachedOp.AttachedDestructor);
+		if (!pointerElem && elem != null && (arrayElementNeedsCleanup(elem) || mayCarryForeignAlignment(elem))) cellDestroy = requireOpByKey(canon, AttachedOp.AttachedDestructor);
 	}
 	bindOpByKey(cell, AttachedOp.AttachedDestructor, cellDestroy);
 	if (elem != null && elem.kind == TypeKind.Array) registerArrayOps(elem, lctx);
