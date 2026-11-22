@@ -22,7 +22,7 @@ import { CheckerContext, stripGenFlag, getExtReceiverType, isExtensionFlag, regi
 import { createContext, resetDefaultsCheckedAtDeclaration } from "./context";
 import { monoCloneNode } from "../monomorphize/clone";
 import { mangleMonoName, monoInstanceNameOf } from "../monomorphize/registry";
-import { callCheckFunctionBody, callCheckLocalInstance, registerInstantiateGeneric, registerTypeInstanceHooks, registerGenericTypeHook } from "./checkerCallbacks";
+import { callCheckFunctionBody, callCheckLocalInstance, callCheckActorInstance, registerActorInstanceType, registerInstantiateGeneric, registerTypeInstanceHooks, registerGenericTypeHook } from "./checkerCallbacks";
 import { checkRoutineBorrows } from "./varPartitions";
 import { checkMovesIn } from "./moveCheck";
 import { listMovePaths } from "./movePathsList";
@@ -31,7 +31,7 @@ import { getIdentId } from "./idents";
 import { fitJoinedBranch, settleYields, isSyncGeneratorFlags } from "./fit";
 import { bindFunctionFlow } from "../binder/index";
 import { CheckedInstantiation } from "./context";
-import { TypeFlag, AttachedOp, CallingConvention } from "../ast/node";
+import { TypeFlag, AttachedOp, CallingConvention, ActorDeclData } from "../ast/node";
 import { sameType } from "./compat";
 import { recordBodyRead } from "./bodyReads";
 
@@ -615,7 +615,7 @@ function declaredClass(stmt: Node): Node | null {
 	let n = stmt;
 	if (n.kind == NodeKind.ExportDecl) n = (n.data as ExportDeclData).exportedDecl;
 	if (n != null && n.kind == NodeKind.DecoratedDecl) n = (n.data as DecoratedDeclData).decoratedNode;
-	return n != null && n.kind == NodeKind.ClassDecl ? n : null;
+	return n != null && (n.kind == NodeKind.ClassDecl || n.kind == NodeKind.ActorDecl) ? n : null;
 }
 
 function placeBesideGeneric(stmts: Node[], instNode: Node): void {
@@ -625,13 +625,13 @@ function placeBesideGeneric(stmts: Node[], instNode: Node): void {
 		const decl = declaredClass(stmts[i]);
 		if (decl != null && decl == generic.declNode) { at = i + 1; break; }
 	}
-	if (at < 0) throw new Error(`internal: generic class '${generic.name}' of instance '${(instNode.data as ClassDeclData).className}' is not declared at the top level of ${generic.modulePath}`);
-	while (at < stmts.length && stmts[at].kind == NodeKind.ClassDecl && instanceGenericOf(stmts[at]) == generic) at += 1;
+	if (at < 0) throw new Error(`internal: generic '${generic.name}' of instance '${instNode.resolvedSym!.name}' is not declared at the top level of ${generic.modulePath}`);
+	while (at < stmts.length && (stmts[at].kind == NodeKind.ClassDecl || stmts[at].kind == NodeKind.ActorDecl) && instanceGenericOf(stmts[at]) == generic) at += 1;
 	stmts.splice(at, 0, instNode);
 }
 
 export function placeInstance(stmts: Node[], instNode: Node, classesBesideGeneric: boolean): void {
-	if (classesBesideGeneric && instNode.kind == NodeKind.ClassDecl) placeBesideGeneric(stmts, instNode);
+	if ((classesBesideGeneric && instNode.kind == NodeKind.ClassDecl) || instNode.kind == NodeKind.ActorDecl) placeBesideGeneric(stmts, instNode);
 	else stmts.push(instNode);
 }
 
@@ -1544,6 +1544,7 @@ export function instantiateClassConstructor(classSym: Symbol, paramNames: string
 	const bodyCtx = pickBodyCtx(classSym.modulePath, ctx, classSym);
 
 	const classDeclNode = classSym.declNode;
+	if (classDeclNode != null && classDeclNode.kind == NodeKind.ActorDecl) return instantiateActor(classSym, classDeclNode, params, dedup.types, mangledClass, ctx, newSite);
 	if (classDeclNode == null || classDeclNode.kind != NodeKind.ClassDecl) {
 		addError(ctx, `internal: class '${classSym.name}' reached constructor instantiation without its declaration`, classSym.location.line, classSym.location.column);
 		return null;
@@ -1588,6 +1589,66 @@ export function instantiateClassConstructor(classSym: Symbol, paramNames: string
 	const instType = createGenericInstance(structBase, dedup.types, classSym.name);
 	instantiateHooksInType(instType, ctx, loc, 0);
 	return instSym;
+}
+
+// An actor instance is the actor declaration written again with its type arguments in place of its
+// parameters, named for the instance and run through the declaration's own collect, resolve and check,
+// so every actor rule judges the concrete types and the lowering meets an ordinary actor.
+function instantiateActor(actorSym: Symbol, decl: Node, params: Type[], types: readonly Unowned<Type>[], mangled: string, ctx: CheckerContext, newSite: SourceLocation | null): Symbol {
+	const host = ctx.instantiatingCtx != null ? ctx.instantiatingCtx : ctx;
+	const bodyCtx = pickBodyCtx(actorSym.modulePath, ctx, actorSym);
+	const cloned = monoCloneNode(decl);
+	cloned.typeArg = "";
+	const d = cloned.data as ActorDeclData;
+	d.actorName = mangled;
+	clearCheckerState(cloned);
+	replaceTypeVars(cloned, params, types);
+	for (const raw of d.actorBody) {
+		const member = raw.kind == NodeKind.DecoratedDecl ? (raw.data as DecoratedDeclData).decoratedNode : raw;
+		if (member.kind == NodeKind.MethodDecl) {
+			const md = member.data as MethodDeclDataLocal;
+			if (!md.methodIsStatic && md.methodParams.length > 0 && md.methodParams[0] == "this") md.methodParamTypes[0] = "";
+		}
+		if (member.kind == NodeKind.MethodDecl && (member.data as MethodDeclDataLocal).methodBody != null) bindFunctionFlow(member, (member.data as MethodDeclDataLocal).methodBody, host.outOfTree, host.flowNodes);
+		if (member.kind == NodeKind.ConstructorDecl && (member.data as ConstructorDeclData).ctorBody != null) bindFunctionFlow(member, (member.data as ConstructorDeclData).ctorBody, host.outOfTree, host.flowNodes);
+	}
+	const savedHost = bodyCtx.instantiatingCtx;
+	bodyCtx.instantiatingCtx = host;
+	const savedModulePath = bodyCtx.modulePath;
+	bodyCtx.modulePath = actorSym.modulePath != "" ? actorSym.modulePath : ctx.modulePath;
+	const instMark = markInstanceBody(bodyCtx);
+	const callerScope = openInstanceScope(bodyCtx, params, types);
+	const injectedSyms: Symbol[] = [];
+	for (const ct of types) injectConcreteTypeSyms(ct, bodyCtx, ctx, injectedSyms);
+	const extPreCount = injectCallerExtensions(bodyCtx, ctx);
+	const errBefore = bodyCtx.errors.length;
+	const outerGensym = beginGensymUnit();
+	const instSym = callCheckActorInstance(bodyCtx, cloned, (declared: Symbol): void => {
+		cacheInstance(host.typeInstCache, actorSym, declared, params, types);
+	});
+	instSym.instantiatedFrom = actorSym;
+	instSym.instanceArgs = types;
+	instSym.instanceParams = params;
+	rewindTemplateGensym(outerGensym);
+	if (bodyCtx != ctx && bodyCtx.errors.length > errBefore && newSite != null) {
+		addError(ctx, "in instantiation of '" + actorSym.name + displayTypeArgs(types) + "': " + bodyCtx.errors[errBefore].message, newSite.line, newSite.column);
+		while (bodyCtx.errors.length > errBefore) bodyCtx.errors.pop();
+	}
+	bodyCtx.modulePath = savedModulePath;
+	removeInjectedSyms(bodyCtx, injectedSyms);
+	bodyCtx.table.current = callerScope;
+	truncateCallerExtensions(bodyCtx, extPreCount);
+	bodyCtx.instantiatingCtx = savedHost;
+	releaseInstanceBody(bodyCtx, ctx, instMark);
+	addPendingInstance(host, cloned);
+	return instSym;
+}
+
+function actorInstanceType(ctx: CheckerContext, sym: Symbol, args: Unowned<Type>[]): Type | null {
+	const names = splitTopLevel(genericParamNamesOf(symGenericParams(sym)), ",").map((n: string): string => n.trim());
+	if (args.length != names.length) return null;
+	const inst = instantiateClassConstructor(sym, names, args, ctx);
+	return inst != null ? inst.symbolType : null;
 }
 
 export function instantiateParentClass(parent: Type | null, ctx: CheckerContext): Symbol | null {
@@ -1808,6 +1869,7 @@ function dropFilledDefaults(node: Node): void {
 registerInstantiateGeneric((sym: Symbol, params: Type[], concreteTypes: Type[], ctx: CheckerContext, callLoc: SourceLocation): Symbol => { return instantiateGenericFunction(sym, params, concreteTypes, ctx, callLoc); });
 registerTypeInstanceHooks((instType: Type, ctx: CheckerContext, line: int32, col: int32): void => { instantiateHooksInType(instType, ctx, makeLoc(line, col), 0); });
 registerGenericTypeHook(bindGenericTypeHook);
+registerActorInstanceType(actorInstanceType);
 
 test "an instantiation past the depth limit is an error naming the generic" {
 	const ctx = createContext();

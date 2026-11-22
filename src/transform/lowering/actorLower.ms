@@ -31,7 +31,7 @@ import {
 	ownedInFuture, makeFutureDropClosure,
 } from "../util";
 import { voidType, noneType, createFunction, createPromise, createSink, createRef, createStruct, createPtr, createPrimitive, freshPrimitive, copyTypeShallow, unwrapRefNullUnion, getSysType, isStructType, isAtomicRef, instantiateGenericBody, typeDisplayName } from "../../checker/types";
-import { genericParamsOf, literalBase, setRepr, isReadonlyView } from "../../checker/types";
+import { genericParamsOf, literalBase, setRepr, isReadonlyView, declGenericParams } from "../../checker/types";
 import { ctorRoutineFor } from "../../checker/ctorRoutine";
 import { peelHidden } from "../../checker/sendable";
 
@@ -1015,6 +1015,7 @@ function expandActorDecls(program: Node, actors: ActorLowered[], ctx: TransformC
 	const newStmts: Node[] = [];
 
 	for (const stmt of pd.programStmts) {
+		if (stmt.kind == NodeKind.ActorDecl && declGenericParams(stmt) != "") continue;
 		if (stmt.kind == NodeKind.ActorDecl) {
 			const expanded = lowerActorDecl(stmt, stmt.location, ctx, actors);
 			for (const n of expanded) newStmts.push(n);
@@ -1022,6 +1023,7 @@ function expandActorDecls(program: Node, actors: ActorLowered[], ctx: TransformC
 		}
 		if (stmt.kind == NodeKind.ExportDecl) {
 			const ed = stmt.data as ExportDeclData;
+			if (ed.exportedDecl != null && ed.exportedDecl.kind == NodeKind.ActorDecl && declGenericParams(ed.exportedDecl) != "") continue;
 			if (ed.exportedDecl != null && ed.exportedDecl.kind == NodeKind.ActorDecl) {
 				const expanded = lowerActorDecl(ed.exportedDecl, ed.exportedDecl.location, ctx, actors);
 				for (const n of expanded) {
@@ -1202,7 +1204,7 @@ export function lowerActorPre(program: Node, ctx: TransformContext): Node {
 				actorNode = ed.exportedDecl;
 			}
 		}
-		if (actorNode.kind != NodeKind.ActorDecl) continue;
+		if (actorNode.kind != NodeKind.ActorDecl || declGenericParams(actorNode) != "") continue;
 		const d = actorNode.data as ActorDeclData;
 		const name = d.actorName;
 

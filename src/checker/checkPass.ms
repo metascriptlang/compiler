@@ -52,7 +52,7 @@ import { checkActorMethodModuleState, checkActorNonisolatedField, checkActorStor
 import { DispatchRegistry, createDispatchRegistry, copyDispatchRegistry } from "./dispatchRegistry";
 import { replayDispatchRecords } from "./context";
 import { preludePackKey, preludePackStamp, tryLoadPreludePack, writePreludePack, PreludeTables, replayPreludeTables } from "./preludePack";
-import { boundModuleCtx, callApplyDecorators, callApplyModulePasses, callDecoratorDefers, callExpandMacroInvocation, callApplyDecoratedStmt, registerCheckStmt, registerCheckFunctionBody, registerCheckLocalInstance, registerDemandReturn, registerDemandBinding, registerDemandField, registerSelfReadType, registerUndefinedVariableMessage } from "./checkerCallbacks";
+import { boundModuleCtx, callApplyDecorators, callApplyModulePasses, callDecoratorDefers, callExpandMacroInvocation, callApplyDecoratedStmt, registerCheckStmt, registerCheckFunctionBody, registerCheckLocalInstance, registerCheckActorInstance, registerDemandReturn, registerDemandBinding, registerDemandField, registerSelfReadType, registerUndefinedVariableMessage } from "./checkerCallbacks";
 import "./instantiate"; // side-effect: registers instantiateGenericFunction callback
 import { isLetter, isAlphanumeric } from "../lexer/chars";
 import { forEachChild, literalHeldClosures } from "../ast/visitor";
@@ -370,6 +370,17 @@ function checkActorStmt(ctx: CheckerContext, node: Node): void {
 	checkActorDecl(ctx, node);
 	ctx.pendingLocalTypeDecls.push(node);
 	hoistNestedInits(ctx, after);
+}
+
+function checkActorInstance(ctx: CheckerContext, node: Node, declared: (sym: Symbol) => void): Symbol {
+	mintActor(ctx, node);
+	const sym = node.resolvedSym;
+	if (sym == null) throw new Error(`internal: the actor instance '${(node.data as ActorDeclData).actorName}' declared no symbol`);
+	declared(sym);
+	fillActor(ctx, node);
+	resolveActor(ctx, node);
+	checkActorDecl(ctx, node);
+	return sym;
 }
 
 function localTypeDeclOf(stmt: Node): Node {
@@ -1910,14 +1921,24 @@ function checkActorDecl(ctx: CheckerContext, node: Node): void {
 	ctx.table.current.privateAccess = sym;
 	const prevActor = ctx.currentActor;
 	ctx.currentActor = sym;
+	const genericStr = declGenericParams(node);
+	const hasGenerics = genericStr != "";
+	if (hasGenerics) {
+		ctx.inGenericContext += 1;
+		defineTypeParams(ctx, sym, genericStr);
+	}
 	for (const member of d.actorBody) {
 		checkClassMember(ctx, member, d.actorName, sym.symbolType);
 		checkActorStaticField(ctx, member);
 		checkActorNonisolatedField(ctx, sym, member);
-		checkActorReplies(ctx, member);
+		if (!hasGenerics) checkActorReplies(ctx, member);
 		checkActorMethodModuleState(d.actorName, member);
 	}
 	checkActorStoredClosures(d.actorName, d.actorBody);
+	if (hasGenerics) {
+		ctx.inGenericContext -= 1;
+		closeScope(ctx.table);
+	}
 	ctx.currentActor = prevActor;
 	closeScope(ctx.table);
 
@@ -4988,6 +5009,7 @@ export function checkProgramWithRegistryCancellable(
 // Register callbacks at module load time
 registerCheckStmt((ctx: CheckerContext, node: Node): void => { checkStmt(ctx, node); });
 registerCheckLocalInstance((ctx: CheckerContext, node: Node, declared: (sym: Symbol) => void): Symbol | null => { return checkLocalInstance(ctx, node, declared); });
+registerCheckActorInstance((ctx: CheckerContext, node: Node, declared: (sym: Symbol) => void): Symbol => { return checkActorInstance(ctx, node, declared); });
 registerCheckFunctionBody((ctx: CheckerContext, sym: Symbol, params: string[], body: Node, paramLocs: SourceLocation[] | null): Symbol[] => { return checkFunctionBody(ctx, sym, params, body, paramLocs); });
 registerDemandReturn(demandReturnType);
 registerDemandBinding(demandBindingType);

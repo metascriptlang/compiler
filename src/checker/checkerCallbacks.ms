@@ -9,6 +9,8 @@ type ExprCheckerFn = (ctx: CheckerContext, node: Node, expectedType: Type | null
 type StmtCheckerFn = (ctx: CheckerContext, node: Node) => void;
 type BodyCheckerFn = (ctx: CheckerContext, sym: Symbol, params: string[], body: Node, paramLocs: SourceLocation[] | null) => Symbol[];
 type LocalInstanceCheckerFn = (ctx: CheckerContext, node: Node, declared: (sym: Symbol) => void) => Symbol | null;
+type ActorInstanceCheckerFn = (ctx: CheckerContext, node: Node, declared: (sym: Symbol) => void) => Symbol;
+type ActorInstanceTypeFn = (ctx: CheckerContext, sym: Symbol, args: Unowned<Type>[]) => Type | null;
 type InstantiateGenericFn = (sym: Symbol, params: Type[], concreteTypes: Type[], ctx: CheckerContext, callLoc: SourceLocation) => Symbol | null;
 type EvalComptimeBlockFn = (node: Node, ctx: CheckerContext) => Node;
 type ExpandMacroInvocationFn = (node: Node, ctx: CheckerContext, depth: int32) => Node;
@@ -46,6 +48,14 @@ let bodyCheckerFn: BodyCheckerFn = (ctx: CheckerContext, sym: Symbol, params: st
 
 let localInstanceCheckerFn: LocalInstanceCheckerFn = (ctx: CheckerContext, node: Node, declared: (sym: Symbol) => void): Symbol | null => {
 	throw new Error("internal: checker callback checkLocalInstance was called before it was installed");
+};
+
+let actorInstanceCheckerFn: ActorInstanceCheckerFn = (ctx: CheckerContext, node: Node, declared: (sym: Symbol) => void): Symbol => {
+	throw new Error("internal: checker callback checkActorInstance was called before it was installed");
+};
+
+let actorInstanceTypeFn: ActorInstanceTypeFn = (ctx: CheckerContext, sym: Symbol, args: Unowned<Type>[]): Type | null => {
+	throw new Error("internal: checker callback actorInstanceType was called before it was installed");
 };
 
 let instantiateGenericFn: InstantiateGenericFn = (sym: Symbol, params: Type[], concreteTypes: Type[], ctx: CheckerContext, callLoc: SourceLocation): Symbol | null => {
@@ -111,6 +121,14 @@ export function callCheckLocalInstance(ctx: CheckerContext, node: Node, declared
 	return localInstanceCheckerFn(ctx, node, declared);
 }
 
+export function callCheckActorInstance(ctx: CheckerContext, node: Node, declared: (sym: Symbol) => void): Symbol {
+	return actorInstanceCheckerFn(ctx, node, declared);
+}
+
+export function callActorInstanceType(ctx: CheckerContext, sym: Symbol, args: Unowned<Type>[]): Type | null {
+	return actorInstanceTypeFn(ctx, sym, args);
+}
+
 export function callInstantiateGeneric(sym: Symbol, params: Type[], concreteTypes: Type[], ctx: CheckerContext, callLoc: SourceLocation): Symbol | null {
 	return instantiateGenericFn(sym, params, concreteTypes, ctx, callLoc);
 }
@@ -137,6 +155,14 @@ export function registerCheckFunctionBody(fn: BodyCheckerFn): void {
 
 export function registerCheckLocalInstance(fn: LocalInstanceCheckerFn): void {
 	localInstanceCheckerFn = fn;
+}
+
+export function registerCheckActorInstance(fn: ActorInstanceCheckerFn): void {
+	actorInstanceCheckerFn = fn;
+}
+
+export function registerActorInstanceType(fn: ActorInstanceTypeFn): void {
+	actorInstanceTypeFn = fn;
 }
 
 export function registerInstantiateGeneric(fn: InstantiateGenericFn): void {
