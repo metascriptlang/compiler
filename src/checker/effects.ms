@@ -925,11 +925,24 @@ function isReadonlyStatic(sym: Symbol): boolean {
 function isConstantValue(dispatchRegistry: DispatchRegistry, sym: Symbol, e: Effect): boolean {
 	const t = sym.symbolType;
 	if (hasFlag(sym, SymbolFlag.Mutable) && !isReadonlyStatic(sym)) return false;
+	if (hasFlag(sym, SymbolFlag.ImportC) && !holdsCountedMemory(t, 0)) return true;
 	if (typeCarriesRef(t)) {
 		if (t != null && t.kind == TypeKind.Ptr) return pointsAtConstantState(dispatchRegistry, sym, e);
 		return reachesModuleState(e) && immutableConstValue(dispatchRegistry, sym, t);
 	}
 	return reachesModuleState(e) || !isAtomicRef(t);
+}
+
+// An `extern const` of such a type is C's promise, read on any thread as a C function is called on
+// any thread; one that holds counted memory follows the rule a module const of that type follows.
+function holdsCountedMemory(t: Type | null, depth: int32): boolean {
+	if (t == null || t.kind == TypeKind.Ptr) return false;
+	if (!typeCarriesRef(t)) return false;
+	if (t.kind != TypeKind.Struct || depth > 8) return true;
+	for (const ft of t.typeChildren) {
+		if (holdsCountedMemory(ft, depth + 1)) return true;
+	}
+	return false;
 }
 
 function holdsOnlyPids(t: Type | null): boolean {

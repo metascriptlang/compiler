@@ -1278,7 +1278,7 @@ export function collectExtern(ctx: CheckerContext, node: Node): void {
 	const sym = declSymbol(ctx, node, d.externName, kind, symType, mutable);
 	sym.symbolType.sym = sym;
 	setFlag(sym, SymbolFlag.ImportC);
-	if (mutable && ctx.currentFunction == null) setFlag(sym, SymbolFlag.Global);
+	if (kind == SymbolKind.Variable && ctx.currentFunction == null) setFlag(sym, SymbolFlag.Global);
 	// Wire nativeName from AST 'from "c_name"' clause
 	if (d.nativeName != null && d.nativeName != "") {
 		sym.nativeName = formatExternName(ctx, "declaration", d.externName, d.nativeName, node.location);
