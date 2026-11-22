@@ -35,7 +35,7 @@ function statTimes(line: string): number[] {
 	const f = fields(line);
 	let total: number = 0;
 	for (let k = 1; k < f.length; k++) total += f[k].parseFloat();
-	const idle = f.length > 5 ? f[4].parseFloat() + f[5].parseFloat() : 0;
+	const idle = f.length > 4 ? f[4].parseFloat() + (f.length > 5 ? f[5].parseFloat() : 0) : 0;
 	return [idle, total];
 }
 
@@ -91,6 +91,7 @@ test "a gate's share of the cores is whole and never under one" {
 
 test "idle time counts idle and iowait between two readings" {
 	assert idleBetween("cpu  100 0 100 700 100 0 0 0 0 0", "cpu  150 0 150 1050 150 0 0 0 0 0") == 80;
+	assert freeCores(idleBetween("cpu 100 0 100 700", "cpu 150 0 150 1050"), 4) == "3.1";
 	assert freeCores(80, 32) == "25.6";
 	assert idleOfTop("CPU usage: 9.0% user, 9.0% sys, 82.0% idle\nx\nCPU usage: 5.26% user, 10.52% sys, 84.21% idle \n") == 84.21;
 }
