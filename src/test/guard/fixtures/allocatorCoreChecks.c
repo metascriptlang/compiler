@@ -397,6 +397,78 @@ int32_t msAllocatorCoreChecks(void) {
 	msHeapFree(thirds[1]);
 	msHeapFree(thirds[2]);
 
+	phase = "a chunk of cells of 128 bytes or more whose cells are all free bumps again from its first cell";
+	msHeapReset();
+	enum { WIDE = 256, WIDE_PER = 15, NARROW = 64, NARROW_PER = 63 };
+	size_t wideSlot = WIDE / MS_HEAP_ALIGN;
+	unsigned char* wide[WIDE_PER];
+	for (unsigned i = 0; i < WIDE_PER; ++i) wide[i] = msHeapAlloc(WIDE);
+	msHeapSmall* wideHome = (msHeapSmall*)msHeapPage(wide[0]);
+	CHECK(wide[0] == wideHome->data && wide[WIDE_PER - 1] == wideHome->data + (WIDE_PER - 1) * WIDE);
+	for (unsigned i = 0; i < WIDE_PER; ++i) msHeapFree(wide[i]);
+	CHECK(wideHome->free == MS_HEAP_SMALL_ROOM && region->small[wideSlot] == wideHome && wideHome->freeList != NULL);
+	unsigned char* wideFirst = msHeapAlloc(WIDE);
+	CHECK(wideFirst == wideHome->data && wideHome->freeList == NULL);
+
+	phase = "after a reset a free of a cell the chunk has not handed out again is refused before its bytes are read, by a free and by a resize";
+	unsigned char* staleCell = wide[5];
+	unsigned char* homeMarked = wide[9];
+	unsigned char homeMarkedBytes[WIDE];
+	memset(staleCell, 0x4c, WIDE);
+	memcpy(homeMarkedBytes, homeMarked, WIDE);
+	occupiedBefore = region->occupied;
+	freeIsRefused(staleCell);
+	freeIsRefused(homeMarked);
+	reallocIsRefused(staleCell, 64);
+	reallocIsRefused(homeMarked, 4000);
+	CHECK(region->occupied == occupiedBefore && wideHome->free == MS_HEAP_SMALL_ROOM - WIDE && wideHome->freeList == NULL && wideHome->acc == WIDE);
+	checkBytes(staleCell, WIDE, 0x4c);
+	CHECK(memcmp(homeMarkedBytes, homeMarked, WIDE) == 0);
+
+	phase = "a cell handed out again after a reset and freed twice is refused once";
+	unsigned char* wideSecond = msHeapAlloc(WIDE);
+	CHECK(wideSecond == wideHome->data + WIDE);
+	msHeapFree(wideSecond);
+	freeIsRefused(wideSecond);
+	CHECK(wideHome->free == MS_HEAP_SMALL_ROOM - WIDE);
+	msHeapFree(wideFirst);
+	CHECK(wideHome->free == MS_HEAP_SMALL_ROOM);
+
+	phase = "a chunk of cells under 128 bytes whose cells are all free still takes in list order";
+	msHeapReset();
+	unsigned char* narrow[NARROW_PER];
+	for (unsigned i = 0; i < NARROW_PER; ++i) narrow[i] = msHeapAlloc(NARROW);
+	msHeapSmall* narrowHome = (msHeapSmall*)msHeapPage(narrow[0]);
+	for (unsigned i = 0; i < NARROW_PER; ++i) msHeapFree(narrow[i]);
+	CHECK(narrowHome->free == MS_HEAP_SMALL_ROOM);
+	CHECK(msHeapAlloc(NARROW) == narrow[NARROW_PER - 1] && narrowHome->freeList == (msHeapCell*)narrow[NARROW_PER - 2] && narrowHome->acc == NARROW_PER * NARROW);
+
+	phase = "a chunk reset while it waits on the emptied stack is dropped by the timed return when in use";
+	for (unsigned use = 0; use < 2; ++use) {
+		msHeapReset();
+		for (unsigned i = 0; i < WIDE_PER; ++i) wide[i] = msHeapAlloc(WIDE);
+		unsigned char* lone = msHeapAlloc(WIDE);
+		msHeapSmall* wideX = (msHeapSmall*)msHeapPage(wide[0]);
+		msHeapSmall* wideY = (msHeapSmall*)msHeapPage(lone);
+		CHECK(wideX != wideY);
+		for (unsigned i = 0; i < WIDE_PER; ++i) msHeapFree(wide[i]);
+		msHeapFree(lone);
+		CHECK(region->emptied == wideY && region->small[wideSlot] == wideX);
+		for (unsigned i = 0; i < WIDE_PER; ++i) wide[i] = msHeapAlloc(WIDE);
+		CHECK(region->small[wideSlot] == wideY);
+		unsigned char* again = msHeapAlloc(WIDE);
+		CHECK(again == wideY->data);
+		if (!use) {
+			msHeapShelveEmptied(region, 0, SIZE_MAX);
+			CHECK(region->emptied == NULL && region->empties == NULL && region->small[wideSlot] == wideY);
+			msHeapFree(again);
+		} else {
+			msHeapFree(again);
+			msHeapShelveEmptied(region, 0, SIZE_MAX);
+			CHECK(region->emptied == NULL && region->empties == wideY && region->small[wideSlot] != wideY);
+		}
+	}
+
 	phase = "a second free of a big chunk is refused";
 	unsigned char* big = msHeapAlloc(3 * 4096);
 	unsigned char* beside = msHeapAlloc(3 * 4096);
