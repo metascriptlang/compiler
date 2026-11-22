@@ -1071,6 +1071,75 @@ record("objCopy refuses extractToSeparateFile without a strip and names it",
 record("objCopy names a section name it cannot pass to the tool", "objCopy: addSection names the section 'a=b'; a section name is not empty and has no '='",
 	badCopy("{ addSection: { sectionName: \"a=b\", file: path(\"src/main.ms\") } }"));
 
+const sysint = `${root}/sysint`;
+ensureDir(sysint);
+const sysintBuild = (fallback: string): string => [
+	"import { step, systemIntegrationOption } from \"std/build\";",
+	`const useSystem = systemIntegrationOption("zlib"${fallback});`,
+	"export const say = step({ description: \"say\", inputs: [], make: (): void => { console.log(`zlib ${useSystem}`); } });",
+	"export default say;",
+	"",
+].join("\n");
+put(`${sysint}/build.ms`, sysintBuild(""));
+record("a declared system integration is off unless the command line enables it", "zlib false|zlib true",
+	[lastLine(run(sysint, ["build", "--colors=off", "say"])), lastLine(run(sysint, ["build", "--colors=off", "-fsys=zlib", "say"]))].join("|"));
+put(`${sysint}/build.ms`, sysintBuild(", { default: true }"));
+record("a system integration's default applies and -fno-sys refuses it", "zlib true|zlib false",
+	[lastLine(run(sysint, ["build", "--colors=off", "say"])), lastLine(run(sysint, ["build", "--colors=off", "-fno-sys=zlib", "say"]))].join("|"));
+record("a -fsys name build.ms never declares stops the build and names it",
+	"the command line gives -fsys=nope, which build.ms does not declare; it declares the system integrations zlib",
+	errorLine(run(sysint, ["build", "--colors=off", "-fsys=nope", "say"])).split("build.ms: ").pop());
+record("a -fno-sys name build.ms never declares stops the build and names it",
+	"the command line gives -fno-sys=nope, which build.ms does not declare; it declares the system integrations zlib",
+	errorLine(run(sysint, ["build", "--colors=off", "-fno-sys=nope", "say"])).split("build.ms: ").pop());
+record("build --list shows each declared system integration with its state", "-fno-sys=zlib  system integration, enabled (-fno-sys disables)",
+	run(sysint, ["build", "--colors=off", "--list"]).split("\n").filter((l: string): boolean => l.includes("sys=")).join("|"));
+
+const finding = `${root}/finding`;
+ensureDir(`${finding}/prefix/bin`);
+ensureDir(`${finding}/extra`);
+put(`${finding}/prefix/bin/cat`, "#!/bin/sh\n");
+put(`${finding}/extra/onlyhere`, "#!/bin/sh\n");
+const findingBuild = (names: string, paths: string): string => [
+	"import { step, findProgram } from \"std/build\";",
+	`console.log(\`found \${findProgram(${names}${paths})}\`);`,
+	"export const idle = step({ description: \"idle\", inputs: [], make: (): void => {} });",
+	"export default idle;",
+	"",
+].join("\n");
+const foundLine = (out: string): string => out.split("\n").filter((l: string): boolean => l.startsWith("found ") || l.includes("findProgram:")).join("|");
+const refusal = (out: string): string => {
+	const line = out.split("\n").filter((l: string): boolean => l.includes("findProgram:")).join("|");
+	return line.slice(Math.max(0, line.indexOf("findProgram:")), line.length);
+};
+put(`${finding}/build.ms`, findingBuild("[\"cat\"]", ""));
+record("findProgram takes the search prefix's bin before PATH", `found ${finding}/prefix/bin/cat`,
+	foundLine(run(finding, ["build", "--colors=off", "--search-prefix", `${finding}/prefix`, "--list"])));
+record("findProgram finds a tool on PATH when no prefix has it", "found /",
+	foundLine(run(finding, ["build", "--colors=off", "--list"])).slice(0, 7));
+put(`${finding}/build.ms`, findingBuild("[\"onlyhere\"]", `, ["${finding}/extra"]`));
+record("findProgram searches the given directories after PATH", `found ${finding}/extra/onlyhere`, foundLine(run(finding, ["build", "--colors=off", "--list"])));
+put(`${finding}/build.ms`, findingBuild("[\"no-such-tool-xyz\"]", ""));
+record("findProgram that finds nothing stops the build naming what it searched",
+	`findProgram: no program named 'no-such-tool-xyz' found; searched --search-prefix ${finding}/prefix/bin; PATH; no extra directories`,
+	refusal(run(finding, ["build", "--colors=off", "--search-prefix", `${finding}/prefix`, "--list"])));
+
+const sysprefixed = `${root}/sysprefixed`;
+ensureDir(`${sysprefixed}/src`);
+ensureDir(`${sysprefixed}/sys/include`);
+ensureDir(`${sysprefixed}/sys/lib`);
+ensureDir(`${sysprefixed}/bare`);
+put(`${sysprefixed}/src/main.ms`, "console.log(\"prefixed\");\n");
+put(`${sysprefixed}/build.ms`, "import { executable, path } from \"std/build\";\nexport const app = executable({ entry: path(\"src/main.ms\") });\nexport default app;\n");
+const compileLine = (extra: string[]): string => run(sysprefixed, ["build", "--colors=off", "--dry-run", ...extra, "app"]).split("\n").filter((l: string): boolean => l.includes(" build ")).join("|");
+record("a compile node takes a search prefix's include and lib directories as C and link flags",
+	`--passL=-L${sysprefixed}/sys/lib --passC=-I${sysprefixed}/sys/include`,
+	compileLine(["--search-prefix", `${sysprefixed}/sys`]).split(" ").filter((w: string): boolean => w.startsWith("--pass")).join(" "));
+record("a search prefix without include or lib adds no flag", "",
+	compileLine(["--search-prefix", `${sysprefixed}/bare`]).split(" ").filter((w: string): boolean => w.startsWith("--pass")).join(" "));
+record("a search prefix that is not a directory stops the compile naming it", `unable to open the --search-prefix directory '${sysprefixed}/missing'`,
+	run(sysprefixed, ["build", "--colors=off", "--search-prefix", `${sysprefixed}/missing`, "app"]).split("\n").filter((l: string): boolean => l.includes("unable to open")).join("|").split(": ").pop());
+
 let failures = 0;
 console.log(`root ${root}`);
 for (const r of results) {
