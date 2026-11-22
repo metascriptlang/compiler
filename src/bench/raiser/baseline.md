@@ -33,6 +33,45 @@ rtx, against 7.5, 7.0 and 19 us/op with a local copy below. `module object read 
 
 ## rtx — AMD Ryzen 9 9950X, Linux x86_64
 
+### 2026-11-22
+
+Commit `430727b2c56` (main), 2026-11-22, load 16.8 before, 16.2 after (32 threads), not a quiet window. Host flags
+`--linux --host rtx --cores 16`; candidate built `--danger` (thin LTO).
+
+| row | unit | raiser | c | luajit-joff | luajit-jon | lua54 |
+|---|---|---|---|---|---|---|
+| int add loop 1k | us/op | 2.222 | 0.193 | 2.295 | 0.499 | 2.208 |
+| float add loop 1k | us/op | 2.628 | 0.352 | 2.278 | 0.36 | 2.33 |
+| int to float 1k | us/op | 2.658 | 0.497 | 2.327 | 0.51 | 2.357 |
+| fib(25) recursion | us/op | 3682.528 | 212.362 | 1764.663 | 293.269 | 2500.842 |
+| module variable read 1k | us/op | 7.429 | 0.002 | 2.363 | 0.356 | 3.391 |
+| module object read 1k | us/op | 4.583 | 0.049 | 3.121 | 0.361 | 3.835 |
+| field read/write 1k | us/op | 7.912 | 0.238 | 8.098 | 0.418 | 11.557 |
+| field ref store 1k | us/op | 9.945 | 0.829 | 5.12 | 2.268 | 6.05 |
+| ms call 1k | us/op | 3.31 | 0.181 | 5.318 | 0.513 | 8.949 |
+| closure call 1k | us/op | 16.699 | 0.986 | 7.243 | 0.516 | 10.7 |
+| Math.sqrt host call 1k | us/op | 9.908 | 4.345 | 9.241 | 4.256 | 9.514 |
+| user C sqrt call 1k | us/op | 13.363 | 4.355 | 33.315 | 4.284 | - |
+| array push 1k | us/op | 2.882 | 0.619 | 4.21 | 1.168 | 5.98 |
+| array index 1k | us/op | 3.93 | 0.189 | 2.886 | 0.377 | 3.371 |
+| string concat 1k | us/op | 12.065 | 0.79 | 141.145 | 94.4 | 32.61 |
+| Map set 1k | us/op | 214.429 | 3.725 | 12.199 | 1.799 | 4.194 |
+| Map get 1k | us/op | 229.718 | 2.368 | 14.392 | 1.815 | 6.685 |
+| object alloc 1k | us/op | 45.473 | 6.057 | 31.674 | 0.508 | 54.829 |
+| union string tag 1k | us/op | 48.189 | 1.025 | 13.709 | 2.439 | 19.109 |
+| union number tag 1k | us/op | 44.002 | 1.019 | 13.452 | 2.827 | 17.494 |
+| int tag record 1k | us/op | 45.458 | 2.314 | 13.132 | 3.137 | 17.04 |
+| sha256 64 KB host bridge | MB/s | 2225.993 | 2543.712 | - | - | - |
+
+`fib(25)` and `module variable read` read high at that load. Remeasured the same hour at load 8.5-9.9, the tree's
+compiler against one built from the main before it (`f4562186016`), two alternated rounds each (`msc run
+--target=raiser bench.ms`): fib 2465 and 2430 us/op against 2501 and 2440; module variable read 4.38 and 4.25 against
+4.62 and 4.44. So neither row regressed; at that load they sit 1.4x and 1.9x behind `-joff`. Six rows reach `-joff`
+(int add, field read/write, ms call, user C sqrt, array push, string concat); furthest behind: Map set and get (18x,
+16x), the three union and tag rows (3.4-3.5x), closure call (2.3x), field ref store (1.9x).
+
+### 2026-11-13
+
 Commit `b8cd6f4631e2` (main), builder msc `1b493b622aca`, 2026-11-13, load 11.1 before, 4.9 after (32 threads). Host
 flags `--linux --host rtx --cores 16`; candidate built `--danger --cc=clang --passC=-g --passL=-g` (thin LTO).
 
@@ -119,6 +158,45 @@ did not build on the host.
 Against 2026-11-04 (`1b4eafd7173`): Map set 817 → 416 and get 842 → 360, module object read 78.3 → 5.56, ms call
 24.0 → 4.83, Math.sqrt 92.7 → 13.0, sha256 bridge 316 → 2368 MB/s. Furthest from `-joff`: Map set (29x), Map get
 (12x), int tag record, union string tag and union number tag (2.0-2.4x), closure call (2.1x), object alloc (1.7x).
+
+## wasm — the Raiser inside the compiler built to wasm
+
+`src/bench/raiser/wasm/run.sh 3` builds this tree's compiler with `--os=emcc --danger` and runs it under node
+(`--experimental-wasm-jspi`) as `run --target=raiser`; the C arm is the same program built by emcc `--danger`, and the
+native Raiser arm runs in the same call. Commit `430727b2c56`, 2026-11-22, on this Mac (M3 Max, no remote Mac free),
+load 7.9 before, 12.9 after: compare the ratio of the two Raiser arms, not the numbers with other tables. node v24.1.0,
+emcc 5.0.5.
+
+| row | unit | raiser wasm | c wasm | raiser native | wasm / native |
+|---|---|---|---|---|---|
+| int add loop 1k | us/op | 7.505 | 0.003 | 3.048 | 2.5x |
+| float add loop 1k | us/op | 11.991 | 0.828 | 2.388 | 5.0x |
+| int to float 1k | us/op | 10.07 | 0.929 | 2.404 | 4.2x |
+| fib(25) recursion | us/op | 8155.05 | 334.53 | 2739.85 | 3.0x |
+| module variable read 1k | us/op | 14.639 | 0.003 | 4.432 | 3.3x |
+| module object read 1k | us/op | 14.464 | 0.003 | 2.639 | 5.5x |
+| field read/write 1k | us/op | 41.313 | 0.003 | 11.538 | 3.6x |
+| field ref store 1k | us/op | 50.133 | 1.549 | 11.747 | 4.3x |
+| ms call 1k | us/op | 11.648 | 0.002 | 2.907 | 4.0x |
+| closure call 1k | us/op | 59.23 | 2.356 | 17.232 | 3.4x |
+| Math.sqrt host call 1k | us/op | 41.683 | 5.118 | 13.034 | 3.2x |
+| array push 1k | us/op | 12.174 | 1.398 | 3.892 | 3.1x |
+| array index 1k | us/op | 16.209 | 0.281 | 4.457 | 3.6x |
+| string concat 1k | us/op | 30.908 | 2.089 | 14.677 | 2.1x |
+| Map set 1k | us/op | 877.336 | 11.033 | 325.372 | 2.7x |
+| Map get 1k | us/op | 809.397 | 8.162 | 406.635 | 2.0x |
+| object alloc 1k | us/op | 149.819 | 5.6 | 65.996 | 2.3x |
+| union string tag 1k | us/op | 165.653 | 3.743 | 70.568 | 2.3x |
+| union number tag 1k | us/op | 178.01 | 3.114 | 58.698 | 3.0x |
+| int tag record 1k | us/op | 195.296 | 2.637 | 51.942 | 3.8x |
+| sha256 64 KB host bridge | MB/s | 254.483 | 328.836 | 1670.181 | 6.6x slower |
+| haro | ms | 6611 | 594 | 4059 | 1.6x |
+
+A c-wasm cell of 0.002-0.003 us/op is a loop emcc removed. `user C sqrt call 1k` has no wasm Raiser arm: the Raiser
+builds a program's own C bridges by spawning a C compiler, which a wasm process cannot (`spawnSync … ENOSYS`). rowsEl
+does not run on the wasm Raiser: `internal: the host refused 99907776 bytes of VM memory` from `reserveSlots` in
+`createRegFile` (`src/raiser/vm.ms`), because each register file reserves (MAX_CALL_DEPTH + 2) * 2 * the widest frame
+up front (about 100 MB), which wasm32 commits (4.6 GB peak) and a native process never touches (408 MB peak).
 
 ## App-shaped rows
 
