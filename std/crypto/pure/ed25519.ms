@@ -14,7 +14,7 @@
 import { encodeHex, decodeHex } from "../../core/encoding";
 import { kindSha512 } from "./state";
 import { hashOf, newHash, updateHash, finishHash } from "./hash";
-import { declassify, wipeBytes } from "./secret";
+import { declassify, declassifyBytes, wipeBytes, wipeInts } from "./secret";
 import { baseTableFe, baseOddTableFe } from "./ed25519BaseTable";
 import {
 	Fe,
@@ -88,6 +88,7 @@ function toBytes(p: Readonly<Point>): uint8[] {
 	const s = feToBytes(feMul(p.y, zi));
 	const x = feToBytes(feMul(p.x, zi));
 	s[31] = s[31] ^ ((x[0] & 1) << 7);
+	wipeBytes(x);
 	return s;
 }
 
@@ -107,6 +108,7 @@ function isIdentityX(p: Readonly<Point>): boolean {
 	const x = feToBytes(p.x);
 	let bits: uint32 = 0;
 	for (let i = 0; i < 32; i++) bits |= x[i] as uint32;
+	wipeBytes(x);
 	return declassify(bits) == 0;
 }
 
@@ -334,6 +336,7 @@ function mulBase(s: Readonly<uint8[]>): Point | null {
 	for (let i = 1; i < 64; i += 2) q = addNiels(q, selectBase(i >> 1, e[i]));
 	q = shift4(q);
 	for (let i = 0; i < 64; i += 2) q = addNiels(q, selectBase(i >> 1, e[i]));
+	wipeInts(e);
 	if (isIdentityX(q)) return null;
 	return q;
 }
@@ -448,6 +451,7 @@ export function ed25519Sign(
 	wipeBytes(prefix);
 	const r = mulBase(nonce);
 	const rBytes = r == null ? [] : toBytes(r);
+	declassifyBytes(rBytes);
 	const hram = scalarReduce64(sha512Of([rBytes, publicKey, message]));
 	const s = scalarMulAdd(hram, scalar, nonce);
 	wipeBytes(scalar);
@@ -458,6 +462,7 @@ export function ed25519Sign(
 		out[i] = rBytes[i];
 		out[32 + i] = s[i];
 	}
+	wipeBytes(s);
 	return out;
 }
 
