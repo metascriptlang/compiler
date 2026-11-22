@@ -59,6 +59,7 @@ function typeMsgKind(t: Type | null): string {
 	if (literalBase(t) != t) return typeMsgKind(literalBase(t));
 	const result = match (t.kind) {
 		TypeKind.String => "string",
+		TypeKind.BigInt => "bigint",
 		TypeKind.Array | TypeKind.SizedArray => "array",
 		TypeKind.Number | TypeKind.Float64 | TypeKind.Float32 => "double",
 		TypeKind.Int8 | TypeKind.Int16 | TypeKind.Int32
@@ -180,6 +181,10 @@ function packArgsIntoMsg(stmts: Node[], msgSym: Symbol, params: Symbol[], paramT
 			const boxCall = makeCall(runtimeRef("msSinkBoxStruct", loc), [handedOver], loc);
 			boxCall.nodeType = VOID_PTR;
 			valueArg = boxCall;
+			setter = "msMsgSetPtr";
+		} else if (mk == "bigint") {
+			valueArg = makeCall(runtimeRef("msBigIntClone", loc), [makeTypedIdentResolved(params[ai], paramTypes[ai], loc)], loc);
+			valueArg.nodeType = VOID_PTR;
 			setter = "msMsgSetPtr";
 		} else {
 			valueArg = makeTypedIdentResolved(params[ai], null, loc);
@@ -355,6 +360,9 @@ function messageArgs(m: Node, msgParamSym: Symbol, loc: SourceLocation): Node[] 
 			], loc);
 			if (mk == "ptr") {
 				getCall.nodeType = VOID_PTR;
+			}
+			if (mk == "bigint") {
+				getCall.nodeType = mParamTypes[ai];
 			}
 			args.push(getCall);
 		}

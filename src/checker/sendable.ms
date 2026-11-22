@@ -31,6 +31,7 @@ enum SendLeaf {
 	Array = 2,         // ownership can travel with a MOVE; aliasing it cannot
 	GenericParam = 4,  // unknowable here — re-checked at instantiation
 	Function = 8,      // only a Sendable<F>, whose source was checked where it converted
+	BigInt = 16,       // immutable in TS, and a message COPIES its digits (msBigIntClone)
 }
 
 function isDeepSendable(t: Type | null, leaves: int32, declaresHook: (owner: Type) => boolean): boolean {
@@ -38,6 +39,7 @@ function isDeepSendable(t: Type | null, leaves: int32, declaresHook: (owner: Typ
 	if (isPrimitiveKind(t.kind)) return true;
 	return match (t.kind) {
 		TypeKind.String => (leaves & SendLeaf.String) != 0,
+		TypeKind.BigInt => (leaves & SendLeaf.BigInt) != 0,
 		TypeKind.GenericParam => (leaves & SendLeaf.GenericParam) != 0,
 		TypeKind.Function => (leaves & SendLeaf.Function) != 0 && isSendableFunction(t),
 		TypeKind.Array => (leaves & SendLeaf.Array) != 0
@@ -70,10 +72,10 @@ function isDeepSendable(t: Type | null, leaves: int32, declaresHook: (owner: Typ
 
 // Type-level check: is the type safe to send (no mutable refs anywhere)?
 // Follows reference isolation check: containsDangerousRefAux — recurse into structure.
-// A string is copied at the boundary and an array's ownership travels with the
+// A string and a bigint are copied at the boundary and an array's ownership travels with the
 // message, so both are sendable.
 function isTypeSendable(t: Type | null): boolean {
-	return isDeepSendable(t, (SendLeaf.String | SendLeaf.Array | SendLeaf.Function) as int32, declaresNoHook);
+	return isDeepSendable(t, (SendLeaf.String | SendLeaf.Array | SendLeaf.Function | SendLeaf.BigInt) as int32, declaresNoHook);
 }
 
 function declaresNoHook(owner: Type): boolean {
