@@ -3,7 +3,8 @@ import {
 	TargetInfo, hostTargetInfo, sizeOfType, alignOfType, offsetOfField, storesNothing, enumStorageKind, unwrapRefNullUnion, literalUnionBase,
 	createStruct, createPrimitive, isAwaitable, typeDisplayName, typeKey, offsetOfUnionPayload, isPlainFunctionPointer, numberLiteralBase,
 } from "../../checker/types";
-import { MemKind, VmSlot, VmLayout, CELL_HEADER_SIZE } from "../../raiser/layout";
+import { MemKind, VmSlot, VmLayout, VmPlacement, CELL_HEADER_SIZE } from "../../raiser/layout";
+import { RaiserRegClass } from "../../raiser/bytecode";
 
 export interface VmLayouts {
 	target: TargetInfo;
@@ -125,4 +126,34 @@ export function vmCellOf(layouts: VmLayouts, classType: Type): VmLayout {
 	const built = buildLayout(layouts.target, body.typeReturn, CELL_HEADER_SIZE);
 	layouts.cells.set(key, built);
 	return built;
+}
+
+function fieldFits(cls: RaiserRegClass, mem: MemKind, size: int32): boolean {
+	return match (cls) {
+		RaiserRegClass.Word => mem >= MemKind.I8 && mem <= MemKind.U64 || mem == MemKind.Ptr,
+		RaiserRegClass.Float => mem == MemKind.F32 || mem == MemKind.F64,
+		RaiserRegClass.Bool => mem >= MemKind.I8 && mem <= MemKind.U64,
+		RaiserRegClass.Ref | RaiserRegClass.Dyn => size >= 8,
+	};
+}
+
+// The placement of a class struct's fields at the C backend's offsets and widths, or null when a field cannot
+// sit there (it stores nothing, its C width cannot hold its register class, the struct is over-aligned):
+// that class keeps one 8 byte slot per field.
+export function vmStructPlacement(layouts: VmLayouts, shape: Type, kinds: RaiserRegClass[]): VmPlacement | null {
+	const tg = layouts.target;
+	const size = sizeOfType(tg, shape);
+	if (size < 0 || alignOfType(tg, shape) > 8 || shape.typeNames.length != kinds.length || shape.typeChildren.length != kinds.length) return null;
+	const offsets: int32[] = [];
+	const mems: MemKind[] = [];
+	for (let i = 0; i < kinds.length; i += 1) {
+		const child = shape.typeChildren[i];
+		if (storesNothing(shape, child)) return null;
+		const mem = memKindOf(child);
+		const width = sizeOfType(tg, child);
+		if (width < 0 || !fieldFits(kinds[i], mem, width)) return null;
+		offsets.push(offsetOfField(tg, shape, shape.typeNames[i]));
+		mems.push(kinds[i] == RaiserRegClass.Ref || kinds[i] == RaiserRegClass.Dyn ? MemKind.I64 : mem == MemKind.Ptr || mem == MemKind.U64 ? MemKind.I64 : mem);
+	}
+	return { offsets, mems, size };
 }

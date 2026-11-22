@@ -9,7 +9,13 @@ import { cwd, execFileCapture } from "std/process";
 import { writeFile, exists, mkdirExclusive, removeAll } from "std/fs";
 import { tmpDir } from "std/os";
 import { MemKind, VmLayout, CELL_HEADER_SIZE } from "./layout";
-import { createVmLayouts, vmLayoutOf, vmCellOf } from "../codegen/raiser/layout";
+import { createVmLayouts, vmLayoutOf, vmCellOf, vmStructPlacement } from "../codegen/raiser/layout";
+@include("runtime/core/hashBits.h");
+extern function msBitsFloat64(u: int64): float64;
+extern function msFloat64Bits(d: float64): int64;
+import { RaiserRegClass } from "./bytecode";
+import { createClassType, setClassPlacement, heapNewObjectCell, cellSlotLoad, cellSlotStore } from "./value";
+import { createVmMemory, cellAllocSize, ld64, memLoad } from "./memory";
 
 function declared(t: Type): Type {
 	t.sym = makeSymbol(t.typeName, SymbolKind.Struct, t, false);
@@ -154,4 +160,40 @@ test "two distinct Type objects of one shape share one layout entry" {
 	assert vmLayoutOf(layouts, first[1]) === vmLayoutOf(layouts, second[1]);
 	assert vmLayoutOf(layouts, first[3]) === vmLayoutOf(layouts, second[3]);
 	assert vmLayoutOf(layouts, first[1]) !== vmLayoutOf(layouts, first[3]);
+}
+
+function wideClass(): Type {
+	const node = declared(createStruct("Node", ["next"], [createPrimitive(TypeKind.Int8)], false));
+	const names = ["a", "b", "c", "flag", "f", "d", "n", "next"];
+	return createRef(declared(createStruct("Wide", names, [createPrimitive(TypeKind.Int8), createPrimitive(TypeKind.Int16), createPrimitive(TypeKind.Int32), createPrimitive(TypeKind.Boolean), createPrimitive(TypeKind.Float32), createPrimitive(TypeKind.Number), createPrimitive(TypeKind.Int64), createRef(node)], false)));
+}
+
+const WIDE_KINDS = [RaiserRegClass.Word, RaiserRegClass.Word, RaiserRegClass.Word, RaiserRegClass.Bool, RaiserRegClass.Float, RaiserRegClass.Float, RaiserRegClass.Word, RaiserRegClass.Ref];
+
+test "a VM cell's field offsets and size equal the C compiler's offsetof and sizeof, and every field reads back at its width" {
+	const cls = wideClass();
+	const layouts = createVmLayouts();
+	const cell = vmCellOf(layouts, cls);
+	const placement = vmStructPlacement(layouts, cls.typeReturn!, WIDE_KINDS);
+	assert placement != null && placement.size == cell.size && placement.offsets.length == cell.slots.length;
+	for (let i = 0; i < cell.slots.length; i += 1) assert placement.offsets[i] == cell.slots[i].offset && placement.mems[i] == (i == 7 ? MemKind.I64 : cell.slots[i].kind), `${i}`;
+	const verdict = pin([cls], ["struct Wide"], [cell]);
+	assert verdict == "", verdict;
+	const t = createClassType("Wide", -1, [], ["a", "b", "c", "flag", "f", "d", "n", "next"], WIDE_KINDS);
+	setClassPlacement(t, placement!);
+	const mem = createVmMemory();
+	const obj = heapNewObjectCell(mem, t, 0);
+	assert cellAllocSize(obj) >= 24 + cell.size && cellAllocSize(obj) < 24 + cell.size + 16;
+	cellSlotStore(obj, 0, -5);
+	cellSlotStore(obj, 1, -300);
+	cellSlotStore(obj, 2, -70000);
+	cellSlotStore(obj, 3, 1);
+	cellSlotStore(obj, 4, msFloat64Bits(1.5));
+	cellSlotStore(obj, 5, msFloat64Bits(-2.25));
+	cellSlotStore(obj, 6, 1 << 40);
+	cellSlotStore(obj, 7, 4096);
+	assert cellSlotLoad(obj, 0) == -5 && cellSlotLoad(obj, 1) == -300 && cellSlotLoad(obj, 2) == -70000 && cellSlotLoad(obj, 3) == 1;
+	assert msBitsFloat64(cellSlotLoad(obj, 4)) == 1.5 && msBitsFloat64(cellSlotLoad(obj, 5)) == -2.25 && cellSlotLoad(obj, 6) == (1 << 40) && cellSlotLoad(obj, 7) == 4096;
+	assert memLoad(obj + placement.offsets[0], MemKind.U8) == 251 && memLoad(obj + placement.offsets[1], MemKind.U16) == 65236 && memLoad(obj + placement.offsets[3], MemKind.U8) == 1;
+	assert ld64(obj + placement.offsets[6]) == (1 << 40) && ld64(obj + placement.offsets[7]) == 4096;
 }

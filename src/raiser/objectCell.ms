@@ -1,8 +1,8 @@
 import { VmMemory, createVmMemory, newCell, disposeCell, cellRc, setCellRc, setCellRootIdx, cellTypeIndex, cellAllocSize, isLiveCell, liveCellBlocks, ld64, st64 } from "./memory";
 import { RaiserRegClass } from "./bytecode";
-import { RaiserClassType, RaiserValueKind, RaiserHeapKind, createClassType, copyGraph, heapNewObjectCell, objectCellHandle, raiserObject, RAISER_NO_CLASS, createArrayHeap, createStructHeap, handleKind, handleAgrees, rcIncrefHandle, rcDecrefHandle, rcDecIsLast, rcCountOf, rcFreeHandle, raiserInt, raiserFloat, heapObjectSetField, heapObjectGetField, heapObjectFieldCount, heapObjectFieldNameAt, heapObjectFieldRefusal, heapObjectFieldIndex, heapObjectClass, OBJECT_CELL_SLOT_BYTES, classTypeIndex, classTypeAt, raiserNil, heapAllocString, heapBoxLive, heapStringText } from "./value";
+import { RaiserClassType, RaiserValueKind, RaiserHeapKind, createClassType, copyGraph, heapNewObjectCell, objectCellHandle, raiserObject, RAISER_NO_CLASS, createArrayHeap, createStructHeap, handleKind, handleAgrees, rcIncrefHandle, rcDecrefHandle, rcDecIsLast, rcCountOf, rcFreeHandle, raiserInt, raiserFloat, heapObjectSetField, heapObjectGetField, heapObjectFieldCount, heapObjectFieldNameAt, heapObjectFieldRefusal, heapObjectFieldIndex, heapObjectClass, cellSlotLoad, cellSlotStore, classTypeIndex, classTypeAt, raiserNil, heapAllocString, heapBoxLive, heapStringText } from "./value";
 
-// An object with a layout is a cell: the reference header, then one 8 byte slot per laid field in layout order.
+// An object with a layout is a cell: the reference header, then the laid fields at the offsets and widths its class places them.
 // The header's type word indexes the class type table, so a cell knows its class and its destroy routine without a handle
 // heap. A Dyn slot holds the handle of its box, as a Dyn register does; every other slot holds the word its class holds.
 export function objectCellNew(mem: VmMemory, t: RaiserClassType, rc: int64): int64 {
@@ -15,12 +15,12 @@ export function objectCellType(cell: int64): RaiserClassType {
 
 @inline
 export function objectCellSlot(cell: int64, i: number): int64 {
-	return ld64(cell + (i as int64) * OBJECT_CELL_SLOT_BYTES);
+	return cellSlotLoad(cell, i);
 }
 
 @inline
 export function objectCellSetSlot(cell: int64, i: number, v: int64): void {
-	st64(cell + (i as int64) * OBJECT_CELL_SLOT_BYTES, v);
+	cellSlotStore(cell, i, v);
 }
 
 export function objectCellSlotCount(cell: int64): number {

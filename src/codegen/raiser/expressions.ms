@@ -19,12 +19,12 @@ import {
 	HiddenDerefData, HiddenStdConvData, BlockStmtData, ExprStmtData, PropertyDeclData, SpreadExprData, ClassDeclData, MethodDeclData,
 	createNodeAt, BuiltinKind } from "../../ast/node";
 import { RaiserOpcode, RaiserInstruction, ElemWidth, arrayClassSlot, RaiserConvClass, RaiserRegClass, RaiserCombine, raiserABC, raiserABx, raiserAx, convOperand, convClassBits, convClassSigned, fitsImm, immField, branchField, inRefFile, MAX_SLOT, UNOWNED_LIVE } from "../../raiser/bytecode";
-import { RaiserValueKind, createClassType, raiserInt, raiserFloat, raiserNil, raiserBool, raiserConstString } from "../../raiser/value";
+import { RaiserValueKind, createClassType, setClassPlacement, raiserInt, raiserFloat, raiserNil, raiserBool, raiserConstString } from "../../raiser/value";
 import { lookupHost } from "../../raiser/hostRegistry";
 import { opName } from "../../raiser/disasm";
 import { raiserRefusal, stdModuleName, hostRoutineKey } from "../../module/tiers";
 import { demandNativeBridge, isNativeExtern } from "./nativeBridge";
-import { emitAggregateAssign, structShapeOperand, emitValueAssign, needsValueAssign, regClassOf, allocFor, joinClass, heldByLocation, slotClassesOf, layoutOf, slotKindsOf, slotCyclicOf, slotUncountedOf, fieldInst, newArrayInst, borrowHoldsReference, elemWidthOf } from "./valueCopy";
+import { emitAggregateAssign, structShapeOperand, emitValueAssign, needsValueAssign, regClassOf, allocFor, joinClass, heldByLocation, slotClassesOf, layoutOf, slotKindsOf, slotPlacementOf, slotCyclicOf, slotUncountedOf, fieldInst, newArrayInst, borrowHoldsReference, elemWidthOf } from "./valueCopy";
 import { placedInstanceOf, placedInstances } from "../../checker/instantiate";
 import { nonNullMemberOfNullable } from "../../checker/compat";
 import { typedArrayElement, declaredFieldType, createPrimitive, brandBase, isPlainFunctionPointer, runtimeClassSym, hasGenericParams, classParentOf, widenNumberLiteralType, typeDisplayName, unwrapRefNullUnion, getProperty, getElementType, unwrapRef, typeofTagOf, isMaybeType, isTagCarriedUnion, distinctBody, nullType, peelTransparentInstance, setRepr, int32Type, createPrimitive, skipModifier, peelToStructOrUnion, numberLiteralSet, isStringLike, literalBase, fieldTypeView, declaredFieldType, isAtomicRef, isDiscriminatedUnion, getDiscriminantName, jsMemberKind, unionMemberDisplay, isAwaitable } from "../../checker/types";
@@ -3904,7 +3904,10 @@ export function classTypeOperand(s: RaiserCompState, className: string, classSym
 	for (let i = chain.length - 1; i >= 0; i -= 1) display.push(raiserClassId(chain[i]));
 	const decl = classDeclNodeOf(classSym);
 	const shown = decl != null && decl.kind == NodeKind.ClassDecl && (decl.data as ClassDeclData).classDisplayName != "" ? (decl.data as ClassDeclData).classDisplayName : typeDisplayName(unwrapRef(classSym.symbolType));
-	const classType = createClassType(shown, chain.length - 1, display, layoutOf(classSym.symbolType), slotKindsOf(s, classSym.symbolType));
+	const slotKinds = slotKindsOf(s, classSym.symbolType);
+	const classType = createClassType(shown, chain.length - 1, display, layoutOf(classSym.symbolType), slotKinds);
+	const placement = slotPlacementOf(s, classSym.symbolType, slotKinds);
+	if (placement != null) setClassPlacement(classType, placement);
 	const cyclic = slotCyclicOf(classSym.symbolType);
 	for (let i = 0; i < cyclic.length && i < classType.cyclic.length; i += 1) classType.cyclic[i] = cyclic[i];
 	const uncounted = slotUncountedOf(classSym.symbolType);

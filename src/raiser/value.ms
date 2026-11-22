@@ -4,7 +4,8 @@ import { SEQ_TYPE_INDEX, seqNew, seqNewView, seqNewViewAs, seqFree, seqDynKind, 
 // Bool stored as intVal (0/1) to keep the interface simple.
 
 import { RaiserRegClass, ElemWidth, regClassLetter, TYPED_SLOTS } from "./bytecode";
-import { VmMemory, createVmMemory, reserveSlots, st64, liveCellBlocks, refBlockOffset, ld64, ldByte, isHeapBlock, isConstMemory, cellRc, setCellRc, cellTypeIndex, disposeCell, newCell, setCellRootIdx, cellRootIdx, copyBytes } from "./memory";
+import { VmMemory, createVmMemory, reserveSlots, st64, liveCellBlocks, refBlockOffset, ld64, ldByte, isHeapBlock, isConstMemory, cellRc, setCellRc, cellTypeIndex, disposeCell, newCell, setCellRootIdx, cellRootIdx, copyBytes, memLoad, memStore } from "./memory";
+import { MemKind, VmPlacement } from "./layout";
 import { bigToString, bigIsZero } from "./bigint";
 import { EMPTY_TEXT, constMemory, allocConstText, allocHeapText, freeHeapText, textRc, setTextRc, textLoad, textByteLength, textLength, textEquals, textLess, textLessEq, textSlice, textSliceEquals, textCharCodeAt, textByteAt, textConcat, textAppend, allocHeapTextToFill, textDataAt } from "./vmString";
 
@@ -1220,12 +1221,51 @@ export function createClassType(name: string, depth: int32, display: int64[], fi
 	}
 	const type: RaiserClassType = { name, depth, display, fields, fieldIds: constNameIds(fields), kinds, zeroSlots, zeroWordSlots, zeroRefSlots, dynCount, cyclic, uncounted, destroyFn: -1, ownedCycle: false, tableIndex: classTypes.length as int32 };
 	classTypes.push(type);
+	classPlacements.push(packedPlacement(kinds));
 	return type;
 }
 
-export const OBJECT_CELL_SLOT_BYTES: int64 = 8;
-
 const classTypes: RaiserClassType[] = [];
+
+// Where each class type's fields sit in a cell, by table index: a class the C backend lays out has its field
+// offsets, widths and size; any other type has one 8 byte slot per field.
+const classPlacements: VmPlacement[] = [];
+
+function packedPlacement(kinds: RaiserRegClass[]): VmPlacement {
+	const offsets: int32[] = [];
+	const mems: MemKind[] = [];
+	for (let i = 0; i < kinds.length; i += 1) {
+		offsets.push((i * 8) as int32);
+		mems.push(kinds[i] == RaiserRegClass.Float ? MemKind.F64 : MemKind.I64);
+	}
+	return { offsets, mems, size: (kinds.length * 8) as int32 };
+}
+
+// Lays the cells of `t` out as `placement` says; no cell of `t` exists yet.
+export function setClassPlacement(t: RaiserClassType, placement: VmPlacement): void {
+	if (placement.offsets.length != t.fields.length || placement.mems.length != t.fields.length) throw new Error(`internal: class ${t.name} has ${t.fields.length} fields and a placement of ${placement.offsets.length}`);
+	classPlacements[classTypeIndex(t)] = placement;
+}
+
+export function classPlacementOf(t: RaiserClassType): VmPlacement {
+	return classPlacements[classTypeIndex(t)];
+}
+
+// The word of laid slot `i` of a cell, read at its offset and width: a signed or zero extended integer, float bits or a handle.
+@inline
+export function cellSlotLoad(cell: int64, i: number): int64 {
+	const p = classPlacements[cellTypeIndex(cell)];
+	const at = cell + (p.offsets[i] as int64);
+	return p.mems[i] == MemKind.I64 ? ld64(at) : memLoad(at, p.mems[i]);
+}
+
+@inline
+export function cellSlotStore(cell: int64, i: number, v: int64): void {
+	const p = classPlacements[cellTypeIndex(cell)];
+	const at = cell + (p.offsets[i] as int64);
+	if (p.mems[i] == MemKind.I64) st64(at, v);
+	else memStore(at, p.mems[i], v);
+}
 
 // The table index of a class type, given when the type is created: a class type is its own identity, so two
 // types of one name and layout hold two entries and each keeps the flags set on it after creation.
@@ -1349,7 +1389,7 @@ export function heapObjectLaidCount(heap: RaiserObjectHeap, handle: int64): numb
 // A zeroed cell of class `t` on `mem` holding `rc` counts; its header names the class through the type table.
 export function heapNewObjectCell(mem: VmMemory, t: RaiserClassType, rc: int64): int64 {
 	when (mode != "danger") { if (t.kinds.length != t.fields.length) throw new Error(`internal: class ${t.name} has ${t.fields.length} fields and ${t.kinds.length} slot classes`); }
-	const cell = newCell(mem, (t.fields.length as int64) * OBJECT_CELL_SLOT_BYTES, 8, classTypeIndex(t) as int64, true);
+	const cell = newCell(mem, classPlacements[classTypeIndex(t)].size as int64, 8, classTypeIndex(t) as int64, true);
 	setCellRc(cell, rc);
 	setCellRootIdx(cell, 0);
 	return cell;
@@ -1371,7 +1411,7 @@ export function heapObjectClass(heap: RaiserObjectHeap, handle: int64): RaiserCl
 
 // The value of laid slot `index` of an object cell, read in its slot's class.
 export function objectCellFieldValue(arr: RaiserArrayHeap, handle: int64, index: number): RaiserValue {
-	const bits = ld64(seqCellOf(handle) + (index as int64) * OBJECT_CELL_SLOT_BYTES);
+	const bits = cellSlotLoad(seqCellOf(handle), index);
 	return match (objectCellClass(handle).kinds[index]) {
 		RaiserRegClass.Word => raiserInt(bits),
 		RaiserRegClass.Float => raiserFloat(msBitsFloat64(bits)),
@@ -1383,7 +1423,7 @@ export function objectCellFieldValue(arr: RaiserArrayHeap, handle: int64, index:
 
 // The word in laid slot `index` of an object cell as stored: a Dyn slot reads as its box handle, 0 when it holds none.
 export function objectCellRawSlot(handle: int64, index: number): int64 {
-	return ld64(seqCellOf(handle) + (index as int64) * OBJECT_CELL_SLOT_BYTES);
+	return cellSlotLoad(seqCellOf(handle), index);
 }
 
 // Stores a value into laid slot `index` of an object cell without counting it: the slot takes over the caller's count.
@@ -1393,14 +1433,14 @@ export function objectCellStoreField(arr: RaiserArrayHeap, handle: int64, index:
 	const t = objectCellClass(handle);
 	const cls = t.kinds[index];
 	if (!slotFits(cls, val)) throw new Error(`internal: field '${t.fields[index]}' of ${t.name} is a ${regClassLetter(cls)} slot, got a value of kind ${val.kind}`);
-	const at = seqCellOf(handle) + (index as int64) * OBJECT_CELL_SLOT_BYTES;
+	const cell = seqCellOf(handle);
 	if (cls == RaiserRegClass.Dyn) {
-		const box = ld64(at);
-		if (box == 0) { if (val.kind != RaiserValueKind.Nil) st64(at, heapAllocBox(arr, val)); }
+		const box = cellSlotLoad(cell, index);
+		if (box == 0) { if (val.kind != RaiserValueKind.Nil) cellSlotStore(cell, index, heapAllocBox(arr, val)); }
 		else heapBoxSetValue(box, val);
 		return;
 	}
-	st64(at, slotWord(cls, val));
+	cellSlotStore(cell, index, slotWord(cls, val));
 }
 
 // "" when field `index` of the object can hold the value, otherwise why it cannot.
@@ -1782,7 +1822,7 @@ function rcFreeSeq(arrHeap: RaiserArrayHeap, handle: int64): void {
 		const kinds = classTypeAt(cellTypeIndex(c)).kinds;
 		for (let i = 0; i < kinds.length; i += 1) {
 			if (kinds[i] != RaiserRegClass.Dyn) continue;
-			const box = ld64(c + (i as int64) * OBJECT_CELL_SLOT_BYTES);
+			const box = cellSlotLoad(c, i);
 			if (box == 0) continue;
 			heapFreeBox(arrHeap, box);
 		}
@@ -1827,10 +1867,10 @@ function rcDestroyObjectCell(arrHeap: RaiserArrayHeap, objHeap: RaiserObjectHeap
 		const cls = t.kinds[i];
 		if (cls != RaiserRegClass.Ref && cls != RaiserRegClass.Dyn) continue;
 		if (cls == RaiserRegClass.Ref && t.uncounted[i]) continue;
-		const held = ld64(cell + (i as int64) * OBJECT_CELL_SLOT_BYTES);
+		const held = cellSlotLoad(cell, i);
 		if (held == 0) continue;
 		rcDecrefHandle(arrHeap, objHeap, held);
-		if (husk) st64(cell + (i as int64) * OBJECT_CELL_SLOT_BYTES, 0);
+		if (husk) cellSlotStore(cell, i, 0);
 	}
 	if (husk) return;
 	if (!disposeCell(arrHeap.mem, cell, 8)) throw new Error(`internal: object cell ${cell} is not a live cell`);
@@ -1994,21 +2034,20 @@ function fillObject(srcArr: RaiserArrayHeap, srcObj: RaiserObjectHeap, dstArr: R
 		const from = seqCellOf(job.source.intVal);
 		const to = seqCellOf(job.dst);
 		for (let i = 0; i < kinds.length; i += 1) {
-			const at = (i as int64) * OBJECT_CELL_SLOT_BYTES;
 			if (kinds[i] == RaiserRegClass.Dyn) {
-				const box = ld64(from + at);
+				const box = cellSlotLoad(from, i);
 				if (box == 0) continue;
 				const inner = copyShell(srcArr, srcObj, dstArr, dstObj, heapBoxValue(srcArr, box), map);
-				st64(to + at, heapAllocBox(dstArr, inner));
+				cellSlotStore(to, i, heapAllocBox(dstArr, inner));
 				rcIncref(dstArr, dstObj, inner);
 				continue;
 			}
 			if (kinds[i] != RaiserRegClass.Ref) {
-				st64(to + at, ld64(from + at));
+				cellSlotStore(to, i, cellSlotLoad(from, i));
 				continue;
 			}
-			const copied = copyBorrowable(srcArr, srcObj, dstArr, dstObj, handleValue(ld64(from + at)), cls.uncounted[i], map);
-			st64(to + at, copied.kind == RaiserValueKind.Nil ? 0 : copied.intVal);
+			const copied = copyBorrowable(srcArr, srcObj, dstArr, dstObj, handleValue(cellSlotLoad(from, i)), cls.uncounted[i], map);
+			cellSlotStore(to, i, copied.kind == RaiserValueKind.Nil ? 0 : copied.intVal);
 			if (!cls.uncounted[i]) rcIncref(dstArr, dstObj, copied);
 		}
 		return;

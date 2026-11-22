@@ -6,8 +6,8 @@ import { isSlotUnion, storesUnionTag } from "../../checker/fit";
 import { RaiserCopyPlan, RaiserCopyKind } from "../../raiser/valueCopy";
 import { distinctBody, enumMemberValue, isDiscriminatedUnion, isMaybeType, isStructType, needsValueCopy, valueCopyRepr, skipModifier, peelToStructOrUnion, setRepr, isAwaitable, numberLiteralBase, literalBase } from "../../checker/types";
 import { RaiserOpcode, RaiserInstruction, RaiserRegClass, raiserABC, raiserAx, MAX_SLOT, arrayClassSlot, ElemWidth } from "../../raiser/bytecode";
-import { MemKind } from "../../raiser/layout";
-import { VmLayouts, memKindOf, vmLayoutOf } from "./layout";
+import { MemKind, VmPlacement } from "../../raiser/layout";
+import { VmLayouts, memKindOf, vmLayoutOf, vmStructPlacement } from "./layout";
 import { RaiserSlotShape } from "../../raiser/bytecode";
 import { raiserPackedEligible } from "../../analyzer/classify";
 import { RaiserValue, RaiserValueKind, createClassType, CLOSURE_LAYOUT, raiserInt, raiserConstString, raiserFloat, raiserBool, raiserNil, RAISER_NO_CLASS } from "../../raiser/value";
@@ -529,6 +529,13 @@ export function slotKindsOf(s: RaiserCompState, t: Type | null): RaiserRegClass[
 	if (isClosureValue(t)) return CLOSURE_PAIR_KINDS;
 	const shape = peelToStructOrUnion(t);
 	return shape != null && shape.kind == TypeKind.Struct && !isMaybeType(shape) ? slotClassesOf(s, shape) : [];
+}
+
+// Per slot of layoutOf(t): where the C backend puts the field, null when the class keeps 8 byte slots.
+export function slotPlacementOf(s: RaiserCompState, t: Type | null, kinds: RaiserRegClass[]): VmPlacement | null {
+	const shape = peelToStructOrUnion(t);
+	if (isClosureValue(t) || shape == null || shape.kind != TypeKind.Struct || isMaybeType(shape)) return null;
+	return vmStructPlacement(s.layouts, shape, kinds);
 }
 
 // A slot opcode moves the slot's word as it is, so a field goes by slot only when the value's

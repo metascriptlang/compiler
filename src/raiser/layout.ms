@@ -15,3 +15,10 @@ export interface VmLayout {
 	header: int32;
 	slots: VmSlot[];
 }
+
+// Where the fields of one class sit in its cell: byte offset from the cell address, the width and kind each is read in, and the cell's size.
+export interface VmPlacement {
+	offsets: int32[];
+	mems: MemKind[];
+	size: int32;
+}
