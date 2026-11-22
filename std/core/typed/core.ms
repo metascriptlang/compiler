@@ -259,10 +259,14 @@ export class Uint8Array extends TypedArray<uint8> {
 		if (from < to) {
 			const into: Span<uint8> = this;
 			const element = wrapModulo(value, 256) as uint8;
-			when (c) {
-				cMemset(((into as Ptr<void>) as Ptr<uint8>) + from, element as int32, (to - from) as uint64);
-			} else {
+			when (raiser) {
 				for (let i = from; i < to; i++) into[i] = element;
+			} else {
+				when (c) {
+					cMemset(((into as Ptr<void>) as Ptr<uint8>) + from, element as int32, (to - from) as uint64);
+				} else {
+					for (let i = from; i < to; i++) into[i] = element;
+				}
 			}
 		}
 		return this;

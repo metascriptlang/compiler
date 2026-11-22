@@ -139,11 +139,15 @@ function loadLoop(bytes: Ptr<uint8>, width: int64, bigEndian: boolean): uint64 {
 @inline
 function loadField(this buf: Buffer, at: int64, width: int64, bigEndian: boolean): uint64 {
 	const bytes = buf.bytePointer() + at;
-	if (width == 1) return bytes[0] as uint64;
-	if (width == 2) return load16(bytes, bigEndian);
-	if (width == 4) return load32(bytes, bigEndian);
-	if (width == 8) return load64(bytes, bigEndian);
-	return loadLoop(bytes, width, bigEndian);
+	when (raiser) {
+		return loadLoop(bytes, width, bigEndian);
+	} else {
+		if (width == 1) return bytes[0] as uint64;
+		if (width == 2) return load16(bytes, bigEndian);
+		if (width == 4) return load32(bytes, bigEndian);
+		if (width == 8) return load64(bytes, bigEndian);
+		return loadLoop(bytes, width, bigEndian);
+	}
 }
 
 @inline
@@ -185,11 +189,15 @@ function storeField(
 	value: int64,
 ): void {
 	const bytes = buf.bytePointer() + at;
-	if (width == 1) bytes[0] = value as uint8;
-	else if (width == 2) store16(bytes, value, bigEndian);
-	else if (width == 4) store32(bytes, value, bigEndian);
-	else if (width == 8) store64(bytes, value, bigEndian);
-	else storeLoop(bytes, width, bigEndian, value);
+	when (raiser) {
+		storeLoop(bytes, width, bigEndian, value);
+	} else {
+		if (width == 1) bytes[0] = value as uint8;
+		else if (width == 2) store16(bytes, value, bigEndian);
+		else if (width == 4) store32(bytes, value, bigEndian);
+		else if (width == 8) store64(bytes, value, bigEndian);
+		else storeLoop(bytes, width, bigEndian, value);
+	}
 }
 
 @inline
