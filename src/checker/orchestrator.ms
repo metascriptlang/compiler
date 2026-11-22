@@ -8,7 +8,7 @@ import { forEachChild } from "../ast/visitor";
 import { lookupLocal } from "./symbol";
 import { ModuleGraph, Module, findModule, createModuleError, ErrorSeverity } from "../module/graph";
 import { threePassTimings, buildPreludeContext, preludeContextFor, createGraphPreludeContext, promoteModuleIntoPrelude, promoteStdModuleIntoPrelude, bindModulePassesFrom, setSlowTrace } from "./checkPass";
-import { defaultGlobalImports, extraGlobalImports, extraGlobalImportsBuildFile, hasExtraGlobalImports, setExtraGlobalImports, modulePasses, setModulePassExempt } from "./prelude";
+import { defaultGlobalImports, extraGlobalImports, extraGlobalImportOrigin, hasExtraGlobalImports, setExtraGlobalImports, modulePasses, setModulePassExempt } from "./prelude";
 import { createModuleGraph } from "../module/graph";
 import { createFileSystemProvider, provideSource, loadModule, moduleIdentity, SourceProvider } from "../module/loader";
 import { backendOfExtension, createDefaultConfig, resolveImportWithConfig, ResolverConfig } from "../module/resolver";
@@ -106,7 +106,7 @@ function loadGlobalImportModule(graph: ModuleGraph, provider: SourceProvider, co
 		}
 		return;
 	}
-	if (isExtra) graph.errors.push(`globalImports entry '${entry}' in ${extraGlobalImportsBuildFile()} resolves to no module`);
+	if (isExtra) graph.errors.push(`globalImports entry '${entry}' in ${extraGlobalImportOrigin(entry)} resolves to no module`);
 }
 
 export function loadStdGlobalImportModules(graph: ModuleGraph, provider: SourceProvider, config: ResolverConfig): void {

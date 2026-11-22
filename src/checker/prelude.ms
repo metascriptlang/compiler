@@ -14,22 +14,6 @@ export function defaultGlobalImports(): string[] {
 	return ["std/core/system", "std/core/array", "std/core/string", "std/core/bigint", "std/core/json", "std/core/value", "std/core/typed", "std/core/buffer", "std/core/promise", "std/core/struct", "std/core/fetch", "std/core/date", "std/core/performance", "std/core/websocket", "std/core/math", "std/core/number", "std/core/boolean", "std/core/object", "std/core/proxy"];
 }
 
-let _extraGlobalImports: string[] = [];
-let _extraGlobalImportsBuildFile: string = "";
-
-export function setExtraGlobalImports(paths: string[], buildFile: string = ""): void {
-	_extraGlobalImports = paths;
-	_extraGlobalImportsBuildFile = buildFile;
-}
-
-export function extraGlobalImports(): string[] {
-	return _extraGlobalImports;
-}
-
-export function extraGlobalImportsBuildFile(): string {
-	return _extraGlobalImportsBuildFile;
-}
-
 export enum ModulePassState { Unbound, Bound, Broken }
 
 export interface ModulePass {
@@ -40,37 +24,89 @@ export interface ModulePass {
 	sym: Symbol | null;
 }
 
-let _modulePasses: ModulePass[] = [];
-let _modulePassExempt: HashSet<string> = new HashSet<string>();
-let _modulePassStdPath: string = "";
+export interface ProjectConfig {
+	globalImports: string[];
+	globalImportOrigins: string[];
+	modulePasses: ModulePass[];
+	exempt: HashSet<string>;
+	stdPath: string;
+}
+
+export function newProjectConfig(): ProjectConfig {
+	return { globalImports: [], globalImportOrigins: [], modulePasses: [], exempt: new HashSet<string>(), stdPath: "" };
+}
+
+export function addGlobalImport(config: ProjectConfig, entry: string, origin: string): void {
+	config.globalImports.push(entry);
+	config.globalImportOrigins.push(origin);
+}
+
+export function hasModulePass(config: ProjectConfig, entry: string, macro: string): boolean {
+	for (const pass of config.modulePasses) if (pass.entry == entry && pass.macro == macro) return true;
+	return false;
+}
+
+export function addModulePass(config: ProjectConfig, entry: string, macro: string): void {
+	config.modulePasses.push({ entry, macro, modulePath: "", state: ModulePassState.Unbound, sym: null });
+}
+
+export function unboundProjectConfig(config: ProjectConfig): ProjectConfig {
+	const out = newProjectConfig();
+	for (let i = 0; i < config.globalImports.length; i += 1) addGlobalImport(out, config.globalImports[i], config.globalImportOrigins[i]);
+	for (const pass of config.modulePasses) addModulePass(out, pass.entry, pass.macro);
+	return out;
+}
+
+let _project: ProjectConfig = newProjectConfig();
+
+export function installedProjectConfig(): ProjectConfig {
+	return _project;
+}
+
+export function installProjectConfig(config: ProjectConfig): void {
+	_project = config;
+}
+
+export function setExtraGlobalImports(paths: string[], buildFile: string = ""): void {
+	_project.globalImports = [];
+	_project.globalImportOrigins = [];
+	for (const path of paths) addGlobalImport(_project, path, buildFile);
+}
+
+export function extraGlobalImports(): string[] {
+	return _project.globalImports;
+}
+
+export function extraGlobalImportOrigin(entry: string): string {
+	const at = _project.globalImports.indexOf(entry);
+	return at >= 0 ? _project.globalImportOrigins[at] : "";
+}
 
 export function setModulePasses(entries: string[], macros: string[]): void {
-	_modulePasses = [];
-	for (let i = 0; i < entries.length; i += 1) {
-		_modulePasses.push({ entry: entries[i], macro: macros[i], modulePath: "", state: ModulePassState.Unbound, sym: null });
-	}
-	_modulePassExempt = new HashSet<string>();
-	_modulePassStdPath = "";
+	_project.modulePasses = [];
+	for (let i = 0; i < entries.length; i += 1) addModulePass(_project, entries[i], macros[i]);
+	_project.exempt = new HashSet<string>();
+	_project.stdPath = "";
 }
 
 export function modulePasses(): ModulePass[] {
-	return _modulePasses;
+	return _project.modulePasses;
 }
 
 export function modulePassIdentity(): string {
 	let out = "";
-	for (const pass of _modulePasses) out = out + ` modulePass=${pass.entry}#${pass.macro}`;
+	for (const pass of _project.modulePasses) out = out + ` modulePass=${pass.entry}#${pass.macro}`;
 	return out;
 }
 
 export function setModulePassExempt(paths: HashSet<string>, stdPath: string): void {
-	_modulePassExempt = paths;
-	_modulePassStdPath = stdPath;
+	_project.exempt = paths;
+	_project.stdPath = stdPath;
 }
 
 export function modulePassExempt(path: string): boolean {
-	if (_modulePassExempt.has(path)) return true;
-	return _modulePassStdPath != "" && path.startsWith(_modulePassStdPath);
+	if (_project.exempt.has(path)) return true;
+	return _project.stdPath != "" && path.startsWith(_project.stdPath);
 }
 
 export function isGlobalImport(path: string): boolean {
@@ -81,7 +117,7 @@ export function isGlobalImport(path: string): boolean {
 }
 
 export function hasExtraGlobalImports(): boolean {
-	return _extraGlobalImports.length > 0;
+	return _project.globalImports.length > 0;
 }
 
 // ===== Tests =====

@@ -11,7 +11,7 @@ import { parseJson } from "std/serialize/json/parser";
 import { JsonKind, JsonValue } from "std/serialize/json/types";
 import { TransAmDb, createTransAmDb, dbEnsurePrelude, dbSetStdPath, dbSetResolverConfig, dbSetGlobalImports, dbSetFileText, dbStats, getFileId, dbTypeCheck } from "../transam/index";
 import { TaQueryKind } from "../transam/revision";
-import { extraGlobalImports, extraGlobalImportsBuildFile } from "../../checker/prelude";
+import { extraGlobalImports, extraGlobalImportOrigin } from "../../checker/prelude";
 import { findProjectRoot } from "../../utils/path";
 import { ModuleCtxRegistry, createModuleCtxRegistry, swapModuleCtxRegistry } from "../../checker/instantiate";
 import { ensureDir, mkdir, realpath, writeFile, removeAll } from "std/fs";
@@ -104,7 +104,7 @@ function selectProject(state: LspServerState, root: string): string {
 		state.dbs.set(root, db);
 	}
 	if (state.initialized) {
-		for (const entry of dbSetGlobalImports(db, extraGlobalImports())) lspLog(`globalImports entry '${entry}' in ${extraGlobalImportsBuildFile()} resolves to no module`);
+		for (const entry of dbSetGlobalImports(db, extraGlobalImports())) lspLog(`globalImports entry '${entry}' in ${extraGlobalImportOrigin(entry)} resolves to no module`);
 	}
 	state.db = db;
 	state.root = root;
