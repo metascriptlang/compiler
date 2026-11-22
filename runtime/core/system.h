@@ -142,6 +142,10 @@ MS_TLS_EXTERN(bool, msErr);
 #endif
 #endif
 MS_TLS_EXTERN(msException*, msCurrException);
+#ifdef _WIN32
+void msLineLockTake(void);
+void msLineLockRelease(void);
+#endif
 void msClearException(void);
 void msDiscardCurrentException(void);
 void msThrow(msString msg);

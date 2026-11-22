@@ -207,7 +207,9 @@ int64_t msLockedSelf(void) { return (int64_t)GetCurrentThreadId(); }
 #endif
 
 #ifdef _WIN32
-SRWLOCK _msLineLock = SRWLOCK_INIT;
+static SRWLOCK _msLineLock = SRWLOCK_INIT;
+void msLineLockTake(void) { AcquireSRWLockExclusive(&_msLineLock); }
+void msLineLockRelease(void) { ReleaseSRWLockExclusive(&_msLineLock); }
 #endif
 
 static void msErrorDestroy(void* p) {

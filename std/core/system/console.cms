@@ -11,12 +11,10 @@ when (!manual && !solana) {
 
 	when (windows) {
 		@include("windows.h");
-		extern struct SrwLock from "SRWLOCK" {}
-		extern let _msLineLock: SrwLock;
-		extern function AcquireSRWLockExclusive(ref lock: SrwLock): void;
-		extern function ReleaseSRWLockExclusive(ref lock: SrwLock): void;
-		@inline function lockLine(file: Ptr<FILE>): void { AcquireSRWLockExclusive(_msLineLock); }
-		@inline function unlockLine(file: Ptr<FILE>): void { ReleaseSRWLockExclusive(_msLineLock); }
+		extern function msLineLockTake(): void;
+		extern function msLineLockRelease(): void;
+		@inline function lockLine(file: Ptr<FILE>): void { msLineLockTake(); }
+		@inline function unlockLine(file: Ptr<FILE>): void { msLineLockRelease(); }
 	}
 
 	when (!windows && (wasm || emcc || bare || android)) {
