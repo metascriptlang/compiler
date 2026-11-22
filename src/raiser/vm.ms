@@ -1,12 +1,12 @@
 import { elemWidthBytes, seqSwapContents, seqPointViewInto, seqCyclic, seqUncounted, seqUnowned, seqClass, seqLen, seqLoad, seqStore, seqPush, seqBase, seqViewOffset, seqCount, seqClassWidth, seqLoadWide, seqPushWideInPlace, seqDataAt, seqWidth } from "./vmSeq";
-import { cellTypeIndex, isLiveCell, VmMemory, createVmMemory, reserveSlots, copyBytes, zeroRange, memLoad, memStore } from "./memory";
+import { ld64, st64, cellTypeIndex, isLiveCell, VmMemory, createVmMemory, reserveSlots, copyBytes, zeroRange, memLoad, memStore } from "./memory";
 import { MemKind } from "./layout";
 // Raiser VM — Bytecode executor
 
 import {
 	RaiserOpcode, RaiserInstruction, RaiserConvClass, RaiserRegClass, convClassBits, convClassSigned, convTarget, convSource, convOperand,
 	raiserABC, raiserABx, raiserAx, RaiserCombine, inRefFile, regClassLetter, operandKind, OPERAND_TAGGED, OPERAND_RAW, OPERAND_BARE, operandTagged,
-	packedOp, packedA, packedB, packedBx, packedBranch, immValue, immField, branchField, LAST_RAISER_OPCODE, FINALLY_LEAVE, slotArrayClass, slotArrayCyclic, slotArrayUncounted, slotArrayUnowned, slotArrayWidth, UNOWNED_LIVE, arrayClassSlot, ElemWidth, isShapedSite, RaiserCallShape, SHAPED_SCALAR_SITE, opHasSite
+	packedOp, packedA, packedB, packedBx, packedBranch, immValue, immField, branchField, LAST_RAISER_OPCODE, FINALLY_LEAVE, slotArrayClass, slotArrayCyclic, slotArrayUncounted, slotArrayUnowned, slotArrayWidth, UNOWNED_LIVE, arrayClassSlot, ElemWidth, isShapedSite, RaiserCallShape, SHAPED_SCALAR_SITE, opHasSite, slotPlace, isSlotLoad, isSlotStore
 } from "./bytecode";
 import {
 	RaiserValue, RaiserValueKind, RaiserHeapKind, kindFitsClass, readDyn, heapAllocBox, heapBoxValue, heapBoxRc, heapBoxSetRc, heapBoxSetValue, makeHandle, handleIndex, handleHeapKind, handleTag, handleKind, handleValue, bothInternedConstants, rcDecUnlessLast,
@@ -386,6 +386,8 @@ export function createVM(mod: RaiserModule, comptime: boolean = true): RaiserVM 
 // hold a word, Ref and Dyn a handle. The typed handlers read the slots directly; every other opcode reads
 // and writes through the helpers below, which turn a register into a RaiserValue and back.
 
+const CLOSURE_ENV_OFFSET: int64 = 8;
+const PLACE_I64: int64 = MemKind.I64 as int64;
 const CLS_WORD: int32 = 0;
 const CLS_REF: int32 = 1;
 const CLS_DYN: int32 = 2;
@@ -523,14 +525,39 @@ function leftWithoutShells(slots: Ptr<int64>, base: int64, own: int32[]): boolea
 	return true;
 }
 
-// The store of a handle into a Ref slot, in the order writeRef keeps.
+// A field narrower than a word, read or written at its own width: out of the dispatch arms, which hold the 64-bit case.
+@noinline
+function loadNarrow(at: int64, kind: int64): int64 {
+	return memLoad(at, (kind as int32) as MemKind);
+}
+
+@noinline
+function storeNarrow(at: int64, kind: int64, v: int64): void {
+	memStore(at, (kind as int32) as MemKind, v);
+}
+
+// The store of a handle into the Ref slot at `place`, in the order writeRef keeps.
 @inline
-function storeCellRef(vm: RaiserVM, cell: int64, idx: int32, handle: int64): void {
-	const old = objectCellSlot(cell, idx);
+function storeCellRef(vm: RaiserVM, cell: int64, offset: int64, handle: int64): void {
+	const at = cell + offset;
+	const old = ld64(at);
 	if (old == handle) return;
 	holdShell(vm, handle);
-	objectCellSetSlot(cell, idx, handle);
+	st64(at, handle);
 	releaseShell(vm, old);
+}
+
+// The text a slot opcode names its field by: the packed word carries the placement where the name stood.
+function slotName(func: RaiserFunction, pc: int32): string {
+	const inst = func.code[pc];
+	return func.names[isSlotLoad(inst.op) ? inst.c : inst.b];
+}
+
+// A build that checks: the cell holds field `name` at slot `idx` of register class `cls` where the instruction says.
+function cellSlotAgrees(handle: int64, idx: int32, place: int32, cls: int32, name: string): boolean {
+	const t = objectCellClass(handle);
+	if (idx >= t.kinds.length || t.fields[idx] != name || (t.kinds[idx] as int32) != cls || cls == CLS_DYN) return false;
+	return slotPlace(t.placement.offsets[idx], t.placement.mems[idx]) == place;
 }
 
 @inline
@@ -2808,8 +2835,8 @@ function closureTarget(vm: RaiserVM, func: RaiserFunction, handle: int64, rb: in
 			const t = objectCellClass(handle);
 			if (t.kinds.length != 2 || t.kinds[0] != RaiserRegClass.Word || t.kinds[1] != RaiserRegClass.Ref || t.fields[0] != "fn" || t.fields[1] != "env") return -1;
 		}
-		target = objectCellSlot(cell, 0);
-		env = objectCellSlot(cell, 1);
+		target = ld64(cell);
+		env = ld64(cell + CLOSURE_ENV_OFFSET);
 	} else {
 		if (handleTag(handle) != (RaiserHeapKind.Object as int64)) return -1;
 		when (mode != "danger") { if (handleIndex(handle) >= vm.objectHeap.objects.length) return -1; }
@@ -3599,26 +3626,24 @@ function dispatch(vm: RaiserVM, code: Span<int64>, slots: Ptr<int64>, objects: S
 			case RaiserOpcode.LoadSlot: {
 				const ia = ((word >> 8) & 65535) as int32;
 				const ib = ((word >> 24) & 65535) as int32;
-				const ic = ((word >> 40) & 65535) as int32;
+				const place = ((word >> 40) & 65535) as int32;
 				const handle = slots[fb + ib];
 				const idx = ((word >> 56) & 255) as int32;
-				if (handleTag(handle) == (RaiserHeapKind.Object as int64)) {
+				if (handleTag(handle) == (RaiserHeapKind.Seq as int64)) {
+					const cls = ia & 7;
+					when (mode != "danger") { if (!cellSlotAgrees(handle, idx, place, cls, slotName(func, pc))) { slow = true; break; } }
+					when (mode == "danger") { const t = objectCellClass(handle); if (idx >= t.kinds.length || (t.kinds[idx] as int32) != cls || cls == CLS_DYN) { slow = true; break; } }
+					if (cls == CLS_REF) { const h = ld64(seqCellOf(handle) + ((word >> 44) & 4095)); if (!storedWithoutShells(slots, fb + (ia >> 3), h)) writeRef(vm, fb + (ia >> 3), h); }
+					else slots[fb + (ia >> 3)] = (((word >> 40) & 15) == PLACE_I64 ? ld64(seqCellOf(handle) + ((word >> 44) & 4095)) : loadNarrow(seqCellOf(handle) + ((word >> 44) & 4095), (word >> 40) & 15));
+				} else if (handleTag(handle) == (RaiserHeapKind.Object as int64)) {
 					when (mode != "danger") { if (handleIndex(handle) >= vm.objectHeap.objects.length) { slow = true; break; } }
 					const obj: Cursor<RaiserObjectData> = vm.objectHeap.objects[handleIndex(handle)];
 					if (idx >= obj.slots.length) { slow = true; break; }
-					when (mode != "danger") { if (obj.classType.fields[idx] != func.names[ic]) { slow = true; break; } }
+					when (mode != "danger") { if (obj.classType.fields[idx] != slotName(func, pc)) { slow = true; break; } }
 					const cls = ia & 7;
 					if ((slotKind(obj, idx) as int32) != cls || cls == CLS_DYN) { slow = true; break; }
 					if (cls == CLS_REF) { if (!storedWithoutShells(slots, fb + (ia >> 3), obj.slots[idx])) writeRef(vm, fb + (ia >> 3), obj.slots[idx]); }
 					else slots[fb + (ia >> 3)] = obj.slots[idx];
-				} else if (handleTag(handle) == (RaiserHeapKind.Seq as int64)) {
-					const t = objectCellClass(handle);
-					if (idx >= t.kinds.length) { slow = true; break; }
-					when (mode != "danger") { if (t.fields[idx] != func.names[ic]) { slow = true; break; } }
-					const cls = ia & 7;
-					if ((t.kinds[idx] as int32) != cls || cls == CLS_DYN) { slow = true; break; }
-					if (cls == CLS_REF) { const h = objectCellSlot(seqCellOf(handle), idx); if (!storedWithoutShells(slots, fb + (ia >> 3), h)) writeRef(vm, fb + (ia >> 3), h); }
-					else slots[fb + (ia >> 3)] = objectCellSlot(seqCellOf(handle), idx);
 				} else {
 					slow = true;
 				}
@@ -3626,27 +3651,26 @@ function dispatch(vm: RaiserVM, code: Span<int64>, slots: Ptr<int64>, objects: S
 			}
 			case RaiserOpcode.StoreSlot: {
 				const ia = ((word >> 8) & 65535) as int32;
-				const ib = ((word >> 24) & 65535) as int32;
+				const place = ((word >> 24) & 65535) as int32;
 				const ic = ((word >> 40) & 65535) as int32;
 				const handle = slots[fb + ia];
 				const idx = ((word >> 56) & 255) as int32;
-				if (handleTag(handle) == (RaiserHeapKind.Object as int64)) {
+				if (handleTag(handle) == (RaiserHeapKind.Seq as int64)) {
+					const cls = ic & 7;
+					when (mode != "danger") { if (!cellSlotAgrees(handle, idx, place, cls, slotName(func, pc))) { slow = true; break; } }
+					when (mode == "danger") { const t = objectCellClass(handle); if (idx >= t.kinds.length || (t.kinds[idx] as int32) != cls || cls == CLS_DYN) { slow = true; break; } }
+					if (cls == CLS_REF) storeCellRef(vm, seqCellOf(handle), (word >> 28) & 4095, slots[fb + (ic >> 3)]);
+					else if (((word >> 24) & 15) == PLACE_I64) st64(seqCellOf(handle) + ((word >> 28) & 4095), slots[fb + (ic >> 3)]);
+					else storeNarrow(seqCellOf(handle) + ((word >> 28) & 4095), (word >> 24) & 15, slots[fb + (ic >> 3)]);
+				} else if (handleTag(handle) == (RaiserHeapKind.Object as int64)) {
 					when (mode != "danger") { if (handleIndex(handle) >= vm.objectHeap.objects.length) { slow = true; break; } }
 					const obj: Cursor<RaiserObjectData> = vm.objectHeap.objects[handleIndex(handle)];
 					if (idx >= obj.slots.length) { slow = true; break; }
-					when (mode != "danger") { if (obj.classType.fields[idx] != func.names[ib]) { slow = true; break; } }
+					when (mode != "danger") { if (obj.classType.fields[idx] != slotName(func, pc)) { slow = true; break; } }
 					const cls = ic & 7;
 					if ((slotKind(obj, idx) as int32) != cls || cls == CLS_DYN) { slow = true; break; }
 					if (cls == CLS_REF) storeSlotRef(vm, obj, idx, slots[fb + (ic >> 3)]);
 					else obj.slots[idx] = slots[fb + (ic >> 3)];
-				} else if (handleTag(handle) == (RaiserHeapKind.Seq as int64)) {
-					const t = objectCellClass(handle);
-					if (idx >= t.kinds.length) { slow = true; break; }
-					when (mode != "danger") { if (t.fields[idx] != func.names[ib]) { slow = true; break; } }
-					const cls = ic & 7;
-					if ((t.kinds[idx] as int32) != cls || cls == CLS_DYN) { slow = true; break; }
-					if (cls == CLS_REF) storeCellRef(vm, seqCellOf(handle), idx, slots[fb + (ic >> 3)]);
-					else objectCellSetSlot(seqCellOf(handle), idx, slots[fb + (ic >> 3)]);
 				} else {
 					slow = true;
 				}
@@ -3655,18 +3679,40 @@ function dispatch(vm: RaiserVM, code: Span<int64>, slots: Ptr<int64>, objects: S
 			case RaiserOpcode.LoadSlotW: {
 				const ia = ((word >> 8) & 65535) as int32;
 				const ib = ((word >> 24) & 65535) as int32;
+				const place = ((word >> 40) & 65535) as int32;
 				const handle = slots[fb + ib];
 				const idx = ((word >> 56) & 255) as int32;
-				if (handleTag(handle) == (RaiserHeapKind.Object as int64)) {
+				if (handleTag(handle) == (RaiserHeapKind.Seq as int64)) {
+					when (mode != "danger") { if (!cellSlotAgrees(handle, idx, place, CLS_WORD, slotName(func, pc))) { slow = true; break; } }
+					slots[fb + ia] = ld64(seqCellOf(handle) + ((word >> 44) & 4095));
+				} else if (handleTag(handle) == (RaiserHeapKind.Object as int64)) {
 					when (mode != "danger") { if (handleIndex(handle) >= vm.objectHeap.objects.length) { slow = true; break; } }
 					const obj: Cursor<RaiserObjectData> = objects[handleIndex(handle)];
 					when (mode != "danger") { if (((obj.wordSlots >> (idx as int64)) & 1) == 0) { slow = true; break; } }
 					when (mode == "danger") { if (idx >= obj.slots.length) { slow = true; break; } }
-					when (mode != "danger") { if (obj.classType.fields[idx] != func.names[((word >> 40) & 65535) as int32]) { slow = true; break; } }
+					when (mode != "danger") { if (obj.classType.fields[idx] != slotName(func, pc)) { slow = true; break; } }
 					slots[fb + ia] = obj.slots[idx];
-				} else if (handleTag(handle) == (RaiserHeapKind.Seq as int64)) {
-					when (mode != "danger") { const t = objectCellClass(handle); if (idx >= t.kinds.length || t.kinds[idx] != RaiserRegClass.Word || t.fields[idx] != func.names[((word >> 40) & 65535) as int32]) { slow = true; break; } }
-					slots[fb + ia] = objectCellSlot(seqCellOf(handle), idx);
+				} else {
+					slow = true;
+				}
+				break;
+			}
+			case RaiserOpcode.LoadSlotWN: {
+				const ia = ((word >> 8) & 65535) as int32;
+				const ib = ((word >> 24) & 65535) as int32;
+				const place = ((word >> 40) & 65535) as int32;
+				const handle = slots[fb + ib];
+				const idx = ((word >> 56) & 255) as int32;
+				if (handleTag(handle) == (RaiserHeapKind.Seq as int64)) {
+					when (mode != "danger") { if (!cellSlotAgrees(handle, idx, place, CLS_WORD, slotName(func, pc))) { slow = true; break; } }
+					slots[fb + ia] = loadNarrow(seqCellOf(handle) + ((word >> 44) & 4095), (word >> 40) & 15);
+				} else if (handleTag(handle) == (RaiserHeapKind.Object as int64)) {
+					when (mode != "danger") { if (handleIndex(handle) >= vm.objectHeap.objects.length) { slow = true; break; } }
+					const obj: Cursor<RaiserObjectData> = objects[handleIndex(handle)];
+					when (mode != "danger") { if (((obj.wordSlots >> (idx as int64)) & 1) == 0) { slow = true; break; } }
+					when (mode == "danger") { if (idx >= obj.slots.length) { slow = true; break; } }
+					when (mode != "danger") { if (obj.classType.fields[idx] != slotName(func, pc)) { slow = true; break; } }
+					slots[fb + ia] = obj.slots[idx];
 				} else {
 					slow = true;
 				}
@@ -3675,19 +3721,20 @@ function dispatch(vm: RaiserVM, code: Span<int64>, slots: Ptr<int64>, objects: S
 			case RaiserOpcode.LoadSlotR: {
 				const ia = ((word >> 8) & 65535) as int32;
 				const ib = ((word >> 24) & 65535) as int32;
+				const place = ((word >> 40) & 65535) as int32;
 				const handle = slots[fb + ib];
 				const idx = ((word >> 56) & 255) as int32;
-				if (handleTag(handle) == (RaiserHeapKind.Object as int64)) {
+				if (handleTag(handle) == (RaiserHeapKind.Seq as int64)) {
+					when (mode != "danger") { if (!cellSlotAgrees(handle, idx, place, CLS_REF, slotName(func, pc))) { slow = true; break; } }
+					const h = ld64(seqCellOf(handle) + ((word >> 44) & 4095));
+					if (!storedWithoutShells(slots, fb + ia, h)) writeRef(vm, fb + ia, h);
+				} else if (handleTag(handle) == (RaiserHeapKind.Object as int64)) {
 					when (mode != "danger") { if (handleIndex(handle) >= vm.objectHeap.objects.length) { slow = true; break; } }
 					const obj: Cursor<RaiserObjectData> = objects[handleIndex(handle)];
 					when (mode != "danger") { if (((obj.refSlots >> (idx as int64)) & 1) == 0) { slow = true; break; } }
 					when (mode == "danger") { if (idx >= obj.slots.length) { slow = true; break; } }
-					when (mode != "danger") { if (obj.classType.fields[idx] != func.names[((word >> 40) & 65535) as int32]) { slow = true; break; } }
+					when (mode != "danger") { if (obj.classType.fields[idx] != slotName(func, pc)) { slow = true; break; } }
 					if (!storedWithoutShells(slots, fb + ia, obj.slots[idx])) writeRef(vm, fb + ia, obj.slots[idx]);
-				} else if (handleTag(handle) == (RaiserHeapKind.Seq as int64)) {
-					when (mode != "danger") { const t = objectCellClass(handle); if (idx >= t.kinds.length || t.kinds[idx] != RaiserRegClass.Ref || t.fields[idx] != func.names[((word >> 40) & 65535) as int32]) { slow = true; break; } }
-					const h = objectCellSlot(seqCellOf(handle), idx);
-					if (!storedWithoutShells(slots, fb + ia, h)) writeRef(vm, fb + ia, h);
 				} else {
 					slow = true;
 				}
@@ -3695,19 +3742,41 @@ function dispatch(vm: RaiserVM, code: Span<int64>, slots: Ptr<int64>, objects: S
 			}
 			case RaiserOpcode.StoreSlotW: {
 				const ia = ((word >> 8) & 65535) as int32;
+				const place = ((word >> 24) & 65535) as int32;
 				const ic = ((word >> 40) & 65535) as int32;
 				const handle = slots[fb + ia];
 				const idx = ((word >> 56) & 255) as int32;
-				if (handleTag(handle) == (RaiserHeapKind.Object as int64)) {
+				if (handleTag(handle) == (RaiserHeapKind.Seq as int64)) {
+					when (mode != "danger") { if (!cellSlotAgrees(handle, idx, place, CLS_WORD, slotName(func, pc))) { slow = true; break; } }
+					st64(seqCellOf(handle) + ((word >> 28) & 4095), slots[fb + ic]);
+				} else if (handleTag(handle) == (RaiserHeapKind.Object as int64)) {
 					when (mode != "danger") { if (handleIndex(handle) >= vm.objectHeap.objects.length) { slow = true; break; } }
 					const obj: Cursor<RaiserObjectData> = objects[handleIndex(handle)];
 					when (mode != "danger") { if (((obj.wordSlots >> (idx as int64)) & 1) == 0) { slow = true; break; } }
 					when (mode == "danger") { if (idx >= obj.slots.length) { slow = true; break; } }
-					when (mode != "danger") { if (obj.classType.fields[idx] != func.names[((word >> 24) & 65535) as int32]) { slow = true; break; } }
+					when (mode != "danger") { if (obj.classType.fields[idx] != slotName(func, pc)) { slow = true; break; } }
 					obj.slots[idx] = slots[fb + ic];
-				} else if (handleTag(handle) == (RaiserHeapKind.Seq as int64)) {
-					when (mode != "danger") { const t = objectCellClass(handle); if (idx >= t.kinds.length || t.kinds[idx] != RaiserRegClass.Word || t.fields[idx] != func.names[((word >> 24) & 65535) as int32]) { slow = true; break; } }
-					objectCellSetSlot(seqCellOf(handle), idx, slots[fb + ic]);
+				} else {
+					slow = true;
+				}
+				break;
+			}
+			case RaiserOpcode.StoreSlotWN: {
+				const ia = ((word >> 8) & 65535) as int32;
+				const place = ((word >> 24) & 65535) as int32;
+				const ic = ((word >> 40) & 65535) as int32;
+				const handle = slots[fb + ia];
+				const idx = ((word >> 56) & 255) as int32;
+				if (handleTag(handle) == (RaiserHeapKind.Seq as int64)) {
+					when (mode != "danger") { if (!cellSlotAgrees(handle, idx, place, CLS_WORD, slotName(func, pc))) { slow = true; break; } }
+					storeNarrow(seqCellOf(handle) + ((word >> 28) & 4095), (word >> 24) & 15, slots[fb + ic]);
+				} else if (handleTag(handle) == (RaiserHeapKind.Object as int64)) {
+					when (mode != "danger") { if (handleIndex(handle) >= vm.objectHeap.objects.length) { slow = true; break; } }
+					const obj: Cursor<RaiserObjectData> = objects[handleIndex(handle)];
+					when (mode != "danger") { if (((obj.wordSlots >> (idx as int64)) & 1) == 0) { slow = true; break; } }
+					when (mode == "danger") { if (idx >= obj.slots.length) { slow = true; break; } }
+					when (mode != "danger") { if (obj.classType.fields[idx] != slotName(func, pc)) { slow = true; break; } }
+					obj.slots[idx] = slots[fb + ic];
 				} else {
 					slow = true;
 				}
@@ -3715,19 +3784,20 @@ function dispatch(vm: RaiserVM, code: Span<int64>, slots: Ptr<int64>, objects: S
 			}
 			case RaiserOpcode.StoreSlotR: {
 				const ia = ((word >> 8) & 65535) as int32;
+				const place = ((word >> 24) & 65535) as int32;
 				const ic = ((word >> 40) & 65535) as int32;
 				const handle = slots[fb + ia];
 				const idx = ((word >> 56) & 255) as int32;
-				if (handleTag(handle) == (RaiserHeapKind.Object as int64)) {
+				if (handleTag(handle) == (RaiserHeapKind.Seq as int64)) {
+					when (mode != "danger") { if (!cellSlotAgrees(handle, idx, place, CLS_REF, slotName(func, pc))) { slow = true; break; } }
+					storeCellRef(vm, seqCellOf(handle), (word >> 28) & 4095, slots[fb + ic]);
+				} else if (handleTag(handle) == (RaiserHeapKind.Object as int64)) {
 					when (mode != "danger") { if (handleIndex(handle) >= vm.objectHeap.objects.length) { slow = true; break; } }
 					const obj: Cursor<RaiserObjectData> = objects[handleIndex(handle)];
 					when (mode != "danger") { if (((obj.refSlots >> (idx as int64)) & 1) == 0) { slow = true; break; } }
 					when (mode == "danger") { if (idx >= obj.slots.length) { slow = true; break; } }
-					when (mode != "danger") { if (obj.classType.fields[idx] != func.names[((word >> 24) & 65535) as int32]) { slow = true; break; } }
+					when (mode != "danger") { if (obj.classType.fields[idx] != slotName(func, pc)) { slow = true; break; } }
 					storeSlotRef(vm, obj, idx, slots[fb + ic]);
-				} else if (handleTag(handle) == (RaiserHeapKind.Seq as int64)) {
-					when (mode != "danger") { const t = objectCellClass(handle); if (idx >= t.kinds.length || t.kinds[idx] != RaiserRegClass.Ref || t.fields[idx] != func.names[((word >> 24) & 65535) as int32]) { slow = true; break; } }
-					storeCellRef(vm, seqCellOf(handle), idx, slots[fb + ic]);
 				} else {
 					slow = true;
 				}
@@ -4292,13 +4362,15 @@ function vmStepHeap(vm: RaiserVM, op: RaiserOpcode, ia: int32, ib: int32, ic: in
 		RaiserOpcode.StoreField => {
 			vmHandleStoreField(vm, func, pc, ia, ib, ic);
 		},
-		RaiserOpcode.LoadSlot | RaiserOpcode.LoadSlotW | RaiserOpcode.LoadSlotR => {
-			when (mode != "danger") { vmCheckSlot(vm, func, pc, ib, ic); }
-			vmHandleLoadField(vm, func, pc, ia, ib, ic);
+		RaiserOpcode.LoadSlot | RaiserOpcode.LoadSlotW | RaiserOpcode.LoadSlotR | RaiserOpcode.LoadSlotWN => {
+			const named = func.code[pc].c as int32;
+			when (mode != "danger") { vmCheckSlot(vm, func, pc, ib, named); }
+			vmHandleLoadField(vm, func, pc, ia, ib, named);
 		},
-		RaiserOpcode.StoreSlot | RaiserOpcode.StoreSlotW | RaiserOpcode.StoreSlotR => {
-			when (mode != "danger") { vmCheckSlot(vm, func, pc, ia, ib); }
-			vmHandleStoreField(vm, func, pc, ia, ib, ic);
+		RaiserOpcode.StoreSlot | RaiserOpcode.StoreSlotW | RaiserOpcode.StoreSlotR | RaiserOpcode.StoreSlotWN => {
+			const named = func.code[pc].b as int32;
+			when (mode != "danger") { vmCheckSlot(vm, func, pc, ia, named); }
+			vmHandleStoreField(vm, func, pc, ia, named, ic);
 		},
 		RaiserOpcode.ConcatStr => {
 			vmHandleConcatStr(vm, ia, ib, ic);
@@ -9198,6 +9270,7 @@ test "a spawned strand keeps its word and ref registers apart in every order" {
 
 function slotted(inst: RaiserInstruction, slot: number): RaiserInstruction {
 	inst.slot = slot;
+	if (isSlotLoad(inst.op) || isSlotStore(inst.op)) inst.place = slotPlace((slot * 8) as int32, MemKind.I64);
 	return inst;
 }
 

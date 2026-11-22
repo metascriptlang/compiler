@@ -1,16 +1,17 @@
 // Raiser chunks — the per-module unit of a program, their canonical bytes, and the linker that builds one RaiserModule from them (docs/HCR.md keys).
 
 import { RaiserOpcode, RaiserInstruction, RaiserRegClass, RaiserCallShape, RaiserSlotShape, LAST_RAISER_OPCODE, raiserABC, raiserABx } from "./bytecode";
-import { RaiserValue, RaiserValueKind, RaiserClassType, createClassType, raiserInt, raiserFloat, raiserBool, raiserNil, raiserConstString, constStringText, RAISER_NO_CLASS } from "./value";
+import { RaiserValue, RaiserValueKind, RaiserClassType, createClassType, setClassPlacement, raiserInt, raiserFloat, raiserBool, raiserNil, raiserConstString, constStringText, RAISER_NO_CLASS } from "./value";
 import { RaiserFunction, RaiserModule, RaiserExport, RaiserModuleRecord, RaiserInlineSite, createRaiserFunction, createRaiserModule } from "./module";
 import { RaiserCopyPlan, RaiserCopyKind } from "./valueCopy";
+import { MemKind } from "./layout";
 import { wellFormedPrefix } from "std/core/string/utf8Repair";
 import { decodeUtf8 } from "std/core/typed/utf8";
 import { utf8String } from "std/core/string/bytes";
 import { Buffer } from "std/core/buffer";
 
 export const CHUNK_IMPORT_BASE: int32 = 32768;
-export const CHUNK_MAGIC = "RCK3";
+export const CHUNK_MAGIC = "RCK4";
 
 // The code a function was compiled to before layout, with what layout and the linker read beside it.
 export interface RaiserFunctionSource {
@@ -245,6 +246,7 @@ function relocatedClassType(ls: RaiserChunkLink, chunk: int32, t: RaiserClassTyp
 	const display: int64[] = [];
 	for (const id of t.display) display.push(relocatedClassId(ls, chunk, id));
 	const moved = createClassType(t.name, t.depth, display, t.fields, t.kinds);
+	setClassPlacement(moved, t.placement);
 	for (let i = 0; i < t.cyclic.length && i < moved.cyclic.length; i += 1) moved.cyclic[i] = t.cyclic[i];
 	for (let i = 0; i < t.uncounted.length && i < moved.uncounted.length; i += 1) moved.uncounted[i] = t.uncounted[i];
 	moved.destroyFn = t.destroyFn >= 0 ? ls.funcIndex.get(nodeName(resolveFunc(ls, chunk, t.destroyFn)))! : -1;
@@ -262,6 +264,7 @@ function linkFunction(ls: RaiserChunkLink, n: LinkNode, name: string): RaiserFun
 		const moved = raiserABC(inst.op, inst.a, inst.b, inst.c);
 		moved.line = inst.line;
 		moved.slot = inst.slot;
+		moved.place = inst.place;
 		moved.site = inst.site;
 		if (inst.op == RaiserOpcode.Call || inst.op == RaiserOpcode.CallDirect) {
 			moved.b = ls.funcIndex.get(nodeName(resolveFunc(ls, n.chunk, inst.b as int32)))!;
@@ -490,7 +493,10 @@ function putClassType(w: ChunkWriter, t: RaiserClassType): void {
 		putByte(w, t.kinds[i] as int32);
 		putBool(w, i < t.cyclic.length && t.cyclic[i]);
 		putBool(w, i < t.uncounted.length && t.uncounted[i]);
+		putVar(w, t.placement.offsets[i] as int64);
+		putByte(w, t.placement.mems[i] as int32);
 	}
+	putVar(w, t.placement.size as int64);
 	putVar(w, t.destroyFn as int64);
 	putBool(w, t.ownedCycle);
 }
@@ -527,6 +533,7 @@ function putFunction(w: ChunkWriter, fn: RaiserChunkFunction): void {
 		putVar(w, inst.c as int64);
 		putVar(w, inst.line as int64);
 		putVar(w, inst.slot as int64);
+		putVar(w, inst.place as int64);
 		putVar(w, inst.site as int64);
 	}
 	putVar(w, f.constants.length as int64);
@@ -750,15 +757,20 @@ function getClassType(r: ChunkReader): RaiserClassType {
 	const kinds: RaiserRegClass[] = [];
 	const cyclic: boolean[] = [];
 	const uncounted: boolean[] = [];
+	const offsets: int32[] = [];
+	const mems: MemKind[] = [];
 	for (let n = getCount(r, "a field count"); n > 0; n -= 1) {
 		fields.push(getText(r));
 		kinds.push(getRegClass(r));
 		cyclic.push(getBool(r));
 		uncounted.push(getBool(r));
+		offsets.push(getInt(r, 0, INT32_MAX, "a field offset"));
+		mems.push(getTag(r, MemKind.Ptr as int32, "a field memory kind") as MemKind);
 	}
+	const size = getInt(r, 0, INT32_MAX, "a cell size");
 	const destroyFn = getInt(r, -1, INT32_MAX, "a destroy routine");
 	const ownedCycle = getBool(r);
-	return { name, depth, display, fields, fieldIds: [], kinds, zeroSlots: [], zeroWordSlots: 0, zeroRefSlots: 0, dynCount: 0, cyclic, uncounted, destroyFn, ownedCycle, tableIndex: -1 };
+	return { name, depth, display, fields, fieldIds: [], kinds, zeroSlots: [], zeroWordSlots: 0, zeroRefSlots: 0, dynCount: 0, cyclic, uncounted, destroyFn, ownedCycle, tableIndex: -1, placement: { offsets, mems, size } };
 }
 
 function getShape(r: ChunkReader): RaiserSlotShape {
@@ -788,6 +800,7 @@ function getFunction(r: ChunkReader): RaiserChunkFunction {
 		const inst = raiserABC(op, getInt(r, INT32_MIN, INT32_MAX, "operand a"), getInt(r, INT32_MIN, INT32_MAX, "operand b"), getInt(r, INT32_MIN, INT32_MAX, "operand c"));
 		inst.line = getInt(r, 0, INT32_MAX, "a line");
 		inst.slot = getInt(r, INT32_MIN, INT32_MAX, "a slot");
+		inst.place = getInt(r, 0, 65535, "a field placement");
 		inst.site = getInt(r, 0, INT32_MAX, "an inline site");
 		code.push(inst);
 	}

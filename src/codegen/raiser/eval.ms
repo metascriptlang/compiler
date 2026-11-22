@@ -2828,6 +2828,19 @@ test "engine: a slot of a word or ref register is read and written by the typed 
 	assert vm.output == "5 b! 1.5 1;10 b! 2.5 1;15 b! 3.5 1;\n", vm.output;
 }
 
+test "engine: a field access carries its byte offset and width in the instruction, and a derived class keeps the base's" {
+	const code = "class W { a: int32 = 1; b: float64 = 2.5; c: int8 = 3; } class D extends W { d: int16 = 7; }"
+		+ " function run(w: W): float64 { w.a = w.a + 1; w.c = w.c + 1; w.b = w.b + 1.0; return w.b + w.a + w.c; }"
+		+ " const w = new W(); const d = new D(); console.log(`${run(w)} ${run(d)} ${d.d}`);";
+	const f = compiledFunc(code, "run");
+	const text = disasmFunc(f);
+	assert text.includes("LoadSlotWN") && text.includes("StoreSlotWN") && text.includes("slot 0 +0 I32") && text.includes("slot 1 +8 I64") && text.includes("slot 2 +16 I8"), text;
+	assert countNamed(f, "LoadField") == 0 && countNamed(f, "StoreField") == 0, text;
+	const vm = evalVM(code);
+	assert vm.error == "", vm.error;
+	assert vm.output == "9.5 9.5 7\n", vm.output;
+}
+
 test "engine: a union's literal discriminant is read at the slot every member lays it in, and by name when the slots differ" {
 	const decl = "type C = { kind: 'circle'; r: float64 }; type R = { kind: 'rect'; w: float64; h: float64 }; type S = C | R;";
 	const body = " function area(s: S): float64 { switch (s.kind) { case 'circle': return s.r * s.r; case 'rect': return s.w * s.h; } }"
@@ -3294,7 +3307,7 @@ test "engine: a constructor stores no zero a fresh object's word, float or bool 
 	const code = "class P { x: int64; y: float64; b: boolean; s: string; n: int32 = 4; constructor(x: int64) { this.x = x; } }"
 		+ " const p = new P(3); console.log(`${p.x} ${p.y} ${p.b} [${p.s}] ${p.n}`);";
 	const f = gapFunc(code, "P_new");
-	assert countNamed(f, "StoreSlot") + countNamed(f, "StoreSlotW") + countNamed(f, "StoreSlotR") + countNamed(f, "StoreField") == 3, disasmFunc(f);
+	assert countNamed(f, "StoreSlot") + countNamed(f, "StoreSlotW") + countNamed(f, "StoreSlotWN") + countNamed(f, "StoreSlotR") + countNamed(f, "StoreField") == 3, disasmFunc(f);
 	const vm = evalVM(code);
 	assert vm.error == "" && vm.output == "3 0 false [] 4\n", `${vm.error} ${vm.output}`;
 }

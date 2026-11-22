@@ -2,6 +2,8 @@
 // 32-bit instructions, Lua-style ABC/ABx/Ax encoding.
 // Opcodes grow incrementally: i64 first, then i32/f32/f64.
 
+import { MemKind } from "./layout";
+
 
 // --- Opcodes ---
 // Start with i64 + control. Add typed variants as layers.
@@ -251,9 +253,11 @@ export enum RaiserOpcode {
 	BrNilR,           // ABC: if refs[A] is nil pc += branchOffset(C)
 	BrLiveR,          // ABC: if refs[A] is not nil pc += branchOffset(C)
 	StrSliceEq,       // ABC: bools[A] = refs[B].text.slice(words[C], words[C+1]) == refs[B+1].text
+	LoadSlotWN,       // ABC: LoadSlotW of a field narrower than a word, read at the width and signedness its placement names
+	StoreSlotWN,      // ABC: StoreSlotW of a field narrower than a word
 }
 
-export const LAST_RAISER_OPCODE: RaiserOpcode = RaiserOpcode.StrSliceEq;
+export const LAST_RAISER_OPCODE: RaiserOpcode = RaiserOpcode.StoreSlotWN;
 
 export const FINALLY_LEAVE: int32 = 1;
 
@@ -397,9 +401,9 @@ export function opRoleLetters(op: RaiserOpcode): string {
 		RaiserOpcode.LoadField | RaiserOpcode.LoadFieldRequired |
 			RaiserOpcode.LoadSlot => "xr-",
 		RaiserOpcode.StoreField | RaiserOpcode.StoreSlot => "r-x",
-		RaiserOpcode.LoadSlotW => "ir-",
+		RaiserOpcode.LoadSlotW | RaiserOpcode.LoadSlotWN => "ir-",
 		RaiserOpcode.LoadSlotR => "rr-",
-		RaiserOpcode.StoreSlotW => "r-i",
+		RaiserOpcode.StoreSlotW | RaiserOpcode.StoreSlotWN => "r-i",
 		RaiserOpcode.StoreSlotR => "r-r",
 		RaiserOpcode.ConcatStr => "rxx",
 		RaiserOpcode.ConcatStrR => "rrr",
@@ -554,19 +558,20 @@ export interface RaiserInstruction {
 	c: number;
 	line: number;       // Source line number for diagnostics (0 = unknown)
 	slot: number;       // LoadSlot/StoreSlot: the field's slot in the receiver type's layout, packed in the top byte
+	place: number;      // LoadSlot/StoreSlot: where the field sits in a cell (slotPlace), packed in the operand the name leaves; 0 for any other opcode
 	site: number;       // 0 for the function's own code, k for code inlined from the function's inline site k
 }
 
 // --- Constructors ---
 
 export function raiserABC(op: RaiserOpcode, a: number, b: number, c: number): RaiserInstruction {
-	return { op, a, b, c, line: 0, slot: 0, site: 0 };
+	return { op, a, b, c, line: 0, slot: 0, place: 0, site: 0 };
 }
 
 export function raiserABx(op: RaiserOpcode, a: number, bx: number): RaiserInstruction {
 	const bHigh: int32 = (bx as int32 / 256) | 0;
 	const bLow = bx - (bHigh as number) * 256;
-	return { op, a, b: bHigh as number, c: bLow, line: 0, slot: 0, site: 0 };
+	return { op, a, b: bHigh as number, c: bLow, line: 0, slot: 0, place: 0, site: 0 };
 }
 
 export function raiserAx(op: RaiserOpcode, ax: number): RaiserInstruction {
@@ -578,7 +583,7 @@ export function raiserAx(op: RaiserOpcode, ax: number): RaiserInstruction {
 	const rem = raw - (aHigh as number) * 65536;
 	const bMid: int32 = (rem as int32 / 256) | 0;
 	const cLow = rem - (bMid as number) * 256;
-	return { op, a: aHigh as number, b: bMid as number, c: cLow, line: 0, slot: 0, site: 0 };
+	return { op, a: aHigh as number, b: bMid as number, c: cLow, line: 0, slot: 0, place: 0, site: 0 };
 }
 
 // --- Decoders ---
@@ -685,9 +690,36 @@ export function slotArrayWidth(slot: number): ElemWidth {
 export function carriesSlot(op: RaiserOpcode): boolean {
 	return match (op) {
 		RaiserOpcode.NewArray | RaiserOpcode.ArraySlice | RaiserOpcode.LoadFrame | RaiserOpcode.StoreFrame => true,
-		RaiserOpcode.LoadSlot | RaiserOpcode.StoreSlot | RaiserOpcode.LoadSlotW | RaiserOpcode.LoadSlotR | RaiserOpcode.StoreSlotW | RaiserOpcode.StoreSlotR => true,
+		RaiserOpcode.LoadSlot | RaiserOpcode.StoreSlot | RaiserOpcode.LoadSlotW | RaiserOpcode.LoadSlotR | RaiserOpcode.StoreSlotW | RaiserOpcode.StoreSlotR | RaiserOpcode.LoadSlotWN | RaiserOpcode.StoreSlotWN => true,
 		_ => false,
 	};
+}
+
+export function isSlotLoad(op: RaiserOpcode): boolean {
+	return op == RaiserOpcode.LoadSlot || op == RaiserOpcode.LoadSlotW || op == RaiserOpcode.LoadSlotR || op == RaiserOpcode.LoadSlotWN;
+}
+
+export function isSlotStore(op: RaiserOpcode): boolean {
+	return op == RaiserOpcode.StoreSlot || op == RaiserOpcode.StoreSlotW || op == RaiserOpcode.StoreSlotR || op == RaiserOpcode.StoreSlotWN;
+}
+
+// Where a field sits in its cell, as a slot opcode carries it: the byte offset from the cell address times 16, plus the
+// kind it is read and written in. A 64-bit kind is always I64, so the common load is one case; 0 is no placement.
+export const MAX_PLACE_OFFSET = 4095;
+
+export function slotPlace(offset: int32, kind: MemKind): number {
+	if (offset < 0 || offset > MAX_PLACE_OFFSET) throw new Error(`internal: field offset ${offset} does not fit a slot opcode's placement`);
+	const k = kind == MemKind.U64 || kind == MemKind.F64 || kind == MemKind.Ptr ? MemKind.I64 : kind;
+	if (k == MemKind.Block) throw new Error("internal: a slot opcode names no field kind");
+	return (offset as number) * 16 + (k as number);
+}
+
+export function placeOffset(place: number): int64 {
+	return ((place as int32) >> 4) as int64;
+}
+
+export function placeKind(place: number): MemKind {
+	return ((place as int32) & 15) as MemKind;
 }
 
 // Packed word: opcode in bits 0-7, then a, b and c in 16 bits each; a branch's offset and a jump's take the 24 bits
@@ -732,6 +764,13 @@ export function packInstruction(inst: RaiserInstruction): int64 {
 		const offset = getSignedAx(inst) as int64;
 		if (inst.a >= 256 || offset < -BRANCH_EXCESS || offset >= BRANCH_EXCESS) throw new Error(`internal: jump offset ${offset} does not fit the packed 24-bit field`);
 		return op | (offset << 40);
+	}
+	if (isSlotLoad(inst.op) || isSlotStore(inst.op)) {
+		if (inst.place == 0) throw new Error(`internal: slot opcode ${inst.op} was built without a placement`);
+		const slot = packedField(inst, inst.slot, "slot", MAX_SLOT + 1, 8) << 56;
+		const place = packedField(inst, inst.place, "place", PACKED_FIELD_LIMIT, 16);
+		if (isSlotLoad(inst.op)) return op | (packedField(inst, inst.a, "a", PACKED_FIELD_LIMIT, 16) << 8) | (packedField(inst, inst.b, "b", PACKED_FIELD_LIMIT, 16) << 24) | (place << 40) | slot;
+		return op | (packedField(inst, inst.a, "a", PACKED_FIELD_LIMIT, 16) << 8) | (place << 24) | (packedField(inst, inst.c, "c", PACKED_FIELD_LIMIT, 16) << 40) | slot;
 	}
 	const c = isBranchI64(inst.op) ? branchOffset(packedField(inst, inst.c, "c", PACKED_BRANCH_LIMIT, 24) as number) << 40 : packedField(inst, inst.c, "c", PACKED_FIELD_LIMIT, 16) << 40;
 	const slot = carriesSlot(inst.op) ? packedField(inst, inst.slot, "slot", MAX_SLOT + 1, 8) << 56 : 0;
@@ -910,7 +949,7 @@ test "the last opcodes have their roles in the table" {
 	assert opRole(RaiserOpcode.LoadFieldRequired, 1) == RaiserRole.Ref;
 	assert opRole(RaiserOpcode.LoadFieldRequired, 2) == RaiserRole.None;
 	assert opRole(RaiserOpcode.HiXorLo, 0) == RaiserRole.Int && opRole(RaiserOpcode.HiXorLo, 1) == RaiserRole.Int && opRole(RaiserOpcode.HiXorLo, 2) == RaiserRole.Int;
-	assert LAST_RAISER_OPCODE == RaiserOpcode.StrSliceEq;
+	assert LAST_RAISER_OPCODE == RaiserOpcode.StoreSlotWN;
 	assert opRole(RaiserOpcode.StrSliceEq, 0) == RaiserRole.Bool && opRole(RaiserOpcode.StrSliceEq, 1) == RaiserRole.RefPair && opRole(RaiserOpcode.StrSliceEq, 2) == RaiserRole.IntPair;
 	assert opRole(RaiserOpcode.BrNilR, 0) == RaiserRole.Ref && opRole(RaiserOpcode.BrNilR, 1) == RaiserRole.None && isBranchI64(RaiserOpcode.BrLiveR);
 	assert opRole(RaiserOpcode.StrCharCodeAtImm, 0) == RaiserRole.Int && opRole(RaiserOpcode.StrCharCodeAtImm, 1) == RaiserRole.Ref && opRole(RaiserOpcode.StrCharCodeAtImm, 2) == RaiserRole.None;

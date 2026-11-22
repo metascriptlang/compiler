@@ -4,8 +4,9 @@
 import {
 	RaiserOpcode, RaiserInstruction, RaiserRegClass, RaiserRole, RaiserConvClass, opRole, convOperand,
 	raiserABC, raiserABx, raiserAx, getSignedAx, fitsImm, immField, isBranchI64, branchField, branchOffset,
-	RaiserSlotShape, RaiserCallShape
+	RaiserSlotShape, RaiserCallShape, slotPlace
 } from "../../raiser/bytecode";
+import { MemKind } from "../../raiser/layout";
 import { RaiserValue, RaiserValueKind, RaiserClassType, createClassType, CLOSURE_LAYOUT, raiserInt, raiserFloat, raiserBool, raiserConstString, raiserNil } from "../../raiser/value";
 import { Node, Symbol, SymbolKind, SymbolFlag, Type, TypeKind, InlineFrame } from "../../ast/node";
 import { RaiserCopyPlan } from "../../raiser/valueCopy";
@@ -833,9 +834,10 @@ export const RAISER_KIND_PLAIN_OBJECT: int32 = 65;
 export const CLOSURE_PAIR: string[] = ["fn", "env"];
 export const CLOSURE_PAIR_KINDS: RaiserRegClass[] = [RaiserRegClass.Word, RaiserRegClass.Ref];
 
-export function slotInst(op: RaiserOpcode, a: number, b: number, c: number, slot: number): RaiserInstruction {
+export function slotInst(op: RaiserOpcode, a: number, b: number, c: number, slot: number, place: number = 0): RaiserInstruction {
 	const inst = raiserABC(op, a, b, c);
 	inst.slot = slot;
+	inst.place = place;
 	return inst;
 }
 
@@ -848,15 +850,15 @@ export function emitClosurePair(s: RaiserCompState, funcIdx: int32, envReg: int3
 	const fnReg = allocWord(s);
 	emitLoadRoutine(s, fnReg, legacyRoutineIndex(s, funcIdx));
 	const fnConst = addConst(s, raiserConstString("fn"));
-	emitInst(s, slotInst(RaiserOpcode.StoreSlot, pairReg, fnConst, fnReg, 0));
+	emitInst(s, slotInst(RaiserOpcode.StoreSlot, pairReg, fnConst, fnReg, 0, slotPlace(0, MemKind.I64)));
 	const envConst = addConst(s, raiserConstString("env"));
 	if (envReg < 0) {
 		const nilReg = allocRef(s);
 		emitLoadConst(s, nilReg, raiserNil());
-		emitInst(s, slotInst(RaiserOpcode.StoreSlot, pairReg, envConst, nilReg, 1));
+		emitInst(s, slotInst(RaiserOpcode.StoreSlot, pairReg, envConst, nilReg, 1, slotPlace(8, MemKind.I64)));
 	} else {
 		// Capturing: store actual env register
-		emitInst(s, slotInst(RaiserOpcode.StoreSlot, pairReg, envConst, envReg, 1));
+		emitInst(s, slotInst(RaiserOpcode.StoreSlot, pairReg, envConst, envReg, 1, slotPlace(8, MemKind.I64)));
 	}
 	return pairReg;
 }

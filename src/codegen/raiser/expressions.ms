@@ -24,7 +24,7 @@ import { lookupHost } from "../../raiser/hostRegistry";
 import { opName } from "../../raiser/disasm";
 import { raiserRefusal, stdModuleName, hostRoutineKey } from "../../module/tiers";
 import { demandNativeBridge, isNativeExtern } from "./nativeBridge";
-import { emitAggregateAssign, structShapeOperand, emitValueAssign, needsValueAssign, regClassOf, allocFor, joinClass, heldByLocation, slotClassesOf, layoutOf, slotKindsOf, slotPlacementOf, slotCyclicOf, slotUncountedOf, fieldInst, newArrayInst, borrowHoldsReference, elemWidthOf } from "./valueCopy";
+import { emitAggregateAssign, structShapeOperand, emitValueAssign, needsValueAssign, regClassOf, allocFor, joinClass, heldByLocation, slotClassesOf, layoutOf, slotKindsOf, slotPlacementOf, slotPlaceOf, slotCyclicOf, slotUncountedOf, fieldInst, newArrayInst, borrowHoldsReference, elemWidthOf } from "./valueCopy";
 import { placedInstanceOf, placedInstances } from "../../checker/instantiate";
 import { nonNullMemberOfNullable } from "../../checker/compat";
 import { typedArrayElement, declaredFieldType, createPrimitive, brandBase, isPlainFunctionPointer, runtimeClassSym, hasGenericParams, classParentOf, widenNumberLiteralType, typeDisplayName, unwrapRefNullUnion, getProperty, getElementType, unwrapRef, typeofTagOf, isMaybeType, isTagCarriedUnion, distinctBody, nullType, peelTransparentInstance, setRepr, int32Type, createPrimitive, skipModifier, peelToStructOrUnion, numberLiteralSet, isStringLike, literalBase, fieldTypeView, declaredFieldType, isAtomicRef, isDiscriminatedUnion, getDiscriminantName, jsMemberKind, unionMemberDisplay, isAwaitable } from "../../checker/types";
@@ -3908,6 +3908,15 @@ export function classTypeOperand(s: RaiserCompState, className: string, classSym
 	const classType = createClassType(shown, chain.length - 1, display, layoutOf(classSym.symbolType), slotKinds);
 	const placement = slotPlacementOf(s, classSym.symbolType, slotKinds);
 	if (placement != null) setClassPlacement(classType, placement);
+	let ancestor = classParentOf(classSym.symbolType);
+	while (ancestor != null && classTargetKey(ancestor) != "") {
+		const inherited = layoutOf(ancestor);
+		const own = layoutOf(classSym.symbolType);
+		for (let i = 0; i < inherited.length; i += 1) {
+			if (own[i] != inherited[i] || slotPlaceOf(s, ancestor, i) != slotPlaceOf(s, classSym.symbolType, i)) throw new Error(`internal: class '${shown}' holds '${inherited[i]}' at a different slot or placement than its base, which a field read through the base type relies on`);
+		}
+		ancestor = classParentOf(ancestor);
+	}
 	const cyclic = slotCyclicOf(classSym.symbolType);
 	for (let i = 0; i < cyclic.length && i < classType.cyclic.length; i += 1) classType.cyclic[i] = cyclic[i];
 	const uncounted = slotUncountedOf(classSym.symbolType);

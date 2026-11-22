@@ -3,7 +3,7 @@
 
 import {
 	RaiserOpcode, RaiserInstruction, TYPED_SLOTS, RaiserRegClass, RaiserRole, RaiserConvClass, regClassLetter, inRefFile, operandTagged,
-	opRole, opHasSite, siteArgCount, convTarget, convSource, raiserABC, raiserABx, SHAPED_SCALAR_SITE, SHAPED_BLOCK_SITE
+	opRole, opHasSite, siteArgCount, convTarget, convSource, raiserABC, raiserABx, SHAPED_SCALAR_SITE, SHAPED_BLOCK_SITE, placeKind
 } from "./bytecode";
 import { RaiserValue, RaiserValueKind, raiserBool } from "./value";
 import { MemKind } from "./layout";
@@ -285,8 +285,9 @@ function typedConv(inst: RaiserInstruction, classes: RaiserRegClass[], regCount:
 	return from == (RaiserConvClass.F64Bits as int32) ? RaiserOpcode.Conv : RaiserOpcode.IntToF64;
 }
 
-function typedSlot(op: RaiserOpcode, value: RaiserRegClass): RaiserOpcode {
-	if (value == RaiserRegClass.Word) return op == RaiserOpcode.LoadSlot ? RaiserOpcode.LoadSlotW : RaiserOpcode.StoreSlotW;
+function typedSlot(op: RaiserOpcode, value: RaiserRegClass, place: number): RaiserOpcode {
+	const narrow = placeKind(place) != MemKind.I64;
+	if (value == RaiserRegClass.Word) return op == RaiserOpcode.LoadSlot ? (narrow ? RaiserOpcode.LoadSlotWN : RaiserOpcode.LoadSlotW) : (narrow ? RaiserOpcode.StoreSlotWN : RaiserOpcode.StoreSlotW);
 	if (value == RaiserRegClass.Ref) return op == RaiserOpcode.LoadSlot ? RaiserOpcode.LoadSlotR : RaiserOpcode.StoreSlotR;
 	return op;
 }
@@ -322,8 +323,8 @@ export function layoutRegisters(name: string, code: RaiserInstruction[], constan
 			if (inst.a >= regCount || inst.b >= regCount || ca != cb) throw new Error(`internal: Move at instruction ${pc} of ${name} copies R${inst.b} (${inst.b < regCount ? regClassLetter(cb) : "none"}) to R${inst.a} (${inst.a < regCount ? regClassLetter(ca) : "none"}) across register classes`);
 			op = inRefFile(ca) ? RaiserOpcode.MoveR : RaiserOpcode.MoveW;
 		}
-		if (op == RaiserOpcode.LoadSlot && inst.a < regCount && inst.slot < TYPED_SLOTS) op = typedSlot(op, classes[inst.a as int32]);
-		if (op == RaiserOpcode.StoreSlot && inst.c < regCount && inst.slot < TYPED_SLOTS) op = typedSlot(op, classes[inst.c as int32]);
+		if (op == RaiserOpcode.LoadSlot && inst.a < regCount && inst.slot < TYPED_SLOTS) op = typedSlot(op, classes[inst.a as int32], inst.place);
+		if (op == RaiserOpcode.StoreSlot && inst.c < regCount && inst.slot < TYPED_SLOTS) op = typedSlot(op, classes[inst.c as int32], inst.place);
 		if (inst.a < regCount && (op == RaiserOpcode.BeqI64 || op == RaiserOpcode.BneI64 || op == RaiserOpcode.BrEqI64 || op == RaiserOpcode.BrNeI64)) op = ranked(op, classes[inst.a as int32]);
 		if (op == RaiserOpcode.Conv) op = typedConv(inst, classes, regCount);
 		if (op == RaiserOpcode.LoadConst && inst.a < regCount && (inst.b * 256 + inst.c) < constants.length && !inRefFile(classes[inst.a as int32])) op = RaiserOpcode.LoadConstW;
@@ -372,6 +373,7 @@ export function layoutRegisters(name: string, code: RaiserInstruction[], constan
 		const result = raiserABC(op, fields[0], fields[1], c);
 		result.line = inst.line;
 		result.slot = inst.slot;
+		result.place = inst.place;
 		result.site = inst.site;
 		out.push(result);
 	}

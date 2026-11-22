@@ -1,8 +1,9 @@
 // Raiser VM — Disassembler
 // Human-readable bytecode formatting for debugging and test output.
 
-import { RaiserOpcode, RaiserInstruction, RaiserRegClass, regClassLetter, operandTagged, operandKind, operandRank, operandClass, OPERAND_TAGGED, raiserABC, raiserABx, raiserAx, getBx, getSignedAx, immField, immValue, isBranchI64, branchField, branchOffset, isShapedSite, SHAPED_BLOCK_SITE, opHasSite, UNOWNED_LIVE } from "./bytecode";
+import { RaiserOpcode, RaiserInstruction, RaiserRegClass, regClassLetter, operandTagged, operandKind, operandRank, operandClass, OPERAND_TAGGED, raiserABC, raiserABx, raiserAx, getBx, getSignedAx, immField, immValue, isBranchI64, branchField, branchOffset, isShapedSite, SHAPED_BLOCK_SITE, opHasSite, UNOWNED_LIVE, isSlotLoad, isSlotStore, placeOffset, placeKind } from "./bytecode";
 import { raiserInt, raiserToString, createArrayHeap } from "./value";
+import { MemKind } from "./layout";
 import {
 	RaiserFunction,
 	getModuleEntry, getFuncName, getFuncCodeLen, getFuncInst, getFuncConst, getFuncConstLen, makeTestModule
@@ -66,6 +67,8 @@ export function opName(op: RaiserOpcode): string {
 		RaiserOpcode.LoadSlotR => "LoadSlotR",
 		RaiserOpcode.StoreSlotW => "StoreSlotW",
 		RaiserOpcode.StoreSlotR => "StoreSlotR",
+		RaiserOpcode.LoadSlotWN => "LoadSlotWN",
+		RaiserOpcode.StoreSlotWN => "StoreSlotWN",
 		RaiserOpcode.ConcatStr => "ConcatStr",
 		RaiserOpcode.ConcatStrR => "ConcatStrR",
 		RaiserOpcode.StrByteAt => "StrByteAt",
@@ -224,6 +227,27 @@ function regText(op: RaiserOpcode, slot: int32, v: number): string {
 	return `R${v}`;
 }
 
+function placeText(place: number): string {
+	return `+${placeOffset(place)} ${memKindName(placeKind(place))}`;
+}
+
+function memKindName(kind: MemKind): string {
+	return match (kind) {
+		MemKind.Block => "Block",
+		MemKind.I8 => "I8",
+		MemKind.I16 => "I16",
+		MemKind.I32 => "I32",
+		MemKind.I64 => "I64",
+		MemKind.U8 => "U8",
+		MemKind.U16 => "U16",
+		MemKind.U32 => "U32",
+		MemKind.U64 => "U64",
+		MemKind.F32 => "F32",
+		MemKind.F64 => "F64",
+		MemKind.Ptr => "Ptr",
+	};
+}
+
 export function disasmInst(inst: RaiserInstruction): string {
 	const op = inst.op;
 	const name = opName(op);
@@ -234,6 +258,8 @@ export function disasmInst(inst: RaiserInstruction): string {
 	if (op == RaiserOpcode.ZeroN || op == RaiserOpcode.RetN) return `${name} ${ra} words ${inst.b}`;
 	if (op == RaiserOpcode.LoadFrame) return `${name} ${ra} ${regText(op, 1, inst.b)} +${inst.c} kind ${inst.slot}`;
 	if (op == RaiserOpcode.StoreFrame) return `${name} ${ra} +${inst.b} ${regText(op, 2, inst.c)} kind ${inst.slot}`;
+	if (isSlotLoad(op)) return `${name} ${ra} ${regText(op, 1, inst.b)} K${inst.c} slot ${inst.slot} ${placeText(inst.place)}`;
+	if (isSlotStore(op)) return `${name} ${ra} K${inst.b} ${regText(op, 2, inst.c)} slot ${inst.slot} ${placeText(inst.place)}`;
 	if (op == RaiserOpcode.RcInc || op == RaiserOpcode.WasMoved) return `${name} ${ra}`;
 	if (op == RaiserOpcode.DestroyValue) return `${name} ${ra} plan ${inst.c}`;
 	if (op == RaiserOpcode.SinkValue || op == RaiserOpcode.AssignInPlace) return `${name} ${ra} ${regText(op, 1, inst.b)} plan ${inst.c}`;

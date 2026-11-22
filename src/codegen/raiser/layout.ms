@@ -10,10 +10,11 @@ export interface VmLayouts {
 	target: TargetInfo;
 	values: HashMap<string, VmLayout>;
 	cells: HashMap<string, VmLayout>;
+	placements: HashMap<Type, VmPlacement>;
 }
 
 export function createVmLayouts(): VmLayouts {
-	return { target: hostTargetInfo(), values: new HashMap<string, VmLayout>(), cells: new HashMap<string, VmLayout>() };
+	return { target: hostTargetInfo(), values: new HashMap<string, VmLayout>(), cells: new HashMap<string, VmLayout>(), placements: new HashMap<Type, VmPlacement>() };
 }
 
 function stripped(t: Type): Type {
@@ -141,6 +142,14 @@ function fieldFits(cls: RaiserRegClass, mem: MemKind, size: int32): boolean {
 // sit there (it stores nothing, its C width cannot hold its register class, the struct is over-aligned):
 // that class keeps one 8 byte slot per field.
 export function vmStructPlacement(layouts: VmLayouts, shape: Type, kinds: RaiserRegClass[]): VmPlacement | null {
+	const cached = layouts.placements.get(shape);
+	if (cached != null) return cached.size < 0 ? null : cached;
+	const built = buildStructPlacement(layouts, shape, kinds);
+	layouts.placements.set(shape, built != null ? built : { offsets: [], mems: [], size: -1 });
+	return built;
+}
+
+function buildStructPlacement(layouts: VmLayouts, shape: Type, kinds: RaiserRegClass[]): VmPlacement | null {
 	const tg = layouts.target;
 	const size = sizeOfType(tg, shape);
 	if (size < 0 || alignOfType(tg, shape) > 8 || shape.typeNames.length != kinds.length || shape.typeChildren.length != kinds.length) return null;

@@ -5,12 +5,12 @@ import { getOpByKey } from "../c/types";
 import { isSlotUnion, storesUnionTag } from "../../checker/fit";
 import { RaiserCopyPlan, RaiserCopyKind } from "../../raiser/valueCopy";
 import { distinctBody, enumMemberValue, isDiscriminatedUnion, isMaybeType, isStructType, needsValueCopy, valueCopyRepr, skipModifier, peelToStructOrUnion, setRepr, isAwaitable, numberLiteralBase, literalBase } from "../../checker/types";
-import { RaiserOpcode, RaiserInstruction, RaiserRegClass, raiserABC, raiserAx, MAX_SLOT, arrayClassSlot, ElemWidth } from "../../raiser/bytecode";
+import { RaiserOpcode, RaiserInstruction, RaiserRegClass, raiserABC, raiserAx, MAX_SLOT, arrayClassSlot, ElemWidth, slotPlace, MAX_PLACE_OFFSET } from "../../raiser/bytecode";
 import { MemKind, VmPlacement } from "../../raiser/layout";
 import { VmLayouts, memKindOf, vmLayoutOf, vmStructPlacement } from "./layout";
 import { RaiserSlotShape } from "../../raiser/bytecode";
 import { raiserPackedEligible } from "../../analyzer/classify";
-import { RaiserValue, RaiserValueKind, createClassType, CLOSURE_LAYOUT, raiserInt, raiserConstString, raiserFloat, raiserBool, raiserNil, RAISER_NO_CLASS } from "../../raiser/value";
+import { RaiserValue, RaiserValueKind, createClassType, setClassPlacement, CLOSURE_LAYOUT, raiserInt, raiserConstString, raiserFloat, raiserBool, raiserNil, RAISER_NO_CLASS } from "../../raiser/value";
 import { isMetaWireSym } from "../../compiler/meta/nodeSym";
 import { peelToRepr, unwrapRef, isUncountedElement, getElementType, isAwaitable, unwrapRefNullUnion, isPlainFunctionPointer, isCountedRef, isUnownedSlot } from "../../checker/types";
 import { createNameSet } from "../../transform/context";
@@ -297,6 +297,10 @@ export function structShapeOperand(s: RaiserCompState, t: Type | null, fields: s
 	if (fields.length == 0 && destroyOp == null) return 0;
 	const tagged = fields.length == 0 && body != null && body.kind == TypeKind.Union;
 	const classType = tagged ? createClassType("", -1, [], [TAG_FIELD, VALUE_FIELD], [RaiserRegClass.Word, RaiserRegClass.Dyn]) : createClassType(isClosureValue(t) ? CLOSURE_LAYOUT : "", -1, [], fields, kinds);
+	if (!tagged) {
+		const placement = slotPlacementOf(s, t, kinds);
+		if (placement != null) setClassPlacement(classType, placement);
+	}
 	const cyclic = slotCyclicOf(t);
 	for (let i = 0; i < cyclic.length && i < classType.cyclic.length; i += 1) classType.cyclic[i] = cyclic[i];
 	const uncounted = slotUncountedOf(t);
@@ -538,6 +542,15 @@ export function slotPlacementOf(s: RaiserCompState, t: Type | null, kinds: Raise
 	return vmStructPlacement(s.layouts, shape, kinds);
 }
 
+// The placement a slot opcode on slot `slot` of `t` carries: the offset and width its cell holds the field at, 0 when
+// the offset does not fit the instruction.
+export function slotPlaceOf(s: RaiserCompState, t: Type | null, slot: number): number {
+	const placement = slotPlacementOf(s, t, slotKindsOf(s, t));
+	const offset = placement != null ? placement.offsets[slot] : slot * 8;
+	if (offset > MAX_PLACE_OFFSET) return 0;
+	return slotPlace(offset as int32, placement != null ? placement.mems[slot] : MemKind.I64);
+}
+
 // A slot opcode moves the slot's word as it is, so a field goes by slot only when the value's
 // register is of the class its slot holds; any other register converts by name.
 export function fieldInst(s: RaiserCompState, t: Type | null, name: string, byName: RaiserOpcode, bySlot: RaiserOpcode, a: number, b: number, c: number): RaiserInstruction {
@@ -545,7 +558,9 @@ export function fieldInst(s: RaiserCompState, t: Type | null, name: string, byNa
 	const slot = layoutOf(laid).indexOf(name);
 	if (slot < 0 || slot > MAX_SLOT) return raiserABC(byName, a, b, c);
 	const value = bySlot == RaiserOpcode.LoadSlot ? a : c;
-	return classOfReg(s, value as int32) == slotKindsOf(s, laid)[slot] ? slotInst(bySlot, a, b, c, slot) : raiserABC(byName, a, b, c);
+	if (classOfReg(s, value as int32) != slotKindsOf(s, laid)[slot]) return raiserABC(byName, a, b, c);
+	const place = slotPlaceOf(s, laid, slot);
+	return place == 0 ? raiserABC(byName, a, b, c) : slotInst(bySlot, a, b, c, slot, place);
 }
 
 function memberLayingAlike(s: RaiserCompState, t: Type | null, name: string): Type | null {
@@ -554,15 +569,18 @@ function memberLayingAlike(s: RaiserCompState, t: Type | null, name: string): Ty
 	let first: Type | null = null;
 	let slot: number = -1;
 	let cls = RaiserRegClass.Dyn;
+	let firstPlace: number = 0;
 	for (const m of shape.typeChildren) {
 		const at = layoutOf(m).indexOf(name);
 		if (at < 0) return null;
 		const k = slotKindsOf(s, m)[at];
+		const place = slotPlaceOf(s, m, at);
 		if (first == null) {
 			first = m;
 			slot = at;
 			cls = k;
-		} else if (at != slot || k != cls) return null;
+			firstPlace = place;
+		} else if (at != slot || k != cls || place != firstPlace) return null;
 	}
 	return first;
 }

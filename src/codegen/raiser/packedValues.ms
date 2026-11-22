@@ -15,7 +15,7 @@ import {
 import { VmLayouts, vmLayoutOf } from "./layout";
 import {
 	packedSlotShapeOf, regClassOf, zeroScalar, structShapeOperand,
-	slotClassesOf, fieldInst, newArrayInst, layoutOf, slotKindsOf,
+	slotClassesOf, fieldInst, newArrayInst, layoutOf, slotKindsOf, slotPlaceOf,
 } from "./valueCopy";
 import {
 	RaiserCompState, allocPackedBlock, allocReg, allocWord, allocBool,
@@ -451,7 +451,7 @@ function copiesBySlot(s: RaiserCompState, layouts: VmLayouts, t: Type): boolean 
 		const child = body.typeChildren[i];
 		if (storesNothing(body, child)) continue;
 		const slot = names.indexOf(body.typeNames[i]);
-		if (slot < 0 || slot > MAX_SLOT) return false;
+		if (slot < 0 || slot > MAX_SLOT || slotPlaceOf(s, t, slot) == 0) return false;
 		const kind = vmLayoutOf(layouts, child).kind;
 		if (kind == MemKind.Block) {
 			if (classes[slot] != RaiserRegClass.Ref || !copiesBySlot(s, layouts, child)) return false;
@@ -474,7 +474,7 @@ function packBySlot(
 		const slot = names.indexOf(name);
 		const field = packedField(s, layouts, place, name);
 		const value = allocReg(s, classes[slot]);
-		emitInst(s, slotInst(RaiserOpcode.LoadSlot, value, cell, addConst(s, raiserConstString(name)), slot));
+		emitInst(s, slotInst(RaiserOpcode.LoadSlot, value, cell, addConst(s, raiserConstString(name)), slot, slotPlaceOf(s, place.valueType, slot)));
 		if (vmLayoutOf(layouts, field.valueType).kind == MemKind.Block) packBySlot(s, layouts, field, value);
 		else emitPackedStore(s, layouts, field, value);
 	}
