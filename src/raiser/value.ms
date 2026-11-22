@@ -1191,6 +1191,7 @@ export interface RaiserClassType {
 	cyclic: boolean[];   // per slot: the slot's type can reach the object again, so a release that leaves its referent alive registers it with the cycle collector
 	uncounted: boolean[];   // per slot: the slot borrows its referent (a cursor), so a destroy or copy of the object never counts it
 	destroyFn: int32;   // function index of the lifted destroy routine of the type, -1 when the VM destroys its cells by walking them
+	plain: boolean;   // every slot is a Word, Float or Bool, so a cell holds no reference to release
 	ownedCycle: boolean;   // under the collector only because this build checks owned cycles: a dead set holding one stops the program
 	tableIndex: int32;   // the entry of this type in the class type table, which a cell's header names
 	placement: VmPlacement;   // where each field sits in a cell: its byte offset and the width it is read in, and the cell's size
@@ -1206,10 +1207,12 @@ export function createClassType(name: string, depth: int32, display: int64[], fi
 	let dynCount: int32 = 0;
 	const cyclic: boolean[] = [];
 	const uncounted: boolean[] = [];
+	let plain = true;
 	for (let i = 0; i < fields.length; i += 1) {
 		cyclic.push(name == CLOSURE_LAYOUT && fields[i] == "env");
 		uncounted.push(false);
 		const cls = kinds[i];
+		if (cls == RaiserRegClass.Ref || cls == RaiserRegClass.Dyn) plain = false;
 		const bit: int64 = i < TYPED_SLOTS ? (1 as int64) << (i as int64) : 0;
 		if (cls == RaiserRegClass.Word) zeroWordSlots = zeroWordSlots | bit;
 		if (cls == RaiserRegClass.Ref) zeroRefSlots = zeroRefSlots | bit;
@@ -1220,7 +1223,7 @@ export function createClassType(name: string, depth: int32, display: int64[], fi
 			zeroSlots.push(0);
 		}
 	}
-	const type: RaiserClassType = { name, depth, display, fields, fieldIds: constNameIds(fields), kinds, zeroSlots, zeroWordSlots, zeroRefSlots, dynCount, cyclic, uncounted, destroyFn: -1, ownedCycle: false, tableIndex: classTypes.length as int32, placement: packedPlacement(kinds) };
+	const type: RaiserClassType = { name, depth, display, fields, fieldIds: constNameIds(fields), kinds, zeroSlots, zeroWordSlots, zeroRefSlots, dynCount, cyclic, uncounted, destroyFn: -1, plain, ownedCycle: false, tableIndex: classTypes.length as int32, placement: packedPlacement(kinds) };
 	classTypes.push(type);
 	return type;
 }
@@ -1670,6 +1673,20 @@ export function rcDecIsLast(arrHeap: RaiserArrayHeap, objHeap: RaiserObjectHeap,
 		RaiserHeapKind.None | RaiserHeapKind.ConstString => {},
 	}
 	return last;
+}
+
+// Frees an object cell whose last count is going when it holds nothing to release: a class of Word, Float and Bool
+// slots with no destroy routine, no Unowned<T> edge pointing at it and no place among the cycle roots. Any other
+// cell is left untouched for the general destroy.
+export function rcFreeLastPlainCell(arrHeap: RaiserArrayHeap, handle: int64): boolean {
+	if (!isObjectCell(handle)) return false;
+	const cell = seqCellOf(handle);
+	if (cellRc(cell) > 1) return false;
+	const t = classTypeAt(cellTypeIndex(cell));
+	if (!t.plain || t.destroyFn >= 0 || cellRootIdx(cell) >> ORC_ROOT_SHIFT > 0) return false;
+	if (arrHeap.unowned.size > 0 && arrHeap.unowned.has(handle)) return false;
+	if (!disposeCell(arrHeap.mem, cell, 8)) throw new Error(`internal: object cell ${cell} is not a live cell`);
+	return true;
 }
 
 export function rcDecUnlessLast(objHeap: RaiserObjectHeap, handle: int64): boolean {
