@@ -1,6 +1,5 @@
 // @stdout: parent terminated normal=true
-// @stdout: linked child terminated normal=true
-// @stdout: linked child call noproc
+// @stdout: after a normal stop the linked child call resolved
 // @stdout: unlinked child call resolved
 // @stdout: trapper got exit from parent: true
 // @stdout: trapper call resolved
@@ -11,8 +10,9 @@
 // @stdout: watcher downs=2 ref=true pid=true killed=true
 // @stdout: main end
 // @exit: 0
-// note: a stop cascades to linked actors with the same reason, a linked actor that traps exits
-// gets onExit instead and stays alive, unlink and demonitor take a link or monitor back, each
+// note: a stop with a reason other than Normal cascades to linked actors with the same reason (a Normal stop
+// leaves a linked actor that does not trap exits running, as Erlang does), a linked actor that traps exits
+// gets onExit for every reason instead and stays alive, unlink and demonitor take a link or monitor back, each
 // remaining monitor gets onDown with its ref, and ExitReason.Killed skips onTerminate on the
 // stopped actor and on the linked actors it takes down. JS gives the C result, also when the
 // first stop comes before any message was sent.
@@ -70,7 +70,8 @@ demonitor(parent.pid, monitor(quiet.pid, parent.pid));
 stop(parent.pid, ExitReason.Normal);
 await sleepAsync(50);
 
-console.log(`linked child call ${await callResult(child)}`);
+console.log(`after a normal stop the linked child call ${await callResult(child)}`);
+stop(child.pid, ExitReason.Killed);
 console.log(`unlinked child call ${await callResult(loose)}`);
 console.log(`trapper got exit from parent: ${await trapper.seen() == `[${parent.pid} killed=false]`}`);
 let trapperCall = "resolved";

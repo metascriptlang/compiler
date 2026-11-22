@@ -1,12 +1,13 @@
 // @stdout: downs normal,shutdown,killed,abnormal,
 // @stdout: linked terminated abnormal
-// @stdout: trapper saw [abnormal] survived=true
+// @stdout: trapper saw [abnormal][normal] survived=true
+// @stdout: normal stop keeps linked call resolved
 // @stdout: second monitor only: 1 true
 // @stdout: stopped target call noproc
 // @exit: 0
 // note: a monitor gets onDown with the reason the actor was stopped with, a stop cascades that
-// reason to a linked actor that does not trap, a trapping actor stays alive and gets onExit
-// with it, and a monitor taken back before the stop gets no onDown.
+// reason to a linked actor that does not trap unless the reason is Normal, a trapping actor stays alive
+// and gets onExit with it for every reason, and a monitor taken back before the stop gets no onDown.
 import { stop, link, trapExits, monitor, demonitor, ExitReason } from "std/actor";
 
 function reasonName(r: ExitReason): string {
@@ -65,9 +66,23 @@ link(parent.pid, trapper.pid);
 trapExits(trapper.pid, true);
 stop(parent.pid, ExitReason.Abnormal);
 await sleepAsync(30);
+const normalParent = new Silent();
+link(normalParent.pid, trapper.pid);
+stop(normalParent.pid, ExitReason.Normal);
+await sleepAsync(30);
 let survived = "false";
 try { survived = `${await trapper.ping() == 1}`; } catch (e) { survived = "false"; }
 console.log(`trapper saw ${await trapper.seen()} survived=${survived}`);
+
+const mate = new Silent();
+const bystander = new Node("bystander");
+link(mate.pid, bystander.pid);
+stop(mate.pid, ExitReason.Normal);
+await sleepAsync(30);
+let kept = "noproc";
+try { await bystander.ping(); kept = "resolved"; } catch (e) { kept = "noproc"; }
+console.log(`normal stop keeps linked call ${kept}`);
+stop(bystander.pid, ExitReason.Killed);
 
 const quiet = new Watcher();
 const target = new Silent();
