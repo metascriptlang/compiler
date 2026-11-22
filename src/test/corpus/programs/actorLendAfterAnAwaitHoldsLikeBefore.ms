@@ -3,13 +3,16 @@
 // @stdout: then 0 all 0 0
 // @stdout: late timer held 0 stopped true
 // @stdout: main timer survived true
+// @stdout: helper lend 0 timer stopped true
+// @stdout: spawn timer survived true
 // @serial
 // note: an actor's code that runs after an await runs under the actor's right (ULTRALOCK A4).
 // It lends a field to another actor's CALL or to a spawn it awaits, before its first await and
 // after one (two awaits and a try block; a `.then` handler; a Promise.all over spawns), and a
 // re-arming one-shot timer beside it. Its own timers are held for each lend, so the borrower
 // sees no change. A timer armed after an await belongs to the actor: it is held by a lend of
-// another call and stopped with the actor. The right ends with each resumed step: a timer main
+// another call and stopped with the actor. A plain async function an actor method calls keeps the
+// actor's right after its own awaits, and a spawn thunk runs without it. The right ends with each resumed step: a timer main
 // arms while the actor is suspended is not the actor's and survives its stop (V6).
 import { stop, ExitReason } from "std/actor";
 
@@ -94,6 +97,38 @@ actor Late {
 	hop(): int32 { await sleepAsync(5); await sleepAsync(5); return 1; }
 }
 
+async function armLate(c: Counter): Promise<void> {
+	await sleepAsync(1);
+	setInterval(() => { c.bump(); }, 1);
+}
+
+async function readVia(r: Reader, box: Box): Promise<int32> {
+	await sleepAsync(1);
+	return await r.read(box);
+}
+
+actor Helped {
+	box: Box = new Box();
+	reader: Reader = new Reader();
+	id: number = 0;
+	arm(): int32 {
+		this.id = setInterval(() => { this.box.n = this.box.n + 1; }, 1);
+		return 1;
+	}
+	armViaHelper(c: Counter): int32 { await armLate(c); return 1; }
+	lendViaHelper(): int32 { const box = this.box; return await readVia(this.reader, box); }
+}
+
+actor Spawner {
+	armInThunk(c: Counter): int32 {
+		return await spawn((): int32 => {
+			await sleepAsync(1);
+			setTimeout(() => { c.bump(); }, 30);
+			return 1;
+		});
+	}
+}
+
 let mainTicks = 0;
 
 async function main(): Promise<void> {
@@ -136,6 +171,27 @@ async function main(): Promise<void> {
 	await sleepAsync(10);
 	console.log(`main timer survived ${mainTicks > seen}`);
 	clearInterval(mainTimer);
+
+	const helperCounter = new Counter();
+	const helped = new Helped();
+	await helped.arm();
+	await helped.armViaHelper(helperCounter);
+	await sleepAsync(5);
+	const helperLend = await helped.lendViaHelper();
+	stop(helped.pid, ExitReason.Normal);
+	const h1 = await helperCounter.read();
+	await sleepAsync(10);
+	const h2 = await helperCounter.read();
+	console.log(`helper lend ${helperLend} timer stopped ${h1 == h2}`);
+
+	const spawnCounter = new Counter();
+	const spawner = new Spawner();
+	await spawner.armInThunk(spawnCounter);
+	stop(spawner.pid, ExitReason.Normal);
+	const s1 = await spawnCounter.read();
+	await sleepAsync(60);
+	const s2 = await spawnCounter.read();
+	console.log(`spawn timer survived ${s2 > s1}`);
 	stop(l.pid, ExitReason.Normal);
 	stop(c.pid, ExitReason.Normal);
 }

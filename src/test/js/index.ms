@@ -6,6 +6,7 @@ import "./basic";
 import "./result";
 import "./int64Literal";
 import "./awaitOperand";
+import "./actorAwaitScope";
 import "./concurrencyBoundary";
 import "./testSuspension";
 import "./accessCheck";
