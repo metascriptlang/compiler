@@ -1,4 +1,4 @@
-// @stdout: global 7 | field 7 | slot 7 | string abc2 | read after 14 | method 14
+// @stdout: global 7 | field 7 | slot 7 | string abc2 | read after 14 | method 14 | narrowed 14
 class Box { v: int32 = 7; }
 function poke(b: Box, cb: () => void): int32 { cb(); return b.v; }
 function pokeStr(s: string, cb: () => void): string { cb(); return s; }
@@ -27,6 +27,13 @@ class Ctl { f: (() => int32) | null = null; drop(): void { this.f = null; } }
 function mkDrop(box: Box, c: Ctl): () => int32 { return () => { const r = poke(box, () => c.drop()); return r + box.v; }; }
 function method(): int32 { const c = new Ctl(); c.f = mkDrop(new Box(), c); return c.f!(); }
 
+function narrowed(): int32 {
+	let g: (() => int32) | null = null;
+	g = mk(new Box(), () => { g = null; });
+	if (g != null) return g();
+	return 0;
+}
+
 makeGlobal();
 const r1 = f!();
 makeField();
@@ -37,4 +44,5 @@ makeString();
 const r4 = fstr!();
 const r5 = readAfter();
 const r6 = method();
-console.log(`global ${r1} | field ${r2} | slot ${r3} | string ${r4} | read after ${r5} | method ${r6}`);
+const r7 = narrowed();
+console.log(`global ${r1} | field ${r2} | slot ${r3} | string ${r4} | read after ${r5} | method ${r6} | narrowed ${r7}`);
