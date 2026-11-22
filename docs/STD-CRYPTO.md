@@ -24,6 +24,7 @@ Out of the contract, on purpose: non-blocking TLS on the io engine (`TlsConnecti
 | AES-GCM, AES-CBC | `runtime/crypto/ciphers/aesGcmHw.c` (Arm AES+PMULL, AES-NI+PCLMUL) over the vendor GCM | `AES-GCM`, `AES-CBC` | `pure/aes.ms`, `ghash.ms` |
 | XChaCha20-Poly1305 | `runtime/crypto/ciphers/chacha20*.c`, `poly1305*.c`; Monocypher 4.0.2 as tail and byte oracle | portable | `pure/chacha.ms`, `poly1305.ms` |
 | blake2b, argon2 | Monocypher, vendor argon2 | portable | `pure/blake2b.ms`, `argon2.ms` |
+| blake2s (`std/crypto/blake2s`; `"blake2s"` in `HashAlgorithm` for `digestSync`, HMAC, HKDF, PBKDF2) | `pure/blake2s.ms` | portable; under `nodejs` node's `blake2s256` for the unkeyed 32-byte digest, HMAC, HKDF and PBKDF2, the port for every other output size, keyed forms and the streaming class | `pure/blake2s.ms` (one kernel on both backends; 4 MiB hashed five times on node 24.1, Mac, 2026-11-22: 60-80 MB/s against 26-29 for noble-hashes `blake2s` in the same run, one run each) |
 | Ed25519, X25519 | Monocypher (`runtime/crypto/curves/`) | `Ed25519`, `X25519` where `subtle` has them | `pure/ed25519.ms`, `x25519.ms`, `field25519.ms`; also when `subtle` is missing (a browser outside a secure context) |
 | RSA, ECDSA/ECDH P-256/384 | mbedTLS PSA | `RSASSA-PKCS1-v1_5`, `RSA-PSS`, `RSA-OAEP`, `ECDSA`, `ECDH` | `pure/rsa.ms`, `p256.ms`, `p384.ms` on native `BigInt` |
 | TLS | mbedTLS | none | none |
