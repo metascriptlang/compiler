@@ -118,3 +118,18 @@ test "an importer that expands a library macro changes the macro body the librar
 	assert a.length > 0 && b.length > 0, `${a.join("|")} ## ${b.join("|")}`;
 	assert unused.reads.some((r: string): boolean => r.startsWith("macroBody\ttail:nonNegative\t")), "the macro is recorded by name";
 }
+
+const FIELD_LIB = `export interface Ops { f: () => int32; }
+export function run(o: Ops): int32 { return o.f(); }
+`;
+
+test "an importer that writes a closure field the library calls through changes that field's written fact" {
+	const read = libRows(project("fieldRead", FIELD_LIB, "import { Ops, run } from \"./lib\";\nconst o: Ops = { f: (): int32 => 1 };\nconsole.log(run(o));\n"));
+	const written = libRows(project("fieldWritten", FIELD_LIB, "import { Ops, run } from \"./lib\";\nconst o: Ops = { f: (): int32 => 1 };\no.f = (): int32 => 2;\nconsole.log(run(o));\n"));
+	assert read.built && written.built && read.found && written.found, "lib.ms has a row in both builds";
+	const a = onlyIn(read, written);
+	const b = onlyIn(written, read);
+	assert a.some((r: string): boolean => r.startsWith("writtenField\t") && r.endsWith("\t0")), a.join("|");
+	assert b.some((r: string): boolean => r.startsWith("writtenField\t") && r.endsWith("\t1")), b.join("|");
+	assert read.hash != written.hash, "the written fact moves the lowered tree";
+}
