@@ -404,6 +404,57 @@ export function xchachaOpenInto(
 	return matched;
 }
 
+/**
+ * XChaCha20-Poly1305 seal under a caller-held 24-byte nonce into `out` (plain
+ * length + 16): cipherText then the tag, no nonce; false on a bad nonce or out
+ * length.
+ */
+export function xchachaSealWithNonceInto(
+	key: Readonly<uint32[]>,
+	nonce: InputBytes,
+	aad: InputBytes,
+	plain: InputBytes,
+	out: OutputBytes,
+): boolean {
+	if (nonce.length != 24) return false;
+	const subkey = xchachaSubkey(key, nonce);
+	const words = new Array<uint32>(8);
+	keyWords(subkey, words);
+	const sealed = chacha20Poly1305SealInto(words, xchachaIetfNonce(nonce), aad, plain, out);
+	wipeBytes(subkey);
+	wipeWords(words);
+	return sealed;
+}
+
+/**
+ * Opens cipherText || tag sealed under a caller-held 24-byte nonce into `out`
+ * (sealed length - 16); false, with `out` untouched, on a bad nonce, length or
+ * tag.
+ */
+export function xchachaOpenWithNonceInto(
+	key: Readonly<uint32[]>,
+	nonce: InputBytes,
+	aad: InputBytes,
+	sealed: InputBytes,
+	out: OutputBytes,
+): boolean {
+	if (nonce.length != 24) return false;
+	const subkey = xchachaSubkey(key, nonce);
+	const words = new Array<uint32>(8);
+	keyWords(subkey, words);
+	const opened = chacha20Poly1305OpenInto(words, xchachaIetfNonce(nonce), aad, sealed, out);
+	wipeBytes(subkey);
+	wipeWords(words);
+	return opened;
+}
+
+/** The IETF nonce XChaCha20 continues under: 0x00000000 || nonce[16..24]. */
+function xchachaIetfNonce(nonce: InputBytes): uint8[] {
+	const iv = new Array<uint8>(12);
+	for (let i = 0; i < 8; i++) iv[4 + i] = nonce[16 + i];
+	return iv;
+}
+
 function tagMatches(
 	w: ChaChaWork,
 	sealed: InputBytes,

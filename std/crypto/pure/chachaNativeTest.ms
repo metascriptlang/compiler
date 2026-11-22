@@ -5,6 +5,8 @@ import {
 	chacha20Xor,
 	chacha20Poly1305SealInto,
 	chacha20Poly1305OpenInto,
+	xchachaSealWithNonceInto,
+	xchachaOpenWithNonceInto,
 } from "./chacha";
 import { newPoly1305, updatePoly1305, finishPoly1305 } from "./poly1305";
 
@@ -303,4 +305,48 @@ test "chacha20 refuses a length that would wrap the 32-bit block counter" {
 		new Array<uint8>(129),
 		new Array<uint8>(129),
 	);
+}
+
+const xchachaDraftPlain = "4c616469657320616e642047656e746c656d656e206f662074686520636c617373206f66202739393a204966204920636f756c64206f6666657220796f75206f6e6c79206f6e652074697020666f7220746865206675747572652c2073756e73637265656e20776f756c642062652069742e";
+const xchachaDraftSealed = "bd6d179d3e83d43b9576579493c0e939572a1700252bfaccbed2902c21396cbb731c7f1b0b4aa6440bf3a82f4eda7e39ae64c6708c54c216cb96b72e1213b4522f8c9ba40db5d945b11b69b982c1bb9e3f3fac2bc369488f76b2383565d3fff921f9664c97637da9768812f615c68b13b52ec0875924c1c7987947deafd8780acf49";
+
+test "xchacha20poly1305 under a caller nonce matches draft-irtf-cfrg-xchacha A.3.1 and opens it" {
+	const kw = rfcKey("808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f");
+	const nonce = "404142434445464748494a4b4c4d4e4f5051525354555657".decodeHex();
+	const aad = "50515253c0c1c2c3c4c5c6c7".decodeHex();
+	const out = new Array<uint8>(130);
+	assert xchachaSealWithNonceInto(kw, nonce, aad, xchachaDraftPlain.decodeHex(), out);
+	assert out.encodeHex() == xchachaDraftSealed;
+	const plain = new Array<uint8>(114);
+	assert xchachaOpenWithNonceInto(kw, nonce, aad, out, plain);
+	assert plain.encodeHex() == xchachaDraftPlain;
+	out[129] = (out[129] ^ 1) as uint8;
+	const untouched = new Array<uint8>(114);
+	assert !xchachaOpenWithNonceInto(kw, nonce, aad, out, untouched);
+	assert untouched.encodeHex() == "00".repeat(114);
+}
+
+test "xchacha20poly1305 under a caller nonce agrees with the nonce-prefixed form" {
+	const kw = rfcKey("45".repeat(32));
+	const nonce = "2a".repeat(24).decodeHex();
+	for (const size of [0, 1, 63, 64, 65, 200] as int32[]) {
+		const plain = patterned(size);
+		const prefixed = new Array<uint8>(24 + size + 16);
+		for (let i = 0; i < 24; i++) prefixed[i] = nonce[i];
+		assert xchachaSealInto(kw, [], plain, prefixed);
+		const detached = new Array<uint8>(size + 16);
+		assert xchachaSealWithNonceInto(kw, nonce, [], plain, detached);
+		assert detached.encodeHex() == prefixed.slice(24).encodeHex();
+	}
+}
+
+test "xchacha20poly1305 under a caller nonce refuses a nonce that is not 24 bytes" {
+	const kw = rfcKey("00".repeat(32));
+	const empty: uint8[] = [];
+	for (const length of [11, 12, 23, 25] as int32[]) {
+		const nonce = new Array<uint8>(length);
+		assert !xchachaSealWithNonceInto(kw, nonce, empty, empty, new Array<uint8>(16));
+		assert !xchachaOpenWithNonceInto(kw, nonce, empty, new Array<uint8>(16), empty);
+	}
+	assert !xchachaSealWithNonceInto(kw, new Array<uint8>(24), empty, empty, new Array<uint8>(15));
 }
