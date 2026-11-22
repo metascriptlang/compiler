@@ -581,6 +581,29 @@ build time`: the bundle's tool has neither zlib nor zstd. Not verified: macOS an
 built), a system `objcopy` from `PATH`, an `only_section` that matches nothing (the tool writes an
 empty file without an error), a non-ELF input with `Elf`.
 
+### System integration options and search prefixes
+
+`systemIntegrationOption("zlib", { default })` returns whether this build uses the system's copy of a
+library: `-fsys=zlib` gives true, `-fno-sys=zlib` false, otherwise `default`, otherwise false. A name
+given on the command line that `build.ms` never declares stops the build, as Zig's does:
+`the command line gives -fsys=nope, which build.ms does not declare; it declares the system integrations zlib`.
+`msc build --list` shows each declared one as `-fno-sys=zlib  system integration, enabled (-fno-sys disables)`.
+`--search-prefix <dir>` (repeatable) is where `findProgram(names, paths)` looks first, in `<dir>/bin`,
+then on `PATH`, then in `paths`; an absolute name is returned as it is, and when nothing is found the
+build stops with `findProgram: no program named 'no-such-tool-xyz' found; searched --search-prefix <dir>/bin; PATH; no extra directories`.
+The result is the real path, so a build with a `findProgram` call is configured again each time.
+Each `executable` and `library` node also passes the prefix's `include` and `lib`, when they exist, as
+`--passC=-I<dir>/include` and `--passL=-L<dir>/lib` (seen in `--dry-run`); a prefix that is not a
+directory, or has whitespace in its path, stops the node naming it.
+
+Measured 2026-11-22 on rtx with `src/test/projectConfigCommands.ms` (161 pass on the candidate,
+twice; the new cases fail on the compiler without them): enabling, disabling and defaulting an
+integration, both undeclared forms, the `--list` line, a prefix's `bin/cat` taken over the one on `PATH`,
+`PATH` and `paths` lookup, the not-found message, and the include/lib flags in a dry run. Not
+verified: `--sysroot`, `--libc` and `--system <dir>` (msc has no sysroot flag and the package manager
+has no pre-fetched-directory mode, so they are not ported and stay unknown options), Windows
+(`findProgram` tries no `PATHEXT` suffix), and a C compile that actually uses a prefix's header.
+
 ### The compiler built plainly and through its graph
 
 What `msc build msc` (the root `build.ms`) gives over `msc build src/index.ms --danger --lto=off
