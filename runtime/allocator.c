@@ -216,15 +216,14 @@ struct msHeapSmall {
     msHeapSmall* prev;
     msHeapCell* freeList;
     msHeapSmall* emptiedNext;
-    uint16_t free;
+    uint32_t free;
     uint16_t acc;
-    uint16_t alignOffset;
     uint16_t bumpZeroed;
     _Alignas(16) unsigned char data[];
 };
 
 _Static_assert(sizeof(msHeapSmall) == 64, "a small chunk header costs a cell in classes that divide the page evenly");
-_Static_assert(MS_HEAP_PAGE_SIZE <= UINT16_MAX, "a small chunk's free and acc counts are 16 bits");
+_Static_assert(MS_HEAP_PAGE_SIZE <= UINT16_MAX, "a small chunk's acc count is 16 bits");
 
 #define MS_HEAP_SMALL_ROOM (MS_HEAP_PAGE_SIZE - sizeof(msHeapSmall))
 
@@ -954,7 +953,7 @@ static inline __attribute__((always_inline)) void msHeapLinkHome(msHeapRegion* a
     cell->next = chunk->freeList;
     chunk->freeList = cell;
     uint32_t before = chunk->free;
-    chunk->free = (uint16_t)(before + size);
+    chunk->free = before + size;
     msHeapGainedRoom(a, chunk, size, before);
 }
 
@@ -994,7 +993,7 @@ static void msHeapEndRun(msHeapRegion* a, msHeapRun* run) {
     chunk->freeList = run->head;
     a->occupied -= total;
     uint32_t before = chunk->free;
-    chunk->free = (uint16_t)(before + total);
+    chunk->free = before + total;
     msHeapGainedRoom(a, chunk, size, before);
     run->chunk = NULL;
 }
@@ -1079,9 +1078,8 @@ static __attribute__((noinline)) msHeapSmall* msHeapOpenSmall(msHeapRegion* a, s
     msHeapSetSize(&chunk->base, cellSize);
     chunk->freeList = NULL;
     chunk->emptiedNext = NULL;
-    chunk->alignOffset = 0;
     __atomic_store_n(&chunk->acc, 0, __ATOMIC_RELAXED);
-    chunk->free = (uint16_t)MS_HEAP_SMALL_ROOM;
+    chunk->free = MS_HEAP_SMALL_ROOM;
     chunk->bumpZeroed = zeroed;
     msHeapRelistSmall(a, chunk);
     return chunk;
@@ -1153,7 +1151,7 @@ static inline __attribute__((always_inline)) void* msHeapTake(size_t size, int* 
             __atomic_store_n(&chunk->acc, (uint16_t)(chunk->acc + cellSize), __ATOMIC_RELAXED);
         }
         if (!*zeroed) msHeapSetMark(result, 0);
-        chunk->free -= (uint16_t)cellSize;
+        chunk->free -= cellSize;
         if (chunk->free < cellSize) msHeapRemoveSmall(a, chunk);
         a->occupied += cellSize;
         return result;
