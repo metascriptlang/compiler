@@ -27,7 +27,7 @@ import { markConsumedName, symbolConsumeKey } from "./spawnAffinity";
 import { isNodeWireMetaField } from "../raiser/wire";
 import { isMetaNodeSym } from "../compiler/meta/nodeSym";
 import { isContextSensitive, isLiteralTree } from "./speculate";
-import { forEachChild, anyDescendant, Visit } from "../ast/visitor";
+import { forEachChild, bodyAwaits } from "../ast/visitor";
 import { ScopeKind, moduleScopeOf, openScope, closeScope, SymbolFlag, findOverloadImpl, hasFlag, hasOverloads, isTypeSymbol, lookupSymbol, makeSymbol, makeSymbolState, markConsumed, setFlag, symbolCarried, parentClassSymOf, enumMemberName, RoutineFlag, routineFlagSet, classDeclNodeOf, builtinKindName } from "./symbol";
 import { isBuiltinDirective } from "./decoratorHelpers";
 import { expandTemplate, isTemplateSym, gensymSplicePrefix, referencedParams, substituteParams } from "./template";
@@ -3913,17 +3913,9 @@ function callsOwnActorMethod(ctx: CheckerContext, receiver: Node, method: Symbol
 	return decl != null && decl.kind == NodeKind.MethodDecl && !routineFlagSet((decl.data as MethodDeclData).methodFlags).has(RoutineFlag.Async);
 }
 
-function awaitVerdict(n: Node): Visit {
-	return match (n.kind) {
-		NodeKind.AwaitExpr => Visit.Hit,
-		NodeKind.FunctionDecl | NodeKind.FunctionExpr | NodeKind.ArrowFunction => Visit.Skip,
-		_ => Visit.Descend,
-	};
-}
-
 function suspendsInBody(method: Symbol | null): boolean {
 	const decl = method != null ? method.declNode : null;
-	return decl != null && decl.kind == NodeKind.MethodDecl && anyDescendant((decl.data as MethodDeclData).methodBody, awaitVerdict);
+	return decl != null && decl.kind == NodeKind.MethodDecl && bodyAwaits((decl.data as MethodDeclData).methodBody);
 }
 
 function declTakesReceiver(declNode: Node): boolean {
@@ -5994,7 +5986,8 @@ function resolveExtensionOverloadCall(ctx: CheckerContext, exts: ExtensionMethod
 	const callee = (callNode.data as CallExprData).callee;
 	callee.resolvedSym = callNode.resolvedSym;
 	callee.nodeType = winnerType;
-	return narrowToSignatureReturn(ctx, callNode, callNode.resolvedSym, extWinnerSym ?? callNode.resolvedSym!, inferGenericReturn(ctx, winnerType, argTypes, null, callNode), actorCall);
+	const suspendingSelfCall = callNode.flags.has(NodeFlag.ActorSelfCall) && suspendsInBody(extWinnerSym ?? callNode.resolvedSym);
+	return narrowToSignatureReturn(ctx, callNode, callNode.resolvedSym, extWinnerSym ?? callNode.resolvedSym!, inferGenericReturn(ctx, winnerType, argTypes, null, callNode), actorCall || suspendingSelfCall);
 }
 
 function upcastReceiver(callNode: Node, instType: Type | null): void {

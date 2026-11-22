@@ -63,6 +63,18 @@ export function anyDescendant(node: Node | null, verdict: (n: Node) => Visit): b
 	return found;
 }
 
+function awaitVerdict(n: Node): Visit {
+	return match (n.kind) {
+		NodeKind.AwaitExpr => Visit.Hit,
+		NodeKind.FunctionDecl | NodeKind.FunctionExpr | NodeKind.ArrowFunction => Visit.Skip,
+		_ => Visit.Descend,
+	};
+}
+
+export function bodyAwaits(body: Node | null): boolean {
+	return anyDescendant(body, awaitVerdict);
+}
+
 function nameNode(name: string): Node {
 	return createNodeAt(NodeKind.Identifier, { name }, makeLoc(1, 1));
 }

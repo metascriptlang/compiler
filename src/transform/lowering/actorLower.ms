@@ -19,7 +19,7 @@ import { TransformContext, ModuleFact, freshTempSym, freshOwnedSym, mintSym, not
 import { canFormAcycle } from "../cycles";
 import { mapChildren } from "../walker";
 import { parseInput } from "../testUtil";
-import { anyDescendant, Visit } from "../../ast/visitor";
+import { bodyAwaits } from "../../ast/visitor";
 import { setFlag, SymbolFlag, RoutineFlag, routineFlagSet } from "../../checker/symbol";
 import { mayHoldCycleRoot, disownStmt, disownReturns } from "./spawnLower";
 import { methodToFunctionDecl } from "./methodToFunction";
@@ -1184,18 +1184,6 @@ function injectActorPoll(program: Node): Node {
 
 // ===== Phase 5: Pre-async extraction of suspending actor methods =====
 
-function awaitVerdict(n: Node): Visit {
-	return match (n.kind) {
-		NodeKind.AwaitExpr => Visit.Hit,
-		NodeKind.FunctionDecl | NodeKind.FunctionExpr | NodeKind.ArrowFunction => Visit.Skip,
-		_ => Visit.Descend,
-	};
-}
-
-export function bodyContainsAwait(node: Node | null): boolean {
-	return anyDescendant(node, awaitVerdict);
-}
-
 // Pre-async pipeline: extract async actor methods as top-level FunctionDecl so
 // asyncDesugar + asyncBridge can process them into stepper state machines.
 // Marks extracted methods with methodFlags = "async_actor" sentinel for Phase B.
@@ -1227,7 +1215,7 @@ export function lowerActorPre(program: Node, ctx: TransformContext): Node {
 			// Skip lifecycle hooks — not message-dispatched
 			if (md.methodIsStatic || isLifecycleHook(md.methodName)) continue;
 			// Detect: method is explicitly async OR its body contains await
-			const isAsync = routineFlagSet(md.methodFlags).has(RoutineFlag.Async) || bodyContainsAwait(md.methodBody);
+			const isAsync = routineFlagSet(md.methodFlags).has(RoutineFlag.Async) || bodyAwaits(md.methodBody);
 			if (!isAsync) continue;
 
 			// Extract as top-level FunctionDecl with fnFlags: "async"
@@ -1558,7 +1546,7 @@ export function lowerActor(program: Node, ctx: TransformContext): Node {
 function programAwaits(src: string): boolean {
 	const parsed = parseInput(src);
 	if (!parsed.ok) throw new Error("parse: " + src);
-	return bodyContainsAwait(parsed.value);
+	return bodyAwaits(parsed.value);
 }
 
 test "an await under any statement kind marks the body as suspending" {

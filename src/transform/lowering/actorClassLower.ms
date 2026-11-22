@@ -24,7 +24,7 @@ import { TransformContext, newLoweredSym, freshOwnedSym, mintSym } from "../cont
 import { makeCall, makeBlock, makeExprStmt, makeReturn, makeMember, makeIdentResolved, makeTypedIdentResolved, makeLocalDecl, makeIf, runtimeRef, syntheticToken } from "../util";
 import { createFunction, createClosureType, createPromise, voidType, booleanType, getSysType, isAwaitable, awaitedType } from "../../checker/types";
 import { routineFlagSet, RoutineFlag, setFlag, SymbolFlag } from "../../checker/symbol";
-import { bodyContainsAwait } from "./actorLower";
+import { bodyAwaits } from "../../ast/visitor";
 
 function methodOf(member: Node): Node | null {
 	if (member.kind == NodeKind.MethodDecl) return member;
@@ -40,7 +40,7 @@ function isHook(name: string): boolean {
 }
 
 function suspends(md: MethodDeclData): boolean {
-	return routineFlagSet(md.methodFlags).has(RoutineFlag.Async) || bodyContainsAwait(md.methodBody);
+	return routineFlagSet(md.methodFlags).has(RoutineFlag.Async) || bodyAwaits(md.methodBody);
 }
 
 function makeArrow(params: Symbol[], paramTypes: Type[], body: Node, ret: Type, isAsync: boolean, loc: SourceLocation): Node {
