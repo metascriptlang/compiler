@@ -5,6 +5,10 @@
 //   string. A payload that is the actor's own state is refused: actorReplyStateRejects.ms.
 //
 // RED MEANS: the reply rule refuses a Result of a fresh value.
+//   Proven red 2026-11-22 for the Result rule: with the `Result.ok/err` arm of `sharedReplyPart` in
+//   src/checker/sendable.ms disabled, `rows` and `copy` are refused and both lanes fail. The literal
+//   `Result.ok([1, 2])` case does not flip under that rule (a literal is fresh by itself); its red is the old
+//   compiler's "the reply of 'literal' ... it replies with a value, which stays in the actor" only.
 //
 // GUARD-JS
 

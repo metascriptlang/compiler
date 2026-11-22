@@ -7,6 +7,10 @@
 //
 // RED MEANS: a constructor argument is no longer classified as a message argument. Old output
 //   (host msc 97e4f6ca592, C and JS): `fn to ctor 1 1`, the actor ran `hits = hits + 1` on its own thread.
+//   Proven red 2026-11-22: with the `checkActorArgSendable` call for an actor `new` disabled in
+//   src/checker/callResolve.ms, [drc] and [js] fail with "line 37 is marked GUARD-REFUSED but the build
+//   reports no error there" and the missing "closures may capture mutable state" diagnostic. Line 38 keeps
+//   its refusal, which comes from the Sendable-closure module-state rule, not the crossing check.
 //
 // GUARD-JS
 // GUARD-CHECK-FAIL closures may capture mutable state; take a Sendable<F> instead

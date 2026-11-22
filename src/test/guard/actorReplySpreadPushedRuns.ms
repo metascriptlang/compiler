@@ -7,6 +7,9 @@
 // RED MEANS: the sole-owner check treats a pushed spread as not fresh again. Old output: "the reply of
 //   'pushedSpread' may cross to the caller while the actor still reaches it — 'out' is not the sole owner —
 //   the argument passed into 'out.push' at 12:12 is not a fresh value".
+//   Proven red 2026-11-22: with `storedFresh` in src/checker/effects.ms returning false for a spread, a
+//   builder-built compiler fails this guard [drc] and [js] with the old message at the `pushedSpread`
+//   reply (29:12); the host msc passes both.
 //
 // GUARD-JS
 
