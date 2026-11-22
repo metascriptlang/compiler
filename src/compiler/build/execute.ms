@@ -200,9 +200,16 @@ function targetFlags(n: GraphNode): string[] {
 	return flags;
 }
 
-// Each --search-prefix's include/ and lib/ that exist, as the C compiler and linker flags msc passes through.
-function searchPrefixFlags(x: Execution, n: GraphNode): string[] {
+// --sysroot, then each --search-prefix's include/ and lib/ that exist, as the C compiler and linker flags msc passes through.
+function systemRootFlags(x: Execution, n: GraphNode): string[] {
 	const flags: string[] = [];
+	const root = x.opts.graphSysroot;
+	if (root != "") {
+		if (!isDir(root)) throw new Error(`${label(n)}: the --sysroot '${root}' is not a directory`);
+		if (root.includes(" ") || root.includes("\t")) throw new Error(`${label(n)}: the --sysroot '${root}' has whitespace, which --passC and --passL cannot carry`);
+		flags.push(`--passC=--sysroot=${root}`);
+		flags.push(`--passL=--sysroot=${root}`);
+	}
 	for (const prefix of x.opts.graphSearchPrefixes) {
 		if (!isDir(prefix)) throw new Error(`${label(n)}: unable to open the --search-prefix directory '${prefix}'`);
 		if (prefix.includes(" ") || prefix.includes("\t")) throw new Error(`${label(n)}: the --search-prefix directory '${prefix}' has whitespace, which --passC and --passL cannot carry`);
@@ -225,7 +232,7 @@ function runCompile(x: Execution, n: GraphNode, staticLib: boolean): Job | null 
 	for (const d of n.defines) args.push(`-d:${d}`);
 	const linked = n.link.map((libId: int32): string => `--passL=${x.outputs.get(libId)!}`);
 	for (const flag of linked) args.push(flag);
-	for (const flag of searchPrefixFlags(x, n)) args.push(flag);
+	for (const flag of systemRootFlags(x, n)) args.push(flag);
 	const compiler = n.compiler >= 0 ? x.outputs.get(n.compiler)! : execPath;
 	if (x.dryRun) {
 		console.log(`${compiler} ${args.join(" ")}`);

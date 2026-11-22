@@ -116,6 +116,7 @@ export interface CliOptions {
 	dryRun: boolean;           // build --dry-run: print every command the build graph would run, run none
 	graphOptions: string[];    // -Dname=value: an option build.ms declares with option()
 	graphSystemLibs: string[]; // -fsys=name / -fno-sys=name, each "on:name" or "off:name", in command-line order
+	graphSysroot: string;      // --sysroot <dir>: absolute; compile nodes pass it to the C compiler and linker
 	graphSearchPrefixes: string[];   // --search-prefix <dir>: absolute; findProgram looks in each bin/, compile nodes add each include/ and lib/
 	graphJobs: int32;          // -j<n>: build graph processes at once; 0 = one per cpu
 	graphSeed: int32;          // --seed=<n>: start ready graph nodes in a shuffled order
@@ -260,6 +261,7 @@ export function newCliOptions(): CliOptions {
 		dryRun: false,
 		graphOptions: [],
 		graphSystemLibs: [],
+		graphSysroot: "",
 		graphSearchPrefixes: [],
 		graphJobs: 0,
 		graphSeed: 0,
@@ -678,6 +680,17 @@ export function applyArgs(opts: CliOptions, args: string[], argStart: int32): Re
 			const name = arg.slice(on ? 6 : 9, arg.length);
 			if (name == "" || name.includes("\n")) return Result.err(`${on ? "-fsys" : "-fno-sys"}: expected the name of a system integration build.ms declares`);
 			opts.graphSystemLibs.push(`${on ? "on" : "off"}:${name}`);
+		} else if (arg == "--sysroot" || arg.startsWith("--sysroot=")) {
+			let value = "";
+			if (arg == "--sysroot") {
+				if (i + 1 >= args.length || args[i + 1].startsWith("-")) return Result.err("--sysroot: expected a non-empty directory");
+				i += 1;
+				value = args[i];
+			} else {
+				value = arg.slice(10, arg.length);
+			}
+			if (value == "") return Result.err("--sysroot: expected a non-empty directory");
+			opts.graphSysroot = isAbsolute(value) ? value : join(cwd(), value);
 		} else if (arg == "--search-prefix" || arg.startsWith("--search-prefix=")) {
 			let value = "";
 			if (arg == "--search-prefix") {
@@ -1041,6 +1054,15 @@ test "system integration and search prefix switches are collected in order" {
 	assert opts.graphSystemLibs.join(",") == "on:zlib,off:png";
 	assert opts.graphSearchPrefixes.join(",") == "/opt/a,/opt/b";
 	for (const args of [["-fsys="], ["-fno-sys="], ["--search-prefix"], ["--search-prefix="], ["--search-prefix", "--release"]]) assert !applyArgs(newCliOptions(), args, 0).ok;
+}
+
+test "sysroot takes a directory in either form and refuses none" {
+	const opts = newCliOptions();
+	assert applyArgs(opts, ["build", "--sysroot=/opt/root"], 0).ok;
+	assert opts.graphSysroot == "/opt/root";
+	assert applyArgs(opts, ["--sysroot", "/opt/other"], 0).ok;
+	assert opts.graphSysroot == "/opt/other";
+	for (const args of [["--sysroot"], ["--sysroot="], ["--sysroot", "--release"]]) assert !applyArgs(newCliOptions(), args, 0).ok;
 }
 
 test "the last explicit global cache toggle wins" {
