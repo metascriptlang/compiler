@@ -393,7 +393,7 @@ When `--os=bare` is combined with `--mm=manual`, the runtime uses a static arena
 | `src/codegen/c/index.ms` | `genProjectDispatcher` takes `osTarget` param, generates per-OS entry points | ~30 |
 | `runtime/core/system.c` | Skipped for a bare manual build (manual.h provides all functions inline); bare DRC compiles it | 2 |
 | `runtime/promise/dispatchFull.c` | Wrapped in `#if !defined(MSOS_BARE) && !defined(MSOS_WASM) && !defined(MSOS_EMCC)` | 2 |
-| `runtime/promise/combinator.c` | Same three-way guard | 2 |
+| `std/core/promise/index.cms` | Imports `./combinator` only under `when (drc && !bare && !solana)` | 1 |
 | `runtime/promise/pool.c` | Same three-way guard | 2 |
 
 **Dynamic entry points per `--os`:**

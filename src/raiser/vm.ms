@@ -991,7 +991,7 @@ function futureSettled(vm: RaiserVM, handle: int64): void {
 	for (const t of thens) thenFire(vm, t, handle);
 }
 
-// --- .then (runtime/promise/combinator.c msFutureThen) ---
+// --- .then (std/core/promise/combinator.cms msFutureThen) ---
 
 function thenWriteArg(t: RaiserThen, regs: RaiserRegFile, tag: int32, val: RaiserValue): void {
 	const cls = tag & 7;
@@ -1141,7 +1141,7 @@ function vmHandleFutureThen(vm: RaiserVM, ia: int32, ib: int32, ic: int32): void
 	setRegConform(vm, ia, raiserFuture(output));
 }
 
-// --- Combinators: Promise.all, race and any (runtime/promise/combinator.c) ---
+// --- Combinators: Promise.all, race and any (std/core/promise/combinator.cms) ---
 
 function futureCompleteFrom(vm: RaiserVM, handle: int64, source: RaiserFuture): void {
 	const f = futureAt(vm, handle);
