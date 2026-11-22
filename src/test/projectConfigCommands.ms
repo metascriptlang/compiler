@@ -776,6 +776,35 @@ const toldFirst = storedStdout(run(chosen, ["build", "--colors=off", "told"]));
 put(`${chosen}/build.ms`, chosenBuild("[\"tier=4\"]"));
 record("the defines of an executable reach its program, and other defines build it again", `fast 3 ${chosen}|slow 4 ${chosen}`, `${toldFirst}|${storedStdout(run(chosen, ["build", "--colors=off", "told"]))}`);
 
+const pinned = `${root}/pinned`;
+ensureDir(pinned);
+put(`${pinned}/build.ms`, [
+	"import { systemCommand, step, Command } from \"std/build\";",
+	"function timed(name: string): Command {",
+	"\treturn systemCommand([\"sh\", \"-c\", `date +%s%N > ${name}.start; sleep 2; date +%s%N > ${name}.end`]);",
+	"}",
+	"export const both = step({ description: \"both\", inputs: [timed(\"a\"), timed(\"b\")], make: (): void => {} });",
+	"",
+].join("\n"));
+if (platform == "linux") {
+	if (!execFileCapture("taskset", ["-c", "0", "true"], pinned).ok) {
+		console.log("project-config: taskset is required for the cpu-affinity case and does not work here");
+		exit(1);
+	}
+	const onOneCpu = (args: string[]): string => {
+		for (const f of ["a.start", "a.end", "b.start", "b.end"]) removeAll(`${pinned}/${f}`);
+		const r = execFileCapture("taskset", ["-c", "0", compiler].concat(args), pinned);
+		if (!r.ok) return `exit ${r.error.exitCode}: ${(r.error.output + r.error.errorOutput).trim()}`;
+		const at = (file: string): number => {
+			const text = readFile(`${pinned}/${file}`);
+			return text.ok ? parseFloat(text.value) : NaN;
+		};
+		return at("a.start") < at("b.end") && at("b.start") < at("a.end") ? "overlapped" : "one after the other";
+	};
+	record("msc build with one allowed cpu runs two independent commands one after the other", "one after the other", onOneCpu(["build", "--colors=off", "both"]));
+	record("msc build with one allowed cpu and -j2 runs two independent commands at once", "overlapped", onOneCpu(["build", "--colors=off", "-j2", "both"]));
+}
+
 let failures = 0;
 console.log(`root ${root}`);
 for (const r of results) {
