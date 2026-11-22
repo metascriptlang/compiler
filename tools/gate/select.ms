@@ -38,7 +38,7 @@ function matches(set: Glob[], path: string): boolean {
 const inert = globs(["*.md", "/docs/", "/.claude/", "/.github/", "/.gitignore", "/LICENSE*", "/LICENSE*/", "/src/test/known-red.json"]);
 const floorExempt = globs(["/tools/"]);
 const solanaSdk = ["/std/{solana,crypto,meta,serialize/json}/", "/runtime/{solana,freestanding}/", "/tools/solana/", "/examples/{escrow,anchorBench}/", "/runtime/manual.h", "/src/test/c/solana*", "/src/test/c/solana*/"];
-const solanaCompiler = ["/src/{checker,codegen/c,monomorphize}/", "/src/module/cparse/target.ms", "/src/compiler/meta/", "/src/compiler/{buildConfig,cc,compile,defines,options,toolchain}.ms"];
+const solanaCompiler = ["/src/{checker,codegen/c,monomorphize}/", "/src/module/cparse/target.ms", "/src/compiler/meta/", "/src/compiler/{buildConfig,cc,compile,defines,options,toolchain}.ms", "/src/raiser/{hostTable,wire,bigintHost}.ms"];
 const emits = ["/src/{analyzer,ast,binder,checker,codegen,diagnostics,lexer,module,monomorphize,parser,raiser,transform,utils}/", "/src/compiler/meta/", "/src/compiler/*.ms", "/src/index.ms", "/{std,runtime,vendor}/"];
 
 interface Rule {
@@ -61,12 +61,12 @@ const RULES: Rule[] = [
 	rule("tests,corpus", emits),
 	rule("solana", solanaSdk.concat(solanaCompiler)),
 	rule("guard", ["/{std,runtime}/solana/"]),
-	rule("guard", ["/src/test/guard/", "/src/compiler/meta/", "/std/meta/", "/src/checker/bindNames.ms"]),
+	rule("guard", ["/src/test/guard/", "/src/compiler/meta/", "/src/raiser/{hostTable,wire,bigintHost}.ms", "/std/meta/", "/src/checker/bindNames.ms"]),
 	rule("corpus,san", ["/src/test/corpus/"]),
 	rule("san,guard", ["/src/analyzer/", "/runtime/drc.*", "/runtime/drc.*/", "/runtime/{arena,manual}.h*", "/runtime/{arena,manual}.h*/", "/runtime/{promise,actor}/", "/src/transform/lowering/{destructorLifting,deferLower,ctorLower}.ms"]),
 	rule("fmt", ["/src/compiler/fmt/", "/src/{parser,lexer}/", "/src/test/fmt/", "/std/meta/", "/{src,std}/**/*.ms"]),
 	rule("cache", ["/src/compiler/{cache,cc,compile,toolchain}.ms", "/src/test/cache/"]),
-	rule("boundary", ["/src/compiler/{buildConfig,cache,cc,commands,compile,defines,options,toolchain}.ms", "/src/compiler/meta/{hostTable,typeQuery}.ms", "/src/compiler/package/", "/src/index.ms", "/src/test/{nativeBuildBoundary,projectConfigCommands,preludePackKey,packageGitDeps}.ms", "/src/compiler/build/", "/std/build/", "/{runtime,vendor}/", "/std/{fs,process}/"]),
+	rule("boundary", ["/src/compiler/{buildConfig,cache,cc,commands,compile,defines,options,toolchain}.ms", "/src/compiler/meta/{hostTable,typeQuery}.ms", "/src/compiler/package/", "/src/raiser/hostTable.ms", "/src/index.ms", "/src/test/{nativeBuildBoundary,projectConfigCommands,preludePackKey,packageGitDeps}.ms", "/src/compiler/build/", "/std/build/", "/{runtime,vendor}/", "/std/{fs,process}/"]),
 ];
 const rcScanned = globs(["/{src,std,runtime}/"]);
 const reachesRaiser = globs(["/src/raiser/", "/src/codegen/raiser/", "/src/transform/raiserLowering.ms", "/src/compiler/meta/hostTable.ms", "*.rms", "/src/test/corpus/run.ms", `/${PROGRAMS}`]);
