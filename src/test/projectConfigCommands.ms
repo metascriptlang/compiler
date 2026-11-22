@@ -1,7 +1,7 @@
 // Project-config boundary test: every command takes the project's build.ms from the project root of the
 // entry file, so it must run the real `msc` over a project whose build.ms is not in the working directory.
 // Run: msc run --target=raiser src/test/projectConfigCommands.ms <msc>
-import { argv, cwd, execFileCapture, exit, platform } from "std/process";
+import { argv, cwd, env, execFileCapture, exit, platform } from "std/process";
 import { ensureDir, exists, readFile, removeAll, writeFile } from "std/fs";
 
 interface CaseResult {
@@ -352,7 +352,7 @@ record("expectExitCode accepts the code it names", "passed", passes(run(checks, 
 record("runArtifact runs the built executable and can capture its stdout", "app second", storedStdout(run(checks, ["build", "--colors=off", "shown"])));
 const namedOut = storedStdout(run(checks, ["build", "--colors=off", "named"]));
 record("addPrefixedArtifactArg passes the built executable's path", "--msc=/tmp/…/checks/out/app", namedOut == `--msc=${absolute(checks)}/out/app${exeExt}` ? "--msc=/tmp/…/checks/out/app" : namedOut);
-record("mscExe() is the msc that runs the build", compiler, storedStdout(run(checks, ["build", "--colors=off", "self"])));
+record("mscExe() is the msc that runs the build", compiler, storedStdout(run(checks, ["build", "--colors=off", "self"])).replaceAll("\\", "/"));
 record("arguments after -- reach the command node msc build names", "args a b", lastLine(run(checks, ["build", "--colors=off", "echoed", "--", "a", "b"])));
 run(checks, ["build", "--colors=off", "said"]);
 record("expectStdOutEqual passes on the bytes it names and is reused", "1|reused: said",
@@ -369,6 +369,12 @@ record("expectStdErrMatch fails when stderr lacks the text", "expected to find i
 	silent.includes("========= expected to find in stderr: =========\nloud\n") && silent.includes("========= but stderr does not contain it: =====\nquiet") ? "expected to find in stderr: loud" : silent);
 
 const fed = `${root}/fed`;
+// The sh of Git Bash makes up HOME when it starts with nothing, so Windows asks after a variable it does not make up.
+const inheritedName = platform == "windows" ? "APPDATA" : "HOME";
+if (env.get(inheritedName) == "") {
+	console.log(`project-config: ${inheritedName} is not set here, so clearEnvironment has nothing to drop`);
+	exit(1);
+}
 ensureDir(`${fed}/scratch/deep`);
 put(`${fed}/scratch/deep/left.txt`, "left\n");
 put(`${fed}/words.txt`, "from a file\n");
@@ -383,7 +389,7 @@ put(`${fed}/build.ms`, [
 	"piped.captureStdOut();",
 	`export const complained = systemCommand(["sh", "-c", "echo kept; echo aside >&2", "${fed}"]);`,
 	"const aside = complained.captureStdErr();",
-	"export const bare = systemCommand([\"sh\", \"-c\", \"echo ${HOME:-none} ${DROPPED:-none} ${ONLY:-none}\"]);",
+	`export const bare = systemCommand(["sh", "-c", "echo \${${inheritedName}:-none} \${DROPPED:-none} \${ONLY:-none}"]);`,
 	"bare.setEnvironmentVariable(\"DROPPED\", \"x\");",
 	"bare.clearEnvironment();",
 	"bare.setEnvironmentVariable(\"ONLY\", \"one\");",
@@ -416,7 +422,7 @@ record("checkFile fails when the file lacks the text and shows both", "expected 
 	lacking.includes("========= expected to find: ===================\nabsent\n") && lacking.includes("========= but file does not contain it: =======\naside") ? "expected to find: absent, file has: aside" : lacking);
 const differs = run(fed, ["build", "--colors=off", "differs"]);
 record("checkFile fails on other bytes and names the file", "expected: other, found: fixed, from fixed.txt",
-	differs.includes("========= expected: =====================\nother\n") && differs.includes("========= but found: ====================\nfixed\n") && differs.includes(`========= from the following file: ======\n${fed}/fixed.txt`) ? "expected: other, found: fixed, from fixed.txt" : differs);
+	differs.includes("========= expected: =====================\nother\n") && differs.includes("========= but found: ====================\nfixed\n") && differs.includes(`========= from the following file: ======\n${absolute(fed)}/fixed.txt`) ? "expected: other, found: fixed, from fixed.txt" : differs);
 record("fail stops the build with its message", "stop: unhandled exception: not on this platform", errorLine(run(fed, ["build", "--colors=off", "stop"])));
 run(fed, ["build", "--colors=off", "cleared"]);
 record("removeDirTree deletes a directory and everything under it", "gone", exists(`${fed}/scratch`) ? "still there" : "gone");
@@ -488,7 +494,7 @@ put(`${bounded}/build.ms`, [
 	"}",
 	"export const both = step({ description: \"both\", inputs: [exclusive(\"a\", 600e6), exclusive(\"b\", 600e6)], make: (): void => {} });",
 	"export const huge = exclusive(\"huge\", 1e18);",
-	"export const greedy = systemCommand([\"sh\", \"-c\", \"held=$(head -c 100000000 /dev/zero | tr \\\\\\\\0 a); echo ${#held}\"]);",
+	"export const greedy = systemCommand([\"sh\", \"-c\", \"held=$(head -c 100000000 /dev/zero | tr '\\\\0' a); echo ${#held}\"]);",
 	"greedy.maxRss = 20e6;",
 	"export const modest = systemCommand([\"true\"]);",
 	"modest.maxRss = 20e6;",
@@ -521,7 +527,8 @@ const aboveTotal = errorLine(run(bounded, ["build", "--colors=off", "huge"]));
 record("without --maxrss the bound is the machine's memory", "MiB this build may use", aboveTotal.endsWith("MiB this build may use (--maxrss)") ? "MiB this build may use" : aboveTotal);
 for (const name of ["crashed", "crashedChecked"]) {
 	const crash = errorLine(run(bounded, ["build", "--colors=off", name]));
-	record(`a ${name == "crashed" ? "" : "checked "}command killed by a signal fails the build`, "killed by signal 11", crash.includes("was killed by signal 11") ? "killed by signal 11" : crash);
+	const reported = platform == "windows" ? crash.includes(" exited with ") && !crash.includes("signal") : crash.includes("was killed by signal 11");
+	record(`a ${name == "crashed" ? "" : "checked "}command killed by a signal fails the build`, platform == "windows" ? "exited with a code, no signal" : "killed by signal 11", reported ? (platform == "windows" ? "exited with a code, no signal" : "killed by signal 11") : crash);
 }
 
 const hostile = `${root}/hostile`;
