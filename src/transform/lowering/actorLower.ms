@@ -309,6 +309,7 @@ function stateReceiverType(method: Node): Type | null {
 function recordActorImpl(ctx: TransformContext, method: Node, implSym: Symbol): void {
 	if (method.resolvedSym == null) throw new Error(`internal: actor method '${(method.data as MethodDeclData).methodName}' reached actor lowering without its symbol`);
 	ctx.actorImpls.set(method.resolvedSym, implSym);
+	setFlag(implSym, SymbolFlag.ActorImpl);
 }
 
 // Resolved ident needed so ensureCrossModuleProto reads implSym.mutatedParams

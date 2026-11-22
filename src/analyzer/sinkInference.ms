@@ -35,7 +35,7 @@ function inferable(decl: Node, overriding: HashSet<Symbol>, ctx: TransformContex
 	if (entry != null && entry.overloaded) return false;
 	if (hasFlag(sym, SymbolFlag.ImportC) || hasFlag(sym, SymbolFlag.GeneratedOp) || hasFlag(sym, SymbolFlag.OverloadSig) || hasFlag(sym, SymbolFlag.Borrow) || hasFlag(sym, SymbolFlag.CompileTime)) return false;
 	if (sym.instantiatedFrom != null) return false;
-	if (hasFlag(sym, SymbolFlag.Forward) || hasFlag(sym, SymbolFlag.WasForwarded) || hasFlag(sym, SymbolFlag.Async)) return false;
+	if (hasFlag(sym, SymbolFlag.Forward) || hasFlag(sym, SymbolFlag.WasForwarded) || hasFlag(sym, SymbolFlag.Async) || hasFlag(sym, SymbolFlag.ActorImpl)) return false;
 	const t = sym.symbolType;
 	if (t == null || t.kind != TypeKind.Function || t.callConv == CallingConvention.CcInline || isGeneratorBody(d.fnBody)) return false;
 	return decl.paramSyms != null && decl.paramSyms.length == t.typeChildren.length;
