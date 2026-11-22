@@ -1050,7 +1050,7 @@ what identity is made of; the rest is registry metadata shown by `msc publish`.
 |---|---|---|
 | `"file:../libpkg"` | local folder, relative to the project root or absolute | none — `build.ms` is the whole truth |
 | `"1.2.3"` | registry, **exact minimum version** | `msc.lock` |
-| `"git:github.com/owner/repo@v1.2.3"` | not supported yet: `msc add` and `msc install` refuse it | — |
+| `"git:github.com/owner/repo@v1.2.3"` | a tag, branch or 40-character commit of `https://github.com/owner/repo`; `git:file:///abs/repo.git@ref` names a local repository | `msc.lock` |
 
 There are no range operators — `^`, `~`, `>=`, `*` are errors, by design. A registry dep resolves
 the version `msc.lock` names for it and nothing else: there is no Maximum Version Selection, and
@@ -1077,31 +1077,47 @@ import { greeting } from "greeter/src/index";
 
 `file:` deps are followed transitively (a dep's own `build.ms` `deps`/`devDeps` are read, depth
 capped at 20). Registry deps resolve through `msc.lock` to `~/.metascript/cache/extracted/<name>@<version>/`. A git
-entry resolves to `cache/extracted/<url>@<commit>/` only when it carries a `commit`; no command writes
-one or fills that directory.
+entry resolves to `cache/extracted/<url>@<commit>/` when it carries a `commit`; `msc add` writes the entry
+and fills that directory, `msc install` fills it again when it is missing.
 
 ### `msc.lock`
 
 Plain JSON, written by `msc add` for registry sources, read by every build. `file:` deps
 never appear in it — moving the folder is the upgrade. Reader/writer: `src/compiler/package/lockfile.ms`.
 
-`msc install` fails (exit 1, naming the dep) when `msc.lock` holds a git entry, when a registry
-entry needs a package with no entry of its own, when `build.ms` names a registry or git dep
-and `msc.lock` is missing or unreadable, and when a valid `msc.lock` has no entry for a dep of
-`deps` or `devDeps` (measured with the same candidate, and for the last case with a candidate
-built from `dcfa369ab`):
+`msc add foo@git:github.com/acme/foo@v1.2.3` (also with `-D`; the name is required) resolves the ref with the
+system `git` (`ls-remote`: an annotated tag gives its peeled commit, a tag wins over a branch of the same name; a
+40-hex ref is taken as the commit), fetches that one commit at depth 1 into a staging directory, drops `.git`,
+hashes the tree and renames it to `cache/extracted/<url>@<commit>/`. The lock entry carries `url`, `ref`, `commit` and
+`integrity`, the tree hash `sha256-<base64>`: the files sorted by relative path, each contributing
+SHA-256(path, 0, 0, content), all of them hashed together. Directories, the file mode and `.git` are not hashed, and a
+symlink in the tree is refused. `build.ms` and `msc.lock` change only after the fetch succeeded.
+
+`msc install` fetches a git entry that is missing from the cache at its locked commit, and checks the tree of one that
+is there; a tree whose hash is not the locked one is refused and nothing is published:
 
 ```
-error: foo@git:github.com/acme/foo@v1.2.3: git sources are not installed yet
+error: foo@git:file:///tmp/r/repo.git@v1.0.0: hash mismatch for file:///tmp/r/repo.git@<commit>: msc.lock declares 'sha256-A…' but the tree has 'sha256-B…'
+```
+
+`git` missing from `PATH` is `error: git is required for git: dependencies but was not found on PATH`. Measured with
+a candidate of this tree (`src/test/packageGitDeps.ms`, HOME a temp dir, a bare repository served by `file://`): 18
+cases pass: an annotated tag, a lightweight tag and a sha lock the same commit and hash; a program imports the dependency
+by name (`msc run --target=raiser`); install with the right cached tree runs with the remote gone and does not fetch; a
+tampered cache file and a tampered lock hash are each refused naming both hashes.
+
+`msc install` fails (exit 1, naming the dep) when a git entry has no `url`, `commit` and `integrity`, when a registry
+entry needs a package with no entry of its own, when `build.ms` names a registry or git dep and `msc.lock` is missing
+or unreadable, and when a valid `msc.lock` has no entry for a dep of `deps` or `devDeps`:
+
+```
 error: msc.lock not found, so registry and git deps cannot be installed
 error: outer is in build.ms but msc.lock has no entry for it; run `msc add outer@1.0.0`
 ```
 
-The last line is the output for `outer` in either section, exit 1. A git dep with no lock entry
-prints `error: foo: git sources are not installed yet`, because `msc add` refuses git too.
-
-`msc add foo@git:github.com/acme/foo@v1.2.3` (also with `-D`) prints
-`error: git sources are not installed yet` and leaves `build.ms` and `msc.lock` unchanged.
+Not verified: `https://` remotes (only `file://` was served), a Windows host (the cache path of a `file://` url holds a
+`:`), submodules (not fetched), a dependency's own dependencies, a re-add to a moved ref, a git older than the
+protocol that allows fetching an arbitrary commit.
 
 ## Declared commands — `package.bin`
 
