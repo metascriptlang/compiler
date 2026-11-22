@@ -200,7 +200,8 @@ moved 0.8-2.3x between runs on the copy rows (P/E-core placement) and are left o
 A small cell freed by a thread that does not own it now waits in that thread's open run for its owner and size class,
 and the run reaches the owner's shared list in one compare-and-swap with its length in its first cell (ULTRALOCK M10,
 snmalloc `0.7.1` `remotecache.h`, `remoteallocator.h`); the owner counts a fetched list by run lengths instead of
-visiting every cell. Every program keeps its result. Pinned by `allocatorThreadRegions` (`remoteRuns`).
+visiting every cell. Every program keeps its result. Pinned then by `allocatorThreadRegions` (`remoteRuns`); runs
+gave way to claimed address batches on 2026-11-14 (§Remote frees as claimed batches), pinned by `remoteBatches`.
 
 The probe is C over the allocator source alone: one owner allocates 4M messages and hands them round-robin to F freer
 threads over single-producer rings of 1024; each freer frees what its ring holds. `main` is the allocator of main

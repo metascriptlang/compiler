@@ -1484,7 +1484,7 @@ name those symbols as undefined (`llvm-nm -u` over `out/release/.cache`): `runti
 `msOrphanRootsLock` and `runtime/promise/drain.c` through `msOrphanMu`. A name in any input extracts
 its archive member, and the member's code stays although the functions that named it are dropped;
 why the linker keeps it was not traced. Both locks are SRW locks under `_WIN32` now, as
-`msHeapRetiredLock` in `runtime/allocator.c` already was; every other platform compiles the text it
+the allocator's lock (`msHeapSharedLock` in `runtime/allocator.c`, then named `msHeapRetiredLock`) already was; every other platform compiles the text it
 compiled before.
 
 The primitives, on d87 with the bundle's clang at `-O2`: a lock, a counter increment and an unlock,
