@@ -6,7 +6,7 @@ import {
 	ArrayLiteralData, ObjectLiteralData, ExprStmtData, BinaryExprData,
 } from "../../ast/node";
 import { TransformContext, freshTempSym, freshOwnedSym, reportTransformError } from "../context";
-import { noneType, int32Type, destrPositionalElemType, destrNamedFieldType, destrRestElemType, destrObjectRestType, destrObjectRestNames, destrHasRuntimeLength } from "../../checker/types";
+import { noneType, int32Type, destrPositionalElemType, destrNamedFieldType, destrStoredFieldType, destrRestElemType, destrObjectRestType, destrObjectRestNames, destrHasRuntimeLength } from "../../checker/types";
 import { walkExpandBlocks } from "../walker";
 import { cloneNodeKeepSem } from "../../monomorphize/clone";
 import { cloneIfPure } from "../place";
@@ -180,7 +180,7 @@ export function expandObjectRet(
 			const restValues: Node[] = [];
 			for (const fieldName of restNames) {
 				const fieldAccess = makeMember(cloneNodeKeepSem(base), fieldName, loc);
-				const ft = destrNamedFieldType(base.nodeType, fieldName);
+				const ft = destrStoredFieldType(base.nodeType, fieldName);
 				if (ft != null) fieldAccess.nodeType = ft;
 				restValues.push(fieldAccess);
 			}
