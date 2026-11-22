@@ -1,8 +1,7 @@
 // The Raiser tier of std/process keeps the processChild* guards' contracts: each one listed
 // prints GUARD-OK under `msc run --target=raiser`, through the host bridges over the same runtime the C
 // tier links. Not listed: processChildDroppedHandle, because Raiser runs no onDestroy, so a dropped
-// handle's child lives until the run ends (raiserChildVmEnd covers that end); and
-// processChildSiblingSpawn, because Raiser has no msPromiseAll bridge.
+// handle's child lives until the run ends (raiserChildVmEnd covers that end).
 //
 // WHY A SUBPROCESS: the guard runner builds each guard for C; the Raiser half runs only under
 // `msc run --target=raiser`. The compiler under test is $MSC when the runner exports one, else `./msc`.
@@ -23,6 +22,7 @@ const guards = [
 	"processChildDeadStdin",
 	"processChildOverflow",
 	"processChildUtf8Split",
+	"processChildSiblingSpawn",
 ];
 
 let failed = 0;
