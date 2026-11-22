@@ -24,3 +24,15 @@ test "heldMemberPlaces: a narrowed field read through a union receiver reads the
 		assert read.contains("->v).v0"), "narrowed read: " + read;
 	}
 }
+
+test "heldMemberPlaces: a read after a narrowing branch converts the stored union before it is shown" {
+	const r = compileToC(`type T = { v: string | number };
+const k: T = { v: 7 };
+if (typeof k.v == "number") { console.log(k.v * 2); }
+console.log(k.v);
+`);
+	assert r.ok;
+	if (r.ok) {
+		assert r.value.contains("msUnionConv_"), "no stored-union conversion";
+	}
+}

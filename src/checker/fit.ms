@@ -942,7 +942,7 @@ function textedSlotUnion(t: Type): Type | null {
 
 function unionTextCall(ctx: CheckerContext, expr: Node, ut: Type, debug: boolean, loc: SourceLocation): Node {
 	const holder = newSym(ctx, SymbolKind.Parameter, "u", ut);
-	const args: Node[] = [expr, holderRead(holder, ut, loc)];
+	const args: Node[] = [expr.nodeType != null ? convertStoredUnionRead(expr, expr.nodeType, ut) ?? expr : expr, holderRead(holder, ut, loc)];
 	for (const member of ut.typeChildren) {
 		const value = projectTagUnionMember(holderRead(holder, ut, loc), ut, member);
 		const bound = synthStringify(ctx, value, debug);
