@@ -6483,6 +6483,26 @@ export function heldProperty(t: Type | null, name: string): Type | null {
 	return at < 0 ? null : heldAt(t, at as int32);
 }
 
+// The member a field place holds: its own struct's, or the one every member of a union holding a kept
+// value agrees on (never when they differ).
+export function heldOfMember(objectType: Type | null, name: string): Type | null {
+	return heldProperty(objectType, name) ?? heldAcrossUnionMembers(objectType, name);
+}
+
+function heldAcrossUnionMembers(objectType: Type | null, name: string): Type | null {
+	if (objectType == null) return null;
+	const union = objectType.kind == TypeKind.Ref && objectType.typeReturn != null ? objectType.typeReturn : objectType;
+	if (union.kind != TypeKind.Union) return null;
+	let held: Type | null = null;
+	for (const member of union.typeChildren) {
+		const memberHeld = member == null ? null : heldProperty(member, name);
+		if (memberHeld == null) continue;
+		if (held == null) held = memberHeld;
+		else if (!sameType(held, memberHeld)) return neverType();
+	}
+	return held;
+}
+
 export function getPropertyProfile(): float64[] { return [_gpCount]; }
 export function getProperty(t: Type | null, name: string): Type {
 	refuseProfiledQueryUnderSeal("getProperty");

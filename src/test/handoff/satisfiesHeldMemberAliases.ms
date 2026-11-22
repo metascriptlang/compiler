@@ -134,9 +134,21 @@ test "satisfiesHeldMemberAliases: a destructuring assignment or a swap stores th
 	assert accepts("[it.v] = [HELDVALUE];\nconsole.log(it.v);");
 }
 
+test "satisfiesHeldMemberAliases: a logical assignment, an increment and an object pattern store through the held member" {
+	assert refusesWideWrite("it.v &&= WIDE;");
+	assert strictErrorCount(program(CARRIERS[0], "it.v++;\n--it.v;\nit.v **= 2;\nit.v &&= HELDVALUE;")) == 0;
+	assert !accepts("const plain: T = OTHER;\n({ v: it.v } = plain);");
+}
+
 test "satisfiesHeldMemberAliases: an out or ref parameter wider than the held member is refused" {
 	assert refusesWith("function setW(out x: SLOT): void { x = WIDE; }\nsetW(it.v);", "'setW' arg 0");
 	assert refusesWith("function setW(ref x: SLOT): void { x = WIDE; }\nsetW(it.v);", "'setW' arg 0");
+}
+
+test "satisfiesHeldMemberAliases: an out or ref parameter through a join of the value and a plain T is refused" {
+	const join = "function c(): boolean { return true; }\nconst plain: T = OTHER;\nconst j = c() ? it : plain;\n";
+	assert refusesWith(join + "function setW(out x: SLOT): void { x = WIDE; }\nsetW(j.v);", "'setW' arg 0");
+	assert refusesWith(join + "function setW(ref x: SLOT): void { x = WIDE; }\nsetW(j.v);", "'setW' arg 0");
 }
 
 test "satisfiesHeldMemberAliases: an out parameter of a union refuses a variable declared as one member" {
