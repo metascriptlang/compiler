@@ -274,7 +274,7 @@ export enum SymbolFlag {
 	UnionMethod, // a method called on a union of classes: the checker's signature shared by every member's method; C and Raiser call it through a dispatcher on the union's tag
 	ThreadLocal, // @threadLocal module variable: every thread has its own storage, zero at thread start; never module state that crosses threads (reference: sfThread)
 	ActorReplyProxy, // the proxy of a void actor method: its last parameter, added by actorLower, says whether this call is awaited and so gets a reply future
-	ActorImpl, // an actor method's handler: the dispatch loop calls it by the message protocol's convention, so no inference rewrites its signature
+	ActorKeptParam, // a ref parameter of an actor method that the method keeps and a call moves: the CALL proxy hands its count to the actor like a send does, instead of lending it
 }
 
 // The compiler-intercepted operation a symbol stands for: `@builtin("Name")` in the standard

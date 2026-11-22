@@ -24,7 +24,7 @@ function routineDecl(stmt: Node): Node | null {
 	return stmt.kind == NodeKind.FunctionDecl ? stmt : null;
 }
 
-function inferable(decl: Node, overriding: HashSet<Symbol>, ctx: TransformContext): boolean {
+function inferable(decl: Node, overriding: HashSet<Symbol>, actorImpls: HashSet<Symbol>, ctx: TransformContext): boolean {
 	const d = decl.data as FunctionDeclData;
 	const sym = decl.resolvedSym;
 	if (sym == null || sym.symbolKind != SymbolKind.Function || d.fnBody == null || d.fnBody.kind != NodeKind.BlockStmt) return false;
@@ -35,7 +35,8 @@ function inferable(decl: Node, overriding: HashSet<Symbol>, ctx: TransformContex
 	if (entry != null && entry.overloaded) return false;
 	if (hasFlag(sym, SymbolFlag.ImportC) || hasFlag(sym, SymbolFlag.GeneratedOp) || hasFlag(sym, SymbolFlag.OverloadSig) || hasFlag(sym, SymbolFlag.Borrow) || hasFlag(sym, SymbolFlag.CompileTime)) return false;
 	if (sym.instantiatedFrom != null) return false;
-	if (hasFlag(sym, SymbolFlag.Forward) || hasFlag(sym, SymbolFlag.WasForwarded) || hasFlag(sym, SymbolFlag.Async) || hasFlag(sym, SymbolFlag.ActorImpl)) return false;
+	if (hasFlag(sym, SymbolFlag.Forward) || hasFlag(sym, SymbolFlag.WasForwarded) || hasFlag(sym, SymbolFlag.Async)) return false;
+	if (actorImpls.has(sym)) return false;
 	const t = sym.symbolType;
 	if (t == null || t.kind != TypeKind.Function || t.callConv == CallingConvention.CcInline || isGeneratorBody(d.fnBody)) return false;
 	return decl.paramSyms != null && decl.paramSyms.length == t.typeChildren.length;
@@ -127,6 +128,8 @@ export function inferSinkParams(trees: Node[], ctxs: TransformContext[]): void {
 		overriding.add(base);
 		for (const o of overrides) overriding.add(o);
 	});
+	const actorImpls = new HashSet<Symbol>();
+	for (const ctx of ctxs) ctx.actorImpls.forEach((impl: Symbol): void => { actorImpls.add(impl); });
 	const routines: Routine[] = [];
 	const candidates = new HashSet<Symbol>();
 	for (let i = 0; i < trees.length; i += 1) {
@@ -134,7 +137,7 @@ export function inferSinkParams(trees: Node[], ctxs: TransformContext[]): void {
 		for (const stmt of (trees[i].data as ProgramData).programStmts) {
 			const decl = routineDecl(stmt);
 			if (decl != null && decl.resolvedSym != null && lowerReadsOn()) recordLowerRead("", "sinkOverriding", lowerSymKey(decl.resolvedSym), overriding.has(decl.resolvedSym!) ? "1" : "0");
-			if (decl == null || !inferable(decl, overriding, ctxs[i])) continue;
+			if (decl == null || !inferable(decl, overriding, actorImpls, ctxs[i])) continue;
 			routines.push({ decl, sym: decl.resolvedSym!, ctx: ctxs[i], at: i });
 			candidates.add(decl.resolvedSym!);
 		}

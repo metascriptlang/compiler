@@ -19,8 +19,8 @@ import { TransformContext, ModuleFact, freshTempSym, freshOwnedSym, mintSym, not
 import { canFormAcycle } from "../cycles";
 import { mapChildren } from "../walker";
 import { parseInput } from "../testUtil";
-import { bodyAwaits } from "../../ast/visitor";
-import { setFlag, SymbolFlag, RoutineFlag, routineFlagSet } from "../../checker/symbol";
+import { anyDescendant, bodyAwaits, Visit } from "../../ast/visitor";
+import { hasFlag, setFlag, SymbolFlag, RoutineFlag, routineFlagSet } from "../../checker/symbol";
 import { mayHoldCycleRoot, disownStmt, disownReturns } from "./spawnLower";
 import { methodToFunctionDecl } from "./methodToFunction";
 import {
@@ -247,7 +247,7 @@ function lentReturnOp(t: Type | null, ctx: TransformContext): int32 {
 	return cyclic + (isReadonlyView(t) || isReadonlyView(inner) ? LENT_READONLY : 0);
 }
 
-function buildCallProxy(kind: number, params: Symbol[], paramTypes: readonly Unowned<Type>[], retType: Type, dropSym: Symbol, ctx: TransformContext, loc: SourceLocation): Node {
+function buildCallProxy(kind: number, params: Symbol[], keptSyms: Symbol[] | null, paramTypes: readonly Unowned<Type>[], retType: Type, dropSym: Symbol, ctx: TransformContext, loc: SourceLocation): Node {
 	const futSym = freshTempSym(ctx, "afut", VOID_PTR);
 	const msgSym = freshTempSym(ctx, "amsg", VOID_PTR);
 	// Only String needs typed-sized future (msMsgCompleteString writes the
@@ -281,9 +281,16 @@ function buildCallProxy(kind: number, params: Symbol[], paramTypes: readonly Uno
 	if (ownedInFuture(retType, ctx.raiserBackend)) {
 		stmts.push(makeExprStmt(makeCall(runtimeRef("msFutureSetValueDrop", loc), [makeIdentResolved(futSym, loc), makeFutureDropClosure(retType, ctx, loc)], loc), loc));
 	}
+	for (let ai = 1; ai < params.length; ai += 1) {
+		if (keepsMovedArgument(keptSyms, ai) && paramMsgKind(paramTypes, ai) == "ptr" && mayHoldCycleRoot(paramTypes[ai], ctx)) stmts.push(disownStmt(makeTypedIdentResolved(params[ai], paramTypes[ai], loc), paramTypes[ai], loc));
+	}
 	packArgsIntoMsg(stmts, msgSym, params, paramTypes, loc);
 	for (let ai = 1; ai < params.length; ai += 1) {
-		const op = ai < paramTypes.length ? lentReturnOp(paramTypes[ai], ctx) : -1;
+		if (!keepsMovedArgument(keptSyms, ai)) continue;
+		stmts.push(makeExprStmt(makeCall(runtimeRef("msPtrWasMoved", loc), [makeTypedIdentResolved(params[ai], paramTypes[ai], loc)], loc), loc));
+	}
+	for (let ai = 1; ai < params.length; ai += 1) {
+		const op = ai < paramTypes.length && !keepsMovedArgument(keptSyms, ai) ? lentReturnOp(paramTypes[ai], ctx) : -1;
 		if (op < 0) continue;
 		const handedOver = makeMoveExpr(makeTypedIdentResolved(params[ai], paramTypes[ai], loc), loc);
 		handedOver.nodeType = paramTypes[ai];
@@ -309,7 +316,6 @@ function stateReceiverType(method: Node): Type | null {
 function recordActorImpl(ctx: TransformContext, method: Node, implSym: Symbol): void {
 	if (method.resolvedSym == null) throw new Error(`internal: actor method '${(method.data as MethodDeclData).methodName}' reached actor lowering without its symbol`);
 	ctx.actorImpls.set(method.resolvedSym, implSym);
-	setFlag(implSym, SymbolFlag.ActorImpl);
 }
 
 // Resolved ident needed so ensureCrossModuleProto reads implSym.mutatedParams
@@ -561,7 +567,7 @@ function emitActorStruct(node: Node, d: ActorDeclData, ctx: TransformContext, lo
 function wrapImplBodyWithShareRelease(body: Node, method: Node, paramTypes: readonly Unowned<Type>[] | null, isVoid: boolean, ctx: TransformContext, loc: SourceLocation): Node {
 	if (paramTypes == null) return body;
 	const methodName = (method.data as MethodDeclData).methodName;
-	const releases = boundaryReleases(methodName, (method.data as MethodDeclData).methodParams, method.paramSyms, paramTypes, isVoid, ctx, loc);
+	const releases = boundaryReleases(methodName, (method.data as MethodDeclData).methodParams, method.paramSyms, method.paramSyms, paramTypes, isVoid, ctx, loc);
 	if (releases.length == 0) return body;
 	// Wrap the try in a Block: asyncBridge's rewriteAsyncFnBody requires the
 	// async impl's body to be a BlockStmt (a bare TryCatchStmt body threw
@@ -570,7 +576,11 @@ function wrapImplBodyWithShareRelease(body: Node, method: Node, paramTypes: read
 	return makeBlock([boundaryRelease], loc);
 }
 
-function boundaryReleases(methodName: string, params: string[], paramSyms: Symbol[] | null, paramTypes: readonly Unowned<Type>[], isVoid: boolean, ctx: TransformContext, loc: SourceLocation): Node[] {
+function keepsMovedArgument(keptSyms: Symbol[] | null, ai: number): boolean {
+	return keptSyms != null && ai < keptSyms.length && hasFlag(keptSyms[ai], SymbolFlag.ActorKeptParam);
+}
+
+function boundaryReleases(methodName: string, params: string[], paramSyms: Symbol[] | null, keptSyms: Symbol[] | null, paramTypes: readonly Unowned<Type>[], isVoid: boolean, ctx: TransformContext, loc: SourceLocation): Node[] {
 	const releases: Node[] = [];
 	for (let ai = 1; ai < params.length; ai = ai + 1) {
 		const t = ai < paramTypes.length ? paramTypes[ai] : null;
@@ -583,7 +593,7 @@ function boundaryReleases(methodName: string, params: string[], paramSyms: Symbo
 		let releaseFn = "";
 		if (isAtomicRef(t)) {
 			releaseFn = "msAtomicDecref";
-		} else if (isVoid) {
+		} else if (isVoid || keepsMovedArgument(keptSyms, ai)) {
 			// Mirror the analyzer's own choice for this type (classify.ms Ref arm)
 			// so an ORC build still unregisters a cycle-capable pointee.
 			releaseFn = canFormAcycle(t, ctx.cyclicCache, ctx.acyclicCache) ? "msDecrefCyclic" : "msDecref";
@@ -677,7 +687,7 @@ function emitActorMethods(d: ActorDeclData, name: string, methods: Node[], lower
 			const proxySyms = actorParamSyms(ctx, proxyNames, isVoid ? methodParamTypes.concat([booleanType()]) : methodParamTypes);
 			const proxyBody = isVoid
 				? buildSendProxy(messageKind(methods, m), proxySyms, methodParamTypes, lowered.drop, ctx, loc)
-				: buildCallProxy(messageKind(methods, m), proxySyms, methodParamTypes, methodRetType, lowered.drop, ctx, loc);
+				: buildCallProxy(messageKind(methods, m), proxySyms, m.paramSyms, methodParamTypes, methodRetType, lowered.drop, ctx, loc);
 			const proxyParamTypes: Type[] = [];
 			for (let pi = 0; pi < methodParamTypes.length; pi += 1) {
 				const mk = pi >= 1 ? paramMsgKind(methodParamTypes, pi) : "ptr";
@@ -833,7 +843,7 @@ function emitActorDrop(name: string, methods: Node[], dropSym: Symbol, ctx: Tran
 			fnName: handlerName,
 			params: md.methodParams.slice(1),
 			fnParamTypes: md.methodParamTypes.slice(1),
-			fnBody: makeBlock(boundaryReleases(md.methodName, md.methodParams, syms, types, isVoid, ctx, loc), loc),
+			fnBody: makeBlock(boundaryReleases(md.methodName, md.methodParams, syms, m.paramSyms, types, isVoid, ctx, loc), loc),
 			fnFlags: "",
 			fnReturnType: "void",
 			fnDefaults: [],

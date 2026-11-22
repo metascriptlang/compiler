@@ -9,7 +9,7 @@ import { isAsyncFunctionNode } from "./freestanding";
 import { Effect, EffectCause, FreshScope, isImmortalModuleConst, moduleSourceOf, aliasTarget, boundRoutine, callEffect, deferEffectCheck, isFreshValue, newEffect, peelView, receiverOf, receiverLentUse, routineEffect, walkEffect, walkWithViews } from "./effects";
 import { constBindingInitializer } from "./constFold";
 import { MOVED_PREFIX, markConsumedName, symbolConsumeKey } from "./spawnAffinity";
-import { ScopeKind, SymbolFlag, hasFlag, lookupSymbol, scopeHolding, isPromiseBuiltin } from "./symbol";
+import { ScopeKind, SymbolFlag, hasFlag, setFlag, lookupSymbol, scopeHolding, isPromiseBuiltin } from "./symbol";
 import { PEEL_ALIAS, createArray, createBitSet, createDistinct, createEnum, createSizedArray, createUnionInOrder, createGenericParam, createRef, createStruct, int32Type, isAwaitable, isPrimitiveKind, peelThrough, isSendableFunction, isStructType, unwrapRefNullUnion, isAtomicRef, isNumeric, isReadonlyView, isValueOnlyType, stringType, typeCarriesRef, typeDisplayName, isUnownedRef, withoutUnowned, getBuiltinKind } from "./types";
 import { recordBodyRead } from "./bodyReads";
 
@@ -428,6 +428,7 @@ function judgeActorArg(ctx: CheckerContext, call: Node, argNode: Node, pi: numbe
 	if (sendClass) refuseSentClosures(ctx, argNode, argNode);
 	if (isSendable(t, sent, sendClass)) {
 		if (isPlainRefBorrow || (ctx.awaitedCall === call && lendsAClosure(sent, t))) refuseKeptBorrow(call, argNode, pi);
+		else if (!sendClass && sent.kind == NodeKind.MoveExpr && t.kind == TypeKind.Ref && !isAtomicRef(t) && !isActorRef(t)) markKeptMovedArgument(call, argNode, pi);
 		return isPlainRefBorrow;
 	}
 	const argLabel = sent.kind == NodeKind.Identifier
@@ -695,6 +696,18 @@ function keptSiteAction(site: Node): string {
 	return site.kind == NodeKind.BinaryExpr
 		? "stores it in '" + describeExpr((site.data as BinaryExprData).left) + "'"
 		: "passes it to '" + describeExpr((site.data as CallExprData).callee) + "'";
+}
+
+// A parameter the method keeps takes its caller's moved count, as in a send: the CALL proxy
+// lends only what the method leaves alone (V6) and hands over the rest (V3).
+function markKeptMovedArgument(call: Node, argNode: Node, pi: number): void {
+	const method = routineParts(call.resolvedSym);
+	if (method == null || method.kind != NodeKind.MethodDecl) return;
+	deferEffectCheck(argNode, "keptMoved", (ctx: CheckerContext): void => {
+		const index = (firstArgParam(method, call) + pi) as int32;
+		if (method.paramSyms == null || index >= method.paramSyms!.length) return;
+		if (receiverLentUse(method, index) != null) setFlag(method.paramSyms![index], SymbolFlag.ActorKeptParam);
+	});
 }
 
 // The receiving parameter of an awaited CALL is lent for the call only: the actor neither
