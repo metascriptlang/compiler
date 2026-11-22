@@ -1,4 +1,4 @@
-// @stdout: global 7 | field 7 | slot 7 | string abc2 | read after 14 | method 14 | narrowed 14
+// @stdout: global 7 | field 7 | slot 7 | string abc2 | read after 14 | method 14 | narrowed 14 | interface alias 14 | generic writer 14
 class Box { v: int32 = 7; }
 function poke(b: Box, cb: () => void): int32 { cb(); return b.v; }
 function pokeStr(s: string, cb: () => void): string { cb(); return s; }
@@ -34,6 +34,15 @@ function narrowed(): int32 {
 	return 0;
 }
 
+interface Calls { f: () => int32; }
+class Mutable implements Calls { f: () => int32 = () => 0; }
+function callThrough(i: Calls): int32 { return i.f(); }
+function interfaceAlias(): int32 { const m = new Mutable(); m.f = mk(new Box(), () => { m.f = () => 1; }); return callThrough(m); }
+
+function setF<X extends Calls>(o: X, v: () => int32): void { o.f = v; }
+const sg: Calls = { f: () => 0 };
+function genericWriter(): int32 { sg.f = mk(new Box(), () => { setF(sg, () => 1); }); return sg.f(); }
+
 makeGlobal();
 const r1 = f!();
 makeField();
@@ -45,4 +54,6 @@ const r4 = fstr!();
 const r5 = readAfter();
 const r6 = method();
 const r7 = narrowed();
-console.log(`global ${r1} | field ${r2} | slot ${r3} | string ${r4} | read after ${r5} | method ${r6} | narrowed ${r7}`);
+const ra = interfaceAlias();
+const rg = genericWriter();
+console.log(`global ${r1} | field ${r2} | slot ${r3} | string ${r4} | read after ${r5} | method ${r6} | narrowed ${r7} | interface alias ${ra} | generic writer ${rg}`);
