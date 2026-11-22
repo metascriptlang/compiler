@@ -428,54 +428,6 @@ static void msHeapPostBatches(msHeapHandle* here) {
         if (here->open[i]) msHeapPostBatch(here, &here->open[i]);
 }
 
-/* Threads without a region share one set of open batches under the shared lock; any owner about
- * to receive posts them, since no such thread has a moment of its own to flush. */
-static msHeapBatch* msHeapAloneOpen[MS_HEAP_OPEN_BATCHES];
-static msHeapBatch* msHeapAloneIdle;
-static msHeapBatch* msHeapAloneReturned;
-static size_t msHeapAloneHeld;
-
-static void msHeapPostAloneLocked(msHeapBatch** open) {
-    __atomic_store_n(&msHeapAloneHeld, msHeapAloneHeld - (*open)->count, __ATOMIC_RELAXED);
-    msHeapPushBatch(&(*open)->owner->inbox, *open);
-    *open = NULL;
-}
-
-static void msHeapPostAlone(void) {
-    if (!__atomic_load_n(&msHeapAloneHeld, __ATOMIC_RELAXED)) return;
-    msHeapLock();
-    for (size_t i = 0; i < MS_HEAP_OPEN_BATCHES; ++i)
-        if (msHeapAloneOpen[i]) msHeapPostAloneLocked(&msHeapAloneOpen[i]);
-    msHeapUnlock();
-}
-
-static void msHeapSendAlone(msHeapHandle* owner, void* p, size_t bytes) {
-    msHeapBatch** open = &msHeapAloneOpen[msHeapOpenSlot(owner)];
-    msHeapBatch* spare = NULL;
-    msHeapLock();
-    for (;;) {
-        if (*open && (*open)->owner != owner) msHeapPostAloneLocked(open);
-        if (*open) break;
-        msHeapBatch* batch = spare ? spare : msHeapReuseBatch(&msHeapAloneIdle, &msHeapAloneReturned);
-        if (batch) {
-            *open = msHeapOpenBatch(batch, &msHeapAloneReturned, owner);
-            break;
-        }
-        msHeapUnlock();
-        spare = msHeapAllocPages(MS_HEAP_PAGE_SIZE);
-        msHeapLock();
-    }
-    if (spare && *open != spare) {
-        spare->next = msHeapAloneIdle;
-        msHeapAloneIdle = spare;
-    }
-    (*open)->blocks[(*open)->count++] = p;
-    (*open)->bytes += bytes;
-    __atomic_store_n(&msHeapAloneHeld, msHeapAloneHeld + 1, __ATOMIC_RELAXED);
-    if ((*open)->count == MS_HEAP_BATCH_BLOCKS || (*open)->bytes >= MS_HEAP_REMOTE_BATCH_BYTES) msHeapPostAloneLocked(open);
-    msHeapUnlock();
-}
-
 #ifndef MS_HEAP_KEPT_FIRST_PAGES
 #define MS_HEAP_KEPT_FIRST_PAGES 1024
 #endif
@@ -521,10 +473,6 @@ static void msHeapDropBatches(msHeapHandle* here, size_t keep) {
 }
 
 static __attribute__((noinline)) void msHeapSendFree(msHeapHandle* here, msHeapHandle* owner, void* p, size_t bytes) {
-    if (!here) {
-        msHeapSendAlone(owner, p, bytes);
-        return;
-    }
     msHeapBatch** open = &here->open[msHeapOpenSlot(owner)];
     if (*open && (*open)->owner != owner) msHeapPostBatch(here, open);
     if (!*open) {
@@ -1003,7 +951,6 @@ static void msHeapFreeOwned(msHeapRegion* a, void* p) {
 /* Frees the blocks other threads sent, at most `most`; answers whether any are left. */
 static int msHeapReceive(msHeapRegion* a, size_t most) {
     msHeapHandle* here = msHeapOwnerOf(a);
-    msHeapPostAlone();
     for (;;) {
         msHeapBatch* batch = a->received;
         if (!batch) {
@@ -1021,7 +968,7 @@ static int msHeapReceive(msHeapRegion* a, size_t most) {
 }
 
 static inline int msHeapReceivePending(msHeapRegion* a) {
-    return a->received || __atomic_load_n(&msHeapOwnerOf(a)->inbox, __ATOMIC_RELAXED) || __atomic_load_n(&msHeapAloneHeld, __ATOMIC_RELAXED);
+    return a->received || __atomic_load_n(&msHeapOwnerOf(a)->inbox, __ATOMIC_RELAXED);
 }
 
 static inline void msHeapReceiveBeforeBig(msHeapRegion* a) {
