@@ -394,7 +394,7 @@ function printBodyMember(m: Node, options: FormatOptions): Doc {
 
 export function printActorDecl(node: Node, options: FormatOptions): Doc {
 	const d = node.data as ActorDeclData;
-	const parts: Doc[] = [docText("actor " + d.actorName)];
+	const parts: Doc[] = [docText("actor " + d.actorName + genericsFor(options, d.nameLocation, d.actorName, node.typeArg))];
 	parts.push(docText(" {"));
 	if (d.actorBody.length == 0 && danglingOf(node).length > 0) {
 		parts.push(docIndent([docHardLine(), docJoin(danglingLines(danglingOf(node)), docHardLine())]));
