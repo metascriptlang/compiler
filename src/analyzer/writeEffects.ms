@@ -866,6 +866,7 @@ function walkBody(w: WriteEffects, s: WriteSummary, body: Node | null, params: S
 				const bd = n.data as BinaryExprData;
 				if (isAssign(bd.operator)) targets.push(bd.left);
 			},
+			NodeKind.UpdateExpr => { targets.push((n.data as UpdateExprData).updateArg); },
 			NodeKind.CallExpr => {
 				const args = (n.data as CallExprData).arguments;
 				for (const t of edgeReadsOf(n)) addEdgeRead(s, t);
