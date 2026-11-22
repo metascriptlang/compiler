@@ -1,0 +1,56 @@
+// Byte scans over a request's raw bytes, the first stage of the server's framer.
+
+const CR = 13;
+const LF = 10;
+const SPACE = 32;
+
+// Position after the CRLF CRLF that ends `data`, -1 unless `data` ends with it.
+export function fastHeadersCheck(data: string): int32 {
+	const bytes = data.asBytes();
+	const len = bytes.length as int32;
+	if (len < 4) return -1;
+	const d = bytes as Readonly<Ptr<uint8>>;
+	if (d[len - 4] == CR && d[len - 3] == LF && d[len - 2] == CR && d[len - 1] == LF) return len;
+	return -1;
+}
+
+// Position after the first CRLF CRLF anywhere in `data`, -1 when there is none.
+export function slowHeadersCheck(data: string): int32 {
+	const bytes = data.asBytes();
+	const len = bytes.length as int32;
+	if (len < 4) return -1;
+	const d = bytes as Readonly<Ptr<uint8>>;
+	for (let i: int32 = 0; i + 3 < len; i++) {
+		if (d[i] == CR && d[i + 1] == LF && d[i + 2] == CR && d[i + 3] == LF) return i + 4;
+	}
+	return -1;
+}
+
+// The method of the request line as 0 GET, 1 POST, 2 PUT, 3 DELETE, 4 PATCH, 5 HEAD, 6 OPTIONS; -1 when `data` is
+// shorter than "GET / HTTP/1.1" or starts with no method and a space.
+export function fastParseMethod(data: string): int32 {
+	const bytes = data.asBytes();
+	const len = bytes.length as int32;
+	if (len < 14) return -1;
+	const d = bytes as Readonly<Ptr<uint8>>;
+	switch (d[0]) {
+		case "G".code:
+			if (d[1] == "E".code && d[2] == "T".code && d[3] == SPACE) return 0;
+			break;
+		case "P".code:
+			if (d[1] == "O".code && d[2] == "S".code && d[3] == "T".code && d[4] == SPACE) return 1;
+			if (d[1] == "U".code && d[2] == "T".code && d[3] == SPACE) return 2;
+			if (d[1] == "A".code && d[2] == "T".code && d[3] == "C".code && d[4] == "H".code && d[5] == SPACE) return 4;
+			break;
+		case "D".code:
+			if (d[1] == "E".code && d[2] == "L".code && d[3] == "E".code && d[4] == "T".code && d[5] == "E".code && d[6] == SPACE) return 3;
+			break;
+		case "H".code:
+			if (d[1] == "E".code && d[2] == "A".code && d[3] == "D".code && d[4] == SPACE) return 5;
+			break;
+		case "O".code:
+			if (d[1] == "P".code && d[2] == "T".code && d[3] == "I".code && d[4] == "O".code && d[5] == "N".code && d[6] == "S".code && d[7] == SPACE) return 6;
+			break;
+	}
+	return -1;
+}

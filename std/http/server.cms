@@ -37,7 +37,6 @@ extern function msUringEventFd(idx: int32): int32;
 extern function msUringEventOp(idx: int32): int32;
 extern function msUringEventRes(idx: int32): int32;
 extern function msUringRecvData(fd: int32, bytesRecv: int32): string;
-extern function msFastParseMethod(data: string): int32;
 
 // Cached "Date: <imf-fixdate>\r\n" header line — thread-local, refreshed at
 // most 1×/sec, returned as msString with literal flag (zero-alloc append).
@@ -67,6 +66,7 @@ import {
 	netSocket, netBind, netListen, netAccept, netSend, netRecv, netClose, netSetTimeout, netSetNonBlocking,
 	netAcceptNonBlock, netSetTcpNoDelay, netSetNoSigpipe,
 } from "std/net/sys";
+import { fastHeadersCheck, slowHeadersCheck, fastParseMethod } from "./requestScan";
 import { cpuCount } from "std/os";
 import { Buffer } from "std/core/buffer";
 import { utf8String, wellFormedString } from "std/core/string/bytes";
@@ -647,8 +647,6 @@ function resetResponse(client: ClientState, fd: int32): void {
 }
 
 // Fast headers check: O(1) last-4-bytes, then slow linear fallback (httpbeast pattern)
-extern function msFastHeadersCheck(data: string): int32;
-extern function msSlowHeadersCheck(data: string): int32;
 
 // Returns position AFTER the first \r\n\r\n in `data`, or -1 if not yet
 // complete. The fast O(1) last-4-bytes check is correct for the common GET
@@ -657,9 +655,9 @@ extern function msSlowHeadersCheck(data: string): int32;
 // request boundary). When fast claims "buffer end is header end", validate
 // with slowCheck; if slow finds an EARLIER terminator, that's the real one.
 function findHeaderEnd(data: string): int32 {
-	const fast = msFastHeadersCheck(data);
-	if (fast < 0) return msSlowHeadersCheck(data);
-	const slow = msSlowHeadersCheck(data);
+	const fast = fastHeadersCheck(data);
+	if (fast < 0) return slowHeadersCheck(data);
+	const slow = slowHeadersCheck(data);
 	if (slow >= 0 && slow < fast) return slow;
 	return fast;
 }
@@ -897,7 +895,7 @@ async function handleConnSync(cfg: Readonly<LoopConfig>, run: Locked<RunState>, 
 		client.headersEndPos = endPos;
 
 		// 2) Parse method + path + headers
-		const methodInt = msFastParseMethod(client.data);
+		const methodInt = fastParseMethod(client.data);
 		if (methodInt < 0) { alive = false; break; }
 		client.request.path.parsePathInto(client.data);
 		if (client.request.path.length == 0) { alive = false; break; }
@@ -1026,7 +1024,7 @@ function handleBlocking(server: HttpServer, fd: int32): boolean {
 		}
 
 		// 2. Parse method + path + headers.
-		const methodInt = msFastParseMethod(data);
+		const methodInt = fastParseMethod(data);
 		if (methodInt < 0) return false;
 		client.request.path.parsePathInto(data);
 		if (client.request.path.length == 0) return false;
@@ -1111,7 +1109,7 @@ function dispatchUringRecv(cfg: Readonly<LoopConfig>, client: ClientState, fd: i
 		client.headersEndPos = endPos;
 	}
 
-	const methodInt = msFastParseMethod(client.data);
+	const methodInt = fastParseMethod(client.data);
 	if (methodInt < 0) { netClose(fd); return CONN_CLOSED; }
 
 	client.request.path.parsePathInto(client.data);
@@ -1342,7 +1340,7 @@ async function handleConnAsync(cfg: Readonly<LoopConfig>, run: Locked<RunState>,
 		client.headersEndPos = endPos;
 
 		// 2) Parse method + path + headers
-		const methodInt = msFastParseMethod(client.data);
+		const methodInt = fastParseMethod(client.data);
 		if (methodInt < 0) { alive = false; break; }
 		client.request.path.parsePathInto(client.data);
 		if (client.request.path.length == 0) { alive = false; break; }

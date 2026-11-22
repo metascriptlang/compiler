@@ -2,7 +2,7 @@
  * MetaScript Network Runtime (C Backend)
  *
  * The sockets themselves are MetaScript in std/net/sys.cms. What stays here is what only C can hold:
- * the Sun path layout, the header-line string that aliases thread-local storage, and the static
+ * the Sun path layout, the in-place edits of an msString's length and payload, the header-line string that aliases thread-local storage, and the static
  * response cache, whose msStrings are counted memory a thread-local cannot free at thread exit.
  *
  * msHttpDateLine and the cache keep msString's layout (`cap` first, then data) visible to the
@@ -18,10 +18,6 @@
 #include <string.h>
 #include <time.h>
 #include "runtime/core/system.h"
-
-#ifndef MS_LIKELY
-#define MS_LIKELY(x)   __builtin_expect(!!(x), 1)
-#endif
 
 #ifdef _WIN32
   #include <winsock2.h>
@@ -43,50 +39,7 @@
 extern "C" {
 #endif
 
-/* ===== HTTP Performance Helpers ===== */
-
-/* Fast headers check — O(1) last-4-bytes (httpbeast pattern).
- * Returns position after \r\n\r\n, or -1 if not found.
- * Assumes common case: full headers arrive in one read. */
-static inline int32_t msFastHeadersCheck(msString data) {
-	int32_t len = (int32_t)msStrLen(data);
-	if (len < 4) return -1;
-	const char* d = msStrData(&data);
-	if (MS_LIKELY(d[len-4]=='\r' && d[len-3]=='\n' && d[len-2]=='\r' && d[len-1]=='\n'))
-		return len;
-	return -1;
-}
-
-/* Slow headers check — linear scan for \r\n\r\n (fallback for partial headers). */
-static inline int32_t msSlowHeadersCheck(msString data) {
-	int32_t len = (int32_t)msStrLen(data);
-	const char* d = msStrData(&data);
-	for (int32_t i = 0; i + 3 < len; i++) {
-		if (d[i]=='\r' && d[i+1]=='\n' && d[i+2]=='\r' && d[i+3]=='\n')
-			return i + 4;
-	}
-	return -1;
-}
-
-/* Fast method parse — returns method enum (0=GET..6=OPTIONS) and method length, or -1 on error.
- * Avoids msString creation + parseMethod() match. */
-static inline int32_t msFastParseMethod(msString data) {
-	if (msStrLen(data) < 14) return -1;  /* minimum: "GET / HTTP/1.1" */
-	const char* d = msStrData(&data);
-	int32_t len = (int32_t)msStrLen(data);
-	switch (d[0]) {
-	case 'G': if (d[1]=='E' && d[2]=='T' && d[3]==' ') return 0; break;
-	case 'P':
-		if (d[1]=='O' && d[2]=='S' && d[3]=='T' && d[4]==' ') return 1;
-		if (d[1]=='U' && d[2]=='T' && d[3]==' ') return 2;
-		if (len > 5 && d[1]=='A' && d[2]=='T' && d[3]=='C' && d[4]=='H' && d[5]==' ') return 4;
-		break;
-	case 'D': if (len > 6 && d[1]=='E' && d[2]=='L' && d[3]=='E' && d[4]=='T' && d[5]=='E' && d[6]==' ') return 3; break;
-	case 'H': if (d[1]=='E' && d[2]=='A' && d[3]=='D' && d[4]==' ') return 5; break;
-	case 'O': if (len > 7 && d[1]=='P' && d[2]=='T' && d[3]=='I' && d[4]=='O' && d[5]=='N' && d[6]=='S' && d[7]==' ') return 6; break;
-	}
-	return -1;
-}
+/* ===== In-place edits of an msString ===== */
 
 /* Fast path extract into existing buffer — zero-alloc after warmup.
  * Same logic as msFastParsePath but writes into dest instead of allocating. */
