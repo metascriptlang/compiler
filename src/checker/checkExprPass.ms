@@ -3064,13 +3064,39 @@ function isLiteralKindType(t: Type): boolean {
 	return t.kind == TypeKind.StringLiteral || t.kind == TypeKind.BooleanLiteral || t.kind == TypeKind.NumberLiteral || t.kind == TypeKind.EnumLiteral;
 }
 
+// A literal with static keys against `Record<string, V>` is checked as the object type with exactly
+// its own keys, each of type V, as a string index signature gives each property its value type.
+// Null when the target is anything else, or when the slot asks for the Map the literal would build.
+function ownKeysOfRecord(typeText: string, written: Type, operand: Node, expectedType: Type | null): Type | null {
+	const constOperand = operand.kind == NodeKind.TypeAssertion && (operand.data as TypeAssertionData).asType == "const";
+	const literal = constOperand ? (operand.data as TypeAssertionData).asExpr : operand;
+	if (literal.kind != NodeKind.ObjectLiteral) return null;
+	const keys = (literal.data as ObjectLiteralData).keys;
+	if (keys.length == 0 || keys.includes("...") || keys.includes("__computed__")) return null;
+	for (let i = 0; i < keys.length; i += 1) {
+		if (keys.indexOf(keys[i]) != i) return null;
+	}
+	const text = typeText.trim();
+	if (!text.startsWith("Record<") || !text.endsWith(">")) return null;
+	const args = splitTopLevel(text.slice(7, text.length - 1), ",");
+	if (args.length != 2 || args[0].trim() != "string") return null;
+	const map = unwrapRefBase(written);
+	if (map == null || map.kind != TypeKind.GenericInstance || map.typeName != "Map" || map.typeChildren.length != 2) return null;
+	const types: Unowned<Type>[] = [];
+	for (const k of keys) types.push(map.typeChildren[1]);
+	const own = createRef(createStruct("", keys.slice(), types, true));
+	if (expectedType != null && !isAssignable(own, expectedType) && isAssignable(written, expectedType)) return null;
+	return own;
+}
+
 // `e satisfies T` checks e with T as its contextual type and keeps e's own type.
 // The relation is into Readonly<T> because satisfies makes no alias of e; an object literal
 // retyped by ownLiteralShape was already checked against T itself.
 function checkSatisfiesExpr(ctx: CheckerContext, node: Node, expectedType: Type | null): void {
 	const d = node.data as SatisfiesExprData;
 	const typeLoc = node.typeExpr != null ? node.typeExpr.location : node.location;
-	const target = annotatedType(d.satisfiesType, node.typeExpr, ctx, typeLoc.line, typeLoc.column);
+	const written = annotatedType(d.satisfiesType, node.typeExpr, ctx, typeLoc.line, typeLoc.column);
+	const target = ownKeysOfRecord(d.satisfiesType, written, d.satisfiesExpr, expectedType) ?? written;
 	resolveTypeExpr(node.typeExpr, ctx);
 	becomeOperand(node, d.satisfiesExpr);
 	const resolved = !isUnresolvedType(target) && target.kind != TypeKind.Error;
