@@ -3070,9 +3070,22 @@ export function declaredTypeOfLocation(loc: Node): Type | null {
 	if (loc.kind != NodeKind.MemberExpr) return null;
 	const md = loc.data as MemberExprData;
 	const owner = md.object != null ? peelToStructOrUnion(md.object.nodeType) : null;
-	if (owner == null || owner.kind != TypeKind.Struct) return null;
+	if (owner == null) return null;
+	if (owner.kind == TypeKind.Struct) return storedFieldOf(owner, md.property);
+	if (owner.kind != TypeKind.Union || owner.typeChildren == null) return null;
+	let shared: Type | null = null;
+	for (const member of owner.typeChildren) {
+		const body = member != null ? peelToStructOrUnion(member) : null;
+		const stored = body != null && body.kind == TypeKind.Struct ? storedFieldOf(body, md.property) : null;
+		if (stored == null || (shared != null && !sameType(shared, stored))) return null;
+		shared = stored;
+	}
+	return shared;
+}
+
+function storedFieldOf(owner: Type, property: string): Type | null {
 	for (let i = 0; i < owner.typeNames.length && i < owner.typeChildren.length; i += 1) {
-		if (owner.typeNames[i] == md.property) return owner.typeChildren[i] != null ? peelTransparentInstance(owner.typeChildren[i]) : null;
+		if (owner.typeNames[i] == property) return owner.typeChildren[i] != null ? peelTransparentInstance(owner.typeChildren[i]) : null;
 	}
 	return null;
 }

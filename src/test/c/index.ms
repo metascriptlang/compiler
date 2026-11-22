@@ -141,3 +141,4 @@ import "./templateIntPartEmit";
 import "./threadLocalEmit";
 import "./loweredRoundTrip";
 import "./loweredUnits";
+import "./heldMemberPlaces";
