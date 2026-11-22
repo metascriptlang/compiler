@@ -17,9 +17,9 @@ function undeclared(backendExt: string, names: string[]): string[] {
 test "the C prelude declares every runtime routine the lowerings synthesize" {
 	const names: string[] = [
 	"__FILE__", "msActorCreatePid", "msActorFromPid", "msActorPollAll", "msActorRegister",
-	"msActorSendOrDrop", "msActorSuspend", "msActorSuspendReplyBool", "msActorSuspendReplyDouble",
+	"msActorSendOrDrop", "msActorSuspendReplyBool", "msActorSuspendReplyDouble",
 	"msActorSuspendReplyInt32", "msActorSuspendReplyInt64", "msActorSuspendReplyPtr",
-	"msActorSuspendReplyString", "msAcyclicRefArrayDestroy", "msAcyclicRefArraySetLen",
+	"msActorSuspendReplyString", "msActorSuspendReplyVoid", "msMsgCompleteVoid", "msAcyclicRefArrayDestroy", "msAcyclicRefArraySetLen",
 	"msAcyclicRefArraySplice3", "msArrayAcyclicRefCopy", "msArrayAcyclicRefDestroy",
 	"msArrayAcyclicRefSink", "msArrayCopy", "msArrayCopyPayload", "msArrayDestroy", "msArrayNumberSink",
 	"msArrayNumberWasMoved",
