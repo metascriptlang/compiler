@@ -733,6 +733,119 @@ static void agedChunksLeaveATurnsShareAtATime(void) {
     CHECK(turnChunksLeft() == 1 && region()->agedEmpties == NULL);
 }
 
+_Static_assert(sizeof(msHeapSmall) == 64 && MS_HEAP_SMALL_ROOM == 4032, "the header stays 64 bytes");
+
+enum { EMPTIED_MAX_PER_PAGE = 4 };
+static msHeapSmall* chunkOfCell(void* cell) { return (msHeapSmall*)msHeapPage(cell); }
+
+static void sweepFindsNothingToShelve(void) {
+    int wait = msHeapIdleWaitMs(-1);
+    CHECK(wait == -1 || wait > MS_HEAP_RETURN_AFTER_MS - MS_HEAP_RETURN_STEP_MS);
+    CHECK(region()->emptied == NULL && region()->empties == NULL && region()->agedEmpties == NULL);
+}
+
+static void emptiedByOwnFreeIsTakenAgainBeforeTheSweep(size_t cell, unsigned perPage) {
+    msHeapReturnIdle();
+    size_t slot = cell / MS_HEAP_ALIGN;
+    CHECK(region()->small[slot] == NULL);
+    unsigned char* cells[2 * EMPTIED_MAX_PER_PAGE];
+    for (unsigned i = 0; i < 2 * perPage; ++i) cells[i] = msHeapAlloc(cell);
+    msHeapSmall* first = chunkOfCell(cells[0]);
+    msHeapSmall* second = chunkOfCell(cells[perPage]);
+    for (unsigned i = 0; i < 2 * perPage; ++i) CHECK((chunkOfCell(cells[i]) == first) == (i < perPage));
+    for (unsigned i = perPage; i < 2 * perPage; ++i) msHeapFree(cells[i]);
+    for (unsigned i = 0; i < perPage; ++i) msHeapFree(cells[i]);
+    CHECK(region()->small[slot] == first && region()->empties == NULL && region()->emptied == second);
+    CHECK(second->free == MS_HEAP_SMALL_ROOM && second->prev == first);
+    size_t carvedBefore = carved;
+    for (unsigned i = 0; i < 2 * perPage; ++i) {
+        cells[i] = msHeapAlloc(cell);
+        CHECK(chunkOfCell(cells[i]) == first || chunkOfCell(cells[i]) == second);
+        CHECK(region()->empties == NULL && region()->agedEmpties == NULL);
+    }
+    CHECK(carved == carvedBefore && second->free < MS_HEAP_SMALL_ROOM);
+    sweepFindsNothingToShelve();
+    for (unsigned i = 0; i < 2 * perPage; ++i) msHeapFree(cells[i]);
+    msHeapReturnIdle();
+}
+
+static void* remoteCells[2 * EMPTIED_MAX_PER_PAGE];
+static unsigned remoteCount;
+static void freeRemoteCells(void* arg) {
+    (void)arg;
+    msHeapFree(msHeapAlloc(16));
+    for (unsigned i = 0; i < remoteCount; ++i) msHeapFree(remoteCells[i]);
+    msHeapThreadRelease();
+}
+
+static void emptiedByRemoteFreesIsTakenAgainBeforeTheSweep(size_t cell, unsigned perPage) {
+    msHeapReturnIdle();
+    size_t slot = cell / MS_HEAP_ALIGN;
+    CHECK(region()->small[slot] == NULL);
+    unsigned char* cells[2 * EMPTIED_MAX_PER_PAGE];
+    for (unsigned i = 0; i < 2 * perPage; ++i) cells[i] = msHeapAlloc(cell);
+    for (unsigned i = 0; i < 2 * perPage; ++i) CHECK((chunkOfCell(cells[i]) == chunkOfCell(cells[0])) == (i < perPage));
+    CHECK(region()->small[slot] == NULL);
+    remoteCount = 2 * perPage;
+    for (unsigned i = 0; i < remoteCount; ++i) remoteCells[i] = cells[i];
+    probeJoin(probeSpawn(freeRemoteCells, NULL));
+    size_t carvedBefore = carved;
+    cells[0] = msHeapAlloc(cell);
+    CHECK(region()->empties == NULL && region()->agedEmpties == NULL && region()->emptied != NULL);
+    msHeapSmall* listedEmpty = region()->emptied;
+    CHECK(listedEmpty->free == MS_HEAP_SMALL_ROOM && listedEmpty != region()->small[slot]);
+    for (unsigned i = 1; i < 2 * perPage; ++i) {
+        cells[i] = msHeapAlloc(cell);
+        CHECK(region()->empties == NULL && region()->agedEmpties == NULL);
+    }
+    CHECK(carved == carvedBefore && listedEmpty->free < MS_HEAP_SMALL_ROOM);
+    sweepFindsNothingToShelve();
+    for (unsigned i = 0; i < 2 * perPage; ++i) msHeapFree(cells[i]);
+    msHeapReturnIdle();
+}
+
+static void emptiedChunkStaysListedAndTakenAgain(void) {
+    phase = "a chunk emptied by its owner's frees stays on its class list and its class takes it again before the sweep";
+    emptiedByOwnFreeIsTakenAgainBeforeTheSweep(1008, 4);
+    phase = "a chunk emptied by its owner's frees stays listed in a class where the header would cost a cell";
+    emptiedByOwnFreeIsTakenAgainBeforeTheSweep(2016, 2);
+    phase = "a chunk emptied by cells other threads sent stays on its class list and its class takes it again before the sweep";
+    emptiedByRemoteFreesIsTakenAgainBeforeTheSweep(2016, 2);
+    emptiedByRemoteFreesIsTakenAgainBeforeTheSweep(1008, 4);
+}
+
+enum { SWEEP_CHUNKS = 2 * MS_HEAP_TURN_CELLS + 64 };
+static unsigned char* sweepCells[SWEEP_CHUNKS];
+static size_t shelvedChunks(void) {
+    size_t count = 0;
+    for (msHeapSmall* c = region()->empties; c; c = c->next) ++count;
+    for (msHeapSmall* c = region()->agedEmpties; c; c = c->next) ++count;
+    return count;
+}
+
+static void sweepShelvesATurnsShareOfEmptiedChunks(void) {
+    phase = "a timed return shelves one turn's share of emptied chunks and reports the rest, the next turn takes it";
+    msHeapReturnIdle();
+    for (int i = 0; i < SWEEP_CHUNKS; ++i) {
+        sweepCells[i] = msHeapAlloc(MS_HEAP_SMALL_ROOM);
+        sweepCells[i][0] = 1;
+    }
+    for (int i = 0; i < SWEEP_CHUNKS; ++i) msHeapFree(sweepCells[i]);
+    CHECK(shelvedChunks() == 0 && region()->emptied != NULL);
+    CHECK(msHeapIdleWaitMs(-1) == 1);
+    CHECK(shelvedChunks() == MS_HEAP_TURN_CELLS);
+    probeNowMs += 1;
+    msHeapReturnUnused();
+    CHECK(shelvedChunks() == 2 * MS_HEAP_TURN_CELLS);
+    CHECK(msHeapIdleWaitMs(-1) == 1);
+    probeNowMs += 1;
+    msHeapReturnUnused();
+    CHECK(shelvedChunks() == SWEEP_CHUNKS - 1 && region()->emptied == NULL);
+    int wait = msHeapIdleWaitMs(-1);
+    CHECK(wait > MS_HEAP_RETURN_AFTER_MS - 3 * MS_HEAP_RETURN_STEP_MS && wait <= AGE_MS);
+    msHeapReturnIdle();
+}
+
 static size_t pagesToDiscard(unsigned char** blocks, int count) {
     size_t pages = 0;
     for (int i = 0; i < count; ++i) {
@@ -1019,6 +1132,10 @@ int32_t msAllocatorIdleChecks(void) {
     idleTurnsTakeBackSmallChunksInTheInbox();
     freeChunksSound();
     agedChunksLeaveATurnsShareAtATime();
+    freeChunksSound();
+    emptiedChunkStaysListedAndTakenAgain();
+    freeChunksSound();
+    sweepShelvesATurnsShareOfEmptiedChunks();
     freeChunksSound();
     dueChunksGoBackATurnsShareAtATime();
     freeChunksSound();
