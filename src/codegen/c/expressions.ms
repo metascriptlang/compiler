@@ -19,7 +19,7 @@ import {
 	isIndirectRef,
 } from "./context";
 import { mangle, paramCName, classInitCName, mangledTypeName, mangleFieldName, mangledFunctionName, mangledGlobalName, isModuleGlobalVar, threadStorageOf, resolveOverloadWinner, overloadAt, safeName, staticFieldCName, referenceName } from "./names";
-import { getTypeDesc, hasNoRuntimeRepr, isNrvoReturnType, getCalleeReturnType, getCalleeFuncType, isPointerType, isNilableValueType, annotationToC, genClHalfCast, genClFullCast, genClHalfCastNrvo, genClFullCastNrvo, shouldIndirectParam, isOpenArrayParam, returnsBorrow, borrowIsPointer, ccgIntroducedPtr, typeInfoRef, ensureForwardDecl, ensureRefArrayCellTypeInfo, ensureArcCellTypeInfo, valueCustodyRef, getArrayContentType, ensurePromiseAllInstance, ensurePromiseFirstInstance, ensureFutureThenBoxedInstance, typeKey, ensureDrcProto, procHeader, zeroInit, typeKeyIn } from "./types";
+import { getTypeDesc, hasNoRuntimeRepr, isNrvoReturnType, getCalleeReturnType, getCalleeFuncType, isPointerType, isNilableValueType, annotationToC, genClHalfCast, genClFullCast, genClHalfCastNrvo, genClFullCastNrvo, shouldIndirectParam, isOpenArrayParam, returnsBorrow, borrowIsPointer, ccgIntroducedPtr, typeInfoRef, ensureForwardDecl, ensureRefArrayCellTypeInfo, ensureArcCellTypeInfo, valueCustodyRef, getArrayContentType, ensurePromiseAllInstance, ensurePromiseFirstInstance, ensureFutureThenBoxedInstance, typeKey, ensureDrcProto, procHeader, zeroInit, typeKeyIn, mayCarryForeignAlignment, cellNeedsAlignment, typeInfoSubject } from "./types";
 import { formatCNumber, formatCNumberLit, cBoolLiteral, cNullLiteral, msStringPoolRef, cStringByteLen } from "./literals";
 import { int64ToDecimal, parseIntegerLiteral, findChar } from "../../utils/string";
 import { ensureCrossModuleProto, copiesInline, declareClassInit } from "./forward";
@@ -315,7 +315,16 @@ function variantStructCName(g: CGen, unionType: Readonly<Type>, varIdx: number, 
 	}
 	return `${unionName}_v${varIdx}`;}
 
+// A type a C header may have over-aligned takes the entry that places the payload on `_Alignof`; the C
+// compiler folds that to the plain allocation for a type of ordinary alignment.
+function alignedAllocFn(fn: string): string {
+	if (fn == "msAllocTyped" || fn == "msAllocTypedUninit") return "msAllocTypedAligned";
+	if (fn == "msAllocArc") return "msAllocArcAligned";
+	throw new Error(`internal: allocation entry ${fn} has no aligned variant`);
+}
+
 function genAllocCall(g: CGen, cType: string, infoType: Readonly<Type | null>, fn: string): string {
+	if (cellNeedsAlignment(typeInfoSubject(infoType))) return `(${cType}*)${alignedAllocFn(fn)}(sizeof(${cType}), ${typeInfoRef(g, infoType)}, _Alignof(${cType}))`;
 	return `(${cType}*)${fn}(sizeof(${cType}), ${typeInfoRef(g, infoType)})`;
 }
 
@@ -1479,7 +1488,9 @@ function discoverExpr(g: CGen, p: CProc, node: Readonly<Node>, ctx: ExprEvalCtx)
 				const contentType = getArrayContentType(arrType);
 				const tmp = getTemp(p, arrType);
 				emitStmtsLine(p, `${tmp.snippet}.len = ${sizeExpr};`);
-				emitStmtsLine(p, `${tmp.snippet}.p = (${contentType}*)msArrayPayloadNew(${tmp.snippet}.len, sizeof(${elemType}));`);
+				const elemOveraligned = node.nodeType.typeReturn != null && mayCarryForeignAlignment(node.nodeType.typeReturn);
+				const payloadNew = elemOveraligned ? `msArrayPayloadNewAligned(${tmp.snippet}.len, sizeof(${elemType}), _Alignof(${elemType}))` : `msArrayPayloadNew(${tmp.snippet}.len, sizeof(${elemType}))`;
+				emitStmtsLine(p, `${tmp.snippet}.p = (${contentType}*)${payloadNew};`);
 				ctx.results.push(tmp.snippet);
 			} else {
 				ctx.results.push(`(${arrType}){0}`);
@@ -2388,6 +2399,7 @@ function emitExpr(g: CGen, p: CProc, node: Readonly<Node>, item: Readonly<ExprSt
 					g.labels += 1;
 					const envTemp = `_env${g.labels}_`;
 					emitProcLocalsLine(p, `${envTypeName}* ${envTemp};`);
+					if (envNode != null && mayCarryForeignAlignment(envNode.nodeType)) throw new Error(`internal: closure environment ${envTypeName} holds an over-aligned C type but is allocated without a TypeInfo, so its free cannot find the block`);
 					emitStmtsLine(p, `${envTemp} = (${envTypeName}*)msAllocTypedUninit(sizeof(${envTypeName}), NULL);`);
 					emitStmtsLine(p, `*${envTemp} = ${envExpr};`);
 					ctx.results.push(`(msClosure){ .fn = (void*)${fnExpr}, .env = (void*)${envTemp} }`);
@@ -2461,7 +2473,7 @@ function emitExpr(g: CGen, p: CProc, node: Readonly<Node>, item: Readonly<ExprSt
 					p.labels += 1;
 					const refTmp = `_ref${p.labels}_`;
 					emitProcLocalsLine(p, `${unionWrapName}* ${refTmp};`);
-					emitStmtsLine(p, `${refTmp} = (${unionWrapName}*)msAllocTyped(sizeof(${unionWrapName}), ${typeInfoRef(g, objLitUnionWrapType(node, shape.unionWrapIdx))});`);
+					emitStmtsLine(p, `${refTmp} = ${genAllocCall(g, unionWrapName, objLitUnionWrapType(node, shape.unionWrapIdx), "msAllocTyped")};`);
 					emitStmtsLine(p, `${refTmp}->_tag = ${unionWrapIdx};`);
 					emitStmtsLine(p, `${refTmp}->v${unionWrapIdx} = ${tmpName};`);
 					ctx.results.push(refTmp);
@@ -2967,7 +2979,9 @@ function emitCallExpr(g: CGen, p: CProc, node: Readonly<Node>, item: Readonly<Ex
 		const valTmp = getTemp(p, cType);
 		emitStmtsLine(p, `${valTmp.snippet} = ${argsStr};`);
 		const cellTmp = getTemp(p, cellCType);
-		emitStmtsLine(p, `${cellTmp.snippet} = (${cellCType})msAllocArc(sizeof(${cType}), ${tiArg});`);
+		const arcAlloc = cellNeedsAlignment(pointeeType) ? "msAllocArcAligned" : "msAllocArc";
+		const arcAlign = cellNeedsAlignment(pointeeType) ? `, _Alignof(${cType})` : "";
+		emitStmtsLine(p, `${cellTmp.snippet} = (${cellCType})${arcAlloc}(sizeof(${cType}), ${tiArg}${arcAlign});`);
 		emitStmtsLine(p, `memcpy(${cellTmp.snippet}, &${valTmp.snippet}, sizeof(${cType}));`);
 		emitStmtsLine(p, `memset(&${valTmp.snippet}, 0, sizeof(${cType}));`);
 		ctx.results.push(cellTmp.snippet);
@@ -2986,7 +3000,9 @@ function emitCallExpr(g: CGen, p: CProc, node: Readonly<Node>, item: Readonly<Ex
 		const handleCType = getTypeDesc(g, node.nodeType);
 		const tiArg = ensureArcCellTypeInfo(g, cellType);
 		const cellTmp = getTemp(p, handleCType);
-		emitStmtsLine(p, `${cellTmp.snippet} = (${handleCType})msAllocArc(sizeof(${cellCType}), ${tiArg});`);
+		const lockedAlloc = cellNeedsAlignment(cellType) ? "msAllocArcAligned" : "msAllocArc";
+		const lockedAlign = cellNeedsAlignment(cellType) ? `, _Alignof(${cellCType})` : "";
+		emitStmtsLine(p, `${cellTmp.snippet} = (${handleCType})${lockedAlloc}(sizeof(${cellCType}), ${tiArg}${lockedAlign});`);
 		emitStmtsLine(p, `${cellTmp.snippet}->value = ${argList[0]};`);
 		ctx.results.push(cellTmp.snippet);
 		return;
@@ -3034,6 +3050,7 @@ function emitCallExpr(g: CGen, p: CProc, node: Readonly<Node>, item: Readonly<Ex
 			addLine(sec(g, CSection.Types), `#define ${futStructName}_DEFINED`);
 			addLine(sec(g, CSection.Types), `MS_FUTURE_STRUCT(${futStructName}, ${innerC});`);
 			addLine(sec(g, CSection.Types), `#endif`);
+			if (mayCarryForeignAlignment(innerT)) throw new Error(`internal: future of over-aligned C type ${innerC} shares msFutureTypeInfo, which records no alignment, so its free cannot find the block`);
 			ctx.results.push(`(${futStructName}*)msAllocTyped(sizeof(${futStructName}), &msFutureTypeInfo)`);
 			return;
 		}
@@ -3379,7 +3396,11 @@ function genArrayLiteral(g: CGen, p: CProc, node: Readonly<Node>): string {
 	const tmpName = tmp.snippet;
 	emitStmtsLine(p, `${tmpName} = (${arrayTypeName})${zeroInit(node.nodeType)};`);
 	if (!isSizedArray) {
-		emitStmtsLine(p, `${tmpName}.p = (__typeof__(${tmpName}.p))msArrayPayloadNew(${d.elements.length}, sizeof(${tmpName}.p->data[0]));`);
+		const literalElem = node.nodeType != null ? node.nodeType.typeReturn : null;
+		const literalPayload = mayCarryForeignAlignment(literalElem)
+			? `msArrayPayloadNewAligned(${d.elements.length}, sizeof(${tmpName}.p->data[0]), _Alignof(__typeof__(${tmpName}.p->data[0])))`
+			: `msArrayPayloadNew(${d.elements.length}, sizeof(${tmpName}.p->data[0]))`;
+		emitStmtsLine(p, `${tmpName}.p = (__typeof__(${tmpName}.p))${literalPayload};`);
 		emitStmtsLine(p, `${tmpName}.len = ${d.elements.length};`);
 	}
 	const slots = isSizedArray ? `${tmpName}.data` : `${tmpName}.p->data`;

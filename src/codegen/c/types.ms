@@ -1093,6 +1093,40 @@ function isImportedType(t: Readonly<Type>): boolean {
 	return t.sym != null && hasFlag(t.sym, SymbolFlag.ImportC);
 }
 
+// A struct a C header defines can carry an alignment the checker cannot see (`aligned(64)`), and so can any
+// type holding one by value. Only those types get the alignment-aware allocation; every other type keeps the
+// plain one the C compiler already places correctly.
+const FOREIGN_ALIGN_WALK_MAX = 32;
+
+export function mayCarryForeignAlignment(t: Readonly<Type | null>): boolean {
+	return mayCarryForeignAlignmentAt(t, 0);
+}
+
+// The allocation and the TypeInfo it carries ask this one question of the same subject, so the entry that
+// aligns a cell and the TypeInfo that tells the free its alignment never disagree.
+export function cellNeedsAlignment(subject: Readonly<Type | null>): boolean {
+	return mayCarryForeignAlignment(subject);
+}
+
+function mayCarryForeignAlignmentAt(t: Readonly<Type | null>, depth: int32): boolean {
+	if (t == null) return false;
+	if (depth > FOREIGN_ALIGN_WALK_MAX) throw new Error(`internal: type ${t.typeName} nests by value deeper than ${FOREIGN_ALIGN_WALK_MAX}, its alignment cannot be classified`);
+	if (t.kind == TypeKind.Ref || t.kind == TypeKind.Ptr || t.kind == TypeKind.Function || t.kind == TypeKind.Array) return false;
+	if (isImportedType(t)) return true;
+	if (t.kind == TypeKind.GenericInstance || t.kind == TypeKind.Alias || t.kind == TypeKind.Distinct || t.kind == TypeKind.SizedArray) {
+		const body = t.kind == TypeKind.GenericInstance ? peelToStructOrUnion(t) : t.typeReturn;
+		return body != null && body != t && mayCarryForeignAlignmentAt(body, depth + 1);
+	}
+	if (t.kind != TypeKind.Struct && t.kind != TypeKind.Tuple && t.kind != TypeKind.Union) return false;
+	if (t.kind == TypeKind.Struct && t.typeExtra != null && mayCarryForeignAlignmentAt(t.typeExtra, depth + 1)) return true;
+	if (t.typeChildren != null) {
+		for (const child of t.typeChildren) {
+			if (mayCarryForeignAlignmentAt(child, depth + 1)) return true;
+		}
+	}
+	return false;
+}
+
 // Emit #include for imported type's header (reference parity: header pragma).
 function useImportedTypeHeader(g: CGen, t: Readonly<Type>): void {
 	if (t.sym != null && t.sym.headerPath != "") {
@@ -1539,9 +1573,10 @@ function typeInfoFields(g: CGen, facts: Readonly<CEmissionFacts>, info: Readonly
 	if (info.baseKey != "") baseRef = demandedTypeInfoPointer(g, facts, info.baseKey, "base class");
 	const label = typeInfoLabel(g, info);
 	const shown = info.kind != TypeInfoKind.Object ? "" : runtimeClassSym(info.subject) != null ? typeDisplayNameUnprofiled(info.subject) : "Object";
+	const alignField = info.kind != TypeInfoKind.RefArrayCell && cellNeedsAlignment(info.subject) ? `, .align = _Alignof(${getTypeDesc(g, info.subject)})` : "";
 	return `.name = "${label}", .isCyclic = ${info.trace != null && !hasFlag(info.trace, SymbolFlag.Acyclic) ? "MS_TRUE" : "MS_FALSE"}, `
 		+ `.traceFn = ${traceName}, .destroyFn = ${destroyName}, .flags = ${typeInfoFlags(info)}${info.kind == TypeInfoKind.RefArrayCell ? " | MS_TYPE_FLAG_ARRAY_CELL" : ""}${viaRegistry && info.kind == TypeInfoKind.Object ? " | MS_TYPE_FLAG_HCR" : ""}${finalizer != "" ? " | MS_TYPE_FLAG_FINALIZER" : ""}${info.trace != null && hasFlag(info.trace, SymbolFlag.OwnedCycle) ? " | MS_TYPE_FLAG_OWNED_CYCLE" : ""}, .base = ${baseRef}, .custodyFn = ${custodyName}${finalizer}${reach}`
-		+ (shown != "" && shown != label ? `, .displayName = "${escapeCString(shown)}"` : "");
+		+ (shown != "" && shown != label ? `, .displayName = "${escapeCString(shown)}"` : "") + alignField;
 }
 
 function emitTypeInfoTable(g: CGen, facts: Readonly<CEmissionFacts>, viaRegistry: boolean): void {
