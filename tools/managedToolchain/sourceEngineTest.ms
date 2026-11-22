@@ -184,6 +184,9 @@ function linuxPlanCases(): void {
 	expect(engine.includes("-DLLVM_BUILD_STATIC=OFF") &&
 		engine.includes("-DCMAKE_C_COMPILER=/w/stage0/bin/clang"),
 		"the Linux engine links glibc dynamically, through the stub libraries, from the staged cache");
+	expect(engine.includes("-DLLVM_ENABLE_LTO=Thin") &&
+		plan.instrument[0].args.includes("-DLLVM_ENABLE_LTO=Thin"),
+		"the Linux instrumented and final stages link with ThinLTO, as the Linux release build does");
 	expect(mergeProfilesCommand(LINUX_STAGES, []).file == "/w/stage0/bin/llvm-profdata",
 		"the Linux tools have no .exe");
 	const config = stageConfig(LINUX_STAGE_HOST, LINUX_CONFIG, "23", "/b/runtime", "/w/stage0", "23");
@@ -247,6 +250,7 @@ function windowsPlanCases(): void {
 		engine.contains("-DLLVM_PROFDATA_FILE=C:/w/profile.profdata") &&
 		!engine.contains("LLVM_BUILD_STATIC") &&
 		!engine.contains("BOOTSTRAP") &&
+		!engine.contains("LLVM_ENABLE_LTO") && !instrument.contains("LLVM_ENABLE_LTO") &&
 		plan.engine[1].args.join(" ") == "-C C:/w/final -j8 install-distribution-stripped",
 		"the first stage builds the engine from the cache file with the merged profile");
 	const merge = mergeProfilesCommand(STAGES, ["C:/w/instrument/profiles/a.profraw"]);

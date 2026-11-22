@@ -3,7 +3,8 @@
 # stage2-install-distribution-stripped. On Windows and Linux the bundle builds the first stage
 # against its own C runtime (CLANG_ENABLE_BOOTSTRAP cannot hand a stage its configs), so this file
 # configures the engine stage alone there, after llvm/utils/release/build_llvm_release.bat, with
-# MSC_ENGINE_STAGES; build install-distribution-stripped.
+# MSC_ENGINE_STAGES; build install-distribution-stripped. ThinLTO comes from the stage plan:
+# Release.cmake links with it, the Windows release script does not.
 
 if(MSC_ENGINE_STAGES)
   function(set_final_stage_var name value type)

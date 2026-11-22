@@ -103,11 +103,13 @@ export struct StageHost {
 	bundleRoot: string;
 	defaultTriple: string;
 	staticEngine: boolean;
+	thinLto: boolean;
 }
 
 export const WINDOWS_STAGE_HOST: StageHost = {
 	exe: ".exe", object: ".obj", configDir: "runtime/windows", config: "x86_64-windows-gnu",
 	bundleRoot: "<CFGDIR>/../..", defaultTriple: "x86_64-w64-windows-gnu", staticEngine: true,
+	thinLto: false,
 };
 
 // Linked against the bundle's glibc 2.31 stubs, as every program msc builds for the host is:
@@ -115,6 +117,7 @@ export const WINDOWS_STAGE_HOST: StageHost = {
 export const LINUX_STAGE_HOST: StageHost = {
 	exe: "", object: ".o", configDir: "runtime", config: "x86_64-linux-gnu.2.31",
 	bundleRoot: "<CFGDIR>/..", defaultTriple: "x86_64-unknown-linux-gnu", staticEngine: false,
+	thinLto: true,
 };
 
 export struct EngineStages {
@@ -672,12 +675,13 @@ export function engineStagePlan(
 	const c = "--no-default-config --config=" + bundleConfig(stages, false);
 	const cxx = "--no-default-config --config=" + bundleConfig(stages, true) +
 		" --config=" + bundleConfig(stages, false);
+	const lto: string[] = host.thinLto ? ["-DLLVM_ENABLE_LTO=Thin"] : [];
 	const engineSettings = [
 		"-DMSC_ENGINE_STAGES=ON", "-C", cache, ...builtWith(host, stage0Bin, stage0Bin),
 		"-DCMAKE_INSTALL_PREFIX=" + output,
 		"-DCMAKE_C_FLAGS=" + UNTRAINED_FUNCTIONS_QUIET,
 		"-DCMAKE_CXX_FLAGS=" + UNTRAINED_FUNCTIONS_QUIET,
-		"-DLLVM_PROFDATA_FILE=" + stageProfile(stages),
+		"-DLLVM_PROFDATA_FILE=" + stageProfile(stages), ...lto,
 	];
 	if (!host.staticEngine) { engineSettings.push("-DLLVM_BUILD_STATIC=OFF"); }
 	return {
@@ -697,7 +701,7 @@ export function engineStagePlan(
 		instrument: [
 			stageConfigure(stages, "instrument", [
 				...WINDOWS_STAGE_FLAGS, ...builtWith(host, stage0Bin, stage0Bin), "-DLLVM_ENABLE_LLD=ON",
-				"-DLLVM_ENABLE_PROJECTS=clang", "-DLLVM_BUILD_INSTRUMENTED=IR",
+				"-DLLVM_ENABLE_PROJECTS=clang", "-DLLVM_BUILD_INSTRUMENTED=IR", ...lto,
 			]),
 			stageNinja(stages, "instrument", ["clang"]),
 		],
