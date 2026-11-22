@@ -152,20 +152,25 @@ if (a === undefined) return;
 var token = {};
 a.__msIdle = token;
 if (!(${ms} > 0)) return;
-var arm = function () {
+var q = Math.max(1, Math.floor(${ms} / 4)), seen = a.__msCalls || 0, last = Date.now();
+var watch = function () {
 	var t = globalThis.setTimeout(function () {
+		if (a.__msIdle !== token) return;
+		var calls = a.__msCalls || 0, now = Date.now();
+		if (calls !== seen) { seen = calls; last = now; }
+		if (now - last < ${ms}) { watch(); return; }
 		globalThis.__msActorRt.send(a, function () {
 			if (a.__msIdle !== token) return undefined;
 			var r = typeof a.onIdle === "function" ? a.onIdle() : undefined;
-			var again = function () { if (a.__msIdle === token) arm(); };
+			var again = function () { if (a.__msIdle === token) { seen = a.__msCalls || 0; last = Date.now(); watch(); } };
 			if (r !== null && typeof r === "object" && typeof r.then === "function") return r.then(again);
 			again();
 			return undefined;
 		});
-	}, ${ms});
+	}, q);
 	if (typeof t.unref === "function") t.unref();
 };
-arm();`);
+watch();`);
 }
 
 // ===== Name registry =====
