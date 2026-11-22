@@ -428,7 +428,6 @@ function judgeActorArg(ctx: CheckerContext, call: Node, argNode: Node, pi: numbe
 	if (sendClass) refuseSentClosures(ctx, argNode, argNode);
 	if (isSendable(t, sent, sendClass)) {
 		if (isPlainRefBorrow || (ctx.awaitedCall === call && lendsAClosure(sent, t))) refuseKeptBorrow(call, argNode, pi);
-		else if (!sendClass && sent.kind == NodeKind.MoveExpr && t.kind == TypeKind.Ref && !isAtomicRef(t) && !isActorRef(t)) markKeptMovedArgument(call, argNode, pi);
 		return isPlainRefBorrow;
 	}
 	const argLabel = sent.kind == NodeKind.Identifier
@@ -696,18 +695,6 @@ function keptSiteAction(site: Node): string {
 	return site.kind == NodeKind.BinaryExpr
 		? "stores it in '" + describeExpr((site.data as BinaryExprData).left) + "'"
 		: "passes it to '" + describeExpr((site.data as CallExprData).callee) + "'";
-}
-
-// A parameter the method keeps takes its caller's moved count, as in a send: the CALL proxy
-// lends only what the method leaves alone (V6) and hands over the rest (V3).
-function markKeptMovedArgument(call: Node, argNode: Node, pi: number): void {
-	const method = routineParts(call.resolvedSym);
-	if (method == null || method.kind != NodeKind.MethodDecl) return;
-	deferEffectCheck(argNode, "keptMoved", (ctx: CheckerContext): void => {
-		const index = (firstArgParam(method, call) + pi) as int32;
-		if (method.paramSyms == null || index >= method.paramSyms!.length) return;
-		if (receiverLentUse(method, index) != null) setFlag(method.paramSyms![index], SymbolFlag.ActorKeptParam);
-	});
 }
 
 // The receiving parameter of an awaited CALL is lent for the call only: the actor neither
@@ -2059,6 +2046,7 @@ export function checkActorMethodModuleState(actorName: string, raw: Node): void 
 	if (method == null || method.kind != NodeKind.MethodDecl) return;
 	const md = method.data as MethodDeclData;
 	if (md.methodIsStatic) return;
+	markKeptParams(method);
 	deferEffectCheck(method, "actorModuleState", (ctx: CheckerContext): void => {
 		const runs = "actor '" + actorName + "' runs '" + md.methodName + "' on whichever thread takes its message, but it ";
 		const stored = walkWithViews(ctx.dispatchRegistry, method, Effect.StoresBorrowed, []);
@@ -2066,6 +2054,24 @@ export function checkActorMethodModuleState(actorName: string, raw: Node): void 
 		const c = walkEffect(ctx.dispatchRegistry, method, Effect.ActorReach);
 		if (c == null) return;
 		addError(ctx, runs + c.text + (c.advice ?? MODULE_STATE_RULE), method.location.line, method.location.column);
+	});
+}
+
+// A ref parameter the method keeps takes its caller's moved count, as in a send: the CALL proxy
+// lends only what the method leaves alone (V6) and hands over the rest (V3). The decision is the
+// method's own, so it holds for every caller and every cached build.
+function markKeptParams(raw: Node): void {
+	const method = raw.kind == NodeKind.DecoratedDecl ? (raw.data as DecoratedDeclData).decoratedNode : raw;
+	if (method == null || method.kind != NodeKind.MethodDecl) return;
+	if ((method.data as MethodDeclData).methodIsStatic) return;
+	deferEffectCheck(method, "keptParams", (ctx: CheckerContext): void => {
+		const params = method.paramSyms;
+		if (params == null) return;
+		for (let i = 1; i < params.length; i += 1) {
+			const t = params[i].symbolType;
+			if (t == null || t.kind != TypeKind.Ref || isAtomicRef(t) || isActorRef(t)) continue;
+			if (receiverLentUse(method, i as int32) != null) setFlag(params[i], SymbolFlag.ActorKeptParam);
+		}
 	});
 }
 
