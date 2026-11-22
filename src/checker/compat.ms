@@ -1315,12 +1315,13 @@ function writableFieldHint(source: Type | null, target: Type | null): string {
 	const s = unwrapRefBase(skipModifier(source) as Type);
 	if (s.kind != TypeKind.Struct) return "";
 	const shape = skipModifier(objectShapeTarget(source, target)) as Type;
+	if (isReadonlyView(shape)) return "";
 	const direct = positionalFieldsOf(shape);
 	if (direct != null) return writableFieldHintAt(s, direct, target);
 	const behind = instantiatedUnionBehind(shape);
 	if (behind.kind != TypeKind.Union) return "";
 	for (const member of behind.typeChildren) {
-		const body = member == null ? null : positionalFieldsOf(member);
+		const body = member == null || isReadonlyView(member) ? null : positionalFieldsOf(member);
 		const hint = body == null ? "" : writableFieldHintAt(s, body, target);
 		if (hint != "") return hint;
 	}
