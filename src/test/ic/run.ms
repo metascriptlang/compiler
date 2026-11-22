@@ -3,7 +3,9 @@
 // of the same sources, and its counts must match what the step declares. Format: cases/README.md.
 // Env: MSC=<path to msc> (default ./msc, else installed msc), IC_ONLY=<case,names> (stdUnit names the std unit check,
 // segments the replay with a new process per step under MSC_SEGMENTS=1: of the cases IC_ONLY names beside it, else of every case;
-// lowered the same replay with a lowered-unit directory kept across the steps).
+// lowered the same replay with a lowered-unit directory kept across the steps),
+// IC_SLICE=<index>/<count> (instead of IC_ONLY: the checks whose position in the sorted cases, then the other checks,
+// is index modulo count; segments and lowered replay only the slice's cases).
 import { execFileResult, ExecFileResult, exit, env, cwd } from "std/process";
 import { spawn as spawnChild, ChildProcess, ChildStream } from "std/process/child";
 import { ProcessErrorKind } from "std/process/errors";
@@ -1227,20 +1229,43 @@ function runArtifactWritersCheck(): string[] {
 }
 
 const only = env.get("IC_ONLY") == "" ? [] as string[] : env.get("IC_ONLY").split(",");
-const names: string[] = [];
+const SLICE = (env.get("IC_SLICE") == "" ? "0/1" : env.get("IC_SLICE")).split("/");
+const SLICE_INDEX = SLICE[0].parseInt() as int32;
+const SLICE_COUNT = SLICE.length == 2 ? SLICE[1].parseInt() as int32 : 0;
+if (SLICE_COUNT < 1 || SLICE_INDEX < 0 || SLICE_INDEX >= SLICE_COUNT) {
+	console.log(`FAIL icRunner: IC_SLICE must be <index>/<count> with 0 <= index < count, got '${env.get("IC_SLICE")}'`);
+	exit(2);
+}
+if (SLICE_COUNT > 1 && only.length > 0) {
+	console.log("FAIL icRunner: IC_SLICE and IC_ONLY both choose the checks, set one");
+	exit(2);
+}
+const allCases: string[] = [];
 for (const e of readDir(CASES)) {
-	if (!e.endsWith(".txt")) continue;
+	if (e.endsWith(".txt")) allCases.push(e);
+}
+allCases.sort();
+const sliceCases: string[] = [];
+for (let i = 0; i < allCases.length; i++) {
+	if (i % SLICE_COUNT == SLICE_INDEX) sliceCases.push(allCases[i]);
+}
+const names: string[] = [];
+for (const e of only.length > 0 ? allCases : sliceCases) {
 	if (only.length > 0 && !only.includes(e.replace(".txt", ""))) continue;
 	names.push(e);
 }
-names.sort();
-const unitSelected = only.length == 0 || only.includes(STD_UNIT_CHECK);
-const segmentsSelected = only.length == 0 || only.includes(SEGMENTS_CHECK);
-const verifyCliSelected = only.length == 0 || only.includes(VERIFY_CLI_CHECK);
-const segmentEvidenceSelected = only.length == 0 || only.includes(SEGMENT_EVIDENCE_CHECK);
-const loweredSelected = only.length == 0 || only.includes(LOWERED_CHECK);
-const artifactWritersSelected = only.length == 0 ||
-	only.includes(ARTIFACT_WRITERS_CHECK);
+const SLICED_CHECKS = [STD_UNIT_CHECK, VERIFY_CLI_CHECK, SEGMENT_EVIDENCE_CHECK, ARTIFACT_WRITERS_CHECK];
+function selected(check: string): boolean {
+	if (only.length > 0) return only.includes(check);
+	const at = SLICED_CHECKS.indexOf(check);
+	return at < 0 || (allCases.length + at) % SLICE_COUNT == SLICE_INDEX;
+}
+const unitSelected = selected(STD_UNIT_CHECK);
+const segmentsSelected = selected(SEGMENTS_CHECK);
+const verifyCliSelected = selected(VERIFY_CLI_CHECK);
+const segmentEvidenceSelected = selected(SEGMENT_EVIDENCE_CHECK);
+const loweredSelected = selected(LOWERED_CHECK);
+const artifactWritersSelected = selected(ARTIFACT_WRITERS_CHECK);
 const checks = names.length + (unitSelected ? 1 : 0) +
 	(segmentsSelected ? 1 : 0) + (verifyCliSelected ? 1 : 0) +
 	(segmentEvidenceSelected ? 1 : 0) + (artifactWritersSelected ? 1 : 0) + (loweredSelected ? 1 : 0);
@@ -1306,13 +1331,8 @@ if (artifactWritersSelected) {
 	}
 }
 if (segmentsSelected) {
-	const all: string[] = [];
-	for (const e of readDir(CASES)) {
-		if (e.endsWith(".txt")) all.push(e);
-	}
-	all.sort();
 	const named = names.length > 0 && only.length > 0;
-	const reasons = runSegmentsCheck(named ? names : all, !named);
+	const reasons = runSegmentsCheck(named ? names : sliceCases, !named);
 	if (reasons.length == 0) {
 		console.log(`ok   ${SEGMENTS_CHECK}`);
 	} else {
@@ -1321,13 +1341,8 @@ if (segmentsSelected) {
 	}
 }
 if (loweredSelected) {
-	const all: string[] = [];
-	for (const e of readDir(CASES)) {
-		if (e.endsWith(".txt")) all.push(e);
-	}
-	all.sort();
 	const named = names.length > 0 && only.length > 0;
-	const reasons = runLoweredCheck(named ? names : all, !named);
+	const reasons = runLoweredCheck(named ? names : sliceCases, !named);
 	if (reasons.length == 0) {
 		console.log(`ok   ${LOWERED_CHECK}`);
 	} else {
