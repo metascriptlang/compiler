@@ -1017,6 +1017,60 @@ if (platform != "windows") {
 	record("a C file compiled by a command node sees the values of a configHeader, and a changed value reaches it", "42 hi 1|43 hi 1", `${seen}|${storedStdout(run(consumed, ["build", "--colors=off", "program"]))}`);
 }
 
+const objcopied = `${root}/objcopied`;
+ensureDir(`${objcopied}/src`);
+function copiedMain(tag: string): void {
+	put(`${objcopied}/src/main.ms`, `console.log("objcopy ${tag}");\n`);
+}
+function sizeOf(path: string): number {
+	const r = execFileCapture("wc", ["-c", path]);
+	return r.ok ? parseInt(r.value.trim().split(" ")[0]) as number : -1;
+}
+function reusedNodes(out: string): string[] {
+	const lines = out.split("\n").filter((l: string): boolean => l.startsWith("reused: "));
+	return lines.length == 0 ? [] : lines[0].slice(8, lines[0].length).split(", ");
+}
+if (platform == "linux") {
+	copiedMain(`${runNonce}a`);
+	put(`${objcopied}/build.ms`, [
+		"import { executable, objCopy, ObjCopyFormat, ObjCopyStrip, path } from \"std/build\";",
+		"export const app = executable({ entry: path(\"src/main.ms\") });",
+		"export const raw = objCopy(app.getEmittedBin(), { format: ObjCopyFormat.Bin, onlySection: \".text\" });",
+		"export const stripped = objCopy(app.getEmittedBin(), { strip: ObjCopyStrip.Debug });",
+		"export const split = objCopy(app.getEmittedBin(), { strip: ObjCopyStrip.Debug, extractToSeparateFile: true, basename: \"tool\" });",
+		"",
+	].join("\n"));
+	const dirOf = (out: string): string => out.split(" → ").pop();
+	run(objcopied, ["build", "--colors=off", "app"]);
+	const elfSize = sizeOf(`${objcopied}/out/app`);
+	const rawFile = `${dirOf(run(objcopied, ["build", "--colors=off", "raw"]))}/app`;
+	const rawHead = execFileCapture("head", ["-c", "4", rawFile]);
+	record("objCopy to raw format with only .text writes a non-empty file that is not the ELF", "nonempty|smaller|not elf",
+		`${sizeOf(rawFile) > 0 ? "nonempty" : "empty"}|${sizeOf(rawFile) < elfSize ? "smaller" : "not smaller"}|${rawHead.ok && rawHead.value.includes("ELF") ? "elf" : "not elf"}`);
+	const strippedFirst = run(objcopied, ["build", "--colors=off", "stripped"]);
+	const strippedFile = `${dirOf(strippedFirst)}/app`;
+	const runs = [reusedNodes(strippedFirst).includes("stripped") ? "reused" : "ran"];
+	runs.push(reusedNodes(run(objcopied, ["build", "--colors=off", "stripped"])).includes("stripped") ? "reused" : "ran");
+	record("objCopy strip Debug writes a smaller file than its input", "smaller", sizeOf(strippedFile) > 0 && sizeOf(strippedFile) < elfSize ? "smaller" : `${sizeOf(strippedFile)} of ${elfSize}`);
+	copiedMain(`${runNonce}b`);
+	runs.push(reusedNodes(run(objcopied, ["build", "--colors=off", "stripped"])).includes("stripped") ? "reused" : "ran");
+	record("objCopy is taken from the store when its input is unchanged and runs again when the input changes", "ran|reused|ran", runs.join("|"));
+	const splitDir = dirOf(run(objcopied, ["build", "--colors=off", "split"]));
+	const newElfSize = sizeOf(`${objcopied}/out/app`);
+	record("objCopy extractToSeparateFile writes the stripped file and the debug sections beside it under the basename", "stripped|debug",
+		`${sizeOf(`${splitDir}/tool`) > 0 && sizeOf(`${splitDir}/tool`) < newElfSize ? "stripped" : "not stripped"}|${sizeOf(`${splitDir}/tool.debug`) > 0 ? "debug" : "no debug"}`);
+}
+const badCopy = (options: string): string => {
+	put(`${objcopied}/build.ms`, `import { objCopy, ObjCopyFormat, ObjCopyStrip, path } from "std/build";\nexport const bad = objCopy(path("src/main.ms"), ${options});\n`);
+	return run(objcopied, ["build", "--colors=off", "bad"]).split("\n").filter((l: string): boolean => l.includes("objCopy: ")).map((l: string): string => l.slice(l.indexOf("objCopy: "), l.length)).join("|");
+};
+copiedMain("bad");
+record("objCopy refuses padTo without raw binary output and names it", "objCopy: padTo pads a raw binary; set format: ObjCopyFormat.Bin", badCopy("{ padTo: 4096, format: ObjCopyFormat.Elf }"));
+record("objCopy refuses extractToSeparateFile without a strip and names it",
+	"objCopy: extractToSeparateFile has debug sections to move only when strip is Debug or DebugAndSymbols", badCopy("{ extractToSeparateFile: true }"));
+record("objCopy names a section name it cannot pass to the tool", "objCopy: addSection names the section 'a=b'; a section name is not empty and has no '='",
+	badCopy("{ addSection: { sectionName: \"a=b\", file: path(\"src/main.ms\") } }"));
+
 let failures = 0;
 console.log(`root ${root}`);
 for (const r of results) {
