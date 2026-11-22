@@ -24,7 +24,7 @@
 import { Symbol, SymbolFlag, NodeFlag, SymbolKind, SymbolState, Type, TypeKind, Node, NodeData, NodeKind, makeLoc, createNodeAt, BinaryExprData, UnaryExprData, UpdateExprData, CallExprData, MemberExprData, ArrayAccessData, ObjectLiteralData, ArrayLiteralData, ArrowFunctionData, FunctionExprData, TypeAssertionData, ConditionalExprData, SpreadExprData, NewExprData, TryExprData, MatchExprData, MatchCaseData, AwaitExprData, YieldExprData, MoveExprData, OutExprData, SizeofExprData, HiddenStdConvData, ExprStmtData, TypeAnnotationData, ArrayPatternData, ObjectPatternData, ObjectPatternPropData, DestructuringDeclData, VariableDeclData, IfStmtData, WhileStmtData, ForStmtData, ForOfStmtData, ForInStmtData, BlockStmtData, ReturnStmtData, FunctionDeclData, DoWhileStmtData, SwitchStmtData, SwitchCaseData, MatchStmtData, ImportDeclData, ExportDeclData, TypeAliasDeclData, EnumDeclData, InterfaceDeclData, ClassDeclData, PropertyDeclData, MethodDeclData, ConstructorDeclData, ThrowStmtData, TryCatchStmtData, MacroInvocationData, DecoratedDeclData, DeferStmtData, TestDeclData, AssertStmtData, ExternDeclData, MacroDeclData, QuoteExprData, ComptimeBlockData, TypeGenericData, TypeArrayData, TypeUnionData, TypeIntersectionData, TypeFunctionData, TypeObjectData, ProgramData, ActorDeclData, SpliceManyData, JSXElementData, JSXFragmentData, JSXTextData, JSXExpressionContainerData, JSXAttributeData, JSXSpreadAttributeData, NumberLiteralData, StringLiteralData, BooleanLiteralData, BigIntLiteralData, RegexLiteralData, IdentifierData, BreakStmtData, ContinueStmtData, UnreachableStmtData } from "../ast/node";
 import { pkSamples, pkDumpNode } from "../ast/fieldspec";
 import { DispatchRegistry, createDispatchRegistry } from "./dispatchRegistry";
-import { CheckerContext, createContextWithCache, createExtensionRegistry, createExtMethod, registerExtension, DispatchRecords, replayDispatchRecords, extensionsOf } from "./context";
+import { CheckerContext, createContextWithCache, createExtensionRegistry, createExtMethod, registerExtension, DispatchRecords, replayDispatchRecords, extensionsOf, ExportedSymInfo, buildExportInfo, registerModuleExports } from "./context";
 import { CtorRow, replayCtorRoutines, startCtorCapture, endCtorCapture } from "./ctorRoutine";
 import { createIdentCache, getIdentId, identName } from "./idents";
 import { emptyType, noneType, createGenericParam, createKeyOfType, replayDuVariants } from "./types";
@@ -64,7 +64,7 @@ import { env, argv } from "std/process";
 import { collectStaleEntries, markUsed, nowSeconds, writeTmp } from "../utils/stampDirs";
 import { hashContent, collectFilesSorted } from "../utils/contentHash";
 
-const PACK_MAGIC = "MSPK13";
+const PACK_MAGIC = "MSPK14";
 
 function hashFile(path: string): string {
 	const src = try readFile(path) catch "";
@@ -302,6 +302,12 @@ export function writePreludePack(key: string, stamp: string, ctx: CheckerContext
 	for (const members of ctx.preludeModuleScopes.values()) {
 		for (const m of members) w.enqSym(m, false);
 	}
+	for (const entry of ctx.exportRegistry.entries) {
+		for (const info of entry.symbols) {
+			w.enqSym(info.sym, false);
+			if (info.converterTargetType != null) w.enqType(info.converterTargetType);
+		}
+	}
 	for (const v of tables.duVariants) w.enqType(v);
 	for (let i = 0; i < tables.dispatch.methodSyms.length; i += 1) {
 		w.enqSym(tables.dispatch.classSyms[i], false);
@@ -366,6 +372,17 @@ export function writePreludePack(key: string, stamp: string, ctx: CheckerContext
 		lines.push(`M\t${escapeP(path)}\t${intsCsv(idx)}`);
 	}
 	for (const path of ctx.ownModules) lines.push(`O\t${escapeP(path)}`);
+	for (const entry of ctx.exportRegistry.entries) {
+		const names: string[] = [];
+		const symIdx: int32[] = [];
+		const convIdx: int32[] = [];
+		for (const info of entry.symbols) {
+			names.push(info.name);
+			symIdx.push(w.idxSym(info.sym));
+			convIdx.push(info.converterTargetType != null ? w.idxType(info.converterTargetType) : -1);
+		}
+		lines.push(`Z\t${escapeP(entry.modulePath)}\t${joinCsv(names)}\t${intsCsv(symIdx)}\t${intsCsv(convIdx)}`);
+	}
 
 	lines.push(`D\t${escapeP(ctx.includeDirectives)}`);
 	lines.push(`F\t${escapeP(ctx.compilerFlags)}`);
@@ -477,6 +494,10 @@ function tryLoadPreludePackBody(body: string, dispatchRegistry: DispatchRegistry
 	const moduleScopePaths: string[] = [];
 	const moduleScopeMembers: int32[][] = [];
 	const ownModules: string[] = [];
+	const exportPaths: string[] = [];
+	const exportNames: string[][] = [];
+	const exportSyms: int32[][] = [];
+	const exportConverters: int32[][] = [];
 	const aliasNames: string[] = [];
 	const aliasSym: int32[] = [];
 	let importIdx: int32[] = [];
@@ -526,6 +547,12 @@ function tryLoadPreludePackBody(body: string, dispatchRegistry: DispatchRegistry
 			rd.endRow();
 		} else if (tag == 79) {
 			ownModules.push(unescapeP(rd.str()));
+			rd.endRow();
+		} else if (tag == 90) {
+			exportPaths.push(unescapeP(rd.str()));
+			exportNames.push(splitCsv(rd.str()));
+			exportSyms.push(rd.ints());
+			exportConverters.push(rd.ints());
 			rd.endRow();
 		} else if (tag == 75) {
 			aliasNames.push(unescapeP(rd.str()));
@@ -634,6 +661,22 @@ function tryLoadPreludePackBody(body: string, dispatchRegistry: DispatchRegistry
 		ctx.preludeModuleScopes.set(moduleScopePaths[i], members);
 	}
 	for (const path of ownModules) ctx.ownModules.add(path);
+	for (let i = 0; i < exportPaths.length; i += 1) {
+		const names = exportNames[i];
+		const symIdx = exportSyms[i];
+		const convIdx = exportConverters[i];
+		if (symIdx.length != names.length || convIdx.length != names.length) return null;
+		const infos: ExportedSymInfo[] = [];
+		for (let k = 0; k < names.length; k += 1) {
+			const si = symIdx[k];
+			const ti = convIdx[k];
+			if (si < 0 || si >= syms.length || ti < -1 || ti >= types.length) return null;
+			const info = buildExportInfo(syms[si], ctx.extensionRegistry, exportPaths[i], ctx, names[k]);
+			info.converterTargetType = ti >= 0 ? types[ti] : null;
+			infos.push(info);
+		}
+		registerModuleExports(ctx.exportRegistry, exportPaths[i], infos);
+	}
 
 	ctx.includeDirectives = includeDirectives;
 	ctx.compilerFlags = compilerFlags;
