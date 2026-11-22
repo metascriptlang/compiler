@@ -4,7 +4,7 @@
 import { bareAfterDelim, splitTopLevel, numericLiteralIsFloat, parseNumberLiteral, parseIntegerLiteral, integerLiteralIsBitPattern, fitsInt64Decimal, int64ToDecimal } from "../utils/string";
 import { hashToBase36 as _stdHashToBase36 } from "std/hash";
 import { mangleSeparatedProperty, ModuleNameRoots, buildModuleNameRoots, mangleModuleName } from "../codegen/c/names";
-import { isAssignable, sameNominal, sameType } from "./compat";
+import { isAnonLiteralName, isAssignable, sameNominal, sameType } from "./compat";
 import { Type, TypeKind, TypeFlag, SymbolKind, SymbolFlag, SymbolState, CallingConvention, AttachedOp, Symbol, Node, NodeKind, MemberExprData, TypeAliasDeclData, InterfaceDeclData, ClassDeclData, PropertyDeclData, DecoratedDeclData, ExportDeclData, BuiltinKind } from "../ast/node";
 
 // =====================================================================
@@ -6793,7 +6793,7 @@ export function typeShownName(t: Type | null): string {
 		return inner == typeDisplayName(withoutReadonlyView(t)) ? typeDisplayName(t) : "Readonly<" + inner + ">";
 	}
 	const obj = t.kind == TypeKind.Ref && t.typeReturn != null ? t.typeReturn : t;
-	if (obj.kind != TypeKind.Struct || obj.heldFields == null || (obj.typeName != "" && !obj.typeName.startsWith("__anon"))) return typeDisplayName(t);
+	if (obj.kind != TypeKind.Struct || obj.heldFields == null || (obj.typeName != "" && !isAnonLiteralName(obj.typeName))) return typeDisplayName(t);
 	let out = "{ ";
 	for (let i = 0; i < obj.typeNames.length; i += 1) {
 		const shown = heldAt(obj, i as int32) ?? (i < obj.typeChildren.length ? obj.typeChildren[i] : null);
@@ -6945,7 +6945,7 @@ function typeDisplayNameInner(t: Readonly<Type | null>, shown: BitSet<TypeFlag>,
 function namelessObjectShape(t: Readonly<Type>, open: Cursor<Readonly<Type>>[], shapes: int32): string {
 	const obj = t.kind == TypeKind.Ref && t.typeReturn != null ? t.typeReturn : t;
 	if (obj.kind != TypeKind.Struct) return "";
-	if (obj.typeName != "" && !obj.typeName.startsWith("__anon")) return "";
+	if (obj.typeName != "" && !isAnonLiteralName(obj.typeName)) return "";
 	if (obj.typeNames.length == 0) return "{}";
 	if (shapes >= 3) return "{ ... }";
 	let out = "{ ";
