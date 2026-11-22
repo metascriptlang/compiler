@@ -324,8 +324,7 @@ put(`${checks}/build.ms`, [
 
 const exeExt = platform == "windows" ? ".exe" : "";
 
-// The spelling the build gives an absolute path of this test's /tmp: Windows names the drive.
-function absolute(path: string): string {
+function withDrive(path: string): string {
 	return platform == "windows" ? `${cwd().slice(0, 2)}${path}` : path;
 }
 
@@ -351,7 +350,7 @@ record("a checked command that failed runs again", "2|exited with 3, expected 0"
 record("expectExitCode accepts the code it names", "passed", passes(run(checks, ["build", "--colors=off", "three"])));
 record("runArtifact runs the built executable and can capture its stdout", "app second", storedStdout(run(checks, ["build", "--colors=off", "shown"])));
 const namedOut = storedStdout(run(checks, ["build", "--colors=off", "named"]));
-record("addPrefixedArtifactArg passes the built executable's path", "--msc=/tmp/…/checks/out/app", namedOut == `--msc=${absolute(checks)}/out/app${exeExt}` ? "--msc=/tmp/…/checks/out/app" : namedOut);
+record("addPrefixedArtifactArg passes the built executable's path", "--msc=/tmp/…/checks/out/app", namedOut == `--msc=${withDrive(checks)}/out/app${exeExt}` ? "--msc=/tmp/…/checks/out/app" : namedOut);
 record("mscExe() is the msc that runs the build", compiler, storedStdout(run(checks, ["build", "--colors=off", "self"])).replaceAll("\\", "/"));
 record("arguments after -- reach the command node msc build names", "args a b", lastLine(run(checks, ["build", "--colors=off", "echoed", "--", "a", "b"])));
 run(checks, ["build", "--colors=off", "said"]);
@@ -422,7 +421,7 @@ record("checkFile fails when the file lacks the text and shows both", "expected 
 	lacking.includes("========= expected to find: ===================\nabsent\n") && lacking.includes("========= but file does not contain it: =======\naside") ? "expected to find: absent, file has: aside" : lacking);
 const differs = run(fed, ["build", "--colors=off", "differs"]);
 record("checkFile fails on other bytes and names the file", "expected: other, found: fixed, from fixed.txt",
-	differs.includes("========= expected: =====================\nother\n") && differs.includes("========= but found: ====================\nfixed\n") && differs.includes(`========= from the following file: ======\n${absolute(fed)}/fixed.txt`) ? "expected: other, found: fixed, from fixed.txt" : differs);
+	differs.includes("========= expected: =====================\nother\n") && differs.includes("========= but found: ====================\nfixed\n") && differs.includes(`========= from the following file: ======\n${withDrive(fed)}/fixed.txt`) ? "expected: other, found: fixed, from fixed.txt" : differs);
 record("fail stops the build with its message", "stop: unhandled exception: not on this platform", errorLine(run(fed, ["build", "--colors=off", "stop"])));
 run(fed, ["build", "--colors=off", "cleared"]);
 record("removeDirTree deletes a directory and everything under it", "gone", exists(`${fed}/scratch`) ? "still there" : "gone");
@@ -482,6 +481,15 @@ const stagedPlan = run(staged, ["build", "--colors=off", "--dry-run", "stage2"])
 record("lto: LtoMode.None builds with --lto=off", "--lto=off", stagedPlan[0].split(" ").filter((w: string): boolean => w.startsWith("--lto")).join(" "));
 const stagedBy = stagedPlan.length > 1 ? stagedPlan[1].split(" ")[0] : stagedPlan.join("|");
 record("an executable with a compiler is built by that artifact", `${staged}/out/stage1`, stagedBy.endsWith(`${staged}/out/stage1${exeExt}`) ? `${staged}/out/stage1` : stagedBy);
+put(`${staged}/src/silent.ms`, "console.log(1);\n");
+put(`${staged}/build.ms`, [
+	"import { executable, path, LtoMode } from \"std/build\";",
+	"export const silent = executable({ entry: path(\"src/silent.ms\"), lto: LtoMode.None });",
+	"export const unwritten = executable({ entry: path(\"src/main.ms\"), compiler: silent });",
+	"",
+].join("\n"));
+const unwritten = run(staged, ["build", "--colors=off", "unwritten"]);
+record("a compile node whose compiler exits 0 and writes no executable fails the build and names the file", "did not write out/unwritten", unwritten.includes(`did not write ${withDrive(staged)}/out/unwritten${exeExt}`) ? "did not write out/unwritten" : unwritten);
 
 const bounded = `${root}/bounded`;
 ensureDir(bounded);
