@@ -66,7 +66,7 @@ const RULES: Rule[] = [
 	rule("san,guard", ["/src/analyzer/", "/runtime/drc.*", "/runtime/drc.*/", "/runtime/{arena,manual}.h*", "/runtime/{arena,manual}.h*/", "/runtime/{promise,actor}/", "/src/transform/lowering/{destructorLifting,deferLower,ctorLower}.ms"]),
 	rule("fmt", ["/src/compiler/fmt/", "/src/{parser,lexer}/", "/src/test/fmt/", "/std/meta/", "/{src,std}/**/*.ms"]),
 	rule("cache", ["/src/compiler/{cache,cc,compile,toolchain}.ms", "/src/test/cache/"]),
-	rule("boundary", ["/src/compiler/{buildConfig,cache,cc,commands,compile,defines,options,toolchain}.ms", "/src/compiler/meta/{hostTable,typeQuery}.ms", "/src/compiler/package/", "/src/index.ms", "/src/test/nativeBuildBoundary.ms", "/{runtime,vendor}/", "/std/{fs,process}/"]),
+	rule("boundary", ["/src/compiler/{buildConfig,cache,cc,commands,compile,defines,options,toolchain}.ms", "/src/compiler/meta/{hostTable,typeQuery}.ms", "/src/compiler/package/", "/src/index.ms", "/src/test/{nativeBuildBoundary,projectConfigCommands,preludePackKey,packageGitDeps}.ms", "/src/compiler/build/", "/std/build/", "/{runtime,vendor}/", "/std/{fs,process}/"]),
 ];
 const rcScanned = globs(["/{src,std,runtime}/"]);
 const reachesRaiser = globs(["/src/raiser/", "/src/codegen/raiser/", "/src/transform/raiserLowering.ms", "/src/compiler/meta/hostTable.ms", "*.rms", "/src/test/corpus/run.ms", `/${PROGRAMS}`]);

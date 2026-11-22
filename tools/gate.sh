@@ -23,7 +23,7 @@ RULES=(
   'san,guard|^src/analyzer/|^runtime/(drc\.|arena\.h|manual\.h|promise/|actor/)|^src/transform/lowering/(destructorLifting|deferLower|ctorLower)\.ms$'
   'fmt|^src/(compiler/fmt|parser|lexer)/|^src/test/fmt/|^std/meta/|^(src|std)/.*\.ms$'
   'cache|^src/compiler/(cache|cc|compile|toolchain)\.ms$|^src/test/cache/'
-  'boundary|^src/compiler/(buildConfig|cache|cc|commands|compile|defines|options|toolchain)\.ms$|^src/compiler/(meta/(hostTable|typeQuery)\.ms$|package/)|^src/raiser/hostTable\.ms$|^src/index\.ms$|^src/test/nativeBuildBoundary\.ms$|^(runtime|vendor)/|^std/(fs|process)/'
+  'boundary|^src/compiler/(buildConfig|cache|cc|commands|compile|defines|options|toolchain)\.ms$|^src/compiler/(meta/(hostTable|typeQuery)\.ms$|package/)|^src/raiser/hostTable\.ms$|^src/index\.ms$|^src/test/(nativeBuildBoundary|projectConfigCommands|preludePackKey|packageGitDeps)\.ms$|^src/compiler/build/|^std/build/|^(runtime|vendor)/|^std/(fs|process)/'
 )
 DEFAULT_LANES="build suite"
 ORDER="tools build boundary cache suite lsp hcr tests crypto fmt corpus san tsan guard solana"
@@ -1968,7 +1968,7 @@ build_runner() {
 lane_cmd() {
   case "$1" in
     build) printf '%s build src/index.ms --danger %s --output=%s' "$BUILDER" "$CC_FLAG" "$CAND" ;;
-    boundary) printf '%s run --target=raiser src/test/nativeBuildBoundary.ms %s; r=$?; %s run --target=raiser src/test/projectConfigCommands.ms %s || r=1; %s run --target=raiser src/test/preludePackKey.ms %s || r=1; exit $r' "$CAND" "$CAND" "$CAND" "$CAND" "$CAND" "$CAND" ;;
+    boundary) printf '%s run --target=raiser src/test/nativeBuildBoundary.ms %s; r=$?; %s run --target=raiser src/test/projectConfigCommands.ms %s || r=1; %s run --target=raiser src/test/preludePackKey.ms %s || r=1; %s run --target=raiser src/test/packageGitDeps.ms %s || r=1; exit $r' "$CAND" "$CAND" "$CAND" "$CAND" "$CAND" "$CAND" "$CAND" "$CAND" ;;
     cache) printf '%s run --target=raiser src/test/cache/run.ms %s' "$CAND" "$CAND" ;;
     corpus) printf '%s%sMSC=%s %s' "$narrow" "$([ "$raiser_on" -eq 1 ] && printf 'MSCORPUS_RAISER=1 ')" "$CAND" "$(runner_path corpus)" ;;
     san) printf '%sMSCORPUS_SAN=1 MSC=%s %s' "$narrow" "$CAND" "$(runner_path san)" ;;

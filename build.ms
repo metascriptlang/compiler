@@ -101,7 +101,7 @@ for (let i = 0; i < hcrShards; i++) lane(`hcr.${i}`, raiser.concat(["src/test/hc
 if (wanted("fmt")) lane("fmt", [laneNode("fmt.runner", [candidate, "build", "src/test/fmt/run.ms"]).addPrefixedOutputFileArg("--output=", "fmtRunner")]);
 lane("lsp", raiser.concat(["src/test/lsp/run.ms"]), under);
 lane("cache", raiser.concat(["src/test/cache/run.ms", candidate]));
-for (const name of ["nativeBuildBoundary", "projectConfigCommands", "preludePackKey"]) lane(`boundary.${name}`, raiser.concat([`src/test/${name}.ms`, candidate]));
+for (const name of ["nativeBuildBoundary", "projectConfigCommands", "preludePackKey", "packageGitDeps"]) lane(`boundary.${name}`, raiser.concat([`src/test/${name}.ms`, candidate]));
 const corpusOnly = option("corpusOnly", "the programs the corpus, san and tsan lanes run, comma-separated; every program when unset", "");
 const corpusRaiser = option("corpusRaiser", "0 leaves the raiser cells out of the corpus lane, as a gate does when no path asks for them", 1);
 function corpusEnv(cells: string): Record<string, Arg> {
