@@ -1195,6 +1195,7 @@ void msHeapFree(void* p) {
     size_t size = msHeapSizeOf(base);
 #if MS_HEAP_THREADS
     msHeapHandle* here = msHeapCurrent;
+    if (__builtin_expect(here == NULL, 0)) here = msHeapAcquire();
 #else
     msHeapHandle* here = &msHeapOnly;
     (void)owner;
