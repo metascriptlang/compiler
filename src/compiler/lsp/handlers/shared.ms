@@ -111,42 +111,6 @@ export function fillCompletionCache(
 	storeCompletion(cache, pos, kind, prefix, items);
 }
 
-// What completionItem/resolve fills in for one listed item: a name in scope (`suggest`), or an
-// export of another module (`exportModule`, or the prelude's `exportSym`) with its import edit.
-export class CompletionResolve {
-	path: string;
-	suggest: SgSuggest | null;
-	exportModule: string;
-	exportSym: Symbol | null;
-	name: string;
-	importSpec: string;
-}
-
-// The items listed since the last edit; an item's data key is `<generation>:<index>`, so a key
-// from before an edit or a reset finds nothing.
-let _resolveItems: CompletionResolve[] = [];
-let _resolveGeneration: int32 = 0;
-const RESOLVE_ITEMS_KEPT = 65536;
-
-function resetResolveItems(): void {
-	_resolveItems = [];
-	_resolveGeneration += 1;
-}
-
-export function registerResolve(entry: CompletionResolve): string {
-	if (_resolveItems.length >= RESOLVE_ITEMS_KEPT) resetResolveItems();
-	_resolveItems.push(entry);
-	return `${_resolveGeneration}:${_resolveItems.length - 1}`;
-}
-
-export function lookupResolve(key: string): CompletionResolve | null {
-	const colon = key.indexOf(":", 0);
-	if (colon < 0) return null;
-	const index = parseInt(key.slice(colon + 1, key.length)) as int32;
-	if (index < 0 || index >= _resolveItems.length || key != `${_resolveGeneration}:${index}`) return null;
-	return _resolveItems[index];
-}
-
 export function createCompletionCache(): CompletionCache {
 	return {
 		snapshot: null,
@@ -201,7 +165,6 @@ let _changedFiles: ChangedFile[] = [];
 let _changedPaths: HashSet<string> = new HashSet<string>();
 
 export function markFileChanged(path: string, uri: string): void {
-	resetResolveItems();
 	if (_changedPaths.has(path)) {
 		return;
 	}

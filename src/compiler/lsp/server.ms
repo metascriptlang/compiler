@@ -23,6 +23,7 @@ import { buildResolverConfig } from "../compile";
 import { resetCancel } from "../transam/cancel";
 import { CompletionCache, createCompletionCache, clearCompletionCache, markDependentsStale, markDocumentOpen, markDocumentClosed } from "./handlers/shared";
 import { buildTransitiveDiagnosticsWire } from "./handlers/diagnostics";
+import { completionResolvePath } from "./handlers/completion";
 import { projectUniverse, entryRoots } from "./projectUniverse";
 
 import {
@@ -397,7 +398,8 @@ function processQueued(qm: QueuedMessage, state: LspServerState): string {
 		return state.watchFilesThroughClient ? lspFormatMessage(watchedFilesRegistration()) : "";
 	}
 
-	let flushed = qm.fileUri != "" ? selectProject(state, findProjectRoot(lspUriToPath(qm.fileUri))) : "";
+	const projectFile = qm.fileUri != "" ? lspUriToPath(qm.fileUri) : method == "completionItem/resolve" ? completionResolvePath(params) : "";
+	let flushed = projectFile != "" ? selectProject(state, findProjectRoot(projectFile)) : "";
 
 	const isCompletion = method == "textDocument/completion";
 	if (isCompletion) writeStderr("[LSP] >>> " + method + " id=" + idStr + "\n");
@@ -670,6 +672,31 @@ test "an opened file's msc.lock packages reach that project's resolver" {
 	const at = state.db.resolverConfig.aliasKeys.indexOf("pkg");
 	assert at >= 0;
 	assert state.db.resolverConfig.aliasValues[at] == registrySrcPath("pkg", "1.2.3");
+}
+
+test "completion resolve runs in the project of the file it was listed for" {
+	const roots: string[] = [];
+	for (const name of ["listed", "other"]) {
+		const dir = `${tmpDir()}/msc-lspresolve/${name}`;
+		ensureDir(dir);
+		const root = realpath(dir);
+		writeFile(`${root}/build.ms`, "const config = {};\nexport default config;\n");
+		writeFile(`${root}/lib.ms`, "export function resolveTwin(): int32 { return 1; }\n");
+		roots.push(root);
+	}
+	const state = initializedState();
+	const open = (root: string, text: string): void => {
+		processMessage(`{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":${lspJsonString(`file://${root}/main.ms`)},"languageId":"metascript","version":1,"text":${lspJsonString(text)}}}}`, state);
+	};
+	open(roots[0], "import { } from \"./lib\";\nresolveT");
+	const listed = processMessage(`{"jsonrpc":"2.0","id":5,"method":"textDocument/completion","params":{"textDocument":{"uri":${lspJsonString(`file://${roots[0]}/main.ms`)}},"position":{"line":1,"character":8}}}`, state);
+	const at = listed.indexOf("\"label\":\"resolveTwin\"", 0);
+	assert at >= 0, listed;
+	const data = lspGetField(listed.slice(at, listed.length), "data");
+	open(roots[1], "const other = 1;\n");
+	const resolved = processMessage(`{"jsonrpc":"2.0","id":6,"method":"completionItem/resolve","params":{"label":"resolveTwin","data":${lspJsonString(data)}}}`, state);
+	assert resolved.indexOf("\"detail\":\"() => int32 (from ./lib)\"", 0) >= 0, resolved;
+	assert resolved.indexOf("\"newText\":\"resolveTwin\"", 0) >= 0, resolved;
 }
 
 // ===== Framed replay through lspServe =====
