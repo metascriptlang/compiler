@@ -59,6 +59,14 @@ static void freeIsRefused(void* p) {
 	CHECK(refusals == before + 1);
 }
 
+static void reallocIsRefused(void* p, size_t newSize) {
+	unsigned before = refusals;
+	expectingRefusal = 1;
+	if (!setjmp(refusal)) msHeapRealloc(p, 0, newSize);
+	expectingRefusal = 0;
+	CHECK(refusals == before + 1);
+}
+
 void* msHeapTryAllocPages(size_t bytes) {
 	++requests;
 	CHECK(bytes && bytes % 4096 == 0);
@@ -396,6 +404,17 @@ int32_t msAllocatorCoreChecks(void) {
 	msHeapFree(big);
 	occupiedBefore = region->occupied;
 	freeIsRefused(big);
+	CHECK(region->occupied == occupiedBefore);
+	phase = "a resize of a freed big chunk is refused, kept in place or grown";
+	reallocIsRefused(big, 2 * 4096);
+	reallocIsRefused(big, 8 * 4096);
+	CHECK(region->occupied == occupiedBefore);
+	phase = "a resize of a freed small cell is refused, kept in place or moved";
+	unsigned char* gone = msHeapAlloc(64);
+	msHeapFree(gone);
+	occupiedBefore = region->occupied;
+	reallocIsRefused(gone, 48);
+	reallocIsRefused(gone, 4000);
 	CHECK(region->occupied == occupiedBefore);
 	checkBytes(beside, 3 * 4096, 0x2b);
 
