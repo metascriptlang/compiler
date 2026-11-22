@@ -43,6 +43,10 @@ function viewLength(buffer: ArrayBuffer, offset: number, length: number, per: nu
 }
 
 function wrapModulo(value: number, modulus: number): number {
+	if (value > -9007199254740992 && value < 9007199254740992) {
+		const wrapped = (value as int64) % (modulus as int64);
+		return (wrapped < 0 ? wrapped + (modulus as int64) : wrapped) as number;
+	}
 	if (!(value - value == 0)) return 0;
 	const whole = value < 0 ? Math.ceil(value) : Math.floor(value);
 	const wrapped = whole % modulus;
