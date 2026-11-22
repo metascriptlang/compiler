@@ -2,7 +2,8 @@
 // not two hex digits; base64 takes both alphabets, skips any other byte and stops at `=`.
 
 import { hexDigitValue, encodeBase64 } from "../encoding";
-import { EncodingBytes, newEncodingOutput, freshEncodingOutputBytes } from "../encoding/output";
+import { EncodingBytes, EncodingIndex, EncodingText, newEncodingOutput, freshEncodingOutputBytes } from "../encoding/output";
+import { encodeBase64Bytes, decodeBase64Bytes } from "../encoding/base64";
 
 const equalsSign: uint8 = 61;
 
@@ -193,15 +194,6 @@ export function ucs2Text(data: Readonly<Span<uint8>>): string {
 	when (c) { return result; } else { return result.asString(); }
 }
 
-function base64Value(byte: uint8): int32 {
-	if (byte >= 65 && byte <= 90) return (byte as int32) - 65;
-	if (byte >= 97 && byte <= 122) return (byte as int32) - 71;
-	if (byte >= 48 && byte <= 57) return (byte as int32) + 4;
-	if (byte == 43 || byte == 45) return 62;
-	if (byte == 47 || byte == 95) return 63;
-	return -1;
-}
-
 export function hexCapacity(text: Readonly<Span<uint8>>): int64 {
 	return (text.length as int64) / 2;
 }
@@ -214,19 +206,7 @@ export function base64Capacity(text: Readonly<Span<uint8>>): int64 {
 }
 
 when (c) {
-	@include("runtime/core/base64.h");
-	extern function msBase64Encode(data: Readonly<Ptr<uint8>>, length: int64, out: Ptr<uint8>, url: int32): void;
-	extern function msBase64Decode(text: Readonly<Ptr<uint8>>, length: int64, out: Ptr<uint8>, limit: int64, standardOnly: int32): int64;
 	extern function markAscii(text: string): void from "msStringMarkAscii";
-	extern function msBase64DecodeScalar(text: Readonly<Ptr<uint8>>, length: int64, out: Ptr<uint8>, limit: int64, standardOnly: int32): int64;
-
-	function fillBase64Url(data: Readonly<Span<uint8>>, out: Ptr<uint8>): void {
-		msBase64Encode(data as Readonly<Ptr<uint8>>, data.length as int64, out, 1);
-	}
-
-	function decodeBase64Into(text: Readonly<Span<uint8>>, out: Ptr<uint8>, limit: int64): int64 {
-		return msBase64Decode(text as Readonly<Ptr<uint8>>, text.length as int64, out, limit, 0);
-	}
 
 	@inline
 	function hexInvalid(byte: uint8): int32 {
@@ -430,54 +410,8 @@ export function writeHex(text: Readonly<Span<uint8>>, bytes: EncodingBytes, at: 
 
 /** Decodes base64 or base64url `text` into `bytes[at..at + limit)`; returns the bytes written. */
 export function writeBase64(text: Readonly<Span<uint8>>, bytes: EncodingBytes, at: int64, limit: int64): int64 {
-	when (c) {
-		if (text.length == 0) return 0;
-		return decodeBase64Into(text, bytes + at, limit);
-	} else {
-		return writeBase64Portable(text, bytes, at, limit);
-	}
-}
-
-function writeBase64Portable(text: Readonly<Span<uint8>>, bytes: EncodingBytes, at: int64, limit: int64): int64 {
-	const n = text.length as int64;
-	let i: int64 = 0;
-	let k: int64 = 0;
-	while (i + 4 <= n && k + 3 <= limit) {
-		const a = base64Value(text[i]);
-		const b = base64Value(text[i + 1]);
-		const c = base64Value(text[i + 2]);
-		const d = base64Value(text[i + 3]);
-		if ((a | b | c | d) < 0) break;
-		bytes[at + k] = ((a << 2) | (b >> 4)) as uint8;
-		bytes[at + k + 1] = (((b & 0x0F) << 4) | (c >> 2)) as uint8;
-		bytes[at + k + 2] = (((c & 0x03) << 6) | d) as uint8;
-		i += 4;
-		k += 3;
-	}
-	let phase: int32 = 0;
-	let hi: int32 = 0;
-	while (i < n && k < limit) {
-		const byte = text[i];
-		i += 1;
-		const lo = base64Value(byte);
-		if (lo < 0) {
-			if (byte == equalsSign) break;
-			continue;
-		}
-		if (phase == 1) {
-			bytes[at + k] = (((hi & 0x3F) << 2) | (lo >> 4)) as uint8;
-			k += 1;
-		} else if (phase == 2) {
-			bytes[at + k] = (((hi & 0x0F) << 4) | (lo >> 2)) as uint8;
-			k += 1;
-		} else if (phase == 3) {
-			bytes[at + k] = (((hi & 0x03) << 6) | lo) as uint8;
-			k += 1;
-		}
-		hi = lo;
-		phase = (phase + 1) & 3;
-	}
-	return k;
+	when (c) { if (text.length == 0) return 0; }
+	return decodeBase64Bytes(text as EncodingText, text.length as EncodingIndex, bytes, at as EncodingIndex, limit as EncodingIndex, false) as int64;
 }
 
 @inline
@@ -485,31 +419,11 @@ export function encodeBase64Url(data: Readonly<Span<uint8>>): string {
 	const length = data.length as int64;
 	const rest = length % 3;
 	let result = newEncodingOutput(length / 3 * 4 + (rest == 0 ? 0 : rest + 1));
-	const bytes = freshEncodingOutputBytes(result);
+	if (length != 0) encodeBase64Bytes(data as EncodingText, length as EncodingIndex, freshEncodingOutputBytes(result), true);
 	when (c) {
-		if (length != 0) fillBase64Url(data, bytes);
 		markAscii(result);
 		return result;
 	} else {
-		const digits = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_".asBytes();
-		let at: int64 = 0;
-		let i: int64 = 0;
-		while (i + 3 <= length) {
-			const triple = ((data[i] as int32) << 16) | ((data[i + 1] as int32) << 8) | (data[i + 2] as int32);
-			bytes[at] = digits[(triple >> 18) & 63];
-			bytes[at + 1] = digits[(triple >> 12) & 63];
-			bytes[at + 2] = digits[(triple >> 6) & 63];
-			bytes[at + 3] = digits[triple & 63];
-			at += 4;
-			i += 3;
-		}
-		if (rest != 0) {
-			const a = data[i] as int32;
-			const b = rest == 2 ? data[i + 1] as int32 : 0;
-			bytes[at] = digits[a >> 2];
-			bytes[at + 1] = digits[((a & 3) << 4) | (b >> 4)];
-			if (rest == 2) bytes[at + 2] = digits[(b & 15) << 2];
-		}
 		return result.asString();
 	}
 }
@@ -563,6 +477,7 @@ test "base64url encode is base64 with the url digits and no padding" {
 
 when (c) {
 	import { encodeHex } from "../encoding";
+	import { encodeBase64Tail, decodeBase64Tail } from "../encoding/base64";
 
 	function filled(size: int64): uint8[] {
 		const bytes: uint8[] = [];
@@ -591,7 +506,7 @@ when (c) {
 		const out = filled(room + 1);
 		const span: Span<uint8> = out;
 		const readable: Readonly<Span<uint8>> = data;
-		const count = msBase64DecodeScalar(readable as Readonly<Ptr<uint8>>, data.length as int64, span as Ptr<uint8>, room, 0);
+		const count = decodeBase64Tail(readable as EncodingText, 0, data.length as int64, span as Ptr<uint8>, 0, 0, room, false);
 		return encodeHex(out.slice(0, count as number));
 	}
 
@@ -641,6 +556,27 @@ when (c) {
 				}
 			}
 			data.push(((n * 37 + 11) & 255) as uint8);
+		}
+	}
+
+	function encodedBy(data: uint8[], url: boolean, tailOnly: boolean): string {
+		const length = data.length as int64;
+		const out = filled(length / 3 * 4 + 4);
+		const span: Span<uint8> = out;
+		const readable: Readonly<Span<uint8>> = data;
+		if (length != 0) {
+			if (tailOnly) encodeBase64Tail(readable as EncodingText, 0, length, span as Ptr<uint8>, 0, url);
+			else encodeBase64Bytes(readable as EncodingText, length, span as Ptr<uint8>, url);
+		}
+		return encodeHex(out);
+	}
+
+	test "base64 encode matches the scalar tail on both alphabets at every size" {
+		const data: uint8[] = [];
+		for (let n = 0; n < 400; n++) {
+			assert encodedBy(data, false, false) == encodedBy(data, false, true);
+			assert encodedBy(data, true, false) == encodedBy(data, true, true);
+			data.push(((n * 61 + 7) & 255) as uint8);
 		}
 	}
 }

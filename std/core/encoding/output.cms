@@ -6,6 +6,8 @@ extern const stringLengthMax: uint64 from "MS_LEN_MAX";
 
 export type EncodingIndex = int64;
 export type EncodingBytes = Ptr<uint8>;
+
+export type EncodingText = Readonly<Ptr<uint8>>;
 export extern const emptyEncoding: string from "MS_EMPTY_STRING";
 
 @noinline

@@ -13,123 +13,11 @@
 #include <immintrin.h>
 #endif
 
+// NEON kernels: table lookups and de-interleaving loads (vqtbl4q, vld3q, vld4q) are SIMD intrinsics; they handle whole 48-byte and 64-char blocks and return the input consumed.
+#if defined(MS_BASE64_NEON)
+
 static const uint8_t msBase64StdDigits[65] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 static const uint8_t msBase64UrlDigits[65] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
-
-static const uint8_t msBase64EitherValues[256] = {
-	255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
-	255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
-	255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 62, 255, 62, 255, 63,
-	52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 255, 255, 255, 255, 255, 255,
-	255, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14,
-	15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 255, 255, 255, 255, 63,
-	255, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40,
-	41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 255, 255, 255, 255, 255,
-	255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
-	255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
-	255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
-	255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
-	255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
-	255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
-	255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
-	255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
-};
-
-static const uint8_t msBase64StdValues[256] = {
-	255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
-	255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
-	255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 62, 255, 255, 255, 63,
-	52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 255, 255, 255, 255, 255, 255,
-	255, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14,
-	15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 255, 255, 255, 255, 255,
-	255, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40,
-	41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 255, 255, 255, 255, 255,
-	255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
-	255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
-	255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
-	255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
-	255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
-	255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
-	255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
-	255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
-};
-
-static inline void msBase64EncodeFrom(const uint8_t* src, int64_t i, int64_t n, uint8_t* out, int32_t url) {
-	const uint8_t* digits = url ? msBase64UrlDigits : msBase64StdDigits;
-	for (; i + 6 <= n; i += 6) {
-		uint64_t w = ((uint64_t)src[i] << 40) | ((uint64_t)src[i + 1] << 32) | ((uint64_t)src[i + 2] << 24) |
-			((uint64_t)src[i + 3] << 16) | ((uint64_t)src[i + 4] << 8) | (uint64_t)src[i + 5];
-		out[0] = digits[(w >> 42) & 63];
-		out[1] = digits[(w >> 36) & 63];
-		out[2] = digits[(w >> 30) & 63];
-		out[3] = digits[(w >> 24) & 63];
-		out[4] = digits[(w >> 18) & 63];
-		out[5] = digits[(w >> 12) & 63];
-		out[6] = digits[(w >> 6) & 63];
-		out[7] = digits[w & 63];
-		out += 8;
-	}
-	for (; i + 3 <= n; i += 3) {
-		uint32_t w = ((uint32_t)src[i] << 16) | ((uint32_t)src[i + 1] << 8) | (uint32_t)src[i + 2];
-		out[0] = digits[w >> 18];
-		out[1] = digits[(w >> 12) & 63];
-		out[2] = digits[(w >> 6) & 63];
-		out[3] = digits[w & 63];
-		out += 4;
-	}
-	int64_t rest = n - i;
-	if (rest == 0) return;
-	uint32_t a = src[i];
-	uint32_t b = rest == 2 ? src[i + 1] : 0;
-	out[0] = digits[a >> 2];
-	out[1] = digits[((a & 3) << 4) | (b >> 4)];
-	if (rest == 2) out[2] = digits[(b & 15) << 2];
-	if (!url) {
-		if (rest == 1) out[2] = '=';
-		out[3] = '=';
-	}
-}
-
-static inline int64_t msBase64DecodeFrom(const uint8_t* text, int64_t i, int64_t n, uint8_t* out, int64_t k, int64_t limit, int32_t standardOnly) {
-	const uint8_t* values = standardOnly ? msBase64StdValues : msBase64EitherValues;
-	for (; i + 4 <= n && k + 3 <= limit; i += 4, k += 3) {
-		uint32_t a = values[text[i]];
-		uint32_t b = values[text[i + 1]];
-		uint32_t c = values[text[i + 2]];
-		uint32_t d = values[text[i + 3]];
-		if ((a | b | c | d) & 0x80) break;
-		uint32_t w = (a << 18) | (b << 12) | (c << 6) | d;
-		out[k] = (uint8_t)(w >> 16);
-		out[k + 1] = (uint8_t)(w >> 8);
-		out[k + 2] = (uint8_t)w;
-	}
-	uint32_t phase = 0;
-	uint32_t hi = 0;
-	while (i < n && k < limit) {
-		uint8_t byte = text[i++];
-		uint32_t lo = values[byte];
-		if (lo & 0x80) {
-			if (byte == '=') break;
-			continue;
-		}
-		if (phase == 1) out[k++] = (uint8_t)(((hi & 0x3F) << 2) | (lo >> 4));
-		else if (phase == 2) out[k++] = (uint8_t)(((hi & 0x0F) << 4) | (lo >> 2));
-		else if (phase == 3) out[k++] = (uint8_t)(((hi & 0x03) << 6) | lo);
-		hi = lo;
-		phase = (phase + 1) & 3;
-	}
-	return k;
-}
-
-static inline void msBase64EncodeScalar(const uint8_t* src, int64_t n, uint8_t* out, int32_t url) {
-	msBase64EncodeFrom(src, 0, n, out, url);
-}
-
-static inline int64_t msBase64DecodeScalar(const uint8_t* text, int64_t n, uint8_t* out, int64_t limit, int32_t standardOnly) {
-	return msBase64DecodeFrom(text, 0, n, out, 0, limit, standardOnly);
-}
-
-#if defined(MS_BASE64_NEON)
 
 static inline void msBase64NeonEncode48(const uint8_t* src, uint8_t* out, uint8x16x4_t lut) {
 	const uint8x16_t low6 = vdupq_n_u8(63);
@@ -142,7 +30,7 @@ static inline void msBase64NeonEncode48(const uint8_t* src, uint8_t* out, uint8x
 	vst4q_u8(out, o);
 }
 
-static inline void msBase64Encode(const uint8_t* src, int64_t n, uint8_t* out, int32_t url) {
+static inline int64_t msBase64EncodeBlocks(const uint8_t* src, int64_t n, uint8_t* out, int32_t url) {
 	const uint8_t* digits = url ? msBase64UrlDigits : msBase64StdDigits;
 	uint8x16x4_t lut = {{vld1q_u8(digits), vld1q_u8(digits + 16), vld1q_u8(digits + 32), vld1q_u8(digits + 48)}};
 	int64_t i = 0;
@@ -151,7 +39,7 @@ static inline void msBase64Encode(const uint8_t* src, int64_t n, uint8_t* out, i
 		msBase64NeonEncode48(src + i + 48, out + 64, lut);
 	}
 	for (; i + 48 <= n; i += 48, out += 64) msBase64NeonEncode48(src + i, out, lut);
-	msBase64EncodeFrom(src, i, n, out, url);
+	return i;
 }
 
 typedef struct {
@@ -175,7 +63,7 @@ static inline int msBase64NeonBlock(uint8x16x4_t c, const msBase64NeonAlphabet* 
 	return vmaxvq_u8(bad) == 0;
 }
 
-static inline int64_t msBase64Decode(const uint8_t* text, int64_t n, uint8_t* out, int64_t limit, int32_t standardOnly) {
+static inline int64_t msBase64DecodeBlocks(const uint8_t* text, int64_t n, uint8_t* out, int64_t limit, int32_t standardOnly) {
 	static const uint8_t classByHigh[16] = {0x20, 0x20, 0x01, 0x02, 0x04, 0x08, 0x04, 0x10, 0x20, 0x20, 0x20, 0x20, 0x20, 0x20, 0x20, 0x20};
 	static const uint8_t stdInvalidByLow[16] = {0x25, 0x21, 0x21, 0x21, 0x21, 0x21, 0x21, 0x21, 0x21, 0x21, 0x23, 0x3A, 0x3B, 0x3B, 0x3B, 0x3A};
 	static const uint8_t stdRoll[16] = {0, 16, 19, 4, 191, 191, 185, 185, 0, 0, 0, 0, 0, 0, 0, 0};
@@ -202,9 +90,10 @@ static inline int64_t msBase64Decode(const uint8_t* text, int64_t n, uint8_t* ou
 		o.val[2] = vorrq_u8(vshlq_n_u8(v.val[2], 6), v.val[3]);
 		vst3q_u8(out + k, o);
 	}
-	return msBase64DecodeFrom(text, i, n, out, k, limit, standardOnly);
+	return i;
 }
 
+// AVX2 kernels: byte shuffles and multiply-adds (pshufb, maddubs) are SIMD intrinsics; they handle whole 24-byte and 64-char blocks and return the input consumed, or 0 without AVX2.
 #elif defined(MS_BASE64_AVX2)
 
 static inline int msBase64HasAvx2(void) {
@@ -286,7 +175,7 @@ __attribute__((target("avx2"))) static inline void msBase64Avx2Store24(uint8_t* 
 	_mm_storel_epi64((__m128i*)(out + 16), _mm256_extracti128_si256(packed, 1));
 }
 
-__attribute__((target("avx2"))) static inline int64_t msBase64DecodeAvx2(const uint8_t* text, int64_t n, uint8_t* out, int64_t limit, int32_t standardOnly, int64_t* written) {
+__attribute__((target("avx2"))) static inline int64_t msBase64DecodeAvx2(const uint8_t* text, int64_t n, uint8_t* out, int64_t limit, int32_t standardOnly) {
 	const __m256i classByHigh = _mm256_setr_epi8(
 		0x20, 0x20, 0x01, 0x02, 0x04, 0x08, 0x04, 0x10, 0x20, 0x20, 0x20, 0x20, 0x20, 0x20, 0x20, 0x20,
 		0x20, 0x20, 0x01, 0x02, 0x04, 0x08, 0x04, 0x10, 0x20, 0x20, 0x20, 0x20, 0x20, 0x20, 0x20, 0x20);
@@ -330,29 +219,28 @@ __attribute__((target("avx2"))) static inline int64_t msBase64DecodeAvx2(const u
 		_mm256_storeu_si256((__m256i*)(out + k), msBase64Avx2Pack(v0));
 		msBase64Avx2Store24(out + k + 24, msBase64Avx2Pack(v1));
 	}
-	*written = k;
 	return i;
 }
 
-static inline void msBase64Encode(const uint8_t* src, int64_t n, uint8_t* out, int32_t url) {
-	int64_t i = msBase64HasAvx2() ? msBase64EncodeAvx2(src, n, out, url) : 0;
-	msBase64EncodeFrom(src, i, n, out + i / 3 * 4, url);
+static inline int64_t msBase64EncodeBlocks(const uint8_t* src, int64_t n, uint8_t* out, int32_t url) {
+	return msBase64HasAvx2() ? msBase64EncodeAvx2(src, n, out, url) : 0;
 }
 
-static inline int64_t msBase64Decode(const uint8_t* text, int64_t n, uint8_t* out, int64_t limit, int32_t standardOnly) {
-	int64_t k = 0;
-	int64_t i = msBase64HasAvx2() ? msBase64DecodeAvx2(text, n, out, limit, standardOnly, &k) : 0;
-	return msBase64DecodeFrom(text, i, n, out, k, limit, standardOnly);
+static inline int64_t msBase64DecodeBlocks(const uint8_t* text, int64_t n, uint8_t* out, int64_t limit, int32_t standardOnly) {
+	return msBase64HasAvx2() ? msBase64DecodeAvx2(text, n, out, limit, standardOnly) : 0;
 }
 
+// Targets without a kernel consume nothing, so the MetaScript tail does the whole input.
 #else
 
-static inline void msBase64Encode(const uint8_t* src, int64_t n, uint8_t* out, int32_t url) {
-	msBase64EncodeFrom(src, 0, n, out, url);
+static inline int64_t msBase64EncodeBlocks(const uint8_t* src, int64_t n, uint8_t* out, int32_t url) {
+	(void)src; (void)n; (void)out; (void)url;
+	return 0;
 }
 
-static inline int64_t msBase64Decode(const uint8_t* text, int64_t n, uint8_t* out, int64_t limit, int32_t standardOnly) {
-	return msBase64DecodeFrom(text, 0, n, out, 0, limit, standardOnly);
+static inline int64_t msBase64DecodeBlocks(const uint8_t* text, int64_t n, uint8_t* out, int64_t limit, int32_t standardOnly) {
+	(void)text; (void)n; (void)out; (void)limit; (void)standardOnly;
+	return 0;
 }
 
 #endif

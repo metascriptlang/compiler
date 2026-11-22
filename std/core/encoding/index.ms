@@ -1,16 +1,14 @@
 import {
-	EncodingIndex, newEncodingOutput, newDecodingOutput, freshEncodingOutputBytes,
+	EncodingIndex, EncodingText, newEncodingOutput, newDecodingOutput, freshEncodingOutputBytes,
 } from "./output";
+import { encodeBase64Bytes } from "./base64";
 
 when (!raiser) {
 	import { emptyEncoding } from "./output";
 }
 
 when (c) {
-	@include("runtime/core/base64.h");
-	extern function msBase64Encode(data: Readonly<Ptr<uint8>>, length: int64, out: Ptr<uint8>, url: int32): void;
-	extern function msBase64Decode(text: Readonly<Ptr<uint8>>, length: int64, out: Ptr<uint8>, limit: int64, standardOnly: int32): int64;
-	extern function msBase64EncodeScalar(data: Readonly<Ptr<uint8>>, length: int64, out: Ptr<uint8>, url: int32): void;
+	import { decodeBase64Bytes } from "./base64";
 
 	extern function uninitText(length: int64): string from "msStringNewUninit";
 	extern const textLengthMax: uint64 from "MS_LEN_MAX";
@@ -20,13 +18,13 @@ when (c) {
 		const length = ((data.length as int64) + 2) / 3 * 4;
 		if ((length as uint64) > textLengthMax) return newEncodingOutput(length);
 		let result = uninitText(length);
-		msBase64Encode(data as Readonly<Ptr<uint8>>, data.length as int64, freshEncodingOutputBytes(result), 0);
+		encodeBase64Bytes(data as EncodingText, data.length as int64, freshEncodingOutputBytes(result), false);
 		markAscii(result);
 		return result;
 	}
 
 	function decodesWhole(text: Readonly<Span<uint8>>, out: Ptr<uint8>, length: int64): boolean {
-		return msBase64Decode(text as Readonly<Ptr<uint8>>, text.length as int64, out, length, 1) == length;
+		return decodeBase64Bytes(text as EncodingText, text.length as int64, out, 0, length, true) == length;
 	}
 
 	@inline
@@ -117,73 +115,23 @@ export function decodeHexInto(this text: string, out: Span<uint8>): boolean {
 	return true;
 }
 
-function base64TextOnVm(data: Readonly<Span<uint8>>): string {
-	const digits = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/".asBytes();
-	const out: uint8[] = [];
-	const inputLength = data.length as int64;
-	let i: int64 = 0;
-	while (i + 3 <= inputLength) {
-		const triple = ((data[i] as int32) << 16) | ((data[i + 1] as int32) << 8) | (data[i + 2] as int32);
-		out.push(digits[(triple >> 18) & 63]);
-		out.push(digits[(triple >> 12) & 63]);
-		out.push(digits[(triple >> 6) & 63]);
-		out.push(digits[triple & 63]);
-		i += 3;
-	}
-	const remaining = inputLength - i;
-	if (remaining != 0) {
-		const a = data[i] as int32;
-		const b = remaining == 2 ? data[i + 1] as int32 : 0;
-		out.push(digits[a >> 2]);
-		out.push(digits[((a & 3) << 4) | (b >> 4)]);
-		out.push(remaining == 2 ? digits[(b & 15) << 2] : "=".code as uint8);
-		out.push("=".code as uint8);
-	}
-	return out.asString();
+function base64Portable(data: Readonly<Span<uint8>>): string {
+	let result = newEncodingOutput(((data.length as int64) + 2) / 3 * 4);
+	encodeBase64Bytes(data as EncodingText, data.length as EncodingIndex, freshEncodingOutputBytes(result), false);
+	when (c) { return result; } else { return result.asString(); }
 }
 
 @inline
 export function encodeBase64(this data: Readonly<Span<uint8>>): string {
 	when (raiser) {
-		return base64TextOnVm(data);
+		return base64Portable(data);
 	} else {
-		if (data.length == 0) return emptyEncoding;
-		return base64Encoded(data);
-	}
-}
-
-@inline
-function base64Encoded(data: Readonly<Span<uint8>>): string {
-	when (c) {
-		return base64Text(data);
-	} else {
-		let result = newEncodingOutput(((data.length as int64) + 2) / 3 * 4);
-		const bytes = freshEncodingOutputBytes(result);
-		const digits = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/".asBytes();
-		let at: EncodingIndex = 0;
-		const inputLength = data.length as EncodingIndex;
-		const fullLength = inputLength - inputLength % 3;
-		let i: EncodingIndex = 0;
-		while (i < fullLength) {
-			const triple = ((data[i] as int32) << 16) |
-				((data[i + 1] as int32) << 8) | (data[i + 2] as int32);
-			bytes[at] = digits[(triple >> 18) & 63];
-			bytes[at + 1] = digits[(triple >> 12) & 63];
-			bytes[at + 2] = digits[(triple >> 6) & 63];
-			bytes[at + 3] = digits[triple & 63];
-			at += 4;
-			i += 3;
+		when (c) {
+			if (data.length == 0) return emptyEncoding;
+			return base64Text(data);
+		} else {
+			return base64Portable(data);
 		}
-		const remaining = inputLength - i;
-		if (remaining != 0) {
-			const a = data[i] as int32;
-			const b = remaining == 2 ? data[i + 1] as int32 : 0;
-			bytes[at] = digits[a >> 2];
-			bytes[at + 1] = digits[((a & 3) << 4) | (b >> 4)];
-			bytes[at + 2] = remaining == 2 ? digits[(b & 15) << 2] : "=".code as uint8;
-			bytes[at + 3] = "=".code as uint8;
-		}
-		return result.asString();
 	}
 }
 
@@ -447,13 +395,15 @@ test "base64 strict decoder rejects a stray byte anywhere in a long text" {
 }
 
 when (c) {
+	import { encodeBase64Tail } from "./base64";
+
 	test "base64 encode matches the scalar kernel at every length" {
 		for (let n: int64 = 0; n < 300; n++) {
 			const data = patternBytes(n);
 			if (n == 0) continue;
 			let expected = newEncodingOutput((n + 2) / 3 * 4);
 			const span: Readonly<Span<uint8>> = data;
-			msBase64EncodeScalar(span as Readonly<Ptr<uint8>>, n, freshEncodingOutputBytes(expected), 0);
+			encodeBase64Tail(span as EncodingText, 0, n, freshEncodingOutputBytes(expected), 0, false);
 			assert data.encodeBase64() == expected;
 		}
 	}
