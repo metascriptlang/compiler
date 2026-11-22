@@ -14,6 +14,7 @@ import { registrySrcPath, isCached } from "./cache";
 import { fetchPackageInfo, findVersion } from "./registry";
 import { downloadPackage, packageErrorMessage } from "./download";
 import { fetchGit } from "./git";
+import { checkGraph, wantsOfSection } from "./graph";
 
 // A file: dep is present when the directory it names exists.
 function checkFileDeps(section: DepsSection, projectRoot: string): { ok: int32, missing: int32 } {
@@ -170,6 +171,13 @@ export function cmdInstall(projectRoot: string): boolean {
 		}
 		missing = missing + countNonFileDeps(cfg.deps) + countNonFileDeps(cfg.devDeps);
 		allOk = false;
+	}
+
+	if (allOk && lock.ok) {
+		const problems = checkGraph(lock.value, wantsOfSection(cfg.deps, "the project").concat(wantsOfSection(cfg.devDeps, "the project")));
+		for (const problem of problems) console.log("error: " + problem);
+		missing = missing + problems.length;
+		if (problems.length > 0) allOk = false;
 	}
 
 	if (allOk) {

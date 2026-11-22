@@ -10,6 +10,7 @@ import { cmdOrg } from "./org";
 import "./add";
 import "./remove";
 import "./install";
+import "./graph";
 
 // Runs one package command; false means it failed and the process exits 1.
 export async function runPackageCommand(cmd: string, inputFile: string, extraArgs: string[], projectRoot: string): Promise<boolean> {

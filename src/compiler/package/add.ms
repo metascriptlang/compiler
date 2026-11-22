@@ -24,6 +24,9 @@ import {
 } from "./lockfile";
 import { parseVersion, isFileDep, SourceKind } from "./version";
 import { isGitDep, parseGitSpec, resolveRef, fetchGit } from "./git";
+import { lockTransitive, checkGraph, wantsOfSection, PackageWant } from "./graph";
+import { gitSrcPath } from "./cache";
+import { loadBuildConfig } from "../buildConfig";
 import { LockEntry } from "./lockfile";
 import { fetchPackageInfo, findVersion, latestVersion, RegistryVersion, RegistryPackage } from "./registry";
 import { downloadPackage, packageErrorMessage } from "./download";
@@ -197,12 +200,6 @@ function addGit(buildPath: string, lockPath: string, pkgArg: string, isDev: bool
 		return false;
 	}
 
-	const scope = isDev ? "devDeps" : "deps";
-	const added = addDepToManifest(buildPath, parsed.name, parsed.version, scope);
-	if (!added.ok) {
-		console.log("error: failed to update build.ms: " + manifestErrorMessage(added.error));
-		return false;
-	}
 	putEntry(lock, parsed.name, {
 		key,
 		source: SourceKind.Git,
@@ -214,6 +211,24 @@ function addGit(buildPath: string, lockPath: string, pkgArg: string, isDev: bool
 		depKeys: [],
 		depValues: [],
 	});
+	const cfg = loadBuildConfig(buildPath, false);
+	const root = cfg.valid ? wantsOfSection(cfg.deps, "the project").concat(wantsOfSection(cfg.devDeps, "the project")) : [];
+	const below = lockTransitive(lock, root, parsed.name, gitSrcPath(spec.value.url, commit.value), []);
+	if (!below.ok) {
+		console.log(`error: cannot add ${pkgArg}: ${below.error}`);
+		return false;
+	}
+	const problems = checkGraph(lock, root.concat([{ name: parsed.name, spec: parsed.version, dependent: "the project" } as PackageWant]));
+	if (problems.length > 0) {
+		for (const problem of problems) console.log(`error: cannot add ${pkgArg}: ${problem}`);
+		return false;
+	}
+	const scope = isDev ? "devDeps" : "deps";
+	const added = addDepToManifest(buildPath, parsed.name, parsed.version, scope);
+	if (!added.ok) {
+		console.log("error: failed to update build.ms: " + manifestErrorMessage(added.error));
+		return false;
+	}
 	const written = writeLockfile(lockPath, lock);
 	if (!written.ok) {
 		console.log("error: " + lockfileErrorMessage(written.error));
