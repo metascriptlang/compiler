@@ -6453,6 +6453,7 @@ function lowerRaiserUnits(filePath: string, opts: CliOptions, session: BuildSess
 	}
 	if (opts.viaChunks) inferRaises(lowered, graph.dispatchRegistry, true, unitPaths.map((path: string): boolean => reloadable.includes(path)));
 	else if (!opts.isHcr) inferRaises(lowered, graph.dispatchRegistry, true);
+	if (kept == null && !opts.isHcr && !opts.viaChunks) noteProgramEdgeReads(writeTables, lowered);
 	for (let i = 0; i < unitPrograms.length; i += 1) {
 		const modCtx = unitCtxs[i];
 		const mod = findModule(graph, unitPaths[i]);
