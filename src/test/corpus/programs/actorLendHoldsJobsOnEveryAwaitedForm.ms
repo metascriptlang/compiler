@@ -7,12 +7,13 @@
 // string result, an all over two), and to another actor's CALL it awaits where it is written or through a held promise. Its own interval is held for each lend and ticks again once the lends are over.
 // A spawn that captures no reference and a CALL whose reference is moved hold nothing, so the
 // interval ticks during them (ULTRALOCK A4, V6).
+// Their windows are 50 ms because a 1 ms interval fires about every 15.6 ms on Windows.
 import { stop, ExitReason } from "std/actor";
 
 class Box { n: int32 = 0; }
 
 actor Reader {
-	read(b: Box): int32 { const before = b.n; await sleepAsync(15); return b.n - before; }
+	read(b: Box): int32 { const before = b.n; await sleepAsync(50); return b.n - before; }
 }
 
 actor Lender {
@@ -52,7 +53,7 @@ actor Lender {
 	}
 	isolated(): boolean {
 		const before = this.ticks;
-		await spawn((): int32 => { await sleepAsync(15); return 1; });
+		await spawn((): int32 => { await sleepAsync(50); return 1; });
 		return this.ticks > before;
 	}
 	moved(): boolean {
