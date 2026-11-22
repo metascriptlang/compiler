@@ -8,7 +8,9 @@
 // @stdout: h 2 dev
 // @stdout: prod 3
 // @stdout: 4 3
-// note: the targets `satisfies` meets most often, each accepted by tsc 5.9.2 and printing node's line: a Record over literal keys, an array of objects, arrow parameters typed from an object type and from a mapped type, a tuple, a literal and a function, an arrow's returned literal, a nested satisfies, an operand that is a call or a name, and `satisfies never` after an if chain that leaves nothing.
+// @stdout: prod 7
+// @stdout: dev:80 dev
+// note: a fresh `{…} satisfies Config` into a writable `Config` slot (declaration, argument, return) takes a written `mode`; the targets `satisfies` meets most often, each accepted by tsc 5.9.2 and printing node's line: a Record over literal keys, an array of objects, arrow parameters typed from an object type and from a mapped type, a tuple, a literal and a function, an arrow's returned literal, a nested satisfies, an operand that is a call or a name, and `satisfies never` after an if chain that leaves nothing.
 type Colors = "red" | "green" | "blue";
 const palette = { red: "r", green: "#00ff00", blue: "b" } satisfies Record<Colors, string>;
 console.log(palette.green.toUpperCase(), palette.red);
@@ -61,3 +63,10 @@ function area(f: Figure): number {
 	else return f satisfies never;
 }
 console.log(area({ kind: "square", s: 2 }), area({ kind: "circle", r: 1 }));
+
+function start(c: Config): string { return c.mode + ":" + c.port; }
+function fresh(): Config { return { mode: "dev", port: 7 } satisfies Config; }
+const slot: Config = { mode: "dev", port: 7 } satisfies Config;
+slot.mode = "prod";
+console.log(slot.mode, fresh().port);
+console.log(start({ mode: "dev", port: 80 } satisfies Config), fresh().mode);

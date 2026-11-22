@@ -122,3 +122,51 @@ test "satisfiesKeepsLiteralMembers: an instance of a generic object type keeps t
 	assert hasError("type Box<T> = { value: T; tag: \"box\" | \"bag\" };\nfunction wr(b: Box<number>): void {}\nconst b = { value: 1.5, tag: \"box\" } satisfies Box<number>;\nwr(b);", "Argument type mismatch");
 	assert hasError("type Box<T> = { value: T; tag: \"box\" | \"bag\" };\nconst b = { value: \"s\", tag: \"box\" } satisfies Box<number>;", "is not assignable to type 'number'");
 }
+
+const SLOT = "type Mode = \"dev\" | \"prod\";\ninterface Config { mode: Mode; port: number }\n";
+
+test "satisfiesKeepsLiteralMembers: a fresh literal meets a writable T in a declaration, an assignment and a return" {
+	const source = SLOT +
+		"const c: Config = { mode: \"dev\", port: 80 } satisfies Config;\n" +
+		"let l: Config = { mode: \"dev\", port: 1 };\n" +
+		"l = { mode: \"dev\", port: 2 } satisfies Config;\n" +
+		"l.mode = \"prod\";\n" +
+		"function mk(): Config { return { mode: \"dev\", port: 80 } satisfies Config; }\n" +
+		"console.log(c.mode, l.mode, mk().mode);";
+	assert strictErrorCount(source) == 0;
+}
+
+test "satisfiesKeepsLiteralMembers: a fresh literal meets a writable T as an argument and as a member of an outer literal" {
+	const source = SLOT +
+		"interface Wrap { cfg: Config }\n" +
+		"function start(c: Config): string { return c.mode; }\n" +
+		"const w: Wrap = { cfg: { mode: \"dev\", port: 1 } satisfies Config };\n" +
+		"console.log(start({ mode: \"dev\", port: 80 } satisfies Config), w.cfg.mode);";
+	assert strictErrorCount(source) == 0;
+}
+
+test "satisfiesKeepsLiteralMembers: a fresh literal meets Config[] and Config | null slots" {
+	const source = SLOT +
+		"const a: Config[] = [{ mode: \"dev\", port: 1 } satisfies Config];\n" +
+		"const n: Config | null = { mode: \"dev\", port: 1 } satisfies Config;\n" +
+		"console.log(a.length, n != null);";
+	assert strictErrorCount(source) == 0;
+}
+
+test "satisfiesKeepsLiteralMembers: a named satisfies value still refuses a writable T and keeps its narrow read" {
+	const named = SLOT +
+		"function start(c: Config): string { return c.mode; }\n" +
+		"const cfg = { mode: \"dev\", port: 80 } satisfies Config;\n" +
+		"start(cfg);";
+	assert hasError(named, "declare the parameter Readonly<Config>");
+	assert hasError(SLOT + "function start(c: Config): string { return c.mode; }\nconst g = { mode: \"dev\", port: 80 } as const satisfies Config;\nstart(g);", "declare the parameter Readonly<Config>");
+	const kept = SLOT +
+		"function startR(c: Readonly<Config>): string { return c.mode; }\n" +
+		"const cfg = { mode: \"dev\", port: 80 } satisfies Config;\n" +
+		"const k: \"dev\" = cfg.mode;\n" +
+		"const copy: Config = { ...cfg };\n" +
+		"function id<T>(x: T): T { return x; }\n" +
+		"const m: \"dev\" = id({ mode: \"dev\", port: 1 } satisfies Config).mode;\n" +
+		"console.log(startR(cfg), k, copy.mode, m);";
+	assert strictErrorCount(kept) == 0;
+}
