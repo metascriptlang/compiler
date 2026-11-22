@@ -3,6 +3,7 @@
 // Run: msc run --target=raiser src/test/packageGitDeps.ms <msc>
 import { argv, cwd, env, execFileCapture, exit, platform } from "std/process";
 import { ensureDir, exists, readFile, removeAll, rename, writeFile } from "std/fs";
+import { urlDirsOn } from "../compiler/package/cache";
 
 interface CaseResult {
 	name: string;
@@ -21,7 +22,7 @@ function fileUrl(path: string): string {
 }
 
 function urlDirs(url: string): string {
-	return platform == "windows" ? url.replaceAll(":", "%3A") : url;
+	return urlDirsOn(platform, url);
 }
 
 function makeRoot(): string {
