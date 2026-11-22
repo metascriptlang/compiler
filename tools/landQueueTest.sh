@@ -480,5 +480,11 @@ rh=$(waitfor h); rz=$(waitfor z)
 check "S30 the starting worktree is gone" '[ ! -d "$T/ws/.wt/wt-x" ]'
 check "S30 both lands after the retirement landed" '[ "$rh" = 0 ] && [ "$rz" = 0 ] && onmain h.txt && [ "$(git -C "$R" show main:base.txt)" = edited ]'
 
+echo "== S31 rm retires a clean worktree whose branch main already holds"
+setup; mkwt done
+git -C "$R" merge -q --ff-only wt/done
+rmout=$(cd "$R" && sbwt rm done 2>&1); rrm=$?
+check "S31 rm of a clean landed worktree exits 0 and removes it" '[ "$rrm" = 0 ] && [ ! -d "$T/ws/.wt/wt-done" ] || { printf "%s\n" "$rmout" | tail -3; false; }'
+
 printf '\n%s passed, %s failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]
