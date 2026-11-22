@@ -79,6 +79,7 @@ import "./sendableFunction";
 import "./serializationVariants";
 import "./jsonNestedVariantRefusal";
 import "./spawnThunkValues";
+import "./spreadModuleConstAcrossThreads";
 import "./receiverText";
 import "./receiverRelation";
 import "./routineFlagWords";
