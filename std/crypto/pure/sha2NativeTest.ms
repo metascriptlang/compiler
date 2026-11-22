@@ -160,3 +160,16 @@ test "sha512 byte-wise streaming 200 bytes" {
 	for (let i = 0; i < 200; i++) updateHash(h, fill(1, 0x61 as uint8));
 	assert finishHash(h).encodeHex() == "4b11459c33f52a22ee8236782714c150a3b2c60994e9acee17fe68947a3e6789f31e7668394592da7bef827cddca88c4e6f86e4df7ed1ae6cba71f3e98faee9f";
 }
+
+test "sha256 one-shot runs of whole blocks around the 512-byte wide-kernel entry" {
+	assert hashOf(kindSha256, fill(512, 0x61 as uint8)).encodeHex() == "471be6558b665e4f6dd49f1184814d1491b0315d466beea768c153cc5500c836";
+	assert hashOf(kindSha256, fill(576, 0x61 as uint8)).encodeHex() == "e5ee1773a7144c84a21a3ce85d6366dab14fd19ff28292399d0133b391a77a8d";
+	assert hashOf(kindSha256, fill(577, 0x61 as uint8)).encodeHex() == "e53ba5bde6aadcf1b55f33bc9c99cf6cd6fb2476f9bd5da3e034345556347a09";
+	assert hashOf(kindSha256, fill(192, 0x61 as uint8)).encodeHex() == "7cee24628d290c16183532716cc5a8a889bc951b4b0a1507c32b8e29cee01052";
+	assert hashOf(kindSha256, fill(193, 0x61 as uint8)).encodeHex() == "33f93a9879ef18f9779150b2dbace6f8cc17b29e1af6be4e1048fc647489f1c2";
+	assert hashOf(kindSha256, fill(1000, 0x61 as uint8)).encodeHex() == "41edece42d63e8d9bf515a9ba6932e1c20cbc9f5a5d134645adb5db1b9737ea3";
+}
+
+test "sha256 one million a" {
+	assert hashOf(kindSha256, fill(1000000, 0x61 as uint8)).encodeHex() == "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0";
+}
