@@ -768,6 +768,16 @@ function awaitedGroup(awaited: Node | null): Node | null {
 	return list != null && list.kind == NodeKind.ArrayLiteral ? list : null;
 }
 
+function awaitedRaceList(awaited: Node | null): Node | null {
+	const join = peelConvNode(awaited);
+	if (join == null || join.kind != NodeKind.CallExpr) return null;
+	const sym = join.resolvedSym != null ? join.resolvedSym : (join.data as CallExprData).callee.resolvedSym;
+	if (sym == null || sym.builtinKind != BuiltinKind.PromiseRace) return null;
+	const args = (join.data as CallExprData).arguments;
+	const list = args.length > 0 ? peelConvNode(args[0]) : null;
+	return list != null && list.kind == NodeKind.ArrayLiteral ? list : null;
+}
+
 function joinedLendingList(s: Node): Node | null {
 	const top = match (s.kind) {
 		NodeKind.VariableDecl => (s.data as VariableDeclData).initializer,
@@ -777,7 +787,8 @@ function joinedLendingList(s: Node): Node | null {
 	};
 	const a = peelConvNode(top);
 	if (a == null || a.kind != NodeKind.AwaitExpr) return null;
-	const list = awaitedGroup((a.data as AwaitExprData).awaitArg);
+	const arg = (a.data as AwaitExprData).awaitArg;
+	const list = awaitedGroup(arg) ?? awaitedRaceList(arg);
 	if (list == null) return null;
 	return (list.data as ArrayLiteralData).elements.some((e: Node): boolean => isLendingCall(e)) ? list : null;
 }

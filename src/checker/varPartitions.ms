@@ -553,7 +553,7 @@ function calleeSummary(dispatchRegistry: DispatchRegistry, call: Node): ResizeSu
 	const sym = call.resolvedSym;
 	if (sym == null) return valueCallSummary(call);
 	if (sym.symbolKind != SymbolKind.Function && sym.symbolKind != SymbolKind.Method) return valueCallSummary(call);
-	if (hasFlag(sym, SymbolFlag.GeneratedOp)) return noResize();
+	if (hasFlag(sym, SymbolFlag.GeneratedOp) || isActorMessageCall(call)) return noResize();
 	if (isDispatched(dispatchRegistry, sym)) return dispatchedSummary(dispatchRegistry, sym);
 	if (routineBody(sym.declNode) == null) {
 		if (receiverOf(call) != null && !hasFlag(sym, SymbolFlag.ImportC)) return noResize();
@@ -1158,6 +1158,7 @@ interface BorrowUnit {
 	lends: Lend[];
 	closerSites: Node[];
 	closerAwaits: Node[];
+	raceSites: Node[];
 	thunks: Node[];
 	writers: Symbol[];
 	callWrites: CallWrite[];
@@ -3136,7 +3137,24 @@ function findJoin(u: BorrowUnit, stmt: Node): void {
 	}
 }
 
+function racedBy(node: Node): Node[] {
+	const out: Node[] = [];
+	const arg = peelConv((node.data as AwaitExprData).awaitArg);
+	if (arg == null || arg.kind != NodeKind.CallExpr || arg.resolvedSym == null || arg.resolvedSym.builtinKind != BuiltinKind.PromiseRace) return out;
+	const args = (arg.data as CallExprData).arguments;
+	const list = args.length > 0 ? peelConv(args[0]) : null;
+	if (list == null || list.kind != NodeKind.ArrayLiteral) return out;
+	for (const e of (list.data as ArrayLiteralData).elements) {
+		const p = peelConv(e);
+		if (p != null) out.push(p);
+	}
+	return out;
+}
+
 function markJoins(u: BorrowUnit, node: Node): void {
+	for (const op of racedBy(node)) {
+		if (opensCallLend(u.ctx.dispatchRegistry, op)) u.raceSites.push(op);
+	}
 	for (const op of joinedBy(node)) {
 		if (isSpawnCall(op) || opensCallLend(u.ctx.dispatchRegistry, op)) {
 			u.closerSites.push(op);
@@ -3274,7 +3292,7 @@ function lendMutation(g: MutationInfo, l: Lend): int32 {
 }
 
 function refuseUnjoinedActorLend(u: BorrowUnit, l: Lend): void {
-	if (l.closer != null || l.roots.length == 0 || !isMessageSend(l.site)) return;
+	if (l.closer != null || l.roots.length == 0 || !isMessageSend(l.site) || u.raceSites.includes(l.site)) return;
 	addError(u.ctx, `'${l.roots[0].name}' is lent to the actor call of '${calleeName(l.site)}' at ${l.site.location.line}:${l.site.location.column} until its reply is awaited, but this scope does not await that reply on every path before it leaves; await the call where it is written, or bind it with const and await it in this scope`, l.site.location.line, l.site.location.column);
 }
 
@@ -3410,7 +3428,7 @@ function runPass(u: BorrowUnit, body: Node, pass: int32): void {
 function newUnit(ctx: CheckerContext, pointers: Symbol[], worker: boolean): BorrowUnit {
 	return {
 		p: createPartitions(), pass: 1, scope: [], defers: [], ctx, pointers, blocks: [], captured: [], routines: [], suspends: [], suspendSites: [], escaped: [],
-		lends: [], closerSites: [], closerAwaits: [], thunks: [], writers: [], callWrites: [], joins: [], joinTimes: [], named: [], namedSyms: [],
+		lends: [], closerSites: [], closerAwaits: [], raceSites: [], thunks: [], writers: [], callWrites: [], joins: [], joinTimes: [], named: [], namedSyms: [],
 		closures: [], closureWrites: [], leavers: [], worker, actorCtor: "", tracksReach: false, reachFor: null, relays: [], runByCall: [],
 	};
 }
@@ -3497,7 +3515,7 @@ function refuseLendingValue(ctx: CheckerContext, site: Node, what: string, decl:
 
 function isPromiseJoin(node: Node | null): boolean {
 	if (node == null || node.kind != NodeKind.CallExpr || node.resolvedSym == null) return false;
-	return node.resolvedSym.builtinKind == BuiltinKind.PromiseAll || node.resolvedSym.builtinKind == BuiltinKind.PromiseAllSettled;
+	return node.resolvedSym.builtinKind == BuiltinKind.PromiseAll || node.resolvedSym.builtinKind == BuiltinKind.PromiseAllSettled || node.resolvedSym.builtinKind == BuiltinKind.PromiseRace;
 }
 
 function heldWhere(up: Node[], call: Node): boolean {
