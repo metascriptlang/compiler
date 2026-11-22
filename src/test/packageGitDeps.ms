@@ -157,8 +157,128 @@ ensureDir(homeE);
 const noGit = msc(homeE, appTag, ["install"], "/nonexistent");
 record("a missing git is refused naming git", "false|true", `${noGit.ok}|${noGit.text.includes("git is required")}`);
 
+function makeRepo(name: string, deps: string, body: string): string {
+	const dir = `${root}/w-${name}`;
+	ensureDir(dir);
+	put(`${dir}/index.ms`, body);
+	put(`${dir}/build.ms`, `const config = { package: { name: "${name}", version: "1.0.0" }, deps: { ${deps} } };\nexport default config;\n`);
+	git(dir, ["init", "-q"]);
+	git(dir, ["add", "."]);
+	git(dir, ["commit", "-q", "-m", "first"]);
+	git(dir, ["tag", "v1"]);
+	git(root, ["clone", "-q", "--bare", dir, `${root}/${name}.git`]);
+	return `file://${root}/${name}.git`;
+}
+
+function secondCommit(name: string): string {
+	const dir = `${root}/w-${name}`;
+	put(`${dir}/index.ms`, "export function d(): string { return \"d two\"; }\n");
+	git(dir, ["commit", "-q", "-a", "-m", "second"]);
+	git(dir, ["tag", "v2"]);
+	git(dir, ["push", "-q", `${root}/${name}.git`, "v2"]);
+	return git(dir, ["rev-parse", "HEAD"]);
+}
+
+function entryCount(lock: string): number {
+	return lock.split("\"source\": \"git\"").length - 1;
+}
+
+function appWith(name: string, main: string): string {
+	const dir = project(name);
+	put(`${dir}/main.ms`, main);
+	return dir;
+}
+
+const urlD = makeRepo("d", "", "export function d(): string { return \"d one\"; }\n");
+const commitD1 = git(`${root}/w-d`, ["rev-parse", "HEAD"]);
+const urlC = makeRepo("c", `"d": "git:${urlD}@v1"`, "import { d } from \"d/index\";\nexport function c(): string { return \"c+\" + d(); }\n");
+const urlB = makeRepo("b", `"c": "git:${urlC}@v1"`, "import { c } from \"c/index\";\nexport function b(): string { return \"b+\" + c(); }\n");
+const chainMain = "import { b } from \"b/index\";\nconsole.log(b());\n";
+
+const homeF = `${root}/homeF`;
+ensureDir(homeF);
+const chain = appWith("chain", chainMain);
+const chainAdd = msc(homeF, chain, ["add", `b@git:${urlB}@v1`]);
+const chainLock = lockOf(chain);
+const chainBuild = readFile(`${chain}/build.ms`);
+record("add of a package that needs a package that needs a package locks all three", "true|3", `${chainAdd.ok}|${entryCount(chainLock)}`);
+record("only the package that was added is named in build.ms", "true|false", `${chainBuild.ok && chainBuild.value.includes('"b": "git:')}|${chainBuild.ok && chainBuild.value.includes('"c": ')}`);
+record("the lock pins each transitive package at the commit its ref names", "true|true", `${chainLock.includes(`"d@git:${urlD}@v1": {`)}|${chainLock.includes(`"commit": "${commitD1}"`)}`);
+record("a program imports through the chain", "b+c+d one", msc(homeF, chain, ["run", "--target=raiser", "main.ms"]).text.split("\n").pop());
+const homeG = `${root}/homeG`;
+ensureDir(homeG);
+const chainInstall = msc(homeG, chain, ["install"]);
+record("install in a fresh home fetches all three and passes", "true|2|true", `${chainInstall.ok}|${chainInstall.text.split("fetching ").length - 1 - 1}|${chainInstall.text.includes("all 3 dependencies OK")}`);
+record("the program runs from the fresh home", "b+c+d one", msc(homeG, chain, ["run", "--target=raiser", "main.ms"]).text.split("\n").pop());
+
+const urlB2 = makeRepo("b2", `"d": "git:${urlD}@v1"`, "import { d } from \"d/index\";\nexport function b2(): string { return \"b2+\" + d(); }\n");
+const urlC2 = makeRepo("c2", `"d": "git:${urlD}@${commitD1}"`, "import { d } from \"d/index\";\nexport function c2(): string { return \"c2+\" + d(); }\n");
+const homeH = `${root}/homeH`;
+ensureDir(homeH);
+const diamond = appWith("diamond", "import { b2 } from \"b2/index\";\nimport { c2 } from \"c2/index\";\nconsole.log(b2() + \" \" + c2());\n");
+msc(homeH, diamond, ["add", `b2@git:${urlB2}@v1`]);
+const diamondAdd = msc(homeH, diamond, ["add", `c2@git:${urlC2}@v1`]);
+const diamondLock = lockOf(diamond);
+record("a package two others need at one commit is locked once and not fetched again (only c2 is), a tag and a sha alike", "true|3|1", `${diamondAdd.ok}|${entryCount(diamondLock)}|${diamondAdd.text.split("fetching ").length - 1}`);
+const homeI = `${root}/homeI`;
+ensureDir(homeI);
+const diamondInstall = msc(homeI, diamond, ["install"]);
+record("install fetches the shared package once", "true|3", `${diamondInstall.ok}|${diamondInstall.text.split("fetching ").length - 1}`);
+record("both dependents run against the one copy", "b2+d one c2+d one", msc(homeI, diamond, ["run", "--target=raiser", "main.ms"]).text.split("\n").pop());
+
+const commitD2 = secondCommit("d");
+const urlE = makeRepo("e", `"d": "git:${urlD}@v2"`, "import { d } from \"d/index\";\nexport function e(): string { return \"e+\" + d(); }\n");
+const homeJ = `${root}/homeJ`;
+ensureDir(homeJ);
+const two = appWith("two", "console.log(\"x\");\n");
+msc(homeJ, two, ["add", `b2@git:${urlB2}@v1`]);
+const twoLockBefore = lockOf(two);
+const twoBuildBefore = readFile(`${two}/build.ms`);
+const twoAdd = msc(homeJ, two, ["add", `e@git:${urlE}@v1`]);
+const twoBuildAfter = readFile(`${two}/build.ms`);
+record("two commits of one name are refused naming the package, both commits and their dependents", "false|true|true|true|true", `${twoAdd.ok}|${twoAdd.text.includes("d has two versions in the graph")}|${twoAdd.text.includes(`@${commitD1} wanted by b2`)}|${twoAdd.text.includes(`@v2 wanted by e`)}|${twoAdd.text.includes("one version of d")}`);
+record("a refused add leaves build.ms and msc.lock as they were", "true|true", `${lockOf(two) == twoLockBefore}|${twoBuildAfter.ok && twoBuildBefore.ok && twoBuildAfter.value == twoBuildBefore.value}`);
+const rootTwo = appWith("rootTwo", "console.log(\"x\");\n");
+msc(homeJ, rootTwo, ["add", `d@git:${urlD}@v2`]);
+const rootTwoAdd = msc(homeJ, rootTwo, ["add", `b2@git:${urlB2}@v1`]);
+record("the project's own dependency counts as a dependent", "false|true|true", `${rootTwoAdd.ok}|${rootTwoAdd.text.includes("d has two versions in the graph")}|${rootTwoAdd.text.includes("wanted by the project")}`);
+record("a refused root conflict names the commit it kept", "true", rootTwoAdd.text.includes(`@${commitD2}`).toString());
+
+const lockedTwo = appWith("lockedTwo", "console.log(\"x\");\n");
+msc(homeJ, lockedTwo, ["add", `b2@git:${urlB2}@v1`]);
+const lockedTwoAdd = msc(homeJ, lockedTwo, ["add", `d@git:${urlD}@v2`]);
+record("add of a package at a version a locked dependent does not name is refused", "false|true|true", `${lockedTwoAdd.ok}|${lockedTwoAdd.text.includes("d has two versions in the graph")}|${lockedTwoAdd.text.includes("wanted by b2")}`);
+
+function entryText(lock: string, key: string): string {
+	const at = lock.indexOf(`"${key}": {`);
+	return lock.slice(at, lock.indexOf("\n    }", at) + 6);
+}
+const dKey = `d@git:${urlD}@v1`;
+const dV2Key = `d@git:${urlD}@v2`;
+const mixed = lockOf(two).replace(entryText(lockOf(two), dKey), entryText(lockOf(rootTwo), dV2Key));
+put(`${two}/msc.lock`, mixed);
+const mixedInstall = msc(homeJ, two, ["install"]);
+record("install refuses a lock whose pin is not the version a dependent names", "false|true|true|true", `${mixedInstall.ok}|${mixedInstall.text.includes("d has two versions in the graph")}|${mixedInstall.text.includes(`@${commitD2} wanted by the lock`)}|${mixedInstall.text.includes("@v1 wanted by b2")}`);
+
+const cycleX = `file://${root}/x.git`;
+const cycleY = `file://${root}/y.git`;
+makeRepo("x", `"y": "git:${cycleY}@v1"`, "export const x = 1;\n");
+makeRepo("y", `"x": "git:${cycleX}@v1"`, "export const y = 1;\n");
+const cycle = appWith("cycle", "console.log(\"x\");\n");
+const cycleAdd = msc(homeJ, cycle, ["add", `x@git:${cycleX}@v1`]);
+record("a dependency cycle is refused naming it", "false|true", `${cycleAdd.ok}|${cycleAdd.text.includes("dependency cycle: x -> y -> x")}`);
+
+const cCommit = field(chainLock.slice(Math.max(chainLock.indexOf('"c@git'), 0)), "commit");
+const cTree = `${homeG}/.metascript/cache/extracted/${urlC}@${cCommit}`;
+if (cCommit != "" && exists(cTree)) put(`${cTree}/index.ms`, "export function c(): string { return \"tampered\"; }\n");
+const tamperedChain = msc(homeG, chain, ["install"]);
+record("a tampered transitive package fails install naming it", "false|true|true", `${tamperedChain.ok}|${tamperedChain.text.includes("c@git:")}|${tamperedChain.text.includes("hash mismatch")}`);
+
 let failures = 0;
 console.log(`root ${root}`);
+for (const [label, text] of [["chain add", chainAdd.text], ["two versions", twoAdd.text], ["cycle", cycleAdd.text], ["lock mismatch install", mixedInstall.text], ["tampered install", tamperedChain.text]]) {
+	console.log(`note  ${label}: ${text.split("\n").filter((l: string): boolean => !l.includes("fetching")).join(" | ")}`);
+}
 for (const r of results) {
 	const pass = r.expected == r.actual;
 	if (!pass) failures = failures + 1;
