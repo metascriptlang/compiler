@@ -531,7 +531,7 @@ function writeTarget(w: WriteEffects, s: WriteSummary, target: Node | null, para
 
 const LOWERED_ELEMENT_READS = ["msArrayAccess", "msArrayAccessUnchecked", "msRefArrayAccess", "msRefArrayAccessUnchecked", "msSizedArrayAccess",
 	"msSizedArrayAccessUnchecked", "msSpanAccess", "msSpanAccessUnchecked", "msNumberArrayAccess", "msStringArrayAccess", "msUint8ArrayAccess"];
-const LOWERED_INLINE_READS = ["msVariantAccess", "msVariantAccessVal", "msVariantObject", "msVariantObjectVal", "msMaybeVariantObject", "msMaybeAccess", "msMaybeAccessVal"];
+const LOWERED_INLINE_READS = ["msVariantAccess", "msVariantAccessVal", "msVariantObject", "msVariantObjectVal", "msMaybeVariantObject", "msMaybeAccess", "msMaybeAccessVal", "msMaybeGet", "msUnionRead", "msUnionReadMaybe"];
 
 function loweredAccessStep(call: Node): string | null {
 	const sym = call.resolvedSym;
@@ -1624,6 +1624,14 @@ export function pathSlots(w: WriteEffects, n: Node, out: string[]): Symbol | nul
 			return root;
 		},
 		NodeKind.HiddenDeref | NodeKind.HiddenAddr => { return pathSlots(w, (t.data as HiddenDerefData).expr, out); },
+		NodeKind.CallExpr => {
+			const projected = loweredAccessStep(t);
+			if (projected == null) return null;
+			const base = (t.data as CallExprData).arguments[0];
+			const root = pathSlots(w, base, out);
+			if (projected == ELEMENT_SLOT) out.push(heldSlot(w, ELEMENT_SLOT, base.nodeType));
+			return root;
+		},
 		_ => { return null; },
 	};
 }
@@ -2018,6 +2026,18 @@ function evaluationMayWrite(w: WriteEffects, n: Node, slots: string[], defs: Loc
 function isImmutableEnvSlot(w: WriteEffects, slot: string): boolean {
 	const holder = slotHolder(w, slot);
 	return slot.startsWith("F:") && holder != null && holder.sym != null && hasFlag(holder.sym, SymbolFlag.ImmutableEnv);
+}
+
+export function calleeToCopy(w: WriteEffects, call: Node, defs: LocalDefs | null): boolean {
+	if (call.kind != NodeKind.CallExpr || isRoutineSym(call.resolvedSym)) return false;
+	const callee = (call.data as CallExprData).callee;
+	if (callee == null || !w.rcOf(callee.nodeType).needsCleanup) return false;
+	const slots: string[] = [];
+	pathSlots(w, callee, slots);
+	if (slots.length == 0) return false;
+	if (!slots.every((slot: string): boolean => isImmutableEnvSlot(w, slot)) && partsMayWrite(w, callWriteParts(w, call, defs), slots)) return true;
+	if (runsCallbacks(w, call)) noteHeldAcrossCallbacks(w, slots);
+	return false;
 }
 
 function reachesCalleeByValue(w: WriteEffects, call: Node, arg: Node, i: int32): boolean {
