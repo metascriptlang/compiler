@@ -1,0 +1,23 @@
+main reads the member a satisfies result of a holds in its field; editing a to hold another member is an interface edit that reaches main, and holding a number again restores the run.
+#!VERIFY
+#!FILE a.ms
+type Item = { id: string | number; label: string | null };
+export function make() {
+	return { id: 7, label: "x" } satisfies Item;
+}
+#!FILE main.ms
+import { make } from "./a";
+console.log(make().id * 2);
+#!STEP expect: 14
+#!FILE a.ms
+type Item = { id: string | number; label: string | null };
+export function make() {
+	return { id: "s", label: "x" } satisfies Item;
+}
+#!STEP fails: operator '*'
+#!FILE a.ms
+type Item = { id: string | number; label: string | null };
+export function make() {
+	return { id: 8, label: "x" } satisfies Item;
+}
+#!STEP expect: 16; iface-edit; rechecked: a.ms main.ms
