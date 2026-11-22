@@ -1233,9 +1233,32 @@ error: msc.lock not found, so registry and git deps cannot be installed
 error: outer is in build.ms but msc.lock has no entry for it; run `msc add outer@1.0.0`
 ```
 
+A git package's own `deps` (its `build.ms`, `devDeps` not followed) are locked with it: `msc add` resolves, fetches and
+hashes each, and theirs in turn, into the project's `msc.lock` as flat entries keyed by package name, and `build.ms` names
+only the package that was added. The package's manifest carries no hashes, so the project's lock is where every transitive
+pin lives; `depRoots` already maps every lock entry, so an installed package imports its own dependency by name. A package
+needed by two others at one commit is locked and fetched once, whether the refs are a tag and a sha. Two commits of one name
+(a dependent, or the project, wanting another) are refused, because a name resolves to one directory for the whole build:
+
+```
+error: cannot add e@git:file:///r/e.git@v1: d has two versions in the graph: git:file:///r/d.git@f5aa… wanted by b2; git:file:///r/d.git@v2 wanted by e. A package name resolves to one directory for the whole build, so the graph needs one version of d
+error: cannot add x@git:file:///r/x.git@v1: dependency cycle: x -> y -> x
+```
+
+A refused add leaves `build.ms` and `msc.lock` unchanged. `msc install` also reads each locked git package's `deps` after its
+tree is checked: a dependency with no entry, a pin that is not the version a dependent names, a cycle, or a `file:` or
+registry dependency of a git package is an error naming it. A transitive tree that does not hash to its locked value is
+refused like a direct one (`error: c@git:file:///r/c.git@v1: hash mismatch for … msc.lock declares 'sha256-xrv0…' but the tree has 'sha256-Bstt…'`).
+Measured with a candidate of this tree (`src/test/packageGitDeps.ms`): 35 cases pass, 16 of them fail with the commit before
+this change; they cover a three-package chain (`b` needs `c` needs `d`: add locks three entries, an install in a fresh home
+fetches all three, a program imports through the chain), a shared dependency (one fetch), two versions by `add` in both orders
+and by a hand-edited lock, a cycle, and a tampered transitive tree.
+
 Not verified: `https://` remotes (only `file://` was served), a Windows host (the cache path of a `file://` url holds a
-`:`), submodules (not fetched), a dependency's own dependencies, a re-add to a moved ref, a git older than the
-protocol that allows fetching an arbitrary commit.
+`:`), submodules (not fetched), a re-add to a moved ref, a git older than the protocol that allows fetching an arbitrary
+commit, a registry dependency of a git package (refused, not resolved), a git dependency of a registry package, a lock whose
+pruned entries are no longer needed (an entry nobody wants is replaced, never removed), a project that has two versions
+side by side.
 
 ## Declared commands — `package.bin`
 
