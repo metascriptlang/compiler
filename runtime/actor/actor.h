@@ -1372,8 +1372,6 @@ MS_DEFINE_SUSPEND_REPLY(msActorSuspendReplyBool, bool)
 MS_DEFINE_SUSPEND_REPLY(msActorSuspendReplyString, msString)
 MS_DEFINE_SUSPEND_REPLY(msActorSuspendReplyPtr, void*)
 
-/* A void method suspends with the reply its caller awaits, or with none when it was sent: a
- * failure with no reply to carry it is an orphan error, as msActorSuspendNoReply_resume notes it. */
 static inline void msActorSuspendReplyVoid_resume(void* raw, ...) {
     msActor* a = (msActor*)raw;
     msFutureBase* src = (msFutureBase*)atomic_load_explicit(&a->suspendedFut, memory_order_acquire);
