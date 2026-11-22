@@ -7,7 +7,7 @@
 // Fix:        printClassDecl + printInterfaceDecl emit `<...>` after name
 //             when the declaration's `typeArg` is non-empty.
 
-import { assertFmtPreservesAst } from "../roundtrip";
+import { assertFmtPreservesAst, assertFmtLossless } from "../roundtrip";
 
 test "fmt: class Box<T> preserves generics" {
 	assert assertFmtPreservesAst("class Box<T> { value: T; }");
@@ -15,4 +15,12 @@ test "fmt: class Box<T> preserves generics" {
 
 test "fmt: interface Pair<T, U> preserves generics" {
 	assert assertFmtPreservesAst("interface Pair<T, U> { a: T; b: U; }");
+}
+
+test "fmt: actor Box<T> keeps its type parameter" {
+	assert assertFmtLossless("actor Box<T> {\n\tv: T;\n\tconstructor(v: T) {\n\t\tthis.v = v;\n\t}\n}\n");
+}
+
+test "fmt: actor Pair<K extends string, V> keeps its constrained parameters" {
+	assert assertFmtLossless("actor Pair<K extends string, V> {\n\tk: K;\n\tv: V;\n}\n");
 }
