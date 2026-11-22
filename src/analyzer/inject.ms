@@ -623,6 +623,7 @@ function keepArgumentAlive(arg: Node, dctx: DrcContext): Node {
 		(arg.data as CallExprData).arguments[0] = keepArgumentAlive(source, dctx);
 		return arg;
 	}
+	if (arg.nodeType != null && arg.nodeType.kind == TypeKind.Never) return arg;
 	if (!classifyRc(arg.nodeType, dctx).needsCleanup) return copyValueView(arg, dctx);
 	const copied = passCopyToSink(arg, dctx, false);
 	if (copied === arg || copied.resolvedSym == null) return arg;
