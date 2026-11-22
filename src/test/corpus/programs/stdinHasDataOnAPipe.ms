@@ -1,5 +1,6 @@
 // @skip-js: the JS tier has no pollable stdin
 // @skip-windows: the child is fed through a POSIX shell pipe
+// @skip-raiser: readBytes returns Buffer, which the Raiser tier has no type for
 // @serial
 // @stdout: data true ab
 // @stdout: empty false
