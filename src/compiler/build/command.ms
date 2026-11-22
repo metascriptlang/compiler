@@ -33,6 +33,7 @@ function listNodes(g: BuildGraph): void {
 	}
 	if (g.defaultId >= 0 && !g.exportIds.includes(g.defaultId)) console.log(`${bold("default")}  ${dim(describeNode(nodeById(g, g.defaultId)))}`);
 	for (const o of g.options) console.log(`-D${bold(o.name)}=…  ${dim(o.description)}`);
+	for (const l of g.systemLibraries) console.log(`-f${l.enabled ? "no-" : ""}sys=${bold(l.name)}  ${dim(`system integration, ${l.enabled ? "enabled (-fno-sys disables)" : "disabled (-fsys enables)"}`)}`);
 }
 
 function selectNode(g: BuildGraph, name: string): int32 {

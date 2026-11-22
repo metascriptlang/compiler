@@ -200,6 +200,18 @@ function targetFlags(n: GraphNode): string[] {
 	return flags;
 }
 
+// Each --search-prefix's include/ and lib/ that exist, as the C compiler and linker flags msc passes through.
+function searchPrefixFlags(x: Execution, n: GraphNode): string[] {
+	const flags: string[] = [];
+	for (const prefix of x.opts.graphSearchPrefixes) {
+		if (!isDir(prefix)) throw new Error(`${label(n)}: unable to open the --search-prefix directory '${prefix}'`);
+		if (prefix.includes(" ") || prefix.includes("\t")) throw new Error(`${label(n)}: the --search-prefix directory '${prefix}' has whitespace, which --passC and --passL cannot carry`);
+		if (isDir(join(prefix, "lib"))) flags.push(`--passL=-L${join(prefix, "lib")}`);
+		if (isDir(join(prefix, "include"))) flags.push(`--passC=-I${join(prefix, "include")}`);
+	}
+	return flags;
+}
+
 function runCompile(x: Execution, n: GraphNode, staticLib: boolean): Job | null {
 	const entry = sourcePath(n.entry!);
 	const out = join(x.projectRoot, `out/${n.name}`);
@@ -211,7 +223,9 @@ function runCompile(x: Execution, n: GraphNode, staticLib: boolean): Job | null 
 	if (n.lto >= 0) args.push(`--lto=${["off", "full", "thin"][n.lto]}`);
 	if (staticLib) args.push("--app=staticlib");
 	for (const d of n.defines) args.push(`-d:${d}`);
-	for (const libId of n.link) args.push(`--passL=${x.outputs.get(libId)!}`);
+	const linked = n.link.map((libId: int32): string => `--passL=${x.outputs.get(libId)!}`);
+	for (const flag of linked) args.push(flag);
+	for (const flag of searchPrefixFlags(x, n)) args.push(flag);
 	const compiler = n.compiler >= 0 ? x.outputs.get(n.compiler)! : execPath;
 	if (x.dryRun) {
 		console.log(`${compiler} ${args.join(" ")}`);
@@ -220,7 +234,7 @@ function runCompile(x: Execution, n: GraphNode, staticLib: boolean): Job | null 
 		return null;
 	}
 	let key = `${STORE_FORMAT}\ncompile\n${platform}\n${x.projectRoot}\n${n.compiler >= 0 ? x.digests.get(n.compiler)! : hashFile(execPath)}\n${keyPath(x, entry)}\n${n.name}\n`;
-	for (const flag of args.slice(3, args.length)) key = `${key}${flag.startsWith("--passL=") ? "" : flag}\n`;
+	for (const flag of args.slice(3, args.length)) key = `${key}${linked.includes(flag) ? "" : flag}\n`;
 	for (const libId of n.link) key = `${key}link:${x.digests.get(libId)!}\n`;
 	const store = storeDir(x);
 	const known = storedOutput(store, key, (path: string): string => {

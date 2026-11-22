@@ -115,6 +115,8 @@ export interface CliOptions {
 	listNodes: boolean;        // build --list: print the nodes build.ms exports, then exit
 	dryRun: boolean;           // build --dry-run: print every command the build graph would run, run none
 	graphOptions: string[];    // -Dname=value: an option build.ms declares with option()
+	graphSystemLibs: string[]; // -fsys=name / -fno-sys=name, each "on:name" or "off:name", in command-line order
+	graphSearchPrefixes: string[];   // --search-prefix <dir>: absolute; findProgram looks in each bin/, compile nodes add each include/ and lib/
 	graphJobs: int32;          // -j<n>: build graph processes at once; 0 = one per cpu
 	graphSeed: int32;          // --seed=<n>: start ready graph nodes in a shuffled order
 	graphMaxRss: number;
@@ -257,6 +259,8 @@ export function newCliOptions(): CliOptions {
 		listNodes: false,
 		dryRun: false,
 		graphOptions: [],
+		graphSystemLibs: [],
+		graphSearchPrefixes: [],
 		graphJobs: 0,
 		graphSeed: 0,
 		graphMaxRss: 0,
@@ -669,6 +673,22 @@ export function applyArgs(opts: CliOptions, args: string[], argStart: int32): Re
 		} else if (arg.startsWith("-j") && arg.length > 2) {
 			opts.graphJobs = parseIntStr(arg.slice(2, arg.length));
 			if (opts.graphJobs < 1 || `${opts.graphJobs}` != arg.slice(2, arg.length)) return Result.err(`${arg}: -j takes a whole number of processes, at least 1`);
+		} else if (arg.startsWith("-fsys=") || arg.startsWith("-fno-sys=")) {
+			const on = arg.startsWith("-fsys=");
+			const name = arg.slice(on ? 6 : 9, arg.length);
+			if (name == "" || name.includes("\n")) return Result.err(`${on ? "-fsys" : "-fno-sys"}: expected the name of a system integration build.ms declares`);
+			opts.graphSystemLibs.push(`${on ? "on" : "off"}:${name}`);
+		} else if (arg == "--search-prefix" || arg.startsWith("--search-prefix=")) {
+			let value = "";
+			if (arg == "--search-prefix") {
+				if (i + 1 >= args.length || args[i + 1].startsWith("-")) return Result.err("--search-prefix: expected a non-empty directory");
+				i += 1;
+				value = args[i];
+			} else {
+				value = arg.slice(16, arg.length);
+			}
+			if (value == "") return Result.err("--search-prefix: expected a non-empty directory");
+			opts.graphSearchPrefixes.push(isAbsolute(value) ? value : join(cwd(), value));
 		} else if (arg.startsWith("-D") && arg.length > 2) {
 			if (arg.includes("\n")) return Result.err(`-D${arg.slice(2, arg.length).split("=")[0]}: a value takes no line break, since a line break separates the values of an option given more than once`);
 			opts.graphOptions.push(arg.includes("=") ? arg.slice(2, arg.length) : `${arg.slice(2, arg.length)}=true`);
@@ -1013,6 +1033,14 @@ test "cache directory switches refuse missing empty and flag arguments" {
 			assert !applyArgs(newCliOptions(), [flag + "=" + path], 0).ok;
 		}
 	}
+}
+
+test "system integration and search prefix switches are collected in order" {
+	const opts = newCliOptions();
+	assert applyArgs(opts, ["build", "-fsys=zlib", "-fno-sys=png", "--search-prefix=/opt/a", "--search-prefix", "/opt/b"], 0).ok;
+	assert opts.graphSystemLibs.join(",") == "on:zlib,off:png";
+	assert opts.graphSearchPrefixes.join(",") == "/opt/a,/opt/b";
+	for (const args of [["-fsys="], ["-fno-sys="], ["--search-prefix"], ["--search-prefix="], ["--search-prefix", "--release"]]) assert !applyArgs(newCliOptions(), args, 0).ok;
 }
 
 test "the last explicit global cache toggle wins" {

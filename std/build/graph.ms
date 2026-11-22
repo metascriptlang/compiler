@@ -215,6 +215,30 @@ export function mscExe(): string {
 	return msBuildMscExe();
 }
 
+extern function msBuildSystemIntegration(name: string, fallback: string): string;
+
+export interface SystemIntegrationConfig {
+	default?: boolean;
+}
+
+// `-fsys=name` or `-fno-sys=name`: whether this build uses the system's copy of the library `name`,
+// else `default`, else false. The command line may name only what build.ms declares here.
+export function systemIntegrationOption(name: string, config: SystemIntegrationConfig = {}): boolean {
+	if (name == "" || name.includes("\n")) throw new Error(`systemIntegrationOption: '${name}' is not a library name`);
+	const fallback = config.default;
+	return msBuildSystemIntegration(name, fallback == null ? "" : fallback ? "yes" : "no") == "yes";
+}
+
+extern function msBuildFindProgram(names: string, paths: string): string;
+
+// The path of the first of `names` found in each `--search-prefix`'s bin/, then PATH, then `paths`;
+// an absolute name is returned as it is. Stops the build naming what it searched when none is found.
+export function findProgram(names: string[], paths: string[] = []): string {
+	if (names.length == 0) throw new Error("findProgram() needs at least one program name");
+	for (const name of names) if (name == "" || name.includes("\n")) throw new Error(`findProgram: '${name}' is not a program name`);
+	return msBuildFindProgram(names.join("\n"), paths.join("\n"));
+}
+
 extern function msBuildOption(name: string, description: string): string;
 
 function givenEach(name: string, description: string): string[] | null {

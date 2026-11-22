@@ -11,10 +11,10 @@ import { RaiserValue } from "../../raiser/value";
 import { registerHostFn, HostCapability } from "../../raiser/hostRegistry";
 import { ensureHostTableLoaded } from "../meta/hostTable";
 import { MODE_RELEASE, MODE_DANGER } from "../options";
-import { resolve, join, dirname, basename } from "std/fs/path";
+import { resolve, join, dirname, basename, isAbsolute } from "std/fs/path";
 import { exists, readFile, readDir, realpath } from "std/fs";
 import { compileGlob, globMatch, globReachesInto, Glob } from "std/fs/glob";
-import { execPath } from "std/process";
+import { execPath, env, platform } from "std/process";
 import { raiseFromHost } from "../../raiser/hostRegistry";
 import { parseJson, jsonStringify, jsonValueOf, jsonValueToStruct } from "std/serialize/json";
 import { hashFile, compilerStamp } from "../cache";
@@ -108,6 +108,7 @@ export interface BuildGraph {
 	exportIds: int32[];
 	defaultId: int32;
 	options: GraphOption[];
+	systemLibraries: SystemLibrary[];
 	run: RaiserContext | null;   // null when the graph came from the configure cache
 	steps: HashMap<int32, RaiserHostValue>;
 }
@@ -124,6 +125,7 @@ interface CachedGraph {
 	exportIds: int32[];
 	defaultId: int32;
 	options: GraphOption[];
+	systemLibraries: SystemLibrary[];
 }
 
 interface GlobListing {
@@ -132,15 +134,24 @@ interface GlobListing {
 	listing: string;
 }
 
-const CONFIGURE_FORMAT = "cfg13";
+const CONFIGURE_FORMAT = "cfg14";
 
 export interface GraphOption {
 	name: string;
 	description: string;
 }
 
+export interface SystemLibrary {
+	name: string;
+	enabled: boolean;
+}
+
 let givenOptions = new HashMap<string, string>();
 let declaredOptions: GraphOption[] = [];
+let givenSystemLibs = new HashMap<string, boolean>();
+let givenSystemFlags = new HashMap<string, string>();
+let declaredSystemLibs: SystemLibrary[] = [];
+let searchPrefixes: string[] = [];
 let globsListed: GlobListing[] = [];
 
 function walkGlob(dir: string, rel: string, g: Glob, visited: HashSet<string>, found: string[]): void {
@@ -191,6 +202,58 @@ function hostBuildOption(args: RaiserValue[]): RaiserValue {
 	return boxString(value == null ? "" : `=${value}`);
 }
 
+// `systemIntegrationOption`: whether build.ms uses the system's copy of a library. A name already
+// declared answers as it did; otherwise the command line decides, then the fallback ("yes", "no" or "" for no).
+function hostBuildSystemIntegration(args: RaiserValue[]): RaiserValue {
+	const name = unboxString(args[0]);
+	const declared = declaredSystemLibs.find((l: SystemLibrary): boolean => l.name == name);
+	if (declared != null) return boxString(declared.enabled ? "yes" : "no");
+	const given = givenSystemLibs.get(name);
+	const fallback = unboxString(args[1]);
+	const enabled = given != null ? given : fallback == "yes";
+	declaredSystemLibs.push({ name, enabled });
+	return boxString(enabled ? "yes" : "no");
+}
+
+function programIn(dir: string, name: string): string {
+	const full = join(dir, name);
+	return exists(full) ? realpath(full) : "";
+}
+
+// `findProgram`: each search prefix's bin/ first, then PATH, then the given directories; an absolute name is itself.
+function hostBuildFindProgram(args: RaiserValue[]): RaiserValue {
+	const names = unboxString(args[0]).split("\n");
+	const paths = unboxString(args[1]) == "" ? [] : unboxString(args[1]).split("\n");
+	const found = ((): string => {
+		for (const name of names) if (isAbsolute(name)) return name;
+		for (const prefix of searchPrefixes) {
+			for (const name of names) {
+				const at = programIn(join(prefix, "bin"), name);
+				if (at != "") return at;
+			}
+		}
+		const onPath = env.get("PATH").split(platform == "windows" ? ";" : ":").filter((d: string): boolean => d != "");
+		for (const dir of onPath) {
+			for (const name of names) {
+				const at = programIn(dir, name);
+				if (at != "") return at;
+			}
+		}
+		for (const dir of paths) {
+			for (const name of names) {
+				const at = programIn(dir, name);
+				if (at != "") return at;
+			}
+		}
+		return "";
+	})();
+	if (found == "") {
+		const prefixes = searchPrefixes.length == 0 ? "no --search-prefix given" : `--search-prefix ${searchPrefixes.map((p: string): string => join(p, "bin")).join(", ")}`;
+		raiseFromHost(`findProgram: no program named ${names.map((n: string): string => `'${n}'`).join(" or ")} found; searched ${prefixes}; PATH; ${paths.length == 0 ? "no extra directories" : paths.join(", ")}`, false);
+	}
+	return boxString(found);
+}
+
 // What the command line gives build.ms: every -Dname=value, then the flags msc already has
 // for the standard options, each unless a -D names it.
 function optionsGiven(opts: CliOptions): HashMap<string, string> {
@@ -212,6 +275,12 @@ function optionsGiven(opts: CliOptions): HashMap<string, string> {
 
 function unusedOptions(buildFile: string): ConfigureProblem[] {
 	const problems: ConfigureProblem[] = [];
+	const libs = declaredSystemLibs.map((l: SystemLibrary): string => l.name);
+	for (const name of givenSystemLibs.keys()) {
+		if (libs.includes(name)) continue;
+		const declared = libs.length == 0 ? "it declares no system integration" : `it declares the system integrations ${libs.join(", ")}`;
+		problems.push({ file: buildFile, line: 0, message: `the command line gives ${givenSystemFlags.get(name)!}${name}, which build.ms does not declare; ${declared}` });
+	}
 	const names = declaredOptions.map((o: GraphOption): string => o.name);
 	for (const name of givenOptions.keys()) {
 		if (names.includes(name)) continue;
@@ -452,11 +521,17 @@ export function configure(buildFile: string, opts: CliOptions, loaded: string[] 
 	const raiser = configureOptions(opts);
 	givenOptions = optionsGiven(opts);
 	declaredOptions = [];
+	givenSystemLibs = systemLibsGiven(opts);
+	givenSystemFlags = systemFlagsGiven(opts);
+	declaredSystemLibs = [];
+	searchPrefixes = opts.graphSearchPrefixes;
 	globsListed = [];
 	ensureHostTableLoaded();
 	registerHostFn("msBuildOption", hostBuildOption, HostCapability.Pure);
 	registerHostFn("msBuildGlob", hostBuildGlob, HostCapability.Pure);
 	registerHostFn("msBuildMscExe", hostBuildMscExe, HostCapability.Pure);
+	registerHostFn("msBuildSystemIntegration", hostBuildSystemIntegration, HostCapability.Pure);
+	registerHostFn("msBuildFindProgram", hostBuildFindProgram, HostCapability.FileRead);
 	setParserDefines(raiser.defines);
 	defer setParserDefines(opts.defines);
 	const problems: ConfigureProblem[] = [];
@@ -478,7 +553,7 @@ export function configure(buildFile: string, opts: CliOptions, loaded: string[] 
 	const unused = unusedOptions(buildFile);
 	if (unused.length > 0) return Result.err(unused);
 	const r: Reader = { nodes: [], seen: [], steps: new HashMap<int32, RaiserHostValue>(), sameAs: new HashMap<int32, int32>(), byShape: new HashMap<string, int32>() };
-	const graph: BuildGraph = { buildFile, nodes: r.nodes, exportNames: [], exportIds: [], defaultId: -1, options: declaredOptions, run, steps: r.steps };
+	const graph: BuildGraph = { buildFile, nodes: r.nodes, exportNames: [], exportIds: [], defaultId: -1, options: declaredOptions, systemLibraries: declaredSystemLibs, run, steps: r.steps };
 	for (const exported of compiled.exports) {
 		if (exported.global < 0) continue;
 		const v = live(run, run.vm!.globals[exported.global]);
@@ -499,11 +574,25 @@ export function configure(buildFile: string, opts: CliOptions, loaded: string[] 
 	return Result.ok(graph);
 }
 
+function systemLibsGiven(opts: CliOptions): HashMap<string, boolean> {
+	const given = new HashMap<string, boolean>();
+	for (const entry of opts.graphSystemLibs) given.set(entry.slice(entry.indexOf(":", 0) + 1, entry.length), entry.startsWith("on:"));
+	return given;
+}
+
+function systemFlagsGiven(opts: CliOptions): HashMap<string, string> {
+	const flags = new HashMap<string, string>();
+	for (const entry of opts.graphSystemLibs) flags.set(entry.slice(entry.indexOf(":", 0) + 1, entry.length), entry.startsWith("on:") ? "-fsys=" : "-fno-sys=");
+	return flags;
+}
+
 function configureKey(opts: CliOptions): string {
 	const given = optionsGiven(opts);
 	const names = given.keys().sort();
 	let key = `${CONFIGURE_FORMAT}\n${compilerStamp()}\n`;
 	for (const name of names) key = `${key}-D${name}=${given.get(name)!}\n`;
+	const libs = systemLibsGiven(opts);
+	for (const name of libs.keys().sort()) key = `${key}-fsys:${name}=${libs.get(name)!}\n`;
 	return key;
 }
 
@@ -525,13 +614,13 @@ function cachedGraph(buildFile: string, key: string): BuildGraph | null {
 		const now = listGlob(g.base, g.pattern);
 		if (!now.ok || now.value != g.listing) return null;
 	}
-	return { buildFile, nodes: c.nodes, exportNames: c.exportNames, exportIds: c.exportIds, defaultId: c.defaultId, options: c.options, run: null, steps: new HashMap<int32, RaiserHostValue>() };
+	return { buildFile, nodes: c.nodes, exportNames: c.exportNames, exportIds: c.exportIds, defaultId: c.defaultId, options: c.options, systemLibraries: c.systemLibraries, run: null, steps: new HashMap<int32, RaiserHostValue>() };
 }
 
 function saveGraph(g: BuildGraph, key: string, loaded: string[]): void {
 	const c: CachedGraph = {
 		format: CONFIGURE_FORMAT, key, sources: loaded, hashes: loaded.map((p: string): string => hashFile(p)), globs: globsListed,
-		nodes: g.nodes, exportNames: g.exportNames, exportIds: g.exportIds, defaultId: g.defaultId, options: g.options,
+		nodes: g.nodes, exportNames: g.exportNames, exportIds: g.exportIds, defaultId: g.defaultId, options: g.options, systemLibraries: g.systemLibraries,
 	};
 	ensureDir(dirname(cacheFile(g.buildFile)));
 	atomicWriteFile(cacheFile(g.buildFile), jsonStringify(c));
