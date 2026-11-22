@@ -308,6 +308,7 @@ static _Thread_local bool msThreadExitArmed = false;
 
 static void msThreadExitRun(void* unused) {
     (void)unused;
+    msThreadExitRegistered = false;
     while (msThreadExitArmed) msThreadExit();
 }
 
