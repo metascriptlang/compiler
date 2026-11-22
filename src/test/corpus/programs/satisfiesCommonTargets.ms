@@ -10,7 +10,10 @@
 // @stdout: 4 3
 // @stdout: prod 7
 // @stdout: dev:80 dev
-// note: a fresh `{…} satisfies Config` into a writable `Config` slot (declaration, argument, return) takes a written `mode`; the targets `satisfies` meets most often, each accepted by tsc 5.9.2 and printing node's line: a Record over literal keys, an array of objects, arrow parameters typed from an object type and from a mapped type, a tuple, a literal and a function, an arrow's returned literal, a nested satisfies, an operand that is a call or a name, and `satisfies never` after an if chain that leaves nothing.
+// @stdout: / 6
+// @stdout: /
+// @stdout: 3 x
+// note: a fresh `{…} satisfies Config` into a writable `Config` slot (declaration, argument, return) takes a written `mode`; the targets `satisfies` meets most often, each accepted by tsc 5.9.2 and printing node's line: a Record over literal keys and over `string` (the literal keeps its own keys), an array of objects, arrow parameters typed from an object type and from a mapped type, a tuple, a literal and a function, an arrow's returned literal, a nested satisfies, an operand that is a call or a name, and `satisfies never` after an if chain that leaves nothing.
 type Colors = "red" | "green" | "blue";
 const palette = { red: "r", green: "#00ff00", blue: "b" } satisfies Record<Colors, string>;
 console.log(palette.green.toUpperCase(), palette.red);
@@ -70,3 +73,13 @@ const slot: Config = { mode: "dev", port: 7 } satisfies Config;
 slot.mode = "prod";
 console.log(slot.mode, fresh().port);
 console.log(start({ mode: "dev", port: 80 } satisfies Config), fresh().mode);
+
+const routes = { home: "/", about: "/about" } satisfies Record<string, string>;
+console.log(routes.home, routes.about.length);
+const frozen = { home: "/", about: "/about" } as const satisfies Record<string, string>;
+const homePath: "/" = frozen.home;
+console.log(homePath);
+const ops = { inc: (e) => e.x + 1 } satisfies Record<string, (e: { x: number }) => number>;
+const pick = { a: "x" } satisfies Record<string, "x" | "y">;
+const picked: "x" = pick.a;
+console.log(ops.inc({ x: 2 }), picked);

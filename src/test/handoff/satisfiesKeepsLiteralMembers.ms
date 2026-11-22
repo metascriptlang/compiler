@@ -170,3 +170,55 @@ test "satisfiesKeepsLiteralMembers: a named satisfies value still refuses a writ
 		"console.log(startR(cfg), k, copy.mode, m);";
 	assert strictErrorCount(kept) == 0;
 }
+
+const ROUTES = "const routes = { home: \"/\", about: \"/about\" }";
+
+test "satisfiesKeepsLiteralMembers: a literal against Record<string, V> keeps its own keys" {
+	const source = ROUTES + " satisfies Record<string, string>;\n" +
+		"const n: number = routes.about.length;\n" +
+		"console.log(routes.home, n);";
+	assert strictErrorCount(source) == 0;
+}
+
+test "satisfiesKeepsLiteralMembers: as const against Record<string, V> keeps each literal and refuses the write" {
+	const source = ROUTES + " as const satisfies Record<string, string>;\n" +
+		"const k: \"/\" = routes.home;\n" +
+		"console.log(k);";
+	assert strictErrorCount(source) == 0;
+	assert hasError(ROUTES + " as const satisfies Record<string, string>;\nroutes.home = \"x\";", "read-only view");
+}
+
+test "satisfiesKeepsLiteralMembers: a value that is no V is one error at that value" {
+	assert strictErrorCount("const r = { home: 1 } satisfies Record<string, string>;") == 1;
+	assert strictErrorCount("const r = { home: \"/\", about: 1 } satisfies Record<string, string>;") == 1;
+	assert hasError("const r = { home: \"/\", about: 1 } satisfies Record<string, string>;", "'int32' is not assignable to type 'string'");
+}
+
+test "satisfiesKeepsLiteralMembers: each value takes V as its context" {
+	const source = "const ops = { inc: (e) => e.x + 1 } satisfies Record<string, (e: { x: number }) => number>;\n" +
+		"const pick = { a: \"x\" } satisfies Record<string, \"x\" | \"y\">;\n" +
+		"const p: \"x\" = pick.a;\n" +
+		"console.log(ops.inc({ x: 2 }), p);";
+	assert strictErrorCount(source) == 0;
+}
+
+test "satisfiesKeepsLiteralMembers: the kept object is no Map, and a fresh literal meets a Record slot as the Map" {
+	const take = "function take(m: Record<string, string>): number { return m.size; }\n";
+	assert hasError(take + ROUTES + " satisfies Record<string, string>;\ntake(routes);", "is not a Map<string, string>");
+	const slot = take + "const m: Record<string, string> = { a: \"x\" } satisfies Record<string, string>;\n" +
+		"console.log(m.size, take({ a: \"y\" } satisfies Record<string, string>));";
+	assert strictErrorCount(slot) == 0;
+}
+
+test "satisfiesKeepsLiteralMembers: a Record target of any other shape is still the Map" {
+	const source = "const m1 = new Map<string, string>() satisfies Record<string, string>;\n" +
+		"const m2 = { a: \"x\" } satisfies Map<string, string>;\n" +
+		"const base = { a: \"x\" };\n" +
+		"const m3 = { ...base, c: \"z\" } satisfies Record<string, string>;\n" +
+		"const m4 = {} satisfies Record<string, string>;\n" +
+		"const m5 = new Map<number, string>() satisfies Record<number, string>;\n" +
+		"type Colors = \"red\" | \"green\";\n" +
+		"const m6 = { red: \"r\", green: \"g\" } satisfies Record<Colors, string>;\n" +
+		"console.log(m1.size, m2.size, m3.size, m4.size, m5.size, m6.red);";
+	assert strictErrorCount(source) == 0;
+}
