@@ -4762,6 +4762,16 @@ function typeKeyIn(roots: Readonly<ModuleNameRoots>, t: Readonly<Type>, keying: 
 	return typeKeyInner(roots, t, keying, considerOwned);
 }
 
+function heldKey(roots: Readonly<ModuleNameRoots>, t: Readonly<Type>, keying: Cursor<Readonly<Type>>[], considerOwned: boolean): string {
+	if (t.heldFields == null) return "";
+	let k = "|held(";
+	for (let i = 0; i < t.heldFields.length; i += 1) {
+		const held = t.heldFields[i];
+		if (held != null) k = k + i.toString() + ":" + typeKeyIn(roots, held, keying, considerOwned) + ",";
+	}
+	return k + ")";
+}
+
 function genericParamKey(roots: Readonly<ModuleNameRoots>, name: string, sym: Readonly<Symbol>): string {
 	const owner = sym.typeParamOwner;
 	if (owner != null && owner.modulePath != "") return `${name}@${symbolKeyIn(roots, sym)}`;
@@ -4773,7 +4783,7 @@ function typeKeyInner(roots: Readonly<ModuleNameRoots>, t: Readonly<Type>, keyin
 	if (t.kind == TypeKind.NumberLiteral) return "numlit:" + t.typeName;
 	if (t.kind == TypeKind.Alias && t.typeReturn != null) return typeKeyIn(roots, t.typeReturn, keying, considerOwned);
 	if (t.kind == TypeKind.GenericParam && t.sym != null) return genericParamKey(roots, t.typeName, t.sym);
-	if (t.typeName != "" && isNominalKind(t.kind)) return t.typeName + "_" + _stdHashToBase36(nominalTypeKeyIn(roots, t));
+	if (t.typeName != "" && isNominalKind(t.kind)) return t.typeName + "_" + _stdHashToBase36(nominalTypeKeyIn(roots, t)) + heldKey(roots, t, keying, considerOwned);
 	if (t.kind == TypeKind.StringLiteral) return "strlit" + t.typeName.length.toString() + ":" + t.typeName;
 	if (t.typeName != "" && t.kind != TypeKind.Tuple && t.kind != TypeKind.Function && t.kind != TypeKind.GenericInstance && t.kind != TypeKind.Set) return t.typeName;
 	return match (t.kind) {
@@ -4855,7 +4865,7 @@ function typeKeyInner(roots: Readonly<ModuleNameRoots>, t: Readonly<Type>, keyin
 				k = k + (i < t.typeNames.length ? t.typeNames[i] : "") + ":" + (t.typeChildren[i] != null ? typeKeyIn(roots, t.typeChildren[i], keying, considerOwned) : "any");
 				i += 1;
 			}
-			return k + ")";
+			return k + ")" + heldKey(roots, t, keying, considerOwned);
 		},
 		_ => {
 			let k = "k" + (t.kind as number).toString() + "<" + (t.typeReturn != null ? typeKeyIn(roots, t.typeReturn, keying, considerOwned) : "") + ">(";
@@ -8396,5 +8406,26 @@ test "a read-only view of a struct keeps which member each field holds" {
 		const view = createReadonlyView(struct);
 		assert view != struct && isReadonlyView(view);
 		assert heldProperty(view, "id") == struct.heldFields[0];
+	}
+}
+
+test "two kept structs holding different members have different type keys" {
+	for (let axis: int32 = 0; axis < 2; axis += 1) {
+		const a = keptStruct(keptCarrier(axis), keptMember(axis));
+		const b = keptStruct(keptCarrier(axis), keptOtherMember(axis));
+		assert typeKey(a) != typeKey(b);
+		assert typeKey(createRef(a)) != typeKey(createRef(b));
+	}
+}
+
+test "a kept struct and the same struct holding nothing have different type keys" {
+	for (let axis: int32 = 0; axis < 2; axis += 1) {
+		assert typeKey(keptStruct(keptCarrier(axis), keptMember(axis))) != typeKey(keptStruct(keptCarrier(axis), null));
+	}
+}
+
+test "two kept structs holding the same member have the same type key" {
+	for (let axis: int32 = 0; axis < 2; axis += 1) {
+		assert typeKey(keptStruct(keptCarrier(axis), keptMember(axis))) == typeKey(keptStruct(keptCarrier(axis), keptMember(axis)));
 	}
 }

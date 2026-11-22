@@ -3,7 +3,7 @@
 import { membersOf } from "./unitsInCheck";
 import { Type, TypeKind, TypeFlag, SymbolKind, CallingConvention, Node, NodeKind, NodeFlag, MethodDeclData, DecoratedDeclData } from "../ast/node";
 import { makeSymbol, classDeclNodeOf } from "./symbol";
-import { signatureText, paramModeWord, isReadonlyArray, createReadonlyArray, noteHeldBeyond, classDistance, isNumeric, createPromise, neverType, isIntegerType, isFloatType, integerRank, skipModifier, numberType, stringType, booleanType, voidType, nullType, inferredType, createPrimitive, createArray, createFunction, createStruct, createUnion, createEnum, createResult, createRef, createPtr, createCursor, createDistinct, createGenericParam, createSizedArray, createSpan, createEnumLiteral, getMinArity, isAtomicRef, isReadonlyView, createReadonlyView, propagateReadonlyView, isAllStringLiteralUnion, isBrandDistinct, distinctWidenBody, unwrapRefBase, isMaybeType, unwrapRef, isTagCarriedUnion, isPrimitiveUnionMember, primitiveMemberIndexInUnion, peelToStruct, peelTransparentInstance, hasGenericParams, unwrapRefNullUnion, createBitSet, isUnresolvedType, isUnknownType, unknownType, isNonPrimitiveType, unknownRefusal, UnknownRefusal, substituteParams, typeDisplayName, isValuePointee, classAncestorInstance, isAwaitable, variantKeyMember, literalUnionBase, numberLiteralBase, matchUnionBehindInstance, storesNothing, createBooleanLiteral, int32Type, classBodyOf, derivesFromClass, peelToStructOrUnion, isVarargs, unwrapVarargs, UnifyBindings, instantiatedUnionBehind, createUnifyBindings, sameDeclaredSym, isOwnedRef, isUnownedSlot, withoutUnowned, isOutParam, isStringLike, isArrayType, typedArrayElement } from "./types";
+import { signatureText, paramModeWord, isReadonlyArray, createReadonlyArray, noteHeldBeyond, classDistance, isNumeric, createPromise, neverType, isIntegerType, isFloatType, integerRank, skipModifier, numberType, stringType, booleanType, voidType, nullType, inferredType, createPrimitive, createArray, createFunction, createStruct, createUnion, createEnum, createResult, createRef, createPtr, createCursor, createDistinct, createGenericParam, createSizedArray, createSpan, createEnumLiteral, getMinArity, isAtomicRef, isReadonlyView, createReadonlyView, propagateReadonlyView, isAllStringLiteralUnion, isBrandDistinct, distinctWidenBody, unwrapRefBase, isMaybeType, unwrapRef, isTagCarriedUnion, isPrimitiveUnionMember, primitiveMemberIndexInUnion, peelToStruct, peelTransparentInstance, hasGenericParams, unwrapRefNullUnion, createBitSet, isUnresolvedType, isUnknownType, unknownType, isNonPrimitiveType, unknownRefusal, UnknownRefusal, substituteParams, typeDisplayName, isValuePointee, classAncestorInstance, isAwaitable, variantKeyMember, literalUnionBase, numberLiteralBase, matchUnionBehindInstance, storesNothing, createBooleanLiteral, int32Type, classBodyOf, derivesFromClass, peelToStructOrUnion, isVarargs, unwrapVarargs, UnifyBindings, instantiatedUnionBehind, createUnifyBindings, sameDeclaredSym, isOwnedRef, isUnownedSlot, withoutUnowned, isOutParam, isStringLike, isArrayType, typedArrayElement, nullableUnionOf, heldAt } from "./types";
 import { resolveRuntimeDir } from "../utils/path";
 import { join } from "std/fs/path";
 
@@ -1671,7 +1671,7 @@ function sameNominalAux(a: Readonly<Type>, b: Readonly<Type>, c: SameTypeClosure
 	}
 	return a.sym == null && b.sym == null && a.kind == b.kind
 		&& a.typeName != "" && a.typeName == b.typeName
-		&& sameNameList(a.typeNames, b.typeNames) && sameTypeList(a.typeChildren, b.typeChildren, c);
+		&& sameNameList(a.typeNames, b.typeNames) && sameTypeList(a.typeChildren, b.typeChildren, c) && sameHeldList(a, b, c);
 }
 
 // The variant of an enum-discriminated union whose key names the member `lit`
@@ -1812,12 +1812,23 @@ function sameNameList(a: Readonly<string[]>, b: Readonly<string[]>): boolean {
 	return true;
 }
 
+function sameHeldList(a: Readonly<Type>, b: Readonly<Type>, c: SameTypeClosure): boolean {
+	const count = a.typeChildren.length > b.typeChildren.length ? a.typeChildren.length : b.typeChildren.length;
+	for (let i = 0; i < count; i += 1) {
+		const left = heldAt(a, i as int32);
+		const right = heldAt(b, i as int32);
+		if (left == null && right == null) continue;
+		if (left == null || right == null || !sameTypeAux(left, right, c)) return false;
+	}
+	return true;
+}
+
 function sameStructType(a: Readonly<Type>, b: Readonly<Type>, c: SameTypeClosure = createSameTypeClosure()): boolean {
 	if (isMaybeType(a) && isMaybeType(b)) return sameTypeAux(a.typeReturn, b.typeReturn, c);
 	if (a.typeName != "" || b.typeName != "") return sameNominalAux(a, b, c);
 	if (a.typeFlags != b.typeFlags) return false;
 	if (!sameNameList(a.typeNames, b.typeNames)) return false;
-	return sameTypeList(a.typeChildren, b.typeChildren, c);
+	return sameTypeList(a.typeChildren, b.typeChildren, c) && sameHeldList(a, b, c);
 }
 
 function sameInnerType(a: Readonly<Type>, b: Readonly<Type>, c: SameTypeClosure = createSameTypeClosure()): boolean {
@@ -3241,4 +3252,40 @@ test "a candidate inferred through a mapped type yields to a direct one" {
 	assert fold.types.length == 1 && fold.types[0].kind == TypeKind.String && fold.misfits.length == 0;
 	const alone = foldTypeParamCandidates([t], [viaMapped], [false], createUnifyBindings(), [], [true]);
 	assert alone.types[0] == viaMapped;
+}
+
+function keptCarrier(axis: int32): Type {
+	return axis == 0 ? createUnion([stringType(), numberType()]) : nullableUnionOf([stringType(), nullType()]);
+}
+
+function keptMember(axis: int32): Type {
+	return axis == 0 ? numberType() : stringType();
+}
+
+function keptOtherMember(axis: int32): Type {
+	return axis == 0 ? stringType() : nullType();
+}
+
+function keptRef(axis: int32, held: Type | null): Type {
+	const struct = createStruct("", ["id"], [keptCarrier(axis)], true);
+	if (held != null) struct.heldFields = [held];
+	return createRef(struct);
+}
+
+test "two kept structs holding different members are not the same type" {
+	for (let axis: int32 = 0; axis < 2; axis += 1) {
+		assert !sameType(keptRef(axis, keptMember(axis)), keptRef(axis, keptOtherMember(axis)));
+	}
+}
+
+test "a kept struct is not the same type as the struct holding nothing narrower" {
+	for (let axis: int32 = 0; axis < 2; axis += 1) {
+		assert !sameType(keptRef(axis, keptMember(axis)), keptRef(axis, null));
+	}
+}
+
+test "two kept structs holding the same member are the same type" {
+	for (let axis: int32 = 0; axis < 2; axis += 1) {
+		assert sameType(keptRef(axis, keptMember(axis)), keptRef(axis, keptMember(axis)));
+	}
 }
