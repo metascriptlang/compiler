@@ -242,6 +242,8 @@ let _projectInputHashes: string[] = [];
 let _queryRecordDeps: string[] = [];
 let _queryRecordDepSet: HashSet<string> = new HashSet<string>();
 let _compileTimeEnvReads: HashSet<string> = new HashSet<string>();
+let _compileTimeAbsentReads: HashSet<string> = new HashSet<string>();
+let _compileTimePresentReads: HashSet<string> = new HashSet<string>();
 let _compileTimeProcessRan = false;
 
 // Initialize cache with build mode and force flag. Must be called before any cache operations.
@@ -259,6 +261,8 @@ export function initCache(mode: number, forceRebuild: boolean, trimRoots: string
 	_queryRecordDeps = [];
 	_queryRecordDepSet = new HashSet<string>();
 	_compileTimeEnvReads = new HashSet<string>();
+	_compileTimeAbsentReads = new HashSet<string>();
+	_compileTimePresentReads = new HashSet<string>();
 	_compileTimeProcessRan = false;
 	_dirNames = new HashMap<string, HashSet<string>>();
 	_presenceByRecord = new HashMap<string, string>();
@@ -481,9 +485,16 @@ export function registerNativeDependencies(srcPath: string, compileCmd: string):
 	for (const path of nativeDependencyPaths(srcPath, compileCmd)) registerNativeProjectDep(path);
 }
 
+/** A file a compile-time read found missing is an input by its absence: the record keeps `absent`, and the file appearing makes the next build stale. */
 export function registerCompileTimeRead(path: string): void {
+	if (exists(path)) _compileTimePresentReads.add(path);
+	else _compileTimeAbsentReads.add(path);
 	registerNativeProjectDep(path);
 	recordCompileTimeRead(path);
+}
+
+function readOnlyAbsent(path: string): boolean {
+	return _compileTimeAbsentReads.has(path) && !_compileTimePresentReads.has(path);
 }
 
 /** A variable read at compile time is an input by its value: a later build with another value is not up to date. */
@@ -1826,7 +1837,8 @@ export function writeProjectCache(
 	}
 	for (const path of _nativeProjectDeps) {
 		if (seen.has(path)) continue;
-		if (_buildStartMark > 0 && changedSinceBuild(path, _buildStartMark)) return dropStaleRecord(record);
+		const changed = readOnlyAbsent(path) ? exists(path) : changedSinceBuild(path, _buildStartMark);
+		if (_buildStartMark > 0 && changed) return dropStaleRecord(record);
 		seen.add(path);
 		dependencies = dependencies + `${PRE_DEP}${path}=${hashFile(path)}\n`;
 	}

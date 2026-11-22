@@ -1239,6 +1239,9 @@ function runComptimeCache(): void {
 	record("compile-time read edit in an imported module", "cd", builtValue(reads, build(reads, "imported-read-change")));
 	need(remove(`${reads}/first.txt`).ok, "remove first.txt");
 	record("compile-time read of a removed file", "missingd", builtValue(reads, build(reads, "read-removed")));
+	waitForNextSecond();
+	need(build(reads, "read-removed-settled") == 0, "compile-time read of a removed file, settled build");
+	record("compile-time read of a removed file with nothing changed answers before loading its module graph", "skipped", loadedGraph(reads, "read-removed-unchanged", []));
 	put(`${reads}/first.txt`, "");
 	record("compile-time read of a file created empty", "d", builtValue(reads, build(reads, "read-created-empty")));
 
