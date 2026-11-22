@@ -945,11 +945,7 @@ function runSegmentsCase(name: string, steps: IcStep[], totals: SegmentTotals): 
 			remove(`${debug}/${f}`);
 		}
 		env.set("MSC_CACHE_DIR", `${dir}/coldCache${k}`);
-		env.set("MSC_LOWER_UNITS", `${dir}/coldUnits${k}`);
-		env.set("MSC_LOWER_UNITS_MODE", "rw");
 		const cold = execFileResult(MSC, [...build, ...defineArgs(steps, k)], work);
-		env.delete("MSC_LOWER_UNITS");
-		env.delete("MSC_LOWER_UNITS_MODE");
 		totals.steps += 1;
 		const restored = segmentCount(both(warm), "restored");
 		totals.restored += restored;
