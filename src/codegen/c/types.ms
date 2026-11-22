@@ -2213,6 +2213,8 @@ function elemArrayCNameIn(roots: Readonly<ModuleNameRoots>, elem: Readonly<Type>
 	if (simple != "") return simple;
 	const transparent = peelTransparentInstance(elem);
 	if (transparent != elem) return elemArrayCNameIn(roots, transparent);
+	const instRepr = distinctInstanceRepr(elem);
+	if (instRepr != null) return elemArrayCNameIn(roots, instRepr);
 	if ((elem.kind == TypeKind.Distinct || elem.kind == TypeKind.Alias) && elem.typeReturn != null) return elemArrayCNameIn(roots, elem.typeReturn);
 	if (elem.kind == TypeKind.Set) {
 		const sr = setRepr(elem);
@@ -2911,6 +2913,18 @@ test "anonymous type name ignores a generic field's lazily instantiated body" {
 	const before = anonTypeName(anon);
 	gi.typeReturn = createStruct("Box", ["item"], [createPrimitive(TypeKind.Int32)], true);
 	assert anonTypeName(anon) == before;
+}
+
+test "an array of a generic distinct instance takes the array name of its body" {
+	const closure = (): Type => {
+		const f = createFunction([], [], createPrimitive(TypeKind.Int32));
+		f.callConv = CallingConvention.CcClosure;
+		return f;
+	};
+	const gi = createGenericInstance(createDistinct(closure()), [createPrimitive(TypeKind.Int32)]);
+	gi.typeReturn = createDistinct(closure());
+	assert arrayCTypeName(createArray(gi)) == "msClosureArray";
+	assert arrayCTypeName(createArray(gi)) == arrayCTypeName(createArray(closure()));
 }
 
 test "anonymous type name tells generic arguments apart" {
