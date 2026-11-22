@@ -181,8 +181,9 @@ return { a: a, call: a.__msCall, on: true, prev: { cur: a, curNext: g.curNext, c
 	unreachable;
 }
 
+@compilerFunc
 function msScopeLeave(sc: unknown): void {
-	@emit(`if (!${sc}.on) return;
+	@emit(`if (${sc} === null || !${sc}.on) return;
 ${sc}.on = false;
 var g = globalThis.__msActors, p = ${sc}.prev;
 g.cur = p.cur;

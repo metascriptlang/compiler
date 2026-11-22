@@ -32,7 +32,7 @@ import {
 import {
 	Node, NodeKind, NodeFlag, DeclKind, SourceLocation,
 	VariableDeclData, ExprStmtData, ReturnStmtData, AssertStmtData,
-	AwaitExprData, CallExprData, ObjectLiteralData, ExportDeclData, ProgramData,
+	AwaitExprData, YieldExprData, CallExprData, ObjectLiteralData, ExportDeclData, ProgramData,
 	Type, NodeData, createNodeAt, ArrayLiteralData,
 } from "../../ast/node";
 import { TransformContext, ModuleFact, freshTempSym, freshOwnedSym, SymSet, createSymSet, symSetAdd, symSetContains, noteFact, reportTransformError } from "../context";
@@ -938,6 +938,15 @@ export function lowerHeldSpawns(program: Node, ctx: TransformContext): Node {
 // running actor (`msActorLendFuture`) are noted here from the checker's facts: an
 // actor CALL that lends past the call, and a spawn whose closure is not isolated.
 // Any other call that lends past the call is only watched, so its join observes it.
+// Decided once per JS build from every module, before any is lowered: a routine's scope can only
+// exist where some actor does, so a build with none emits no scope calls. Unset (a test driving a
+// single module) keeps the calls, which a program without actors never notices.
+let _programActorsJs: boolean | null = null;
+
+export function declareProgramActorsJs(programs: Node[]): void {
+	_programActorsJs = programs.some((p: Node): boolean => anyDescendant(p, (c: Node): Visit => c.kind == NodeKind.ActorDecl ? Visit.Hit : Visit.Descend));
+}
+
 function noteLendsJs(n: Node, ctx: TransformContext): Node {
 	mapChildren(n, (c: Node): Node => c == null ? c : noteLendsJs(c, ctx));
 	if (isRoutineNode(n)) scopeAwaitsJs(n, ctx);
@@ -959,6 +968,7 @@ function noteActorLendJs(n: Node): Node {
 // A `.then`, `.catch` or `.finally` handler runs under the scope it was registered in, as C's
 // `msActorStamp` stamps a callback (a no-op where no actor was running).
 function stampPromiseHandlersJs(call: Node): void {
+	if (_programActorsJs == false) return;
 	const cd = call.data as CallExprData;
 	if (cd.callee.kind != NodeKind.MemberExpr) return;
 	const member = cd.callee.data as MemberExprData;
@@ -979,7 +989,7 @@ function stampPromiseHandlersJs(call: Node): void {
 // when the await resumes and at the entry of each catch and finally block, and leaves it in a
 // finally at its end.
 function scopeAwaitsJs(fn: Node, ctx: TransformContext): void {
-	if (routineFlagSet(routineFlags(fn)).has(RoutineFlag.Generator)) return;
+	if (_programActorsJs == false) return;
 	const loc = fn.location;
 	const body = routineBodyBlock(fn);
 	if (body == null || !hasOwnAwait(body)) return;
@@ -1003,6 +1013,15 @@ function scopeAwaitsJs(fn: Node, ctx: TransformContext): void {
 			if (t.hasCatchClause) reenter(t.catchBody);
 			reenter(t.finallyBody);
 			return c;
+		}
+		if (c.kind == NodeKind.YieldExpr) {
+			const y = c.data as YieldExprData;
+			const left = y.yieldArg != null ? makeCall(runtimeRef("msScopeOut", loc), [scopeRef(), y.yieldArg], loc) : makeCall(runtimeRef("msScopeLeave", loc), [scopeRef()], loc);
+			left.nodeType = y.yieldArg != null ? y.yieldArg.nodeType : null;
+			y.yieldArg = left;
+			const resumedYield = makeCall(runtimeRef("msScopeIn", loc), [scopeRef(), c], loc);
+			resumedYield.nodeType = c.nodeType;
+			return resumedYield;
 		}
 		if (c.kind != NodeKind.AwaitExpr) return c;
 		const d = c.data as AwaitExprData;

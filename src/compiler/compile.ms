@@ -19,6 +19,7 @@ import { checkModuleGraph, getPreludeContext, setGraphCheckTiming, loadStdGlobal
 import { validateTypedAST } from "../checker/validate";
 import { transformProgram, transformProgramHead, transformProgramTail, TransformHead } from "../transform/index";
 import { scanJsCells } from "../transform/lowering/jsVarParamLower";
+import { declareProgramActorsJs } from "../transform/lowering/awaitLower";
 import { analyzeProgram } from "../analyzer/index";
 import { enterLowerReads, leaveLowerReads, lowerDigest, lowerTreeDigest, lowerReadsOn, lowerOracleOn, lowerSymKey, beginTurnReads, endTurnReads, recordLowerTurns, noteForeignSinkFormals, noteMacroBodies, recordLowerOracle, recordLowerRead, loweredTreeText, ctorBoundText } from "./transam/lowerReads";
 import { RwState, RwCapture, RwVerdict, rwOpen, rwPlan, rwProbeAll, rwLoad, rwEncode, rwFlush, rwLine, rwCount, rwSensitive } from "./transam/loweredRw";
@@ -2415,6 +2416,7 @@ export function cmdBuildJS(entryPath: string, outputDir: string, opts: CliOption
 	const units: BundleUnit[] = [];
 	const helpers = createJSHelpers();
 	setJsProgramScope(true);
+	declareProgramActorsJs(unitPrograms);
 	for (let ui = 0; ui < unitPaths.length; ui += 1) scanJsCells(unitPrograms[ui], unitCtxs[ui]);
 	for (let ui = 0; ui < unitPaths.length; ui += 1) {
 		const modPath = unitPaths[ui];
@@ -6063,6 +6065,7 @@ function emitJSModuleTree(filePath: string, opts: CliOptions, isTestBuild: boole
 	const fileForced: string[][] = [];
 	const instanceOwners: string[] = [];
 	const instanceOutRels: string[] = [];
+	declareProgramActorsJs(unitPrograms);
 	for (let ui = 0; ui < unitPaths.length; ui += 1) scanJsCells(unitPrograms[ui], unitCtxs[ui]);
 	const moduleTestNames: string[][] = [];
 	const moduleTestFuncs: string[][] = [];
