@@ -6455,6 +6455,20 @@ function collectGenericParams(t: Type | null, found: Type[], depth: int32): void
 }
 
 let _gpCount: float64 = 0;
+export function heldAt(t: Type, index: int32): Type | null;
+export function heldAt(t: Readonly<Type>, index: int32): Readonly<Type> | null;
+export function heldAt(t: Readonly<Type>, index: int32): Readonly<Type> | null {
+	return t.heldFields != null && index < t.heldFields.length ? t.heldFields[index] : null;
+}
+
+export function heldProperty(t: Type | null, name: string): Type | null {
+	if (t == null) return null;
+	if (t.kind == TypeKind.Ref || t.kind == TypeKind.Ptr || t.kind == TypeKind.GenericInstance) return heldProperty(t.typeReturn, name);
+	if (t.kind != TypeKind.Struct) return null;
+	const at = t.typeNames.indexOf(name);
+	return at < 0 ? null : heldAt(t, at as int32);
+}
+
 export function getPropertyProfile(): float64[] { return [_gpCount]; }
 export function getProperty(t: Type | null, name: string): Type {
 	refuseProfiledQueryUnderSeal("getProperty");
@@ -8330,4 +8344,57 @@ test "the tables kept apart by a swap answer on their own, and rows replay into 
 	resetHeldBeyond();
 	assert heldProbeNames(a) == "";
 	swapHeldBeyond(outer);
+}
+
+function keptCarrier(axis: int32): Type {
+	return axis == 0 ? createUnion([stringType(), numberType()]) : nullableUnionOf([stringType(), nullType()]);
+}
+
+function keptMember(axis: int32): Type {
+	return axis == 0 ? numberType() : stringType();
+}
+
+function keptOtherMember(axis: int32): Type {
+	return axis == 0 ? stringType() : nullType();
+}
+
+function keptStruct(carrier: Type, held: Type | null): Type {
+	const struct = createStruct("", ["id", "tag"], [carrier, stringType()], true);
+	if (held != null) struct.heldFields = [held, null];
+	return struct;
+}
+
+test "heldProperty answers the member a field holds through a reference" {
+	for (let axis: int32 = 0; axis < 2; axis += 1) {
+		const struct = keptStruct(keptCarrier(axis), keptMember(axis));
+		assert heldProperty(createRef(struct), "id") == keptMember(axis);
+		assert heldProperty(struct, "id") == keptMember(axis);
+	}
+}
+
+test "heldProperty answers nothing for a field that holds nothing narrower, an unknown field and a struct without the list" {
+	for (let axis: int32 = 0; axis < 2; axis += 1) {
+		const struct = keptStruct(keptCarrier(axis), keptMember(axis));
+		assert heldProperty(createRef(struct), "tag") == null;
+		assert heldProperty(createRef(struct), "missing") == null;
+		assert heldProperty(createRef(keptStruct(keptCarrier(axis), null)), "id") == null;
+		assert heldProperty(null, "id") == null;
+	}
+}
+
+test "a shallow copy of a struct keeps which member each field holds" {
+	for (let axis: int32 = 0; axis < 2; axis += 1) {
+		const struct = keptStruct(keptCarrier(axis), keptMember(axis));
+		assert heldProperty(copyTypeShallow(struct), "id") == struct.heldFields![0];
+	}
+}
+
+test "a read-only view of a struct keeps which member each field holds" {
+	for (let axis: int32 = 0; axis < 2; axis += 1) {
+		const struct = createStruct("", ["id", "inner"], [keptCarrier(axis), createRef(createStruct("", ["x"], [numberType()], true))], true);
+		struct.heldFields = [keptMember(axis), null];
+		const view = createReadonlyView(struct);
+		assert view != struct && isReadonlyView(view);
+		assert heldProperty(view, "id") == struct.heldFields[0];
+	}
 }
