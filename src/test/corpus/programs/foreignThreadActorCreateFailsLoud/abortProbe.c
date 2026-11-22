@@ -22,8 +22,8 @@ static void onAbort(int sig) {
 	_exit(7);
 }
 
-void msTestExpectActorAbort(int32_t onSpare) {
-	expected = onSpare ? "an actor was created on a pool spare" : "an actor was created on a thread the runtime did not start";
+void msTestExpectActorAbort(void) {
+	expected = "an actor was created on a thread the runtime did not start";
 	signal(SIGABRT, onAbort);
 	realStderr = dup(2);
 	dup2(fileno(tmpfile()), 2);

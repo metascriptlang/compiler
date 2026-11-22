@@ -10,7 +10,7 @@ static void* createActor(void* unused) {
 }
 
 int32_t msTestActorOnForeignThread(void) {
-	msTestExpectActorAbort(0);
+	msTestExpectActorAbort();
 	pthread_t t;
 	pthread_create(&t, NULL, createActor, NULL);
 	pthread_join(t, NULL);

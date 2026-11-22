@@ -1,4 +1,5 @@
 // @exit: 7
+// @xfail(san): the abort handler stops the program with _exit, which skips the exit-time ledger dump
 // @stdout: aborted actor create
 // @skip-js: binds the C fixture foreign.c, which creates an actor from a pthread the runtime did not create
 // @skip-raiser: binds the C fixture foreign.c, whose pthread has no Raiser host bridge
