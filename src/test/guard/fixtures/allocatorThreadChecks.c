@@ -143,11 +143,13 @@ static void* bigs[8];
 static void freeCells(void* arg) {
     (void)arg;
     for (int i = 0; i < CELLS; ++i) msHeapFree(cells[i]);
+    msHeapThreadRelease();
 }
 
 static void freeBigs(void* arg) {
     (void)arg;
     for (int i = 0; i < 8; ++i) msHeapFree(bigs[i]);
+    msHeapThreadRelease();
 }
 
 static int inSet(void* p, void** set, int n) {
@@ -245,7 +247,7 @@ static void remoteBatches(void) {
     CHECK(batchesIn(__atomic_load_n(&batchSender->returned, __ATOMIC_ACQUIRE)) + batchesIn(batchSender->idle) == 4);
 }
 
-/* M10: a thread without a region holds back no more than 16 KiB either, so each 64 KiB chunk it
+/* M10: a thread holds back no more than 16 KiB of freed blocks, so each 64 KiB chunk it
  * frees reaches the owner's inbox at once; the owner's next big allocation receives them and
  * reuses their pages, which calloc zeroes. */
 static void remoteBigReuse(void) {
@@ -255,11 +257,11 @@ static void remoteBigReuse(void) {
     size_t before = a->occupied;
     for (int i = 0; i < 8; ++i) { bigs[i] = msHeapAlloc(BIG); memset(bigs[i], 0x5a, BIG); }
     probeJoin(probeSpawn(freeBigs, NULL));
-    CHECK(batchesIn(__atomic_load_n(&msHeapCurrent->inbox, __ATOMIC_ACQUIRE)) == 8 && __atomic_load_n(&msHeapAloneHeld, __ATOMIC_ACQUIRE) == 0);
+    CHECK(batchesIn(__atomic_load_n(&msHeapCurrent->inbox, __ATOMIC_ACQUIRE)) == 8);
     void* again = msHeapCalloc(1, BIG);
     CHECK(inPages(again, (void**)bigs, 8));
     for (int b = 0; b < BIG; ++b) CHECK(((unsigned char*)again)[b] == 0);
-    CHECK(msHeapCurrent->inbox == NULL && a->received == NULL && msHeapAloneHeld == 0);
+    CHECK(msHeapCurrent->inbox == NULL && a->received == NULL);
     CHECK(a->occupied == before + msHeapPage(again)->size);
     msHeapFree(again);
     CHECK(a->occupied == before);
@@ -275,6 +277,15 @@ static void reallocElsewhere(void* arg) {
     msHeapThreadRelease();
 }
 
+/* A thread that adopts the retired region receives what was sent to it, which gives the sender's
+ * batches back, so a later phase that counts the sender's bytes starts from a settled region. */
+static void adoptAndReceive(void* arg) {
+    (void)arg;
+    msHeapFree(msHeapAlloc(16));
+    msHeapReturnIdle();
+    msHeapThreadRelease();
+}
+
 static void foreignRealloc(void) {
     phase = "realloc from a thread that does not own the chunk";
     unsigned char* original = msHeapAlloc(BIG);
@@ -284,6 +295,8 @@ static void foreignRealloc(void) {
     CHECK(reallocTarget != original);
     for (int b = 0; b < BIG; ++b) CHECK(reallocTarget[b] == 0x6b);
     msHeapFree(reallocTarget);
+    probeJoin(probeSpawn(adoptAndReceive, NULL));
+    msHeapReturnIdle();
 }
 
 /* M10 stress: every thread allocates, stamps and hands cells to its neighbour,
@@ -489,7 +502,7 @@ static void secondFreesAreRefused(void) {
         freedOnceMore(sizes[s], -1, 1, 1, 0, 0);
         phase = "two frees by one other thread, the second refused on that thread";
         freedOnceMore(sizes[s], 0, 2, 1, 0, 0);
-        phase = "two frees by a thread without a region, the second refused on that thread";
+        phase = "two frees by a thread whose first act is the free, the second refused on that thread";
         freedOnceMore(sizes[s], 0, -2, 1, 0, 0);
         phase = "a thread with a region and one without free at once, one refused at its call";
         freedOnceMore(sizes[s], 0, 1, 2, 0, 0);
@@ -857,8 +870,64 @@ static void hugeReleasedWholeLeavesNoKeptPage(void) {
     CHECK(droppedPages == dropped + MS_HEAP_KEPT_FIRST_PAGES + 1);
 }
 
+/* M10, M11: a thread that never allocated acquires a region at its first free of another thread's
+ * block, as at a first allocation: the thread-exit release is armed, the address travels in the
+ * thread's own batch, a second free is refused once on that thread, and the region goes back to
+ * the pool when the thread releases it. */
+static void* firstFreeBlock;
+static msHeapHandle* firstFreeHere;
+static int firstFreeAttaches, firstFreeNoRegionBefore, firstFreeInOwnBatch;
+static unsigned firstFreeRefusals;
+static msHeapHandle* firstFreeOwner;
+
+static void freeFirstWithoutRegion(void* arg) {
+    (void)arg;
+    firstFreeNoRegionBefore = msHeapCurrent == NULL;
+    int attached = __atomic_load_n(&attachCalls, __ATOMIC_RELAXED);
+    msHeapFree(firstFreeBlock);
+    firstFreeHere = msHeapCurrent;
+    firstFreeAttaches = __atomic_load_n(&attachCalls, __ATOMIC_RELAXED) - attached;
+    if (firstFreeHere) {
+        msHeapBatch* open = firstFreeHere->open[msHeapOpenSlot(firstFreeOwner)];
+        msHeapBatch* posted = __atomic_load_n(&firstFreeOwner->inbox, __ATOMIC_ACQUIRE);
+        firstFreeInOwnBatch = open ? open->owner == firstFreeOwner && open->count == 1 && !posted
+                                   : posted && !posted->next && posted->home == &firstFreeHere->returned && posted->count == 1;
+    }
+    unsigned before = refusals;
+    freeExpectingRefusal(firstFreeBlock);
+    firstFreeRefusals = refusals - before;
+    msHeapThreadRelease();
+}
+
+static void firstFreeAcquiresARegion(void) {
+    const size_t sizes[] = { 48, BIG };
+    for (int s = 0; s < 2; ++s) {
+        phase = s ? "the first free of a big chunk by a thread without a region acquires one"
+                  : "the first free of a small cell by a thread without a region acquires one";
+        msHeapRegion* a = MS_HEAP_REGION(msHeapCurrent);
+        msHeapReturnIdle();
+        firstFreeOwner = msHeapCurrent;
+        void* neighbour = msHeapAlloc(sizes[s]);
+        firstFreeBlock = msHeapAlloc(sizes[s]);
+        size_t before = a->occupied, charged = msHeapPage(firstFreeBlock)->size;
+        refusedAtCall = 0;
+        firstFreeHere = NULL;
+        probeJoin(probeSpawn(freeFirstWithoutRegion, NULL));
+        CHECK(firstFreeNoRegionBefore);
+        CHECK(firstFreeHere != NULL && firstFreeHere != msHeapCurrent);
+        CHECK(firstFreeAttaches == 1);
+        CHECK(firstFreeInOwnBatch);
+        CHECK(firstFreeRefusals == 1);
+        CHECK(msHeapRetired == firstFreeHere);
+        receivingRefusesOnce(0);
+        CHECK(a->occupied == before - charged);
+        msHeapFree(neighbour);
+    }
+}
+
 int32_t msAllocatorThreadChecks(void) {
     remoteSmallReuse();
+    firstFreeAcquiresARegion();
     remoteBatches();
     secondFreesAreRefused();
     unhandedCellsAreRefused();

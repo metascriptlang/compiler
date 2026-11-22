@@ -27,7 +27,7 @@
 static int64_t probeNowMs = 1000300;
 static unsigned probeClockReads;
 static unsigned probeClockEvery = 1;
-#define MS_HEAP_NOW_MS() (++probeClockReads, probeNowMs)
+#define MS_HEAP_NOW_MS() (__atomic_add_fetch(&probeClockReads, 1, __ATOMIC_RELAXED), probeNowMs)
 #define MS_HEAP_CLOCK_EVERY probeClockEvery
 #include "../../../../runtime/allocator.c"
 #include <stdio.h>
@@ -866,6 +866,7 @@ static void* awayCells[AWAY_CELLS];
 static void freeAwayCells(void* arg) {
     (void)arg;
     for (int i = 0; i < AWAY_CELLS; ++i) msHeapFree(awayCells[i]);
+    msHeapThreadRelease();
 }
 
 static size_t blocksNotFreed(void) {
