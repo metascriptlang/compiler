@@ -2846,6 +2846,12 @@ if (SHARD_COUNT < 1 || SHARD_INDEX < 0 || SHARD_INDEX >= SHARD_COUNT) {
 	console.log(`hcr: HCR_SHARD must be <index>/<count> with 0 <= index < count, got '${env.get("HCR_SHARD")}'`);
 	exit(2);
 }
+for (const name of ONLY) {
+	if (!CASES.some((c) => c.name == name)) {
+		console.log(`hcr: HCR_ONLY names '${name}', which is no case`);
+		exit(2);
+	}
+}
 
 console.log(`hcr: compiler under test = ${MSC}`);
 ensureDir(TMP);
