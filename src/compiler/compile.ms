@@ -108,7 +108,7 @@ import { isWasmGlueModule, setWasmGlueModule, wasmReachedRoutines } from "../che
 import { flowStart, flowStop, flowAddMs, flowsEnabled, flowsWrite } from "./flows";
 import { atomicWriteFile, writeOutput, printTiming, verboseLog, replaceExt, ensureDir, exeSuffix, soSuffix, outDirForMode, stopBuild, setRecoverableBuild, BUILD_STOPPED } from "./io";
 import { compileC, compileCFile, trimRootList, withoutPreprocessorArgs, objectCompileArgs, compilePlanFor, useDriverPlans, driverPlansOn, NO_PLAN, CcPlan, includePrefix, buildPch, buildsPch, linkObjects, pdbLinkArg, dsymutilArgv, warmLinkPlan, archiveStatic, linkSolana, SBF_MAIN_NOINLINE_FLAG, reportsSbfFrameOverflow, appendFlag, foreignSourceFlags, cliCompileFlags, cliLinkFlags, resolveBpfClang, resolveSbfLinker, markCppCompile, isCppFile, getCompilerName, resolveLto, resolveSanitizerCC, toolchainHeaderRoot, resolveSbfObjcopy } from "./cc";
-import { defineIdentity, createDefineTable, initDefines, applyDefineSwitch, isDefined } from "./defines";
+import { defineIdentity, definedValue, createDefineTable, initDefines, applyDefineSwitch, isDefined } from "./defines";
 import { resolveCC, requirePreparedToolchain } from "./toolchain";
 import { linkFlags as globalLinkFlags, linkObjects as globalLinkObjects } from "../utils/linkState";
 import { initCache, buildStartMark, stableOFileFp, fullCompileCmd, isCompileCached, objectStoreKey, nativeStoreSource, moduleStoreSource, restoreNativeObject, restoreModuleObject, publishToStore, computeFingerprint, publishNativeObject, nativeDepFile, registerNativeDependencies, projectCacheChanged, projectRecordCurrent, writeProjectCache, writeProjectDepFile, writeBuildDepFile, stableCFileFp, isCCodeCached, writeCSource, writeCompileFingerprintFp, moduleCompileFp, moduleObjectFp, moduleDepFile, publishModuleObject, headerSearch, invalidateCompileCache, isLinkCached, writeLinkCache, linkStoreKey, restoreLinked, publishLinked, cacheDir, headerModuleKey, lookupHeaderModule, storeHeaderModule, toolchainStamp, compilerStamp, objectStamp, stdTreeStamp, writePchManifest, pchManifestCurrent, setToolchainHeaderRoot } from "./cache";
@@ -6504,7 +6504,7 @@ export function compileRaiser(filePath: string, opts: CliOptions, session: Build
 			demands = linked.nativeDemands;
 			queued = linked.diagnostics;
 			for (const e of takeRaiserCompileErrors()) queued.push(e);
-			if (opts.viaArtifact && !queued.some((e: CheckerError): boolean => e.fatal)) raiserMod = throughArtifact(built.set);
+			if (opts.viaArtifact && !queued.some((e: CheckerError): boolean => e.fatal)) raiserMod = throughArtifact(built.set, opts);
 		} else {
 			raiserMod = generateRaiserProject(modules, graph.dispatchRegistry, plan, exported, exportRoutines);
 			collectNativeDemands(false);
@@ -6530,14 +6530,15 @@ export function compileRaiser(filePath: string, opts: CliOptions, session: Build
 }
 
 // --via-artifact: the module the run gets is the one the saved bytes load back as.
-function throughArtifact(set: RaiserChunkSet): RaiserModule {
-	const bytes = encodeRaiserArtifact(set, RAISER_RUNTIME_FINGERPRINT);
+function throughArtifact(set: RaiserChunkSet, opts: CliOptions): RaiserModule {
+	const os = definedValue(opts.defines, "os");
+	const bytes = encodeRaiserArtifact(set, RAISER_RUNTIME_FINGERPRINT, os, defineIdentity(opts.defines));
 	const dump = env.get("MSC_RAISER_ARTIFACT_DUMP");
 	if (dump != "") {
 		const written = writeFileBytes(dump, bytes);
 		if (!written.ok) throw new Error(`cannot write the artifact to ${dump}: ${written.error.message}`);
 	}
-	const loaded = loadRaiserArtifact(bytes, RAISER_RUNTIME_FINGERPRINT);
+	const loaded = loadRaiserArtifact(bytes, RAISER_RUNTIME_FINGERPRINT, os);
 	if (!loaded.ok) throw new Error(`internal: the saved program does not load: ${loaded.error.message}`);
 	return loaded.value;
 }

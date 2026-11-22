@@ -1,6 +1,6 @@
 // The runtime fingerprint a saved Raiser program records: a hash, taken when this module compiles, of the sources a loader links.
 
-import { readFile as readAtCompile, expansionFile } from "std/meta";
+import { readFile as readAtCompile, expansionFile, define } from "std/meta";
 import { readFile } from "std/fs";
 import { hashFarm } from "std/core/struct";
 
@@ -119,3 +119,6 @@ function fingerprintAtCompile(): string {
 }
 
 export const RAISER_RUNTIME_FINGERPRINT: string = @comptime { return fingerprintAtCompile(); };
+
+// The OS this runtime was compiled for, which a saved program must have been compiled for.
+export const RAISER_RUNTIME_OS: string = @comptime { return define("os"); };

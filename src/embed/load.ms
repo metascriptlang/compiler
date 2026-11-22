@@ -6,7 +6,7 @@ import { RaiserChunk, RaiserChunkLink, RaiserChunkSet, RaiserProgramRecord, link
 import { RaiserModule } from "../raiser/module";
 import { RaiserRegistry, registryOf, runningTables, changedCalls, commitLink, rollbackLink } from "../raiser/registry";
 import { RaiserVM, RaiserModuleStatus, vmCallHeld, vmReleaseRun } from "../raiser/vm";
-import { RAISER_RUNTIME_FINGERPRINT } from "../raiser/fingerprint";
+import { RAISER_RUNTIME_FINGERPRINT, RAISER_RUNTIME_OS } from "../raiser/fingerprint";
 import { registerRuntimeHosts, closeHostChildren } from "../raiser/hostTable";
 
 export { LoadError, LoadErrorKind, LoadedArtifact } from "../raiser/artifact";
@@ -22,6 +22,15 @@ export interface Swap {
 	output: string[];     // what the reload's handlers and initializers printed
 	reloaded: string[];   // the chunks it read, checked and published
 	reset: string[];      // module variables whose type changed: new storage, initialized again
+}
+
+let runtimeOs: string = RAISER_RUNTIME_OS;
+
+// Loads from now on check programs against `os`, as a runtime compiled for it would; returns the OS it replaces.
+export function _setRuntimeOsForTests(os: string): string {
+	const was = runtimeOs;
+	runtimeOs = os;
+	return was;
 }
 
 // A danger build drops the run-time checks a loaded program leans on (closure signatures, slot masks), so it loads none.
@@ -59,14 +68,14 @@ function refusedHere(): LoadError | null {
 export function runSavedProgram(bytes: uint8[], argv: string[]): Result<LoadedRun, LoadError> {
 	const refused = refusedHere();
 	if (refused != null) return Result.err(refused!);
-	return runRead(readArtifactOver(bytes, RAISER_RUNTIME_FINGERPRINT, null), argv);
+	return runRead(readArtifactOver(bytes, RAISER_RUNTIME_FINGERPRINT, runtimeOs, null), argv);
 }
 
 // A changed program for `running` in a fresh VM: only the chunks it changed are read and checked, and its module bodies run anew.
 export function rerunSavedProgram(bytes: uint8[], argv: string[], running: LoadedArtifact): Result<LoadedRun, LoadError> {
 	const refused = refusedHere();
 	if (refused != null) return Result.err(refused!);
-	return runRead(reloadRaiserArtifact(bytes, RAISER_RUNTIME_FINGERPRINT, running), argv);
+	return runRead(reloadRaiserArtifact(bytes, RAISER_RUNTIME_FINGERPRINT, runtimeOs, running), argv);
 }
 
 function allChunks(set: RaiserChunkSet): RaiserChunk[] {
@@ -182,7 +191,7 @@ export function swapSavedProgram(bytes: uint8[], running: LoadedRun): Result<Swa
 	if (refused != null) return Result.err(refused!);
 	const vm = running.run.vm;
 	if (vm == null) return refusal(LoadErrorKind.Init, "the running program has no VM to reload into");
-	const read = reloadRaiserArtifact(bytes, RAISER_RUNTIME_FINGERPRINT, running.artifact);
+	const read = reloadRaiserArtifact(bytes, RAISER_RUNTIME_FINGERPRINT, runtimeOs, running.artifact);
 	if (!read.ok) return Result.err(read.error);
 	const next = read.value;
 	const before = running.artifact.set;

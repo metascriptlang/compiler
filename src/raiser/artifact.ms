@@ -12,7 +12,7 @@ import {
 import { sha256 } from "std/crypto/sha256";
 
 export const ARTIFACT_MAGIC = "MSRA";
-export const ARTIFACT_FORMAT: int32 = 1;
+export const ARTIFACT_FORMAT: int32 = 2;
 const HASH_BYTES: int32 = 32;
 
 export enum LoadErrorKind {
@@ -66,7 +66,8 @@ function hostRefs(all: RaiserChunk[]): HostRef[] {
 	return refs;
 }
 
-export function encodeRaiserArtifact(set: RaiserChunkSet, fingerprint: string): uint8[] {
+// `os` is the OS the chunks were compiled for and `defines` the identity of every define they were compiled under.
+export function encodeRaiserArtifact(set: RaiserChunkSet, fingerprint: string, os: string, defines: string): uint8[] {
 	const all: RaiserChunk[] = set.chunks.slice(0);
 	all.push(set.program);
 	const bodies: uint8[][] = [];
@@ -76,6 +77,8 @@ export function encodeRaiserArtifact(set: RaiserChunkSet, fingerprint: string): 
 	for (let i = 0; i < ARTIFACT_MAGIC.length; i += 1) putByte(w, ARTIFACT_MAGIC.charCodeAt(i) as int32);
 	putVar(w, ARTIFACT_FORMAT as int64);
 	putText(w, fingerprint);
+	putText(w, os);
+	putText(w, defines);
 	putVar(w, all.length as int64);
 	for (let i = 0; i < all.length; i += 1) {
 		putText(w, all[i].id);
@@ -108,6 +111,8 @@ function refuse(kind: LoadErrorKind, message: string): Result<LoadedArtifact, Lo
 // A read artifact: its chunks with the manifest hash of each (program chunk last), and which of them this read decoded and checked.
 export interface LoadedArtifact {
 	set: RaiserChunkSet;
+	os: string;
+	defines: string;
 	ids: string[];
 	hashes: string[];
 	fresh: boolean[];
@@ -121,8 +126,8 @@ function hashText(hash: uint8[]): string {
 }
 
 // Reads, checks and links an artifact; a refusal names what was wrong and where, and nothing reached the VM.
-export function loadRaiserArtifact(bytes: uint8[], fingerprint: string): Result<RaiserModule, LoadError> {
-	const read = readRaiserArtifact(bytes, fingerprint);
+export function loadRaiserArtifact(bytes: uint8[], fingerprint: string, os: string): Result<RaiserModule, LoadError> {
+	const read = readRaiserArtifact(bytes, fingerprint, os);
 	if (!read.ok) return Result.err(read.error);
 	try {
 		return Result.ok(linkChunks(read.value).module);
@@ -141,6 +146,8 @@ interface ManifestLayout {
 function manifestLayout(bytes: uint8[]): ManifestLayout {
 	const r = new ChunkReader(bytes, ARTIFACT_MAGIC.length as int32, bytes.length as int32);
 	getInt(r, 0, 65535, "the format");
+	getText(r);
+	getText(r);
 	getText(r);
 	const layout: ManifestLayout = { hashAt: [], bodyAt: [], length: [] };
 	for (let n = getCount(r, "a chunk count"); n > 0; n -= 1) {
@@ -183,15 +190,15 @@ export function chunkBodyRanges(bytes: uint8[]): int32[] {
 	return out;
 }
 
-export function readRaiserArtifact(bytes: uint8[], fingerprint: string): Result<RaiserChunkSet, LoadError> {
-	const read = readArtifactOver(bytes, fingerprint, null);
+export function readRaiserArtifact(bytes: uint8[], fingerprint: string, os: string): Result<RaiserChunkSet, LoadError> {
+	const read = readArtifactOver(bytes, fingerprint, os, null);
 	return read.ok ? Result.ok(read.value.set) : Result.err(read.error);
 }
 
 // A changed program for a running one: chunks whose id and hash the running program already holds are taken from it unread;
 // a changed, added or removed library chunk needs a restart; the rest is checked as a first load is, links included.
-export function reloadRaiserArtifact(bytes: uint8[], fingerprint: string, running: LoadedArtifact): Result<LoadedArtifact, LoadError> {
-	const read = readArtifactOver(bytes, fingerprint, running);
+export function reloadRaiserArtifact(bytes: uint8[], fingerprint: string, os: string, running: LoadedArtifact): Result<LoadedArtifact, LoadError> {
+	const read = readArtifactOver(bytes, fingerprint, os, running);
 	if (!read.ok) return read;
 	const next = read.value;
 	const all = next.set.chunks.slice(0);
@@ -212,9 +219,17 @@ function runningChunk(running: LoadedArtifact, i: int32): RaiserChunk {
 	return i < running.set.chunks.length ? running.set.chunks[i] : running.set.program;
 }
 
-export function readArtifactOver(bytes: uint8[], fingerprint: string, running: LoadedArtifact | null): Result<LoadedArtifact, LoadError> {
+// The defines one identity holds and the other does not, each as `-d:name=value`.
+function definesOnlyIn(identity: string, other: string): string[] {
+	const others = other.split(" ");
+	return identity.split(" ").filter((d: string): boolean => d != "" && !others.includes(d));
+}
+
+export function readArtifactOver(bytes: uint8[], fingerprint: string, os: string, running: LoadedArtifact | null): Result<LoadedArtifact, LoadError> {
 	const r = new ChunkReader(bytes, 0, bytes.length as int32);
 	let set: RaiserChunkSet | null = null;
+	let savedFor = "";
+	let defines = "";
 	const ids: string[] = [];
 	const hashes: string[] = [];
 	const fresh: boolean[] = [];
@@ -227,6 +242,15 @@ export function readArtifactOver(bytes: uint8[], fingerprint: string, running: L
 		if (format != ARTIFACT_FORMAT) return refuse(LoadErrorKind.Format, `the program is format ${format}; this runtime reads format ${ARTIFACT_FORMAT}`);
 		const found = getText(r);
 		if (found != fingerprint) return refuse(LoadErrorKind.Fingerprint, `the program was built for runtime ${found}; this runtime is ${fingerprint}`);
+		savedFor = getText(r);
+		if (savedFor != os) return refuse(LoadErrorKind.Fingerprint, `this program was saved for ${savedFor}; this interpreter runs ${os}`);
+		defines = getText(r);
+		if (running != null && defines != running!.defines) {
+			const added = definesOnlyIn(defines, running!.defines);
+			const dropped = definesOnlyIn(running!.defines, defines);
+			const change = [...added.map((d: string): string => `${d} added`), ...dropped.map((d: string): string => `${d} dropped`)].join(", ");
+			return refuse(LoadErrorKind.RestartRequired, `the program was compiled under other defines than the running one (${change}); a define change needs a restart`);
+		}
 		r.section = "manifest";
 		const entries: ChunkEntry[] = [];
 		for (let n = getCount(r, "a chunk count"); n > 0; n -= 1) {
@@ -297,7 +321,7 @@ export function readArtifactOver(bytes: uint8[], fingerprint: string, running: L
 	} catch (e) {
 		return refuse(LoadErrorKind.Malformed, e.message);
 	}
-	return Result.ok({ set: set!, ids, hashes, fresh });
+	return Result.ok({ set: set!, os: savedFor, defines, ids, hashes, fresh });
 }
 
 // --- Verification ---

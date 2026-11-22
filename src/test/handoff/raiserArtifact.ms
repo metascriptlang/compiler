@@ -3,7 +3,7 @@ import { newCliOptions } from "../../compiler/options";
 import { createBuildSession } from "../../compiler/buildSession";
 import { RaiserChunkSet } from "../../raiser/chunk";
 import { encodeRaiserArtifact, loadRaiserArtifact, readRaiserArtifact, rehashedArtifact, chunkBodyRanges, checkedOperands, LoadErrorKind } from "../../raiser/artifact";
-import { RAISER_RUNTIME_FINGERPRINT, loadOnlyClosure, closureFingerprint } from "../../raiser/fingerprint";
+import { RAISER_RUNTIME_FINGERPRINT, RAISER_RUNTIME_OS, loadOnlyClosure, closureFingerprint } from "../../raiser/fingerprint";
 import { RaiserModule } from "../../raiser/module";
 import { RaiserValue, RaiserValueKind, raiserInt } from "../../raiser/value";
 import { registerHostFn, HostCapability } from "../../raiser/hostRegistry";
@@ -68,7 +68,7 @@ function project(main: string): string {
 
 function saved(dir: string): uint8[] {
 	const built = compileRaiserChunks(`${dir}/main.ms`, newCliOptions(), createBuildSession(true));
-	return encodeRaiserArtifact(built.set, RAISER_RUNTIME_FINGERPRINT);
+	return encodeRaiserArtifact(built.set, RAISER_RUNTIME_FINGERPRINT, RAISER_RUNTIME_OS, "");
 }
 
 function printed(mod: RaiserModule): string {
@@ -87,7 +87,7 @@ function sameBytes(a: uint8[], b: uint8[]): boolean {
 }
 
 function refusal(bytes: uint8[], fingerprint: string = RAISER_RUNTIME_FINGERPRINT): string {
-	const loaded = loadRaiserArtifact(bytes, fingerprint);
+	const loaded = loadRaiserArtifact(bytes, fingerprint, RAISER_RUNTIME_OS);
 	return loaded.ok ? "" : loaded.error.message;
 }
 
@@ -96,7 +96,7 @@ test "a saved program loads back and prints what the direct compile prints" {
 	const dir = project(MAIN);
 	try {
 		const direct = printed(compileRaiser(`${dir}/main.ms`, newCliOptions()));
-		const loaded = loadRaiserArtifact(saved(dir), RAISER_RUNTIME_FINGERPRINT);
+		const loaded = loadRaiserArtifact(saved(dir), RAISER_RUNTIME_FINGERPRINT, RAISER_RUNTIME_OS);
 		assert loaded.ok, loaded.ok ? "" : loaded.error.message;
 		const back = printed(loaded.value);
 		assert back == direct, `direct:\n${direct}loaded:\n${back}`;
@@ -113,9 +113,9 @@ test "the bytes are the same from two fresh compiles, and saving what loaded giv
 		const first = saved(dir);
 		const second = saved(dir);
 		assert sameBytes(first, second);
-		const read = readRaiserArtifact(first, RAISER_RUNTIME_FINGERPRINT);
+		const read = readRaiserArtifact(first, RAISER_RUNTIME_FINGERPRINT, RAISER_RUNTIME_OS);
 		assert read.ok, read.ok ? "" : read.error.message;
-		assert sameBytes(encodeRaiserArtifact(read.value, RAISER_RUNTIME_FINGERPRINT), first);
+		assert sameBytes(encodeRaiserArtifact(read.value, RAISER_RUNTIME_FINGERPRINT, RAISER_RUNTIME_OS, ""), first);
 	} finally {
 		removeAll(dir);
 	}
@@ -127,8 +127,8 @@ test "a load refuses another format, another runtime and host routines it cannot
 	try {
 		const bytes = saved(dir);
 		const otherFormat = bytes.slice(0);
-		otherFormat[4] = 4;
-		assert refusal(otherFormat).includes("format 2"), refusal(otherFormat);
+		otherFormat[4] = 6;
+		assert refusal(otherFormat).includes("format 3"), refusal(otherFormat);
 		const otherRuntime = refusal(bytes, "0000000000000000");
 		assert otherRuntime.includes(RAISER_RUNTIME_FINGERPRINT) && otherRuntime.includes("0000000000000000"), otherRuntime;
 		registerTwice("(string) => int32");
@@ -165,7 +165,7 @@ test "every checked operand out of its range is refused at load" {
 	const dir = project(MAIN);
 	try {
 		const bytes = saved(dir);
-		const read = readRaiserArtifact(bytes, RAISER_RUNTIME_FINGERPRINT);
+		const read = readRaiserArtifact(bytes, RAISER_RUNTIME_FINGERPRINT, RAISER_RUNTIME_OS);
 		assert read.ok;
 		const set: RaiserChunkSet = read.value;
 		const all = set.chunks.slice(0);
@@ -186,7 +186,7 @@ test "every checked operand out of its range is refused at load" {
 							if (k == 0) code[pc].a = bad;
 							else if (k == 1) code[pc].b = bad;
 							else code[pc].c = bad;
-							const why = refusal(encodeRaiserArtifact(set, RAISER_RUNTIME_FINGERPRINT));
+							const why = refusal(encodeRaiserArtifact(set, RAISER_RUNTIME_FINGERPRINT, RAISER_RUNTIME_OS, ""));
 							assert why != "", `op ${code[pc].op as int32} operand ${k} = ${bad} in ${c.id} was not refused`;
 							refused += 1;
 						}
@@ -199,7 +199,7 @@ test "every checked operand out of its range is refused at load" {
 		}
 		assert refused >= 20, `only ${refused} operand mutations`;
 		console.log(`operand mutations refused: ${refused} over ${tried.length} opcode operands`);
-		assert refusal(encodeRaiserArtifact(set, RAISER_RUNTIME_FINGERPRINT)) == "";
+		assert refusal(encodeRaiserArtifact(set, RAISER_RUNTIME_FINGERPRINT, RAISER_RUNTIME_OS, "")) == "";
 	} finally {
 		removeAll(dir);
 	}

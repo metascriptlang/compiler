@@ -2,13 +2,14 @@ import { compileRaiser, compileRaiserChunks, runRaiser, setDiagnosticHook } from
 import { linkRaiserChunks } from "../codegen/raiser/chunks";
 import { encodeRaiserArtifact, readRaiserArtifact } from "../raiser/artifact";
 import { RaiserOpcode } from "../raiser/bytecode";
-import { RAISER_RUNTIME_FINGERPRINT } from "../raiser/fingerprint";
-import { LoadError, LoadErrorKind, LoadedArtifact, LoadedRun, runSavedProgram, rerunSavedProgram, swapSavedProgram } from "./load";
+import { RAISER_RUNTIME_FINGERPRINT, RAISER_RUNTIME_OS } from "../raiser/fingerprint";
+import { LoadError, LoadErrorKind, LoadedArtifact, LoadedRun, runSavedProgram, rerunSavedProgram, swapSavedProgram, _setRuntimeOsForTests } from "./load";
 import { RaiserRegistry } from "../raiser/registry";
 import { ensureHostTableLoaded } from "../compiler/meta/hostTable";
 import { Uint8Array } from "std/core/typed/core";
 import { setRecoverableBuild, BUILD_STOPPED } from "../compiler/io";
-import { CliOptions, Target, newCliOptions, seedOptionDefines } from "../compiler/options";
+import { CliOptions, Target, newCliOptions, seedOptionDefines, targetOsNamed } from "../compiler/options";
+import { DefineTable, defineIdentity, defineSymbol, definedValue } from "../compiler/defines";
 import { getParserDefines, setParserDefines } from "../parser/context";
 import { BuildSession, createBuildSession, holdsBuildState } from "../compiler/buildSession";
 import { ModuleError, ErrorSeverity } from "../module/graph";
@@ -24,6 +25,7 @@ import { setHostRuntimeDir, resolveRuntimeDir } from "../utils/path";
 import { System, machineSystem, activeSystem, setActiveSystem } from "../utils/system";
 import { writeFile, ensureDir, removeAll, exists } from "std/fs";
 import { tmpDir } from "std/os";
+import { platform } from "std/process";
 import { IoError, notFound } from "std/io/errors";
 import { Buffer } from "std/core/buffer";
 import { join } from "std/fs/path";
@@ -147,12 +149,24 @@ function readingRuntimeFromMachine(system: System, runtimeRoots: string[]): Syst
 	};
 }
 
-function raiserOptions(): CliOptions {
+// Options for a guest compiled for `targetOs` ("" for this machine's OS), keeping the defines `carried` holds beyond the ones msc seeds.
+function raiserOptions(targetOs: string = "", carried: DefineTable | null = null): CliOptions {
 	const opts = newCliOptions();
 	opts.target = Target.Raiser;
 	opts.targetExplicit = true;
+	if (targetOs != "") opts.targetOs = targetOs;
+	if (carried != null) for (const name of carried.names) if (!carried.seeded.includes(name)) defineSymbol(opts.defines, name, definedValue(carried, name));
 	seedOptionDefines(opts);
 	return opts;
+}
+
+// The interpreter that compiles a program saved for `targetOs`: `interp` for its own OS, else one whose defines answer for that OS.
+function savingFor(interp: Interpreter, targetOs: string): Result<Interpreter, string> {
+	if (targetOs == "") return Result.ok(interp);
+	const opts = raiserOptions(try targetOsNamed(targetOs), interp.opts.defines);
+	if (definedValue(opts.defines, "os") == definedValue(interp.opts.defines, "os")) return Result.ok(interp);
+	for (const dir of interp.opts.resolve.searchPaths) opts.resolve.searchPaths.push(dir);
+	return Result.ok({ opts, session: createBuildSession(true), run: null, output: [], system: interp.system, artifact: null, registry: null });
 }
 
 function underGuestDefines<T>(interp: Interpreter, compile: () => T): T {
@@ -232,9 +246,16 @@ function evaluate(interp: Interpreter, path: string): Result<Evaluation, Diagnos
 	return Result.ok({ output, exitCode, warnings: diagnostics });
 }
 
-// The program `entryPath` starts, compiled from source and saved as one artifact: a manifest naming each module chunk by its
-// SHA-256, the runtime fingerprint and the host routines it calls, then the chunks. `loadProgram` takes the bytes back.
-export function saveProgram(interp: Interpreter, entryPath: string): Result<Uint8Array, Diagnostic[]> {
+// The program `entryPath` starts, compiled from source for `targetOs` (an `--os=` name; "" for the interpreter's OS) and saved
+// as one artifact: a manifest naming that OS, the defines, each module chunk by its SHA-256, the runtime fingerprint and the
+// host routines it calls, then the chunks. `loadProgram` takes the bytes back on a runtime compiled for that OS.
+export function saveProgram(interp: Interpreter, entryPath: string, targetOs: string = ""): Result<Uint8Array, Diagnostic[]> {
+	const saver = savingFor(interp, targetOs);
+	if (!saver.ok) return Result.err([errorAt(entryPath, saver.error)]);
+	return saveFrom(saver.value, entryPath);
+}
+
+function saveFrom(interp: Interpreter, entryPath: string): Result<Uint8Array, Diagnostic[]> {
 	const diagnostics: Diagnostic[] = [];
 	setDiagnosticHook((file: string, e: ModuleError): void => {
 		diagnostics.push({ file, line: e.line, column: e.column, message: e.message, severity: e.severity });
@@ -250,7 +271,7 @@ export function saveProgram(interp: Interpreter, entryPath: string): Result<Uint
 			diagnostics.push({ file: entryPath, line: e.line, column: e.column, message: e.message, severity: e.fatal ? ErrorSeverity.Error : ErrorSeverity.Warning });
 		}
 		if (linked.nativeDemands.length > 0) diagnostics.push(errorAt(entryPath, `the program builds its own C (${linked.nativeDemands[0].name}), which a saved program cannot carry`));
-		if (!diagnostics.some((d: Diagnostic): boolean => d.severity == ErrorSeverity.Error)) bytes = encodeRaiserArtifact(built.set, RAISER_RUNTIME_FINGERPRINT);
+		if (!diagnostics.some((d: Diagnostic): boolean => d.severity == ErrorSeverity.Error)) bytes = encodeRaiserArtifact(built.set, RAISER_RUNTIME_FINGERPRINT, definedValue(interp.opts.defines, "os"), defineIdentity(interp.opts.defines));
 	} catch (e) {
 		if (e.message != BUILD_STOPPED) {
 			diagnostics.push(errorAt(entryPath, `internal: ${e.message}`));
@@ -1355,6 +1376,12 @@ function savedBytes(interp: Interpreter, path: string): Uint8Array {
 	return saved.value;
 }
 
+function savedBytesFor(interp: Interpreter, path: string, targetOs: string): Uint8Array {
+	const saved = saveProgram(interp, path, targetOs);
+	if (!saved.ok) throw new Error(saved.error[0].message);
+	return saved.value;
+}
+
 function textCall(interp: Interpreter, name: string): string {
 	const r = callRoutine(interp, routineOf(interp, name), []);
 	if (!r.ok) throw new Error(r.error);
@@ -1400,7 +1427,7 @@ test "a reload whose changed chunk does not verify is refused and the running pr
 	const app = loaded.value;
 	assert textCall(app, "step") == "v1 1";
 	writeFile(`${dir}/logic.ms`, `export function label(): string { return "v2"; }\nexport function other(): int32 { return 1; }\n`);
-	const read = readRaiserArtifact(rawBytes(savedBytes(editor, `${dir}/main.ms`)), RAISER_RUNTIME_FINGERPRINT);
+	const read = readRaiserArtifact(rawBytes(savedBytes(editor, `${dir}/main.ms`)), RAISER_RUNTIME_FINGERPRINT, RAISER_RUNTIME_OS);
 	assert read.ok, read.ok ? "" : read.error.message;
 	let broken = 0;
 	for (const c of read.value.chunks) {
@@ -1414,9 +1441,101 @@ test "a reload whose changed chunk does not verify is refused and the running pr
 		}
 	}
 	assert broken == 1;
-	const refused = reloadProgram(app, new Uint8Array(encodeRaiserArtifact(read.value, RAISER_RUNTIME_FINGERPRINT)));
+	const refused = reloadProgram(app, new Uint8Array(encodeRaiserArtifact(read.value, RAISER_RUNTIME_FINGERPRINT, RAISER_RUNTIME_OS, app.artifact!.defines)));
 	assert !refused.ok && refused.error.kind == LoadErrorKind.Malformed, refused.ok ? "reloaded" : refused.error.message;
 	assert textCall(app, "step") == "v1 2";
+	removeAll(dir);
+}
+
+const PER_OS = `when (ios) {\n\tconst OS_NAME = "ios";\n} else when (macos) {\n\tconst OS_NAME = "macos";\n} else {\n\tconst OS_NAME = "native";\n}\n`
+	+ `export function os(): string { return OS_NAME; }\n`;
+
+function loadedOn(os: string, bytes: Uint8Array): Result<Interpreter, LoadError> {
+	const was = _setRuntimeOsForTests(os);
+	try {
+		return loadProgram(bytes);
+	} finally {
+		_setRuntimeOsForTests(was);
+	}
+}
+
+test "a runtime checks saved programs against the OS it was compiled for" {
+	assert RAISER_RUNTIME_OS == (platform == "darwin" ? "macos" : platform), RAISER_RUNTIME_OS;
+}
+
+test "a program saved for ios takes its ios branches and loads on a runtime compiled for ios" {
+	const dir = scratchDir();
+	writeFile(`${dir}/main.ms`, PER_OS);
+	const saved = saveProgram(testInterpreter(), `${dir}/main.ms`, "ios");
+	assert saved.ok, saved.ok ? "" : saved.error[0].message;
+	const loaded = loadedOn("ios", saved.value);
+	assert loaded.ok, loaded.ok ? "" : loaded.error.message;
+	assert textCall(loaded.value, "os") == "ios", textCall(loaded.value, "os");
+	removeAll(dir);
+}
+
+test "a program saved for ios is refused on a runtime compiled for macos, naming both" {
+	const dir = scratchDir();
+	writeFile(`${dir}/main.ms`, PER_OS);
+	const refused = loadedOn("macos", savedBytesFor(testInterpreter(), `${dir}/main.ms`, "ios"));
+	assert !refused.ok && refused.error.kind == LoadErrorKind.Fingerprint, refused.ok ? "loaded" : refused.error.message;
+	if (!refused.ok) assert refused.error.message == "this program was saved for ios; this interpreter runs macos", refused.error.message;
+	removeAll(dir);
+}
+
+test "saveProgram refuses an OS --os does not name, listing the ones it does" {
+	const dir = scratchDir();
+	writeFile(`${dir}/main.ms`, PER_OS);
+	const saved = saveProgram(testInterpreter(), `${dir}/main.ms`, "plan9");
+	assert !saved.ok;
+	if (!saved.ok) assert saved.error[0].message.includes(`unknown --os target: "plan9"`) && saved.error[0].message.includes("ios, android"), saved.error[0].message;
+	removeAll(dir);
+}
+
+const PER_DEFINE = `let style = "plain";\nwhen (fancy) { style = "fancy"; }\nexport function step(): string { return style; }\n`;
+
+test "a saved program records the defines it was compiled under, and saving for another OS keeps them" {
+	const dir = scratchDir();
+	writeFile(`${dir}/main.ms`, PER_DEFINE);
+	const fancy = testInterpreter();
+	defineSymbol(fancy.opts.defines, "fancy", "true");
+	const loaded = loadProgram(savedBytes(fancy, `${dir}/main.ms`));
+	assert loaded.ok, loaded.ok ? "" : loaded.error.message;
+	assert textCall(loaded.value, "step") == "fancy";
+	assert loaded.value.artifact!.defines.includes(" -d:fancy=true"), loaded.value.artifact!.defines;
+	const forIos = loadedOn("ios", savedBytesFor(fancy, `${dir}/main.ms`, "ios"));
+	assert forIos.ok, forIos.ok ? "" : forIos.error.message;
+	const defines = forIos.value.artifact!.defines;
+	assert forIos.value.artifact!.os == "ios" && defines.includes(" -d:fancy=true") && defines.includes(" -d:os=ios") && defines.includes(" -d:ios=true"), defines;
+	removeAll(dir);
+}
+
+test "a reload compiled under other defines than the running program needs a restart, naming the define" {
+	const dir = projectDir();
+	writeFile(`${dir}/main.ms`, PER_DEFINE);
+	const loaded = loadProgram(savedBytes(testInterpreter(), `${dir}/main.ms`));
+	assert loaded.ok, loaded.ok ? "" : loaded.error.message;
+	const app = loaded.value;
+	const fancy = testInterpreter();
+	defineSymbol(fancy.opts.defines, "fancy", "true");
+	for (const inPlace of [false, true]) {
+		const bytes = savedBytes(fancy, `${dir}/main.ms`);
+		const refused = inPlace ? reloadProgramInPlace(app, bytes) : reloadProgram(app, bytes);
+		assert !refused.ok && refused.error.kind == LoadErrorKind.RestartRequired, refused.ok ? "reloaded" : refused.error.message;
+		if (!refused.ok) assert refused.error.message.includes("-d:fancy=true added"), refused.error.message;
+	}
+	assert textCall(app, "step") == "plain";
+	removeAll(dir);
+}
+
+test "a program saved in the format before the target OS was recorded is refused by its format" {
+	const dir = scratchDir();
+	writeFile(`${dir}/main.ms`, PER_OS);
+	const bytes = rawBytes(savedBytes(testInterpreter(), `${dir}/main.ms`));
+	bytes[4] = 2;
+	const refused = loadProgram(new Uint8Array(bytes));
+	assert !refused.ok && refused.error.kind == LoadErrorKind.Format, refused.ok ? "loaded" : refused.error.message;
+	if (!refused.ok) assert refused.error.message == "the program is format 1; this runtime reads format 2", refused.error.message;
 	removeAll(dir);
 }
 
