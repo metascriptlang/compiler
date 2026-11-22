@@ -4,6 +4,7 @@
 // See docs/PACKAGE.md for the cache layout specification.
 
 import { exists } from "std/fs";
+import { platform } from "std/process";
 import { join } from "std/fs/path";
 import { metascriptHome } from "../../utils/path";
 
@@ -37,17 +38,22 @@ export function registryDownloadPath(name: string, version: string): string {
 
 // Extracted package path for a git source.
 // Example: gitSrcPath("github.com/acme/foo", "abc123def4") → "~/.metascript/cache/extracted/github.com/acme/foo@abc123def4"
+// A URL names directories under the cache; Windows has no ':' in a file name, so it is written %3A there.
+function urlDirs(url: string): string {
+	return platform == "windows" ? url.replaceAll(":", "%3A") : url;
+}
+
 export function gitSrcPath(url: string, commit: string): string {
 	const root = cacheRoot();
 	if (root == "") return "";
-	return `${root}/extracted/${url}@${commit}`;
+	return `${root}/extracted/${urlDirs(url)}@${commit}`;
 }
 
 // Download archive path for a git package.
 export function gitDownloadPath(url: string, commit: string): string {
 	const root = cacheRoot();
 	if (root == "") return "";
-	return `${root}/download/git/${url}/${commit}.zip`;
+	return `${root}/download/git/${urlDirs(url)}/${commit}.zip`;
 }
 
 // --- Cache check ---
