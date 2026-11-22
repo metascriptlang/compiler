@@ -22,14 +22,15 @@ import { platform } from "std/process";
 import { writeStderr } from "std/io";
 import { createTransformContextWithChecker } from "../../transform/context";
 
-import { RaiserValueKind, RaiserValue, RaiserObjectHeap, heapObjectFieldCount, heapObjectFieldNameAt, heapObjectGetField, heapObjectGetString, heapStringText, heapStringLive, heapBoxLive, stringHandleRc, heapSeqHandles, heapObjectCellHandles, heapArrayIsView, heapArrayClass, raiserToFloat, raiserToBool, heapArrayLen, heapArrayGet, raiserConstString, handleIndex, handleValue, RaiserClassType, seqCellOf } from "../../raiser/value";
+import { RaiserValueKind, RaiserValue, RaiserObjectHeap, heapObjectFieldCount, heapObjectFieldNameAt, heapObjectGetField, heapObjectGetString, heapStringText, heapStringLive, heapBoxLive, stringHandleRc, heapSeqHandles, heapObjectCellHandles, heapArrayIsView, heapArrayClass, raiserToFloat, raiserToBool, heapArrayLen, heapArrayGet, raiserConstString, raiserInt, raiserFloat, raiserNil, handleIndex, handleValue, RaiserClassType, seqCellOf } from "../../raiser/value";
 import { seqWidth } from "../../raiser/vmSeq";
 import { unboxFloat } from "../../raiser/marshal";
 import { RaiserInstruction, raiserABC, RaiserOpcode, RaiserRegClass, getSignedAx, branchOffset, regClassLetter, carriesSlot, ElemWidth } from "../../raiser/bytecode";
 import { disasmFunc, opName } from "../../raiser/disasm";
 import { RaiserContext, createContext, load, execute } from "../../raiser/context";
 import { ModuleGraph, createModuleGraph } from "../../module/graph";
-import { RaiserVM, execModule, execLoop, createVM, vmReleaseHeaps, vmDumpStack } from "../../raiser/vm";
+import { RaiserVM, execModule, execLoop, createVM, vmReleaseHeaps, vmDumpStack, registerInPlaceHostFn, hostArgInt, hostArgFloat, hostReturnInt, hostReturnFloat, hostReturnNull } from "../../raiser/vm";
+import { registerHostFn, HostCapability } from "../../raiser/hostRegistry";
 import { RaiserModule, RaiserFunction, createRaiserModule, createRaiserFunction, makeTestModule } from "../../raiser/module";
 import { RaiserFuncMap, createFuncMap, registerRaiserOnDemand, isRoutineSym, takeRaiserCompileErrors, restoreRaiserCompileErrors, queueRaiserCompileError } from "./context";
 import { stdModuleName } from "../../module/tiers";
@@ -3857,4 +3858,61 @@ test "engine: a scalar widened into a union keeps its own register beside a stru
 		+ " if (u.kind === 's') { setS(u); } console.log(u.kind === 's' ? u.n : -1);";
 	const vm = evalVM(decl + run);
 	assert vm.error == "" && vm.output == "1 0\n6\n42\n", `${vm.error} ${vm.output}`;
+}
+
+const NULLABLE_HOST = "extern function probeInt(x: int64): int64 | null from \"test.nullInt\";"
+	+ " extern function probeFloat(x: float64): float64 | null from \"test.nullFloat\";"
+	+ " function pick(x: int64): int64 { const r = probeInt(x); return r == null ? -1 : r; }"
+	+ " function pickFloat(x: float64): float64 { const r = probeFloat(x); return r == null ? -100.25 : r; }"
+	+ " console.log(`${pick(4)} ${pick(-3)} ${pick(0)} ${pickFloat(3.0)} ${pickFloat(-2.0)}`);";
+
+function registerNullableHosts(inPlace: boolean): void {
+	ensureHostTableLoaded();
+	if (inPlace) {
+		registerInPlaceHostFn("test.nullInt", (vm: RaiserVM): void => {
+			const n = hostArgInt(vm, 0);
+			if (n < 0) hostReturnNull(vm);
+			else hostReturnInt(vm, n * 2 + 1);
+		}, HostCapability.Pure);
+		registerInPlaceHostFn("test.nullFloat", (vm: RaiserVM): void => {
+			const x = hostArgFloat(vm, 0);
+			if (x < 0.0) hostReturnNull(vm);
+			else hostReturnFloat(vm, x * 0.5);
+		}, HostCapability.Pure);
+	} else {
+		registerHostFn("test.nullInt", (args: RaiserValue[]): RaiserValue => args[0].intVal < 0 ? raiserNil() : raiserInt(args[0].intVal * 2 + 1), HostCapability.Pure);
+		registerHostFn("test.nullFloat", (args: RaiserValue[]): RaiserValue => args[0].floatVal < 0.0 ? raiserNil() : raiserFloat(args[0].floatVal * 0.5), HostCapability.Pure);
+	}
+}
+
+test "engine: an in-place host call returning int64 | null or float64 | null writes its block in place, with no box after the call" {
+	registerNullableHosts(true);
+	for (const name of ["pick", "pickFloat"]) {
+		const f = gapFunc(NULLABLE_HOST, name);
+		const text = disasmFunc(f);
+		let dyn = 0; // the one Dyn register left is the nil of the function's unreachable implicit return
+		for (const cls of f.regClasses) if (cls == RaiserRegClass.Dyn) dyn += 1;
+		assert countNamed(f, "CallHost") == 1 && countNamed(f, "Box") == 0 && countNamed(f, "Unbox") == 0 && dyn <= 1 && text.includes("LoadConst D") == (dyn == 1), text;
+		assert text.includes("result block words 2"), text;
+	}
+	const vm = evalVM(NULLABLE_HOST);
+	assert vm.error == "", vm.error;
+	assert vm.output == "9 -1 1 1.5 -100.25\n", vm.output;
+}
+
+test "engine: a boxed host function returning int64 | null or float64 | null fills the same block" {
+	registerNullableHosts(false);
+	const vm = evalVM(NULLABLE_HOST);
+	assert vm.error == "", vm.error;
+	assert vm.output == "9 -1 1 1.5 -100.25\n", vm.output;
+}
+
+test "engine: a host result of int64 | null stored in an array or passed on as a value keeps both cases" {
+	registerNullableHosts(true);
+	const vm = evalVM("extern function probeInt(x: int64): int64 | null from \"test.nullInt\";"
+		+ " function show(v: int64 | null): string { return v == null ? 'null' : `${v}`; }"
+		+ " const all: (int64 | null)[] = [probeInt(1), probeInt(-1), probeInt(5)];"
+		+ " console.log(`${show(all[0])} ${show(all[1])} ${show(all[2])} ${show(probeInt(-9))} ${show(probeInt(2))}`);");
+	assert vm.error == "", vm.error;
+	assert vm.output == "3 null 11 null 5\n", vm.output;
 }
