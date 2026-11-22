@@ -1,0 +1,13 @@
+@emit(`const msChaLittleEndian = new Uint8Array(new Uint16Array([1]).buffer)[0] === 1;`);
+
+/**
+ * The 32-bit words of `bytes` from byte `at` to its end, read in place; empty when the words are not aligned,
+ * the bytes are not a typed array, or the platform is not little-endian, so the caller takes its byte path.
+ */
+export function wordsAt(bytes: Readonly<Span<uint8>>, at: int32): uint32[] {
+	@emit(`const b = ${bytes}.base;
+if (!msChaLittleEndian || ${at} < 0 || !ArrayBuffer.isView(b)) return new Uint32Array(0);
+const o = b.byteOffset + ${bytes}.off + ${at};
+return (o & 3) === 0 ? new Uint32Array(b.buffer, o, Math.max(0, (${bytes}.len - ${at}) >> 2)) : new Uint32Array(0);`);
+	unreachable;
+}

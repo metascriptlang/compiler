@@ -11,6 +11,9 @@ import { load32LE, store32LE } from "./endian";
 when (c) {
 	import { chachaHwXor, poly1305HwAead } from "./hw";
 }
+when (js) {
+	import { wordsAt } from "./chachaWords";
+}
 
 /**
  * The working words of one cipher call, allocated once so no block
@@ -20,8 +23,8 @@ class ChaChaWork {
 	key: uint32[8];
 	nonce: uint32[3];
 	block: uint32[16];
-	authKey: uint8[];
-	tag: uint8[];
+	authKey: uint8[32];
+	tag: uint8[16];
 }
 
 function newWork(): ChaChaWork {
@@ -29,8 +32,8 @@ function newWork(): ChaChaWork {
 		key: [0, 0, 0, 0, 0, 0, 0, 0],
 		nonce: [0, 0, 0],
 		block: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-		authKey: new Array<uint8>(32),
-		tag: new Array<uint8>(16),
+		authKey: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+		tag: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
 	};
 }
 
@@ -230,6 +233,21 @@ function chachaXor(
 		done = chachaHwXor(w.key, w.nonce, counter, src, srcOff, dst, dstOff, length) as int32;
 		cnt = counter + ((done >> 6) as uint32);
 	}
+	when (js) {
+		if (length - done >= 128) {
+			const s32 = wordsAt(src, srcOff + done);
+			const d32 = wordsAt(dst, dstOff + done);
+			let blocks = (length - done) >> 6;
+			if ((s32.length >> 4) < blocks || (d32.length >> 4) < blocks) blocks = 0;
+			for (let b = 0; b < blocks; b++) {
+				chachaCore(w, w.nonce[0], w.nonce[1], w.nonce[2], cnt);
+				cnt = cnt + 1;
+				const p = b << 4;
+				for (let j = 0; j < 16; j++) d32[p + j] = s32[p + j] ^ w.block[j];
+			}
+			done += blocks << 6;
+		}
+	}
 	while (length - done >= 64) {
 		chachaCore(w, w.nonce[0], w.nonce[1], w.nonce[2], cnt);
 		cnt = cnt + 1;
@@ -299,7 +317,7 @@ export function chacha20Xor(
 	return true;
 }
 
-function putLengths(lengths: uint8[], aadLength: int64, textLength: int64): void {
+function putLengths(lengths: Span<uint8>, aadLength: int64, textLength: int64): void {
 	for (let i = 0; i < 8; i++) {
 		lengths[i] = ((aadLength >> ((8 * i) as int64)) & 255) as uint8;
 		lengths[8 + i] = ((textLength >> ((8 * i) as int64)) & 255) as uint8;
@@ -334,7 +352,7 @@ function computeTag(
 	padPoly1305(mac);
 	updatePoly1305(mac, cipher, cipherOff, cipherLength);
 	padPoly1305(mac);
-	const lengths = new Array<uint8>(16);
+	let lengths: uint8[16] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
 	putLengths(lengths, aad.length as int64, cipherLength as int64);
 	updatePoly1305(mac, lengths, 0, 16);
 	finishPoly1305(mac, w.tag, 0);

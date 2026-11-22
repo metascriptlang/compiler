@@ -10,7 +10,7 @@ when (js) {
 		r: uint32[10];
 		pad: uint32[8];
 		h: uint32[10];
-		block: uint8[];
+		block: uint8[16];
 		filled: int32;
 	}
 
@@ -59,7 +59,7 @@ export function newPoly1305(
 			],
 			pad: [0, 0, 0, 0, 0, 0, 0, 0],
 			h: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-			block: new Array<uint8>(16),
+			block: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
 			filled: 0,
 		};
 		for (let i = 0; i < 8; i++) s.pad[i] = load16LE(key, keyOff + 16 + 2 * i);
