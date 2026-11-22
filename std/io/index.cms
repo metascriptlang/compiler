@@ -217,13 +217,14 @@ export function stdinDisableBuffering(): void {
 
 when (windows) {
 	@include("windows.h");
+	extern type Dword: uint32 from "DWORD";
 	extern function GetStdHandle(which: uint32): Ptr<void> | null;
 	extern function GetFileType(h: Ptr<void>): uint32;
 	extern function GetLastError(): uint32;
 	extern function WaitForSingleObject(h: Ptr<void>, ms: uint32): uint32;
 	extern function PeekNamedPipe(
-		h: Ptr<void>, buffer: Ptr<void> | null, size: uint32, read: Ptr<uint32> | null, ref avail: uint32,
-		left: Ptr<uint32> | null,
+		h: Ptr<void>, buffer: Ptr<void> | null, size: uint32, read: Ptr<Dword> | null, ref avail: Dword,
+		left: Ptr<Dword> | null,
 	): int32;
 	extern const STD_INPUT_HANDLE: uint32;
 	extern const FILE_TYPE_PIPE: uint32;
@@ -238,7 +239,7 @@ when (windows) {
 		if (h == null) return false;
 		const kind = GetFileType(h);
 		if (kind == FILE_TYPE_PIPE) {
-			let avail: uint32 = 0;
+			let avail: Dword = 0;
 			if (PeekNamedPipe(h, null, 0, null, avail, null) == 0) return GetLastError() == ERROR_BROKEN_PIPE;
 			return avail > 0;
 		}
