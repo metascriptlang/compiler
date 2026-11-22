@@ -14,7 +14,9 @@
 // @stdout: 1 2 3
 // @stdout: n8 n8 circle2 square3 6
 // @stdout: disk2 n8 textx disk3
-// note: `{…} satisfies T` keeps the member each field of T holds (`7` under `string | number`, a string or an arrow under `string | ((p) => string)`, a value under `number | null` or an optional field): a read takes that member, a store is checked against it and written in T's layout, a copy into a writable T still stores its own member; accepted by tsc 5.9.2 and printing node's lines, with a kept value read in a function declared before it, `+=` and `++` on a held member, and `as const satisfies`, and an extension function whose `this` is Readonly<T> called on the value, on a copy of it and on a generic Box<number> (method syntax is MetaScript-only, so that line has no node twin), and an overloaded function that takes the value, as a single function does.
+// @stdout: 14 x
+// @stdout: 4 7 x 5
+// note: `{…} satisfies T` keeps the member each field of T holds (`7` under `string | number`, a string or an arrow under `string | ((p) => string)`, a value under `number | null` or an optional field): a read takes that member, an object rest copies the remaining fields in T's layout, a store is checked against it and written in T's layout, a copy into a writable T still stores its own member; accepted by tsc 5.9.2 and printing node's lines, with a kept value read in a function declared before it, `+=` and `++` on a held member, and `as const satisfies`, and an extension function whose `this` is Readonly<T> called on the value, on a copy of it and on a generic Box<number> (method syntax is MetaScript-only, so that line has no node twin), and an overloaded function that takes the value, as a single function does.
 type Item = { id: string | number; label: string | null };
 const it = { id: 7, label: "x" } satisfies Item;
 console.log(it.id * 2, it.label.toUpperCase());
@@ -88,3 +90,11 @@ function measure(x: Readonly<Disk> | Readonly<Item> | string): string {
 	return "kind" in x ? "disk" + x.size : typeof x.id == "number" ? "n" + x.id : "s" + x.id;
 }
 console.log(measure({ kind: "circle", size: 2 } satisfies Disk), measure(it), measure("x"), measure(named) == "disk3" ? "disk3" : "no");
+
+const fresh = { id: 7, label: "x" } satisfies Item;
+const { id: restId, ...rest } = fresh;
+console.log(restId * 2, rest.label);
+type Item3 = { id: string | number; label: string | null; n: number; tag: string | number };
+const three = { id: 7, label: "x", n: 4, tag: 5 } satisfies Item3;
+const { n: threeN, ...rest3 } = three;
+console.log(threeN, rest3.id, rest3.label, rest3.tag);

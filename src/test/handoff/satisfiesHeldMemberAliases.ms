@@ -212,3 +212,9 @@ test "satisfiesHeldMemberAliases: an extension whose this is an unrelated interf
 	const source = "interface N { FIELD }\ninterface O { other: number }\nfunction far(this o: Readonly<O>): number { return o.other; }\nconst nk = INIT satisfies N;\nnk.far();";
 	assert refusesWith(source, "Property 'far' does not exist");
 }
+
+test "satisfiesHeldMemberAliases: an object rest of the value is typed at the stored members of the fields it copies" {
+	const head = "type Item = { id: string | number; label: string | null };\nconst it = { id: 7, label: \"x\" } satisfies Item;\nconst { id, ...rest } = it;\n";
+	assert strictErrorCount(head + "const l: string | null = rest.label;\nconsole.log(id * 2, l);") == 0;
+	assert hasError(head + "const l: string = rest.label;", "is not assignable to type 'string'");
+}
