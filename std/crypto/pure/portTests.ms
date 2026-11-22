@@ -5,6 +5,7 @@ import "./aesNativeTest";
 import "./aesWycheproofTest";
 import "./argon2NativeTest";
 import "./blake2bNativeTest";
+import "./blake2sNativeTest";
 import "./chachaNativeTest";
 import "./chachaWycheproofTest";
 import "./coreNativeTest";
