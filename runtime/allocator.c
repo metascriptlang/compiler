@@ -1341,7 +1341,7 @@ static void msHeapReturnOldAt(msHeapRegion* a, int64_t now, size_t most) {
 
 static void msHeapReturnOld(msHeapRegion* a, size_t most) {
     int64_t now = msHeapClockOfBigOp(a);
-    if (a->returnDue || a->empties || (a->emptied && most)) msHeapReturnOldAt(a, now, most);
+    if ((a->returnDue && now >= a->returnDue) || a->empties || (a->emptied && most)) msHeapReturnOldAt(a, now, most);
 }
 
 void msHeapReturnIdle(void) {
