@@ -284,6 +284,7 @@ export enum BuiltinKind {
 	BoxArc,
 	BoxLocked,
 	BoxRefArray,
+	BuiltinKeyOps,
 	CollectCycles,
 	compilerFunc,
 	delegate,

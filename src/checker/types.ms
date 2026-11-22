@@ -3386,6 +3386,16 @@ export function isNonPrimitiveType(t: Type | null): boolean {
 	};
 }
 
+export function isBuiltinKeyType(t: Type | null): boolean {
+	const s = skipModifier(t);
+	if (s == null) return false;
+	if (s.kind == TypeKind.Alias) return isBuiltinKeyType(s.typeReturn);
+	return s.kind == TypeKind.Number || s.kind == TypeKind.Boolean || s.kind == TypeKind.Char
+		|| s.kind == TypeKind.Int8 || s.kind == TypeKind.Int16 || s.kind == TypeKind.Int32 || s.kind == TypeKind.Int64
+		|| s.kind == TypeKind.Uint8 || s.kind == TypeKind.Uint16 || s.kind == TypeKind.Uint32 || s.kind == TypeKind.Uint64
+		|| s.kind == TypeKind.Float32 || s.kind == TypeKind.Float64;
+}
+
 export function isPlainObjectType(t: Type | null): boolean {
 	const s = skipModifier(t);
 	if (s == null) return false;
