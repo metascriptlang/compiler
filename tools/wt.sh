@@ -390,7 +390,7 @@ cmd_rm() {
   local paper_before="" paper_after
   [ -d "$MAIN/paper" ] && paper_before=$(find "$MAIN/paper/" | wc -l | tr -d ' ')
   { [ -n "$dirty" ] || [ -n "$subs" ]; } && removeflag=(--force)
-  if ! git -C "$MAIN" worktree remove "${removeflag[@]}" "$w"; then
+  if ! git -C "$MAIN" worktree remove ${removeflag[@]+"${removeflag[@]}"} "$w"; then
     die "rm: git refused to remove $w for a reason not listed above; nothing else was forced"
   fi
   if [ -n "$paper_before" ]; then
