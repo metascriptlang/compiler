@@ -8,7 +8,7 @@ import { BlockStmtData, ForStmtData, ForOfStmtData, ArrowFunctionData, FunctionE
 import { Node, NodeKind, StringLiteralData, SourceLocation, makeLoc, createNodeAt, ProgramData, DeclKind, IdentifierData, MemberExprData, CallExprData, ArrayAccessData, BinaryExprData, ConditionalExprData, TypeAssertionData, UpdateExprData, VariableDeclData, FunctionDeclData, ObjectLiteralData, TryExprData, ClassDeclData, ActorDeclData, InterfaceDeclData, EnumDeclData, TypeAliasDeclData, ExportDeclData, ImportDeclData, HiddenStdConvData, HiddenDerefData, MethodDeclData, PropertyDeclData, ConstructorDeclData, NewExprData, NumberLiteralData, DecoratedDeclData, MacroDeclData, TestDeclData, ExternDeclData, ExternKind, DestructuringDeclData, ArrayPatternData, ObjectPatternData, ObjectPatternPropData, SpreadExprData, NodeFlag, Type, TypeKind, Symbol, SymbolKind } from "../ast/node";
 import { forEachChild } from "../ast/visitor";
 import { stringLiteralValues } from "./fit";
-import { getMinArity, typeNameOf, unwrapRef, numberType, stringType, booleanType, voidType, nullType, noneType, isUnresolvedType, neverType, errorType, isResult, getResultOkType, getResultErrType, isAffineAwaitable, isMaybeType } from "./types";
+import { heldAt, getMinArity, typeNameOf, unwrapRef, numberType, stringType, booleanType, voidType, nullType, noneType, isUnresolvedType, neverType, errorType, isResult, getResultOkType, getResultErrType, isAffineAwaitable, isMaybeType } from "./types";
 import { ScopeKind, makeSymbol, hasFlag, SymbolFlag } from "./symbol";
 import { CheckerContext, findModuleExports, findAllExtensionsByName, filterExtsByReceiverType, filterStaticExtsByOwner, getExtFnType, stripReceiverParam, SgSymRecord, sgSortRecords, extensionsOf } from "./context";
 // (utils/string imports removed — using native .slice/.charAt)
@@ -522,7 +522,7 @@ function sgFormatStructFields(t: Type | null): string {
 	for (let i = 0; i < st.typeNames.length; i = i + 1) {
 		result = result + "  " + st.typeNames[i] + ": ";
 		if (i < st.typeChildren.length) {
-			result = result + sgTypeToString(st.typeChildren[i]);
+			result = result + sgTypeToString(heldAt(st, i as int32) ?? st.typeChildren[i]);
 		} else {
 			result = result + "unknown";
 		}

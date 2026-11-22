@@ -322,3 +322,9 @@ test "satisfiesKeepsLiteralMembers: a destructuring binding takes the member its
 	assert strictErrorCount(HELD + "const wide: Item = { id: 7, label: \"x\" };\nconst { id } = wide;\nconst s: string | number = id;") == 0;
 	assert hasError(HELD + "const wide: Item = { id: 7, label: \"x\" };\nconst { id } = wide;\nconsole.log(id * 2);", "cannot be applied");
 }
+
+test "satisfiesKeepsLiteralMembers: an argument or property message shows each field at the member it holds" {
+	assert hasError(HELD_ITEM + "function take(x: number): void {}\ntake(it);", "got { id: number; label: string; }");
+	assert hasError(HELD_ITEM + "console.log(it.missing);", "does not exist on type '{ id: number; label: string; }'");
+	assert hasError(HELD + "const wide: Item = { id: 7, label: \"x\" };\nconsole.log(wide.missing);", "does not exist on type '{ id: number | string; label: string | null; }'");
+}

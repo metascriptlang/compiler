@@ -6763,6 +6763,24 @@ export function typeDisplayName(t: Readonly<Type | null>): string {
 	const r = typeDisplayNameInner(t, 0 as BitSet<TypeFlag>, [], 0);
 	return r;
 }
+// The type as a read of it gives: a struct that holds a member of a field shows that member there.
+// typeDisplayName keeps the stored spelling, because a cast and a generated function text it
+// (asType, promiseLower) re-parse it as the stored type.
+export function typeShownName(t: Type | null): string {
+	if (t == null) return typeDisplayName(t);
+	if (isReadonlyView(t) && !isUnionOfViewsAndNull(t)) {
+		const inner = typeShownName(withoutReadonlyView(t));
+		return inner == typeDisplayName(withoutReadonlyView(t)) ? typeDisplayName(t) : "Readonly<" + inner + ">";
+	}
+	const obj = t.kind == TypeKind.Ref && t.typeReturn != null ? t.typeReturn : t;
+	if (obj.kind != TypeKind.Struct || obj.heldFields == null || (obj.typeName != "" && !obj.typeName.startsWith("__anon"))) return typeDisplayName(t);
+	let out = "{ ";
+	for (let i = 0; i < obj.typeNames.length; i += 1) {
+		const shown = heldAt(obj, i as int32) ?? (i < obj.typeChildren.length ? obj.typeChildren[i] : null);
+		out = out + obj.typeNames[i] + ": " + (shown == null ? "unknown" : typeShownName(shown)) + "; ";
+	}
+	return out + "}";
+}
 export function typeDisplayNameUnprofiled(t: Readonly<Type | null>): string {
 	return typeDisplayNameInner(t, 0 as BitSet<TypeFlag>, [], 0);
 }
@@ -8431,5 +8449,16 @@ test "a kept struct and the same struct holding nothing have different type keys
 test "two kept structs holding the same member have the same type key" {
 	for (let axis: int32 = 0; axis < 2; axis += 1) {
 		assert typeKey(keptStruct(keptCarrier(axis), keptMember(axis))) == typeKey(keptStruct(keptCarrier(axis), keptMember(axis)));
+	}
+}
+
+test "typeShownName prints each field at the member it holds, typeDisplayName keeps the stored spelling" {
+	for (let axis: int32 = 0; axis < 2; axis += 1) {
+		const struct = createRef(keptStruct(keptCarrier(axis), keptMember(axis)));
+		assert typeShownName(struct) == "{ id: " + typeDisplayName(keptMember(axis)) + "; tag: string; }";
+		assert typeDisplayName(struct) == "{ id: " + typeDisplayName(keptCarrier(axis)) + "; tag: string; }";
+		assert typeShownName(createReadonlyView(struct)) == "Readonly<" + typeShownName(struct) + ">";
+		const plain = createRef(keptStruct(keptCarrier(axis), null));
+		assert typeShownName(plain) == typeDisplayName(plain);
 	}
 }
