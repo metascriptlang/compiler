@@ -864,6 +864,187 @@ static void firstFreeAcquiresARegion(void) {
     }
 }
 
+/* M10: the owner frees a batch in runs of one chunk and updates the chunk once per run. Every
+ * count, list and queue entry comes out as when the owner frees the same cells one by one; a
+ * refusal comes out once with the cells before it already home; the receive budget counts blocks. */
+enum { RUN_SMALL = 48, RUN_COUNT = 3 * MS_HEAP_SMALL_ROOM / RUN_SMALL, RUN_BIG = 64 * 1024, RUN_EMPTIES = -1 };
+_Static_assert(RUN_COUNT <= CELLS, "layOutRuns needs its cells in cells[]");
+static void* runOrder[RUN_COUNT + 1];
+static int runLength, runFlushAfter, runPauseAfter, runStep;
+static msHeapSmall* runA;
+static msHeapSmall* runB;
+static void* runBig;
+static int runUsed[RUN_COUNT];
+
+static size_t freeListLength(msHeapSmall* chunk) {
+    size_t n = 0;
+    for (msHeapCell* c = chunk->freeList; c; c = c->next) ++n;
+    return n;
+}
+
+static size_t queuedTimes(msHeapRegion* a, msHeapSmall* chunk) {
+    size_t n = 0;
+    for (msHeapSmall* c = a->emptied; c; c = c->emptiedNext == MS_HEAP_EMPTIED_END ? NULL : c->emptiedNext) n += c == chunk;
+    return n;
+}
+
+typedef struct { size_t occupied, freeA, freeB, listA, listB, queuedA, queuedB; } runShape;
+static runShape shapeOf(msHeapRegion* a) {
+    runShape s = { a->occupied, runA->free, runB->free, freeListLength(runA), freeListLength(runB), queuedTimes(a, runA), queuedTimes(a, runB) };
+    return s;
+}
+
+static void freeRunOrder(void* arg) {
+    (void)arg;
+    for (int i = 0; i < runLength; ++i) {
+        msHeapFree(runOrder[i]);
+        if (i + 1 == runFlushAfter) msHeapThreadFlush();
+        if (i + 1 == runPauseAfter) {
+            __atomic_store_n(&runStep, 1, __ATOMIC_RELEASE);
+            while (__atomic_load_n(&runStep, __ATOMIC_ACQUIRE) != 2) {}
+        }
+    }
+    msHeapThreadRelease();
+}
+
+/* Allocates the cells of two chunks and a big chunk and lays out the order they are freed in:
+ * runs of 3 and 2 cells, 1, the big chunk, 1, 3, then `rest` cells of the first chunk. RUN_EMPTIES
+ * lays out every cell of the first chunk, after the owner freed one cell of each chunk, so the
+ * first chunk has room, is not the head and the last run empties it. */
+static void layOutRuns(int rest) {
+    msHeapReturnIdle();
+    for (int i = 0; i < RUN_COUNT; ++i) { cells[i] = msHeapAlloc(RUN_SMALL); runUsed[i] = 0; }
+    runA = (msHeapSmall*)msHeapPage(cells[0]);
+    runB = (msHeapSmall*)msHeapPage(cells[RUN_COUNT - 1]);
+    CHECK(runA != runB);
+    int inA[RUN_COUNT], inB[RUN_COUNT], na = 0, nb = 0;
+    for (int i = 0; i < RUN_COUNT; ++i) {
+        if ((msHeapSmall*)msHeapPage(cells[i]) == runA) inA[na++] = i;
+        if ((msHeapSmall*)msHeapPage(cells[i]) == runB) inB[nb++] = i;
+    }
+    runBig = msHeapAlloc(RUN_BIG);
+    if (rest == RUN_EMPTIES) {
+        msHeapFree(cells[inA[--na]]);
+        msHeapFree(cells[inB[--nb]]);
+        runUsed[inA[na]] = runUsed[inB[nb]] = 1;
+        rest = na - 5;
+    }
+    CHECK(rest >= 0 && na >= 5 + rest && nb >= 5);
+    int a0 = 0, b0 = 0;
+    runLength = 0;
+#define TAKE_A(n) for (int k = 0; k < (n); ++k) { runUsed[inA[a0]] = 1; runOrder[runLength++] = cells[inA[a0++]]; }
+#define TAKE_B(n) for (int k = 0; k < (n); ++k) { runUsed[inB[b0]] = 1; runOrder[runLength++] = cells[inB[b0++]]; }
+    TAKE_A(3) TAKE_B(2) TAKE_A(1)
+    runOrder[runLength++] = runBig;
+    TAKE_A(1) TAKE_B(3) TAKE_A(rest)
+#undef TAKE_A
+#undef TAKE_B
+}
+
+static void freeTheRestOfTheRuns(void) {
+    for (int i = 0; i < RUN_COUNT; ++i) if (!runUsed[i]) msHeapFree(cells[i]);
+    msHeapReturnIdle();
+}
+
+static void receivedRunsMatchFreeingOneByOne(int rest) {
+    msHeapRegion* a = MS_HEAP_REGION(msHeapCurrent);
+    runShape gone[2];
+    for (int mode = 0; mode < 2; ++mode) {
+        layOutRuns(rest);
+        runFlushAfter = runPauseAfter = 0;
+        runShape before = shapeOf(a);
+        if (mode == 0) for (int i = 0; i < runLength; ++i) msHeapFree(runOrder[i]);
+        else {
+            probeJoin(probeSpawn(freeRunOrder, NULL));
+            CHECK(!msHeapReceive(a, SIZE_MAX));
+        }
+        runShape after = shapeOf(a);
+        gone[mode] = (runShape){ before.occupied - after.occupied, after.freeA - before.freeA, after.freeB - before.freeB,
+                                 after.listA - before.listA, after.listB - before.listB, after.queuedA, after.queuedB };
+        CHECK(gone[mode].freeA == RUN_SMALL * gone[mode].listA && gone[mode].freeB == RUN_SMALL * gone[mode].listB);
+        CHECK(gone[mode].occupied == gone[mode].freeA + gone[mode].freeB + msHeapPage(runBig)->size);
+        CHECK(after.queuedA <= 1 && after.queuedB <= 1);
+        if (rest == RUN_EMPTIES) CHECK(runA->free == MS_HEAP_SMALL_ROOM && after.queuedA == 1);
+        freeTheRestOfTheRuns();
+    }
+    CHECK(gone[1].occupied == gone[0].occupied && gone[1].freeA == gone[0].freeA && gone[1].freeB == gone[0].freeB);
+    CHECK(gone[1].listA == gone[0].listA && gone[1].listB == gone[0].listB);
+    CHECK(gone[1].queuedA == gone[0].queuedA && gone[1].queuedB == gone[0].queuedB);
+}
+
+static void receiveIsBoundedByBlocksNotRuns(void) {
+    msHeapRegion* a = MS_HEAP_REGION(msHeapCurrent);
+    layOutRuns(2);
+    runFlushAfter = runPauseAfter = 0;
+    probeJoin(probeSpawn(freeRunOrder, NULL));
+    runShape start = shapeOf(a);
+    size_t bigSize = msHeapPage(runBig)->size, blocksFreed = 0;
+    for (;;) {
+        runShape was = shapeOf(a);
+        int more = msHeapReceive(a, 4);
+        runShape now = shapeOf(a);
+        size_t cellsHome = (now.listA - was.listA) + (now.listB - was.listB);
+        size_t bigHome = (was.occupied - now.occupied) - cellsHome * RUN_SMALL == bigSize;
+        CHECK((was.occupied - now.occupied) - cellsHome * RUN_SMALL == bigHome * bigSize);
+        CHECK(now.freeA - was.freeA == RUN_SMALL * (now.listA - was.listA) && now.freeB - was.freeB == RUN_SMALL * (now.listB - was.listB));
+        blocksFreed += cellsHome + bigHome;
+        if (!more) break;
+        CHECK(cellsHome + bigHome == 4);
+    }
+    CHECK(blocksFreed == (size_t)runLength);
+    CHECK(start.occupied - shapeOf(a).occupied == (size_t)(runLength - 1) * RUN_SMALL + bigSize);
+    freeTheRestOfTheRuns();
+}
+
+static void refusedCellEndsItsRun(void) {
+    msHeapRegion* a = MS_HEAP_REGION(msHeapCurrent);
+    msHeapReturnIdle();
+    enum { N = 6, OWN = 4 };
+    void* c[N];
+    for (int i = 0; i < N; ++i) c[i] = msHeapAlloc(RUN_SMALL);
+    msHeapSmall* chunk = (msHeapSmall*)msHeapPage(c[0]);
+    for (int i = 1; i < N; ++i) CHECK((msHeapSmall*)msHeapPage(c[i]) == chunk);
+    runLength = N;
+    for (int i = 0; i < N; ++i) runOrder[i] = c[i];
+    runFlushAfter = 3;
+    runPauseAfter = N;
+    __atomic_store_n(&runStep, 0, __ATOMIC_RELEASE);
+    probeThread t = probeSpawn(freeRunOrder, NULL);
+    while (__atomic_load_n(&runStep, __ATOMIC_ACQUIRE) != 1) {}
+    msHeapFree(c[OWN]);
+    size_t occupied = a->occupied, room = chunk->free, listed = freeListLength(chunk);
+    __atomic_store_n(&runStep, 2, __ATOMIC_RELEASE);
+    probeJoin(t);
+    unsigned before = refusals;
+    expectingRefusal = 1;
+    if (!setjmp(refusal)) msHeapReceive(a, SIZE_MAX);
+    expectingRefusal = 0;
+    CHECK(refusals == before + 1);
+    size_t home = 0;
+    for (int i = 0; i < N; ++i) home += msHeapMarkOf((msHeapCell*)c[i]) == msHeapHomeMark(chunk);
+    CHECK(msHeapMarkOf((msHeapCell*)c[3]) == msHeapHomeMark(chunk) && msHeapMarkOf((msHeapCell*)c[5]) == msHeapSentMark(chunk));
+    CHECK(home >= 2 && home <= 5);
+    CHECK(occupied - a->occupied == (home - 1) * RUN_SMALL && chunk->free - room == (home - 1) * RUN_SMALL);
+    CHECK(freeListLength(chunk) - listed == home - 1);
+    CHECK(!msHeapReceive(a, SIZE_MAX));
+    CHECK(refusals == before + 1);
+    CHECK(occupied - a->occupied == (N - 1) * RUN_SMALL && chunk->free - room == (N - 1) * RUN_SMALL);
+    CHECK(freeListLength(chunk) - listed == N - 1);
+    msHeapReturnIdle();
+}
+
+static void receivedRunsAreExact(void) {
+    msHeapFree(msHeapAlloc(16));
+    phase = "a batch with runs of one chunk, two chunks interleaved and a big chunk between frees what one-by-one frees do";
+    receivedRunsMatchFreeingOneByOne(2);
+    phase = "a run that empties a chunk queues it once";
+    receivedRunsMatchFreeingOneByOne(RUN_EMPTIES);
+    phase = "a receive of most blocks frees that many blocks, not that many runs";
+    receiveIsBoundedByBlocksNotRuns();
+    phase = "a cell the owner freed first is refused once at its place in a run, the cells before it are home and those after it stay sent";
+    refusedCellEndsItsRun();
+}
+
 int32_t msAllocatorThreadChecks(void) {
     remoteSmallReuse();
     firstFreeAcquiresARegion();
@@ -871,6 +1052,7 @@ int32_t msAllocatorThreadChecks(void) {
     secondFreesAreRefused();
     unhandedCellsAreRefused();
     claimAfterTheOwnersCheck();
+    receivedRunsAreExact();
     racingFreesAreRefusedOnce();
     spareBatchesGoBack();
     hugeSecondFreesAreRefused();
