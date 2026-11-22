@@ -277,6 +277,41 @@ static inline void* msMemAllocN0(size_t n, size_t size) {
 static inline void msMemFree(void* p) { free(p); }
 #endif
 
+/* A zeroed block whose start is a multiple of align, for an align the heap's own 16 cannot give. The block
+ * start sits `offset` bytes before the returned pointer, in the two bytes right before it. */
+#define MS_ALIGN_MAX 4096
+_Noreturn void msRaiseAlignTooLarge(size_t align);
+
+static inline void* msMemCallocAligned(size_t size, size_t align) {
+	if (align > MS_ALIGN_MAX || (align & (align - 1)) != 0) msRaiseAlignTooLarge(align);
+	char* base = (char*)msMemAlloc0(size + align - 1 + sizeof(uint16_t));
+	size_t offset = align - ((uintptr_t)base & (align - 1));
+	char* result = base + offset;
+	*(uint16_t*)(result - sizeof(uint16_t)) = (uint16_t)offset;
+	return result;
+}
+
+static inline void msMemFreeAligned(void* p) {
+	msMemFree((char*)p - *(uint16_t*)((char*)p - sizeof(uint16_t)));
+}
+
+/* A cell whose type needs an alignment above 8, the most a header-first cell gives (an 8-aligned header of 24
+ * bytes in a 16-aligned block): the block is [padding][header rounded up to align][payload] and the free takes
+ * the alignment from the cell's TypeInfo. */
+static inline size_t msAlignedHeaderSize(size_t align) {
+	return (sizeof(msRefHeader) + align - 1) & ~(align - 1);
+}
+
+static inline void msFreeAlignedCell(msRefHeader* h, size_t align) {
+	msMemFreeAligned((char*)h + sizeof(msRefHeader) - msAlignedHeaderSize(align));
+}
+
+static inline bool msCellIsAligned(const msRefHeader* h) {
+	return h->type != NULL && h->type->align > _Alignof(msRefHeader);
+}
+
+_Noreturn void msRaiseAlignUnrecorded(size_t align);
+
 /* Slab primitive WITHOUT any zeroing — caller owns the memory state.
  * Returns dirty memory on cache hit; malloc'd (dirty) memory on cache miss.
  * Used by the Uninit alloc variants whose callers guarantee full field coverage. */
@@ -319,6 +354,11 @@ static inline void msSlabFree(void* p, size_t totalSize) {
 		return;
 	}
 	msMemFree(p);
+}
+
+static inline void msFreeCell(msRefHeader* h) {
+	if (__builtin_expect(msCellIsAligned(h), 0)) { msFreeAlignedCell(h, h->type->align); return; }
+	msSlabFree(h, msCellSize(h));
 }
 
 /* ===== Allocation ===== */
@@ -411,6 +451,31 @@ static inline void* msAllocTypedUninit(size_t size, const msTypeInfo* type) {
 	MS_LEDGER_ALLOC((void*)(h + 1), type);
 	MS_DRC_STAT_ADD(MS_DS_ALLOC, 1); MS_DRC_STAT_ADD(MS_DS_ALLOC_BYTES, total);
 	return (void*)(h + 1);
+}
+
+/* A payload that must sit on a multiple of align > 8, the most a header-first cell gives (an 8-byte-aligned
+ * header of 24 bytes in a 16-aligned block). Zeroed; align <= 8 is msAllocTyped, which the C compiler folds. */
+static inline void* msAllocTypedAligned(size_t size, const msTypeInfo* type, size_t align) {
+	if (align <= _Alignof(msRefHeader)) return msAllocTyped(size, type);
+	if (type == NULL || type->align != align) msRaiseAlignUnrecorded(align);
+	size_t gap = msAlignedHeaderSize(align);
+	size_t total = gap + size;
+	char* block = (char*)msMemCallocAligned(total, align);
+	msRefHeader* h = (msRefHeader*)(block + gap - sizeof(msRefHeader));
+	h->rootIdx = -1;
+	h->type = type;
+	MS_HCR_COUNT(type, 1);
+	h->allocSize = msCellAllocSize(total);
+	MS_LEDGER_ALLOC((void*)(h + 1), type);
+	MS_DRC_STAT_ADD(MS_DS_ALLOC, 1); MS_DRC_STAT_ADD(MS_DS_ALLOC_BYTES, total);
+	return (void*)(h + 1);
+}
+
+static inline void* msAllocArcAligned(size_t size, const msTypeInfo* type, size_t align) {
+	void* p = msAllocTypedAligned(size, type, align);
+	MS_RC_FAMILY_CHECK(p, true, "msAllocArc");
+	msHeader(p)->rc = MS_RC_INCREMENT;
+	return p;
 }
 
 /* ===== ARC Operations ===== */
@@ -568,7 +633,7 @@ static inline void msDestroyAndDispose(void* p) {
 		 * (UAF in markGray/getColor). */
 		if (h->rootIdx >= 0) msUnregisterCycle(p);
 		MS_HCR_COUNT(h->type, -1);
-		msSlabFree(h, msCellSize(h));
+		msFreeCell(h);
 	}
 }
 
@@ -578,6 +643,7 @@ static inline void msDropDispose(msSlab* slab, void* p) {
 	MS_DRC_STAT_ADD(MS_DS_FREE, 1);
 	if (h->rootIdx >= 0) msUnregisterCycle(p);
 	MS_HCR_COUNT(h->type, -1);
+	if (__builtin_expect(msCellIsAligned(h), 0)) { msFreeAlignedCell(h, h->type->align); return; }
 	int b = msSlabBucket(msCellSize(h));
 	if (b >= 0 && slab->count[b] < MS_SLAB_LIMIT) {
 		*(void**)h = slab->free[b];

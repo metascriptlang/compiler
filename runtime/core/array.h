@@ -28,6 +28,11 @@ static inline void msArrayPayloadFree(void* p) {
 	if ((((msArrayPayloadBase*)p)->cap & MS_STRLIT_FLAG) == 0) msMemFree(p);
 }
 
+/* A payload of elements aligned above 8 sits in a block that starts before it (msMemCallocAligned). */
+static inline void msArrayPayloadFreeAligned(void* p) {
+	if ((((msArrayPayloadBase*)p)->cap & MS_STRLIT_FLAG) == 0) msMemFreeAligned(p);
+}
+
 typedef struct {
 	int64_t cap;
 	double data[];
@@ -91,6 +96,30 @@ void* msArrayPrepareAdd(int64_t len, void* p, int64_t addLen, int64_t elemSize);
 
 /* Allocate payload without zero-filling. */
 void* msArrayPayloadNewUninit(int64_t cap, int64_t elemSize);
+
+/* Elements aligned above 8: the payload starts on a multiple of elemAlign and its elements elemAlign bytes in,
+ * where the generated payload struct puts them. A caller picks these by `__alignof__ > 8`, which folds. */
+void* msArrayPayloadNewAligned(int64_t cap, int64_t elemSize, int64_t elemAlign);
+void* msArrayPrepareAddAligned(int64_t len, void* p, int64_t addLen, int64_t elemSize, int64_t elemAlign);
+void* msArrayReserveAligned(int64_t len, void* p, int64_t cap, int64_t elemSize, int64_t elemAlign);
+void* msArrayPayloadDupAligned(const void* src, int64_t len, int64_t elemSize, int64_t elemAlign);
+
+#define msArrayPayloadFreeOf(p_) \
+	(__alignof__((p_)->data[0]) > 8 ? msArrayPayloadFreeAligned(p_) : msArrayPayloadFree(p_))
+#define msArrayFitCapOf(len, arr_p, p_) \
+	(__alignof__((p_)->data[0]) > 8 ? (void*)(arr_p) : msArrayFitCap((len), (arr_p), sizeof((p_)->data[0])))
+#define msArrayPayloadNewOf(cap, p_) \
+	(__alignof__((p_)->data[0]) > 8 \
+		? msArrayPayloadNewAligned((cap), sizeof((p_)->data[0]), __alignof__((p_)->data[0])) \
+		: msArrayPayloadNew((cap), sizeof((p_)->data[0])))
+#define msArrayPrepareAddOf(len, arr_p, n, p_) \
+	(__alignof__((p_)->data[0]) > 8 \
+		? msArrayPrepareAddAligned((len), (arr_p), (n), sizeof((p_)->data[0]), __alignof__((p_)->data[0])) \
+		: msArrayPrepareAdd((len), (arr_p), (n), sizeof((p_)->data[0])))
+#define msArrayReserveOf(len, arr_p, cap, p_) \
+	(__alignof__((p_)->data[0]) > 8 \
+		? msArrayReserveAligned((len), (arr_p), (cap), sizeof((p_)->data[0]), __alignof__((p_)->data[0])) \
+		: msArrayReserve((len), (arr_p), (cap), sizeof((p_)->data[0])))
 
 /* Ensure capacity >= cap with the length unchanged. */
 void* msArrayReserve(int64_t len, void* p, int64_t cap, int64_t elemSize);
@@ -217,8 +246,8 @@ void msUint8ArraySplice3(msUint8Array* arr, int64_t start, int64_t deleteCount, 
 	__typeof__((arr_ptr)->p->data[0]) msPushedValue_ = (__VA_ARGS__); \
 	if ((arr_ptr)->p == NULL || (((msArrayPayloadBase*)(arr_ptr)->p)->cap & ~MS_CAP_MASK) != 0 \
 		|| (arr_ptr)->len >= (int64_t)(((msArrayPayloadBase*)(arr_ptr)->p)->cap & MS_CAP_MASK)) { \
-		(arr_ptr)->p = (__typeof__((arr_ptr)->p))msArrayPrepareAdd( \
-			(arr_ptr)->len, (arr_ptr)->p, 1, sizeof((arr_ptr)->p->data[0])); \
+		(arr_ptr)->p = (__typeof__((arr_ptr)->p))msArrayPrepareAddOf( \
+			(arr_ptr)->len, (arr_ptr)->p, 1, (arr_ptr)->p); \
 	} \
 	(arr_ptr)->p->data[(arr_ptr)->len] = msPushedValue_; \
 	(arr_ptr)->len++; \
@@ -232,21 +261,21 @@ void msUint8ArraySplice3(msUint8Array* arr, int64_t start, int64_t deleteCount, 
 })
 
 #define msGenericArrayReserve(arr_ptr, n) do { \
-	(arr_ptr)->p = (__typeof__((arr_ptr)->p))msArrayReserve( \
-		(arr_ptr)->len, (arr_ptr)->p, (n), sizeof((arr_ptr)->p->data[0])); \
+	(arr_ptr)->p = (__typeof__((arr_ptr)->p))msArrayReserveOf( \
+		(arr_ptr)->len, (arr_ptr)->p, (n), (arr_ptr)->p); \
 } while(0)
 
 /* Give back the capacity past what a push loop reaching this length could hold. */
 #define msGenericArrayFitCap(arr_ptr) do { \
-	(arr_ptr)->p = (__typeof__((arr_ptr)->p))msArrayFitCap((arr_ptr)->len, (arr_ptr)->p, sizeof((arr_ptr)->p->data[0])); \
+	(arr_ptr)->p = (__typeof__((arr_ptr)->p))msArrayFitCapOf((arr_ptr)->len, (arr_ptr)->p, (arr_ptr)->p); \
 } while(0)
 
 /* Make room for n more elements; the length is unchanged. */
 #define msGenericArrayReserveMore(arr_ptr, n) do { \
 	int64_t msMore_ = (n); \
 	if (msMore_ > 0) { \
-		(arr_ptr)->p = (__typeof__((arr_ptr)->p))msArrayReserve( \
-			(arr_ptr)->len, (arr_ptr)->p, (arr_ptr)->len + msMore_, sizeof((arr_ptr)->p->data[0])); \
+		(arr_ptr)->p = (__typeof__((arr_ptr)->p))msArrayReserveOf( \
+			(arr_ptr)->len, (arr_ptr)->p, (arr_ptr)->len + msMore_, (arr_ptr)->p); \
 	} \
 } while(0)
 
@@ -256,8 +285,8 @@ void msUint8ArraySplice3(msUint8Array* arr, int64_t start, int64_t deleteCount, 
 	if (msBlockSrc_.len > 0) { \
 		if ((arr_ptr)->p == NULL || (((msArrayPayloadBase*)(arr_ptr)->p)->cap & ~MS_CAP_MASK) != 0 \
 			|| (arr_ptr)->len + msBlockSrc_.len > (int64_t)(((msArrayPayloadBase*)(arr_ptr)->p)->cap & MS_CAP_MASK)) { \
-			(arr_ptr)->p = (__typeof__((arr_ptr)->p))msArrayPrepareAdd( \
-				(arr_ptr)->len, (arr_ptr)->p, msBlockSrc_.len, sizeof((arr_ptr)->p->data[0])); \
+			(arr_ptr)->p = (__typeof__((arr_ptr)->p))msArrayPrepareAddOf( \
+				(arr_ptr)->len, (arr_ptr)->p, msBlockSrc_.len, (arr_ptr)->p); \
 		} \
 		memcpy(&(arr_ptr)->p->data[(arr_ptr)->len], msBlockSrc_.p->data, \
 			(size_t)msBlockSrc_.len * sizeof((arr_ptr)->p->data[0])); \
@@ -287,8 +316,8 @@ void msUint8ArraySplice3(msUint8Array* arr, int64_t start, int64_t deleteCount, 
 	if (_nl > (arr_ptr)->len) { \
 		if ((arr_ptr)->p == NULL || (((msArrayPayloadBase*)(arr_ptr)->p)->cap & ~MS_CAP_MASK) != 0 \
 			|| _nl > (int64_t)(((msArrayPayloadBase*)(arr_ptr)->p)->cap & MS_CAP_MASK)) { \
-			(arr_ptr)->p = (__typeof__((arr_ptr)->p))msArrayPrepareAdd( \
-				(arr_ptr)->len, (arr_ptr)->p, _nl - (arr_ptr)->len, sizeof((arr_ptr)->p->data[0])); \
+			(arr_ptr)->p = (__typeof__((arr_ptr)->p))msArrayPrepareAddOf( \
+				(arr_ptr)->len, (arr_ptr)->p, _nl - (arr_ptr)->len, (arr_ptr)->p); \
 		} \
 		memset(&(arr_ptr)->p->data[(arr_ptr)->len], 0, \
 			(_nl - (arr_ptr)->len) * sizeof((arr_ptr)->p->data[0])); \
@@ -305,7 +334,7 @@ void msUint8ArraySplice3(msUint8Array* arr, int64_t start, int64_t deleteCount, 
 
 /* Destroy (free payload). */
 #define msGenericArrayDestroy(arr_ptr) do { \
-	if ((arr_ptr)->p != NULL) { msArrayPayloadFree((arr_ptr)->p); (arr_ptr)->p = NULL; } \
+	if ((arr_ptr)->p != NULL) { msArrayPayloadFreeOf((arr_ptr)->p); (arr_ptr)->p = NULL; } \
 	(arr_ptr)->len = 0; \
 } while(0)
 

@@ -408,6 +408,18 @@ _Noreturn void msRaiseCellTooLarge(size_t total) {
 	exit(1);
 }
 
+_Noreturn void msRaiseAlignTooLarge(size_t align) {
+	msErrorf("Error: a type aligned to %llu bytes cannot be allocated: the alignment must be a power of two of at most 4096\n", (unsigned long long)align);
+	if (msFatalTrap != NULL) msFatalTrap();
+	exit(1);
+}
+
+_Noreturn void msRaiseAlignUnrecorded(size_t align) {
+	msErrorf("Error: an object aligned to %llu bytes was allocated with a TypeInfo that does not record that alignment, so it could not be freed\n", (unsigned long long)align);
+	if (msFatalTrap != NULL) msFatalTrap();
+	exit(1);
+}
+
 _Noreturn void msRaiseUnownedOverflow(void* p) {
 	msErrorf("Error: too many Unowned<%s> edges point at one %s\n", msTypeInfoShownName(msHeader(p)->type), msTypeInfoShownName(msHeader(p)->type));
 	if (msFatalTrap != NULL) msFatalTrap();

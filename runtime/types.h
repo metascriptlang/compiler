@@ -37,6 +37,7 @@ typedef struct msTypeInfo {
 	msDestroyProc releaseFn;  /* destroyFn without that part */
 	msTraceProc reachFn;      /* every counted child, acyclic too: msImmortalize's walk */
 	msDestroyProc decrefFn;   /* replaces the count drop: a future's count is released on its owner thread */
+	uint32_t align;           /* The type's C alignment when above 8, which the free needs to find the block; 0 otherwise */
 } msTypeInfo;
 
 #define MS_ACYCLIC_FLAG false

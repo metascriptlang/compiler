@@ -38,6 +38,43 @@ void* msArrayPayloadNew(int64_t cap, int64_t elemSize) {
 	return p;
 }
 
+void* msArrayPayloadNewAligned(int64_t cap, int64_t elemSize, int64_t elemAlign) {
+	if (cap == 0) return NULL;
+	int64_t totalSize = msArrayBytes(cap, elemSize) - (int64_t)sizeof(msArrayPayloadBase);
+	if (__builtin_add_overflow(totalSize, elemAlign, &totalSize)) msRaiseOverflow();
+	msArrayPayloadBase* p = (msArrayPayloadBase*)msMemCallocAligned((size_t)totalSize, (size_t)elemAlign);
+	p->cap = cap;
+	return p;
+}
+
+void* msArrayPayloadDupAligned(const void* src, int64_t len, int64_t elemSize, int64_t elemAlign) {
+	int64_t cap = ((const msArrayPayloadBase*)src)->cap & MS_CAP_MASK;
+	void* q = msArrayPayloadNewAligned(cap, elemSize, elemAlign);
+	memcpy((char*)q + elemAlign, (const char*)src + elemAlign, (size_t)(len * elemSize));
+	return q;
+}
+
+void* msArrayPrepareAddAligned(int64_t len, void* p, int64_t addLen, int64_t elemSize, int64_t elemAlign) {
+	if (addLen <= 0) return p;
+	if (p == NULL) return msArrayPayloadNewAligned(msArrayCountAdd(len, addLen), elemSize, elemAlign);
+	int64_t oldCap = ((msArrayPayloadBase*)p)->cap & MS_CAP_MASK;
+	int64_t needed = msArrayCountAdd(len, addLen);
+	int64_t owned = (((msArrayPayloadBase*)p)->cap & ~MS_CAP_MASK) == 0;
+	if (needed <= oldCap && owned) return p;
+	int64_t newCap = msArrayResizeCap(oldCap);
+	if (newCap < needed) newCap = needed;
+	void* q = msArrayPayloadNewAligned(newCap, elemSize, elemAlign);
+	memcpy((char*)q + elemAlign, (char*)p + elemAlign, (size_t)(len * elemSize));
+	if (owned) msArrayPayloadFreeAligned(p);
+	return q;
+}
+
+void* msArrayReserveAligned(int64_t len, void* p, int64_t cap, int64_t elemSize, int64_t elemAlign) {
+	if (p == NULL) return msArrayPayloadNewAligned(cap, elemSize, elemAlign);
+	if (cap <= len) return p;
+	return msArrayPrepareAddAligned(len, p, cap - len, elemSize, elemAlign);
+}
+
 void* msArrayPayloadNewUninit(int64_t cap, int64_t elemSize) {
 	if (cap == 0) return NULL;
 	int64_t totalSize = msArrayBytes(cap, elemSize);

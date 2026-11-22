@@ -184,7 +184,7 @@ void msStringCopy(msString* dest, msString src);
 
 /* --- Array lifecycle (unified) — uniquely owned payloads --- */
 /* Reference parity: payloads are never shared. DRC emits deep copy or move. */
-#define msArrayDestroy(arr)            do { if ((arr).p) { msArrayPayloadFree((arr).p); } (arr).p = NULL; (arr).len = 0; } while(0)
+#define msArrayDestroy(arr)            do { if ((arr).p) { msArrayPayloadFreeOf((arr).p); } (arr).p = NULL; (arr).len = 0; } while(0)
 #define msArrayWasMoved(arr)           do { (arr).len = 0; (arr).p = NULL; } while(0)
 /* msArrayCopy: 1-arg = in-place deep copy (detach from shared payload), 2-arg = deep copy into different dest.
  * Reference parity: =copy for seq always allocates a fresh payload (unique ownership). */
@@ -192,9 +192,14 @@ void msStringCopy(msString* dest, msString src);
 	if ((arr).p != NULL) { \
 		size_t _ac1_esz = sizeof((arr).p->data[0]); \
 		size_t _ac1_sz = sizeof(msArrayPayloadBase) + (size_t)((arr).p->cap & MS_CAP_MASK) * _ac1_esz; \
-		__typeof__((arr).p) _ac1_newp = (__typeof__((arr).p))msMemAlloc(_ac1_sz); \
-		_ac1_newp->cap = (arr).p->cap & MS_CAP_MASK; \
-		memcpy(_ac1_newp->data, (arr).p->data, (size_t)(arr).len * _ac1_esz); \
+		__typeof__((arr).p) _ac1_newp; \
+		if (__alignof__((arr).p->data[0]) > 8) { \
+			_ac1_newp = (__typeof__((arr).p))msArrayPayloadDupAligned((arr).p, (arr).len, _ac1_esz, __alignof__((arr).p->data[0])); \
+		} else { \
+			_ac1_newp = (__typeof__((arr).p))msMemAlloc(_ac1_sz); \
+			_ac1_newp->cap = (arr).p->cap & MS_CAP_MASK; \
+			memcpy(_ac1_newp->data, (arr).p->data, (size_t)(arr).len * _ac1_esz); \
+		} \
 		(arr).p = _ac1_newp; \
 	} \
 } while(0)
@@ -202,9 +207,13 @@ void msStringCopy(msString* dest, msString src);
 	if ((s).p != NULL) { \
 		size_t _ac_esz = sizeof((s).p->data[0]); \
 		size_t _ac_sz = sizeof(msArrayPayloadBase) + (size_t)((s).p->cap & MS_CAP_MASK) * _ac_esz; \
-		(d).p = (__typeof__((s).p))msMemAlloc(_ac_sz); \
-		(d).p->cap = (s).p->cap & MS_CAP_MASK; \
-		memcpy((d).p->data, (s).p->data, (size_t)(s).len * _ac_esz); \
+		if (__alignof__((s).p->data[0]) > 8) { \
+			(d).p = (__typeof__((s).p))msArrayPayloadDupAligned((s).p, (s).len, _ac_esz, __alignof__((s).p->data[0])); \
+		} else { \
+			(d).p = (__typeof__((s).p))msMemAlloc(_ac_sz); \
+			(d).p->cap = (s).p->cap & MS_CAP_MASK; \
+			memcpy((d).p->data, (s).p->data, (size_t)(s).len * _ac_esz); \
+		} \
 	} else { \
 		(d).p = NULL; \
 	} \

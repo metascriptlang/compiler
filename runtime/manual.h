@@ -244,10 +244,23 @@ static inline void* msAllocTyped(size_t size, const msTypeInfo* type) {
 
 #endif /* MSOS_BARE */
 
+/* Cells are never freed in manual mode, so an over-aligned payload is the same cell moved up inside spare room. */
+static inline void* msAllocTypedAligned(size_t size, const msTypeInfo* type, size_t align) {
+    if (align <= _Alignof(msRefHeader)) return msAllocTyped(size, type);
+    char* raw = (char*)msAllocTyped(size + align, type);
+    char* payload = (char*)(((uintptr_t)raw + align - 1) & ~(uintptr_t)(align - 1));
+    if (payload != raw) *((msRefHeader*)payload - 1) = *((msRefHeader*)raw - 1);
+    return payload;
+}
+
 /* Arc<T> box: manual mode has no RC and never frees, so the rc start value is
  * irrelevant — delegate to msAllocTyped. */
 static inline void* msAllocArc(size_t size, const msTypeInfo* type) {
     return msAllocTyped(size, type);
+}
+
+static inline void* msAllocArcAligned(size_t size, const msTypeInfo* type, size_t align) {
+    return msAllocTypedAligned(size, type, align);
 }
 
 /* drc.h's counterpart only skips the zero-fill; the arena and the calloc path
@@ -373,6 +386,19 @@ static inline void* msMemAllocN0(size_t n, size_t size) {
 
 static inline void msMemFree(void* p) {
     free(p);
+}
+
+static inline void* msMemCallocAligned(size_t size, size_t align) {
+    if (align > 4096 || (align & (align - 1)) != 0) __builtin_trap();
+    char* base = (char*)calloc(1, size + align - 1 + sizeof(uint16_t));
+    if (base == (void*)0) msRaiseOutOfMemory();
+    size_t offset = align - ((uintptr_t)base & (align - 1));
+    *(uint16_t*)(base + offset - sizeof(uint16_t)) = (uint16_t)offset;
+    return base + offset;
+}
+
+static inline void msMemFreeAligned(void* p) {
+    free((char*)p - *(uint16_t*)((char*)p - sizeof(uint16_t)));
 }
 
 /* ===== String runtime ===== */
