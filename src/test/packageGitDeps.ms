@@ -1,13 +1,8 @@
 // git: dependency boundary test: msc add, msc install and an import of a dependency served by a local
 // git repository, with the compiler under test run as a child whose HOME is a temp dir.
 // Run: msc run --target=raiser src/test/packageGitDeps.ms <msc>
-import { argv, cwd, execFileCapture, exit, platform } from "std/process";
+import { argv, cwd, env, execFileCapture, exit, platform } from "std/process";
 import { ensureDir, exists, readFile, removeAll, rename, writeFile } from "std/fs";
-
-if (platform == "windows") {
-	console.log("package-git-deps: skipped on windows (env HOME= child)");
-	exit(0);
-}
 
 interface CaseResult {
 	name: string;
@@ -16,17 +11,32 @@ interface CaseResult {
 }
 
 const params = argv.slice(1).filter((a: string): boolean => !a.startsWith("--"));
-const compiler = params.length > 0 && params[0].startsWith("/") ? params[0] : `${cwd()}/${params.length > 0 ? params[0] : "msc"}`;
+const compiler = params.length > 0 && (params[0].startsWith("/") || params[0].charAt(1) == ":") ? params[0] : `${cwd()}/${params.length > 0 ? params[0] : "msc"}`;
+
+// Git for Windows reads a /tmp path in its own tree, not the one the compiler means, so Windows names the drive.
+const tmpRoot = platform == "windows" ? `${cwd().slice(0, 2)}/tmp` : "/tmp";
+
+function fileUrl(path: string): string {
+	return `file://${path.startsWith("/") ? "" : "/"}${path}`;
+}
+
+function urlDirs(url: string): string {
+	return platform == "windows" ? url.replaceAll(":", "%3A") : url;
+}
 
 function makeRoot(): string {
 	let n = performance.now() as int64;
-	while (exists(`/tmp/msc-package-git-${n}`)) n = n + 1;
-	const dir = `/tmp/msc-package-git-${n}`;
+	while (exists(`${tmpRoot}/msc-package-git-${n}`)) n = n + 1;
+	const dir = `${tmpRoot}/msc-package-git-${n}`;
 	ensureDir(dir);
 	return dir;
 }
 
 const root = makeRoot();
+const noGitConfig = `${root}/gitconfig`;
+put(noGitConfig, "");
+env.set("GIT_CONFIG_NOSYSTEM", "1");
+env.set("GIT_CONFIG_GLOBAL", noGitConfig);
 const results: CaseResult[] = [];
 
 function record(name: string, expected: string, actual: string): void {
@@ -52,8 +62,14 @@ interface Ran {
 }
 
 function msc(home: string, dir: string, args: string[], path: string = ""): Ran {
-	const pre = [`HOME=${home}`].concat(path == "" ? [] : [`PATH=${path}`]);
-	const r = execFileCapture("/usr/bin/env", pre.concat([compiler]).concat(args), dir);
+	const saved = ["HOME", "USERPROFILE", "PATH"].map((name: string): string => env.get(name));
+	env.set("HOME", home);
+	env.set("USERPROFILE", home);
+	if (path != "") env.set("PATH", path);
+	const r = execFileCapture(compiler, args, dir);
+	env.set("HOME", saved[0]);
+	env.set("USERPROFILE", saved[1]);
+	env.set("PATH", saved[2]);
 	if (r.ok) return { ok: true, text: r.value.trim() };
 	return { ok: false, text: (r.error.output + r.error.errorOutput).trim() };
 }
@@ -86,7 +102,7 @@ git(work, ["tag", "-a", "-m", "annotated", "v1.0.0"]);
 git(work, ["tag", "light"]);
 const commit = git(work, ["rev-parse", "HEAD"]);
 git(root, ["clone", "-q", "--bare", work, repo]);
-const url = `file://${repo}`;
+const url = fileUrl(repo);
 
 function project(name: string): string {
 	const dir = `${root}/${name}`;
@@ -106,7 +122,7 @@ record("add locks a tree hash", "sha256-", field(lockTag, "integrity").slice(0, 
 const tagBuild = readFile(`${appTag}/build.ms`);
 const tagBuildText = tagBuild.ok ? tagBuild.value : "";
 record("add names the dependency in build.ms", "true", tagBuildText.includes(`"greeter": "git:${url}@v1.0.0"`).toString());
-record("add fetched the tree into the cache without its history", "true|false", `${exists(`${homeA}/.metascript/cache/extracted/${url}@${commit}/index.ms`)}|${exists(`${homeA}/.metascript/cache/extracted/${url}@${commit}/.git`)}`);
+record("add fetched the tree into the cache without its history", "true|false", `${exists(`${homeA}/.metascript/cache/extracted/${urlDirs(url)}@${commit}/index.ms`)}|${exists(`${homeA}/.metascript/cache/extracted/${urlDirs(url)}@${commit}/.git`)}`);
 record("a program imports the dependency by name", "hi from git", msc(homeA, appTag, ["run", "--target=raiser", "main.ms"]).text.split("\n").pop());
 
 const homeB = `${root}/homeB`;
@@ -132,12 +148,12 @@ const unreachable = msc(homeC, appTag, ["install"]);
 record("install of a missing entry fetches and fails when the remote is gone", "false|true", `${unreachable.ok}|${unreachable.text.includes("greeter@git:")}`);
 rename(`${repo}.away`, repo);
 const fetched = msc(homeC, appTag, ["install"]);
-record("install fetches a missing entry at its locked commit", "true|true", `${fetched.ok}|${exists(`${homeC}/.metascript/cache/extracted/${url}@${commit}/index.ms`)}`);
+record("install fetches a missing entry at its locked commit", "true|true", `${fetched.ok}|${exists(`${homeC}/.metascript/cache/extracted/${urlDirs(url)}@${commit}/index.ms`)}`);
 const again = msc(homeC, appTag, ["install"]);
 record("a second install fetches nothing", "true|false", `${again.ok}|${again.text.includes("fetching")}`);
 
 const lockedHash = field(lockTag, "integrity");
-put(`${homeC}/.metascript/cache/extracted/${url}@${commit}/index.ms`, "export function greeting(): string { return \"tampered\"; }\n");
+put(`${homeC}/.metascript/cache/extracted/${urlDirs(url)}@${commit}/index.ms`, "export function greeting(): string { return \"tampered\"; }\n");
 const tampered = msc(homeC, appTag, ["install"]);
 const computedHash = tampered.text.split("tree has '").pop().split("'")[0];
 record("a tampered cache tree is refused naming the dep and both hashes", "false|true|true|true", `${tampered.ok}|${tampered.text.includes("greeter@git:")}|${tampered.text.includes(`declares '${lockedHash}'`)}|${computedHash.startsWith("sha256-") && computedHash != lockedHash}`);
@@ -150,7 +166,7 @@ const homeD = `${root}/homeD`;
 ensureDir(homeD);
 const badLock = msc(homeD, appBadLock, ["install"]);
 record("a tampered lock hash is refused naming both hashes", "false|true|true", `${badLock.ok}|${badLock.text.includes("declares 'sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA='")}|${badLock.text.includes(`tree has '${lockedHash}'`)}`);
-record("a refused fetch leaves nothing in the cache", "false", exists(`${homeD}/.metascript/cache/extracted/${url}@${commit}`).toString());
+record("a refused fetch leaves nothing in the cache", "false", exists(`${homeD}/.metascript/cache/extracted/${urlDirs(url)}@${commit}`).toString());
 
 const homeE = `${root}/homeE`;
 ensureDir(homeE);
@@ -167,7 +183,7 @@ function makeRepo(name: string, deps: string, body: string): string {
 	git(dir, ["commit", "-q", "-m", "first"]);
 	git(dir, ["tag", "v1"]);
 	git(root, ["clone", "-q", "--bare", dir, `${root}/${name}.git`]);
-	return `file://${root}/${name}.git`;
+	return fileUrl(`${root}/${name}.git`);
 }
 
 function secondCommit(name: string): string {
@@ -260,8 +276,8 @@ put(`${two}/msc.lock`, mixed);
 const mixedInstall = msc(homeJ, two, ["install"]);
 record("install refuses a lock whose pin is not the version a dependent names", "false|true|true|true", `${mixedInstall.ok}|${mixedInstall.text.includes("d has two versions in the graph")}|${mixedInstall.text.includes(`@${commitD2} wanted by the lock`)}|${mixedInstall.text.includes("@v1 wanted by b2")}`);
 
-const cycleX = `file://${root}/x.git`;
-const cycleY = `file://${root}/y.git`;
+const cycleX = fileUrl(`${root}/x.git`);
+const cycleY = fileUrl(`${root}/y.git`);
 makeRepo("x", `"y": "git:${cycleY}@v1"`, "export const x = 1;\n");
 makeRepo("y", `"x": "git:${cycleX}@v1"`, "export const y = 1;\n");
 const cycle = appWith("cycle", "console.log(\"x\");\n");
@@ -269,7 +285,7 @@ const cycleAdd = msc(homeJ, cycle, ["add", `x@git:${cycleX}@v1`]);
 record("a dependency cycle is refused naming it", "false|true", `${cycleAdd.ok}|${cycleAdd.text.includes("dependency cycle: x -> y -> x")}`);
 
 const cCommit = field(chainLock.slice(Math.max(chainLock.indexOf('"c@git'), 0)), "commit");
-const cTree = `${homeG}/.metascript/cache/extracted/${urlC}@${cCommit}`;
+const cTree = `${homeG}/.metascript/cache/extracted/${urlDirs(urlC)}@${cCommit}`;
 if (cCommit != "" && exists(cTree)) put(`${cTree}/index.ms`, "export function c(): string { return \"tampered\"; }\n");
 const tamperedChain = msc(homeG, chain, ["install"]);
 record("a tampered transitive package fails install naming it", "false|true|true", `${tamperedChain.ok}|${tamperedChain.text.includes("c@git:")}|${tamperedChain.text.includes("hash mismatch")}`);
