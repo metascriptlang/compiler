@@ -2659,7 +2659,7 @@ function compilePlatformRuntime(includePaths: HashSet<string>, allFlags: string,
 	if (opts.targetOs == "emcc") {
 		rtFiles = "runtime/promise/dispatchEmcc.c\nruntime/promise/pool.c\nruntime/promise/awaitGroup.c";
 	} else if (opts.targetOs == "wasm") {
-		rtFiles = "runtime/promise/dispatchWasm.c\nruntime/promise/pool.c\nruntime/promise/awaitGroup.c";
+		rtFiles = "runtime/promise/pool.c\nruntime/promise/awaitGroup.c";
 	} else {
 		// Desktop: full dispatcher + thread pool + selectors
 		rtFiles = "runtime/promise/dispatchFull.c";

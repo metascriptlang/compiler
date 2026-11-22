@@ -1,0 +1,468 @@
+// The event loop of the single-threaded targets, --os=wasm and --os=emcc: one dispatcher, a callback
+// deque and a timer heap, no selector and no pool. The names are the ones runtime/promise/dispatch.h
+// declares and emitted code calls.
+
+@include("runtime/promise/dispatchMs.h");
+
+extern struct Closure from "msClosure" {
+	fn: Ptr<void>;
+	env: Ptr<void> | null;
+}
+
+extern struct Timer from "msTimer" {
+	finishAtMs: int64;
+	fut: Ptr<void> | null;
+	cb: Closure;
+	id: int64;
+	periodMs: int64;
+	cancelled: boolean;
+}
+
+extern struct TimerHeap from "msTimerHeap" {
+	data: Ptr<Timer>;
+	len: int32;
+	cap: int32;
+}
+
+extern struct CallbackDeque from "msCallbackDeque" {
+	items: Ptr<Closure>;
+	head: int32;
+	tail: int32;
+	cap: int32;
+}
+
+extern struct Dispatcher from "msDispatcher" {
+	timers: TimerHeap;
+	callbacks: CallbackDeque;
+}
+
+extern struct FutureVoid from "msFuture_void" {}
+
+extern struct AsyncEnv from "msAsyncCbEnv" {
+	stepper: Closure;
+}
+
+extern function msMemAlloc(size: uint64): Ptr<void>;
+extern function msMemAlloc0(size: uint64): Ptr<void>;
+extern function msMemAllocN0(count: uint64, size: uint64): Ptr<void>;
+extern function msMemFree(p: Ptr<void>): void;
+extern function msRealloc(old: Ptr<void> | null, oldSize: uint64, newSize: uint64): Ptr<void>;
+extern function msIncRef(p: Ptr<void>): void;
+extern function msFutureCreate(): Ptr<void>;
+extern function msArmExitDrain(): void;
+extern function msDispatchFinished(fut: Ptr<void>): boolean;
+extern function msDispatchFinish(fut: Ptr<void>): void;
+extern function msDispatchValue(fut: Ptr<void>): Ptr<void> | null;
+extern function msDispatchFire(fut: Ptr<void>): void;
+extern function msDispatchRun(cb: Closure): void;
+extern function msDispatchRunTimer(cb: Closure): void;
+extern function msDispatchDecref(p: Ptr<void>): void;
+extern function msDispatchDrcDestroy(fut: Ptr<void>): void;
+extern function msDispatchInstallCallSoon(): void;
+extern function msDispatchCallSoonIdle(): boolean;
+extern function msDispatchStep(stepper: Closure): Ptr<void> | null;
+extern function msDispatchWatchStep(next: Ptr<void>, raw: Ptr<void>): void;
+
+when (wasm) {
+	@include("time.h");
+
+	extern struct Timespec from "struct timespec" { tv_sec: int64; tv_nsec: int64; }
+	extern function clock_gettime(clock: int32, ref ts: Timespec): int32;
+	extern function nanosleep(ref pause: Timespec, rest: Ptr<Timespec> | null): int32;
+	extern const CLOCK_MONOTONIC: int32;
+
+	@exportName("msMonoTimeMs")
+	function monoTimeMs(): int64 {
+		let ts: Timespec = {};
+		clock_gettime(CLOCK_MONOTONIC, ts);
+		return ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+	}
+
+	@exportName("msSleepMs")
+	function sleepMs(ms: int32): void {
+		let pause: Timespec = {};
+		pause.tv_sec = ms / 1000;
+		pause.tv_nsec = (ms % 1000) * 1000000;
+		nanosleep(pause, null);
+	}
+
+	function idle(ms: int32): void {
+		sleepMs(ms);
+	}
+	function hostPumped(): boolean { return false; }
+	function hostWake(delayMs: int32): void {}
+	function hostWaitRefused(what: cstring): void {}
+} else {
+	extern function msMonoTimeMs(): int64;
+	extern function msEmccIdle(ms: int32): void;
+	extern function msHostPumped(): boolean;
+	extern function msHostWake(delayMs: int32): void;
+	extern function msHostWaitRefused(what: cstring): never;
+
+	function monoTimeMs(): int64 { return msMonoTimeMs(); }
+	function idle(ms: int32): void { msEmccIdle(ms); }
+	function hostPumped(): boolean { return msHostPumped(); }
+	function hostWake(delayMs: int32): void { msHostWake(delayMs); }
+	function hostWaitRefused(what: cstring): void { msHostWaitRefused(what); }
+}
+
+function dequeInit(ref q: CallbackDeque): void {
+	q.cap = 64;
+	q.items = msMemAllocN0(q.cap as uint64, sizeof Closure as uint64) as Ptr<Closure>;
+	q.head = 0;
+	q.tail = 0;
+}
+
+function dequeLen(ref q: CallbackDeque): int32 {
+	return (q.tail - q.head + q.cap) & (q.cap - 1);
+}
+
+function dequeAppend(ref q: CallbackDeque, cb: Closure): void {
+	let next = (q.tail + 1) & (q.cap - 1);
+	if (next == q.head) {
+		const newCap = q.cap * 2;
+		const newItems = msMemAllocN0(newCap as uint64, sizeof Closure as uint64) as Ptr<Closure>;
+		let count: int32 = 0;
+		let i = q.head;
+		while (i != q.tail) {
+			newItems[count] = q.items[i];
+			count += 1;
+			i = (i + 1) & (q.cap - 1);
+		}
+		msMemFree(q.items as Ptr<void>);
+		q.items = newItems;
+		q.head = 0;
+		q.tail = count;
+		q.cap = newCap;
+		next = (q.tail + 1) & (q.cap - 1);
+	}
+	q.items[q.tail] = cb;
+	q.tail = next;
+}
+
+function heapPush(ref h: TimerHeap, ref t: Timer): void {
+	if (h.len >= h.cap) {
+		const oldCap = h.cap;
+		h.cap = oldCap > 0 ? oldCap * 2 : 16;
+		h.data = msRealloc(h.data as Ptr<void>, (oldCap as uint64) * (sizeof Timer as uint64), (h.cap as uint64) * (sizeof Timer as uint64)) as Ptr<Timer>;
+	}
+	h.data[h.len] = t;
+	let i = h.len;
+	h.len += 1;
+	while (i > 0) {
+		const parent = (i - 1) >> 1;
+		if (h.data[parent].finishAtMs <= h.data[i].finishAtMs) break;
+		const swap = h.data[i];
+		h.data[i] = h.data[parent];
+		h.data[parent] = swap;
+		i = parent;
+	}
+}
+
+function heapPop(ref h: TimerHeap): Timer {
+	const top = h.data[0];
+	h.len -= 1;
+	h.data[0] = h.data[h.len];
+	let i: int32 = 0;
+	while (true) {
+		const left = 2 * i + 1;
+		const right = 2 * i + 2;
+		let smallest = i;
+		if (left < h.len && h.data[left].finishAtMs < h.data[smallest].finishAtMs) smallest = left;
+		if (right < h.len && h.data[right].finishAtMs < h.data[smallest].finishAtMs) smallest = right;
+		if (smallest == i) break;
+		const swap = h.data[i];
+		h.data[i] = h.data[smallest];
+		h.data[smallest] = swap;
+		i = smallest;
+	}
+	return top;
+}
+
+let dispatcher: Ptr<Dispatcher> | null = null;
+
+@exportName("msDispatchCallSoon")
+function callSoon(cb: Closure): void {
+	const d = dispatcher as Ptr<Dispatcher>;
+	if (hostPumped() && dequeLen(d.callbacks) == 0) hostWake(0);
+	dequeAppend(d.callbacks, cb);
+}
+
+@exportName("msGetDispatcher")
+function getDispatcher(): Ptr<Dispatcher> {
+	if (dispatcher == null) {
+		const created = msMemAlloc0(sizeof Dispatcher as uint64) as Ptr<Dispatcher>;
+		dispatcher = created;
+		dequeInit(created.callbacks);
+		msDispatchInstallCallSoon();
+		msArmExitDrain();
+	}
+	return dispatcher as Ptr<Dispatcher>;
+}
+
+@exportName("msHasDispatcher")
+function hasDispatcher(): boolean {
+	return dispatcher != null;
+}
+
+function hostTimerWait(ref h: TimerHeap): int32 {
+	const wait = h.data[0].finishAtMs - monoTimeMs();
+	return wait > 1 ? wait as int32 : 1;
+}
+
+function pushTimer(ref t: Timer): void {
+	const h = getDispatcher();
+	heapPush(h.timers, t);
+	if (hostPumped() && h.timers.data[0].finishAtMs == t.finishAtMs) hostWake(hostTimerWait(h.timers));
+}
+
+@exportName("msProcessTimers")
+function processTimers(d: Ptr<Dispatcher>, ref didWork: boolean): int32 {
+	const now = monoTimeMs();
+	while (d.timers.len > 0 && d.timers.data[0].finishAtMs <= now) {
+		const t = heapPop(d.timers);
+		didWork = true;
+		if (t.fut != null) {
+			const fut = t.fut as Ptr<void>;
+			if (!msDispatchFinished(fut)) {
+				msDispatchFinish(fut);
+				msDispatchFire(fut);
+			}
+			continue;
+		}
+		if (t.periodMs > 0 && !t.cancelled && t.cb.fn != null) {
+			let next = t;
+			next.finishAtMs = now + t.periodMs;
+			heapPush(d.timers, next);
+		}
+		if (t.cancelled || t.cb.fn == null) {
+			if (t.cb.env != null) msDispatchDecref(t.cb.env as Ptr<void>);
+			continue;
+		}
+		msDispatchRunTimer(t.cb);
+		if (t.periodMs == 0 && t.cb.env != null) msDispatchDecref(t.cb.env as Ptr<void>);
+	}
+	return d.timers.len > 0 ? (d.timers.data[0].finishAtMs - now) as int32 : -1;
+}
+
+@exportName("msProcessCallbacks")
+function processCallbacks(d: Ptr<Dispatcher>, ref didWork: boolean): void {
+	const count = dequeLen(d.callbacks);
+	for (let i: int32 = 0; i < count; i++) {
+		const cb = d.callbacks.items[d.callbacks.head];
+		d.callbacks.head = (d.callbacks.head + 1) & (d.callbacks.cap - 1);
+		msDispatchRun(cb);
+		didWork = true;
+	}
+}
+
+@exportName("msAdjustTimeout")
+function adjustTimeout(d: Ptr<Dispatcher>, pollTimeout: int32, nextTimerMs: int32): int32 {
+	return nextTimerMs < pollTimeout ? nextTimerMs : pollTimeout;
+}
+
+@exportName("msNotifyFutureComplete")
+function notifyFutureComplete(): void {}
+
+@exportName("msWorkerWaitOnFuture")
+function workerWaitOnFuture(fut: Ptr<void>): void {}
+
+@exportName("msActorWakeEventLoop")
+function actorWakeEventLoop(): void {}
+
+@exportName("msEnsureWakePipe")
+function ensureWakePipe(): void {}
+
+@exportName("msRunOnce")
+function runOnce(timeoutMs: int32): boolean {
+	const d = getDispatcher();
+	let didWork = false;
+	processTimers(d, didWork);
+	processCallbacks(d, didWork);
+	if (!hostPumped() && !didWork && timeoutMs > 0) idle(timeoutMs > 5 ? 5 : timeoutMs);
+	return didWork;
+}
+
+@exportName("msb_pump_step")
+function hostPump(): int32 {
+	const d = getDispatcher();
+	let didWork = false;
+	processCallbacks(d, didWork);
+	processTimers(d, didWork);
+	processCallbacks(d, didWork);
+	if (dequeLen(d.callbacks) > 0) return 0;
+	return d.timers.len == 0 ? -1 : hostTimerWait(d.timers);
+}
+
+@exportName("msPoll")
+function poll(timeoutMs: int32): void {
+	runOnce(timeoutMs);
+}
+
+@exportName("msNothingCanSettle")
+function nothingCanSettle(): boolean {
+	return !runOnce(0);
+}
+
+@exportName("msWaitForReady")
+function waitForReady(fut: Ptr<void>): void {
+	getDispatcher();
+	while (!msDispatchFinished(fut)) {
+		if (hostPumped()) {
+			if (!runOnce(0)) hostWaitRefused("a synchronous wait for a pending promise");
+		} else {
+			runOnce(5);
+		}
+	}
+}
+
+@exportName("msWaitFor")
+function waitFor(fut: Ptr<void>): Ptr<void> | null {
+	waitForReady(fut);
+	return msDispatchValue(fut);
+}
+
+@exportName("msRunForever")
+function runForever(): void {
+	if (hostPumped()) hostWaitRefused("running the event loop forever");
+	while (true) runOnce(100);
+}
+
+@exportName("msSleepAsync")
+function sleepAsync(ms: int32): Ptr<FutureVoid> {
+	const fut = msFutureCreate();
+	let t: Timer = {};
+	t.finishAtMs = monoTimeMs() + ms;
+	t.fut = fut;
+	pushTimer(t);
+	return fut as Ptr<FutureVoid>;
+}
+
+let timerSeq: int64 = 0;
+
+function armTimer(cb: Closure, ms: number, periodMs: int64): int64 {
+	if (cb.env != null) msIncRef(cb.env as Ptr<void>);
+	let delay = ms as int64;
+	if (delay < 0) delay = 0;
+	timerSeq += 1;
+	let t: Timer = {};
+	t.finishAtMs = monoTimeMs() + delay;
+	t.cb = cb;
+	t.id = timerSeq;
+	t.periodMs = periodMs;
+	pushTimer(t);
+	return timerSeq;
+}
+
+function cancelTimer(id: int64): void {
+	const h = getDispatcher();
+	for (let i: int32 = 0; i < h.timers.len; i += 1) {
+		if (h.timers.data[i].id == id) {
+			h.timers.data[i].cancelled = true;
+			h.timers.data[i].periodMs = 0;
+			break;
+		}
+	}
+}
+
+@exportName("msSetTimeout")
+function setTimeoutMs(cb: Closure, ms: number): number {
+	return armTimer(cb, ms, 0) as number;
+}
+
+@exportName("msSetInterval")
+function setIntervalMs(cb: Closure, ms: number): number {
+	let period = ms as int64;
+	if (period < 1) period = 1;
+	return armTimer(cb, ms, period) as number;
+}
+
+@exportName("msClearTimeout")
+function clearTimeoutMs(id: number): void {
+	cancelTimer(id as int64);
+}
+
+@exportName("msClearInterval")
+function clearIntervalMs(id: number): void {
+	cancelTimer(id as int64);
+}
+
+@exportName("msGetWakePipeFd")
+function getWakePipeFd(): int32 {
+	return -1;
+}
+
+@exportName("msDestroyDispatcher")
+function destroyDispatcher(): void {
+	if (dispatcher != null) {
+		const d = dispatcher as Ptr<Dispatcher>;
+		msMemFree(d.callbacks.items as Ptr<void>);
+		msMemFree(d.timers.data as Ptr<void>);
+		msMemFree(d as Ptr<void>);
+		dispatcher = null;
+	}
+}
+
+@exportName("msCompletionQueueDrain")
+function completionQueueDrain(): boolean {
+	return false;
+}
+
+@exportName("msLoopCompletionQueue")
+function loopCompletionQueue(): Ptr<void> | null {
+	return null;
+}
+
+// The producer has already stored the value or error and set finished, as on the threaded drain:
+// fire the callbacks, never overwrite the stored result.
+@exportName("msCompletionQueuePush")
+function completionQueuePush(fut: Ptr<void> | null, isFail: boolean, error: Ptr<void> | null): void {
+	if (fut != null) msDispatchFire(fut as Ptr<void>);
+}
+
+@exportName("msCompletionQueuePushOwned")
+function completionQueuePushOwned(fut: Ptr<void> | null, isFail: boolean, error: Ptr<void> | null): void {
+	completionQueuePush(fut, isFail, error);
+}
+
+@exportName("msAsyncCb")
+function asyncCb(raw: Ptr<void>): void {
+	const e = raw as Ptr<AsyncEnv>;
+	let next = msDispatchStep(e.stepper);
+	when (emcc) {
+		while (msDispatchCallSoonIdle() && next != null && msDispatchFinished(next as Ptr<void>)) {
+			msDispatchDrcDestroy(next as Ptr<void>);
+			next = msDispatchStep(e.stepper);
+		}
+		if (next == null) {
+			if (e.stepper.env != null) msDispatchDecref(e.stepper.env as Ptr<void>);
+			msMemFree(raw);
+			return;
+		}
+		msDispatchWatchStep(next as Ptr<void>, raw);
+		msDispatchDrcDestroy(next as Ptr<void>);
+	} else {
+		while (next != null && msDispatchFinished(next as Ptr<void>)) {
+			next = msDispatchStep(e.stepper);
+		}
+		if (next == null) {
+			msMemFree(raw);
+			return;
+		}
+		msDispatchWatchStep(next as Ptr<void>, raw);
+	}
+}
+
+@exportName("msEnsureOwnerDispatcher")
+function ensureOwnerDispatcher(): void {
+	getDispatcher();
+}
+
+@exportName("msAsyncStart")
+function asyncStart(retFut: Ptr<void> | null, stepper: Closure): void {
+	getDispatcher();
+	const env = msMemAlloc(sizeof AsyncEnv as uint64) as Ptr<AsyncEnv>;
+	env.stepper = stepper;
+	if (stepper.env != null) msIncRef(stepper.env as Ptr<void>);
+	asyncCb(env as Ptr<void>);
+}

@@ -1,5 +1,8 @@
 // Platform-specific @compile (dispatch, pool, selectors) moved to src/compiler/compile.ms
 // — the compiler knows osTarget and picks only the right files.
+when (wasm || emcc) {
+	import "./dispatchWasm";
+}
 when (drc && !bare && !solana) {
 	import "./combinator";
 	import "./moduleEval";
