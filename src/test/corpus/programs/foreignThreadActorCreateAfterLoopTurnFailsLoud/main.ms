@@ -6,6 +6,7 @@
 import { sleepAsync } from "std/core/promise";
 
 @include("../foreignThreadActorCreateFailsLoud/foreign.h")
+@compile("../foreignThreadActorCreateFailsLoud/abortProbe.c")
 @compile("../foreignThreadActorCreateFailsLoud/foreign.c")
 extern function msTestActorOnForeignThread(): int32;
 

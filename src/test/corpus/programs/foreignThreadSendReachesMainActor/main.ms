@@ -4,8 +4,8 @@
 // @skip-raiser: binds the C fixture foreign.c, whose pthread has no Raiser host bridge
 import { sleepAsync } from "std/core/promise";
 
-@include("../foreignThreadActorCreateFailsLoud/foreign.h")
-@compile("../foreignThreadActorCreateFailsLoud/foreign.c")
+@include("./foreign.h")
+@compile("./foreign.c")
 extern function msTestSendOnForeignThread(): int32;
 
 actor B {

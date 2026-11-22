@@ -3,6 +3,7 @@
 // @skip-js: binds the C fixture foreign.c, which creates an actor from a pthread the runtime did not create
 // @skip-raiser: binds the C fixture foreign.c, whose pthread has no Raiser host bridge
 @include("./foreign.h")
+@compile("./abortProbe.c")
 @compile("./foreign.c")
 extern function msTestActorOnForeignThread(): int32;
 
