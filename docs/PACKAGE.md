@@ -767,8 +767,25 @@ still gates every land; these nodes run beside it. What the code cannot say, mea
   -DlaneLimit=<limit> lanes`, the node logs one after another are the lane log, and a node's `RC` is
   the lane's. Outside `--record`, an unset variable names all of them on Linux (since
   `094bfb7bdc5`; under `--release` too since 2026-11-19) and all but tsan on macOS (since
-  2026-11-19), and the gate prints `gate: lanes run through the build graph`; set empty, under
-  `--record` and on Windows, the gate runs its lanes directly. A lane named there that has no such run
+  2026-11-19), and on Windows boundary, build, cache, crypto, guard, suite and tests, the lanes
+  measured there (since 2026-11-22), and the gate prints `gate: lanes run through the build graph`;
+  set empty and under `--record`, the gate runs its lanes directly. On d87 (2026-11-22, one tree,
+  `GATE_TRIAGE=0`) the two runs printed the same lane lines and the same red names but one setup line of
+  `nativeBuildBoundary.ms` (boundary's were the build-graph pins fixed on Windows since; guard's
+  and the tests timeout are main's there):
+
+  ```
+  through the graph (6181 s)                    directly (6259 s)
+  gate: build 7m51s · 0 red                     gate: build 8m26s · 0 red
+  gate: boundary 10m21s · 13 red · 13 new       gate: boundary 28m28s · 13 red · 13 new
+  gate: cache 47m42s · 0 red                    gate: cache 47m27s · 0 red
+  gate: tests 94m41s · 1 red (timed out)        gate: tests 95m35s · 1 red (timed out)
+  gate: crypto 14m10s · 0 red                   gate: crypto 31m42s · 0 red
+  gate: guard 55m30s · 16 red · 1 known · 15 new  gate: guard 83m56s · 16 red · 1 known · 15 new
+  ```
+
+  The suite lane matched in an earlier pair on d87 (43 red in both). Not measured on Windows
+  through the graph: fmt, lsp, tools, hcr, solana, corpus and san, which run directly there. A lane named there that has no such run
   stops the gate with an error that names it. Each pair below is two fresh checkouts of one tree on rtx, 2026-11-15,
   `GATE_TRIAGE=0`, the second with the variable:
 
