@@ -276,6 +276,14 @@ test "iterator range: floating-point steps compute start + step * i, not repeate
 	assert firstOf(Iterator.range(0, 1, { step: 0.3, inclusive: true }), 20) == "0,0.3,0.6,0.8999999999999999";
 }
 
+test "iterator range: the trip count stops where testing each value against end stops" {
+	assert firstOf(Iterator.range(1.2, 2.2, 0.1), 20).split(",").length == 10;
+	assert firstOf(Iterator.range(1.2, 2.2, { step: 0.1, inclusive: true }), 20).endsWith(",2.1,2.2");
+	assert firstOf(Iterator.range(9007199254740992, 9007199254740996, 1), 20)
+		== "9007199254740992,9007199254740992,9007199254740994";
+	assert firstOf(Iterator.range(1, 0.2, { step: -0.2, inclusive: true }), 20).split(",").length == 4;
+}
+
 test "iterator range: an infinite end is lazy and the iterator composes with the helpers" {
 	assert firstOf(Iterator.range(0, Infinity), 4) == "0,1,2,3";
 	assert firstOf(Iterator.range(0, Infinity, 5), 3) == "0,5,10";
