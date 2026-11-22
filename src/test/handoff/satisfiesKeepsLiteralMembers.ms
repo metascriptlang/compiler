@@ -392,3 +392,33 @@ test "satisfiesKeepsLiteralMembers: two overloads whose this both admit the valu
 		"a.who();";
 	assert hasError(source, "Ambiguous call to overloaded extension method 'who'");
 }
+
+const OVERLOADS = SHAPE + "interface Base { kind: Kind }\ninterface Box { w: number; h: number }\n";
+const KEPT = "const p = { kind: \"circle\", size: 2 } satisfies Shape;\n";
+
+test "satisfiesKeepsLiteralMembers: an overloaded function takes the value where a single function does" {
+	assert strictErrorCount(OVERLOADS + "function who(s: Readonly<Shape>): string { return s.kind; }\n" + KEPT + "who(p);") == 0;
+	assert strictErrorCount(OVERLOADS + "function who(s: Readonly<Shape>): string;\nfunction who(s: string): string;\nfunction who(s: Readonly<Shape> | string): string { return \"k\"; }\n" + KEPT + "who(p); who(\"x\");") == 0;
+	assert strictErrorCount(OVERLOADS + "function who(s: Readonly<Shape>): string { return \"s\"; }\nfunction who(s: Readonly<Box>): string { return \"b\"; }\n" + KEPT + "who(p);") == 0;
+	assert strictErrorCount(OVERLOADS + "function who(s: Readonly<Shape>): string;\nfunction who(s: Readonly<Base>): string;\nfunction who(s: Readonly<Shape> | Readonly<Base>): string { return \"k\"; }\n" + KEPT + "who(p);") == 0;
+}
+
+test "satisfiesKeepsLiteralMembers: an overload set takes a held value, its copy and a generic instance" {
+	const held = "type Item = { id: string | number };\nfunction who(s: Readonly<Item>): string { return \"i\"; }\nfunction who(s: string): string { return \"s\"; }\nconst p = { id: 7 } satisfies Item;\nconst c = p;\nwho(p); who(c);";
+	assert strictErrorCount(held) == 0;
+	const generic = "type Box2<T> = { value: T; tag: \"box\" | \"bag\" };\nfunction who<T>(s: Readonly<Box2<T>>): string;\nfunction who(s: string): string;\nfunction who<T>(s: Readonly<Box2<T>> | string): string { return \"k\"; }\nconst p = { value: 1.5, tag: \"box\" } satisfies Box2<number>;\nwho(p);";
+	assert strictErrorCount(generic) == 0;
+}
+
+test "satisfiesKeepsLiteralMembers: an overload set takes a value of a tagged union or a nullable carrier" {
+	const tagged = "type A = { tag: \"a\"; v: number }; type B = { tag: \"b\"; s: string };\ntype U = A | B;\ninterface Box { w: number; h: number }\nfunction who(s: Readonly<U>): string { return \"u\"; }\nfunction who(s: Readonly<Box>): string { return \"b\"; }\nconst p = { tag: \"a\", v: 1 } satisfies U;\nwho(p);";
+	assert strictErrorCount(tagged) == 0;
+	const nullable = "type Item = { id: string | number };\ninterface Box { w: number; h: number }\nfunction who(s: Readonly<Item> | null): string { return \"i\"; }\nfunction who(s: Readonly<Box>): string { return \"b\"; }\nconst p = { id: 7 } satisfies Item;\nwho(p);";
+	assert strictErrorCount(nullable) == 0;
+}
+
+test "satisfiesKeepsLiteralMembers: an overload set of writable parameters still refuses the value, naming the write-back" {
+	const source = OVERLOADS + "function who(s: Shape): string { return \"s\"; }\nfunction who(s: string): string { return \"t\"; }\n" + KEPT + "who(p);";
+	assert hasError(source, "No matching overload for 'who'");
+	assert hasError(source, "declare the parameter Readonly<Shape>");
+}

@@ -5272,7 +5272,7 @@ function resolveOverloadCall(ctx: CheckerContext, primary: Symbol, callNode: Nod
 				const gotName = argTypes[mpos] != null ? typeDisplayName(argTypes[mpos]) : "<skipped>";
 				const why = argTypes[mpos] != null && numericConvRefuses(argTypes[mpos], candType.typeChildren[mpos])
 					? " — " + numericRefusalReason(argTypes[mpos], candType.typeChildren[mpos]) + "; write an explicit 'as " + typeDisplayName(candType.typeChildren[mpos]) + "'"
-					: "";
+					: argTypes[mpos] != null ? explainStructuralPrefix(argTypes[mpos], candType.typeChildren[mpos]) : "";
 				msg = `${msg}\n      first mismatch at position ${mpos + 1}: expected '${typeDisplayName(candType.typeChildren[mpos])}', got '${gotName}'${why}`;
 			} else if (candType.typeChildren.length != argTypes.length) {
 				msg = `${msg}\n      expected ${candType.typeChildren.length} argument(s), got ${argTypes.length}`;

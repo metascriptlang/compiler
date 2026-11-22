@@ -13,7 +13,8 @@
 // @stdout: 16 1 circle 6
 // @stdout: 1 2 3
 // @stdout: n8 n8 circle2 square3 6
-// note: `{…} satisfies T` keeps the member each field of T holds (`7` under `string | number`, a string or an arrow under `string | ((p) => string)`, a value under `number | null` or an optional field): a read takes that member, a store is checked against it and written in T's layout, a copy into a writable T still stores its own member; accepted by tsc 5.9.2 and printing node's lines, with a kept value read in a function declared before it, `+=` and `++` on a held member, and `as const satisfies`, and an extension function whose `this` is Readonly<T> called on the value, on a copy of it and on a generic Box<number> (method syntax is MetaScript-only, so the last line has no node twin).
+// @stdout: disk2 n8 textx disk3
+// note: `{…} satisfies T` keeps the member each field of T holds (`7` under `string | number`, a string or an arrow under `string | ((p) => string)`, a value under `number | null` or an optional field): a read takes that member, a store is checked against it and written in T's layout, a copy into a writable T still stores its own member; accepted by tsc 5.9.2 and printing node's lines, with a kept value read in a function declared before it, `+=` and `++` on a held member, and `as const satisfies`, and an extension function whose `this` is Readonly<T> called on the value, on a copy of it and on a generic Box<number> (method syntax is MetaScript-only, so that line has no node twin), and an overloaded function that takes the value, as a single function does.
 type Item = { id: string | number; label: string | null };
 const it = { id: 7, label: "x" } satisfies Item;
 console.log(it.id * 2, it.label.toUpperCase());
@@ -78,3 +79,12 @@ function unbox<T>(this b: Readonly<Box<T>>): T { return b.v; }
 const heldCopy = it;
 const named: Disk = { kind: "square", size: 3 };
 console.log(it.heldLabel(), heldCopy.heldLabel(), ({ kind: "circle", size: 2 } satisfies Disk).disk(), named.disk(), ({ v: 5 } satisfies Box<number>).unbox() + 1);
+
+function measure(d: Readonly<Disk>): string;
+function measure(i: Readonly<Item>): string;
+function measure(s: string): string;
+function measure(x: Readonly<Disk> | Readonly<Item> | string): string {
+	if (typeof x == "string") return "text" + x;
+	return "kind" in x ? "disk" + x.size : typeof x.id == "number" ? "n" + x.id : "s" + x.id;
+}
+console.log(measure({ kind: "circle", size: 2 } satisfies Disk), measure(it), measure("x"), measure(named) == "disk3" ? "disk3" : "no");

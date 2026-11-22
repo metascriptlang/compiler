@@ -1267,7 +1267,7 @@ function invariantFieldFits(sField: Type | null, tField: Type | null, readonlyTa
 // A write of any value the target admits fits the source slot: strings, booleans, enum
 // members and numbers of one representation (fieldReprMismatch refuses the widths that
 // differ), and objects whose every field is such a slot. A literal slot admits only itself.
-function isUnnamedShape(t: Type): boolean {
+export function isUnnamedShape(t: Type): boolean {
 	return t.typeName == "" || isAnonLiteralName(t.typeName);
 }
 
@@ -1979,6 +1979,10 @@ function typeRelationInner(formal: Type | null, actual: Type | null): TypeRelati
 				return TypeRelation.Exact;
 			},
 			TypeKind.Array | TypeKind.Span | TypeKind.Ref | TypeKind.Ptr => {
+				if (formal.kind == TypeKind.Ref && isReadonlyView(formal) && formal.typeReturn != null && actual.typeReturn != null
+					&& typeRelation(formal.typeReturn, actual.typeReturn) == TypeRelation.None) {
+					return isAssignable(actual, formal) ? TypeRelation.Subtype : TypeRelation.None;
+				}
 				if (formal.typeReturn != null && actual.typeReturn != null) {
 					const readsElem = isReadonlyView(formal) && formal.kind != TypeKind.Ref && formal.kind != TypeKind.Ptr;
 					const elemRel = readsElem ? typeRelation(readElementOf(formal.typeReturn), readElementOf(actual.typeReturn)) : typeRelation(formal.typeReturn, actual.typeReturn);
