@@ -20,8 +20,13 @@ when (c) {
 	} from "./oracle";
 }
 
+type VendorHash =
+	| "sha256" | "sha512" | "sha384" | "sha224"
+	| "sha1" | "md5" | "ripemd160"
+	| "sha3-224" | "sha3-256" | "sha3-384" | "sha3-512";
+
 struct KdfVector {
-	algorithm: HashAlgorithm;
+	algorithm: VendorHash;
 	pbkdf2: string;
 	hkdf: string;
 }
@@ -365,7 +370,7 @@ test "PBKDF2 accepts the native one-MiB limit and carries block indices" {
 }
 
 test "HKDF emits block 255 at the narrow and wide SHA-3 limits" {
-	const algorithms: HashAlgorithm[] = ["sha3-224", "sha3-512"];
+	const algorithms: VendorHash[] = ["sha3-224", "sha3-512"];
 	for (const algorithm of algorithms) {
 		const size = createHmac(algorithm, "").digest().length as int32;
 		const result = hkdfSync(algorithm, "", "", "", 255 * size);
