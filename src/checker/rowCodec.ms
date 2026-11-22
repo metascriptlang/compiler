@@ -652,6 +652,12 @@ function typeEdgesAt(ids: int32[], types: Type[]): Unowned<Type>[] {
 	return out;
 }
 
+function optionalTypesAt(ids: int32[], types: Type[]): (Unowned<Type> | null)[] {
+	const out: (Unowned<Type> | null)[] = [];
+	for (const k of ids) out.push(k >= 0 ? types[k] : null);
+	return out;
+}
+
 function typesAt(ids: int32[], types: Type[]): Type[] {
 	const out: Type[] = [];
 	for (const k of ids) out.push(types[k]);
@@ -903,6 +909,7 @@ export const TYPE_FIELD_ROLES: { [K in keyof Type]-?: FieldRole } = {
 	ownedType: encoded("T ownedType"),
 	plainType: encoded("T plainType"),
 	optionalFields: encoded("T optionalFieldsCsv"),
+	heldFields: encoded("T heldFieldsCsv"),
 	defaultsFrom: encoded("T defaultsFromIdx"),
 };
 
@@ -930,7 +937,7 @@ export const NODE_FIELD_ROLES: { [K in keyof Node]-?: FieldRole } = {
 //
 // Line format (tab-separated; \1.. prefixes keep the reader dumb):
 //   T idx kind flags value callConv typeName typeNamesCsv childrenCsv ret extra symIdx optionalFieldsCsv
-//     opsCsv readonlyView mutableView typeInst typeParamDefault ownedType plainType wellKnown defaultsFromIdx
+//     heldFieldsCsv opsCsv readonlyView mutableView typeInst typeParamDefault ownedType plainType wellKnown defaultsFromIdx
 //   N idx kind flags l c el ec typeIdx symIdx typeExprIdx typeExprsCsv paramLocsCsv typeArg variantSlot paramSymsCsv baseExprsCsv genericDefaultsCsv typeAstIdx <payload...>
 //   S idx kind state flags overloadIdx mutatedParams sunkParams duVariantSlot
 //     locLine locCol locEndLine locEndCol inScope
@@ -1191,6 +1198,13 @@ function typeIdxs(this w: RowWriter, ts: readonly Unowned<Type>[] | null): strin
 	return intListText(ids);
 }
 
+function heldIdxs(this w: RowWriter, ts: readonly (Unowned<Type> | null)[] | null): string {
+	if (ts == null) return "-";
+	const ids: int32[] = [];
+	for (const t of ts) ids.push(w.idxType(t));
+	return intListText(ids);
+}
+
 function symIdxs(this w: RowWriter, ss: Symbol[] | null): string {
 	if (ss == null) return "-";
 	const ids: int32[] = [];
@@ -1292,6 +1306,9 @@ export function closeOver(this w: RowWriter): void {
 		if (t.typeChildren != null) {
 			for (const c of t.typeChildren) w.enqType(c);
 		}
+		if (t.heldFields != null) {
+			for (const h of t.heldFields) w.enqType(h);
+		}
 		w.enqType(t.typeReturn);
 		w.enqType(t.typeExtra);
 		w.enqType(t.typeParamDefault);
@@ -1340,7 +1357,7 @@ export function emitObjectRows(this w: RowWriter, lines: string[]): void {
 		if (nullList != "") throw nullListError(`type ${i} (${t.typeName})`, nullList);
 		const ops: int32[] = [];
 		for (const o of t.attachedOps) ops.push(w.idxSym(o));
-		lines.push(`T\t${i}\t${t.kind as int32}\t${t.typeFlags as uint32}\t${t.typeValue}\t${t.callConv as int32}\t${escapeP(t.typeName)}\t${strListText(t.typeNames)}\t${w.typeIdxs(t.typeChildren)}\t${w.idxType(t.typeReturn)}\t${w.idxType(t.typeExtra)}\t${w.idxSym(t.sym)}\t${strListText(t.optionalFields)}\t${intListText(ops)}\t${w.idxType(t.readonlyView)}\t${w.idxType(t.mutableView)}\t${w.idxType(t.typeInst)}\t${w.idxType(t.typeParamDefault)}\t${w.idxType(t.ownedType)}\t${w.idxType(t.plainType)}\t${wellKnownIndex(wellKnown, t)}\t${w.idxSym(t.defaultsFrom)}`);
+		lines.push(`T\t${i}\t${t.kind as int32}\t${t.typeFlags as uint32}\t${t.typeValue}\t${t.callConv as int32}\t${escapeP(t.typeName)}\t${strListText(t.typeNames)}\t${w.typeIdxs(t.typeChildren)}\t${w.idxType(t.typeReturn)}\t${w.idxType(t.typeExtra)}\t${w.idxSym(t.sym)}\t${strListText(t.optionalFields)}\t${w.heldIdxs(t.heldFields)}\t${intListText(ops)}\t${w.idxType(t.readonlyView)}\t${w.idxType(t.mutableView)}\t${w.idxType(t.typeInst)}\t${w.idxType(t.typeParamDefault)}\t${w.idxType(t.ownedType)}\t${w.idxType(t.plainType)}\t${wellKnownIndex(wellKnown, t)}\t${w.idxSym(t.defaultsFrom)}`);
 	}
 
 	_wnodeIdx = w.nodeIdx;
@@ -1407,6 +1424,7 @@ export class RowReader {
 	nodes: Node[] = [];
 	rootFlags: int32[] = [];
 	typeChildrenIdx: int32[][] = [];
+	typeHeldIdx: (int32[] | null)[] = [];
 	typeReturnIdx: int32[] = [];
 	typeExtraIdx: int32[] = [];
 	typeSymIdx: int32[] = [];
@@ -1492,6 +1510,7 @@ export function readObjectRow(this a: RowReader, tag: int32, rd: PackReader): bo
 		a.typeExtraIdx.push(rd.dec());
 		a.typeSymIdx.push(rd.dec());
 		t.optionalFields = rd.nullableStrs();
+		a.typeHeldIdx.push(rd.nullableInts());
 		a.typeOpsIdx.push(rd.intList());
 		a.typeViewIdx.push(rd.dec());
 		a.typeMutableIdx.push(rd.dec());
@@ -1630,6 +1649,9 @@ export function linkTypesAndSymbols(this a: RowReader): boolean {
 		const t = types[i];
 		if (!refsFit(a.typeChildrenIdx[i], types.length, false) || !refsFit(a.typeOpsIdx[i], syms.length, true)) return false;
 		t.typeChildren = typeEdgesAt(a.typeChildrenIdx[i], types);
+		const heldIdx = a.typeHeldIdx[i];
+		if (!refsFit(heldIdx, types.length, true)) return false;
+		t.heldFields = heldIdx == null ? null : optionalTypesAt(heldIdx, types);
 		t.typeReturn = a.typeReturnIdx[i] >= 0 && a.typeReturnIdx[i] < types.length ? types[a.typeReturnIdx[i]] : null as unknown as Type;
 		t.typeExtra = a.typeExtraIdx[i] >= 0 && a.typeExtraIdx[i] < types.length ? types[a.typeExtraIdx[i]] : null as unknown as Type;
 		t.sym = a.typeSymIdx[i] >= 0 && a.typeSymIdx[i] < syms.length ? syms[a.typeSymIdx[i]] : null as unknown as Symbol;
@@ -2143,6 +2165,31 @@ test "rowCodec: a type keeps typeNames and optionalFields exactly, null and empt
 		const got = r.types[w.idxType(t)];
 		assert got != t && sameStrs(got.optionalFields, names) && sameStrs(got.typeNames, names ?? ["x"]);
 	}
+}
+
+test "rowCodec: a struct keeps which member each field holds, null entries and a null list included" {
+	const carrier = emptyType();
+	carrier.kind = TypeKind.Union;
+	const held = emptyType();
+	held.kind = TypeKind.Int32;
+	const struct = emptyType();
+	struct.kind = TypeKind.Struct;
+	struct.typeNames = ["id", "tag"];
+	struct.typeChildren = [carrier, held];
+	struct.heldFields = [held, null];
+	const plain = emptyType();
+	plain.kind = TypeKind.Struct;
+	plain.typeNames = ["id"];
+	plain.typeChildren = [carrier];
+	const w = new RowWriter();
+	w.enqType(struct);
+	w.enqType(plain);
+	const r = roundtripRows(w);
+	assert r != null;
+	const got = r.types[w.idxType(struct)];
+	assert got != struct && got.heldFields != null && got.heldFields.length == 2;
+	assert got.heldFields[0] == r.types[w.idxType(held)] && got.heldFields[0] != held && got.heldFields[1] == null;
+	assert r.types[w.idxType(plain)].heldFields == null;
 }
 
 test "rowCodec: a symbol's string lists keep empty strings and separators" {

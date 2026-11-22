@@ -769,6 +769,7 @@ test "preludePack: write then load reconstructs symbols, types, nodes, exts, dir
 		fnType.typeChildren = [p1, p2];
 		fnType.typeReturn = null as unknown as Type;
 		fnType.optionalFields = ["b"];
+		fnType.heldFields = [null, p2];
 		sym.symbolType = fnType;
 		const ov = makeSymbolState("pkTestFn", SymbolKind.Function, null, false, SymbolState.Hollow);
 		ov.state = SymbolState.Checked;
@@ -811,6 +812,8 @@ test "preludePack: write then load reconstructs symbols, types, nodes, exts, dir
 		assert got.symbolType.typeChildren[0].kind == TypeKind.Int32;
 		assert got.symbolType.optionalFields != null && got.symbolType.optionalFields.length == 1 && got.symbolType.optionalFields[0] == "b", "a type's optional fields did not survive the pack";
 		assert got.symbolType.typeChildren[0].optionalFields == null;
+		assert got.symbolType.heldFields != null && got.symbolType.heldFields.length == 2 && got.symbolType.heldFields[0] == null && got.symbolType.heldFields[1] == got.symbolType.typeChildren[1], "a type's held fields did not survive the pack";
+		assert got.symbolType.typeChildren[0].heldFields == null;
 		assert got.overloads.length == 1 && got.overloads[0].name == "pkTestFn";
 		// N-table roundtrip: declNode restored with full body structure.
 		assert got.declNode != null;

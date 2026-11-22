@@ -144,6 +144,7 @@ export function assignType(target: Type, source: Type): void {
 	target.callConv = source.callConv;
 	target.attachedOps = source.attachedOps;
 	target.optionalFields = source.optionalFields;
+	target.heldFields = source.heldFields;
 	target.defaultsFrom = source.defaultsFrom;
 }
 
@@ -1256,6 +1257,7 @@ function writtenFieldOf(t: Type, kind: TypeKind, name: string, names: int32, bas
 	if (t.sym != null) return "sym";
 	if (t.typeInst != null) return "typeInst";
 	if (t.optionalFields != null) return "optionalFields";
+	if (t.heldFields != null) return "heldFields";
 	if (t.defaultsFrom != null) return "defaultsFrom";
 	for (const op of t.attachedOps) if (op != null) return "attachedOps";
 	return "";
@@ -2340,6 +2342,7 @@ export function copyTypeShallow(t: Type): Type {
 	c.attachedOps = t.attachedOps;
 	c.sym = t.sym;
 	c.optionalFields = t.optionalFields;
+	c.heldFields = t.heldFields;
 	return c;
 }
 
@@ -3249,7 +3252,7 @@ export function instantiateGenericBody(gi: Type, declaredParams: string): void {
 	let instBody = body;
 	if (body == innerBase && bodyWouldShareTheDeclaration(innerBase, names, args)) {
 		if (innerBase == null || !phantomShaped(innerBase)) return;
-		instBody = instanceStructOf(innerBase, innerBase.typeChildren.slice());
+		instBody = instanceStructOf(innerBase, innerBase.typeChildren.slice(), innerBase.heldFields);
 	}
 	if (body != innerBase && body.kind == TypeKind.Union && isUnionAlias(innerBase)) body.typeInst = gi;
 	// Re-wrap in Ref if the base was Ref<Struct>
@@ -5895,10 +5898,15 @@ function substituteStructAll(t: Type, params: Type[], concretes: readonly Unowne
 	if (t.typeFlags.has(TypeFlag.IsMaybe)) {
 		return createMaybeType(newFieldTypes[0]);
 	}
-	return instanceStructOf(t, newFieldTypes);
+	let newHeld: (Unowned<Type> | null)[] | null = null;
+	if (t.heldFields != null) {
+		newHeld = [];
+		for (const held of t.heldFields) newHeld.push(held == null ? null : substituteAllParamsInner(held, params, concretes, seen));
+	}
+	return instanceStructOf(t, newFieldTypes, newHeld);
 }
 
-function instanceStructOf(t: Type, newFieldTypes: Unowned<Type>[]): Type {
+function instanceStructOf(t: Type, newFieldTypes: Unowned<Type>[], newHeld: (Unowned<Type> | null)[] | null): Type {
 	const newNames: string[] = [];
 	for (let ni = 0; ni < t.typeNames.length; ni += 1) {
 		newNames.push(t.typeNames[ni]);
@@ -5907,6 +5915,7 @@ function instanceStructOf(t: Type, newFieldTypes: Unowned<Type>[]): Type {
 	result.typeReturn = t.typeReturn;
 	result.typeExtra = t.typeExtra;
 	result.optionalFields = t.optionalFields;
+	result.heldFields = newHeld;
 	if (t.typeFlags.has(TypeFlag.DuVariant)) {
 		result.typeFlags = result.typeFlags.incl(TypeFlag.DuVariant);
 		result.sym = t.sym;
@@ -6228,6 +6237,7 @@ function homomorphicMappedSource(source: Type, target: Type, param: Type): Type 
 	if (fields == null || isMaybeType(fields) || fields.typeNames.length == 0) return null;
 	const struct = createStruct("", [...fields.typeNames], [...fields.typeChildren], true);
 	if (fields.optionalFields != null) struct.optionalFields = [...fields.optionalFields];
+	if (fields.heldFields != null) struct.heldFields = [...fields.heldFields];
 	const reversed = createRef(struct);
 	return keepView ? createReadonlyView(reversed) : reversed;
 }

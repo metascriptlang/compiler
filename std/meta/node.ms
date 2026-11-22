@@ -147,6 +147,9 @@ export enum AttachedOp {
 //                    null = absent). Populated by destructorLifting; see setAttachedOp /
 //                    getAttachedOp in src/checker/types.ms.
 //   sym            — back-pointer to the declaring Symbol (Class/Interface/Enum decls).
+//   heldFields     — Struct: parallel to typeChildren, the member of the field's stored union, nullable
+//                    or optional carrier the field is known to hold; null list or null entry when the
+//                    field holds nothing narrower. typeChildren keep the stored types, so layout is unchanged.
 //   typeInst       — a union built as a generic instance's body: that instance, which names it.
 //   defaultsFrom   — Function: the routine whose parameter defaults a call through this type
 //                    fills (its defaultParams, read in its modulePath); null when none. Like
@@ -170,6 +173,7 @@ export class Type {
 	ownedType: Unowned<Type> | null;
 	plainType: Unowned<Type> | null;
 	optionalFields: string[] | null; // Struct: the fields written `name?`, own and inherited
+	heldFields: (Unowned<Type> | null)[] | null;
 	defaultsFrom: Unowned<Symbol> | null;
 }
 
