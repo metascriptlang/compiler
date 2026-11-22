@@ -322,6 +322,13 @@ put(`${checks}/build.ms`, [
 	"",
 ].join("\n"));
 
+const exeExt = platform == "windows" ? ".exe" : "";
+
+// The spelling the build gives an absolute path of this test's /tmp: Windows names the drive.
+function absolute(path: string): string {
+	return platform == "windows" ? `${cwd().slice(0, 2)}${path}` : path;
+}
+
 function lines(path: string): string {
 	const text = readFile(path);
 	return text.ok ? `${text.value.trim().split("\n").length}` : "0";
@@ -344,7 +351,7 @@ record("a checked command that failed runs again", "2|exited with 3, expected 0"
 record("expectExitCode accepts the code it names", "passed", passes(run(checks, ["build", "--colors=off", "three"])));
 record("runArtifact runs the built executable and can capture its stdout", "app second", storedStdout(run(checks, ["build", "--colors=off", "shown"])));
 const namedOut = storedStdout(run(checks, ["build", "--colors=off", "named"]));
-record("addPrefixedArtifactArg passes the built executable's path", "--msc=/tmp/…/checks/out/app", namedOut.startsWith("--msc=/") && namedOut.endsWith(`${checks}/out/app`) ? "--msc=/tmp/…/checks/out/app" : namedOut);
+record("addPrefixedArtifactArg passes the built executable's path", "--msc=/tmp/…/checks/out/app", namedOut == `--msc=${absolute(checks)}/out/app${exeExt}` ? "--msc=/tmp/…/checks/out/app" : namedOut);
 record("mscExe() is the msc that runs the build", compiler, storedStdout(run(checks, ["build", "--colors=off", "self"])));
 record("arguments after -- reach the command node msc build names", "args a b", lastLine(run(checks, ["build", "--colors=off", "echoed", "--", "a", "b"])));
 run(checks, ["build", "--colors=off", "said"]);
@@ -468,7 +475,7 @@ put(`${staged}/build.ms`, [
 const stagedPlan = run(staged, ["build", "--colors=off", "--dry-run", "stage2"]).split("\n");
 record("lto: LtoMode.None builds with --lto=off", "--lto=off", stagedPlan[0].split(" ").filter((w: string): boolean => w.startsWith("--lto")).join(" "));
 const stagedBy = stagedPlan.length > 1 ? stagedPlan[1].split(" ")[0] : stagedPlan.join("|");
-record("an executable with a compiler is built by that artifact", `${staged}/out/stage1`, stagedBy.endsWith(`${staged}/out/stage1`) ? `${staged}/out/stage1` : stagedBy);
+record("an executable with a compiler is built by that artifact", `${staged}/out/stage1`, stagedBy.endsWith(`${staged}/out/stage1${exeExt}`) ? `${staged}/out/stage1` : stagedBy);
 
 const bounded = `${root}/bounded`;
 ensureDir(bounded);
