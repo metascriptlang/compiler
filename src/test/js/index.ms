@@ -28,6 +28,7 @@ import "./externPattern";
 import "./armFromObject";
 import "./propertyNames";
 import "./logicalAssignment";
+import "./cursorLocal";
 import "./refParamOwner";
 import "./globalReferences";
 import "./bareReturnLineBreak";
