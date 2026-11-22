@@ -805,6 +805,70 @@ if (platform == "linux") {
 	record("msc build with one allowed cpu and -j2 runs two independent commands at once", "overlapped", onOneCpu(["build", "--colors=off", "-j2", "both"]));
 }
 
+if (platform == "linux") {
+	const watched = `${root}/watched`;
+	ensureDir(watched);
+	put(`${watched}/driver.sh`, [
+		"cd \"$1\" || exit 2",
+		"\"$2\" build --colors=off -j1 \"$3\" --watch > log.txt 2>&1 &",
+		"pid=$!",
+		"trap 'kill $pid 2>/dev/null; wait $pid 2>/dev/null' EXIT",
+		"waiting() { i=0; while [ $i -lt 200 ]; do",
+		"\t[ \"$(grep -c '^watching' log.txt)\" -ge \"$1\" ] && return 0",
+		"\tkill -0 $pid 2>/dev/null || { echo \"msc exited before watching $1\"; return 1; }",
+		"\ti=$((i+1)); sleep 0.1; done; echo \"no watching line $1 in 20 s\"; return 1; }",
+		"waiting 1 || exit 0",
+		"eval \"$4\"",
+		"waiting 2 || exit 0",
+		"echo ok",
+		"",
+	].join("\n"));
+	const watching = (dir: string, node: string, edit: string): string => {
+		const r = execFileCapture("sh", [`${watched}/driver.sh`, dir, compiler, node, edit], watched);
+		return r.ok ? r.value.trim() : `exit ${r.error.exitCode}: ${(r.error.output + r.error.errorOutput).trim()}`;
+	};
+	const lines = (path: string): number => {
+		const text = readFile(path);
+		return text.ok ? text.value.split("\n").filter((l: string): boolean => l != "").length : 0;
+	};
+	const logLines = (dir: string, mark: string): string => {
+		const text = readFile(`${dir}/log.txt`);
+		return text.ok ? text.value.split("\n").filter((l: string): boolean => l.includes(mark)).join("|") : "no log";
+	};
+
+	const rebuilt = `${watched}/rebuilt`;
+	ensureDir(rebuilt);
+	put(`${rebuilt}/a.txt`, "one\n");
+	put(`${rebuilt}/b.txt`, "one\n");
+	put(`${rebuilt}/build.ms`, [
+		"import { systemCommand, step, path } from \"std/build\";",
+		`const a = systemCommand(["sh", "-c", "echo x >> ${rebuilt}/count.a"]);`,
+		"a.addFileInput(path(\"a.txt\"));",
+		"a.expectExitCode(0);",
+		`const b = systemCommand(["sh", "-c", "echo x >> ${rebuilt}/count.b"]);`,
+		"b.addFileInput(path(\"b.txt\"));",
+		"b.expectExitCode(0);",
+		"export const all = step({ description: \"all\", inputs: [a, b] });",
+		"",
+	].join("\n"));
+	record("build --watch stays running and rebuilds when an input changes", "ok", watching(rebuilt, "all", "sleep 0.3; echo changed > a.txt"));
+	record("a rebuild under --watch runs the node whose input changed and reuses the other", "a ran 2, b ran 1", `a ran ${lines(`${rebuilt}/count.a`)}, b ran ${lines(`${rebuilt}/count.b`)}`);
+	record("build --watch says what it watches, once per build, and defaults the summary to a line", "watching 1 directory|watching 1 directory", logLines(rebuilt, "watching"));
+
+	const repaired = `${watched}/repaired`;
+	ensureDir(repaired);
+	put(`${repaired}/in.txt`, "bad\n");
+	put(`${repaired}/build.ms`, [
+		"import { systemCommand, path } from \"std/build\";",
+		"export const check = systemCommand([\"grep\", \"-q\", \"good\", \"in.txt\"]);",
+		"check.addFileInput(path(\"in.txt\"));",
+		"check.expectExitCode(0);",
+		"",
+	].join("\n"));
+	record("build --watch keeps watching after a failed node and rebuilds it when its input is fixed", "ok", watching(repaired, "check", "sleep 0.3; echo good > in.txt"));
+	record("the failed node's summary line is followed by the fixed one", "Build Summary: 0/1 steps succeeded (1 failed)|Build Summary: 1/1 steps succeeded", logLines(repaired, "Build Summary"));
+}
+
 let failures = 0;
 console.log(`root ${root}`);
 for (const r of results) {
