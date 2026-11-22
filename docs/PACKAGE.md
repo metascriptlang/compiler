@@ -177,7 +177,7 @@ A `build.ms` whose exports are build nodes is a program, not a literal. Each exp
 command-line name (`msc build app`), and `export default` is what a bare `msc build` / `msc run`
 take. The vocabulary is Zig's `std.Build` without the `add` prefix (`executable`, `library`,
 `systemCommand`, `runArtifact`, `installArtifact`, `installFile`, `installDirectory`, `step`,
-`writeFiles`, `updateSourceFiles`, `checkFile`, `fail`, `removeDirTree`, `option`, `enumOption`,
+`writeFiles`, `updateSourceFiles`, `checkFile`, `configHeader`, `fail`, `removeDirTree`, `option`, `enumOption`,
 `standardOptimizeOption`, `standardTargetOptions`), and a command keeps Zig's `add…Arg` methods. The types are in `std/build/graph.ms`; the design and its decisions are in
 `~/metascript/.inbox/compiler/2026-11-09-design-build-ms-typed-graph.md`. `msc init` writes the
 two-line form:
@@ -526,6 +526,32 @@ Each of these is pinned in `src/test/projectConfigCommands.ms` (59 tests, candid
 84 s then `Up to date` in 2.4 s; `stage2` built by `out/msc` in 68 s; `corpus` against `out/msc`;
 `test -- src/utils/color.ms --tests-in-dir` reran after an edit to `color.ms` and was reused after
 the revert. Not verified: Windows and macOS, a check over a whole suite.
+
+### `configHeader` — a C header from values
+
+`configHeader({ style, template, includePath, includeGuard })` generates a header, as Zig's
+`ConfigHeader` step does. Styles: `Blank` (default, from the values alone, with an include guard
+named from `includePath`), `Nasm` (assembler directives), and `AutoconfUndef`, `AutoconfAt`, `Cmake`
+(each fills in a `template`; the template's `.h.in` becomes `.h` unless `includePath` is given).
+Values: `addUndef`, `addDefined`, `addIdent`, and `addValue` for a boolean, an integer or a string
+(a string is escaped as a C string literal, bytes outside printable ASCII as `\xNN`). A template
+name with no value, and a value the autoconf styles never use, stop the build with
+`<template>:<line>: error: unspecified config header value: 'NAME'` and
+`<template>: error: config header value unused: 'NAME'`. `getOutputFile()` is the header and
+`getOutputDir()` the directory a C compiler takes with `-I`; other nodes take either as a
+`LazyPath`. The node's store key is the rendered text and the include path, so an unchanged
+node is reused and a changed value or template renders and stores it again.
+
+Differences from the reference: the generated-by line names the MetaScript build graph; a bare `#`
+line in a template is kept as text where the reference crashes, and a nameless `#undef` is an
+error; the 2 MiB template limit is fixed, with no option. Measured 2026-11-22 on rtx with
+`src/test/projectConfigCommands.ms` (141 of 142 pass on the candidate, the one failure being
+the `mscExe()` case, which also fails when the compiler is given as `./msc`): each style's text
+for each value kind, the three error forms, reuse after no change and re-render after a template
+or value change, and a C program built with `cc -I <getOutputDir()>` printing `42 hi 1`, then
+`43 hi 1` after the value changed. The expected text was derived by reading the reference's
+renderers, not by running Zig. Not verified: macOS and Windows, a template over `\r\n` lines,
+non-ASCII template contents, nested `${}` beyond the cases the reference's own tests list.
 
 ### The compiler built plainly and through its graph
 
