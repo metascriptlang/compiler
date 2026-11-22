@@ -846,6 +846,66 @@ static void sweepShelvesATurnsShareOfEmptiedChunks(void) {
     msHeapReturnIdle();
 }
 
+enum { STALE_CHUNKS = 4096, STALE_CELL = MS_HEAP_SMALL_ROOM, OTHER_CELL = 2016, SPARE_CELL = 3024 };
+static unsigned char* staleCells[STALE_CHUNKS];
+static size_t emptiedLength(void) {
+    size_t count = 0;
+    for (msHeapSmall* c = region()->emptied; c; c = c->emptiedNext == MS_HEAP_EMPTIED_END ? NULL : c->emptiedNext) ++count;
+    return count;
+}
+
+static void takeStaleChunksAgain(void) {
+    msHeapReturnIdle();
+    for (int i = 0; i < STALE_CHUNKS; ++i) staleCells[i] = msHeapAlloc(STALE_CELL);
+    for (int i = 0; i < STALE_CHUNKS; ++i) msHeapFree(staleCells[i]);
+    CHECK(emptiedLength() >= STALE_CHUNKS - 1 && shelvedChunks() == 0);
+    for (int i = 0; i < STALE_CHUNKS; ++i) {
+        staleCells[i] = msHeapAlloc(STALE_CELL);
+        staleCells[i][0] = (unsigned char)(i * 7 + 1);
+    }
+    CHECK(emptiedLength() >= STALE_CHUNKS - 1 && shelvedChunks() == 0);
+    CHECK(region()->small[OTHER_CELL / MS_HEAP_ALIGN] == NULL);
+}
+
+static void staleChunksAreDroppedByTheTimedReturn(void) {
+    (void)msHeapIdleWaitMs(-1);
+    CHECK(region()->emptied == NULL && shelvedChunks() == 0);
+    for (int i = 0; i < STALE_CHUNKS; ++i) CHECK(staleCells[i][0] == (unsigned char)(i * 7 + 1));
+    for (int i = 0; i < STALE_CHUNKS; ++i) msHeapFree(staleCells[i]);
+    msHeapReturnIdle();
+}
+
+static void takeOfAFirstChunkPopsAtMostTheBound(void) {
+    phase = "the first chunk of a class pops at most MS_HEAP_TAKE_POPS stale entries and the timed return drops the rest";
+    takeStaleChunksAgain();
+    size_t before = emptiedLength();
+    unsigned char* other = msHeapAlloc(OTHER_CELL);
+    CHECK(before - emptiedLength() == MS_HEAP_TAKE_POPS && shelvedChunks() == 0);
+    CHECK(region()->small[OTHER_CELL / MS_HEAP_ALIGN] == chunkOfCell(other));
+    staleChunksAreDroppedByTheTimedReturn();
+    msHeapFree(other);
+    msHeapReturnIdle();
+}
+
+static void takeUsesAnEmptiedChunkOnTopOfStaleEntries(void) {
+    phase = "the first chunk of a class takes an all-free queued chunk on top of the stale entries and carves nothing";
+    takeStaleChunksAgain();
+    unsigned char* spare0 = msHeapAlloc(SPARE_CELL);
+    unsigned char* spare1 = msHeapAlloc(SPARE_CELL);
+    msHeapSmall* queued = chunkOfCell(spare0);
+    CHECK(chunkOfCell(spare1) != queued);
+    msHeapFree(spare0);
+    msHeapFree(spare1);
+    CHECK(region()->emptied == queued && queued->free == MS_HEAP_SMALL_ROOM);
+    size_t before = emptiedLength(), carvedBefore = carved;
+    unsigned char* other = msHeapAlloc(OTHER_CELL);
+    CHECK(chunkOfCell(other) == queued && carved == carvedBefore);
+    CHECK(before - emptiedLength() == 1 && shelvedChunks() == 0);
+    staleChunksAreDroppedByTheTimedReturn();
+    msHeapFree(other);
+    msHeapReturnIdle();
+}
+
 static size_t pagesToDiscard(unsigned char** blocks, int count) {
     size_t pages = 0;
     for (int i = 0; i < count; ++i) {
@@ -1136,6 +1196,10 @@ int32_t msAllocatorIdleChecks(void) {
     emptiedChunkStaysListedAndTakenAgain();
     freeChunksSound();
     sweepShelvesATurnsShareOfEmptiedChunks();
+    freeChunksSound();
+    takeOfAFirstChunkPopsAtMostTheBound();
+    freeChunksSound();
+    takeUsesAnEmptiedChunkOnTopOfStaleEntries();
     freeChunksSound();
     dueChunksGoBackATurnsShareAtATime();
     freeChunksSound();
