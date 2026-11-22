@@ -354,3 +354,41 @@ test "satisfiesKeepsLiteralMembers: the write-back hint names the member of a un
 		"field 'v' is number here but number | null in the target, and the target can write it back: declare the parameter Readonly<Box<number>>");
 	assert !hasError(variants + "function take(x: Readonly<A | B>): void {}\nconst a = { kind: \"a\", n: 3 } satisfies A | B;\ntake(a);", "write it back");
 }
+
+test "satisfiesKeepsLiteralMembers: an extension reading Readonly<T> is found on the value, on its copy and on a generic instance" {
+	const source = SHAPE +
+		"function describe(this s: Readonly<Shape>): string { return s.kind + s.size; }\n" +
+		"interface Box<T> { v: T }\n" +
+		"function first<T>(this x: Readonly<Box<T>>): T { return x.v; }\n" +
+		"const p = { kind: \"circle\", size: 2 } satisfies Shape;\n" +
+		"const k = p;\n" +
+		"const q: Shape = { kind: \"square\", size: 3 };\n" +
+		"const b = { v: 5 } satisfies Box<number>;\n" +
+		"console.log(p.describe(), k.describe(), q.describe(), b.first() + 1);";
+	assert strictErrorCount(source) == 0;
+}
+
+test "satisfiesKeepsLiteralMembers: an extension taking a writable T is refused on the value with the write-back wording" {
+	const source = SHAPE +
+		"function grow(this s: Shape): void { s.size = 3; }\n" +
+		"const p = { kind: \"circle\", size: 2 } satisfies Shape;\n" +
+		"p.grow();";
+	assert hasError(source, "Argument type mismatch in 'grow' receiver");
+	assert hasError(source, "declare the parameter Readonly<");
+}
+
+test "satisfiesKeepsLiteralMembers: an extension of an unrelated interface and a plain literal stay not found" {
+	const far = SHAPE + "interface Other { name: string }\nfunction nm(this o: Readonly<Other>): string { return o.name; }\nconst p = { kind: \"circle\", size: 2 } satisfies Shape;\np.nm();";
+	assert hasError(far, "Property 'nm' does not exist");
+	const plain = SHAPE + "function describe(this s: Readonly<Shape>): string { return s.kind; }\nconst q = { kind: \"circle\", size: 2 };\nq.describe();";
+	assert hasError(plain, "Property 'describe' does not exist");
+}
+
+test "satisfiesKeepsLiteralMembers: two overloads whose this both admit the value are ambiguous, as for a named receiver's explicit call" {
+	const source = "interface Named { mode: \"a\" | \"b\" }\ninterface Aged { mode: \"a\" | \"b\"; age: number }\n" +
+		"function who(this x: Readonly<Named>): string { return x.mode; }\n" +
+		"function who(this x: Readonly<Aged>): string { return x.mode; }\n" +
+		"const a = { mode: \"a\", age: 3 } satisfies Aged;\n" +
+		"a.who();";
+	assert hasError(source, "Ambiguous call to overloaded extension method 'who'");
+}

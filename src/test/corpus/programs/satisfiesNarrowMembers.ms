@@ -12,7 +12,8 @@
 // @stdout: 6 1
 // @stdout: 16 1 circle 6
 // @stdout: 1 2 3
-// note: `{…} satisfies T` keeps the member each field of T holds (`7` under `string | number`, a string or an arrow under `string | ((p) => string)`, a value under `number | null` or an optional field): a read takes that member, a store is checked against it and written in T's layout, a copy into a writable T still stores its own member; accepted by tsc 5.9.2 and printing node's lines, with a kept value read in a function declared before it, `+=` and `++` on a held member, and `as const satisfies`.
+// @stdout: n8 n8 circle2 square3 6
+// note: `{…} satisfies T` keeps the member each field of T holds (`7` under `string | number`, a string or an arrow under `string | ((p) => string)`, a value under `number | null` or an optional field): a read takes that member, a store is checked against it and written in T's layout, a copy into a writable T still stores its own member; accepted by tsc 5.9.2 and printing node's lines, with a kept value read in a function declared before it, `+=` and `++` on a held member, and `as const satisfies`, and an extension function whose `this` is Readonly<T> called on the value, on a copy of it and on a generic Box<number> (method syntax is MetaScript-only, so the last line has no node twin).
 type Item = { id: string | number; label: string | null };
 const it = { id: 7, label: "x" } satisfies Item;
 console.log(it.id * 2, it.label.toUpperCase());
@@ -68,3 +69,12 @@ const nest = { next: { kind: "a", n: 1 }, alt: { kind: "b", n: 3 } } satisfies O
 const nextCopy: Inner2 = nest.next;
 const altCopy: Inner2 = nest.alt;
 console.log(nextCopy.n, nest.next.n + 1, altCopy.n);
+
+function heldLabel(this x: Readonly<Item>): string { return typeof x.id == "number" ? "n" + x.id : "s" + x.id; }
+interface Disk { kind: "circle" | "square"; size: number }
+function disk(this d: Readonly<Disk>): string { return d.kind + d.size; }
+interface Box<T> { v: T }
+function unbox<T>(this b: Readonly<Box<T>>): T { return b.v; }
+const heldCopy = it;
+const named: Disk = { kind: "square", size: 3 };
+console.log(it.heldLabel(), heldCopy.heldLabel(), ({ kind: "circle", size: 2 } satisfies Disk).disk(), named.disk(), ({ v: 5 } satisfies Box<number>).unbox() + 1);

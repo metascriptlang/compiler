@@ -199,8 +199,16 @@ test "satisfiesHeldMemberAliases: an async body and a nullable join of the value
 	assert refusesWideWrite("function c(): boolean { return true; }\nconst m = c() ? it : null;\nif (m != null) { m.v = WIDE; }");
 }
 
-test "satisfiesHeldMemberAliases: an extension taking the declared type is not found on the value, and is found on a plain one" {
-	const extension = "interface N { FIELD }\nfunction rename(this x: N): void { x.v = WIDE; }\n";
-	assert refusesWith(extension + "const nk = INIT satisfies N;\nnk.rename();", "Property 'rename' does not exist");
-	assert accepts(extension + "const pn: N = INIT;\npn.rename();");
+test "satisfiesHeldMemberAliases: an extension reading Readonly<N> is found on the value and on its copy, one taking a writable N is refused" {
+	const decl = "interface N { FIELD }\n";
+	const reader = decl + "function read(this x: Readonly<N>): boolean { return true; }\nconst nk = INIT satisfies N;\n";
+	assert accepts(reader + "nk.read();\nconst k = nk;\nk.read();");
+	const writer = decl + "function rename(this x: N): void { x.v = WIDE; }\n";
+	assert refusesWriteBack(writer + "const nk = INIT satisfies N;\nnk.rename();");
+	assert accepts(writer + "const pn: N = INIT;\npn.rename();");
+}
+
+test "satisfiesHeldMemberAliases: an extension whose this is an unrelated interface is not found on the value" {
+	const source = "interface N { FIELD }\ninterface O { other: number }\nfunction far(this o: Readonly<O>): number { return o.other; }\nconst nk = INIT satisfies N;\nnk.far();";
+	assert refusesWith(source, "Property 'far' does not exist");
 }

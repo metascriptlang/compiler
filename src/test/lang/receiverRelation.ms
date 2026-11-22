@@ -37,3 +37,27 @@ test "an alias of a primitive receives by its target" {
 	assert "zz".bufferSize() == 2;
 	assert c.countUp() == 5;
 }
+
+interface Round { kind: "round" | "oval"; r: number }
+interface Boxy { kind: "boxy" | "cube"; side: number }
+function area(this x: Readonly<Round>): number { return x.r * 3; }
+function area(this x: Readonly<Boxy>): number { return x.side * x.side; }
+
+class Counter { n = 1 }
+function bump(this c: Counter): number { return c.n + 1; }
+function total(this xs: number[]): number { let t: number = 0; for (const x of xs) t += x; return t; }
+
+test "a satisfies value takes the one overload whose this its members fit" {
+	const round = { kind: "round", r: 2 } satisfies Round;
+	const boxy = { kind: "boxy", side: 4 } satisfies Boxy;
+	assert round.area() == 6;
+	assert boxy.area() == 16;
+}
+
+test "a named, a class and an array receiver resolve as before" {
+	const named: Boxy = { kind: "boxy", side: 3 };
+	const xs: number[] = [1, 2, 3];
+	assert named.area() == 9;
+	assert new Counter().bump() == 2;
+	assert xs.total() == 6;
+}
