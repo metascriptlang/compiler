@@ -422,3 +422,10 @@ test "satisfiesKeepsLiteralMembers: an overload set of writable parameters still
 	assert hasError(source, "No matching overload for 'who'");
 	assert hasError(source, "declare the parameter Readonly<Shape>");
 }
+
+test "satisfiesKeepsLiteralMembers: an overload whose parameter is already read-only offers no write-back hint" {
+	const source = OVERLOADS + "function who(s: Shape): string;\nfunction who(s: string): string;\nfunction who(s: Readonly<Shape> | string): string { return \"k\"; }\n" +
+		"const q = { kind: \"circle\", size: \"x\" } satisfies { kind: Kind; size: string };\nwho(q);";
+	assert hasError(source, "declare the parameter Readonly<Shape> to only read it");
+	assert !hasError(source, "declare the parameter Readonly<Readonly<Shape>");
+}
