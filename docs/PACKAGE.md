@@ -604,6 +604,19 @@ verified: `--sysroot`, `--libc` and `--system <dir>` (msc has no sysroot flag an
 has no pre-fetched-directory mode, so they are not ported and stay unknown options), Windows
 (`findProgram` tries no `PATHEXT` suffix), and a C compile that actually uses a prefix's header.
 
+`--sysroot <dir>` (or `--sysroot=<dir>`) gives each `executable` and `library` node
+`--passC=--sysroot=<dir>` and `--passL=--sysroot=<dir>`, after the toolchain's own configuration, so the
+given root wins: with the bundle's `x86_64-linux-gnu.2.31.cfg`, `clang -###` printed `"-isysroot"
+"<given dir>"` for the compile and `"--sysroot=<given dir>"` for the `ld.lld` link, against
+`"-isysroot" "<bundle>/runtime/x86_64-linux-gnu.2.31"` without it. A path that is not a directory, or
+has whitespace, stops the node naming it. The bundle's configuration names its own headers
+(`-nostdinc`, `-isystem`) and libraries (explicit paths, `-nostdlib`), so a root that lacks them does not
+break a Linux build: a `--sysroot` on an empty directory built `app` all the same (measured on rtx,
+`src/test/projectConfigCommands.ms`, 166 pass on the candidate twice, the five sysroot cases failing
+without it). The flag therefore matters for toolchains that rely on the root (`--cc=` a system clang
+or gcc). Not verified: macOS, where the toolchain already passes `-isysroot <SDK>` before the user's
+flags and the two roots may both apply (read from the code, not run), and a system compiler using the root.
+
 ### The compiler built plainly and through its graph
 
 What `msc build msc` (the root `build.ms`) gives over `msc build src/index.ms --danger --lto=off
