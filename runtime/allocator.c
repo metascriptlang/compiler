@@ -1072,7 +1072,7 @@ static void msHeapNoteAgedDue(msHeapRegion* a) {
 }
 
 static int msHeapAgeEmpties(msHeapRegion* a, int64_t now, size_t most) {
-    int more = msHeapShelveEmptied(a, 1, most);
+    int more = msHeapShelveEmptied(a, 1, most) && most;
     if (!a->empties || a->agedEmpties) return more;
     a->agedEmpties = a->empties;
     a->empties = NULL;
@@ -1294,7 +1294,7 @@ static void msHeapReturnOldAt(msHeapRegion* a, int64_t now, size_t most) {
 
 static void msHeapReturnOld(msHeapRegion* a, size_t most) {
     int64_t now = msHeapClockOfBigOp(a);
-    if (a->returnDue || a->empties || a->emptied) msHeapReturnOldAt(a, now, most);
+    if (a->returnDue || a->empties || (a->emptied && most)) msHeapReturnOldAt(a, now, most);
 }
 
 void msHeapReturnIdle(void) {
