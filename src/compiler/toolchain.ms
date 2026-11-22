@@ -1077,6 +1077,7 @@ test "a build that names no target compiles for this machine's CPU ahead of --pa
 	const selected = selectNativeToolchain(host, root, "");
 	const signature = msHostCpuSignature();
 	assert signature == msHostCpuSignature();
+	if (platform == "linux" && arch == "arm64") assert signature.contains("CPU part") && signature.contains("Features");
 	if (signature == "") {
 		assert !selected.ok && selected.error.contains("cannot be identified");
 	} else {
