@@ -1,0 +1,1 @@
+// Raiser tier: console writes go through host bridges (hostTable.ms); nothing to define here.

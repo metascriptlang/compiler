@@ -1,0 +1,60 @@
+when (!manual && !solana) {
+	@include("stdio.h");
+
+	extern struct FILE;
+	extern let stdout: Ptr<FILE>;
+	extern let stderr: Ptr<FILE>;
+	extern function cFwrite(data: cstring, size: uint64, count: uint64, file: Ptr<FILE>): uint64 from "fwrite";
+	extern function cFputc(c: int32, file: Ptr<FILE>): int32 from "fputc";
+	extern function cFflush(file: Ptr<FILE>): int32 from "fflush";
+	extern function msStrLen(s: string): int64;
+
+	when (windows) {
+		@include("windows.h");
+		extern struct SrwLock from "SRWLOCK" {}
+		extern let _msLineLock: SrwLock;
+		extern function AcquireSRWLockExclusive(ref lock: SrwLock): void;
+		extern function ReleaseSRWLockExclusive(ref lock: SrwLock): void;
+		@inline function lockLine(file: Ptr<FILE>): void { AcquireSRWLockExclusive(_msLineLock); }
+		@inline function unlockLine(file: Ptr<FILE>): void { ReleaseSRWLockExclusive(_msLineLock); }
+	}
+
+	when (!windows && (wasm || emcc || bare || android)) {
+		@inline function lockLine(file: Ptr<FILE>): void {}
+		@inline function unlockLine(file: Ptr<FILE>): void {}
+	}
+
+	when (!windows && !wasm && !emcc && !bare && !android) {
+		extern function flockfile(file: Ptr<FILE>): void;
+		extern function funlockfile(file: Ptr<FILE>): void;
+		@inline function lockLine(file: Ptr<FILE>): void { flockfile(file); }
+		@inline function unlockLine(file: Ptr<FILE>): void { funlockfile(file); }
+	}
+
+	function writeLine(file: Ptr<FILE>, s: string): void {
+		lockLine(file);
+		const n = msStrLen(s);
+		if (n > 0) cFwrite(s as cstring, 1, n as uint64, file);
+		cFputc(10, file);
+		cFflush(file);
+		unlockLine(file);
+	}
+
+	when (!(bare && wasm32)) {
+		@exportName("msPrintln")
+		function printLine(s: string): void {
+			writeLine(stdout, s);
+		}
+	}
+
+	@exportName("msEprintln")
+	function errorLine(s: string): void {
+		cFflush(stdout);
+		writeLine(stderr, s);
+	}
+
+	@exportName("msWarnln")
+	function warnLine(s: string): void {
+		errorLine(s);
+	}
+}

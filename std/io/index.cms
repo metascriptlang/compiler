@@ -6,16 +6,9 @@
  * JSON parsing: use std/core/json (parseJson, stringify, etc.)
  */
 
-@include("runtime/io/streams.h");
-
 import { Buffer } from "std/core/buffer";
 import { rawBuffer } from "std/core/buffer/bytes";
 
-extern function msStdinDisableBuffering(): void;
-extern function msReadBytes(n: number): string;
-extern function msStdinHasData(): number;
-extern function msWriteStdout(s: string): void;
-extern function msWriteStderr(s: string): void;
 
 @include("errno.h");
 @include("stdio.h");
@@ -172,22 +165,99 @@ export function readLine(): string {
 	return readLineFrom(stdin);
 }
 
+const READ_BYTES_MAX: int64 = 1048576;
+
+// Reads exactly n bytes, retrying short reads on a pipe; fewer only at EOF or on error.
 export function readBytes(n: number): Buffer {
-	return rawBuffer(msReadBytes(n));
+	let count = n as int64;
+	if (count <= 0) return rawBuffer("");
+	if (count > READ_BYTES_MAX) count = READ_BYTES_MAX;
+	const buf = cMalloc((count + 1) as uint64);
+	if (buf == null) throw new Error("readBytes: out of memory");
+	let total: int64 = 0;
+	while (total < count) {
+		const got = cFread(buf + total, 1, (count - total) as uint64, stdin) as int64;
+		if (got == 0) break;
+		total += got;
+	}
+	const bytes = msStringNew(buf as cstring, total);
+	cFree(buf);
+	return rawBuffer(bytes);
+}
+
+extern let stdout: Ptr<FILE>;
+extern let stderr: Ptr<FILE>;
+extern const _IONBF: int32;
+extern function cFread(to: Ptr<uint8>, size: uint64, count: uint64, file: Ptr<FILE>): uint64 from "fread";
+extern function cFwrite(data: cstring, size: uint64, count: uint64, file: Ptr<FILE>): uint64 from "fwrite";
+extern function cFflush(file: Ptr<FILE>): int32 from "fflush";
+extern function cSetvbuf(file: Ptr<FILE>, buffer: Ptr<uint8> | null, mode: int32, size: uint64): int32 from "setvbuf";
+extern function msStrLen(s: string): int64;
+
+function writeAndFlush(file: Ptr<FILE>, s: string): void {
+	const n = msStrLen(s);
+	if (n > 0) {
+		cFwrite(s as cstring, 1, n as uint64, file);
+		cFflush(file);
+	}
 }
 
 export function writeStdout(s: string): void {
-	msWriteStdout(s);
+	writeAndFlush(stdout, s);
 }
 
 export function writeStderr(s: string): void {
-	msWriteStderr(s);
+	writeAndFlush(stderr, s);
 }
 
+// Stdio's own buffer would hold bytes select or poll cannot see.
 export function stdinDisableBuffering(): void {
-	msStdinDisableBuffering();
+	cSetvbuf(stdin, null, _IONBF, 0);
 }
 
-export function stdinHasData(): boolean {
-	return msStdinHasData() == 1;
+when (windows) {
+	@include("windows.h");
+	extern function GetStdHandle(which: uint32): Ptr<void> | null;
+	extern function GetFileType(h: Ptr<void>): uint32;
+	extern function GetLastError(): uint32;
+	extern function WaitForSingleObject(h: Ptr<void>, ms: uint32): uint32;
+	extern function PeekNamedPipe(
+		h: Ptr<void>, buffer: Ptr<void> | null, size: uint32, read: Ptr<uint32> | null, ref avail: uint32,
+		left: Ptr<uint32> | null,
+	): int32;
+	extern const STD_INPUT_HANDLE: uint32;
+	extern const FILE_TYPE_PIPE: uint32;
+	extern const FILE_TYPE_DISK: uint32;
+	extern const ERROR_BROKEN_PIPE: uint32;
+	extern const WAIT_OBJECT_0: uint32;
+
+	// A pipe handle reads as signaled while empty, so a pipe is peeked; a broken pipe is ready so the
+	// next read sees EOF, as select() does.
+	export function stdinHasData(): boolean {
+		const h = GetStdHandle(STD_INPUT_HANDLE);
+		if (h == null) return false;
+		const kind = GetFileType(h);
+		if (kind == FILE_TYPE_PIPE) {
+			let avail: uint32 = 0;
+			if (PeekNamedPipe(h, null, 0, null, avail, null) == 0) return GetLastError() == ERROR_BROKEN_PIPE;
+			return avail > 0;
+		}
+		if (kind == FILE_TYPE_DISK) return true;
+		return WaitForSingleObject(h, 0) == WAIT_OBJECT_0;
+	}
+}
+
+when (!windows) {
+	@include("poll.h");
+	extern struct PollFd from "struct pollfd" { fd: int32; events: int16; revents: int16; }
+	extern const POLLIN: int16;
+	extern const POLLNVAL: int16;
+	extern function poll(fds: Ptr<PollFd>, count: uint32, timeoutMs: int32): int32;
+
+	export function stdinHasData(): boolean {
+		let fds: PollFd[1] = [];
+		fds[0] = { fd: 0, events: POLLIN, revents: 0 };
+		const ready = poll((fds as Span<PollFd>) as Ptr<PollFd>, 1, 0);
+		return ready > 0 && (fds[0].revents & POLLNVAL) == 0;
+	}
 }

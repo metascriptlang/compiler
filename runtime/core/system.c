@@ -206,48 +206,9 @@ void msFutexWaitUs(int* addr, int expected, uint32_t us) {
 int64_t msLockedSelf(void) { return (int64_t)GetCurrentThreadId(); }
 #endif
 
-#if defined(__ANDROID__)
-#define MS_ANDROID5_FLOCKFILE_DEADLOCKS 1
-#else
-#define MS_ANDROID5_FLOCKFILE_DEADLOCKS 0
-#endif
-
 #ifdef _WIN32
-static SRWLOCK msLineLock = SRWLOCK_INIT;
-#define MS_LINE_LOCK(f) AcquireSRWLockExclusive(&msLineLock)
-#define MS_LINE_UNLOCK(f) ReleaseSRWLockExclusive(&msLineLock)
-#elif defined(__EMSCRIPTEN__) || defined(__wasi__) || defined(MSOS_BARE) || MS_ANDROID5_FLOCKFILE_DEADLOCKS
-#define MS_LINE_LOCK(f) ((void)0)
-#define MS_LINE_UNLOCK(f) ((void)0)
-#else
-#define MS_LINE_LOCK(f) flockfile(f)
-#define MS_LINE_UNLOCK(f) funlockfile(f)
+SRWLOCK _msLineLock = SRWLOCK_INIT;
 #endif
-
-static void msWriteLine(FILE* f, msString s) {
-	MS_LINE_LOCK(f);
-	if (msStrLen(s) > 0) {
-		fwrite(msStrData(&s), 1, msStrLen(s), f);
-	}
-	fputc('\n', f);
-	fflush(f);
-	MS_LINE_UNLOCK(f);
-}
-
-#ifndef MS_FREESTANDING_LIBC
-void msPrintln(msString s) {
-	msWriteLine(stdout, s);
-}
-#endif
-
-void msEprintln(msString s) {
-	fflush(stdout);
-	msWriteLine(stderr, s);
-}
-
-void msWarnln(msString s) {
-	msEprintln(s);
-}
 
 void msClearException(void) {
 	msErr = false;

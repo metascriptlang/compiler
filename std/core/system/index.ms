@@ -104,6 +104,7 @@ function msModuleBindingUninitialized(name: string): never {
 export extern function delegate(): void;
 
 export { swap } from "./swap";
+import "./console";
 
 @compilerFunc @throws
 extern function msAssertFail(msg: cstring, file: cstring, line: int32): void from "msAssertFail";
