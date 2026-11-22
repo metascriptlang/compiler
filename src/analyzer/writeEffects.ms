@@ -4,7 +4,7 @@
 // run; borrowedArgsToCopy picks the arguments the caller must keep alive, and mayWrite tells
 // cursor inference which statements end a borrow.
 
-import { Node, NodeKind, NodeFlag, ObjectLiteralData, Symbol, SymbolKind, SourceLocation, Type, TypeFlag, TypeKind, makeLoc, BinaryExprData, BlockStmtData, CallExprData, ClassDeclData, ConditionalExprData, ConstructorDeclData, IfStmtData, DecoratedDeclData, HiddenDerefData, MemberExprData, MoveExprData, NewExprData, OutExprData, PropertyDeclData, ArrayAccessData, IdentifierData, ProgramData, ExportDeclData, FunctionDeclData, ReturnStmtData, VariableDeclData } from "../ast/node";
+import { Node, NodeKind, NodeFlag, ObjectLiteralData, Symbol, SymbolKind, SourceLocation, Type, TypeFlag, TypeKind, makeLoc, BinaryExprData, BlockStmtData, CallExprData, ClassDeclData, ConditionalExprData, ConstructorDeclData, IfStmtData, DecoratedDeclData, HiddenDerefData, MemberExprData, MoveExprData, NewExprData, OutExprData, PropertyDeclData, ArrayAccessData, IdentifierData, ProgramData, ExportDeclData, FunctionDeclData, ReturnStmtData, UpdateExprData, VariableDeclData } from "../ast/node";
 import { forEachChild } from "../ast/visitor";
 import { RoutineFlag, SymbolFlag, findOverloadImpl, hasFlag, makeSymbol, parentClassSymOf, routineFlagSet, setFlag } from "../checker/symbol";
 import { CheckerContext, DispatchRegistry, createDispatchRegistry, LIFECYCLE_HOOK_NAMES, dispatchEntryFor, routineSuspends, dispatchOverridesFor, extReceiverSym, findAllExtensionsByName, lifecycleHookOp, nominalTypeSym } from "../checker/context";
@@ -113,6 +113,7 @@ export interface WriteSummaries {
 	unloweredWritesAnything: boolean;
 	valueCells: boolean;
 	programEdgeReads: Type[] | null;
+	programWrittenFields: HashMap<string, (Type | null)[]> | null;
 }
 
 export function createWriteSummaries(routineDecls: RoutineDecls, reloadableUnits: string[], dispatchRegistry: DispatchRegistry): WriteSummaries {
@@ -124,7 +125,7 @@ export function createWriteSummaries(routineDecls: RoutineDecls, reloadableUnits
 		slotHolders: [], slotHolderIds: new HashMap<Type, int32>(), freesNothingGlobals: new HashSet<string>(), globalSlotTypes: new HashMap<string, Type>(), ownMemo: new HashMap<Type, HashMap<Type, int32>>(), deathSeenMemo: new HashMap<Type, int32>(), heldMemo: new HashMap<Type, Type[]>(), unitClosures: new HashMap<string, HashSet<string>>(), stack: [], nextIndex: 0,
 		contracts: new HashMap<Symbol, CallbackContract>(), cloneContracts: new HashMap<Symbol, CallbackContract>(), unitContracts: [],
 		reusedClones: new HashMap<Symbol, Symbol>(), lending: { callbacks: [], contract: null, held: null }, valueCells: false,
-		envStores: new HashMap<string, HashMap<Type, HashMap<string, Node[]>>>(), literalFrames: new HashMap<Node, LocalDefs>(), unloweredWritesAnything: false, programEdgeReads: null,
+		envStores: new HashMap<string, HashMap<Type, HashMap<string, Node[]>>>(), literalFrames: new HashMap<Node, LocalDefs>(), unloweredWritesAnything: false, programEdgeReads: null, programWrittenFields: null,
 	};
 }
 
@@ -1829,6 +1830,43 @@ export function noteProgramEdgeReads(tables: WriteSummaries, trees: Node[]): voi
 	tables.deathSeenMemo.clear();
 }
 
+// A new way a lowered tree can write a field must be noted here, or a closure called through that field
+// keeps no count on its env during the call (NIM-REF AN-36).
+export function noteProgramWrittenFields(tables: WriteSummaries, trees: Node[]): void {
+	const written = new HashMap<string, (Type | null)[]>();
+	const note = (target: Node | null): void => {
+		const t = target != null ? skipConvDfa(target) : null;
+		if (t == null || t.kind != NodeKind.MemberExpr) return;
+		const md = t.data as MemberExprData;
+		const field = fieldSlot(md.property);
+		const holder = holderType(md.object.nodeType);
+		const holders = written.get(field);
+		if (holders == null) written.set(field, [holder]);
+		else if (!holders.includes(holder)) holders.push(holder);
+	};
+	const step = (n: Node): void => {
+		if (n.kind == NodeKind.BinaryExpr && isAssign((n.data as BinaryExprData).operator)) note((n.data as BinaryExprData).left);
+		else if (n.kind == NodeKind.UpdateExpr) note((n.data as UpdateExprData).updateArg);
+		else if (n.kind == NodeKind.HiddenAddr) note((n.data as HiddenDerefData).expr);
+		forEachChild(n, step);
+	};
+	for (const tree of trees) step(tree);
+	tables.programWrittenFields = written;
+}
+
+function neverWritten(w: WriteEffects, slot: string): boolean {
+	const written = w.tables.programWrittenFields;
+	const bare = bareSlot(slot);
+	if (written == null || !bare.startsWith("F:")) return false;
+	const holders = written.get(bare);
+	if (holders == null) return true;
+	const read = slotHolder(w, slot);
+	for (const h of holders) {
+		if (mayBePartOf(w, h, read, 0)) return false;
+	}
+	return true;
+}
+
 function deathCanBeSeen(w: WriteEffects, owner: Type): boolean {
 	const reads = w.tables.programEdgeReads;
 	if (reads == null) return true;
@@ -2034,9 +2072,10 @@ export function calleeToCopy(w: WriteEffects, call: Node, defs: LocalDefs | null
 	if (callee == null || !w.rcOf(callee.nodeType).needsCleanup) return false;
 	const slots: string[] = [];
 	pathSlots(w, callee, slots);
-	if (slots.length == 0) return false;
-	if (!slots.every((slot: string): boolean => isImmutableEnvSlot(w, slot)) && partsMayWrite(w, callWriteParts(w, call, defs), slots)) return true;
-	if (runsCallbacks(w, call)) noteHeldAcrossCallbacks(w, slots);
+	const live = slots.filter((slot: string): boolean => !isImmutableEnvSlot(w, slot) && !neverWritten(w, slot));
+	if (live.length == 0) return false;
+	if (partsMayWrite(w, callWriteParts(w, call, defs), live)) return true;
+	if (runsCallbacks(w, call)) noteHeldAcrossCallbacks(w, live);
 	return false;
 }
 
