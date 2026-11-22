@@ -41,6 +41,11 @@ export interface JsBindings {
 	modules: JsModuleBindings[];
 }
 
+interface JsWrapper {
+	lines: string[];
+	bound: boolean;
+}
+
 export interface JsBindingOptions {
 	checked: (bundleName: string) => boolean;
 	dev?: boolean;
@@ -626,14 +631,14 @@ function declared(encoded: string[], wasmOwns: boolean): string {
 	return (wasmOwns ? encoded.concat(["sent = false"]) : encoded).join(", ");
 }
 
-function fieldWrapperLines(f: BoundaryFunction, bundleName: string, kind: BoundaryKind, checked: boolean): string[] {
+function fieldWrapperLines(f: BoundaryFunction, bundleName: string, kind: BoundaryKind, checked: boolean): JsWrapper {
 	const facts = scalarFacts(kind, "wasm heap view");
 	const offset = `${bundleName}$at`;
 	const index = facts.heapShift == 0 ? `p0 + ${offset}` : `(p0 + ${offset}) >> ${facts.heapShift}`;
 	const cell = `__msbMod.${facts.heap}[${index}]`;
 	const reads = f.member!.access == MemberAccess.Get;
 	const bool = kind == BoundaryKind.Bool;
-	const out = [`let ${offset} = -1;`, `function ${bundleName}(${reads ? "a0" : "a0, a1"}) {`];
+	const out = [`let ${offset} = -1;`, `const ${bundleName} = function ${bundleName}(${reads ? "a0" : "a0, a1"}) {`];
 	if (checked) {
 		for (const c of paramChecks(f)) out.push(`	${c}`);
 	}
@@ -642,8 +647,8 @@ function fieldWrapperLines(f: BoundaryFunction, bundleName: string, kind: Bounda
 	out.push(`	if (${offset} < 0) ${offset} = __msbMod._${f.exportSymbol}(p0);`);
 	if (reads) out.push(bool ? `	return ${cell} !== 0;` : `	return ${cell};`);
 	else out.push(bool ? `	${cell} = a1 ? 1 : 0;` : `	${cell} = a1;`);
-	out.push("}");
-	return out;
+	out.push("};");
+	return { lines: out, bound: true };
 }
 
 function wrapperLines(
@@ -653,7 +658,7 @@ function wrapperLines(
 	dev: boolean,
 	keeps: boolean,
 	proxies: string[],
-): string[] {
+): JsWrapper {
 	const field = fieldInWasmMemory(f);
 	if (field != BoundaryKind.Void) return fieldWrapperLines(f, bundleName, field, checked);
 	const cleanup: string[] = [];
@@ -927,14 +932,15 @@ function wrapperLines(
 		lines.push(`	const d = __msb.takes.push(${takers.join(", ")}) - ${takers.length};`);
 		cleanup.push("if (__msb.takes.length > d) __msb.takes.length = d;");
 	}
-	const out = [`function ${bundleName}(${sig}) {`];
+	const viewed = f.params.some((p) => {
+		return p.kind == BoundaryKind.Vec || p.kind == BoundaryKind.Span;
+	}) && !f.params.some((p) => p.kind == BoundaryKind.Handle);
+	const bound = cleanup.length == 0 || viewed;
+	const out = [bound ? `const ${bundleName} = function ${bundleName}(${sig}) {` : `function ${bundleName}(${sig}) {`];
 	if (checked) {
 		for (const c of paramChecks(f)) out.push(`	${c}`);
 	}
 	out.push("	if (__msb.lent !== 0) __msb.enter();");
-	const viewed = f.params.some((p) => {
-		return p.kind == BoundaryKind.Vec || p.kind == BoundaryKind.Span;
-	}) && !f.params.some((p) => p.kind == BoundaryKind.Handle);
 	if (cleanup.length == 0) {
 		for (const l of lines) out.push(l);
 		for (const l of body) out.push(`	${l}`);
@@ -980,8 +986,8 @@ function wrapperLines(
 		for (const c of cleanup) out.push(`		${c}`);
 		out.push("	}");
 	}
-	out.push("}");
-	return out;
+	out.push(bound ? "};" : "}");
+	return { lines: out, bound };
 }
 
 function proxyName(classKey: string): string {
@@ -1033,6 +1039,7 @@ export function jsBindings(
 ): JsBindings {
 	const modules: JsModuleBindings[] = [];
 	const lines: string[][] = [];
+	const bound: string[] = [];
 	let scratch = false;
 	let viewsIn = false;
 	let viewsOut = false;
@@ -1090,9 +1097,8 @@ export function jsBindings(
 		const checked = options.checked(named);
 		if (checked) anyChecked = true;
 		const runsJs = mayRunJs(awaited ?? f);
-		for (const l of wrapperLines(f, bundleName, checked, dev, runsJs, proxies)) {
-			lines[at].push(l);
-		}
+		const wrapper = wrapperLines(f, bundleName, checked, dev, runsJs, proxies);
+		for (const l of wrapper.lines) (wrapper.bound ? bound : lines[at]).push(l);
 		if (awaited != null && awaitedSuffix(awaited!, f) == "$start") {
 			const name = named;
 			const take = awaited!.result == BoundaryKind.Void ? "null" : `${name}$take`;
@@ -1128,6 +1134,7 @@ export function jsBindings(
 		calls.some((c) => c.callback.resultAwaited == true)
 			|| m.functions.some((f) => f.params.some((p) => p.callback != null && p.callback!.resultAwaited == true)),
 		calls.some((c) => holdsJsObject(c.callback)) || m.functions.some(crossesJsObject),
+		bound,
 	);
 	const members = proxies.map((key) => proxyClassLines(key, m.functions, bundleNameOf));
 	return { prelude: prelude + members.map((l) => l.join("\n") + "\n").join(""), modules };

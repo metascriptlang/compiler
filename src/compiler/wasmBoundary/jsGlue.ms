@@ -566,6 +566,7 @@ export function preludeFor(
 	jsCalls: string[] = [],
 	waits: boolean = false,
 	objects: boolean = false,
+	wrappers: string[] = [],
 ): string {
 	const tagged = keeps && dev;
 	const tableFull = `boundary table full: ${SLOT_CAP} live entries`;
@@ -742,6 +743,7 @@ export function preludeFor(
 		glue.join("\n"),
 		...jsCalls.map((call) => `__msb.push(${call});`),
 		`const __msbMod = await ${factory}({ msb: __msb });`,
+		...wrappers,
 		"__msbMod._MsMain();",
 		...((handles || keeps) && dev ? LEAK_EXIT : []),
 		...scratchLines(scratch),
