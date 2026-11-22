@@ -606,7 +606,9 @@ Two checks answer it, both outside the land gate and the core tests, run on a ho
   the twelfth (`primes`, wasm code rather than the boundary) parked on a compiler card, and 12 of 12
   in Chrome; its 2026-11-12 table, with the `x1000` rows warmed, reads 13 of 15 on Node (`add x1000`
   13% above, `primes` parked) and 15 of 15 in Chrome, and says which wasm-bindgen rows depend on
-  the row's shape.
+  the row's shape. `add x1000` on Node read 11 to 15% above wasm-bindgen's best in every table from
+  then to 2026-11-22 (2.889 against 2.515 that day, Chrome 3.19 against 3.999), so it is parked too,
+  on compiler card `2026-11-22-a-scalar-call-into-wasm-on-node-is-15-percent-behind-wasm-bindgen`.
 
 ## Measurements
 
