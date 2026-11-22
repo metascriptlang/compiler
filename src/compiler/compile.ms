@@ -19,7 +19,7 @@ import { checkModuleGraph, getPreludeContext, setGraphCheckTiming, loadStdGlobal
 import { validateTypedAST } from "../checker/validate";
 import { transformProgram, transformProgramHead, transformProgramTail, TransformHead } from "../transform/index";
 import { scanJsCells } from "../transform/lowering/jsVarParamLower";
-import { declareProgramActorsJs } from "../transform/lowering/awaitLower";
+import { declareProgramActorsJs, resetProgramActorsJs } from "../transform/lowering/awaitLower";
 import { analyzeProgram } from "../analyzer/index";
 import { enterLowerReads, leaveLowerReads, lowerDigest, lowerTreeDigest, lowerReadsOn, lowerOracleOn, lowerSymKey, beginTurnReads, endTurnReads, recordLowerTurns, noteForeignSinkFormals, noteMacroBodies, recordLowerOracle, recordLowerRead, loweredTreeText, ctorBoundText } from "./transam/lowerReads";
 import { RwState, RwCapture, RwVerdict, rwOpen, rwPlan, rwProbeAll, rwLoad, rwEncode, rwFlush, rwLine, rwCount, rwSensitive } from "./transam/loweredRw";
@@ -2452,6 +2452,7 @@ export function cmdBuildJS(entryPath: string, outputDir: string, opts: CliOption
 	}
 
 	setJsProgramScope(false);
+	resetProgramActorsJs();
 
 	const alwaysRead: string[] = [bundleModuleEvaluator(dynamicPlan), wasmBindings.prelude, entryExports];
 	for (const part of bundled) alwaysRead.push(part.bound);
@@ -6232,6 +6233,7 @@ function emitJSModuleTree(filePath: string, opts: CliOptions, isTestBuild: boole
 	if (sourceDeclarationPackage != "") {
 		publishJsDeclarations(outRoot, [{ sourcePath: "", outRel: sourceDeclarationPackage, text: '{"type":"module"}\n' }]);
 	}
+	resetProgramActorsJs();
 	return { outRoot, entries, sourceDeclarations, sourceDeclarationRoot, sourceDeclarationPackage, modulePaths: unitPaths, moduleOutRels: outRels, instanceOwners, instanceOutRels, declarations, dependencies, testNames: moduleTestNames, testFuncs: moduleTestFuncs };
 }
 

@@ -931,9 +931,7 @@ export function lowerHeldSpawns(program: Node, ctx: TransformContext): Node {
 	_heldJs = ctx.jsBackend;
 	holdSpawns(program, ctx);
 	if (!skipsModule(program, ctx, (0 as BitSet<ModuleFact>).incl(ModuleFact.Defer), "pass.lowerHeldSpawns.lowerDefer")) lowerDefer(program, ctx);
-	if (!_heldJs) return program;
-	_scopedJs = scopesJs(program);
-	return noteLendsJs(program, ctx);
+	return _heldJs ? noteLendsJs(program, ctx) : program;
 }
 
 // JS runs no analyzer, so the lends the C analyzer and spawn lowering note on the
@@ -941,22 +939,25 @@ export function lowerHeldSpawns(program: Node, ctx: TransformContext): Node {
 // actor CALL that lends past the call, and a spawn whose closure is not isolated.
 // Any other call that lends past the call is only watched, so its join observes it.
 // Decided once per JS build from every module, before any is lowered: a routine's scope can only
-// exist where some actor does, so a build with none emits no scope calls. Unset (a test driving
-// modules one at a time) decides from the module being lowered.
+// exist where some actor does, so a build with none emits no scope calls. Every JS build declares
+// it beside its `scanJsCells` pre-pass and resets it when it ends.
 let _programActorsJs: boolean | null = null;
-
-let _scopedJs = false;
 
 function hasActorDecl(program: Node): boolean {
 	return anyDescendant(program, (c: Node): Visit => c.kind == NodeKind.ActorDecl ? Visit.Hit : Visit.Descend);
 }
 
-function scopesJs(program: Node): boolean {
-	return _programActorsJs != null ? _programActorsJs : hasActorDecl(program);
-}
-
 export function declareProgramActorsJs(programs: Node[]): void {
 	_programActorsJs = programs.some(hasActorDecl);
+}
+
+export function resetProgramActorsJs(): void {
+	_programActorsJs = null;
+}
+
+function programHasActorsJs(): boolean {
+	if (_programActorsJs == null) throw new Error("internal: JS await lowering ran without declareProgramActorsJs for this build");
+	return _programActorsJs;
 }
 
 function noteLendsJs(n: Node, ctx: TransformContext): Node {
@@ -980,11 +981,10 @@ function noteActorLendJs(n: Node): Node {
 // A `.then`, `.catch` or `.finally` handler runs under the scope it was registered in, as C's
 // `msActorStamp` stamps a callback (a no-op where no actor was running).
 function stampPromiseHandlersJs(call: Node): void {
-	if (!_scopedJs) return;
 	const cd = call.data as CallExprData;
 	if (cd.callee.kind != NodeKind.MemberExpr) return;
 	const member = cd.callee.data as MemberExprData;
-	if ((member.property != "then" && member.property != "catch" && member.property != "finally") || !isAwaitable(member.object.nodeType)) return;
+	if ((member.property != "then" && member.property != "catch" && member.property != "finally") || !isAwaitable(member.object.nodeType) || !programHasActorsJs()) return;
 	for (let i = 0; i < cd.arguments.length; i += 1) {
 		const handler = cd.arguments[i];
 		const stamped = makeCall(runtimeRef("msScopeStamp", call.location), [handler], call.location);
@@ -1001,10 +1001,9 @@ function stampPromiseHandlersJs(call: Node): void {
 // when the await resumes and at the entry of each catch and finally block, and leaves it in a
 // finally at its end.
 function scopeAwaitsJs(fn: Node, ctx: TransformContext): void {
-	if (!_scopedJs) return;
 	const loc = fn.location;
 	const body = routineBodyBlock(fn);
-	if (body == null || !hasOwnAwait(body)) return;
+	if (body == null || !hasOwnAwait(body) || !programHasActorsJs()) return;
 	let block = body;
 	if (body.kind != NodeKind.BlockStmt) {
 		block = makeBlock([makeReturn(body, body.location)], body.location);

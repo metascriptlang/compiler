@@ -20,6 +20,7 @@ import { refuseSyncAwaitOnJs } from "../checker/syncAwait";
 import { refusePointerOpsOnJs } from "../checker/byteViews";
 import { validateTypedAST } from "../checker/validate";
 import { transformProgram } from "../transform/index";
+import { declareProgramActorsJs, resetProgramActorsJs } from "../transform/lowering/awaitLower";
 import { scanJsCells } from "../transform/lowering/jsVarParamLower";
 import { transformForNative } from "../transform/native/index";
 import { transformForRaiser } from "../transform/raiserLowering";
@@ -303,6 +304,8 @@ export function compileToJS(source: string, target: TargetInfo = hostTargetInfo(
 	refusePointerOpsOnJs(checkerCtx, unit.program);
 	if (hasErrors(checkerCtx)) return Result.err(collectErrors(checkerCtx.errors, "check:"));
 
+	declareProgramActorsJs([unit.program]);
+	defer resetProgramActorsJs();
 	scanJsCells(unit.program, checkerCtx);
 	const transformed = transformProgram(unit.program, checkerCtx, true, [], false, null, !danger);
 	// Mirrors the drain compile.ms runs after the JS transform: a pass that
@@ -337,6 +340,8 @@ export function compileToJSWithStd(source: string, target: TargetInfo = hostTarg
 	if (hasErrors(checkerCtx)) return Result.err(collectErrors(checkerCtx.errors, "check:"));
 	placeOwnedInstances([unit], true);
 
+	declareProgramActorsJs([unit.program]);
+	defer resetProgramActorsJs();
 	scanJsCells(unit.program, checkerCtx);
 	const transformed = transformProgram(unit.program, checkerCtx, true, [], false, null, !danger);
 	if (hasErrors(checkerCtx)) return Result.err(collectErrors(checkerCtx.errors, "transform:"));
@@ -440,6 +445,8 @@ export function compileTestBuildToJS(source: string): CompileResult {
 	refusePointerOpsOnJs(checkerCtx, unit.program);
 	if (hasErrors(checkerCtx)) return Result.err(collectErrors(checkerCtx.errors, "check:"));
 
+	declareProgramActorsJs([unit.program]);
+	defer resetProgramActorsJs();
 	scanJsCells(unit.program, checkerCtx);
 	const transformed = transformProgram(unit.program, checkerCtx, true);
 	if (hasErrors(checkerCtx)) return Result.err(collectErrors(checkerCtx.errors, "transform:"));
@@ -817,6 +824,8 @@ function emitJSTwoPhase(graph: ModuleGraph, entryFilter: MapEntry[] | null, cano
 	}
 
 	let combined = "";
+	declareProgramActorsJs(unitPrograms);
+	defer resetProgramActorsJs();
 	for (let i = 0; i < unitPrograms.length; i += 1) scanJsCells(unitPrograms[i], unitCtxs[i]);
 	for (let i = 0; i < unitPrograms.length; i += 1) {
 		refusePointerOpsOnJs(unitCtxs[i], unitPrograms[i]);
