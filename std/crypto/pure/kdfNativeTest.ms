@@ -229,6 +229,12 @@ test "pbkdf2 vectors from RFC 6070 and the SHA-256 companion" {
 	assert pbkdf2Of(kindSha256, text("password"), text("salt"), 1, 32).encodeHex() == "120fb6cffcf8b32c43e7225256c4f837a86548c92ccc35480805987cb70be17b";
 }
 
+test "pbkdf2 chains whole-block digests of every width through two blocks of output" {
+	assert pbkdf2Of(kindSha512, text("password"), text("salt"), 2, 70).encodeHex() == "e1d9c16aa681708a45f5c7c4e215ceb66e011a2e9f0040713f18aefdb866d53cf76cab2868a39b9f7840edce4fef5a82be67335c77a6068e04112754f27ccf4e473e311ad827";
+	assert pbkdf2Of(kindSha384, text("password"), text("salt"), 2, 70).encodeHex() == "54f775c6d790f21930459162fc535dbf04a939185127016a04176a0730c6f1f4fb48832ad1261baadd2cedd50814b1c806ad1bbf43ebdc9d047904bf7ceafe1ebeeba01a91d1";
+	assert pbkdf2Of(kindMd5, text("password"), text("salt"), 2, 70).encodeHex() == "042407b552be345ad6eee2cf2f7ed01dd9662d8f0c6950eaec7124aa0c82279ed0b7e2a854d0f29ec82ddcabe9760368e5821af8745d74846ccbd17afbfe5ff0131360b678cc";
+}
+
 test "hkdf vectors from RFC 5869" {
 	const salt = seq(0x00, 13);
 	const info = seq(0xf0, 10);
