@@ -985,6 +985,7 @@ function putWellKnown(o: UnitOut): void {
 	o.putInt(known.length);
 	o.end();
 	for (const t of known) {
+		if (t.heldFields != null) o.fail(`well-known type '${t.typeName}' holds a member the unit has no column for`);
 		const ops: Symbol[] = [];
 		for (const op of t.attachedOps) ops.push(op as Symbol);
 		o.begin("^");
@@ -1009,6 +1010,18 @@ function putWellKnown(o: UnitOut): void {
 		putOptionalTexts(o, t.optionalFields);
 		o.end();
 	}
+}
+
+test "the std unit refuses a well-known type that holds a member and writes a clean one" {
+	const t = wellKnownTypes()[0];
+	t.heldFields = [null];
+	const refused = new UnitOut();
+	putWellKnown(refused);
+	t.heldFields = null;
+	assert refused.problem.contains("holds a member");
+	const clean = new UnitOut();
+	putWellKnown(clean);
+	assert clean.problem == "";
 }
 
 function putDispatch(o: UnitOut, reg: DispatchRegistry): void {
