@@ -1020,12 +1020,16 @@ static int msHeapReceive(msHeapRegion* a, size_t most) {
     }
 }
 
+static inline int msHeapReceivePending(msHeapRegion* a) {
+    return a->received || __atomic_load_n(&msHeapOwnerOf(a)->inbox, __ATOMIC_RELAXED) || __atomic_load_n(&msHeapAloneHeld, __ATOMIC_RELAXED);
+}
+
 static inline void msHeapReceiveBeforeBig(msHeapRegion* a) {
-    if (a->received || __atomic_load_n(&msHeapOwnerOf(a)->inbox, __ATOMIC_RELAXED) || __atomic_load_n(&msHeapAloneHeld, __ATOMIC_RELAXED))
-        msHeapReceive(a, MS_HEAP_RECEIVE_BLOCKS);
+    if (msHeapReceivePending(a)) msHeapReceive(a, MS_HEAP_RECEIVE_BLOCKS);
 }
 #else
 #define msHeapReceive(a, most) ((void)0)
+#define msHeapReceivePending(a) 0
 #define msHeapReceiveBeforeBig(a) ((void)0)
 #endif
 
@@ -1312,16 +1316,22 @@ void msHeapReturnIdle(void) {
 void msHeapReturnUnused(void) {
     if (!msHeapCurrent) return;
     msHeapRegion* a = MS_HEAP_REGION(msHeapCurrent);
-    if (a->returnDue || a->empties) msHeapReturnOldAt(a, msHeapReadClock(a));
-    else a->clockLeft = 0;
+    int pending = msHeapReceivePending(a);
+    if (pending || a->returnDue || a->empties) {
+        int64_t now = msHeapReadClock(a);
+        if (pending && msHeapReceive(a, MS_HEAP_TURN_CELLS)) a->returnDue = now;
+        else msHeapReturnOldAt(a, now);
+    } else a->clockLeft = 0;
 }
 
 int msHeapIdleWaitMs(int waitMs) {
     msHeapHandle* here = msHeapCurrent;
     if (waitMs == 0 || !here) return waitMs;
     msHeapRegion* a = MS_HEAP_REGION(here);
-    if (!a->returnDue && !a->empties) return waitMs;
+    int pending = msHeapReceivePending(a);
+    if (!pending && !a->returnDue && !a->empties) return waitMs;
     int64_t now = msHeapReadClock(a);
+    if (pending && msHeapReceive(a, MS_HEAP_TURN_CELLS)) a->returnDue = now;
     msHeapAgeEmpties(a, now);
     if (!a->returnDue) return waitMs;
     int64_t left = a->returnDue - now;
