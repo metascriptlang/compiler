@@ -5,6 +5,7 @@
 // @stdout: main timer survived true
 // @stdout: helper lend 0 timer stopped true
 // @stdout: spawn timer survived true
+// @stdout: struct lend 0 array lend 0 value timers stopped true
 // @serial
 // note: an actor's code that runs after an await runs under the actor's right (ULTRALOCK A4).
 // It lends a field to another actor's CALL or to a spawn it awaits, before its first await and
@@ -12,11 +13,15 @@
 // re-arming one-shot timer beside it. Its own timers are held for each lend, so the borrower
 // sees no change. A timer armed after an await belongs to the actor: it is held by a lend of
 // another call and stopped with the actor. A plain async function an actor method calls keeps the
-// actor's right after its own awaits, and a spawn thunk runs without it. The right ends with each resumed step: a timer main
+// actor's right after its own awaits, as does an await of a struct or an array, and a spawn thunk runs without it. The right ends with each resumed step: a timer main
 // arms while the actor is suspended is not the actor's and survives its stop (V6).
 import { stop, ExitReason } from "std/actor";
 
 class Box { n: int32 = 0; }
+struct Pair { n: int32; tag: string; }
+
+async function makePair(n: int32): Promise<Pair> { await sleepAsync(1); return { n: n, tag: "p" + n.toString() }; }
+async function makeList(n: int32): Promise<int32[]> { await sleepAsync(1); return [n, n + 1]; }
 
 actor Reader {
 	read(b: Box): int32 { const before = b.n; await sleepAsync(15); return b.n - before; }
@@ -129,6 +134,36 @@ actor Spawner {
 	}
 }
 
+actor Valued {
+	box: Box = new Box();
+	reader: Reader = new Reader();
+	id: number = 0;
+	arm(): int32 {
+		this.id = setInterval(() => { this.box.n = this.box.n + 1; }, 1);
+		return 1;
+	}
+	structLend(): int32 {
+		const p = await makePair(3);
+		const box = this.box;
+		return await this.reader.read(box) + p.n - 3;
+	}
+	arrayLend(): int32 {
+		const xs = await makeList(4);
+		const box = this.box;
+		return await this.reader.read(box) + xs[0] - 4;
+	}
+	structTimer(c: Counter): int32 {
+		const p = await makePair(5);
+		setInterval(() => { c.bump(); }, 1);
+		return p.n;
+	}
+	arrayTimer(c: Counter): int32 {
+		const xs = await makeList(6);
+		setInterval(() => { c.bump(); }, 1);
+		return xs[0];
+	}
+}
+
 let mainTicks = 0;
 
 async function main(): Promise<void> {
@@ -183,6 +218,20 @@ async function main(): Promise<void> {
 	await sleepAsync(10);
 	const h2 = await helperCounter.read();
 	console.log(`helper lend ${helperLend} timer stopped ${h1 == h2}`);
+
+	const valueCounter = new Counter();
+	const valued = new Valued();
+	await valued.arm();
+	await sleepAsync(5);
+	const structLend = await valued.structLend();
+	const arrayLend = await valued.arrayLend();
+	await valued.structTimer(valueCounter);
+	await valued.arrayTimer(valueCounter);
+	stop(valued.pid, ExitReason.Normal);
+	const v1 = await valueCounter.read();
+	await sleepAsync(10);
+	const v2 = await valueCounter.read();
+	console.log(`struct lend ${structLend} array lend ${arrayLend} value timers stopped ${v1 == v2}`);
 
 	const spawnCounter = new Counter();
 	const spawner = new Spawner();
