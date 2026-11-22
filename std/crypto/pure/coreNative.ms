@@ -12,6 +12,9 @@ import {
 import {
 	Sha3State, newSha3, updateSha3, finishSha3, finishSha3Into,
 } from "./sha3";
+import {
+	Blake2sState, newBlake2s, updateBlake2s, finishBlake2s, finishBlake2sInto,
+} from "./blake2s";
 import { wipeBytes } from "./secret";
 import {
 	CryptoError, randomFailed, invalidAlgorithm,
@@ -21,7 +24,8 @@ import {
 export type HashAlgorithm =
 	| "sha256" | "sha512" | "sha384" | "sha224"
 	| "sha1" | "md5" | "ripemd160"
-	| "sha3-224" | "sha3-256" | "sha3-384" | "sha3-512";
+	| "sha3-224" | "sha3-256" | "sha3-384" | "sha3-512"
+	| "blake2s";
 
 when (js) {
 	import { randomFill } from "./random";
@@ -226,7 +230,7 @@ function sha3BitsOf(algorithm: string): int32 {
 }
 
 function isExtAlg(algorithm: string): boolean {
-	return algorithm == "ripemd160" || sha3BitsOf(algorithm) >= 0;
+	return algorithm == "ripemd160" || algorithm == "blake2s" || sha3BitsOf(algorithm) >= 0;
 }
 
 test "RIPEMD finalization clears empty and long-key chaining states" {
@@ -246,6 +250,7 @@ test "RIPEMD finalization clears empty and long-key chaining states" {
 
 function extOutputSize(algorithm: string): int32 {
 	if (algorithm == "ripemd160") return 20;
+	if (algorithm == "blake2s") return 32;
 	const bits = sha3BitsOf(algorithm);
 	if (bits < 0) throw new Error("bad ext algorithm: " + algorithm);
 	return bits >> 3;
@@ -260,6 +265,12 @@ function extOneShotInto(
 		const state = newRipemd160();
 		updateRipemd160(state, data);
 		finishRipemd160Into(state, out);
+		return;
+	}
+	if (algorithm == "blake2s") {
+		const state = newBlake2s(32, []);
+		updateBlake2s(state, data, 0, data.length as int32);
+		finishBlake2sInto(state, out, 0);
 		return;
 	}
 	const state = newSha3(sha3BitsOf(algorithm));
@@ -278,7 +289,7 @@ function extOneShot(
 
 class ExtHmacCtx {
 	_opad: uint8[];
-	_inner: Ripemd160State | Sha3State;
+	_inner: Ripemd160State | Sha3State | Blake2sState;
 }
 
 function newExtHmac(
@@ -286,11 +297,12 @@ function newExtHmac(
 	key: Readonly<Span<uint8>>,
 ): ExtHmacCtx {
 	const isRipemd = algorithm == "ripemd160";
-	const bits = isRipemd ? 0 : sha3BitsOf(algorithm);
-	if (!isRipemd && bits < 0) {
+	const isBlake = algorithm == "blake2s";
+	const bits = isRipemd || isBlake ? 0 : sha3BitsOf(algorithm);
+	if (!isRipemd && !isBlake && bits < 0) {
 		throw new Error("newExtHmac: bad algorithm " + algorithm);
 	}
-	const blockSize = isRipemd ? 64 : 200 - (bits >> 2);
+	const blockSize = isRipemd || isBlake ? 64 : 200 - (bits >> 2);
 	const pad = new Array<uint8>(blockSize);
 	if (key.length > blockSize) {
 		const kh = extOneShot(algorithm, key);
@@ -304,11 +316,15 @@ function newExtHmac(
 		opad[i] = (pad[i] ^ 0x5c) as uint8;
 		pad[i] = (pad[i] ^ 0x36) as uint8;
 	}
-	let inner: Ripemd160State | Sha3State;
+	let inner: Ripemd160State | Sha3State | Blake2sState;
 	if (isRipemd) {
 		const r = newRipemd160();
 		updateRipemd160(r, pad);
 		inner = r;
+	} else if (isBlake) {
+		const b = newBlake2s(32, []);
+		updateBlake2s(b, pad, 0, blockSize);
+		inner = b;
 	} else {
 		const s = newSha3(bits);
 		updateSha3(s, pad);
@@ -325,6 +341,8 @@ function updateExtHmac(
 	const inner = ctx._inner;
 	if (inner instanceof Ripemd160State) {
 		updateRipemd160(inner, data);
+	} else if (inner instanceof Blake2sState) {
+		updateBlake2s(inner, data, 0, data.length as int32);
 	} else {
 		updateSha3(inner, data);
 	}
@@ -340,6 +358,14 @@ function finishExtHmac(ctx: ExtHmacCtx): Buffer {
 		updateRipemd160(outer, id);
 		result = new Buffer(20);
 		finishRipemd160Into(outer, result);
+		wipeBytes(id);
+	} else if (inner instanceof Blake2sState) {
+		const id = finishBlake2s(inner);
+		const outer = newBlake2s(32, []);
+		updateBlake2s(outer, ctx._opad, 0, ctx._opad.length as int32);
+		updateBlake2s(outer, id, 0, 32);
+		result = new Buffer(32);
+		finishBlake2sInto(outer, result, 0);
 		wipeBytes(id);
 	} else {
 		const id = finishSha3(inner);
@@ -509,12 +535,13 @@ when (js && nodejs) {
 	}
 } else {
 	export class Hasher {
-		_ctx: HashState | Ripemd160State | Sha3State;
+		_ctx: HashState | Ripemd160State | Sha3State | Blake2sState;
 
 		static create(algorithm: HashAlgorithm): Hasher {
 			const kind = hashKind(algorithm);
 			if (kind >= 0) return { _ctx: newHash(kind) };
 			if (algorithm == "ripemd160") return { _ctx: newRipemd160() };
+			if (algorithm == "blake2s") return { _ctx: newBlake2s(32, []) };
 			const bits = sha3BitsOf(algorithm);
 			if (bits < 0) {
 				throw new Error(
@@ -532,6 +559,10 @@ when (js && nodejs) {
 			} else if (ctx instanceof Ripemd160State) {
 				if (ctx.finished) return this;
 				updateRipemd160(ctx, typeof data == "string" ? data.asBytes() : data);
+			} else if (ctx instanceof Blake2sState) {
+				if (ctx.finished) return this;
+				const bytes = typeof data == "string" ? data.asBytes() : data;
+				updateBlake2s(ctx, bytes, 0, bytes.length as int32);
 			} else {
 				if (ctx.finished) return this;
 				updateSha3(ctx, typeof data == "string" ? data.asBytes() : data);
@@ -551,6 +582,11 @@ when (js && nodejs) {
 				if (ctx.finished) return new Buffer(0);
 				const out = new Buffer(20);
 				finishRipemd160Into(ctx, out);
+				return out;
+			} else if (ctx instanceof Blake2sState) {
+				if (ctx.finished) return new Buffer(0);
+				const out = new Buffer(32);
+				finishBlake2sInto(ctx, out, 0);
 				return out;
 			} else {
 				if (ctx.finished) return new Buffer(0);
@@ -617,7 +653,7 @@ export function createHmac<K extends ByteInput>(algorithm: HashAlgorithm, key: K
 export function getHashes(): HashAlgorithm[] {
 	const all: HashAlgorithm[] = [
 		"sha256", "sha512", "sha384", "sha224", "sha1", "md5",
-		"ripemd160", "sha3-256", "sha3-384", "sha3-512", "sha3-224",
+		"ripemd160", "sha3-256", "sha3-384", "sha3-512", "sha3-224", "blake2s",
 	];
 	return all.filter(
 		(name) => hashKind(name) >= 0 || isExtAlg(name),

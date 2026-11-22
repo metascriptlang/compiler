@@ -31,17 +31,20 @@ export function bufferOver(bytes: Uint8Array): Buffer {
 	return new Buffer(bytes.buffer, bytes.byteOffset, bytes.length);
 }
 
-export function nodeDigest(name: string, data: NodeInput): Buffer { return bufferOver(msDigest(name, data)); }
-export function nodeHmac(name: string, key: NodeInput, data: NodeInput): Buffer { return bufferOver(msHmac(name, key, data)); }
-export function nodeHashNew(name: string): NodeHash { return msHashNew(name); }
-export function nodeHmacNew(name: string, key: NodeInput): NodeHash { return msHmacNew(name, key); }
+/** Node's name for a HashAlgorithm: the same, except BLAKE2s-256 is "blake2s256". */
+function nodeName(algorithm: string): string { return algorithm == "blake2s" ? "blake2s256" : algorithm; }
+
+export function nodeDigest(name: string, data: NodeInput): Buffer { return bufferOver(msDigest(nodeName(name), data)); }
+export function nodeHmac(name: string, key: NodeInput, data: NodeInput): Buffer { return bufferOver(msHmac(nodeName(name), key, data)); }
+export function nodeHashNew(name: string): NodeHash { return msHashNew(nodeName(name)); }
+export function nodeHmacNew(name: string, key: NodeInput): NodeHash { return msHmacNew(nodeName(name), key); }
 export function nodeHashUpdate(hash: NodeHash, data: NodeInput): void { msHashUpdate(hash, data); }
 export function nodeHashDigest(hash: NodeHash): Buffer { return bufferOver(msHashDigest(hash)); }
 export function nodePbkdf2(password: NodeInput, salt: NodeInput, iterations: int32, keyLength: int32, digest: string): Buffer {
-	return bufferOver(msPbkdf2(password, salt, iterations, keyLength, digest));
+	return bufferOver(msPbkdf2(password, salt, iterations, keyLength, nodeName(digest)));
 }
 export function nodeHkdf(digest: string, ikm: NodeInput, salt: NodeInput, info: NodeInput, length: int32): Buffer {
-	return new Buffer(msHkdf(digest, ikm, salt, info, length));
+	return new Buffer(msHkdf(nodeName(digest), ikm, salt, info, length));
 }
 
 extern function msInputLength(data: NodeInput): int32 from "(x => typeof x === \"string\" ? new TextEncoder().encode(x).length : x.length)(#)";

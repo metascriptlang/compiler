@@ -4,6 +4,7 @@ import "./aeadOracle";
 import "./aesApiVectors";
 import "./argon2ApiVectors";
 import "./blake2bApiVectors";
+import "./blake2sApiVectors";
 import "./chachaApiVectors";
 import "./coreApiVectors";
 import "./ecApiVectors";
