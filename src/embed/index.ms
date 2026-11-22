@@ -149,12 +149,12 @@ function readingRuntimeFromMachine(system: System, runtimeRoots: string[]): Syst
 	};
 }
 
-// Options for a guest compiled for `targetOs` ("" for this machine's OS), keeping the defines `carried` holds beyond the ones msc seeds.
+// Options for a guest compiled for `targetOs` ("" for the OS this runtime was compiled for), keeping the defines `carried` holds beyond the ones msc seeds.
 function raiserOptions(targetOs: string = "", carried: DefineTable | null = null): CliOptions {
 	const opts = newCliOptions();
 	opts.target = Target.Raiser;
 	opts.targetExplicit = true;
-	if (targetOs != "") opts.targetOs = targetOs;
+	opts.targetOs = targetOs != "" ? targetOs : RAISER_RUNTIME_OS;
 	if (carried != null) for (const name of carried.names) if (!carried.seeded.includes(name)) defineSymbol(opts.defines, name, definedValue(carried, name));
 	seedOptionDefines(opts);
 	return opts;
@@ -1459,8 +1459,9 @@ function loadedOn(os: string, bytes: Uint8Array): Result<Interpreter, LoadError>
 	}
 }
 
-test "a runtime checks saved programs against the OS it was compiled for" {
+test "a runtime compiles guests for, and checks saved programs against, the OS it was compiled for" {
 	assert RAISER_RUNTIME_OS == (platform == "darwin" ? "macos" : platform), RAISER_RUNTIME_OS;
+	assert definedValue(testInterpreter().opts.defines, "os") == RAISER_RUNTIME_OS;
 }
 
 test "a program saved for ios takes its ios branches and loads on a runtime compiled for ios" {
