@@ -758,6 +758,111 @@ when (js) {
 		h.state[7] = h.state[7] + hh;
 	}
 
+	function compress256Wide(h: HashState, data: HashBytes, off: int32): void {
+		if (off < 0 || off + 64 > data.length) unreachable("sha256: a block outside the input");
+		let w0: uint32 = ((data[off + 0] as uint32) << 24) | ((data[off + 1] as uint32) << 16) | ((data[off + 2] as uint32) << 8) | (data[off + 3] as uint32);
+		let w1: uint32 = ((data[off + 4] as uint32) << 24) | ((data[off + 5] as uint32) << 16) | ((data[off + 6] as uint32) << 8) | (data[off + 7] as uint32);
+		let w2: uint32 = ((data[off + 8] as uint32) << 24) | ((data[off + 9] as uint32) << 16) | ((data[off + 10] as uint32) << 8) | (data[off + 11] as uint32);
+		let w3: uint32 = ((data[off + 12] as uint32) << 24) | ((data[off + 13] as uint32) << 16) | ((data[off + 14] as uint32) << 8) | (data[off + 15] as uint32);
+		let w4: uint32 = ((data[off + 16] as uint32) << 24) | ((data[off + 17] as uint32) << 16) | ((data[off + 18] as uint32) << 8) | (data[off + 19] as uint32);
+		let w5: uint32 = ((data[off + 20] as uint32) << 24) | ((data[off + 21] as uint32) << 16) | ((data[off + 22] as uint32) << 8) | (data[off + 23] as uint32);
+		let w6: uint32 = ((data[off + 24] as uint32) << 24) | ((data[off + 25] as uint32) << 16) | ((data[off + 26] as uint32) << 8) | (data[off + 27] as uint32);
+		let w7: uint32 = ((data[off + 28] as uint32) << 24) | ((data[off + 29] as uint32) << 16) | ((data[off + 30] as uint32) << 8) | (data[off + 31] as uint32);
+		let w8: uint32 = ((data[off + 32] as uint32) << 24) | ((data[off + 33] as uint32) << 16) | ((data[off + 34] as uint32) << 8) | (data[off + 35] as uint32);
+		let w9: uint32 = ((data[off + 36] as uint32) << 24) | ((data[off + 37] as uint32) << 16) | ((data[off + 38] as uint32) << 8) | (data[off + 39] as uint32);
+		let w10: uint32 = ((data[off + 40] as uint32) << 24) | ((data[off + 41] as uint32) << 16) | ((data[off + 42] as uint32) << 8) | (data[off + 43] as uint32);
+		let w11: uint32 = ((data[off + 44] as uint32) << 24) | ((data[off + 45] as uint32) << 16) | ((data[off + 46] as uint32) << 8) | (data[off + 47] as uint32);
+		let w12: uint32 = ((data[off + 48] as uint32) << 24) | ((data[off + 49] as uint32) << 16) | ((data[off + 50] as uint32) << 8) | (data[off + 51] as uint32);
+		let w13: uint32 = ((data[off + 52] as uint32) << 24) | ((data[off + 53] as uint32) << 16) | ((data[off + 54] as uint32) << 8) | (data[off + 55] as uint32);
+		let w14: uint32 = ((data[off + 56] as uint32) << 24) | ((data[off + 57] as uint32) << 16) | ((data[off + 58] as uint32) << 8) | (data[off + 59] as uint32);
+		let w15: uint32 = ((data[off + 60] as uint32) << 24) | ((data[off + 61] as uint32) << 16) | ((data[off + 62] as uint32) << 8) | (data[off + 63] as uint32);
+		let a: uint32 = h.state[0];
+		let b: uint32 = h.state[1];
+		let c: uint32 = h.state[2];
+		let d: uint32 = h.state[3];
+		let e: uint32 = h.state[4];
+		let f: uint32 = h.state[5];
+		let g: uint32 = h.state[6];
+		let hh: uint32 = h.state[7];
+		let t: uint32 = 0;
+		for (let r = 0; r < 64; r += 16) {
+			if (r > 0) {
+				w0 = w0 + (((w14 >> 17) | (w14 << 15)) ^ ((w14 >> 19) | (w14 << 13)) ^ (w14 >> 10)) + w9 + (((w1 >> 7) | (w1 << 25)) ^ ((w1 >> 18) | (w1 << 14)) ^ (w1 >> 3));
+				w1 = w1 + (((w15 >> 17) | (w15 << 15)) ^ ((w15 >> 19) | (w15 << 13)) ^ (w15 >> 10)) + w10 + (((w2 >> 7) | (w2 << 25)) ^ ((w2 >> 18) | (w2 << 14)) ^ (w2 >> 3));
+				w2 = w2 + (((w0 >> 17) | (w0 << 15)) ^ ((w0 >> 19) | (w0 << 13)) ^ (w0 >> 10)) + w11 + (((w3 >> 7) | (w3 << 25)) ^ ((w3 >> 18) | (w3 << 14)) ^ (w3 >> 3));
+				w3 = w3 + (((w1 >> 17) | (w1 << 15)) ^ ((w1 >> 19) | (w1 << 13)) ^ (w1 >> 10)) + w12 + (((w4 >> 7) | (w4 << 25)) ^ ((w4 >> 18) | (w4 << 14)) ^ (w4 >> 3));
+				w4 = w4 + (((w2 >> 17) | (w2 << 15)) ^ ((w2 >> 19) | (w2 << 13)) ^ (w2 >> 10)) + w13 + (((w5 >> 7) | (w5 << 25)) ^ ((w5 >> 18) | (w5 << 14)) ^ (w5 >> 3));
+				w5 = w5 + (((w3 >> 17) | (w3 << 15)) ^ ((w3 >> 19) | (w3 << 13)) ^ (w3 >> 10)) + w14 + (((w6 >> 7) | (w6 << 25)) ^ ((w6 >> 18) | (w6 << 14)) ^ (w6 >> 3));
+				w6 = w6 + (((w4 >> 17) | (w4 << 15)) ^ ((w4 >> 19) | (w4 << 13)) ^ (w4 >> 10)) + w15 + (((w7 >> 7) | (w7 << 25)) ^ ((w7 >> 18) | (w7 << 14)) ^ (w7 >> 3));
+				w7 = w7 + (((w5 >> 17) | (w5 << 15)) ^ ((w5 >> 19) | (w5 << 13)) ^ (w5 >> 10)) + w0 + (((w8 >> 7) | (w8 << 25)) ^ ((w8 >> 18) | (w8 << 14)) ^ (w8 >> 3));
+				w8 = w8 + (((w6 >> 17) | (w6 << 15)) ^ ((w6 >> 19) | (w6 << 13)) ^ (w6 >> 10)) + w1 + (((w9 >> 7) | (w9 << 25)) ^ ((w9 >> 18) | (w9 << 14)) ^ (w9 >> 3));
+				w9 = w9 + (((w7 >> 17) | (w7 << 15)) ^ ((w7 >> 19) | (w7 << 13)) ^ (w7 >> 10)) + w2 + (((w10 >> 7) | (w10 << 25)) ^ ((w10 >> 18) | (w10 << 14)) ^ (w10 >> 3));
+				w10 = w10 + (((w8 >> 17) | (w8 << 15)) ^ ((w8 >> 19) | (w8 << 13)) ^ (w8 >> 10)) + w3 + (((w11 >> 7) | (w11 << 25)) ^ ((w11 >> 18) | (w11 << 14)) ^ (w11 >> 3));
+				w11 = w11 + (((w9 >> 17) | (w9 << 15)) ^ ((w9 >> 19) | (w9 << 13)) ^ (w9 >> 10)) + w4 + (((w12 >> 7) | (w12 << 25)) ^ ((w12 >> 18) | (w12 << 14)) ^ (w12 >> 3));
+				w12 = w12 + (((w10 >> 17) | (w10 << 15)) ^ ((w10 >> 19) | (w10 << 13)) ^ (w10 >> 10)) + w5 + (((w13 >> 7) | (w13 << 25)) ^ ((w13 >> 18) | (w13 << 14)) ^ (w13 >> 3));
+				w13 = w13 + (((w11 >> 17) | (w11 << 15)) ^ ((w11 >> 19) | (w11 << 13)) ^ (w11 >> 10)) + w6 + (((w14 >> 7) | (w14 << 25)) ^ ((w14 >> 18) | (w14 << 14)) ^ (w14 >> 3));
+				w14 = w14 + (((w12 >> 17) | (w12 << 15)) ^ ((w12 >> 19) | (w12 << 13)) ^ (w12 >> 10)) + w7 + (((w15 >> 7) | (w15 << 25)) ^ ((w15 >> 18) | (w15 << 14)) ^ (w15 >> 3));
+				w15 = w15 + (((w13 >> 17) | (w13 << 15)) ^ ((w13 >> 19) | (w13 << 13)) ^ (w13 >> 10)) + w8 + (((w0 >> 7) | (w0 << 25)) ^ ((w0 >> 18) | (w0 << 14)) ^ (w0 >> 3));
+			}
+			t = hh + (((e >> 6) | (e << 26)) ^ ((e >> 11) | (e << 21)) ^ ((e >> 25) | (e << 7))) + ((e & f) ^ (~e & g)) + k256[r + 0] + w0;
+			d = d + t;
+			hh = t + (((a >> 2) | (a << 30)) ^ ((a >> 13) | (a << 19)) ^ ((a >> 22) | (a << 10))) + ((a & b) ^ (a & c) ^ (b & c));
+			t = g + (((d >> 6) | (d << 26)) ^ ((d >> 11) | (d << 21)) ^ ((d >> 25) | (d << 7))) + ((d & e) ^ (~d & f)) + k256[r + 1] + w1;
+			c = c + t;
+			g = t + (((hh >> 2) | (hh << 30)) ^ ((hh >> 13) | (hh << 19)) ^ ((hh >> 22) | (hh << 10))) + ((hh & a) ^ (hh & b) ^ (a & b));
+			t = f + (((c >> 6) | (c << 26)) ^ ((c >> 11) | (c << 21)) ^ ((c >> 25) | (c << 7))) + ((c & d) ^ (~c & e)) + k256[r + 2] + w2;
+			b = b + t;
+			f = t + (((g >> 2) | (g << 30)) ^ ((g >> 13) | (g << 19)) ^ ((g >> 22) | (g << 10))) + ((g & hh) ^ (g & a) ^ (hh & a));
+			t = e + (((b >> 6) | (b << 26)) ^ ((b >> 11) | (b << 21)) ^ ((b >> 25) | (b << 7))) + ((b & c) ^ (~b & d)) + k256[r + 3] + w3;
+			a = a + t;
+			e = t + (((f >> 2) | (f << 30)) ^ ((f >> 13) | (f << 19)) ^ ((f >> 22) | (f << 10))) + ((f & g) ^ (f & hh) ^ (g & hh));
+			t = d + (((a >> 6) | (a << 26)) ^ ((a >> 11) | (a << 21)) ^ ((a >> 25) | (a << 7))) + ((a & b) ^ (~a & c)) + k256[r + 4] + w4;
+			hh = hh + t;
+			d = t + (((e >> 2) | (e << 30)) ^ ((e >> 13) | (e << 19)) ^ ((e >> 22) | (e << 10))) + ((e & f) ^ (e & g) ^ (f & g));
+			t = c + (((hh >> 6) | (hh << 26)) ^ ((hh >> 11) | (hh << 21)) ^ ((hh >> 25) | (hh << 7))) + ((hh & a) ^ (~hh & b)) + k256[r + 5] + w5;
+			g = g + t;
+			c = t + (((d >> 2) | (d << 30)) ^ ((d >> 13) | (d << 19)) ^ ((d >> 22) | (d << 10))) + ((d & e) ^ (d & f) ^ (e & f));
+			t = b + (((g >> 6) | (g << 26)) ^ ((g >> 11) | (g << 21)) ^ ((g >> 25) | (g << 7))) + ((g & hh) ^ (~g & a)) + k256[r + 6] + w6;
+			f = f + t;
+			b = t + (((c >> 2) | (c << 30)) ^ ((c >> 13) | (c << 19)) ^ ((c >> 22) | (c << 10))) + ((c & d) ^ (c & e) ^ (d & e));
+			t = a + (((f >> 6) | (f << 26)) ^ ((f >> 11) | (f << 21)) ^ ((f >> 25) | (f << 7))) + ((f & g) ^ (~f & hh)) + k256[r + 7] + w7;
+			e = e + t;
+			a = t + (((b >> 2) | (b << 30)) ^ ((b >> 13) | (b << 19)) ^ ((b >> 22) | (b << 10))) + ((b & c) ^ (b & d) ^ (c & d));
+			t = hh + (((e >> 6) | (e << 26)) ^ ((e >> 11) | (e << 21)) ^ ((e >> 25) | (e << 7))) + ((e & f) ^ (~e & g)) + k256[r + 8] + w8;
+			d = d + t;
+			hh = t + (((a >> 2) | (a << 30)) ^ ((a >> 13) | (a << 19)) ^ ((a >> 22) | (a << 10))) + ((a & b) ^ (a & c) ^ (b & c));
+			t = g + (((d >> 6) | (d << 26)) ^ ((d >> 11) | (d << 21)) ^ ((d >> 25) | (d << 7))) + ((d & e) ^ (~d & f)) + k256[r + 9] + w9;
+			c = c + t;
+			g = t + (((hh >> 2) | (hh << 30)) ^ ((hh >> 13) | (hh << 19)) ^ ((hh >> 22) | (hh << 10))) + ((hh & a) ^ (hh & b) ^ (a & b));
+			t = f + (((c >> 6) | (c << 26)) ^ ((c >> 11) | (c << 21)) ^ ((c >> 25) | (c << 7))) + ((c & d) ^ (~c & e)) + k256[r + 10] + w10;
+			b = b + t;
+			f = t + (((g >> 2) | (g << 30)) ^ ((g >> 13) | (g << 19)) ^ ((g >> 22) | (g << 10))) + ((g & hh) ^ (g & a) ^ (hh & a));
+			t = e + (((b >> 6) | (b << 26)) ^ ((b >> 11) | (b << 21)) ^ ((b >> 25) | (b << 7))) + ((b & c) ^ (~b & d)) + k256[r + 11] + w11;
+			a = a + t;
+			e = t + (((f >> 2) | (f << 30)) ^ ((f >> 13) | (f << 19)) ^ ((f >> 22) | (f << 10))) + ((f & g) ^ (f & hh) ^ (g & hh));
+			t = d + (((a >> 6) | (a << 26)) ^ ((a >> 11) | (a << 21)) ^ ((a >> 25) | (a << 7))) + ((a & b) ^ (~a & c)) + k256[r + 12] + w12;
+			hh = hh + t;
+			d = t + (((e >> 2) | (e << 30)) ^ ((e >> 13) | (e << 19)) ^ ((e >> 22) | (e << 10))) + ((e & f) ^ (e & g) ^ (f & g));
+			t = c + (((hh >> 6) | (hh << 26)) ^ ((hh >> 11) | (hh << 21)) ^ ((hh >> 25) | (hh << 7))) + ((hh & a) ^ (~hh & b)) + k256[r + 13] + w13;
+			g = g + t;
+			c = t + (((d >> 2) | (d << 30)) ^ ((d >> 13) | (d << 19)) ^ ((d >> 22) | (d << 10))) + ((d & e) ^ (d & f) ^ (e & f));
+			t = b + (((g >> 6) | (g << 26)) ^ ((g >> 11) | (g << 21)) ^ ((g >> 25) | (g << 7))) + ((g & hh) ^ (~g & a)) + k256[r + 14] + w14;
+			f = f + t;
+			b = t + (((c >> 2) | (c << 30)) ^ ((c >> 13) | (c << 19)) ^ ((c >> 22) | (c << 10))) + ((c & d) ^ (c & e) ^ (d & e));
+			t = a + (((f >> 6) | (f << 26)) ^ ((f >> 11) | (f << 21)) ^ ((f >> 25) | (f << 7))) + ((f & g) ^ (~f & hh)) + k256[r + 15] + w15;
+			e = e + t;
+			a = t + (((b >> 2) | (b << 30)) ^ ((b >> 13) | (b << 19)) ^ ((b >> 22) | (b << 10))) + ((b & c) ^ (b & d) ^ (c & d));
+		}
+		h.state[0] = h.state[0] + a;
+		h.state[1] = h.state[1] + b;
+		h.state[2] = h.state[2] + c;
+		h.state[3] = h.state[3] + d;
+		h.state[4] = h.state[4] + e;
+		h.state[5] = h.state[5] + f;
+		h.state[6] = h.state[6] + g;
+		h.state[7] = h.state[7] + hh;
+	}
+
 	// A 64-bit word is two uint32 halves; each helper returns the high (H) or the low (L) half of one rotation,
 	// by a count below 32 (S) or above 32 (B), so a call with a constant count has no branch.
 	function rotrSH(hi: uint32, lo: uint32, n: uint32): uint32 {
@@ -899,7 +1004,8 @@ export function compress256(h: HashState, data: HashBytes, off: int32): void {
 	when (!js) {
 		compress256Words(h.state, data, off);
 	} else {
-		compress256Block(h, data, off);
+		if (off + 512 <= data.length) compress256Wide(h, data, off);
+		else compress256Block(h, data, off);
 	}
 }
 
