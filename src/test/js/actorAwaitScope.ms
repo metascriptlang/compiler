@@ -22,8 +22,18 @@ console.log(\`\${await a.run()} \${await plain()}\`);
 	assert js.contains("msScopeEnd");
 }
 
+test "E2E JS: a program with no actor emits no scope calls" {
+	const js = emitScoped(`
+async function plain(): Promise<int32> { await Promise.resolve(0); return 1; }
+console.log(\`\${await plain()}\`);
+`);
+	assert js.indexOf("ERROR", 0) < 0;
+	assert !js.contains("msScope");
+}
+
 test "E2E JS: a plain async function, not only an actor method, captures the scope" {
 	const js = emitScoped(`
+actor Idle { ping(): int32 { return 1; } }
 async function plain(): Promise<int32> { await Promise.resolve(0); return 1; }
 console.log(\`\${await plain()}\`);
 `);
@@ -34,6 +44,7 @@ console.log(\`\${await plain()}\`);
 
 test "E2E JS: a catch block re-enters the scope" {
 	const js = emitScoped(`
+actor Idle { ping(): int32 { return 1; } }
 async function guarded(): Promise<int32> {
 	try { await Promise.reject(new Error("no")); } catch (e) { return 2; }
 	return 1;
@@ -47,6 +58,7 @@ console.log(\`\${await guarded()}\`);
 
 test "E2E JS: a then handler is stamped with the scope it is registered in" {
 	const js = emitScoped(`
+actor Idle { ping(): int32 { return 1; } }
 async function chained(): Promise<int32> { return await Promise.resolve(1).then((x: int32): int32 => x + 1); }
 console.log(\`\${await chained()}\`);
 `);
