@@ -342,7 +342,7 @@ int32_t msAllocatorCoreChecks(void) {
 	CHECK(msHeapPage(full[0]) == keptPage && (msHeapChunk*)shelved != keptPage);
 	msHeapFree(lone);
 	msHeapFree(full[0]);
-	CHECK(region->empties == shelved && region->small[CELL / MS_HEAP_ALIGN] == (msHeapSmall*)keptPage);
+	CHECK(region->empties == NULL && region->emptied == shelved && region->small[CELL / MS_HEAP_ALIGN] == (msHeapSmall*)keptPage);
 	emptied = requests;
 	unsigned char* other = msHeapAlloc(48);
 	unsigned char* otherNext = msHeapAlloc(48);
@@ -386,7 +386,7 @@ int32_t msAllocatorCoreChecks(void) {
 	msHeapFree(thirds[0]);
 	msHeapFree(left[0]);
 	msHeapFree(left[1]);
-	CHECK(region->empties == reopened);
+	CHECK(region->empties == NULL && region->emptied == reopened);
 	memset(left[1], 0, THIRD);
 	unsigned char* newcomer = msHeapAlloc(80);
 	CHECK(newcomer == reopened->data && reopened->base.size == 80);

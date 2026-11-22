@@ -537,7 +537,7 @@ static void emptiedSmallChunksGoBack(void) {
     enum { LATER = SMALL_CELLS - SMALL_RETAKEN };
     for (int i = 0; i < LATER; ++i) msHeapFree(smallCells[SMALL_RETAKEN + (i * 37) % LATER]);
     for (int i = 0; i < SMALL_RETAKEN; ++i) msHeapFree(smallCells[(i * 37) % SMALL_RETAKEN]);
-    CHECK(region()->empties != NULL && region()->agedEmpties == NULL);
+    CHECK(region()->emptied != NULL && region()->empties == NULL && region()->agedEmpties == NULL);
     int wait = msHeapIdleWaitMs(-1);
     CHECK(wait > MS_HEAP_RETURN_AFTER_MS && wait <= AGE_MS);
     CHECK(region()->empties == NULL && region()->agedEmpties != NULL);
