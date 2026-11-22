@@ -173,3 +173,31 @@ test "sha256 one-shot runs of whole blocks around the 512-byte wide-kernel entry
 test "sha256 one million a" {
 	assert hashOf(kindSha256, fill(1000000, 0x61 as uint8)).encodeHex() == "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0";
 }
+
+test "sha512 one-shot runs of whole blocks from 896 to 2000 bytes" {
+	assert hashOf(kindSha512, fill(896, 0x61 as uint8)).encodeHex() == "e6837e6011b498390f99a683f6ffe6c817ad1a8eed569ede7f5eea1f048f8670c5a2ffda032bc9024f64e719530ee3633ba15875ddd22841956ae400eb645015";
+	assert hashOf(kindSha512, fill(1024, 0x61 as uint8)).encodeHex() == "74b22492e3b9a86a9c93c23a69f821ebafa429302c1f4054b4bc37356a4bae056d9ccbc6f24093a25704faaa72bd21a5f337ca9ec92f32369d24e6b9fae954d8";
+	assert hashOf(kindSha512, fill(1025, 0x61 as uint8)).encodeHex() == "c904641aa423a803e0b961e3993baf8659e5da958fa89c641bbb582c804fe0aa149cfa0afec16f5d15474ee46ff8611441d87dff157834caade9e1aa40bd898f";
+	assert hashOf(kindSha512, fill(1152, 0x61 as uint8)).encodeHex() == "b98b926dbc6ca013084bfcdedac012db2214bfc0aa092de7afc8e74758de6bb388dc94aeb7b0defbbdffb4d3983e05aa43ef3ac0ee8c3e337a4443ec838de23d";
+	assert hashOf(kindSha512, fill(1153, 0x61 as uint8)).encodeHex() == "8b6012adf039a14832cda33e087537ebd621c988b68dcf4857277def434f6d4f8c27e067193c5f05a5788843e9c34f4529f478463d24dc72af23e652855f06f1";
+	assert hashOf(kindSha512, fill(1280, 0x61 as uint8)).encodeHex() == "24abcbb6da234f72d3421d6dc9d8a4726106e3fb3f86e31762fc9cc2bddd2c99727cceab245f94fb821eb06f7823155df6d4c1c54f5959aa0d4ddeb0e5fbdfd9";
+	assert hashOf(kindSha512, fill(2000, 0x61 as uint8)).encodeHex() == "6c9e0a66fecefe82816c2ecbac263c77ab18c93504a2df139e0c19535fa12b675b101894384e953652dd891d5e8d988c218dd7d8c43d493ea2b5ee27e196af6c";
+}
+
+test "sha384 one-shot runs of whole blocks from 896 to 2000 bytes" {
+	assert hashOf(kindSha384, fill(896, 0x61 as uint8)).encodeHex() == "dbd662447ac432708a7654e702cf726ddabb39ef3668e21d995d0c122e050c4a93dd71507af98b31f084c7d00909f68a";
+	assert hashOf(kindSha384, fill(1024, 0x61 as uint8)).encodeHex() == "a31bea5896ef0e418f18014ef9fde89f6f33a177dc97190bc39dedd94e5476342a0d277c92bc19ca0542fca227d12c4c";
+	assert hashOf(kindSha384, fill(1025, 0x61 as uint8)).encodeHex() == "43bc152ee99a2a99c65ae7fdb9327e3dc806fcb59e736037301eecf7fa8d5fc73495babf5dbcce362e0050e1d4134465";
+	assert hashOf(kindSha384, fill(1152, 0x61 as uint8)).encodeHex() == "20dd27d98a0474c6156d4b51dff1d545035a0c5b83160c99f49b6159c8c9ea13cf51cd4d6ad539f0ff3ee2a2df50491f";
+	assert hashOf(kindSha384, fill(1153, 0x61 as uint8)).encodeHex() == "0a22e082efcb1f741d60f6810eb1846cf0abfafc38a9c9c3db41bde69b64093037c3700e7dd30ed017288a9db8435b8f";
+	assert hashOf(kindSha384, fill(1280, 0x61 as uint8)).encodeHex() == "9cee8a5e8ec6e9d8a1d74379391619ad8f92628f82a41724d4a66f31daa90b6134debdd2bea953024afaf81f49de74cb";
+	assert hashOf(kindSha384, fill(2000, 0x61 as uint8)).encodeHex() == "48bbc356c7c9c6fdc3e04716b1759f3ea02bd9ce1c6df5c4f17da96b0fb55b0ee8b600c7450c5260f0bad13ac1722210";
+}
+
+test "sha512 one million a" {
+	assert hashOf(kindSha512, fill(1000000, 0x61 as uint8)).encodeHex() == "e718483d0ce769644e2e42c7bc15b4638e1f98b13b2044285632a803afa973ebde0ff244877ea60a4cb0432ce577c31beb009c5c2c49aa2e4eadb217ad8cc09b";
+}
+
+test "sha384 one million a" {
+	assert hashOf(kindSha384, fill(1000000, 0x61 as uint8)).encodeHex() == "9d0e1809716474cb086e834e310a4a1ced149e9c00f248527972cec5704c2a5b07b8b3dc38ecc4ebae97ddd87f3d8985";
+}
