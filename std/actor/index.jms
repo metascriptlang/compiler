@@ -94,8 +94,8 @@ if (a.__msLinks !== undefined) {
 		const l = g.live.get(p);
 		if (l === undefined) continue;
 		l.__msLinks.delete(${pid});
-		if (!l.__msTrap) ${stop}(p, ${reason});
-		else if (typeof l.onExit === "function") globalThis.__msActorRt.send(l, () => l.onExit(${pid}, ${reason}));
+		if (l.__msTrap) { if (typeof l.onExit === "function") globalThis.__msActorRt.send(l, () => l.onExit(${pid}, ${reason})); }
+		else if (${reason} !== ${ExitReason.Normal}) ${stop}(p, ${reason});
 	}
 }
 if (a.__msMonitors !== undefined) {

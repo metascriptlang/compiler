@@ -384,8 +384,9 @@ export function msActorStop(pid: int64, reason: ExitReason): void {
 		if (other == null) continue;
 		actorDropLink(other, pid);
 		const onExit = other.exitHook;
-		if (!other.trap) msActorStop(linked, reason);
-		else if (onExit != null) msActorPost(linked, (): void => { onExit(pid, reason); });
+		if (other.trap) {
+			if (onExit != null) msActorPost(linked, (): void => { onExit(pid, reason); });
+		} else if (reason != ExitReason.Normal) msActorStop(linked, reason);
 	}
 	for (let i = 0; i < cell.monitorRefs.length; i = i + 1) {
 		const watcher = cell.monitorWatchers[i];
