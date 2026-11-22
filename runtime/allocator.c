@@ -943,6 +943,11 @@ static __attribute__((noinline, cold)) void msHeapCheckFree(msHeapSmall* chunk, 
         if (home == cell) msHeapFreedTwice(cell);
 }
 
+static inline __attribute__((always_inline)) void msHeapGainedRoom(msHeapRegion* a, msHeapSmall* chunk, size_t size, uint32_t before) {
+    if (before < size) msHeapRelistSmall(a, chunk);
+    else if (chunk->free == MS_HEAP_SMALL_ROOM && chunk != a->small[size / MS_HEAP_ALIGN]) msHeapNoteEmptied(a, chunk);
+}
+
 static inline __attribute__((always_inline)) void msHeapLinkHome(msHeapRegion* a, msHeapSmall* chunk, msHeapCell* cell, size_t size) {
     a->occupied -= size;
     msHeapSetMark(cell, msHeapHomeMark(chunk));
@@ -950,8 +955,7 @@ static inline __attribute__((always_inline)) void msHeapLinkHome(msHeapRegion* a
     chunk->freeList = cell;
     uint32_t before = chunk->free;
     chunk->free = (uint16_t)(before + size);
-    if (before < size) msHeapRelistSmall(a, chunk);
-    else if (chunk->free == MS_HEAP_SMALL_ROOM && chunk != a->small[size / MS_HEAP_ALIGN]) msHeapNoteEmptied(a, chunk);
+    msHeapGainedRoom(a, chunk, size, before);
 }
 
 /* The owner's own free. A cell past the cells the chunk handed out since it last opened is refused
@@ -965,27 +969,42 @@ static inline __attribute__((always_inline)) void msHeapPutHome(msHeapRegion* a,
 }
 
 #if MS_HEAP_THREADS
-/* Frees a block another thread sent: only one that still carries the claim its sender made. A
+/* Frees a big chunk another thread sent: only one that still carries the claim its sender made. A
  * second free whose first went home or whose block was handed out again finds no claim. */
-static void msHeapFreeOwned(msHeapRegion* a, void* p) {
-    msHeapChunk* base = msHeapPage(p);
-    if (base->size <= MS_HEAP_SMALL_ROOM) {
-        msHeapSmall* chunk = (msHeapSmall*)base;
-        if (!base->size || base->size % MS_HEAP_ALIGN || msHeapMarkOf(p) != msHeapSentMark(chunk) ||
-            msHeapCellOffset(chunk, p) >= chunk->acc)
-            msHeapFreedTwice(p);
-        msHeapLinkHome(a, chunk, p, base->size);
-    } else {
-        msHeapBig* chunk = (msHeapBig*)base;
-        if (msHeapBigState(chunk) != MS_HEAP_BIG_SENT) msHeapFreedTwice(chunk->data);
-        msHeapSetBigState(chunk, MS_HEAP_BIG_IN_USE);
-        msHeapDeallocBig(a, chunk);
-    }
+static void msHeapFreeOwnedBig(msHeapRegion* a, msHeapBig* chunk) {
+    if (msHeapBigState(chunk) != MS_HEAP_BIG_SENT) msHeapFreedTwice(chunk->data);
+    msHeapSetBigState(chunk, MS_HEAP_BIG_IN_USE);
+    msHeapDeallocBig(a, chunk);
 }
 
-/* Frees the blocks other threads sent, at most `most`; answers whether any are left. */
+/* Consecutive small cells of one chunk, each claimed and marked home, wait here until the chunk's
+ * counters are updated once for all of them. */
+typedef struct {
+    msHeapSmall* chunk;
+    msHeapCell* head;
+    msHeapCell* tail;
+    size_t count;
+} msHeapRun;
+
+static void msHeapEndRun(msHeapRegion* a, msHeapRun* run) {
+    msHeapSmall* chunk = run->chunk;
+    if (!chunk) return;
+    size_t size = chunk->base.size, total = run->count * size;
+    run->tail->next = chunk->freeList;
+    chunk->freeList = run->head;
+    a->occupied -= total;
+    uint32_t before = chunk->free;
+    chunk->free = (uint16_t)(before + total);
+    msHeapGainedRoom(a, chunk, size, before);
+    run->chunk = NULL;
+}
+
+/* Frees the blocks other threads sent, at most `most`; answers whether any are left. A small cell
+ * is claimed only if it still carries the claim its sender made, as a big chunk is; a refusal ends
+ * the run first, so the cells before it are home when it is reported. */
 static int msHeapReceive(msHeapRegion* a, size_t most) {
     msHeapHandle* here = msHeapOwnerOf(a);
+    msHeapRun run = {0};
     for (;;) {
         msHeapBatch* batch = a->received;
         if (!batch) {
@@ -993,9 +1012,37 @@ static int msHeapReceive(msHeapRegion* a, size_t most) {
             a->receivedAt = 0;
         }
         while (a->receivedAt < batch->count) {
-            if (!most--) return 1;
-            msHeapFreeOwned(a, batch->blocks[a->receivedAt++]);
+            if (!most--) {
+                msHeapEndRun(a, &run);
+                return 1;
+            }
+            void* p = batch->blocks[a->receivedAt++];
+            msHeapChunk* base = msHeapPage(p);
+            if (base->size > MS_HEAP_SMALL_ROOM) {
+                msHeapEndRun(a, &run);
+                msHeapFreeOwnedBig(a, (msHeapBig*)base);
+                continue;
+            }
+            msHeapSmall* chunk = (msHeapSmall*)base;
+            if (!base->size || base->size % MS_HEAP_ALIGN || msHeapMarkOf(p) != msHeapSentMark(chunk) ||
+                msHeapCellOffset(chunk, p) >= chunk->acc) {
+                msHeapEndRun(a, &run);
+                msHeapFreedTwice(p);
+            }
+            if (run.chunk != chunk) {
+                msHeapEndRun(a, &run);
+                run.chunk = chunk;
+                run.head = NULL;
+                run.tail = p;
+                run.count = 0;
+            }
+            msHeapCell* cell = p;
+            msHeapSetMark(cell, msHeapHomeMark(chunk));
+            cell->next = run.head;
+            run.head = cell;
+            ++run.count;
         }
+        msHeapEndRun(a, &run);
         a->received = batch->next;
         a->receivedAt = 0;
         msHeapPushBatch(batch->home, batch);
