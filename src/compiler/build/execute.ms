@@ -269,6 +269,7 @@ function readSetUnchangedSinceStart(x: Execution, j: Job, depFiles: string[], cw
 	for (const depFile of depFiles) {
 		for (const input of depFileInputs(depFile, cwd)) {
 			if (input.startsWith(`${own}/`)) continue;
+			x.hashed.push(input);
 			if (changedSinceBuild(input, j.startMark)) return null;
 			read.push(`${keyPath(x, input)}\t${hashFile(input)}`);
 		}
