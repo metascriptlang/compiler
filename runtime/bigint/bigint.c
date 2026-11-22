@@ -10,10 +10,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-struct msBigInt {
-	mbedtls_mpi v;
-};
-
 static void msBigIntDestroy(void* p) {
 	mbedtls_mpi_free(&((msBigInt*)p)->v);
 }
@@ -27,32 +23,14 @@ static void bigFail(const char* msg) {
 
 #define CHK(f) do { if ((f) != 0) bigFail("out of memory"); } while (0)
 
-static MS_THREAD_LOCAL bool bigTooLarge;
-#define GROW(f) do { if ((f) != 0) bigTooLarge = true; } while (0)
-
-static msBigInt* bigRaise(msBigInt* r, const char* message) {
-	bigTooLarge = false;
-	msDecref(r);
-	msString m = msStringNew(message, (int64_t)strlen(message));
-	msBigIntThrowRange(m);
-	msStringDestroy(m);
-	return NULL;
-}
-
-static msBigInt* sized(msBigInt* r) {
-	return bigTooLarge ? bigRaise(r, "Maximum BigInt size exceeded") : r;
-}
-
-static msBigInt* asIntN(int64_t bits, const msBigInt* a);
-
-static msBigInt* newBig(void) {
+msBigInt* msBigIntNew(void) {
 	msBigInt* r = (msBigInt*)msAllocTyped(sizeof(msBigInt), &msBigIntTypeInfo);
 	mbedtls_mpi_init(&r->v);
 	return r;
 }
 
 msBigInt* msBigIntFromInt64(int64_t v) {
-	msBigInt* r = newBig();
+	msBigInt* r = msBigIntNew();
 	CHK(mbedtls_mpi_lset(&r->v, (mbedtls_mpi_sint)v));
 	return r;
 }
@@ -60,7 +38,7 @@ msBigInt* msBigIntFromInt64(int64_t v) {
 msBigInt* msBigIntFromUint64(uint64_t v) {
 	uint8_t buf[8];
 	for (int i = 7; i >= 0; i--) { buf[i] = (uint8_t)(v & 0xff); v >>= 8; }
-	msBigInt* r = newBig();
+	msBigInt* r = msBigIntNew();
 	CHK(mbedtls_mpi_read_binary(&r->v, buf, 8));
 	return r;
 }
@@ -88,7 +66,7 @@ msBigInt* msBigIntFromString(const char* s, size_t len) {
 	}
 	clean[n] = '\0';
 	size_t digitCount = n - (neg ? 1u : 0u);
-	msBigInt* r = newBig();
+	msBigInt* r = msBigIntNew();
 	if (digitCount == 0) {
 		if (neg) bigFail("cannot convert string to a BigInt");
 		CHK(mbedtls_mpi_lset(&r->v, 0));
@@ -154,7 +132,7 @@ msBigInt* msBigIntParse(msString str) {
 	if (neg) clean[n++] = '-';
 	memcpy(clean + n, s, len);
 	clean[n + len] = '\0';
-	msBigInt* r = newBig();
+	msBigInt* r = msBigIntNew();
 	if (mbedtls_mpi_read_string(&r->v, radix, clean) != 0) bigFail("cannot convert string to a BigInt");
 	msMemFree(clean);
 	return r;
@@ -270,7 +248,7 @@ double msBigIntToFloat64(const msBigInt* a) {
 }
 
 int64_t msBigIntToInt64(const msBigInt* a) {
-	msBigInt* t = asIntN(64, a);
+	msBigInt* t = msBigIntAsIntN(64, (msBigInt*)a);
 	int neg = mbedtls_mpi_cmp_int(&t->v, 0) < 0;
 	mbedtls_mpi m, zero;
 	mbedtls_mpi_init(&m); mbedtls_mpi_init(&zero);
@@ -322,203 +300,10 @@ float msBigIntToFloat32(const msBigInt* a) {
 	return neg ? -r : r;
 }
 
-#define BIN_OP(name, call) \
-	msBigInt* name(const msBigInt* a, const msBigInt* b) { \
-		msBigInt* r = newBig(); \
-		if (call(&r->v, &a->v, &b->v) != 0) return bigRaise(r, "Maximum BigInt size exceeded"); \
-		return r; \
-	}
-
-BIN_OP(msBigIntAdd, mbedtls_mpi_add_mpi)
-BIN_OP(msBigIntSub, mbedtls_mpi_sub_mpi)
-BIN_OP(msBigIntMul, mbedtls_mpi_mul_mpi)
-
-/* div_mpi is truncated division (R takes the dividend's sign) — exactly JS
- * `/` and `%`. mod_mpi is NOT usable: it rejects negative moduli. */
-msBigInt* msBigIntDiv(const msBigInt* a, const msBigInt* b) {
-	if (mbedtls_mpi_cmp_int(&b->v, 0) == 0) return bigRaise(NULL, "Division by zero");
-	msBigInt* r = newBig();
-	CHK(mbedtls_mpi_div_mpi(&r->v, NULL, &a->v, &b->v));
-	return r;
-}
-
-msBigInt* msBigIntMod(const msBigInt* a, const msBigInt* b) {
-	if (mbedtls_mpi_cmp_int(&b->v, 0) == 0) return bigRaise(NULL, "Division by zero");
-	msBigInt* r = newBig();
-	CHK(mbedtls_mpi_div_mpi(NULL, &r->v, &a->v, &b->v));
-	return r;
-}
-
 msBigInt* msBigIntClone(const msBigInt* a) {
-	msBigInt* r = newBig();
+	msBigInt* r = msBigIntNew();
 	CHK(mbedtls_mpi_copy(&r->v, &a->v));
 	return r;
-}
-
-msBigInt* msBigIntNeg(const msBigInt* a) {
-	msBigInt* r = newBig();
-	mbedtls_mpi zero;
-	mbedtls_mpi_init(&zero);
-	CHK(mbedtls_mpi_lset(&zero, 0));
-	GROW(mbedtls_mpi_sub_mpi(&r->v, &zero, &a->v));
-	mbedtls_mpi_free(&zero);
-	return sized(r);
-}
-
-msBigInt* msBigIntNot(const msBigInt* a) {
-	msBigInt* r = newBig();
-	mbedtls_mpi t, zero;
-	mbedtls_mpi_init(&t); mbedtls_mpi_init(&zero);
-	CHK(mbedtls_mpi_lset(&zero, 0));
-	GROW(mbedtls_mpi_add_int(&t, &a->v, 1));
-	GROW(mbedtls_mpi_sub_mpi(&r->v, &zero, &t));
-	mbedtls_mpi_free(&t); mbedtls_mpi_free(&zero);
-	return sized(r);
-}
-
-msBigInt* msBigIntPow(const msBigInt* a, const msBigInt* b) {
-	if (mbedtls_mpi_cmp_int(&b->v, 0) < 0) return bigRaise(NULL, "Exponent must be non-negative");
-	msBigInt* r = newBig();
-	CHK(mbedtls_mpi_lset(&r->v, 1));
-	mbedtls_mpi t;
-	mbedtls_mpi_init(&t);
-	size_t bits = mbedtls_mpi_bitlen(&b->v);
-	for (size_t i = bits; i-- > 0 && !bigTooLarge;) {
-		GROW(mbedtls_mpi_mul_mpi(&t, &r->v, &r->v));
-		mbedtls_mpi_swap(&t, &r->v);
-		if (mbedtls_mpi_get_bit(&b->v, i) == 1) {
-			GROW(mbedtls_mpi_mul_mpi(&t, &r->v, &a->v));
-			mbedtls_mpi_swap(&t, &r->v);
-		}
-	}
-	mbedtls_mpi_free(&t);
-	return sized(r);
-}
-
-/* JS bitwise is two's-complement over infinite width; mpi is sign-magnitude.
- * Bridge through big-endian buffers of L = max(size)+1 bytes: the spare byte
- * guarantees room for the sign bit, negatives become 2^(8L)+x. */
-static void tcWrite(const mbedtls_mpi* x, uint8_t* buf, size_t L) {
-	if (mbedtls_mpi_cmp_int(x, 0) >= 0) {
-		GROW(mbedtls_mpi_write_binary(x, buf, L));
-		return;
-	}
-	mbedtls_mpi t;
-	mbedtls_mpi_init(&t);
-	GROW(mbedtls_mpi_lset(&t, 1));
-	GROW(mbedtls_mpi_shift_l(&t, 8 * L));
-	GROW(mbedtls_mpi_add_mpi(&t, &t, x));
-	GROW(mbedtls_mpi_write_binary(&t, buf, L));
-	mbedtls_mpi_free(&t);
-}
-
-static msBigInt* tcRead(const uint8_t* buf, size_t L) {
-	msBigInt* r = newBig();
-	GROW(mbedtls_mpi_read_binary(&r->v, buf, L));
-	if (buf[0] & 0x80) {
-		mbedtls_mpi t;
-		mbedtls_mpi_init(&t);
-		GROW(mbedtls_mpi_lset(&t, 1));
-		GROW(mbedtls_mpi_shift_l(&t, 8 * L));
-		GROW(mbedtls_mpi_sub_mpi(&r->v, &r->v, &t));
-		mbedtls_mpi_free(&t);
-	}
-	return r;
-}
-
-static msBigInt* bitwiseOp(const msBigInt* a, const msBigInt* b, int op) {
-	size_t L = mbedtls_mpi_size(&a->v);
-	size_t lb = mbedtls_mpi_size(&b->v);
-	if (lb > L) L = lb;
-	L += 1;
-	uint8_t* ba = (uint8_t*)msMemAlloc(L * 2);
-	if (ba == NULL) bigFail("out of memory");
-	uint8_t* bb = ba + L;
-	tcWrite(&a->v, ba, L);
-	tcWrite(&b->v, bb, L);
-	for (size_t i = 0; i < L; i++) {
-		ba[i] = op == 0 ? (ba[i] & bb[i]) : op == 1 ? (ba[i] | bb[i]) : (ba[i] ^ bb[i]);
-	}
-	msBigInt* r = tcRead(ba, L);
-	msMemFree(ba);
-	return sized(r);
-}
-
-msBigInt* msBigIntAnd(const msBigInt* a, const msBigInt* b) { return bitwiseOp(a, b, 0); }
-msBigInt* msBigIntOr(const msBigInt* a, const msBigInt* b) { return bitwiseOp(a, b, 1); }
-msBigInt* msBigIntXor(const msBigInt* a, const msBigInt* b) { return bitwiseOp(a, b, 2); }
-
-static size_t shiftCount(const msBigInt* b, int* negOut) {
-	int neg = mbedtls_mpi_cmp_int(&b->v, 0) < 0;
-	*negOut = neg;
-	mbedtls_mpi m, zero;
-	mbedtls_mpi_init(&m); mbedtls_mpi_init(&zero);
-	CHK(mbedtls_mpi_lset(&zero, 0));
-	if (neg) CHK(mbedtls_mpi_sub_mpi(&m, &zero, &b->v));
-	else CHK(mbedtls_mpi_copy(&m, &b->v));
-	const uint64_t saturated = (uint64_t)1 << 40;
-	if (mbedtls_mpi_size(&m) > 8) {
-		mbedtls_mpi_free(&m); mbedtls_mpi_free(&zero);
-		return (size_t)saturated;
-	}
-	uint8_t buf[8] = {0};
-	CHK(mbedtls_mpi_write_binary(&m, buf, 8));
-	uint64_t u = 0;
-	for (int i = 0; i < 8; i++) u = (u << 8) | buf[i];
-	mbedtls_mpi_free(&m); mbedtls_mpi_free(&zero);
-	return (size_t)(u > saturated ? saturated : u);
-}
-
-static msBigInt* shrBy(const msBigInt* a, size_t n);
-
-static msBigInt* shlBy(const msBigInt* a, size_t n) {
-	msBigInt* r = newBig();
-	CHK(mbedtls_mpi_copy(&r->v, &a->v));
-	GROW(mbedtls_mpi_shift_l(&r->v, n));
-	return r;
-}
-
-/* JS >> is floor division by 2^n; mpi shift_r is a magnitude shift, so a
- * negative value that loses bits must be adjusted one step further down. */
-static msBigInt* shrBy(const msBigInt* a, size_t n) {
-	int neg = mbedtls_mpi_cmp_int(&a->v, 0) < 0;
-	mbedtls_mpi m, zero, back;
-	mbedtls_mpi_init(&m); mbedtls_mpi_init(&zero); mbedtls_mpi_init(&back);
-	CHK(mbedtls_mpi_lset(&zero, 0));
-	if (neg) CHK(mbedtls_mpi_sub_mpi(&m, &zero, &a->v));
-	else CHK(mbedtls_mpi_copy(&m, &a->v));
-	msBigInt* r = newBig();
-	if (n >= mbedtls_mpi_bitlen(&m)) {
-		CHK(mbedtls_mpi_lset(&r->v, neg ? -1 : 0));
-		mbedtls_mpi_free(&m); mbedtls_mpi_free(&zero); mbedtls_mpi_free(&back);
-		return r;
-	}
-	CHK(mbedtls_mpi_copy(&r->v, &m));
-	CHK(mbedtls_mpi_shift_r(&r->v, n));
-	if (neg) {
-		CHK(mbedtls_mpi_copy(&back, &r->v));
-		CHK(mbedtls_mpi_shift_l(&back, n));
-		if (mbedtls_mpi_cmp_mpi(&back, &m) != 0) CHK(mbedtls_mpi_add_int(&r->v, &r->v, 1));
-		CHK(mbedtls_mpi_sub_mpi(&r->v, &zero, &r->v));
-	}
-	mbedtls_mpi_free(&m); mbedtls_mpi_free(&zero); mbedtls_mpi_free(&back);
-	return r;
-}
-
-msBigInt* msBigIntShl(const msBigInt* a, const msBigInt* b) {
-	int neg;
-	size_t n = shiftCount(b, &neg);
-	return sized(neg ? shrBy(a, n) : shlBy(a, n));
-}
-
-msBigInt* msBigIntShr(const msBigInt* a, const msBigInt* b) {
-	int neg;
-	size_t n = shiftCount(b, &neg);
-	return sized(neg ? shlBy(a, n) : shrBy(a, n));
-}
-
-int32_t msBigIntCmp(const msBigInt* a, const msBigInt* b) {
-	return (int32_t)mbedtls_mpi_cmp_mpi(&a->v, &b->v);
 }
 
 int32_t msBigIntCompareFloat64(const msBigInt* a, double d, int32_t unordered) {
@@ -526,7 +311,7 @@ int32_t msBigIntCompareFloat64(const msBigInt* a, double d, int32_t unordered) {
 	if (isinf(d)) return d > 0 ? -1 : 1;
 	double whole = floor(d);
 	msBigInt* w = msBigIntFromFloat64(whole);
-	int32_t c = msBigIntCmp(a, w);
+	int32_t c = msBigIntCmp((msBigInt*)a, w);
 	msDecref(w);
 	if (c != 0) return c;
 	return whole == d ? 0 : -1;
@@ -535,49 +320,4 @@ int32_t msBigIntCompareFloat64(const msBigInt* a, double d, int32_t unordered) {
 int32_t msFloat64CompareBigInt(double d, const msBigInt* a, int32_t unordered) {
 	if (isnan(d)) return unordered;
 	return -msBigIntCompareFloat64(a, d, 0);
-}
-
-bool msBigIntIsZero(const msBigInt* a) {
-	return mbedtls_mpi_cmp_int(&a->v, 0) == 0;
-}
-
-static msBigInt* asUintN(int64_t bits, const msBigInt* a) {
-	if (mbedtls_mpi_cmp_int(&a->v, 0) >= 0 && mbedtls_mpi_bitlen(&a->v) <= (uint64_t)bits) return msBigIntClone(a);
-	mbedtls_mpi p2;
-	mbedtls_mpi_init(&p2);
-	GROW(mbedtls_mpi_lset(&p2, 1));
-	GROW(mbedtls_mpi_shift_l(&p2, (size_t)bits));
-	msBigInt* r = newBig();
-	int rc = mbedtls_mpi_div_mpi(NULL, &r->v, &a->v, &p2);
-	GROW(rc);
-	if (mbedtls_mpi_cmp_int(&r->v, 0) < 0) GROW(mbedtls_mpi_add_mpi(&r->v, &r->v, &p2));
-	mbedtls_mpi_free(&p2);
-	return r;
-}
-
-static msBigInt* asIntN(int64_t bits, const msBigInt* a) {
-	if (bits > 0 && mbedtls_mpi_bitlen(&a->v) < (uint64_t)bits) return msBigIntClone(a);
-	msBigInt* u = asUintN(bits, a);
-	if (bits == 0) return u;
-	mbedtls_mpi half, p2;
-	mbedtls_mpi_init(&half); mbedtls_mpi_init(&p2);
-	GROW(mbedtls_mpi_lset(&half, 1));
-	GROW(mbedtls_mpi_shift_l(&half, (size_t)(bits - 1)));
-	if (mbedtls_mpi_cmp_mpi(&u->v, &half) >= 0) {
-		GROW(mbedtls_mpi_lset(&p2, 1));
-		GROW(mbedtls_mpi_shift_l(&p2, (size_t)bits));
-		GROW(mbedtls_mpi_sub_mpi(&u->v, &u->v, &p2));
-	}
-	mbedtls_mpi_free(&half); mbedtls_mpi_free(&p2);
-	return u;
-}
-
-msBigInt* msBigIntAsUintN(int64_t bits, const msBigInt* a) {
-	if (bits < 0) return bigRaise(NULL, "Invalid value: not (convertible to) a safe integer");
-	return sized(asUintN(bits, a));
-}
-
-msBigInt* msBigIntAsIntN(int64_t bits, const msBigInt* a) {
-	if (bits < 0) return bigRaise(NULL, "Invalid value: not (convertible to) a safe integer");
-	return sized(asIntN(bits, a));
 }

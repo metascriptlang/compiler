@@ -1,5 +1,5 @@
 when (!bare && !solana) {
-	import "./rangeError";
+	import { wrapSigned, wrapUnsigned } from "./ops";
 	@include("runtime/bigint/bigint.h");
 
 	// mbedTLS bignum only — no PSA/TLS sources are pulled in by this module.
@@ -82,8 +82,6 @@ when (!bare && !solana) {
 	extern function msBigIntFromInt64(v: int64): bigint;
 	@compilerFunc
 	extern function msBigIntFromUint64(v: uint64): bigint;
-	@compilerFunc
-	extern function msBigIntThrowRange(message: string): void;
 	extern function msBigIntParses(s: string): boolean;
 	extern function msBigIntParse(s: string): bigint;
 
@@ -154,8 +152,17 @@ when (!bare && !solana) {
 		return b.toString(radix);
 	}
 
-	@throws
-	export extern function asIntN(this typeof BigInt, bits: int64, b: bigint): bigint from "msBigIntAsIntN";
-	@throws
-	export extern function asUintN(this typeof BigInt, bits: int64, b: bigint): bigint from "msBigIntAsUintN";
+	const badWidth = "Invalid value: not (convertible to) a safe integer";
+
+	@exportName("msBigIntAsUintN")
+	export function asUintN(this typeof BigInt, bits: int64, b: bigint): bigint {
+		if (bits < 0) throw new RangeError(badWidth);
+		return wrapUnsigned(bits as uint64, b);
+	}
+
+	@exportName("msBigIntAsIntN")
+	export function asIntN(this typeof BigInt, bits: int64, b: bigint): bigint {
+		if (bits < 0) throw new RangeError(badWidth);
+		return wrapSigned(bits as uint64, b);
+	}
 }

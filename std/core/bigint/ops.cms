@@ -1,0 +1,236 @@
+when (!bare && !solana) {
+	@include("runtime/bigint/bigint.h");
+
+	extern struct mbedtls_mpi;
+
+	extern function msBigIntNew(): bigint;
+	extern function msBigIntMpi(b: bigint): Ptr<mbedtls_mpi>;
+	extern function msBigIntClone(a: bigint): bigint;
+	extern function msBigIntFromInt64(v: int64): bigint;
+
+	extern function mbedtls_mpi_copy(x: Ptr<mbedtls_mpi>, y: Ptr<mbedtls_mpi>): int32;
+	extern function mbedtls_mpi_swap(x: Ptr<mbedtls_mpi>, y: Ptr<mbedtls_mpi>): void;
+	extern function mbedtls_mpi_lset(x: Ptr<mbedtls_mpi>, z: int64): int32;
+	extern function mbedtls_mpi_get_bit(x: Ptr<mbedtls_mpi>, pos: uint64): int32;
+	extern function mbedtls_mpi_lsb(x: Ptr<mbedtls_mpi>): uint64;
+	extern function mbedtls_mpi_bitlen(x: Ptr<mbedtls_mpi>): uint64;
+	extern function mbedtls_mpi_size(x: Ptr<mbedtls_mpi>): uint64;
+	extern function mbedtls_mpi_read_binary(x: Ptr<mbedtls_mpi>, buf: Readonly<Span<uint8>>): int32;
+	extern function mbedtls_mpi_write_binary(x: Ptr<mbedtls_mpi>, buf: Span<uint8>): int32;
+	extern function mbedtls_mpi_shift_l(x: Ptr<mbedtls_mpi>, count: uint64): int32;
+	extern function mbedtls_mpi_shift_r(x: Ptr<mbedtls_mpi>, count: uint64): int32;
+	extern function mbedtls_mpi_cmp_mpi(x: Ptr<mbedtls_mpi>, y: Ptr<mbedtls_mpi>): int32;
+	extern function mbedtls_mpi_cmp_int(x: Ptr<mbedtls_mpi>, z: int64): int32;
+	extern function mbedtls_mpi_add_mpi(x: Ptr<mbedtls_mpi>, a: Ptr<mbedtls_mpi>, b: Ptr<mbedtls_mpi>): int32;
+	extern function mbedtls_mpi_sub_mpi(x: Ptr<mbedtls_mpi>, a: Ptr<mbedtls_mpi>, b: Ptr<mbedtls_mpi>): int32;
+	extern function mbedtls_mpi_sub_int(x: Ptr<mbedtls_mpi>, a: Ptr<mbedtls_mpi>, b: int64): int32;
+	extern function mbedtls_mpi_mul_mpi(x: Ptr<mbedtls_mpi>, a: Ptr<mbedtls_mpi>, b: Ptr<mbedtls_mpi>): int32;
+	extern function mbedtls_mpi_div_mpi(q: Ptr<mbedtls_mpi> | null, r: Ptr<mbedtls_mpi> | null, a: Ptr<mbedtls_mpi>, b: Ptr<mbedtls_mpi>): int32;
+
+	const tooLarge = "Maximum BigInt size exceeded";
+	const shiftSaturation: uint64 = 1099511627776;
+
+	function checked(rc: int32): void {
+		if (rc != 0) throw new RangeError(tooLarge);
+	}
+
+	function isNegative(x: bigint): boolean {
+		return mbedtls_mpi_cmp_int(msBigIntMpi(x), 0) < 0;
+	}
+
+	function copyOf(a: bigint): bigint {
+		const r = msBigIntNew();
+		checked(mbedtls_mpi_copy(msBigIntMpi(r), msBigIntMpi(a)));
+		return r;
+	}
+
+	@exportName("msBigIntCmp")
+	function compare(a: bigint, b: bigint): int32 {
+		return mbedtls_mpi_cmp_mpi(msBigIntMpi(a), msBigIntMpi(b));
+	}
+
+	@exportName("msBigIntIsZero")
+	function isZero(a: bigint): boolean {
+		return mbedtls_mpi_cmp_int(msBigIntMpi(a), 0) == 0;
+	}
+
+	@exportName("msBigIntAdd")
+	function add(a: bigint, b: bigint): bigint {
+		const r = msBigIntNew();
+		checked(mbedtls_mpi_add_mpi(msBigIntMpi(r), msBigIntMpi(a), msBigIntMpi(b)));
+		return r;
+	}
+
+	@exportName("msBigIntSub")
+	function sub(a: bigint, b: bigint): bigint {
+		const r = msBigIntNew();
+		checked(mbedtls_mpi_sub_mpi(msBigIntMpi(r), msBigIntMpi(a), msBigIntMpi(b)));
+		return r;
+	}
+
+	@exportName("msBigIntMul")
+	function mul(a: bigint, b: bigint): bigint {
+		const r = msBigIntNew();
+		checked(mbedtls_mpi_mul_mpi(msBigIntMpi(r), msBigIntMpi(a), msBigIntMpi(b)));
+		return r;
+	}
+
+	@exportName("msBigIntDiv")
+	function div(a: bigint, b: bigint): bigint {
+		if (isZero(b)) throw new RangeError("Division by zero");
+		const r = msBigIntNew();
+		checked(mbedtls_mpi_div_mpi(msBigIntMpi(r), null, msBigIntMpi(a), msBigIntMpi(b)));
+		return r;
+	}
+
+	@exportName("msBigIntMod")
+	function rem(a: bigint, b: bigint): bigint {
+		if (isZero(b)) throw new RangeError("Division by zero");
+		const r = msBigIntNew();
+		checked(mbedtls_mpi_div_mpi(null, msBigIntMpi(r), msBigIntMpi(a), msBigIntMpi(b)));
+		return r;
+	}
+
+	@exportName("msBigIntNeg")
+	function neg(a: bigint): bigint {
+		const r = msBigIntFromInt64(0);
+		checked(mbedtls_mpi_sub_mpi(msBigIntMpi(r), msBigIntMpi(r), msBigIntMpi(a)));
+		return r;
+	}
+
+	@exportName("msBigIntNot")
+	function not(a: bigint): bigint {
+		const r = neg(a);
+		checked(mbedtls_mpi_sub_int(msBigIntMpi(r), msBigIntMpi(r), 1));
+		return r;
+	}
+
+	@exportName("msBigIntPow")
+	function pow(a: bigint, b: bigint): bigint {
+		if (isNegative(b)) throw new RangeError("Exponent must be non-negative");
+		const r = msBigIntFromInt64(1);
+		const t = msBigIntNew();
+		const bits = mbedtls_mpi_bitlen(msBigIntMpi(b));
+		for (let i = bits; i > 0; i--) {
+			checked(mbedtls_mpi_mul_mpi(msBigIntMpi(t), msBigIntMpi(r), msBigIntMpi(r)));
+			mbedtls_mpi_swap(msBigIntMpi(t), msBigIntMpi(r));
+			if (mbedtls_mpi_get_bit(msBigIntMpi(b), i - 1) == 1) {
+				checked(mbedtls_mpi_mul_mpi(msBigIntMpi(t), msBigIntMpi(r), msBigIntMpi(a)));
+				mbedtls_mpi_swap(msBigIntMpi(t), msBigIntMpi(r));
+			}
+		}
+		return r;
+	}
+
+	function twosComplementBytes(x: bigint, bytes: uint8[]): void {
+		const width = bytes.length as uint64;
+		if (!isNegative(x)) {
+			checked(mbedtls_mpi_write_binary(msBigIntMpi(x), bytes));
+			return;
+		}
+		const wrap = msBigIntFromInt64(1);
+		checked(mbedtls_mpi_shift_l(msBigIntMpi(wrap), 8 * width));
+		checked(mbedtls_mpi_add_mpi(msBigIntMpi(wrap), msBigIntMpi(wrap), msBigIntMpi(x)));
+		checked(mbedtls_mpi_write_binary(msBigIntMpi(wrap), bytes));
+	}
+
+	function fromTwosComplementBytes(bytes: uint8[]): bigint {
+		const r = msBigIntNew();
+		checked(mbedtls_mpi_read_binary(msBigIntMpi(r), bytes));
+		if ((bytes[0] & 0x80) != 0) {
+			const wrap = msBigIntFromInt64(1);
+			checked(mbedtls_mpi_shift_l(msBigIntMpi(wrap), 8 * (bytes.length as uint64)));
+			checked(mbedtls_mpi_sub_mpi(msBigIntMpi(r), msBigIntMpi(r), msBigIntMpi(wrap)));
+		}
+		return r;
+	}
+
+	function bitwise(a: bigint, b: bigint, op: int32): bigint {
+		const sa = mbedtls_mpi_size(msBigIntMpi(a));
+		const sb = mbedtls_mpi_size(msBigIntMpi(b));
+		const width = ((sa > sb ? sa : sb) + 1) as int64;
+		const x = new Array<uint8>(width);
+		const y = new Array<uint8>(width);
+		twosComplementBytes(a, x);
+		twosComplementBytes(b, y);
+		for (let i: int64 = 0; i < width; i++) {
+			x[i] = op == 0 ? (x[i] & y[i]) : op == 1 ? (x[i] | y[i]) : (x[i] ^ y[i]);
+		}
+		return fromTwosComplementBytes(x);
+	}
+
+	@exportName("msBigIntAnd")
+	function and(a: bigint, b: bigint): bigint { return bitwise(a, b, 0); }
+
+	@exportName("msBigIntOr")
+	function or(a: bigint, b: bigint): bigint { return bitwise(a, b, 1); }
+
+	@exportName("msBigIntXor")
+	function xor(a: bigint, b: bigint): bigint { return bitwise(a, b, 2); }
+
+	function shiftCount(b: bigint): uint64 {
+		const bits = mbedtls_mpi_bitlen(msBigIntMpi(b));
+		if (bits > 40) return shiftSaturation;
+		let n: uint64 = 0;
+		for (let i = bits; i > 0; i--) {
+			n = (n << 1) | (mbedtls_mpi_get_bit(msBigIntMpi(b), i - 1) as uint64);
+		}
+		return n;
+	}
+
+	function shiftLeft(a: bigint, n: uint64): bigint {
+		const r = copyOf(a);
+		checked(mbedtls_mpi_shift_l(msBigIntMpi(r), n));
+		return r;
+	}
+
+	function shiftRight(a: bigint, n: uint64): bigint {
+		const negative = isNegative(a);
+		if (n >= mbedtls_mpi_bitlen(msBigIntMpi(a))) return msBigIntFromInt64(negative ? -1 : 0);
+		const r = copyOf(a);
+		checked(mbedtls_mpi_shift_r(msBigIntMpi(r), n));
+		if (negative && mbedtls_mpi_lsb(msBigIntMpi(a)) < n) {
+			checked(mbedtls_mpi_sub_int(msBigIntMpi(r), msBigIntMpi(r), 1));
+		}
+		return r;
+	}
+
+	@exportName("msBigIntShl")
+	function shl(a: bigint, b: bigint): bigint {
+		const n = shiftCount(b);
+		return isNegative(b) ? shiftRight(a, n) : shiftLeft(a, n);
+	}
+
+	@exportName("msBigIntShr")
+	function shr(a: bigint, b: bigint): bigint {
+		const n = shiftCount(b);
+		return isNegative(b) ? shiftLeft(a, n) : shiftRight(a, n);
+	}
+
+	function powerOfTwo(bits: uint64): bigint {
+		const p = msBigIntFromInt64(1);
+		checked(mbedtls_mpi_shift_l(msBigIntMpi(p), bits));
+		return p;
+	}
+
+	export function wrapUnsigned(bits: uint64, a: bigint): bigint {
+		if (!isNegative(a) && mbedtls_mpi_bitlen(msBigIntMpi(a)) <= bits) return msBigIntClone(a);
+		const p = powerOfTwo(bits);
+		const r = msBigIntNew();
+		checked(mbedtls_mpi_div_mpi(null, msBigIntMpi(r), msBigIntMpi(a), msBigIntMpi(p)));
+		if (isNegative(r)) checked(mbedtls_mpi_add_mpi(msBigIntMpi(r), msBigIntMpi(r), msBigIntMpi(p)));
+		return r;
+	}
+
+	export function wrapSigned(bits: uint64, a: bigint): bigint {
+		if (bits > 0 && mbedtls_mpi_bitlen(msBigIntMpi(a)) < bits) return msBigIntClone(a);
+		const u = wrapUnsigned(bits, a);
+		if (bits == 0) return u;
+		const half = powerOfTwo(bits - 1);
+		if (mbedtls_mpi_cmp_mpi(msBigIntMpi(u), msBigIntMpi(half)) >= 0) {
+			const p = powerOfTwo(bits);
+			checked(mbedtls_mpi_sub_mpi(msBigIntMpi(u), msBigIntMpi(u), msBigIntMpi(p)));
+		}
+		return u;
+	}
+}
