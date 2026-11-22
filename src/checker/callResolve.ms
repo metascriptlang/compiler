@@ -3095,10 +3095,14 @@ function closureIntoCPointerRefusal(calleeName: string, calleeType: Type, pi: in
 	return "'" + calleeName + "' parameter '" + name + "' is " + reason;
 }
 
+function heldMemberOfPlace(place: Node): Type | null {
+	const md = place.kind == NodeKind.MemberExpr ? place.data as MemberExprData : null;
+	return md != null && md.object != null ? heldOfMember(md.object.nodeType, md.property) : null;
+}
+
 function writesWiderUnion(place: Node, argType: Type, written: Type): boolean {
 	if (instantiatedUnionBehind(written).kind != TypeKind.Union && !isMaybeType(written)) return false;
-	const md = place.kind == NodeKind.MemberExpr ? place.data as MemberExprData : null;
-	const held = md != null && md.object != null ? heldOfMember(md.object.nodeType, md.property) : null;
+	const held = heldMemberOfPlace(place);
 	return !sameType(held ?? declaredTypeOfLocation(place) ?? argType, written);
 }
 
@@ -3437,7 +3441,7 @@ function relateArgs(ctx: CheckerContext, node: Node, calleeType: Type, args: Nod
 					const written = paramType.typeReturn;
 					if (written != null && argTypes[pi] != null && (needsStdConv(argTypes[pi], written) || writesWiderUnion(lvArg, argTypes[pi], written))) {
 						addError(ctx, "'" + getCalleeName(d.callee) + "' " + argLabel(pi, hasReceiver) + ": an out parameter of type " + typeDisplayName(written)
-							+ " is written in place, so the variable must be " + typeDisplayName(written) + ", not " + typeDisplayName(argTypes[pi])
+							+ " is written in place, so the variable must be " + typeDisplayName(written) + ", not " + typeDisplayName(heldMemberOfPlace(lvArg) ?? argTypes[pi])
 							+ " — declare it as " + typeDisplayName(written) + " and convert after the call", lvArg.location.line, lvArg.location.column);
 					}
 				}
