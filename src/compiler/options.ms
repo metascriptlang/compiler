@@ -17,10 +17,10 @@ import {
 	definedValue,
 } from "./defines";
 import {
-	BuildConfig, BuildSection, ResolveSection, defaultBuildSection, defaultResolveSection, loadBuildConfig, validateCacheDirectory,
+	BuildConfig, BuildSection, DefinesSection, ResolveSection, defaultBuildSection, defaultResolveSection, loadBuildConfig, validateCacheDirectory,
 } from "./buildConfig";
 import { getParserDefines, setParserDefines } from "../parser/context";
-import { extraGlobalImports, setExtraGlobalImports, setModulePasses } from "../checker/prelude";
+import { ProjectConfig, newProjectConfig, installProjectConfig, addGlobalImport, addModulePass, hasModulePass, extraGlobalImports, setExtraGlobalImports } from "../checker/prelude";
 import { setDefaultLoopLimit } from "../raiser/vm";
 import { TargetInfo, hostTargetInfo, floatInt64Align } from "../checker/types";
 
@@ -127,6 +127,7 @@ export interface CliOptions {
 	debounceMs: int32;         // build <node> --watch: quiet time after a change before rebuilding
 	projectRoot: string;       // set by CLI main from findProjectRoot() — dir containing build.ms
 	resolve: ResolveSection;   // build.ms resolve section of projectRoot, set by applyProjectConfig
+	project: ProjectConfig;    // build.ms globalImports and module passes of projectRoot, with a host's overlay, set by applyProjectConfig
 	extraArgs: string[];       // remaining args passed through for package manager commands (add, remove, etc.)
 }
 
@@ -272,6 +273,7 @@ export function newCliOptions(): CliOptions {
 		debounceMs: 50,
 		projectRoot: "",
 		resolve: defaultResolveSection(),
+		project: newProjectConfig(),
 		extraArgs: [],
 	};
 }
@@ -400,9 +402,21 @@ function applyCacheConfig(
 	return Result.ok(null);
 }
 
+export interface ModulePassEntry {
+	from: string;
+	modulePass: string;
+}
+
+export interface ProjectOverlay {
+	defines?: DefinesSection;
+	modulePasses?: ModulePassEntry[];
+}
+
+const OVERLAY_ORIGIN = "the host's project overlay";
+
 // The project's build.ms goes in before any source is parsed: target, defines under the
 // command line's -d: switches, then globalImports and their module passes.
-export function applyProjectConfig(opts: CliOptions, root: string): Result<BuildConfig, string> {
+export function applyProjectConfig(opts: CliOptions, root: string, overlay: ProjectOverlay | null = null): Result<BuildConfig, string> {
 	const projectRoot = root == "" || isAbsolute(root) ? root : normalize(join(cwd(), root));
 	setParserDefines(opts.defines);
 	opts.projectRoot = projectRoot;
@@ -427,18 +441,34 @@ export function applyProjectConfig(opts: CliOptions, root: string): Result<Build
 			return Result.err(`${buildMsPath}: define '${reserved}' is a name msc sets from its own options (backend, --os, --cpu, --mm, the build mode); give the project's define another name`);
 		}
 	}
-	setExtraGlobalImports([]);
-	setModulePasses([], []);
+	const project = newProjectConfig();
+	opts.project = project;
+	installProjectConfig(project);
 	const giCfg = loadBuildConfig(projectRoot != "" ? buildMsPath : "", false);
 	if (giCfg.valid && giCfg.globalImports.length > 0) {
-		const extras: string[] = [];
-		for (const gi of giCfg.globalImports) extras.push(globalImportEntry(projectRoot, gi));
-		setExtraGlobalImports(extras, buildMsPath);
-		const passFrom: string[] = [];
-		for (const from of giCfg.modulePassFrom) passFrom.push(globalImportEntry(projectRoot, from));
-		setModulePasses(passFrom, giCfg.modulePassMacro);
+		for (const gi of giCfg.globalImports) addGlobalImport(project, globalImportEntry(projectRoot, gi), buildMsPath);
+		for (let i = 0; i < giCfg.modulePassFrom.length; i += 1) addModulePass(project, globalImportEntry(projectRoot, giCfg.modulePassFrom[i]), giCfg.modulePassMacro[i]);
 	}
+	if (overlay != null) try applyOverlay(opts, projectRoot, overlay);
 	return Result.ok(config);
+}
+
+function applyOverlay(opts: CliOptions, projectRoot: string, overlay: ProjectOverlay): Result<void, string> {
+	const defines = overlay.defines;
+	if (defines != null) {
+		if (defines.keys.length != defines.values.length) return Result.err(`${OVERLAY_ORIGIN}: defines has ${defines.keys.length} names and ${defines.values.length} values`);
+		const reserved = applyConfigDefines(opts.defines, defines.keys, defines.values);
+		if (reserved != "") return Result.err(`${OVERLAY_ORIGIN}: define '${reserved}' is a name msc sets from its own options (backend, --os, --cpu, --mm, the build mode)`);
+	}
+	const passes = overlay.modulePasses;
+	if (passes == null) return Result.ok(null);
+	for (const pass of passes) {
+		if (pass.from == "" || pass.modulePass == "") return Result.err(`${OVERLAY_ORIGIN}: a module pass needs both from and modulePass, got from '${pass.from}' and modulePass '${pass.modulePass}'`);
+		const entry = globalImportEntry(projectRoot, pass.from);
+		if (!opts.project.globalImports.includes(entry)) addGlobalImport(opts.project, entry, OVERLAY_ORIGIN);
+		if (!hasModulePass(opts.project, entry, pass.modulePass)) addModulePass(opts.project, entry, pass.modulePass);
+	}
+	return Result.ok(null);
 }
 
 function isPackageCommand(command: string): boolean {
@@ -1295,6 +1325,35 @@ test "a relative project root reads its globalImports and projectDir from the wo
 		assert definedValue(opts.defines, "projectDir") == project;
 	} finally {
 		setExtraGlobalImports([]);
+		setParserDefines(parserDefines);
+		removeAll(project);
+	}
+}
+
+test "a host overlay adds its module passes after build.ms's and its defines under them, and refuses a define msc owns" {
+	const project = normalize(join(cwd(), `out/test/overlay${Date.now()}`));
+	const parserDefines = getParserDefines();
+	try {
+		assert ensureDir(project).ok;
+		assert writeFile(join(project, "build.ms"), 'const config = { globalImports: [{ from: "./pass", modulePass: "tag" }], defines: { shared: "project" } };').ok;
+		const opts = newCliOptions();
+		const overlay: ProjectOverlay = {
+			defines: { keys: ["shared", "refresh"], values: ["host", "true"] },
+			modulePasses: [{ from: "./pass", modulePass: "tag" }, { from: "/neon/src/converters", modulePass: "refreshPass" }],
+		};
+		assert applyProjectConfig(opts, project, overlay).ok;
+		assert opts.project.globalImports.join(",") == `${join(project, "pass")},/neon/src/converters`;
+		assert opts.project.globalImportOrigins.join(",") == `${join(project, "build.ms")},the host's project overlay`;
+		const passes: string[] = [];
+		for (const pass of opts.project.modulePasses) passes.push(`${pass.entry}#${pass.macro}`);
+		assert passes.join(",") == `${join(project, "pass")}#tag,/neon/src/converters#refreshPass`;
+		assert definedValue(opts.defines, "shared") == "project";
+		assert definedValue(opts.defines, "refresh") == "true";
+		const owned = applyProjectConfig(newCliOptions(), project, { defines: { keys: ["os"], values: ["linux"] } });
+		assert !owned.ok;
+		if (!owned.ok) assert owned.error.startsWith("the host's project overlay: define 'os'"), owned.error;
+	} finally {
+		installProjectConfig(newProjectConfig());
 		setParserDefines(parserDefines);
 		removeAll(project);
 	}

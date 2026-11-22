@@ -8,9 +8,10 @@ import { RaiserRegistry } from "../raiser/registry";
 import { ensureHostTableLoaded } from "../compiler/meta/hostTable";
 import { Uint8Array } from "std/core/typed/core";
 import { setRecoverableBuild, BUILD_STOPPED } from "../compiler/io";
-import { CliOptions, Target, newCliOptions, seedOptionDefines, targetOsNamed } from "../compiler/options";
+import { CliOptions, ProjectOverlay, Target, applyProjectConfig, newCliOptions, seedOptionDefines, targetOsNamed } from "../compiler/options";
 import { DefineTable, defineIdentity, defineSymbol, definedValue } from "../compiler/defines";
 import { getParserDefines, setParserDefines } from "../parser/context";
+import { unboundProjectConfig, installedProjectConfig, installProjectConfig } from "../checker/prelude";
 import { BuildSession, createBuildSession, holdsBuildState } from "../compiler/buildSession";
 import { ModuleError, ErrorSeverity } from "../module/graph";
 import { RaiserModule } from "../raiser/module";
@@ -166,16 +167,20 @@ function savingFor(interp: Interpreter, targetOs: string): Result<Interpreter, s
 	const opts = raiserOptions(try targetOsNamed(targetOs), interp.opts.defines);
 	if (definedValue(opts.defines, "os") == definedValue(interp.opts.defines, "os")) return Result.ok(interp);
 	for (const dir of interp.opts.resolve.searchPaths) opts.resolve.searchPaths.push(dir);
+	opts.project = unboundProjectConfig(interp.opts.project);
 	return Result.ok({ opts, session: createBuildSession(true), run: null, output: [], system: interp.system, artifact: null, registry: null });
 }
 
-function underGuestDefines<T>(interp: Interpreter, compile: () => T): T {
+function underGuestConfig<T>(interp: Interpreter, compile: () => T): T {
 	const host = getParserDefines();
+	const hostProject = installedProjectConfig();
 	setParserDefines(interp.opts.defines);
+	installProjectConfig(interp.opts.project);
 	try {
 		return compile();
 	} finally {
 		setParserDefines(host);
+		installProjectConfig(hostProject);
 	}
 }
 
@@ -217,7 +222,7 @@ function evaluate(interp: Interpreter, path: string): Result<Evaluation, Diagnos
 	if (!holdsBuildState(interp.session)) interp.session = createBuildSession(true);
 	let compiled: RaiserModule | null = null;
 	try {
-		compiled = underGuestDefines(interp, (): RaiserModule => compileRaiser(path, interp.opts, interp.session, true));
+		compiled = underGuestConfig(interp, (): RaiserModule => compileRaiser(path, interp.opts, interp.session, true));
 	} catch (e) {
 		if (e.message != BUILD_STOPPED) {
 			diagnostics.push(errorAt(path, `internal: ${e.message}`));
@@ -265,7 +270,7 @@ function saveFrom(interp: Interpreter, entryPath: string): Result<Uint8Array, Di
 	let bytes: uint8[] | null = null;
 	const viaChunks = interp.opts.viaChunks;
 	try {
-		const built = underGuestDefines(interp, () => compileRaiserChunks(entryPath, interp.opts, interp.session, true));
+		const built = underGuestConfig(interp, () => compileRaiserChunks(entryPath, interp.opts, interp.session, true));
 		const linked = linkRaiserChunks(built);
 		for (const e of linked.diagnostics) {
 			diagnostics.push({ file: entryPath, line: e.line, column: e.column, message: e.message, severity: e.fatal ? ErrorSeverity.Error : ErrorSeverity.Warning });
@@ -1338,6 +1343,80 @@ test "two interpreters in one process each recompile after the other compiled" {
 	writeFile(`${dir}/app.ms`, "enum Tone { Low, High }\n" + kinds("JsonKind.Null") + "console.log(`app ${Tone.Low} ${kinds[0]}`);\n");
 	const again = outputOf(app, `${dir}/app.ms`);
 	assert again == "app Low Null\n", again;
+	removeAll(dir);
+}
+
+const TAG_PASS = `import { Node } from "std/meta";\n\nexport macro tagModule(mod: Node): Node {\n\tmod.programStmts.push(quote { console.log("tagged"); });\n\treturn mod;\n}\n`;
+const STYLED = `let style = "plain";\nwhen (fancy) { style = "fancy"; }\nconsole.log(style);\n`;
+
+function configuredInterpreter(root: string, overlay: ProjectOverlay | null = null): Interpreter {
+	const interp = testInterpreter();
+	const applied = applyProjectConfig(interp.opts, root, overlay);
+	if (!applied.ok) throw new Error(applied.error);
+	return interp;
+}
+
+function errorsOf(interp: Interpreter, path: string): string {
+	const r = evalModule(interp, path);
+	if (r.ok) return `no error: ${r.value.output}`;
+	return r.error.map((d: Diagnostic): string => d.message).join("\n");
+}
+
+function passedProject(): string {
+	const dir = scratchDir();
+	writeFile(`${dir}/build.ms`, `const config = { globalImports: [{ from: "./pass", modulePass: "tagModule" }] };\nexport default config;\n`);
+	writeFile(`${dir}/pass.ms`, TAG_PASS);
+	writeFile(`${dir}/main.ms`, `console.log("main");\n`);
+	return dir;
+}
+
+function plainProject(): string {
+	const dir = scratchDir();
+	writeFile(`${dir}/main.ms`, `console.log("main");\n`);
+	return dir;
+}
+
+test "two interpreters in one process each compile with their own project's module passes, whichever was configured or compiled last" {
+	const passedDir = passedProject();
+	const plainDir = plainProject();
+	const passed = configuredInterpreter(passedDir);
+	const plain = configuredInterpreter(plainDir);
+	assert outputOf(passed, `${passedDir}/main.ms`) == "main\ntagged\n";
+	assert outputOf(plain, `${plainDir}/main.ms`) == "main\n";
+	assert outputOf(passed, `${passedDir}/main.ms`) == "main\ntagged\n";
+	const plainFirst = configuredInterpreter(plainDir);
+	const passedSecond = configuredInterpreter(passedDir);
+	assert outputOf(plainFirst, `${plainDir}/main.ms`) == "main\n";
+	assert outputOf(passedSecond, `${passedDir}/main.ms`) == "main\ntagged\n";
+	assert outputOf(plainFirst, `${plainDir}/main.ms`) == "main\n";
+	removeAll(passedDir);
+	removeAll(plainDir);
+}
+
+test "a host overlay adds a module pass and a define to one interpreter, beside one without it" {
+	const dir = scratchDir();
+	writeFile(`${dir}/pass.ms`, TAG_PASS);
+	writeFile(`${dir}/main.ms`, STYLED);
+	const overlaid = configuredInterpreter(dir, { defines: { keys: ["fancy"], values: ["true"] }, modulePasses: [{ from: "./pass", modulePass: "tagModule" }] });
+	const plain = configuredInterpreter(dir);
+	assert outputOf(overlaid, `${dir}/main.ms`) == "fancy\ntagged\n";
+	assert outputOf(plain, `${dir}/main.ms`) == "plain\n";
+	assert outputOf(overlaid, `${dir}/main.ms`) == "fancy\ntagged\n";
+	removeAll(dir);
+}
+
+test "an overlay module pass that resolves to no module, or names no macro, is an error naming it" {
+	const dir = plainProject();
+	writeFile(`${dir}/pass.ms`, TAG_PASS);
+	const missing = configuredInterpreter(dir, { modulePasses: [{ from: "./absent", modulePass: "tagModule" }] });
+	const lost = errorsOf(missing, `${dir}/main.ms`);
+	assert lost.includes("absent' in the host's project overlay resolves to no module"), lost;
+	const misnamed = configuredInterpreter(dir, { modulePasses: [{ from: "./pass", modulePass: "untagged" }] });
+	const unnamed = errorsOf(misnamed, `${dir}/main.ms`);
+	assert unnamed.includes("exports no macro 'untagged'"), unnamed;
+	const empty = applyProjectConfig(testInterpreter().opts, dir, { modulePasses: [{ from: "./pass", modulePass: "" }] });
+	assert !empty.ok;
+	if (!empty.ok) assert empty.error.includes("the host's project overlay: a module pass needs both from and modulePass"), empty.error;
 	removeAll(dir);
 }
 
