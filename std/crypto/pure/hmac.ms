@@ -1,5 +1,8 @@
 import { HashBytes, HashState, kindSha256, kindMd5, wipeHashState, hashOutputSize } from "./state";
 import { newHash, copyHash, updateHash, finishHash, finishHashInto, hashOf } from "./hash";
+when (js) {
+	import { primeShort, hashShortInto } from "./hash";
+}
 import { wipeBytes } from "./secret";
 
 const pbkdf2MaxLength = 1048576;
@@ -144,13 +147,21 @@ export function pbkdf2Into(kind: int32, password: Readonly<uint8[]>, salt: Reado
 		updateHash(work, u);
 		finishHashInto(work, u);
 		for (let i = 0; i < size; i++) block[i] = running[i];
+		when (js) {
+			primeShort(hmac.innerKeyed, work, size);
+		}
 		for (let round = 1; round < iterations; round++) {
-			copyHash(hmac.innerKeyed, work);
-			updateHash(work, u);
-			finishHashInto(work, u);
-			copyHash(hmac.outerKeyed, work);
-			updateHash(work, u);
-			finishHashInto(work, u);
+			when (js) {
+				hashShortInto(hmac.innerKeyed, work, u, u);
+				hashShortInto(hmac.outerKeyed, work, u, u);
+			} else {
+				copyHash(hmac.innerKeyed, work);
+				updateHash(work, u);
+				finishHashInto(work, u);
+				copyHash(hmac.outerKeyed, work);
+				updateHash(work, u);
+				finishHashInto(work, u);
+			}
 			for (let i = 0; i < size; i++) block[i] = block[i] ^ running[i];
 		}
 		for (let i = 0; i < size && written < length; i++) {

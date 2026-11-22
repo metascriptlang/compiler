@@ -208,6 +208,35 @@ function writeDigest(state: Readonly<Span<uint32>>, out: Span<uint8>, words: int
 	}
 }
 
+when (js) {
+	/**
+	 * Lays out in `work`'s pending block the padding of a message of `size` bytes that follows the one block
+	 * `keyed` absorbed, so `hashShortInto` rewrites only the message bytes on each call.
+	 */
+	export function primeShort(keyed: Readonly<HashState>, work: HashState, size: int32): void {
+		const blockSize = work.blockSize;
+		if (keyed.filled != 0 || keyed.length != blockSize || size + (blockSize == 128 ? 17 : 9) > blockSize) {
+			throw new Error("internal: primeShort needs a state of one whole block and a message that pads into one more");
+		}
+		const block: Span<uint8> = work.block;
+		block[size] = 0x80;
+		for (let i = size + 1; i < blockSize - 8; i++) block[i] = 0;
+		writeBitLength(block, blockSize - 8, keyed.length + size, keyed.kind == kindMd5);
+		work.filled = 0;
+		work.finished = false;
+	}
+
+	/** The digest of the `size` bytes primed by `primeShort` after `keyed`'s block, into `out`; `out` may be `message`. */
+	export function hashShortInto(keyed: Readonly<HashState>, work: HashState, message: Readonly<Span<uint8>>, out: Span<uint8>): void {
+		const block: Span<uint8> = work.block;
+		const size = message.length as int32;
+		for (let i = 0; i < size; i++) block[i] = message[i];
+		for (let i = 0; i < 16; i++) work.state[i] = keyed.state[i];
+		compressRun(work, block, 0, 1);
+		writeDigest(work.state, out, work.outputSize >> 2, work.kind == kindMd5);
+	}
+}
+
 /** Pads, compresses the last block(s) and writes the digest to `out`; the state is finished afterwards. */
 export function finishHashInto(h: HashState, out: Span<uint8>): void {
 	if (h.finished) throw new Error("hash already finished");
