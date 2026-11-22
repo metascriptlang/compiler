@@ -36,6 +36,7 @@ import "./bareReturnLineBreak";
 import "./throwLineBreak";
 import "./stringNative";
 import "./aliasedExternImport";
+import "./externImportDemand";
 
 import "./declarations";
 import "./declarationSource/emptySource";
