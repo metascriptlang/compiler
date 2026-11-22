@@ -734,10 +734,13 @@ function replayMatchesCold(tag: string, dir: string, fixture: string, restored: 
 }
 
 // The metamorphic edit cases of src/test/ic: every warm watch build against a cold build of the same sources.
-function icOracle(): void {
-	const tag = "hcrIcOracle";
+const IC_SLICES = 12;
+function icOracle(slice: int32): void {
+	const tag = `hcrIcOracle${slice}`;
 	env.set("MSC", MSC);
+	env.set("IC_SLICE", `${slice}/${IC_SLICES}`);
 	const ran = execFileResult(MSC, ["run", "--target=raiser", "src/test/ic/run.ms"], ROOT);
+	env.delete("IC_SLICE");
 	if (!succeeded(ran)) {
 		console.log(both(ran));
 		failWith(tag, "a metamorphic IC case failed");
@@ -2834,8 +2837,8 @@ const CASES: { name: string, run: () => void }[] = [
 	{ name: "hcrRunEvents", run: runEvents },
 	{ name: "hcrWatchOwnOutput", run: watchOwnOutput },
 	{ name: "hcrRunBound", run: runBound },
-	{ name: "hcrIcOracle", run: icOracle },
 ];
+for (let k = 0; k < IC_SLICES; k++) CASES.push({ name: `hcrIcOracle${k}`, run: () => icOracle(k) });
 if (platform == "windows") CASES.push({ name: "hcrWindowsReload", run: windowsReload });
 
 const SHARD = (env.get("HCR_SHARD") == "" ? "0/1" : env.get("HCR_SHARD")).split("/");
