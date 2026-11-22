@@ -6,9 +6,21 @@
 
 import { Math, ceil, floor, round } from "../math";
 
+when (c) {
+	extern function cMemset(p: Ptr<uint8>, value: int32, size: uint64): Ptr<uint8> from "memset";
+}
+
 // A `fill` loop counts in int64: with a number index clang emits a store per element instead of
 // memset, 64x slower on a 16 KB Buffer (M1, 2026-11-13).
+@inline
 function relativeIndex(index: number, length: number): number {
+	if (index > -9007199254740992 && index < 9007199254740992) {
+		const whole = index as int64;
+		const size = length as int64;
+		if (whole < 0) return (whole + size < 0 ? 0 : whole + size) as number;
+		return (whole > size ? size : whole) as number;
+	}
+	if (index != index) return 0;
 	const whole = index < 0 ? Math.ceil(index) : Math.floor(index);
 	if (whole < 0) return whole + length < 0 ? 0 : whole + length;
 	return whole > length ? length : whole;
@@ -242,11 +254,17 @@ export class Uint8Array extends TypedArray<uint8> {
 	}
 
 	fill(value: number, begin: number = 0, end: number = this.length): Uint8Array {
-		const from = relativeIndex(begin, this.length);
-		const to = relativeIndex(end, this.length);
-		const into: Span<uint8> = this;
-		const element = wrapModulo(value, 256) as uint8;
-		for (let i = from as int64; i < (to as int64); i++) into[i] = element;
+		const from = relativeIndex(begin, this.length) as int64;
+		const to = relativeIndex(end, this.length) as int64;
+		if (from < to) {
+			const into: Span<uint8> = this;
+			const element = wrapModulo(value, 256) as uint8;
+			when (c) {
+				cMemset(((into as Ptr<void>) as Ptr<uint8>) + from, element as int32, (to - from) as uint64);
+			} else {
+				for (let i = from; i < to; i++) into[i] = element;
+			}
+		}
 		return this;
 	}
 }
