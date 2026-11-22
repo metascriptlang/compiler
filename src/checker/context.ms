@@ -2,7 +2,7 @@ import { platform } from "std/process";
 import { DispatchRegistry, DispatchRecords, DispatchReadSink, DispMethodEntry, createDispatchRegistry } from "./dispatchRegistry";
 export { DispatchRegistry, DispatchRecords, DispatchReadSink, DispMethodEntry, createDispatchRegistry } from "./dispatchRegistry";
 import { sameDeclaredSym, isNumeric, peelThrough, PEEL_ALIAS, TargetInfo, hostTargetInfo, unknownRefusal, UnknownRefusal, noneType, inferredType, isUnresolvedType, hasGenericParams, unifyType, createUnifyBindings, typeNameOf, typeDisplayName, createFunction, getMinArity, setMinArity, withoutReadonlyView, createReadonlyView, classParentOf, declaredBasesOf, classDeclaredParentOf, distinctWidenBody, isArrayShaped } from "./types";
-import { isAnonLiteralName, isAssignable, sameType, isReinterpretUnsafe, scoreCandidatePriority, cmpCandidates, isNoMatch, emptyCandidateScore, typeRelation, TypeRelation } from "./compat";
+import { isUnnamedShape, isAssignable, sameType, isReinterpretUnsafe, scoreCandidatePriority, cmpCandidates, isNoMatch, emptyCandidateScore, typeRelation, TypeRelation } from "./compat";
 import { isMetaBuiltin, Scope, SymbolTable, ScopeKind, SymbolFlag, createSymbolTable, hasFlag, isTypeSymbol, setFlag, lookupSymbol, lookupStd, markUsed, makeSymbol, RoutineFlag, routineFlagSet, refuseRoutineFlagDecodeWhileSealed, decodeRoutineFlags } from "./symbol";
 import { IdentCache } from "./idents";
 import { Module, ModuleGraph, createModuleGraph, createModule } from "../module/graph";
@@ -733,7 +733,7 @@ export function isReceiverMatch(ext: ExtensionMethod, objType: Type | null): boo
 		// Fall through to name-based matching below.
 	}
 	if (recvT.kind == TypeKind.Span) return isAssignable(objType, recvT);
-	if (isKeptShape(addressed(objT)) && addressed(withoutReadonlyView(recvT)).kind == TypeKind.Struct) return isAssignable(objType, createReadonlyView(withoutReadonlyView(recvT)));
+	if (addressed(objT).kind == TypeKind.Struct && isUnnamedShape(addressed(objT)) && addressed(withoutReadonlyView(recvT)).kind == TypeKind.Struct) return isAssignable(objType, createReadonlyView(withoutReadonlyView(recvT)));
 	// Concrete array extensions: element type compatibility is authoritative.
 	// Don't fall through to name-based matching (which matches all "Array" extensions
 	// regardless of element type — e.g., pop(number[]) would incorrectly match Bar[]).
@@ -753,10 +753,6 @@ export function isReceiverMatch(ext: ExtensionMethod, objType: Type | null): boo
 	const recvObj = addressed(recvT);
 	if (recvObj.kind == TypeKind.Union && recvObj.typeName != "") return sameType(recvObj, addressed(objT));
 	return typeRelation(addressed(withoutReadonlyView(recvT)), addressed(withoutReadonlyView(objT))) != TypeRelation.None;
-}
-
-function isKeptShape(t: Type): boolean {
-	return t.kind == TypeKind.Struct && (t.typeName == "" || isAnonLiteralName(t.typeName));
 }
 
 function instanceArgs(t: Type): readonly Unowned<Type>[] | null {
