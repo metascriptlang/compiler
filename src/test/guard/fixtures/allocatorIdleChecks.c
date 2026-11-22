@@ -20,6 +20,9 @@
 #define msHeapDiscardPages msHeapIdleProbeDiscardPages
 #define msHeapReusePages msHeapIdleProbeReusePages
 #define msThreadAttach msHeapIdleProbeAttach
+#define msHeapFreedTwice msHeapIdleProbeFreedTwice
+#define msHeapKeepFirstPage msHeapIdleProbeKeepFirstPage
+#define msHeapDropFirstPage msHeapIdleProbeDropFirstPage
 #include <stdint.h>
 static int64_t probeNowMs = 1000300;
 static unsigned probeClockReads;
@@ -89,6 +92,9 @@ void* msHeapTryAllocPages(size_t bytes) {
     return at + bytes <= RESERVED ? reserved + at : NULL;
 }
 void msHeapDeallocPages(void* p, size_t bytes) { (void)p; (void)bytes; }
+void msHeapKeepFirstPage(void* p, size_t bytes) { (void)p; (void)bytes; }
+void msHeapDropFirstPage(void* p, size_t bytes) { (void)p; (void)bytes; }
+_Noreturn void msHeapFreedTwice(void* p) { (void)p; fprintf(stderr, "GUARD-FAIL allocator idle %s: a block was freed twice\n", phase); abort(); }
 void msHeapResetPages(void) {}
 _Noreturn void msHeapOutOfMemory(void) { fprintf(stderr, "GUARD-FAIL allocator idle %s: out of memory\n", phase); abort(); }
 void msThreadAttach(void) {}
@@ -652,6 +658,53 @@ static void chunkWaitsForACellItsOwnerHasNotReceived(void) {
     CHECK(!(chunkHolding(waiting)->base.prevSize & 1));
 }
 
+enum { INBOX_BLOCKS = 4 };
+static void* inboxBlocks[INBOX_BLOCKS];
+static void freeInboxBlocks(void* arg) {
+    (void)arg;
+    msHeapFree(msHeapAlloc(16));
+    for (int i = 0; i < INBOX_BLOCKS; ++i) msHeapFree(inboxBlocks[i]);
+    msHeapThreadRelease();
+}
+
+static void idleTurnsTakeBackTheInbox(size_t size, int small) {
+    msHeapReturnIdle();
+    for (int i = 0; i < INBOX_BLOCKS; ++i) {
+        inboxBlocks[i] = msHeapAlloc(size);
+        memset(inboxBlocks[i], 0x5a, size < MS_HEAP_PAGE_SIZE ? size : MS_HEAP_PAGE_SIZE);
+    }
+    msHeapReturnIdle();
+    CHECK(region()->returnDue == 0 && region()->empties == NULL && region()->agedEmpties == NULL);
+    probeJoin(probeSpawn(freeInboxBlocks, NULL));
+    CHECK(__atomic_load_n(&msHeapCurrent->inbox, __ATOMIC_ACQUIRE) != NULL);
+    size_t before = discardedBytes;
+    int wait = msHeapIdleWaitMs(-1);
+    CHECK(wait > MS_HEAP_RETURN_AFTER_MS - MS_HEAP_RETURN_STEP_MS && wait <= AGE_MS);
+    probeNowMs += wait - 1;
+    msHeapReturnUnused();
+    CHECK(discardedBytes == before);
+    probeNowMs += 1;
+    for (int turn = 0; turn < 4; ++turn) msHeapReturnUnused();
+    CHECK(msHeapIdleWaitMs(-1) == -1);
+    if (small) {
+        int kept = 0;
+        for (int i = 0; i < INBOX_BLOCKS; ++i) kept += isSmallChunkOf(inboxBlocks[i], size);
+        CHECK(kept <= 1);
+    } else {
+        CHECK(discardedBytes - before >= (INBOX_BLOCKS - 1) * (size_t)MIB);
+    }
+}
+
+static void idleTurnsTakeBackBigBlocksInTheInbox(void) {
+    phase = "a free big chunk that only sits in the owner's inbox goes back on idle loop turns";
+    idleTurnsTakeBackTheInbox(MIB, 0);
+}
+
+static void idleTurnsTakeBackSmallChunksInTheInbox(void) {
+    phase = "a small chunk whose cells only sit in the owner's inbox goes back on idle loop turns";
+    idleTurnsTakeBackTheInbox(MS_HEAP_SMALL_ROOM, 1);
+}
+
 enum { TURN_CHUNKS = MS_HEAP_TURN_PAGES + 64 };
 static unsigned char* turnCells[TURN_CHUNKS];
 static int turnChunksLeft(void) {
@@ -959,6 +1012,10 @@ int32_t msAllocatorIdleChecks(void) {
     chunkWaitsForACellInAnotherThreadsBatch();
     freeChunksSound();
     chunkWaitsForACellItsOwnerHasNotReceived();
+    freeChunksSound();
+    idleTurnsTakeBackBigBlocksInTheInbox();
+    freeChunksSound();
+    idleTurnsTakeBackSmallChunksInTheInbox();
     freeChunksSound();
     agedChunksLeaveATurnsShareAtATime();
     freeChunksSound();

@@ -12,7 +12,9 @@
 //   MS_HEAP_CLOCK_EVERY-th big take or free and stamps a freed chunk from its last reading; a
 //   loop turn always reads it. A free chunk's neighbours keep their links to it through a turn's cut
 //   and a join of discarded chunks; a chunk too small to discard joins a discarded neighbour on
-//   either side; a join past the size cap splits at the cap, whichever side was freed first.
+//   either side; a join past the size cap splits at the cap, whichever side was freed first. A loop
+//   turn takes back a non-empty inbox, one turn's share at a time, so blocks only other threads
+//   freed get their age and due time while the owner idles.
 // RED MEANS: a discarded page was touched before reuse (the page source faults), calloc handed
 //   out bytes the OS never cleared (the page source leaves 0xa5), a header page was discarded,
 //   a chunk went back before its age or stayed after it, a take re-armed pages it did not use,
@@ -20,7 +22,9 @@
 //   a small chunk left while one of its cells was still away, one loop turn did more than its
 //   share, work was left that no later turn was due for, a big take or free read the clock
 //   before its turn, a loop turn worked from an old reading, a free chunk's link named the wrong
-//   chunk, a small chunk beside a discarded left one stayed dirty, or a join passed the size cap.
+//   chunk, a small chunk beside a discarded left one stayed dirty, a join passed the size cap, or
+//   blocks that sat only in the inbox stayed mapped (no due time reported, no pages returned)
+//   while the owner idled.
 // GUARD-TSAN
 @compile("./fixtures/allocatorIdleChecks.c", "-O2");
 @include("./fixtures/allocatorIdleChecks.h");
