@@ -86,7 +86,14 @@ export function fill<T>(this arr: T[], value: T): void {
 }
 extern function fillShared<T>(this arr: T[], value: T): void from "#.fill(#)";
 export extern function join<T>(this arr: Vec<T>, sep: string): string from "#.join(#)";
-export extern function map<T, U>(this arr: Vec<T>, fn: (x: T, i: number) => U): U[] from "#.map(#)";
+export function map<T, U>(this arr: Vec<T>, fn: (x: T, i: number) => U): U[] {
+	const out: U[] = [];
+	const n = arr.length;
+	for (let i = 0; i < n && i < arr.length; i += 1) {
+		out.push(fn(arr[i], i));
+	}
+	return out;
+}
 export extern function splice<T>(this arr: T[], start: number, deleteCount: number): void from "#.splice(#, #)";
 export extern function splice<T>(this arr: T[], start: number, deleteCount: number, sink item: T): void from "#.splice(#, #, #)";
 // Truncate/extend in place, mirroring index.cms. Native `length =` shrinks
