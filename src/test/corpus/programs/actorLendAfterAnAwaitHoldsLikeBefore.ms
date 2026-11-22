@@ -1,11 +1,16 @@
 // @xfail(raiser): the Raiser VM has no actors: stdout empty, exit 1
 // @stdout: callBefore 0 callAfter 0 spawnAfter 0 twice 0 timer 0
-// @stdout: ticked: true
+// @stdout: then 0 all 0 0
+// @stdout: late timer held 0 stopped true
+// @stdout: main timer survived true
 // @serial
-// note: an actor lends a field to another actor's CALL or to a spawn it awaits, before its first
-// await and after one (two awaits, a try block) and beside a re-arming one-shot timer.
-// Its own timers are held for each lend, so the borrower sees no change, and tick again once
-// the lends are over (ULTRALOCK A4, V6).
+// note: an actor's code that runs after an await runs under the actor's right (ULTRALOCK A4).
+// It lends a field to another actor's CALL or to a spawn it awaits, before its first await and
+// after one (two awaits and a try block; a `.then` handler; a Promise.all over spawns), and a
+// re-arming one-shot timer beside it. Its own timers are held for each lend, so the borrower
+// sees no change. A timer armed after an await belongs to the actor: it is held by a lend of
+// another call and stopped with the actor. The right ends with each resumed step: a timer main
+// arms while the actor is suspended is not the actor's and survives its stop (V6).
 import { stop, ExitReason } from "std/actor";
 
 class Box { n: int32 = 0; }
@@ -17,10 +22,9 @@ actor Reader {
 actor Lender {
 	box: Box = new Box();
 	reader: Reader = new Reader();
-	ticks: int32 = 0;
 	id: number = 0;
 	arm(): int32 {
-		this.id = setInterval(() => { this.box.n = this.box.n + 1; this.ticks = this.ticks + 1; }, 1);
+		this.id = setInterval(() => { this.box.n = this.box.n + 1; }, 1);
 		return 1;
 	}
 	callBefore(): int32 { const box = this.box; return await this.reader.read(box); }
@@ -40,7 +44,23 @@ actor Lender {
 			return -1;
 		}
 	}
-	finish(): int32 { clearInterval(this.id); return this.ticks; }
+	afterThen(): int32 {
+		await sleepAsync(1);
+		return await Promise.resolve(0).then(async (z: int32): Promise<int32> => {
+			const box = this.box;
+			return await this.reader.read(box) + z;
+		});
+	}
+	afterAll(): int32 {
+		await sleepAsync(1);
+		const box = this.box;
+		const both = await Promise.all([
+			spawn((): int32 => { const before = box.n; await sleepAsync(15); return box.n - before; }),
+			spawn((): int32 => { const before = box.n; await sleepAsync(10); return box.n - before; }),
+		]);
+		return both[0] * 100 + both[1];
+	}
+	finish(): int32 { clearInterval(this.id); return 1; }
 }
 
 actor Chain {
@@ -56,6 +76,26 @@ actor Chain {
 	finish(): int32 { clearTimeout(this.rearm); return 1; }
 }
 
+actor Counter {
+	n: int32 = 0;
+	bump(): int32 { this.n = this.n + 1; return this.n; }
+	read(): int32 { return this.n; }
+}
+
+actor Late {
+	box: Box = new Box();
+	reader: Reader = new Reader();
+	armAfterAwait(c: Counter): int32 {
+		await sleepAsync(1);
+		setInterval(() => { this.box.n = this.box.n + 1; c.bump(); }, 1);
+		return 1;
+	}
+	lendOut(): int32 { const box = this.box; return await this.reader.read(box); }
+	hop(): int32 { await sleepAsync(5); await sleepAsync(5); return 1; }
+}
+
+let mainTicks = 0;
+
 async function main(): Promise<void> {
 	const l = new Lender();
 	await l.arm();
@@ -69,9 +109,33 @@ async function main(): Promise<void> {
 	await sleepAsync(5);
 	const ch = await c.timer();
 	await c.finish();
-	const ticks = await l.finish();
 	console.log(`callBefore ${b} callAfter ${a} spawnAfter ${s} twice ${t} timer ${ch}`);
-	console.log(`ticked: ${ticks > 0}`);
+	const th = await l.afterThen();
+	const al = await l.afterAll();
+	console.log(`then ${th} all ${Math.floor(al / 100)} ${al % 100}`);
+	await l.finish();
+
+	const counter = new Counter();
+	const late = new Late();
+	await late.armAfterAwait(counter);
+	await sleepAsync(5);
+	const held = await late.lendOut();
+	stop(late.pid, ExitReason.Normal);
+	const r1 = await counter.read();
+	await sleepAsync(10);
+	const r2 = await counter.read();
+	console.log(`late timer held ${held} stopped ${r1 == r2}`);
+
+	const hopper = new Late();
+	const hopping = hopper.hop();
+	await sleepAsync(7);
+	const mainTimer = setInterval(() => { mainTicks = mainTicks + 1; }, 1);
+	await hopping;
+	stop(hopper.pid, ExitReason.Normal);
+	const seen = mainTicks;
+	await sleepAsync(10);
+	console.log(`main timer survived ${mainTicks > seen}`);
+	clearInterval(mainTimer);
 	stop(l.pid, ExitReason.Normal);
 	stop(c.pid, ExitReason.Normal);
 }
