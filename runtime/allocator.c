@@ -160,6 +160,7 @@ enum {
     MS_HEAP_RETURN_AFTER_MS = 10000,
     MS_HEAP_RETURN_STEP_MS = 1000,
     MS_HEAP_TURN_CELLS = 16384,
+    MS_HEAP_TAKE_POPS = 64,
     MS_HEAP_TURN_PAGES = 4096
 };
 
@@ -713,16 +714,16 @@ static void msHeapInsertUnused(msHeapRegion* a, msHeapBig* chunk, int64_t since)
     if ((!a->returnDue || due < a->returnDue) && msHeapReturnable(a, chunk)) a->returnDue = due;
 }
 
-static void msHeapReturnOld(msHeapRegion* a);
+static void msHeapReturnOld(msHeapRegion* a, size_t most);
 #else
 #define msHeapUnusedNow() 0
 #define msHeapUnusedAtBigOp(a) 0
 #define msHeapJoinedSince(joined, size, since) (since)
 #define msHeapInsertUnused(a, chunk, since) msHeapInsertBig(a, chunk)
-#define msHeapReturnOld(a) ((void)0)
+#define msHeapReturnOld(a, most) ((void)0)
 #endif
 
-static int msHeapReleaseEmpty(msHeapRegion* a);
+static int msHeapReleaseEmpty(msHeapRegion* a, size_t most);
 
 static msHeapBig* msHeapRequest(msHeapRegion* a, size_t size) {
     if (!a->blockChunkGrowth) {
@@ -775,12 +776,12 @@ static void msHeapRearm(msHeapRegion* a, msHeapBig* chunk, size_t bytes) {
 #define msHeapRearm(a, chunk, bytes) ((void)0)
 #endif
 
-static msHeapBig* msHeapGetBig(msHeapRegion* a, size_t size) {
+static msHeapBig* msHeapGetBigShelving(msHeapRegion* a, size_t size, size_t turnMost, size_t releaseMost) {
     unsigned fl, sl;
-    msHeapReturnOld(a);
+    msHeapReturnOld(a, turnMost);
     size = msHeapSearchMapping(size, &fl, &sl);
     msHeapBig* chunk = msHeapFindBig(a, fl, sl);
-    if (!chunk && msHeapReleaseEmpty(a)) chunk = msHeapFindBig(a, fl, sl);
+    if (!chunk && msHeapReleaseEmpty(a, releaseMost)) chunk = msHeapFindBig(a, fl, sl);
     if (chunk) {
         msHeapRemoveBig(a, chunk);
         msHeapRearm(a, chunk, size);
@@ -797,6 +798,10 @@ static msHeapBig* msHeapGetBig(msHeapRegion* a, size_t size) {
     chunk->base.prevSize |= 1;
     msHeapInclude(a, (uintptr_t)chunk);
     return chunk;
+}
+
+static msHeapBig* msHeapGetBig(msHeapRegion* a, size_t size) {
+    return msHeapGetBigShelving(a, size, MS_HEAP_TURN_CELLS, SIZE_MAX);
 }
 
 static void msHeapReleaseBigSince(msHeapRegion* a, msHeapBig* chunk, int64_t since) {
@@ -1014,13 +1019,13 @@ static __attribute__((noinline)) msHeapSmall* msHeapOpenSmall(msHeapRegion* a, s
     size_t slot = cellSize / MS_HEAP_ALIGN;
     msHeapReceive(a, MS_HEAP_RECEIVE_BLOCKS);
     if (a->small[slot]) return a->small[slot];
-    while (!a->empties && !a->agedEmpties && a->emptied) msHeapShelveEmptied(a, 1, 1);
+    for (size_t pops = MS_HEAP_TAKE_POPS; pops && !a->empties && !a->agedEmpties && a->emptied; --pops) msHeapShelveEmptied(a, 1, 1);
     msHeapSmall** list = a->empties ? &a->empties : &a->agedEmpties;
     msHeapSmall* chunk = *list;
     uint16_t zeroed = 0;
     if (chunk) *list = chunk->next;
     else {
-        msHeapBig* page = msHeapGetBig(a, MS_HEAP_PAGE_SIZE);
+        msHeapBig* page = msHeapGetBigShelving(a, MS_HEAP_PAGE_SIZE, 0, 0);
         zeroed = (page->zeroed & MS_HEAP_ZEROED) != 0;
         chunk = (msHeapSmall*)page;
     }
@@ -1046,9 +1051,9 @@ static int msHeapReleaseSmalls(msHeapRegion* a, msHeapSmall** list, int64_t sinc
     return released;
 }
 
-static int msHeapReleaseEmpty(msHeapRegion* a) {
+static int msHeapReleaseEmpty(msHeapRegion* a, size_t most) {
     msHeapReceive(a, SIZE_MAX);
-    msHeapShelveEmptied(a, 0, SIZE_MAX);
+    msHeapShelveEmptied(a, 0, most);
     for (size_t slot = 1; slot < MS_HEAP_SMALL_CLASSES; ++slot) {
         msHeapSmall* head = a->small[slot];
         if (head && head->free == MS_HEAP_SMALL_ROOM) msHeapShelveSmall(a, head);
@@ -1066,8 +1071,8 @@ static void msHeapNoteAgedDue(msHeapRegion* a) {
     if (a->agedEmpties && (!a->returnDue || msHeapAgedDue(a) < a->returnDue)) a->returnDue = msHeapAgedDue(a);
 }
 
-static int msHeapAgeEmpties(msHeapRegion* a, int64_t now) {
-    int more = msHeapShelveEmptied(a, 1, MS_HEAP_TURN_CELLS);
+static int msHeapAgeEmpties(msHeapRegion* a, int64_t now, size_t most) {
+    int more = msHeapShelveEmptied(a, 1, most);
     if (!a->empties || a->agedEmpties) return more;
     a->agedEmpties = a->empties;
     a->empties = NULL;
@@ -1076,10 +1081,10 @@ static int msHeapAgeEmpties(msHeapRegion* a, int64_t now) {
     return more;
 }
 
-static int msHeapReleaseAged(msHeapRegion* a, int64_t now) {
+static int msHeapReleaseAged(msHeapRegion* a, int64_t now, size_t most) {
     int moreLeft = msHeapReceive(a, MS_HEAP_TURN_CELLS);
     if (a->agedEmpties && now >= msHeapAgedDue(a)) msHeapReleaseSmalls(a, &a->agedEmpties, a->agedSince, MS_HEAP_TURN_PAGES);
-    return msHeapAgeEmpties(a, now) | moreLeft;
+    return msHeapAgeEmpties(a, now, most) | moreLeft;
 }
 #endif
 
@@ -1261,15 +1266,15 @@ static void msHeapJoinDiscarded(msHeapRegion* a) {
     }
 }
 
-static void msHeapReturn(msHeapRegion* a, int64_t now) {
+static void msHeapReturnMost(msHeapRegion* a, int64_t now, size_t most) {
     msHeapPostBatches(msHeapOwnerOf(a));
     msHeapDropBatches(msHeapOwnerOf(a), now == INT64_MAX ? 0 : MS_HEAP_OPEN_BATCHES);
     int moreLeft = 0;
     size_t pagesLeft = MS_HEAP_TURN_PAGES;
     if (now == INT64_MAX) {
-        msHeapReleaseEmpty(a);
+        msHeapReleaseEmpty(a, SIZE_MAX);
         pagesLeft = SIZE_MAX;
-    } else moreLeft = msHeapReleaseAged(a, now);
+    } else moreLeft = msHeapReleaseAged(a, now, most);
     if (msHeapDiscardDue(a, now, &pagesLeft)) {
         while (msHeapDiscardDue(a, now, &pagesLeft)) {}
         msHeapJoinDiscarded(a);
@@ -1278,14 +1283,18 @@ static void msHeapReturn(msHeapRegion* a, int64_t now) {
     if (moreLeft) a->returnDue = now;
 }
 
-static void msHeapReturnOldAt(msHeapRegion* a, int64_t now) {
-    if (a->returnDue && now >= a->returnDue) msHeapReturn(a, now);
-    else if (msHeapAgeEmpties(a, now)) a->returnDue = now;
+static void msHeapReturn(msHeapRegion* a, int64_t now) {
+    msHeapReturnMost(a, now, MS_HEAP_TURN_CELLS);
 }
 
-static void msHeapReturnOld(msHeapRegion* a) {
+static void msHeapReturnOldAt(msHeapRegion* a, int64_t now, size_t most) {
+    if (a->returnDue && now >= a->returnDue) msHeapReturnMost(a, now, most);
+    else if (msHeapAgeEmpties(a, now, most)) a->returnDue = now;
+}
+
+static void msHeapReturnOld(msHeapRegion* a, size_t most) {
     int64_t now = msHeapClockOfBigOp(a);
-    if (a->returnDue || a->empties || a->emptied) msHeapReturnOldAt(a, now);
+    if (a->returnDue || a->empties || a->emptied) msHeapReturnOldAt(a, now, most);
 }
 
 void msHeapReturnIdle(void) {
@@ -1299,7 +1308,7 @@ void msHeapReturnUnused(void) {
     if (pending || a->returnDue || a->empties || a->emptied) {
         int64_t now = msHeapReadClock(a);
         if (pending && msHeapReceive(a, MS_HEAP_TURN_CELLS)) a->returnDue = now;
-        else msHeapReturnOldAt(a, now);
+        else msHeapReturnOldAt(a, now, MS_HEAP_TURN_CELLS);
     } else a->clockLeft = 0;
 }
 
@@ -1311,7 +1320,7 @@ int msHeapIdleWaitMs(int waitMs) {
     if (!pending && !a->returnDue && !a->empties && !a->emptied) return waitMs;
     int64_t now = msHeapReadClock(a);
     if (pending && msHeapReceive(a, MS_HEAP_TURN_CELLS)) a->returnDue = now;
-    if (msHeapAgeEmpties(a, now)) a->returnDue = now;
+    if (msHeapAgeEmpties(a, now, MS_HEAP_TURN_CELLS)) a->returnDue = now;
     if (!a->returnDue) return waitMs;
     int64_t left = a->returnDue - now;
     if (left < 1) left = 1;
