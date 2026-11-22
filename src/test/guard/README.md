@@ -155,6 +155,10 @@ drift still compiles. Same `main()` + `run.sh` shape; no ledger directive.
   reports to the same check: RED on musl with `runtime/allocator.c` calling `fprintf`, GREEN with
   it calling `msErrorf`, one candidate compiler for both (rtx and d87, 2026-11-12); on WASI it
   was green before, because the managed heap is not built there.
+- **`libHostCreatesActorWithoutMsMain.ms`** — a `--app=lib` host that calls an exported function creating and
+  messaging an actor without running `MsMain` (so nothing claimed the loop thread before): the host thread
+  becomes the loop thread at its first actor and the actor runs. Builds at `--danger`, drives it from
+  `python3` ctypes; skipped on Windows and without `python3`.
 - **`libraryExportsOnlyItsApi.ms`** — a shared library (`--app=lib`) exports its `@exportName`
   function, the host's entry points (`MsMain`, `MsDestroyGlobals`, `msDrainAtExit`,
   `msReportOrphanFailures`, each module's `__DatInit000` and `__Init000`) and the C function of a
