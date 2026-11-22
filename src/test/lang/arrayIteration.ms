@@ -55,12 +55,10 @@ test "array map, filter, find, findIndex and some: elements pushed by the callba
 	assert calls == 2 + 4 + 8 + 16 + 20;
 }
 
-test "array filter, find, findLastIndex and map: a callback that shrinks the array never reads past its end" {
+test "array filter, map and some: a callback that shrinks the array stops at its new end, as TS skips removed elements" {
 	const fresh = (): int32[] => [1, 2, 3, 4, 5, 6];
 	let xs = fresh();
-	const seen: string[] = [];
 	const shrink = (x: int32, i: number): boolean => {
-		seen.push(`${i}:${x}`);
 		if (xs.length > 2) {
 			xs.pop();
 			xs.pop();
@@ -68,24 +66,59 @@ test "array filter, find, findLastIndex and map: a callback that shrinks the arr
 		}
 		return false;
 	};
-	assert xs.findLastIndex(shrink) == -1;
-	assert seen[0] == "5:6";
-	xs = fresh();
 	assert xs.filter((x: int32, i: number): boolean => {
 		shrink(x, i);
 		return true;
 	}).join(",") == "1,2";
-	xs = fresh();
-	assert xs.find((x: int32, i: number): boolean => {
-		shrink(x, i);
-		return i == 1;
-	}) == 2;
 	xs = fresh();
 	const mapped = xs.map((x: int32, i: number): int32 => {
 		shrink(x, i);
 		return x * 10;
 	});
 	assert mapped.length == 2 && mapped[0] == 10 && mapped[1] == 20;
+	xs = fresh();
+	const seen: number[] = [];
+	assert !xs.some((x: int32, i: number): boolean => {
+		seen.push(i);
+		return shrink(x, i);
+	});
+	assert seen.join(",") == "0,1";
+}
+
+test "array find, findIndex, findLast and findLastIndex: an index the callback removed raises instead of passing undefined" {
+	const fresh = (): int32[] => [1, 2, 3, 4, 5, 6];
+	const raised = (search: (xs: int32[], cut: (x: int32, i: number) => boolean) => void): string => {
+		const xs = fresh();
+		const seen: string[] = [];
+		try {
+			search(xs, (x: int32, i: number): boolean => {
+				seen.push(`${i}:${x}`);
+				if (xs.length > 2) {
+					xs.pop();
+					xs.pop();
+					xs.pop();
+				}
+				return false;
+			});
+		} catch (e) {
+			return seen.join(" ") + " | " + e.message;
+		}
+		return seen.join(" ") + " | none";
+	};
+	const changed = "the length of the array changed while iterating over it";
+	assert raised((xs, cut) => { xs.find(cut); }) == `0:1 1:2 | ${changed}`;
+	assert raised((xs, cut) => { xs.findIndex(cut); }) == `0:1 1:2 | ${changed}`;
+	assert raised((xs, cut) => { xs.findLast(cut); }) == `5:6 | ${changed}`;
+	assert raised((xs, cut) => { xs.findLastIndex(cut); }) == `5:6 | ${changed}`;
+}
+
+test "array find: a callback that shrinks the array but answers before its next index returns that element" {
+	const xs: int32[] = [1, 2, 3, 4, 5, 6];
+	assert xs.find((x: int32, i: number): boolean => {
+		xs.pop();
+		xs.pop();
+		return i == 1;
+	}) == 2;
 }
 
 test "array reduce: without an initial value starts at index 1" {
