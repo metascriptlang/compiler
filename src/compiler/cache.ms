@@ -1866,6 +1866,12 @@ function withProjectRecordFixture(name: string, body: (dir: string) => void): vo
 	const savedStarted = _buildStartMark;
 	const savedKey = _projectInputKey;
 	const savedHashes = _projectInputHashes;
+	const savedQueryDeps = _queryRecordDeps;
+	const savedQueryDepSet = _queryRecordDepSet;
+	const savedEnvReads = _compileTimeEnvReads;
+	const savedAbsentReads = _compileTimeAbsentReads;
+	const savedPresentReads = _compileTimePresentReads;
+	const savedProcessRan = _compileTimeProcessRan;
 	const dir = `${getCacheDir()}/project-record-${name}-${performance.now()}`;
 	ensureDir(dir);
 	_cacheDir = dir;
@@ -1875,6 +1881,12 @@ function withProjectRecordFixture(name: string, body: (dir: string) => void): vo
 	_buildStartMark = 0;
 	_projectInputKey = "";
 	_projectInputHashes = [];
+	_queryRecordDeps = [];
+	_queryRecordDepSet = new HashSet<string>();
+	_compileTimeEnvReads = new HashSet<string>();
+	_compileTimeAbsentReads = new HashSet<string>();
+	_compileTimePresentReads = new HashSet<string>();
+	_compileTimeProcessRan = false;
 	try {
 		body(dir);
 	} finally {
@@ -1886,6 +1898,12 @@ function withProjectRecordFixture(name: string, body: (dir: string) => void): vo
 		_buildStartMark = savedStarted;
 		_projectInputKey = savedKey;
 		_projectInputHashes = savedHashes;
+		_queryRecordDeps = savedQueryDeps;
+		_queryRecordDepSet = savedQueryDepSet;
+		_compileTimeEnvReads = savedEnvReads;
+		_compileTimeAbsentReads = savedAbsentReads;
+		_compileTimePresentReads = savedPresentReads;
+		_compileTimeProcessRan = savedProcessRan;
 	}
 }
 
