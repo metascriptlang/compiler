@@ -13,7 +13,7 @@
 // slot, matching reference-compiler stdlib layout. This keeps memory cost minimal
 // and keeps each type independently optimizable.
 
-import { isArray, needsCopy } from "std/typetraits";
+import { isArray, needsCopy, builtinKeyOps } from "std/typetraits";
 
 // ===== Concurrent-access guard (Go writing-flag model) =====
 @builtin("MapFatal")
@@ -309,12 +309,60 @@ function sameKey(a: float64, b: float64): boolean { return a == b || (a != a && 
 function sameKey(a: float32, b: float32): boolean { return a == b || (a != a && b != b); }
 
 function keyHash<K>(key: Readonly<K>): int64 {
-	when (isArray<K>() && !needsCopy<K>()) {
+	when (builtinKeyOps<K>()) {
+		return builtinKeyHash<K>(key);
+	} else when (isArray<K>() && !needsCopy<K>()) {
 		return hashPointer(key as Readonly<Ptr<void>>);
 	} else {
 		const h = key.hash();
 		return h == (0 as int64) ? 314159265 as int64 : h;
 	}
+}
+
+// The Raiser serves these two by name with native code over the same data (T1: std known at host build time runs native).
+function builtinKeyHash<K>(key: Readonly<K>): int64 {
+	const h = key.hash();
+	return h == (0 as int64) ? 314159265 as int64 : h;
+}
+
+function mapProbeBuiltin<K, V>(indices: Readonly<Vec<int32>>, entries: Readonly<Vec<OrderedMapEntry<K, V>>>, key: Readonly<K>, hc: int64): int32 {
+	const mask: int32 = indices.length - 1;
+	let h: int32 = (hc & (mask as int64)) as int32;
+	let firstOpen: int32 = -1;
+	while (true) {
+		const slot = indices[h];
+		if (slot == -1) {
+			if (firstOpen >= 0) return -1 - firstOpen;
+			return -1 - h;
+		}
+		if (slot == -2) {
+			if (firstOpen < 0) firstOpen = h;
+		} else if (entries[slot].hcode == hc && sameKey(entries[slot].key, key)) {
+			return h;
+		}
+		h = (h + 1) & mask;
+	}
+	return -1;
+}
+
+function setProbeBuiltin<T>(indices: Readonly<Vec<int32>>, entries: Readonly<Vec<OrderedSetEntry<T>>>, key: Readonly<T>, hc: int64): int32 {
+	const mask: int32 = indices.length - 1;
+	let h: int32 = (hc & (mask as int64)) as int32;
+	let firstOpen: int32 = -1;
+	while (true) {
+		const slot = indices[h];
+		if (slot == -1) {
+			if (firstOpen >= 0) return -1 - firstOpen;
+			return -1 - h;
+		}
+		if (slot == -2) {
+			if (firstOpen < 0) firstOpen = h;
+		} else if (entries[slot].hcode == hc && sameKey(entries[slot].key, key)) {
+			return h;
+		}
+		h = (h + 1) & mask;
+	}
+	return -1;
 }
 
 test "a NaN key is found and stored once, like a TypeScript Map" {
@@ -762,6 +810,7 @@ function orderedMapInitIndices<K, V>(m: Map<K, V>, cap: int32): void {
 
 function orderedMapRawGet<K, V>(m: Readonly<Map<K, V>>, key: Readonly<K>, hc: int64): int32 {
 	if (m.indices.length == 0) return -1;
+	when (builtinKeyOps<K>()) { return mapProbeBuiltin(m.indices, m.entries, key, hc); }
 	const mask: int32 = m.indices.length - 1;
 	let h: int32 = (hc & (mask as int64)) as int32;
 	let firstOpen: int32 = -1;
@@ -1072,6 +1121,7 @@ function orderedSetInitIndices<T>(s: Set<T>, cap: int32): void {
 
 function orderedSetRawGet<T>(s: Readonly<Set<T>>, key: Readonly<T>, hc: int64): int32 {
 	if (s.indices.length == 0) return -1;
+	when (builtinKeyOps<T>()) { return setProbeBuiltin(s.indices, s.entries, key, hc); }
 	const mask: int32 = s.indices.length - 1;
 	let h: int32 = (hc & (mask as int64)) as int32;
 	let firstOpen: int32 = -1;

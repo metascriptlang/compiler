@@ -178,6 +178,7 @@ import "./raiserAsciiCharsInterned";
 import "./raiserBoolTestBranches";
 import "./raiserLoopInvariantStringRead";
 import "./raiserCharCodeAtImmediate";
+import "./raiserNativeMap";
 import "./raiserSliceCompareInPlace";
 import "./raiserGuardedBoolStaysJumps";
 import "./raiserFixedLengthForOf";

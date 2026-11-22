@@ -61,6 +61,7 @@ import {
 import { ADAPTEE_FIELD } from "./marshal";
 import { isNodeWireMetaField, allocWireObject, wireGet, wireSet, WIRE_UNION } from "./wire";
 import { registerBigIntKernels } from "./bigintHost";
+import { registerNativeMapKernels } from "./nativeMap";
 
 import {
 	exists, isFile, isDir, isExecutable, fileSize, modifiedTime, realpath,
@@ -2120,6 +2121,7 @@ export function registerRuntimeHosts(): void {
 	registerStringCallbacks();
 	registerArrayKernels();
 	registerBigIntKernels();
+	registerNativeMapKernels();
 	registerInPlaceHostFn("msAsString",           _bridgeMsAsString, HostCapability.Pure);
 	registerInPlaceHostFn("msRawString",           _bridgeMsRawString, HostCapability.Pure);
 	// math (std/core/math externs + the float `%` / `**` lowerings)
