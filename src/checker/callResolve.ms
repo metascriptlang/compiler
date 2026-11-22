@@ -206,10 +206,10 @@ function resolveGenericNewExpr(ctx: CheckerContext, newNode: Node, callee: Node,
 	const boxed = boxedCountedReference(constructed);
 	if (boxed != null) addError(ctx, boxedReferenceRefusal("'" + typeDisplayName(constructed) + "'", boundParamName(declared, concreteTypes, boxed), boxed), callee.location.line, callee.location.column);
 	let instance: Symbol | null = null;
-	if (!refused && (baseSym.symbolKind == SymbolKind.Class || hasFlag(baseSym, SymbolFlag.HasConstructor))) {
+	if (!refused && (baseSym.symbolKind == SymbolKind.Class || baseSym.symbolKind == SymbolKind.Actor || hasFlag(baseSym, SymbolFlag.HasConstructor))) {
 		instance = instantiateClassConstructor(baseSym, trimmedParamNames, concreteTypes, ctx, newNode.location);
 	}
-	return { type: constructed, instance };
+	return { type: instance != null && instance.symbolKind == SymbolKind.Actor ? instance.symbolType : constructed, instance };
 }
 
 // Inherit modulePath + location from the type that declares the field, walking up from the
@@ -1393,6 +1393,7 @@ export function checkNewExpr(ctx: CheckerContext, node: Node, expected: Type | n
 			if (!noExplicit) checkExplicitTypeArgArity(ctx, node, names2, calleeName2, declared2);
 		}
 	}
+	if (generic.instance != null && generic.instance.symbolKind == SymbolKind.Actor) d.newCallee.resolvedSym = generic.instance;
 	refuseAbstractConstruction(ctx, node, d.newCallee.resolvedSym);
 	if (resolvedType != null && (resolvedType.kind == TypeKind.Struct || resolvedType.kind == TypeKind.GenericInstance)
 			&& d.newCallee.resolvedSym != null && !hasFlag(d.newCallee.resolvedSym, SymbolFlag.HasConstructor)) {
