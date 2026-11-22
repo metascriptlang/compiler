@@ -37,7 +37,8 @@ import {
 } from "../../ast/node";
 import { TransformContext, ModuleFact, freshTempSym, freshOwnedSym, SymSet, createSymSet, symSetAdd, symSetContains, noteFact, reportTransformError } from "../context";
 import { skipsModule } from "../moduleFacts";
-import { forEachChild, anyDescendant, Visit } from "../../ast/visitor";
+import { forEachChild, anyDescendant, Visit, mapChildren } from "../../ast/visitor";
+import { makeMember, jsGlobalRef } from "../util";
 import { walkExpandBlocksHooked, containsExprKind, walkNode } from "../walker";
 import { cloneIdent, makeCall, makeVarDecl, makeExprStmt, makeNumber, makeIdentResolved, makeBlock, makeReturn, makeString, makeIf, makeBinary, makeAssign, makeDefaultValue, unboxVoidPtrToTyped, runtimeRef, makeNull, attachedOpSym, makeTypedIdentResolved, isRuntimeProcSym, ownedInFuture, isSoleFutureRead, makeFutureCopyRead, makeOwnsValueCheck, typedFutureReadFn, makeBool, makeUnary } from "../util";
 import { lowerDefer } from "./deferLower";
@@ -931,20 +932,49 @@ export function lowerHeldSpawns(program: Node, ctx: TransformContext): Node {
 	_heldJs = ctx.jsBackend;
 	holdSpawns(program, ctx);
 	if (!skipsModule(program, ctx, (0 as BitSet<ModuleFact>).incl(ModuleFact.Defer), "pass.lowerHeldSpawns.lowerDefer")) lowerDefer(program, ctx);
-	return _heldJs ? walkNode(program, noteActorLendJs) : program;
+	return _heldJs ? noteLendsJs(program, null, false) : program;
 }
 
 // JS runs no analyzer, so the lends the C analyzer and spawn lowering note on the
 // running actor (`msActorLendFuture`) are noted here from the checker's facts: an
 // actor CALL that lends past the call, and a spawn whose closure is not isolated.
 // Any other call that lends past the call is only watched, so its join observes it.
-function noteActorLendJs(n: Node): Node {
-	if (n.kind != NodeKind.CallExpr) return n;
+// An actor method's continuation after an await resumes with no current actor, so a
+// lend written directly in a message method names the method's own actor (ULTRALOCK A4).
+function noteLendsJs(n: Node, actor: Symbol | null, inActor: boolean): Node {
+	let own = actor;
+	if (n.kind == NodeKind.MethodDecl) own = inActor && isActorMessageMethod(n) ? methodThisSym(n) : null;
+	else if (isRoutineNode(n)) own = null;
+	const members = n.kind == NodeKind.ActorDecl;
+	mapChildren(n, (c: Node): Node => c == null ? c : noteLendsJs(c, own, members));
+	return n.kind == NodeKind.CallExpr ? noteActorLendJs(n, own) : n;
+}
+
+function isActorMessageMethod(m: Node): boolean {
+	const d = m.data as MethodDeclData;
+	const flags = routineFlagSet(d.methodFlags);
+	if (d.methodIsStatic || flags.has(RoutineFlag.Extern) || flags.has(RoutineFlag.Overload)) return false;
+	return d.methodName != "onTerminate" && d.methodName != "onExit" && d.methodName != "onDown" && d.methodName != "onIdle";
+}
+
+function methodThisSym(m: Node): Symbol {
+	if (m.paramSyms == null || m.paramSyms.length == 0 || m.paramSyms[0].name != "this") {
+		throw new Error(`internal: actor message method '${(m.data as MethodDeclData).methodName}' has no 'this' parameter symbol`);
+	}
+	return m.paramSyms[0];
+}
+
+function noteActorLendJs(n: Node, actor: Symbol | null): Node {
 	const actorLend = isSpawnNode(n) ? !n.flags.has(NodeFlag.Isolated) : n.flags.has(NodeFlag.LendsPastCall) && isActorMessageCall(n);
 	if (!actorLend && !n.flags.has(NodeFlag.LendsPastCall)) return n;
-	const noted = actorLend
-		? makeCall(runtimeRef("msActorLendFuture", n.location), [n], n.location)
-		: makeCall(runtimeRef("msLendWatch", n.location), [n, makeNull(n.location)], n.location);
+	const loc = n.location;
+	let noted: Node;
+	if (!actorLend) noted = makeCall(runtimeRef("msLendWatch", loc), [n, makeNull(loc)], loc);
+	else if (actor == null) noted = makeCall(runtimeRef("msActorLendFuture", loc), [n], loc);
+	else {
+		const end = makeCall(makeMember(jsGlobalRef("__msActorRt", loc), "lend", loc), [makeTypedIdentResolved(actor, null, loc)], loc);
+		noted = makeCall(runtimeRef("msLendWatch", loc), [n, end], loc);
+	}
 	noted.nodeType = n.nodeType;
 	return noted;
 }
