@@ -77,8 +77,9 @@ MS_HEAP_API int msHeapIdleWaitMs(int waitMs);
 MS_HEAP_API void msHeapDiscardPages(void* p, size_t bytes);
 MS_HEAP_API int msHeapReusePages(void* p, size_t bytes);
 /* Gives back the pages of a mapping from msHeapTryAllocPages but its first, which then reads as
- * zeros, until msHeapDropFirstPage gives that back too. */
-MS_HEAP_API void msHeapKeepFirstPage(void* p, size_t bytes);
+ * zeros, until msHeapDropFirstPage gives that back too; answers 0 when it gave back the whole
+ * mapping instead. */
+MS_HEAP_API int msHeapKeepFirstPage(void* p, size_t bytes);
 MS_HEAP_API void msHeapDropFirstPage(void* p, size_t bytes);
 #endif
 MS_HEAP_API void msHeapResetPages(void);

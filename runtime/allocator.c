@@ -488,7 +488,7 @@ static size_t msHeapKeptNext;
  * header instead of whatever the OS maps there next; the oldest kept page goes once a later free
  * would keep one more, since every kept page costs the process one mapping. */
 static void msHeapReleaseHuge(void* p, size_t bytes) {
-    msHeapKeepFirstPage(p, bytes);
+    if (!msHeapKeepFirstPage(p, bytes)) return;
     msHeapLock();
     size_t at = msHeapKeptNext++ % MS_HEAP_KEPT_FIRST_PAGES;
     void* oldest = msHeapKept[at];

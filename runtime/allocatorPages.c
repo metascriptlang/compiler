@@ -54,9 +54,10 @@ int msHeapReusePages(void* p, size_t bytes) {
 }
 
 /* A reservation goes back only whole, so the decommitted rest stays reserved with the first page. */
-void msHeapKeepFirstPage(void* p, size_t bytes) {
-	if (!VirtualFree(p, bytes, MEM_DECOMMIT) || !VirtualAlloc(p, MS_HEAP_PAGE_SIZE, MEM_COMMIT, PAGE_READONLY))
-		msHeapDeallocPages(p, bytes);
+int msHeapKeepFirstPage(void* p, size_t bytes) {
+	if (VirtualFree(p, bytes, MEM_DECOMMIT) && VirtualAlloc(p, MS_HEAP_PAGE_SIZE, MEM_COMMIT, PAGE_READONLY)) return 1;
+	msHeapDeallocPages(p, bytes);
+	return 0;
 }
 
 void msHeapDropFirstPage(void* p, size_t bytes) {
@@ -87,10 +88,11 @@ static uintptr_t msHeapOsPage(void) {
 	return osPage;
 }
 
-void msHeapKeepFirstPage(void* p, size_t bytes) {
+int msHeapKeepFirstPage(void* p, size_t bytes) {
 	size_t first = msHeapOsPage();
 	if (bytes > first) msHeapDeallocPages((unsigned char*)p + first, bytes - first);
 	if (mmap(p, first, PROT_READ, MAP_FIXED | MAP_PRIVATE | MAP_ANONYMOUS, -1, 0) == MAP_FAILED) __builtin_trap();
+	return 1;
 }
 
 void msHeapDropFirstPage(void* p, size_t bytes) {
