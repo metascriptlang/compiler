@@ -215,9 +215,18 @@ function hostBuildSystemIntegration(args: RaiserValue[]): RaiserValue {
 	return boxString(enabled ? "yes" : "no");
 }
 
+const WINDOWS_PROGRAM_EXTENSIONS = [".bat", ".cmd", ".com", ".exe"];
+
+// The name as written, then on Windows the name plus each PATHEXT extension a program can have.
 function programIn(dir: string, name: string): string {
 	const full = join(dir, name);
-	return exists(full) ? realpath(full) : "";
+	if (exists(full)) return realpath(full);
+	if (platform != "windows") return "";
+	for (const ext of env.get("PATHEXT").split(";")) {
+		if (!WINDOWS_PROGRAM_EXTENSIONS.includes(ext.toLowerCase())) continue;
+		if (exists(full + ext)) return realpath(full + ext);
+	}
+	return "";
 }
 
 // `findProgram`: each search prefix's bin/ first, then PATH, then the given directories; an absolute name is itself.
