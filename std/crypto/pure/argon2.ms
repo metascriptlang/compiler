@@ -9,7 +9,7 @@ const maxWords = 2147483647;
 class Argon2Work {
 	low: uint32[128];
 	high: uint32[128];
-	address: uint32[];
+	address: uint32[768];
 	h0: uint8[];
 	bytes: uint8[];
 	word: uint8[];
@@ -18,7 +18,7 @@ class Argon2Work {
 }
 
 function newWork(): Argon2Work {
-	return { low: [0], high: [0], address: new Array<uint32>(768), h0: new Array<uint8>(72), bytes: new Array<uint8>(1024), word: new Array<uint8>(4), chain: new Array<uint8>(64), last: new Array<uint32>(256) };
+	return { low: [0], high: [0], address: [0], h0: new Array<uint8>(72), bytes: new Array<uint8>(1024), word: new Array<uint8>(4), chain: new Array<uint8>(64), last: new Array<uint32>(256) };
 }
 
 function put32(out: uint8[], at: int32, value: number): void {
@@ -679,7 +679,7 @@ when (c) {
 }
 
 /** The compression function: out (xor-accumulated when `needXor`) from the blocks at `xPos` and `yPos` of `x`. */
-function compressBlock(w: Argon2Work, x: uint32[], xPos: int32, yPos: int32, outPos: int32, needXor: boolean): void {
+function compressBlock(w: Argon2Work, x: Span<uint32>, xPos: int32, yPos: int32, outPos: int32, needXor: boolean): void {
 	when (c) {
 		compressWide(x, xPos, yPos, outPos, needXor);
 	} else {
@@ -688,18 +688,24 @@ function compressBlock(w: Argon2Work, x: uint32[], xPos: int32, yPos: int32, out
 }
 
 /** The compression function on (low, high) 32-bit halves, for a backend whose 64-bit integers are not machine words. */
-function compressPairs(w: Argon2Work, x: uint32[], xPos: int32, yPos: int32, outPos: int32, needXor: boolean): void {
-	const v: Span<uint32> = x;
+function compressPairs(w: Argon2Work, x: Span<uint32>, xPos: int32, yPos: int32, outPos: int32, needXor: boolean): void {
+	const v = x;
 	if (xPos < 0 || yPos < 0 || outPos < 0 || xPos + 256 > v.length || yPos + 256 > v.length || outPos + 256 > v.length) unreachable("argon2: a block outside the memory");
-	for (let i = 0; i < 128; i++) {
-		const low = v[xPos + 2 * i] ^ v[yPos + 2 * i];
-		const high = v[xPos + 2 * i + 1] ^ v[yPos + 2 * i + 1];
-		w.low[i] = low;
-		w.high[i] = high;
-		if (needXor) {
+	if (needXor) {
+		for (let i = 0; i < 128; i++) {
+			const low = v[xPos + 2 * i] ^ v[yPos + 2 * i];
+			const high = v[xPos + 2 * i + 1] ^ v[yPos + 2 * i + 1];
+			w.low[i] = low;
+			w.high[i] = high;
 			v[outPos + 2 * i] = v[outPos + 2 * i] ^ low;
 			v[outPos + 2 * i + 1] = v[outPos + 2 * i + 1] ^ high;
-		} else {
+		}
+	} else {
+		for (let i = 0; i < 128; i++) {
+			const low = v[xPos + 2 * i] ^ v[yPos + 2 * i];
+			const high = v[xPos + 2 * i + 1] ^ v[yPos + 2 * i + 1];
+			w.low[i] = low;
+			w.high[i] = high;
 			v[outPos + 2 * i] = low;
 			v[outPos + 2 * i + 1] = high;
 		}
@@ -827,6 +833,8 @@ export function argon2idHash(memory: uint32[], password: Readonly<uint8[]>, salt
 /** Argon2 of any mode with the optional `secret` (keyed hashing) and associated data `ad`; memory and checks as `argon2idHash`. */
 export function argon2Fill(memory: uint32[], password: Readonly<uint8[]>, salt: Readonly<uint8[]>, secret: Readonly<uint8[]>, ad: Readonly<uint8[]>, mode: Argon2Mode, timeCost: int32, memoryCost: int32, parallelism: int32, version: int32, hashLen: int32): uint8[] {
 	const w = newWork();
+	const mem: Span<uint32> = memory;
+	const addr: Span<uint32> = w.address;
 	const typeId = modeId(mode);
 	const laneLen = 4 * (Math.floor(memoryCost / (syncPoints * parallelism)) as int32);
 	const memoryBlocks = laneLen * parallelism;
@@ -887,8 +895,8 @@ export function argon2Fill(memory: uint32[], password: Readonly<uint8[]>, salt: 
 					startPos = 2;
 					if (dataIndependent) {
 						w.address[256 + 12] = w.address[256 + 12] + 1;
-						compressBlock(w, w.address, 256, 512, 0, false);
-						compressBlock(w, w.address, 0, 512, 0, false);
+						compressBlock(w, addr, 256, 512, 0, false);
+						compressBlock(w, addr, 0, 512, 0, false);
 					}
 				}
 				let offset = l * laneLen + s * segmentLen + startPos;
@@ -900,8 +908,8 @@ export function argon2Fill(memory: uint32[], password: Readonly<uint8[]>, salt: 
 						const i128 = index % 128;
 						if (i128 == 0) {
 							w.address[256 + 12] = w.address[256 + 12] + 1;
-							compressBlock(w, w.address, 256, 512, 0, false);
-							compressBlock(w, w.address, 0, 512, 0, false);
+							compressBlock(w, addr, 256, 512, 0, false);
+							compressBlock(w, addr, 0, 512, 0, false);
 						}
 						randL = w.address[2 * i128];
 						randH = w.address[2 * i128 + 1];
@@ -911,7 +919,7 @@ export function argon2Fill(memory: uint32[], password: Readonly<uint8[]>, salt: 
 					}
 					const refLane = r == 0 && s == 0 ? l : ((randH % (parallelism as uint32)) as int32);
 					const refPos = indexAlpha(r, s, laneLen, segmentLen, index, randL, refLane == l);
-					compressBlock(w, memory, 256 * prev, 256 * (laneLen * refLane + refPos), offset * 256, needXor);
+					compressBlock(w, mem, 256 * prev, 256 * (laneLen * refLane + refPos), offset * 256, needXor);
 					offset += 1;
 				}
 			}
