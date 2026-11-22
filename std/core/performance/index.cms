@@ -11,16 +11,135 @@
 // `performance.now()` must never go backward — safe for measuring durations.
 
 when (!bare && !solana) {
-	@include("runtime/core/datetime.h");
-	@compile("runtime/core/datetime.c");
+	when (windows) {
+		@include("windows.h");
 
-	extern function msTimeMonotonic(): number;
+		extern struct LargeInteger from "LARGE_INTEGER" { QuadPart: int64; }
+
+		extern function QueryPerformanceFrequency(ref freq: LargeInteger): int32;
+		extern function QueryPerformanceCounter(ref count: LargeInteger): int32;
+
+		@threadLocal let counterFrequency: int64;
+
+		function monotonicMs(): number {
+			if (counterFrequency == 0) {
+				let f: LargeInteger = {};
+				QueryPerformanceFrequency(f);
+				counterFrequency = f.QuadPart;
+			}
+			let count: LargeInteger = {};
+			QueryPerformanceCounter(count);
+			return ((count.QuadPart * 1000) as number) / (counterFrequency as number);
+		}
+
+		function instructionsRetired(): number {
+			return -1.0;
+		}
+	} else {
+		@include("time.h");
+
+		extern struct Timespec from "struct timespec" { tv_sec: int64; tv_nsec: int64; }
+
+		extern const CLOCK_MONOTONIC: int32;
+
+		extern function clock_gettime(clock: int32, ref ts: Timespec): int32;
+
+		function monotonicMs(): number {
+			let ts: Timespec = {};
+			clock_gettime(CLOCK_MONOTONIC, ts);
+			return (ts.tv_sec as number) * 1000.0 + (ts.tv_nsec as number) / 1000000.0;
+		}
+
+		when (macos) {
+			@include("libproc.h");
+			@include("sys/resource.h");
+			@include("unistd.h");
+
+			extern struct RusageInfo from "struct rusage_info_v4" { ri_instructions: uint64; }
+
+			extern const RUSAGE_INFO_V4: int32;
+
+			extern function getpid(): int32;
+			extern function proc_pid_rusage(pid: int32, flavor: int32, buffer: Ptr<Ptr<void>>): int32;
+
+			function instructionsRetired(): number {
+				let info: RusageInfo = {};
+				if (proc_pid_rusage(getpid(), RUSAGE_INFO_V4, (info as Ptr<RusageInfo>) as Ptr<Ptr<void>>) != 0) return -1.0;
+				return info.ri_instructions as number;
+			}
+		} else when (linux) {
+			@include("linux/perf_event.h");
+			@include("sys/syscall.h");
+			@include("unistd.h");
+
+			struct PerfAttr {
+				kind: uint32;
+				size: uint32;
+				config: uint64;
+				samplePeriod: uint64;
+				sampleType: uint64;
+				readFormat: uint64;
+				flags: uint64;
+				wakeupEvents: uint32;
+				breakpointType: uint32;
+				breakpointAddr: uint64;
+			}
+
+			extern const PERF_TYPE_HARDWARE: uint32;
+			extern const PERF_COUNT_HW_INSTRUCTIONS: uint64;
+			extern const SYS_perf_event_open: int64;
+
+			extern function perfEventOpen(
+				call: int64, attr: Ptr<PerfAttr>, pid: int32, cpu: int32, group: int32, flags: uint64,
+			): int64 from "syscall";
+			extern function readCounter(fd: int32, ref count: uint64, size: uint64): int64 from "read";
+
+			const EXCLUDE_KERNEL_AND_HYPERVISOR: uint64 = 0x60;
+			const PERF_FD_UNOPENED: int32 = 0;
+			const PERF_FD_FAILED: int32 = 1;
+			const PERF_FD_BIAS: int32 = 2;
+
+			@threadLocal let threadCounterFd: int32;
+
+			function openThreadCounter(): int32 {
+				let attr: PerfAttr = {};
+				attr.kind = PERF_TYPE_HARDWARE;
+				attr.size = sizeof(PerfAttr) as uint32;
+				attr.config = PERF_COUNT_HW_INSTRUCTIONS;
+				attr.flags = EXCLUDE_KERNEL_AND_HYPERVISOR;
+				const fd = perfEventOpen(SYS_perf_event_open, attr as Ptr<PerfAttr>, 0, -1, -1, 0);
+				return fd < 0 ? PERF_FD_FAILED : (fd as int32) + PERF_FD_BIAS;
+			}
+
+			function instructionsRetired(): number {
+				if (threadCounterFd == PERF_FD_UNOPENED) threadCounterFd = openThreadCounter();
+				if (threadCounterFd == PERF_FD_FAILED) return -1.0;
+				let count: uint64 = 0;
+				if (readCounter(threadCounterFd - PERF_FD_BIAS, count, sizeof(uint64) as uint64) != (sizeof(uint64) as int64)) return -1.0;
+				return count as number;
+			}
+		} else {
+			function instructionsRetired(): number {
+				return -1.0;
+			}
+		}
+	}
+
+	@exportName("msTimeMonotonic")
+	function timeMonotonic(): number {
+		return monotonicMs();
+	}
+
+	@exportName("msCpuInstructions")
+	export function cpuInstructions(): number {
+		return instructionsRetired();
+	}
 
 	export class performance {
 		// Monotonic milliseconds (fractional). Origin is arbitrary and not
 		// comparable across processes. Matches `performance.now()` in JS/Node.
 		static now(): number {
-			return msTimeMonotonic();
+			return timeMonotonic();
 		}
 	}
 }

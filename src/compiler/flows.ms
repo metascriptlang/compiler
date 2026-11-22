@@ -3,8 +3,8 @@
 
 import { env } from "std/process";
 import { appendFile } from "std/fs";
+import { cpuInstructions } from "std/core/performance";
 
-extern function msCpuInstructions(): number;
 
 export struct FlowStamp {
 	ms: number;
@@ -49,7 +49,7 @@ function flowAdd(name: string, ms: number, instr: number): void {
 }
 
 function readInstr(): number {
-	const n = msCpuInstructions();
+	const n = cpuInstructions();
 	if (n < 0) haveInstr = false;
 	return n;
 }

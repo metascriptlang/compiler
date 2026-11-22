@@ -8,13 +8,47 @@
 // instance methods (toISOString, getFullYear, etc.).
 
 when (!bare && !solana) {
-	@include("runtime/core/datetime.h");
-	@compile("runtime/core/datetime.c");
-
 	import { Math, abs, trunc } from "../math";
 	import { Number } from "../number";
 
-	extern function msTimeNow(): number;
+	when (windows) {
+		@include("windows.h");
+
+		extern struct FileTime from "FILETIME" {
+			dwLowDateTime: uint32;
+			dwHighDateTime: uint32;
+		}
+
+		extern function GetSystemTimeAsFileTime(ref ft: FileTime): void;
+
+		const UNIX_EPOCH_TICKS: uint64 = 116444736000000000;
+
+		function wallClockMs(): number {
+			let ft: FileTime = {};
+			GetSystemTimeAsFileTime(ft);
+			const ticks = ((ft.dwHighDateTime as uint64) << 32) | (ft.dwLowDateTime as uint64);
+			return ((ticks - UNIX_EPOCH_TICKS) as number) / 10000.0;
+		}
+	} else {
+		@include("time.h");
+
+		extern struct Timespec from "struct timespec" { tv_sec: int64; tv_nsec: int64; }
+
+		extern const CLOCK_REALTIME: int32;
+
+		extern function clock_gettime(clock: int32, ref ts: Timespec): int32;
+
+		function wallClockMs(): number {
+			let ts: Timespec = {};
+			clock_gettime(CLOCK_REALTIME, ts);
+			return (ts.tv_sec as number) * 1000.0 + (ts.tv_nsec as number) / 1000000.0;
+		}
+	}
+
+	@exportName("msTimeNow")
+	function timeNow(): number {
+		return wallClockMs();
+	}
 
 	function timeClip(t: number): number {
 		if (Math.abs(t) > 8.64e15) return Number.NaN;
@@ -32,7 +66,7 @@ when (!bare && !solana) {
 		// `Date.now()`. Use when comparing to external timestamps — not for
 		// elapsed-time measurement (use `performance.now()`).
 		static now(): number {
-			return timeClip(msTimeNow());
+			return timeClip(timeNow());
 		}
 
 		getTime(): number {
