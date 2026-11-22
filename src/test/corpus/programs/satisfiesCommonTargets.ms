@@ -1,0 +1,63 @@
+// @stdout: #00FF00 r
+// @stdout: 2 a 2
+// @stdout: x4 K
+// @stdout: x4 K
+// @stdout: 256
+// @stdout: a a 6 4
+// @stdout: circle 1
+// @stdout: h 2 dev
+// @stdout: prod 3
+// @stdout: 4 3
+// note: the targets `satisfies` meets most often, each accepted by tsc 5.9.2 and printing node's line: a Record over literal keys, an array of objects, arrow parameters typed from an object type and from a mapped type, a tuple, a literal and a function, an arrow's returned literal, a nested satisfies, an operand that is a call or a name, and `satisfies never` after an if chain that leaves nothing.
+type Colors = "red" | "green" | "blue";
+const palette = { red: "r", green: "#00ff00", blue: "b" } satisfies Record<Colors, string>;
+console.log(palette.green.toUpperCase(), palette.red);
+
+type Kind = "a" | "b";
+interface Row { kind: Kind; n: number }
+const rows = [{ kind: "a", n: 1 }, { kind: "b", n: 2 }] satisfies Row[];
+const first: Kind = rows[0].kind;
+console.log(rows.length, first, rows[1].n);
+
+type Handlers = { click: (e: { x: number }) => string; key: (e: { code: string }) => string };
+const handlers = { click: (e) => "x" + (e.x + 1), key: (e) => e.code } satisfies Handlers;
+console.log(handlers.click({ x: 3 }), handlers.key({ code: "K" }));
+
+interface Events { click: { x: number }; key: { code: string } }
+const mapped = { click: (e) => "x" + (e.x + 1), key: (e) => e.code } satisfies { [K in keyof Events]: (e: Events[K]) => string };
+console.log(mapped.click({ x: 3 }), mapped.key({ code: "K" }));
+
+const rgb = [255, 0, 1] satisfies [number, number, number];
+console.log(rgb[0] + rgb[2]);
+
+const s = "a" satisfies "a" | "b";
+const t: "a" = s;
+const five = 5 satisfies number;
+const double = ((x: number) => x * 2) satisfies (x: number) => number;
+console.log(s, t, five + 1, double(2));
+
+interface Shape { kind: "circle" | "square"; size: number }
+const mk = () => ({ kind: "circle", size: 1 } satisfies Shape);
+const made = mk();
+const madeKind: "circle" = made.kind;
+console.log(madeKind, made.size);
+
+interface Db { host: string; port: number }
+const cfg = { db: { host: "h", port: 1 } satisfies Db, mode: "dev" };
+console.log(cfg.db.host, cfg.db.port + 1, cfg.mode);
+
+type Mode = "dev" | "prod";
+interface Config { mode: Mode; port: number }
+function load(): Config { return { mode: "prod", port: 1 }; }
+const loaded = load() satisfies Config;
+const three = 3;
+three satisfies number;
+console.log(loaded.mode, three);
+
+type Figure = { kind: "circle"; r: number } | { kind: "square"; s: number };
+function area(f: Figure): number {
+	if (f.kind == "circle") return 3 * f.r * f.r;
+	else if (f.kind == "square") return f.s * f.s;
+	else return f satisfies never;
+}
+console.log(area({ kind: "square", s: 2 }), area({ kind: "circle", r: 1 }));
