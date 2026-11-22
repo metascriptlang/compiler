@@ -556,6 +556,14 @@ function sumLoop(s: SumLoop, loop: Node, ctx: TransformContext): Node {
 	const termCopy = cloneFresh(s.term, renames, ctx, true);
 	const termRange = rangeOf(termCopy, f);
 	const narrowTerm = narrowRange(termRange);
+	const pre: Node[] = [];
+	if (narrowTerm) {
+		const accBounds = typeRange(s.acc.nodeType!)!;
+		const span = typed(makeBinary(cloneNodeKeepSem(bound), "-", wide(cloneIdent(s.index, loc), loc), loc), i64);
+		const sizeCall = typed(makeCall(runtimeRef("msBlockSizeOf", loc), [cloneIdent(s.acc, loc), span, int64(termRange!.lo, loc), int64(termRange!.hi, loc), makeBool(s.sub, loc), int64(accBounds.lo, loc), int64(accBounds.hi, loc), int64(REDUCE_BLOCK, loc)], loc), i64);
+		const size = declareLocal(pre, ctx, "size", i64, sizeCall, DeclKind.Const, loc);
+		(endCall.data as CallExprData).arguments[2] = makeIdentResolved(size, loc);
+	}
 	const folded = narrowTerm ? null : foldedCheck(termCopy, f);
 	const valueRange = folded != null ? computedRange(termCopy, f) : termRange;
 	const nonNegative = valueRange != null && valueRange.lo >= 0;
@@ -640,7 +648,8 @@ function sumLoop(s: SumLoop, loop: Node, ctx: TransformContext): Node {
 	const inBlock = typed(makeBinary(wide(cloneIdent(s.index, loc), loc), "<", makeIdentResolved(end, loc), loc), booleanType());
 	const checked = makeBlock([makeWhile(inBlock, w.whileBody, loc)], loc);
 	head.push(makeIf(fits, take, checked, loc));
-	return makeWhile(w.whileCondition, makeBlock(guard.concat(head), loc), loc);
+	const outer = makeWhile(w.whileCondition, makeBlock(guard.concat(head), loc), loc);
+	return pre.length == 0 ? outer : makeBlock(pre.concat([outer]), loc);
 }
 
 export function versionStoreLoop(loop: Node, ctx: TransformContext): Node | null {

@@ -195,6 +195,11 @@ static inline int msBlockRangeFits(int64_t acc, int64_t n, int64_t lo, int64_t h
 	int64_t down = n * (lo < 0 ? lo : 0), up = n * (hi > 0 ? hi : 0);
 	return sub ? acc - up >= min && acc - down <= max : acc + down >= min && acc + up <= max;
 }
+/* Every block is still tested by msBlockRangeFits, so a wrong answer here costs speed only. */
+static inline int64_t msBlockSizeOf(int64_t acc, int64_t n, int64_t lo, int64_t hi, int sub, int64_t min, int64_t max, int64_t fallback) {
+	if (n <= fallback || n > INT32_MAX || !msBlockRangeFits(acc, n, lo, hi, sub, min, max)) return fallback;
+	return n * (lo < 0 ? lo : 0) >= INT32_MIN && n * (hi > 0 ? hi : 0) <= INT32_MAX ? n : fallback;
+}
 static inline int msBlockProductFits(uint32_t ma, uint32_t mb) {
 	return (ma ? 32 - __builtin_clz(ma) : 0) + (mb ? 32 - __builtin_clz(mb) : 0) <= 30;
 }

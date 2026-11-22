@@ -1167,6 +1167,8 @@ extern function msStickySpanAt(s: Ptr<void>, i: int64, bad: boolean): int64;
 @compilerFunc
 extern function msBlockRangeFits(acc: int64, n: int64, lo: int64, hi: int64, sub: boolean, min: int64, max: int64): boolean;
 @compilerFunc
+extern function msBlockSizeOf(acc: int64, n: int64, lo: int64, hi: int64, sub: boolean, min: int64, max: int64, fallback: int64): int64;
+@compilerFunc
 extern function msBlockWithin(a: Ptr<void>, b: int64, e: int64): boolean;
 @compilerFunc
 extern function msBlockWithinSpan(s: Ptr<void>, b: int64, e: int64): boolean;
