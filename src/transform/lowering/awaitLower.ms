@@ -41,7 +41,7 @@ import { forEachChild, anyDescendant, Visit, mapChildren } from "../../ast/visit
 import { walkExpandBlocksHooked, containsExprKind, walkNode } from "../walker";
 import { cloneIdent, makeCall, makeVarDecl, makeExprStmt, makeNumber, makeIdentResolved, makeBlock, makeReturn, makeString, makeIf, makeBinary, makeAssign, makeDefaultValue, unboxVoidPtrToTyped, runtimeRef, makeNull, attachedOpSym, makeTypedIdentResolved, isRuntimeProcSym, ownedInFuture, isSoleFutureRead, makeFutureCopyRead, makeOwnsValueCheck, typedFutureReadFn, makeBool, makeUnary, makeTryFinally } from "../util";
 import { lowerDefer } from "./deferLower";
-import { createPtr, createPrimitive, awaitedType, isAwaitable, needsValueCopy, booleanType, closureStorageType } from "../../checker/types";
+import { createPtr, createPrimitive, awaitedType, isAwaitable, booleanType, closureStorageType } from "../../checker/types";
 import { isActorMessageCall } from "../../checker/sendable";
 import { TypeKind, AttachedOp, FunctionExprData, ArrowFunctionData, IdentifierData, MemberExprData, TryCatchStmtData } from "../../ast/node";
 import { injectCancelSafePoints } from "./cancelSafePoints";
@@ -1010,9 +1010,6 @@ function scopeAwaitsJs(fn: Node, ctx: TransformContext): void {
 		const out = makeCall(runtimeRef("msScopeOut", loc), [scopeRef(), resumed], loc);
 		out.nodeType = resumed.nodeType;
 		d.awaitArg = out;
-		// open: a value-typed await stays unscoped after it resumes, because JS codegen copies a value read
-		// only where the node is not a call, and a call around the await would drop that copy.
-		if (needsValueCopy(c.nodeType)) return c;
 		const entered = makeCall(runtimeRef("msScopeIn", loc), [scopeRef(), c], loc);
 		entered.nodeType = c.nodeType;
 		return entered;

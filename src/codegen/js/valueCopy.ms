@@ -8,9 +8,10 @@
 
 import { Node, NodeKind, NodeFlag, Type, TypeKind, TypeFlag } from "../../ast/node";
 import {
-	ArrayAccessData, BinaryExprData, ConditionalExprData, HiddenDerefData, MemberExprData, SpreadExprData, TypeAssertionData,
+	ArrayAccessData, BinaryExprData, CallExprData, ConditionalExprData, HiddenDerefData, MemberExprData, SpreadExprData, TypeAssertionData,
 } from "../../ast/node";
 import { isViewBinding } from "../../checker/symbol";
+import { isRuntimeProcCall } from "../../transform/util";
 import { findSharedUnitDiscriminant, isAllStringLiteralUnion, isNullableShape, isStructType, needsValueCopy, peelToStruct, setRepr, valueCopyRepr } from "../../checker/types";
 import { emit, emitNode, JSGenerator, jsTypedArrayName, jsPropertyKey, jsPropertyAccess, escapeJSString, identFromKey } from "./emit";
 
@@ -243,7 +244,7 @@ function isFreshRvalue(n: Node): boolean {
 		NodeKind.BooleanLiteral => { return true; },
 		NodeKind.ArrayLiteral => { return true; },
 		NodeKind.ObjectLiteral => { return true; },
-		NodeKind.CallExpr => { return !isElementRead(n); },
+		NodeKind.CallExpr => { return isRuntimeProcCall(n, "msScopeIn") ? isFreshRvalue((n.data as CallExprData).arguments[1]) : !isElementRead(n); },
 		NodeKind.NewExpr => { return true; },
 		NodeKind.MoveExpr => { return true; },
 		NodeKind.ArrowFunction => { return true; },
