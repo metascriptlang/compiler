@@ -10,6 +10,7 @@ import { CheckerContext } from "../../checker/context";
 import { mapChildren } from "../walker";
 import { makeIdentResolved, makeVarDecl, makeNumber, makeString, makeArrayAccess, makeAssign, makeExprStmt, makeCall, runtimeRef, makeBlock, makeReturn } from "../util";
 import { isRoutineNode } from "../../ast/shape";
+import { projectedPlace } from "../place";
 import { indexedType } from "../coercion/accessJS";
 import { isMaybeType, peelTransparentInstance } from "../../checker/types";
 import { nullAccessHead } from "../maybeCarrier";
@@ -80,6 +81,8 @@ function unwrapAddr(n: Node): Node {
 	if (n == null) return n;
 	if (n.kind == NodeKind.OutExpr) return unwrapAddr((n.data as OutExprData).outArg);
 	if (n.kind == NodeKind.HiddenAddr) return unwrapAddr((n.data as HiddenDerefData).expr);
+	const stored = projectedPlace(n);
+	if (stored != null) return unwrapAddr(stored);
 	if (isCarrierRead(n)) return unwrapAddr((n.data as MemberExprData).object);
 	return n;
 }

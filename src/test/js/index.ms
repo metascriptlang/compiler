@@ -37,3 +37,4 @@ import "./aliasedExternImport";
 
 import "./declarations";
 import "./declarationSource/emptySource";
+import "./heldMemberPlaces";

@@ -166,3 +166,10 @@ export function clonePlace(node: Node, loc: SourceLocation): Node {
 	}
 	throw new Error(`internal: re-read of a place that is not a symbol path (node kind ${node.kind})`);
 }
+
+// The stored place a member projection reads: a store through the projected value is a store into the
+// union slot it came from, as a conversion over a location of the same representation is that location.
+export function projectedPlace(node: Node): Node | null {
+	if (node.kind != NodeKind.HiddenSubConv || node.variantSlot <= 0) return null;
+	return (node.data as HiddenStdConvData).convExpr;
+}
