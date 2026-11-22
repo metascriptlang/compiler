@@ -1980,9 +1980,10 @@ lane_cmd() {
 
 GRAPH_RUN="$(date +%s).$$"
 GRAPH_LANES="boundary build cache corpus crypto fmt guard hcr lsp san solana suite tests tools tsan"
+GRAPH_LANES_WINDOWS="boundary build cache crypto guard suite tests"
 graph_lanes_default() {
   [ "$3" -eq 0 ] || return 0
-  case "$1" in Linux) printf '%s' "$GRAPH_LANES" ;; Darwin) printf '%s' "${GRAPH_LANES/ tsan/}" ;; esac
+  case "$1" in Linux) printf '%s' "$GRAPH_LANES" ;; Darwin) printf '%s' "${GRAPH_LANES/ tsan/}" ;; MINGW*|MSYS*|CYGWIN*) printf '%s' "$GRAPH_LANES_WINDOWS" ;; esac
 }
 through_graph() { case " ${GATE_GRAPH_LANES:-} " in *" $1 "*) return 0 ;; esac; return 1; }
 
@@ -2086,7 +2087,7 @@ graph_lane_self_test() (
   got="$(test_node src/index.ms) $(test_node src/test/helpers.ms --tests-in-dir) $(test_node src/test/js/index.ms --tests-in-dir) $(test_node src/test/c/index.ms --tests-in-dir --tests-shard=2/3)"
   [ "$got" = "suite tests.helpers tests.js tests.c2" ] || { printf 'FAIL graph lanes: the node of a test job: %s\n' "$got"; bad=1; }
   got="$(graph_lanes_default Linux 0 0)|$(graph_lanes_default Darwin 0 0)|$(graph_lanes_default MINGW64_NT-10.0 0 0)|$(graph_lanes_default Linux 1 0)|$(graph_lanes_default Linux 0 1)|$(graph_lanes_default Darwin 1 1)"
-  [ "$got" = "$GRAPH_LANES|boundary build cache corpus crypto fmt guard hcr lsp san solana suite tests tools||$GRAPH_LANES||" ] || { printf 'FAIL graph lanes: the default by platform and mode: %s\n' "$got"; bad=1; }
+  [ "$got" = "$GRAPH_LANES|boundary build cache corpus crypto fmt guard hcr lsp san solana suite tests tools|boundary build cache crypto guard suite tests|$GRAPH_LANES||" ] || { printf 'FAIL graph lanes: the default by platform and mode: %s\n' "$got"; bad=1; }
   OUT=$d
   printf 'tools\ttools/gate.sh\ntools\ttools/gate.ms\nbuild\ttools/release.sh\ntools\ttools/wt.sh\ntools\ttools/managedToolchain/archiveTest.ms\ntools\ttools/managedToolchain/archiveBatchContractTest.ms\ntools\ttools/gone.sh\ntools\tsrc/test/js/declarationBundlers/run.mjs\n' >"$d/why"
   got=$(tools_nodes | tr '\n' ' ')
