@@ -5,67 +5,49 @@
  * Used by std/http for server and client operations.
  */
 
-@include("runtime/net/socket.h");
-
 import { adoptBuffer } from "std/core/buffer/bytes";
 import { Buffer } from "std/core/buffer";
 import { ByteInput, rawBuffer } from "std/core/buffer/bytes";
 import { wellFormedString } from "std/core/string/bytes";
+import {
+	netSocket, netBind, netListen, netAccept, netConnect, netSocketUnix, netBindUnix, netConnectUnix,
+	netSendBytes, netRecvBytes, netRecvNonBlockBytes, netSendNonBlockBytes, netLastRecvTimedOut, netClose,
+	netSetTimeout, netSetNonBlocking, netSetBlocking, netAcceptNonBlock,
+} from "./sys";
 @compile("runtime/io/engineSelect.c");
-
-// ===== C primitives (blocking) =====
-
-extern function msNetSocket(): int32;
-extern function msNetBind(fd: int32, addr: string, port: int32): int32;
-extern function msNetListen(fd: int32, backlog: int32): int32;
-extern function msNetAccept(fd: int32): int32;
-extern function msNetConnect(fd: int32, host: string, port: int32): int32;
-extern function msNetSocketUnix(): int32;
-extern function msNetBindUnix(fd: int32, path: string): int32;
-extern function msNetConnectUnix(fd: int32, path: string): int32;
-extern function msNetSendBytes(fd: int32, data: Readonly<Span<uint8>>): int32;
-extern function msNetRecvBytes(fd: int32, maxBytes: int32): Vec<uint8>;
-extern function msNetRecvNonBlockBytes(fd: int32, maxBytes: int32): Vec<uint8>;
-extern function msNetSendNonBlockBytes(fd: int32, data: Readonly<Span<uint8>>, offset: int32): int32;
-extern function msNetLastRecvTimedOut(): int32;
-extern function msNetClose(fd: int32): void;
-extern function msNetSetTimeout(fd: int32, ms: int32): int32;
-extern function msNetSetNonBlocking(fd: int32): int32;
-extern function msNetSetBlocking(fd: int32): int32;
-extern function msNetAcceptNonBlock(fd: int32): int32;
 
 // ===== Public API =====
 
 export function createSocket(): int32 {
-	return msNetSocket();
+	return netSocket();
 }
 
 export function bind(fd: int32, addr: string, port: int32): int32 {
-	return msNetBind(fd, addr, port);
+	return netBind(fd, addr, port);
 }
 
 export function listen(fd: int32, backlog: int32): int32 {
-	return msNetListen(fd, backlog);
+	return netListen(fd, backlog);
 }
 
 export function accept(fd: int32): int32 {
-	return msNetAccept(fd);
+	return netAccept(fd);
 }
 
 export function connect(fd: int32, host: string, port: int32): int32 {
-	return msNetConnect(fd, host, port);
+	return netConnect(fd, host, port);
 }
 
 export function createUnixSocket(): int32 {
-	return msNetSocketUnix();
+	return netSocketUnix();
 }
 
 export function bindUnix(fd: int32, path: string): int32 {
-	return msNetBindUnix(fd, path);
+	return netBindUnix(fd, path);
 }
 
 export function connectUnix(fd: int32, path: string): int32 {
-	return msNetConnectUnix(fd, path);
+	return netConnectUnix(fd, path);
 }
 
 export function send<D extends ByteInput>(fd: int32, data: D): int32 {
@@ -73,45 +55,45 @@ export function send<D extends ByteInput>(fd: int32, data: D): int32 {
 }
 
 function sendSpan(fd: int32, data: Readonly<Span<uint8>>): int32 {
-	return msNetSendBytes(fd, data);
+	return netSendBytes(fd, data);
 }
 
 export function recv(fd: int32, maxBytes: int32): Buffer {
-	return adoptBuffer(msNetRecvBytes(fd, maxBytes));
+	return adoptBuffer(netRecvBytes(fd, maxBytes));
 }
 
 // True also when a non-blocking socket had no data, so an empty recv is end of stream only when this is false.
 export function recvTimedOut(): boolean {
-	return msNetLastRecvTimedOut() != 0;
+	return netLastRecvTimedOut() != 0;
 }
 
 export function close(fd: int32): void {
-	msNetClose(fd);
+	netClose(fd);
 }
 
 export function setTimeout(fd: int32, ms: int32): int32 {
-	return msNetSetTimeout(fd, ms);
+	return netSetTimeout(fd, ms);
 }
 
 export function setNonBlocking(fd: int32): int32 {
-	return msNetSetNonBlocking(fd);
+	return netSetNonBlocking(fd);
 }
 
 // Inverse of setNonBlocking — clears O_NONBLOCK. Used by protocol-switch
 // consumers (WebSocket recv loop, raw TCP takeover) that own a fd after
 // res.detach() and want blocking I/O on their own worker thread.
 export function setBlocking(fd: int32): int32 {
-	return msNetSetBlocking(fd);
+	return netSetBlocking(fd);
 }
 
 // ===== Non-Blocking API (for event-loop servers) =====
 
 export function acceptNonBlock(fd: int32): int32 {
-	return msNetAcceptNonBlock(fd);
+	return netAcceptNonBlock(fd);
 }
 
 export function recvNonBlock(fd: int32, maxBytes: int32): Buffer {
-	return adoptBuffer(msNetRecvNonBlockBytes(fd, maxBytes));
+	return adoptBuffer(netRecvNonBlockBytes(fd, maxBytes));
 }
 
 export function sendNonBlock<D extends ByteInput>(fd: int32, data: D, offset: int32): int32 {
@@ -119,7 +101,7 @@ export function sendNonBlock<D extends ByteInput>(fd: int32, data: D, offset: in
 }
 
 function sendNonBlockSpan(fd: int32, data: Readonly<Span<uint8>>, offset: int32): int32 {
-	return msNetSendNonBlockBytes(fd, data, offset);
+	return netSendNonBlockBytes(fd, data, offset);
 }
 
 // ===== Async I/O API (Completion-based engine, for await) =====

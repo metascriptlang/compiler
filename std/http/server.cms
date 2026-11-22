@@ -16,16 +16,6 @@ async function recvRaw(fd: int32, maxBytes: int32): Promise<string> {
 	return result;
 }
 
-extern function msNetSocket(): int32;
-extern function msNetBind(fd: int32, addr: string, port: int32): int32;
-extern function msNetListen(fd: int32, backlog: int32): int32;
-extern function msNetAccept(fd: int32): int32;
-extern function msNetSend(fd: int32, data: string): int32;
-extern function msNetRecv(fd: int32, maxBytes: int32): string;
-extern function msNetClose(fd: int32): void;
-extern function msNetSetTimeout(fd: int32, ms: int32): int32;
-extern function msNetSetNonBlocking(fd: int32): int32;
-extern function msNetAcceptNonBlock(fd: int32): int32;
 extern function msSelectorOpen(): int64;
 extern function msSelectorAdd(sel: int64, fd: int32, events: int32): int32;
 extern function msSelectorModify(sel: int64, fd: int32, events: int32): int32;
@@ -48,8 +38,6 @@ extern function msUringEventOp(idx: int32): int32;
 extern function msUringEventRes(idx: int32): int32;
 extern function msUringRecvData(fd: int32, bytesRecv: int32): string;
 extern function msFastParseMethod(data: string): int32;
-extern function msNetSetTcpNoDelay(fd: int32): void;
-extern function msNetSetNoSigpipe(fd: int32): void;
 
 // Cached "Date: <imf-fixdate>\r\n" header line — thread-local, refreshed at
 // most 1×/sec, returned as msString with literal flag (zero-alloc append).
@@ -75,6 +63,10 @@ import { HttpError, socketError } from "./errors";
 import * as hdrs from "./headers";
 import { frameRequest, FrameResult, decodeChunked, tryDecodeChunked } from "./parser";
 import { acceptAsync, sendAsync } from "std/net";
+import {
+	netSocket, netBind, netListen, netAccept, netSend, netRecv, netClose, netSetTimeout, netSetNonBlocking,
+	netAcceptNonBlock, netSetTcpNoDelay, netSetNoSigpipe,
+} from "std/net/sys";
 import { cpuCount } from "std/os";
 import { Buffer } from "std/core/buffer";
 import { utf8String, wellFormedString } from "std/core/string/bytes";
@@ -147,14 +139,14 @@ export function createServer(handler: RequestHandler): HttpServer {
 }
 
 export function listen(this server: HttpServer, addr: string, port: int32, options: ListenOptions | null = null): Result<void, HttpError> {
-	const fd = msNetSocket();
+	const fd = netSocket();
 	if (fd < 0) return Result.err(socketError("socket() failed"));
-	if (msNetBind(fd, addr, port) < 0) {
-		msNetClose(fd);
+	if (netBind(fd, addr, port) < 0) {
+		netClose(fd);
 		return Result.err(socketError(`bind() failed on ${addr}:${port}`));
 	}
-	if (msNetListen(fd, 1024) < 0) {
-		msNetClose(fd);
+	if (netListen(fd, 1024) < 0) {
+		netClose(fd);
 		return Result.err(socketError("listen() failed"));
 	}
 	server.fd = fd;
@@ -198,7 +190,7 @@ export function stop(server: HttpServer): void {
 function closeStopped(server: HttpServer): void {
 	unwatchSignal(server);
 	server.running = false;
-	if (server.fd >= 0) { msNetClose(server.fd); server.fd = -1; }
+	if (server.fd >= 0) { netClose(server.fd); server.fd = -1; }
 }
 
 // ===== Response Helpers =====
@@ -561,7 +553,7 @@ export function getClientFd(req: HttpRequest): int32 {
 // no longer a valid protocol switch.
 export function detach(this res: ServerResponse): int32 {
 	res._upgraded = true;
-	msNetSetTimeout(res.fd, 0);
+	netSetTimeout(res.fd, 0);
 	return res.fd;
 }
 
@@ -730,7 +722,7 @@ function loopOwns(c: ClientState): boolean {
 }
 
 // Force-close idle conns. cancelFd completes the pending recv future with
-// peer-close shape; msNetClose triggers engine cleanup on uring/IOCP.
+// peer-close shape; netClose triggers engine cleanup on uring/IOCP.
 // Opt-out via keepAliveTimeout <= 0 (e.g. WS servers that drive their
 // own ping/pong).
 function idleSweep(clients: ClientState[], cfg: Readonly<LoopConfig>): void {
@@ -742,7 +734,7 @@ function idleSweep(clients: ClientState[], cfg: Readonly<LoopConfig>): void {
 		const c = clients[i];
 		if (loopOwns(c) && c.lastActivityMs < threshold) {
 			msIoEngineCancelFd_ms(i);
-			msNetClose(i);
+			netClose(i);
 			c.lastActivityMs = 0 as int64;
 		}
 		i = i + 1;
@@ -837,7 +829,7 @@ export function serveConcurrent(server: HttpServer, threads: int32 = 0): void {
 	}
 	serveThread(cfg, run, listenFd, handler);
 	for (const w of workers) await w;
-	msNetClose(listenFd);
+	netClose(listenFd);
 	closeStopped(server);
 }
 
@@ -845,11 +837,11 @@ function takeListenFd(server: HttpServer): int32 {
 	let fd = server.fd;
 	server.fd = -1;
 	if (fd < 0) {
-		fd = msNetSocket();
+		fd = netSocket();
 		if (fd < 0) return -1;
-		if (msNetBind(fd, server.address, server.port) < 0 || msNetListen(fd, 1024) < 0) { msNetClose(fd); return -1; }
+		if (netBind(fd, server.address, server.port) < 0 || netListen(fd, 1024) < 0) { netClose(fd); return -1; }
 	}
-	msNetSetNonBlocking(fd);
+	netSetNonBlocking(fd);
 	return fd;
 }
 
@@ -870,9 +862,9 @@ async function listenAsyncLoop(cfg: Readonly<LoopConfig>, run: Locked<RunState>,
 		const cfd = await acceptAsync(listenFd);
 		if (cfd >= 0) {
 			growClients(clients, cfg, cfd);
-			msNetSetTcpNoDelay(cfd);
-			msNetSetNoSigpipe(cfd);
-			msNetSetNonBlocking(cfd);
+			netSetTcpNoDelay(cfd);
+			netSetNoSigpipe(cfd);
+			netSetNonBlocking(cfd);
 			resetClient(clients[cfd], cfd);
 			handleConnSync(cfg, run, clients[cfd], cfd, handler);
 		}
@@ -889,7 +881,7 @@ async function handleConnSync(cfg: Readonly<LoopConfig>, run: Locked<RunState>, 
 		let endPos: int32 = findHeaderEnd(client.data);
 		while (alive && endPos < 0) {
 			if ((client.data.byteLength() as int32) > cfg.maxHeaderSize) {
-				msNetSend(fd, buildErrorResponse(431));
+				netSend(fd, buildErrorResponse(431));
 				alive = false;
 			} else {
 				const chunk = await recvRaw(fd, cfg.maxHeaderSize);
@@ -917,7 +909,7 @@ async function handleConnSync(cfg: Readonly<LoopConfig>, run: Locked<RunState>, 
 		let frame: FrameResult = frameRequest(client.request.headers, methodInt as HttpMethod, client.data.asBytes()[endPos..client.data.byteLength()], cfg.maxBodySize);
 		while (alive && frame.kind == "needMore") {
 			if (client.data.byteLength() - endPos > cfg.maxBodySize) {
-				msNetSend(fd, buildErrorResponse(413));
+				netSend(fd, buildErrorResponse(413));
 				alive = false;
 			} else {
 				const more = await recvRaw(fd, cfg.maxHeaderSize);
@@ -931,7 +923,7 @@ async function handleConnSync(cfg: Readonly<LoopConfig>, run: Locked<RunState>, 
 		}
 		if (!alive) break;
 		if (frame.kind == "reject") {
-			msNetSend(fd, buildErrorResponse(frame.rejectStatus));
+			netSend(fd, buildErrorResponse(frame.rejectStatus));
 			alive = false;
 			break;
 		}
@@ -965,7 +957,7 @@ async function handleConnSync(cfg: Readonly<LoopConfig>, run: Locked<RunState>, 
 	// this reset a stale lastActivityMs could trigger one worker to kill
 	// another's freshly-accepted fd.
 	client.lastActivityMs = 0 as int64;
-	msNetClose(fd);
+	netClose(fd);
 }
 
 // ===== Blocking Mode (for simple use / testing) =====
@@ -975,19 +967,19 @@ export function serve(server: HttpServer): void {
 	server.running = true;
 	setRunning(server.runState, true);
 	while (isRunning(server.runState)) {
-		const clientFd = msNetAccept(server.fd);
+		const clientFd = netAccept(server.fd);
 		if (clientFd < 0) continue;
 		// Match eventLoop / async / io_uring paths — Mac doesn't get MSG_NOSIGNAL
 		// (it's #defined to 0), so a send() to a closed peer raises SIGPIPE and
 		// kills the process. SO_NOSIGPIPE on the client fd converts that to a
 		// recoverable EPIPE return. Single-thread `serve()` callers (vendor
 		// stdio-style MCP transports) depend on this.
-		msNetSetNoSigpipe(clientFd);
-		if (server.keepAliveTimeout > 0) msNetSetTimeout(clientFd, server.keepAliveTimeout);
+		netSetNoSigpipe(clientFd);
+		if (server.keepAliveTimeout > 0) netSetTimeout(clientFd, server.keepAliveTimeout);
 		const upgraded = handleBlocking(server, clientFd);
 		// If the handler called res.detach() the fd is now owned by the
 		// caller's protocol layer (e.g. a WebSocket recv loop) — don't close.
-		if (!upgraded) msNetClose(clientFd);
+		if (!upgraded) netClose(clientFd);
 	}
 	closeStopped(server);
 }
@@ -998,10 +990,10 @@ export function serveN(server: HttpServer, count: int32): void {
 	setRunning(server.runState, true);
 	let served = 0;
 	while (isRunning(server.runState) && served < count) {
-		const clientFd = msNetAccept(server.fd);
+		const clientFd = netAccept(server.fd);
 		if (clientFd < 0) continue;
 		const upgraded = handleBlocking(server, clientFd);
-		if (!upgraded) msNetClose(clientFd);
+		if (!upgraded) netClose(clientFd);
 		served = served + 1;
 	}
 	if (isRunning(server.runState)) {
@@ -1022,12 +1014,12 @@ function handleBlocking(server: HttpServer, fd: int32): boolean {
 		// 1. Drain headers: recv until findHeaderEnd locates the real \r\n\r\n
 		// terminator. (findHeaderEnd validates fast/slow internally — see its
 		// comment for the false-match guard.)
-		let data = msNetRecv(fd, server.maxHeaderSize);
+		let data = netRecv(fd, server.maxHeaderSize);
 		if (data.length == 0) return false;  // peer closed
 		let endPos = findHeaderEnd(data);
 		while (endPos < 0) {
 			if (data.length >= server.maxHeaderSize) return false;  // header too large
-			const more = msNetRecv(fd, server.maxHeaderSize);
+			const more = netRecv(fd, server.maxHeaderSize);
 			if (more.length == 0) return false;  // peer closed mid-headers
 			data = data + more;
 			endPos = findHeaderEnd(data);
@@ -1055,27 +1047,27 @@ function handleBlocking(server: HttpServer, fd: int32): boolean {
 		// memory bound needs an incremental chunked decoder (v2).
 		let frame: FrameResult = frameRequest(client.request.headers, methodInt as HttpMethod, data.asBytes()[endPos..data.byteLength()], server.maxBodySize);
 		while (frame.kind == "needMore") {
-			const more = msNetRecv(fd, server.maxHeaderSize);
+			const more = netRecv(fd, server.maxHeaderSize);
 			if (more.length == 0) return false;  // peer closed mid-body
 			data = data + more;
 			if (data.byteLength() - endPos > server.maxBodySize) {
-				msNetSend(fd, buildErrorResponse(413));
+				netSend(fd, buildErrorResponse(413));
 				return false;
 			}
 			frame = frameRequest(client.request.headers, methodInt as HttpMethod, data.asBytes()[endPos..data.byteLength()], server.maxBodySize);
 		}
 		if (frame.kind == "reject") {
-			msNetSend(fd, buildErrorResponse(frame.rejectStatus));
+			netSend(fd, buildErrorResponse(frame.rejectStatus));
 			return false;  // close connection (Connection: close)
 		}
 
 		// 4. Dispatch.
 		client.request.bytes = frame.body;
 		server.handler(client.request, client.response);
-		if (client.response._responseData.length > 0) msNetSend(fd, client.response._responseData);
+		if (client.response._responseData.length > 0) netSend(fd, client.response._responseData);
 
 		// Protocol switch: handler took ownership of fd via res.detach(). Stop
-		// the keep-alive loop and signal caller to skip msNetClose.
+		// the keep-alive loop and signal caller to skip netClose.
 		if (client.response._upgraded) return true;
 
 		requestCount = requestCount + 1;
@@ -1109,8 +1101,8 @@ function dispatchUringRecv(cfg: Readonly<LoopConfig>, client: ClientState, fd: i
 		if (endPos < 0) {
 			// Headers incomplete — wait for more bytes.
 			if ((client.data.byteLength() as int32) > cfg.maxHeaderSize) {
-				msNetSend(fd, buildErrorResponse(431));
-				msNetClose(fd);
+				netSend(fd, buildErrorResponse(431));
+				netClose(fd);
 				return CONN_CLOSED;
 			}
 			msUringSubmitRecv(fd, "", 4096);
@@ -1120,10 +1112,10 @@ function dispatchUringRecv(cfg: Readonly<LoopConfig>, client: ClientState, fd: i
 	}
 
 	const methodInt = msFastParseMethod(client.data);
-	if (methodInt < 0) { msNetClose(fd); return CONN_CLOSED; }
+	if (methodInt < 0) { netClose(fd); return CONN_CLOSED; }
 
 	client.request.path.parsePathInto(client.data);
-	if (client.request.path.length == 0) { msNetClose(fd); return CONN_CLOSED; }
+	if (client.request.path.length == 0) { netClose(fd); return CONN_CLOSED; }
 
 	resetRequest(client, fd, methodInt);
 	resetResponse(client, fd);
@@ -1132,16 +1124,16 @@ function dispatchUringRecv(cfg: Readonly<LoopConfig>, client: ClientState, fd: i
 	const frame = frameRequest(client.request.headers, methodInt as HttpMethod, client.data.asBytes()[client.headersEndPos..client.data.byteLength()], cfg.maxBodySize);
 	if (frame.kind == "needMore") {
 		if (client.data.byteLength() - client.headersEndPos > cfg.maxBodySize) {
-			msNetSend(fd, buildErrorResponse(413));
-			msNetClose(fd);
+			netSend(fd, buildErrorResponse(413));
+			netClose(fd);
 			return CONN_CLOSED;
 		}
 		msUringSubmitRecv(fd, "", 4096);
 		return CONN_RECV;
 	}
 	if (frame.kind == "reject") {
-		msNetSend(fd, buildErrorResponse(frame.rejectStatus));
-		msNetClose(fd);
+		netSend(fd, buildErrorResponse(frame.rejectStatus));
+		netClose(fd);
 		return CONN_CLOSED;
 	}
 
@@ -1215,9 +1207,9 @@ function eventLoopUring(cfg: Readonly<LoopConfig>, run: Locked<RunState>, listen
 				// ACCEPT — set socket opts, start recv
 				if (res >= 0 && !stopping) {
 					growUringFds(conns, clients, res);
-					msNetSetTcpNoDelay(res);
-					msNetSetNoSigpipe(res);
-					msNetSetNonBlocking(res);
+					netSetTcpNoDelay(res);
+					netSetNoSigpipe(res);
+					netSetNonBlocking(res);
 					if (clients[res] == null as unknown as ClientState) {
 						clients[res] = initClient(res, cfg.keepAliveTimeout / 1000);
 					} else {
@@ -1226,7 +1218,7 @@ function eventLoopUring(cfg: Readonly<LoopConfig>, run: Locked<RunState>, listen
 					msUringSubmitRecv(res, "", 4096);
 					conns[res] = CONN_RECV;
 				} else if (res >= 0) {
-					msNetClose(res);
+					netClose(res);
 				}
 				if (stopping) {
 					accepting = false;
@@ -1238,7 +1230,7 @@ function eventLoopUring(cfg: Readonly<LoopConfig>, run: Locked<RunState>, listen
 				// dispatchUringRecv handles header-end detection, body framing
 				// (Content-Length / chunked), and submitting the next uring op.
 				if (res <= 0) {
-					msNetClose(evFd);
+					netClose(evFd);
 					if (evFd >= 0 && evFd < conns.length) conns[evFd] = CONN_CLOSED;
 				} else if (evFd >= 0 && evFd < conns.length) {
 					const client = clients[evFd];
@@ -1257,7 +1249,7 @@ function eventLoopUring(cfg: Readonly<LoopConfig>, run: Locked<RunState>, listen
 					if (clients[evFd].response._upgraded) {
 						conns[evFd] = CONN_CLOSED;
 					} else if (stopping) {
-						msNetClose(evFd);
+						netClose(evFd);
 						conns[evFd] = CONN_CLOSED;
 					} else if (clients[evFd].data.byteLength() > 0) {
 						conns[evFd] = dispatchUringRecv(cfg, clients[evFd], evFd, handler);
@@ -1316,9 +1308,9 @@ async function listenAsyncLoopA(cfg: Readonly<LoopConfig>, run: Locked<RunState>
 		const cfd = await acceptAsync(listenFd);
 		if (cfd >= 0) {
 			growClients(clients, cfg, cfd);
-			msNetSetTcpNoDelay(cfd);
-			msNetSetNoSigpipe(cfd);
-			msNetSetNonBlocking(cfd);
+			netSetTcpNoDelay(cfd);
+			netSetNoSigpipe(cfd);
+			netSetNonBlocking(cfd);
 			resetClient(clients[cfd], cfd);
 			handleConnAsync(cfg, run, clients[cfd], cfd, handler);
 		}
@@ -1334,7 +1326,7 @@ async function handleConnAsync(cfg: Readonly<LoopConfig>, run: Locked<RunState>,
 		let endPos: int32 = findHeaderEnd(client.data);
 		while (alive && endPos < 0) {
 			if ((client.data.byteLength() as int32) > cfg.maxHeaderSize) {
-				msNetSend(fd, buildErrorResponse(431));
+				netSend(fd, buildErrorResponse(431));
 				alive = false;
 			} else {
 				const chunk = await recvRaw(fd, cfg.maxHeaderSize);
@@ -1362,7 +1354,7 @@ async function handleConnAsync(cfg: Readonly<LoopConfig>, run: Locked<RunState>,
 		let frame: FrameResult = frameRequest(client.request.headers, methodInt as HttpMethod, client.data.asBytes()[endPos..client.data.byteLength()], cfg.maxBodySize);
 		while (alive && frame.kind == "needMore") {
 			if (client.data.byteLength() - endPos > cfg.maxBodySize) {
-				msNetSend(fd, buildErrorResponse(413));
+				netSend(fd, buildErrorResponse(413));
 				alive = false;
 			} else {
 				const more = await recvRaw(fd, cfg.maxHeaderSize);
@@ -1376,7 +1368,7 @@ async function handleConnAsync(cfg: Readonly<LoopConfig>, run: Locked<RunState>,
 		}
 		if (!alive) break;
 		if (frame.kind == "reject") {
-			msNetSend(fd, buildErrorResponse(frame.rejectStatus));
+			netSend(fd, buildErrorResponse(frame.rejectStatus));
 			alive = false;
 			break;
 		}
@@ -1407,7 +1399,7 @@ async function handleConnAsync(cfg: Readonly<LoopConfig>, run: Locked<RunState>,
 		if (cfg.maxRequestsPerConnection > 0 && requestCount >= cfg.maxRequestsPerConnection) break;
 	}
 	client.lastActivityMs = 0 as int64;  // see handleConnSync above
-	msNetClose(fd);
+	netClose(fd);
 }
 
 export function serveConcurrentAsync(server: HttpServer, handler: AsyncRequestHandler, threads: int32 = 0): void {
@@ -1427,7 +1419,7 @@ export function serveConcurrentAsync(server: HttpServer, handler: AsyncRequestHa
 	}
 	serveThreadAsync(cfg, run, listenFd, handler);
 	for (const w of workers) await w;
-	msNetClose(listenFd);
+	netClose(listenFd);
 	closeStopped(server);
 }
 

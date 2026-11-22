@@ -245,7 +245,7 @@ function refusalsIn(error: string): int32 {
 
 test "macro std tiers: a std routine the Raiser cannot run is refused once at the macro's call, naming the routine, its module, the reason and where it runs" {
 	const cases = [
-		{ imports: 'import { createSocket } from "std/net";', call: "createSocket()", refusal: "'createSocket' from 'std/net' cannot run on the Raiser: no host bridge for 'msNetSocket'; it runs on C" },
+		{ imports: 'import { createSocket } from "std/net";', call: "createSocket()", refusal: "'createSocket' from 'std/net' cannot run on the Raiser: no host bridge for '" },
 		{ imports: 'import { cpus } from "std/os";', call: "cpus().length", refusal: "'cpus' from 'std/os' cannot run on the Raiser: no host bridge for '" },
 		{ imports: 'import { randomUUIDSync } from "std/crypto";', call: "randomUUIDSync().ok", refusal: "'randomUUIDSync' from 'std/crypto/pure/coreNative' cannot run on the Raiser: no host bridge for 'ms_random_fill'; it runs on C and JS" },
 	];

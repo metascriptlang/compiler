@@ -1,0 +1,478 @@
+// Blocking and non-blocking TCP and Unix stream sockets over POSIX or Winsock.
+//
+// Every function returns -1 on failure, as the syscall does, except the receivers: they
+// return an empty value on error and on a closed peer, and `lastRecvTimedOut` tells those apart.
+
+@include("string.h");
+@include("runtime/net/socket.h");
+
+extern struct InAddr from "struct in_addr" {}
+extern struct SockaddrIn from "struct sockaddr_in" {
+	sin_family: uint16;
+	sin_port: uint16;
+	sin_addr: InAddr;
+}
+extern struct SockaddrUn from "struct sockaddr_un" { sun_family: uint16; }
+extern struct SockaddrStorage from "struct sockaddr_storage" { ss_family: uint16; }
+extern struct AddrInfo from "struct addrinfo" {
+	ai_family: int32;
+	ai_socktype: int32;
+	ai_addrlen: uint64;
+	ai_addr: Ptr<void>;
+	ai_next: Ptr<AddrInfo> | null;
+}
+extern struct Timeval from "struct timeval" {
+	tv_sec: int64;
+	tv_usec: int64;
+}
+
+extern const AF_INET: int32;
+extern const AF_INET6: int32;
+extern const AF_UNIX: int32;
+extern const AF_UNSPEC: int32;
+extern const SOCK_STREAM: int32;
+extern const SOL_SOCKET: int32;
+extern const SO_REUSEADDR: int32;
+extern const SO_RCVTIMEO: int32;
+extern const SO_SNDTIMEO: int32;
+extern const IPPROTO_TCP: int32;
+extern const TCP_NODELAY: int32;
+extern const MS_SUN_PATH_MAX: uint64;
+extern const MS_SUN_PATH_AT: uint64;
+
+extern function htons(port: uint16): uint16;
+extern function inetPton(family: int32, text: cstring, ref out: InAddr): int32 from "inet_pton";
+extern function getaddrinfo(node: cstring, service: cstring, ref hints: AddrInfo, ref result: Ptr<AddrInfo> | null): int32;
+extern function freeaddrinfo(list: Ptr<AddrInfo>): void;
+extern function listen(fd: int32, backlog: int32): int32;
+extern function bind(fd: int32, address: Ptr<void>, length: uint32): int32;
+extern function connect(fd: int32, address: Ptr<void>, length: uint32): int32;
+extern function memchr(at: Readonly<Ptr<uint8>>, value: int32, size: uint64): Ptr<uint8> | null;
+extern function memcpy(to: Ptr<uint8>, from: Readonly<Ptr<uint8>>, size: uint64): Ptr<uint8>;
+extern function msMemAlloc(size: uint64): Ptr<uint8>;
+extern function msMemFree(at: Ptr<uint8>): void;
+extern function msStringNew(data: cstring, length: int64): string;
+extern function setsockopt(fd: int32, level: int32, name: int32, value: Ptr<void>, length: uint32): int32;
+extern function growUninit(this bytes: Vec<uint8>, length: int64): void from "&msGenericArraySetLenUninit";
+
+struct IntOption { value: int32; }
+
+const RECV_SCRATCH = 8192;
+const RECV_LIMIT: int32 = 16777216;
+
+struct RecvScratch { bytes: uint8[8192]; }
+
+@threadLocal let timedOut: int32;
+@threadLocal let scratch: RecvScratch;
+
+when (windows) {
+	@include("winsock2.h");
+	@include("ws2tcpip.h");
+	@include("afunix.h");
+	@include("windows.h");
+
+	extern type SockLen: int32 from "int";
+	extern type ULong: uint32 from "u_long";
+	extern struct WsaData from "WSADATA" {}
+
+	extern const EINTR: int32 from "WSAEINTR";
+	extern const EWOULDBLOCK: int32 from "WSAEWOULDBLOCK";
+	extern const ETIMEDOUT: int32 from "WSAETIMEDOUT";
+	extern const INVALID_SOCKET: uint64;
+	extern const WSA_FLAG_OVERLAPPED: uint32;
+	extern const FIONBIO: int32;
+
+	extern function WSAStartup(version: uint16, ref data: WsaData): int32;
+	extern function WSAGetLastError(): int32;
+	extern function WSASocketW(family: int32, kind: int32, protocol: int32, info: Ptr<void> | null, group: uint32, flags: uint32): uint64;
+	extern function closesocket(fd: int32): int32;
+	extern function ioctlsocket(fd: int32, command: int32, ref mode: ULong): int32;
+	extern function send(fd: int32, data: Readonly<Ptr<void>>, size: uint64, flags: int32): int64;
+	extern function recv(fd: int32, into: Ptr<void>, size: uint64, flags: int32): int64;
+	extern function accept(fd: int32, address: Ptr<void>, ref length: SockLen): int32;
+
+	struct TimeoutOption { value: uint32; }
+
+	@threadLocal let winsockReady: boolean;
+
+	function ensureInit(): void {
+		if (winsockReady) return;
+		let data: WsaData = {};
+		WSAStartup(0x0202, data);
+		winsockReady = true;
+	}
+
+	function lastError(): int32 {
+		return WSAGetLastError();
+	}
+
+	function openStream(domain: int32): int32 {
+		ensureInit();
+		const s = WSASocketW(domain, SOCK_STREAM, 0, null, 0, WSA_FLAG_OVERLAPPED);
+		return s == INVALID_SOCKET ? -1 : s as int32;
+	}
+
+	function closeFd(fd: int32): void {
+		closesocket(fd);
+	}
+
+	function rawSend(fd: int32, at: Readonly<Ptr<uint8>>, size: uint64): int64 {
+		return send(fd, at as Readonly<Ptr<void>>, size, 0);
+	}
+
+	function rawRecv(fd: int32, at: Ptr<uint8>, size: uint64): int64 {
+		return recv(fd, at as Ptr<void>, size, 0);
+	}
+
+	function recvMore(fd: int32, at: Ptr<uint8>, size: uint64): int64 {
+		return 0;
+	}
+
+	function setMode(fd: int32, nonBlocking: boolean): int32 {
+		let mode: ULong = nonBlocking ? 1 : 0;
+		return ioctlsocket(fd, FIONBIO, mode) == 0 ? 0 : -1;
+	}
+
+	function setTimeouts(fd: int32, ms: int32): int32 {
+		let timeout: TimeoutOption = { value: ms as uint32 };
+		const at = (timeout as Ptr<TimeoutOption>) as Ptr<void>;
+		if (setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, at, sizeof TimeoutOption as uint32) != 0) return -1;
+		return setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, at, sizeof TimeoutOption as uint32);
+	}
+
+	function setNoSigpipe(fd: int32): void {}
+} else {
+	@include("errno.h");
+	@include("unistd.h");
+	@include("fcntl.h");
+	@include("poll.h");
+	@include("sys/types.h");
+	@include("sys/socket.h");
+	@include("sys/un.h");
+	@include("sys/time.h");
+	@include("netinet/in.h");
+	@include("netinet/tcp.h");
+	@include("arpa/inet.h");
+	@include("netdb.h");
+
+	extern type SockLen: uint32 from "socklen_t";
+	extern struct PollFd from "struct pollfd" { fd: int32; events: int16; revents: int16; }
+
+	@threadLocal extern let errno: int32;
+	extern const EINTR: int32;
+	extern const EWOULDBLOCK: int32;
+	extern const ETIMEDOUT: int32;
+	extern const POLLOUT: int16;
+	extern const MSG_NOSIGNAL: int32;
+	extern const MSG_DONTWAIT: int32;
+	extern const F_GETFL: int32;
+	extern const F_SETFL: int32;
+	extern const O_NONBLOCK: int32;
+	extern const SO_ERROR: int32;
+
+	extern function socket(family: int32, kind: int32, protocol: int32): int32;
+	extern function close(fd: int32): int32;
+	extern function fcntl(fd: int32, command: int32, arg: int32): int32;
+	extern function poll(fds: Ptr<PollFd>, count: uint32, timeoutMs: int32): int32;
+	extern function getsockopt(fd: int32, level: int32, name: int32, value: Ptr<void>, ref length: SockLen): int32;
+	extern function send(fd: int32, data: Readonly<Ptr<void>>, size: uint64, flags: int32): int64;
+	extern function recv(fd: int32, into: Ptr<void>, size: uint64, flags: int32): int64;
+	extern function accept(fd: int32, address: Ptr<void>, ref length: SockLen): int32;
+
+	function lastError(): int32 {
+		return errno;
+	}
+
+	function openStream(domain: int32): int32 {
+		return socket(domain, SOCK_STREAM, 0);
+	}
+
+	function closeFd(fd: int32): void {
+		close(fd);
+	}
+
+	function rawSend(fd: int32, at: Readonly<Ptr<uint8>>, size: uint64): int64 {
+		return send(fd, at as Readonly<Ptr<void>>, size, MSG_NOSIGNAL);
+	}
+
+	function rawRecv(fd: int32, at: Ptr<uint8>, size: uint64): int64 {
+		return recv(fd, at as Ptr<void>, size, 0);
+	}
+
+	function recvMore(fd: int32, at: Ptr<uint8>, size: uint64): int64 {
+		let more: int64;
+		do {
+			more = recv(fd, at as Ptr<void>, size, MSG_DONTWAIT);
+		} while (more < 0 && errno == EINTR);
+		return more;
+	}
+
+	function setMode(fd: int32, nonBlocking: boolean): int32 {
+		const flags = fcntl(fd, F_GETFL, 0);
+		if (flags < 0) return -1;
+		return fcntl(fd, F_SETFL, nonBlocking ? flags | O_NONBLOCK : flags & ~O_NONBLOCK) < 0 ? -1 : 0;
+	}
+
+	function setTimeouts(fd: int32, ms: int32): int32 {
+		let timeout: Timeval = { tv_sec: (ms / 1000) as int64, tv_usec: ((ms % 1000) * 1000) as int64 };
+		const at = (timeout as Ptr<Timeval>) as Ptr<void>;
+		if (setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, at, sizeof Timeval as uint32) != 0) return -1;
+		return setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, at, sizeof Timeval as uint32);
+	}
+
+	// After EINTR the connection proceeds asynchronously and a second connect() would report
+	// EALREADY or EISCONN: wait for writability, then read the outcome from SO_ERROR (connect(3p)).
+	function connectResume(fd: int32): int32 {
+		let p: PollFd = { fd: fd, events: POLLOUT, revents: 0 };
+		let r: int32;
+		do {
+			r = poll((p as Ptr<PollFd>), 1, -1);
+		} while (r < 0 && errno == EINTR);
+		if (r < 0) return -1;
+		let err: IntOption = { value: 0 };
+		let length: SockLen = sizeof IntOption as SockLen;
+		if (getsockopt(fd, SOL_SOCKET, SO_ERROR, (err as Ptr<IntOption>) as Ptr<void>, length) != 0) return -1;
+		if (err.value != 0) {
+			errno = err.value;
+			return -1;
+		}
+		return 0;
+	}
+
+	when (macos || ios) {
+		extern const SO_NOSIGPIPE: int32;
+
+		function setNoSigpipe(fd: int32): void {
+			let flag: IntOption = { value: 1 };
+			setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, (flag as Ptr<IntOption>) as Ptr<void>, sizeof IntOption as uint32);
+		}
+	} else {
+		function setNoSigpipe(fd: int32): void {}
+	}
+}
+
+export function netSocket(): int32 {
+	return openStream(AF_INET);
+}
+
+export function netSocketUnix(): int32 {
+	return openStream(AF_UNIX);
+}
+
+// SO_REUSEADDR is set before the bind.
+export function netBind(fd: int32, address: string, port: int32): int32 {
+	let reuse: IntOption = { value: 1 };
+	setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, (reuse as Ptr<IntOption>) as Ptr<void>, sizeof IntOption as uint32);
+	let sa: SockaddrIn = {};
+	sa.sin_family = AF_INET as uint16;
+	sa.sin_port = htons(port as uint16);
+	if (inetPton(AF_INET, address, sa.sin_addr) != 1) return -1;
+	return bind(fd, (sa as Ptr<SockaddrIn>) as Ptr<void>, sizeof SockaddrIn as uint32);
+}
+
+export function netListen(fd: int32, backlog: int32): int32 {
+	return listen(fd, backlog);
+}
+
+export function netAccept(fd: int32): int32 {
+	let peer: SockaddrStorage = {};
+	let length: SockLen = sizeof SockaddrStorage as SockLen;
+	const client = accept(fd, (peer as Ptr<SockaddrStorage>) as Ptr<void>, length);
+	if (client >= 0 && (peer.ss_family as int32 == AF_INET || peer.ss_family as int32 == AF_INET6)) netSetTcpNoDelay(client);
+	return client;
+}
+
+// Same as netAccept; the socket is non-blocking, so -1 also means nothing is waiting.
+export function netAcceptNonBlock(fd: int32): int32 {
+	return netAccept(fd);
+}
+
+// Tries each address getaddrinfo lists until one connects.
+export function netConnect(fd: int32, host: string, port: int32): int32 {
+	let hints: AddrInfo = {};
+	hints.ai_family = AF_UNSPEC;
+	hints.ai_socktype = SOCK_STREAM;
+	let list: Ptr<AddrInfo> | null = null;
+	if (getaddrinfo(host, `${port}`, hints, list) != 0) return -1;
+	let ret: int32 = -1;
+	let at = list;
+	while (at != null) {
+		ret = connect(fd, at.ai_addr, at.ai_addrlen as uint32);
+		when (!windows) {
+			if (ret < 0 && errno == EINTR) ret = connectResume(fd);
+		}
+		if (ret == 0) break;
+		at = at.ai_next;
+	}
+	freeaddrinfo(list!);
+	return ret;
+}
+
+// An empty path, a path holding a NUL byte, or one that does not fit sun_path with its terminator is
+// refused: Linux binds an empty or NUL-led path in its abstract namespace, and every kernel reads a
+// pathname only up to the first NUL, so each would bind or reach another socket.
+function unixAddress(path: string, ref sa: SockaddrUn): int32 {
+	const bytes = path.asBytes();
+	const size = bytes.length as uint64;
+	if (size == 0 || size >= MS_SUN_PATH_MAX) return -1;
+	if (memchr(bytes as Readonly<Ptr<uint8>>, 0, size) != null) return -1;
+	sa.sun_family = AF_UNIX as uint16;
+	memcpy(((sa as Ptr<SockaddrUn>) as Ptr<uint8>) + (MS_SUN_PATH_AT as int64), bytes as Readonly<Ptr<uint8>>, size);
+	return (MS_SUN_PATH_AT + size + 1) as int32;
+}
+
+export function netBindUnix(fd: int32, path: string): int32 {
+	let sa: SockaddrUn = {};
+	const length = unixAddress(path, sa);
+	if (length < 0) return -1;
+	return bind(fd, (sa as Ptr<SockaddrUn>) as Ptr<void>, length as uint32);
+}
+
+export function netConnectUnix(fd: int32, path: string): int32 {
+	let sa: SockaddrUn = {};
+	const length = unixAddress(path, sa);
+	if (length < 0) return -1;
+	let ret = connect(fd, (sa as Ptr<SockaddrUn>) as Ptr<void>, length as uint32);
+	when (!windows) {
+		if (ret < 0 && errno == EINTR) ret = connectResume(fd);
+	}
+	return ret;
+}
+
+// All of `data`, or -1; a retry after EINTR keeps what was already sent.
+export function netSendBytes(fd: int32, data: Readonly<Span<uint8>>): int32 {
+	const len = data.length as int64;
+	if (len > 2147483647) return -1;
+	if (len == 0) return 0;
+	const base = data as Readonly<Ptr<uint8>>;
+	let total: int32 = 0;
+	const whole = len as int32;
+	while (total < whole) {
+		const n = rawSend(fd, base + (total as int64), (len - total) as uint64);
+		if (n < 0 && lastError() == EINTR) continue;
+		if (n <= 0) return -1;
+		total += n as int32;
+	}
+	return total;
+}
+
+export function netSend(fd: int32, data: string): int32 {
+	return netSendBytes(fd, data.asBytes());
+}
+
+export function netLastRecvTimedOut(): int32 {
+	return timedOut;
+}
+
+function recvLimit(maxBytes: int32): int32 {
+	return maxBytes > RECV_LIMIT ? RECV_LIMIT : maxBytes;
+}
+
+function scratchBytes(): Ptr<uint8> {
+	return ((scratch.bytes as Span<uint8>) as Ptr<uint8>);
+}
+
+function recvRaw(fd: int32, at: Ptr<uint8>, maxBytes: int32): int64 {
+	let received: int64;
+	do {
+		received = rawRecv(fd, at, maxBytes as uint64);
+	} while (received < 0 && lastError() == EINTR);
+	if (received < 0) {
+		const err = lastError();
+		timedOut = err == EWOULDBLOCK || err == ETIMEDOUT ? 1 : 0;
+	}
+	return received;
+}
+
+// Up to 8 KiB reads through the thread's scratch; a larger request reads into a block of its own.
+export function netRecv(fd: int32, maxBytes: int32): string {
+	timedOut = 0;
+	if (maxBytes <= 0) return "";
+	const limit = recvLimit(maxBytes);
+	if (limit <= RECV_SCRATCH) {
+		const n = recvRaw(fd, scratchBytes(), limit);
+		return n > 0 ? msStringNew(scratchBytes() as cstring, n) : "";
+	}
+	const block = msMemAlloc(limit as uint64);
+	const n = recvRaw(fd, block, limit);
+	const result = n > 0 ? msStringNew(block as cstring, n) : "";
+	msMemFree(block);
+	return result;
+}
+
+function copied(from: Readonly<Ptr<uint8>>, size: int64): Vec<uint8> {
+	const bytes: Vec<uint8> = [];
+	bytes.growUninit(size);
+	memcpy((bytes as Span<uint8>) as Ptr<uint8>, from, size as uint64);
+	return bytes;
+}
+
+// The first read goes through the scratch; when it filled the scratch, whatever else is already waiting is
+// taken without blocking, up to maxBytes.
+export function netRecvBytes(fd: int32, maxBytes: int32): Vec<uint8> {
+	timedOut = 0;
+	if (maxBytes <= 0) return [];
+	const limit = recvLimit(maxBytes);
+	const first = recvRaw(fd, scratchBytes(), limit < RECV_SCRATCH ? limit : RECV_SCRATCH);
+	if (first <= 0) return [];
+	if (first < RECV_SCRATCH || limit == RECV_SCRATCH) return copied(scratchBytes(), first);
+	const block = msMemAlloc(limit as uint64);
+	memcpy(block, scratchBytes(), first as uint64);
+	const more = recvMore(fd, block + first, (limit - first) as uint64);
+	const total = more > 0 ? first + more : first;
+	const result = copied(block, total);
+	msMemFree(block);
+	return result;
+}
+
+export function netClose(fd: int32): void {
+	closeFd(fd);
+}
+
+// One timeout for both directions, in milliseconds.
+export function netSetTimeout(fd: int32, ms: int32): int32 {
+	return setTimeouts(fd, ms);
+}
+
+export function netSetNonBlocking(fd: int32): int32 {
+	return setMode(fd, true);
+}
+
+export function netSetBlocking(fd: int32): int32 {
+	return setMode(fd, false);
+}
+
+// Up to the scratch size; empty on error, on a closed peer and when nothing is waiting.
+export function netRecvNonBlockBytes(fd: int32, maxBytes: int32): Vec<uint8> {
+	if (maxBytes <= 0) return [];
+	const limit = maxBytes > RECV_SCRATCH ? RECV_SCRATCH : maxBytes;
+	let r: int64;
+	do {
+		r = rawRecv(fd, scratchBytes(), limit as uint64);
+	} while (r < 0 && lastError() == EINTR);
+	if (r <= 0) return [];
+	return copied(scratchBytes(), r);
+}
+
+// Bytes sent from `offset`, 0 when the socket would block, -1 on error.
+export function netSendNonBlockBytes(fd: int32, data: Readonly<Span<uint8>>, offset: int32): int32 {
+	const len = data.length as int64;
+	if (offset < 0 || offset >= len) return 0;
+	const base = data as Readonly<Ptr<uint8>>;
+	let n: int64;
+	do {
+		n = rawSend(fd, base + (offset as int64), (len - offset) as uint64);
+	} while (n < 0 && lastError() == EINTR);
+	if (n < 0 && lastError() == EWOULDBLOCK) return 0;
+	if (n < 0) return -1;
+	return n as int32;
+}
+
+export function netSetTcpNoDelay(fd: int32): void {
+	let flag: IntOption = { value: 1 };
+	setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, (flag as Ptr<IntOption>) as Ptr<void>, sizeof IntOption as uint32);
+}
+
+export function netSetNoSigpipe(fd: int32): void {
+	setNoSigpipe(fd);
+}

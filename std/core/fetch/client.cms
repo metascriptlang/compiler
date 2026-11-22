@@ -11,17 +11,10 @@
 // dispatches to `request` from this module or from `std/https` based on the
 // URL protocol.
 
-@include("runtime/net/socket.h");
-
-extern function msNetSocket(): int32;
-extern function msNetConnect(fd: int32, host: string, port: int32): int32;
-extern function msNetSend(fd: int32, data: string): int32;
-extern function msNetSendBytes(fd: int32, data: Readonly<Span<uint8>>): int32;
-extern function msNetRecvBytes(fd: int32, maxBytes: int32): Vec<uint8>;
-extern function msNetClose(fd: int32): void;
-extern function msNetSetTimeout(fd: int32, ms: int32): int32;
-
 import { adoptBuffer } from "std/core/buffer/bytes";
+import {
+	netSocket, netConnect, netSend, netSendBytes, netRecvBytes, netClose, netSetTimeout,
+} from "std/net/sys";
 import {
 	HttpMethod, HttpResponse, RequestOptions, FetchOptions, ParsedUrl, HttpHeaders,
 	methodToString, parseMethod,
@@ -316,26 +309,26 @@ export function requestWithRedirectsOver(
 // ===== Plain HTTP transport (TCP) =====
 
 function doRequestPlain(options: RequestOptions): Result<HttpResponse, HttpError> {
-	const fd = msNetSocket();
+	const fd = netSocket();
 	if (fd < 0) return Result.err(socketError("socket() failed"));
 
 	if (options.timeout > 0) {
-		msNetSetTimeout(fd, options.timeout);
+		netSetTimeout(fd, options.timeout);
 	}
 
-	if (msNetConnect(fd, options.hostname, options.port) < 0) {
-		msNetClose(fd);
+	if (netConnect(fd, options.hostname, options.port) < 0) {
+		netClose(fd);
 		return Result.err(connectionFailed(`connect to ${options.hostname}:${options.port} failed`));
 	}
 
 	return doRequestOver(
 		options,
 		(data: Bytes): int32 => {
-			if (typeof data == "string") return msNetSend(fd, data);
-			return msNetSendBytes(fd, data);
+			if (typeof data == "string") return netSend(fd, data);
+			return netSendBytes(fd, data);
 		},
-		(maxBytes: int32) => adoptBuffer(msNetRecvBytes(fd, maxBytes)),
-		() => msNetClose(fd),
+		(maxBytes: int32) => adoptBuffer(netRecvBytes(fd, maxBytes)),
+		() => netClose(fd),
 	);
 }
 

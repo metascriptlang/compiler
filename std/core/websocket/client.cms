@@ -15,8 +15,6 @@
 // only data frames surface to the caller. Fragmented messages are reassembled
 // in `_fragments` and surfaced once FIN=1 arrives.
 
-@include("runtime/net/socket.h");
-
 import { randomOctets } from "../../crypto/pure/random";
 
 import {

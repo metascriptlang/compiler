@@ -1,457 +1,47 @@
 /**
- * MetaScript Network Runtime (C Backend) — TCP Socket Primitives
+ * MetaScript Network Runtime (C Backend)
  *
- * Thin POSIX wrappers for TCP socket operations.
- * All functions are static inline (header-only, no separate .c file).
+ * The sockets themselves are MetaScript in std/net/sys.cms. What stays here is what only C can hold:
+ * the Sun path layout, the header-line string that aliases thread-local storage, and the static
+ * response cache, whose msStrings are counted memory a thread-local cannot free at thread exit.
  *
- * Type mapping:
- *   int32 → int32_t  (file descriptors, ports, status codes)
- *   string → msString (addresses, data)
- *
- * Error convention:
- *   int32_t returns: -1 on error, 0 on success (bind/listen/connect/timeout)
- *   int32_t returns: -1 on error, >= 0 for fd (socket/accept) or bytes (send)
- *   msString returns: MS_EMPTY_STRING on error or connection close
+ * msHttpDateLine and the cache keep msString's layout (`cap` first, then data) visible to the
+ * compiler's string-layout sites.
  */
 
 #ifndef MS_STD_NET_H
 #define MS_STD_NET_H
 
-#ifndef MS_LIKELY
-#define MS_LIKELY(x)   __builtin_expect(!!(x), 1)
-#ifndef MS_UNLIKELY
-#define MS_UNLIKELY(x) __builtin_expect(!!(x), 0)
-#endif
-#endif
-
 #include <stdio.h>
 #include <stdlib.h>
-#include <stddef.h>  /* offsetof — used by _Static_assert below for layout invariants */
+#include <stddef.h>
 #include <string.h>
 #include <time.h>
 #include "runtime/core/system.h"
 
-/* ===== Platform Abstraction ===== */
+#ifndef MS_LIKELY
+#define MS_LIKELY(x)   __builtin_expect(!!(x), 1)
+#endif
+
 #ifdef _WIN32
   #include <winsock2.h>
   #include <ws2tcpip.h>
   #include <afunix.h>
   #include <windows.h>
-  typedef int ms_socklen_t;
-  typedef int ms_ssize_t;
-  #define ms_close_socket(fd)  closesocket((SOCKET)(intptr_t)(fd))
-  #define ms_errno()           WSAGetLastError()
-  #define MS_EWOULDBLOCK       WSAEWOULDBLOCK
-  #define MS_EINTR             WSAEINTR
-  #define MS_ETIMEDOUT         WSAETIMEDOUT
-  #define MS_SEND_FLAGS        0
-  static inline int32_t ms_set_nonblock(int32_t fd) {
-      u_long mode = 1;
-      return ioctlsocket((SOCKET)(intptr_t)fd, FIONBIO, &mode) == 0 ? 0 : -1;
-  }
-  static inline int32_t ms_set_blocking(int32_t fd) {
-      u_long mode = 0;
-      return ioctlsocket((SOCKET)(intptr_t)fd, FIONBIO, &mode) == 0 ? 0 : -1;
-  }
-  #define MS_SOCKOPT_CAST (const char*)
-  static inline struct tm* ms_gmtime(const time_t* t, struct tm* result) {
-      gmtime_s(result, t); return result;
-  }
-  static inline void msNetEnsureInit(void) {
-      static int _wsaReady = 0;
-      if (!_wsaReady) { WSADATA d; WSAStartup(MAKEWORD(2,2), &d); _wsaReady = 1; }
-  }
+  #define ms_gmtime(t, tm)     (gmtime_s((tm), (t)), (tm))
 #else
-  #include <errno.h>
   #include <sys/types.h>
-  #include <unistd.h>
-  #include <sys/socket.h>
   #include <sys/un.h>
-  #include <sys/time.h>
-  #include <netinet/in.h>
-  #include <netinet/tcp.h>
-  #include <arpa/inet.h>
-  #include <netdb.h>
-  #include <fcntl.h>
-  #include <poll.h>
-  typedef socklen_t ms_socklen_t;
-  typedef ssize_t ms_ssize_t;
-  #define ms_close_socket(fd)  close(fd)
-  #define ms_errno()           errno
-  #define MS_EWOULDBLOCK       EAGAIN
-  #define MS_EINTR             EINTR
-  #define MS_ETIMEDOUT         ETIMEDOUT
-  /* MSG_NOSIGNAL on send() suppresses SIGPIPE atomically with the syscall —
-   * no race window between accept() and per-fd setsockopt(SO_NOSIGPIPE).
-   * Linux always; macOS 10.9+ and FreeBSD also expose it. Fall back to 0 on
-   * platforms that lack the flag (rare modern Unixes) — those rely on the
-   * per-fd SO_NOSIGPIPE set by msNetSetNoSigpipe at accept time. */
-  #ifdef MSG_NOSIGNAL
-    #define MS_SEND_FLAGS      MSG_NOSIGNAL
-  #else
-    #define MS_SEND_FLAGS      0
-  #endif
-  static inline int32_t ms_set_nonblock(int32_t fd) {
-      int flags = fcntl(fd, F_GETFL, 0);
-      return (flags < 0 || fcntl(fd, F_SETFL, flags | O_NONBLOCK) < 0) ? -1 : 0;
-  }
-  static inline int32_t ms_set_blocking(int32_t fd) {
-      int flags = fcntl(fd, F_GETFL, 0);
-      return (flags < 0 || fcntl(fd, F_SETFL, flags & ~O_NONBLOCK) < 0) ? -1 : 0;
-  }
-  #define MS_SOCKOPT_CAST
   #define ms_gmtime(t, tm)     gmtime_r(t, tm)
-  static inline void msNetEnsureInit(void) {}
 #endif
+
+/* Capacity of sockaddr_un.sun_path and where it starts: a layout only the platform's header knows. */
+#define MS_SUN_PATH_MAX ((uint64_t)sizeof(((struct sockaddr_un*)0)->sun_path))
+#define MS_SUN_PATH_AT ((uint64_t)offsetof(struct sockaddr_un, sun_path))
 
 #ifdef __cplusplus
 extern "C" {
 #endif
-
-/* ===== Socket Creation ===== */
-
-static inline int32_t msNetStreamSocket(int domain) {
-	msNetEnsureInit();
-#ifdef _WIN32
-	SOCKET s = WSASocketW(domain, SOCK_STREAM, 0, NULL, 0, WSA_FLAG_OVERLAPPED);
-	return s == INVALID_SOCKET ? -1 : (int32_t)(intptr_t)s;
-#else
-	return (int32_t)socket(domain, SOCK_STREAM, 0);
-#endif
-}
-
-/**
- * Create a TCP socket (AF_INET, SOCK_STREAM).
- * Returns fd on success, -1 on error.
- */
-static inline int32_t msNetSocket(void) {
-	return msNetStreamSocket(AF_INET);
-}
-
-/* ===== Server Operations ===== */
-
-/**
- * Bind socket to address and port. Sets SO_REUSEADDR automatically.
- * Returns 0 on success, -1 on error.
- */
-static inline int32_t msNetBind(int32_t fd, msString addr, int32_t port) {
-	int opt = 1;
-	setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, MS_SOCKOPT_CAST &opt, sizeof(opt));
-
-	struct sockaddr_in sa;
-	memset(&sa, 0, sizeof(sa));
-	sa.sin_family = AF_INET;
-	sa.sin_port = htons((uint16_t)port);
-
-	const char* addr_str = msStringToCString(addr);
-	if (strcmp(addr_str, "0.0.0.0") == 0) {
-		sa.sin_addr.s_addr = INADDR_ANY;
-	} else {
-		if (inet_pton(AF_INET, addr_str, &sa.sin_addr) != 1) return -1;
-	}
-
-	return (int32_t)bind(fd, (struct sockaddr*)&sa, sizeof(sa));
-}
-
-/**
- * Listen for connections. Returns 0 on success, -1 on error.
- */
-static inline int32_t msNetListen(int32_t fd, int32_t backlog) {
-	return (int32_t)listen(fd, backlog);
-}
-
-static inline void msNetNoDelayIfTcp(int32_t fd, const struct sockaddr_storage* peer) {
-	if (peer->ss_family != AF_INET && peer->ss_family != AF_INET6) return;
-	int flag = 1;
-	setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, MS_SOCKOPT_CAST &flag, sizeof(flag));
-}
-
-/**
- * Accept a connection. Sets TCP_NODELAY on an accepted TCP socket for low latency.
- * Returns client fd on success, -1 on error.
- */
-static inline int32_t msNetAccept(int32_t fd) {
-	struct sockaddr_storage peer;
-	ms_socklen_t peerLen = sizeof(peer);
-	int client_fd = accept(fd, (struct sockaddr*)&peer, &peerLen);
-	if (MS_LIKELY(client_fd >= 0)) msNetNoDelayIfTcp(client_fd, &peer);
-	return (int32_t)client_fd;
-}
-
-/* ===== Client Operations ===== */
-
-/**
- * Connect to host:port. Uses getaddrinfo for DNS resolution (supports
- * hostnames, not just IPs). Iterates the address list.
- * Returns 0 on success, -1 on error.
- */
-#ifndef _WIN32
-/* After EINTR the connection proceeds asynchronously and a second connect() would report
- * EALREADY or EISCONN: wait for writability, then read the outcome from SO_ERROR (connect(3p)). */
-static inline int msNetConnectResume(int fd) {
-	struct pollfd p = { fd, POLLOUT, 0 };
-	int r;
-	do {
-		r = poll(&p, 1, -1);
-	} while (r < 0 && errno == EINTR);
-	if (r < 0) return -1;
-	int err = 0;
-	socklen_t len = sizeof(err);
-	if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &err, &len) != 0) return -1;
-	if (err != 0) {
-		errno = err;
-		return -1;
-	}
-	return 0;
-}
-#endif
-
-static inline int32_t msNetConnect(int32_t fd, msString host, int32_t port) {
-	const char* host_str = msStringToCString(host);
-	char port_str[8];
-	snprintf(port_str, sizeof(port_str), "%d", port);
-
-	struct addrinfo hints, *result, *rp;
-	memset(&hints, 0, sizeof(hints));
-	hints.ai_family = AF_UNSPEC;
-	hints.ai_socktype = SOCK_STREAM;
-
-	if (getaddrinfo(host_str, port_str, &hints, &result) != 0) return -1;
-
-	int ret = -1;
-	for (rp = result; rp != NULL; rp = rp->ai_next) {
-		ret = connect(fd, rp->ai_addr, (ms_socklen_t)rp->ai_addrlen);
-#ifndef _WIN32
-		if (ret < 0 && errno == EINTR) ret = msNetConnectResume(fd);
-#endif
-		if (ret == 0) break;
-	}
-
-	freeaddrinfo(result);
-	return (int32_t)ret;
-}
-
-/* An empty path, a path holding a NUL byte, or one that does not fit sun_path with its terminator is
- * refused: Linux binds an empty or NUL-led path in its abstract namespace, and every kernel reads a
- * pathname only up to the first NUL, so each would bind or reach another socket. */
-static inline int32_t msNetUnixAddr(msString path, struct sockaddr_un* sa, ms_socklen_t* len) {
-	const char* bytes = msStringToCString(path);
-	if (msStrLen(path) == 0 || msStrLen(path) >= (int64_t)sizeof(sa->sun_path) || memchr(bytes, 0, (size_t)msStrLen(path)) != NULL) return -1;
-	memset(sa, 0, sizeof(*sa));
-	sa->sun_family = AF_UNIX;
-	memcpy(sa->sun_path, bytes, (size_t)msStrLen(path));
-	*len = (ms_socklen_t)(offsetof(struct sockaddr_un, sun_path) + (size_t)msStrLen(path) + 1);
-	return 0;
-}
-
-static inline int32_t msNetSocketUnix(void) {
-	return msNetStreamSocket(AF_UNIX);
-}
-
-static inline int32_t msNetBindUnix(int32_t fd, msString path) {
-	struct sockaddr_un sa;
-	ms_socklen_t len;
-	if (msNetUnixAddr(path, &sa, &len) != 0) return -1;
-	return (int32_t)bind(fd, (struct sockaddr*)&sa, len);
-}
-
-static inline int32_t msNetConnectUnix(int32_t fd, msString path) {
-	struct sockaddr_un sa;
-	ms_socklen_t len;
-	if (msNetUnixAddr(path, &sa, &len) != 0) return -1;
-	int ret = connect(fd, (struct sockaddr*)&sa, len);
-#ifndef _WIN32
-	if (ret < 0 && errno == EINTR) ret = msNetConnectResume(fd);
-#endif
-	return (int32_t)ret;
-}
-
-/* ===== Data Transfer ===== */
-
-static inline int32_t msNetSendBytes(int32_t fd, const uint8_t* data, int64_t len) {
-	if (MS_UNLIKELY(len > INT32_MAX)) return -1;
-	int32_t total = 0;
-	while (total < (int32_t)len) {
-		ms_ssize_t n = send(fd, (const char*)data + total, (size_t)((int32_t)len - total), MS_SEND_FLAGS);
-		if (MS_UNLIKELY(n < 0 && ms_errno() == MS_EINTR)) continue;
-		if (MS_UNLIKELY(n <= 0)) return -1;
-		total += (int32_t)n;
-	}
-	return total;
-}
-
-static inline int32_t msNetSend(int32_t fd, msString data) {
-	return msNetSendBytes(fd, (const uint8_t*)msStringToCString(data), msStrLen(data));
-}
-
-static _Thread_local int32_t _msNetRecvTimedOut = 0;
-static _Thread_local char _msRecvTlBuf[8192];
-
-static inline int32_t msNetLastRecvTimedOut(void) {
-	return _msNetRecvTimedOut;
-}
-
-static inline int32_t msNetRecvLimit(int32_t maxBytes) {
-	return maxBytes > 16777216 ? 16777216 : maxBytes;
-}
-
-static inline ms_ssize_t msNetRecvRaw(int32_t fd, char* buf, int32_t maxBytes) {
-	ms_ssize_t received;
-	do {
-		received = recv(fd, buf, (size_t)maxBytes, 0);
-	} while (received < 0 && ms_errno() == MS_EINTR);
-	if (received < 0) {
-		int err = ms_errno();
-		_msNetRecvTimedOut = err == MS_EWOULDBLOCK || err == MS_ETIMEDOUT;
-	}
-	return received;
-}
-
-static inline msString msNetRecv(int32_t fd, int32_t maxBytes) {
-	_msNetRecvTimedOut = 0;
-	if (maxBytes <= 0) return MS_EMPTY_STRING;
-	maxBytes = msNetRecvLimit(maxBytes);
-	if (maxBytes <= (int32_t)sizeof(_msRecvTlBuf)) {
-		ms_ssize_t n = msNetRecvRaw(fd, _msRecvTlBuf, maxBytes);
-		return n > 0 ? msStringNew(_msRecvTlBuf, (int64_t)n) : MS_EMPTY_STRING;
-	}
-	char* buf = (char*)msMemAlloc((size_t)maxBytes);
-	ms_ssize_t n = msNetRecvRaw(fd, buf, maxBytes);
-	msString result = n > 0 ? msStringNew(buf, (int64_t)n) : MS_EMPTY_STRING;
-	msMemFree(buf);
-	return result;
-}
-
-static inline msUint8Array msNetRecvBytes(int32_t fd, int32_t maxBytes) {
-	_msNetRecvTimedOut = 0;
-	if (maxBytes <= 0) return MS_EMPTY_UINT8_ARRAY;
-	maxBytes = msNetRecvLimit(maxBytes);
-	int32_t scratch = (int32_t)sizeof(_msRecvTlBuf);
-	ms_ssize_t first = msNetRecvRaw(fd, _msRecvTlBuf, maxBytes < scratch ? maxBytes : scratch);
-	if (first <= 0) return MS_EMPTY_UINT8_ARRAY;
-	if (first < scratch || maxBytes == scratch) return msBufferFrom((const uint8_t*)_msRecvTlBuf, (int64_t)first);
-	size_t header = offsetof(msUint8Payload, data);
-	msUint8Payload* p = (msUint8Payload*)msMemAlloc(header + (size_t)maxBytes);
-	memcpy(p->data, _msRecvTlBuf, (size_t)first);
-	int64_t n = first;
-#ifdef MSG_DONTWAIT
-	ms_ssize_t more;
-	do {
-		more = recv(fd, (char*)p->data + first, (size_t)(maxBytes - first), MSG_DONTWAIT);
-	} while (more < 0 && ms_errno() == MS_EINTR);
-	if (more > 0) n += more;
-#endif
-	if (n < maxBytes) p = (msUint8Payload*)msRealloc(p, header + (size_t)maxBytes, header + (size_t)n);
-	p->cap = n;
-	return (msUint8Array){n, p};
-}
-
-/* ===== Socket Lifecycle ===== */
-
-/**
- * Close a socket.
- */
-static inline void msNetClose(int32_t fd) {
-	ms_close_socket(fd);
-}
-
-/**
- * Set send and receive timeout on socket.
- * Returns 0 on success, -1 on error.
- */
-static inline int32_t msNetSetTimeout(int32_t fd, int32_t ms) {
-#ifdef _WIN32
-	/* Windows setsockopt SO_RCVTIMEO/SO_SNDTIMEO takes DWORD milliseconds */
-	DWORD timeout = (DWORD)ms;
-	int ret = setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, MS_SOCKOPT_CAST &timeout, sizeof(timeout));
-	if (ret != 0) return -1;
-	return (int32_t)setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, MS_SOCKOPT_CAST &timeout, sizeof(timeout));
-#else
-	struct timeval tv;
-	tv.tv_sec = ms / 1000;
-	tv.tv_usec = (ms % 1000) * 1000;
-	int ret = setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
-	if (ret != 0) return -1;
-	return (int32_t)setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
-#endif
-}
-
-/* ===== Non-Blocking Variants (for event-loop servers) ===== */
-
-/**
- * Set fd to non-blocking mode. Returns 0 on success, -1 on error.
- */
-static inline int32_t msNetSetNonBlocking(int32_t fd) {
-	return ms_set_nonblock(fd);
-}
-
-/**
- * Set fd to blocking mode (clears O_NONBLOCK). Returns 0 on success, -1 on error.
- * Mirror of msNetSetNonBlocking — used by protocol-switch consumers (WebSocket,
- * raw TCP takeover) that take ownership of a fd after res.detach() and want
- * blocking I/O semantics in their own worker thread.
- */
-static inline int32_t msNetSetBlocking(int32_t fd) {
-	return ms_set_blocking(fd);
-}
-
-/**
- * Non-blocking accept. Returns client fd, or -1 on EAGAIN/error.
- * Sets TCP_NODELAY on accepted socket.
- */
-static inline int32_t msNetAcceptNonBlock(int32_t fd) {
-	struct sockaddr_storage peer;
-	ms_socklen_t peerLen = sizeof(peer);
-	int cfd = accept(fd, (struct sockaddr*)&peer, &peerLen);
-	if (cfd >= 0) msNetNoDelayIfTcp(cfd, &peer);
-	return (int32_t)cfd;
-}
-
-static inline msUint8Array msNetRecvNonBlockBytes(int32_t fd, int32_t maxBytes) {
-	if (maxBytes <= 0) return MS_EMPTY_UINT8_ARRAY;
-	if (maxBytes > (int32_t)sizeof(_msRecvTlBuf)) maxBytes = (int32_t)sizeof(_msRecvTlBuf);
-	ms_ssize_t r;
-	do {
-		r = recv(fd, _msRecvTlBuf, (size_t)maxBytes, 0);
-	} while (r < 0 && ms_errno() == MS_EINTR);
-	if (r <= 0) return MS_EMPTY_UINT8_ARRAY;
-	return msBufferFrom((const uint8_t*)_msRecvTlBuf, (int64_t)r);
-}
-
-/**
- * Non-blocking send with offset. Returns bytes sent, 0 on EAGAIN, -1 on error.
- * Allows incremental sending from a sendQueue.
- */
-static inline int32_t msNetSendNonBlockBytes(int32_t fd, const uint8_t* data, int64_t len, int32_t offset) {
-	if (offset < 0 || offset >= len) return 0;
-	ms_ssize_t n;
-	do {
-		n = send(fd, (const char*)data + offset, (size_t)(len - offset), MS_SEND_FLAGS);
-	} while (n < 0 && ms_errno() == MS_EINTR);
-	if (n < 0 && ms_errno() == MS_EWOULDBLOCK) return 0;
-	if (n < 0) return -1;
-	return (int32_t)n;
-}
-
-/**
- * Set TCP_NODELAY on fd (low-latency, no Nagle buffering).
- */
-static inline void msNetSetTcpNoDelay(int32_t fd) {
-	int flag = 1;
-	setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, MS_SOCKOPT_CAST &flag, sizeof(flag));
-}
-
-/**
- * Set SO_NOSIGPIPE on macOS (equivalent to MSG_NOSIGNAL per-send on Linux).
- */
-static inline void msNetSetNoSigpipe(int32_t fd) {
-#ifdef SO_NOSIGPIPE
-	int flag = 1;
-	setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, MS_SOCKOPT_CAST &flag, sizeof(flag));
-#else
-	(void)fd;
-#endif
-}
 
 /* ===== HTTP Performance Helpers ===== */
 
