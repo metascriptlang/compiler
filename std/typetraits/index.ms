@@ -20,3 +20,7 @@ export extern function isObject<T>(): boolean;
 /** True when `T` is a plain object: an interface, a struct, an object-literal type, an array or a tuple, holding data and no behaviour of its own; false for a class instance, a function or closure, a `Proxy`, and everything `isObject<T>()` is false for. A distinct answers as its base. Answered while compiling, per instance. */
 @builtin("IsPlainObject")
 export extern function isPlainObject<T>(): boolean;
+
+/** True when `T` is a builtin scalar (an integer, float, `number`, `boolean` or `char`), so a `Map` or `Set` keyed by `T` hashes and compares it with the std's own `hash` and `==`; false for a distinct, enum, string, struct, tuple, nullable and every object, which may carry a user's. Answered while compiling, per instance. */
+@builtin("BuiltinKeyOps")
+export extern function builtinKeyOps<T>(): boolean;
