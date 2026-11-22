@@ -1,4 +1,3 @@
-// @xfail(raiser): the Raiser VM has no actors: stdout empty, exit 1
 // @stdout: log=begin;helper;alias;end;
 // @stdout: next=6
 // @stdout: later=begin;end;stored;
