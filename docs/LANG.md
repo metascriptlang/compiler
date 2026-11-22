@@ -5506,7 +5506,15 @@ A module-level `extern let` or `extern var` is module state with static storage,
 refused (`… which uses module-level 'guardCounter'`, guard
 `externVariableReachedFromTaskRefused`; Linux, macOS, 2026-11-20). A C variable each thread keeps
 for itself is declared `@threadLocal extern let` ([A thread-local module let](#a-thread-local-module-let)).
-`extern const` is not covered: taking its address is still refused as a stack escape.
+An `extern const` is module state with static storage too, and a task may read it as C's promise
+when its type holds no counted memory, as it may call a C `extern` function: a `Ptr<T>`, a number, a
+`bool`, a `cstring` or a plain struct of those. Corpus `externConstReadFromTask` has four tasks read a
+`Ptr<void>`, a `cstring`, a struct and an `int32` through callees and prints
+`true 6 7 41 true 6 7 41`; corpus `externConstAddressOutlivesTheCall` returns and keeps the address
+of an `extern const` struct (`true true true true 7 8`); both identical on c and danger, d87 Windows
+x64, 2026-11-22. An `extern const` whose type holds counted memory (`string[]`) is refused in a task
+as a module `const` of that type is (guard `externConstHoldingCountedMemoryRefused`). Not verified:
+JS, where the externs bind C symbols.
 
 The `from` string is formatted once, at the declaration, on every backend: `$1` becomes the
 declared name and `$$` a literal `$`; any other `$` sequence is refused there. So
