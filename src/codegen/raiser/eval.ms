@@ -3800,3 +3800,10 @@ test "engine: taking an element out reads it and stores the typed zero in its sl
 	const vm = evalVM(takeProbe);
 	assert vm.error == "" && vm.output == "720 727\n", `${vm.error} ${vm.output}`;
 }
+
+test "engine: an out or ref argument of a member that satisfies keeps writes into the field" {
+	const decl = "type T = { v: string | number }; const it = { v: 7 } satisfies T;"
+		+ " function setN(out x: number): void { x = 9; } function bump(ref x: number): void { x = x + 1; }";
+	const vm = evalVM(decl + " setN(it.v); console.log(it.v * 2); bump(it.v); console.log(it.v * 2);");
+	assert vm.error == "" && vm.output == "18\n20\n", `${vm.error} ${vm.output}`;
+}
