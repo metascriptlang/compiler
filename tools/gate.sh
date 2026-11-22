@@ -918,12 +918,16 @@ self_host_boot() {
       say "gate: self-host gen$n = gen$((n - 1)) (byte-identical fixed point)"
       rm -rf "$dir/boot$n"; return 0
     fi
-    [ -f "${cand}_link.rsp" ] || { rm -rf "$dir/boot$n"; say "FAIL self-host: gen1 wrote no link response file and gen$n differs from it"; return 1; }
-    if [ ! -f "${gen}_link.rsp" ]; then rm -rf "$dir/boot$n"; say "FAIL self-host: gen$n wrote no link response file"; return 1; fi
-    diffs=$(rsp_diff "${cand}_link.rsp" "${gen}_link.rsp")
-    if [ "$diffs" -eq 0 ]; then
+    diffs=""
+    [ -f "${cand}_link.rsp" ] && [ -f "${gen}_link.rsp" ] && diffs=$(rsp_diff "${cand}_link.rsp" "${gen}_link.rsp")
+    if [ "$diffs" = 0 ]; then
       say "gate: self-host gen$n = gen$((n - 1)) (fixed point)"
       rm -rf "$dir/boot$n"; return 0
+    fi
+    if [ "$n" -eq 3 ] && [ -z "$diffs" ]; then
+      rm -rf "$dir/boot$n"
+      say "FAIL self-host: no fixed point after 3 generations (gen2 and gen3 differ, and a generation wrote no link response file)"
+      return 1
     fi
     if [ "$n" -eq 3 ]; then
       cp "${gen}_link.rsp" "$dir/gen3_link.rsp"
@@ -933,9 +937,9 @@ self_host_boot() {
       say "  gen2 inputs: ${cand}_link.rsp · gen3 inputs: $dir/gen3_link.rsp"
       return 1
     fi
-    say "gate: self-host gen$n differs from gen$((n - 1)) in $diffs link inputs, building gen$((n + 1))"
+    say "gate: self-host gen$n differs from gen$((n - 1))${diffs:+ in $diffs link inputs}, building gen$((n + 1))"
     rm -f "$cand" "${cand}_link.rsp" "${cand%.exe}.pdb"
-    mv "$gen" "$cand" && mv "${gen}_link.rsp" "${cand}_link.rsp" || { say "FAIL self-host: cannot promote gen$n"; return 1; }
+    mv "$gen" "$cand" && { [ ! -f "${gen}_link.rsp" ] || mv "${gen}_link.rsp" "${cand}_link.rsp"; } || { say "FAIL self-host: cannot promote gen$n"; return 1; }
     [ ! -e "${gen%.exe}.pdb" ] || mv "${gen%.exe}.pdb" "${cand%.exe}.pdb"
     rm -rf "$dir/boot$n"
   done
@@ -1171,12 +1175,13 @@ n=\$(( \$(cat \$D/count) + 1 )); echo \$n >\$D/count
 [ ! -e \$D/fail.\$n ] || exit 3
 out=""; for a; do case \$a in --output=*) out=\${a#--output=} ;; esac; done
 mkdir -p "\$(dirname "\$out")"
-{ cat "\$0"; echo "# gen\$n"; } >"\$out"; chmod +x "\$out"
-{ cat \$D/rsp.\$n; echo "-Wl,--out=\$out"; } >"\${out}_link.rsp"
+tag="gen\$n"; [ ! -e \$D/tag.\$n ] || tag=\$(cat \$D/tag.\$n)
+{ cat \$D/fake; echo "# \$tag"; } >"\$out"; chmod +x "\$out"
+[ -e \$D/norsp ] || { cat \$D/rsp.\$n; echo "-Wl,--out=\$out"; } >"\${out}_link.rsp"
 : >"\${out%.exe}.pdb"
 FAKE
   setup() {
-    rm -rf "$d/out" "$d"/rsp.* "$d"/fail.*; mkdir -p "$d/out/gate"
+    rm -rf "$d/out" "$d"/rsp.* "$d"/fail.* "$d"/tag.* "$d/norsp"; mkdir -p "$d/out/gate"
     { cat "$d/fake"; echo "# gen1"; } >"$cand"; chmod +x "$cand"; echo 1 >"$d/count"
     printf 'a.o\nb.o\n' >"$d/rsp.1"; { cat "$d/rsp.1"; echo "-Wl,--out=$cand"; } >"${cand}_link.rsp"
     : >"${cand%.exe}.pdb"
@@ -1199,6 +1204,19 @@ FAKE
   printf '%s\n' "$got" >"$d/log"
   got=$(reds_of build "$d/log" 1 | paste -sd'|' -)
   [ "$got" = "self-host: no fixed point after 3 generations" ] || { printf 'FAIL boot: reds_of build: got "%s"\n' "$got"; bad=1; }
+  setup; touch "$d/norsp"; rm "${cand}_link.rsp"; echo same >"$d/tag.2"; echo same >"$d/tag.3"
+  got=$(self_host_boot "$cand" ""); rc=$?
+  { [ "$rc" -eq 0 ] && [[ "$got" == *"gen2 differs from gen1, building gen3"* ]] && [[ "$got" == *"gen3 = gen2 (byte-identical fixed point)"* ]] \
+    && [ "$(tail -1 "$cand")" = "# same" ] && [ "$(left)" = "msc.exe,msc.pdb" ]; } \
+    || { printf 'FAIL boot: no link response file, gen3 byte-identical: rc=%s left=%s out "%s"\n' "$rc" "$(left)" "$got"; bad=1; }
+  setup; touch "$d/norsp"; rm "${cand}_link.rsp"
+  got=$(self_host_boot "$cand" ""); rc=$?
+  { [ "$rc" -eq 1 ] && [[ "$got" == *"FAIL self-host: no fixed point after 3 generations (gen2 and gen3 differ, and a generation wrote no link response file)"* ]] \
+    && [ "$(left)" = "msc.exe,msc.pdb" ]; } \
+    || { printf 'FAIL boot: no link response file, no fixed point: rc=%s left=%s out "%s"\n' "$rc" "$(left)" "$got"; bad=1; }
+  printf '%s\n' "$got" >"$d/log"
+  got=$(reds_of build "$d/log" 1 | paste -sd'|' -)
+  [ "$got" = "self-host: no fixed point after 3 generations" ] || { printf 'FAIL boot: reds_of without link response file: got "%s"\n' "$got"; bad=1; }
   setup; touch "$d/fail.2"
   got=$(self_host_boot "$cand" ""); rc=$?
   { [ "$rc" -eq 1 ] && [[ "$got" == *"FAIL self-host: gen2 build failed (exit 3)"* ]] && [ "$(left)" = "msc.exe,msc.exe_link.rsp,msc.pdb" ]; } \
