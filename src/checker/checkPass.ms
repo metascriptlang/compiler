@@ -15,7 +15,8 @@ import { IdentCache, createIdentCache, getIdentId } from "./idents";
 import { Module, ModuleGraph, createModuleGraph, createModule } from "../module/graph";
 import { readFile, writeFile, ensureDir, isFile, removeAll } from "std/fs";
 import { env, cwd } from "std/process";
-import { parseAsBuildOf } from "../parser/context";
+import { parseAsBuildOf, getParserDefines, setParserDefines } from "../parser/context";
+import { createDefineTable, defineSymbol as defineBuildSymbol } from "../compiler/defines";
 import { backendName, backendOfExtension } from "../module/resolver";
 import { resolveRuntimeDir, isBuiltinStubHeader } from "../utils/path";
 import { join, normalize, isAbsolute } from "std/fs/path";
@@ -4874,7 +4875,7 @@ interface SharedPrelude {
 let _preludeCtxByKey: Map<string, SharedPrelude> = new Map<string, SharedPrelude>();
 
 export function preludeContextFor(stdPath: string, backendExt: string, dispatchRegistry: DispatchRegistry = createDispatchRegistry()): CheckerContext {
-	const key = backendExt + "|" + stdPath;
+	const key = preludePackKey(stdPath, backendExt);
 	let shared = _preludeCtxByKey.get(key);
 	if (shared == null) {
 		const built = asPreludeBuild(backendExt, () => buildPreludeUnderDefines(stdPath, backendExt, createDispatchRegistry()));
@@ -5022,6 +5023,27 @@ test "a check outside a module graph hands compile-time evaluation no other comp
 		const outer = getComptimeOuterCtx()!;
 		assert outer.program == pr.value;
 		assert outer.registry == null && outer.graph == null && outer.module == null && outer.preludeCtx == null;
+	}
+}
+
+test "the shared prelude is kept per define set, as its pack is, and the same defines reuse it" {
+	const saved = getParserDefines();
+	try {
+		const std = resolveRuntimeDir() != "" ? join(resolveRuntimeDir(), "std") : "";
+		setParserDefines(createDefineTable());
+		const _first = standalonePreludeCtx();
+		const kept = _preludeCtxByKey.size;
+		const reused = _preludeCtxByKey.get(preludePackKey(std, ".cms"));
+		const _again = standalonePreludeCtx();
+		assert _preludeCtxByKey.size == kept;
+		assert _preludeCtxByKey.get(preludePackKey(std, ".cms")) == reused;
+		const solana = createDefineTable();
+		defineBuildSymbol(solana, "solana", "true");
+		setParserDefines(solana);
+		const _other = standalonePreludeCtx();
+		assert _preludeCtxByKey.size == kept + 1;
+	} finally {
+		setParserDefines(saved);
 	}
 }
 
