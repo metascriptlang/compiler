@@ -3066,9 +3066,7 @@ function isLiteralKindType(t: Type): boolean {
 
 // `e satisfies T` checks e with T as its contextual type and keeps e's own type.
 // The relation is into Readonly<T> because satisfies makes no alias of e; an object literal
-// retyped by ownLiteralShape was already checked against T itself. A literal no other name holds
-// stays the T it was built as when its slot takes T but not the narrowed shape, as the same literal
-// without `satisfies` does; a named value keeps the shape, so nothing writes through a wider T.
+// retyped by ownLiteralShape was already checked against T itself.
 function checkSatisfiesExpr(ctx: CheckerContext, node: Node, expectedType: Type | null): void {
 	const d = node.data as SatisfiesExprData;
 	const typeLoc = node.typeExpr != null ? node.typeExpr.location : node.location;
