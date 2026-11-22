@@ -887,6 +887,27 @@ static void takeOfAFirstChunkPopsAtMostTheBound(void) {
     msHeapReturnIdle();
 }
 
+static void pageCarveLeavesTheEmptiedStackAlone(void) {
+    phase = "a page carve of a class with queued stale entries marks no return due and reads the clock no more than with none";
+    msHeapReturnIdle();
+    CHECK(region()->emptied == NULL);
+    unsigned reads = probeClockReads;
+    unsigned char* bare = msHeapAlloc(OTHER_CELL);
+    unsigned bareReads = probeClockReads - reads;
+    msHeapFree(bare);
+    msHeapReturnIdle();
+    takeStaleChunksAgain();
+    int64_t due = region()->returnDue;
+    reads = probeClockReads;
+    unsigned char* other = msHeapAlloc(OTHER_CELL);
+    CHECK(emptiedLength() >= STALE_CHUNKS - MS_HEAP_TAKE_POPS - 1);
+    CHECK(region()->returnDue == due);
+    CHECK(probeClockReads - reads <= bareReads);
+    staleChunksAreDroppedByTheTimedReturn();
+    msHeapFree(other);
+    msHeapReturnIdle();
+}
+
 static void takeUsesAnEmptiedChunkOnTopOfStaleEntries(void) {
     phase = "the first chunk of a class takes an all-free queued chunk on top of the stale entries and carves nothing";
     takeStaleChunksAgain();
@@ -1200,6 +1221,8 @@ int32_t msAllocatorIdleChecks(void) {
     takeOfAFirstChunkPopsAtMostTheBound();
     freeChunksSound();
     takeUsesAnEmptiedChunkOnTopOfStaleEntries();
+    freeChunksSound();
+    pageCarveLeavesTheEmptiedStackAlone();
     freeChunksSound();
     dueChunksGoBackATurnsShareAtATime();
     freeChunksSound();
