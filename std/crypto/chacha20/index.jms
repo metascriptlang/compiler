@@ -3,6 +3,10 @@
  * (nonce(24) || cipherText || mac(16)). WebCrypto has no ChaCha20, so every form runs the portable
  * code in `std/crypto/pure`, and the async forms call the `*Sync` forms.
  *
+ * The `*WithNonce` forms take the nonce from the caller and return cipherText || mac(16) with no nonce
+ * prefix: `sealIetfWithNonce` is RFC 8439 under a 12-byte nonce, `sealXChaChaWithNonce` XChaCha20-Poly1305
+ * under a 24-byte one, each with its `open` twin. Nothing detects a reused nonce.
+ *
  * A `ChaChaKey` holds its key words for as long as it is referenced; JavaScript runs no destructor, so
  * nothing wipes them.
  */
@@ -17,7 +21,7 @@ export { CryptoError, CryptoErrorKind } from "../errors";
 
 when (!nodejs) {
 	import { outputArray, outputBuffer } from "../pure/bytes";
-	import { xchachaSealInto, xchachaOpenInto } from "../pure/chacha";
+	import { xchachaSealInto, xchachaOpenInto, xchachaSealWithNonceInto, xchachaOpenWithNonceInto, chacha20Poly1305SealInto, chacha20Poly1305OpenInto } from "../pure/chacha";
 }
 
 when (nodejs) {
@@ -41,22 +45,24 @@ function msChaNodeOut(parts) {
 	return out;
 }
 function msChaNodeIv(nonce) {
+	const n = msChaNodeIn(nonce);
+	if (n.length == 12) return n;
 	const iv = new Uint8Array(12);
-	for (let i = 0; i < 8; i++) iv[4 + i] = nonce[16 + i];
+	for (let i = 0; i < 8; i++) iv[4 + i] = n[16 + i];
 	return iv;
 }
-function msChaNodeSeal(subkey, nonce, plain, aad) {
+function msChaNodeSealIv(key, iv, plain, aad) {
 	const text = msChaNodeIn(plain);
-	const c = createCipheriv("chacha20-poly1305", Uint8Array.from(subkey), msChaNodeIv(nonce), { authTagLength: 16 });
+	const c = createCipheriv("chacha20-poly1305", Uint8Array.from(key), iv, { authTagLength: 16 });
 	c.setAAD(msChaNodeIn(aad), { plaintextLength: text.length });
 	const head = c.update(text);
 	const tail = c.final();
-	return msChaNodeOut([nonce, head, tail, c.getAuthTag()]);
+	return msChaNodeOut([head, tail, c.getAuthTag()]);
 }
-function msChaNodeOpen(subkey, sealed, aad) {
+function msChaNodeOpenIv(key, iv, sealed, aad) {
 	const all = msChaNodeIn(sealed);
-	const body = all.subarray(24, all.length - 16);
-	const d = createDecipheriv("chacha20-poly1305", Uint8Array.from(subkey), msChaNodeIv(all), { authTagLength: 16 });
+	const body = all.subarray(0, all.length - 16);
+	const d = createDecipheriv("chacha20-poly1305", Uint8Array.from(key), iv, { authTagLength: 16 });
 	d.setAuthTag(all.subarray(all.length - 16));
 	d.setAAD(msChaNodeIn(aad), { plaintextLength: body.length });
 	const head = d.update(body);
@@ -65,10 +71,21 @@ function msChaNodeOpen(subkey, sealed, aad) {
 	} catch (e) {
 		return null;
 	}
+}
+function msChaNodeSeal(subkey, nonce, plain, aad) {
+	return msChaNodeOut([nonce, msChaNodeSealIv(subkey, msChaNodeIv(nonce), plain, aad)]);
+}
+function msChaNodeOpen(subkey, sealed, aad) {
+	const all = msChaNodeIn(sealed);
+	return msChaNodeOpenIv(subkey, msChaNodeIv(all), all.subarray(24), aad);
 }`);
 
 	extern function nodeSeal(subkey: Readonly<uint8[]>, nonce: Uint8Array, plain: NodeInput, aad: NodeInput): Uint8Array from "msChaNodeSeal(#, #, #, #)";
 	extern function nodeOpen(subkey: Readonly<uint8[]>, sealed: NodeInput, aad: NodeInput): Uint8Array | null from "msChaNodeOpen(#, #, #)";
+
+	extern function nodeSealIv(key: Readonly<uint8[]>, iv: Uint8Array, plain: NodeInput, aad: NodeInput): Uint8Array from "msChaNodeSealIv(#, #, #, #)";
+	extern function nodeOpenIv(key: Readonly<uint8[]>, iv: Uint8Array, sealed: NodeInput, aad: NodeInput): Uint8Array | null from "msChaNodeOpenIv(#, #, #, #)";
+	extern function nodeIv(nonce: NodeInput): Uint8Array from "msChaNodeIv(#)";
 
 	function sealNode(key: ChaChaKey, plain: NodeInput, aad: NodeInput): Result<Buffer, CryptoError> {
 		const nonce = randomBytesSync(24);
@@ -85,6 +102,29 @@ function msChaNodeOpen(subkey, sealed, aad) {
 		const plain = nodeOpen(xchachaSubkey(key._words, nodeInputHead(sealed, 24)), sealed, aad);
 		if (plain == null) {
 			return Result.err(cryptoError(CryptoErrorKind.AuthenticationFailed, "open", "authentication tag mismatch"));
+		}
+		return Result.ok(bufferOver(plain));
+	}
+
+	function sealWithNonceNode(key: ChaChaKey, nonceIn: NodeInput, plain: NodeInput, aad: NodeInput, nonceLength: int32, operation: string): Result<Buffer, CryptoError> {
+		if (nodeInputLength(nonceIn) != nonceLength) {
+			return Result.err(cryptoError(CryptoErrorKind.InvalidInput, operation, `nonce must be ${nonceLength} bytes`));
+		}
+		const cipherKey = nonceLength == 12 ? key._raw : xchachaSubkey(key._words, nodeInputHead(nonceIn, 24));
+		return Result.ok(bufferOver(nodeSealIv(cipherKey, nodeIv(nonceIn), plain, aad)));
+	}
+
+	function openWithNonceNode(key: ChaChaKey, nonceIn: NodeInput, sealed: NodeInput, aad: NodeInput, nonceLength: int32, operation: string): Result<Buffer, CryptoError> {
+		if (nodeInputLength(nonceIn) != nonceLength) {
+			return Result.err(cryptoError(CryptoErrorKind.InvalidInput, operation, `nonce must be ${nonceLength} bytes`));
+		}
+		if (nodeInputLength(sealed) < 16) {
+			return Result.err(cryptoError(CryptoErrorKind.InvalidInput, operation, "sealed data too short (need mac)"));
+		}
+		const cipherKey = nonceLength == 12 ? key._raw : xchachaSubkey(key._words, nodeInputHead(nonceIn, 24));
+		const plain = nodeOpenIv(cipherKey, nodeIv(nonceIn), sealed, aad);
+		if (plain == null) {
+			return Result.err(cryptoError(CryptoErrorKind.AuthenticationFailed, operation, "authentication tag mismatch"));
 		}
 		return Result.ok(bufferOver(plain));
 	}
@@ -162,4 +202,83 @@ export function openSync<S extends ByteInput, A extends ByteInput>(key: ChaChaKe
 
 export function open<S extends ByteInput, A extends ByteInput>(key: ChaChaKey, sealedBytes: S, aad: A = ""): Promise<Result<Buffer, CryptoError>> {
 	return Promise.resolve(openSync(key, sealedBytes, aad));
+}
+
+function sealWithNonce<N extends ByteInput, P extends ByteInput, A extends ByteInput>(key: ChaChaKey, nonce: N, plainText: P, aad: A, nonceLength: int32, operation: string): Result<Buffer, CryptoError> {
+	when (nodejs) {
+		return sealWithNonceNode(key, nodeInput(nonce), nodeInput(plainText), nodeInput(aad), nonceLength, operation);
+	} else {
+		const nonceBytes = typeof nonce == "string" ? nonce.asBytes() : nonce;
+		if (nonceBytes.length != nonceLength) {
+			return Result.err(cryptoError(CryptoErrorKind.InvalidInput, operation, `nonce must be ${nonceLength} bytes`));
+		}
+		const text = typeof plainText == "string" ? plainText.asBytes() : plainText;
+		const aadBytes = typeof aad == "string" ? aad.asBytes() : aad;
+		const sealed = outputArray(text.length + 16);
+		const done = nonceLength == 12 ?
+			chacha20Poly1305SealInto(key._words, nonceBytes, aadBytes, text, sealed) :
+			xchachaSealWithNonceInto(key._words, nonceBytes, aadBytes, text, sealed);
+		if (!done) {
+			return Result.err(cryptoError(CryptoErrorKind.EncryptionFailed, operation, "ChaCha20-Poly1305 encryption failed"));
+		}
+		return Result.ok(outputBuffer(sealed));
+	}
+}
+
+function openWithNonce<N extends ByteInput, S extends ByteInput, A extends ByteInput>(key: ChaChaKey, nonce: N, sealedBytes: S, aad: A, nonceLength: int32, operation: string): Result<Buffer, CryptoError> {
+	when (nodejs) {
+		return openWithNonceNode(key, nodeInput(nonce), nodeInput(sealedBytes), nodeInput(aad), nonceLength, operation);
+	} else {
+		const nonceBytes = typeof nonce == "string" ? nonce.asBytes() : nonce;
+		if (nonceBytes.length != nonceLength) {
+			return Result.err(cryptoError(CryptoErrorKind.InvalidInput, operation, `nonce must be ${nonceLength} bytes`));
+		}
+		const sealed = typeof sealedBytes == "string" ? sealedBytes.asBytes() : sealedBytes;
+		if (sealed.length < 16) {
+			return Result.err(cryptoError(CryptoErrorKind.InvalidInput, operation, "sealed data too short (need mac)"));
+		}
+		const aadBytes = typeof aad == "string" ? aad.asBytes() : aad;
+		const plain = outputArray(sealed.length - 16);
+		const done = nonceLength == 12 ?
+			chacha20Poly1305OpenInto(key._words, nonceBytes, aadBytes, sealed, plain) :
+			xchachaOpenWithNonceInto(key._words, nonceBytes, aadBytes, sealed, plain);
+		if (!done) {
+			return Result.err(cryptoError(CryptoErrorKind.AuthenticationFailed, operation, "authentication tag mismatch"));
+		}
+		return Result.ok(outputBuffer(plain));
+	}
+}
+
+/** ChaCha20-Poly1305 (RFC 8439) under a 12-byte nonce the caller supplies. Returns cipherText || mac(16). Never seal two messages under one key and nonce. */
+export function sealIetfWithNonceSync<N extends ByteInput, P extends ByteInput, A extends ByteInput>(key: ChaChaKey, nonce: N, plainText: P, aad: A = ""): Result<Buffer, CryptoError> {
+	return sealWithNonce(key, nonce, plainText, aad, 12, "sealIetfWithNonce");
+}
+
+export function sealIetfWithNonce<N extends ByteInput, P extends ByteInput, A extends ByteInput>(key: ChaChaKey, nonce: N, plainText: P, aad: A = ""): Promise<Result<Buffer, CryptoError>> {
+	return Promise.resolve(sealIetfWithNonceSync(key, nonce, plainText, aad));
+}
+
+export function openIetfWithNonceSync<N extends ByteInput, S extends ByteInput, A extends ByteInput>(key: ChaChaKey, nonce: N, sealedBytes: S, aad: A = ""): Result<Buffer, CryptoError> {
+	return openWithNonce(key, nonce, sealedBytes, aad, 12, "openIetfWithNonce");
+}
+
+export function openIetfWithNonce<N extends ByteInput, S extends ByteInput, A extends ByteInput>(key: ChaChaKey, nonce: N, sealedBytes: S, aad: A = ""): Promise<Result<Buffer, CryptoError>> {
+	return Promise.resolve(openIetfWithNonceSync(key, nonce, sealedBytes, aad));
+}
+
+/** XChaCha20-Poly1305 under a 24-byte nonce the caller supplies. Returns cipherText || mac(16). Never seal two messages under one key and nonce. */
+export function sealXChaChaWithNonceSync<N extends ByteInput, P extends ByteInput, A extends ByteInput>(key: ChaChaKey, nonce: N, plainText: P, aad: A = ""): Result<Buffer, CryptoError> {
+	return sealWithNonce(key, nonce, plainText, aad, 24, "sealXChaChaWithNonce");
+}
+
+export function sealXChaChaWithNonce<N extends ByteInput, P extends ByteInput, A extends ByteInput>(key: ChaChaKey, nonce: N, plainText: P, aad: A = ""): Promise<Result<Buffer, CryptoError>> {
+	return Promise.resolve(sealXChaChaWithNonceSync(key, nonce, plainText, aad));
+}
+
+export function openXChaChaWithNonceSync<N extends ByteInput, S extends ByteInput, A extends ByteInput>(key: ChaChaKey, nonce: N, sealedBytes: S, aad: A = ""): Result<Buffer, CryptoError> {
+	return openWithNonce(key, nonce, sealedBytes, aad, 24, "openXChaChaWithNonce");
+}
+
+export function openXChaChaWithNonce<N extends ByteInput, S extends ByteInput, A extends ByteInput>(key: ChaChaKey, nonce: N, sealedBytes: S, aad: A = ""): Promise<Result<Buffer, CryptoError>> {
+	return Promise.resolve(openXChaChaWithNonceSync(key, nonce, sealedBytes, aad));
 }

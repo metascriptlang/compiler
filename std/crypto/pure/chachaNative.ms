@@ -5,7 +5,15 @@ import { bytesOf, wipeIfCopied, outputArray, outputBuffer } from "./bytes";
 import { randomOctets, randomInto } from "./random";
 import { store32LE } from "./endian";
 import { wipeBytes, wipeWords } from "./secret";
-import { keyWords, xchachaSealInto, xchachaOpenInto } from "./chacha";
+import {
+	keyWords,
+	xchachaSealInto,
+	xchachaOpenInto,
+	xchachaSealWithNonceInto,
+	xchachaOpenWithNonceInto,
+	chacha20Poly1305SealInto,
+	chacha20Poly1305OpenInto,
+} from "./chacha";
 
 export { CryptoError, CryptoErrorKind } from "../errors";
 
@@ -126,4 +134,154 @@ export function open<S extends ByteInput, A extends ByteInput>(
 	aad: A = "",
 ): Promise<Result<Buffer, CryptoError>> {
 	return Promise.resolve(openSync(key, sealedBytes, aad));
+}
+
+function sealWithNonce<N extends ByteInput, P extends ByteInput, A extends ByteInput>(
+	key: ChaChaKey,
+	nonce: N,
+	plainText: P,
+	aad: A,
+	nonceLength: int32,
+	operation: string,
+): Result<Buffer, CryptoError> {
+	const words = liveWords(key, operation);
+	const nonceBytes = (typeof nonce == "string" ? nonce.asBytes() : nonce);
+	if (nonceBytes.length != nonceLength) {
+		return Result.err(cryptoError(
+			CryptoErrorKind.InvalidInput,
+			operation, `nonce must be ${nonceLength} bytes`,
+		));
+	}
+	const plain = (typeof plainText == "string" ? plainText.asBytes() : plainText);
+	const aadBytes = (typeof aad == "string" ? aad.asBytes() : aad);
+	const sealed = outputArray(plain.length + 16);
+	const done = nonceLength == 12 ?
+		chacha20Poly1305SealInto(words, nonceBytes, aadBytes, plain, sealed) :
+		xchachaSealWithNonceInto(words, nonceBytes, aadBytes, plain, sealed);
+	if (!done) {
+		return Result.err(cryptoError(
+			CryptoErrorKind.EncryptionFailed,
+			operation, "ChaCha20-Poly1305 encryption failed",
+		));
+	}
+	return Result.ok(outputBuffer(sealed));
+}
+
+function openWithNonce<N extends ByteInput, S extends ByteInput, A extends ByteInput>(
+	key: ChaChaKey,
+	nonce: N,
+	sealedBytes: S,
+	aad: A,
+	nonceLength: int32,
+	operation: string,
+): Result<Buffer, CryptoError> {
+	const words = liveWords(key, operation);
+	const nonceBytes = (typeof nonce == "string" ? nonce.asBytes() : nonce);
+	if (nonceBytes.length != nonceLength) {
+		return Result.err(cryptoError(
+			CryptoErrorKind.InvalidInput,
+			operation, `nonce must be ${nonceLength} bytes`,
+		));
+	}
+	const sealed = (typeof sealedBytes == "string" ? sealedBytes.asBytes() : sealedBytes);
+	if (sealed.length < 16) {
+		return Result.err(cryptoError(
+			CryptoErrorKind.InvalidInput,
+			operation, "sealed data too short (need mac)",
+		));
+	}
+	const aadBytes = (typeof aad == "string" ? aad.asBytes() : aad);
+	const plain = outputArray(sealed.length - 16);
+	const done = nonceLength == 12 ?
+		chacha20Poly1305OpenInto(words, nonceBytes, aadBytes, sealed, plain) :
+		xchachaOpenWithNonceInto(words, nonceBytes, aadBytes, sealed, plain);
+	if (!done) {
+		return Result.err(cryptoError(
+			CryptoErrorKind.AuthenticationFailed,
+			operation, "authentication tag mismatch",
+		));
+	}
+	return Result.ok(outputBuffer(plain));
+}
+
+/**
+ * ChaCha20-Poly1305 (RFC 8439) under a 12-byte nonce the caller supplies. Returns cipherText || mac(16); the
+ * caller transports the nonce. Never seal two messages under one key and nonce: nothing here detects reuse.
+ */
+export function sealIetfWithNonceSync<N extends ByteInput, P extends ByteInput, A extends ByteInput>(
+	key: ChaChaKey,
+	nonce: N,
+	plainText: P,
+	aad: A = "",
+): Result<Buffer, CryptoError> {
+	return sealWithNonce(key, nonce, plainText, aad, 12, "sealIetfWithNonce");
+}
+
+export function sealIetfWithNonce<N extends ByteInput, P extends ByteInput, A extends ByteInput>(
+	key: ChaChaKey,
+	nonce: N,
+	plainText: P,
+	aad: A = "",
+): Promise<Result<Buffer, CryptoError>> {
+	return Promise.resolve(sealIetfWithNonceSync(key, nonce, plainText, aad));
+}
+
+/** Opens cipherText || mac(16) sealed by `sealIetfWithNonceSync` under the same nonce. */
+export function openIetfWithNonceSync<N extends ByteInput, S extends ByteInput, A extends ByteInput>(
+	key: ChaChaKey,
+	nonce: N,
+	sealedBytes: S,
+	aad: A = "",
+): Result<Buffer, CryptoError> {
+	return openWithNonce(key, nonce, sealedBytes, aad, 12, "openIetfWithNonce");
+}
+
+export function openIetfWithNonce<N extends ByteInput, S extends ByteInput, A extends ByteInput>(
+	key: ChaChaKey,
+	nonce: N,
+	sealedBytes: S,
+	aad: A = "",
+): Promise<Result<Buffer, CryptoError>> {
+	return Promise.resolve(openIetfWithNonceSync(key, nonce, sealedBytes, aad));
+}
+
+/**
+ * XChaCha20-Poly1305 under a 24-byte nonce the caller supplies. Returns cipherText || mac(16); the caller
+ * transports the nonce. Never seal two messages under one key and nonce: nothing here detects reuse.
+ */
+export function sealXChaChaWithNonceSync<N extends ByteInput, P extends ByteInput, A extends ByteInput>(
+	key: ChaChaKey,
+	nonce: N,
+	plainText: P,
+	aad: A = "",
+): Result<Buffer, CryptoError> {
+	return sealWithNonce(key, nonce, plainText, aad, 24, "sealXChaChaWithNonce");
+}
+
+export function sealXChaChaWithNonce<N extends ByteInput, P extends ByteInput, A extends ByteInput>(
+	key: ChaChaKey,
+	nonce: N,
+	plainText: P,
+	aad: A = "",
+): Promise<Result<Buffer, CryptoError>> {
+	return Promise.resolve(sealXChaChaWithNonceSync(key, nonce, plainText, aad));
+}
+
+/** Opens cipherText || mac(16) sealed by `sealXChaChaWithNonceSync` under the same nonce. */
+export function openXChaChaWithNonceSync<N extends ByteInput, S extends ByteInput, A extends ByteInput>(
+	key: ChaChaKey,
+	nonce: N,
+	sealedBytes: S,
+	aad: A = "",
+): Result<Buffer, CryptoError> {
+	return openWithNonce(key, nonce, sealedBytes, aad, 24, "openXChaChaWithNonce");
+}
+
+export function openXChaChaWithNonce<N extends ByteInput, S extends ByteInput, A extends ByteInput>(
+	key: ChaChaKey,
+	nonce: N,
+	sealedBytes: S,
+	aad: A = "",
+): Promise<Result<Buffer, CryptoError>> {
+	return Promise.resolve(openXChaChaWithNonceSync(key, nonce, sealedBytes, aad));
 }
