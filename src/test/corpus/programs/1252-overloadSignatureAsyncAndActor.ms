@@ -1,4 +1,3 @@
-// @xfail(raiser): the Raiser VM has no actors: stdout empty, exit 1
 // @stdout: 2 s7 s7 3 s4
 // note: an overload signature's return types the awaited value of an actor call or an async function, the future itself stays a future.
 actor Maker {

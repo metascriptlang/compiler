@@ -1,4 +1,3 @@
-// @xfail(raiser): the Raiser VM has no actors and no per-thread cycle root sets, which this program pins
 // @stdout: open 1
 // @stdout: beat enters
 // @stdout: beat 1000
