@@ -2057,6 +2057,11 @@ function typeBinaryOperands(ctx: CheckerContext, node: Node, d: BinaryExprData, 
 		&& d.operator != "instanceof") {
 		addError(ctx, "operator '" + d.operator + "' cannot be applied to 'unknown' — narrow with an explicit cast", node.location.line, node.location.column);
 	}
+	if (d.operator == "+=" && effLeft != null && effRight != null && isNumeric(effLeft) && isStringLike(effRight)) {
+		addError(ctx, "Type 'string' is not assignable to type '" + typeDisplayName(effLeft) + "'", d.right.location.line, d.right.location.column);
+		node.nodeType = errorType();
+		return;
+	}
 	if ((d.operator == "+" || d.operator == "+=") && effLeft != null && effRight != null) {
 		const textOperand = isStringLike(effLeft) ? d.right : (isStringLike(effRight) ? d.left : null);
 		const textless = textOperand != null ? textlessValue(textOperand == d.right ? effRight : effLeft) : "";
