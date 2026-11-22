@@ -3,7 +3,7 @@
 import { membersOf } from "./unitsInCheck";
 import { Type, TypeKind, TypeFlag, SymbolKind, CallingConvention, Node, NodeKind, NodeFlag, MethodDeclData, DecoratedDeclData } from "../ast/node";
 import { makeSymbol, classDeclNodeOf } from "./symbol";
-import { signatureText, paramModeWord, isReadonlyArray, createReadonlyArray, noteHeldBeyond, classDistance, isNumeric, createPromise, neverType, isIntegerType, isFloatType, integerRank, skipModifier, numberType, stringType, booleanType, voidType, nullType, inferredType, createPrimitive, createArray, createFunction, createStruct, createUnion, createEnum, createResult, createRef, createPtr, createCursor, createDistinct, createGenericParam, createSizedArray, createSpan, createEnumLiteral, getMinArity, isAtomicRef, isReadonlyView, createReadonlyView, propagateReadonlyView, isAllStringLiteralUnion, isBrandDistinct, distinctWidenBody, unwrapRefBase, isMaybeType, unwrapRef, isTagCarriedUnion, isPrimitiveUnionMember, primitiveMemberIndexInUnion, peelToStruct, peelTransparentInstance, hasGenericParams, unwrapRefNullUnion, createBitSet, isUnresolvedType, isUnknownType, unknownType, isNonPrimitiveType, unknownRefusal, UnknownRefusal, substituteParams, typeDisplayName, isValuePointee, classAncestorInstance, isAwaitable, variantKeyMember, literalUnionBase, numberLiteralBase, matchUnionBehindInstance, storesNothing, createBooleanLiteral, int32Type, classBodyOf, derivesFromClass, peelToStructOrUnion, isVarargs, unwrapVarargs, UnifyBindings, instantiatedUnionBehind, createUnifyBindings, sameDeclaredSym, isOwnedRef, isUnownedSlot, withoutUnowned, isOutParam, isStringLike, isArrayType, typedArrayElement, nullableUnionOf, heldAt } from "./types";
+import { positionalFieldsOf, signatureText, paramModeWord, isReadonlyArray, createReadonlyArray, noteHeldBeyond, classDistance, isNumeric, createPromise, neverType, isIntegerType, isFloatType, integerRank, skipModifier, numberType, stringType, booleanType, voidType, nullType, inferredType, createPrimitive, createArray, createFunction, createStruct, createUnion, createEnum, createResult, createRef, createPtr, createCursor, createDistinct, createGenericParam, createSizedArray, createSpan, createEnumLiteral, getMinArity, isAtomicRef, isReadonlyView, createReadonlyView, propagateReadonlyView, isAllStringLiteralUnion, isBrandDistinct, distinctWidenBody, unwrapRefBase, isMaybeType, unwrapRef, isTagCarriedUnion, isPrimitiveUnionMember, primitiveMemberIndexInUnion, peelToStruct, peelTransparentInstance, hasGenericParams, unwrapRefNullUnion, createBitSet, isUnresolvedType, isUnknownType, unknownType, isNonPrimitiveType, unknownRefusal, UnknownRefusal, substituteParams, typeDisplayName, isValuePointee, classAncestorInstance, isAwaitable, variantKeyMember, literalUnionBase, numberLiteralBase, matchUnionBehindInstance, storesNothing, createBooleanLiteral, int32Type, classBodyOf, derivesFromClass, peelToStructOrUnion, isVarargs, unwrapVarargs, UnifyBindings, instantiatedUnionBehind, createUnifyBindings, sameDeclaredSym, isOwnedRef, isUnownedSlot, withoutUnowned, isOutParam, isStringLike, isArrayType, typedArrayElement, nullableUnionOf, heldAt } from "./types";
 import { resolveRuntimeDir } from "../utils/path";
 import { join } from "std/fs/path";
 
@@ -1308,19 +1308,34 @@ function writeBackHint(field: string, here: Type, wide: Type, target: Type): str
 		+ typeDisplayName(here);
 }
 
-// The first field a view would widen while it can still write it, or empty.
+// The first field a view would widen while it can still write it, or empty. A union target is
+// searched member by member, the member the value matched answering for the whole target.
 function writableFieldHint(source: Type | null, target: Type | null): string {
 	if (source == null || target == null || isReadonlyView(target)) return "";
 	const s = unwrapRefBase(skipModifier(source) as Type);
-	const t = unwrapRefBase(skipModifier(objectShapeTarget(source, target)) as Type);
-	if (s.kind != TypeKind.Struct || t.kind != TypeKind.Struct || t.typeNames.length > s.typeNames.length) return "";
+	if (s.kind != TypeKind.Struct) return "";
+	const shape = skipModifier(objectShapeTarget(source, target)) as Type;
+	const direct = positionalFieldsOf(shape);
+	if (direct != null) return writableFieldHintAt(s, direct, target);
+	const behind = instantiatedUnionBehind(shape);
+	if (behind.kind != TypeKind.Union) return "";
+	for (const member of behind.typeChildren) {
+		const body = member == null ? null : positionalFieldsOf(member);
+		const hint = body == null ? "" : writableFieldHintAt(s, body, target);
+		if (hint != "") return hint;
+	}
+	return "";
+}
+
+function writableFieldHintAt(s: Type, t: Type, target: Type | null): string {
+	if (t.typeNames.length > s.typeNames.length) return "";
 	for (let i = 0; i < t.typeNames.length; i += 1) {
 		if (s.typeNames[i] != t.typeNames[i]) return "";
 		if (i >= s.typeChildren.length || i >= t.typeChildren.length) return "";
 		const held = heldAt(s, i as int32);
-		if (held != null && heldAt(t, i as int32) == null && sameType(s.typeChildren[i], t.typeChildren[i])) return writeBackHint(t.typeNames[i], held, t.typeChildren[i], target);
+		if (held != null && heldAt(t, i as int32) == null && sameType(s.typeChildren[i], t.typeChildren[i])) return writeBackHint(t.typeNames[i], held, t.typeChildren[i], target!);
 		if (!sameType(s.typeChildren[i], t.typeChildren[i]) && isAssignable(s.typeChildren[i], createReadonlyView(t.typeChildren[i]))) {
-			return writeBackHint(t.typeNames[i], s.typeChildren[i], t.typeChildren[i], target);
+			return writeBackHint(t.typeNames[i], s.typeChildren[i], t.typeChildren[i], target!);
 		}
 	}
 	return "";

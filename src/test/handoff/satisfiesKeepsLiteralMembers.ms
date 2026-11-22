@@ -344,3 +344,13 @@ test "satisfiesKeepsLiteralMembers: a nested literal under a nullable or union f
 	assert hasError(NESTED + "type Outer = { next: Inner | null };\nconst o = { next: { kind: \"a\", n: 1 } } satisfies Outer;\no.next = null;", "'null' is not assignable to type '{ kind: \"a\" | \"b\"; n: number; }'");
 	assert hasError(NESTED + "type Outer = { next: Inner | null };\nfunction take(x: Outer): void {}\nconst o = { next: { kind: \"a\", n: 1 } } satisfies Outer;\ntake(o);", "the target can write it back");
 }
+
+test "satisfiesKeepsLiteralMembers: the write-back hint names the member of a union target the value matched, and a generic target" {
+	const hint = "field 'n' is number here but number | string in the target, and the target can write it back: declare the parameter Readonly<";
+	const variants = "type A = { kind: \"a\"; n: number | string };\ntype B = { kind: \"b\"; s: string };\n";
+	assert hasError(variants + "function take(x: A | B): void {}\nconst a = { kind: \"a\", n: 3 } satisfies A | B;\ntake(a);", hint);
+	assert hasError(variants + "function take(x: B | A): void {}\nconst a = { kind: \"a\", n: 3 } satisfies A | B;\ntake(a);", hint);
+	assert hasError("type Box<T> = { v: T | null; w: string | number };\nfunction take(b: Box<number>): void {}\nconst box = { v: 2, w: 5 } satisfies Box<number>;\ntake(box);",
+		"field 'v' is number here but number | null in the target, and the target can write it back: declare the parameter Readonly<Box<number>>");
+	assert !hasError(variants + "function take(x: Readonly<A | B>): void {}\nconst a = { kind: \"a\", n: 3 } satisfies A | B;\ntake(a);", "write it back");
+}
