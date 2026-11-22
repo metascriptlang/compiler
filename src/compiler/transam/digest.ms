@@ -80,6 +80,7 @@ function putType(st: DigestState, out: TaText, t: Type | null): TaText {
 	out = putInt(out, t.attachedOps.length);
 	for (const hook of t.attachedOps) out = hook != null ? putString(out, symbolKey(hook)) : hNull(out);
 	out = putStrings(out, t.optionalFields);
+	out = putHeld(st, out, t.heldFields);
 	return putType(st, out, t.typeInst);
 }
 
@@ -87,6 +88,13 @@ function putTypes(st: DigestState, out: TaText, types: readonly Unowned<Type>[] 
 	if (types == null) return hNull(out);
 	out = putInt(out, types.length);
 	for (const t of types) out = putType(st, out, t);
+	return out;
+}
+
+function putHeld(st: DigestState, out: TaText, held: readonly (Unowned<Type> | null)[] | null): TaText {
+	if (held == null) return hNull(out);
+	out = putInt(out, held.length);
+	for (const t of held) out = putType(st, out, t);
 	return out;
 }
 
@@ -307,6 +315,23 @@ test "a class field change moves the interface digest" {
 
 test "an exported constant change moves the interface digest" {
 	assert digests("export const k = 1;")[0] != digests("export const k = 2;")[0];
+}
+
+const ITEM = 'type Item = { id: string | number; label: string | null };\n';
+
+function making(fields: string): string {
+	return ITEM + `export function make() { return { ${fields} } satisfies Item; }`;
+}
+
+test "a satisfies result whose field holds another member moves the interface digest" {
+	const base = digests(making('id: 7, label: "x"'));
+	assert base[0] != digests(making('id: "s", label: "x"'))[0];
+	assert base[0] != digests(making("id: 7, label: null"))[0];
+}
+
+test "a satisfies result edit that keeps every held member leaves the interface digest unchanged" {
+	const base = digests(making('id: 7, label: "x"'));
+	assert base[0] == digests(making('id: 8, label: "y"'))[0];
 }
 
 test "an unrelated private declaration leaves the interface digest unchanged" {
