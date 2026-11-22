@@ -223,7 +223,7 @@ struct msHeapSmall {
     _Alignas(16) unsigned char data[];
 };
 
-_Static_assert(sizeof(msHeapSmall) == 64, "a small chunk header costs a cell in classes that divide the page evenly");
+_Static_assert(sizeof(msHeapSmall) == (sizeof(void*) == 8 ? 64 : 48), "a small chunk header costs a cell in classes that divide the page evenly");
 _Static_assert(MS_HEAP_PAGE_SIZE <= UINT16_MAX, "a small chunk's acc count is 16 bits");
 
 #define MS_HEAP_SMALL_ROOM (MS_HEAP_PAGE_SIZE - sizeof(msHeapSmall))
