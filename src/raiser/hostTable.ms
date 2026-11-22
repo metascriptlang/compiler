@@ -2265,7 +2265,7 @@ test "cms extern closure: declared externs are bridged, intercepted, or listed u
 	const intercepted: string[] = [
 		"msStringEquals", "msStringCompareLt", "msStringCompareLe", "msStringCharAt", "msStringSlice", "msStringCharCodeAt",
 		"&msNumberArrayPush", "&msStringArrayPush", "&msUint8ArrayPush", "&msGenericArrayPush",
-		"&msNumberArraySetLen", "&msStringArraySetLen", "&msGenericArraySetLen",
+		"&msNumberArraySetLen", "&msStringArraySetLen", "&msGenericArraySetLen", "&msGenericArraySetLenUninit",
 		"&msGenericArrayPop", "&msNumberArrayPop", "&msStringArrayPop",
 		"&msNumberArrayShift", "&msStringArrayShift",
 		"&msNumberArrayConcat", "&msStringArrayConcat",

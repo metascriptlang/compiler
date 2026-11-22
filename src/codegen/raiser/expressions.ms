@@ -3526,7 +3526,7 @@ function memberCallSym(call: Node): Symbol | null {
 }
 
 const ARRAY_PUSH_NATIVES = ["&msGenericArrayPush", "&msNumberArrayPush", "&msStringArrayPush", "&msUint8ArrayPush"];
-const ARRAY_SET_LENGTH_NATIVES = ["&msGenericArraySetLen", "&msNumberArraySetLen", "&msStringArraySetLen"];
+const ARRAY_SET_LENGTH_NATIVES = ["&msGenericArraySetLen", "&msGenericArraySetLenUninit", "&msNumberArraySetLen", "&msStringArraySetLen"];
 
 function isArrayPush(call: Node): boolean {
 	const sym = memberCallSym(call);
