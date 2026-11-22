@@ -1140,6 +1140,22 @@ record("a search prefix without include or lib adds no flag", "",
 record("a search prefix that is not a directory stops the compile naming it", `unable to open the --search-prefix directory '${sysprefixed}/missing'`,
 	run(sysprefixed, ["build", "--colors=off", "--search-prefix", `${sysprefixed}/missing`, "app"]).split("\n").filter((l: string): boolean => l.includes("unable to open")).join("|").split(": ").pop());
 
+const rooted = `${root}/rooted`;
+ensureDir(`${rooted}/src`);
+ensureDir(`${rooted}/sysroot`);
+put(`${rooted}/src/main.ms`, "console.log(\"rooted\");\n");
+put(`${rooted}/src/lib.ms`, "export function one(): int32 { return 1; }\n");
+put(`${rooted}/build.ms`, "import { executable, library, Linkage, path } from \"std/build\";\nexport const app = executable({ entry: path(\"src/main.ms\") });\nexport const lib = library({ linkage: Linkage.Static, entry: path(\"src/lib.ms\") });\nexport default app;\n");
+const rootFlags = (node: string, extra: string[]): string => run(rooted, ["build", "--colors=off", "--dry-run", ...extra, node]).split("\n").filter((l: string): boolean => l.includes(" build ")).join("|").split(" ").filter((w: string): boolean => w.startsWith("--pass")).join(" ");
+const sysrootBoth = `--passC=--sysroot=${rooted}/sysroot --passL=--sysroot=${rooted}/sysroot`;
+record("--sysroot reaches an executable node as C compiler and linker flags", sysrootBoth, rootFlags("app", ["--sysroot", `${rooted}/sysroot`]));
+record("--sysroot= reaches a library node as C compiler and linker flags", sysrootBoth, rootFlags("lib", [`--sysroot=${rooted}/sysroot`]));
+record("a build without --sysroot passes no sysroot flag", "", rootFlags("app", []));
+record("a --sysroot that is not a directory stops the node naming it", `the --sysroot '${rooted}/nowhere' is not a directory`,
+	run(rooted, ["build", "--colors=off", "--sysroot", `${rooted}/nowhere`, "app"]).split("\n").filter((l: string): boolean => l.includes("is not a directory")).join("|").split(": ").pop());
+record("a build with --sysroot on an empty directory still links, since the toolchain names its own headers and libraries", "built",
+	run(rooted, ["build", "--colors=off", "--sysroot", `${rooted}/sysroot`, "app"]).includes("Built") ? "built" : "failed");
+
 let failures = 0;
 console.log(`root ${root}`);
 for (const r of results) {
