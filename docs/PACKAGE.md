@@ -177,7 +177,7 @@ A `build.ms` whose exports are build nodes is a program, not a literal. Each exp
 command-line name (`msc build app`), and `export default` is what a bare `msc build` / `msc run`
 take. The vocabulary is Zig's `std.Build` without the `add` prefix (`executable`, `library`,
 `systemCommand`, `runArtifact`, `installArtifact`, `installFile`, `installDirectory`, `step`,
-`writeFiles`, `updateSourceFiles`, `checkFile`, `configHeader`, `fail`, `removeDirTree`, `option`, `enumOption`,
+`writeFiles`, `updateSourceFiles`, `checkFile`, `configHeader`, `objCopy`, `fail`, `removeDirTree`, `option`, `enumOption`,
 `standardOptimizeOption`, `standardTargetOptions`), and a command keeps Zig's `add…Arg` methods. The types are in `std/build/graph.ms`; the design and its decisions are in
 `~/metascript/.inbox/compiler/2026-11-09-design-build-ms-typed-graph.md`. `msc init` writes the
 two-line form:
@@ -552,6 +552,34 @@ or value change, and a C program built with `cc -I <getOutputDir()>` printing `4
 `43 hi 1` after the value changed. The expected text was derived by reading the reference's
 renderers, not by running Zig. Not verified: macOS and Windows, a template over `\r\n` lines,
 non-ASCII template contents, nested `${}` beyond the cases the reference's own tests list.
+
+### `objCopy` — a copy of a binary with sections kept, stripped or moved
+
+`objCopy(input, options)` runs an objcopy over a `LazyPath` (typically `app.getEmittedBin()`), as Zig's
+`ObjCopy` step does, with its options: `format` (`Bin`, `Hex`, `Elf`), `onlySection`, `padTo`
+(raw binary only), `strip` (`Debug`, `DebugAndSymbols`), `compressDebug`, `extractToSeparateFile`,
+`addSection`, `setSectionAlignment`, `setSectionFlags` and `basename`. `getOutput()` is the file,
+`getOutputSeparatedDebug()` the `.debug` file beside it (null unless `extractToSeparateFile`). The
+tool is the `llvm-objcopy` of the native toolchain bundle (`$MSC_NATIVE_TOOLCHAIN`, the bundle
+beside the compiler, then `~/.metascript/msc-toolchain`); with no bundle it is `llvm-objcopy`, then
+`objcopy`, from `PATH`, and a build with neither stops naming both. The store key is the tool, the
+options and the content of the input, so an unchanged input is reused. `Elf` passes no output
+format (the tool keeps the input's), `Hex` is the tool's `ihex`, and the separate debug file is
+`--only-keep-debug` plus a `--add-gnu-debuglink` in the stripped file. Requests the node can
+see are wrong stop the build at `build.ms`: `padTo` without `format: Bin`, `extractToSeparateFile`
+without a `strip`, a section name with `=`. The rest is the tool's own refusal, printed as it is.
+
+Measured 2026-11-22 on rtx with `src/test/projectConfigCommands.ms` (149 pass on the candidate, twice;
+the objCopy cases fail on the compiler without the node) and a probe project whose `out/app` is
+738832 bytes: `{ format: Bin, onlySection: ".text" }` gave 71102 bytes with no ELF header,
+`{ strip: Debug }` 107400 bytes, taken from the store (`reused: app, stripped`) on the second
+build, and `{ strip: Debug, extractToSeparateFile: true, basename: "tool" }` gave `tool` (107488
+bytes, `.gnu_debuglink` = `tool.debug`) and `tool.debug` (652344 bytes). `{ compressDebug: true }`
+failed with `llvm-objcopy: error: LLVM was not built with LLVM_ENABLE_ZLIB or did not find zlib at
+build time`: the bundle's tool has neither zlib nor zstd. Not verified: macOS and Windows, `Hex`,
+`addSection`, `setSectionAlignment` and `setSectionFlags` end to end (only their argument lists are
+built), a system `objcopy` from `PATH`, an `only_section` that matches nothing (the tool writes an
+empty file without an error), a non-ELF input with `Elf`.
 
 ### The compiler built plainly and through its graph
 
