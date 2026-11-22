@@ -1,8 +1,8 @@
 when (!manual && !solana) {
 	@include("stdlib.h");
 
-	extern let msErr: boolean;
-	extern let msCurrException: Ptr<void> | null;
+	@threadLocal extern let msErr: boolean;
+	@threadLocal extern let msCurrException: Ptr<void> | null;
 	extern function msDecrefAny(p: Ptr<void> | null): void;
 	extern function msTestErrorFlag(): void;
 	extern function cExit(code: int32): never from "exit";

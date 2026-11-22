@@ -185,8 +185,8 @@ export function readBytes(n: number): Buffer {
 	return rawBuffer(bytes);
 }
 
-extern let stdout: Ptr<FILE>;
-extern let stderr: Ptr<FILE>;
+extern const stdout: Ptr<FILE>;
+extern const stderr: Ptr<FILE>;
 extern const _IONBF: int32;
 extern function cFread(to: Ptr<uint8>, size: uint64, count: uint64, file: Ptr<FILE>): uint64 from "fread";
 extern function cFwrite(data: cstring, size: uint64, count: uint64, file: Ptr<FILE>): uint64 from "fwrite";

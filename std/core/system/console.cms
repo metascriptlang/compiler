@@ -2,8 +2,8 @@ when (!manual && !solana) {
 	@include("stdio.h");
 
 	extern struct FILE;
-	extern let stdout: Ptr<FILE>;
-	extern let stderr: Ptr<FILE>;
+	extern const stdout: Ptr<FILE>;
+	extern const stderr: Ptr<FILE>;
 	extern function cFwrite(data: cstring, size: uint64, count: uint64, file: Ptr<FILE>): uint64 from "fwrite";
 	extern function cFputc(c: int32, file: Ptr<FILE>): int32 from "fputc";
 	extern function cFflush(file: Ptr<FILE>): int32 from "fflush";
