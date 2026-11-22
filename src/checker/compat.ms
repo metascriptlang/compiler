@@ -1286,9 +1286,26 @@ function slotWritesFit(a: Type, b: Type): boolean {
 	if (!isUnnamedShape(sa) || !isUnnamedShape(sb)) return false;
 	if (sb.typeNames.length > sa.typeNames.length || sa.typeChildren.length < sb.typeChildren.length) return false;
 	for (let i = 0; i < sb.typeNames.length; i += 1) {
-		if (sa.typeNames[i] != sb.typeNames[i] || !slotWritesFit(sa.typeChildren[i], sb.typeChildren[i])) return false;
+		if (sa.typeNames[i] != sb.typeNames[i] || !heldFieldFits(sa, sb, i as int32, false) || !slotWritesFit(sa.typeChildren[i], sb.typeChildren[i])) return false;
 	}
 	return true;
+}
+
+// A field known to hold one member of its carrier fits a field that holds nothing narrower only through a
+// read-only target, since a writable one could store another member; a field that holds a member needs
+// a source that holds the same one.
+function heldFieldFits(source: Type, target: Type, index: int32, readonlyTarget: boolean): boolean {
+	const held = heldAt(source, index);
+	const wanted = heldAt(target, index);
+	if (wanted != null) return held != null && sameType(held, wanted);
+	return held == null || readonlyTarget;
+}
+
+function writeBackHint(field: string, here: Type, wide: Type, target: Type): string {
+	return " — field '" + field + "' is " + typeDisplayName(here) + " here but " + typeDisplayName(wide)
+		+ " in the target, and the target can write it back: declare the parameter "
+		+ typeDisplayName(createReadonlyView(target)) + " to only read it, or give the field its exact type "
+		+ typeDisplayName(here);
 }
 
 // The first field a view would widen while it can still write it, or empty.
@@ -1300,11 +1317,10 @@ function writableFieldHint(source: Type | null, target: Type | null): string {
 	for (let i = 0; i < t.typeNames.length; i += 1) {
 		if (s.typeNames[i] != t.typeNames[i]) return "";
 		if (i >= s.typeChildren.length || i >= t.typeChildren.length) return "";
+		const held = heldAt(s, i as int32);
+		if (held != null && heldAt(t, i as int32) == null && sameType(s.typeChildren[i], t.typeChildren[i])) return writeBackHint(t.typeNames[i], held, t.typeChildren[i], target);
 		if (!sameType(s.typeChildren[i], t.typeChildren[i]) && isAssignable(s.typeChildren[i], createReadonlyView(t.typeChildren[i]))) {
-			return " — field '" + t.typeNames[i] + "' is " + typeDisplayName(s.typeChildren[i]) + " here but " + typeDisplayName(t.typeChildren[i])
-				+ " in the target, and the target can write it back: declare the parameter "
-				+ typeDisplayName(createReadonlyView(target)) + " to only read it, or give the field its exact type "
-				+ typeDisplayName(s.typeChildren[i]);
+			return writeBackHint(t.typeNames[i], s.typeChildren[i], t.typeChildren[i], target);
 		}
 	}
 	return "";
@@ -1343,6 +1359,7 @@ function objectLayoutFits(source: Type, target: Type, readonlyTarget: boolean, r
 	for (const targetProp of tNames) {
 		if (sNames[idx] != targetProp) return false;
 		if (idx < sChildren.length && idx < tChildren.length) {
+			if (!heldFieldFits(source, target, idx as int32, readonlyTarget)) return false;
 			if (!isAssignable(sChildren[idx], readThroughView ? createReadonlyView(tChildren[idx]) : tChildren[idx])) return false;
 			if (!invariantFieldFits(sChildren[idx], tChildren[idx], readonlyTarget)) return false;
 			// Shared fields whose union/numeric repr differs would reinterpret
@@ -3272,6 +3289,38 @@ function keptRef(axis: int32, held: Type | null): Type {
 	return createRef(struct);
 }
 
+test "a kept struct is assignable into the read-only view of the struct it was declared as" {
+	for (let axis: int32 = 0; axis < 2; axis += 1) {
+		assert isAssignable(keptRef(axis, keptMember(axis)), createReadonlyView(keptRef(axis, null)));
+	}
+}
+
+test "a kept struct is not assignable into the writable struct it was declared as" {
+	for (let axis: int32 = 0; axis < 2; axis += 1) {
+		assert !isAssignable(keptRef(axis, keptMember(axis)), keptRef(axis, null));
+	}
+}
+
+test "a kept struct is not assignable into a kept struct holding another member" {
+	for (let axis: int32 = 0; axis < 2; axis += 1) {
+		assert !isAssignable(keptRef(axis, keptMember(axis)), keptRef(axis, keptOtherMember(axis)));
+		assert !isAssignable(keptRef(axis, keptMember(axis)), createReadonlyView(keptRef(axis, keptOtherMember(axis))));
+	}
+}
+
+test "a struct holding nothing narrower is not assignable into a kept struct, read-only or not" {
+	for (let axis: int32 = 0; axis < 2; axis += 1) {
+		assert !isAssignable(keptRef(axis, null), keptRef(axis, keptMember(axis)));
+		assert !isAssignable(keptRef(axis, null), createReadonlyView(keptRef(axis, keptMember(axis))));
+	}
+}
+
+test "a kept struct is assignable into a kept struct holding the same member" {
+	for (let axis: int32 = 0; axis < 2; axis += 1) {
+		assert isAssignable(keptRef(axis, keptMember(axis)), keptRef(axis, keptMember(axis)));
+	}
+}
+
 test "two kept structs holding different members are not the same type" {
 	for (let axis: int32 = 0; axis < 2; axis += 1) {
 		assert !sameType(keptRef(axis, keptMember(axis)), keptRef(axis, keptOtherMember(axis)));
@@ -3287,5 +3336,12 @@ test "a kept struct is not the same type as the struct holding nothing narrower"
 test "two kept structs holding the same member are the same type" {
 	for (let axis: int32 = 0; axis < 2; axis += 1) {
 		assert sameType(keptRef(axis, keptMember(axis)), keptRef(axis, keptMember(axis)));
+	}
+}
+
+test "a writable field naming a kept struct's member is refused with the field named" {
+	for (let axis: int32 = 0; axis < 2; axis += 1) {
+		const hint = explainStructuralPrefix(keptRef(axis, keptMember(axis)), keptRef(axis, null));
+		assert hint.includes("field 'id' is " + typeDisplayName(keptMember(axis)) + " here but " + typeDisplayName(keptCarrier(axis)) + " in the target"), hint;
 	}
 }
