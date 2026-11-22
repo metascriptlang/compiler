@@ -81,8 +81,8 @@ test "every hash the pure core lists is correctly reported" {
 	for (const name of vendor.getHashes()) assert names.includes(name);
 	for (const name of names) assert pure.isHashSupported(name);
 	when (c) {
-		assert names.length == 11;
-		for (const name of names) assert vendor.isHashSupported(name);
+		assert names.length == 12;
+		for (const name of names) assert name == "blake2s" || vendor.isHashSupported(name);
 	}
 	assert !pure.isHashSupported("SHA256") && !vendor.isHashSupported("SHA256");
 }
@@ -90,6 +90,7 @@ test "every hash the pure core lists is correctly reported" {
 test "streaming hash and HMAC match the vendor over random splits" {
 	const rng: Seeded = { state: 0x2545f491 };
 	for (const name of pure.getHashes()) {
+		if (name == "blake2s") continue;
 		when (js) { if (nativeOnly.includes(name)) continue; }
 		for (let round = 0; round < 60; round++) {
 			const data = randomData(rng, sizeFor(rng, round));
