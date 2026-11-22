@@ -328,3 +328,19 @@ test "satisfiesKeepsLiteralMembers: an argument or property message shows each f
 	assert hasError(HELD_ITEM + "console.log(it.missing);", "does not exist on type '{ id: number; label: string; }'");
 	assert hasError(HELD + "const wide: Item = { id: 7, label: \"x\" };\nconsole.log(wide.missing);", "does not exist on type '{ id: number | string; label: string | null; }'");
 }
+
+const NESTED = "type Inner = { kind: \"a\" | \"b\"; n: number };\ntype Alt = { w: number };\n";
+
+test "satisfiesKeepsLiteralMembers: a nested literal under a nullable or union field reads as the stored member, its own narrowing is not kept there" {
+	const source = NESTED +
+		"type Outer = { next: Inner | null };\ntype Outer2 = { next: Inner | Alt };\n" +
+		"const o = { next: { kind: \"a\", n: 1 } } satisfies Outer;\n" +
+		"const o2 = { next: { kind: \"a\", n: 2 } } satisfies Outer2;\n" +
+		"const i: Inner = o.next;\nconst i2: Inner = o2.next;\n" +
+		"o.next = { kind: \"b\", n: 3 };\n" +
+		"console.log(i.n, o.next.n, i2.n, o2.next.kind);";
+	assert strictErrorCount(source) == 0;
+	assert hasError(NESTED + "type Outer = { next: Inner | null };\nconst o = { next: { kind: \"a\", n: 1 } } satisfies Outer;\nconst k: \"a\" = o.next.kind;", "is not assignable to type '\"a\"'");
+	assert hasError(NESTED + "type Outer = { next: Inner | null };\nconst o = { next: { kind: \"a\", n: 1 } } satisfies Outer;\no.next = null;", "'null' is not assignable to type '{ kind: \"a\" | \"b\"; n: number; }'");
+	assert hasError(NESTED + "type Outer = { next: Inner | null };\nfunction take(x: Outer): void {}\nconst o = { next: { kind: \"a\", n: 1 } } satisfies Outer;\ntake(o);", "the target can write it back");
+}

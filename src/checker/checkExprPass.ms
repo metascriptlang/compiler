@@ -3037,7 +3037,8 @@ function becomeOperand(node: Node, operand: Node): void {
 // An object literal checked against a structural type keeps each literal member its context
 // asked for (`kind: "circle"` against `kind: Kind`), in the target's fields and order, so it
 // stays a field prefix of the target. A member that fits one member of its field's carrier
-// (`7` into `string | number`) keeps the field's stored type and records that member as held.
+// (`7` into `string | number`) keeps the field's stored type and records that member as held;
+// so does a nested literal whose own narrowing its field cannot store (`{ ... }` into `Inner | null`), as `Inner`.
 // Null when no member keeps more than the target says.
 function ownLiteralShape(node: Node, everyLiteral: boolean): Type | null {
 	if (node.kind != NodeKind.ObjectLiteral) return null;
@@ -3064,7 +3065,7 @@ function ownLiteralShape(node: Node, everyLiteral: boolean): Type | null {
 			kept = true;
 			continue;
 		}
-		const member = recordsHeld && nested == null ? memberFittedAs(value, types[i]) : null;
+		const member = recordsHeld ? memberFittedAs(value, types[i]) : null;
 		if (member == null) continue;
 		held[i] = member;
 		holdsAny = true;
