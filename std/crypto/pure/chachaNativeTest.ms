@@ -5,9 +5,12 @@ import {
 	chacha20Xor,
 	chacha20Poly1305SealInto,
 	chacha20Poly1305OpenInto,
+	chacha20Poly1305SealAt,
+	chacha20Poly1305OpenAt,
 	xchachaSealWithNonceInto,
 	xchachaOpenWithNonceInto,
 } from "./chacha";
+import { Buffer } from "std/core/buffer";
 import { newPoly1305, updatePoly1305, finishPoly1305 } from "./poly1305";
 
 test "xchacha20poly1305 seal matches the published ciphertext and tag" {
@@ -349,4 +352,42 @@ test "xchacha20poly1305 under a caller nonce refuses a nonce that is not 24 byte
 		assert !xchachaOpenWithNonceInto(kw, nonce, empty, new Array<uint8>(16), empty);
 	}
 	assert !xchachaSealWithNonceInto(kw, new Array<uint8>(24), empty, empty, new Array<uint8>(15));
+}
+
+test "chacha20 over aligned and odd-offset typed bytes equals the array result" {
+	const key = rfcKey("45".repeat(32));
+	const nonce = "2a".repeat(12).decodeHex();
+	for (const size of [64, 65, 200, 1024, 4096 + 3]) {
+		const plain = patterned(size);
+		const expected = new Array<uint8>(size);
+		assert chacha20Xor(key, nonce, 1, plain, expected);
+		for (const at of [0, 1, 2, 3, 4]) {
+			let src = Buffer.alloc(size + 8);
+			let dst = Buffer.alloc(size + 8);
+			for (let i = 0; i < size; i++) src[at + i] = plain[i];
+			assert chacha20Xor(key, nonce, 1, src.subarray(at, at + size), dst.subarray(at, at + size));
+			for (let i = 0; i < size; i++) assert dst[at + i] == expected[i];
+			assert chacha20Xor(key, nonce, 1, src.subarray(at, at + size), dst.subarray((at + 1) & 3, ((at + 1) & 3) + size));
+			for (let i = 0; i < size; i++) assert dst[((at + 1) & 3) + i] == expected[i];
+		}
+	}
+}
+
+test "chacha20-poly1305 sealed in place at aligned and odd offsets equals the separate form" {
+	const key = rfcKey("45".repeat(32));
+	const nonce = "2a".repeat(12).decodeHex();
+	const aad = "616164".decodeHex();
+	for (const size of [64, 200, 1024, 4096 + 3]) {
+		const plain = patterned(size);
+		const expected = new Array<uint8>(size + 16);
+		assert chacha20Poly1305SealInto(key, nonce, aad, plain, expected);
+		for (const at of [0, 1, 2, 3, 4]) {
+			let buf = Buffer.alloc(at + size + 16);
+			for (let i = 0; i < size; i++) buf[at + i] = plain[i];
+			assert chacha20Poly1305SealAt(key, nonce, aad, buf, at, size);
+			for (let i = 0; i < size + 16; i++) assert buf[at + i] == expected[i];
+			assert chacha20Poly1305OpenAt(key, nonce, aad, buf, at, size);
+			for (let i = 0; i < size; i++) assert buf[at + i] == plain[i];
+		}
+	}
 }
