@@ -247,6 +247,34 @@ tests success 1ms
 (seven tiers between these cut). Not verified: Windows and macOS, a failure on recompiler's
 own graph, `--summary` with `msc run <node>`.
 
+**Watching.** `msc build <node> --watch` builds, then keeps running: it watches the directory of
+every file the last run read (a node's declared file inputs, and for a compile node the files its
+compile read) and, once an input of the graph changes and no further event has come for
+`--debounce=<ms>` (default 50), builds again. A node's reuse is keyed by the content of its inputs,
+so the rerun runs the nodes whose inputs changed and their dependants and reuses the rest, which is
+what `zig build --watch` reaches by marking steps dirty. The summary defaults to `line` under
+`--watch` (`--summary=<mode>` overrides it), a failed build keeps watching, and Ctrl-C ends it.
+`build.ms` is read once, as `build.zig` is for `zig build --watch`: an edit of it takes a restart.
+Measured 2026-11-22 on a candidate of this branch (Linux), where `check` is
+`grep -q good in.txt` with `in.txt` as its file input, `in.txt` held `bad` and was changed to
+`good` while it ran:
+
+```
+error: check: grep -q good in.txt exited with 1, expected 0
+Build Summary: 0/1 steps succeeded (1 failed)
+watching 1 directory
+reused: check
+Build Summary: 1/1 steps succeeded
+Built check → /home/le/.metascript/cache/build/o/9ae16a3b2f90404f_0
+watching 1 directory
+```
+
+(`reused: check` there is the store holding that content from an earlier run.) Pinned in
+`src/test/projectConfigCommands.ms`: an edited input reruns its node and reuses the other, and a
+failed node is rebuilt once its input is fixed. Not verified: macOS and Windows, a file added to a
+directory that is a node's input (only files a run read are watched, so a new file in it does not
+trigger a rebuild), an edit made while the first build is still running, `msc run --watch` (refused).
+
 **Paths.** `path("x")` resolves like Node's `path.resolve` against the directory of the file that
 calls it, so a library's build function in another package names its own files. `glob("src/*.ms")`
 lists the files under that directory, sorted, never entering a dot-directory, and entering only
