@@ -345,3 +345,13 @@ test "a guard proves nothing about a symbol a closure can write or an address wa
 		assert js != "" && js.contains("msIndexFail"), body;
 	}
 }
+
+test "a guard proves nothing about a module variable or a captured local, which a call can write" {
+	for (const source of [
+		"let g: int32 = 0;\nfunction bump(): void { g = 100; }\nfunction f(s: Readonly<Span<uint8>>): int32 { if (g < 0 || g + 4 > s.length) return -1; bump(); return s[g + 3] as int32; }",
+		"function outer(arr: uint8[], start: int32): int32 {\n\tlet at = start;\n\tconst bump = (): void => { at = 100; };\n\tconst inner = (s: Readonly<Span<uint8>>): int32 => { if (at < 0 || at + 4 > s.length) return -1; bump(); return s[at + 3] as int32; };\n\treturn inner(arr);\n}",
+	]) {
+		const result = compileToJSBare(source);
+		assert result.ok && result.value.contains("msIndexFail"), source;
+	}
+}

@@ -780,11 +780,26 @@ function withGuardFacts(facts: GuardFacts, stmt: Node, p: Proof): GuardFacts {
 	if (!isEmptyBlock(d.alternate) || !exits(d.consequent)) return facts;
 	const found: GuardFacts = noFacts();
 	collectNegatedFacts(d.condition, p, found);
-	const stable = (sym: Symbol | null): boolean => sym == null || (p.routine != null && !writtenOutOfSight(p.routine, sym));
+	const routine = p.routine;
+	const stable = (sym: Symbol | null): boolean => sym == null || (routine != null && !hasFlag(sym, SymbolFlag.Global) && declaredIn(routine, sym) && !writtenOutOfSight(routine, sym));
 	return {
 		within: [...facts.within, ...found.within.filter((f: WithinLength): boolean => stable(f.sym) && stable(f.view))],
 		atLeast: [...facts.atLeast, ...found.atLeast.filter((f: AtLeast): boolean => stable(f.sym))],
 	};
+}
+
+// A local or parameter of this routine itself: a module variable or another routine's local can be written by any call the routine makes.
+function declaredIn(routine: Node, sym: Symbol): boolean {
+	if (routine.paramSyms != null && routine.paramSyms.includes(sym)) return true;
+	return declaresLocal(routine, sym);
+}
+
+function declaresLocal(node: Node, sym: Symbol): boolean {
+	let found = false;
+	forEachChild(node, (child: Node): void => {
+		if (!found && !isRoutineNode(child)) found = (child.kind == NodeKind.VariableDecl && child.resolvedSym == sym) || declaresLocal(child, sym);
+	});
+	return found;
 }
 
 function writtenOutOfSight(node: Node, sym: Symbol): boolean {
