@@ -557,7 +557,7 @@ export interface RaiserInstruction {
 	b: number;
 	c: number;
 	line: number;       // Source line number for diagnostics (0 = unknown)
-	slot: number;       // LoadSlot/StoreSlot: the field's slot in the receiver type's layout, packed in the top byte
+	slot: number;       // LoadSlot/StoreSlot: the field's slot in the receiver type's layout, packed in bits 44-51
 	place: number;      // LoadSlot/StoreSlot: where the field sits in a cell (slotPlace), packed in the operand the name leaves; 0 for any other opcode
 	site: number;       // 0 for the function's own code, k for code inlined from the function's inline site k
 }
@@ -705,13 +705,29 @@ export function isSlotStore(op: RaiserOpcode): boolean {
 
 // Where a field sits in its cell, as a slot opcode carries it: the byte offset from the cell address times 16, plus the
 // kind it is read and written in. A 64-bit kind is always I64, so the common load is one case; 0 is no placement.
-export const MAX_PLACE_OFFSET = 4095;
+export const MAX_PLACE_OFFSET = 2047;
 
 export function slotPlace(offset: int32, kind: MemKind): number {
 	if (offset < 0 || offset > MAX_PLACE_OFFSET) throw new Error(`internal: field offset ${offset} does not fit a slot opcode's placement`);
 	const k = kind == MemKind.U64 || kind == MemKind.F64 || kind == MemKind.Ptr ? MemKind.I64 : kind;
 	if (k == MemKind.Block) throw new Error("internal: a slot opcode names no field kind");
 	return (offset as number) * 16 + (k as number);
+}
+
+export function packedSlotIndex(word: int64): int64 {
+	return (word >> 44) & 255;
+}
+
+export function packedPlaceOffset(word: int64): int64 {
+	return word >> 52;
+}
+
+export function packedPlaceKind(word: int64): int64 {
+	return (word >> 40) & 15;
+}
+
+export function packedPlace(word: int64): int32 {
+	return (((word >> 52) << 4) | ((word >> 40) & 15)) as int32;
 }
 
 export function placeOffset(place: number): int64 {
@@ -723,7 +739,7 @@ export function placeKind(place: number): MemKind {
 }
 
 // Packed word: opcode in bits 0-7, then a, b and c in 16 bits each; a branch's offset and a jump's take the 24 bits
-// from bit 40 up as a signed field, and a slot opcode's slot the top 8.
+// from bit 40 up as a signed field, and a slot opcode keeps a and its one other register in bits 8-39, its kind in 40-43, its slot in 44-51 and its byte offset in 52-62.
 const PACKED_FIELD_LIMIT = 65536;
 export const MAX_SLOT = 255;
 export const TYPED_SLOTS = 64;   // a typed slot opcode names a slot below this, one bit of an object's slot masks
@@ -767,10 +783,11 @@ export function packInstruction(inst: RaiserInstruction): int64 {
 	}
 	if (isSlotLoad(inst.op) || isSlotStore(inst.op)) {
 		if (inst.place == 0) throw new Error(`internal: slot opcode ${inst.op} was built without a placement`);
-		const slot = packedField(inst, inst.slot, "slot", MAX_SLOT + 1, 8) << 56;
-		const place = packedField(inst, inst.place, "place", PACKED_FIELD_LIMIT, 16);
-		if (isSlotLoad(inst.op)) return op | (packedField(inst, inst.a, "a", PACKED_FIELD_LIMIT, 16) << 8) | (packedField(inst, inst.b, "b", PACKED_FIELD_LIMIT, 16) << 24) | (place << 40) | slot;
-		return op | (packedField(inst, inst.a, "a", PACKED_FIELD_LIMIT, 16) << 8) | (place << 24) | (packedField(inst, inst.c, "c", PACKED_FIELD_LIMIT, 16) << 40) | slot;
+		const slot = packedField(inst, inst.slot, "slot", MAX_SLOT + 1, 8) << 44;
+		const place = packedField(inst, inst.place, "place", (MAX_PLACE_OFFSET + 1) * 16, 16);
+		const tail = ((place >> 4) << 52) | slot | ((place & 15) << 40);
+		const other = packedField(inst, isSlotLoad(inst.op) ? inst.b : inst.c, "operand", PACKED_FIELD_LIMIT, 16) << 24;
+		return op | (packedField(inst, inst.a, "a", PACKED_FIELD_LIMIT, 16) << 8) | other | tail;
 	}
 	const c = isBranchI64(inst.op) ? branchOffset(packedField(inst, inst.c, "c", PACKED_BRANCH_LIMIT, 24) as number) << 40 : packedField(inst, inst.c, "c", PACKED_FIELD_LIMIT, 16) << 40;
 	const slot = carriesSlot(inst.op) ? packedField(inst, inst.slot, "slot", MAX_SLOT + 1, 8) << 56 : 0;
