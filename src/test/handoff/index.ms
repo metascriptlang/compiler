@@ -210,6 +210,7 @@ import "./cstringIntoString";
 import "./valueElementIntoUnknown";
 import "./writableViewInvariant";
 import "./satisfiesKeepsLiteralMembers";
+import "./satisfiesHeldMemberAliases";
 import "./nullishUnionJoin";
 import "./genericAliasConsumers";
 import "./readonlyPtrView";
