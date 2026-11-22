@@ -321,6 +321,13 @@ function targetNamed(name: string): Result<Target, string> {
 	};
 }
 
+export function targetOsNamed(name: string): Result<string, string> {
+	return match (name) {
+		"bare" | "solana" | "wasm" | "emcc" | "linux" | "macos" | "windows" | "darwin" | "freebsd" | "ios" | "android" => Result.ok(name),
+		_ => Result.err(`unknown --os target: "${name}"\n  Valid targets: bare, solana, wasm, emcc, linux, macos, windows, ios, android`),
+	};
+}
+
 export function applyBuildTarget(opts: CliOptions, name: string): Result<void, string> {
 	if (opts.targetExplicit) return Result.ok(null);
 	opts.target = try targetNamed(name);
@@ -499,11 +506,7 @@ export function applyArgs(opts: CliOptions, args: string[], argStart: int32): Re
 			else if (ccVal == "gcc") { opts.ccCompiler = 2; }
 			else { opts.ccBinary = ccVal; }
 		} else if (arg.startsWith("--os=")) {
-			const osVal = arg.slice(5, arg.length);
-			if (osVal != "bare" && osVal != "solana" && osVal != "wasm" && osVal != "emcc" && osVal != "linux" && osVal != "macos" && osVal != "windows" && osVal != "darwin" && osVal != "freebsd" && osVal != "ios" && osVal != "android") {
-				return Result.err(`unknown --os target: "${osVal}"\n  Valid targets: bare, solana, wasm, emcc, linux, macos, windows, ios, android`);
-			}
-			opts.targetOs = osVal;
+			opts.targetOs = try targetOsNamed(arg.slice(5, arg.length));
 		} else if (arg.startsWith("--cpu=")) {
 			opts.cpuTarget = arg.slice(6, arg.length);
 		} else if (arg.startsWith("--abi=")) {
