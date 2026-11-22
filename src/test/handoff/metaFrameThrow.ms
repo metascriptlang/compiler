@@ -13,9 +13,7 @@ function compileMacroWithThrowingHost(): string {
 	ensureHostTableLoaded();
 	const refuse: RaiserHostFn = (args: RaiserValue[]): RaiserValue => { throw new Error(THROWN); };
 	registerHostFn("std/core/string/caseText.trim", refuse, HostCapability.Pure);
-	let thrown = "";
-	try {
-		compileToCWithStd(`
+	const result = compileToCWithStd(`
 import { Node, NodeKind } from "std/meta";
 
 export macro trimmed(node: Node): Node {
@@ -25,16 +23,13 @@ export macro trimmed(node: Node): Node {
 
 console.log(trimmed(0));
 `);
-	} catch (e) {
-		thrown = (e as Error).message;
-	}
 	_resetHostRegistryForTests();
 	ensureHostTableLoaded();
-	return thrown;
+	return result.ok ? "" : result.error;
 }
 
 test "a macro whose host call throws leaves no active meta frame" {
-	const thrown = compileMacroWithThrowingHost();
-	assert thrown == THROWN, `the host throw did not reach the caller: '${thrown}'`;
+	const reported = compileMacroWithThrowingHost();
+	assert reported.contains(`Macro 'trimmed' stopped the compiler: ${THROWN}`), `the host throw was not reported at the macro call: '${reported}'`;
 	assert activeMetaCtx() == null, "the expansion's meta frame survived the throw";
 }
