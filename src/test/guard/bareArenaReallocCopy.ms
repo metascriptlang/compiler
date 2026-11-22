@@ -2,8 +2,11 @@
 // GUARD-ASAN
 // A freestanding realloc copies only the old block's bytes, as an allocator that knows each block's
 // size does, so a grown array, Map, Set or string never copies from the block it lands in (an SBF
-// program aborts on such a copy with "Overlapping copy"). RED MEANS realloc copies the new size out of
-// the old block again: ASan reports memcpy-param-overlap in the arena's realloc.
+// program aborts on such a copy with "Overlapping copy"). RED MEANS a freestanding program that grows
+// these collections crashes or, under ASan with LSan, leaks or touches memory it does not own. Under
+// ASan the managed heap is libc's (runtime/allocator.h), so the arena's copy length is pinned by
+// allocatorZeroOnlyWhenDirty instead: a realloc copying the new size went red there and stayed green
+// here (2026-11-22).
 function main(): void {
 	const xs: int32[] = [];
 	for (let i: int32 = 0; i < 100; i++) xs.push(i);

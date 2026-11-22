@@ -132,7 +132,10 @@ drift still compiles. Same `main()` + `run.sh` shape; no ledger directive.
 - **`bareArenaReallocCopy.ms`** (`GUARD-OS bare`, `GUARD-ASAN`) — a freestanding realloc copies
   only the old block's bytes, so a growing array, Map, Set or string never copies out of the block
   it lands in; on SBF that copy stops the program with "Overlapping copy" (NIM-REF RT-31). Proven
-  RED on `bead8cc6a` (ASan `memcpy-param-overlap` in the arena's realloc).
+  RED on `bead8cc6a` (ASan `memcpy-param-overlap` in the arena's realloc). Since ASan builds take
+  libc's heap (`runtime/allocator.h`), the arena's copy length is pinned by
+  `allocatorZeroOnlyWhenDirty` (`[bare] run`): a mutant copying the new size went red there and left
+  this guard green in all three cells (oci-u, 2026-11-22).
 - **`helloLinksNoAsyncRuntime.ms`** — a program that starts no async work links none of the async
   runtime (exit drain, event loop, pool, actors, deferred future release), because exit work, a
   thread's exit flush and a future's count drop go through hooks the facility arms on first use, as
