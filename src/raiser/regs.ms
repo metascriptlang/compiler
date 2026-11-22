@@ -128,6 +128,8 @@ function verifyWordRange(name: string, pc: int32, classes: RaiserRegClass[], bas
 	}
 }
 
+export const HOST_BLOCK_RESULT_SLOT: int32 = 3;
+
 function isBytecodeCall(op: RaiserOpcode): boolean {
 	return op == RaiserOpcode.Call || op == RaiserOpcode.CallDirect ||
 		op == RaiserOpcode.CallIndirect || op == RaiserOpcode.CallClosure ||
@@ -136,10 +138,11 @@ function isBytecodeCall(op: RaiserOpcode): boolean {
 
 function callResultWords(name: string, pc: int32,
 	inst: RaiserInstruction, regCount: int32): int32 {
-	if (inst.op == RaiserOpcode.CallHost && inst.slot != 0) {
+	const hostBlock = inst.op == RaiserOpcode.CallHost && inst.slot == HOST_BLOCK_RESULT_SLOT;
+	if (inst.op == RaiserOpcode.CallHost && inst.slot != 0 && !hostBlock) {
 		throw new Error(`internal: span ABI unsupported host boundary in ${name}`);
 	}
-	if (!isBytecodeCall(inst.op)) return 1;
+	if (!isBytecodeCall(inst.op) && !hostBlock) return 1;
 	for (const value of [inst.a, inst.b, inst.c, inst.slot]) {
 		if (value != value || value < 0 || value > MAX_FIELD ||
 			value != ((value as int32) as number)) {
@@ -354,7 +357,7 @@ export function layoutRegisters(name: string, code: RaiserInstruction[], constan
 		if (op == RaiserOpcode.Conv && (convDestMask(inst.c) & classBit(classes[inst.a as int32])) == 0) throw new Error(`internal: Conv at instruction ${pc} of ${name} writes R${inst.a}, a ${regClassLetter(classes[inst.a as int32])} register, where its target class needs ${maskText(convDestMask(inst.c))}`);
 		let c = fields[2];
 		if (opHasSite(op)) {
-			const shaped = isBytecodeCall(op) && inst.slot != 0;
+			const shaped = (isBytecodeCall(op) || op == RaiserOpcode.CallHost) && inst.slot != 0;
 			const resultWords = callResultWords(name, pc, inst, regCount);
 			if (shaped && inst.slot > 1) {
 				validateWordRange(name, pc, inst.a as int32, resultWords, regCount);
@@ -568,4 +571,18 @@ test "frame data refuses fractional and oversized operands before narrowing" {
 			assert refusal([field], words, inferred).includes("invalid packed operand");
 		}
 	}
+}
+
+test "a CallHost of slot 3 lays a two-word shaped block and any other host slot stays refused" {
+	const word = RaiserRegClass.Word;
+	const host = raiserABC(RaiserOpcode.CallHost, 0, 0, 1);
+	host.slot = HOST_BLOCK_RESULT_SLOT;
+	assert refusal([host], [word, word, word]) == "";
+	assert refusal([host], [word, RaiserRegClass.Ref, word]).includes("Word storage");
+	assert refusal([host], [word, word]).includes("arguments");
+	const scalar = raiserABC(RaiserOpcode.CallHost, 0, 0, 0);
+	scalar.slot = 1;
+	assert refusal([scalar], [word]).includes("boundary");
+	const layout = layoutRegisters("probe", [host], [], 3, [word, word, word]);
+	assert layout.blocks[0] == 2 && layout.blocks[1] == 1 && layout.blocks[2] == SHAPED_BLOCK_SITE;
 }

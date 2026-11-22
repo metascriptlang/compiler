@@ -6,7 +6,7 @@ import { MemKind } from "./layout";
 import {
 	RaiserOpcode, RaiserInstruction, RaiserConvClass, RaiserRegClass, convClassBits, convClassSigned, convTarget, convSource, convOperand,
 	raiserABC, raiserABx, raiserAx, RaiserCombine, inRefFile, regClassLetter, operandKind, OPERAND_TAGGED, OPERAND_RAW, OPERAND_BARE, operandTagged,
-	packedOp, packedA, packedB, packedBx, packedBranch, immValue, immField, branchField, LAST_RAISER_OPCODE, FINALLY_LEAVE, slotArrayClass, slotArrayCyclic, slotArrayUncounted, slotArrayUnowned, slotArrayWidth, UNOWNED_LIVE, arrayClassSlot, ElemWidth, isShapedSite, RaiserCallShape, SHAPED_SCALAR_SITE, opHasSite, slotPlace, isSlotLoad, isSlotStore, packedSlotIndex, packedPlace, packedPlaceOffset, packedPlaceKind
+	packedOp, packedA, packedB, packedBx, packedBranch, immValue, immField, branchField, LAST_RAISER_OPCODE, FINALLY_LEAVE, slotArrayClass, slotArrayCyclic, slotArrayUncounted, slotArrayUnowned, slotArrayWidth, UNOWNED_LIVE, arrayClassSlot, ElemWidth, isShapedSite, RaiserCallShape, SHAPED_SCALAR_SITE, SHAPED_BLOCK_SITE, opHasSite, slotPlace, isSlotLoad, isSlotStore, packedSlotIndex, packedPlace, packedPlaceOffset, packedPlaceKind
 } from "./bytecode";
 import {
 	RaiserValue, RaiserValueKind, RaiserHeapKind, kindFitsClass, readDyn, heapAllocBox, heapBoxValue, heapBoxRc, heapBoxSetRc, heapBoxSetValue, makeHandle, handleIndex, handleHeapKind, handleTag, handleKind, handleValue, bothInternedConstants, rcDecUnlessLast, rcFreeLastPlainCell,
@@ -281,6 +281,7 @@ export interface RaiserVM {
 	suspendedRuns: RaiserRun[];
 	hostArgsAt: int32;
 	hostResult: int32;
+	hostResultWords: int32;
 	floorPending: boolean;
 	inPlaceHost: int32;
 }
@@ -377,7 +378,7 @@ export function createVM(mod: RaiserModule, comptime: boolean = true): RaiserVM 
 	const thenRuns: RaiserThen[] = [];
 	const sched: RaiserSched = { strands, futures, timers, hostHeld: [] as int64[], nextStrandId: 1, modules: createModuleEval(mod), thenRuns, readyOrder: [] as number[], idleWait: false, ticked: [] as number[], freeStrands: [] as number[], spareRegs: [] as RaiserRegFile[] };
 	const safePoints: number[] = [];
-	return { mod, globals, regs, ip: 0, halted: false, exitValue: nilVal, output: "", printSink: null, funcIdx: mod.entry as int32, base: 0, callStack, arrayHeap, objectHeap, loopCount: 0, loopLimit: comptime || vmLoopLimitChosen ? vmLoopLimitDefault : NO_LOOP_LIMIT, error: "", comptime, auditLedger: true, hostTurns: false, disposing: [], dropped: [], dropNest: 0, sched, current: 0, yielded: false, safePoints, currentException: raiserNil(), diagMessage: "", diagLine: 0, diagColumn: 0, diagEndLine: 0, diagEndColumn: 0, hostCallsRestricted: false, hostPolicySource: "", sandboxed: activeSystem() != null, routines: activeHostRoutines(), restrictedReads: 0, programArgv: null, floor: 0, suspendedRuns: [], unsettled: false, hostArgsAt: 0, hostResult: 0, floorPending: false, inPlaceHost: -1 };
+	return { mod, globals, regs, ip: 0, halted: false, exitValue: nilVal, output: "", printSink: null, funcIdx: mod.entry as int32, base: 0, callStack, arrayHeap, objectHeap, loopCount: 0, loopLimit: comptime || vmLoopLimitChosen ? vmLoopLimitDefault : NO_LOOP_LIMIT, error: "", comptime, auditLedger: true, hostTurns: false, disposing: [], dropped: [], dropNest: 0, sched, current: 0, yielded: false, safePoints, currentException: raiserNil(), diagMessage: "", diagLine: 0, diagColumn: 0, diagEndLine: 0, diagEndColumn: 0, hostCallsRestricted: false, hostPolicySource: "", sandboxed: activeSystem() != null, routines: activeHostRoutines(), restrictedReads: 0, programArgv: null, floor: 0, suspendedRuns: [], unsettled: false, hostArgsAt: 0, hostResult: 0, hostResultWords: 1, floorPending: false, inPlaceHost: -1 };
 }
 
 // --- Register access ---
@@ -3146,6 +3147,7 @@ function dispatch(vm: RaiserVM, code: Span<int64>, slots: Ptr<int64>, objects: S
 				vm.ip = ip; vm.funcIdx = funcIdx; vm.base = fb;
 				vm.hostArgsAt = (((word >> 40) & 65535) as int32) + 3;
 				vm.hostResult = ((word >> 8) & 65535) as int32;
+				vm.hostResultWords = func.blocks[(((word >> 40) & 65535) as int32) + 2] == SHAPED_BLOCK_SITE ? 2 : 1;
 				const outerInPlace = vm.inPlaceHost;
 				vm.inPlaceHost = entry.inPlace;
 				_inPlaceHostFns[entry.inPlace](vm);
@@ -6055,6 +6057,8 @@ function vmHandleCallHost(vm: RaiserVM, ia: int32, ib: int32, ic: int32): void {
 	const inPlace = entry.inPlace;
 	vm.hostArgsAt = ic + 3;
 	vm.hostResult = ia;
+	const resultWords: int32 = func.blocks[ic + 2] == SHAPED_BLOCK_SITE ? 2 : 1;
+	vm.hostResultWords = resultWords;
 
 	// Save/restore so a bridge that re-enters a nested VM leaves the outer
 	// VM's heaps active when it resumes.
@@ -6104,8 +6108,8 @@ function vmHandleCallHost(vm: RaiserVM, ia: int32, ib: int32, ic: int32): void {
 	}
 
 	if (!hostRaised()) {
-		if (inPlace < 0) setRegConform(vm, ia, result);
-		return;
+		if (inPlace < 0) setHostResult(vm, ia, resultWords, result);
+		if (!hostRaised()) return;
 	}
 	vmFinishHostRaise(vm);
 }
@@ -6213,16 +6217,46 @@ export function hostArgInt(vm: RaiserVM, i: int32): int64 {
 	return (t & 7) == CLS_WORD ? vm.regs.slots[absOf(vm, t)] : getDyn(vm, t).intVal;
 }
 
+// A call site whose result is a packed `int64 | null`, `uint64 | null` or `float64 | null` holds it in two Word slots at the
+// result register, the payload bits then the present flag, as a bytecode routine returns it: the reference's callback
+// writes typed result slots the same way. Every hostReturn below fills that block when the site has one and the register otherwise.
+function setHostBlock(vm: RaiserVM, t: int32, bits: int64, present: boolean): void {
+	if ((t & 7) != CLS_WORD) {
+		raiseFromHost("internal: a host call's packed result block does not start in a Word register", true);
+		return;
+	}
+	const at = absOf(vm, t);
+	vm.regs.slots[at] = present ? bits : 0;
+	vm.regs.slots[at + 1] = present ? 1 : 0;
+}
+
+function setHostResult(vm: RaiserVM, t: int32, words: int32, v: RaiserValue): void {
+	if (words == 1) {
+		setRegConform(vm, t, v);
+		return;
+	}
+	if (v.kind == RaiserValueKind.Nil) setHostBlock(vm, t, 0, false);
+	else if (v.kind == RaiserValueKind.Float) setHostBlock(vm, t, msFloat64Bits(v.floatVal), true);
+	else if (v.kind == RaiserValueKind.Int || v.kind == RaiserValueKind.Bool) setHostBlock(vm, t, v.intVal, true);
+	else raiseFromHost(`internal: a host call returned a value of kind ${v.kind as int32} to a packed \`T | null\` result`, true);
+}
+
 export function hostReturn(vm: RaiserVM, v: RaiserValue): void {
-	setRegConform(vm, vm.hostResult, v);
+	setHostResult(vm, vm.hostResult, vm.hostResultWords, v);
+}
+
+export function hostReturnNull(vm: RaiserVM): void {
+	setHostResult(vm, vm.hostResult, vm.hostResultWords, raiserNil());
 }
 
 export function hostReturnFloat(vm: RaiserVM, f: number): void {
-	setRegFloat(vm, vm.hostResult, f);
+	if (vm.hostResultWords != 1) setHostBlock(vm, vm.hostResult, msFloat64Bits(f), true);
+	else setRegFloat(vm, vm.hostResult, f);
 }
 
 export function hostReturnInt(vm: RaiserVM, n: int64): void {
-	setRegInt(vm, vm.hostResult, n);
+	if (vm.hostResultWords != 1) setHostBlock(vm, vm.hostResult, n, true);
+	else setRegInt(vm, vm.hostResult, n);
 }
 
 export function hostArgCount(vm: RaiserVM): int32 {

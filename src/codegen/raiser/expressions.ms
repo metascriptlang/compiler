@@ -18,7 +18,7 @@ import {
 	MoveExprData, OutExprData, VariableDeclData, AwaitExprData, NewExprData,
 	HiddenDerefData, HiddenStdConvData, BlockStmtData, ExprStmtData, PropertyDeclData, SpreadExprData, ClassDeclData, MethodDeclData,
 	createNodeAt, BuiltinKind } from "../../ast/node";
-import { RaiserOpcode, RaiserInstruction, ElemWidth, arrayClassSlot, RaiserConvClass, RaiserRegClass, RaiserCombine, raiserABC, raiserABx, raiserAx, convOperand, convClassBits, convClassSigned, fitsImm, immField, branchField, inRefFile, MAX_SLOT, UNOWNED_LIVE } from "../../raiser/bytecode";
+import { RaiserOpcode, RaiserInstruction, RaiserSlotShape, ElemWidth, arrayClassSlot, RaiserConvClass, RaiserRegClass, RaiserCombine, raiserABC, raiserABx, raiserAx, convOperand, convClassBits, convClassSigned, fitsImm, immField, branchField, inRefFile, MAX_SLOT, UNOWNED_LIVE } from "../../raiser/bytecode";
 import { RaiserValueKind, createClassType, setClassPlacement, raiserInt, raiserFloat, raiserNil, raiserBool, raiserConstString } from "../../raiser/value";
 import { lookupHost } from "../../raiser/hostRegistry";
 import { opName } from "../../raiser/disasm";
@@ -747,6 +747,67 @@ export function movePackedExpr(s: RaiserCompState, dest: RaiserFramePlace, node:
 	notePackedMove(s, dest.valueType, node);
 }
 
+// A host call whose result is `int64 | null`, `uint64 | null` or `float64 | null` (payload bits, then the present flag, 16 bytes)
+// keeps it in a two-word block the bridge fills in place, as a routine's shaped call window holds a block result.
+function hostBlockShape(s: RaiserCompState, resultType: Type | null): RaiserSlotShape | null {
+	if (resultType == null || !isMaybeType(peelTransparentInstance(resultType))) return null;
+	const shape = packedSlotShapeOf(s.layouts, resultType);
+	if (shape == null || shape.words != 2) return null;
+	const slots = vmLayoutOf(s.layouts, resultType).slots;
+	if (slots.length != 2 || slots[0].name != "value" || slots[0].offset != 0 || slots[1].name != "present" || slots[1].offset != 8) return null;
+	const kind = slots[0].kind;
+	return kind == MemKind.I64 || kind == MemKind.U64 || kind == MemKind.F64 ? shape : null;
+}
+
+interface HostCallSite { sym: Symbol; name: string; args: Node[]; callee: Node; }
+
+function hostCallSite(node: Node): HostCallSite | null {
+	if (node.kind != NodeKind.CallExpr) return null;
+	const d = node.data as CallExprData;
+	const sym = d.callee.resolvedSym;
+	if (sym == null || (d.callee.kind != NodeKind.Identifier && d.callee.kind != NodeKind.MemberExpr)) return null;
+	const name = runtimeHostName(sym);
+	if (name == "") return null;
+	const all: Node[] = [];
+	if (d.callee.kind == NodeKind.MemberExpr && !node.flags.has(NodeFlag.ExtStatic)) all.push((d.callee.data as MemberExprData).object);
+	for (const a of d.arguments) all.push(a);
+	return { sym, name, args: hostValues(all), callee: d.callee };
+}
+
+function emitHostCall(s: RaiserCompState, node: Node, site: HostCallSite): int32 {
+	if (site.name == site.sym.nativeName) checkHostBridgeCoverage(site.sym, site.callee);
+	const closures = reserveClosureArgs(s, node, site.args);
+	const block = hostBlockShape(s, node.nodeType) != null;
+	let dest = -1;
+	if (block) {
+		const classes: RaiserRegClass[] = [RaiserRegClass.Word, RaiserRegClass.Word];
+		for (const a of site.args) classes.push(regClassOf(s, a.nodeType));
+		dest = allocBlock(s, classes);
+	} else {
+		dest = callBlock(s, node.nodeType, site.args, null);
+	}
+	const first = dest + (block ? 2 : 1);
+	for (let i = 0; i < site.args.length; i = i + 1) compileClosureArg(s, site.args[i], first + i, closures.held[i]);
+	const call = raiserABC(RaiserOpcode.CallHost, dest, addConst(s, raiserConstString(site.name)), site.args.length);
+	if (block) call.slot = 3;
+	emitInst(s, call);
+	releaseClosureArgs(s, closures);
+	if (site.callee.kind == NodeKind.Identifier) noteHostSignature(s, site.sym, site.name);
+	return dest;
+}
+
+function hostLegacyResult(s: RaiserCompState, node: Node, dest: int32): int32 {
+	const shape = hostBlockShape(s, node.nodeType);
+	return shape == null ? dest : emitPackedToLegacy(s, s.layouts, packedFramePlace(s, s.layouts, dest, node.nodeType!, shape)).reg;
+}
+
+function hostBlockCall(s: RaiserCompState, node: Node): int32 {
+	const shape = hostBlockShape(s, node.nodeType);
+	const site = shape != null ? hostCallSite(node) : null;
+	if (shape == null || site == null) return -1;
+	return emitHostCall(s, node, site);
+}
+
 function shapedSourceCall(s: RaiserCompState, node: Node): int32 {
 	if (node.kind != NodeKind.CallExpr) return -1;
 	const d = node.data as CallExprData;
@@ -874,6 +935,8 @@ function compilePackedExprRaw(s: RaiserCompState, node: Node, valueType: Type): 
 			const result = shapedSourceCall(s, node);
 			if (result >= 0) return packedFramePlace(s, s.layouts, result, packed.resultType, packed.shape.result);
 		}
+		const hosted = node.nodeType != null && typeKey(valueType) == typeKey(node.nodeType) ? hostBlockCall(s, node) : -1;
+		if (hosted >= 0) return packedFramePlace(s, s.layouts, hosted, valueType, hostBlockShape(s, valueType)!);
 		const legacy = compileCallExpr(s, node);
 		const result = emitLegacyToPacked(s, s.layouts, { reg: legacy, valueType, shape: { words: 1, block: false } });
 		if (!readsInPlace(node) && inRefFile(classOfReg(s, legacy))) emitInst(s, raiserABC(RaiserOpcode.RcDec, legacy, 0, 0));
@@ -2773,16 +2836,7 @@ function compileCallExprBody(s: RaiserCompState, node: Node): int32 {
 		const sym = d.callee.resolvedSym;
 		const hostName = runtimeHostName(sym);
 		if (hostName != "") {
-			if (hostName == sym.nativeName) checkHostBridgeCoverage(sym, d.callee);
-			const hostArgs = hostValues(d.arguments);
-			const closures = reserveClosureArgs(s, node, hostArgs);
-			const dest = callBlock(s, node.nodeType, hostArgs, null);
-			for (let i = 0; i < hostArgs.length; i = i + 1) compileClosureArg(s, hostArgs[i], dest + 1 + i, closures.held[i]);
-			const nameIdx = addConst(s, raiserConstString(hostName));
-			emitInst(s, raiserABC(RaiserOpcode.CallHost, dest, nameIdx, d.arguments.length));
-			releaseClosureArgs(s, closures);
-			noteHostSignature(s, sym, hostName);
-			return dest;
+			return hostLegacyResult(s, node, emitHostCall(s, node, hostCallSite(node)!));
 		}
 		refuseUnknownRuntimeProc(sym);
 	}
@@ -2801,20 +2855,7 @@ function compileCallExprBody(s: RaiserCompState, node: Node): int32 {
 		}
 		const hostName = runtimeHostName(sym);
 		if (hostName != "") {
-			if (hostName == sym.nativeName) checkHostBridgeCoverage(sym, d.callee);
-			const isStatic = node.flags.has(NodeFlag.ExtStatic);
-			const md = d.callee.data as MemberExprData;
-			const allArgs: Node[] = [];
-			if (!isStatic) allArgs.push(md.object);
-			for (const a of d.arguments) { allArgs.push(a); }
-			const hostArgs = hostValues(allArgs);
-			const closures = reserveClosureArgs(s, node, hostArgs);
-			const dest = callBlock(s, node.nodeType, hostArgs, null);
-			for (let i = 0; i < hostArgs.length; i = i + 1) compileClosureArg(s, hostArgs[i], dest + 1 + i, closures.held[i]);
-			const nameIdx = addConst(s, raiserConstString(hostName));
-			emitInst(s, raiserABC(RaiserOpcode.CallHost, dest, nameIdx, allArgs.length));
-			releaseClosureArgs(s, closures);
-			return dest;
+			return hostLegacyResult(s, node, emitHostCall(s, node, hostCallSite(node)!));
 		}
 	}
 
