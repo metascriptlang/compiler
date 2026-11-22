@@ -132,6 +132,7 @@ import "./declaredUnionIntoAnonymousCarrier";
 import "./loopSpanCacheEmit";
 import "./exactIntegerNumberEmit";
 import "./blockSumEmit";
+import "./blockSizeEmit";
 import "./lambdaLeafEmit";
 import "./blockStoreEmit";
 import "./presizedPushEmit";
