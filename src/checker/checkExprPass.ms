@@ -855,7 +855,7 @@ function checkExprKind(ctx: CheckerContext, node: Node, expectedType: Type | nul
 		NodeKind.FunctionExpr => checkFuncExpr(ctx, node, expectedType),
 		NodeKind.ConditionalExpr => { checkConditionalExpr(ctx, node, expectedType); return; },
 		NodeKind.TypeAssertion => { checkTypeAssertion(ctx, node, expectedType); return; },
-		NodeKind.SatisfiesExpr => { checkSatisfiesExpr(ctx, node); return; },
+		NodeKind.SatisfiesExpr => { checkSatisfiesExpr(ctx, node, expectedType); return; },
 		NodeKind.SpreadExpr => {
 			const d = node.data as SpreadExprData;
 			checkExpr(ctx, d.spreadArg, null);
@@ -3066,8 +3066,10 @@ function isLiteralKindType(t: Type): boolean {
 
 // `e satisfies T` checks e with T as its contextual type and keeps e's own type.
 // The relation is into Readonly<T> because satisfies makes no alias of e; an object literal
-// retyped by ownLiteralShape was already checked against T itself.
-function checkSatisfiesExpr(ctx: CheckerContext, node: Node): void {
+// retyped by ownLiteralShape was already checked against T itself. A literal no other name holds
+// stays the T it was built as when its slot takes T but not the narrowed shape, as the same literal
+// without `satisfies` does; a named value keeps the shape, so nothing writes through a wider T.
+function checkSatisfiesExpr(ctx: CheckerContext, node: Node, expectedType: Type | null): void {
 	const d = node.data as SatisfiesExprData;
 	const typeLoc = node.typeExpr != null ? node.typeExpr.location : node.location;
 	const target = annotatedType(d.satisfiesType, node.typeExpr, ctx, typeLoc.line, typeLoc.column);
@@ -3076,7 +3078,8 @@ function checkSatisfiesExpr(ctx: CheckerContext, node: Node): void {
 	const resolved = !isUnresolvedType(target) && target.kind != TypeKind.Error;
 	const operandMark = ctx.errors.length;
 	checkExpr(ctx, node, resolved ? target : null);
-	const literalShape = resolved && !reportedErrorSince(ctx, operandMark) ? ownLiteralShape(node, false) : null;
+	let literalShape = resolved && !reportedErrorSince(ctx, operandMark) ? ownLiteralShape(node, false) : null;
+	if (literalShape != null && expectedType != null && !isAssignable(literalShape, expectedType) && isAssignable(target, expectedType)) literalShape = null;
 	if (literalShape != null) {
 		clearCheckerState(node);
 		checkExpr(ctx, node, literalShape);
