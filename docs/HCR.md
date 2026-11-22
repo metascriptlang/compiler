@@ -849,7 +849,7 @@ build *n* writes its C to `out/<mode>/watch<n>/`. Each build prints
 each trigger `watch: changed <paths>`; `--events=<file>` also writes each build's `build.done` with the
 modules it rechecked. `--watch` without `--hcr` is refused; only the HCR path has a
 warm-against-cold check (`hcrWatchWarm`, and the metamorphic edit cases of `src/test/ic/`, which
-`hcrIcOracle` runs).
+`hcrIcOracle0` to `hcrIcOracle11` run, one `IC_SLICE` each).
 
 The session (`src/compiler/buildSession.ms` `BuildSession`, `src/checker/orchestrator.ms`
 `CheckSession`) keeps, between builds, the graph-bound TransAm db and prelude context, each
