@@ -1123,6 +1123,47 @@ static void bigOpsBetweenTurnsShareAClockReading(void) {
     msHeapFree(between);
 }
 
+static void bigTakeRunsTheReturnOnlyWhenWorkIsWaiting(void) {
+    phase = "a big take with a return due later and nothing waiting reads the clock and changes nothing; with a return due now or chunks waiting it runs the return";
+    enum { WAITING = 3 };
+    msHeapReturnIdle();
+    unsigned char* waiting[WAITING];
+    for (int i = 0; i < WAITING; ++i) waiting[i] = msHeapAlloc(MS_HEAP_SMALL_ROOM);
+    unsigned char* wall = msHeapAlloc(8192);
+    unsigned char* big = msHeapAlloc(MIB);
+    unsigned char* fence = msHeapAlloc(8192);
+    memset(big, 0x5a, MIB);
+    msHeapFree(big);
+    int64_t due = region()->returnDue;
+    CHECK(due > probeNowMs && region()->emptied == NULL && shelvedChunks() == 0);
+    unsigned reads = probeClockReads;
+    size_t before = discardedBytes;
+    unsigned char* take = msHeapAlloc(8192);
+    CHECK(probeClockReads == reads + 1);
+    CHECK(region()->returnDue == due && discardedBytes == before);
+    CHECK(region()->emptied == NULL && shelvedChunks() == 0);
+    msHeapFree(take);
+    probeNowMs += AGE_MS;
+    take = msHeapAlloc(8192);
+    CHECK(discardedBytes - before >= MIB - MS_HEAP_PAGE_SIZE && region()->returnDue == 0);
+    msHeapFree(take);
+    msHeapReturnIdle();
+    big = msHeapAlloc(MIB);
+    memset(big, 0x5a, MIB);
+    msHeapFree(big);
+    due = region()->returnDue;
+    CHECK(due > probeNowMs);
+    for (int i = 0; i < WAITING; ++i) msHeapFree(waiting[i]);
+    CHECK(region()->emptied != NULL && shelvedChunks() == 0);
+    before = discardedBytes;
+    take = msHeapAlloc(8192);
+    CHECK(region()->emptied == NULL && shelvedChunks() >= 1 && discardedBytes == before);
+    msHeapFree(take);
+    msHeapFree(wall);
+    msHeapFree(fence);
+    msHeapReturnIdle();
+}
+
 static void freeAfterAQuietSpell(void* unused) {
     (void)unused;
     unsigned char* p = msHeapAlloc(MIB);
@@ -1233,6 +1274,8 @@ int32_t msAllocatorIdleChecks(void) {
     remoteCellsGoHomeATurnsShareAtATime();
     freeChunksSound();
     bigOpsBetweenTurnsShareAClockReading();
+    freeChunksSound();
+    bigTakeRunsTheReturnOnlyWhenWorkIsWaiting();
     freeChunksSound();
     quietTurnsKeepTheNextStampFresh();
     freeChunksSound();
