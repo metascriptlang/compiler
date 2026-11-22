@@ -7,7 +7,7 @@ import { atomicCopyFile, atomicWriteFile } from "../io";
 import { exists, isDir, readDir, readFile, writeFile, ensureDir, removeAll } from "std/fs";
 import { join, dirname, basename, isAbsolute } from "std/fs/path";
 import { execPath, platform, findOnPath, envPairs, execFileCapture } from "std/process";
-import { metascriptHome, resolveRuntimeDir } from "../../utils/path";
+import { bundledNativeTool } from "../toolchain";
 import { spawn, ChildProcess, ChildStream } from "std/process/child";
 import { totalMem } from "std/os";
 import { writeStdout, writeStderr } from "std/io";
@@ -752,19 +752,8 @@ function runConfigHeader(x: Execution, n: GraphNode): void {
 	x.ran.push(label(n));
 }
 
-function bundledTool(name: string): string {
-	const file = `${name}${platform == "windows" ? ".exe" : ""}`;
-	const roots = [envPairs().get("MSC_NATIVE_TOOLCHAIN") ?? "", join(resolveRuntimeDir(), "msc-toolchain"), join(metascriptHome(), "msc-toolchain")];
-	for (const root of roots) {
-		if (root == "" || root == "msc-toolchain") continue;
-		const found = join(join(root, "bin"), file);
-		if (exists(found)) return found;
-	}
-	return "";
-}
-
 function objcopyTool(n: GraphNode): string {
-	const bundled = bundledTool("llvm-objcopy");
+	const bundled = bundledNativeTool("llvm-objcopy");
 	if (bundled != "") return bundled;
 	for (const name of ["llvm-objcopy", "objcopy"]) {
 		const found = findOnPath(name);

@@ -1458,6 +1458,13 @@ function selectZig(opts: CliOptions): void {
 // Resolve (installing if needed) the compiler to use. Every command that emits C must call this —
 // cmdBuildC and cmdTest both do; cmdRun reaches it through cmdBuildC. LTO capability checks live in
 // cc.ms (ltoBroken/resolveLto) and run right after this, once the compiler is known.
+export function bundledNativeTool(name: string): string {
+	const root = nativeToolchainPath(resolveRuntimeDir(), env.get("MSC_NATIVE_TOOLCHAIN") ?? "", metascriptHome());
+	if (root == "") return "";
+	const tool = join(join(root, "bin"), `${name}${platform == "windows" ? ".exe" : ""}`);
+	return exists(tool) ? tool : "";
+}
+
 export function resolveCC(opts: CliOptions, stampRoot: string): void {
 	resolveCCIn(opts, stampRoot, resolveRuntimeDir(), env.get("MSC_NATIVE_TOOLCHAIN"), metascriptHome());
 }
