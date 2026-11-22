@@ -538,6 +538,75 @@ static void unhandedCellsAreRefused(void) {
     msHeapFree(first);
 }
 
+/* M10: a chunk of cells from 128 bytes whose cells were all freed bumps again from its first cell,
+ * so a cell above the bump is one it has not handed out again: another thread's free of it is refused
+ * on that thread, whatever its bytes, before the cell is read or written, with or without a region
+ * of its own at that free; the cell the chunk did hand out again is freed and comes home. */
+enum { RESET_CELL = 256, RESET_CELLS = 15 };
+static unsigned char* resetCells[RESET_CELLS];
+static unsigned char* resetAgain;
+static msHeapHandle* resetOwner;
+static msHeapHandle* resetHere;
+static int resetNoRegionBefore, resetAttaches, resetBatched;
+
+static void freeAboveTheBump(void* arg) {
+    int withRegion = (int)(intptr_t)arg;
+    if (withRegion) msHeapFree(msHeapAlloc(16));
+    resetNoRegionBefore = msHeapCurrent == NULL;
+    int attached = __atomic_load_n(&attachCalls, __ATOMIC_RELAXED);
+    freeExpectingRefusal(resetCells[5]);
+    freeExpectingRefusal(resetCells[9]);
+    resetHere = msHeapCurrent;
+    resetAttaches = __atomic_load_n(&attachCalls, __ATOMIC_RELAXED) - attached;
+    msHeapBatch* open = resetHere->open[msHeapOpenSlot(resetOwner)];
+    resetBatched = open && open->count;
+    msHeapFree(resetAgain);
+    msHeapThreadRelease();
+}
+
+static void freesAboveTheBumpAfterAResetAreRefused(void) {
+    for (int withRegion = 0; withRegion < 2; ++withRegion) {
+        phase = withRegion ? "after a reset a free above the bump by a thread with a region is refused on that thread"
+                           : "after a reset a free above the bump by a thread without a region is refused on that thread";
+        msHeapFree(msHeapAlloc(16));
+        msHeapRegion* a = MS_HEAP_REGION(msHeapCurrent);
+        msHeapReturnIdle();
+        resetOwner = msHeapCurrent;
+        for (int i = 0; i < RESET_CELLS; ++i) {
+            resetCells[i] = msHeapAlloc(RESET_CELL);
+            memset(resetCells[i], 0x4c, RESET_CELL);
+        }
+        msHeapSmall* chunk = (msHeapSmall*)msHeapPage(resetCells[0]);
+        CHECK(resetCells[0] == chunk->data && resetCells[RESET_CELLS - 1] == chunk->data + (RESET_CELLS - 1) * RESET_CELL);
+        size_t occupied = a->occupied;
+        for (int i = 0; i < RESET_CELLS; ++i) msHeapFree(resetCells[i]);
+        CHECK(chunk->free == MS_HEAP_SMALL_ROOM && chunk->freeList != NULL);
+        resetAgain = msHeapAlloc(RESET_CELL);
+        CHECK(resetAgain == chunk->data && chunk->acc == RESET_CELL && chunk->freeList == NULL);
+        memset(resetCells[5], 0x4c, RESET_CELL);
+        unsigned char homeBytes[RESET_CELL], otherBytes[RESET_CELL];
+        memcpy(homeBytes, resetCells[9], RESET_CELL);
+        memcpy(otherBytes, resetCells[5], RESET_CELL);
+        CHECK(msHeapMarkOf((msHeapCell*)resetCells[9]) == msHeapHomeMark(chunk));
+        CHECK(msHeapMarkOf((msHeapCell*)resetCells[5]) != msHeapHomeMark(chunk));
+        unsigned before = refusals;
+        refusedAtCall = 0;
+        resetHere = NULL;
+        probeJoin(probeSpawn(freeAboveTheBump, (void*)(intptr_t)withRegion));
+        CHECK(resetNoRegionBefore == !withRegion);
+        CHECK(refusedAtCall == 2 && refusals == before + 2);
+        CHECK(memcmp(homeBytes, resetCells[9], RESET_CELL) == 0);
+        CHECK(memcmp(otherBytes, resetCells[5], RESET_CELL) == 0);
+        CHECK(resetHere != NULL && resetHere != msHeapCurrent && !resetBatched);
+        CHECK(resetAttaches == !withRegion);
+        CHECK(msHeapRetired == resetHere);
+        CHECK(chunk->acc == RESET_CELL && chunk->free == MS_HEAP_SMALL_ROOM - RESET_CELL);
+        receivingRefusesOnce(0);
+        CHECK(refusals == before + 2);
+        CHECK(chunk->free == MS_HEAP_SMALL_ROOM && a->occupied == occupied - RESET_CELLS * RESET_CELL);
+    }
+}
+
 /* M10: the owner's free of a big chunk can pass its check just before another thread claims the
  * chunk; the claim then lands on a chunk the owner releases and may hand out again. The receive
  * frees only a chunk that still carries a claim, so the new holder keeps its chunk. The phase
@@ -1046,6 +1115,7 @@ static void receivedRunsAreExact(void) {
 }
 
 int32_t msAllocatorThreadChecks(void) {
+    freesAboveTheBumpAfterAResetAreRefused();
     remoteSmallReuse();
     firstFreeAcquiresARegion();
     remoteBatches();
