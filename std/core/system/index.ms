@@ -105,6 +105,8 @@ export extern function delegate(): void;
 
 export { swap } from "./swap";
 import "./console";
+import "./exceptions";
+import "./numLitConv";
 
 @compilerFunc @throws
 extern function msAssertFail(msg: cstring, file: cstring, line: int32): void from "msAssertFail";

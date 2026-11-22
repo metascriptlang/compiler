@@ -210,22 +210,6 @@ int64_t msLockedSelf(void) { return (int64_t)GetCurrentThreadId(); }
 SRWLOCK _msLineLock = SRWLOCK_INIT;
 #endif
 
-void msClearException(void) {
-	msErr = false;
-	msCurrException = NULL;
-}
-
-/* Reference popCurrentException, reduced to the single-slot representation: a
- * handler with no owning catch-var (bare `catch {}`) consumes the current
- * exception's sole reference here — decref then null. Named catch-vars instead
- * MOVE the reference into the binding and the analyzer decrefs it at handler
- * scope-end, so those keep using msClearException (null only). */
-void msDiscardCurrentException(void) {
-	msDecrefAny((void*)msCurrException);
-	msErr = false;
-	msCurrException = NULL;
-}
-
 static void msErrorDestroy(void* p) {
 	msError* e = (msError*)p;
 	msStringDecref(e->message);
@@ -251,11 +235,6 @@ msError* msMakeError(msString message) {
 void msThrow(msString msg) {
 	msCurrException = (msException*)msMakeError(msg);
 	msErr = true;
-}
-
-void msExit(int32_t code) {
-	msTestErrorFlag();
-	exit((int)code);
 }
 
 int32_t msModuleEvalDepth = 0;
@@ -481,13 +460,6 @@ _Noreturn void msRaiseNumLitError(double v, msString target) {
 		(int)msStrLen(target), msStrData(&target));
 	if (msFatalTrap != NULL) msFatalTrap();
 	exit(1);
-}
-
-double msNumLitConv(double v, const double* members, int64_t n, msString target) {
-	for (int64_t i = 0; i < n; i += 1) {
-		if (members[i] == v) return v;
-	}
-	msRaiseNumLitError(v, target);
 }
 
 _Noreturn void msRaiseUnreachable(const char* text) {

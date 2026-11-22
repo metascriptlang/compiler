@@ -1,0 +1,11 @@
+when (!manual && !solana) {
+	extern function msRaiseNumLitError(v: float64, target: string): never;
+
+	@exportName("msNumLitConv")
+	function numLitConv(v: float64, members: Readonly<Ptr<float64>>, n: int64, target: string): float64 {
+		for (let i: int64 = 0; i < n; i += 1) {
+			if (members[i] == v) return v;
+		}
+		msRaiseNumLitError(v, target);
+	}
+}
