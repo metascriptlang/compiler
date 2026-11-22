@@ -94,7 +94,7 @@ if (a.__msLinks !== undefined) {
 		const l = g.live.get(p);
 		if (l === undefined) continue;
 		l.__msLinks.delete(${pid});
-		if (l.__msTrap) { if (typeof l.onExit === "function") globalThis.__msActorRt.send(l, () => l.onExit(${pid}, ${reason})); }
+		if (l.__msTrap === undefined ? typeof l.onExit === "function" : l.__msTrap) { if (typeof l.onExit === "function") globalThis.__msActorRt.send(l, () => l.onExit(${pid}, ${reason})); }
 		else if (${reason} !== ${ExitReason.Normal}) ${stop}(p, ${reason});
 	}
 }
@@ -145,7 +145,28 @@ var t = g && g.live.get(${targetPid});
 if (t && t.__msMonitors) t.__msMonitors.delete(${monitorRef});`);
 }
 
-export function setIdleTimeout(pid: int64, ms: number): void {}
+export function setIdleTimeout(pid: int64, ms: number): void {
+	@emit(`var g = globalThis.__msActors;
+var a = g && g.live.get(${pid});
+if (a === undefined) return;
+var token = {};
+a.__msIdle = token;
+if (!(${ms} > 0)) return;
+var arm = function () {
+	var t = globalThis.setTimeout(function () {
+		globalThis.__msActorRt.send(a, function () {
+			if (a.__msIdle !== token) return undefined;
+			var r = typeof a.onIdle === "function" ? a.onIdle() : undefined;
+			var again = function () { if (a.__msIdle === token) arm(); };
+			if (r !== null && typeof r === "object" && typeof r.then === "function") return r.then(again);
+			again();
+			return undefined;
+		});
+	}, ${ms});
+	if (typeof t.unref === "function") t.unref();
+};
+arm();`);
+}
 
 // ===== Name registry =====
 

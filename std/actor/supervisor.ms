@@ -32,7 +32,7 @@ export enum ShutdownKind {
 
 export interface ChildSpec {
 	name: string;
-	start: () => int64;
+	start: Sendable<() => int64>;
 	restart: RestartType;
 	shutdown: ShutdownKind;   // default: Timeout
 	shutdownMs: number;       // default: 5000, only used if shutdown=Timeout
