@@ -52,8 +52,11 @@ static probeThread probeSpawn(void (*fn)(void*), void* arg) {
     probeThread t = CreateThread(NULL, 0, probeTrampoline, s, 0, NULL); CHECK(t != NULL); return t;
 }
 static void probeJoin(probeThread t) { WaitForSingleObject(t, INFINITE); CloseHandle(t); }
-void msHeapKeepFirstPage(void* p, size_t bytes) {
+static int keepFails;
+int msHeapKeepFirstPage(void* p, size_t bytes) {
+    if (keepFails) return VirtualFree(p, 0, MEM_RELEASE), 0;
     CHECK(VirtualFree(p, bytes, MEM_DECOMMIT) && VirtualAlloc(p, MS_HEAP_PAGE_SIZE, MEM_COMMIT, PAGE_READONLY));
+    return 1;
 }
 static void dropPage(void* p) { VirtualFree(p, 0, MEM_RELEASE); }
 #else
@@ -73,15 +76,24 @@ static probeThread probeSpawn(void (*fn)(void*), void* arg) {
 }
 static void probeJoin(probeThread t) { pthread_join(t, NULL); }
 #include <unistd.h>
-void msHeapKeepFirstPage(void* p, size_t bytes) {
+static int keepFails;
+int msHeapKeepFirstPage(void* p, size_t bytes) {
+    if (keepFails) return munmap(p, bytes), 0;
     size_t first = (size_t)sysconf(_SC_PAGESIZE);
     munmap((unsigned char*)p + first, bytes - first);
     CHECK(mmap(p, first, PROT_READ, MAP_FIXED | MAP_PRIVATE | MAP_ANONYMOUS, -1, 0) == p);
+    return 1;
 }
 static void dropPage(void* p) { munmap(p, (size_t)sysconf(_SC_PAGESIZE)); }
 #endif
 static int droppedPages;
-void msHeapDropFirstPage(void* p, size_t bytes) { (void)bytes; ++droppedPages; dropPage(p); }
+static void* releasedWhole;
+void msHeapDropFirstPage(void* p, size_t bytes) {
+    (void)bytes;
+    CHECK(p != releasedWhole);
+    ++droppedPages;
+    dropPage(p);
+}
 void msHeapResetPages(void) {}
 _Noreturn void msHeapOutOfMemory(void) { fprintf(stderr, "GUARD-FAIL allocator threads: out of memory\n"); abort(); }
 void msHeapDiscardPages(void* p, size_t bytes) { (void)p; (void)bytes; }
@@ -830,6 +842,21 @@ static void sparePagesOfRacingSendersAreListed(void) {
     for (int i = 0; i < RACERS; ++i) probeJoin(racers[i]);
 }
 
+static void hugeReleasedWholeLeavesNoKeptPage(void) {
+    phase = "a huge chunk whose first page could not be kept is not given back again";
+    size_t bytes = MS_HEAP_MAX_BIG + 1;
+    void* later[MS_HEAP_KEPT_FIRST_PAGES + 1];
+    for (int i = 0; i <= MS_HEAP_KEPT_FIRST_PAGES; ++i) later[i] = msHeapAlloc(bytes);
+    void* whole = msHeapAlloc(bytes);
+    releasedWhole = msHeapPage(whole);
+    keepFails = 1;
+    msHeapFree(whole);
+    keepFails = 0;
+    int dropped = droppedPages;
+    for (int i = 0; i <= MS_HEAP_KEPT_FIRST_PAGES; ++i) msHeapFree(later[i]);
+    CHECK(droppedPages == dropped + MS_HEAP_KEPT_FIRST_PAGES + 1);
+}
+
 int32_t msAllocatorThreadChecks(void) {
     remoteSmallReuse();
     remoteBatches();
@@ -839,6 +866,7 @@ int32_t msAllocatorThreadChecks(void) {
     racingFreesAreRefusedOnce();
     spareBatchesGoBack();
     hugeSecondFreesAreRefused();
+    hugeReleasedWholeLeavesNoKeptPage();
     remoteBigReuse();
     foreignRealloc();
     remotelyEmptiedChunksReturn();
