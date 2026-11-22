@@ -39,3 +39,9 @@ Only relevant when the dev box is Windows. On macOS/Linux hosts, skip.
   Developer Mode lets Git create the link unprivileged: `git config
   core.symlinks true`, then `rm <link> && git checkout -f -- <link>` in each
   checkout (the setting is shared by every worktree).
+- **A 1 ms timer fires about every 15.6 ms on Windows.** A test that expects a tick of
+  `setInterval(…, 1)` inside a short sleep must make the window longer than that. Measured
+  2026-11-22 on d87, installed 746ddd7bf0c, danger: a 1 ms interval counted over twelve 15 ms
+  sleeps gave `2 1 1 1 1 1 1 1 1 1 1 1` (rtx Linux: 14 or 15 each); corpus
+  `actorLendHoldsJobsOnEveryAwaitedForm` failed 8-10 of 20 danger runs with 15 ms windows and
+  0 of 20 (danger and default) with 50 ms windows.
