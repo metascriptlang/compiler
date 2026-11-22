@@ -224,7 +224,7 @@ function registerHook(classNode: Node, ctx: TransformContext, hookName: string, 
 	body.statements = merged;
 }
 
-function registerTerminate(classNode: Node, ctx: TransformContext): void {
+function registerHooks(classNode: Node, ctx: TransformContext): void {
 	registerHook(classNode, ctx, "onTerminate", "msActorOnTerminate");
 	registerHook(classNode, ctx, "onExit", "msActorOnExit");
 	registerHook(classNode, ctx, "onDown", "msActorOnDown");
@@ -234,7 +234,7 @@ export function registerActorTerminators(program: Node, ctx: TransformContext): 
 	if (program.kind != NodeKind.Program) return program;
 	for (const stmt of (program.data as ProgramData).programStmts) {
 		const decl = declOf(stmt);
-		if (decl != null && decl.kind == NodeKind.ClassDecl && decl.resolvedSym != null && converted.indexOf(decl.resolvedSym) >= 0) registerTerminate(decl, ctx);
+		if (decl != null && decl.kind == NodeKind.ClassDecl && decl.resolvedSym != null && converted.indexOf(decl.resolvedSym) >= 0) registerHooks(decl, ctx);
 	}
 	return program;
 }
