@@ -1326,7 +1326,8 @@ export function promiseAllShape(inner: Readonly<Type | null>): PromiseAllShape {
 	if (inner.kind == TypeKind.Sink || inner.kind == TypeKind.Lent || inner.kind == TypeKind.Distinct) return promiseAllShape(inner.typeReturn);
 	const simple = getSimpleTypeDesc(inner);
 	if (simple != "") {
-		if (simple == "double" || simple == "bool" || simple == "MS_BOOL" || simple == "msString" || simple.endsWith("*")) return PromiseAllShape.None;
+		if (simple == "double" || simple == "msString" || simple.endsWith("*")) return PromiseAllShape.None;
+		if (simple == "bool" || simple == "MS_BOOL") return PromiseAllShape.Integer;
 		if (simple == "int32_t") return PromiseAllShape.Int32;
 		if (simple == "int64_t") return PromiseAllShape.Int64;
 		if (isIntegerType(inner)) return PromiseAllShape.Integer;
@@ -1334,6 +1335,7 @@ export function promiseAllShape(inner: Readonly<Type | null>): PromiseAllShape {
 	}
 	if (isAwaitable(inner)) return PromiseAllShape.None;
 	return match (inner.kind) {
+		TypeKind.Enum => PromiseAllShape.Integer,
 		TypeKind.Ref | TypeKind.Ptr | TypeKind.Borrow | TypeKind.Cursor | TypeKind.Var
 			| TypeKind.Array | TypeKind.SizedArray | TypeKind.Span => PromiseAllShape.None,
 		TypeKind.Union => unwrapRefNullUnion(inner) != null ? PromiseAllShape.None : PromiseAllShape.Boxed,
@@ -2478,7 +2480,7 @@ export function genClFullCastNrvo(g: CGen, t: Readonly<Type>, nrvoType: string):
 // msPromiseAllFor_msFuture_<T>. Resolves the element type T to its
 // (SrcT, DstT, arrType, payloadType, copyStmt) tuple and ensures the
 // instance is emitted once per module (via the #ifndef guard inside
-// emitPromiseAllInstance). Pre-instantiated types (double / bool / ptr
+// emitPromiseAllInstance). Pre-instantiated types (double / ptr
 // in combinator.h, msString in system.h) short-circuit — caller skips.
 // Returns true if handled (either emitted now or pre-instantiated),
 // false if innerType is an unsupported shape (void, nested array).
@@ -2498,7 +2500,7 @@ export function ensurePromiseAllInstance(g: CGen, arrT: Readonly<Type>): string 
 		emitPromiseAllInstance(g, "msFuture_int64", "int64_t", "int64_t", "int64_tArray", "int64_tArray__Content", "MS_COPY_SAME", arrTypeInfo);
 		return "msPromiseAllFor_msFuture_int64";
 	}
-	const futName = "msFuture_" + mangle(innerDesc);
+	const futName = innerDesc == "MS_BOOL" || innerDesc == "bool" ? "msFuture_bool" : "msFuture_" + mangle(innerDesc);
 	const arrName = arrayCTypeNameIn(g.emissionFacts.moduleNameRoots!, arrT);
 	const payloadName = getArrayContentType(arrName);
 	const copyStmt = shape == PromiseAllShape.Integer ? "MS_COPY_SAME" : "MS_COPY_BOXED_MOVE";
@@ -2509,7 +2511,7 @@ export function ensurePromiseAllInstance(g: CGen, arrT: Readonly<Type>): string 
 // Emit an MS_PROMISE_ALL_FOR instance for element-future-type `futName` whose
 // MetaScript source type is T[] (array type `arrName`, payload `payloadName`,
 // storage element `dstElem`). Guarded by #ifndef — idempotent across modules.
-// Pre-instantiated types (msFuture_double / msFuture_bool / msFuture_ptr in
+// Pre-instantiated types (msFuture_double / msFuture_ptr in
 // combinator.h, msFuture_msString in system.h) are skipped at call sites.
 function emitPromiseAllInstance(g: CGen, futName: string, srcT: string, dstElem: string, arrName: string, payloadName: string, copyStmt: string, arrTypeInfo: string): void {
 	const guard = "msPromiseAllFor_" + futName + "_DEFINED";
