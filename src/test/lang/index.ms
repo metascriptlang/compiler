@@ -30,6 +30,7 @@ import "./assertInNonVoidArrow";
 import "./assertionEvaluation";
 import "./assertionConditional";
 import "./assertMessageLazy";
+import "./assertMessageNarrowedToNever";
 import "./brandedStringIdentity";
 import "./byteArrayValueFit";
 import "./carrierEquality";
