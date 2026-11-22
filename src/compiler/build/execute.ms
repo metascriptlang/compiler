@@ -3,7 +3,7 @@ import { CliOptions } from "../options";
 import { windowsOutputPath } from "../compile";
 import { hashFile, loadFileHashes, saveFileHashes, buildStartMark, changedSinceBuild } from "../cache";
 import { hashContent } from "../../utils/contentHash";
-import { stepStoreRoot, storedOutput, storeScratch, storePublish } from "./store";
+import { stepStoreRoot, storedOutput, storeScratch, storePublish, storeKeepScratch } from "./store";
 import { atomicCopyFile, atomicWriteFile } from "../io";
 import { exists, isDir, readDir, readFile, writeFile, ensureDir, removeAll } from "std/fs";
 import { join, dirname, basename, isAbsolute } from "std/fs/path";
@@ -100,12 +100,14 @@ interface Job {
 	startMark: number;
 	startedAt: number;
 	peakRss: number;
+	scratch: string;
+	scratchCheckedAt: number;
 	finish: (j: Job) => void;
 	abandon: () => void;
 }
 
-function job(node: GraphNode, exe: string, args: string[], cwd: string, shown: string, finish: (j: Job) => void, abandon: () => void): Job {
-	return { node, exe, args, cwd, shown, env: null, stdin: "", child: null, out: "", err: "", outEnded: false, errEnded: false, live: false, expectExit: -1, startMark: 0, startedAt: 0, peakRss: 0, finish, abandon };
+function job(node: GraphNode, exe: string, args: string[], cwd: string, shown: string, scratch: string, finish: (j: Job) => void, abandon: () => void): Job {
+	return { node, exe, args, cwd, shown, env: null, stdin: "", child: null, out: "", err: "", outEnded: false, errEnded: false, live: false, expectExit: -1, startMark: 0, startedAt: 0, peakRss: 0, scratch, scratchCheckedAt: 0, finish, abandon };
 }
 
 function inheritedEnvironmentWith(x: Execution, set: GraphEnv[]): Record<string, string> {
@@ -262,7 +264,7 @@ function runCompile(x: Execution, n: GraphNode, staticLib: boolean): Job | null 
 	const depFile = join(tmp, "inputs.d");
 	args.push(`--depfile=${depFile}`);
 	const shown = `${n.compiler >= 0 ? compiler : "msc"} build ${entry}`;
-	return job(n, compiler, args, x.projectRoot, shown, (j: Job): void => {
+	return job(n, compiler, args, x.projectRoot, shown, tmp, (j: Job): void => {
 		if (!exists(out)) {
 			removeAll(tmp);
 			throw new Error(`${label(n)}: ${shown} did not write ${out}`);
@@ -373,7 +375,7 @@ function runCommand(x: Execution, n: GraphNode): Job | null {
 		x.digests.set(n.id, `dry:${n.id}`);
 		return null;
 	}
-	const started = job(n, exe, args, dir, shown, (j: Job): void => {
+	const started = job(n, exe, args, dir, shown, tmp, (j: Job): void => {
 		x.ran.push(label(n));
 		if (live) {
 			x.outputs.set(n.id, "");
@@ -1007,6 +1009,14 @@ function expire(j: Job): string {
 	return `${label(j.node)}: ${j.shown} ran past its timeout of ${j.node.timeout} ms; ${reached}`;
 }
 
+const SCRATCH_CHECK_MS = 1000;
+
+function keepScratch(j: Job): void {
+	if (j.scratch == "" || performance.now() - j.scratchCheckedAt < SCRATCH_CHECK_MS) return;
+	j.scratchCheckedAt = performance.now();
+	storeKeepScratch(j.scratch);
+}
+
 function settle(j: Job): string {
 	const status = j.child!.wait(60000);
 	j.child!.close();
@@ -1132,6 +1142,7 @@ function executePlan(x: Execution, id: int32): string {
 		}
 		for (let i = running.length - 1; i >= 0; i -= 1) {
 			const j = running[i];
+			keepScratch(j);
 			const expired = j.node.timeout > 0 && performance.now() - j.startedAt > j.node.timeout;
 			if (!pump(j, 0) && !expired) continue;
 			running.splice(i, 1);

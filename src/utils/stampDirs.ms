@@ -122,6 +122,13 @@ export function copyTmp(from: string, path: string, stamp: float64 = performance
 	return claimTmp(path, stamp, (tmp: string): Result<void, IoError> => copyFileExclusive(from, tmp));
 }
 
+export function keepFresh(dir: string, now: float64): void {
+	const modified = modifiedTime(dir);
+	if (modified < 0 || now - modified < STALE_TMP_SECONDS / 2) return;
+	const mark = `${dir}/.msc-fresh-${performance.now()}`;
+	if (writeFileExclusive(mark, "").ok) drop(mark);
+}
+
 export function markUsed(entry: string, now: float64, everySeconds: float64 = COLLECT_EVERY_SECONDS): void {
 	const modified = modifiedTime(entry);
 	if (modified < 0 || now - modified < everySeconds) return;

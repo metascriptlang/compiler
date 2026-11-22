@@ -3,7 +3,7 @@ import { IoErrorKind } from "std/io/errors";
 import { join } from "std/fs/path";
 import { hashContent } from "../../utils/contentHash";
 import { globalCacheRoot } from "../../utils/cachePaths";
-import { markUsed, nowSeconds, collectStaleFlatEntries, collectStaleTrees } from "../../utils/stampDirs";
+import { markUsed, nowSeconds, collectStaleFlatEntries, collectStaleTrees, keepFresh } from "../../utils/stampDirs";
 import { atomicWriteFile } from "../io";
 import { tmpDir } from "../../utils/path";
 
@@ -62,6 +62,10 @@ export function storeScratch(store: string, key: string, stamp: float64 = perfor
 		at = performance.now();
 	}
 	throw new Error(`cannot create a scratch directory in ${store}/tmp`);
+}
+
+export function storeKeepScratch(scratch: string): void {
+	keepFresh(scratch, nowSeconds());
 }
 
 export function storePublish(store: string, key: string, scratch: string, digest: string, found: string[] = []): string {
