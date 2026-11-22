@@ -37,7 +37,7 @@ function nextCalls(name: string): int32 {
 	if (!result.ok) return -1;
 	const body = functionBody(result.value, name);
 	if (body == "") return -1;
-	return (body.split("next.env ? ").length - 1) as int32;
+	return (body.split("next.env ? ").length + body.split(".next);").length - 2) as int32;
 }
 
 test "a for-of over a closure iterator asks for the next result at one place" {
