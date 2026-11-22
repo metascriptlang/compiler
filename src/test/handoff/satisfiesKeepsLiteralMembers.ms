@@ -230,3 +230,81 @@ test "satisfiesKeepsLiteralMembers: a Record target of any other shape is still 
 		"console.log(m1.size, m2.size, m3.size, m4.size, m5.size, m6.red);";
 	assert strictErrorCount(source) == 0;
 }
+
+const HELD = "type Item = { id: string | number; label: string | null };\n";
+const HELD_ITEM = HELD + "const it = { id: 7, label: \"x\" } satisfies Item;\n";
+
+test "satisfiesKeepsLiteralMembers: a member that fits one member of its union or nullable field reads as that member" {
+	const source = HELD_ITEM +
+		"interface Limits { max: number | null; min?: number }\n" +
+		"interface ErrorData { name: string; message?: string | ((p: string) => string) }\n" +
+		"const part = { max: 81 } satisfies Limits;\n" +
+		"const withFn = { name: \"A\", message: (p: string) => \"got \" + p } satisfies ErrorData;\n" +
+		"const withText = { name: \"B\", message: \"plain\" } satisfies ErrorData;\n" +
+		"console.log(it.id * 2, it.label.toUpperCase(), part.max + 1, withFn.message(\"x\"), withText.message.toUpperCase());";
+	assert strictErrorCount(source) == 0;
+}
+
+test "satisfiesKeepsLiteralMembers: the kept value reaches Readonly<T>, and a store of its member and a guard on it check against that member" {
+	const source = HELD_ITEM +
+		"function show(x: Readonly<Item>): string { return typeof x.id == \"number\" ? \"n\" + x.id : \"s\" + x.id; }\n" +
+		"it.id = 8;\n" +
+		"if (typeof it.id == \"number\") { it.id = it.id + 1; }\n" +
+		"console.log(show(it), it.id + 1);";
+	assert strictErrorCount(source) == 0;
+}
+
+test "satisfiesKeepsLiteralMembers: the named value into a writable T is refused for a parameter, a variable, a return and an element" {
+	const hint = "the target can write it back";
+	assert hasError(HELD_ITEM + "function take(x: Item): void {}\ntake(it);", hint);
+	assert hasError(HELD_ITEM + "const w: Item = it;", hint);
+	assert hasError(HELD_ITEM + "function give(): Item { return it; }", hint);
+	assert hasError(HELD_ITEM + "const all: Item[] = [it];", hint);
+}
+
+test "satisfiesKeepsLiteralMembers: a store the held member does not take is refused" {
+	assert hasError(HELD_ITEM + "it.id = \"s\";", "'string' is not assignable to type 'number'");
+	assert hasError("interface Config { port: number | null }\nconst part = { port: 81 } satisfies Config;\npart.port = null;", "'null' is not assignable to type 'number'");
+}
+
+test "satisfiesKeepsLiteralMembers: a value whose members hold nothing narrower keeps type T and still meets a writable T" {
+	const source = HELD + "function getId(): string | number { return 1; }\n" +
+		"function take(x: Item): void { x.id = \"s\"; }\n" +
+		"const o = { id: getId(), label: null } satisfies Item;\n" +
+		"take(o);\n" +
+		"console.log(o.label);";
+	assert strictErrorCount(source) == 0;
+}
+
+test "satisfiesKeepsLiteralMembers: a fresh literal with a held member still meets a writable T" {
+	const source = HELD_ITEM +
+		"function take(x: Item): void { x.id = \"s\"; }\n" +
+		"const w: Item = { id: 7, label: \"x\" } satisfies Item;\n" +
+		"take({ id: 7, label: \"x\" } satisfies Item);\n" +
+		"function give(): Item { return { id: 7, label: null } satisfies Item; }\n" +
+		"console.log(w.id, give().id);";
+	assert strictErrorCount(source) == 0;
+}
+
+test "satisfiesKeepsLiteralMembers: a union target keeps the member of the matched variant, a generic target the member of its instance" {
+	const variants = "type A = { kind: \"a\"; n: number | string };\ntype B = { kind: \"b\"; s: string };\n";
+	const source = variants +
+		"const a = { kind: \"a\", n: 3 } satisfies A | B;\n" +
+		"const b = { value: 4, tag: null } satisfies { value: number | string; tag: string | null };\n" +
+		"type Box<T> = { v: T | null; w: string | number };\n" +
+		"const box = { v: 2, w: 5 } satisfies Box<number>;\n" +
+		"console.log(a.n * 2, b.value * 2, box.v + 1, box.w * 2);";
+	assert strictErrorCount(source) == 0;
+	assert hasError(variants + "function take(x: A | B): void {}\nconst a = { kind: \"a\", n: 3 } satisfies A | B;\ntake(a);", "Argument type mismatch in 'take'");
+	assert hasError("type Box<T> = { v: T | null; w: string | number };\nfunction take(b: Box<number>): void {}\nconst box = { v: 2, w: 5 } satisfies Box<number>;\ntake(box);", "Argument type mismatch in 'take'");
+}
+
+test "satisfiesKeepsLiteralMembers: `as const` keeps the member of a union field, read-only" {
+	const source = HELD + "function show(x: Readonly<Item>): string { return \"\" + x.id; }\n" +
+		"const it = { id: 7, label: \"x\" } as const satisfies Item;\n" +
+		"const n: number = it.id * 2;\n" +
+		"console.log(n, it.label.toUpperCase(), show(it));";
+	assert strictErrorCount(source) == 0;
+	assert hasError(HELD + "const it = { id: 7, label: \"x\" } as const satisfies Item;\nit.id = 8;", "cannot write through Readonly<");
+	assert hasError(HELD + "function take(x: Item): void {}\nconst it = { id: 7, label: \"x\" } as const satisfies Item;\ntake(it);", "a read-only view never converts back");
+}
