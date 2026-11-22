@@ -83,7 +83,7 @@ function lane(name: string, command: Arg[], env: Record<string, Arg> = {}, input
 	if (wanted(name)) laneNode(name, command, env, inputs);
 }
 
-const fixedPoint = 'if cmp -s "$1" "$2"; then echo "gate: self-host gen2 = gen1 (byte-identical fixed point)"; elif cmp -s "$2" "$3"; then echo "gate: self-host gen3 = gen2 (byte-identical fixed point)"; else echo "FAIL self-host: no fixed point after 3 generations (gen2 and gen3 differ)"; : >"$4"; exit 1; fi; cp -p "$2" "$4"';
+const fixedPoint = 'if cmp -s "$1" "$2"; then echo "gate: self-host gen2 = gen1 (byte-identical fixed point)"; elif cmp -s "$2" "$3"; then echo "gate: self-host gen3 = gen2 (byte-identical fixed point)"; else echo "FAIL self-host: no fixed point after 3 generations (gen2 and gen3 differ)"; : >"$4"; exit 1; fi; cat "$2" >"$4" && chmod +x "$4"';
 if (wanted("build")) lanes.addCopyFile(laneNode("build", ["bash", "-c", fixedPoint, "build", msc, stage2, stage3]).addOutputFileArg("msc"), "candidate");
 
 const raiser: Arg[] = [candidate, "run", "--target=raiser"];
