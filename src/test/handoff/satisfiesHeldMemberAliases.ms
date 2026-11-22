@@ -156,6 +156,16 @@ test "satisfiesHeldMemberAliases: an out parameter of a union refuses a variable
 	assert strictErrorCount("function setW(out x: string | number): void { x = \"s\"; }\nlet n: string | number = 1;\nsetW(n);\nconsole.log(n);") == 0;
 }
 
+test "satisfiesHeldMemberAliases: an out or ref parameter forwarded to one of the same union or nullable type is accepted" {
+	for (const slot of ["string | number", "string | null", "int32 | null"]) {
+		const wide = slot == "string | number" ? "\"s\"" : "null";
+		for (const mode of ["ref", "out"]) {
+			const callee = "function setW(" + mode + " x: " + slot + "): void { x = " + wide + "; }\n";
+			assert strictErrorCount(callee + "function forward(" + mode + " y: " + slot + "): void { setW(y); }\nlet v: " + slot + " = " + wide + ";\nforward(v);") == 0;
+		}
+	}
+}
+
 test "satisfiesHeldMemberAliases: a read-only view of the value cannot write, cast away or convert back" {
 	assert refusesWith("const r: Readonly<T> = it;\nr.v = WIDE;", "cannot write through Readonly<");
 	assert refusesWith("const r: Readonly<T> = it;\nconst q = r as T;", "cannot cast away Readonly<");

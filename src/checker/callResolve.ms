@@ -3103,7 +3103,7 @@ function heldMemberOfPlace(place: Node): Type | null {
 function writesWiderUnion(place: Node, argType: Type, written: Type): boolean {
 	if (instantiatedUnionBehind(written).kind != TypeKind.Union && !isMaybeType(written)) return false;
 	const held = heldMemberOfPlace(place);
-	return !sameType(held ?? declaredTypeOfLocation(place) ?? argType, written);
+	return !sameType(held ?? skipModifier(declaredTypeOfLocation(place)) ?? argType, written);
 }
 
 function argLabel(pi: int32, hasReceiver: boolean): string {
