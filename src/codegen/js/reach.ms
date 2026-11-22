@@ -1,3 +1,5 @@
+import { JsImportEntry } from "../../checker/context";
+
 export interface BundleUnit {
 	code: string;
 	runsOnLoad: boolean;
@@ -151,6 +153,27 @@ export function liveUnits(units: BundleUnit[], alwaysRead: string[]): boolean[] 
 	return live;
 }
 
+// The external imports kept code needs: a binding stays only when one of `kept` names it, and an
+// entry that lists no binding stays as written, because it imports the module for its effect.
+export function namedExternalImports(entries: JsImportEntry[], kept: string[]): JsImportEntry[] {
+	const wanted = new HashSet<string>();
+	for (const entry of entries) {
+		for (const name of entry.names) wanted.add(name);
+	}
+	const named = new HashSet<string>();
+	for (const text of kept) {
+		forEachName(text, (name: string): void => {
+			if (wanted.has(name)) named.add(name);
+		});
+	}
+	const out: JsImportEntry[] = [];
+	for (const entry of entries) {
+		const names = entry.names.filter((name: string): boolean => named.has(name));
+		if (entry.names.length == 0 || names.length > 0) out.push({ modulePath: entry.modulePath, names });
+	}
+	return out;
+}
+
 test "a declaration no kept unit names is dropped, and one named through another is kept" {
 	const units: BundleUnit[] = [
 		{ code: "function used() {\n  return helper();\n}\n", runsOnLoad: false },
@@ -217,4 +240,16 @@ test "a name inside a string or a longer name is read as a whole word" {
 	];
 	const live = liveUnits(units, []);
 	assert live[0] && !live[1];
+}
+
+test "an external binding stays only when kept code names it, and an import with no binding stays" {
+	const entries: JsImportEntry[] = [
+		{ modulePath: "node:fs", names: ["readFileSync", "existsSync"] },
+		{ modulePath: "node:os", names: ["constants"] },
+		{ modulePath: "./polyfill.js", names: [] },
+	];
+	const kept = namedExternalImports(entries, ["function load(p) {\n  return msFsBytes(readFileSync(p));\n}\n", "const existsSyncLike = 1;\n"]);
+	assert kept.length == 2;
+	assert kept[0].modulePath == "node:fs" && kept[0].names.join(",") == "readFileSync";
+	assert kept[1].modulePath == "./polyfill.js" && kept[1].names.length == 0;
 }

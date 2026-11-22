@@ -14,7 +14,7 @@ import { BinaryExprData, CallExprData, NewExprData, ClassDeclData, DecoratedDecl
 import { forEachChild } from "../ast/visitor";
 import { exportedFunctionOf } from "../checker/decoratorHelpers";
 import { duVariantMark, duVariantsFrom, replayDuVariants } from "../checker/types";
-import { CheckerContext, CheckerError, mintJournalOpen, mintJournalTake, replayMints, ExportedSymInfo, GcMode, dispatchOverridesFor, dispatchRegistryVersion, routineFlagTextMark, routineFlagTextKeysFrom, prewarmRoutineFlagTexts, hasErrors, hasFatalErrors, errorCount, findModuleExports, isGenericFn, isOutsideResolvedStd, isStaticExtensionSym, Severity, ExportRegistry } from "../checker/context";
+import { CheckerContext, CheckerError, mintJournalOpen, mintJournalTake, replayMints, ExportedSymInfo, GcMode, dispatchOverridesFor, dispatchRegistryVersion, routineFlagTextMark, routineFlagTextKeysFrom, prewarmRoutineFlagTexts, hasErrors, hasFatalErrors, errorCount, findModuleExports, isGenericFn, isOutsideResolvedStd, isStaticExtensionSym, Severity, ExportRegistry, JsImportEntry } from "../checker/context";
 import { checkModuleGraph, getPreludeContext, setGraphCheckTiming, loadStdGlobalImportModules, loadExtraGlobalImportModules, noteStdGlobalImportModules, CheckSession } from "../checker/orchestrator";
 import { validateTypedAST } from "../checker/validate";
 import { transformProgram, transformProgramHead, transformProgramTail, TransformHead } from "../transform/index";
@@ -30,7 +30,7 @@ import { WriteSummaries, contractClaims, createRoutineDecls, createWriteSummarie
 import { monomorphizeProgram } from "../monomorphize/collect";
 import { generateJS, generateJSBundleModule, generateJSModule, hasTopLevelAwait, bundleModuleEvaluator, JsModuleResult } from "../codegen/js/jsgen";
 import { SourceInfo, createSourceInfo, appendInfo, keepLines, toSourceMapJson, ignoredFileIndexes } from "../codegen/js/sourcemap";
-import { BundleUnit, liveUnits } from "../codegen/js/reach";
+import { BundleUnit, liveUnits, namedExternalImports } from "../codegen/js/reach";
 import { stringify, jsonString } from "std/core/json";
 import { createJSHelpers, escapeJSString, JsTreeLayout, createJsTreeLayout, relSpecBetween } from "../codegen/js/emit";
 import { generateRaiserProject, analyzeForRaiser, RaiserModuleInput } from "../codegen/raiser/rgen";
@@ -2301,9 +2301,7 @@ export function cmdBuildJS(entryPath: string, outputDir: string, opts: CliOption
 		? opts.outputPath
 		: `${outDir}/${replaceExt(basename(entryPath), ".js")}`;
 
-	// Collect all external @import entries (from .jms files), dedup by modulePath
-	const extImportKeys: string[] = [];
-	const extImportNames: string[][] = [];
+	const extImports: JsImportEntry[] = [];
 
 	// Single-file bundle: accumulate all module code
 	let bundle = "";
@@ -2335,27 +2333,7 @@ export function cmdBuildJS(entryPath: string, outputDir: string, opts: CliOption
 		ctx.errors = [];
 		notePlacedFunctions(placed, modPath, program, opts);
 
-		// Collect external imports from @import registry
-		for (const entry of ctx.jsImportRegistry) {
-			let found = false;
-			for (let ei = 0; ei < extImportKeys.length; ei += 1) {
-				if (extImportKeys[ei] == entry.modulePath) {
-					// Merge names
-					for (const n of entry.names) {
-						let dup = false;
-						for (const existing of extImportNames[ei]) { if (existing == n) { dup = true; } }
-						if (!dup) extImportNames[ei].push(n);
-					}
-					found = true;
-				}
-			}
-			if (!found) {
-				extImportKeys.push(entry.modulePath);
-				const names: string[] = [];
-				for (const n of entry.names) { names.push(n); }
-				extImportNames.push(names);
-			}
-		}
+		for (const entry of ctx.jsImportRegistry) extImports.push(entry);
 
 		const macroExpanded = expandMacros(program, ctx);
 		exitOnCheckerErrors(ctx, modPath, mod.rawSource);
@@ -2457,6 +2435,24 @@ export function cmdBuildJS(entryPath: string, outputDir: string, opts: CliOption
 	const alwaysRead: string[] = [bundleModuleEvaluator(dynamicPlan), wasmBindings.prelude, entryExports];
 	for (const part of bundled) alwaysRead.push(part.bound);
 	const live = liveUnits(units, alwaysRead);
+	const keptText: string[] = [];
+	for (const text of alwaysRead) keptText.push(text);
+	for (let u = 0; u < units.length; u += 1) {
+		if (live[u]) keptText.push(units[u].code);
+	}
+	const extImportKeys: string[] = [];
+	const extImportNames: string[][] = [];
+	for (const entry of namedExternalImports(extImports, keptText)) {
+		let at = extImportKeys.indexOf(entry.modulePath);
+		if (at < 0) {
+			at = extImportKeys.length as int32;
+			extImportKeys.push(entry.modulePath);
+			extImportNames.push([]);
+		}
+		for (const n of entry.names) {
+			if (!extImportNames[at].includes(n)) extImportNames[at].push(n);
+		}
+	}
 	for (const part of bundled) {
 		let code = "";
 		const keptLines: boolean[] = [];
