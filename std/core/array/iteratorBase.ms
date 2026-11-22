@@ -228,19 +228,81 @@ export interface RangeOptions {
 	inclusive?: boolean;
 }
 
+const rangeTripCap: int64 = 4611686018427387904;
+
+function rangePast(value: number, end: number, increasing: boolean, inclusive: boolean): boolean {
+	if (increasing) return inclusive ? value > end : value >= end;
+	return inclusive ? value < end : value <= end;
+}
+
+function rangeFirstPast(
+	start: number,
+	end: number,
+	step: number,
+	increasing: boolean,
+	inclusive: boolean,
+	seed: int64,
+): int64 {
+	let lo: int64 = 0;
+	let hi: int64 = rangeTripCap;
+	if (rangePast(start + step * (seed as number), end, increasing, inclusive)) {
+		hi = seed;
+		let width: int64 = 1;
+		while (hi > 0) {
+			const probe = hi - width < 0 ? 0 : hi - width;
+			if (!rangePast(start + step * (probe as number), end, increasing, inclusive)) {
+				lo = probe + 1;
+				break;
+			}
+			hi = probe;
+			width *= 2;
+		}
+	} else {
+		lo = seed + 1;
+		let width: int64 = 1;
+		while (lo < hi) {
+			const probe = lo - 1 + width >= hi ? hi - 1 : lo - 1 + width;
+			if (rangePast(start + step * (probe as number), end, increasing, inclusive)) {
+				hi = probe;
+				break;
+			}
+			lo = probe + 1;
+			width *= 2;
+		}
+	}
+	while (lo < hi) {
+		const mid = lo + (hi - lo) / 2;
+		if (rangePast(start + step * (mid as number), end, increasing, inclusive)) hi = mid;
+		else lo = mid + 1;
+	}
+	return lo;
+}
+
+function rangeTripCount(
+	start: number,
+	end: number,
+	step: number,
+	increasing: boolean,
+	inclusive: boolean,
+): int64 {
+	const guess = (end - start) / step;
+	let seed: int64 = 0;
+	if (guess >= (rangeTripCap as number)) seed = rangeTripCap - 1;
+	else if (guess > 0) seed = guess as int64;
+	const reach = rangeFirstPast(start, end, step, increasing, false, seed);
+	if (!inclusive) return reach;
+	const beyond = rangeFirstPast(start, end, step, increasing, true, seed);
+	return reach < beyond ? reach + 1 : beyond;
+}
+
 function* rangeLazy(start: number, end: number, step: number, inclusive: boolean): Iterator<number> {
 	const increasing = end == Infinity || (end != -Infinity && end > start);
 	if (increasing != step > 0) return;
-	for (let count = 0; true; count++) {
-		const value = start + step * count;
-		if (increasing) {
-			if (end != Infinity && (inclusive ? value > end : value >= end)) return;
-		} else if (end != -Infinity && (inclusive ? value < end : value <= end)) {
-			return;
-		}
-		yield value;
-		if (value == end) return;
+	if (end == Infinity || end == -Infinity) {
+		for (let k: int64 = 0; true; k++) yield start + step * (k as number);
 	}
+	const n = rangeTripCount(start, end, step, increasing, inclusive);
+	for (let k: int64 = 0; k < n; k++) yield start + step * (k as number);
 }
 
 function checkedRange(start: number, end: number, step: number | null, inclusive: boolean): Iterator<number> {
