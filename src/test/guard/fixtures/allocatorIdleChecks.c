@@ -92,7 +92,7 @@ void* msHeapTryAllocPages(size_t bytes) {
     return at + bytes <= RESERVED ? reserved + at : NULL;
 }
 void msHeapDeallocPages(void* p, size_t bytes) { (void)p; (void)bytes; }
-void msHeapKeepFirstPage(void* p, size_t bytes) { (void)p; (void)bytes; }
+int msHeapKeepFirstPage(void* p, size_t bytes) { (void)p; (void)bytes; return 1; }
 void msHeapDropFirstPage(void* p, size_t bytes) { (void)p; (void)bytes; }
 _Noreturn void msHeapFreedTwice(void* p) { (void)p; fprintf(stderr, "GUARD-FAIL allocator idle %s: a block was freed twice\n", phase); abort(); }
 void msHeapResetPages(void) {}
