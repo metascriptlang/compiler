@@ -663,3 +663,102 @@ export function addCopyFileToSource(this u: UpdateSourceFiles, source: LazyPath,
 export function addBytesToSource(this u: UpdateSourceFiles, bytes: string, dest: LazyPath): void {
 	u.files.push({ sub: "", bytes, from: null, dest });
 }
+
+export enum ConfigStyle { Blank, AutoconfUndef, AutoconfAt, Cmake, Nasm }
+
+export enum ConfigKind { Undef, Defined, Boolean, Int, Ident, String }
+
+export interface ConfigValue {
+	name: string;
+	kind: ConfigKind;
+	text: string;
+}
+
+export class ConfigHeader extends BuildNode {
+	style: ConfigStyle;
+	template: LazyPath | null;
+	includePath: string;
+	includeGuard: string | null;
+	values: ConfigValue[];
+	constructor(style: ConfigStyle, template: LazyPath | null, includePath: string, includeGuard: string | null) {
+		super("configHeader", "");
+		this.style = style;
+		this.template = template;
+		this.includePath = includePath;
+		this.includeGuard = includeGuard;
+		this.values = [];
+		if (template != null) dependOn(this, template);
+	}
+}
+
+export interface ConfigHeaderOptions {
+	style?: ConfigStyle;
+	template?: LazyPath;
+	includePath?: string;
+	includeGuard?: string;
+}
+
+const CONFIG_STYLE_NAMES = ["blank", "autoconf_undef", "autoconf_at", "cmake", "nasm"];
+
+export function configHeader(o: ConfigHeaderOptions = {}): ConfigHeader {
+	const style = o.style ?? ConfigStyle.Blank;
+	const template = o.template ?? null;
+	const name = CONFIG_STYLE_NAMES[style as int32];
+	const needsTemplate = style == ConfigStyle.AutoconfUndef || style == ConfigStyle.AutoconfAt || style == ConfigStyle.Cmake;
+	if (needsTemplate && template == null) throw new Error(`configHeader: the ${name} style fills in a template; give { template }`);
+	if (!needsTemplate && template != null) throw new Error(`configHeader: the ${name} style starts from nothing and takes no template`);
+	let includePath = "config.h";
+	if (template != null && template.producer == null) {
+		const slash = template.sub.lastIndexOf("/");
+		const base = template.sub.slice(slash + 1, template.sub.length);
+		if (base.endsWith(".h.in")) includePath = base.slice(0, base.length - 3);
+	}
+	includePath = o.includePath ?? includePath;
+	const made = new ConfigHeader(style, template, includePath, o.includeGuard ?? null);
+	made.description = template == null ? `configure ${name} header to ${includePath}` : `configure ${name} header ${template.sub} to ${includePath}`;
+	return made;
+}
+
+function putValue(h: ConfigHeader, name: string, kind: ConfigKind, text: string): void {
+	const value: ConfigValue = { name, kind, text };
+	for (let i = 0; i < h.values.length; i += 1) {
+		if (h.values[i].name == name) {
+			h.values[i] = value;
+			return;
+		}
+	}
+	h.values.push(value);
+}
+
+export function addUndef(this h: ConfigHeader, name: string): void {
+	putValue(h, name, ConfigKind.Undef, "");
+}
+
+export function addDefined(this h: ConfigHeader, name: string): void {
+	putValue(h, name, ConfigKind.Defined, "");
+}
+
+export function addIdent(this h: ConfigHeader, name: string, text: string): void {
+	putValue(h, name, ConfigKind.Ident, text);
+}
+
+export function addValue(this h: ConfigHeader, name: string, value: boolean): void {
+	putValue(h, name, ConfigKind.Boolean, value ? "1" : "0");
+}
+
+export function addValue(this h: ConfigHeader, name: string, value: string): void {
+	putValue(h, name, ConfigKind.String, value);
+}
+
+export function addValue(this h: ConfigHeader, name: string, value: number): void {
+	if (Math.floor(value) != value || Math.abs(value) > 9007199254740991) throw new Error(`configHeader: ${name} is ${value}, which is not an integer a header can carry exactly`);
+	putValue(h, name, ConfigKind.Int, `${value}`);
+}
+
+export function getOutputDir(this h: ConfigHeader): LazyPath {
+	return generated(h, "");
+}
+
+export function getOutputFile(this h: ConfigHeader): LazyPath {
+	return generated(h, h.includePath);
+}
