@@ -75,6 +75,8 @@ typedef struct msActor {
     _Atomic(bool) processing;     /* CAS guard: only one thread may process at a time (enables work stealing) */
     _Atomic(bool) scheduled;      /* Pony parity: true = in run queue or being processed. Prevents double-enqueue. */
     _Atomic(struct msActor*) runNext;  /* Intrusive run queue link (lock-free stack per scheduler) */
+    int32_t regIdx;               /* slot in the owner's registry, kept so the reap removes in O(1) */
+    struct msActor* regNext;      /* link in the owner's registration inbox until the owner appends it to its registry */
     /* Cycle detection: pids this actor references (I19: pids — CD walks these
      * cross-scheduler, referents may be reaped at any time) */
     int64_t* refs;
@@ -533,6 +535,7 @@ typedef struct msSchedActors {
     _Atomic(int) count;           /* atomic: CD reads while main thread may register */
     int pollCount;                /* for periodic cycle detection (scheduler 0 only) */
     _Atomic(msActor*) runHead;    /* lock-free run queue: actors with pending messages */
+    _Atomic(msActor*) regHead;    /* actors made on a thread that does not own this scheduler: the owner appends them to actors[] */
     _Atomic(int) runPopLock;
     msActor* deferredFree;        /* I19: hazard-pinned shells awaiting msMemFree (owner thread only) */
     _Atomic(bool) wakeAmortized;  /* amortize wakes: true = worker already woken, skip syscall.
@@ -585,6 +588,60 @@ extern void msEnsureWakePipe(void);      /* dispatch.c — init wake pipe early 
 extern void msPoolWakeWorker(int schedulerID);  /* pool.c — targeted, no spurious wakeups */
 extern void msPoolWakeThief(int ownerSchedulerID);  /* pool.c — one idle worker other than the owner */
 extern void msSetActorIdleCap(int ms);  /* dispatch.c — caps event loop sleep for idle timeouts */
+
+/* Grow a scheduler's actor registry. Old array is retained (not freed) because
+ * concurrent CD readers on other threads may still be traversing it.
+ * Bounded cost: total retained memory ≈ current array size. */
+static inline void msSchedActorsGrow(msSchedActors* sched, int needed) {
+    int newCap = sched->cap == 0 ? MS_SCHED_INIT_CAP : sched->cap * 2;
+    while (newCap < needed) newCap *= 2;
+    msActor** newArr = (msActor**)msMemAllocN0(newCap, sizeof(msActor*));
+    if (sched->actors != NULL) {
+        memcpy(newArr, sched->actors, sched->cap * sizeof(msActor*));
+        /* Old array intentionally NOT freed — CD may be reading it concurrently.
+         * The count acquire/release pair ensures CD sees consistent entries. */
+    }
+    sched->actors = newArr;
+    sched->cap = newCap;
+}
+
+static inline void msSchedAppendActor(msSchedActors* sched, msActor* a) {
+    int cnt = atomic_load_explicit(&sched->count, memory_order_acquire);
+    if (cnt >= sched->cap) msSchedActorsGrow(sched, cnt + 1);
+    sched->actors[cnt] = a;
+    a->regIdx = cnt;
+    atomic_store_explicit(&sched->count, cnt + 1, memory_order_release);
+}
+
+/* Owner thread only: appends every actor another thread made for this scheduler (I18: each
+ * sched->actors[] keeps a single writer). */
+static inline void msSchedDrainRegistrations(msSchedActors* sched) {
+    msActor* a = atomic_exchange_explicit(&sched->regHead, NULL, memory_order_acquire);
+    while (a != NULL) {
+        msActor* next = a->regNext;
+        a->regNext = NULL;
+        msSchedAppendActor(sched, a);
+        a = next;
+    }
+}
+
+/* The owner appends directly; any other thread (a spare's job, a thief running an actor's
+ * method, a worker running another scheduler's job) hands the actor to the owner and wakes it. */
+static inline void msSchedRegister(int sid, msActor* a) {
+    msSchedActors* sched = &msSchedulers[sid];
+    if (msMySchedulerID == sid) {
+        msSchedAppendActor(sched, a);
+        return;
+    }
+    msActor* head = atomic_load_explicit(&sched->regHead, memory_order_relaxed);
+    do {
+        a->regNext = head;
+    } while (!atomic_compare_exchange_weak_explicit(&sched->regHead, &head, a,
+        memory_order_release, memory_order_relaxed));
+    if (head != NULL) return;  /* the push that found the inbox empty woke the owner, whose drain takes this one too */
+    if (sid == 0) msActorWakeEventLoop();
+    else msPoolWakeWorker(sid);
+}
 
 /* Forward declarations */
 static inline void msCDInit(void);
@@ -1537,13 +1594,14 @@ static inline void msActorDestroyWithReason(msActor* a, int32_t reason) {
      * each sched->actors[] keeps a single writer (stop() no longer removes). */
     if (a->schedulerID >= 0 && a->schedulerID < msSchedulerCount) {
         msSchedActors* schedR = &msSchedulers[a->schedulerID];
+        if (msMySchedulerID == a->schedulerID) msSchedDrainRegistrations(schedR);
         int cntR = atomic_load_explicit(&schedR->count, memory_order_acquire);
-        for (int iR = 0; iR < cntR; iR++) {
-            if (schedR->actors[iR] == a) {
-                schedR->actors[iR] = schedR->actors[cntR - 1];
-                atomic_store_explicit(&schedR->count, cntR - 1, memory_order_release);
-                break;
-            }
+        int iR = a->regIdx;
+        if (iR < cntR && schedR->actors[iR] == a) {
+            msActor* last = schedR->actors[cntR - 1];
+            schedR->actors[iR] = last;
+            last->regIdx = iR;
+            atomic_store_explicit(&schedR->count, cntR - 1, memory_order_release);
         }
     }
     if (atomic_load_explicit(&a->stopRequested, memory_order_relaxed)) {
@@ -1924,22 +1982,6 @@ static inline bool msActorPollLocal(void);            /* defined below */
 
 #include "runtime/promise/pool.h"
 
-/* Grow a scheduler's actor registry. Old array is retained (not freed) because
- * concurrent CD readers on other threads may still be traversing it.
- * Bounded cost: total retained memory ≈ current array size. */
-static inline void msSchedActorsGrow(msSchedActors* sched, int needed) {
-    int newCap = sched->cap == 0 ? MS_SCHED_INIT_CAP : sched->cap * 2;
-    while (newCap < needed) newCap *= 2;
-    msActor** newArr = (msActor**)msMemAllocN0(newCap, sizeof(msActor*));
-    if (sched->actors != NULL) {
-        memcpy(newArr, sched->actors, sched->cap * sizeof(msActor*));
-        /* Old array intentionally NOT freed — CD may be reading it concurrently.
-         * The count acquire/release pair ensures CD sees consistent entries. */
-    }
-    sched->actors = newArr;
-    sched->cap = newCap;
-}
-
 static inline void msActorClaimEventLoopScheduler(void) {
     if (!msIsPoolWorker && msIsLoopThread()) msMySchedulerID = 0;
 }
@@ -1957,6 +1999,7 @@ static inline bool msActorLocalRunQueuedBeforePark(void) {
     if (id < 0 || id >= msSchedulerCount) return false;
     msSchedActors* sched = &msSchedulers[id];
     if (atomic_load_explicit(&sched->runHead, memory_order_relaxed) != NULL) return true;
+    if (atomic_load_explicit(&sched->regHead, memory_order_relaxed) != NULL) return true;
     if (!atomic_load_explicit(&sched->wakeAmortized, memory_order_relaxed)) return false;
     atomic_store_explicit(&sched->wakeAmortized, false, memory_order_relaxed);
     atomic_thread_fence(memory_order_seq_cst);
@@ -1983,35 +2026,36 @@ static inline void msActorSystemInit(void) {
 
 static inline void msActorRegister(msActor* a) {
     if (msCurrentActor == NULL) {
-        if (msIsPoolWorker ? msMySchedulerID < 0 : !msTryClaimLoopThread()) {
+        int32_t origin = msPlaceOrigin();
+        if (origin == MS_PLACE_FOREIGN) {
+            fputs("internal: an actor was created by a spawn job that a thread the runtime did not start submitted\n", stderr);
+            abort();
+        }
+        if (origin == MS_PLACE_NONE && (msIsPoolWorker ? msMySchedulerID < 0 : !msTryClaimLoopThread())) {
             fputs(msIsPoolWorker
-                ? "internal: an actor was created on a pool spare, which owns no scheduler\n"
+                ? "internal: an actor was created on a pool spare outside any spawn job\n"
                 : "internal: an actor was created on a thread the runtime did not start (not the main loop thread, a pool worker or an actor)\n", stderr);
             abort();
         }
     }
     pthread_once(&msActorSystemOnce, msActorSystemInit);
     msActorClaimEventLoopScheduler();
-    /* Assignment: parent's sched → creator-thread's sched → RR fallback.
-     * Pony-parity locality. Cross-thread IO completions (#88/#89) aren't wired
-     * yet, so an actor accepted on thread A but running on B silently hangs
-     * on recvAsync — pinning to creator avoids that until IO wake is plumbed. */
+    /* Placement is the parent's scheduler, never the executing thread's: the creating actor's,
+     * else the origin the spawn job carries, else the scheduler of the thread that owns one.
+     * A thread that does not own the scheduler hands the actor to its owner (msSchedRegister). */
     int id;
     if (msCurrentActor != NULL) {
         id = msCurrentActor->schedulerID;
-    } else if (msMySchedulerID >= 0 && msMySchedulerID < msSchedulerCount) {
-        id = msMySchedulerID;
+    } else if (msPlaceOrigin() >= 0) {
+        id = msPlaceOrigin();
     } else {
+        id = msMySchedulerID;
+    }
+    if (id < 0 || id >= msSchedulerCount) {
         id = atomic_fetch_add(&msNextActorRR, 1) % msSchedulerCount;
     }
     a->schedulerID = id;
-    msSchedActors* sched = &msSchedulers[id];
-    int cnt = atomic_load_explicit(&sched->count, memory_order_acquire);
-    if (cnt >= sched->cap) {
-        msSchedActorsGrow(sched, cnt + 1);
-    }
-    sched->actors[cnt] = a;
-    atomic_store_explicit(&sched->count, cnt + 1, memory_order_release);
+    msSchedRegister(id, a);
     msHazardClear(a);
 }
 
@@ -2033,6 +2077,7 @@ static inline bool msActorPollLocal(void) {
     /* Phase 1: Drain own run queue — O(1) per actor, only actors with work.
      * Pony parity: pop from queue, not scan array. Scales to 10K+ actors. */
     msSchedActors* sched = &msSchedulers[id];
+    msSchedDrainRegistrations(sched);
     msActor* a;
     while ((a = msSchedRunPop(sched)) != NULL) {
         msActorWakeThiefIfQueued(sched, id);
@@ -2183,6 +2228,7 @@ static inline bool msActorSystemIdle(void) {
     for (int s = 0; s < msSchedulerCount; s++) {
         msSchedActors* sched = &msSchedulers[s];
         if (atomic_load_explicit(&sched->runHead, memory_order_acquire) != NULL) return false;
+        if (atomic_load_explicit(&sched->regHead, memory_order_acquire) != NULL) return false;
         int cnt = atomic_load_explicit(&sched->count, memory_order_acquire);
         for (int i = 0; i < cnt; i++) {
             msActor* a = sched->actors[i];
@@ -2296,13 +2342,7 @@ static inline void msCDInit(void) {
     if (msCycleDetectorActor != NULL) return;
     msCycleDetectorActor = msActorCreate(NULL, msCDDispatch);
     msCycleDetectorActor->schedulerID = 0;
-    msSchedActors* sched = &msSchedulers[0];
-    int cnt = atomic_load_explicit(&sched->count, memory_order_acquire);
-    if (cnt >= sched->cap) {
-        msSchedActorsGrow(sched, cnt + 1);
-    }
-    sched->actors[cnt] = msCycleDetectorActor;
-    atomic_store_explicit(&sched->count, cnt + 1, memory_order_release);
+    msSchedRegister(0, msCycleDetectorActor);
 }
 
 /* Send TICK to CD actor (called from msActorPollLocal on scheduler 0) */

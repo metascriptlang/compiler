@@ -425,8 +425,9 @@ static void* msPoolWorkerLoop(void* arg) {
 	bool spare = ((intptr_t)arg & 1) != 0;
 	msIsPoolWorker = true;
 	msPoolWorkerSchedId = mySchedID;
-	/* A spare takes no actor. A worker owns its scheduler before it runs any task, so an engine
-	 * it opens registers under the id its loop's wakes use, whenever the first actor comes. */
+	/* A spare owns no scheduler: an actor its job creates is placed by the job's origin. A worker
+	 * owns its scheduler before it runs any task, so an engine it opens registers under the id its
+	 * loop's wakes use, whenever the first actor comes. */
 	if (!spare) msMySchedulerID = mySchedID;
 
 	extern int msWorkerTimerDelayMs(void);
@@ -737,6 +738,9 @@ msThreadPool* msPoolGet(void) {
 /* ===== Submit Task ===== */
 
 void msPoolSubmit(struct msSpawnCtx* ctx) {
+#if MS_ACTOR_JOBS
+	ctx->placeSched = msPlaceCapture();
+#endif
 	/* Lock-free inline check — Malebolgia's shouldSend parity.
 	 * Only inline when caller is a WORKER (recursive spawn inside a task).
 	 * Main thread always queues to ensure initial fan-out reaches workers.

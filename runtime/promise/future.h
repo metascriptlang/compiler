@@ -111,6 +111,14 @@ MS_ACTOR_JOB_PATH void msActorVisitResume(msActor* a);
 extern _Atomic(bool) msActorEntered;
 MS_ACTOR_JOB_PATH msActor* msActorCurrentNoHoist(void);
 
+/* Where an actor made outside any actor is placed: the scheduler of the code that asked for the
+ * work (its parent), whichever thread runs it. A spawn job carries it from its submitter (actor.c). */
+enum { MS_PLACE_NONE = -1, MS_PLACE_FOREIGN = -2 };
+int32_t msPlaceCapture(void);
+int32_t msPlaceEnter(int32_t origin);
+void msPlaceLeave(int32_t prev);
+int32_t msPlaceOrigin(void);
+
 static inline bool msActorMaybeCurrent(void) {
 	return __builtin_expect(atomic_load_explicit(&msActorEntered, memory_order_relaxed), 0);
 }

@@ -64,6 +64,7 @@ typedef struct msSpawnCtx {
 	void* envJob;               /* submitted in an actor visit: the actor job that releases env (M1, A4) */
 	bool claimed;               /* queue slot only, under the pool lock: a waiter took it to run */
 	const struct msTaskFrame* parent;  /* queue slot only: the running task that joins this one, or NULL */
+	int32_t placeSched;         /* where an actor the task creates is placed: the submitter's scheduler (msPlaceCapture), whichever thread runs it */
 } msSpawnCtx;
 
 
@@ -168,9 +169,11 @@ static inline void msSpawnWorkerRun(msSpawnCtx* ctx) {
 	if (!cancelledBeforeStart) {
 #if MS_ACTOR_JOBS
 		msActor* actor = msActorStepOut();
+		int32_t prevPlace = msPlaceEnter(ctx->placeSched);
 #endif
 		result = ctx->env != NULL ? ((void*(*)(void*))ctx->fn)(ctx->env) : ((void*(*)(void))ctx->fn)();
 #if MS_ACTOR_JOBS
+		msPlaceLeave(prevPlace);
 		msActorStepBack(actor);
 #endif
 	}
