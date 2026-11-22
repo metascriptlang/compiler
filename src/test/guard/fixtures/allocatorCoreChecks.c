@@ -27,6 +27,8 @@ static const char* phase;
 _Alignas(4096) static unsigned char ram[256 * 1024];
 static unsigned char used[64];
 static size_t requests;
+static size_t refuseAbove;
+static size_t refusedGrowths;
 static unsigned fatals;
 static int expectingOOM;
 static jmp_buf oom;
@@ -60,6 +62,7 @@ static void freeIsRefused(void* p) {
 void* msHeapTryAllocPages(size_t bytes) {
 	++requests;
 	CHECK(bytes && bytes % 4096 == 0);
+	if (refuseAbove && bytes > refuseAbove) { ++refusedGrowths; return NULL; }
 	size_t pages = bytes / 4096;
 	for (size_t i = 0; pages <= 64 && i <= 64 - pages; ++i) {
 		size_t j = 0;
@@ -399,6 +402,23 @@ int32_t msAllocatorCoreChecks(void) {
 	memset(beside, 0, 3 * 4096);
 	freeIsRefused((unsigned char*)msHeapPage(beside) + 4096 + 64);
 	msHeapFree(beside);
+	msHeapReset();
+
+	phase = "a grown chunk the OS refuses falls back to the size asked for, and the chunk is that size";
+	enum { ASKED = 64 * 1024 };
+	msHeapFree(msHeapAlloc(16));
+	unsigned char* filler = msHeapAlloc(ASKED - sizeof(msHeapBig));
+	CHECK(filler && region->lastSize == ASKED);
+	region->occupied += 512 * 1024;
+	region->nextChunkSize = ASKED;
+	refuseAbove = ASKED;
+	unsigned char* fallback = msHeapAlloc(ASKED - sizeof(msHeapBig));
+	CHECK(refusedGrowths == 1 && region->blockChunkGrowth == 1);
+	CHECK(msHeapPage(fallback)->size == ASKED && region->lastSize == ASKED);
+	size_t grants = requests;
+	unsigned char* nextFallback = msHeapAlloc(ASKED - sizeof(msHeapBig));
+	CHECK(requests > grants && msHeapPage(nextFallback)->size == ASKED && region->lastSize == ASKED);
+	refuseAbove = 0;
 	msHeapReset();
 	return 0;
 }

@@ -1,3 +1,7 @@
+// INVARIANT: ULTRALOCK M10. A chunk request the OS refuses at the grown size and grants at the
+//   size asked for yields a chunk of the size asked for, whose header says so, and stops growth.
+// RED MEANS: such a chunk's header names the grown size, so the heap trusts pages the OS never
+//   granted.
 // GUARD-OS bare
 // GUARD-ASAN
 @compile("./fixtures/allocatorCoreChecks.c", "-O3");
