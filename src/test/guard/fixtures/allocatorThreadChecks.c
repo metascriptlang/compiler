@@ -37,8 +37,12 @@
 static const char* phase;
 #define CHECK(x) do { if (!(x)) { fprintf(stderr, "GUARD-FAIL allocator threads %s line %d: %s\n", phase, __LINE__, #x); abort(); } } while (0)
 
+static size_t singlePagesGranted;
 #if defined(_WIN32)
-void* msHeapTryAllocPages(size_t bytes) { return VirtualAlloc(NULL, bytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE); }
+void* msHeapTryAllocPages(size_t bytes) {
+    if (bytes == MS_HEAP_PAGE_SIZE) __atomic_add_fetch(&singlePagesGranted, 1, __ATOMIC_RELAXED);
+    return VirtualAlloc(NULL, bytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+}
 void msHeapDeallocPages(void* p, size_t bytes) { (void)bytes; VirtualFree(p, 0, MEM_RELEASE); }
 typedef HANDLE probeThread;
 typedef struct { void (*fn)(void*); void* arg; } probeStart;
@@ -55,6 +59,7 @@ static void dropPage(void* p) { VirtualFree(p, 0, MEM_RELEASE); }
 #else
 #include <sys/mman.h>
 void* msHeapTryAllocPages(size_t bytes) {
+    if (bytes == MS_HEAP_PAGE_SIZE) __atomic_add_fetch(&singlePagesGranted, 1, __ATOMIC_RELAXED);
     void* p = mmap(NULL, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     return p == MAP_FAILED ? NULL : p;
 }
@@ -703,6 +708,130 @@ static void hugeSecondFreesAreRefused(void) {
     CHECK(droppedPages == 1);
 }
 
+/* M10: two owners whose batches share an open slot each receive only their own blocks, whether the
+ * freeing thread has a region or not: a block of the other owner posts the open batch first. */
+enum { OWNERS = MS_HEAP_OPEN_BATCHES + 1, OWNED = 8 };
+static msHeapHandle* ownerOf[OWNERS];
+static void* owned[OWNERS][OWNED];
+static void allocateOwned(void* arg) {
+    int i = (int)(intptr_t)arg;
+    for (int j = 0; j < OWNED; ++j) owned[i][j] = msHeapAlloc(48);
+    ownerOf[i] = msHeapCurrent;
+}
+
+static int blocksPostedTo(msHeapHandle* owner, msHeapBatch* before) {
+    int n = 0;
+    for (msHeapBatch* batch = __atomic_load_n(&owner->inbox, __ATOMIC_ACQUIRE); batch && batch != before; batch = batch->next) {
+        CHECK(batch->owner == owner);
+        for (size_t i = 0; i < batch->count; ++i, ++n) CHECK(msHeapPage(batch->blocks[i])->owner == owner);
+    }
+    return n;
+}
+
+static int firstOwner, secondOwner, collidedFrom;
+static void freeCollidingOwners(void* arg) {
+    (void)arg;
+    int from = collidedFrom;
+    for (int i = 0; i < 3; ++i) {
+        msHeapFree(owned[firstOwner][from + i]);
+        if (i < 2) msHeapFree(owned[secondOwner][from + i]);
+    }
+    msHeapPostAlone();
+}
+
+static void collidingOwnersKeepTheirBlocks(void) {
+    phase = "owners whose batches share an open slot receive only their own blocks";
+    for (int i = 0; i < OWNERS; ++i) probeJoin(probeSpawn(allocateOwned, (void*)(intptr_t)i));
+    firstOwner = secondOwner = -1;
+    for (int i = 0; i < OWNERS && secondOwner < 0; ++i)
+        for (int j = i + 1; j < OWNERS; ++j)
+            if (msHeapOpenSlot(ownerOf[i]) == msHeapOpenSlot(ownerOf[j])) { firstOwner = i; secondOwner = j; break; }
+    CHECK(secondOwner >= 0);
+    msHeapHandle* first = ownerOf[firstOwner];
+    msHeapHandle* second = ownerOf[secondOwner];
+    msHeapBatch* firstBefore = __atomic_load_n(&first->inbox, __ATOMIC_ACQUIRE);
+    msHeapBatch* secondBefore = __atomic_load_n(&second->inbox, __ATOMIC_ACQUIRE);
+    msHeapThreadFlush();
+    collidedFrom = 0;
+    freeCollidingOwners(NULL);
+    msHeapThreadFlush();
+    CHECK(blocksPostedTo(first, firstBefore) == 3 && blocksPostedTo(second, secondBefore) == 2);
+
+    phase = "owners whose batches share a slot of the regionless threads receive only their own blocks";
+    msHeapPostAlone();
+    firstBefore = __atomic_load_n(&first->inbox, __ATOMIC_ACQUIRE);
+    secondBefore = __atomic_load_n(&second->inbox, __ATOMIC_ACQUIRE);
+    collidedFrom = 4;
+    probeJoin(probeSpawn(freeCollidingOwners, NULL));
+    CHECK(blocksPostedTo(first, firstBefore) == 3 && blocksPostedTo(second, secondBefore) == 2);
+}
+
+/* M10: two threads without a region freeing for one owner at once each find the slot empty, drop
+ * the lock for a spare page and meet the other's batch there: the loser's spare goes to the idle
+ * list, so every page is the owner's batch or listed once, and every block arrives once. */
+enum { RACE_ROUNDS = 2000, RACE_CELLS = 24, RACERS = 2 };
+static void* raceBlocks[RACERS][RACE_CELLS];
+static int raceRound, raceFinished;
+static void aloneRacer(void* arg) {
+    int me = (int)(intptr_t)arg;
+    for (int round = 1; round <= RACE_ROUNDS; ++round) {
+        while (__atomic_load_n(&raceRound, __ATOMIC_ACQUIRE) != round) {}
+        for (int i = 0; i < RACE_CELLS; ++i) msHeapFree(raceBlocks[me][i]);
+        __atomic_add_fetch(&raceFinished, 1, __ATOMIC_ACQ_REL);
+    }
+}
+
+enum { LISTED_MAX = 8 };
+static int dropListedPages(msHeapBatch** seen, int room) {
+    int listed = 0;
+    msHeapBatch* batch;
+    msHeapLock();
+    while ((batch = msHeapReuseBatch(&msHeapAloneIdle, &msHeapAloneReturned))) {
+        CHECK(listed < room);
+        for (int i = 0; i < listed; ++i) CHECK(seen[i] != batch);
+        seen[listed++] = batch;
+        msHeapDeallocPages(batch, MS_HEAP_PAGE_SIZE);
+    }
+    msHeapUnlock();
+    return listed;
+}
+
+static void sparePagesOfRacingSendersAreListed(void) {
+    phase = "a spare page that lost the race for a slot goes to the idle list";
+    msHeapBatch* stale[4096];
+    for (int i = 0; i < 3; ++i) {
+        msHeapPostAlone();
+        msHeapReturnIdle();
+    }
+    dropListedPages(stale, 4096);
+    msHeapHandle* owner = msHeapCurrent;
+    probeThread racers[RACERS];
+    for (int i = 0; i < RACERS; ++i) racers[i] = probeSpawn(aloneRacer, (void*)(intptr_t)i);
+    for (int round = 1; round <= RACE_ROUNDS; ++round) {
+        for (int w = 0; w < RACERS; ++w)
+            for (int i = 0; i < RACE_CELLS; ++i) raceBlocks[w][i] = msHeapAlloc(48);
+        msHeapBatch* before = __atomic_load_n(&owner->inbox, __ATOMIC_ACQUIRE);
+        size_t granted = __atomic_load_n(&singlePagesGranted, __ATOMIC_RELAXED);
+        __atomic_store_n(&raceRound, round, __ATOMIC_RELEASE);
+        while (__atomic_load_n(&raceFinished, __ATOMIC_ACQUIRE) != RACERS * round) {}
+        granted = __atomic_load_n(&singlePagesGranted, __ATOMIC_RELAXED) - granted;
+        msHeapPostAlone();
+        unsigned char arrived[RACERS * RACE_CELLS] = {0};
+        for (msHeapBatch* batch = __atomic_load_n(&owner->inbox, __ATOMIC_ACQUIRE); batch && batch != before; batch = batch->next)
+            for (size_t i = 0; i < batch->count; ++i) {
+                int at = -1;
+                for (int k = 0; k < RACERS * RACE_CELLS; ++k) if (raceBlocks[k / RACE_CELLS][k % RACE_CELLS] == batch->blocks[i]) at = k;
+                CHECK(at >= 0 && !arrived[at]);
+                arrived[at] = 1;
+            }
+        for (int k = 0; k < RACERS * RACE_CELLS; ++k) CHECK(arrived[k]);
+        msHeapReturnIdle();
+        msHeapBatch* seen[LISTED_MAX];
+        CHECK((size_t)dropListedPages(seen, LISTED_MAX) == granted);
+    }
+    for (int i = 0; i < RACERS; ++i) probeJoin(racers[i]);
+}
+
 int32_t msAllocatorThreadChecks(void) {
     remoteSmallReuse();
     remoteBatches();
@@ -718,6 +847,8 @@ int32_t msAllocatorThreadChecks(void) {
     stress();
     retireAndAdopt();
     foreignThreadExit();
+    collidingOwnersKeepTheirBlocks();
+    sparePagesOfRacingSendersAreListed();
     msHeapThreadRelease();
     return 0;
 }
