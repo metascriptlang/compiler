@@ -951,11 +951,11 @@ static size_t msHeapCellOffset(msHeapSmall* chunk, msHeapCell* cell) {
 
 static inline uintptr_t msHeapSentMark(msHeapSmall* chunk) { return ~msHeapHomeMark(chunk); }
 
-/* A cell carrying its chunk's home mark is free if it lies past the cells the chunk handed out
- * since it last opened (it was freed in the chunk's earlier life) or is on the chunk's free list;
- * bytes of a live cell that happen to equal the mark pass both. */
+static inline uint32_t msHeapHandedOut(msHeapSmall* chunk) { return __atomic_load_n(&chunk->acc, __ATOMIC_RELAXED); }
+
+/* A cell carrying its chunk's home mark is free if it is on the chunk's free list; bytes of a live
+ * cell that happen to equal the mark pass. */
 static __attribute__((noinline, cold)) void msHeapCheckFree(msHeapSmall* chunk, msHeapCell* cell) {
-    if (msHeapCellOffset(chunk, cell) >= chunk->acc) msHeapFreedTwice(cell);
     for (msHeapCell* home = chunk->freeList; home; home = home->next)
         if (home == cell) msHeapFreedTwice(cell);
 }
@@ -971,9 +971,12 @@ static inline __attribute__((always_inline)) void msHeapLinkHome(msHeapRegion* a
     else if (chunk->free == MS_HEAP_SMALL_ROOM && chunk != a->small[size / MS_HEAP_ALIGN]) msHeapShelveSmall(a, chunk);
 }
 
-/* The owner's own free. A cell another thread already sent passes here and goes home; its address
- * then reaches the owner without the sent mark, and the receive refuses it. */
+/* The owner's own free. A cell past the cells the chunk handed out since it last opened is refused
+ * before its bytes are read, whatever an earlier life of its page left there. A cell another thread
+ * already sent passes here and goes home; its address then reaches the owner without the sent
+ * mark, and the receive refuses it. */
 static inline __attribute__((always_inline)) void msHeapPutHome(msHeapRegion* a, msHeapSmall* chunk, msHeapCell* cell, size_t size) {
+    if (__builtin_expect(msHeapCellOffset(chunk, cell) >= chunk->acc, 0)) msHeapFreedTwice(cell);
     if (__builtin_expect(msHeapMarkOf(cell) == msHeapHomeMark(chunk), 0)) msHeapCheckFree(chunk, cell);
     msHeapLinkHome(a, chunk, cell, size);
 }
@@ -1042,7 +1045,7 @@ static __attribute__((noinline)) msHeapSmall* msHeapOpenSmall(msHeapRegion* a, s
     msHeapSetSize(&chunk->base, cellSize);
     chunk->freeList = NULL;
     chunk->alignOffset = 0;
-    chunk->acc = 0;
+    __atomic_store_n(&chunk->acc, 0, __ATOMIC_RELAXED);
     chunk->free = (uint32_t)MS_HEAP_SMALL_ROOM;
     chunk->bumpZeroed = zeroed;
     msHeapRelistSmall(a, chunk);
@@ -1113,7 +1116,7 @@ static inline __attribute__((always_inline)) void* msHeapTake(size_t size, int* 
         } else {
             result = chunk->data + chunk->acc;
             *zeroed = chunk->bumpZeroed;
-            chunk->acc += (uint32_t)cellSize;
+            __atomic_store_n(&chunk->acc, chunk->acc + (uint32_t)cellSize, __ATOMIC_RELAXED);
         }
         if (!*zeroed) msHeapSetMark(result, 0);
         chunk->free -= (uint32_t)cellSize;
@@ -1166,7 +1169,9 @@ void* msHeapCalloc(size_t count, size_t size) {
 static __attribute__((noinline)) void msHeapFreeRemote(msHeapHandle* here, msHeapHandle* owner, void* p, size_t size) {
     msHeapChunk* base = msHeapPage(p);
     if (size <= MS_HEAP_SMALL_ROOM) {
-        uintptr_t home = msHeapHomeMark((msHeapSmall*)base), seen = msHeapMarkOf(p);
+        msHeapSmall* chunk = (msHeapSmall*)base;
+        if (msHeapCellOffset(chunk, p) >= msHeapHandedOut(chunk)) msHeapFreedTwice(p);
+        uintptr_t home = msHeapHomeMark(chunk), seen = msHeapMarkOf(p);
         if (seen == home || seen == ~home ||
             !__atomic_compare_exchange_n(&((msHeapCell*)p)->mark, &seen, ~home, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED))
             msHeapFreedTwice(p);
