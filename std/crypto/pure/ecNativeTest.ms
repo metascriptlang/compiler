@@ -227,3 +227,10 @@ test "async forms give the sync results" {
 	const a = got(EcPrivateKey.importPemSync(aP256Pem));
 	assert got(await ecdh(a, peer)).encodeHex() == "a0dacf17080adb2105cfcc5996ec442749133bc787e81f5f923b16a4b9b70ef0";
 }
+
+test "a worker thread signs and verifies with the base tables on both curves" {
+	const p256Task = spawn((): string => signAndVerify(rfcP256Pem, 32));
+	const p384Task = spawn((): string => signAndVerify(rfcP384Pem, 48));
+	assert await p256Task == "efd48b2aacb6a8fd1140dd9cd45e81d69d2c877b56aaf991c34d0ea84eaf3716f7cb1c942d657c41d436c7a1b6e29f65f3e900dbb9aff4064dc4ab2f843acda8";
+	assert await p384Task == signAndVerify(rfcP384Pem, 48);
+}
