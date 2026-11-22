@@ -27,7 +27,7 @@ import { markConsumedName, symbolConsumeKey } from "./spawnAffinity";
 import { isNodeWireMetaField } from "../raiser/wire";
 import { isMetaNodeSym } from "../compiler/meta/nodeSym";
 import { isContextSensitive, isLiteralTree } from "./speculate";
-import { forEachChild } from "../ast/visitor";
+import { forEachChild, anyDescendant, Visit } from "../ast/visitor";
 import { ScopeKind, moduleScopeOf, openScope, closeScope, SymbolFlag, findOverloadImpl, hasFlag, hasOverloads, isTypeSymbol, lookupSymbol, makeSymbol, makeSymbolState, markConsumed, setFlag, symbolCarried, parentClassSymOf, enumMemberName, RoutineFlag, routineFlagSet, classDeclNodeOf, builtinKindName } from "./symbol";
 import { isBuiltinDirective } from "./decoratorHelpers";
 import { expandTemplate, isTemplateSym, gensymSplicePrefix, referencedParams, substituteParams } from "./template";
@@ -2506,6 +2506,9 @@ function checkCallExprInner(ctx: CheckerContext, node: Node, expectedType: Type 
 			const ownActorCall = methodEntry.classSym.symbolKind == SymbolKind.Actor && callsOwnActorMethod(ctx, (d.callee.data as MemberExprData).object, methodSym);
 			if (ownActorCall) node.flags = node.flags.incl(NodeFlag.ActorSelfCall);
 			isActorMethodCall = methodEntry.classSym.symbolKind == SymbolKind.Actor && !ownActorCall;
+			if (ownActorCall && calleeType != null && calleeType.typeReturn != null && calleeType.typeReturn.kind != TypeKind.Void && suspendsInBody(methodSym)) {
+				calleeType = createFunction(calleeType.typeChildren, calleeType.typeNames, createPromise(calleeType.typeReturn));
+			}
 			if (isActorMethodCall && calleeType != null && calleeType.typeReturn != null && calleeType.typeReturn.kind != TypeKind.Void) {
 				calleeType = createFunction(calleeType.typeChildren, calleeType.typeNames, createPromise(calleeType.typeReturn));
 			}
@@ -2576,6 +2579,9 @@ function checkCallExprInner(ctx: CheckerContext, node: Node, expectedType: Type 
 					const freeFunctionExtension = isFreeFunctionExtension(winner.sym);
 					const ownActorCall = isActorReceiver && !freeFunctionExtension && callsOwnActorMethod(ctx, me.object, winner.sym);
 					if (ownActorCall) node.flags = node.flags.incl(NodeFlag.ActorSelfCall);
+					if (ownActorCall && calleeType != null && calleeType.typeReturn != null && calleeType.typeReturn.kind != TypeKind.Void && suspendsInBody(winner.sym)) {
+						calleeType = createFunction(calleeType.typeChildren, calleeType.typeNames, createPromise(calleeType.typeReturn));
+					}
 					if (isActorReceiver && !ownActorCall && !freeFunctionExtension) {
 						isActorMethodCall = true;
 						if (calleeType != null
@@ -3905,6 +3911,19 @@ function callsOwnActorMethod(ctx: CheckerContext, receiver: Node, method: Symbol
 	if (ctx.currentActor == null || here == null || here.declNode == null || here.declNode.kind != NodeKind.MethodDecl || !isCurrentActorRef(receiver)) return false;
 	const decl = method != null ? method.declNode : null;
 	return decl != null && decl.kind == NodeKind.MethodDecl && !routineFlagSet((decl.data as MethodDeclData).methodFlags).has(RoutineFlag.Async);
+}
+
+function awaitVerdict(n: Node): Visit {
+	return match (n.kind) {
+		NodeKind.AwaitExpr => Visit.Hit,
+		NodeKind.FunctionDecl | NodeKind.FunctionExpr | NodeKind.ArrowFunction => Visit.Skip,
+		_ => Visit.Descend,
+	};
+}
+
+function suspendsInBody(method: Symbol | null): boolean {
+	const decl = method != null ? method.declNode : null;
+	return decl != null && decl.kind == NodeKind.MethodDecl && anyDescendant((decl.data as MethodDeclData).methodBody, awaitVerdict);
 }
 
 function declTakesReceiver(declNode: Node): boolean {
