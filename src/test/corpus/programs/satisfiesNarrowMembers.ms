@@ -10,6 +10,7 @@
 // @stdout: 12
 // @stdout: 6
 // @stdout: 6 1
+// @stdout: 16 1 circle 6
 // note: `{…} satisfies T` keeps the member each field of T holds (`7` under `string | number`, a string or an arrow under `string | ((p) => string)`, a value under `number | null` or an optional field): a read takes that member, a store is checked against it and written in T's layout, a copy into a writable T still stores its own member; accepted by tsc 5.9.2 and printing node's lines, with a kept value read in a function declared before it, `+=` and `++` on a held member, and `as const satisfies`.
 type Item = { id: string | number; label: string | null };
 const it = { id: 7, label: "x" } satisfies Item;
@@ -55,3 +56,7 @@ late.id++;
 console.log(late.id);
 const frozen = { id: 5, label: "f" } as const satisfies Item;
 console.log(frozen.id + 1, frozen.label.length);
+
+const { id: did, label: dlabel = "none" } = it;
+const { kind: dkind, id: dsid } = { kind: "circle", id: 3 } satisfies { kind: "circle" | "square"; id: string | number };
+console.log(did * 2, dlabel.length, dkind, dsid * 2);

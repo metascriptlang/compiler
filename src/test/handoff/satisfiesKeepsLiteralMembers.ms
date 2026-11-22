@@ -308,3 +308,17 @@ test "satisfiesKeepsLiteralMembers: `as const` keeps the member of a union field
 	assert hasError(HELD + "const it = { id: 7, label: \"x\" } as const satisfies Item;\nit.id = 8;", "cannot write through Readonly<");
 	assert hasError(HELD + "function take(x: Item): void {}\nconst it = { id: 7, label: \"x\" } as const satisfies Item;\ntake(it);", "a read-only view never converts back");
 }
+
+test "satisfiesKeepsLiteralMembers: a destructuring binding takes the member its field holds, named, renamed, defaulted or beside a literal member" {
+	const source = HELD_ITEM +
+		"const { id, label } = it;\n" +
+		"const { id: n, label: l = \"d\" } = it;\n" +
+		"const shape = { kind: \"circle\", id: 3 } satisfies { kind: \"circle\" | \"square\"; id: string | number };\n" +
+		"const { kind, id: sid } = shape;\n" +
+		"const k: \"circle\" = kind;\n" +
+		"console.log(id * 2, label.length, n + 1, l.length, k, sid * 2);";
+	assert strictErrorCount(source) == 0;
+	assert hasError(HELD_ITEM + "let { id } = it;\nid = \"s\";", "'string' is not assignable to type 'number'");
+	assert strictErrorCount(HELD + "const wide: Item = { id: 7, label: \"x\" };\nconst { id } = wide;\nconst s: string | number = id;") == 0;
+	assert hasError(HELD + "const wide: Item = { id: 7, label: \"x\" };\nconst { id } = wide;\nconsole.log(id * 2);", "cannot be applied");
+}

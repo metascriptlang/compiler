@@ -3443,6 +3443,10 @@ function destructuredFields(srcType: Type | null): Type | null {
 }
 
 export function destrNamedFieldType(srcType: Type | null, fieldName: string): Type | null {
+	return heldProperty(destructuredFields(srcType), fieldName) ?? destrStoredFieldType(srcType, fieldName);
+}
+
+export function destrStoredFieldType(srcType: Type | null, fieldName: string): Type | null {
 	const bt = destructuredFields(srcType);
 	if (bt == null) return null;
 	for (let fi = 0; fi < bt.typeNames.length; fi += 1) {
@@ -3501,7 +3505,7 @@ export function destrObjectRestType(srcType: Type | null, taken: string[]): Type
 	if (names.length == 0) return null;
 	const types: Unowned<Type>[] = [];
 	for (const fieldName of names) {
-		const ft = destrNamedFieldType(srcType, fieldName);
+		const ft = destrStoredFieldType(srcType, fieldName);
 		if (ft == null) return null;
 		types.push(ft);
 	}
