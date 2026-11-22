@@ -657,25 +657,30 @@ function emitActorMethods(d: ActorDeclData, name: string, methods: Node[], lower
 			// Lifecycle hooks — NOT message-dispatched. Emit as standalone _impl.
 			if (isLifecycleHook(md.methodName)) {
 				const implName = name + "_" + md.methodName + "_impl";
-				const implNode = createNode(NodeKind.FunctionDecl, {
-					fnName: implName,
-					params: md.methodParams,
-					fnParamTypes: md.methodParamTypes,
-					fnBody: md.methodBody,
-					fnFlags: "",
-					fnReturnType: "void",
-					fnDefaults: [],
-					nativeName: "",
-					nameLocation: md.nameLocation,
-				}, syntheticToken(loc));
-				implNode.nodeType = stateReceiverType(m);
-				implNode.typeExprs = m.typeExprs;
-				implNode.paramLocations = m.paramLocations;
-				implNode.paramSyms = m.paramSyms;
-				const implSym = mintSym(ctx, SymbolKind.Function, implName, implNode.nodeType != null ? implNode.nodeType : noneType());
-				implNode.resolvedSym = implSym;
-				recordActorImpl(ctx, m, implSym);
-				result.push(implNode);
+				const suspends = md.methodFlags == "async_actor";
+				if (!suspends) {
+					const implNode = createNode(NodeKind.FunctionDecl, {
+						fnName: implName,
+						params: md.methodParams,
+						fnParamTypes: md.methodParamTypes,
+						fnBody: md.methodBody,
+						fnFlags: "",
+						fnReturnType: "void",
+						fnDefaults: [],
+						nativeName: "",
+						nameLocation: md.nameLocation,
+					}, syntheticToken(loc));
+					implNode.nodeType = stateReceiverType(m);
+					implNode.typeExprs = m.typeExprs;
+					implNode.paramLocations = m.paramLocations;
+					implNode.paramSyms = m.paramSyms;
+					const minted = mintSym(ctx, SymbolKind.Function, implName, implNode.nodeType != null ? implNode.nodeType : noneType());
+					implNode.resolvedSym = minted;
+					recordActorImpl(ctx, m, minted);
+					result.push(implNode);
+				}
+				const implSym = actorImplOf(ctx, m);
+				if (suspends) lowered.suspendingHooks.add(implSym);
 				match (md.methodName) {
 					"onTerminate" => { lowered.onTerminate = implSym; },
 					"onExit" => { lowered.onExit = implSym; },
@@ -955,6 +960,7 @@ function lowerActorDecl(node: Node, loc: SourceLocation, ctx: TransformContext, 
 		onExit: null,
 		onDown: null,
 		onIdle: null,
+		suspendingHooks: new HashSet<Symbol>(),
 		sysMsg: null,
 		ctor: null,
 	};
@@ -987,51 +993,44 @@ function lowerActorDecl(node: Node, loc: SourceLocation, ctx: TransformContext, 
 		const selfRef = makeIdentResolved(sysSelfSym, loc);
 		selfRef.nodeType = actorRefType;
 
-		// if (msMsgKind(_smsg) === -1 && hasOnExit) → call onExit_impl(_self, pid, reason)
-		if (onExit != null) {
-			const kindCheck = makeBinary(
-				makeCall(runtimeRef("msMsgKind", loc), [makeTypedIdentResolved(sysParamSyms[1], null, loc)], loc),
-				"===", makeNumber(-1, loc), loc);
-			const exitCall = makeCall(makeIdentResolved(onExit, loc), [
-				selfRef,
-				makeCall(runtimeRef("msMsgGetDouble", loc), [makeTypedIdentResolved(sysParamSyms[1], null, loc), makeNumber(0, loc)], loc),
-				makeCall(runtimeRef("msMsgGetDouble", loc), [makeTypedIdentResolved(sysParamSyms[1], null, loc), makeNumber(1, loc)], loc),
-			], loc);
-			exitCall.resolvedSym = null;
+		const smsg = sysParamSyms[1];
+		const systemMessage = (kind: int32, impl: Symbol, fields: int32): void => {
+			const args: Node[] = [selfRef];
+			for (let f = 0; f < fields; f += 1) {
+				args.push(makeCall(runtimeRef("msMsgGetDouble", loc), [makeTypedIdentResolved(smsg, null, loc), makeNumber(f, loc)], loc));
+			}
+			const call = makeCall(makeIdentResolved(impl, loc), args, loc);
+			call.resolvedSym = null;
+			const branch: Node[] = [];
+			if (lowered.suspendingHooks.has(impl)) {
+				const implFutSym = mintSym(ctx, SymbolKind.Variable, "_implFut", VOID_PTR);
+				const implFutDecl = makeVarDecl(implFutSym.name, call, DeclKind.Const, loc);
+				implFutDecl.nodeType = VOID_PTR;
+				implFutDecl.resolvedSym = implFutSym;
+				branch.push(implFutDecl);
+				const selfPid = makeMember(makeIdentResolved(sysSelfSym, loc), "pid", loc);
+				selfPid.nodeType = getSysType(TypeKind.Int64);
+				const noReply = makeNull(loc);
+				noReply.nodeType = VOID_PTR;
+				branch.push(makeExprStmt(makeCall(runtimeRef("msActorSuspendReplyVoid", loc), [
+					makeCall(runtimeRef("msActorFromPid", loc), [selfPid], loc),
+					makeIdentResolved(implFutSym, loc),
+					noReply,
+				], loc), loc));
+			} else {
+				branch.push(makeExprStmt(call, loc));
+			}
+			const isKind = makeBinary(
+				makeCall(runtimeRef("msMsgKind", loc), [makeTypedIdentResolved(smsg, null, loc)], loc),
+				"===", makeNumber(kind, loc), loc);
 			stmts.push(createNode(NodeKind.IfStmt, {
-				condition: kindCheck, consequent: makeBlock([makeExprStmt(exitCall, loc)], loc),
+				condition: isKind, consequent: makeBlock(branch, loc),
 				alternate: makeBlock([], loc),
 			}, syntheticToken(loc)));
-		}
-		// if (msMsgKind(_smsg) === -2 && hasOnDown) → call onDown_impl(_self, ref, pid, reason)
-		if (onDown != null) {
-			const kindCheck2 = makeBinary(
-				makeCall(runtimeRef("msMsgKind", loc), [makeTypedIdentResolved(sysParamSyms[1], null, loc)], loc),
-				"===", makeNumber(-2, loc), loc);
-			const downCall = makeCall(makeIdentResolved(onDown, loc), [
-				selfRef,
-				makeCall(runtimeRef("msMsgGetDouble", loc), [makeTypedIdentResolved(sysParamSyms[1], null, loc), makeNumber(0, loc)], loc),
-				makeCall(runtimeRef("msMsgGetDouble", loc), [makeTypedIdentResolved(sysParamSyms[1], null, loc), makeNumber(1, loc)], loc),
-				makeCall(runtimeRef("msMsgGetDouble", loc), [makeTypedIdentResolved(sysParamSyms[1], null, loc), makeNumber(2, loc)], loc),
-			], loc);
-			downCall.resolvedSym = null;
-			stmts.push(createNode(NodeKind.IfStmt, {
-				condition: kindCheck2, consequent: makeBlock([makeExprStmt(downCall, loc)], loc),
-				alternate: makeBlock([], loc),
-			}, syntheticToken(loc)));
-		}
-		// if (msMsgKind(_smsg) === -3 && hasOnIdle) → call onIdle_impl(_self)
-		if (onIdle != null) {
-			const kindCheck3 = makeBinary(
-				makeCall(runtimeRef("msMsgKind", loc), [makeTypedIdentResolved(sysParamSyms[1], null, loc)], loc),
-				"===", makeNumber(-3, loc), loc);
-			const idleCall = makeCall(makeIdentResolved(onIdle, loc), [selfRef], loc);
-			idleCall.resolvedSym = null;
-			stmts.push(createNode(NodeKind.IfStmt, {
-				condition: kindCheck3, consequent: makeBlock([makeExprStmt(idleCall, loc)], loc),
-				alternate: makeBlock([], loc),
-			}, syntheticToken(loc)));
-		}
+		};
+		if (onExit != null) systemMessage(-1, onExit, 2);
+		if (onDown != null) systemMessage(-2, onDown, 3);
+		if (onIdle != null) systemMessage(-3, onIdle, 0);
 
 		const sysHandlerBody = makeBlock(stmts, loc);
 		const sysHandlerNode = createNode(NodeKind.FunctionDecl, {
@@ -1109,6 +1108,7 @@ interface ActorLowered {
 	onExit: Symbol | null;
 	onDown: Symbol | null;
 	onIdle: Symbol | null;
+	suspendingHooks: HashSet<Symbol>;
 	sysMsg: Symbol | null;
 	ctor: Symbol | null;
 }
@@ -1255,8 +1255,8 @@ export function lowerActorPre(program: Node, ctx: TransformContext): Node {
 			}
 			if (m.kind != NodeKind.MethodDecl) continue;
 			const md = m.data as MethodDeclData;
-			// Skip lifecycle hooks — not message-dispatched
-			if (md.methodIsStatic || isLifecycleHook(md.methodName)) continue;
+			// onTerminate runs while the actor is destroyed and cannot suspend; onExit, onDown and onIdle are visits
+			if (md.methodIsStatic || md.methodName == "onTerminate") continue;
 			// Detect: method is explicitly async OR its body contains await
 			const isAsync = routineFlagSet(md.methodFlags).has(RoutineFlag.Async) || bodyAwaits(md.methodBody);
 			if (!isAsync) continue;
@@ -1274,7 +1274,7 @@ export function lowerActorPre(program: Node, ctx: TransformContext): Node {
 				fnName: implName,
 				params: md.methodParams,
 				fnParamTypes: md.methodParamTypes,
-				fnBody: wrapImplBodyWithShareRelease(disownReturns(md.methodBody, m.nodeType != null ? m.nodeType.typeReturn : null, bodyAwaits(md.methodBody) ? null : keptReleasesBeforeDisown(m, m.nodeType != null ? m.nodeType.typeChildren : null, ctx, actorNode.location), ctx), m, m.nodeType != null ? m.nodeType.typeChildren : null, implVoid, bodyAwaits(md.methodBody), ctx, actorNode.location),
+				fnBody: isLifecycleHook(md.methodName) ? md.methodBody : wrapImplBodyWithShareRelease(disownReturns(md.methodBody, m.nodeType != null ? m.nodeType.typeReturn : null, bodyAwaits(md.methodBody) ? null : keptReleasesBeforeDisown(m, m.nodeType != null ? m.nodeType.typeChildren : null, ctx, actorNode.location), ctx), m, m.nodeType != null ? m.nodeType.typeChildren : null, implVoid, bodyAwaits(md.methodBody), ctx, actorNode.location),
 				fnFlags: "async",
 				fnReturnType: md.methodReturnType,
 				fnDefaults: [],
