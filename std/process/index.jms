@@ -88,7 +88,7 @@ interface Captured {
 	startError: string;
 	startErrno: int32;
 	pipeError: string;
-	exitCode: int32;
+	exitCode: int64;
 	signal: int32;
 	output: string;
 	outputBytes: Buffer;
@@ -110,7 +110,7 @@ return {
 	startError: started ? "" : code,
 	startErrno: started ? 0 : (constants.errno[code] ?? 0),
 	pipeError: started && r.error ? code : "",
-	exitCode: r.status ?? 0,
+	exitCode: BigInt(r.status ?? 0),
 	signal: r.signal ? (constants.signals[r.signal] ?? 0) : 0,
 	output: ${bytes} ? (r.stdout ? r.stdout.toString("utf8") : "") : (r.stdout ?? ""),
 	outputBytes: ${bytes} ? msProcBytes(r.stdout ?? []) : [],
@@ -136,7 +136,7 @@ export function execFileCaptureBytes(path: string, args: string[] = [], cwd: str
 export interface ExecFileResult {
 	started: boolean;
 	pipeOk: boolean;
-	exitCode: int32;
+	exitCode: int64;
 	signal: int32;
 	output: string;
 	errorOutput: string;

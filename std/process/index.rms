@@ -26,7 +26,7 @@ extern function msProcessPid(): int32 from "msProcessPid";
 extern function msProcessSpawnSync(command: string): string from "msProcessSpawnSync";
 extern function msProcessSpawnSyncArgv(path: string, args: string[], cwd: string): string from "msProcessSpawnSyncArgv";
 extern function msProcessExecFile(path: string, args: string[]): number from "msProcessExecFile";
-extern function msProcSpawnGetExitCode(): int32 from "msProcSpawnGetExitCode";
+extern function msProcSpawnGetExitCode(): int64 from "msProcSpawnGetExitCode";
 extern function msProcSpawnGetSignal(): int32 from "msProcSpawnGetSignal";
 extern function msProcSpawnGetStderr(): string from "msProcSpawnGetStderr";
 extern function msProcSpawnGetOk(): int32 from "msProcSpawnGetOk";
@@ -95,7 +95,7 @@ export function execFileCapture(path: string, args: string[] = [], cwd: string =
 export interface ExecFileResult {
 	started: boolean;
 	pipeOk: boolean;
-	exitCode: int32;
+	exitCode: int64;
 	signal: int32;
 	output: string;
 	errorOutput: string;

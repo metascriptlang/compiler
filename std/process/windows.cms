@@ -320,7 +320,7 @@ when (windows) {
 		release(streams[0]);
 		release(streams[1]);
 		return {
-			started: true, pipeOk: pipeOk, exitCode: code as int32, signal: 0,
+			started: true, pipeOk: pipeOk, exitCode: code as int64, signal: 0,
 			output: output, errorOutput: errorOutput, startErrno: 0,
 		};
 	}

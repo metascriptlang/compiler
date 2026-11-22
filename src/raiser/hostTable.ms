@@ -332,7 +332,7 @@ function _vmExecFileResult(r: ExecFileResult): RaiserValue {
 	return _toVm(hostObject(
 		["started", "pipeOk", "exitCode", "signal", "output", "errorOutput", "startErrno"],
 		[
-			hostValue(boxBool(r.started)), hostValue(boxBool(r.pipeOk)), hostValue(boxInt(r.exitCode)), hostValue(boxInt(r.signal)),
+			hostValue(boxBool(r.started)), hostValue(boxBool(r.pipeOk)), hostValue(boxInt(r.exitCode as number)), hostValue(boxInt(r.signal)),
 			hostString(r.output), hostString(r.errorOutput), hostValue(boxInt(r.startErrno)),
 		],
 	));
@@ -571,7 +571,7 @@ function _bridgeMsProcessSpawnSync(args: RaiserValue[]): RaiserValue {
 		_resetSpawnStateOk(r.value);
 	} else {
 		const e = r.error;
-		_setSpawnStateErr(e.kind, e.output, e.errorOutput, e.exitCode, e.signal);
+		_setSpawnStateErr(e.kind, e.output, e.errorOutput, e.exitCode as number, e.signal);
 	}
 	return boxString(_spawnStdout);
 }
@@ -668,7 +668,7 @@ function _bridgeMsProcessSpawnSyncArgv(args: RaiserValue[]): RaiserValue {
 	const r = execFileResult(unboxString(args[0]), _unboxStringArrayArg(args[1]), unboxString(args[2]));
 	_spawnStdout = r.output;
 	_spawnStderr = r.errorOutput;
-	_spawnExitCode = r.exitCode;
+	_spawnExitCode = r.exitCode as number;
 	_spawnSignal = r.signal;
 	_spawnOk = r.started ? 1 : 0;
 	_spawnPipeOk = r.pipeOk ? 1 : 0;

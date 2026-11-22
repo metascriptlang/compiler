@@ -50,6 +50,7 @@ import { JsonKind, JsonValue } from "std/serialize/json/types";
 import { getDynamicField, asInt32 } from "std/serialize/json/accessors";
 import { lspParseContentLength, lspJsonString, lspUriToPath } from "../../compiler/lsp/protocol";
 import { lspSourcePosition } from "../../compiler/lsp/position";
+import { exitCodeBits } from "../../utils/system";
 import {
 	LspScenario,
 	LspReplay,
@@ -761,7 +762,7 @@ function replayOnProcess(s: Session, scenario: LspScenario, drains: string[][], 
 		return `stdout ends inside a frame at byte ${s.parsedTo} of ${s.received.byteLength}`;
 	}
 	const output = projectDir == "" ? s.received : replaceInFrames(s.received, projectUri(projectDir), PROJECT_URI);
-	const r = lspTranscript(output, status.value.code as int32, driven.value);
+	const r = lspTranscript(output, exitCodeBits(status.value.code), driven.value);
 	r.messages = r.messages.filter((m: JsonValue) => !isQueryAnswer(m));
 	return verdict(scenario, r);
 }

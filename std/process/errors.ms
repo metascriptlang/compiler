@@ -29,7 +29,7 @@ export enum ProcessErrorKind {
 export interface ProcessError {
 	kind: ProcessErrorKind;
 	command: string;       // command that was attempted
-	exitCode: int32;       // 127 not found, 126 found but cannot start (shell convention), 0 if N/A
+	exitCode: int64;       // 127 not found, 126 found but cannot start (shell convention), 0 if N/A
 	signal: number;        // 0 if not signal-terminated
 	output: string;        // "" if pipe failed before any data captured
 	errorOutput: string;   // "" if pipe failed before any data captured
@@ -102,7 +102,7 @@ export function errnoName(errnum: int32): string {
 	};
 }
 
-export function nonZeroExit(command: string, exitCode: int32, output: string, errorOutput: string): ProcessError {
+export function nonZeroExit(command: string, exitCode: int64, output: string, errorOutput: string): ProcessError {
 	return {
 		kind: ProcessErrorKind.NonZeroExit,
 		command,

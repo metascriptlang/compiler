@@ -16,6 +16,7 @@ import { VERSION } from "./usage";
 import { compareVersionStrings } from "./package/version";
 import { CliOptions } from "./options";
 import { resolveRuntimeDir, metascriptHome, tmpDir } from "../utils/path";
+import { exitCodeBits } from "../utils/system";
 import { yellow, dim, bold, cyan } from "../utils/color";
 
 // ===== Constants =====
@@ -164,7 +165,7 @@ export function cmdUpgrade(opts: CliOptions): int32 {
 	if (r.error.output != "") console.log(r.error.output);
 	if (r.error.errorOutput != "") console.log(r.error.errorOutput);
 	console.log(`${yellow("warn")}: installer exited with code ${r.error.exitCode}`);
-	return r.error.exitCode != 0 ? r.error.exitCode : 1;
+	return r.error.exitCode != 0 ? exitCodeBits(r.error.exitCode) : 1;
 }
 
 // Windows only: delete stale msc.exe.bak-* files left by previous upgrades.

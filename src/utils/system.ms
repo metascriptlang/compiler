@@ -172,3 +172,13 @@ export class env {
 		return _active != null ? _active.getEnv(name) : osEnv.get(name);
 	}
 }
+
+export function exitCodeBits(code: int64): int32 {
+	const sameDwordBits = code > 2147483647 ? code - 4294967296 : code;
+	return sameDwordBits as int32;
+}
+
+test "exitCodeBits keeps a DWORD's 32 bits and a POSIX code as it is" {
+	assert exitCodeBits(0) == 0 && exitCodeBits(255) == 255 && exitCodeBits(-1) == -1;
+	assert exitCodeBits(3221226505) == -1073740791 && exitCodeBits(4294967295) == -1;
+}

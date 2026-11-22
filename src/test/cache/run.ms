@@ -218,7 +218,7 @@ function build(c: Case, label: string, output: string, extra: string[]): number 
 	return withEnv(c, () => {
 		const r = execFileCapture(compiler, args, c.dir);
 		put(`${c.dir}/${label}.log`, r.ok ? r.value : r.error.output + r.error.errorOutput + r.error.message);
-		return r.ok ? 0 : (r.error.exitCode != 0 ? r.error.exitCode : -1);
+		return r.ok ? 0 : (r.error.exitCode != 0 ? r.error.exitCode as number : -1);
 	});
 }
 

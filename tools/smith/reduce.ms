@@ -8,7 +8,7 @@ import {
 const WATCHDOG: string = "my $t = shift; my $pid = fork; if (!$pid) { setpgrp(0, 0); exec @ARGV; exit 127; } $SIG{ALRM} = sub { kill 'TERM', -$pid; }; $SIG{TERM} = $SIG{INT} = $SIG{HUP} = sub { kill 'KILL', -$pid; exit 143; }; alarm $t; waitpid($pid, 0); exit($? >> 8);";
 
 struct Ran {
-	exit: int32;
+	exit: int64;
 	out: string;
 	err: string;
 }
@@ -16,7 +16,7 @@ struct Ran {
 struct Lane {
 	built: boolean;
 	buildLog: string;
-	exit: int32;
+	exit: int64;
 	out: string;
 	err: string;
 	again: string;

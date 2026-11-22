@@ -283,3 +283,15 @@ export function findOnPath(cmd: string): string {
 export function cmdExists(cmd: string): boolean {
 	return findOnPath(cmd) != "";
 }
+
+test "a Windows exit status above int32 reads as its unsigned DWORD through exec" {
+	if (platform != "windows") return;
+	const cmd = findOnPath("cmd");
+	assert cmd != "";
+	const ran = execFileResult(cmd, ["/c", "exit -1073740791"]);
+	assert ran.started && ran.exitCode == 0xC0000409 && ran.signal == 0;
+	const captured = execFileCapture(cmd, ["/c", "exit -1073740791"]);
+	assert !captured.ok && captured.error.kind == ProcessErrorKind.NonZeroExit && captured.error.exitCode == 0xC0000409;
+	const shell = exec("exit -1073740791");
+	assert !shell.ok && shell.error.kind == ProcessErrorKind.NonZeroExit && shell.error.exitCode == 0xC0000409;
+}

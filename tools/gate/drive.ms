@@ -31,7 +31,7 @@ let queuedIn: string = "";
 
 function call(program: string, args: string[], dir: string): Called {
 	const r = execFileCapture(program, args, dir);
-	return r.ok ? { code: 0, text: r.value } : { code: r.error.exitCode == 0 ? 1 : r.error.exitCode, text: `${r.error.output}${r.error.errorOutput}` };
+	return r.ok ? { code: 0, text: r.value } : { code: r.error.exitCode == 0 ? 1 : r.error.exitCode as number, text: `${r.error.output}${r.error.errorOutput}` };
 }
 
 const windows = platform == "windows";

@@ -81,7 +81,7 @@ function command(dir: string, label: string, exe: string, args: string[]): Ran {
 		return { code: 0, stdout: r.value };
 	}
 	put(`${dir}/${label}.log`, r.error.output + r.error.errorOutput + r.error.message);
-	return { code: r.error.exitCode != 0 ? r.error.exitCode : -1, stdout: r.error.output };
+	return { code: r.error.exitCode != 0 ? r.error.exitCode as number : -1, stdout: r.error.output };
 }
 
 function fixture(name: string, directives: string, native: string, header: string = "", nativeName: string = "native.c"): string {

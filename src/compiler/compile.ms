@@ -120,6 +120,7 @@ import { lineText } from "../utils/sourceLines";
 import { splitCcFlags, quoteCcArg } from "../utils/commandLine";
 import { error, success, bold, dim, green, red, yellow, cyan, blue } from "../utils/color";
 import { resolveRuntimeDir, resolveArgv0 } from "../utils/path";
+import { exitCodeBits } from "../utils/system";
 import { join, isAbsolute, dirname, basename, relative, normalize, extname } from "std/fs/path";
 import { HcrAbiExport, HcrModuleAbi, HcrReloadDecision, HcrReloadKind, HcrReloadReason, buildHcrModuleAbi, classifyHcrReload, createHcrAbiExport, hcrAbiFingerprint, hcrLayoutKey, hcrReloadDiagnostic, hcrSignatureKey, parseHcrAbiBundle, serializeHcrAbiBundle } from "./hcrAbi";
 import { VERSION } from "./usage";
@@ -1561,7 +1562,7 @@ function processCompileDirectives(directives: string, moduleDir: string, include
 			// Surface the failure reason — the parallel path otherwise discards
 			// stderr and the join loop only reports the exit code.
 			printDiag(r.error.errorOutput != "" ? r.error.errorOutput : `${r.error.command}: ${r.error.message}`);
-			return r.error.exitCode != 0 ? r.error.exitCode : -1;
+			return r.error.exitCode != 0 ? r.error.exitCode as number : -1;
 		}));
 	}
 	const exitCodes: number[] = [];
@@ -1665,7 +1666,7 @@ function ensurePchs(jobs: ModuleCompileJob[], mode: number, ccOption: number, cc
 
 function unresolvedCompile(e: Readonly<ProcessError>): number {
 	printDiag(`${e.command}: ${e.message}`);
-	return e.exitCode != 0 ? e.exitCode : -1;
+	return e.exitCode != 0 ? e.exitCode as number : -1;
 }
 
 function dispatchCompileJobs(jobs: ModuleCompileJob[], mode: number, ccOption: number, ccBinary: string, usePlans: boolean): number[] {
@@ -1690,7 +1691,7 @@ function dispatchCompileJobs(jobs: ModuleCompileJob[], mode: number, ccOption: n
 			}
 			if (r.ok) return 0;
 			printDiag(r.error.errorOutput != "" ? r.error.errorOutput : `${r.error.command}: ${r.error.message}`);
-			return r.error.exitCode != 0 ? r.error.exitCode : -1;
+			return r.error.exitCode != 0 ? r.error.exitCode as number : -1;
 		}));
 	}
 	const codes: number[] = [];
@@ -3848,9 +3849,7 @@ function sayFlushed(line: string): void {
 const HOST_DRAIN_MS = 50;
 
 function hostStatusCode(status: ExitStatus): int32 {
-	if (status.signal != 0) return 128 + status.signal;
-	const sameDwordBits = status.code > 2147483647 ? status.code - 4294967296 : status.code;
-	return sameDwordBits as int32;
+	return status.signal != 0 ? 128 + status.signal : exitCodeBits(status.code);
 }
 
 function finishHost(ctl: Locked<HostCtl>, code: int32): int32 {
@@ -6376,7 +6375,7 @@ export function cmdTestJS(filePath: string, opts: CliOptions): void {
 	}
 	if (r.error.output != "") console.log(r.error.output);
 	if (r.error.errorOutput != "") console.log(r.error.errorOutput);
-	exit(r.error.exitCode != 0 ? r.error.exitCode : 1);
+	exit(r.error.exitCode != 0 ? exitCodeBits(r.error.exitCode) : 1);
 }
 
 // ===== Raiser (Bytecode VM) Run =====

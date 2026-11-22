@@ -140,8 +140,8 @@ function expectTrue(tally: Tally, condition: boolean, label: string): void {
 
 function expectInt(
 	tally: Tally,
-	actual: int32,
-	expected: int32,
+	actual: int64,
+	expected: int64,
 	label: string,
 ): void {
 	if (actual == expected) {

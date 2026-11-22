@@ -162,7 +162,7 @@ struct Wrong {
 }
 
 export struct Observed {
-	exit: int32;
+	exit: int64;
 	count: int32;
 	message: string;
 	line: int32;
@@ -744,7 +744,7 @@ function positionOf(arrow: string): int32[] {
 	return [line.parseInt() as int32, col.parseInt() as int32];
 }
 
-export function parseCheck(exit: int32, output: string, errorOutput: string): Observed {
+export function parseCheck(exit: int64, output: string, errorOutput: string): Observed {
 	const text = output + errorOutput;
 	const lines = text.split("\n");
 	let count = 0;

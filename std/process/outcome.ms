@@ -1,7 +1,7 @@
 export interface ExecFileResult {
 	started: boolean;
 	pipeOk: boolean;
-	exitCode: int32;
+	exitCode: int64;
 	signal: int32;
 	output: string;
 	errorOutput: string;
