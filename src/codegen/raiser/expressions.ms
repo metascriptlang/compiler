@@ -1175,9 +1175,9 @@ function compileExprRaw(s: RaiserCompState, node: Node): int32 {
 		},
 		NodeKind.HiddenAddr => {
 			const hd = node.data as HiddenDerefData;
+			if (!heldByLocation(s, hd.expr.nodeType) || borrowHoldsReference(node.nodeType)) return compileExpr(s, hd.expr);
 			const stored = projectedPlace(hd.expr);
 			if (stored != null && isPlace(s, stored)) return compileAddress(s, stored);
-			if (!heldByLocation(s, hd.expr.nodeType) || borrowHoldsReference(node.nodeType)) return compileExpr(s, hd.expr);
 			if (!isPlace(s, hd.expr)) return compileCellAddress(s, node, hd.expr);
 			return compileAddress(s, hd.expr);
 		},
@@ -1312,9 +1312,9 @@ function reserveCells(s: RaiserCompState, args: Node[]): int32[] {
 	for (const a of args) {
 		if (a.kind != NodeKind.HiddenAddr || isStatementBorrow(a)) continue;
 		const inner = (a.data as HiddenDerefData).expr;
+		if (!heldByLocation(s, inner.nodeType) || isPlace(s, inner) || (inRefFile(regClassOf(s, inner.nodeType)) && !(inner.nodeType != null && raiserStructSlotUnion(unwrapRef(inner.nodeType))))) continue;
 		const stored = projectedPlace(inner);
 		if (stored != null && isPlace(s, stored)) continue;
-		if (!heldByLocation(s, inner.nodeType) || isPlace(s, inner) || (inRefFile(regClassOf(s, inner.nodeType)) && !(inner.nodeType != null && raiserStructSlotUnion(unwrapRef(inner.nodeType))))) continue;
 		const reg = allocRef(s);
 		s.cellNodes.push(a);
 		s.cellRegs.push(reg);

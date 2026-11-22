@@ -3807,3 +3807,15 @@ test "engine: an out or ref argument of a member that satisfies keeps writes int
 	const vm = evalVM(decl + " setN(it.v); console.log(it.v * 2); bump(it.v); console.log(it.v * 2);");
 	assert vm.error == "" && vm.output == "18\n20\n", `${vm.error} ${vm.output}`;
 }
+
+test "engine: a scalar widened into a union keeps its own register beside a struct arm written through out and ref" {
+	const decl = "struct Named { name: string } struct Holder { v: Named | int32, n: int32 }"
+		+ " function mk(k: int32): Holder { return { v: k == 0 ? { name: 'a' } : k, n: k }; }"
+		+ " struct S { kind: 's'; n: int32 } interface R { kind: 'r'; name: string } type U = S | R;"
+		+ " function setS(out x: S): void { x = { kind: 's', n: 42 }; } function bumpS(ref x: S): void { x.n = x.n + 1; }";
+	const run = " console.log(mk(1).n, mk(0).n); let u: U = { kind: 's', n: 5 };"
+		+ " if (u.kind === 's') { bumpS(u); } console.log(u.kind === 's' ? u.n : -1);"
+		+ " if (u.kind === 's') { setS(u); } console.log(u.kind === 's' ? u.n : -1);";
+	const vm = evalVM(decl + run);
+	assert vm.error == "" && vm.output == "1 0\n6\n42\n", `${vm.error} ${vm.output}`;
+}
