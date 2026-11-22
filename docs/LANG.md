@@ -2058,11 +2058,40 @@ another value (`NIM-REF` CK-51, fields). A literal written in place where a writ
 literal, a `Config[]` element, a `Config | null`) has no other name, so it is built as `T`, as the same
 literal without `satisfies` is, and `c.mode = "prod"` is allowed.
 
-A member narrowed out of a union, a nullable or an optional is not kept: `{ id: 7 } satisfies { id: string |
-number }` reads `it.id` as `number | string` where TypeScript reads `number`, and `label: string | null` and
-a member of `Partial<T>` alike, so `it.id * 2` is a compile error until a guard or `!` narrows it. Such a
-member has another field layout than `T`'s (a tagged union or a nullable carrier against the bare value),
-which the kept type, a prefix of `T`, cannot carry.
+A member the literal gives one member of a union, a nullable or an optional reads as that member, as in
+TypeScript: `{ id: 7, label: "x" } satisfies { id: string | number; label: string | null }` reads `it.id` as
+`number` and `it.label` as `string`, and so does a member of `Partial<T>` (`part.port + 1`) and a function
+under `message?: string | ((p: string) => string)` (`withFn.message("x")`). Every name of the value reads it
+that way: a copy (`const k = it`), a destructured binding (`const { id } = it`), an import in another module,
+an extension function or an overload whose parameter is `Readonly<T>`. The field itself is stored as `T`
+stores it (the tagged union, the nullable carrier), so the value still passes into `Readonly<T>` as the same
+object, and the kept type records which member each such field holds. A store through the value is checked
+against that member, as TypeScript checks it: `it.id = 8` is accepted, `it.id = "s"` is `Type 'string' is not
+assignable to type 'number'`, `part.port = null` is `Type 'null' is not assignable to type 'number'`.
+
+TypeScript also accepts what follows, and here it is refused, because a writable wider name could store
+another member under a read that expects this one (a read of a tagged-union member carries a tag check in the
+default build and none under `--danger`):
+
+- the named value where a writable `T` is asked for, an extension function whose `this` is the writable `T`
+  included: `… field 'id' is number here but number | string in the target, and the target can write it back:
+  declare the parameter Readonly<…> to only read it`. `{ ...it }` is a copy and goes where a `T` goes.
+- the field as an `out` or `ref` argument of the union type (`… is written in place, so the variable must be
+  number | string, not number`); as an `out` or `ref` argument of the member it holds it is accepted.
+- a store through a join with a plain `T`: `(c ? it : other).id = "t"` is checked against `number`.
+- the value into the object type written with the narrow members: `const n: { id: number; label: string } =
+  it` is `memory layout differs … the field 'id' is stored as 'number | string' … build the target from its
+  fields, '{ id: value.id, label: value.label }'`.
+
+This reaches more values than the literal members above: a literal that gives any union, nullable or optional
+member a value is kept, so `const it = { id: getId(), label: "x" } satisfies Item` no longer passes by name
+into `take(x: Item)` (its `label` holds `string`), where before 2026-11-22 it did.
+
+Left wide: a member whose value is itself the wide type (`id: getId()` with `getId(): string | number`) or is
+`null` (`label: null` reads `string | null` and takes a string later, where TypeScript reads `null`); a nested
+literal under a nullable or union field holds that field's member, so its own literal members read wide there
+(`o.next.kind` is `"a" | "b"` under `next: Inner | null`, TypeScript `"a"`); the rest object of a
+destructuring (`const { id, ...rest } = it`: `rest.label` is `string | null`).
 
 Under a union target the literal is the variant it matches, narrowed the same way
 (`{ kind: "b", mode: "x" } satisfies U` reads `mode` as `"x"`), and it passes into `Readonly<U>` and into
@@ -2127,6 +2156,13 @@ reads a property at its declared type unless an assignment or a guard narrows it
 `getTypeAtFlowAssignment`, `internal/checker/flow.go:220` at 89d5d5b28), so the narrow member must live in
 `p`'s own type; and a separate refinement view type over `T`, because a structural object type
 whose fields are a prefix of `T`'s already carries the narrow members and casts to `T` as a pointer.
+Also rejected, for a member whose layout differs from `T`'s field (measured 2026-11-22, inbox card
+`2026-11-22-satisfies-does-not-keep-a-non-literal-member-narrow.md`): giving the kept type the narrow field
+itself, the layout of the same literal without `satisfies`, because the value then passes into neither `T`
+nor `Readonly<T>` without a copy, and of 188 named `satisfies` literals in 29 TypeScript projects outside one
+error table about 100 are only passed whole; and a wrapper field type "union known to hold one member",
+because every reader of a field's layout would have to peel it and their default arms are silent, where the
+list beside the stored fields leaves every reader that does not know it with the stored type.
 
 Measured on C, danger, JS, ESM and the Raiser with a candidate of `wt/ts-satisfies` (tip `499c62a`, rtx and
 d87, 2026-11-13): corpus `satisfiesKeepsLiteralMembers` prints `circle 2 6`, `circle circle`, `square 2`,
@@ -2202,6 +2238,21 @@ union (`string | [number, number, number]`), under `satisfies` or an annotation;
 query; a spread of an object into a map literal is refused on C (`a spread of '{ a: string; }' is
 unsupported on this backend`) and throws on JS (`TypeError: … is not iterable`), with or without
 `satisfies`.
+
+Held members measured with a candidate of `wt/ts-satisfies` on main `ee8b187d281` (Linux, 2026-11-22), the
+programs accepted by tsc 5.9.2 and their lines node's wherever TypeScript can say them: corpus
+`satisfiesNarrowMembers` and `satisfiesHeldMemberPlaces` on C, danger, JS, ESM, the Raiser and SAN (reads,
+stores, `+=` and `++`, a guard, a copy by spread, destructuring, an extension function, an overload set, a
+held member as a call argument, in a template, a closure, a comparison, and as an `out` and `ref` argument,
+whose three lines are the C result since TypeScript has no such parameter). The refusals are
+`handoff/satisfiesKeepsLiteralMembers.ms` and, for every way a second name could reach the value,
+`handoff/satisfiesHeldMemberAliases.ms`. An importer is checked again when an exporter's literal comes to
+hold another member: `src/test/ic/cases/satisfiesHeldMember.txt` prints `14`, then reports the `*` type
+error, then `16`. The same programs on `binary 746ddd7bf0c`: `it.id * 2` is `operator '*' cannot be applied
+to types 'number | string' and 'int32'`, and `take(it)` into a writable `Item` printed `7`. Not measured:
+Windows; a held member of a generic object type's own parameter (no entry is recorded there); an `out`
+argument of a held nullable or optional member on the Raiser, which loses the write as it does for any
+null-checked nullable (inbox `2026-11-22-raiser-loses-an-out-argument-of-a-narrowed-nullable.md`).
 
 ## MetaScript-Specific Syntax
 
