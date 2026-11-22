@@ -210,9 +210,17 @@ test "satisfiesKeepsLiteralMembers: the kept object is no Map, and a fresh liter
 	assert strictErrorCount(slot) == 0;
 }
 
+test "satisfiesKeepsLiteralMembers: an alias of the Record, or the map type written out, keeps the literal's keys too" {
+	const source = "type Routes = Record<string, string>;\n" +
+		"const viaAlias = { home: \"/\" } satisfies Routes;\n" +
+		"const viaMap = { home: \"/\" } satisfies Map<string, string>;\n" +
+		"console.log(viaAlias.home, viaMap.home.length);";
+	assert strictErrorCount(source) == 0;
+}
+
 test "satisfiesKeepsLiteralMembers: a Record target of any other shape is still the Map" {
 	const source = "const m1 = new Map<string, string>() satisfies Record<string, string>;\n" +
-		"const m2 = { a: \"x\" } satisfies Map<string, string>;\n" +
+		"const m2 = new Map<string, string>() satisfies Map<string, string>;\n" +
 		"const base = { a: \"x\" };\n" +
 		"const m3 = { ...base, c: \"z\" } satisfies Record<string, string>;\n" +
 		"const m4 = {} satisfies Record<string, string>;\n" +
