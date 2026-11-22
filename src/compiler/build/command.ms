@@ -1,8 +1,10 @@
 import { availableParallelism } from "std/os";
 import { configure, configureCached, nodeById, BuildGraph, GraphNode, ConfigureProblem } from "./configure";
-import { newExecution, executeNode, planRunsStep } from "./execute";
+import { newExecution, executeNode, planRunsStep, Execution } from "./execute";
 import { printSummary } from "./summary";
-import { CliOptions } from "../options";
+import { newInputWatch, setInputs, awaitChange, settle } from "./watch";
+import { writeStdout } from "std/io";
+import { CliOptions, SummaryMode } from "../options";
 import { error, bold, dim, success } from "../../utils/color";
 import { execFile } from "std/process";
 import { msModuleExtensions } from "../../module/resolver";
@@ -48,6 +50,44 @@ function reportProblems(problems: ConfigureProblem[]): int32 {
 	return 1;
 }
 
+function buildRound(g: BuildGraph, opts: CliOptions, projectRoot: string, id: int32, passArgs: string[], run: boolean, read: string[]): int32 {
+	const target = nodeById(g, id);
+	const x = newExecution(g, opts, projectRoot, opts.dryRun, passArgs, id, opts.graphJobs > 0 ? opts.graphJobs : Math.max(1, availableParallelism()));
+	let code = 1;
+	try {
+		code = reportRound(x, opts, id, target, passArgs, run);
+	} catch (e) {
+		console.log(`${error("error")}: ${e.message}`);
+	}
+	for (const path of x.hashed) read.push(path);
+	return code;
+}
+
+function reportRound(x: Execution, opts: CliOptions, id: int32, target: GraphNode, passArgs: string[], run: boolean): int32 {
+	const out = executeNode(x, id);
+	if (x.reused.length > 0) console.log(dim(`reused: ${x.reused.join(", ")}`));
+	if (x.dryRun) return 0;
+	printSummary(x, id, opts.graphSummary);
+	if (x.failures > 0) return 1;
+	if (run && target.kind == "executable") return execFile(out, passArgs) as int32;
+	if (out != "" && target.kind != "step") console.log(success(`Built ${bold(target.name != "" ? target.name : "default")} → ${out}`));
+	return 0;
+}
+
+function watchGraph(g: BuildGraph, opts: CliOptions, projectRoot: string, id: int32, passArgs: string[]): int32 {
+	if (!opts.graphSummaryGiven) opts.graphSummary = SummaryMode.Line;
+	const w = newInputWatch();
+	while (true) {
+		const read: string[] = [];
+		buildRound(g, opts, projectRoot, id, passArgs, false, read);
+		const dirs = setInputs(w, read);
+		if (dirs == 0) throw new Error("--watch found no input file to watch: no node of this build reads a file");
+		settle(w);
+		writeStdout(`watching ${dirs} ${dirs == 1 ? "directory" : "directories"}\n`);
+		awaitChange(w, opts.debounceMs);
+	}
+}
+
 export function cmdBuildGraph(buildFile: string, projectRoot: string, opts: CliOptions, name: string, run: boolean): int32 {
 	const configured = configureCached(buildFile, opts);
 	if (!configured.ok) return reportProblems(configured.error);
@@ -65,16 +105,11 @@ export function cmdBuildGraph(buildFile: string, projectRoot: string, opts: CliO
 		const id = selectNode(g, name);
 		const target = nodeById(g, id);
 		if (run && target.kind != "executable" && target.kind != "command") throw new Error(`msc run takes an executable or command node; '${name}' is a ${target.kind}`);
+		if (opts.watch && run) throw new Error("--watch belongs to msc build; msc run starts the program once");
+		if (opts.watch && opts.dryRun) throw new Error("--watch rebuilds, and --dry-run builds nothing, so there is nothing to watch");
 		const passArgs = programArgs(opts.extraArgs);
-		const x = newExecution(g, opts, projectRoot, opts.dryRun, passArgs, id, opts.graphJobs > 0 ? opts.graphJobs : Math.max(1, availableParallelism()));
-		const out = executeNode(x, id);
-		if (x.reused.length > 0) console.log(dim(`reused: ${x.reused.join(", ")}`));
-		if (x.dryRun) return 0;
-		printSummary(x, id, opts.graphSummary);
-		if (x.failures > 0) return 1;
-		if (run && target.kind == "executable") return execFile(out, passArgs) as int32;
-		if (out != "" && target.kind != "step") console.log(success(`Built ${bold(target.name != "" ? target.name : "default")} → ${out}`));
-		return 0;
+		if (opts.watch) return watchGraph(g, opts, projectRoot, id, passArgs);
+		return buildRound(g, opts, projectRoot, id, passArgs, run, []);
 	} catch (e) {
 		console.log(`${error("error")}: ${e.message}`);
 		return 1;

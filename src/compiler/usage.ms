@@ -75,6 +75,8 @@ export function printUsage(): void {
 	console.log("  " + cyan("--hcr") + "                 Build hot-reloadable module images " + dim("(docs/HCR.md)"));
 	console.log("                        run --hcr: build, launch under a host, rebuild and reload on every save");
 	console.log("  " + cyan("--watch") + "               With --hcr: rebuild on every source save, keeping unchanged modules warm");
+	console.log("  " + cyan("--watch") + "               msc build <node>: keep running, rebuild the nodes whose inputs change " + dim("(summary defaults to line)"));
+	console.log("  " + cyan("--debounce") + "=<ms>        With --watch on a build.ms node: quiet time after a change before rebuilding " + dim("(default 50)"));
 	console.log("  " + cyan("-f") + ", " + cyan("--force") + "           Force full rebuild");
 	console.log("  " + cyan("--tests-in-dir") + "        test: only the tests of modules under the entry's directory");
 	console.log("  " + cyan("--tests-shard") + "=<i>/<n>  test: only every n-th tested module, starting at i");

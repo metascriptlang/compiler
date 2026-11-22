@@ -120,6 +120,8 @@ export interface CliOptions {
 	graphMaxRss: number;
 	graphPrefix: string;
 	graphSummary: SummaryMode;
+	graphSummaryGiven: boolean;
+	debounceMs: int32;         // build <node> --watch: quiet time after a change before rebuilding
 	projectRoot: string;       // set by CLI main from findProjectRoot() — dir containing build.ms
 	resolve: ResolveSection;   // build.ms resolve section of projectRoot, set by applyProjectConfig
 	extraArgs: string[];       // remaining args passed through for package manager commands (add, remove, etc.)
@@ -260,6 +262,8 @@ export function newCliOptions(): CliOptions {
 		graphMaxRss: 0,
 		graphPrefix: "",
 		graphSummary: SummaryMode.Failures,
+		graphSummaryGiven: false,
+		debounceMs: 50,
 		projectRoot: "",
 		resolve: defaultResolveSection(),
 		extraArgs: [],
@@ -657,6 +661,11 @@ export function applyArgs(opts: CliOptions, args: string[], argStart: int32): Re
 			if (opts.graphPrefix == "") return Result.err("--prefix takes the directory install nodes place their files in");
 		} else if (arg.startsWith("--summary=")) {
 			opts.graphSummary = try summaryNamed(arg);
+			opts.graphSummaryGiven = true;
+		} else if (arg.startsWith("--debounce=")) {
+			const text = arg.slice(11, arg.length);
+			opts.debounceMs = parseIntStr(text);
+			if (opts.debounceMs < 0 || `${opts.debounceMs}` != text) return Result.err(`${arg}: --debounce takes a whole number of milliseconds, at least 0`);
 		} else if (arg.startsWith("-j") && arg.length > 2) {
 			opts.graphJobs = parseIntStr(arg.slice(2, arg.length));
 			if (opts.graphJobs < 1 || `${opts.graphJobs}` != arg.slice(2, arg.length)) return Result.err(`${arg}: -j takes a whole number of processes, at least 1`);
