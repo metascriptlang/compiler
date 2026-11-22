@@ -1045,17 +1045,25 @@ This lifecycle sample is native. `std/actor` supplies `stop`, `link`/`unlink`, `
 `monitor`/`demonitor`, `setIdleTimeout`, `registerName`/`whereis`/`unregister`. Monitoring death
 notification differs from linked failure propagation. A missing registered name returns PID 0;
 a PID is identity, not permission to read state. Define who stops children and owns queued work.
-`onTerminate`, `onExit`, `onDown`, `onIdle` are lifecycle boundaries, not ordinary value destructors;
-forced termination is not a guarantee that every cleanup hook ran. A stop request is not a
+`onTerminate` runs while the actor is destroyed and may not await, spawn or call a function value;
+`onExit`, `onDown` and `onIdle` are visits of the actor's own mailbox and follow the rules of an
+actor method (they may await, the actor stays frozen through it, spawn, and call a function value).
+Forced termination is not a guarantee that every cleanup hook ran. A stop request is not a
 synchronous acknowledgment that every external callback/resource has gone away.
 
-JS lifecycle links/monitors/traps/idle APIs are partly no-ops and exit-reason names differ; do not
-infer native lifecycle semantics from simple CALL output parity. Import `nonisolated` from
+On C, `--danger` and JS (esm too), `link`, `trapExits` (an actor with `onExit` traps by default),
+`monitor`, `setIdleTimeout` and the four hooks run, and `ExitReason` is `Normal`, `Shutdown`,
+`Killed`, `Abnormal` (corpus `actorHooksRunAsMailboxVisits`, `actorLinkAndMonitorAgreeOnEveryBackend`);
+the Raiser VM keeps links, traps, monitors and idle inert. Idle time is counted from the actor's last
+received message; JS polls at a quarter of the timeout, so onIdle comes up to a quarter later than on C.
+Import `nonisolated` from
 `std/actor` to mark a field for direct external reads without a message/await (`version` above).
 Reserve that exposure for immutable data: readonly does not deeply freeze referenced contents,
 and the annotation is not proof of safe arbitrary sharing. Keep mutable state behind messages.
-`std/actor/supervisor` has restart strategies/child specifications/introspection, but the checked
-native import fails inside its implementation (§19), so it is not a green supervision recipe.
+`std/actor/supervisor` has restart strategies/child specifications/introspection and checks on C
+and JS. A restart ran on JS and esm (corpus `actorSupervisorRestartsAChild`); on C an actor that
+stores a received `ChildSpec` aborts with an M1 owner violation (open compiler card), so it is not a
+green native supervision recipe yet.
 
 To share a table, a config graph or a handler with every actor and task, declare it once as a
 module const that is deep `Readonly` and built by its own initializer, and type the slots that

@@ -3345,7 +3345,9 @@ actor MyActor {
 }
 ```
 
-Enable idle timeout: `setIdleTimeout(this.pid, 5000)` — fires `onIdle` after 5 seconds of inactivity.
+Enable idle timeout: `setIdleTimeout(this.pid, 5000)` — fires `onIdle` after 5 seconds without a received message, repeatedly until `setIdleTimeout(this.pid, 0)`. An actor with `onExit` traps exits by default.
+
+`onTerminate` runs while the actor is destroyed, so it may not `await`, `spawn` or call a function value (a compile error naming the call). `onExit`, `onDown` and `onIdle` are visits of the actor's own mailbox and follow an actor method's rules: they may `await` (the actor stays frozen through it and a message sent meanwhile runs after it), `spawn` and call a function value. Measured on C, `--danger` and JS/esm (corpus `actorHooksRunAsMailboxVisits`: `exit hook awaited and restarted: restarts=1 replaced=true`, `down hook called a function value: last=killed downs=1`, `idle hook awaited: ticks=1`, `idle while messages kept coming: 0`, `idle after they stopped: 1`); the Raiser VM keeps links, traps, monitors and idle inert. JS polls the idle time at a quarter of the timeout, so `onIdle` there comes up to a quarter later than on C. Not measured: Windows and macOS, a hook that throws.
 
 Program exit stops every actor still alive with `ExitReason.Shutdown`, so its `onTerminate` runs after the entry module's last line; a method suspended at that moment finishes first. When a suspended method waits on something nothing can settle, it never finishes: if its actor has an `onTerminate`, the program prints a warning naming the actor and exits 13, and if it has none, the program ends with its own exit code, as an unsettled promise does on Node. `process.exit()` skips these stops. `ExitReason` is `Normal`, `Shutdown`, `Killed` or `Abnormal` on every backend; `Killed` skips `onTerminate`. Measured on C, `--danger` and JS (corpus `actorExitStop*`); the Raiser VM has no actors.
 
