@@ -43,7 +43,8 @@ written by older compilers only, and `gate-ctl` by gates before the records.
   (`nativeStoreSource`), so a C file is reused only by a build that names the same absolute
   path. Two worktrees each holding a copy of a C file compile it once each.
 - **The prelude pack** is shared by every compiler build that reads the same pack format; a
-  foreign compiler stamp is a miss, never a deletion.
+  foreign compiler stamp is a miss, never a deletion. See §The prelude pack for its key and
+  what it must hold.
 - **Two checkouts of the compiler** share little even under `--trimpath` (off by default): its C
   holds no absolute path, yet the names of generic instances still hash each module's absolute
   path, so self-host builds of one tree at two paths differ in 2.8 MB of 25 MB of C, while one
@@ -168,6 +169,52 @@ unchanged (it never checked std again).
 Code: `src/checker/stdUnit.ms` (`stdUnitKeyText`, `writeStdUnit`, `loadStdUnit`, `applyStdUnit`),
 `src/checker/rowCodec.ms` (`RowWriter`, `RowReader`, the field-role tables),
 `src/checker/orchestrator.ms` (`planStdUnit`, `writeUnitAfterPrelude`).
+
+## The prelude pack
+
+Each prelude a process checks (the build backend's, and the Raiser's `.rms` prelude the macro
+evaluator runs from) is stored as one pack, `prelude/<format>/<key>.pk`. The file name hashes
+the std path, backend extension, global imports, the define table and the compiler binary's
+hash (`preludePackKey`); the first line inside holds the binary's hash and the content hash of
+the whole std tree (`preludePackStamp`, from `compilerStamp` and `stdTreeStamp`), and a pack
+whose line differs is a miss. Two compilers with different binaries or different std trees
+never read each other's pack.
+
+A pack must hold every table the fresh check leaves in its context, because the evaluator adds
+std modules to a loaded prelude later (`loadPreludeStdModule`, a macro body calling
+`std/fs readFileBytes` on `--target=js`), and such a module resolves its imports through the
+prelude's export registry. Format `MSPK13` held no export registry, so the late module checked
+its imports of prelude modules against an empty one: the second `msc check` of a JS program
+whose macro calls `readFileBytes`, on the same global cache, failed with `the Raiser tier of
+std/fs declares 'readFileBytes' as (string) => Result<<inferring>, IoError>`, while the first
+passed. The installed msc (`746ddd7bf0c`) fails that way with itself alone; an alternate
+compiler is not needed. `MSPK14` stores each export registry entry (`Z` rows) and rebuilds it on
+load. The inbox card `2026-11-22-a-candidate-msc-reads-a-raiser-entry-the-installed-msc-wrote-in-the-shared-global-cache.md`
+blamed a store entry keyed without the compiler or std identity; no such entry was found.
+
+Measured on rtx Linux, 2026-11-22, host msc `746ddd7bf0c` (A) and a candidate of this tree (C),
+`msc check main.ms` with a fresh `MSC_CACHE_DIR` per run and one fresh `HOME` per sequence:
+
+| Sequence on one global cache | `--target=js` | `--target=c` |
+|---|---|---|
+| A, A | OK 1376 ms, then the error above in 137 ms | OK 1996 ms, OK 365 ms |
+| C, C, C | OK 1270 ms, OK 138 ms, OK 138 ms | OK 2020 ms, OK 352 ms, OK 353 ms |
+| C, B, C, B and B, C, B, C | every run OK; each compiler's first run cold (1251 to 1310 ms), later ones warm (136 to 142 ms) | the same (2023 to 2087 ms cold, 324 to 341 ms warm) |
+
+B is the candidate binary beside a copy of std whose `readFileBytes` takes a second parameter in
+all three tiers, so B and C share the compiler stamp and differ only in std; each missed the
+other's packs and wrote its own (6 files in `MSPK14` after the C/B sequence). The pin is
+`src/test/handoff/preludePackParity.ms`: the export registry read back equals the fresh one, and
+`std/fs` loaded into a read-back `.rms` prelude gives `readFileBytes` the type it has after the
+fresh check. On d87 Windows, 2026-11-22, a candidate of this tree: 3 of 3 pass; with the `MSPK13`
+reader put back, 2 fail (`row count 5812 against 3422`; `after the pack: (string) =>
+Result<<inferring>, IoError>, after the fresh check: (string) => Result<Buffer, IoError>`). Not measured: macOS,
+Windows, Void's program on the candidate (it reproduced on this Mac with candidate
+`20c2fd8fa6d` alone, 2026-11-22), and the std unit, which does not hold the Raiser prelude.
+
+Code: `src/checker/preludePack.ms` (`preludePackKey`, `preludePackStamp`, `writePreludePack`,
+`tryLoadPreludePack`), `src/checker/checkPass.ms` (`buildPreludeUnderDefines`,
+`loadPreludeStdModule`).
 
 ## Module segments (opt-in)
 
