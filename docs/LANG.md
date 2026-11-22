@@ -2051,9 +2051,18 @@ mutate(p);                       // error when mutate(s: Shape): declare the par
 against an interface or an object type keeps each literal member whose context is a literal: a string or
 number literal under a literal-union member, `true` or `false` under `boolean`, a member under its enum,
 nested literals too. Its type is `T`'s fields in `T`'s order with those members narrowed, so it passes
-where the narrow type is asked for and into `Readonly<T>`. TypeScript also lets it into a writable `T`;
-here that is refused, because a write through `T` would leave the narrow member holding another value
-(`NIM-REF` CK-51, fields).
+where the narrow type is asked for and into `Readonly<T>`. TypeScript also lets the named value into a
+writable `T`; here that is refused, because a write through `T` would leave the narrow member holding
+another value (`NIM-REF` CK-51, fields). A literal written in place where a writable `T` is asked for
+(`const c: Config = { … } satisfies Config`, an assignment, a return, an argument, a member of an outer
+literal, a `Config[]` element, a `Config | null`) has no other name, so it is built as `T`, as the same
+literal without `satisfies` is, and `c.mode = "prod"` is allowed.
+
+A member narrowed out of a union, a nullable or an optional is not kept: `{ id: 7 } satisfies { id: string |
+number }` reads `it.id` as `number | string` where TypeScript reads `number`, and `label: string | null` and
+a member of `Partial<T>` alike, so `it.id * 2` is a compile error until a guard or `!` narrows it. Such a
+member has another field layout than `T`'s (a tagged union or a nullable carrier against the bare value),
+which the kept type, a prefix of `T`, cannot carry.
 
 Under a union target the literal is the variant it matches, narrowed the same way
 (`{ kind: "b", mode: "x" } satisfies U` reads `mode` as `"x"`), and it passes into `Readonly<U>` and into
@@ -2088,10 +2097,18 @@ object, as the object types written out do: `Box<"a">` into `Readonly<Box<"a" | 
 `Box<Box<"a">>`, a `Box<Puppy>` read as `Readonly<Box<Dog>>`. Into the writable `Box<"a" | "b">` it is
 refused (TypeScript accepts it), and an instance of a generic class stays invariant in its arguments.
 
-Wider than TypeScript, each measured: a class or value-struct target, `Record` and an array keep `T` (an
-array literal against `Kind[]` is `Kind[]`; `Record<string, number>` is a `Map`, so `m.a` is refused); an
-optional member the literal leaves out stays readable as `undefined`, because the value keeps `T`'s
-fields and order. Kept that way after measuring what the TypeScript result would need (a candidate of main
+A literal with written keys against a string-keyed map type (`Record<string, V>`, an alias of it, or
+`Map<string, V>` written out, which are one type here) is checked key by key, each value typed by `V`, and
+stays an object with its own keys, as in TypeScript: `routes.home` reads, and `as const satisfies
+Record<string, string>` keeps `"/"`. It is then no `Map`: where a `Record<string, V>` is asked for it is
+refused (`… is not a Map<string, string> …`), which TypeScript accepts; the annotation `const m:
+Record<string, V> = { … }` builds the map, and so does the literal written in place in such a slot. A
+literal with a computed key, the empty literal and an operand that is not a literal keep the map type.
+`Record<"a" | "b", V>` is the object type with those keys.
+
+Wider than TypeScript, each measured: a class or value-struct target and an array keep `T` (an array
+literal against `Kind[]` is `Kind[]`); an optional member the literal leaves out stays readable as
+`undefined`, because the value keeps `T`'s fields and order. Kept that way after measuring what the TypeScript result would need (a candidate of main
 `f4731dc`, rtx, 2026-11-20): the narrower array `("a" | "b")[]` reaches no `Kind[]` slot, since arrays are
 invariant in their element; an integer literal under `number` would be the literal `2` in a second
 representation beside the `int32` one, and the two compare by name.
@@ -2163,6 +2180,28 @@ a `Map` still stops the C build with `internal: operator 'in' reached codegen un
 `false`); guard `operatorUnresolvedGate` holds that message. Refusals are `handoff/unionContextual.ms`. Not
 measured: `in` over an instance of a generic object type or a value struct, and a spread of a value with an
 optional member.
+
+The common targets, a literal written in place and the string-keyed map measured with a candidate of
+`wt/ts-satisfies` on main `547bbb74a39` (rtx, 2026-11-22), the program accepted by tsc 5.9.2 and every line
+node's: corpus `satisfiesCommonTargets` prints `#00FF00 r`, `2 a 2`, `x4 K`, `x4 K`, `256`, `a a 6 4`,
+`circle 1`, `h 2 dev`, `prod 3`, `4 3`, `prod 7`, `dev:80 dev`, `/ 6`, `/`, `3 x` on C, danger, JS, ESM, the
+Raiser and SAN (a Record over literal keys, an array of objects, arrow parameters typed from an object type
+and from a mapped type, a tuple, a literal and a function, an arrow's returned literal, a nested
+`satisfies`, a call and a name as operand, `satisfies never` after an `if` chain, then the literal written
+in place and the map target). The synced build `45ec4b08095` refuses the program (its four cells fail to
+build): `const c: Config = { mode: "dev", port: 7 } satisfies Config` was `… field 'mode' is "dev" here but
+"dev" | "prod" in the target …`, `routes.home` was `Property 'home' does not exist on type 'Map'`, and `as
+const satisfies Record<string, string>` was `… does not satisfy the expected type 'Map<string, string>'`.
+Also on the candidate, C and JS: an alias `type Routes = Record<string, string>` and `Map<string, string>`
+written out print `/ 6 /`; a quoted key (`"a-b"`) reads back; `Readonly<Record<string, string>>` as the
+target prints `/`. Refusals are `handoff/satisfiesKeepsLiteralMembers.ms`. Not measured: Windows; a number-
+keyed Record with a literal operand; the index-signature form `{ [k: string]: V }` as the target. Measured
+and left: the `default` of a `switch` over every member does not leave `never` (`x satisfies never` is
+refused there and accepted after an `if` chain); an array literal is not typed as the tuple member of a
+union (`string | [number, number, number]`), under `satisfies` or an annotation; `typeof value` is no type
+query; a spread of an object into a map literal is refused on C (`a spread of '{ a: string; }' is
+unsupported on this backend`) and throws on JS (`TypeError: … is not iterable`), with or without
+`satisfies`.
 
 ## MetaScript-Specific Syntax
 
