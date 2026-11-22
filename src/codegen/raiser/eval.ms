@@ -716,8 +716,13 @@ function tierGenericAt(generic: Symbol, built: Symbol, builtShape: string): Symb
 	return sameType(instance.symbolType, built.symbolType) || signatureShape(instance.symbolType) == builtShape ? instance : null;
 }
 
+function tierModuleView(generic: Symbol): CheckerContext {
+	recordBodyRead(generic.modulePath);
+	return preludeBodyCtx(raiserPreludeCtx(), generic.modulePath);
+}
+
 function instantiateTier(generic: Symbol, types: Type[], built: Symbol): Symbol | null {
-	const at = _tierInstanceHost ?? preludeBodyCtx(raiserPreludeCtx(), generic.modulePath);
+	const at = _tierInstanceHost ?? tierModuleView(generic);
 	const errorsBefore = at.errors.length;
 	const tierInst = instantiateGenericFunction(generic, generic.typeParams, types, at, built.declNode != null ? built.declNode.location : makeLoc(1, 1));
 	for (let i = errorsBefore; i < at.errors.length; i += 1) {
