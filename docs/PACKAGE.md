@@ -195,7 +195,7 @@ printed `hello, metascript!`.
 host call that writes, spawns or reads the environment fails there, and `msc check`, `msc test`
 and the editor configure only, so opening a project never runs its commands (a `systemCommand`
 that touches a marker left no marker after `check`, `test` and `--list`). `msc build <node>` then
-runs the nodes it needs with the user's full rights, `-j<n>` at once (one per cpu by default);
+runs the nodes it needs with the user's full rights, `-j<n>` at once (one per cpu the process may run on by default, so `taskset -c 0 msc build` runs one at a time; two 2-second commands overlapped under `taskset -c 0 msc build -j2` and ran one after the other without `-j2`);
 `--dry-run` prints every command line and runs none.
 
 **A failed node.** The build keeps going, as `zig build` does: a failed node prints its own
