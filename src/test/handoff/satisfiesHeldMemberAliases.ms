@@ -218,3 +218,16 @@ test "satisfiesHeldMemberAliases: an object rest of the value is typed at the st
 	assert strictErrorCount(head + "const l: string | null = rest.label;\nconsole.log(id * 2, l);") == 0;
 	assert hasError(head + "const l: string = rest.label;", "is not assignable to type 'string'");
 }
+
+test "satisfiesHeldMemberAliases: a message shows the value at the members it holds and names the stored field a layout refusal is about" {
+	const head = "type Item = { id: string | number; label: string | null };\nconst it = { id: 7, label: \"x\" } satisfies Item;\n";
+	const layout = head + "const n: { id: number; label: string } = it;";
+	assert hasError(layout, "Type '{ id: number; label: string; }' is not assignable to type '{ id: number; label: string; }'");
+	assert hasError(layout, "the field 'id' is stored as 'number | string', so the value is not laid out as the target: build the target from its fields, '{ id: value.id, label: value.label }'");
+	assert strictErrorCount(head + "const n: { id: number; label: string } = { id: it.id, label: it.label };") == 0;
+}
+
+test "satisfiesHeldMemberAliases: an out parameter wider than the held member names the held member as what the variable is" {
+	const source = "type T = { v: string | number };\nconst it = { v: 7 } satisfies T;\nfunction setW(out x: string | number): void { x = \"s\"; }\nsetW(it.v);";
+	assert hasError(source, "the variable must be number | string, not number — declare it");
+}
