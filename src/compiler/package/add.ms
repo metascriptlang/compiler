@@ -4,8 +4,7 @@
 //   msc add <name>@<version>         — registry dep (exact version)
 //   msc add <name>@<version> -D      — dev dep
 //   msc add <name>@file:<path>       — local folder
-//
-// A git source is refused: nothing installs one yet.
+//   msc add <name>@git:<host>/<path>@<tag|sha> — git source, locked to the commit it resolves to
 //
 // For v1: adds dep to build.ms and writes/updates msc.lock.
 // Registry fetch (resolving "latest" without @version) requires the registry
@@ -24,6 +23,7 @@ import {
 	LockfileError,
 } from "./lockfile";
 import { parseVersion, isFileDep, SourceKind } from "./version";
+import { isGitDep, parseGitSpec, resolveRef, fetchGit } from "./git";
 import { LockEntry } from "./lockfile";
 import { fetchPackageInfo, findVersion, latestVersion, RegistryVersion, RegistryPackage } from "./registry";
 import { downloadPackage, packageErrorMessage } from "./download";
@@ -141,6 +141,95 @@ function isGitSource(arg: string): boolean {
 	return arg.startsWith("git:") || arg.indexOf("@git:") >= 0 || arg.indexOf("=git:") >= 0;
 }
 
+// The lockfile to add to; a corrupt one stops the add before build.ms changes.
+function lockToAddTo(lockPath: string): Lockfile | null {
+	const lockRead = readLockfile(lockPath);
+	if (lockRead.ok) return lockRead.value;
+	if (lockRead.error == LockfileError.Missing || lockRead.error == LockfileError.Empty) {
+		return { version: 1, entries: [] };
+	}
+	console.log("error: " + lockfileErrorMessage(lockRead.error));
+	console.log("fix or delete msc.lock and retry");
+	return null;
+}
+
+// Replaces the entry of the same package name, or appends.
+function putEntry(lock: Lockfile, name: string, entry: LockEntry): void {
+	for (let i = 0; i < lock.entries.length; i++) {
+		if (entryName(lock.entries[i].key) == name) {
+			lock.entries[i] = entry;
+			return;
+		}
+	}
+	lock.entries.push(entry);
+}
+
+// `msc add <name>@git:<host>/<path>@<tag|sha>`: resolve the ref, fetch the tree, lock commit and hash.
+function addGit(buildPath: string, lockPath: string, pkgArg: string, isDev: boolean): boolean {
+	if (pkgArg.startsWith("git:") || pkgArg.indexOf("=git:") >= 0) {
+		console.log("error: a git source needs a name: <name>@git:<host>/<path>@<tag|sha>");
+		return false;
+	}
+	const parsed = parseNameVersion(pkgArg);
+	if (parsed.name == "" || !isGitDep(parsed.version)) {
+		console.log("error: invalid git source: " + pkgArg);
+		return false;
+	}
+	const spec = parseGitSpec(parsed.version);
+	if (!spec.ok) {
+		console.log("error: " + spec.error);
+		return false;
+	}
+	const lock = lockToAddTo(lockPath);
+	if (lock == null) return false;
+
+	const commit = resolveRef(spec.value.url, spec.value.ref);
+	if (!commit.ok) {
+		console.log(`error: cannot add ${pkgArg}: ${commit.error}`);
+		return false;
+	}
+	const key = parsed.name + "@" + parsed.version;
+	const known = findLockedKey(lock, key);
+	const expected = known != null && known.commit == commit.value ? known.integrity : "";
+	const fetched = fetchGit(spec.value.url, commit.value, expected);
+	if (!fetched.ok) {
+		console.log(`error: cannot add ${pkgArg}: ${fetched.error}`);
+		return false;
+	}
+
+	const scope = isDev ? "devDeps" : "deps";
+	const added = addDepToManifest(buildPath, parsed.name, parsed.version, scope);
+	if (!added.ok) {
+		console.log("error: failed to update build.ms: " + manifestErrorMessage(added.error));
+		return false;
+	}
+	putEntry(lock, parsed.name, {
+		key,
+		source: SourceKind.Git,
+		version: "",
+		integrity: fetched.value.hash,
+		url: spec.value.url,
+		gitRef: spec.value.ref,
+		commit: commit.value,
+		depKeys: [],
+		depValues: [],
+	});
+	const written = writeLockfile(lockPath, lock);
+	if (!written.ok) {
+		console.log("error: " + lockfileErrorMessage(written.error));
+		return false;
+	}
+	console.log(`added ${key}${isDev ? " (dev)" : ""} (commit ${commit.value}, ${fetched.value.hash})`);
+	return true;
+}
+
+function findLockedKey(lock: Lockfile, key: string): LockEntry | null {
+	for (const entry of lock.entries) {
+		if (entry.key == key) return entry;
+	}
+	return null;
+}
+
 // Execute `msc add <args>`.
 // projectRoot: directory containing build.ms
 // args: remaining CLI arguments after "add"
@@ -175,11 +264,7 @@ export function cmdAdd(projectRoot: string, args: string[]): boolean {
 		return false;
 	}
 
-	if (isGitSource(pkgArg)) {
-		console.log("error: git sources are not installed yet: " + pkgArg);
-		console.log("use <name>@<version> from the registry or <name>@file:<path>");
-		return false;
-	}
+	if (isGitSource(pkgArg)) return addGit(buildPath, join(projectRoot, "msc.lock"), pkgArg, isDev);
 
 	const parsed = parseNameVersion(pkgArg);
 	if (parsed.name == "") {
@@ -228,15 +313,9 @@ export function cmdAdd(projectRoot: string, args: string[]): boolean {
 
 	// Read the lockfile first: a corrupt one stops the add before build.ms changes
 	const lockPath = join(projectRoot, "msc.lock");
-	const lockRead = readLockfile(lockPath);
-	let lock: Lockfile = { version: 1, entries: [] };
-	if (lockRead.ok) {
-		lock = lockRead.value;
-	} else if (lockRead.error != LockfileError.Missing && lockRead.error != LockfileError.Empty) {
-		console.log("error: " + lockfileErrorMessage(lockRead.error));
-		console.log("fix or delete msc.lock and retry");
-		return false;
-	}
+	const lockOrNull = lockToAddTo(lockPath);
+	if (lockOrNull == null) return false;
+	const lock: Lockfile = lockOrNull;
 
 	const record = registryVersionOf(parsed.name, parsed.version, registryPkg);
 	if (!record.ok) {
@@ -254,21 +333,7 @@ export function cmdAdd(projectRoot: string, args: string[]): boolean {
 
 	const entry = registryLockEntry(parsed.name, parsed.version, record.value);
 
-	// Check if already in lockfile — match by package name (not full key,
-	// since the key includes the version and we're updating to a new version)
-	let found = false;
-	let fi = 0;
-	while (fi < lock.entries.length) {
-		const existingName = entryName(lock.entries[fi].key);
-		if (existingName == parsed.name) {
-			lock.entries[fi] = entry;
-			found = true;
-		}
-		fi = fi + 1;
-	}
-	if (!found) {
-		lock.entries.push(entry);
-	}
+	putEntry(lock, parsed.name, entry);
 
 	const written = writeLockfile(lockPath, lock);
 	if (!written.ok) {
@@ -357,26 +422,20 @@ function addProject(label: string): string {
 
 const addBuildMs = "const config = { package: { name: \"app\", version: \"1.0.0\" }, deps: {  }, devDeps: {  } };\nexport default config;\n";
 
-test "add refuses a git source and leaves build.ms and msc.lock alone" {
+test "add refuses a git source without a name or without a ref and leaves build.ms and msc.lock alone" {
 	const specs = [
-		"foo@git:github.com/acme/foo@v1.2.3",
 		"git:github.com/acme/foo@v1.2.3",
 		"foo=git:github.com/acme/foo@v1.2.3",
-		"@acme/foo@git:github.com/acme/foo@v1.2.3",
+		"foo@git:github.com/acme/foo",
+		"foo@git:github.com/acme/foo@",
 	];
 	for (const spec of specs) {
 		const root = addProject("git");
 		assert !cmdAdd(root, [spec]);
+		assert !cmdAdd(root, [spec, "-D"]);
 		assert (try readFile(join(root, "build.ms")) catch "") == addBuildMs;
 		assert !exists(join(root, "msc.lock"));
 	}
-}
-
-test "add refuses a git source as a dev dep too" {
-	const root = addProject("gitDev");
-	assert !cmdAdd(root, ["foo@git:github.com/acme/foo@v1.2.3", "-D"]);
-	assert (try readFile(join(root, "build.ms")) catch "") == addBuildMs;
-	assert !exists(join(root, "msc.lock"));
 }
 
 test "add still takes a file: source" {

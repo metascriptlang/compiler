@@ -1,7 +1,8 @@
 // msc install — ensure all dependencies are available.
 // Reads build.ms + msc.lock, verifies all entries are present in cache.
 // For file: deps, verifies the path exists.
-// A registry dep is downloaded when its cache entry is missing.
+// A registry dep is downloaded when its cache entry is missing; a git dep is fetched at its
+// locked commit and its tree must hash to the locked value.
 
 import { exists, ensureDir, removeAll, writeFile } from "std/fs";
 import { tmpDir } from "../../utils/path";
@@ -12,6 +13,7 @@ import { readLockfile, entryName, lockfileErrorMessage, LockfileError, Lockfile 
 import { registrySrcPath, isCached } from "./cache";
 import { fetchPackageInfo, findVersion } from "./registry";
 import { downloadPackage, packageErrorMessage } from "./download";
+import { fetchGit } from "./git";
 
 // A file: dep is present when the directory it names exists.
 function checkFileDeps(section: DepsSection, projectRoot: string): { ok: int32, missing: int32 } {
@@ -42,8 +44,10 @@ function refuseUninstallable(lock: Lockfile): int32 {
 	let refused = 0;
 	for (const entry of lock.entries) {
 		if (entry.source == SourceKind.Git) {
-			console.log(`error: ${entry.key}: git sources are not installed yet`);
-			refused = refused + 1;
+			if (entry.url == "" || entry.commit == "" || entry.integrity == "") {
+				console.log(`error: ${entry.key}: msc.lock has no url, commit and hash for it; run \`msc add ${entry.key}\``);
+				refused = refused + 1;
+			}
 			continue;
 		}
 		for (let i = 0; i < entry.depKeys.length; i++) {
@@ -59,11 +63,7 @@ function refuseUnlockedDeps(section: DepsSection, lock: Lockfile): int32 {
 	let refused = 0;
 	for (let i = 0; i < section.keys.length; i++) {
 		if (isFileDep(section.values[i]) || hasEntryNamed(lock, section.keys[i])) continue;
-		if (section.values[i].startsWith("git:")) {
-			console.log(`error: ${section.keys[i]}: git sources are not installed yet`);
-		} else {
-			console.log(`error: ${section.keys[i]} is in build.ms but msc.lock has no entry for it; run \`msc add ${section.keys[i]}@${section.values[i]}\``);
-		}
+		console.log(`error: ${section.keys[i]} is in build.ms but msc.lock has no entry for it; run \`msc add ${section.keys[i]}@${section.values[i]}\``);
 		refused = refused + 1;
 	}
 	return refused;
@@ -117,6 +117,16 @@ export function cmdInstall(projectRoot: string): boolean {
 	} else if (lock.ok) {
 		for (const entry of lock.value.entries) {
 			const name = entryName(entry.key);
+			if (entry.source == SourceKind.Git) {
+				const fetched = fetchGit(entry.url, entry.commit, entry.integrity);
+				if (fetched.ok) {
+					installed = installed + 1;
+				} else {
+					console.log(`error: ${entry.key}: ${fetched.error}`);
+					missing = missing + 1;
+					allOk = false;
+				}
+			}
 			if (entry.source == SourceKind.Registry && entry.version != "") {
 				const srcPath = registrySrcPath(name, entry.version);
 				if (isCached(srcPath)) {
