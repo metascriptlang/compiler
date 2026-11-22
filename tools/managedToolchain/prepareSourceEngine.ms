@@ -3,13 +3,15 @@ import { LLVM_PROJECT, prepareSourceEngine, stagedHost } from "./sourceEngine";
 
 const USAGE = "prepareSourceEngine --source-tarball " + LLVM_PROJECT.file + " " +
 	"--cache llvmEngine.cmake --cmake CMAKE --ninja NINJA --work DIR " +
-	"--output NEW_DIR [--jobs N] [--cc CC] [--cxx CXX] [--linker LD] [--bundle DIR]\n" +
+	"--output NEW_DIR [--jobs N] [--cc CC] [--cxx CXX] [--linker LD] [--bundle DIR] [--engine-host HOST]\n" +
+	"--engine-host names the host the engine runs on (aarch64-linux from x86_64-linux, x86_64-macos from " +
+	"a Mac); default: this machine\n" +
 	"on macOS --cc, --cxx and --linker (default: the system linker) build the first stage\n" +
 	"on Windows and Linux --bundle names the prepared bundle whose clang and C runtime build the " +
 	"first stage, and --cc, --cxx and --linker are refused";
 const KEYS = [
 	"--source-tarball", "--cache", "--cmake", "--ninja",
-	"--work", "--output", "--jobs", "--cc", "--cxx", "--linker", "--bundle",
+	"--work", "--output", "--jobs", "--cc", "--cxx", "--linker", "--bundle", "--engine-host",
 ];
 const REQUIRED = [
 	"--source-tarball", "--cache", "--cmake", "--ninja",
@@ -77,6 +79,7 @@ function run(options: Map<string, string>): Result<void, string> {
 			linker: options.get("--linker") ?? "",
 		},
 		bundle: value("--bundle"),
+		engineHost: value("--engine-host"),
 	});
 	console.log("built llvm " + record.llvmVersion + " from " +
 		record.sourceTarball + " into " + value("--output"));

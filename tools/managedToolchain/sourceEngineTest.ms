@@ -4,7 +4,8 @@ import { randomUUIDSync } from "std/crypto";
 import { sha256File } from "./fileDigest";
 import {
 	LLVM_PROJECT, LLVM_SOURCE_EDITS, SourceEdit, SourceEngineRequest, SourceTools, EngineStages,
-	LINUX_STAGE_HOST, WINDOWS_STAGE_HOST,
+	LINUX_STAGE_HOST, WINDOWS_STAGE_HOST, LINUX_ARM64_STAGE_HOST,
+	darwinEngineArch, engineStageHost,
 	applySourceEdits, buildCommand, configureCommand, onlySymlinkFailures,
 	mergeProfilesCommand, pathWithToolDir, tarExtractArgs, prepareSourceEngine, sourceEditRecords,
 	configTarget, engineStagePlan, engineStagesOf, stageConfig, stageConfigs,
@@ -125,7 +126,7 @@ function refusalCases(dir: string): void {
 	const output = join(dir, "engine");
 	const request: SourceEngineRequest = {
 		tarball, cache, cmake: cache, ninja: cache,
-		work, output, jobs: 4, tools: TOOLS, bundle: "",
+		work, output, jobs: 4, tools: TOOLS, bundle: "", engineHost: "",
 	};
 	const mismatch = prepareSourceEngine(request);
 	expectRefusal(mismatch, basename(tarball) + ": sha256 " + digest.value + ", expected " + LLVM_PROJECT.sha256,
@@ -148,14 +149,14 @@ function refusalCases(dir: string): void {
 
 const STAGES: EngineStages = {
 	cmake: "C:/t/cmake.exe", ninja: "C:/t/ninja.exe", source: "C:/w/src/llvm-project-23.1.4.src",
-	work: "C:/w", bundle: "C:/b", bundleMajor: "22", host: WINDOWS_STAGE_HOST,
+	work: "C:/w", bundle: "C:/b", bundleMajor: "22", host: WINDOWS_STAGE_HOST, engine: WINDOWS_STAGE_HOST,
 	runtimeTriple: "x86_64-w64-windows-gnu", jobs: 8,
 };
 
 const LINUX_TRIPLE = "x86_64-unknown-linux5.10.0-gnu2.31.0";
 const LINUX_STAGES: EngineStages = {
 	cmake: "/t/cmake", ninja: "/t/ninja", source: "/w/src/llvm-project-23.1.4.src",
-	work: "/w", bundle: "/b", bundleMajor: "23", host: LINUX_STAGE_HOST,
+	work: "/w", bundle: "/b", bundleMajor: "23", host: LINUX_STAGE_HOST, engine: LINUX_STAGE_HOST,
 	runtimeTriple: LINUX_TRIPLE, jobs: 8,
 };
 
@@ -259,6 +260,54 @@ function windowsPlanCases(): void {
 		"the first stage's llvm-profdata merges the training profiles");
 }
 
+function crossEngineCases(): void {
+	const arm = engineStageHost(LINUX_STAGE_HOST, "aarch64-linux");
+	expect(arm.ok && arm.value.config == "aarch64-linux-gnu.2.31" && !arm.value.staticEngine,
+		"an x86_64 Linux build host makes the aarch64 Linux engine against the bundle's glibc 2.31");
+	const own = engineStageHost(LINUX_STAGE_HOST, "x86_64-linux");
+	expect(own.ok && own.value.config == LINUX_STAGE_HOST.config &&
+		engineStageHost(LINUX_STAGE_HOST, "").ok, "the build host's own engine is the default");
+	expectRefusal(engineStageHost(LINUX_STAGE_HOST, "aarch64-windows"), "makes no engine for aarch64-windows",
+		"an engine of another system");
+	expectRefusal(engineStageHost(WINDOWS_STAGE_HOST, "aarch64-windows"), "makes no engine for aarch64-windows",
+		"an arm64 Windows engine, which no host here can run");
+	const plan = engineStagePlan({ ...LINUX_STAGES, engine: LINUX_ARM64_STAGE_HOST }, "/t/c.cmake", "/o");
+	const engine = plan.engine[0].args;
+	expect(engine.includes("-DCMAKE_SYSTEM_NAME=Linux") && engine.includes("-DCMAKE_SYSTEM_PROCESSOR=aarch64") &&
+		engine.includes("-DCMAKE_CXX_COMPILER_TARGET=aarch64-unknown-linux-gnu") &&
+		engine.includes("-DLLVM_HOST_TRIPLE=aarch64-unknown-linux-gnu") &&
+		engine.includes("-DLLVM_NATIVE_TOOL_DIR=/w/stage0/bin") && engine.includes("-DLLVM_BUILD_STATIC=OFF") &&
+		engine.includes("-DLLVM_PROFDATA_FILE=/w/profile.profdata"),
+		"a cross engine's final stage targets its host, runs the first stage's tablegens and reuses the profile");
+	expect(plan.stage0[0].args.indexOf("-DLLVM_TARGETS_TO_BUILD=Native;AArch64") >
+		plan.stage0[0].args.indexOf("-DLLVM_TARGETS_TO_BUILD=Native"),
+		"the first stage that compiles a cross engine carries the engine CPU's backend, after the native default");
+	expect(!engineStagePlan(LINUX_STAGES, "/t/c.cmake", "/o").stage0[0].args.join(" ").contains("Native;"),
+		"a native engine's first stage has the native backend alone");
+	expect(plan.instrument[0].args.join(" ") ==
+		engineStagePlan(LINUX_STAGES, "/t/c.cmake", "/o").instrument[0].args.join(" ") &&
+		!engineStagePlan(LINUX_STAGES, "/t/c.cmake", "/o").engine[0].args.includes("-DCMAKE_SYSTEM_NAME=Linux"),
+		"the instrumented stage stays the build host's, and a native engine names no system");
+	const configs = stageConfigs(LINUX_STAGES, LINUX_CONFIG, "23", LINUX_ARM64_STAGE_HOST);
+	expect(configs.ok && configs.value[0].name == "aarch64-unknown-linux-gnu.cfg" &&
+		configs.value[1].text == "@/b/runtime/aarch64-linux-gnu.2.31.cxx.cfg\n@aarch64-unknown-linux-gnu.cfg\n",
+		"the first stage's clang finds the engine host's configs by the triple the final stage names");
+	const x64Mac = darwinEngineArch("x86_64-macos");
+	expect(x64Mac.ok && x64Mac.value == "x86_64" && darwinEngineArch("").ok,
+		"a Mac makes the x86_64 macOS engine on request and its own by default");
+	expectRefusal(darwinEngineArch("aarch64-linux"), "a Mac makes no engine for aarch64-linux", "a Linux engine on a Mac");
+	const crossMac = configureCommand("darwin", "arm64", "/u/cmake", "/u/ninja", "/s", "/b", "/o", "/c.cmake",
+		TOOLS, "x86_64").args;
+	expect(crossMac.includes("-DLLVM_TARGETS_TO_BUILD=Native;X86") &&
+		crossMac.includes("-DBOOTSTRAP_BOOTSTRAP_CMAKE_OSX_ARCHITECTURES=x86_64") &&
+		crossMac.includes("-DBOOTSTRAP_BOOTSTRAP_DARWIN_osx_ARCHS=x86_64") &&
+		!crossMac.includes("-DBOOTSTRAP_CMAKE_OSX_ARCHITECTURES=x86_64"),
+		"an arm64 Mac trains natively, its first stage carries the X86 backend, and only the engine stage is x86_64");
+	const nativeMac = configureCommand("darwin", "arm64", "/u/cmake", "/u/ninja", "/s", "/b", "/o", "/c.cmake", TOOLS).args;
+	expect(nativeMac.includes("-DBOOTSTRAP_BOOTSTRAP_DARWIN_osx_ARCHS=arm64") &&
+		!nativeMac.join(" ").contains("OSX_ARCHITECTURES"), "a native Mac engine names no architecture switch");
+}
+
 function linuxBundleCases(dir: string): void {
 	const bundle = join(dir, "linuxBundle");
 	for (const sub of ["bin", "runtime"]) {
@@ -332,7 +381,7 @@ function windowsConfigCases(dir: string): void {
 		expectRefusal(prepareSourceEngine({
 			tarball, cache: tarball, cmake: tarball, ninja: tarball,
 			work: join(dir, "bundleWork"), output: join(dir, "bundleEngine"), jobs: 4, tools: TOOLS,
-			bundle,
+			bundle, engineHost: "",
 		}), "--bundle builds the first stage on Windows and Linux only", "a bundle on a host that bootstraps");
 	}
 }
@@ -432,6 +481,7 @@ function run(): void {
 	commandCases();
 	windowsPlanCases();
 	linuxPlanCases();
+	crossEngineCases();
 	const dir = scratch();
 	refusalCases(dir);
 	windowsConfigCases(dir);

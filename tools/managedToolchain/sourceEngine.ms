@@ -92,6 +92,7 @@ export struct SourceEngineRequest {
 	jobs: int32;
 	tools: SourceTools;
 	bundle: string;
+	engineHost: string;
 }
 
 // What differs between the hosts whose engine the bundle builds in stages.
@@ -104,13 +105,17 @@ export struct StageHost {
 	defaultTriple: string;
 	staticEngine: boolean;
 	thinLto: boolean;
+	system: string;
+	processor: string;
 }
 
 export const WINDOWS_STAGE_HOST: StageHost = {
 	exe: ".exe", object: ".obj", configDir: "runtime/windows", config: "x86_64-windows-gnu",
 	bundleRoot: "<CFGDIR>/../..", defaultTriple: "x86_64-w64-windows-gnu", staticEngine: true,
 	thinLto: false,
+	system: "Windows", processor: "x86_64",
 };
+
 
 // Linked against the bundle's glibc 2.31 stubs, as every program msc builds for the host is:
 // the engine runs wherever msc does, and no part of glibc is copied into it.
@@ -118,7 +123,22 @@ export const LINUX_STAGE_HOST: StageHost = {
 	exe: "", object: ".o", configDir: "runtime", config: "x86_64-linux-gnu.2.31",
 	bundleRoot: "<CFGDIR>/..", defaultTriple: "x86_64-unknown-linux-gnu", staticEngine: false,
 	thinLto: true,
+	system: "Linux", processor: "x86_64",
 };
+
+export const LINUX_ARM64_STAGE_HOST: StageHost = {
+	...LINUX_STAGE_HOST, config: "aarch64-linux-gnu.2.31", defaultTriple: "aarch64-unknown-linux-gnu",
+	processor: "aarch64",
+};
+
+// The engines a staged build host makes: its own, and the other CPU of its system, whose final
+// stage the build host's stage0 compiles with the profile its own instrumented clang trained.
+export function engineStageHost(host: StageHost, engineKey: string): Result<StageHost, string> {
+	const own = (host.processor == "x86_64" ? "x86_64-" : "aarch64-") + host.system.toLowerCase();
+	if (engineKey == "" || engineKey == own) { return Result.ok(host); }
+	if (host.config == LINUX_STAGE_HOST.config && engineKey == "aarch64-linux") { return Result.ok(LINUX_ARM64_STAGE_HOST); }
+	return Result.err("an " + own + " build host makes no engine for " + engineKey);
+}
 
 export struct EngineStages {
 	cmake: string;
@@ -128,6 +148,7 @@ export struct EngineStages {
 	bundle: string;
 	bundleMajor: string;
 	host: StageHost;
+	engine: StageHost;
 	runtimeTriple: string;
 	jobs: int32;
 }
@@ -479,6 +500,7 @@ export function configureCommand(
 	prefix: string,
 	cache: string,
 	tools: SourceTools,
+	engineArch: string = "",
 ): EngineCommand {
 	const args = [
 		"-G", "Ninja", "-DCMAKE_MAKE_PROGRAM=" + ninja,
@@ -494,9 +516,16 @@ export function configureCommand(
 			args.push("-D" + stage + "CMAKE_OSX_DEPLOYMENT_TARGET=" + MINIMUM_MACOS_VERSION);
 		}
 		args.push("-D" + ENGINE_STAGE + "COMPILER_RT_SANITIZERS_TO_BUILD=" + DARWIN_SANITIZERS);
-		if (hostArch == "arm64" || hostArch == "aarch64") {
-			args.push("-D" + ENGINE_STAGE + "DARWIN_osx_ARCHS=arm64");
-			args.push("-D" + ENGINE_STAGE + "DARWIN_osx_BUILTIN_ARCHS=arm64");
+		const hostArm = hostArch == "arm64" || hostArch == "aarch64";
+		const engineArm = engineArch == "" ? hostArm : engineArch == "arm64" || engineArch == "aarch64";
+		const darwinArch = engineArm ? "arm64" : "x86_64";
+		if (engineArm != hostArm) {
+			args.push("-DLLVM_TARGETS_TO_BUILD=Native;" + (engineArm ? "AArch64" : "X86"));
+			args.push("-D" + ENGINE_STAGE + "CMAKE_OSX_ARCHITECTURES=" + darwinArch);
+		}
+		if (engineArm || engineArm != hostArm) {
+			args.push("-D" + ENGINE_STAGE + "DARWIN_osx_ARCHS=" + darwinArch);
+			args.push("-D" + ENGINE_STAGE + "DARWIN_osx_BUILTIN_ARCHS=" + darwinArch);
 		}
 	}
 	return { file: cmake, args };
@@ -656,9 +685,8 @@ function builtWith(host: StageHost, compilers: string, tools: string): string[] 
 	];
 }
 
-function bundleConfig(stages: EngineStages, cpp: boolean): string {
-	return join(join(stages.bundle, stages.host.configDir),
-		stages.host.config + (cpp ? ".cxx.cfg" : ".cfg"));
+function bundleConfig(stages: EngineStages, cpp: boolean, host: StageHost = stages.host): string {
+	return join(join(stages.bundle, host.configDir), host.config + (cpp ? ".cxx.cfg" : ".cfg"));
 }
 
 export function stageProfile(stages: EngineStages): string {
@@ -675,7 +703,10 @@ export function engineStagePlan(
 	const c = "--no-default-config --config=" + bundleConfig(stages, false);
 	const cxx = "--no-default-config --config=" + bundleConfig(stages, true) +
 		" --config=" + bundleConfig(stages, false);
-	const lto: string[] = host.thinLto ? ["-DLLVM_ENABLE_LTO=Thin"] : [];
+	const engine = stages.engine;
+	const lto: string[] = engine.thinLto ? ["-DLLVM_ENABLE_LTO=Thin"] : [];
+	const stage0Targets = engine.config == host.config ? [] :
+		["-DLLVM_TARGETS_TO_BUILD=Native;" + (engine.processor == "aarch64" ? "AArch64" : "X86")];
 	const engineSettings = [
 		"-DMSC_ENGINE_STAGES=ON", "-C", cache, ...builtWith(host, stage0Bin, stage0Bin),
 		"-DCMAKE_INSTALL_PREFIX=" + output,
@@ -683,11 +714,20 @@ export function engineStagePlan(
 		"-DCMAKE_CXX_FLAGS=" + UNTRAINED_FUNCTIONS_QUIET,
 		"-DLLVM_PROFDATA_FILE=" + stageProfile(stages), ...lto,
 	];
-	if (!host.staticEngine) { engineSettings.push("-DLLVM_BUILD_STATIC=OFF"); }
+	if (engine.config != host.config) {
+		for (const language of ["C", "CXX", "ASM"]) {
+			engineSettings.push("-DCMAKE_" + language + "_COMPILER_TARGET=" + engine.defaultTriple);
+		}
+		for (const setting of [
+			"-DCMAKE_SYSTEM_NAME=" + engine.system, "-DCMAKE_SYSTEM_PROCESSOR=" + engine.processor,
+			"-DLLVM_HOST_TRIPLE=" + engine.defaultTriple, "-DLLVM_NATIVE_TOOL_DIR=" + stage0Bin,
+		]) { engineSettings.push(setting); }
+	}
+	if (!engine.staticEngine) { engineSettings.push("-DLLVM_BUILD_STATIC=OFF"); }
 	return {
 		stage0: [
 			stageConfigure(stages, "stage0", [
-				...WINDOWS_STAGE_FLAGS, "-DLLVM_ENABLE_PROJECTS=clang;lld",
+				...WINDOWS_STAGE_FLAGS, ...stage0Targets, "-DLLVM_ENABLE_PROJECTS=clang;lld",
 				"-DLLVM_ENABLE_RUNTIMES=compiler-rt",
 				"-DLLVM_BUILTIN_TARGETS=" + triple, "-DLLVM_RUNTIME_TARGETS=" + triple,
 				...STAGE0_RUNTIME_OFF.map((part: string): string =>
@@ -740,15 +780,15 @@ export function stageConfig(
 }
 
 export function stageConfigs(
-	stages: EngineStages, bundleText: string, major: string,
+	stages: EngineStages, bundleText: string, major: string, host: StageHost = stages.host,
 ): Result<StageConfig[], string> {
-	const triple = stages.host.defaultTriple;
-	const text = try stageConfig(stages.host, bundleText, stages.bundleMajor,
-		dirname(bundleConfig(stages, false)), join(stages.work, "stage0"), major);
+	const triple = host.defaultTriple;
+	const text = try stageConfig(host, bundleText, stages.bundleMajor,
+		dirname(bundleConfig(stages, false, host)), join(stages.work, "stage0"), major);
 	return Result.ok([
 		{ name: triple + ".cfg", text },
 		{ name: triple + "-clang++.cfg",
-			text: "@" + bundleConfig(stages, true) + "\n@" + triple + ".cfg\n" },
+			text: "@" + bundleConfig(stages, true, host) + "\n@" + triple + ".cfg\n" },
 	]);
 }
 
@@ -761,9 +801,10 @@ export function configTarget(config: string, text: string): Result<string, strin
 
 export function engineStagesOf(
 	hostOs: string, hostArch: string, cmake: string, ninja: string, work: string, bundlePath: string,
-	jobs: int32,
+	jobs: int32, engineKey: string = "",
 ): Result<EngineStages, string> {
 	const host = hostOs == "windows" ? WINDOWS_STAGE_HOST : LINUX_STAGE_HOST;
+	const engine = try engineStageHost(host, engineKey);
 	if (hostArch != "amd64" && hostArch != "x86_64") {
 		return Result.err("the " + hostOs + " engine stages are written for an x64 host, not " + hostArch);
 	}
@@ -778,13 +819,15 @@ export function engineStagesOf(
 	const stages: EngineStages = {
 		cmake: normalize(cmake), ninja: normalize(ninja), source: "", work: normalize(work),
 		bundle, bundleMajor: (try readEngineHeader(bundle)).version.split(".")[0],
-		host, runtimeTriple: "", jobs,
+		host, engine, runtimeTriple: "", jobs,
 	};
 	for (const tool of BUNDLE_TOOLS) {
 		try existingFile("--bundle tool", join(bundle, "bin/" + tool + host.exe));
 	}
 	const config = try existingFile("--bundle config", bundleConfig(stages, false));
 	try existingFile("--bundle config", bundleConfig(stages, true));
+	try existingFile("--bundle config", bundleConfig(stages, false, engine));
+	try existingFile("--bundle config", bundleConfig(stages, true, engine));
 	return Result.ok({ ...stages, runtimeTriple: try configTarget(config, try readUtf8File(config)) });
 }
 
@@ -816,6 +859,10 @@ function runEngineStages(
 		try readUtf8File(bundleConfig(stages, false)), version.split(".")[0]);
 	for (const command of plan.stage0) { try runCommand(command); }
 	try writeStageConfigs(join(stages.work, "stage0/bin"), configs);
+	if (stages.engine.config != stages.host.config) {
+		try writeStageConfigs(join(stages.work, "stage0/bin"), try stageConfigs(stages,
+			try readUtf8File(bundleConfig(stages, false, stages.engine)), version.split(".")[0], stages.engine));
+	}
 	try runCommand(plan.stage0Runtimes);
 	for (const command of plan.instrument) { try runCommand(command); }
 	try writeStageConfigs(join(stages.work, "instrument/bin"), configs);
@@ -830,6 +877,16 @@ function runEngineStages(
 	try runCommand(mergeProfilesCommand(stages, profiles));
 	for (const command of plan.engine) { try runCommand(command); }
 	return Result.ok(null);
+}
+
+// A Mac builds the engine of either CPU: an x86_64 final stage runs its tools under Rosetta.
+export function darwinEngineArch(engineKey: string): Result<string, string> {
+	return match (engineKey) {
+		"" => Result.ok(""),
+		"aarch64-macos" => Result.ok("arm64"),
+		"x86_64-macos" => Result.ok("x86_64"),
+		_ => Result.err("a Mac makes no engine for " + engineKey),
+	};
 }
 
 export function stagedHost(hostOs: string): boolean {
@@ -851,19 +908,21 @@ export function prepareSourceEngine(
 	if (!staged && request.bundle != "") {
 		return Result.err("--bundle builds the first stage on Windows and Linux only; here --cc and --cxx do");
 	}
+	const engineArch = staged ? "" : try darwinEngineArch(request.engineHost);
 	const nice = staged ? null : try hostTool("nice");
 	const build = join(work, "build");
 	const install = try buildCommand(ninja, build, request.jobs, nice);
 	try verifyPinned(LLVM_PROJECT, tarball);
 	const stages = staged ?
-		try engineStagesOf(platform, arch, cmake, ninja, work, request.bundle, request.jobs) : null;
+		try engineStagesOf(platform, arch, cmake, ninja, work, request.bundle, request.jobs,
+			request.engineHost) : null;
 	const source = try extractLlvmSource(tarball, version, work);
 	env.set("PATH", pathWithToolDir(ninja, env.get("PATH") ?? "", platform));
 	if (stages != null) {
 		try runEngineStages({ ...stages, source: normalize(source) }, cache, output, version);
 	} else {
 		try runCommand(configureCommand(platform, arch, cmake, ninja, source, build,
-			output, cache, request.tools));
+			output, cache, request.tools, engineArch));
 		try runCommand(install);
 	}
 	const record: SourceProvenance = {
