@@ -217,10 +217,13 @@ static _Atomic(int64_t) msLoopThread = 0;
 bool msIsLoopThread(void) {
 	return atomic_load_explicit(&msLoopThread, memory_order_relaxed) == msLockedSelf();
 }
-void msClaimLoopThread(void) {
+bool msTryClaimLoopThread(void) {
 	int64_t self = msLockedSelf();
 	int64_t owner = 0;
-	if (!atomic_compare_exchange_strong_explicit(&msLoopThread, &owner, self, memory_order_relaxed, memory_order_relaxed) && owner != self) {
+	return atomic_compare_exchange_strong_explicit(&msLoopThread, &owner, self, memory_order_relaxed, memory_order_relaxed) || owner == self;
+}
+void msClaimLoopThread(void) {
+	if (!msTryClaimLoopThread()) {
 		fputs("internal: an event loop or an await was started on a thread that is neither the main loop thread nor a pool worker\n", stderr);
 		abort();
 	}

@@ -1982,9 +1982,13 @@ static inline void msActorSystemInit(void) {
 }
 
 static inline void msActorRegister(msActor* a) {
-    if (msCurrentActor == NULL && !msIsPoolWorker && !msIsLoopThread()) {
-        fputs("internal: an actor was created on a thread the runtime did not start (not the main loop thread, a pool worker or an actor)\n", stderr);
-        abort();
+    if (msCurrentActor == NULL) {
+        if (msIsPoolWorker ? msMySchedulerID < 0 : !msTryClaimLoopThread()) {
+            fputs(msIsPoolWorker
+                ? "internal: an actor was created on a pool spare, which owns no scheduler\n"
+                : "internal: an actor was created on a thread the runtime did not start (not the main loop thread, a pool worker or an actor)\n", stderr);
+            abort();
+        }
     }
     pthread_once(&msActorSystemOnce, msActorSystemInit);
     msActorClaimEventLoopScheduler();

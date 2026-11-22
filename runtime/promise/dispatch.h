@@ -109,6 +109,7 @@ int msAdjustTimeout(msDispatcher* d, int pollTimeout, int nextTimerMs);
 /* The main loop thread (dispatchFull.c): MsMain claims it; the first claimer wins and a second
  * thread's claim aborts. msIsLoopThread is false for every other thread. */
 void msClaimLoopThread(void);
+bool msTryClaimLoopThread(void);
 bool msIsLoopThread(void);
 
 /* ===== Exit drain (drain.c) — Node semantics: program ends when the loop is empty ===== */
