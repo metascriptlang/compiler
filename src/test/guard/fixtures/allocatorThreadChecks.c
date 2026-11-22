@@ -485,8 +485,7 @@ static void secondFreesAreRefused(void) {
 }
 
 /* M10: a free by another thread of a cell its chunk has not handed out since it opened is refused
- * once, on that thread if the cell's bytes already read as a mark, else when the owner receives it;
- * the chunk's count and bump stay. */
+ * once, on that thread, before it writes anything; the chunk's count and bump stay. */
 static void* tailCell;
 static void freeTailCell(void* arg) {
     (void)arg;
@@ -504,14 +503,13 @@ static void unhandedCellsAreRefused(void) {
     CHECK(chunk->acc + TAIL <= MS_HEAP_SMALL_ROOM);
     size_t acc = chunk->acc, free = chunk->free;
     tailCell = chunk->data + acc;
+    uintptr_t untouched = msHeapMarkOf(tailCell);
     unsigned before = refusals;
     refusedAtCall = 0;
     probeJoin(probeSpawn(freeTailCell, NULL));
     receivingRefusesOnce(refusedAtCall == 0);
-    CHECK(refusals == before + 1 && chunk->acc == acc && chunk->free == free);
-    /* A refusal stops a real program; the fixture goes on, so it clears the claim the refused free
-     * left in a cell the chunk may yet hand out as zeroed. */
-    msHeapSetMark(tailCell, 0);
+    CHECK(refusals == before + 1 && refusedAtCall == 1 && chunk->acc == acc && chunk->free == free);
+    CHECK(msHeapMarkOf(tailCell) == untouched);
     msHeapFree(first);
 }
 

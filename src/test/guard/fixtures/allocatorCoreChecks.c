@@ -368,7 +368,7 @@ int32_t msAllocatorCoreChecks(void) {
 	msHeapFree(twice[2]);
 	msHeapFree(twice[3]);
 
-	phase = "a free of a cell its reopened chunk has not handed out again is refused";
+	phase = "a free of a cell its reopened chunk has not handed out again is refused, whatever its page's reuse left in its bytes";
 	enum { THIRD = 1344 };
 	unsigned char* thirds[3];
 	for (unsigned i = 0; i < 3; ++i) thirds[i] = msHeapAlloc(THIRD);
@@ -379,6 +379,7 @@ int32_t msAllocatorCoreChecks(void) {
 	msHeapFree(left[0]);
 	msHeapFree(left[1]);
 	CHECK(region->empties == reopened);
+	memset(left[1], 0, THIRD);
 	unsigned char* newcomer = msHeapAlloc(80);
 	CHECK(newcomer == reopened->data && reopened->base.size == 80);
 	occupiedBefore = region->occupied;
