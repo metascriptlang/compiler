@@ -1,4 +1,4 @@
-import { cpuCount } from "std/os";
+import { availableParallelism } from "std/os";
 import { configure, configureCached, nodeById, BuildGraph, GraphNode, ConfigureProblem } from "./configure";
 import { newExecution, executeNode, planRunsStep } from "./execute";
 import { printSummary } from "./summary";
@@ -66,7 +66,7 @@ export function cmdBuildGraph(buildFile: string, projectRoot: string, opts: CliO
 		const target = nodeById(g, id);
 		if (run && target.kind != "executable" && target.kind != "command") throw new Error(`msc run takes an executable or command node; '${name}' is a ${target.kind}`);
 		const passArgs = programArgs(opts.extraArgs);
-		const x = newExecution(g, opts, projectRoot, opts.dryRun, passArgs, id, opts.graphJobs > 0 ? opts.graphJobs : Math.max(1, cpuCount()) as int32);
+		const x = newExecution(g, opts, projectRoot, opts.dryRun, passArgs, id, opts.graphJobs > 0 ? opts.graphJobs : Math.max(1, availableParallelism()));
 		const out = executeNode(x, id);
 		if (x.reused.length > 0) console.log(dim(`reused: ${x.reused.join(", ")}`));
 		if (x.dryRun) return 0;
