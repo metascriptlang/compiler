@@ -61,6 +61,9 @@ static inline int64_t msCheckRangeExact_(int64_t v, int64_t lo, int64_t hi) {
 static inline int64_t msExactI64(int64_t v) {
 	return v > -9007199254740992LL && v < 9007199254740992LL ? v : msCheckRangeI64((double)v);
 }
+static inline int64_t msExactI64Unchecked(int64_t v) {
+	return v > -9007199254740992LL && v < 9007199254740992LL ? v : (int64_t)(double)v;
+}
 
 static inline uint64_t msCheckRangeU64(double v) {
 	if (!(v > -1.0 && v < 18446744073709551616.0)) msRaiseRangeErrorFToU64(v);

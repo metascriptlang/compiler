@@ -24,7 +24,7 @@ import { checkProgram } from "../../checker/checkPass";
 export function injectRangeChecks(program: Node, ctx: TransformContext): Node {
 	const twins = new HashMap<Symbol, Symbol>();
 	const indexes = new HashSet<Node>();
-	if (ctx.rangeChecks) twinIntegerNumbers(program, ctx, twins, indexes);
+	twinIntegerNumbers(program, ctx, twins, indexes);
 	walkNode(program, (n: Node): Node => { return rangeCheckVisitor(n, ctx, twins, indexes); });
 	return program;
 }
@@ -275,6 +275,17 @@ export function makeRangeCheckFor(
 	return makeRangeCheck(expr, fnName, lo, getRangeMaxForKind(dest.kind), loc);
 }
 
+function uncheckedTwin(twin: Symbol, dest: Type, node: Node, index: boolean): Node {
+	if (dest.kind == TypeKind.Int64 && !index) {
+		const exact = makeCall(runtimeRef("msExactI64Unchecked", node.location), [makeIdentResolved(twin, node.location)], node.location);
+		exact.nodeType = dest;
+		return exact;
+	}
+	if (dest.kind == TypeKind.Uint64 || !isIntegerType(dest)) return node;
+	setConvOperand(node, makeIdentResolved(twin, node.location));
+	return node;
+}
+
 function checkedConv(
 	ctx: TransformContext,
 	expr: Node,
@@ -285,8 +296,8 @@ function checkedConv(
 	index: boolean = false,
 ): Node {
 	const fnName = rangeCheckHelper(src, dest, ctx.rangeChecks, index);
-	if (fnName == "") return node;
 	const twin = expr != null && expr.kind == NodeKind.Identifier && expr.resolvedSym != null && twins.has(expr.resolvedSym) ? twins.get(expr.resolvedSym)! : null;
+	if (fnName == "") return twin != null && !ctx.rangeChecks && isFloatSource(src) ? uncheckedTwin(twin, dest, node, index) : node;
 	if (twin != null && (fnName == "msCheckRangeI64" || fnName == "msCheckIndexI64")) {
 		const exact = makeCall(runtimeRef("msExactI64", node.location), [makeIdentResolved(twin, node.location)], node.location);
 		exact.nodeType = dest;
