@@ -291,3 +291,58 @@ What the JS work tried and dropped, rtx and oci-u, node 24.1, each against the s
 - A module-level schedule shared by every hash state: refused under `spawn`, which may run two states at once.
 - noble's float `mulHigh` in Argon2id: 55 against 45 ms for the 16-bit halves kept.
 - A transform rule proving `for (i = k; i < view.length; i++)` span reads in bounds: 1% on PBKDF2 and HKDF, not built.
+
+## oci-u — why JS ChaCha20-Poly1305 ran at 0.6 to 0.85 of noble, and what closed it
+
+2026-11-22, oci-u, node 24.1.0, noble 2.4.0, one process per row, interleaved rounds, median of 5, load 3.7 to 4.5, IETF sync API, js-port default build. Each arm against the same tree without it (MB/s):
+
+| arm | seal 1 MB | seal 1 KB | seal 64 B | xor 1 MB | poly 1 MB |
+|---|---|---|---|---|---|
+| base | 240 | 166 | 29.7 | 459 | 503 |
+| words XOR | 277 | 179 | 29.6 | 616 | 504 |
+| words XOR + typed scratch (kept) | 284 | 192 | 34.5 | 616 | 527 |
+| noble | 260 | 123 | 20.0 | 649 | 442 |
+
+The gap was the keystream XOR: bytewise through the Span (64 loads and 64 stores per block) against noble's Uint32Array words; a cpu-prof of the seal row put chachaXor at 22% of the port against 6-9% for noble's runCipher. `std/crypto/pure/chachaWords.jms` returns an in-place Uint32Array view for a 4-aligned typed array on a little-endian host and an empty one otherwise, and `chachaXor` takes the word path from 128 bytes (from 64, seal 64 B lost 3%). The one-time key, tag, length block and Poly1305 block became fixed arrays. Measured to cost nothing: the one-time key straight from the keystream block; Poly1305 absorb held as int32 bits (+2 to 3%, inside the spread); the `>>> 0` trims inside chachaCore and rotl removed by hand from the emitted JS (283.7 against 283.7). `--danger` is +3%, the whole cost of the default build's checks. `src/bench/run.sh crypto 3` on the final candidate, XChaCha through the async API: seal 224.8 against 239.0 (0.94), open 225.2 against 238.0 (0.95), against a micro-bench ratio of 1.09; what separates the two (the async Result wrapper, the output zero-fill, HChaCha, or the rows before it in one process) was not isolated. Poly1305 alone runs at 1.14 of noble (504 against 442).
+
+## rtx — Argon2id on JS against noble, closing the gap
+
+Standalone harness (one fresh node 24.1.0 process per variant per round, interleaved with noble 2.4.0, medians of 25 repetitions per process, t3 m4096 p1) and `src/bench/run.sh crypto 3`, rtx shared with other sessions (load 5-15), 2026-11-22. A `node --cpu-prof` of the port before the change had the BlaMka G at 21.8 ms against noble's 23.1 ms, and the block compression around it at 11 ms against 5.6 ms.
+
+The cause was in the block compression: its scratch `address` was a plain Array while the memory was a Uint32Array, so the element accesses saw two kinds and went polymorphic.
+
+| step | argon2id ms | vs previous |
+|---|---|---|
+| before | 35.2 | |
+| address scratch a Uint32Array, Span parameters, spans hoisted | 32.1 | -9% |
+| XOR branch hoisted out of the copy loop | 31.6 | -1.6% |
+| one loop of bitwise-only G, so the uint32 pass holds the halves | about 2% less | paired median 0.98 over 30 rounds, p25 0.968, p75 0.988 |
+
+`run.sh crypto 3` after: js-port 31.03 ms against noble 30.34 (0.98, was 0.81); C 3.13 ms, unchanged (A/B base vs final 4.87 vs 4.82 ms, 9 rounds); BLAKE2b-512 1 MB 118.4 against noble 77.1 MB/s (1.54x). RFC 9106 vectors and `suite.sh` (685/685) green on C and JS.
+
+Tried and not kept, each against the same tree without it: dropping the Span (35.5 -> 45 ms), one interleaved low/high scratch like noble's, and inlining `mulHigh` into G (neither beat the spread). Holding the halves as int32 bits gave nothing while the scratch was polymorphic. The remaining gap, about 2%, is within run-to-run spread.
+
+## JS SHA-2 and PBKDF2 against noble, fresh-process A/B
+
+2026-11-22. One fresh node process per variant per round, one row per process, median of 25 repetitions inside, 25 rounds, paired per-round time ratio median [p25 p75], below 1 faster; node 24.1 on rtx and oci-u, 24.20 on d87.
+
+- PBKDF2-SHA256 100k: each round's two digests hashed through one primed block (`primeShort`, `hashShortInto` in hash.ms, used by hmac.ms `pbkdf2Into` on JS) run at 0.867 [0.861 0.872] of the tree without it (d87, load 1-21); HMAC 0.984 [0.971 1.028] and SHA-256 32 B 0.966 [0.882 1.174], unchanged. Profile before (rtx, 8 x 100k): compress 355 of 598 ms against noble's `process` 301 of 473 ms; copy, pad and digest 222 ms against about 140.
+- Dropped, each against the same tree: SHA-256 rotations written inline so the int32-bits pass holds the kernel, 0.997 [0.991 1.038] (the pass did hold it); the same for SHA-512 with a bitwise carry, 1.504, slower; SHA-256 with the 16 schedule words in locals and the rounds unrolled by 4, 1 MB 0.79 [0.75 0.80] and PBKDF2 0.86 but SHA-256 32 B 1.44 and HMAC up to 1.50 (no deopt in `--trace-deopt`; cause not found); the block words loaded through a helper, no gain.
+- Left: SHA-256/512 at 1 KB and up stay at 0.9-0.96 of noble; the unrolled kernel closes it only at the cost of small hashes.
+
+## SHA-256 on JS, a bulk kernel for long inputs
+
+2026-11-22, d87, node 24.20.0, the same fresh-process paired A/B (25 rounds, interleaved with noble). A kernel with the 16 schedule words in locals and the rounds unrolled by 4 runs at 0.74 of the old kernel's time at 64 KB and 1 MB, and is slower while cold: V8 tiers a larger function up later (the unrolled kernel still on Maglev after about 8k calls, the old one on TurboFan after about 4k; `--trace-turbo-inlining` showed neither inlined, so not an inlining budget). It runs only while at least 8 blocks remain in the caller's buffer; single blocks, HMAC and PBKDF2 keep the old kernel.
+
+| row | vs before, median [p25 p75] |
+|---|---|
+| 32 B | 1.024 [0.970 1.136] |
+| 256 B | 1.012 [0.987 1.050] |
+| 512 B | 1.112 [1.089 1.133] |
+| 1 KB | 0.919 [0.895 0.994] |
+| 64 KB | 0.741 [0.736 0.747] |
+| 1 MB | 0.739 [0.732 0.742] |
+| HMAC 32 B | 1.009 [0.977 1.015] |
+| PBKDF2 | 1.003 [0.997 1.008] |
+
+SHA-256 1 MB against noble went from 1.34 to 0.99 of its time. The 512 B hump is the wide kernel's cold phase just above the threshold (a threshold of 128 put it at 256 B, 1.58); a process that hashes only a few KB gets no gain. SHA-512 has no unrolled kernel: its earlier inline attempt was slower and a larger 80-round hi/lo function would stay cold longer.
