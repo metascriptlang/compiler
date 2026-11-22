@@ -261,7 +261,12 @@ function runCompile(x: Execution, n: GraphNode, staticLib: boolean): Job | null 
 	const tmp = storeScratch(store, key);
 	const depFile = join(tmp, "inputs.d");
 	args.push(`--depfile=${depFile}`);
-	return job(n, compiler, args, x.projectRoot, `${n.compiler >= 0 ? compiler : "msc"} build ${entry}`, (j: Job): void => {
+	const shown = `${n.compiler >= 0 ? compiler : "msc"} build ${entry}`;
+	return job(n, compiler, args, x.projectRoot, shown, (j: Job): void => {
+		if (!exists(out)) {
+			removeAll(tmp);
+			throw new Error(`${label(n)}: ${shown} did not write ${out}`);
+		}
 		x.outputs.set(n.id, out);
 		x.digests.set(n.id, hashFile(out));
 		x.ran.push(label(n));
