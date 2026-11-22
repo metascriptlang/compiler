@@ -159,7 +159,7 @@ function addressRoot(node: Node): Symbol | null {
 	return null;
 }
 
-function outlivesSuspension(t: Type | null): boolean {
+export function outlivesSuspension(t: Type | null): boolean {
 	if (t == null) return false;
 	if (hasAsgnFlag(t) || isCountedRef(t)) return true;
 	const base = peelTransparentInstance(t);

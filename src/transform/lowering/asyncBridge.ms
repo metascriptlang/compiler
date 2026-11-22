@@ -19,7 +19,7 @@
 //
 // Both cases clear fnFlags so generatorLower skips these functions.
 
-import { Node, NodeKind, NodeFlag, DeclKind, createNode, SourceLocation, BlockStmtData, FunctionDeclData, FunctionExprData, ArrowFunctionData, MethodDeclData, ReturnStmtData, VariableDeclData, Symbol, SymbolKind, IfStmtData, TryCatchStmtData, CallExprData, Type, TypeKind, isEmptyBlock } from "../../ast/node";
+import { Node, NodeKind, NodeFlag, DeclKind, createNode, SourceLocation, ExprStmtData, BlockStmtData, FunctionDeclData, FunctionExprData, ArrowFunctionData, MethodDeclData, ReturnStmtData, VariableDeclData, Symbol, SymbolKind, IfStmtData, TryCatchStmtData, CallExprData, Type, TypeKind, isEmptyBlock } from "../../ast/node";
 import { mapChildren, isFuncBoundary } from "../walker";
 import { forEachChild } from "../../ast/visitor";
 import { setFlag, SymbolFlag } from "../../checker/symbol";
@@ -27,12 +27,12 @@ import { TransformContext, mintSym, keepOutOfTree } from "../context";
 import {
 	makeTypedIdentResolved, makeVarDecl, makeExprStmt, makeReturn,
 	makeCall, makeBlock, makeNull, makeDefaultValue, makeIf, makeUnary, makeWhile, makeBool, makeNumber, makeString,
-	makeAssign, makeBinary, makeTryCatch, makeCatchSym, syntheticToken, extractBodyStmts, runtimeRef,
+	makeAssign, makeBinary, makeMoveExpr, makeTryCatch, makeCatchSym, syntheticToken, extractBodyStmts, runtimeRef, runtimeProcSym,
 	isSoleFutureRead, makeFutureCopyRead, makeOwnsValueCheck,
 } from "../util";
 import { SymSet, createSymSet, symSetAdd, symSetContains } from "../context";
 import { createPromise, createClosureType, createPtr, createPrimitive, voidType, booleanType, numberType, isAwaitable, awaitedType } from "../../checker/types";
-import { StateCollector, allocState, splitStmts, convertDeclsToAssigns, localsSpanningStates, localsOutlivingSuspension, collectStateLocals, makeStateAssign, hasExcLanding, wrapExcRouting, makeCurExcDecl, containsYield, stdErrorType, spillAssignedYields, holdClosureEnv, refuseUnliftedClosure } from "./generatorLower";
+import { StateCollector, allocState, splitStmts, convertDeclsToAssigns, localsSpanningStates, localsOutlivingSuspension, collectStateLocals, makeStateAssign, hasExcLanding, wrapExcRouting, makeCurExcDecl, containsYield, stdErrorType, spillAssignedYields, holdClosureEnv, refuseUnliftedClosure, outlivesSuspension } from "./generatorLower";
 import { cloneNodeKeepSem } from "../../monomorphize/clone";
 import { statementCanRaise } from "../../checker/raises";
 import { stmtCountAfter } from "../testUtil";
@@ -261,21 +261,75 @@ function finalliesBeforeReturn(pending: Node[][]): Node[] {
 	return out;
 }
 
-function rewriteAsyncReturns(stmts: Node[], promiseType: Type, fnReturnInner: Type | null, loc: SourceLocation, retFutSym: Symbol, pendingFinallies: Node[][], stateSym: Symbol, ctx: TransformContext): void {
+// ULTRALOCK V3/V6: a routine releases its own locals before its result becomes visible to the
+// receiver. A suspending routine's locals live in its frame, so each completion point carries a
+// marker that `fillReleaseMarkers` turns into the scope exit the split moved there.
+function releaseMarker(releaseSym: Symbol, loc: SourceLocation): Node {
+	return makeExprStmt(makeTypedIdentResolved(releaseSym, null, loc), loc);
+}
+
+function isReleaseMarker(n: Node, releaseSym: Symbol): boolean {
+	if (n.kind != NodeKind.ExprStmt) return false;
+	const e = (n.data as ExprStmtData).expr;
+	return e.kind == NodeKind.Identifier && e.resolvedSym == releaseSym;
+}
+
+function releaseFrameLocals(owned: Symbol[], loc: SourceLocation, ctx: TransformContext): Node {
+	const stmts: Node[] = [];
+	for (const sym of owned) {
+		const heldSym = mintSym(ctx, SymbolKind.Variable, "$release", null);
+		setFlag(heldSym, SymbolFlag.SinkTemp);
+		const taken = makeVarDecl(heldSym.name, makeMoveExpr(makeTypedIdentResolved(sym, sym.symbolType, loc), loc), DeclKind.Const, loc);
+		taken.resolvedSym = heldSym;
+		stmts.push(taken);
+	}
+	return makeBlock(stmts, loc);
+}
+
+function fillReleaseMarkers(node: Node, releaseSym: Symbol, owned: Symbol[], ctx: TransformContext): Node {
+	if (node == null || isFuncBoundary(node)) return node;
+	if (isReleaseMarker(node, releaseSym)) return releaseFrameLocals(owned, node.location, ctx);
+	mapChildren(node, (child: Node): Node => fillReleaseMarkers(child, releaseSym, owned, ctx));
+	return node;
+}
+
+// ULTRALOCK V3: an actor reply is disowned (its cells leave the sender's cycle roots) before the
+// future is completed. The release decrements counts that can root a cell again, so it runs
+// between the value's construction and that disown: `{ const tmp = value; disown(tmp); return tmp }`.
+function markBeforeDisownedReturn(block: Node, releaseSym: Symbol | null): boolean {
+	if (releaseSym == null) return false;
+	const stmts = (block.data as BlockStmtData).statements;
+	const n = stmts.length;
+	if (n < 3 || stmts[n - 1].kind != NodeKind.ReturnStmt || stmts[n - 2].kind != NodeKind.ExprStmt) return false;
+	const call = (stmts[n - 2].data as ExprStmtData).expr;
+	if (call.kind != NodeKind.CallExpr) return false;
+	const callee = (call.data as CallExprData).callee.resolvedSym;
+	if (callee == null || (callee != runtimeProcSym("msOrcDisown") && callee != runtimeProcSym("msOrcDisownValue") && callee != runtimeProcSym("msClosureDisown"))) return false;
+	stmts.splice(n - 2, 0, releaseMarker(releaseSym, block.location));
+	return true;
+}
+
+function rewriteAsyncReturns(stmts: Node[], promiseType: Type, fnReturnInner: Type | null, loc: SourceLocation, retFutSym: Symbol, pendingFinallies: Node[][], stateSym: Symbol, releaseSym: Symbol, completing: Symbol[], ctx: TransformContext): void {
 	for (let i = 0; i < stmts.length; i += 1) {
-		stmts[i] = rewriteAsyncReturn(stmts[i], promiseType, fnReturnInner, loc, retFutSym, pendingFinallies, stateSym, ctx);
+		stmts[i] = rewriteAsyncReturn(stmts[i], promiseType, fnReturnInner, loc, retFutSym, pendingFinallies, stateSym, releaseSym, completing, ctx);
 	}
 }
 
-function rewriteAsyncReturn(node: Node, promiseType: Type, fnReturnInner: Type | null, loc: SourceLocation, retFutSym: Symbol, pendingFinallies: Node[][], stateSym: Symbol, ctx: TransformContext): Node {
+function rewriteAsyncReturn(node: Node, promiseType: Type, fnReturnInner: Type | null, loc: SourceLocation, retFutSym: Symbol, pendingFinallies: Node[][], stateSym: Symbol, releaseSym: Symbol | null, completing: Symbol[], ctx: TransformContext): Node {
 	if (node == null || isFuncBoundary(node)) return node;
+	if (node.kind == NodeKind.BlockStmt && finalliesBeforeReturn(pendingFinallies).length == 0 && markBeforeDisownedReturn(node, releaseSym)) {
+		const stmts = (node.data as BlockStmtData).statements;
+		const last = stmts.length - 1;
+		stmts[last] = rewriteAsyncReturn(stmts[last], promiseType, fnReturnInner, loc, retFutSym, pendingFinallies, stateSym, null, completing, ctx);
+		return node;
+	}
 	if (node.kind == NodeKind.ReturnStmt) {
 		const rd = node.data as ReturnStmtData;
 		const isVoidReturn = fnReturnInner == null || fnReturnInner.kind == TypeKind.Void;
 		const finallies = finalliesBeforeReturn(pendingFinallies);
 		const blockStmts: Node[] = [];
 		let argument = rd.argument;
-		if (finallies.length > 0 && argument != null) {
+		if (argument != null && (releaseSym != null || finallies.length > 0)) {
 			if (isVoidReturn) {
 				blockStmts.push(makeExprStmt(argument, loc));
 				argument = null;
@@ -285,19 +339,21 @@ function rewriteAsyncReturn(node: Node, promiseType: Type, fnReturnInner: Type |
 				valueDecl.nodeType = fnReturnInner;
 				valueDecl.resolvedSym = valueSym;
 				blockStmts.push(valueDecl);
+				completing.push(valueSym);
 				argument = makeTypedIdentResolved(valueSym, fnReturnInner, loc);
 			}
 		}
 		const completeStmts = makeFutureCompleteStmts(argument, isVoidReturn, promiseType, fnReturnInner, loc, retFutSym, ctx);
 		for (const fs of finallies) blockStmts.push(cloneNodeKeepSem(fs));
 		blockStmts.push(makeStateAssign(-1, loc, stateSym));
+		if (releaseSym != null) blockStmts.push(releaseMarker(releaseSym, loc));
 		for (const cs of completeStmts) blockStmts.push(cs);
 		blockStmts.push(makeReturn(makeNull(loc), loc));
 		return makeBlock(blockStmts, loc);
 	}
 	if (node.kind == NodeKind.TryCatchStmt) {
 		const td = node.data as TryCatchStmtData;
-		td.finallyBody = rewriteAsyncReturn(td.finallyBody, promiseType, fnReturnInner, loc, retFutSym, pendingFinallies, stateSym, ctx);
+		td.finallyBody = rewriteAsyncReturn(td.finallyBody, promiseType, fnReturnInner, loc, retFutSym, pendingFinallies, stateSym, releaseSym, completing, ctx);
 		let childPending: Node[][] = pendingFinallies;
 		const hasFin = td.finallyBody != null && !isEmptyBlock(td.finallyBody);
 		if (hasFin && containsYield(node)) {
@@ -305,11 +361,11 @@ function rewriteAsyncReturn(node: Node, promiseType: Type, fnReturnInner: Type |
 			for (const p of pendingFinallies) childPending.push(p);
 			childPending.push(extractBodyStmts(td.finallyBody));
 		}
-		td.tryBody = rewriteAsyncReturn(td.tryBody, promiseType, fnReturnInner, loc, retFutSym, childPending, stateSym, ctx);
-		td.catchBody = rewriteAsyncReturn(td.catchBody, promiseType, fnReturnInner, loc, retFutSym, childPending, stateSym, ctx);
+		td.tryBody = rewriteAsyncReturn(td.tryBody, promiseType, fnReturnInner, loc, retFutSym, childPending, stateSym, releaseSym, completing, ctx);
+		td.catchBody = rewriteAsyncReturn(td.catchBody, promiseType, fnReturnInner, loc, retFutSym, childPending, stateSym, releaseSym, completing, ctx);
 		return node;
 	}
-	mapChildren(node, (child: Node): Node => rewriteAsyncReturn(child, promiseType, fnReturnInner, loc, retFutSym, pendingFinallies, stateSym, ctx));
+	mapChildren(node, (child: Node): Node => rewriteAsyncReturn(child, promiseType, fnReturnInner, loc, retFutSym, pendingFinallies, stateSym, releaseSym, completing, ctx));
 	return node;
 }
 
@@ -578,18 +634,21 @@ function rewriteAwaitAsyncBody(body: Node, fnReturnInner: Type | null, ctx: Tran
 	collectStateLocals(body, ctx, locals);
 	const lifetimeLifted = localsOutlivingSuspension(body, locals, ctx);
 
+	const releaseSym = mintSym(ctx, SymbolKind.Variable, "$frameRelease", voidType());
 	const stateSym = mintSym(ctx, SymbolKind.Variable, "$state", numberType());
 	setFlag(stateSym, SymbolFlag.Mutable);
 	setFlag(stateSym, SymbolFlag.StateMachine);
 
 	// 3. Rewrite returns: return val → msFutureComplete($retFut, val); return null;
-	rewriteAsyncReturns(bodyStmts, retFutType, fnReturnInner, loc, retFutSym, [], stateSym, ctx);
+	const completing: Symbol[] = [];
+	rewriteAsyncReturns(bodyStmts, retFutType, fnReturnInner, loc, retFutSym, [], stateSym, releaseSym, completing, ctx);
 	for (const stmt of bodyStmts) {
 		collectStateLocals(stmt, ctx, locals);
 		collectVarTypes(stmt, varTypes);
 	}
 
 	// 3b. Implicit void completion at body end
+	bodyStmts.push(releaseMarker(releaseSym, loc));
 	bodyStmts.push(makeExprStmt(makeCall(
 		runtimeRef("msFutureCompleteVoid", loc),
 		[makeTypedIdentResolved(retFutSym, retFutType, loc)],
@@ -639,6 +698,14 @@ function rewriteAwaitAsyncBody(body: Node, fnReturnInner: Type | null, ctx: Tran
 		}
 	}
 
+	const owned: Symbol[] = [];
+	for (const sym of lifted.items) {
+		if (outlivesSuspension(sym.symbolType) && !yfs.some((y: YieldFuture): boolean => y.sym == sym) && !completing.includes(sym)) owned.push(sym);
+	}
+	for (const st of sc.items) {
+		for (let i = 0; i < st.stmts.length; i += 1) st.stmts[i] = fillReleaseMarkers(st.stmts[i], releaseSym, owned, ctx);
+	}
+
 	// 6. Build async state dispatch (stepper pattern instead of iterator pattern)
 	const dispatch = buildAsyncStateDispatch(sc, yfs, lifted, promiseVoidType, closureType, loc, ctx);
 
@@ -660,7 +727,8 @@ function rewriteAwaitAsyncBody(body: Node, fnReturnInner: Type | null, ctx: Tran
 		),
 		loc,
 	);
-	const catchBody = makeBlock([failCall, makeReturn(makeNull(loc), loc)], loc);
+	const catchBody = makeBlock([releaseMarker(releaseSym, loc), failCall, makeReturn(makeNull(loc), loc)], loc);
+	fillReleaseMarkers(catchBody, releaseSym, owned, ctx);
 	const tryCatch = makeTryCatch(tryBody, excSym, catchBody, makeBlock([], loc), loc);
 
 	// 8. Build stepper as FunctionExpr

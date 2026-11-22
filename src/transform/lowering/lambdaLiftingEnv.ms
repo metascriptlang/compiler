@@ -756,6 +756,7 @@ function bindTo(bound: HashMap<Symbol, Node[]>, sym: Symbol, value: Node): void 
 
 function collectBinds(n: Node | null, captures: SymSet, bound: HashMap<Symbol, Node[]>, written: HashSet<Symbol>): void {
 	if (n == null) return;
+	if (n.kind == NodeKind.VariableDecl && n.resolvedSym != null && hasFlag(n.resolvedSym, SymbolFlag.SinkTemp)) return;
 	if (n.kind == NodeKind.VariableDecl && n.resolvedSym != null && symSetContains(captures, n.resolvedSym)) {
 		const init = (n.data as VariableDeclData).initializer;
 		if (init != null) bindTo(bound, n.resolvedSym, init);

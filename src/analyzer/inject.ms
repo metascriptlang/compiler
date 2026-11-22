@@ -2286,10 +2286,24 @@ function processFuncBodyWithParams(body: Node, ownerSym: Symbol | null, fnName: 
 
 // ===== Variable Declaration =====
 
+// `const held = move slot` of a binding a lowering wrote without a type holds what the slot holds,
+// as a view when the slot is one (a frame field the routine only lends), so only a counted slot is
+// destroyed with the binding.
+function adoptMovedSlotType(stmt: Node): void {
+	const sym = stmt.resolvedSym;
+	const init = (stmt.data as VariableDeclData).initializer;
+	if (sym == null || sym.symbolType != null || stmt.nodeType != null || init == null || init.kind != NodeKind.MoveExpr) return;
+	const slot = (init.data as MoveExprData).moveArg.nodeType;
+	if (slot == null) return;
+	stmt.nodeType = slot;
+	sym.symbolType = slot;
+}
+
 function processVarDecl(stmt: Node, idx: number, stmts: Node[], dctx: DrcContext, loc: SourceLocation): Node {
 	const d = stmt.data as VariableDeclData;
 
 	if (dctx.ctx.checkerCtx == null) return stmt;
+	adoptMovedSlotType(stmt);
 	const varType = stmt.nodeType != null ? stmt.nodeType
 		: (stmt.resolvedSym != null ? stmt.resolvedSym.symbolType : null);
 	if (varType == null) return stmt;
