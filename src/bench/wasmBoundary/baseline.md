@@ -411,3 +411,31 @@ the bar of the section above, the base compiler's verdict from this run is `acce
 the parked `primes`. Chrome was not run through `accept.mjs` for the base compiler; its rounds
 above are under wasm-bindgen's on every row shown.
 
+## 2026-11-22, m1m, a pinned young generation for the Node arms: measured and not kept
+
+Node 24 starts the semi-space at 1 MB and grows it to 64 MB as a run allocates, so a row could read
+V8's heap sizing instead of the boundary. `run.sh` passes an area's `nodeFlags` file, or
+`MSBENCH_NODE_FLAGS` over it, to every Node arm; the pin tried is
+`--min-semi-space-size=64 --max-semi-space-size=64`, against the empty control
+`MSBENCH_NODE_FLAGS=`. Compiler sources of `61078817070`, arms `mixed jsonly wasmbindgen`, control
+and pin interleaved twice at 3 rounds each. Not a quiet machine: load 19 before the first run and 83
+to 315 later, so only ratios between interleaved arms are usable. Median and range of the 6 rounds,
+us/op, for the rows that moved more than 3%:
+
+| row | arm | control | pinned | |
+|---|---|---|---|---|
+| add64 x1000 | mixed | 5.000 (4.968-5.038) | 4.230 (4.201-4.258) | -15% |
+| add64 x1000 | jsonly | 2.428 (2.417-2.476) | 1.751 (1.747-1.790) | -28% |
+| add64 x1000 | wasmbindgen | 16.099 (16.043-16.182) | 14.966 (14.863-15.100) | -7% |
+| makeVec 1k | mixed | 0.649 (0.636-0.809) | 0.953 (0.876-1.102) | +47% |
+| makeVec 1k | jsonly | 1.304 (1.245-1.345) | 1.442 (1.413-1.494) | +11% |
+| method x1000 | jsonly | 9.236 (9.195-10.784) | 9.691 (9.218-10.818) | +5% |
+| mid x1000 | wasmbindgen | 326.342 (320.829-330.534) | 309.842 (308.801-316.259) | -5% |
+| echo16 x1000 | wasmbindgen | 153.614 (149.581-168.403) | 147.234 (144.946-149.434) | -4% |
+
+Every other row of the three arms stays within 3%. The pin moves rows both ways instead of
+steadying them: `add64` (a BigInt per call) gains in every arm, `makeVec 1k` in `mixed` loses 47%
+and spreads wider. Both settings measure one heap or the other, not the boundary alone, and every
+arm runs under the same flags either way, so no area keeps a `nodeFlags` file;
+`MSBENCH_NODE_FLAGS` stays for the next such A/B.
+
