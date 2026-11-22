@@ -1,8 +1,8 @@
 import {
-	Node, NodeKind, Symbol, SymbolKind, BlockStmtData, BinaryExprData,
+	Node, NodeKind, Symbol, SymbolKind, TypeKind, BlockStmtData, BinaryExprData,
 	FunctionDeclData, FunctionExprData, ArrowFunctionData, MethodDeclData,
 } from "../../ast/node";
-import { needsValueCopy } from "../../checker/types";
+import { needsValueCopy, valueCopyRepr } from "../../checker/types";
 import { routineKindFlag } from "../../checker/context";
 import { TransformContext } from "../context";
 import { walkNode } from "../walker";
@@ -38,11 +38,16 @@ function mayRunOtherCode(n: Node): Visit {
 	};
 }
 
+function passedByAddressOnEveryTarget(s: Symbol): boolean {
+	const repr = valueCopyRepr(s.symbolType);
+	return repr != null && repr.kind == TypeKind.Array;
+}
+
 function snapshotSyms(routine: Node): Symbol[] {
 	const out: Symbol[] = [];
 	if (routine.paramSyms == null) return out;
 	for (const s of routine.paramSyms!) {
-		if (s.symbolKind == SymbolKind.Parameter && needsValueCopy(s.symbolType)) out.push(s);
+		if (s.symbolKind == SymbolKind.Parameter && needsValueCopy(s.symbolType) && !passedByAddressOnEveryTarget(s)) out.push(s);
 	}
 	return out;
 }
@@ -51,7 +56,8 @@ function snapshotSyms(routine: Node): Symbol[] {
 // copy does, so a write through another path (a `ref` argument, a global, an
 // element, a field) cannot reach it; the assignment is the parameter's own copy
 // (it rebinds, like any assignment to a view binding). A body that only reads
-// cannot be written under its parameter, so it keeps the caller's object.
+// cannot be written under its parameter, so it keeps the caller's object. An array
+// is no copy on C (`ccgIntroducedPtr`), so a write elsewhere reaches it.
 export function lowerValueParamSnapshot(program: Node, ctx: TransformContext): Node {
 	walkNode(program, (node: Node): Node => {
 		if (!isRoutineNode(node) || runsAtFirstResume(node)) return node;
