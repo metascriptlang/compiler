@@ -36,13 +36,28 @@ export function registryDownloadPath(name: string, version: string): string {
 
 // --- Git paths ---
 
-// Extracted package path for a git source.
-// Example: gitSrcPath("github.com/acme/foo", "abc123def4") → "~/.metascript/cache/extracted/github.com/acme/foo@abc123def4"
-// A URL names directories under the cache; Windows has no ':' in a file name, so it is written %3A there.
-function urlDirs(url: string): string {
-	return platform == "windows" ? url.replaceAll(":", "%3A") : url;
+const WINDOWS_FILE_NAME_FORBIDDEN = ["%", ":", "<", ">", "\"", "|", "?", "*"];
+
+export function urlDirsOn(os: string, url: string): string {
+	if (os != "windows") return url;
+	let dirs = url;
+	for (const c of WINDOWS_FILE_NAME_FORBIDDEN) dirs = dirs.replaceAll(c, `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
+	return dirs;
 }
 
+test "a git URL names cache directories as written, and on Windows with its forbidden characters percent-encoded" {
+	assert urlDirsOn("linux", "file:///tmp/a?b") == "file:///tmp/a?b";
+	assert urlDirsOn("windows", "file:///C:/tmp/repo") == "file%3A///C%3A/tmp/repo";
+	assert urlDirsOn("windows", "https://h/x%3Ay?z") == "https%3A//h/x%253Ay%3Fz";
+	assert urlDirsOn("windows", "https://h/x:y") != urlDirsOn("windows", "https://h/x%3Ay");
+}
+
+function urlDirs(url: string): string {
+	return urlDirsOn(platform, url);
+}
+
+// Extracted package path for a git source.
+// Example: gitSrcPath("github.com/acme/foo", "abc123def4") → "~/.metascript/cache/extracted/github.com/acme/foo@abc123def4"
 export function gitSrcPath(url: string, commit: string): string {
 	const root = cacheRoot();
 	if (root == "") return "";
