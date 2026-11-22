@@ -71,18 +71,66 @@ function pidOf(thisSym: Symbol, loc: SourceLocation): Node {
 	return pid;
 }
 
+const implDecls: Node[] = [];
+
+function implOf(method: Node, waits: boolean, bodyRet: Type, ctx: TransformContext): Symbol {
+	const md = method.data as MethodDeclData;
+	const declared = method.nodeType!;
+	const implName = `${md.methodName}$impl`;
+	const implNode = createNode(NodeKind.FunctionDecl, {
+		fnName: implName,
+		params: md.methodParams,
+		fnParamTypes: md.methodParamTypes,
+		fnBody: md.methodBody,
+		fnFlags: waits ? "async" : "",
+		fnReturnType: md.methodReturnType,
+		fnDefaults: [],
+		nativeName: "",
+		nameLocation: md.nameLocation,
+	}, syntheticToken(method.location));
+	implNode.nodeType = createFunction(declared.typeChildren, declared.typeNames, bodyRet);
+	implNode.typeExprs = method.typeExprs;
+	implNode.paramLocations = method.paramLocations;
+	implNode.paramSyms = method.paramSyms;
+	const implSym = mintSym(ctx, SymbolKind.Function, implName, implNode.nodeType);
+	implNode.resolvedSym = implSym;
+	implDecls.push(implNode);
+	ctx.actorImpls.set(method.resolvedSym!, implSym);
+	return implSym;
+}
+
+// The body runs through its implementation routine, the one a self-call reaches directly.
+function runBody(implSym: Symbol, thisSym: Symbol, params: Symbol[], waits: boolean, held: Type, bodyRet: Type, isVoid: boolean, loc: SourceLocation): Node {
+	const args: Node[] = [makeIdentResolved(thisSym, loc)];
+	for (const p of params) args.push(makeIdentResolved(p, loc));
+	const call = makeCall(makeTypedIdentResolved(implSym, null, loc), args, loc);
+	call.nodeType = bodyRet;
+	let value = call;
+	if (waits) {
+		value = createNode(NodeKind.AwaitExpr, { awaitArg: call }, syntheticToken(loc));
+		value.nodeType = held;
+	}
+	return makeBlock([isVoid ? makeExprStmt(value, loc) : makeReturn(value, loc)], loc);
+}
+
 function proxify(method: Node, ctx: TransformContext): void {
 	const md = method.data as MethodDeclData;
 	const loc = method.location;
 	if (method.paramSyms == null || method.paramSyms.length == 0 || method.nodeType == null) {
 		throw new Error(`internal: actor method '${md.methodName}' reached lowering without its receiver symbol or its type`);
 	}
-	const thisSym = method.paramSyms[0];
 	const declared = method.nodeType;
 	const declaredRet = declared.typeReturn != null ? declared.typeReturn : voidType();
 	const isVoid = md.methodReturnType == "" || md.methodReturnType == "void";
 	const waits = suspends(md);
-	const original = md.methodBody;
+	const held = isVoid ? voidType() : (isAwaitable(declaredRet) ? awaitedType(declaredRet)! : declaredRet);
+	const bodyRet = waits ? createPromise(held) : held;
+	const implSym = implOf(method, waits, bodyRet, ctx);
+	const ownParams: Symbol[] = [];
+	for (const p of method.paramSyms) ownParams.push(mintSym(ctx, SymbolKind.Parameter, p.name, p.symbolType!));
+	method.paramSyms = ownParams;
+	const thisSym = ownParams[0];
+	const original = runBody(implSym, thisSym, ownParams.slice(1), waits, held, bodyRet, isVoid, loc);
 	const stmts: Node[] = [];
 	if (isVoid) {
 		const replyParam = mintSym(ctx, SymbolKind.Parameter, "$reply", booleanType());
@@ -120,9 +168,7 @@ function proxify(method: Node, ctx: TransformContext): void {
 		}
 		md.methodReturnType = "unknown";
 	} else {
-		const held = isAwaitable(declaredRet) ? awaitedType(declaredRet)! : declaredRet;
 		const promised = createPromise(held);
-		const bodyRet = waits ? promised : held;
 		const replySym = freshOwnedSym(ctx, "reply", promised);
 		const runSym = freshOwnedSym(ctx, "run", createClosureType([], [], bodyRet));
 		const ran = makeCall(makeIdentResolved(runSym, loc), [], loc);
@@ -198,10 +244,18 @@ const converted: Symbol[] = [];
 export function lowerActorClasses(program: Node, ctx: TransformContext): Node {
 	if (program.kind != NodeKind.Program) return program;
 	converted.shrink(0);
-	for (const stmt of (program.data as ProgramData).programStmts) {
+	const lowered: Node[] = [];
+	const data = program.data as ProgramData;
+	for (const stmt of data.programStmts) {
 		const decl = declOf(stmt);
-		if (decl != null && decl.kind == NodeKind.ActorDecl) convert(decl, ctx);
+		if (decl != null && decl.kind == NodeKind.ActorDecl) {
+			implDecls.shrink(0);
+			convert(decl, ctx);
+			for (const impl of implDecls) lowered.push(impl);
+		}
+		lowered.push(stmt);
 	}
+	data.programStmts = lowered;
 	return program;
 }
 
