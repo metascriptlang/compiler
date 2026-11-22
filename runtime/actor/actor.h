@@ -1941,7 +1941,7 @@ static inline void msSchedActorsGrow(msSchedActors* sched, int needed) {
 }
 
 static inline void msActorClaimEventLoopScheduler(void) {
-    if (!msIsPoolWorker) msMySchedulerID = 0;
+    if (!msIsPoolWorker && msIsLoopThread()) msMySchedulerID = 0;
 }
 
 static inline bool msActorPollEventLoop(void) {
@@ -1982,7 +1982,12 @@ static inline void msActorSystemInit(void) {
 }
 
 static inline void msActorRegister(msActor* a) {
+    if (msCurrentActor == NULL && !msIsPoolWorker && !msIsLoopThread()) {
+        fputs("internal: an actor was created on a thread the runtime did not start (not the main loop thread, a pool worker or an actor)\n", stderr);
+        abort();
+    }
     pthread_once(&msActorSystemOnce, msActorSystemInit);
+    msActorClaimEventLoopScheduler();
     /* Assignment: parent's sched → creator-thread's sched → RR fallback.
      * Pony-parity locality. Cross-thread IO completions (#88/#89) aren't wired
      * yet, so an actor accepted on thread A but running on B silently hangs

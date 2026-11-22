@@ -209,10 +209,15 @@ static MS_THREAD_LOCAL msDispatcher* gDispatcher = NULL;
 
 extern _Thread_local bool msIsPoolWorker;  /* pool.c — true only on pool worker threads */
 
-/* The first non-worker thread to open an event loop owns the main loop: it alone reads
- * the main channel, its I/O count and the unsettled-await check. */
+/* The thread the program entry runs on owns the main loop: it alone reads the main channel,
+ * its I/O count and the unsettled-await check, and it alone owns scheduler 0. MsMain claims it
+ * before any user code runs; a program that never reached MsMain gives it to the first
+ * non-worker thread to open an event loop. */
 static _Atomic(int64_t) msLoopThread = 0;
-static void msClaimLoopThread(void) {
+bool msIsLoopThread(void) {
+	return atomic_load_explicit(&msLoopThread, memory_order_relaxed) == msLockedSelf();
+}
+void msClaimLoopThread(void) {
 	int64_t self = msLockedSelf();
 	int64_t owner = 0;
 	if (!atomic_compare_exchange_strong_explicit(&msLoopThread, &owner, self, memory_order_relaxed, memory_order_relaxed) && owner != self) {

@@ -309,6 +309,11 @@ function genModuleInitFns(g: CGen, output: CModuleOutput): void {
 // Generates the global init dispatcher: forward decls, MsPreMainInner, MsMainInner,
 // MsMain, global vars, and POSIX main.
 
+// Targets linked with dispatchFull.c, the only dispatcher that has a loop thread.
+function claimsLoopThread(targetOs: string): boolean {
+	return targetOs != "solana" && targetOs != "bare" && targetOs != "wasm" && targetOs != "emcc";
+}
+
 export function genProjectDispatcher(
 	modulePaths: string[],
 	entryPath: string,
@@ -384,6 +389,7 @@ export function genProjectDispatcher(
 	// MsMain — exposed for targets where user provides own entry point
 	if (targetOs == "solana") addLine(b, "#ifdef MS_SOL_MAIN_NOINLINE\n__attribute__((noinline))\n#endif");
 	addLine(b, "MS_LIB_EXPORT void MsMain(void) {");
+	if (claimsLoopThread(targetOs)) addLine(b, "  msClaimLoopThread();");
 	addLine(b, "  MsPreMainInner();");
 	addLine(b, "  MsMainInner();");
 	addLine(b, "  msTestErrorFlag();");
@@ -504,6 +510,7 @@ export function genHcrCoreDispatcher(modulePaths: string[], outputs: CModuleOutp
 	addLine(b, "static int done = 0;");
 	addLine(b, "if (done) return;");
 	addLine(b, "done = 1;");
+	addLine(b, "msClaimLoopThread();");
 	if (plan.records.length > 0) addLine(b, `msModuleTableRegister(msModuleRecords, ${plan.records.length});`);
 	for (const mp of modulePaths) {
 		if (datInits.has(mp)) addLine(b, `${mangleModuleName(buildModuleNameRoots(), mp)}__DatInit000();`);
