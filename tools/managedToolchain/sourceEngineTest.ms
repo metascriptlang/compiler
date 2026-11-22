@@ -3,10 +3,11 @@ import { ensureDir, exists, join, removeAll, writeFile } from "std/fs";
 import { randomUUIDSync } from "std/crypto";
 import { sha256File } from "./fileDigest";
 import {
-	LLVM_PROJECT, LLVM_SOURCE_EDITS, SourceEdit, SourceEngineRequest, SourceTools, WindowsStages,
+	LLVM_PROJECT, LLVM_SOURCE_EDITS, SourceEdit, SourceEngineRequest, SourceTools, EngineStages,
+	LINUX_STAGE_HOST, WINDOWS_STAGE_HOST,
 	applySourceEdits, buildCommand, configureCommand, onlySymlinkFailures,
 	mergeProfilesCommand, pathWithToolDir, tarExtractArgs, prepareSourceEngine, sourceEditRecords,
-	windowsStageConfig, windowsStageConfigs, windowsStagePlan, windowsStagesOf,
+	configTarget, engineStagePlan, engineStagesOf, stageConfig, stageConfigs,
 } from "./sourceEngine";
 import { readUtf8File } from "./textFile";
 import { WindowsTarget, WindowsVariant, renderWindowsSourceConfig } from "./windowsConfig";
@@ -145,13 +146,63 @@ function refusalCases(dir: string): void {
 		"--cmake", "a missing cmake");
 }
 
-const STAGES: WindowsStages = {
+const STAGES: EngineStages = {
 	cmake: "C:/t/cmake.exe", ninja: "C:/t/ninja.exe", source: "C:/w/src/llvm-project-23.1.4.src",
-	work: "C:/w", bundle: "C:/b", bundleMajor: "22", target: WindowsTarget.X64, jobs: 8,
+	work: "C:/w", bundle: "C:/b", bundleMajor: "22", host: WINDOWS_STAGE_HOST,
+	runtimeTriple: "x86_64-w64-windows-gnu", jobs: 8,
 };
 
+const LINUX_TRIPLE = "x86_64-unknown-linux5.10.0-gnu2.31.0";
+const LINUX_STAGES: EngineStages = {
+	cmake: "/t/cmake", ninja: "/t/ninja", source: "/w/src/llvm-project-23.1.4.src",
+	work: "/w", bundle: "/b", bundleMajor: "23", host: LINUX_STAGE_HOST,
+	runtimeTriple: LINUX_TRIPLE, jobs: 8,
+};
+
+const LINUX_CONFIG = "-target " + LINUX_TRIPLE + "\n--sysroot=<CFGDIR>/x86_64-linux-gnu.2.31\n" +
+	"-isystem <CFGDIR>/../lib/clang/23/include\n--ld-path=<CFGDIR>/../bin/ld.lld\n" +
+	"$-Xlinker $<CFGDIR>/x86_64-linux-gnu.2.31/libc.so.6\n";
+
+function linuxPlanCases(): void {
+	const plan = engineStagePlan(LINUX_STAGES, "/t/llvmEngine.cmake", "/o");
+	const stage0 = plan.stage0[0].args.join(" ");
+	expect(stage0.contains("-DCMAKE_C_COMPILER=/b/bin/clang ") &&
+		stage0.contains("-DCMAKE_AR=/b/bin/llvm-ar ") &&
+		plan.stage0[0].args.includes("-DCMAKE_CXX_FLAGS=--no-default-config " +
+		"--config=/b/runtime/x86_64-linux-gnu.2.31.cxx.cfg --config=/b/runtime/x86_64-linux-gnu.2.31.cfg"),
+		"on Linux the bundle's clang builds the first stage against its glibc 2.31 and libc++ configs");
+	expect(stage0.contains("-DLLVM_RUNTIME_TARGETS=" + LINUX_TRIPLE) &&
+		stage0.contains("-DRUNTIMES_" + LINUX_TRIPLE + "_COMPILER_RT_BUILD_SANITIZERS=OFF"),
+		"the first stage's profile runtime is built for the config's triple, where its clang looks for it");
+	expect(plan.train.args.join(" ") ==
+		"-C /w/train tools/clang/lib/Sema/CMakeFiles/obj.clangSema.dir/Sema.cpp.o",
+		"the Linux training object has the ELF object suffix");
+	const engine = plan.engine[0].args;
+	expect(engine.indexOf("-DMSC_ENGINE_STAGES=ON") >= 0 &&
+		engine.indexOf("-DMSC_ENGINE_STAGES=ON") < engine.indexOf("-C"),
+		"the staged switch is defined before cmake runs the cache file, which reads it");
+	expect(engine.includes("-DLLVM_BUILD_STATIC=OFF") &&
+		engine.includes("-DCMAKE_C_COMPILER=/w/stage0/bin/clang"),
+		"the Linux engine links glibc dynamically, through the stub libraries, from the staged cache");
+	expect(mergeProfilesCommand(LINUX_STAGES, []).file == "/w/stage0/bin/llvm-profdata",
+		"the Linux tools have no .exe");
+	const config = stageConfig(LINUX_STAGE_HOST, LINUX_CONFIG, "23", "/b/runtime", "/w/stage0", "23");
+	expect(config.ok && config.value.contains("-isystem /w/stage0/lib/clang/23/include\n") &&
+		config.value.contains("--ld-path=/w/stage0/bin/ld.lld\n") &&
+		config.value.contains("$-Xlinker $/b/runtime/x86_64-linux-gnu.2.31/libc.so.6\n") &&
+		!config.value.contains("<CFGDIR>"),
+		"a Linux stage's clang keeps the bundle's glibc stubs and takes its own headers and linker");
+	const configs = stageConfigs(LINUX_STAGES, LINUX_CONFIG, "23");
+	expect(configs.ok && configs.value[0].name == "x86_64-unknown-linux-gnu.cfg" &&
+		configs.value[1].name == "x86_64-unknown-linux-gnu-clang++.cfg",
+		"a Linux stage's bin holds the configs its clang looks up by its default triple");
+	const target = configTarget("c.cfg", LINUX_CONFIG);
+	expect(target.ok && target.value == LINUX_TRIPLE, "the runtime triple is the config's -target");
+	expectRefusal(configTarget("c.cfg", "-nostdinc\n"), "names no -target", "a config without a target");
+}
+
 function windowsPlanCases(): void {
-	const plan = windowsStagePlan(STAGES, "C:/t/llvmEngine.cmake", "C:/o");
+	const plan = engineStagePlan(STAGES, "C:/t/llvmEngine.cmake", "C:/o");
 	const stage0 = plan.stage0[0].args.join(" ");
 	expect(plan.stage0[0].file == "C:/t/cmake.exe" &&
 		stage0.contains("-S C:/w/src/llvm-project-23.1.4.src/llvm -B C:/w/stage0") &&
@@ -190,10 +241,11 @@ function windowsPlanCases(): void {
 		"-C C:/w/train tools/clang/lib/Sema/CMakeFiles/obj.clangSema.dir/Sema.cpp.obj",
 		"the instrumented clang compiles Sema.cpp as its training");
 	const engine = plan.engine[0].args.join(" ");
-	expect(engine.contains("-B C:/w/final -C C:/t/llvmEngine.cmake") &&
+	expect(engine.contains("-B C:/w/final -DMSC_ENGINE_STAGES=ON -C C:/t/llvmEngine.cmake") &&
 		engine.contains("-DCMAKE_C_COMPILER=C:/w/stage0/bin/clang.exe") &&
 		engine.contains("-DCMAKE_INSTALL_PREFIX=C:/o") &&
 		engine.contains("-DLLVM_PROFDATA_FILE=C:/w/profile.profdata") &&
+		!engine.contains("LLVM_BUILD_STATIC") &&
 		!engine.contains("BOOTSTRAP") &&
 		plan.engine[1].args.join(" ") == "-C C:/w/final -j8 install-distribution-stripped",
 		"the first stage builds the engine from the cache file with the merged profile");
@@ -203,30 +255,54 @@ function windowsPlanCases(): void {
 		"the first stage's llvm-profdata merges the training profiles");
 }
 
+function linuxBundleCases(dir: string): void {
+	const bundle = join(dir, "linuxBundle");
+	for (const sub of ["bin", "runtime"]) {
+		const made = ensureDir(join(bundle, sub));
+		if (!made.ok) { throw new Error(made.error.message); }
+	}
+	written(join(bundle, "HOST"), "x86_64-linux\n");
+	written(join(bundle, "VERSION"), "23.1.4\n");
+	for (const tool of ["clang", "clang++", "llvm-rc", "llvm-ar", "llvm-ranlib"]) {
+		written(join(bundle, "bin/" + tool), "tool");
+	}
+	written(join(bundle, "runtime/x86_64-linux-gnu.2.31.cxx.cfg"), "-lc++\n");
+	expectRefusal(engineStagesOf("linux", "amd64", "c", "n", dir, bundle, 4),
+		"x86_64-linux-gnu.2.31.cfg is not a file", "a Linux bundle without its glibc 2.31 config");
+	written(join(bundle, "runtime/x86_64-linux-gnu.2.31.cfg"), LINUX_CONFIG);
+	expectRefusal(engineStagesOf("linux", "arm64", "c", "n", dir, bundle, 4), "x64 host", "an arm64 Linux host");
+	expectRefusal(engineStagesOf("linux", "amd64", "c", "n", dir, "", 4), "--bundle is required on linux",
+		"a Linux build without a bundle");
+	const stages = engineStagesOf("linux", "amd64", "c", "n", dir, bundle, 4);
+	expect(stages.ok && stages.value.host.config == "x86_64-linux-gnu.2.31" &&
+		stages.value.runtimeTriple == LINUX_TRIPLE && stages.value.bundleMajor == "23",
+		"a Linux bundle with its tools and glibc configs gives the stages their runtime triple");
+}
+
 function windowsConfigCases(dir: string): void {
 	const rendered = renderWindowsSourceConfig(WindowsTarget.X64, WindowsVariant.Exe, 22);
 	if (!rendered.ok) { throw new Error(rendered.error); }
-	const config = windowsStageConfig(rendered.value, "22", "C:/b/runtime/windows", "C:/w/stage0", "23");
+	const config = stageConfig(WINDOWS_STAGE_HOST, rendered.value, "22", "C:/b/runtime/windows", "C:/w/stage0", "23");
 	expect(config.ok && config.value.contains("-resource-dir C:/w/stage0/lib/clang/23\n") &&
 		config.value.contains("-isystem C:/w/stage0/lib/clang/23/include\n") &&
 		config.value.contains("--ld-path=C:/w/stage0/bin/ld.lld\n") &&
 		config.value.contains("--sysroot=C:/b/runtime/windows/x86_64-windows-gnu\n") &&
 		!config.value.contains("<CFGDIR>") && !config.value.contains("clang/22"),
 		"a stage's clang keeps the bundle's mingw runtime and takes its own headers, runtime and linker");
-	expectRefusal(windowsStageConfig(rendered.value, "21", "C:/r", "C:/s", "23"),
+	expectRefusal(stageConfig(WINDOWS_STAGE_HOST, rendered.value, "21", "C:/r", "C:/s", "23"),
 		"names no <CFGDIR>/../../lib/clang/21", "a config of another LLVM major than the bundle's");
-	expectRefusal(windowsStageConfig("-target x\n-resource-dir <CFGDIR>/../../lib/clang/22\n",
+	expectRefusal(stageConfig(WINDOWS_STAGE_HOST, "-target x\n-resource-dir <CFGDIR>/../../lib/clang/22\n",
 		"22", "C:/r", "C:/s", "23"),
 		"names no <CFGDIR>/../../bin/ld.lld", "a config that names no bundle linker");
-	const configs = windowsStageConfigs(STAGES, rendered.value, "23");
+	const configs = stageConfigs(STAGES, rendered.value, "23");
 	expect(configs.ok && configs.value.length == 2 &&
 		configs.value[0].name == "x86_64-w64-windows-gnu.cfg" &&
 		configs.value[1].name == "x86_64-w64-windows-gnu-clang++.cfg" &&
 		configs.value[1].text == "@C:/b/runtime/windows/x86_64-windows-gnu.cxx.cfg\n" +
 		"@x86_64-w64-windows-gnu.cfg\n",
 		"a stage's bin holds the default configs clang and clang++ look up by triple");
-	expectRefusal(windowsStagesOf("arm64", "c", "n", dir, dir, 4), "x64 host", "an arm64 Windows host");
-	expectRefusal(windowsStagesOf("amd64", "c", "n", dir, "", 4), "--bundle is required",
+	expectRefusal(engineStagesOf("windows", "arm64", "c", "n", dir, dir, 4), "x64 host", "an arm64 Windows host");
+	expectRefusal(engineStagesOf("windows", "amd64", "c", "n", dir, "", 4), "--bundle is required",
 		"a Windows build without a bundle");
 	const bundle = join(dir, "bundle");
 	for (const sub of ["bin", "runtime/windows"]) {
@@ -240,20 +316,20 @@ function windowsConfigCases(dir: string): void {
 	for (const tool of ["clang.exe", "clang++.exe", "llvm-rc.exe", "llvm-ar.exe"]) {
 		written(join(bundle, "bin/" + tool), "tool");
 	}
-	expectRefusal(windowsStagesOf("amd64", "c", "n", dir, bundle, 4), "llvm-ranlib.exe is not a file",
+	expectRefusal(engineStagesOf("windows", "amd64", "c", "n", dir, bundle, 4), "llvm-ranlib.exe is not a file",
 		"a bundle without a tool the first stage needs");
 	written(join(bundle, "bin/llvm-ranlib.exe"), "tool");
-	const stages = windowsStagesOf("amd64", "c", "n", dir, bundle, 4);
+	const stages = engineStagesOf("windows", "amd64", "c", "n", dir, bundle, 4);
 	expect(stages.ok && stages.value.bundleMajor == "22" && stages.value.jobs == 4 &&
 		stages.value.bundle.endsWith("/bundle"),
 		"a bundle with its tools and Windows configs carries its LLVM major");
-	if (platform != "windows") {
+	if (platform == "darwin" || platform == "macos") {
 		const tarball = written(join(dir, "llvm-project-1.2.3.src.tar.xz"), "not a tarball");
 		expectRefusal(prepareSourceEngine({
 			tarball, cache: tarball, cmake: tarball, ninja: tarball,
 			work: join(dir, "bundleWork"), output: join(dir, "bundleEngine"), jobs: 4, tools: TOOLS,
 			bundle,
-		}), "--bundle builds the first stage on Windows only", "a bundle on a host that bootstraps");
+		}), "--bundle builds the first stage on Windows and Linux only", "a bundle on a host that bootstraps");
 	}
 }
 
@@ -351,9 +427,11 @@ function editCases(dir: string): void {
 function run(): void {
 	commandCases();
 	windowsPlanCases();
+	linuxPlanCases();
 	const dir = scratch();
 	refusalCases(dir);
 	windowsConfigCases(dir);
+	linuxBundleCases(dir);
 	editCases(dir);
 	const cleaned = removeAll(dir);
 	if (!cleaned.ok) { throw new Error(cleaned.error.message); }

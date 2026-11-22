@@ -1,10 +1,11 @@
-# Stages as clang/cmake/caches/Release.cmake with LLVM_RELEASE_ENABLE_PGO: BOOTSTRAP_ reaches
-# stage2-instrumented, BOOTSTRAP_BOOTSTRAP_ the engine; build stage2-install-distribution-stripped.
-# On a Windows host CLANG_ENABLE_BOOTSTRAP hands the next stage to clang-cl, so this file configures
-# the engine stage alone there, after llvm/utils/release/build_llvm_release.bat; build
-# install-distribution-stripped.
+# On macOS, stages as clang/cmake/caches/Release.cmake with LLVM_RELEASE_ENABLE_PGO: BOOTSTRAP_
+# reaches stage2-instrumented, BOOTSTRAP_BOOTSTRAP_ the engine; build
+# stage2-install-distribution-stripped. On Windows and Linux the bundle builds the first stage
+# against its own C runtime (CLANG_ENABLE_BOOTSTRAP cannot hand a stage its configs), so this file
+# configures the engine stage alone there, after llvm/utils/release/build_llvm_release.bat, with
+# MSC_ENGINE_STAGES; build install-distribution-stripped.
 
-if(CMAKE_HOST_WIN32)
+if(MSC_ENGINE_STAGES)
   function(set_final_stage_var name value type)
     set(${name} ${value} CACHE ${type} "")
   endfunction()

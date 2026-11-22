@@ -10,16 +10,13 @@ import { absoluteEnginePath, engineIo, readEngineHeader, writeEngineText } from 
 import { MINIMUM_MACOS_VERSION } from "./darwinConfig";
 import { captureToolUtf8 } from "./processCapture";
 import { readUtf8File } from "./textFile";
-import {
-	WindowsTarget, WindowsVariant, windowsClangTriple, windowsConfigPath,
-} from "./windowsConfig";
 
 const SOURCE_PREFIX = "llvm-project-";
 const DARWIN_SANITIZERS = "asan;tsan;ubsan_minimal";
 const INSTRUMENTED_STAGE = "BOOTSTRAP_";
 const ENGINE_STAGE = "BOOTSTRAP_BOOTSTRAP_";
 const ENGINE_TARGET = "stage2-install-distribution-stripped";
-const WINDOWS_ENGINE_TARGET = "install-distribution-stripped";
+const STAGED_ENGINE_TARGET = "install-distribution-stripped";
 const WINDOWS_STAGE_FLAGS: string[] = [
 	"-DCMAKE_BUILD_TYPE=Release", "-DLLVM_TARGETS_TO_BUILD=Native", "-DLLVM_INCLUDE_TESTS=OFF",
 	"-DLLVM_INCLUDE_BENCHMARKS=OFF", "-DLLVM_INCLUDE_EXAMPLES=OFF", "-DLLVM_ENABLE_ZLIB=OFF",
@@ -30,8 +27,8 @@ const STAGE0_RUNTIME_OFF: string[] = [
 	"BUILD_CTX_PROFILE", "BUILD_GWP_ASAN", "INCLUDE_TESTS",
 ];
 const STAGE0_TOOLS: string[] = ["clang", "lld", "llvm-profdata", "llvm-ar", "llvm-ranlib", "llvm-rc"];
-const BUNDLE_TOOLS: string[] = ["clang.exe", "clang++.exe", "llvm-rc.exe", "llvm-ar.exe", "llvm-ranlib.exe"];
-const TRAINING_OBJECT = "tools/clang/lib/Sema/CMakeFiles/obj.clangSema.dir/Sema.cpp.obj";
+const BUNDLE_TOOLS: string[] = ["clang", "clang++", "llvm-rc", "llvm-ar", "llvm-ranlib"];
+const TRAINING_OBJECT = "tools/clang/lib/Sema/CMakeFiles/obj.clangSema.dir/Sema.cpp";
 const UNTRAINED_FUNCTIONS_QUIET = "-Wno-backend-plugin";
 const PROFILE_SUFFIX = ".profraw";
 
@@ -97,18 +94,42 @@ export struct SourceEngineRequest {
 	bundle: string;
 }
 
-export struct WindowsStages {
+// What differs between the hosts whose engine the bundle builds in stages.
+export struct StageHost {
+	exe: string;
+	object: string;
+	configDir: string;
+	config: string;
+	bundleRoot: string;
+	defaultTriple: string;
+	staticEngine: boolean;
+}
+
+export const WINDOWS_STAGE_HOST: StageHost = {
+	exe: ".exe", object: ".obj", configDir: "runtime/windows", config: "x86_64-windows-gnu",
+	bundleRoot: "<CFGDIR>/../..", defaultTriple: "x86_64-w64-windows-gnu", staticEngine: true,
+};
+
+// Linked against the bundle's glibc 2.31 stubs, as every program msc builds for the host is:
+// the engine runs wherever msc does, and no part of glibc is copied into it.
+export const LINUX_STAGE_HOST: StageHost = {
+	exe: "", object: ".o", configDir: "runtime", config: "x86_64-linux-gnu.2.31",
+	bundleRoot: "<CFGDIR>/..", defaultTriple: "x86_64-unknown-linux-gnu", staticEngine: false,
+};
+
+export struct EngineStages {
 	cmake: string;
 	ninja: string;
 	source: string;
 	work: string;
 	bundle: string;
 	bundleMajor: string;
-	target: WindowsTarget;
+	host: StageHost;
+	runtimeTriple: string;
 	jobs: int32;
 }
 
-export struct WindowsStagePlan {
+export struct EngineStagePlan {
 	stage0: EngineCommand[];
 	stage0Runtimes: EngineCommand;
 	instrument: EngineCommand[];
@@ -609,100 +630,103 @@ export function extractLlvmSource(
 	return Result.ok(source);
 }
 
-function windowsConfigure(stages: WindowsStages, stage: string, settings: string[]): EngineCommand {
+function stageConfigure(stages: EngineStages, stage: string, settings: string[]): EngineCommand {
 	return { file: stages.cmake, args: [
 		"-G", "Ninja", "-DCMAKE_MAKE_PROGRAM=" + stages.ninja,
 		"-S", join(stages.source, "llvm"), "-B", join(stages.work, stage), ...settings,
 	] };
 }
 
-function windowsNinja(stages: WindowsStages, stage: string, targets: string[]): EngineCommand {
+function stageNinja(stages: EngineStages, stage: string, targets: string[]): EngineCommand {
 	return { file: stages.ninja, args: [
 		"-C", join(stages.work, stage), "-j" + String(stages.jobs), ...targets,
 	] };
 }
 
-function builtWith(compilers: string, tools: string): string[] {
+function builtWith(host: StageHost, compilers: string, tools: string): string[] {
 	return [
-		"-DCMAKE_C_COMPILER=" + join(compilers, "clang.exe"),
-		"-DCMAKE_CXX_COMPILER=" + join(compilers, "clang++.exe"),
-		"-DCMAKE_RC_COMPILER=" + join(tools, "llvm-rc.exe"),
-		"-DCMAKE_AR=" + join(tools, "llvm-ar.exe"),
-		"-DCMAKE_RANLIB=" + join(tools, "llvm-ranlib.exe"),
+		"-DCMAKE_C_COMPILER=" + join(compilers, "clang" + host.exe),
+		"-DCMAKE_CXX_COMPILER=" + join(compilers, "clang++" + host.exe),
+		"-DCMAKE_RC_COMPILER=" + join(tools, "llvm-rc" + host.exe),
+		"-DCMAKE_AR=" + join(tools, "llvm-ar" + host.exe),
+		"-DCMAKE_RANLIB=" + join(tools, "llvm-ranlib" + host.exe),
 	];
 }
 
-function bundleConfig(stages: WindowsStages, cpp: boolean): string {
-	return join(join(stages.bundle, "runtime"),
-		windowsConfigPath(stages.target, WindowsVariant.Exe, cpp));
+function bundleConfig(stages: EngineStages, cpp: boolean): string {
+	return join(join(stages.bundle, stages.host.configDir),
+		stages.host.config + (cpp ? ".cxx.cfg" : ".cfg"));
 }
 
-export function windowsProfile(stages: WindowsStages): string {
+export function stageProfile(stages: EngineStages): string {
 	return join(stages.work, "profile.profdata");
 }
 
-export function windowsStagePlan(
-	stages: WindowsStages, cache: string, output: string,
-): WindowsStagePlan {
-	const triple = windowsClangTriple(stages.target);
+export function engineStagePlan(
+	stages: EngineStages, cache: string, output: string,
+): EngineStagePlan {
+	const host = stages.host;
+	const triple = stages.runtimeTriple;
 	const bundleBin = join(stages.bundle, "bin");
 	const stage0Bin = join(stages.work, "stage0/bin");
 	const c = "--no-default-config --config=" + bundleConfig(stages, false);
 	const cxx = "--no-default-config --config=" + bundleConfig(stages, true) +
 		" --config=" + bundleConfig(stages, false);
+	const engineSettings = [
+		"-DMSC_ENGINE_STAGES=ON", "-C", cache, ...builtWith(host, stage0Bin, stage0Bin),
+		"-DCMAKE_INSTALL_PREFIX=" + output,
+		"-DCMAKE_C_FLAGS=" + UNTRAINED_FUNCTIONS_QUIET,
+		"-DCMAKE_CXX_FLAGS=" + UNTRAINED_FUNCTIONS_QUIET,
+		"-DLLVM_PROFDATA_FILE=" + stageProfile(stages),
+	];
+	if (!host.staticEngine) { engineSettings.push("-DLLVM_BUILD_STATIC=OFF"); }
 	return {
 		stage0: [
-			windowsConfigure(stages, "stage0", [
+			stageConfigure(stages, "stage0", [
 				...WINDOWS_STAGE_FLAGS, "-DLLVM_ENABLE_PROJECTS=clang;lld",
 				"-DLLVM_ENABLE_RUNTIMES=compiler-rt",
 				"-DLLVM_BUILTIN_TARGETS=" + triple, "-DLLVM_RUNTIME_TARGETS=" + triple,
 				...STAGE0_RUNTIME_OFF.map((part: string): string =>
 					"-DRUNTIMES_" + triple + "_COMPILER_RT_" + part + "=OFF"),
-				...builtWith(bundleBin, bundleBin), "-DCMAKE_C_FLAGS=" + c,
+				...builtWith(host, bundleBin, bundleBin), "-DCMAKE_C_FLAGS=" + c,
 				"-DCMAKE_CXX_FLAGS=" + cxx, "-DCMAKE_ASM_FLAGS=" + c, "-DLLVM_USE_LINKER=lld",
 			]),
-			windowsNinja(stages, "stage0", STAGE0_TOOLS),
+			stageNinja(stages, "stage0", STAGE0_TOOLS),
 		],
-		stage0Runtimes: windowsNinja(stages, "stage0", ["runtimes"]),
+		stage0Runtimes: stageNinja(stages, "stage0", ["runtimes"]),
 		instrument: [
-			windowsConfigure(stages, "instrument", [
-				...WINDOWS_STAGE_FLAGS, ...builtWith(stage0Bin, stage0Bin), "-DLLVM_ENABLE_LLD=ON",
+			stageConfigure(stages, "instrument", [
+				...WINDOWS_STAGE_FLAGS, ...builtWith(host, stage0Bin, stage0Bin), "-DLLVM_ENABLE_LLD=ON",
 				"-DLLVM_ENABLE_PROJECTS=clang", "-DLLVM_BUILD_INSTRUMENTED=IR",
 			]),
-			windowsNinja(stages, "instrument", ["clang"]),
+			stageNinja(stages, "instrument", ["clang"]),
 		],
-		trainConfigure: windowsConfigure(stages, "train", [
-			...WINDOWS_STAGE_FLAGS, ...builtWith(join(stages.work, "instrument/bin"), stage0Bin),
+		trainConfigure: stageConfigure(stages, "train", [
+			...WINDOWS_STAGE_FLAGS, ...builtWith(host, join(stages.work, "instrument/bin"), stage0Bin),
 			"-DLLVM_ENABLE_PROJECTS=clang",
 		]),
-		train: { file: stages.ninja, args: ["-C", join(stages.work, "train"), TRAINING_OBJECT] },
+		train: { file: stages.ninja, args: ["-C", join(stages.work, "train"), TRAINING_OBJECT + host.object] },
 		engine: [
-			windowsConfigure(stages, "final", [
-				"-C", cache, ...builtWith(stage0Bin, stage0Bin),
-				"-DCMAKE_INSTALL_PREFIX=" + output,
-				"-DCMAKE_C_FLAGS=" + UNTRAINED_FUNCTIONS_QUIET,
-				"-DCMAKE_CXX_FLAGS=" + UNTRAINED_FUNCTIONS_QUIET,
-				"-DLLVM_PROFDATA_FILE=" + windowsProfile(stages),
-			]),
-			windowsNinja(stages, "final", [WINDOWS_ENGINE_TARGET]),
+			stageConfigure(stages, "final", engineSettings),
+			stageNinja(stages, "final", [STAGED_ENGINE_TARGET]),
 		],
 	};
 }
 
-export function mergeProfilesCommand(stages: WindowsStages, profiles: string[]): EngineCommand {
-	return { file: join(stages.work, "stage0/bin/llvm-profdata.exe"), args: [
-		"merge", "-output=" + windowsProfile(stages), ...profiles,
+export function mergeProfilesCommand(stages: EngineStages, profiles: string[]): EngineCommand {
+	return { file: join(stages.work, "stage0/bin/llvm-profdata" + stages.host.exe), args: [
+		"merge", "-output=" + stageProfile(stages), ...profiles,
 	] };
 }
 
-export function windowsStageConfig(
-	bundleText: string, bundleMajor: string, runtime: string, stage0: string, major: string,
+export function stageConfig(
+	host: StageHost, bundleText: string, bundleMajor: string, runtime: string, stage0: string, major: string,
 ): Result<string, string> {
-	const bundleResource = "<CFGDIR>/../../lib/clang/" + bundleMajor;
-	const bundleLinker = "<CFGDIR>/../../bin/ld.lld";
+	const bundleResource = host.bundleRoot + "/lib/clang/" + bundleMajor;
+	const bundleLinker = host.bundleRoot + "/bin/ld.lld";
 	for (const named of [bundleResource, bundleLinker]) {
 		if (!bundleText.contains(named)) {
-			return Result.err("the bundle's Windows config names no " + named);
+			return Result.err("the bundle's " + host.config + " config names no " + named);
 		}
 	}
 	return Result.ok(bundleText
@@ -711,11 +735,11 @@ export function windowsStageConfig(
 		.replaceAll("<CFGDIR>", runtime));
 }
 
-export function windowsStageConfigs(
-	stages: WindowsStages, bundleText: string, major: string,
+export function stageConfigs(
+	stages: EngineStages, bundleText: string, major: string,
 ): Result<StageConfig[], string> {
-	const triple = windowsClangTriple(stages.target);
-	const text = try windowsStageConfig(bundleText, stages.bundleMajor,
+	const triple = stages.host.defaultTriple;
+	const text = try stageConfig(stages.host, bundleText, stages.bundleMajor,
 		dirname(bundleConfig(stages, false)), join(stages.work, "stage0"), major);
 	return Result.ok([
 		{ name: triple + ".cfg", text },
@@ -724,31 +748,40 @@ export function windowsStageConfigs(
 	]);
 }
 
-export function windowsStagesOf(
-	hostArch: string, cmake: string, ninja: string, work: string, bundlePath: string, jobs: int32,
-): Result<WindowsStages, string> {
+export function configTarget(config: string, text: string): Result<string, string> {
+	for (const line of text.split("\n")) {
+		if (line.startsWith("-target ")) { return Result.ok(line.slice(8, line.length).trim()); }
+	}
+	return Result.err(config + " names no -target");
+}
+
+export function engineStagesOf(
+	hostOs: string, hostArch: string, cmake: string, ninja: string, work: string, bundlePath: string,
+	jobs: int32,
+): Result<EngineStages, string> {
+	const host = hostOs == "windows" ? WINDOWS_STAGE_HOST : LINUX_STAGE_HOST;
 	if (hostArch != "amd64" && hostArch != "x86_64") {
-		return Result.err("the Windows engine stages are written for an x64 host, not " + hostArch);
+		return Result.err("the " + hostOs + " engine stages are written for an x64 host, not " + hostArch);
 	}
 	if (bundlePath == "") {
-		return Result.err("--bundle is required on Windows: its clang and mingw runtime " +
+		return Result.err("--bundle is required on " + hostOs + ": its clang and C runtime " +
 			"build the first stage");
 	}
 	const bundle = normalize(try absoluteEnginePath(bundlePath));
 	if (bundle.contains(" ")) {
 		return Result.err("--bundle " + bundle + " has a space, which CMAKE_C_FLAGS cannot carry");
 	}
-	const stages: WindowsStages = {
+	const stages: EngineStages = {
 		cmake: normalize(cmake), ninja: normalize(ninja), source: "", work: normalize(work),
 		bundle, bundleMajor: (try readEngineHeader(bundle)).version.split(".")[0],
-		target: WindowsTarget.X64, jobs,
+		host, runtimeTriple: "", jobs,
 	};
 	for (const tool of BUNDLE_TOOLS) {
-		try existingFile("--bundle tool", join(bundle, "bin/" + tool));
+		try existingFile("--bundle tool", join(bundle, "bin/" + tool + host.exe));
 	}
-	try existingFile("--bundle config", bundleConfig(stages, false));
+	const config = try existingFile("--bundle config", bundleConfig(stages, false));
 	try existingFile("--bundle config", bundleConfig(stages, true));
-	return Result.ok(stages);
+	return Result.ok({ ...stages, runtimeTriple: try configTarget(config, try readUtf8File(config)) });
 }
 
 function profileFiles(directory: string): Result<string[], string> {
@@ -771,11 +804,11 @@ function writeStageConfigs(bin: string, configs: StageConfig[]): Result<void, st
 
 // Stages after llvm/utils/release/build_llvm_release.bat. The profiles cmake's own compiler
 // checks write are dropped before the training compile, as there: they are not representative.
-function runWindowsStages(
-	stages: WindowsStages, cache: string, output: string, version: string,
+function runEngineStages(
+	stages: EngineStages, cache: string, output: string, version: string,
 ): Result<void, string> {
-	const plan = windowsStagePlan(stages, normalize(cache), normalize(output));
-	const configs = try windowsStageConfigs(stages,
+	const plan = engineStagePlan(stages, normalize(cache), normalize(output));
+	const configs = try stageConfigs(stages,
 		try readUtf8File(bundleConfig(stages, false)), version.split(".")[0]);
 	for (const command of plan.stage0) { try runCommand(command); }
 	try writeStageConfigs(join(stages.work, "stage0/bin"), configs);
@@ -795,6 +828,10 @@ function runWindowsStages(
 	return Result.ok(null);
 }
 
+export function stagedHost(hostOs: string): boolean {
+	return hostOs == "windows" || hostOs == "linux";
+}
+
 export function prepareSourceEngine(
 	request: SourceEngineRequest,
 ): Result<SourceProvenance, string> {
@@ -806,20 +843,20 @@ export function prepareSourceEngine(
 	const output = try absoluteEnginePath(request.output);
 	const version = LLVM_PROJECT.version;
 	try refuseExisting(output);
-	const windows = platform == "windows";
-	if (!windows && request.bundle != "") {
-		return Result.err("--bundle builds the first stage on Windows only; here --cc and --cxx do");
+	const staged = stagedHost(platform);
+	if (!staged && request.bundle != "") {
+		return Result.err("--bundle builds the first stage on Windows and Linux only; here --cc and --cxx do");
 	}
-	const nice = windows ? null : try hostTool("nice");
+	const nice = staged ? null : try hostTool("nice");
 	const build = join(work, "build");
 	const install = try buildCommand(ninja, build, request.jobs, nice);
-	const stages = windows ?
-		try windowsStagesOf(arch, cmake, ninja, work, request.bundle, request.jobs) : null;
 	try verifyPinned(LLVM_PROJECT, tarball);
+	const stages = staged ?
+		try engineStagesOf(platform, arch, cmake, ninja, work, request.bundle, request.jobs) : null;
 	const source = try extractLlvmSource(tarball, version, work);
 	env.set("PATH", pathWithToolDir(ninja, env.get("PATH") ?? "", platform));
 	if (stages != null) {
-		try runWindowsStages({ ...stages, source: normalize(source) }, cache, output, version);
+		try runEngineStages({ ...stages, source: normalize(source) }, cache, output, version);
 	} else {
 		try runCommand(configureCommand(platform, arch, cmake, ninja, source, build,
 			output, cache, request.tools));
