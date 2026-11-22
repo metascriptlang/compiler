@@ -140,9 +140,12 @@ export function derTlv(tag: int32, body: Readonly<uint8[]>): uint8[] {
 }
 
 export function derJoin(parts: Readonly<uint8[]>[]): uint8[] {
-	const out: uint8[] = [];
+	let total = 0;
+	for (const part of parts) total += part.length;
+	const out = new Array<uint8>(total);
+	let at = 0;
 	for (const part of parts) {
-		for (let i = 0; i < part.length; i++) out.push(part[i]);
+		for (let i = 0; i < part.length; i++) out[at++] = part[i];
 	}
 	return out;
 }
