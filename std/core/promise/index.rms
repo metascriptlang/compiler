@@ -187,6 +187,12 @@ class ActorCell {
 	head: int32 = 0;
 	jobs: ActorJob[] = [];
 	terminate: ((reason: ExitReason) => void) | null = null;
+	exitHook: ((from: int64, reason: ExitReason) => void) | null = null;
+	downHook: ((ref: number, from: int64, reason: ExitReason) => void) | null = null;
+	trap: boolean = false;
+	links: int64[] = [];
+	monitorRefs: int64[] = [];
+	monitorWatchers: int64[] = [];
 }
 
 function newActorCells(): Map<int64, ActorCell> { return new Map<int64, ActorCell>(); }
@@ -215,6 +221,78 @@ export function msActorOpen(): int64 {
 export function msActorOnTerminate(pid: int64, hook: (reason: ExitReason) => void): void {
 	const cell = actorCells().get(pid);
 	if (cell != null) cell.terminate = hook;
+}
+
+@compilerFunc
+export function msActorOnExit(pid: int64, hook: (from: int64, reason: ExitReason) => void): void {
+	const cell = actorCells().get(pid);
+	if (cell != null) cell.exitHook = hook;
+}
+
+@compilerFunc
+export function msActorOnDown(pid: int64, hook: (ref: number, from: int64, reason: ExitReason) => void): void {
+	const cell = actorCells().get(pid);
+	if (cell != null) cell.downHook = hook;
+}
+
+function actorDropLink(cell: ActorCell, other: int64): void {
+	for (let i = 0; i < cell.links.length; i = i + 1) {
+		if (cell.links[i] != other) continue;
+		cell.links[i] = cell.links[cell.links.length - 1];
+		cell.links.pop();
+		return;
+	}
+}
+
+function actorAddLink(cell: ActorCell, other: int64): void {
+	for (const known of cell.links) if (known == other) return;
+	cell.links.push(other);
+}
+
+export function msActorLink(a: int64, b: int64): void {
+	const x = actorCells().get(a);
+	const y = actorCells().get(b);
+	if (x == null || y == null || a == b) return;
+	actorAddLink(x, b);
+	actorAddLink(y, a);
+}
+
+export function msActorUnlink(a: int64, b: int64): void {
+	const x = actorCells().get(a);
+	if (x != null) actorDropLink(x, b);
+	const y = actorCells().get(b);
+	if (y != null) actorDropLink(y, a);
+}
+
+export function msActorTrapExits(pid: int64, trap: boolean): void {
+	const cell = actorCells().get(pid);
+	if (cell != null) cell.trap = trap;
+}
+
+let monitorNext: int64 = 1;
+
+export function msActorMonitor(watcher: int64, target: int64): int64 {
+	const cell = actorCells().get(target);
+	if (cell == null || !actorCells().has(watcher)) return 0;
+	const ref = monitorNext;
+	monitorNext = monitorNext + 1;
+	cell.monitorRefs.push(ref);
+	cell.monitorWatchers.push(watcher);
+	return ref;
+}
+
+export function msActorDemonitor(target: int64, ref: int64): void {
+	const cell = actorCells().get(target);
+	if (cell == null) return;
+	for (let i = 0; i < cell.monitorRefs.length; i = i + 1) {
+		if (cell.monitorRefs[i] != ref) continue;
+		const last = cell.monitorRefs.length - 1;
+		cell.monitorRefs[i] = cell.monitorRefs[last];
+		cell.monitorWatchers[i] = cell.monitorWatchers[last];
+		cell.monitorRefs.pop();
+		cell.monitorWatchers.pop();
+		return;
+	}
 }
 
 function actorRefuse(job: ActorJob): void {
@@ -301,6 +379,21 @@ export function msActorStop(pid: int64, reason: ExitReason): void {
 	actorCells().delete(pid);
 	const hook = cell.terminate;
 	if (hook != null && reason != ExitReason.Killed) hook(reason);
+	for (const linked of cell.links) {
+		const other = actorCells().get(linked);
+		if (other == null) continue;
+		actorDropLink(other, pid);
+		const onExit = other.exitHook;
+		if (!other.trap) msActorStop(linked, reason);
+		else if (onExit != null) msActorPost(linked, (): void => { onExit(pid, reason); });
+	}
+	for (let i = 0; i < cell.monitorRefs.length; i = i + 1) {
+		const watcher = cell.monitorWatchers[i];
+		const ref = cell.monitorRefs[i] as number;
+		const watching = actorCells().get(watcher);
+		const onDown = watching == null ? null : watching.downHook;
+		if (onDown != null) msActorPost(watcher, (): void => { onDown(ref, pid, reason); });
+	}
 }
 
 @compilerFunc

@@ -10,8 +10,8 @@
 //   void method        msActorPost(this.pid, () => { body })
 //
 // A body that awaits runs in async closures and the mailbox waits for it before the next
-// message, so a suspended actor keeps its place. `onTerminate` registers with the pid once
-// the constructor exists, after the pid and before the field defaults.
+// message, so a suspended actor keeps its place. `onTerminate`, `onExit` and `onDown` register with
+// the pid once the constructor exists, after the pid and before the field defaults.
 
 import {
 	Node, NodeKind, SourceLocation, createNode,
@@ -189,13 +189,13 @@ function isPidInit(stmt: Node): boolean {
 	return left.kind == NodeKind.MemberExpr && (left.data as MemberExprData).property == "pid";
 }
 
-function registerTerminate(classNode: Node, ctx: TransformContext): void {
+function registerHook(classNode: Node, ctx: TransformContext, hookName: string, register: string): void {
 	const cd = classNode.data as ClassDeclData;
-	const hook = memberNamed(cd, NodeKind.MethodDecl, "onTerminate");
+	const hook = memberNamed(cd, NodeKind.MethodDecl, hookName);
 	if (hook == null) return;
 	const ctor = memberNamed(cd, NodeKind.ConstructorDecl, "");
 	if (ctor == null || ctor.paramSyms == null || ctor.paramSyms.length == 0 || hook.nodeType == null || hook.resolvedSym == null) {
-		throw new Error(`internal: actor '${cd.className}' reached its terminate registration without a constructor or a typed hook`);
+		throw new Error(`internal: actor '${cd.className}' reached its ${hookName} registration without a constructor or a typed hook`);
 	}
 	const body = (ctor.data as ConstructorDeclData).ctorBody.data as BlockStmtData;
 	if (body.statements.length == 0 || !isPidInit(body.statements[0])) {
@@ -203,17 +203,31 @@ function registerTerminate(classNode: Node, ctx: TransformContext): void {
 	}
 	const loc = ctor.location;
 	const thisSym = ctor.paramSyms[0];
-	const reasonType = hook.nodeType.typeChildren[1];
-	const reasonSym = newLoweredSym(ctx, SymbolKind.Parameter, "reason", reasonType);
 	const selfSym = freshOwnedSym(ctx, "self", thisSym.symbolType);
 	const self = makeLocalDecl(selfSym, makeIdentResolved(thisSym, loc), thisSym.symbolType!, loc);
-	const hookCall = makeCall(makeTypedIdentResolved(hook.resolvedSym, null, loc), [makeIdentResolved(selfSym, loc), makeIdentResolved(reasonSym, loc)], loc);
+	const paramSyms: Symbol[] = [];
+	const paramTypes: Type[] = [];
+	const args: Node[] = [makeIdentResolved(selfSym, loc)];
+	for (let i = 1; i < hook.nodeType.typeChildren.length; i += 1) {
+		const t = hook.nodeType.typeChildren[i];
+		const sym = newLoweredSym(ctx, SymbolKind.Parameter, `arg${i}`, t);
+		paramSyms.push(sym);
+		paramTypes.push(t);
+		args.push(makeIdentResolved(sym, loc));
+	}
+	const hookCall = makeCall(makeTypedIdentResolved(hook.resolvedSym, null, loc), args, loc);
 	hookCall.nodeType = voidType();
-	const arrow = makeArrow([reasonSym], [reasonType], makeBlock([makeExprStmt(hookCall, loc)], loc), voidType(), false, loc);
-	const register = makeExprStmt(typedCall("msActorOnTerminate", [pidOf(thisSym, loc), arrow], voidType(), loc), loc);
-	const merged: Node[] = [body.statements[0], self, register];
+	const arrow = makeArrow(paramSyms, paramTypes, makeBlock([makeExprStmt(hookCall, loc)], loc), voidType(), false, loc);
+	const registered = makeExprStmt(typedCall(register, [pidOf(thisSym, loc), arrow], voidType(), loc), loc);
+	const merged: Node[] = [body.statements[0], self, registered];
 	for (let i = 1; i < body.statements.length; i += 1) merged.push(body.statements[i]);
 	body.statements = merged;
+}
+
+function registerTerminate(classNode: Node, ctx: TransformContext): void {
+	registerHook(classNode, ctx, "onTerminate", "msActorOnTerminate");
+	registerHook(classNode, ctx, "onExit", "msActorOnExit");
+	registerHook(classNode, ctx, "onDown", "msActorOnDown");
 }
 
 export function registerActorTerminators(program: Node, ctx: TransformContext): Node {

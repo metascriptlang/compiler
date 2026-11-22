@@ -1,4 +1,3 @@
-// @xfail(raiser): the Raiser's std/actor (index.rms) keeps link, trapExits and monitor inert, so no cascade, onExit or onDown reaches its actors: exit 0 without those lines
 // @stdout: parent terminated normal=true
 // @stdout: linked child terminated normal=true
 // @stdout: linked child call noproc
