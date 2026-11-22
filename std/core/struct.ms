@@ -309,60 +309,12 @@ function sameKey(a: float64, b: float64): boolean { return a == b || (a != a && 
 function sameKey(a: float32, b: float32): boolean { return a == b || (a != a && b != b); }
 
 function keyHash<K>(key: Readonly<K>): int64 {
-	when (builtinKeyOps<K>()) {
-		return builtinKeyHash<K>(key);
-	} else when (isArray<K>() && !needsCopy<K>()) {
+	when (isArray<K>() && !needsCopy<K>()) {
 		return hashPointer(key as Readonly<Ptr<void>>);
 	} else {
 		const h = key.hash();
 		return h == (0 as int64) ? 314159265 as int64 : h;
 	}
-}
-
-// The Raiser serves these two by name with native code over the same data (T1: std known at host build time runs native).
-function builtinKeyHash<K>(key: Readonly<K>): int64 {
-	const h = key.hash();
-	return h == (0 as int64) ? 314159265 as int64 : h;
-}
-
-function mapProbeBuiltin<K, V>(indices: Readonly<Vec<int32>>, entries: Readonly<Vec<OrderedMapEntry<K, V>>>, key: Readonly<K>, hc: int64): int32 {
-	const mask: int32 = indices.length - 1;
-	let h: int32 = (hc & (mask as int64)) as int32;
-	let firstOpen: int32 = -1;
-	while (true) {
-		const slot = indices[h];
-		if (slot == -1) {
-			if (firstOpen >= 0) return -1 - firstOpen;
-			return -1 - h;
-		}
-		if (slot == -2) {
-			if (firstOpen < 0) firstOpen = h;
-		} else if (entries[slot].hcode == hc && sameKey(entries[slot].key, key)) {
-			return h;
-		}
-		h = (h + 1) & mask;
-	}
-	return -1;
-}
-
-function setProbeBuiltin<T>(indices: Readonly<Vec<int32>>, entries: Readonly<Vec<OrderedSetEntry<T>>>, key: Readonly<T>, hc: int64): int32 {
-	const mask: int32 = indices.length - 1;
-	let h: int32 = (hc & (mask as int64)) as int32;
-	let firstOpen: int32 = -1;
-	while (true) {
-		const slot = indices[h];
-		if (slot == -1) {
-			if (firstOpen >= 0) return -1 - firstOpen;
-			return -1 - h;
-		}
-		if (slot == -2) {
-			if (firstOpen < 0) firstOpen = h;
-		} else if (entries[slot].hcode == hc && sameKey(entries[slot].key, key)) {
-			return h;
-		}
-		h = (h + 1) & mask;
-	}
-	return -1;
 }
 
 test "a NaN key is found and stored once, like a TypeScript Map" {
@@ -810,7 +762,6 @@ function orderedMapInitIndices<K, V>(m: Map<K, V>, cap: int32): void {
 
 function orderedMapRawGet<K, V>(m: Readonly<Map<K, V>>, key: Readonly<K>, hc: int64): int32 {
 	if (m.indices.length == 0) return -1;
-	when (builtinKeyOps<K>()) { return mapProbeBuiltin(m.indices, m.entries, key, hc); }
 	const mask: int32 = m.indices.length - 1;
 	let h: int32 = (hc & (mask as int64)) as int32;
 	let firstOpen: int32 = -1;
@@ -871,7 +822,28 @@ function orderedMapCompact<K, V>(m: Map<K, V>): void {
 	}
 }
 
+// The Raiser serves the three routines below by name with native code over the same cells (T1: std known at host build time runs native).
+// A scalar key and a scalar value are one slot each, which is all a callback moves; every other instance runs the bodies here.
+function mapSetExisting<K, V>(m: Map<K, V>, key: Readonly<K>, value: V): boolean { return false; }
+
+function mapEntryScalar<K, V>(m: Readonly<Map<K, V>>, key: Readonly<K>): int32 {
+	if (m.indices.length == 0) return -1;
+	const slot = orderedMapRawGet(m, key, keyHash<K>(key));
+	if (slot < 0) return -1;
+	return m.indices[slot];
+}
+
+function setEntryScalar<T>(s: Readonly<Set<T>>, key: Readonly<T>): int32 {
+	if (s.indices.length == 0) return -1;
+	const slot = orderedSetRawGet(s, key, keyHash<T>(key));
+	if (slot < 0) return -1;
+	return s.indices[slot];
+}
+
 export function set<K, V>(this m: Map<K, V>, sink key: K, sink value: V): void {
+	when (builtinKeyOps<K>() && builtinKeyOps<V>()) {
+		if (mapSetExisting(m, key, value)) return;
+	}
 	if (m.writing) { msMapFatal("concurrent map writes"); }
 	m.writing = true;
 	defer mapEndWrite(m);
@@ -906,11 +878,17 @@ export function set<K, V>(this m: Map<K, V>, sink key: K, sink value: V): void {
 
 export function get<K, V>(this m: Map<K, V>, key: Readonly<K>): V | null {
 	if (m.writing) { msMapFatal("concurrent map read and map write"); }
-	if (m.indices.length == 0) return null;
-	const hc = keyHash<K>(key);
-	const slot = orderedMapRawGet(m, key, hc);
-	if (slot >= 0) return m.entries[m.indices[slot]].value;
-	return null;
+	when (builtinKeyOps<K>() && builtinKeyOps<V>()) {
+		const entry = mapEntryScalar(m, key);
+		if (entry < 0) return null;
+		return m.entries[entry].value;
+	} else {
+		if (m.indices.length == 0) return null;
+		const hc = keyHash<K>(key);
+		const slot = orderedMapRawGet(m, key, hc);
+		if (slot >= 0) return m.entries[m.indices[slot]].value;
+		return null;
+	}
 }
 
 export function get<K, V>(this m: Readonly<Map<K, V>>, key: Readonly<K>): Readonly<V | null> {
@@ -931,9 +909,13 @@ export function readonlyGet<K, V>(this m: Readonly<Map<K, V>>, key: Readonly<K>)
 
 export function has<K, V>(this m: Readonly<Map<K, V>>, key: Readonly<K>): boolean {
 	if (m.writing) { msMapFatal("concurrent map read and map write"); }
-	if (m.indices.length == 0) return false;
-	const hc = keyHash<K>(key);
-	return orderedMapRawGet(m, key, hc) >= 0;
+	when (builtinKeyOps<K>() && builtinKeyOps<V>()) {
+		return mapEntryScalar(m, key) >= 0;
+	} else {
+		if (m.indices.length == 0) return false;
+		const hc = keyHash<K>(key);
+		return orderedMapRawGet(m, key, hc) >= 0;
+	}
 }
 
 export function delete<K, V>(this m: Map<K, V>, key: Readonly<K>): boolean {
@@ -1121,7 +1103,6 @@ function orderedSetInitIndices<T>(s: Set<T>, cap: int32): void {
 
 function orderedSetRawGet<T>(s: Readonly<Set<T>>, key: Readonly<T>, hc: int64): int32 {
 	if (s.indices.length == 0) return -1;
-	when (builtinKeyOps<T>()) { return setProbeBuiltin(s.indices, s.entries, key, hc); }
 	const mask: int32 = s.indices.length - 1;
 	let h: int32 = (hc & (mask as int64)) as int32;
 	let firstOpen: int32 = -1;
@@ -1213,9 +1194,13 @@ export function add<T>(this s: Set<T>, value: T): void {
 
 export function has<T>(this s: Readonly<Set<T>>, value: Readonly<T>): boolean {
 	if (s.writing) { msMapFatal("concurrent map read and map write"); }
-	if (s.indices.length == 0) return false;
-	const hc = keyHash<T>(value);
-	return orderedSetRawGet(s, value, hc) >= 0;
+	when (builtinKeyOps<T>()) {
+		return setEntryScalar(s, value) >= 0;
+	} else {
+		if (s.indices.length == 0) return false;
+		const hc = keyHash<T>(value);
+		return orderedSetRawGet(s, value, hc) >= 0;
+	}
 }
 
 export function delete<T>(this s: Set<T>, value: Readonly<T>): boolean {

@@ -2,7 +2,8 @@ import { compileRaiser } from "../../compiler/compile";
 import { newCliOptions } from "../../compiler/options";
 import { RaiserModule } from "../../raiser/module";
 import { execModule } from "../../raiser/vm";
-import { nativeMapKernelCalls, resetNativeMapKernelCalls } from "../../raiser/nativeMap";
+import { disasmFunc } from "../../raiser/disasm";
+import { nativeMapHostCalls, resetNativeMapHostCalls } from "../../raiser/nativeMap";
 import { mkdirExclusive, removeAll, writeFile } from "std/fs";
 import { tmpDir } from "std/os";
 
@@ -35,18 +36,44 @@ function compiled(source: string): RaiserModule {
 
 function run(source: string): number {
 	const mod = compiled(source);
-	resetNativeMapKernelCalls();
+	resetNativeMapHostCalls();
 	const vm = execModule(mod, false);
 	if (vm.error != "") throw new Error(vm.error);
-	return nativeMapKernelCalls();
+	return nativeMapHostCalls();
 }
 
-test "a Map or Set of a builtin scalar key runs its hash and probe in the native kernels" {
+const GETS = `const m = new Map<int64, int64>();
+m.set(1, 10);
+m.set(2, 20);
+let acc: int64 = 0;
+for (let i: int64 = 0; i < 100; i += 1) acc += m.get(i % 3) ?? 0;
+console.log(acc);
+`;
+
+const EMPTY_GETS = `const m = new Map<int64, int64>();
+let acc: int64 = 0;
+for (let i: int64 = 0; i < 100; i += 1) acc += m.get(i) ?? 0;
+console.log(acc);
+`;
+
+test "a Map or Set of a scalar key runs each get, has and set of an existing key as one host call" {
 	for (const key of ["int64", "float64", "int32", "boolean"]) {
-		assert run(LOOKUPS(key)) >= 16, `${key}: the kernels did not serve the lookups`;
+		assert run(LOOKUPS(key)) == 10, `${key}: the callbacks did not serve the operations one call each`;
 	}
 }
 
-test "a Map or Set of a string key never reaches the native kernels" {
+test "a Map or Set of a string key never reaches the native callbacks" {
 	assert run(LOOKUPS("string")) == 0;
+}
+
+test "a get loop makes one host call per get and calls no hash, probe or comparison" {
+	assert run(GETS) == 102;
+	const mod = compiled(EMPTY_GETS);
+	let seen = 0;
+	for (const f of mod.functions) {
+		if (!f.name.includes("Map_get_") || !f.name.endsWith("int64_int64")) continue;
+		seen += 1;
+		assert !disasmFunc(f).includes("CallDirect"), `${f.name} still calls VM code:\n${disasmFunc(f)}`;
+	}
+	assert seen == 1, `expected one Map get instance, saw ${seen}`;
 }
