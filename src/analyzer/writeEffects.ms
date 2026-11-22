@@ -1796,6 +1796,63 @@ function slotValueType(w: WriteEffects, slot: string): Type | null {
 	return null;
 }
 
+// A parameter that reads the caller's struct object in place sees a write to a field of it or of a value it
+// holds, and an assignment to a location holding it, because a value assignment overwrites that object in place.
+export function routineMayWriteValue(w: WriteEffects, routine: Node, t: Type | null): boolean {
+	const s = routine.kind == NodeKind.ArrowFunction || routine.kind == NodeKind.FunctionExpr ? closureSummary(w, routine)
+		: isRoutineSym(routine.resolvedSym) ? routineSummary(w, routine.resolvedSym!) : null;
+	if (s == null || summaryDecl(w, s) !== routine || takesFunctionValue(routine)) return true;
+	settled(w, s);
+	if (s.unknown || s.paramCalls.length > 0 || s.refParamWrites != 0) return true;
+	const parts: Type[] = [];
+	valuePartsOf(t, parts, 0);
+	for (const slot of s.slots) {
+		if (bareSlot(slot) == APPEND_SLOT) continue;
+		const value = slotValueType(w, slot);
+		if (value == null || holdsValueOf(w, value, t, 0)) return true;
+		const holder = slot.startsWith("G:") ? null : slotHolder(w, slot);
+		if (holder != null && parts.some((part: Type): boolean => mayBePartOf(w, holder, part, 0))) return true;
+	}
+	return false;
+}
+
+// A call through the routine's own function parameter writes what each caller passes; a summary leaves it to the caller.
+function takesFunctionValue(routine: Node): boolean {
+	return routine.paramSyms != null && routine.paramSyms!.some((p: Symbol): boolean => mayBeFunctionValue(p.symbolType)
+		|| (p.symbolType != null && p.symbolType!.kind == TypeKind.Union && p.symbolType!.typeChildren.some((m: Type): boolean => mayBeFunctionValue(m))));
+}
+
+function valuePartsOf(t: Type | null, out: Type[], depth: int32): void {
+	if (t == null || depth > 8) return;
+	const held = holderType(t);
+	if (held != null) {
+		if (out.includes(held)) return;
+		out.push(held);
+		if (held.kind == TypeKind.Array) valuePartsOf(held.typeReturn, out, depth + 1);
+		else if (isValueStruct(held)) for (const field of held.typeChildren) valuePartsOf(field, out, depth + 1);
+		return;
+	}
+	if (t.kind == TypeKind.Tuple || t.kind == TypeKind.Union) for (const member of t.typeChildren) valuePartsOf(member, out, depth + 1);
+	else if (t.kind == TypeKind.SizedArray) valuePartsOf(t.typeReturn, out, depth + 1);
+}
+
+function holdsValueOf(w: WriteEffects, location: Type | null, t: Type | null, depth: int32): boolean {
+	if (location == null || t == null || depth > 8 || location.typeFlags.has(TypeFlag.HasGenericParam)) return true;
+	const held = holderType(location);
+	if (held != null) {
+		const target = holderType(t);
+		if (target == null || mayBePartOf(w, held, target, 0)) return true;
+		if (held.kind == TypeKind.Array) return holdsValueOf(w, held.typeReturn, t, depth + 1);
+		return isValueStruct(held) && held.typeChildren.some((field: Type): boolean => holdsValueOf(w, field, t, depth + 1));
+	}
+	match (location.kind) {
+		TypeKind.Tuple | TypeKind.Union => { return location.typeChildren.length == 0 || location.typeChildren.some((member: Type): boolean => holdsValueOf(w, member, t, depth + 1)); },
+		TypeKind.SizedArray => { return holdsValueOf(w, location.typeReturn, t, depth + 1); },
+		TypeKind.GenericParam | TypeKind.Unknown | TypeKind.Inferred | TypeKind.TypeReference | TypeKind.Error => { return true; },
+		_ => { return false; },
+	};
+}
+
 const UNOWNED_EDGE_READS = ["msUnownedPeek", "msUnownedPeekRo", "msUnownedGive", "msUnownedGiveRo"];
 
 function edgeReadsOf(call: Node): Type[] {

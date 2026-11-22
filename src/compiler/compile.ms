@@ -2248,6 +2248,12 @@ interface BundledModule {
 	smap: SourceInfo;
 }
 
+function jsWriteSummaries(graph: ModuleGraph): WriteSummaries {
+	const tables = createWriteSummaries(createRoutineDecls(), [], graph.dispatchRegistry);
+	tables.unloweredWritesAnything = true;
+	return tables;
+}
+
 export function cmdBuildJS(entryPath: string, outputDir: string, opts: CliOptions): void {
 	setGraphCheckTiming(opts.showTime);
 	setGraphLoadTiming(opts.showTime);
@@ -2395,6 +2401,7 @@ export function cmdBuildJS(entryPath: string, outputDir: string, opts: CliOption
 	const helpers = createJSHelpers();
 	setJsProgramScope(true);
 	declareProgramActorsJs(unitPrograms);
+	const jsWrites = jsWriteSummaries(graph);
 	for (let ui = 0; ui < unitPaths.length; ui += 1) scanJsCells(unitPrograms[ui], unitCtxs[ui]);
 	for (let ui = 0; ui < unitPaths.length; ui += 1) {
 		const modPath = unitPaths[ui];
@@ -2413,7 +2420,7 @@ export function cmdBuildJS(entryPath: string, outputDir: string, opts: CliOption
 		if (modPath == entryPath && entryReexports == null) entryReexports = checkJsBundleExports(unitCtxs[ui], unitPrograms[ui]);
 		const reexports = modPath == entryPath ? entryReexports! : [];
 		exitOnCheckerErrors(unitCtxs[ui], modPath, mod.rawSource);
-		const transformed = transformProgram(unitPrograms[ui], unitCtxs[ui], true, [], false, null, opts.mode != MODE_DANGER);
+		const transformed = transformProgram(unitPrograms[ui], unitCtxs[ui], true, [], false, jsWrites, opts.mode != MODE_DANGER);
 		exitOnCheckerErrors(unitCtxs[ui], modPath, mod.rawSource);
 
 		const moduleId = replaceExt(moduleDisplayPath(modPath), "");
@@ -6064,6 +6071,7 @@ function emitJSModuleTree(filePath: string, opts: CliOptions, isTestBuild: boole
 	const instanceOutRels: string[] = [];
 	declareProgramActorsJs(unitPrograms);
 	for (let ui = 0; ui < unitPaths.length; ui += 1) scanJsCells(unitPrograms[ui], unitCtxs[ui]);
+	const jsWrites = jsWriteSummaries(graph);
 	const moduleTestNames: string[][] = [];
 	const moduleTestFuncs: string[][] = [];
 	for (let ui = 0; ui < unitPaths.length; ui += 1) {
@@ -6085,7 +6093,7 @@ function emitJSModuleTree(filePath: string, opts: CliOptions, isTestBuild: boole
 			if (fn.resolvedSym != null) written.add(fn.resolvedSym);
 			else writtenUnresolved.add((fn.data as FunctionDeclData).fnName);
 		}
-		const transformed = transformProgram(unitPrograms[ui], ctx, true, [], false, null, opts.mode != MODE_DANGER);
+		const transformed = transformProgram(unitPrograms[ui], ctx, true, [], false, jsWrites, opts.mode != MODE_DANGER);
 		exitOnCheckerErrors(ctx, modPath, mod != null ? mod.rawSource : "");
 
 		const own: Node[] = [];
