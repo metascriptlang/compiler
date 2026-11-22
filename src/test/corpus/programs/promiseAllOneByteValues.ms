@@ -1,10 +1,10 @@
 // @stdout: bool true false
 // @stdout: resolved true true|array true false true
 // @stdout: u8 200 7|i8 -5 6|i16 -300 301|enum true false
-// @stdout: race true|any false
+// @stdout: race true|any false|raceEnum true|anyEnum false
 // @stdout: actor true false
 // @exit: 0
-// note: Promise.all collects each one-byte value (boolean, uint8, int8, a one-byte enum) into its own array slot: a boolean slot is one byte, not a double, and an enum future holds its value inline, not in a box; Promise.race and Promise.any deliver boolean values, and an actor method returning boolean joins like any other future.
+// note: Promise.all collects each one-byte value (boolean, uint8, int8, a one-byte enum) into its own array slot: a boolean slot is one byte, not a double, and an enum future holds its value inline, not in a box; Promise.race and Promise.any deliver boolean and enum values, and an actor method returning boolean joins like any other future.
 
 enum E { A, B }
 
@@ -34,7 +34,9 @@ async function main(): Promise<void> {
 	console.log(`u8 ${a[0]} ${a[1]}|i8 ${c[0]} ${c[1]}|i16 ${d[0]} ${d[1]}|enum ${e[0] == E.B} ${e[1] == E.B}`);
 	const rc = await Promise.race([yes(), yes()]);
 	const an = await Promise.any([no(), no()]);
-	console.log(`race ${rc}|any ${an}`);
+	const re = await Promise.race([en(E.B), en(E.B)]);
+	const ae = await Promise.any([en(E.A), en(E.A)]);
+	console.log(`race ${rc}|any ${an}|raceEnum ${re == E.B}|anyEnum ${ae == E.B}`);
 	const f = new Flags();
 	const fs = await Promise.all([f.ok(), f.bad()]);
 	console.log(`actor ${fs[0]} ${fs[1]}`);
