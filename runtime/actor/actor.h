@@ -1495,7 +1495,7 @@ static inline void msActorDestroyWithReason(msActor* a, int32_t reason) {
             msMsgSetDouble(exitMsg, 1, (double)reason);  /* exit reason as double */
             msActorSend(linked, exitMsg);  /* send clears the pin */
         } else if (reason != MS_EXIT_NORMAL) {
-            /* Not trapping: cascade death (Erlang: linked process dies too, except for a normal exit) */
+            /* Not trapping: any reason but a normal exit stops the linked actor too */
             msHazardClear(linked);
             msActorStop(linkedPid, reason);
         }
