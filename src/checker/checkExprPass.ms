@@ -1829,6 +1829,7 @@ function checkBinaryExpr(ctx: CheckerContext, node: Node, expectedType: Type | n
 			rightType = d.right.nodeType;
 		}
 	}
+	if (d.operator == "=" && d.left.kind == NodeKind.ArrayLiteral) refuseHeldDestructuring(ctx, d.left, d.right);
 	// Parity: standard reference node fitting — insert HiddenStdConv for narrowing assignment
 	if (storesRight && leftType != null) {
 		const assignMark = ctx.errors.length;
@@ -3077,6 +3078,36 @@ function heldOfPlace(place: Node): Type | null {
 	const md = place.data as MemberExprData;
 	if (md.object == null) return null;
 	return heldProperty(md.object.nodeType, md.property) ?? heldAcrossUnionMembers(md.object.nodeType, md.property);
+}
+
+function destructuredElementType(value: Node, index: int32): Type | null {
+	if (value.kind == NodeKind.ArrayLiteral) {
+		const elements = (value.data as ArrayLiteralData).elements;
+		if (index >= elements.length || elements[index].kind == NodeKind.SpreadExpr) return null;
+		let given = elements[index];
+		while (given.kind == NodeKind.HiddenSubConv || given.kind == NodeKind.HiddenStdConv) given = (given.data as HiddenStdConvData).convExpr;
+		return given.nodeType;
+	}
+	const shape = value.nodeType == null ? null : unwrapRef(value.nodeType);
+	if (shape == null) return null;
+	if (shape.kind == TypeKind.Tuple) return index < shape.typeChildren.length ? shape.typeChildren[index] : null;
+	return shape.kind == TypeKind.Array ? shape.typeReturn : null;
+}
+
+function refuseHeldDestructuring(ctx: CheckerContext, pattern: Node, value: Node): void {
+	const targets = (pattern.data as ArrayLiteralData).elements;
+	for (let i = 0; i < targets.length; i += 1) {
+		const target = targets[i];
+		if (target.kind == NodeKind.SpreadExpr) return;
+		const held = target.kind == NodeKind.MemberExpr ? heldOfPlace(target) : null;
+		if (held == null) continue;
+		const given = destructuredElementType(value, i as int32);
+		if (given == null) {
+			addError(ctx, "a destructuring store into a field holding one member needs an array or tuple value to check it against '" + typeDisplayName(held) + "'", target.location.line, target.location.column);
+		} else if (!isAssignable(given, held)) {
+			addError(ctx, "Type '" + typeDisplayName(given) + "' is not assignable to type '" + typeDisplayName(held) + "'", target.location.line, target.location.column);
+		}
+	}
 }
 
 function heldAcrossUnionMembers(objectType: Type | null, name: string): Type | null {
