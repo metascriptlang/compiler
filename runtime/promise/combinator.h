@@ -53,22 +53,9 @@ static inline void* msPromiseReject(void* err) {
 
 /* ===== Promise.allSettled ===== */
 
-typedef struct {
-	msFuture* result;     /* output future — resolves when all inputs settle */
-	msFuture** inputs;    /* input futures (borrowed) */
-	int count;            /* total inputs */
-	int remaining;        /* unsettled count */
-	bool abandoned;
-} msPromiseAllSettledState;
-
-typedef struct {
-	msPromiseAllSettledState* state;
-	int index;
-} msPromiseAllSettledCbEnv;
-
 /* Resolves when ALL settle (never rejects).
  * Takes the Ref<Array> cell pointer (Promise<void>[]) — reads ->p->data and ->len. */
-void* msPromiseAllSettled(msRefArray* futures);
+void* msPromiseAllSettled(void* futures);
 
 /* ===== Promise.any ===== */
 
@@ -120,10 +107,10 @@ typedef struct {
 	msClosure onSettled;
 } msFutureFinallyEnv;
 
-msFuture* msFutureThen(msFuture* input, msClosure onFulfilled);
+void* msFutureThen(void* input, msClosure onFulfilled);
 void* msFutureThenTyped(void* input, msClosure onFulfilled, int typeTag);
 void* msFutureThenTypedWithRejected(void* input, msClosure onFulfilled, int typeTag, msClosure onRejected);
-msFuture* msFutureCatch(msFuture* input, msClosure onRejected);
+void* msFutureCatch(void* input, msClosure onRejected);
 void* msFutureCatchTyped(void* input, msClosure onRejected, int typeTag);
 void* msFutureFinally(void* input, msClosure onSettled);
 

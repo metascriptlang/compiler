@@ -438,3 +438,114 @@ function finallyCallback(raw: Ptr<void>): void {
 	else msFutureComplete(e.output, msPromiseInputValue(e.input));
 	msPromiseEnvFree(raw);
 }
+
+extern function msPromiseAllSettledWatch(fut: Ptr<void>, env: Ptr<void>): void;
+
+struct AllSettledState {
+	result: Ptr<void>;
+	inputs: Ptr<Ptr<void>>;
+	remaining: int32;
+	abandoned: boolean;
+}
+
+struct AllSettledEnv {
+	state: Ptr<AllSettledState>;
+	index: int32;
+}
+
+function allSettledInputDone(env: Ptr<void>, abandoned: boolean): void {
+	const e = env as Ptr<AllSettledEnv>;
+	const s = e.state;
+	const index = e.index;
+	msMemFree(env);
+	if (abandoned) s.abandoned = true;
+	msFutureEdgeSettle(s.result, index);
+	msPromiseRelease(s.inputs[index]);
+	s.remaining -= 1;
+	if (s.remaining == 0) {
+		if (!s.abandoned) msPromiseCompleteEmpty(s.result);
+		msPromiseRelease(s.result);
+		msMemFree(s.inputs as Ptr<void>);
+		msMemFree(s as Ptr<void>);
+	}
+}
+
+@exportName("msPromiseAllSettledCb")
+function allSettledCallback(env: Ptr<void>): void {
+	allSettledInputDone(env, false);
+}
+
+@exportName("msPromiseAllSettledDrop")
+function allSettledDrop(env: Ptr<void>): void {
+	allSettledInputDone(env, true);
+}
+
+@exportName("msPromiseAllSettled")
+function promiseAllSettled(futures: Ptr<void>): Ptr<void> {
+	const count = msPromiseArrayCount(futures);
+	const result = msFutureCreate();
+	if (count == 0) {
+		msPromiseCompleteEmpty(result);
+		return result;
+	}
+	const inputs = msPromiseSlots(count);
+	for (let i: int32 = 0; i < count; i++) {
+		const input = msPromiseArrayAt(futures, i);
+		inputs[i] = input;
+		msPromiseHold(input);
+	}
+	const state = msMemAlloc0(sizeof AllSettledState) as Ptr<AllSettledState>;
+	state.result = result;
+	msPromiseHold(result);
+	state.inputs = inputs;
+	state.remaining = count;
+	msFutureEdgeAll(result, inputs, count);
+	for (let i: int32 = 0; i < count; i++) {
+		const env = msMemAlloc(sizeof AllSettledEnv) as Ptr<AllSettledEnv>;
+		env.state = state;
+		env.index = i;
+		msPromiseAllSettledWatch(msPromiseArrayAt(futures, i), env as Ptr<void>);
+	}
+	return result;
+}
+
+extern function msPromiseClosureFn(c: () => void): Ptr<void> | null;
+extern function msPromiseClosureEnv(c: () => void): Ptr<void> | null;
+extern function msPromiseClosureCopy(c: () => void): void;
+extern function msPromiseThenRunTagged(): Ptr<void>;
+extern function msPromiseCatchOkGeneric(): Ptr<void>;
+
+@exportName("msFutureThenTypedWithRejected")
+function futureThenTypedWithRejected(input: Ptr<void>, onFulfilled: () => void, typeTag: int32, onRejected: () => void): Ptr<void> {
+	msPromiseClosureCopy(onFulfilled);
+	msPromiseClosureCopy(onRejected);
+	return thenAttach(input, msPromiseClosureFn(onFulfilled)!, msPromiseClosureEnv(onFulfilled), msPromiseClosureFn(onRejected), msPromiseClosureEnv(onRejected), typeTag, msPromiseThenRunTagged());
+}
+
+@exportName("msFutureThenTyped")
+function futureThenTyped(input: Ptr<void>, onFulfilled: () => void, typeTag: int32): Ptr<void> {
+	msPromiseClosureCopy(onFulfilled);
+	return thenAttach(input, msPromiseClosureFn(onFulfilled)!, msPromiseClosureEnv(onFulfilled), null, null, typeTag, msPromiseThenRunTagged());
+}
+
+@exportName("msFutureThen")
+function futureThen(input: Ptr<void>, onFulfilled: () => void): Ptr<void> {
+	return futureThenTyped(input, onFulfilled, 0);
+}
+
+@exportName("msFutureCatchTyped")
+function futureCatchTyped(input: Ptr<void>, onRejected: () => void, typeTag: int32): Ptr<void> {
+	msPromiseClosureCopy(onRejected);
+	return catchAttach(input, msFutureCreate(), msPromiseClosureFn(onRejected)!, msPromiseClosureEnv(onRejected), msPromiseCatchOkGeneric());
+}
+
+@exportName("msFutureCatch")
+function futureCatch(input: Ptr<void>, onRejected: () => void): Ptr<void> {
+	return futureCatchTyped(input, onRejected, 0);
+}
+
+@exportName("msFutureFinally")
+function futureFinally(input: Ptr<void>, onSettled: () => void): Ptr<void> {
+	msPromiseClosureCopy(onSettled);
+	return finallyAttach(input, msPromiseClosureFn(onSettled)!, msPromiseClosureEnv(onSettled));
+}

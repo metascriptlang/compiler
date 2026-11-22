@@ -163,4 +163,65 @@ static inline void* msPromiseTakeThrown(void) {
 	return exception;
 }
 
+/* A closure parameter is a by-value pair a .cms body cannot split, and a raw C function pointer cannot be written in .cms. */
+static inline void* msPromiseClosureFn(msClosure c) { return (void*)c.fn; }
+static inline void* msPromiseClosureEnv(msClosure c) { return c.env; }
+static inline void msPromiseClosureCopy(msClosure c) { msClosureCopy(c); }
+
+/* The value-slot read per type tag calls the handler through a cast function pointer, which .cms cannot express. */
+static void msFutureThenRunTagged(void* raw) {
+	msFutureThenEnv* e = (msFutureThenEnv*)raw;
+	void* val = e->input->value;
+	e->input->value = NULL;  /* consumed: valueDestructor must not free it again */
+	void* fn = (void*)e->onFulfilled.fn;
+	void* env = e->onFulfilled.env;
+
+	switch (e->typeTag) {
+	case MS_TYPETAG_INT: {
+		int32_t ival = val ? *(int32_t*)val : 0;
+		if (val) msMemFree(val);
+		if (env) ((void(*)(int32_t, void*))fn)(ival, env);
+		else ((void(*)(int32_t))fn)(ival);
+		break;
+	}
+	case MS_TYPETAG_DOUBLE: {
+		double dval = val ? *(double*)val : 0.0;
+		if (val) msMemFree(val);
+		if (env) ((void(*)(double, void*))fn)(dval, env);
+		else ((void(*)(double))fn)(dval);
+		break;
+	}
+	case MS_TYPETAG_STRING: {
+		msString sval = val ? *(msString*)val : MS_EMPTY_STRING;
+		if (val) msMemFree(val);
+		if (env) ((void(*)(msString, void*))fn)(sval, env);
+		else ((void(*)(msString))fn)(sval);
+		break;
+	}
+	case MS_TYPETAG_VOID:
+		if (env) ((void(*)(void*))fn)(env);
+		else ((void(*)(void))fn)();
+		break;
+	default:
+		if (env) ((void(*)(void*, void*))fn)(val, env);
+		else ((void(*)(void*))fn)(val);
+		break;
+	}
+}
+
+static inline void* msPromiseThenRunTagged(void) { return (void*)msFutureThenRunTagged; }
+
+static void msFutureCatchOkGeneric(void* output, void* input) {
+	msFutureComplete(output, ((msFuture*)input)->value);
+}
+
+static inline void* msPromiseCatchOkGeneric(void) { return (void*)msFutureCatchOkGeneric; }
+
+void msPromiseAllSettledCb(void* env);
+void msPromiseAllSettledDrop(void* env);
+
+static inline void msPromiseAllSettledWatch(void* fut, void* env) {
+	msFutureAddCallback(fut, msActorStampCollectorIf((msClosure){ .fn = (msClosureFn)msPromiseAllSettledCb, .env = env }, msPromiseAllSettledDrop));
+}
+
 #endif
