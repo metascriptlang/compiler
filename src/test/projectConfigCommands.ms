@@ -1129,18 +1129,18 @@ const findingBuild = (names: string, paths: string): string => [
 	"export default idle;",
 	"",
 ].join("\n");
-const foundLine = (out: string): string => out.split("\n").filter((l: string): boolean => l.startsWith("found ") || l.includes("findProgram:")).join("|");
+const foundLine = (out: string): string => out.split("\n").filter((l: string): boolean => l.startsWith("found ") || l.includes("findProgram:")).join("|").replaceAll("\\", "/");
 const refusal = (out: string): string => {
 	const line = out.split("\n").filter((l: string): boolean => l.includes("findProgram:")).join("|");
 	return line.slice(Math.max(0, line.indexOf("findProgram:")), line.length);
 };
 put(`${finding}/build.ms`, findingBuild("[\"cat\"]", ""));
-record("findProgram takes the search prefix's bin before PATH", `found ${finding}/prefix/bin/cat`,
+record("findProgram takes the search prefix's bin before PATH", `found ${withDrive(finding)}/prefix/bin/cat`,
 	foundLine(run(finding, ["build", "--colors=off", "--search-prefix", `${finding}/prefix`, "--list"])));
-record("findProgram finds a tool on PATH when no prefix has it", "found /",
-	foundLine(run(finding, ["build", "--colors=off", "--list"])).slice(0, 7));
+record("findProgram finds a tool on PATH when no prefix has it", `found ${withDrive("/")}`,
+	foundLine(run(finding, ["build", "--colors=off", "--list"])).slice(0, 6 + withDrive("/").length));
 put(`${finding}/build.ms`, findingBuild("[\"onlyhere\"]", `, ["${finding}/extra"]`));
-record("findProgram searches the given directories after PATH", `found ${finding}/extra/onlyhere`, foundLine(run(finding, ["build", "--colors=off", "--list"])));
+record("findProgram searches the given directories after PATH", `found ${withDrive(finding)}/extra/onlyhere`, foundLine(run(finding, ["build", "--colors=off", "--list"])));
 put(`${finding}/build.ms`, findingBuild("[\"no-such-tool-xyz\"]", ""));
 record("findProgram that finds nothing stops the build naming what it searched",
 	`findProgram: no program named 'no-such-tool-xyz' found; searched --search-prefix ${finding}/prefix/bin; PATH; no extra directories`,
