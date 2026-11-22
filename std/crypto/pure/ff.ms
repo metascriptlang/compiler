@@ -1016,7 +1016,11 @@ when (c) {
 					j -= 1;
 				}
 			}
-			return wideFromMont(m, out, t);
+			const publicResult = wideFromMont(m, out, t);
+			wideWipe(out);
+			wideWipe(t);
+			wideWipe(xm);
+			return publicResult;
 		}
 		const count = 1 << wsize;
 		const table: uint64[][] = [m.wone, xm];
@@ -1052,10 +1056,10 @@ when (c) {
 			}
 		}
 		const result = wideFromMont(m, out, t);
-		if (!isPublic) {
-			for (let i = 1; i < count; i++) wideWipe(table[i]);
-			wideWipe(selected);
-		}
+		for (let i = 1; i < count; i++) wideWipe(table[i]);
+		wideWipe(selected);
+		wideWipe(out);
+		wideWipe(t);
 		return result;
 	}
 }

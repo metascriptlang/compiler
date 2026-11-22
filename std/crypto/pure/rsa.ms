@@ -333,9 +333,10 @@ function xorInto(target: uint8[], mask: Readonly<uint8[]>): void {
 }
 
 function mgf1(kind: int32, seed: Readonly<uint8[]>, length: int32): uint8[] {
-	const out: uint8[] = [];
+	const out = new Array<uint8>(length);
+	let filled = 0;
 	let counter = 0;
-	while (out.length < length) {
+	while (filled < length) {
 		const input = derJoin([
 			seed,
 			[
@@ -346,9 +347,7 @@ function mgf1(kind: int32, seed: Readonly<uint8[]>, length: int32): uint8[] {
 			],
 		]);
 		const block = hashOf(kind, input);
-		for (let i = 0; i < block.length && out.length < length; i++) out.push(
-			block[i],
-		);
+		for (let i = 0; i < block.length && filled < length; i++) out[filled++] = block[i];
 		wipeBytes(input);
 		wipeBytes(block);
 		counter += 1;
