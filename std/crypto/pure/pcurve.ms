@@ -11,7 +11,7 @@ import {
 	Limbs, Modulus, zeroLimbs, select, nonzero, mul, square, add, sub, opp, equal,
 	invert, pow, fromBytes, toBytes, toMontgomery, fromMontgomery,
 } from "./montgomery";
-import { declassify, valueBarrier } from "./secret";
+import { declassify, valueBarrier, wipeBytes } from "./secret";
 
 when (c) {
 	import { p256Windows, p384Windows, p256Multiples, p384Multiples } from "./pcurveBaseTable";
@@ -525,7 +525,10 @@ export function decodePoint(cm: Readonly<CurveMath>, s: Readonly<uint8[]>): Poin
 export function encodePoint(cm: Readonly<CurveMath>, p: Point): uint8[] | null {
 	const xy = affineBytes(cm, p);
 	if (xy == null) return null;
-	return [4, ...xy[0], ...xy[1]];
+	const encoded: uint8[] = [4, ...xy[0], ...xy[1]];
+	wipeBytes(xy[0]);
+	wipeBytes(xy[1]);
+	return encoded;
 }
 
 /** A square root of `a` (Montgomery form), or null when `a` is not a square. */

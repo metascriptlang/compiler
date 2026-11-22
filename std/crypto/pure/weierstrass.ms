@@ -14,7 +14,7 @@ import { Limbs, mul, add, equal, invert, nonzero, toMontgomery, fromMontgomery, 
 import { CurveMath, mulBase, mulSecret, mulDoubleBasePublic, affineBytes, decodePoint, encodePoint } from "./pcurve";
 import { hashOf } from "./hash";
 import { hmacOf } from "./hmac";
-import { declassify, wipeBytes } from "./secret";
+import { declassify, declassifyBytes, wipeBytes } from "./secret";
 
 when (js) {
 	import { bigPointValid, bigPublicPoint, bigEcdhShared, bigSignRaw, bigVerifyRaw, bigExpandPoint } from "./bigCurve";
@@ -283,11 +283,13 @@ function nonceFor(c: Readonly<Curve>, kind: int32, d: Readonly<uint8[]>, digest:
 	k = rekey(kind, k, [v, [1], seed]);
 	v = restep(kind, k, v);
 	wipeBytes(seed);
+	let streamLength = 0;
+	while (streamLength < c.size) streamLength += size;
 	while (true) {
-		const stream: uint8[] = [];
-		while (stream.length < c.size) {
+		const stream = new Array<uint8>(streamLength);
+		for (let at = 0; at < streamLength; at += size) {
 			v = restep(kind, k, v);
-			for (const b of v) stream.push(b);
+			for (let i = 0; i < size; i++) stream[at + i] = v[i];
 		}
 		const candidate = leftmost(c.size, stream);
 		wipeBytes(stream);
@@ -312,12 +314,17 @@ function signRaw(c: Readonly<Curve>, kind: int32, d: Readonly<uint8[]>, digest: 
 	wipeBytes(nonce);
 	const xy = point == null ? null : affineBytes(c.math, point);
 	if (xy == null) return null;
+	wipeBytes(xy[1]);
+	declassifyBytes(xy[0]);
 	const r = reduceBytes(order, xy[0], 0);
 	const rd = mul(order, toMontgomery(order, r), toMontgomery(order, scalar));
 	const sum = add(order, toMontgomery(order, digestScalar(c, digest)), rd);
 	const s = fromMontgomery(order, mul(order, invert(order, toMontgomery(order, k)), sum));
 	if (declassify(nonzero(order, r) & nonzero(order, s)) == 0) return null;
-	return derJoin([toBytes(order, r), toBytes(order, s)]);
+	const sBytes = toBytes(order, s);
+	const signature = derJoin([toBytes(order, r), sBytes]);
+	wipeBytes(sBytes);
+	return signature;
 }
 
 function verifyRaw(c: Readonly<Curve>, point: Readonly<uint8[]>, digest: Readonly<uint8[]>, raw: Readonly<uint8[]>): boolean {
