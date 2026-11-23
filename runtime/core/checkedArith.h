@@ -173,7 +173,7 @@ static inline int64_t msBlockEndOf(int64_t b, int64_t len, int64_t size) {
 /* A product of two varying int32 operands in a sum block: wrapped 2.2 us against 5.0 for msStickyWide_ (rtx clang -O3
    -march=native, 65536 terms, 2026-11-14); the block is refused unless msBlockProductFits proves no product overflowed. */
 #define msStickyMulMagI32(a, b, ma, mb) ({ int32_t __x = (int32_t)(a), __y = (int32_t)(b); \
-	(ma) |= (uint32_t)(__x ^ (__x >> 31)); (mb) |= (uint32_t)(__y ^ (__y >> 31)); (int32_t)((uint32_t)__x * (uint32_t)__y); })
+	(ma) |= __x < 0 ? 0u - (uint32_t)__x : (uint32_t)__x; (mb) |= __y < 0 ? 0u - (uint32_t)__y : (uint32_t)__y; (int32_t)((uint32_t)__x * (uint32_t)__y); })
 #define msStickyNegI8(a, bad) msStickyWide_(int8_t, -, 0, a, bad)
 #define msStickyNegI16(a, bad) msStickyWide_(int16_t, -, 0, a, bad)
 #define msStickyNegI32(a, bad) msStickyWide_(int32_t, -, 0, a, bad)
