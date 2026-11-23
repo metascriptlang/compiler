@@ -192,6 +192,7 @@ import "./raiserRuntimeLayout";
 import "./raiserSpliceMovesElements";
 import "./raiserValueUnionCopy";
 import "./raiserTypedStructRead";
+import "./raiserFetch";
 import "./sendableFunction";
 import "./slotRelation";
 import "./brandArrayRelations";
