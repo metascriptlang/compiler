@@ -57,6 +57,91 @@ median difference +0.6% at noise 0.3% (no mark); wall time noise 17% and max rss
 time and rss under that load show nothing. Not measured: Linux (`perf stat` and the `/usr/bin/time -f`
 fallback are written, not run), and `rt:` programs.
 
+## Measured 2026-11-23 — the Linux engine built in stages links with ThinLTO, or costs 3.6% CPU
+
+The Linux engine is now built in stages by the bundle against its glibc 2.31 stubs, as the Windows engine is
+(`engineStagePlan`), instead of bootstrapping with the host's compiler and linking glibc statically. The first staged
+engine (bundle `42801fd500ef`) followed the Windows release script, which sets no LTO; the Linux release build
+links its instrumented and final stages with ThinLTO, and so did the engine before (`f4ec8b24fbb0`). The second
+(`1b0b6b3a925b`, `StageHost.thinLto`) restores it. Both against the bundle before, on rtx in a `run-remote --quiet`
+window, one msc driving both arms with their own caches (`.probe/compileAB065.sh`, 3 reps, arms alternated); wall
+seconds, with the build's own CPU seconds where they differ; every cell quoted ran beside at most 1.0 foreign core
+(first row) and 0.41 (second).
+
+| staged engine against `f4ec8b24fbb0` | cold self-build `--lto=off` | its CPU | edit rebuild, 3 reps | `--danger` default (thin LTO) | its CPU | C-companion fixture cold |
+|---|---|---|---|---|---|---|
+| without ThinLTO `42801fd500ef`, tree `53c4da4b3c8`, builder `746ddd7bf0c` | 49.4-49.6 / 48.6-48.7 s | 252.5-252.8 / 243.8-244.2 s | 34.4-34.6 / 34.5-34.6 s | not quiet (4-19 foreign cores) | | 2.4 / 2.5 s |
+| with ThinLTO `1b0b6b3a925b`, tree `7a562a7851a`, builder `f66a1b9997f` | 46.7-47.3 / 46.9-47.1 s | 237.8-238.2 / 242.2-242.5 s | 33.7-33.9 / 33.6-33.7 s | 48.57-48.58 / 48.65-48.98 s | 264.6-265.6 / 268.9-269.1 s | 2.30-2.31 / 2.30-2.32 s |
+
+Without ThinLTO the engine spends 3.6% more CPU on a cold build in every rep; with it, 1.8% less than the engine
+before, and 1.4% less under the thin-LTO default. Edit rebuilds, the fixture and the produced msc (22,834,296 bytes
+in both arms of the second row) do not move. The two rows are not comparable with each other: tree and builder differ.
+
+| engine | bytes, stripped | links glibc | newest glibc symbol | build at 24 jobs on rtx |
+|---|---|---|---|---|
+| before (`f4ec8b24fbb0`) | 116,590,560 | statically | none | not measured here |
+| staged, no ThinLTO | 103,057,784 | dynamically, through the 2.31 stubs | GLIBC_2.30 | 582 s |
+| staged, ThinLTO | 116,493,080 | dynamically, through the 2.31 stubs | GLIBC_2.30 | 857 s |
+
+The bundle with the final engine passes `.probe/checks075.sh` and the scoreboard on rtx with no zig on `PATH`
+(672 s; the only FAIL is `cppCompanion` on wasm32-wasi); its archive is 52,819,732 bytes. Not measured: the same
+A/B on an arm64 Linux host, and the Windows engine with ThinLTO, which its release script does not use.
+
+## Measured 2026-11-21 to 2026-11-23 — the audit against `zig cc` closed: what each difference is now
+
+Supersedes the table of 2026-11-12 below ("what `zig cc` does on a host build"). Each row is equal to zig, better,
+or a decision recorded on the arc card; zig is `16d31ceed5` and 0.16.0. Evidence is the 075 bundles: the nine overlays
+rebuilt on rtx from pinned source by this tree's producers, each host's engine recovered byte for byte from its
+installed bundle (`.probe/extractEngine074.ms`; the identity matches the bundle's `sourceEngineIdentity` on rtx, d87 and
+a Mac), driven by the installed msc `26f8f1c3374`; the before column is the installed bundles of 2026-11-21.
+`.probe/checks075.sh` compiles and links each case through the bundle's configs.
+
+| | `zig cc` | bundle before | bundle now | verdict |
+|---|---|---|---|---|
+| CPU of a host build | the detected CPU | the detected CPU (2026-11-13) | same | equal |
+| `--danger` | `-O2` | `-O3` | same | decision (person: `--danger` stays `-O3`) |
+| `--release` LTO | none on macOS and Windows | thin everywhere | same | better (bench 2026-11-20) |
+| frame pointer, release | kept | none | same | decision (clang's default; told the person 2026-11-20) |
+| frame pointer, debug | kept (`src/Module.zig:214`) | kept on Linux and macOS, `none` on Windows x64 | `-fno-omit-frame-pointer` on every target | equal |
+| debug info, release | DWARF 4 / CodeView | none | same | decision (person: no debug info) |
+| stack protector | strong in debug | strong in debug | same | equal |
+| `__DATE__`, `__TIME__` | refused outside debug (`-Werror=date-time`, `src/Compilation.zig:6503`) | accepted | refused in `--release`/`--danger` | equal |
+| glibc of a host build | the host's (2.43 on rtx) | 2.31 | same | better: the program runs on older systems |
+| C++ shared library exports | its own API (hidden libc++) | 507 libc++/libc++abi/libunwind symbols in `.dynsym`, glibc and musl | 0 | equal |
+| `__atomic_*` for a wide atomic | in compiler-rt on every target (`lib/compiler_rt/atomics.zig`) | undefined at link on Linux and Windows | links on all nine targets, `wide 9 1` on rtx, m1m and d87 | equal |
+| musl executable | non-PIE, `-z now`, 16 MiB `PT_GNU_STACK` (`src/link/Lld.zig:221`, `:997`) | PIE code, lazy, size 0 | `-fno-PIE`, `BIND_NOW`, `0x1000000` | equal |
+| wasm | `lime1`, stack first, 16 MiB (1 MiB freestanding) | `generic`, 64 KiB stack | `lime1`, 257 pages wasi, 16 pages bare; wasm-ld 23 already puts the stack first | equal |
+| Windows link timestamp | the link time (`-BREPRO` only when asked) | the link time | `/Brepro`: two links a second apart are identical | better |
+| Windows debug PDB path | file name (`-PDBALTPATH`) | absolute | file name | equal |
+| macOS minimum version | host's version native (26.6.2 on this Mac), 13.0 named | 11.0 from the bundle sysroot, the SDK's (26.0) with Xcode | 11.0 both ways (m1m with Xcode: 26.0 → 11.0) | better: runs on more Macs |
+| compiler chosen without `--cc` | zig | the bundle, but a lookup before `resolveCC` (SBF, early cache keys) still found zig on `PATH` or in the MetaScript home | the bundle; zig only by `--cc=zig` | decision (person 2026-11-20) |
+| licence texts shipped | zig `LICENSE` | no APSL for the macOS headers, no LGPL for glibc's crt files | APSL 2.0 (`apple-oss-distributions/Libc` `Libc-1752.120.2`), LGPL 2.1 from the pinned kernel | better |
+| bytes of an LTO build across source paths | depend on the C file's path | same | same | equal, recorded: ThinLTO names promoted locals after `source_filename`, which `-ffile-prefix-map` does not rewrite, so `--trimpath` does not reach them; relative compile inputs would |
+
+Scoreboard (`platformMatrix.ms --compilers=bundle`, no zig on `PATH`): rtx 672 s on the final bundle
+`1b0b6b3a925b` (869 s on `f4ec8b24fbb0`), a Mac 969 s, d87 4004 s driven by a candidate msc; the only FAIL on each is
+`cppCompanion` on wasm32-wasi (libc++ 23 has no wasi branch; zig fails that row too). Archives: rtx 52,819,732
+bytes, a Mac 47,269,032, d87 48,882,752.
+
+Every program the scoreboard builds on one host for another was then run on its target host (2026-11-22): Linux
+x86_64 on rtx, macOS arm64 and x86_64 on m1m, Windows x64 on d87, Linux arm64 in the m1a VM. All ran, with one
+exception that is not the bundle's: `stackSmash` for windows-x64 cross-built by the installed msc, which lacks this
+tree's Windows debug guard; the d87 candidate's own build passes it. windows-arm64 programs ran nowhere.
+
+What zig still does that the bundle does not, 2026-11-23 (candidate of `7a562a7851a` on oci-u, bundle
+`8d670fd86dd5`, zig removed from `PATH`):
+
+| | `zig cc` | bundle | verdict |
+|---|---|---|---|
+| FreeBSD; Linux on a CPU other than x86_64 and arm64; musl on those CPUs | builds | refused by name: `error: native toolchain: prepared runtime for freebsd/amd64 is not installed in … → install a bundle that carries it, or select another compiler with --cc=zig or --cc=<path>` (the same for `linux/riscv64`) | decision: the scoreboard's targets are hand-picked; `--cc=zig` still builds the rest |
+| HCR images for another OS or CPU | builds | `--hcr --os=linux` for x86_64 and arm64 and `--hcr --os=windows --cpu=x86_64` build from Linux; windows arm64 stops in `runtime/hcrTls.h` (`#error … this Windows architecture has no HCR TLS adapter`), whatever the compiler | equal |
+| HCR warm rebuild (`examples/hcrApp`, 148 modules, `--watch-replay`, 12 saves, 2 rounds per arm, oci-u at load 20) | 916 ms [875-1056]; `cc -c` 23, image link 40; precompiled header and replayed driver plans | 890 ms [854-1038]; `cc -c` 53, image link 21; neither | equal in total; the header is the bundle's 30 ms to gain (`buildsPch` serves the zig driver only) |
+| a compiler to call outside msc (`zig cc`, `zig c++`, `zig ar`) | yes | the bundle's `bin/clang` with `--no-default-config --config=<bundle>/runtime/<target>.cfg`, an internal layout | open: no `msc` entry point for it |
+
+Carried forward, not rerun: the program-speed bench of 2026-11-20, because the configs of the host targets and the
+C runtimes they link are unchanged. Not verified: windows-arm64 programs running, the HCR rebuild on macOS and
+Windows, and an HCR rebuild on a quiet host.
+
 ## Measured 2026-11-21 — compile time of the final bundles against the bundles before them
 
 One msc (tree `a8fb2d8f5f4`, built by the installed msc `26f8f1c3374`) drives both arms in turn, each with its own
