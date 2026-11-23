@@ -18,6 +18,12 @@ void* msErrPayload = NULL;
 #include <stdarg.h>
 #include "runtime/core/errorf.h"
 
+#ifdef MS_UBSAN_LEAVES_SIGNALS
+const char* __ubsan_default_options(void) {
+	return "handle_segv=0:handle_sigbus=0:handle_sigfpe=0";
+}
+#endif
+
 #ifdef MS_ERRORF_OWN_FORMATTER
 typedef struct {
 	char text[256];

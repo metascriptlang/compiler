@@ -677,10 +677,12 @@ export function appendFlag(base: string, flag: string): string {
 // toolchain matches it with the compiler-rt runtime its bundle ships: the standalone one (file and line in
 // the message, as zig's) on Linux and Windows, the minimal one on macOS, where compiler-rt builds the
 // standalone one only as a dylib. A wasm build is forced to release, as zig's is, so it has none.
+const CRASH_KEEPS_ITS_SIGNAL = "-DMS_UBSAN_LEAVES_SIGNALS=1";
+
 export function debugUbFlags(opts: CliOptions): string {
 	if (opts.ccCompiler != CC_PREPARED || !debugUbChecks(opts)) return "";
 	const checks = `-fsanitize=${DEBUG_UB_CHECKS}`;
-	if (opts.targetOs == "windows" || opts.targetOs == "linux") return `${checks} -fno-sanitize-recover=undefined`;
+	if (opts.targetOs == "windows" || opts.targetOs == "linux") return `${checks} -fno-sanitize-recover=undefined ${CRASH_KEEPS_ITS_SIGNAL}`;
 	return `${checks} -fsanitize-minimal-runtime -fno-sanitize-recover=undefined`;
 }
 
@@ -2000,7 +2002,7 @@ test "a prepared debug build reports signed overflow with the runtime its target
 	musl.abi = "musl";
 	for (const standalone of [debugUbOptions("linux", MODE_DEBUG, ""), musl, debugUbOptions("windows", MODE_DEBUG, "")]) {
 		const flags = cliCompileFlags(standalone);
-		assert flags.contains(`${listed} -fno-sanitize-recover=undefined`) && !flags.contains("minimal");
+		assert flags.contains(`${listed} -fno-sanitize-recover=undefined -DMS_UBSAN_LEAVES_SIGNALS=1`) && !flags.contains("minimal");
 	}
 	assert !cliCompileFlags(debugUbOptions("wasm", MODE_DEBUG, "")).contains("-fsanitize");
 	for (const os of ["linux", "macos", "windows", "wasm"]) {
@@ -2008,6 +2010,7 @@ test "a prepared debug build reports signed overflow with the runtime its target
 	}
 	const explicit = cliCompileFlags(debugUbOptions("linux", MODE_DEBUG, "address"));
 	assert explicit.contains("-fsanitize=address") && !explicit.contains("minimal") && !explicit.contains(DEBUG_UB_CHECKS);
+	assert !explicit.contains("MS_UBSAN_LEAVES_SIGNALS") && !cliCompileFlags(debugUbOptions("macos", MODE_DEBUG, "")).contains("MS_UBSAN_LEAVES_SIGNALS");
 	assert !explicit.contains("-fno-sanitize-recover");
 	const zig = debugUbOptions("linux", MODE_DEBUG, "");
 	zig.ccCompiler = 0;
