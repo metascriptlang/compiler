@@ -96,7 +96,7 @@ import { DepsSection, defaultDepsSection, loadBuildConfig, targetMemoryMode } fr
 import { evaluateComptimeBlocks } from "./meta/comptime";
 import { expandMacros } from "./meta/expand";
 import { ensureHostTableLoaded, closeHostChildren } from "./meta/hostTable";
-import { CliOptions, Target, MODE_DANGER, MODE_RELEASE, MODE_DEBUG } from "./options";
+import { CliOptions, Target, CC_PREPARED, MODE_DANGER, MODE_RELEASE, MODE_DEBUG } from "./options";
 import { emitDeclarations, DeclarationModule } from "./declarations";
 import { callsWasmWrapper, wasmFunctionNames, wasmFunctionOf, withoutJsSideCode, withoutWasmFunctions } from "./wasmBoundary/placement";
 import { ThunkLine, applyInitThunks, callInitThunks, decodeThunks, encodeThunks, getterName, lineOf, movesToWasm, planInitThunks, thunkSource } from "./wasmBoundary/initOnce";
@@ -1681,6 +1681,24 @@ function existingPch(cFile: string, flags: string, mode: number, ccOption: numbe
 	return currentPch(files) ? files[2] : "";
 }
 
+test "a prepared compile's precompiled header is keyed by its mode, its flags and its compiler, so none can load another's" {
+	const dir = `${env.get("TEMP") != "" ? env.get("TEMP") : "/tmp"}/msc-pch-key-${performance.now()}`;
+	ensureDir(dir);
+	const source = `${dir}/mod.c`;
+	assert writeFile(source, "#include <string.h>\nint size(void) { return 1; }\n").ok;
+	const clang = "/prepared/bin/clang --no-default-config";
+	const base = pchFiles(source, "-DMSC_NATIVE_TOOLCHAIN_a=1", MODE_DEBUG, CC_PREPARED, clang);
+	assert base.length == 3;
+	assert pchFiles(source, "-DMSC_NATIVE_TOOLCHAIN_a=1", MODE_DEBUG, CC_PREPARED, clang)[2] == base[2];
+	assert pchFiles(source, "-DMSC_NATIVE_TOOLCHAIN_a=1", MODE_RELEASE, CC_PREPARED, clang)[2] != base[2];
+	assert pchFiles(source, "-DMSC_NATIVE_TOOLCHAIN_b=1", MODE_DEBUG, CC_PREPARED, clang)[2] != base[2];
+	assert pchFiles(source, "-DMSC_NATIVE_TOOLCHAIN_a=1", MODE_DEBUG, CC_PREPARED, "/prepared/bin/clang --no-default-config --config=/prepared/x.cfg")[2] != base[2];
+	assert writeFile(source, "#include <stdio.h>\nint size(void) { return 1; }\n").ok;
+	assert pchFiles(source, "-DMSC_NATIVE_TOOLCHAIN_a=1", MODE_DEBUG, CC_PREPARED, clang)[2] != base[2];
+	remove(source);
+	remove(dir);
+}
+
 interface HcrWarmLink {
 	image: string;
 	flags: string;
@@ -1728,7 +1746,7 @@ function dispatchCompileJobs(jobs: ModuleCompileJob[], mode: number, ccOption: n
 		const args = parts.value;
 		const shared = usePlans ? compilePlanFor(j.cFile, j.depFile != "", j.flags, mode, ccOption, ccBinary) : NO_PLAN;
 		const plan: CcPlan = { exe: shared.exe, args: [...shared.args], input: shared.input, output: shared.output, outputStem: shared.outputStem, deps: shared.deps, implib: shared.implib, implibStub: shared.implibStub };
-		const pch = usePlans ? existingPch(j.cFile, j.flags, mode, ccOption, ccBinary) : "";
+		const pch = usePlans && !isCppFile(j.cFile) ? existingPch(j.cFile, j.flags, mode, ccOption, ccBinary) : "";
 		futures.push(spawn(() => {
 			let r = compileCFile(j.cFile, j.oFile, j.depFile, args, plan, pch);
 			if (!r.ok && r.error.exitCode == 0) {

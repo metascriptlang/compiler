@@ -25,7 +25,7 @@ import { writeStderr } from "std/io";
 import { CliOptions, CC_PREPARED, MODE_DEBUG, MODE_DANGER, MODE_RELEASE, DEBUG_UB_CHECKS, debugUbChecks, buildCpu, namesTarget, newCliOptions, applyArgs } from "./options";
 import { renameReplace, atomicWriteFile, stopBuild, setRecoverableBuild, BUILD_STOPPED } from "./io";
 import { writeTmp } from "../utils/stampDirs";
-import { resolveRuntimeDir } from "../utils/path";
+import { resolveRuntimeDir, metascriptHome } from "../utils/path";
 import { cacheRoot } from "./package/cache";
 import { splitCcFlags, quoteCcArg } from "../utils/commandLine";
 
@@ -1382,20 +1382,25 @@ export function includePrefix(source: string): string {
 	return source.substring(0, end);
 }
 
+function servesPch(ccOption: number, command: Readonly<ToolCommand>): boolean {
+	return isZigDriver(command) || (ccOption == CC_PREPARED && basename(command.path).toLowerCase().indexOf("clang", 0) >= 0);
+}
+
 export function buildsPch(ccOption: number, ccBinary: string, mode: number): boolean {
 	const parts = objectCompileArgs(ccOption, ccBinary, false, mode, "");
-	return parts.ok && isZigDriver(parts.value.command);
+	return parts.ok && servesPch(ccOption, parts.value.command);
 }
 
 export function buildPch(header: string, pch: string, depFile: string, extraFlags: string, mode: number, ccOption: number, ccBinary: string): boolean {
 	const parts = objectCompileArgs(ccOption, ccBinary, false, mode, extraFlags);
-	if (!parts.ok || !isZigDriver(parts.value.command)) return false;
+	if (!parts.ok || !servesPch(ccOption, parts.value.command)) return false;
 	const args: string[] = [];
 	for (const arg of parts.value.lead) args.push(arg);
 	const rtDir = resolveRuntime();
 	if (rtDir != "") args.push(`-iquote${dirname(dirname(rtDir))}`);
 	const tmp = writeTmp(pch, "");
 	if (tmp == "") return false;
+	if (!isZigDriver(parts.value.command)) args.push("-c");
 	args.push("-Xclang");
 	args.push("-fno-pch-timestamp");
 	args.push("-x");
@@ -1614,6 +1619,7 @@ export function compileCFile(cFile: string, oFile: string, dependencyFile: strin
 		args.push("-Xclang");
 		args.push(`-object-file-name=${objectName}`);
 	}
+	const directArgs = pch != "" && plan.exe == "" ? ["-include-pch", pch, ...args] : args;
 	let r: Result<string, ProcessError> = Result.err(processError(ProcessErrorKind.Unknown, command.path, "not run"));
 	let planned = false;
 	if (plan.exe != "") {
@@ -1632,7 +1638,7 @@ export function compileCFile(cFile: string, oFile: string, dependencyFile: strin
 			planned = r.ok;
 		}
 	}
-	if (!planned) r = runCc(command, args);
+	if (!planned) r = runCc(command, directArgs);
 	if (!r.ok) {
 		remove(tmp);
 		if (depTmp != "") remove(depTmp);
@@ -2357,6 +2363,60 @@ test "a precompiled header zig serves from its cache after the header is rewritt
 	assert runCc(parts.value.command, args).ok;
 	for (const name of ["prefix.h", "use.c", "first.pch", "second.pch", "use.o"]) remove(`${dir}/${name}`);
 	remove(dir);
+}
+
+function installedBundleClang(): string {
+	const clang = join(metascriptHome(), `msc-toolchain/bin/clang${platform == "windows" ? ".exe" : ""}`);
+	return exists(clang) ? `${quoteCcArg(clang)} --no-default-config` : "";
+}
+
+function bundlePchDir(): string {
+	const base = env.get("TEMP") != "" ? env.get("TEMP") : "/tmp";
+	const dir = `${base}/msc-bundle-pch-${performance.now()}`;
+	ensureDir(dir);
+	writeFile(`${dir}/prefix.h`, "typedef int word;\n");
+	writeFile(`${dir}/use.c`, "word size(void) { return 3; }\n");
+	writeFile(`${dir}/link.cfg`, "-nostdlib\n-Xlinker --error-limit=0\n");
+	return dir;
+}
+
+test "a precompiled header the prepared bundle builds is the one its compile loads" {
+	const bundle = installedBundleClang();
+	if (bundle == "") return;
+	const dir = bundlePchDir();
+	const clang = `${bundle} --config=${dir}/link.cfg`;
+	assert buildsPch(CC_PREPARED, clang, 0);
+	assert buildPch(`${dir}/prefix.h`, `${dir}/prefix.pch`, `${dir}/prefix.pch.d`, "-DWIDE=1", 0, CC_PREPARED, clang);
+	const parts = objectCompileArgs(CC_PREPARED, clang, false, 0, "-DWIDE=1");
+	assert parts.ok;
+	const loaded = compileCFile(`${dir}/use.c`, `${dir}/use.o`, "", parts.value, NO_PLAN, `${dir}/prefix.pch`);
+	assert loaded.ok;
+	const other = objectCompileArgs(CC_PREPARED, clang, false, 0, "-DWIDE=2");
+	assert other.ok;
+	assert !compileCFile(`${dir}/use.c`, `${dir}/other.o`, "", other.value, NO_PLAN, `${dir}/prefix.pch`).ok;
+	for (const name of ["prefix.h", "use.c", "prefix.pch", "prefix.pch.d", "use.o", "other.o", "link.cfg"]) remove(`${dir}/${name}`);
+	remove(dir);
+}
+
+test "a prepared compile fails loudly when its precompiled header no longer matches the header" {
+	const bundle = installedBundleClang();
+	if (bundle == "") return;
+	const dir = bundlePchDir();
+	const clang = `${bundle} --config=${dir}/link.cfg`;
+	assert buildPch(`${dir}/prefix.h`, `${dir}/prefix.pch`, `${dir}/prefix.pch.d`, "", 0, CC_PREPARED, clang);
+	writeFile(`${dir}/prefix.h`, "typedef int word;\ntypedef long wide;\n");
+	const parts = objectCompileArgs(CC_PREPARED, clang, false, 0, "");
+	assert parts.ok;
+	assert !compileCFile(`${dir}/use.c`, `${dir}/use.o`, "", parts.value, NO_PLAN, `${dir}/prefix.pch`).ok;
+	for (const name of ["prefix.h", "use.c", "prefix.pch", "prefix.pch.d", "use.o", "link.cfg"]) remove(`${dir}/${name}`);
+	remove(dir);
+}
+
+test "only a prepared clang or zig builds a precompiled header" {
+	assert buildsPch(CC_PREPARED, "/prepared/bin/clang --no-default-config", 0);
+	assert buildsPch(0, "zig cc", 0);
+	assert !buildsPch(0, "/usr/bin/clang", 0);
+	assert !buildsPch(0, "gcc", 0);
 }
 
 test "trim mode maps the project root before the support and package roots, which win where nested" {
