@@ -1,5 +1,5 @@
 import { cwd, platform } from "std/process";
-import { ensureDir, exists, join, removeAll, writeFile } from "std/fs";
+import { basename, ensureDir, exists, join, removeAll, writeFile } from "std/fs";
 import { randomUUIDSync } from "std/crypto";
 import { sha256File } from "./fileDigest";
 import {
@@ -128,7 +128,7 @@ function refusalCases(dir: string): void {
 		work, output, jobs: 4, tools: TOOLS, bundle: "",
 	};
 	const mismatch = prepareSourceEngine(request);
-	expectRefusal(mismatch, tarball + ": sha256 " + digest.value + ", expected " + LLVM_PROJECT.sha256,
+	expectRefusal(mismatch, basename(tarball) + ": sha256 " + digest.value + ", expected " + LLVM_PROJECT.sha256,
 		"a tarball whose digest differs from the pinned llvm-project, named with both digests");
 	expect(!exists(join(work, "src")),
 		"a digest mismatch is refused before extraction");

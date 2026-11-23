@@ -1,5 +1,5 @@
 import { cwd, platform } from "std/process";
-import { dirname, ensureDir, exists, isDir, isFile, join, readFile, removeAll, writeFile } from "std/fs";
+import { basename, dirname, ensureDir, exists, isDir, isFile, join, readFile, removeAll, writeFile } from "std/fs";
 import { randomUUIDSync } from "std/crypto";
 import {
 	TargetRuntimeRequest, compilerFlags, darwinBuiltinsCommand, darwinBuiltinsPath,
@@ -231,7 +231,7 @@ function refusalCases(dir: string): void {
 	const digest = sha256File(file);
 	if (!digest.ok) { throw new Error(digest.error); }
 	expectRefusal(prepareTargetRuntime({ ...request, engine }),
-		file + ": sha256 " + digest.value + ", expected " + LLVM_PROJECT.sha256,
+		basename(file) + ": sha256 " + digest.value + ", expected " + LLVM_PROJECT.sha256,
 		"a tarball whose digest differs from the pinned llvm-project, named with both digests");
 	expect(!exists(join(dir, "work")) && !exists(join(dir, "overlay")),
 		"a refused request extracts and publishes nothing");
