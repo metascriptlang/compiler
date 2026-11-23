@@ -988,7 +988,7 @@ still gates every land; these nodes run beside it. What the code cannot say, mea
   `--dry-run`): the phases and their width, the host's admission and the BUSY record, tier
   selection, the reruns through `-DrerunBase`, the verdict, the ledgers, the pruned known reds and
   the builder a green gate leaves. It is not what `tools/wt.sh land` or the queue runs: `gate.sh`
-  still is. It refuses by name only Windows. Each row is the two tools on two clones of one tree
+  still is. Each row is the two tools on two clones of one tree
   on rtx, 2026-11-19, `GATE_QUEUE=0 GATE_PAR=4`; "the same" is every `gate:` line after times and
   clone paths are taken out:
 
@@ -1020,6 +1020,31 @@ still gates every land; these nodes run beside it. What the code cannot say, mea
   also printed two `gate: waiting` lines while the host was busy. In the rerun row `gate.sh` ended
   RED on `rcFamilyMismatchAborts [drc]`, a guard that is red now and then, and `gate.ms` GREEN in
   a run where that guard passed.
+
+- **`gate run` drives a gate on native Windows (Git Bash) as `tools/gate.sh` does**: the candidate
+  is `out/gate/msc.exe`, the builder at the tree root is `msc.exe` (its green copy `msc.green.exe`,
+  `.prev` and `.key` named without the `.exe`), a job past its limit has its whole process tree
+  stopped with `taskkill /T /F /PID` because `std/process` refuses `ownProcessGroup` there, the
+  host's idle time is read from `/proc/stat` through Git Bash's `head`, and only the lanes that
+  `gate.sh` runs through the graph on Windows (`boundary build cache crypto guard suite tests`)
+  are driven: any other lane is refused by name, where `gate.sh` runs it directly. A process
+  killed by `kill -TERM` ends with exit code 3840 (15 * 256), not 143: Windows has no signals, and
+  the job tests state that code. `gate.sh` and `gate.ms` on one clone on d87 (native Windows),
+  2026-11-23, `GATE_QUEUE=0 GATE_TRIAGE=0`, `--lanes build,boundary,cache`, one after the other:
+
+  ```
+  gate.sh   RED in 47m28s   build 0 red · boundary 2 new · cache 0 red
+  gate.ms   RED in 36m22s   build 0 red · boundary 2 new · cache 0 red
+  ```
+
+  Every `gate:` line is the same after times are taken out, except that `gate.sh` prints
+  `gate: lanes run through the build graph (…)` and `gate.ms` does not, and the two `new:` boundary
+  reds are the same names (`a node running past the store's scratch age keeps its scratch through
+  another msc's sweep`, and a `setup: read C:/tmp/msc-native-boundary-…` failure whose directory
+  number differs per run). Not run on Windows: the queue (`GATE_QUEUE=0`: `gate.ms` asks `kill -0`
+  and `tasklist` whether a row's process lives, and writes its Windows process id where `gate.sh`
+  writes the shell's, so `gate.sh` reads a `gate.ms` row as dead), reruns, `--record`, a lane
+  outside the list above, and a gate that ends with a kept builder promoted over `msc.exe`.
 
 - **`gate run` waits its turn among this machine's gates as `tools/gate.sh` does**
   (`tools/gate/queue.ms`): one row per gate under `~/.metascript/gates`, named by the process's own
