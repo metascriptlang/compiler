@@ -1,4 +1,6 @@
 import { compileToJS } from "../helpers";
+import { cwd, env, execFileCapture } from "std/process";
+import { ensureDir, readFile, writeFile } from "std/fs";
 
 const VEC2 = "struct Vec2 { x: float32; y: float32; }\nfunction vec2(x: float32, y: float32): Vec2 { return { x: x, y: y }; }\nfunction sum(x: float32, y: float32): float32 { return x + y; }\n";
 
@@ -26,4 +28,81 @@ test "a struct parameter a nested closure captures is copied on entry" {
 		+ "const v: Vec2 = { x: 3.0, y: 4.0 };\nconsole.log(`${a7(v)()}`);\n");
 	assert js.ok;
 	if (js.ok) { assert js.value.contains("p = msValCopy_"); }
+}
+
+// Across modules the decision is made once every module is lowered: a.ms is lowered before b.ms (the
+// import cycle puts it first), so its routines call b's before b is lowered. Built and run with the
+// compiler under test, $MSC else ./msc; the corpus program of the same name prints the result on every lane.
+const CYCLE_MAIN = "import { Vec2, gv, twice } from \"./b\";\nimport { scaled, readsAfter } from \"./a\";\n"
+	+ "const v: Vec2 = { x: 3, y: 4 };\nconsole.log(`${scaled(v)} ${twice(v)} ${readsAfter(gv)} ${gv.x}`);\n";
+const CYCLE_A = "import { Vec2, total, bump } from \"./b\";\n"
+	+ "export function scaled(p: Vec2): int32 { return total(p.x, p.y) * 2; }\n"
+	+ "export function readsAfter(p: Vec2): int32 { bump(); return p.x; }\n";
+const CYCLE_B = "import { scaled } from \"./a\";\nexport struct Vec2 { x: int32; y: int32; }\nexport let gv: Vec2 = { x: 1, y: 1 };\n"
+	+ "export function total(x: int32, y: int32): int32 { return x + y; }\nexport function bump(): void { gv.x = 9; }\n"
+	+ "export function twice(p: Vec2): int32 { return scaled(p); }\n";
+
+function compilerPath(): string {
+	const named = env.get("MSC");
+	if (named != "") return named.startsWith("/") ? named : `${cwd()}/${named}`;
+	return `${cwd()}/msc`;
+}
+
+function cycleSandbox(name: string): string {
+	const dir = `${cwd()}/out/valueParamCopy-${name}-${performance.now().toString()}`;
+	ensureDir(dir);
+	for (const [file, text] of [["main.ms", CYCLE_MAIN], ["a.ms", CYCLE_A], ["b.ms", CYCLE_B]]) {
+		if (!writeFile(`${dir}/${file}`, text).ok) throw new Error("cannot write " + dir);
+	}
+	return dir;
+}
+
+function build(dir: string, args: string[]): string {
+	const r = execFileCapture(compilerPath(), args, dir);
+	return r.ok ? "" : "FAILED " + r.error.output + r.error.errorOutput;
+}
+
+// The first statement of the named function's body.
+function entryOf(js: string, name: string): string {
+	let at = js.indexOf(`function ${name}__`);
+	if (at < 0) at = js.indexOf(`function ${name}(`);
+	if (at < 0) return `no function ${name}`;
+	const start = js.indexOf("\n", at) + 1;
+	return js.slice(start, js.indexOf("\n", start)).trim();
+}
+
+function treeFile(tree: string, source: string): string {
+	const manifest = readFile(`${tree}/_manifest.json`);
+	if (!manifest.ok) return "";
+	const key = `/${source}", "out": "`;
+	const at = manifest.value.indexOf(key);
+	if (at < 0) return "";
+	const from = at + key.length;
+	const file = readFile(`${tree}/${manifest.value.slice(from, manifest.value.indexOf("\"", from))}`);
+	return file.ok ? file.value : "";
+}
+
+test "a struct parameter whose callee in a module lowered later writes nothing is not copied on entry in the bundle" {
+	const dir = cycleSandbox("bundle");
+	const built = build(dir, ["build", "main.ms", "--target=js", `--output=${dir}/bundle.js`]);
+	assert built == "", built;
+	const js = readFile(`${dir}/bundle.js`);
+	assert js.ok;
+	if (!js.ok) return;
+	assert !entryOf(js.value, "scaled").startsWith("p = msValCopy_"), entryOf(js.value, "scaled");
+	assert !entryOf(js.value, "twice").startsWith("p = msValCopy_"), entryOf(js.value, "twice");
+	assert entryOf(js.value, "readsAfter").startsWith("p = msValCopy_"), entryOf(js.value, "readsAfter");
+	const r = execFileCapture("node", [`${dir}/bundle.js`]);
+	assert r.ok && r.value.trim() == "14 14 1 9", r.ok ? r.value : r.error.errorOutput;
+}
+
+test "a struct parameter whose callee in a module lowered later writes nothing is not copied on entry in the split tree" {
+	const dir = cycleSandbox("split");
+	const built = build(dir, ["build", "main.ms", "--target=js", "--split", `--output=${dir}/tree`]);
+	assert built == "", built;
+	const a = treeFile(`${dir}/tree`, "a.ms");
+	const b = treeFile(`${dir}/tree`, "b.ms");
+	assert !entryOf(a, "scaled").startsWith("p = msValCopy_"), entryOf(a, "scaled");
+	assert !entryOf(b, "twice").startsWith("p = msValCopy_"), entryOf(b, "twice");
+	assert entryOf(a, "readsAfter").startsWith("p = msValCopy_"), entryOf(a, "readsAfter");
 }
