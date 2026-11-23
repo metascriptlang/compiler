@@ -20,41 +20,58 @@ run against the table of the same host only.
 
 ## rtx, both arms for the host CPU — AMD Ryzen 9 9950X, Linux x86_64, rustc 1.99.1
 
-Main `29ab5cd360b`, 2026-11-22, `src/bench/run.sh iter 7` (median of seven runs) in a quiet window
-(`run-remote.sh --host rtx --quiet 20`): load 5.2 before, 1.6 after. `candidate` is `--release` with the
-compiler's default `-march=native`; `rust` is `rustc -C opt-level=3 -C target-cpu=native`. Nim and node were
-not rerun. The table of 2026-11-19 on main `53607cfef40` read 32.018 on the eager row and 1.012 on the indexed
-row.
+Main `c9f14fe9286`, 2026-11-24, `src/bench/run.sh iter 7` (median of seven runs) in a quiet window
+(`run-remote.sh --host rtx --quiet 25`, arms `candidate rust`): load 2.6 before, 1.5 after. `candidate` is
+`--release` with the compiler's default `-march=native`; `rust` is `rustc -C opt-level=3 -C target-cpu=native`.
+Nim and node were not rerun. The table of 2026-11-22 on main `29ab5cd360b` read 1.31 on the generator row, 1.56 on
+zip and 1.13 on range.
 
 | row | candidate us/op | rust | ms/rust |
 |---|---|---|---|
-| indexed for int32[] | 1.694 | 0.988 | 1.71 **slower** |
-| for-of int32[] | 1.011 | 1.005 | 1.01 |
-| for-of Vec<int32> | 0.99 | 1 | 0.99 |
-| for-of values() | 1.01 | 0.998 | 1.01 |
-| for-of keys() | 1.01 | 0.994 | 1.02 |
-| for-of entries() | 1.285 | 1.019 | 1.26 **slower** |
-| for-of nested 256x256 | 2.185 | 1.701 | 1.28 **slower** |
-| generator | 0.786 | 0.602 | 1.31 **slower** |
-| nested generator | 0.782 | 0.602 | 1.30 **slower** |
-| Iterator.range float64 | 36.117 | 31.858 | 1.13 **slower** |
-| chain for-of | 20.844 | 14.943 | 1.39 **slower** |
-| chain reduce | 20.957 | 14.995 | 1.40 **slower** |
-| chain stored in a function | 20.936 | 15.043 | 1.39 **slower** |
-| map toArray | 2.967 | 2.527 | 1.17 **slower** |
-| zip product | 2.642 | 1.694 | 1.56 **slower** |
-| eager map filter reduce | 19.247 | 16.084 | 1.20 **slower** |
+| indexed for int32[] | 1.068 | 0.989 | 1.08 |
+| for-of int32[] | 1.013 | 0.994 | 1.02 |
+| for-of Vec<int32> | 0.98 | 0.991 | 0.99 |
+| for-of values() | 1.006 | 1.005 | 1.00 |
+| for-of keys() | 1.008 | 0.993 | 1.02 |
+| for-of entries() | 1.271 | 1.01 | 1.26 **slower** |
+| for-of nested 256x256 | 2.167 | 1.705 | 1.27 **slower** |
+| generator | 0.6 | 0.597 | 1.01 |
+| nested generator | 0.601 | 0.596 | 1.01 |
+| Iterator.range float64 | 33.533 | 31.727 | 1.06 |
+| chain for-of | 20.791 | 14.907 | 1.39 **slower** |
+| chain reduce | 20.586 | 14.893 | 1.38 **slower** |
+| chain stored in a function | 20.57 | 14.861 | 1.38 **slower** |
+| map toArray | 2.929 | 2.491 | 1.18 **slower** |
+| zip product | 1.766 | 1.682 | 1.05 |
+| eager map filter reduce | 17.532 | 15.907 | 1.10 **slower** |
 
-The indexed row depends on the binary, not on this compiler's code for the loop: the same function in a smaller
-program built by the same candidate in the same window read 1.03, and on 2026-11-19 the two programs read the
-other way round (this kit 1.012, the smaller program 1.53). Traced on rtx 2026-11-21: the two binaries read 1.72 and
-1.09 over three rounds, while the C of `indexedSum` and the machine code of both bench closures are the same but for
+Why the rows behind Rust stay behind, each measured on rtx in the windows named:
+
+- **entries**: each step checks that the index it pairs with the value is an exact integer, in a loop that is
+  bound by its arithmetic; with the checks off the row reads as Rust (2026-11-22).
+- **chain**: Rust unrolls `take(n)` only when `n` is a constant, which the kit's Rust twin is; against a twin with
+  a runtime limit the row reads about 1.15. The candidate counts `take` in a number, and counting it in an integer
+  measured twice as slow (2026-11-22).
+- **map toArray**: each element pays its overflow check, kept sticky and asked once per block; with the checks off
+  the row reads as Rust (2026-11-22).
+- **eager**: Rust's row collects in place and allocates nothing; the candidate allocates the mapped and the filtered
+  array (the stage table below, 2026-11-22).
+- **nested**: the overflow check. Each 256-element row is one short sum block: per 64 elements the candidate's loop
+  runs 4 loads, 4 shifts, 4 adds and 4 ternary ORs for the magnitude where Rust runs 4 adds from memory, and each row
+  ends in two horizontal reductions instead of one. A one-file twin on rtx (load 44, min of five, 2026-11-24) read
+  2.365 us `--release`, 1.979 `--danger` and 1.816 for Rust; summing every row in one block instead changed nothing
+  (2.920 against 2.914 us on the kit's own C, 2026-11-23).
+
+The indexed row depends on the binary, not on this compiler's code for the loop: on 2026-11-22 this kit read 1.71
+while the same function in a smaller program built by the same candidate in the same window read 1.03, and on
+2026-11-19 the two programs read the other way round (this kit 1.012, the smaller program 1.53). Traced on rtx
+2026-11-21: the two binaries read 1.72 and 1.09 over three rounds, while the C of `indexedSum` and the machine code of both bench closures are the same but for
 addresses, the array's data sits at the same address in both (gdb), and a C model of the loop reads 1.00 to 1.06 us at
 every data offset mod 64. Only the code's placement differs (the kit's loop starts on a 64-byte boundary, the smaller
 program's 48 bytes past one), so the row moves with the binary's layout on this CPU, not with the compiler's loop; read
 any row against its stage binary before acting on it.
 
-The eager row by stage, same window, spread under 2% (us/op; the filter stage alone, 43,647 of 65,536 kept):
+The eager row by stage, in the 2026-11-22 window, spread under 2% (us/op; the filter stage alone, 43,647 of 65,536 kept):
 
 | filter stage | us/op |
 |---|---|
