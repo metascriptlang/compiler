@@ -197,3 +197,23 @@ test "loop span cache: a let closure keeps the heap cell" {
 	assert !c.startsWith("error:"), c.slice(0, 400);
 	assert !c.includes("dollarspan_"), "a call through a reassignable closure was admitted";
 }
+
+const ROWS = `
+function gridMax(rows: int32[][]): int32 {
+	let best: int32 = 0;
+	for (const row of rows) {
+		for (const x of row) {
+			if (x > best) best = x;
+		}
+	}
+	return best;
+}
+const g: int32[][] = [[1, 2], [3]];
+console.log(gridMax(g));`;
+
+test "loop span cache: a row read through a span stays a cursor, as without the span" {
+	const c = emitted(ROWS, true);
+	assert !c.startsWith("error:"), c.slice(0, 400);
+	assert c.includes("dollarspan_"), "the inner loop is not cached";
+	assert !c.includes("msIncref(dollarborrow_"), "the row is copied per step";
+}
