@@ -18,8 +18,8 @@ import { RaiserModule } from "../raiser/module";
 import { RaiserContext } from "../raiser/context";
 import { RaiserValue, RaiserValueKind } from "../raiser/value";
 import { RaiserHostFn, RaiserHostValue, boxVoid, copyToHost, copyToVm, returnToVm } from "../raiser/marshal";
-import { HostCapability, registerHostFn, routeHostFnThroughSystem, raiseFromHost, activeHostArrayHeap, activeHostObjectHeap, setActiveHostHeaps } from "../raiser/hostRegistry";
-import { RaiserVM, RaiserInPlaceHostFn, registerInPlaceHostFn, vmCallHeld, vmDumpStack, vmReleaseRun, vmRunDueTimers, vmNextTimerDelayMs, vmDropPendingWork } from "../raiser/vm";
+import { HostCapability, HostRoutines, registerHostFn, routeHostFnThroughSystem, raiseFromHost, activeHostArrayHeap, activeHostObjectHeap, setActiveHostHeaps, createHostRoutines, addHostRoutine, activeHostRoutines, setActiveHostRoutines } from "../raiser/hostRegistry";
+import { RaiserVM, RaiserInPlaceHostFn, registerInPlaceHostFn, addInPlaceHostRoutine, vmCallHeld, vmDumpStack, vmReleaseRun, vmRunDueTimers, vmNextTimerDelayMs, vmDropPendingWork } from "../raiser/vm";
 import { liveCellBlocks } from "../raiser/memory";
 import { ledgerAudits } from "../raiser/ledger";
 import { setHostRuntimeDir, resolveRuntimeDir } from "../utils/path";
@@ -51,6 +51,7 @@ export interface Interpreter {
 	run: RaiserContext | null;
 	output: string[];
 	system: System | null;
+	routines: HostRoutines;
 	artifact: LoadedArtifact | null;   // the saved program loadProgram or reloadProgram ran last
 	registry: RaiserRegistry | null;   // its symbols, which an in-place reload keeps
 }
@@ -168,19 +169,35 @@ function savingFor(interp: Interpreter, targetOs: string): Result<Interpreter, s
 	if (definedValue(opts.defines, "os") == definedValue(interp.opts.defines, "os")) return Result.ok(interp);
 	for (const dir of interp.opts.resolve.searchPaths) opts.resolve.searchPaths.push(dir);
 	opts.project = unboundProjectConfig(interp.opts.project);
-	return Result.ok({ opts, session: createBuildSession(true), run: null, output: [], system: interp.system, artifact: null, registry: null });
+	return Result.ok({ opts, session: createBuildSession(true), run: null, output: [], system: interp.system, routines: interp.routines, artifact: null, registry: null });
 }
 
 function underGuestConfig<T>(interp: Interpreter, compile: () => T): T {
 	const host = getParserDefines();
 	const hostProject = installedProjectConfig();
+	const hostRoutines = activeHostRoutines();
 	setParserDefines(interp.opts.defines);
 	installProjectConfig(interp.opts.project);
+	setActiveHostRoutines(interp.routines);
 	try {
 		return compile();
 	} finally {
 		setParserDefines(host);
 		installProjectConfig(hostProject);
+		setActiveHostRoutines(hostRoutines);
+	}
+}
+
+function asInterpreter<T>(system: System | null, routines: HostRoutines, work: () => T): T {
+	const outerSystem = activeSystem();
+	const outerRoutines = activeHostRoutines();
+	setActiveSystem(system);
+	setActiveHostRoutines(routines);
+	try {
+		return work();
+	} finally {
+		setActiveSystem(outerSystem);
+		setActiveHostRoutines(outerRoutines);
 	}
 }
 
@@ -196,7 +213,7 @@ export function createInterpreter(runtimeRoot: string, searchPaths: string[] = [
 	}
 	setHostRuntimeDir(runtimeRoot);
 	const sandbox = system != null ? readingRuntimeFromMachine(system, [runtimeRoot, resolveRuntimeDir()]) : null;
-	return Result.ok({ opts, session: createBuildSession(true), run: null, output: [], system: sandbox, artifact: null, registry: null });
+	return Result.ok({ opts, session: createBuildSession(true), run: null, output: [], system: sandbox, routines: createHostRoutines(), artifact: null, registry: null });
 }
 
 function errorAt(file: string, message: string): Diagnostic {
@@ -204,13 +221,7 @@ function errorAt(file: string, message: string): Diagnostic {
 }
 
 export function evalModule(interp: Interpreter, path: string): Result<Evaluation, Diagnostic[]> {
-	const outer = activeSystem();
-	setActiveSystem(interp.system);
-	try {
-		return evaluate(interp, path);
-	} finally {
-		setActiveSystem(outer);
-	}
+	return asInterpreter(interp.system, interp.routines, () => evaluate(interp, path));
 }
 
 function evaluate(interp: Interpreter, path: string): Result<Evaluation, Diagnostic[]> {
@@ -300,26 +311,21 @@ function startedRun(loaded: LoadedRun): Result<RaiserContext, LoadError> {
 // A program `saveProgram` wrote, checked and run as `evalModule` runs one; the host routines it calls must be registered first.
 export function loadProgram(bytes: Uint8Array, system: System | null = null): Result<Interpreter, LoadError> {
 	ensureHostTableLoaded();
-	const outer = activeSystem();
-	setActiveSystem(system);
-	try {
+	const routines = createHostRoutines();
+	return asInterpreter(system, routines, (): Result<Interpreter, LoadError> => {
 		const loaded = runSavedProgram(rawBytes(bytes), ["program"]);
 		if (!loaded.ok) return Result.err(loaded.error);
 		const run = startedRun(loaded.value);
 		if (!run.ok) return Result.err(run.error);
-		return Result.ok({ opts: raiserOptions(), session: createBuildSession(true), run: run.value, output: loaded.value.output, system, artifact: loaded.value.artifact, registry: loaded.value.registry });
-	} finally {
-		setActiveSystem(outer);
-	}
+		return Result.ok({ opts: raiserOptions(), session: createBuildSession(true), run: run.value, output: loaded.value.output, system, routines, artifact: loaded.value.artifact, registry: loaded.value.registry });
+	});
 }
 
 // A changed program for the one `interp` runs, in a fresh VM: its module state starts over. A refusal leaves the running program as it was.
 export function reloadProgram(interp: Interpreter, bytes: Uint8Array): Result<Reload, LoadError> {
 	if (interp.artifact == null) return Result.err({ kind: LoadErrorKind.Init, message: "the interpreter runs no loaded program; loadProgram starts one" });
 	ensureHostTableLoaded();
-	const outer = activeSystem();
-	setActiveSystem(interp.system);
-	try {
+	return asInterpreter(interp.system, interp.routines, (): Result<Reload, LoadError> => {
 		const loaded = rerunSavedProgram(rawBytes(bytes), ["program"], interp.artifact!);
 		if (!loaded.ok) return Result.err(loaded.error);
 		const run = startedRun(loaded.value);
@@ -332,9 +338,7 @@ export function reloadProgram(interp: Interpreter, bytes: Uint8Array): Result<Re
 		interp.artifact = read;
 		interp.registry = loaded.value.registry;
 		return Result.ok({ output: loaded.value.output, reloaded, reset: [] });
-	} finally {
-		setActiveSystem(outer);
-	}
+	});
 }
 
 // A changed program for the one `interp` runs, swapped into its VM in place (docs/HCR.md): module variables keep their
@@ -344,17 +348,13 @@ export function reloadProgram(interp: Interpreter, bytes: Uint8Array): Result<Re
 export function reloadProgramInPlace(interp: Interpreter, bytes: Uint8Array): Result<Reload, LoadError> {
 	if (interp.artifact == null || interp.registry == null || interp.run == null) return Result.err({ kind: LoadErrorKind.Init, message: "the interpreter runs no loaded program; loadProgram starts one" });
 	ensureHostTableLoaded();
-	const outer = activeSystem();
-	setActiveSystem(interp.system);
-	try {
+	return asInterpreter(interp.system, interp.routines, (): Result<Reload, LoadError> => {
 		const running: LoadedRun = { run: interp.run!, output: interp.output, artifact: interp.artifact!, registry: interp.registry! };
 		const swapped = swapSavedProgram(rawBytes(bytes), running);
 		if (!swapped.ok) return Result.err(swapped.error);
 		interp.artifact = running.artifact;
 		return Result.ok({ output: swapped.value.output, reloaded: swapped.value.reloaded, reset: swapped.value.reset });
-	} finally {
-		setActiveSystem(outer);
-	}
+	});
 }
 
 function rawBytes(bytes: Uint8Array): uint8[] {
@@ -384,13 +384,7 @@ function sinkParams(routine: Routine): boolean[] {
 }
 
 export function callRoutine(interp: Interpreter, routine: Routine, args: RaiserHostValue[]): Result<RaiserHostValue, string> {
-	const outer = activeSystem();
-	setActiveSystem(interp.system);
-	try {
-		return invoke(interp, routine, args);
-	} finally {
-		setActiveSystem(outer);
-	}
+	return asInterpreter(interp.system, interp.routines, () => invoke(interp, routine, args));
 }
 
 function invoke(interp: Interpreter, routine: Routine, args: RaiserHostValue[]): Result<RaiserHostValue, string> {
@@ -418,9 +412,7 @@ export function runDueTimers(interp: Interpreter): Result<number, string> {
 	const run = interp.run;
 	if (run == null || run.vm == null) return Result.err("no evaluated module to run timers in: no evalModule has succeeded");
 	const vm = run.vm!;
-	const outer = activeSystem();
-	setActiveSystem(interp.system);
-	try {
+	return asInterpreter(interp.system, interp.routines, (): Result<number, string> => {
 		const next = vmRunDueTimers(vm);
 		if (vm.error != "") {
 			const failure = `raiser runtime error in a timer: ${vm.error}\n${vmDumpStack(vm)}`;
@@ -429,9 +421,7 @@ export function runDueTimers(interp: Interpreter): Result<number, string> {
 		}
 		vmReleaseRun(vm);
 		return Result.ok(next);
-	} finally {
-		setActiveSystem(outer);
-	}
+	});
 }
 
 // A remount in place: the timers and strands earlier calls left pending never run against the new mount.
@@ -449,19 +439,36 @@ export function nextTimerDelayMs(interp: Interpreter): number {
 
 // `signature` is the extern's type as a loaded program records it, `(int32, string) => int32`; a loaded program refuses a routine whose signature differs or was not declared.
 export function implementRoutine(nativeName: string, impl: RaiserHostFn, signature: string = ""): void {
-	registerHostFn(nativeName, (args: RaiserValue[]): RaiserValue => {
+	registerHostFn(nativeName, raisingFromHost(impl), HostCapability.Unsafe, signature);
+	routeHostFnThroughSystem(nativeName);
+}
+
+export function implementRoutine(interp: Interpreter, nativeName: string, impl: RaiserHostFn, signature: string = ""): void {
+	addHostRoutine(interp.routines, nativeName, raisingFromHost(impl), signature);
+}
+
+export function implementRoutineInPlace(nativeName: string, impl: RaiserInPlaceHostFn, signature: string = ""): void {
+	registerInPlaceHostFn(nativeName, raisingInPlace(impl), HostCapability.Unsafe, signature);
+	routeHostFnThroughSystem(nativeName);
+}
+
+export function implementRoutineInPlace(interp: Interpreter, nativeName: string, impl: RaiserInPlaceHostFn, signature: string = ""): void {
+	addInPlaceHostRoutine(interp.routines, nativeName, raisingInPlace(impl), signature);
+}
+
+function raisingFromHost(impl: RaiserHostFn): RaiserHostFn {
+	return (args: RaiserValue[]): RaiserValue => {
 		try {
 			return impl(args);
 		} catch (e) {
 			raiseFromHost(e.message, false);
 			return boxVoid();
 		}
-	}, HostCapability.Unsafe, signature);
-	routeHostFnThroughSystem(nativeName);
+	};
 }
 
-export function implementRoutineInPlace(nativeName: string, impl: RaiserInPlaceHostFn, signature: string = ""): void {
-	registerInPlaceHostFn(nativeName, (call: RaiserVM): void => {
+function raisingInPlace(impl: RaiserInPlaceHostFn): RaiserInPlaceHostFn {
+	return (call: RaiserVM): void => {
 		const outerObjects = activeHostObjectHeap();
 		const outerArrays = activeHostArrayHeap();
 		setActiveHostHeaps(call.objectHeap, call.arrayHeap);
@@ -471,8 +478,7 @@ export function implementRoutineInPlace(nativeName: string, impl: RaiserInPlaceH
 			raiseFromHost(e.message, false);
 		}
 		setActiveHostHeaps(outerObjects, outerArrays);
-	}, HostCapability.Unsafe, signature);
-	routeHostFnThroughSystem(nativeName);
+	};
 }
 
 export function unboxValue(v: RaiserValue): RaiserHostValue {
