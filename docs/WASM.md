@@ -458,16 +458,20 @@ three handle checks and drop the site.
   cut the fixed cost of an empty array (Chrome 0.21 to 0.10 us, Node 0.14 to 0.096), while it hands
   a subarray result a buffer of its own length at offset 0 instead of the shape JS gives it;
   `ArrayBuffer.prototype.slice` measured slower on both (empty 0.28 and 0.26 us).
-  A wrapper that holds its wasm export in a closure, `const name = ((wasm) => function name(…) {
-  … wasm(…) … })(__msbMod._export)` (m1m, 2026-11-12, `baseline.md` of that day): on Node `add`
-  2.88 to 2.71 ns and `method` 3.17 to 3.07, which is what stands between `add` and wasm-bindgen
-  there; in Chrome 149 `mid` 5.67 to 9.0 ns with every wrapper in that form, and `add` 3.15 to 3.26
-  and `add64` 4.24 to 4.42 with only the wrappers that have no cleanup. No variant left every row
-  as fast, and the browser is the runtime this ships to, so the wrappers stay function
-  declarations. Such a `const` is also not hoisted: the wrappers would have to follow the prelude,
-  because a placed module that initialises a constant from its own `@wasm` function at top level
-  (pin `wasmModuleTopLevel`) otherwise reads the wrapper before it exists. Not explained: why
-  Chrome slows `mid`.
+  A wrapper without cleanup is a `const` function expression placed in the prelude after the
+  scratch block and before `_MsMain()`; a wrapper with a `finally` stays a function declaration in
+  its module (m1m, 2026-11-23, `baseline.md` of that day). On Node a hoisted declaration that reads
+  the prelude's `const` bindings declared after it paid about 0.25 ns per call against the same
+  body as an expression placed after them, which was the whole gap between `add` and wasm-bindgen
+  (raw export 2.49, declaration 2.79, expression 2.54 ns); the bench reads `add` 2.817 to 2.705,
+  `method` 3.098 to 2.909, `field` 1.444 to 1.283, every other row unchanged, Chrome unchanged. The
+  try/catch that poisons the module after a trap stays. Two placements were measured and refused:
+  every wrapper bound, or the bound wrappers before the scratch lines, slowed `mid` (struct in,
+  struct out through scratch) 53-83% on Node and in Chrome, as the closure form of 2026-11-12 did;
+  `var` bindings instead of `const` slowed most Node rows 35-69%. Placed before `_MsMain()`, a
+  bound wrapper exists when wasm module init calls back into wasm and when a placed module's top
+  level calls its own `@wasm` function (pin `wasmModuleTopLevel`). Not explained: why a bound
+  wrapper with a `finally` slows `mid` in Chrome.
 - **No zero-copy path for JS-owned data.** Wasm cannot address a JS `ArrayBuffer`, so a `Span` of
   JS data is copied in and back, as wasm-bindgen's `&mut [f32]` glue does; data the wasm side
   holds is shared without a copy through `Handle<VecBox<T>>` (bench row `scaleBox`).
@@ -606,9 +610,8 @@ Two checks answer it, both outside the land gate and the core tests, run on a ho
   the twelfth (`primes`, wasm code rather than the boundary) parked on a compiler card, and 12 of 12
   in Chrome; its 2026-11-12 table, with the `x1000` rows warmed, reads 13 of 15 on Node (`add x1000`
   13% above, `primes` parked) and 15 of 15 in Chrome, and says which wasm-bindgen rows depend on
-  the row's shape. `add x1000` on Node read 11 to 15% above wasm-bindgen's best in every table from
-  then to 2026-11-22 (2.889 against 2.515 that day, Chrome 3.19 against 3.999), so it is parked too,
-  on compiler card `2026-11-22-a-scalar-call-into-wasm-on-node-is-15-percent-behind-wasm-bindgen`.
+  the row's shape. `add x1000` on Node read 11 to 15% above wasm-bindgen's best from then until the
+  bound wrappers of 2026-11-23 (2.705 against 2.515, 7.6% above).
 
 ## Measurements
 
