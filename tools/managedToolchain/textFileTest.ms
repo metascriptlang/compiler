@@ -4,7 +4,7 @@ import { readUtf8File } from "./textFile";
 const DIRECTORY = "out/textFileTest";
 let cases: int32 = 0;
 
-function writeBytes(path: string, data: uint8[]): void {
+function writeBytes(path: string, data: Readonly<Span<uint8>>): void {
 	const written = writeFileBytes(path, data);
 	if (!written.ok) { throw new Error(written.error.message); }
 }

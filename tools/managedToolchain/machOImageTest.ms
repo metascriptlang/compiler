@@ -135,7 +135,7 @@ function run(): void {
 		refused(partial, "cover sizeofcmds");
 		let allRejected = true;
 		for (let length: int32 = 0; length < standard.length; length += 1) {
-			if (parseMachO(standard[0..length]).ok) { allRejected = false; }
+			if (parseMachO(standard.subarray(0, length)).ok) { allRejected = false; }
 		}
 		expect(allRejected, "proper prefix was accepted");
 		cases += 1;
@@ -161,7 +161,7 @@ function run(): void {
 	const data = image(X64, [named(LOAD, "original"), segment()]);
 	const host = Buffer.concat(Buffer.alloc(9), Buffer.concat(data,
 		Buffer.alloc(7)));
-	const view = accepted(host[9..9 + data.length]);
+	const view = accepted(host.subarray(9, 9 + data.length));
 	data[0] = 0;
 	for (let i: int32 = 9; i < host.length; i += 1) { host[i] = 0; }
 	expect(view.dylibs[0] == "original" &&

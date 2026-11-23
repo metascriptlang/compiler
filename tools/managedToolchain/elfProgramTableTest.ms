@@ -284,30 +284,30 @@ function checkTableLocation(): void {
 function checkSpanContracts(): void {
 	const data = base();
 	const expected = [seg(PT_LOAD, 0, 0x400000, 0x1000)];
-	expectTable("exact span", data[0..BASE_SIZE], ET_EXEC, X64, 0, expected);
+	expectTable("exact span", data.subarray(0, BASE_SIZE), ET_EXEC, X64, 0, expected);
 	const framed = Buffer.concat(
 		Buffer.concat(Buffer.alloc(16), data),
 		Buffer.alloc(9),
 	);
 	expectTable(
 		"span inside a larger buffer",
-		framed[16..16 + BASE_SIZE],
+		framed.subarray(16, 16 + BASE_SIZE),
 		ET_EXEC, X64, 0, expected,
 	);
 	expectRefusal(
 		"span one byte short of the table",
-		framed[16..16 + BASE_SIZE - 1],
+		framed.subarray(16, 16 + BASE_SIZE - 1),
 		"runs past the end",
 	);
 	expectRefusal(
 		"span that starts before the header",
-		framed[0..BASE_SIZE],
+		framed.subarray(0, BASE_SIZE),
 		"bad magic",
 	);
 	const longer = Buffer.concat(data, Buffer.alloc(8));
 	expectTable(
 		"span shorter than its buffer",
-		longer[0..BASE_SIZE],
+		longer.subarray(0, BASE_SIZE),
 		ET_EXEC, X64, 0, expected,
 	);
 }
@@ -340,7 +340,7 @@ function checkOwnership(): void {
 function checkIdentityRefusals(): void {
 	const data = base();
 	expectRefusal("empty input", Buffer.alloc(0), "truncated");
-	expectRefusal("63-byte input", data[0..63], "truncated");
+	expectRefusal("63-byte input", data.subarray(0, 63), "truncated");
 	for (let at: int32 = 0; at < 4; at += 1) {
 		expectRefusal(
 			"bad magic byte " + String(at),
@@ -370,13 +370,13 @@ function checkIdentityRefusals(): void {
 function checkTruncationSweeps(): void {
 	const data = base();
 	for (let length: int32 = 0; length < 64; length += 1) {
-		if (parseElfProgramTable(data[0..length]).ok) {
+		if (parseElfProgramTable(data.subarray(0, length)).ok) {
 			throw new Error("accepted a header prefix of " + String(length));
 		}
 	}
 	cases += 1;
 	for (let length: int32 = 64; length < BASE_SIZE; length += 1) {
-		if (parseElfProgramTable(data[0..length]).ok) {
+		if (parseElfProgramTable(data.subarray(0, length)).ok) {
 			throw new Error("accepted a table prefix of " + String(length));
 		}
 	}

@@ -21,7 +21,7 @@ function recordOf(tag: uint32, flags: uint32, name: uint8[]): Buffer {
 	const start: int32 = tag == SYMLINK_TAG ? 20 : 16;
 	const data = Buffer.alloc(start + name.length);
 	put32(data, 0, tag);
-	put16(data, 4, data.length - 8);
+	put16(data, 4, (data.length - 8) as int32);
 	put16(data, 10, name.length);
 	if (tag == SYMLINK_TAG) { put32(data, 16, flags); }
 	for (let i: int32 = 0; i < name.length; i += 1) {
@@ -77,9 +77,10 @@ function run(): void {
 	put16(offset, 8, 2);
 	put16(offset, 10, 6);
 	expectTarget(offset, SYMLINK_TAG, 1, name);
-	const trailing = recordOf(MOUNT_POINT_TAG, 0, name);
-	trailing.push(255);
-	trailing.push(255);
+	const trailing = Buffer.concat(
+		recordOf(MOUNT_POINT_TAG, 0, name),
+		Buffer.fromArray([255, 255]),
+	);
 	expectTarget(trailing, MOUNT_POINT_TAG, 0, name);
 	const surrounded: uint8[] = [255, 255];
 	const inner = recordOf(SYMLINK_TAG, 1, name);
