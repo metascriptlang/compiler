@@ -105,6 +105,7 @@ a Mac), driven by the installed msc `26f8f1c3374`; the before column is the inst
 | frame pointer, debug | kept (`src/Module.zig:214`) | kept on Linux and macOS, `none` on Windows x64 | `-fno-omit-frame-pointer` on every target | equal |
 | debug info, release | DWARF 4 / CodeView | none | same | decision (person: no debug info) |
 | stack protector | strong in debug | strong in debug | same | equal |
+| a debug program that overflows its stack | dies by SIGSEGV | dies by SIGSEGV (the minimal UBSan runtime takes no signal) | dies by SIGSEGV, glibc and musl (rc 139; `msc test` reports `terminated by signal 11`): the standalone UBSan runtime that prints file and line would take SIGSEGV, SIGBUS and SIGFPE and exit 1 with `UndefinedBehaviorSanitizer: stack-overflow`, so the program answers `__ubsan_default_options` with those handlers off (oci-u, 2026-11-23, candidate of `d94638f7e3d`; exit 1 on the candidate before it) | equal |
 | `__DATE__`, `__TIME__` | refused outside debug (`-Werror=date-time`, `src/Compilation.zig:6503`) | accepted | refused in `--release`/`--danger` | equal |
 | glibc of a host build | the host's (2.43 on rtx) | 2.31 | same | better: the program runs on older systems |
 | C++ shared library exports | its own API (hidden libc++) | 507 libc++/libc++abi/libunwind symbols in `.dynsym`, glibc and musl | 0 | equal |
