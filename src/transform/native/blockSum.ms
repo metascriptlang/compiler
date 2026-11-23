@@ -13,7 +13,7 @@
 // multiply, negate and range checks, so the sticky block changes nothing but its own locals and the checked
 // BODY re-runs a block it refuses and stops at the exact element.
 
-import { Node, NodeKind, Symbol, SymbolFlag, Type, TypeKind, DeclKind, SourceLocation, BinaryExprData, UnaryExprData, CallExprData, IfStmtData, BooleanLiteralData, BreakStmtData, BlockStmtData, ExprStmtData, VariableDeclData, MemberExprData, ArrayAccessData, WhileStmtData, HiddenStdConvData, HiddenDerefData, NumberLiteralData, TypeAssertionData, ConditionalExprData, NodeFlag } from "../../ast/node";
+import { Node, NodeKind, Symbol, SymbolFlag, Type, TypeKind, DeclKind, SourceLocation, BinaryExprData, UnaryExprData, UpdateExprData, CallExprData, IfStmtData, BooleanLiteralData, BreakStmtData, BlockStmtData, ExprStmtData, VariableDeclData, MemberExprData, ArrayAccessData, WhileStmtData, HiddenStdConvData, HiddenDerefData, NumberLiteralData, TypeAssertionData, ConditionalExprData, NodeFlag } from "../../ast/node";
 import { peelToRepr, peelTransparentInstance, getSysType, booleanType, createSpan } from "../../checker/types";
 import { arraySpanLiteral } from "../lowering/spanLower";
 import { TransformContext, freshTempSym } from "../context";
@@ -164,14 +164,29 @@ function flatStatements(block: Node): Node[] {
 	return out;
 }
 
-function isStep(stmt: Node, index: Node): boolean {
+export function isStep(stmt: Node, index: Node): boolean {
 	if (stmt.kind != NodeKind.ExprStmt) return false;
 	const e = (stmt.data as ExprStmtData).expr;
+	if (e.kind == NodeKind.UpdateExpr) {
+		const u = e.data as UpdateExprData;
+		return u.updateOp == "++" && sameLocal(u.updateArg, index);
+	}
+	if (e.kind == NodeKind.BinaryExpr) {
+		const d = e.data as BinaryExprData;
+		if (!sameLocal(d.left, index)) return false;
+		if (d.operator == "+=") return isUnit(d.right);
+		if (d.operator != "=" || d.right.kind != NodeKind.BinaryExpr) return false;
+		const sum = d.right.data as BinaryExprData;
+		return sum.operator == "+" && sameLocal(sum.left, index) && isUnit(sum.right);
+	}
 	if (e.kind != NodeKind.CallExpr) return false;
 	const args = (e.data as CallExprData).arguments;
 	if (isRuntimeProcCall(e, "msPostInc")) return args.length == 1 && sameLocal(args[0], index);
-	if (!isRuntimeProcCall(e, "msAddAssign") || args.length != 2 || !sameLocal(args[0], index)) return false;
-	const one = args[1].kind == NodeKind.HiddenStdConv ? (args[1].data as HiddenStdConvData).convExpr : args[1];
+	return isRuntimeProcCall(e, "msAddAssign") && args.length == 2 && sameLocal(args[0], index) && isUnit(args[1]);
+}
+
+function isUnit(n: Node): boolean {
+	const one = n.kind == NodeKind.HiddenStdConv ? (n.data as HiddenStdConvData).convExpr : n;
 	return one.kind == NodeKind.NumberLiteral && !(one.data as NumberLiteralData).isFloat && (one.data as NumberLiteralData).intVal == 1;
 }
 
@@ -720,23 +735,12 @@ function matchStoreLoop(loop: Node): StoreLoop | null {
 function soleStepAt(stmts: Node[], index: Node): int32 {
 	let at: int32 = -1;
 	for (let k: int32 = 0; k < stmts.length; k++) {
-		if (isStep(stmts[k], index) || isPlainStep(stmts[k], index)) {
+		if (isStep(stmts[k], index)) {
 			if (at >= 0) return -1;
 			at = k;
 		} else if (at >= 0 && reads(stmts[k], index.resolvedSym!)) return -1;
 	}
 	return at;
-}
-
-function isPlainStep(stmt: Node, local: Node): boolean {
-	if (stmt.kind != NodeKind.ExprStmt) return false;
-	const e = (stmt.data as ExprStmtData).expr;
-	if (e.kind != NodeKind.BinaryExpr || (e.data as BinaryExprData).operator != "=") return false;
-	const d = e.data as BinaryExprData;
-	if (!sameLocal(d.left, local) || d.right.kind != NodeKind.BinaryExpr) return false;
-	const sum = d.right.data as BinaryExprData;
-	const one = sum.right.kind == NodeKind.HiddenStdConv ? (sum.right.data as HiddenStdConvData).convExpr : sum.right;
-	return sum.operator == "+" && sameLocal(sum.left, local) && one.kind == NodeKind.NumberLiteral && !(one.data as NumberLiteralData).isFloat && (one.data as NumberLiteralData).intVal == 1;
 }
 
 // `if (C) { view[k] = e; ...; k = k + 1 }`: stores at a cursor that a step may skip.
@@ -752,7 +756,7 @@ function cursorBlock(st: Node, index: Node): CursorBlock | null {
 	const cursor = ((first.data as BinaryExprData).left.data as ArrayAccessData).index;
 	if (!isSignedLocal(cursor) || sameLocal(cursor, index)) return null;
 	const last = inner[inner.length - 1];
-	if (!isStep(last, cursor) && !isPlainStep(last, cursor)) return null;
+	if (!isStep(last, cursor)) return null;
 	const stores = inner.slice(0, inner.length - 1);
 	for (const s of stores) {
 		if (storedView(s, cursor) == null) return null;

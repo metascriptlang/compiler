@@ -19,7 +19,7 @@ import { makeCall, runtimeRef, makeIdentResolved, cloneIdent, makeVarDecl, makeB
 import { makeIntNumber } from "../../checker/literalNodes";
 import { clonePlace } from "../place";
 import { isSignedKind, bitsOfKind } from "../numKinds";
-import { versionSumLoop, versionStoreLoop, REDUCE_BLOCK } from "./blockSum";
+import { versionSumLoop, versionStoreLoop, isStep, REDUCE_BLOCK } from "./blockSum";
 import { checkedAccumulation } from "./intCheckInject";
 
 type Reduce = { acc: Node, op: string, term: Node };
@@ -115,7 +115,7 @@ function matchReduction(loop: Node): Reduction | null {
 // The fused loop of values(), then the step of i, bounded by `xs.length` read each step (through `as int64`):
 // `{ const x = xs[i]; { acc op= x } }`.
 function matchElementLocal(stmts: Node[], index: Node, len: Node): Reduction | null {
-	if (!isIndexStep(stmts[1], index)) return null;
+	if (!isStep(stmts[1], index)) return null;
 	const inner = nestedStatements(stmts[0]);
 	if (inner.length != 2 || inner[0].kind != NodeKind.VariableDecl || inner[0].resolvedSym == null) return null;
 	const decl = inner[0];
@@ -159,7 +159,7 @@ function matchForOf(stmts: Node[], index: Node, len: Node): Reduction | null {
 }
 
 function matchIndexed(stmts: Node[], index: Node, len: Node): Reduction | null {
-	if (!isIndexStep(stmts[1], index)) return null;
+	if (!isStep(stmts[1], index)) return null;
 	const reduce = reduceStmt(stmts[0]);
 	if (reduce == null) return null;
 	const acc = reduce.acc;
@@ -246,15 +246,6 @@ function isCounterStep(stmt: Node, index: Node): boolean {
 	if (!sameLocal(d.left, index) || d.right.kind != NodeKind.BinaryExpr) return false;
 	const add = d.right.data as BinaryExprData;
 	return add.operator == "+" && sameLocal(add.left, index) && isOne(add.right);
-}
-
-function isIndexStep(stmt: Node, index: Node): boolean {
-	if (stmt.kind != NodeKind.ExprStmt) return false;
-	const e = (stmt.data as ExprStmtData).expr;
-	if (e.kind != NodeKind.CallExpr) return false;
-	const args = (e.data as CallExprData).arguments;
-	if (isRuntimeProcCall(e, "msPostInc")) return args.length == 1 && sameLocal(args[0], index);
-	return isRuntimeProcCall(e, "msAddAssign") && args.length == 2 && sameLocal(args[0], index) && isOne(args[1]);
 }
 
 function isProduct(n: Node): boolean {

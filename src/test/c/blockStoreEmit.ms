@@ -13,6 +13,7 @@ test "E2E C: a checked store of each element into another array, under one bound
 		"for (let i = 0; i < a.length; i++) b[i] = a[i] + k; return b;",
 		"for (let i = 0; i < a.length; i++) { const t = a[i] ^ k; b[i] = t * 3; } return b;",
 		"for (let i = 0; i < k && i < a.length; i++) b[i] = a[i] + k; return b;",
+		"const n = a.length; let i = 0; while (i < n && i < a.length) { b[i] = a[i] + k; i += 1; } return b;",
 		"return a.map((x) => x * 2);",
 	];
 	for (const body of bodies) {
