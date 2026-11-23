@@ -406,13 +406,13 @@ function _vmFetchReply(r: Result<HttpResponse, HttpError>): RaiserValue {
 	)));
 }
 
-function _stdFetchRequest(args: RaiserValue[]): RaiserValue {
+export function stdFetchRequest(args: RaiserValue[]): RaiserValue {
 	return _vmFetchReply(fetch(unboxString(args[0]), _hostFetchOptions(args[1])));
 }
 
 // Not a runtime host: a build's macros and an embedder's guests reach the network only through a host that registers it, as `msc run` does.
 export function registerNetworkHosts(): void {
-	registerHostFn("std/core/fetch.request", _stdFetchRequest);
+	registerHostFn("std/core/fetch.request", stdFetchRequest);
 }
 
 // --- File system bridges ---

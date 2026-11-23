@@ -3,9 +3,9 @@ import { setRecoverableBuild, BUILD_STOPPED } from "../../compiler/io";
 import { ModuleError } from "../../module/graph";
 import { newCliOptions } from "../../compiler/options";
 import { ensureHostTableLoaded } from "../../compiler/meta/hostTable";
-import { registerNetworkHosts } from "../../raiser/hostTable";
+import { registerNetworkHosts, stdFetchRequest } from "../../raiser/hostTable";
 import { _resetHostRegistryForTests } from "../../raiser/hostRegistry";
-import { createInterpreter, evalModule } from "../../embed/index";
+import { Interpreter, createInterpreter, evalModule, implementRoutine } from "../../embed/index";
 import { machineSystem } from "../../utils/system";
 import { resolveRuntimeDir } from "../../utils/path";
 import { FetchOptions, HttpResponse, HttpError, fetch, getHeader } from "std/core/fetch";
@@ -153,4 +153,37 @@ test "an interpreter whose host registers no network refuses fetch by the routin
 	const refused = guestError(false);
 	registerNetworkHosts();
 	assert refused.includes("no host bridge for 'std/core/fetch.request'"), refused;
+}
+
+function sandboxedGuest(source: string, interp: Interpreter): string {
+	return withProgram(source, (file: string): string => {
+		const r = evalModule(interp, file);
+		return r.ok ? r.value.output.trim() : r.error[0].message;
+	});
+}
+
+function sandboxed(): Interpreter {
+	const created = createInterpreter(resolveRuntimeDir(), [], machineSystem());
+	if (!created.ok) throw new Error(created.error);
+	return created.value;
+}
+
+test "an embedder's fetch routine serves its own interpreter's guest, and an interpreter it was not given is refused by its name" {
+	_resetHostRegistryForTests();
+	ensureHostTableLoaded();
+	const listenFd = createSocket();
+	const port = bindFreePort(listenFd);
+	listen(listenFd, 8);
+	const url = `http://127.0.0.1:${port}/probe?q=1`;
+	const source = DESCRIBE + `console.log(describe(fetch("${url}", ${PROBE_OPTIONS})));\n`;
+	const before = sandboxedGuest(source, sandboxed());
+	const networked = sandboxed();
+	implementRoutine(networked, "std/core/fetch.request", stdFetchRequest);
+	const fetched = await answered(listenFd, port, (): string => sandboxedGuest(source, networked));
+	const after = sandboxedGuest(source, sandboxed());
+	close(listenFd);
+	registerNetworkHosts();
+	assert fetched == "200 OK heard POST /probe?q=1 HTTP/1.1 x-sent: yes content-length: 4", fetched;
+	assert before.includes("'std/core/fetch.request'"), before;
+	assert after.includes("'std/core/fetch.request'"), after;
 }
