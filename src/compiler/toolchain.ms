@@ -1347,8 +1347,12 @@ export struct BundleSource {
 	identity: string;
 }
 
-// One row per host whose prepared bundle is published; empty until the first release.
-const PUBLISHED_BUNDLES: BundleSource[] = [];
+// One row per host whose prepared bundle is published.
+const PUBLISHED_BUNDLES: BundleSource[] = [
+	{ host: "x86_64-linux", url: "https://github.com/metascriptlang/msc-toolchain/releases/download/llvm-23.1.4-1/msc-toolchain-x86_64-linux-23.1.4-1b0b6b3a925b.tar.xz", sha256: "4840e05982e7cd4ce67b8be5a54355a3c65bb6b74960523709e84774fa51b63a", identity: "1b0b6b3a925b99a61a78260fbaaa9927a3a4a06c6ea88a36e83f87de254beb1f" },
+	{ host: "aarch64-macos", url: "https://github.com/metascriptlang/msc-toolchain/releases/download/llvm-23.1.4-1/msc-toolchain-aarch64-macos-23.1.4-3c9cb34b9acc.tar.xz", sha256: "1213c12d7192a4c9a837654f7ca39e8866bbfcf4041dffa1c2ee78c63357ca57", identity: "3c9cb34b9acc149a1615b2419449d20c97bab23f5d36bd724f30521730249817" },
+	{ host: "x86_64-windows", url: "https://github.com/metascriptlang/msc-toolchain/releases/download/llvm-23.1.4-1/msc-toolchain-x86_64-windows-23.1.4-c3e8078fad04.tar.xz", sha256: "37a397ad378945966b1fd7d58859f537ca68400b8ece72e57c150000a65151de", identity: "c3e8078fad0475be01f4d1bb608277deb9324b7c00a50542a551d9c6e42d026d" },
+];
 
 const INSTALL_LEFTOVER_SECONDS = 3600;
 
@@ -1478,12 +1482,12 @@ test "native bundle discovery preserves explicit selection and notices an incomp
 	assert rmdir(root).ok;
 }
 
-function requestedBundle(compilerRoot: string, explicit: string, assumeYes: boolean, home: string = ""): Result<string, string> {
+function requestedBundle(compilerRoot: string, explicit: string, assumeYes: boolean, home: string = "", host: string = hostKey()): Result<string, string> {
 	const found = nativeToolchainPath(compilerRoot, explicit, home);
 	if (found != "") return Result.ok(found);
 	let installed: Result<string, string> = Result.err("msc has no runtime directory to install a toolchain beside");
 	if (compilerRoot != "") {
-		const source = bundleSourceFor(hostKey());
+		const source = bundleSourceFor(host);
 		installed = source.ok ? installBundle(compilerRoot, source.value, assumeYes) : Result.err(source.error);
 	}
 	if (installed.ok) return installed;
@@ -1738,12 +1742,21 @@ test "an unpublished requested bundle fails naming the host and explicit alterna
 	if (env.get("MSC_TOOLCHAIN_ARCHIVE") != "") return;
 	const root = installRoot();
 	assert root != "";
-	const refused = requestedBundle(root, "", false);
+	const refused = requestedBundle(root, "", false, "", "riscv64-linux");
 	assert !refused.ok;
-	assert refused.error.contains(`no prepared toolchain bundle is published for host '${hostKey()}'`);
+	assert refused.error.contains("no prepared toolchain bundle is published for host 'riscv64-linux'");
 	assert refused.error.contains("--cc=zig") && refused.error.contains("--cc=<path>");
 	assert nativeToolchainPath(root, "") == "";
 	assert removeAll(root).ok;
+}
+
+test "a published row names its archive by host and identity, with a full digest" {
+	assert PUBLISHED_BUNDLES.length > 0;
+	for (const row of PUBLISHED_BUNDLES) {
+		assert isSha256(row.sha256) && isSha256(row.identity);
+		assert row.url.startsWith("https://") && row.url.contains(`/msc-toolchain-${row.host}-`) && row.url.endsWith(`-${row.identity.slice(0, 12)}.tar.xz`);
+		assert bundleSourceFor(row.host).ok && localArchivePath(row.url) == "";
+	}
 }
 
 test "an explicitly requested archive is installed once beside the compiler" {

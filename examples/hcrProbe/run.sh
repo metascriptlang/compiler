@@ -11,11 +11,11 @@ case "$MSC" in
 	/*|[A-Za-z]:/*) ;;
 	*) MSC="$ROOT/$MSC" ;;
 esac
-PROBE_CC=zig
-if [[ "$(uname -s)" == Linux ]]; then PROBE_CC=gcc; fi
+PROBE_CC=()
+if [[ "$(uname -s)" == Linux ]]; then PROBE_CC=(--cc=gcc); fi
 build() {
 	cp "$1" out/source/module.ms
-	( cd out/source && "$MSC" build module.ms --hcr --os=linux "--cc=$PROBE_CC" \
+	( cd out/source && "$MSC" build module.ms --hcr --os=linux "${PROBE_CC[@]}" \
 		--output="../gen/$2/module.so" ) >"out/$2.build.log" 2>&1
 }
 
