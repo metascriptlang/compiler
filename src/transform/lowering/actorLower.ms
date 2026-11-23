@@ -572,10 +572,10 @@ function emitActorStruct(node: Node, d: ActorDeclData, ctx: TransformContext, lo
 // try/finally (not a trailing statement) so early returns AND async suspension
 // (finally rides the async body's completion) both release. Applies to
 // message-dispatched methods only — lifecycle hooks never cross the boundary.
-function wrapImplBodyWithShareRelease(body: Node, method: Node, paramTypes: readonly Unowned<Type>[] | null, isVoid: boolean, ctx: TransformContext, loc: SourceLocation): Node {
+function wrapImplBodyWithShareRelease(body: Node, method: Node, paramTypes: readonly Unowned<Type>[] | null, isVoid: boolean, frameReleasesKept: boolean, ctx: TransformContext, loc: SourceLocation): Node {
 	if (paramTypes == null) return body;
 	const methodName = (method.data as MethodDeclData).methodName;
-	const releases = boundaryReleases(methodName, (method.data as MethodDeclData).methodParams, method.paramSyms, method.paramSyms, paramTypes, isVoid, ctx, loc);
+	const releases = boundaryReleases(methodName, (method.data as MethodDeclData).methodParams, method.paramSyms, method.paramSyms, paramTypes, isVoid, frameReleasesKept, ctx, loc);
 	if (releases.length == 0) return body;
 	// Wrap the try in a Block: asyncBridge's rewriteAsyncFnBody requires the
 	// async impl's body to be a BlockStmt (a bare TryCatchStmt body threw
@@ -588,7 +588,7 @@ function keepsMovedArgument(keptSyms: Symbol[] | null, ai: number): boolean {
 	return keptSyms != null && ai < keptSyms.length && hasFlag(keptSyms[ai], SymbolFlag.ActorKeptParam);
 }
 
-function boundaryReleases(methodName: string, params: string[], paramSyms: Symbol[] | null, keptSyms: Symbol[] | null, paramTypes: readonly Unowned<Type>[], isVoid: boolean, ctx: TransformContext, loc: SourceLocation): Node[] {
+function boundaryReleases(methodName: string, params: string[], paramSyms: Symbol[] | null, keptSyms: Symbol[] | null, paramTypes: readonly Unowned<Type>[], isVoid: boolean, frameReleasesKept: boolean, ctx: TransformContext, loc: SourceLocation): Node[] {
 	const releases: Node[] = [];
 	for (let ai = 1; ai < params.length; ai = ai + 1) {
 		const t = ai < paramTypes.length ? paramTypes[ai] : null;
@@ -598,6 +598,7 @@ function boundaryReleases(methodName: string, params: string[], paramSyms: Symbo
 		// Consumed), and nothing increfed on the way in. Releasing one here
 		// would free a live actor out from under its own mailbox.
 		if (t.sym != null && t.sym.symbolKind == SymbolKind.Actor) continue;
+		if (frameReleasesKept && keepsMovedArgument(keptSyms, ai)) continue;
 		let releaseFn = "";
 		if (isAtomicRef(t)) {
 			releaseFn = "msAtomicDecref";
@@ -670,7 +671,7 @@ function emitActorMethods(d: ActorDeclData, name: string, methods: Node[], lower
 					fnName: implName,
 					params: md.methodParams,
 					fnParamTypes: md.methodParamTypes,
-					fnBody: wrapImplBodyWithShareRelease(disownReturns(md.methodBody, m.nodeType != null ? m.nodeType.typeReturn : null, ctx), m, m.nodeType != null ? m.nodeType.typeChildren : null, isVoid, ctx, loc),
+					fnBody: wrapImplBodyWithShareRelease(disownReturns(md.methodBody, m.nodeType != null ? m.nodeType.typeReturn : null, ctx), m, m.nodeType != null ? m.nodeType.typeChildren : null, isVoid, false, ctx, loc),
 					fnFlags: md.methodFlags,
 					fnReturnType: md.methodReturnType,
 					fnDefaults: [],
@@ -851,7 +852,7 @@ function emitActorDrop(name: string, methods: Node[], dropSym: Symbol, ctx: Tran
 			fnName: handlerName,
 			params: md.methodParams.slice(1),
 			fnParamTypes: md.methodParamTypes.slice(1),
-			fnBody: makeBlock(boundaryReleases(md.methodName, md.methodParams, syms, m.paramSyms, types, isVoid, ctx, loc), loc),
+			fnBody: makeBlock(boundaryReleases(md.methodName, md.methodParams, syms, m.paramSyms, types, isVoid, false, ctx, loc), loc),
 			fnFlags: "",
 			fnReturnType: "void",
 			fnDefaults: [],
@@ -1250,7 +1251,7 @@ export function lowerActorPre(program: Node, ctx: TransformContext): Node {
 				fnName: implName,
 				params: md.methodParams,
 				fnParamTypes: md.methodParamTypes,
-				fnBody: wrapImplBodyWithShareRelease(disownReturns(md.methodBody, m.nodeType != null ? m.nodeType.typeReturn : null, ctx), m, m.nodeType != null ? m.nodeType.typeChildren : null, implVoid, ctx, actorNode.location),
+				fnBody: wrapImplBodyWithShareRelease(disownReturns(md.methodBody, m.nodeType != null ? m.nodeType.typeReturn : null, ctx), m, m.nodeType != null ? m.nodeType.typeChildren : null, implVoid, bodyAwaits(md.methodBody), ctx, actorNode.location),
 				fnFlags: "async",
 				fnReturnType: md.methodReturnType,
 				fnDefaults: [],

@@ -22,7 +22,8 @@
 import { Node, NodeKind, NodeFlag, DeclKind, createNode, SourceLocation, ExprStmtData, BlockStmtData, FunctionDeclData, FunctionExprData, ArrowFunctionData, MethodDeclData, ReturnStmtData, VariableDeclData, Symbol, SymbolKind, IfStmtData, TryCatchStmtData, CallExprData, Type, TypeKind, isEmptyBlock } from "../../ast/node";
 import { mapChildren, isFuncBoundary } from "../walker";
 import { forEachChild } from "../../ast/visitor";
-import { setFlag, SymbolFlag } from "../../checker/symbol";
+import { setFlag, hasFlag, SymbolFlag } from "../../checker/symbol";
+import { canFormAcycle } from "../cycles";
 import { TransformContext, mintSym, keepOutOfTree } from "../context";
 import {
 	makeTypedIdentResolved, makeVarDecl, makeExprStmt, makeReturn,
@@ -274,8 +275,16 @@ function isReleaseMarker(n: Node, releaseSym: Symbol): boolean {
 	return e.kind == NodeKind.Identifier && e.resolvedSym == releaseSym;
 }
 
-function releaseFrameLocals(owned: Symbol[], loc: SourceLocation, ctx: TransformContext): Node {
+// A moved argument an actor method keeps is released with the frame's locals, before the reply is
+// disowned: a count dropped after the disown roots a cell of the reply on the actor again.
+function releaseKeptParam(sym: Symbol, loc: SourceLocation, ctx: TransformContext): Node {
+	const releaseFn = canFormAcycle(sym.symbolType, ctx.cyclicCache, ctx.acyclicCache) ? "msDecrefCyclic" : "msDecref";
+	return makeExprStmt(makeCall(runtimeRef(releaseFn, loc), [makeTypedIdentResolved(sym, sym.symbolType, loc)], loc), loc);
+}
+
+function releaseFrameLocals(owned: Symbol[], kept: Symbol[], loc: SourceLocation, ctx: TransformContext): Node {
 	const stmts: Node[] = [];
+	for (const sym of kept) stmts.push(releaseKeptParam(sym, loc, ctx));
 	for (const sym of owned) {
 		const heldSym = mintSym(ctx, SymbolKind.Variable, "$release", null);
 		setFlag(heldSym, SymbolFlag.SinkTemp);
@@ -286,10 +295,10 @@ function releaseFrameLocals(owned: Symbol[], loc: SourceLocation, ctx: Transform
 	return makeBlock(stmts, loc);
 }
 
-function fillReleaseMarkers(node: Node, releaseSym: Symbol, owned: Symbol[], ctx: TransformContext): Node {
+function fillReleaseMarkers(node: Node, releaseSym: Symbol, owned: Symbol[], kept: Symbol[], ctx: TransformContext): Node {
 	if (node == null || isFuncBoundary(node)) return node;
-	if (isReleaseMarker(node, releaseSym)) return releaseFrameLocals(owned, node.location, ctx);
-	mapChildren(node, (child: Node): Node => fillReleaseMarkers(child, releaseSym, owned, ctx));
+	if (isReleaseMarker(node, releaseSym)) return releaseFrameLocals(owned, kept, node.location, ctx);
+	mapChildren(node, (child: Node): Node => fillReleaseMarkers(child, releaseSym, owned, kept, ctx));
 	return node;
 }
 
@@ -605,7 +614,7 @@ function buildAsyncStateDispatch(sc: StateCollector, yfs: YieldFuture[], lifted:
 	return current;
 }
 
-function rewriteAwaitAsyncBody(body: Node, fnReturnInner: Type | null, ctx: TransformContext): Node {
+function rewriteAwaitAsyncBody(body: Node, fnReturnInner: Type | null, keptParams: Symbol[], ctx: TransformContext): Node {
 	if (body == null) return body;
 	if (body.kind != NodeKind.BlockStmt) return body;
 
@@ -703,7 +712,7 @@ function rewriteAwaitAsyncBody(body: Node, fnReturnInner: Type | null, ctx: Tran
 		if (outlivesSuspension(sym.symbolType) && !yfs.some((y: YieldFuture): boolean => y.sym == sym) && !completing.includes(sym)) owned.push(sym);
 	}
 	for (const st of sc.items) {
-		for (let i = 0; i < st.stmts.length; i += 1) st.stmts[i] = fillReleaseMarkers(st.stmts[i], releaseSym, owned, ctx);
+		for (let i = 0; i < st.stmts.length; i += 1) st.stmts[i] = fillReleaseMarkers(st.stmts[i], releaseSym, owned, keptParams, ctx);
 	}
 
 	// 6. Build async state dispatch (stepper pattern instead of iterator pattern)
@@ -728,7 +737,7 @@ function rewriteAwaitAsyncBody(body: Node, fnReturnInner: Type | null, ctx: Tran
 		loc,
 	);
 	const catchBody = makeBlock([releaseMarker(releaseSym, loc), failCall, makeReturn(makeNull(loc), loc)], loc);
-	fillReleaseMarkers(catchBody, releaseSym, owned, ctx);
+	fillReleaseMarkers(catchBody, releaseSym, owned, keptParams, ctx);
 	const tryCatch = makeTryCatch(tryBody, excSym, catchBody, makeBlock([], loc), loc);
 
 	// 8. Build stepper as FunctionExpr
@@ -920,7 +929,16 @@ function getFnReturnInner(fnNode: Node): Type | null {
 	return null;
 }
 
-function rewriteAsyncFnBody(body: Node, fnReturnInner: Type | null, ctx: TransformContext): Node {
+function keptParamsOf(fn: Node): Symbol[] {
+	const kept: Symbol[] = [];
+	if (fn.paramSyms == null) return kept;
+	for (const sym of fn.paramSyms!) {
+		if (hasFlag(sym, SymbolFlag.ActorKeptParam)) kept.push(sym);
+	}
+	return kept;
+}
+
+function rewriteAsyncFnBody(body: Node, fnReturnInner: Type | null, keptParams: Symbol[], ctx: TransformContext): Node {
 	if (body != null && body.kind != NodeKind.BlockStmt) {
 		throw "internal: async fn body reached asyncBridge un-normalized (expected BlockStmt)";
 	}
@@ -928,7 +946,7 @@ function rewriteAsyncFnBody(body: Node, fnReturnInner: Type | null, ctx: Transfo
 	if (!containsYield(body)) {
 		return rewriteSimpleAsyncBody(body, fnReturnInner, ctx);
 	}
-	return rewriteAwaitAsyncBody(body, fnReturnInner, ctx);
+	return rewriteAwaitAsyncBody(body, fnReturnInner, keptParams, ctx);
 }
 
 function walkBridge(node: Node | null, ctx: TransformContext): void {
@@ -937,22 +955,22 @@ function walkBridge(node: Node | null, ctx: TransformContext): void {
 		NodeKind.FunctionDecl => {
 			const d = node.data as FunctionDeclData;
 			walkBridge(d.fnBody, ctx);
-			if (isWasAsync(node)) { d.fnBody = rewriteAsyncFnBody(d.fnBody, getFnReturnInner(node), ctx); d.fnFlags = ""; }
+			if (isWasAsync(node)) { d.fnBody = rewriteAsyncFnBody(d.fnBody, getFnReturnInner(node), keptParamsOf(node), ctx); d.fnFlags = ""; }
 		},
 		NodeKind.MethodDecl => {
 			const d = node.data as MethodDeclData;
 			walkBridge(d.methodBody, ctx);
-			if (isWasAsync(node)) { d.methodBody = rewriteAsyncFnBody(d.methodBody, getFnReturnInner(node), ctx); d.methodFlags = ""; }
+			if (isWasAsync(node)) { d.methodBody = rewriteAsyncFnBody(d.methodBody, getFnReturnInner(node), [], ctx); d.methodFlags = ""; }
 		},
 		NodeKind.FunctionExpr => {
 			const d = node.data as FunctionExprData;
 			walkBridge(d.funcExprBody, ctx);
-			if (isWasAsync(node)) { d.funcExprBody = rewriteAsyncFnBody(d.funcExprBody, getFnReturnInner(node), ctx); d.funcExprFlags = ""; }
+			if (isWasAsync(node)) { d.funcExprBody = rewriteAsyncFnBody(d.funcExprBody, getFnReturnInner(node), [], ctx); d.funcExprFlags = ""; }
 		},
 		NodeKind.ArrowFunction => {
 			const d = node.data as ArrowFunctionData;
 			walkBridge(d.arrowBody, ctx);
-			if (isWasAsync(node)) { d.arrowBody = rewriteAsyncFnBody(d.arrowBody, getFnReturnInner(node), ctx); d.arrowFlags = ""; }
+			if (isWasAsync(node)) { d.arrowBody = rewriteAsyncFnBody(d.arrowBody, getFnReturnInner(node), [], ctx); d.arrowFlags = ""; }
 		},
 		_ => { forEachChild(node, (child: Node): void => { walkBridge(child, ctx); }); },
 	};
