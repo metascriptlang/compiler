@@ -128,6 +128,7 @@ function externHookDestination(call: Node): Node | null {
 }
 
 function calleeTarget(tables: Readonly<RaiseTables>, call: Readonly<Node>): Readonly<Symbol | null> {
+	if ((call.data as CallExprData).callee.kind == NodeKind.CallExpr) return null;
 	const sym = (call.data as CallExprData).callee.resolvedSym;
 	if (sym == null) return closurePairTarget((call.data as CallExprData).callee);
 	if (hasFlag(sym, SymbolFlag.DestroyOp)) return destroyRoutine(tables, (call.data as CallExprData).callee.resolvedSym!, (call.data as CallExprData).arguments) ?? (call.data as CallExprData).callee.resolvedSym;
