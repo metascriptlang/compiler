@@ -21,6 +21,7 @@ export interface RaiserFunction {
 	constants: RaiserValue[];
 	constWords: int64[];  // constants[i] as the word a Word, Bool or Float register holds (float bits), 0 for any other kind
 	hostCache: (HostEntry | null)[];  // CallHost entry resolved once per constant index, null = not resolved yet
+	hostCacheBy: int32[];
 	nameIds: int64[];     // the interned handle of constants[i] when it is a string, -1 otherwise, so a cached field access compares integers
 	names: string[];      // constants[i] read as text, "" for a non-string; a cache miss in LoadField and StoreField compares it
 	arity: number;
@@ -108,12 +109,14 @@ export function createRaiserFunction(name: string, code: RaiserInstruction[], co
 	}
 	const names: string[] = [];
 	const hostCache: (HostEntry | null)[] = [];
+	const hostCacheBy: int32[] = [];
 	const nameIds: int64[] = [];
 	const constWords: int64[] = [];
 	for (const c of constants) {
 		constWords.push(c.kind == RaiserValueKind.Float ? msFloat64Bits(c.floatVal) : c.kind == RaiserValueKind.Int || c.kind == RaiserValueKind.Bool ? c.intVal : 0);
 		names.push(c.kind == RaiserValueKind.String ? constStringText(c) : "");
 		hostCache.push(null);
+		hostCacheBy.push(0);
 		nameIds.push(c.kind == RaiserValueKind.String ? c.intVal : -1);
 	}
 	const ownRefs: int32[] = [];
@@ -123,7 +126,7 @@ export function createRaiserFunction(name: string, code: RaiserInstruction[], co
 		ownRefs.push(r);
 		if (r < paramWords) firstLocalRef += 1;
 	}
-	const func: RaiserFunction = { name, code: layout.code, packed, lines, inlined, inlineSites, fieldCache, constants, constWords, hostCache, nameIds, names, arity, paramWords, callShape, localsCount, frameSize: regCount as int32, ownRefs, firstLocalRef, regClasses: layout.regClasses, regOps: layout.regOps, blocks: layout.blocks, sigs: callShape == null ? layout.sigs : [], copyPlans: [], classTypes: [], touched: false, forward: -1 };
+	const func: RaiserFunction = { name, code: layout.code, packed, lines, inlined, inlineSites, fieldCache, constants, constWords, hostCache, hostCacheBy, nameIds, names, arity, paramWords, callShape, localsCount, frameSize: regCount as int32, ownRefs, firstLocalRef, regClasses: layout.regClasses, regOps: layout.regOps, blocks: layout.blocks, sigs: callShape == null ? layout.sigs : [], copyPlans: [], classTypes: [], touched: false, forward: -1 };
 	validateShapeClasses(func);
 	bindReturns(func);
 	return func;

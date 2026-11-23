@@ -28,7 +28,7 @@ import { ledgerAudit } from "./ledger";
 import { RaiserCopyKind, RaiserCopyPlan, copyTypedValue } from "./valueCopy";
 import { parseIntStr } from "../utils/string";
 import { activeSystem } from "../utils/system";
-import { HostCapability, HostEntry, setHostEntryInPlace, lookupHost, hostEntryAllowedInRestrictedMode, hostEntryAllowedInSandbox, hostEntrySpawnsChild, registerHostFn, _resetHostRegistryForTests, setActiveHostHeaps, activeHostObjectHeap, activeHostArrayHeap, setActiveProgramArgv, activeProgramArgv, takeHostRaise, hostRaiseIsFatal, hostRaised, hostStateActive, raiseFromHost } from "./hostRegistry";
+import { HostCapability, HostEntry, HostRoutines, activeHostRoutines, createHostRoutines, setActiveHostRoutines, hostRoutinesStamp, addHostRoutine, placeHostEntryInPlace, lookupHostIn, setHostEntryInPlace, hostEntryAllowedInRestrictedMode, hostEntryAllowedInSandbox, hostEntrySpawnsChild, registerHostFn, _resetHostRegistryForTests, setActiveHostHeaps, activeHostObjectHeap, activeHostArrayHeap, setActiveProgramArgv, activeProgramArgv, takeHostRaise, hostRaiseIsFatal, hostRaised, hostStateActive, raiseFromHost } from "./hostRegistry";
 import { RaiserHostFn, RaiserPrintSink, boxString, unboxFloat } from "./marshal";
 import { int64Bits } from "../utils/stdBackport";
 
@@ -271,6 +271,7 @@ export interface RaiserVM {
 	hostCallsRestricted: boolean;
 	hostPolicySource: string;
 	sandboxed: boolean;
+	routines: HostRoutines | null;
 	restrictedReads: int32;   // file-read host calls made under the restricted policy
 	programArgv: string[] | null;   // what the program's `argv` reads; null leaves the host's own argv visible
 	floor: number;
@@ -373,7 +374,7 @@ export function createVM(mod: RaiserModule, comptime: boolean = true): RaiserVM 
 	const thenRuns: RaiserThen[] = [];
 	const sched: RaiserSched = { strands, futures, timers, nextStrandId: 1, modules: createModuleEval(mod), thenRuns, readyOrder: [] as number[], idleWait: false, ticked: [] as number[], freeStrands: [] as number[], spareRegs: [] as RaiserRegFile[] };
 	const safePoints: number[] = [];
-	return { mod, globals, regs, ip: 0, halted: false, exitValue: nilVal, output: "", printSink: null, funcIdx: mod.entry as int32, base: 0, callStack, arrayHeap, objectHeap, loopCount: 0, loopLimit: comptime || vmLoopLimitChosen ? vmLoopLimitDefault : NO_LOOP_LIMIT, error: "", comptime, auditLedger: true, hostTurns: false, disposing: [], dropped: [], dropNest: 0, sched, current: 0, yielded: false, safePoints, currentException: raiserNil(), diagMessage: "", diagLine: 0, diagColumn: 0, diagEndLine: 0, diagEndColumn: 0, hostCallsRestricted: false, hostPolicySource: "", sandboxed: activeSystem() != null, restrictedReads: 0, programArgv: null, floor: 0, suspendedRuns: [], unsettled: false, hostArgsAt: 0, hostResult: 0, floorPending: false, inPlaceHost: -1 };
+	return { mod, globals, regs, ip: 0, halted: false, exitValue: nilVal, output: "", printSink: null, funcIdx: mod.entry as int32, base: 0, callStack, arrayHeap, objectHeap, loopCount: 0, loopLimit: comptime || vmLoopLimitChosen ? vmLoopLimitDefault : NO_LOOP_LIMIT, error: "", comptime, auditLedger: true, hostTurns: false, disposing: [], dropped: [], dropNest: 0, sched, current: 0, yielded: false, safePoints, currentException: raiserNil(), diagMessage: "", diagLine: 0, diagColumn: 0, diagEndLine: 0, diagEndColumn: 0, hostCallsRestricted: false, hostPolicySource: "", sandboxed: activeSystem() != null, routines: activeHostRoutines(), restrictedReads: 0, programArgv: null, floor: 0, suspendedRuns: [], unsettled: false, hostArgsAt: 0, hostResult: 0, floorPending: false, inPlaceHost: -1 };
 }
 
 // --- Register access ---
@@ -2887,8 +2888,9 @@ function dispatch(vm: RaiserVM, code: Span<int64>, slots: Ptr<int64>, objects: S
 				break;
 			}
 			case RaiserOpcode.CallHost: {
-				const entry = func.hostCache[((word >> 24) & 65535) as int32];
-				if (entry == null || !entry.leaf || vm.hostCallsRestricted || vm.sandboxed) {
+				const hostAt = ((word >> 24) & 65535) as int32;
+				const entry = func.hostCache[hostAt];
+				if (entry == null || !entry.leaf || vm.hostCallsRestricted || vm.sandboxed || func.hostCacheBy[hostAt] != hostRoutinesStamp(vm.routines)) {
 					slow = true;
 					break;
 				}
@@ -5783,19 +5785,20 @@ function resolveHostEntry(vm: RaiserVM, func: RaiserFunction, ib: int32): HostEn
 		return null;
 	}
 	const name = func.names[ib];
-	const found = lookupHost(name);
+	const found = lookupHostIn(vm.routines, name);
 	if (found == null) {
 		vmError(vm, `Unknown host function: ${name}`);
 		return null;
 	}
 	func.hostCache[ib] = found;
+	func.hostCacheBy[ib] = hostRoutinesStamp(vm.routines);
 	return found;
 }
 
 function vmHandleCallHost(vm: RaiserVM, ia: int32, ib: int32, ic: int32): void {
 	const func = getModuleFunc(vm.mod, vm.funcIdx);
 	let entry = func.hostCache[ib];
-	if (entry == null || !entry.live) {
+	if (entry == null || !entry.live || func.hostCacheBy[ib] != hostRoutinesStamp(vm.routines)) {
 		entry = resolveHostEntry(vm, func, ib);
 		if (entry == null) return;
 	}
@@ -5898,6 +5901,12 @@ function boxedCallOfInPlace(args: RaiserValue[]): RaiserValue {
 export function registerInPlaceHostFn(name: string, inPlace: RaiserInPlaceHostFn, capability: HostCapability = HostCapability.Unsafe, signature: string = ""): void {
 	registerHostFn(name, boxedCallOfInPlace, capability, signature);
 	setHostEntryInPlace(name, _inPlaceHostFns.length as int32);
+	_inPlaceHostFns.push(inPlace);
+	_inPlaceHostNames.push(name);
+}
+
+export function addInPlaceHostRoutine(routines: HostRoutines, name: string, inPlace: RaiserInPlaceHostFn, signature: string): void {
+	placeHostEntryInPlace(addHostRoutine(routines, name, boxedCallOfInPlace, signature), _inPlaceHostFns.length as int32);
 	_inPlaceHostFns.push(inPlace);
 	_inPlaceHostNames.push(name);
 }
@@ -7475,6 +7484,47 @@ test "CallHost site resolves its entry once and follows re-registration and rese
 	execLoop(third);
 	assert third.exitValue.intVal == 3;
 	assert func.hostCache[0] != cached;
+}
+
+test "a CallHost site run by two interpreters' VMs calls each one's own routine, boxed and in place" {
+	_resetHostRegistryForTests();
+	registerHostFn("who", (args: RaiserValue[]): RaiserValue => raiserInt(0));
+	registerInPlaceHostFn("place", (v: RaiserVM): void => { hostReturnInt(v, 0); });
+	const a = createHostRoutines();
+	const b = createHostRoutines();
+	addHostRoutine(a, "who", (args: RaiserValue[]): RaiserValue => raiserInt(1), "");
+	addInPlaceHostRoutine(a, "place", (v: RaiserVM): void => { hostReturnInt(v, 1); }, "");
+	const sites: RaiserModule[] = [];
+	for (const name of ["who", "place"]) {
+		sites.push(makeTestModule([
+			raiserABC(RaiserOpcode.CallHost, 0, 0, 0),
+			raiserABC(RaiserOpcode.Halt, 0, 0, 0),
+		], [raiserConstString(name)]));
+	}
+	const ran = (mod: RaiserModule, routines: HostRoutines | null): int64 => {
+		setActiveHostRoutines(routines);
+		const vm = createVM(mod);
+		setActiveHostRoutines(null);
+		execLoop(vm);
+		assert vm.error == "", vm.error;
+		return vm.exitValue.intVal;
+	};
+	for (const mod of sites) {
+		assert ran(mod, a) == 1;
+		assert ran(mod, a) == 1;
+		assert ran(mod, b) == 0;
+		assert ran(mod, b) == 0;
+		assert ran(mod, null) == 0;
+		assert ran(mod, a) == 1;
+	}
+	addHostRoutine(b, "who", (args: RaiserValue[]): RaiserValue => raiserInt(2), "");
+	addInPlaceHostRoutine(b, "place", (v: RaiserVM): void => { hostReturnInt(v, 2); }, "");
+	for (const mod of sites) {
+		assert ran(mod, b) == 2;
+		assert ran(mod, a) == 1;
+		assert ran(mod, null) == 0;
+		assert ran(mod, b) == 2;
+	}
 }
 
 test "restricted CallHost refuses at a site an unrestricted run already cached" {

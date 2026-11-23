@@ -46,7 +46,50 @@ export function registeringRuntimeHosts(on: boolean): void {
 // Module-level singleton. Initialized empty; populated by registerHostFn.
 const _registry: HostRegistry = { entries: new Map<string, HostEntry>(), initialized: false };
 
+export interface HostRoutines {
+	entries: Map<string, HostEntry>;
+	stamp: int32;
+}
+
+let _routineStamps: int32 = 0;
+let _activeRoutines: HostRoutines | null = null;
+
+export function createHostRoutines(): HostRoutines {
+	_routineStamps += 1;
+	return { entries: new Map<string, HostEntry>(), stamp: _routineStamps };
+}
+
+export function setActiveHostRoutines(routines: HostRoutines | null): void {
+	_activeRoutines = routines;
+}
+
+export function activeHostRoutines(): HostRoutines | null {
+	return _activeRoutines;
+}
+
+export function hostRoutinesStamp(routines: HostRoutines | null): int32 {
+	return routines == null ? 0 : routines.stamp;
+}
+
 // --- Public API ---
+
+// Last write wins and the entry object stays, so a call site that cached it sees the new fn.
+function storeHostEntry(entries: Map<string, HostEntry>, name: string, fn: RaiserHostFn, capability: HostCapability, signature: string, runtime: boolean): HostEntry {
+	if (entries.has(name)) {
+		const entry = entries.get(name)!;
+		entry.fn = fn;
+		entry.inPlace = -1;
+		entry.capability = capability;
+		entry.leaf = false;
+		entry.viaSystem = false;
+		entry.signature = signature;
+		entry.runtime = runtime;
+		return entry;
+	}
+	const newEntry: HostEntry = { name, fn, inPlace: -1, capability, leaf: false, live: true, viaSystem: false, signature, runtime };
+	entries.set(name, newEntry);
+	return newEntry;
+}
 
 export function registerHostFn(
 	name: string,
@@ -54,31 +97,36 @@ export function registerHostFn(
 	capability: HostCapability = HostCapability.Unsafe,
 	signature: string = "",
 ): void {
-	// Last write wins and the entry object stays, so a call site that cached it sees the new fn.
-	if (_registry.entries.has(name)) {
-		const entry = _registry.entries.get(name)!;
-		entry.fn = fn;
-		entry.inPlace = -1;
-		entry.capability = capability;
-		entry.leaf = false;
-		entry.viaSystem = false;
-		entry.signature = signature;
-		entry.runtime = _registeringRuntime;
-		return;
-	}
-	const newEntry: HostEntry = { name, fn, inPlace: -1, capability, leaf: false, live: true, viaSystem: false, signature, runtime: _registeringRuntime };
-	_registry.entries.set(name, newEntry);
+	storeHostEntry(_registry.entries, name, fn, capability, signature, _registeringRuntime);
 }
 
-export function setHostEntryInPlace(name: string, slot: int32): void {
-	const entry = _registry.entries.get(name)!;
+export function addHostRoutine(routines: HostRoutines, name: string, fn: RaiserHostFn, signature: string): HostEntry {
+	if (!routines.entries.has(name)) {
+		_routineStamps += 1;
+		routines.stamp = _routineStamps;
+	}
+	const entry = storeHostEntry(routines.entries, name, fn, HostCapability.Unsafe, signature, false);
+	entry.viaSystem = true;
+	return entry;
+}
+
+export function placeHostEntryInPlace(entry: HostEntry, slot: int32): void {
 	entry.inPlace = slot;
 	entry.leaf = entry.capability != HostCapability.ChildProcess;
 }
 
-export function lookupHost(name: string): HostEntry | null {
+export function setHostEntryInPlace(name: string, slot: int32): void {
+	placeHostEntryInPlace(_registry.entries.get(name)!, slot);
+}
+
+export function lookupHostIn(routines: HostRoutines | null, name: string): HostEntry | null {
+	if (routines != null && routines.entries.has(name)) return routines.entries.get(name)!;
 	if (!_registry.entries.has(name)) return null;
 	return _registry.entries.get(name)!;
+}
+
+export function lookupHost(name: string): HostEntry | null {
+	return lookupHostIn(_activeRoutines, name);
 }
 
 export function hostEntryAllowedInRestrictedMode(entry: HostEntry): boolean {
