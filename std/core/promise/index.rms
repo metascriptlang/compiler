@@ -78,9 +78,24 @@ extern function msPromiseFail<T>(promise: Promise<T>, reason: Error): void from 
 
 @compilerFunc
 export function msRaiserAsyncStart(retFut: Promise<void>, stepper: () => Promise<void> | null): void {
-	const next = stepper();
+	asyncStep(retFut, stepper, scopeStampHere());
+}
+
+function asyncStep(retFut: Promise<void>, stepper: () => Promise<void> | null, scope: ActorScope | null): void {
+	const prev = scopeNow;
+	const prevNext = scopeNowNext;
+	scopeNow = scope;
+	scopeNowNext = actorNext;
+	let next: Promise<void> | null = null;
+	try {
+		next = stepper();
+	} finally {
+		scopeNow = prev;
+		scopeNowNext = prevNext;
+	}
 	if (next == null) return;
-	const resume = (): void => { msRaiserAsyncStart(retFut, stepper); };
+	const again = scope == null ? null : scopeRestamp(scope);
+	const resume = (): void => { asyncStep(retFut, stepper, again); };
 	next.then(resume, resume);
 }
 
@@ -181,9 +196,30 @@ interface ActorJob {
 	reply: Promise<void> | null;
 }
 
+interface ActorScope {
+	cell: ActorCell;
+	call: int32;
+	order: int32;
+}
+
+interface ActorLend {
+	scope: ActorScope;
+}
+
+interface HeldJob {
+	key: int64;
+	run: () => void;
+}
+
 class ActorCell {
 	live: boolean = true;
 	busy: boolean = false;
+	calls: int32 = 0;
+	starts: int32 = 0;
+	lent: ActorLend[] = [];
+	held: HeldJob[] = [];
+	pumpHeld: boolean = false;
+	timerIds: int64[] = [];
 	head: int32 = 0;
 	jobs: ActorJob[] = [];
 	terminate: ((reason: ExitReason) => void) | null = null;
@@ -300,6 +336,87 @@ function actorRefuse(job: ActorJob): void {
 	if (reply != null) msPromiseFail(reply, new Error("noproc"));
 }
 
+let scopeNow: ActorScope | null = null;
+let scopeNowNext: int64 = 0;
+
+function scopeHere(): ActorScope | null {
+	const scope = scopeNow;
+	if (scope == null || scopeNowNext != actorNext) return null;
+	return scope;
+}
+
+function scopeStampHere(): ActorScope | null {
+	const scope = scopeHere();
+	if (scope == null) return null;
+	return scopeRestamp(scope);
+}
+
+function scopeRestamp(scope: ActorScope): ActorScope {
+	scope.cell.starts = scope.cell.starts + 1;
+	return { cell: scope.cell, call: scope.call, order: scope.cell.starts };
+}
+
+function runAs(scope: ActorScope | null, fn: () => void): void {
+	const prev = scopeNow;
+	const prevNext = scopeNowNext;
+	scopeNow = scope;
+	scopeNowNext = actorNext;
+	try {
+		fn();
+	} finally {
+		scopeNow = prev;
+		scopeNowNext = prevNext;
+	}
+}
+
+function actorLending(cell: ActorCell): boolean {
+	return cell.lent.length > 0;
+}
+
+function actorLendAllows(cell: ActorCell, by: ActorScope): boolean {
+	for (const lend of cell.lent) {
+		if (lend.scope.call == by.call && by.order >= lend.scope.order) return true;
+	}
+	return false;
+}
+
+function actorHold(cell: ActorCell, key: int64, run: () => void): void {
+	for (const known of cell.held) if (known.key == key) return;
+	cell.held.push({ key: key, run: run });
+}
+
+function actorWake(cell: ActorCell): void {
+	if (actorLending(cell)) return;
+	if (cell.held.length > 0) {
+		const job = cell.held.shift();
+		if (cell.held.length > 0 || cell.pumpHeld) sleepTask(0, (): void => { actorWake(cell); });
+		if (cell.live) job.run();
+		return;
+	}
+	if (cell.pumpHeld) {
+		cell.pumpHeld = false;
+		actorKick(cell);
+	}
+}
+
+@compilerFunc
+export function msRaiserActorLend(promise: Promise<void>): Promise<void> {
+	const scope = scopeHere();
+	if (scope == null) return promise;
+	const cell = scope.cell;
+	const lend: ActorLend = { scope: scope };
+	cell.lent.push(lend);
+	const end = (): void => {
+		sleepTask(0, (): void => {
+			const at = cell.lent.indexOf(lend);
+			if (at >= 0) cell.lent.splice(at, 1);
+			actorWake(cell);
+		});
+	};
+	promise.then(end, end);
+	return promise;
+}
+
 function actorKick(cell: ActorCell): void {
 	sleepTask(0, (): void => { actorPump(cell); });
 }
@@ -309,6 +426,10 @@ const ACTOR_BATCH: int32 = 64;
 async function actorPump(cell: ActorCell): Promise<void> {
 	let ran: int32 = 0;
 	while (cell.head < cell.jobs.length) {
+		if (cell.live && actorLending(cell)) {
+			cell.pumpHeld = true;
+			return;
+		}
 		if (ran == ACTOR_BATCH) {
 			actorKick(cell);
 			return;
@@ -323,8 +444,21 @@ async function actorPump(cell: ActorCell): Promise<void> {
 		try {
 			const sync = job.run;
 			const suspending = job.runAsync;
-			if (suspending != null) await suspending();
-			else if (sync != null) sync();
+			cell.calls = cell.calls + 1;
+			cell.starts = cell.starts + 1;
+			const prev = scopeNow;
+			const prevNext = scopeNowNext;
+			scopeNow = { cell: cell, call: cell.calls, order: cell.starts };
+			scopeNowNext = actorNext;
+			let running: Promise<void> | null = null;
+			try {
+				if (suspending != null) running = suspending();
+				else if (sync != null) sync();
+			} finally {
+				scopeNow = prev;
+				scopeNowNext = prevNext;
+			}
+			if (running != null) await running;
 		} catch (e) {
 			const reply = job.reply;
 			if (reply == null) {
@@ -377,6 +511,14 @@ export function msActorStop(pid: int64, reason: ExitReason): void {
 	if (cell == null || !cell.live) return;
 	cell.live = false;
 	actorCells().delete(pid);
+	const ownedTimers = cell.timerIds;
+	cell.timerIds = [];
+	for (const id of ownedTimers) {
+		timerOwners().delete(id);
+		msTimerClear(id as number);
+	}
+	cell.held = [];
+	cell.lent = [];
 	const hook = cell.terminate;
 	if (hook != null && reason != ExitReason.Killed) hook(reason);
 	for (const linked of cell.links) {
@@ -406,6 +548,7 @@ export function msActorStopLive(): boolean {
 }
 
 let timersLiveTable: Map<int64, () => void> | null = null;
+let timerOwnersTable: Map<int64, ActorCell> | null = null;
 
 function timersLive(): Map<int64, () => void> {
 	const table = timersLiveTable;
@@ -414,14 +557,45 @@ function timersLive(): Map<int64, () => void> {
 	timersLiveTable = fresh;
 	return fresh;
 }
+
+function timerOwners(): Map<int64, ActorCell> {
+	const table = timerOwnersTable;
+	if (table != null) return table;
+	const fresh = new Map<int64, ActorCell>();
+	timerOwnersTable = fresh;
+	return fresh;
+}
 let timerNext: int64 = 1;
 
-function timerTick(id: int64, fn: () => void, ms: number, repeat: boolean): void {
+function timerForget(id: int64): void {
+	const cell = timerOwners().get(id);
+	if (cell == null) return;
+	timerOwners().delete(id);
+	const at = cell.timerIds.indexOf(id);
+	if (at >= 0) cell.timerIds.splice(at, 1);
+}
+
+function timerFire(id: int64, fn: () => void, repeat: boolean, owner: ActorScope): void {
+	const cell = owner.cell;
+	const run = (): void => {
+		if (!cell.live || !timerOwners().has(id)) return;
+		if (!repeat) timerForget(id);
+		runAs(owner, fn);
+	};
+	if (actorLending(cell) && !actorLendAllows(cell, owner)) {
+		actorHold(cell, id, run);
+		return;
+	}
+	run();
+}
+
+function timerTick(id: int64, fn: () => void, ms: number, repeat: boolean, owner: ActorScope | null): void {
 	const task = (): void => {
 		if (!timersLive().has(id)) return;
-		if (repeat) timerTick(id, fn, ms, true);
+		if (repeat) timerTick(id, fn, ms, true, owner);
 		else timersLive().delete(id);
-		fn();
+		if (owner == null) fn();
+		else timerFire(id, fn, repeat, owner);
 	};
 	timersLive().set(id, task);
 	sleepTask(ms, task);
@@ -430,7 +604,12 @@ function timerTick(id: int64, fn: () => void, ms: number, repeat: boolean): void
 function timerStart(fn: () => void, ms: number, repeat: boolean): number {
 	const id = timerNext;
 	timerNext = timerNext + 1;
-	timerTick(id, fn, ms, repeat);
+	const owner = scopeStampHere();
+	if (owner != null) {
+		timerOwners().set(id, owner.cell);
+		owner.cell.timerIds.push(id);
+	}
+	timerTick(id, fn, ms, repeat, owner);
 	return id as number;
 }
 
@@ -446,6 +625,7 @@ export function msTimerSetInterval(fn: () => void, ms: number): number {
 
 @compilerFunc
 export function msTimerClear(id: number): void {
+	timerForget(id as int64);
 	const task = timersLive().get(id as int64);
 	if (task == null) return;
 	sleepCancel(task);
