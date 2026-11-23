@@ -5,7 +5,7 @@
 // @stdout: continue 0
 // @stdout: failing input 0
 // @exit: 0
-// @xfail(raiser): the Raiser VM has no actors: stdout empty, exit 1
+// @xfail(raiser): the Raiser has no join of a lent call at a scope exit, so the caller adds 5 before the actor reads: every row prints 5
 // note: a scope that binds the promise of a lending actor CALL leaves only after the reply, by a return, a throw from a callee, a break, a continue, or a throw of another input of the same `Promise.all`. Each row is how much the actor saw its lent object change against the count the caller passed with the call; the caller adds 5 right after the scope has left (ULTRALOCK V6, T2; old compiler: 5 at every row)
 import { stop, ExitReason } from "std/actor";
 

@@ -1,4 +1,4 @@
-// @xfail(raiser): the Raiser VM has no actors: stdout empty, exit 1
+// @xfail(raiser): the checker refuses a stop() inside an actor method on the Raiser, because the Raiser msActorStop reaches module state (actorCellsTable)
 // @xfail(js): the JS mailbox pump marks the running actor only for a method's synchronous part, so an interval armed in a constructor or after an await is nobody's and ticks after stop
 // @xfail(esm): the same JS gap as @xfail(js)
 // @stdout: constructor: stopped

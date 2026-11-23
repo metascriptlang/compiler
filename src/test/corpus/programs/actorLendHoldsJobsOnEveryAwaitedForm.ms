@@ -1,4 +1,3 @@
-// @xfail(raiser): the Raiser VM has no actors: stdout empty, exit 1
 // @stdout: inline 0 into 0 all 0 call 0 held 0
 // @stdout: free: isolated true moved true
 // @stdout: ticked: true

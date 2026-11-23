@@ -1,4 +1,4 @@
-// @xfail(raiser): the Raiser VM has no actors: stdout empty, exit 1
+// @xfail(raiser): Locked cells are not built on the Raiser VM yet (no host bridge for msLockedHeldHere)
 // @stdout: settleA<resumeA true settleB<resumeB true badTicks 0
 // @stdout: ticked: true
 // @serial

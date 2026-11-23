@@ -1,4 +1,4 @@
-// @xfail(raiser): the Raiser VM has no actors: stdout empty, exit 1
+// @xfail(raiser): the checker refuses a stop() inside an actor method on the Raiser, because the Raiser msActorStop reaches module state (actorCellsTable)
 // @stdout: stopped with a tick queued: true
 // @stdout: exit after stop
 // @serial
