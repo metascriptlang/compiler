@@ -1,4 +1,3 @@
-// @xfail(raiser): the Raiser VM has no lend window, so its reader sees the timer's writes (readerDelta=23)
 // @stdout: raced=-1
 // @stdout: readerDelta=0
 // @serial
