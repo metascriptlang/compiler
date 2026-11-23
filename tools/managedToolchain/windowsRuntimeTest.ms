@@ -1,15 +1,11 @@
-import { join, ensureDir, exists, writeFile, removeAll, isFile } from "std/fs";
-import { argv, cwd, platform } from "std/process";
+import { join, ensureDir, writeFile, removeAll, isFile } from "std/fs";
+import { argv, cwd } from "std/process";
 import { resolve } from "std/fs/path";
 import { WindowsTarget, parseWindowsTarget } from "./windowsConfig";
 import {
 	mingwVersion, llvmSourceVersion, builtinsDirectory,
 	builtinsCmakeArguments, linkEngineAround, sanitizerArchives, sanitizerCmakeArguments,
 } from "./windowsRuntimePlan";
-import { prepareWindowsRuntime } from "./windowsRuntime";
-import { LLVM_PROJECT, MINGW_W64, verifyPinned } from "./sourceEngine";
-import { writeEngineContract } from "./engineFiles";
-import { sha256File } from "./fileDigest";
 
 let checks: int32 = 0;
 function check(ok: boolean, label: string): void {
@@ -100,29 +96,6 @@ function main(): void {
 		"the added file is not written into the engine");
 	check(!linkEngineAround(engine, join(root, "stage2"), "lib/clang/23/lib/windows").ok,
 		"a directory the engine already has is refused");
-
-	if (platform != "windows") {
-		const pinEngine = join(root, "pinEngine");
-		if (!ensureDir(pinEngine).ok) { throw new Error("cannot make " + pinEngine); }
-		must(writeEngineContract(pinEngine, "x86_64-linux", LLVM_PROJECT.version));
-		const llvmTarball = join(root, LLVM_PROJECT.file);
-		const mingwTarball = join(root, MINGW_W64.file);
-		write(llvmTarball, "not llvm-project");
-		write(mingwTarball, "not mingw-w64");
-		const forged = prepareWindowsRuntime({
-			target: WindowsTarget.X64, engine: pinEngine, mingwTarball, llvmTarball,
-			cmake: llvmTarball, ninja: llvmTarball, output: join(root, "overlay"), jobs: 1,
-		}, root);
-		check(!forged.ok && forged.error.contains(llvmTarball + ": sha256 " + must(sha256File(llvmTarball)) +
-			", expected " + LLVM_PROJECT.sha256),
-			"an llvm-project tarball whose digest differs from the pin is refused with both digests");
-		check(!exists(join(root, "overlay")) && !exists(join(root, ".overlay-work")),
-			"a refused tarball claims no work directory and no output");
-		const mingwRefused = verifyPinned(MINGW_W64, mingwTarball);
-		check(!mingwRefused.ok && mingwRefused.error.contains(mingwTarball + ": sha256 " +
-			must(sha256File(mingwTarball)) + ", expected " + MINGW_W64.sha256),
-			"a mingw-w64 tarball whose digest differs from the pin is refused with both digests");
-	}
 
 	removeAll(root);
 	console.log("windows runtime: " + String(checks) + " checks OK");

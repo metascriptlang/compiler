@@ -9,7 +9,9 @@ import {
 	linuxBuiltinsCommand, glibcBuiltinsCommand,
 } from "./targetRuntime";
 import { DARWIN_SLICES, declaresSdkVersion, universalArchive } from "./darwinRuntime";
-import { EngineCommand, LLVM_PROJECT } from "./sourceEngine";
+import { EngineCommand, LLVM_PROJECT, MINGW_W64, verifyPinned } from "./sourceEngine";
+import { prepareWindowsRuntime } from "./windowsRuntime";
+import { WindowsTarget } from "./windowsConfig";
 import { writeEngineContract } from "./engineFiles";
 import { sha256File } from "./fileDigest";
 
@@ -235,6 +237,31 @@ function refusalCases(dir: string): void {
 		"a refused request extracts and publishes nothing");
 }
 
+function windowsPinCases(dir: string): void {
+	if (platform == "windows") { return; }
+	const engine = join(dir, "pinEngine");
+	if (!ensureDir(engine).ok) { throw new Error("cannot make " + engine); }
+	const sealed = writeEngineContract(engine, "x86_64-linux", LLVM_PROJECT.version);
+	if (!sealed.ok) { throw new Error(sealed.error); }
+	const llvmTarball = join(dir, LLVM_PROJECT.file);
+	const mingwTarball = join(dir, MINGW_W64.file);
+	put(llvmTarball, "not llvm-project");
+	put(mingwTarball, "not mingw-w64");
+	const llvmDigest = sha256File(llvmTarball);
+	const mingwDigest = sha256File(mingwTarball);
+	if (!llvmDigest.ok || !mingwDigest.ok) { throw new Error("digest"); }
+	expectRefusal(prepareWindowsRuntime({
+		target: WindowsTarget.X64, engine, mingwTarball, llvmTarball,
+		cmake: llvmTarball, ninja: llvmTarball, output: join(dir, "windowsOverlay"), jobs: 1,
+	}, dir), llvmTarball + ": sha256 " + llvmDigest.value + ", expected " + LLVM_PROJECT.sha256,
+		"an llvm-project tarball whose digest differs from the pin, refused by the Windows producer with both digests");
+	expect(!exists(join(dir, "windowsOverlay")) && !exists(join(dir, ".windowsOverlay-work")),
+		"a refused tarball claims no work directory and no output");
+	expectRefusal(verifyPinned(MINGW_W64, mingwTarball),
+		mingwTarball + ": sha256 " + mingwDigest.value + ", expected " + MINGW_W64.sha256,
+		"a mingw-w64 tarball whose digest differs from the pin, with both digests");
+}
+
 function put(path: string, text: string): void {
 	if (!ensureDir(dirname(path)).ok || !writeFile(path, text).ok) { throw new Error("write " + path); }
 }
@@ -285,6 +312,7 @@ function run(): void {
 	if (!token.ok) { throw new Error(token.error.message); }
 	const dir = join(join(cwd(), "out"), "targetRuntimeTest-" + token.value);
 	refusalCases(dir);
+	windowsPinCases(dir);
 	kernelHeaderCases(dir);
 	if (!removeAll(dir).ok) { throw new Error("cannot remove " + dir); }
 	console.log("targetRuntime: " + String(cases) + " cases OK");
