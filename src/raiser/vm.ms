@@ -4159,9 +4159,10 @@ function dispatch(vm: RaiserVM, code: Span<int64>, slots: Ptr<int64>, objects: S
 		if (slow) {
 			vm.ip = ip;
 			vm.funcIdx = funcIdx; vm.base = fb; vm.loopCount = vm.loopLimit - budget;
+			const placed = isSlotLoad(op) || isSlotStore(op);
 			const ia = ((word >> 8) & 65535) as int32;
-			const ib = ((word >> 24) & 65535) as int32;
-			const ic = ((word >> 40) & 65535) as int32;
+			const ib = placed ? func.code[pc].b as int32 : ((word >> 24) & 65535) as int32;
+			const ic = placed ? func.code[pc].c as int32 : ((word >> 40) & 65535) as int32;
 			const k = (op as int32) * 3;
 			const ta = retag(OPERAND_KINDS[k], ia);
 			const tb = retag(OPERAND_KINDS[k + 1], ib);
@@ -4395,14 +4396,12 @@ function vmStepHeap(vm: RaiserVM, op: RaiserOpcode, ia: int32, ib: int32, ic: in
 			vmHandleStoreField(vm, func, pc, ia, ib, ic);
 		},
 		RaiserOpcode.LoadSlot | RaiserOpcode.LoadSlotW | RaiserOpcode.LoadSlotR | RaiserOpcode.LoadSlotWN => {
-			const named = func.code[pc].c as int32;
-			when (mode != "danger") { vmCheckSlot(vm, func, pc, ib, named); }
-			vmHandleLoadField(vm, func, pc, ia, ib, named);
+			when (mode != "danger") { vmCheckSlot(vm, func, pc, ib, ic); }
+			vmHandleLoadField(vm, func, pc, ia, ib, ic);
 		},
 		RaiserOpcode.StoreSlot | RaiserOpcode.StoreSlotW | RaiserOpcode.StoreSlotR | RaiserOpcode.StoreSlotWN => {
-			const named = func.code[pc].b as int32;
-			when (mode != "danger") { vmCheckSlot(vm, func, pc, ia, named); }
-			vmHandleStoreField(vm, func, pc, ia, named, func.code[pc].c as int32);
+			when (mode != "danger") { vmCheckSlot(vm, func, pc, ia, ib); }
+			vmHandleStoreField(vm, func, pc, ia, ib, ic);
 		},
 		RaiserOpcode.ConcatStr => {
 			vmHandleConcatStr(vm, ia, ib, ic);
