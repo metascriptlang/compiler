@@ -1599,6 +1599,11 @@ function objectCompileArgv(parts: Readonly<ObjectCompileArgs>, cFile: string, oF
 	return args;
 }
 
+function directPchArgs(command: Readonly<ToolCommand>, args: string[], plan: Readonly<CcPlan>, pch: string): string[] {
+	if (pch == "" || plan.exe != "" || isZigDriver(command)) return args;
+	return ["-include-pch", pch, ...args];
+}
+
 export function compileCFile(cFile: string, oFile: string, dependencyFile: string, parts: Readonly<ObjectCompileArgs>, plan: Readonly<CcPlan>, pch: string = ""): Result<void, ProcessError> {
 	ensureDir(dirname(oFile));
 	const command = parts.command;
@@ -1619,7 +1624,7 @@ export function compileCFile(cFile: string, oFile: string, dependencyFile: strin
 		args.push("-Xclang");
 		args.push(`-object-file-name=${objectName}`);
 	}
-	const directArgs = pch != "" && plan.exe == "" ? ["-include-pch", pch, ...args] : args;
+	const directArgs = directPchArgs(command, args, plan, pch);
 	let r: Result<string, ProcessError> = Result.err(processError(ProcessErrorKind.Unknown, command.path, "not run"));
 	let planned = false;
 	if (plan.exe != "") {
@@ -2365,7 +2370,7 @@ test "a precompiled header zig serves from its cache after the header is rewritt
 	remove(dir);
 }
 
-function installedBundleClang(): string {
+export function installedBundleClang(): string {
 	const clang = join(metascriptHome(), `msc-toolchain/bin/clang${platform == "windows" ? ".exe" : ""}`);
 	return exists(clang) ? `${quoteCcArg(clang)} --no-default-config` : "";
 }
@@ -2410,6 +2415,16 @@ test "a prepared compile fails loudly when its precompiled header no longer matc
 	assert !compileCFile(`${dir}/use.c`, `${dir}/use.o`, "", parts.value, NO_PLAN, `${dir}/prefix.pch`).ok;
 	for (const name of ["prefix.h", "use.c", "prefix.pch", "prefix.pch.d", "use.o", "link.cfg"]) remove(`${dir}/${name}`);
 	remove(dir);
+}
+
+test "a zig driver with no plan compiles without the precompiled header, a prepared clang with it" {
+	const zig = objectCompileArgs(0, "zig cc", false, 0, "");
+	const clang = objectCompileArgs(CC_PREPARED, "/prepared/bin/clang --no-default-config", false, 0, "");
+	assert zig.ok && clang.ok;
+	const args = ["-c", "a.c"];
+	assert directPchArgs(zig.value.command, args, NO_PLAN, "/t/p.pch").join(" ") == "-c a.c";
+	assert directPchArgs(clang.value.command, args, NO_PLAN, "/t/p.pch").join(" ") == "-include-pch /t/p.pch -c a.c";
+	assert directPchArgs(clang.value.command, args, NO_PLAN, "").join(" ") == "-c a.c";
 }
 
 test "only a prepared clang or zig builds a precompiled header" {
