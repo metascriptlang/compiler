@@ -169,8 +169,14 @@ function pathBuilder(): string {
 }
 
 function rootBuilder(top: string): string {
-	if (windows && isFile(`${top}/msc.exe`)) return `${top}/msc.exe`;
-	return !windows && isExecutable(`${top}/msc`) ? `${top}/msc` : pathBuilder();
+	const own = windows ? `${top}/msc.exe` : `${top}/msc`;
+	const synced = pathBuilder();
+	if (!isFile(own) || (!windows && !isExecutable(own))) return synced;
+	return synced != "" && newerThan(synced, own) ? synced : own;
+}
+
+function newerThan(file: string, than: string): boolean {
+	return call("sh", ["-c", 'test "$1" -nt "$2"', "newer", file, than], "").code == 0;
 }
 
 function hostCores(): number {
