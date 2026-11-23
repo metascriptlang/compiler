@@ -276,7 +276,7 @@ export function transformProgramHead(program: Node, checkerCtx: CheckerContext, 
 	return { program: result, ctx, generatedFns: takeValueShareFns() };
 }
 
-export function transformProgramTail(head: TransformHead, asyncModuleBody: boolean): Node {
+function transformProgramBody(head: TransformHead, asyncModuleBody: boolean): Node {
 	const ctx = head.ctx;
 	const checkerCtx = ctx.checkerCtx;
 	const jsBackend = ctx.jsBackend;
@@ -391,8 +391,28 @@ export function transformProgramTail(head: TransformHead, asyncModuleBody: boole
 	if (!jsBackend) { result = lowerStringOps(result, ctx); flowLap("pass.lowerStringOps"); }
 	if (jsBackend) { result = lowerJsPointers(result, ctx); flowLap("pass.lowerJsPointers"); }
 	if (jsBackend) { result = lowerJsVarParam(result, ctx); flowLap("pass.lowerJsVarParam"); }
-	if (jsBackend) { result = lowerValueParamSnapshot(result, ctx); flowLap("pass.lowerValueParamSnapshot"); }
-	result = spanLower(result, ctx, false);
+	return result;
+}
+
+export function transformProgramTail(head: TransformHead, asyncModuleBody: boolean): Node {
+	let result = transformProgramBody(head, asyncModuleBody);
+	if (head.ctx.jsBackend) { result = lowerValueParamSnapshot(result, head.ctx); flowLap("pass.lowerValueParamSnapshot"); }
+	return transformProgramEnd(result, head.ctx);
+}
+
+// A JS build of several units lowers every unit to here, decides the struct parameter copies over all of
+// them (snapshotJsValueParams), then ends each unit.
+export function transformJsUnitBody(program: Node, checkerCtx: CheckerContext, jsOverflowChecks: boolean): TransformHead {
+	const head = transformProgramHead(program, checkerCtx, true, [], null, jsOverflowChecks, null);
+	return { program: transformProgramBody(head, false), ctx: head.ctx, generatedFns: [] };
+}
+
+export function transformProgramEnd(program: Node, ctx: TransformContext): Node {
+	const checkerCtx = ctx.checkerCtx;
+	const jsBackend = ctx.jsBackend;
+	bindCompilerFuncs(checkerCtx.compilerFuncs, checkerCtx.table.identCache);
+	flowMark();
+	let result = spanLower(program, ctx, false);
 	flowLap("pass.spanLower");
 	result = lowerConditionalExpr(result, ctx);
 	flowLap("pass.lowerConditionalExpr");

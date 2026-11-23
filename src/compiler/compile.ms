@@ -17,7 +17,8 @@ import { duVariantMark, duVariantsFrom, replayDuVariants } from "../checker/type
 import { CheckerContext, CheckerError, mintJournalOpen, mintJournalTake, replayMints, ExportedSymInfo, GcMode, dispatchOverridesFor, dispatchRegistryVersion, routineFlagTextMark, routineFlagTextKeysFrom, prewarmRoutineFlagTexts, hasErrors, hasFatalErrors, errorCount, findModuleExports, isGenericFn, isOutsideResolvedStd, isStaticExtensionSym, Severity, ExportRegistry, JsImportEntry } from "../checker/context";
 import { checkModuleGraph, getPreludeContext, setGraphCheckTiming, loadStdGlobalImportModules, loadExtraGlobalImportModules, noteStdGlobalImportModules, CheckSession } from "../checker/orchestrator";
 import { validateTypedAST } from "../checker/validate";
-import { transformProgram, transformProgramHead, transformProgramTail, TransformHead } from "../transform/index";
+import { transformProgram, transformProgramHead, transformProgramTail, transformJsUnitBody, transformProgramEnd, TransformHead } from "../transform/index";
+import { snapshotJsValueParams } from "../transform/lowering/valueParamSnapshot";
 import { scanJsCells } from "../transform/lowering/jsVarParamLower";
 import { declareProgramActorsJs, resetProgramActorsJs } from "../transform/lowering/awaitLower";
 import { analyzeProgram, injectPrepared, prepareAnalysis } from "../analyzer/index";
@@ -2470,14 +2471,12 @@ export function cmdBuildJS(entryPath: string, outputDir: string, opts: CliOption
 	declareProgramActorsJs(unitPrograms);
 	const jsWrites = jsWriteSummaries(graph);
 	for (let ui = 0; ui < unitPaths.length; ui += 1) scanJsCells(unitPrograms[ui], unitCtxs[ui]);
+	const loweredAt: int32[] = [];
+	const lowered: TransformHead[] = [];
 	for (let ui = 0; ui < unitPaths.length; ui += 1) {
 		const modPath = unitPaths[ui];
 		const mod = findModule(graph, modPath);
 		if (mod == null) continue;
-		let bound = "";
-		for (const m of wasmBindings.modules) {
-			if (m.modulePath == modPath) bound = m.code;
-		}
 		if (placed.paths.includes(modPath)) withoutWasmFunctions(unitPrograms[ui]);
 		if (!(config.stdPath != "" && modPath.startsWith(config.stdPath))) {
 			refuseSyncAwaitOnJs(unitCtxs[ui], unitPrograms[ui]);
@@ -2485,18 +2484,28 @@ export function cmdBuildJS(entryPath: string, outputDir: string, opts: CliOption
 		}
 		refusePointerOpsOnJs(unitCtxs[ui], unitPrograms[ui]);
 		if (modPath == entryPath && entryReexports == null) entryReexports = checkJsBundleExports(unitCtxs[ui], unitPrograms[ui]);
-		const reexports = modPath == entryPath ? entryReexports! : [];
 		exitOnCheckerErrors(unitCtxs[ui], modPath, mod.rawSource);
-		const transformed = transformProgram(unitPrograms[ui], unitCtxs[ui], true, [], false, jsWrites, opts.mode != MODE_DANGER);
+		const body = transformJsUnitBody(unitPrograms[ui], unitCtxs[ui], opts.mode != MODE_DANGER);
 		exitOnCheckerErrors(unitCtxs[ui], modPath, mod.rawSource);
-
+		loweredAt.push(ui);
+		lowered.push(body);
+	}
+	snapshotJsValueParams(lowered, jsWrites);
+	for (let li = 0; li < lowered.length; li += 1) {
+		const modPath = unitPaths[loweredAt[li]];
+		const transformed = transformProgramEnd(lowered[li].program, lowered[li].ctx);
+		exitOnCheckerErrors(unitCtxs[loweredAt[li]], modPath, findModule(graph, modPath)!.rawSource);
+		let bound = "";
+		for (const m of wasmBindings.modules) {
+			if (m.modulePath == modPath) bound = m.code;
+		}
 		const moduleId = replaceExt(moduleDisplayPath(modPath), "");
 		const result = generateJSBundleModule(transformed, modPath, opts.sourcemap, helpers, dynamicPlan);
 		if (hasTopLevelAwait(transformed)) {
 			anyTopLevelAwait = true;
 			if (dynamicPlan.lazy.has(modPath)) dynamicPlan.topLevelAwait.add(modPath);
 		}
-		if (modPath == entryPath) entryExports = bundleExportList(result.exportedNames, result.exportedLocals, reexports);
+		if (modPath == entryPath) entryExports = bundleExportList(result.exportedNames, result.exportedLocals, entryReexports!);
 
 		bundled.push({ moduleId, firstUnit: units.length as int32, unitCount: result.units.length as int32, bound, smap: result.smap });
 		for (const unit of result.units) units.push(unit);
@@ -6162,6 +6171,9 @@ function emitJSModuleTree(filePath: string, opts: CliOptions, isTestBuild: boole
 	const jsWrites = jsWriteSummaries(graph);
 	const moduleTestNames: string[][] = [];
 	const moduleTestFuncs: string[][] = [];
+	const lowered: TransformHead[] = [];
+	const writtenOf: HashSet<Symbol>[] = [];
+	const writtenUnresolvedOf: HashSet<string>[] = [];
 	for (let ui = 0; ui < unitPaths.length; ui += 1) {
 		const modPath = unitPaths[ui];
 		const ctx = unitCtxs[ui];
@@ -6181,9 +6193,20 @@ function emitJSModuleTree(filePath: string, opts: CliOptions, isTestBuild: boole
 			if (fn.resolvedSym != null) written.add(fn.resolvedSym);
 			else writtenUnresolved.add((fn.data as FunctionDeclData).fnName);
 		}
-		const transformed = transformProgram(unitPrograms[ui], ctx, true, [], false, jsWrites, opts.mode != MODE_DANGER);
+		lowered.push(transformJsUnitBody(unitPrograms[ui], ctx, opts.mode != MODE_DANGER));
 		exitOnCheckerErrors(ctx, modPath, mod != null ? mod.rawSource : "");
-
+		writtenOf.push(written);
+		writtenUnresolvedOf.push(writtenUnresolved);
+	}
+	snapshotJsValueParams(lowered, jsWrites);
+	for (let ui = 0; ui < unitPaths.length; ui += 1) {
+		const modPath = unitPaths[ui];
+		const ctx = unitCtxs[ui];
+		const mod = findModule(graph, modPath);
+		const transformed = transformProgramEnd(lowered[ui].program, lowered[ui].ctx);
+		exitOnCheckerErrors(ctx, modPath, mod != null ? mod.rawSource : "");
+		const written = writtenOf[ui];
+		const writtenUnresolved = writtenUnresolvedOf[ui];
 		const own: Node[] = [];
 		const namespaceImports: Node[] = [];
 		const moved: Node[] = [];

@@ -3,15 +3,16 @@ import {
 	FunctionDeclData, FunctionExprData, ArrowFunctionData, MethodDeclData, CallExprData, Type,
 } from "../../ast/node";
 import { needsValueCopy, valueCopyRepr } from "../../checker/types";
-import { routineKindFlag, routineSuspends } from "../../checker/context";
+import { CheckerContext, routineKindFlag, routineSuspends } from "../../checker/context";
 import { TransformContext } from "../context";
+import { TransformHead } from "../index";
 import { walkNode } from "../walker";
 import { makeIdentResolved, makeAssign, makeExprStmt } from "../util";
 import { isRoutineNode } from "../../ast/shape";
 import { isAssignOp } from "../../ast/operators";
 import { anyDescendant, Visit } from "../../ast/visitor";
 import { routineBodyBlock } from "./jsVarParamLower";
-import { WriteEffects, createRoutineDecls, createWriteSummaries, noteUnitDecls, routineMayWriteValue } from "../../analyzer/writeEffects";
+import { WriteEffects, WriteSummaries, createRoutineDecls, createWriteSummaries, noteUnitDecls, routineMayWriteValue } from "../../analyzer/writeEffects";
 import { RcInfo, noRcInfo } from "../../analyzer/classify";
 
 function runsAtFirstResume(routine: Node): boolean {
@@ -88,15 +89,8 @@ function writesSeen(t: Type | null): RcInfo {
 	return rc;
 }
 
-function jsSnapshotWrites(program: Node, ctx: TransformContext): WriteEffects {
-	let tables = ctx.liftTables;
-	if (tables == null) {
-		tables = createWriteSummaries(createRoutineDecls(), [], ctx.checkerCtx.dispatchRegistry);
-		tables.unloweredWritesAnything = true;
-	}
-	const unit = ctx.checkerCtx.modulePath;
-	noteUnitDecls(tables!, unit, program);
-	return { tables: tables!, checker: ctx.checkerCtx, unit, rcOf: writesSeen, aliasMemo: new HashMap<Type, HashMap<Type, int32>>() };
+function jsSnapshotWrites(tables: WriteSummaries, checker: CheckerContext): WriteEffects {
+	return { tables, checker, unit: checker.modulePath, rcOf: writesSeen, aliasMemo: new HashMap<Type, HashMap<Type, int32>>() };
 }
 
 // A by-value struct parameter binds the value the call passed, as the C parameter
@@ -106,7 +100,26 @@ function jsSnapshotWrites(program: Node, ctx: TransformContext): WriteEffects {
 // can reach the caller's object while the parameter still reads it (NIM-REF AN-36).
 // An array is no copy on C (`ccgIntroducedPtr`), so a write elsewhere reaches it.
 export function lowerValueParamSnapshot(program: Node, ctx: TransformContext): Node {
-	const w = ctx.jsBackend ? jsSnapshotWrites(program, ctx) : null;
+	let w: WriteEffects | null = null;
+	if (ctx.jsBackend) {
+		const tables = createWriteSummaries(createRoutineDecls(), [], ctx.checkerCtx.dispatchRegistry);
+		tables.unloweredWritesAnything = true;
+		noteUnitDecls(tables, ctx.checkerCtx.modulePath, program);
+		w = jsSnapshotWrites(tables, ctx.checkerCtx);
+	}
+	snapshotParams(program, w);
+	return program;
+}
+
+// Every unit is lowered to this pass and noted before any routine is decided, as the C analyzer
+// reads summaries only after every unit's transform (NIM-REF AN-36), so no callee reads as a unit
+// not lowered yet. The JS check lowerings come after, as C lowers access after its analyzer.
+export function snapshotJsValueParams(units: TransformHead[], tables: WriteSummaries): void {
+	for (const u of units) noteUnitDecls(tables, u.ctx.checkerCtx.modulePath, u.program);
+	for (const u of units) snapshotParams(u.program, jsSnapshotWrites(tables, u.ctx.checkerCtx));
+}
+
+function snapshotParams(program: Node, w: WriteEffects | null): void {
 	walkNode(program, (node: Node): Node => {
 		if (!isRoutineNode(node) || runsAtFirstResume(node)) return node;
 		const syms = snapshotSyms(node);
@@ -125,5 +138,4 @@ export function lowerValueParamSnapshot(program: Node, ctx: TransformContext): N
 		bs.statements = pro;
 		return node;
 	});
-	return program;
 }
