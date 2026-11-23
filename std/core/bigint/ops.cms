@@ -1,4 +1,5 @@
 when (!bare && !solana) {
+	import { Math } from "../math";
 	@include("runtime/bigint/bigint.h");
 
 	extern struct mbedtls_mpi;
@@ -7,6 +8,7 @@ when (!bare && !solana) {
 	extern function msBigIntMpi(b: bigint): Ptr<mbedtls_mpi>;
 	extern function msBigIntClone(a: bigint): bigint;
 	extern function msBigIntFromInt64(v: int64): bigint;
+	extern function msBigIntFromFloat64(v: float64): bigint;
 
 	extern function mbedtls_mpi_copy(x: Ptr<mbedtls_mpi>, y: Ptr<mbedtls_mpi>): int32;
 	extern function mbedtls_mpi_swap(x: Ptr<mbedtls_mpi>, y: Ptr<mbedtls_mpi>): void;
@@ -47,6 +49,23 @@ when (!bare && !solana) {
 	@exportName("msBigIntCmp")
 	function compare(a: bigint, b: bigint): int32 {
 		return mbedtls_mpi_cmp_mpi(msBigIntMpi(a), msBigIntMpi(b));
+	}
+
+	@exportName("msBigIntCompareFloat64")
+	function compareFloat64(a: bigint, d: float64, unordered: int32): int32 {
+		if (d != d) return unordered;
+		if (d == Infinity) return -1;
+		if (d == -Infinity) return 1;
+		const whole = Math.floor(d);
+		const c = compare(a, msBigIntFromFloat64(whole));
+		if (c != 0) return c;
+		return whole == d ? 0 : -1;
+	}
+
+	@exportName("msFloat64CompareBigInt")
+	function float64CompareBigInt(d: float64, a: bigint, unordered: int32): int32 {
+		if (d != d) return unordered;
+		return -compareFloat64(a, d, 0);
 	}
 
 	@exportName("msBigIntIsZero")

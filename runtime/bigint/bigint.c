@@ -248,22 +248,11 @@ double msBigIntToFloat64(const msBigInt* a) {
 }
 
 int64_t msBigIntToInt64(const msBigInt* a) {
-	msBigInt* t = msBigIntAsIntN(64, (msBigInt*)a);
-	int neg = mbedtls_mpi_cmp_int(&t->v, 0) < 0;
-	mbedtls_mpi m, zero;
-	mbedtls_mpi_init(&m); mbedtls_mpi_init(&zero);
-	CHK(mbedtls_mpi_lset(&zero, 0));
-	if (neg) CHK(mbedtls_mpi_sub_mpi(&m, &zero, &t->v));
-	else CHK(mbedtls_mpi_copy(&m, &t->v));
-	uint8_t buf[8] = {0};
-	CHK(mbedtls_mpi_write_binary(&m, buf, 8));
+	size_t n = mbedtls_mpi_bitlen(&a->v);
+	if (n > 64) n = 64;
 	uint64_t u = 0;
-	for (int i = 0; i < 8; i++) u = (u << 8) | buf[i];
-	mbedtls_mpi_free(&m); mbedtls_mpi_free(&zero);
-	// msBigIntDestroy only frees the mpi limbs — the msAllocTyped cell itself and
-	// the ledger's destroy count both hang off the decref path.
-	msDecref(t);
-	return neg ? -(int64_t)(u - 1) - 1 : (int64_t)u;
+	for (size_t i = 0; i < n; i++) u |= (uint64_t)mbedtls_mpi_get_bit(&a->v, i) << i;
+	return mbedtls_mpi_cmp_int(&a->v, 0) < 0 ? (int64_t)(0 - u) : (int64_t)u;
 }
 
 static _Noreturn void bigRangeFail(const msBigInt* a, int64_t lo, int64_t hi) {
@@ -304,20 +293,4 @@ msBigInt* msBigIntClone(const msBigInt* a) {
 	msBigInt* r = msBigIntNew();
 	CHK(mbedtls_mpi_copy(&r->v, &a->v));
 	return r;
-}
-
-int32_t msBigIntCompareFloat64(const msBigInt* a, double d, int32_t unordered) {
-	if (isnan(d)) return unordered;
-	if (isinf(d)) return d > 0 ? -1 : 1;
-	double whole = floor(d);
-	msBigInt* w = msBigIntFromFloat64(whole);
-	int32_t c = msBigIntCmp((msBigInt*)a, w);
-	msDecref(w);
-	if (c != 0) return c;
-	return whole == d ? 0 : -1;
-}
-
-int32_t msFloat64CompareBigInt(double d, const msBigInt* a, int32_t unordered) {
-	if (isnan(d)) return unordered;
-	return -msBigIntCompareFloat64(a, d, 0);
 }

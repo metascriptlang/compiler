@@ -60,8 +60,8 @@ msBigInt* msBigIntNeg(msBigInt* a);
 msBigInt* msBigIntNot(msBigInt* a);
 int32_t msBigIntCmp(msBigInt* a, msBigInt* b);
 bool msBigIntIsZero(msBigInt* a);
-int32_t msBigIntCompareFloat64(const msBigInt* a, double d, int32_t unordered);
-int32_t msFloat64CompareBigInt(double d, const msBigInt* a, int32_t unordered);
+int32_t msBigIntCompareFloat64(msBigInt* a, double d, int32_t unordered);
+int32_t msFloat64CompareBigInt(double d, msBigInt* a, int32_t unordered);
 msBigInt* msBigIntAsIntN(int64_t bits, msBigInt* a);
 msBigInt* msBigIntAsUintN(int64_t bits, msBigInt* a);
 
