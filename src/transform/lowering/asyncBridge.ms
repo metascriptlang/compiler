@@ -318,6 +318,17 @@ function markBeforeDisownedReturn(block: Node, releaseSym: Symbol | null): boole
 	return true;
 }
 
+// An atomic release after the disown roots nothing on this executor: a shared cell has no root
+// entry, so only another finally can put a count back under the reply's cells.
+function finalliesRootNothing(finallies: Node[]): boolean {
+	for (const fs of finallies) {
+		if (fs.kind != NodeKind.ExprStmt) return false;
+		const call = (fs.data as ExprStmtData).expr;
+		if (call.kind != NodeKind.CallExpr || (call.data as CallExprData).callee.resolvedSym != runtimeProcSym("msAtomicDecref")) return false;
+	}
+	return true;
+}
+
 function rewriteAsyncReturns(stmts: Node[], promiseType: Type, fnReturnInner: Type | null, loc: SourceLocation, retFutSym: Symbol, pendingFinallies: Node[][], stateSym: Symbol, releaseSym: Symbol, completing: Symbol[], ctx: TransformContext): void {
 	for (let i = 0; i < stmts.length; i += 1) {
 		stmts[i] = rewriteAsyncReturn(stmts[i], promiseType, fnReturnInner, loc, retFutSym, pendingFinallies, stateSym, releaseSym, completing, ctx);
@@ -326,7 +337,7 @@ function rewriteAsyncReturns(stmts: Node[], promiseType: Type, fnReturnInner: Ty
 
 function rewriteAsyncReturn(node: Node, promiseType: Type, fnReturnInner: Type | null, loc: SourceLocation, retFutSym: Symbol, pendingFinallies: Node[][], stateSym: Symbol, releaseSym: Symbol | null, completing: Symbol[], ctx: TransformContext): Node {
 	if (node == null || isFuncBoundary(node)) return node;
-	if (node.kind == NodeKind.BlockStmt && finalliesBeforeReturn(pendingFinallies).length == 0 && markBeforeDisownedReturn(node, releaseSym)) {
+	if (node.kind == NodeKind.BlockStmt && finalliesRootNothing(finalliesBeforeReturn(pendingFinallies)) && markBeforeDisownedReturn(node, releaseSym)) {
 		const stmts = (node.data as BlockStmtData).statements;
 		const last = stmts.length - 1;
 		stmts[last] = rewriteAsyncReturn(stmts[last], promiseType, fnReturnInner, loc, retFutSym, pendingFinallies, stateSym, null, completing, ctx);

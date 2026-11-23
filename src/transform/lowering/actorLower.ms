@@ -584,6 +584,29 @@ function wrapImplBodyWithShareRelease(body: Node, method: Node, paramTypes: read
 	return makeBlock([boundaryRelease], loc);
 }
 
+// A routine that is not split at an await releases a kept argument itself, before it disowns the
+// reply; the boundary finally then finds the slot cleared (ULTRALOCK V3).
+function keptReleasesBeforeDisown(method: Node, paramTypes: readonly Unowned<Type>[] | null, ctx: TransformContext, loc: SourceLocation): (() => Node[]) | null {
+	if (paramTypes == null || method.paramSyms == null) return null;
+	const syms = method.paramSyms!;
+	let any = false;
+	for (let ai = 1; ai < syms.length; ai += 1) {
+		if (keepsMovedArgument(syms, ai) && ai < paramTypes.length) any = true;
+	}
+	if (!any) return null;
+	return (): Node[] => {
+		const out: Node[] = [];
+		for (let ai = 1; ai < syms.length; ai += 1) {
+			const t = ai < paramTypes.length ? paramTypes[ai] : null;
+			if (t == null || !keepsMovedArgument(syms, ai)) continue;
+			const fn = canFormAcycle(t, ctx.cyclicCache, ctx.acyclicCache) ? "msDecrefCyclic" : "msDecref";
+			out.push(makeExprStmt(makeCall(runtimeRef(fn, loc), [makeTypedIdentResolved(syms[ai], t, loc)], loc), loc));
+			out.push(makeExprStmt(makeCall(runtimeRef("msPtrWasMoved", loc), [makeTypedIdentResolved(syms[ai], t, loc)], loc), loc));
+		}
+		return out;
+	};
+}
+
 function keepsMovedArgument(keptSyms: Symbol[] | null, ai: number): boolean {
 	return keptSyms != null && ai < keptSyms.length && hasFlag(keptSyms[ai], SymbolFlag.ActorKeptParam);
 }
@@ -671,7 +694,7 @@ function emitActorMethods(d: ActorDeclData, name: string, methods: Node[], lower
 					fnName: implName,
 					params: md.methodParams,
 					fnParamTypes: md.methodParamTypes,
-					fnBody: wrapImplBodyWithShareRelease(disownReturns(md.methodBody, m.nodeType != null ? m.nodeType.typeReturn : null, ctx), m, m.nodeType != null ? m.nodeType.typeChildren : null, isVoid, false, ctx, loc),
+					fnBody: wrapImplBodyWithShareRelease(disownReturns(md.methodBody, m.nodeType != null ? m.nodeType.typeReturn : null, keptReleasesBeforeDisown(m, m.nodeType != null ? m.nodeType.typeChildren : null, ctx, loc), ctx), m, m.nodeType != null ? m.nodeType.typeChildren : null, isVoid, false, ctx, loc),
 					fnFlags: md.methodFlags,
 					fnReturnType: md.methodReturnType,
 					fnDefaults: [],
@@ -1251,7 +1274,7 @@ export function lowerActorPre(program: Node, ctx: TransformContext): Node {
 				fnName: implName,
 				params: md.methodParams,
 				fnParamTypes: md.methodParamTypes,
-				fnBody: wrapImplBodyWithShareRelease(disownReturns(md.methodBody, m.nodeType != null ? m.nodeType.typeReturn : null, ctx), m, m.nodeType != null ? m.nodeType.typeChildren : null, implVoid, bodyAwaits(md.methodBody), ctx, actorNode.location),
+				fnBody: wrapImplBodyWithShareRelease(disownReturns(md.methodBody, m.nodeType != null ? m.nodeType.typeReturn : null, bodyAwaits(md.methodBody) ? null : keptReleasesBeforeDisown(m, m.nodeType != null ? m.nodeType.typeChildren : null, ctx, actorNode.location), ctx), m, m.nodeType != null ? m.nodeType.typeChildren : null, implVoid, bodyAwaits(md.methodBody), ctx, actorNode.location),
 				fnFlags: "async",
 				fnReturnType: md.methodReturnType,
 				fnDefaults: [],
