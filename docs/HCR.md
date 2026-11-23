@@ -988,6 +988,21 @@ headers re-stamped once per std module's fingerprint; a per-build stamp memo wou
 write-invalidation (the `.d` of a just-compiled source is re-read at collect) and was not
 built.
 
+2026-11-23, oci-u (Linux x86_64 VM, 8 CPUs by `taskset`, other sessions' load 20-26 throughout),
+`examples/hcrApp` (148 modules), one edited module, 12 saves through `--watch-replay --time`, two
+rounds per arm with the arms alternated and their caches apart, medians over the 22 warm rebuilds
+of each arm (range in brackets). The watch session's precompiled header used to be built for the
+zig driver only; under the prepared bundle, msc's default compiler, a candidate of `7a562a7851a`
+rebuilt in 890 ms [854-1038] with `cc -c` 53 ms [51-70] and the image link 21 ms, against 916 ms
+[875-1056], `cc -c` 23 ms and link 40 ms under `--cc=zig`. With the header serving the prepared
+compiler too (candidate of `0400106bc43`), the bundle arm rebuilds in 906 ms [866-1289] with
+`cc -c` 23 ms [22-57], link 21 ms [20-28] and 26 headers in its cache; the zig arm in 972 ms
+[942-1104] with `cc -c` 28 ms [27-56] and link 44 ms [39-58]. Driver plans stay zig's alone (3
+plan files in its arm, none in the bundle's): the bundle's clang is the driver. The two runs are
+hours apart on a loaded host, so only the arms of one run compare; most of each rebuild is
+outside `cc -c` and the link and was not split here. Not verified: macOS, Windows, a C++ or
+Objective-C module (a C++ file takes no header), wasm, and a quiet host.
+
 A writer that empties the file before writing it (`cat new > logic.ms` from Git Bash, whose fork
 takes more than the 60 ms settle) can let a build read the empty file. That build fails with
 `Cannot resolve module './logic'`, because the loader treats an empty module as a missing one (an
