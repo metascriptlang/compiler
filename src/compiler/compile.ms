@@ -4135,7 +4135,7 @@ function buildCPhases(entryPath: string, opts: CliOptions, session: BuildSession
 		}
 	}
 
-	// WASM: force release mode, use zig cc with wasm32-wasi target
+	// WASM: force release mode
 	if (opts.targetOs == "wasm") {
 		if (opts.mode == 0) opts.mode = 1;  // Release (smaller .wasm)
 	}
