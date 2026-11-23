@@ -1,6 +1,6 @@
 // Update Expression Lowering — statement `x++` becomes `x += 1`.
 
-import { Node, NodeKind, ExprStmtData, UpdateExprData, UnaryExprData, BinaryExprData } from "../../ast/node";
+import { Node, NodeKind, NodeFlag, ExprStmtData, UpdateExprData, UnaryExprData, BinaryExprData } from "../../ast/node";
 import { TransformContext } from "../context";
 import { walkNode } from "../walker";
 import { makeExprStmt, makeBinary, makeNumber } from "../util";
@@ -17,7 +17,9 @@ function lowerUpdateNode(node: Node): Node {
 		throw new Error(`internal: update expression with operator '${ud.updateOp}'`);
 	}
 	const op = ud.updateOp == "++" ? "+=" : "-=";
-	return makeExprStmt(makeBinary(ud.updateArg, op, makeNumber(1, loc), loc), loc);
+	const step = makeBinary(ud.updateArg, op, makeNumber(1, loc), loc);
+	if (d.expr.flags.has(NodeFlag.NoOverflowCheck)) step.flags = step.flags.incl(NodeFlag.NoOverflowCheck);
+	return makeExprStmt(step, loc);
 }
 
 export function lowerUpdateExpr(program: Node, ctx: TransformContext): Node {
@@ -66,3 +68,12 @@ test "stmt count preserved" { assert stmtCountAfter("let a = 1; let b = 2;", low
 test "a[f()]++ updates its location in place" { assert updateOperatorAfter("a[f()]++;") == "+="; }
 
 test "--g().v updates its location in place" { assert updateOperatorAfter("--g().v;") == "-="; }
+
+test "a step proven not to overflow keeps its proof as x += 1" {
+	const result = parseInput("x++;");
+	assert result.ok;
+	const step = (getStmts(result.value)[0].data as ExprStmtData).expr;
+	step.flags = step.flags.incl(NodeFlag.NoOverflowCheck);
+	const lowered = getStmts(lowerUpdateExpr(result.value, makeCtx()))[0];
+	assert (lowered.data as ExprStmtData).expr.flags.has(NodeFlag.NoOverflowCheck);
+}
