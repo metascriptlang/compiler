@@ -1339,6 +1339,21 @@ function settled(w: WriteEffects, s: WriteSummary): WriteSummary {
 	return s;
 }
 
+export function settleUnitFacts(w: WriteEffects): void {
+	const decls = w.tables.routineDecls;
+	for (const sym of decls.unitRoutines.get(w.unit) ?? []) {
+		const decl = decls.decls.get(sym);
+		if (decl == null) continue;
+		if (decl.kind != NodeKind.FunctionDecl) {
+			settled(w, constructionSummary(w, sym));
+			continue;
+		}
+		settled(w, routineSummary(w, sym));
+		retainsParam(w, sym, 0);
+		if (!runsNativeOnC(w, sym) && dispatchEntryFor(w.tables.dispatchRegistry, sym) == null) routineReturnSlots(w, sym);
+	}
+}
+
 function callWriteParts(w: WriteEffects, call: Node, defs: LocalDefs | null): WriteSummary[] {
 	const s = newSummary(SummaryKind.Routine, null, []);
 	const parts = [s];

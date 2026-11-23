@@ -11,12 +11,12 @@ import { flowLap, flowMark } from "../compiler/flows";
 import { RoutineFlag, hasFlag, routineFlagSet, SymbolFlag, holdSymbol } from "../checker/symbol";
 import { CheckerContext, GcMode, createDispatchRegistry, dispatchEntryFor, nextDisamb } from "../checker/context";
 import { createTransformContextWithChecker } from "../transform/context";
-import { createDrcContext, pushScope, popScope } from "./scope";
+import { DrcContext, createDrcContext, pushScope, popScope } from "./scope";
 import { injectProgram, isGeneratorBody } from "./inject";
 import { optimizeDrc } from "./optimize";
 import { inferCursors } from "./cursors";
 import { cloneNodeKeepSem } from "../monomorphize/clone";
-import { WriteEffects, WriteSummaries, borrowedArgsToCopy, calleeToCopy, callbackParams, callerDefsOf, createRoutineDecls, createWriteSummaries, forwardedTo, lendCallbacks, leaveRoutineLending, noteRoutineDecls, openContract, settleContract } from "./writeEffects";
+import { WriteEffects, WriteSummaries, borrowedArgsToCopy, calleeToCopy, callbackParams, callerDefsOf, createRoutineDecls, createWriteSummaries, forwardedTo, lendCallbacks, leaveRoutineLending, noteRoutineDecls, openContract, settleContract, settleUnitFacts } from "./writeEffects";
 import { classifyType, RcKind, noRcInfo } from "./classify";
 
 import { parseSource } from "../parser/statements/validation";
@@ -26,8 +26,15 @@ import { transformProgram } from "../transform/index";
 // ===== Public Entry Point =====
 
 export function analyzeProgram(program: Node, checkerCtx: CheckerContext, tables: WriteSummaries, raiserBackend: boolean = false): Node {
-	if (checkerCtx == null) return program;  // test mode — skip analysis
-	if (checkerCtx.gcMode == GcMode.None || checkerCtx.gcMode == GcMode.Manual) return program;
+	const dctx = prepareAnalysis(program, checkerCtx, tables, raiserBackend);
+	if (dctx == null) return program;
+	settleUnitFacts(dctx.writes);
+	return injectPrepared(program, dctx);
+}
+
+export function prepareAnalysis(program: Node, checkerCtx: CheckerContext, tables: WriteSummaries, raiserBackend: boolean = false): DrcContext | null {
+	if (checkerCtx == null) return null;  // test mode — skip analysis
+	if (checkerCtx.gcMode == GcMode.None || checkerCtx.gcMode == GcMode.Manual) return null;
 	flowMark();
 	const ctx = createTransformContextWithChecker(checkerCtx);
 	ctx.raiserBackend = raiserBackend;
@@ -36,6 +43,11 @@ export function analyzeProgram(program: Node, checkerCtx: CheckerContext, tables
 	noteRoutineDecls(dctx.writes, program);
 	cloneCallbackReaders(dctx.writes, program);
 	flowLap("analyze.context");
+	return dctx;
+}
+
+export function injectPrepared(program: Node, dctx: DrcContext): Node {
+	flowMark();
 	const injected = injectProgram(program, dctx);
 	flowLap("analyze.inject");
 	const optimized = optimizeDrc(injected);
