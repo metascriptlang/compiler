@@ -1,6 +1,7 @@
 // @skip-js: C-only by design: user lifecycle hooks run where the DRC runs; JS has no destructors
 // @stdout: deep 1000 acc 8 | wide 1 2 3 4 5 6 7 8 | unwound 1000 acc 11
 // @stdout: destroyed 400
+// @stdout: through a function value 400 then 10 acc 14
 let destroyed = 0;
 class Probe { n: int32 = 0; }
 function onDestroy(this p: Probe): void { destroyed += 1; }
@@ -45,3 +46,17 @@ function dropAtDepth(n: int32): int32 {
 
 dropAtDepth(400);
 console.log(`destroyed ${destroyed}`);
+
+function viaStep(n: int32, step: (k: int32) => int32): int32 {
+	if (n == 0) return 0;
+	const a = n * 3;
+	return step(n - 1) + 1 + (a - a);
+}
+
+function stepDown(k: int32): int32 {
+	return viaStep(k, stepDown);
+}
+
+const throughValue = stepDown(400);
+const afterValue = descend(10, pointer);
+console.log(`through a function value ${throughValue} then ${afterValue} acc ${pointer[].n}`);
