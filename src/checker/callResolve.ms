@@ -2506,7 +2506,7 @@ function checkCallExprInner(ctx: CheckerContext, node: Node, expectedType: Type 
 			const ownActorCall = methodEntry.classSym.symbolKind == SymbolKind.Actor && callsOwnActorMethod(ctx, (d.callee.data as MemberExprData).object, methodSym);
 			if (ownActorCall) node.flags = node.flags.incl(NodeFlag.ActorSelfCall);
 			isActorMethodCall = methodEntry.classSym.symbolKind == SymbolKind.Actor && !ownActorCall;
-			if (ownActorCall && calleeType != null && calleeType.typeReturn != null && calleeType.typeReturn.kind != TypeKind.Void && suspendsInBody(methodSym)) {
+			if (ownActorCall && calleeType != null && calleeType.typeReturn != null && suspendsInBody(methodSym)) {
 				calleeType = createFunction(calleeType.typeChildren, calleeType.typeNames, createPromise(calleeType.typeReturn));
 			}
 			if (isActorMethodCall && calleeType != null && calleeType.typeReturn != null && calleeType.typeReturn.kind != TypeKind.Void) {
@@ -2579,7 +2579,7 @@ function checkCallExprInner(ctx: CheckerContext, node: Node, expectedType: Type 
 					const freeFunctionExtension = isFreeFunctionExtension(winner.sym);
 					const ownActorCall = isActorReceiver && !freeFunctionExtension && callsOwnActorMethod(ctx, me.object, winner.sym);
 					if (ownActorCall) node.flags = node.flags.incl(NodeFlag.ActorSelfCall);
-					if (ownActorCall && calleeType != null && calleeType.typeReturn != null && calleeType.typeReturn.kind != TypeKind.Void && suspendsInBody(winner.sym)) {
+					if (ownActorCall && calleeType != null && calleeType.typeReturn != null && suspendsInBody(winner.sym)) {
 						calleeType = createFunction(calleeType.typeChildren, calleeType.typeNames, createPromise(calleeType.typeReturn));
 					}
 					if (isActorReceiver && !ownActorCall && !freeFunctionExtension) {
@@ -5480,7 +5480,7 @@ function arityThroughSignature(signature: Type, implementation: Type | null): nu
 // call's value is a future (an actor call, an async routine), the future keeps the
 // implementation's payload and the await that reads it projects (`awaitedPayload`).
 function narrowToSignatureReturn(ctx: CheckerContext, callNode: Node, impl: Symbol | null, picked: Symbol, ret: Type, actorCall: boolean): Type {
-	const callType = actorCall && ret.kind != TypeKind.Void ? createPromise(ret) : ret;
+	const callType = actorCall && (ret.kind != TypeKind.Void || callNode.flags.has(NodeFlag.ActorSelfCall)) ? createPromise(ret) : ret;
 	if (impl == null || !hasFlag(picked, SymbolFlag.OverloadSig) || impl.symbolType == null) return callType;
 	let implRet = impl.symbolType.typeReturn;
 	if (implRet == null) return callType;

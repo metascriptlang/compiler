@@ -581,7 +581,7 @@ export function emitCallExpr(gen: JSGenerator, node: Node): void {
 	}
 
 	const memberOverloadSym = node.resolvedSym;
-	if (d.callee.kind == NodeKind.MemberExpr && node.nodeType != null && isAwaitable(node.nodeType)
+	if (d.callee.kind == NodeKind.MemberExpr && !node.flags.has(NodeFlag.ActorSelfCall) && node.nodeType != null && isAwaitable(node.nodeType)
 			&& memberOverloadSym != null && memberOverloadSym.declNode != null && memberOverloadSym.declNode.kind == NodeKind.MethodDecl
 			&& isVoidMessage(memberOverloadSym.declNode.data as MethodDeclData)) {
 		const mem = d.callee.data as MemberExprData;
