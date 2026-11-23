@@ -36,7 +36,7 @@ import { parseSource } from "../parser/statements/validation";
 import { checkProgram } from "../checker/checkPass";
 import { CK_ROOT_OF, Partitions, createPartitions, variableId, registerVariable as registerPartitionVariable, ufRoot, ufConnect, potentialMutation, dangerousMutation, containsPointer } from "../checker/varPartitions";
 import { calledRoutineType, isImmutableModuleConst, isViewCall, receiverOf, routineBody, viewCallSources } from "../checker/effects";
-import { ANY_HEAP_SLOT, APPEND_SLOT, UNOWNED_TARGET_SLOT, addressSlots, callerDefsOf, callsPlainRoutine, canAlias, canOwn, collectsHeld, createRoutineDecls, createWriteSummaries, holdsUnownedRead, isAssign, LocalDefs, mayWrite, noteHeldAcrossCallbacks, reachesModuleState, readsUnownedEdge, releasesAnything, retainsArg, runsCallbacks, runsHooks, stepSlot, storesUnownedEdge, valueFieldSlots, viewReturnSlots, WriteEffects } from "./writeEffects";
+import { ANY_HEAP_SLOT, APPEND_SLOT, UNOWNED_TARGET_SLOT, addressSlots, callerDefsOf, callsPlainRoutine, canAlias, canOwn, collectsHeld, createRoutineDecls, createWriteSummaries, holdsUnownedRead, isAssign, LocalDefs, mayWrite, noteHeldAcrossCallbacks, reachesModuleState, readsArrayData, readsUnownedEdge, releasesAnything, retainsArg, runsCallbacks, runsHooks, stepSlot, storesUnownedEdge, valueFieldSlots, viewReturnSlots, WriteEffects } from "./writeEffects";
 import { makeCtx } from "../transform/testUtil";
 import { RcInfo, classifyType } from "./classify";
 import { isAwaitable, isReadonlyView, withoutReadonlyView, ownedEdgeOf, isSinkTypeForParam } from "../checker/types";
@@ -1139,7 +1139,7 @@ function trav(w: WriteEffects, p: Partitions, node: Node | null): void {
 				}
 			}
 			const receiverFormals = node.flags.has(NodeFlag.ExtCall) ? 1 : 0;
-			const readsArguments = leavesGraph || storesUnownedEdge(node);
+			const readsArguments = leavesGraph || storesUnownedEdge(node) || readsArrayData(node);
 			for (let ai = 0; ai < d.arguments.length; ai += 1) {
 				const fi = ai + receiverFormals;
 				if (!readsArguments && !readOnlyFormal(formals, fi) && !sinkFormal(formals, fi) && !isViewArg(d.arguments[ai])) potentialMutationViaArg(p, d.arguments[ai]);

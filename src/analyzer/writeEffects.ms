@@ -1697,6 +1697,10 @@ export function readsUnownedEdge(n: Node | null): boolean {
 	return n != null && n.kind == NodeKind.CallExpr && (isRuntimeProcSym(n.resolvedSym, "msUnownedPeek") || isRuntimeProcSym(n.resolvedSym, "msUnownedPeekRo"));
 }
 
+export function readsArrayData(n: Node | null): boolean {
+	return n != null && n.kind == NodeKind.CallExpr && isRuntimeProcSym(n.resolvedSym, "msArrDataOr0");
+}
+
 export function storesUnownedEdge(n: Node | null): boolean {
 	return n != null && n.kind == NodeKind.CallExpr && UNOWNED_EDGE_STORES.some((name: string): boolean => isRuntimeProcSym(n.resolvedSym, name));
 }
