@@ -21,7 +21,7 @@ import { localCacheDir, globalCacheRoot, stampMemoRoot } from "../utils/cachePat
 import { collectStaleEntries, collectStaleFlatEntries, markUsed, nowSeconds, copyTmp } from "../utils/stampDirs";
 import { ensureDir, atomicWriteFile, atomicCopyFile, renameReplace, stopBuild } from "./io";
 import { stepStoreRoot, storedOutput, storeScratch, storePublish, collectStepStore } from "./build/store";
-import { getCompilerName, compilerInvocation, objectCompileKey, objectCompileArgsKey, objectCompileArgs, objectSearchDirs, buildPch, prefixMapsByToken } from "./cc";
+import { getCompilerName, compilerInvocation, objectCompileKey, objectCompileArgsKey, objectCompileArgs, objectSearchDirs, buildPch, installedBundleClang, prefixMapsByToken } from "./cc";
 import { hashContent, collectFilesSorted } from "../utils/contentHash";
 import { headerQueries, type HeaderQueries } from "./headerQueries";
 import { VERSION } from "./usage";
@@ -3184,14 +3184,17 @@ test "a prepared compiler is identified by the bundle IDENTITY and its config, n
 }
 
 test "a precompiled header goes stale when a header it includes changes in place" {
-	if (findOnPath("zig") == "") return;
+	const bundle = installedBundleClang();
+	const compiler = bundle != "" ? bundle : "zig cc";
+	const option = bundle != "" ? CC_PREPARED : 0;
+	if (bundle == "" && findOnPath("zig") == "") return;
 	const dir = `out/test/pchManifest${performance.now()}`;
 	ensureDir(dir);
 	const inner = (value: string): string => `#ifndef INNER_H\n#define INNER_H\n#define INNER_VALUE ${value}\n#endif\n`;
 	writeFile(`${dir}/inner.h`, inner("41"));
 	writeFile(`${dir}/rt.h`, "#ifndef RT_H\n#define RT_H\n#include \"inner.h\"\nstatic inline int rtValue(void) { return INNER_VALUE; }\n#endif\n");
 	writeFile(`${dir}/prefix.h`, "#include \"rt.h\"\n");
-	assert buildPch(`${dir}/prefix.h`, `${dir}/prefix.pch`, `${dir}/prefix.pch.d`, `-iquote${dir}`, 0, 0, "zig cc");
+	assert buildPch(`${dir}/prefix.h`, `${dir}/prefix.pch`, `${dir}/prefix.pch.d`, `-iquote${dir}`, 0, option, compiler);
 	assert writePchManifest(`${dir}/prefix.pch.d`, `${dir}/prefix.pch.deps`);
 	assert pchManifestCurrent(`${dir}/prefix.pch.deps`);
 	writeFile(`${dir}/inner.h`, inner("42"));
