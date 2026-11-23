@@ -41,6 +41,7 @@ import { RAISER_RUNTIME_FINGERPRINT } from "../raiser/fingerprint";
 import { takeRaiserCompileErrors } from "../codegen/raiser/context";
 import { collectNativeDemands, takeNativeDemands, bridgeSource, isProgramModule } from "../codegen/raiser/nativeBridge";
 import { loadBridgeLibrary } from "../raiser/nativeBridge";
+import { registerNetworkHosts } from "../raiser/hostTable";
 import { createContext as createRaiserContext, load as raiserLoad, execute as raiserExecute, RaiserContext } from "../raiser/context";
 import { RaiserModule } from "../raiser/module";
 import { RaiserPrintSink } from "../raiser/marshal";
@@ -6711,6 +6712,7 @@ export function runRaiser(mod: RaiserModule, programArgv: string[], printSink: R
 
 export function cmdRunRaiser(filePath: string, opts: CliOptions, argv0: string = ""): void {
 	const t0 = performance.now();
+	registerNetworkHosts();
 	const raiserMod = compileRaiser(filePath, opts, null, false, true);
 	if (opts.showTime) printTiming("compiled", t0);
 

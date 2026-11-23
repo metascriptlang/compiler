@@ -82,6 +82,7 @@ import { IoError, IoErrorKind } from "std/io/errors";
 import { ProcessErrorKind } from "std/process/errors";
 import { ChildCore, spawnChild, spawnUnsupported, captureShell, captureArgv, runInherited } from "std/process/native";
 import { ExecFileResult } from "std/process/outcome";
+import { FetchOptions, HttpResponse, HttpError, fetch } from "std/core/fetch";
 import { ZipReader, ZipWriter } from "std/compress/zip";
 import { HashAlgorithm, init as cryptoInit, cleanup as cryptoCleanup, encodedHash, digestSync, isHashSupported } from "std/crypto/pure/coreNative";
 
@@ -181,14 +182,21 @@ function _vmStringsResult(r: Result<string[], IoError>): RaiserValue {
 	return _toVm(r.ok ? _vmSuccess(_vmStrings(r.value)) : _vmFailure(r.error));
 }
 
-function _hostStrings(v: RaiserValue): string[] {
+function _hostValueOf(v: RaiserValue): RaiserHostValue {
 	const arrays = activeHostArrayHeap();
 	const objects = activeHostObjectHeap();
 	if (arrays == null || objects == null) throw new Error("internal: a std routine callback ran with no active VM heaps");
-	const items = copyToHost(arrays, objects, v);
+	return copyToHost(arrays, objects, v);
+}
+
+function _hostTexts(items: RaiserHostValue): string[] {
 	const result: string[] = [];
 	for (let i: int32 = 0; i < items.length(); i += 1) result.push(items.at(i).text());
 	return result;
+}
+
+function _hostStrings(v: RaiserValue): string[] {
+	return _hostTexts(_hostValueOf(v));
 }
 
 function _readForBuild(path: string): string {
@@ -368,6 +376,43 @@ function _stdProcessUnsetEnv(args: RaiserValue[]): RaiserValue {
 function _stdProcessExecFileResult(args: RaiserValue[]): RaiserValue {
 	registerCompileTimeProcess();
 	return _vmExecFileResult(execFileResult(unboxString(args[0]), args.length > 1 ? _unboxStringArrayArg(args[1]) : [], args.length > 2 ? unboxString(args[2]) : ""));
+}
+
+// --- Network ---
+
+function _hostFetchOptions(v: RaiserValue): FetchOptions | null {
+	if (v.kind == RaiserValueKind.Nil) return null;
+	const options = _hostValueOf(v);
+	const headers = options.field("headers");
+	return {
+		method: options.field("method").text(),
+		body: options.field("body").text(),
+		headers: headers.root.kind == RaiserValueKind.Nil ? null : { _names: _hostTexts(headers.field("_names")), _values: _hostTexts(headers.field("_values")) },
+		timeout: unboxInt(options.field("timeout").root) as int32,
+		maxRedirects: unboxInt(options.field("maxRedirects").root) as int32,
+	};
+}
+
+function _vmFetchReply(r: Result<HttpResponse, HttpError>): RaiserValue {
+	if (!r.ok) {
+		const error = hostObject(["kind", "message"], [hostValue(boxInt(r.error.kind as number)), hostString(r.error.message)]);
+		return _toVm(hostObject(["ok", "error"], [hostValue(boxBool(false)), error]));
+	}
+	const response = r.value;
+	const headers = hostObject(["_names", "_values"], [_vmStrings(response.headers._names), _vmStrings(response.headers._values)]);
+	return _toVm(_vmSuccess(hostObject(
+		["status", "statusText", "headers", "rawBody"],
+		[hostValue(boxInt(response.status)), hostString(response.statusText), headers, hostString(rawString(response.bytes))],
+	)));
+}
+
+function _stdFetchRequest(args: RaiserValue[]): RaiserValue {
+	return _vmFetchReply(fetch(unboxString(args[0]), _hostFetchOptions(args[1])));
+}
+
+// Not a runtime host: a build's macros and an embedder's guests reach the network only through a host that registers it, as `msc run` does.
+export function registerNetworkHosts(): void {
+	registerHostFn("std/core/fetch.request", _stdFetchRequest);
 }
 
 // --- File system bridges ---

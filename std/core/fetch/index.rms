@@ -1,0 +1,54 @@
+// std/core/fetch — prelude (Raiser tier). Same fetch as index.cms; the
+// network is host state, so the request is a host routine (`msc run` serves
+// it with its own C fetch).
+
+export {
+	HttpMethod, HttpHeaders, HttpRequest, HttpResponse, ServerResponse,
+	RequestOptions, FetchOptions, ParsedUrl,
+	RequestHandler, AsyncRequestHandler,
+	statusText, isSuccess, isRedirect, isClientError, isServerError,
+	methodToString, parseMethod,
+} from "./types";
+
+export {
+	HttpError, HttpErrorKind,
+	httpError, connectionFailed, connectionReset, timeout,
+	invalidRequest, invalidResponse, invalidHeader, socketError,
+	bodyTooLarge, tooManyRedirects,
+	isRetryable, isConnectionError, isProtocolError,
+} from "./errors";
+
+export {
+	createHeaders, addHeader, setHeader, removeHeader, getHeader, hasHeader,
+	getHeaderValues, serializeHeaders,
+	getContentLength, isChunked, isKeepAlive,
+} from "./headers";
+
+import { HttpHeaders, HttpResponse, FetchOptions } from "./types";
+import { HttpError } from "./errors";
+import { rawBuffer } from "../buffer/bytes";
+
+interface FetchReply {
+	status: int32;
+	statusText: string;
+	headers: HttpHeaders;
+	rawBody: string;
+}
+
+extern function request(
+	url: string,
+	options: FetchOptions | null,
+): Result<FetchReply, HttpError> from "std/core/fetch.request";
+
+export function fetch(
+	url: string,
+	options: FetchOptions | null = null,
+): Result<HttpResponse, HttpError> {
+	const reply = try request(url, options);
+	return Result.ok({
+		status: reply.status,
+		statusText: reply.statusText,
+		headers: reply.headers,
+		bytes: rawBuffer(reply.rawBody),
+	});
+}
