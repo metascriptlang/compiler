@@ -144,4 +144,5 @@ import "./templateIntPartEmit";
 import "./threadLocalEmit";
 import "./loweredRoundTrip";
 import "./loweredUnits";
+import "./analysisOrder";
 import "./heldMemberPlaces";

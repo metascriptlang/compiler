@@ -130,3 +130,18 @@ test "an inline reader keeps its clone, a call whose callback keeps the contract
 	const leaf = bodyOf(code, "viaInline");
 	assert leaf != "" && count(leaf, "inlineWhere") == 0 && count(leaf, "msIncref") == 0 && count(leaf, "msDecref") == 0, leaf;
 }
+
+const DECLARED_FIRST = `
+function eachPart(xs: string[], fn: (s: string) => string[]): int32 {
+	let n: int32 = 0;
+	for (let i = 0; i < xs.length; i++) n += fn(xs[i]).length as int32;
+	return n;
+}
+console.log(eachPart(["a b", "c"], (s: string): string[] => s.split(" ")));
+`;
+
+test "a callback declared before its call keeps the contract its lowered body gives it" {
+	const result = compileToC(DECLARED_FIRST);
+	if (!result.ok) throw new Error(result.error);
+	assert count(result.value, "eachPartdollarlent_") >= 2, result.value;
+}
