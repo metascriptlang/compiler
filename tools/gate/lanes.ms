@@ -1,4 +1,5 @@
 export const TIERS = ["src/test/c/index.ms", "src/test/js/index.ms", "src/test/handoff/index.ms", "src/test/checker3pass/index.ms", "src/test/lang/index.ms", "src/test/fmt/index.ms", "src/test/helpers.ms", "src/test/crypto/index.ms"];
+export const GRAPH_LANES_WINDOWS = ["boundary", "build", "cache", "crypto", "guard", "suite", "tests"];
 const SHARDED_TIERS = ["src/test/c/index.ms"];
 
 export interface TestJob {

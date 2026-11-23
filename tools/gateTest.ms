@@ -1,6 +1,6 @@
 import { argv, cwd, envPairs, execFileCapture, exit } from "std/process";
 import { ensureDir, exists, isDir, isFile, readDirNames, readFile, removeAll, writeFile } from "std/fs";
-import { blindToTiers, compilerPath, laneLog, partName, testJobs, testNode, tierCompiles, toolsNodes } from "./gate/lanes";
+import { blindToTiers, compilerPath, GRAPH_LANES_WINDOWS, laneLog, partName, testJobs, testNode, tierCompiles, toolsNodes } from "./gate/lanes";
 import { capJobs, freeCores, idleBetween, ramRoom, shareOfCores, TEST_JOB_KB } from "./gate/host";
 import { scopeKnown } from "./gate/verdict";
 import { busy, digestOf, green, keptFrom, logEnded, opened, resumeKey, ResumeFacts } from "./gate/resume";
@@ -358,6 +358,11 @@ record("every tool of the tree selects the checks tools/gate.sh selects for it",
 	"more than 20 rows|the same rows",
 	`${nodesBySh.length > 20 ? "more than 20" : `${nodesBySh.length}`} rows|${firstDifference(nodesBySh, toolsNodes(toolPaths, (path: string): boolean => isFile(`${cwd()}/${path}`)).concat([""]))}`);
 
+const windowsLanesBySh = shFunctions(["GRAPH_LANES_WINDOWS"], `echo $GRAPH_LANES_WINDOWS`);
+record("the lanes a Windows gate runs through the build graph are those of tools/gate.sh",
+	"the same",
+	windowsLanesBySh.join("") == GRAPH_LANES_WINDOWS.join(" ") ? "the same" : `gate.sh: ${windowsLanesBySh.join("")} · gate.ms: ${GRAPH_LANES_WINDOWS.join(" ")}`);
+
 const jobsBySh = shFunctions(["TIERS", "SHARDED_TIERS", "test_jobs", "test_node", "part_of"],
 	`OUT=o; for TEST_SHARDS in 3 1; do test_jobs | while read -r f s; do if [ "$s" = - ]; then echo "$f $s $(test_node "$f" --tests-in-dir) $(part_of tests "$f")"; else echo "$f $s $(test_node "$f" --tests-in-dir "--tests-shard=$s") $(part_of tests "$f.$s")"; fi; done; done; echo "$(test_node src/index.ms) $(part_of suite src/index.ms)"`);
 const jobsByMs: string[] = [];
@@ -405,6 +410,7 @@ const readings = [
 	["cpu  9812345 1200 2412345 90123456 41234 0 51234 0 0 0", "cpu  9812501 1200 2412390 90124999 41240 0 51236 0 0 0", "32"],
 	["cpu 5 0 5 0 0 0 0", "cpu 55 0 55 0 0 0 0", "8"],
 	["cpu  1 0 1 10 0 0 0 0", "cpu  2 0 2 409 0 0 0 0", "6"],
+	["cpu 100 0 100 700", "cpu 150 0 150 1050", "4"],
 ];
 for (let i = 0; i < readings.length; i++) {
 	put(`${root}/stat/${i}.1`, `${readings[i][0]}\nrest\n`);
@@ -413,7 +419,7 @@ for (let i = 0; i < readings.length; i++) {
 const freeBySh = inCheckout("bash", ["-c", `set -uo pipefail; source <(sed -n '/^idle_pct() {/,/^}/p;/^free_cores() {.*}$/p' tools/gate.sh | sed 's|-r /proc/stat|-d /|'); sleep() { :; }; ` + readings.map((r: string[], i: number): string =>
 	`n=0; head() { n=$((n + 1)); command head -1 ${root}/stat/${i}.$n; }; cores() { echo ${r[2]}; }; free_cores`).join("; ")]);
 record("the free cores of a host are read from two readings of its processor times as tools/gate.sh reads them",
-	"4 rows|the same rows", `${freeBySh.length - 1} rows|${firstDifference(freeBySh, readings.map((r: string[]): string => freeCores(idleBetween(r[0], r[1]), r[2].parseFloat())).concat([""]))}`);
+	"5 rows|the same rows", `${freeBySh.length - 1} rows|${firstDifference(freeBySh, readings.map((r: string[]): string => freeCores(idleBetween(r[0], r[1]), r[2].parseFloat())).concat([""]))}`);
 
 const memory = (available: number): string => `MemTotal:       100000000 kB\nMemFree:         1000 kB\nMemAvailable:   ${available} kB\nSwapTotal: 0 kB\n`;
 const rooms: number[][] = [[21000000, 0], [21000000, 2], [21000000, 3], [13584000, 0], [13583999, 0], [9000000, 0]];

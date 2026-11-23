@@ -3,7 +3,7 @@ import { appendFile, chmod, copyFile, ensureDir, fileSize, isDir, isExecutable, 
 import { availableParallelism } from "std/os";
 import { Choice, PHASES } from "./select";
 import { Ended, Job, runJobs, TIMED_OUT } from "./jobs";
-import { blindToTiers, builtDirectory, compilerPath, graphArgs, laneLog, LaneLog, LaneRun, partName, solanaWantsReplays, TestJob, testJobs, testNode, tierCompiles, TIERS, toolsNodes } from "./lanes";
+import { blindToTiers, builtDirectory, GRAPH_LANES_WINDOWS, compilerPath, graphArgs, laneLog, LaneLog, LaneRun, partName, solanaWantsReplays, TestJob, testJobs, testNode, tierCompiles, TIERS, toolsNodes } from "./lanes";
 import { capJobs, freeCores, idleBetween, idleOfTop, ramRoom, shareOfCores, TEST_JOB_KB } from "./host";
 import { busy, green, keptFrom, logEnded, opened, resumeKey, ResumeFacts } from "./resume";
 import { addLog, freshOf, judge, Judged, Lane, plain, readKnown, rerunLanes, rerunReds, rerunSubjects, rerunsWholeLane, Scope, summary } from "./verdict";
@@ -32,6 +32,12 @@ let queuedIn: string = "";
 function call(program: string, args: string[], dir: string): Called {
 	const r = execFileCapture(program, args, dir);
 	return r.ok ? { code: 0, text: r.value } : { code: r.error.exitCode == 0 ? 1 : r.error.exitCode, text: `${r.error.output}${r.error.errorOutput}` };
+}
+
+const windows = platform == "windows";
+
+function procReadable(path: string): boolean {
+	return windows ? call("sh", ["-c", `[ -r ${path} ]`], "").code == 0 : isFile(path);
 }
 
 function say(line: string): void {
@@ -157,12 +163,23 @@ function adoptBuilder(top: string, cand: string, candKey: string, ran: string[])
 	refreshBuilder(cand, isFile(`${top}/msc.exe`) ? `${top}/msc.green.exe` : `${top}/msc.green`, candKey);
 }
 
+function pathBuilder(): string {
+	const found = call("sh", ["-c", windows ? 'cygpath -m "$(command -v msc)"' : "command -v msc"], "").text.trim();
+	return windows && found != "" && !isFile(found) && isFile(`${found}.exe`) ? `${found}.exe` : found;
+}
+
+function rootBuilder(top: string): string {
+	if (windows && isFile(`${top}/msc.exe`)) return `${top}/msc.exe`;
+	return !windows && isExecutable(`${top}/msc`) ? `${top}/msc` : pathBuilder();
+}
+
 function hostCores(): number {
 	return Math.max(1, availableParallelism());
 }
 
 function alive(id: string): boolean {
-	return call("sh", ["-c", `kill -0 ${id} 2>/dev/null`], "").code == 0;
+	if (call("sh", ["-c", `kill -0 ${id} 2>/dev/null`], "").code == 0) return true;
+	return windows && call("tasklist", ["/FI", `PID eq ${id}`, "/NH", "/FO", "CSV"], "").text.includes(`,"${id}",`);
 }
 
 function liveGates(home: string): number {
@@ -175,14 +192,14 @@ function slowStarts(count: number): number {
 	let slow: number = 0;
 	for (let i = 0; i < count; i++) {
 		const since = performance.now();
-		call("/usr/bin/true", [], "");
+		call(windows ? "true" : "/usr/bin/true", [], "");
 		if (performance.now() - since > 500) slow += 1;
 	}
 	return slow;
 }
 
 function freeNow(): string {
-	if (isFile("/proc/stat")) {
+	if (procReadable("/proc/stat")) {
 		const first = call("head", ["-1", "/proc/stat"], "").text;
 		call("sleep", ["0.5"], "");
 		return freeCores(idleBetween(first, call("head", ["-1", "/proc/stat"], "").text), hostCores());
@@ -191,7 +208,7 @@ function freeNow(): string {
 }
 
 function roomForTier(young: number): boolean {
-	return !isFile("/proc/meminfo") || ramRoom(call("cat", ["/proc/meminfo"], "").text, TEST_JOB_KB, young);
+	return !procReadable("/proc/meminfo") || ramRoom(call("cat", ["/proc/meminfo"], "").text, TEST_JOB_KB, young);
 }
 
 function childEnvironment(buildJobs: number): Record<string, string> {
@@ -243,13 +260,13 @@ export function drive(top: string, asked: Asked, choice: Choice): number {
 }
 
 function driven(top: string, asked: Asked, choice: Choice): number {
-	if (platform == "windows") die("tools/gate.ms does not drive a gate on Windows yet; tools/gate.sh does");
-	const home = env.get("HOME");
+	const home = windows && env.get("USERPROFILE") != "" ? env.get("USERPROFILE") : env.get("HOME");
 	const out = `${top}/out/gate`;
-	const cand = `${out}/msc`;
+	const cand = `${out}/msc${windows ? ".exe" : ""}`;
 	const known = `${top}/src/test/known-red.json`;
 	const hostKnown = env.get("GATE_KNOWN_LOCAL") != "" ? env.get("GATE_KNOWN_LOCAL") : `${home}/.metascript/known-red.local.json`;
 	const lanes = choice.lanes;
+	if (windows) for (const lane of lanes) if (!GRAPH_LANES_WINDOWS.includes(lane)) die(`lane '${lane}' has no run through the build graph on Windows (${GRAPH_LANES_WINDOWS.join(" ")}); tools/gate.sh runs it directly`);
 	const buildLimit = env.get("MSCORPUS_BUILD_JOBS");
 	const checked = capJobs(1, [env.get("GATE_PAR"), buildLimit]);
 	if (!checked.ok) die(checked.error);
@@ -259,7 +276,7 @@ function driven(top: string, asked: Asked, choice: Choice): number {
 	ensureDir(out);
 	put(`${out}/explained`, choice.lines.slice(choice.saidWhileChoosing).map((line: string): string => `${line}\n`).join(""));
 	promoteBuilder(top, asked.base);
-	const builder = isExecutable(`${top}/msc`) ? `${top}/msc` : call("sh", ["-c", "command -v msc"], "").text.trim();
+	const builder = rootBuilder(top);
 	if (builder == "") die("no ./msc and no msc on PATH");
 	const candKey = cleanUnder(top, ["src", "std", "runtime"]) ? treeKey(top, "HEAD") : "";
 	const compilerFlag = platform == "darwin" && env.get("MSC_NATIVE_TOOLCHAIN") == "" && call("sh", ["-c", "command -v clang"], "").code == 0 ? ["--cc=clang"] : [];
