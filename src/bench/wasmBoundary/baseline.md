@@ -439,3 +439,62 @@ and spreads wider. Both settings measure one heap or the other, not the boundary
 arm runs under the same flags either way, so no area keeps a `nodeFlags` file;
 `MSBENCH_NODE_FLAGS` stays for the next such A/B.
 
+
+## 2026-11-23, m1m, a wrapper without cleanup bound after the scratch block
+
+Each wrapper without a `finally` is emitted as `const name = function name(…) { … };` in the
+prelude, after the scratch lines and before `_MsMain()`; wrappers with a `finally` stay function
+declarations in their module (`docs/WASM.md` §Decisions). Compiler sources of `0367f701eba` on
+main `ce376938790`; `base` is the installed compiler `f66a1b9997f`, the same rows with every wrapper
+a declaration. Quiet window, load 12 before and 4 after, Node 24.1.0, Chrome 149.0.7827.114, median
+of 5, us/op:
+
+| row | mixed | base | wasmbindgen | mixed-chrome | wasmbindgen-chrome |
+|---|---|---|---|---|---|
+| add x1000 | 2.705 | 2.817 | 2.566 | 3.071 | 3.845 |
+| add64 x1000 | 4.874 | 4.908 | 16.044 | 4.228 | 15.564 |
+| strLen16 x1000 | 22.718 | 22.761 | 25.841 | 24.133 | 25.142 |
+| echo16 x1000 | 123.692 | 123.879 | 149.895 | 128.303 | 204.53 |
+| mid x1000 | 5.131 | 5.098 | 321.664 | 5.536 | 207.216 |
+| sumVec 1k Array | 1.481 | 1.481 | 1.47 | 1.598 | 1.592 |
+| sumSpan 1k Float32Array | 1.026 | 1.025 | 1.004 | 1.025 | 1.006 |
+| scaleSpan 1k Float32Array | 0.277 | 0.279 | 0.411 | 0.264 | 0.418 |
+| scaleBox 1k held by callee | 0.108 | 0.108 | 0.187 | 0.112 | 0.193 |
+| makeVec 1k | 0.651 | 0.633 | 0.913 | 1.225 | 1.14 |
+| callback 1k | 6.807 | 6.797 | 114.383 | 8.31 | 117.531 |
+| method x1000 | 2.909 | 3.098 | 3.293 | 3.547 | 4.659 |
+| field x1000 | 1.283 | 1.444 | 3.229 | 0.948 | 4.445 |
+| construct x1000 | 50.307 | 50.368 | 153.997 | 42.18 | 95.875 |
+| primes 2M | 5717.36 | 5710.296 | 5084.198 | 5942 | 6116 |
+
+`accept.mjs`: Node `add x1000` 2.705 against wasm-bindgen's recorded best 2.515 (7.6% above; base
+12%), Chrome 15/15. `add64 x1000` misses on both compilers (4.874 and 4.908 against the recorded
+4.248).
+
+**Where `add`'s time was** (2026-11-22 and 23, hand-edited copies of a `bench.ms` bundle, ns per
+call, medians of 5 interleaved rounds unless noted). The wasm side is the same as wasm-bindgen's:
+both exports are one `i32.add` of two i32 parameters (`wasm-dis`). Called from a JS row in one
+process: our raw export 2.474, wasm-bindgen's raw export 2.478, wasm-bindgen's glue 2.592, our
+wrapper 2.861, so the whole gap was our wrapper. Its parts, each removed alone from the MetaScript
+row: the try/catch 0.10, the `lent`/`dirty` tests 0.04; the module object is in fast mode
+(`%HasFastProperties`, 32 keys) and reading the export from an object literal or a module `const`
+per export moved nothing. The same full body as a hoisted declaration 2.789 and as a `const`
+expression after the prelude 2.540 (raw export 2.488 in that process). Placements of the bound
+wrappers, Node / Chrome, against the base in the same window:
+
+| variant | add | field | method | mid |
+|---|---|---|---|---|
+| every wrapper bound, right after the factory | -7% / -2% | -11% / +1% | -5% / -1% | +83% / +53% |
+| every wrapper bound, after the scratch lines | -6% / -1% | -14% / 0% | -1% / +1% | -4% / +60% |
+| no-`finally` wrappers bound, after the scratch lines | -6% / +1% | -12% / 0% | -5% / -1% | 0% / +1% |
+| `var __msb`, `var __msbMod`, wrappers kept as declarations | +54% / -1% | +69% / 0% | +51% / +1% | +39% / +2% |
+
+The emitter first shipped the third set right after the factory line; the bench read `mid` 9.38
+on Node and 8.58 in Chrome, so the bound wrappers follow the scratch lines, and the scratch block is
+now reserved before `_MsMain()`.
+
+**`add64 x1000` against wasm-bindgen** (one process, JS rows, median of 3 runs): with the warmed
+variable bound our raw export 16.02, our wrapper 15.94, wasm-bindgen's glue 16.07 and raw export
+15.97; with a constant bound our wrapper 4.29 and wasm-bindgen's glue 4.36. Row for row the two meet. The bar
+4.248 is wasm-bindgen's constant-bound row (2026-11-08), while the MetaScript row runs the warmed
+shape (4.87 here), so that row misses the bar on every compiler since the warmed rows.
