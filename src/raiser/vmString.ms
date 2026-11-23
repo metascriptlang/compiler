@@ -2,21 +2,27 @@ import {
 	VmMemory, createVmMemory, allocConst, heapAllocUninit, heapDealloc, newCell, disposeCell, cellRc, setCellRc, st64, ld64, ldByte, stByte, copyBytes, liveCellBlocks,
 } from "./memory";
 
-@include("runtime/core/vmString.h")
-extern function msVmTextLength(addr: int64): int64;
-extern function msVmTextCharCodeAt(addr: int64, idx: int64): int64;
-extern function msVmTextEquals(a: int64, b: int64): int64;
-extern function msVmTextCompare(a: int64, b: int64): int64;
-extern function msVmTextSlice(addr: int64, start: int64, end: int64): string;
-extern function msVmTextSliceEquals(addr: int64, start: int64, end: int64, other: int64): int64;
-extern function msVmTextLoad(addr: int64): string;
-extern function msVmTextStore(payloadData: int64, s: string): void;
-extern function msVmTextTryAppend(dst: int64, src: int64): int64;
+extern function msStringLength(s: string): int64;
+extern function msStringCharCodeAt(s: string, idx: int64): int64;
+extern function msStringCompare(a: string, b: string): int32;
+extern function msStringSlice(s: string, start: int64, end: int64): string;
+extern function msStringSliceEquals(s: string, start: int64, end: int64, t: string): boolean;
+extern function msStringIsAscii(s: string): boolean;
+extern function memcpy(dst: Ptr<void>, src: Readonly<Ptr<uint8>>, n: uint64): Ptr<void>;
+extern function msStringNew(data: cstring, length: int64): string;
+
+// The Raiser keeps strings in VM memory with the msString layout at host addresses, so the string runtime reads them in place.
+@inline
+function textAt(at: int64): Ptr<string> {
+	return at as Ptr<string>;
+}
 
 const STRLIT_FLAG: int64 = 4611686018427387904;
 const CAP_FLAGS: int64 = 8070450532247928832;
 const PAYLOAD_DATA = 8;
 const STRING_VALUE_SIZE = 16;
+const ASCII_CHECKED: int64 = 2305843009213693952;
+const ASCII_FLAG: int64 = 1152921504606846976;
 const MIN_CAP: int64 = 4;
 
 export const constMemory: VmMemory = createVmMemory();
@@ -30,7 +36,8 @@ function fillText(at: int64, payload: int64, len: int64, text: string, flags: in
 	st64(at + 8, payload);
 	if (len == 0) return;
 	st64(payload, len | flags);
-	msVmTextStore(payload + PAYLOAD_DATA, text);
+	memcpy((payload + PAYLOAD_DATA) as Ptr<void>, text.asBytes() as Readonly<Ptr<uint8>>, len as uint64);
+	stByte(payload + PAYLOAD_DATA + len, 0);
 }
 
 export function allocConstText(text: string): int64 {
@@ -94,7 +101,9 @@ export function setTextRc(cell: int64, rc: int64): void {
 
 @inline
 export function textLoad(at: int64): string {
-	return msVmTextLoad(at);
+	const len = ld64(at);
+	if (len == 0) return "";
+	return msStringNew(((ld64(at + 8) + PAYLOAD_DATA) as Ptr<uint8>) as cstring, len);
 }
 
 @inline
@@ -104,34 +113,34 @@ export function textByteLength(at: int64): int64 {
 
 @inline
 export function textLength(at: int64): int64 {
-	return msVmTextLength(at);
+	return msStringLength(textAt(at)[0]);
 }
 
 @inline
 export function textEquals(a: int64, b: int64): boolean {
-	return msVmTextEquals(a, b) != 0;
+	return textAt(a)[0] == textAt(b)[0];
 }
 
 export function textLess(a: int64, b: int64): boolean {
-	return msVmTextCompare(a, b) < 0;
+	return msStringCompare(textAt(a)[0], textAt(b)[0]) < 0;
 }
 
 export function textLessEq(a: int64, b: int64): boolean {
-	return msVmTextCompare(a, b) <= 0;
+	return msStringCompare(textAt(a)[0], textAt(b)[0]) <= 0;
 }
 
 export function textSlice(at: int64, start: int64, end: int64): string {
-	return msVmTextSlice(at, start, end);
+	return msStringSlice(textAt(at)[0], start, end);
 }
 
 @inline
 export function textSliceEquals(at: int64, start: int64, end: int64, other: int64): boolean {
-	return msVmTextSliceEquals(at, start, end, other) != 0;
+	return msStringSliceEquals(textAt(at)[0], start, end, textAt(other)[0]);
 }
 
 export function textCharCodeAt(at: int64, idx: int64): int64 {
 	if (idx < 0) return -1;
-	return msVmTextCharCodeAt(at, idx);
+	return msStringCharCodeAt(textAt(at)[0], idx);
 }
 
 export function textByteAt(at: int64, idx: int64): int64 {
@@ -156,8 +165,27 @@ export function textConcat(mem: VmMemory, a: int64, b: int64, rc: int64): int64 
 	return cell;
 }
 
+// The in-place append for a destination the VM owns: false when the payload has to grow, is shared or is a literal.
+function tryAppendInPlace(dst: int64, src: int64): boolean {
+	const added = ld64(src);
+	if (added == 0) return true;
+	const payload = ld64(dst + 8);
+	const from = ld64(src + 8);
+	if (payload == 0 || payload == from) return false;
+	msStringIsAscii(textAt(src)[0]);
+	const cap = ld64(payload);
+	const srcCap = ld64(from);
+	const len = ld64(dst);
+	if ((cap & STRLIT_FLAG) != 0 || len + added > (cap & ~CAP_FLAGS)) return false;
+	copyBytes(payload + PAYLOAD_DATA + len, from + PAYLOAD_DATA, added);
+	st64(dst, len + added);
+	stByte(payload + PAYLOAD_DATA + len + added, 0);
+	if ((srcCap & ASCII_FLAG) == 0) st64(payload, (cap | ASCII_CHECKED) & ~ASCII_FLAG);
+	return true;
+}
+
 export function textAppend(mem: VmMemory, dst: int64, src: int64): void {
-	if (msVmTextTryAppend(dst, src) != 0) return;
+	if (tryAppendInPlace(dst, src)) return;
 	const len = ld64(dst);
 	const added = ld64(src);
 	const newLen = len + added;
