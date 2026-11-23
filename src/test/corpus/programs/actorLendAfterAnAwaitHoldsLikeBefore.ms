@@ -1,4 +1,3 @@
-// @xfail(raiser): the Raiser VM has no actors: stdout empty, exit 1
 // @stdout: callBefore 0 callAfter 0 spawnAfter 0 twice 0 timer 0
 // @stdout: then 0 all 0 0
 // @stdout: late timer held 0 stopped true
