@@ -47,8 +47,18 @@ extern function msToInt32(d: float64): int32;
 
 export interface RaiserRegFile {
 	slots: Ptr<int64>;   // a register's number is its slot: int, bool, enum and float bits, or a heap handle (0 is nil; a Dyn slot holds a box handle)
-	cap: number;         // the slots reserved; the block never moves
-	owner: VmMemory;     // holds the block, so clearing a heap's memory leaves the registers alone
+	lo: number;          // the running segment holds the indices [lo, cap) of the file
+	cap: number;
+	cur: number;         // the running segment
+	segs: RegSegment[];  // back to back in the index space, each a block that never moves, so a register's address stays valid
+}
+
+export interface RegSegment {
+	owner: VmMemory;     // holds the block alone, so dropping the segment frees it and clearing a heap's memory leaves the registers alone
+	addr: int64;         // the block's address
+	vptr: Ptr<int64>;    // indexes the block by a register's index in the file, so it points `start` slots before the block
+	start: number;
+	cap: number;
 }
 
 export interface RaiserCallFrame {
@@ -312,27 +322,92 @@ interface RaiserRun {
 	currentException: RaiserValue;
 }
 
-const RAISER_MIN_FRAME = 256;
+const RAISER_FIRST_SLOTS = 1024;
+const CROSS_RETURN = 1 << 20;   // set in a frame record's returnDest when the callee's frame starts another segment, so the fast return leaves it to the slow one
+const RAISER_SEGMENT_SLOTS = 65536;
 
-// A register file holds a call depth of MAX_CALL_DEPTH frames of the widest function, twice over for a run a host bridge starts
-// inside another, in one block that never moves, so a register's address stays valid.
-export function createRegFile(mod: RaiserModule): RaiserRegFile {
+// A register file is a list of segments, as the reference's frame stack is: the first holds the entry frame, and a call whose
+// frame does not fit the running segment starts the next one, so no block moves. A frame lies inside one segment, and
+// `slots[base + r]` reaches it while its segment is the running one.
+function regSegment(start: number, cap: number): RegSegment {
 	const owner = createVmMemory();
-	let widest = RAISER_MIN_FRAME;
-	for (const f of mod.functions) if (f.frameSize > widest) widest = f.frameSize;
-	const cap = (MAX_CALL_DEPTH + 2) * 2 * widest;
-	return { slots: reserveSlots(owner, cap as int64) as Ptr<int64>, cap, owner };
+	const addr = reserveSlots(owner, cap as int64);
+	return { owner, addr, vptr: (addr - (start as int64) * 8) as Ptr<int64>, start, cap };
 }
 
-// Called at every function-call entry with the callee's base plus its register count.
-export function ensureSlots(regs: RaiserRegFile, count: number): void {
-	if (count > regs.cap) throw new Error(`internal: a frame ending at register ${count} is past the ${regs.cap} reserved`);
+function useSegment(regs: RaiserRegFile, k: number): void {
+	const seg = regs.segs[k];
+	regs.cur = k;
+	regs.slots = seg.vptr;
+	regs.lo = seg.start;
+	regs.cap = seg.start + seg.cap;
 }
 
-// An entry frame starts on slots an earlier run may have left words in.
-function startFrame(regs: RaiserRegFile, base: number, callee: RaiserFunction): void {
-	ensureSlots(regs, base + callee.frameSize);
-	zeroFrame(regs.slots, base as int64, (base + callee.frameSize) as int64);
+export function createRegFile(firstFrame: number): RaiserRegFile {
+	const first = regSegment(0, firstFrame > RAISER_FIRST_SLOTS ? firstFrame : RAISER_FIRST_SLOTS);
+	return { slots: first.vptr, lo: 0, cap: first.cap, cur: 0, segs: [first] };
+}
+
+// The running segment becomes the one that holds the index.
+function seekSegment(regs: RaiserRegFile, base: number): void {
+	let k = regs.cur;
+	while (base < regs.segs[k].start) k -= 1;
+	while (base >= regs.segs[k].start + regs.segs[k].cap) k += 1;
+	if (k != regs.cur) useSegment(regs, k);
+}
+
+// The base of a frame of `size` slots that does not fit the running segment: the start of the next, which a deeper run of
+// frames leaves in place for the next crossing unless it is too small.
+export function crossInto(regs: RaiserRegFile, size: int32): int32 {
+	const k = regs.cur + 1;
+	if (k < regs.segs.length) {
+		if (regs.segs[k].cap >= size) {
+			useSegment(regs, k);
+			return regs.segs[k].start as int32;
+		}
+		regs.segs.shrink(k as int64);
+	}
+	const prev = regs.segs[k - 1];
+	const start = prev.start + prev.cap;
+	const grown = prev.cap * 4 < RAISER_SEGMENT_SLOTS ? prev.cap * 4 : RAISER_SEGMENT_SLOTS;
+	regs.segs.push(regSegment(start, size > grown ? size : grown));
+	useSegment(regs, k);
+	return start as int32;
+}
+
+// The base a frame of `size` slots wanted at `base` ends up at.
+function fitFrame(regs: RaiserRegFile, base: number, size: number): number {
+	if (base == 0) {
+		if (size > regs.segs[0].cap) {
+			regs.segs.shrink(0 as int64);
+			regs.segs.push(regSegment(0, size));
+		}
+		useSegment(regs, 0);
+		return 0;
+	}
+	if (base < regs.lo) seekSegment(regs, base);
+	return base + size > regs.cap ? crossInto(regs, size as int32) : base;
+}
+
+function slotsAt(regs: RaiserRegFile, base: number): Ptr<int64> {
+	let k = regs.cur;
+	while (base < regs.segs[k].start) k -= 1;
+	while (base >= regs.segs[k].start + regs.segs[k].cap) k += 1;
+	return regs.segs[k].vptr;
+}
+
+// The frame a return lands in is in the running segment, or in the one before it.
+function popBase(vm: RaiserVM, base: number): void {
+	vm.base = base as int32;
+	if (base < vm.regs.lo) seekSegment(vm.regs, base);
+	when (mode != "danger") { if (base >= vm.regs.cap) throw new Error(`internal: a return lands at register ${base}, past segment ${vm.regs.cur} [${vm.regs.lo}, ${vm.regs.cap}) of ${vm.regs.segs.length}`); }
+}
+
+// An entry frame starts on slots an earlier run may have left words in; the base it lands on is returned.
+function startFrame(regs: RaiserRegFile, base: number, callee: RaiserFunction): number {
+	const at = fitFrame(regs, base, callee.frameSize);
+	zeroFrame(regs.slots, at as int64, (at + callee.frameSize) as int64);
+	return at;
 }
 
 // Default iteration budget. The unit is the BACKWARD JUMP (loop back-edge),
@@ -357,7 +432,7 @@ export function setDefaultLoopLimit(n: number): void {
 
 export function createVM(mod: RaiserModule, comptime: boolean = true): RaiserVM {
 	const arrayHeap = createArrayHeap();
-	const regs = createRegFile(mod);
+	const regs = createRegFile(mod.entry >= 0 && mod.entry < mod.functions.length ? mod.functions[mod.entry].frameSize : 0);
 	const nilVal = raiserNil();
 	const callFrames: RaiserCallFrame[] = [];
 	const callStack: RaiserCallFrames = { items: callFrames, depth: 0 };
@@ -406,7 +481,8 @@ function absOf(vm: RaiserVM, t: int32): number {
 
 // The slot a RegAddr names, as an index into the running register file.
 function regIndex(vm: RaiserVM, address: int64): number {
-	const index = (address - (address & 7) - (vm.regs.slots as int64)) >> 3;
+	const seg = vm.regs.segs[vm.regs.cur];
+	const index = ((address - (address & 7) - seg.addr) >> 3) + (seg.start as int64);
 	when (mode != "danger") { if (index < 0 || (index as number) >= vm.regs.cap) throw new Error(`internal: register address ${address} is outside the running register file`); }
 	return index as number;
 }
@@ -419,9 +495,16 @@ function regAddrFile(vm: RaiserVM, address: int64): RaiserRegFile {
 	throw new Error(`internal: register address ${address} is in no live strand's register file`);
 }
 
+function regSegmentHolding(regs: RaiserRegFile, address: int64): number {
+	for (let k = 0; k < regs.segs.length; k += 1) {
+		const seg = regs.segs[k];
+		if (address >= seg.addr && address < seg.addr + ((seg.cap as int64) << 3)) return k;
+	}
+	return -1;
+}
+
 function fileHoldsAddress(regs: RaiserRegFile, address: int64): boolean {
-	const first = regs.slots as int64;
-	return address >= first && address < first + ((regs.cap as int64) << 3);
+	return regSegmentHolding(regs, address) >= 0;
 }
 
 function readAbs(vm: RaiserVM, cls: int32, abs: number): RaiserValue {
@@ -680,8 +763,7 @@ function enterFrame(vm: RaiserVM, slots: Ptr<int64>, base: int64, callee: Raiser
 	for (let i = params; i < own.length; i += 1) slots[base + own[i]] = 0;
 }
 
-function leaveFrame(vm: RaiserVM, base: int64, func: RaiserFunction): void {
-	const slots = vm.regs.slots;
+function leaveFrame(vm: RaiserVM, slots: Ptr<int64>, base: int64, func: RaiserFunction): void {
 	const own = func.ownRefs;
 	for (let i = 0; i < own.length; i += 1) {
 		const r = base + own[i];
@@ -840,7 +922,7 @@ export function vmCallFunction(vm: RaiserVM, funcIdx: number, args: RaiserValue[
 	vm.loopCount = 0;
 	vm.callStack.depth = 0;
 	resetStrands(vm, funcIdx);
-	startFrame(vm.regs, vm.base, callee);
+	vm.base = startFrame(vm.regs, vm.base, callee) as int32;
 	let i = 0;
 	while (i < args.length && i < callee.regOps.length) {
 		setRegConform(vm, callee.regOps[i], args[i]);
@@ -910,7 +992,7 @@ export function vmReleaseHeaps(vm: RaiserVM): void {
 	clearObjectHeap(vm.objectHeap);
 	clearArrayHeap(vm.arrayHeap);
 	const calleeBase = vm.callStack.depth > 1 ? vm.callStack.items[1].base : vm.base;
-	forgetHeapStringRefs(vm.regs.slots, getModuleFunc(vm.mod, vm.callStack.depth > 0 ? vm.callStack.items[0].funcIdx : vm.funcIdx), vm.callStack.depth > 0 ? calleeBase as int64 : INT64_HIGH);
+	forgetHeapStringRefs(vm.regs.segs[0].vptr, getModuleFunc(vm.mod, vm.callStack.depth > 0 ? vm.callStack.items[0].funcIdx : vm.funcIdx), vm.callStack.depth > 0 ? calleeBase as int64 : INT64_HIGH);
 	forgetHeapStrings(vm.globals);
 	if (holdsHeapText(vm.currentException)) vm.currentException = raiserNil();
 }
@@ -960,6 +1042,7 @@ function resumeRun(vm: RaiserVM, run: RaiserRun): void {
 	vm.loopCount = run.loopCount;
 	vm.globals = run.globals;
 	vm.regs = run.regs;
+	seekSegment(vm.regs, vm.base);
 	vm.callStack = run.callStack;
 	vm.arrayHeap = run.arrayHeap;
 	vm.objectHeap = run.objectHeap;
@@ -1801,12 +1884,12 @@ function unwindFrame(vm: RaiserVM): void {
 	if (disposing) vm.regs.slots[vm.base] = 0;
 	const depth = vm.callStack.depth - 1;
 	const frame = vm.callStack.items[depth];
-	leaveFrame(vm, vm.base, func);
+	leaveFrame(vm, vm.regs.slots, vm.base, func);
 	vm.callStack.depth = depth;
 	dropSafePoints(vm, frame.spBase);
 	vm.funcIdx = frame.funcIdx;
 	vm.ip = frame.returnIp;
-	vm.base = frame.base;
+	popBase(vm, frame.base);
 	if (disposing) vmFreeCell(vm, vm.disposing.pop());
 }
 
@@ -2101,7 +2184,7 @@ function placeStrand(vm: RaiserVM, s: RaiserStrand): number {
 
 function strandRegFile(vm: RaiserVM, entry: RaiserFunction): RaiserRegFile {
 	const spare = vm.sched.spareRegs;
-	if (spare.length == 0) return createRegFile(vm.mod);
+	if (spare.length == 0) return createRegFile(entry.frameSize);
 	const regs = spare.pop();
 	startFrame(regs, 0, entry);
 	return regs;
@@ -2162,13 +2245,13 @@ function callWindow(vm: RaiserVM, frame: RaiserCallFrame): int32 {
 }
 
 function frameRefRoots(vm: RaiserVM, s: RaiserStrand, running: boolean, roots: RaiserValue[], names: string[]): void {
-	const slots = s.regs.slots;
 	const frames = running ? vm.callStack : s.callStack;
 	let funcIdx = running ? vm.funcIdx : s.funcIdx;
 	let base = running ? vm.base : s.base;
 	let depth = frames.depth;
 	let limit = getModuleFunc(vm.mod, funcIdx).frameSize;
 	while (true) {
+		const slots = slotsAt(s.regs, base);
 		const classes = getModuleFunc(vm.mod, funcIdx).regClasses;
 		for (let r = 0; r < limit && r < classes.length; r += 1) {
 			if (inRefFile(classes[r]) && slots[base + r] != 0) {
@@ -2279,7 +2362,7 @@ export function vmSpawnStrand(vm: RaiserVM, funcIdx: number): number {
 		return -1;
 	}
 	funcIdx = currentBody(vm.mod, funcIdx);
-	const regs = createRegFile(vm.mod);
+	const regs = createRegFile(getModuleFunc(vm.mod, funcIdx).frameSize);
 	const frames: RaiserCallFrame[] = [];
 	const callStack: RaiserCallFrames = { items: frames, depth: 0 };
 	const id = vm.sched.nextStrandId;
@@ -2503,7 +2586,7 @@ function vmHandleModuleImport(vm: RaiserVM, ia: int32, bx: int32, func: RaiserFu
 function moduleNewStrand(vm: RaiserVM, funcIdx: number): number {
 	funcIdx = currentBody(vm.mod, funcIdx);
 	const main = vm.sched.strands.items[0];
-	const regs = createRegFile(vm.mod);
+	const regs = createRegFile(getModuleFunc(vm.mod, funcIdx).frameSize);
 	const frames: RaiserCallFrame[] = [];
 	const callStack: RaiserCallFrames = { items: frames, depth: 0 };
 	const sp: number[] = [];
@@ -2577,7 +2660,6 @@ function moduleExecuteAsync(vm: RaiserVM, at: int32): void {
 	}
 	const init = vm.mod.records[at].init;
 	const s = moduleNewStrand(vm, init);
-	ensureSlots(vm.sched.strands.items[s].regs, getModuleFunc(vm.mod, init).frameSize);
 	ev.states[at].bodyStrand = s;
 	ev.starting = s;
 	ev.fresh = true;
@@ -3120,11 +3202,18 @@ function dispatch(vm: RaiserVM, code: Span<int64>, slots: Ptr<int64>, objects: S
 					frame.base = fb;
 					frame.spBase = vm.safePoints.length as int32;
 					vm.callStack.depth = depth + 1;
-					const nb = fb + func.frameSize;
-					if (nb + callee.frameSize > vm.regs.cap) ensureSlots(vm.regs, nb + callee.frameSize);
+					let nb = fb + func.frameSize;
 					const argc = func.blocks[ic + 1] as int32;
 					const args = fb + (func.blocks[ic] as int32);
-					for (let i = 0; i < argc; i += 1) slots[nb + i] = slots[args + i];
+					if (nb + callee.frameSize > vm.regs.cap) {
+						frame.returnDest = ia | CROSS_RETURN;
+						const src = slots;
+						nb = crossInto(vm.regs, callee.frameSize);
+						slots = vm.regs.slots;
+						for (let i = 0; i < argc; i += 1) slots[nb + i] = src[args + i];
+					} else {
+						for (let i = 0; i < argc; i += 1) slots[nb + i] = slots[args + i];
+					}
 					if (callee.ownRefs.length != 0 && !enteredWithoutShells(slots, nb as int64, callee, argc)) enterFrame(vm, slots, nb as int64, callee, argc);
 					if (!callee.touched) touchFunction(mod, callee, target);
 					fb = nb;
@@ -3179,11 +3268,18 @@ function dispatch(vm: RaiserVM, code: Span<int64>, slots: Ptr<int64>, objects: S
 					frame.base = fb;
 					frame.spBase = vm.safePoints.length as int32;
 					vm.callStack.depth = depth + 1;
-					const nb = fb + func.frameSize;
-					if (nb + callee.frameSize > vm.regs.cap) ensureSlots(vm.regs, nb + callee.frameSize);
+					let nb = fb + func.frameSize;
 					const argc = func.blocks[ic + 1] as int32;
 					const args = fb + (func.blocks[ic] as int32);
-					for (let i = 0; i < argc; i += 1) slots[nb + i] = slots[args + i];
+					if (nb + callee.frameSize > vm.regs.cap) {
+						frame.returnDest = ia | CROSS_RETURN;
+						const src = slots;
+						nb = crossInto(vm.regs, callee.frameSize);
+						slots = vm.regs.slots;
+						for (let i = 0; i < argc; i += 1) slots[nb + i] = src[args + i];
+					} else {
+						for (let i = 0; i < argc; i += 1) slots[nb + i] = slots[args + i];
+					}
 					if (callee.ownRefs.length != 0 && !enteredWithoutShells(slots, nb as int64, callee, argc)) enterFrame(vm, slots, nb as int64, callee, argc);
 					if (!callee.touched) touchFunction(mod, callee, target as int32);
 					fb = nb;
@@ -3227,11 +3323,18 @@ function dispatch(vm: RaiserVM, code: Span<int64>, slots: Ptr<int64>, objects: S
 					frame.base = fb;
 					frame.spBase = vm.safePoints.length as int32;
 					vm.callStack.depth = depth + 1;
-					const nb = fb + func.frameSize;
-					if (nb + callee.frameSize > vm.regs.cap) ensureSlots(vm.regs, nb + callee.frameSize);
+					let nb = fb + func.frameSize;
 					const argc = func.blocks[ic + 1] as int32;
 					const args = fb + (func.blocks[ic] as int32);
-					for (let i = 0; i < argc; i += 1) slots[nb + i] = slots[args + i];
+					if (nb + callee.frameSize > vm.regs.cap) {
+						frame.returnDest = ia | CROSS_RETURN;
+						const src = slots;
+						nb = crossInto(vm.regs, callee.frameSize);
+						slots = vm.regs.slots;
+						for (let i = 0; i < argc; i += 1) slots[nb + i] = src[args + i];
+					} else {
+						for (let i = 0; i < argc; i += 1) slots[nb + i] = slots[args + i];
+					}
 					if (callee.ownRefs.length != 0 && !enteredWithoutShells(slots, nb as int64, callee, argc)) enterFrame(vm, slots, nb as int64, callee, argc);
 					if (!callee.touched) touchFunction(mod, callee, target as int32);
 					fb = nb;
@@ -3253,7 +3356,7 @@ function dispatch(vm: RaiserVM, code: Span<int64>, slots: Ptr<int64>, objects: S
 					const frame: Cursor<RaiserCallFrame> = vm.callStack.items[depth - 1];
 					const dest = frame.returnDest;
 					const cls = ia & 7;
-					if (cls == (dest & 7)) {
+					if (cls == (dest & (7 | CROSS_RETURN))) {
 						if (cls == CLS_REF || cls == CLS_DYN) {
 							const handle = slots[fb + (ia >> 3)];
 							slots[fb + (ia >> 3)] = 0;
@@ -3263,7 +3366,7 @@ function dispatch(vm: RaiserVM, code: Span<int64>, slots: Ptr<int64>, objects: S
 						} else {
 							slots[frame.base + (dest >> 3)] = slots[fb + (ia >> 3)];
 						}
-						if (func.ownRefs.length != 0 && !leftWithoutShells(slots, fb as int64, func.ownRefs)) leaveFrame(vm, fb as int64, func);
+						if (func.ownRefs.length != 0 && !leftWithoutShells(slots, fb as int64, func.ownRefs)) leaveFrame(vm, slots, fb as int64, func);
 						const caller: Cursor<RaiserFunction> = mod.functions[frame.funcIdx];
 						vm.callStack.depth = depth - 1;
 						fb = frame.base;
@@ -4696,14 +4799,15 @@ function vmHandleRetN(vm: RaiserVM, source: int32, words: int32): void {
 	}
 	const callee = getModuleFunc(vm.mod, vm.funcIdx);
 	const base = vm.base;
-	const slots = vm.regs.slots as int64;
-	copyBytes(slots + ((frame.base + (frame.returnDest >> 3)) as int64) * 8,
+	const calleeSlots = vm.regs.slots;
+	const slots = calleeSlots as int64;
+	copyBytes((slotsAt(vm.regs, frame.base) as int64) + ((frame.base + ((frame.returnDest & ~CROSS_RETURN) >> 3)) as int64) * 8,
 		slots + ((base + source) as int64) * 8, (words as int64) * 8);
 	vm.callStack.depth = depth - 1;
 	vm.funcIdx = frame.funcIdx;
-	vm.base = frame.base;
+	popBase(vm, frame.base);
 	vm.ip = frame.returnIp;
-	leaveFrame(vm, base, callee);
+	leaveFrame(vm, calleeSlots, base, callee);
 }
 
 // An argument whose class matches its parameter is copied into the callee's frame as a word; one that differs is read
@@ -4727,12 +4831,14 @@ function enterCallee(vm: RaiserVM, dest: int32, calleeFuncIdx: number, site: int
 		args = [];
 		for (let i = 0; i < argc; i += 1) args.push(getReg(vm, blocks[site + 3 + i] as int32));
 	}
-	const newBase = vm.base + caller.frameSize;
-	ensureSlots(vm.regs, newBase + callee.frameSize);
+	let newBase = vm.base + caller.frameSize;
+	const src = vm.regs.slots;
+	const crosses = newBase + callee.frameSize > vm.regs.cap;
+	if (crosses) newBase = crossInto(vm.regs, callee.frameSize);
 	const slots = vm.regs.slots;
 	if (args == null) {
 		const from = vm.base + (blocks[site] as int32);
-		for (let i = 0; i < argc; i += 1) slots[newBase + i] = slots[from + i];
+		for (let i = 0; i < argc; i += 1) slots[newBase + i] = src[from + i];
 	}
 	enterFrame(vm, slots, newBase as int64, callee, args == null ? argc : 0);
 
@@ -4743,7 +4849,7 @@ function enterCallee(vm: RaiserVM, dest: int32, calleeFuncIdx: number, site: int
 	const frame = vm.callStack.items[depth];
 	frame.funcIdx = vm.funcIdx;
 	frame.returnIp = vm.ip;
-	frame.returnDest = dest;
+	frame.returnDest = crosses ? dest | CROSS_RETURN : dest;
 	frame.base = vm.base;
 	frame.spBase = vm.safePoints.length as int32;
 	vm.callStack.depth = depth + 1;
@@ -4830,12 +4936,13 @@ function vmHandleRet(vm: RaiserVM, ia: int32, ib: int32, ic: int32): void {
 	const frame = vm.callStack.items[depth - 1];
 	const callee = getModuleFunc(vm.mod, vm.funcIdx);
 	const calleeBase = vm.base;
+	const calleeSlots = vm.regs.slots;
 
 	vm.funcIdx = frame.funcIdx;
-	vm.base = frame.base;
+	popBase(vm, frame.base);
 	vm.ip = frame.returnIp;
-	setRegConform(vm, frame.returnDest, returned);
-	leaveFrame(vm, calleeBase, callee);
+	setRegConform(vm, frame.returnDest & ~CROSS_RETURN, returned);
+	leaveFrame(vm, calleeSlots, calleeBase, callee);
 }
 
 // --- Destroying a cell whose last reference went ---
@@ -5060,8 +5167,8 @@ function vmEnterDestroy(vm: RaiserVM, handle: int64, fn: int32): void {
 		return;
 	}
 	const caller = getModuleFunc(vm.mod, vm.funcIdx);
-	const newBase = vm.base + caller.frameSize;
-	ensureSlots(vm.regs, newBase + callee.frameSize);
+	let newBase = vm.base + caller.frameSize;
+	if (newBase + callee.frameSize > vm.regs.cap) newBase = crossInto(vm.regs, callee.frameSize);
 	const depth = vm.callStack.depth;
 	if (depth == vm.callStack.items.length) {
 		vm.callStack.items.push({ funcIdx: 0, returnIp: 0, returnDest: 0, base: 0, spBase: 0 });
@@ -5086,13 +5193,14 @@ function vmFinishDestroy(vm: RaiserVM, depth: int32): void {
 	const frame = vm.callStack.items[depth - 1];
 	const callee = getModuleFunc(vm.mod, vm.funcIdx);
 	const calleeBase = vm.base;
-	vm.regs.slots[vm.base] = 0;
+	const calleeSlots = vm.regs.slots;
+	calleeSlots[vm.base] = 0;
 	vm.callStack.depth = depth - 1;
 	dropSafePoints(vm, frame.spBase);
 	vm.funcIdx = frame.funcIdx;
-	vm.base = frame.base;
+	popBase(vm, frame.base);
 	vm.ip = frame.returnIp;
-	leaveFrame(vm, calleeBase, callee);
+	leaveFrame(vm, calleeSlots, calleeBase, callee);
 	vmFreeCell(vm, vm.disposing.pop());
 	vmDrain(vm);
 }
@@ -5359,9 +5467,13 @@ function vmHandleLoadDeref(vm: RaiserVM, ia: int32, ib: int32, ic: int32): void 
 	let held = ptr;
 	if (ptr.kind == RaiserValueKind.RegAddr) {
 		const running = vm.regs;
-		vm.regs = regAddrFile(vm, ptr.intVal);
+		const file = regAddrFile(vm, ptr.intVal);
+		const settled = file.cur;
+		useSegment(file, regSegmentHolding(file, ptr.intVal));
+		vm.regs = file;
 		held = readAbs(vm, (ptr.intVal & 7) as int32, regIndex(vm, ptr.intVal));
 		vm.regs = running;
+		useSegment(file, settled);
 	} else if (ptr.kind == RaiserValueKind.GlobalAddr) {
 		held = vm.globals[ptr.intVal];
 	} else if (ptr.kind == RaiserValueKind.ElemAddr) {
@@ -5382,9 +5494,13 @@ function vmHandleStoreDeref(vm: RaiserVM, func: RaiserFunction, pc: int32, ia: i
 	if (ptr.kind == RaiserValueKind.RegAddr || ptr.kind == RaiserValueKind.GlobalAddr) {
 		if (ptr.kind == RaiserValueKind.RegAddr) {
 			const running = vm.regs;
-			vm.regs = regAddrFile(vm, ptr.intVal);
+			const file = regAddrFile(vm, ptr.intVal);
+			const settled = file.cur;
+			useSegment(file, regSegmentHolding(file, ptr.intVal));
+			vm.regs = file;
 			writeAbs(vm, (ptr.intVal & 7) as int32, regIndex(vm, ptr.intVal), val);
 			vm.regs = running;
+			useSegment(file, settled);
 		} else {
 			vmIncref(vm, val);
 			vmDecref(vm, vm.globals[ptr.intVal]);
@@ -6332,6 +6448,80 @@ test "the host clock advances across a host wait" {
 	const before = msMonoTimeMs();
 	msSleepMs(20);
 	assert msMonoTimeMs() - before >= 20;
+}
+
+test "a fresh register file holds its first slots, and a frame that does not fit starts the next segment without moving the first" {
+	const regs = createRegFile(10);
+	assert regs.cap == RAISER_FIRST_SLOTS && regs.segs.length == 1, `${regs.cap}`;
+	const before = (regs.slots as int64) + 5 * 8;
+	regs.slots[5] = 77;
+	const base = crossInto(regs, 3000);
+	assert base == RAISER_FIRST_SLOTS && regs.lo == base && regs.cap >= base + 3000 && regs.segs.length == 2, `${base} ${regs.cap}`;
+	regs.slots[base + 5] = 9;
+	assert slotsAt(regs, 5)[5] == 77 && (slotsAt(regs, 5) as int64) + 5 * 8 == before && regs.slots[base + 5] == 9;
+	seekSegment(regs, 5);
+	assert regs.cur == 0 && regs.slots[5] == 77;
+	assert crossInto(regs, 100) == base && regs.segs.length == 2;
+	assert crossInto(regs, 100) == base + regs.segs[1].cap && regs.segs.length == 3;
+}
+
+test "a register address held across a segment switch still reaches its register" {
+	const vm = createVM(classedModule([raiserABC(RaiserOpcode.Halt, 0, 0, 0)], [], [RaiserRegClass.Word]));
+	vm.regs.slots[9] = 41;
+	const address = (vm.regs.slots as int64) + 9 * 8;
+	crossInto(vm.regs, 2000);
+	assert regAddrFile(vm, address) == vm.regs && regSegmentHolding(vm.regs, address) == 0;
+	seekSegment(vm.regs, 9);
+	assert regIndex(vm, address) == 9 && vm.regs.slots[regIndex(vm, address)] == 41;
+}
+
+test "a frame ending exactly at the segment end stays, one slot more crosses, and a base at the end starts the next segment" {
+	const regs = createRegFile(10);
+	assert fitFrame(regs, 1014, 10) == 1014 && regs.cur == 0;
+	assert fitFrame(regs, 1015, 10) == 1024 && regs.cur == 1 && regs.lo == 1024;
+	assert fitFrame(regs, 1024, 10) == 1024 && regs.cur == 1;
+	regs.cur = 0;
+	useSegment(regs, 0);
+	assert fitFrame(regs, 1024, 10) == 1024 && regs.cur == 1;
+	assert fitFrame(regs, 3, 10) == 3 && regs.cur == 0;
+}
+
+function wordClasses(n: number): RaiserRegClass[] {
+	const classes: RaiserRegClass[] = [];
+	for (let i = 0; i < n; i += 1) classes.push(RaiserRegClass.Word);
+	return classes;
+}
+
+test "a VM whose entry frame is wider than the first segment starts with a segment that holds it" {
+	const mod = classedModule([raiserABC(RaiserOpcode.LoadInt, 1999, immField(7), 0), raiserABC(RaiserOpcode.Halt, 1999, 0, 0)], [], wordClasses(2000));
+	assert createVM(mod).regs.cap >= 2000, `${createVM(mod).regs.cap}`;
+	const vm = execModule(mod);
+	assert vm.error == "" && vm.exitValue.intVal == 7, vm.error;
+}
+
+test "a call through the slow path whose callee starts the next segment returns into its caller's segment" {
+	const callee = createRaiserFunction("callee", [raiserABC(RaiserOpcode.Ret, 0, 0, 0)], [], 1, 1, 10, wordClasses(10));
+	const classes = wordClasses(1020);
+	classes[1019] = RaiserRegClass.Dyn;
+	const entry = createRaiserFunction("entry", [raiserABC(RaiserOpcode.LoadInt, 1017, immField(3), 0), raiserABC(RaiserOpcode.Box, 1019, 1017, 0), raiserABC(RaiserOpcode.Call, 1018, 1, 1), raiserABC(RaiserOpcode.Halt, 1018, 0, 0)], [], 0, 0, 1020, classes);
+	const vm = execModule(createRaiserModule("cross", [entry, callee], 0));
+	const held = slotsAt(vm.regs, 1018)[1018];
+	assert vm.error == "" && vm.regs.segs.length == 2 && held == 3 && vm.exitValue.intVal == 3, `${vm.error} ${vm.regs.segs.length} ${held} ${vm.exitValue.intVal}`;
+}
+
+test "a base-0 frame bigger than the first segment replaces it, a floor frame never does" {
+	const regs = createRegFile(10);
+	assert fitFrame(regs, 0, 5000) == 0 && regs.segs.length == 1 && regs.cap == 5000;
+	assert fitFrame(regs, 4000, 5000) == 5000 && regs.segs.length == 2;
+}
+
+test "a next segment too small for the frame is dropped and replaced" {
+	const regs = createRegFile(10);
+	const first = crossInto(regs, 100);
+	regs.cur = 0;
+	useSegment(regs, 0);
+	const second = crossInto(regs, 100000);
+	assert first == second && regs.segs.length == 2 && regs.segs[1].cap >= 100000;
 }
 
 test "halt returns constant" {
