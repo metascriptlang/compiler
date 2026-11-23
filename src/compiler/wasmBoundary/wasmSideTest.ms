@@ -2,8 +2,14 @@ import { ExtensionRegistry, buildExportInfo, ExportedSymInfo, CheckerContext } f
 import { lookupSymbol } from "../../checker/symbol";
 import { checkSource } from "../../test/handoff/helpers";
 import { Manifest, manifestFor } from "./manifest";
-import { jsBindings } from "./jsSide";
+import { JsBindings, jsBindings } from "./jsSide";
 import { wasmEntrySource, ledgerEntryLines, LEDGER_EXPORT } from "./wasmSide";
+
+function textOf(b: JsBindings): string {
+	const awaited = b.prelude.indexOf("\n", b.prelude.indexOf("const __msbMod = await ")) + 1;
+	const bound = b.prelude.slice(awaited, b.prelude.indexOf("__msbMod._MsMain();"));
+	return bound + b.modules.map((m) => m.code).join("");
+}
 
 const SOURCE = `
 struct Point { x: float64; y: float64; }
@@ -319,7 +325,7 @@ const EVERY_FUNCTION = ["tag", "scale", "total", "fill", "add64", "evaluate", "i
 test "wasm entry: each runtime export is used by the js glue of that function and each use is exported" {
 	for (const name of EVERY_FUNCTION) {
 		const m = manifestOf([name]);
-		const code = jsBindings(m, "./app.wasm.mjs", (f) => "bundled_" + f.name, { checked: (name) => false }).modules[0].code;
+		const code = textOf(jsBindings(m, "./app.wasm.mjs", (f) => "bundled_" + f.name, { checked: (name) => false }));
 		const e = wasmEntrySource(m.functions, (p: string) => "./calc");
 		const allocates = code.includes("__msbEncOwned(") || code.includes("__msbCopyIn(") || code.includes("__msbCopyInOwned(");
 		const callback = code.includes("__msb.push(");
@@ -341,7 +347,7 @@ test "wasm entry: enclosing export wrappers poison result import failures, escap
 	assert e.jsLibrary.split("catch (e) { throw Module['msb'].die(e); } },").length == 3;
 	assert e.jsLibrary.split("\n\tmsb_").length == 11;
 	const m = manifestOf(["twice", "tag", "scale"]);
-	const code = jsBindings(m, "./app.wasm.mjs", (f) => "bundled_" + f.name, { checked: (name) => false }).modules[0].code;
+	const code = textOf(jsBindings(m, "./app.wasm.mjs", (f) => "bundled_" + f.name, { checked: (name) => false }));
 	for (const f of m.functions) {
 		assert code.includes(`try { __msbMod._${f.exportSymbol}(`);
 	}

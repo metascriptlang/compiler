@@ -3,7 +3,7 @@ import { lookupSymbol } from "../../checker/symbol";
 import { checkSource } from "../../test/handoff/helpers";
 import { BoundaryKind } from "./boundaryKinds";
 import { BoundaryCallback, BoundaryFunction, BoundaryMode, Manifest, MemberAccess, copiesArgsIn, manifestFor } from "./manifest";
-import { jsBindings } from "./jsSide";
+import { JsBindings, jsBindings } from "./jsSide";
 import { JsCall } from "./jsCalls";
 import { wasmEntrySource } from "./wasmSide";
 import { ensureDir, writeFile } from "std/fs";
@@ -125,6 +125,12 @@ function bindingsWith(names: string[], bundleNameOf: (f: BoundaryFunction) => st
 	return jsBindings(manifestOf(names), "./app.wasm.mjs", bundleNameOf, { checked: (name) => checked });
 }
 
+function textOf(b: JsBindings): string {
+	const awaited = b.prelude.indexOf("\n", b.prelude.indexOf("const __msbMod = await ")) + 1;
+	const bound = b.prelude.slice(awaited, b.prelude.indexOf("__msbMod._MsMain();"));
+	return bound + b.modules.map((m) => m.code).join("");
+}
+
 function bindingsFor(names: string[], checked: boolean = false) {
 	return bindingsWith(names, (f) => "bundled_" + f.name, checked);
 }
@@ -134,7 +140,7 @@ function nullableBindings(names: string[]) {
 }
 
 test "js side: 64-bit and bool and narrow results are coerced at the boundary" {
-	const code = bindingsFor(["add64", "mul64u", "isEven", "flip", "wide"]).modules[0].code;
+	const code = textOf(bindingsFor(["add64", "mul64u", "isEven", "flip", "wide"]));
 	assert code.includes("function bundled_add64(a0, a1) {\n\tif (__msb.lent !== 0) __msb.enter();\n\tlet v;\n\ttry { v = __msbMod._msb_calc_add64(a0, a1); } catch (e) { throw __msb.die(e); }\n\tif (__msb.dirty) __msb.leave();\n\treturn v;\n}");
 	assert code.includes("v = __msbMod._msb_calc_mul64u(a0, a1);") && code.includes("return BigInt.asUintN(64, v);");
 	assert code.includes("v = __msbMod._msb_calc_isEven(a0);") && code.includes("return v !== 0;");
@@ -143,7 +149,7 @@ test "js side: 64-bit and bool and narrow results are coerced at the boundary" {
 }
 
 test "js side: a callback is pushed before the call, adapted per kind and popped in finally" {
-	const code = bindingsFor(["evaluate", "visit", "pick"]).modules[0].code;
+	const code = textOf(bindingsFor(["evaluate", "visit", "pick"]));
 	assert code.includes("function bundled_evaluate(a0, a1) {\n\tif (__msb.lent !== 0) __msb.enter();\n\tconst id1 = __msb.push(a1);\n\ttry {\n\t\tlet v;\n\t\ttry { v = __msbMod._msb_calc_evaluate(a0, id1); } catch (e) { throw __msb.die(e); }\n\t\tif (__msb.dirty) __msb.leave();\n\t\treturn v;\n\t} finally {\n\t\t__msb.pop(id1);\n\t}\n}");
 	assert code.includes("const id1 = __msb.push(a1);\n\ttry {\n\t\ttry { __msbMod._msb_calc_visit(a0, id1); }");
 	assert code.includes("const id0 = __msb.push((x0, x1) => (a0(x0 !== 0, x1 >>> 0) ? 1 : 0));");
@@ -158,7 +164,7 @@ export function sum(xs: Span<int32>): int32 { return xs.length as int32; }
 
 test "js side: a kept callback is tagged for the leak report and popped here only when wasm never received it" {
 	const b = jsBindings(manifestFrom(KEPT, ["listen", "once", "sum"]), "./app.wasm.mjs", (f) => "bundled_" + f.name, { checked: (name) => false });
-	const code = b.modules[0].code;
+	const code = textOf(b);
 	assert code.includes("const id0 = __msb.push(a0, \"callback 'cb' kept by listen at calc.ms:3\");\n\tlet sent = false;\n\ttry {\n\t\tsent = true;");
 	assert code.includes("} finally {\n\t\tif (!sent) __msb.pop(id0);\n\t}");
 	assert code.includes("const id0 = __msb.push(a0);") && code.includes("\t\t__msb.pop(id0);");
@@ -168,53 +174,66 @@ test "js side: a kept callback is tagged for the leak report and popped here onl
 	assert b.prelude.includes("out.push(\"msb leak: \" + tags[s] + \" never released\");");
 	assert b.prelude.includes("process.on(\"exit\"");
 	const lent = jsBindings(manifestFrom(KEPT, ["once", "sum"]), "./app.wasm.mjs", (f) => "bundled_" + f.name, { checked: (name) => false });
-	assert !lent.prelude.includes("tags") && !lent.prelude.includes("this.span") && !lent.modules[0].code.includes("__msb.span");
+	assert !lent.prelude.includes("tags") && !lent.prelude.includes("this.span") && !textOf(lent).includes("__msb.span");
 	assert !lent.prelude.includes("process.on(\"exit\"");
 }
 
 test "js side: a callback whose adapter would only forward its arguments is pushed as the user function" {
-	assert bindingsFor(["drain"]).modules[0].code.includes("const id0 = __msb.push(a0);");
-	assert bindingsFor(["noArg"]).modules[0].code.includes("const id0 = __msb.push(a0);");
-	assert !bindingsFor(["evaluate"]).modules[0].code.includes("=> a1(x0)");
+	assert textOf(bindingsFor(["drain"])).includes("const id0 = __msb.push(a0);");
+	assert textOf(bindingsFor(["noArg"])).includes("const id0 = __msb.push(a0);");
+	assert !textOf(bindingsFor(["evaluate"])).includes("=> a1(x0)");
 }
 
 test "js side: a callback that converts a parameter or a result keeps its adapter" {
-	assert bindingsFor(["onByte"]).modules[0].code.includes("const id0 = __msb.push((x0, x1) => { a0(x0 & 255, x1); });");
-	assert bindingsFor(["judge"]).modules[0].code.includes("const id0 = __msb.push((x0) => (a0(x0) ? 1 : 0));");
+	assert textOf(bindingsFor(["onByte"])).includes("const id0 = __msb.push((x0, x1) => { a0(x0 & 255, x1); });");
+	assert textOf(bindingsFor(["judge"])).includes("const id0 = __msb.push((x0) => (a0(x0) ? 1 : 0));");
 	for (const n of ["onByte", "judge", "pick", "sumBy", "edit"]) {
-		assert !bindingsFor([n]).modules[0].code.includes("__msb.push(a");
+		assert !textOf(bindingsFor([n])).includes("__msb.push(a");
 	}
 }
 
 test "js side: a callback string result is encoded as an owned block after its views closed and its copies were written back" {
-	assert bindingsFor(["nameBy"]).modules[0].code.includes("const id0 = __msb.push((x0) => __msbEncOwned(a0(x0)));");
-	const checked = bindingsFor(["nameBy"], true).modules[0].code;
+	assert textOf(bindingsFor(["nameBy"])).includes("const id0 = __msb.push((x0) => __msbEncOwned(a0(x0)));");
+	const checked = textOf(bindingsFor(["nameBy"], true));
 	assert checked.includes("__msb.push((x0) => __msbEncOwned(__msbType(a0(x0), \"string\", \"string\", \"nameBy\", \"result of callback 'cb'\")));");
-	const viewed = bindingsFor(["tagBy"]).modules[0].code;
+	const viewed = textOf(bindingsFor(["tagBy"]));
 	assert viewed.includes("(x0, x1) => { let r; __msb.lent += 1; try { const s0 = ");
 	assert viewed.includes("const mb = __msbMod.HEAPU8.buffer; r = a0(s0); __msb.fresh(mb); } finally { __msb.lent -= 1; } return __msbEncOwned(r); }");
-	const copied = bindingsFor(["flagBy"]).modules[0].code;
+	const copied = textOf(bindingsFor(["flagBy"]));
 	assert copied.includes("try { r = a0(s0); } finally { __msbCopyTo(");
 	assert copied.includes("} finally { __msb.lent -= 1; } return __msbEncOwned(r); }");
 }
 
 test "js side: a nullable callback result writes its presence into the cell wasm named, after the value is on the wire" {
 	const some = "__msbMod.HEAPU8[x0 >>> 0] = 1; return v; }";
-	assert bindingsFor(["pickBy"]).modules[0].code.includes("const id0 = __msb.push((x0, x1) => { const r = a0(x1); if (r == null) { __msbMod.HEAPU8[x0 >>> 0] = 0; return 0; } const v = r; " + some + ");");
-	assert bindingsFor(["wideBy"]).modules[0].code.includes("if (r == null) { __msbMod.HEAPU8[x0 >>> 0] = 0; return 0n; } const v = r; " + some);
-	assert bindingsFor(["maybeBy"]).modules[0].code.includes("return 0; } const v = __msbEncOwned(r); " + some);
-	const checked = bindingsFor(["pickBy"], true).modules[0].code;
+	assert textOf(bindingsFor(["pickBy"])).includes("const id0 = __msb.push((x0, x1) => { const r = a0(x1); if (r == null) { __msbMod.HEAPU8[x0 >>> 0] = 0; return 0; } const v = r; " + some + ");");
+	assert textOf(bindingsFor(["wideBy"])).includes("if (r == null) { __msbMod.HEAPU8[x0 >>> 0] = 0; return 0n; } const v = r; " + some);
+	assert textOf(bindingsFor(["maybeBy"])).includes("return 0; } const v = __msbEncOwned(r); " + some);
+	const checked = textOf(bindingsFor(["pickBy"], true));
 	assert checked.includes("{ const r = a0(x1); if (r == null) {") && checked.includes("const v = __msbInt(r, \"number\", -2147483648, 2147483647, \"int32\", \"pickBy\", \"result of callback 'cb'\"); " + some);
-	const viewed = bindingsFor(["maybeTagBy"]).modules[0].code;
+	const viewed = textOf(bindingsFor(["maybeTagBy"]));
 	assert viewed.includes("(x0, x1, x2) => { let r; __msb.lent += 1; try { const s0 = ");
 	assert viewed.includes("r = a0(s0); __msb.fresh(mb); } finally { __msb.lent -= 1; } if (r == null) {") && viewed.includes("const v = __msbEncOwned(r); " + some);
+}
+
+test "js side: a wrapper without cleanup is a function expression right after the module is awaited, one with cleanup stays a declaration in its module" {
+	const b = bindingsFor(["add64", "both", "total"]);
+	const awaited = b.prelude.indexOf("const __msbMod = await ");
+	const bound = b.prelude.indexOf("const bundled_add64 = function bundled_add64(a0, a1) {\n");
+	const viewed = b.prelude.indexOf("const bundled_total = function bundled_total(");
+	const main = b.prelude.indexOf("__msbMod._MsMain();");
+	assert awaited >= 0 && awaited < bound && bound < main && awaited < viewed && viewed < main;
+	assert b.prelude.includes("\treturn v;\n};\n");
+	assert !b.modules[0].code.includes("bundled_add64") && !b.modules[0].code.includes("bundled_total(");
+	assert b.modules[0].code.includes("function bundled_both(a0, a1, a2) {\n") && !b.prelude.includes("bundled_both");
 }
 
 test "js side: one prelude awaits the wasm module once, hands it its own registry, and a stale callback id throws" {
 	const b = bindingsFor(["add64"]);
 	assert b.modules.length == 1;
 	assert b.modules[0].modulePath == "/p/calc.ms";
-	assert b.prelude.includes('const __msbMod = await (await import("./app.wasm.mjs")).default({ msb: __msb });\n__msbMod._MsMain();\n');
+	assert b.prelude.includes('const __msbMod = await (await import("./app.wasm.mjs")).default({ msb: __msb });\nconst bundled_add64 = ');
+	assert b.prelude.includes('\n};\n__msbMod._MsMain();\n');
 	assert !b.prelude.includes("globalThis.__msb");
 	assert b.prelude.includes('throw new Error("callback used after its call returned");');
 	assert b.prelude.indexOf("const __msb = ") < b.prelude.indexOf("default({ msb: __msb })");
@@ -232,12 +251,12 @@ test "js side: callback ids are generation-tagged slots of a dense table with a 
 }
 
 test "js side: a string parameter is encoded as a payload that wasm adopts, and freed here only when the call was never made" {
-	const code = bindingsFor(["both"]).modules[0].code;
+	const code = textOf(bindingsFor(["both"]));
 	assert code.includes("function bundled_both(a0, a1, a2) {\n\tif (__msb.lent !== 0) __msb.enter();\n\tlet e0, e0n, e2, e2n, sent = false;\n\tconst mark = __msbTop;\n\ttry {\n\t\te0 = __msbEncOwned(a0); e0n = __msbLen;\n\t\te2 = __msbEncOwned(a2); e2n = __msbLen;\n\t\tsent = true;\n\t\tlet v;\n\t\ttry { v = __msbMod._msb_calc_both(e0, e0n, a1, e2, e2n); } catch (e) { throw __msb.die(e); }\n\t\tif (__msb.dirty) __msb.leave();\n\t\treturn v;\n\t} finally {\n\t\t__msbTop = mark;\n\t\tif (e0 && !sent) __msbMod._free(e0);\n\t\tif (e2 && !sent) __msbMod._free(e2);\n\t}\n}");
 }
 
 test "js side: a Vec beside a string is a payload wasm adopts like the string, freed here only when the call was never made" {
-	const code = bindingsFor(["mixed"]).modules[0].code;
+	const code = textOf(bindingsFor(["mixed"]));
 	assert code.includes("function bundled_mixed(a0, a1) {\n\tif (__msb.lent !== 0) __msb.enter();\n\tlet v;\n\tlet e0, e0n, e1, e1n, sent = false;\n\tlet thrown = null, failed = false;\n\tconst mark = __msbTop;\n\ttry {\n\t\te0 = __msbEncOwned(a0); e0n = __msbLen;\n\t\te1 = __msbCopyInOwned(a1, 0, a1.length, Float32Array); e1n = __msbLen;\n\t\tsent = true;\n\t\ttry { v = __msbMod._msb_calc_mixed(e0, e0n, e1, e1n); } catch (e) { throw __msb.die(e); }\n\t\tif (__msb.dirty) __msb.leave();\n\t} catch (e) { thrown = e; failed = true; }\n\t__msbTop = mark;\n\tif (e0 && !sent) __msbMod._free(e0);\n\tif (e1 && !sent) __msbMod._free(e1);\n\tif (failed) throw thrown;\n\treturn v;\n}");
 }
 
@@ -246,7 +265,7 @@ test "js side: copied arguments are bump-allocated from the scratch block, and o
 	assert p.includes("function __msbAlloc(n) {\n\tconst room = __msbEnd - __msbTop;\n\tif (n <= room) {\n\t\tconst a = n + 15 & -16;\n\t\tif (a <= room) {\n\t\t\tconst q = __msbTop;\n\t\t\t__msbTop = q + a;\n\t\t\treturn q;\n\t\t}\n\t}\n\treturn __msbHeapAlloc(n);\n}");
 	assert p.includes("function __msbHeapAlloc(n) {\n\tconst p = n > 4294967295 ? 0 : __msbMod._malloc(n);");
 	assert p.includes("function __msbFree(p) {\n\tif (p < __msbBase || p >= __msbEnd) __msbMod._free(p);\n}");
-	assert !bindingsFor(["total", "fill"]).modules[0].code.includes("__msbMod._free");
+	assert !textOf(bindingsFor(["total", "fill"])).includes("__msbMod._free");
 }
 
 test "js side: the scratch block is reserved once after _MsMain, and only when a wrapper copies arguments in" {
@@ -257,11 +276,11 @@ test "js side: the scratch block is reserved once after _MsMain, and only when a
 	const none = bindingsFor(["add64", "evaluate", "sumBy"]);
 	assert none.prelude.includes("__msbMod._MsMain();\nconst __msbBase = 0;\nconst __msbEnd = 0;\nlet __msbTop = 0;\n");
 	assert !none.prelude.includes("_malloc(16384)");
-	assert !none.modules[0].code.includes("__msbTop");
+	assert !textOf(none).includes("__msbTop");
 }
 
 test "js side: a wrapper marks the scratch top before its first encode and resets it first in finally, even when a copy-back throws" {
-	const code = bindingsFor(["tag", "scale", "fill"]).modules[0].code;
+	const code = textOf(bindingsFor(["tag", "scale", "fill"]));
 	assert code.split("\tconst mark = __msbTop;\n\ttry {").length == 4;
 	assert code.split("\t} finally {\n\t\t__msbTop = mark;\n").length == 2;
 	assert code.split("\n\t__msbTop = mark;\n").length == 3;
@@ -275,7 +294,7 @@ test "js side: a wrapper takes a scratch mark exactly when its function copies a
 		const m = manifestOf([name]);
 		const wants = copiesArgsIn(m.functions[0]);
 		const js = jsBindings(m, "./app.wasm.mjs", (f) => "bundled_" + f.name, { checked: (name) => false });
-		const code = js.modules[0].code;
+		const code = textOf(js);
 		assert code.includes("const mark = __msbTop;") == wants;
 		assert code.includes("__msbFree(") == (code.includes("__msbCopyIn(") || code.includes("__msbCopyInViews("));
 		const adopts = code.includes("__msbEncOwned(") || code.includes("__msbCopyInOwned(");
@@ -294,13 +313,13 @@ test "js side: a wrapper takes a scratch mark exactly when its function copies a
 
 test "js side: a string result is built by a taker pushed for the call, so a nested call keeps its own" {
 	const b = bindingsFor(["twice"]);
-	assert b.modules[0].code.includes("function bundled_twice(a0) {\n\tif (__msb.lent !== 0) __msb.enter();\n\tlet r;\n\tconst d = __msb.takes.push((p, n) => { r = __msbDec(p >>> 0, n); }) - 1;\n\tlet e0, e0n, sent = false;\n\tconst mark = __msbTop;\n\ttry {\n\t\te0 = __msbEncOwned(a0); e0n = __msbLen;\n\t\tsent = true;\n\t\ttry { __msbMod._msb_calc_twice(e0, e0n); } catch (e) { throw __msb.die(e); }\n\t\tif (__msb.dirty) __msb.leave();\n\t\treturn r;\n\t} finally {\n\t\t__msbTop = mark;\n\t\tif (e0 && !sent) __msbMod._free(e0);\n\t\tif (__msb.takes.length > d) __msb.takes.length = d;\n\t}\n}");
-	assert !b.modules[0].code.includes("msb_ret_len");
+	assert textOf(b).includes("function bundled_twice(a0) {\n\tif (__msb.lent !== 0) __msb.enter();\n\tlet r;\n\tconst d = __msb.takes.push((p, n) => { r = __msbDec(p >>> 0, n); }) - 1;\n\tlet e0, e0n, sent = false;\n\tconst mark = __msbTop;\n\ttry {\n\t\te0 = __msbEncOwned(a0); e0n = __msbLen;\n\t\tsent = true;\n\t\ttry { __msbMod._msb_calc_twice(e0, e0n); } catch (e) { throw __msb.die(e); }\n\t\tif (__msb.dirty) __msb.leave();\n\t\treturn r;\n\t} finally {\n\t\t__msbTop = mark;\n\t\tif (e0 && !sent) __msbMod._free(e0);\n\t\tif (__msb.takes.length > d) __msb.takes.length = d;\n\t}\n}");
+	assert !textOf(b).includes("msb_ret_len");
 	assert !b.prelude.includes("msb_ret_len");
 }
 
 test "js side: a string result with no parameter still pushes its taker and pops it in finally" {
-	const code = bindingsFor(["banner"]).modules[0].code;
+	const code = textOf(bindingsFor(["banner"]));
 	assert code.includes("function bundled_banner() {\n\tif (__msb.lent !== 0) __msb.enter();\n\tlet r;\n\tconst d = __msb.takes.push((p, n) => { r = __msbDec(p >>> 0, n); }) - 1;\n\ttry {\n\t\ttry { __msbMod._msb_calc_banner(); } catch (e) { throw __msb.die(e); }\n\t\tif (__msb.dirty) __msb.leave();\n\t\treturn r;\n\t} finally {\n\t\tif (__msb.takes.length > d) __msb.takes.length = d;\n\t}\n}");
 }
 
@@ -332,12 +351,12 @@ test "js side: a callback string parameter arrives as pointer and length and is 
 		errors: [],
 		handles: [],
 	};
-	const code = jsBindings(m, "./app.wasm.mjs", (f) => "bundled_" + f.name, { checked: (name) => false }).modules[0].code;
+	const code = textOf(jsBindings(m, "./app.wasm.mjs", (f) => "bundled_" + f.name, { checked: (name) => false }));
 	assert code.includes("const id0 = __msb.push((x0, x1, x2) => a0(__msbDec(x0, x1), x2));");
 }
 
 test "js side: a callback Span of numbers arrives as a view of wasm memory, a bool one as a copy that is copied back after the call even when the callback throws" {
-	const code = bindingsFor(["sumBy", "edit"]).modules[0].code;
+	const code = textOf(bindingsFor(["sumBy", "edit"]));
 	assert code.includes("const id1 = __msb.push((x0, x1) => { __msb.lent += 1; try { const s0 = { base: new Float32Array(__msbMod.HEAPU8.buffer, x0 >>> 0, x1), off: 0, len: x1 }; const mb = __msbMod.HEAPU8.buffer; const r = a1(s0); __msb.fresh(mb); return r; } finally { __msb.lent -= 1; } });");
 	assert code.includes("const id0 = __msb.push((x0, x1, x2) => { __msb.lent += 1; try { const s0 = { base: __msbVecOut(x0 >>> 0, x1, Uint8Array, true), off: 0, len: x1 }; try { a0(s0, x2); } finally { __msbCopyTo(x0 >>> 0, s0.base, 0, x1, Uint8Array); } } finally { __msb.lent -= 1; } });");
 }
@@ -449,20 +468,20 @@ test "js side: the string glue allocates the exact UTF-8 length of a long string
 
 test "js side: a struct result of scalar leaves is read from a slot the wrapper takes from the scratch arena" {
 	const b = bindingsFor(["mid"]);
-	const js = b.modules[0].code;
+	const js = textOf(b);
 	assert js.includes("\tlet rp;\n\tconst mark = __msbTop;\n\ttry {\n\t\trp = __msbAlloc(16);\n\t\ttry { __msbMod._msb_calc_mid(rp, a0.x, a0.y); } catch (e) { throw __msb.die(e); }\n");
 	assert js.includes("\t\t{ const x0 = __msbMod.HEAPF64[(rp >> 3) + 0], x1 = __msbMod.HEAPF64[(rp >> 3) + 1]; r = { x: x0, y: x1 }; }\n\t\treturn r;\n");
 	assert js.includes("\t\t__msbTop = mark;\n\t\tif (rp) __msbFree(rp);\n");
 	assert !js.includes("takes.push");
 	assert b.prelude.includes("const __msbBase = __msbMod._malloc(16384);");
-	const maybe = nullableBindings(["near"]).modules[0].code;
+	const maybe = textOf(nullableBindings(["near"]));
 	assert maybe.includes("\t\ttry { v = __msbMod._msb_calc_near(rp, ");
 	assert maybe.includes("if (v !== 0) { const x0 = __msbMod.HEAP32[(rp >> 2) + 0], x1 = __msbMod.HEAP32[(rp >> 2) + 2], x2 = __msbMod.HEAP32[(rp >> 2) + 4]; r = ");
 	assert maybe.includes("\tlet r = null;\n");
 }
 
 test "js side: a struct is passed leaf by leaf and its result is built by a taker pushed for the call" {
-	const js = bindingsFor(["tag"]).modules[0].code;
+	const js = textOf(bindingsFor(["tag"]));
 	assert js.includes("e0_2 = __msbEncOwned(a0.text); e0_2n = __msbLen;");
 	assert js.includes("__msbMod._msb_calc_tag(a0.at.x, a0.at.y, e0_2, e0_2n, a0.count);");
 	assert js.includes("\tlet e0_2, e0_2n, sent = false;\n\tconst mark = __msbTop;\n\ttry {\n\t\te0_2 = __msbEncOwned(a0.text); e0_2n = __msbLen;\n\t\tsent = true;\n\t\ttry { __msbMod._msb_calc_tag(a0.at.x, a0.at.y, e0_2, e0_2n, a0.count); } catch (e) { throw __msb.die(e); }\n\t\tif (__msb.dirty) __msb.leave();\n\t\treturn r;\n\t} finally {\n\t\t__msbTop = mark;\n\t\tif (e0_2 && !sent) __msbMod._free(e0_2);\n\t\tif (__msb.takes.length > d) __msb.takes.length = d;\n\t}\n}");
@@ -472,7 +491,7 @@ test "js side: a struct is passed leaf by leaf and its result is built by a take
 }
 
 test "js side: a Vec is copied into a payload wasm adopts and its result copied out into an array" {
-	const js = bindingsFor(["scale"]).modules[0].code;
+	const js = textOf(bindingsFor(["scale"]));
 	assert js.includes("e0 = __msbCopyInOwned(a0, 0, a0.length, Float32Array); e0n = __msbLen;");
 	assert js.includes("__msbMod._msb_calc_scale(e0, e0n, a1);");
 	assert js.includes("(p, n) => { r = __msbVecOut(p >>> 0, n, Uint16Array, false); }");
@@ -482,11 +501,11 @@ test "js side: a Vec is copied into a payload wasm adopts and its result copied 
 }
 
 test "js side: a Span is copied in for the call, and a writable one is copied back before the copy is freed" {
-	const read = bindingsFor(["total"]).modules[0].code;
+	const read = textOf(bindingsFor(["total"]));
 	assert read.includes("e0 = __msbCopyIn(a0.base, a0.off, a0.len, Float32Array); e0n = __msbLen;");
 	assert read.includes("v = __msbMod._msb_calc_total(e0, e0n);") && read.includes("return v;");
 	assert !read.includes("__msbCopyBack");
-	const write = bindingsFor(["fill"]).modules[0].code;
+	const write = textOf(bindingsFor(["fill"]));
 	assert write.includes("\tconst mark = __msbTop;\n\ttry {");
 	assert write.includes("\t__msbTop = mark;\n");
 	assert write.includes("__msbFree(e0);");
@@ -497,23 +516,23 @@ test "js side: a Span is copied in for the call, and a writable one is copied ba
 
 test "js side: a callback's writable Span of numbers is written in place, so nothing is copied back after it returns or throws" {
 	const b = bindingsFor(["patch"]);
-	assert b.modules[0].code.includes("const id0 = __msb.push((x0, x1) => { __msb.lent += 1; try { const s0 = { base: new Int32Array(__msbMod.HEAPU8.buffer, x0 >>> 0, x1), off: 0, len: x1 }; const mb = __msbMod.HEAPU8.buffer; const r = a0(s0); __msb.fresh(mb); return r; } finally { __msb.lent -= 1; } });");
-	assert !b.modules[0].code.includes("__msbCopyTo");
-	assert !b.modules[0].code.includes("__msbVecOut");
+	assert textOf(b).includes("const id0 = __msb.push((x0, x1) => { __msb.lent += 1; try { const s0 = { base: new Int32Array(__msbMod.HEAPU8.buffer, x0 >>> 0, x1), off: 0, len: x1 }; const mb = __msbMod.HEAPU8.buffer; const r = a0(s0); __msb.fresh(mb); return r; } finally { __msb.lent -= 1; } });");
+	assert !textOf(b).includes("__msbCopyTo");
+	assert !textOf(b).includes("__msbVecOut");
 }
 
 test "js side: the copy-back of a Span runs only once every argument is encoded, so a failed encode writes nothing back" {
-	const code = bindingsFor(["stamp"]).modules[0].code;
+	const code = textOf(bindingsFor(["stamp"]));
 	assert code.includes("\t\te1 = __msbCopyIn(a1.base, a1.off, a1.len, Int32Array); e1n = __msbLen;\n\t\tsent = true;\n\t\tran = true;\n\t\ttry { v = __msbMod._msb_calc_stamp(e0, e0n, e1, e1n); } catch (e) { throw __msb.die(e); }\n\t\tif (__msb.dirty) __msb.leave();\n\t} catch (e) { thrown = e; failed = true; }\n\tif (ran) {\n\t\tconst bad0 = __msbRangeErr(a1.base, a1.off, a1.len);\n\t\tif (bad0 === null) __msbCopyBack(e1, a1.base, a1.off, a1.len, Int32Array, false);\n\t\telse { thrown = bad0; failed = true; }\n\t}\n\t__msbTop = mark;\n\tif (e0 && !sent) __msbMod._free(e0);\n\tif (e1) __msbFree(e1);\n\tif (failed) throw thrown;\n\treturn v;");
 }
 
 test "js side: a Vec result with a writable Span copies back after the call and restores the takers after it" {
-	const code = bindingsFor(["cut"]).modules[0].code;
+	const code = textOf(bindingsFor(["cut"]));
 	assert code.includes("\t\tran = true;\n\t\ttry { __msbMod._msb_calc_cut(e0, e0n); } catch (e) { throw __msb.die(e); }\n\t\tif (__msb.dirty) __msb.leave();\n\t} catch (e) { thrown = e; failed = true; }\n\tif (ran) {\n\t\tconst bad0 = __msbRangeErr(a0.base, a0.off, a0.len);\n\t\tif (bad0 === null) __msbCopyBack(e0, a0.base, a0.off, a0.len, Int32Array, false);\n\t\telse { thrown = bad0; failed = true; }\n\t}\n\t__msbTop = mark;\n\tif (e0) __msbFree(e0);\n\tif (__msb.takes.length > d) __msb.takes.length = d;\n\tif (failed) throw thrown;\n\treturn r;\n}");
 }
 
 test "js side: each writable Span has its own copy-back, so one that throws cannot skip the next, and the frees still run last" {
-	const code = bindingsFor(["swap"]).modules[0].code;
+	const code = textOf(bindingsFor(["swap"]));
 	assert code.includes("\t} catch (e) { thrown = e; failed = true; }\n\tif (ran) {\n\t\tconst bad1 = __msbRangeErr(a1.base, a1.off, a1.len);\n\t\tif (bad1 === null) __msbCopyBack(e1[0], a1.base, a1.off, a1.len, Int32Array, false);\n\t\telse { thrown = bad1; failed = true; }\n\t\tconst bad0 = __msbRangeErr(a0.base, a0.off, a0.len);\n\t\tif (bad0 === null) __msbCopyBack(e0[0], a0.base, a0.off, a0.len, Int32Array, false);\n\t\telse { thrown = bad0; failed = true; }\n\t}\n\t__msbTop = mark;\n\tfor (const q of hb) __msbFree(q);");
 }
 
@@ -557,7 +576,7 @@ test "js side: a callback failure is stored in wasm by its message and the origi
 }
 
 test "js side: every wrapper poisons the instance when its wasm call throws and leaves the escaped error after the call returns" {
-	const code = bindingsFor(["add64", "twice", "visit", "scale", "total"]).modules[0].code;
+	const code = textOf(bindingsFor(["add64", "twice", "visit", "scale", "total"]));
 	assert code.split("catch (e) { throw __msb.die(e); }").length == 6;
 	assert code.split("if (__msb.dirty) __msb.leave();").length == 6;
 	assert code.includes("function bundled_visit(a0, a1) {\n\tif (__msb.lent !== 0) __msb.enter();\n\tconst id1 = __msb.push(");
@@ -565,7 +584,7 @@ test "js side: every wrapper poisons the instance when its wasm call throws and 
 }
 
 test "js side: every wrapper enters before it pushes, encodes or allocates anything" {
-	const code = bindingsFor(["add64", "twice", "tag", "visit", "scale", "total"]).modules[0].code;
+	const code = textOf(bindingsFor(["add64", "twice", "tag", "visit", "scale", "total"]));
 	assert code.split("\tif (__msb.lent !== 0) __msb.enter();\n").length == 7;
 	assert code.includes("function bundled_visit(a0, a1) {\n\tif (__msb.lent !== 0) __msb.enter();\n\tconst id1 = __msb.push(");
 	assert code.includes("function bundled_tag(a0) {\n\tif (__msb.lent !== 0) __msb.enter();\n\tlet r;\n");
@@ -584,7 +603,7 @@ function checkGlueBody(prelude: string, name: string): string {
 test "js side: a build without argument checks emits no check and no check glue" {
 	const b = bindingsFor(["add64", "tag", "scale", "total", "evaluate"]);
 	for (const name of ["__msbInt", "__msbType", "__msbList", "__msbSpan", "__msbElems", "__msbBad"]) {
-		assert !b.modules[0].code.includes(name + "(");
+		assert !textOf(b).includes(name + "(");
 		assert !b.prelude.includes("function " + name + "(");
 	}
 }
@@ -601,7 +620,7 @@ test "js side: argument checks follow the per-function predicate, so a function 
 	const reexported = new Set<string>(["bundled_add64", "bundled_twice"]);
 	const names = ["add64", "twice", "tag", "scale"];
 	const b = jsBindings(manifestOf(names), "./app.wasm.mjs", (f) => "bundled_" + f.name, { checked: (name) => reexported.has(name) });
-	const code = b.modules[0].code;
+	const code = textOf(b);
 	for (const name of names) {
 		const body = code.slice(code.indexOf("function bundled_" + name + "("), code.indexOf("__msb.enter();", code.indexOf("function bundled_" + name + "(")));
 		assert (body.includes("__msbWide(") || body.includes("__msbType(") || body.includes("__msbElems(")) == reexported.has("bundled_" + name), name;
@@ -619,7 +638,7 @@ test "js side: a float typed-array base skips the element loop and an integer on
 }
 
 test "js side: a checked scalar parameter is tested for its JS type and range before the call" {
-	const code = bindingsFor(["add64", "isEven", "flip", "wide", "mul64u"], true).modules[0].code;
+	const code = textOf(bindingsFor(["add64", "isEven", "flip", "wide", "mul64u"], true));
 	assert code.includes("function bundled_add64(a0, a1) {\n\t__msbWide(a0, true, \"int64\", \"add64\", \"parameter 'a'\");\n\t__msbWide(a1, true, \"int64\", \"add64\", \"parameter 'b'\");\n\tif (__msb.lent !== 0) __msb.enter();\n\tlet v;\n\ttry { v = __msbMod._msb_calc_add64(a0, a1); } catch (e) { throw __msb.die(e); }\n\tif (__msb.dirty) __msb.leave();\n\treturn v;\n}");
 	assert code.includes("\t__msbInt(a0, \"number\", 0, 255, \"uint8\", \"isEven\", \"parameter 'x'\");\n");
 	assert code.includes("\t__msbWide(a0, false, \"uint64\", \"mul64u\", \"parameter 'a'\");\n");
@@ -628,12 +647,12 @@ test "js side: a checked scalar parameter is tested for its JS type and range be
 }
 
 test "js side: a checked string parameter is tested before anything is allocated" {
-	const code = bindingsFor(["twice"], true).modules[0].code;
+	const code = textOf(bindingsFor(["twice"], true));
 	assert code.includes("function bundled_twice(a0) {\n\t__msbType(a0, \"string\", \"string\", \"twice\", \"parameter 's'\");\n\tif (__msb.lent !== 0) __msb.enter();\n\tlet r;\n\tconst d = __msb.takes.push((p, n) => { r = __msbDec(p >>> 0, n); }) - 1;\n\tlet e0, e0n, sent = false;\n\tconst mark = __msbTop;\n\ttry {");
 }
 
 test "js side: a checked struct is tested object by object, then field by field, in leaf order, before its taker is pushed" {
-	const code = bindingsFor(["tag"], true).modules[0].code;
+	const code = textOf(bindingsFor(["tag"], true));
 	assert code.includes("\t__msbType(a0, \"object\", \"object\", \"tag\", \"parameter 'l'\");\n\t__msbType(a0.at, \"object\", \"object\", \"tag\", \"parameter 'l' field 'at'\");\n");
 	assert code.includes("\t__msbType(a0.at.x, \"number\", \"float64\", \"tag\", \"parameter 'l' field 'at.x'\");\n\t__msbType(a0.at.y, \"number\", \"float64\", \"tag\", \"parameter 'l' field 'at.y'\");\n\t__msbType(a0.text, \"string\", \"string\", \"tag\", \"parameter 'l' field 'text'\");\n\t__msbInt(a0.count, \"number\", -2147483648, 2147483647, \"int32\", \"tag\", \"parameter 'l' field 'count'\");\n");
 	assert code.indexOf("__msbType(a0.at, ") == code.lastIndexOf("__msbType(a0.at, ");
@@ -642,9 +661,9 @@ test "js side: a checked struct is tested object by object, then field by field,
 }
 
 test "js side: a checked Vec or Span is tested as a list, then element by element over the window the call copies" {
-	const vec = bindingsFor(["scale"], true).modules[0].code;
+	const vec = textOf(bindingsFor(["scale"], true));
 	assert vec.includes("\t__msbElems(__msbList(a0, \"Vec<float32>\", \"scale\", \"parameter 'xs'\"), 0, a0.length, \"number\", null, null, \"float32\", \"scale\", \"parameter 'xs'\");\n\t__msbType(a1, \"number\", \"float32\", \"scale\", \"parameter 'k'\");\n");
-	const span = bindingsFor(["total", "fill"], true).modules[0].code;
+	const span = textOf(bindingsFor(["total", "fill"], true));
 	assert span.includes("\t__msbElems(__msbSpan(a0, \"Span<float32>\", \"total\", \"parameter 'xs'\").base, a0.off, a0.len, \"number\", null, null, \"float32\", \"total\", \"parameter 'xs'\");\n");
 	assert span.includes("\t__msbElems(__msbSpan(a0, \"Span<boolean>\", \"fill\", \"parameter 'xs'\").base, a0.off, a0.len, \"boolean\", null, null, \"boolean\", \"fill\", \"parameter 'xs'\");\n");
 }
@@ -658,12 +677,12 @@ test "js side: a checked Span is tested for its shape only, so an empty one past
 }
 
 test "js side: a checked callback is tested before it is pushed and its result is tested on its way into wasm" {
-	const code = bindingsFor(["evaluate", "visit", "pick", "sumBy"], true).modules[0].code;
+	const code = textOf(bindingsFor(["evaluate", "visit", "pick", "sumBy"], true));
 	const guard = "\t__msbType(a1, \"function\", \"function\", \"evaluate\", \"parameter 'cb'\");\n";
 	assert code.includes(guard);
 	assert code.indexOf(guard) < code.indexOf("const id1 = __msb.push((x0) =>");
 	assert code.includes("const id1 = __msb.push((x0) => __msbInt(a1(x0), \"number\", -2147483648, 2147483647, \"int32\", \"evaluate\", \"result of callback 'cb'\"));");
-	assert !bindingsFor(["evaluate"], true).modules[0].code.includes("__msb.push(a");
+	assert !textOf(bindingsFor(["evaluate"], true)).includes("__msb.push(a");
 	assert code.includes("const id1 = __msb.push(a1);");
 	assert code.includes("const id0 = __msb.push((x0, x1) => (__msbType(a0(x0 !== 0, x1 >>> 0), \"boolean\", \"boolean\", \"pick\", \"result of callback 'f'\") ? 1 : 0));");
 	assert code.includes("const r = __msbType(a1(s0), \"number\", \"float32\", \"sumBy\", \"result of callback 'cb'\"); __msb.fresh(mb); return r; }");
@@ -676,26 +695,26 @@ test "js side: copying into wasm memory uses TypedArray.set for a typed source, 
 }
 
 test "js side: each overload gets its own wrapper named for its symbol and calls its own export" {
-	const code = bindingsWith(["bump"], (f) => "bundled_bump_" + f.overloadIndex).modules[0].code;
+	const code = textOf(bindingsWith(["bump"], (f) => "bundled_bump_" + f.overloadIndex));
 	assert code.includes("bundled_bump_0") && code.includes("bundled_bump_1");
 	assert code.includes("_msb_calc_bump_u0") && code.includes("_msb_calc_bump_u1");
 }
 
 test "js side: a nullable scalar parameter is a presence flag and a value, 0 or 0n when absent, and an omitted one counts as null" {
-	const code = nullableBindings(["orMinus", "sumBig"]).modules[0].code;
+	const code = textOf(nullableBindings(["orMinus", "sumBig"]));
 	assert code.includes("function bundled_orMinus(a0) {\n\tif (__msb.lent !== 0) __msb.enter();\n\tlet v;\n\ttry { v = __msbMod._msb_calc_orMinus(a0 == null ? 0 : 1, a0 == null ? 0 : a0); } catch (e) { throw __msb.die(e); }\n\tif (__msb.dirty) __msb.leave();\n\treturn v;\n}");
 	assert code.includes("v = __msbMod._msb_calc_sumBig(a0 == null ? 0 : 1, a0 == null ? 0n : a0, a1 == null ? 0 : 1, a1 == null ? 0n : a1);") && code.includes("return v;");
 }
 
 test "js side: a nullable scalar result is read after the call, gated by the presence flag, and absent is null" {
-	const code = nullableBindings(["halve", "parity", "echoU32"]).modules[0].code;
+	const code = textOf(nullableBindings(["halve", "parity", "echoU32"]));
 	assert code.includes("function bundled_halve(a0) {\n\tif (__msb.lent !== 0) __msb.enter();\n\tlet v;\n\ttry { v = __msbMod._msb_calc_halve(a0); } catch (e) { throw __msb.die(e); }\n\tif (__msb.dirty) __msb.leave();\n\treturn __msbMod._msb_ret_some() !== 0 ? v : null;\n}");
 	assert code.includes("return __msbMod._msb_ret_some() !== 0 ? v !== 0 : null;");
 	assert code.includes("function bundled_echoU32(a0) {\n\tif (__msb.lent !== 0) __msb.enter();\n\tlet v;\n\ttry { v = __msbMod._msb_calc_echoU32(a0 == null ? 0 : 1, a0 == null ? 0 : a0); } catch (e) { throw __msb.die(e); }\n\tif (__msb.dirty) __msb.leave();\n\treturn __msbMod._msb_ret_some() !== 0 ? v >>> 0 : null;\n}");
 }
 
 test "js side: a nullable string is encoded only when present, and an absent string result stays null because the result take never runs" {
-	const code = nullableBindings(["greet"]).modules[0].code;
+	const code = textOf(nullableBindings(["greet"]));
 	assert code.includes("e0 = a0 == null ? 0 : __msbEncOwned(a0); e0n = e0 ? __msbLen : 0;");
 	assert code.includes("\tlet r = null;\n\tconst d = __msb.takes.push((p, n) => { r = __msbDec(p >>> 0, n); }) - 1;");
 	assert code.includes("try { __msbMod._msb_calc_greet(a0 == null ? 0 : 1, e0, e0n); } catch (e) { throw __msb.die(e); }\n\t\tif (__msb.dirty) __msb.leave();\n\t\treturn r;");
@@ -705,7 +724,7 @@ test "js side: a nullable string is encoded only when present, and an absent str
 }
 
 test "js side: a nullable Vec is copied in only when present, and a nullable Vec result starts as null" {
-	const code = nullableBindings(["headOr", "upTo"]).modules[0].code;
+	const code = textOf(nullableBindings(["headOr", "upTo"]));
 	assert code.includes("e0 = a0 == null ? 0 : __msbCopyInOwned(a0, 0, a0.length, Int32Array); e0n = e0 ? __msbLen : 0;");
 	assert code.includes("__msbMod._msb_calc_headOr(a0 == null ? 0 : 1, e0, e0n);");
 	assert code.includes("function bundled_upTo(a0) {\n\tif (__msb.lent !== 0) __msb.enter();\n\tlet r = null;\n\tconst d = __msb.takes.push((p, n) => { r = __msbVecOut(p >>> 0, n, Float32Array, false); }) - 1;");
@@ -714,7 +733,7 @@ test "js side: a nullable Vec is copied in only when present, and a nullable Vec
 }
 
 test "js side: a nullable struct and its nullable fields each carry a flag in leaf order, and its taker builds null fields" {
-	const code = nullableBindings(["bump"]).modules[0].code;
+	const code = textOf(nullableBindings(["bump"]));
 	assert code.includes("e0_1 = a0 == null || a0.note == null ? 0 : __msbEncOwned(a0.note); e0_1n = e0_1 ? __msbLen : 0;");
 	assert code.includes("__msbMod._msb_calc_bump(a0 == null ? 0 : 1, a0 == null ? 0 : a0.id, a0 == null || a0.note == null ? 0 : 1, e0_1, e0_1n, a0 == null || a0.score == null ? 0 : 1, a0 == null || a0.score == null ? 0 : a0.score, a0 == null || a0.ok == null ? 0 : 1, a0 == null || a0.ok == null ? 0 : (a0.ok ? 1 : 0), a0 == null ? 0 : a0.at.x, a0 == null || a0.at.y == null ? 0 : 1, a0 == null || a0.at.y == null ? 0 : a0.at.y);");
 	assert code.includes("(x0, x1, x2, x3, x4, x5, x6, x7, x8, x9, x10) => { r = { id: x0, note: x1 !== 0 ? __msbDec(x2, x3) : null, score: x4 !== 0 ? x5 : null, ok: x6 !== 0 ? x7 !== 0 : null, at: { x: x8, y: x9 !== 0 ? x10 : null } }; }");
@@ -723,14 +742,14 @@ test "js side: a nullable struct and its nullable fields each carry a flag in le
 }
 
 test "js side: a nullable callback parameter arrives as a flag and a value, is passed as null when the flag is 0, and keeps its adapter" {
-	const code = nullableBindings(["replay", "replayBig"]).modules[0].code;
+	const code = textOf(nullableBindings(["replay", "replayBig"]));
 	assert code.includes("const id0 = __msb.push((x0, x1, x2, x3, x4) => { a0(x0 !== 0 ? x1 : null, x2 !== 0 ? __msbDec(x3, x4) : null); });");
 	assert code.includes("const id0 = __msb.push((x0, x1, x2, x3) => { a0(x0 !== 0 ? x1 !== 0 : null, x2 !== 0 ? x3 : null); });");
 	assert !code.includes("__msb.push(a0)");
 }
 
 test "js side: two views of which one is written are copied in as one shared copy and every copy is freed in finally" {
-	const code = bindingsFor(["overlay"]).modules[0].code;
+	const code = textOf(bindingsFor(["overlay"]));
 	assert code.includes("\tconst hb = [];\n\tlet e0, e1;\n\tlet ran = false;\n\tlet thrown = null, failed = false;\n\tconst mark = __msbTop;\n\ttry {\n\t\t[e0, e1] = __msbCopyInViews([[a0.base, a0.off, a0.len, Int32Array, \"write\", \"parameter 'dst'\"], [a1.base, a1.off, a1.len, Int32Array, \"read\", \"parameter 'src'\"]], hb, \"overlay\");\n");
 	assert code.includes("__msbMod._msb_calc_overlay(e0[0], e0[1], e1[0], e1[1]);");
 	assert code.includes("\t__msbTop = mark;\n\tfor (const q of hb) __msbFree(q);\n");
@@ -741,7 +760,7 @@ test "js side: two views of which one is written are copied in as one shared cop
 }
 
 test "js side: a Vec beside a written view is checked against its writes in the shared copy, passed as its own adopted payload and never copied back" {
-	const code = bindingsFor(["flipAll"]).modules[0].code;
+	const code = textOf(bindingsFor(["flipAll"]));
 	assert code.includes("[c0, e1] = __msbCopyInViews([[a0, 0, a0.length, Uint8Array, \"copy\", \"parameter 'all'\"], [a1.base, a1.off, a1.len, Uint8Array, \"write\", \"parameter 'part'\"]], hb, \"flipAll\");");
 	assert code.includes("e0 = __msbCopyInOwned(a0, 0, a0.length, Uint8Array); e0n = __msbLen;");
 	assert code.includes("__msbMod._msb_calc_flipAll(e0, e0n, e1[0], e1[1])");
@@ -750,7 +769,7 @@ test "js side: a Vec beside a written view is checked against its writes in the 
 }
 
 test "js side: an absent nullable Vec stays absent in the shared copy and passes pointer 0 and no payload" {
-	const code = nullableBindings(["headBoth"]).modules[0].code;
+	const code = textOf(nullableBindings(["headBoth"]));
 	assert code.includes("[c0, e1] = __msbCopyInViews([a0 == null ? null : [a0, 0, a0.length, Int32Array, \"copy\", \"parameter 'xs'\"], [a1.base, a1.off, a1.len, Int32Array, \"write\", \"parameter 'ys'\"]], hb, \"headBoth\");");
 	assert code.includes("e0 = a0 == null ? 0 : __msbCopyInOwned(a0, 0, a0.length, Int32Array); e0n = e0 ? __msbLen : 0;");
 	assert code.includes("__msbMod._msb_calc_headBoth(a0 == null ? 0 : 1, e0, e0n, e1[0], e1[1]);");
@@ -758,10 +777,10 @@ test "js side: an absent nullable Vec stays absent in the shared copy and passes
 
 test "js side: without two views and a writer a call keeps one copy per argument and the prelude carries no view glue" {
 	const p = bindingsFor(["peekBoth", "total", "fill", "lookBoth", "scale", "stamp"]);
-	assert !p.modules[0].code.includes("const hb = []");
-	assert !p.modules[0].code.includes("__msbCopyInViews");
-	assert !p.modules[0].code.includes("__msbVecViews");
-	assert p.modules[0].code.includes("const id0 = __msb.push((x0, x1, x2, x3) => { __msb.lent += 1; try { const s0 = { base: new Int32Array(__msbMod.HEAPU8.buffer, x0 >>> 0, x1), off: 0, len: x1 }; const s1 = { base: new Int32Array(__msbMod.HEAPU8.buffer, x2 >>> 0, x3), off: 0, len: x3 }; const mb = __msbMod.HEAPU8.buffer; a0(s0, s1); __msb.fresh(mb); } finally { __msb.lent -= 1; } });");
+	assert !textOf(p).includes("const hb = []");
+	assert !textOf(p).includes("__msbCopyInViews");
+	assert !textOf(p).includes("__msbVecViews");
+	assert textOf(p).includes("const id0 = __msb.push((x0, x1, x2, x3) => { __msb.lent += 1; try { const s0 = { base: new Int32Array(__msbMod.HEAPU8.buffer, x0 >>> 0, x1), off: 0, len: x1 }; const s1 = { base: new Int32Array(__msbMod.HEAPU8.buffer, x2 >>> 0, x3), off: 0, len: x3 }; const mb = __msbMod.HEAPU8.buffer; a0(s0, s1); __msb.fresh(mb); } finally { __msb.lent -= 1; } });");
 	assert !p.prelude.includes("__msbGroups");
 	assert !p.prelude.includes("__msbCopyInViews");
 }
@@ -780,22 +799,22 @@ test "js side: the shared copy is range-checked and recorded before it is filled
 
 test "js side: two Spans of numbers handed to a callback of which one is written are two views of the same wasm memory, with no shared copy" {
 	const p = bindingsFor(["smearBy"]);
-	assert p.modules[0].code.includes("const id0 = __msb.push((x0, x1, x2, x3) => { __msb.lent += 1; try { const s0 = { base: new Float64Array(__msbMod.HEAPU8.buffer, x0 >>> 0, x1), off: 0, len: x1 }; const s1 = { base: new Float64Array(__msbMod.HEAPU8.buffer, x2 >>> 0, x3), off: 0, len: x3 }; const mb = __msbMod.HEAPU8.buffer; a0(s0, s1); __msb.fresh(mb); } finally { __msb.lent -= 1; } });");
+	assert textOf(p).includes("const id0 = __msb.push((x0, x1, x2, x3) => { __msb.lent += 1; try { const s0 = { base: new Float64Array(__msbMod.HEAPU8.buffer, x0 >>> 0, x1), off: 0, len: x1 }; const s1 = { base: new Float64Array(__msbMod.HEAPU8.buffer, x2 >>> 0, x3), off: 0, len: x3 }; const mb = __msbMod.HEAPU8.buffer; a0(s0, s1); __msb.fresh(mb); } finally { __msb.lent -= 1; } });");
 	assert !p.prelude.includes("__msbVecViews");
 	assert !p.prelude.includes("__msbGroups");
 }
 
 test "js side: two bool Spans handed to a callback of which one is written share one copy and are written back by range, beside a view of numbers" {
 	const p = bindingsFor(["flipBy", "mixBy"]);
-	assert p.modules[0].code.includes("const id0 = __msb.push((x0, x1, x2, x3) => { __msb.lent += 1; try { const vs = __msbVecViews([[x0 >>> 0, x1, Uint8Array, true], [x2 >>> 0, x3, Uint8Array, true]]); try { return a0(vs[0], vs[1]); } finally { __msbCopyTo(x2 >>> 0, vs[1].base, vs[1].off, x3, Uint8Array); } } finally { __msb.lent -= 1; } });");
-	assert p.modules[0].code.includes("const id0 = __msb.push((x0, x1, x2, x3, x4, x5) => { __msb.lent += 1; try { const vs = __msbVecViews([[x0 >>> 0, x1, Uint8Array, true], [x4 >>> 0, x5, Uint8Array, true]]); const s1 = { base: new Float32Array(__msbMod.HEAPU8.buffer, x2 >>> 0, x3), off: 0, len: x3 }; const mb = __msbMod.HEAPU8.buffer; try { a0(vs[0], s1, vs[1]); __msb.fresh(mb); } finally { __msbCopyTo(x0 >>> 0, vs[0].base, vs[0].off, x1, Uint8Array); } } finally { __msb.lent -= 1; } });");
+	assert textOf(p).includes("const id0 = __msb.push((x0, x1, x2, x3) => { __msb.lent += 1; try { const vs = __msbVecViews([[x0 >>> 0, x1, Uint8Array, true], [x2 >>> 0, x3, Uint8Array, true]]); try { return a0(vs[0], vs[1]); } finally { __msbCopyTo(x2 >>> 0, vs[1].base, vs[1].off, x3, Uint8Array); } } finally { __msb.lent -= 1; } });");
+	assert textOf(p).includes("const id0 = __msb.push((x0, x1, x2, x3, x4, x5) => { __msb.lent += 1; try { const vs = __msbVecViews([[x0 >>> 0, x1, Uint8Array, true], [x4 >>> 0, x5, Uint8Array, true]]); const s1 = { base: new Float32Array(__msbMod.HEAPU8.buffer, x2 >>> 0, x3), off: 0, len: x3 }; const mb = __msbMod.HEAPU8.buffer; try { a0(vs[0], s1, vs[1]); __msb.fresh(mb); } finally { __msbCopyTo(x0 >>> 0, vs[0].base, vs[0].off, x1, Uint8Array); } } finally { __msb.lent -= 1; } });");
 	assert p.prelude.includes("function __msbVecViews(rs) {");
 	assert p.prelude.includes("function __msbGroups(vs) {");
 	assert !p.prelude.includes("__msbCopyInViews");
 }
 
 test "js side: a callback that is handed a Span counts the lend around its body and a callback without one does not" {
-	const code = bindingsFor(["sumBy", "evaluate"]).modules[0].code;
+	const code = textOf(bindingsFor(["sumBy", "evaluate"]));
 	assert code.includes("const id1 = __msb.push((x0, x1) => { __msb.lent += 1; try {");
 	assert code.includes("} finally { __msb.lent -= 1; } });");
 	assert code.split("__msb.lent += 1").length == 2;
@@ -808,14 +827,14 @@ function handleBindings(dev: boolean) {
 
 test "js side: a Handle parameter beside a callback is lent inside try and unlent in finally behind its null flag" {
 	const m = manifestFrom(HANDLES, ["open", "bumpThen"], ["Counter"]);
-	const code = jsBindings(m, "./app.wasm.mjs", (f) => "bundled_" + f.name, { checked: (name) => false, dev: true }).modules[0].code;
+	const code = textOf(jsBindings(m, "./app.wasm.mjs", (f) => "bundled_" + f.name, { checked: (name) => false, dev: true }));
 	assert code.includes("function bundled_bumpThen(a0, a1) {\n\tif (__msb.lent !== 0) __msb.enter();\n\tlet l0 = null;\n");
 	assert code.includes("\t\tconst p0 = __msb.lend(a0.ptr); l0 = a0.ptr;");
 	assert code.includes("if (l0 !== null) __msb.unlend(l0);");
 }
 
 test "js side: a Handle parameter of a call that runs no JS is only checked live, not lent" {
-	const code = handleBindings(true).modules[0].code;
+	const code = textOf(handleBindings(true));
 	assert code.includes("function bundled_bump(a0, a1) {\n\tif (__msb.lent !== 0) __msb.enter();\n\tconst p0 = __msb.at(a0.ptr);\n\tlet v;\n");
 	assert code.includes("_msb_calc_bump(p0, a1)");
 	assert !code.includes("__msb.lend(a0.ptr)");
@@ -833,7 +852,7 @@ function reaching(names: string[]): (f: BoundaryFunction) => boolean {
 test "js side: with a JS call in the module, a Handle parameter of a function that cannot reach it keeps the no-JS fast path" {
 	const m = manifestFrom(HANDLES, ["open", "bump", "peek"], ["Counter"]);
 	const call = jsCallOf("jsMeasure", "measure(#, #)");
-	const code = jsBindings(m, "./app.wasm.mjs", (f) => "bundled_" + f.name, { checked: (name) => false, jsCalls: [call], reachesJs: reaching(["peek"]) }).modules[0].code;
+	const code = textOf(jsBindings(m, "./app.wasm.mjs", (f) => "bundled_" + f.name, { checked: (name) => false, jsCalls: [call], reachesJs: reaching(["peek"]) }));
 	assert code.includes("function bundled_bump(a0, a1) {\n\tif (__msb.lent !== 0) __msb.enter();\n\tconst p0 = __msb.at(a0.ptr);\n"), code;
 	assert code.includes("function bundled_peek(a0) {\n\tif (__msb.lent !== 0) __msb.enter();\n\tlet l0 = null;\n");
 	assert code.includes("\t\tconst p0 = __msb.lend(a0.ptr); l0 = a0.ptr;");
@@ -842,23 +861,23 @@ test "js side: with a JS call in the module, a Handle parameter of a function th
 test "js side: a JS call with no reach answer leaves every function on the lend path" {
 	const m = manifestFrom(HANDLES, ["open", "bump", "peek"], ["Counter"]);
 	const call = jsCallOf("jsMeasure", "measure(#, #)");
-	const code = jsBindings(m, "./app.wasm.mjs", (f) => "bundled_" + f.name, { checked: (name) => false, jsCalls: [call] }).modules[0].code;
+	const code = textOf(jsBindings(m, "./app.wasm.mjs", (f) => "bundled_" + f.name, { checked: (name) => false, jsCalls: [call] }));
 	assert !code.includes("__msb.at(a0.ptr)");
 	assert code.split("__msb.lend(a0.ptr)").length == 3;
 }
 
 test "js side: the Span guard is taken only by a function that can reach a JS call, and a callback parameter never takes the fast path" {
 	const call = jsCallOf("jsMeasure", "measure(#, #)");
-	const code = jsBindings(manifestFrom(PAIR, ["quiet", "loud"]), "./app.wasm.mjs", (f) => "bundled_" + f.name, { checked: (name) => false, jsCalls: [call], reachesJs: reaching(["loud"]) }).modules[0].code;
+	const code = textOf(jsBindings(manifestFrom(PAIR, ["quiet", "loud"]), "./app.wasm.mjs", (f) => "bundled_" + f.name, { checked: (name) => false, jsCalls: [call], reachesJs: reaching(["loud"]) }));
 	const quiet = code.split("function bundled_loud")[0];
 	assert !quiet.includes("__msb.span") && code.split("__msb.span = \"loud\"").length == 2, code;
-	const handles = jsBindings(manifestFrom(HANDLES, ["open", "bump", "bumpThen"], ["Counter"]), "./app.wasm.mjs", (f) => "bundled_" + f.name, { checked: (name) => false, jsCalls: [call], reachesJs: reaching([]) }).modules[0].code;
+	const handles = textOf(jsBindings(manifestFrom(HANDLES, ["open", "bump", "bumpThen"], ["Counter"]), "./app.wasm.mjs", (f) => "bundled_" + f.name, { checked: (name) => false, jsCalls: [call], reachesJs: reaching([]) }));
 	assert handles.includes("function bundled_bump(a0, a1) {\n\tif (__msb.lent !== 0) __msb.enter();\n\tconst p0 = __msb.at(a0.ptr);");
 	assert handles.includes("function bundled_bumpThen(a0, a1) {\n\tif (__msb.lent !== 0) __msb.enter();\n\tlet l0 = null;");
 }
 
 test "js side: a kept callback in the module keeps every function on the guarded path whatever the reach answer says" {
-	const code = jsBindings(manifestFrom(KEPT, ["listen", "sum"]), "./app.wasm.mjs", (f) => "bundled_" + f.name, { checked: (name) => false, jsCalls: [jsCallOf("jsMeasure", "measure(#, #)")], reachesJs: reaching([]) }).modules[0].code;
+	const code = textOf(jsBindings(manifestFrom(KEPT, ["listen", "sum"]), "./app.wasm.mjs", (f) => "bundled_" + f.name, { checked: (name) => false, jsCalls: [jsCallOf("jsMeasure", "measure(#, #)")], reachesJs: reaching([]) }));
 	assert code.includes("const span = __msb.span; __msb.span = \"sum\";"), code;
 }
 
@@ -869,7 +888,7 @@ test "js side: a member the JS half reaches is a method of the class's proxy, wh
 	const b = jsBindings(m, "./app.wasm.mjs", (f) => "bundled_" + f.name, { checked: (name) => false, dev: false });
 	assert b.prelude.includes("class __msbRef$calc$Counter {\n\tconstructor(r) { this[__msbSelf] = r; }\n"
 		+ "\tbump_u1(a1) { return bundled_bump({ ptr: this[__msbSelf] }, a1); }\n}\n");
-	assert b.modules[0].code.includes("return { ptr: __msb.own(v, \"Handle<Counter>\", \"\", null, __msbRef$calc$Counter) };");
+	assert textOf(b).includes("return { ptr: __msb.own(v, \"Handle<Counter>\", \"\", null, __msbRef$calc$Counter) };");
 	const entry = wasmEntrySource(m.functions, (path) => path).source;
 	assert entry.includes("((h as uint64 as Ptr<void>) as msbm0_Counter as Cursor<msbm0_Counter>).bump(by)");
 	assert !entry.includes("bump as msbm0_bump");
@@ -881,7 +900,7 @@ test "js side: a constructor builds the object in wasm and owns it with the clas
 	m.functions[0].member = { classKey: "calc$Counter", property: "constructor", jsName: "new", access: MemberAccess.New };
 	const b = jsBindings(m, "./app.wasm.mjs", (f) => "bundled_" + f.name, { checked: (name) => false, dev: false });
 	assert b.prelude.includes("class __msbRef$calc$Counter {\n\tconstructor(r) { this[__msbSelf] = r; }\n}\n");
-	assert b.modules[0].code.includes("return { ptr: __msb.own(v, \"Handle<Counter>\", \"\", null, __msbRef$calc$Counter) };");
+	assert textOf(b).includes("return { ptr: __msb.own(v, \"Handle<Counter>\", \"\", null, __msbRef$calc$Counter) };");
 	const entry = wasmEntrySource(m.functions, (path) => path).source;
 	assert entry.includes("const r = Handle.retain(new msbm0_Counter(start));");
 	assert !entry.includes("open as msbm0_open");
@@ -895,8 +914,8 @@ test "js side: a field read and write are a getter and a setter of the proxy" {
 	const b = jsBindings(m, "./app.wasm.mjs", (f) => "bundled_" + f.name, { checked: (name) => false, dev: false });
 	assert b.prelude.includes("\tset n(a1) { bundled_bump({ ptr: this[__msbSelf] }, a1); }\n"
 		+ "\tget n() { return bundled_peek({ ptr: this[__msbSelf] }); }\n");
-	assert b.modules[0].code.includes("let bundled_peek$at = -1;\nfunction bundled_peek(a0) {\n\tif (__msb.lent !== 0) __msb.enter();\n\tconst p0 = __msb.at(a0.ptr);\n\tif (bundled_peek$at < 0) bundled_peek$at = __msbMod._msb_calc_peek(p0);\n\treturn __msbMod.HEAP32[(p0 + bundled_peek$at) >> 2];\n}");
-	assert b.modules[0].code.includes("function bundled_bump(a0, a1) {\n\tif (__msb.lent !== 0) __msb.enter();\n\tconst p0 = __msb.at(a0.ptr);\n\tif (bundled_bump$at < 0) bundled_bump$at = __msbMod._msb_calc_bump(p0);\n\t__msbMod.HEAP32[(p0 + bundled_bump$at) >> 2] = a1;\n}");
+	assert textOf(b).includes("let bundled_peek$at = -1;\nconst bundled_peek = function bundled_peek(a0) {\n\tif (__msb.lent !== 0) __msb.enter();\n\tconst p0 = __msb.at(a0.ptr);\n\tif (bundled_peek$at < 0) bundled_peek$at = __msbMod._msb_calc_peek(p0);\n\treturn __msbMod.HEAP32[(p0 + bundled_peek$at) >> 2];\n};");
+	assert textOf(b).includes("function bundled_bump(a0, a1) {\n\tif (__msb.lent !== 0) __msb.enter();\n\tconst p0 = __msb.at(a0.ptr);\n\tif (bundled_bump$at < 0) bundled_bump$at = __msbMod._msb_calc_bump(p0);\n\t__msbMod.HEAP32[(p0 + bundled_bump$at) >> 2] = a1;\n}");
 	const e = wasmEntrySource(m.functions, (path) => path);
 	assert e.source.includes("export function msb_calc_peek(h: uint32): uint32 {\n\tconst self: Cursor<msbm0_Counter> = (h as uint64 as Ptr<void>) as msbm0_Counter;\n\tlet at: uint32 = 0;\n\t@emit(`${at} = (uint32_t)(uintptr_t)&${self.n};`);\n\treturn at - h;\n}");
 	assert e.source.includes("export function msb_calc_bump(h: uint32): uint32 {\n\tconst self: Cursor<msbm0_Counter> = ");
@@ -904,9 +923,9 @@ test "js side: a field read and write are a getter and a setter of the proxy" {
 }
 
 test "js side: a Handle result is owned with its declaration label in a dev bundle and an empty one in a release bundle" {
-	const dev = handleBindings(true).modules[0].code;
+	const dev = textOf(handleBindings(true));
 	assert dev.includes("return { ptr: __msb.own(v, \"Handle<Counter>\", \"Handle<Counter> created at ");
-	const release = handleBindings(false).modules[0].code;
+	const release = textOf(handleBindings(false));
 	assert release.includes("return { ptr: __msb.own(v, \"Handle<Counter>\", \"\") };");
 }
 
@@ -940,8 +959,8 @@ export function make(n: int32): Handle<VecBox<float32>> { return null as unknown
 
 test "js side: a VecBox result is owned with its typed array and a view reports the open view when a call enters" {
 	const b = jsBindings(manifestFrom(VIEWS, ["make"]), "./app.wasm.mjs", (f) => "bundled_" + f.name, { checked: (name) => false });
-	assert b.modules[0].code.includes("__msb.own(v, \"Handle<VecBox<float32>>\", \"Handle<VecBox<float32>> created at ");
-	assert b.modules[0].code.includes(", [\"float32\", Float32Array]) };");
+	assert textOf(b).includes("__msb.own(v, \"Handle<VecBox<float32>>\", \"Handle<VecBox<float32>> created at ");
+	assert textOf(b).includes(", [\"float32\", Float32Array]) };");
 	assert b.prelude.includes("\t\tview(r, f) {");
 	assert b.prelude.includes("const mb = __msbMod.HEAPU8.buffer;\n\t\t\t\tf({ base: new T(mb, ptr, len), off: 0, len });\n\t\t\t\tthis.fresh(mb);");
 	assert b.prelude.includes("\"boundary call while a view of \" + top[1] + \" is open: the call could grow wasm memory\"");
@@ -951,11 +970,11 @@ test "js side: a VecBox result is owned with its typed array and a view reports 
 }
 
 test "js side: a typed array result is rebuilt as a new array of its class over a copy of its bytes, keeping its offset and length" {
-	const code = bindingsFor(["rampF"]).modules[0].code;
+	const code = textOf(bindingsFor(["rampF"]));
 	assert code.includes("const d = __msb.takes.push((p, n, o, k) => { r = new globalThis.Float32Array(__msbMod.HEAPU8.slice(p >>> 0, (p >>> 0) + n).buffer, o, k); }) - 1;"), code;
 	assert code.includes("try { __msbMod._msb_calc_rampF(a0); } catch (e) { throw __msb.die(e); }"), code;
 	assert code.includes("return r;");
-	const maybe = nullableBindings(["maybeBytes"]).modules[0].code;
+	const maybe = textOf(nullableBindings(["maybeBytes"]));
 	assert maybe.includes("\tlet r = null;\n\tconst d = __msb.takes.push((p, n, o, k) => { r = new globalThis.Uint8ClampedArray("), maybe;
 }
 
@@ -977,21 +996,21 @@ function modeBindings(names: string[], checked: boolean = false) {
 }
 
 test "js side: a ref or out parameter is copied in from its cell and written back from its taker right after the call, before an escaped error is thrown" {
-	const code = modeBindings(["bump"]).modules[0].code;
+	const code = textOf(modeBindings(["bump"]));
 	assert code.includes("function bundled_bump(a0) {\n\tif (__msb.lent !== 0) __msb.enter();\n\tconst v0 = a0[0][a0[1]];\n\tlet w0;\n\tconst d = __msb.takes.push((x0) => { w0 = x0; }) - 1;\n\ttry {\n\t\ttry { __msbMod._msb_calc_bump(v0); } catch (e) { throw __msb.die(e); }\n\t\ta0[0][a0[1]] = w0;\n\t\tif (__msb.dirty) __msb.leave();\n\t} finally {\n\t\tif (__msb.takes.length > d) __msb.takes.length = d;\n\t}\n}"), code;
-	const fill = modeBindings(["fill"]).modules[0].code;
+	const fill = textOf(modeBindings(["fill"]));
 	assert fill.includes("e1 = __msbEncOwned(v1); e1n = __msbLen;");
 	assert fill.includes("__msbMod._msb_calc_fill(v0, e1, e1n);");
 	assert fill.includes("\t\ta0[0][a0[1]] = w0;\n\t\ta1[0][a1[1]] = w1;\n\t\tif (__msb.dirty) __msb.leave();");
-	const maybe = modeBindings(["maybe"]).modules[0].code;
+	const maybe = textOf(modeBindings(["maybe"]));
 	assert maybe.includes("const d = __msb.takes.push((x0, x1) => { w0 = x0 !== 0 ? x1 : null; }) - 1;");
 	assert maybe.includes("__msbMod._msb_calc_maybe(v0 == null ? 0 : 1, v0 == null ? 0 : v0);");
 }
 
 test "js side: copy-back takers sit above the result taker, the first parameter's on top, because wasm pops them before the result and skips the result when it throws" {
-	const fill = modeBindings(["fill"]).modules[0].code;
+	const fill = textOf(modeBindings(["fill"]));
 	assert fill.includes("const d = __msb.takes.push((x0, x1) => { w1 = __msbDec(x0, x1); }, (x0) => { w0 = x0 & 255; }) - 2;"), fill;
-	const grow = modeBindings(["grow"]).modules[0].code;
+	const grow = textOf(modeBindings(["grow"]));
 	assert grow.includes("const d = __msb.takes.push((p, n) => { r = __msbDec(p >>> 0, n); }, (x0, x1, x2) => { w0 = { at: x0, label: __msbDec(x1, x2) }; }) - 2;"), grow;
 	assert grow.includes("e0_1 = __msbEncOwned(v0.label); e0_1n = __msbLen;");
 	assert grow.includes("\t\ta0[0][a0[1]] = w0;\n\t\tif (__msb.dirty) __msb.leave();\n\t\treturn r;");
@@ -999,32 +1018,32 @@ test "js side: copy-back takers sit above the result taker, the first parameter'
 
 test "js side: two cells, or a cell and a Span, are checked for one variable before anything is copied; a lone cell is not" {
 	const both = modeBindings(["both"]);
-	assert both.modules[0].code.includes("\tif (__msb.lent !== 0) __msb.enter();\n\t__msbAliased([[a0, \"parameter 'a'\"], [a1, \"parameter 'b'\"]], [], \"both\");\n\tconst v0 = a0[0][a0[1]];");
+	assert textOf(both).includes("\tif (__msb.lent !== 0) __msb.enter();\n\t__msbAliased([[a0, \"parameter 'a'\"], [a1, \"parameter 'b'\"]], [], \"both\");\n\tconst v0 = a0[0][a0[1]];");
 	assert both.prelude.includes("function __msbAliased(cs, vs, f) {");
 	assert both.prelude.includes("if (c[0] === d[0] && c[1] === d[1] || __msbHolds(v, d[0]) || __msbHolds(d[0][d[1]], c[0])) throw __msbShared(f, m, n);");
 	assert both.prelude.includes("\" reach the same variable, and \" + \"wasm works on a separate copy of each, so a write through one would be \" + \"lost to the other: pass separate variables\"");
-	const poke = modeBindings(["poke"]).modules[0].code;
+	const poke = textOf(modeBindings(["poke"]));
 	assert poke.includes("__msbAliased([[a0, \"parameter 'n'\"]], [[a1.base, a1.off, a1.len, \"parameter 'xs'\"]], \"poke\");");
 	const lone = modeBindings(["bump", "grow", "maybe"]);
-	assert !lone.modules[0].code.includes("__msbAliased(") && !lone.prelude.includes("__msbAliased");
+	assert !textOf(lone).includes("__msbAliased(") && !lone.prelude.includes("__msbAliased");
 }
 
 test "js side: a kept callback called during a ref or out call throws naming the parameter, and only a program that keeps one carries the guard" {
 	const kept = modeBindings(["listen", "bump", "fill"]);
-	const code = kept.modules[0].code;
+	const code = textOf(kept);
 	assert code.includes("\tconst cell = __msb.cell; __msb.cell = \"a kept callback was called while 'bump' holds a copy of its ref parameter 'n', so JS would see the variable as it was before the call and a write to it would be lost: call the callback from a function without ref or out parameters\";");
 	assert code.includes("holds a copy of its out parameter 'lvl'");
 	assert code.includes("\t\t__msb.cell = cell;\n");
 	assert kept.prelude.includes("\t\t\tif (this.cell !== null) throw new Error(this.cell);");
 	assert kept.prelude.includes("\t\tcell: null,");
 	const lent = modeBindings(["bump"]);
-	assert !lent.modules[0].code.includes("__msb.cell") && !lent.prelude.includes("this.cell");
+	assert !textOf(lent).includes("__msb.cell") && !lent.prelude.includes("this.cell");
 	const noCells = modeBindings(["listen"]);
 	assert !noCells.prelude.includes("this.cell");
 }
 
 test "js side: a checked ref or out parameter is tested as a cell, then by its value, and an out enum by its storage range, because an unassigned one holds 0" {
-	const code = modeBindings(["bump", "fill", "maybe"], true).modules[0].code;
+	const code = textOf(modeBindings(["bump", "fill", "maybe"], true));
 	assert code.includes("function bundled_bump(a0) {\n\t__msbCell(a0, \"ref int32 as [object, key]\", \"bump\", \"parameter 'n'\");\n\t__msbInt(a0[0][a0[1]], \"number\", -2147483648, 2147483647, \"int32\", \"bump\", \"parameter 'n'\");\n\tif (__msb.lent !== 0) __msb.enter();"), code;
 	assert code.includes("\t__msbCell(a0, \"out Level as [object, key]\", \"fill\", \"parameter 'lvl'\");\n\t__msbInt(a0[0][a0[1]], \"number\", 0, 255, \"uint8\", \"fill\", \"parameter 'lvl'\");\n");
 	assert code.includes("\t__msbCell(a1, \"out string as [object, key]\", \"fill\", \"parameter 's'\");\n\t__msbType(a1[0][a1[1]], \"string\", \"string\", \"fill\", \"parameter 's'\");\n");
@@ -1055,7 +1074,7 @@ test "a JS function wasm calls: a fixed slot the prelude fills, behind a wasm fu
 	assert b.prelude.includes("\"jsMeasure\", \"result\"));\nconst __msbMod = await");
 	assert b.prelude.includes("throw new Error(s < 1 ? (\"a kept callback was called while '\" + this.span");
 	assert b.prelude.includes("function __msbInt(");
-	assert b.modules[0].code.includes("__msb.span = \"sum\";");
+	assert textOf(b).includes("__msb.span = \"sum\";");
 	const unchecked = jsBindings(m, "./app.wasm.mjs", (f) => "bundled_" + f.name, { checked: (name) => false, jsCalls: [call] });
 	assert unchecked.prelude.includes("__msb.push((x0, x1, x2) => ((a0, a1) => (measure(a0, a1)))(x0, __msbDec(x1, x2)));");
 	const e = wasmEntrySource(m.functions, (p: string) => "./calc", [call.callback]);
@@ -1155,11 +1174,11 @@ function heldManifest(names: string[]): Manifest {
 test "a JS object through an exported function: JS holds the argument right before the call and reads the result from its slot inside the call" {
 	const m = heldManifest(["touch", "pick", "seen"]);
 	const b = jsBindings(m, "./app.wasm.mjs", (f) => "bundled_" + f.name, { checked: (name) => name == "bundled_touch" });
-	assert b.modules[0].code.includes("\t__msbObj(a0, \"Bag\", \"touch\", \"parameter 'b'\");");
-	assert b.modules[0].code.includes("const o0 = __msb.hold(a0); try { __msbMod._msb_calc_touch(o0); } catch (e) { throw __msb.die(e); }");
-	assert b.modules[0].code.includes("const o0 = a0 == null ? 0 : __msb.hold(a0); try { __msbMod._msb_calc_pick(a0 == null ? 0 : 1, o0, a1); }");
-	assert b.modules[0].code.includes("\tlet r = null;") && b.modules[0].code.includes("__msb.takes.push((x) => { r = __msb.obj(x); }) - 1;");
-	assert b.modules[0].code.includes("const o0 = __msb.hold(a0); try { v = __msbMod._msb_calc_seen(o0); }");
+	assert textOf(b).includes("\t__msbObj(a0, \"Bag\", \"touch\", \"parameter 'b'\");");
+	assert textOf(b).includes("const o0 = __msb.hold(a0); try { __msbMod._msb_calc_touch(o0); } catch (e) { throw __msb.die(e); }");
+	assert textOf(b).includes("const o0 = a0 == null ? 0 : __msb.hold(a0); try { __msbMod._msb_calc_pick(a0 == null ? 0 : 1, o0, a1); }");
+	assert textOf(b).includes("\tlet r = null;") && textOf(b).includes("__msb.takes.push((x) => { r = __msb.obj(x); }) - 1;");
+	assert textOf(b).includes("const o0 = __msb.hold(a0); try { v = __msbMod._msb_calc_seen(o0); }");
 	assert b.prelude.includes("\t\thold(v) {") && b.prelude.includes("\t\tdrop(id) {");
 	const e = wasmEntrySource(m.functions, (p: string) => "./calc");
 	assert e.source.includes("import { MsbObj, msbObjOf } from \"./msbJsCalls\";");
@@ -1180,12 +1199,12 @@ test "a JS object through a callback and a Promise of an exported function: the 
 	assert e.source.includes("export function msb_calc_later_take(msbSlot: int32): void {") && e.source.includes("\t\tmsb_rs_i(r.id);");
 	assert e.jsCalls.includes("export function msb_fail(ptr: uint32, len: int32): void {");
 	const b = jsBindings(m, "./app.wasm.mjs", (f) => "bundled_" + f.name, { checked: (name) => false });
-	assert b.modules[0].code.includes("__msb.push((x0) => __msb.hold(a0(__msb.obj(x0))))");
-	assert b.modules[0].code.includes("function bundled_later$start(a0, a1) {") && b.modules[0].code.includes("const o1 = __msb.hold(a1); try { __msbMod._msb_calc_later(a0, o1); }");
+	assert textOf(b).includes("__msb.push((x0) => __msb.hold(a0(__msb.obj(x0))))");
+	assert textOf(b).includes("function bundled_later$start(a0, a1) {") && textOf(b).includes("const o1 = __msb.hold(a1); try { __msbMod._msb_calc_later(a0, o1); }");
 }
 
 test "js side: a Vec of strings crosses as a table of owned string blocks and their lengths, two Vec columns wasm adopts, and is read back by a taker over the same two columns" {
-	const code = rowsBindings().modules[0].code;
+	const code = textOf(rowsBindings());
 	assert code.includes("\t\tconst r0 = a0;\n\t\ts0_0 = []; const l0_0 = [];\n\t\tfor (const e of r0) { const v = e; { s0_0.push(__msbEncOwned(v)); l0_0.push(__msbLen); } }\n");
 	assert code.includes("\t\te0_0 = __msbCopyInOwned(s0_0, 0, s0_0.length, Uint32Array); e0_0n = __msbLen;\n\t\te0_1 = __msbCopyInOwned(l0_0, 0, l0_0.length, Int32Array); e0_1n = __msbLen;\n");
 	assert code.includes("__msbMod._msb_calc_names(e0_0, e0_0n, e0_1, e0_1n, a1);");
@@ -1195,14 +1214,14 @@ test "js side: a Vec of strings crosses as a table of owned string blocks and th
 }
 
 test "js side: a nullable Vec of strings is sent as an empty table with its presence flag first, and a nullable result starts as null" {
-	const code = rowsBindings().modules[0].code;
+	const code = textOf(rowsBindings());
 	assert code.includes("\t\tconst r0 = a0 ?? [];\n");
 	assert code.includes("__msbMod._msb_calc_maybeNames(a0 == null ? 0 : 1, e0_0, e0_0n, e0_1, e0_1n);");
 	assert code.includes("function bundled_maybeNames(a0) {\n\tif (__msb.lent !== 0) __msb.enter();\n\tlet r = null;\n");
 }
 
 test "js side: a Vec of structs is one Vec column per scalar leaf, a flag column before each nullable leaf, and a pointer and a length column per string leaf, in leaf order" {
-	const code = rowsBindings().modules[0].code;
+	const code = textOf(rowsBindings());
 	assert code.includes("const q0_2 = r0.map((e) => e.n);\n\t\te0_2 = __msbCopyInOwned(q0_2, 0, q0_2.length, Int32Array); e0_2n = __msbLen;\n");
 	assert code.includes("const q0_3 = r0.map((e) => e.tone);\n\t\te0_3 = __msbCopyInOwned(q0_3, 0, q0_3.length, Uint8Array); e0_3n = __msbLen;\n");
 	assert code.includes("const q0_4 = r0.map((e) => e.at.x);");
@@ -1215,12 +1234,12 @@ test "js side: a Vec of structs is one Vec column per scalar leaf, a flag column
 }
 
 test "js side: a Vec of structs result is rebuilt row by row from its columns, nested fields and null fields included" {
-	const code = rowsBindings().modules[0].code;
+	const code = textOf(rowsBindings());
 	assert code.includes("const o = []; for (let i = 0; i < c0.length; i++) o.push({ name: __msbDec(c0[i], c1[i]), n: c2[i], tone: c3[i], at: { x: c4[i], y: c5[i] !== 0 ? c6[i] : null }, note: c7[i] !== 0 ? __msbDec(c8[i], c9[i]) : null }); r = o; }");
 }
 
 test "js side: a checked Vec of strings or structs is tested as a list, then element by element and field by field" {
-	const code = rowsBindings(true).modules[0].code;
+	const code = textOf(rowsBindings(true));
 	assert code.includes("\t__msbList(a0, \"Vec<string>\", \"names\", \"parameter 'ws'\");\n\tfor (let k = 0; k < a0.length; k++) { const e = a0[k]; __msbType(e, \"string\", \"string\", \"names\", \"parameter 'ws' element\"); }\n");
 	assert code.includes("\tif (a0 != null) __msbList(a0, \"Vec<string>\", \"maybeNames\", \"parameter 'ws'\");\n\tif (a0 != null) for (let k = 0; k < a0.length; k++)");
 	assert code.includes("\t__msbList(a0, \"Vec<Tag>\", \"tags\", \"parameter 'ts'\");\n\tfor (let k = 0; k < a0.length; k++) { const e = a0[k]; __msbType(e, \"object\", \"object\", \"tags\", \"parameter 'ts' element\"); __msbType(e.name, \"string\", \"string\", \"tags\", \"parameter 'ts' element field 'name'\");");
