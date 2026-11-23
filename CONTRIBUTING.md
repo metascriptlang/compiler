@@ -5,7 +5,7 @@ The compiler is written in MetaScript. Working on it means building it with the 
 ## Prerequisites
 
 - A released `msc` on your `PATH`: `curl -fsSL https://metascriptlang.org/install.sh | sh`
-- The prepared LLVM toolchain bundle for your host, msc's default C compiler. msc looks for it at `$MSC_NATIVE_TOOLCHAIN`, then beside its own runtime root, then at `~/.metascript/msc-toolchain` (`nativeToolchainPath`, `src/compiler/toolchain.ms`). `zig` is needed only for targets the bundle does not carry: Wasm, bare, musl, another OS or CPU.
+- The prepared LLVM toolchain bundle for your host, msc's default C compiler. msc looks for it at `$MSC_NATIVE_TOOLCHAIN`, then beside its own runtime root, then at `~/.metascript/msc-toolchain` (`nativeToolchainPath`, `src/compiler/toolchain.ms`). `zig` runs only when `--cc=zig` names it: the bundle builds Linux (glibc and musl), macOS and Windows on x86_64 and arm64, wasm32-wasi and bare wasm32 from every host, and refuses by name a target it does not carry, such as FreeBSD or Linux on another CPU.
 - Submodules checked out: `git submodule update --init --recursive` (C libraries under `vendor/`, editor plugins under `tools/editor-plugin/`)
 
 ## Build
