@@ -150,3 +150,31 @@ function outer(arr: uint8[], start: int64): int64 {
 function main(): void { const a: uint8[] = [1, 2, 3, 4, 5]; console.log(outer(a, 1)); }`);
 	assert captured != "" && captured.contains("msSpanAccess("), captured;
 }
+
+function counting(body: string): string {
+	return emitted(`function f(width: int64): int64 { let sum: int64 = 0; ${body} return sum; }\nfunction main(): void { console.log(f(5)); }`);
+}
+
+test "a counting loop proves its own step and a difference its counter keeps under the bound" {
+	const c = emitted(`
+function rev64(width: int64): int64 { let sum: int64 = 0; for (let i: int64 = 0; i < width; i++) { sum = sum ^ (width - 1 - i); } return sum; }
+function rev32(width: int32): int32 { let sum: int32 = 0; for (let i: int32 = 0; i < width; i++) { sum = sum ^ (width - 1 - i); } return sum; }
+function main(): void { console.log(rev64(5), rev32(5)); }`);
+	assert c != "";
+	assert !c.contains("msSubI64(") && !c.contains("msSubI32(") && !c.contains("msAddAssign("), c;
+}
+
+test "a counting loop keeps the checks its counter or its bound does not prove" {
+	for (const [body, subs, step] of [
+		["for (let i: int64 = 0; i < width; i++) { sum = sum ^ (width - 1 - i); width = width - 1; }", 3, true],
+		["for (let i: int64 = -5; i < width; i++) { sum = sum ^ (width - i); }", 1, false],
+		["for (let i: int64 = 0; i < width; i++) { sum = sum ^ (width - i); i = i + 1; }", 1, true],
+		["for (let i: int64 = 0; i < width; i++) { const back = (): void => { i = -10; }; back(); sum = sum ^ (width - i); }", 1, true],
+		["for (let i: int64 = 0; i <= width; i++) { sum = sum ^ (width - i); }", 1, true],
+	] as [string, int32, boolean][]) {
+		const c = counting(body);
+		assert c != "" && count(c, "msSubI64(") == subs && c.contains("msAddAssign(") == step, body;
+	}
+	const down = counting("for (let i: int64 = 0; i < width; i--) { sum = sum ^ (width - i); }");
+	assert down != "" && count(down, "msSubI64(") == 1, down;
+}

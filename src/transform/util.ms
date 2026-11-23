@@ -699,7 +699,8 @@ function markProven(node: Node, p: Proof): void {
 		markProven(d.forUpdate, p);
 		const r = literalCounterRange(d);
 		const inside: Proof = r == null ? p : { ranges: [...p.ranges, r], facts: p.facts, consts: p.consts, routine: p.routine, wide: p.wide };
-		markProven(d.forBody, withCondition(inside, d.forCondition, true, d.forBody));
+		const body = withCondition(inside, d.forCondition, true, d.forBody);
+		markProven(d.forBody, markLoopStep(d, body) ? withCounterFloor(body, d) : body);
 		return;
 	}
 	if (node.kind == NodeKind.WhileStmt) {
@@ -793,7 +794,7 @@ function spanIndexProven(d: ArrayAccessData, p: Proof): boolean {
 	const at = linearOf(d.index, p);
 	if (at == null) return false;
 	const view = d.array.resolvedSym;
-	const below = at.sym == null ? at.lo >= 0 : p.facts.atLeast.some((f: AtLeast): boolean => f.sym == at.sym && f.floor + at.lo >= 0);
+	const below = at.sym == null ? at.lo >= 0 : floorAtLeast(at.sym, -at.lo, p);
 	return below && p.facts.within.some((f: WithinLength): boolean => f.ofLength && f.sym == at.sym && f.view == view && at.hi <= f.plus - 1);
 }
 
@@ -801,14 +802,61 @@ function sumProven(node: Node, p: Proof): boolean {
 	const kind = signedKind(node.nodeType);
 	if (kind == TypeKind.Void || (kind == TypeKind.Int64 && !p.wide)) return false;
 	const sum = linearOf(node, p);
-	return sum != null && sum.kind == kind && sumFits(sum, p);
+	if (sum == null) return differenceProven(node, kind, p);
+	return sum.kind == kind && sumFits(sum, p);
+}
+
+function differenceProven(node: Node, kind: TypeKind, p: Proof): boolean {
+	const n = peelStdConv(node);
+	if (n.kind != NodeKind.BinaryExpr || (n.data as BinaryExprData).operator != "-") return false;
+	const d = n.data as BinaryExprData;
+	const a = linearOf(d.left, p);
+	const b = linearOf(d.right, p);
+	if (a == null || b == null || a.kind != kind || signedKind(d.right.nodeType) == TypeKind.Void || a.lo != a.hi || b.lo != b.hi) return false;
+	const aSym = a.sym;
+	const bSym = b.sym;
+	if (aSym == null || bSym == null || isFloatKind(b.kind) || !floorAtLeast(bSym, -b.lo, p)) return false;
+	return p.facts.within.some((f: WithinLength): boolean => !f.ofLength && f.sym == bSym && f.view == aSym && f.plus >= b.lo - a.lo);
 }
 
 function markOwnStep(stmt: Node, p: Proof): void {
-	if (stmt.kind != NodeKind.ExprStmt || !hasFacts(p.facts)) return;
-	const step = (stmt.data as ExprStmtData).expr;
+	if (stmt.kind != NodeKind.ExprStmt) return;
+	markStep((stmt.data as ExprStmtData).expr, p);
+}
+
+function markStep(step: Node, p: Proof): boolean {
+	if (!hasFacts(p.facts)) return false;
 	const sum = stepSum(step);
-	if (sum != null && (sum.kind == TypeKind.Int32 || p.wide) && sumFits(sum, p)) step.flags = step.flags.incl(NodeFlag.NoOverflowCheck);
+	if (sum == null || (sum.kind != TypeKind.Int32 && !p.wide) || !sumFits(sum, p)) return false;
+	step.flags = step.flags.incl(NodeFlag.NoOverflowCheck);
+	return true;
+}
+
+function markLoopStep(d: ForStmtData, body: Proof): boolean {
+	if (d.forUpdate == null || d.forBody == null) return false;
+	const sum = stepSum(d.forUpdate);
+	if (sum == null || sum.lo < 1) return false;
+	return markStep(d.forUpdate, { ranges: body.ranges, facts: factsSurviving(body.facts, d.forBody), consts: body.consts, routine: body.routine, wide: body.wide });
+}
+
+function withCounterFloor(body: Proof, d: ForStmtData): Proof {
+	if (d.forInit == null || d.forInit.kind != NodeKind.VariableDecl || d.forInit.resolvedSym == null || d.forBody == null) return body;
+	const decl = d.forInit.data as VariableDeclData;
+	const sym = d.forInit.resolvedSym;
+	const start = decl.initializer == null ? null : linearOf(decl.initializer, body);
+	if (start == null || start.sym != null || start.lo != start.hi || signedKind(sym.symbolType) == TypeKind.Void || writesSymbol(d.forBody, sym)) return body;
+	if (d.forCondition != null && writesSymbol(d.forCondition, sym)) return body;
+	const floor = stableFacts({ within: [], atLeast: [{ sym, floor: start.lo }], atMost: [] }, body);
+	if (floor.atLeast.length == 0) return body;
+	return { ranges: body.ranges, facts: { within: body.facts.within, atLeast: [...body.facts.atLeast, ...floor.atLeast], atMost: body.facts.atMost }, consts: body.consts, routine: body.routine, wide: body.wide };
+}
+
+function floorAtLeast(sym: Symbol, min: int64, p: Proof): boolean {
+	if (p.facts.atLeast.some((f: AtLeast): boolean => f.sym == sym && f.floor >= min)) return true;
+	return p.facts.within.some((w: WithinLength): boolean => {
+		const x = w.sym;
+		return !w.ofLength && w.view == sym && x != null && x != sym && p.facts.atLeast.some((f: AtLeast): boolean => f.sym == x && f.floor + w.plus >= min);
+	});
 }
 
 function stepSum(step: Node): Linear | null {
@@ -838,7 +886,7 @@ function sumFits(sum: Linear, p: Proof): boolean {
 	const upper = sum.hi <= 0
 		|| p.facts.within.some((f: WithinLength): boolean => f.sym == sym && sum.hi <= (f.sameWidth ? f.plus : min64(f.plus, f.reach)))
 		|| p.facts.atMost.some((f: AtMost): boolean => f.sym == sym && f.ceil + sum.hi <= kindMax(sum.kind));
-	const lower = sum.lo >= 0 || p.facts.atLeast.some((f: AtLeast): boolean => f.sym == sym && f.floor + sum.lo >= kindMin(sum.kind));
+	const lower = sum.lo >= 0 || floorAtLeast(sym, kindMin(sum.kind) - sum.lo, p);
 	return upper && lower;
 }
 

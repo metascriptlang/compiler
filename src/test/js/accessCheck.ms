@@ -373,3 +373,16 @@ test "an int64 span index a guard keeps inside the length is read as a number wi
 	const result = compileToJSBare("function f(s: Readonly<Span<uint8>>, at: int64): int64 { if (at < 0 || at + 4 > s.length) return -1; return s[at + 3] as int64; }");
 	assert result.ok && !result.value.contains("msIndexFail") && result.value.contains("Number("), result.ok ? result.value : "";
 }
+
+test "a counting loop proves its own int32 step and the difference of its bound and its counter on JS, and not past what the condition gives" {
+	const proven = compileToJSBare("function f(width: int32): int32 { let sum: int32 = 0; for (let i: int32 = 0; i < width; i++) { sum = sum ^ (width - 1 - i); } return sum; }");
+	assert proven.ok && !proven.value.contains("msOverflowI32"), proven.ok ? proven.value : "";
+	for (const loop of [
+		"for (let i: int32 = 0; i <= width; i++) { sum = sum ^ (width - i); }",
+		"for (let i: int32 = start; i < width; i++) { sum = sum ^ (width - i); }",
+		"for (let i: int32 = 0; i < width; i++) { sum = sum ^ (width - i); width = width - 1; }",
+	]) {
+		const kept = compileToJSBare(`function f(width: int32, start: int32): int32 { let sum: int32 = 0; ${loop} return sum; }`);
+		assert kept.ok && kept.value.contains("msOverflowI32"), loop;
+	}
+}
