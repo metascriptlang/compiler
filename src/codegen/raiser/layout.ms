@@ -138,8 +138,12 @@ function fieldFits(cls: RaiserRegClass, mem: MemKind, size: int32): boolean {
 	};
 }
 
+function holdsHandle(cls: RaiserRegClass): boolean {
+	return cls == RaiserRegClass.Ref || cls == RaiserRegClass.Dyn;
+}
+
 // The placement of a class struct's fields at the C backend's offsets and widths, or null when a field cannot
-// sit there (it stores nothing, its C width cannot hold its register class, the struct is over-aligned):
+// sit there (it stores nothing, its C width cannot hold its register class, a handle would sit off an 8 byte boundary, the struct is over-aligned):
 // that class keeps one 8 byte slot per field.
 export function vmStructPlacement(layouts: VmLayouts, shape: Type, kinds: RaiserRegClass[]): VmPlacement | null {
 	const cached = layouts.placements.get(shape);
@@ -160,9 +164,10 @@ function buildStructPlacement(layouts: VmLayouts, shape: Type, kinds: RaiserRegC
 		if (storesNothing(shape, child)) return null;
 		const mem = memKindOf(child);
 		const width = sizeOfType(tg, child);
-		if (width < 0 || !fieldFits(kinds[i], mem, width)) return null;
-		offsets.push(offsetOfField(tg, shape, shape.typeNames[i]));
-		mems.push(kinds[i] == RaiserRegClass.Ref || kinds[i] == RaiserRegClass.Dyn ? MemKind.I64 : mem == MemKind.Ptr || mem == MemKind.U64 ? MemKind.I64 : mem);
+		const offset = offsetOfField(tg, shape, shape.typeNames[i]);
+		if (width < 0 || !fieldFits(kinds[i], mem, width) || (holdsHandle(kinds[i]) && offset % 8 != 0)) return null;
+		offsets.push(offset);
+		mems.push(holdsHandle(kinds[i]) ? MemKind.I64 : mem == MemKind.Ptr || mem == MemKind.U64 ? MemKind.I64 : mem);
 	}
 	return { offsets, mems, size };
 }
