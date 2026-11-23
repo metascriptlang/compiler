@@ -26,47 +26,27 @@ import { transformProgram } from "../transform/index";
 // ===== Public Entry Point =====
 
 export function analyzeProgram(program: Node, checkerCtx: CheckerContext, tables: WriteSummaries, raiserBackend: boolean = false): Node {
-	const dctx = analysisContext(checkerCtx, tables, raiserBackend);
+	const dctx = prepareAnalysis(program, checkerCtx, tables, raiserBackend);
 	if (dctx == null) return program;
-	prepare(program, dctx);
 	settleUnitFacts(dctx.writes);
-	return inject(program, dctx);
+	return injectPrepared(program, dctx);
 }
 
-export function prepareAnalysis(program: Node, checkerCtx: CheckerContext, tables: WriteSummaries): boolean {
-	const dctx = analysisContext(checkerCtx, tables, false);
-	if (dctx == null) return false;
-	prepare(program, dctx);
-	return true;
-}
-
-export function settleAnalysis(checkerCtx: CheckerContext, tables: WriteSummaries): void {
-	const dctx = analysisContext(checkerCtx, tables, false);
-	if (dctx != null) settleUnitFacts(dctx.writes);
-}
-
-export function injectPrepared(program: Node, checkerCtx: CheckerContext, tables: WriteSummaries): Node {
-	const dctx = analysisContext(checkerCtx, tables, false);
-	return dctx == null ? program : inject(program, dctx);
-}
-
-function analysisContext(checkerCtx: CheckerContext, tables: WriteSummaries, raiserBackend: boolean): DrcContext | null {
+export function prepareAnalysis(program: Node, checkerCtx: CheckerContext, tables: WriteSummaries, raiserBackend: boolean = false): DrcContext | null {
 	if (checkerCtx == null) return null;  // test mode — skip analysis
 	if (checkerCtx.gcMode == GcMode.None || checkerCtx.gcMode == GcMode.Manual) return null;
+	flowMark();
 	const ctx = createTransformContextWithChecker(checkerCtx);
 	ctx.raiserBackend = raiserBackend;
 	tables.valueCells = raiserBackend;
-	return createDrcContext(ctx, tables);
-}
-
-function prepare(program: Node, dctx: DrcContext): void {
-	flowMark();
+	const dctx = createDrcContext(ctx, tables);
 	noteRoutineDecls(dctx.writes, program);
 	cloneCallbackReaders(dctx.writes, program);
 	flowLap("analyze.context");
+	return dctx;
 }
 
-function inject(program: Node, dctx: DrcContext): Node {
+export function injectPrepared(program: Node, dctx: DrcContext): Node {
 	flowMark();
 	const injected = injectProgram(program, dctx);
 	flowLap("analyze.inject");

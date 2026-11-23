@@ -20,13 +20,14 @@ import { validateTypedAST } from "../checker/validate";
 import { transformProgram, transformProgramHead, transformProgramTail, TransformHead } from "../transform/index";
 import { scanJsCells } from "../transform/lowering/jsVarParamLower";
 import { declareProgramActorsJs, resetProgramActorsJs } from "../transform/lowering/awaitLower";
-import { analyzeProgram, injectPrepared, prepareAnalysis, settleAnalysis } from "../analyzer/index";
+import { analyzeProgram, injectPrepared, prepareAnalysis } from "../analyzer/index";
 import { enterLowerReads, leaveLowerReads, lowerDigest, lowerTreeDigest, lowerReadsOn, lowerOracleOn, lowerSymKey, beginTurnReads, endTurnReads, recordLowerTurns, noteForeignSinkFormals, noteMacroBodies, recordLowerOracle, recordLowerRead, loweredTreeText, ctorBoundText } from "./transam/lowerReads";
 import { RwState, RwCapture, RwVerdict, rwOpen, rwPlan, rwProbeAll, rwLoad, rwEncode, rwFlush, rwLine, rwCount, rwSensitive } from "./transam/loweredRw";
 import { moduleFlagMark, moduleFlagsSince, replayModuleFlag } from "../transform/lowering/moduleTdz";
 import { inferSinkParams } from "../analyzer/sinkInference";
 import { LoweredHomes, LoweredPub, LoweredToWrite, LoweredToLoad, loweredSourceDigest, homeCheckedModule, homeCheckerOps, stageTApply, loweredRoundTripOn, loweredRoundTripLine, stageLowered, readStagedLowered, loweredUnitsMode, loweredUnitsDir, writeLoweredUnits, loadLoweredUnits, loweredCensus, loweredCensusMoved, loweredCensusTables, loweredCtxTexts, applyLoweredCtxTexts, loweredCtxWatch, loweredCtxMoved, noteMinter } from "./transam/lowered";
-import { ContractClaim, WriteSummaries, contractClaims, createRoutineDecls, createWriteSummaries, noteProgramEdgeReads, noteProgramWrittenFields, noteUnitDecls, restoreContracts, reuseClones } from "../analyzer/writeEffects";
+import { ContractClaim, WriteSummaries, contractClaims, createRoutineDecls, createWriteSummaries, noteProgramEdgeReads, noteProgramWrittenFields, noteUnitDecls, restoreContracts, reuseClones, settleUnitFacts } from "../analyzer/writeEffects";
+import { DrcContext } from "../analyzer/scope";
 import { monomorphizeProgram } from "../monomorphize/collect";
 import { generateJS, generateJSBundleModule, generateJSModule, hasTopLevelAwait, bundleModuleEvaluator, JsModuleResult } from "../codegen/js/jsgen";
 import { SourceInfo, createSourceInfo, appendInfo, keepLines, toSourceMapJson, ignoredFileIndexes } from "../codegen/js/sourcemap";
@@ -809,6 +810,7 @@ interface A2Job {
 	liftTables: WriteSummaries;
 	errBase: int32;
 	nativeCtx: TransformContext | null;
+	prepared: DrcContext | null;
 	preparedContracts: ContractClaim[] | null;
 	transformOps: KeyedOp[];
 	opClosure: HashSet<string>;
@@ -1024,7 +1026,7 @@ function prepareModuleA2(lowered: Node, ctx: CheckerContext, job: A2Job): void {
 	const _ta0 = performance.now();
 	const _fa0 = flowStart();
 	const preAnErrors = ctx.errors.length;
-	prepareAnalysis(lowered, ctx, job.writeTables);
+	job.prepared = prepareAnalysis(lowered, ctx, job.writeTables);
 	stopOnAnalysisErrors(ctx, job, preAnErrors);
 	job.preparedContracts = contractClaims(job.writeTables);
 	job.timers.analyze = job.timers.analyze + (performance.now() - _ta0);
@@ -1035,13 +1037,15 @@ function prepareModuleA2(lowered: Node, ctx: CheckerContext, job: A2Job): void {
 }
 
 function settleModuleA2(ctx: CheckerContext, job: A2Job): void {
+	const prepared = job.prepared;
+	if (prepared == null) return;
 	const readsBefore = enterLowerReads(job.modPath);
 	enterModuleOps(job.modPath, job.opClosure);
 	const keyedOpMark = opMark();
 	const _ta0 = performance.now();
 	const _fa0 = flowStart();
 	const preAnErrors = ctx.errors.length;
-	settleAnalysis(ctx, job.writeTables);
+	settleUnitFacts(prepared.writes);
 	stopOnAnalysisErrors(ctx, job, preAnErrors);
 	job.timers.analyze = job.timers.analyze + (performance.now() - _ta0);
 	flowStop("a2.settle", _fa0);
@@ -1063,8 +1067,10 @@ function analyzeModuleA2(hcrLifted: Node, ctx: CheckerContext, job: A2Job): Node
 	const _ta0 = performance.now();
 	const _fa0 = flowStart();
 	const preAnErrors = ctx.errors.length;
+	const prepared = job.prepared;
 	const phased = job.preparedContracts;
-	const analyzed = phased == null ? analyzeProgram(hcrLifted, ctx, job.writeTables) : injectPrepared(hcrLifted, ctx, job.writeTables);
+	const analyzed = phased == null ? analyzeProgram(hcrLifted, ctx, job.writeTables) : prepared == null ? hcrLifted : injectPrepared(hcrLifted, prepared);
+	job.prepared = null;
 	stopOnAnalysisErrors(ctx, job, preAnErrors);
 	job.timers.analyze = job.timers.analyze + (performance.now() - _ta0);
 	flowStop("a2.analyze", _fa0);
@@ -4498,6 +4504,7 @@ resetLiftedOps();
 			liftTables,
 			errBase: 0,
 			nativeCtx: null,
+			prepared: null,
 			preparedContracts: null,
 			transformOps: [],
 			opClosure: rwClosures.has(modPath) ? rwClosures.get(modPath)! : importClosure(graph, modPath),
@@ -5505,6 +5512,7 @@ resetLiftedOps();
 	}
 	if (!opts.isHcr) inferRaises(stagedTests.map((st: { cm: { program: Node, ctx: CheckerContext, modPath: string, source: string }, nativeCtx: TransformContext, tree: Node }): Node => st.tree), graph.dispatchRegistry);
 	const phased = !opts.isHcr && gcModeOf(opts.gcMode) == GcMode.Drc;
+	const prepared: (DrcContext | null)[] = [];
 	const errorsBefore: int32[] = [];
 	if (phased) {
 		for (const st of stagedTests) noteUnitDecls(writeTables, st.cm.modPath, st.tree);
@@ -5514,9 +5522,9 @@ resetLiftedOps();
 			ctx.targetOs = opts.targetOs;
 			ctx.targetInfo = opts.targetInfo;
 			errorsBefore.push(ctx.errors.length as int32);
-			prepareAnalysis(st.tree, ctx, writeTables);
+			prepared.push(prepareAnalysis(st.tree, ctx, writeTables));
 		}
-		for (const st of stagedTests) settleAnalysis(st.cm.ctx, writeTables);
+		for (const each of prepared) if (each != null) settleUnitFacts(each.writes);
 	}
 	for (let at = 0; at < stagedTests.length; at += 1) {
 		const st = stagedTests[at];
@@ -5530,7 +5538,7 @@ resetLiftedOps();
 		ctx.targetInfo = opts.targetInfo;
 
 		const preAnErrors = phased ? errorsBefore[at] : ctx.errors.length;
-		const analyzed = phased ? injectPrepared(hcrResult, ctx, writeTables) : analyzeProgram(hcrResult, ctx, writeTables);
+		const analyzed = !phased ? analyzeProgram(hcrResult, ctx, writeTables) : prepared[at] == null ? hcrResult : injectPrepared(hcrResult, prepared[at]!);
 		if (ctx.errors.length > preAnErrors) {
 			for (let ei = preAnErrors; ei < ctx.errors.length; ei += 1) {
 				const e = ctx.errors[ei];
