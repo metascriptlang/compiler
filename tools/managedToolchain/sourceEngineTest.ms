@@ -277,8 +277,8 @@ function crossEngineCases(): void {
 		engine.includes("-DCMAKE_CXX_COMPILER_TARGET=aarch64-unknown-linux-gnu") &&
 		engine.includes("-DLLVM_HOST_TRIPLE=aarch64-unknown-linux-gnu") &&
 		engine.includes("-DLLVM_NATIVE_TOOL_DIR=/w/stage0/bin") && engine.includes("-DLLVM_BUILD_STATIC=OFF") &&
-		engine.includes("-DLLVM_PROFDATA_FILE=/w/profile.profdata"),
-		"a cross engine's final stage targets its host, runs the first stage's tablegens and reuses the profile");
+		engine.includes("-DLLVM_PROFDATA_FILE=/w/profile.profdata") && engine.includes("-DLLVM_ENABLE_LTO=Thin"),
+		"a cross engine's final stage targets its host, runs the first stage's tablegens, reuses the profile and links with ThinLTO");
 	expect(plan.stage0[0].args.indexOf("-DLLVM_TARGETS_TO_BUILD=Native;AArch64") >
 		plan.stage0[0].args.indexOf("-DLLVM_TARGETS_TO_BUILD=Native"),
 		"the first stage that compiles a cross engine carries the engine CPU's backend, after the native default");
