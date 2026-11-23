@@ -33,6 +33,11 @@ function counts(f: RaiserFunction): boolean {
 	return f.code.some((inst): boolean => inst.op == RaiserOpcode.RcInc || inst.op == RaiserOpcode.RcDec);
 }
 
+// The program's own array routines are the ones instantiated for its `Item`; std's runtime splices arrays of its own element types too.
+function ownsItems(f: RaiserFunction): boolean {
+	return f.name.includes("_Item_");
+}
+
 function runs(f: RaiserFunction, op: RaiserOpcode): boolean {
 	return f.code.some((inst): boolean => inst.op == op);
 }
@@ -43,6 +48,7 @@ test "splice and reverse of a class array move its elements in the VM without co
 	let replacement = 0;
 	let reversal = 0;
 	for (const f of mod.functions) {
+		if (!ownsItems(f)) continue;
 		if (runs(f, RaiserOpcode.ArraySplice)) removal += 1;
 		if (runs(f, RaiserOpcode.ArraySplice3)) replacement += 1;
 		if (runs(f, RaiserOpcode.ArrayReverse)) reversal += 1;
