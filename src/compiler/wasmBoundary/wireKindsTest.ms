@@ -4,7 +4,7 @@ import { JsBindings, jsBindings } from "./jsSide";
 import { wasmEntrySource } from "./wasmSide";
 
 function textOf(b: JsBindings): string {
-	const awaited = b.prelude.indexOf("\n", b.prelude.indexOf("const __msbMod = await ")) + 1;
+	const awaited = b.prelude.indexOf("\n", b.prelude.indexOf("let __msbTop = ")) + 1;
 	const bound = b.prelude.slice(awaited, b.prelude.indexOf("__msbMod._MsMain();"));
 	return bound + b.modules.map((m) => m.code).join("");
 }

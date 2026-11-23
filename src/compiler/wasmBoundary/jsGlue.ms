@@ -743,10 +743,10 @@ export function preludeFor(
 		glue.join("\n"),
 		...jsCalls.map((call) => `__msb.push(${call});`),
 		`const __msbMod = await ${factory}({ msb: __msb });`,
+		...scratchLines(scratch),
 		...wrappers,
 		"__msbMod._MsMain();",
 		...((handles || keeps) && dev ? LEAK_EXIT : []),
-		...scratchLines(scratch),
 		"",
 	].join("\n");
 }

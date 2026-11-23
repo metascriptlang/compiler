@@ -126,7 +126,7 @@ function bindingsWith(names: string[], bundleNameOf: (f: BoundaryFunction) => st
 }
 
 function textOf(b: JsBindings): string {
-	const awaited = b.prelude.indexOf("\n", b.prelude.indexOf("const __msbMod = await ")) + 1;
+	const awaited = b.prelude.indexOf("\n", b.prelude.indexOf("let __msbTop = ")) + 1;
 	const bound = b.prelude.slice(awaited, b.prelude.indexOf("__msbMod._MsMain();"));
 	return bound + b.modules.map((m) => m.code).join("");
 }
@@ -216,9 +216,9 @@ test "js side: a nullable callback result writes its presence into the cell wasm
 	assert viewed.includes("r = a0(s0); __msb.fresh(mb); } finally { __msb.lent -= 1; } if (r == null) {") && viewed.includes("const v = __msbEncOwned(r); " + some);
 }
 
-test "js side: a wrapper without cleanup is a function expression right after the module is awaited, one with cleanup stays a declaration in its module" {
+test "js side: a wrapper without cleanup is a function expression after the scratch block and before _MsMain, one with cleanup stays a declaration in its module" {
 	const b = bindingsFor(["add64", "both", "total"]);
-	const awaited = b.prelude.indexOf("const __msbMod = await ");
+	const awaited = b.prelude.indexOf("let __msbTop = __msbBase;\n");
 	const bound = b.prelude.indexOf("const bundled_add64 = function bundled_add64(a0, a1) {\n");
 	const viewed = b.prelude.indexOf("const bundled_total = function bundled_total(");
 	const main = b.prelude.indexOf("__msbMod._MsMain();");
@@ -232,7 +232,7 @@ test "js side: one prelude awaits the wasm module once, hands it its own registr
 	const b = bindingsFor(["add64"]);
 	assert b.modules.length == 1;
 	assert b.modules[0].modulePath == "/p/calc.ms";
-	assert b.prelude.includes('const __msbMod = await (await import("./app.wasm.mjs")).default({ msb: __msb });\nconst bundled_add64 = ');
+	assert b.prelude.includes('const __msbMod = await (await import("./app.wasm.mjs")).default({ msb: __msb });\nconst __msbBase = 0;\nconst __msbEnd = 0;\nlet __msbTop = 0;\nconst bundled_add64 = ');
 	assert b.prelude.includes('\n};\n__msbMod._MsMain();\n');
 	assert !b.prelude.includes("globalThis.__msb");
 	assert b.prelude.includes('throw new Error("callback used after its call returned");');
@@ -268,13 +268,13 @@ test "js side: copied arguments are bump-allocated from the scratch block, and o
 	assert !textOf(bindingsFor(["total", "fill"])).includes("__msbMod._free");
 }
 
-test "js side: the scratch block is reserved once after _MsMain, and only when a wrapper copies arguments in" {
+test "js side: the scratch block is reserved once right after the module is awaited, and only when a wrapper copies arguments in" {
 	const used = bindingsFor(["scale"]).prelude;
-	assert used.includes("__msbMod._MsMain();\nconst __msbBase = __msbMod._malloc(16384);\nconst __msbEnd = __msbBase === 0 ? 0 : __msbBase + 16384;\nlet __msbTop = __msbBase;\n");
+	assert used.includes("({ msb: __msb });\nconst __msbBase = __msbMod._malloc(16384);\nconst __msbEnd = __msbBase === 0 ? 0 : __msbBase + 16384;\nlet __msbTop = __msbBase;\n");
 	assert used.split("__msbMod._malloc(16384)").length == 2;
 	for (const name of ["both", "twice", "tag", "total", "fill"]) assert bindingsFor([name]).prelude.includes("__msbMod._malloc(16384)");
 	const none = bindingsFor(["add64", "evaluate", "sumBy"]);
-	assert none.prelude.includes("__msbMod._MsMain();\nconst __msbBase = 0;\nconst __msbEnd = 0;\nlet __msbTop = 0;\n");
+	assert none.prelude.includes("({ msb: __msb });\nconst __msbBase = 0;\nconst __msbEnd = 0;\nlet __msbTop = 0;\n");
 	assert !none.prelude.includes("_malloc(16384)");
 	assert !textOf(none).includes("__msbTop");
 }
