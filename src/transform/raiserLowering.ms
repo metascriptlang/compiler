@@ -40,6 +40,7 @@ import { lowerGenerator } from "./lowering/generatorLower";
 import { lowerCtorInit } from "./lowering/ctorLower";
 import { lowerActorClasses, registerActorTerminators } from "./lowering/actorClassLower";
 import { lowerRuntimeNames } from "./lowering/timerLower";
+import { noteLendsJs } from "./lowering/awaitLower";
 import { lowerNewExpr } from "./lowering/newExprLower";
 import { lowerExtensionMethod } from "./lowering/extensionMethodLower";
 import { lowerBorrow } from "./lowering/borrowLower";
@@ -95,6 +96,7 @@ function dropUnionTextMemberTexts(program: Node): Node {
 
 function lowerForRaiser(program: Node, ctx: TransformContext, placed: boolean, namesEnums: boolean, inlining: CallInlining): Node {
 	let result = dropUnionTextMemberTexts(eraseVoidParamReads(planModuleTdz(pickWhenRaiser(program, true), ctx)));
+	result = noteLendsJs(result, ctx, true);
 	result = lowerBorrow(result, ctx);
 	result = lowerImplicitConv(result, ctx);
 	result = lowerDefer(result, ctx);

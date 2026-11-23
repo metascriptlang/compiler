@@ -931,7 +931,7 @@ export function lowerHeldSpawns(program: Node, ctx: TransformContext): Node {
 	_heldJs = ctx.jsBackend;
 	holdSpawns(program, ctx);
 	if (!skipsModule(program, ctx, (0 as BitSet<ModuleFact>).incl(ModuleFact.Defer), "pass.lowerHeldSpawns.lowerDefer")) lowerDefer(program, ctx);
-	return _heldJs ? noteLendsJs(program, ctx) : program;
+	return _heldJs ? noteLendsJs(program, ctx, false) : program;
 }
 
 // JS runs no analyzer, so the lends the C analyzer and spawn lowering note on the
@@ -960,20 +960,33 @@ function programHasActorsJs(): boolean {
 	return _programActorsJs;
 }
 
-function noteLendsJs(n: Node, ctx: TransformContext): Node {
-	mapChildren(n, (c: Node): Node => c == null ? c : noteLendsJs(c, ctx));
-	if (isRoutineNode(n)) scopeAwaitsJs(n, ctx);
-	if (n.kind != NodeKind.CallExpr) return n;
+// The Raiser has no analyzer-noted lends either: it takes this walk for its actor lends only,
+// wrapping each in its own runtime routine; the scope, stamp and watch steps are JS's.
+export function noteLendsJs(n: Node, ctx: TransformContext, raiser: boolean): Node {
+	mapChildren(n, (c: Node): Node => c == null ? c : noteLendsJs(c, ctx, raiser));
+	if (n.kind != NodeKind.CallExpr) {
+		if (!raiser && isRoutineNode(n)) scopeAwaitsJs(n, ctx);
+		return n;
+	}
+	if (raiser) return isActorLend(n) ? wrapActorLend(n, "msRaiserActorLend") : n;
 	stampPromiseHandlersJs(n);
 	return noteActorLendJs(n);
 }
 
+function isActorLend(n: Node): boolean {
+	return isSpawnNode(n) ? !n.flags.has(NodeFlag.Isolated) : n.flags.has(NodeFlag.LendsPastCall) && isActorMessageCall(n);
+}
+
+function wrapActorLend(n: Node, lendRoutine: string): Node {
+	const noted = makeCall(runtimeRef(lendRoutine, n.location), [n], n.location);
+	noted.nodeType = n.nodeType;
+	return noted;
+}
+
 function noteActorLendJs(n: Node): Node {
-	const actorLend = isSpawnNode(n) ? !n.flags.has(NodeFlag.Isolated) : n.flags.has(NodeFlag.LendsPastCall) && isActorMessageCall(n);
-	if (!actorLend && !n.flags.has(NodeFlag.LendsPastCall)) return n;
-	const noted = actorLend
-		? makeCall(runtimeRef("msActorLendFuture", n.location), [n], n.location)
-		: makeCall(runtimeRef("msLendWatch", n.location), [n, makeNull(n.location)], n.location);
+	if (isActorLend(n)) return wrapActorLend(n, "msActorLendFuture");
+	if (!n.flags.has(NodeFlag.LendsPastCall)) return n;
+	const noted = makeCall(runtimeRef("msLendWatch", n.location), [n, makeNull(n.location)], n.location);
 	noted.nodeType = n.nodeType;
 	return noted;
 }
