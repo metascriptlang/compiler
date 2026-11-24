@@ -13,7 +13,7 @@ import { forEachChild } from "../../ast/visitor";
 import { cloneNodeKeepSem } from "../../monomorphize/clone";
 import { isLoopKind } from "./jumpRetarget";
 import { isRoutineOrTestNode } from "../../ast/shape";
-import { hasFlag, hasSymbolKey, symbolKey } from "../../checker/symbol";
+import { hasFlag, hasSymbolKey, symbolKey, overloadRoutine } from "../../checker/symbol";
 import { placedInstanceOf, placedInstances } from "../../checker/instantiate";
 import { isStaticExtensionFlag } from "../../checker/context";
 import { bodyIsErrorBlind } from "../../checker/raises";
@@ -806,7 +806,7 @@ function callTarget(call: Node): CallTarget | null {
 	}
 	if (sym == null) return null;
 	for (const a of c.arguments) { args.push(a); }
-	return { sym: placedInstanceOf(placedInstances(), sym), args, isStatic };
+	return { sym: placedInstanceOf(placedInstances(), overloadRoutine(sym, c.resolvedOverloadIdx)), args, isStatic };
 }
 
 function passesReceiver(call: Node): boolean {
