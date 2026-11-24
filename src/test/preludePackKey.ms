@@ -78,6 +78,22 @@ check();
 const cold = packs();
 results.push({ name: "a cold check writes a prelude pack", expected: "written", actual: cold != "" ? "written" : "none" });
 
+const comptimeStore = `${root}/comptimeStore`;
+const comptimeProject = `${root}/comptimeProject`;
+ensureDir(comptimeStore);
+ensureDir(comptimeProject);
+need(writeFile(`${comptimeProject}/main.ms`, "import { Map } from \"std/core/struct\";\nfunction storedThree(k: string): int32 { const m = new Map<string, int32>(); m.set(k, 3); return m.get(k) ?? -1; }\nconst V: int32 = @comptime { return storedThree(\"a\") + 30; };\nconsole.log(V);\n").ok, "write comptime main.ms");
+
+function checkComptime(): string {
+	const r = execFileCapture(`${install}/msc`, ["check", "main.ms", "--colors=off", `--global-cache-dir=${comptimeStore}`], comptimeProject);
+	if (r.ok) return "checked";
+	const lines = (r.error.output + r.error.errorOutput).split("\n").filter((l: string): boolean => l.startsWith("error"));
+	return lines.length > 0 ? lines[0] : `exit ${r.error.exitCode}`;
+}
+
+results.push({ name: "a comptime helper using Map checks with a cold prelude pack", expected: "checked", actual: checkComptime() });
+results.push({ name: "the same check with the pack it wrote checks alike", expected: "checked", actual: checkComptime() });
+
 need(appendFile(`${install}/runtime/core/string.h`, "\n/* prelude-key probe */\n").ok, "append probe");
 check();
 const afterRuntime = packs();

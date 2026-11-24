@@ -36,7 +36,7 @@ import { stdModuleName } from "../../module/tiers";
 import { moduleScopeNamed, enclosingScopeNamed, NamedSymbol, makeSymbolState, globalScope } from "../../checker/symbol";
 import { metaTypeSeeds, isMetaSeedName, seedsComplete } from "../../compiler/meta/stdTags";
 import { cloneNodeForCheck, cloneNodeKeepSem } from "../../monomorphize/clone";
-import { lookupModuleCtx, moduleCtxInCheck, preludeModuleCtx, preludeBodyCtx, registerEngineBodyCtxFn, instanceArgsOf, instanceParamsOf, instantiateGenericFunction } from "../../checker/instantiate";
+import { lookupModuleCtx, moduleCtxInCheck, preludeModuleCtx, preludeBodyCtx, registerEngineBodyCtxFn, instanceArgsOf, instanceParamsOf, instantiateGenericFunction, instantiateClassConstructor } from "../../checker/instantiate";
 import { synthToken } from "../../compiler/meta/bridge";
 import { generateRaiser, appendProgramToImage, lowerForRaiser, underLiftedOps, unwrapToFuncDecl } from "./rgen";
 import { LiftedOpsState, freshLiftedOps } from "../../transform/lowering/destructorLifting";
@@ -611,11 +611,20 @@ function jsTierOf(sym: Symbol): Symbol | null {
 }
 
 function vmPreludeTwin(sym: Symbol): Symbol | null {
-	if (!isRoutineSym(sym) || stdModuleName(sym.modulePath) == "") return null;
+	const isClass = sym.symbolKind == SymbolKind.Class;
+	if ((!isRoutineSym(sym) && !isClass) || stdModuleName(sym.modulePath) == "") return null;
 	const path = sym.modulePath.endsWith(".jms") ? sym.modulePath.slice(0, sym.modulePath.byteLength - 4) + ".rms" : sym.modulePath;
 	const tier = raiserPreludeCtx().preludeModuleScopes.get(path);
 	if (tier == null) return null;
-	return tierTwinIn(sym, tier);
+	return isClass ? tierClassTwinIn(sym, tier) : tierTwinIn(sym, tier);
+}
+
+function tierClassTwinIn(cls: Symbol, tier: Symbol[]): Symbol | null {
+	const origin = cls.instantiatedFrom != null ? cls.instantiatedFrom : cls;
+	const twin = tier.find((head: Symbol): boolean => head.name == origin.name && head.symbolKind == SymbolKind.Class) ?? null;
+	if (twin == null || cls.instantiatedFrom == null) return twin;
+	const names = instanceParamsOf(cls).map((p: Type): string => p.typeName);
+	return instantiateClassConstructor(twin, names, [...instanceArgsOf(cls)], _tierInstanceHost ?? tierModuleView(twin));
 }
 
 function staticOwnerOf(sym: Symbol): string {
@@ -667,16 +676,17 @@ function signatureShape(t: Type | null): string {
 
 function tierGenericOf(generic: Symbol, tier: Symbol[]): Symbol | null {
 	const shape = routineShape(generic);
-	let found: Symbol | null = null;
+	const shown = signatureShape(generic.symbolType);
+	const found: Symbol[] = [];
 	for (const head of tier) {
 		if (head.name != generic.name) continue;
 		for (const candidate of [head, ...head.overloads]) {
-			if (!isRoutineSym(candidate) || candidate.typeParams.length == 0 || routineShape(candidate) != shape) continue;
-			if (found != null) return null;
-			found = candidate;
+			if (isRoutineSym(candidate) && candidate.typeParams.length > 0 && routineShape(candidate) == shape) found.push(candidate);
 		}
 	}
-	return found;
+	if (found.length == 1) return found[0];
+	const same = found.filter((candidate: Symbol): boolean => signatureShape(candidate.symbolType) == shown);
+	return same.length == 1 ? same[0] : null;
 }
 
 let _tierInstanceHost: CheckerContext | null = null;
@@ -971,7 +981,10 @@ function ensureCompiledIntoEngine(sym: Symbol): int32 {
 		if (twin == sym) return -1;
 		if (twin != null) {
 			const twinIdx = ensureCompiledIntoEngine(twin);
-			if (twinIdx >= 0) _engine.funcMap.symbolIndices.set(sym, twinIdx);
+			if (twinIdx >= 0 && isClass) {
+				_engine.funcMap.ctorIndices.set(sym, twinIdx);
+				indexMembersAsRechecked(sym.declNode, twin.declNode);
+			} else if (twinIdx >= 0) _engine.funcMap.symbolIndices.set(sym, twinIdx);
 			return twinIdx;
 		}
 	}
@@ -1127,19 +1140,6 @@ test "engine: a build routine binds to the Raiser variant of its name only when 
 	}
 }
 
-test "engine: an extern routine with no host bridge read as a value is refused by its name" {
-	const vm = evalVM("extern function nowhere(x: float64): float64; const f = nowhere; console.log(`${f(1.0)}`);");
-	assert vm.error.indexOf("no host bridge for 'nowhere'") >= 0, vm.error;
-}
-
-// The program stops on a trap before its globals are destroyed, so the cells it built are still in the heap.
-function evalLive(code: string): RaiserVM {
-	return evalVM(code + " const stopper: int32[] = []; console.log(stopper[1]);");
-}
-
-test "engine: an enum converts to an integer type as its ordinal does, as on C and JS" {
-	const decl = "enum E { Neg = -5, Big = 1000000000 } let e: E[] = [E.Neg, E.Big];";
-	const ok = evalVM(decl + " console.log(`${e[0] as uint8} ${e[0] as uint16} ${e[1] as uint8} ${e[0] as int64} ${e[1] as float64}`);");
 test "engine: a check the engine starts on its own leaves the comptime block's outer context as it found it" {
 	keepingComptimeOuter((): void => {
 		const block = createNode(NodeKind.Program, { programStmts: [] }, synthToken(makeLoc(1, 1)));
@@ -1154,6 +1154,19 @@ test "engine: a check the engine starts on its own leaves the comptime block's o
 	});
 }
 
+test "engine: an extern routine with no host bridge read as a value is refused by its name" {
+	const vm = evalVM("extern function nowhere(x: float64): float64; const f = nowhere; console.log(`${f(1.0)}`);");
+	assert vm.error.indexOf("no host bridge for 'nowhere'") >= 0, vm.error;
+}
+
+// The program stops on a trap before its globals are destroyed, so the cells it built are still in the heap.
+function evalLive(code: string): RaiserVM {
+	return evalVM(code + " const stopper: int32[] = []; console.log(stopper[1]);");
+}
+
+test "engine: an enum converts to an integer type as its ordinal does, as on C and JS" {
+	const decl = "enum E { Neg = -5, Big = 1000000000 } let e: E[] = [E.Neg, E.Big];";
+	const ok = evalVM(decl + " console.log(`${e[0] as uint8} ${e[0] as uint16} ${e[1] as uint8} ${e[0] as int64} ${e[1] as float64}`);");
 	assert ok.error == "", ok.error;
 	assert ok.output == "251 65531 0 -5 1000000000\n", ok.output;
 	const narrow = evalVM(decl + " console.log(`${e[1] as int16}`);");
