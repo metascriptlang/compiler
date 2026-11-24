@@ -1488,10 +1488,16 @@ export function vmDropPendingWork(vm: RaiserVM): void {
 	}
 }
 
+// An embedder that pumps on this delay sees a host-held promise settle within one poll; replace the poll
+// with a wake on settle once an embedder keeps a socket open idle and must not poll.
+export const HOST_PROMISE_POLL_MS = 16;
+
 export function vmNextTimerDelayMs(vm: RaiserVM): number {
-	if (vm.sched.timers.items.length == 0) return -1;
+	const held = vm.sched.hostHeld.length > 0;
+	if (vm.sched.timers.items.length == 0) return held ? HOST_PROMISE_POLL_MS : -1;
 	const wait = vm.sched.timers.items[0].dueMs - performance.now();
-	return wait <= 0 ? 0 : Math.ceil(wait);
+	const due = wait <= 0 ? 0 : Math.ceil(wait);
+	return held ? Math.min(due, HOST_PROMISE_POLL_MS) : due;
 }
 
 function vmWaitForTimer(vm: RaiserVM): void {
