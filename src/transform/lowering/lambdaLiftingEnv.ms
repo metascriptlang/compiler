@@ -397,6 +397,10 @@ export function requireUp(state: LiftState, envStructType: Type, target: string,
 	}
 }
 
+export function wiresUpToEnclosingEnv(state: LiftState, nestedReads: SymSet, ownLocals: SymSet | null, chainNames: string[], chainTypes: Type[]): boolean {
+	return chainNames.length > 0 && chainNames[0] != "" && chainTypes.length > 0 && chainTypes[0] != null && readsAncestorEnv(state, nestedReads, ownLocals, chainTypes);
+}
+
 function readsAncestorEnv(state: LiftState, nestedReads: SymSet, ownLocals: SymSet | null, chainTypes: Type[]): boolean {
 	for (const sym of nestedReads.items) {
 		if (ownLocals != null && symSetContains(ownLocals, sym)) continue;
@@ -813,7 +817,7 @@ export function setupSharedEnv(state: LiftState, body: Node, allCaptures: SymSet
 	const envFieldSyms: Symbol[] = [];
 	const envFieldTypes: string[] = [];
 	const envResolvedTypes: Unowned<Type>[] = [];
-	const wiresUp = outerEnvName != "" && outerEnvStructType != null && readsAncestorEnv(state, nestedReads, ownLocals, parentChainTypes);
+	const wiresUp = wiresUpToEnclosingEnv(state, nestedReads, ownLocals, entryChainNames, parentChainTypes);
 	const upType = lent.envEscapes ? createRef(outerEnvStructType) : createCursor(createRef(outerEnvStructType));
 	if (wiresUp) {
 		// Owning ref to the enclosing env: keeps the parent

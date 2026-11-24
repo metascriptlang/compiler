@@ -54,7 +54,7 @@ import {
 	createLiftState, inEnclosingFnBody, hasEnclosingFnEnv, currentEnvAccessSym, preRegisterVarTypes,
 	makeEnvStruct, envHasField, envFieldName, envFieldType, rewriteNode, applyActiveRewrites, isRoutineSym,
 	routineInfoOf, withoutRoutines, wrapFnAsClosure, makeEnvVarAndClosurePair, PreCreatedEnv,
-	createSnapshotPairEnv, setupSharedEnv, makeClosurePairOnly, requireUp,
+	createSnapshotPairEnv, setupSharedEnv, makeClosurePairOnly, requireUp, wiresUpToEnclosingEnv,
 } from "./lambdaLiftingEnv";
 import {
 	frameLoopSyms, loopEnvOf, envChainFrom, frameChain, innermostLoopHolding, loopsHoldAll,
@@ -1125,9 +1125,17 @@ interface RoutineEnv {
 	envStructType: Type | null;
 }
 
-function routineEnv(state: LiftState, body: Node, ss: ScopeStack, routine: Symbol, ownCaptures: SymSet, plan: LoopPlan, shared: SharedEnvSnapshot): RoutineEnv {
+function readsOuterEnv(state: LiftState, ownCaptures: SymSet, ownLocals: SymSet, plan: LoopPlan, shared: SharedEnvSnapshot): boolean {
+	if (ownCaptures.items.length == 0) return false;
+	if (plan.preSyms != null || plan.carrierIdx >= 0) return true;
+	if (plan.detached) return false;
+	const chain = envChainFrom(shared.loopEnvs, -1, shared.name, shared.structType, shared.chainNames, shared.chainTypes);
+	return wiresUpToEnclosingEnv(state, ownCaptures, ownLocals, chain.names, chain.types);
+}
+
+function routineEnv(state: LiftState, body: Node, ss: ScopeStack, routine: Symbol, readsOuter: boolean, plan: LoopPlan, shared: SharedEnvSnapshot): RoutineEnv {
 	const pre = detectCaptures(body, cloneScopeStack(ss), [], routine, null);
-	const captures = pre.items.length > 0 || ownCaptures.items.length > 0;
+	const captures = pre.items.length > 0 || readsOuter;
 	if (!captures) return { captures, known: true, envStructType: null };
 	if (plan.preSyms == null && plan.carrierIdx >= 0) return { captures, known: true, envStructType: shared.loopEnvs[plan.carrierIdx].envStructType };
 	if (plan.preSyms == null && shared.active) return { captures, known: true, envStructType: shared.structType };
@@ -1177,7 +1185,7 @@ function promiseRun(state: LiftState, stmts: Node[], from: number): void {
 			}
 			collectOwnDeclSyms(pb.body, ownLocals);
 			const plan = planLoopEnv(state, pb.body, ss, sym, ownCaptures, detectionGetCapturedIdents(state.detection, fn), ownLocals, shared, fn.flags.has(NodeFlag.SendableClosure));
-			const env = routineEnv(state, pb.body, ss, sym, ownCaptures, plan, shared);
+			const env = routineEnv(state, pb.body, ss, sym, readsOuterEnv(state, ownCaptures, ownLocals, plan, shared), plan, shared);
 			if (!env.known) continue;
 			const info = routineInfoOf(state, sym);
 			if (info == null) {
@@ -1245,10 +1253,11 @@ function liftCapturingClosureBody(
 		for (const t of entryChain.types) types.push(t);
 		entryChain = { names, types };
 	}
+	const readsOuter = readsOuterEnv(state, ownCaptures, ownLocals, plan, savedShared);
 	let routineSym: Symbol | null = null;
 	let routineCaptures = false;
 	if (routine != null && isRoutineSym(state, routine)) {
-		const env = routineEnv(state, body, state.ss, routine, ownCaptures, plan, savedShared);
+		const env = routineEnv(state, body, state.ss, routine, readsOuter, plan, savedShared);
 		routineCaptures = env.captures;
 		const promised = routineInfoOf(state, routine);
 		if (promised != null && promised.promised) {
@@ -1287,14 +1296,10 @@ function liftCapturingClosureBody(
 	state.envParamSym = outerEnvParamSym;
 	state.currentFnName = savedFnName;
 	state.currentParams = savedCurrentParams;
-	// The closure needs the outer env at runtime if either its body has
-	// direct outer refs (captured) OR detection found refs from nested
-	// closures (ownCaptures). In the latter case, walkLiftBody's per-closure
-	// shared env already rewrote body refs through its own env var, so
-	// `captures` is empty post-walk — fall back to ownCaptures to keep the
-	// closure-pair carrying its outer env, which the body now needs to copy
-	// ancestor captures from at entry.
-	const capturing = captures.items.length > 0 || ownCaptures.items.length > 0;
+	// The closure needs the outer env at runtime if its body has direct outer refs, or if
+	// its own shared env links `$up` to the enclosing env for a nested closure that reads
+	// an ancestor slot. A closure whose nested closures only read its own locals takes none.
+	const capturing = captures.items.length > 0 || readsOuter;
 	if (routineSym != null && capturing != routineCaptures) {
 		reportTransformError(state.ctx, `internal: '${routine!.name}' was promised to lift ${routineCaptures ? "with" : "without"} an env`, loc);
 	}
