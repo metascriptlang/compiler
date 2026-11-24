@@ -260,6 +260,53 @@ run(new Map<string, Tally>());`;
 	assert !js.startsWith("ERROR:"), js;
 }
 
+test "a getter reads through a read-only view only while its body leaves the receiver alone" {
+	const head = `class Tally {
+	n: int32 = 0;
+	cache: int32 = 0;
+	items: int32[] = [1];
+	bump(): void { this.n += 1; }
+	get lazy(): int32 { if (this.cache == 0) this.cache = 7; return this.cache; }
+	get viaHelper(): int32 { this.bump(); return this.n; }
+	get grows(): int32 { this.items.push(2); return this.items.length; }
+	get viaAlias(): int32 { const xs = this.items; xs[0] = 5; return xs.length; }
+	get viaGetter(): int32 { return this.lazy + 1; }
+	get list(): int32[] { return this.items; }
+	get size(): int32 { return this.items.length; }
+	get first(): int32 { return this.items[0]; }
+}
+class Counted extends Tally { get size(): int32 { this.n += 1; return this.n; } }
+struct Pair { items: int32[]; get grows(): int32 { this.items.push(1); return this.items.length; } }
+`;
+	const refused = [
+		["t.lazy", "cannot read 'lazy' through Readonly<Tally>, a read-only view: its getter writes 'this.cache'"],
+		["t.viaHelper", "its getter calls 'bump', whose receiver is not read-only"],
+		["t.grows", "its getter calls 'push', whose receiver is not read-only"],
+		["t.viaAlias", "its getter writes 'xs[…]'"],
+		["t.viaGetter", "its getter reads 'lazy'"],
+		["t.size", "its getter as overridden in 'Counted' writes 'this.n'"],
+		["p.grows", "cannot read 'grows' through Readonly<Pair>, a read-only view: its getter calls 'push', whose receiver is not read-only"],
+		["t.list.push(3)", "'push' mutates its receiver, and Readonly<int32[]> is a read-only view"],
+	];
+	for (const [read, message] of refused) {
+		const source = head + `function run(t: Readonly<Tally>, p: Readonly<Pair>): void { console.log(${read}); }\nrun(new Tally(), { items: [1] });`;
+		const c = compileToCWithStd(source);
+		const js = compileProjectToJSWithStd([{ entryPath: "test/getterView.ms", entrySource: source }], "test/getterView.ms");
+		assert !c.ok && c.error.contains(message) && c.error.contains("PARALOCK E24"), read + ": " + (c.ok ? "accepted" : c.error);
+		assert js.startsWith("ERROR:") && js.contains(message), read + ": " + js;
+	}
+	const spawned = (read: string): string => head + `async function go(): Promise<void> { const t = new Tally(); const f = spawn(() => ${read}); console.log(await f); }\ngo();`;
+	const lazyInSpawn = compileToCWithStd(spawned("t.lazy"));
+	assert !lazyInSpawn.ok && lazyInSpawn.error.contains("cannot read 'lazy' through Readonly<Tally>"), lazyInSpawn.ok ? "accepted" : lazyInSpawn.error;
+	const firstInSpawn = compileToCWithStd(spawned("t.first"));
+	assert firstInSpawn.ok, firstInSpawn.ok ? "" : firstInSpawn.error;
+	const writable = head + `function run(t: Tally): void { console.log(t.lazy, t.viaHelper, t.grows, t.viaAlias, t.viaGetter, t.size); t.list.push(3); }\nrun(new Tally());`;
+	const c = compileToCWithStd(writable);
+	assert c.ok, c.ok ? "" : c.error;
+	const js = compileProjectToJSWithStd([{ entryPath: "test/getterView.ms", entrySource: writable }], "test/getterView.ms");
+	assert !js.startsWith("ERROR:"), js;
+}
+
 test "a writable Span over a value container writes that container" {
 	const head = "type Row = int32[2];\nstruct Holder { t: int32[4]; }\nfunction poke(s: Span<int32>, i: int32): void { s[i] = 42; }\nfunction peek(s: Readonly<Span<int32>>, i: int32): int32 { return s[i]; }\nfunction setFirst(this s: Span<int32>, x: int32): void { s[0] = x; }\nconst MODT: int32[4] = [3, 5, 7, 9];\n";
 	const refused = [
