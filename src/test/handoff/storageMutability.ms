@@ -343,6 +343,45 @@ function run(): void {
 	assert !js.startsWith("ERROR:"), js;
 }
 
+test "a cast to a writable Span is refused where the const rule keeps the storage unwritable" {
+	const head = "struct Holder { t: int32[4]; }\nconst MODT: int32[4] = [3, 5, 7, 9];\nfunction peek(s: Readonly<Span<int32>>, i: int32): int32 { return s[i]; }\n";
+	const refused = [
+		"const t: int32[4] = [1, 2, 3, 4]; (t as Span<int32>)[0] = 9;",
+		"(MODT as Span<int32>)[0] = 9;",
+		"const v: Vec<int32> = [1, 2]; (v as Span<int32>)[0] = 9;",
+		"const h: Holder = { t: [1, 2, 3, 4] }; (h.t as Span<int32>)[0] = 9;",
+		"const t: int32[4] = [1, 2, 3, 4]; const w = t as Span<int32>; console.log(w[0]);",
+	];
+	for (const body of refused) {
+		const source = head + `function run(): void { ${body} } run();`;
+		const c = compileToCWithStd(source);
+		const js = compileProjectToJSWithStd([{ entryPath: "test/cast.ms", entrySource: source }], "test/cast.ms");
+		assert !c.ok && c.error.contains("as a writable Span") && c.error.contains("is const (use 'let')"), c.ok ? body : c.error;
+		assert js.startsWith("ERROR:") && js.contains("is const (use 'let')"), body + ": " + js.slice(0, 200);
+	}
+	const throughPtr = head + "function run(): void { const t: int32[4] = [1, 2, 3, 4]; ((t as Span<int32>) as Ptr<int32>)[0] = 9; } run();";
+	const cp = compileToCWithStd(throughPtr);
+	assert !cp.ok && cp.error.contains("is const (use 'let')"), cp.ok ? "accepted" : cp.error;
+	for (const param of ["t: Readonly<int32[4]>", "t: int32[4]"]) {
+		const source = head + `function poke(${param}): void { (t as Span<int32>)[0] = 9; }`;
+		const c = compileToCWithStd(source);
+		assert !c.ok && c.error.contains("value parameters are read-only views"), c.ok ? param : c.error;
+	}
+	const legal = head + `function fill(dst: Span<int32>): void { (dst as Span<int32>)[0] = 6; }
+function grow(ref h: Holder): void { (h.t as Span<int32>)[1] = 4; }
+function run(): void {
+	let t: int32[4] = [1, 2, 3, 4]; (t as Span<int32>)[0] = 9; fill(t);
+	const c: int32[4] = [9, 8, 7, 6]; const r = c as Readonly<Span<int32>>;
+	const a: int32[] = [1, 2]; (a as Span<int32>)[0] = 5;
+	let h: Holder = { t: [1, 2, 3, 4] }; grow(h);
+	console.log(t[0], r[1], peek(MODT as Readonly<Span<int32>>, 3), a[0], h.t[1]);
+} run();`;
+	const c = compileToCWithStd(legal);
+	assert c.ok, c.ok ? "" : c.error;
+	const js = compileProjectToJSWithStd([{ entryPath: "test/cast.ms", entrySource: legal }], "test/cast.ms");
+	assert !js.startsWith("ERROR:"), js;
+}
+
 test "a slice bound by inference over storage the const rule keeps unwritable is a read-only view" {
 	const head = "struct Doc { bytes: Vec<int32>; }\nconst MODD: Doc = { bytes: [3, 5] };\nfunction poke(s: Span<int32>): void { s[0] = 42; }\nfunction peek(s: Readonly<Span<int32>>): int32 { return s[0]; }\n";
 	const refused = [
