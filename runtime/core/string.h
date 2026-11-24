@@ -209,7 +209,7 @@ msString msStringConcatArr(msString* arr, int64_t count);
  * self-append chains (`x = x + a + b + c` or `x = `${x}${y}${z}``) to one
  * amortized in-place call instead of allocating a fresh buffer via
  * msStringConcatArr. */
-void msStringAppendArr(msString* dest, const msString* arr, int64_t count);
+void msStringAppendArr(msString* dest, msString* arr, int64_t count);
 
 /* Number/bool to string */
 msString msIntToString(int64_t value);

@@ -199,33 +199,6 @@ bool msStringEquals(msString a, msString b) {
 
 /* ===== Building ===== */
 
-void msStringAppendArr(msString* dest, const msString* arr, int64_t count) {
-	/* Multi-part self-append (`s = s + mid + s`): an element may alias dest's ORIGINAL
-	   payload. msStringAppend's own self-guard only catches an element that still equals
-	   dest->p — but a prior element's append can realloc dest, freeing the buffer a LATER
-	   aliased element points at (its pointer no longer equals the moved dest->p). Snapshot
-	   the original content once and serve every original-aliased element from the snapshot. */
-	const msStrPayload* origP = dest->p;
-	int anyAlias = 0;
-	for (int64_t i = 0; i < count; i++) {
-		if (arr[i].len > 0 && arr[i].p == origP) { anyAlias = 1; break; }
-	}
-	if (!anyAlias) {
-		for (int64_t i = 0; i < count; i++) msStringAppend(dest, arr[i]);
-		return;
-	}
-	msString snap = msStringNew(dest->p->data, dest->len);
-	for (int64_t i = 0; i < count; i++) {
-		if (arr[i].len > 0 && arr[i].p == origP) {
-			msString view = { .len = arr[i].len, .p = snap.p };
-			msStringAppend(dest, view);
-		} else {
-			msStringAppend(dest, arr[i]);
-		}
-	}
-	msStringDecref(snap);
-}
-
 /* ===== Splitting & Joining ===== */
 
 /* ===== Parsing ===== */

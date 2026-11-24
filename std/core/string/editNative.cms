@@ -13,6 +13,11 @@ extern function msAsciiBitsJoin(a: int64, b: int64): int64;
 extern function newParts(capacity: int64): string[] from "msStringArrayNew";
 extern function asciiUnit(byte: uint8): string from "msCharTableAt";
 extern function msMemChr(hay: Readonly<Span<uint8>>, from: int64, end: int64, byte: uint8): int64;
+extern function msStrReserve(s: Ptr<string>, n: int64): Ptr<uint8>;
+extern function msStrCommit(s: Ptr<string>, n: int64): void;
+extern function msBytesAscii(bytes: Readonly<Ptr<uint8>>, length: int64): boolean;
+extern const asciiKnown: int64 from "MS_ASCII_BITS";
+extern const nonAsciiKnown: int64 from "MS_ASCII_CHECKED";
 
 @inline
 function writable(value: string): Ptr<uint8> {
@@ -139,6 +144,39 @@ function concatParts(parts: Readonly<Span<string>>): string {
 	}
 	msStringSetAsciiBits(out, bits);
 	return out;
+}
+
+@inline
+function scannedAsciiBits(s: string): int64 {
+	const known = msStringAsciiBits(s);
+	if (known != 0) return known;
+	const sb = s.asBytes();
+	return msBytesAscii(sb as Readonly<Ptr<uint8>>, sb.length) ? asciiKnown : nonAsciiKnown;
+}
+
+// A part that is dest itself reads dest's bytes after the reserve, which may have freed the buffer it names.
+@exportName("msStringAppendArr")
+function appendParts(dest: Ptr<string>, parts: Readonly<Span<string>>): void {
+	let added: int64 = 0;
+	let bits = msStringAsciiBits(dest[0]);
+	for (let i: int64 = 0; i < parts.length; i++) {
+		const length = parts[i].asBytes().length;
+		if (length == 0) continue;
+		added += length;
+		bits = msAsciiBitsJoin(bits, scannedAsciiBits(parts[i]));
+	}
+	if (added == 0) return;
+	const origin = dest[0].asBytes() as Readonly<Ptr<void>>;
+	const dst = msStrReserve(dest, added);
+	let at: int64 = 0;
+	for (let i: int64 = 0; i < parts.length; i++) {
+		const pb = parts[i].asBytes();
+		const from = origin != null && pb as Readonly<Ptr<void>> == origin ? dest[0].asBytes() : pb;
+		copyTo(dst, at, from, 0, pb.length);
+		at += pb.length;
+	}
+	msStrCommit(dest, added);
+	msStringSetAsciiBits(dest[0], bits);
 }
 
 /**
