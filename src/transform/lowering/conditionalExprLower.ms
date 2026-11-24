@@ -31,7 +31,7 @@
 // Runs AFTER optionalChain/nullishCoalesce (which produce ternaries) and
 // lowerOperators (so overloaded struct-returning operators are CallExprs here).
 
-import { Node, NodeKind, DeclKind, TypeKind, Symbol, FunctionDeclData, BlockStmtData, createNode, SourceLocation, ExprStmtData, ConditionalExprData, VariableDeclData, ReturnStmtData, BinaryExprData, WhileStmtData, DoWhileStmtData, ArrayAccessData, MemberExprData, HiddenDerefData, UpdateExprData, OutExprData, IfStmtData, SwitchStmtData, SpreadExprData, CallExprData, NodeFlag, Type, ArrayLiteralData, ObjectLiteralData, ExportDeclData, MoveExprData, TypeAssertionData } from "../../ast/node";
+import { Node, NodeKind, DeclKind, TypeKind, Symbol, FunctionDeclData, BlockStmtData, createNode, SourceLocation, ExprStmtData, ConditionalExprData, HiddenStdConvData, VariableDeclData, ReturnStmtData, BinaryExprData, WhileStmtData, DoWhileStmtData, ArrayAccessData, MemberExprData, HiddenDerefData, UpdateExprData, OutExprData, IfStmtData, SwitchStmtData, SpreadExprData, CallExprData, NodeFlag, Type, ArrayLiteralData, ObjectLiteralData, ExportDeclData, MoveExprData, TypeAssertionData } from "../../ast/node";
 import { TransformContext, freshTempSym, freshOwnedSym, createTransformContextWithChecker, reportTransformError } from "../context";
 import { forEachChild, anyDescendant, Visit } from "../../ast/visitor";
 import { cloneNodeKeepSem } from "../../monomorphize/clone";
@@ -48,7 +48,7 @@ import { moveDoWhileTestIntoBody } from "./jumpRetarget";
 import { isLowerableSpreadLiteral, beginSpreadLiteral, expandSpreadElement, endSpreadLiteral } from "../desugar/arraySpreadLower";
 import { spreadStructOf, expandObjectSpread } from "../desugar/objectSpreadLower";
 import { needsIntegerCompoundRewrite, needsIntegerUpdateRewrite, cloneIfPure } from "../coercion/intArithJS";
-import { cloneTargetIfPure } from "../place";
+import { cloneTargetIfPure, cloneIfPure as isPlacePure } from "../place";
 import { isImpureArrayOp } from "./bitSetLower";
 import { needsUint64CompoundWrap } from "../coercion/bigIntJS";
 import { readsBeforeHoist, arrayHandleRead, snapshotsLikeJs, isNeverType } from "./operandOrder";
@@ -67,6 +67,60 @@ function branchValueStmt(target: Node, branch: Node, loc: SourceLocation): Node 
 		return makeExprStmt(branch, loc);
 	}
 	return makeExprStmt(makeAssign(target, branch, loc), loc);
+}
+
+// A view an arm cuts from storage the arm itself produces (a call result, `x!`) must outlive the
+// arm: the value is parked in a temp declared with the statement, which the arm assigns, as the
+// reference gives an if-expression's result a temp in the parent scope and moves each arm into it.
+function parkedViewSource(arm: Node): Node | null {
+	if (arm.kind != NodeKind.HiddenStdConv && arm.kind != NodeKind.HiddenSubConv) return null;
+	const d = arm.data as HiddenStdConvData;
+	const source = d.convExpr;
+	if (source == null || source.nodeType == null || source.nodeType.kind == TypeKind.Span || !viewsAsSpan(d.convType)) return null;
+	const rvalue = source.kind == NodeKind.CallExpr || source.kind == NodeKind.NewExpr
+		|| (source.kind == NodeKind.TypeAssertion && isPlacePure(source) == null);
+	return rvalue ? source : null;
+}
+
+function viewsAsSpan(t: Type | null): boolean {
+	let s = t;
+	if (s != null && (s.kind == TypeKind.Var || s.kind == TypeKind.Sink || s.kind == TypeKind.Lent) && s.typeReturn != null) s = s.typeReturn;
+	return s != null && s.kind == TypeKind.Span;
+}
+
+function armParksSource(arm: Node): boolean {
+	if (arm.kind == NodeKind.ConditionalExpr) {
+		const cd = arm.data as ConditionalExprData;
+		return armParksSource(cd.ternaryConsequent) || armParksSource(cd.ternaryAlternate);
+	}
+	return parkedViewSource(arm) != null;
+}
+
+// The statements that give `target` the value of `arm`; a nested conditional whose arms park a source is
+// flattened into the arm block so that every parked temp is declared in `hoisted`, the statement's scope.
+function armStatements(target: () => Node, arm: Node, loc: SourceLocation, hoisted: Node[], ctx: TransformContext): Node[] {
+	if (arm.kind == NodeKind.ConditionalExpr && armParksSource(arm)) {
+		const cd = arm.data as ConditionalExprData;
+		return [makeIf(cd.ternaryCondition,
+			makeBlock(armStatements(target, cd.ternaryConsequent, loc, hoisted, ctx), loc),
+			makeBlock(armStatements(target, cd.ternaryAlternate, loc, hoisted, ctx), loc), loc)];
+	}
+	const out: Node[] = [];
+	const source = parkedViewSource(arm);
+	if (source != null) {
+		const at = source.location;
+		const parked = freshTempSym(ctx, "armsrc", source.nodeType);
+		const decl = makeVarDecl(parked.name, resultPlaceholder(source.nodeType, at), DeclKind.Let, at);
+		decl.resolvedSym = parked;
+		decl.nodeType = source.nodeType;
+		hoisted.push(decl);
+		out.push(makeExprStmt(makeAssign(makeIdentResolved(parked, at), source, at), at));
+		const read = makeIdentResolved(parked, at);
+		read.nodeType = source.nodeType;
+		(arm.data as HiddenStdConvData).convExpr = read;
+	}
+	out.push(branchValueStmt(target(), arm, loc));
+	return out;
 }
 
 // Replace every ternary at an unconditionally-evaluated position within `expr`
@@ -99,9 +153,10 @@ function hoistTernaries(expr: Node, hoisted: Node[], ctx: TransformContext): Nod
 		letDecl.resolvedSym = t;
 		if (expr.nodeType != null) { letDecl.nodeType = expr.nodeType; }
 		hoisted.push(letDecl);
-		const thenStmt = branchValueStmt(makeIdentResolved(t, loc), cd.ternaryConsequent, loc);
-		const elseStmt = branchValueStmt(makeIdentResolved(t, loc), cd.ternaryAlternate, loc);
-		hoisted.push(makeIf(cd.ternaryCondition, makeBlock([thenStmt], loc), makeBlock([elseStmt], loc), loc));
+		const armTarget = (): Node => makeIdentResolved(t, loc);
+		const thenStmts = armStatements(armTarget, cd.ternaryConsequent, loc, hoisted, ctx);
+		const elseStmts = armStatements(armTarget, cd.ternaryAlternate, loc, hoisted, ctx);
+		hoisted.push(makeIf(cd.ternaryCondition, makeBlock(thenStmts, loc), makeBlock(elseStmts, loc), loc));
 		return makeIdentResolved(t, loc);
 	}
 	if (expr.kind == NodeKind.UpdateExpr) return hoistUpdate(expr, hoisted, ctx);
@@ -528,11 +583,12 @@ export function lowerShortCircuitExpr(expr: Node, hoisted: Node[], ctx: Transfor
 	hoisted.push(resDecl);
 
 	const lhsType = bd.left.nodeType;
+	const armTarget = (): Node => makeIdentResolved(resSym, loc);
 	const rhsAssign: Node[] = lhsType == null || shortCircuitRightRuns(bd.operator, lhsType)
-		? [branchValueStmt(makeIdentResolved(resSym, loc), fitShortCircuitArm(bd.right, expr.nodeType, ctx), loc)] : [];
+		? armStatements(armTarget, fitShortCircuitArm(bd.right, expr.nodeType, ctx), loc, hoisted, ctx) : [];
 	const share = lhsType != null ? shortCircuitLeftShare(bd.operator, lhsType) : null;
 	const lhsAssign: Node[] = lhsType == null || share != null
-		? [makeExprStmt(makeAssign(makeIdentResolved(resSym, loc), shortCircuitShareArm(makeIdentResolved(lhsSym, loc), share, expr.nodeType, ctx), loc), loc)] : [];
+		? armStatements(armTarget, shortCircuitShareArm(makeIdentResolved(lhsSym, loc), share, expr.nodeType, ctx), loc, hoisted, ctx) : [];
 	const isAnd = bd.operator == "&&";
 	const thenBlk = makeBlock(isAnd ? rhsAssign : lhsAssign, loc);
 	const elseBlk = makeBlock(isAnd ? lhsAssign : rhsAssign, loc);
@@ -770,11 +826,11 @@ function lowerTernaryInVar(stmt: Node, ctx: TransformContext): Node[] {
 	takeOverDecl(letDecl, stmt.resolvedSym);
 	letDecl.nodeType = tempType;
 	result.push(letDecl);
-	const thenTarget = makeTypedIdentResolved(stmt.resolvedSym, null, loc);
-	const elseTarget = makeTypedIdentResolved(stmt.resolvedSym, null, loc);
-	const thenStmt = branchValueStmt(thenTarget, cd.ternaryConsequent, loc);
-	const elseStmt = branchValueStmt(elseTarget, cd.ternaryAlternate, loc);
-	result.push(makeIf(cd.ternaryCondition, makeBlock([thenStmt], loc), makeBlock([elseStmt], loc), loc));
+	const declared = stmt.resolvedSym;
+	const armTarget = (): Node => makeTypedIdentResolved(declared, null, loc);
+	const thenStmts = armStatements(armTarget, cd.ternaryConsequent, loc, result, ctx);
+	const elseStmts = armStatements(armTarget, cd.ternaryAlternate, loc, result, ctx);
+	result.push(makeIf(cd.ternaryCondition, makeBlock(thenStmts, loc), makeBlock(elseStmts, loc), loc));
 	return result;
 }
 
