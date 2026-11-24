@@ -4024,22 +4024,23 @@ operations such as `slice` and `replace` return strings rather than granting wri
 
 - **`.length`**: Returns the number of characters (UTF-16 code units), matching TypeScript behavior.
 - **`.byteLength`**: Returns the raw number of bytes in the UTF-8 buffer (Systems-optimized).
-  **Recorded implementation, not the unlanded Node-Buffer target:** the observations below
-  use the `uint8[]` brand. The relayed phased replacement is kept separate in
-  [Advanced contracts](CONTRACTS.md#relayed-arraybyte-target--not-landed); it is not a new pass claim.
-  A `Buffer` is a brand over `uint8[]` (`uint8[] & { __brand: "Buffer" }`, see "A brand over an array") in that snapshot, so `buf.length` and `buf.byteLength()` count its bytes:
-  `Buffer.fromArray([0xE2, 0x82, 0xAC, 0x41]).length` is 4 on C and JS (measured 2026-10-28).
-  It widens to `uint8[]` where one is expected, and a `uint8[]` becomes a `Buffer` only through `as Buffer`.
-  Like Node's Buffer it prints as text, serializes as `{ "type": "Buffer", "data": [...] }` and inspects as `<Buffer 61 62 63>`:
+  A `Buffer` is Node's: `class Buffer extends Uint8Array` (`std/core/buffer/type.ms`), a view over an
+  `ArrayBuffer`, so `buf.length` and `buf.byteLength` are numbers that count its bytes:
+  `Buffer.fromArray([0xE2, 0x82, 0xAC, 0x41]).length` is 4. It is not a `uint8[]`: `const a: uint8[] = buf`
+  is `Type 'Buffer' is not assignable to type 'uint8[]'` and `arr as Buffer` is `cannot convert uint8[] to
+  Buffer — an array is not a Buffer; read an element or its length`. It passes where a
+  `Readonly<Span<uint8>>` is expected without a copy. Like Node's Buffer it prints as text, serializes as
+  `{ "type": "Buffer", "data": [...] }` and inspects as `<Buffer 61 62 63>`:
 
   | Use of `buf` | Result |
   |---|---|
   | `${buf}`, `String(buf)`, `"" + buf`, `buf.toString()` | the bytes decoded as UTF-8, an ill-formed byte as U+FFFD (Raiser: WTF-8, an encoded surrogate stays) |
   | `JSON.stringify(buf)`, a field of type `Buffer` | `{"type":"Buffer","data":[97,98]}` |
   | `console.log(buf)`, a field or array element | `<Buffer 61 62 63>`: lowercase hex, at most 50 bytes, then ` ... N more bytes` (`1 more byte`) |
-  | `buf.slice(a, b)` | a `Buffer` copy (not Node's view) |
+  | `buf.slice(a, b)`, `buf.subarray(a, b)` | a `Buffer` over the same bytes, as Node's (writes through either show in both) |
+  | `Buffer.from(buf)` | a copy |
 
-  Measured 2026-10-31 on the candidate of `wt/std-ms-string-buffer` (corpus `bufferInterpolatesAsText`, `bufferJsonShape`, `bufferInspectForm`, `bufferProducedTextInterpolates`; C, `--danger`, JS, ESM and the Raiser except the producer pin, which needs the `Buffer` namespace the Raiser lacks). Not measured: `JSON.stringify` of a `Buffer[]` (refused by `jsonValueOf`), and a Buffer built by `[...] as Buffer` on JS, where an array literal is a plain `Array` and `subarray` is missing.
+  Measured 2026-11-24 with the installed `msc` (`~/.metascript/BUILD` binary `5bacb4cbbd6`), one program on C and `--target=js`, same output on both: `b = Buffer.from([97,98,99,100]); s = b.slice(1,3); s[0] = 120` printed `b[1]` 120, `s.buffer === b.buffer` true, `s.byteOffset` 1, `${b}` `axcd`, `JSON.stringify(b)` `{"type":"Buffer","data":[97,120,99,100]}`, `console.log(b)` `<Buffer 61 78 63 64>`, `b instanceof Uint8Array` true, and a `Buffer.from(b)` copy written at 0 left `b[0]` 97. Not measured: the Raiser, `JSON.stringify` of a `Buffer[]` (refused by `jsonValueOf` when last measured 2026-10-31), the integer view fields of lane `std-ms-string-buffer2`, which is not on `main`.
 - **`.unicodeLength`**: Returns the number of actual Unicode code points.
 
 ```typescript
