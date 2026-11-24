@@ -230,7 +230,7 @@ static inline void msStringAppend(msString* dest, msString src) {
 }
 
 /* Append single char — slow path (grow or literal COW) */
-void msStringAppendCharSlow(msString* dest, char c);
+void msStringAppendCharSlow(msString* dest, uint8_t c);
 
 static inline void msStringAppendChar(msString* dest, char c) {
 	msStrPayload* p = dest->p;

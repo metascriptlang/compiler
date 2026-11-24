@@ -161,18 +161,6 @@ void msStringAppendSlow(msString* dest, msString src) {
 	}
 }
 
-void msStringAppendCharSlow(msString* dest, char c) {
-	bool destKnown = dest->len == 0 || (dest->p != NULL && (dest->p->cap & MS_ASCII_CHECKED) != 0);
-	bool destAscii = dest->len == 0 || msStringKnownAscii(*dest);
-	bool cAscii = (unsigned char)c < 0x80;
-	msStringPrepareAdd(dest, 1);
-	dest->p->data[dest->len] = c;
-	dest->len++;
-	dest->p->data[dest->len] = '\0';
-	if (!cAscii || (destKnown && !destAscii)) msStringMarkNonAscii(*dest);
-	else if (destKnown) msStringMarkAscii(*dest);
-}
-
 void msStringClear(msString* s) {
 	if (s->p != NULL && (s->p->cap & MS_STRLIT_FLAG) == 0) {
 		s->p->data[0] = '\0';

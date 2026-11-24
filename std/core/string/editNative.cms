@@ -146,6 +146,15 @@ function concatParts(parts: Readonly<Span<string>>): string {
 	return out;
 }
 
+@exportName("msStringAppendCharSlow")
+function appendCharSlow(dest: Ptr<string>, c: char): void {
+	const bits = msAsciiBitsJoin(msStringAsciiBits(dest[0]), (c as uint8) < 0x80 ? asciiKnown : nonAsciiKnown);
+	const at = msStrReserve(dest, 1);
+	at[0] = c as uint8;
+	msStrCommit(dest, 1);
+	msStringSetAsciiBits(dest[0], bits);
+}
+
 @inline
 function scannedAsciiBits(s: string): int64 {
 	const known = msStringAsciiBits(s);
