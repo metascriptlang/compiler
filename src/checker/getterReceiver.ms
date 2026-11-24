@@ -5,6 +5,7 @@ import { CheckerContext, DispatchRegistry, addError, dispatchEntryFor, dispatchO
 import { EffectCause, calledRoutine, calledRoutineType, cause, deferEffectCheck, isViewCall, receiverOf, routineBody, through, unpackDecl } from "./effects";
 import { SymbolFlag, hasFlag } from "./symbol";
 import { hasGenericParams, isReadonlyView, typeCarriesRef } from "./types";
+import { recordBodyRead } from "./bodyReads";
 
 export function isGetterRoutine(sym: Symbol | null): boolean {
 	const origin = sym != null ? sym.instantiatedFrom ?? sym : null;
@@ -44,6 +45,7 @@ function bodyReceiverWrite(registry: DispatchRegistry, getter: Symbol): EffectCa
 	if (open.includes(getter)) return null;
 	const decl = unpackDecl(getter.declNode);
 	if (decl == null) throw new Error(`internal: getter '${getter.name}' has no declaration`);
+	recordBodyRead(getter.modulePath);
 	const body = routineBody(decl);
 	if (body == null) return cause(decl, "is declared without a body");
 	if (decl.paramSyms == null || decl.paramSyms.length == 0) throw new Error(`internal: getter '${getter.name}' has no checked receiver`);

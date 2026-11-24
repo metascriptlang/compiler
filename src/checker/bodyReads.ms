@@ -32,6 +32,7 @@ const SITES: ReaderSite[] = [
 	{ file: "checker/checkExprPass.ms", readers: 1, records: 0 },
 	{ file: "checker/moveCheck.ms", readers: 1, records: 0 },
 	{ file: "checker/callResolve.ms", readers: 3, records: 0 },
+	{ file: "checker/getterReceiver.ms", readers: 1, records: 1 },
 	{ file: "checker/ctorRoutine.ms", readers: 1, records: 0 },
 	{ file: "checker/ctorDecl.ms", readers: 2, records: 0 },
 	{ file: "checker/varPartitions.ms", readers: 19, records: 12 },
