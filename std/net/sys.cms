@@ -401,7 +401,7 @@ export function netRecv(fd: int32, maxBytes: int32): string {
 }
 
 function copied(from: Readonly<Ptr<uint8>>, size: int64): Vec<uint8> {
-	const bytes: Vec<uint8> = [];
+	let bytes: Vec<uint8> = [];
 	bytes.growUninit(size);
 	memcpy((bytes as Span<uint8>) as Ptr<uint8>, from, size as uint64);
 	return bytes;

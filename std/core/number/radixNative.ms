@@ -32,7 +32,7 @@ export function checkedRadix(radix: float64): int32 {
 @inline
 function nextDouble(v: float64): float64 {
 	const cell: uint64[1] = [msFloat64Bits(v) + 1];
-	return (((cell as Span<uint64>) as Ptr<uint64>) as Ptr<float64>)[0];
+	return (((cell as Readonly<Span<uint64>>) as Readonly<Ptr<uint64>>) as Readonly<Ptr<float64>>)[0];
 }
 
 @inline

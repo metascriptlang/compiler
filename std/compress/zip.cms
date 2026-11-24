@@ -56,19 +56,19 @@ const NO_STAT: int64 = -1;
 // The archive struct lives in a heap block of its own: miniz keeps a pointer
 // to it (its I/O callbacks' opaque), so it must not move while open.
 function zeroedArchive(): Vec<uint8> {
-	const block: Vec<uint8> = [];
+	let block: Vec<uint8> = [];
 	block.growUninit(sizeof Archive);
 	fillBytes((block as Span<uint8>) as Ptr<uint8>, 0, sizeof Archive as CSize);
 	return block;
 }
 
-function archiveOf(block: Vec<uint8>): Ptr<Archive> {
+function archiveOf(ref block: Vec<uint8>): Ptr<Archive> {
 	return ((block as Span<uint8>) as Ptr<uint8>) as Ptr<Archive>;
 }
 
 // miniz's heap result copied into a Vec the Buffer adopts; miniz's block is freed.
 function takeMinizBytes(data: Ptr<uint8>, size: CSize): Buffer {
-	const bytes: Vec<uint8> = [];
+	let bytes: Vec<uint8> = [];
 	bytes.growUninit(size as int64);
 	if (size > 0) copyBytes((bytes as Span<uint8>) as Ptr<uint8>, data, size);
 	minizFree(data);
@@ -134,7 +134,7 @@ export class ZipReader {
 		const name = this.statBlock().m_filename;
 		let n = 0;
 		while (n < MAX_NAME_SIZE && name[n] != 0) n++;
-		return msStringNew(((name as Span<uint8>) as Ptr<uint8>) as cstring, n as int64);
+		return msStringNew(((name as Readonly<Span<uint8>>) as Readonly<Ptr<uint8>>) as cstring, n as int64);
 	}
 
 	entrySize(index: int32): int64 {
