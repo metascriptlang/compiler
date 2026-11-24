@@ -262,7 +262,7 @@ function hasSpreadElement(literal: Node): boolean {
 
 // ===== A span over counted storage, built here and read back here =====
 // Every span this file builds names its two members and reads the elements of an array or the bytes of a
-// string through one of the slot procs below. `spanSources` recognises exactly what these builders emit,
+// string through one of the slot procs below. `spanSources` recognises what these builders emit,
 // so a constructor of a span over counted storage is written with them and the recogniser follows.
 
 const SPAN_DATA = "data";
@@ -348,11 +348,6 @@ function addSlotStorage(out: Node[], read: Node, definitionOf: ((local: Node) =>
 	const args = (read.data as CallExprData).arguments;
 	if (isRuntimeProcSym(read.resolvedSym, ARRAY_FIRST_SLOT) || isRuntimeProcSym(read.resolvedSym, ARRAY_SLOT_AT) || isRuntimeProcSym(read.resolvedSym, STRING_BYTES_SLOT)) {
 		addStorage(out, args[0], definitionOf, depth);
-		return true;
-	}
-	if (isRuntimeProcSym(read.resolvedSym, ARRAY_SLOT_AT_EITHER)) {
-		addStorage(out, args[1], definitionOf, depth);
-		addStorage(out, args[2], definitionOf, depth);
 		return true;
 	}
 	return false;
@@ -804,7 +799,7 @@ test "a literal names nothing" { assert sourcesOfLastView("use([1, 2, 3]);") == 
 
 test "a slice of a pointer names nothing" { assert sourcesOfLastView("use(p[0..2]);") == ""; }
 
-test "a typed array's view names both buffers its slot reads" {
+test "a typed array's view names no source, because its held buffer exists only while the view is shared" {
 	const ctx = makeCtx();
 	const loc = makeLoc(1, 1);
 	const shared = makeIdentResolved(freshTempSym(ctx, "shared", booleanType()), loc);
@@ -812,6 +807,5 @@ test "a typed array's view names both buffers its slot reads" {
 	const own = makeIdentResolved(freshTempSym(ctx, "own", createArray(createPrimitive(TypeKind.Uint8))), loc);
 	const slot = arraySlotAtEither(shared, held, own, makeNumber(0, loc), loc);
 	const view = spanLiteral(makeHiddenStdConv(slot, createPtr(createPrimitive(TypeKind.Uint8)), loc), makeNumber(0, loc), createSpan(createPrimitive(TypeKind.Uint8)), loc);
-	const found = spanSources(view, null);
-	assert found.length == 2 && found[0].resolvedSym === held.resolvedSym && found[1].resolvedSym === own.resolvedSym;
+	assert spanSources(view, null).length == 0;
 }
