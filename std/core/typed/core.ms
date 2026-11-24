@@ -114,8 +114,6 @@ function joinElements<T>(elements: Readonly<Span<T>>, separator: string): string
 export class TypedArray<T> {
 	own: Vec<uint8>;
 	store: ArrayBuffer | null;
-	readonly byteOffset: number;
-	readonly length: number;
 	readonly byteStart: int64;
 	readonly count: int64;
 
@@ -123,11 +121,13 @@ export class TypedArray<T> {
 	constructor(own: Vec<uint8>, store: ArrayBuffer | null, byteOffset: number, length: number) {
 		this.own = own;
 		this.store = store;
-		this.byteOffset = byteOffset;
-		this.length = length;
 		this.byteStart = byteOffset as int64;
 		this.count = length as int64;
 	}
+
+	get byteOffset(): number { return this.byteStart as number; }
+
+	get length(): number { return this.count as number; }
 
 	get buffer(): ArrayBuffer {
 		const held = this.store;
