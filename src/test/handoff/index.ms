@@ -309,3 +309,4 @@ import "./genericDefaultClone";
 import "./genericDefaultMacro";
 import "./ptrEscapeCall";
 import "./classUnionMethod";
+import "./readonlyDataDecision";
