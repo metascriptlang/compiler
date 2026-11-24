@@ -65,17 +65,18 @@ extern function msDispatchWatchStep(next: Ptr<void>, raw: Ptr<void>): void;
 
 when (wasm) {
 	@include("time.h");
+	@include("wasi/api.h");
 
 	extern struct Timespec from "struct timespec" { tv_sec: int64; tv_nsec: int64; }
-	extern function clock_gettime(clock: int32, ref ts: Timespec): int32;
 	extern function nanosleep(ref pause: Timespec, rest: Ptr<Timespec> | null): int32;
-	extern const CLOCK_MONOTONIC: int32;
+	extern function __wasi_clock_time_get(clock: uint32, precision: uint64, ref ns: uint64): uint16;
+	extern const __WASI_CLOCKID_MONOTONIC: uint32;
 
 	@exportName("msMonoTimeMs")
 	function monoTimeMs(): int64 {
-		let ts: Timespec = {};
-		clock_gettime(CLOCK_MONOTONIC, ts);
-		return ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+		let ns: uint64 = 0;
+		__wasi_clock_time_get(__WASI_CLOCKID_MONOTONIC, 1, ns);
+		return (ns / 1000000) as int64;
 	}
 
 	@exportName("msSleepMs")
@@ -86,11 +87,15 @@ when (wasm) {
 		nanosleep(pause, null);
 	}
 
+	@inline
 	function idle(ms: int32): void {
 		sleepMs(ms);
 	}
+	@inline
 	function hostPumped(): boolean { return false; }
+	@inline
 	function hostWake(delayMs: int32): void {}
+	@inline
 	function hostWaitRefused(what: cstring): void {}
 } else {
 	extern function msMonoTimeMs(): int64;
@@ -99,10 +104,15 @@ when (wasm) {
 	extern function msHostWake(delayMs: int32): void;
 	extern function msHostWaitRefused(what: cstring): never;
 
+	@inline
 	function monoTimeMs(): int64 { return msMonoTimeMs(); }
+	@inline
 	function idle(ms: int32): void { msEmccIdle(ms); }
+	@inline
 	function hostPumped(): boolean { return msHostPumped(); }
+	@inline
 	function hostWake(delayMs: int32): void { msHostWake(delayMs); }
+	@inline
 	function hostWaitRefused(what: cstring): void { msHostWaitRefused(what); }
 }
 
@@ -113,10 +123,12 @@ function dequeInit(ref q: CallbackDeque): void {
 	q.tail = 0;
 }
 
+@inline
 function dequeLen(ref q: CallbackDeque): int32 {
 	return (q.tail - q.head + q.cap) & (q.cap - 1);
 }
 
+@inline
 function dequeAppend(ref q: CallbackDeque, cb: Closure): void {
 	let next = (q.tail + 1) & (q.cap - 1);
 	if (next == q.head) {
@@ -140,6 +152,7 @@ function dequeAppend(ref q: CallbackDeque, cb: Closure): void {
 	q.tail = next;
 }
 
+@inline
 function heapPush(ref h: TimerHeap, ref t: Timer): void {
 	if (h.len >= h.cap) {
 		const oldCap = h.cap;
@@ -159,6 +172,7 @@ function heapPush(ref h: TimerHeap, ref t: Timer): void {
 	}
 }
 
+@inline
 function heapPop(ref h: TimerHeap): Timer {
 	const top = h.data[0];
 	h.len -= 1;
@@ -210,6 +224,7 @@ function hostTimerWait(ref h: TimerHeap): int32 {
 	return wait > 1 ? wait as int32 : 1;
 }
 
+@inline
 function pushTimer(ref t: Timer): void {
 	const h = getDispatcher();
 	heapPush(h.timers, t);
