@@ -1487,6 +1487,18 @@ test "a closure beside the module's shared env keeps the anon routine name" {
 	assert named == 1;
 }
 
+test "a test block beside a module block local lifts its closure under the test's own name" {
+	let anon = 0;
+	let inTest = 0;
+	for (const s of checkedLifted("{ let a = 1; const f = () => a; f(); } test \"t\" { let b = 2; const g = () => b; assert g() == 2; }")) {
+		if (s.kind != NodeKind.FunctionDecl) continue;
+		const name = (s.data as FunctionDeclData).fnName;
+		if (name.indexOf("$lifted_anon_") == 0) anon += 1;
+		if (name.indexOf("$lifted_test") == 0) inTest += 1;
+	}
+	assert anon == 1 && inTest == 1;
+}
+
 test "a macro body is not lifted" {
 	assert stmtCountAfter("macro twice(x: Node): Node { const f = (y: Node): Node => y; return f(x); }", lowerLambda) == 1;
 }
