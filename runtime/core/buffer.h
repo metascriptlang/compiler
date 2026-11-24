@@ -1,8 +1,9 @@
 /*
  * MetaScript Buffer Runtime
  *
- * Buffer is uint8[] on every target; std/core/buffer holds its methods. This header only
- * gives them the payload's first byte, which is NULL for an array that never allocated.
+ * The C side of a byte array (msUint8Array) that runtime code hands to std: its first byte,
+ * NULL for an array that never allocated, and a copy of C bytes into a fresh one. Buffer itself
+ * is a Uint8Array subclass declared in std/core/buffer/type.ms.
  */
 
 #ifndef MS_BUFFER_H
