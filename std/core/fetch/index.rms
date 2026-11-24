@@ -24,6 +24,14 @@ export {
 	getContentLength, isChunked, isKeepAlive,
 } from "./headers";
 
+export {
+	ParsedRequest, ParsedResponse,
+	parseRequest, parseResponse, parseUrl, splitPathQuery,
+	decodeChunked, encodeChunk, encodeLastChunk,
+} from "./parser";
+
+export { text } from "./body";
+
 import { HttpHeaders, HttpResponse, FetchOptions } from "./types";
 import { HttpError } from "./errors";
 import { rawBuffer } from "../buffer/bytes";

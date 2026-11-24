@@ -40,10 +40,8 @@ export const RECV_CHUNK_SIZE: int32 = 8192;
 // on malicious/broken servers. GitHub's headers are ~4-6 KB; 64 KB is ample.
 export const MAX_HEADER_BYTES: int32 = 65536;
 
-// The body as text: each ill-formed UTF-8 sequence reads as U+FFFD. `bytes` holds the body untouched.
-export function text(this response: HttpResponse): string {
-	return utf8String(response.bytes, false);
-}
+export { text } from "./body";
+import { text } from "./body";
 
 // ===== Client Interface =====
 
