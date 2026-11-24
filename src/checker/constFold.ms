@@ -859,6 +859,7 @@ export function readonlyDataInitializer(init: Readonly<Node> | null, depth: int3
 	if (init == null || depth > READONLY_DATA_DEPTH_LIMIT) return false;
 	match (init.kind) {
 		NodeKind.NumberLiteral | NodeKind.BooleanLiteral => { return true; },
+		NodeKind.UnaryExpr => { return isSignedLiteral(init, depth); },
 		NodeKind.StringLiteral => { return strings; },
 		NodeKind.HiddenStdConv => {
 			return readonlyDataInitializer((init.data as HiddenStdConvData).convExpr, depth + 1);
@@ -880,6 +881,14 @@ export function readonlyDataInitializer(init: Readonly<Node> | null, depth: int3
 		},
 		_ => { return false; },
 	};
+}
+
+function isSignedLiteral(node: Readonly<Node> | null, depth: int32): boolean {
+	if (node == null || depth > READONLY_DATA_DEPTH_LIMIT) return false;
+	if (node.kind == NodeKind.NumberLiteral) return true;
+	if (node.kind != NodeKind.UnaryExpr || node.flags.has(NodeFlag.UserOp)) return false;
+	const d = node.data as UnaryExprData;
+	return (d.unaryOp == "-" || d.unaryOp == "+" || d.unaryOp == "~") && isSignedLiteral(d.operand, depth + 1);
 }
 
 export function readonlyDataTypeShape(t: Readonly<Type | null>, depth: int32, strings: boolean = false): boolean {
