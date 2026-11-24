@@ -753,8 +753,8 @@ static void emptiedByOwnFreeIsTakenAgainBeforeTheSweep(size_t cell, unsigned per
     msHeapSmall* first = chunkOfCell(cells[0]);
     msHeapSmall* second = chunkOfCell(cells[perPage]);
     for (unsigned i = 0; i < 2 * perPage; ++i) CHECK((chunkOfCell(cells[i]) == first) == (i < perPage));
-    for (unsigned i = perPage; i < 2 * perPage; ++i) msHeapFree(cells[i]);
     for (unsigned i = 0; i < perPage; ++i) msHeapFree(cells[i]);
+    for (unsigned i = perPage; i < 2 * perPage; ++i) msHeapFree(cells[i]);
     CHECK(region()->small[slot] == first && region()->empties == NULL && region()->emptied == second);
     CHECK(second->free == MS_HEAP_SMALL_ROOM && second->prev == first);
     size_t carvedBefore = carved;
@@ -915,8 +915,8 @@ static void takeUsesAnEmptiedChunkOnTopOfStaleEntries(void) {
     unsigned char* spare1 = msHeapAlloc(SPARE_CELL);
     msHeapSmall* queued = chunkOfCell(spare0);
     CHECK(chunkOfCell(spare1) != queued);
-    msHeapFree(spare0);
     msHeapFree(spare1);
+    msHeapFree(spare0);
     CHECK(region()->emptied == queued && queued->free == MS_HEAP_SMALL_ROOM);
     size_t before = emptiedLength(), carvedBefore = carved;
     unsigned char* other = msHeapAlloc(OTHER_CELL);

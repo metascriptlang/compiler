@@ -993,8 +993,8 @@ static void layOutRuns(int rest) {
     }
     runBig = msHeapAlloc(RUN_BIG);
     if (rest == RUN_EMPTIES) {
-        msHeapFree(cells[inA[--na]]);
         msHeapFree(cells[inB[--nb]]);
+        msHeapFree(cells[inA[--na]]);
         runUsed[inA[na]] = runUsed[inB[nb]] = 1;
         rest = na - 5;
     }

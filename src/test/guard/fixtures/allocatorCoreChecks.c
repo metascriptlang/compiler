@@ -340,17 +340,17 @@ int32_t msAllocatorCoreChecks(void) {
 	unsigned char* lone = msHeapAlloc(CELL);
 	msHeapSmall* shelved = (msHeapSmall*)msHeapPage(lone);
 	CHECK(msHeapPage(full[0]) == keptPage && (msHeapChunk*)shelved != keptPage);
-	msHeapFree(lone);
-	msHeapFree(full[0]);
-	CHECK(region->empties == NULL && region->emptied == shelved && region->small[CELL / MS_HEAP_ALIGN] == (msHeapSmall*)keptPage);
+	msHeapSmall* kept = (msHeapSmall*)keptPage;
+	for (unsigned i = 0; i < PER_PAGE; ++i) msHeapFree(full[i]);
+	CHECK(region->empties == NULL && region->emptied == kept && region->small[CELL / MS_HEAP_ALIGN] == shelved);
 	emptied = requests;
 	unsigned char* other = msHeapAlloc(48);
 	unsigned char* otherNext = msHeapAlloc(48);
-	CHECK(other == shelved->data && otherNext == other + 48 && shelved->base.size == 48 && region->empties == NULL);
+	CHECK(other == kept->data && otherNext == other + 48 && kept->base.size == 48 && region->empties == NULL);
 	CHECK(requests == emptied);
 	msHeapFree(other);
 	msHeapFree(otherNext);
-	for (unsigned i = 1; i < PER_PAGE; ++i) msHeapFree(full[i]);
+	msHeapFree(lone);
 
 	phase = "a second free of a small cell is refused and leaves its chunk as it was";
 	unsigned char* twice[PER_PAGE];
@@ -380,12 +380,15 @@ int32_t msAllocatorCoreChecks(void) {
 	enum { THIRD = 1344 };
 	unsigned char* thirds[3];
 	for (unsigned i = 0; i < 3; ++i) thirds[i] = msHeapAlloc(THIRD);
-	unsigned char* left[2] = { msHeapAlloc(THIRD), msHeapAlloc(THIRD) };
+	unsigned char* left[3] = { msHeapAlloc(THIRD), msHeapAlloc(THIRD), msHeapAlloc(THIRD) };
+	unsigned char* headCell = msHeapAlloc(THIRD);
 	msHeapSmall* reopened = (msHeapSmall*)msHeapPage(left[0]);
-	CHECK((msHeapSmall*)msHeapPage(left[1]) == reopened && (msHeapSmall*)msHeapPage(thirds[0]) != reopened);
+	CHECK((msHeapSmall*)msHeapPage(left[1]) == reopened && (msHeapSmall*)msHeapPage(left[2]) == reopened && (msHeapSmall*)msHeapPage(thirds[0]) != reopened);
+	CHECK((msHeapSmall*)msHeapPage(headCell) != reopened && region->small[THIRD / MS_HEAP_ALIGN] == (msHeapSmall*)msHeapPage(headCell));
 	msHeapFree(thirds[0]);
 	msHeapFree(left[0]);
 	msHeapFree(left[1]);
+	msHeapFree(left[2]);
 	CHECK(region->empties == NULL && region->emptied == reopened);
 	memset(left[1], 0, THIRD);
 	unsigned char* newcomer = msHeapAlloc(80);
@@ -396,6 +399,7 @@ int32_t msAllocatorCoreChecks(void) {
 	msHeapFree(newcomer);
 	msHeapFree(thirds[1]);
 	msHeapFree(thirds[2]);
+	msHeapFree(headCell);
 
 	phase = "a chunk of cells of 128 bytes or more whose cells are all free bumps again from its first cell";
 	msHeapReset();
@@ -453,21 +457,77 @@ int32_t msAllocatorCoreChecks(void) {
 		CHECK(wideX != wideY);
 		for (unsigned i = 0; i < WIDE_PER; ++i) msHeapFree(wide[i]);
 		msHeapFree(lone);
-		CHECK(region->emptied == wideY && region->small[wideSlot] == wideX);
+		CHECK(region->emptied == wideX && region->small[wideSlot] == wideY);
 		for (unsigned i = 0; i < WIDE_PER; ++i) wide[i] = msHeapAlloc(WIDE);
-		CHECK(region->small[wideSlot] == wideY);
+		CHECK(region->small[wideSlot] == wideX);
 		unsigned char* again = msHeapAlloc(WIDE);
-		CHECK(again == wideY->data);
+		CHECK(again == wideX->data);
 		if (!use) {
 			msHeapShelveEmptied(region, 0, SIZE_MAX);
-			CHECK(region->emptied == NULL && region->empties == NULL && region->small[wideSlot] == wideY);
+			CHECK(region->emptied == NULL && region->empties == NULL && region->small[wideSlot] == wideX);
 			msHeapFree(again);
 		} else {
 			msHeapFree(again);
 			msHeapShelveEmptied(region, 0, SIZE_MAX);
-			CHECK(region->emptied == NULL && region->empties == wideY && region->small[wideSlot] != wideY);
+			CHECK(region->emptied == NULL && region->empties == wideX && region->small[wideSlot] != wideX);
 		}
 	}
+
+	phase = "a chunk that regains room is listed behind the class's active chunk and takes over when that is full";
+	msHeapReset();
+	unsigned char* regainCells[WIDE_PER];
+	for (unsigned i = 0; i < WIDE_PER; ++i) regainCells[i] = msHeapAlloc(WIDE);
+	unsigned char* activeFirst = msHeapAlloc(WIDE);
+	msHeapSmall* regained = (msHeapSmall*)msHeapPage(regainCells[0]);
+	msHeapSmall* active = (msHeapSmall*)msHeapPage(activeFirst);
+	CHECK(regained != active && region->small[wideSlot] == active);
+	msHeapFree(regainCells[3]);
+	CHECK(region->small[wideSlot] == active && active->next == regained && regained->prev == active && regained->next == NULL);
+	CHECK(regained->free == MS_HEAP_SMALL_ROOM - (WIDE_PER - 1) * WIDE);
+	unsigned char* activeNext = msHeapAlloc(WIDE);
+	CHECK((msHeapSmall*)msHeapPage(activeNext) == active && activeNext != regainCells[3]);
+	for (unsigned i = 2; i < WIDE_PER; ++i) CHECK((msHeapSmall*)msHeapPage(msHeapAlloc(WIDE)) == active);
+	CHECK(region->small[wideSlot] == regained && regained->prev == NULL);
+	CHECK(msHeapAlloc(WIDE) == regainCells[3]);
+
+	phase = "a one-cell chunk that regains room behind the head is queued once and the timed return shelves it, not the head";
+	msHeapReset();
+	enum { ONE_CELL = 3024 };
+	size_t oneSlot = ONE_CELL / MS_HEAP_ALIGN;
+	unsigned char* oneFirst = msHeapAlloc(ONE_CELL);
+	unsigned char* oneSecond = msHeapAlloc(ONE_CELL);
+	msHeapSmall* oneHead = (msHeapSmall*)msHeapPage(oneFirst);
+	msHeapSmall* oneBehind = (msHeapSmall*)msHeapPage(oneSecond);
+	CHECK(oneHead != oneBehind && region->small[oneSlot] == NULL);
+	msHeapFree(oneFirst);
+	CHECK(region->small[oneSlot] == oneHead && region->emptied == NULL);
+	msHeapFree(oneSecond);
+	CHECK(region->small[oneSlot] == oneHead && oneHead->next == oneBehind && oneBehind->free == MS_HEAP_SMALL_ROOM);
+	CHECK(region->emptied == oneBehind && oneBehind->emptiedNext == MS_HEAP_EMPTIED_END);
+	msHeapShelveEmptied(region, 1, SIZE_MAX);
+	CHECK(region->emptied == NULL && region->empties == oneBehind && region->small[oneSlot] == oneHead && oneHead->next == NULL);
+
+	phase = "chunks that regain room one after another stay linked both ways, and a chunk taken out of the middle leaves its neighbours linked";
+	msHeapReset();
+	unsigned char* linkX[WIDE_PER];
+	unsigned char* linkY[WIDE_PER];
+	for (unsigned i = 0; i < WIDE_PER; ++i) linkX[i] = msHeapAlloc(WIDE);
+	for (unsigned i = 0; i < WIDE_PER; ++i) linkY[i] = msHeapAlloc(WIDE);
+	unsigned char* linkHeadCell = msHeapAlloc(WIDE);
+	msHeapSmall* linkX0 = (msHeapSmall*)msHeapPage(linkX[0]);
+	msHeapSmall* linkY0 = (msHeapSmall*)msHeapPage(linkY[0]);
+	msHeapSmall* linkH = (msHeapSmall*)msHeapPage(linkHeadCell);
+	CHECK(region->small[wideSlot] == linkH && linkX0 != linkY0 && linkH != linkX0 && linkH != linkY0);
+	msHeapFree(linkX[0]);
+	msHeapFree(linkY[0]);
+	CHECK(region->small[wideSlot] == linkH && linkH->prev == NULL && linkH->next == linkY0);
+	CHECK(linkY0->prev == linkH && linkY0->next == linkX0 && linkX0->prev == linkY0 && linkX0->next == NULL);
+	for (unsigned i = 1; i < WIDE_PER; ++i) msHeapFree(linkY[i]);
+	CHECK(linkY0->free == MS_HEAP_SMALL_ROOM && region->emptied == linkY0);
+	msHeapShelveEmptied(region, 1, SIZE_MAX);
+	CHECK(region->empties == linkY0 && region->small[wideSlot] == linkH);
+	CHECK(linkH->next == linkX0 && linkX0->prev == linkH && linkX0->next == NULL && linkH->prev == NULL);
+	msHeapReset();
 
 	phase = "a second free of a big chunk is refused";
 	unsigned char* big = msHeapAlloc(3 * 4096);
