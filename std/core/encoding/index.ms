@@ -10,14 +10,11 @@ when (!raiser) {
 when (c) {
 	import { decodeBase64Bytes } from "./base64";
 
-	extern function uninitText(length: int64): string from "msStringNewUninit";
-	extern const textLengthMax: uint64 from "MS_LEN_MAX";
 	extern function markAscii(text: string): void from "msStringMarkAscii";
 
 	function base64Text(data: Readonly<Span<uint8>>): string {
 		const length = ((data.length as int64) + 2) / 3 * 4;
-		if ((length as uint64) > textLengthMax) return newEncodingOutput(length);
-		let result = uninitText(length);
+		let result = newEncodingOutput(length);
 		encodeBase64Bytes(data as EncodingText, data.length as int64, freshEncodingOutputBytes(result), false);
 		markAscii(result);
 		return result;

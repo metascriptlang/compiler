@@ -1,7 +1,7 @@
 @include("runtime/core/string.h");
 @include("stdint.h");
 
-extern function newString(length: int64): string from "msStringNewLen";
+extern function uninitString(length: int64): string from "msStringNewUninit";
 extern const stringLengthMax: uint64 from "MS_LEN_MAX";
 
 export type EncodingIndex = int64;
@@ -18,7 +18,7 @@ function rejectEncodingLength(): void {
 @inline
 export function newEncodingOutput(length: int64): string {
 	if ((length as uint64) > stringLengthMax) rejectEncodingLength();
-	return newString(length);
+	return uninitString(length);
 }
 
 @inline
