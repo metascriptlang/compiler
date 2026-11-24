@@ -7,8 +7,6 @@ when (!bare && !solana) {
 	extern function msBigIntNew(): bigint;
 	extern function msBigIntMpi(b: bigint): Ptr<mbedtls_mpi>;
 	extern function msBigIntClone(a: bigint): bigint;
-	extern function msBigIntFromInt64(v: int64): bigint;
-	extern function msBigIntFromFloat64(v: float64): bigint;
 
 	extern function mbedtls_mpi_copy(x: Ptr<mbedtls_mpi>, y: Ptr<mbedtls_mpi>): int32;
 	extern function mbedtls_mpi_swap(x: Ptr<mbedtls_mpi>, y: Ptr<mbedtls_mpi>): void;
@@ -19,6 +17,7 @@ when (!bare && !solana) {
 	extern function mbedtls_mpi_size(x: Ptr<mbedtls_mpi>): uint64;
 	extern function mbedtls_mpi_read_binary(x: Ptr<mbedtls_mpi>, buf: Readonly<Span<uint8>>): int32;
 	extern function mbedtls_mpi_write_binary(x: Ptr<mbedtls_mpi>, buf: Span<uint8>): int32;
+	extern function writeBinary(x: Ptr<mbedtls_mpi>, buf: Ptr<uint8>, length: uint64): int32 from "mbedtls_mpi_write_binary";
 	extern function mbedtls_mpi_shift_l(x: Ptr<mbedtls_mpi>, count: uint64): int32;
 	extern function mbedtls_mpi_shift_r(x: Ptr<mbedtls_mpi>, count: uint64): int32;
 	extern function mbedtls_mpi_cmp_mpi(x: Ptr<mbedtls_mpi>, y: Ptr<mbedtls_mpi>): int32;
@@ -28,6 +27,19 @@ when (!bare && !solana) {
 	extern function mbedtls_mpi_sub_int(x: Ptr<mbedtls_mpi>, a: Ptr<mbedtls_mpi>, b: int64): int32;
 	extern function mbedtls_mpi_mul_mpi(x: Ptr<mbedtls_mpi>, a: Ptr<mbedtls_mpi>, b: Ptr<mbedtls_mpi>): int32;
 	extern function mbedtls_mpi_div_mpi(q: Ptr<mbedtls_mpi> | null, r: Ptr<mbedtls_mpi> | null, a: Ptr<mbedtls_mpi>, b: Ptr<mbedtls_mpi>): int32;
+	extern function mbedtls_mpi_mul_int(x: Ptr<mbedtls_mpi>, a: Ptr<mbedtls_mpi>, b: uint64): int32;
+	extern function mbedtls_mpi_add_int(x: Ptr<mbedtls_mpi>, a: Ptr<mbedtls_mpi>, b: int64): int32;
+	extern function mbedtls_mpi_div_int(q: Ptr<mbedtls_mpi>, r: Ptr<mbedtls_mpi>, a: Ptr<mbedtls_mpi>, b: int64): int32;
+
+	extern function msBigIntFail(message: string): never;
+	extern function msBigIntRangeFail(value: string, lo: int64, hi: int64): never;
+	extern function outOfMemory(): never from "msRaiseOutOfMemory";
+	extern function msFloat64Bits(d: float64): uint64;
+	extern function msBitsFloat64(bits: uint64): float64;
+	extern function newBytes(length: int64): string from "msStringNewUninit";
+	extern function zeroBytes(length: int64): string from "msStringNewLen";
+	extern function copyBytes(dst: Ptr<uint8>, at: int64, src: Readonly<Span<uint8>>, from: int64, n: int64): void from "msMemCopyTo";
+	extern function msStringMarkAscii(s: string): void;
 
 	const tooLarge = "Maximum BigInt size exceeded";
 	const shiftSaturation: uint64 = 1099511627776;
@@ -57,7 +69,7 @@ when (!bare && !solana) {
 		if (d == Infinity) return -1;
 		if (d == -Infinity) return 1;
 		const whole = Math.floor(d);
-		const c = compare(a, msBigIntFromFloat64(whole));
+		const c = compare(a, fromFloat64(whole));
 		if (c != 0) return c;
 		return whole == d ? 0 : -1;
 	}
@@ -112,7 +124,7 @@ when (!bare && !solana) {
 
 	@exportName("msBigIntNeg")
 	function neg(a: bigint): bigint {
-		const r = msBigIntFromInt64(0);
+		const r = fromInt64(0);
 		checked(mbedtls_mpi_sub_mpi(msBigIntMpi(r), msBigIntMpi(r), msBigIntMpi(a)));
 		return r;
 	}
@@ -127,7 +139,7 @@ when (!bare && !solana) {
 	@exportName("msBigIntPow")
 	function pow(a: bigint, b: bigint): bigint {
 		if (isNegative(b)) throw new RangeError("Exponent must be non-negative");
-		const r = msBigIntFromInt64(1);
+		const r = fromInt64(1);
 		const t = msBigIntNew();
 		const bits = mbedtls_mpi_bitlen(msBigIntMpi(b));
 		for (let i = bits; i > 0; i--) {
@@ -147,7 +159,7 @@ when (!bare && !solana) {
 			checked(mbedtls_mpi_write_binary(msBigIntMpi(x), bytes));
 			return;
 		}
-		const wrap = msBigIntFromInt64(1);
+		const wrap = fromInt64(1);
 		checked(mbedtls_mpi_shift_l(msBigIntMpi(wrap), 8 * width));
 		checked(mbedtls_mpi_add_mpi(msBigIntMpi(wrap), msBigIntMpi(wrap), msBigIntMpi(x)));
 		checked(mbedtls_mpi_write_binary(msBigIntMpi(wrap), bytes));
@@ -157,7 +169,7 @@ when (!bare && !solana) {
 		const r = msBigIntNew();
 		checked(mbedtls_mpi_read_binary(msBigIntMpi(r), bytes));
 		if ((bytes[0] & 0x80) != 0) {
-			const wrap = msBigIntFromInt64(1);
+			const wrap = fromInt64(1);
 			checked(mbedtls_mpi_shift_l(msBigIntMpi(wrap), 8 * (bytes.length as uint64)));
 			checked(mbedtls_mpi_sub_mpi(msBigIntMpi(r), msBigIntMpi(r), msBigIntMpi(wrap)));
 		}
@@ -205,7 +217,7 @@ when (!bare && !solana) {
 
 	function shiftRight(a: bigint, n: uint64): bigint {
 		const negative = isNegative(a);
-		if (n >= mbedtls_mpi_bitlen(msBigIntMpi(a))) return msBigIntFromInt64(negative ? -1 : 0);
+		if (n >= mbedtls_mpi_bitlen(msBigIntMpi(a))) return fromInt64(negative ? -1 : 0);
 		const r = copyOf(a);
 		checked(mbedtls_mpi_shift_r(msBigIntMpi(r), n));
 		if (negative && mbedtls_mpi_lsb(msBigIntMpi(a)) < n) {
@@ -227,7 +239,7 @@ when (!bare && !solana) {
 	}
 
 	function powerOfTwo(bits: uint64): bigint {
-		const p = msBigIntFromInt64(1);
+		const p = fromInt64(1);
 		checked(mbedtls_mpi_shift_l(msBigIntMpi(p), bits));
 		return p;
 	}
@@ -251,5 +263,408 @@ when (!bare && !solana) {
 			checked(mbedtls_mpi_sub_mpi(msBigIntMpi(u), msBigIntMpi(u), msBigIntMpi(p)));
 		}
 		return u;
+	}
+
+	const cannotConvert = "cannot convert string to a BigInt";
+	const notInteger = "the number cannot be converted to a BigInt because it is not an integer";
+	const int64Max: uint64 = 0x7FFFFFFFFFFFFFFF;
+	const alphabet = "0123456789abcdefghijklmnopqrstuvwxyz";
+
+	function required(rc: int32): void {
+		if (rc != 0) outOfMemory();
+	}
+
+	function negated(a: bigint): bigint {
+		const r = fromInt64(0);
+		required(mbedtls_mpi_sub_mpi(msBigIntMpi(r), msBigIntMpi(r), msBigIntMpi(a)));
+		return r;
+	}
+
+	@exportName("msBigIntFromInt64")
+	function fromInt64(v: int64): bigint {
+		const r = msBigIntNew();
+		required(mbedtls_mpi_lset(msBigIntMpi(r), v));
+		return r;
+	}
+
+	@exportName("msBigIntFromUint64")
+	function fromUint64(v: uint64): bigint {
+		if (v <= int64Max) return fromInt64(v as int64);
+		let bytes: uint8[8] = [];
+		for (let i: uint64 = 0; i < 8; i++) bytes[i] = ((v >> (56 - 8 * i)) & 0xff) as uint8;
+		const r = msBigIntNew();
+		required(mbedtls_mpi_read_binary(msBigIntMpi(r), bytes));
+		return r;
+	}
+
+	@exportName("msBigIntFromFloat64")
+	function fromFloat64(v: float64): bigint {
+		const bits = msFloat64Bits(v);
+		const exponent = ((bits >> 52) & 0x7ff) as int64;
+		const fraction = bits & 0xFFFFFFFFFFFFF;
+		if (exponent == 0x7ff) msBigIntFail(notInteger);
+		if (exponent == 0) {
+			if (fraction != 0) msBigIntFail(notInteger);
+			return fromInt64(0);
+		}
+		let mantissa = fraction | 0x10000000000000;
+		const scale = exponent - 1075;
+		if (scale < 0) {
+			const dropped = (-scale) as uint64;
+			if (dropped > 52 || (mantissa & (((1 as uint64) << dropped) - 1)) != 0) {
+				msBigIntFail(notInteger);
+			}
+			mantissa = mantissa >> dropped;
+		}
+		const r = fromInt64(mantissa as int64);
+		if (scale > 0) required(mbedtls_mpi_shift_l(msBigIntMpi(r), scale as uint64));
+		return (bits >> 63) != 0 ? negated(r) : r;
+	}
+
+	struct DigitRun {
+		from: int64;
+		to: int64;
+		count: int64;
+		radix: int32;
+		negative: boolean;
+		valid: boolean;
+	}
+
+	function isSpace(c: uint8): boolean {
+		return c == 32 || (c >= 9 && c <= 13);
+	}
+
+	function digitOf(c: uint8): int32 {
+		if (c >= 48 && c <= 57) return (c as int32) - 48;
+		const lower = (c | 32) as int32;
+		return lower >= 97 && lower <= 122 ? lower - 87 : 36;
+	}
+
+	function digitByte(digit: uint64): uint8 {
+		return ((alphabet as cstring) as Ptr<uint8>)[digit];
+	}
+
+	function prefixRadix(text: Readonly<Span<uint8>>, from: int64, to: int64): int32 {
+		if (to - from < 2 || text[from] != 48) return 10;
+		const c = text[from + 1] | 32;
+		return c == 120 ? 16 : c == 111 ? 8 : c == 98 ? 2 : 10;
+	}
+
+	function bitsPerDigit(radix: int32): uint64 {
+		return radix == 2 ? 1 : radix == 4 ? 2 : radix == 8 ? 3 : radix == 16 ? 4 : radix == 32 ? 5 : 0;
+	}
+
+	function textDigits(text: Readonly<Span<uint8>>): DigitRun {
+		let from: int64 = 0;
+		let to = text.length as int64;
+		while (from < to && isSpace(text[from])) from += 1;
+		while (to > from && isSpace(text[to - 1])) to -= 1;
+		if (from == to) return { from, to, count: 0, radix: 10, negative: false, valid: true };
+		const radix = prefixRadix(text, from, to);
+		let negative = false;
+		if (radix != 10) {
+			from += 2;
+		} else if (text[from] == 45 || text[from] == 43) {
+			negative = text[from] == 45;
+			from += 1;
+		}
+		let valid = from < to;
+		for (let i = from; i < to && valid; i++) valid = digitOf(text[i]) < radix;
+		return { from, to, count: to - from, radix, negative, valid };
+	}
+
+	function literalDigits(text: Readonly<Span<uint8>>): DigitRun {
+		let from: int64 = 0;
+		let to = text.length as int64;
+		while (from < to && isSpace(text[from])) from += 1;
+		while (to > from && isSpace(text[to - 1])) to -= 1;
+		if (to > from && text[to - 1] == 110) to -= 1;
+		let negative = false;
+		if (to > from && (text[from] == 45 || text[from] == 43)) {
+			negative = text[from] == 45;
+			from += 1;
+		}
+		const radix = prefixRadix(text, from, to);
+		if (radix != 10) from += 2;
+		let count: int64 = 0;
+		let valid = true;
+		for (let i = from; i < to; i++) {
+			if (text[i] == 95) continue;
+			if (digitOf(text[i]) >= radix) valid = false;
+			count += 1;
+		}
+		return { from, to, count, radix, negative, valid: valid && !(negative && count == 0) };
+	}
+
+	function packedValue(text: Readonly<Span<uint8>>, run: DigitRun, shift: uint64): bigint | null {
+		const width = (((run.count as uint64) * shift + 7) >> 3) as int64;
+		const packed = zeroBytes(width);
+		const bytes = (packed as cstring) as Ptr<uint8>;
+		let bit: uint64 = 0;
+		for (let i = run.to; i > run.from; i--) {
+			if (text[i - 1] == 95) continue;
+			const digit = digitOf(text[i - 1]) as uint64;
+			const at = width - 1 - ((bit >> 3) as int64);
+			const offset = bit & 7;
+			bytes[at] = bytes[at] | ((digit << offset) & 0xff) as uint8;
+			if (offset + shift > 8) bytes[at - 1] = bytes[at - 1] | (digit >> (8 - offset)) as uint8;
+			bit += shift;
+		}
+		const r = msBigIntNew();
+		if (mbedtls_mpi_read_binary(msBigIntMpi(r), packed.asBytes()) != 0) return null;
+		return run.negative ? negated(r) : r;
+	}
+
+	function absorbed(r: bigint, scale: int64, chunk: int64): boolean {
+		return mbedtls_mpi_mul_int(msBigIntMpi(r), msBigIntMpi(r), scale as uint64) == 0
+			&& mbedtls_mpi_add_int(msBigIntMpi(r), msBigIntMpi(r), chunk) == 0;
+	}
+
+	function chunkedValue(text: Readonly<Span<uint8>>, run: DigitRun): bigint | null {
+		const radix = run.radix as int64;
+		const limit = (int64Max as int64) / radix;
+		let r: bigint | null = null;
+		let chunk: int64 = 0;
+		let scale: int64 = 1;
+		for (let i = run.from; i < run.to; i++) {
+			if (text[i] == 95) continue;
+			chunk = chunk * radix + (digitOf(text[i]) as int64);
+			scale *= radix;
+			if (scale > limit) {
+				const signed = run.negative ? -chunk : chunk;
+				if (r == null) {
+					r = fromInt64(signed);
+				} else if (!absorbed(r, scale, signed)) {
+					return null;
+				}
+				chunk = 0;
+				scale = 1;
+			}
+		}
+		const signed = run.negative ? -chunk : chunk;
+		if (r == null) return fromInt64(signed);
+		if (scale > 1 && !absorbed(r, scale, signed)) return null;
+		return r;
+	}
+
+	function digitsValue(text: Readonly<Span<uint8>>, run: DigitRun): bigint | null {
+		if (run.count == 0) return fromInt64(0);
+		const shift = bitsPerDigit(run.radix);
+		return shift > 0 ? packedValue(text, run, shift) : chunkedValue(text, run);
+	}
+
+	@exportName("msBigIntFromLit")
+	function fromLiteral(text: string): bigint {
+		const bytes = text.asBytes();
+		const run = literalDigits(bytes);
+		if (!run.valid) msBigIntFail(cannotConvert);
+		const r = digitsValue(bytes, run);
+		if (r == null) msBigIntFail(cannotConvert);
+		return r;
+	}
+
+	export function parsed(text: string): bigint | null {
+		const bytes = text.asBytes();
+		const run = textDigits(bytes);
+		if (!run.valid) return null;
+		const r = digitsValue(bytes, run);
+		if (r == null) throw new RangeError(tooLarge);
+		return r;
+	}
+
+	function packedText(a: bigint, shift: uint64): string {
+		const bits = mbedtls_mpi_bitlen(msBigIntMpi(a));
+		if (bits == 0) return "0";
+		let src = mbedtls_mpi_size(msBigIntMpi(a));
+		const packed = newBytes(src as int64);
+		const bytes = (packed as cstring) as Ptr<uint8>;
+		required(writeBinary(msBigIntMpi(a), bytes, src));
+		const sign: int64 = isNegative(a) ? 1 : 0;
+		const count = ((bits + shift - 1) / shift) as int64;
+		const result = newBytes(sign + count);
+		const digits = (result as cstring) as Ptr<uint8>;
+		if (sign == 1) digits[0] = 45;
+		const mask = ((1 as uint64) << shift) - 1;
+		let window: uint64 = 0;
+		let held: uint64 = 0;
+		for (let at = sign + count - 1; at >= sign; at--) {
+			if (held < shift) {
+				if (src > 0) {
+					src -= 1;
+					window = window | ((bytes[src] as uint64) << held);
+				}
+				held += 8;
+			}
+			digits[at] = digitByte(window & mask);
+			window = window >> shift;
+			held -= shift;
+		}
+		msStringMarkAscii(result);
+		return result;
+	}
+
+	function lowWord(x: bigint): uint64 {
+		let word: uint64 = 0;
+		if (mbedtls_mpi_bitlen(msBigIntMpi(x)) > 64) {
+			for (let i: uint64 = 0; i < 64; i++) {
+				word = word | ((mbedtls_mpi_get_bit(msBigIntMpi(x), i) as uint64) << i);
+			}
+			return word;
+		}
+		let bytes: uint8[8] = [];
+		required(mbedtls_mpi_write_binary(msBigIntMpi(x), bytes));
+		for (let i = 0; i < 8; i++) word = (word << 8) | (bytes[i] as uint64);
+		return word;
+	}
+
+	function wordText(word: uint64, radix: int32, negative: boolean, suffix: boolean): string {
+		let scratch: uint8[66] = [];
+		const digits = (scratch as Span<uint8>) as Ptr<uint8>;
+		const base = radix as uint64;
+		let at: int64 = 66;
+		if (suffix) {
+			at -= 1;
+			digits[at] = 110;
+		}
+		let rest = word;
+		while (true) {
+			at -= 1;
+			digits[at] = digitByte(rest % base);
+			rest = rest / base;
+			if (rest == 0) break;
+		}
+		if (negative) {
+			at -= 1;
+			digits[at] = 45;
+		}
+		const result = newBytes(66 - at);
+		copyBytes((result as cstring) as Ptr<uint8>, 0, scratch, at, 66 - at);
+		msStringMarkAscii(result);
+		return result;
+	}
+
+	function dividedWords(words: Ptr<uint32>, from: int64, to: int64, divisor: uint64): uint64 {
+		let rest: uint64 = 0;
+		for (let i = from; i < to; i++) {
+			const current = (rest << 32) | (words[i] as uint64);
+			words[i] = (current / divisor) as uint32;
+			rest = current % divisor;
+		}
+		return rest;
+	}
+
+	function chunkedText(a: bigint, radix: int32, suffix: boolean): string {
+		const negative = isNegative(a);
+		const length = mbedtls_mpi_bitlen(msBigIntMpi(a));
+		if (length <= 64) return wordText(lowWord(a), radix, negative, suffix);
+		const base = radix as uint64;
+		let chunk = base;
+		let width: int32 = 1;
+		while (chunk * base <= 0xFFFFFFFF) {
+			chunk *= base;
+			width += 1;
+		}
+		const count = ((length + 31) >> 5) as int64;
+		const packed = newBytes(count * 4);
+		const bytes = (packed as cstring) as Ptr<uint8>;
+		required(writeBinary(msBigIntMpi(a), bytes, (count * 4) as uint64));
+		const words = bytes as Ptr<uint32>;
+		for (let i: int64 = 0; i < count; i++) {
+			const b = bytes + i * 4;
+			words[i] = ((b[0] as uint32) << 24) | ((b[1] as uint32) << 16) | ((b[2] as uint32) << 8) | (b[3] as uint32);
+		}
+		const cap = (length as int64) + 2;
+		const scratch = newBytes(cap);
+		const digits = (scratch as cstring) as Ptr<uint8>;
+		let at = cap;
+		if (suffix) {
+			at -= 1;
+			digits[at] = 110;
+		}
+		let top: int64 = 0;
+		while (top < count) {
+			let rest = radix == 10 ? dividedWords(words, top, count, 1000000000) : dividedWords(words, top, count, chunk);
+			while (top < count && words[top] == 0) top += 1;
+			const more = top < count;
+			for (let i: int32 = 0; i < width && (more || rest > 0); i++) {
+				at -= 1;
+				digits[at] = digitByte(rest % base);
+				rest = rest / base;
+			}
+		}
+		if (negative) {
+			at -= 1;
+			digits[at] = 45;
+		}
+		const result = newBytes(cap - at);
+		copyBytes((result as cstring) as Ptr<uint8>, 0, scratch.asBytes(), at, cap - at);
+		msStringMarkAscii(result);
+		return result;
+	}
+
+	@exportName("msBigIntToString")
+	function radixText(a: bigint, radix: int32): string {
+		if (radix < 2 || radix > 36) msBigIntFail("toString() radix must be between 2 and 36");
+		const shift = bitsPerDigit(radix);
+		return shift > 0 ? packedText(a, shift) : chunkedText(a, radix, false);
+	}
+
+	@exportName("msBigIntToDebugString")
+	function debugText(a: bigint): string {
+		return chunkedText(a, 10, true);
+	}
+
+	@exportName("msBigIntToInt64")
+	function toInt64(a: bigint): int64 {
+		const low = lowWord(a);
+		const bits = isNegative(a) ? (0 as uint64) - low : low;
+		return bits > int64Max ? -((~bits) as int64) - 1 : bits as int64;
+	}
+
+	function roundedTop(a: bigint, length: uint64, keep: uint64): uint64 {
+		const shift = length - keep;
+		let m: uint64 = 0;
+		for (let i = length; i > shift; i--) {
+			m = (m << 1) | (mbedtls_mpi_get_bit(msBigIntMpi(a), i - 1) as uint64);
+		}
+		const half = mbedtls_mpi_get_bit(msBigIntMpi(a), shift - 1) == 1;
+		const sticky = mbedtls_mpi_lsb(msBigIntMpi(a)) < shift - 1;
+		if (half && (sticky || (m & 1) != 0)) m += 1;
+		return m;
+	}
+
+	function powerOfTwoFloat(exponent: uint64): float64 {
+		return exponent > 1023 ? Infinity : msBitsFloat64((1023 + exponent) << 52);
+	}
+
+	@exportName("msBigIntToFloat64")
+	function toFloat64(a: bigint): float64 {
+		const length = mbedtls_mpi_bitlen(msBigIntMpi(a));
+		if (length <= 53) return toInt64(a) as float64;
+		const r = (roundedTop(a, length, 53) as float64) * powerOfTwoFloat(length - 53);
+		return isNegative(a) ? -r : r;
+	}
+
+	@exportName("msBigIntToFloat32")
+	function toFloat32(a: bigint): float32 {
+		const length = mbedtls_mpi_bitlen(msBigIntMpi(a));
+		if (length <= 24) return toInt64(a) as float32;
+		const shift = length - 24;
+		const m = roundedTop(a, length, 24) as float64;
+		const r = (shift > 128 ? Infinity : m * powerOfTwoFloat(shift)) as float32;
+		return isNegative(a) ? -r : r;
+	}
+
+	@exportName("msBigIntToSigned")
+	function toSigned(a: bigint, bits: int32): int64 {
+		const length = mbedtls_mpi_bitlen(msBigIntMpi(a));
+		const width = (bits - 1) as uint64;
+		const fits = length <= width
+			|| (isNegative(a) && length == width + 1 && mbedtls_mpi_lsb(msBigIntMpi(a)) == width);
+		if (!fits) {
+			const high = (((1 as uint64) << width) - 1) as int64;
+			msBigIntRangeFail(chunkedText(a, 10, false), -high - 1, high);
+		}
+		return toInt64(a);
 	}
 }

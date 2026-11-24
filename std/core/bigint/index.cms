@@ -1,5 +1,5 @@
 when (!bare && !solana) {
-	import { wrapSigned, wrapUnsigned } from "./ops";
+	import { wrapSigned, wrapUnsigned, parsed } from "./ops";
 	@include("runtime/bigint/bigint.h");
 
 	// mbedTLS bignum only — no PSA/TLS sources are pulled in by this module.
@@ -82,8 +82,6 @@ when (!bare && !solana) {
 	extern function msBigIntFromInt64(v: int64): bigint;
 	@compilerFunc
 	extern function msBigIntFromUint64(v: uint64): bigint;
-	extern function msBigIntParses(s: string): boolean;
-	extern function msBigIntParse(s: string): bigint;
 
 	export function toString(this b: bigint, radix: int32 = 10): string {
 		if (radix < 2 || radix > 36) throw new RangeError("toString() radix argument must be between 2 and 36");
@@ -91,8 +89,9 @@ when (!bare && !solana) {
 	}
 
 	export function BigInt(v: string): bigint {
-		if (!msBigIntParses(v)) throw new SyntaxError("Cannot convert " + v + " to a BigInt");
-		return msBigIntParse(v);
+		const r = parsed(v);
+		if (r == null) throw new SyntaxError("Cannot convert " + v + " to a BigInt");
+		return r;
 	}
 
 	export function BigInt(v: float64): bigint { return v as bigint; }
