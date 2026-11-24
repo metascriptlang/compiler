@@ -34,6 +34,49 @@ function two(prev: number | null): number { return 2; }
 const s = memo<number>(two);
 `;
 
+const SRC_NULL_LAMBDA = `
+function take(f: () => number | null): void { }
+take((): null => null);
+`;
+
+const SRC_NULL_NAMED = `
+function take(f: () => string | null): void { }
+function nothing(): null { return null; }
+take(nothing);
+`;
+
+const SRC_NULL_ASSIGNED = `
+class Holder { cb: (() => number | null) | null = null; }
+function nothing(): null { return null; }
+const h = new Holder();
+h.cb = nothing;
+const q: () => number | null = (): null => null;
+`;
+
+const SRC_NULL_PARAM_NARROW = `
+function take(f: (x: number | null) => void): void { }
+function wants(x: null): void { }
+take(wants);
+`;
+
+const SRC_NULL_PARAM_WIDE = `
+function take(f: (x: null) => void): void { }
+function wants(x: number | null): void { }
+take(wants);
+`;
+
+const SRC_NULL_ACCEPTED = `
+function take(f: () => number | null): void { }
+function takeParam(f: (x: number | null) => void): void { }
+function none(): number | null { return null; }
+function wants(x: number | null): void { }
+take(none);
+take((): number | null => null);
+take(() => null);
+takeParam(wants);
+takeParam((x: number | null): void => { });
+`;
+
 const SRC_WRAPPED = `
 function take(f: () => number | null): void { }
 function run(f: () => void): void { f(); }
@@ -101,4 +144,30 @@ test "a function returning cstring into a string-returning slot names the copyin
 test "a lambda returning cstring into a string-returning slot is told to write as string" {
 	const text = errorsOf(SRC_CSTRING_RESULT);
 	assert text.contains("the C buffer has to be copied where the call returns. Write 'as string' on the lambda's result"), "the cstring lambda must be told to copy: " + text;
+}
+
+test "a null-returning lambda in a value nullable-return slot is refused with both fixes" {
+	const text = errorsOf(SRC_NULL_LAMBDA);
+	assert text.contains("a function returning 'null' cannot fill a slot returning 'number | null': the result would need a conversion. Leave out the lambda's return type, or declare it as the union"), "the lambda must get both fixes: " + text;
+}
+
+test "a null-returning function in a value nullable-return slot names the lambda" {
+	const text = errorsOf(SRC_NULL_NAMED);
+	assert text.contains("a function returning 'null' cannot fill a slot returning 'string | null': the result would need a conversion. Pass a lambda (() => nothing()) or declare nothing's return type as the union"), "take(nothing) must explain the wrap: " + text;
+}
+
+test "a null-returning function stored in a field or a variable is refused" {
+	const text = errorsOf(SRC_NULL_ASSIGNED);
+	assert text.contains("cannot fill a slot returning 'number | null'"), "the stores must be refused: " + text;
+	assert text.split("is not assignable to type").length >= 3, "both the field and the variable must be refused: " + text;
+}
+
+test "a null parameter and a nullable parameter are different slots in either direction" {
+	assert errorsOf(SRC_NULL_PARAM_NARROW).length > 0, "(x: null) must not fill (x: number | null)";
+	assert errorsOf(SRC_NULL_PARAM_WIDE).length > 0, "(x: number | null) must not fill (x: null)";
+}
+
+test "a nullable-return and nullable-parameter function fills the same slot" {
+	const result = checkOnly(SRC_NULL_ACCEPTED);
+	assert result.errors.length == 0, "the same-representation functions must check: " + result.errors.join("\n");
 }
