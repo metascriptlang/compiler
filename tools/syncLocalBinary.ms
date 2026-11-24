@@ -13,7 +13,6 @@
 import { argv, cwd, env, execFileResult, exit, platform } from "std/process";
 import { chmod, copyFile, ensureDir, exists, fileSize, isDir, modifiedTime, readDir, readFile, readFileBytes, realpath, removeAll, rename, writeFile } from "std/fs";
 import { rawString } from "std/core/buffer/bytes";
-import { renameNoReplace as renameWithoutReplacing } from "./managedToolchain/nativePublication";
 
 const windows = platform == "windows";
 
@@ -418,8 +417,9 @@ function probeBundle(bundle: string, scratch: string): string {
 	return "";
 }
 
-function renameNoReplace(from: string, to: string): string {
-	const moved = renameWithoutReplacing(from, to);
+function publishOntoAbsent(from: string, to: string): string {
+	if (exists(to)) return `${to} appeared during the sync`;
+	const moved = rename(from, to);
 	return moved.ok ? "" : moved.error.message;
 }
 
@@ -460,7 +460,7 @@ function syncToolchain(): void {
 		removeAll(scratch);
 		die(refused);
 	}
-	const moved = renameNoReplace(staged, to);
+	const moved = publishOntoAbsent(staged, to);
 	removeAll(scratch);
 	if (moved != "") die(`cannot publish ${staged} as ${to}: ${moved}`);
 	console.log(`synced msc-toolchain ${identity.slice(0, 12)} → ${to}`);
