@@ -97,6 +97,17 @@ const box = new Box<int32>(7);
 console.log(\`\${box.value} \${host().length > 0}\`);
 `;
 
+const patternLib = `@import("node:crypto", { createHash });
+extern function digestHex(algorithm: string, text: string): string from "createHash(#).update(#).digest('hex')";
+
+export function shortHash(text: string): string { return digestHex("sha256", text).slice(0, 8); }
+`;
+
+const patternMain = `import { shortHash } from "./lib";
+
+console.log(shortHash("a"));
+`;
+
 const splitEntry = "const t = process.argv[1], m = require(t + '/_manifest.json').modules.find((x) => x.source.endsWith('/main.ms')); import(t + '/' + m.out);";
 
 test "a host module reached only from compile-time code is not imported by the bundle" {
@@ -145,4 +156,15 @@ test "a generic instance file imports no host binding its code does not name" {
 	const lib = treeFile(dir, "lib.ms");
 	assert lib.includes("import { hostname } from \"node:os\";"), lib.startsWith("FAILED") ? lib : importLines(lib);
 	assert runNode(["-e", splitEntry, `${dir}/tree`], dir) == "7 true";
+}
+
+test "a host binding named only inside an extern pattern is imported by the split file and by the bundle" {
+	const dir = sandbox("splitPattern", ["main.ms", patternMain, "lib.jms", patternLib]);
+	const built = msc(dir, ["build", "--target=js", "--split", `--output=${dir}/tree`, "main.ms"]);
+	assert !built.startsWith("FAILED"), built;
+	const lib = treeFile(dir, "lib.jms");
+	assert lib.includes("import { createHash } from \"node:crypto\";"), lib.startsWith("FAILED") ? lib : importLines(lib);
+	assert runNode(["-e", splitEntry, `${dir}/tree`], dir) == "ca978112";
+	const bundled = bundle(dir);
+	assert bundled.includes("import { createHash } from \"node:crypto\";"), importLines(bundled);
 }
