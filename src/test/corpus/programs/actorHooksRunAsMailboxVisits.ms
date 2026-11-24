@@ -1,4 +1,4 @@
-// @xfail(raiser): the Raiser's std/actor (index.rms) keeps link, trapExits, monitor and setIdleTimeout inert, so no onExit, onDown or onIdle reaches its actors: every count prints 0
+// @xfail(raiser): the checker refuses link/stop in an actor method on the Raiser, because the Raiser msActorLink and msActorStop reach module state (actorCellsTable): inbox 2026-11-23-raiser-stop-inside-an-actor-method-is-refused-for-module-state
 // @stdout: exit hook awaited and restarted: restarts=1 replaced=true
 // @stdout: a call queued behind the exit saw the restart: true
 // @stdout: down hook called a function value: last=killed downs=1
