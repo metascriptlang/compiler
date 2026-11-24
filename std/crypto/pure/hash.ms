@@ -140,15 +140,27 @@ function writeBitLength(block: Span<uint8>, at: int32, length: number, md5: bool
 		high = (bytes >> 29) as uint32;
 		low = (bytes << 3) as uint32;
 	}
-	for (let i = 0; i < 4; i++) {
-		const shift = (8 * i) as uint32;
-		if (md5) {
-			block[at + i] = ((low >> shift) & 255) as uint8;
-			block[at + 4 + i] = ((high >> shift) & 255) as uint8;
-		} else {
-			block[at + 7 - i] = ((low >> shift) & 255) as uint8;
-			block[at + 3 - i] = ((high >> shift) & 255) as uint8;
-		}
+	if (at < 0 || at + 8 > block.length) unreachable("hash: the length outside its block");
+	const first = md5 ? low : high;
+	const second = md5 ? high : low;
+	if (md5) {
+		block[at] = (first & 255) as uint8;
+		block[at + 1] = ((first >> 8) & 255) as uint8;
+		block[at + 2] = ((first >> 16) & 255) as uint8;
+		block[at + 3] = (first >> 24) as uint8;
+		block[at + 4] = (second & 255) as uint8;
+		block[at + 5] = ((second >> 8) & 255) as uint8;
+		block[at + 6] = ((second >> 16) & 255) as uint8;
+		block[at + 7] = (second >> 24) as uint8;
+	} else {
+		block[at] = (first >> 24) as uint8;
+		block[at + 1] = ((first >> 16) & 255) as uint8;
+		block[at + 2] = ((first >> 8) & 255) as uint8;
+		block[at + 3] = (first & 255) as uint8;
+		block[at + 4] = (second >> 24) as uint8;
+		block[at + 5] = ((second >> 16) & 255) as uint8;
+		block[at + 6] = ((second >> 8) & 255) as uint8;
+		block[at + 7] = (second & 255) as uint8;
 	}
 }
 
@@ -157,18 +169,22 @@ when (!js) {
 	 * Pads the last `filled` bytes of a message of `length` bytes in `block`: 0x80, zeros, then the
 	 * length in bits in the last eight bytes. The blocks to compress.
 	 */
-	function padInto(block: Span<uint8>, filled: int32, size: int32, length: number, md5: boolean): int32 {
+	function padInto(block: Span<uint8>, filled: int32, size: int32, length: number, md5: boolean, zeroed: boolean): int32 {
 		const lengthBytes = size == 128 ? 16 : 8;
-		block[filled] = 0x80;
 		const blocks = ((filled + lengthBytes) / size) as int32 + 1;
 		const end = blocks * size;
-		for (let i = filled + 1; i < end - 8; i++) block[i] = 0;
+		if (filled < 0 || end > block.length) unreachable("hash: padding outside the pending block");
+		const tail: Span<uint8> = block[filled..block.length];
+		tail[0] = 0x80;
+		if (!zeroed) {
+			for (let i = 1; i < tail.length; i++) tail[i] = 0;
+		}
 		writeBitLength(block, end - 8, length, md5);
 		return blocks;
 	}
 
 	function compressPadded(h: HashState, md5: boolean): void {
-		const blocks = padInto(h.block, h.filled, h.blockSize, h.length, md5);
+		const blocks = padInto(h.block, h.filled, h.blockSize, h.length, md5, false);
 		compressRun(h, h.block, 0, blocks);
 	}
 } else {
@@ -191,50 +207,48 @@ when (!js) {
 }
 
 /** The first `words` chaining words as digest bytes: little-endian words for MD5, big-endian for the others. */
-function writeDigest(state: Readonly<Span<uint32>>, out: Span<uint8>, words: int32, md5: boolean): void {
+export function writeDigest(state: Readonly<Span<uint32>>, out: Span<uint8>, words: int32, md5: boolean): void {
 	for (let w = 0; w < words; w++) {
+		const at = 4 * w;
+		if (w >= state.length || at < 0 || at + 4 > out.length) unreachable("hash: digest outside its output");
 		const word = state[w];
 		if (md5) {
-			out[4 * w] = (word & 255) as uint8;
-			out[4 * w + 1] = ((word >> 8) & 255) as uint8;
-			out[4 * w + 2] = ((word >> 16) & 255) as uint8;
-			out[4 * w + 3] = (word >> 24) as uint8;
+			out[at] = (word & 255) as uint8;
+			out[at + 1] = ((word >> 8) & 255) as uint8;
+			out[at + 2] = ((word >> 16) & 255) as uint8;
+			out[at + 3] = (word >> 24) as uint8;
 		} else {
-			out[4 * w] = (word >> 24) as uint8;
-			out[4 * w + 1] = ((word >> 16) & 255) as uint8;
-			out[4 * w + 2] = ((word >> 8) & 255) as uint8;
-			out[4 * w + 3] = (word & 255) as uint8;
+			out[at] = (word >> 24) as uint8;
+			out[at + 1] = ((word >> 16) & 255) as uint8;
+			out[at + 2] = ((word >> 8) & 255) as uint8;
+			out[at + 3] = (word & 255) as uint8;
 		}
 	}
 }
 
-when (js) {
-	/**
-	 * Lays out in `work`'s pending block the padding of a message of `size` bytes that follows the one block
-	 * `keyed` absorbed, so `hashShortInto` rewrites only the message bytes on each call.
-	 */
-	export function primeShort(keyed: Readonly<HashState>, work: HashState, size: int32): void {
-		const blockSize = work.blockSize;
-		if (keyed.filled != 0 || keyed.length != blockSize || size + (blockSize == 128 ? 17 : 9) > blockSize) {
-			throw new Error("internal: primeShort needs a state of one whole block and a message that pads into one more");
-		}
-		const block: Span<uint8> = work.block;
-		block[size] = 0x80;
-		for (let i = size + 1; i < blockSize - 8; i++) block[i] = 0;
-		writeBitLength(block, blockSize - 8, keyed.length + size, keyed.kind == kindMd5);
-		work.filled = 0;
-		work.finished = false;
+/**
+ * Lays out in `work`'s pending block the padding of a message of `size` bytes that follows the one block
+ * `keyed` absorbed, so `hashDigestAfter` rewrites only the message bytes on each call.
+ */
+export function primeShort(keyed: Readonly<HashState>, work: HashState, size: int32): void {
+	const blockSize = work.blockSize;
+	if (keyed.filled != 0 || keyed.length != blockSize || size + (blockSize == 128 ? 17 : 9) > blockSize) {
+		throw new Error("internal: primeShort needs a state of one whole block and a message that pads into one more");
 	}
+	const block: Span<uint8> = work.block;
+	block[size] = 0x80;
+	for (let i = size + 1; i < blockSize - 8; i++) block[i] = 0;
+	writeBitLength(block, blockSize - 8, keyed.length + size, keyed.kind == kindMd5);
+	work.filled = 0;
+	work.finished = false;
+}
 
-	/** The digest of the `size` bytes primed by `primeShort` after `keyed`'s block, into `out`; `out` may be `message`. */
-	export function hashShortInto(keyed: Readonly<HashState>, work: HashState, message: Readonly<Span<uint8>>, out: Span<uint8>): void {
-		const block: Span<uint8> = work.block;
-		const size = message.length as int32;
-		for (let i = 0; i < size; i++) block[i] = message[i];
-		for (let i = 0; i < 16; i++) work.state[i] = keyed.state[i];
-		compressRun(work, block, 0, 1);
-		writeDigest(work.state, out, work.outputSize >> 2, work.kind == kindMd5);
-	}
+/** Replaces the digest `work`'s chaining words hold by the digest of that digest as the message after `keyed`'s block, which `primeShort` padded. */
+export function hashDigestAfter(keyed: Readonly<HashState>, work: HashState): void {
+	const block: Span<uint8> = work.block;
+	writeDigest(work.state, block, work.outputSize >> 2, work.kind == kindMd5);
+	for (let i = 0; i < 16; i++) work.state[i] = keyed.state[i];
+	compressRun(work, block, 0, 1);
 }
 
 /** Pads, compresses the last block(s) and writes the digest to `out`; the state is finished afterwards. */
@@ -262,6 +276,28 @@ export function finishHash(h: HashState): uint8[] {
 // measured 7-10 ns faster at 64 B on arm64 than the shared path; with room for three blocks,
 // the shared path compresses the last whole block of the input with the padding.
 when (!js) {
+	/** Copies `tail` to the start of `block`, eight bytes under one guard and then the last few one by one. */
+	function copyTail(block: Span<uint8>, tail: HashBytes): void {
+		for (let i = 0; i + 8 <= tail.length; i += 8) {
+			if (i + 8 > block.length) unreachable("hash: a tail longer than its block");
+			block[i] = tail[i];
+			block[i + 1] = tail[i + 1];
+			block[i + 2] = tail[i + 2];
+			block[i + 3] = tail[i + 3];
+			block[i + 4] = tail[i + 4];
+			block[i + 5] = tail[i + 5];
+			block[i + 6] = tail[i + 6];
+			block[i + 7] = tail[i + 7];
+		}
+		const done = tail.length - (tail.length % 8);
+		const lastOut: Span<uint8> = block[done..block.length];
+		const last: HashBytes = tail[done..tail.length];
+		for (let i = 0; i < last.length; i++) {
+			if (i >= lastOut.length) unreachable("hash: a tail longer than its block");
+			lastOut[i] = last[i];
+		}
+	}
+
 	function digestWith(kind: int32, data: HashBytes, state: Span<uint32>, block: Span<uint8>, out: Span<uint8>): void {
 		const md5 = kind == kindMd5;
 		const size = kind == kindSha512 || kind == kindSha384 ? 128 : 64;
@@ -271,8 +307,8 @@ when (!js) {
 		if (direct > 0 && block.length >= 3 * size) direct -= 1;
 		compressWords(kind, state, data, 0, direct);
 		const rest = length - direct * size;
-		for (let i = 0; i < rest; i++) block[i] = data[direct * size + i];
-		const blocks = padInto(block, rest, size, length as number, md5);
+		copyTail(block, data[direct * size..length]);
+		const blocks = padInto(block, rest, size, length as number, md5, true);
 		compressWords(kind, state, block, 0, blocks);
 		writeDigest(state, out, hashOutputSize(kind) >> 2, md5);
 		wipeWords(state[0..stateWords(kind)]);
@@ -293,8 +329,8 @@ when (!js) {
 			else sha256HwBlocks(state, data, 0, full);
 		}
 		const rest = length - full * size;
-		for (let i = 0; i < rest; i++) block[i] = data[full * size + i];
-		const blocks = padInto(block, rest, size, length as number, false);
+		copyTail(block, data[full * size..length]);
+		const blocks = padInto(block, rest, size, length as number, false, true);
 		if (wide) sha512HwBlocks(state, block, 0, blocks);
 		else sha256HwBlocks(state, block, 0, blocks);
 		writeDigest(state, out, hashOutputSize(kind) >> 2, false);
@@ -314,6 +350,46 @@ when (!js) {
 		let state: uint32[8] = [0];
 		let block: uint8[192] = [0];
 		digestWith(kind, data, state, block, out);
+	}
+
+	/** HMAC of `data` under `key` into `out`, with the pads, both states and the inner digest on the stack. */
+	export function hmacStackInto(kind: int32, key: HashBytes, data: HashBytes, out: Span<uint8>): void {
+		const md5 = kind == kindMd5;
+		const size = kind == kindSha512 || kind == kindSha384 ? 128 : 64;
+		const digestSize = hashOutputSize(kind);
+		if (out.length < digestSize) throw new Error("hash: output is shorter than the digest");
+		let pad: uint8[128] = [0];
+		let block: uint8[256] = [0];
+		let state: uint32[16] = [0];
+		let innerDigest: uint8[64] = [0];
+		if (key.length > size) {
+			oneShot(kind, key, innerDigest);
+			for (let i = 0; i < 64; i++) pad[i] = i < digestSize ? innerDigest[i] : 0;
+		} else {
+			for (let i = 0; i < 128; i++) pad[i] = i < key.length ? key[i] : 0;
+		}
+		for (let i = 0; i < 128; i++) pad[i] = pad[i] ^ 0x36;
+		initWords(kind, state);
+		compressWords(kind, state, pad, 0, 1);
+		const length = data.length as int32;
+		const direct = (length / size) as int32;
+		compressWords(kind, state, data, 0, direct);
+		const rest = length - direct * size;
+		copyTail(block, data[direct * size..length]);
+		const innerBlocks = padInto(block, rest, size, (size + length) as number, md5, true);
+		compressWords(kind, state, block, 0, innerBlocks);
+		writeDigest(state, innerDigest, digestSize >> 2, md5);
+		for (let i = 0; i < 128; i++) pad[i] = pad[i] ^ (0x36 ^ 0x5c);
+		initWords(kind, state);
+		compressWords(kind, state, pad, 0, 1);
+		for (let i = 0; i < 64; i++) block[i] = innerDigest[i];
+		const outerBlocks = padInto(block, digestSize, size, (size + digestSize) as number, md5, false);
+		compressWords(kind, state, block, 0, outerBlocks);
+		writeDigest(state, out, digestSize >> 2, md5);
+		wipeWords(state);
+		wipeBytes(pad);
+		wipeBytes(block);
+		wipeBytes(innerDigest);
 	}
 }
 

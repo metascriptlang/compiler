@@ -1,9 +1,11 @@
 import { HashBytes, HashState, kindSha256, kindMd5, wipeHashState, hashOutputSize } from "./state";
-import { newHash, copyHash, updateHash, finishHash, finishHashInto, hashOf } from "./hash";
-when (js) {
-	import { primeShort, hashShortInto } from "./hash";
+import { newHash, copyHash, updateHash, finishHashInto, hashOf, primeShort, hashDigestAfter, writeDigest } from "./hash";
+import { wipeBytes, wipeWords } from "./secret";
+when (!js) {
+	import { hmacStackInto } from "./hash";
+} else {
+	import { finishHash } from "./hash";
 }
-import { wipeBytes } from "./secret";
 
 const pbkdf2MaxLength = 1048576;
 
@@ -89,15 +91,19 @@ export function finishHmac(hmac: HmacState): uint8[] {
 /** Writes the MAC of `data` under `key` to `out`, which holds at least the digest's size. */
 export function hmacInto(kind: int32, key: HashBytes, data: HashBytes, out: Span<uint8>): void {
 	requireKind(kind);
-	const inner = newHash(kind);
-	const outer = newHash(kind);
-	absorbPads(key, inner, outer);
-	updateHash(inner, data);
-	const innerDigest = finishHash(inner);
-	updateHash(outer, innerDigest);
-	wipeBytes(innerDigest);
-	finishHashInto(outer, out);
-	wipeHashState(outer);
+	when (!js) {
+		hmacStackInto(kind, key, data, out);
+	} else {
+		const inner = newHash(kind);
+		const outer = newHash(kind);
+		absorbPads(key, inner, outer);
+		updateHash(inner, data);
+		const innerDigest = finishHash(inner);
+		updateHash(outer, innerDigest);
+		wipeBytes(innerDigest);
+		finishHashInto(outer, out);
+		wipeHashState(outer);
+	}
 }
 
 export function hmacOf(kind: int32, key: HashBytes, data: HashBytes): uint8[] {
@@ -115,8 +121,9 @@ export function pbkdf2Of(kind: int32, password: Readonly<uint8[]>, salt: Readonl
 }
 
 /**
- * Derives `out.length` bytes of PBKDF2 into `out`. Each PRF call restarts one worker state from a keyed midstate and
- * digests into the same buffer it read, so a round allocates nothing; the secrets are wiped once at the end.
+ * Derives `out.length` bytes of PBKDF2 into `out`. Each PRF call restarts one worker state from a keyed midstate, and a
+ * round keeps its digest as chaining words, so it allocates nothing and writes bytes only into the next message block;
+ * the secrets are wiped once at the end.
  */
 export function pbkdf2Into(kind: int32, password: Readonly<uint8[]>, salt: Readonly<uint8[]>, iterations: int32, out: Span<uint8>): void {
 	const length = out.length as int32;
@@ -133,6 +140,8 @@ export function pbkdf2Into(kind: int32, password: Readonly<uint8[]>, salt: Reado
 	const u: Span<uint8> = running;
 	const counter = new Array<uint8>(4);
 	const counterBytes: Span<uint8> = counter;
+	const md5 = kind == kindMd5;
+	let sum: uint32[16] = [0];
 	let written = 0;
 	let index = 1;
 	while (written < length) {
@@ -146,24 +155,14 @@ export function pbkdf2Into(kind: int32, password: Readonly<uint8[]>, salt: Reado
 		copyHash(hmac.outerKeyed, work);
 		updateHash(work, u);
 		finishHashInto(work, u);
-		for (let i = 0; i < size; i++) block[i] = running[i];
-		when (js) {
-			primeShort(hmac.innerKeyed, work, size);
-		}
+		for (let i = 0; i < 16; i++) sum[i] = work.state[i];
+		primeShort(hmac.innerKeyed, work, size);
 		for (let round = 1; round < iterations; round++) {
-			when (js) {
-				hashShortInto(hmac.innerKeyed, work, u, u);
-				hashShortInto(hmac.outerKeyed, work, u, u);
-			} else {
-				copyHash(hmac.innerKeyed, work);
-				updateHash(work, u);
-				finishHashInto(work, u);
-				copyHash(hmac.outerKeyed, work);
-				updateHash(work, u);
-				finishHashInto(work, u);
-			}
-			for (let i = 0; i < size; i++) block[i] = block[i] ^ running[i];
+			hashDigestAfter(hmac.innerKeyed, work);
+			hashDigestAfter(hmac.outerKeyed, work);
+			for (let i = 0; i < 16; i++) sum[i] = sum[i] ^ work.state[i];
 		}
+		writeDigest(sum, block, size >> 2, md5);
 		for (let i = 0; i < size && written < length; i++) {
 			out[written] = block[i];
 			written += 1;
@@ -172,6 +171,7 @@ export function pbkdf2Into(kind: int32, password: Readonly<uint8[]>, salt: Reado
 	}
 	wipeBytes(block);
 	wipeBytes(running);
+	wipeWords(sum);
 	wipeHmac(hmac);
 }
 
