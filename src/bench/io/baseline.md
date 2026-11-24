@@ -358,6 +358,102 @@ to 16 KiB of freed blocks until it frees again or exits, where today any owner p
 M10). Swift takes its objects from the platform malloc (`524c8a3ac08` `stdlib/public/runtime/Heap.cpp`
 `swift_slowAlloc`); the libc arm ran 150 to 1130 ns on the ring rows.
 
+Changed 2026-11-23: a thread now acquires a region at its first free and the shared batches of regionless threads
+are gone (`msHeapSendAlone`, `msHeapPostAlone` deleted), so the without-a-region rows above no longer exist; the
+next section measures it.
+
+## Against Nim's allocator at its reference commit — rtx, 2026-11-22 to 2026-11-24
+
+The arms are compiled from source into one driver: `runtime/allocator.c` of the named commit, and Nim's allocator
+from the C that Nim `15dd34468` generates, its foreign threads calling `setupForeignThreadGc` (without it they
+crash, and with it each has a region). rtx, arms interleaved in one call, ns per block. Raw output, drivers and
+scripts: `~/metascript/.wt/runtime-allocator.probes/parity1122/` (`p4.out`, `p7.out`, `p8.out`, `trace2.md`,
+`trace6.md`, `trace7.md`); a row of one run is never compared with a row of another.
+
+What changed on 2026-11-23 (`9ae29790768`), before / after / Nim, load 6, medians of 5 (`p4.out`): a region at a
+thread's first free, an emptied small chunk left on its class list and queued for the timed return instead of
+shelved at the free, the owner's receive freeing a batch in runs of one chunk, an all-free chunk of cells of 128 B
+or more bumping again. Four freers on one owner's blocks, each without a region before: 32 B 79.4 / 17.7 / 37.3,
+2 KiB 128.5 / 22.2 / 31.5. A remote free from a thread that never allocated: 15.0 / 5.5 / 4.4 at 32 B,
+35.5 / 20.7 / 12.7 at 2 KiB. The owner's take after remote frees at 2 KiB: 42.3 / 18.8 / 22.5. The compiler emitting
+itself: 32.92 s after against 32.89 s before, peak RSS 5301 MB both.
+
+Where it stands, main (`runtime/allocator.c` of `958d802af3d`) / with the two changes below / Nim, 6 cores at load 5 to 12, medians of 7
+(`p7.out`):
+
+| row | 32 B | 256 B | 2 KiB |
+|---|---|---|---|
+| one thread, take and free with 64 live | 2.97 / 3.01 / 3.08 | 3.83 / 3.47 / 3.50 | 4.21 / 4.39 / 3.91 |
+| one thread, 1M taken then freed | 6.36 / 6.04 / 5.75 | 26.95 / 27.19 / 26.87 | 198.9 / 201.5 / 201.6 |
+| a free by another thread | 5.42 / 4.83 / 4.29 | 11.30 / 10.52 / 7.47 | 18.77 / 18.75 / 11.39 |
+| the owner's take after those frees | 3.27 / 3.19 / 1.98 | 9.05 / 9.58 / 17.05 | 17.16 / 19.20 / 21.47 |
+| the owner's own free, 1M in order | 1.52 / 1.52 / 1.37 | 10.15 / 10.64 / 5.53 | 13.66 / 14.75 / 9.79 |
+| four freers, a ring each | 17.12 / 18.60 / 34.84 | 19.06 / 16.30 / 32.23 | 24.30 / 23.50 / 32.14 |
+
+One thread with 64 live at the other sizes: 64 B 3.99 / 3.64 / 3.42, 128 B 4.29 / 4.14 / 3.42, 192 B
+4.58 / 3.98 / 3.39, 512 B 4.04 / 3.76 / 3.49, 1 KiB 3.95 / 3.79 / 3.44, 64 KiB 14.84 / 14.40 / 15.46 (minima
+13.46 / 13.46 / 10.75). Memory: 200,000 blocks of 2 KiB taken and freed, then as many of 256 B, peak at
+784 / 784 / 836 MB; four freers on a producer (21 repeats, `p8.out`) 24.3 / 23.2 / 31.7 ns and a 4.1 / 4.3 / 5.9 MB
+peak.
+
+The two changes of that table keep every program's result. A small chunk that regains room is linked behind its
+class's head chunk instead of in front of it: with the live blocks spanning more than one chunk, each free used to
+relist the full chunk and the next take to fill and unlink it again, 4,128,708 relists in 4.19M operations at 64 B
+against 1 with 16 live (`trace6.md`); behind the head the count falls 98%. A remote free appends to its open batch
+inline when that needs no post. The slowest take over 400,000 stale queue entries and the slowest timed return
+looked heavier with them in 11 repeats; counters of every list, queue, carve and OS request are identical in both
+arms and 41 repeats give the same tails (`p8.out`), so that was host load.
+
+A burst's pages went back late between 2026-11-23 and this change. With emptied chunks queued and moved at most
+16384 a turn, only the first turn's chunks took the first 10 s stamp and the rest waited a whole further generation.
+200,000 blocks of 2 KiB freed at once, resident MB at 10 / 12 / 16 / 23 / 30 s after the frees, the loop calling
+`msHeapIdleWaitMs` and `msHeapReturnUnused` as the dispatcher does (`m3curve.out`, oci-u, two runs alike): before
+2026-11-23 785 / 4 / 4 / 4 / 4; main 785 / 721 / 721 / 4 / 4 (64 MB at second 11, the rest at 22); with chunks
+moved in the same clock second sharing that second's stamp 785 / 4 / 4 / 4 / 4. 400,000 blocks of 256 B: 109 / 5,
+109 / 45 until second 22, 109 / 5 at 10 / 12 s. A host that only calls `msHeapReturnUnused` every 100 ms takes more
+than a second to move such a burst, so the part moved after the second turns over still waits a generation: 721 and
+657 MB at 12 s in two runs, back to 4 MB by 30 s, where the allocator before 2026-11-23 drained from second 11 to
+16; the mixed burst goes back at 12 s there too. Nim keeps all of it (785 and 109 MB flat for 40 s).
+
+What stays behind Nim, and why it stays:
+
+- A free by another thread. The claim, one compare-and-swap on the freed cell's second word after two reads of it,
+  is 2.5, 4.7 and 6.0 ns at 32 B, 256 B and 2 KiB (ours 5.5 / 12.0 / 19.2, with a plain store instead 3.0 / 7.3 /
+  13.2, Nim 4.4 / 7.7 / 11.7; `trace7.md`). Nim's one locked operation is on its own list head; ours is on the
+  cell, which is what refuses a second free on the freeing thread (ULTRALOCK M10).
+- The owner's own free in order. The load of the freed cell's mark is 2.9 of the 3.8 ns gap at 256 B
+  (`trace2.md`); the mark is what refuses the owner's second free, where Nim only asserts.
+- One thread at 128 B, 192 B and from 512 B up, 0.3 to 0.7 ns (256 B is level). Nim lends the freed cell to the class's active chunk
+  (`alloc.nim:1143-1162`), so no list changes at all; lending measured 3.11 to 3.18 ns against Nim's 3.07 to 3.10
+  at 64 B to 1 KiB. A lent cell is on another chunk's list, so a chunk's free count stops being exact, which the
+  timed return of emptied chunks reads, and by reading the second-free checks, which look at the cell's own chunk,
+  would miss it (not run).
+- A big take or free, 64 KiB 15.3 against 11.7 (minima, `trace6.md`). Removing the countdown to the 64th
+  operation's clock reading and the return check gives 12.9; both are how pages go back on time (§Big takes and
+  frees share a clock reading). Two shapes that keep every reading and return where it is gained under the
+  control spread. 1.3 ns is not located.
+- The take at 32 B after another thread's frees, 3.19 against 1.98: 0.9 ns of it is there with no other thread
+  (2.1 against 1.2 after own frees) and is not located; eight variants of the receive and of the take's layout stayed
+  inside a 0.3 to 0.5 ns spread (`trace7.md` Part B, oci-u).
+
+Not built, each measured:
+
+- Shelving emptied chunks at the timed return by walking the class lists: the owner's take after remote frees at
+  2 KiB went 40 to 18 ns, and one turn cost 6.3 to 9.4 ms at 400,000 half-free chunks (`sweep.out`).
+- A chunk header of 80 bytes for the queue link: a cell lost per chunk in 18 of 252 classes (448 B 12%, 1344 B
+  50%, 2016 B 100% more pages). The header stays 64 bytes.
+- A freed bit per cell in the header in place of the mark load: own free 9.2 to 7.1 ns at 256 B, nothing at 2 KiB,
+  64 B more a chunk.
+- Claiming a remote free lazily, or through a bit in the chunk header: each reaches Nim at 256 B only, and each
+  changes what the second-free refusal refuses.
+- The freed state in a byte outside the cell: 15% on an own take and free.
+- A 32 or 64 KiB limit on a sender's held bytes in place of 16 KiB: no gain once every thread has a region.
+- Leaving a full chunk listed and skipping it at the take: 94 to 97% fewer list operations, 0.3 to 0.7 ns back,
+  0.35 ns lost where nothing flipped and up to 2.0 ns at 512 B to 2 KiB (`trace6.md`).
+
+Not measured: any Apple silicon or arm64 host for these rows; the ring with other counts of freers after
+2026-11-23; why 128 B and 192 B keep more of the one-thread gap than 256 B.
+
 ## The actor send's pid lookup — rtx and m1m, 2026-11-19
 
 A send resolves its pid through `msActorFromPidSlot`, which publishes the shell in a hazard slot and reads the
