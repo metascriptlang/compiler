@@ -33,6 +33,7 @@ import { isBuiltinDirective } from "./decoratorHelpers";
 import { expandTemplate, isTemplateSym, gensymSplicePrefix, referencedParams, substituteParams } from "./template";
 import { heldProperty, heldOfMember, typeShownName, isReadonlyArray, READONLY_ARRAY_WRITE, unwrapCursor, boxedCountedReference, boxedReferenceRefusal, boundParamName, enterSpeculation, leaveSpeculation, TypeVisitSet, typeVisitAdd, isOutParam, widenNumberLiteralType, unionHasMemberOfKind, isArrayType, nonPrimitiveType, isPlainDataType, needsValueCopy, peelTransparentInstance, skipModifier, peelSink, isPlainFunctionPointer, symGenericParams, builtinGenericParams, genericParamsOf, genericParamNamesOf, distinctCallTarget, distinctBody, borrowedDotBase, createVar, UnifyBindings, booleanType, collectStringDiscriminantValues, createArc, isReadonlyView, withoutReadonlyView, createReadonlyView, createArray, createEnumLiteral, createFunction, createGenericInstance, createLocked, createPrimitive, createPromise, createRef, createSpawnHandle, createUnifyBindings, detectUnionDiscriminant, duFieldRequiresNarrowing, duSharedFieldOffsetDiffers, errorType, findFieldInVariant, enumMemberLiteralOf, findVariantByFieldName, float64Type, getDiscriminantName, getElementType, getMinArity, getProperty, getResultOkType, getReturnType, hasGenericParams, inferredType, instantiateGenericBody, int32Type, isAffineAwaitable, isAtomicRef, isAwaitable, isBrandDistinct, isDiscriminatedUnion, isIntegerType, isLockedRef, isMaybeType, isNumeric, lockedPayloadType, unknownRefusal, unknownRefusalText, UnknownRefusal, isResult, isStringLike, isUnknownType, isUnresolvedType, acceptsVoid, mergeUnifyBindings, nullType, peelToStructOrUnion, positionalFieldsOf, setMinArity, stringType, typeDisplayName, typeNameOf, unifyType, unionVariantHasProperty, createUnion, unwrapRef, unwrapRefBase, unwrapRefNullUnion, unwrapVarargs, voidType, findVariantByBooleanDiscriminant, booleanLiteralValue, createBooleanLiteral, peelThrough, PEEL_ALL, duSharedFieldSlotDiffers, awaitedType, getResultErrType, isPrimitiveKindName, isTypeofTag, createStringLiteral, callMinArity, functionSlotOf, duVariantIndexOfType, derivesFromClass, matchUnionBehindInstance, isIterator, PEEL_ALIAS, isStdCollection, isPlainObjectType, isBuiltinKeyType, bindParam, bindAt, boundSlot, substituteBound, substituteParams as substituteTypeParams, declaredTypeParams, declaredParamsOf, defaultTypeArg, isArrayShaped, createTuple, createTypeRef, numberType, PEEL_MAX_DEPTH, isPrimitiveKind, instantiatedUnionBehind, createSink, mappedIsGeneric, primitiveThroughMapped, literalBase, mappedModifiers, MappedModifier, literalUnionBase, holdsInferred, createBorrow, typedArrayElement, withoutUnowned } from "./types";
 import { receiverOf } from "./effects";
+import { deferGetterViewRead, isGetterRoutine } from "./getterReceiver";
 import { locBefore, checkActorArgSendable, checkArcPointeeSendable, checkLockedPayloadSendable, checkMoveSoleOwner, checkSpawnCaptures, hasNonisolatedField, refuseUnownedCrossing, isCurrentActorRef, refuseSuspendingLockCallback, refuseKeptView } from "./sendable";
 import { callThroughProxy, checkNewProxy, proxyPartsOf, readThroughProxy } from "./proxy";
 
@@ -3029,7 +3030,8 @@ function relateMethodCallArgs(ctx: CheckerContext, node: Node, calleeType: Type,
 	}
 	const me = d.callee.data as MemberExprData;
 	const recvActor = unwrapRef(recvFormal).sym;
-	const recvType = recvActor != null && recvActor.symbolKind == SymbolKind.Actor && me.object.nodeType != null ? withoutReadonlyView(me.object.nodeType) : me.object.nodeType;
+	const readsThroughView = (recvActor != null && recvActor.symbolKind == SymbolKind.Actor) || isGetterRoutine(d.callee.resolvedSym);
+	const recvType = readsThroughView && me.object.nodeType != null ? withoutReadonlyView(me.object.nodeType) : me.object.nodeType;
 	if (recvType == null) {
 		relateCallArgs(ctx, node, calleeType, argTypes, isActorMethodCall);
 		return;
@@ -7008,7 +7010,8 @@ export function checkMemberExpr(ctx: CheckerContext, node: Node, expectedType: T
 				const receiverType = methType.typeChildren[0];
 				if ((isReadonlyView(objType) || isReadonlyView(resolvedObjType)) && !isReadonlyView(receiverType)
 						&& (fieldOwnerSym == null || fieldOwnerSym.symbolKind != SymbolKind.Actor)) {
-					refuseReadonlyViewCall(ctx, node, d.property, objType, typeNameOf(receiverType));
+					if (isGetterRoutine(classMethSym)) deferGetterViewRead(node, d.property.substring(4), typeDisplayName(objType));
+					else refuseReadonlyViewCall(ctx, node, d.property, objType, typeNameOf(receiverType));
 				}
 				const eb = createUnifyBindings();
 				if (hasGenericParams(receiverType)) {
@@ -7092,7 +7095,8 @@ export function checkMemberExpr(ctx: CheckerContext, node: Node, expectedType: T
 			}
 			if (!ext.isStatic && isReadonlyView(objType) && !arrayView
 					&& !(extFnT.typeChildren.length > 0 && (isReadonlyView(extFnT.typeChildren[0]) || extFnT.typeChildren[0].kind == TypeKind.GenericParam))) {
-				refuseReadonlyViewCall(ctx, node, d.property, objType, extReceiverDisplay(ext));
+				if (isGetterRoutine(ext.sym)) deferGetterViewRead(node, d.property.substring(4), typeDisplayName(objType));
+				else refuseReadonlyViewCall(ctx, node, d.property, objType, extReceiverDisplay(ext));
 			}
 			if (!ext.isStatic && extFnT.typeChildren.length > 0) {
 				let srcType = extFnT;
@@ -7303,6 +7307,7 @@ function callGetter(ctx: CheckerContext, node: Node, d: MemberExprData): Type {
 	const getterMember = createNodeAt(NodeKind.MemberExpr, { object: d.object, property: "get_" + d.property, isOptional: false }, node.location);
 	const call = createNodeAt(NodeKind.CallExpr, { callee: getterMember, arguments: [], isDirectCall: true, resolvedOverloadIdx: -1 }, node.location);
 	callCheckExpr(ctx, call, null);
+	if (call.nodeType != null && d.object.nodeType != null && isReadonlyView(d.object.nodeType)) call.nodeType = createReadonlyView(call.nodeType);
 	node.kind = NodeKind.CallExpr;
 	node.data = call.data;
 	node.nodeType = call.nodeType;
