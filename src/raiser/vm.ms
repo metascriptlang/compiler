@@ -1980,6 +1980,16 @@ function vmProgramLedger(vm: RaiserVM): void {
 	const names: string[] = ["the program's result"];
 	for (const st of ev.states) { extra.push(st.error); names.push("module state error"); }
 	for (const job of ev.pending) { extra.push(job.error); names.push("module state error"); }
+	// A program can end with callbacks still registered on a promise nothing settles; the promise holds them.
+	for (const f of vm.sched.futures.items) {
+		for (const t of f.thens) {
+			if (t.arrayHeap != main.arrayHeap) continue;
+			extra.push(t.fulfilled);
+			extra.push(t.rejected);
+			names.push("a pending callback");
+			names.push("a pending callback");
+		}
+	}
 	const sharing: RaiserStrand[] = [main];
 	for (const s of vm.sched.strands.items) {
 		if (s != main && s.arrayHeap == main.arrayHeap) sharing.push(s);
