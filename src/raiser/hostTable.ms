@@ -46,10 +46,11 @@ import {
 import {
 	RaiserVM, registerInPlaceHostFn, hostArg, hostArgCount, hostArgFloat, hostArgInt, hostArgString, hostArgBytes, hostArgText,
 	hostReturn, hostReturnFloat, hostReturnInt, hostReturnString, hostReturnBool, hostReturnBytesToFill, hostReturnTextToFill,
+	HostPromise, hostPromise, hostPromiseValue, resolveHostPromise,
 } from "./vm";
 import { copyBytes } from "./memory";
 import {
-	HostCapability, registerHostFn, routeHostFnThroughSystem, markHostRegistryInitialized, registeringRuntimeHosts, isHostRegistryInitialized, setActiveHostHeaps,
+	RaiserHostFn, HostCapability, registerHostFn, routeHostFnThroughSystem, markHostRegistryInitialized, registeringRuntimeHosts, isHostRegistryInitialized, setActiveHostHeaps,
 	activeHostObjectHeap, activeHostArrayHeap, activeProgramArgv, raiseFromHost,
 } from "./hostRegistry";
 import {
@@ -73,6 +74,14 @@ import { readLine, readBytes, writeStdout, writeStderr, stdinHasData, stdinDisab
 import { utf8String, findBytesFrom, byteEqAt, asciiWords } from "std/core/string/bytes";
 import { wellFormedPrefix } from "std/core/string/utf8Repair";
 import { rawString } from "std/core/buffer/bytes";
+import { asyncCheck } from "std/core/promise";
+import {
+	WsClient, ConnectOptions, WsMessage, WsError, WsState, wsClosed,
+	connect as wsConnect, connectSync as wsConnectSync,
+	sendText as wsSendText, sendBinary as wsSendBinary, sendTextSync as wsSendTextSync, sendBinarySync as wsSendBinarySync,
+	recv as wsRecv, recvSync as wsRecvSync, close as wsClose, closeSync as wsCloseSync,
+	stringToBytes as wsStringToBytes, bytesToString as wsBytesToString,
+} from "std/core/websocket";
 import { performance } from "std/core/performance";
 import { fromCodePoint } from "std/core/string";
 import { asciiLower, asciiUpper, isSpaceByte, repeat, reverse, equalsIgnoreCase } from "std/core/string/shared";
@@ -410,9 +419,173 @@ export function stdFetchRequest(args: RaiserValue[]): RaiserValue {
 	return _vmFetchReply(fetch(unboxString(args[0]), _hostFetchOptions(args[1])));
 }
 
+// --- WebSocket ---
+// One routine per operation of the C client, over the host's own connection. A guest names the connection by the
+// number the host gave it, never by its descriptor, which the OS reuses once the connection closes.
+
+const _wsLinks: Map<int32, WsClient> = new Map<int32, WsClient>();
+let _wsNextLink: int32 = 1;
+
+function _wsOptions(v: RaiserValue): ConnectOptions | null {
+	if (v.kind == RaiserValueKind.Nil) return null;
+	const options = _hostValueOf(v);
+	return {
+		subprotocols: _hostTexts(options.field("subprotocols")),
+		extraHeaders: _hostTexts(options.field("extraHeaders")),
+		recvSendTimeoutMs: unboxInt(options.field("recvSendTimeoutMs").root) as int32,
+	};
+}
+
+function _wsLinked(r: Result<WsClient, WsError>): RaiserHostValue {
+	const names = ["ok", "errorKind", "errorMessage", "link", "fd", "subprotocol"];
+	if (!r.ok) {
+		return hostObject(names, [
+			hostValue(boxBool(false)), hostValue(boxInt(r.error.kind as number)), hostString(r.error.message),
+			hostValue(boxInt(0)), hostValue(boxInt(-1)), hostString(""),
+		]);
+	}
+	const link = _wsNextLink;
+	_wsNextLink += 1;
+	_wsLinks.set(link, r.value);
+	return hostObject(names, [
+		hostValue(boxBool(true)), hostValue(boxInt(0)), hostString(""),
+		hostValue(boxInt(link)), hostValue(boxInt(r.value.fd)), hostString(r.value.subprotocol),
+	]);
+}
+
+// A closed connection's number is forgotten; an operation on it answers as the C client answers on a closed one.
+function _wsStateAfter(link: int32, ws: WsClient): WsState {
+	if (ws.state == WsState.Closed) _wsLinks.delete(link);
+	return ws.state;
+}
+
+function _wsReplied(state: WsState, r: Result<void, WsError>): RaiserHostValue {
+	const names = ["state", "ok", "errorKind", "errorMessage"];
+	const head = hostValue(boxInt(state as number));
+	if (r.ok) return hostObject(names, [head, hostValue(boxBool(true)), hostValue(boxInt(0)), hostString("")]);
+	return hostObject(names, [head, hostValue(boxBool(false)), hostValue(boxInt(r.error.kind as number)), hostString(r.error.message)]);
+}
+
+function _wsReceived(state: WsState, r: Result<WsMessage, WsError>): RaiserHostValue {
+	const names = ["state", "ok", "errorKind", "errorMessage", "kind", "data", "closeCode"];
+	const head = hostValue(boxInt(state as number));
+	if (!r.ok) {
+		return hostObject(names, [
+			head, hostValue(boxBool(false)), hostValue(boxInt(r.error.kind as number)), hostString(r.error.message),
+			hostValue(boxInt(0)), hostString(""), hostValue(boxInt(0)),
+		]);
+	}
+	return hostObject(names, [
+		head, hostValue(boxBool(true)), hostValue(boxInt(0)), hostString(""),
+		hostValue(boxInt(r.value.kind as number)), hostString(wsBytesToString(r.value.data)), hostValue(boxInt(r.value.closeCode)),
+	]);
+}
+
+function _wsLinkOf(v: RaiserValue): int32 {
+	return unboxInt(v) as int32;
+}
+
+function _wsGoneReplied(operation: string): RaiserHostValue {
+	return _wsReplied(WsState.Closed, operation == "close" ? Result.ok(null) : Result.err(wsClosed(`${operation} on Closed connection`)));
+}
+
+function _wsGoneReceived(): RaiserHostValue {
+	return _wsReceived(WsState.Closed, Result.err(wsClosed("recv on Closed connection")));
+}
+
+async function _wsSettleConnect(promise: HostPromise, url: string, options: ConnectOptions | null): Promise<void> {
+	resolveHostPromise(promise, _wsLinked(await wsConnect(url, options)));
+}
+
+async function _wsSettleSend(promise: HostPromise, link: int32, ws: WsClient, binary: boolean, payload: string): Promise<void> {
+	const sent = binary ? await ws.wsSendBinary(wsStringToBytes(payload)) : await ws.wsSendText(payload);
+	resolveHostPromise(promise, _wsReplied(_wsStateAfter(link, ws), sent));
+}
+
+async function _wsSettleRecv(promise: HostPromise, link: int32, ws: WsClient): Promise<void> {
+	const message = await ws.wsRecv();
+	resolveHostPromise(promise, _wsReceived(_wsStateAfter(link, ws), message));
+}
+
+async function _wsSettleClose(promise: HostPromise, link: int32, ws: WsClient, code: int32, reason: string): Promise<void> {
+	const closed = await ws.wsClose(code, reason);
+	resolveHostPromise(promise, _wsReplied(_wsStateAfter(link, ws), closed));
+}
+
+function _stdWsConnect(args: RaiserValue[]): RaiserValue {
+	const promise = hostPromise();
+	asyncCheck(_wsSettleConnect(promise, unboxString(args[0]), _wsOptions(args[1])));
+	return hostPromiseValue(promise);
+}
+
+function _stdWsConnectSync(args: RaiserValue[]): RaiserValue {
+	return _toVm(_wsLinked(wsConnectSync(unboxString(args[0]), _wsOptions(args[1]))));
+}
+
+function _stdWsSend(args: RaiserValue[]): RaiserValue {
+	const promise = hostPromise();
+	const link = _wsLinkOf(args[0]);
+	if (!_wsLinks.has(link)) resolveHostPromise(promise, _wsGoneReplied("send"));
+	else asyncCheck(_wsSettleSend(promise, link, _wsLinks.get(link)!, unboxBool(args[1]), unboxString(args[2])));
+	return hostPromiseValue(promise);
+}
+
+function _stdWsSendSync(args: RaiserValue[]): RaiserValue {
+	const link = _wsLinkOf(args[0]);
+	if (!_wsLinks.has(link)) return _toVm(_wsGoneReplied("send"));
+	const ws = _wsLinks.get(link)!;
+	const payload = unboxString(args[2]);
+	const sent = unboxBool(args[1]) ? ws.wsSendBinarySync(wsStringToBytes(payload)) : ws.wsSendTextSync(payload);
+	return _toVm(_wsReplied(_wsStateAfter(link, ws), sent));
+}
+
+function _stdWsRecv(args: RaiserValue[]): RaiserValue {
+	const promise = hostPromise();
+	const link = _wsLinkOf(args[0]);
+	if (!_wsLinks.has(link)) resolveHostPromise(promise, _wsGoneReceived());
+	else asyncCheck(_wsSettleRecv(promise, link, _wsLinks.get(link)!));
+	return hostPromiseValue(promise);
+}
+
+function _stdWsRecvSync(args: RaiserValue[]): RaiserValue {
+	const link = _wsLinkOf(args[0]);
+	if (!_wsLinks.has(link)) return _toVm(_wsGoneReceived());
+	const ws = _wsLinks.get(link)!;
+	return _toVm(_wsReceived(_wsStateAfter(link, ws), ws.wsRecvSync()));
+}
+
+function _stdWsClose(args: RaiserValue[]): RaiserValue {
+	const promise = hostPromise();
+	const link = _wsLinkOf(args[0]);
+	if (!_wsLinks.has(link)) resolveHostPromise(promise, _wsGoneReplied("close"));
+	else asyncCheck(_wsSettleClose(promise, link, _wsLinks.get(link)!, unboxInt(args[1]) as int32, unboxString(args[2])));
+	return hostPromiseValue(promise);
+}
+
+function _stdWsCloseSync(args: RaiserValue[]): RaiserValue {
+	const link = _wsLinkOf(args[0]);
+	if (!_wsLinks.has(link)) return _toVm(_wsGoneReplied("close"));
+	const ws = _wsLinks.get(link)!;
+	return _toVm(_wsReplied(_wsStateAfter(link, ws), ws.wsCloseSync(unboxInt(args[1]) as int32, unboxString(args[2]))));
+}
+
+// The network a host gives its guests: `msc run` registers it for every program, an embedder per interpreter
+// (`implementRoutine(interp, name, routine)`).
+export function eachNetworkRoutine(give: (name: string, routine: RaiserHostFn) => void): void {
+	give("std/core/fetch.request", stdFetchRequest);
+	give("std/core/websocket.connect", _stdWsConnect);
+	give("std/core/websocket.connectSync", _stdWsConnectSync);
+	give("std/core/websocket.send", _stdWsSend);
+	give("std/core/websocket.sendSync", _stdWsSendSync);
+	give("std/core/websocket.recv", _stdWsRecv);
+	give("std/core/websocket.recvSync", _stdWsRecvSync);
+	give("std/core/websocket.close", _stdWsClose);
+	give("std/core/websocket.closeSync", _stdWsCloseSync);
+}
+
 // Not a runtime host: a build's macros and an embedder's guests reach the network only through a host that registers it, as `msc run` does.
 export function registerNetworkHosts(): void {
-	registerHostFn("std/core/fetch.request", stdFetchRequest);
+	eachNetworkRoutine((name: string, routine: RaiserHostFn): void => { registerHostFn(name, routine); });
 }
 
 // --- File system bridges ---

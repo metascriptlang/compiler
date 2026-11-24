@@ -194,6 +194,7 @@ import "./raiserValueUnionCopy";
 import "./raiserTypedStructRead";
 import "./raiserFetch";
 import "./embedRoutines";
+import "./raiserWebSocket";
 import "./sendableFunction";
 import "./slotRelation";
 import "./brandArrayRelations";

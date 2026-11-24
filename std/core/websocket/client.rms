@@ -1,0 +1,174 @@
+// WebSocket Client — Raiser tier of client.cms, with its API. Each operation
+// runs whole in the host, one routine per operation, over the host's own
+// connection; the guest's client names that connection by the number the host
+// gave it, because the OS reuses a closed connection's descriptor.
+
+import { WsError, WsErrorKind } from "./errors";
+import { WsState, WsMessage, WsMessageKind } from "./state";
+
+export interface WsClient {
+	fd: int32;
+	state: WsState;
+	subprotocol: string;     // server-negotiated subprotocol; "" if none
+	_link: int32;            // the host's number for the connection
+}
+
+export interface ConnectOptions {
+	subprotocols: string[];
+	extraHeaders: string[];
+	recvSendTimeoutMs: int32;
+}
+
+// What a routine answers: the connection's state after the operation, and its
+// error when it failed.
+interface Linked {
+	ok: boolean;
+	errorKind: WsErrorKind;
+	errorMessage: string;
+	link: int32;
+	fd: int32;
+	subprotocol: string;
+}
+
+interface Replied {
+	state: WsState;
+	ok: boolean;
+	errorKind: WsErrorKind;
+	errorMessage: string;
+}
+
+interface Received {
+	state: WsState;
+	ok: boolean;
+	errorKind: WsErrorKind;
+	errorMessage: string;
+	kind: WsMessageKind;
+	data: string;
+	closeCode: int32;
+}
+
+extern function hostConnect(
+	url: string,
+	options: ConnectOptions | null,
+): Promise<Linked> from "std/core/websocket.connect";
+extern function hostConnectSync(
+	url: string,
+	options: ConnectOptions | null,
+): Linked from "std/core/websocket.connectSync";
+extern function hostSend(
+	link: int32,
+	binary: boolean,
+	payload: string,
+): Promise<Replied> from "std/core/websocket.send";
+extern function hostSendSync(
+	link: int32,
+	binary: boolean,
+	payload: string,
+): Replied from "std/core/websocket.sendSync";
+extern function hostRecv(link: int32): Promise<Received> from "std/core/websocket.recv";
+extern function hostRecvSync(link: int32): Received from "std/core/websocket.recvSync";
+extern function hostClose(
+	link: int32,
+	code: int32,
+	reason: string,
+): Promise<Replied> from "std/core/websocket.close";
+extern function hostCloseSync(
+	link: int32,
+	code: int32,
+	reason: string,
+): Replied from "std/core/websocket.closeSync";
+
+extern function msRawString(data: Readonly<uint8[]>): string from "msRawString";
+
+// ===== Bytes ↔ string boundary =====
+
+export function stringToBytes(s: string): uint8[] {
+	const n = s.byteLength;
+	let out: uint8[] = [];
+	for (let i: int64 = 0; i < n; i = i + 1) {
+		out.push(s.byteAt(i as int32) as uint8);
+	}
+	return out;
+}
+
+export function bytesToString(arr: uint8[]): string {
+	return msRawString(arr);
+}
+
+function failure(kind: WsErrorKind, message: string): WsError {
+	return { kind: kind, message: message };
+}
+
+function opened(r: Linked): Result<WsClient, WsError> {
+	if (!r.ok) return Result.err(failure(r.errorKind, r.errorMessage));
+	return Result.ok({
+		fd: r.fd,
+		state: WsState.Open,
+		subprotocol: r.subprotocol,
+		_link: r.link,
+	});
+}
+
+function replied(ws: WsClient, r: Replied): Result<void, WsError> {
+	ws.state = r.state;
+	if (!r.ok) return Result.err(failure(r.errorKind, r.errorMessage));
+	return Result.ok(null);
+}
+
+function received(ws: WsClient, r: Received): Result<WsMessage, WsError> {
+	ws.state = r.state;
+	if (!r.ok) return Result.err(failure(r.errorKind, r.errorMessage));
+	return Result.ok({
+		kind: r.kind,
+		data: stringToBytes(r.data),
+		closeCode: r.closeCode,
+	});
+}
+
+function spanBytes(payload: Readonly<Span<uint8>>): uint8[] {
+	const out: uint8[] = [];
+	for (let i = 0; i < payload.length; i += 1) out.push(payload[i]);
+	return out;
+}
+
+// ===== Public API =====
+
+export async function connect(url: string, options: ConnectOptions | null = null): Promise<Result<WsClient, WsError>> {
+	return opened(await hostConnect(url, options));
+}
+
+export function connectSync(url: string, options: ConnectOptions | null = null): Result<WsClient, WsError> {
+	return opened(hostConnectSync(url, options));
+}
+
+export async function sendText(this ws: WsClient, payload: string): Promise<Result<void, WsError>> {
+	return replied(ws, await hostSend(ws._link, false, payload));
+}
+
+export async function sendBinary(this ws: WsClient, payload: uint8[]): Promise<Result<void, WsError>> {
+	return replied(ws, await hostSend(ws._link, true, bytesToString(payload)));
+}
+
+export function sendTextSync(this ws: WsClient, payload: string): Result<void, WsError> {
+	return replied(ws, hostSendSync(ws._link, false, payload));
+}
+
+export function sendBinarySync(this ws: WsClient, payload: Readonly<Span<uint8>>): Result<void, WsError> {
+	return replied(ws, hostSendSync(ws._link, true, bytesToString(spanBytes(payload))));
+}
+
+export async function recv(this ws: WsClient): Promise<Result<WsMessage, WsError>> {
+	return received(ws, await hostRecv(ws._link));
+}
+
+export function recvSync(this ws: WsClient): Result<WsMessage, WsError> {
+	return received(ws, hostRecvSync(ws._link));
+}
+
+export async function close(this ws: WsClient, code: int32, reason: string): Promise<Result<void, WsError>> {
+	return replied(ws, await hostClose(ws._link, code, reason));
+}
+
+export function closeSync(this ws: WsClient, code: int32, reason: string): Result<void, WsError> {
+	return replied(ws, hostCloseSync(ws._link, code, reason));
+}
