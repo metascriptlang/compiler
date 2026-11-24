@@ -24,7 +24,7 @@ import {
 
 import {
 	OPCODE_TEXT, OPCODE_BINARY, OPCODE_CLOSE,
-	MAX_PAYLOAD_BYTES,
+	MAX_PAYLOAD_BYTES, isControlOpcode,
 	parseFrame, buildFrame, encodeClosePayload,
 } from "./frame";
 
@@ -50,6 +50,8 @@ export interface WsClient {
 	_rxBuf: uint8[];        // accumulator for inbound bytes across recv() calls
 	_rxStart: int32;         // offset into _rxBuf — bytes [0.._rxStart) already consumed
 	_frag: FragState;        // fragmented-message reassembly state
+	_receiving: boolean;     // a recv owns the socket; close leaves the fd to it
+	_inFlight: int32;        // operations awaiting I/O on fd
 }
 
 export interface ConnectOptions {
@@ -116,6 +118,28 @@ function compactRxBuf(ws: WsClient): void {
 	ws._rxStart = 0;
 }
 
+// The OS hands a freed descriptor's number to the next socket, so the fd is
+// freed only when the connection is Closed and no operation awaits it.
+function releaseIfIdle(ws: WsClient): void {
+	if (ws.state == WsState.Closed && ws._inFlight == 0) netClose(ws.fd);
+}
+
+function markClosed(ws: WsClient): void {
+	ws.state = WsState.Closed;
+	releaseIfIdle(ws);
+}
+
+// RFC 6455 §7.1.1: the endpoint that sent Close waits for the peer's Close,
+// so a pending recv finishes the handshake and frees the fd.
+function finishClose(ws: WsClient): void {
+	if (ws.state == WsState.Closing && !ws._receiving) markClosed(ws);
+}
+
+function refusesSend(ws: WsClient, opcode: int32): boolean {
+	if (ws.state == WsState.Closed) return true;
+	return ws.state != WsState.Open && !isControlOpcode(opcode);
+}
+
 // ===== Internal: send a single frame (mask key from std/crypto.randomBytes) =====
 //
 // RFC 6455 §5.3 requires the mask key to be unpredictable. If the system RNG
@@ -134,7 +158,7 @@ function buildAndMaskFrame(opcode: int32, fin: boolean, payload: Readonly<Span<u
 }
 
 async function sendFrameAsync(ws: WsClient, opcode: int32, payload: uint8[]): Promise<Result<void, WsError>> {
-	if (ws.state != WsState.Open && opcode != OPCODE_CLOSE) {
+	if (refusesSend(ws, opcode)) {
 		return Result.err(wsClosed("send on " + stateName(ws.state) + " connection"));
 	}
 	if (payload.length > MAX_PAYLOAD_BYTES) {
@@ -142,13 +166,16 @@ async function sendFrameAsync(ws: WsClient, opcode: int32, payload: uint8[]): Pr
 	}
 	const wireResult = buildAndMaskFrame(opcode, true, payload);
 	if (!wireResult.ok) return Result.err(wireResult.error);
+	ws._inFlight += 1;
 	const sent = await sendAsync(ws.fd, wireResult.value);
+	ws._inFlight -= 1;
+	releaseIfIdle(ws);
 	if (sent < 0) return Result.err(wsSocketError("send failed"));
 	return Result.ok(null);
 }
 
 function sendFrameSync(ws: WsClient, opcode: int32, payload: Readonly<Span<uint8>>): Result<void, WsError> {
-	if (ws.state != WsState.Open && opcode != OPCODE_CLOSE) {
+	if (refusesSend(ws, opcode)) {
 		return Result.err(wsClosed("send on " + stateName(ws.state) + " connection"));
 	}
 	if (payload.length > MAX_PAYLOAD_BYTES) {
@@ -183,28 +210,47 @@ export function sendBinarySync(this ws: WsClient, payload: Readonly<Span<uint8>>
 }
 
 // ===== Public recv API =====
+//
+// After close() the connection is Closing: data frames are dropped and a
+// ping still gets its pong (RFC 6455 §5.5.2) until the peer's Close, which
+// is not echoed because this side sent the first one.
+
+function closedRecv(): Result<WsMessage, WsError> {
+	return Result.err(wsClosed("recv on Closed connection"));
+}
 
 export async function recv(this ws: WsClient): Promise<Result<WsMessage, WsError>> {
+	if (ws.state == WsState.Closed) return closedRecv();
+	ws._receiving = true;
+	ws._inFlight += 1;
+	const received = await receiveFrames(ws);
+	ws._receiving = false;
+	ws._inFlight -= 1;
+	releaseIfIdle(ws);
+	return received;
+}
+
+async function sendCloseWhileOpen(ws: WsClient, code: int32): Promise<void> {
+	if (ws.state != WsState.Open) return;
+	const empty: uint8[] = [];
+	await sendFrameAsync(ws, OPCODE_CLOSE, encodeClosePayload(code, empty));
+}
+
+async function receiveFrames(ws: WsClient): Promise<Result<WsMessage, WsError>> {
 	while (true) {
 		// Parse next frame starting at the consumed-prefix offset. O(1) drain
 		// on success — no per-frame buffer reallocation.
 		const r = parseFrame(ws._rxBuf, ws._rxStart);
 		if (!r.ok) {
-			// Protocol violation in the inbound stream. Try to send a Close
-			// frame, then close the socket.
-			const empty: uint8[] = [];
-			const closePayload = encodeClosePayload(WsCloseCode.ProtocolError as int32, empty);
-			await sendFrameAsync(ws, OPCODE_CLOSE, closePayload);
-			netClose(ws.fd);
-			ws.state = WsState.Closed;
+			await sendCloseWhileOpen(ws, WsCloseCode.ProtocolError as int32);
+			markClosed(ws);
 			return Result.err(r.error);
 		}
 
 		if (r.value.needMore) {
 			const chunk = await recvAsync(ws.fd, 16384);
 			if (chunk.length == 0) {
-				netClose(ws.fd);
-				ws.state = WsState.Closed;
+				markClosed(ws);
 				return Result.err(wsClosed("connection closed by peer"));
 			}
 			appendBytes(ws._rxBuf, chunk);
@@ -217,37 +263,40 @@ export async function recv(this ws: WsClient): Promise<Result<WsMessage, WsError
 
 		const d = processFrame(ws._frag, f);
 		if (d.action == "error") {
-			const empty: uint8[] = [];
-			const closePayload = encodeClosePayload(d.closeCode, empty);
-			await sendFrameAsync(ws, OPCODE_CLOSE, closePayload);
-			netClose(ws.fd);
-			ws.state = WsState.Closed;
+			await sendCloseWhileOpen(ws, d.closeCode);
+			markClosed(ws);
 			return Result.err(wsProtocolError(d.errorMsg));
+		}
+		if (d.action == "delivered_close") {
+			if (ws.state == WsState.Open) {
+				await sendFrameAsync(ws, OPCODE_CLOSE, d.autoReplyPayload);
+			}
+			markClosed(ws);
+			return Result.ok(d.message);
 		}
 		if (d.autoReplyOpcode != 0) {
 			await sendFrameAsync(ws, d.autoReplyOpcode, d.autoReplyPayload);
 		}
-		if (d.action == "delivered_close") {
-			netClose(ws.fd);
-			ws.state = WsState.Closed;
+		if (d.action == "deliver" && ws.state == WsState.Open) {
 			return Result.ok(d.message);
 		}
-		if (d.action == "deliver") {
-			return Result.ok(d.message);
-		}
-		// "continue" — loop for next frame
+		// "continue", or a data frame after close() — loop for next frame
 	}
 }
 
+function sendCloseSyncWhileOpen(ws: WsClient, code: int32): void {
+	if (ws.state != WsState.Open) return;
+	const empty: uint8[] = [];
+	sendFrameSync(ws, OPCODE_CLOSE, encodeClosePayload(code, empty));
+}
+
 export function recvSync(this ws: WsClient): Result<WsMessage, WsError> {
+	if (ws.state == WsState.Closed) return closedRecv();
 	while (true) {
 		const r = parseFrame(ws._rxBuf, ws._rxStart);
 		if (!r.ok) {
-			const empty: uint8[] = [];
-			const closePayload = encodeClosePayload(WsCloseCode.ProtocolError as int32, empty);
-			sendFrameSync(ws, OPCODE_CLOSE, closePayload);
-			netClose(ws.fd);
-			ws.state = WsState.Closed;
+			sendCloseSyncWhileOpen(ws, WsCloseCode.ProtocolError as int32);
+			markClosed(ws);
 			return Result.err(r.error);
 		}
 
@@ -255,8 +304,7 @@ export function recvSync(this ws: WsClient): Result<WsMessage, WsError> {
 			const chunk = netRecv(ws.fd, 16384);
 			if (chunk.length == 0 && recvTimedOut()) return Result.err(wsTimeout("receive timed out"));
 			if (chunk.length == 0) {
-				netClose(ws.fd);
-				ws.state = WsState.Closed;
+				markClosed(ws);
 				return Result.err(wsClosed("connection closed by peer"));
 			}
 			appendBytes(ws._rxBuf, chunk);
@@ -269,22 +317,21 @@ export function recvSync(this ws: WsClient): Result<WsMessage, WsError> {
 
 		const d = processFrame(ws._frag, f);
 		if (d.action == "error") {
-			const empty: uint8[] = [];
-			const closePayload = encodeClosePayload(d.closeCode, empty);
-			sendFrameSync(ws, OPCODE_CLOSE, closePayload);
-			netClose(ws.fd);
-			ws.state = WsState.Closed;
+			sendCloseSyncWhileOpen(ws, d.closeCode);
+			markClosed(ws);
 			return Result.err(wsProtocolError(d.errorMsg));
+		}
+		if (d.action == "delivered_close") {
+			if (ws.state == WsState.Open) {
+				sendFrameSync(ws, OPCODE_CLOSE, d.autoReplyPayload);
+			}
+			markClosed(ws);
+			return Result.ok(d.message);
 		}
 		if (d.autoReplyOpcode != 0) {
 			sendFrameSync(ws, d.autoReplyOpcode, d.autoReplyPayload);
 		}
-		if (d.action == "delivered_close") {
-			netClose(ws.fd);
-			ws.state = WsState.Closed;
-			return Result.ok(d.message);
-		}
-		if (d.action == "deliver") {
+		if (d.action == "deliver" && ws.state == WsState.Open) {
 			return Result.ok(d.message);
 		}
 	}
@@ -295,42 +342,29 @@ export function recvSync(this ws: WsClient): Result<WsMessage, WsError> {
 export async function close(this ws: WsClient, code: int32, reason: string): Promise<Result<void, WsError>> {
 	if (ws.state == WsState.Closed) return Result.ok(null);
 	if (ws.state == WsState.Closing) {
-		// Already initiated. Just shut the socket.
-		netClose(ws.fd);
-		ws.state = WsState.Closed;
+		finishClose(ws);
 		return Result.ok(null);
 	}
 
-	const reasonBytes = stringToBytes(reason);
-	const closePayload = encodeClosePayload(code, reasonBytes);
-	const sendResult = await sendFrameAsync(ws, OPCODE_CLOSE, closePayload);
+	const closePayload = encodeClosePayload(code, stringToBytes(reason));
 	ws.state = WsState.Closing;
-
-	// For v0 we don't wait for the echo close — we close the socket immediately.
-	// The doc allows this; spec-perfect close handshake (drain frames until peer
-	// echoes Close) can be added later if needed.
-	netClose(ws.fd);
-	ws.state = WsState.Closed;
-	if (!sendResult.ok) return Result.err(sendResult.error);
-	return Result.ok(null);
+	const sendResult = await sendFrameAsync(ws, OPCODE_CLOSE, closePayload);
+	finishClose(ws);
+	return sendResult;
 }
 
 export function closeSync(this ws: WsClient, code: int32, reason: string): Result<void, WsError> {
 	if (ws.state == WsState.Closed) return Result.ok(null);
 	if (ws.state == WsState.Closing) {
-		netClose(ws.fd);
-		ws.state = WsState.Closed;
+		finishClose(ws);
 		return Result.ok(null);
 	}
 
-	const reasonBytes = stringToBytes(reason);
-	const closePayload = encodeClosePayload(code, reasonBytes);
-	const sendResult = sendFrameSync(ws, OPCODE_CLOSE, closePayload);
+	const closePayload = encodeClosePayload(code, stringToBytes(reason));
 	ws.state = WsState.Closing;
-	netClose(ws.fd);
-	ws.state = WsState.Closed;
-	if (!sendResult.ok) return Result.err(sendResult.error);
-	return Result.ok(null);
+	const sendResult = sendFrameSync(ws, OPCODE_CLOSE, closePayload);
+	finishClose(ws);
+	return sendResult;
 }
 
 // ===== Public connect =====
@@ -444,6 +478,8 @@ export async function connect(url: string, options: ConnectOptions | null = null
 		_rxBuf: raw.postHeaderBytes,
 		_rxStart: 0,
 		_frag: newFragState(),
+		_receiving: false,
+		_inFlight: 0,
 	});
 }
 
@@ -493,6 +529,8 @@ export function connectSync(url: string, options: ConnectOptions | null = null):
 		_rxBuf: raw.postHeaderBytes,
 		_rxStart: 0,
 		_frag: newFragState(),
+		_receiving: false,
+		_inFlight: 0,
 	});
 }
 
