@@ -108,13 +108,16 @@ static inline int32_t msPureAesGcmOpenFresh(const uint64_t *keys, int64_t keysLe
 	return 1;
 }
 
-/* CBC encryption of buf (whole blocks, padding already in place) in place. */
+/* CBC encryption of src's whole blocks into dst, then of dst's last block in place: the caller has put the rest of
+ * src and the padding there, so dst is one block longer than src's whole blocks. */
 static inline void msPureAesCbcEncrypt(const uint64_t *keys, int64_t keysLen, const uint8_t *iv, int64_t ivLen,
-		uint8_t *buf, int64_t bufLen) {
-	(void)ivLen;
+		const uint8_t *src, int64_t srcLen, uint8_t *dst, int64_t dstLen) {
+	(void)ivLen; (void)srcLen;
 	int nr;
 	const uint8_t *rk = msPureAesRoundKeys(keys, keysLen, &nr);
-	msAesCbcHwEncrypt(rk, nr, iv, buf, (size_t)bufLen, buf);
+	size_t whole = (size_t)dstLen - 16;
+	msAesCbcHwEncrypt(rk, nr, iv, src, whole, dst);
+	msAesCbcHwEncrypt(rk, nr, whole ? dst + whole - 16 : iv, dst + whole, 16, dst + whole);
 }
 
 static inline void msPureAesCbcDecrypt(const uint64_t *keys, int64_t keysLen, const uint8_t *iv, int64_t ivLen,

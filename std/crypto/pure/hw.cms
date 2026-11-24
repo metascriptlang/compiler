@@ -36,8 +36,8 @@ export extern function aesGcmHwOpen(keys: Readonly<Span<uint64>>, nonce: Readonl
 /** AES-GCM open in one pass into a buffer only the caller holds: true with the plain text in `dst[dstAt, +length)`, or false with that range zeroed. */
 export extern function aesGcmHwOpenFresh(keys: Readonly<Span<uint64>>, nonce: Readonly<Span<uint8>>, aad: Readonly<Span<uint8>>, src: Readonly<Span<uint8>>, srcAt: int64, length: int64, tag: Readonly<Span<uint8>>, tagAt: int64, dst: Span<uint8>, dstAt: int64): boolean from "msPureAesGcmOpenFresh";
 
-/** AES-CBC encryption of `buf`, whole blocks with the padding in place, in place. */
-export extern function aesCbcHwEncrypt(keys: Readonly<Span<uint64>>, iv: Readonly<Span<uint8>>, buf: Span<uint8>): void from "msPureAesCbcEncrypt";
+/** AES-CBC encryption of the whole blocks of `src` into `dst`, then of `dst`'s last block, which the caller filled with the rest of `src` and the padding, in place. */
+export extern function aesCbcHwEncrypt(keys: Readonly<Span<uint64>>, iv: Readonly<Span<uint8>>, src: Readonly<Span<uint8>>, dst: Span<uint8>): void from "msPureAesCbcEncrypt";
 
 /** AES-CBC decryption of the whole blocks of `src` into `dst` of the same length. */
 export extern function aesCbcHwDecrypt(keys: Readonly<Span<uint64>>, iv: Readonly<Span<uint8>>, src: Readonly<Span<uint8>>, dst: Span<uint8>): void from "msPureAesCbcDecrypt";

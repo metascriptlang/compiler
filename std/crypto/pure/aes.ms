@@ -1340,9 +1340,9 @@ export function cbcEncrypt(xk: Readonly<Word[]>, iv: InputBytes, plain: InputByt
 	const out = outputArray(size + padding);
 	when (c) {
 		if (aesHwAvailable()) {
-			for (let i = 0; i < size; i++) out[i] = plain[i];
+			for (let i = size - (size % 16); i < size; i++) out[i] = plain[i];
 			for (let i = size; i < out.length; i++) out[i] = padding as uint8;
-			aesCbcHwEncrypt(xk, iv, out);
+			aesCbcHwEncrypt(xk, iv, plain, out);
 			return out;
 		}
 	}
