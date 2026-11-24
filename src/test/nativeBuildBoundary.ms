@@ -1734,12 +1734,13 @@ function runWasiPlatform(): void {
 		"hostCall.h",
 		"platform.ms",
 		"clock.ms",
+		"bigint.ms",
 		"platformProbe.h",
 		"run.cjs",
 	]) {
 		need(copyFile(`${fixtures}/${name}`, `${dir}/${name}`).ok, `copy WASI fixture ${name}`);
 	}
-	for (const name of ["minimal", "console", "hostCall", "platform", "clock"]) {
+	for (const name of ["minimal", "console", "hostCall", "platform", "clock", "bigint"]) {
 		const built = command(dir, `build-${name}`, compiler, [
 			"build",
 			`${name}.ms`,
@@ -1748,9 +1749,12 @@ function runWasiPlatform(): void {
 		]);
 		need(built.code == 0, `WASI ${name} build`);
 	}
-	const names = ["minimal", "console", "hostCall", "platform", "platform", "clock"];
-	const modes = ["plain", "plain", "host", "platform", "clockFailure", "plain"];
-	const expected = ["", "7", "host=7", "1\n1234", "1\nclock failure trapped", "true true 59999997"];
+	const names = ["minimal", "console", "hostCall", "platform", "platform", "clock", "bigint"];
+	const modes = ["plain", "plain", "host", "platform", "clockFailure", "plain", "plain"];
+	const expected = [
+		"", "7", "host=7", "1\n1234", "1\nclock failure trapped", "true true 59999997",
+		"90741852963074185296 1aaaa884afcfef652f0f1b9694f6539850 919505\n4294967296 -2147483649 -9223372036854775808 1000000000000000000000 5\nMaximum BigInt size exceeded Maximum BigInt size exceeded",
+	];
 	for (let i = 0; i < names.length; i++) {
 		const label = `run-${names[i]}-${modes[i]}`;
 		const ran = command(dir, label, "node", ["run.cjs", `${names[i]}.wasm`, modes[i]]);
