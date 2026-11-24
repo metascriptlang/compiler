@@ -86,6 +86,11 @@ export {
 	hostReturnBool,
 	hostReturnString,
 	hostReturn,
+	HostPromise,
+	hostPromise,
+	hostPromiseValue,
+	resolveHostPromise,
+	rejectHostPromise,
 } from "../raiser/vm";
 export {
 	RaiserHostFn,
@@ -405,8 +410,9 @@ function invoke(interp: Interpreter, routine: Routine, args: RaiserHostValue[]):
 	return Result.ok(copied);
 }
 
-// A host call returns once its routine and the promise jobs it queued ran; a timer it armed waits for the host.
-// The host's loop runs one turn per wake: the timers already due fire, with the jobs they queue, nothing sleeps,
+// A host call returns once its routine and the promise jobs it queued ran; a timer it armed, or a host promise it
+// awaits, waits for the host. The host's loop runs one turn per wake: the guest strands its settled promises woke run,
+// the timers already due fire, with the jobs they queue, nothing sleeps,
 // and the result is the milliseconds until the next timer is due (-1 when none is armed), for the host's own wait.
 export function runDueTimers(interp: Interpreter): Result<number, string> {
 	const run = interp.run;

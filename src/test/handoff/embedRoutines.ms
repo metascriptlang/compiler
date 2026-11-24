@@ -1,9 +1,13 @@
 import {
 	Interpreter, RaiserValue, RaiserVM, System,
 	createInterpreter, evalModule, selectRoutine, callRoutine, machineSystem,
-	implementRoutine, implementRoutineInPlace,
-	boxString, unboxInt, boxInt, hostValue, hostArgInt, hostReturnInt,
+	implementRoutine, implementRoutineInPlace, runDueTimers,
+	boxString, unboxInt, boxInt, hostValue, hostString, hostArgInt, hostReturnInt,
+	HostPromise, hostPromise, hostPromiseValue, resolveHostPromise, rejectHostPromise,
 } from "../../embed/index";
+import { compileRaiser, runRaiser } from "../../compiler/compile";
+import { newCliOptions } from "../../compiler/options";
+import { registerHostFn } from "../../raiser/hostRegistry";
 import { resolveRuntimeDir } from "../../utils/path";
 import { mkdirExclusive, removeAll, writeFile } from "std/fs";
 import { tmpDir } from "std/os";
@@ -13,11 +17,11 @@ const GUEST = `extern function greet(n: int32): string from "embedRoutines.greet
 	+ `export function say(n: int32): string { return \`\${greet(n)} \${scaled(n)}\`; }\n`
 	+ `console.log(say(1));\n`;
 
-function guestFile(): string {
+function guestFile(source: string = GUEST): string {
 	const dir = tmpDir() + "/ms-embedRoutines-" + String(Math.floor(Math.random() * 1000000000));
 	if (!mkdirExclusive(dir).ok) throw new Error(`cannot create ${dir}`);
 	const file = dir + "/main.ms";
-	if (!writeFile(file, GUEST).ok) throw new Error(`cannot write ${file}`);
+	if (!writeFile(file, source).ok) throw new Error(`cannot write ${file}`);
 	return file;
 }
 
@@ -86,4 +90,59 @@ test "two interpreters given the same routine name each call their own, and one 
 	assert said(b, 4) == "b again 4 20", said(b, 4);
 	assert said(a, 4) == "a 4 8", said(a, 4);
 	removeAll(file.slice(0, file.lastIndexOf("/")));
+}
+
+const PENDING_GUEST = `extern function later(tag: string): Promise<string> from "embedRoutines.later";\n`
+	+ `async function show(tag: string): Promise<void> {\n`
+	+ `\ttry { console.log(tag + " got " + await later(tag)); } catch (e) { console.log(tag + " caught " + e.message); }\n`
+	+ `}\n`
+	+ `export function start(): void { show("kept"); show("refused"); console.log("started"); }\n`;
+
+test "a guest awaits a promise its embedder's routine settles on a later host turn, and catches one the routine rejects" {
+	const file = guestFile(PENDING_GUEST);
+	const interp = opened(machineSystem());
+	const held: HostPromise[] = [];
+	implementRoutine(interp, "embedRoutines.later", (args: RaiserValue[]): RaiserValue => {
+		const promise = hostPromise();
+		held.push(promise);
+		return hostPromiseValue(promise);
+	});
+	assert evaluated(interp, file) == "", evaluated(interp, file);
+	const routine = selectRoutine(interp, "start");
+	if (!routine.ok) throw new Error(routine.error);
+	const started = callRoutine(interp, routine.value, []);
+	if (!started.ok) throw new Error(started.error);
+	assert held.length == 2, `${held.length} promises`;
+	const idle = runDueTimers(interp);
+	assert idle.ok && interp.output.join("|") == "started", interp.output.join("|");
+	resolveHostPromise(held[0], hostString("the value"));
+	rejectHostPromise(held[1], "the host refused");
+	const turn = runDueTimers(interp);
+	if (!turn.ok) throw new Error(turn.error);
+	assert interp.output.join("|") == "started|kept got the value|refused caught the host refused", interp.output.join("|");
+	removeAll(file.slice(0, file.lastIndexOf("/")));
+}
+
+function runPrints(source: string): string {
+	const file = guestFile(source);
+	const printed: string[] = [];
+	const ctx = runRaiser(compileRaiser(file, newCliOptions()), [file], (text: string): void => { printed.push(text); }, false);
+	removeAll(file.slice(0, file.lastIndexOf("/")));
+	if (ctx.lastError != "") return `error: ${ctx.lastError}`;
+	return ctx.vm != null && ctx.vm!.unsettled ? `${printed.join("|")} (unsettled)` : printed.join("|");
+}
+
+test "a program run waits on the host's loop for the promise a routine settles there, and ends unsettled when nothing can" {
+	registerHostFn("embedRoutines.soon", (args: RaiserValue[]): RaiserValue => {
+		const promise = hostPromise();
+		setTimeout((): void => { resolveHostPromise(promise, hostString("from the loop")); }, 20);
+		return hostPromiseValue(promise);
+	});
+	registerHostFn("embedRoutines.never", (args: RaiserValue[]): RaiserValue => hostPromiseValue(hostPromise()));
+	const soon = runPrints(`extern function soon(): Promise<string> from "embedRoutines.soon";\n`
+		+ `async function main(): Promise<void> { console.log("got " + await soon()); }\nmain();\n`);
+	assert soon == "got from the loop", soon;
+	const never = runPrints(`extern function never(): Promise<string> from "embedRoutines.never";\n`
+		+ `console.log("waiting");\nconsole.log("got " + await never());\n`);
+	assert never == "waiting (unsettled)", never;
 }
