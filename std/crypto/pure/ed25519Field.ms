@@ -1,5 +1,5 @@
 /**
- * The field ed25519.ms computes in, chosen per backend: the fiat limbs of
+ * The field ed25519.ms computes in, chosen per backend: the 51-bit limbs of
  * ./fe25519 on C, JS BigInt on JS. On JS every 64-bit limb product compiles to
  * a BigInt call, which measured the limb field about 4x slower than BigInt
  * arithmetic itself (rtx, 2026-11-04).
