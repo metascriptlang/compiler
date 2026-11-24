@@ -416,7 +416,8 @@ export function generateJSModule(
 		if (spec != "") bindings = bindings + `import * as ${gen.namespaceImportLocals[ni]} from "${spec}";\n`;
 	}
 	let externals = "";
-	for (const entry of namedExternalImports(gen.jsImports, gen.staticSlots.concat(gen.buf).concat(boundExternNames(program)))) {
+	const fileText = gen.staticSlots.join("") + gen.buf.join("");
+	for (const entry of namedExternalImports(gen.jsImports, [fileText].concat(boundExternNames(program)))) {
 		if (entry.names.length > 0) externals = externals + `import { ${entry.names.join(", ")} } from "${entry.modulePath}";\n`;
 	}
 	if (bindings == "" && gen.moduleRequests == "" && externals == "" && hasTopLevelAwait(program)) bindings = "export {};\n";
