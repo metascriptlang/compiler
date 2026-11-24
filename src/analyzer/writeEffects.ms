@@ -1683,9 +1683,17 @@ export function borrowedArgsToCopy(w: WriteEffects, call: Node, defs: LocalDefs 
 	const params = fnType == null ? null : (isNew ? fnType.typeChildren.slice(1) : fnType.typeChildren);
 	const formals = params != null && params.length == args.length ? params : null;
 	let any = false;
+	const passedByAddress = (a: Node | null, at: number): boolean => {
+		const toRefParam = formals != null && formals[at] != null && formals[at].kind == TypeKind.Var;
+		return a != null && (toRefParam || a.kind == NodeKind.HiddenAddr || (at == 0 && receiverByAddress));
+	};
+	const addressedRoots: Symbol[] = [];
+	for (let k = 0; k < args.length; k += 1) {
+		const root = passedByAddress(args[k], k) ? pathSlots(w, args[k], []) : null;
+		if (root != null) addressedRoots.push(root);
+	}
 	for (const a of args) {
-		const toRefParam = formals != null && formals[byAddress.length] != null && formals[byAddress.length].kind == TypeKind.Var;
-		byAddress.push(a != null && (toRefParam || a.kind == NodeKind.HiddenAddr || (byAddress.length == 0 && receiverByAddress)));
+		byAddress.push(passedByAddress(a, byAddress.length));
 		const s: string[] = [];
 		const source = cstringSource(a);
 		const held = source == null ? viewSources(a, defs) : [];
@@ -1707,7 +1715,9 @@ export function borrowedArgsToCopy(w: WriteEffects, call: Node, defs: LocalDefs 
 			if (borrowed) any = true;
 			continue;
 		}
-		if (s.length > 0 && !byAddress[byAddress.length - 1]) valueFieldSlotsAt(w, holderType(a.nodeType), viewed, 0);
+		const root = roots[roots.length - 1];
+		const addressedBeside = root != null && addressedRoots.includes(root);
+		if ((s.length > 0 || addressedBeside) && !byAddress[byAddress.length - 1]) valueFieldSlotsAt(w, holderType(a.nodeType), viewed, 0);
 		const borrowed = a != null && !byAddress[byAddress.length - 1] && (w.rcOf(a.nodeType).needsCleanup || viewed.length > 0);
 		flags.push(borrowed);
 		if (borrowed) any = true;
