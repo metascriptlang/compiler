@@ -1,4 +1,4 @@
-// Arbitrary-precision integers for the Raiser VM, with the semantics of runtime/bigint/bigint.c.
+// Arbitrary-precision integers for the Raiser VM, with the semantics of std/core/bigint/ops.cms.
 // A VM bigint is a string cell marked BIGINT_TYPE_INDEX (value.ms) holding its canonical text:
 // an optional "-" and lowercase hexadecimal digits without leading zeros ("0" for zero), and
 // every operation here maps text to text.
