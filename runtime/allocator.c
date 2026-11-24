@@ -478,7 +478,7 @@ static void msHeapDropBatches(msHeapHandle* here, size_t keep) {
     here->idle = kept;
 }
 
-static __attribute__((noinline)) void msHeapSendFree(msHeapHandle* here, msHeapHandle* owner, void* p, size_t bytes) {
+static __attribute__((noinline)) void msHeapSendFreeSlow(msHeapHandle* here, msHeapHandle* owner, void* p, size_t bytes) {
     msHeapBatch** open = &here->open[msHeapOpenSlot(owner)];
     if (*open && (*open)->owner != owner) msHeapPostBatch(here, open);
     if (!*open) {
@@ -491,6 +491,18 @@ static __attribute__((noinline)) void msHeapSendFree(msHeapHandle* here, msHeapH
     here->heldBytes += bytes;
     if (batch->count == MS_HEAP_BATCH_BLOCKS) msHeapPostBatch(here, open);
     if (here->heldBytes >= MS_HEAP_REMOTE_BATCH_BYTES) msHeapPostBatches(here);
+}
+
+static inline __attribute__((always_inline)) void msHeapSendFree(msHeapHandle* here, msHeapHandle* owner, void* p, size_t bytes) {
+    msHeapBatch* batch = here->open[msHeapOpenSlot(owner)];
+    if (__builtin_expect(batch && batch->owner == owner && batch->count + 1 < MS_HEAP_BATCH_BLOCKS &&
+                         here->heldBytes + bytes < MS_HEAP_REMOTE_BATCH_BYTES, 1)) {
+        batch->blocks[batch->count++] = p;
+        batch->bytes += bytes;
+        here->heldBytes += bytes;
+        return;
+    }
+    msHeapSendFreeSlow(here, owner, p, bytes);
 }
 
 #else
