@@ -5,7 +5,6 @@
 // GCM-192 and GCM-256 TC7-TC8, TC13-TC16: the same McGrew & Viega appendix.
 // Block vectors: FIPS-197 Appendix C.1-C.3. US gov work.
 // CBC vectors: NIST SP 800-38A (2001), Appendix F.2.1, F.2.3 and F.2.5 (AES-128/192/256-CBC). US gov work.
-// NOT constant-time: T-table AES leaks the key via cache timing. Phase 2 audit parked.
 
 import { expandKey, expandKeyDecrypt, gcmSealWithNonce, gcmOpen, gcmEncryptInto, gcmSealAt, gcmDecryptInto, cbcEncrypt, cbcDecrypt } from "./aes";
 import { newGhash, updateGhash, finishGhash } from "./ghash";
