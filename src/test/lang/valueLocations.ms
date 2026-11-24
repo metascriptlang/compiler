@@ -20,7 +20,7 @@ function replaceThroughRef(ref value: StoredValue): void { value = { n: 77 }; }
 function replaceSecond(view: Span<StoredValue>): void { replaceThroughRef(view[1]); }
 struct ByteLaid { a: uint32; b: uint8; }
 function firstByteOf(view: Span<ByteLaid>): uint8 { return (view as Ptr<void> as Ptr<uint8>)[0]; }
-function firstByteOfSized(values: ByteLaid[2]): uint8 { return ((values as Span<ByteLaid>) as Ptr<void> as Ptr<uint8>)[0]; }
+function firstByteOfSized(values: ByteLaid[2]): uint8 { return ((values as Readonly<Span<ByteLaid>>) as Readonly<Ptr<void>> as Readonly<Ptr<uint8>>)[0]; }
 function writeThroughSpanPointer(view: Span<ByteLaid>): void { const pointer = view as Ptr<ByteLaid>; pointer[].a = 9; pointer[1].b = 7; }
 struct WideValue { a: int64; b: int64; c: int64; d: int64; e: int64; }
 function peekThroughAddress(value: WideValue): int64 { const view = value as Ptr<WideValue>; return view[].a; }

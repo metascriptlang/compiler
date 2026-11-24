@@ -24,8 +24,8 @@ function multiply(scalar: uint8[32], point: uint8[32]): uint8[32] {
 	let result: uint8[32] = [];
 	x25519ScalarMult(
 		(result as Span<uint8> as Ptr<uint8>),
-		(scalar as Span<uint8> as Ptr<uint8>),
-		(point as Span<uint8> as Ptr<uint8>),
+		(scalar as Readonly<Span<uint8>> as Readonly<Ptr<uint8>>),
+		(point as Readonly<Span<uint8>> as Readonly<Ptr<uint8>>),
 	);
 	return result;
 }
@@ -148,7 +148,7 @@ test "output may alias either input" {
 	);
 	x25519ScalarMult(
 		(other as Span<uint8> as Ptr<uint8>),
-		(original as Span<uint8> as Ptr<uint8>),
+		(original as Readonly<Span<uint8>> as Readonly<Ptr<uint8>>),
 		(other as Span<uint8> as Ptr<uint8>),
 	);
 	assert matches(other, expected);

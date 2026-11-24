@@ -60,7 +60,7 @@ export function fiat_25519_cmovznz_u32(ref out1: uint32, arg1: uint8, arg2: uint
 	out1 = x3;
 }
 
-export function fiat_25519_carry_mul(out1: Ptr<uint32>, arg1: Ptr<uint32>, arg2: Ptr<uint32>): void {
+export function fiat_25519_carry_mul(out1: Ptr<uint32>, arg1: Readonly<Ptr<uint32>>, arg2: Readonly<Ptr<uint32>>): void {
 	let x1: uint64 = 0;
 	let x2: uint64 = 0;
 	let x3: uint64 = 0;
@@ -367,7 +367,7 @@ export function fiat_25519_carry_mul(out1: Ptr<uint32>, arg1: Ptr<uint32>, arg2:
 	out1[9] = x139;
 }
 
-export function fiat_25519_carry_square(out1: Ptr<uint32>, arg1: Ptr<uint32>): void {
+export function fiat_25519_carry_square(out1: Ptr<uint32>, arg1: Readonly<Ptr<uint32>>): void {
 	let x1: uint32 = 0;
 	let x2: uint32 = 0;
 	let x3: uint32 = 0;
@@ -620,7 +620,7 @@ export function fiat_25519_carry_square(out1: Ptr<uint32>, arg1: Ptr<uint32>): v
 	out1[9] = x112;
 }
 
-export function fiat_25519_carry(out1: Ptr<uint32>, arg1: Ptr<uint32>): void {
+export function fiat_25519_carry(out1: Ptr<uint32>, arg1: Readonly<Ptr<uint32>>): void {
 	let x1: uint32 = 0;
 	let x2: uint32 = 0;
 	let x3: uint32 = 0;
@@ -677,7 +677,7 @@ export function fiat_25519_carry(out1: Ptr<uint32>, arg1: Ptr<uint32>): void {
 	out1[9] = x22;
 }
 
-export function fiat_25519_add(out1: Ptr<uint32>, arg1: Ptr<uint32>, arg2: Ptr<uint32>): void {
+export function fiat_25519_add(out1: Ptr<uint32>, arg1: Readonly<Ptr<uint32>>, arg2: Readonly<Ptr<uint32>>): void {
 	let x1: uint32 = 0;
 	let x2: uint32 = 0;
 	let x3: uint32 = 0;
@@ -710,7 +710,7 @@ export function fiat_25519_add(out1: Ptr<uint32>, arg1: Ptr<uint32>, arg2: Ptr<u
 	out1[9] = x10;
 }
 
-export function fiat_25519_sub(out1: Ptr<uint32>, arg1: Ptr<uint32>, arg2: Ptr<uint32>): void {
+export function fiat_25519_sub(out1: Ptr<uint32>, arg1: Readonly<Ptr<uint32>>, arg2: Readonly<Ptr<uint32>>): void {
 	let x1: uint32 = 0;
 	let x2: uint32 = 0;
 	let x3: uint32 = 0;
@@ -743,7 +743,7 @@ export function fiat_25519_sub(out1: Ptr<uint32>, arg1: Ptr<uint32>, arg2: Ptr<u
 	out1[9] = x10;
 }
 
-export function fiat_25519_to_bytes(out1: Ptr<uint8>, arg1: Ptr<uint32>): void {
+export function fiat_25519_to_bytes(out1: Ptr<uint8>, arg1: Readonly<Ptr<uint32>>): void {
 	let x1: uint32 = 0;
 	let x2: uint8 = 0;
 	let x3: uint32 = 0;
@@ -992,7 +992,7 @@ export function fiat_25519_to_bytes(out1: Ptr<uint8>, arg1: Ptr<uint32>): void {
 	out1[31] = x117;
 }
 
-export function fiat_25519_from_bytes(out1: Ptr<uint32>, arg1: Ptr<uint8>): void {
+export function fiat_25519_from_bytes(out1: Ptr<uint32>, arg1: Readonly<Ptr<uint8>>): void {
 	let x1: uint32 = 0;
 	let x2: uint32 = 0;
 	let x3: uint32 = 0;
@@ -1161,7 +1161,7 @@ export function fiat_25519_from_bytes(out1: Ptr<uint32>, arg1: Ptr<uint8>): void
 	out1[9] = x78;
 }
 
-export function fiat_25519_carry_scmul_121666(out1: Ptr<uint32>, arg1: Ptr<uint32>): void {
+export function fiat_25519_carry_scmul_121666(out1: Ptr<uint32>, arg1: Readonly<Ptr<uint32>>): void {
 	let x1: uint64 = 0;
 	let x2: uint64 = 0;
 	let x3: uint64 = 0;
