@@ -10,7 +10,7 @@ import { hasFlag, SymbolFlag } from "./symbol";
 import { skipModifier, peelTransparentInstance, typeDisplayName, isReadonlyView, createReadonlyView, isValueStorage, unwrapRefNullUnion } from "./types";
 import { sameType, nonNullMemberOfNullable } from "./compat";
 import { CheckerContext, addError } from "./context";
-import { writeRefusal, WriteSite } from "./assignable";
+import { writeRefusal, viewRefusal, WriteSite } from "./assignable";
 
 function pointee(target: Type | null): Type | null {
 	let dest = skipModifier(target);
@@ -70,7 +70,10 @@ export function checkPointerAddress(ctx: CheckerContext, node: Node, expr: Node,
 			&& view.typeReturn != null && !sameType(view.typeReturn, dest.typeReturn)) {
 			addError(ctx, "cannot convert " + typeDisplayName(source) + " to " + typeDisplayName(target)
 				+ ": a view keeps its element type; read bytes through `as Ptr<void> as Ptr<uint8>` on a native target", expr.location.line, expr.location.column);
+			return;
 		}
+		const refusal = viewRefusal(expr, target);
+		if (refusal != null) addError(ctx, refusal, expr.location.line, expr.location.column);
 		return;
 	}
 	const elem = pointee(target);
