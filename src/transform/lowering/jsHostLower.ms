@@ -14,12 +14,19 @@ import { walkNode } from "../walker";
 import { makeCall, makeMember, runtimeRef, generatedRef, makeIdentResolved, makeExprStmt } from "../util";
 
 export function lowerJsHostMembers(program: Node, ctx: TransformContext): Node {
-	return walkNode(program, (node: Node): Node => {
-		if (node.kind == NodeKind.CallExpr) return hostCall(node);
-		if (node.kind == NodeKind.NewExpr) return hostNew(node);
-		if (node.kind == NodeKind.ClassDecl) return hostCalledDefaults(node);
-		return node;
-	});
+	return walkNode(program, lowerHostNode);
+}
+
+function lowerHostNode(node: Node): Node {
+	if (node.kind == NodeKind.CallExpr) return keepFilledDefault(node, hostCall(node));
+	if (node.kind == NodeKind.NewExpr) return hostNew(node);
+	if (node.kind == NodeKind.ClassDecl) return hostCalledDefaults(node);
+	return node;
+}
+
+function keepFilledDefault(from: Node, to: Node): Node {
+	if (to != from && from.flags.has(NodeFlag.FilledDefault)) to.flags = to.flags.incl(NodeFlag.FilledDefault);
+	return to;
 }
 
 function hostMember(sym: Symbol | null): boolean {
@@ -131,7 +138,7 @@ function fillOmittedArguments(method: Node): void {
 		const fill = generatedRef("if (# === undefined) # = #", value.location);
 		fill.resolvedSym!.nativeName = fill.resolvedSym!.name;
 		const at = value.location;
-		fills.push(makeExprStmt(makeCall(fill, [makeIdentResolved(param, at), makeIdentResolved(param, at), value], at), at));
+		fills.push(walkNode(makeExprStmt(makeCall(fill, [makeIdentResolved(param, at), makeIdentResolved(param, at), value], at), at), lowerHostNode));
 	}
 	if (fills.length == 0) return;
 	const body = d.methodBody.data as BlockStmtData;
