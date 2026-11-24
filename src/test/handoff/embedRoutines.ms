@@ -1,11 +1,12 @@
 import {
 	Interpreter, RaiserValue, RaiserVM, System,
 	createInterpreter, evalModule, selectRoutine, callRoutine, machineSystem,
-	implementRoutine, implementRoutineInPlace, runDueTimers,
+	implementRoutine, implementRoutineInPlace, runDueTimers, nextTimerDelayMs,
 	boxString, unboxInt, boxInt, hostValue, hostString, hostArgInt, hostReturnInt,
 	HostPromise, hostPromise, hostPromiseValue, resolveHostPromise, rejectHostPromise,
 } from "../../embed/index";
 import { compileRaiser, runRaiser } from "../../compiler/compile";
+import { HOST_PROMISE_POLL_MS } from "../../raiser/vm";
 import { newCliOptions } from "../../compiler/options";
 import { registerHostFn } from "../../raiser/hostRegistry";
 import { resolveRuntimeDir } from "../../utils/path";
@@ -113,6 +114,8 @@ test "a guest awaits a promise its embedder's routine settles on a later host tu
 	const started = callRoutine(interp, routine.value, []);
 	if (!started.ok) throw new Error(started.error);
 	assert held.length == 2, `${held.length} promises`;
+	const pending = nextTimerDelayMs(interp);
+	assert pending >= 0 && pending <= HOST_PROMISE_POLL_MS, `${pending} ms while two host promises are held`;
 	const idle = runDueTimers(interp);
 	assert idle.ok && interp.output.join("|") == "started", interp.output.join("|");
 	resolveHostPromise(held[0], hostString("the value"));
@@ -120,6 +123,7 @@ test "a guest awaits a promise its embedder's routine settles on a later host tu
 	const turn = runDueTimers(interp);
 	if (!turn.ok) throw new Error(turn.error);
 	assert interp.output.join("|") == "started|kept got the value|refused caught the host refused", interp.output.join("|");
+	assert nextTimerDelayMs(interp) == -1, `${nextTimerDelayMs(interp)} ms once every host promise settled`;
 	removeAll(file.slice(0, file.lastIndexOf("/")));
 }
 
