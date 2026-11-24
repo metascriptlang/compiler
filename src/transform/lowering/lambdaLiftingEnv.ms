@@ -1,4 +1,4 @@
-import { Node, NodeKind, DeclKind, SourceLocation, NodeFlag, SymbolKind, Symbol, createNode, BlockStmtData, VariableDeclData, MemberExprData, ArrayAccessData, HiddenDerefData, HiddenStdConvData, BinaryExprData, UpdateExprData, MoveExprData, IfStmtData, WhileStmtData, Type, TypeKind } from "../../ast/node";
+import { Node, NodeKind, DeclKind, SourceLocation, NodeFlag, SymbolKind, Symbol, createNode, ProgramData, BlockStmtData, VariableDeclData, MemberExprData, ArrayAccessData, HiddenDerefData, HiddenStdConvData, BinaryExprData, UpdateExprData, MoveExprData, IfStmtData, WhileStmtData, Type, TypeKind } from "../../ast/node";
 import {
 	TransformContext, SymSet, createSymSet, symSetAdd, symSetContains, reportTransformError, mintSym,
 	newLoweredSym,
@@ -303,6 +303,10 @@ export function preRegisterVarTypes(body: Node, state: LiftState): void {
 	if (body.kind == NodeKind.BlockStmt) {
 		const d = body.data as BlockStmtData;
 		for (const s of d.statements) preRegisterVarTypes(s, state);
+		return;
+	}
+	if (body.kind == NodeKind.Program) {
+		for (const s of (body.data as ProgramData).programStmts) preRegisterVarTypes(s, state);
 		return;
 	}
 	if (body.kind == NodeKind.IfStmt) {

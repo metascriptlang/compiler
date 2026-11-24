@@ -596,11 +596,22 @@ function walkLift(node: Node, state: LiftState): void {
 			const savedStmts = state.currentStmts;
 			const savedIdx = state.currentStmtIdx;
 			const savedHoisted = state.hoistedEnvDecls;
+			const savedShared = saveSharedEnv(state);
+			const savedName = state.currentFnName;
+			state.currentFnName = "module";
 			state.currentStmts = d.programStmts;
 			state.hoistedEnvDecls = [];
+			const captures = detectionGetCaptures(state.detection, node);
+			if (captures.items.length > 0) {
+				preRegisterVarTypes(node, state);
+				const chain = frameChain(state);
+				setupSharedEnv(state, node, captures, detectionGetCapturedIdents(state.detection, node), node.location, chain.names, chain.types, null, frameLoopSyms(node, state), false, false);
+			}
 			d.programStmts = walkLiftStmtList(d.programStmts, state, true);
 			d.programStmts = prependHoistedEnvDecls(state.hoistedEnvDecls, d.programStmts);
 			state.hoistedEnvDecls = savedHoisted;
+			state.currentFnName = savedName;
+			restoreSharedEnv(state, savedShared);
 			state.currentStmts = savedStmts;
 			state.currentStmtIdx = savedIdx;
 		},

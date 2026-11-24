@@ -233,7 +233,7 @@ function detectAllWalk(node: Node | null, w: DetectWalk): void {
 		return;
 	}
 	// Don't enter nested named functions (separate lift scope)
-	if (node.kind == NodeKind.FunctionDecl || node.kind == NodeKind.MethodDecl || node.kind == NodeKind.ConstructorDecl) return;
+	if (node.kind == NodeKind.FunctionDecl || node.kind == NodeKind.MethodDecl || node.kind == NodeKind.ConstructorDecl || node.kind == NodeKind.TestDecl) return;
 	// Enter closures: push boundary, define params, recurse body, pop, track depth
 	if (node.kind == NodeKind.ArrowFunction) {
 		const d = node.data as ArrowFunctionData;
@@ -367,7 +367,14 @@ export function collectIterationDecls(n: Node | null, out: Node[]): void {
 export function detectPass(program: Node): DetectionState {
 	const state = createDetectionState();
 	// Top-level walk: no enclosing fn yet (module scope).
-	detectPassWalk(program, state, createScopeStack(), null);
+	const ss = createScopeStack();
+	if (program.kind == NodeKind.Program) {
+		const result = detectAllCaptures(program, ss);
+		state.fnNodes.push(program);
+		state.fnCaptures.push(result.captures);
+		state.fnCapturedIdents.push(result.capturedIdents);
+	}
+	detectPassWalk(program, state, ss, null);
 	return state;
 }
 
