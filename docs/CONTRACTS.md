@@ -236,27 +236,29 @@ research transcripts are not portable regression pins or an exhaustive safety au
 | Unsupported static/value generics and type-position `typeof` queries of ordinary values | Authors lose those compile-time forms. Checked refusal of const generics or `typeof local` is not evidence against namespace-import queries or runtime `typeof`. |
 | Stale names and competing “complete specifications” | This is established documentation redundancy. Redirect obsolete documents to the owning contract instead of maintaining parallel rules. |
 
-## Relayed array/byte target — not landed
+## Array and byte contract — landed
 
-On 2026-11-05, std-ms relayed an approved direction being built in phases. It is **not the
-implementation measured above**; no typed-array/Buffer phase was verified by this audit.
-Current recipes/measurements remain snapshot-bounded until their owner supplies a landed
-implementation and real consumer evidence.
+The direction std-ms relayed on 2026-11-05 is on `main`; its design and the C it replaced are in
+[STD-PORTS.md](STD-PORTS.md). Measured 2026-11-24 with the installed `msc` (`~/.metascript/BUILD`
+binary `5bacb4cbbd6`), one program per row, C and `--target=js` printing the same:
 
-- Std algorithm inputs converge on borrowed `Span<T>`/`Readonly<Span<T>>`; byte inputs use
-  `Readonly<Span<uint8>>`, with string where text is accepted. Owned byte outputs become Buffer.
-- ArrayBuffer and TS-named typed arrays add owning shared views; `subarray` shares and `slice`
-  copies. Target Buffer is a Uint8Array subclass with Node semantics, not a uint8[] brand or
-  implicit uint8[] widening. The current brand/slice-copy observations are not that target.
-- Vec and shared T[] both stay: copied growable value versus TS-required reference aliasing.
-  Borrowed spans remain distinct from owning long-lived views.
-- Payload stealing must preserve constructor-copy semantics: last-use of an aliased T[]
-  variable alone is insufficient; sole payload ownership or an equivalent proof is required.
-  Lazy buffer creation must preserve observable buffer identity/sharing.
-
-These are target/ownership distinctions, not a new support claim, independent approval from
-this session or a completed reference-mechanism audit. std-ms owns implementation; its
-phase-4 measured probe will drive the later LANG/authoring rewrite.
+- A typed array passes as `Readonly<Span<uint8>>` without a copy: a write to the array after the
+  span was taken showed through it (`spanOfTyped 5`). A `Buffer` slice summed through a
+  `Readonly<Span<uint8>>` parameter read the shared bytes. A std byte input is that span, with
+  string where text is accepted; an owned byte output is a `Buffer`.
+- `ArrayBuffer` and the typed arrays are owning views over one payload: `u.buffer === u.buffer` is
+  true, `u.subarray(1, 3)` shares (a write through it showed in `u[1]`, same `buffer`) and
+  `u.slice(1, 3)` copies (a write left `u[1]` alone, different `buffer`).
+- `Buffer` is a `Uint8Array` subclass with Node semantics (`b instanceof Uint8Array` true); `slice`
+  shares and `Buffer.from(b)` copies. It is neither a `uint8[]` brand nor widened implicitly:
+  `const a: uint8[] = buf` is refused (`Type 'Buffer' is not assignable to type 'uint8[]'`), and so is
+  `arr as Buffer`.
+- `Vec<T>` and the shared `T[]` both stay: `let w = v; w.push(4)` on a `Vec<uint8>` of 3 left `v` at 3
+  and `w` at 4 (copied value). A `uint8[]` reached through two names showed one length (4) after one
+  push (reference aliasing).
+- Not measured here: payload stealing (a last use of an aliased `T[]` alone must not move its payload;
+  sole ownership or an equivalent proof is required), the Raiser, and the integer view fields and
+  `number` getters of lane `std-ms-string-buffer2`, which are not on `main`.
 
 The approved @pure removal is scoped to the transition above; it does not remove effect
 analysis or prove any other runtime construct redundant. Further removals must name their
