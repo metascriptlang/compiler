@@ -1,0 +1,217 @@
+# Moving runtime C to MetaScript — design rules, A/B method, C inventory
+
+What the code cannot say about the std and runtime ports of arc `std-ms-string` (2026-11): the
+rules a port follows, the way a port is measured, and which handwritten runtime C stays and why.
+Type shapes, signatures and file contents are in the tree; this file names them and stops.
+Inventory counts were taken at `1ce6448d6ab` (tree `2960bec7066b`, `wc -l` and `git ls-files`).
+Numbers quoted from earlier measurements say so; they were not re-run for this file.
+
+## Design rules
+
+- **Concepts follow the reference's library, one to one.** `Vec<T>` is its seq, `T[N]` its array,
+  `Span<T>` its openArray, `Ptr<T>` with `p[a..b]` its toOpenArray, `T[]` its ref seq.
+  `Readonly<Span<T>>` is the input of a std routine. `ByteInput` (`std/core/buffer/bytes.cms`) is a
+  constraint on a generic wrapper over a non-generic core taking `Readonly<Span<uint8>>`
+  (`std/crypto/index.jms` `digest<D extends ByteInput>`), never a parameter type of the core.
+- **`Buffer` is Node's: `class Buffer extends Uint8Array`** (`std/core/buffer/type.ms`). `slice` and
+  `subarray` share the bytes, `Buffer.from` copies, `adoptBuffer` (`std/core/buffer/bytes.cms`)
+  moves bytes a runtime routine produced into one without a copy. A `uint8[]` is not a `Buffer`
+  and a `Buffer` is not a `uint8[]`; both directions are compile errors (probe below).
+- **A typed array is a view over one `ArrayBuffer`** (`std/core/typed/core.ms`): created by
+  length it owns its bytes, and the first `buffer` or `subarray` moves them into a shared
+  `ArrayBuffer`, so `buffer` answers one object. Its elements read and write as a `Span` of the
+  element type over those bytes, which is what makes it pass to C without a copy.
+  **Not on `main` at the tree above:** the integer view fields beside the number fields and the
+  `number` getters over them (lane `std-ms-string-buffer2a` and `-buffer2`). Today `byteOffset` and
+  `length` are `number` fields; read `TypedArray` in `core.ms` for the current shape.
+- **One declaration per host type.** A `@jsHost` class emits no JS of its own; the JS lowering maps
+  its members onto the host object (`src/transform/lowering/jsHostLower.ms`
+  `lowerJsHostMembers`, called from `src/transform/index.ms`). C, JS and the Raiser read the same
+  declaration, so a std fix lands once.
+- **A std routine that calls libc reaches compile time through a host routine** named
+  `std/<module>.<name>` (`src/raiser/hostTable.ms`: `registerHostFn`, and the `SYSTEM_ROUTED` list
+  for the file routines). Without one, a macro that calls the routine is refused naming it
+  (`src/test/handoff/macroDiagnostics.ms`, test "macro std tiers").
+- **Thread-local state is `@threadLocal let x: T;`, plain data only** (`docs/LANG.md` §A
+  thread-local module let; `paper/NIM-REF.md` CK-186). A std module that uses a language piece
+  lands after the compiler slice that adds it is synced, because the builder reads the tree's std.
+- **A port keeps the pre-port C's contract** and is measured against that C on the same contract
+  (below). Where the port differs on purpose, the header or the commit says so.
+
+## Rules a port learned
+
+Each cost a gate or a run. Cards named here live in the workspace compiler inbox
+(`~/metascript/.inbox/compiler/`) and go when closed; the fact stands without them.
+
+- **A runtime C body that stays must not call a MetaScript `@exportName` function.** Under
+  `--hcr` the kept C is in the core image and the export may be placed in another image, so
+  `core.so` links and then fails to load with `undefined symbol` (card
+  `2026-11-23-hcr-core-image-links-with-a-c-body-calling-a-metascript-export-it-does-not-hold`;
+  `src/compiler/compile.ms` `hcrCoreModules` selects core members by externs, not by calls out of
+  kept C). The `hcrIndirect` case of `src/test/hcr/run.ms` is the only check that sees it; it went
+  red 3/3 on the bigint slice and green 3/3 on `main` (gate `q1123003132-oci-u`). Move the caller
+  too or keep the callee in C. That is why `runtime/bigint/bigint.c` keeps its fatal stops
+  (`281287342dd`) and `runtime/promise/drain.c` keeps `msDrainUntilIdle` (stored as a raw function
+  pointer by kept `msArmExitDrain`).
+- **`@exportName` is function-only** (`src/codegen/c/declarations.ms`): no data symbols, no
+  `_Noreturn`; `@inline` with it is refused. A `@threadLocal let` is mangled, so it cannot replace
+  `msErr`'s published thread-local slot; that one is `extern let` over the C variable.
+- **A body gives the Raiser a separate branch only through `when (raiser) { … } else { … }`.** A std
+  routine that reaches a C extern the Raiser has no host bridge for breaks every macro that calls it.
+  Example: `std/crypto/pure/secret.cms` `declassify`.
+- **An extern type must be declared with the C type's exact width, and its `sizeof` cannot be
+  trusted.** `sizeof` of an extern type folds to its MetaScript base on every target (card
+  `2026-11-24-sizeof-of-an-extern-type-folds-to-its-metascript-base-not-the-c-type`, open).
+  Measured 2026-11-24 with the installed `msc` (`BUILD` binary `5bacb4cbbd6`):
+  `extern type CSize: uint64 from "size_t"; console.log(sizeof(CSize));` built with
+  `--os=wasm --cpu=wasm32 --emit=c` emits `msIntToString(8)`, where C's `size_t` is 4. Read the
+  width from the C side instead: `std/core/bigint/ops.cms` takes the limb width from mbedtls's own
+  `extern const limbMax: uint64 from "MBEDTLS_MPI_UINT_MAX"` (`c12a8ed478a`). The macro is
+  `UINT64_MAX` or `UINT32_MAX` by the configuration
+  (`vendor/mbedtls/tf-psa-crypto/drivers/builtin/include/mbedtls/private/bignum.h:123-173`), so a
+  wasm32 build has 32-bit limbs.
+- **A pointer cast of a span reads element 0 under the bounds check**, so an empty span raises in a
+  default build and passes in `--danger`. A port that hands a span to C passes null for an empty
+  one, as the C did (`std/compress/deflate.cms`; corpus `compressGzipMembers`, case `stream cutbody`:
+  red on the C cell without the null, green with it).
+- **A guard proves nothing about a module variable or a captured local**, and a fact does not
+  survive a call: `offset as int64` after a `fits` call keeps its check in `--release`. Proving
+  that through a call is a new mechanism, parked for the person's decision (commits `8c453927cac`,
+  `7304d13ce63`, `fdba82c6703`, `56fd0a5d34e`).
+- **A `Vec<uint8>` grown in 32 KB steps costs 7x more with `--lto=off` on Linux** (83 us with LTO,
+  594 us without, to 4 MB; card `2026-11-20-growing-a-vec-uint8-in-32-kb-steps-costs-7x-more-with-lto-off-on-linux`).
+  A port that builds an output queue reserves once, or its `--lto=off` cell reads slower than C.
+- **A string append reports the destination's growth in the length it returns**; pinned by corpus
+  for the one-byte case (`b5cfb104230`).
+- **Do not drop a lookahead from both backends on one backend's measurement.** The UTF-8 decoder's
+  3-byte ASCII lookahead was 1.46-2.71x slower on C and is gone there; on JS (rtx, node 24, n=11)
+  removing it was 0.51x on mixed text but 1.03x on pure ASCII, so JS keeps it (`70f8e6c601a`,
+  `488aa8aed11`).
+
+## The A/B method
+
+A port is done when no op measured slower than the pre-port C, in `--danger` and in `--release`,
+on a quiet same-layout run. Compare the port to a control that is the pre-port C compiled into
+the same program.
+
+1. **Control**: the old C as a `control.cms` beside the port (`@include` of a copy of the old
+   header), same layout, same build flags, same input, same contract at the boundary. A control
+   that does less than the port is the wrong comparison: a first readFile A/B without `utf8Text`
+   on the C side read 1.2-2.8x and meant nothing.
+2. **Same host, interleaved**: C and port alternate inside one run on one machine, so load and
+   frequency drift hit both. Never compare a number from one host or hour with another's.
+3. **Median of at least 5** repetitions; quote the median and the spread. (The cells in
+   the earlier measurements below are the minimum of 7 to 21 interleaved runs, which the writers
+   reported; a new cell reports the median and may add the minimum.)
+4. **Quiet window**: read the load before and after and write it beside the number. A cell
+   that reads high is rerun alone before it is believed: an rtx `--lto` outlier of 1.285 reran at
+   min 1.009, mean 1.001 at 15 interleaved runs and was load.
+5. **Both modes**: `--danger` and `--release`; the checks `--release` keeps (overflow, bounds)
+   are the usual cost. Name LTO (`--lto=off` is its own cell; it exposes costs LTO hides, as the
+   Vec growth above).
+6. **Machine code before timing** when the question is whether an access costs anything: compile
+   the C and the `.cms` form under the same flags and diff the normalized assembly. A `.cms`
+   read and write of a C thread-local through `extern let` compiled to the same instructions as the
+   C at `-O3` (arm64, Apple clang); under `--release` it adds one `adds` and `b.vs` to
+   `msRaiseOverflow` per signed add.
+7. **Each cell names its tree** (`git rev-parse HEAD^{tree}`) and its host, and notes what it did
+   not cover (a platform, a mode, an input size).
+
+Quoted from the arc's findings (taken at the commit named, not re-run now):
+
+| Port | Result vs the pre-port C | Host, mode, n |
+|---|---|---|
+| process (`603a4051ab3..9278f4a24b7`) | 0.80-1.006 | m1m, danger, n=11, load about 22 |
+| utf8 decode vs `msStringFromUtf8Lossy` (`488aa8aed11`) | mixed 0.57-0.63, CJK 0.69-0.76, ASCII 0.16-0.30 | m1m |
+| readFile (`a3a97a2492a`) | m1m 0.97-1.00, rtx 1.00-1.005 | 1 KiB, 64 KiB, 4 MiB |
+| inflate and deflate (`74abbc2d508`, `aef232e24cf`) | rtx 0.68-1.035; d87 default LTO deflate small 0.482 to text 1.020; the cell above 1.0 is inflate d87 1.05-1.09 | min of 7, danger and release, load 7-20 |
+| zip (`7909ef0f1ad`) | every cell at or under 1.0 after the rtx rerun | min of 7 |
+| Buffer field ops, tree `21c707deae2` | fill 16 B 1.29, 256 B 1.57; `writeUInt32LE` 1.07-1.13; fixed-width reads at 256 B and up 0.74-0.96 | m1m, median of 5, `--release` not run |
+| Buffer, after the proof commits | m1m `--release` 1.19-1.50 of C, rtx 0.89-1.16 | lane `buffer2`, not on main |
+
+The rows that stay above 1.0 are open work, not accepted loss: the card of the arc names them.
+
+## Runtime C inventory
+
+124 handwritten `.c` and `.h` files, 31436 lines, under `runtime/` excluding `freestanding/`
+(`git ls-files runtime | grep -E '\.(c|h)$' | grep -v freestanding`). By directory: crypto 43 files
+5394 lines, promise 19 / 7061, core 20 / 5228, io 5 / 2354, actor 4 / 3023, net 2 / 649, solana
+3 / 557, fs 3 / 444, compress 2 / 183, arbitrum 2 / 126, bigint 2 / 104, and 19 files at the top
+level. A file is **ported** (gone or reduced; the commit), **kept** (a named reason a MetaScript
+body cannot say), or **owned** by another arc (ask it first).
+
+### Ported or reduced
+
+Gone (`git log main --diff-filter=D -- <path>` names the commit):
+
+| File | Landed |
+|---|---|
+| `promise/dispatchWasm.c` | `bc47e8766e7` (loop in `std/core/promise/dispatchWasm.cms`) |
+| `core/vmString.h` | `61512d87685` |
+| `core/test.h` | `2cc1ea1f0bd` (runner `std/test/runner.cms`) |
+| `io/streams.h` | `e03f462de23` |
+| `core/datetime.c`, `datetime.h` | `b4e28134771` |
+| `promise/combinator.c` | `a09d1a7dd1e` |
+| `compress/zip.c`, `zip.h` | `7909ef0f1ad` |
+| `compress/deflate.c`, `deflate.h` | `aef232e24cf` |
+| `compress/inflate.c`, `inflate.h` | `74abbc2d508` |
+| `core/random.h` | `32ca9fd19a0` |
+| `process.h`, `processEnv.h` | `4b9d27075bb` |
+| `core/stringCase.c`, `stringCaseTables.h` | `c48b0d21497` |
+| `core/abort.h` | `b2f2b0196de` |
+| `promise/moduleEval.c` | `0e5f1a6a8ac` (an empty file) |
+
+Reduced, the rest kept below: `os.h` 31 lines (`444fbd2db0f`; only the Windows release call);
+`net/socket.h` 687 to 230 lines (`10201ecea3a..fcbad015f9d`); `bigint/bigint.c` 37 lines
+(`e2318c1a1be`, `281287342dd`, `c12a8ed478a`); `fs` readFile (`a3a97a2492a`);
+`core/system.c` exception clearing, `msExit`, `msNumLitConv` (`3ff4e63eccc`); the string append
+path (`b5cfb104230`).
+
+### Kept, with the reason
+
+| File (lines) | Reason |
+|---|---|
+| `fs/posix.c` 183, `fs/windows.c` 208 | `msFsCloneFile`: `FICLONE` needs `__has_include(<linux/fs.h>)`, which a `when` cannot test. `msFsReadDirEntries` and `msFsReadDirNames`: parked on card `2026-10-22-nullable-ptr-to-extern-tag-struct-emits-a-field-copy-hook` |
+| `core/dragonbox.h` 673 | vendored table (Boost licence) plus four accessors; the algorithm is `std/core/number/digits.ms` |
+| `core/system.c` 533 | the codegen's raise ABI: the `msRaise*` family (cold, `_Noreturn`, variadic `msErrorf`), `msThrow`, `msMakeError`, `msErrorDestroy`, `msTestErrorFlag`, `msStringCopy`, `msStrLitConv`, futexes (Windows `GetProcAddress` pointers), the thread-local slots and `msErrorTypeInfo`. 24 `noreturn` uses, which `@exportName` cannot carry |
+| `core/string.c` 200 | allocation and append primitives of the string representation (`msStringNew`, `msStringPrepareAdd`, `msStringAppendSlow`, `msStringClear`, `msStringEquals`), whose C body only `core/array.c`, actor and header callers still use; `msStringParseFloat` is the one name C, JS and the Raiser bridge bind (strtod, `#ifndef MSOS_SOLANA`) |
+| `core/string.h` 238, `stringRep.h` 319, `system.h` 713 | static inlines and layouts the emitted C includes by name |
+| `core/errorf.h` 13 | variadic `msErrorf`, called by 14 runtime files including owned ones (2026-11-22 audit) |
+| `core/export.h`, `hostCpu.h`, `mulWide.h`, `hashBits.h`, `checks.h`, `cpus.h`, `buffer.h`, `bytesAlloc.h` | a macro, cpuid and xgetbv asm, `__SIZEOF_INT128__`, raw bits of a hash input, double-to-integer range macros, affinity masks (`pool.c:47` includes `cpus.h`), and the payload start and uninitialized allocation of a byte array. The last two could move if an uninitialized array primitive exists (not traced) |
+| `core/base64.h` 360 | SIMD kernels (NEON, AVX2) plus the scalar half that `std/core/encoding/index.ms` and `std/core/buffer/codec.ms` still call; the scalar half is lane `std-ms-string-b64` |
+| `core/testRunner.h` 31 | the C table `ms_test_main` takes and `msTestRaised` and `msTestRaise`; test builds only |
+| `compress/crc32.h` 177, `miniz_export.h` 6 | carry-less-multiply and CRC intrinsics, included by `std/compress/inflate.cms` and `deflate.cms`; the stub that empties the vendored miniz's export macros |
+| `raiser/bridge.h` 51 | a raw C function pointer in a struct, `dllexport` |
+| `promise/moduleEval.h` 45, `dispatch.h` 170 | layout pinned for the owned `dispatchFull.c`; raw function pointer `msModuleGuard`; asm macros |
+| `promise/dispatchMs.h` 65, `combinatorMs.h` 237, `moduleEvalMs.h` 143 | the field reads, macros and atomics under the MetaScript dispatcher, combinators and module evaluator (headers state it) |
+| `promise/dispatchEmcc.c` 47 | `emscripten_sleep` (JSPI suspends the wasm stack in it), the host import `msb_wake`, exported `msb_pump`, the `_Noreturn` refusal |
+| `promise/drain.c` 219 | every body kept (inventory 2026-11-23, nothing built): the orphan-failure ledger holds a process-wide mutex; `msDrainUntilIdle` is stored by kept `msArmExitDrain` in an `_Atomic` raw function-pointer hook, and a MetaScript function value is a closure pair; moving it needs the hooks registered as closures at init, a design change not traced |
+| `io/engineSelect.c` 38 | `-DMS_USE_EPOLL` unity selection, until the engines move |
+| `net/socket.h` 230 | the Sun path layout, in-place edits of an `msString`'s length and payload, the header-line string that aliases thread-local storage, the static response cache (counted memory a thread-local cannot free at thread exit) |
+| `bigint/bigint.c` 37, `bigint.h` 67 | the cell, its type info and destroy, `msBigIntNew` and `msBigIntClone`, two fatal stops (a MetaScript export called from kept C is the first rule above) |
+| `os.h` 31 | the Windows release call |
+| `processHost.h` 26, `spawnLock.h` 17, `windowsEnvSort.h` 24, `envLock.h` 32 | CPU spelling from the C compiler on iOS and Android; the spawn lock and the environment read-write lock defined once in `system.c`; the Windows environment sort over `qsort` |
+
+### Owned by another arc
+
+Ask the owner before porting.
+
+- `runtime-allocator`: `allocator.c` 1521, `allocatorPages.c` 261, `drc.c` 1218, `drc.h` 816,
+  `promise/pool.c` 1105, `promise/dispatchFull.c` 1836, `promise/awaitGroup.c` and `.h`,
+  `promise/future.h`, `actor/*` (3023 lines), and the engines' core: `io/engine.h`,
+  `engineReadiness.c`, `engineIOCP.c`, `engineUring.c`, `net/eventLoopUring.h` (their fs-watch
+  halves are free). Each needs module-level thread-locals, now available, and moves with its C callers.
+- `iter-fusion`: `core/array.c`, `array.h`, `checkedArith.h`.
+- `std-crypto-ms`: `runtime/crypto/*` (43 files, 5394 lines). `std` still includes `randomFill.h`,
+  `ctValidation.h` and `pureHw.h`, so the audit line "referenced only from src/test" is stale.
+
+### Not verified here
+
+The 2026-11-22 audit's "20 files with no reason anywhere" were settled one by one in that audit,
+and this table follows it; the verdict for each was not re-read file by file today beyond the
+headers and counts above. Not audited by this arc and given no verdict: `hcr.c`, `hcr.h`,
+`hcrEngine.h`, `hcrHost.c`, `hcrTls.h` (`docs/HCR.md`), `manual.h` and `bareHeap.h` (the
+`--mm=manual` and `--os=bare` runtime, a second runtime whose port is a scope decision),
+`types.h`, `solana/*`, `arbitrum/*`, `promise/thread.h`, `locked.h`, the selectors and
+`actor/*` internals. `base64.h`'s scalar half and the Buffer lane are in flight and change
+the rows above when they land.
