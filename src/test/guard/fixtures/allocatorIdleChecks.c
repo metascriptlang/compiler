@@ -950,6 +950,90 @@ static int turnsUntilNothingIsDue(void) {
     return turns;
 }
 
+static size_t agedLength(void) {
+    size_t count = 0;
+    for (msHeapSmall* c = region()->agedEmpties; c; c = c->next) ++count;
+    return count;
+}
+
+static size_t waitingLength(void) {
+    size_t count = 0;
+    for (msHeapSmall* c = region()->empties; c; c = c->next) ++count;
+    return count;
+}
+
+static int64_t stampOf(int64_t now) { return now - now % MS_HEAP_RETURN_STEP_MS; }
+
+static void emptyBurst(size_t chunks) {
+    msHeapReturnIdle();
+    for (size_t i = 0; i < chunks; ++i) {
+        sweepCells[i] = msHeapAlloc(MS_HEAP_SMALL_ROOM);
+        sweepCells[i][0] = 1;
+    }
+    for (size_t i = 0; i < chunks; ++i) msHeapFree(sweepCells[i]);
+    probeNowMs = (probeNowMs / MS_HEAP_RETURN_STEP_MS + 1) * MS_HEAP_RETURN_STEP_MS + 100;
+}
+
+static void burstTurnsOfOneSecondShareOneStamp(void) {
+    phase = "chunks shelved by the turns of one second are one generation and go back at its due time";
+    emptyBurst(SWEEP_CHUNKS);
+    int64_t stamp = stampOf(probeNowMs);
+    CHECK(msHeapIdleWaitMs(-1) == 1);
+    CHECK(agedLength() == MS_HEAP_TURN_CELLS && waitingLength() == 0 && region()->agedSince == stamp);
+    probeNowMs += 1;
+    msHeapReturnUnused();
+    CHECK(agedLength() == 2 * MS_HEAP_TURN_CELLS && waitingLength() == 0 && region()->agedSince == stamp);
+    probeNowMs += 1;
+    msHeapReturnUnused();
+    CHECK(agedLength() == SWEEP_CHUNKS - 1 && waitingLength() == 0 && region()->agedSince == stamp && region()->emptied == NULL);
+    probeNowMs = stamp + AGE_MS;
+    size_t left = agedLength();
+    int turns = 0;
+    while (agedLength()) {
+        msHeapReturnUnused();
+        size_t now = agedLength();
+        CHECK(now < left && left - now <= MS_HEAP_TURN_PAGES);
+        left = now;
+        CHECK(++turns <= 2 * SWEEP_CHUNKS / MS_HEAP_TURN_PAGES);
+    }
+    CHECK(shelvedChunks() == 0 && region()->empties == NULL);
+    msHeapReturnIdle();
+}
+
+static void turnOfALaterSecondWaitsForTheNextStamp(void) {
+    phase = "chunks shelved in a later second wait for the generation ahead and take their own stamp after it";
+    emptyBurst(SWEEP_CHUNKS);
+    int64_t first = stampOf(probeNowMs);
+    CHECK(msHeapIdleWaitMs(-1) == 1);
+    CHECK(agedLength() == MS_HEAP_TURN_CELLS && region()->agedSince == first);
+    probeNowMs += MS_HEAP_RETURN_STEP_MS;
+    msHeapReturnUnused();
+    CHECK(agedLength() == MS_HEAP_TURN_CELLS && region()->agedSince == first);
+    CHECK(waitingLength() == MS_HEAP_TURN_CELLS);
+    probeNowMs = first + AGE_MS;
+    int turns = 0;
+    while (region()->agedSince == first) {
+        msHeapReturnUnused();
+        CHECK(++turns <= 2 * SWEEP_CHUNKS / MS_HEAP_TURN_PAGES);
+    }
+    CHECK(region()->agedSince == stampOf(probeNowMs) && region()->agedSince > first);
+    CHECK(agedLength() == SWEEP_CHUNKS - 1 - MS_HEAP_TURN_CELLS && waitingLength() == 0);
+    msHeapReturnIdle();
+}
+
+static void mergeTurnMovesAtMostItsBound(void) {
+    phase = "a turn that joins the generation of its second moves at most its own share of chunks";
+    enum { BOUND = 100 };
+    emptyBurst(5 * BOUND);
+    CHECK(msHeapAgeEmpties(region(), probeNowMs, BOUND));
+    CHECK(agedLength() == BOUND);
+    for (int turn = 2; turn <= 4; ++turn) {
+        msHeapAgeEmpties(region(), probeNowMs, BOUND);
+        CHECK(agedLength() == (size_t)turn * BOUND && waitingLength() == 0);
+    }
+    msHeapReturnIdle();
+}
+
 static void dueChunksGoBackATurnsShareAtATime(void) {
     phase = "a timed return discards one turn's share of due chunks and later turns take the rest";
     enum { BIGS = 24, BIG_PAGES = 512 };
@@ -1258,6 +1342,12 @@ int32_t msAllocatorIdleChecks(void) {
     emptiedChunkStaysListedAndTakenAgain();
     freeChunksSound();
     sweepShelvesATurnsShareOfEmptiedChunks();
+    freeChunksSound();
+    burstTurnsOfOneSecondShareOneStamp();
+    freeChunksSound();
+    turnOfALaterSecondWaitsForTheNextStamp();
+    freeChunksSound();
+    mergeTurnMovesAtMostItsBound();
     freeChunksSound();
     takeOfAFirstChunkPopsAtMostTheBound();
     freeChunksSound();
