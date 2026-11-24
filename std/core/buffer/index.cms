@@ -80,7 +80,7 @@ function textPointer(this text: string): Readonly<Ptr<uint8>> {
 }
 
 function byteCount(this buf: Buffer): int64 {
-	return buf.length as int64;
+	return buf.count;
 }
 
 function byteCount(this text: string): int64 {

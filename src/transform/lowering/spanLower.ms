@@ -427,14 +427,14 @@ export function arraySpanLiteral(array: Node, elem: Type | null, spanType: Type,
 	return spanLiteral(dataExpr, lenExpr, spanType, loc);
 }
 
-// A typed array's view of its bytes: { data: payload + byteOffset, len: length }. The constructor keeps
-// byteOffset + length within the payload, so the view needs no clamp.
+// A typed array's view of its bytes: { data: payload + byteStart, len: count }. The constructor keeps
+// byteStart + count within the payload, so the view needs no clamp.
 function typedArraySpan(view: Node, elem: Type | null, spanType: Type, loc: SourceLocation): Node {
-	const offset = makeHiddenStdConv(fieldOf(secondRead(view), "byteOffset", loc), createPrimitive(TypeKind.Int64), loc);
+	const offset = fieldOf(secondRead(view), "byteStart", loc);
 	const slot = typedArraySlot(view, offset, loc);
 	slot.nodeType = createPtr(elem);
 	const dataExpr = makeHiddenStdConv(slot, spanDataPtr(elem), loc);
-	const lenExpr = makeHiddenStdConv(fieldOf(secondRead(view), "length", loc), createPrimitive(TypeKind.Int64), loc);
+	const lenExpr = fieldOf(secondRead(view), "count", loc);
 	return spanLiteral(dataExpr, lenExpr, spanType, loc);
 }
 

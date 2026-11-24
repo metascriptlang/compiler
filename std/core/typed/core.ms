@@ -116,6 +116,8 @@ export class TypedArray<T> {
 	store: ArrayBuffer | null;
 	readonly byteOffset: number;
 	readonly length: number;
+	readonly byteStart: int64;
+	readonly count: int64;
 
 	@inline
 	constructor(own: Vec<uint8>, store: ArrayBuffer | null, byteOffset: number, length: number) {
@@ -123,6 +125,8 @@ export class TypedArray<T> {
 		this.store = store;
 		this.byteOffset = byteOffset;
 		this.length = length;
+		this.byteStart = byteOffset as int64;
+		this.count = length as int64;
 	}
 
 	get buffer(): ArrayBuffer {

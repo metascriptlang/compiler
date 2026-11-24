@@ -3339,20 +3339,18 @@ function isSpanType(t: Type | null): boolean {
 	return t.kind == TypeKind.Span;
 }
 
-// A typed array as a Span: a view of its buffer's bytes from byteOffset for length elements.
+// A typed array as a Span: a view of its buffer's bytes from byteStart for count elements.
 function compileTypedArraySpan(s: RaiserCompState, view: Node): int32 {
 	const viewReg = compileExpr(s, view);
 	const bytesReg = typedArrayPayload(s, viewReg, view.nodeType);
-	const offsetReg = loadFieldOf(s, viewReg, view.nodeType, "byteOffset");
-	const lengthReg = loadFieldOf(s, viewReg, view.nodeType, "length");
-	const index = createPrimitive(TypeKind.Int64);
+	const offsetReg = loadFieldOf(s, viewReg, view.nodeType, "byteStart");
 	const elem = typedArrayElement(view.nodeType);
 	const cls = regClassOf(s, elem);
 	const width = elemWidthOf(cls, elem);
 	const size = width == ElemWidth.U8 || width == ElemWidth.I8 ? 1 : width == ElemWidth.U16 || width == ElemWidth.I16 ? 2 : width == ElemWidth.Wide ? 8 : 4;
 	const slotStart = allocBlock(s, [RaiserRegClass.Word, RaiserRegClass.Word]);
-	emitInst(s, raiserABC(RaiserOpcode.Move, slotStart, emitNumericConv(s, offsetReg, declaredFieldType(view.nodeType, "byteOffset"), index), 0));
-	let count = emitNumericConv(s, lengthReg, declaredFieldType(view.nodeType, "length"), index);
+	emitInst(s, raiserABC(RaiserOpcode.Move, slotStart, offsetReg, 0));
+	let count = loadFieldOf(s, viewReg, view.nodeType, "count");
 	if (size > 1) {
 		const scaled = allocWord(s);
 		emitInst(s, raiserABC(RaiserOpcode.MulI64, scaled, count, emitIntConst(s, size)));
