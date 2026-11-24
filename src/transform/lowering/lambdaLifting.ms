@@ -597,20 +597,20 @@ function walkLift(node: Node, state: LiftState): void {
 			const savedIdx = state.currentStmtIdx;
 			const savedHoisted = state.hoistedEnvDecls;
 			const savedShared = saveSharedEnv(state);
-			const savedName = state.currentFnName;
-			state.currentFnName = "module";
 			state.currentStmts = d.programStmts;
 			state.hoistedEnvDecls = [];
 			const captures = detectionGetCaptures(state.detection, node);
 			if (captures.items.length > 0) {
 				preRegisterVarTypes(node, state);
 				const chain = frameChain(state);
+				const savedName = state.currentFnName;
+				state.currentFnName = "module";
 				setupSharedEnv(state, node, captures, detectionGetCapturedIdents(state.detection, node), node.location, chain.names, chain.types, null, frameLoopSyms(node, state), false, false);
+				state.currentFnName = savedName;
 			}
 			d.programStmts = walkLiftStmtList(d.programStmts, state, true);
 			d.programStmts = prependHoistedEnvDecls(state.hoistedEnvDecls, d.programStmts);
 			state.hoistedEnvDecls = savedHoisted;
-			state.currentFnName = savedName;
 			restoreSharedEnv(state, savedShared);
 			state.currentStmts = savedStmts;
 			state.currentStmtIdx = savedIdx;
@@ -1477,6 +1477,14 @@ test "multiple captures one env" { assert checkedLifted("function f() { let a = 
 test "non-capturing function expr lifted" {
 	assert checkedLifted("const f = function(x) { return x + 1; };").length == 2;
 	assert checkedLifted("const f = function(x) { return x + 1; };")[0].kind == NodeKind.FunctionDecl;
+}
+
+test "a closure beside the module's shared env keeps the anon routine name" {
+	let named = 0;
+	for (const s of checkedLifted("{ let x = 1; const f = () => x; f(); }")) {
+		if (s.kind == NodeKind.FunctionDecl && (s.data as FunctionDeclData).fnName.indexOf("$lifted_anon_") == 0) named += 1;
+	}
+	assert named == 1;
 }
 
 test "a macro body is not lifted" {
