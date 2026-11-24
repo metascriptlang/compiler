@@ -13,6 +13,7 @@ when (posix) {
 	@include("time.h");
 	@include("unistd.h");
 	@include("runtime/spawnLock.h");
+	@include("runtime/envLock.h");
 
 	import {
 		ExecFileResult, CHILD_OK, CHILD_ENDED, CHILD_TIMEOUT, CHILD_PIPE_CLOSED, CHILD_OVERFLOW, CHILD_ERROR,
@@ -62,6 +63,8 @@ when (posix) {
 	extern const CLOCK_MONOTONIC: int32;
 	extern const RUSAGE_SELF: int32;
 
+	extern function msEnvLockRead(): void;
+	extern function msEnvUnlockRead(): void;
 	extern function msSpawnLockTake(): void;
 	extern function msSpawnLockRelease(): void;
 	extern function cPipe(fds: Ptr<int32>): int32 from "pipe";
@@ -131,7 +134,7 @@ when (posix) {
 			execvp(file, argv);
 		}
 	} else {
-		extern const environ: Ptr<cstring>;
+		extern function msEnviron(): Ptr<cstring>;
 		extern function execvpe(file: cstring, argv: Ptr<cstring>, envp: Ptr<cstring>): int32;
 		extern function sigpending(ref set: SigSet): int32;
 		extern function pthread_sigmask(how: int32, ref set: SigSet, ref old: SigSet): int32;
@@ -139,7 +142,7 @@ when (posix) {
 		extern function sigtimedwait(ref set: SigSet, info: Ptr<void> | null, ref timeout: Timespec): int32;
 
 		function parentEnvironment(): Ptr<cstring> {
-			return environ;
+			return msEnviron();
 		}
 
 		function execSearching(file: cstring, argv: Ptr<cstring>, envp: Ptr<cstring>): void {
@@ -150,13 +153,17 @@ when (posix) {
 	// Every NAME=value entry of this process's environment, in environ's order.
 	export function environmentEntries(): string[] {
 		const result: string[] = [];
+		msEnvLockRead();
 		const entries = parentEnvironment() as Ptr<void> as Ptr<cstring | null> | null;
-		if (entries == null) return result;
-		for (let i = 0; true; i++) {
-			const entry = entries[i];
-			if (entry == null) return result;
-			result.push(entry as string);
+		if (entries != null) {
+			for (let i = 0; true; i++) {
+				const entry = entries[i];
+				if (entry == null) break;
+				result.push(entry as string);
+			}
 		}
+		msEnvUnlockRead();
+		return result;
 	}
 
 	// ===== The spawn plan: one record of a spawn's steps, run by posix_spawn or after a fork =====
@@ -321,7 +328,17 @@ when (posix) {
 	}
 
 	// bionic below API 34 has no posix_spawn_file_actions_addchdir_np and the iOS SDK none at all.
+	// The child inherits environ while it is read here, so no setenv moves it until the spawn returns.
 	function launch(
+		ref plan: Plan, file: cstring, search: boolean, argv: Ptr<cstring>, envp: Ptr<cstring>, ref pid: int32,
+	): int32 {
+		msEnvLockRead();
+		const err = launchChosen(plan, file, search, argv, envp, pid);
+		msEnvUnlockRead();
+		return err;
+	}
+
+	function launchChosen(
 		ref plan: Plan, file: cstring, search: boolean, argv: Ptr<cstring>, envp: Ptr<cstring>, ref pid: int32,
 	): int32 {
 		when (android) {

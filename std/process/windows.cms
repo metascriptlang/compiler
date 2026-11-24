@@ -6,6 +6,7 @@ when (windows) {
 	@include("windows.h");
 	@include("psapi.h");
 	@include("runtime/spawnLock.h");
+	@include("runtime/envLock.h");
 	@include("runtime/windowsEnvSort.h");
 
 	import {
@@ -73,6 +74,8 @@ when (windows) {
 	extern const CP_UTF8: uint32;
 	extern const CSTR_EQUAL: int32;
 
+	extern function msEnvLockRead(): void;
+	extern function msEnvUnlockRead(): void;
 	extern function msSpawnLockTake(): void;
 	extern function msSpawnLockRelease(): void;
 	extern function GetStdHandle(which: uint32): Ptr<void> | null;
@@ -819,15 +822,18 @@ when (windows) {
 	// Every NAME=value entry of this process's environment block, the hidden "=C:" ones included.
 	export function environmentEntries(): string[] {
 		const result: string[] = [];
+		msEnvLockRead();
 		const block = GetEnvironmentStringsW();
-		if (block == null) return result;
-		let at: int64 = 0;
-		while (block[at] != 0) {
-			const item = block + at;
-			result.push(utf8OfWide(item));
-			at += (wcslen(item) as int64) + 1;
+		if (block != null) {
+			let at: int64 = 0;
+			while (block[at] != 0) {
+				const item = block + at;
+				result.push(utf8OfWide(item));
+				at += (wcslen(item) as int64) + 1;
+			}
+			FreeEnvironmentStringsW(block);
 		}
-		FreeEnvironmentStringsW(block);
+		msEnvUnlockRead();
 		return result;
 	}
 

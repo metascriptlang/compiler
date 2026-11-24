@@ -1,8 +1,13 @@
 @include("stdlib.h");
 @include("runtime/processHost.h");
+@include("runtime/envLock.h");
 
 extern const MS_PROCESS_ARCH: cstring;
 extern function msTestErrorFlag(): void;
+extern function msEnvLockRead(): void;
+extern function msEnvUnlockRead(): void;
+extern function msEnvLockWrite(): void;
+extern function msEnvUnlockWrite(): void;
 extern function cExit(code: int32): never from "exit";
 extern function getenv(name: cstring): cstring | null;
 extern function msStringNew(data: cstring, length: int64): string;
@@ -30,8 +35,11 @@ export function exitProcess(code: number): never {
 }
 
 export function getEnv(name: string): string {
+	msEnvLockRead();
 	const value = getenv(name as cstring);
-	return value == null ? "" : value as string;
+	const text = value == null ? "" : value as string;
+	msEnvUnlockRead();
+	return text;
 }
 
 when (windows) {
@@ -60,11 +68,17 @@ when (windows) {
 	extern function SetConsoleMode(h: Ptr<void>, mode: uint32): int32;
 
 	export function setEnv(name: string, value: string): boolean {
-		return _putenv_s(name as cstring, value as cstring) == 0;
+		msEnvLockWrite();
+		const done = _putenv_s(name as cstring, value as cstring) == 0;
+		msEnvUnlockWrite();
+		return done;
 	}
 
 	export function unsetEnv(name: string): boolean {
-		return _putenv_s(name as cstring, "") == 0;
+		msEnvLockWrite();
+		const done = _putenv_s(name as cstring, "") == 0;
+		msEnvUnlockWrite();
+		return done;
 	}
 
 	export function currentDirectory(): string {
@@ -117,11 +131,17 @@ when (windows) {
 	extern const cmdLine: Ptr<cstring> | null;
 
 	export function setEnv(name: string, value: string): boolean {
-		return setenv(name as cstring, value as cstring, 1) == 0;
+		msEnvLockWrite();
+		const done = setenv(name as cstring, value as cstring, 1) == 0;
+		msEnvUnlockWrite();
+		return done;
 	}
 
 	export function unsetEnv(name: string): boolean {
-		return unsetenv(name as cstring) == 0;
+		msEnvLockWrite();
+		const done = unsetenv(name as cstring) == 0;
+		msEnvUnlockWrite();
+		return done;
 	}
 
 	export function currentDirectory(): string {

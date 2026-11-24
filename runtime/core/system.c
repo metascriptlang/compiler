@@ -144,14 +144,17 @@ MS_TLS_PUBLISH(msErrPayload)
  * Held only for list-pointer swaps, never while callbacks execute. */
 _Atomic(int) gMsFutCbLock = 0;
 
-/* One spawn lock for the whole program, declared in runtime/spawnLock.h and taken by std/process
- * around pipe creation and spawn: a lock defined in a module would be one per C file. */
+/* One spawn lock and one environment lock for the whole program, declared in runtime/spawnLock.h and
+ * runtime/envLock.h and taken by std/process (spawn lock around pipe creation and spawn, environment lock
+ * around every read and write of the environment): a lock defined in a module would be one per C file. */
 #ifdef _WIN32
 #include <windows.h>
 SRWLOCK _msSpawnCreateLock = SRWLOCK_INIT;
+SRWLOCK _msEnvLock = SRWLOCK_INIT;
 #elif !defined(__EMSCRIPTEN__) && !defined(__wasi__) && !defined(MSOS_BARE)
 #include <pthread.h>
 pthread_mutex_t _msSpawnCreateLock = PTHREAD_MUTEX_INITIALIZER;
+pthread_rwlock_t _msEnvLock = PTHREAD_RWLOCK_INITIALIZER;
 #endif
 
 #if defined(_WIN32) && !defined(MSOS_BARE)
