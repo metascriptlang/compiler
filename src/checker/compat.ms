@@ -934,6 +934,7 @@ function fnSlotReprMismatch(a: Type | null, b: Type | null): boolean {
 	b = skipModifier(b);
 	if (a == null || b == null) return false;
 	if (heldAsUnknown(a, b) || heldAsUnknown(b, a)) return true;
+	if ((a.kind == TypeKind.Null && isMaybeType(b)) || (b.kind == TypeKind.Null && isMaybeType(a))) return true;
 	if (b.kind == TypeKind.Union && a.kind != TypeKind.Union && a.kind != TypeKind.Null) {
 		const bn = nonNullMemberOfNullable(b);
 		if (bn != null) return fnSlotReprMismatch(a, bn);
