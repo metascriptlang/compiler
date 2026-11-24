@@ -71,6 +71,7 @@ import "./arrayResultFillEmit";
 import "./arraySpliceEmit";
 import "./arrayLengthAssignEmit";
 import "./matchIntoNamedUnionEmit";
+import "./typedArraySpanEmit";
 import "./hoistedOperandAppendEmit";
 import "./raiseChecks";
 import "./ctorOwnership";
