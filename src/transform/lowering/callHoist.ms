@@ -44,9 +44,10 @@
 // short-circuit in a VariableDecl/assignment initializer is left to the analyzer.
 
 import { Node, NodeKind, DeclKind, Symbol, SourceLocation, VariableDeclData, BinaryExprData, ExprStmtData, IfStmtData, WhileStmtData, DoWhileStmtData, ConditionalExprData, Type, TypeKind } from "../../ast/node";
-import { isResult, isAwaitable, noneType, booleanType, isBoolType } from "../../checker/types";
+import { isResult, isAwaitable, noneType, booleanType, isBoolType, isViewType } from "../../checker/types";
 import { TransformContext, freshTempSym } from "../context";
 import { walkExpandBlocks, replaceInExpr, containsConditionalEval } from "../walker";
+import { liftArmTemps } from "./armTemps";
 import { moveWhileTestIntoBody, moveDoWhileTestIntoBody, wrapElseIfWhen } from "./jumpRetarget";
 import { makeVarDecl, makeIdentResolved, makeIf, makeBlock, makeUnary, makeBool, makeBinary, makeAssign, makeExprStmt, makeDefaultValue } from "../util";
 
@@ -167,7 +168,7 @@ function asTruth(operand: Node, loc: SourceLocation): Node {
 // correct. Ternary operands are handled by lowerTernary; a fresh call buried inside a
 // non-short-circuit/non-ternary leaf (e.g. `(c ? f() : g()).ok`) returns null (caller
 // leaves the statement untouched).
-function lowerShortCircuit(cond: Node, ctx: TransformContext): CondLower | null {
+function lowerShortCircuit(cond: Node, ctx: TransformContext, scope: Node[] | null = null): CondLower | null {
 	if (cond.kind == NodeKind.BinaryExpr) {
 		const bd = cond.data as BinaryExprData;
 		if (bd.operator == "&&" || bd.operator == "||") {
@@ -197,12 +198,14 @@ function lowerShortCircuit(cond: Node, ctx: TransformContext): CondLower | null 
 			return { pre, expr: flagRef };
 		}
 	}
-	if (cond.kind == NodeKind.ConditionalExpr) return lowerTernary(cond, ctx);
+	if (cond.kind == NodeKind.ConditionalExpr) return lowerTernary(cond, ctx, scope);
 	// Leaf (no top-level short-circuit or ternary). A nested ternary with a fresh call
 	// (e.g. `(c ? f() : g()).ok`) can't be plain-hoisted without eager-evaluating both
 	// branches — bail.
 	if (containsConditionalEval(cond)) return null;
-	return plainHoist(cond, ctx);
+	const leaf = plainHoist(cond, ctx);
+	if (scope != null) leaf.pre = liftArmTemps(leaf.pre, scope);
+	return leaf;
 }
 
 // Lower a ternary whose branches may hold conditionally-evaluated fresh calls into a
@@ -211,16 +214,18 @@ function lowerShortCircuit(cond: Node, ctx: TransformContext): CondLower | null 
 // ahead. `$r` is non-RC here — the only callers are non-RC bindings and boolean
 // conditions, so a default-init temp + branch assignment is sound. Returns null if a
 // sub-part can't be lowered (deeper ternary) or the result type is RC (defensive).
-function lowerTernary(cond: Node, ctx: TransformContext): CondLower | null {
+function lowerTernary(cond: Node, ctx: TransformContext, scope: Node[] | null = null): CondLower | null {
 	const cd = cond.data as ConditionalExprData;
 	const loc = cond.location;
 	const ty = cond.nodeType != null ? cond.nodeType : booleanType();
 	if (isRcReturning(ty)) return null;
 	const condL = lowerShortCircuit(cd.ternaryCondition, ctx);
 	if (condL == null) return null;
-	const thenL = lowerShortCircuit(cd.ternaryConsequent, ctx);
+	const lifted: Node[] = [];
+	const armScope = scope != null ? scope : (isViewType(ty) ? lifted : null);
+	const thenL = lowerShortCircuit(cd.ternaryConsequent, ctx, armScope);
 	if (thenL == null) return null;
-	const elseL = lowerShortCircuit(cd.ternaryAlternate, ctx);
+	const elseL = lowerShortCircuit(cd.ternaryAlternate, ctx, armScope);
 	if (elseL == null) return null;
 	const resSym = freshTempSym(ctx, "tern", ty);
 	const decl = makeVarDecl(resSym.name, makeDefaultValue(ty, loc), DeclKind.Let, loc);
@@ -228,6 +233,7 @@ function lowerTernary(cond: Node, ctx: TransformContext): CondLower | null {
 	decl.nodeType = ty;
 	const pre: Node[] = [];
 	for (const s of condL.pre) { pre.push(s); }
+	for (const s of lifted) { pre.push(s); }
 	pre.push(decl);
 	pre.push(makeIf(condL.expr, assignBlock(resSym, ty, thenL, loc), assignBlock(resSym, ty, elseL, loc), loc));
 	const resRef = makeIdentResolved(resSym, loc);

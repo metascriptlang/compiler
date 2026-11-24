@@ -31,7 +31,7 @@
 // Runs AFTER optionalChain/nullishCoalesce (which produce ternaries) and
 // lowerOperators (so overloaded struct-returning operators are CallExprs here).
 
-import { Node, NodeKind, DeclKind, TypeKind, Symbol, FunctionDeclData, BlockStmtData, createNode, SourceLocation, ExprStmtData, ConditionalExprData, HiddenStdConvData, VariableDeclData, ReturnStmtData, BinaryExprData, WhileStmtData, DoWhileStmtData, ArrayAccessData, MemberExprData, HiddenDerefData, UpdateExprData, OutExprData, IfStmtData, SwitchStmtData, SpreadExprData, CallExprData, NodeFlag, Type, ArrayLiteralData, ObjectLiteralData, ExportDeclData, MoveExprData, TypeAssertionData } from "../../ast/node";
+import { Node, NodeKind, DeclKind, TypeKind, Symbol, FunctionDeclData, BlockStmtData, createNode, SourceLocation, ExprStmtData, ConditionalExprData, VariableDeclData, ReturnStmtData, BinaryExprData, WhileStmtData, DoWhileStmtData, ArrayAccessData, MemberExprData, HiddenDerefData, UpdateExprData, OutExprData, IfStmtData, SwitchStmtData, SpreadExprData, CallExprData, NodeFlag, Type, ArrayLiteralData, ObjectLiteralData, ExportDeclData, MoveExprData, TypeAssertionData } from "../../ast/node";
 import { TransformContext, freshTempSym, freshOwnedSym, createTransformContextWithChecker, reportTransformError } from "../context";
 import { forEachChild, anyDescendant, Visit } from "../../ast/visitor";
 import { cloneNodeKeepSem } from "../../monomorphize/clone";
@@ -44,11 +44,12 @@ import { checkProgram } from "../../checker/checkPass";
 import { peelTransparentInstance, PEEL_MAX_DEPTH, isMaybeType, unwrapMaybeType, isBoolType, isNumeric, isIntegerType, int32Type, createPrimitive, isStringLike } from "../../checker/types";
 import { readonlyDataConstBinding } from "../../checker/constFold";
 import { nodeHasPositionalNew } from "./newExprLower";
+import { armReadsItsOwnValue, parkArmSources } from "./armTemps";
 import { moveDoWhileTestIntoBody } from "./jumpRetarget";
 import { isLowerableSpreadLiteral, beginSpreadLiteral, expandSpreadElement, endSpreadLiteral } from "../desugar/arraySpreadLower";
 import { spreadStructOf, expandObjectSpread } from "../desugar/objectSpreadLower";
 import { needsIntegerCompoundRewrite, needsIntegerUpdateRewrite, cloneIfPure } from "../coercion/intArithJS";
-import { cloneTargetIfPure, cloneIfPure as isPlacePure } from "../place";
+import { cloneTargetIfPure } from "../place";
 import { isImpureArrayOp } from "./bitSetLower";
 import { needsUint64CompoundWrap } from "../coercion/bigIntJS";
 import { readsBeforeHoist, arrayHandleRead, snapshotsLikeJs, isNeverType } from "./operandOrder";
@@ -69,57 +70,27 @@ function branchValueStmt(target: Node, branch: Node, loc: SourceLocation): Node 
 	return makeExprStmt(makeAssign(target, branch, loc), loc);
 }
 
-// A view an arm cuts from storage the arm itself produces (a call result, `x!`) must outlive the
-// arm: the value is parked in a temp declared with the statement, which the arm assigns, as the
-// reference gives an if-expression's result a temp in the parent scope and moves each arm into it.
-function parkedViewSource(arm: Node): Node | null {
-	if (arm.kind != NodeKind.HiddenStdConv && arm.kind != NodeKind.HiddenSubConv) return null;
-	const d = arm.data as HiddenStdConvData;
-	const source = d.convExpr;
-	if (source == null || source.nodeType == null || source.nodeType.kind == TypeKind.Span || !viewsAsSpan(d.convType)) return null;
-	const rvalue = source.kind == NodeKind.CallExpr || source.kind == NodeKind.NewExpr
-		|| (source.kind == NodeKind.TypeAssertion && isPlacePure(source) == null);
-	return rvalue ? source : null;
-}
-
-function viewsAsSpan(t: Type | null): boolean {
-	let s = t;
-	if (s != null && (s.kind == TypeKind.Var || s.kind == TypeKind.Sink || s.kind == TypeKind.Lent) && s.typeReturn != null) s = s.typeReturn;
-	return s != null && s.kind == TypeKind.Span;
-}
-
-function armParksSource(arm: Node): boolean {
+function armHoldsOwnValue(arm: Node, result: Type | null): boolean {
 	if (arm.kind == NodeKind.ConditionalExpr) {
 		const cd = arm.data as ConditionalExprData;
-		return armParksSource(cd.ternaryConsequent) || armParksSource(cd.ternaryAlternate);
+		return armHoldsOwnValue(cd.ternaryConsequent, arm.nodeType) || armHoldsOwnValue(cd.ternaryAlternate, arm.nodeType);
 	}
-	return parkedViewSource(arm) != null;
+	return armReadsItsOwnValue(arm, result);
 }
 
-// The statements that give `target` the value of `arm`; a nested conditional whose arms park a source is
-// flattened into the arm block so that every parked temp is declared in `hoisted`, the statement's scope.
-function armStatements(target: () => Node, arm: Node, loc: SourceLocation, hoisted: Node[], ctx: TransformContext): Node[] {
-	if (arm.kind == NodeKind.ConditionalExpr && armParksSource(arm)) {
+// The statements that give `target` the value of `arm`, a view whose source the arm produces having that
+// source parked in `hoisted`, the statement's scope (armTemps.ms). A nested conditional that parks one is
+// flattened into the arm block so that every parked temp is declared there.
+function armStatements(target: () => Node, arm: Node, result: Type | null, loc: SourceLocation, hoisted: Node[], ctx: TransformContext): Node[] {
+	if (arm.kind == NodeKind.ConditionalExpr && armHoldsOwnValue(arm, result)) {
 		const cd = arm.data as ConditionalExprData;
 		return [makeIf(cd.ternaryCondition,
-			makeBlock(armStatements(target, cd.ternaryConsequent, loc, hoisted, ctx), loc),
-			makeBlock(armStatements(target, cd.ternaryAlternate, loc, hoisted, ctx), loc), loc)];
+			makeBlock(armStatements(target, cd.ternaryConsequent, arm.nodeType, loc, hoisted, ctx), loc),
+			makeBlock(armStatements(target, cd.ternaryAlternate, arm.nodeType, loc, hoisted, ctx), loc), loc)];
 	}
 	const out: Node[] = [];
-	const source = parkedViewSource(arm);
-	if (source != null) {
-		const at = source.location;
-		const parked = freshTempSym(ctx, "armsrc", source.nodeType);
-		const decl = makeVarDecl(parked.name, resultPlaceholder(source.nodeType, at), DeclKind.Let, at);
-		decl.resolvedSym = parked;
-		decl.nodeType = source.nodeType;
-		hoisted.push(decl);
-		out.push(makeExprStmt(makeAssign(makeIdentResolved(parked, at), source, at), at));
-		const read = makeIdentResolved(parked, at);
-		read.nodeType = source.nodeType;
-		(arm.data as HiddenStdConvData).convExpr = read;
-	}
-	out.push(branchValueStmt(target(), arm, loc));
+	const parked = parkArmSources(arm, result, out, hoisted, ctx);
+	out.push(branchValueStmt(target(), parked, loc));
 	return out;
 }
 
@@ -154,8 +125,8 @@ function hoistTernaries(expr: Node, hoisted: Node[], ctx: TransformContext): Nod
 		if (expr.nodeType != null) { letDecl.nodeType = expr.nodeType; }
 		hoisted.push(letDecl);
 		const armTarget = (): Node => makeIdentResolved(t, loc);
-		const thenStmts = armStatements(armTarget, cd.ternaryConsequent, loc, hoisted, ctx);
-		const elseStmts = armStatements(armTarget, cd.ternaryAlternate, loc, hoisted, ctx);
+		const thenStmts = armStatements(armTarget, cd.ternaryConsequent, expr.nodeType, loc, hoisted, ctx);
+		const elseStmts = armStatements(armTarget, cd.ternaryAlternate, expr.nodeType, loc, hoisted, ctx);
 		hoisted.push(makeIf(cd.ternaryCondition, makeBlock(thenStmts, loc), makeBlock(elseStmts, loc), loc));
 		return makeIdentResolved(t, loc);
 	}
@@ -585,10 +556,10 @@ export function lowerShortCircuitExpr(expr: Node, hoisted: Node[], ctx: Transfor
 	const lhsType = bd.left.nodeType;
 	const armTarget = (): Node => makeIdentResolved(resSym, loc);
 	const rhsAssign: Node[] = lhsType == null || shortCircuitRightRuns(bd.operator, lhsType)
-		? armStatements(armTarget, fitShortCircuitArm(bd.right, expr.nodeType, ctx), loc, hoisted, ctx) : [];
+		? armStatements(armTarget, fitShortCircuitArm(bd.right, expr.nodeType, ctx), expr.nodeType, loc, hoisted, ctx) : [];
 	const share = lhsType != null ? shortCircuitLeftShare(bd.operator, lhsType) : null;
 	const lhsAssign: Node[] = lhsType == null || share != null
-		? armStatements(armTarget, shortCircuitShareArm(makeIdentResolved(lhsSym, loc), share, expr.nodeType, ctx), loc, hoisted, ctx) : [];
+		? armStatements(armTarget, shortCircuitShareArm(makeIdentResolved(lhsSym, loc), share, expr.nodeType, ctx), expr.nodeType, loc, hoisted, ctx) : [];
 	const isAnd = bd.operator == "&&";
 	const thenBlk = makeBlock(isAnd ? rhsAssign : lhsAssign, loc);
 	const elseBlk = makeBlock(isAnd ? lhsAssign : rhsAssign, loc);
@@ -828,8 +799,8 @@ function lowerTernaryInVar(stmt: Node, ctx: TransformContext): Node[] {
 	result.push(letDecl);
 	const declared = stmt.resolvedSym;
 	const armTarget = (): Node => makeTypedIdentResolved(declared, null, loc);
-	const thenStmts = armStatements(armTarget, cd.ternaryConsequent, loc, result, ctx);
-	const elseStmts = armStatements(armTarget, cd.ternaryAlternate, loc, result, ctx);
+	const thenStmts = armStatements(armTarget, cd.ternaryConsequent, tempType, loc, result, ctx);
+	const elseStmts = armStatements(armTarget, cd.ternaryAlternate, tempType, loc, result, ctx);
 	result.push(makeIf(cd.ternaryCondition, makeBlock(thenStmts, loc), makeBlock(elseStmts, loc), loc));
 	return result;
 }
