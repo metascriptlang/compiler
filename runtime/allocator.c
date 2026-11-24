@@ -920,8 +920,15 @@ static int msHeapShelveEmptied(msHeapRegion* a, int keepHeads, size_t most) {
 
 static __attribute__((noinline)) void msHeapRelistSmall(msHeapRegion* a, msHeapSmall* chunk) {
     msHeapSmall* head = a->small[chunk->base.size / MS_HEAP_ALIGN];
-    msHeapInsertSmall(a, chunk);
-    if (head && head->free == MS_HEAP_SMALL_ROOM) msHeapNoteEmptied(a, head);
+    if (!head) {
+        msHeapInsertSmall(a, chunk);
+        return;
+    }
+    chunk->prev = head;
+    chunk->next = head->next;
+    if (chunk->next) chunk->next->prev = chunk;
+    head->next = chunk;
+    if (chunk->free == MS_HEAP_SMALL_ROOM) msHeapNoteEmptied(a, chunk);
 }
 
 static uintptr_t msHeapHomeMark(msHeapSmall* chunk) {
