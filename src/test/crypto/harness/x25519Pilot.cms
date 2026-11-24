@@ -2,8 +2,8 @@ import {
 	fiat_25519_add, fiat_25519_carry_mul,
 	fiat_25519_carry_square, fiat_25519_carry_scmul_121666,
 	fiat_25519_from_bytes, fiat_25519_sub, fiat_25519_to_bytes,
-} from "./field";
-import { wipeBytes } from "./wipe";
+} from "std/crypto/x25519/field";
+import { wipeBytes } from "./x25519PilotWipe";
 
 struct FieldElement { limbs: uint32[10]; }
 

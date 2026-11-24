@@ -1,4 +1,4 @@
-import { x25519ScalarMult } from "std/crypto/x25519/pilot";
+import { x25519ScalarMult } from "../crypto/harness/x25519Pilot";
 import {
 	checkRawX25519, loadX25519Cases,
 } from "../crypto/vectors/x25519Cases";

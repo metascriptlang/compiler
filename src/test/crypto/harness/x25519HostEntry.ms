@@ -7,7 +7,7 @@ when (x25519Impl == "monocypher") {
 }
 
 when (x25519Impl == "pilot") {
-	import { x25519ScalarMult as pilotX25519ScalarMult } from "std/crypto/x25519/pilot";
+	import { x25519ScalarMult as pilotX25519ScalarMult } from "./x25519Pilot";
 }
 
 when (x25519Impl == "pure") {

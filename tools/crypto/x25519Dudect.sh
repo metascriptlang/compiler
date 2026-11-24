@@ -41,7 +41,7 @@ case "$impl" in
 	pure)
 		implSources+=(std/crypto/pure/{x25519.ms,ed25519Field.ms,fe25519.ms,secret.cms}) ;;
 	pilot)
-		implSources+=(std/crypto/x25519/{pilot.cms,field.cms}) ;;
+		implSources+=("$harness/x25519Pilot.cms" std/crypto/x25519/field.cms) ;;
 	monocypher)
 		implSources+=(vendor/monocypher/src/{monocypher.c,monocypher.h}) ;;
 	noop|leakyBranch|leakyIndex) ;;

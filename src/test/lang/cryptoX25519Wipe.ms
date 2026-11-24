@@ -1,4 +1,4 @@
-import { wipeBytes } from "../../../std/crypto/x25519/wipe";
+import { wipeBytes } from "../crypto/harness/x25519PilotWipe";
 
 test "X25519 wipe clears exactly the requested interior bytes" {
 	let bytes: uint8[8] = [0x31, 0x42, 0x53, 0x64, 0x75, 0x86, 0x97, 0xa8];

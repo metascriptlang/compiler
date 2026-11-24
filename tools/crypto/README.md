@@ -12,7 +12,7 @@ marked undefined. The point stays defined. The output is declassified only after
 the host checked that taint reached it and that the tainted call returned the untainted call's bytes.
 
 `-d:x25519Impl=<impl>` picks the kernel: `monocypher` (the vendored C, baseline), `pilot`
-(`std/crypto/x25519/pilot.cms`, after integration), and three controls that must fail:
+(`src/test/crypto/harness/x25519Pilot.cms`), and three controls that must fail:
 
 | control | expected |
 |---|---|
@@ -31,7 +31,7 @@ For example, the following cell took 11 s in that run:
 ```
 
 It copies the `msc` on `PATH` to `x25519TaintBuilder` at the tree root, so `std/` and `runtime/` come from the tree
-(the installed support tree would not see `std/crypto/x25519/pilot.cms`), builds each kernel for
+(the pilot runs on this tree's `std/crypto/x25519/field.cms`, not an installed one), builds each kernel for
 `--release` (-O2) and `--danger` (-O3) with `--cc=clang --lto=off`, and exits non-zero unless every row says `ok`.
 `x25519Build.sh` builds one host; `provisionValgrind.sh` fetches the tool.
 `x25519Abi.sh <outDir> [pilot|monocypher]` checks the generated entry header through both C and C++ consumers.
@@ -82,7 +82,8 @@ symbol error) is an environment or harness failure and says nothing about the ke
   secret value on the paths the cases run. It does not see a timing difference of a variable-latency instruction
   (`div`, some `mul`), and it proves nothing about other inputs or other compilers or CPUs.
 - Linux x86-64 only. Valgrind does not run on macOS arm64; ARM evidence needs another method.
-- Pilot source, licences and proof limits: `std/crypto/x25519/provenance.md`. The measurements below concern
+- Pilot source, licences and proof limits: `src/test/crypto/harness/x25519PilotProvenance.md`, with the field's in
+  `std/crypto/x25519/provenance.md`. The measurements below concern
   the real native pilot, not a stub; none authorize production replacement.
 - Differential comparison and dudect have separate runners (`x25519Diff.sh`, `x25519Dudect.sh`); neither is
   Cryptofuzz. Cryptofuzz remains unverified and was not run for the measurements below.

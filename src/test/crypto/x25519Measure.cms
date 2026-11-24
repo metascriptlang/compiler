@@ -2,7 +2,7 @@ when (!cryptoEmpty) {
 	when (cryptoPilot) {
 		import {
 			x25519ScalarMult as scalarMult,
-		} from "std/crypto/x25519/pilot";
+		} from "./harness/x25519Pilot";
 	} else {
 		@include("vendor/monocypher/src/monocypher.h");
 		@compile("vendor/monocypher/src/monocypher.c");
