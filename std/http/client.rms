@@ -1,0 +1,4 @@
+// std/http/client — Raiser tier. The socket-level client (`request`,
+// `HttpClient`, the transport helpers) runs on C; a Raiser program reaches
+// the network through the prelude `fetch`, whose request the host serves.
+export { text } from "std/core/fetch/body";

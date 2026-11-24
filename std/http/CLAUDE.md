@@ -9,7 +9,8 @@ Feature-comparable to Node.js `http`, not API-identical: `Result<T, E>`, enums, 
 | `std/net/index.cms` | TCP socket primitives | HTTP parsing, protocol logic |
 | `std/core/fetch/types.ms`, `errors.ms`, `headers.ms`, `parser.ms` | the definitions: enums + interfaces, error constructors, header get/set/has/serialize, request/response/URL/chunked parsing | socket I/O, server logic, any C |
 | `std/core/fetch/client.cms` | connect / send / recv / body reading | server logic |
-| `std/http/types.ms`, `errors.ms`, `headers.ms`, `parser.ms`, `client.ms` | re-export shims over `std/core/fetch/*` | definitions of their own |
+| `std/http/types.ms`, `errors.ms`, `headers.ms`, `parser.ms`, `client.cms` | re-export shims over `std/core/fetch/*` | definitions of their own |
+| `std/http/client.rms` | the Raiser tier of `client`: only `text`; the socket client is C-only, so its names are refused on the Raiser | the socket client |
 | `std/http/server.cms` | bind / listen / accept / dispatch / streaming — the one file here with C (`@include`, `extern function`) | client logic |
 | `std/http/multipart.ms` | multipart/form-data body builder, pure string construction | externs, imports |
 | `std/http/index.ms` | re-exports, plus `std/core/websocket` | logic |
