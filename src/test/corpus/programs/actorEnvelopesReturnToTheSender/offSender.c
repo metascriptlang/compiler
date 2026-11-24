@@ -14,13 +14,9 @@ void probeTake(void) {
 	atomic_fetch_add_explicit(&taken, 1, memory_order_release);
 }
 
-void probeMade(void) { atomic_store_explicit(&made, 1, memory_order_release); }
+void probeSent(void) { atomic_store_explicit(&made, 1, memory_order_release); }
 
-int32_t probeWaitMade(void) {
-	time_t deadline = time(NULL) + 10;
-	while (!atomic_load_explicit(&made, memory_order_acquire) && time(NULL) < deadline) sched_yield();
-	return atomic_load_explicit(&made, memory_order_acquire);
-}
+int32_t probeIsSent(void) { return atomic_load_explicit(&made, memory_order_acquire); }
 
 int32_t probeWaitTaken(int64_t n) {
 	time_t deadline = time(NULL) + 10;
