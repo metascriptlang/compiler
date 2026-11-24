@@ -70,28 +70,24 @@ function rotr(v: uint32, c: uint32): uint32 {
 }
 
 when (!js) {
-	@inline
-	function wordBE(data: HashBytes, at: int32): uint32 {
-		return ((data[at] as uint32) << 24) | ((data[at + 1] as uint32) << 16) | ((data[at + 2] as uint32) << 8) | (data[at + 3] as uint32);
-	}
-
 	export function compress256Words(state: Span<uint32>, data: HashBytes, off: int32): void {
-		let w0: uint32 = wordBE(data, off + 0);
-		let w1: uint32 = wordBE(data, off + 4);
-		let w2: uint32 = wordBE(data, off + 8);
-		let w3: uint32 = wordBE(data, off + 12);
-		let w4: uint32 = wordBE(data, off + 16);
-		let w5: uint32 = wordBE(data, off + 20);
-		let w6: uint32 = wordBE(data, off + 24);
-		let w7: uint32 = wordBE(data, off + 28);
-		let w8: uint32 = wordBE(data, off + 32);
-		let w9: uint32 = wordBE(data, off + 36);
-		let w10: uint32 = wordBE(data, off + 40);
-		let w11: uint32 = wordBE(data, off + 44);
-		let w12: uint32 = wordBE(data, off + 48);
-		let w13: uint32 = wordBE(data, off + 52);
-		let w14: uint32 = wordBE(data, off + 56);
-		let w15: uint32 = wordBE(data, off + 60);
+		if (off < 0 || off + 64 > data.length || state.length < 8) unreachable("sha256: a block outside the input");
+		let w0: uint32 = (((data[off + 0] as uint32) << 24) | ((data[off + 1] as uint32) << 16) | ((data[off + 2] as uint32) << 8) | (data[off + 3] as uint32));
+		let w1: uint32 = (((data[off + 4] as uint32) << 24) | ((data[off + 5] as uint32) << 16) | ((data[off + 6] as uint32) << 8) | (data[off + 7] as uint32));
+		let w2: uint32 = (((data[off + 8] as uint32) << 24) | ((data[off + 9] as uint32) << 16) | ((data[off + 10] as uint32) << 8) | (data[off + 11] as uint32));
+		let w3: uint32 = (((data[off + 12] as uint32) << 24) | ((data[off + 13] as uint32) << 16) | ((data[off + 14] as uint32) << 8) | (data[off + 15] as uint32));
+		let w4: uint32 = (((data[off + 16] as uint32) << 24) | ((data[off + 17] as uint32) << 16) | ((data[off + 18] as uint32) << 8) | (data[off + 19] as uint32));
+		let w5: uint32 = (((data[off + 20] as uint32) << 24) | ((data[off + 21] as uint32) << 16) | ((data[off + 22] as uint32) << 8) | (data[off + 23] as uint32));
+		let w6: uint32 = (((data[off + 24] as uint32) << 24) | ((data[off + 25] as uint32) << 16) | ((data[off + 26] as uint32) << 8) | (data[off + 27] as uint32));
+		let w7: uint32 = (((data[off + 28] as uint32) << 24) | ((data[off + 29] as uint32) << 16) | ((data[off + 30] as uint32) << 8) | (data[off + 31] as uint32));
+		let w8: uint32 = (((data[off + 32] as uint32) << 24) | ((data[off + 33] as uint32) << 16) | ((data[off + 34] as uint32) << 8) | (data[off + 35] as uint32));
+		let w9: uint32 = (((data[off + 36] as uint32) << 24) | ((data[off + 37] as uint32) << 16) | ((data[off + 38] as uint32) << 8) | (data[off + 39] as uint32));
+		let w10: uint32 = (((data[off + 40] as uint32) << 24) | ((data[off + 41] as uint32) << 16) | ((data[off + 42] as uint32) << 8) | (data[off + 43] as uint32));
+		let w11: uint32 = (((data[off + 44] as uint32) << 24) | ((data[off + 45] as uint32) << 16) | ((data[off + 46] as uint32) << 8) | (data[off + 47] as uint32));
+		let w12: uint32 = (((data[off + 48] as uint32) << 24) | ((data[off + 49] as uint32) << 16) | ((data[off + 50] as uint32) << 8) | (data[off + 51] as uint32));
+		let w13: uint32 = (((data[off + 52] as uint32) << 24) | ((data[off + 53] as uint32) << 16) | ((data[off + 54] as uint32) << 8) | (data[off + 55] as uint32));
+		let w14: uint32 = (((data[off + 56] as uint32) << 24) | ((data[off + 57] as uint32) << 16) | ((data[off + 58] as uint32) << 8) | (data[off + 59] as uint32));
+		let w15: uint32 = (((data[off + 60] as uint32) << 24) | ((data[off + 61] as uint32) << 16) | ((data[off + 62] as uint32) << 8) | (data[off + 63] as uint32));
 		let a: uint32 = state[0];
 		let b: uint32 = state[1];
 		let c: uint32 = state[2];
@@ -356,22 +352,23 @@ when (!js) {
 	}
 
 	export function compress512Words(state: Span<uint32>, data: HashBytes, off: int32): void {
-		let w0: uint64 = ((wordBE(data, off + 0) as uint64) << 32) | (wordBE(data, off + 4) as uint64);
-		let w1: uint64 = ((wordBE(data, off + 8) as uint64) << 32) | (wordBE(data, off + 12) as uint64);
-		let w2: uint64 = ((wordBE(data, off + 16) as uint64) << 32) | (wordBE(data, off + 20) as uint64);
-		let w3: uint64 = ((wordBE(data, off + 24) as uint64) << 32) | (wordBE(data, off + 28) as uint64);
-		let w4: uint64 = ((wordBE(data, off + 32) as uint64) << 32) | (wordBE(data, off + 36) as uint64);
-		let w5: uint64 = ((wordBE(data, off + 40) as uint64) << 32) | (wordBE(data, off + 44) as uint64);
-		let w6: uint64 = ((wordBE(data, off + 48) as uint64) << 32) | (wordBE(data, off + 52) as uint64);
-		let w7: uint64 = ((wordBE(data, off + 56) as uint64) << 32) | (wordBE(data, off + 60) as uint64);
-		let w8: uint64 = ((wordBE(data, off + 64) as uint64) << 32) | (wordBE(data, off + 68) as uint64);
-		let w9: uint64 = ((wordBE(data, off + 72) as uint64) << 32) | (wordBE(data, off + 76) as uint64);
-		let w10: uint64 = ((wordBE(data, off + 80) as uint64) << 32) | (wordBE(data, off + 84) as uint64);
-		let w11: uint64 = ((wordBE(data, off + 88) as uint64) << 32) | (wordBE(data, off + 92) as uint64);
-		let w12: uint64 = ((wordBE(data, off + 96) as uint64) << 32) | (wordBE(data, off + 100) as uint64);
-		let w13: uint64 = ((wordBE(data, off + 104) as uint64) << 32) | (wordBE(data, off + 108) as uint64);
-		let w14: uint64 = ((wordBE(data, off + 112) as uint64) << 32) | (wordBE(data, off + 116) as uint64);
-		let w15: uint64 = ((wordBE(data, off + 120) as uint64) << 32) | (wordBE(data, off + 124) as uint64);
+		if (off < 0 || off + 128 > data.length || state.length < 16) unreachable("sha512: a block outside the input");
+		let w0: uint64 = (((((data[off + 0] as uint32) << 24) | ((data[off + 1] as uint32) << 16) | ((data[off + 2] as uint32) << 8) | (data[off + 3] as uint32)) as uint64) << 32) | ((((data[off + 4] as uint32) << 24) | ((data[off + 5] as uint32) << 16) | ((data[off + 6] as uint32) << 8) | (data[off + 7] as uint32)) as uint64);
+		let w1: uint64 = (((((data[off + 8] as uint32) << 24) | ((data[off + 9] as uint32) << 16) | ((data[off + 10] as uint32) << 8) | (data[off + 11] as uint32)) as uint64) << 32) | ((((data[off + 12] as uint32) << 24) | ((data[off + 13] as uint32) << 16) | ((data[off + 14] as uint32) << 8) | (data[off + 15] as uint32)) as uint64);
+		let w2: uint64 = (((((data[off + 16] as uint32) << 24) | ((data[off + 17] as uint32) << 16) | ((data[off + 18] as uint32) << 8) | (data[off + 19] as uint32)) as uint64) << 32) | ((((data[off + 20] as uint32) << 24) | ((data[off + 21] as uint32) << 16) | ((data[off + 22] as uint32) << 8) | (data[off + 23] as uint32)) as uint64);
+		let w3: uint64 = (((((data[off + 24] as uint32) << 24) | ((data[off + 25] as uint32) << 16) | ((data[off + 26] as uint32) << 8) | (data[off + 27] as uint32)) as uint64) << 32) | ((((data[off + 28] as uint32) << 24) | ((data[off + 29] as uint32) << 16) | ((data[off + 30] as uint32) << 8) | (data[off + 31] as uint32)) as uint64);
+		let w4: uint64 = (((((data[off + 32] as uint32) << 24) | ((data[off + 33] as uint32) << 16) | ((data[off + 34] as uint32) << 8) | (data[off + 35] as uint32)) as uint64) << 32) | ((((data[off + 36] as uint32) << 24) | ((data[off + 37] as uint32) << 16) | ((data[off + 38] as uint32) << 8) | (data[off + 39] as uint32)) as uint64);
+		let w5: uint64 = (((((data[off + 40] as uint32) << 24) | ((data[off + 41] as uint32) << 16) | ((data[off + 42] as uint32) << 8) | (data[off + 43] as uint32)) as uint64) << 32) | ((((data[off + 44] as uint32) << 24) | ((data[off + 45] as uint32) << 16) | ((data[off + 46] as uint32) << 8) | (data[off + 47] as uint32)) as uint64);
+		let w6: uint64 = (((((data[off + 48] as uint32) << 24) | ((data[off + 49] as uint32) << 16) | ((data[off + 50] as uint32) << 8) | (data[off + 51] as uint32)) as uint64) << 32) | ((((data[off + 52] as uint32) << 24) | ((data[off + 53] as uint32) << 16) | ((data[off + 54] as uint32) << 8) | (data[off + 55] as uint32)) as uint64);
+		let w7: uint64 = (((((data[off + 56] as uint32) << 24) | ((data[off + 57] as uint32) << 16) | ((data[off + 58] as uint32) << 8) | (data[off + 59] as uint32)) as uint64) << 32) | ((((data[off + 60] as uint32) << 24) | ((data[off + 61] as uint32) << 16) | ((data[off + 62] as uint32) << 8) | (data[off + 63] as uint32)) as uint64);
+		let w8: uint64 = (((((data[off + 64] as uint32) << 24) | ((data[off + 65] as uint32) << 16) | ((data[off + 66] as uint32) << 8) | (data[off + 67] as uint32)) as uint64) << 32) | ((((data[off + 68] as uint32) << 24) | ((data[off + 69] as uint32) << 16) | ((data[off + 70] as uint32) << 8) | (data[off + 71] as uint32)) as uint64);
+		let w9: uint64 = (((((data[off + 72] as uint32) << 24) | ((data[off + 73] as uint32) << 16) | ((data[off + 74] as uint32) << 8) | (data[off + 75] as uint32)) as uint64) << 32) | ((((data[off + 76] as uint32) << 24) | ((data[off + 77] as uint32) << 16) | ((data[off + 78] as uint32) << 8) | (data[off + 79] as uint32)) as uint64);
+		let w10: uint64 = (((((data[off + 80] as uint32) << 24) | ((data[off + 81] as uint32) << 16) | ((data[off + 82] as uint32) << 8) | (data[off + 83] as uint32)) as uint64) << 32) | ((((data[off + 84] as uint32) << 24) | ((data[off + 85] as uint32) << 16) | ((data[off + 86] as uint32) << 8) | (data[off + 87] as uint32)) as uint64);
+		let w11: uint64 = (((((data[off + 88] as uint32) << 24) | ((data[off + 89] as uint32) << 16) | ((data[off + 90] as uint32) << 8) | (data[off + 91] as uint32)) as uint64) << 32) | ((((data[off + 92] as uint32) << 24) | ((data[off + 93] as uint32) << 16) | ((data[off + 94] as uint32) << 8) | (data[off + 95] as uint32)) as uint64);
+		let w12: uint64 = (((((data[off + 96] as uint32) << 24) | ((data[off + 97] as uint32) << 16) | ((data[off + 98] as uint32) << 8) | (data[off + 99] as uint32)) as uint64) << 32) | ((((data[off + 100] as uint32) << 24) | ((data[off + 101] as uint32) << 16) | ((data[off + 102] as uint32) << 8) | (data[off + 103] as uint32)) as uint64);
+		let w13: uint64 = (((((data[off + 104] as uint32) << 24) | ((data[off + 105] as uint32) << 16) | ((data[off + 106] as uint32) << 8) | (data[off + 107] as uint32)) as uint64) << 32) | ((((data[off + 108] as uint32) << 24) | ((data[off + 109] as uint32) << 16) | ((data[off + 110] as uint32) << 8) | (data[off + 111] as uint32)) as uint64);
+		let w14: uint64 = (((((data[off + 112] as uint32) << 24) | ((data[off + 113] as uint32) << 16) | ((data[off + 114] as uint32) << 8) | (data[off + 115] as uint32)) as uint64) << 32) | ((((data[off + 116] as uint32) << 24) | ((data[off + 117] as uint32) << 16) | ((data[off + 118] as uint32) << 8) | (data[off + 119] as uint32)) as uint64);
+		let w15: uint64 = (((((data[off + 120] as uint32) << 24) | ((data[off + 121] as uint32) << 16) | ((data[off + 122] as uint32) << 8) | (data[off + 123] as uint32)) as uint64) << 32) | ((((data[off + 124] as uint32) << 24) | ((data[off + 125] as uint32) << 16) | ((data[off + 126] as uint32) << 8) | (data[off + 127] as uint32)) as uint64);
 		let a: uint64 = ((state[0] as uint64) << 32) | (state[1] as uint64);
 		let b: uint64 = ((state[2] as uint64) << 32) | (state[3] as uint64);
 		let c: uint64 = ((state[4] as uint64) << 32) | (state[5] as uint64);

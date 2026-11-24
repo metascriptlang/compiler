@@ -14,6 +14,7 @@ function rotl(v: uint32, c: uint32): uint32 {
 
 when (!js) {
 	export function compressSha1Words(state: Span<uint32>, data: HashBytes, off: int32): void {
+		if (off < 0 || off + 64 > data.length || state.length < 5) unreachable("sha1: a block outside the input");
 		let w0: uint32 = ((data[off + 0] as uint32) << 24) | ((data[off + 1] as uint32) << 16) | ((data[off + 2] as uint32) << 8) | (data[off + 3] as uint32);
 		let w1: uint32 = ((data[off + 4] as uint32) << 24) | ((data[off + 5] as uint32) << 16) | ((data[off + 6] as uint32) << 8) | (data[off + 7] as uint32);
 		let w2: uint32 = ((data[off + 8] as uint32) << 24) | ((data[off + 9] as uint32) << 16) | ((data[off + 10] as uint32) << 8) | (data[off + 11] as uint32);

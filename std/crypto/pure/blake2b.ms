@@ -37,27 +37,24 @@ export function newBlake2b(outputSize: int32, key: InputBytes): Blake2bState {
 }
 
 @inline
-function wordLE(data: Readonly<Span<uint8>>, at: int32): uint32 {
-	return (data[at] as uint32) | ((data[at + 1] as uint32) << 8) | ((data[at + 2] as uint32) << 16) | ((data[at + 3] as uint32) << 24);
-}
-
 function compress(s: Blake2bState, data: Readonly<Span<uint8>>, off: int32, isLast: boolean): void {
-	const m0: uint64 = (wordLE(data, off + 0) as uint64) | ((wordLE(data, off + 4) as uint64) << 32);
-	const m1: uint64 = (wordLE(data, off + 8) as uint64) | ((wordLE(data, off + 12) as uint64) << 32);
-	const m2: uint64 = (wordLE(data, off + 16) as uint64) | ((wordLE(data, off + 20) as uint64) << 32);
-	const m3: uint64 = (wordLE(data, off + 24) as uint64) | ((wordLE(data, off + 28) as uint64) << 32);
-	const m4: uint64 = (wordLE(data, off + 32) as uint64) | ((wordLE(data, off + 36) as uint64) << 32);
-	const m5: uint64 = (wordLE(data, off + 40) as uint64) | ((wordLE(data, off + 44) as uint64) << 32);
-	const m6: uint64 = (wordLE(data, off + 48) as uint64) | ((wordLE(data, off + 52) as uint64) << 32);
-	const m7: uint64 = (wordLE(data, off + 56) as uint64) | ((wordLE(data, off + 60) as uint64) << 32);
-	const m8: uint64 = (wordLE(data, off + 64) as uint64) | ((wordLE(data, off + 68) as uint64) << 32);
-	const m9: uint64 = (wordLE(data, off + 72) as uint64) | ((wordLE(data, off + 76) as uint64) << 32);
-	const m10: uint64 = (wordLE(data, off + 80) as uint64) | ((wordLE(data, off + 84) as uint64) << 32);
-	const m11: uint64 = (wordLE(data, off + 88) as uint64) | ((wordLE(data, off + 92) as uint64) << 32);
-	const m12: uint64 = (wordLE(data, off + 96) as uint64) | ((wordLE(data, off + 100) as uint64) << 32);
-	const m13: uint64 = (wordLE(data, off + 104) as uint64) | ((wordLE(data, off + 108) as uint64) << 32);
-	const m14: uint64 = (wordLE(data, off + 112) as uint64) | ((wordLE(data, off + 116) as uint64) << 32);
-	const m15: uint64 = (wordLE(data, off + 120) as uint64) | ((wordLE(data, off + 124) as uint64) << 32);
+	if (off < 0 || off + 128 > data.length) unreachable("blake2b: a block outside the input");
+	const m0: uint64 = (data[off + 0] as uint64) | ((data[off + 1] as uint64) << 8) | ((data[off + 2] as uint64) << 16) | ((data[off + 3] as uint64) << 24) | ((data[off + 4] as uint64) << 32) | ((data[off + 5] as uint64) << 40) | ((data[off + 6] as uint64) << 48) | ((data[off + 7] as uint64) << 56);
+	const m1: uint64 = (data[off + 8] as uint64) | ((data[off + 9] as uint64) << 8) | ((data[off + 10] as uint64) << 16) | ((data[off + 11] as uint64) << 24) | ((data[off + 12] as uint64) << 32) | ((data[off + 13] as uint64) << 40) | ((data[off + 14] as uint64) << 48) | ((data[off + 15] as uint64) << 56);
+	const m2: uint64 = (data[off + 16] as uint64) | ((data[off + 17] as uint64) << 8) | ((data[off + 18] as uint64) << 16) | ((data[off + 19] as uint64) << 24) | ((data[off + 20] as uint64) << 32) | ((data[off + 21] as uint64) << 40) | ((data[off + 22] as uint64) << 48) | ((data[off + 23] as uint64) << 56);
+	const m3: uint64 = (data[off + 24] as uint64) | ((data[off + 25] as uint64) << 8) | ((data[off + 26] as uint64) << 16) | ((data[off + 27] as uint64) << 24) | ((data[off + 28] as uint64) << 32) | ((data[off + 29] as uint64) << 40) | ((data[off + 30] as uint64) << 48) | ((data[off + 31] as uint64) << 56);
+	const m4: uint64 = (data[off + 32] as uint64) | ((data[off + 33] as uint64) << 8) | ((data[off + 34] as uint64) << 16) | ((data[off + 35] as uint64) << 24) | ((data[off + 36] as uint64) << 32) | ((data[off + 37] as uint64) << 40) | ((data[off + 38] as uint64) << 48) | ((data[off + 39] as uint64) << 56);
+	const m5: uint64 = (data[off + 40] as uint64) | ((data[off + 41] as uint64) << 8) | ((data[off + 42] as uint64) << 16) | ((data[off + 43] as uint64) << 24) | ((data[off + 44] as uint64) << 32) | ((data[off + 45] as uint64) << 40) | ((data[off + 46] as uint64) << 48) | ((data[off + 47] as uint64) << 56);
+	const m6: uint64 = (data[off + 48] as uint64) | ((data[off + 49] as uint64) << 8) | ((data[off + 50] as uint64) << 16) | ((data[off + 51] as uint64) << 24) | ((data[off + 52] as uint64) << 32) | ((data[off + 53] as uint64) << 40) | ((data[off + 54] as uint64) << 48) | ((data[off + 55] as uint64) << 56);
+	const m7: uint64 = (data[off + 56] as uint64) | ((data[off + 57] as uint64) << 8) | ((data[off + 58] as uint64) << 16) | ((data[off + 59] as uint64) << 24) | ((data[off + 60] as uint64) << 32) | ((data[off + 61] as uint64) << 40) | ((data[off + 62] as uint64) << 48) | ((data[off + 63] as uint64) << 56);
+	const m8: uint64 = (data[off + 64] as uint64) | ((data[off + 65] as uint64) << 8) | ((data[off + 66] as uint64) << 16) | ((data[off + 67] as uint64) << 24) | ((data[off + 68] as uint64) << 32) | ((data[off + 69] as uint64) << 40) | ((data[off + 70] as uint64) << 48) | ((data[off + 71] as uint64) << 56);
+	const m9: uint64 = (data[off + 72] as uint64) | ((data[off + 73] as uint64) << 8) | ((data[off + 74] as uint64) << 16) | ((data[off + 75] as uint64) << 24) | ((data[off + 76] as uint64) << 32) | ((data[off + 77] as uint64) << 40) | ((data[off + 78] as uint64) << 48) | ((data[off + 79] as uint64) << 56);
+	const m10: uint64 = (data[off + 80] as uint64) | ((data[off + 81] as uint64) << 8) | ((data[off + 82] as uint64) << 16) | ((data[off + 83] as uint64) << 24) | ((data[off + 84] as uint64) << 32) | ((data[off + 85] as uint64) << 40) | ((data[off + 86] as uint64) << 48) | ((data[off + 87] as uint64) << 56);
+	const m11: uint64 = (data[off + 88] as uint64) | ((data[off + 89] as uint64) << 8) | ((data[off + 90] as uint64) << 16) | ((data[off + 91] as uint64) << 24) | ((data[off + 92] as uint64) << 32) | ((data[off + 93] as uint64) << 40) | ((data[off + 94] as uint64) << 48) | ((data[off + 95] as uint64) << 56);
+	const m12: uint64 = (data[off + 96] as uint64) | ((data[off + 97] as uint64) << 8) | ((data[off + 98] as uint64) << 16) | ((data[off + 99] as uint64) << 24) | ((data[off + 100] as uint64) << 32) | ((data[off + 101] as uint64) << 40) | ((data[off + 102] as uint64) << 48) | ((data[off + 103] as uint64) << 56);
+	const m13: uint64 = (data[off + 104] as uint64) | ((data[off + 105] as uint64) << 8) | ((data[off + 106] as uint64) << 16) | ((data[off + 107] as uint64) << 24) | ((data[off + 108] as uint64) << 32) | ((data[off + 109] as uint64) << 40) | ((data[off + 110] as uint64) << 48) | ((data[off + 111] as uint64) << 56);
+	const m14: uint64 = (data[off + 112] as uint64) | ((data[off + 113] as uint64) << 8) | ((data[off + 114] as uint64) << 16) | ((data[off + 115] as uint64) << 24) | ((data[off + 116] as uint64) << 32) | ((data[off + 117] as uint64) << 40) | ((data[off + 118] as uint64) << 48) | ((data[off + 119] as uint64) << 56);
+	const m15: uint64 = (data[off + 120] as uint64) | ((data[off + 121] as uint64) << 8) | ((data[off + 122] as uint64) << 16) | ((data[off + 123] as uint64) << 24) | ((data[off + 124] as uint64) << 32) | ((data[off + 125] as uint64) << 40) | ((data[off + 126] as uint64) << 48) | ((data[off + 127] as uint64) << 56);
 	let v0 = s.h[0];
 	let v1 = s.h[1];
 	let v2 = s.h[2];

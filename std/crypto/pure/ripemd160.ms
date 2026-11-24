@@ -44,6 +44,7 @@ export function newRipemd160(): Ripemd160State {
 }
 
 function compress(s: Ripemd160State, data: BlockBytes, off: int64): void {
+	if (off < 0 || off + 64 > data.length) unreachable("ripemd160: a block outside the input");
 	const w0 = (data[off + 0] as uint32) | ((data[off + 1] as uint32) << 8) | ((data[off + 2] as uint32) << 16) | ((data[off + 3] as uint32) << 24);
 	const w1 = (data[off + 4] as uint32) | ((data[off + 5] as uint32) << 8) | ((data[off + 6] as uint32) << 16) | ((data[off + 7] as uint32) << 24);
 	const w2 = (data[off + 8] as uint32) | ((data[off + 9] as uint32) << 8) | ((data[off + 10] as uint32) << 16) | ((data[off + 11] as uint32) << 24);
