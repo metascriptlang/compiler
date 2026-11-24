@@ -1,5 +1,14 @@
 export type EncodingIndex = float64;
 export type EncodingBytes = Span<uint8>;
+export type EncodingCursor = EncodingIndex;
+
+export function encodingCursor(out: EncodingBytes, at: EncodingIndex): EncodingCursor {
+	return at;
+}
+
+export function putEncodingByte(out: EncodingBytes, cursor: EncodingCursor, k: EncodingIndex, value: uint8): void {
+	out[cursor + k] = value;
+}
 
 export type EncodingText = Readonly<Span<uint8>>;
 export const emptyEncoding = "";

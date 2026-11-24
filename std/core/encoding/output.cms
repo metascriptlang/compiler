@@ -6,6 +6,17 @@ extern const stringLengthMax: uint64 from "MS_LEN_MAX";
 
 export type EncodingIndex = int64;
 export type EncodingBytes = Ptr<uint8>;
+export type EncodingCursor = Ptr<uint8>;
+
+@inline
+export function encodingCursor(out: EncodingBytes, at: EncodingIndex): EncodingCursor {
+	return out + at;
+}
+
+@inline
+export function putEncodingByte(out: EncodingBytes, cursor: EncodingCursor, k: EncodingIndex, value: uint8): void {
+	cursor[k] = value;
+}
 
 export type EncodingText = Readonly<Ptr<uint8>>;
 export extern const emptyEncoding: string from "MS_EMPTY_STRING";

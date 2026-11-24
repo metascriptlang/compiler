@@ -1,4 +1,4 @@
-import { EncodingBytes, EncodingIndex, EncodingText } from "./output";
+import { EncodingBytes, EncodingIndex, EncodingText, encodingCursor, putEncodingByte } from "./output";
 
 when (c) {
 	@include("runtime/core/base64.h");
@@ -70,43 +70,45 @@ export function encodeBase64Bytes(data: EncodingText, length: EncodingIndex, out
 /** Encodes `data[from..length)` into `out[at..]`, where `from` is a whole number of 3-byte groups and `at` is its output position. */
 @inline
 export function encodeBase64Tail(data: EncodingText, from: EncodingIndex, length: EncodingIndex, out: EncodingBytes, at: EncodingIndex, url: boolean): void {
-	let position = at;
+	let dst = encodingCursor(out, at);
 	let digits = stdDigits as EncodingText;
 	if (url) digits = urlDigits as EncodingText;
 	let i = from;
-	while (i + 6 <= length) {
-		const word = ((data[i] as uint64) << 40) | ((data[i + 1] as uint64) << 32) | ((data[i + 2] as uint64) << 24) |
-			((data[i + 3] as uint64) << 16) | ((data[i + 4] as uint64) << 8) | (data[i + 5] as uint64);
-		out[position] = digits[(word >> 42) & 63];
-		out[position + 1] = digits[(word >> 36) & 63];
-		out[position + 2] = digits[(word >> 30) & 63];
-		out[position + 3] = digits[(word >> 24) & 63];
-		out[position + 4] = digits[(word >> 18) & 63];
-		out[position + 5] = digits[(word >> 12) & 63];
-		out[position + 6] = digits[(word >> 6) & 63];
-		out[position + 7] = digits[word & 63];
-		position += 8;
-		i += 6;
+	if (length >= 6) {
+		while (i <= length - 6) {
+			const word = ((data[i] as uint64) << 40) | ((data[i + 1] as uint64) << 32) | ((data[i + 2] as uint64) << 24) |
+				((data[i + 3] as uint64) << 16) | ((data[i + 4] as uint64) << 8) | (data[i + 5] as uint64);
+			putEncodingByte(out, dst, 0, digits[(word >> 42) & 63]);
+			putEncodingByte(out, dst, 1, digits[(word >> 36) & 63]);
+			putEncodingByte(out, dst, 2, digits[(word >> 30) & 63]);
+			putEncodingByte(out, dst, 3, digits[(word >> 24) & 63]);
+			putEncodingByte(out, dst, 4, digits[(word >> 18) & 63]);
+			putEncodingByte(out, dst, 5, digits[(word >> 12) & 63]);
+			putEncodingByte(out, dst, 6, digits[(word >> 6) & 63]);
+			putEncodingByte(out, dst, 7, digits[word & 63]);
+			dst = dst + 8;
+			i += 6;
+		}
 	}
-	while (i + 3 <= length) {
+	if (length >= 3 && i <= length - 3) {
 		const triple = ((data[i] as uint32) << 16) | ((data[i + 1] as uint32) << 8) | (data[i + 2] as uint32);
-		out[position] = digits[triple >> 18];
-		out[position + 1] = digits[(triple >> 12) & 63];
-		out[position + 2] = digits[(triple >> 6) & 63];
-		out[position + 3] = digits[triple & 63];
-		position += 4;
+		putEncodingByte(out, dst, 0, digits[triple >> 18]);
+		putEncodingByte(out, dst, 1, digits[(triple >> 12) & 63]);
+		putEncodingByte(out, dst, 2, digits[(triple >> 6) & 63]);
+		putEncodingByte(out, dst, 3, digits[triple & 63]);
+		dst = dst + 4;
 		i += 3;
 	}
 	const rest = length - i;
 	if (rest == 0) return;
 	const a = data[i] as int32;
 	const b = rest == 2 ? data[i + 1] as int32 : 0;
-	out[position] = digits[a >> 2];
-	out[position + 1] = digits[((a & 3) << 4) | (b >> 4)];
-	if (rest == 2) out[position + 2] = digits[(b & 15) << 2];
+	putEncodingByte(out, dst, 0, digits[a >> 2]);
+	putEncodingByte(out, dst, 1, digits[((a & 3) << 4) | (b >> 4)]);
+	if (rest == 2) putEncodingByte(out, dst, 2, digits[(b & 15) << 2]);
 	if (!url) {
-		if (rest == 1) out[position + 2] = 61;
-		out[position + 3] = 61;
+		if (rest == 1) putEncodingByte(out, dst, 2, 61);
+		putEncodingByte(out, dst, 3, 61);
 	}
 }
 
@@ -126,22 +128,25 @@ export function decodeBase64Bytes(text: EncodingText, length: EncodingIndex, out
 /** Decodes `text[from..length)` into `out[at + written..at + limit)`, after `written` bytes of an earlier part; returns the total written. */
 @inline
 export function decodeBase64Tail(text: EncodingText, from: EncodingIndex, length: EncodingIndex, out: EncodingBytes, at: EncodingIndex, written: EncodingIndex, limit: EncodingIndex, standardOnly: boolean): EncodingIndex {
+	const dst = encodingCursor(out, at);
 	let values = eitherValues as EncodingText;
 	if (standardOnly) values = standardValues as EncodingText;
 	let i = from;
 	let k = written;
-	while (i + 4 <= length && k + 3 <= limit) {
-		const a = values[text[i]] as int32;
-		const b = values[text[i + 1]] as int32;
-		const c = values[text[i + 2]] as int32;
-		const d = values[text[i + 3]] as int32;
-		if (((a | b | c | d) & 0x80) != 0) break;
-		const group = (a << 18) | (b << 12) | (c << 6) | d;
-		out[at + k] = (group >> 16) as uint8;
-		out[at + k + 1] = (group >> 8) as uint8;
-		out[at + k + 2] = group as uint8;
-		i += 4;
-		k += 3;
+	if (length >= 4 && limit >= 3) {
+		while (i <= length - 4 && k <= limit - 3) {
+			const a = values[text[i]] as int32;
+			const b = values[text[i + 1]] as int32;
+			const c = values[text[i + 2]] as int32;
+			const d = values[text[i + 3]] as int32;
+			if (((a | b | c | d) & 0x80) != 0) break;
+			const group = (a << 18) | (b << 12) | (c << 6) | d;
+			putEncodingByte(out, dst, k, (group >> 16) as uint8);
+			putEncodingByte(out, dst, k + 1, (group >> 8) as uint8);
+			putEncodingByte(out, dst, k + 2, group as uint8);
+			i += 4;
+			k += 3;
+		}
 	}
 	let phase: int32 = 0;
 	let previous: int32 = 0;
@@ -153,18 +158,19 @@ export function decodeBase64Tail(text: EncodingText, from: EncodingIndex, length
 			if (byte == 61) break;
 			continue;
 		}
-		if (phase == 1) {
-			out[at + k] = (((previous & 0x3F) << 2) | (value >> 4)) as uint8;
-			k += 1;
-		} else if (phase == 2) {
-			out[at + k] = (((previous & 0x0F) << 4) | (value >> 2)) as uint8;
-			k += 1;
-		} else if (phase == 3) {
-			out[at + k] = (((previous & 0x03) << 6) | value) as uint8;
-			k += 1;
+		if (phase == 0) {
+			previous = value;
+			phase = 1;
+			continue;
 		}
+		const decoded = phase == 1 ? ((previous & 0x3F) << 2) | (value >> 4)
+			: phase == 2 ? ((previous & 0x0F) << 4) | (value >> 2)
+			: ((previous & 0x03) << 6) | value;
+		putEncodingByte(out, dst, k, decoded as uint8);
+		k += 1;
 		previous = value;
-		phase = (phase + 1) & 3;
+		if (phase < 3) phase += 1;
+		else phase = 0;
 	}
 	return k;
 }
