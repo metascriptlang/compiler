@@ -1138,11 +1138,22 @@ static void msHeapNoteAgedDue(msHeapRegion* a) {
 
 static int msHeapAgeEmpties(msHeapRegion* a, int64_t now, size_t most) {
     int more = msHeapShelveEmptied(a, 1, most) && most;
-    if (!a->empties || a->agedEmpties) return more;
-    a->agedEmpties = a->empties;
-    a->empties = NULL;
-    a->agedSince = now - now % MS_HEAP_RETURN_STEP_MS;
-    msHeapNoteAgedDue(a);
+    int64_t stamp = now - now % MS_HEAP_RETURN_STEP_MS;
+    if (!a->empties) return more;
+    if (!a->agedEmpties) {
+        a->agedEmpties = a->empties;
+        a->empties = NULL;
+        a->agedSince = stamp;
+        msHeapNoteAgedDue(a);
+        return more;
+    }
+    if (a->agedSince != stamp) return more;
+    do {
+        msHeapSmall* chunk = a->empties;
+        a->empties = chunk->next;
+        chunk->next = a->agedEmpties;
+        a->agedEmpties = chunk;
+    } while (a->empties);
     return more;
 }
 
