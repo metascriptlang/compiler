@@ -24,6 +24,8 @@ import { VmLayouts, createVmLayouts } from "./layout";
 // (eval.ms), where expand.ms renders them with span.
 
 let _raiserCompileErrors: CheckerError[] = [];
+let _refusalsQueued: int32 = 0;
+let _lastRefusal = "";
 
 let _raiserModulePath: string = "";
 
@@ -37,6 +39,10 @@ export function getRaiserModulePath(): string {
 
 export function queueRaiserCompileError(message: string, line: int32, column: int32, fatal: boolean = false): void {
 	const tagged = _raiserModulePath == "" ? message : `[${_raiserModulePath}] ${message}`;
+	if (fatal) {
+		_refusalsQueued += 1;
+		_lastRefusal = message;
+	}
 	_raiserCompileErrors.push({
 		message: tagged,
 		line: line,
@@ -166,6 +172,7 @@ export interface RaiserCompState {
 	defaultResult: int32;   // a module init's register for its `export default` value, returned after the rest of the body; -1 outside one
 	routineRefs: int32[];   // the constants that hold a function index, which a chunk linker relocates
 	hostSignatures: string[];   // name, signature pairs of the embedder-supplied host routines this code calls
+	refusalMark: int32;
 }
 
 export interface RaiserTryInfo {
@@ -183,7 +190,7 @@ export function createCompState(): RaiserCompState {
 	const loopItems: RaiserLoopInfo[] = [];
 	const loopStack: RaiserLoopStack = { items: loopItems };
 	return { code, constants, nextReg: 0, regClasses: [], layouts: createVmLayouts(), legacyRoots: new HashSet<Symbol>(), resultType: null, resultShape: null, lentParam: null, locals, loopStack,
-		funcMap: createFuncMap(), copyTypes: [], copyPlans: [], classTypes: [], globals: { items: [] }, receiverReg: -1, hookMovedAt: -1, hookMovedReg: -1, moveTempAt: -1, moveTempReg: -1, moveTempSource: null, packedMoveAt: -1, packedMoveSource: null, tries: [], cellNodes: [], cellRegs: [], loopReadNodes: [], loopReadRegs: [], argSlices: [], argViews: [], site: 0, inlineSites: [], siteIds: new HashMap<InlineFrame, int32>(), defaultResult: -1, routineRefs: [], hostSignatures: [] };
+		funcMap: createFuncMap(), copyTypes: [], copyPlans: [], classTypes: [], globals: { items: [] }, receiverReg: -1, hookMovedAt: -1, hookMovedReg: -1, moveTempAt: -1, moveTempReg: -1, moveTempSource: null, packedMoveAt: -1, packedMoveSource: null, tries: [], cellNodes: [], cellRegs: [], loopReadNodes: [], loopReadRegs: [], argSlices: [], argViews: [], site: 0, inlineSites: [], siteIds: new HashMap<InlineFrame, int32>(), defaultResult: -1, routineRefs: [], hostSignatures: [], refusalMark: _refusalsQueued };
 }
 
 export function enterSite(s: RaiserCompState, node: Node): void {
@@ -258,6 +265,11 @@ export function captureFunctionSources(into: RaiserFunctionSource[] | null): Rai
 
 // A chunk keeps the code before layout, because layout's output (tagged operands, site indices) cannot be laid out again.
 export function createCompiledFunction(s: RaiserCompState, name: string, arity: number, callShape: RaiserCallShape | null = null): RaiserFunction {
+	if (_refusalsQueued > s.refusalMark) {
+		s.code = [];
+		s.inlineSites = [];
+		emitTrap(s, _lastRefusal);
+	}
 	const func = createRaiserFunction(name, s.code, s.constants, arity, 0, s.regClasses.length, s.regClasses, s.inlineSites, callShape);
 	func.copyPlans = s.copyPlans;
 	func.classTypes = s.classTypes;
@@ -1057,4 +1069,17 @@ export function emitReturnNothing(s: RaiserCompState): void {
 	const nilReg = allocDyn(s);
 	emitLoadConst(s, nilReg, raiserNil());
 	emitRet(s, nilReg);
+}
+
+test "a body whose compile queued a fatal refusal is laid out as a trap carrying the refusal, not as the code that refusal left broken" {
+	const outer = takeRaiserCompileErrors();
+	defer restoreRaiserCompileErrors(outer);
+	const s = createCompState();
+	const word = allocWord(s);
+	const ref = allocRef(s);
+	queueRaiserCompileError("the Raiser tier of std/probe declares 'f' otherwise", 1, 1, true);
+	emitInst(s, raiserABC(RaiserOpcode.Move, ref, word, 0));
+	const func = createCompiledFunction(s, "probe", 0);
+	assert func.code.length == 1 && func.code[0].op == RaiserOpcode.Trap, `${func.code.length} instructions`;
+	assert takeRaiserCompileErrors().length == 1, "the refusal is no longer queued for its call site";
 }
