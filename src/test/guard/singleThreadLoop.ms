@@ -40,9 +40,9 @@ const wasm = run("node", [fixtures + "/wasiRun.cjs", out + "/loop.wasm"]).trim()
 if (wasm != native) fail(`wasm printed ${wasm}, native printed ${native}`);
 
 if (cmdExists("emcc")) {
-	run(msc, ["build", fixture, "--os=emcc", "--output=" + out + "/loop.js"]);
+	run(msc, ["build", fixture, "--os=emcc", "--output=" + out + "/loopEmcc.js"]);
 	const jspiByDefault = execFileResult("node", ["-e", "process.exit(typeof WebAssembly.Suspending == 'function' ? 0 : 1)"]).exitCode == 0;
-	const emcc = run("node", jspiByDefault ? [out + "/loop.js"] : ["--experimental-wasm-jspi", out + "/loop.js"]).trim();
+	const emcc = run("node", jspiByDefault ? [out + "/loopEmcc.js"] : ["--experimental-wasm-jspi", out + "/loopEmcc.js"]).trim();
 	if (emcc != native) fail(`emcc printed ${emcc}, native printed ${native}`);
 } else {
 	console.log("emcc not on PATH: the emcc half was not run");
