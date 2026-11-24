@@ -9,6 +9,7 @@ import { Interpreter, createInterpreter, evalModule, implementRoutine } from "..
 import { machineSystem } from "../../utils/system";
 import { resolveRuntimeDir } from "../../utils/path";
 import { FetchOptions, HttpResponse, HttpError, fetch, getHeader, text, parseUrl } from "std/core/fetch";
+import { createHeaders, setHeader } from "std/http/headers";
 import { createSocket, bind, listen, accept, connect, send, recv, close, setTimeout } from "std/net";
 import { mkdirExclusive, removeAll, writeFile } from "std/fs";
 import { tmpDir } from "std/os";
@@ -141,6 +142,41 @@ test "a Raiser program reads a response with text() and parses a URL with the fe
 	close(listenFd);
 	assert onC.startsWith("200 GET /text HTTP/1.1"), onC;
 	assert onRaiser == onC, onRaiser;
+}
+
+const HTTP_CLIENT = `import { text } from "std/http/client";
+import { createHeaders, setHeader } from "std/http/headers";
+function sent(url: string): string {
+	const headers = createHeaders();
+	setHeader(headers, "x-sent", "http");
+	const reply = fetch(url, { method: "GET", body: "", headers: headers, timeout: 5000, maxRedirects: 0 });
+	return reply.ok ? \`\${reply.value.status} \${reply.value.text()}\` : \`failed \${reply.error.kind}\`;
+}
+`;
+
+function sent(url: string): string {
+	const headers = createHeaders();
+	setHeader(headers, "x-sent", "http");
+	const reply = fetch(url, { method: "GET", body: "", headers: headers, timeout: 5000, maxRedirects: 0 });
+	return reply.ok ? `${reply.value.status} ${reply.value.text()}` : `failed ${reply.error.kind}`;
+}
+
+test "a Raiser program reads a response with text() from std/http/client and sends std/http/headers, as C does" {
+	registerNetworkHosts();
+	const listenFd = createSocket();
+	const port = bindFreePort(listenFd);
+	listen(listenFd, 8);
+	const url = `http://127.0.0.1:${port}/http`;
+	const onC = await answered(listenFd, port, (): string => sent(url));
+	const onRaiser = await answered(listenFd, port, (): string => raiserPrints(HTTP_CLIENT + `console.log(sent("${url}"));\n`));
+	close(listenFd);
+	assert onC == "200 GET /http HTTP/1.1 x-sent: http ", onC;
+	assert onRaiser == onC, onRaiser;
+}
+
+test "a Raiser program importing std/http/client's socket client is refused by the name it imports" {
+	const refused = raiserPrints(`import { request } from "std/http/client";\nconsole.log(typeof request);\n`);
+	assert refused == "compile refused: 'request' from 'std/http/client' cannot run on the Raiser: its Raiser tier does not declare it; it runs on C", refused;
 }
 
 test "a Raiser program's fetch to a port nobody listens on returns the C fetch's ConnectionFailed error" {
