@@ -1,4 +1,5 @@
 import {
+	exists,
 	join,
 	mkdir,
 	readFileBytes,
@@ -188,17 +189,40 @@ test "windows candidates: beside the executable, then PATH" {
 	assert list[3] == "D:\\d\\cacert.pem";
 }
 
-test "host default root store loads anchors" {
+function processEnv(name: string): string {
+	return env.get(name);
+}
+
+function windowsHostShipsNoBundle(): boolean {
+	when (windows) {
+		if (processEnv("SSL_CERT_FILE") != "") return false;
+		if (processEnv("SSL_CERT_DIR") != "") return false;
+		for (const path of systemCaCandidates(processEnv)) {
+			if (exists(path)) return false;
+		}
+		return true;
+	}
+	return false;
+}
+
+test "host default root store loads anchors, or names what to set" {
 	assert systemCaCandidates(noEnv).length > 0;
 	const store = defaultRootStore();
-	assert store.ok;
-	assert store.value.anchors.length > 0;
-	console.log(
-		`default root store: ${store.value.anchors.length} anchors from ` +
-		store.value.source,
-	);
-	assert loadedStore(defaultRootStore()).anchors.length ==
-		store.value.anchors.length;
+	if (windowsHostShipsNoBundle()) {
+		assert !store.ok;
+		assert store.error.message.includes(
+			"set SSL_CERT_FILE or SSL_CERT_DIR",
+		);
+	} else {
+		assert store.ok;
+		assert store.value.anchors.length > 0;
+		console.log(
+			`default root store: ${store.value.anchors.length} anchors from ` +
+			store.value.source,
+		);
+		assert loadedStore(defaultRootStore()).anchors.length ==
+			store.value.anchors.length;
+	}
 }
 
 function pushWord(out: uint8[], value: int64): void {
