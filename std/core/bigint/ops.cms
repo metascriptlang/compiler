@@ -3,6 +3,10 @@ when (!bare && !solana) {
 	@include("runtime/bigint/bigint.h");
 
 	extern struct mbedtls_mpi;
+	extern type MpiSint: int64 from "mbedtls_mpi_sint";
+	extern type MpiUint: uint64 from "mbedtls_mpi_uint";
+	extern type CSize: uint64 from "size_t";
+	extern const limbMax: uint64 from "MBEDTLS_MPI_UINT_MAX";
 
 	extern function msBigIntNew(): bigint;
 	extern function msBigIntMpi(b: bigint): Ptr<mbedtls_mpi>;
@@ -10,26 +14,24 @@ when (!bare && !solana) {
 
 	extern function mbedtls_mpi_copy(x: Ptr<mbedtls_mpi>, y: Ptr<mbedtls_mpi>): int32;
 	extern function mbedtls_mpi_swap(x: Ptr<mbedtls_mpi>, y: Ptr<mbedtls_mpi>): void;
-	extern function mbedtls_mpi_lset(x: Ptr<mbedtls_mpi>, z: int64): int32;
-	extern function mbedtls_mpi_get_bit(x: Ptr<mbedtls_mpi>, pos: uint64): int32;
-	extern function mbedtls_mpi_lsb(x: Ptr<mbedtls_mpi>): uint64;
-	extern function mbedtls_mpi_bitlen(x: Ptr<mbedtls_mpi>): uint64;
-	extern function mbedtls_mpi_size(x: Ptr<mbedtls_mpi>): uint64;
-	extern function mbedtls_mpi_read_binary(x: Ptr<mbedtls_mpi>, buf: Readonly<Span<uint8>>): int32;
-	extern function mbedtls_mpi_write_binary(x: Ptr<mbedtls_mpi>, buf: Span<uint8>): int32;
-	extern function writeBinary(x: Ptr<mbedtls_mpi>, buf: Ptr<uint8>, length: uint64): int32 from "mbedtls_mpi_write_binary";
-	extern function mbedtls_mpi_shift_l(x: Ptr<mbedtls_mpi>, count: uint64): int32;
-	extern function mbedtls_mpi_shift_r(x: Ptr<mbedtls_mpi>, count: uint64): int32;
+	extern function mbedtls_mpi_lset(x: Ptr<mbedtls_mpi>, z: MpiSint): int32;
+	extern function mbedtls_mpi_get_bit(x: Ptr<mbedtls_mpi>, pos: CSize): int32;
+	extern function mbedtls_mpi_lsb(x: Ptr<mbedtls_mpi>): CSize;
+	extern function mbedtls_mpi_bitlen(x: Ptr<mbedtls_mpi>): CSize;
+	extern function mbedtls_mpi_size(x: Ptr<mbedtls_mpi>): CSize;
+	extern function mbedtls_mpi_read_binary(x: Ptr<mbedtls_mpi>, buf: Readonly<Ptr<uint8>>, length: CSize): int32;
+	extern function mbedtls_mpi_write_binary(x: Ptr<mbedtls_mpi>, buf: Ptr<uint8>, length: CSize): int32;
+	extern function mbedtls_mpi_shift_l(x: Ptr<mbedtls_mpi>, count: CSize): int32;
+	extern function mbedtls_mpi_shift_r(x: Ptr<mbedtls_mpi>, count: CSize): int32;
 	extern function mbedtls_mpi_cmp_mpi(x: Ptr<mbedtls_mpi>, y: Ptr<mbedtls_mpi>): int32;
-	extern function mbedtls_mpi_cmp_int(x: Ptr<mbedtls_mpi>, z: int64): int32;
+	extern function mbedtls_mpi_cmp_int(x: Ptr<mbedtls_mpi>, z: MpiSint): int32;
 	extern function mbedtls_mpi_add_mpi(x: Ptr<mbedtls_mpi>, a: Ptr<mbedtls_mpi>, b: Ptr<mbedtls_mpi>): int32;
 	extern function mbedtls_mpi_sub_mpi(x: Ptr<mbedtls_mpi>, a: Ptr<mbedtls_mpi>, b: Ptr<mbedtls_mpi>): int32;
-	extern function mbedtls_mpi_sub_int(x: Ptr<mbedtls_mpi>, a: Ptr<mbedtls_mpi>, b: int64): int32;
+	extern function mbedtls_mpi_sub_int(x: Ptr<mbedtls_mpi>, a: Ptr<mbedtls_mpi>, b: MpiSint): int32;
 	extern function mbedtls_mpi_mul_mpi(x: Ptr<mbedtls_mpi>, a: Ptr<mbedtls_mpi>, b: Ptr<mbedtls_mpi>): int32;
 	extern function mbedtls_mpi_div_mpi(q: Ptr<mbedtls_mpi> | null, r: Ptr<mbedtls_mpi> | null, a: Ptr<mbedtls_mpi>, b: Ptr<mbedtls_mpi>): int32;
-	extern function mbedtls_mpi_mul_int(x: Ptr<mbedtls_mpi>, a: Ptr<mbedtls_mpi>, b: uint64): int32;
-	extern function mbedtls_mpi_add_int(x: Ptr<mbedtls_mpi>, a: Ptr<mbedtls_mpi>, b: int64): int32;
-	extern function mbedtls_mpi_div_int(q: Ptr<mbedtls_mpi>, r: Ptr<mbedtls_mpi>, a: Ptr<mbedtls_mpi>, b: int64): int32;
+	extern function mbedtls_mpi_mul_int(x: Ptr<mbedtls_mpi>, a: Ptr<mbedtls_mpi>, b: MpiUint): int32;
+	extern function mbedtls_mpi_add_int(x: Ptr<mbedtls_mpi>, a: Ptr<mbedtls_mpi>, b: MpiSint): int32;
 
 	extern function msBigIntFail(message: string): never;
 	extern function msBigIntRangeFail(value: string, lo: int64, hi: int64): never;
@@ -42,7 +44,7 @@ when (!bare && !solana) {
 	extern function msStringMarkAscii(s: string): void;
 
 	const tooLarge = "Maximum BigInt size exceeded";
-	const shiftSaturation: uint64 = 1099511627776;
+	const shiftSaturation: uint64 = 2147483648;
 
 	function checked(rc: int32): void {
 		if (rc != 0) throw new RangeError(tooLarge);
@@ -153,21 +155,25 @@ when (!bare && !solana) {
 		return r;
 	}
 
+	function byteData(bytes: uint8[]): Ptr<uint8> {
+		return (bytes as Span<uint8>) as Ptr<uint8>;
+	}
+
 	function twosComplementBytes(x: bigint, bytes: uint8[]): void {
 		const width = bytes.length as uint64;
 		if (!isNegative(x)) {
-			checked(mbedtls_mpi_write_binary(msBigIntMpi(x), bytes));
+			checked(mbedtls_mpi_write_binary(msBigIntMpi(x), byteData(bytes), width));
 			return;
 		}
 		const wrap = fromInt64(1);
 		checked(mbedtls_mpi_shift_l(msBigIntMpi(wrap), 8 * width));
 		checked(mbedtls_mpi_add_mpi(msBigIntMpi(wrap), msBigIntMpi(wrap), msBigIntMpi(x)));
-		checked(mbedtls_mpi_write_binary(msBigIntMpi(wrap), bytes));
+		checked(mbedtls_mpi_write_binary(msBigIntMpi(wrap), byteData(bytes), width));
 	}
 
 	function fromTwosComplementBytes(bytes: uint8[]): bigint {
 		const r = msBigIntNew();
-		checked(mbedtls_mpi_read_binary(msBigIntMpi(r), bytes));
+		checked(mbedtls_mpi_read_binary(msBigIntMpi(r), byteData(bytes), bytes.length as uint64));
 		if ((bytes[0] & 0x80) != 0) {
 			const wrap = fromInt64(1);
 			checked(mbedtls_mpi_shift_l(msBigIntMpi(wrap), 8 * (bytes.length as uint64)));
@@ -201,7 +207,7 @@ when (!bare && !solana) {
 
 	function shiftCount(b: bigint): uint64 {
 		const bits = mbedtls_mpi_bitlen(msBigIntMpi(b));
-		if (bits > 40) return shiftSaturation;
+		if (bits > 31) return shiftSaturation;
 		let n: uint64 = 0;
 		for (let i = bits; i > 0; i--) {
 			n = (n << 1) | (mbedtls_mpi_get_bit(msBigIntMpi(b), i - 1) as uint64);
@@ -239,6 +245,7 @@ when (!bare && !solana) {
 	}
 
 	function powerOfTwo(bits: uint64): bigint {
+		if (bits > shiftSaturation) throw new RangeError(tooLarge);
 		const p = fromInt64(1);
 		checked(mbedtls_mpi_shift_l(msBigIntMpi(p), bits));
 		return p;
@@ -280,21 +287,31 @@ when (!bare && !solana) {
 		return r;
 	}
 
+	function limbSintMax(): uint64 {
+		return limbMax >> 1;
+	}
+
+	function wordValue(magnitude: uint64, negative: boolean): bigint {
+		const r = msBigIntNew();
+		if (magnitude <= limbSintMax()) {
+			const value = magnitude as int64;
+			required(mbedtls_mpi_lset(msBigIntMpi(r), (negative ? -value : value) as MpiSint));
+			return r;
+		}
+		let bytes: uint8[8] = [];
+		for (let i: uint64 = 0; i < 8; i++) bytes[i] = ((magnitude >> (56 - 8 * i)) & 0xff) as uint8;
+		required(mbedtls_mpi_read_binary(msBigIntMpi(r), (bytes as Span<uint8>) as Ptr<uint8>, 8));
+		return negative ? negated(r) : r;
+	}
+
 	@exportName("msBigIntFromInt64")
 	function fromInt64(v: int64): bigint {
-		const r = msBigIntNew();
-		required(mbedtls_mpi_lset(msBigIntMpi(r), v));
-		return r;
+		return v < 0 ? wordValue((0 as uint64) - (v as uint64), true) : wordValue(v as uint64, false);
 	}
 
 	@exportName("msBigIntFromUint64")
 	function fromUint64(v: uint64): bigint {
-		if (v <= int64Max) return fromInt64(v as int64);
-		let bytes: uint8[8] = [];
-		for (let i: uint64 = 0; i < 8; i++) bytes[i] = ((v >> (56 - 8 * i)) & 0xff) as uint8;
-		const r = msBigIntNew();
-		required(mbedtls_mpi_read_binary(msBigIntMpi(r), bytes));
-		return r;
+		return wordValue(v, false);
 	}
 
 	@exportName("msBigIntFromFloat64")
@@ -411,18 +428,18 @@ when (!bare && !solana) {
 			bit += shift;
 		}
 		const r = msBigIntNew();
-		if (mbedtls_mpi_read_binary(msBigIntMpi(r), packed.asBytes()) != 0) return null;
+		if (mbedtls_mpi_read_binary(msBigIntMpi(r), bytes, width as uint64) != 0) return null;
 		return run.negative ? negated(r) : r;
 	}
 
 	function absorbed(r: bigint, scale: int64, chunk: int64): boolean {
-		return mbedtls_mpi_mul_int(msBigIntMpi(r), msBigIntMpi(r), scale as uint64) == 0
-			&& mbedtls_mpi_add_int(msBigIntMpi(r), msBigIntMpi(r), chunk) == 0;
+		return mbedtls_mpi_mul_int(msBigIntMpi(r), msBigIntMpi(r), scale as MpiUint) == 0
+			&& mbedtls_mpi_add_int(msBigIntMpi(r), msBigIntMpi(r), chunk as MpiSint) == 0;
 	}
 
 	function chunkedValue(text: Readonly<Span<uint8>>, run: DigitRun): bigint | null {
 		const radix = run.radix as int64;
-		const limit = (int64Max as int64) / radix;
+		const limit = (limbSintMax() as int64) / radix;
 		let r: bigint | null = null;
 		let chunk: int64 = 0;
 		let scale: int64 = 1;
@@ -478,7 +495,7 @@ when (!bare && !solana) {
 		let src = mbedtls_mpi_size(msBigIntMpi(a));
 		const packed = newBytes(src as int64);
 		const bytes = (packed as cstring) as Ptr<uint8>;
-		required(writeBinary(msBigIntMpi(a), bytes, src));
+		required(mbedtls_mpi_write_binary(msBigIntMpi(a), bytes, src));
 		const sign: int64 = isNegative(a) ? 1 : 0;
 		const count = ((bits + shift - 1) / shift) as int64;
 		const result = newBytes(sign + count);
@@ -512,7 +529,7 @@ when (!bare && !solana) {
 			return word;
 		}
 		let bytes: uint8[8] = [];
-		required(mbedtls_mpi_write_binary(msBigIntMpi(x), bytes));
+		required(mbedtls_mpi_write_binary(msBigIntMpi(x), (bytes as Span<uint8>) as Ptr<uint8>, 8));
 		for (let i = 0; i < 8; i++) word = (word << 8) | (bytes[i] as uint64);
 		return word;
 	}
@@ -567,7 +584,7 @@ when (!bare && !solana) {
 		const count = ((length + 31) >> 5) as int64;
 		const packed = newBytes(count * 4);
 		const bytes = (packed as cstring) as Ptr<uint8>;
-		required(writeBinary(msBigIntMpi(a), bytes, (count * 4) as uint64));
+		required(mbedtls_mpi_write_binary(msBigIntMpi(a), bytes, (count * 4) as uint64));
 		const words = bytes as Ptr<uint32>;
 		for (let i: int64 = 0; i < count; i++) {
 			const b = bytes + i * 4;
