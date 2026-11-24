@@ -49,4 +49,17 @@ static inline void msDispatchWatchStep(void* next, void* raw) {
 	msFutureAddCallback((msFutureBase*)next, (msClosure){ .fn = (msClosureFn)msAsyncCb, .env = raw });
 }
 
+#ifdef MSOS_EMCC
+#ifdef MSOS_HOST_PUMPED
+__attribute__((import_module("env"), import_name("msb_wake"))) void msb_wake(int32_t delayMs);
+static inline bool msHostPumped(void) { return true; }
+static inline void msHostWake(int32_t delayMs) { msb_wake(delayMs); }
+#else
+static inline bool msHostPumped(void) { return false; }
+static inline void msHostWake(int32_t delayMs) { (void)delayMs; }
+#endif
+void msEmccIdle(int32_t ms);
+_Noreturn void msHostWaitRefused(const char* what);
+#endif
+
 #endif /* MS_DISPATCH_MS_H */
