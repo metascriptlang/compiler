@@ -1061,9 +1061,8 @@ Import `nonisolated` from
 Reserve that exposure for immutable data: readonly does not deeply freeze referenced contents,
 and the annotation is not proof of safe arbitrary sharing. Keep mutable state behind messages.
 `std/actor/supervisor` has restart strategies/child specifications/introspection and checks on C
-and JS. A restart ran on JS and esm (corpus `actorSupervisorRestartsAChild`); on C an actor that
-stores a received `ChildSpec` aborts with an M1 owner violation (open compiler card), so it is not a
-green native supervision recipe yet.
+and JS. A restart runs on c, danger, js and esm (corpus `actorSupervisorRestartsAChild`); the Raiser
+keeps links and hooks inert, so it restarts nothing.
 
 To share a table, a config graph or a handler with every actor and task, declare it once as a
 module const that is deep `Readonly` and built by its own initializer, and type the slots that
