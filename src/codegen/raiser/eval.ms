@@ -41,7 +41,7 @@ import { synthToken } from "../../compiler/meta/bridge";
 import { generateRaiser, appendProgramToImage, lowerForRaiser, underLiftedOps, unwrapToFuncDecl } from "./rgen";
 import { LiftedOpsState, freshLiftedOps } from "../../transform/lowering/destructorLifting";
 import { hasHostCallback, unservedCallReason } from "./expressions";
-import { getComptimeOuterCtx, setComptimeOuterCtx, ComptimeOuterCtx, registerMacroEngineCompiler, EngineMacroResult, callComptimeHelperPreparer, registerMacroEvaluator, registerMacroCompiler, registerEngineStdSymbol, enterEngineCompile, leaveEngineCompile, engineCompiling } from "../../compiler/meta/callbacks";
+import { getComptimeOuterCtx, keepingComptimeOuter, setOuterProgramForComptime, clearOuterCheckContext, registerMacroEngineCompiler, EngineMacroResult, callComptimeHelperPreparer, registerMacroEvaluator, registerMacroCompiler, registerEngineStdSymbol, enterEngineCompile, leaveEngineCompile, engineCompiling } from "../../compiler/meta/callbacks";
 import { ensureHostTableLoaded } from "../../compiler/meta/hostTable";
 import { registerTypeQueryHostFns } from "../../compiler/meta/typeQuery";
 import { callWithComptimeHostPolicy, observeComptimeRuns } from "../../compiler/meta/hostPolicy";
@@ -75,7 +75,7 @@ function raiserPreludeCtx(): CheckerContext {
 		const root = resolveRuntimeDir();
 		const stdPath = root != "" ? join(root, "std") : "";
 		_raiserPreludeBuilding = true;
-		_raiserPreludeCtx = underLiftedOps(_engine != null ? _engine.lifted : freshLiftedOps(), (): CheckerContext => buildPreludeContext(stdPath, ".rms"));
+		_raiserPreludeCtx = keepingComptimeOuter((): CheckerContext => underLiftedOps(_engine != null ? _engine.lifted : freshLiftedOps(), (): CheckerContext => buildPreludeContext(stdPath, ".rms")));
 		_raiserPreludeBuilding = false;
 	}
 	return _raiserPreludeCtx;
@@ -98,30 +98,24 @@ function transformForEngine(program: Node, lifted: LiftedOpsState, dispatchRegis
 	ensureHostTableLoaded();
 	registerTypeQueryHostFns();
 	const outer = getComptimeOuterCtx();
-	const saved: ComptimeOuterCtx | null = outer != null
-		? { program: outer.program, registry: outer.registry, graph: outer.graph, module: outer.module, preludeCtx: outer.preludeCtx }
-		: null;
 	const hasFullOuterCtx = outer != null
 		&& outer.registry != null
 		&& outer.graph != null
 		&& outer.module != null
 		&& outer.preludeCtx != null;
 	const prevEngineMode = setEngineCheckMode(true);
-	let transformed = program;
-	try {
+	defer setEngineCheckMode(prevEngineMode);
+	return keepingComptimeOuter((): Node => {
 		const checkerCtx = underLiftedOps(lifted, (): CheckerContext => hasFullOuterCtx
 			? checkProgramWithRegistry(program, outer.registry, outer.graph, outer.module, raiserPreludeCtx())
 			: checkProgram(program, dispatchRegistry));
 		if (checkerCtx.dispatchRegistry != dispatchRegistry) throw new Error("internal: engine checker and emitter have different dispatch owners");
 		_lastEngineCheckErrors = checkerCtx.errors;
 		keepEngineInstances(checkerCtx);
-		transformed = lowerForRaiser(program, checkerCtx, lifted);
+		const transformed = lowerForRaiser(program, checkerCtx, lifted);
 		keepEngineNodes(checkerCtx, transformed);
-	} finally {
-		setEngineCheckMode(prevEngineMode);
-		if (saved != null) setComptimeOuterCtx(saved);
-	}
-	return transformed;
+		return transformed;
+	});
 }
 
 // A prelude routine was checked once, in the prelude; the engine lowers that checked body
@@ -361,7 +355,7 @@ function engineBodyCtx(definingModulePath: string, owner: Symbol | null, moduleI
 	registerSeedSymbols(withMetaSeeds(moduleScopeNamed(declCtx.table)), seedExtensionsOf(declCtx, null));
 	const empty = createNode(NodeKind.Program, { programStmts: [] }, synthToken(makeLoc(1, 1)));
 	const prevEngineMode = setEngineCheckMode(true);
-	const bodyCtx = checkProgramWithRegistryCancellable(empty, outer.registry, outer.graph, mod, raiserPreludeCtx(), null as unknown as CancelCtx, 0);
+	const bodyCtx = keepingComptimeOuter((): CheckerContext => checkProgramWithRegistryCancellable(empty, outer.registry, outer.graph, mod, raiserPreludeCtx(), null as unknown as CancelCtx, 0));
 	setEngineCheckMode(prevEngineMode);
 	clearSeedSymbols();
 	_engine.bodyCtxs.set(declCtx, bodyCtx);
@@ -599,7 +593,7 @@ function jsTierScope(jsPath: string): Symbol[] | null {
 	const specifier = stdModuleName(jsPath);
 	if (specifier == "" || !(exists(stem + ".rms") || exists(stem + ".ms"))) return null;
 	const root = resolveRuntimeDir();
-	loadPreludeStdModule(raiserPreludeCtx(), specifier, root != "" ? join(root, "std") : "", ".rms");
+	keepingComptimeOuter((): void => loadPreludeStdModule(raiserPreludeCtx(), specifier, root != "" ? join(root, "std") : "", ".rms"));
 	_vmPreludeSyms = null;
 	_vmStdHelpers = null;
 	return scopes.get(stem + ".rms") ?? scopes.get(stem + ".ms") ?? null;
@@ -1146,6 +1140,20 @@ function evalLive(code: string): RaiserVM {
 test "engine: an enum converts to an integer type as its ordinal does, as on C and JS" {
 	const decl = "enum E { Neg = -5, Big = 1000000000 } let e: E[] = [E.Neg, E.Big];";
 	const ok = evalVM(decl + " console.log(`${e[0] as uint8} ${e[0] as uint16} ${e[1] as uint8} ${e[0] as int64} ${e[1] as float64}`);");
+test "engine: a check the engine starts on its own leaves the comptime block's outer context as it found it" {
+	keepingComptimeOuter((): void => {
+		const block = createNode(NodeKind.Program, { programStmts: [] }, synthToken(makeLoc(1, 1)));
+		const nested = createNode(NodeKind.Program, { programStmts: [] }, synthToken(makeLoc(2, 1)));
+		setOuterProgramForComptime(block);
+		const held = getComptimeOuterCtx()!;
+		keepingComptimeOuter((): void => {
+			setOuterProgramForComptime(nested);
+			clearOuterCheckContext();
+		});
+		assert getComptimeOuterCtx() == held && held.program == block, "a nested check left its own module as the block's outer context";
+	});
+}
+
 	assert ok.error == "", ok.error;
 	assert ok.output == "251 65531 0 -5 1000000000\n", ok.output;
 	const narrow = evalVM(decl + " console.log(`${e[1] as int16}`);");

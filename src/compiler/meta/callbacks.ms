@@ -178,17 +178,22 @@ export interface ComptimeOuterCtx {
 
 let _comptimeOuter: ComptimeOuterCtx | null = null;
 
-export function setComptimeOuterCtx(ctx: ComptimeOuterCtx): void {
-	_comptimeOuter = ctx;
-}
-
 export function getComptimeOuterCtx(): ComptimeOuterCtx | null {
 	return _comptimeOuter;
 }
 
+export function keepingComptimeOuter<T>(run: () => T): T {
+	const outer = _comptimeOuter;
+	_comptimeOuter = outer != null
+		? { program: outer.program, registry: outer.registry, graph: outer.graph, module: outer.module, preludeCtx: outer.preludeCtx }
+		: null;
+	defer { _comptimeOuter = outer; }
+	return run();
+}
+
 // Production sets all 5 fields together; this helper avoids the two-call
 // pattern (setOuterProgramForComptime + setOuterCheckContext) that crept in
-// across Phase 8a/Spike 2. Use `setComptimeOuterCtx` directly going forward.
+// across Phase 8a/Spike 2.
 // Callers read via `getComptimeOuterCtx()` and check `.program/.registry/...`
 // fields directly — no per-field getters needed.
 
