@@ -65,7 +65,7 @@ function wanted(name: string): boolean {
 	const names = selected.split(",");
 	return selected == "" || names.includes(name) || names.includes(name.split(".")[0]);
 }
-const testsLaneMeasuredPeak = 5818 * 1024 * 1024;
+const testsLaneMeasuredPeak = 6728 * 1024 * 1024;
 function roomOverTheMeasuredPeak(lane: string): number {
 	return lane == "suite" ? 8e9 : lane == "tests" ? Math.ceil(testsLaneMeasuredPeak * 1.15) : 0;
 }
