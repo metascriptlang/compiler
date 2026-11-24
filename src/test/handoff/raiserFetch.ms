@@ -8,7 +8,7 @@ import { _resetHostRegistryForTests } from "../../raiser/hostRegistry";
 import { Interpreter, createInterpreter, evalModule, implementRoutine } from "../../embed/index";
 import { machineSystem } from "../../utils/system";
 import { resolveRuntimeDir } from "../../utils/path";
-import { FetchOptions, HttpResponse, HttpError, fetch, getHeader } from "std/core/fetch";
+import { FetchOptions, HttpResponse, HttpError, fetch, getHeader, text, parseUrl } from "std/core/fetch";
 import { createSocket, bind, listen, accept, connect, send, recv, close, setTimeout } from "std/net";
 import { mkdirExclusive, removeAll, writeFile } from "std/fs";
 import { tmpDir } from "std/os";
@@ -115,6 +115,31 @@ test "a Raiser program's fetch sends its options and reads a localhost 200 respo
 	const onRaiser = await answered(listenFd, port, (): string => raiserPrints(DESCRIBE + `console.log(describe(fetch("${url}", ${PROBE_OPTIONS})));\n`));
 	close(listenFd);
 	assert onC == "200 OK heard POST /probe?q=1 HTTP/1.1 x-sent: yes content-length: 4", onC;
+	assert onRaiser == onC, onRaiser;
+}
+
+const READ_TEXT = `import { HttpResponse, HttpError, fetch, text, parseUrl } from "std/core/fetch";
+function read(reply: Result<HttpResponse, HttpError>): string {
+	const at = parseUrl("http://127.0.0.1:1/a?b=c");
+	return reply.ok ? \`\${reply.value.status} \${reply.value.text()} \${at.ok ? at.value.path : at.error.message}\` : \`failed \${reply.error.kind}\`;
+}
+`;
+
+function readText(reply: Result<HttpResponse, HttpError>): string {
+	const at = parseUrl("http://127.0.0.1:1/a?b=c");
+	return reply.ok ? `${reply.value.status} ${reply.value.text()} ${at.ok ? at.value.path : at.error.message}` : `failed ${reply.error.kind}`;
+}
+
+test "a Raiser program reads a response with text() and parses a URL with the fetch module's parser, as C does" {
+	registerNetworkHosts();
+	const listenFd = createSocket();
+	const port = bindFreePort(listenFd);
+	listen(listenFd, 8);
+	const url = `http://127.0.0.1:${port}/text`;
+	const onC = await answered(listenFd, port, (): string => readText(fetch(url)));
+	const onRaiser = await answered(listenFd, port, (): string => raiserPrints(READ_TEXT + `console.log(read(fetch("${url}")));\n`));
+	close(listenFd);
+	assert onC.startsWith("200 GET /text HTTP/1.1"), onC;
 	assert onRaiser == onC, onRaiser;
 }
 
