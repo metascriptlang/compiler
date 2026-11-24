@@ -1,6 +1,3 @@
-// @xfail(c): a ChildSpec kept in an actor field aborts with an M1 owner violation (no hook involved: an actor method that pushes a received struct holding a closure into its field array does it on the base compiler too)
-// @xfail(danger): same abort as the c lane
-// @xfail(san): same abort as the c lane
 // @xfail(raiser): the Raiser's std/actor (index.rms) keeps link and trapExits inert and its hooks never run, so the exit reaches no supervisor: no restart
 // @stdout: child started
 // @stdout: child stopped
