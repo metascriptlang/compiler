@@ -10,18 +10,22 @@
 // - Zero-copy slicing: arr[start..end] with Span result → { data: arr.data + start, len: end - start }
 // - Stack-promoted literals: HiddenStdConv(ArrayLiteral, Span<T>) → SizedArray temp on stack
 
-import { Node, NodeKind, DeclKind, HiddenStdConvData, ArrayAccessData, BinaryExprData, ArrayLiteralData, CallExprData, ObjectLiteralData, VariableDeclData, ExprStmtData, ReturnStmtData, IfStmtData, ThrowStmtData, SwitchStmtData, AssertStmtData, MemberExprData, HiddenDerefData, SourceLocation, Type, TypeKind } from "../../ast/node";
-import { createSizedArray, createArray, createPtr, createPrimitive, peelToStructOrUnion, skipModifier, typedArrayElement, declaredFieldType, booleanType, isBrandDistinct, brandBase } from "../../checker/types";
+import { Node, NodeKind, DeclKind, HiddenStdConvData, ArrayAccessData, BinaryExprData, ArrayLiteralData, CallExprData, ObjectLiteralData, VariableDeclData, ExprStmtData, ReturnStmtData, IfStmtData, ThrowStmtData, SwitchStmtData, AssertStmtData, MemberExprData, HiddenDerefData, TypeAssertionData, VariableDeclData, SourceLocation, makeLoc, Type, TypeKind } from "../../ast/node";
+import { createSpan, createSizedArray, createArray, createPtr, createPrimitive, peelToStructOrUnion, skipModifier, typedArrayElement, declaredFieldType, booleanType, isBrandDistinct, brandBase } from "../../checker/types";
 import { takesAddressAtCArg, nonNullMemberOfNullable } from "../../checker/compat";
 import { TransformContext, freshTempSym, freshOwnedSym } from "../context";
 import { walkNode, walkExpandBlocks, replaceInExpr, containsConditionalEval } from "../walker";
 import { cloneIfPure } from "../place";
 import {
 	makeMember, makeTypedObjectLiteral, makeNumber, makeBinary, makeCall, makeIdent,
-	makeVarDecl, makeIdentResolved, makeHiddenAddr, makeObjectLiteral,
+	makeVarDecl, makeIdentResolved, makeHiddenAddr, isRuntimeProcSym,
 	makeConditional, makeNull, makeHiddenStdConv, runtimeRef, generatedRef,
 } from "../util";
 import { overloadRoutine } from "../../checker/symbol";
+import { parseInput, makeCtx, checkedCtx } from "../testUtil";
+import { checkProgram } from "../../checker/checkPass";
+import { isViewCall, viewCallSources } from "../../checker/effects";
+import { cloneNodeKeepSem } from "../../monomorphize/clone";
 
 // `final`: run after conditionalExprLower. The first run splits only sources it
 // could make pure — one under a ternary arm or `&&` keeps its conversion node.
@@ -74,14 +78,14 @@ export function spanLower(program: Node, ctx: TransformContext, final: boolean):
 						// SizedArray -> Span: { data: arr.data, len: N }
 						const dataExpr = makeMember(d.convExpr, "data", loc);
 						const lenExpr = makeNumber(srcType.typeValue, loc);
-						return makeTypedObjectLiteral(["data", "len"], [dataExpr, lenExpr], targetType, loc);
+						return spanLiteral(dataExpr, lenExpr, targetType, loc);
 					} else if (srcType.kind == TypeKind.String) {
 						// String -> Span<char>: { data: msStringBytesOf(str), len: str.len }
-						const bytes = makeCall(generatedRef("msStringBytesOf", loc), [d.convExpr], loc);
+						const bytes = stringBytesSlot(d.convExpr, loc);
 						bytes.nodeType = createPtr(spanTarget.typeReturn);
 						const dataExpr2 = makeHiddenStdConv(bytes, createPtr(spanTarget.typeReturn), loc);
 						const lenExpr2 = makeMember(secondRead(d.convExpr), "len", loc);
-						return makeTypedObjectLiteral(["data", "len"], [dataExpr2, lenExpr2], targetType, loc);
+						return spanLiteral(dataExpr2, lenExpr2, targetType, loc);
 					}
 				}
 			}
@@ -256,12 +260,176 @@ function hasSpreadElement(literal: Node): boolean {
 	return false;
 }
 
+// ===== A span over counted storage, built here and read back here =====
+// Every span this file builds names its two members and reads the elements of an array or the bytes of a
+// string through one of the slot procs below. `spanSources` recognises exactly what these builders emit,
+// so a constructor of a span over counted storage is written with them and the recogniser follows.
+
+const SPAN_DATA = "data";
+const SPAN_LEN = "len";
+const ARRAY_FIRST_SLOT = "msArrDataOr0";
+const ARRAY_SLOT_AT = "msArrDataAt";
+const ARRAY_SLOT_AT_EITHER = "msArrDataAtEither";
+const STRING_BYTES_SLOT = "msStringBytesOf";
+const SPAN_CHAIN_LIMIT = 32;
+
+function spanLiteral(data: Node, len: Node, spanType: Type, loc: SourceLocation): Node {
+	return makeTypedObjectLiteral([SPAN_DATA, SPAN_LEN], [data, len], spanType, loc);
+}
+
+function arrayFirstSlot(array: Node, loc: SourceLocation): Node {
+	return makeCall(generatedRef(ARRAY_FIRST_SLOT, loc), [makeMember(array, "p", loc)], loc);
+}
+
+function arraySlotAt(array: Node, offset: Node, loc: SourceLocation): Node {
+	return makeCall(runtimeRef(ARRAY_SLOT_AT, loc), [makeMember(array, "p", loc), offset], loc);
+}
+
+function arraySlotAtEither(shared: Node, held: Node, own: Node, offset: Node, loc: SourceLocation): Node {
+	return makeCall(runtimeRef(ARRAY_SLOT_AT_EITHER, loc), [shared, makeMember(held, "p", loc), makeMember(own, "p", loc), offset], loc);
+}
+
+function stringBytesSlot(str: Node, loc: SourceLocation): Node {
+	return makeCall(generatedRef(STRING_BYTES_SLOT, loc), [str], loc);
+}
+
+function skipConvDfa(n: Node): Node {
+	let at = n;
+	while (at.kind == NodeKind.HiddenStdConv || at.kind == NodeKind.HiddenSubConv || at.kind == NodeKind.TypeAssertion) {
+		at = at.kind == NodeKind.TypeAssertion ? (at.data as TypeAssertionData).asExpr : (at.data as HiddenStdConvData).convExpr;
+	}
+	return at;
+}
+
+function isCountedStorage(t: Type | null): boolean {
+	let at = skipModifier(t);
+	while (at != null && at.kind == TypeKind.Ref && at.typeReturn != null) at = skipModifier(at.typeReturn);
+	return at != null && (at.kind == TypeKind.Array || at.kind == TypeKind.String);
+}
+
+function isStoragePath(n: Node): boolean {
+	let t = skipConvDfa(n);
+	while (t.kind == NodeKind.HiddenDeref) t = skipConvDfa((t.data as HiddenDerefData).expr);
+	return t.kind == NodeKind.Identifier || t.kind == NodeKind.MemberExpr || t.kind == NodeKind.ArrayAccess;
+}
+
+// A storage that is not a path is a temporary only this expression names, which nothing else can write.
+// A storage that is a borrow local is read through its definition, which names what it borrows.
+function addStorage(out: Node[], storage: Node, definitionOf: ((local: Node) => Node | null) | null, depth: int32): void {
+	let at = skipConvDfa(storage);
+	if (at.kind == NodeKind.MemberExpr && (at.data as MemberExprData).property == "p") at = (at.data as MemberExprData).object;
+	let named = at;
+	while (named.kind == NodeKind.HiddenDeref) named = skipConvDfa((named.data as HiddenDerefData).expr);
+	if (named.kind == NodeKind.Identifier && isBorrowTyped(named)) {
+		const def = definitionOf != null ? definitionOf(named) : null;
+		if (def != null) collectSpanSources(def, definitionOf, out, depth + 1);
+		return;
+	}
+	if (named.kind == NodeKind.CallExpr && isViewCall(named)) {
+		collectSpanSources(named, definitionOf, out, depth + 1);
+		return;
+	}
+	if (isStoragePath(at)) out.push(at);
+}
+
+function isBorrowTyped(n: Node): boolean {
+	const t = skipModifier(n.nodeType);
+	return t != null && t.kind == TypeKind.Borrow;
+}
+
+function isSpanTyped(n: Node): boolean {
+	const t = skipModifier(n.nodeType);
+	return t != null && t.kind == TypeKind.Span;
+}
+
+// The array or string path each slot read takes its storage from; false when `read` is no slot read.
+function addSlotStorage(out: Node[], read: Node, definitionOf: ((local: Node) => Node | null) | null, depth: int32): boolean {
+	if (read.kind != NodeKind.CallExpr) return false;
+	const args = (read.data as CallExprData).arguments;
+	if (isRuntimeProcSym(read.resolvedSym, ARRAY_FIRST_SLOT) || isRuntimeProcSym(read.resolvedSym, ARRAY_SLOT_AT) || isRuntimeProcSym(read.resolvedSym, STRING_BYTES_SLOT)) {
+		addStorage(out, args[0], definitionOf, depth);
+		return true;
+	}
+	if (isRuntimeProcSym(read.resolvedSym, ARRAY_SLOT_AT_EITHER)) {
+		addStorage(out, args[1], definitionOf, depth);
+		addStorage(out, args[2], definitionOf, depth);
+		return true;
+	}
+	return false;
+}
+
+// The counted arrays and strings, as paths inside `span`, that the span or view expression `span` reads;
+// empty when it reads raw memory (a Ptr, a stack array, a literal) or a temporary. `definitionOf` gives a
+// span local's single definition, or null.
+export function spanSources(span: Node, definitionOf: ((local: Node) => Node | null) | null): Node[] {
+	const out: Node[] = [];
+	collectSpanSources(span, definitionOf, out, 0);
+	return out;
+}
+
+function collectSpanSources(span: Node, definitionOf: ((local: Node) => Node | null) | null, out: Node[], depth: int32): void {
+	if (depth > SPAN_CHAIN_LIMIT) throw new Error("internal: the span at " + span.location.line + ":" + span.location.column + " is cut from spans nested more than " + SPAN_CHAIN_LIMIT + " deep");
+	let s = skipConvDfa(span);
+	while (s.kind == NodeKind.HiddenDeref) s = skipConvDfa((s.data as HiddenDerefData).expr);
+	if (s.kind == NodeKind.Identifier) {
+		const def = definitionOf != null && (isSpanTyped(s) || isBorrowTyped(s)) ? definitionOf(s) : null;
+		if (def != null) collectSpanSources(def, definitionOf, out, depth + 1);
+	} else if (s.kind == NodeKind.ArrayAccess) {
+		if (!isRangeSlice(s) || !isSpanTyped(s)) return;
+		const base = (s.data as ArrayAccessData).array;
+		if (isSpanTyped(base)) collectSpanSources(base, definitionOf, out, depth + 1);
+		else if (isCountedStorage(base.nodeType)) addStorage(out, base, definitionOf, depth);
+	} else if (s.kind == NodeKind.ObjectLiteral) {
+		const ol = s.data as ObjectLiteralData;
+		const at = ol.keys.indexOf(SPAN_DATA);
+		if (at < 0 || !isSpanTyped(s)) return;
+		const data = skipConvDfa(ol.properties[at]);
+		if (addSlotStorage(out, data, definitionOf, depth)) return;
+		if (data.kind == NodeKind.BinaryExpr && (data.data as BinaryExprData).operator == "+") {
+			const from = skipConvDfa((data.data as BinaryExprData).left);
+			if (from.kind == NodeKind.MemberExpr && (from.data as MemberExprData).property == SPAN_DATA && isSpanTyped((from.data as MemberExprData).object)) {
+				collectSpanSources((from.data as MemberExprData).object, definitionOf, out, depth + 1);
+			}
+		}
+	} else if (s.kind == NodeKind.CallExpr) {
+		if (!isSpanTyped(s) && !isViewCall(s)) return;
+		const sources: Node[] = [];
+		viewCallSources(s, sources);
+		const throughSpan = isSpanTyped(s);
+		for (const source of sources) {
+			if (isSpanTyped(source)) collectSpanSources(source, definitionOf, out, depth + 1);
+			else if (!throughSpan || isCountedStorage(source.nodeType)) addStorage(out, source, definitionOf, depth);
+		}
+	}
+}
+
+// `span` with each counted source replaced by `rebase(source)`, on a copy that no longer reads the span
+// locals `definitionOf` knows: they are replaced by copies of their definitions.
+export function respanOver(span: Node, definitionOf: (local: Node) => Node | null, rebase: (source: Node) => Node): Node {
+	const view = inlineSpanLocals(cloneNodeKeepSem(span), definitionOf, 0);
+	const sources = spanSources(view, null);
+	const rebased: Node[] = sources.map((source: Node): Node => rebase(source));
+	return replaceInExpr(view, (n: Node): Node => {
+		const k = sources.indexOf(n);
+		return k >= 0 ? rebased[k] : n;
+	});
+}
+
+function inlineSpanLocals(view: Node, definitionOf: (local: Node) => Node | null, depth: int32): Node {
+	if (depth > SPAN_CHAIN_LIMIT) throw new Error("internal: the span at " + view.location.line + ":" + view.location.column + " is cut from spans nested more than " + SPAN_CHAIN_LIMIT + " deep");
+	return replaceInExpr(view, (n: Node): Node => {
+		if (n.kind != NodeKind.Identifier || !(isSpanTyped(n) || isBorrowTyped(n))) return n;
+		const def = definitionOf(n);
+		return def == null ? n : inlineSpanLocals(cloneNodeKeepSem(def), definitionOf, depth + 1);
+	});
+}
+
 export function arraySpanLiteral(array: Node, elem: Type | null, spanType: Type, loc: SourceLocation): Node {
-	const elems = makeCall(generatedRef("msArrDataOr0", loc), [makeMember(array, "p", loc)], loc);
+	const elems = arrayFirstSlot(array, loc);
 	elems.nodeType = createPtr(elem);
 	const dataExpr = makeHiddenStdConv(elems, spanDataPtr(elem), loc);
 	const lenExpr = makeMember(secondRead(array), "length", loc);
-	return makeTypedObjectLiteral(["data", "len"], [dataExpr, lenExpr], spanType, loc);
+	return spanLiteral(dataExpr, lenExpr, spanType, loc);
 }
 
 // A typed array's view of its bytes: { data: payload + byteOffset, len: length }. The constructor keeps
@@ -272,7 +440,7 @@ function typedArraySpan(view: Node, elem: Type | null, spanType: Type, loc: Sour
 	slot.nodeType = createPtr(elem);
 	const dataExpr = makeHiddenStdConv(slot, spanDataPtr(elem), loc);
 	const lenExpr = makeHiddenStdConv(fieldOf(secondRead(view), "length", loc), createPrimitive(TypeKind.Int64), loc);
-	return makeTypedObjectLiteral(["data", "len"], [dataExpr, lenExpr], spanType, loc);
+	return spanLiteral(dataExpr, lenExpr, spanType, loc);
 }
 
 // The address `offset` bytes into the payload a view reads: the bytes it holds itself (`own`) until it is
@@ -285,11 +453,11 @@ function typedArraySlot(view: Node, offset: Node, loc: SourceLocation): Node {
 		const held = makeMember(fieldOf(secondRead(view), "store", loc), "bytes", loc);
 		held.nodeType = declaredFieldType(nonNullMemberOfNullable(store.nodeType), "bytes");
 		if (held.nodeType == null) throw new Error(`internal: a typed array span source at ${loc.line}:${loc.column} has no store with 'bytes'`);
-		const own = makeMember(fieldOf(view, "own", loc), "p", loc);
-		return makeCall(runtimeRef("msArrDataAtEither", loc), [shared, makeMember(held, "p", loc), own, offset], loc);
+		const own = fieldOf(view, "own", loc);
+		return arraySlotAtEither(shared, held, own, offset, loc);
 	}
 	const bytes = declaredFieldType(view.nodeType, "bytes") != null ? fieldOf(view, "bytes", loc) : fieldOf(fieldOf(view, "buffer", loc), "bytes", loc);
-	return makeCall(runtimeRef("msArrDataAt", loc), [makeMember(bytes, "p", loc), offset], loc);
+	return arraySlotAt(bytes, offset, loc);
 }
 
 function fieldOf(obj: Node, name: string, loc: SourceLocation): Node {
@@ -443,7 +611,7 @@ function lowerRangeAccess(node: Node, ctx: TransformContext): Node {
 
 	let dataExpr: Node;
 	if (arrType.kind == TypeKind.Array || arrType.kind == TypeKind.String) {
-		const slot = makeCall(runtimeRef("msArrDataAt", loc), [makeMember(d.array, "p", loc), startExpr], loc);
+		const slot = arraySlotAt(d.array, startExpr, loc);
 		slot.nodeType = createPtr(resultType.typeReturn);
 		dataExpr = makeHiddenStdConv(slot, spanDataPtr(resultType.typeReturn), loc);
 	} else if (arrType.kind == TypeKind.SizedArray || arrType.kind == TypeKind.Span) {
@@ -465,7 +633,7 @@ function lowerRangeAccess(node: Node, ctx: TransformContext): Node {
 	const lenExpr = makeCall(runtimeRef("msSliceLen", loc), [secondRead(startExpr), endExclusive, sourceLen], loc);
 	lenExpr.nodeType = createPrimitive(TypeKind.Int64);
 
-	return makeTypedObjectLiteral(["data", "len"], [dataExpr, lenExpr], resultType, loc);
+	return spanLiteral(dataExpr, lenExpr, resultType, loc);
 }
 
 function exclusiveEnd(operator: string, end: Node, loc: SourceLocation): Node {
@@ -530,7 +698,7 @@ function lowerLiteralToSpan(literal: Node, spanType: Type, ctx: TransformContext
 		const loc = literal.location;
 		const dataExpr = makeNumber(0, loc); // NULL pointer
 		const lenExpr = makeNumber(0, loc);
-		return makeTypedObjectLiteral(["data", "len"], [dataExpr, lenExpr], spanType, loc);
+		return spanLiteral(dataExpr, lenExpr, spanType, loc);
 	}
 
 	const loc = literal.location;
@@ -552,7 +720,7 @@ function lowerLiteralToSpan(literal: Node, spanType: Type, ctx: TransformContext
 	const tempRef = makeIdentResolved(sym, loc);
 	const dataExpr = makeMember(tempRef, "data", loc);
 	const lenExpr = makeNumber(elemCount, loc);
-	const spanInit = makeTypedObjectLiteral(["data", "len"], [dataExpr, lenExpr], spanType, loc);
+	const spanInit = spanLiteral(dataExpr, lenExpr, spanType, loc);
 
 	// Wrap in a block expression: { const temp = [...]; { data: temp.data, len: N } }
 	// Since we can't easily create block expressions, we use a pattern where
@@ -571,7 +739,79 @@ function lowerLiteralToSpan(literal: Node, spanType: Type, ctx: TransformContext
 	// Direct approach: create span from the literal itself as a SizedArray
 	const dataExpr2 = makeMember(literal, "data", loc);
 	const lenExpr2 = makeNumber(elemCount, loc);
-	const spanInit2 = makeObjectLiteral(["data", "len"], [dataExpr2, lenExpr2], loc);
-	spanInit2.nodeType = spanType;
-	return spanInit2;
+	return spanLiteral(dataExpr2, lenExpr2, spanType, loc);
+}
+
+// ===== Tests: the span each construction builds names the storage it reads =====
+
+const spanFixture = "function use(v: Readonly<Span<int32>>): void {} function useText(v: Readonly<Span<char>>): void {} function useBytes(v: Readonly<Span<uint8>>): void {} "
+	+ "class Inner { items: int32[] = [1, 2, 3, 4]; } class Outer { b: Inner = new Inner(); } "
+	+ "function f(xs: int32[], s: string, o: Outer, fixed: int32[4], p: Ptr<int32>, sp: Readonly<Span<int32>>): void { ";
+
+function pathText(n: Node): string {
+	const t = skipConvDfa(n);
+	if (t.kind == NodeKind.Identifier) return t.resolvedSym != null ? t.resolvedSym.name : "?";
+	if (t.kind == NodeKind.MemberExpr) return pathText((t.data as MemberExprData).object) + "." + (t.data as MemberExprData).property;
+	if (t.kind == NodeKind.HiddenDeref) return pathText((t.data as HiddenDerefData).expr);
+	return "?";
+}
+
+function lastCallArgument(prog: Node): Node | null {
+	let found: Node | null = null;
+	walkNode(prog, (node: Node): Node => {
+		if (node.kind == NodeKind.CallExpr && node.resolvedSym != null && node.resolvedSym.name.startsWith("use") && (node.data as CallExprData).arguments.length == 1) found = (node.data as CallExprData).arguments[0];
+		return node;
+	});
+	return found;
+}
+
+function sourcesOfLastView(body: string): string {
+	const parsed = parseInput(spanFixture + body + " }");
+	if (!parsed.ok) return "PARSE_ERROR";
+	const ctx = checkedCtx(checkProgram(parsed.value));
+	spanLower(parsed.value, ctx, false);
+	spanLower(parsed.value, ctx, true);
+	const arg = lastCallArgument(parsed.value);
+	if (arg == null) return "NO_VIEW_ARGUMENT";
+	const defs = new Map<string, Node>();
+	walkNode(parsed.value, (node: Node): Node => {
+		if (node.kind == NodeKind.VariableDecl && (node.data as VariableDeclData).initializer != null) defs.set((node.data as VariableDeclData).declName, (node.data as VariableDeclData).initializer!);
+		return node;
+	});
+	const found = spanSources(arg, (local: Node): Node | null => local.resolvedSym != null ? defs.get(local.resolvedSym.name) ?? null : null);
+	return found.map((n: Node): string => pathText(n)).join(",");
+}
+
+test "a whole array handed to a span names the array" { assert sourcesOfLastView("use(xs);") == "xs"; }
+
+test "a slice of an array names the array" { assert sourcesOfLastView("use(xs[1..3]);") == "xs"; }
+
+test "a slice of a field's array names the whole path" { assert sourcesOfLastView("use(o.b.items[1..3]);") == "o.b.items"; }
+
+test "a whole string handed to a span names the string" { assert sourcesOfLastView("useText(s);") == "s"; }
+
+test "a slice of a string names the string" { assert sourcesOfLastView("useText(s[1..3]);") == "s"; }
+
+test "the bytes of a string name the string" { assert sourcesOfLastView("useBytes(s.asBytes());") == "s"; }
+
+test "a slice of a span local names what the local was cut from" { assert sourcesOfLastView("const w = xs[1..3]; use(w[0..1]);") == "xs"; }
+
+test "a slice of a span parameter names nothing" { assert sourcesOfLastView("use(sp[0..1]);") == ""; }
+
+test "a stack array names nothing" { assert sourcesOfLastView("use(fixed);") == ""; }
+
+test "a literal names nothing" { assert sourcesOfLastView("use([1, 2, 3]);") == ""; }
+
+test "a slice of a pointer names nothing" { assert sourcesOfLastView("use(p[0..2]);") == ""; }
+
+test "a typed array's view names both buffers its slot reads" {
+	const ctx = makeCtx();
+	const loc = makeLoc(1, 1);
+	const shared = makeIdentResolved(freshTempSym(ctx, "shared", booleanType()), loc);
+	const held = makeIdentResolved(freshTempSym(ctx, "held", createArray(createPrimitive(TypeKind.Uint8))), loc);
+	const own = makeIdentResolved(freshTempSym(ctx, "own", createArray(createPrimitive(TypeKind.Uint8))), loc);
+	const slot = arraySlotAtEither(shared, held, own, makeNumber(0, loc), loc);
+	const view = spanLiteral(makeHiddenStdConv(slot, createPtr(createPrimitive(TypeKind.Uint8)), loc), makeNumber(0, loc), createSpan(createPrimitive(TypeKind.Uint8)), loc);
+	const found = spanSources(view, null);
+	assert found.length == 2 && found[0].resolvedSym === held.resolvedSym && found[1].resolvedSym === own.resolvedSym;
 }

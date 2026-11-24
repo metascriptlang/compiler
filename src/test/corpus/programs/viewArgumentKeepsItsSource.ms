@@ -1,4 +1,4 @@
-// @stdout: bytes 250 250 250 250 | slice 5 5 5 | whole 10 10 10 | grow 5 250
+// @stdout: bytes 250 250 250 250 | slice 5 5 5 | whole 10 10 10 | grow 5 250 | text 153 153 153 | deep 5 10 | borrow 10 10 | temp 10 5
 function churn(): int32 {
 	const junk: string[] = [];
 	for (let i = 0; i < 64; i++) junk.push("x" + i.toString() + "y");
@@ -108,4 +108,62 @@ function grow(): string {
 	return `grow ${sliced} ${appended}`;
 }
 
-console.log(`${bytes()} | ${slice()} | ${whole()} | ${grow()}`);
+function sumChars(v: Readonly<Span<char>>): int32 {
+	let sum = 0;
+	for (let i = 0; i < v.length; i++) sum = sum + (v[i] as int32);
+	return sum;
+}
+
+function textDirect(v: Readonly<Span<char>>): int32 {
+	s = "";
+	churn();
+	return sumChars(v);
+}
+
+function textViaClosure(v: Readonly<Span<char>>, kill: () => void): int32 {
+	kill();
+	churn();
+	return sumChars(v);
+}
+
+class Deep {
+	box: Box = new Box();
+}
+
+function head(xs: int32[]): Borrow<int32[]> {
+	return xs;
+}
+
+function text(): string {
+	s = "ab" + (7).toString();
+	const direct = textDirect(s[1..3]);
+	let t = "ab" + (7).toString();
+	const captured = textViaClosure(t[1..3], (): void => { t = ""; });
+	const b = new Box();
+	const field = textViaClosure(b.t[1..3], (): void => { b.t = ""; });
+	return `text ${direct} ${captured} ${field}`;
+}
+
+function deep(): string {
+	const d = new Deep();
+	const sliced = intsViaClosure(d.box.a[1..3], (): void => { d.box.a = []; });
+	const e = new Deep();
+	const whole = intsViaClosure(e.box.a, (): void => { e.box.a = []; });
+	return `deep ${sliced} ${whole}`;
+}
+
+function borrow(): string {
+	const b = new Box();
+	const viaCall = intsViaClosure(head(b.a), (): void => { b.a = []; });
+	ga = four();
+	const viaGlobal = intsDirect(head(ga));
+	return `borrow ${viaCall} ${viaGlobal}`;
+}
+
+function temp(): string {
+	const whole = intsViaClosure(four(), (): void => { ga = []; });
+	const sliced = intsViaClosure(four()[1..3], (): void => { ga = []; });
+	return `temp ${whole} ${sliced}`;
+}
+
+console.log(`${bytes()} | ${slice()} | ${whole()} | ${grow()} | ${text()} | ${deep()} | ${borrow()} | ${temp()}`);

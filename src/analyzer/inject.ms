@@ -39,11 +39,10 @@ import { inferCursors } from "./cursors";
 import { calledRoutineType, isViewCall, returnsView } from "../checker/effects";
 import { ctorKeepsParam, ctorParamsKnown } from "../checker/ctorSunkParams";
 import { cloneNodeKeepSem } from "../monomorphize/clone";
-import { LocalDefs, holderType, borrowedArgsToCopy, calleeToCopy, viewHeldSources, ViewDefinition, borrowedReceiverToCopy, unownedReceiverToCopy, readsUnownedEdge, deathSeenBeforeScopeEnd, callerDefsOf, cloneForCall, createRoutineDecls, createWriteSummaries, enterRoutineLending, leaveRoutineLending } from "./writeEffects";
+import { LocalDefs, holderType, borrowedArgsToCopy, calleeToCopy, viewSources, spanLocalDefinition, borrowedReceiverToCopy, unownedReceiverToCopy, readsUnownedEdge, deathSeenBeforeScopeEnd, callerDefsOf, cloneForCall, createRoutineDecls, createWriteSummaries, enterRoutineLending, leaveRoutineLending } from "./writeEffects";
 import { cstringSource } from "../transform/native/cstringConvLower";
 import { cloneIfPure } from "../transform/place";
-import { cloneNodeKeepSem } from "../monomorphize/clone";
-import { replaceInExpr } from "../transform/walker";
+import { respanOver } from "../transform/lowering/spanLower";
 import { isLastReadCfgNodeCached, clearCfgCache, createCfgCache } from "./cfg";
 import { checkSource, checkProgram } from "../checker/checkPass";
 import { parseSource } from "../parser/statements/validation";
@@ -619,41 +618,21 @@ function copyValueView(arg: Node, dctx: DrcContext): Node {
 	return makeIdentResolved(tmpSym, arg.location);
 }
 
-function samePath(a: Node, b: Node): boolean {
-	if (a.kind != b.kind) return false;
-	match (a.kind) {
-		NodeKind.Identifier => { return a.resolvedSym != null && a.resolvedSym === b.resolvedSym; },
-		NodeKind.HiddenDeref => { return samePath((a.data as HiddenDerefData).expr, (b.data as HiddenDerefData).expr); },
-		NodeKind.MemberExpr => { return (a.data as MemberExprData).property == (b.data as MemberExprData).property && samePath((a.data as MemberExprData).object, (b.data as MemberExprData).object); },
-		NodeKind.ArrayAccess => { return samePath((a.data as ArrayAccessData).array, (b.data as ArrayAccessData).array) && samePath((a.data as ArrayAccessData).index, (b.data as ArrayAccessData).index); },
-		NodeKind.NumberLiteral => { return (a.data as NumberLiteralData).intVal == (b.data as NumberLiteralData).intVal && (a.data as NumberLiteralData).isFloat == (b.data as NumberLiteralData).isFloat; },
-		_ => { return false; },
-	};
-}
-
 // A view reads the buffer of the array or string it was cut from, and a copy of a string or a value array
 // is a new buffer, so the call gets a view cut from the copy, which lives to the end of the scope.
-function rebaseViewOnKeptSource(view: ViewDefinition, dctx: DrcContext): Node {
-	const kept: Node[] = [];
-	for (const held of view.held) {
+function rebaseViewOnKeptSource(view: Node, dctx: DrcContext): Node {
+	const rebuilt = respanOver(view, spanLocalDefinition(dctx.callerDefs), (held: Node): Node => {
 		const source = cloneIfPure(held);
 		if (source == null) throw new Error("internal: the source of the view argument at " + held.location.line + ":" + held.location.column + " is not a pure path");
 		const copy = keepArgumentAlive(source, dctx);
 		if (copy === source) throw new Error("internal: the source of the view argument at " + held.location.line + ":" + held.location.column + " was not copied");
-		kept.push(copy);
-	}
-	const rebuilt = replaceInExpr(cloneNodeKeepSem(view.init), (n: Node): Node => {
-		for (let i = 0; i < view.held.length; i += 1) {
-			if (samePath(n, view.held[i])) return cloneIfPure(kept[i])!;
-		}
-		return n;
+		return copy;
 	});
 	return copyValueView(rebuilt, dctx);
 }
 
 function keepArgumentAlive(arg: Node, dctx: DrcContext): Node {
-	const view = viewHeldSources(arg, dctx.callerDefs);
-	if (view != null) return rebaseViewOnKeptSource(view, dctx);
+	if (viewSources(arg, dctx.callerDefs).length > 0) return rebaseViewOnKeptSource(arg, dctx);
 	const source = cstringSource(arg);
 	if (source != null) {
 		(arg.data as CallExprData).arguments[0] = keepArgumentAlive(source, dctx);
