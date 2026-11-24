@@ -54,6 +54,12 @@ function viewLength(buffer: ArrayBuffer, offset: number, length: number, per: nu
 	return count;
 }
 
+function checkViewBounds(payload: number, offset: number, length: number, per: number): void {
+	if (!(offset >= 0 && offset <= payload && Math.floor(offset) == offset)) throw new RangeError(`Start offset ${offset} is outside the bounds of the buffer`);
+	if (offset % per != 0) throw new RangeError(`start offset of TypedArray should be a multiple of ${per}`);
+	if (!(length >= 0 && Math.floor(length) == length && offset + length * per <= payload)) throw invalidLength("typed array length", length);
+}
+
 function wrapModulo(value: number, modulus: number): number {
 	if (value > -9007199254740992 && value < 9007199254740992) {
 		const wrapped = (value as int64) % (modulus as int64);
@@ -119,6 +125,8 @@ export class TypedArray<T> {
 
 	@inline
 	constructor(own: Vec<uint8>, store: ArrayBuffer | null, byteOffset: number, length: number) {
+		const held = store;
+		checkViewBounds(held == null ? own.length : held.bytes.length, byteOffset, length, (sizeof T) as number);
 		this.own = own;
 		this.store = store;
 		this.byteStart = byteOffset as int64;
