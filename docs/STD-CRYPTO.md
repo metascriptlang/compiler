@@ -20,22 +20,22 @@ Out of the contract, on purpose: non-blocking TLS on the io engine (`TlsConnecti
 
 | family | C (`index.cms`) | JS async (`index.jms`) | JS Sync and fallback |
 |---|---|---|---|
-| sha1/2, md5, HMAC, PBKDF2, HKDF | mbedTLS md, SHA-256 rounds in `runtime/crypto/sha256Hw.c` (Armv8 SHA, x86 SHA-NI by cpuid), SHA-512 on A64 SHA-512 instructions where present | `subtle.digest`, `HMAC`, `PBKDF2`, `HKDF`; md5, sha224 and streaming hashers portable | `pure/sha2.ms`, `sha1.ms`, `md5.ms`, `hmac.ms` |
-| AES-GCM, AES-CBC | `runtime/crypto/ciphers/aesGcmHw.c` (Arm AES+PMULL, AES-NI+PCLMUL) over the vendor GCM | `AES-GCM`, `AES-CBC` | `pure/aes.ms`, `ghash.ms` |
-| XChaCha20-Poly1305 | `runtime/crypto/ciphers/chacha20*.c`, `poly1305*.c`; Monocypher 4.0.2 as tail and byte oracle | portable | `pure/chacha.ms`, `poly1305.ms` |
-| blake2b, argon2 | Monocypher, vendor argon2 | portable | `pure/blake2b.ms`, `argon2.ms` |
+| sha1/2, md5, HMAC, PBKDF2, HKDF | `pure/sha2.ms`, `sha1.ms`, `md5.ms`, `hmac.ms`; SHA-256 and SHA-512 blocks on the CPU's extension where it has one (`pure/hw.cms` over `runtime/crypto/pureHw.h`: Armv8 SHA-2 and SHA-512, x86 SHA-NI by cpuid) | `subtle.digest`, `HMAC`, `PBKDF2`, `HKDF`; md5, sha224 and streaming hashers portable | `pure/sha2.ms`, `sha1.ms`, `md5.ms`, `hmac.ms` |
+| AES-GCM, AES-CBC | `pure/aes.ms` and `ghash.ms`, fixsliced, with no table indexed by the key or the data; on the CPU's AES and carry-less multiply extensions where it has them (`runtime/crypto/ciphers/aesHw.c`) | `AES-GCM`, `AES-CBC` | `pure/aes.ms`, `ghash.ms` |
+| XChaCha20-Poly1305 | `pure/chacha.ms`, `poly1305.ms`; the vector ChaCha20 and the 64-bit-limb Poly1305 of `runtime/crypto/ciphers/chacha20Simd.c` and `poly1305x64.c` where the CPU has them | portable | `pure/chacha.ms`, `poly1305.ms` |
+| blake2b, argon2 | `pure/blake2b.ms`, `argon2.ms` | portable | `pure/blake2b.ms`, `argon2.ms` |
 | blake2s (`std/crypto/blake2s`; `"blake2s"` in `HashAlgorithm` for `digestSync`, HMAC, HKDF, PBKDF2) | `pure/blake2s.ms` | portable; under `nodejs` node's `blake2s256` for the unkeyed 32-byte digest, HMAC, HKDF and PBKDF2, the port for every other output size, keyed forms and the streaming class | `pure/blake2s.ms` (one kernel on both backends; 4 MiB hashed five times on node 24.1, Mac, 2026-11-22: 60-80 MB/s against 26-29 for noble-hashes `blake2s` in the same run, one run each) |
-| Ed25519, X25519 | Monocypher (`runtime/crypto/curves/`) | `Ed25519`, `X25519` where `subtle` has them | `pure/ed25519.ms`, `x25519.ms`, `field25519.ms`; also when `subtle` is missing (a browser outside a secure context) |
-| RSA, ECDSA/ECDH P-256/384 | mbedTLS PSA | `RSASSA-PKCS1-v1_5`, `RSA-PSS`, `RSA-OAEP`, `ECDSA`, `ECDH` | `pure/rsa.ms`, `p256.ms`, `p384.ms` on native `BigInt` |
-| TLS | mbedTLS | none | none |
+| Ed25519, X25519 | `pure/ed25519.ms`, `x25519.ms` on the 51-bit-limb field of `pure/fe25519.ms` | `Ed25519`, `X25519` where `subtle` has them | `pure/ed25519.ms`, `x25519.ms`, `field25519.ms`; also when `subtle` is missing (a browser outside a secure context) |
+| RSA, ECDSA/ECDH P-256/384 | `pure/rsa.ms` on `ff.ms`; `pure/p256.ms`, `p384.ms` | `RSASSA-PKCS1-v1_5`, `RSA-PSS`, `RSA-OAEP`, `ECDSA`, `ECDH` | `pure/rsa.ms`, `p256.ms`, `p384.ms` on native `BigInt` |
+| TLS | `std/crypto/tls/` (`client.ms`, `record.ms`, `x509.ms`, `rootStore.ms`) | none | none |
 
-The `.ms` rewrite of every C path is arc `std-crypto-ms`; until its default switch the C column stays as above.
+The vendored C (mbedTLS, Monocypher, the reference argon2) is the test oracle under `src/test/crypto/oracle/` and is linked by no program that only imports std: `nm` on a `--release` build of `src/bench/crypto/bench.ms`, which calls every family but TLS, lists no `mbedtls_` or `psa_` symbol and no Monocypher `crypto_` symbol (rtx, 2026-11-24, main 830554d4884 with the pilot moved out of std; the hardware kernels `msAesGcmHwOpen`, `msChacha20SimdXor` and `msPureSha256Blocks` are there). `std/core/bigint` still compiles mbedTLS's bignum.
 
 ## 3. C against Node
 
 Numbers: `src/bench/crypto/baseline.md` (m1m and rtx, commands and trees there). The person closed the C-vs-Node work on 2026-11-03 on the rows the bench had then; the rows below were behind on that date:
 
-- **Ed25519 sign/verify and X25519** (1.1-2.2x behind on both hosts): Monocypher's field is ten 25.5-bit limbs with 32x32-bit products; OpenSSL uses 51-bit limbs with 64x64→128 products (and assembly on x86-64). The fix is a 64-bit-limb field, which arc `std-crypto-ms` carries in its `.ms` Ed25519.
+- **Ed25519 sign/verify and X25519** (1.1-2.2x behind on both hosts): Monocypher's field is ten 25.5-bit limbs with 32x32-bit products; OpenSSL uses 51-bit limbs with 64x64→128 products (and assembly on x86-64). The fix was a 64-bit-limb field: since 2026-11-24 `pure/fe25519.ms` runs five 51-bit limbs after Go's `crypto/internal/edwards25519/field`, and on m1m Ed25519 signs in 20.9 us and verifies in 52.4 us against Node's 29.1 and 82.0, while X25519 takes 48.3 us against Node's 30.4 (`baseline.md`, the C table after the port).
 - **SHA-512 at 1 MB on x86-64** (rtx 741 vs 1564 MB/s; m1m ties): mbedTLS has no x86 SHA-512 kernel, and Zen 5 has no SHA-512 instructions; OpenSSL runs an AVX2/BMI2 kernel. On aarch64 the A64 SHA-512 instructions close the gap.
 - **SHA-256 at 1 MB** within 3-5%: noise-level on loaded hosts.
 
@@ -95,3 +95,44 @@ Cost of the pin on rtx, tree `0d21c5c1438e` plus the renamed test: 77 ms on C an
 | BLAKE2b 64 B / 16 KiB | 0.87 / 1.00 | 0.62 / 0.49 |
 
 X25519 is the one operation slower than the vendor (Monocypher) on both machines. The window reserved every core, but the load averages at start still carried earlier jobs (m1m 12.8, rtx 13.6 over one minute).
+
+### At `--release`, the build an application ships
+
+The table above was built `--danger`, which drops the bound and overflow checks. `--release` keeps them, and until 2026-11-24 the port's byte loops paid one of each per byte where the vendored C pays none. The same-process benches of `src/bench/crypto/vendor/` built `--release` read, as the port's time over the vendor's on m1m before the fix: PBKDF2-SHA256 2.18, HMAC-SHA256 on 64 B 1.63, SHA-512 on 64 B 1.62, SHA-1 and MD5 1.25-1.60, AES-CBC encryption from 1 KiB up 1.42-1.51, BLAKE2b 1.32-1.37, RIPEMD-160 1.17-1.19, X25519 1.12; built `--danger` on rtx the same rows read 0.77-1.03 and X25519 1.22.
+
+What removed the checks is the compiler's own proof (`src/test/c/guardFactProofs.ms`), so the code stays checked wherever the proof does not reach:
+
+- a block function opens with `if (off < 0 || off + 64 > data.length) unreachable(...)` and reads `data[off + c]` itself; the same read through a helper, `@inline` or not, keeps its check, which is why `sha2.ms` and `blake2b.ms` write their loads out;
+- a word written as four bytes takes a guard per word (`const at = 4 * w; if (w >= state.length || at < 0 || at + 4 > out.length) unreachable(...)`); a guard on `4 * words` before the loop proves nothing about `4 * w`;
+- a copy is a `for` over one span's `length`, eight bytes under one guard on the other span (`copyTail` in `hash.ms`); a `size` parameter guarded against both lengths, or a `while (a && b)` condition, proves nothing;
+- a fixed array under a loop with literal bounds needs no guard, so an HMAC keeps its pads, both states and the inner digest in fixed arrays on the stack (`hmacStackInto`), which also removes its four allocations, and a PBKDF2 round keeps its digest as chaining words (`hashDigestAfter`), on JS too.
+
+To see what a change leaves checked, emit with a compiler that loads the tree's std (`cp "$(command -v msc)" builder; ./builder build <bench>.ms --release --emit=c`) and count `msSpanAccess(` in the function under `out/release/`.
+
+After the fix and the 51-bit field, every bench of `src/bench/crypto/vendor/` built `--release`, in one `run-remote.sh --quiet` window on m1m (tree `95d88e63f2aee5c63904a0ccdace250b6ba05911`, 2026-11-24, load 5.3 at the start and 4.1 at the end); each cell is the port's time over the vendor's, below 1 the port is faster:
+
+| operation | 64 B | 1 KiB | 64 KiB |
+|---|---|---|---|
+| SHA-256 | 1.08 | 1.03 | 1.01 |
+| SHA-512 | 1.14 | 1.01 | 1.00 |
+| SHA-1 | 1.08 | 0.99 | 0.98 |
+| MD5 | 1.08 | 1.00 | 1.00 |
+| SHA3-256 / SHA3-512 | 0.84 / 0.69 | 0.92 / 0.91 | 0.93 / 0.95 |
+| BLAKE2b | 0.88 | 1.00 | 1.01 |
+| RIPEMD-160 | 0.99 | 1.00 | 1.01 |
+| HMAC-SHA256 | 0.97 | 1.00 | 1.02 |
+| AES-GCM seal | 0.45 | 0.60 | 0.98 |
+| AES-CBC encrypt | 0.56 | 0.42 | 0.42 |
+| ChaCha20-Poly1305 seal | 0.70 | 0.85 | 0.99 |
+
+| operation | port's time over the vendor's |
+|---|---|
+| PBKDF2-SHA256, per iteration | 0.93 |
+| Argon2id, 1 MiB t=1 / 19 MiB t=2 | 0.94 / 0.87 |
+| Ed25519 sign / verify, 64 B | 0.62 / 0.54 |
+| X25519 shared secret | 0.68 |
+| P-256 sign / verify / ECDH | 0.54 / 0.59 / 0.74 |
+| P-384 sign / verify / ECDH | 0.79 / 0.83 / 1.02 |
+| RSA-2048 sign / verify / OAEP encrypt | 0.92 / 0.32 / 0.33 |
+
+The rows still behind the vendor are the 64-byte one-shot digests, 7 to 14% (10 to 30 ns a call), and P-384 ECDH. Not in this table: an rtx column from a quiet window (the same benches at load 14-17 on rtx the same day read PBKDF2 0.89, HMAC-SHA256 0.89-0.92 on 64 B, SHA-512 0.92-0.97 from 1 KiB up, SHA-1 0.77, AES-CBC 0.34-0.55, X25519 0.96, Ed25519 0.80 / 0.77), HKDF, which has no same-process bench, and Windows, where only the suite ran.

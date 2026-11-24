@@ -118,6 +118,57 @@ Commit `2c3a0e48024`, tree `184c43ae6c1`, 2026-11-04, load 14.7 before, 6.5 afte
 The rows behind node are sha512 at 1 MB (half of node's speed; on m1m it ties), the three 25519 rows, and, within
 3%, sha256 at 1 MB.
 
+## m1m — the C backend after the port and the C speed pass
+
+`src/bench/run.sh crypto 1` with arms `candidate node`, the candidate built from the tree (`--danger --lto=off`), in a
+`run-remote.sh --quiet` window after the same-process benches of `docs/STD-CRYPTO.md` §6: tree
+`95d88e63f2aee5c63904a0ccdace250b6ba05911` (commit `b9cf6c16b3c`), 2026-11-24, load 3.7 before, 2.7 after. `candidate` is
+the `.ms` port on C built `--release`; in the m1m table above it was the vendored C.
+
+| row | unit | candidate | node |
+|---|---|---|---|
+| sha256 digest 32 B | us/op | 0.08 | 0.552 |
+| sha256 digest 1 KB | MB/s | 2125 | 1076 |
+| sha256 digest 64 KB | MB/s | 2425 | 2430 |
+| sha256 digest 1 MB | MB/s | 2429 | 2452 |
+| sha512 digest 64 B | us/op | 0.146 | 0.589 |
+| sha512 digest 1 MB | MB/s | 1411 | 1453 |
+| sha256 digest 1 MB async | MB/s | 2431 | 2479 |
+| sha1 digest 1 MB | MB/s | 828 | 2437 |
+| md5 digest 1 MB | MB/s | 654 | 666 |
+| blake2b-512 digest 1 MB | MB/s | 1048 | 1063 |
+| hmac-sha256 32 B | us/op | 0.189 | 1.246 |
+| pbkdf2-sha256 100k | us/op | 6568 | 20539 |
+| hkdf-sha256 32 B | us/op | 0.912 | 6.409 |
+| randomBytes 32 B | us/op | 0.237 | 1.073 |
+| argon2id t3 m4M p1 | us/op | 3870 | - |
+| ed25519 sign 64 B | us/op | 20.9 | 29.1 |
+| ed25519 signSync 64 B | us/op | 20.8 | 29.6 |
+| ed25519 verify 64 B | us/op | 52.4 | 82.0 |
+| x25519 shared | us/op | 48.3 | 30.4 |
+| aes-256-gcm seal 1 MB | MB/s | 4106 | 3240 |
+| aes-256-gcm open 1 MB | MB/s | 4157 | 3336 |
+| aes-256-gcm sealSync 1 MB | MB/s | 4140 | 3284 |
+| aes-256-cbc encrypt 1 MB | MB/s | 1012 | 1080 |
+| chacha20-poly1305 seal 1 MB | MB/s | 1491 | 1580 |
+| chacha20-poly1305 open 1 MB | MB/s | 1474 | 1573 |
+| rsa-2048 sign pkcs1 64 B | us/op | 3936 | 518 |
+| rsa-2048 verify pkcs1 64 B | us/op | 31.4 | 16.9 |
+| rsa-2048 oaep decrypt 32 B | us/op | 3990 | 518 |
+| ecdsa-p256 sign 64 B | us/op | 133 | 20.7 |
+| ecdsa-p256 verify 64 B | us/op | 505 | 55.1 |
+| ecdh-p256 shared | us/op | 424 | 82.7 |
+| sha256 stream 16x64 KB | MB/s | 2420 | 2468 |
+
+Against the vendored C of the 2026-11-03 table on the same host: pbkdf2-sha256 7305 -> 6568 us, ed25519 sign 35.1 -> 20.9
+and verify 103.5 -> 52.4, x25519 70.7 -> 48.3, hmac-sha256 0.213 -> 0.189, sha256 at 32 B 0.078 -> 0.08; hkdf-sha256
+0.718 -> 0.912 and sha512 at 64 B 0.134 -> 0.146 are slower, and no same-process bench says whether that is the port
+or the runtime between the two dates (`Buffer` became a class on 2026-11-09). Before the C speed pass the same bench
+read pbkdf2 15127 us, aes-256-cbc 300 MB/s, hmac 0.35 us and x25519 76.1 us on this host (2026-11-23, tree of
+`2b6455be07a`, load 14.8), because `--release` kept a bound check per byte in the port's loops (`docs/STD-CRYPTO.md` §6).
+Behind node: sha1 at 1 MB (node runs the Armv8 SHA-1 instructions, the port has no SHA-1 kernel), x25519, and the
+RSA and P-256 rows.
+
 ## rtx — the MetaScript port on JS against noble, one round
 
 `js-port` is `bench.ms` built `--target=js` and run by node 24.1.0 with `crypto.subtle` removed, so every row, async
