@@ -19,6 +19,7 @@ import { makeNumber, makeString } from "../checker/literalNodes";
 import { boundElement, isUncountedElement, isSinkTypeForParam, isStructType, isUnownedRef, unownedElementOf, unwrapRefNullUnion, withoutUnowned, heldBeyond, opensToHeld, classDistance, createArray, createFunction, createGenericParam, createUnion, int32Type, nullType, isReadonlyView, isSendableFunction, stringType, withoutReadonlyView } from "../checker/types";
 import { isAssignable, sameType } from "../checker/compat";
 import { generatedRef, isRuntimeProcSym, makeAssign, makeBlock, makeCall, makeCallResolved, makeExprStmt, makeFnDecl, makeIdentResolved, makeReturn } from "../transform/util";
+import { isRangeSlice } from "../transform/lowering/spanLower";
 import { cstringSource } from "../transform/native/cstringConvLower";
 import { recordBodyRead } from "../checker/bodyReads";
 import { lowerDigest, lowerNodeDigest, lowerReadsOn, lowerSymKey, lowerTypeKey, recordLowerRead } from "../compiler/transam/lowerReads";
@@ -1653,6 +1654,56 @@ export function pathSlots(w: WriteEffects, n: Node, out: string[]): Symbol | nul
 	};
 }
 
+const SPAN_SOURCE_READS = ["msArrDataAt", "msArrDataOr0", "msStringBytesOf"];
+
+export class ViewDefinition {
+	init: Node;
+	held: Node[];
+}
+
+function isPathNode(n: Node): boolean {
+	let t = skipConvDfa(n);
+	while (t.kind == NodeKind.HiddenDeref) t = skipConvDfa((t.data as HiddenDerefData).expr);
+	return t.kind == NodeKind.Identifier || t.kind == NodeKind.MemberExpr || t.kind == NodeKind.ArrayAccess;
+}
+
+// The counted arrays and strings a view argument was cut from, and the expression that cuts it. C has
+// lowered the view into a span local whose initializer reads the source; the Raiser still has the slice
+// or the view call.
+export function viewHeldSources(arg: Node | null, defs: LocalDefs | null): ViewDefinition | null {
+	if (arg == null || arg.nodeType == null) return null;
+	if (arg.kind == NodeKind.ArrayAccess) return arg.nodeType.kind == TypeKind.Span && isRangeSlice(arg) ? { init: arg, held: [(arg.data as ArrayAccessData).array] } : null;
+	if (arg.kind == NodeKind.CallExpr && arg.nodeType.kind == TypeKind.Span && arg.resolvedSym != null && arg.resolvedSym!.nativeName == "msAsBytes") {
+		const source = (arg.data as CallExprData).arguments[0];
+		return isPathNode(source) ? { init: arg, held: [skipConvDfa(source)] } : null;
+	}
+	if (arg.kind == NodeKind.CallExpr) {
+		if (!isViewCall(arg)) return null;
+		const sources: Node[] = [];
+		viewCallSources(arg, sources);
+		const held: Node[] = [];
+		for (const source of sources) {
+			if (isPathNode(source)) held.push(skipConvDfa(source));
+		}
+		return held.length > 0 ? { init: arg, held } : null;
+	}
+	let init: Node | null = arg.kind == NodeKind.ObjectLiteral ? arg : null;
+	if (arg.kind == NodeKind.Identifier && defs != null && arg.resolvedSym != null && arg.nodeType.kind == TypeKind.Span) {
+		const sym = arg.resolvedSym!;
+		const k = defs.index.get(sym) ?? -1;
+		if (k >= 0 && !defs.spoiled.has(sym) && defs.sources[k].length == 1) init = skipConvDfa(defs.sources[k][0]);
+	}
+	if (init == null || init.kind != NodeKind.ObjectLiteral) return null;
+	const ol = init!.data as ObjectLiteralData;
+	const at = ol.keys.indexOf("data");
+	if (at < 0) return null;
+	const read = skipConvDfa(ol.properties[at]);
+	if (read.kind != NodeKind.CallExpr || !SPAN_SOURCE_READS.some((name: string): boolean => isRuntimeProcSym(read.resolvedSym, name))) return null;
+	let held = (read.data as CallExprData).arguments[0];
+	if (held.kind == NodeKind.MemberExpr && (held.data as MemberExprData).property == "p") held = (held.data as MemberExprData).object;
+	return isPathNode(held) ? { init: init!, held: [held] } : null;
+}
+
 export function borrowedArgsToCopy(w: WriteEffects, call: Node, defs: LocalDefs | null): boolean[] {
 	const isNew = call.kind == NodeKind.NewExpr;
 	const args = isNew ? (call.data as NewExprData).newArguments : (call.data as CallExprData).arguments;
@@ -1671,12 +1722,25 @@ export function borrowedArgsToCopy(w: WriteEffects, call: Node, defs: LocalDefs 
 		byAddress.push(a != null && (toRefParam || a.kind == NodeKind.HiddenAddr || (byAddress.length == 0 && receiverByAddress)));
 		const s: string[] = [];
 		const source = cstringSource(a);
-		roots.push(a != null ? pathSlots(w, source ?? a, s) : null);
+		const view = source == null ? viewHeldSources(a, defs) : null;
+		roots.push(a != null ? pathSlots(w, source ?? (view != null ? view.held[0] : a), s) : null);
+		if (view != null) {
+			for (let h = 1; h < view.held.length; h += 1) pathSlots(w, view.held[h], s);
+		}
 		slots.push(s);
 		const viewed: string[] = [];
 		fieldReads.push(viewed);
 		if (source != null) {
 			flags.push(s.length > 0);
+			continue;
+		}
+		if (view != null) {
+			for (const held of view.held) {
+				if (isArrayStorage(held.nodeType)) viewed.push(heldSlot(w, APPEND_SLOT, held.nodeType));
+			}
+			const borrowed = (s.length > 0 || viewed.length > 0) && !byAddress[byAddress.length - 1] && w.rcOf(view.held[0].nodeType).needsCleanup;
+			flags.push(borrowed);
+			if (borrowed) any = true;
 			continue;
 		}
 		if (s.length > 0 && !byAddress[byAddress.length - 1]) valueFieldSlotsAt(w, holderType(a.nodeType), viewed, 0);
@@ -1693,9 +1757,11 @@ export function borrowedArgsToCopy(w: WriteEffects, call: Node, defs: LocalDefs 
 		for (let j = 0; j < args.length && !keep; j += 1) {
 			if (j != i && byAddress[j] && roots[i] != null && roots[j] === roots[i]) keep = true;
 		}
-		const reads = reachesCalleeByValue(w, call, args[i], i) ? slots[i] : addressSlots(slots[i]);
+		const view = viewHeldSources(args[i], defs);
+		const reads = reachesCalleeByValue(w, call, view != null ? view.held[0] : args[i], i) ? slots[i] : addressSlots(slots[i]);
 		const immutable = slots[i].length > 0 && slots[i].every((slot: string): boolean => isImmutableEnvSlot(w, slot));
 		if (!keep && slots[i].length > 0 && !immutable) keep = partsMayWrite(w, writes, fieldReads[i].length > 0 ? reads.concat(fieldReads[i]) : reads);
+		if (!keep && view != null && fieldReads[i].length > 0) keep = partsMayWrite(w, writes, fieldReads[i]);
 		for (let j = i + 1; j < args.length && !keep && slots[i].length > 0 && !immutable; j += 1) {
 			if (args[j] != null) keep = evaluationMayWrite(w, args[j], reads, defs);
 		}
