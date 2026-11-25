@@ -127,9 +127,19 @@ Quoted from the arc's findings (taken at the commit named, not re-run now):
 | inflate and deflate (`74abbc2d508`, `aef232e24cf`) | rtx 0.68-1.035; d87 default LTO deflate small 0.482 to text 1.020; the cell above 1.0 is inflate d87 1.05-1.09 | min of 7, danger and release, load 7-20 |
 | zip (`7909ef0f1ad`) | every cell at or under 1.0 after the rtx rerun | min of 7 |
 | Buffer field ops, tree `21c707deae2` | fill 16 B 1.29, 256 B 1.57; `writeUInt32LE` 1.07-1.13; fixed-width reads at 256 B and up 0.74-0.96 | m1m, median of 5, `--release` not run |
-| Buffer, after the proof commits | m1m `--release` 1.19-1.50 of C, rtx 0.89-1.16 | lane `buffer2` before its constructor bounds check, not re-run on `main` |
+| Buffer field ops in `--release`, tree `fe470835e6b` | readUInt8 1.43-1.44, readUInt32LE 1.12-1.30, writeUInt32LE 1.35-1.50, readDoubleLE 0.94-1.25; the loop differs from `--danger` by the `offset < 2^63` compare of `offset as int64` | m1m, default LTO, median of 7, load 9-14 |
+| Buffer field ops, offset converted once under constant bounds (`fieldStart`, `std/core/buffer/index.cms`) | m1m `--release` and `--danger` alike: readUInt8 1.01-1.06, readUInt32LE 1.03-1.06, writeUInt32LE 0.87-1.00, readDoubleLE 0.94-1.01; rtx 0.75-1.07 | m1m default LTO, median of 9, load 4-5; rtx load 19-35, so its cells are noisy |
 
 The rows that stay above 1.0 are open work, not accepted loss: the card of the arc names them.
+Measured again on 2026-11-25 and still open in `--danger` and `--release` alike (m1m, load 11-24):
+`fill` 16 B 1.28-1.61 and 256 B 1.68-1.74, and the 16 B cells of the 4- and 8-byte field ops
+1.12-1.23 in the 34-op bench, where the one-op loops of the row above give 0.94-1.06 at 16 B; neither is traced.
+
+base64 in `--release` against the pre-port codec (2026-11-25, `zprobe/b64/run.sh`, 1 B to 1 MiB):
+`encodeBase64` 0.97-1.04 on m1m and 0.84-1.06 on rtx, the bare kernel 0.88-1.02 and 0.83-1.06, the
+scalar tail at 1 MiB 0.97-1.02 and 0.95. Only `--lto=off` on rtx keeps the scalar tail at 1 MiB above
+(1.08 [0.67-1.60], load 22); its digit tables are module `const` arrays emitted as writable globals, and
+the port's own A/B read 0.95 with static tables in their place.
 
 ## Runtime C inventory
 
