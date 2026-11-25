@@ -26,6 +26,10 @@ function project(name: string, lib: string, main: string): string {
 }
 
 function libRows(dir: string): Rows {
+	return rowsOf(dir, "/lib.ms");
+}
+
+function rowsOf(dir: string, file: string): Rows {
 	env.set("MSC_LOWER_READS", `${dir}/reads`);
 	const built = execFileResult(msc, ["build", `${dir}/main.ms`, "--emit=c", "--output=prog"], dir);
 	env.set("MSC_LOWER_READS", "");
@@ -36,7 +40,7 @@ function libRows(dir: string): Rows {
 		if (!text.ok) continue;
 		for (const line of text.value.split("\n")) {
 			const f = line.split("\t");
-			if (f.length < 7 || !f[3].endsWith("/lib.ms")) continue;
+			if (f.length < 7 || !f[3].endsWith(file)) continue;
 			rows.hash = f[2];
 			rows.reads = f[6].split("\u001e").map((r: string): string => r.replaceAll("\u001f", "\t"));
 			rows.found = true;
@@ -132,4 +136,19 @@ test "an importer that writes a closure field the library calls through changes 
 	assert a.some((r: string): boolean => r.startsWith("writtenField\t") && r.endsWith("\t0")), a.join("|");
 	assert b.some((r: string): boolean => r.startsWith("writtenField\t") && r.endsWith("\t1")), b.join("|");
 	assert read.hash != written.hash, "the written fact moves the lowered tree";
+}
+
+const RAISE_MAIN = `import { f } from "./lib";
+function twice(x: int32): int32 { return f(x) + f(x); }
+console.log(twice(1));
+`;
+
+test "a library routine that starts to throw changes the raise fact its importer's calls took" {
+	const quiet = rowsOf(project("raiseQuiet", "export function f(x: int32): int32 { return x + 1; }\n", RAISE_MAIN), "/main.ms");
+	const loud = rowsOf(project("raiseLoud", "export function f(x: int32): int32 {\n\tif (x > 7) throw new Error(\"boom\");\n\treturn x + 1;\n}\n", RAISE_MAIN), "/main.ms");
+	assert quiet.built && loud.built && quiet.found && loud.found, "main.ms has a row in both builds";
+	const a = onlyIn(quiet, loud).filter((r: string): boolean => r.startsWith("raises\tf."));
+	const b = onlyIn(loud, quiet).filter((r: string): boolean => r.startsWith("raises\tf."));
+	assert a.length == 1 && b.length == 1, `${onlyIn(quiet, loud).join("|")} ## ${onlyIn(loud, quiet).join("|")}`;
+	assert quiet.hash != loud.hash, "the raise fact moves the importer's analysed tree";
 }
