@@ -1628,7 +1628,7 @@ function runModuleNames(): void {
 	const ran = command(short, "js-run", "node", ["out.js"]);
 	record("same-basename modules and a module outside the project keep their own names on JS", "1 2 three", ran.code == 0 ? ran.stdout.trim() : `exit ${ran.code}`);
 	need(build(long, "c-long") == 0, "module-names c build");
-	recordTrue("the C binary's symbols name no directory of the build machine", builtText(`${long}/probe`).indexOf("msc45native45boundary", 0) < 0);
+	recordTrue("the C binary's symbols name no directory of the build machine", builtText(`${long}/${windows ? "probe.exe" : "probe"}`).indexOf("msc45native45boundary", 0) < 0);
 	record("same-basename modules and a module outside the project keep their own names on C", "1 2 three", value(long));
 	runGenericModuleNames();
 }
