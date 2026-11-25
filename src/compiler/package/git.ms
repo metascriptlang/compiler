@@ -36,7 +36,11 @@ export function parseGitSpec(spec: string): Result<GitSpec, string> {
 	if (at <= 0 || at == body.length - 1) {
 		return Result.err(`git source '${spec}' needs an explicit ref: git:<host>/<path>@<tag|sha>`);
 	}
-	return Result.ok({ url: body.slice(0, at), ref: body.slice(at + 1, body.length) });
+	const url = body.slice(0, at);
+	if (url.startsWith("https://") || url.startsWith("http://")) {
+		return Result.err(`git source '${spec}' names a scheme; write git:<host>/<path>@<tag|sha> (https is implied), e.g. git:github.com/owner/repo@ref`);
+	}
+	return Result.ok({ url, ref: body.slice(at + 1, body.length) });
 }
 
 export function remoteOf(url: string): string {
@@ -58,6 +62,12 @@ function gitFailure(what: string, error: ProcessError): string {
 	return `git ${what} failed: ${detail != "" ? detail : error.message}`;
 }
 
+// Every git call runs non-interactive: a remote that wants credentials fails instead of prompting on the terminal.
+export function runGit(args: string[], cwd: string = ""): Result<string, ProcessError> {
+	env.set("GIT_TERMINAL_PROMPT", "0");
+	return execFileCapture("git", args, cwd);
+}
+
 function requireGit(): Result<void, string> {
 	if (findOnPath("git") == "") {
 		return Result.err("git is required for git: dependencies but was not found on PATH");
@@ -70,7 +80,7 @@ export function resolveRef(url: string, ref: string): Result<string, string> {
 	if (isCommitSha(ref)) return Result.ok(ref.toLowerCase());
 	const _git = try requireGit();
 	const tag = "refs/tags/" + ref;
-	const listed = execFileCapture("git", ["ls-remote", remoteOf(url), tag, tag + "^{}", "refs/heads/" + ref]);
+	const listed = runGit(["ls-remote", remoteOf(url), tag, tag + "^{}", "refs/heads/" + ref]);
 	if (!listed.ok) return Result.err(gitFailure("ls-remote " + remoteOf(url), listed.error));
 	let peeled = "";
 	let plain = "";
@@ -131,14 +141,14 @@ function stagingDirFor(target: string): string {
 
 function fetchTree(remote: string, commit: string, stage: string): Result<void, string> {
 	const git = (what: string, args: string[]): Result<void, string> => {
-		const r = execFileCapture("git", args);
+		const r = runGit(args);
 		if (!r.ok) return Result.err(gitFailure(what, r.error));
 		return Result.ok(null);
 	};
 	const _init = try git("init", ["init", "-q", stage]);
 	const _fetch = try git("fetch " + commit, ["-C", stage, "fetch", "-q", "--depth", "1", remote, commit]);
 	const _checkout = try git("checkout " + commit, ["-C", stage, "-c", "core.autocrlf=false", "checkout", "-q", "--detach", "FETCH_HEAD"]);
-	const head = execFileCapture("git", ["-C", stage, "rev-parse", "HEAD"]);
+	const head = runGit(["-C", stage, "rev-parse", "HEAD"]);
 	if (!head.ok) return Result.err(gitFailure("rev-parse", head.error));
 	if (head.value.trim() != commit) return Result.err(`fetched ${head.value.trim()} where ${commit} was asked for`);
 	removeAll(join(stage, ".git"));
@@ -156,7 +166,6 @@ export function fetchGit(url: string, commit: string, expectedHash: string): Res
 		return Result.ok({ commit, hash: present });
 	}
 	const _git = try requireGit();
-	env.set("GIT_TERMINAL_PROMPT", "0");
 	console.log(`  fetching ${url}@${commit}...`);
 	if (!ensureDir(dirname(target)).ok) return Result.err(`could not create ${dirname(target)}`);
 	const stage = stagingDirFor(target);
@@ -199,6 +208,23 @@ test "a git spec splits on its last @ and needs a ref" {
 	assert !parseGitSpec("git:github.com/acme/foo").ok;
 	assert !parseGitSpec("git:github.com/acme/foo@").ok;
 	assert !parseGitSpec("git:@v1").ok;
+}
+
+test "a git source that names a scheme is refused with the short form to write" {
+	const refused = parseGitSpec("git:https://github.com/acme/foo@v1");
+	assert !refused.ok;
+	if (!refused.ok) assert refused.error.includes("git:https://github.com/acme/foo@v1") && refused.error.includes("git:github.com/owner/repo@ref");
+	assert !parseGitSpec("git:http://github.com/acme/foo@v1").ok;
+	const local = parseGitSpec("git:file:///tmp/foo.git@v1");
+	assert local.ok;
+	if (local.ok) assert local.value.url == "file:///tmp/foo.git";
+}
+
+test "every git call runs with terminal prompts off" {
+	env.set("GIT_TERMINAL_PROMPT", "1");
+	const seen = runGit(["-c", "alias.promptprobe=!echo $GIT_TERMINAL_PROMPT", "promptprobe"]);
+	assert seen.ok;
+	if (seen.ok) assert seen.value.trim() == "0";
 }
 
 test "a remote is https unless it names a file:// repository" {

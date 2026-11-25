@@ -180,7 +180,7 @@ function addGit(buildPath: string, lockPath: string, pkgArg: string, isDev: bool
 	}
 	const spec = parseGitSpec(parsed.version);
 	if (!spec.ok) {
-		console.log("error: " + spec.error);
+		console.log(`error: cannot add ${pkgArg}: ${spec.error}`);
 		return false;
 	}
 	const lock = lockToAddTo(lockPath);

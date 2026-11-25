@@ -139,6 +139,9 @@ const missingRef = msc(homeB, project("appNoRef"), ["add", `greeter@git:${url}@n
 record("an unknown ref is refused naming it", "false|true", `${missingRef.ok}|${missingRef.text.includes("ref not found: nope")}`);
 const noRef = msc(homeB, project("appNoRef2"), ["add", `greeter@git:${url}`]);
 record("a git source without a ref is refused", "false|true", `${noRef.ok}|${noRef.text.includes("needs an explicit ref")}`);
+const appScheme = project("appScheme");
+const scheme = msc(homeB, appScheme, ["add", "greeter@git:https://github.com/acme/greeter@v1"]);
+record("a git source naming https:// is refused with the short form and changes nothing", "false|true|true|false", `${scheme.ok}|${scheme.text.includes("greeter@git:https://github.com/acme/greeter@v1") && scheme.text.includes("git:github.com/owner/repo@ref")}|${!scheme.text.includes("fetching")}|${exists(`${appScheme}/msc.lock`)}`);
 
 rename(repo, `${repo}.away`);
 const cached = msc(homeA, appTag, ["install"]);
