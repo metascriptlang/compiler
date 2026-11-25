@@ -10,8 +10,9 @@ import {
 	resolveSimpleTypeStr,
 } from "../util";
 import {
-	createCursor, createPtr, createRef, isAwaitable, unwrapRefNullUnion, voidType, isSinkTypeForParam,
+	createCursor, createPtr, createRef, isAwaitable, unwrapRefNullUnion, voidType, isSinkTypeForParam, unwrapCursor,
 } from "../../checker/types";
+import { sameType } from "../../checker/compat";
 import { forEachChild } from "../../ast/visitor";
 import { CaptureCursors, inferCaptureCursors } from "../../analyzer/cursors";
 import { WriteEffects, createRoutineDecls, createWriteSummaries } from "../../analyzer/writeEffects";
@@ -372,6 +373,14 @@ export function envFieldType(state: LiftState, envStructType: Type, sym: Symbol)
 	return envStructType.typeChildren[i];
 }
 
+function envReadType(sym: Symbol, field: Type | null, read: Type | null): Type {
+	if (field == null) return read!;
+	const narrowed = read != null && read.kind != TypeKind.Never && read.kind != TypeKind.Null
+		&& sym.symbolType != null && !sameType(read, sym.symbolType) && !sameType(read, unwrapCursor(field));
+	if (!narrowed) return field;
+	return field.kind == TypeKind.Cursor ? createCursor(read) : read!;
+}
+
 // Index of the ancestor env in the chain that stores the binding, or -1.
 export function chainIndexOf(state: LiftState, chainTypes: Type[], sym: Symbol): number {
 	let i = 0;
@@ -437,8 +446,7 @@ function chainWalkFrom(state: LiftState, access0: Node, curType0: Type, sym: Sym
 		k += 1;
 	}
 	const result = makeMember(access, envFieldName(state, curType, sym), loc);
-	const declaredFt = envFieldType(state, curType, sym);
-	result.nodeType = declaredFt != null ? declaredFt : nodeOriginalType;
+	result.nodeType = envReadType(sym, envFieldType(state, curType, sym), nodeOriginalType);
 	return result;
 }
 
@@ -497,8 +505,7 @@ export function rewriteNode(
 			cast.nodeType = ptrType;
 			const deref = makeHiddenDeref(cast, node.location);
 			const result = makeMember(deref, envFieldName(state, envStructType, sym), node.location);
-			const declaredFt = envFieldType(state, envStructType, sym);
-			result.nodeType = declaredFt != null ? declaredFt : node.nodeType;
+			result.nodeType = envReadType(sym, envFieldType(state, envStructType, sym), node.nodeType);
 			return result;
 		}
 		return node;
@@ -536,8 +543,7 @@ function rewriteOuterRef(state: LiftState, node: Node, rewrite: PendingEnvRewrit
 			// Rewrite: x → _envN->field (env is Ref<Struct>, pointer in C)
 			const envIdent = envVarDeref(rewrite.envVarSym, rewrite.envStructType, node.location);
 			const result = makeMember(envIdent, envFieldName(state, rewrite.envStructType, sym), node.location);
-			const declaredFt = envFieldType(state, rewrite.envStructType, sym);
-			result.nodeType = declaredFt != null ? declaredFt : node.nodeType;
+			result.nodeType = envReadType(sym, envFieldType(state, rewrite.envStructType, sym), node.nodeType);
 			return result;
 		}
 		return node;
