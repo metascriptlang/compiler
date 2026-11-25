@@ -987,7 +987,7 @@ function compilerCalls(dir: string, label: string, output: string, flags: string
 	need(build(dir, label, output, flags, driver) == 0, `${label} build`);
 	env.delete("MSC_BOUNDARY_CC_LOG");
 	const calls = readFile(log);
-	return calls.ok ? calls.value.split("\n").filter((line) => line != "").join(" ") : "";
+	return calls.ok ? calls.value.split("\n").map((line: string): string => line.trim()).filter((line: string): boolean => line != "").join(" ") : "";
 }
 
 function runProjectCache(): void {
