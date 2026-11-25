@@ -10,17 +10,19 @@ import { Date } from "std/core/date";
 import {
 	createSocket, connect as connectSocket, send as sendSocket,
 	recv as receiveSocket, recvTimedOut, close as closeSocket,
-	setTimeout as setSocketTimeout,
+	setTimeout as setSocketTimeout, sendAsync, recvAsyncWithin,
 } from "std/net";
 import { Buffer } from "std/core/buffer";
 import { ByteInput } from "std/core/buffer/bytes";
 import { encodeHex } from "../../core/encoding";
 import { CryptoError, CryptoErrorKind, cryptoError } from "../errors";
 import {
-	TlsTransport, Tls13Client, CertificateVerifier, connectTls,
+	TlsTransport, Tls13Client, Tls13Options, CertificateVerifier, connectTls,
 	entropyLength, read as clientRead, write as clientWrite,
-	close as clientClose,
+	close as clientClose, newHandshake, clientHelloRecord, handshakeDone, onHandshakeRecord,
+	establishedClient, nextRecord, onRecord, takePlaintext, recordReceiveLength, truncated,
 } from "./client";
+import { Record, RecordBuffer, newRecordBuffer } from "./record";
 import {
 	X509Bundle, X509Certificate, X509Error, parseCertificate, verifyChain,
 	parseIp4, parseIp6,
@@ -52,11 +54,19 @@ class SocketTransport extends TlsTransport {
 	fd: int32;
 	/** True when the last receive ended because the socket's wait ran out. */
 	timedOut: boolean;
+	/** The async operations' wait for each receive, in ms; 0 waits as long as the peer does. */
+	waitMs: int32;
+	/** While true, the client's writes wait in `outbox` for an async operation to send them. */
+	queued: boolean;
+	outbox: uint8[][];
 
-	constructor(fd: int32) {
+	constructor(fd: int32, waitMs: int32 = 0) {
 		super();
 		this.fd = fd;
 		this.timedOut = false;
+		this.waitMs = waitMs;
+		this.queued = false;
+		this.outbox = [];
 	}
 
 	receive(maxBytes: int32): Buffer {
@@ -67,11 +77,40 @@ class SocketTransport extends TlsTransport {
 
 	send(data: Readonly<uint8[]>): boolean {
 		const bytes: uint8[] = [...data];
+		if (this.queued) {
+			this.outbox.push(bytes);
+			return true;
+		}
 		return sendSocket(this.fd, bytes) == bytes.length;
 	}
 }
 
-// An open TLS connection, blocking. Dropping it closes it; close() earlier is allowed and a second close,
+// The async operations feed the client only records already received and queue what it writes, so the
+// client never waits on the socket: the socket is awaited around it.
+function queueSends(transport: SocketTransport): void {
+	transport.queued = true;
+}
+
+async function flushSends(transport: SocketTransport): Promise<boolean> {
+	const outbox = transport.outbox;
+	transport.queued = false;
+	transport.outbox = [];
+	for (const bytes of outbox) {
+		if (await sendAsync(transport.fd, bytes) != bytes.length) return false;
+	}
+	return true;
+}
+
+// More bytes for `buffer`; false when the stream ended or the wait ran out (`transport.timedOut`).
+async function receiveInto(transport: SocketTransport, buffer: RecordBuffer): Promise<boolean> {
+	const chunk = await recvAsyncWithin(transport.fd, recordReceiveLength, transport.waitMs);
+	transport.timedOut = chunk == null;
+	if (chunk == null || chunk.length == 0) return false;
+	buffer.append(chunk);
+	return true;
+}
+
+// An open TLS connection: `read` and `write` block, `readAsync` and `writeAsync` await. Dropping it closes it; close() earlier is allowed and a second close,
 // or a read or write after it, fails with tlsClosedMessage and never reaches the socket again.
 export class TlsConnection {
 	_client: Tls13Client | null;
@@ -184,7 +223,14 @@ function handshakeError(error: CryptoError, transport: SocketTransport): CryptoE
 	return connectFailed("TLS handshake failed: " + message);
 }
 
-export function tlsConnect(hostname: string, port: int32, opts: TlsOptions = {}): Result<TlsConnection, CryptoError> {
+interface Dialed {
+	fd: int32;
+	entropy: uint8[];
+	verifier: CertificateVerifier;
+}
+
+// The TCP connection and handshake inputs a connect to `hostname` starts from.
+function dial(hostname: string, port: int32, opts: TlsOptions): Result<Dialed, CryptoError> {
 	if (hostname.asBytes().length > 255) return Result.err(connectFailed("hostname is longer than 255 bytes"));
 	const caPath = opts.caPath ?? "";
 	if (caPath.asBytes().length > 511) return Result.err(connectFailed("CA path is longer than 511 bytes"));
@@ -211,18 +257,68 @@ export function tlsConnect(hostname: string, port: int32, opts: TlsOptions = {})
 	}
 	const verifier: CertificateVerifier = (chain: uint8[][], name: string): Result<void, string> =>
 		verifyServer(chain, hostname, roots, now);
-	const transport = new SocketTransport(fd);
-	const connected = connectTls(transport, {
+	return Result.ok({ fd, entropy: entropy as uint8[], verifier });
+}
+
+function handshakeOptions(hostname: string, dialed: Dialed): Tls13Options {
+	return {
 		hostname: isIpLiteral(hostname) ? "" : hostname,
-		verifier,
-		entropy: entropy as uint8[],
+		verifier: dialed.verifier,
+		entropy: dialed.entropy,
 		alpn: ["http/1.1"],
-	});
+	};
+}
+
+export function tlsConnect(hostname: string, port: int32, opts: TlsOptions = {}): Result<TlsConnection, CryptoError> {
+	const dialed = try dial(hostname, port, opts);
+	const transport = new SocketTransport(dialed.fd);
+	const connected = connectTls(transport, handshakeOptions(hostname, dialed));
+	if (!connected.ok) {
+		closeSocket(dialed.fd);
+		return Result.err(handshakeError(connected.error, transport));
+	}
+	return Result.ok(new TlsConnection(connected.value, transport));
+}
+
+// `tlsConnect` with the handshake awaited on the io engine; DNS and the TCP connect still block. Each
+// later receive of `readAsync` waits at most `timeoutMs`, as the socket's timeout bounds `read`.
+export async function tlsConnectAsync(hostname: string, port: int32, opts: TlsOptions = {}): Promise<Result<TlsConnection, CryptoError>> {
+	const dialed = dial(hostname, port, opts);
+	if (!dialed.ok) return Result.err(dialed.error);
+	const fd = dialed.value.fd;
+	setSocketTimeout(fd, 0);
+	const transport = new SocketTransport(fd, opts.timeoutMs ?? 0);
+	const connected = await handshakeAsync(transport, handshakeOptions(hostname, dialed.value));
 	if (!connected.ok) {
 		closeSocket(fd);
 		return Result.err(handshakeError(connected.error, transport));
 	}
 	return Result.ok(new TlsConnection(connected.value, transport));
+}
+
+async function handshakeAsync(transport: SocketTransport, options: Tls13Options): Promise<Result<Tls13Client, CryptoError>> {
+	const started = newHandshake(options, true);
+	if (!started.ok) return Result.err(started.error);
+	const hs = started.value;
+	queueSends(transport);
+	transport.send(clientHelloRecord(hs));
+	if (!await flushSends(transport)) return Result.err(connectFailed("TlsWriteFailed"));
+	const buffer = newRecordBuffer();
+	while (!handshakeDone(hs)) {
+		const next = nextRecord(buffer);
+		if (!next.ok) return Result.err(next.error);
+		const record = next.value;
+		if (record == null) {
+			if (!await receiveInto(transport, buffer)) return Result.err(truncated());
+			continue;
+		}
+		queueSends(transport);
+		const handled = onHandshakeRecord(hs, record, transport, options.verifier);
+		const sent = await flushSends(transport);
+		if (!handled.ok) return Result.err(handled.error);
+		if (!sent) return Result.err(connectFailed("TlsWriteFailed"));
+	}
+	return establishedClient(hs, transport, buffer);
 }
 
 export function read(this conn: TlsConnection, maxBytes: int32 = 4096): Buffer {
@@ -237,12 +333,7 @@ export function read(this conn: TlsConnection, maxBytes: int32 = 4096): Buffer {
 	conn._transport.timedOut = false;
 	const got = clientRead(client, maxBytes);
 	if (got.ok) return Buffer.from(got.value);
-	conn.timedOut = conn._transport.timedOut;
-	const message = got.error.message;
-	if (conn.timedOut) conn.lastError = "TLS read timed out";
-	else if (message == "TlsConnectionTruncated") conn.lastError = "TLS connection closed without close_notify";
-	else conn.lastError = "TLS read failed: " + message;
-	return new Buffer(0);
+	return readFailed(conn, got.error.message);
 }
 
 // Bytes written, 0 for empty data, -1 on failure.
@@ -261,6 +352,55 @@ export function write<D extends ByteInput>(this conn: TlsConnection, data: D): i
 	const sent = clientWrite(client, bytes);
 	conn.lastError = sent.ok ? "" : "TLS write failed";
 	return sent.ok ? bytes.length as int32 : -1;
+}
+
+// `read` with each receive awaited on the io engine, bounded by the connect's `timeoutMs`.
+export async function readAsync(this conn: TlsConnection, maxBytes: int32 = 4096): Promise<Buffer> {
+	const client = conn._client;
+	conn.timedOut = false;
+	if (client == null) {
+		conn.lastError = tlsClosedMessage;
+		return new Buffer(0);
+	}
+	conn.lastError = "";
+	if (maxBytes <= 0) return new Buffer(0);
+	const transport = conn._transport;
+	transport.timedOut = false;
+	while (client.wantsRecord()) {
+		const next = nextRecord(client.buffer);
+		const record = next.ok ? next.value : null;
+		if (next.ok && record == null) {
+			if (await receiveInto(transport, client.buffer)) continue;
+			return readFailed(conn, truncated().message);
+		}
+		if (!next.ok) return readFailed(conn, next.error.message);
+		queueSends(transport);
+		const handled = onRecord(client, record as Record);
+		await flushSends(transport);
+		if (!handled.ok) return readFailed(conn, handled.error.message);
+	}
+	return Buffer.from(takePlaintext(client, maxBytes));
+}
+
+function readFailed(conn: TlsConnection, message: string): Buffer {
+	conn.timedOut = conn._transport.timedOut;
+	if (conn.timedOut) conn.lastError = "TLS read timed out";
+	else if (message == "TlsConnectionTruncated") conn.lastError = "TLS connection closed without close_notify";
+	else conn.lastError = "TLS read failed: " + message;
+	return new Buffer(0);
+}
+
+// `write` with the send awaited on the io engine.
+export async function writeAsync<D extends ByteInput>(this conn: TlsConnection, data: D): Promise<int32> {
+	const transport = conn._transport;
+	queueSends(transport);
+	const written = conn.write(data);
+	const sent = await flushSends(transport);
+	if (written > 0 && !sent) {
+		conn.lastError = "TLS write failed";
+		return -1;
+	}
+	return written;
 }
 
 export function close(this conn: TlsConnection): void {
