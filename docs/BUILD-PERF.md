@@ -57,6 +57,29 @@ median difference +0.6% at noise 0.3% (no mark); wall time noise 17% and max rss
 time and rss under that load show nothing. Not measured: Linux (`perf stat` and the `/usr/bin/time -f`
 fallback are written, not run), and `rt:` programs.
 
+## Measured 2026-11-25 — a host build on Linux uses the packages installed on the machine
+
+A row the audit of 2026-11-21 to 2026-11-23 below lacked. rtx (Ubuntu, glibc 2.43, `libx11-dev` and
+`libnotify-dev` installed), bundle `1b0b6b3a925b`, a candidate of tree `f09e296a9542` against the synced msc
+(`5bacb4cbbd6`, and `fe470835e6b` for Ion); `x.c` is `#include <X11/Xlib.h>` and a call of `XInitThreads`, linked with `-lX11`.
+
+| | `zig cc` | bundle before | bundle now | verdict |
+|---|---|---|---|---|
+| a header and a library of a host package | built (`--cc=zig`, and `--cc=clang`, `--cc=gcc`) | `'X11/Xlib.h' file not found`; Ion stops on it and on `libnotify/notify.h` | built and run with no flag: X11, zlib, libnotify through `pkg-config`, `-lstdc++`, in debug, `--release` and `--danger`; Ion's `examples/helloWebview.ms` builds (74 modules) | equal |
+| glibc the program itself needs | the host's (2.43, row of 2026-11-21 below) | 2.31 at most | unchanged: `GLIBC_2.17` for these programs, `GLIBC_2.29` with `fmod` and `exp`, because `-lm`, `-lpthread` and `-ldl` still resolve to the bundle's stubs | better |
+| a symbol a host library lacks | refused at link (read, `src/link/Lld.zig` `allow_shlib_undefined`; not run) | (not reached) | left to the loader (not run) | decision |
+| a build for another CPU or for musl | no host directory | none | none: `--cpu=arm64` and `--abi=musl` stop on `'X11/Xlib.h' file not found` | equal |
+
+zig searches `/usr/local/include`, `/usr/include/<triple>`, `/usr/include` and the matching library directories
+when the target is the machine's own OS and ABI (`lib/std/zig/system/NativePaths.zig`, `src/main.zig` "native
+system library path detection", at `16d31ceed5`), and links stubs of the host's glibc version
+(`src/libs/glibc.zig`), so a host library's symbols all resolve under lld's strict default. msc searches the same
+directories behind the bundle's own (`hostPackageFlags`), keeps its 2.31 stubs, and passes
+`--allow-shlib-undefined`: without it libnotify stops on `undefined reference: __isoc23_sscanf@GLIBC_2.38`, a
+symbol libglib takes from the machine's glibc. Rejected: the host directories ahead of the bundle's, where `-lm`
+resolved to the machine's libm and the link stopped on `__strtold_nan@GLIBC_PRIVATE`. Not measured: gtk3,
+webkit2gtk and curl (no headers on rtx), a distribution with `/usr/lib64` (Fedora), an arm64 Linux host.
+
 ## Measured 2026-11-23 — the Linux engine built in stages links with ThinLTO, or costs 3.6% CPU
 
 The Linux engine is now built in stages by the bundle against its glibc 2.31 stubs, as the Windows engine is
