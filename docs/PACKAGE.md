@@ -1247,7 +1247,7 @@ what identity is made of; the rest is registry metadata shown by `msc publish`.
 |---|---|---|
 | `"file:../libpkg"` | local folder, relative to the project root or absolute | none — `build.ms` is the whole truth |
 | `"1.2.3"` | registry, **exact minimum version** | `msc.lock` |
-| `"git:github.com/owner/repo@v1.2.3"` | a tag, branch or 40-character commit of `https://github.com/owner/repo`; `git:file:///abs/repo.git@ref` names a local repository; `git:https://…` is refused (the scheme is implied) | `msc.lock` |
+| `"git:github.com/owner/repo@v1.2.3"` | a tag, branch or 40-character commit of `https://github.com/owner/repo`; `git:file:///abs/repo.git@ref` names a local repository; a url with any other scheme (`git:https://…`, `git:ssh://…`) is refused, since https is implied | `msc.lock` |
 
 There are no range operators — `^`, `~`, `>=`, `*` are errors, by design. A registry dep resolves
 the version `msc.lock` names for it and nothing else: there is no Maximum Version Selection, and
@@ -1325,7 +1325,6 @@ and `mathiasbynens/he` (lightweight tag):
 One repository written two ways that both work gets a second lock `url` and a second cache directory, with the same
 commit and `integrity`: `github.com/o/r` and `github.com/o/r.git`, and `GitHub.com/o/r` (the cache path keeps the host's
 case). The url is the key; msc does not normalise it.
-
 
 `msc install` fails (exit 1, naming the dep) when a git entry has no `url`, `commit` and `integrity`, when a registry
 entry needs a package with no entry of its own, when `build.ms` names a registry or git dep and `msc.lock` is missing
