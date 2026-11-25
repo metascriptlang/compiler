@@ -484,7 +484,16 @@ merging by shape gives that result without intercepting calls (`keepOne`,
   under `fork` and `vfork` alike), so a peak no higher than `msc`'s own at the spawn reads as
   unknown: the summary names no `MaxRSS` for it and a `maxRss` bound below `msc`'s own size
   (20–170 MB in these runs) is not enforced. Before, `true` with `maxRss = 20e6` failed as
-  `peaked at 20 MiB`. Not verified: whether macOS inherits the same way.
+  `peaked at 20 MiB`. `msc`'s own peak is its high-water mark, `VmHWM` in `/proc/self/status`
+  (`ownHighWater` in `std/process/posix.cms`), not its `ru_maxrss`, which also carries what `msc`
+  inherited from the process that started it. Measured 2026-11-25 on rtx (Linux 7.0): a C program
+  started by a parent holding 300 MiB read `ru_maxrss 319040 KiB, VmHWM 1692 KiB` for itself and
+  1964 KiB for a `true` it spawned. With `ru_maxrss` as the floor, `greedy` (193 MiB) built without
+  an error once the process starting `msc` held 180 MiB or more (150 MiB still failed it), which the
+  runner of `src/test/projectConfigCommands.ms` (high-water 175 MiB) reached in 1 of the 47 gate
+  logs that ran the case and in 3 runs of 2026-11-25; with `VmHWM`, `greedy` fails under a launcher
+  holding 300 MiB as under one holding 50 MiB. When `/proc/self/status` cannot be read the floor is
+  `ru_maxrss` as before (not exercised). Not verified: whether macOS inherits the same way.
 
 - `setStdIn(bytes)` or `setStdIn(path)` gives a command its stdin (a file's content is an input:
   the command printed `from a file`, then `from a changed file` after the edit), `captureStdErr()`
