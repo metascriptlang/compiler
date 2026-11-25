@@ -1,5 +1,5 @@
 import { env } from "std/process";
-import { appendFile, mkdir, mkdirExclusive, writeFile } from "std/fs";
+import { appendFile, ensureDir, mkdirExclusive, writeFile } from "std/fs";
 import { djb2 } from "std/hash";
 import { Node, NodeKind, ExportDeclData, MacroDeclData, ProgramData, Symbol, SymbolKind, Type, TypeKind } from "../../ast/node";
 import { forEachChild } from "../../ast/visitor";
@@ -186,7 +186,8 @@ export function recordLowerOracle(modulePath: string, source: string, closureTex
 
 function appendOracleRow(inputKey: string, leanKey: string, loweredHash: string, modulePath: string, entry: string, reads: string[], instanceKind: string, unitKey: string, preHash: string): void {
 	if (_rowsFile == "") {
-		mkdir(_dir);
+		const made = ensureDir(_dir);
+		if (!made.ok) throw new Error(`MSC_LOWER_READS: cannot create ${_dir}: ${made.error.message}`);
 		let at = 0;
 		while (!mkdirExclusive(`${_dir}/p${at}`).ok) at += 1;
 		_rowsFile = `${_dir}/p${at}/rows.tsv`;
