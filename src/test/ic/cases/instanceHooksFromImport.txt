@@ -1,0 +1,28 @@
+A module that held a subclass of a generic instance only by type starts calling an inherited method, so it
+reaches the base instance's hooks, which the importer that declares the subclass already lifted and aliased;
+the edited module finds them and the session stays warm. A user-module stdOwnedBuffer.
+#!FILE g.ms
+export class Base<T> {
+	held: T[];
+	constructor(v: T) {
+		this.held = [v];
+	}
+	get(): T {
+		return this.held[0];
+	}
+}
+export class IntBox extends Base<int32> {
+	constructor(v: int32) {
+		super(v);
+	}
+}
+#!FILE main.ms
+import { IntBox } from "./g";
+let value: IntBox | null = null;
+console.log(value == null);
+#!STEP expect: true
+#!FILE main.ms
+import { IntBox } from "./g";
+const value = new IntBox(3);
+console.log(value.get());
+#!STEP rechecked: main.ms; expect: 3
