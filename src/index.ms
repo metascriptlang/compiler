@@ -1,6 +1,6 @@
 // MetaScript Compiler CLI — Entry point (dispatch only)
 
-import { CliOptions, Target, parseArgs, applyProjectConfig } from "./compiler/options";
+import { CliOptions, Target, parseArgs, applyProjectConfig, isCompilerToolCommand } from "./compiler/options";
 import { defineSymbol, formatDefines } from "./compiler/defines";
 import { VERSION, printUsage } from "./compiler/usage";
 import { cmdBuildJS, cmdBuildC, cmdWatchC, cmdRunHcr, cmdRunJS, cmdRunRaiser, cmdTest, cmdTestJS } from "./compiler/compile";
@@ -26,6 +26,7 @@ import { maybeShowUpdateNotice, cmdUpgrade, sweepUpgradeBackups } from "./compil
 import { collectGlobalCache } from "./compiler/cache";
 import { configureCachePaths } from "./utils/cachePaths";
 import { cmdBuildGraph, namesGraphNode } from "./compiler/build/command";
+import { cmdCompilerTool } from "./compiler/compilerTool";
 
 function requireFile(opts: CliOptions): void {
 	if (opts.inputFile == "") {
@@ -71,6 +72,7 @@ export function main(): int32 {
 
 	const opts = parseArgs();
 	const cmd = opts.command;
+	if (isCompilerToolCommand(cmd)) process.exit(cmdCompilerTool(opts));
 	const hcrNative = opts.isHcr && opts.target != Target.JS && opts.target != Target.Raiser;
 	if (opts.eventsPath != "" && !(hcrNative && (cmd == "run" || (cmd == "build" && opts.watch)))) {
 		console.log(`${error("error")}: --events works only with msc run --hcr and msc build --hcr --watch`);

@@ -22,6 +22,7 @@ export function printUsage(): void {
 	console.log("  " + cyan("clean") + "                 Remove build artifacts");
 	console.log("  " + cyan("lsp") + "                   Start language server");
 	console.log("  " + cyan("upgrade") + "               Upgrade msc to the latest release");
+	console.log("  " + cyan("cc") + ", " + cyan("c++") + ", " + cyan("ar") + "           Run the prepared toolchain's clang, clang++ or llvm-ar " + dim("(target by --os, --cpu, --abi; other arguments pass through)"));
 	console.log("");
 	console.log(yellow("PACKAGE MANAGER:"));
 	console.log("  " + cyan("add") + " <name>@<ver>     Add a dependency (registry / file: / git:)");

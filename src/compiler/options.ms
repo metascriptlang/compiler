@@ -471,6 +471,27 @@ function applyOverlay(opts: CliOptions, projectRoot: string, overlay: ProjectOve
 	return Result.ok(null);
 }
 
+export function isCompilerToolCommand(command: string): boolean {
+	return command == "cc" || command == "c++" || command == "ar";
+}
+
+function namesTargetOption(arg: string): boolean {
+	return arg.startsWith("--os=") || arg.startsWith("--cpu=") || arg.startsWith("--abi=");
+}
+
+test "a compiler tool command keeps msc's target options and passes every other argument through" {
+	const cxx = newCliOptions();
+	assert applyArgs(cxx, ["msc", "c++", "--os=windows", "--cpu=x86_64", "-std=c++20", "-O2", "-c", "a.cpp", "-o", "a.o"], 1).ok;
+	assert cxx.command == "c++" && cxx.targetOs == "windows" && cxx.cpuTarget == "x86_64";
+	assert cxx.extraArgs.join(" ") == "-std=c++20 -O2 -c a.cpp -o a.o" && cxx.inputFile == "";
+	const cc = newCliOptions();
+	assert applyArgs(cc, ["msc", "cc", "--abi=musl", "--version", "-v", "--help"], 1).ok;
+	assert cc.command == "cc" && cc.abi == "musl" && cc.extraArgs.join(" ") == "--version -v --help";
+	const ar = newCliOptions();
+	assert applyArgs(ar, ["msc", "ar", "rcs", "lib.a", "--os=linux", "a.o"], 1).ok;
+	assert ar.command == "ar" && ar.extraArgs.join(" ") == "rcs lib.a --os=linux a.o";
+}
+
 function isPackageCommand(command: string): boolean {
 	return command == "add" || command == "remove" || command == "install" || command == "update" || command == "publish" || command == "login" || command == "logout" || command == "whoami" || command == "org";
 }
@@ -486,6 +507,11 @@ export function applyArgs(opts: CliOptions, args: string[], argStart: int32): Re
 				if (own.ok) return Result.err(`'${arg}' after ${opts.inputFile} is an msc option; put it before the file: msc run ${arg} ${opts.inputFile}`);
 				if (own.error != `unknown option '${arg}'`) return own;
 			}
+			opts.extraArgs.push(arg);
+			i += 1;
+			continue;
+		}
+		if (isCompilerToolCommand(opts.command) && (opts.command == "ar" || !namesTargetOption(arg))) {
 			opts.extraArgs.push(arg);
 			i += 1;
 			continue;

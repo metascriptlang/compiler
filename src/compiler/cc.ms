@@ -1058,7 +1058,7 @@ test "prepared DLL config pairs and SDK-only C++ commands keep their native shap
 	assert !compilerCommand(CC_PREPARED, "/prepared/clang --config=/prepared/not-a-config", true).ok;
 }
 
-function compilerCommand(ccOption: number, ccBinary: string, isCpp: boolean): Result<ToolCommand, ProcessError> {
+export function compilerCommand(ccOption: number, ccBinary: string, isCpp: boolean): Result<ToolCommand, ProcessError> {
 	const r = compilerInvocation(ccOption, ccBinary);
 	if (!r.ok) return r;
 	return compilerLanguageCommand(ccOption, r.value, isCpp);

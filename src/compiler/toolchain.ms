@@ -10,7 +10,7 @@ import { nowSeconds, markUsed } from "../utils/stampDirs";
 import { metascriptHome, resolveRuntimeDir } from "../utils/path";
 import { join } from "std/fs/path";
 import { readLine, writeStderr } from "std/io";
-import { CliOptions, CC_PREPARED, MODE_DEBUG, MODE_RELEASE, MODE_DANGER, buildCpu, debugUbChecks, namesTarget, newCliOptions } from "./options";
+import { CliOptions, CC_PREPARED, MODE_DEBUG, MODE_RELEASE, MODE_DANGER, buildCpu, debugUbChecks, namesTarget, newCliOptions, isCompilerToolCommand } from "./options";
 
 @include("runtime/core/hostCpu.h");
 
@@ -847,8 +847,10 @@ function selectNativeToolchain(opts: CliOptions, path: string, stampRoot: string
 	pendingStampRoot = stampRoot;
 	pendingConfig = "";
 	opts.ccBinary = `${quoteCcArg(join(bundle.root, "bin/clang"))} --no-default-config`;
-	opts.passC = `-DMSC_NATIVE_TOOLCHAIN_${bundle.identity}=1 ${opts.passC}`;
-	opts.passC = `${opts.mode == MODE_DEBUG ? DEBUG_FRAMES : REPRODUCIBLE_RELEASE} ${opts.passC}`;
+	if (!isCompilerToolCommand(opts.command)) {
+		opts.passC = `-DMSC_NATIVE_TOOLCHAIN_${bundle.identity}=1 ${opts.passC}`;
+		opts.passC = `${opts.mode == MODE_DEBUG ? DEBUG_FRAMES : REPRODUCIBLE_RELEASE} ${opts.passC}`;
+	}
 	if (opts.targetOs == "bare" && opts.cpuTarget != "wasm32") {
 		return Result.ok(null);
 	}
