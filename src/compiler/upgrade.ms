@@ -95,7 +95,7 @@ function fetchLatestVersion(): string {
 		method: "GET", body: "", headers: hdrs,
 		timeout: HTTP_TIMEOUT_MS, maxRedirects: 3,
 	};
-	const r = fetch(RELEASES_API, opts);
+	const r = fetchSync(RELEASES_API, opts);
 	if (!r.ok) return "";
 	if (r.value.status != 200) return "";
 	return extractTagName(r.value.text());

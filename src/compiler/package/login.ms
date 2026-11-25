@@ -61,11 +61,11 @@ function percentDecode(s: string): string {
 	return result;
 }
 
-// HTTPS POST — uses fetch() with auto TLS from URL.
+// HTTPS POST — uses fetchSync() with auto TLS from URL.
 function httpsPost(host: string, path: string, body: string, contentType: string): Result<HttpResponse, HttpError> {
 	const headers = createHeaders();
 	setHeader(headers, "content-type", contentType);
-	return fetch("https://" + host + path, {
+	return fetchSync("https://" + host + path, {
 		method: "POST",
 		body: body,
 		headers: headers,

@@ -56,11 +56,11 @@ when (!bare && !solana) {
 	// ===== Internal imports for fetch() body =====
 
 	import { HttpResponse, RequestOptions, FetchOptions } from "./types";
-	import { HttpError, invalidRequest } from "./errors";
+	import { HttpError, invalidRequest, tooManyRedirects } from "./errors";
 	import { parseUrl } from "./parser";
-	import { resolveFetchOptions, urlPath, requestWithRedirectsOver } from "./client";
-	import { request as plainRequest } from "./client";
-	import { request as tlsRequest } from "./tls";
+	import { resolveFetchOptions, urlPath, requestWithRedirectsOver, firstHop, nextHop } from "./client";
+	import { request as plainRequest, requestAsync as plainRequestAsync } from "./client";
+	import { request as tlsRequest, requestAsync as tlsRequestAsync } from "./tls";
 
 	// Per-hop transport dispatch — protocol is carried on opts.tls and updated
 	// by requestWithRedirectsOver when a redirect crosses http ↔ https.
@@ -69,29 +69,23 @@ when (!bare && !solana) {
 		return plainRequest(opts);
 	}
 
-	// ===== Global fetch =====
-	//
-	// URL-dispatched HTTP/HTTPS with redirect following. Mirrors Node's
-	// `globalThis.fetch` / WHATWG fetch for the redirect + dispatch parts:
-	//   - Follows 3xx redirects by default, up to `options.maxRedirects`
-	//     (default 5 hops).
-	//   - Cross-protocol redirects (http → https and vice versa) are honored —
-	//     the dispatch switches transport per hop.
-	//   - `maxRedirects = 0` disables following (manual mode, matches Node's
-	//     `redirect: "manual"` — returns the 3xx response as-is).
-	//   - Exceeding the budget returns `tooManyRedirects`.
-	//
-	// Calling fetch() pulls BOTH plain and TLS transports, so the resulting
-	// binary contains mbedtls. For a plain-HTTP-only binary, import
-	// `{ request }` from "std/http" directly and skip fetch().
+	async function fetchHop(opts: RequestOptions): Promise<Result<HttpResponse, HttpError>> {
+		if (opts.tls) return await tlsRequestAsync(opts);
+		return await plainRequestAsync(opts);
+	}
 
-	export function fetch(url: string, options: FetchOptions | null = null): Result<HttpResponse, HttpError> {
+	interface FetchPlan {
+		request: RequestOptions;
+		maxRedirects: int32;
+	}
+
+	function planFetch(url: string, options: FetchOptions | null): Result<FetchPlan, HttpError> {
 		const u = try parseUrl(url);
 		if (u.protocol != "http" && u.protocol != "https") {
 			return Result.err(invalidRequest("unsupported URL protocol: " + u.protocol));
 		}
 		const r = resolveFetchOptions(options, 30000, 5);
-		const opts: RequestOptions = {
+		const request: RequestOptions = {
 			method: r.method,
 			hostname: u.hostname,
 			port: u.port,
@@ -101,10 +95,51 @@ when (!bare && !solana) {
 			timeout: r.timeout,
 			tls: u.protocol == "https",
 		};
-		if (r.maxRedirects == 0) {
-			// Manual mode — one request, return response even if 3xx.
-			return fetchDispatch(opts);
+		return Result.ok({ request, maxRedirects: r.maxRedirects });
+	}
+
+	// ===== Global fetch =====
+	//
+	// URL-dispatched HTTP/HTTPS with redirect following, returning a Promise as
+	// WHATWG fetch does: the send and every read are awaited on the io engine,
+	// so the thread's loop runs while the request is in flight (DNS and the TCP
+	// connect still block). Mirrors Node's `globalThis.fetch` for the redirect
+	// and dispatch parts:
+	//   - Follows 3xx redirects by default, up to `options.maxRedirects`
+	//     (default 5 hops).
+	//   - Cross-protocol redirects (http → https and vice versa) are honored —
+	//     the dispatch switches transport per hop.
+	//   - `maxRedirects = 0` disables following (manual mode, matches Node's
+	//     `redirect: "manual"` — returns the 3xx response as-is).
+	//   - Exceeding the budget returns `tooManyRedirects`.
+	//
+	// Calling fetch() pulls BOTH plain and TLS transports, so the resulting
+	// binary contains the TLS client. For a plain-HTTP-only binary, import
+	// `{ request }` from "std/http" directly and skip fetch().
+
+	export async function fetch(url: string, options: FetchOptions | null = null): Promise<Result<HttpResponse, HttpError>> {
+		const planned = planFetch(url, options);
+		if (!planned.ok) return Result.err(planned.error);
+		const plan = planned.value;
+		if (plan.maxRedirects == 0) return await fetchHop(plan.request);
+		let hop = firstHop(plan.request);
+		for (let remaining = plan.maxRedirects; remaining >= 0; remaining--) {
+			const resp = await fetchHop(hop);
+			if (!resp.ok) return resp;
+			const next = nextHop(plan.request, hop, resp.value);
+			if (!next.ok) return Result.err(next.error);
+			const target = next.value;
+			if (target == null) return resp;
+			hop = target;
 		}
-		return requestWithRedirectsOver(opts, r.maxRedirects, fetchDispatch);
+		return Result.err(tooManyRedirects(plan.maxRedirects));
+	}
+
+	// `fetch` that blocks its thread until the response is whole and runs nothing else meanwhile, for a
+	// caller that must not yield to its loop (as the WebSocket client's `connectSync`).
+	export function fetchSync(url: string, options: FetchOptions | null = null): Result<HttpResponse, HttpError> {
+		const plan = try planFetch(url, options);
+		if (plan.maxRedirects == 0) return fetchDispatch(plan.request);
+		return requestWithRedirectsOver(plan.request, plan.maxRedirects, fetchDispatch);
 	}
 }

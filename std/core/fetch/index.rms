@@ -1,6 +1,7 @@
 // std/core/fetch — prelude (Raiser tier). Same fetch as index.cms; the
 // network is host state, so the request is a host routine (`msc run` serves
-// it with its own C fetch).
+// it with its own C fetch): `fetch` awaits the promise the host settles on a
+// later turn of its loop, `fetchSync` blocks the host until the reply.
 
 export {
 	HttpMethod, HttpHeaders, HttpRequest, HttpResponse, ServerResponse,
@@ -46,17 +47,34 @@ interface FetchReply {
 extern function request(
 	url: string,
 	options: FetchOptions | null,
-): Result<FetchReply, HttpError> from "std/core/fetch.request";
+): Promise<Result<FetchReply, HttpError>> from "std/core/fetch.request";
 
-export function fetch(
+extern function requestSync(
 	url: string,
-	options: FetchOptions | null = null,
-): Result<HttpResponse, HttpError> {
-	const reply = try request(url, options);
+	options: FetchOptions | null,
+): Result<FetchReply, HttpError> from "std/core/fetch.requestSync";
+
+function responseOf(sent: Result<FetchReply, HttpError>): Result<HttpResponse, HttpError> {
+	if (!sent.ok) return Result.err(sent.error);
+	const reply = sent.value;
 	return Result.ok({
 		status: reply.status,
 		statusText: reply.statusText,
 		headers: reply.headers,
 		bytes: rawBuffer(reply.rawBody),
 	});
+}
+
+export async function fetch(
+	url: string,
+	options: FetchOptions | null = null,
+): Promise<Result<HttpResponse, HttpError>> {
+	return responseOf(await request(url, options));
+}
+
+export function fetchSync(
+	url: string,
+	options: FetchOptions | null = null,
+): Result<HttpResponse, HttpError> {
+	return responseOf(requestSync(url, options));
 }

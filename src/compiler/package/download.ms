@@ -1,7 +1,7 @@
 // msc download — fetch, verify, and extract packages from the registry.
 //
 // Flow:
-//   1. fetch(archiveUrl) → raw zip bytes
+//   1. fetchSync(archiveUrl) → raw zip bytes
 //   2. sha256(bytes) == lockfile.integrity → verified
 //   3. write to cache/download/registry/<name>/<version>.zip
 //   4. extract to cache/extracted/<name>@<version>.partial/, then rename it to
@@ -99,7 +99,7 @@ export function downloadPackage(name: string, version: string, archiveUrl: strin
 	if (exists(extractedPath)) return Result.ok(null);
 
 	console.log(`  downloading ${name}@${version}...`);
-	const resp = fetch(archiveUrl, {
+	const resp = fetchSync(archiveUrl, {
 		method: "GET",
 		body: "",
 		headers: createHeaders(),

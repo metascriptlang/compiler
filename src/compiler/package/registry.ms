@@ -61,7 +61,7 @@ export function registryRequest(method: string, path: string, body: string, toke
 	const headers = createHeaders();
 	if (token != "") setHeader(headers, "authorization", "Bearer " + token);
 	if (contentType != "") setHeader(headers, "content-type", contentType);
-	return fetch(registryBaseUrl() + path, {
+	return fetchSync(registryBaseUrl() + path, {
 		method: method,
 		body: body,
 		headers: headers,
@@ -106,7 +106,7 @@ function packageApiPath(name: string): string {
 // Returns null on network error or missing package.
 export function fetchPackageInfo(name: string): Result<RegistryPackage, HttpError> {
 	const url = registryBaseUrl() + packageApiPath(name);
-	const resp = try fetch(url);
+	const resp = try fetchSync(url);
 	if (resp.status == 404) {
 		return Result.err(httpError(HttpErrorKind.InvalidResponse, "package not found: " + name));
 	}

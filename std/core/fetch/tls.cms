@@ -8,21 +8,34 @@
 // mbedtls) into the alive-set. The @compile chain via std/crypto/tls fires
 // only when one of this module's exports is reachable.
 
-import { tlsConnect, tlsConnectTimeoutOperation, read, write, close } from "std/crypto/tls";
+import { tlsConnect, tlsConnectAsync, tlsConnectTimeoutOperation, TlsConnection, read, write, readAsync, writeAsync, close } from "std/crypto/tls";
+import { CryptoError } from "std/crypto/errors";
 
 import { HttpResponse, RequestOptions } from "./types";
-import { HttpError, connectionFailed, connectionReset, timeout } from "./errors";
+import { HttpError, connectionFailed, connectionReset, timeout, socketError } from "./errors";
 import { Bytes } from "../buffer/bytes";
-import { doRequestOver, requestWithRedirectsOver } from "./client";
+import { doRequestOver, requestWithRedirectsOver, requestWire, newResponseReader, wants, feed, result } from "./client";
 
 // ===== TLS transport =====
 
+function connectFault(options: RequestOptions, error: CryptoError): HttpError {
+	const message = `TLS to ${options.hostname}:${options.port} failed: ${error.message}`;
+	return error.operation == tlsConnectTimeoutOperation ? timeout(message) : connectionFailed(message);
+}
+
+function connectTimeout(options: RequestOptions): int32 {
+	return options.timeout > 0 ? options.timeout : 0;
+}
+
+// Why a read that returned nothing ended, or null when it was the end of the response.
+function readFault(conn: TlsConnection): HttpError | null {
+	if (conn.lastError == "") return null;
+	return conn.timedOut ? timeout(conn.lastError) : connectionReset(conn.lastError);
+}
+
 function doRequestTls(options: RequestOptions): Result<HttpResponse, HttpError> {
-	const opened = tlsConnect(options.hostname, options.port, { timeoutMs: options.timeout > 0 ? options.timeout : 0 });
-	if (!opened.ok) {
-		const message = `TLS to ${options.hostname}:${options.port} failed: ${opened.error.message}`;
-		return Result.err(opened.error.operation == tlsConnectTimeoutOperation ? timeout(message) : connectionFailed(message));
-	}
+	const opened = tlsConnect(options.hostname, options.port, { timeoutMs: connectTimeout(options) });
+	if (!opened.ok) return Result.err(connectFault(options, opened.error));
 	const conn = opened.value;
 	const faults: HttpError[] = [];
 	const response = doRequestOver(
@@ -30,15 +43,37 @@ function doRequestTls(options: RequestOptions): Result<HttpResponse, HttpError> 
 		(data: Bytes) => conn.write(data),
 		(maxBytes: int32) => {
 			const chunk = conn.read(maxBytes);
-			if (chunk.length == 0 && conn.lastError != "") {
-				faults.push(conn.timedOut ? timeout(conn.lastError) : connectionReset(conn.lastError));
-			}
+			const fault = chunk.length == 0 ? readFault(conn) : null;
+			if (fault != null) faults.push(fault);
 			return chunk;
 		},
 		() => conn.close(),
 	);
 	if (faults.length > 0) return Result.err(faults[0]);
 	return response;
+}
+
+// The HTTPS request with the handshake, the send and each read awaited on the io engine.
+export async function requestAsync(options: RequestOptions): Promise<Result<HttpResponse, HttpError>> {
+	const opened = await tlsConnectAsync(options.hostname, options.port, { timeoutMs: connectTimeout(options) });
+	if (!opened.ok) return Result.err(connectFault(options, opened.error));
+	const conn = opened.value;
+	if (await conn.writeAsync(requestWire(options)) < 0) {
+		conn.close();
+		return Result.err(socketError("send failed"));
+	}
+	const reader = newResponseReader();
+	while (reader.wants() > 0) {
+		const chunk = await conn.readAsync(reader.wants());
+		const fault = chunk.length == 0 ? readFault(conn) : null;
+		if (fault != null) {
+			conn.close();
+			return Result.err(fault);
+		}
+		reader.feed(chunk);
+	}
+	conn.close();
+	return reader.result();
 }
 
 // ===== Public API =====

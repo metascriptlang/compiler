@@ -91,7 +91,7 @@ import { IoError, IoErrorKind } from "std/io/errors";
 import { ProcessErrorKind } from "std/process/errors";
 import { ChildCore, spawnChild, spawnUnsupported, captureShell, captureArgv, runInherited } from "std/process/native";
 import { ExecFileResult } from "std/process/outcome";
-import { FetchOptions, HttpResponse, HttpError, fetch } from "std/core/fetch";
+import { FetchOptions, HttpResponse, HttpError, fetch, fetchSync } from "std/core/fetch";
 import { ZipReader, ZipWriter } from "std/compress/zip";
 import { HashAlgorithm, init as cryptoInit, cleanup as cryptoCleanup, encodedHash, digestSync, isHashSupported } from "std/crypto/pure/coreNative";
 import { randomInto } from "std/crypto/pure/random";
@@ -406,21 +406,32 @@ function _hostFetchOptions(v: RaiserValue): FetchOptions | null {
 	};
 }
 
-function _vmFetchReply(r: Result<HttpResponse, HttpError>): RaiserValue {
+function _fetchReplied(r: Result<HttpResponse, HttpError>): RaiserHostValue {
 	if (!r.ok) {
 		const error = hostObject(["kind", "message"], [hostValue(boxInt(r.error.kind as number)), hostString(r.error.message)]);
-		return _toVm(hostObject(["ok", "error"], [hostValue(boxBool(false)), error]));
+		return hostObject(["ok", "error"], [hostValue(boxBool(false)), error]);
 	}
 	const response = r.value;
 	const headers = hostObject(["_names", "_values"], [_vmStrings(response.headers._names), _vmStrings(response.headers._values)]);
-	return _toVm(_vmSuccess(hostObject(
+	return _vmSuccess(hostObject(
 		["status", "statusText", "headers", "rawBody"],
 		[hostValue(boxInt(response.status)), hostString(response.statusText), headers, hostString(rawString(response.bytes))],
-	)));
+	));
 }
 
+async function _settleFetch(promise: HostPromise, url: string, options: FetchOptions | null): Promise<void> {
+	resolveHostPromise(promise, _fetchReplied(await fetch(url, options)));
+}
+
+// The guest's `fetch`: a promise the C fetch settles on a later turn of the host's loop.
 export function stdFetchRequest(args: RaiserValue[]): RaiserValue {
-	return _vmFetchReply(fetch(unboxString(args[0]), _hostFetchOptions(args[1])));
+	const promise = hostPromise();
+	asyncCheck(_settleFetch(promise, unboxString(args[0]), _hostFetchOptions(args[1])));
+	return hostPromiseValue(promise);
+}
+
+export function stdFetchRequestSync(args: RaiserValue[]): RaiserValue {
+	return _toVm(_fetchReplied(fetchSync(unboxString(args[0]), _hostFetchOptions(args[1]))));
 }
 
 // --- WebSocket ---
@@ -577,6 +588,7 @@ function _stdWsCloseSync(args: RaiserValue[]): RaiserValue {
 // (`implementRoutine(interp, name, routine)`).
 export function eachNetworkRoutine(give: (name: string, routine: RaiserHostFn) => void): void {
 	give("std/core/fetch.request", stdFetchRequest);
+	give("std/core/fetch.requestSync", stdFetchRequestSync);
 	give("std/core/websocket.connect", _stdWsConnect);
 	give("std/core/websocket.connectSync", _stdWsConnectSync);
 	give("std/core/websocket.send", _stdWsSend);
