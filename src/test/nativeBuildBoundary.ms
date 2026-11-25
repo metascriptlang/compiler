@@ -207,7 +207,7 @@ function withCacheRootFixture(name: string, run: (dir: string) => void): void {
 	];
 	const saved: string[] = [];
 	for (const name of names) saved.push(env.get(name));
-	const toolchain = windows ? bundleRoot() : "";
+	const toolchain = windows ? bundleRoot() : env.get("MSC_NATIVE_TOOLCHAIN");
 	const dir = `${root}/${name}`;
 	need(ensureDir(`${dir}/home`).ok, "isolated cache HOME");
 	try {
