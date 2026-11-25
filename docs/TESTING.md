@@ -299,8 +299,11 @@ Convention, applied by `corpus/run.ms` and `guard/run.ms` alike:
 - Probing a `runtime/` or `std/` edit with the installed `msc`: build a private
   home that symlinks every entry of `~/.metascript` except the tree you replace.
   A home missing `vendor` fails with `'stdint.h' file not found`. A build run from a tree root finds the bundle at
-  `~/.metascript/msc-toolchain` (`nativeToolchainPath`); with no bundle anywhere, a build fails with
-  `no prepared toolchain bundle is published for host` and names `--cc=zig` and `--cc=<path>`. A header
+  `~/.metascript/msc-toolchain` (`nativeToolchainPath`); with no bundle anywhere, a build asks to download its
+  host's published bundle into `<tree>/msc-toolchain` (`installBundle`; `--yes` or `MSC_AUTO_INSTALL_CC=1` accepts:
+  15 s to download, verify and build a hello on rtx, 2026-11-25), and refused it fails with
+  `native toolchain: not installed` and names `--cc=zig` and `--cc=<path>`. A host with no row in
+  `PUBLISHED_BUNDLES` fails with `no prepared toolchain bundle is published for host`. A header
   edit re-keys the object cache: after appending `#error` to
   `runtime/core/string.h`, a warm rebuild failed on it (measured 2026-09-19,
   v0.2.55), so no `rm -rf out` is needed after a runtime edit.
