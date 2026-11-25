@@ -1178,7 +1178,7 @@ record("a --sysroot that is not a directory stops the node naming it", `the --sy
 record("a build with --sysroot on an empty directory still links, since the toolchain names its own headers and libraries", "built",
 	run(rooted, ["build", "--colors=off", "--sysroot", `${rooted}/sysroot`, "app"]).includes("Built") ? "built" : "failed");
 
-const aged = `${root}/aged`;
+const aged = platform == "windows" ? `C:/tmp${root.slice(4)}-aged` : `${root}/aged`;
 ensureDir(aged);
 put(`${aged}/build.ms`, [
 	"import { systemCommand } from \"std/build\";",
@@ -1191,6 +1191,7 @@ put(`${aged}/build.ms`, [
 const agedOut = run(aged, ["build", "--colors=off", "--global-cache-dir", `${aged}/store`, "long"]);
 record("a node running past the store's scratch age keeps its scratch through another msc's sweep", "built",
 	agedOut.startsWith("exit ") ? agedOut.split("\n").filter((l: string): boolean => l.startsWith("error: ")).join("|") : "built");
+if (platform == "windows") removeAll(aged);
 
 let failures = 0;
 console.log(`root ${root}`);
