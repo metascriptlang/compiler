@@ -600,9 +600,16 @@ Measured 2026-11-22 on rtx with `src/test/projectConfigCommands.ms` (161 pass on
 twice; the new cases fail on the compiler without them): enabling, disabling and defaulting an
 integration, both undeclared forms, the `--list` line, a prefix's `bin/cat` taken over the one on `PATH`,
 `PATH` and `paths` lookup, the not-found message, and the include/lib flags in a dry run. Not
-verified: `--sysroot`, `--libc` and `--system <dir>` (msc has no sysroot flag and the package manager
-has no pre-fetched-directory mode, so they are not ported and stay unknown options), Windows
-(`findProgram` tries no `PATHEXT` suffix), and a C compile that actually uses a prefix's header.
+verified: `--libc` and `--system <dir>` (not ported, see "Not ported from Zig's build system"; they
+stay unknown options) and a C compile that actually uses a prefix's header.
+
+On Windows `findProgram` tries the name as written, then with each suffix of `PATHEXT` among `.bat`,
+`.cmd`, `.com` and `.exe` (`programIn` in `src/compiler/build/configure.ms`). Measured 2026-11-22 on
+d87 (native Windows) with a candidate of the change that landed as main `34894c78179`:
+`src/test/projectConfigCommands.ms` 160 pass, none failing, among them `cat` found on `PATH`. Not
+verified there: a case that isolates one suffix (that `PATH` held no file named plain `cat` was not
+checked), a `.bat` or `.cmd` tool, and the cases the file skips on Windows (a project reached through
+a linked directory, a C file compiled against a `configHeader`, `objCopy`).
 
 `--sysroot <dir>` (or `--sysroot=<dir>`) gives each `executable` and `library` node
 `--passC=--sysroot=<dir>` and `--passL=--sysroot=<dir>`, after the toolchain's own configuration, so the
@@ -616,6 +623,30 @@ break a Linux build: a `--sysroot` on an empty directory built `app` all the sam
 without it). The flag therefore matters for toolchains that rely on the root (`--cc=` a system clang
 or gcc). Not verified: macOS, where the toolchain already passes `-isysroot <SDK>` before the user's
 flags and the two roots may both apply (read from the code, not run), and a system compiler using the root.
+
+### Not ported from Zig's build system
+
+Read against `std.Build` and its build runner at Zig `738d2be9d`, 2026-11-22. None of these is a
+node or a flag here; each line says why:
+
+- `CheckObject` tests what a linker wrote into an object file; msc has no linker of its own to test.
+- `TranslateC` turns a C header into a module; `@include` reads a C header directly.
+- `Options` (`addOptions`), a generated module of constants: `defines` give the program its
+  build-time values (above).
+- `--fuzz`: `msc test` has no fuzzer.
+- `--libc <file>`: msc takes no description of a libc; the bundle's configuration names each
+  target's headers and libraries itself.
+- `--system <dir>`, packages read from a directory fetched beforehand: the package manager has no
+  such mode.
+- `--webui` and `--time-report`: not built. `--summary=all` prints each node's time (above).
+- An uninstall step: the reference's own is unimplemented at that commit (above).
+- Two versions of one package in a graph are refused, because a name resolves to one directory for
+  the whole build (see `msc.lock`).
+- `Fmt`, a step that checks formatting, has no node. It was not weighed in that reading, and a
+  `systemCommand` running `msc fmt` as its stand-in has not been measured.
+
+`objCopy`'s `compressDebug` is ported and fails with the bundle's `llvm-objcopy`, which has no zlib
+(above).
 
 ### The compiler built plainly and through its graph
 
@@ -1242,7 +1273,7 @@ and fills that directory, `msc install` fills it again when it is missing.
 
 ### `msc.lock`
 
-Plain JSON, written by `msc add` for registry sources, read by every build. `file:` deps
+Plain JSON, written by `msc add` for registry and git sources, read by every build. `file:` deps
 never appear in it — moving the folder is the upgrade. Reader/writer: `src/compiler/package/lockfile.ms`.
 
 `msc add foo@git:github.com/acme/foo@v1.2.3` (also with `-D`; the name is required) resolves the ref with the
@@ -1296,8 +1327,12 @@ this change; they cover a three-package chain (`b` needs `c` needs `d`: add lock
 fetches all three, a program imports through the chain), a shared dependency (one fetch), two versions by `add` in both orders
 and by a hand-edited lock, a cycle, and a tampered transitive tree.
 
-Not verified: `https://` remotes (only `file://` was served), a Windows host (the cache path of a `file://` url holds a
-`:`), submodules (not fetched), a re-add to a moved ref, a git older than the protocol that allows fetching an arbitrary
+On Windows the url part of a cache directory has `%` and the characters a file name cannot hold there (`: < > " | ? *`)
+percent-encoded, so two urls never share a directory (`urlDirsOn` in `src/compiler/package/cache.ms`). Measured 2026-11-22
+on d87 (native Windows) with a candidate of the change that landed as main `34894c78179`: the same 35 cases pass, the
+repositories served from `file:///<drive>:/tmp/…`.
+
+Not verified: `https://` remotes (only `file://` was served), submodules (not fetched), a re-add to a moved ref, a git older than the protocol that allows fetching an arbitrary
 commit, a registry dependency of a git package (refused, not resolved), a git dependency of a registry package, a lock whose
 pruned entries are no longer needed (an entry nobody wants is replaced, never removed), a project that has two versions
 side by side.
@@ -1425,9 +1460,9 @@ cache directory without hashing it again (see Verified below). Checked once is n
 | Command | Behavior |
 |---|---|
 | `msc init <name>` | Scaffold the two-line graph `build.ms` (`export default executable({ entry: path("src/index.ms") })`) and `src/index.ms` ending in a bare `main();`, so `msc build` / `msc run` take the project without a file argument. Measured 2026-11-10 on a candidate of tree `97f6320958bf`: `msc build` printed `Built index → <dir>/out/index`, `msc run` printed `hello, metascript!`. |
-| `msc add <spec> [-D]` | Add a dep to `deps` (or `devDeps` with `-D`) in `build.ms`, then install commands. Spec: `name` (registry latest), `name@1.2.3`, `name@file:path`; a `git:` source is refused. Also rewrites `msc.lock` for registry. |
+| `msc add <spec> [-D]` | Add a dep to `deps` (or `devDeps` with `-D`) in `build.ms`, then install commands. Spec: `name` (registry latest), `name@1.2.3`, `name@file:path`, `name@git:<url>@<ref>` (see `msc.lock`). Also rewrites `msc.lock` for registry and git. |
 | `msc remove <name>` | Remove the dep from `build.ms` + `msc.lock`, then prune its shims from `.msc/bin/`. `-g <name>` removes a global install (manifest + `~/.metascript/bin/` shim). |
-| `msc install` | Verify locked deps are present, install commands into `.msc/bin/`; refuses git entries, transitive registry deps, a missing `msc.lock` and a registry/git dep it has no entry for. `-g <spec>` = global (see shims). |
+| `msc install` | Verify locked deps are present, install commands into `.msc/bin/`; fetches a git entry missing from the cache at its locked commit and checks the tree of one that is there (see `msc.lock`); refuses transitive registry deps, a missing `msc.lock` and a registry/git dep it has no entry for. `-g <spec>` = global (see shims). |
 | `msc x <cmd> [args…]` | Run a declared command. No argument lists them. |
 | `msc publish [--dry-run]` | Pack `package.files`/`package.ignore` selection and upload with the stored token; the metadata sent to the registry carries `bin`, so the registry can show which commands a package installs (server-side exposure pending — `.inbox/landing/pkg-bin-metadata.md`). `--dry-run` prints the resolved list — measured: `files: 3 … build.ms, src/index.ms, tooling/cli.ms`. |
 | `msc login` / `msc logout` | GitHub device-flow OAuth → registry bearer token in `~/.metascript/credentials` (mode 0600); logout revokes server-side then truncates. |
@@ -1440,8 +1475,8 @@ Publish metadata (`description`, `license`, `repository`, `homepage`, `keywords`
 `bin`) and file selection (`files`, `ignore` — `.gitignore`-subset globs; `.git/`, `out/`,
 `.msc/`, `msc.lock`, `.env*` and friends are always excluded) live on the `package` block.
 `~/.metascript/cache/` holds registry archives (`download/registry/<name>/<version>.zip`) and their
-extracted files (`extracted/`); `src/compiler/package/cache.ms` owns the layout and also names git
-paths, which nothing writes yet. No command binary lives there.
+extracted files (`extracted/`), and the tree of each git dependency (`extracted/<url>@<commit>/`);
+`src/compiler/package/cache.ms` owns the layout. No command binary lives there.
 
 ## Verified / not verified
 
