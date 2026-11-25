@@ -72,6 +72,29 @@ test "a guest calls the routines its interpreter was given, and another interpre
 	}
 }
 
+const SIGNING_GUEST = `import { randomBytesSync, toHex } from "std/crypto";\n`
+	+ `import { Ed25519PrivateKey, sign } from "std/crypto/ed25519";\n`
+	+ `const seed = new Array<uint8>(32);\n`
+	+ `for (let i = 0; i < 32; i++) seed[i] = i as uint8;\n`
+	+ `const drawn = randomBytesSync(8);\n`
+	+ `console.log(drawn.ok ? drawn.value.length : -1);\n`
+	+ `const key = Ed25519PrivateKey.fromSeedSync(seed);\n`
+	+ `if (key.ok) {\n`
+	+ `	const exported = key.value.publicKey().exportSync();\n`
+	+ `	if (exported.ok) console.log(toHex(exported.value));\n`
+	+ `	const signed = await sign(key.value, "abc");\n`
+	+ `	if (signed.ok) console.log(toHex(signed.value));\n`
+	+ `}\n`;
+
+test "a sandboxed guest given no routine draws random bytes and signs with Ed25519 to the compiled tier's bytes" {
+	const file = guestFile(SIGNING_GUEST);
+	const output = evaluated(opened(machineSystem()), file);
+	assert output == "8\n"
+		+ "03a107bff3ce10be1d70dd18e74bc09967e4d6309ba50d5f1ddc8664125531b8\n"
+		+ "cc46d62d3754f41754b27b6ea2cb2c272bafa7a5a1f6062bd060f414e50caaeac2da66ad39cef4424a90236ea907b7d8057e3443dc5abfc9986967ee7213a407\n", output;
+	removeAll(file.slice(0, file.lastIndexOf("/")));
+}
+
 test "two interpreters given the same routine name each call their own, and one given none calls the process's" {
 	implementRoutine("embedRoutines.greet", (args: RaiserValue[]): RaiserValue => boxString(`process ${unboxInt(args[0])}`));
 	implementRoutineInPlace("embedRoutines.scaled", (vm: RaiserVM): void => { hostReturnInt(vm, hostArgInt(vm, 0)); });

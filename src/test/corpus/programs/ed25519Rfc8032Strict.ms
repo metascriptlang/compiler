@@ -8,7 +8,6 @@
 // @stdout: small-order false false
 // @stdout: small-order R false
 // @exit: 0
-// @skip-raiser: the raiser std/crypto carries only the string-encoded hash family; none of these Buffer APIs
 
 import { Buffer } from "std/core/buffer";
 import { CryptoError, Ed25519PrivateKey, Ed25519PublicKey, sign, verify } from "std/crypto/ed25519";

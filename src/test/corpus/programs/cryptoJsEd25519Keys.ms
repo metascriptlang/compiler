@@ -9,7 +9,6 @@
 // @stdout: wrong sizes refused true true true
 // @stdout: malleated S refused false honest S accepted true
 // @exit: 0
-// @skip-raiser: the raiser std/crypto carries only the string-encoded hash family; none of these Buffer APIs
 import { Buffer } from "std/core/buffer";
 import { CryptoError, Ed25519PrivateKey, Ed25519PublicKey, sign, verify } from "std/crypto/ed25519";
 import { toHex } from "std/crypto";
