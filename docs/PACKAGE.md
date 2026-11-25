@@ -1247,7 +1247,7 @@ what identity is made of; the rest is registry metadata shown by `msc publish`.
 |---|---|---|
 | `"file:../libpkg"` | local folder, relative to the project root or absolute | none — `build.ms` is the whole truth |
 | `"1.2.3"` | registry, **exact minimum version** | `msc.lock` |
-| `"git:github.com/owner/repo@v1.2.3"` | a tag, branch or 40-character commit of `https://github.com/owner/repo`; `git:file:///abs/repo.git@ref` names a local repository | `msc.lock` |
+| `"git:github.com/owner/repo@v1.2.3"` | a tag, branch or 40-character commit of `https://github.com/owner/repo`; `git:file:///abs/repo.git@ref` names a local repository; `git:https://…` is refused (the scheme is implied) | `msc.lock` |
 
 There are no range operators — `^`, `~`, `>=`, `*` are errors, by design. A registry dep resolves
 the version `msc.lock` names for it and nothing else: there is no Maximum Version Selection, and
@@ -1303,6 +1303,30 @@ cases pass: an annotated tag, a lightweight tag and a sha lock the same commit a
 by name (`msc run --target=raiser`); install with the right cached tree runs with the remote gone and does not fetch; a
 tampered cache file and a tampered lock hash are each refused naming both hashes.
 
+Over `https://`, measured 2026-11-25 on rtx (Linux x86_64) with a candidate built by msc `5bacb4cbb` from the tree of this
+change, HOME a temp dir, `GIT_CONFIG_GLOBAL=/dev/null`, github.com, the unchanged tree for the control rows. Repositories:
+`sindresorhus/is-plain-obj` (annotated tags, `main`; `git rev-parse v4.1.0^{tree}` is `4975816844d03d9046ee73f44594c9b847415499`)
+and `mathiasbynens/he` (lightweight tag):
+
+| command | result |
+|---|---|
+| `msc add plain@git:github.com/sindresorhus/is-plain-obj@v4.1.0` (annotated tag) | exit 0, commit `68e8cc77…`, `sha256-UeynBwhQuBmTYW5DgRb2NrNEk2j9YeSij05AMPmIAWg=` |
+| same repository `@68e8cc77bb1bbd0bf7d629d3574b6ca70289b2cc` (sha) | same commit and `integrity` as the tag; one cache directory |
+| same repository `@main` (branch) | commit `666df7c1…`, its own cache directory |
+| `msc add he@git:github.com/mathiasbynens/he@v1.2.0` (lightweight tag) | commit `36afe179…`, `sha256-LIu6u86427/FqVlCKYWcOvUe/MPOYfUm+USkk0JYQXQ=` |
+| `msc install` in a fresh HOME from that lock | fetched by commit at depth 1, `all 1 dependencies OK`, 1.07 s |
+| `msc install` again, `HTTPS_PROXY`/`ALL_PROXY` at `127.0.0.1:1` | `all 1 dependencies OK`, no `fetching` line; with an empty cache the same proxy gives `git fetch … failed: … Failed to connect to github.com port 443 via 127.0.0.1`, exit 1 |
+| ref `v99.9.9` | `ref not found: v99.9.9 in https://github.com/sindresorhus/is-plain-obj`, exit 1 |
+| sha `0123…4567` that the remote lacks | `git fetch … failed: fatal: remote error: upload-pack: not our ref …`, exit 1 |
+| host `no-such-host.invalid` | `git ls-remote … failed: … Could not resolve host`, exit 1 |
+| repository that does not exist, from a terminal | before this change `ls-remote` ran with prompts on and blocked on `Username for 'https://github.com':` until killed (exit 124 after 30 s); every git call now runs with `GIT_TERMINAL_PROMPT=0` (`runGit`) and exits 1 at once with `could not read Username for 'https://github.com': terminal prompts disabled` |
+| `git:https://github.com/…@v4.1.0` | before this change `git ls-remote https://https://github.com/…: Could not resolve host: https`; now refused at the spec with the short form to write, nothing fetched, `build.ms` unchanged |
+
+One repository written two ways that both work gets a second lock `url` and a second cache directory, with the same
+commit and `integrity`: `github.com/o/r` and `github.com/o/r.git`, and `GitHub.com/o/r` (the cache path keeps the host's
+case). The url is the key; msc does not normalise it.
+
+
 `msc install` fails (exit 1, naming the dep) when a git entry has no `url`, `commit` and `integrity`, when a registry
 entry needs a package with no entry of its own, when `build.ms` names a registry or git dep and `msc.lock` is missing
 or unreadable, and when a valid `msc.lock` has no entry for a dep of `deps` or `devDeps`:
@@ -1338,7 +1362,7 @@ percent-encoded, so two urls never share a directory (`urlDirsOn` in `src/compil
 on d87 (native Windows) with a candidate of the change that landed as main `34894c78179`: the same 35 cases pass, the
 repositories served from `file:///<drive>:/tmp/…`.
 
-Not verified: `https://` remotes (only `file://` was served), submodules (not fetched), a re-add to a moved ref, a git older than the protocol that allows fetching an arbitrary
+Not verified: an import of a dependency fetched over `https://` (no neutral public repository holds `.ms` sources; the https rows above stop at lock and install), `https://` on Windows and macOS, private repositories and credentials, a host that redirects, submodules (not fetched), a re-add to a moved ref, a git older than the protocol that allows fetching an arbitrary
 commit, a registry dependency of a git package (refused, not resolved), a git dependency of a registry package, a lock whose
 pruned entries are no longer needed (an entry nobody wants is replaced, never removed), a project that has two versions
 side by side.
