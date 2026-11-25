@@ -38,3 +38,29 @@ test "a struct that holds a view is a view: refused where a view is stored" {
 	}
 	assert missed.length == 0, missed.join("\n");
 }
+
+test "a module-level const view of a temporary is refused, one of a fixed const array compiles" {
+	const make = "function make(): uint8[] { const a = new Array<uint8>(4); return a; }\n";
+	const chunk = "struct Chunk { bytes: Readonly<Span<uint8>>; n: int32; }\n";
+	const refused = [
+		"const fromLiteral: Readonly<Span<uint8>> = [7, 8, 9];",
+		make + "const fromCall: Readonly<Span<uint8>> = make();",
+		"const wide: Readonly<Span<uint32>> = [1, 2];",
+		"const writable: Span<uint8> = [7, 8, 9];",
+		make + chunk + "const held: Chunk = { bytes: make(), n: 1 };",
+	];
+	const expected = "lives for the whole program and borrows from a temporary that ends when its module has loaded";
+	const missed: string[] = [];
+	for (const source of refused) {
+		const c = compileToCWithStd(source);
+		const js = compileProjectToJSWithStd([{ entryPath: "test/moduleView.ms", entrySource: source }], "test/moduleView.ms");
+		if (c.ok || c.error.indexOf(expected) < 0) missed.push(source + " — C: " + (c.ok ? "compiled" : c.error));
+		if (!js.startsWith("ERROR:") || js.indexOf(expected) < 0) missed.push(source + " — JS: " + js);
+	}
+	const fixed = "const fixed: uint8[3] = [7, 8, 9];\nconst view: Readonly<Span<uint8>> = fixed;\nconsole.log(view[1]);";
+	const fixedC = compileToCWithStd(fixed);
+	if (!fixedC.ok) missed.push(fixed + " — C: " + fixedC.error);
+	const fixedJs = compileProjectToJSWithStd([{ entryPath: "test/moduleView.ms", entrySource: fixed }], "test/moduleView.ms");
+	if (fixedJs.startsWith("ERROR:")) missed.push(fixed + " — JS: " + fixedJs);
+	assert missed.length == 0, missed.join("\n");
+}
