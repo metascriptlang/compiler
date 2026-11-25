@@ -37,7 +37,7 @@ export function parseGitSpec(spec: string): Result<GitSpec, string> {
 		return Result.err(`git source '${spec}' needs an explicit ref: git:<host>/<path>@<tag|sha>`);
 	}
 	const url = body.slice(0, at);
-	if (url.startsWith("https://") || url.startsWith("http://")) {
+	if (url.includes("://") && !url.startsWith("file://")) {
 		return Result.err(`git source '${spec}' names a scheme; write git:<host>/<path>@<tag|sha> (https is implied), e.g. git:github.com/owner/repo@ref`);
 	}
 	return Result.ok({ url, ref: body.slice(at + 1, body.length) });
@@ -62,10 +62,9 @@ function gitFailure(what: string, error: ProcessError): string {
 	return `git ${what} failed: ${detail != "" ? detail : error.message}`;
 }
 
-// Every git call runs non-interactive: a remote that wants credentials fails instead of prompting on the terminal.
-export function runGit(args: string[], cwd: string = ""): Result<string, ProcessError> {
+function runGit(args: string[]): Result<string, ProcessError> {
 	env.set("GIT_TERMINAL_PROMPT", "0");
-	return execFileCapture("git", args, cwd);
+	return execFileCapture("git", args);
 }
 
 function requireGit(): Result<void, string> {
@@ -215,6 +214,7 @@ test "a git source that names a scheme is refused with the short form to write" 
 	assert !refused.ok;
 	if (!refused.ok) assert refused.error.includes("git:https://github.com/acme/foo@v1") && refused.error.includes("git:github.com/owner/repo@ref");
 	assert !parseGitSpec("git:http://github.com/acme/foo@v1").ok;
+	assert !parseGitSpec("git:ssh://git@github.com/acme/foo@v1").ok;
 	const local = parseGitSpec("git:file:///tmp/foo.git@v1");
 	assert local.ok;
 	if (local.ok) assert local.value.url == "file:///tmp/foo.git";
