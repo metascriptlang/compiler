@@ -16,7 +16,7 @@ import { skipConvDfa } from "./alias";
 import { RcInfo, RcKind, noRcInfo } from "./classify";
 import { returnsBorrow } from "../codegen/c/types";
 import { makeNumber, makeString } from "../checker/literalNodes";
-import { boundElement, isUncountedElement, isSinkTypeForParam, isStructType, isUnownedRef, unownedElementOf, unwrapRefNullUnion, withoutUnowned, heldBeyond, opensToHeld, classDistance, createArray, createFunction, createGenericParam, createUnion, int32Type, nullType, isReadonlyView, isSendableFunction, stringType, withoutReadonlyView } from "../checker/types";
+import { boundElement, peelTransparentInstance, skipModifier, isUncountedElement, isSinkTypeForParam, isStructType, isUnownedRef, unownedElementOf, unwrapRefNullUnion, withoutUnowned, heldBeyond, opensToHeld, classDistance, createArray, createFunction, createGenericParam, createUnion, int32Type, nullType, isReadonlyView, isSendableFunction, stringType, withoutReadonlyView } from "../checker/types";
 import { isAssignable, sameType } from "../checker/compat";
 import { generatedRef, isRuntimeProcSym, makeAssign, makeBlock, makeCall, makeCallResolved, makeExprStmt, makeFnDecl, makeIdentResolved, makeReturn } from "../transform/util";
 import { spanSources } from "../transform/lowering/spanLower";
@@ -1128,11 +1128,27 @@ function returnsFreshObject(w: WriteEffects, s: WriteSummary, body: Node, fresh:
 	return sawFresh && allFresh;
 }
 
+function calleeFormals(call: Node): readonly Unowned<Type>[] | null {
+	const sym = call.resolvedSym;
+	return sym != null && sym.symbolType != null && sym.symbolType.kind == TypeKind.Function ? sym.symbolType.typeChildren : null;
+}
+
+function writesValueArrayInPlace(formal: Type | null, a: Node | null): boolean {
+	const shared = formal != null ? skipModifier(formal) ?? formal : null;
+	if (shared == null || shared.kind != TypeKind.Ref || shared.typeReturn == null || shared.typeReturn.kind != TypeKind.Array) return false;
+	return a != null && a.nodeType != null && peelTransparentInstance(a.nodeType).kind == TypeKind.Array;
+}
+
 function addressWrites(w: WriteEffects, s: WriteSummary, call: Node, params: Symbol[] | null, inCtor: boolean): void {
 	const args = (call.data as CallExprData).arguments;
+	const formals = calleeFormals(call);
 	for (let i = 0; i < args.length; i += 1) {
 		const a = args[i];
-		if (a == null || a.kind != NodeKind.HiddenAddr) continue;
+		if (a == null) continue;
+		if (a.kind != NodeKind.HiddenAddr) {
+			if (formals != null && i < formals.length && writesValueArrayInPlace(formals[i], a)) writeTarget(w, s, a, params, inCtor, null);
+			continue;
+		}
 		writeTarget(w, s, a, params, inCtor, null);
 		const storage = (a.data as HiddenDerefData).expr.nodeType;
 		if (isArrayStorage(storage)) addSlot(s, heldSlot(w, i == 0 && appendsTo(call) ? APPEND_SLOT : ELEMENT_SLOT, storage));
@@ -1685,7 +1701,7 @@ export function borrowedArgsToCopy(w: WriteEffects, call: Node, defs: LocalDefs 
 	let any = false;
 	const passedByAddress = (a: Node | null, at: number): boolean => {
 		const toRefParam = formals != null && formals[at] != null && formals[at].kind == TypeKind.Var;
-		return a != null && (toRefParam || a.kind == NodeKind.HiddenAddr || (at == 0 && receiverByAddress));
+		return a != null && (toRefParam || a.kind == NodeKind.HiddenAddr || (at == 0 && receiverByAddress) || (formals != null && writesValueArrayInPlace(formals[at], a)));
 	};
 	const addressedRoots: Symbol[] = [];
 	for (let k = 0; k < args.length; k += 1) {
