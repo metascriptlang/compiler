@@ -5,7 +5,7 @@
 //
 // The RcInfo result carries enough info to emit the correct AST calls.
 
-import { isUnownedSlot, isReadonlyUnownedSlot, isPlainFunctionPointer, peelTransparentInstance, distinctBody, distinctLayerBody, isPrimitiveKind, hasAsgnFlag, isAwaitable, isAtomicRef, createPrimitive, createStruct, createArray, createFunction, createClosureType, createPtr, createRef, createUnion, createStringLiteral, numberType, stringType, booleanType, voidType, nullType, unknownType, unwrapRefNullUnion, isAllStringLiteralUnion, tupleTypeName, duVariantRegistry, isCountedRef, isUncountedElement, createPromise, isMaybeType, unwrapMaybeType, isIteratorResult, isStructType, setRepr, instantiateGenericBody, genericParamsOf, createUnionInOrder, spelled, markDuVariant, isReadonlyArray, isReadonlyView, isSendableFunction, readonlyCountedElement } from "../checker/types";
+import { isUnownedSlot, isReadonlyUnownedSlot, isPlainFunctionPointer, peelTransparentInstance, distinctBody, distinctLayerBody, isPrimitiveKind, hasAsgnFlag, isAwaitable, isAtomicRef, createPrimitive, createStruct, createArray, createFunction, createClosureType, createPtr, createRef, createUnion, createStringLiteral, numberType, stringType, booleanType, voidType, nullType, unknownType, unwrapRefNullUnion, isAllStringLiteralUnion, tupleTypeName, duVariantRegistry, isCountedRef, isForeignPointer, isUncountedElement, createPromise, isMaybeType, unwrapMaybeType, isIteratorResult, isStructType, setRepr, instantiateGenericBody, genericParamsOf, createUnionInOrder, spelled, markDuVariant, isReadonlyArray, isReadonlyView, isSendableFunction, readonlyCountedElement } from "../checker/types";
 import { hasFlag, setFlag, SymbolFlag, makeSymbol } from "../checker/symbol";
 import { isSlotUnion, storesUnionTag } from "../checker/fit";
 import { TransformContext, NameSet, createNameSet, nameSetAdd, nameSetContains, createTransformContext } from "../transform/context";
@@ -448,6 +448,7 @@ export function classifyType(t: Type | null, ctx: TransformContext, requireOps: 
 			// messages are still in flight. Pony parity: actors are never GC'd while
 			// reachable; Malebolgia parity: concurrency primitives bypass GC entirely.
 			if (t.sym != null && t.sym.symbolKind == SymbolKind.Actor) return noRcInfo();
+			if (isForeignPointer(t)) return noRcInfo();
 			if (isAtomicRef(t)) return makeRcInfo(RcKind.Ref, "", "msAtomicDecref", "msAtomicIncref", "msPtrWasMoved", "", false);
 			// Reference atomicRefOp (liftdestructors.nim:725): cyclic ops — which unregister
 			// from the ORC rootset BEFORE the destructor (:748) — only for pointees that can
@@ -523,6 +524,7 @@ export function classifyType(t: Type | null, ctx: TransformContext, requireOps: 
 				// C-library allocation with no ms header) corrupts memory.
 				if (refInner.kind == TypeKind.Ptr || refInner.kind == TypeKind.Cursor || refInner.kind == TypeKind.CString) return noRcInfo();
 				if (refInner.sym != null && refInner.sym.symbolKind == SymbolKind.Actor) return noRcInfo();
+				if (isForeignPointer(refInner)) return noRcInfo();
 				if (isAtomicRef(refInner)) return makeRcInfo(RcKind.Ref, "", "msAtomicDecref", "msAtomicIncref", "msPtrWasMoved", "", false);
 				if (isAwaitable(refInner) && !canFormAcycle(t, ctx.cyclicCache, ctx.acyclicCache)) return makeRcInfo(RcKind.Ref, "", "msDecrefFuture", "msIncref", "msPtrWasMoved", "", false);
 				return countedRefInfo(canFormAcycle(t, ctx.cyclicCache, ctx.acyclicCache), isReadonlyView(t) || isReadonlyView(refInner) || isReadonlyArray(refInner));

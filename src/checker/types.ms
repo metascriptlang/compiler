@@ -5363,11 +5363,16 @@ export function arrayElementNeedsCleanup(elem: Type): boolean {
 	return false;
 }
 
+export function isForeignPointer(t: Readonly<Type | null>): boolean {
+	return t != null && t.kind == TypeKind.Ref && t.sym != null && t.sym.symbolKind == SymbolKind.Class
+		&& t.sym.symFlags.has(SymbolFlag.ImportC) && !t.sym.modulePath.endsWith(".jms");
+}
+
 export function isCountedRef(t: Readonly<Type | null>): boolean {
 	if (t == null || isPrimitiveKind(t.kind)) return false;
 	return match (t.kind) {
 		TypeKind.BigInt | TypeKind.Unknown => true,
-		TypeKind.Ref => t.sym == null || t.sym.symbolKind != SymbolKind.Actor,
+		TypeKind.Ref => (t.sym == null || t.sym.symbolKind != SymbolKind.Actor) && !isForeignPointer(t),
 		TypeKind.GenericInstance => {
 			if (isAwaitable(t)) return true;
 			const body = distinctBody(t);
@@ -5378,7 +5383,7 @@ export function isCountedRef(t: Readonly<Type | null>): boolean {
 		TypeKind.Distinct | TypeKind.Sink => isCountedRef(t.typeReturn),
 		TypeKind.Union => {
 			const inner = unwrapRefNullUnion(t);
-			return inner != null && inner.kind != TypeKind.Ptr
+			return inner != null && inner.kind != TypeKind.Ptr && !isForeignPointer(inner)
 				&& (inner.sym == null || inner.sym.symbolKind != SymbolKind.Actor);
 		},
 		_ => false,
@@ -5399,7 +5404,7 @@ export function isClassOrArrayRef(t: Readonly<Type | null>): boolean {
 export function isUncountedElement(elem: Readonly<Type | null>): boolean {
 	if (elem == null) return false;
 	const bare = elem.kind == TypeKind.Union ? unwrapRefNullUnion(elem) : elem;
-	return bare != null && (bare.kind == TypeKind.Cursor || (bare.kind == TypeKind.Ptr && !isCountedRef(bare.typeReturn)));
+	return bare != null && (bare.kind == TypeKind.Cursor || (bare.kind == TypeKind.Ptr && !isCountedRef(bare.typeReturn)) || isForeignPointer(bare));
 }
 
 export function boundElement(formals: readonly Unowned<Type>[], i: int32, args: Node[], receiverFormal: Type | null, callee: Node): Type | null {
