@@ -5,6 +5,7 @@ import { isMaybeType, isNoThrowFunction, peelTransparentInstance } from "./types
 import { DispatchRegistry, createDispatchRegistry, dispatchEntryFor, dispatchOverridesFor } from "./context";
 import { getOpByKeyIn, hookOps } from "../codegen/c/types";
 import { buildModuleNameRoots, ModuleNameRoots } from "../codegen/c/names";
+import { enterLowerReads, leaveLowerReads, lowerOracleOn, lowerSymKey, recordLowerRead } from "../compiler/transam/lowerReads";
 
 enum CallRaise { Never, Can, AsBody }
 
@@ -462,7 +463,26 @@ function unseenOrRaisingBaseRaisesDerived(): void {
 	}
 }
 
-export function inferRaises(programs: Node[], dispatchRegistry: DispatchRegistry, classesHoldRoutines: boolean = false, reloadable: boolean[] = []): void {
+function recordRaiseReads(unitPaths: string[]): void {
+	let entered: int32 = -1;
+	let before = "";
+	for (let i = 0; i < _calls.length; i += 1) {
+		const call = _calls[i];
+		const callee = call.kind == NodeKind.NewExpr ? newTarget(call) : walkedClassBaseOfSuperCall(call, _callOwners[i]) ?? calleeTarget(_tables, call);
+		if (callee == null) continue;
+		if (_callUnits[i] != entered) {
+			if (entered >= 0) leaveLowerReads(before);
+			entered = _callUnits[i];
+			before = enterLowerReads(unitPaths[entered]);
+		}
+		const reached = _routines.get(callee);
+		if (reached != null) recordLowerRead(unitPaths[reached.unit], "raises", lowerSymKey(reached.sym), `${_callVerdicts[i] as number}${reached.raises ? "1" : "0"}`);
+		else recordLowerRead(callee.modulePath, "raises", `${callee.modulePath}:${callee.name}`, `${_callVerdicts[i] as number}-`);
+	}
+	if (entered >= 0) leaveLowerReads(before);
+}
+
+export function inferRaises(programs: Node[], dispatchRegistry: DispatchRegistry, classesHoldRoutines: boolean = false, reloadable: boolean[] = [], unitPaths: string[] = []): void {
 	resetRaises(dispatchRegistry);
 	resetWalk();
 	_classesHoldRoutines = classesHoldRoutines;
@@ -494,6 +514,7 @@ export function inferRaises(programs: Node[], dispatchRegistry: DispatchRegistry
 	}
 	spreadErrorFlagReads();
 	markWalkedCalls();
+	if (lowerOracleOn() && unitPaths.length == programs.length) recordRaiseReads(unitPaths);
 	resetWalk();
 }
 

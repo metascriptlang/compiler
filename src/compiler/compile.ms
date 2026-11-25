@@ -5137,7 +5137,7 @@ resetLiftedOps();
 	}
 	if (unitsMode != "load" && !session.keep && !opts.isHcr && gcModeOf(opts.gcMode) == GcMode.Drc) {
 		const trees = staged.map((st: { at: int32, job: A2Job, tree: Node }): Node => st.tree);
-		inferRaises(trees, graph.dispatchRegistry);
+		inferRaises(trees, graph.dispatchRegistry, false, [], staged.map((st: { at: int32, job: A2Job, tree: Node }): string => st.job.modPath));
 		inferSinkParams(trees, staged.map((st: { at: int32, job: A2Job, tree: Node }): TransformContext => st.job.nativeCtx!));
 		noteProgramEdgeReads(writeTables, trees);
 		noteProgramWrittenFields(writeTables, trees);
