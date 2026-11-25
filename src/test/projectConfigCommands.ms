@@ -529,6 +529,9 @@ record("a node above --maxrss stops the build before anything runs", "huge: decl
 const greedy = errorLine(run(bounded, ["build", "--colors=off", "greedy"]));
 record("a command that peaks above its maxRss fails the build", "peaked above maxRss of 19 MiB", greedy.includes(" peaked at ") && greedy.endsWith("above its declared maxRss of 19 MiB") ? "peaked above maxRss of 19 MiB" : greedy);
 record("a command far below its maxRss passes though msc itself holds more", "passed", passes(run(bounded, ["build", "--colors=off", "modest"])));
+const launched = execFileCapture("sh", ["-c", "held=$(head -c 200000000 /dev/zero | tr '\\0' a); exec \"$0\" build --colors=off greedy", compiler], bounded);
+record("a command that peaks above its maxRss fails the build though the process that became msc had held more than the command", "peaked",
+	launched.ok ? `passed: ${launched.value.trim()}` : errorLine(launched.error.output + launched.error.errorOutput).includes(" peaked at ") ? "peaked" : launched.error.output + launched.error.errorOutput);
 const modestPeak = run(bounded, ["build", "--colors=off", "--summary=all", "modest"]).split("\n").filter((l: string): boolean => l.startsWith("modest "));
 record("the summary names a command's own peak, never the one it inherited from msc", "modest success", modestPeak.length == 1 && modestPeak[0].includes(" success") && modestPeak[0].includes("MaxRSS") == (platform != "linux") ? "modest success" : modestPeak.join("|"));
 const aboveTotal = errorLine(run(bounded, ["build", "--colors=off", "huge"]));

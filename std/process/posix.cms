@@ -119,6 +119,27 @@ when (posix) {
 		ref pid: int32, file: cstring, ref fa: FileActions, ref attr: SpawnAttr, argv: Ptr<cstring>, envp: Ptr<cstring>,
 	): int32;
 
+	when (linux || android) {
+		extern const O_RDONLY: int32;
+		extern const O_CLOEXEC: int32;
+		extern function cOpen(path: cstring, flags: int32): int32 from "open";
+		extern function cStrstr(at: Readonly<Ptr<uint8>>, needle: cstring): Ptr<uint8> | null from "strstr";
+		extern function cStrtoll(at: Readonly<Ptr<uint8>>, end: Ptr<void> | null, base: int32): int64 from "strtoll";
+
+		function ownHighWater(): int64 {
+			const fd = cOpen("/proc/self/status", O_RDONLY | O_CLOEXEC);
+			if (fd < 0) return 0;
+			let buf: uint8[4096] = [];
+			const at = (buf as Span<uint8>) as Ptr<uint8>;
+			const n = cRead(fd, at, 4095);
+			cClose(fd);
+			if (n <= 0) return 0;
+			buf[n as int32] = 0;
+			const found = cStrstr(at, "VmHWM:");
+			return found == null ? 0 : cStrtoll(found + 6, null, 10) * 1024;
+		}
+	}
+
 	when (macos || ios) {
 		@include("crt_externs.h");
 		extern function _NSGetEnviron(): Ptr<Ptr<cstring>>;
@@ -715,12 +736,13 @@ when (posix) {
 			this.inheritedPeak = 0;
 			this.closed = false;
 			when (linux || android) {
+				this.inheritedPeak = ownHighWater();
 				let self: Rusage = { ru_maxrss: 0 };
-				if (getrusage(RUSAGE_SELF, self) == 0) this.inheritedPeak = self.ru_maxrss * 1024;
+				if (this.inheritedPeak == 0 && getrusage(RUSAGE_SELF, self) == 0) this.inheritedPeak = self.ru_maxrss * 1024;
 			}
 		}
 
-		// ru_maxrss counts kilobytes on Linux and the BSDs, bytes on Darwin; a Linux child's count starts from this process's peak.
+		// ru_maxrss counts kilobytes on Linux and the BSDs, bytes on Darwin; a Linux child's count starts from this process's own high-water mark.
 		private record(status: int32, usage: Readonly<Rusage>): void {
 			this.reaped = true;
 			this.rawStatus = status;
