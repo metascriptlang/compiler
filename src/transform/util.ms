@@ -677,7 +677,7 @@ type Bound = { sym: Symbol, ofLength: boolean, kind: TypeKind };
 type Proof = { ranges: CounterRange[], facts: GuardFacts, consts: HashMap<Symbol, Node> | null, routine: Node | null, wide: boolean };
 
 const maxOffset: int64 = 2147483647;
-const maxConstant: int64 = 1099511627776;
+const maxConstant: int64 = 9007199254740991;
 const castCeiling: int64 = 4611686018427387904;
 
 // `wide` lets a proof drop the check of an Int64 sum; the JS lowering has no plain Int64 add to leave behind, so only native passes it

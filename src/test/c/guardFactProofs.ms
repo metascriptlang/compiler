@@ -96,7 +96,8 @@ test "an integer conversion the facts keep inside the target has no range check"
 function toI32(x: int64): int32 { if (x < 0 || x > 2147483647) return -1; return x as int32; }
 function toI32Float(x: number): int32 { if (!(x >= 0 && x <= 1000)) return -1; return x as int32; }
 function toI64Float(x: number): int64 { if (!(x >= 0 && x <= 4000000000)) return -1; return x as int64; }
-function main(): void { console.log(toI32(5), toI32Float(5), toI64Float(5)); }`);
+function toI64Safe(x: number): int64 { if (!(x >= -9007199254740991 && x <= 9007199254740991)) return -1; return x as int64; }
+function main(): void { console.log(toI32(5), toI32Float(5), toI64Float(5), toI64Safe(5)); }`);
 	assert c != "";
 	assert !c.contains("msCheckRange"), c;
 }
@@ -108,6 +109,7 @@ test "a conversion the facts do not keep inside the target keeps its range check
 		["function f(x: int64): int32 { if (x < 0 || x > 5) { x = 1; } return x as int32; }", "msCheckRangeI32("],
 		["function f(x: number): int32 { if (x < 0 || x > 1000) return -1; return x as int32; }", "msCheckRangeI32("],
 		["function f(x: number): int64 { if (!(x >= 0)) return -1; return x as int64; }", "msCheckRangeI64("],
+		["function f(x: number): int64 { if (!(x >= 0 && x <= 9007199254740992)) return -1; return x as int64; }", "msCheckRangeI64("],
 	]) {
 		const c = emitted(body + "\nfunction main(): void { console.log(f(5)); }");
 		assert c != "" && c.contains(check), body;
