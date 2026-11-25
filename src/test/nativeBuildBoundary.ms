@@ -2045,7 +2045,7 @@ function runTestTiming(): void {
 	const timed = command(
 		dir,
 		"timed",
-		"bash",
+		"sh",
 		[
 			"-c", "exec \"$@\" 2>&1", "test-timing", compiler,
 			"test", "--tests-in-dir", "--time", "timing.ms",
