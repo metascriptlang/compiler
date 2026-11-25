@@ -56,17 +56,15 @@ class SocketTransport extends TlsTransport {
 	timedOut: boolean;
 	/** The async operations' wait for each receive, in ms; 0 waits as long as the peer does. */
 	waitMs: int32;
-	/** While true, the client's writes wait in `outbox` for an async operation to send them. */
-	queued: boolean;
-	outbox: uint8[][];
+	/** When set, the client's writes wait here for an async operation to send them. */
+	outbox: uint8[][] | null;
 
 	constructor(fd: int32, waitMs: int32 = 0) {
 		super();
 		this.fd = fd;
 		this.timedOut = false;
 		this.waitMs = waitMs;
-		this.queued = false;
-		this.outbox = [];
+		this.outbox = null;
 	}
 
 	receive(maxBytes: int32): Buffer {
@@ -77,8 +75,9 @@ class SocketTransport extends TlsTransport {
 
 	send(data: Readonly<uint8[]>): boolean {
 		const bytes: uint8[] = [...data];
-		if (this.queued) {
-			this.outbox.push(bytes);
+		const outbox = this.outbox;
+		if (outbox != null) {
+			outbox.push(bytes);
 			return true;
 		}
 		return sendSocket(this.fd, bytes) == bytes.length;
@@ -88,13 +87,13 @@ class SocketTransport extends TlsTransport {
 // The async operations feed the client only records already received and queue what it writes, so the
 // client never waits on the socket: the socket is awaited around it.
 function queueSends(transport: SocketTransport): void {
-	transport.queued = true;
+	transport.outbox = [];
 }
 
 async function flushSends(transport: SocketTransport): Promise<boolean> {
 	const outbox = transport.outbox;
-	transport.queued = false;
-	transport.outbox = [];
+	transport.outbox = null;
+	if (outbox == null) return true;
 	for (const bytes of outbox) {
 		if (await sendAsync(transport.fd, bytes) != bytes.length) return false;
 	}
