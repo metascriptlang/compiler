@@ -375,7 +375,10 @@ export function requireOpByKey(t: Type, op: AttachedOp): Symbol {
 
 export function aliasOpByKey(orig: Type, canon: Type, op: AttachedOp): void {
 	const sym = viewedOp(opKey(canon, op));
-	if (sym != null) recordOp(opKey(orig, op), sym, false);
+	if (sym == null) return;
+	const key = opKey(orig, op);
+	if (_opModule != "" && viewedOp(key) == sym) return;
+	recordOp(key, sym, false);
 }
 
 export function opByKey(key: string): Symbol | null {
