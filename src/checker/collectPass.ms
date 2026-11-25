@@ -1458,8 +1458,15 @@ function exportPreludeModule(ctx: CheckerContext, specifier: string): void {
 	}
 }
 
+function preludeBuildExportOf(ctx: CheckerContext, specifier: string, name: string): ExportedSymInfo | null {
+	return findExportedSymbol(ctx.exportRegistry, resolveImportSourcePath(ctx, specifier), name);
+}
+
 function preludeExportOf(ctx: CheckerContext, specifier: string, name: string): Symbol | null {
-	if (ctx.preludeCtx == null) return lookupSymbol(ctx.table, name);
+	if (ctx.preludeCtx == null) {
+		const info = preludeBuildExportOf(ctx, specifier, name);
+		return info != null ? info.sym : null;
+	}
 	const table = ctx.preludeCtx.preludeInterf.get(specifier);
 	if (table == null) return null;
 	for (const member of table) {
@@ -1468,9 +1475,9 @@ function preludeExportOf(ctx: CheckerContext, specifier: string, name: string): 
 	return null;
 }
 
-function importAliasedPreludeSym(ctx: CheckerContext, alias: string, name: string, sym: Symbol, nameLoc: SourceLocation, aliasLoc: SourceLocation, defNode: Node, markExported: boolean): Symbol {
+function importAliasedPreludeSym(ctx: CheckerContext, alias: string, name: string, specifier: string, sym: Symbol, nameLoc: SourceLocation, aliasLoc: SourceLocation, defNode: Node): Symbol {
 	const pre = ctx.preludeCtx;
-	const info = buildExportInfo(sym, pre.extensionRegistry, sym.modulePath, pre);
+	const info = pre != null ? buildExportInfo(sym, pre.extensionRegistry, sym.modulePath, pre) : preludeBuildExportOf(ctx, specifier, name)!;
 	const primary = importSymFromRegistry(ctx, alias, name, info, sym.modulePath, nameLoc, aliasLoc, defNode);
 	propagateImportedExtensions(ctx, alias, info, sym.modulePath, primary);
 	return primary;
@@ -1499,7 +1506,7 @@ function collectPreludeNames(ctx: CheckerContext, imp: ImportDeclData, node: Nod
 			if (reexport) exportSym(ctx, sym);
 			continue;
 		}
-		const aliased = importAliasedPreludeSym(ctx, alias, name, sym, loc, aliasLoc, node, reexport);
+		const aliased = importAliasedPreludeSym(ctx, alias, name, imp.importSource, sym, loc, aliasLoc, node);
 		if (reexport) exportSymAs(ctx, aliased, alias);
 	}
 }
