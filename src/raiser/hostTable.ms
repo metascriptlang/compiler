@@ -94,6 +94,10 @@ import { ExecFileResult } from "std/process/outcome";
 import { FetchOptions, HttpResponse, HttpError, fetch } from "std/core/fetch";
 import { ZipReader, ZipWriter } from "std/compress/zip";
 import { HashAlgorithm, init as cryptoInit, cleanup as cryptoCleanup, encodedHash, digestSync, isHashSupported } from "std/crypto/pure/coreNative";
+import { randomInto } from "std/crypto/pure/random";
+import { bytesOf } from "std/crypto/pure/bytes";
+import { wipeBytes } from "std/crypto/pure/secret";
+import { ed25519PublicFromSeed, ed25519Sign, ed25519Verify } from "std/crypto/pure/ed25519";
 
 // What a build records about the files, variables and processes compile-time code reaches; a loaded program records nothing.
 export interface CompileTimeObserver {
@@ -1189,6 +1193,49 @@ function _bridgeMsCryptoDigest(vm: RaiserVM): void {
 	for (let i: int64 = 0; i < size; i++) out[i] = bytes[i];
 }
 
+function _bridgeMsCryptoRandomBytes(vm: RaiserVM): void {
+	const size = hostArgInt(vm, 0);
+	if (size < 0 || size > 2147483647) {
+		raiseFromHost(`internal: the host function 'msCryptoRandomBytes' is asked for ${size} bytes`, true);
+		return;
+	}
+	const out = (hostReturnBytesToFill(vm, size) as Ptr<uint8>)[0..size];
+	try {
+		randomInto(out, size as int32);
+	} catch (e) {
+		raiseFromHost(e.message, false);
+	}
+}
+
+function _cryptoOctets(vm: RaiserVM, i: int32): uint8[] {
+	const data = hostArg(vm, i).kind == RaiserValueKind.String ? hostArgText(vm, i) : hostArgBytes(vm, i);
+	return bytesOf((data.at as Readonly<Ptr<uint8>>)[0..data.len]);
+}
+
+function _cryptoReturnBytes(vm: RaiserVM, bytes: Readonly<Span<uint8>>): void {
+	const size = bytes.length as int64;
+	const out = hostReturnBytesToFill(vm, size) as Ptr<uint8>;
+	for (let i: int64 = 0; i < size; i++) out[i] = bytes[i];
+}
+
+function _bridgeMsCryptoEd25519Public(vm: RaiserVM): void {
+	const seed = _cryptoOctets(vm, 0);
+	const publicKey = ed25519PublicFromSeed(seed);
+	wipeBytes(seed);
+	_cryptoReturnBytes(vm, publicKey);
+}
+
+function _bridgeMsCryptoEd25519Sign(vm: RaiserVM): void {
+	const seed = _cryptoOctets(vm, 0);
+	const signature = ed25519Sign(seed, _cryptoOctets(vm, 1), _cryptoOctets(vm, 2));
+	wipeBytes(seed);
+	_cryptoReturnBytes(vm, signature);
+}
+
+function _bridgeMsCryptoEd25519Verify(vm: RaiserVM): void {
+	hostReturnBool(vm, ed25519Verify(_cryptoOctets(vm, 0), _cryptoOctets(vm, 1), _cryptoOctets(vm, 2)));
+}
+
 // --- Macro Node child accessors ---
 // childCount/childAt (std/meta) traverse a Node's children BY INDEX on the
 // macro VM's flat wire, so a top-level helper
@@ -2033,6 +2080,10 @@ export function registerRuntimeHosts(): void {
 	registerHostFn("msCryptoCleanup",       _bridgeMsCryptoCleanup, HostCapability.Local);
 	registerHostFn("msCryptoHashString",    _bridgeMsCryptoHashString, HostCapability.Local);
 	registerInPlaceHostFn("msCryptoDigest", _bridgeMsCryptoDigest, HostCapability.Local);
+	registerInPlaceHostFn("msCryptoRandomBytes", _bridgeMsCryptoRandomBytes, HostCapability.Local);
+	registerInPlaceHostFn("msCryptoEd25519Public", _bridgeMsCryptoEd25519Public, HostCapability.Local);
+	registerInPlaceHostFn("msCryptoEd25519Sign", _bridgeMsCryptoEd25519Sign, HostCapability.Local);
+	registerInPlaceHostFn("msCryptoEd25519Verify", _bridgeMsCryptoEd25519Verify, HostCapability.Local);
 	registerInPlaceHostFn("msStringSplit",         _bridgeMsStringSplit, HostCapability.Pure);
 	registerInPlaceHostFn("msStringReplace",       _bridgeMsStringReplace, HostCapability.Pure);
 	registerInPlaceHostFn("msStringReplaceAll",    _bridgeMsStringReplaceAll, HostCapability.Pure);
