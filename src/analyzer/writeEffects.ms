@@ -583,6 +583,11 @@ function elementWrite(w: WriteEffects, s: WriteSummary, base: Node, stores: Node
 	else addSlot(s, heldSlot(w, ELEMENT_SLOT, base.nodeType));
 }
 
+function appendWrite(w: WriteEffects, s: WriteSummary, base: Node, appends: Node[] | null): void {
+	if (appends != null) appends.push(base);
+	else addSlot(s, heldSlot(w, APPEND_SLOT, base.nodeType));
+}
+
 function isAppend(name: string): boolean {
 	return name == "push" || name == "unshift" || name == "append";
 }
@@ -610,7 +615,7 @@ function arrayElementType(t: Type | null): Type | null {
 	return at != null && at.kind == TypeKind.Array ? at.typeReturn : null;
 }
 
-function nativeEffect(w: WriteEffects, s: WriteSummary, call: Node, sym: Symbol, stores: Node[] | null, argsLinked: boolean): void {
+function nativeEffect(w: WriteEffects, s: WriteSummary, call: Node, sym: Symbol, stores: Node[] | null, appends: Node[] | null, argsLinked: boolean): void {
 	if (isGeneratedProc(sym)) {
 		if (!argsLinked && passesFunctionValue(call)) markUnknown(s);
 		return;
@@ -618,17 +623,17 @@ function nativeEffect(w: WriteEffects, s: WriteSummary, call: Node, sym: Symbol,
 	const recv = receiverOf(call);
 	const args = (call.data as CallExprData).arguments;
 	if (recv != null && hasFlag(sym, SymbolFlag.ImportC) && isArrayStorage(recv.nodeType)) {
-		if (appendsTo(call)) addSlot(s, heldSlot(w, APPEND_SLOT, recv.nodeType));
+		if (appendsTo(call)) appendWrite(w, s, recv, appends);
 		else elementWrite(w, s, recv, stores);
 	}
 	for (let i = 0; i < args.length; i += 1) {
 		if (args[i] == null || !isArrayStorage(args[i].nodeType)) continue;
-		if (i == 0 && appendsTo(call)) addSlot(s, heldSlot(w, APPEND_SLOT, args[i].nodeType));
+		if (i == 0 && appendsTo(call)) appendWrite(w, s, args[i], appends);
 		else elementWrite(w, s, args[i], stores);
 	}
 	if (recv != null && !hasFlag(sym, SymbolFlag.ImportC)) {
 		const name = sym.name;
-		if (isAppend(name) && isArrayStorage(recv.nodeType)) addSlot(s, heldSlot(w, APPEND_SLOT, recv.nodeType));
+		if (isAppend(name) && isArrayStorage(recv.nodeType)) appendWrite(w, s, recv, appends);
 		else if (isMutatingArrayMethod(name) || name == "set" || name == "delete" || name == "clear" || name == "add") elementWrite(w, s, recv, stores);
 		return;
 	}
@@ -718,7 +723,7 @@ function envStoresOf(w: WriteEffects, unit: string, env: Type): HashMap<string, 
 	return byEnv.get(env) ?? new HashMap<string, Node[]>();
 }
 
-function calleesOf(w: WriteEffects, call: Node, s: WriteSummary, stores: Node[] | null, own: OwnCalls | null, defs: LocalDefs | null): WriteSummary[] {
+function calleesOf(w: WriteEffects, call: Node, s: WriteSummary, stores: Node[] | null, appends: Node[] | null, own: OwnCalls | null, defs: LocalDefs | null): WriteSummary[] {
 	const sym = call.resolvedSym;
 	if (!isRoutineSym(sym)) {
 		const callee = (call.data as CallExprData).callee;
@@ -746,7 +751,7 @@ function calleesOf(w: WriteEffects, call: Node, s: WriteSummary, stores: Node[] 
 		return [];
 	}
 	const out: WriteSummary[] = [];
-	if (runsNativeOnC(w, sym!)) nativeEffect(w, s, call, sym!, stores, own != null);
+	if (runsNativeOnC(w, sym!)) nativeEffect(w, s, call, sym!, stores, appends, own != null);
 	else out.push(routineSummary(w, sym!));
 	const entry = dispatchEntryFor(w.tables.dispatchRegistry, sym!);
 	if (entry != null) {
@@ -837,13 +842,14 @@ function hookSummary(w: WriteEffects, t: Type): WriteSummary | null {
 	return s;
 }
 
-// A field or element write is resolved after the walk, once the callees' summaries say which
+// A field, element or append write is resolved after the walk, once the callees' summaries say which
 // calls return a new object: a write into an object this call allocated frees nothing a
 // caller borrowed before the call.
 function walkBody(w: WriteEffects, s: WriteSummary, body: Node | null, params: Symbol[] | null, inCtor: boolean): HashSet<Symbol> | null {
 	if (body == null) return null;
 	const targets: Node[] = [];
 	const stores: Node[] = [];
+	const appends: Node[] = [];
 	const fnArgs: Node[] = [];
 	const own: OwnCalls = { params, called: [] };
 	const d = localDefs(w, body);
@@ -880,11 +886,11 @@ function walkBody(w: WriteEffects, s: WriteSummary, body: Node | null, params: S
 						targets.push(a);
 						const inner = (a.data as HiddenDerefData).expr;
 						if (!isArrayStorage(inner.nodeType)) continue;
-						if (i == 0 && appendsTo(n)) addSlot(s, heldSlot(w, APPEND_SLOT, inner.nodeType));
+						if (i == 0 && appendsTo(n)) appendWrite(w, s, inner, appends);
 						else stores.push(inner);
 					}
 					passFunctions(args);
-					for (const c of calleesOf(w, n, s, stores, own, d)) link(w, s, n, c);
+					for (const c of calleesOf(w, n, s, stores, appends, own, d)) link(w, s, n, c);
 				}
 			},
 			NodeKind.NewExpr => {
@@ -909,6 +915,9 @@ function walkBody(w: WriteEffects, s: WriteSummary, body: Node | null, params: S
 	for (const t of targets) writeTarget(w, s, t, params, inCtor, fresh);
 	for (const b of stores) {
 		if (!freshBase(b, fresh) && !freesNothing(w, arrayElementType(b.nodeType))) addSlot(s, heldSlot(w, ELEMENT_SLOT, b.nodeType));
+	}
+	for (const b of appends) {
+		if (!freshBase(b, fresh) && !ownsItsBuffer(b, params)) addSlot(s, heldSlot(w, APPEND_SLOT, b.nodeType));
 	}
 	return fresh;
 }
@@ -983,6 +992,15 @@ function baseLocal(n: Node): Node {
 	let t = skipConvDfa(n);
 	while (t.kind == NodeKind.HiddenDeref || t.kind == NodeKind.HiddenAddr) t = skipConvDfa((t.data as HiddenDerefData).expr);
 	return t;
+}
+
+// A value array in a local of this routine that is not a cursor owns its buffer, since giving the local
+// another array copies it, so no other routine can view or grow that buffer, even when the local was
+// passed by address.
+function ownsItsBuffer(n: Node, params: Symbol[] | null): boolean {
+	const t = baseLocal(n);
+	const sym = t.kind == NodeKind.Identifier ? t.resolvedSym : null;
+	return sym != null && isLocal(sym) && !hasFlag(sym!, SymbolFlag.Cursor) && paramIndex(params, sym!) < 0 && sym!.symbolType != null && sym!.symbolType!.kind == TypeKind.Array;
 }
 
 function freshBase(n: Node, fresh: HashSet<Symbol> | null): boolean {
@@ -1376,7 +1394,7 @@ function callWriteParts(w: WriteEffects, call: Node, defs: LocalDefs | null): Wr
 	const parts = [s];
 	if (call.kind == NodeKind.CallExpr && isLifecycleOp(w, call)) return parts;
 	if (call.kind == NodeKind.CallExpr) addressWrites(w, s, call, null, false);
-	const callees = call.kind == NodeKind.NewExpr ? constructionsOf(w, call) : calleesOf(w, call, s, null, null, defs);
+	const callees = call.kind == NodeKind.NewExpr ? constructionsOf(w, call) : calleesOf(w, call, s, null, null, null, defs);
 	for (const a of call.kind == NodeKind.NewExpr ? (call.data as NewExprData).newArguments : (call.data as CallExprData).arguments) {
 		if (a != null && mayBeFunctionValue(a.nodeType) && !isLentCallback(w, a) && !routinesOf(w, a, null, null, defs, 0, callees)) markUnknown(s);
 	}
@@ -1724,7 +1742,7 @@ export function borrowedArgsToCopy(w: WriteEffects, call: Node, defs: LocalDefs 
 		}
 		if (held.length > 0) {
 			for (const storage of held) {
-				if (isArrayStorage(storage.nodeType)) viewed.push(heldSlot(w, APPEND_SLOT, storage.nodeType));
+				if (isArrayStorage(storage.nodeType) && !ownsItsBuffer(storage, null)) viewed.push(heldSlot(w, APPEND_SLOT, storage.nodeType));
 			}
 			const borrowed = (s.length > 0 || viewed.length > 0) && !byAddress[byAddress.length - 1] && w.rcOf(held[0].nodeType).needsCleanup;
 			flags.push(borrowed);
