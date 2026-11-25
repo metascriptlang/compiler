@@ -2,7 +2,7 @@ import { Node, NodeKind, NodeFlag, SymbolKind, Type, TypeKind, TypeAssertionData
 import { TransformContext } from "../context";
 import { walkNode } from "../walker";
 import { isAssignOp } from "../../ast/operators";
-import { skipModifier, unwrapRefNullUnion, isUnknownType, isUnresolvedType, declaredFieldOfRead } from "../../checker/types";
+import { skipModifier, unwrapRefNullUnion, isUnknownType, isUnresolvedType, declaredFieldOfRead, unwrapCursor } from "../../checker/types";
 import { GcMode } from "../../checker/context";
 import { widenVariantToUnion } from "../../checker/fit";
 import { cloneNodeKeepSem } from "../../monomorphize/clone";
@@ -91,8 +91,9 @@ function carrierOfStoredClass(node: Node, narrowed: Type, held: Type): Node {
 }
 
 function convertNarrowedRead(node: Node, declared: Type | null): Node {
-	const narrowed = node.nodeType;
-	if (narrowed == null || declared == null || narrowed == declared) return node;
+	const read = node.nodeType;
+	const narrowed = unwrapCursor(read);
+	if (narrowed == null || declared == null || read == declared) return node;
 	const bare = skipModifier(declared);
 	const held = bare != null && bare.kind == TypeKind.Union ? unwrapRefNullUnion(bare) : bare;
 	if (held == null) return node;
@@ -101,7 +102,7 @@ function convertNarrowedRead(node: Node, declared: Type | null): Node {
 	const fromOther = isUnknownType(held) || (held.kind == TypeKind.Ref && held.sym != null && held.sym != narrowed.sym);
 	if (!fromOther) return node;
 	const conv = createNodeAt(NodeKind.TypeAssertion, { asExpr: node, asType: "" } as TypeAssertionData, node.location);
-	conv.nodeType = narrowed;
+	conv.nodeType = read;
 	conv.flags = conv.flags.incl(NodeFlag.Sem);
 	node.nodeType = declared;
 	return conv;
