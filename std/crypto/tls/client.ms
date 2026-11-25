@@ -326,6 +326,8 @@ export class Tls13Handshake {
 	/** TLS 1.2: the server's read keys, installed by its ChangeCipherSpec. */
 	pendingServerKeys: TrafficKeys | null;
 	expectedServerFinished: uint8[];
+	/** Handshake bytes received and not yet a whole message. */
+	messages: uint8[];
 }
 
 /** Zeroes the ECDHE scalars once the shared secret is known. */
@@ -493,6 +495,7 @@ export function newHandshake(options: Tls13Options, offerTls12: boolean = false)
 		masterSecret: [],
 		pendingServerKeys: null,
 		expectedServerFinished: [],
+		messages: [],
 	};
 	hs.clientHello = clientHelloOf(hs, []);
 	return Result.ok(hs);
@@ -1126,14 +1129,27 @@ function onTls12HandshakeMessage(
 
 // ===== Records =====
 
+/** The next whole record in `buffer`, or null when it needs more bytes. */
+export function nextRecord(buffer: RecordBuffer): Result<Record | null, CryptoError> {
+	if (buffer.nextRecordLength() > maxCiphertextLength) return Result.err(connectionError("TlsRecordOverflow"));
+	return Result.ok(buffer.takeRecord());
+}
+
+/** Bytes one receive asks for: a whole record of the largest size. */
+export const recordReceiveLength: int32 = maxCiphertextLength + recordHeaderLength;
+
+/** The error a stream that ended before a whole record reads as. */
+export function truncated(): CryptoError {
+	return connectionError("TlsConnectionTruncated");
+}
+
 /** The next whole record from `buffer`, receiving more from `transport` as needed. */
 function readRecord(transport: TlsTransport, buffer: RecordBuffer): Result<Record, CryptoError> {
 	while (true) {
-		if (buffer.nextRecordLength() > maxCiphertextLength) return Result.err(connectionError("TlsRecordOverflow"));
-		const record = buffer.takeRecord();
+		const record = try nextRecord(buffer);
 		if (record != null) return Result.ok(record);
-		const chunk = transport.receive(maxCiphertextLength + recordHeaderLength);
-		if (chunk.length == 0) return Result.err(connectionError("TlsConnectionTruncated"));
+		const chunk = transport.receive(recordReceiveLength);
+		if (chunk.length == 0) return Result.err(truncated());
 		buffer.append(chunk);
 	}
 }
@@ -1186,53 +1202,79 @@ export function completeHandshake(
 	transport: TlsTransport,
 	verifier: CertificateVerifier,
 ): Result<Tls13Client, CryptoError> {
-	if (!transport.send(plaintextRecords(contentHandshake, hs.clientHello, 0x0301))) return Result.err(connectionError("TlsWriteFailed"));
+	if (!transport.send(clientHelloRecord(hs))) return Result.err(connectionError("TlsWriteFailed"));
 	const buffer = newRecordBuffer();
-	let messages: uint8[] = [];
 	while (hs.stage != Stage.Done) {
 		const record = try readRecord(transport, buffer);
-		const serverKeys = hs.serverKeys;
-		if (record.contentType == contentChangeCipherSpec) {
-			if (record.body.length != 1 || record.body[0] != 1) return Result.err(tlsError("TlsUnexpectedMessage: change_cipher_spec"));
-			if (hs.version == versionTls12) {
-				if (hs.stage != Stage.Finished || serverKeys != null || messages.length > 0) return Result.err(tlsError("TlsUnexpectedMessage: change_cipher_spec"));
-				hs.serverKeys = hs.pendingServerKeys;
-			}
-			continue;
+		try onHandshakeRecord(hs, record, transport, verifier);
+	}
+	return establishedClient(hs, transport, buffer);
+}
+
+/** The ClientHello record that opens the handshake of `hs`. */
+export function clientHelloRecord(hs: Tls13Handshake): uint8[] {
+	return plaintextRecords(contentHandshake, hs.clientHello, 0x0301);
+}
+
+/** True once the server Finished of `hs` is answered. */
+export function handshakeDone(hs: Tls13Handshake): boolean {
+	return hs.stage == Stage.Done;
+}
+
+/** Handles one record of the handshake of `hs`; the flights it answers go to `transport`. */
+export function onHandshakeRecord(
+	hs: Tls13Handshake,
+	record: Record,
+	transport: TlsTransport,
+	verifier: CertificateVerifier,
+): Result<void, CryptoError> {
+	const serverKeys = hs.serverKeys;
+	if (record.contentType == contentChangeCipherSpec) {
+		if (record.body.length != 1 || record.body[0] != 1) return Result.err(tlsError("TlsUnexpectedMessage: change_cipher_spec"));
+		if (hs.version == versionTls12) {
+			if (hs.stage != Stage.Finished || serverKeys != null || hs.messages.length > 0) return Result.err(tlsError("TlsUnexpectedMessage: change_cipher_spec"));
+			hs.serverKeys = hs.pendingServerKeys;
 		}
-		if (serverKeys == null && record.body.length > maxPlaintextLength) return Result.err(tlsError("TlsRecordOverflow: plaintext record of " + String(record.body.length) + " bytes"));
-		if (serverKeys == null && record.body.length == 0) return Result.err(tlsError("TlsDecodeError: empty plaintext record"));
-		if (record.contentType == contentAlert && serverKeys == null) return Result.err(alertError(record.body));
-		if (record.contentType == contentHandshake && serverKeys == null) {
-			putBytes(messages, record.body);
-		} else if (serverKeys != null && (serverKeys.tls12 || record.contentType == contentApplicationData)) {
-			const opened = openRecord(serverKeys, record);
-			if (!opened.ok) return Result.err(tlsError(recordFailureText(opened.error)));
-			const inner = opened.value;
-			if (inner.contentType == contentAlert) return Result.err(alertError(inner.content));
-			if (inner.contentType != contentHandshake) return Result.err(tlsError("TlsUnexpectedMessage: content type " + String(inner.contentType) + " during handshake"));
-			putBytes(messages, inner.content);
-		} else if (record.contentType == contentHandshake) {
-			return Result.err(tlsError("TlsUnexpectedMessage: plaintext handshake after ServerHello"));
-		} else {
-			return Result.err(tlsError("TlsUnexpectedMessage: record type " + String(record.contentType)));
-		}
-		while (messages.length >= 4 && hs.stage != Stage.Done) {
-			const length = ((messages[1] as int32) << 16) | ((messages[2] as int32) << 8) | (messages[3] as int32);
-			if (length > maxHandshakeMessageLength) return Result.err(tlsError("TlsDecodeError: handshake message of " + String(length) + " bytes"));
-			if (messages.length < 4 + length) break;
-			const type = messages[0] as int32;
-			const wrapped = messages.slice(0, 4 + length);
-			const body = messages.slice(4, 4 + length);
-			messages = messages.slice(4 + length);
-			const keysBefore = hs.serverKeys;
-			try onHandshakeMessage(hs, type, body, wrapped, transport, verifier);
-			if (keysBefore == null && hs.serverKeys != null && messages.length > 0) {
-				return Result.err(tlsError("TlsUnexpectedMessage: handshake data spans the key change"));
-			}
+		return Result.ok(null);
+	}
+	if (serverKeys == null && record.body.length > maxPlaintextLength) return Result.err(tlsError("TlsRecordOverflow: plaintext record of " + String(record.body.length) + " bytes"));
+	if (serverKeys == null && record.body.length == 0) return Result.err(tlsError("TlsDecodeError: empty plaintext record"));
+	if (record.contentType == contentAlert && serverKeys == null) return Result.err(alertError(record.body));
+	if (record.contentType == contentHandshake && serverKeys == null) {
+		putBytes(hs.messages, record.body);
+	} else if (serverKeys != null && (serverKeys.tls12 || record.contentType == contentApplicationData)) {
+		const opened = openRecord(serverKeys, record);
+		if (!opened.ok) return Result.err(tlsError(recordFailureText(opened.error)));
+		const inner = opened.value;
+		if (inner.contentType == contentAlert) return Result.err(alertError(inner.content));
+		if (inner.contentType != contentHandshake) return Result.err(tlsError("TlsUnexpectedMessage: content type " + String(inner.contentType) + " during handshake"));
+		putBytes(hs.messages, inner.content);
+	} else if (record.contentType == contentHandshake) {
+		return Result.err(tlsError("TlsUnexpectedMessage: plaintext handshake after ServerHello"));
+	} else {
+		return Result.err(tlsError("TlsUnexpectedMessage: record type " + String(record.contentType)));
+	}
+	while (hs.messages.length >= 4 && hs.stage != Stage.Done) {
+		const messages = hs.messages;
+		const length = ((messages[1] as int32) << 16) | ((messages[2] as int32) << 8) | (messages[3] as int32);
+		if (length > maxHandshakeMessageLength) return Result.err(tlsError("TlsDecodeError: handshake message of " + String(length) + " bytes"));
+		if (messages.length < 4 + length) break;
+		const type = messages[0] as int32;
+		const wrapped = messages.slice(0, 4 + length);
+		const body = messages.slice(4, 4 + length);
+		hs.messages = messages.slice(4 + length);
+		const keysBefore = hs.serverKeys;
+		try onHandshakeMessage(hs, type, body, wrapped, transport, verifier);
+		if (keysBefore == null && hs.serverKeys != null && hs.messages.length > 0) {
+			return Result.err(tlsError("TlsUnexpectedMessage: handshake data spans the key change"));
 		}
 	}
-	if (messages.length > 0) return Result.err(tlsError("TlsUnexpectedMessage: handshake data after the server Finished"));
+	return Result.ok(null);
+}
+
+/** The connection a done handshake of `hs` opened over `transport`, reading on from `buffer`. */
+export function establishedClient(hs: Tls13Handshake, transport: TlsTransport, buffer: RecordBuffer): Result<Tls13Client, CryptoError> {
+	if (hs.messages.length > 0) return Result.err(tlsError("TlsUnexpectedMessage: handshake data after the server Finished"));
 	let readKeys = hs.serverKeys;
 	let writeKeys = hs.clientKeys;
 	if (hs.version == versionTls13) {
@@ -1329,6 +1371,16 @@ function onPostHandshake(c: Tls13Client, content: Readonly<uint8[]>): Result<voi
 /** Reads and handles one record; application data lands in `c.plaintext`. */
 function pumpRecord(c: Tls13Client): Result<void, CryptoError> {
 	const record = try readRecord(c.transport, c.buffer);
+	return onRecord(c, record);
+}
+
+/** True while `read` has nothing to return and the server has not closed: it needs another record. */
+export function wantsRecord(this c: Tls13Client): boolean {
+	return c.plaintextAt == c.plaintext.length && !c.receivedCloseNotify;
+}
+
+/** Handles one record; application data lands in `c.plaintext`, a reply the record asks for goes to `c.transport`. */
+export function onRecord(c: Tls13Client, record: Record): Result<void, CryptoError> {
 	const allowed = c.version == versionTls12 ? record.contentType != contentChangeCipherSpec : record.contentType == contentApplicationData;
 	if (!allowed) return Result.err(connectionError("TlsUnexpectedMessage: record type " + String(record.contentType)));
 	const opened = openRecord(c.readKeys, record);
@@ -1357,13 +1409,18 @@ function pumpRecord(c: Tls13Client): Result<void, CryptoError> {
 
 /** Up to `maxBytes` of application data; empty once the server sent close_notify. */
 export function read(this c: Tls13Client, maxBytes: int32 = 16384): Result<uint8[], CryptoError> {
-	while (c.plaintextAt == c.plaintext.length && !c.receivedCloseNotify) try pumpRecord(c);
+	while (c.wantsRecord()) try pumpRecord(c);
+	return Result.ok(takePlaintext(c, maxBytes));
+}
+
+/** Up to `maxBytes` of the application data already received. */
+export function takePlaintext(c: Tls13Client, maxBytes: int32): uint8[] {
 	const at = c.plaintextAt;
 	const take = Math.min(c.plaintext.length - at, maxBytes) as int32;
 	if (at == 0 && take == c.plaintext.length) {
 		const out = c.plaintext;
 		c.plaintext = [];
-		return Result.ok(out);
+		return out;
 	}
 	const out = c.plaintext.slice(at, at + take);
 	c.plaintextAt = at + take;
@@ -1371,7 +1428,7 @@ export function read(this c: Tls13Client, maxBytes: int32 = 16384): Result<uint8
 		c.plaintext = [];
 		c.plaintextAt = 0;
 	}
-	return Result.ok(out);
+	return out;
 }
 
 export function write(this c: Tls13Client, data: Readonly<uint8[]>): Result<void, CryptoError> {
