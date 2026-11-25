@@ -1018,6 +1018,7 @@ function stampInlineDuVariants(seen: readonly Unowned<Type>[]): void {
 
 export function markDuVariant(v: Type): void {
 	v.typeFlags = v.typeFlags.incl(TypeFlag.DuVariant);
+	_duVariantRegistry.marks.push(v);
 	duRegAdd(_duVariantRegistry, v);
 }
 
@@ -1032,33 +1033,41 @@ export function markDuVariant(v: Type): void {
 // array emits broken C (`->push` on msRefArray, moduleless-sym family).
 interface DuVariantRegistry {
 	items: Type[];
+	held: HashSet<Type>;
+	marks: Type[];
 }
-let _duVariantRegistry: DuVariantRegistry = { items: [] };
-function duRegAdd(reg: DuVariantRegistry, v: Type): void {
+function emptyDuVariantRegistry(): DuVariantRegistry {
+	return { items: [], held: new HashSet<Type>(), marks: [] };
+}
+let _duVariantRegistry: DuVariantRegistry = emptyDuVariantRegistry();
+function duRegAdd(reg: DuVariantRegistry, v: Type): boolean {
+	if (reg.held.has(v)) return false;
+	reg.held.add(v);
 	reg.items.push(v);
+	return true;
 }
 export function duVariantRegistry(): Type[] {
 	return _duVariantRegistry.items;
 }
 
 export function resetDuVariantRegistry(): void {
-	_duVariantRegistry = { items: [] };
+	_duVariantRegistry = emptyDuVariantRegistry();
 	_builtinBases.clear();
 }
 
 export function duVariantMark(): int32 {
-	return _duVariantRegistry.items.length;
+	return _duVariantRegistry.marks.length;
 }
 
 export function duVariantsFrom(mark: int32): Type[] {
-	const items: Type[] = [];
-	for (let i = mark; i < _duVariantRegistry.items.length; i += 1) items.push(_duVariantRegistry.items[i]);
-	return items;
+	const marks: Type[] = [];
+	for (let i = mark; i < _duVariantRegistry.marks.length; i += 1) marks.push(_duVariantRegistry.marks[i]);
+	return marks;
 }
 
-export function replayDuVariants(items: Type[]): void {
-	for (const v of items) {
-		if (!_duVariantRegistry.items.includes(v)) duRegAdd(_duVariantRegistry, v);
+export function replayDuVariants(marks: Type[]): void {
+	for (const v of marks) {
+		if (duRegAdd(_duVariantRegistry, v)) _duVariantRegistry.marks.push(v);
 	}
 }
 
