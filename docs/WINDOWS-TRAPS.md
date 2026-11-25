@@ -45,3 +45,22 @@ Only relevant when the dev box is Windows. On macOS/Linux hosts, skip.
   sleeps gave `2 1 1 1 1 1 1 1 1 1 1 1` (rtx Linux: 14 or 15 each); corpus
   `actorLendHoldsJobsOnEveryAwaitedForm` failed 8-10 of 20 danger runs with 15 ms windows and
   0 of 20 (danger and default) with 50 ms windows.
+- **`/tmp` is two directories.** A native program writes `/tmp/x` to `C:/tmp/x`, and Git Bash's `sh`
+  names `/tmp` as `%LOCALAPPDATA%/Temp`. Measured 2026-11-25 on d87, installed fe470835e: a program
+  built by msc wrote `/tmp/zprobe-native-1272.txt`, the file was at `C:/tmp/zprobe-native-1272.txt`,
+  and `sh -c 'ls /tmp/zprobe-native-1272.txt'` spawned by that program answered `No such file or
+  directory`. A test that hands a path to `sh` names the drive, as `withDrive` in
+  `src/test/projectConfigCommands.ms` and `makeRoot` in `src/test/nativeBuildBoundary.ms` do; before
+  that, the aged-scratch case of the first file failed with `exited with 1` on a `touch` of a
+  directory `sh` could not see.
+- **`bash` spawned by a native program is not Git Bash.** Same run: `execFileCapture("bash", ["-c",
+  "echo from-bash"])` exited 1 where the same call with `sh` printed `from-sh`, although Git Bash's
+  own `command -v bash` is `/usr/bin/bash`. `C:\Windows\System32\bash.exe`, the WSL launcher, exists
+  on the host, and Windows searches the system directory before `PATH`. Tests spawn `sh`.
+- **A test that moves `HOME` and `USERPROFILE` hides the prepared toolchain**, which msc finds under
+  `~/.metascript/msc-toolchain`, so it names the bundle in `MSC_NATIVE_TOOLCHAIN` first
+  (`withCacheRootFixture` in `src/test/nativeBuildBoundary.ms`). `--cc=clang` is no way around it:
+  the `clang` on `PATH` is Scoop's and prints `Target: x86_64-pc-windows-msvc`.
+- **A C driver that appends to a log opened in text mode writes CRLF.** The call log of the
+  native-boundary compiler driver compared as `expected=--version actual=--version` and failed until
+  each line was trimmed.

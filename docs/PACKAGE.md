@@ -606,7 +606,8 @@ stay unknown options) and a C compile that actually uses a prefix's header.
 On Windows `findProgram` tries the name as written, then with each suffix of `PATHEXT` among `.bat`,
 `.cmd`, `.com` and `.exe` (`programIn` in `src/compiler/build/configure.ms`). Measured 2026-11-22 on
 d87 (native Windows) with a candidate of the change that landed as main `34894c78179`:
-`src/test/projectConfigCommands.ms` 160 pass, none failing, among them `cat` found on `PATH`. Not
+`src/test/projectConfigCommands.ms` 160 pass, none failing, among them `cat` found on `PATH`; on
+2026-11-25, with the aged-scratch case added since and named with its drive, 161 pass. Not
 verified there: a case that isolates one suffix (that `PATH` held no file named plain `cat` was not
 checked), a `.bat` or `.cmd` tool, and the cases the file skips on Windows (a project reached through
 a linked directory, a C file compiled against a `configHeader`, `objCopy`).
@@ -1072,7 +1073,12 @@ still gates every land; these nodes run beside it. What the code cannot say, mea
   `gate: lanes run through the build graph (…)` and `gate.ms` does not, and the two `new:` boundary
   reds are the same names (`a node running past the store's scratch age keeps its scratch through
   another msc's sweep`, and a `setup: read C:/tmp/msc-native-boundary-…` failure whose directory
-  number differs per run). Not run on Windows: the queue (`GATE_QUEUE=0`: `gate.ms` asks `kill -0`
+  number differs per run). Both were the tests' own, not the store's: the first handed `sh` a
+  `/tmp` path, the second read the C binary as `probe` where Windows writes `probe.exe` and so hid
+  the rest of the file (`docs/WINDOWS-TRAPS.md`). Measured 2026-11-25 on d87 with the tests
+  corrected and a candidate built by the installed fe470835e: `src/test/projectConfigCommands.ms`
+  161 pass and `src/test/nativeBuildBoundary.ms` 418 pass, none failing; the gate itself was not run
+  again there. Not run on Windows: the queue (`GATE_QUEUE=0`: `gate.ms` asks `kill -0`
   and `tasklist` whether a row's process lives, and writes its Windows process id where `gate.sh`
   writes the shell's, so `gate.sh` reads a `gate.ms` row as dead), reruns, `--record`, a lane
   outside the list above, and a gate that ends with a kept builder promoted over `msc.exe`.
