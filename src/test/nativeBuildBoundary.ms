@@ -203,14 +203,16 @@ function runCachePreservation(): void {
 function withCacheRootFixture(name: string, run: (dir: string) => void): void {
 	const names = [
 		"HOME", "USERPROFILE", "MSC_CACHE_DIR", "MSC_GLOBAL_CACHE_DIR", "MSC_NO_GLOBAL_CACHE",
-		"MSC_NO_PRELUDE_PACK", "MSC_NO_UPDATE_CHECK",
+		"MSC_NO_PRELUDE_PACK", "MSC_NO_UPDATE_CHECK", "MSC_NATIVE_TOOLCHAIN",
 	];
 	const saved: string[] = [];
 	for (const name of names) saved.push(env.get(name));
+	const toolchain = windows ? bundleRoot() : "";
 	const dir = `${root}/${name}`;
 	need(ensureDir(`${dir}/home`).ok, "isolated cache HOME");
 	try {
 		for (const name of names) env.delete(name);
+		if (toolchain != "") env.set("MSC_NATIVE_TOOLCHAIN", toolchain);
 		env.set("HOME", `${dir}/home`);
 		env.set("USERPROFILE", `${dir}/home`);
 		env.set("MSC_NO_UPDATE_CHECK", "1");
@@ -573,7 +575,8 @@ function runCacheRootNative(tests: boolean): void {
 				put(`${project}/app/main.ms`, "test 'root routing' { assert 73 == 73; }\n");
 				waitForNextSecond();
 			}
-			const args = [tests ? "test" : "build", "../project/app/main.ms", "--cc=clang"];
+			const args = [tests ? "test" : "build", "../project/app/main.ms"];
+			if (!windows) args.push("--cc=clang");
 			if (tests) args.push("--tests-in-dir");
 			else args.push("--output=probe");
 			const ran = command(`${dir}/caller`, "native", compiler, args);
