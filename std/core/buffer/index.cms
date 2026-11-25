@@ -8,7 +8,7 @@ import {
 	hexCapacity, base64Capacity, writeHex, writeBase64, encodeBase64Url, writeRoom,
 	utf8Encoding, hexEncoding, base64Encoding, base64UrlEncoding, latin1Encoding, asciiEncoding,
 	encodingOf, textEncoding, sliceEncoding, encodedLength, utf8Fit, writeText, ucs2Text,
-	fieldFits, fieldLow, fieldHigh, offsetError, writeError, byteLengthError, wideValueError, storedInt, widthOrZero,
+	fieldLow, fieldHigh, offsetError, writeError, byteLengthError, wideValueError, widthOrZero,
 } from "./codec";
 import { asciiWords, utf8String, wordAt } from "../string/bytes";
 
@@ -235,11 +235,21 @@ function doubleBits(value: number): uint64 {
 	return (((cell as Span<number>) as Ptr<number>) as Ptr<uint64>)[0];
 }
 
-// Each field op tests `fits` and throws itself: behind a call that can raise, the hot path reads
+// Each field op tests `fieldStart` and throws itself: behind a call that can raise, the hot path reads
 // the thread-local error flag and keeps a stack frame, 1.6-4.8x the pre-port C (m1m, 2026-11-13).
+// Keep the constant float bounds and the integer length test: against a float length the conversion
+// keeps its range check in --release, 1.1-1.5x the same-contract C (m1m, 2026-11-25).
 @inline
-function fits(this buf: Buffer, offset: number, width: int64): boolean {
-	return fieldFits(offset, buf.length - (width as number));
+function fieldStart(this buf: Buffer, offset: number, width: int64): int64 | null {
+	if (!(offset >= 0 && offset <= 9007199254740991 && Math.floor(offset) == offset)) return null;
+	const at = offset as int64;
+	return at <= buf.count - width ? at : null;
+}
+
+@inline
+function storedWithin(value: number, lo: number, hi: number): int64 | null {
+	if (value >= lo && value <= hi) return value as int64;
+	return value == value ? null : 0;
 }
 
 @noinline
@@ -249,14 +259,16 @@ function fieldError(this buf: Buffer, offset: number, width: int64): RangeError 
 
 @inline
 function readField(this buf: Buffer, offset: number, width: int64, bigEndian: boolean): uint64 {
-	if (!buf.fits(offset, width)) throw buf.fieldError(offset, width);
-	return buf.loadField(offset as int64, width, bigEndian);
+	const at = buf.fieldStart(offset, width);
+	if (at == null) throw buf.fieldError(offset, width);
+	return buf.loadField(at, width, bigEndian);
 }
 
 @inline
 function readSigned(this buf: Buffer, offset: number, width: int64, bigEndian: boolean): number {
-	if (!buf.fits(offset, width)) throw buf.fieldError(offset, width);
-	return signExtend(buf.loadField(offset as int64, width, bigEndian), width << 3) as number;
+	const at = buf.fieldStart(offset, width);
+	if (at == null) throw buf.fieldError(offset, width);
+	return signExtend(buf.loadField(at, width, bigEndian), width << 3) as number;
 }
 
 @inline
@@ -267,8 +279,8 @@ function writeField(
 	width: int64,
 	bigEndian: boolean,
 ): number {
-	if (!buf.fits(offset, width)) throw buf.fieldError(offset, width);
-	const at = offset as int64;
+	const at = buf.fieldStart(offset, width);
+	if (at == null) throw buf.fieldError(offset, width);
 	buf.storeField(at, width, bigEndian, value);
 	return (at + width) as number;
 }
@@ -282,21 +294,21 @@ function writeInt(
 	isSigned: boolean,
 	bigEndian: boolean,
 ): int64 {
-	const outside = value > fieldHigh(width, isSigned) || value < fieldLow(width, isSigned);
-	if (outside || !buf.fits(offset, width)) {
+	const stored = storedWithin(value, fieldLow(width, isSigned), fieldHigh(width, isSigned));
+	const at = buf.fieldStart(offset, width);
+	if (stored == null || at == null) {
 		throw writeError(value, offset, buf.length - (width as number), width, isSigned);
 	}
-	const at = offset as int64;
-	buf.storeField(at, width, bigEndian, storedInt(value));
+	buf.storeField(at, width, bigEndian, stored);
 	return at + width;
 }
 
 @inline
 function writeByte(this buf: Buffer, value: number, offset: number, isSigned: boolean): int64 {
-	const outside = value > fieldHigh(1, isSigned) || value < fieldLow(1, isSigned);
-	if (outside || !buf.fits(offset, 1)) throw writeError(value, offset, buf.length - 1, 1, isSigned);
-	const at = offset as int64;
-	buf.bytePointer()[at] = storedInt(value) as uint8;
+	const stored = storedWithin(value, fieldLow(1, isSigned), fieldHigh(1, isSigned));
+	const at = buf.fieldStart(offset, 1);
+	if (stored == null || at == null) throw writeError(value, offset, buf.length - 1, 1, isSigned);
+	buf.bytePointer()[at] = stored as uint8;
 	return at + 1;
 }
 
@@ -845,8 +857,9 @@ function fillPattern(this buf: Buffer, value: Buffer, first: int64, last: int64)
 
 @inline
 export function readUInt8(this buf: Buffer, offset: number): number {
-	if (!buf.fits(offset, 1)) throw buf.fieldError(offset, 1);
-	return buf.bytePointer()[offset as int64] as number;
+	const at = buf.fieldStart(offset, 1);
+	if (at == null) throw buf.fieldError(offset, 1);
+	return buf.bytePointer()[at] as number;
 }
 @inline
 export function readUInt16LE(this buf: Buffer, offset: number): number {
@@ -869,8 +882,9 @@ export function readUInt32BE(this buf: Buffer, offset: number): number {
 
 @inline
 export function readInt8(this buf: Buffer, offset: number): number {
-	if (!buf.fits(offset, 1)) throw buf.fieldError(offset, 1);
-	return signExtend(buf.bytePointer()[offset as int64] as uint64, 8) as number;
+	const at = buf.fieldStart(offset, 1);
+	if (at == null) throw buf.fieldError(offset, 1);
+	return signExtend(buf.bytePointer()[at] as uint64, 8) as number;
 }
 @inline
 export function readInt16LE(this buf: Buffer, offset: number): number {
@@ -893,23 +907,27 @@ export function readInt32BE(this buf: Buffer, offset: number): number {
 
 @inline
 export function readFloatLE(this buf: Buffer, offset: number): number {
-	if (!buf.fits(offset, 4)) throw buf.fieldError(offset, 4);
-	return floatFromBits(buf.loadField(offset as int64, 4, false) as uint32) as number;
+	const at = buf.fieldStart(offset, 4);
+	if (at == null) throw buf.fieldError(offset, 4);
+	return floatFromBits(buf.loadField(at, 4, false) as uint32) as number;
 }
 @inline
 export function readFloatBE(this buf: Buffer, offset: number): number {
-	if (!buf.fits(offset, 4)) throw buf.fieldError(offset, 4);
-	return floatFromBits(buf.loadField(offset as int64, 4, true) as uint32) as number;
+	const at = buf.fieldStart(offset, 4);
+	if (at == null) throw buf.fieldError(offset, 4);
+	return floatFromBits(buf.loadField(at, 4, true) as uint32) as number;
 }
 @inline
 export function readDoubleLE(this buf: Buffer, offset: number): number {
-	if (!buf.fits(offset, 8)) throw buf.fieldError(offset, 8);
-	return doubleFromBits(buf.loadField(offset as int64, 8, false));
+	const at = buf.fieldStart(offset, 8);
+	if (at == null) throw buf.fieldError(offset, 8);
+	return doubleFromBits(buf.loadField(at, 8, false));
 }
 @inline
 export function readDoubleBE(this buf: Buffer, offset: number): number {
-	if (!buf.fits(offset, 8)) throw buf.fieldError(offset, 8);
-	return doubleFromBits(buf.loadField(offset as int64, 8, true));
+	const at = buf.fieldStart(offset, 8);
+	if (at == null) throw buf.fieldError(offset, 8);
+	return doubleFromBits(buf.loadField(at, 8, true));
 }
 
 // --- Read 64-bit ---
@@ -1085,8 +1103,9 @@ function readVariable(
 ): number {
 	const width = widthOrZero(byteLength);
 	if (width == 0) throw byteLengthError(byteLength);
-	if (!buf.fits(offset, width)) throw buf.fieldError(offset, width);
-	const value = buf.loadField(offset as int64, width, bigEndian);
+	const at = buf.fieldStart(offset, width);
+	if (at == null) throw buf.fieldError(offset, width);
+	const value = buf.loadField(at, width, bigEndian);
 	return signed ? signExtend(value, width << 3) as number : value as number;
 }
 
@@ -1104,8 +1123,9 @@ function writeVariable(
 	const span = (((1 as int64) << (width << 3)) as number);
 	const lo = signed ? -span / 2 : 0;
 	const hi = signed ? span / 2 - 1 : span - 1;
-	if (value > hi || value < lo) throw wideValueError(value, byteLength, signed);
-	return buf.writeField(storedInt(value), offset, width, bigEndian);
+	const stored = storedWithin(value, lo, hi);
+	if (stored == null) throw wideValueError(value, byteLength, signed);
+	return buf.writeField(stored, offset, width, bigEndian);
 }
 
 @inline

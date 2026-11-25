@@ -63,6 +63,7 @@ import "./sizedArrayResultSlot";
 import "./counterProvenIndex";
 import "./guardFactProofs";
 import "./base64TailChecks";
+import "./bufferFieldChecks";
 import "./objectLiteralDestination";
 import "./returnedCallResultSlot";
 import "./comptimeBlockStaticType";
