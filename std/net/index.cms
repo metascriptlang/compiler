@@ -9,6 +9,7 @@ import { adoptBuffer } from "std/core/buffer/bytes";
 import { Buffer } from "std/core/buffer";
 import { ByteInput, rawBuffer } from "std/core/buffer/bytes";
 import { wellFormedString } from "std/core/string/bytes";
+import { setTimeout as setTimer, clearTimeout as clearTimer } from "std/core/system";
 import {
 	netSocket, netBind, netListen, netAccept, netConnect, netSocketUnix, netBindUnix, netConnectUnix,
 	netSendBytes, netRecvBytes, netRecvNonBlockBytes, netSendNonBlockBytes, netLastRecvTimedOut, netClose,
@@ -116,10 +117,25 @@ extern function msIoAccept_ms(listenFd: int32): Promise<int32>;
 export extern function msIoRunOnce(timeoutMs: int32): int32;
 extern function msIoRecv_ms(fd: int32, maxBytes: int32): Promise<string>;
 extern function msIoSend_ms(fd: int32, data: string): Promise<int32>;
+extern function msIoEngineCancelFd_ms(fd: int32): void;
 
 export async function recvAsync(fd: int32, maxBytes: int32): Promise<Buffer> {
 	const result = await msIoRecv_ms(fd, maxBytes);
 	return rawBuffer(result);
+}
+
+// `recvAsync` bounded by `timeoutMs` (0 waits as long as the peer does): null when the wait ran out with
+// nothing received, which ends every operation pending on `fd`.
+export async function recvAsyncWithin(fd: int32, maxBytes: int32, timeoutMs: int32): Promise<Buffer | null> {
+	if (timeoutMs <= 0) return await recvAsync(fd, maxBytes);
+	let expired = false;
+	const timer = setTimer((): void => {
+		expired = true;
+		msIoEngineCancelFd_ms(fd);
+	}, timeoutMs);
+	const chunk = await recvAsync(fd, maxBytes);
+	clearTimer(timer);
+	return chunk.length == 0 && expired ? null : chunk;
 }
 
 export function sendAsync<D extends ByteInput>(fd: int32, data: D): Promise<int32> {
