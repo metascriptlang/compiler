@@ -381,6 +381,13 @@ function envReadType(sym: Symbol, field: Type | null, read: Type | null): Type {
 	return field.kind == TypeKind.Cursor ? createCursor(read) : read!;
 }
 
+function envFieldRead(state: LiftState, env: Node, envStructType: Type, sym: Symbol, read: Type, loc: SourceLocation): Node {
+	const result = makeMember(env, envFieldName(state, envStructType, sym), loc);
+	result.nodeType = envReadType(sym, envFieldType(state, envStructType, sym), read);
+	result.resolvedSym = sym;
+	return result;
+}
+
 // Index of the ancestor env in the chain that stores the binding, or -1.
 export function chainIndexOf(state: LiftState, chainTypes: Type[], sym: Symbol): number {
 	let i = 0;
@@ -445,9 +452,7 @@ function chainWalkFrom(state: LiftState, access0: Node, curType0: Type, sym: Sym
 		curType = chainTypes[k];
 		k += 1;
 	}
-	const result = makeMember(access, envFieldName(state, curType, sym), loc);
-	result.nodeType = envReadType(sym, envFieldType(state, curType, sym), nodeOriginalType);
-	return result;
+	return envFieldRead(state, access, curType, sym, nodeOriginalType, loc);
 }
 
 function chainWalkAccess(
@@ -504,9 +509,7 @@ export function rewriteNode(
 			const cast = createNode(NodeKind.TypeAssertion, { asExpr: envIdent, asType: envTypeName }, syntheticToken(node.location));
 			cast.nodeType = ptrType;
 			const deref = makeHiddenDeref(cast, node.location);
-			const result = makeMember(deref, envFieldName(state, envStructType, sym), node.location);
-			result.nodeType = envReadType(sym, envFieldType(state, envStructType, sym), node.nodeType);
-			return result;
+			return envFieldRead(state, deref, envStructType, sym, node.nodeType!, node.location);
 		}
 		return node;
 	}
@@ -542,9 +545,7 @@ function rewriteOuterRef(state: LiftState, node: Node, rewrite: PendingEnvRewrit
 			}
 			// Rewrite: x → _envN->field (env is Ref<Struct>, pointer in C)
 			const envIdent = envVarDeref(rewrite.envVarSym, rewrite.envStructType, node.location);
-			const result = makeMember(envIdent, envFieldName(state, rewrite.envStructType, sym), node.location);
-			result.nodeType = envReadType(sym, envFieldType(state, rewrite.envStructType, sym), node.nodeType);
-			return result;
+			return envFieldRead(state, envIdent, rewrite.envStructType, sym, node.nodeType!, node.location);
 		}
 		return node;
 	}
