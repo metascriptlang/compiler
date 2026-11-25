@@ -895,11 +895,56 @@ function selectNativeToolchain(opts: CliOptions, path: string, stampRoot: string
 		const missing = try glibcSanitizerGap(opts, bundle, name);
 	}
 	if (opts.isHcr && opts.targetOs != "linux" && opts.targetOs != "windows") return Result.err(`native toolchain: ${name} does not supply HCR startup`);
+	if (opts.targetOs == "linux" && opts.abi != "musl" && !namesTarget(opts)) {
+		const host = hostPackageFlags(name.slice(0, name.indexOf(".")), exists);
+		opts.passC = `${opts.passC}${host.compile}`;
+		opts.passL = `${opts.passL}${host.link}`;
+	}
 	pendingConfig = `runtime/${name}`;
 	opts.ccBinary = `${opts.ccBinary} --config=${quoteCcArg(config)}`;
 	if (opts.targetOs == "linux" && sanitizing) opts.ccBinary = `${opts.ccBinary} --target=${name.slice(0, name.indexOf("-"))}-unknown-linux-${opts.abi == "musl" ? "musl" : "gnu"}`;
 	opts.ccConfigOwnsTarget = true;
 	return Result.ok(null);
+}
+
+export struct HostPackageFlags {
+	compile: string;
+	link: string;
+}
+
+function glibcLoader(triple: string): string {
+	return triple.startsWith("x86_64-") ? "/lib64/ld-linux-x86-64.so.2" : "/lib/ld-linux-aarch64.so.1";
+}
+
+// The directories stay behind the bundle's own (-idirafter, -L after the config's), so libc, libm and the C++
+// runtime are never the host's and the program keeps its glibc floor. A host library built against a newer glibc
+// names symbols the bundle's stubs lack; lld refuses them unless told the loader resolves them, as it does here.
+function hostPackageFlags(triple: string, present: (path: string) => boolean): HostPackageFlags {
+	let compile = "";
+	let link = "";
+	if (!present(glibcLoader(triple))) return { compile, link };
+	for (const dir of ["/usr/local/include", `/usr/include/${triple}`, "/usr/include"]) {
+		if (present(dir)) compile += ` -idirafter${dir}`;
+	}
+	for (const dir of ["/usr/local/lib64", "/usr/local/lib", `/usr/lib/${triple}`, "/lib64", "/lib", "/usr/lib64", "/usr/lib", `/lib/${triple}`]) {
+		if (present(dir)) link += ` -Wl,-L${dir}`;
+	}
+	if (link != "") link += " -Wl,--allow-shlib-undefined";
+	return { compile, link };
+}
+
+test "a host build on a glibc machine searches its package directories after the bundle's" {
+	const debian = ["/lib64/ld-linux-x86-64.so.2", "/usr/include/x86_64-linux-gnu", "/usr/include", "/usr/lib/x86_64-linux-gnu", "/usr/lib", "/lib/x86_64-linux-gnu"];
+	const flags = hostPackageFlags("x86_64-linux-gnu", (path) => debian.includes(path));
+	assert flags.compile == " -idirafter/usr/include/x86_64-linux-gnu -idirafter/usr/include";
+	assert flags.link == " -Wl,-L/usr/lib/x86_64-linux-gnu -Wl,-L/usr/lib -Wl,-L/lib/x86_64-linux-gnu -Wl,--allow-shlib-undefined";
+	const arm = hostPackageFlags("aarch64-linux-gnu", (path) => path == "/lib/ld-linux-aarch64.so.1" || path == "/usr/lib64");
+	assert arm.compile == "" && arm.link == " -Wl,-L/usr/lib64 -Wl,--allow-shlib-undefined";
+}
+
+test "a machine without the glibc loader gets no host package directory" {
+	const musl = hostPackageFlags("x86_64-linux-gnu", (path) => path == "/usr/include" || path == "/usr/lib");
+	assert musl.compile == "" && musl.link == "";
 }
 
 // A build against the Mac's own SDK keeps the bundle's deployment floor: without it clang takes the SDK's version,
