@@ -30,6 +30,7 @@ import {
 import { parseResponse, parseUrl, decodeChunked } from "./parser";
 import { utf8String } from "../string/bytes";
 import { Bytes } from "../buffer/bytes";
+import { sendAsync, recvAsyncWithin } from "std/net";
 
 // ===== Constants =====
 
@@ -102,105 +103,164 @@ export function urlPath(u: ParsedUrl): string {
 // Close fn: tear down the connection (always called exactly once on the way out).
 //
 // std/http/client wires these to msNet*; std/https/client wires them to
-// tlsRead/tlsWrite/tlsClose. The HTTP/1.1 logic itself lives only here.
+// tlsRead/tlsWrite/tlsClose. The HTTP/1.1 logic itself lives in ResponseReader,
+// which the synchronous drivers here and the async ones of `fetch` both feed.
 export function doRequestOver(
 	options: RequestOptions,
 	sendFn: (data: Bytes) => int32,
 	recvFn: (maxBytes: int32) => Buffer,
 	closeFn: () => void,
 ): Result<HttpResponse, HttpError> {
-	// Build request line + headers + body.
+	if (sendFn(requestWire(options)) < 0) {
+		closeFn();
+		return Result.err(socketError("send failed"));
+	}
+	const reader = newResponseReader();
+	while (reader.wants() > 0) reader.feed(recvFn(reader.wants()));
+	closeFn();
+	return reader.result();
+}
+
+// The request line, headers and body of `options` on the wire; sets Host, Content-Length and Connection.
+export function requestWire(options: RequestOptions): string {
 	setHeader(options.headers, "host", options.hostname);
 	const methodDefinesBody = options.method == HttpMethod.POST || options.method == HttpMethod.PUT || options.method == HttpMethod.PATCH;
 	if (options.body.byteLength > 0 || methodDefinesBody) {
 		setHeader(options.headers, "content-length", options.body.byteLength.toString());
 	}
 	setHeader(options.headers, "connection", "close");
+	const head = methodToString(options.method) + " " + options.path + " HTTP/1.1\r\n";
+	return head + serializeHeaders(options.headers) + "\r\n" + options.body;
+}
 
-	let reqStr = methodToString(options.method) + " " + options.path + " HTTP/1.1\r\n";
-	reqStr = reqStr + serializeHeaders(options.headers) + "\r\n" + options.body;
+enum ReadStage { Head, Chunked, Length, UntilClose, Done }
 
-	if (sendFn(reqStr) < 0) {
-		closeFn();
-		return Result.err(socketError("send failed"));
-	}
+// A response read from the bytes it is fed, so one parser serves a blocking and an awaiting transport:
+// `wants()` is the most bytes the next read may take (0 once the response is whole or failed), `feed`
+// takes what the read returned (empty at the end of the stream), `result()` the response.
+export interface ResponseReader {
+	_stage: ReadStage;
+	_pieces: Buffer[];
+	_tail: Buffer;
+	_total: int32;
+	_headEnd: int32;
+	_contentLength: int32;
+	_remaining: int32;
+	_status: int32;
+	_statusText: string;
+	_headers: HttpHeaders;
+	_body: Buffer;
+	_error: HttpError | null;
+}
 
-	// Read response headers — loop until \r\n\r\n. The buffer may also hold the
-	// start of the body once headers terminate.
-	const headPieces: Buffer[] = [];
-	let headTail: Buffer = Buffer.alloc(0);
-	let headTotal = 0;
-	let headEnd = -1;
-	while (headEnd < 0) {
-		const chunk = recvFn(RECV_CHUNK_SIZE);
-		if (chunk.length == 0) break;
-		headPieces.push(chunk);
-		const window = Buffer.concat(headTail, chunk);
+export function newResponseReader(): ResponseReader {
+	return {
+		_stage: ReadStage.Head, _pieces: [], _tail: Buffer.alloc(0), _total: 0, _headEnd: -1,
+		_contentLength: 0, _remaining: 0, _status: 0, _statusText: "", _headers: createHeaders(),
+		_body: Buffer.alloc(0), _error: null,
+	};
+}
+
+export function wants(this reader: ResponseReader): int32 {
+	return match (reader._stage) {
+		ReadStage.Done => 0,
+		ReadStage.Length => reader._remaining,
+		_ => RECV_CHUNK_SIZE,
+	};
+}
+
+export function feed(this reader: ResponseReader, chunk: Buffer): void {
+	if (reader._stage == ReadStage.Head) {
+		if (chunk.length == 0) return endHead(reader);
+		reader._pieces.push(chunk);
+		const window = Buffer.concat(reader._tail, chunk);
 		const found = indexOfText(window, "\r\n\r\n");
-		if (found >= 0) headEnd = headTotal - (headTail.length as int32) + found;
-		headTotal += chunk.length as int32;
-		headTail = lastBytes(window, 3);
-		if (headTotal > MAX_HEADER_BYTES) break;
-	}
-	const data = Buffer.concatList(headPieces);
-	if (data.length == 0) {
-		closeFn();
-		return Result.err(invalidResponse("empty response"));
-	}
-
-	const parsed = parseResponse(utf8String(data, false));
-	if (!parsed.ok) {
-		closeFn();
-		return Result.err(parsed.error);
-	}
-	if (headEnd < 0) {
-		closeFn();
-		return Result.err(invalidResponse("response headers not terminated"));
-	}
-	const bodyStart = (headEnd + 4) as int32;
-
-	const contentLength = getContentLength(parsed.value.headers);
-	let body: Buffer = Buffer.alloc(0);
-
-	if (isChunked(parsed.value.headers)) {
-		const chunkPieces: Buffer[] = [];
-		let chunkTail: Buffer = Buffer.alloc(0);
-		let chunkTotal = 0;
-		let more: Buffer = Buffer.from(data.subarray(bodyStart, data.length));
-		while (true) {
-			chunkPieces.push(more);
-			const window = Buffer.concat(chunkTail, more);
-			const windowStart = chunkTotal - (chunkTail.length as int32);
-			const ended = (windowStart == 0 && indexOfText(window, "0\r\n") == 0) || indexOfText(window, "\r\n0\r\n") >= 0;
-			chunkTotal += more.length as int32;
-			chunkTail = lastBytes(window, 4);
-			if (ended) break;
-			more = recvFn(RECV_CHUNK_SIZE);
-			if (more.length == 0) break;
+		if (found >= 0) reader._headEnd = reader._total - (reader._tail.length as int32) + found;
+		reader._total += chunk.length as int32;
+		reader._tail = lastBytes(window, 3);
+		if (reader._headEnd >= 0 || reader._total > MAX_HEADER_BYTES) endHead(reader);
+	} else if (reader._stage == ReadStage.Chunked) {
+		if (chunk.length == 0) return endChunked(reader);
+		takeChunked(reader, chunk);
+	} else if (reader._stage == ReadStage.Length) {
+		if (chunk.length == 0) {
+			const got = reader._contentLength - reader._remaining;
+			return failRead(reader, invalidResponse(`body shorter than Content-Length: ${got} of ${reader._contentLength} bytes`));
 		}
-		const chunkedData = Buffer.concatList(chunkPieces);
-		closeFn();
-		const decoded = decodeChunked(chunkedData);
-		if (!decoded.ok) return Result.err(decoded.error);
-		body = decoded.value;
-	} else if (contentLength > 0) {
-		const full = readFullBodyOver(recvFn, data, bodyStart, contentLength);
-		closeFn();
-		if (!full.ok) return Result.err(full.error);
-		body = full.value;
-	} else if (contentLength < 0) {
-		body = readUntilCloseOver(recvFn, data, bodyStart);
-		closeFn();
-	} else {
-		closeFn();
+		reader._pieces.push(chunk);
+		reader._remaining -= chunk.length as int32;
+		if (reader._remaining <= 0) endBody(reader, Buffer.concatList(reader._pieces));
+	} else if (reader._stage == ReadStage.UntilClose) {
+		if (chunk.length == 0) return endBody(reader, Buffer.concatList(reader._pieces));
+		reader._pieces.push(chunk);
 	}
+}
 
-	return Result.ok({
-		status: parsed.value.status,
-		statusText: parsed.value.statusText,
-		headers: parsed.value.headers,
-		bytes: body,
-	});
+export function result(this reader: ResponseReader): Result<HttpResponse, HttpError> {
+	const error = reader._error;
+	if (error != null) return Result.err(error);
+	return Result.ok({ status: reader._status, statusText: reader._statusText, headers: reader._headers, bytes: reader._body });
+}
+
+function failRead(reader: ResponseReader, error: HttpError): void {
+	reader._error = error;
+	reader._stage = ReadStage.Done;
+}
+
+function endBody(reader: ResponseReader, body: Buffer): void {
+	reader._body = body;
+	reader._stage = ReadStage.Done;
+}
+
+// The head is whole, too long or cut: parse it and choose how the body ends.
+function endHead(reader: ResponseReader): void {
+	const data = Buffer.concatList(reader._pieces);
+	if (data.length == 0) return failRead(reader, invalidResponse("empty response"));
+	const parsed = parseResponse(utf8String(data, false));
+	if (!parsed.ok) return failRead(reader, parsed.error);
+	if (reader._headEnd < 0) return failRead(reader, invalidResponse("response headers not terminated"));
+	reader._status = parsed.value.status;
+	reader._statusText = parsed.value.statusText;
+	reader._headers = parsed.value.headers;
+	const bodyStart = (reader._headEnd + 4) as int32;
+	const rest = Buffer.from(data.subarray(bodyStart, data.length));
+	reader._pieces = [];
+	if (isChunked(parsed.value.headers)) {
+		reader._stage = ReadStage.Chunked;
+		reader._tail = Buffer.alloc(0);
+		reader._total = 0;
+		return takeChunked(reader, rest);
+	}
+	const contentLength = getContentLength(parsed.value.headers);
+	if (contentLength > 0) {
+		const available = rest.length as int32;
+		if (available >= contentLength) return endBody(reader, Buffer.from(rest.subarray(0, contentLength)));
+		reader._stage = ReadStage.Length;
+		reader._contentLength = contentLength;
+		reader._remaining = contentLength - available;
+		reader._pieces.push(rest);
+	} else if (contentLength < 0) {
+		reader._stage = ReadStage.UntilClose;
+		reader._pieces.push(rest);
+	} else {
+		endBody(reader, Buffer.alloc(0));
+	}
+}
+
+function takeChunked(reader: ResponseReader, more: Buffer): void {
+	reader._pieces.push(more);
+	const window = Buffer.concat(reader._tail, more);
+	const windowStart = reader._total - (reader._tail.length as int32);
+	const ended = (windowStart == 0 && indexOfText(window, "0\r\n") == 0) || indexOfText(window, "\r\n0\r\n") >= 0;
+	reader._total += more.length as int32;
+	reader._tail = lastBytes(window, 4);
+	if (ended) endChunked(reader);
+}
+
+function endChunked(reader: ResponseReader): void {
+	const decoded = decodeChunked(Buffer.concatList(reader._pieces));
+	if (!decoded.ok) return failRead(reader, decoded.error);
+	endBody(reader, decoded.value);
 }
 
 function lastBytes(data: Buffer, count: int32): Buffer {
@@ -213,32 +273,40 @@ function indexOfText(data: Buffer, needle: string): int32 {
 	return data.indexOfBuffer(Buffer.fromString(needle, "utf8"), 0) as int32;
 }
 
-function readFullBodyOver(recvFn: (maxBytes: int32) => Buffer, initialData: Buffer, bodyStart: int32, contentLength: int32): Result<Buffer, HttpError> {
-	const available = (initialData.length as int32) - bodyStart;
-	if (available >= contentLength) {
-		return Result.ok(Buffer.from(initialData.subarray(bodyStart, (bodyStart + contentLength))));
-	}
-	const pieces: Buffer[] = [Buffer.from(initialData.subarray(bodyStart, initialData.length))];
-	let remaining = contentLength - available;
-	while (remaining > 0) {
-		const chunk = recvFn(remaining);
-		if (chunk.length == 0) {
-			return Result.err(invalidResponse(`body shorter than Content-Length: ${contentLength - remaining} of ${contentLength} bytes`));
-		}
-		pieces.push(chunk);
-		remaining = remaining - (chunk.length as int32);
-	}
-	return Result.ok(Buffer.concatList(pieces));
+// The request `options` names as its first hop, with headers of its own: a hop's request adds Host and
+// Content-Length to the headers it sends.
+export function firstHop(options: RequestOptions): RequestOptions {
+	return hopTo(options, options.hostname, options.port, options.path, options.method, options.body, options.tls);
 }
 
-function readUntilCloseOver(recvFn: (maxBytes: int32) => Buffer, initialData: Buffer, bodyStart: int32): Buffer {
-	const pieces: Buffer[] = [Buffer.from(initialData.subarray(bodyStart, initialData.length))];
-	while (true) {
-		const chunk = recvFn(RECV_CHUNK_SIZE);
-		if (chunk.length == 0) break;
-		pieces.push(chunk);
+function hopTo(options: RequestOptions, hostname: string, port: int32, path: string, method: HttpMethod, body: string, tls: boolean): RequestOptions {
+	const headers = createHeaders();
+	for (let i = 0; i < options.headers._names.length; i++) {
+		setHeader(headers, options.headers._names[i], options.headers._values[i]);
 	}
-	return Buffer.concatList(pieces);
+	return { method, hostname, port, path, headers, body, timeout: options.timeout, tls };
+}
+
+// The hop a 3xx response with a Location sends `hop` to, else null: `response` is the answer.
+export function nextHop(options: RequestOptions, hop: RequestOptions, response: HttpResponse): Result<RequestOptions | null, HttpError> {
+	if (response.status < 300 || response.status >= 400) return Result.ok(null);
+	const location = getHeader(response.headers, "location");
+	if (location.length == 0) return Result.ok(null);
+	let hostname = hop.hostname;
+	let port = hop.port;
+	let path = location;
+	let tls = hop.tls;
+	if (location.startsWith("http://") || location.startsWith("https://")) {
+		const parsed = parseUrl(location);
+		if (!parsed.ok) return Result.err(parsed.error);
+		hostname = parsed.value.hostname;
+		port = parsed.value.port;
+		path = urlPath(parsed.value);
+		tls = parsed.value.protocol == "https";
+	}
+	// 301/302/303: force GET and strip body (per RFC 7231)
+	const toGet = response.status == 301 || response.status == 302 || response.status == 303;
+	return Result.ok(hopTo(options, hostname, port, path, toGet ? HttpMethod.GET : hop.method, toGet ? "" : hop.body, tls));
 }
 
 // Redirect-following loop, parameterized over a per-attempt request fn.
@@ -249,76 +317,35 @@ export function requestWithRedirectsOver(
 	maxRedirects: int32,
 	doReq: (opts: RequestOptions) => Result<HttpResponse, HttpError>,
 ): Result<HttpResponse, HttpError> {
-	let remaining = maxRedirects;
-	let currentHostname = options.hostname;
-	let currentPort = options.port;
-	let currentPath = options.path;
-	let currentMethod = options.method;
-	let currentBody = options.body;
-	let currentTls = options.tls;
-
-	while (remaining >= 0) {
-		const headers = createHeaders();
-		let i = 0;
-		while (i < options.headers._names.length) {
-			setHeader(headers, options.headers._names[i], options.headers._values[i]);
-			i = i + 1;
-		}
-
-		const resp = doReq({
-			method: currentMethod, hostname: currentHostname, port: currentPort,
-			path: currentPath, headers: headers, body: currentBody,
-			timeout: options.timeout, tls: currentTls,
-		});
+	let hop = firstHop(options);
+	for (let remaining = maxRedirects; remaining >= 0; remaining--) {
+		const resp = doReq(hop);
 		if (!resp.ok) return resp;
-
-		if (resp.value.status < 300 || resp.value.status >= 400) {
-			return resp;
-		}
-
-		const location = getHeader(resp.value.headers, "location");
-		if (location.length == 0) return resp;
-
-		if (location.startsWith("http://") || location.startsWith("https://")) {
-			const parsed = parseUrl(location);
-			if (!parsed.ok) return Result.err(parsed.error);
-			currentHostname = parsed.value.hostname;
-			currentPort = parsed.value.port;
-			currentPath = parsed.value.path;
-			currentTls = parsed.value.protocol == "https";
-			if (parsed.value.query.length > 0) {
-				currentPath = currentPath + "?" + parsed.value.query;
-			}
-		} else {
-			currentPath = location;
-		}
-
-		// 301/302/303: force GET and strip body (per RFC 7231)
-		if (resp.value.status == 301 || resp.value.status == 302 || resp.value.status == 303) {
-			currentMethod = HttpMethod.GET;
-			currentBody = "";
-		}
-
-		remaining = remaining - 1;
+		const next = nextHop(options, hop, resp.value);
+		if (!next.ok) return Result.err(next.error);
+		const target = next.value;
+		if (target == null) return resp;
+		hop = target;
 	}
 	return Result.err(tooManyRedirects(maxRedirects));
 }
 
 // ===== Plain HTTP transport (TCP) =====
 
-function doRequestPlain(options: RequestOptions): Result<HttpResponse, HttpError> {
+// A connected socket to the host `options` names, bounded by its timeout while connecting.
+function connected(options: RequestOptions): Result<int32, HttpError> {
 	const fd = netSocket();
 	if (fd < 0) return Result.err(socketError("socket() failed"));
-
-	if (options.timeout > 0) {
-		netSetTimeout(fd, options.timeout);
-	}
-
+	if (options.timeout > 0) netSetTimeout(fd, options.timeout);
 	if (netConnect(fd, options.hostname, options.port) < 0) {
 		netClose(fd);
 		return Result.err(connectionFailed(`connect to ${options.hostname}:${options.port} failed`));
 	}
+	return Result.ok(fd);
+}
 
+function doRequestPlain(options: RequestOptions): Result<HttpResponse, HttpError> {
+	const fd = try connected(options);
 	return doRequestOver(
 		options,
 		(data: Bytes): int32 => {
@@ -328,6 +355,27 @@ function doRequestPlain(options: RequestOptions): Result<HttpResponse, HttpError
 		(maxBytes: int32) => adoptBuffer(netRecvBytes(fd, maxBytes)),
 		() => netClose(fd),
 	);
+}
+
+// The plain HTTP request on the io engine: the send and each read are awaited, and a read that outlives
+// `options.timeout` ends the body as the socket's own timeout ends it for `request`.
+export async function requestAsync(options: RequestOptions): Promise<Result<HttpResponse, HttpError>> {
+	if (options.tls) return Result.err(invalidRequest("HTTPS requires std/https"));
+	const opened = connected(options);
+	if (!opened.ok) return Result.err(opened.error);
+	const fd = opened.value;
+	netSetTimeout(fd, 0);
+	if (await sendAsync(fd, requestWire(options)) < 0) {
+		netClose(fd);
+		return Result.err(socketError("send failed"));
+	}
+	const reader = newResponseReader();
+	while (reader.wants() > 0) {
+		const chunk = await recvAsyncWithin(fd, reader.wants(), options.timeout);
+		reader.feed(chunk ?? Buffer.alloc(0));
+	}
+	netClose(fd);
+	return reader.result();
 }
 
 // ===== Public API =====
