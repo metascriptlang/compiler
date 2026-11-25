@@ -10,7 +10,7 @@ import {
 	ObjectPatternPropData, ArrayPatternData, ActorDeclData, createNodeAt, BuiltinKind } from "../ast/node";
 import { forEachChild } from "../ast/visitor";
 import { receiverOf, returnsView, routineBody, viewCallSources, isViewCall, aliasTarget, boundRoutine, isImmortalModuleConst, moduleSourceOf, moduleStateCause, mayStoreIntoReceiver, runsVisibleBody, calledRoutine, unpackDecl, installResultReach, noteSourceCut, EffectCause, cause, through, LentUse, installLentUse, foreignTakesNothing, calledRoutineType } from "./effects";
-import { hasGenericParams, isAwaitable, isOwnedRef, ownsNoStorage, typeVisitAdd, viewStructChangesInPlace, isPrimitiveKind, isViewType, isViewStruct, nestedViewType, nestedViewShown, ownedAlternativeOf, holdsViewSkippingClear, TypeVisitSet, isReadonlyView, isStructType, typeDisplayName, isLockedRef, isAtomicRef, typeCarriesRef, withoutReadonlyView, withoutNullMember, isSendableFunction } from "./types";
+import { hasGenericParams, isAwaitable, isOwnedRef, ownsNoStorage, typeVisitAdd, viewStructChangesInPlace, isPrimitiveKind, isViewType, isViewStruct, findViewType, nestedViewType, nestedViewShown, ownedAlternativeOf, holdsViewSkippingClear, TypeVisitSet, isReadonlyView, isStructType, typeDisplayName, isLockedRef, isAtomicRef, typeCarriesRef, withoutReadonlyView, withoutNullMember, isSendableFunction } from "./types";
 import { hasFlag, SymbolFlag, RoutineFlag, routineFlagSet } from "./symbol";
 import { CheckerContext, DispatchRegistry, addError, dispatchEntryFor, dispatchOverridesFor } from "./context";
 import { isAddressTaking, checkPointerEscapesIn } from "./pointerAddress";
@@ -1692,6 +1692,11 @@ function borrowFrom(u: BorrowUnit, dest: Symbol, src: Node): void {
 			if (holdsNoStorage(s) || (paths[k] != TEMP_OWNED && s.kind == NodeKind.ObjectLiteral && holdsLiteralByValue(dest.symbolType))) continue;
 			if (paths[k] == TEMP_ARM) {
 				addError(u.ctx, `'${dest.name}' borrows from a temporary made in a branch, which ends with its statement and does not live long enough`, src.location.line, src.location.column);
+				return;
+			}
+			if (hasFlag(dest, SymbolFlag.Global)) {
+				const view = findViewType(dest.symbolType);
+				addError(u.ctx, `'${dest.name}' lives for the whole program and borrows from a temporary that ends when its module has loaded` + (view != null ? ` — store ${ownedAlternativeOf(view)}` : ""), src.location.line, src.location.column);
 				return;
 			}
 			if (!encloses(u.scope, u.p.vars[vid].scopePath)) {
