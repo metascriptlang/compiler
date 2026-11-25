@@ -2343,6 +2343,13 @@ MetaScript function counted as raising and each of these printed the `destroy R 
 HCR or kept-session build, which infers no raises (`compile.ms`, the `inferRaises` calls).
 `const h: Holder = { r: mk(8), tag: "t" }` prints `destroy R 8` once on both.
 
+The hook also runs on zeros where a value is stored into a slot that was only zero-filled: the declaration
+of a local a closure captures (its slot is a field of the fresh closure environment) and the local a
+function returns. With `struct Fd { n: int32 }` and a hook that prints `close <n>`,
+`const fd: Fd = { n: 1 }; const f = () => fd.n; console.log(f());` prints `close 0`, `1`, `close 1`, and
+`const r = ret()` for `function ret(): Fd { let a: Fd = { n: 2 }; return a; }` prints `close 0` before
+`close 2`, the same lines the reference prints for its twin. Measured on tree 061f3da2c3f8 (C, macOS arm64); not measured on the Raiser.
+
 ### Defer
 
 ```typescript
