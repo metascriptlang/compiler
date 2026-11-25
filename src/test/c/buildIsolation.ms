@@ -3,10 +3,11 @@ import { removeAll } from "std/fs";
 import { join } from "std/fs/path";
 import { compileToC } from "../helpers";
 import { resetBuildState } from "../../compiler/buildSession";
-import { buildPreludeContext, preludeContextFor, checkProgramWithRegistry } from "../../checker/checkPass";
+import { buildPreludeContext, preludeContextFor, checkProgram, checkProgramWithRegistry } from "../../checker/checkPass";
 import { dispatchEntryCount, CheckerContext, ExportRegistry, createContext, errorCount } from "../../checker/context";
-import { duVariantRegistry, TargetInfo } from "../../checker/types";
-import { preludePackStats } from "../../checker/preludePack";
+import { duVariantRegistry, duVariantMark, duVariantsFrom, TargetInfo } from "../../checker/types";
+import { Type } from "../../ast/node";
+import { preludePackStats, writePreludePack, tryLoadPreludePack, emptyPreludeTables } from "../../checker/preludePack";
 import { parseSource } from "../../parser/statements/validation";
 import { resolveRuntimeDir } from "../../utils/path";
 import { ModuleGraph, Module } from "../../module/graph";
@@ -118,4 +119,41 @@ test "programs checked against a prelude served from a warm pack see what they s
 		assert servedFromPack();
 		assert checkedAgainst(packed) == checked, checkedAgainst(packed);
 	});
+}
+
+const FAULT = "interface Box { n: int32; }\ninterface Fault { m: string; }\n";
+const JOIN = "export function joined(): int32 {\n\tconst r = next(1);\n\tlet n = 0;\n\tif (r.ok) n = 1;\n\telse n = 2;\n\treturn r.ok ? n : 0;\n}\n";
+const JOINED_NULLABLE_OK_SRC = FAULT + "function next(n: int32): Result<Box | null, Fault> {\n\tif (n > 2) return Result.err({ m: \"x\" });\n\treturn Result.ok(null);\n}\n" + JOIN;
+const JOINED_VOID_OK_SRC = FAULT + "function next(n: int32): Result<void, Fault> {\n\tif (n > 2) return Result.err({ m: \"x\" });\n\treturn Result.ok(undefined);\n}\n" + JOIN;
+
+function variantsAfterPack(src: string): string {
+	let shown = "";
+	withPrivatePackCache((std: string): void => {
+		resetBuildState();
+		const parsed = parseSource(src);
+		if (!parsed.ok) {
+			shown = parsed.error;
+			return;
+		}
+		const mark = duVariantMark();
+		const fresh = checkProgram(parsed.value);
+		const tables = emptyPreludeTables();
+		tables.duVariants = duVariantsFrom(mark);
+		const marked = tables.duVariants.length;
+		const distinct = new HashSet<Type>(tables.duVariants).size;
+		const checked = duVariantRegistry().length;
+		writePreludePack("buildIsolation-du", "buildIsolation-du-stamp", fresh, tables);
+		resetBuildState();
+		const loaded = tryLoadPreludePack("buildIsolation-du", "buildIsolation-du-stamp");
+		const packed = duVariantRegistry().length;
+		const facts = `${errorCount(fresh)} errors, ${marked} marks of ${distinct} variants, ${checked} checked, ${packed} packed`;
+		shown = loaded == null ? "the pack did not load"
+			: errorCount(fresh) == 0 && marked > distinct && checked == distinct && packed == checked ? "" : facts;
+	});
+	return shown;
+}
+
+test "a Result narrowed on ok and joined again registers its variants once, so a pack replays the registry its check built" {
+	assert variantsAfterPack(JOINED_NULLABLE_OK_SRC) == "", variantsAfterPack(JOINED_NULLABLE_OK_SRC);
+	assert variantsAfterPack(JOINED_VOID_OK_SRC) == "", variantsAfterPack(JOINED_VOID_OK_SRC);
 }
