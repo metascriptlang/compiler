@@ -20,10 +20,10 @@ Numbers quoted from earlier measurements say so; they were not re-run for this f
 - **A typed array is a view over one `ArrayBuffer`** (`std/core/typed/core.ms`): created by
   length it owns its bytes, and the first `buffer` or `subarray` moves them into a shared
   `ArrayBuffer`, so `buffer` answers one object. Its elements read and write as a `Span` of the
-  element type over those bytes, which is what makes it pass to C without a copy.
-  **Not on `main` at the tree above:** the integer view fields beside the number fields and the
-  `number` getters over them (lane `std-ms-string-buffer2a` and `-buffer2`). Today `byteOffset` and
-  `length` are `number` fields; read `TypedArray` in `core.ms` for the current shape.
+  element type over those bytes, which is what makes it pass to C without a copy. Its view is two
+  `int64` fields, `byteStart` and `count`; `byteOffset` and `length` are `number` getters over
+  them, and the constructor refuses a view that leaves the payload or misaligns its elements
+  (`checkViewBounds`, `1ea8a0a08a8` on `main`).
 - **One declaration per host type.** A `@jsHost` class emits no JS of its own; the JS lowering maps
   its members onto the host object (`src/transform/lowering/jsHostLower.ms`
   `lowerJsHostMembers`, called from `src/transform/index.ms`). C, JS and the Raiser read the same
@@ -127,7 +127,7 @@ Quoted from the arc's findings (taken at the commit named, not re-run now):
 | inflate and deflate (`74abbc2d508`, `aef232e24cf`) | rtx 0.68-1.035; d87 default LTO deflate small 0.482 to text 1.020; the cell above 1.0 is inflate d87 1.05-1.09 | min of 7, danger and release, load 7-20 |
 | zip (`7909ef0f1ad`) | every cell at or under 1.0 after the rtx rerun | min of 7 |
 | Buffer field ops, tree `21c707deae2` | fill 16 B 1.29, 256 B 1.57; `writeUInt32LE` 1.07-1.13; fixed-width reads at 256 B and up 0.74-0.96 | m1m, median of 5, `--release` not run |
-| Buffer, after the proof commits | m1m `--release` 1.19-1.50 of C, rtx 0.89-1.16 | lane `buffer2`, not on main |
+| Buffer, after the proof commits | m1m `--release` 1.19-1.50 of C, rtx 0.89-1.16 | lane `buffer2` before its constructor bounds check, not re-run on `main` |
 
 The rows that stay above 1.0 are open work, not accepted loss: the card of the arc names them.
 
@@ -178,7 +178,7 @@ path (`b5cfb104230`).
 | `core/string.h` 238, `stringRep.h` 319, `system.h` 713 | static inlines and layouts the emitted C includes by name |
 | `core/errorf.h` 13 | variadic `msErrorf`, called by 14 runtime files including owned ones (2026-11-22 audit) |
 | `core/export.h`, `hostCpu.h`, `mulWide.h`, `hashBits.h`, `checks.h`, `cpus.h`, `buffer.h`, `bytesAlloc.h` | a macro, cpuid and xgetbv asm, `__SIZEOF_INT128__`, raw bits of a hash input, double-to-integer range macros, affinity masks (`pool.c:47` includes `cpus.h`), and the payload start and uninitialized allocation of a byte array. The last two could move if an uninitialized array primitive exists (not traced) |
-| `core/base64.h` 360 | SIMD kernels (NEON, AVX2) plus the scalar half that `std/core/encoding/index.ms` and `std/core/buffer/codec.ms` still call; the scalar half is lane `std-ms-string-b64` |
+| `core/base64.h` 248 | the SIMD kernels (NEON, AVX2) only; the scalar codec is `std/core/encoding/base64.ms` (`6b928a5177d`) |
 | `core/testRunner.h` 31 | the C table `ms_test_main` takes and `msTestRaised` and `msTestRaise`; test builds only |
 | `compress/crc32.h` 177, `miniz_export.h` 6 | carry-less-multiply and CRC intrinsics, included by `std/compress/inflate.cms` and `deflate.cms`; the stub that empties the vendored miniz's export macros |
 | `raiser/bridge.h` 51 | a raw C function pointer in a struct, `dllexport` |
@@ -213,5 +213,4 @@ headers and counts above. Not audited by this arc and given no verdict: `hcr.c`,
 `hcrEngine.h`, `hcrHost.c`, `hcrTls.h` (`docs/HCR.md`), `manual.h` and `bareHeap.h` (the
 `--mm=manual` and `--os=bare` runtime, a second runtime whose port is a scope decision),
 `types.h`, `solana/*`, `arbitrum/*`, `promise/thread.h`, `locked.h`, the selectors and
-`actor/*` internals. `base64.h`'s scalar half and the Buffer lane are in flight and change
-the rows above when they land.
+`actor/*` internals.
