@@ -7268,6 +7268,32 @@ test "a prelude module's unexported declaration resolves only inside that module
 	assert outside.errors.length == 1 && outside.errors[0].message.includes("pick"), outside.errors.length > 0 ? outside.errors[0].message : "";
 }
 
+function moduleScopeHolds(ctx: CheckerContext, pathEnd: string, sym: Symbol | null): boolean {
+	for (const path of ctx.preludeModuleScopes.keys()) {
+		if (path.endsWith(pathEnd)) return sym != null && ctx.preludeModuleScopes.get(path)!.includes(sym);
+	}
+	return false;
+}
+
+test "a module of the prelude build binds an aliased prelude import to that prelude module's export, nested and on every tier" {
+	const std = `${preludeOrderRoot}/aliased/std`;
+	ensureDir(`${std}/core/system`);
+	ensureDir(`${std}/core/date`);
+	writeFile(`${std}/core/system/index.ms`, "export function setTimeout(fn: () => void, ms: number): number { return ms; }\nexport const TICK: number = 4.0;\nexport interface Timer { id: number; }\n");
+	writeFile(`${std}/core/date/index.ms`, "import { setTimeout as setTimer } from \"std/core/system\";\nexport { clip } from \"./clock\";\nexport function later(): number { return setTimer(() => {}, 7.0); }\n");
+	writeFile(`${std}/core/date/clock.ms`, "import { setTimeout as setTimer, TICK as tick, Timer as Clock } from \"std/core/system\";\nexport function setTimeout(on: boolean): boolean { return on; }\nexport function clip(c: Clock): number { return c.id + tick + setTimer(() => {}, 1.0); }\n");
+	for (const ext of [".cms", ".rms"]) {
+		const ctx = checkPreludeFromSource(std, ext);
+		assert ctx.errors.length == 0, ctx.errors.length > 0 ? `${ext} ${ctx.errors[0].message}` : "";
+		assert preludeExports(ctx, "later") && preludeExports(ctx, "clip"), ext;
+		const timer = lookupSymbol(ctx.table, "setTimeout");
+		assert timer != null && timer.modulePath.endsWith("core/system/index.ms"), ext;
+		assert moduleScopeHolds(ctx, "core/date/index.ms", timer), ext;
+		for (const name of ["setTimeout", "TICK", "Timer"]) assert moduleScopeHolds(ctx, "core/date/clock.ms", lookupSymbol(ctx.table, name)), `${ext} ${name}`;
+	}
+	removeAll(preludeOrderRoot);
+}
+
 test "a class field inferred through its own initializer is refused" {
 	assert checkOk("class A { x = new B().y; } class B { y = 4; } const n: int32 = new A().x;");
 	assert !checkOk("class A { x = new B().y; } class B { y = new A().x; } const n = new A().x;");
