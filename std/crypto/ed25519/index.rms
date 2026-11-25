@@ -1,0 +1,133 @@
+// std/crypto/ed25519 — Raiser tier, with index.cms's names and result types. Deriving the public key, signing and
+// verifying are host bridges over the compiled port: the interpreter gives no constant-time arithmetic, so the
+// port itself must never run in a guest.
+
+import { Buffer } from "std/core/buffer";
+import { ByteInput } from "std/core/buffer/bytes";
+import { CryptoError, CryptoErrorKind, cryptoError } from "../errors";
+import { randomBytesSync } from "../index";
+
+export { CryptoError, CryptoErrorKind } from "../errors";
+
+extern function publicOfSeed(seed: Readonly<Span<uint8>>): uint8[] from "msCryptoEd25519Public";
+extern function signatureOf(seed: Readonly<Span<uint8>>, publicKey: Readonly<Span<uint8>>, message: Readonly<Span<uint8>>): uint8[] from "msCryptoEd25519Sign";
+extern function signatureHolds(publicKey: Readonly<Span<uint8>>, signature: Readonly<Span<uint8>>, message: Readonly<Span<uint8>>): boolean from "msCryptoEd25519Verify";
+
+function wipe(data: Span<uint8>): void {
+	for (let i = 0; i < data.length; i++) data[i] = 0;
+}
+
+export class Ed25519PublicKey {
+	_raw: uint8[];
+
+	static importSync<D extends ByteInput>(raw: D): Result<Ed25519PublicKey, CryptoError> {
+		const bytes: Readonly<Span<uint8>> = typeof raw == "string" ? raw.asBytes() : raw;
+		if (bytes.length != 32) {
+			return Result.err(cryptoError(
+				CryptoErrorKind.InvalidKey, "Ed25519PublicKey.import",
+				"public key must be 32 bytes",
+			));
+		}
+		return Result.ok({ _raw: bytes.slice(0) });
+	}
+
+	static async import<D extends ByteInput>(raw: D): Promise<Result<Ed25519PublicKey, CryptoError>> {
+		return Ed25519PublicKey.importSync(raw);
+	}
+
+	exportSync(): Result<Buffer, CryptoError> {
+		return Result.ok(Buffer.from(this._raw));
+	}
+
+	async export(): Promise<Result<Buffer, CryptoError>> {
+		return this.exportSync();
+	}
+
+	onDestroy(): void {
+		wipe(this._raw);
+		this._raw = [];
+	}
+}
+
+export class Ed25519PrivateKey {
+	_seed: uint8[];
+	_public: uint8[];
+
+	static fromSeedSync<D extends ByteInput>(seed: D): Result<Ed25519PrivateKey, CryptoError> {
+		const bytes: Readonly<Span<uint8>> = typeof seed == "string" ? seed.asBytes() : seed;
+		const publicBytes = publicOfSeed(bytes);
+		if (publicBytes.length != 32) {
+			return Result.err(cryptoError(
+				CryptoErrorKind.InvalidKey, "Ed25519PrivateKey.fromSeed",
+				"seed must be 32 bytes",
+			));
+		}
+		return Result.ok({ _seed: bytes.slice(0), _public: publicBytes });
+	}
+
+	static async fromSeed<D extends ByteInput>(seed: D): Promise<Result<Ed25519PrivateKey, CryptoError>> {
+		return Ed25519PrivateKey.fromSeedSync(seed);
+	}
+
+	static generateSync(): Result<Ed25519PrivateKey, CryptoError> {
+		const seed = randomBytesSync(32);
+		if (seed.ok) {
+			const key = Ed25519PrivateKey.fromSeedSync(seed.value);
+			wipe(seed.value);
+			if (key.ok) return key;
+		}
+		return Result.err(cryptoError(
+			CryptoErrorKind.KeyGenerationFailed,
+			"Ed25519PrivateKey.generate", "key generation failed",
+		));
+	}
+
+	static async generate(): Promise<Result<Ed25519PrivateKey, CryptoError>> {
+		return Ed25519PrivateKey.generateSync();
+	}
+
+	exportSeedSync(): Result<Buffer, CryptoError> {
+		return Result.ok(Buffer.from(this._seed));
+	}
+
+	async exportSeed(): Promise<Result<Buffer, CryptoError>> {
+		return this.exportSeedSync();
+	}
+
+	publicKey(): Ed25519PublicKey {
+		return { _raw: this._public.slice(0) };
+	}
+
+	onDestroy(): void {
+		wipe(this._seed);
+		wipe(this._public);
+		this._seed = [];
+		this._public = [];
+	}
+}
+
+export function signSync<D extends ByteInput>(key: Ed25519PrivateKey, message: D): Result<Buffer, CryptoError> {
+	const signature = signatureOf(key._seed, key._public, typeof message == "string" ? message.asBytes() : message);
+	if (signature.length != 64) {
+		return Result.err(cryptoError(
+			CryptoErrorKind.SignatureFailed, "ed25519.sign", "signing failed",
+		));
+	}
+	return Result.ok(Buffer.from(signature));
+}
+
+export async function sign<D extends ByteInput>(key: Ed25519PrivateKey, message: D): Promise<Result<Buffer, CryptoError>> {
+	return signSync(key, message);
+}
+
+export function verifySync<D extends ByteInput, K extends ByteInput>(key: Ed25519PublicKey, signature: D, message: K): boolean {
+	return signatureHolds(
+		key._raw,
+		typeof signature == "string" ? signature.asBytes() : signature,
+		typeof message == "string" ? message.asBytes() : message,
+	);
+}
+
+export async function verify<D extends ByteInput, K extends ByteInput>(key: Ed25519PublicKey, signature: D, message: K): Promise<boolean> {
+	return verifySync(key, signature, message);
+}

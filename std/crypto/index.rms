@@ -1,8 +1,6 @@
-// std/crypto — Raiser tier. Hash family only (the surface the compiler
-// itself reaches): kernels are host bridges over the same runtime/crypto/
-// hash.c + mbedtls TUs index.cms @compiles into this binary. HMAC, random, key
-// derivation and the cipher/AEAD submodules are NOT carried on this tier
-// yet — nothing in the compiler imports them.
+// std/crypto — Raiser tier. The hash family and `randomBytesSync`: kernels are host bridges over the port index.cms
+// exports, compiled into the host. HMAC, the other random forms, key derivation and the cipher/AEAD submodules are
+// not carried on this tier.
 //
 // The names and result types are index.cms's. Raiser runs an async function's body inline
 // (card raiser-async-call-runs-inline), which changes nothing for a body that cannot throw
@@ -11,12 +9,13 @@
 import { Buffer } from "std/core/buffer";
 import { ByteInput, Bytes } from "std/core/buffer/bytes";
 import { encodeHex, encodeBase64 } from "../core/encoding";
-import { CryptoError, CryptoErrorKind, hashFailed } from "./errors";
+import { CryptoError, CryptoErrorKind, hashFailed, randomFailed } from "./errors";
 export { CryptoError, CryptoErrorKind, cryptoError } from "./errors";
 
 extern function msCryptoInit(): boolean from "msCryptoInit";
 extern function msCryptoCleanup(): void from "msCryptoCleanup";
 extern function digestOfBytes(algorithm: string, data: Readonly<Span<uint8>>): uint8[] from "msCryptoDigest";
+extern function randomOctets(size: int32): uint8[] from "msCryptoRandomBytes";
 
 export type HashAlgorithm =
 	| "sha256" | "sha512" | "sha384" | "sha224"
@@ -56,6 +55,17 @@ export async function sha384(data: Bytes): Promise<Result<Buffer, CryptoError>> 
 export async function sha512(data: Bytes): Promise<Result<Buffer, CryptoError>> { return digestSync("sha512", data); }
 export async function sha1(data: Bytes): Promise<Result<Buffer, CryptoError>> { return digestSync("sha1", data); }
 export async function md5(data: Bytes): Promise<Result<Buffer, CryptoError>> { return digestSync("md5", data); }
+
+export function randomBytesSync(size: number): Result<Buffer, CryptoError> {
+	if (!(size >= 0) || Math.floor(size) != size || size > 2147483647) {
+		return Result.err(randomFailed("Random byte generation failed"));
+	}
+	try {
+		return Result.ok(Buffer.from(randomOctets(size as int32)));
+	} catch (_error) {
+		return Result.err(randomFailed("Random byte generation failed"));
+	}
+}
 
 export function toHex<D extends ByteInput>(data: D): string {
 	return encodeHex(typeof data == "string" ? data.asBytes() : data);
