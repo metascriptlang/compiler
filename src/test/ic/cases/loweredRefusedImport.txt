@@ -42,4 +42,4 @@ console.log(second(1) + other());
 import { second } from "./second";
 import { other } from "./other";
 console.log(second(1) + other() + 1);
-#!STEP expect: 12; lowered-loaded: other.ms
+#!STEP expect: 12; lowered-loaded: first.ms other.ms second.ms
