@@ -1,0 +1,48 @@
+A body edit that starts and stops keeping its callback changes how the importer makes the closure it passes,
+though no signature changes.
+#!FILE a.ms
+let saved: ((s: string) => int32) | null = null;
+export function each(xs: string[], fn: (s: string) => int32): int32 {
+	let n: int32 = 0;
+	for (const x of xs) n += fn(x);
+	return n;
+}
+export function again(): int32 {
+	return saved == null ? -1 : saved!("zz");
+}
+#!FILE main.ms
+import { each, again } from "./a";
+function run(): int32 {
+	let total: int32 = 0;
+	const n = each(["a", "bb"], (s: string): int32 => {
+		total += 1;
+		return s.length;
+	});
+	return n + total;
+}
+const first = run();
+console.log(`${first} ${again()}`);
+#!STEP expect: 5 -1
+#!FILE a.ms
+let saved: ((s: string) => int32) | null = null;
+export function each(xs: string[], fn: (s: string) => int32): int32 {
+	saved = fn;
+	let n: int32 = 0;
+	for (const x of xs) n += fn(x);
+	return n;
+}
+export function again(): int32 {
+	return saved == null ? -1 : saved!("zz");
+}
+#!STEP expect: 5 2
+#!FILE a.ms
+let saved: ((s: string) => int32) | null = null;
+export function each(xs: string[], fn: (s: string) => int32): int32 {
+	let n: int32 = 0;
+	for (const x of xs) n += fn(x);
+	return n;
+}
+export function again(): int32 {
+	return saved == null ? -1 : saved!("zz");
+}
+#!STEP expect: 5 -1

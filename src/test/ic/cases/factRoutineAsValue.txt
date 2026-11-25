@@ -1,0 +1,29 @@
+An importer that starts and stops taking a library routine as a value changes what the library may assume of
+that routine's parameter, though the library's source never changes.
+#!FILE lib.ms
+export class Box {
+	n: int32 = 3;
+}
+let kept: Box | null = null;
+export function keep(b: Box): void {
+	kept = b;
+}
+export function count(): int32 {
+	return kept == null ? 0 : kept!.n;
+}
+#!FILE main.ms
+import { Box, keep, count } from "./lib";
+keep(new Box());
+console.log(count());
+#!STEP expect: 3
+#!FILE main.ms
+import { Box, keep, count } from "./lib";
+const f = keep;
+f(new Box());
+console.log(count());
+#!STEP expect: 3
+#!FILE main.ms
+import { Box, keep, count } from "./lib";
+keep(new Box());
+console.log(count());
+#!STEP expect: 3

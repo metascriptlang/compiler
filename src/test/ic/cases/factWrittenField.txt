@@ -1,0 +1,25 @@
+An importer that starts and stops writing a closure field changes how the library calls through that field,
+though the library's source never changes.
+#!FILE lib.ms
+export interface Ops {
+	f: () => int32;
+}
+export function run(o: Ops): int32 {
+	return o.f();
+}
+#!FILE main.ms
+import { Ops, run } from "./lib";
+const o: Ops = { f: (): int32 => 1 };
+console.log(run(o));
+#!STEP expect: 1
+#!FILE main.ms
+import { Ops, run } from "./lib";
+const o: Ops = { f: (): int32 => 1 };
+o.f = (): int32 => 2;
+console.log(run(o));
+#!STEP expect: 2
+#!FILE main.ms
+import { Ops, run } from "./lib";
+const o: Ops = { f: (): int32 => 1 };
+console.log(run(o));
+#!STEP expect: 1
