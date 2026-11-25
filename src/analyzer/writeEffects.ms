@@ -268,6 +268,12 @@ function rootSlot(sym: Symbol): string | null {
 	return sym.symbolType != null && sym.symbolType.kind == TypeKind.Var ? REF_PARAM_ROOT_SLOT : null;
 }
 
+// Seen from a call or an assignment inside the routine, a write through its `ref` parameter lands where
+// that parameter points, which any other `ref` parameter, module variable or held object may also reach.
+function writesThroughRef(w: WriteEffects, target: Type | null): boolean {
+	return !freesNothing(w, target) || isValueStruct(target);
+}
+
 function fieldSlot(property: string): string {
 	return "F:" + property;
 }
@@ -508,7 +514,7 @@ function writeTarget(w: WriteEffects, s: WriteSummary, target: Node | null, para
 			}
 			const k = paramIndex(params, sym);
 			if (sym.symbolType == null || sym.symbolType.kind != TypeKind.Var) return false;
-			if (k < 0) return false;
+			if (k < 0) return params == null && writesThroughRef(w, sym.symbolType!.typeReturn) && addSlot(s, REF_PARAM_ROOT_SLOT);
 			if (k >= 31) return markUnknown(s);
 			if ((s.refParamWrites & (1 << k)) != 0) return false;
 			s.refParamWrites = s.refParamWrites | (1 << k);
@@ -1398,9 +1404,16 @@ function callWriteParts(w: WriteEffects, call: Node, defs: LocalDefs | null): Wr
 	for (const a of call.kind == NodeKind.NewExpr ? (call.data as NewExprData).newArguments : (call.data as CallExprData).arguments) {
 		if (a != null && mayBeFunctionValue(a.nodeType) && !isLentCallback(w, a) && !routinesOf(w, a, null, null, defs, 0, callees)) markUnknown(s);
 	}
+	const args = call.kind == NodeKind.CallExpr ? (call.data as CallExprData).arguments : [];
 	for (const c of callees) {
-		if (reloadsApart(w, s, c)) markUnknown(s);
-		else parts.push(settled(w, c));
+		if (reloadsApart(w, s, c)) {
+			markUnknown(s);
+			continue;
+		}
+		parts.push(settled(w, c));
+		for (let i = 0; i < args.length && i < 31; i += 1) {
+			if ((c.refParamWrites & (1 << i)) != 0 && args[i] != null) writeTarget(w, s, args[i], null, false, null);
+		}
 	}
 	return parts;
 }
@@ -1641,6 +1654,7 @@ export function runsHooks(w: WriteEffects, target: Node): boolean {
 
 function mayWriteAny(w: WriteEffects, writes: WriteSummary, slots: string[]): boolean {
 	if (writes.unknown || writes.paramCalls.length > 0) return true;
+	if (slots.length > 0 && writes.slotSet.has(REF_PARAM_ROOT_SLOT)) return true;
 	for (const slot of slots) {
 		if (slot == REF_PARAM_ROOT_SLOT) {
 			if (writes.slots.some((written: string): boolean => !w.tables.freesNothingGlobals.has(written))) return true;
