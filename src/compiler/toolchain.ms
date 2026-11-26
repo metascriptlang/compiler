@@ -1399,6 +1399,8 @@ const PUBLISHED_BUNDLES: BundleSource[] = [
 	{ host: "x86_64-linux", url: "https://github.com/metascriptlang/msc-toolchain/releases/download/llvm-23.1.4-1/msc-toolchain-x86_64-linux-23.1.4-1b0b6b3a925b.tar.xz", sha256: "4840e05982e7cd4ce67b8be5a54355a3c65bb6b74960523709e84774fa51b63a", identity: "1b0b6b3a925b99a61a78260fbaaa9927a3a4a06c6ea88a36e83f87de254beb1f" },
 	{ host: "aarch64-macos", url: "https://github.com/metascriptlang/msc-toolchain/releases/download/llvm-23.1.4-1/msc-toolchain-aarch64-macos-23.1.4-3c9cb34b9acc.tar.xz", sha256: "1213c12d7192a4c9a837654f7ca39e8866bbfcf4041dffa1c2ee78c63357ca57", identity: "3c9cb34b9acc149a1615b2419449d20c97bab23f5d36bd724f30521730249817" },
 	{ host: "x86_64-windows", url: "https://github.com/metascriptlang/msc-toolchain/releases/download/llvm-23.1.4-1/msc-toolchain-x86_64-windows-23.1.4-c3e8078fad04.tar.xz", sha256: "37a397ad378945966b1fd7d58859f537ca68400b8ece72e57c150000a65151de", identity: "c3e8078fad0475be01f4d1bb608277deb9324b7c00a50542a551d9c6e42d026d" },
+	{ host: "aarch64-linux", url: "https://github.com/metascriptlang/msc-toolchain/releases/download/llvm-23.1.4-1/msc-toolchain-aarch64-linux-23.1.4-d50f364b60bd.tar.xz", sha256: "b974279eee23de3c8dec75d97211762f173678f24b584270dbe67e95794924d9", identity: "d50f364b60bdb38251e3333b95a7cc541d74b30e33eec0977df5cefb4634ccdb" },
+	{ host: "x86_64-macos", url: "https://github.com/metascriptlang/msc-toolchain/releases/download/llvm-23.1.4-1/msc-toolchain-x86_64-macos-23.1.4-d5f98a43102a.tar.xz", sha256: "9edd6ed82f40299ef7180ebed25255bb25a50627d304d6cc20b7f19350244214", identity: "d5f98a43102a0d2b24ee60026b87d1051e50078f23ee2f9362b402023a483a56" },
 ];
 
 const INSTALL_LEFTOVER_SECONDS = 3600;
