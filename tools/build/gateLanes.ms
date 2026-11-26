@@ -1,16 +1,28 @@
-import { Arg, LazyPath, mscExe, option } from "std/build";
+import { Arg, executable, LazyPath, mscExe, option, systemCommand } from "std/build";
 import { msc, stage2, stage3 } from "./compiler";
-import { candidate, lane, laneNode, lanes, raiser, wanted } from "./laneGraph";
-import { sources } from "./paths";
+import {
+	candidate, lane, laneLimit, laneNode, laneRun, lanes, raiser, wanted,
+} from "./laneGraph";
+import { repoPath, sources } from "./paths";
 import { corpusRunner, guardShards } from "./tests";
 
-const fixedPoint = 'if cmp -s "$1" "$2"; then echo "gate: self-host gen2 = gen1 (byte-identical fixed point)"; elif cmp -s "$2" "$3"; then echo "gate: self-host gen3 = gen2 (byte-identical fixed point)"; else echo "FAIL self-host: no fixed point after 3 generations (gen2 and gen3 differ)"; : >"$4"; exit 1; fi; cat "$2" >"$4" && chmod +x "$4"';
+function addBuildLane(): void {
+	const check = executable({ entry: repoPath("tools/build/bootstrapCheck.ms") });
+	const env: Record<string, Arg> = {};
+	if (laneRun != "") env.set("LANE_RUN", laneRun);
+	const boot = systemCommand([check, msc, stage2, stage3], {
+		env,
+		inputs: sources,
+		description: "lane build",
+		timeout: Math.max(1, laneLimit * 1000),
+		expectExitCode: 0,
+	});
+	lanes.addCopyFile(boot.captureStdOut(), "build.log");
+	lanes.addCopyFile(boot.addOutputFileArg("msc"), "candidate");
+}
 
 export function addGateLanes(): number {
-	if (wanted("build")) {
-		const boot = laneNode("build", ["bash", "-c", fixedPoint, "build", msc, stage2, stage3]);
-		lanes.addCopyFile(boot.addOutputFileArg("msc"), "candidate");
-	}
+	if (wanted("build")) addBuildLane();
 	const under: Record<string, Arg> = { MSC: candidate };
 	lane("suite", [mscExe(), "test", "--time", "src/index.ms"], { MSC: mscExe() });
 	const testShards = option("testShards", "how many runs split the C tier between them; 1 runs it whole", 3);
