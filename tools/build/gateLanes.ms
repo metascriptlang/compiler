@@ -1,0 +1,59 @@
+import { Arg, LazyPath, mscExe, option } from "std/build";
+import { msc, stage2, stage3 } from "./compiler";
+import { candidate, lane, laneNode, lanes, raiser, wanted } from "./laneGraph";
+import { sources } from "./paths";
+import { corpusRunner, guardShards } from "./tests";
+
+const fixedPoint = 'if cmp -s "$1" "$2"; then echo "gate: self-host gen2 = gen1 (byte-identical fixed point)"; elif cmp -s "$2" "$3"; then echo "gate: self-host gen3 = gen2 (byte-identical fixed point)"; else echo "FAIL self-host: no fixed point after 3 generations (gen2 and gen3 differ)"; : >"$4"; exit 1; fi; cat "$2" >"$4" && chmod +x "$4"';
+
+export function addGateLanes(): number {
+	if (wanted("build")) {
+		const boot = laneNode("build", ["bash", "-c", fixedPoint, "build", msc, stage2, stage3]);
+		lanes.addCopyFile(boot.addOutputFileArg("msc"), "candidate");
+	}
+	const under: Record<string, Arg> = { MSC: candidate };
+	lane("suite", [mscExe(), "test", "--time", "src/index.ms"], { MSC: mscExe() });
+	const testShards = option("testShards", "how many runs split the C tier between them; 1 runs it whole", 3);
+	const wholeTiers = ["js", "handoff", "checker3pass", "lang", "fmt", "crypto"];
+	if (testShards <= 1) wholeTiers.push("c");
+	for (const name of wholeTiers) {
+		lane(`tests.${name}`, [candidate, "test", "--time", `src/test/${name}/index.ms`, "--tests-in-dir"], under);
+	}
+	lane("tests.helpers", [candidate, "test", "--time", "src/test/helpers.ms", "--tests-in-dir"], under);
+	for (let i = 0; i < testShards && testShards > 1; i++) {
+		lane(`tests.c${i}`, [candidate, "test", "--time", "src/test/c/index.ms", "--tests-in-dir", `--tests-shard=${i}/${testShards}`], under);
+	}
+	for (let i = 0; i < guardShards; i++) {
+		lane(`guard.${i}`, raiser.concat(["src/test/guard/run.ms"]), { MSC: candidate, GUARD_SHARD: `${i}/${guardShards}` });
+	}
+	const hcrShards = option("hcrShards", "how many hcr runners split the hot-reload tests between them", 4);
+	for (let i = 0; i < hcrShards; i++) {
+		lane(`hcr.${i}`, raiser.concat(["src/test/hcr/run.ms"]), { MSC: candidate, HCR_SHARD: `${i}/${hcrShards}` });
+	}
+	if (wanted("fmt")) {
+		const runner = laneNode("fmt.runner", [candidate, "build", "src/test/fmt/run.ms"]);
+		lane("fmt", [runner.addPrefixedOutputFileArg("--output=", "fmtRunner")]);
+	}
+	lane("lsp", raiser.concat(["src/test/lsp/run.ms"]), under);
+	lane("cache", raiser.concat(["src/test/cache/run.ms", candidate]));
+	for (const name of ["nativeBuildBoundary", "projectConfigCommands", "preludePackKey", "packageGitDeps"]) {
+		lane(`boundary.${name}`, raiser.concat([`src/test/${name}.ms`, candidate]));
+	}
+	const corpusOnly = option("corpusOnly", "the programs the corpus, san and tsan lanes run, comma-separated; every program when unset", "");
+	const corpusRaiser = option("corpusRaiser", "0 leaves the raiser cells out of the corpus lane, as a gate does when no path asks for them", 1);
+	lane("corpus", [corpusRunner], corpusEnv(corpusRaiser != 0 ? "MSCORPUS_RAISER" : "", corpusOnly));
+	const afterSanWroteTheThreadedList: LazyPath[] = wanted("san") ? [laneNode("san", [corpusRunner], corpusEnv("MSCORPUS_SAN", corpusOnly)).captureStdOut()] : [];
+	lane("tsan", [corpusRunner], corpusEnv("MSCORPUS_TSAN", corpusOnly), sources.concat(afterSanWroteTheThreadedList));
+	const cryptoSlow = option("cryptoSlow", "1 adds the crypto suite's slow cells, as a release gate does", 0);
+	const cryptoSuite: Arg[] = ["bash", "src/test/crypto/suite.sh"];
+	if (cryptoSlow != 0) cryptoSuite.push("--slow");
+	lane("crypto", cryptoSuite, under);
+	return corpusRaiser;
+}
+
+function corpusEnv(cells: string, corpusOnly: string): Record<string, Arg> {
+	const env: Record<string, Arg> = { MSC: candidate };
+	if (cells != "") env.set(cells, "1");
+	if (corpusOnly != "") env.set("MSCORPUS_ONLY", corpusOnly);
+	return env;
+}
