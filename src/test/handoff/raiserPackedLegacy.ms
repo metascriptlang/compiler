@@ -68,7 +68,7 @@ function legacy(reg: int32, valueType: Type): RaiserLegacyValue {
 function object(s: RaiserCompState, t: Type, values: int32[], laid: boolean): int32 {
 	const reg = allocRef(s);
 	emitInst(s, raiserABC(RaiserOpcode.NewObject, reg, laid
-		? structShapeOperand(s, t, t.typeNames, slotClassesOf(s, t)) : 0, 0));
+		? structShapeOperand(s, t, t, t.typeNames, slotClassesOf(s, t)) : 0, 0));
 	for (let i = 0; i < values.length; i += 1) {
 		if (s.regClasses[values[i]] == RaiserRegClass.Ref ||
 			s.regClasses[values[i]] == RaiserRegClass.Dyn) {
