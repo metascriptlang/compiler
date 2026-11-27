@@ -1,4 +1,4 @@
-import { Type, TypeKind } from "../../ast/node";
+import { Type, TypeKind, TypeFlag } from "../../ast/node";
 import {
 	TargetInfo, hostTargetInfo, sizeOfType, alignOfType, offsetOfField, storesNothing, enumStorageKind, unwrapRefNullUnion, literalUnionBase,
 	createStruct, createPrimitive, isAwaitable, typeDisplayName, typeKey, offsetOfUnionPayload, isPlainFunctionPointer, numberLiteralBase,
@@ -168,21 +168,31 @@ function extendPacked(base: VmPlacement, count: number): VmPlacement {
 	return { offsets, mems, size: at };
 }
 
+// A match arm's C struct omits its one-value fields, while its VM cell keeps them and an object converted into the
+// arm passes as it is: the arm's cell lays every field in order as that object's struct does, so both read alike.
 function buildStructPlacement(layouts: VmLayouts, shape: Type, kinds: RaiserRegClass[]): VmPlacement | null {
 	const tg = layouts.target;
-	const size = sizeOfType(tg, shape);
-	if (size < 0 || alignOfType(tg, shape) > 8 || shape.typeNames.length != kinds.length || shape.typeChildren.length != kinds.length) return null;
+	if (shape.typeNames.length != kinds.length || shape.typeChildren.length != kinds.length) return null;
+	const keepsOmitted = shape.typeFlags.has(TypeFlag.DuVariant);
 	const offsets: int32[] = [];
 	const mems: MemKind[] = [];
+	let end: int32 = 0;
+	let maxAlign: int32 = 1;
 	for (let i = 0; i < kinds.length; i += 1) {
 		const child = shape.typeChildren[i];
-		if (storesNothing(shape, child)) return null;
+		if (child.kind == TypeKind.Void || storesNothing(shape, child) && !keepsOmitted) return null;
 		const mem = memKindOf(child);
 		const width = sizeOfType(tg, child);
-		const offset = offsetOfField(tg, shape, shape.typeNames[i]);
-		if (width < 0 || !fieldFits(kinds[i], mem, width) || (holdsHandle(kinds[i]) && offset % 8 != 0)) return null;
+		const align = alignOfType(tg, child);
+		if (width < 0 || align < 1) return null;
+		const offset = keepsOmitted ? (end + align - 1) & ~(align - 1) : offsetOfField(tg, shape, shape.typeNames[i]);
+		if (!fieldFits(kinds[i], mem, width) || (holdsHandle(kinds[i]) && offset % 8 != 0)) return null;
+		end = offset + width;
+		if (align > maxAlign) maxAlign = align;
 		offsets.push(offset);
 		mems.push(holdsHandle(kinds[i]) ? MemKind.I64 : mem == MemKind.Ptr || mem == MemKind.U64 ? MemKind.I64 : mem);
 	}
+	const size = keepsOmitted ? (end == 0 ? 0 : (end + maxAlign - 1) & ~(maxAlign - 1)) : sizeOfType(tg, shape);
+	if (size < 0 || (keepsOmitted ? maxAlign : alignOfType(tg, shape)) > 8) return null;
 	return { offsets, mems, size };
 }
