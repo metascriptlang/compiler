@@ -2,6 +2,7 @@
 // Wrapped in functions that are called from top-level.
 
 import { compileToC } from "../helpers";
+import { hostTargetInfo } from "../../checker/types";
 
 
 test "E2E C: if/else" {
@@ -78,11 +79,63 @@ test "E2E C: try/catch" {
 	assert c.value.contains("__catch_");
 }
 
-test "E2E C: throw statement" {
-	const src = "function f(): void { throw \"error\"; }\ntry { f(); } catch (e) { }\nconst x: number = 1;";
-	const c = compileToC(src);
-	assert c.ok;
-	assert c.value.contains("msCurrException = (msException*)(");
+const throwSites: string[][] = [
+	["function", `function f(n: int32): int32 {
+	if (n < 0) throw new RangeError("negative");
+	return n;
+}
+console.log(f(1));`],
+	["string", `function f(): void { throw "error"; }
+try { f(); } catch (e) { }`],
+	["try", `function f(n: int32): int32 {
+	try {
+		if (n > 9) throw new Error("big");
+		return n;
+	} catch (e) {
+		return 0;
+	} finally {
+		console.log("done");
+	}
+}
+console.log(f(1));`],
+	["generator", `function* g(n: int32): Iterator<int32> {
+	yield 1;
+	if (n < 0) throw new Error("negative");
+	yield 2;
+}
+for (const v of g(1)) console.log(v);`],
+	["async", `async function a(n: int32): Promise<int32> {
+	await Promise.resolve(0);
+	if (n < 0) throw new Error("negative");
+	return n;
+}
+a(1).then((v: int32): void => { console.log(v); });`],
+];
+
+function raiseLines(code: string): string[] {
+	const lines = code.split("\n").map((l: string): string => l.trim());
+	const raises: string[] = [];
+	for (let i = 0; i + 1 < lines.length; i += 1) {
+		const line = lines[i];
+		if (!line.startsWith("msRaise(") && !line.startsWith("msThrow(")) continue;
+		raises.push(line + " " + lines[i + 1]);
+	}
+	return raises;
+}
+
+test "E2E C: a throw raises through one runtime call, then jumps" {
+	for (const danger of [false, true]) {
+		for (const site of throwSites) {
+			const name = `${site[0]} danger=${danger}`;
+			const c = compileToC(site[1], hostTargetInfo(), false, false, danger);
+			if (!c.ok) throw new Error(name + ": " + c.error);
+			const raises = raiseLines(c.value);
+			assert raises.length > 0, name;
+			for (const r of raises) assert r.contains("); goto "), name + ": " + r;
+			assert !c.value.contains("msCurrException = (msException*)"), name;
+			assert !c.value.contains("msErr = MS_TRUE"), name;
+		}
+	}
 }
 
 const forOfDecls = `

@@ -1200,13 +1200,11 @@ function emitErrorGoto(p: CProc): void {
 function genThrowStmt(g: CGen, p: CProc, node: Readonly<Node>): void {
 	const d = node.data as ThrowStmtData;
 	const argType = d.throwArg.nodeType;
-	if (argType != null && argType.kind == TypeKind.String) {
-		emitStmtsLine(p, "msThrow(" + genExpr(g, p, d.throwArg) + ");");
-		emitErrorGoto(p);
-		return;
-	}
-	emitStmtsLine(p, "msCurrException = (msException*)(" + genExpr(g, p, d.throwArg) + ");");
-	emitStmtsLine(p, "msErr = MS_TRUE;");
+	const thrown = genExpr(g, p, d.throwArg);
+	const raise = argType != null && argType.kind == TypeKind.String
+		? `msThrow(${thrown});`
+		: `msRaise((msException*)(${thrown}));`;
+	emitStmtsLine(p, raise);
 	emitErrorGoto(p);
 }
 
