@@ -47,6 +47,68 @@ function record(name: string, expected: string, actual: string): void {
 	results.push({ name, expected, actual });
 }
 
+function buildCorrectness(): void {
+	const local = `${root}/buildLibrary`;
+	ensureDir(local);
+	put(`${local}/index.ms`, 'export const greeting = "one";\n');
+	put(`${local}/build.ms`, "export default {};\n");
+
+	const scaffold = `${root}/scaffold`;
+	ensureDir(scaffold);
+	run(scaffold, ["init"]);
+	put(`${scaffold}/src/index.ms`, 'import { greeting } from "lib/index";\nconsole.log(greeting);\n');
+	record("add writes a dependency in the init scaffold without breaking the graph", "passed|default  executable|one", [
+		passes(run(scaffold, ["add", "lib@file:../buildLibrary"])),
+		run(scaffold, ["build", "--list", "--colors=off"]),
+		run(scaffold, ["run", "--target=raiser", "src/index.ms"]),
+	].join("|"));
+	const literal = `${root}/literal`;
+	ensureDir(literal);
+	put(`${literal}/build.ms`, "export default {};\n");
+	put(`${literal}/main.ms`, 'import { greeting } from "lib/index";\nconsole.log(greeting);\n');
+	record("add writes a dependency in the default config object", "passed|one", [
+		passes(run(literal, ["add", "lib@file:../buildLibrary", "-D"])),
+		run(literal, ["run", "--target=raiser", "main.ms"]),
+	].join("|"));
+
+	const graph = `${root}/resolvedGraph`;
+	const other = `${root}/otherLibrary`;
+	ensureDir(graph);
+	ensureDir(other);
+	put(`${other}/index.ms`, 'export const greeting = "two";\n');
+	put(`${graph}/build.ms`, [
+		'import { project, systemCommand } from "std/build";',
+		'import { greeting } from "lib/index";',
+		'project({ deps: { bridge: "file:../bridge" } });',
+		'export default systemCommand(["echo", greeting]);',
+	].join("\n"));
+	const bridge = `${root}/bridge`;
+	ensureDir(bridge);
+	const outputs: string[] = [];
+	for (const folder of ["buildLibrary", "otherLibrary", "buildLibrary"]) {
+		put(`${bridge}/build.ms`, `export default { deps: { lib: "file:../${folder}" } };\n`);
+		outputs.push(run(graph, ["build", "--colors=off"]));
+	}
+	record("configure cache invalidates when a transitive file alias changes", "one|two|one", outputs.join("|"));
+
+	const header = withDrive(`${root}/lateGraphHeader`);
+	ensureDir(header);
+	put(`${header}/build.ms`, 'import { executable, path } from "std/build";\nexport default executable({ entry: path("main.ms") });\n');
+	put(`${header}/main.ms`, '@include("./api.h");\n@compile("./native.c");\nextern function probeValue(): int32;\nconsole.log(probeValue());\n');
+	put(`${header}/api.h`, "int probeValue(void);\n");
+	put(`${header}/native.c`, '#if __has_include("late.h")\n#include "late.h"\n#else\n#define VALUE 11\n#endif\nint probeValue(void) { return VALUE; }\n');
+	const args = ["run", "--colors=off", `--global-cache-dir=${header}/store`, `--cache-dir=${header}/cache`];
+	const values = [lastLine(run(header, args)), lastLine(run(header, args))];
+	put(`${header}/late.h`, "#define VALUE 22\n");
+	values.push(lastLine(run(header, args)));
+	removeAll(`${header}/late.h`);
+	values.push(lastLine(run(header, args)));
+	record("compile node notices a header becoming present and absent", "11|11|22|11", values.join("|"));
+}
+
+buildCorrectness();
+if (argv.includes("--build-correctness")) report();
+
 ensureDir(`${root}/lib`);
 put(`${root}/lib/index.ms`, "export function hello(): string { return \"hi\"; }\n");
 put(`${root}/lib/build.ms`, "const config = {};\nexport default config;\n");
@@ -1195,12 +1257,16 @@ const agedOut = run(aged, ["build", "--colors=off", "--global-cache-dir", `${age
 record("a node running past the store's scratch age keeps its scratch through another msc's sweep", "built",
 	agedOut.startsWith("exit ") ? agedOut.split("\n").filter((l: string): boolean => l.startsWith("error: ")).join("|") : "built");
 
-let failures = 0;
-console.log(`root ${root}`);
-for (const r of results) {
-	const pass = r.expected == r.actual;
-	if (!pass) failures = failures + 1;
-	console.log(`${pass ? "pass" : "FAIL"}  ${r.name}  expected=${r.expected} actual=${r.actual}`);
+function report(): void {
+	let failures = 0;
+	console.log(`root ${root}`);
+	for (const r of results) {
+		const pass = r.expected == r.actual;
+		if (!pass) failures = failures + 1;
+		console.log(`${pass ? "pass" : "FAIL"}  ${r.name}  expected=${r.expected} actual=${r.actual}`);
+	}
+	if (failures == 0) removeAll(root);
+	exit(failures == 0 ? 0 : 1);
 }
-if (failures == 0) removeAll(root);
-exit(failures == 0 ? 0 : 1);
+
+report();
