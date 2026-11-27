@@ -3956,6 +3956,6 @@ function emitObjectShell(s: RaiserCompState, dest: int32, t: Type | null): void 
 	const classSym = literalClass(t);
 	const decl = classSym != null ? classDeclNodeOf(classSym) : null;
 	const className = decl != null && decl.kind == NodeKind.ClassDecl ? (decl.data as ClassDeclData).className : "";
-	const shape = classSym != null ? classTypeOperand(s, className != "" ? className : classSym.name, classSym) : structShapeOperand(s, t, layoutOf(t), slotKindsOf(s, t));
+	const shape = classSym != null ? classTypeOperand(s, className != "" ? className : classSym.name, classSym) : structShapeOperand(s, t, t, layoutOf(t), slotKindsOf(s, t));
 	emitInst(s, raiserABC(RaiserOpcode.NewObject, dest, shape, 0));
 }

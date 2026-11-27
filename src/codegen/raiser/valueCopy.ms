@@ -291,19 +291,21 @@ function isValueStruct(t: Type | null): boolean {
 	return t != null && t.kind == TypeKind.Struct && !t.typeFlags.has(TypeFlag.IsMaybe);
 }
 
-export function structShapeOperand(s: RaiserCompState, t: Type | null, fields: string[], kinds: RaiserRegClass[]): int32 {
+// `laid` is the type `fields` and `kinds` come from, so the cell's placement and slot flags are the ones a slot
+// opcode on that type carries; `t` names the value's own type, whose hooks the cell runs.
+export function structShapeOperand(s: RaiserCompState, t: Type | null, laid: Type | null, fields: string[], kinds: RaiserRegClass[]): int32 {
 	const body = t != null && t.kind == TypeKind.GenericInstance && t.typeReturn != null ? t.typeReturn : t;
 	const destroyOp = t != null && body != null && (body.kind != TypeKind.Union || userHookOf(t, AttachedOp.AttachedDestructor) != null) ? getOpByKey(t, AttachedOp.AttachedDestructor) : null;
 	if (fields.length == 0 && destroyOp == null) return 0;
 	const tagged = fields.length == 0 && body != null && body.kind == TypeKind.Union;
 	const classType = tagged ? createClassType("", -1, [], [TAG_FIELD, VALUE_FIELD], [RaiserRegClass.Word, RaiserRegClass.Dyn]) : createClassType(isClosureValue(t) ? CLOSURE_LAYOUT : "", -1, [], fields, kinds);
 	if (!tagged) {
-		const placement = slotPlacementOf(s, t, kinds);
+		const placement = slotPlacementOf(s, laid, kinds);
 		if (placement != null) setClassPlacement(classType, placement);
 	}
-	const cyclic = slotCyclicOf(t);
+	const cyclic = slotCyclicOf(laid);
 	for (let i = 0; i < cyclic.length && i < classType.cyclic.length; i += 1) classType.cyclic[i] = cyclic[i];
-	const uncounted = slotUncountedOf(t);
+	const uncounted = slotUncountedOf(laid);
 	for (let i = 0; i < uncounted.length && i < classType.uncounted.length; i += 1) classType.uncounted[i] = uncounted[i];
 	if (destroyOp != null) classType.destroyFn = resolveRoutine(s, destroyOp);
 	s.classTypes.push(classType);
@@ -339,7 +341,7 @@ function emitZeroOf(s: RaiserCompState, valueType: Type | null, open: Type[]): i
 			}
 		}
 		const object = allocRef(s);
-		emitInst(s, raiserABC(RaiserOpcode.NewObject, object, structShapeOperand(s, valueType, t.typeNames, slotClassesOf(s, t)), 0));
+		emitInst(s, raiserABC(RaiserOpcode.NewObject, object, structShapeOperand(s, valueType, t, t.typeNames, slotClassesOf(s, t)), 0));
 		open.push(t);
 		for (let i = 0; i < t.typeNames.length; i += 1) {
 			const field = emitZeroOf(s, i < t.typeChildren.length ? t.typeChildren[i] : null, open);
