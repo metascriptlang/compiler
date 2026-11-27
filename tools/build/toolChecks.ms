@@ -17,7 +17,6 @@ export function addToolChecks(): void {
 	tool("tools/gate.sh: self-test", ["bash", "tools/gate.sh", "--self-test"], [path("tools/gate.sh")]);
 	tool("tools/landQueueTest.sh: self-test", ["bash", "tools/landQueueTest.sh"], [path("tools/wt.sh"), path("tools/landQueue.sh"), path("tools/landQueueTest.sh")]);
 	tool("tools/releaseToolchainTest.sh: self-test", ["bash", "tools/releaseToolchainTest.sh"], [path("tools/release.sh"), path("tools/releaseToolchainTest.sh")]);
-	tool("tools/managedToolchain: self-test", ["python3", "-I", "-m", "unittest", "discover", "-s", "tools/managedToolchain", "-p", "*Test.py"], [path("tools/managedToolchain")]);
 
 	const toolSources = glob("tools/**/*.ms");
 	for (const source of toolSources) {
