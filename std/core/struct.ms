@@ -418,7 +418,7 @@ function hashMapEnlarge<K, V>(m: HashMap<K, V>): void {
 			const mask: int32 = newCap - 1;
 			let j: int32 = (oldData[i].hcode & (mask as int64)) as int32;
 			while (m.data[j].hcode != 0) { j = (j + 1) & mask; }
-			swap(m.data[j], oldData[i]);
+			m.data[j] = oldData.takeAt(i);
 		}
 		i = i + 1;
 	}
@@ -627,7 +627,7 @@ function hashSetEnlarge<T>(s: HashSet<T>): void {
 			const mask: int32 = newCap - 1;
 			let j: int32 = (oldData[i].hcode & (mask as int64)) as int32;
 			while (s.data[j].hcode != 0) { j = (j + 1) & mask; }
-			swap(s.data[j], oldData[i]);
+			s.data[j] = oldData.takeAt(i);
 		}
 		i = i + 1;
 	}
@@ -798,7 +798,7 @@ function orderedMapCompact<K, V>(m: Map<K, V>): void {
 	let i: int32 = 0;
 	while (i < m.entries.length) {
 		if (m.entries[i].hcode != 0) {
-			if (i != live) swap(m.entries[live], m.entries[i]);
+			if (i != live) m.entries[live] = m.entries.takeAt(i);
 			live = live + 1;
 		}
 		i = i + 1;
@@ -1108,7 +1108,7 @@ function orderedSetCompact<T>(s: Set<T>): void {
 	let i: int32 = 0;
 	while (i < s.entries.length) {
 		if (s.entries[i].hcode != 0) {
-			if (i != live) swap(s.entries[live], s.entries[i]);
+			if (i != live) s.entries[live] = s.entries.takeAt(i);
 			live = live + 1;
 		}
 		i = i + 1;
