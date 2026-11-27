@@ -1652,12 +1652,21 @@ export function runsHooks(w: WriteEffects, target: Node): boolean {
 	return target.nodeType != null && hookSummary(w, target.nodeType!) != null;
 }
 
+// A `ref` parameter may point at any location, so a borrow read through one is ended by any write that can
+// release a value; a write of a value that frees nothing (a number, a struct of numbers) releases none. A
+// struct borrow names its own fields among the slots it reads, so it still sees such a write.
+function mayRelease(w: WriteEffects, written: string): boolean {
+	if (written.startsWith("G:")) return !w.tables.freesNothingGlobals.has(written);
+	const value = slotValueType(w, written);
+	return value == null || !freesNothing(w, value);
+}
+
 function mayWriteAny(w: WriteEffects, writes: WriteSummary, slots: string[]): boolean {
 	if (writes.unknown || writes.paramCalls.length > 0) return true;
 	if (slots.length > 0 && writes.slotSet.has(REF_PARAM_ROOT_SLOT)) return true;
 	for (const slot of slots) {
 		if (slot == REF_PARAM_ROOT_SLOT) {
-			if (writes.slots.some((written: string): boolean => !w.tables.freesNothingGlobals.has(written))) return true;
+			if (writes.slots.some((written: string): boolean => mayRelease(w, written))) return true;
 			continue;
 		}
 		if (slot == ANY_HEAP_SLOT ? writes.slots.length > 0 : writes.slotSet.has(slot)) return true;
