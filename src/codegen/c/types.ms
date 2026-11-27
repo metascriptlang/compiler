@@ -451,6 +451,18 @@ export function opMergeWinner(sym: Symbol): Symbol {
 	return mergedOps().get(key) ?? sym;
 }
 
+export function opKeyOfSym(sym: Readonly<Symbol>): string | null {
+	const any = _opKeyOfAny.get(sym);
+	if (any != null) return any;
+	const shared = _opShared.keyOfSym.get(sym);
+	if (shared != null) return shared;
+	for (const table of _opTables.values()) {
+		const key = table.keyOfSym.get(sym);
+		if (key != null) return key;
+	}
+	return null;
+}
+
 export function setSeeding(on: boolean): boolean {
 	const before = _seeding;
 	_seeding = on && _emitEverywhere;

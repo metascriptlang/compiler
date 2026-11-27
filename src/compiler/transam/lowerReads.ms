@@ -102,30 +102,42 @@ export function lowerSymKey(sym: Symbol | null): string {
 	if (sym == null) return "-";
 	const memo = _symMemo.get(sym);
 	if (memo != null) return memo;
-	let key: string;
-	if (hasSymbolKey(sym)) {
-		try {
-			key = symbolKey(sym);
-		} catch (e) {
-			key = `U:${sym.modulePath}:${sym.name}:${sym.disamb}`;
-		}
-	} else key = `L:${sym.symbolKind as number}:${sym.name}:${sym.disamb}:${sym.symFlags.toItems().join(",")}:${lowerTypeKey(sym.symbolType)}`;
+	const key = symKeyText(sym);
 	_symMemo.set(sym, key);
 	return key;
+}
+
+export function lowerSymKeyOf(sym: Readonly<Symbol> | null): string {
+	if (sym == null) return "-";
+	return _symMemo.get(sym) ?? symKeyText(sym);
+}
+
+function symKeyText(sym: Readonly<Symbol>): string {
+	if (!hasSymbolKey(sym)) {
+		return `L:${sym.symbolKind as number}:${sym.name}:${sym.disamb}:${sym.symFlags.toItems().join(",")}:${sym.symbolType == null ? "-" : _typeMemo.get(sym.symbolType!) ?? typeKeyText(sym.symbolType!)}`;
+	}
+	try {
+		return symbolKey(sym);
+	} catch (e) {
+		return `U:${sym.modulePath}:${sym.name}:${sym.disamb}`;
+	}
 }
 
 export function lowerTypeKey(t: Type | null): string {
 	if (t == null) return "-";
 	const memo = _typeMemo.get(t);
 	if (memo != null) return memo;
-	let key: string;
-	try {
-		key = typeKey(t);
-	} catch (e) {
-		key = `T:${t.kind as number}:${t.typeName}`;
-	}
+	const key = typeKeyText(t);
 	_typeMemo.set(t, key);
 	return key;
+}
+
+function typeKeyText(t: Readonly<Type>): string {
+	try {
+		return typeKey(t);
+	} catch (e) {
+		return `T:${t.kind as number}:${t.typeName}`;
+	}
 }
 
 // An importer's expansion prepares a library macro's body in place, and the passes lower that body like any other (its temporaries shift the numbering of every later routine of the library), so the body as it stands when a phase of the library starts is an input of that phase.
@@ -184,7 +196,7 @@ export function recordLowerOracle(modulePath: string, source: string, closureTex
 	}
 }
 
-function appendOracleRow(inputKey: string, leanKey: string, loweredHash: string, modulePath: string, entry: string, reads: string[], instanceKind: string, unitKey: string, preHash: string): void {
+function oracleRowsFile(): string {
 	if (_rowsFile == "") {
 		const made = ensureDir(_dir);
 		if (!made.ok) throw new Error(`MSC_LOWER_READS: cannot create ${_dir}: ${made.error.message}`);
@@ -192,7 +204,15 @@ function appendOracleRow(inputKey: string, leanKey: string, loweredHash: string,
 		while (!mkdirExclusive(`${_dir}/p${at}`).ok) at += 1;
 		_rowsFile = `${_dir}/p${at}/rows.tsv`;
 	}
-	appendFile(_rowsFile, `${inputKey}\t${leanKey}\t${loweredHash}\t${modulePath}\t${entry}\t${instanceKind}\t${reads.map((row: string): string => row.replaceAll("\t", "\u001f")).join("\u001e")}\t${unitKey}\t${preHash}\n`);
+	return _rowsFile;
+}
+
+export function recordUnitFacts(kind: string, unitPath: string, rows: string[]): void {
+	appendFile(`${oracleRowsFile()}.facts`, `${kind}\t${unitPath}\t${rows.length}\t${lowerDigest(rows.join("\n"))}\n`);
+}
+
+function appendOracleRow(inputKey: string, leanKey: string, loweredHash: string, modulePath: string, entry: string, reads: string[], instanceKind: string, unitKey: string, preHash: string): void {
+	appendFile(oracleRowsFile(), `${inputKey}\t${leanKey}\t${loweredHash}\t${modulePath}\t${entry}\t${instanceKind}\t${reads.map((row: string): string => row.replaceAll("\t", "\u001f")).join("\u001e")}\t${unitKey}\t${preHash}\n`);
 }
 
 // Which constructor signatures of the classes a module declares have been bound to a routine of their own, which an importer's check does when a call picks one and which decides the routines the module lowers.

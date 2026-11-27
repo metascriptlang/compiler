@@ -1,11 +1,11 @@
 import { AttachedOp, Node, NodeKind, NodeFlag, ProgramData, FunctionDeclData, MethodDeclData, CallExprData, IdentifierData, NewExprData, TryCatchStmtData, ExprStmtData, VariableDeclData, ReturnStmtData, BinaryExprData, ObjectLiteralData, OutExprData, HiddenDerefData, Symbol, SymbolKind, Type, TypeKind } from "../ast/node";
 import { forEachChild } from "../ast/visitor";
-import { hasFlag, SymbolFlag, parentClassSymOf } from "./symbol";
+import { hasFlag, SymbolFlag, parentClassSymOf, hasSymbolKey } from "./symbol";
 import { isMaybeType, isNoThrowFunction, peelTransparentInstance } from "./types";
 import { DispatchRegistry, createDispatchRegistry, dispatchEntryFor, dispatchOverridesFor } from "./context";
-import { getOpByKeyIn, hookOps } from "../codegen/c/types";
+import { getOpByKeyIn, hookOps, opKeyOfSym } from "../codegen/c/types";
 import { buildModuleNameRoots, ModuleNameRoots } from "../codegen/c/names";
-import { enterLowerReads, leaveLowerReads, lowerOracleOn, lowerSymKey, recordLowerRead } from "../compiler/transam/lowerReads";
+import { enterLowerReads, leaveLowerReads, lowerOracleOn, lowerSymKey, lowerSymKeyOf, recordLowerRead, recordUnitFacts } from "../compiler/transam/lowerReads";
 
 enum CallRaise { Never, Can, AsBody }
 
@@ -64,6 +64,10 @@ let _classesHoldRoutines = false;
 let _walkInClass = false;
 let _walkedClasses: RoutineInfo[] = [];
 let _blindBroken = false;
+let _sharedWriteRows: string[] = [];
+let _sharedWriteUnits: int32[] = [];
+let _repeatedBodies: Symbol[] = [];
+let _repeatedBodyUnits: int32[] = [];
 
 export function resetRaises(dispatchRegistry: DispatchRegistry = createDispatchRegistry()): void {
 	_tables = freshRaiseTables(hookOps(), buildModuleNameRoots(), dispatchRegistry);
@@ -96,6 +100,11 @@ function noteTempWrite(sym: Symbol, value: Node | null): void {
 	_tables.tempWrites.set(sym, seen == null ? 1 : seen + 1);
 	const target = closurePairTarget(value);
 	if (target != null) _tables.closureTargets.set(sym, target);
+	if (lowerOracleOn() && hasSymbolKey(sym)) {
+		if (target != null && hasFlag(target, SymbolFlag.ImportC)) throw new Error(`internal: raise rows: '${sym.name}' binds a closure over the extern '${target.name}'`);
+		_sharedWriteRows.push(`W\t${lowerSymKey(sym)}\t${lowerSymKeyOf(target)}\t${verdictLetter(verdictApartFromBodies(target, []))}`);
+		_sharedWriteUnits.push(_walkUnit);
+	}
 }
 
 function noteTempWrites(node: Node): void {
@@ -227,12 +236,16 @@ function newTarget(node: Readonly<Node>): Readonly<Symbol | null> {
 }
 
 function classifyTarget(sym: Readonly<Symbol | null>, args: Readonly<Node[]>): CallRaise {
+	const apart = verdictApartFromBodies(sym, args);
+	return apart == CallRaise.AsBody && sym!.symbolKind != SymbolKind.Function && !_tables.bodies.has(sym!) ? CallRaise.Can : apart;
+}
+
+function verdictApartFromBodies(sym: Readonly<Symbol | null>, args: Readonly<Node[]>): CallRaise {
 	if (sym == null) return CallRaise.Can;
 	if (hasFlag(sym, SymbolFlag.Throws)) return CallRaise.Can;
 	if (hasFlag(sym, SymbolFlag.DestroyOp) || hasFlag(sym, SymbolFlag.GeneratedOp) || hasFlag(sym, SymbolFlag.WasMovedOp)) return CallRaise.Never;
 	if (hasFlag(sym, SymbolFlag.ImportC)) return passesRoutine(sym, args) ? CallRaise.Can : CallRaise.Never;
 	if (hasFlag(sym, SymbolFlag.NeverRaises)) return CallRaise.Never;
-	if (sym.symbolKind != SymbolKind.Function && !_tables.bodies.has(sym)) return CallRaise.Can;
 	if (hasFlag(sym, SymbolFlag.Async) || hasFlag(sym, SymbolFlag.StateMachine)) return CallRaise.Can;
 	if (isDispatched(sym)) return CallRaise.Can;
 	return CallRaise.AsBody;
@@ -271,6 +284,10 @@ function resetWalk(): void {
 	_walkCaught = false;
 	_walkInClass = false;
 	_walkedClasses = [];
+	_sharedWriteRows = [];
+	_sharedWriteUnits = [];
+	_repeatedBodies = [];
+	_repeatedBodyUnits = [];
 }
 
 function ownsRoutine(node: Node): boolean {
@@ -287,6 +304,8 @@ function routineOf(node: Node): RoutineInfo | null {
 	const seen = _routines.get(sym);
 	if (seen != null) {
 		seen.raises = true;
+		_repeatedBodies.push(sym);
+		_repeatedBodyUnits.push(_walkUnit);
 		return null;
 	}
 	const info: RoutineInfo = { id: _order.length, sym: sym, unit: _walkUnit, raises: false, readsErrorFlag: false, callers: [], destroyCallers: [] };
@@ -463,6 +482,161 @@ function unseenOrRaisingBaseRaisesDerived(): void {
 	}
 }
 
+function rowKey(sym: Readonly<Symbol> | null, unit: int32): string {
+	if (sym == null) return "-";
+	if (hasSymbolKey(sym)) return lowerSymKeyOf(sym);
+	const op = opKeyOfSym(sym);
+	if (op != null) return `O:${op}`;
+	const body = _routines.get(sym);
+	if (body != null && body.unit != unit) throw new Error(`internal: raise rows: unit ${unit} names '${sym.name}', a routine only unit ${body.unit} can name`);
+	return lowerSymKeyOf(sym);
+}
+
+function scopedKey(key: string, unit: int32): string {
+	return key.startsWith("L:") ? `${unit}#${key}` : key;
+}
+
+function verdictRow(out: string[], owner: string, target: Readonly<Symbol | null>, verdict: CallRaise, unit: int32): void {
+	if (verdict == CallRaise.Can || (verdict == CallRaise.AsBody && target!.symbolKind != SymbolKind.Function)) out.push(`C\t${owner}`);
+	else if (verdict == CallRaise.AsBody) out.push(`B\t${owner}\t${rowKey(target, unit)}`);
+}
+
+function verdictLetter(verdict: CallRaise): string {
+	return verdict == CallRaise.Can ? "C" : verdict == CallRaise.AsBody ? "B" : "N";
+}
+
+// What each unit's tree alone adds to the raise facts, one list of rows per unit: R a routine with what its own body
+// decides, C a call that raises whatever any body does, B a call that raises as a routine's body does, D a destroy call
+// with the two routines it may reach, W a write to a module variable with the closure it binds, V a call through one.
+function raiseRows(units: int32): string[][] {
+	const rows: string[][] = [];
+	for (let u: int32 = 0; u < units; u += 1) rows.push([]);
+	for (const info of _order) rows[info.unit].push(`R\t${rowKey(info.sym, info.unit)}\t${info.raises ? 1 : 0}\t${info.readsErrorFlag ? 1 : 0}`);
+	for (let i = 0; i < _repeatedBodies.length; i += 1) rows[_repeatedBodyUnits[i]].push(`R\t${rowKey(_repeatedBodies[i], _repeatedBodyUnits[i])}\t1\t0`);
+	for (let i = 0; i < _sharedWriteRows.length; i += 1) rows[_sharedWriteUnits[i]].push(_sharedWriteRows[i]);
+	for (let i = 0; i < _calls.length; i += 1) {
+		if (_callOwners[i] < 0) continue;
+		const unit = _callUnits[i];
+		const out = rows[unit];
+		const owner = rowKey(_order[_callOwners[i]].sym, unit);
+		const call = _calls[i];
+		if (call.kind == NodeKind.NewExpr) {
+			const init = call.resolvedSym != null && hasFlag(call.resolvedSym!, SymbolFlag.ClassInit) ? call.resolvedSym : null;
+			verdictRow(out, owner, init, verdictApartFromBodies(init, (call.data as NewExprData).newArguments), unit);
+			continue;
+		}
+		const d = call.data as CallExprData;
+		const sym = d.callee.resolvedSym;
+		if (d.callee.kind == NodeKind.CallExpr) out.push(`C\t${owner}`);
+		else if (sym == null) {
+			const pair = closurePairTarget(d.callee);
+			verdictRow(out, owner, pair, verdictApartFromBodies(pair, d.arguments), unit);
+		} else if (hasFlag(sym, SymbolFlag.DestroyOp)) {
+			const released = d.arguments.length > 0 && d.arguments[0].nodeType != null ? releasedTypeDestroy(_tables.ops, _tables.roots, d.arguments[0].nodeType!) : null;
+			if (released != null && verdictApartFromBodies(released, d.arguments) != CallRaise.Never) throw new Error(`internal: raise rows: the destroy '${released.name}' of a released type is no destroy operation`);
+			out.push(`D\t${owner}\t${rowKey(sym, unit)}\t${hasFlag(sym, SymbolFlag.ImportC) ? 1 : 0}\t${rowKey(released, unit)}`);
+		} else if (isOverloadSignature(sym)) {
+			const impl = implementationOf(call);
+			verdictRow(out, owner, impl, verdictApartFromBodies(impl, d.arguments), unit);
+		} else if (tracksWrites(sym) && hasSymbolKey(sym)) {
+			out.push(`V\t${owner}\t${lowerSymKey(sym)}\t${verdictApartFromBodies(sym, d.arguments) == CallRaise.Never ? "N" : "C"}`);
+		} else {
+			const bound = _tables.closureTargets.readonlyGet(sym);
+			if (bound != null && _tables.tempWrites.readonlyGet(sym) == 1) verdictRow(out, owner, bound, verdictApartFromBodies(bound, d.arguments), unit);
+			else verdictRow(out, owner, sym, verdictApartFromBodies(sym, d.arguments), unit);
+		}
+	}
+	return rows;
+}
+
+// The raise facts settled from the rows alone must be the ones the trees gave: a build that reuses a unit has its rows and not its tree.
+function checkRaiseRows(rows: string[][]): void {
+	const ids = new HashMap<string, int32>();
+	const raises: boolean[] = [];
+	const reads: boolean[] = [];
+	const callers: int32[][] = [];
+	const destroyCallers: int32[][] = [];
+	const writes = new HashMap<string, int32>();
+	const bound = new HashMap<string, string[]>();
+	for (let unit: int32 = 0; unit < rows.length; unit += 1) {
+		for (const row of rows[unit]) {
+			const f = row.split("\t");
+			if (f[0] == "R") {
+				const key = scopedKey(f[1], unit);
+				const seen = ids.get(key);
+				if (seen != null) {
+					raises[seen] = raises[seen] || f[2] == "1";
+					reads[seen] = reads[seen] || f[3] == "1";
+					continue;
+				}
+				ids.set(key, raises.length as int32);
+				raises.push(f[2] == "1");
+				reads.push(f[3] == "1");
+				callers.push([]);
+				destroyCallers.push([]);
+			} else if (f[0] == "W") {
+				const seen = writes.get(f[1]);
+				writes.set(f[1], seen == null ? 1 : seen + 1);
+				if (f[2] != "-") bound.set(f[1], [scopedKey(f[2], unit), f[3]]);
+			}
+		}
+	}
+	for (let unit: int32 = 0; unit < rows.length; unit += 1) {
+		for (const row of rows[unit]) {
+			const f = row.split("\t");
+			if (f[0] == "R" || f[0] == "W") continue;
+			const owner = ids.get(scopedKey(f[1], unit))!;
+			let verdict = f[0];
+			let target = f.length > 2 ? scopedKey(f[2], unit) : "";
+			if (verdict == "V") {
+				const closure = bound.get(f[2]);
+				verdict = closure != null && writes.get(f[2]) == 1 ? closure[1] : f[3];
+				if (closure != null) target = closure[0];
+			}
+			if (verdict == "D") {
+				const released = scopedKey(f[4], unit);
+				const reached = ids.has(target) && f[3] == "0" ? target : ids.has(released) ? released : target;
+				const at = ids.get(reached);
+				if (at != null) destroyCallers[at].push(owner);
+			} else if (verdict == "B") {
+				const at = ids.get(target);
+				if (at != null) callers[at].push(owner);
+				else raises[owner] = true;
+			} else if (verdict == "C") raises[owner] = true;
+		}
+	}
+	const pending: int32[] = [];
+	for (let at: int32 = 0; at < raises.length; at += 1) if (raises[at]) pending.push(at);
+	while (pending.length > 0) {
+		for (const caller of callers[pending.pop()!]) {
+			if (raises[caller]) continue;
+			raises[caller] = true;
+			pending.push(caller);
+		}
+	}
+	for (let at: int32 = 0; at < raises.length; at += 1) {
+		if (raises[at]) reads[at] = true;
+		if (reads[at]) pending.push(at);
+	}
+	while (pending.length > 0) {
+		const done = pending.pop()!;
+		for (const edges of [callers[done], destroyCallers[done]]) {
+			for (const caller of edges) {
+				if (reads[caller]) continue;
+				reads[caller] = true;
+				pending.push(caller);
+			}
+		}
+	}
+	for (const info of _order) {
+		const key = scopedKey(rowKey(info.sym, info.unit), info.unit);
+		const at = ids.get(key)!;
+		if (raises[at] != info.raises || reads[at] != info.readsErrorFlag) {
+			throw new Error(`internal: raise rows settle '${key}' as raises=${raises[at]} readsErrorFlag=${reads[at]}, its trees as raises=${info.raises} readsErrorFlag=${info.readsErrorFlag}`);
+		}
+	}
+}
+
 function recordRaiseReads(unitPaths: string[]): void {
 	let entered: int32 = -1;
 	let before = "";
@@ -494,6 +668,7 @@ export function inferRaises(programs: Node[], dispatchRegistry: DispatchRegistry
 		for (const stmt of (program.data as ProgramData).programStmts) walkProgram(stmt);
 	}
 	for (const info of _order) _tables.bodies.add(info.sym);
+	const rows = lowerOracleOn() && !classesHoldRoutines && reloadable.length == 0 ? raiseRows(programs.length as int32) : null;
 	unseenOrRaisingBaseRaisesDerived();
 	classifyWalkedCalls();
 	const pending: RoutineInfo[] = [];
@@ -514,6 +689,10 @@ export function inferRaises(programs: Node[], dispatchRegistry: DispatchRegistry
 	}
 	spreadErrorFlagReads();
 	markWalkedCalls();
+	if (rows != null) {
+		checkRaiseRows(rows);
+		if (unitPaths.length == programs.length) for (let unit = 0; unit < rows.length; unit += 1) recordUnitFacts("raises", unitPaths[unit], rows[unit]);
+	}
 	if (lowerOracleOn() && unitPaths.length == programs.length) recordRaiseReads(unitPaths);
 	resetWalk();
 }
