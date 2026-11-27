@@ -1718,6 +1718,72 @@ export function spanLocalDefinition(defs: LocalDefs | null): (local: Node) => No
 	};
 }
 
+export function argsByAddress(call: Node): boolean[] {
+	const isNew = call.kind == NodeKind.NewExpr;
+	const args = isNew ? (call.data as NewExprData).newArguments : (call.data as CallExprData).arguments;
+	const receiverByAddress = call.resolvedSym != null && call.resolvedSym!.nativeName.startsWith("&");
+	const fnType = call.resolvedSym != null && call.resolvedSym!.symbolType != null && call.resolvedSym!.symbolType!.kind == TypeKind.Function ? call.resolvedSym!.symbolType : null;
+	const params = fnType == null ? null : (isNew ? fnType.typeChildren.slice(1) : fnType.typeChildren);
+	const formals = params != null && params.length == args.length ? params : null;
+	const out: boolean[] = [];
+	for (let at = 0; at < args.length; at += 1) {
+		const a = args[at];
+		const toRefParam = formals != null && formals[at] != null && formals[at].kind == TypeKind.Var;
+		out.push(a != null && (toRefParam || a.kind == NodeKind.HiddenAddr || (at == 0 && receiverByAddress) || (formals != null && writesValueArrayInPlace(formals[at], a))));
+	}
+	return out;
+}
+
+export function addressedHolderSite(w: WriteEffects, arg: Node | null): Node | null {
+	let at: Node | null = arg != null ? skipConvDfa(arg) : null;
+	while (at != null) {
+		const base: Node | null = match (at.kind) {
+			NodeKind.MemberExpr => (at.data as MemberExprData).object,
+			NodeKind.ArrayAccess => (at.data as ArrayAccessData).array,
+			NodeKind.HiddenDeref | NodeKind.HiddenAddr => (at.data as HiddenDerefData).expr,
+			_ => null,
+		};
+		if (base == null) return null;
+		const next = skipConvDfa(base);
+		if (at.kind == NodeKind.MemberExpr || at.kind == NodeKind.HiddenDeref) {
+			const held = w.rcOf(next.nodeType);
+			if (held.needsCleanup && held.rcKind == RcKind.Ref) return at;
+		}
+		at = next;
+	}
+	return null;
+}
+
+function holderAt(site: Node): Node {
+	return site.kind == NodeKind.MemberExpr ? (site.data as MemberExprData).object : (site.data as HiddenDerefData).expr;
+}
+
+// The object a by-address argument's slot lives in is kept for the call when the call can drop it (NIM-REF AN-36).
+export function addressedHoldersToKeep(w: WriteEffects, call: Node, defs: LocalDefs | null): boolean[] {
+	const args = call.kind == NodeKind.NewExpr ? (call.data as NewExprData).newArguments : (call.data as CallExprData).arguments;
+	const addressed = argsByAddress(call);
+	const flags: boolean[] = [];
+	let writes: WriteSummary[] | null = null;
+	for (let i = 0; i < args.length; i += 1) {
+		const site = addressed[i] ? addressedHolderSite(w, args[i]) : null;
+		const slots: string[] = [];
+		if (site != null) pathSlots(w, holderAt(site), slots);
+		const live = slots.filter((slot: string): boolean => !isImmutableEnvSlot(w, slot) && !neverWritten(w, slot));
+		if (live.length == 0) {
+			flags.push(false);
+			continue;
+		}
+		if (writes == null) writes = callWriteParts(w, call, defs);
+		let keep = partsMayWrite(w, writes, live);
+		for (let j = i + 1; j < args.length && !keep; j += 1) {
+			if (args[j] != null) keep = evaluationMayWrite(w, args[j], live, defs);
+		}
+		if (!keep && runsCallbacks(w, call)) noteHeldAcrossCallbacks(w, live);
+		flags.push(keep);
+	}
+	return flags;
+}
+
 export function borrowedArgsToCopy(w: WriteEffects, call: Node, defs: LocalDefs | null): boolean[] {
 	const isNew = call.kind == NodeKind.NewExpr;
 	const args = isNew ? (call.data as NewExprData).newArguments : (call.data as CallExprData).arguments;
@@ -1726,22 +1792,15 @@ export function borrowedArgsToCopy(w: WriteEffects, call: Node, defs: LocalDefs 
 	const slots: string[][] = [];
 	const byAddress: boolean[] = [];
 	const fieldReads: string[][] = [];
-	const receiverByAddress = call.resolvedSym != null && call.resolvedSym!.nativeName.startsWith("&");
-	const fnType = call.resolvedSym != null && call.resolvedSym!.symbolType != null && call.resolvedSym!.symbolType!.kind == TypeKind.Function ? call.resolvedSym!.symbolType : null;
-	const params = fnType == null ? null : (isNew ? fnType.typeChildren.slice(1) : fnType.typeChildren);
-	const formals = params != null && params.length == args.length ? params : null;
+	const addressed = argsByAddress(call);
 	let any = false;
-	const passedByAddress = (a: Node | null, at: number): boolean => {
-		const toRefParam = formals != null && formals[at] != null && formals[at].kind == TypeKind.Var;
-		return a != null && (toRefParam || a.kind == NodeKind.HiddenAddr || (at == 0 && receiverByAddress) || (formals != null && writesValueArrayInPlace(formals[at], a)));
-	};
 	const addressedRoots: Symbol[] = [];
 	for (let k = 0; k < args.length; k += 1) {
-		const root = passedByAddress(args[k], k) ? pathSlots(w, args[k], []) : null;
+		const root = addressed[k] ? pathSlots(w, args[k], []) : null;
 		if (root != null) addressedRoots.push(root);
 	}
 	for (const a of args) {
-		byAddress.push(passedByAddress(a, byAddress.length));
+		byAddress.push(addressed[byAddress.length]);
 		const s: string[] = [];
 		const source = cstringSource(a);
 		const held = source == null ? viewSources(a, defs) : [];

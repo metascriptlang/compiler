@@ -39,7 +39,7 @@ import { inferCursors } from "./cursors";
 import { calledRoutineType, isViewCall, returnsView } from "../checker/effects";
 import { ctorKeepsParam, ctorParamsKnown } from "../checker/ctorSunkParams";
 import { cloneNodeKeepSem } from "../monomorphize/clone";
-import { LocalDefs, holderType, borrowedArgsToCopy, calleeToCopy, viewSources, spanLocalDefinition, borrowedReceiverToCopy, unownedReceiverToCopy, readsUnownedEdge, deathSeenBeforeScopeEnd, callerDefsOf, cloneForCall, createRoutineDecls, createWriteSummaries, enterRoutineLending, leaveRoutineLending } from "./writeEffects";
+import { LocalDefs, holderType, borrowedArgsToCopy, addressedHoldersToKeep, addressedHolderSite, argsByAddress, calleeToCopy, viewSources, spanLocalDefinition, borrowedReceiverToCopy, unownedReceiverToCopy, readsUnownedEdge, deathSeenBeforeScopeEnd, callerDefsOf, cloneForCall, createRoutineDecls, createWriteSummaries, enterRoutineLending, leaveRoutineLending } from "./writeEffects";
 import { cstringSource } from "../transform/native/cstringConvLower";
 import { cloneIfPure } from "../transform/place";
 import { respanOver } from "../transform/lowering/spanLower";
@@ -465,11 +465,7 @@ function readsAnyOf(n: Node, writes: Symbol[]): boolean {
 function captureOperand(n: Node, captured: Node[], writes: Symbol[], dctx: DrcContext): Node {
 	if (n == null || isFunctionNode(n)) return n;
 	if (!hasEffect(n) && !readsAnyOf(n, writes)) return n;
-	if (n.kind == NodeKind.HiddenAddr) {
-		const ad = n.data as HiddenDerefData;
-		ad.expr = captureOperand(ad.expr, captured, writes, dctx);
-		return n;
-	}
+	if (n.kind == NodeKind.HiddenAddr) return captureAddressed(n, captured, writes, dctx);
 	const t = n.nodeType;
 	const rcInfo = dctx.writes.rcOf(t);
 	if (rcInfo.needsCleanup && !isFreshExpr(n.kind)) {
@@ -502,7 +498,33 @@ function captureOperand(n: Node, captured: Node[], writes: Symbol[], dctx: DrcCo
 	return makeIdentResolved(sym, loc);
 }
 
-function keepOperandOrder(kids: Node[], marks: Node[], dctx: DrcContext): void {
+function captureAddressed(n: Node, captured: Node[], writes: Symbol[], dctx: DrcContext): Node {
+	if (n == null) return n;
+	match (n.kind) {
+		NodeKind.Identifier => {},
+		NodeKind.MemberExpr => {
+			const md = n.data as MemberExprData;
+			md.object = captureAddressed(md.object, captured, writes, dctx);
+		},
+		NodeKind.ArrayAccess => {
+			const ad = n.data as ArrayAccessData;
+			ad.array = captureAddressed(ad.array, captured, writes, dctx);
+			ad.index = captureOperand(ad.index, captured, writes, dctx);
+		},
+		NodeKind.HiddenDeref | NodeKind.HiddenAddr => {
+			const hd = n.data as HiddenDerefData;
+			hd.expr = captureAddressed(hd.expr, captured, writes, dctx);
+		},
+		NodeKind.HiddenStdConv | NodeKind.HiddenSubConv => {
+			const cv = n.data as HiddenStdConvData;
+			cv.convExpr = captureAddressed(cv.convExpr, captured, writes, dctx);
+		},
+		_ => { return captureOperand(n, captured, writes, dctx); },
+	};
+	return n;
+}
+
+function keepOperandOrder(kids: Node[], marks: Node[], dctx: DrcContext, addressed: boolean[] | null = null): void {
 	const scope = currentScope(dctx);
 	let i = marks.length - 1;
 	while (i >= 0) {
@@ -519,7 +541,7 @@ function keepOperandOrder(kids: Node[], marks: Node[], dctx: DrcContext): void {
 		if (at + 1 < scope.preStmts.length && kids[i] != null) {
 			const writes: Symbol[] = [];
 			for (let w = at + 1; w < scope.preStmts.length; w += 1) { collectWrites(scope.preStmts[w], writes); }
-			kids[i] = captureOperand(kids[i], captured, writes, dctx);
+			kids[i] = addressed != null && addressed[i] ? captureAddressed(kids[i], captured, writes, dctx) : captureOperand(kids[i], captured, writes, dctx);
 		}
 		scope.preStmts.splice(at, 1);
 		for (let c = 0; c < captured.length; c += 1) { scope.preStmts.splice(at + c, 0, captured[c]); }
@@ -566,6 +588,7 @@ function processCall(node: Node, dctx: DrcContext, mode: DrcMode): Node {
 	let borrows = false;
 	const lent = cloneForCall(dctx.writes, node, dctx.callerDefs);
 	const keepAlive = borrowedArgsToCopy(dctx.writes, node, dctx.callerDefs);
+	const keepHolder = addressedHoldersToKeep(dctx.writes, node, dctx.callerDefs);
 	const marks: Node[] = [];
 	for (let i = 0; i < cd.arguments.length; i += 1) {
 		if (replies && i >= 1 && borrowsPlainRef(cd.arguments[i], dctx)) borrows = true;
@@ -582,9 +605,10 @@ function processCall(node: Node, dctx: DrcContext, mode: DrcMode): Node {
 		}
 		cd.arguments[i] = processNode(cd.arguments[i], dctx, argMode);
 		if (argMode == DrcMode.Normal && keepAlive[i]) cd.arguments[i] = keepArgumentAlive(cd.arguments[i], dctx);
+		if (keepHolder[i]) keepHolderAlive(cd.arguments[i], dctx);
 		marks.push(markOperandEnd(dctx, node.location));
 	}
-	keepOperandOrder(cd.arguments, marks, dctx);
+	keepOperandOrder(cd.arguments, marks, dctx, argsByAddress(node));
 	if (lent != null) {
 		if (cd.callee.resolvedSym === node.resolvedSym) cd.callee.resolvedSym = lent;
 		node.resolvedSym = lent;
@@ -629,6 +653,18 @@ function rebaseViewOnKeptSource(view: Node, dctx: DrcContext): Node {
 		return copy;
 	});
 	return copyValueView(rebuilt, dctx);
+}
+
+function keepHolderAlive(arg: Node, dctx: DrcContext): void {
+	const site = addressedHolderSite(dctx.writes, arg);
+	if (site == null) throw new Error("internal: the by-address argument at " + arg.location.line + ":" + arg.location.column + " lost the object its slot lives in");
+	if (site.kind == NodeKind.MemberExpr) {
+		const md = site.data as MemberExprData;
+		md.object = keepArgumentAlive(md.object, dctx);
+	} else {
+		const hd = site.data as HiddenDerefData;
+		hd.expr = keepArgumentAlive(hd.expr, dctx);
+	}
 }
 
 function keepArgumentAlive(arg: Node, dctx: DrcContext): Node {
