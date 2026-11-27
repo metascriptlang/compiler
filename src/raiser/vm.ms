@@ -645,11 +645,14 @@ function storeRefSlotOfObject(vm: RaiserVM, objects: Span<RaiserObjectData>, slo
 	return true;
 }
 
-// A build that checks: the cell holds field `name` at slot `idx` of register class `cls` where the instruction says.
+// A build that checks: whether the cell holds a slot `idx` of register class `cls`. A slot that does under another
+// name or placement is a fault of the compiler, which a build that trusts the opcode reads wrong, so it stops.
 function cellSlotAgrees(handle: int64, idx: int32, place: int32, cls: int32, name: string): boolean {
 	const t = objectCellClass(handle);
-	if (idx >= t.kinds.length || t.fields[idx] != name || (t.kinds[idx] as int32) != cls || cls == CLS_DYN) return false;
-	return slotPlace(t.placement.offsets[idx], t.placement.mems[idx]) == place;
+	if (idx >= t.kinds.length || (t.kinds[idx] as int32) != cls || cls == CLS_DYN) return false;
+	if (t.fields[idx] != name) throw new Error(`internal: a slot opcode reads field '${name}' at slot ${idx} of class '${t.name}', which holds '${t.fields[idx]}' there, so a build that trusts the opcode reads the wrong field`);
+	if (slotPlace(t.placement.offsets[idx], t.placement.mems[idx]) != place) throw new Error(`internal: a slot opcode reads field '${name}' of class '${t.name}' at offset ${place >> 4} kind ${place & 15}, while its cell holds it at offset ${t.placement.offsets[idx]} kind ${t.placement.mems[idx] as int32}, so a build that trusts the opcode reads it wrong`);
+	return true;
 }
 
 @inline
