@@ -1,5 +1,4 @@
 // @stdout: local 1 5 | small 1 5 | nested 1 5 | second 1 5 | module 1 5 | other 2 5 2
-// @xfail(raiser): the Raiser loses a write through a ref parameter into a struct field (local 1 1); card 2026-11-09-a-ref-write-is-seen-through-a-large-struct-parameter-on-c-only
 struct Big { x: int32; a: int64; b: int64; c: int64; d: int64; e: int64; }
 struct Small { x: int32; y: int32; }
 struct Inner { x: int32; pad: int64; }
