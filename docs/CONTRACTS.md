@@ -238,8 +238,7 @@ research transcripts are not portable regression pins or an exhaustive safety au
 
 ## Array and byte contract — landed
 
-The direction std-ms relayed on 2026-11-05 is on `main`; its design and the C it replaced are in
-[STD-PORTS.md](STD-PORTS.md). Measured 2026-11-24 with the installed `msc` (`~/.metascript/BUILD`
+The direction std-ms relayed on 2026-11-05 is on `main`. Measured 2026-11-24 with the installed `msc` (`~/.metascript/BUILD`
 binary `5bacb4cbbd6`), one program per row, C and `--target=js` printing the same:
 
 - A typed array passes as `Readonly<Span<uint8>>` without a copy: a write to the array after the
