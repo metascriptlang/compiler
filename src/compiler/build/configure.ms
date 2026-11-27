@@ -134,7 +134,7 @@ interface GlobListing {
 	listing: string;
 }
 
-const CONFIGURE_FORMAT = "cfg14";
+const CONFIGURE_FORMAT = "cfg15";
 
 export interface GraphOption {
 	name: string;

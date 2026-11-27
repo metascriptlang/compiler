@@ -139,7 +139,13 @@ registerStdUnitStamps(compilerStamp);
 
 // Build ResolverConfig from CLI target + optional build.ms resolve section.
 
-function addFileDepRoots(deps: DepsSection, baseDir: string, roots: DepsSection, depth: number = 0): void {
+function addFileDepRoots(
+	deps: DepsSection,
+	baseDir: string,
+	roots: DepsSection,
+	depth: int32,
+	manifests: string[] | null,
+): void {
 	if (depth > 20) return; // prevent runaway on deep non-cyclic trees
 	let i = 0;
 	while (i < deps.keys.length) {
@@ -155,11 +161,12 @@ function addFileDepRoots(deps: DepsSection, baseDir: string, roots: DepsSection,
 				roots.values.push(absPath);
 				// Recursively read this dep's own build.ms for transitive file: deps
 				const depBuildMs = join(absPath, "build.ms");
+				if (manifests != null) manifests.push(depBuildMs);
 				if (exists(depBuildMs)) {
 					const depCfg = loadBuildConfig(depBuildMs, false);
 					if (depCfg.valid) {
-						addFileDepRoots(depCfg.deps, absPath, roots, depth + 1);
-						addFileDepRoots(depCfg.devDeps, absPath, roots, depth + 1);
+						addFileDepRoots(depCfg.deps, absPath, roots, depth + 1, manifests);
+						addFileDepRoots(depCfg.devDeps, absPath, roots, depth + 1, manifests);
 					}
 				}
 			}
@@ -168,21 +175,24 @@ function addFileDepRoots(deps: DepsSection, baseDir: string, roots: DepsSection,
 	}
 }
 
-export function fileDepRoots(projectRoot: string): DepsSection {
+export function fileDepRoots(projectRoot: string, manifests: string[] | null = null): DepsSection {
 	const roots = defaultDepsSection();
 	if (projectRoot != "") {
-		const cfg = loadBuildConfig(join(projectRoot, "build.ms"), false);
+		const manifest = join(projectRoot, "build.ms");
+		if (manifests != null) manifests.push(manifest);
+		const cfg = loadBuildConfig(manifest, false);
 		if (cfg.valid) {
-			addFileDepRoots(cfg.deps, projectRoot, roots);
-			addFileDepRoots(cfg.devDeps, projectRoot, roots);
+			addFileDepRoots(cfg.deps, projectRoot, roots, 0, manifests);
+			addFileDepRoots(cfg.devDeps, projectRoot, roots, 0, manifests);
 		}
 	}
 	return roots;
 }
 
-export function depRoots(projectRoot: string): DepsSection {
-	const roots = fileDepRoots(projectRoot);
+export function depRoots(projectRoot: string, manifests: string[] | null = null): DepsSection {
+	const roots = fileDepRoots(projectRoot, manifests);
 	const lockPath = projectRoot != "" ? join(projectRoot, "msc.lock") : "msc.lock";
+	if (manifests != null) manifests.push(lockPath);
 	const lock = readLockfile(lockPath);
 	if (lock.ok) {
 		for (const entry of lock.value.entries) {
@@ -202,7 +212,11 @@ export function depRoots(projectRoot: string): DepsSection {
 	return roots;
 }
 
-export function buildResolverConfig(target: Target, opts: Readonly<CliOptions>): ResolverConfig {
+export function buildResolverConfig(
+	target: Target,
+	opts: Readonly<CliOptions>,
+	manifests: string[] | null = null,
+): ResolverConfig {
 	const resolve = opts.resolve;
 	const backend = match (target) {
 		Target.C => opts.targetOs == "wasm" || opts.targetOs == "emcc" ? Backend.Wasm : Backend.C,
@@ -224,7 +238,7 @@ export function buildResolverConfig(target: Target, opts: Readonly<CliOptions>):
 		config.aliasKeys = [...resolve.aliasKeys];
 		config.aliasValues = [...resolve.aliasValues];
 	}
-	const roots = depRoots(opts.projectRoot);
+	const roots = depRoots(opts.projectRoot, manifests);
 	let ri = 0;
 	while (ri < roots.keys.length) {
 		config.aliasKeys.push(roots.keys[ri]);
@@ -6527,7 +6541,7 @@ function lowerFromCheck(ctxs: CheckerContext[], kept: boolean): () => void {
 
 function lowerRaiserUnits(filePath: string, opts: CliOptions, session: BuildSession | null, exportRoutines: boolean, loaded: string[] | null): RaiserUnits {
 	if (session != null) startSessionBuild(session);
-	const config = buildResolverConfig(Target.Raiser, opts);
+	const config = buildResolverConfig(Target.Raiser, opts, loaded);
 	const graph = loadAndCheckGraph(filePath, config, opts, hostTargetInfo(), GcMode.Drc, session != null ? session.check : null);
 	if (loaded != null) for (const modPath of graph.loadOrder) loaded.push(modPath);
 
