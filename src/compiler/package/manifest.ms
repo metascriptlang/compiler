@@ -1,9 +1,13 @@
-// Manifest — edit build.ms deps section.
-// Uses text-level insertion (proven in C backend) + fmt normalization.
-
 import { exists, readFile, writeFile, join } from "std/fs";
+import { jsonString, stringify } from "std/core/json";
 import { tmpDir } from "../../utils/path";
-import { PackageSection, DepsSection, loadBuildConfig } from "../buildConfig";
+import { LineIndex } from "../../utils/sourceLines";
+import { Node, NodeKind, ObjectLiteralData, ProgramData, ImportDeclData } from "../../ast/node";
+import { lex } from "../../lexer/lexer";
+import { TokenKind } from "../../lexer/token";
+import {
+	PackageSection, DepsSection, loadBuildConfig, parseBuildProgram, settingsObject, exportsNodes,
+} from "../buildConfig";
 
 export function readManifest(buildPath: string): { package: PackageSection, deps: DepsSection, devDeps: DepsSection, valid: boolean } {
 	const cfg = loadBuildConfig(buildPath, false);
@@ -31,8 +35,9 @@ export enum ManifestError {
 	Unreadable,
 	NoBlockBrace,
 	Unbalanced,
-	NoExport,
+	InvalidConfig,
 	NoConfigObject,
+	ProjectBinding,
 	NotFound,
 	Write,
 }
@@ -43,8 +48,9 @@ export function manifestErrorMessage(e: ManifestError): string {
 		ManifestError.Unreadable => "build.ms is empty or unreadable",
 		ManifestError.NoBlockBrace => "the dependency block has no opening brace",
 		ManifestError.Unbalanced => "the dependency block has no closing brace",
-		ManifestError.NoExport => "build.ms has no `export default`",
-		ManifestError.NoConfigObject => "no config object before `export default`",
+		ManifestError.InvalidConfig => "build.ms could not be parsed",
+		ManifestError.NoConfigObject => "build.ms has no literal project settings",
+		ManifestError.ProjectBinding => "declare project({...}) in build.ms before adding dependencies; 'project' already appears in this file",
 		ManifestError.NotFound => "dependency not found in build.ms",
 		ManifestError.Write => "failed to write build.ms",
 	};
@@ -62,7 +68,22 @@ function saveManifest(buildPath: string, content: string): Result<void, Manifest
 	return Result.ok(null);
 }
 
-// --- Public API ---
+function hasProjectImport(program: Node): boolean {
+	for (const stmt of (program.data as ProgramData).programStmts) {
+		if (stmt.kind != NodeKind.ImportDecl) continue;
+		const decl = stmt.data as ImportDeclData;
+		if (decl.importSource != "std/build") continue;
+		for (let i: int32 = 0; i < decl.importNames.length; i += 1) {
+			const alias = decl.importAliases[i];
+			if (decl.importNames[i] == "project" && (alias == "" || alias == "project")) return true;
+		}
+	}
+	return false;
+}
+
+function editText(content: string, from: int32, to: int32, value: string): string {
+	return content.byteSlice(0, from) + value + content.byteSlice(to, content.byteLength);
+}
 
 export function addDepToManifest(
 	buildPath: string,
@@ -71,67 +92,49 @@ export function addDepToManifest(
 	scope: string,
 ): Result<void, ManifestError> {
 	const content = try loadManifest(buildPath);
-
-	const quotedName = "\"" + name + "\"";
-	const newEntry = quotedName + ": \"" + version + "\"";
-
-	const blockKey = scope + ":";
-	const blockStart = content.indexOf(blockKey);
-
-	if (blockStart >= 0) {
-		let bracePos = blockStart + blockKey.length;
-		while (bracePos < content.length && content.charAt(bracePos) != "{") bracePos = bracePos + 1;
-		if (bracePos >= content.length) return Result.err(ManifestError.NoBlockBrace);
-
-		const closeBrace = findClosingBrace(content, bracePos);
-		if (closeBrace < 0) return Result.err(ManifestError.Unbalanced);
-
-		// Check if dep already exists — update version
-		const nameIdx = content.indexOf(quotedName, bracePos);
-		if (nameIdx >= 0 && nameIdx < closeBrace) {
-			let valQuote1 = nameIdx + quotedName.length;
-			while (valQuote1 < closeBrace && content.charAt(valQuote1) != "\"") valQuote1 = valQuote1 + 1;
-			let valQuote2 = valQuote1 + 1;
-			while (valQuote2 < closeBrace && content.charAt(valQuote2) != "\"") valQuote2 = valQuote2 + 1;
-			const updated = content.slice(0, valQuote1 + 1) + version + content.slice(valQuote2, content.length);
-			return saveManifest(buildPath, updated);
-		}
-
-		// Insert new entry
-		const blockInner = content.slice(bracePos + 1, closeBrace).trim();
-		let newContent = "";
-		if (blockInner == "") {
-			newContent = content.slice(0, bracePos + 1) + "\n\t\t" + newEntry + ",\n\t" + content.slice(closeBrace, content.length);
-		} else {
-			let lastChar = closeBrace - 1;
-			while (lastChar > bracePos && (content.charAt(lastChar) == " " || content.charAt(lastChar) == "\t" || content.charAt(lastChar) == "\n")) {
-				lastChar = lastChar - 1;
+	const parsed = parseBuildProgram(content);
+	if (!parsed.ok) return Result.err(ManifestError.InvalidConfig);
+	const config = settingsObject(parsed.value);
+	const literal = stringify(jsonString(version));
+	const entry = `${stringify(jsonString(name))}: ${literal}`;
+	const section = `${scope}: {\n\t\t${entry},\n\t}`;
+	if (config == null) {
+		if (!exportsNodes(parsed.value)) return Result.err(ManifestError.NoConfigObject);
+		const hasImport = hasProjectImport(parsed.value);
+		if (!hasImport) {
+			const tokens = lex(content);
+			if (!tokens.ok) return Result.err(ManifestError.InvalidConfig);
+			if (tokens.value.some((tok) => tok.kind == TokenKind.Ident && tok.value == "project")) {
+				return Result.err(ManifestError.ProjectBinding);
 			}
-			const needsComma = lastChar > bracePos && content.charAt(lastChar) != ",";
-			const comma = needsComma ? "," : "";
-			newContent = content.slice(0, lastChar + 1) + comma + "\n\t\t" + newEntry + ",\n\t" + content.slice(closeBrace, content.length);
 		}
-		return saveManifest(buildPath, newContent);
+		const declaration = `project({\n\t${section},\n});\n`;
+		const prefix = hasImport ? "" : 'import { project } from "std/build";\n';
+		return saveManifest(buildPath, prefix + declaration + content);
 	}
 
-	// No deps block — insert one
-	const exportIdx = content.indexOf("export default");
-	if (exportIdx < 0) return Result.err(ManifestError.NoExport);
-
-	let configClose = exportIdx - 1;
-	while (configClose > 0 && content.charAt(configClose) != "}") configClose = configClose - 1;
-	if (configClose <= 0) return Result.err(ManifestError.NoConfigObject);
-
-	let lastNonWs = configClose - 1;
-	while (lastNonWs > 0 && (content.charAt(lastNonWs) == " " || content.charAt(lastNonWs) == "\t" || content.charAt(lastNonWs) == "\n")) {
-		lastNonWs = lastNonWs - 1;
+	const lines = LineIndex.build(content);
+	const fields = config.data as ObjectLiteralData;
+	const at = fields.keys.indexOf(scope);
+	const block = at < 0 ? config : fields.properties[at];
+	if (block.kind != NodeKind.ObjectLiteral) return Result.err(ManifestError.NoBlockBrace);
+	if (at >= 0) {
+		const deps = block.data as ObjectLiteralData;
+		const found = deps.keys.indexOf(name);
+		if (found >= 0) {
+			const value = deps.properties[found];
+			if (value.kind != NodeKind.StringLiteral || value.location.endLine == 0) {
+				return Result.err(ManifestError.InvalidConfig);
+			}
+			const loc = value.location;
+			const from = lines.lineStart(loc.line) + loc.column - 1;
+			const to = lines.lineStart(loc.endLine) + loc.endColumn - 1;
+			return saveManifest(buildPath, editText(content, from, to, literal));
+		}
 	}
-	const needsComma = lastNonWs > 0 && content.charAt(lastNonWs) != ",";
-	const comma = needsComma ? "," : "";
-
-	const insertion = comma + "\n\t" + scope + ": {\n\t\t" + newEntry + ",\n\t},\n";
-	const newContent = content.slice(0, lastNonWs + 1) + insertion + content.slice(configClose, content.length);
-	return saveManifest(buildPath, newContent);
+	const insert = lines.lineStart(block.location.line) + block.location.column;
+	const added = at < 0 ? `\n\t${section},\n\t` : `\n\t\t${entry},\n\t\t`;
+	return saveManifest(buildPath, editText(content, insert, insert, added));
 }
 
 function isBlank(c: string): boolean {
@@ -247,9 +250,8 @@ test "a manifest edit says why it could not be made" {
 	const missing = addDepToManifest("/nonexistent/build.ms", "foo", "1.0.0", "deps");
 	assert !missing.ok;
 	if (!missing.ok) assert missing.error == ManifestError.NoFile;
-	assert addError("deps:") == ManifestError.NoBlockBrace;
-	assert addError("const config = {\n\tdeps: {\n") == ManifestError.Unbalanced;
-	assert addError("const config = {};\n") == ManifestError.NoExport;
+	assert addError("export default { deps: 1 };") == ManifestError.NoBlockBrace;
+	assert addError("const config = {\n\tdeps: {\n") == ManifestError.InvalidConfig;
 	assert addError("export default config;\n") == ManifestError.NoConfigObject;
 }
 

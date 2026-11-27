@@ -286,7 +286,7 @@ function buildsNode(expr: Node | null): boolean {
 	return expr != null && (expr.kind == NodeKind.CallExpr || expr.kind == NodeKind.NewExpr);
 }
 
-function exportsNodes(program: Node): boolean {
+export function exportsNodes(program: Node): boolean {
 	const pd = program.data as ProgramData;
 	for (const stmt of pd.programStmts) {
 		if (stmt.kind != NodeKind.ExportDecl) continue;
@@ -297,7 +297,7 @@ function exportsNodes(program: Node): boolean {
 	return false;
 }
 
-function settingsObject(program: Node): Node | null {
+export function settingsObject(program: Node): Node | null {
 	if (program == null || program.kind != NodeKind.Program) return null;
 	const settings = projectSettings(program);
 	if (settings != null) return settings;
@@ -746,11 +746,7 @@ export function loadBuildConfig(filePath: string, showTime: boolean): BuildConfi
 		return defCfg;
 	}
 
-	if (!_parsersRegistered) {
-		registerCoreParsers();
-		_parsersRegistered = true;
-	}
-	const parseResult = parseSource(source);
+	const parseResult = parseBuildProgram(source);
 	if (!parseResult.ok) {
 		defBs.cacheError = "build: could not parse configuration";
 		return defCfg;
@@ -797,14 +793,17 @@ export interface BuildWarning {
 	line: number;
 }
 
-// Parse build.ms source and return the config ObjectLiteral node, or null.
-function parseBuildSource(source: string): Node | null {
-	if (source.length == 0) return null;
+export function parseBuildProgram(source: string): Result<Node, string> {
 	if (!_parsersRegistered) {
 		registerCoreParsers();
 		_parsersRegistered = true;
 	}
-	const parseResult = parseSource(source);
+	return parseSource(source);
+}
+
+function parseBuildSource(source: string): Node | null {
+	if (source.length == 0) return null;
+	const parseResult = parseBuildProgram(source);
 	if (!parseResult.ok) return null;
 	return settingsObject(parseResult.value);
 }
