@@ -1477,26 +1477,28 @@ function installFromArchive(archive: string, source: BundleSource, stage: string
 	return Result.ok(final);
 }
 
-// A leftover of a killed install is never selected (its name is not msc-toolchain); one that has not
+// A leftover of a killed install is never selected (it is no directory a lookup names); one that has not
 // moved for an hour belongs to no running install and goes.
-function sweepInstallLeftovers(compilerRoot: string): void {
-	for (const entry of readDir(compilerRoot)) {
+function sweepInstallLeftovers(toolchains: string): void {
+	for (const entry of readDir(toolchains)) {
 		const name = entry.endsWith("/") ? entry.slice(0, entry.length - 1) : entry;
 		if (!name.startsWith("msc-toolchain.install.")) continue;
-		const path = join(compilerRoot, name);
+		const path = join(toolchains, name);
 		if (nowSeconds() - modifiedTime(path) > INSTALL_LEFTOVER_SECONDS) removeAll(path);
 	}
 }
 
-function installBundle(compilerRoot: string, source: BundleSource, assumeYes: boolean): Result<string, string> {
-	sweepInstallLeftovers(compilerRoot);
-	const final = join(compilerRoot, "msc-toolchain");
-	const stage = join(compilerRoot, `msc-toolchain.install.${Date.now()}.${Math.floor(Math.random() * 1000000000)}`);
+function installBundle(base: string, source: BundleSource, assumeYes: boolean): Result<string, string> {
+	const toolchains = join(base, "toolchains");
+	sweepInstallLeftovers(toolchains);
+	const final = installedBundleDir(base, source.identity);
+	const stage = join(toolchains, `msc-toolchain.install.${Date.now()}.${Math.floor(Math.random() * 1000000000)}`);
 	const local = localArchivePath(source.url);
 	if (local != "") return installFromArchive(local, source, stage, final);
 	if (!autoInstallAllowed(assumeYes) && !promptInstall(`Download the prepared toolchain bundle from ${source.url} to ${final}? [y/N] `)) {
 		return Result.err("native toolchain: not installed\n  → accept the download, or set MSC_AUTO_INSTALL_CC=1");
 	}
+	if (!ensureDir(toolchains).ok) return Result.err(`native toolchain: cannot create ${toolchains}`);
 	const archive = `${stage}.archive`;
 	eprintln(`Downloading the prepared toolchain bundle (${source.host})…`);
 	const fetched = exec(`curl -fL --retry 3 -o "${archive}" "${source.url}"`);
@@ -1505,42 +1507,69 @@ function installBundle(compilerRoot: string, source: BundleSource, assumeYes: bo
 	return installed;
 }
 
-// The bundle a build uses: the explicit one, the one beside the compiler's runtime root, then the one installed in
-// the MetaScript home, which a compiler run from a source tree finds the way an installed compiler does.
-function nativeToolchainPath(compilerRoot: string, explicit: string, home: string = ""): string {
-	if (explicit != "") return explicit;
-	for (const root of [compilerRoot, home]) {
-		if (root == "") continue;
-		for (const entry of readDir(root)) {
-			if (entry == "msc-toolchain" || entry == "msc-toolchain/") return join(root, "msc-toolchain");
-		}
+function bundleIdentityAt(dir: string): string {
+	return (try readFile(join(dir, "IDENTITY")) catch "").trim();
+}
+
+function installedBundleDir(base: string, identity: string): string {
+	return join(join(base, "toolchains"), identity);
+}
+
+function installBase(compilerRoot: string, home: string): string {
+	return home != "" ? home : compilerRoot;
+}
+
+// An implicit bundle is the one this msc pins: beside the compiler's runtime root, installed under its identity
+// in the MetaScript home (a source-tree compiler finds it the way an installed one does), or the home's
+// unversioned directory.
+function pinnedBundleDirs(compilerRoot: string, home: string, identity: string): string[] {
+	const dirs: string[] = [];
+	if (compilerRoot != "") dirs.push(join(compilerRoot, "msc-toolchain"));
+	const base = installBase(compilerRoot, home);
+	if (base != "") dirs.push(installedBundleDir(base, identity));
+	if (home != "") dirs.push(join(home, "msc-toolchain"));
+	return dirs;
+}
+
+function unversionedBundleDirs(compilerRoot: string, home: string): string[] {
+	const dirs: string[] = [];
+	if (compilerRoot != "") dirs.push(join(compilerRoot, "msc-toolchain"));
+	if (home != "") dirs.push(join(home, "msc-toolchain"));
+	return dirs;
+}
+
+function firstExisting(dirs: string[]): string {
+	for (const dir of dirs) {
+		if (exists(dir)) return dir;
 	}
 	return "";
 }
 
-test "native bundle discovery preserves explicit selection and notices an incomplete adjacent bundle" {
-	const root = join(cwd(), `out/nativeToolchainProbe-${performance.now()}`);
-	assert ensureDir(root).ok;
-	assert nativeToolchainPath(root, "") == "";
-	const bundle = join(root, "msc-toolchain");
-	assert ensureDir(bundle).ok;
-	assert nativeToolchainPath(root, "") == bundle;
-	assert nativeToolchainPath(root, "/explicit/bundle") == "/explicit/bundle";
-	assert nativeToolchainPath("", "") == "";
-	assert rmdir(bundle).ok;
-	assert rmdir(root).ok;
+function implicitBundle(compilerRoot: string, home: string, identity: string): string {
+	for (const dir of pinnedBundleDirs(compilerRoot, home, identity)) {
+		if (bundleIdentityAt(dir) == identity) return dir;
+	}
+	return "";
 }
 
 function requestedBundle(compilerRoot: string, explicit: string, assumeYes: boolean, home: string = "", host: string = hostKey()): Result<string, string> {
-	const found = nativeToolchainPath(compilerRoot, explicit, home);
-	if (found != "") return Result.ok(found);
-	let installed: Result<string, string> = Result.err("msc has no runtime directory to install a toolchain beside");
-	if (compilerRoot != "") {
-		const source = bundleSourceFor(host);
-		installed = source.ok ? installBundle(compilerRoot, source.value, assumeYes) : Result.err(source.error);
+	if (explicit != "") return Result.ok(explicit);
+	const hint = "\n  → use --cc=zig or --cc=<path> to select another compiler.";
+	const source = bundleSourceFor(host);
+	if (!source.ok) {
+		const unversioned = firstExisting(unversionedBundleDirs(compilerRoot, home));
+		if (unversioned == "") return Result.err(`${source.error}${hint}`);
+		return Result.err(`native toolchain: ${unversioned} has no pinned identity to be compared with: ${source.error}\n  → select it with MSC_NATIVE_TOOLCHAIN=${unversioned}`);
 	}
+	const pinned = source.value.identity;
+	const found = implicitBundle(compilerRoot, home, pinned);
+	if (found != "") return Result.ok(found);
+	const base = installBase(compilerRoot, home);
+	const installed: Result<string, string> = base == "" ? Result.err("msc has no runtime directory to install a toolchain beside") : installBundle(base, source.value, assumeYes);
 	if (installed.ok) return installed;
-	return Result.err(`${installed.error}\n  → use --cc=zig or --cc=<path> to select another compiler.`);
+	const other = firstExisting(pinnedBundleDirs(compilerRoot, home, pinned));
+	const context = other == "" ? "" : `native toolchain: ${other} holds identity ${bundleIdentityAt(other) == "" ? "<none>" : bundleIdentityAt(other)}, but this msc pins ${pinned}\n`;
+	return Result.err(`${context}${installed.error}${hint}`);
 }
 
 function selectZig(opts: CliOptions): void {
@@ -1557,7 +1586,12 @@ function selectZig(opts: CliOptions): void {
 // cmdBuildC and cmdTest both do; cmdRun reaches it through cmdBuildC. LTO capability checks live in
 // cc.ms (ltoBroken/resolveLto) and run right after this, once the compiler is known.
 export function bundledNativeTool(name: string): string {
-	const root = nativeToolchainPath(resolveRuntimeDir(), env.get("MSC_NATIVE_TOOLCHAIN") ?? "", metascriptHome());
+	let root = env.get("MSC_NATIVE_TOOLCHAIN") ?? "";
+	if (root == "") {
+		const source = bundleSourceFor(hostKey());
+		if (!source.ok) return "";
+		root = implicitBundle(resolveRuntimeDir(), metascriptHome(), source.value.identity);
+	}
 	if (root == "") return "";
 	const tool = join(join(root, "bin"), `${name}${platform == "windows" ? ".exe" : ""}`);
 	return exists(tool) ? tool : "";
@@ -1602,6 +1636,28 @@ function tarOf(root: string, source: string, name: string): string {
 
 function bundleSourceOf(archive: string, identity: string): BundleSource {
 	return { host: hostKey(), url: archive, sha256: (try fileSha256(archive) catch ""), identity };
+}
+
+const OTHER_IDENTITY = "1111111111111111111111111111111111111111111111111111111111111111";
+
+// Stands in for the pinned row of this host; the returned text restores the caller's own override.
+function pinIdentity(identity: string, archive: string = "/nowhere/bundle.tar", sha256: string = SEAL_LINES[0].slice(0, 64)): string {
+	const before = env.get("MSC_TOOLCHAIN_ARCHIVE");
+	env.set("MSC_TOOLCHAIN_ARCHIVE", `${archive},${sha256},${identity}`);
+	return before;
+}
+
+function unpin(before: string): void {
+	if (before == "") env.delete("MSC_TOOLCHAIN_ARCHIVE");
+	else env.set("MSC_TOOLCHAIN_ARCHIVE", before);
+}
+
+function identityDir(dir: string, identity: string): boolean {
+	return ensureDir(dir).ok && writeFile(join(dir, "IDENTITY"), `${identity}\n`).ok && writeFile(join(dir, "payload"), "keep").ok;
+}
+
+function untouched(dir: string, identity: string): boolean {
+	return (try readFile(join(dir, "IDENTITY")) catch "") == `${identity}\n` && (try readFile(join(dir, "payload")) catch "") == "keep";
 }
 
 function leftovers(root: string): number {
@@ -1651,14 +1707,15 @@ test "an archive installs verified, a second install adopts the first, and the i
 	const archive = tarOf(root, bundle, "bundle");
 	assert archive != "";
 	const source = bundleSourceOf(archive, identity);
-	const final = join(root, "msc-toolchain");
-	assert nativeToolchainPath(root, "") == "";
-	const first = installFromArchive(archive, source, join(root, "msc-toolchain.install.1"), final);
+	const final = installedBundleDir(root, identity);
+	assert implicitBundle(root, "", identity) == "";
+	const first = installFromArchive(archive, source, join(root, "toolchains/msc-toolchain.install.1"), final);
 	assert first.ok && first.value == final;
-	const second = installFromArchive(archive, source, join(root, "msc-toolchain.install.2"), final);
+	const second = installFromArchive(archive, source, join(root, "toolchains/msc-toolchain.install.2"), final);
 	assert second.ok && second.value == final;
-	assert leftovers(root) == 0;
-	assert nativeToolchainPath(root, "") == final;
+	assert leftovers(join(root, "toolchains")) == 0;
+	assert implicitBundle(root, "", identity) == final;
+	assert implicitBundle(root, "", OTHER_IDENTITY) == "";
 	assert validateNativeToolchain(final, "", "").ok;
 	assert removeAll(root).ok && removeAll(bundle).ok;
 }
@@ -1696,7 +1753,7 @@ test "the leftovers of a killed install are never selected and the next install 
 	const live = join(root, "msc-toolchain.install.2");
 	assert ensureDir(join(dead, "bin")).ok && writeFile(partial, "half").ok && ensureDir(live).ok;
 	assert execFileCapture("touch", ["-t", "202001010000", dead, partial]).ok;
-	assert nativeToolchainPath(root, "") == "";
+	assert implicitBundle(root, "", SEAL_LINES[0].slice(0, 64)) == "";
 	sweepInstallLeftovers(root);
 	assert !exists(dead) && !exists(partial) && exists(live);
 	assert removeAll(root).ok;
@@ -1716,6 +1773,7 @@ test "an adjacent bundle builds by default the target it carries, and refuses a 
 	const bundle = selectionProbe(true);
 	assert bundle != "";
 	assert rename(bundle, join(root, "msc-toolchain")).ok;
+	const pinned = pinIdentity(SEAL_LINES[0].slice(0, 64));
 	const opts = linuxOptions();
 	resolveCCIn(opts, "", root, "");
 	assert opts.ccCompiler == CC_PREPARED;
@@ -1738,6 +1796,7 @@ test "an adjacent bundle builds by default the target it carries, and refuses a 
 	}
 	setRecoverableBuild(false);
 	env.set("HOME", home);
+	unpin(pinned);
 	assert stopped;
 	const refused = selectNativeToolchain(wasm, join(root, "msc-toolchain"), "");
 	assert !refused.ok && refused.error.contains("is not installed in") && refused.error.contains("--cc=zig");
@@ -1751,10 +1810,12 @@ test "a source-tree compiler finds the bundle installed in the MetaScript home" 
 	const bundle = selectionProbe(true);
 	assert bundle != "";
 	assert rename(bundle, join(home, "msc-toolchain")).ok;
-	assert nativeToolchainPath(tree, "", "") == "";
-	assert nativeToolchainPath(tree, "", home) == join(home, "msc-toolchain");
+	const pinned = pinIdentity(SEAL_LINES[0].slice(0, 64));
+	assert implicitBundle(tree, "", SEAL_LINES[0].slice(0, 64)) == "";
+	assert implicitBundle(tree, home, SEAL_LINES[0].slice(0, 64)) == join(home, "msc-toolchain");
 	const opts = linuxOptions();
 	resolveCCIn(opts, "", tree, "", home);
+	unpin(pinned);
 	assert opts.ccCompiler == CC_PREPARED;
 	assert opts.ccBinary.contains(join(home, "msc-toolchain"));
 	verifySelectedToolchain();
@@ -1767,9 +1828,11 @@ test "the bundle alias explicitly selects an adjacent prepared toolchain" {
 	const bundle = selectionProbe(true);
 	assert bundle != "";
 	assert rename(bundle, join(root, "msc-toolchain")).ok;
+	const pinned = pinIdentity(SEAL_LINES[0].slice(0, 64));
 	const opts = linuxOptions();
 	opts.ccBinary = "bundle";
 	resolveCCIn(opts, "", root, "");
+	unpin(pinned);
 	assert opts.ccCompiler == CC_PREPARED;
 	assert opts.ccBinary.contains(join(root, "msc-toolchain"));
 	verifySelectedToolchain();
@@ -1779,8 +1842,10 @@ test "the bundle alias explicitly selects an adjacent prepared toolchain" {
 test "an explicit bundle path selects it without an adjacent installation" {
 	const bundle = selectionProbe(true);
 	assert bundle != "";
+	const pinned = pinIdentity(OTHER_IDENTITY);
 	const opts = linuxOptions();
 	resolveCCIn(opts, "", "", bundle);
+	unpin(pinned);
 	assert opts.ccCompiler == CC_PREPARED;
 	assert opts.ccBinary.contains(bundle);
 	verifySelectedToolchain();
@@ -1795,8 +1860,89 @@ test "an unpublished requested bundle fails naming the host and explicit alterna
 	assert !refused.ok;
 	assert refused.error.contains("no prepared toolchain bundle is published for host 'riscv64-linux'");
 	assert refused.error.contains("--cc=zig") && refused.error.contains("--cc=<path>");
-	assert nativeToolchainPath(root, "") == "";
 	assert removeAll(root).ok;
+}
+
+test "an unversioned bundle on a host with no published row is refused, naming how to select it" {
+	if (env.get("MSC_TOOLCHAIN_ARCHIVE") != "") return;
+	const root = installRoot();
+	const home = installRoot();
+	assert root != "" && home != "";
+	assert identityDir(join(home, "msc-toolchain"), OTHER_IDENTITY);
+	const refused = requestedBundle(root, "", false, home, "riscv64-linux");
+	assert !refused.ok;
+	assert refused.error.contains(join(home, "msc-toolchain")) && refused.error.contains("MSC_NATIVE_TOOLCHAIN");
+	assert refused.error.contains("no prepared toolchain bundle is published for host 'riscv64-linux'");
+	assert requestedBundle(root, "/explicit/bundle", false, home, "riscv64-linux").ok;
+	assert removeAll(root).ok && removeAll(home).ok;
+}
+
+test "an implicit bundle is selected only with the identity this msc pins, and the pinned one is installed beside it" {
+	if (platform == "windows") return;
+	for (const inHome of [false, true]) {
+		const tree = installRoot();
+		const home = installRoot();
+		assert tree != "" && home != "";
+		const bundle = scopeBundle(true);
+		assert bundle != "";
+		const identity = (try readFile(join(bundle, "IDENTITY")) catch "").trim();
+		const archive = tarOf(tree, bundle, "bundle");
+		assert archive != "";
+		const implicit = join(inHome ? home : tree, "msc-toolchain");
+		const installedAt = installedBundleDir(home, identity);
+		const pinned = pinIdentity(identity, archive, bundleSourceOf(archive, identity).sha256);
+		assert identityDir(implicit, identity);
+		const same = requestedBundle(tree, "", false, home);
+		assert same.ok && same.value == implicit && !exists(installedAt);
+		assert identityDir(implicit, OTHER_IDENTITY);
+		const moved = requestedBundle(tree, "", false, home);
+		unpin(pinned);
+		assert moved.ok && moved.value == installedAt;
+		assert validateNativeToolchain(installedAt, "", "").ok;
+		assert untouched(implicit, OTHER_IDENTITY);
+		assert removeAll(tree).ok && removeAll(home).ok && removeAll(bundle).ok;
+	}
+}
+
+test "a bundle installed under its identity in the home is found without an install" {
+	const tree = installRoot();
+	const home = installRoot();
+	assert tree != "" && home != "";
+	const installedAt = installedBundleDir(home, OTHER_IDENTITY);
+	assert identityDir(installedAt, OTHER_IDENTITY);
+	const pinned = pinIdentity(OTHER_IDENTITY);
+	const found = requestedBundle(tree, "", false, home);
+	unpin(pinned);
+	assert found.ok && found.value == installedAt;
+	assert untouched(installedAt, OTHER_IDENTITY) && leftovers(join(home, "toolchains")) == 0;
+	assert removeAll(tree).ok && removeAll(home).ok;
+}
+
+test "a mismatched bundle with the pinned one not installable stops naming the path and both identities" {
+	const tree = installRoot();
+	const home = installRoot();
+	assert tree != "" && home != "";
+	const pinnedIdentity = SEAL_LINES[0].slice(0, 64);
+	assert identityDir(join(tree, "msc-toolchain"), OTHER_IDENTITY);
+	const pinned = pinIdentity(pinnedIdentity);
+	const refused = requestedBundle(tree, "", false, home);
+	unpin(pinned);
+	assert !refused.ok;
+	assert refused.error.contains(join(tree, "msc-toolchain")) && refused.error.contains(OTHER_IDENTITY) && refused.error.contains(pinnedIdentity);
+	assert untouched(join(tree, "msc-toolchain"), OTHER_IDENTITY) && !exists(installedBundleDir(home, pinnedIdentity));
+	assert removeAll(tree).ok && removeAll(home).ok;
+}
+
+test "an explicit bundle path is used whatever its identity" {
+	const tree = installRoot();
+	assert tree != "";
+	const explicit = join(tree, "mine");
+	assert identityDir(explicit, OTHER_IDENTITY);
+	const pinned = pinIdentity(SEAL_LINES[0].slice(0, 64));
+	const chosen = requestedBundle(tree, explicit, false, tree);
+	unpin(pinned);
+	assert chosen.ok && chosen.value == explicit;
+	assert removeAll(tree).ok;
 }
 
 test "a published row names its archive by host and identity, with a full digest" {
@@ -1808,7 +1954,7 @@ test "a published row names its archive by host and identity, with a full digest
 	}
 }
 
-test "an explicitly requested archive is installed once beside the compiler" {
+test "an explicitly requested archive is installed once under its identity beside the compiler when there is no home" {
 	if (platform == "windows" || env.get("MSC_TOOLCHAIN_ARCHIVE") != "") return;
 	const root = installRoot();
 	assert root != "";
@@ -1817,12 +1963,12 @@ test "an explicitly requested archive is installed once beside the compiler" {
 	const identity = (try readFile(join(bundle, "IDENTITY")) catch "").trim();
 	const archive = tarOf(root, bundle, "bundle");
 	assert archive != "";
-	env.set("MSC_TOOLCHAIN_ARCHIVE", `${archive},${bundleSourceOf(archive, identity).sha256},${identity}`);
+	const pinned = pinIdentity(identity, archive, bundleSourceOf(archive, identity).sha256);
 	const installed = requestedBundle(root, "", false);
-	env.delete("MSC_TOOLCHAIN_ARCHIVE");
-	assert installed.ok && installed.value == join(root, "msc-toolchain");
+	assert installed.ok && installed.value == installedBundleDir(root, identity);
 	assert validateNativeToolchain(installed.value, "", "").ok;
 	const again = requestedBundle(root, "", false);
+	unpin(pinned);
 	assert again.ok && again.value == installed.value;
 	assert removeAll(root).ok && removeAll(bundle).ok;
 }
