@@ -1734,6 +1734,15 @@ export function argsByAddress(call: Node): boolean[] {
 	return out;
 }
 
+function isRefParamRead(n: Node): boolean {
+	const t = n.kind == NodeKind.Identifier && n.resolvedSym != null ? n.resolvedSym!.symbolType : n.nodeType;
+	return t != null && t.kind == TypeKind.Var;
+}
+
+function holderAt(site: Node): Node {
+	return site.kind == NodeKind.MemberExpr ? (site.data as MemberExprData).object : (site.data as HiddenDerefData).expr;
+}
+
 export function addressedHolderSite(w: WriteEffects, arg: Node | null): Node | null {
 	let at: Node | null = arg != null ? skipConvDfa(arg) : null;
 	while (at != null) {
@@ -1745,17 +1754,13 @@ export function addressedHolderSite(w: WriteEffects, arg: Node | null): Node | n
 		};
 		if (base == null) return null;
 		const next = skipConvDfa(base);
-		if (at.kind == NodeKind.MemberExpr || at.kind == NodeKind.HiddenDeref) {
+		if ((at.kind == NodeKind.MemberExpr || at.kind == NodeKind.HiddenDeref) && !isRefParamRead(next)) {
 			const held = w.rcOf(next.nodeType);
 			if (held.needsCleanup && held.rcKind == RcKind.Ref) return at;
 		}
 		at = next;
 	}
 	return null;
-}
-
-function holderAt(site: Node): Node {
-	return site.kind == NodeKind.MemberExpr ? (site.data as MemberExprData).object : (site.data as HiddenDerefData).expr;
 }
 
 // The object a by-address argument's slot lives in is kept for the call when the call can drop it (NIM-REF AN-36).
