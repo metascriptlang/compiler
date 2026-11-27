@@ -71,6 +71,38 @@ function wrapModulo(value: number, modulus: number): number {
 	return wrapped < 0 ? wrapped + modulus : wrapped;
 }
 
+@noinline
+function relativeFar(index: number, size: int64): int64 {
+	const back = -index;
+	if (back >= 1 && back <= 9007199254740991) {
+		const below = back as int64;
+		if (below < 0 || size < below) return 0;
+		return size - below;
+	}
+	return index > 0 ? size : 0;
+}
+
+@inline
+function relativeWhole(index: number, size: int64): int64 {
+	if (index >= 0 && index <= 9007199254740991) {
+		const whole = index as int64;
+		return whole > size ? size : whole;
+	}
+	return relativeFar(index, size);
+}
+
+@noinline
+function wrapUint8Far(value: number): uint8 {
+	if (value < 0 && value >= -9007199254740991) return ((value as int64) & 255) as uint8;
+	return wrapModulo(value, 256) as uint8;
+}
+
+@inline
+function wrapUint8(value: number): uint8 {
+	if (value >= 0 && value <= 9007199254740991) return ((value as int64) & 255) as uint8;
+	return wrapUint8Far(value);
+}
+
 function signedWrap(value: number, modulus: number): number {
 	const wrapped = wrapModulo(value, modulus);
 	return wrapped >= modulus / 2 ? wrapped - modulus : wrapped;
@@ -206,11 +238,11 @@ export class Int8Array extends TypedArray<int8> {
 	}
 
 	fill(value: number, begin: number = 0, end: number = this.length): Int8Array {
-		const from = relativeIndex(begin, this.length);
-		const to = relativeIndex(end, this.length);
+		const from = relativeWhole(begin, this.count);
+		const to = relativeWhole(end, this.count);
 		const into: Span<int8> = this;
 		const element = signedWrap(value, 256) as int8;
-		for (let i = from as int64; i < (to as int64); i++) into[i] = element;
+		for (let i = from; i < to; i++) into[i] = element;
 		return this;
 	}
 }
@@ -266,11 +298,11 @@ export class Uint8Array extends TypedArray<uint8> {
 	}
 
 	fill(value: number, begin: number = 0, end: number = this.length): Uint8Array {
-		const from = relativeIndex(begin, this.length) as int64;
-		const to = relativeIndex(end, this.length) as int64;
-		if (from < to) {
+		const from = relativeWhole(begin, this.count);
+		const to = relativeWhole(end, this.count);
+		if (from >= 0 && from < to) {
 			const into: Span<uint8> = this;
-			const element = wrapModulo(value, 256) as uint8;
+			const element = wrapUint8(value);
 			when (raiser) {
 				for (let i = from; i < to; i++) into[i] = element;
 			} else {
@@ -338,11 +370,11 @@ export class Uint8ClampedArray extends TypedArray<uint8> {
 	}
 
 	fill(value: number, begin: number = 0, end: number = this.length): Uint8ClampedArray {
-		const from = relativeIndex(begin, this.length);
-		const to = relativeIndex(end, this.length);
+		const from = relativeWhole(begin, this.count);
+		const to = relativeWhole(end, this.count);
 		const into: Span<uint8> = this;
 		const element = clampUint8(value);
-		for (let i = from as int64; i < (to as int64); i++) into[i] = element;
+		for (let i = from; i < to; i++) into[i] = element;
 		return this;
 	}
 }
@@ -398,11 +430,11 @@ export class Int16Array extends TypedArray<int16> {
 	}
 
 	fill(value: number, begin: number = 0, end: number = this.length): Int16Array {
-		const from = relativeIndex(begin, this.length);
-		const to = relativeIndex(end, this.length);
+		const from = relativeWhole(begin, this.count);
+		const to = relativeWhole(end, this.count);
 		const into: Span<int16> = this;
 		const element = signedWrap(value, 65536) as int16;
-		for (let i = from as int64; i < (to as int64); i++) into[i] = element;
+		for (let i = from; i < to; i++) into[i] = element;
 		return this;
 	}
 }
@@ -458,11 +490,11 @@ export class Uint16Array extends TypedArray<uint16> {
 	}
 
 	fill(value: number, begin: number = 0, end: number = this.length): Uint16Array {
-		const from = relativeIndex(begin, this.length);
-		const to = relativeIndex(end, this.length);
+		const from = relativeWhole(begin, this.count);
+		const to = relativeWhole(end, this.count);
 		const into: Span<uint16> = this;
 		const element = wrapModulo(value, 65536) as uint16;
-		for (let i = from as int64; i < (to as int64); i++) into[i] = element;
+		for (let i = from; i < to; i++) into[i] = element;
 		return this;
 	}
 }
@@ -518,11 +550,11 @@ export class Int32Array extends TypedArray<int32> {
 	}
 
 	fill(value: number, begin: number = 0, end: number = this.length): Int32Array {
-		const from = relativeIndex(begin, this.length);
-		const to = relativeIndex(end, this.length);
+		const from = relativeWhole(begin, this.count);
+		const to = relativeWhole(end, this.count);
 		const into: Span<int32> = this;
 		const element = signedWrap(value, 4294967296) as int32;
-		for (let i = from as int64; i < (to as int64); i++) into[i] = element;
+		for (let i = from; i < to; i++) into[i] = element;
 		return this;
 	}
 }
@@ -578,11 +610,11 @@ export class Uint32Array extends TypedArray<uint32> {
 	}
 
 	fill(value: number, begin: number = 0, end: number = this.length): Uint32Array {
-		const from = relativeIndex(begin, this.length);
-		const to = relativeIndex(end, this.length);
+		const from = relativeWhole(begin, this.count);
+		const to = relativeWhole(end, this.count);
 		const into: Span<uint32> = this;
 		const element = wrapModulo(value, 4294967296) as uint32;
-		for (let i = from as int64; i < (to as int64); i++) into[i] = element;
+		for (let i = from; i < to; i++) into[i] = element;
 		return this;
 	}
 }
@@ -638,11 +670,11 @@ export class Float32Array extends TypedArray<float32> {
 	}
 
 	fill(value: number, begin: number = 0, end: number = this.length): Float32Array {
-		const from = relativeIndex(begin, this.length);
-		const to = relativeIndex(end, this.length);
+		const from = relativeWhole(begin, this.count);
+		const to = relativeWhole(end, this.count);
 		const into: Span<float32> = this;
 		const element = value as float32;
-		for (let i = from as int64; i < (to as int64); i++) into[i] = element;
+		for (let i = from; i < to; i++) into[i] = element;
 		return this;
 	}
 }
@@ -698,10 +730,10 @@ export class Float64Array extends TypedArray<float64> {
 	}
 
 	fill(value: float64, begin: number = 0, end: number = this.length): Float64Array {
-		const from = relativeIndex(begin, this.length);
-		const to = relativeIndex(end, this.length);
+		const from = relativeWhole(begin, this.count);
+		const to = relativeWhole(end, this.count);
 		const into: Span<float64> = this;
-		for (let i = from as int64; i < (to as int64); i++) into[i] = value;
+		for (let i = from; i < to; i++) into[i] = value;
 		return this;
 	}
 }
