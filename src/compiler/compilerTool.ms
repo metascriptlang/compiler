@@ -47,6 +47,17 @@ function fail(message: string): int32 {
 	return 1;
 }
 
+// execFile gives -1 only for a program that never ran; every exit code of a program that did is 0 or more.
+function runTool(tool: string, path: string, args: string[]): int32 {
+	const code = execFile(path, args);
+	if (code < 0) return fail(`msc ${tool}: cannot start ${path}`);
+	return code as int32;
+}
+
+test "a tool that never started is an error with a non-zero code" {
+	assert runTool("cc", "/no/such/dir/clang", ["-c", "a.c"]) == 1;
+}
+
 export function cmdCompilerTool(opts: CliOptions): int32 {
 	const tool = opts.command;
 	opts.mode = MODE_RELEASE;
@@ -56,11 +67,11 @@ export function cmdCompilerTool(opts: CliOptions): int32 {
 	if (tool == "ar") {
 		const ar = bundledNativeTool("llvm-ar");
 		if (ar == "") return fail("the prepared toolchain bundle ships no llvm-ar");
-		return execFile(ar, opts.extraArgs) as int32;
+		return runTool("ar", ar, opts.extraArgs);
 	}
 	const command = compilerCommand(CC_PREPARED, opts.ccBinary, tool == "c++");
 	if (!command.ok) return fail(command.error.message);
 	const args = compilerToolArgs(command.value.args, opts.passC, opts.passL, opts.extraArgs);
 	if (!args.ok) return fail(args.error);
-	return execFile(command.value.path, args.value) as int32;
+	return runTool(tool, command.value.path, args.value);
 }
