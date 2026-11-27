@@ -8,7 +8,7 @@ import {
 import { forEachChild } from "../ast/visitor";
 import { isAssignOp } from "../ast/operators";
 import { CheckerContext, LockedMove, addOnce } from "./context";
-import { Overlap, Place, PlaceScope, StepKind, overlap, placeOf, placeScope, readsMovedValueThroughOwnCount, pathBase, pathText } from "./places";
+import { Overlap, Place, PlaceScope, StepKind, overlap, placeOf, placesOf, placeScope, readsMovedValueThroughOwnCount, pathBase, pathText } from "./places";
 import { routineBody } from "./effects";
 import { hasFlag, SymbolFlag } from "./symbol";
 import { isSinkTypeForParam } from "./types";
@@ -422,8 +422,11 @@ function walkLockReads(w: LockWalk, node: Node | null, outer: Node | null): void
 		const sym = node.resolvedSym;
 		if (sym == null || !w.syms.has(sym)) return;
 		const at = outer ?? node;
-		const place = placeOf(w.scope, at) ?? placeOf(w.scope, node);
-		if (place != null && place.root == w.moved.root && !readsMovedValueThroughOwnCount(sym, place, w.moved)) w.reads.push({ ident: node, at, place });
+		let places = placesOf(w.scope, at);
+		if (places.length == 0) places = placesOf(w.scope, node);
+		for (const place of places) {
+			if (place.root == w.moved.root && !readsMovedValueThroughOwnCount(sym, place, w.moved)) w.reads.push({ ident: node, at, place });
+		}
 		return;
 	}
 	if (node.kind == NodeKind.BinaryExpr && (node.data as BinaryExprData).operator == "=" && refillAt(w, node)) {
@@ -457,8 +460,7 @@ function routineBodyNode(routine: Node): Node | null {
 function aliasesOf(w: LockWalk, node: Node | null): void {
 	if (node == null) return;
 	if (node.kind == NodeKind.Identifier && node.resolvedSym != null && !w.syms.has(node.resolvedSym)) {
-		const p = placeOf(w.scope, node);
-		if (p != null && p.root == w.moved.root) w.syms.add(node.resolvedSym);
+		if (placesOf(w.scope, node).some((p: Place): boolean => p.root == w.moved.root)) w.syms.add(node.resolvedSym);
 	}
 	forEachChild(node, (child: Node): void => { aliasesOf(w, child); });
 }

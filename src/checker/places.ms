@@ -249,30 +249,37 @@ function rootPlace(scope: PlaceScope, ident: Node, steps: PlaceStep[], written: 
 	return out;
 }
 
-function canonical(scope: PlaceScope, sym: Symbol, own: Place): Place {
-	if (hasFlag(sym, SymbolFlag.Mutable)) {
-		const values: Node[] = [];
-		const init = initializerOf(sym);
-		if (init != null) values.push(init);
-		const later = scope.lets.get(sym);
-		if (later != null) {
-			for (const v of later) { values.push(v); }
-		}
-		let kind = RootKind.Local;
-		for (const v of values) { kind = stricter(kind, valueKind(scope, sym, v)); }
-		own.rootKind = kind;
-		return own;
-	}
+interface Assigned {
+	value: Node;
+	inner: PlaceStep[];
+}
+
+function assignedTo(scope: PlaceScope, sym: Symbol): Assigned[] {
+	const out: Assigned[] = [];
+	const init = initializerOf(sym);
+	if (init != null) out.push({ value: init, inner: [] });
 	const decl = sym.declNode;
 	if (decl != null && decl.kind == NodeKind.DestructuringDecl) {
 		const d = decl.data as DestructuringDeclData;
 		const inner: PlaceStep[] = [];
-		if (!patternPath(d.destrPattern, sym, d.destrInit.nodeType, inner)) return own;
-		return rebased(scope, sym, d.destrInit, inner, own);
+		if (patternPath(d.destrPattern, sym, d.destrInit.nodeType, inner)) out.push({ value: d.destrInit, inner });
 	}
-	const init = initializerOf(sym);
-	if (init == null) return own;
-	return rebased(scope, sym, init, [], own);
+	const later = scope.lets.get(sym);
+	if (later != null) {
+		for (const v of later) { out.push({ value: v, inner: [] }); }
+	}
+	return out;
+}
+
+function canonical(scope: PlaceScope, sym: Symbol, own: Place): Place {
+	const given = assignedTo(scope, sym);
+	if (hasFlag(sym, SymbolFlag.Mutable)) {
+		let kind = RootKind.Local;
+		for (const g of given) { kind = stricter(kind, valueKind(scope, sym, g.value)); }
+		own.rootKind = kind;
+		return own;
+	}
+	return given.length == 1 ? rebased(scope, sym, given[0].value, given[0].inner, own) : own;
 }
 
 function rebased(scope: PlaceScope, sym: Symbol, init: Node, inner: PlaceStep[], own: Place): Place {
@@ -282,12 +289,35 @@ function rebased(scope: PlaceScope, sym: Symbol, init: Node, inner: PlaceStep[],
 		own.rootKind = valueKind(scope, sym, init);
 		return own;
 	}
+	return onto(base, inner, own);
+}
+
+function onto(base: Place, inner: PlaceStep[], own: Place): Place {
 	const steps: PlaceStep[] = [];
 	for (const s of base.steps) { steps.push(s); }
 	for (const s of inner) { steps.push(s); }
-	const aliasSteps = steps.length as int32;
+	const aliasSteps = (steps.length as int32) + own.aliasSteps;
 	for (const s of own.steps) { steps.push(s); }
 	return { root: base.root, rootKind: base.rootKind, steps, aliasSteps, written: own.written };
+}
+
+export function placesOf(scope: PlaceScope, n: Node | null): Place[] {
+	const own = placeOf(scope, n);
+	if (own == null) return [];
+	const out: Place[] = [own];
+	const sym = own.root;
+	if (sym == null || !hasFlag(sym, SymbolFlag.Mutable) || !holdsReference(sym.symbolType)) return out;
+	if (rootKindOf(scope, sym) != RootKind.Local || scope.resolving.includes(sym)) return out;
+	scope.resolving.push(sym);
+	for (const g of assignedTo(scope, sym)) {
+		const value = peel(g.value);
+		if (value == null || value.kind == NodeKind.MoveExpr) continue;
+		for (const base of placesOf(scope, g.value)) {
+			if (base.root != null && base.root != sym) out.push(onto(base, g.inner, own));
+		}
+	}
+	scope.resolving.pop();
+	return out;
 }
 
 function initializerOf(sym: Symbol): Node | null {

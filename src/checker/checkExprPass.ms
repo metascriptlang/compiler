@@ -28,7 +28,7 @@ import { checkPointerAddress } from "./pointerAddress";
 import { findCallTypeArg } from "../parser/context";
 import { markConsumedName, isConsumedName, reviveConsumedName, symbolConsumeKey, MOVED_PREFIX } from "./spawnAffinity";
 import { forEachChild } from "../ast/visitor";
-import { Overlap, Place, PlaceScope, RootKind, StepKind, overlap, placeOf, placeScope, readsMovedValueThroughOwnCount } from "./places";
+import { Overlap, Place, PlaceScope, RootKind, StepKind, overlap, placeOf, placesOf, placeScope, readsMovedValueThroughOwnCount } from "./places";
 import { calledRoutineType, routineBody } from "./effects";
 import { markInitialized, isInitialized, getDeclBlock, saveInitState, restoreInitState, collectNewInits, mergeInitBranches, breaksBlock, BreakState } from "./initTracker";
 import { bindContainerNames, releaseNames, paramSymbol } from "./bindNames";
@@ -1411,9 +1411,11 @@ function refilledInPlace(ctx: CheckerContext, place: Node, move: Node): boolean 
 	const scope = placeScope(routine, routineBodyOf(ctx.currentFunction));
 	const moved = placeOf(scope, place);
 	const refilled = placeOf(scope, target);
-	if (moved == null || refilled == null || moved.root == null || ctx.capturedSyms.has(moved.root) || !ownsPathRoot(moved.rootKind)) return false;
+	if (moved == null || refilled == null || moved.root == null || !ownsPathRoot(moved.rootKind)) return false;
 	if (overlap(moved, refilled, false) != Overlap.Same) return false;
-	return !touchedBeforeRefill(scope, value, move, moved);
+	const named = placesOf(scope, place);
+	if (named.some((m: Place): boolean => m.root != null && ctx.capturedSyms.has(m.root))) return false;
+	return !touchedBeforeRefill(scope, value, move, named);
 }
 
 // A move out of a path whose root the frame owns leaves the slot sharing the value; the routine may not read it,
@@ -1421,8 +1423,9 @@ function refilledInPlace(ctx: CheckerContext, place: Node, move: Node): boolean 
 function lockedUntilRefill(ctx: CheckerContext, place: Node, move: Node): boolean {
 	const routine = ctx.currentFunction != null ? ctx.currentFunction.declNode : null;
 	if (routine == null) return false;
-	const moved = placeOf(placeScope(routine, routineBodyOf(ctx.currentFunction)), place);
-	if (moved == null || moved.root == null || ctx.capturedSyms.has(moved.root)) return false;
+	const scope = placeScope(routine, routineBodyOf(ctx.currentFunction));
+	const moved = placeOf(scope, place);
+	if (moved == null || moved.root == null || ctx.capturedSyms.has(moved.root) || placesOf(scope, place).length > 1) return false;
 	if (moved.rootKind != RootKind.Local && moved.rootKind != RootKind.OwnedParam && moved.rootKind != RootKind.SinkParam) return false;
 	const holders: Type[] = [];
 	if (!reachedOnlyThroughOwners(place, holders) || destroyHookReuse(holders, "") != "") return false;
@@ -1484,18 +1487,21 @@ function reachedAsArgument(at: Node, move: Node): boolean {
 	return false;
 }
 
-function touchedBeforeRefill(scope: PlaceScope, value: Node, move: Node, moved: Place): boolean {
+function touchedBeforeRefill(scope: PlaceScope, value: Node, move: Node, moved: Place[]): boolean {
 	const indexSyms: Symbol[] = [];
-	for (const s of moved.steps) {
-		if (s.kind == StepKind.Index && s.indexSym != null) indexSyms.push(s.indexSym);
+	for (const m of moved) {
+		for (const s of m.steps) {
+			if (s.kind == StepKind.Index && s.indexSym != null) indexSyms.push(s.indexSym);
+		}
 	}
 	let touched = false;
 	const visit = (n: Node): void => {
 		if (touched || n == move) return;
 		if (n.kind == NodeKind.AwaitExpr || n.kind == NodeKind.YieldExpr) { touched = true; return; }
 		if (n.kind == NodeKind.Identifier && n.resolvedSym != null) {
-			const named = placeOf(scope, n);
-			if (n.resolvedSym == moved.root || (named != null && named.root == moved.root && !readsMovedValueThroughOwnCount(n.resolvedSym, named, moved))) { touched = true; return; }
+			const sym = n.resolvedSym;
+			const reaches = (named: Place): boolean => moved.some((m: Place): boolean => named.root == m.root && !readsMovedValueThroughOwnCount(sym, named, m));
+			if (placesOf(scope, n).some(reaches)) { touched = true; return; }
 		}
 		const written = n.kind == NodeKind.UpdateExpr ? (n.data as UpdateExprData).updateArg
 			: n.kind == NodeKind.BinaryExpr && isAssignOp((n.data as BinaryExprData).operator) ? (n.data as BinaryExprData).left : null;
