@@ -1,30 +1,12 @@
 when (!bare && !solana) {
-	import { wrapSigned, wrapUnsigned, parsed } from "./ops";
+	import { wrapSigned, wrapUnsigned } from "./bits";
+	import { parsed } from "./text";
+	import "./cell";
+	import "./convert";
+	import "./ops";
 	@include("runtime/bigint/bigint.h");
 
-	// mbedTLS bignum only — no PSA/TLS sources are pulled in by this module.
-	@passC("-Iruntime/crypto");
-	@passC("-Ivendor/mbedtls/tf-psa-crypto/include");
-	@passC("-Ivendor/mbedtls/tf-psa-crypto/core");
-	@passC("-Ivendor/mbedtls/tf-psa-crypto/drivers/builtin/include");
-	@passC("-Ivendor/mbedtls/tf-psa-crypto/drivers/builtin/src");
-	@passC("-DMBEDTLS_CONFIG_FILE=\"<mbedtls/mbedtlsConfig.h>\"");
-	when (wasm) {
-		@passC("-DTF_PSA_CRYPTO_USER_CONFIG_FILE=\"<mbedtls/wasiConfig.h>\"");
-		@compile("runtime/crypto/mbedtls/wasiPlatform.c");
-	}
-	// bignum.h lives under mbedtls/private and only declares mbedtls_mpi_* when the
-	// consumer opts in to the private surface.
-	@passC("-DMBEDTLS_DECLARE_PRIVATE_IDENTIFIERS");
-
 	@compile("runtime/bigint/bigint.c");
-	@compile("vendor/mbedtls/tf-psa-crypto/drivers/builtin/src/bignum.c");
-	@compile("vendor/mbedtls/tf-psa-crypto/drivers/builtin/src/bignum_core.c");
-	@compile("vendor/mbedtls/tf-psa-crypto/drivers/builtin/src/constant_time.c");
-	@compile("vendor/mbedtls/tf-psa-crypto/drivers/builtin/src/platform_util.c");
-	// bignum.c allocates through mbedtls_calloc/mbedtls_free, real functions under
-	// MBEDTLS_PLATFORM_MEMORY: only dead stripping lets an executable link without them.
-	@compile("vendor/mbedtls/tf-psa-crypto/drivers/builtin/src/platform.c");
 
 	// The operator forms are synthesized by src/transform/native/bigIntOpLower.ms
 	// and reach C as bare calls against the header above.

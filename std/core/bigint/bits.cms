@@ -1,0 +1,36 @@
+when (!bare && !solana) {
+	@include("runtime/bigint/bigint.h");
+
+	@exportName("msBigIntAnd")
+	function and(a: bigint, b: bigint): bigint {
+		throw new Error("internal: bigint msBigIntAnd is not ported yet");
+	}
+
+	@exportName("msBigIntOr")
+	function or(a: bigint, b: bigint): bigint {
+		throw new Error("internal: bigint msBigIntOr is not ported yet");
+	}
+
+	@exportName("msBigIntXor")
+	function xor(a: bigint, b: bigint): bigint {
+		throw new Error("internal: bigint msBigIntXor is not ported yet");
+	}
+
+	@exportName("msBigIntShl")
+	function shl(a: bigint, b: bigint): bigint {
+		throw new Error("internal: bigint msBigIntShl is not ported yet");
+	}
+
+	@exportName("msBigIntShr")
+	function shr(a: bigint, b: bigint): bigint {
+		throw new Error("internal: bigint msBigIntShr is not ported yet");
+	}
+
+	export function wrapUnsigned(bits: uint64, a: bigint): bigint {
+		throw new Error("internal: bigint msBigIntAsUintN is not ported yet");
+	}
+
+	export function wrapSigned(bits: uint64, a: bigint): bigint {
+		throw new Error("internal: bigint msBigIntAsIntN is not ported yet");
+	}
+}

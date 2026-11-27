@@ -2,25 +2,22 @@
 #include "runtime/core/errorf.h"
 #include "runtime/drc.h"
 #include "runtime/core/system.h"
-#include "mbedtls/private/bignum.h"
 
 #include <stdlib.h>
+#include <string.h>
 
-static void msBigIntDestroy(void* p) {
-	mbedtls_mpi_free(&((msBigInt*)p)->v);
-}
+const msTypeInfo msBigIntTypeInfo = { "bigint", false, NULL, NULL, 0, NULL };
 
-const msTypeInfo msBigIntTypeInfo = { "bigint", false, NULL, msBigIntDestroy, 0, NULL };
-
-msBigInt* msBigIntNew(void) {
-	msBigInt* r = (msBigInt*)msAllocTyped(sizeof(msBigInt), &msBigIntTypeInfo);
-	mbedtls_mpi_init(&r->v);
+msBigInt* msBigIntAlloc(int32_t length) {
+	msBigInt* r = (msBigInt*)msAllocTyped(sizeof(msBigInt) + sizeof(uint64_t) * (size_t)length, &msBigIntTypeInfo);
+	r->length = length;
 	return r;
 }
 
 msBigInt* msBigIntClone(const msBigInt* a) {
-	msBigInt* r = msBigIntNew();
-	if (mbedtls_mpi_copy(&r->v, &a->v) != 0) msRaiseOutOfMemory();
+	msBigInt* r = msBigIntAlloc(a->length);
+	r->negative = a->negative;
+	memcpy(r->digits, a->digits, sizeof(uint64_t) * (size_t)a->length);
 	return r;
 }
 

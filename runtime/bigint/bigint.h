@@ -7,11 +7,21 @@
 
 #include "runtime/types.h"
 #include "runtime/core/string.h"
-#include "mbedtls/private/bignum.h"
 
-typedef struct msBigInt { mbedtls_mpi v; } msBigInt;
-#define msBigIntMpi(b) (&(b)->v)
-msBigInt* msBigIntNew(void);
+typedef struct msBigInt {
+	int32_t negative;
+	int32_t length;
+	uint64_t digits[];
+} msBigInt;
+
+msBigInt* msBigIntAlloc(int32_t length);
+static inline int32_t msBigIntNegative(const msBigInt* a) { return a->negative; }
+static inline int32_t msBigIntLength(const msBigInt* a) { return a->length; }
+static inline uint64_t* msBigIntDigits(msBigInt* a) { return a->digits; }
+static inline void msBigIntShape(msBigInt* a, int32_t negative, int32_t length) {
+	a->negative = negative;
+	a->length = length;
+}
 
 extern const msTypeInfo msBigIntTypeInfo;
 

@@ -11,6 +11,12 @@ import * as bitwise from "std/core/bigint/bitwise";
 @passC('-DMBEDTLS_CONFIG_FILE="<mbedtls/mbedtlsConfig.h>"');
 @passC("-DMBEDTLS_DECLARE_PRIVATE_IDENTIFIERS");
 
+@compile("vendor/mbedtls/tf-psa-crypto/drivers/builtin/src/bignum.c");
+@compile("vendor/mbedtls/tf-psa-crypto/drivers/builtin/src/bignum_core.c");
+@compile("vendor/mbedtls/tf-psa-crypto/drivers/builtin/src/constant_time.c");
+@compile("vendor/mbedtls/tf-psa-crypto/drivers/builtin/src/platform_util.c");
+@compile("vendor/mbedtls/tf-psa-crypto/drivers/builtin/src/platform.c");
+
 @include("src/test/c/bigintOracle.h");
 @compile("src/test/c/bigintOracle.c");
 extern function oracleAdd(

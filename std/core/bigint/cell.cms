@@ -1,0 +1,136 @@
+when (!bare && !solana) {
+	import { normalizedLength, bitLength } from "./digits";
+	@include("runtime/bigint/bigint.h");
+
+	extern function msBigIntAlloc(length: int32): bigint;
+	extern function msBigIntNegative(a: bigint): int32;
+	extern function msBigIntLength(a: bigint): int32;
+	extern function msBigIntDigits(a: bigint): Ptr<uint64>;
+	extern function msBigIntShape(a: bigint, negative: int32, length: int32): void;
+	extern function msBigIntClone(a: bigint): bigint;
+	extern function msBigIntFail(message: string): never;
+
+	export const maxDigits: int32 = 10000;
+	export const tooLarge = "Maximum BigInt size exceeded";
+
+	export function clone(a: bigint): bigint {
+		return msBigIntClone(a);
+	}
+
+	export function isNegative(a: bigint): boolean {
+		return msBigIntNegative(a) != 0;
+	}
+
+	export function lengthOf(a: bigint): int32 {
+		return msBigIntLength(a);
+	}
+
+	// A slice of Readonly<Ptr<T>> is emitted as an assignment that drops const, an error under
+	// -Werror=incompatible-pointer-types (compiler inbox 2026-11-28-slicing-a-readonly-ptr-drops-const-in-c).
+	export function digitsPtr(a: bigint): Ptr<uint64> {
+		return msBigIntDigits(a);
+	}
+
+	export function writableDigitsPtr(cell: bigint): Ptr<uint64> {
+		return msBigIntDigits(cell);
+	}
+
+	export function bitLengthOf(a: bigint): int64 {
+		const digits = digitsPtr(a)[0..msBigIntLength(a)];
+		return digits.length == 0 ? 0 : bitLength(digits) as int64;
+	}
+
+	export function allocateCell(length: int32): bigint {
+		if (length < 0 || length > maxDigits) {
+			msBigIntFail("internal: bigint cell length out of range");
+		}
+		return msBigIntAlloc(length);
+	}
+
+	export function newCell(length: int32): bigint {
+		if (length > maxDigits) throw new RangeError(tooLarge);
+		return allocateCell(length);
+	}
+
+	export function finish(cell: bigint, negative: boolean): void {
+		const length = normalizedLength(msBigIntDigits(cell)[0..msBigIntLength(cell)]);
+		msBigIntShape(cell, negative && length > 0 ? 1 : 0, length);
+	}
+
+	export function fromWord(magnitude: uint64, negative: boolean): bigint {
+		const cell = allocateCell(1);
+		msBigIntDigits(cell)[0] = magnitude;
+		finish(cell, negative);
+		return cell;
+	}
+
+	function words(negative: boolean, values: uint64[]): bigint {
+		const cell = allocateCell(values.length as int32);
+		for (let i = 0; i < values.length; i++) writableDigitsPtr(cell)[i] = values[i];
+		finish(cell, negative);
+		return cell;
+	}
+
+	function sizeError(length: int32): boolean {
+		try {
+			newCell(length);
+		} catch (e) {
+			return e instanceof RangeError && e.message == tooLarge;
+		}
+		return false;
+	}
+
+	test "cell: finishing trims leading zero digits by lowering the length" {
+		const cell = words(false, [5, 0, 0]);
+		assert lengthOf(cell) == 1;
+		assert digitsPtr(cell)[0] == 5;
+		assert lengthOf(words(false, [0, 7, 0])) == 2;
+	}
+
+	test "cell: finishing never stores a negative zero" {
+		const zero = words(true, [0, 0]);
+		assert lengthOf(zero) == 0;
+		assert !isNegative(zero);
+		assert !isNegative(fromWord(0, true));
+		const empty = newCell(0);
+		finish(empty, true);
+		assert !isNegative(empty);
+	}
+
+	test "cell: finishing keeps the sign of a value that is not zero" {
+		assert isNegative(words(true, [0, 1]));
+		assert !isNegative(words(false, [0, 1]));
+		assert isNegative(fromWord(1, true));
+	}
+
+	test "cell: a fresh cell is zeroed and a value of 0 digits has length 0" {
+		const cell = newCell(4);
+		for (let i: int32 = 0; i < 4; i++) assert digitsPtr(cell)[i] == 0;
+		finish(cell, false);
+		assert lengthOf(cell) == 0;
+		assert bitLengthOf(newCell(0)) == 0;
+	}
+
+	test "cell: more than 10000 digits is a size error and 10000 is not" {
+		assert sizeError(10001);
+		assert sizeError(2147483647);
+		assert !sizeError(10000);
+		assert !sizeError(0);
+	}
+
+	test "cell: a clone owns its own digits" {
+		const original = words(true, [1, 2, 3]);
+		const copy = clone(original);
+		writableDigitsPtr(copy)[0] = 9;
+		assert digitsPtr(original)[0] == 1;
+		assert digitsPtr(copy)[0] == 9;
+		assert lengthOf(copy) == 3;
+		assert isNegative(copy);
+	}
+
+	test "cell: the bit length counts from the top digit" {
+		assert bitLengthOf(words(false, [1])) == 1;
+		assert bitLengthOf(words(false, [0, 1])) == 65;
+		assert bitLengthOf(words(true, [0xFFFFFFFFFFFFFFFF, 0xFF])) == 72;
+	}
+}

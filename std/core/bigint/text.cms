@@ -1,0 +1,509 @@
+when (!bare && !solana) {
+	import { allocateCell, bitLengthOf, digitsPtr, finish, fromWord, isNegative, lengthOf, maxDigits, tooLarge, writableDigitsPtr } from "./cell";
+	import { addDigitInPlace, normalizedLength } from "./digits";
+	import { multiplySingle } from "./multiply";
+	import { divideSingle } from "./divide";
+	@include("runtime/bigint/bigint.h");
+
+	extern function msBigIntFail(message: string): never;
+	extern function newBytes(length: int64): string from "msStringNewUninit";
+	extern function copyBytes(dst: Ptr<uint8>, at: int64, src: Readonly<Span<uint8>>, from: int64, n: int64): void from "msMemCopyTo";
+	extern function msStringMarkAscii(s: string): void;
+
+	const cannotConvert = "cannot convert string to a BigInt";
+	const alphabet = "0123456789abcdefghijklmnopqrstuvwxyz";
+	const maxWord: uint64 = 0xFFFFFFFFFFFFFFFF;
+
+	struct DigitRun {
+		from: int64;
+		to: int64;
+		count: int64;
+		radix: int32;
+		negative: boolean;
+		valid: boolean;
+	}
+
+	function isSpace(c: uint8): boolean {
+		return c == 32 || (c >= 9 && c <= 13);
+	}
+
+	function digitOf(c: uint8): int32 {
+		if (c >= 48 && c <= 57) return (c as int32) - 48;
+		const lower = (c | 32) as int32;
+		return lower >= 97 && lower <= 122 ? lower - 87 : 36;
+	}
+
+	function digitByte(digit: uint64): uint8 {
+		return ((alphabet as cstring) as Ptr<uint8>)[digit];
+	}
+
+	function prefixRadix(text: Readonly<Span<uint8>>, from: int64, to: int64): int32 {
+		if (to - from < 2 || text[from] != 48) return 10;
+		const c = text[from + 1] | 32;
+		return c == 120 ? 16 : c == 111 ? 8 : c == 98 ? 2 : 10;
+	}
+
+	function bitsPerDigit(radix: int32): uint64 {
+		return radix == 2 ? 1 : radix == 4 ? 2 : radix == 8 ? 3 : radix == 16 ? 4 : radix == 32 ? 5 : 0;
+	}
+
+	function textDigits(text: Readonly<Span<uint8>>): DigitRun {
+		let from: int64 = 0;
+		let to = text.length as int64;
+		while (from < to && isSpace(text[from])) from += 1;
+		while (to > from && isSpace(text[to - 1])) to -= 1;
+		if (from == to) return { from, to, count: 0, radix: 10, negative: false, valid: true };
+		const radix = prefixRadix(text, from, to);
+		let negative = false;
+		if (radix != 10) {
+			from += 2;
+		} else if (text[from] == 45 || text[from] == 43) {
+			negative = text[from] == 45;
+			from += 1;
+		}
+		let valid = from < to;
+		for (let i = from; i < to && valid; i++) valid = digitOf(text[i]) < radix;
+		return { from, to, count: to - from, radix, negative, valid };
+	}
+
+	function literalDigits(text: Readonly<Span<uint8>>): DigitRun {
+		let from: int64 = 0;
+		let to = text.length as int64;
+		while (from < to && isSpace(text[from])) from += 1;
+		while (to > from && isSpace(text[to - 1])) to -= 1;
+		if (to > from && text[to - 1] == 110) to -= 1;
+		let negative = false;
+		if (to > from && (text[from] == 45 || text[from] == 43)) {
+			negative = text[from] == 45;
+			from += 1;
+		}
+		const radix = prefixRadix(text, from, to);
+		if (radix != 10) from += 2;
+		let count: int64 = 0;
+		let valid = true;
+		for (let i = from; i < to; i++) {
+			if (text[i] == 95) continue;
+			if (digitOf(text[i]) >= radix) valid = false;
+			count += 1;
+		}
+		return { from, to, count, radix, negative, valid: valid && !(negative && count == 0) };
+	}
+
+	function packedValue(text: Readonly<Span<uint8>>, from: int64, to: int64, count: int64, shift: uint64, negative: boolean): bigint | null {
+		const length = (((count as uint64) * shift + 63) >> 6) as int64;
+		if (length > maxDigits) return null;
+		const cell = allocateCell(length as int32);
+		const out = writableDigitsPtr(cell)[0..length as int32];
+		let bit: uint64 = 0;
+		for (let i = to; i > from; i--) {
+			if (text[i - 1] == 95) continue;
+			const digit = digitOf(text[i - 1]) as uint64;
+			const at = (bit >> 6) as int32;
+			const offset = bit & 63;
+			out[at] = out[at] | (digit << offset);
+			if (offset + shift > 64) out[at + 1] = out[at + 1] | (digit >> (64 - offset));
+			bit += shift;
+		}
+		finish(cell, negative);
+		return cell;
+	}
+
+	function absorbed(out: Span<uint64>, used: int32, scale: uint64, chunk: uint64): int32 {
+		if (used == 0) {
+			out[0] = chunk;
+			return chunk != 0 ? 1 : 0;
+		}
+		multiplySingle(out[0..used + 1], out[0..used], scale);
+		addDigitInPlace(out[0..used + 1], chunk);
+		return out[used] != 0 ? used + 1 : used;
+	}
+
+	function chunkedValue(text: Readonly<Span<uint8>>, from: int64, to: int64, count: int64, radix: int32, negative: boolean): bigint | null {
+		const base = radix as uint64;
+		let multiplier = base;
+		let perChunk: int64 = 1;
+		while (multiplier <= maxWord / base) {
+			multiplier *= base;
+			perChunk += 1;
+		}
+		const chunks = (count + perChunk - 1) / perChunk;
+		const out = new Array<uint64>((chunks < maxDigits + 1 ? chunks : maxDigits + 1) as int32);
+		let used: int32 = 0;
+		let chunk: uint64 = 0;
+		let held: int64 = 0;
+		for (let i = from; i < to; i++) {
+			if (text[i] == 95) continue;
+			chunk = chunk * base + (digitOf(text[i]) as uint64);
+			held += 1;
+			if (held == perChunk) {
+				used = absorbed(out, used, multiplier, chunk);
+				if (used > maxDigits) return null;
+				chunk = 0;
+				held = 0;
+			}
+		}
+		if (held > 0) {
+			let scale: uint64 = 1;
+			for (let k: int64 = 0; k < held; k++) scale *= base;
+			used = absorbed(out, used, scale, chunk);
+			if (used > maxDigits) return null;
+		}
+		const cell = allocateCell(used);
+		const digits = writableDigitsPtr(cell)[0..used];
+		for (let i: int32 = 0; i < used; i++) digits[i] = out[i];
+		finish(cell, negative);
+		return cell;
+	}
+
+	function digitsValue(text: Readonly<Span<uint8>>, run: DigitRun): bigint | null {
+		let from = run.from;
+		let count = run.count;
+		while (from < run.to && (text[from] == 48 || text[from] == 95)) {
+			if (text[from] == 48) count -= 1;
+			from += 1;
+		}
+		if (count == 0) return fromWord(0, false);
+		const shift = bitsPerDigit(run.radix);
+		return shift > 0
+			? packedValue(text, from, run.to, count, shift, run.negative)
+			: chunkedValue(text, from, run.to, count, run.radix, run.negative);
+	}
+
+	@exportName("msBigIntFromLit")
+	function fromLiteral(text: string): bigint {
+		const bytes = text.asBytes();
+		const run = literalDigits(bytes);
+		if (!run.valid) msBigIntFail(cannotConvert);
+		const r = digitsValue(bytes, run);
+		if (r == null) msBigIntFail(cannotConvert);
+		return r;
+	}
+
+	export function parsed(text: string): bigint | null {
+		const bytes = text.asBytes();
+		const run = textDigits(bytes);
+		if (!run.valid) return null;
+		const r = digitsValue(bytes, run);
+		if (r == null) throw new RangeError(tooLarge);
+		return r;
+	}
+
+	function packedText(a: bigint, shift: uint64): string {
+		const digits = digitsPtr(a)[0..lengthOf(a)];
+		if (digits.length == 0) return "0";
+		const count = ((bitLengthOf(a) as uint64 + shift - 1) / shift) as int64;
+		const sign: int64 = isNegative(a) ? 1 : 0;
+		const result = newBytes(sign + count);
+		const out = (result as cstring) as Ptr<uint8>;
+		if (sign == 1) out[0] = 45;
+		const mask = ((1 as uint64) << shift) - 1;
+		for (let k: int64 = 0; k < count; k++) {
+			const bit = (k as uint64) * shift;
+			const at = (bit >> 6) as int32;
+			const offset = bit & 63;
+			let window = digits[at] >> offset;
+			if (offset + shift > 64 && at + 1 < digits.length) window = window | (digits[at + 1] << (64 - offset));
+			out[sign + count - 1 - k] = digitByte(window & mask);
+		}
+		msStringMarkAscii(result);
+		return result;
+	}
+
+	function wordText(word: uint64, radix: int32, negative: boolean, suffix: boolean): string {
+		let scratch: uint8[66] = [];
+		const digits = (scratch as Span<uint8>) as Ptr<uint8>;
+		const base = radix as uint64;
+		let at: int64 = 66;
+		if (suffix) {
+			at -= 1;
+			digits[at] = 110;
+		}
+		let rest = word;
+		while (true) {
+			at -= 1;
+			digits[at] = digitByte(rest % base);
+			rest = rest / base;
+			if (rest == 0) break;
+		}
+		if (negative) {
+			at -= 1;
+			digits[at] = 45;
+		}
+		const result = newBytes(66 - at);
+		copyBytes((result as cstring) as Ptr<uint8>, 0, scratch, at, 66 - at);
+		msStringMarkAscii(result);
+		return result;
+	}
+
+	const decimalChunkWidth: int32 = 9;
+
+	function dividedByDecimalChunk(rest: Span<uint64>, digits: Readonly<Span<uint64>>): uint64 {
+		let remainder: uint64 = 0;
+		for (let i = digits.length - 1; i >= 0; i--) {
+			const d = digits[i];
+			const upper = (remainder << 32) | (d >> 32);
+			const upperQuotient = upper / 1000000000;
+			remainder = upper % 1000000000;
+			const lower = (remainder << 32) | (d & 0xFFFFFFFF);
+			const lowerQuotient = lower / 1000000000;
+			remainder = lower % 1000000000;
+			rest[i] = (upperQuotient << 32) | lowerQuotient;
+		}
+		return remainder;
+	}
+
+	function chunkedText(a: bigint, radix: int32, suffix: boolean): string {
+		const digits = digitsPtr(a)[0..lengthOf(a)];
+		const negative = isNegative(a);
+		if (digits.length <= 1) return wordText(digits.length == 0 ? 0 : digits[0], radix, negative, suffix);
+		const base = radix as uint64;
+		const decimal = radix == 10;
+		let divisor = base;
+		let width: int32 = decimal ? decimalChunkWidth : 1;
+		while (!decimal && divisor <= maxWord / base) {
+			divisor *= base;
+			width += 1;
+		}
+		const cap = bitLengthOf(a) + 3;
+		const scratch = newBytes(cap);
+		const out = (scratch as cstring) as Ptr<uint8>;
+		let at = cap;
+		if (suffix) {
+			at -= 1;
+			out[at] = 110;
+		}
+		const rest = new Array<uint64>(digits.length);
+		let length = digits.length;
+		let chunk = decimal
+			? dividedByDecimalChunk(rest[0..length], digits)
+			: divideSingle(rest[0..length], digits, divisor);
+		while (true) {
+			for (let i: int32 = 0; i < width; i++) {
+				at -= 1;
+				out[at] = digitByte(chunk % base);
+				chunk = chunk / base;
+			}
+			length = normalizedLength(rest[0..length]);
+			if (length <= 1) break;
+			chunk = decimal
+				? dividedByDecimalChunk(rest[0..length], rest[0..length])
+				: divideSingle(rest[0..length], rest[0..length], divisor);
+		}
+		let top = rest[0];
+		while (true) {
+			at -= 1;
+			out[at] = digitByte(top % base);
+			top = top / base;
+			if (top == 0) break;
+		}
+		if (negative) {
+			at -= 1;
+			out[at] = 45;
+		}
+		const result = newBytes(cap - at);
+		copyBytes((result as cstring) as Ptr<uint8>, 0, scratch.asBytes(), at, cap - at);
+		msStringMarkAscii(result);
+		return result;
+	}
+
+	export function toText(a: bigint, radix: int32, suffix: boolean): string {
+		const shift = bitsPerDigit(radix);
+		return shift > 0 && !suffix ? packedText(a, shift) : chunkedText(a, radix, suffix);
+	}
+
+	@exportName("msBigIntToString")
+	function radixText(a: bigint, radix: int32): string {
+		if (radix < 2 || radix > 36) msBigIntFail("toString() radix must be between 2 and 36");
+		return toText(a, radix, false);
+	}
+
+	@exportName("msBigIntToDebugString")
+	function debugText(a: bigint): string {
+		return toText(a, 10, true);
+	}
+
+	function build(negative: boolean, words: uint64[]): bigint {
+		const cell = allocateCell(words.length as int32);
+		const digits = writableDigitsPtr(cell);
+		for (let i = 0; i < words.length; i++) digits[i] = words[i];
+		finish(cell, negative);
+		return cell;
+	}
+
+	function same(a: bigint, b: bigint | null): boolean {
+		if (b == null) return false;
+		if (lengthOf(a) != lengthOf(b) || isNegative(a) != isNegative(b)) return false;
+		for (let i: int32 = 0; i < lengthOf(a); i++) {
+			if (digitsPtr(a)[i] != digitsPtr(b)[i]) return false;
+		}
+		return true;
+	}
+
+	test "text: a one-digit value prints in radix 2, 8, 10, 16 and 36 with its sign" {
+		const words: uint64[] = [0xFEDCBA9876543210];
+		const positive = build(false, words);
+		const negative = build(true, words);
+		assert toText(positive, 2, false) == "1111111011011100101110101001100001110110010101000011001000010000";
+		assert toText(negative, 2, false) == "-1111111011011100101110101001100001110110010101000011001000010000";
+		assert toText(positive, 8, false) == "1773345651416625031020";
+		assert toText(negative, 8, false) == "-1773345651416625031020";
+		assert toText(positive, 10, false) == "18364758544493064720";
+		assert toText(negative, 10, false) == "-18364758544493064720";
+		assert toText(positive, 16, false) == "fedcba9876543210";
+		assert toText(negative, 16, false) == "-fedcba9876543210";
+		assert toText(positive, 36, false) == "3viyrl200xgk0";
+		assert toText(negative, 36, false) == "-3viyrl200xgk0";
+	}
+
+	test "text: a one-digit value survives printing and parsing in radix 2, 8, 10 and 16" {
+		const words: uint64[] = [0xFEDCBA9876543210];
+		const positive = build(false, words);
+		const negative = build(true, words);
+		assert same(positive, parsed("0b1111111011011100101110101001100001110110010101000011001000010000"));
+		assert same(positive, parsed("0o1773345651416625031020"));
+		assert same(positive, parsed("18364758544493064720"));
+		assert same(positive, parsed("0xfedcba9876543210"));
+		assert same(negative, parsed("-18364758544493064720"));
+	}
+
+	test "text: a two-digit value prints in radix 2, 8, 10, 16 and 36 with its sign" {
+		const words: uint64[] = [0x0123456789ABCDEF, 1];
+		const positive = build(false, words);
+		const negative = build(true, words);
+		assert toText(positive, 2, false) == "10000000100100011010001010110011110001001101010111100110111101111";
+		assert toText(negative, 2, false) == "-10000000100100011010001010110011110001001101010111100110111101111";
+		assert toText(positive, 8, false) == "2004432126361152746757";
+		assert toText(negative, 8, false) == "-2004432126361152746757";
+		assert toText(positive, 10, false) == "18528729602926038511";
+		assert toText(negative, 10, false) == "-18528729602926038511";
+		assert toText(positive, 16, false) == "10123456789abcdef";
+		assert toText(negative, 16, false) == "-10123456789abcdef";
+		assert toText(positive, 36, false) == "3wrtah2c8nh0v";
+		assert toText(negative, 36, false) == "-3wrtah2c8nh0v";
+	}
+
+	test "text: a two-digit value survives printing and parsing in radix 2, 8, 10 and 16" {
+		const words: uint64[] = [0x0123456789ABCDEF, 1];
+		const positive = build(false, words);
+		const negative = build(true, words);
+		assert same(positive, parsed("0b10000000100100011010001010110011110001001101010111100110111101111"));
+		assert same(positive, parsed("0o2004432126361152746757"));
+		assert same(positive, parsed("18528729602926038511"));
+		assert same(positive, parsed("0x10123456789abcdef"));
+		assert same(negative, parsed("-18528729602926038511"));
+	}
+
+	test "text: a two-digit with a zero inner chunk value prints in radix 2, 8, 10, 16 and 36 with its sign" {
+		const words: uint64[] = [0x098A224000000000, 0x4B3B4CA85A86C47A];
+		const positive = build(false, words);
+		const negative = build(true, words);
+		assert toText(positive, 2, false) == "1001011001110110100110010101000010110101000011011000100011110100000100110001010001000100100000000000000000000000000000000000000";
+		assert toText(negative, 2, false) == "-1001011001110110100110010101000010110101000011011000100011110100000100110001010001000100100000000000000000000000000000000000000";
+		assert toText(positive, 8, false) == "1131664625026503304364046121044000000000000";
+		assert toText(negative, 8, false) == "-1131664625026503304364046121044000000000000";
+		assert toText(positive, 10, false) == "100000000000000000000000000000000000000";
+		assert toText(negative, 10, false) == "-100000000000000000000000000000000000000";
+		assert toText(positive, 16, false) == "4b3b4ca85a86c47a098a224000000000";
+		assert toText(negative, 16, false) == "-4b3b4ca85a86c47a098a224000000000";
+		assert toText(positive, 36, false) == "4gc8xff6yborlapqva85rcdts";
+		assert toText(negative, 36, false) == "-4gc8xff6yborlapqva85rcdts";
+	}
+
+	test "text: a two-digit with a zero inner chunk value survives printing and parsing in radix 2, 8, 10 and 16" {
+		const words: uint64[] = [0x098A224000000000, 0x4B3B4CA85A86C47A];
+		const positive = build(false, words);
+		const negative = build(true, words);
+		assert same(positive, parsed("0b1001011001110110100110010101000010110101000011011000100011110100000100110001010001000100100000000000000000000000000000000000000"));
+		assert same(positive, parsed("0o1131664625026503304364046121044000000000000"));
+		assert same(positive, parsed("100000000000000000000000000000000000000"));
+		assert same(positive, parsed("0x4b3b4ca85a86c47a098a224000000000"));
+		assert same(negative, parsed("-100000000000000000000000000000000000000"));
+	}
+
+	test "text: a five-digit value prints in radix 2, 8, 10, 16 and 36 with its sign" {
+		const words: uint64[] = [0x1111111111111111, 0x2222222222222222, 0x3333333333333333, 0x4444444444444444, 5];
+		const positive = build(false, words);
+		const negative = build(true, words);
+		assert toText(positive, 2, false) == "1010100010001000100010001000100010001000100010001000100010001000100001100110011001100110011001100110011001100110011001100110011001100100010001000100010001000100010001000100010001000100010001000100001000100010001000100010001000100010001000100010001000100010001";
+		assert toText(negative, 2, false) == "-1010100010001000100010001000100010001000100010001000100010001000100001100110011001100110011001100110011001100110011001100110011001100100010001000100010001000100010001000100010001000100010001000100001000100010001000100010001000100010001000100010001000100010001";
+		assert toText(positive, 8, false) == "124210421042104210421041463146314631463146314421042104210421042104104210421042104210421";
+		assert toText(negative, 8, false) == "-124210421042104210421041463146314631463146314421042104210421042104104210421042104210421";
+		assert toText(positive, 10, false) == "609838336649865295897055380930063869309610181119698396949170997321944515285265";
+		assert toText(negative, 10, false) == "-609838336649865295897055380930063869309610181119698396949170997321944515285265";
+		assert toText(positive, 16, false) == "54444444444444444333333333333333322222222222222221111111111111111";
+		assert toText(negative, 16, false) == "-54444444444444444333333333333333322222222222222221111111111111111";
+		assert toText(positive, 36, false) == "xlqwl4tfp9867cvhrrt6dii7x4nfbxpxw15j1cnxs1v5xot6a9";
+		assert toText(negative, 36, false) == "-xlqwl4tfp9867cvhrrt6dii7x4nfbxpxw15j1cnxs1v5xot6a9";
+	}
+
+	test "text: a five-digit value survives printing and parsing in radix 2, 8, 10 and 16" {
+		const words: uint64[] = [0x1111111111111111, 0x2222222222222222, 0x3333333333333333, 0x4444444444444444, 5];
+		const positive = build(false, words);
+		const negative = build(true, words);
+		assert same(positive, parsed("0b1010100010001000100010001000100010001000100010001000100010001000100001100110011001100110011001100110011001100110011001100110011001100100010001000100010001000100010001000100010001000100010001000100001000100010001000100010001000100010001000100010001000100010001"));
+		assert same(positive, parsed("0o124210421042104210421041463146314631463146314421042104210421042104104210421042104210421"));
+		assert same(positive, parsed("609838336649865295897055380930063869309610181119698396949170997321944515285265"));
+		assert same(positive, parsed("0x54444444444444444333333333333333322222222222222221111111111111111"));
+		assert same(negative, parsed("-609838336649865295897055380930063869309610181119698396949170997321944515285265"));
+	}
+
+	test "text: zero prints as 0 in every radix and the debug form adds the suffix" {
+		const zero = build(false, []);
+		assert toText(zero, 2, false) == "0";
+		assert toText(zero, 10, false) == "0";
+		assert toText(zero, 36, false) == "0";
+		assert toText(zero, 10, true) == "0n";
+		assert toText(build(true, [255, 1]), 10, true) == "-18446744073709551871n";
+	}
+
+	test "text: the parser refuses what is not a number" {
+		assert parsed("12x") == null;
+		assert parsed("0x") == null;
+		assert parsed("0xg") == null;
+		assert parsed("-") == null;
+		assert parsed("1.5") == null;
+		assert parsed("0b102") == null;
+		assert parsed("0o8") == null;
+	}
+
+	test "text: the string parser refuses an underscore separator" {
+		assert parsed("1_000") == null;
+		assert parsed("1__0") == null;
+		assert parsed("10_") == null;
+		assert parsed("_10") == null;
+	}
+
+	test "text: the string parser takes spaces, a sign and leading zeros around the digits" {
+		assert same(build(false, [42]), parsed("  +0042\n"));
+		assert same(build(true, [42]), parsed("-42"));
+		assert same(build(false, []), parsed(""));
+		assert same(build(false, []), parsed("-0"));
+		assert lengthOf(parsed("-0")!) == 0;
+	}
+
+	test "text: the literal parser takes separators, the n suffix, a sign and every prefix" {
+		assert same(build(false, [1000]), fromLiteral("1_000n"));
+		assert same(build(true, [255]), fromLiteral("-0xFFn"));
+		assert same(build(false, [5]), fromLiteral("0b101"));
+		assert same(build(false, [8]), fromLiteral("0o10"));
+		assert same(build(false, []), fromLiteral("0"));
+		assert same(build(false, [0x0123456789ABCDEF, 1]), fromLiteral("0x1_0123_4567_89AB_CDEFn"));
+	}
+
+	function sizeError(text: string): boolean {
+		try {
+			parsed(text);
+		} catch (e) {
+			return e instanceof RangeError;
+		}
+		return false;
+	}
+
+	test "text: a string of more than 10000 digits is a size error, one that fits is not" {
+		assert lengthOf(parsed("1" + "0".repeat(192000))!) == 9966;
+		assert sizeError("9".repeat(193000));
+		assert lengthOf(parsed("0x" + "f".repeat(160000))!) == 10000;
+		assert sizeError("0x1" + "0".repeat(160000));
+		assert lengthOf(parsed("0x" + "0".repeat(200000) + "1")!) == 1;
+	}
+}
