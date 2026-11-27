@@ -324,8 +324,12 @@ merging by shape gives that result without intercepting calls (`keepOne`,
 
 **Reuse.**
 - The graph is cached in `out/.configure.json`, keyed by the compiler and the `-D` options, and
-  reused while every file the evaluation loaded hashes the same and every `glob` lists the same
-  files. Measured 2026-11-09 on a candidate of `01744ec89`, host load 60–150:
+  reused while every file the evaluation and package resolver read hashes the same and every
+  `glob` lists the same files (`lowerRaiserUnits`, `src/compiler/compile.ms`). On Linux/rtx,
+  tree `82028bfd70a9`, changing only an intermediate `file:` manifest to redirect a build-script
+  import and then changing it back printed `one|two|one` (`one|one|one` on `2146a812ad9`). A
+  changed lockfile was not independently exercised. Measured 2026-11-09 on a candidate of
+  `01744ec89`, host load 60–150:
   configure 1.57 s, cached 0.008 s. A graph whose plan runs a `step` with `make` configures
   again, because the closure lives in the VM; a `step({ description, inputs })` without `make`
   only groups its inputs and runs from the cached graph.
@@ -347,10 +351,14 @@ merging by shape gives that result without intercepting calls (`keepOne`,
   53.3 s, the same as the edit. ccache's manifest is the model; Zig keeps one state per step, so
   a revert misses there. Not verified: a library node, a cross-compiled target, Windows.
   Limits: the key holds the project root, because two checkouts of one tree do not build the
-  same bytes ([BUILD-CACHE.md](BUILD-CACHE.md) "Two checkouts of the compiler"); the project
-  record's header-presence queries are not in the manifest, so a new header that shadows an old
-  one is seen only when `msc build` itself runs; each state keeps one copy of the binary until
-  the store's age sweep.
+  same bytes ([BUILD-CACHE.md](BUILD-CACHE.md) "Two checkouts of the compiler"). A graph hit
+  also checks the native project record's header queries (`writeProjectDepFile`,
+  `src/compiler/cache.ms`); a compiler that does not report those inputs can still build the
+  node but its result is not stored by the graph. On Linux/rtx, tree `82028bfd70a9`, a graph
+  executable using `__has_include` printed `11|11|22|11` on the initial build, an unchanged
+  build, an added header and its removal; `2146a812ad9` printed `11|11|11|11`. This measures
+  separate builds, not watch events. Each state keeps one copy of the binary until the store's
+  age sweep.
 - `updateSourceFiles` writes a generated file into the source tree only when its content changed.
 
 **Commands, checks and runs** follow Zig's `Run` step (`hasSideEffects`, `Step.writeManifest`):
@@ -1506,6 +1514,12 @@ cache directory without hashing it again (see Verified below). Checked once is n
 | `msc login` / `msc logout` | GitHub device-flow OAuth → registry bearer token in `~/.metascript/credentials` (mode 0600); logout revokes server-side then truncates. |
 | `msc whoami [--json]` | Verify the token against the registry. Measured with a rejected token: exit 1, `error: token rejected by registry (expired or revoked)`. |
 | `msc org …` | Registry organization management (`src/compiler/package/org.ms`). |
+
+On the graph scaffold from `msc init`, `msc add` creates project settings without replacing the
+node. On Linux/rtx, tree `82028bfd70a9`, `msc add lib@file:../buildLibrary` succeeded,
+`msc build --list` printed `default  executable`, and an import of `lib/index` printed `one`.
+`msc add -D` into a direct `export default {}` likewise made the import work. Pins: `--build-correctness`
+in `src/test/projectConfigCommands.ms`. Neither case was rerun on macOS or Windows.
 
 There is no `msc update` yet — bump versions by editing `build.ms` / re-running `msc add`.
 
