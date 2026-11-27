@@ -76,7 +76,17 @@
 // ASan (shadow memory inflates RSS). ASan on this platform has no leak
 // sanitizer — the ledger IS the leak signal in this lane.
 
-import { exec, execFileCapture, execFileResult, exit, env, platform, cmdExists, findOnPath } from "std/process";
+import {
+	argv,
+	cmdExists,
+	env,
+	exec,
+	execFileCapture,
+	execFileResult,
+	exit,
+	findOnPath,
+	platform,
+} from "std/process";
 import { readFile, writeFile, readDir, exists, ensureDir, remove, isDir } from "std/fs";
 import { writeStderr } from "std/io";
 import { isNotFound } from "std/io/errors";
@@ -1485,6 +1495,7 @@ function launchQueued(running: Cell[], queued: Cell[], t: Tally, parityDone: Cel
 }
 
 function main(): void {
+	if (SAN && argv.length > 1) writeThreadedList("");
 	ensureDir(OUT_DIR + "bin");
 	ensureDir(OUT_DIR + "cells");
 
@@ -1646,7 +1657,14 @@ function main(): void {
 // ---- TSan selection: the programs the SAN run saw start a pool thread ----
 
 // Pool workers are the only threads that run program code; hcr's log pump runs none.
-const THREADED_FILE = OUT_DIR + "threaded.txt";
+const THREADED_FILE = argv.length > 1 ? argv[1] : OUT_DIR + "threaded.txt";
+
+function writeThreadedList(text: string): void {
+	const written = writeFile(THREADED_FILE, text);
+	if (!written.ok) {
+		throw new Error(`cannot write '${THREADED_FILE}': ${written.error.message}`);
+	}
+}
 const TSAN_EXCLUDED: string[] = ["rootFreedOutsideItsExecutorFailsLoud"];
 const TSAN_EXCLUDED_WHY = "frees a root from its own pthread on purpose to prove the M1 abort, a race by design";
 
@@ -1661,7 +1679,7 @@ function writeThreaded(jobs: BuildJob[]): void {
 		const counts = lastLineContaining(readFileOr(j.cell.dir + "err.log", ""), "LEDGER COUNTS ");
 		if (ledgerCount(counts, "thread_start") > 0) { names.push(j.spec.name); }
 	}
-	writeFile(THREADED_FILE, threadedKey() + "\n" + names.join("\n") + "\n");
+	writeThreadedList(threadedKey() + "\n" + names.join("\n") + "\n");
 	progress("  " + names.length + " program(s) started a thread → " + THREADED_FILE);
 }
 

@@ -1,4 +1,4 @@
-import { Arg, executable, LazyPath, mscExe, option, systemCommand } from "std/build";
+import { Arg, executable, mscExe, option, systemCommand, updateSourceFiles } from "std/build";
 import { msc, stage2, stage3 } from "./compiler";
 import {
 	candidate, lane, laneLimit, laneNode, laneRun, lanes, raiser, testModeFlags, wanted,
@@ -61,13 +61,30 @@ export function addGateLanes(): number {
 	const corpusOnly = option("corpusOnly", "the programs the corpus, san and tsan lanes run, comma-separated; every program when unset", "");
 	const corpusRaiser = option("corpusRaiser", "0 leaves the raiser cells out of the corpus lane, as a gate does when no path asks for them", 1);
 	lane("corpus", [corpusRunner], corpusEnv(corpusRaiser != 0 ? "MSCORPUS_RAISER" : "", corpusOnly));
-	const afterSanWroteTheThreadedList: LazyPath[] = wanted("san") ? [laneNode("san", [corpusRunner], corpusEnv("MSCORPUS_SAN", corpusOnly)).captureStdOut()] : [];
-	lane("tsan", [corpusRunner], corpusEnv("MSCORPUS_TSAN", corpusOnly), sources.concat(afterSanWroteTheThreadedList));
+	addSanLanes(corpusOnly);
 	const cryptoSlow = option("cryptoSlow", "1 adds the crypto suite's slow cells, as a release gate does", 0);
 	const cryptoSuite: Arg[] = ["bash", "src/test/crypto/suite.sh"];
 	if (cryptoSlow != 0) cryptoSuite.push("--slow");
 	lane("crypto", cryptoSuite, under);
 	return corpusRaiser;
+}
+
+function addSanLanes(corpusOnly: string): void {
+	const published = repoPath("out/corpus/threaded.txt");
+	let threadedList = published;
+	if (wanted("san")) {
+		const env = corpusEnv("MSCORPUS_SAN", corpusOnly);
+		const san = laneNode("san", [corpusRunner], env);
+		threadedList = san.addOutputFileArg("threaded.txt");
+		const publish = updateSourceFiles();
+		publish.addCopyFileToSource(threadedList, published);
+		lanes.deps.push(publish);
+	}
+	lane(
+		"tsan",
+		[corpusRunner, threadedList],
+		corpusEnv("MSCORPUS_TSAN", corpusOnly),
+	);
 }
 
 function corpusEnv(cells: string, corpusOnly: string): Record<string, Arg> {
