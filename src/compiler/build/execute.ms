@@ -1,7 +1,10 @@
 import { BuildGraph, GraphNode, GraphConfigValue, GraphPath, GraphArg, GraphCheck, GraphEnv, ArgKind, nodeById, sourcePath } from "./configure";
 import { CliOptions } from "../options";
 import { windowsOutputPath } from "../compile";
-import { hashFile, loadFileHashes, saveFileHashes, buildStartMark, changedSinceBuild } from "../cache";
+import {
+	hashFile, loadFileHashes, saveFileHashes, buildStartMark, changedSinceBuild,
+	projectDependencyCurrent, PROJECT_DEP_COMMENT, PROJECT_DEP_HEADER,
+} from "../cache";
 import { hashContent } from "../../utils/contentHash";
 import { stepStoreRoot, storedOutput, storeScratch, storePublish, storeKeepScratch } from "./store";
 import { atomicCopyFile, atomicWriteFile } from "../io";
@@ -244,11 +247,14 @@ function runCompile(x: Execution, n: GraphNode, staticLib: boolean): Job | null 
 		x.digests.set(n.id, `dry:${n.id}`);
 		return null;
 	}
-	let key = `${STORE_FORMAT}\ncompile\n${platform}\n${x.projectRoot}\n${n.compiler >= 0 ? x.digests.get(n.compiler)! : hashFile(execPath)}\n${keyPath(x, entry)}\n${n.name}\n`;
+	let key = `${STORE_FORMAT}\ncompile2\n${platform}\n${x.projectRoot}\n${n.compiler >= 0 ? x.digests.get(n.compiler)! : hashFile(execPath)}\n${keyPath(x, entry)}\n${n.name}\n`;
 	for (const flag of args.slice(3, args.length)) key = `${key}${linked.includes(flag) ? "" : flag}\n`;
 	for (const libId of n.link) key = `${key}link:${x.digests.get(libId)!}\n`;
 	const store = storeDir(x);
 	const known = storedOutput(store, key, (path: string): string => {
+		if (path.startsWith(PROJECT_DEP_COMMENT)) {
+			return projectDependencyCurrent(path.slice(PROJECT_DEP_COMMENT.length), false) ? "current" : "stale";
+		}
 		x.hashed.push(rootedPath(x, path));
 		return hashFile(rootedPath(x, path));
 	});
@@ -272,9 +278,16 @@ function runCompile(x: Execution, n: GraphNode, staticLib: boolean): Job | null 
 		x.outputs.set(n.id, out);
 		x.digests.set(n.id, hashFile(out));
 		x.ran.push(label(n));
+		const lines = (try readFile(depFile) catch "").split("\n");
 		const read = readSetUnchangedSinceStart(x, j, [depFile], x.projectRoot, tmp);
 		removeAll(depFile);
-		if (read == null || read.length == 0 || !atomicCopyFile(out, join(tmp, basename(out)))) return removeAll(tmp);
+		if (read == null || read.length == 0 || !lines.includes(PROJECT_DEP_HEADER)) return removeAll(tmp);
+		for (const line of lines) {
+			if (!line.startsWith(PROJECT_DEP_COMMENT)) continue;
+			if (!projectDependencyCurrent(line.slice(PROJECT_DEP_COMMENT.length), false)) return removeAll(tmp);
+			read.push(`${line}\tcurrent`);
+		}
+		if (!atomicCopyFile(out, join(tmp, basename(out)))) return removeAll(tmp);
 		storePublish(store, key, tmp, treeHash(tmp, []).slice(2), read);
 	}, (): void => removeAll(tmp));
 }
@@ -284,6 +297,7 @@ function depFileInputs(depFile: string, cwd: string): string[] {
 	const text = (try readFile(depFile) catch "").replaceAll("\\\r\n", " ").replaceAll("\\\n", " ");
 	const inputs: string[] = [];
 	for (const rule of text.split("\n")) {
+		if (rule.startsWith("#")) continue;
 		const colon = rule.indexOf(": ", 0);
 		if (colon < 0) continue;
 		const words = rule.slice(colon + 2, rule.length).replaceAll("\\ ", "\u0000").split(" ");

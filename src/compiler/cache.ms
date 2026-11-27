@@ -1211,16 +1211,16 @@ function recordQueries(depFile: string, sources: string[], deps: string[], searc
 	return settled;
 }
 
-function queryPresence(depFile: string): string {
+function queryPresence(depFile: string, memoize: boolean = true): string {
 	const text = try readFile(`${depFile}.q`) catch "";
-	const known = _presenceByRecord.get(text);
+	const known = memoize ? _presenceByRecord.get(text) : null;
 	if (known != null) return known;
 	const key = hashContent(text);
 	const memo = try readFile(presenceMemo(depFile)) catch "";
 	const remembered = rememberedPresence(memo, key);
 	let presence = remembered.presence;
 	if (presence == "") presence = presenceOfRecord(depFile, text, key, remembered.dirs, memo);
-	_presenceByRecord.set(text, presence);
+	if (memoize) _presenceByRecord.set(text, presence);
 	return presence;
 }
 
@@ -1712,17 +1712,27 @@ function readProjectRecord(cacheFile: string, outputFile: string, command: strin
 	return { inputs: storedInputs, deps: storedDeps };
 }
 
-function storedDepCurrent(entry: string): boolean {
+export function projectDependencyCurrent(entry: string, memoize: boolean = true): boolean {
 	const path = storedDepPath(entry);
 	if (path.startsWith(ENV_ENTRY)) return entry == envEntry(path.slice(ENV_ENTRY.length, path.length));
 	if (path.startsWith(QUERY_ENTRY)) {
-		const presence = queryPresence(path.slice(QUERY_ENTRY.length, path.length));
+		const presence = queryPresence(path.slice(QUERY_ENTRY.length, path.length), memoize);
 		return presenceTrusted(presence) && entry == `${path}=${presence}`;
 	}
 	return path != "" && entry == `${path}=${hashFile(path)}`;
 }
 
-function writeDepFile(depFile: string, target: string, inputs: string[], ccOption: number, ccBinary: string): void {
+export const PROJECT_DEP_HEADER = "# msc-project-deps-v1";
+export const PROJECT_DEP_COMMENT = "# msc-project-dep ";
+
+function writeDepFile(
+	depFile: string,
+	target: string,
+	inputs: string[],
+	ccOption: number,
+	ccBinary: string,
+	records: string[] | null = null,
+): void {
 	if (inputs.length == 0) {
 		if (exists(depFile)) { const gone = remove(depFile); }
 		return;
@@ -1731,6 +1741,10 @@ function writeDepFile(depFile: string, target: string, inputs: string[], ccOptio
 	if (cc.ok) inputs.push(findOnPath(cc.value.path) != "" ? findOnPath(cc.value.path) : cc.value.path);
 	let text = `${target.replaceAll(" ", "\\ ")}:`;
 	for (const input of inputs) text = `${text} ${input.replaceAll(" ", "\\ ")}`;
+	if (records != null) {
+		text = `${text}\n${PROJECT_DEP_HEADER}`;
+		for (const entry of records) text = `${text}\n${PROJECT_DEP_COMMENT}${entry}`;
+	}
 	ensureDir(dirname(depFile));
 	atomicWriteFile(depFile, `${text}\n`);
 }
@@ -1738,8 +1752,18 @@ function writeDepFile(depFile: string, target: string, inputs: string[], ccOptio
 export function writeProjectDepFile(depFile: string, outputFile: string, ccOption: number, ccBinary: string, mode: number, flags: string): void {
 	const command = buildCmdFingerprint(ccOption, ccBinary, mode, flags);
 	const record = readProjectRecord(projectCacheFile(outputFile, command), outputFile, command);
-	const inputs = record == null ? [] as string[] : record.deps.map(storedDepPath).filter((path: string): boolean => path != "" && !path.startsWith(QUERY_ENTRY));
-	writeDepFile(depFile, outputFile, inputs, ccOption, ccBinary);
+	const inputs: string[] = [];
+	const records: string[] = [];
+	for (const entry of record?.deps ?? []) {
+		const path = storedDepPath(entry);
+		if (path.startsWith(QUERY_ENTRY)) {
+			const base = path.slice(QUERY_ENTRY.length);
+			const absolute = isAbsolute(base) ? base : join(cwd(), base);
+			records.push(`${QUERY_ENTRY}${absolute}${entry.slice(path.length)}`);
+		} else if (path.startsWith(ENV_ENTRY)) records.push(entry);
+		else if (path != "") inputs.push(path);
+	}
+	writeDepFile(depFile, outputFile, inputs, ccOption, ccBinary, records);
 }
 
 export function writeBuildDepFile(depFile: string, target: string, sources: string[], ccOption: number, ccBinary: string): void {
@@ -1762,7 +1786,7 @@ export function projectRecordCurrent(
 	const record = readProjectRecord(projectCacheFile(outputFile, command), outputFile, command);
 	if (record == null || record.deps.length == 0) return false;
 	for (const entry of record.deps) {
-		if (!storedDepCurrent(entry)) return false;
+		if (!projectDependencyCurrent(entry)) return false;
 	}
 	return true;
 }
@@ -1798,7 +1822,7 @@ export function projectCacheChanged(
 		di = di + 1;
 	}
 	while (di < storedDeps.length) {
-		if (!storedDepCurrent(storedDeps[di])) return true;
+		if (!projectDependencyCurrent(storedDeps[di])) return true;
 		di = di + 1;
 	}
 
