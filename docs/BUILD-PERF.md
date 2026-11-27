@@ -69,7 +69,7 @@ fresh `HOME` and no bundle at its tree root, zig off `PATH`: refused without con
 | x86_64-linux | `1b0b6b3a925b` | 52,819,732 | rtx 672 s | rtx, 2026-11-25: 15 s, `hello 42` |
 | aarch64-macos | `3c9cb34b9acc` | 47,269,032 | a Mac 969 s | m1m, 2026-11-25: `hello 42` |
 | x86_64-windows | `c3e8078fad04` | 48,882,752 | d87 4004 s | not run: d87 has no route to github.com. The archive given through `MSC_TOOLCHAIN_ARCHIVE` installs and builds `hello 42`, and a wrong sha256 is refused (2026-11-25) |
-| aarch64-linux | `d50f364b60bd` | 49,074,376 | the m1a VM 873 s | not run on an arm64 Linux host. The bytes the row's URL serves are the archive's (sha256 `b974279e…`, `IDENTITY` `d50f364b…`, downloaded 2026-11-26), and that archive installed in the m1a VM through `MSC_TOOLCHAIN_ARCHIVE`: `hello 42` (2026-11-23) |
+| aarch64-linux | `d50f364b60bd` | 49,074,376 | the m1a VM 873 s | the m1a VM, 2026-11-27, an aarch64 candidate of main `729c2229e16` cross-built on rtx (the VM's own msc `f52f3d237f5` cannot build main): `Downloading the prepared toolchain bundle (aarch64-linux)…`, 21 s to a built hello, 7,080 files, `hello 42` (`ELF 64-bit LSB executable, ARM aarch64`); second build 5 s, 0 downloads |
 | x86_64-macos | `d5f98a43102a` | 52,754,520 | m1m under Rosetta 3369 s | m1m under Rosetta, 2026-11-26, an x86_64 candidate of main `9df6058ea43` with the two rows: `Downloading the prepared toolchain bundle (x86_64-macos)…`, 89 s to a built hello, 7,102 files, `hello 42` (`Mach-O 64-bit executable x86_64`); second build 18 s, 0 downloads |
 
 The only scoreboard FAIL on every host is `cppCompanion` on wasm32-wasi, which zig fails too; under Rosetta
@@ -81,8 +81,7 @@ The two engines no machine of ours runs natively are built for another host by `
 packaged and scored in the m1a VM; x86_64-macos on m1m, 2569 s at 4 jobs (training on arm64, the engine stage for
 x86_64), packaged and assembled under Rosetta.
 
-Not verified: the download step on Windows; an install from the URL on an arm64 Linux host; an Intel Mac; an arm64
-Linux host other than the VM. An msc that finds a bundle already installed does not compare it with its row
+Not verified: the download step on Windows; an Intel Mac; an arm64 Linux host other than the VM. An msc that finds a bundle already installed does not compare it with its row
 (`~/metascript/.inbox/compiler/2026-11-26-msc-uses-an-installed-bundle-without-comparing-it-to-its-pinned-row.md`).
 
 ## Measured 2026-11-25 — a host build on Linux uses the packages installed on the machine
