@@ -251,6 +251,35 @@ test "bindingOwnership: a local holding a counted reference read out of a moved 
 	}
 }
 
+test "bindingOwnership: a let that may name the holder of a moved place is read as that holder, like the const that names it" {
+	const shapes = "class N { v: int32 = 1; }\nclass H { k: Owned<N> = new N(); kids: Owned<N>[] = [new N()]; }\nclass G { h: Owned<H> = new H(); }\nfunction peek(n: Owned<N>, ks: Owned<N>[]): Owned<N> { return n; }\nfunction keep(n: Owned<N>, k: N): Owned<N> { return n; }\n";
+	const noDefault = "': type 'Owned<N>' has no default value";
+	const refused = [
+		{ name: "a const naming the holder", body: "export function run(): int32 { const h = new H(); const kids = h.kids; h.kids[0] = peek(move h.kids[0], kids); return h.kids[0].v; }", refusal: "cannot move 'h.kids[…]" + noDefault },
+		{ name: "a let naming the holder", body: "export function run(): int32 { const h = new H(); let kids = h.kids; h.kids[0] = peek(move h.kids[0], kids); return h.kids[0].v; }", refusal: "cannot move 'h.kids[…]" + noDefault },
+		{ name: "a let assigned the holder later", body: "export function run(): int32 { const h = new H(); const o = new H(); let kids = o.kids; kids = h.kids; h.kids[0] = peek(move h.kids[0], kids); return h.kids[0].v; }", refusal: "cannot move 'h.kids[…]" + noDefault },
+		{ name: "a destructured let", body: "export function run(): int32 { const h = new H(); let { kids } = h; h.kids[0] = peek(move h.kids[0], kids); return h.kids[0].v; }", refusal: "cannot move 'h.kids[…]" + noDefault },
+		{ name: "a const naming a let that names the holder", body: "export function run(): int32 { const h = new H(); let kids = h.kids; const again = kids; h.kids[0] = peek(move h.kids[0], again); return h.kids[0].v; }", refusal: "cannot move 'h.kids[…]" + noDefault },
+		{ name: "the holder read while the move goes through the let", body: "export function run(): int32 { const h = new H(); let kids = h.kids; kids[0] = peek(move kids[0], h.kids); return h.kids[0].v; }", refusal: "cannot move 'kids[…]" + noDefault },
+		{ name: "a let read while a field of its holder is moved out", body: "export function run(): int32 { const g = new G(); let h = g.h; const t = move g.h.k; const v = h.k.v; g.h.k = t; return v; }", refusal: "cannot use 'h.k.v': 'g.h.k' was moved out of it" },
+		{ name: "a destructured let of a parameter's field", body: "function f(g: G): int32 { let { h } = g; h.kids[0] = keep(move h.kids[0], new N()); return 0; }\nexport function run(): int32 { return f(new G()); }", refusal: "cannot move 'h.kids[…]" + noDefault },
+		{ name: "a move through a let assigned a path later", body: "export function run(): int32 { const g = new G(); let h = new H(); h = g.h; const t = move h.k; const v = g.h.k.v; h.k = t; return v; }", refusal: "cannot move 'h.k" + noDefault },
+	];
+	for (const item of refused) {
+		const errors = refusedOnBothBackends(shapes + item.body);
+		assert errors.split(item.refusal).length == 3, item.name + ": " + errors;
+	}
+	const kept = [
+		{ name: "a let naming another holder", body: "export function run(): int32 { const h = new H(); const o = new H(); let kids = o.kids; h.kids[0] = peek(move h.kids[0], kids); return h.kids[0].v; }" },
+		{ name: "a let holding its own count of the moved value", body: "export function run(): int32 { const h = new H(); let k: N = h.kids[0]; h.kids[0] = keep(move h.kids[0], k); return h.kids[0].v; }" },
+		{ name: "a let refilled in place with nothing else read", body: "export function run(): int32 { const h = new H(); let kids = h.kids; kids[0] = keep(move kids[0], new N()); return h.kids[0].v; }" },
+	];
+	for (const item of kept) {
+		const result = compileToC(shapes + item.body);
+		assert result.ok, item.name + (result.ok ? "" : ": " + result.error);
+	}
+}
+
 test "bindingOwnership: an explicit move of a variable a closure captures is refused, naming the variable" {
 	const shapes = "class Box { n: string = \"\"; }\n";
 	const refused = [
