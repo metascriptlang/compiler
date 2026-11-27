@@ -65,11 +65,11 @@ Each cost a gate or a run. Cards named here live in the workspace compiler inbox
   Measured 2026-11-24 with the installed `msc` (`BUILD` binary `5bacb4cbbd6`):
   `extern type CSize: uint64 from "size_t"; console.log(sizeof(CSize));` built with
   `--os=wasm --cpu=wasm32 --emit=c` emits `msIntToString(8)`, where C's `size_t` is 4. Read the
-  width from the C side instead: `std/core/bigint/ops.cms` takes the limb width from mbedtls's own
-  `extern const limbMax: uint64 from "MBEDTLS_MPI_UINT_MAX"` (`c12a8ed478a`). The macro is
-  `UINT64_MAX` or `UINT32_MAX` by the configuration
+  width from the C side instead, as `std/core/bigint/ops.cms` did while it ran on mbedtls: it took the
+  limb width from `extern const limbMax: uint64 from "MBEDTLS_MPI_UINT_MAX"` (`c12a8ed478a`), a macro
+  that is `UINT64_MAX` or `UINT32_MAX` by the configuration
   (`vendor/mbedtls/tf-psa-crypto/drivers/builtin/include/mbedtls/private/bignum.h:123-173`), so a
-  wasm32 build has 32-bit limbs.
+  wasm32 build had 32-bit limbs.
 - **A pointer cast of a span reads element 0 under the bounds check**, so an empty span raises in a
   default build and passes in `--danger`. A port that hands a span to C passes null for an empty
   one, as the C did (`std/compress/deflate.cms`; corpus `compressGzipMembers`, case `stream cutbody`:
@@ -184,13 +184,92 @@ scalar tail at 1 MiB 0.97-1.02 and 0.95. Only `--lto=off` on rtx keeps the scala
 (1.08 [0.67-1.60], load 22); its digit tables are module `const` arrays emitted as writable globals, and
 the port's own A/B read 0.95 with static tables in their place.
 
+## BigInt on the MetaScript kernel
+
+Until 2026-11-28 the `bigint` of the C backend was a cell around mbedtls's `mbedtls_mpi` (a second
+allocation for the limbs) and `std/core/bigint/ops.cms` called `mbedtls_mpi_*`. It is now a port of
+V8's bigint library and value layer (node `deps/v8/src/bigint` and `deps/v8/src/objects/bigint.cc`,
+node commit `05f8772096f`; licence `std/core/bigint/LICENSE.v8`): the kernel
+`std/core/bigint/{digits,multiply,divide,bitwise}.ms` over `Span<uint64>`, the value layer
+`cell.cms`, `ops.cms`, `bits.cms`, `convert.cms`, `text.cms`, the cell in `runtime/bigint/bigint.h`.
+No std module compiles mbedtls any more: `nm` of a hello program, of a bigint program and of a
+second- and third-stage `msc` shows 0 `mbedtls_` symbols (rtx, Linux; a bigint program built by the
+installed `msc` `2146a812ad9` shows 14 on m1m).
+
+Why V8's library and not another (compared 2026-11-27, one Mac, same operands and checksums):
+- a copy of the 20 `mbedtls_mpi_*` primitives would keep two allocations per value, bitwise through
+  byte arrays and the slow division;
+- Go's `math/big` is a mutable-receiver model: a fresh `Add` is 2 allocations, `And` of two
+  negatives 5;
+- Zig's `std.math.big` is the same family as V8's library layer, 1.4-1.6x slower on the large
+  multiply and divide rows, with a quadratic to-string;
+- two's complement cells (QuickJS-ng, Hermes) would turn over every sign-magnitude routine.
+The crypto bignum `std/crypto/pure/ff.ms` shares nothing with it: V8's library is not constant time
+(early exits, trimming, size-dependent algorithms).
+
+Measured with `src/bench/bigint/rows.ms`, ns per operation, m1m (Apple M1 Pro), `--release`, a busy
+host (load 41 before, 16 after, 8 cores): before is the installed `msc` `2146a812ad9` (mbedtls), after
+a candidate of tree `991962d7e1eb`, both binaries run three times interleaved in one job, checksums
+equal on every row. Two earlier runs at load 4-16 read the same ratios.
+
+| row | before | after |
+|---|---|---|
+| add, 128-bit | 63.3-64.3 | 20.2 |
+| multiply then modulo, 256-bit | 715-719 | 228 |
+| multiply, 4096-bit | 2886-2913 | 1866-1902 |
+| divide, 8192 by 4096-bit | 77167-77292 | 8592-8623 |
+| decimal to-string, 8192-bit | 106738-106900 | 98394-98477 |
+| parse decimal, 8192-bit | 20955-21057 | 13460-13493 |
+
+The kernel alone, operands and result preallocated (`src/bench/bigint/kernel.ms`, m1m, load 14-19):
+`--release` over `--danger` was 1.15 (multiply-modulo) to 1.8 (multiply) with plain span loops, e.g. add
+5.5 against 4.5 ns and 64x64-digit multiply 5629 against 3209 ns, where the mbedtls build took 2864. With
+the schoolbook inner loop read through raw pointers and Karatsuba from 34 digits, 64x64 is 2541-2581 ns
+in `--release` against 2953-3014 for mbedtls in the same run; 16x16 and 32x32 tie it (204-213 against
+211-214, 756-766 against 745-759), mbedtls's multiply loop being assembly.
+
+What cost a run:
+- **The compiler's guard facts do not relate two spans.** After `if (result.length < digits.length)
+  throw …`, a loop over `digits.length` still emits `msSpanAccess(result, i)`. A test in the loop body
+  or a doubled loop condition only moves the compare and stays under `--danger`, so the loops keep
+  the reference's shape behind the guard and only the schoolbook inner loop reads raw pointers.
+- **Decimal to-string by 10^19 chunks read 106-110 us against 104-106 for mbedtls** (m1m, load 4-6):
+  each chunk went through the portable 128-by-64 division. V8's decimal path (`tostring.cc`
+  `DivideByMagic`) divides by the constant 10^9 in half-digit steps so the C compiler multiplies
+  instead; that is the row above (95.7-97.1 against 103.8 in the run at that load).
+- **V8's `ProcessorImpl::Modulo` writes the divisor when the dividend is smaller**
+  (`bigint-internal.cc:99-101`); it is unreachable there, `BigInt::Remainder` returns first. The port
+  writes the dividend.
+- **HCR compiles every entry of `HCR_SHARED_NATIVE_SOURCES`** (`src/compiler/compile.ms`) whether a
+  module asks for it or not, so the four mbedtls entries went with the swap; `hcrIndirect` failed at
+  link with them.
+- **A slice of `Readonly<Ptr<T>>` drops `const` in the emitted C** (compiler inbox
+  `2026-11-28-slicing-a-readonly-ptr-drops-const-in-c`), an error under
+  `-Werror=incompatible-pointer-types`, which only `src/test/nativeBuildBoundary.ms` builds with;
+  `cell.cms` `digitsPtr` returns a plain pointer until it is fixed. The same file built
+  `runtime/crypto/mbedtls/wasiPlatform.c`, the WASI clock and entropy hooks of mbedtls, through the old
+  bigint module; with no consumer left it and its two cases are gone.
+
+The size limit stays 10000 digits (640000 bits), what mbedtls's `MBEDTLS_MPI_MAX_LIMBS` allowed on a
+64-bit target, and an operation raises `Maximum BigInt size exceeded` only when its result needs more.
+Against the mbedtls build that changes four edges: `0n << n` is `0n` for every `n`; a value or a sum of
+exactly 10000 digits is accepted; `BigInt.asUintN` and `asIntN` at exactly 640000 bits return a value;
+wasm32 has the same cap as every target (it was 10000 32-bit limbs). JS computes `1n << 700000n`;
+raising the cap is not decided.
+
+Checks that judge the port from outside it: `src/test/c/bigintKernelOracle.ms` compares the kernel
+with mbedtls, which it compiles itself as a test-only oracle; corpus `bigintOperationSweep` carries
+the lines node's BigInt prints and was green on the mbedtls build before the swap. Not measured: x86
+timing (the digit division is the portable path where V8 uses `divq`), a quiet window, Windows.
+
 ## Runtime C inventory
 
-124 handwritten `.c` and `.h` files, 31325 lines, under `runtime/` excluding `freestanding/`
-(`git ls-files runtime | grep -E '\.(c|h)$' | grep -v freestanding`, recounted 2026-11-27 at tree
-`4104f6871068`). By directory: crypto 43 files 5394 lines, promise 19 / 7061, core 20 / 5117, io 5 /
+122 handwritten `.c` and `.h` files, 31292 lines, under `runtime/` excluding `freestanding/`
+(`git ls-files runtime | grep -E '\.(c|h)$' | grep -v freestanding`, recounted 2026-11-28 at tree
+`991962d7e1eb` for the total, crypto and bigint; the other directories as of 2026-11-27, tree
+`4104f6871068`). By directory: crypto 41 files 5354 lines, promise 19 / 7061, core 20 / 5117, io 5 /
 2354, actor 4 / 3023, net 2 / 649, solana 3 / 557, fs 3 / 444, compress 2 / 183, arbitrum 2 / 126,
-bigint 2 / 104, raiser 1, and 18 files at the top level. A file is **ported** (gone or reduced; the commit), **kept** (a named reason a MetaScript
+bigint 2 / 111, raiser 1, and 18 files at the top level. A file is **ported** (gone or reduced; the commit), **kept** (a named reason a MetaScript
 body cannot say), or **owned** by another arc (ask it first).
 
 ### Ported or reduced
@@ -215,8 +294,8 @@ Gone (`git log main --diff-filter=D -- <path>` names the commit):
 | `promise/moduleEval.c` | `0e5f1a6a8ac` (an empty file) |
 
 Reduced, the rest kept below: `os.h` 31 lines (`444fbd2db0f`; only the Windows release call);
-`net/socket.h` 687 to 230 lines (`10201ecea3a..fcbad015f9d`); `bigint/bigint.c` 37 lines
-(`e2318c1a1be`, `281287342dd`, `c12a8ed478a`); `fs` readFile (`a3a97a2492a`);
+`net/socket.h` 687 to 230 lines (`10201ecea3a..fcbad015f9d`); `bigint/bigint.c` 34 lines
+(`e2318c1a1be`, `281287342dd`, `c12a8ed478a`, then the kernel swap below); `fs` readFile (`a3a97a2492a`);
 `core/system.c` exception clearing, `msExit`, `msNumLitConv` (`3ff4e63eccc`); the string append
 path (`b5cfb104230`).
 
@@ -242,7 +321,7 @@ path (`b5cfb104230`).
 | `promise/drain.c` 219 | every body kept (inventory 2026-11-23, nothing built): the orphan-failure ledger holds a process-wide mutex; `msDrainUntilIdle` is stored by kept `msArmExitDrain` in an `_Atomic` raw function-pointer hook, and a MetaScript function value is a closure pair; moving it needs the hooks registered as closures at init, a design change not traced |
 | `io/engineSelect.c` 38 | `-DMS_USE_EPOLL` unity selection, until the engines move |
 | `net/socket.h` 230 | the Sun path layout, in-place edits of an `msString`'s length and payload, the header-line string that aliases thread-local storage, the static response cache (counted memory a thread-local cannot free at thread exit) |
-| `bigint/bigint.c` 37, `bigint.h` 67 | the cell, its type info and destroy, `msBigIntNew` and `msBigIntClone`, two fatal stops (a MetaScript export called from kept C is the first rule above) |
+| `bigint/bigint.c` 34, `bigint.h` 77 | the cell (sign, length, digits inline, no destroy), its type info, `msBigIntAlloc` and `msBigIntClone`, two fatal stops (a MetaScript export called from kept C is the first rule above) |
 | `os.h` 31 | the Windows release call |
 | `processHost.h` 26, `spawnLock.h` 17, `windowsEnvSort.h` 24, `envLock.h` 32 | CPU spelling from the C compiler on iOS and Android; the spawn lock and the environment read-write lock defined once in `system.c`; the Windows environment sort over `qsort` |
 
