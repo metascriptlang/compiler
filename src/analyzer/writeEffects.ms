@@ -487,10 +487,53 @@ function canAliasIn(w: WriteEffects, arg: Type | null, ret: Type | null, seen: H
 }
 
 function slotMayHit(w: WriteEffects, write: string, read: string): boolean {
-	if (bareSlot(write) != bareSlot(read)) return false;
+	if (isAppendSlot(write) && isAppendSlot(read) ? !appendsMayMeet(bareSlot(write), bareSlot(read)) : bareSlot(write) != bareSlot(read)) return false;
 	const writtenHolder = slotHolder(w, write);
 	const readHolder = slotHolder(w, read);
 	return writtenHolder == null || readHolder == null || mayBePartOf(w, writtenHolder, readHolder, 0);
+}
+
+// An append slot names the array it grows when the array's kind is known: "+E<S>" a shared array, "+E<V:G:…>"
+// or "+E<V:F:…>" a value array held by a module variable or a field, "+E<V>" a value array reached otherwise.
+// A value array's buffer belongs to the one place that holds it, so appends to two named places, or to a
+// value array and a shared one, never move the same buffer; a bare "+E" may be any of them.
+function withoutAddress(t: Type | null): Type | null {
+	let cur = t;
+	while (cur != null && (cur.kind == TypeKind.Var || cur.kind == TypeKind.Ptr) && cur.typeReturn != null) cur = cur.typeReturn;
+	return cur;
+}
+
+function isSharedArray(t: Type | null): boolean {
+	return t != null && t.kind == TypeKind.Ref && t.typeReturn != null && t.typeReturn!.kind == TypeKind.Array;
+}
+
+function appendSlot(w: WriteEffects, base: Node): string {
+	let e = skipConvDfa(base);
+	while (e.kind == NodeKind.HiddenAddr) e = skipConvDfa((e.data as HiddenDerefData).expr);
+	const t = withoutAddress(e.nodeType);
+	if (t == null || t.typeFlags.has(TypeFlag.HasGenericParam)) return heldSlot(w, APPEND_SLOT, base.nodeType);
+	const derefsShared = e.kind == NodeKind.HiddenDeref && isSharedArray(withoutAddress((e.data as HiddenDerefData).expr.nodeType));
+	if (isSharedArray(t) || (t.kind == TypeKind.Array && derefsShared)) return heldSlot(w, APPEND_SLOT + "<S>", base.nodeType);
+	if (t.kind != TypeKind.Array || e.kind == NodeKind.HiddenDeref) return heldSlot(w, APPEND_SLOT, base.nodeType);
+	const place = baseLocal(base);
+	let at = "";
+	if (place.kind == NodeKind.Identifier && place.resolvedSym != null && isModuleState(place.resolvedSym!)) at = ":" + globalSlot(place.resolvedSym!);
+	else if (place.kind == NodeKind.MemberExpr) at = ":" + fieldSlot((place.data as MemberExprData).property);
+	return heldSlot(w, APPEND_SLOT + "<V" + at.split(HOLDER_MARK).join("%") + ">", base.nodeType);
+}
+
+function isAppendSlot(slot: string): boolean {
+	return slot.startsWith(APPEND_SLOT);
+}
+
+function appendsMayMeet(a: string, b: string): boolean {
+	if (a == APPEND_SLOT || b == APPEND_SLOT) return true;
+	const kindA = a.slice(APPEND_SLOT.length + 1, APPEND_SLOT.length + 2);
+	const kindB = b.slice(APPEND_SLOT.length + 1, APPEND_SLOT.length + 2);
+	if (kindA != kindB) return false;
+	const placeA = a.slice(APPEND_SLOT.length + 2, a.length - 1);
+	const placeB = b.slice(APPEND_SLOT.length + 2, b.length - 1);
+	return placeA == "" || placeB == "" || placeA == placeB;
 }
 
 function paramIndex(params: Symbol[] | null, sym: Symbol): int32 {
@@ -593,7 +636,7 @@ function elementWrite(w: WriteEffects, s: WriteSummary, base: Node, stores: Node
 
 function appendWrite(w: WriteEffects, s: WriteSummary, base: Node, appends: Node[] | null): void {
 	if (appends != null) appends.push(base);
-	else addSlot(s, heldSlot(w, APPEND_SLOT, base.nodeType));
+	else addSlot(s, appendSlot(w, base));
 }
 
 function isAppend(name: string): boolean {
@@ -925,7 +968,7 @@ function walkBody(w: WriteEffects, s: WriteSummary, body: Node | null, params: S
 		if (!freshBase(b, fresh) && !freesNothing(w, arrayElementType(b.nodeType))) addSlot(s, heldSlot(w, ELEMENT_SLOT, b.nodeType));
 	}
 	for (const b of appends) {
-		if (!freshBase(b, fresh) && !ownsItsBuffer(b, params)) addSlot(s, heldSlot(w, APPEND_SLOT, b.nodeType));
+		if (!freshBase(b, fresh) && !ownsItsBuffer(b, params)) addSlot(s, appendSlot(w, b));
 	}
 	return fresh;
 }
@@ -1177,7 +1220,7 @@ function addressWrites(w: WriteEffects, s: WriteSummary, call: Node, params: Sym
 		}
 		writeTarget(w, s, a, params, inCtor, null);
 		const storage = (a.data as HiddenDerefData).expr.nodeType;
-		if (isArrayStorage(storage)) addSlot(s, heldSlot(w, i == 0 && appendsTo(call) ? APPEND_SLOT : ELEMENT_SLOT, storage));
+		if (isArrayStorage(storage)) addSlot(s, i == 0 && appendsTo(call) ? appendSlot(w, (a.data as HiddenDerefData).expr) : heldSlot(w, ELEMENT_SLOT, storage));
 	}
 }
 
@@ -1668,7 +1711,7 @@ function mayRelease(w: WriteEffects, written: string): boolean {
 function mayHoldPlace(w: WriteEffects, written: string, place: Type | null): boolean {
 	if (place == null) return true;
 	const holder = slotHolder(w, written);
-	const value = bareSlot(written) == APPEND_SLOT ? (holder != null && holder.kind == TypeKind.Array ? holder.typeReturn : null) : slotValueType(w, written);
+	const value = isAppendSlot(written) ? (holder != null && holder.kind == TypeKind.Array ? holder.typeReturn : null) : slotValueType(w, written);
 	return value == null || canOwn(w, place, value);
 }
 
@@ -1879,7 +1922,7 @@ export function borrowedArgsToCopy(w: WriteEffects, call: Node, defs: LocalDefs 
 		}
 		if (held.length > 0) {
 			for (const storage of held) {
-				if (isArrayStorage(storage.nodeType) && !ownsItsBuffer(storage, null)) viewed.push(heldSlot(w, APPEND_SLOT, storage.nodeType));
+				if (isArrayStorage(storage.nodeType) && !ownsItsBuffer(storage, null)) viewed.push(appendSlot(w, storage));
 			}
 			const borrowed = (s.length > 0 || viewed.length > 0) && !byAddress[byAddress.length - 1] && w.rcOf(held[0].nodeType).needsCleanup;
 			flags.push(borrowed);
@@ -2000,7 +2043,7 @@ function partsMayRelease(w: WriteEffects, parts: WriteSummary[], held: Type | nu
 	for (const writes of parts) {
 		if (writes.unknown || writes.paramCalls.length > 0) return true;
 		for (const slot of writes.slots) {
-			if (bareSlot(slot) == APPEND_SLOT) continue;
+			if (isAppendSlot(slot)) continue;
 			const value = slotValueType(w, slot);
 			if (value == null || canOwn(w, held, value)) return true;
 		}
@@ -2033,7 +2076,7 @@ export function routineMayWriteValue(w: WriteEffects, routine: Node, t: Type | n
 	const parts: Type[] = [];
 	valuePartsOf(t, parts, 0);
 	for (const slot of s.slots) {
-		if (bareSlot(slot) == APPEND_SLOT) continue;
+		if (isAppendSlot(slot)) continue;
 		const value = slotValueType(w, slot);
 		if (value == null || holdsValueOf(w, value, t, 0)) return true;
 		const holder = slot.startsWith("G:") ? null : slotHolder(w, slot);
