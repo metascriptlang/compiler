@@ -426,6 +426,7 @@ export function threadStorageOf(sym: Readonly<Symbol | null>): string {
 // (module globals have no overloads).
 
 export function mangledGlobalName(roots: Readonly<ModuleNameRoots>, sym: Readonly<Symbol | null>, name: string): string {
+	if (sym != null && sym.exportName != "") return sym.exportName;
 	const early = symExternOrImportName(sym, name);
 	if (early != "") return early;
 	const baseName = name;
@@ -563,6 +564,13 @@ test "mangledGlobalName module-qualified" {
 	const sym = makeSymbol("MAX", SymbolKind.Variable, noneType(), false);
 	sym.modulePath = "src/foo.ms";
 	assert mangledGlobalName(buildModuleNameRoots(), sym, "MAX") == "MAX__srcZfooOms";
+}
+
+test "mangledGlobalName gives an exported module let its export name" {
+	const sym = makeSymbol("err", SymbolKind.Variable, noneType(), true);
+	sym.modulePath = "src/foo.ms";
+	sym.exportName = "msErr";
+	assert mangledGlobalName(buildModuleNameRoots(), sym, "err") == "msErr";
 }
 
 test "a reference through an import alias names the global after its declaration" {

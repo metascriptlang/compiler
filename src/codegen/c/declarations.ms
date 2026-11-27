@@ -551,7 +551,8 @@ function genGlobalVar(g: CGen, node: Readonly<Node>): void {
 	// Slots that are not module globals keep a bare name that can repeat across modules —
 	// static linkage is what makes them collision-free; nothing outside this module can
 	// reference them.
-	const staticPfx = (isModuleSlot ? "" : "static ") + threadStorageOf(node.resolvedSym);
+	const libraryApi = isModuleSlot && node.resolvedSym!.exportName != "" && !isStdModule(g.modulePath, g.emissionFacts.moduleNameRoots!);
+	const staticPfx = (isModuleSlot ? "" : "static ") + (libraryApi ? "MS_LIB_EXPORT " : "") + threadStorageOf(node.resolvedSym);
 	// Literal initializers → fold to C global initializer. This makes the global
 	// READY at program load time instead of waiting for Init000 dispatch order.
 	// Critical for things like `const INITIAL_CAPACITY: int32 = 32;` — if left to

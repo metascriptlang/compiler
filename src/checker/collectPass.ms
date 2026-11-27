@@ -514,11 +514,23 @@ function exportNameMisuse(md: MacroInvocationData, decorated: Node): string {
 		return "@exportName takes at most one string literal: the C symbol name";
 	}
 	const fn = exportedFunctionOf(decorated);
-	if (fn == null) return "@exportName applies to a module-level function";
+	if (fn == null) return exportNameVariableMisuse(declOfStatement(decorated));
 	const fd = fn.data as FunctionDeclData;
 	if (routineFlagSet(fd.fnFlags).has(RoutineFlag.Extern)) return "@exportName defines a C symbol; an extern function binds one, name the import with `from \"c_name\"`";
 	if (isGenericFn(fd.fnFlags)) return "@exportName needs one C definition; a generic function has one per instantiation";
 	if (fd.fnBody == null) return "@exportName needs a function body";
+	return "";
+}
+
+function exportNameVariableMisuse(decl: Node): string {
+	if (decl.kind == NodeKind.ExternDecl) {
+		const kind = (decl.data as ExternDeclData).externKind;
+		if (kind == ExternKind.Let || kind == ExternKind.Const) return "@exportName defines a C symbol; an extern variable binds one, name the import with `from \"c_name\"`";
+	}
+	if (decl.kind != NodeKind.VariableDecl) return "@exportName applies to a module-level function or let";
+	const d = decl.data as VariableDeclData;
+	if (d.declKind == DeclKind.Const) return `@exportName gives C storage to read and write, and a const has none of its own: its readers use the value itself, so declare '${d.declName}' with let`;
+	if (d.declKind != DeclKind.Let) return "@exportName applies to a module-level function or let";
 	return "";
 }
 

@@ -1,6 +1,6 @@
 // Decorator accessor helpers — returns only primitives to avoid DRC cross-module Node lifecycle bugs.
 
-import { Node, NodeKind, NodeFlag, Symbol, SymbolKind, DecoratedDeclData, ExprStmtData, MacroInvocationData, StringLiteralData, FunctionDeclData, ExternDeclData, MethodDeclData, ConstructorDeclData, ExportDeclData, PropertyDeclData, BuiltinKind, backEdges } from "../ast/node";
+import { Node, NodeKind, NodeFlag, Symbol, SymbolKind, DecoratedDeclData, ExprStmtData, MacroInvocationData, StringLiteralData, FunctionDeclData, VariableDeclData, ExternDeclData, MethodDeclData, ConstructorDeclData, ExportDeclData, PropertyDeclData, BuiltinKind, backEdges } from "../ast/node";
 import { markUsedIn, CheckerContext, sgRecordSym, addError, findExportedSymbol } from "./context";
 import { lookupSymbol, routineFlagSet, RoutineFlag } from "./symbol";
 import { findChar } from "../utils/string";
@@ -187,8 +187,16 @@ function exportNameOf(dec: Node, decorated: Node): string {
 	}
 	if (md.macroArgs.length > 0) return "";
 	const fn = exportedFunctionOf(decorated);
-	if (fn == null) return "";
-	return (fn.data as FunctionDeclData).fnName;
+	if (fn != null) return (fn.data as FunctionDeclData).fnName;
+	const variable = exportedVariableOf(decorated);
+	return variable != null ? (variable.data as VariableDeclData).declName : "";
+}
+
+function exportedVariableOf(decorated: Node): Node | null {
+	let decl = decorated;
+	if (decl != null && decl.kind == NodeKind.ExportDecl) decl = (decl.data as ExportDeclData).exportedDecl;
+	if (decl == null || decl.kind != NodeKind.VariableDecl) return null;
+	return decl;
 }
 
 // Extract all decorator metadata from a DecoratedDecl node as primitives.
