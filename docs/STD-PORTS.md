@@ -131,9 +131,37 @@ Quoted from the arc's findings (taken at the commit named, not re-run now):
 | Buffer field ops, offset converted once under constant bounds (`fieldStart`, `std/core/buffer/index.cms`) | m1m `--release` and `--danger` alike: readUInt8 1.01-1.06, readUInt32LE 1.03-1.06, writeUInt32LE 0.87-1.00, readDoubleLE 0.94-1.01; rtx 0.75-1.07 | m1m default LTO, median of 9, load 4-5; rtx load 19-35, so its cells are noisy |
 
 The rows that stay above 1.0 are open work, not accepted loss: the card of the arc names them.
-Measured again on 2026-11-25 and still open in `--danger` and `--release` alike (m1m, load 11-24):
-`fill` 16 B 1.28-1.61 and 256 B 1.68-1.74, and the 16 B cells of the 4- and 8-byte field ops
-1.12-1.23 in the 34-op bench, where the one-op loops of the row above give 0.94-1.06 at 16 B; neither is traced.
+
+`fill` (2026-11-27, tree `4104f6871068`, `zprobe/fill2/final.sh`, old and new std interleaved in one
+run, median of 9). `Uint8Array.fill` used to round its range and its element through `number` and
+range-check each conversion; it now holds them as `int64` behind guards the compiler proves
+(`relativeWhole`, `wrapUint8` in `std/core/typed/core.ms`, pin `c/typedArrayFillIntegerDomain`), so
+`--release` emits no check in it. Against `ctlBufferFill` (integer arguments, no relative index):
+
+| host | 16 B before → after | 256 B before → after | 16 KiB after | `fill` inlined |
+|---|---|---|---|---|
+| rtx x86, load 3 | 1.28-1.45 → 1.06-1.20 | 1.29-1.43 → 1.05-1.18 | 0.99-1.03 | release-thin, danger-thin |
+| m1m arm64, load 12-18 | 1.29-1.63 → 1.27-1.42 | 1.65-1.74 → 1.31-1.48 | 1.03-1.04 | none |
+
+Against a C control with `fill`'s own contract (number arguments, relative index): rtx 0.97-1.04,
+m1m 1.00-1.40. Every cell left above 1.10 is one where clang keeps `fill` out of line: the same std
+inlines on x86 thin LTO and reads 0.99-1.08 there, and inlines nowhere on arm64. `@inline` cannot
+be written on an instance method (`inlineMemberMisuse`, `src/checker/decoratorHelpers.ms`); that
+is the open decision, not std's shape. Tried and dropped: an integer fast path in front of a slow
+path, 1.33-1.50 on m1m.
+
+The 16 B cells of the 4- and 8-byte field ops in the 34-op bench (1.09-1.23 on m1m) time the
+caller, not the op (2026-11-27, m1m, installed msc `2146a812ad9`, median of 9, load 3-16,
+`zprobe/cell16/`). A function that calls an op that can raise reads the thread-local error flag
+after it, and clang resolves the flag's address and the exception slot's once per call of that
+function, each an indirect call on macOS arm64 (0.52-0.62 ns each). The control's call site reads
+no flag, so a `sweep` of 2 or 4 ops carries two lookups the C arm lacks; per op the port runs
+21-22 instructions against the control's 26-27. With the same two reads in the C arm the cells read
+0.88-1.03 (`--lto=off` 0.89-0.91); with the sweep inlined into the timed loop 0.85-1.06. The one-op
+loops read 0.94-1.06 because there each arm has its own frame and the C arm saves three more
+register pairs. Measure a 16 B cell with the sweep inlined or with a control whose call site reads
+the flag. The second lookup is the store of the exception slot at the throw site (`genThrowStmt`,
+`src/codegen/c/statements.ms`), which clang hoists into the loop preheader; not changed here.
 
 base64 in `--release` against the pre-port codec (2026-11-25, `zprobe/b64/run.sh`, 1 B to 1 MiB):
 `encodeBase64` 0.97-1.04 on m1m and 0.84-1.06 on rtx, the bare kernel 0.88-1.02 and 0.83-1.06, the
@@ -143,11 +171,11 @@ the port's own A/B read 0.95 with static tables in their place.
 
 ## Runtime C inventory
 
-124 handwritten `.c` and `.h` files, 31436 lines, under `runtime/` excluding `freestanding/`
-(`git ls-files runtime | grep -E '\.(c|h)$' | grep -v freestanding`). By directory: crypto 43 files
-5394 lines, promise 19 / 7061, core 20 / 5228, io 5 / 2354, actor 4 / 3023, net 2 / 649, solana
-3 / 557, fs 3 / 444, compress 2 / 183, arbitrum 2 / 126, bigint 2 / 104, and 19 files at the top
-level. A file is **ported** (gone or reduced; the commit), **kept** (a named reason a MetaScript
+124 handwritten `.c` and `.h` files, 31325 lines, under `runtime/` excluding `freestanding/`
+(`git ls-files runtime | grep -E '\.(c|h)$' | grep -v freestanding`, recounted 2026-11-27 at tree
+`4104f6871068`). By directory: crypto 43 files 5394 lines, promise 19 / 7061, core 20 / 5117, io 5 /
+2354, actor 4 / 3023, net 2 / 649, solana 3 / 557, fs 3 / 444, compress 2 / 183, arbitrum 2 / 126,
+bigint 2 / 104, raiser 1, and 18 files at the top level. A file is **ported** (gone or reduced; the commit), **kept** (a named reason a MetaScript
 body cannot say), or **owned** by another arc (ask it first).
 
 ### Ported or reduced
@@ -181,7 +209,7 @@ path (`b5cfb104230`).
 
 | File (lines) | Reason |
 |---|---|
-| `fs/posix.c` 183, `fs/windows.c` 208 | `msFsCloneFile`: `FICLONE` needs `__has_include(<linux/fs.h>)`, which a `when` cannot test. `msFsReadDirEntries` and `msFsReadDirNames`: parked on card `2026-10-22-nullable-ptr-to-extern-tag-struct-emits-a-field-copy-hook` |
+| `fs/posix.c` 183, `fs/windows.c` 208, `fs/header.h` 53 (their prototypes, also included by `std/fs/index.cms` and `tools/managedToolchain`) | `msFsCloneFile`: `FICLONE` needs `__has_include(<linux/fs.h>)`, which a `when` cannot test. `msFsReadDirEntries` and `msFsReadDirNames`: parked on card `2026-10-22-nullable-ptr-to-extern-tag-struct-emits-a-field-copy-hook` |
 | `core/dragonbox.h` 673 | vendored table (Boost licence) plus four accessors; the algorithm is `std/core/number/digits.ms` |
 | `core/system.c` 533 | the codegen's raise ABI: the `msRaise*` family (cold, `_Noreturn`, variadic `msErrorf`), `msThrow`, `msMakeError`, `msErrorDestroy`, `msTestErrorFlag`, `msStringCopy`, `msStrLitConv`, futexes (Windows `GetProcAddress` pointers), the thread-local slots and `msErrorTypeInfo`. 24 `noreturn` uses, which `@exportName` cannot carry |
 | `core/string.c` 200 | allocation and append primitives of the string representation (`msStringNew`, `msStringPrepareAdd`, `msStringAppendSlow`, `msStringClear`, `msStringEquals`), whose C body only `core/array.c`, actor and header callers still use; `msStringParseFloat` is the one name C, JS and the Raiser bridge bind (strtod, `#ifndef MSOS_SOLANA`) |
@@ -192,6 +220,7 @@ path (`b5cfb104230`).
 | `core/testRunner.h` 31 | the C table `ms_test_main` takes and `msTestRaised` and `msTestRaise`; test builds only |
 | `compress/crc32.h` 177, `miniz_export.h` 6 | carry-less-multiply and CRC intrinsics, included by `std/compress/inflate.cms` and `deflate.cms`; the stub that empties the vendored miniz's export macros |
 | `raiser/bridge.h` 51 | a raw C function pointer in a struct, `dllexport` |
+| `promise/combinator.h` 415 | macros the codegen emits by name (`MS_PROMISE_ALL_FOR_TI`, `MS_PROMISE_FIRST_FOR`, `MS_DEFINE_FUTURE_THEN_BOXED` in `src/codegen/c/types.ms`); the MetaScript combinators sit on it through `combinatorMs.h` |
 | `promise/moduleEval.h` 45, `dispatch.h` 170 | layout pinned for the owned `dispatchFull.c`; raw function pointer `msModuleGuard`; asm macros |
 | `promise/dispatchMs.h` 65, `combinatorMs.h` 237, `moduleEvalMs.h` 143 | the field reads, macros and atomics under the MetaScript dispatcher, combinators and module evaluator (headers state it) |
 | `promise/dispatchEmcc.c` 47 | `emscripten_sleep` (JSPI suspends the wasm stack in it), the host import `msb_wake`, exported `msb_pump`, the `_Noreturn` refusal |
@@ -206,8 +235,8 @@ path (`b5cfb104230`).
 
 Ask the owner before porting.
 
-- `runtime-allocator`: `allocator.c` 1521, `allocatorPages.c` 261, `drc.c` 1218, `drc.h` 816,
-  `promise/pool.c` 1105, `promise/dispatchFull.c` 1836, `promise/awaitGroup.c` and `.h`,
+- `runtime-allocator`: `allocator.c` 1521 with `allocator.h` 90, `allocatorPages.c` 261, `drc.c` 1218, `drc.h` 816,
+  `promise/pool.c` 1105 with `promise/pool.h` 125, `promise/dispatchFull.c` 1836, `promise/awaitGroup.c` and `.h`,
   `promise/future.h`, `actor/*` (3023 lines), and the engines' core: `io/engine.h`,
   `engineReadiness.c`, `engineIOCP.c`, `engineUring.c`, `net/eventLoopUring.h` (their fs-watch
   halves are free). Each needs module-level thread-locals, now available, and moves with its C callers.
