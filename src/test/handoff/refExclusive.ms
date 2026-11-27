@@ -1,0 +1,68 @@
+import { compileToC, compileToJSWithStd } from "../helpers";
+
+const SHAPES = "class N { key: int32 = 7; kids: Vec<Owned<N>> = []; }\n"
+	+ "class R { pos: int32 = 0; buf: int32[] = [1]; child: N = new N(); items: Vec<int32> = [1, 2]; }\n"
+	+ "struct S { a: int32; b: int32; }\n"
+	+ "function setFirst(ref e: int32, n: int32): void { e = n; }\n"
+	+ "function seven(x: int32): int32 { return x; }\n";
+
+function errorsOnBothBackends(source: string): string {
+	let c: Result<string, string>;
+	try { c = compileToC(source); } catch (e) { return "C threw: " + (e as Error).message; }
+	let js: Result<string, string>;
+	try { js = compileToJSWithStd(source); } catch (e) { return "JS threw: " + (e as Error).message; }
+	return (c.ok ? "" : "C: " + c.error) + (js.ok ? "" : " JS: " + js.error);
+}
+
+function refusedTwice(source: string, fragment: string): string {
+	const errors = errorsOnBothBackends(source);
+	return errors.split(fragment).length == 3 ? "" : (errors == "" ? "C and JS compiled" : errors);
+}
+
+test "refExclusive: a ref to an element of an array the callee can reach and may resize is refused on every backend" {
+	const refused = [
+		{ name: "an element of a shared array parameter", body: "function g(xs: int32[], ref e: int32): void { xs.push(0); e = 5; }\nexport function run(a: int32[], b: int32[]): void { g(a, b[0]); }" },
+		{ name: "a shared array beside one of its elements", body: "function g(xs: int32[], ref e: int32): void { xs.push(0); e = 5; }\nexport function run(): void { const xs: int32[] = [1]; g(xs, xs[0]); }" },
+		{ name: "an element of a value array inside an object", body: "function g(ref e: int32, b: R): void { b.items.push(0); e = 5; }\nexport function run(a: R, b: R): void { g(a.items[0], b); }" },
+		{ name: "an element of a module-level array", body: "let G: Vec<int32> = [1];\nfunction ve(ref e: int32): void { G.push(0); e = 5; }\nexport function run(): void { ve(G[0]); }" },
+		{ name: "a field of a struct element", body: "class H { rows: Vec<S> = [{ a: 1, b: 2 }]; }\nfunction g(ref v: int32, b: H): void { b.rows.push({ a: 0, b: 0 }); v = 5; }\nexport function run(a: H, b: H): void { g(a.rows[0].a, b); }" },
+		{ name: "a local array and one of its elements, both by ref", body: "function g(ref xs: Vec<int32>, ref e: int32): void { xs.push(0); e = 5; }\nexport function run(): void { let xs: Vec<int32> = [1]; g(xs, xs[0]); }" },
+		{ name: "an owned array inside an object and one of its elements", body: "function g(ref xs: Vec<Owned<N>>, ref e: Owned<N>): int32 { xs.push(new N()); return e.key; }\nexport function run(): int32 { const h: Owned<N> = new N(); h.kids.push(new N()); return g(h.kids, h.kids[0]); }" },
+		{ name: "an element of a let array a closure of the function can grow", body: "function poke(ref e: int32, hook: () => void): void { hook(); e = 1; }\nexport function run(later: () => void): void { let xs: Vec<int32> = [1]; const grow = (): void => { xs.push(1); }; grow(); poke(xs[0], later); }" },
+	];
+	for (const item of refused) {
+		const why = refusedTwice(SHAPES + item.body, "can reach another way and may resize");
+		assert why == "", item.name + ": " + why;
+	}
+	const kept = [
+		{ name: "a field of an object", body: "export function run(): void { const r = new R(); setFirst(r.child.key, 1); }" },
+		{ name: "an element when the callee resizes nothing", body: "export function run(): void { const r = new R(); setFirst(r.items[0], 1); setFirst(r.buf[0], 2); }" },
+		{ name: "a shared array beside its element when the callee resizes nothing", body: "function g(xs: int32[], ref e: int32): void { e = xs.length as int32; }\nexport function run(): void { const xs: int32[] = [1]; g(xs, xs[0]); }" },
+		{ name: "an element of a local value array beside another array the callee grows", body: "function setAndPush(ref e: int32, other: int32[]): void { other.push(9); e = 6; }\nexport function run(): void { let mine: Vec<int32> = [0]; const other: int32[] = []; setAndPush(mine[0], other); }" },
+	];
+	for (const item of kept) {
+		const errors = errorsOnBothBackends(SHAPES + item.body);
+		assert errors == "", item.name + ": " + errors;
+	}
+}
+
+test "refExclusive: a later argument that resizes the array of a ref element is refused on every backend" {
+	const refused = [
+		{ name: "a nested call that grows the array by ref", body: "function grow(ref v: Vec<int32>): int32 { v.push(1); return 0; }\nexport function run(): void { let xs: Vec<int32> = [1]; setFirst(xs[0], grow(xs)); }" },
+		{ name: "a push on the array", body: "export function run(): void { let xs: Vec<int32> = [1]; setFirst(xs[0], xs.push(4) as int32); }" },
+		{ name: "a nested call that may resize the module-level array", body: "let G: Vec<int32> = [1];\nfunction grow(): int32 { G.push(0); return 1; }\nexport function run(): void { setFirst(G[0], grow()); }" },
+	];
+	for (const item of refused) {
+		const why = refusedTwice(SHAPES + item.body, "a later argument");
+		assert why == "", item.name + ": " + why;
+	}
+	const kept = [
+		{ name: "a later call that changes nothing", body: "export function run(): void { let xs: Vec<int32> = [1]; setFirst(xs[0], seven(7)); }" },
+		{ name: "a nested call that reads the array by ref", body: "function count(ref v: Vec<int32>): int32 { return v.length as int32; }\nexport function run(): void { let xs: Vec<int32> = [1]; setFirst(xs[0], count(xs)); }" },
+		{ name: "a later call beside a module-level scalar", body: "let g: int32 = 100;\nexport function run(): void { setFirst(g, seven(7)); }" },
+	];
+	for (const item of kept) {
+		const errors = errorsOnBothBackends(SHAPES + item.body);
+		assert errors == "", item.name + ": " + errors;
+	}
+}
