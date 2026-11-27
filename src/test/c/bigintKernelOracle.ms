@@ -1294,7 +1294,7 @@ test "multiply matches the oracle" {
 }
 
 test "multiply matches the oracle on long operands" {
-	assert sweepMultiply(longCases, 20, 70) == -1, "first differing case";
+	assert sweepMultiply(longCases, 20, 160) == -1, "first differing case";
 }
 
 test "multiplySchoolbook matches the oracle" {

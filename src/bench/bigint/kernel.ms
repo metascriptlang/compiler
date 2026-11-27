@@ -173,14 +173,14 @@ function rowMulMod(): void {
 	);
 }
 
-function rowMul(count: int32, direct: boolean): void {
-	const xs = operands(count);
-	const ys = operands(count);
+function rowMul(xCount: int32, yCount: int32, direct: boolean): void {
+	const xs = operands(xCount);
+	const ys = operands(yCount);
 	const xb = bigsOf(xs);
 	const yb = bigsOf(ys);
 	const rb = bigRing();
-	const rk = kernelRing(count * 2);
-	const label = direct ? "mul " + count.toString() + "x" + count.toString() + " schoolbook" : "mul " + count.toString() + "x" + count.toString();
+	const rk = kernelRing(xCount + yCount);
+	const label = "mul " + xCount.toString() + "x" + yCount.toString() + (direct ? " schoolbook" : "");
 	row(
 		label,
 		(n: int32) => { for (let i = 0; i < n; i++) rb[i & 7] = xb[i & 7] * yb[i & 7]; },
@@ -263,10 +263,12 @@ function rowAnd(): void {
 
 rowAdd();
 rowMulMod();
-rowMul(16, false);
-rowMul(32, false);
-rowMul(64, false);
-rowMul(64, true);
+rowMul(16, 16, false);
+rowMul(32, 32, false);
+rowMul(64, 64, false);
+rowMul(64, 64, true);
+rowMul(128, 128, false);
+rowMul(128, 40, false);
 rowDivide();
 rowShift();
 rowAnd();
