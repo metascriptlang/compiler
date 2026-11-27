@@ -263,9 +263,11 @@ function globalSlot(sym: Symbol): string {
 	return `G:${sym.modulePath}|${sym.name}|${sym.disamb}`;
 }
 
-function rootSlot(sym: Symbol): string | null {
+// A `ref` parameter's root names the type it points at, so a write elsewhere ends a borrow through it only
+// when the written slot could hold that place.
+function rootSlot(w: WriteEffects, sym: Symbol): string | null {
 	if (isModuleState(sym)) return globalSlot(sym);
-	return sym.symbolType != null && sym.symbolType.kind == TypeKind.Var ? REF_PARAM_ROOT_SLOT : null;
+	return sym.symbolType != null && sym.symbolType.kind == TypeKind.Var ? heldSlot(w, REF_PARAM_ROOT_SLOT, sym.symbolType) : null;
 }
 
 // Seen from a call or an assignment inside the routine, a write through its `ref` parameter lands where
@@ -1612,7 +1614,7 @@ function pathFromParams(w: WriteEffects, n: Node, params: Symbol[] | null, d: Lo
 
 export function stepSlot(w: WriteEffects, n: Node): string | null {
 	match (n.kind) {
-		NodeKind.Identifier => { return n.resolvedSym != null ? rootSlot(n.resolvedSym!) : null; },
+		NodeKind.Identifier => { return n.resolvedSym != null ? rootSlot(w, n.resolvedSym!) : null; },
 		NodeKind.MemberExpr => { return heldSlot(w, fieldSlot((n.data as MemberExprData).property), (n.data as MemberExprData).object.nodeType); },
 		NodeKind.ArrayAccess => { return heldSlot(w, ELEMENT_SLOT, (n.data as ArrayAccessData).array.nodeType); },
 		_ => { return null; },
@@ -1661,12 +1663,22 @@ function mayRelease(w: WriteEffects, written: string): boolean {
 	return value == null || !freesNothing(w, value);
 }
 
+// The value a written slot replaces, or for an append the elements it moves, holds the place a `ref` parameter
+// points at only when that value can own one of the place's type.
+function mayHoldPlace(w: WriteEffects, written: string, place: Type | null): boolean {
+	if (place == null) return true;
+	const holder = slotHolder(w, written);
+	const value = bareSlot(written) == APPEND_SLOT ? (holder != null && holder.kind == TypeKind.Array ? holder.typeReturn : null) : slotValueType(w, written);
+	return value == null || canOwn(w, place, value);
+}
+
 function mayWriteAny(w: WriteEffects, writes: WriteSummary, slots: string[]): boolean {
 	if (writes.unknown || writes.paramCalls.length > 0) return true;
 	if (slots.length > 0 && writes.slotSet.has(REF_PARAM_ROOT_SLOT)) return true;
 	for (const slot of slots) {
-		if (slot == REF_PARAM_ROOT_SLOT) {
-			if (writes.slots.some((written: string): boolean => mayRelease(w, written))) return true;
+		if (bareSlot(slot) == REF_PARAM_ROOT_SLOT) {
+			const place = slotHolder(w, slot);
+			if (writes.slots.some((written: string): boolean => mayRelease(w, written) && mayHoldPlace(w, written, place))) return true;
 			continue;
 		}
 		if (slot == ANY_HEAP_SLOT ? writes.slots.length > 0 : writes.slotSet.has(slot)) return true;
@@ -1683,7 +1695,7 @@ export function pathSlots(w: WriteEffects, n: Node, out: string[]): Symbol | nul
 	match (t.kind) {
 		NodeKind.Identifier => {
 			const sym = t.resolvedSym;
-			const slot = sym != null ? rootSlot(sym) : null;
+			const slot = sym != null ? rootSlot(w, sym) : null;
 			if (slot != null) out.push(slot!);
 			return sym;
 		},
@@ -1798,6 +1810,44 @@ export function addressedHoldersToKeep(w: WriteEffects, call: Node, defs: LocalD
 	return flags;
 }
 
+// The steps from a place's root: a field by name, an element as "[]"; null when a step is not a plain access.
+function accessSteps(n: Node, out: string[]): boolean {
+	const t = skipConvDfa(n);
+	match (t.kind) {
+		NodeKind.Identifier => { return true; },
+		NodeKind.MemberExpr => {
+			const md = t.data as MemberExprData;
+			if (!accessSteps(md.object, out)) return false;
+			out.push("." + md.property);
+			return true;
+		},
+		NodeKind.ArrayAccess => {
+			if (!accessSteps((t.data as ArrayAccessData).array, out)) return false;
+			out.push("[]");
+			return true;
+		},
+		NodeKind.HiddenDeref | NodeKind.HiddenAddr => { return accessSteps((t.data as HiddenDerefData).expr, out); },
+		NodeKind.CallExpr => {
+			if (loweredAccessStep(t) != ELEMENT_SLOT || !accessSteps((t.data as CallExprData).arguments[0], out)) return false;
+			out.push("[]");
+			return true;
+		},
+		_ => { return false; },
+	};
+}
+
+// Two places reached from one root are apart when their paths take different fields at the same step;
+// one that extends the other, or meets it at an element, may be the same place.
+function pathsMayOverlap(a: Node, b: Node): boolean {
+	const stepsA: string[] = [];
+	const stepsB: string[] = [];
+	if (!accessSteps(a, stepsA) || !accessSteps(b, stepsB)) return true;
+	for (let k = 0; k < stepsA.length && k < stepsB.length; k += 1) {
+		if (stepsA[k] != stepsB[k]) return stepsA[k] == "[]" || stepsB[k] == "[]";
+	}
+	return true;
+}
+
 export function borrowedArgsToCopy(w: WriteEffects, call: Node, defs: LocalDefs | null): boolean[] {
 	const isNew = call.kind == NodeKind.NewExpr;
 	const args = isNew ? (call.data as NewExprData).newArguments : (call.data as CallExprData).arguments;
@@ -1849,10 +1899,10 @@ export function borrowedArgsToCopy(w: WriteEffects, call: Node, defs: LocalDefs 
 	for (let i = 0; i < args.length; i += 1) {
 		if (!flags[i] || cstringSource(args[i]) != null) continue;
 		let keep = false;
-		for (let j = 0; j < args.length && !keep; j += 1) {
-			if (j != i && byAddress[j] && roots[i] != null && roots[j] === roots[i]) keep = true;
-		}
 		const held = viewSources(args[i], defs);
+		for (let j = 0; j < args.length && !keep; j += 1) {
+			if (j != i && byAddress[j] && roots[i] != null && roots[j] === roots[i] && pathsMayOverlap(held.length > 0 ? held[0] : args[i], args[j])) keep = true;
+		}
 		const reads = reachesCalleeByValue(w, call, held.length > 0 ? held[0] : args[i], i) ? slots[i] : addressSlots(slots[i]);
 		const immutable = slots[i].length > 0 && slots[i].every((slot: string): boolean => isImmutableEnvSlot(w, slot));
 		if (!keep && slots[i].length > 0 && !immutable) keep = partsMayWrite(w, writes, fieldReads[i].length > 0 ? reads.concat(fieldReads[i]) : reads);
