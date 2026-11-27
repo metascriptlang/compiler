@@ -5,8 +5,16 @@ import { repoPath, sources } from "./paths";
 const subject = option("subject", "the compiler the gate lanes test; the graph's own msc when unset", "");
 export const candidate: Arg = subject == "" ? msc : repoPath(subject);
 export const raiser: Arg[] = [candidate, "run", "--target=raiser"];
-export const laneLimit = option("laneLimit", "seconds a gate lane may run before its process tree is killed", 5400);
-export const laneRun = option("laneRun", "a name for this run of the lanes: a lane log is reused only by a build that gives the same name, by any build when unset", "");
+export const laneLimit = positiveOption(
+	"laneLimit",
+	"seconds a gate lane may run before it is killed",
+	5400,
+);
+export const laneRun = option(
+	"laneRun",
+	"reuse lane logs only within this named run; reuse across runs when unset",
+	"",
+);
 const killItsWindowsProcessTrees = `if [ -r "/proc/$lane/winpid" ]; then for w in $(ps | awk -v g="$lane" '$1 !~ /^[0-9]+$/ { $1 = ""; $0 = $0 } $3 == g { print $4 }'); do taskkill //T //F //PID "$w" >/dev/null 2>&1; done; fi; `;
 const withTrailer = 'limit=$1; shift; t0=$SECONDS; late=0; set -m; "$@" 2>&1 & lane=$!; set +m; while kill -0 "$lane" 2>/dev/null; do if [ $((SECONDS - t0)) -ge "$limit" ]; then late=1; ' + killItsWindowsProcessTrees + 'kill -KILL -- "-$lane" 2>/dev/null; break; fi; sleep 0.2; done; wait "$lane" 2>/dev/null; rc=$?; kill -KILL -- "-$lane" 2>/dev/null; [ $late = 0 ] || printf "\\nTIMEOUT after %ss, process tree killed\\n" "$limit"; printf "\\nSECS=%d\\nRC=%d\\nEND\\n" $((SECONDS - t0)) $rc';
 
@@ -18,13 +26,52 @@ function testModeFlagsOf(mode: string): string[] {
 	throw new Error(`-DtestMode=${mode}: a test lane builds its binaries as release or debug`);
 }
 
-const selected = option("lanes", "the gate lanes to run, comma-separated; every lane when unset", "");
+const selected = option(
+	"lanes",
+	"the gate lanes to run, comma-separated; every lane when unset",
+	"",
+);
+const requested = selected == "" ? [] : selected.split(",");
+const scheduled: string[] = [];
 export const lanes = writeFiles();
 const noColourVariable = ["suite", "tests", "fmt", "cache", "crypto", "tools"];
 
+export function positiveOption(
+	name: string,
+	description: string,
+	fallback: int32,
+): int32 {
+	const value = option(name, description, fallback);
+	if (!(value >= 1 && value <= 2147483647 && value == Math.floor(value))) {
+		throw new Error(`-D${name}=${value}: expected a positive int32`);
+	}
+	return value as int32;
+}
+
+function laneGroup(name: string): string {
+	return name.split(".")[0];
+}
+
 export function wanted(name: string): boolean {
-	const names = selected.split(",");
-	return selected == "" || names.includes(name) || names.includes(name.split(".")[0]);
+	return requested.length == 0 || requested.includes(name) ||
+		requested.includes(laneGroup(name));
+}
+
+export function validateLaneSelection(): void {
+	for (const name of requested) {
+		if (!scheduled.some((lane: string): boolean =>
+			lane == name || laneGroup(lane) == name,
+		)) {
+			throw new Error(`-Dlanes: '${name}' selects no enabled gate node`);
+		}
+	}
+}
+
+export function addLaneLog(name: string, node: Command): LazyPath {
+	scheduled.push(name);
+	const log = node.captureStdOut();
+	lanes.addCopyFile(log, `${name}.log`);
+	return log;
 }
 
 const testsLaneMeasuredPeak = 6728 * 1024 * 1024;
@@ -38,7 +85,7 @@ export function bounded(
 	command: Arg[],
 	env: Record<string, Arg>,
 	inputs: LazyPath[],
-	limit: number = laneLimit,
+	limit: float64 = laneLimit,
 ): Command {
 	const colour: Arg[] = noColourVariable.includes(lane) ? ["-u", "NO_COLOR"] : ["NO_COLOR=1"];
 	if (laneRun != "") colour.push(`LANE_RUN=${laneRun}`);
@@ -54,8 +101,8 @@ export function laneNode(
 	env: Record<string, Arg> = {},
 	inputs: LazyPath[] = sources,
 ): Command {
-	const node = bounded(name.split(".")[0], `lane ${name}`, command, env, inputs);
-	lanes.addCopyFile(node.captureStdOut(), `${name}.log`);
+	const node = bounded(laneGroup(name), `lane ${name}`, command, env, inputs);
+	addLaneLog(name, node);
 	return node;
 }
 

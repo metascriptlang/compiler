@@ -1,5 +1,5 @@
 import { Arg, LazyPath, mscExe, option, UpdateSourceFiles, updateSourceFiles } from "std/build";
-import { bounded, candidate, laneLimit, raiser, testModeFlags } from "./laneGraph";
+import { bounded, candidate, laneLimit, positiveOption, raiser, testModeFlags } from "./laneGraph";
 import { repoPath, sources } from "./paths";
 import { corpusRunner } from "./tests";
 
@@ -30,13 +30,18 @@ function rerunEnv(lane: string, subjects: string[], run: number, corpusRaiser: n
 
 export function makeReruns(corpusRaiser: number): UpdateSourceFiles {
 	const rerun = option("rerun", "the new reds a gate runs again, as <lane>=<subject>,<subject>;<lane>=<subject>", "");
-	const rerunCount = option("rerunCount", "how many times each of them runs, one after another", 3);
+	const rerunCount = positiveOption(
+		"rerunCount",
+		"how many times each of them runs, one after another",
+		3,
+	);
 	const reruns = updateSourceFiles();
 	const rerunBase = option("rerunBase", "the commit of main that runs the same reruns, in a checkout of it at out/gate-main", "");
 	const rerunSpecs = rerun.split(";").filter((s: string): boolean => s != "");
 	if (rerunSpecs.length > 0 && rerunBase != "") {
 		const sameReruns: Arg[] = ["bash", "-c", inMainsCheckout, "main", rerunBase, mscExe(), "--colors=off", `-Drerun=${rerun}`, `-DrerunCount=${rerunCount}`, `-DlaneLimit=${laneLimit}`];
-		const main = bounded("main", "rerun on main", sameReruns, {}, [], 1800 + laneLimit * rerunCount * rerunSpecs.length);
+		const limit = 1800 + (laneLimit as float64) * rerunCount * rerunSpecs.length;
+		const main = bounded("main", "rerun on main", sameReruns, {}, [], limit);
 		main.hasSideEffects = true;
 		reruns.addCopyFileToSource(main.captureStdOut(), repoPath("out/reruns/main.log"));
 	}
