@@ -693,15 +693,20 @@ export function fillByte(this buf: Buffer, value: number, start: number, end: nu
 
 // --- Single-byte search (by value, not by string needle) ---
 
-// The early miss computes its -1 so clang cannot fold both misses into one float constant: shared,
-// arm64 held -1.0 in a callee-saved register across memchr (2-3x slower than C on short buffers),
-// and a miss routed through memchr's null instead cost x86 an extra jump per search (1.12-1.16x).
+@noinline
+function byteSearchWide(this buf: Buffer, value: number, byteOffset: number): int64 {
+	const rest = value % 256;
+	return buf.byteSearchIndex(rest == rest ? rest : 0, byteOffset);
+}
+
 function byteSearchIndex(this buf: Buffer, value: number, byteOffset: number): int64 {
-	const offset = byteOffset as int64;
-	const start = offset < 0 ? 0 : offset;
+	if (!(value >= -9007199254740991 && value <= 9007199254740991)) return buf.byteSearchWide(value, byteOffset);
 	const length = buf.byteCount();
+	let start: int64 = 0;
+	if (byteOffset >= 0 && byteOffset <= 9007199254740991) start = byteOffset as int64;
+	else if (byteOffset > 0) start = length;
+	if (start < 0 || start >= length) return -1;
 	const bytes = buf.bytePointer();
-	if (start >= length) return (length - start - 1) >> 63;
 	const found = cMemchr(
 		bytes + start,
 		((value as int64) as uint8) as int32,
@@ -714,12 +719,23 @@ export function indexOf(this buf: Buffer, value: number, byteOffset: number): nu
 	return buf.byteSearchIndex(value, byteOffset) as number;
 }
 
+@noinline
+function lastIndexOfWide(this buf: Buffer, value: number, byteOffset: number): number {
+	const rest = value % 256;
+	return buf.lastIndexOf(rest == rest ? rest : 0, byteOffset);
+}
+
 export function lastIndexOf(this buf: Buffer, value: number, byteOffset: number): number {
+	if (!(value >= -9007199254740991 && value <= 9007199254740991)) return buf.lastIndexOfWide(value, byteOffset);
 	const length = buf.byteCount();
-	const offset = byteOffset as int64;
+	if (length <= 0) return -1;
 	const needle = (value as int64) as uint8;
 	const bytes = buf.bytePointer();
-	let at = offset < 0 || offset >= length ? length - 1 : offset;
+	let at = length - 1;
+	if (byteOffset >= 0 && byteOffset <= 9007199254740991) {
+		const from = byteOffset as int64;
+		if (from < length) at = from;
+	}
 	while (at >= 0 && bytes[at] != needle) at -= 1;
 	return at as number;
 }
@@ -1062,9 +1078,10 @@ export function swap16(this buf: Buffer): void {
 }
 
 export function swap32(this buf: Buffer): void {
-	const count = buf.swapWordCount(4);
-	if (count == 0) return;
 	const words = buf.bytePointer() as Ptr<uint32>;
+	const length = buf.byteCount();
+	if (length % 4 != 0) return;
+	const count = length / 4;
 	for (let i: int64 = 0; i < count; i++) words[i] = byteSwap32(words[i]);
 }
 

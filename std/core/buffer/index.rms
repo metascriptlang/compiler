@@ -236,11 +236,18 @@ export function fillByte(this buf: Buffer, value: number, start: number, end: nu
 	for (let i = from; i < to; i++) bufBytes[i] = byte;
 }
 
+function searchByte(value: number): uint8 {
+	const rest = value % 256;
+	return rest == rest ? (((rest as int64) & 255) as uint8) : 0;
+}
+
 function byteSearchIndex(buf: Buffer, value: number, byteOffset: number): int64 {
 	const bufBytes: Span<uint8> = buf;
-	const offset = byteOffset as int64;
-	const needle = (((value as int64) & 255) as uint8);
-	for (let i = offset < 0 ? 0 : offset; i < bufBytes.length; i++) {
+	const length = bufBytes.length as int64;
+	let start: int64 = byteOffset > 0 ? length : 0;
+	if (byteOffset >= 0 && byteOffset <= 9007199254740991) start = byteOffset as int64;
+	const needle = searchByte(value);
+	for (let i = start; i < length; i++) {
 		if (bufBytes[i] == needle) return i;
 	}
 	return -1;
@@ -253,9 +260,9 @@ export function indexOf(this buf: Buffer, value: number, byteOffset: number): nu
 export function lastIndexOf(this buf: Buffer, value: number, byteOffset: number): number {
 	const bufBytes: Span<uint8> = buf;
 	const length = bufBytes.length as int64;
-	const offset = byteOffset as int64;
-	const needle = (((value as int64) & 255) as uint8);
-	let at = offset < 0 || offset >= length ? length - 1 : offset;
+	const needle = searchByte(value);
+	let at = length - 1;
+	if (byteOffset >= 0 && byteOffset <= 9007199254740991 && (byteOffset as int64) < length) at = byteOffset as int64;
 	while (at >= 0 && bufBytes[at] != needle) at -= 1;
 	return at as number;
 }
