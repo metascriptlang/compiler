@@ -604,8 +604,8 @@ function stringHelperLines(): string[] {
 
 const OBJECT_RESULT = "msb_rs_i";
 
-function takenBody(f: BoundaryFunction, call: string, take: string): string[] {
-	const lines = [`const r = ${call};`];
+function takenBody(f: BoundaryFunction, call: string, take: string, binding: string = "const"): string[] {
+	const lines = [`${binding} r = ${call};`];
 	if (f.resultNullable) {
 		lines.push("if (r != null) {");
 		lines.push("\t" + take);
@@ -816,10 +816,9 @@ function wrapperLines(
 			}
 		},
 		BoundaryKind.Vec => {
-			const take = isRows(f.result, f.resultElement)
-				? rowsOut(f, prefix)
-				: vecTake(f.resultElement);
-			guardedExport(f, sig, keeps, "void", takenBody(f, call, take), "", cells, backs)
+			const rows = isRows(f.result, f.resultElement);
+			const take = rows ? rowsOut(f, prefix) : vecTake(f.resultElement);
+			guardedExport(f, sig, keeps, "void", takenBody(f, call, take, rows ? "const" : "let"), "", cells, backs)
 		},
 		BoundaryKind.Typed => {
 			const take = `msbTyped${f.resultClass}(r, "${f.name}");`;

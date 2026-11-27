@@ -268,7 +268,7 @@ test "wasm entry: a Vec parameter adopts the payload JS wrote, a Vec result is h
 	assert s.includes("function msbVecFrom_float32(block: uint32, len: int32): Vec<float32> {\n\tlet out: Vec<float32>;\n\tmsbAdoptVec(out out, block as uint64, len as int64);\n\treturn out;\n}");
 	assert s.split("#define msbAdoptVec(").length == 2;
 	assert s.includes("export function msb_calc_scale(xsPtr: uint32, xsLen: int32, k: float32): void {");
-	assert s.includes("\tconst r = msbm0_scale(msbVecFrom_float32(xsPtr, xsLen), k);");
+	assert s.includes("\tlet r = msbm0_scale(msbVecFrom_float32(xsPtr, xsLen), k);");
 	assert s.includes("\tmsb_rv((r as Span<uint16>) as Ptr<void> as uint64 as int32, r.length as int32);");
 	assert e.jsLibrary.includes("\tmsb_rv: (a0, a1) => Module['msb'].takes.pop()(a0, a1),");
 	assert e.exportedFunctions.join(",") == "_msb_calc_scale,_malloc,_free,_MsMain";
@@ -418,7 +418,7 @@ test "wasm entry: a nullable string crosses with a flag, and a nullable string r
 test "wasm entry: a nullable Vec parameter is rebuilt only when present and a nullable Vec result skips msb_rv when absent" {
 	const s = nullableEntryFor(["headOr", "upTo"]).source;
 	assert s.includes("export function msb_calc_headOr(xsSome: int32, xsPtr: uint32, xsLen: int32): int32 {\n\ttry {\n\t\treturn msbm0_headOr((xsSome != 0 ? msbVecFrom_int32(xsPtr, xsLen) : null));\n\t} catch (e) {\n\t\tmsbEscape(e.message);\n\t\treturn 0;\n\t}\n}");
-	assert s.includes("export function msb_calc_upTo(n: int32): void {\n\ttry {\n\t\tconst r = msbm0_upTo(n);\n\t\tif (r != null) {\n\t\t\tmsb_rv((r as Span<float32>) as Ptr<void> as uint64 as int32, r.length as int32);\n\t\t}\n\t} catch (e) {\n\t\tmsbEscape(e.message);\n\t}\n}");
+	assert s.includes("export function msb_calc_upTo(n: int32): void {\n\ttry {\n\t\tlet r = msbm0_upTo(n);\n\t\tif (r != null) {\n\t\t\tmsb_rv((r as Span<float32>) as Ptr<void> as uint64 as int32, r.length as int32);\n\t\t}\n\t} catch (e) {\n\t\tmsbEscape(e.message);\n\t}\n}");
 	assert s.includes("msbRetSome") == false;
 }
 
