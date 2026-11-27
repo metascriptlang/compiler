@@ -1,0 +1,21 @@
+import { corpusTallyAdd, corpusTallyRead, corpusDoubledRead, corpusMarkSet, corpusMarkRead } from "./native.h";
+
+export function tallyAdd(by: int32): void {
+	corpusTallyAdd(by);
+}
+
+export function tallyRead(): int32 {
+	return corpusTallyRead();
+}
+
+export function doubledRead(): int32 {
+	return corpusDoubledRead();
+}
+
+export function markSet(n: int32): void {
+	corpusMarkSet(n);
+}
+
+export function markRead(): int32 {
+	return corpusMarkRead();
+}
