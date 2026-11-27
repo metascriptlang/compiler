@@ -45,6 +45,7 @@ import "./exportSymbols";
 import "./extensionExportNames";
 import "./fsRemoveAll";
 import "./fsCopyFile";
+import "./execFileResolution";
 import "./cryptoX25519Assurance";
 import "./cryptoX25519Pilot";
 import "./cryptoX25519Wipe";

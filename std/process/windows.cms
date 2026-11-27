@@ -13,7 +13,7 @@ when (windows) {
 		ExecFileResult, CHILD_OK, CHILD_ENDED, CHILD_TIMEOUT, CHILD_PIPE_CLOSED, CHILD_OVERFLOW, CHILD_ERROR,
 		CHILD_BUFFER_CAP, SPAWN_MERGE_STDERR, SPAWN_OWN_GROUP,
 	} from "./outcome";
-	import { windowsCommandLine, quotedCommandLine, runsThroughCmd } from "./winCommandLine";
+	import { windowsCommandLine, runsThroughCmd } from "./winCommandLine";
 
 	extern type Dword: uint32 from "DWORD";
 	extern struct SecurityAttributes from "SECURITY_ATTRIBUTES" {
@@ -433,16 +433,18 @@ when (windows) {
 		return code;
 	}
 
-	// Inherits stdio and the environment; the exit code, or -1 when it never ran.
-	// lpApplicationName takes `path` with forward slashes as written.
+	// Inherits stdio and the environment; the exit code, or -1 when it never ran. The program resolves as in
+	// captureArgv: through CreateProcessW's search of the first token, which tries `.exe` and takes the slashes as backslashes.
 	export function runInherited(path: string, args: Readonly<string[]>): number {
 		if (runsThroughCmd(path)) return -1;
-		const full = quotedCommandLine(path, args);
-		let si = startupA(GetStdHandle(STD_INPUT_HANDLE), GetStdHandle(STD_OUTPUT_HANDLE), GetStdHandle(STD_ERROR_HANDLE));
+		const wideLine = wideOf(windowsCommandLine(path, args), false);
+		if (wideLine == null) return -1;
+		let si = startupW(GetStdHandle(STD_INPUT_HANDLE), GetStdHandle(STD_OUTPUT_HANDLE), GetStdHandle(STD_ERROR_HANDLE));
 		let info = noProcess();
 		msSpawnLockTake();
-		const ok = CreateProcessA(path as cstring, (full as cstring) as Ptr<uint8>, null, null, 1, 0, null, null, si, info) != 0;
+		const ok = CreateProcessW(null, wideLine, null, null, 1, 0, null, null, si, info) != 0;
 		msSpawnLockRelease();
+		freeWide(wideLine);
 		if (!ok) return -1;
 		return reap(info) as number;
 	}

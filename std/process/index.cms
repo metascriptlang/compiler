@@ -115,10 +115,10 @@ function finished(command: string, r: ExecFileResult): Result<string, ProcessErr
 }
 
 // Run a binary directly (no shell). Mirrors Node.js `child_process.execFile`:
-// path is taken literally (no PATH search — use `findOnPath` first if needed),
-// args are passed as argv (POSIX) or assembled with MS-CRT quoting (Windows).
-// On Windows this bypasses cmd.exe entirely, so forward-slash paths like
-// "out/debug/hello.exe" work without normalization. Stdio inherits the parent.
+// path resolves as in `execFileCapture`; args are passed as argv (POSIX) or assembled with MS-CRT quoting
+// (Windows), where the program may be named without its `.exe`. On Windows this bypasses cmd.exe entirely,
+// so forward-slash paths like "out/debug/hello.exe" work without normalization. Stdio inherits the parent.
+// The result is the exit code, or -1 when the program never ran.
 export function execFile(path: string, args: string[] = []): number {
 	return runInherited(path, args);
 }
