@@ -1074,7 +1074,7 @@ reruns_through_graph() {
 triage_side() {
   local lane=$1 tree=$2 cmp=$3 bld=$4 runs=$6 out=$7 csv i log rc f graph=0
   csv=$(while IFS= read -r f; do triage_subject "$lane" "$f"; done <"$5" | sort -u | paste -sd, -)
-  : >"$out"
+  : >"$out"; : >"$out.unran"
   ! through_graph "$lane" || { graph=1; reruns_through_graph "$lane" "$tree" "$cmp" "$bld" "$csv" "$runs" || return 1; }
   for ((i = 1; i <= runs; i++)); do
     log="$out.$i"
@@ -1104,10 +1104,17 @@ triage_side() {
     (TOP=$tree; reds_of "$lane" "$log" "$rc") >"$log.reds"
     if [ "$rc" -ne 0 ] && [ ! -s "$log.reds" ]; then printf 'triage: run %s in %s: exit %s with no named failure\n' "$i" "$tree" "$rc"; return 1; fi
     for f in ${csv//,/ }; do
-      grep -F -- "$f" "$log" >/dev/null || { printf 'triage: run %s in %s never ran %s\n' "$i" "$tree" "$f"; return 1; }
+      grep -F -- "$f" "$log" >/dev/null || { printf 'triage: run %s in %s never ran %s\n' "$i" "$tree" "$f"; echo "$f" >>"$out.unran"; }
     done
     cat "$log.reds" >>"$out"
   done
+}
+
+# lane triage unran: the names of triage whose subject some rerun never ran; a name absent from both sides' reds would
+# otherwise be judged "red 0/N on this candidate" and leave the slice, while it never ran at all (q1127214452-rtx)
+triage_unran() {
+  local f
+  while IFS= read -r f; do triage_subject "$1" "$f" | grep -qxF -f "$3" && printf '%s\n' "$f"; done <"$2"
 }
 
 # lane: moves the new reds that are not the slice's from $OUT/<lane>.new to $OUT/<lane>.notyours
@@ -1128,6 +1135,12 @@ triage_lane() {
   wait "$slice"; slice=$?; wait "$main"; main=$?
   rm -rf "$d/out/corpus" "$d/out/hcr" "$d.lock"
   if [ "$slice" -ne 0 ] || [ "$main" -ne 0 ]; then say "  triage: a rerun could not judge ($OUT/$lane.triage.log), so the new reds stay the slice's"; return 0; fi
+  sort -u "$OUT/$lane.tri.slice.unran" "$OUT/$lane.tri.main.unran" | grep . >"$OUT/$lane.unran"
+  if [ -s "$OUT/$lane.unran" ]; then
+    triage_unran "$lane" "$OUT/$lane.triage" "$OUT/$lane.unran" >"$OUT/$lane.unjudged"
+    say "  triage: a rerun never ran $(paste -sd' ' "$OUT/$lane.unran"), so $(grep -c . "$OUT/$lane.unjudged" | tr -d ' ') red(s) of it stay the slice's"
+    grep -vxF -f "$OUT/$lane.unjudged" "$OUT/$lane.triage" >"$OUT/$lane.triage.next"; mv "$OUT/$lane.triage.next" "$OUT/$lane.triage"
+  fi
   triage_judge "$OUT/$lane.triage" "$OUT/$lane.tri.main" "$OUT/$lane.tri.slice" "$TRIAGE_RUNS" >"$OUT/$lane.notyours"
   : >"$OUT/$lane.judged"
   cut -f1 "$OUT/$lane.notyours" | grep -vxF -f - "$OUT/$lane.new" >"$OUT/$lane.new.next"
@@ -1161,6 +1174,11 @@ triage_self_test() (
     || { echo "FAIL triage: a corpus rerun through the build graph: $got"; bad=1; }
   triage_side hcr "$d/tree" "$d/hcr" "$d/hcr" "$d/hcrNew" 1 "$d/hcrTri" >/dev/null && [ "$(cat "$d/hcrTri")" = hcrFirst ] \
     || { echo "FAIL triage: an hcr rerun of two names, the first red, judged '$(cat "$d/hcrTri" 2>/dev/null)', want hcrFirst with hcrSecond run"; bad=1; }
+  printf '%s\n' 'guardRed [drc]' 'inRunner' >"$d/guardNew"
+  printf '#!/bin/bash\necho "FAIL guardRed [drc]: still red"\nexit 1\n' >"$d/guard"; chmod +x "$d/guard"
+  got=$(triage_side guard "$d/tree" "$d/guard" "$d/guard" "$d/guardNew" 1 "$d/guardTri" >/dev/null; echo "rc=$?|$(paste -sd, "$d/guardTri")|$(paste -sd, "$d/guardTri.unran")|$(triage_unran guard "$d/guardNew" "$d/guardTri.unran" | paste -sd, -)")
+  [ "$got" = 'rc=0|guardRed [drc]|inRunner|inRunner' ] \
+    || { echo "FAIL triage: a guard rerun that never runs one name still judges the others and keeps that one the slice's: $got"; bad=1; }
   return $bad
 )
 
