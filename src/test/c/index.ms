@@ -30,6 +30,7 @@ import "./int64Literal";
 import "./constFoldOrder";
 import "./bigintChecker";
 import "./bigintCopyDuplicates";
+import "./bigintKernelOracle";
 import "./rangeCheckPolicy";
 import "./nominalFit";
 import "./structFieldDecorators";
