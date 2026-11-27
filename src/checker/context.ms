@@ -2102,6 +2102,13 @@ export function addError(ctx: CheckerContext, msg: string, line: int32, col: int
 	ctx.errors.push({ message: msg, line, column: col, endLine: 0, endColumn: 0, fatal: false, severity: Severity.Error, tags: 0 });
 }
 
+export function addOnce(ctx: CheckerContext, message: string, at: Node): void {
+	for (const e of ctx.errors) {
+		if (e.line == at.location.line && e.column == at.location.column && e.message == message) return;
+	}
+	addError(ctx, message, at.location.line, at.location.column);
+}
+
 // error with explicit end column — underlines a range (e.g., full identifier)
 export function addErrorRange(ctx: CheckerContext, msg: string, line: int32, col: int32, endCol: int32): void {
 	ctx.errors.push({ message: msg, line, column: col, endLine: 0, endColumn: endCol, fatal: false, severity: Severity.Error, tags: 0 });

@@ -2,16 +2,17 @@ import {
 	Node, NodeKind, Symbol, SymbolKind, FlowNode, FlowFlag, FlowList,
 	IdentifierData, BinaryExprData, MoveExprData, OutExprData, CallExprData, NewExprData,
 	HiddenDerefData, HiddenStdConvData, ArrayLiteralData, ObjectLiteralData, SpreadExprData,
-	TypeAssertionData, UpdateExprData, Type, TypeKind, BlockStmtData, ProgramData,
+	UpdateExprData, Type, TypeKind, BlockStmtData, ProgramData,
 	FunctionDeclData, MethodDeclData, ConstructorDeclData, ArrowFunctionData, FunctionExprData, MemberExprData, ArrayAccessData, TestDeclData,
 } from "../ast/node";
 import { forEachChild } from "../ast/visitor";
 import { isAssignOp } from "../ast/operators";
-import { CheckerContext, LockedMove, addError } from "./context";
-import { Overlap, Place, PlaceScope, StepKind, overlap, placeOf, placeScope, readsMovedValueThroughOwnCount } from "./places";
+import { CheckerContext, LockedMove, addOnce } from "./context";
+import { Overlap, Place, PlaceScope, StepKind, overlap, placeOf, placeScope, readsMovedValueThroughOwnCount, pathBase, pathText } from "./places";
 import { routineBody } from "./effects";
 import { hasFlag, SymbolFlag } from "./symbol";
 import { isSinkTypeForParam } from "./types";
+import { passesByAddress, checkCallExclusivity } from "./refExclusive";
 
 export interface MoveEvent {
 	at: Node;
@@ -35,6 +36,8 @@ export class MoveScan {
 	firstOrder = new HashMap<Node, int32>();
 	moved = new HashSet<Symbol>();
 	reads = new HashMap<Symbol, Node[]>();
+	byAddress: Node[] = [];
+	byAddressIn: (Node | null)[] = [];
 	order = new HashMap<Node, int32>();
 	next: int32 = 0;
 	writes = new HashSet<Node>();
@@ -111,6 +114,12 @@ function collectMoves(node: Node | null, scan: MoveScan, routines: Node[]): void
 				scan.faults.push({ at: arg!, why });
 			} else if (arg != null) {
 				take(scan, arg);
+			}
+		},
+		NodeKind.CallExpr => {
+			if (passesByAddress(node)) {
+				scan.byAddress.push(node);
+				scan.byAddressIn.push(routines.length > 0 ? routines[routines.length - 1] : null);
 			}
 		},
 		_ => {},
@@ -266,13 +275,6 @@ export function reachingMove(scan: MoveScan, read: Node, events: HashMap<FlowNod
 	return null;
 }
 
-function addOnce(ctx: CheckerContext, message: string, at: Node): void {
-	for (const e of ctx.errors) {
-		if (e.line == at.location.line && e.column == at.location.column && e.message == message) return;
-	}
-	addError(ctx, message, at.location.line, at.location.column);
-}
-
 function eventsOf(scan: MoveScan, sym: Symbol): HashMap<FlowNode, MoveEvent[]> {
 	const out = new HashMap<FlowNode, MoveEvent[]>();
 	for (const t of scan.moves) {
@@ -293,6 +295,20 @@ function report(ctx: CheckerContext, taker: MoveEvent, read: Node): void {
 	addOnce(ctx, `cannot move '${name}': variable is still used after this point (read at ${read.location.line}:${read.location.column}); assign it a new value before reading it again`, taker.at);
 }
 
+function checkByAddressCalls(ctx: CheckerContext, root: Node, scan: MoveScan): void {
+	const scopes = new HashMap<Node, PlaceScope>();
+	for (let i = 0; i < scan.byAddress.length; i += 1) {
+		const routine = scan.byAddressIn[i];
+		const key = routine != null ? routine : root;
+		let scope = scopes.get(key);
+		if (scope == null) {
+			scope = routine != null ? placeScope(routine, routineBody(routine)) : placeScope(null, root);
+			scopes.set(key, scope);
+		}
+		checkCallExclusivity(ctx, scope, scan.byAddress[i]);
+	}
+}
+
 export function checkMovesIn(ctx: CheckerContext, root: Node | null): void {
 	if (root == null) return;
 	const scan = new MoveScan();
@@ -300,6 +316,7 @@ export function checkMovesIn(ctx: CheckerContext, root: Node | null): void {
 	for (const f of scan.faults) {
 		addOnce(ctx, `cannot move '${(f.at.data as IdentifierData).name}': ${f.why}`, f.at);
 	}
+	checkByAddressCalls(ctx, root, scan);
 	const locked = ctx.lockedMoves;
 	ctx.lockedMoves = [];
 	if (scan.moves.length == 0 && locked.length == 0) return;
@@ -323,30 +340,10 @@ export function checkMovesIn(ctx: CheckerContext, root: Node | null): void {
 	}
 }
 
-function pathBase(n: Node): Node | null {
-	return match (n.kind) {
-		NodeKind.MemberExpr => (n.data as MemberExprData).object,
-		NodeKind.ArrayAccess => (n.data as ArrayAccessData).array,
-		NodeKind.TypeAssertion => (n.data as TypeAssertionData).asExpr,
-		NodeKind.HiddenDeref | NodeKind.HiddenAddr => (n.data as HiddenDerefData).expr,
-		NodeKind.HiddenStdConv | NodeKind.HiddenSubConv => (n.data as HiddenStdConvData).convExpr,
-		_ => null,
-	};
-}
-
 function rootIdentOf(n: Node | null): Node | null {
 	let at = n;
 	while (at != null && at.kind != NodeKind.Identifier) at = pathBase(at);
 	return at;
-}
-
-function pathText(n: Node): string {
-	return match (n.kind) {
-		NodeKind.Identifier => (n.data as IdentifierData).name,
-		NodeKind.MemberExpr => pathText((n.data as MemberExprData).object) + "." + (n.data as MemberExprData).property,
-		NodeKind.ArrayAccess => pathText((n.data as ArrayAccessData).array) + "[…]",
-		_ => pathBase(n) != null ? pathText(pathBase(n)!) : "…",
-	};
 }
 
 interface PathRead {

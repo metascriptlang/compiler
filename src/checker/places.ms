@@ -565,6 +565,60 @@ function overlapIn(a: Place, b: Place, lockBias: boolean, reach: boolean): Overl
 	return a.steps.length < b.steps.length ? Overlap.Contains : Overlap.Inside;
 }
 
+export interface BufferSlot {
+	elem: Type | null;
+	shared: boolean;
+}
+
+function arrayHeld(t: Type | null): Type | null {
+	const h = held(t);
+	return h != null && h.kind == TypeKind.Ref && h.typeReturn != null ? held(h.typeReturn) : h;
+}
+
+function reachedByOthers(p: Place, before: int32): boolean {
+	for (let k = 0; k < before; k += 1) {
+		if (p.steps[k].kind == StepKind.Deref) return true;
+	}
+	return p.rootKind != RootKind.Local && p.rootKind != RootKind.Temp && p.rootKind != RootKind.SinkParam && p.rootKind != RootKind.OwnedParam;
+}
+
+function growable(t: Type | null): boolean {
+	return t != null && (t.kind == TypeKind.Array || t.kind == TypeKind.Span);
+}
+
+export function bufferOf(p: Place): BufferSlot | null {
+	for (let k = (p.steps.length as int32) - 1; k >= 0; k -= 1) {
+		const s = p.steps[k];
+		if (s.kind == StepKind.Field || s.kind == StepKind.Variant) continue;
+		if (s.kind == StepKind.Deref) return null;
+		const holder = arrayHeld(sideType(p, k - 1));
+		if (holder != null && (holder.kind == TypeKind.SizedArray || holder.kind == TypeKind.Tuple)) continue;
+		if (!growable(holder)) return null;
+		return { elem: holder!.typeReturn, shared: reachedByOthers(p, k) };
+	}
+	return null;
+}
+
+export function pathBase(n: Node): Node | null {
+	return match (n.kind) {
+		NodeKind.MemberExpr => (n.data as MemberExprData).object,
+		NodeKind.ArrayAccess => (n.data as ArrayAccessData).array,
+		NodeKind.TypeAssertion => (n.data as TypeAssertionData).asExpr,
+		NodeKind.HiddenDeref | NodeKind.HiddenAddr => (n.data as { expr: Node }).expr,
+		NodeKind.HiddenStdConv | NodeKind.HiddenSubConv => (n.data as HiddenStdConvData).convExpr,
+		_ => null,
+	};
+}
+
+export function pathText(n: Node): string {
+	return match (n.kind) {
+		NodeKind.Identifier => (n.data as { name: string }).name,
+		NodeKind.MemberExpr => pathText((n.data as MemberExprData).object) + "." + (n.data as MemberExprData).property,
+		NodeKind.ArrayAccess => pathText((n.data as ArrayAccessData).array) + "[…]",
+		_ => pathBase(n) != null ? pathText(pathBase(n)!) : "…",
+	};
+}
+
 export function varPath(p: Place): string {
 	if (p.root == null) return "";
 	let out = "";

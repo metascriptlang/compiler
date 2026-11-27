@@ -569,6 +569,11 @@ export function calleeMayWrite(dispatchRegistry: DispatchRegistry, call: Node): 
 	return s.unknown || s.writes || s.keys.length > 0;
 }
 
+export function calleeMayResize(dispatchRegistry: DispatchRegistry, call: Node, elem: Type | null): boolean {
+	const s = calleeSummary(dispatchRegistry, call);
+	return s.unknown || matchesAnyKey(arrayKey(elem), s.keys);
+}
+
 function constructorOf(newNode: Node): Node | null {
 	const sym = newNode.resolvedSym;
 	if (sym == null || sym.declNode == null || sym.declNode.kind != NodeKind.ClassDecl) return null;
@@ -1981,7 +1986,7 @@ function argEffect(u: BorrowUnit, arg: Node, formal: Type | null, resizes: boole
 	changeReachable(u, arg, formal != null ? formal : arg.nodeType, false, summary);
 }
 
-function resizesReceiver(node: Node, recv: Node): boolean {
+export function resizesReceiver(node: Node, recv: Node): boolean {
 	const callee = (node.data as CallExprData).callee;
 	if (callee == null || callee.kind != NodeKind.MemberExpr) return false;
 	if (!isMutatingArrayMethod((callee.data as MemberExprData).property)) return false;
