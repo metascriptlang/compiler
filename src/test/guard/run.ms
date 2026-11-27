@@ -28,7 +28,7 @@
 // type the probe allocated: a type with no ledger row proves nothing and is red.
 //
 // Env: MSC=<path to msc> (default: ./msc, else installed msc); GUARD_ONLY=<name,...> runs those
-// probes only. GUARD_SELFTEST=1 runs selftest/*.ms instead: each fixture breaks one checking rule
+// probes and in-runner checks only. GUARD_SELFTEST=1 runs selftest/*.ms instead: each fixture breaks one checking rule
 // and names the red it must produce (`// SELFTEST-RED <substr>`); a fixture that stays green, or
 // goes red for another reason, fails the run, because a check that cannot go red checks nothing.
 import { execFileResult, ExecFileResult, exit, env, cwd, cmdExists, platform, arch } from "std/process";
@@ -1116,6 +1116,42 @@ function selftest(): void {
 	if (bad > 0) exit(1);
 }
 
+interface InRunnerCheck {
+	names: string[];
+	run: () => void;
+}
+
+function inRunnerChecks(): InRunnerCheck[] {
+	return [
+		{ names: ["helloEmitClean"], run: helloEmitClean },
+		{ names: ["emitCAfterBuild"], run: emitCAfterBuild },
+		{ names: ["deadFrameEmitsNoHooks"], run: deadFrameEmitsNoHooks },
+		{ names: ["fieldNameKeepsNoRoutine"], run: fieldNameKeepsNoRoutine },
+		{ names: ["refArrayAcyclicEmitsPlainRelease"], run: refArrayAcyclicEmitsPlainRelease },
+		{ names: ["arrayRelocatesByMove"], run: arrayRelocatesByMove },
+		{ names: ["publishCountsBeforeVisible"], run: publishCountsBeforeVisible },
+		{ names: ["buildMsTargetDecides", "buildMsTargetBuild", "buildMsTargetCheck", "buildMsTargetFlagWins", "buildMsOptimizeSeedsMode"], run: buildMsTargetDecides },
+		{
+			names: ["preludeUserModule"],
+			run: (): void => preludeGate("preludeUserModule", "gi", `${GUARD_DIR}/fixtures/preludeUserModule`, "neonGuardPreludeProbe",
+				"globalImports symbol never reached the entry module", "", ""),
+		},
+		{
+			names: ["preludeSymlinkedModule"],
+			run: (): void => preludeGate("preludeSymlinkedModule", "gisym", "./gi", "neonGuardPreludeProbe",
+				"globalImports symbol never reached the entry module", " — the entry was matched by spelling, not by module identity",
+				`${GUARD_DIR}/fixtures/preludeUserModule.ms`),
+		},
+		// A FRESH process is load-bearing: an earlier in-process prelude build warms
+		// the memo and hides the recursion, so this cannot become an inline test.
+		{
+			names: ["preludeMacroCycle"],
+			run: (): void => preludeGate("preludeMacroCycle", "pmc", `${GUARD_DIR}/fixtures/preludeMacroCycle/gi`, "preludeMacroCycleProbe",
+				"macro-emitted declaration never reached the entry module", "", ""),
+		},
+	];
+}
+
 function main(): void {
 	if (SHARD_COUNT < 1 || SHARD_INDEX < 0 || SHARD_INDEX >= SHARD_COUNT) {
 		console.log(`nim-guard: GUARD_SHARD must be <index>/<count> with 0 <= index < count, got '${envOr("GUARD_SHARD", "")}'`);
@@ -1140,29 +1176,16 @@ function main(): void {
 		runProbe(probe);
 		if (CLAIMS != "") writeFile(`${CLAIMS}/done/${probe.name}`, "");
 	}
-	if (SHARD_INDEX > 0 || envOr("GUARD_ONLY", "") != "") {
+	if (SHARD_INDEX > 0) {
 		console.log(fails == 0 ? `nim-guard: ALL GREEN (${passes} cells)` : `nim-guard: FAILURES ABOVE (${passes} ok, ${fails} red)`);
 		if (fails > 0) exit(1);
 		return;
 	}
-
-	helloEmitClean();
-	emitCAfterBuild();
-	deadFrameEmitsNoHooks();
-	fieldNameKeepsNoRoutine();
-	refArrayAcyclicEmitsPlainRelease();
-	arrayRelocatesByMove();
-	publishCountsBeforeVisible();
-	buildMsTargetDecides();
-	preludeGate("preludeUserModule", "gi", `${GUARD_DIR}/fixtures/preludeUserModule`, "neonGuardPreludeProbe",
-		"globalImports symbol never reached the entry module", "", "");
-	preludeGate("preludeSymlinkedModule", "gisym", "./gi", "neonGuardPreludeProbe",
-		"globalImports symbol never reached the entry module", " — the entry was matched by spelling, not by module identity",
-		`${GUARD_DIR}/fixtures/preludeUserModule.ms`);
-	// A FRESH process is load-bearing: an earlier in-process prelude build warms
-	// the memo and hides the recursion, so this cannot become an inline test.
-	preludeGate("preludeMacroCycle", "pmc", `${GUARD_DIR}/fixtures/preludeMacroCycle/gi`, "preludeMacroCycleProbe",
-		"macro-emitted declaration never reached the entry module", "", "");
+	const only = envOr("GUARD_ONLY", "");
+	const named = only == "" ? [] : only.split(",");
+	for (const check of inRunnerChecks()) {
+		if (named.length == 0 || check.names.some((name: string): boolean => named.includes(name))) check.run();
+	}
 
 	if (unscoredTsan.length > 0) {
 		console.log(`nim-guard: !! ${unscoredTsan.length} GUARD-TSAN cell(s) unscored on this host (no clang TSan): ${unscoredTsan.join(", ")}`);
