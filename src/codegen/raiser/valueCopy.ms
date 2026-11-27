@@ -4,7 +4,7 @@ import { TAG_FIELD, VALUE_FIELD } from "../../transform/lowering/unionTagLower";
 import { getOpByKey } from "../c/types";
 import { isSlotUnion, storesUnionTag } from "../../checker/fit";
 import { RaiserCopyPlan, RaiserCopyKind } from "../../raiser/valueCopy";
-import { distinctBody, enumMemberValue, isDiscriminatedUnion, isMaybeType, isStructType, needsValueCopy, valueCopyRepr, skipModifier, peelToStructOrUnion, setRepr, isAwaitable, numberLiteralBase, literalBase } from "../../checker/types";
+import { classParentOf, distinctBody, enumMemberValue, isDiscriminatedUnion, isMaybeType, isStructType, needsValueCopy, valueCopyRepr, skipModifier, peelToStructOrUnion, setRepr, isAwaitable, numberLiteralBase, literalBase } from "../../checker/types";
 import { RaiserOpcode, RaiserInstruction, RaiserRegClass, raiserABC, raiserAx, MAX_SLOT, arrayClassSlot, ElemWidth, slotPlace, MAX_PLACE_OFFSET } from "../../raiser/bytecode";
 import { MemKind, VmPlacement } from "../../raiser/layout";
 import { VmLayouts, memKindOf, vmLayoutOf, vmStructPlacement } from "./layout";
@@ -539,7 +539,10 @@ export function slotKindsOf(s: RaiserCompState, t: Type | null): RaiserRegClass[
 export function slotPlacementOf(s: RaiserCompState, t: Type | null, kinds: RaiserRegClass[]): VmPlacement | null {
 	const shape = peelToStructOrUnion(t);
 	if (isClosureValue(t) || shape == null || shape.kind != TypeKind.Struct || isMaybeType(shape)) return null;
-	return vmStructPlacement(s.layouts, shape, kinds);
+	const parent = classParentOf(t) ?? classParentOf(shape);
+	if (parent == null) return vmStructPlacement(s.layouts, shape, kinds, null);
+	const base = slotPlacementOf(s, parent, slotKindsOf(s, parent));
+	return base == null ? null : vmStructPlacement(s.layouts, shape, kinds, base);
 }
 
 // The placement a slot opcode on slot `slot` of `t` carries: the offset and width its cell holds the field at, 0 when

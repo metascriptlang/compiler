@@ -174,7 +174,7 @@ test "a VM cell's field offsets and size equal the C compiler's offsetof and siz
 	const cls = wideClass();
 	const layouts = createVmLayouts();
 	const cell = vmCellOf(layouts, cls);
-	const placement = vmStructPlacement(layouts, cls.typeReturn!, WIDE_KINDS);
+	const placement = vmStructPlacement(layouts, cls.typeReturn!, WIDE_KINDS, null);
 	assert placement != null && placement.size == cell.size && placement.offsets.length == cell.slots.length;
 	for (let i = 0; i < cell.slots.length; i += 1) assert placement.offsets[i] == cell.slots[i].offset && placement.mems[i] == (i == 7 ? MemKind.I64 : cell.slots[i].kind), `${i}`;
 	const verdict = pin([cls], ["struct Wide"], [cell]);

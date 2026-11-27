@@ -144,13 +144,28 @@ function holdsHandle(cls: RaiserRegClass): boolean {
 
 // The placement of a class struct's fields at the C backend's offsets and widths, or null when a field cannot
 // sit there (it stores nothing, its C width cannot hold its register class, a handle would sit off an 8 byte boundary, the struct is over-aligned):
-// that class keeps one 8 byte slot per field.
-export function vmStructPlacement(layouts: VmLayouts, shape: Type, kinds: RaiserRegClass[]): VmPlacement | null {
+// that class keeps one 8 byte slot per field. A subclass of a placed `base` keeps the base's placement for the
+// fields it inherits, so a read through the base type finds them, and lays its own fields in 8 byte slots past the
+// base when they cannot sit at their C offsets.
+export function vmStructPlacement(layouts: VmLayouts, shape: Type, kinds: RaiserRegClass[], base: VmPlacement | null): VmPlacement | null {
 	const cached = layouts.placements.get(shape);
 	if (cached != null) return cached.size < 0 ? null : cached;
-	const built = buildStructPlacement(layouts, shape, kinds);
+	const placed = buildStructPlacement(layouts, shape, kinds);
+	const built = placed == null && base != null ? extendPacked(base, kinds.length) : placed;
 	layouts.placements.set(shape, built != null ? built : { offsets: [], mems: [], size: -1 });
 	return built;
+}
+
+function extendPacked(base: VmPlacement, count: number): VmPlacement {
+	const offsets = base.offsets.slice();
+	const mems = base.mems.slice();
+	let at = (base.size + 7) & ~7;
+	for (let i = offsets.length; i < count; i += 1) {
+		offsets.push(at);
+		mems.push(MemKind.I64);
+		at += 8;
+	}
+	return { offsets, mems, size: at };
 }
 
 function buildStructPlacement(layouts: VmLayouts, shape: Type, kinds: RaiserRegClass[]): VmPlacement | null {
