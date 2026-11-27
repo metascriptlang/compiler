@@ -2611,10 +2611,6 @@ export function cmdBuildJS(entryPath: string, outputDir: string, opts: CliOption
 
 const HCR_SHARED_NATIVE_SOURCES: string[] = [
 	"runtime/io/engineSelect.c",
-	"vendor/mbedtls/tf-psa-crypto/drivers/builtin/src/bignum.c",
-	"vendor/mbedtls/tf-psa-crypto/drivers/builtin/src/bignum_core.c",
-	"vendor/mbedtls/tf-psa-crypto/drivers/builtin/src/platform.c",
-	"vendor/mbedtls/tf-psa-crypto/drivers/builtin/src/platform_util.c",
 	"vendor/miniz/miniz.c",
 	"vendor/miniz/miniz_tdef.c",
 	"vendor/miniz/miniz_tinfl.c",
