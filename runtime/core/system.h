@@ -148,7 +148,14 @@ void msLineLockRelease(void);
 #endif
 void msClearException(void);
 void msDiscardCurrentException(void);
-void msThrow(msString msg);
+__attribute__((cold, noinline)) void msSetCurrentException(msException* e);
+/* Set the flag inline: set inside the routine, a loop that inlines a raising op reloads it
+ * every iteration (m1m 2026-11-27, Buffer readUInt32LE 256 B 1.155 against 1.057). */
+static inline void msRaise(msException* e) {
+	msSetCurrentException(e);
+	msErr = true;
+}
+static inline void msThrow(msString msg) { msRaise((msException*)msMakeError(msg)); }
 void msTestErrorFlag(void);
 void msExit(int32_t code);
 #include "runtime/promise/moduleEval.h"

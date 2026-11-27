@@ -462,9 +462,18 @@ static inline void msClearException(void) {
     msCurrException = (msException*)0;
 }
 
+static inline __attribute__((cold, noinline)) void msSetCurrentException(msException* e) {
+    msCurrException = e;
+}
+
+static inline void msRaise(msException* e) {
+    msSetCurrentException(e);
+    msErr = true;
+}
+
 static inline void msThrow(msString msg) {
     (void)msg;
-    msErr = true;
+    msRaise((msException*)0);
 }
 
 static inline void msTestErrorFlag(void) {

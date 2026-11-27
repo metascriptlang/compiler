@@ -243,9 +243,8 @@ msError* msMakeError(msString message) {
 	return e;
 }
 
-void msThrow(msString msg) {
-	msCurrException = (msException*)msMakeError(msg);
-	msErr = true;
+void msSetCurrentException(msException* e) {
+	msCurrException = e;
 }
 
 int32_t msModuleEvalDepth = 0;
@@ -265,8 +264,7 @@ void msTestErrorFlag(void) {
 void msFutureDecref(void* fut) { msFutureDeferredRelease(fut); }
 
 void msRaiseAwaitedError(void* err) {
-	msErr = true;
-	msCurrException = err != NULL ? (msException*)err : (msException*)msMakeError(msStringFromCStr("noproc"));
+	msRaise(err != NULL ? (msException*)err : (msException*)msMakeError(msStringFromCStr("noproc")));
 	msErrPayload = (void*)msCurrException;
 }
 
