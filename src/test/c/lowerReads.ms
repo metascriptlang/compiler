@@ -152,3 +152,30 @@ test "a library routine that starts to throw changes the raise fact its importer
 	assert a.length == 1 && b.length == 1, `${onlyIn(quiet, loud).join("|")} ## ${onlyIn(loud, quiet).join("|")}`;
 	assert quiet.hash != loud.hash, "the raise fact moves the importer's analysed tree";
 }
+
+function raiseRowsOf(dir: string, file: string): string {
+	for (const folder of readDir(`${dir}/reads`)) {
+		const text = readFile(`${dir}/reads/${folder.replace("/", "")}/rows.tsv.facts`);
+		if (!text.ok) continue;
+		for (const line of text.value.split("\n")) {
+			const f = line.split("\t");
+			if (f.length == 4 && f[0] == "raises" && f[1].endsWith(file)) return `${f[2]} rows ${f[3]}`;
+		}
+	}
+	return "";
+}
+
+test "a library routine that starts to throw moves the library's raise rows and leaves its importer's" {
+	const quietDir = project("rowsQuiet", "export function f(x: int32): int32 { return x + 1; }\n", RAISE_MAIN);
+	assert rowsOf(quietDir, "/main.ms").built, "the quiet library builds";
+	const quietLib = raiseRowsOf(quietDir, "/lib.ms");
+	const quietMain = raiseRowsOf(quietDir, "/main.ms");
+	const loudDir = project("rowsLoud", "export function f(x: int32): int32 {\n\tif (x > 7) throw new Error(\"boom\");\n\treturn x + 1;\n}\n", RAISE_MAIN);
+	assert rowsOf(loudDir, "/main.ms").built, "the throwing library builds";
+	const loudLib = raiseRowsOf(loudDir, "/lib.ms");
+	const loudMain = raiseRowsOf(loudDir, "/main.ms");
+	assert quietLib != "" && quietMain != "" && loudLib != "" && loudMain != "", `rows of both units in both builds: ${quietLib}|${quietMain}|${loudLib}|${loudMain}`;
+	assert quietLib != loudLib, `the library's rows carry its own throw: ${quietLib}`;
+	assert quietMain == loudMain, `the importer's rows name the callee and not its verdict: ${quietMain} ## ${loudMain}`;
+	assert quietMain.startsWith("3 rows "), `one routine and its two calls: ${quietMain}`;
+}
