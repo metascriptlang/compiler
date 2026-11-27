@@ -320,6 +320,34 @@ export function placesOf(scope: PlaceScope, n: Node | null): Place[] {
 	return out;
 }
 
+export function readPlacesOf(scope: PlaceScope, n: Node | null): Place[] {
+	const out = placesOf(scope, n);
+	const named = out.length;
+	for (let i = 0; i < named; i += 1) addComputedSources(scope, out[i], out);
+	return out;
+}
+
+function addComputedSources(scope: PlaceScope, at: Place, out: Place[]): void {
+	const sym = at.root;
+	if (sym == null || rootKindOf(scope, sym) != RootKind.Local || scope.resolving.includes(sym)) return;
+	scope.resolving.push(sym);
+	for (const g of assignedTo(scope, sym)) {
+		const value = peel(g.value);
+		if (value == null || value.kind == NodeKind.MoveExpr || placeOf(scope, value) != null) continue;
+		const closure = value.kind == NodeKind.ArrowFunction || value.kind == NodeKind.FunctionExpr;
+		if (!closure && !carriesPointer(value.nodeType)) continue;
+		for (const source of sourcesOf(scope, value)) {
+			for (const s of placesOf(scope, source.written)) {
+				if (s.root == null || s.root == sym) continue;
+				const whole: Place = { root: s.root, rootKind: s.rootKind, steps: s.steps, aliasSteps: s.steps.length as int32, written: at.written };
+				out.push(whole);
+				addComputedSources(scope, whole, out);
+			}
+		}
+	}
+	scope.resolving.pop();
+}
+
 function initializerOf(sym: Symbol): Node | null {
 	const decl = sym.declNode;
 	if (decl == null || decl.kind != NodeKind.VariableDecl) return null;

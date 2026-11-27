@@ -28,7 +28,7 @@ import { checkPointerAddress } from "./pointerAddress";
 import { findCallTypeArg } from "../parser/context";
 import { markConsumedName, isConsumedName, reviveConsumedName, symbolConsumeKey, MOVED_PREFIX } from "./spawnAffinity";
 import { forEachChild } from "../ast/visitor";
-import { Overlap, Place, PlaceScope, RootKind, StepKind, overlap, placeOf, placesOf, placeScope, readsMovedValueThroughOwnCount } from "./places";
+import { Overlap, Place, PlaceScope, RootKind, StepKind, overlap, placeOf, placesOf, readPlacesOf, placeScope, readsMovedValueThroughOwnCount } from "./places";
 import { calledRoutineType, routineBody } from "./effects";
 import { markInitialized, isInitialized, getDeclBlock, saveInitState, restoreInitState, collectNewInits, mergeInitBranches, breaksBlock, BreakState } from "./initTracker";
 import { bindContainerNames, releaseNames, paramSymbol } from "./bindNames";
@@ -1501,7 +1501,7 @@ function touchedBeforeRefill(scope: PlaceScope, value: Node, move: Node, moved: 
 		if (n.kind == NodeKind.Identifier && n.resolvedSym != null) {
 			const sym = n.resolvedSym;
 			const reaches = (named: Place): boolean => moved.some((m: Place): boolean => named.root == m.root && !readsMovedValueThroughOwnCount(sym, named, m));
-			if (placesOf(scope, n).some(reaches)) { touched = true; return; }
+			if (readPlacesOf(scope, n).some(reaches)) { touched = true; return; }
 		}
 		const written = n.kind == NodeKind.UpdateExpr ? (n.data as UpdateExprData).updateArg
 			: n.kind == NodeKind.BinaryExpr && isAssignOp((n.data as BinaryExprData).operator) ? (n.data as BinaryExprData).left : null;
