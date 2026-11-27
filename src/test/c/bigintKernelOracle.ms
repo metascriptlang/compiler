@@ -1,4 +1,7 @@
-import * as digits from "../../../std/core/bigint/digits";
+import * as digits from "std/core/bigint/digits";
+import * as multiply from "std/core/bigint/multiply";
+import * as divide from "std/core/bigint/divide";
+import * as bitwise from "std/core/bigint/bitwise";
 
 @passC("-Iruntime/crypto");
 @passC("-Ivendor/mbedtls/tf-psa-crypto/include");
@@ -159,7 +162,17 @@ function biasedDigit(rng: Rng, previous: uint64): uint64 {
 }
 
 function randomDigits(rng: Rng, maxLength: int32): uint64[] {
-	const digits = new Array<uint64>(below(rng, maxLength + 1));
+	return randomDigitsIn(rng, 0, maxLength);
+}
+
+function randomDigitsIn(
+	rng: Rng,
+	minLength: int32,
+	maxLength: int32,
+): uint64[] {
+	const digits = new Array<uint64>(
+		minLength + below(rng, maxLength - minLength + 1),
+	);
 	const biased = below(rng, 4) != 0;
 	let previous: uint64 = 0;
 	for (let i = 0; i < digits.length; i++) {
@@ -969,4 +982,389 @@ test "addOne matches the oracle" {
 
 test "subtractOne matches the oracle" {
 	assert sweepSubtractOne() == -1, "first differing case";
+}
+
+const longCases = 400;
+
+enum DivisionKernel {
+	Divide,
+	Modulo,
+	Schoolbook,
+}
+
+function digitAt(digits: Readonly<Span<uint64>>, index: int32): uint64 {
+	return index < digits.length ? digits[index] : 0;
+}
+
+function sameMagnitude(
+	left: Readonly<Span<uint64>>,
+	right: Readonly<Span<uint64>>,
+): boolean {
+	const length = left.length > right.length ? left.length : right.length;
+	for (let i = 0; i < length; i++) {
+		if (digitAt(left, i) != digitAt(right, i)) return false;
+	}
+	return true;
+}
+
+function sameSignedMagnitude(
+	expected: Readonly<Span<uint64>>,
+	expectedNegative: boolean,
+	actual: Readonly<Span<uint64>>,
+	actualNegative: boolean,
+): boolean {
+	if (!sameMagnitude(expected, actual)) return false;
+	return isZero(expected) || expectedNegative == actualNegative;
+}
+
+function trimmed(source: Readonly<Span<uint64>>): uint64[] {
+	const copy = new Array<uint64>(digits.normalizedLength(source));
+	for (let i = 0; i < copy.length; i++) copy[i] = source[i];
+	return copy;
+}
+
+function randomShift(rng: Rng): int32 {
+	if (below(rng, 3) == 0) return (below(rng, 3) + 1) * 64 + below(rng, 3) - 1;
+	return below(rng, 201);
+}
+
+function randomBitCount(rng: Rng): int32 {
+	if (below(rng, 3) == 0) return (below(rng, 3) + 1) * 64 + below(rng, 3) - 1;
+	return below(rng, 200) + 1;
+}
+
+function sweepMultiply(
+	cases: int32,
+	minLength: int32,
+	maxLength: int32,
+): int32 {
+	const rng = new Rng();
+	rng.state = sweepSeed;
+	for (let i = 0; i < cases; i++) {
+		const a = randomDigitsIn(rng, minLength, maxLength);
+		const b = randomDigitsIn(rng, minLength, maxLength);
+		const length = multiply.multiplyResultLength(a.length, b.length);
+		const expected = new Array<uint64>(length);
+		const forward = new Array<uint64>(length);
+		const backward = new Array<uint64>(length);
+		oracleBinary(Op.Mul, expected, a, false, b, false);
+		multiply.multiply(forward, a, b);
+		multiply.multiply(backward, b, a);
+		if (!sameDigits(expected, forward)) return i;
+		if (!sameDigits(expected, backward)) return i;
+	}
+	return -1;
+}
+
+function sweepMultiplySchoolbook(): int32 {
+	const rng = new Rng();
+	rng.state = sweepSeed;
+	for (let i = 0; i < sweepCases; i++) {
+		const a = trimmed(randomDigits(rng, sweepLength));
+		const b = trimmed(randomDigits(rng, sweepLength));
+		const x = a.length >= b.length ? a : b;
+		const y = a.length >= b.length ? b : a;
+		const length = multiply.multiplyResultLength(x.length, y.length);
+		const expected = new Array<uint64>(length);
+		const actual = new Array<uint64>(length);
+		oracleBinary(Op.Mul, expected, x, false, y, false);
+		multiply.multiplySchoolbook(actual, x, y);
+		if (!sameDigits(expected, actual)) return i;
+	}
+	return -1;
+}
+
+function sweepDivision(
+	kernel: DivisionKernel,
+	cases: int32,
+	minDividend: int32,
+	maxDividend: int32,
+	minDivisor: int32,
+	maxDivisor: int32,
+): int32 {
+	const rng = new Rng();
+	rng.state = sweepSeed;
+	for (let i = 0; i < cases; i++) {
+		const dividend = randomDigitsIn(rng, minDividend, maxDividend);
+		let divisor = randomDigitsIn(rng, minDivisor, maxDivisor);
+		if (dividend.length <= maxDivisor && below(rng, 4) == 0) divisor = dividend;
+		if (digits.normalizedLength(divisor) == 0) divisor = [next(rng) | 1];
+		const dividendLength = digits.normalizedLength(dividend);
+		const divisorLength = digits.normalizedLength(divisor);
+		const quotientLength =
+			dividendLength >= divisorLength
+				? divide.divideResultLength(dividendLength, divisorLength)
+				: 1;
+		const remainderLength = divide.moduloResultLength(divisorLength);
+		const expectedQuotient = new Array<uint64>(quotientLength);
+		const expectedRemainder = new Array<uint64>(remainderLength);
+		oracleBinary(
+			Op.Quotient,
+			expectedQuotient,
+			dividend,
+			false,
+			divisor,
+			false,
+		);
+		oracleBinary(
+			Op.Remainder,
+			expectedRemainder,
+			dividend,
+			false,
+			divisor,
+			false,
+		);
+		if (kernel == DivisionKernel.Divide) {
+			const actual = new Array<uint64>(quotientLength);
+			divide.divide(actual, dividend, divisor);
+			if (!sameDigits(expectedQuotient, actual)) return i;
+		} else if (kernel == DivisionKernel.Modulo) {
+			const actual = new Array<uint64>(remainderLength);
+			divide.modulo(actual, dividend, divisor);
+			if (!sameDigits(expectedRemainder, actual)) return i;
+		} else {
+			if (divisorLength < 2 || dividendLength < divisorLength) continue;
+			const a = trimmed(dividend);
+			const b = trimmed(divisor);
+			const both = new Array<uint64>(quotientLength);
+			const bothRemainder = new Array<uint64>(remainderLength);
+			divide.divideSchoolbook(both, bothRemainder, a, b);
+			if (!sameDigits(expectedQuotient, both)) return i;
+			if (!sameDigits(expectedRemainder, bothRemainder)) return i;
+			const onlyQuotient = new Array<uint64>(quotientLength);
+			divide.divideSchoolbook(onlyQuotient, new Array<uint64>(0), a, b);
+			if (!sameDigits(expectedQuotient, onlyQuotient)) return i;
+			const onlyRemainder = new Array<uint64>(remainderLength);
+			divide.divideSchoolbook(new Array<uint64>(0), onlyRemainder, a, b);
+			if (!sameDigits(expectedRemainder, onlyRemainder)) return i;
+		}
+	}
+	return -1;
+}
+
+function sweepLeftShift(): int32 {
+	const rng = new Rng();
+	rng.state = sweepSeed;
+	for (let i = 0; i < sweepCases; i++) {
+		const a = randomDigits(rng, sweepLength);
+		if (a.length == 0) continue;
+		const shift = randomShift(rng);
+		const length = bitwise.leftShiftResultLength(a, shift as uint64);
+		const actual = new Array<uint64>(length);
+		const expected = new Array<uint64>(a.length + 5);
+		bitwise.leftShift(actual, a, shift as uint64);
+		oracleShift(ShiftOp.Left, expected, a, false, shift as int64);
+		if (!sameMagnitude(expected, actual)) return i;
+	}
+	return -1;
+}
+
+function sweepRightShift(): int32 {
+	const rng = new Rng();
+	rng.state = sweepSeed;
+	const one: uint64[] = [1];
+	for (let i = 0; i < sweepCases; i++) {
+		const a = trimmed(randomDigits(rng, sweepLength));
+		const negative = a.length > 0 && randomNegative(rng);
+		const shift = randomShift(rng);
+		const expected = new Array<uint64>(a.length + 2);
+		const expectedNegative = oracleShift(
+			ShiftOp.RightFloor,
+			expected,
+			a,
+			negative,
+			shift as int64,
+		);
+		const shape = bitwise.rightShiftResultLength(a, negative, shift as uint64);
+		if (shape.length == 0) {
+			if (negative) {
+				if (!expectedNegative || !sameMagnitude(expected, one)) return i;
+			} else if (!isZero(expected)) {
+				return i;
+			}
+			continue;
+		}
+		const actual = new Array<uint64>(shape.length);
+		bitwise.rightShift(actual, a, shift as uint64, shape.mustRoundDown);
+		if (!sameSignedMagnitude(expected, expectedNegative, actual, negative)) {
+			return i;
+		}
+	}
+	return -1;
+}
+
+function sweepAsUintNPos(): int32 {
+	const rng = new Rng();
+	rng.state = sweepSeed;
+	for (let i = 0; i < sweepCases; i++) {
+		const a = trimmed(randomDigits(rng, sweepLength));
+		const n = randomBitCount(rng);
+		const expected = new Array<uint64>(a.length + (n - 1) / 64 + 2);
+		oracleShift(ShiftOp.ModPow2, expected, a, false, n as int64);
+		const length = bitwise.asUintNPosResultLength(a, n);
+		if (length == -1) {
+			if (!sameMagnitude(expected, a)) return i;
+			continue;
+		}
+		const actual = new Array<uint64>(length);
+		bitwise.asUintNPos(actual, a, n);
+		if (!sameMagnitude(expected, actual)) return i;
+	}
+	return -1;
+}
+
+function sweepAsUintNNeg(): int32 {
+	const rng = new Rng();
+	rng.state = sweepSeed;
+	for (let i = 0; i < sweepCases; i++) {
+		const a = trimmed(randomDigits(rng, sweepLength));
+		if (a.length == 0) continue;
+		const n = randomBitCount(rng);
+		const length = bitwise.asUintNNegResultLength(n);
+		const actual = new Array<uint64>(length);
+		const expected = new Array<uint64>(length + 1);
+		bitwise.asUintNNeg(actual, a, n);
+		oracleShift(ShiftOp.ModPow2, expected, a, true, n as int64);
+		if (!sameMagnitude(expected, actual)) return i;
+	}
+	return -1;
+}
+
+function oracleAsIntN(
+	result: Span<uint64>,
+	value: Readonly<Span<uint64>>,
+	negative: boolean,
+	n: int32,
+): boolean {
+	const room = result.length;
+	const residue = new Array<uint64>(room);
+	oracleShift(ShiftOp.ModPow2, residue, value, negative, n as int64);
+	const one: uint64[] = [1];
+	const half = new Array<uint64>(room);
+	oracleShift(ShiftOp.Left, half, one, false, (n - 1) as int64);
+	if (oracleCompareMagnitude(residue, half) < 0) {
+		for (let i = 0; i < room; i++) result[i] = residue[i];
+		return false;
+	}
+	const modulus = new Array<uint64>(room);
+	oracleShift(ShiftOp.Left, modulus, one, false, n as int64);
+	return oracleBinary(Op.Sub, result, residue, false, modulus, false);
+}
+
+function powerOfTwoNeighbour(rng: Rng, n: int32): uint64[] {
+	const edge = new Array<uint64>((n - 1) / 64 + 1);
+	edge[edge.length - 1] = (1 as uint64) << (((n - 1) % 64) as uint64);
+	if (below(rng, 2) == 0) edge[0] = edge[0] | 1;
+	return edge;
+}
+
+function sweepAsIntN(): int32 {
+	const rng = new Rng();
+	rng.state = sweepSeed;
+	for (let i = 0; i < sweepCases; i++) {
+		const n = randomBitCount(rng);
+		const a =
+			below(rng, 4) == 0
+				? powerOfTwoNeighbour(rng, n)
+				: trimmed(randomDigits(rng, sweepLength));
+		const negative = a.length > 0 && randomNegative(rng);
+		const expected = new Array<uint64>((n - 1) / 64 + 2);
+		const expectedNegative = oracleAsIntN(expected, a, negative, n);
+		const length = bitwise.asIntNResultLength(a, negative, n);
+		if (length == -1) {
+			if (!sameSignedMagnitude(expected, expectedNegative, a, negative)) {
+				return i;
+			}
+			continue;
+		}
+		const actual = new Array<uint64>(length);
+		const actualNegative = bitwise.asIntN(actual, a, negative, n);
+		if (
+			!sameSignedMagnitude(expected, expectedNegative, actual, actualNegative)
+		) {
+			return i;
+		}
+	}
+	return -1;
+}
+
+test "multiply matches the oracle" {
+	assert sweepMultiply(sweepCases, 0, sweepLength) ==
+		-1, "first differing case";
+}
+
+test "multiply matches the oracle on long operands" {
+	assert sweepMultiply(longCases, 20, 70) == -1, "first differing case";
+}
+
+test "multiplySchoolbook matches the oracle" {
+	assert sweepMultiplySchoolbook() == -1, "first differing case";
+}
+
+test "divide matches the oracle" {
+	assert sweepDivision(
+		DivisionKernel.Divide,
+		sweepCases,
+		0,
+		sweepLength,
+		0,
+		sweepLength,
+	) == -1, "first differing case";
+}
+
+test "modulo matches the oracle" {
+	assert sweepDivision(
+		DivisionKernel.Modulo,
+		sweepCases,
+		0,
+		sweepLength,
+		0,
+		sweepLength,
+	) == -1, "first differing case";
+}
+
+test "divideSchoolbook matches the oracle in each output mode" {
+	assert sweepDivision(
+		DivisionKernel.Schoolbook,
+		sweepCases,
+		0,
+		sweepLength,
+		0,
+		sweepLength,
+	) == -1, "first differing case";
+}
+
+test "divide matches the oracle on long operands" {
+	assert sweepDivision(DivisionKernel.Divide, longCases, 20, 130, 2, 64) ==
+		-1, "first differing case";
+}
+
+test "modulo matches the oracle on long operands" {
+	assert sweepDivision(DivisionKernel.Modulo, longCases, 20, 130, 2, 64) ==
+		-1, "first differing case";
+}
+
+test "divideSchoolbook matches the oracle on long operands" {
+	assert sweepDivision(DivisionKernel.Schoolbook, longCases, 20, 130, 2, 64) ==
+		-1, "first differing case";
+}
+
+test "leftShift matches the oracle" {
+	assert sweepLeftShift() == -1, "first differing case";
+}
+
+test "rightShift matches the oracle floor in both signs" {
+	assert sweepRightShift() == -1, "first differing case";
+}
+
+test "asUintNPos matches the oracle" {
+	assert sweepAsUintNPos() == -1, "first differing case";
+}
+
+test "asUintNNeg matches the oracle" {
+	assert sweepAsUintNNeg() == -1, "first differing case";
+}
+
+test "asIntN matches the oracle" {
+	assert sweepAsIntN() == -1, "first differing case";
 }
