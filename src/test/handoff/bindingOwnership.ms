@@ -281,7 +281,7 @@ test "bindingOwnership: a let that may name the holder of a moved place is read 
 }
 
 test "bindingOwnership: a local computed from the holder of a moved place, by a conditional, a call or a closure, is read as that holder" {
-	const shapes = "class N { v: int32 = 1; }\nclass H { k: Owned<N> = new N(); kids: Owned<N>[] = [new N()]; }\nclass G { h: Owned<H> = new H(); }\nfunction peek(n: Owned<N>, ks: Owned<N>[]): Owned<N> { return n; }\nfunction keep(n: Owned<N>, k: N): Owned<N> { return n; }\nfunction count(n: Owned<N>, c: int32): Owned<N> { return n; }\nfunction call(n: Owned<N>, f: () => int32): Owned<N> { return n; }\nfunction same(ks: Owned<N>[]): Owned<N>[] { return ks; }\nfunction size(ks: Owned<N>[]): int32 { return ks.length; }\n";
+	const shapes = "class N { v: int32 = 1; }\nclass H { k: Owned<N> = new N(); kids: Owned<N>[] = [new N()]; }\nclass G { h: Owned<H> = new H(); }\nfunction peek(n: Owned<N>, ks: Owned<N>[]): Owned<N> { return n; }\nfunction keep(n: Owned<N>, k: N): Owned<N> { return n; }\nfunction count(n: Owned<N>, c: int32): Owned<N> { return n; }\nfunction call(n: Owned<N>, f: () => int32): Owned<N> { return n; }\nfunction same(ks: Owned<N>[]): Owned<N>[] { return ks; }\nfunction size(ks: Owned<N>[]): int32 { return ks.length; }\nstruct W { n: N; }\nfunction give(n: N, k: N): N { return n; }\n";
 	const noDefault = "cannot move 'h.kids[…]': type 'Owned<N>' has no default value";
 	const refused = [
 		{ name: "a conditional", body: "export function run(c: boolean): int32 { const h = new H(); const o = new H(); const kids = c ? h.kids : o.kids; h.kids[0] = peek(move h.kids[0], kids); return h.kids[0].v; }", refusal: noDefault },
@@ -297,6 +297,7 @@ test "bindingOwnership: a local computed from the holder of a moved place, by a 
 	const kept = [
 		{ name: "a conditional of another holder", body: "export function run(c: boolean): int32 { const h = new H(); const o = new H(); const p = new H(); const kids = c ? o.kids : p.kids; h.kids[0] = peek(move h.kids[0], kids); return h.kids[0].v; }" },
 		{ name: "a call result that holds no pointer", body: "export function run(): int32 { const h = new H(); const n = size(h.kids); h.kids[0] = count(move h.kids[0], n); return h.kids[0].v; }" },
+		{ name: "a struct literal holding its own count of the moved value", body: "export function run(): int32 { let got: W = { n: new N() }; const other: W = { n: got.n }; got.n = give(move got.n, other.n); return got.n.v; }" },
 		{ name: "a conditional holding its own count of the moved value", body: "export function run(c: boolean): int32 { const h = new H(); const o = new H(); const k: N = c ? h.kids[0] : o.kids[0]; h.kids[0] = keep(move h.kids[0], k); return h.kids[0].v; }" },
 	];
 	for (const item of kept) {
