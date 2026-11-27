@@ -1,10 +1,17 @@
 import {
 	addAndReturnOverflow,
+	countLeadingZeros,
 	digitAdd2,
 	digitAdd3,
 	digitMul,
+	digitSub,
+	digitSub2,
+	greaterThanOrEqual,
 	normalizedLength,
+	subAndReturnBorrow,
 } from "./digits";
+
+const KARATSUBA_THRESHOLD: int32 = 34;
 
 export function multiplyResultLength(xLength: int32, yLength: int32): int32 {
 	return xLength + yLength;
@@ -97,7 +104,17 @@ export function multiplySchoolbook(
 		next = nextCarry + carry;
 		carry = 0;
 		nextCarry = 0;
-		accumulate(xp, yp, i as uint64, minX as uint64, maxX as uint64, zi, carry, next, nextCarry);
+		accumulate(
+			xp,
+			yp,
+			i as uint64,
+			minX as uint64,
+			maxX as uint64,
+			zi,
+			carry,
+			next,
+			nextCarry,
+		);
 		result[i] = zi;
 		i++;
 	}
@@ -133,7 +150,177 @@ function multiplyNormalized(
 	y: Readonly<Span<uint64>>,
 ): void {
 	if (y.length == 1) return multiplySingle(result, x, y[0]);
-	multiplySchoolbook(result, x, y);
+	if (y.length < KARATSUBA_THRESHOLD) return multiplySchoolbook(result, x, y);
+	multiplyKaratsuba(result, x, y);
+}
+
+function roundUpLength(length: int32): int32 {
+	if (length <= 36) return (length + 1) & ~1;
+	let shift = 64 - countLeadingZeros(length as uint64) - 5;
+	if (length >> shift >= 0x18) shift++;
+	const additive = (1 << shift) - 1;
+	if (shift >= 2 && (length & additive) < 1 << (shift - 2)) return length;
+	return ((length + additive) >> shift) << shift;
+}
+
+function karatsubaLength(length: int32): int32 {
+	let n = roundUpLength(length);
+	let halvings: int32 = 0;
+	while (n > KARATSUBA_THRESHOLD) {
+		n >>= 1;
+		halvings++;
+	}
+	return n << halvings;
+}
+
+function partStart(length: int32, offset: int32): int32 {
+	return offset < length ? offset : length;
+}
+
+function partEnd(length: int32, offset: int32, count: int32): int32 {
+	return offset + count < length ? offset + count : length;
+}
+
+function karatsubaDifference(
+	result: Span<uint64>,
+	x: Readonly<Span<uint64>>,
+	y: Readonly<Span<uint64>>,
+): boolean {
+	let larger = x[0 .. normalizedLength(x)];
+	let smaller = y[0 .. normalizedLength(y)];
+	const swapped = !greaterThanOrEqual(larger, smaller);
+	if (swapped) {
+		const swap = larger;
+		larger = smaller;
+		smaller = swap;
+	}
+	let borrow: uint64 = 0;
+	let i: int32 = 0;
+	while (i < smaller.length) {
+		result[i] = digitSub2(larger[i], smaller[i], borrow, borrow);
+		i++;
+	}
+	while (i < larger.length) {
+		result[i] = digitSub(larger[i], borrow, borrow);
+		i++;
+	}
+	while (i < result.length) {
+		result[i] = 0;
+		i++;
+	}
+	return swapped;
+}
+
+function multiplyKaratsuba(
+	result: Span<uint64>,
+	x: Readonly<Span<uint64>>,
+	y: Readonly<Span<uint64>>,
+): void {
+	const k = karatsubaLength(y.length);
+	const scratch: Span<uint64> = new Array<uint64>(4 * k);
+	karatsubaStart(result, x, y, scratch, k);
+}
+
+function karatsubaStart(
+	result: Span<uint64>,
+	x: Readonly<Span<uint64>>,
+	y: Readonly<Span<uint64>>,
+	scratch: Span<uint64>,
+	k: int32,
+): void {
+	karatsubaMain(result, x, y, scratch, k);
+	for (let i = 2 * k; i < result.length; i++) result[i] = 0;
+	if (k < y.length || x.length != y.length) {
+		const chunk: Span<uint64> = new Array<uint64>(2 * k);
+		const x0 = x[0 .. partEnd(x.length, 0, k)];
+		const y1 = y[(k < y.length ? k : y.length) .. y.length];
+		if (y1.length > 0) {
+			karatsubaChunk(chunk, x0, y1, scratch);
+			addAndReturnOverflow(result[k .. result.length], chunk);
+		}
+		const y0 = y[0 .. partEnd(y.length, 0, k)];
+		for (let i = k; i < x.length; i += k) {
+			const xi = x[partStart(x.length, i) .. partEnd(x.length, i, k)];
+			karatsubaChunk(chunk, xi, y0, scratch);
+			addAndReturnOverflow(result[i .. result.length], chunk);
+			if (y1.length > 0) {
+				karatsubaChunk(chunk, xi, y1, scratch);
+				addAndReturnOverflow(result[i + k .. result.length], chunk);
+			}
+		}
+	}
+}
+
+function karatsubaChunk(
+	result: Span<uint64>,
+	x: Readonly<Span<uint64>>,
+	y: Readonly<Span<uint64>>,
+	scratch: Span<uint64>,
+): void {
+	let larger = x[0 .. normalizedLength(x)];
+	let smaller = y[0 .. normalizedLength(y)];
+	if (larger.length == 0 || smaller.length == 0) {
+		for (let i: int32 = 0; i < result.length; i++) result[i] = 0;
+		return;
+	}
+	if (larger.length < smaller.length) {
+		const swap = larger;
+		larger = smaller;
+		smaller = swap;
+	}
+	if (smaller.length == 1) return multiplySingle(result, larger, smaller[0]);
+	if (smaller.length < KARATSUBA_THRESHOLD) {
+		return multiplySchoolbook(result, larger, smaller);
+	}
+	karatsubaStart(
+		result,
+		larger,
+		smaller,
+		scratch,
+		karatsubaLength(smaller.length),
+	);
+}
+
+function karatsubaMain(
+	result: Span<uint64>,
+	x: Readonly<Span<uint64>>,
+	y: Readonly<Span<uint64>>,
+	scratch: Span<uint64>,
+	n: int32,
+): void {
+	if (n < KARATSUBA_THRESHOLD) {
+		const xn = x[0 .. normalizedLength(x)];
+		const yn = y[0 .. normalizedLength(y)];
+		const target = result[0 .. (2 * n < result.length ? 2 * n : result.length)];
+		if (xn.length >= yn.length) return multiplySchoolbook(target, xn, yn);
+		return multiplySchoolbook(target, yn, xn);
+	}
+	const n2 = n >> 1;
+	const x0 = x[0 .. partEnd(x.length, 0, n2)];
+	const x1 = x[partStart(x.length, n2) .. partEnd(x.length, n2, n2)];
+	const y0 = y[0 .. partEnd(y.length, 0, n2)];
+	const y1 = y[partStart(y.length, n2) .. partEnd(y.length, n2, n2)];
+	const recursion = scratch[2 * n .. 4 * n];
+	const p0 = scratch[0 .. n];
+	karatsubaMain(p0, x0, y0, recursion, n2);
+	for (let i: int32 = 0; i < n; i++) result[i] = p0[i];
+	const p2 = scratch[n .. 2 * n];
+	karatsubaMain(p2, x1, y1, recursion, n2);
+	const upper = result[n .. result.length];
+	const end = upper.length < p2.length ? upper.length : p2.length;
+	for (let i: int32 = 0; i < end; i++) upper[i] = p2[i];
+	const middle = result[n2 .. result.length];
+	let overflow = addAndReturnOverflow(middle, p0);
+	overflow += addAndReturnOverflow(middle, p2);
+	const xDiff = scratch[0 .. n2];
+	const yDiff = scratch[n2 .. n];
+	let sign: int32 = 1;
+	if (karatsubaDifference(xDiff, x1, x0)) sign = -sign;
+	if (karatsubaDifference(yDiff, y0, y1)) sign = -sign;
+	const p1 = scratch[n .. 2 * n];
+	karatsubaMain(p1, xDiff, yDiff, recursion, n2);
+	if (sign > 0) overflow += addAndReturnOverflow(middle, p1);
+	else overflow -= subAndReturnBorrow(middle, p1);
 }
 
 function filled(length: int32, value: uint64): uint64[] {
@@ -647,4 +834,132 @@ test "multiplySingle: a zero factor writes all zeros" {
 	const result = filled(4, 0xDEADBEEF);
 	multiplySingle(result, [5, 6, 7], 0);
 	assert same(result, [0, 0, 0, 0]);
+}
+
+function operand(length: int32, seed: uint64): uint64[] {
+	const digits = randomDigits(length, seed);
+	digits[length - 1] = digits[length - 1] | 1;
+	return digits;
+}
+
+function sparseOperand(length: int32, seed: uint64): uint64[] {
+	const digits = randomDigits(length, seed);
+	for (let i: int32 = 0; i < length; i++) {
+		if (i % 16 < 12) digits[i] = 0;
+	}
+	digits[length - 1] = digits[length - 1] | 1;
+	return digits;
+}
+
+function fingerprint(digits: Readonly<Span<uint64>>): uint64 {
+	let h: uint64 = 0x9E3779B97F4A7C15;
+	for (let i: int32 = 0; i < digits.length; i++) h = nextRandom(h ^ digits[i]);
+	return h;
+}
+
+function product(x: uint64[], y: uint64[]): uint64[] {
+	const result = filled(x.length + y.length, 0xDEADBEEF);
+	multiply(result, x, y);
+	return result;
+}
+
+test "multiply: 34 digits by 34 digits, at the Karatsuba threshold" {
+	const result = product(operand(34, 1), operand(34, 2));
+	assert fingerprint(result) == 0xB9CF55729C2E865B;
+	assert result[0] == 0xDFFF7DF3E7FFD77D;
+	assert result[67] == 0xD4A303A065221E96;
+}
+
+test "multiply: 35 digits by 35 digits, one past the threshold" {
+	const result = product(operand(35, 3), operand(35, 4));
+	assert fingerprint(result) == 0x801B5A06B313E9EB;
+	assert result[0] == 0xE34DB8253C40CE8C;
+	assert result[69] == 0xFFFFFFFFFFFFFFFE;
+}
+
+test "multiply: 64 digits by 64 digits" {
+	const result = product(operand(64, 5), operand(64, 6));
+	assert fingerprint(result) == 0x77C28E228E597856;
+}
+
+test "multiply: 100 digits by 100 digits" {
+	const result = product(operand(100, 7), operand(100, 8));
+	assert fingerprint(result) == 0xCFE0E79E7C79D421;
+	assert result[0] == 0xD4CA0D8C17872D30;
+	assert result[199] == 0x1;
+}
+
+test "multiply: 100 digits by 34 digits takes the chunked path" {
+	const result = product(operand(100, 9), operand(34, 10));
+	assert fingerprint(result) == 0xCB742A1D9BF75571;
+}
+
+test "multiply: 150 digits by 35 digits takes the chunked path" {
+	const result = product(operand(150, 11), operand(35, 12));
+	assert fingerprint(result) == 0xA6F6BCC6EACEE05B;
+	assert result[0] == 0x3FFCF3D7AFFF0CF6;
+	assert result[184] == 0x9438EB67770A0A7;
+}
+
+test "multiply: 200 digits by 40 digits takes the chunked path" {
+	const result = product(operand(200, 13), operand(40, 14));
+	assert fingerprint(result) == 0x56095EE84C1CD2DE;
+	assert result[0] == 0x831CA01DF5E1F023;
+	assert result[239] == 0x106A3B233B6B4A45;
+}
+
+test "multiply: 64 all-ones digits by 64 all-ones digits, every subtraction borrows" {
+	const result = product(
+		filled(64, 0xFFFFFFFFFFFFFFFF),
+		filled(64, 0xFFFFFFFFFFFFFFFF),
+	);
+	assert fingerprint(result) == 0xCB56B67B6ED828F4;
+	assert result[0] == 0x1;
+	assert result[127] == 0xFFFFFFFFFFFFFFFF;
+}
+
+test "multiply: 100 all-ones digits by 40 all-ones digits" {
+	const result = product(
+		filled(100, 0xFFFFFFFFFFFFFFFF),
+		filled(40, 0xFFFFFFFFFFFFFFFF),
+	);
+	assert fingerprint(result) == 0x8BD6019EA19D83F2;
+	assert result[0] == 0x1;
+	assert result[139] == 0xFFFFFFFFFFFFFFFF;
+}
+
+test "multiply: operands with long zero runs, 100 by 96 digits" {
+	const result = product(sparseOperand(100, 15), sparseOperand(96, 16));
+	assert fingerprint(result) == 0xBED3F6231C4B4C93;
+}
+
+test "multiply: a sparse operand of 130 digits by a dense one of 45" {
+	const result = product(sparseOperand(130, 17), operand(45, 18));
+	assert fingerprint(result) == 0x82FBB960F7EC7696;
+}
+
+test "multiply: a result buffer longer than needed is zero filled past the Karatsuba product" {
+	const x = operand(60, 19);
+	const y = operand(40, 20);
+	const exact = product(x, y);
+	const result = filled(130, 0xDEADBEEF);
+	multiply(result, x, y);
+	for (let i: int32 = 0; i < 100; i++) assert result[i] == exact[i];
+	for (let i: int32 = 100; i < 130; i++) assert result[i] == 0;
+}
+
+test "multiply: a sweep of 300 operand pairs of 34 to 160 digits matches the schoolbook, in both operand orders" {
+	let state: uint64 = 0x2545F4914F6CDD1D;
+	for (let n: int32 = 0; n < 300; n++) {
+		state = nextRandom(state);
+		const yLength = 34 + (((state >> 8) % 127) as int32);
+		const xLength =
+			yLength + (((state >> 24) % ((161 - yLength) as uint64)) as int32);
+		const x = operand(xLength, state ^ 0x9E3779B97F4A7C15);
+		const y = operand(yLength, state ^ 0xC2B2AE3D27D4EB4F);
+		const expected = filled(xLength + yLength, 0xDEADBEEF);
+		multiplySchoolbook(expected, x, y);
+		assert same(product(x, y), expected);
+		assert same(product(y, x), expected);
+	}
 }
