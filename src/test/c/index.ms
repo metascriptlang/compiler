@@ -150,6 +150,7 @@ import "./concatSourcesEmit";
 import "./literalTagDispatch";
 import "./templateIntPartEmit";
 import "./threadLocalEmit";
+import "./exportedModuleLetEmit";
 import "./loweredRoundTrip";
 import "./loweredUnits";
 import "./analysisOrder";
