@@ -1501,7 +1501,7 @@ function touchedBeforeRefill(scope: PlaceScope, value: Node, move: Node, moved: 
 		if (n.kind == NodeKind.Identifier && n.resolvedSym != null) {
 			const sym = n.resolvedSym;
 			const reaches = (named: Place): boolean => moved.some((m: Place): boolean => named.root == m.root && !readsMovedValueThroughOwnCount(sym, named, m));
-			if (readPlacesOf(scope, n).some(reaches)) { touched = true; return; }
+			if (readPlacesOf(scope, n, moved).some(reaches)) { touched = true; return; }
 		}
 		const written = n.kind == NodeKind.UpdateExpr ? (n.data as UpdateExprData).updateArg
 			: n.kind == NodeKind.BinaryExpr && isAssignOp((n.data as BinaryExprData).operator) ? (n.data as BinaryExprData).left : null;

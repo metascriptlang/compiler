@@ -320,14 +320,14 @@ export function placesOf(scope: PlaceScope, n: Node | null): Place[] {
 	return out;
 }
 
-export function readPlacesOf(scope: PlaceScope, n: Node | null): Place[] {
+export function readPlacesOf(scope: PlaceScope, n: Node | null, moved: Place[]): Place[] {
 	const out = placesOf(scope, n);
 	const named = out.length;
-	for (let i = 0; i < named; i += 1) addComputedSources(scope, out[i], out);
+	for (let i = 0; i < named; i += 1) addComputedSources(scope, out[i], moved, out);
 	return out;
 }
 
-function addComputedSources(scope: PlaceScope, at: Place, out: Place[]): void {
+function addComputedSources(scope: PlaceScope, at: Place, moved: Place[], out: Place[]): void {
 	const sym = at.root;
 	if (sym == null || rootKindOf(scope, sym) != RootKind.Local || scope.resolving.includes(sym)) return;
 	scope.resolving.push(sym);
@@ -340,12 +340,17 @@ function addComputedSources(scope: PlaceScope, at: Place, out: Place[]): void {
 			for (const s of placesOf(scope, source.written)) {
 				if (s.root == null || s.root == sym) continue;
 				const whole: Place = { root: s.root, rootKind: s.rootKind, steps: s.steps, aliasSteps: s.steps.length as int32, written: at.written };
-				out.push(whole);
-				addComputedSources(scope, whole, out);
+				if (moved.some((m: Place): boolean => reachesInside(m, whole))) out.push(whole);
+				addComputedSources(scope, whole, moved, out);
 			}
 		}
 	}
 	scope.resolving.pop();
+}
+
+function reachesInside(moved: Place, source: Place): boolean {
+	const o = structuralOverlap(moved, source, false);
+	return o == Overlap.Inside || o == Overlap.Maybe;
 }
 
 function initializerOf(sym: Symbol): Node | null {
