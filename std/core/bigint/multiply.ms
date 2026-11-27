@@ -32,11 +32,11 @@ export function multiplySingle(
 
 @inline
 function accumulate(
-	x: Readonly<Span<uint64>>,
-	y: Readonly<Span<uint64>>,
-	i: int32,
-	min: int32,
-	max: int32,
+	x: Readonly<Ptr<uint64>>,
+	y: Readonly<Ptr<uint64>>,
+	i: uint64,
+	min: uint64,
+	max: uint64,
 	ref zi: uint64,
 	ref carry: uint64,
 	ref next: uint64,
@@ -65,6 +65,8 @@ export function multiplySchoolbook(
 		for (let k: int32 = 0; k < result.length; k++) result[k] = 0;
 		return;
 	}
+	const xp = x as Readonly<Ptr<uint64>>;
+	const yp = y as Readonly<Ptr<uint64>>;
 	let next: uint64 = 0;
 	let nextCarry: uint64 = 0;
 	let carry: uint64 = 0;
@@ -73,7 +75,7 @@ export function multiplySchoolbook(
 	if (i < y.length) {
 		let zi = next;
 		next = 0;
-		accumulate(x, y, i, 0, 1, zi, carry, next, nextCarry);
+		accumulate(xp, yp, i as uint64, 0, 1, zi, carry, next, nextCarry);
 		result[i] = zi;
 		i++;
 	}
@@ -82,7 +84,7 @@ export function multiplySchoolbook(
 		next = nextCarry + carry;
 		carry = 0;
 		nextCarry = 0;
-		accumulate(x, y, i, 0, i, zi, carry, next, nextCarry);
+		accumulate(xp, yp, i as uint64, 0, i as uint64, zi, carry, next, nextCarry);
 		result[i] = zi;
 		i++;
 	}
@@ -95,7 +97,7 @@ export function multiplySchoolbook(
 		next = nextCarry + carry;
 		carry = 0;
 		nextCarry = 0;
-		accumulate(x, y, i, minX, maxX, zi, carry, next, nextCarry);
+		accumulate(xp, yp, i as uint64, minX as uint64, maxX as uint64, zi, carry, next, nextCarry);
 		result[i] = zi;
 		i++;
 	}
