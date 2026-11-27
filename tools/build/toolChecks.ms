@@ -19,14 +19,30 @@ export function addToolChecks(): void {
 	tool("tools/releaseToolchainTest.sh: self-test", ["bash", "tools/releaseToolchainTest.sh"], [path("tools/release.sh"), path("tools/releaseToolchainTest.sh")]);
 
 	const toolSources = glob("tools/**/*.ms");
+	let checkBuildGraph = wanted("tools.buildGraph");
 	for (const source of toolSources) {
 		const file = source.sub.split("/").pop();
-		tool(`${source.sub}: check`, [candidate, "check", source], toolSources);
+		const check = tool(
+			`${source.sub}: check`,
+			[candidate, "check", source],
+			toolSources,
+		);
+		if (source.sub.startsWith("tools/build/") && check.length > 0) {
+			checkBuildGraph = true;
+		}
 		if (!source.sub.startsWith("tools/managedToolchain/") || !file.endsWith("Test.ms") || windowsOnly.includes(file)) continue;
 		if (file == "processContractTest.ms") tool(`${source.sub}: run`, ["bash", "-c", inScratch, "scratch", candidate, "run", source, "parent"], toolSources);
 		else if (file == "nativePathTest.ms") tool(`${source.sub}: run`, ["bash", "-c", inScratch, "scratch", candidate, "run", source], toolSources);
 		else if (file == "windowsRuntimeTest.ms") tool(`${source.sub}: run`, ["bash", "-c", inScratch, "scratch", candidate, "run", "--target=raiser", source], toolSources);
 		else tool(`${source.sub}: run`, [candidate, "run", source], toolSources);
+	}
+	if (checkBuildGraph) {
+		laneNode(
+			"tools.buildGraph",
+			[candidate, "test", "tools/build/graphTest.ms", "--tests-in-dir"],
+			{ MSC: candidate },
+			toolSources.concat([path("build.ms"), path("src/test/corpus/run.ms")]),
+		);
 	}
 	tool("tools/gateTest.ms: run", [candidate, "run", "tools/gateTest.ms", candidate], toolSources);
 	const bundlerFixtures = path("src/test/js/declarationBundlers");
