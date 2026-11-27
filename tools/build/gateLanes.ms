@@ -1,24 +1,19 @@
-import { Arg, executable, mscExe, option, systemCommand, updateSourceFiles } from "std/build";
-import { msc, stage2, stage3 } from "./compiler";
+import { Arg, mscExe, option, updateSourceFiles } from "std/build";
+import { bootstrapCommand, msc, stage2, stage3 } from "./compiler";
 import {
 	candidate, lane, laneLimit, laneNode, laneRun, lanes, raiser, testModeFlags, wanted,
 } from "./laneGraph";
-import { repoPath, sources } from "./paths";
+import { repoPath } from "./paths";
 import { corpusRunner, guardShards } from "./tests";
 
 function addBuildLane(): void {
-	const check = executable({ entry: repoPath("tools/build/bootstrapCheck.ms") });
-	const env: Record<string, Arg> = {};
-	if (laneRun != "") env.set("LANE_RUN", laneRun);
-	const boot = systemCommand([check, msc, stage2, stage3], {
-		env,
-		inputs: sources,
-		description: "lane build",
-		timeout: Math.max(1, laneLimit * 1000),
-		expectExitCode: 0,
-	});
-	lanes.addCopyFile(boot.captureStdOut(), "build.log");
-	lanes.addCopyFile(boot.addOutputFileArg("msc"), "candidate");
+	const check = bootstrapCommand(
+		[msc, stage2, stage3],
+		Math.max(1, laneLimit * 1000),
+		laneRun,
+	);
+	lanes.addCopyFile(check.captureStdOut(), "build.log");
+	lanes.addCopyFile(check.addOutputFileArg("msc"), "candidate");
 }
 
 function testCommand(compiler: Arg, args: Arg[]): Arg[] {
