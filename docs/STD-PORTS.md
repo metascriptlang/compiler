@@ -163,6 +163,21 @@ register pairs. Measure a 16 B cell with the sweep inlined or with a control who
 the flag. The second lookup is the store of the exception slot at the throw site (`genThrowStmt`,
 `src/codegen/c/statements.ms`), which clang hoists into the loop preheader; not changed here.
 
+Buffer byte search (2026-11-27, `zprobe/bufsearch/final.sh`, old and new std interleaved, median of 9,
+iterations set for about 40 ms a run: the 2026-11-25 counts timed 60-130 us windows, which made the rtx
+`lastIndexOf` 16 KiB cell read 1.17-1.25). `lastIndexOf` and Buffer's own `indexOf` converted value and
+offset under a range check; both now sit under bounds the compiler proves, and a value past 2^53, NaN or
+an infinity takes a `@noinline` helper reached only as a returned call (called mid-path it made clang save
+six registers on every call: 1.78). m1m (load 2-26): `lastIndexOf` `--release --lto=off` 1.07 to 1.00 at
+every size; Buffer `indexOf` release-thin 1.17-1.25 to 0.97-1.06. Those inputs now give Node's answer
+(low byte of the truncated value, a NaN offset at the start of the direction) instead of a RangeError;
+corpus `bufferSearchNumberDomain`, pin `c/bufferSearchChecks`. In the 34-op bench `buf.indexOf(255, i % 3)`
+has an int32 offset and resolves to the `Span<uint8>` overload, not Buffer's. Still above 1.05 on m1m:
+`swap32` `--release --lto=off` 16 B 1.11-1.12, `bufReverse` 1.04-1.07, the Span `indexOf` at 256 B 1.06.
+They read the bytes through `msArrDataAtEither` (`runtime/core/array.h`), which compiles to a branch where
+the control's view compiles to `csel`; a `csel` form brings them to 1.00 but moves the inlined `reverse`
+from 0.86-0.89 to 1.02-1.05 (m1m) and 0.93 to 1.14 (rtx danger), so it waits for the owner of `array.h`.
+
 base64 in `--release` against the pre-port codec (2026-11-25, `zprobe/b64/run.sh`, 1 B to 1 MiB):
 `encodeBase64` 0.97-1.04 on m1m and 0.84-1.06 on rtx, the bare kernel 0.88-1.02 and 0.83-1.06, the
 scalar tail at 1 MiB 0.97-1.02 and 0.95. Only `--lto=off` on rtx keeps the scalar tail at 1 MiB above
