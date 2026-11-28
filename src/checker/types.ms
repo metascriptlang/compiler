@@ -87,6 +87,10 @@ export function literalUnionBase(t: Readonly<Type | null>): Readonly<Type | null
 	return literalMemberBase(t.typeChildren[t.typeChildren.length - 1]);
 }
 
+export function isLiteralKind(t: Type): boolean {
+	return t.kind == TypeKind.EnumLiteral || t.kind == TypeKind.StringLiteral || t.kind == TypeKind.BooleanLiteral || t.kind == TypeKind.NumberLiteral;
+}
+
 export function isLiteralSet(t: Type | null): boolean {
 	return t != null && (t.kind == TypeKind.StringLiteral || t.kind == TypeKind.NumberLiteral || literalUnionBase(t) != null);
 }
