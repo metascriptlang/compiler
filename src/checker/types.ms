@@ -6523,7 +6523,7 @@ function heldAcrossUnionMembers(objectType: Type | null, name: string): Type | n
 	if (union.kind != TypeKind.Union) return null;
 	let held: Type | null = null;
 	for (const member of union.typeChildren) {
-		const memberHeld = member == null ? null : heldProperty(member, name);
+		const memberHeld = heldProperty(member, name);
 		if (memberHeld == null) continue;
 		if (held == null) held = memberHeld;
 		else if (!sameType(held, memberHeld)) return neverType();

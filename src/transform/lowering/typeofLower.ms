@@ -265,7 +265,7 @@ function declaredByOneObjectType(node: Node, ctx: TransformContext): Node | null
 	const held = peelTransparentInstance(d.right.nodeType!);
 	if (shapeOf(held) != Shape.Single || d.left.kind != NodeKind.StringLiteral) return null;
 	const shape = unwrapRefBase(held);
-	if ((held.kind != TypeKind.Ref && held.kind != TypeKind.Struct) || shape.kind != TypeKind.Struct || shape.typeNames == null) return null;
+	if ((held.kind != TypeKind.Ref && held.kind != TypeKind.Struct) || shape.kind != TypeKind.Struct) return null;
 	const loc = node.location;
 	const name = (d.left.data as StringLiteralData).value;
 	const declared = declaresProperty(held, name);
