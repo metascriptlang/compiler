@@ -66,9 +66,15 @@ test "C: @codegenDecl is refused where it writes no declaration or names a part 
 	assert local.contains("@codegenDecl applies to a module-level function or let"), local;
 }
 
-test "JS: @codegenDecl is a C declaration, and the JS function is the plain one" {
-	const js = compileToJSWithStd("@codegenDecl(\"__attribute__((cold)) $# $#$#\")\nfunction rare(a: int32): int32 { return a * 3; }\nconsole.log(rare(2));\n");
+test "JS: @codegenDecl writes a function's declaration with part 1 empty, part 2 its name and part 3 its parameters" {
+	const js = compileToJSWithStd("@codegenDecl(\"$#function /* kept */ $#($#)\")\nfunction rare(a: int32, b: int32): int32 { return a * b; }\nconsole.log(rare(2, 3));\n");
 	assert js.ok, js.ok ? "" : js.error;
-	assert !js.value.contains("__attribute__"), js.value;
-	assert js.value.contains("function rare"), js.value;
+	const lines = js.value.split("\n");
+	assert lines.some((line: string): boolean => line.trimStart().startsWith("function /* kept */ rare") && line.includes("(a, b) {")), js.value;
+}
+
+test "JS: @codegenDecl writes a module let's declaration with part 2 its name" {
+	const js = compileToJSWithStd("@codegenDecl(\"var $2 /* kept */\")\nlet ticks: int32 = 4;\nfunction bump(): int32 { ticks += 1; return ticks; }\nconsole.log(bump());\n");
+	assert js.ok, js.ok ? "" : js.error;
+	assert js.value.split("\n").some((line: string): boolean => line.trimStart().startsWith("var ticks") && line.includes(" /* kept */")), js.value;
 }

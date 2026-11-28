@@ -6,12 +6,13 @@ import {
 	ExprStmtData, ReturnStmtData, BreakStmtData, ContinueStmtData,
 	SwitchStmtData, SwitchCaseData, ThrowStmtData, TryCatchStmtData,
 	ForStmtData, ForOfStmtData, MacroInvocationData, StringLiteralData,
-	AssertStmtData, BlockStmtData, UnreachableStmtData, isEmptyBlock, Type,
+	AssertStmtData, BlockStmtData, UnreachableStmtData, isEmptyBlock, Type, Symbol,
 } from "../../ast/node";
 import { runtimeRef } from "../../transform/util";
 import { emit, emitNode, emitIndent, emitNewline, emitLine, JSGenerator, emitBlockInline, emitBlockOrStmt, escapeJSString, declareBinding } from "./emit";
 import { safeJsName, jsSymbolName } from "./expressions";
 import { emitCopyOnRead, jsDefaultValue } from "./valueCopy";
+import { expandDeclPattern } from "../../checker/decoratorHelpers";
 import { hasFlag, isCursorSym, SymbolFlag } from "../../checker/symbol";
 
 // A failing assert must abandon the rest of its test body — the C harness does
@@ -51,19 +52,27 @@ function emitDefaultInit(gen: JSGenerator, t: Type): void {
 
 // Emit a variable declaration without trailing ;\n or indent.
 // Used by emitVariableDecl (full statement) and emitForStmt (inline init).
+export function declaredVariable(sym: Symbol | null, kind: DeclKind, name: string): string {
+	const declPattern = sym != null ? sym.codegenDecl : "";
+	if (declPattern == "") return (kind == DeclKind.Const ? "const " : kind == DeclKind.Var ? "var " : "let ") + name;
+	const decl = expandDeclPattern(declPattern, ["", name]);
+	if (!decl.ok) throw new Error(`internal: the @codegenDecl of '${name}' reached JS codegen unchecked: ${decl.error}`);
+	return decl.value;
+}
+
 function emitVariableDeclCore(gen: JSGenerator, node: Node): void {
 	const d = node.data as VariableDeclData;
-	match (d.declKind) {
-		DeclKind.Const => { emit(gen, "const "); },
-		DeclKind.Var => { emit(gen, "var "); },
-		_ => { emit(gen, "let "); },
-	};
-	emitVariableBinding(gen, node);
+	emit(gen, declaredVariable(node.resolvedSym, d.declKind, jsSymbolName(gen, node.resolvedSym, d.declName)));
+	emitVariableInit(gen, node);
 }
 
 function emitVariableBinding(gen: JSGenerator, node: Node): void {
+	emit(gen, jsSymbolName(gen, node.resolvedSym, (node.data as VariableDeclData).declName));
+	emitVariableInit(gen, node);
+}
+
+function emitVariableInit(gen: JSGenerator, node: Node): void {
 	const d = node.data as VariableDeclData;
-	emit(gen, jsSymbolName(gen, node.resolvedSym, d.declName));
 	if (d.initializer != null) {
 		emit(gen, " = ");
 		if (isCursorSym(node.resolvedSym)) emitNode(gen, d.initializer);
@@ -101,7 +110,7 @@ function emitStaticStorageDecl(gen: JSGenerator, node: Node): void {
 
 export function emitModuleStorageDecl(gen: JSGenerator, node: Node): void {
 	if (node.resolvedSym != null && hasFlag(node.resolvedSym, SymbolFlag.ComptimeNodeAlias)) return;
-	gen.staticSlots.push("let " + jsSymbolName(gen, node.resolvedSym, (node.data as VariableDeclData).declName) + ";\n");
+	gen.staticSlots.push(declaredVariable(node.resolvedSym, DeclKind.Let, jsSymbolName(gen, node.resolvedSym, (node.data as VariableDeclData).declName)) + ";\n");
 	emitIndent(gen);
 	emitVariableBinding(gen, node);
 	emit(gen, ";\n");

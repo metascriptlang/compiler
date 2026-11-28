@@ -263,21 +263,34 @@ export function extractDecoratorInfo(ctx: CheckerContext, node: Node): Decorator
 	};
 }
 
+export struct DeclPatternPiece {
+	text: string;
+	part: int32;
+}
+
 export function expandDeclPattern(pattern: string, parts: readonly string[]): Result<string, string> {
+	const pieces = try declPatternPieces(pattern, parts.length as int32);
 	let out = "";
-	let next = 0;
+	for (const piece of pieces) out += piece.part < 0 ? piece.text : parts[piece.part];
+	return Result.ok(out);
+}
+
+export function declPatternPieces(pattern: string, partCount: int32): Result<DeclPatternPiece[], string> {
+	const pieces: DeclPatternPiece[] = [];
+	let text = "";
+	let next: int32 = 0;
 	let i = 0;
 	while (i < pattern.length) {
 		const ch = pattern.charAt(i);
 		i += 1;
 		if (ch != "$") {
-			out += ch;
+			text += ch;
 			continue;
 		}
 		if (i >= pattern.length) return Result.err("ends in a lone '$'");
 		const mark = pattern.charAt(i);
 		if (mark == "$" || mark == "n" || mark == "N") {
-			out += mark == "$" ? "$" : "\n";
+			text += mark == "$" ? "$" : "\n";
 			i += 1;
 			continue;
 		}
@@ -288,24 +301,27 @@ export function expandDeclPattern(pattern: string, parts: readonly string[]): Re
 			const braced = mark == "{";
 			if (braced) i += 1;
 			let digits = 0;
-			let n = 0;
+			let n: int32 = 0;
 			while (i < pattern.length && isDigit(pattern.charCodeAt(i) as int32)) {
-				n = n * 10 + (pattern.charCodeAt(i) - 48);
+				n = n * 10 + (pattern.charCodeAt(i) as int32 - 48);
 				digits += 1;
 				i += 1;
 			}
-			if (digits == 0) return Result.err("'$" + mark + "' is no placeholder: write $#, $1 to $" + String(parts.length) + ", $$ or $n");
+			if (digits == 0) return Result.err("'$" + mark + "' is no placeholder: write $#, $1 to $" + String(partCount) + ", $$ or $n");
 			if (braced) {
 				if (i >= pattern.length || pattern.charAt(i) != "}") return Result.err("'${" + String(n) + "' has no closing '}'");
 				i += 1;
 			}
 			slot = n - 1;
 		}
-		if (slot < 0 || slot >= parts.length) return Result.err("names part " + String(slot + 1) + ", and the declaration has parts 1 to " + String(parts.length));
-		out += parts[slot];
+		if (slot < 0 || slot >= partCount) return Result.err("names part " + String(slot + 1) + ", and the declaration has parts 1 to " + String(partCount));
+		if (text != "") pieces.push({ text, part: -1 });
+		text = "";
+		pieces.push({ text: "", part: slot });
 		next = slot + 1;
 	}
-	return Result.ok(out);
+	if (text != "") pieces.push({ text, part: -1 });
+	return Result.ok(pieces);
 }
 
 test "a declaration pattern places its parts by order and by number" {

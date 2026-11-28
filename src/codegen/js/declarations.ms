@@ -14,30 +14,52 @@ import { jsDefaultValue, emitCopyOnRead, valueCopyFnName } from "./valueCopy";
 import { mangleQualified, mangleModuleName, buildModuleNameRoots } from "../c/names";
 import { monoInstanceName } from "../../monomorphize/registry";
 import { hasFlag, SymbolFlag, RoutineFlag, routineFlagSet } from "../../checker/symbol";
+import { DeclPatternPiece, declPatternPieces } from "../../checker/decoratorHelpers";
+import { declaredVariable } from "./statements";
 
 // ===== Function Declaration =====
 
 function emitFunctionDeclInner(gen: JSGenerator, node: Node): void {
 	const d = node.data as FunctionDeclData;
-	const autoAsync = needsAutoAsync(d.fnFlags, d.fnBody);
-	match (routineKindFlag(d.fnFlags)) {
-		"async" => { emit(gen, "async function "); },
-		"generator" => { emit(gen, autoAsync ? "async function* " : "function* "); },
-		"async_generator" => { emit(gen, "async function* "); },
-		_ => { emit(gen, autoAsync ? "async function " : "function "); },
-	};
+	const declPattern = node.resolvedSym != null ? node.resolvedSym.codegenDecl : "";
 	const fnEmitted = jsSymbolName(gen, node.resolvedSym, d.fnName);
 	declareBinding(gen, fnEmitted);
-	if (fnEmitted != d.fnName) markNamed(gen, node, d.fnName);
-	emit(gen, fnEmitted);
-	emit(gen, "(");
 	const savedThisName = gen.thisName;
 	if (d.params.length > 0 && d.params[0] == "this") { gen.thisName = "$this"; }
-	emitJoinedSafeParams(gen, node, d.params, ", ", receiverSafeJsName);
-	emit(gen, ") ");
+	if (declPattern != "") {
+		for (const piece of declaredPieces(declPattern, 3, fnEmitted)) {
+			if (piece.part == 1) emitFunctionName(gen, node, fnEmitted, d.fnName);
+			else if (piece.part == 2) emitJoinedSafeParams(gen, node, d.params, ", ", receiverSafeJsName);
+			else if (piece.part < 0) emit(gen, piece.text);
+		}
+		emit(gen, " ");
+	} else {
+		const autoAsync = needsAutoAsync(d.fnFlags, d.fnBody);
+		match (routineKindFlag(d.fnFlags)) {
+			"async" => { emit(gen, "async function "); },
+			"generator" => { emit(gen, autoAsync ? "async function* " : "function* "); },
+			"async_generator" => { emit(gen, "async function* "); },
+			_ => { emit(gen, autoAsync ? "async function " : "function "); },
+		};
+		emitFunctionName(gen, node, fnEmitted, d.fnName);
+		emit(gen, "(");
+		emitJoinedSafeParams(gen, node, d.params, ", ", receiverSafeJsName);
+		emit(gen, ") ");
+	}
 	emitBodyOrEmpty(gen, d.fnBody);
 	gen.thisName = savedThisName;
 	emitNewline(gen);
+}
+
+function emitFunctionName(gen: JSGenerator, node: Node, emitted: string, written: string): void {
+	if (emitted != written) markNamed(gen, node, written);
+	emit(gen, emitted);
+}
+
+export function declaredPieces(declPattern: string, partCount: int32, name: string): DeclPatternPiece[] {
+	const pieces = declPatternPieces(declPattern, partCount);
+	if (!pieces.ok) throw new Error(`internal: the @codegenDecl of '${name}' reached JS codegen unchecked: ${pieces.error}`);
+	return pieces.value;
 }
 
 function receiverSafeJsName(name: string): string {
@@ -620,13 +642,8 @@ export function emitExportDecl(gen: JSGenerator, node: Node): void {
 		},
 		NodeKind.VariableDecl => {
 			const vd = inner.data as VariableDeclData;
-			match (vd.declKind) {
-				DeclKind.Const => { emit(gen, "const "); },
-				DeclKind.Var => { emit(gen, "var "); },
-				_ => { emit(gen, "let "); },
-			};
 			if (gen.multiFile) { gen.exportedNames.push(safeJsName(vd.declName)); }
-			emit(gen, safeJsName(vd.declName));
+			emit(gen, declaredVariable(inner.resolvedSym, vd.declKind, safeJsName(vd.declName)));
 			if (vd.initializer != null) {
 				emit(gen, " = ");
 				emitNode(gen, vd.initializer);
