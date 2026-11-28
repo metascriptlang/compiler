@@ -68,6 +68,25 @@ test "C: a reader in another module declares an exported @threadLocal let extern
 	assert c.contains("extern MS_THREAD_LOCAL int32_t hits"), c;
 }
 
+test "C: @threadLocal on a declaration list gives every variable the thread storage class" {
+	const c = compileToC("@threadLocal let hits: int32, misses: int32;\nfunction bump(): int32 { hits += 1; misses += 2; return hits + misses; }\nconst n = bump();\n");
+	assert c.ok, c.ok ? "" : c.error;
+	assert c.value.contains("MS_THREAD_LOCAL int32_t hits"), c.value;
+	assert c.value.contains("MS_THREAD_LOCAL int32_t misses"), c.value;
+	const started = refusal("@threadLocal let hits: int32, misses: int32 = 3;\nconst n = hits + misses;\n");
+	assert started.contains("'misses' starts at zero on every thread"), started;
+}
+
+test "C: an exported @threadLocal declaration list is extern with the thread storage class for every variable" {
+	const entries: MapEntry[] = [
+		{ entryPath: "test/lib.ms", entrySource: "@threadLocal export let hits: int32, misses: int32;\nexport function bump(): void { hits += 1; misses += 1; }\n" },
+		{ entryPath: "test/main.ms", entrySource: "import { hits, misses, bump } from \"./lib\";\nbump();\nconst n: int32 = hits + misses;\n" },
+	];
+	const c = compileProjectToC(entries, "test/main.ms");
+	assert c.contains("extern MS_THREAD_LOCAL int32_t hits"), c;
+	assert c.contains("extern MS_THREAD_LOCAL int32_t misses"), c;
+}
+
 test "JS: a @threadLocal let is a module let, because the JS target has one thread" {
 	const c = compileToJS("@threadLocal let hits: int32;\nfunction read(): int32 { return hits; }\nconst n = read();\n");
 	assert c.ok, c.ok ? "" : c.error;

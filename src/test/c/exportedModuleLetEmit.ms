@@ -63,9 +63,25 @@ test "C: @exportName refuses a const, an extern variable, a local and an initial
 	assert shape.contains("@exportName applies to a module-level function or let"), shape;
 }
 
+test "C: a bare @exportName on a declaration list names every variable, and a named one is refused there" {
+	const c = compileToC("@exportName let tallyA: int32 = 1, tallyB: int32 = 2;\nconsole.log(tallyA + tallyB);\n");
+	assert c.ok, c.ok ? "" : c.error;
+	assert c.value.contains("int32_t tallyA = (int32_t)1;"), c.value;
+	assert c.value.contains("int32_t tallyB = (int32_t)2;"), c.value;
+	const named = refusal("@exportName(\"pinPair\") let tallyA: int32 = 1, tallyB: int32 = 2;\nconsole.log(tallyA + tallyB);\n");
+	assert named.contains("@exportName names one C symbol, and this let declares 'tallyB' beside another variable"), named;
+}
+
 test "JS: an @exportName let is declared and read under one name" {
 	const js = compileToJS("@exportName(\"pinTally\") let tally: int32 = 5;\nfunction read(): int32 { return tally; }\nconsole.log(read());\n");
 	assert js.ok, js.ok ? "" : js.error;
 	assert js.value.contains("let pinTally = 5"), js.value;
 	assert js.value.contains("return pinTally;"), js.value;
+}
+
+test "JS: a bare @exportName on a declaration list names every variable" {
+	const js = compileToJS("@exportName let tallyA: int32 = 1, tallyB: int32 = 2;\nfunction readA(): int32 { return tallyA; }\nfunction readB(): int32 { return tallyB; }\nconsole.log(readA());\nconsole.log(readB());\n");
+	assert js.ok, js.ok ? "" : js.error;
+	assert js.value.contains("let tallyA = 1"), js.value;
+	assert js.value.contains("let tallyB = 2"), js.value;
 }
