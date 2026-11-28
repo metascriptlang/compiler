@@ -13,7 +13,8 @@
 // @stdout: / 6
 // @stdout: /
 // @stdout: 3 x
-// note: a fresh `{…} satisfies Config` into a writable `Config` slot (declaration, argument, return) takes a written `mode`; the targets `satisfies` meets most often, each accepted by tsc 5.9.2 and printing node's line: a Record over literal keys and over `string` (the literal keeps its own keys), an array of objects, arrow parameters typed from an object type and from a mapped type, a tuple, a literal and a function, an arrow's returned literal, a nested satisfies, an operand that is a call or a name, and `satisfies never` after an if chain that leaves nothing.
+// @stdout: off b
+// note: a fresh `{…} satisfies Config` into a writable `Config` slot (declaration, argument, return) takes a written `mode`; the targets `satisfies` meets most often, each accepted by tsc 5.9.2 and printing node's line: a Record over literal keys and over `string` (the literal keeps its own keys), an array of objects, arrow parameters typed from an object type and from a mapped type, a tuple, a literal and a function, an arrow's returned literal, a nested satisfies, an operand that is a call or a name, `satisfies never` after an if chain that leaves nothing, and, wider than TypeScript, a class target and an array literal that keep `Sw` and `Kind[]`, so the value reaches a writable `Sw` and a `Kind[]` slot.
 type Colors = "red" | "green" | "blue";
 const palette = { red: "r", green: "#00ff00", blue: "b" } satisfies Record<Colors, string>;
 console.log(palette.green.toUpperCase(), palette.red);
@@ -83,3 +84,12 @@ const ops = { inc: (e) => e.x + 1 } satisfies Record<string, (e: { x: number }) 
 const pick = { a: "x" } satisfies Record<string, "x" | "y">;
 const picked: "x" = pick.a;
 console.log(ops.inc({ x: 2 }), picked);
+
+class Sw { mode: "on" | "off" = "off"; }
+function flip(s: Sw): void { s.mode = "off"; }
+const sw = { mode: "on" } satisfies Sw;
+flip(sw);
+const ks = ["a", "b"] satisfies Kind[];
+const ws: Kind[] = ks;
+ws[0] = "b";
+console.log(sw.mode, ks[0]);
