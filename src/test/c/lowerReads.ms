@@ -255,3 +255,55 @@ test "an importer records the sink formals of every callee its analysis reads: a
 		assert found.length >= 1, `no ${head} row in the importer's reads: ${rows.reads.filter((r: string): boolean => r.startsWith("sinkFormals")).join("|")}`;
 	}
 }
+
+const COMPTIME_LIB = `export class Box { n: int32 = 0; }
+export class Holder { b: Box | null = null; n: int32 = 0; }
+export function keep(h: Holder, b: Box): void { BODY }
+`;
+
+const COMPTIME_MAIN = `import { Box, Holder, keep } from "./lib";
+const n = @comptime { const h = new Holder(); keep(h, new Box()); return h.n; };
+console.log(n);
+`;
+
+const RUNTIME_MAIN = `import { Box, Holder, keep } from "./lib";
+const h = new Holder();
+keep(h, new Box());
+console.log(h.n);
+`;
+
+// The compile-time machine lowers and analyses the library's routines for itself while no module is under lowering, so those reads belong to no module's tree; the same call at run time is a read of the importer.
+test "a library routine only an @comptime block calls leaves its importer's reads and tree alone when its sink formal moves, and the same call at run time does not" {
+	const keepLib = COMPTIME_LIB.replace("BODY", "h.b = b;");
+	const lendLib = COMPTIME_LIB.replace("BODY", "h.n = b.n;");
+	const foldedKeep = rowsOf(project("comptimeKeep", keepLib, COMPTIME_MAIN), "/main.ms");
+	const foldedLend = rowsOf(project("comptimeLend", lendLib, COMPTIME_MAIN), "/main.ms");
+	assert foldedKeep.built && foldedLend.built && foldedKeep.found && foldedLend.found, "main.ms has a row in both builds";
+	assert foldedKeep.reads.join("\n") == foldedLend.reads.join("\n"), `${onlyIn(foldedKeep, foldedLend).join("|")} ## ${onlyIn(foldedLend, foldedKeep).join("|")}`;
+	assert foldedKeep.hash == foldedLend.hash, "the folded constant is the same tree";
+	const runKeep = rowsOf(project("runtimeKeep", keepLib, RUNTIME_MAIN), "/main.ms");
+	const runLend = rowsOf(project("runtimeLend", lendLib, RUNTIME_MAIN), "/main.ms");
+	assert runKeep.built && runLend.built && runKeep.found && runLend.found, "main.ms has a row in both builds";
+	assert runKeep.hash != runLend.hash, "the control moves: a call at run time reads the sink formal";
+}
+
+const DISPATCH_LIB = `export class Animal { sound(): int32 { return 1; } }
+export function hear(a: Animal): int32 { return a.sound(); }
+`;
+
+const DISPATCH_MAIN = `import { Animal, hear } from "./lib";
+function f(): void BODY
+class Dog extends Animal { sound(): int32 { f(); return 2; } }
+console.log(hear(new Dog()));
+`;
+
+// The whole-program raise walk reads the override set while no module is under lowering; what it decides for a unit's call is what the unit records as a raise row, so a callee that starts to throw behind an override moves that row.
+test "an importer's override that starts to throw moves a raise row of the library's virtual call" {
+	const plain = rowsOf(project("dispatchPlain", DISPATCH_LIB, DISPATCH_MAIN.replace("BODY", "{ }")), "/lib.ms");
+	const throws = rowsOf(project("dispatchThrows", DISPATCH_LIB, DISPATCH_MAIN.replace("BODY", "{ if (Math.random() > 5) throw new Error(\"x\"); }")), "/lib.ms");
+	assert plain.built && throws.built && plain.found && throws.found, "lib.ms has a row in both builds";
+	const a = onlyIn(plain, throws).filter((r: string): boolean => r.startsWith("raises\t"));
+	const b = onlyIn(throws, plain).filter((r: string): boolean => r.startsWith("raises\t"));
+	assert a.length >= 1 && b.length >= 1, `no raise row of the library moved: ${onlyIn(plain, throws).join("|")} ## ${onlyIn(throws, plain).join("|")}`;
+	assert plain.hash != throws.hash, "the call's raise flag moves the library's tree";
+}
