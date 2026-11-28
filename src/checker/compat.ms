@@ -1212,6 +1212,10 @@ export function isAnonLiteralName(name: string): boolean {
 	return name.length > 6 && name.slice(0, 6) == "__anon";
 }
 
+export function isUnnamedShape(t: Type): boolean {
+	return t.typeName == "" || isAnonLiteralName(t.typeName);
+}
+
 export function isValueStructDecl(t: Type | null): boolean {
 	if (t == null) return false;
 	return t.sym != null && t.sym.symbolType != null && t.sym.symbolType.kind == TypeKind.Struct && !t.typeFlags.has(TypeFlag.DuVariant);
@@ -1268,10 +1272,6 @@ function invariantFieldFits(sField: Type | null, tField: Type | null, readonlyTa
 // A write of any value the target admits fits the source slot: strings, booleans, enum
 // members and numbers of one representation (fieldReprMismatch refuses the widths that
 // differ), and objects whose every field is such a slot. A literal slot admits only itself.
-export function isUnnamedShape(t: Type): boolean {
-	return t.typeName == "" || isAnonLiteralName(t.typeName);
-}
-
 function slotWritesFit(a: Type, b: Type): boolean {
 	if (sameType(a, b)) return true;
 	if (holdsOnlyLiterals(a) || holdsOnlyLiterals(b)) return false;
