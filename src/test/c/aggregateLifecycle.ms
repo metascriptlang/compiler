@@ -1,4 +1,5 @@
 import { compileToC, withoutReachHooks } from "../helpers";
+import { hostTargetInfo } from "../../checker/types";
 
 struct CycleShape {
 	declarations: string;
@@ -71,5 +72,24 @@ console.log(dup({ k: "a", n: 1 }).n);
 `);
 		assert result.ok, result.ok ? "" : result.error;
 		assert result.value.contains("Copy((&(dollarborrow_"), field + " copy hook";
+	}
+}
+
+test "the hooks of a struct holding a string in a scalar union call each runtime routine under its own operation" {
+	for (const danger of [false, true]) {
+		const result = compileToC(`
+struct Cell { v: int32 | string; n: int32; }
+function pick(cells: Cell[], i: int32): Cell { return cells[i]; }
+const cells: Cell[] = [{ v: ["a", "b"].join(""), n: 1 }, { v: 2, n: 2 }];
+let kept = pick(cells, 0);
+const copy = kept;
+kept = pick(cells, 1);
+let moved: Cell = { v: 7, n: 3 };
+const taken = move moved;
+moved = { v: "c", n: 4 };
+console.log(kept.n, copy.n, taken.n, moved.n);
+`, hostTargetInfo(), false, false, danger);
+		assert result.ok, result.ok ? "" : result.error;
+		assert result.value.contains("msStringWasMoved(") && result.value.contains("msStringIncref("), "the union's move and copy hooks are lifted";
 	}
 }
