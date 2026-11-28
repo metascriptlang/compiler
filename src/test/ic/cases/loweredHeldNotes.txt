@@ -1,0 +1,52 @@
+A callback capturing a class instance of its own module is lifted by the transform tail, which notes the class held beyond an unnamed record slot. That note is carried by the module's unit and replayed when the unit is loaded, so the module is loaded rather than lowered again; an edit of the class changes the unit's key and lowers it again.
+#!FILE lib.ms
+export class Dog {
+	name: string = "d";
+}
+export function make(): Dog {
+	return new Dog();
+}
+export function later(d: Dog): Promise<int32> {
+	return Promise.resolve(1);
+}
+export function f(): int32 {
+	const list: Dog[] = [make()];
+	let n: int32 = 0;
+	for (let i = 0; i < list.length; i += 1) {
+		const dog = list[i];
+		later(dog).then((k: int32): void => {
+			n += (k + list.indexOf(dog)) as int32;
+		});
+	}
+	return n;
+}
+#!FILE main.ms
+import { f } from "./lib";
+console.log(f());
+#!STEP expect: 0; lowered-loaded:
+#!FILE main.ms
+import { f } from "./lib";
+console.log(f() + 1);
+#!STEP expect: 1; lowered-loaded: lib.ms
+#!FILE lib.ms
+export class Dog {
+	name: string = "e";
+}
+export function make(): Dog {
+	return new Dog();
+}
+export function later(d: Dog): Promise<int32> {
+	return Promise.resolve(1);
+}
+export function f(): int32 {
+	const list: Dog[] = [make()];
+	let n: int32 = 0;
+	for (let i = 0; i < list.length; i += 1) {
+		const dog = list[i];
+		later(dog).then((k: int32): void => {
+			n += (k + list.indexOf(dog)) as int32;
+		});
+	}
+	return n;
+}
+#!STEP expect: 1; lowered-loaded:
