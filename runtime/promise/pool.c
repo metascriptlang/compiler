@@ -276,6 +276,7 @@ void msArmDeferredRelease(void) {
 }
 
 static void msThreadExit(void) {
+    if (msErr && msCurrException != NULL) msReportUnhandledError();
     msExitHookFn release = atomic_load_explicit(&msThreadExitRelease, memory_order_acquire);
     if (release != NULL) release();
     msAfterThreadRuns();

@@ -124,6 +124,7 @@ typedef struct {
 
 extern const msTypeInfo msErrorTypeInfo;
 msError* msMakeError(msString message);
+void msReportUnhandledError(void);
 
 /* Async future runtime (msFuture, msFutureCreate/Complete/etc.) */
 #include "runtime/promise/future.h"

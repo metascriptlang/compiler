@@ -252,6 +252,10 @@ void (*msModuleGuard)(msModuleRecord* record, void (*fn)(void)) = NULL;
 
 void msTestErrorFlag(void) {
 	if (!msErr || msCurrException == NULL || msModuleEvalDepth > 0) return;
+	msReportUnhandledError();
+}
+
+void msReportUnhandledError(void) {
 	msString m = ((msError*)msCurrException)->message;
 	fputs("Error: unhandled exception: ", stderr);
 	if (msStrLen(m) > 0) fwrite(msStrData(&m), 1, (size_t)msStrLen(m), stderr);
