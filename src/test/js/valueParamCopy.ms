@@ -130,10 +130,10 @@ test "a struct parameter of a routine that fills its own local through a ref cal
 
 // The corpus program refElementStoreLeavesTheCallersStructUncopied, built on both backends: `fill` stores into an
 // element through its `ref` parameter, which `slots` points at its own local and `written` at the module variable.
-function builtProgram(name: string, args: string[]): string {
+function builtProgram(name: string, args: string[], program: string = "refElementStoreLeavesTheCallersStructUncopied"): string {
 	const dir = `${cwd()}/out/valueParamCopy-${name}-${performance.now().toString()}`;
 	ensureDir(dir);
-	const source = readFile(`${cwd()}/src/test/corpus/programs/refElementStoreLeavesTheCallersStructUncopied.ms`);
+	const source = readFile(`${cwd()}/src/test/corpus/programs/${program}.ms`);
 	if (!source.ok || !writeFile(`${dir}/main.ms`, source.value).ok) return "";
 	const built = build(dir, args);
 	return built == "" ? dir : "";
@@ -162,4 +162,32 @@ test "a pure reader whose chain stores through a ref parameter into its own loca
 	const copies = c.value.split("\n").filter((line: string): boolean => line.contains("OmsCopy((&(")).map((line: string): string => line.trim());
 	assert !copies.some((line: string): boolean => line.contains("shaped__") && line.contains("mainOms).layout")), copies.join("\n");
 	assert !copies.some((line: string): boolean => line.contains("(&(l__") && line.endsWith("mainOms)));")), copies.join("\n");
+}
+
+// The corpus program elementStoreIntoAnotherPlacesArrayLeavesAStructUncopied: `decorations` reaches an int store into
+// a module registry's `indices`, `kept` one into `gl.levels`, the field its own parameter holds.
+const PLACES = "elementStoreIntoAnotherPlacesArrayLeavesAStructUncopied";
+
+test "an element store into another place's value array leaves a struct parameter uncopied on JS" {
+	const dir = builtProgram("placejs", ["build", "main.ms", "--target=js", "--output=main.js"], PLACES);
+	assert dir != "";
+	const js = readFile(`${dir}/main.js`);
+	assert js.ok;
+	if (!js.ok) return;
+	assert !entryOf(js.value, "decorations").startsWith("l = msValCopy_"), entryOf(js.value, "decorations");
+	assert entryOf(js.value, "kept").startsWith("l = msValCopy_"), entryOf(js.value, "kept");
+}
+
+test "an element store into another place's value array leaves a struct argument uncopied on C" {
+	const dir = builtProgram("placec", ["build", "main.ms", "--emit=c"], PLACES);
+	assert dir != "";
+	const emitted = readDir(`${dir}/out/debug`).filter((name: string): boolean => name.endsWith("mainOms.c"));
+	assert emitted.length == 1, emitted.join(" ");
+	if (emitted.length != 1) return;
+	const c = readFile(`${dir}/out/debug/${emitted[0]}`);
+	assert c.ok;
+	if (!c.ok) return;
+	const copies = c.value.split("\n").filter((line: string): boolean => line.contains("OmsCopy((&(")).map((line: string): string => line.trim());
+	assert !copies.some((line: string): boolean => line.contains("entry__") && line.contains("mainOms).layout")), copies.join("\n");
+	assert copies.some((line: string): boolean => line.contains("(&(gl__")), copies.join("\n");
 }
