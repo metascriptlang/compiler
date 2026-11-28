@@ -5,7 +5,8 @@
 //   can form one goes through the cycle collector (liftdestructors seq ops,
 //   trace gated by canFormAcycle). Every release surface of a ref array is
 //   exercised for both families: scope exit, copy, sink, `length =`,
-//   setLength, splice with an inserted item, and a captured array.
+//   setLength, splice with an inserted item, and a captured array, flat or
+//   nested (a nested array's element is a ref to an array cell).
 //
 // WHAT IT PROTECTS: the ledger balance of both families here; the family each
 //   array picks is pinned by run.ms refArrayAcyclicEmitsPlainRelease on the
@@ -51,8 +52,12 @@ function leafOps(): int32 {
 	let held: Leaf[] = [new Leaf(7)];
 	const grow = (): void => { held = [new Leaf(8), new Leaf(9)]; };
 	grow();
+	let grid: Leaf[][] = [[new Leaf(12)]];
+	let nums: int32[][] = [[1, 2]];
+	const regrid = (): void => { grid = [[new Leaf(13)], []]; nums = [[3]]; };
+	regrid();
 	const kept = opt[0];
-	return leafSum(a) + leafSum(b) + leafSum(held) + (kept != null ? kept.tag : 0);
+	return leafSum(a) + leafSum(b) + leafSum(held) + (kept != null ? kept.tag : 0) + grid[0][0].tag - 13 + nums[0][0] - 3;
 }
 
 function linkOps(): int32 {
@@ -69,8 +74,12 @@ function linkOps(): int32 {
 	let held: Link[] = [new Link(7)];
 	const grow = (): void => { held = [new Link(8), new Link(9)]; };
 	grow();
+	let grid: Link[][] = [[new Link(12)]];
+	let nums: int32[][] = [[1, 2]];
+	const regrid = (): void => { grid = [[new Link(13)], []]; nums = [[3]]; };
+	regrid();
 	const kept = opt[0];
-	return linkSum(a) + linkSum(b) + linkSum(held) + (kept != null ? kept.tag : 0);
+	return linkSum(a) + linkSum(b) + linkSum(held) + (kept != null ? kept.tag : 0) + grid[0][0].tag - 13 + nums[0][0] - 3;
 }
 
 function main(): int32 {
