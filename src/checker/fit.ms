@@ -3994,7 +3994,7 @@ function fitSlot(ctx: CheckerContext, expr: Node, formal: Type | null, exprType:
 			return expr;
 		}
 		const shownSource = arrayDisplay(exprType);
-		addError(ctx, notAssignableText(shownSource == typeDisplayName(exprType) ? typeAsReadName(exprType) : shownSource, arrayDisplay(formal)) + " — memory layout differs (pointer vs scalar, array element, shared field, or function signature repr); a raw cast would reinterpret, not convert (convert explicitly or declare a converter to '" + typeDisplayName(formal) + "')" + heldLayoutHint(exprType), expr.location.line, expr.location.column);
+		addError(ctx, notAssignableText(shownSource == typeDisplayName(exprType) ? typeAsReadName(exprType) : shownSource, arrayDisplay(formal)) + LAYOUT_DIFFERS_REASON + "; a raw cast would reinterpret, not convert (convert explicitly or declare a converter to '" + typeDisplayName(formal) + "')" + heldLayoutHint(exprType), expr.location.line, expr.location.column);
 		return expr;
 	}
 	if (slotRefuses(exprType, formal)) {
@@ -4047,6 +4047,8 @@ export function variantIntoObjectRefusal(expr: Node, exprType: Type | null, form
 	return (named ? "'" + name + "'" : "the value") + " is a value of '" + unionName + "'" + tag + "; '" + shape + "' takes an object (a reference). Copy it with '{ ..."
 		+ name + " }', take the parameter as '" + unionName + "'" + share + ".";
 }
+
+export const LAYOUT_DIFFERS_REASON = " — memory layout differs (pointer vs scalar, array element, shared field, or function signature repr)";
 
 function notAssignableText(source: string, target: string): string {
 	return "Type '" + source + "' is not assignable to type '" + target + "'";
