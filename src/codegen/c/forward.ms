@@ -39,7 +39,7 @@ export function ensureCrossModuleProto(g: CGen, calleeName: string, fnType: Read
 	nameSetAdd(g.declaredProcs, protoKey);
 	refuseUnboundImageName(g, calleeName, sym);
 	const mutBits: int32 = sym != null ? sym.mutatedParams : 0;
-	addLine(sec(g, CSection.ProcHeaders), procHeader(g, calleeName, fnType, null, mutBits, false) + ";");
+	addLine(sec(g, CSection.ProcHeaders), procHeader(g, calleeName, fnType, null, mutBits, false, sym != null ? sym.codegenDecl : "") + ";");
 }
 
 export function declareClassInit(g: CGen, initName: string, routine: Readonly<Symbol | null>, initType: Readonly<Type>, mutBits: int32): void {
@@ -104,7 +104,8 @@ function requestInlineCopy(g: CGen, facts: Readonly<CEmissionFacts>, calleeName:
 		addCGenError(g, `internal: @inline function '${sym.name}' is called as '${calleeName}' in ${g.modulePath}`, 0, 0);
 		return;
 	}
-	addLine(sec(g, CSection.ProcHeaders), "static inline " + procHeader(g, calleeName, decl.nodeType!, d.params, sym.mutatedParams, false) + ";");
+	const header = procHeader(g, calleeName, decl.nodeType!, d.params, sym.mutatedParams, false, sym.codegenDecl);
+	addLine(sec(g, CSection.ProcHeaders), (sym.codegenDecl != "" ? "" : "static inline ") + header + ";");
 	g.inlineCopies.push(sym);
 }
 

@@ -1,6 +1,6 @@
 import { Node, NodeKind, NodeFlag, SourceLocation, createNodeAt, makeLoc, ProgramData, FunctionDeclData, ClassDeclData, ActorDeclData, InterfaceDeclData, EnumDeclData, TypeAliasDeclData, ExternDeclData, ExternKind, MacroDeclData, ImportDeclData, ExportDeclData, VariableDeclData, DecoratedDeclData, PropertyDeclData, MethodDeclData, ConstructorDeclData, ExprStmtData, MacroInvocationData, StringLiteralData, DeclKind, Type, Symbol, SymbolKind, SymbolState, TestDeclData, BlockStmtData, NumberLiteralData, UnaryExprData, BinaryExprData, MemberExprData, IdentifierData, TypeKind, AttachedOp, BuiltinKind, backEdges } from "../ast/node";
 import { ITERATOR_HELPER_NEEDS_SOURCE } from "./iteratorHelperTexts";
-import { extractDecoratorInfo, intrinsicBuiltinOf, hasIntrinsicDecorator, stripIntrinsicMemberWrappers, decoratorNamed, exportedFunctionOf, reloadHandlerDecorator, inlineMemberMisuse } from "./decoratorHelpers";
+import { extractDecoratorInfo, intrinsicBuiltinOf, hasIntrinsicDecorator, stripIntrinsicMemberWrappers, decoratorNamed, exportedFunctionOf, reloadHandlerDecorator, inlineMemberMisuse, expandDeclPattern } from "./decoratorHelpers";
 import { expandAutoAccessors, isAutoAccessorField } from "./autoAccessor";
 import { expandParamProperties, hasParamProperties, isParamProperty } from "./paramProperty";
 import { isBuiltinStubHeader } from "../utils/path";
@@ -305,6 +305,8 @@ export function applyDecoratedInfo(ctx: CheckerContext, node: Node): void {
 	const kind = stdBuiltinKind(ctx, info.builtinName, node);
 	if (kind != BuiltinKind.None) sym.builtinKind = kind;
 	if (exportName != "") sym.exportName = exportName;
+	const declPattern = acceptedCodegenDecl(ctx, dd);
+	if (declPattern != "") sym.codegenDecl = declPattern;
 	if (info.throws) setFlag(sym, SymbolFlag.Throws);
 	if (info.compilerFunc) registerCompilerFunc(ctx, sym);
 	if (info.borrow) markBorrow(ctx, dd, sym);
@@ -338,6 +340,38 @@ function iteratorHelperMisuse(ctx: CheckerContext, dd: DecoratedDeclData): strin
 	if (kind != "generator" || fd.fnBody == null) return "@iteratorHelper applies to a generator function with a body";
 	if (fd.params.length == 0) return ITERATOR_HELPER_NEEDS_SOURCE;
 	return "";
+}
+
+function acceptedCodegenDecl(ctx: CheckerContext, dd: DecoratedDeclData): string {
+	const dec = decoratorNamed(dd.decorators, "codegenDecl");
+	if (dec == null) return "";
+	const md = dec.data as MacroInvocationData;
+	const problem = codegenDeclMisuse(md, dd.decoratedNode);
+	if (problem == "") return (md.macroArgs[0].data as StringLiteralData).value;
+	addError(ctx, problem, dec.location.line, dec.location.column);
+	return "";
+}
+
+function codegenDeclMisuse(md: MacroInvocationData, decorated: Node): string {
+	if (md.macroArgs.length != 1 || md.macroArgs[0].kind != NodeKind.StringLiteral) {
+		return "@codegenDecl takes one string literal: the C declaration, with $1 the type, $2 the name and $3 a function's parameters";
+	}
+	const pattern = (md.macroArgs[0].data as StringLiteralData).value;
+	const fn = exportedFunctionOf(decorated);
+	if (fn != null) {
+		const fd = fn.data as FunctionDeclData;
+		if (fd.nativeName != null && fd.nativeName != "") return "@codegenDecl writes the declaration this module emits, and an extern function bound with `from` is declared by its header";
+		return declPatternMisuse(pattern, ["$1", "$2", "$3"]);
+	}
+	const decl = declOfStatement(decorated);
+	if (decl.kind == NodeKind.ExternDecl) return "@codegenDecl writes the declaration this module emits, and an extern declaration is declared by its header";
+	if (decl.kind != NodeKind.VariableDecl || (decl.data as VariableDeclData).declKind != DeclKind.Let) return "@codegenDecl applies to a module-level function or let";
+	return declPatternMisuse(pattern, ["$1", "$2"]);
+}
+
+function declPatternMisuse(pattern: string, parts: string[]): string {
+	const expanded = expandDeclPattern(pattern, parts);
+	return expanded.ok ? "" : `@codegenDecl("${pattern}") ${expanded.error}`;
 }
 
 function stdBuiltinKind(ctx: CheckerContext, name: string, decl: Node): BuiltinKind {

@@ -15,7 +15,7 @@ import {
 import { genExpr } from "./expressions";
 import { emitCallRaiseCheck, genStmt, isComptimeOnlyVarDecl, readonlyDataBracedInit, resolveEmitArgs } from "./statements";
 import { mangle, mangledTypeName, mangleFieldName, mangledFunctionName, mangledGlobalName, safeName, paramCName, staticFieldCName, threadStorageOf, isModuleGlobalVar, isStdModule } from "./names";
-import { getTypeDesc, isNrvoReturnType, ccgIntroducedPtr, shouldIndirectParam, shouldConstParam, typeInfoRef, ensureRefArrayCellTypeInfo, isHcrImageModule, isNilableValueType, procHeader, assertExternLayout, isOpenArrayParam, returnsBorrow, openArrayDataName, openArrayLenName, isTypeBoundOp, enumCTypeName, hcrTypeInfoRef, zeroInit, defineDeferredElements } from "./types";
+import { getTypeDesc, globalDeclaration, isNrvoReturnType, ccgIntroducedPtr, shouldIndirectParam, shouldConstParam, typeInfoRef, ensureRefArrayCellTypeInfo, isHcrImageModule, isNilableValueType, procHeader, assertExternLayout, isOpenArrayParam, returnsBorrow, openArrayDataName, openArrayLenName, isTypeBoundOp, enumCTypeName, hcrTypeInfoRef, zeroInit, defineDeferredElements } from "./types";
 import { genTestDeclNode } from "./test";
 import { formatCNumberLit, cBoolLiteral, cStringLiteral, msStringPoolRef, cStringByteLen } from "./literals";
 import { copiesInline, inlineDeclOf } from "./forward";
@@ -144,11 +144,12 @@ function genFunctionDecl(g: CGen, node: Readonly<Node>, exported: boolean, inlin
 	const isPublicLinkage = isExported || isExternFn || isDrcHookFn || isGenericInstance || isTypeBound || hcrCoreCallable;
 	const linkage = isPublicLinkage ? "" : (sym != null ? "MS_LIB_PRIVATE " : "static ");
 	const outOfLine = sym != null && hasFlag(sym, SymbolFlag.NoInline) ? "__attribute__((noinline)) " : "";
-	const prefix = inlineCopy ? "static inline " : exportPrefix + outOfLine + linkage;
+	const declPattern = sym != null ? sym.codegenDecl : "";
+	const prefix = declPattern != "" ? "" : inlineCopy ? "static inline " : exportPrefix + outOfLine + linkage;
 
 	// Emit prototype to ProcHeaders — NRVO functions return void (skip if already forward-declared)
 	const actualRetType = nrvo ? "void" : cRetType;
-	const proto = prefix + procHeader(g, name, fnType, d.params, protoMutBits, isDrcHookFn);
+	const proto = prefix + procHeader(g, name, fnType, d.params, protoMutBits, isDrcHookFn, declPattern);
 
 	// Extern functions with 'from' clause bind to existing C functions — header provides declaration.
 	// Extern functions without 'from' use mangled name and need our prototype.
@@ -567,20 +568,20 @@ function genGlobalVar(g: CGen, node: Readonly<Node>): void {
 			const castedLit = (node.nodeType != null && isIntegerType(node.nodeType))
 				? `(${cType})${litStr}`
 				: litStr;
-			addLine(sec(g, CSection.GlobalVars), `${staticPfx}${cType} ${varName} = ${castedLit};`);
+			addLine(sec(g, CSection.GlobalVars), `${globalDeclaration(g, node.resolvedSym, staticPfx, cType, varName)} = ${castedLit};`);
 			nameSetAdd(g.declaredGlobals, varName);
 			return;
 		}
 		if (init.kind == NodeKind.BooleanLiteral) {
 			const bd = init.data as BooleanLiteralData;
-			addLine(sec(g, CSection.GlobalVars), `${staticPfx}${cType} ${varName} = ${cBoolLiteral(bd.boolValue)};`);
+			addLine(sec(g, CSection.GlobalVars), `${globalDeclaration(g, node.resolvedSym, staticPfx, cType, varName)} = ${cBoolLiteral(bd.boolValue)};`);
 			nameSetAdd(g.declaredGlobals, varName);
 			return;
 		}
 		if (init.kind == NodeKind.StringLiteral && node.nodeType != null && node.nodeType.kind == TypeKind.String) {
 			const sd = init.data as StringLiteralData;
 			const poolName = internString(g.stringPool, sd.value);
-			addLine(sec(g, CSection.GlobalVars), `${staticPfx}${cType} ${varName} = ${msStringPoolRef(poolName, cStringByteLen(sd.value))};`);
+			addLine(sec(g, CSection.GlobalVars), `${globalDeclaration(g, node.resolvedSym, staticPfx, cType, varName)} = ${msStringPoolRef(poolName, cStringByteLen(sd.value))};`);
 			nameSetAdd(g.declaredGlobals, varName);
 			return;
 		}
@@ -591,7 +592,7 @@ function genGlobalVar(g: CGen, node: Readonly<Node>): void {
 				return;
 			}
 			const qual = g.checkerCtx != null && g.checkerCtx.targetOs == "solana" && readonlyDataConstBinding(node) ? "const " : "";
-			addLine(sec(g, CSection.GlobalVars), `${staticPfx}${qual}${cType} ${varName} = ${braced};`);
+			addLine(sec(g, CSection.GlobalVars), `${globalDeclaration(g, node.resolvedSym, staticPfx, qual + cType, varName)} = ${braced};`);
 			nameSetAdd(g.declaredGlobals, varName);
 			return;
 		}
@@ -605,7 +606,7 @@ function genGlobalVar(g: CGen, node: Readonly<Node>): void {
 		}
 	}
 	// Always emit uninitialized declaration to GlobalVars
-	addLine(sec(g, CSection.GlobalVars), `${staticPfx}${cType} ${varName};`);
+	addLine(sec(g, CSection.GlobalVars), `${globalDeclaration(g, node.resolvedSym, staticPfx, cType, varName)};`);
 	// Track the mangled name (must match what cross-module extern emission
 	// produces) so dedup works across decl + extern paths.
 	nameSetAdd(g.declaredGlobals, varName);
@@ -689,7 +690,7 @@ function genBakedConstCell(g: CGen, node: Readonly<Node>, varName: string, stati
 	const viaRegistry = isHcrImageModule(g, g.modulePath);
 	addLine(sec(g, CSection.GlobalVars), `static struct { msRefHeader h; ${body} b; } ${varName}_konst_ = { { .rc = MS_RC_IMMORTAL, .type = ${viaRegistry ? "NULL" : typeInfo}, .rootIdx = -1, .allocSize = 0 }, { ${braced} } };`);
 	if (viaRegistry) addLine(sec(g, CSection.DatInit), `  ${varName}_konst_.h.type = ${typeInfo};`);
-	addLine(sec(g, CSection.GlobalVars), `${staticPfx}${cType} ${varName} = &${varName}_konst_.b;`);
+	addLine(sec(g, CSection.GlobalVars), `${globalDeclaration(g, node.resolvedSym, staticPfx, cType, varName)} = &${varName}_konst_.b;`);
 	nameSetAdd(g.declaredGlobals, varName);
 }
 
@@ -702,7 +703,7 @@ function genBakedConstArrayCell(g: CGen, node: Readonly<Node>, varName: string, 
 	if (g.aliveSet.computed && !aliveSetHasDecl(g.aliveSet, node.resolvedSym, d.declName)) return;
 	const cell = bakedArrayCellRef(g, node, varName, arrT, d.initializer!);
 	if (cell == "") return;
-	addLine(sec(g, CSection.GlobalVars), `${staticPfx}${cType} ${varName} = ${cell};`);
+	addLine(sec(g, CSection.GlobalVars), `${globalDeclaration(g, node.resolvedSym, staticPfx, cType, varName)} = ${cell};`);
 	nameSetAdd(g.declaredGlobals, varName);
 }
 

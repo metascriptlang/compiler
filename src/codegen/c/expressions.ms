@@ -19,7 +19,7 @@ import {
 	isIndirectRef,
 } from "./context";
 import { mangle, paramCName, classInitCName, mangledTypeName, mangleFieldName, mangledFunctionName, mangledGlobalName, isModuleGlobalVar, threadStorageOf, resolveOverloadWinner, overloadAt, safeName, staticFieldCName, referenceName } from "./names";
-import { getTypeDesc, hasNoRuntimeRepr, isNrvoReturnType, getCalleeReturnType, getCalleeFuncType, isPointerType, isNilableValueType, annotationToC, genClHalfCast, genClFullCast, genClHalfCastNrvo, genClFullCastNrvo, shouldIndirectParam, isOpenArrayParam, returnsBorrow, borrowIsPointer, ccgIntroducedPtr, typeInfoRef, ensureForwardDecl, ensureRefArrayCellTypeInfo, ensureArcCellTypeInfo, valueCustodyRef, getArrayContentType, ensurePromiseAllInstance, ensurePromiseFirstInstance, ensureFutureThenBoxedInstance, typeKey, ensureDrcProto, procHeader, zeroInit, typeKeyIn, mayCarryForeignAlignment, cellNeedsAlignment, typeInfoSubject } from "./types";
+import { getTypeDesc, globalDeclaration, hasNoRuntimeRepr, isNrvoReturnType, getCalleeReturnType, getCalleeFuncType, isPointerType, isNilableValueType, annotationToC, genClHalfCast, genClFullCast, genClHalfCastNrvo, genClFullCastNrvo, shouldIndirectParam, isOpenArrayParam, returnsBorrow, borrowIsPointer, ccgIntroducedPtr, typeInfoRef, ensureForwardDecl, ensureRefArrayCellTypeInfo, ensureArcCellTypeInfo, valueCustodyRef, getArrayContentType, ensurePromiseAllInstance, ensurePromiseFirstInstance, ensureFutureThenBoxedInstance, typeKey, ensureDrcProto, procHeader, zeroInit, typeKeyIn, mayCarryForeignAlignment, cellNeedsAlignment, typeInfoSubject } from "./types";
 import { formatCNumber, formatCNumberLit, cBoolLiteral, cNullLiteral, msStringPoolRef, cStringByteLen } from "./literals";
 import { int64ToDecimal, parseIntegerLiteral, findChar } from "../../utils/string";
 import { ensureCrossModuleProto, copiesInline, declareClassInit } from "./forward";
@@ -1155,7 +1155,7 @@ function discoverExpr(g: CGen, p: CProc, node: Readonly<Node>, ctx: ExprEvalCtx)
 				// The defining module emits a Solana rodata const as C `const`;
 				// the extern must carry the same qualifier or the types conflict.
 				const constQual = isSolanaReadonlyDataConst(g, idSym) ? "const " : "";
-				addLine(sec(g, CSection.GlobalVars), `extern ${threadStorageOf(idSym)}${constQual}${cType} ${sName};`);
+				addLine(sec(g, CSection.GlobalVars), `extern ${globalDeclaration(g, idSym, threadStorageOf(idSym), constQual + cType, sName)};`);
 				nameSetAdd(g.declaredGlobals, sName);
 			}
 		}
@@ -1804,7 +1804,7 @@ function emitExpr(g: CGen, p: CProc, node: Readonly<Node>, item: Readonly<ExprSt
 				const sName = mangledGlobalName(g.emissionFacts.moduleNameRoots!, nsSym, referenceName(nsSym, d.property));
 				if (node.nodeType != null && !nameSetHas(g.declaredGlobals, sName)) {
 					const cType = getTypeDesc(g, node.nodeType);
-					addLine(sec(g, CSection.GlobalVars), `extern ${threadStorageOf(nsSym)}${cType} ${sName};`);
+					addLine(sec(g, CSection.GlobalVars), `extern ${globalDeclaration(g, nsSym, threadStorageOf(nsSym), cType, sName)};`);
 					nameSetAdd(g.declaredGlobals, sName);
 				}
 				ctx.results.push(sName);

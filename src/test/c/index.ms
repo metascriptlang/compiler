@@ -83,6 +83,7 @@ import "./ctorOwnership";
 import "./inlineFunctions";
 import "./pointerAddress";
 import "./noinlinePragma";
+import "./codegenDecl";
 import "./trimLineDirective";
 import "./forOfCounterEmit";
 import "./forOfIteratorResultScope";

@@ -15,6 +15,7 @@ import { SymbolFlag, hasFlag, makeSymbol, setFlag, lookupSymbolReadonly, isCTagS
 import { mangle, mangledTypeName, ownedGeneratedName, mangledFunctionName, mangleFieldName, safeName, resolveOverloadWinner, overloadAt, mangleQualified, mangleModuleName, buildModuleNameRoots, ModuleNameRoots, paramCName, rootedModuleKey } from "./names";
 import { CheckerContext, GcMode, addError, createContext } from "../../checker/context";
 import { cStringLiteral, escapeCString } from "./literals";
+import { expandDeclPattern } from "../../checker/decoratorHelpers";
 import { lowerReadsOn, recordLowerRead } from "../../compiler/transam/lowerReads";
 
 function namingSym(t: Readonly<Type>): Readonly<Symbol | null> {
@@ -487,7 +488,7 @@ function isPromotedParam(g: CGen, t: Readonly<Type>, mut: boolean, hookAbi: bool
 	return desc.byteLength > 0 && desc.charAt(desc.byteLength - 1) != "*";
 }
 
-export function procHeader(g: CGen, name: string, fnType: Readonly<Type>, paramNames: Readonly<string[]> | null, mutBits: int32, hookAbi: boolean): string {
+export function procHeader(g: CGen, name: string, fnType: Readonly<Type>, paramNames: Readonly<string[]> | null, mutBits: int32, hookAbi: boolean, declPattern: string = ""): string {
 	let cRetType = getTypeDesc(g, fnType.typeReturn);
 	if (fnType.typeReturn == null) cRetType = "void";
 	const nrvo = isNrvoReturnType(fnType.typeReturn, fnType);
@@ -512,7 +513,20 @@ export function procHeader(g: CGen, name: string, fnType: Readonly<Type>, paramN
 		parts.push(named ? `${pType} ${paramCName(paramNames![i], i)}` : pType);
 	}
 	const paramList = parts.length > 0 ? parts.join(", ") : "void";
-	return `${nrvo ? "void" : cRetType} ${name}(${paramList})`;
+	return declaredAs(g, declPattern, `${nrvo ? "void" : cRetType}`, name, [`(${paramList})`]);
+}
+
+export function globalDeclaration(g: CGen, sym: Readonly<Symbol | null>, storage: string, cType: string, name: string): string {
+	const declPattern = sym != null ? sym.codegenDecl : "";
+	return (declPattern != "" ? "" : storage) + declaredAs(g, declPattern, cType, name, []);
+}
+
+function declaredAs(g: CGen, declPattern: string, cType: string, name: string, rest: readonly string[]): string {
+	if (declPattern == "") return `${cType} ${name}${rest.length > 0 ? rest[0] : ""}`;
+	const decl = expandDeclPattern(declPattern, [cType, name, ...rest]);
+	if (decl.ok) return decl.value;
+	addCGenError(g, `internal: the @codegenDecl of '${name}' reached codegen unchecked: ${decl.error}`, 0, 0);
+	return "";
 }
 
 export function ensureDrcProto(g: CGen, callee: string, sym: Readonly<Symbol | null>): void {

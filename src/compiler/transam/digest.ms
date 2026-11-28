@@ -112,6 +112,7 @@ function putRoutine(st: DigestState, out: TaText, sym: Symbol): TaText {
 	out = putFlags(out, sym.symFlags.excl(SymbolFlag.Used).excl(SymbolFlag.Consumed).excl(SymbolFlag.OverloadValidated));
 	out = putString(out, sym.nativeName);
 	out = putString(out, sym.exportName);
+	out = putString(out, sym.codegenDecl);
 	out = putString(out, builtinKindName(sym.builtinKind));
 	out = putString(out, sym.headerPath);
 	out = putString(out, sym.jsModulePath);

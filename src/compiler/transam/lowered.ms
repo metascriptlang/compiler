@@ -494,6 +494,7 @@ function sameSymbol(a: Symbol, b: Symbol): string {
 	if (a.modulePath != b.modulePath) return "modulePath";
 	if (a.nativeName != b.nativeName) return "nativeName";
 	if (a.exportName != b.exportName) return "exportName";
+	if (a.codegenDecl != b.codegenDecl) return "codegenDecl";
 	if (a.headerPath != b.headerPath) return "headerPath";
 	if (a.jsModulePath != b.jsModulePath) return "jsModulePath";
 	if (a.overloadIdx != b.overloadIdx) return "overloadIdx";
@@ -1040,6 +1041,7 @@ function applyUnit(p: OpenUnit): void {
 		const shell = p.adoptSymShell[k];
 		live.nativeName = shell.nativeName;
 		live.exportName = shell.exportName;
+		live.codegenDecl = shell.codegenDecl;
 		live.headerPath = shell.headerPath;
 		live.jsModulePath = shell.jsModulePath;
 		live.overloadIdx = shell.overloadIdx;

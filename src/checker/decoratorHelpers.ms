@@ -4,6 +4,7 @@ import { Node, NodeKind, NodeFlag, Symbol, SymbolKind, DecoratedDeclData, ExprSt
 import { markUsedIn, CheckerContext, sgRecordSym, addError, findExportedSymbol } from "./context";
 import { lookupSymbol, routineFlagSet, RoutineFlag } from "./symbol";
 import { findChar } from "../utils/string";
+import { isDigit } from "../lexer/chars";
 
 export interface DecoratorInfo {
 	builtinName: string;
@@ -20,7 +21,7 @@ export interface DecoratorInfo {
 
 const passThroughDirectives: string[] = [
 	"emit", "include", "compile", "link", "passC", "passL", "import",
-	"comptime", "builtin", "exportName", "beforeReload", "afterReload", "inline", "noinline", "computedGoto", "iteratorHelper", "wasm", "jsHost", "threadLocal",
+	"comptime", "builtin", "exportName", "beforeReload", "afterReload", "inline", "noinline", "computedGoto", "iteratorHelper", "wasm", "jsHost", "threadLocal", "codegenDecl",
 ];
 export const intrinsicBuiltins: BuiltinKind[] = [BuiltinKind.nonisolated, BuiltinKind.compilerFunc, BuiltinKind.throws, BuiltinKind.delegate];
 
@@ -124,6 +125,8 @@ export function stripIntrinsicMemberWrappers(ctx: CheckerContext, sym: Symbol, b
 		const member = body[i];
 		if (member.kind != NodeKind.DecoratedDecl) continue;
 		const dd = member.data as DecoratedDeclData;
+		const declDec = decoratorNamed(dd.decorators, "codegenDecl");
+		if (declDec != null) addError(ctx, "@codegenDecl applies to a module-level function or let", declDec.location.line, declDec.location.column);
 		if (dd.decoratedNode == null || !allIntrinsic(ctx, dd.decorators)) continue;
 		recordFieldDecorators(ctx, sym, dd);
 		body[i] = dd.decoratedNode;
@@ -258,4 +261,68 @@ export function extractDecoratorInfo(ctx: CheckerContext, node: Node): Decorator
 		jsHost: hostOnJs,
 		iteratorHelper: closesSource,
 	};
+}
+
+export function expandDeclPattern(pattern: string, parts: readonly string[]): Result<string, string> {
+	let out = "";
+	let next = 0;
+	let i = 0;
+	while (i < pattern.length) {
+		const ch = pattern.charAt(i);
+		i += 1;
+		if (ch != "$") {
+			out += ch;
+			continue;
+		}
+		if (i >= pattern.length) return Result.err("ends in a lone '$'");
+		const mark = pattern.charAt(i);
+		if (mark == "$" || mark == "n" || mark == "N") {
+			out += mark == "$" ? "$" : "\n";
+			i += 1;
+			continue;
+		}
+		let slot = next;
+		if (mark == "#") {
+			i += 1;
+		} else {
+			const braced = mark == "{";
+			if (braced) i += 1;
+			let digits = 0;
+			let n = 0;
+			while (i < pattern.length && isDigit(pattern.charCodeAt(i) as int32)) {
+				n = n * 10 + (pattern.charCodeAt(i) - 48);
+				digits += 1;
+				i += 1;
+			}
+			if (digits == 0) return Result.err("'$" + mark + "' is no placeholder: write $#, $1 to $" + String(parts.length) + ", $$ or $n");
+			if (braced) {
+				if (i >= pattern.length || pattern.charAt(i) != "}") return Result.err("'${" + String(n) + "' has no closing '}'");
+				i += 1;
+			}
+			slot = n - 1;
+		}
+		if (slot < 0 || slot >= parts.length) return Result.err("names part " + String(slot + 1) + ", and the declaration has parts 1 to " + String(parts.length));
+		out += parts[slot];
+		next = slot + 1;
+	}
+	return Result.ok(out);
+}
+
+test "a declaration pattern places its parts by order and by number" {
+	const parts = ["void", "f", "(int x)"];
+	const inOrder = expandDeclPattern("__attribute__((cold)) $# $#$#", parts);
+	assert inOrder.ok && inOrder.value == "__attribute__((cold)) void f(int x)";
+	const numbered = expandDeclPattern("$1 ${2}$3 /* $$ */$n", parts);
+	assert numbered.ok && numbered.value == "void f(int x) /* $ */\n";
+	const resumed = expandDeclPattern("$2 $#", parts);
+	assert resumed.ok && resumed.value == "f (int x)";
+}
+
+test "a declaration pattern naming a part it lacks is refused" {
+	assert !expandDeclPattern("$# $# $# $#", ["int", "x", "()"]).ok;
+	assert !expandDeclPattern("$3 $2", ["int", "x"]).ok;
+	assert !expandDeclPattern("$0", ["int", "x"]).ok;
+	assert !expandDeclPattern("$x", ["int", "x"]).ok;
+	assert !expandDeclPattern("${1", ["int", "x"]).ok;
+	assert !expandDeclPattern("int x$", ["int", "x"]).ok;
 }
