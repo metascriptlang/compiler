@@ -2916,9 +2916,6 @@ export function readUnionOperand(ctx: CheckerContext, op: string, node: Node, op
 // Wraps expr in HiddenStdConv when narrowing integer conversion is needed.
 // Transform phase (rangeCheckInject.ms) later converts HiddenStdConv → range check call.
 
-// Render array-like types as `elem[]` for diagnostics — typeDisplayName otherwise
-// shows the bare "Array". Peels a Ref wrapper (owned heap arrays are Ref<Array<T>>)
-// at each level so `number[][]` reads back as `number[][]`.
 function heldLayoutHint(source: Type): string {
 	const obj = source.kind == TypeKind.Ref && source.typeReturn != null ? source.typeReturn : source;
 	if (obj.kind != TypeKind.Struct || obj.heldFields == null) return "";
@@ -2933,6 +2930,9 @@ function heldLayoutHint(source: Type): string {
 	return "; " + stored + ", so the value is not laid out as the target: build the target from its fields, '{ " + copied.join(", ") + " }'";
 }
 
+// Render array-like types as `elem[]` for diagnostics — typeDisplayName otherwise
+// shows the bare "Array". Peels a Ref wrapper (owned heap arrays are Ref<Array<T>>)
+// at each level so `number[][]` reads back as `number[][]`.
 function arrayDisplay(t: Type | null): string {
 	let inner = skipModifier(t);
 	let peeledRef = false;
