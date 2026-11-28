@@ -18,7 +18,7 @@ import { lowerNodeDigest, lowerReadsOf } from "./lowerReads";
 import { takenOverDecl } from "../../transform/util";
 import { KeyedOp } from "../../codegen/c/types";
 import { ModuleError, ErrorSeverity } from "../../module/graph";
-import { heldNoteMark, maybeMark, duVariantMark } from "../../checker/types";
+import { HeldNote, heldNoteMark, maybeMark, duVariantMark } from "../../checker/types";
 import { hookScanMark, hookChangeMark, localGenericCount } from "../../checker/instantiate";
 import { DispatchRegistry, defaultsMark, routineFlagTextMark, dispatchRegistryVersion } from "../../checker/context";
 import { routineFlagMark, hasFlag, SymbolFlag } from "../../checker/symbol";
@@ -71,6 +71,8 @@ export class LoweredPub {
 	reads: string[] = [];
 	duVariants: Type[] = [];
 	duHead: int32 = 0;
+	heldNotes: HeldNote[] = [];
+	heldHead: int32 = 0;
 	flagTexts: string[] = [];
 	textsHead: int32 = 0;
 	mints: string[] = [];
@@ -214,6 +216,10 @@ export function encodeLowered(modPath: string, tree: Node, ctx: CheckerContext, 
 	if (pub != null) for (const op of pub.ops) w.enqSym(op.sym, false);
 	if (pub != null) for (const bodies of pub.offers.bodies) for (const body of bodies) w.enqNode(body);
 	if (pub != null) for (const t of pub.duVariants) w.enqType(t);
+	if (pub != null) for (const n of pub.heldNotes) {
+		w.enqType(n.slot);
+		w.enqType(n.held);
+	}
 	if (pub != null) for (let i = 0; i < pub.flagBindings.length; i += 1) {
 		w.enqSym(pub.flagBindings[i], false);
 		w.enqSym(pub.flagSyms[i], false);
@@ -347,6 +353,15 @@ export function encodeLowered(modPath: string, tree: Node, ctx: CheckerContext, 
 		o.begin("v");
 		o.putIntList(duAt);
 		o.putInt(pub!.duHead);
+		o.end();
+		const heldAt: int32[] = [];
+		for (const n of pub!.heldNotes) {
+			heldAt.push(w.idxType(n.slot));
+			heldAt.push(w.idxType(n.held));
+		}
+		o.begin("n");
+		o.putIntList(heldAt);
+		o.putInt(pub!.heldHead);
 		o.end();
 		o.begin("f");
 		o.putTexts(pub!.flagTexts);
@@ -742,6 +757,8 @@ export class OpenUnit {
 	tempCounter: int32 = 0;
 	duAt: int32[] = [];
 	duHead: int32 = 0;
+	heldAt: int32[] = [];
+	heldHead: int32 = 0;
 	flagTexts: string[] = [];
 	textsHead: int32 = 0;
 	mints: string[] = [];
@@ -902,6 +919,11 @@ function parseUnit(text: string, headerEnd: int32, modPath: string, ctx: Checker
 		if (u.problem == "" && u.row("v")) {
 			p.duAt = u.getIntList();
 			p.duHead = u.getCount();
+			u.close();
+		}
+		if (u.problem == "" && u.row("n")) {
+			p.heldAt = u.getIntList();
+			p.heldHead = u.getCount();
 			u.close();
 		}
 		if (u.problem == "" && u.row("f")) {
@@ -1081,6 +1103,12 @@ function unitPub(p: OpenUnit): LoadedLowered {
 		out.pub.duVariants.push(u.objs.types[i]);
 	}
 	out.pub.duHead = p.duHead;
+	if (p.heldAt.length % 2 != 0) throw new Error(`internal: lowered unit of ${modPath} carries an odd number of held-slot types`);
+	for (let i = 0; i < p.heldAt.length; i += 2) {
+		if (p.heldAt[i] < 0 || p.heldAt[i] >= u.objs.types.length || p.heldAt[i + 1] < 0 || p.heldAt[i + 1] >= u.objs.types.length) throw new Error(`internal: lowered unit of ${modPath} notes a held-slot type outside it`);
+		out.pub.heldNotes.push({ slot: u.objs.types[p.heldAt[i]], held: u.objs.types[p.heldAt[i + 1]] });
+	}
+	out.pub.heldHead = p.heldHead;
 	out.pub.flagTexts = p.flagTexts;
 	out.pub.textsHead = p.textsHead;
 	out.pub.mints = p.mints;
@@ -1118,11 +1146,11 @@ export function loweredCensusMoved(before: int32[], after: int32[]): string[] {
 	return moved;
 }
 
-// A unit carries the union variants and routine flag texts its head and tail registered, so those two tables are not a reason to refuse one.
+// A unit carries the union variants, held-slot notes and routine flag texts its head and tail registered, so those three tables are not a reason to refuse one.
 export function loweredCensusTables(before: int32[], after: int32[], carried: boolean): string[] {
 	const moved: string[] = [];
 	for (let i = 0; i < CENSUS_TABLES.length; i += 1) {
-		if (carried && (CENSUS_TABLES[i] == "du variants" || CENSUS_TABLES[i] == "routine flag texts")) continue;
+		if (carried && (CENSUS_TABLES[i] == "du variants" || CENSUS_TABLES[i] == "held notes" || CENSUS_TABLES[i] == "routine flag texts")) continue;
 		if (before[i] != after[i]) moved.push(CENSUS_TABLES[i]);
 	}
 	return moved;
