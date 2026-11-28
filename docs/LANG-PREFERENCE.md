@@ -131,6 +131,11 @@ when (!testBuild) {
 }
 ```
 
+Annotate an object literal (`const c: Config = { … }`), or write it in place, when the value must pass
+into a writable `Config`. Write `{ … } satisfies Config` when its members should stay narrow
+(`c.mode` reads `"prod"`) and the functions that take it declare `Readonly<Config>`: a named
+`satisfies` value is refused into a writable `Config` (`LANG.md` §`satisfies`).
+
 ### Formatting is part of the API's readability
 
 This complete module shows trailing commas, an operator at the end of a continued line and
