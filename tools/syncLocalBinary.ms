@@ -423,22 +423,54 @@ function publishOntoAbsent(from: string, to: string): string {
 	return moved.ok ? "" : moved.error.message;
 }
 
+// A msc uses an implicit bundle only under the identity it pins, so the bundle belongs where that msc looks for it
+// and only when it is that one. Ask the msc: it prints a bundle only when that bundle holds the identity it pins, so
+// a home holding the source bundle under its own identity answers whether the source is the pinned one.
+// Returns "" when it is, else the msc's own words (its install prompt names the identity it pins).
+function pinMismatch(msc: string, from: string, identity: string): string {
+	const made = execFileResult("mktemp", ["-d"]);
+	if (!made.started || made.exitCode != 0) die(`cannot create a scratch directory: ${made.errorOutput}`);
+	const scratch = made.output.trim();
+	const home = `${scratch}/home`;
+	if (!ensureDir(`${home}/.metascript/toolchains`).ok) die(`cannot create ${home}/.metascript/toolchains`);
+	const linked = execFileResult("ln", ["-s", from, `${home}/.metascript/toolchains/${identity}`]);
+	if (!linked.started || linked.exitCode != 0) die(`cannot link ${from}: ${linked.errorOutput}`);
+	const asked = execFileResult("env", ["-u", "MSC_NATIVE_TOOLCHAIN", "-u", "MSC_TOOLCHAIN_ARCHIVE", "MSC_AUTO_INSTALL_CC=0", `HOME=${home}`, "sh", "-c", "exec \"$@\" </dev/null", "sh", msc, "cc", "-print-resource-dir"]);
+	removeAll(scratch);
+	if (!asked.started) die(`cannot run ${msc}`);
+	if (asked.exitCode != 0) return `${asked.output}${asked.errorOutput}`.trim();
+	const resource = slashes(asked.output.trim());
+	const selected = resource.slice(0, resource.lastIndexOf("/lib/clang/"));
+	const selectedIdentity = bundleIdentity(selected);
+	return selectedIdentity == identity ? "" : `it selects ${selected}, which holds ${selectedIdentity == "" ? "no identity" : selectedIdentity.slice(0, 12)}`;
+}
+
 function syncToolchain(): void {
 	const from = `${SRC}/msc-toolchain`;
 	if (!isDir(from)) {
-		console.log(`msc-toolchain/: none beside ${SRC}, installed bundle left as it is`);
+		console.log(`msc-toolchain/: none beside ${SRC}, installed bundles left as they are`);
 		return;
 	}
-	const to = `${DEST}/msc-toolchain`;
 	const identity = bundleIdentity(from);
 	if (identity == "") die(`${from} has no IDENTITY; assemble it with tools/managedToolchain/assembleBundle.ms`);
-	const installed = exists(to) ? bundleIdentity(to) : "";
-	if (exists(to) && installed != identity) die(`${to} holds bundle ${installed == "" ? "without IDENTITY" : installed.slice(0, 12)}, not ${identity.slice(0, 12)}; replacing an installed bundle is not supported yet`);
-	if (check) {
-		console.log(installed == identity ? `msc-toolchain/: ${identity.slice(0, 12)} installed, would verify it` : `would: publish msc-toolchain ${identity.slice(0, 12)} → ${to}`);
+	const to = `${DEST}/toolchains/${identity}`;
+	const msc = check && syncBinary ? builder() : `${DEST}/bin/msc${EXE}`;
+	if (windows) {
+		if (!check) die(`publishing ${from} is not supported on Windows yet`);
+		console.log(`note: publishing ${from} is not supported on Windows yet`);
 		return;
 	}
-	if (windows) die(`publishing ${from} is not supported on Windows yet`);
+	if (!exists(msc)) die(`${msc} not found, so the identity it pins cannot be read`);
+	const mismatch = pinMismatch(msc, from, identity);
+	const refusal = `${msc} does not pin msc-toolchain ${identity.slice(0, 12)}, so it would never use ${from}; sync the msc and bundle of one release.\n${mismatch}`;
+	const installed = exists(to) ? bundleIdentity(to) : "";
+	if (exists(to) && installed != identity) die(`${to} holds bundle ${installed == "" ? "without IDENTITY" : installed.slice(0, 12)}, not ${identity.slice(0, 12)}; remove it by hand if it is a leftover`);
+	if (check) {
+		if (mismatch != "") console.log(`note: a sync now would refuse: ${refusal}`);
+		else console.log(installed == identity ? `toolchains/${identity.slice(0, 12)}: installed, would verify it` : `would: publish msc-toolchain ${identity.slice(0, 12)} → ${to}`);
+		return;
+	}
+	if (mismatch != "") die(refusal);
 	const made = execFileResult("mktemp", ["-d", `${DEST}/.msc-toolchain.stage.XXXXXX`]);
 	if (!made.started || made.exitCode != 0) die(`cannot create a stage under ${DEST}: ${made.errorOutput}`);
 	const scratch = made.output.trim();
@@ -446,7 +478,7 @@ function syncToolchain(): void {
 		const refused = probeBundle(to, scratch);
 		removeAll(scratch);
 		if (refused != "") die(refused);
-		console.log(`msc-toolchain/: ${identity.slice(0, 12)} already installed, verified by a build through it`);
+		console.log(`toolchains/${identity.slice(0, 12)}: already installed, verified by a build through it`);
 		return;
 	}
 	const staged = `${scratch}/msc-toolchain`;
@@ -459,6 +491,10 @@ function syncToolchain(): void {
 	if (refused != "") {
 		removeAll(scratch);
 		die(refused);
+	}
+	if (!ensureDir(`${DEST}/toolchains`).ok) {
+		removeAll(scratch);
+		die(`cannot create ${DEST}/toolchains`);
 	}
 	const moved = publishOntoAbsent(staged, to);
 	removeAll(scratch);
