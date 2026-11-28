@@ -227,20 +227,21 @@ managed_zig() {
   [ -x "$z" ] && printf '%s' "$z"
 }
 tool_ids() {
-  local t v z
+  local t v z bundle
   for t in cc clang gcc zig node; do
     if [ "$t" = zig ] && z=$(managed_zig); then printf 'zig managed %s\n' "$("$z" version 2>&1 | head -1)"; continue; fi
     command -v "$t" >/dev/null 2>&1 || { printf '%s absent\n' "$t"; continue; }
     if [ "$t" = zig ]; then v=$(zig version 2>&1 | head -1); else v=$("$t" --version 2>&1 | head -1); fi
     printf '%s %s %s\n' "$t" "$(command -v "$t")" "$v"
   done
-  printf 'toolchain %s\n' "$(cat "$(native_bundle)/IDENTITY" 2>/dev/null || echo absent)"
+  bundle=$(native_bundle)
+  printf 'toolchain %s\n' "$([ -n "$bundle" ] && cat "$bundle/IDENTITY" 2>/dev/null || echo absent)"
 }
-# The bundle msc builds with when no --cc is given, searched in its order (nativeToolchainPath, src/compiler/toolchain.ms).
+# The bundle the candidate msc builds with when no --cc is given, asked of that msc, which owns the lookup; empty when it has none.
 native_bundle() {
-  if [ -n "${MSC_NATIVE_TOOLCHAIN:-}" ]; then printf '%s' "$MSC_NATIVE_TOOLCHAIN"
-  elif [ -d "$TOP/msc-toolchain" ]; then printf '%s' "$TOP/msc-toolchain"
-  else printf '%s' "${HOME:-$USERPROFILE}/.metascript/msc-toolchain"; fi
+  local resource
+  resource=$("${CAND:-msc}" cc -print-resource-dir </dev/null 2>/dev/null) || return 0
+  printf '%s' "${resource%/lib/clang/*}"
 }
 
 # The inputs of a corpus cell that no emit shows. The src/compiler files pick cc flags, linking and the build cache;
@@ -1658,20 +1659,33 @@ src/test/corpus/programs/p.ms
 CHANGES
   (tool_ids() { echo clang-99; }; [ "$(support_stamp "$d/a")" != "$new" ]) \
     || { printf 'FAIL support stamp: another host C compiler kept the stamp\n'; bad=1; }
+  mkdir -p "$d/bin" "$d/home-bundle/.metascript"
+  cat >"$d/bin/msc" <<'FAKE'
+#!/bin/sh
+if [ -n "$MSC_NATIVE_TOOLCHAIN" ]; then echo "$MSC_NATIVE_TOOLCHAIN/lib/clang/23"; exit 0; fi
+pinned=$(cat "$PIN" 2>/dev/null)
+for dir in "$TOP_FIXTURE/msc-toolchain" "$HOME/.metascript/toolchains/$pinned" "$HOME/.metascript/msc-toolchain"; do
+  [ -n "$pinned" ] && [ "$(cat "$dir/IDENTITY" 2>/dev/null)" = "$pinned" ] && { echo "$dir/lib/clang/23"; exit 0; }
+done
+echo "native toolchain: no bundle" >&2; exit 1
+FAKE
+  chmod +x "$d/bin/msc"; printf 'pp\n' >"$d/pin"
+  local CAND="$d/bin/msc"; export PIN="$d/pin" TOP_FIXTURE="$TOP"
+  new=$(HOME="$d/home-bundle" support_stamp "$d/a")
+  mkdir -p "$TOP/msc-toolchain"; printf 'pp\n' >"$TOP/msc-toolchain/IDENTITY"
+  [ "$(HOME="$d/home-bundle" support_stamp "$d/a")" != "$new" ] || { printf 'FAIL support stamp: a native toolchain bundle beside the candidate kept the stamp\n'; bad=1; }
+  rm -r "$TOP/msc-toolchain"; mkdir -p "$d/home-bundle/.metascript/toolchains/pp"; printf 'pp\n' >"$d/home-bundle/.metascript/toolchains/pp/IDENTITY"
+  old=$(HOME="$d/home-bundle" support_stamp "$d/a")
+  [ "$old" != "$new" ] || { printf 'FAIL support stamp: a bundle installed under its identity in the MetaScript home kept the stamp\n'; bad=1; }
   mkdir -p "$TOP/msc-toolchain"; printf 'aa\n' >"$TOP/msc-toolchain/IDENTITY"
-  [ "$(support_stamp "$d/a")" != "$new" ] || { printf 'FAIL support stamp: a native toolchain bundle beside the candidate kept the stamp\n'; bad=1; }
-  new=$(support_stamp "$d/a"); printf 'bb\n' >"$TOP/msc-toolchain/IDENTITY"
-  [ "$(support_stamp "$d/a")" != "$new" ] || { printf 'FAIL support stamp: another native toolchain bundle kept the stamp\n'; bad=1; }
-  rm -r "$TOP/msc-toolchain"; new=$(support_stamp "$d/a")
+  [ "$(HOME="$d/home-bundle" support_stamp "$d/a")" = "$old" ] || { printf 'FAIL support stamp: a bundle of another identity beside the candidate, which msc does not select, changed the stamp\n'; bad=1; }
+  rm -r "$TOP/msc-toolchain"; printf 'qq\n' >"$d/pin"
+  [ "$(HOME="$d/home-bundle" support_stamp "$d/a")" = "$new" ] || { printf 'FAIL support stamp: a pinned identity no bundle carries was not recorded as absent\n'; bad=1; }
+  printf 'pp\n' >"$d/pin"
   mkdir -p "$d/env-bundle"; printf 'cc\n' >"$d/env-bundle/IDENTITY"
   [ "$(MSC_NATIVE_TOOLCHAIN="$d/env-bundle" support_stamp "$d/a")" != "$new" ] || { printf 'FAIL support stamp: a bundle named by MSC_NATIVE_TOOLCHAIN kept the stamp\n'; bad=1; }
   old=$(MSC_NATIVE_TOOLCHAIN="$d/env-bundle" support_stamp "$d/a"); printf 'dd\n' >"$d/env-bundle/IDENTITY"
   [ "$(MSC_NATIVE_TOOLCHAIN="$d/env-bundle" support_stamp "$d/a")" != "$old" ] || { printf 'FAIL support stamp: another env-selected bundle kept the stamp\n'; bad=1; }
-  mkdir -p "$d/home-bundle/.metascript/msc-toolchain"; printf 'ee\n' >"$d/home-bundle/.metascript/msc-toolchain/IDENTITY"
-  old=$(HOME="$d/home-bundle" support_stamp "$d/a")
-  [ "$old" != "$new" ] || { printf 'FAIL support stamp: a bundle installed in the MetaScript home kept the stamp\n'; bad=1; }
-  printf 'ff\n' >"$d/home-bundle/.metascript/msc-toolchain/IDENTITY"
-  [ "$(HOME="$d/home-bundle" support_stamp "$d/a")" != "$old" ] || { printf 'FAIL support stamp: another home-installed bundle kept the stamp\n'; bad=1; }
   mkdir -p "$d/h1/.metascript/zig" "$d/h2/.metascript/zig"
   printf '#!/bin/sh\necho 9.9.9\n' >"$d/h1/.metascript/zig/zig"; chmod +x "$d/h1/.metascript/zig/zig"
   cp "$d/h1/.metascript/zig/zig" "$d/h2/.metascript/zig/zig"
