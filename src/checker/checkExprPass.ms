@@ -3051,7 +3051,7 @@ function ownLiteralShape(node: Node, everyLiteral: boolean): Type | null {
 	const shape = objectTypeBody(node.nodeType);
 	if (shape == null) return null;
 	const d = node.data as ObjectLiteralData;
-	if (d.keys.includes("...") || d.keys.includes("__computed__")) return null;
+	if (hasSpreadOrComputedKey(d.keys)) return null;
 	const types = shape.typeChildren.slice();
 	const held: (Unowned<Type> | null)[] = [];
 	const recordsHeld = !hasGenericParams(shape);
@@ -3159,12 +3159,16 @@ function literalOfUnionContext(value: Node, context: Type): Type | null {
 	return null;
 }
 
+function hasSpreadOrComputedKey(keys: readonly string[]): boolean {
+	return keys.includes("...") || keys.includes("__computed__");
+}
+
 function ownKeysOfStringMap(ctx: CheckerContext, written: Type, operand: Node, expectedType: Type | null): Type | null {
 	const constOperand = operand.kind == NodeKind.TypeAssertion && (operand.data as TypeAssertionData).asType == "const";
 	const literal = constOperand ? (operand.data as TypeAssertionData).asExpr : operand;
 	if (literal.kind != NodeKind.ObjectLiteral) return null;
 	const keys = (literal.data as ObjectLiteralData).keys;
-	if (keys.length == 0 || keys.includes("...") || keys.includes("__computed__")) return null;
+	if (keys.length == 0 || hasSpreadOrComputedKey(keys)) return null;
 	for (let i = 0; i < keys.length; i += 1) {
 		if (keys.indexOf(keys[i]) != i) return null;
 	}
