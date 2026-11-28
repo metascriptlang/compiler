@@ -224,22 +224,42 @@ export class Slot<T> {
 		return this.held;
 	}
 }
-`;
 
-const METHOD_OTHER = `import { Meter } from "./lib";
+export class Shape {
+	side: int32 = 2;
 
-export function fromOther(m: Meter): int32 {
-	m.reading = m.add(1);
-	return m.doubled;
+	@inline
+	area(): int32 {
+		return this.side * this.side;
+	}
+}
+
+export class Square extends Shape {
+	@inline
+	area(): int32 {
+		return super.area() + 1;
+	}
 }
 `;
 
-const METHOD_MAIN = `import { Meter, Slot } from "./lib";
+const METHOD_OTHER = `import { Meter, Square } from "./lib";
+
+export function fromOther(m: Meter): int32 {
+	m.reading = m.add(1);
+	return m.doubled + new Square().area();
+}
+`;
+
+const METHOD_MAIN = `import { Meter, Slot, Shape, Square } from "./lib";
 import { fromOther } from "./other";
+
+function areaOf(s: Shape): int32 {
+	return s.area();
+}
 
 const m = new Meter();
 m.reading = 4;
-console.log(m.add(2), m.doubled, m.cold(), fromOther(m), new Slot<string>("s").value());
+console.log(m.add(2), m.doubled, m.cold(), fromOther(m), new Slot<string>("s").value(), areaOf(new Shape()), areaOf(new Square()));
 `;
 
 function emittedMethods(): string {
@@ -299,12 +319,26 @@ function shapes(baseArea: string, overArea: string, baseName: string, overName: 
 		.replace("OVER_NAME", overName + "get name(): string { return \"square\"; }"));
 }
 
-test "@inline is refused on a method an override reaches, on either side, naming the other side" {
+test "an @inline method an override reaches compiles in every combination of marks" {
 	assert shapes("", "", "", "") == "";
-	assert shapes("@noinline ", "@noinline ", "", "") == "";
-	assert shapes("@inline ", "", "", "").contains("'Square.area' overrides 'Shape.area'; an @inline method cannot override or be overridden");
-	assert shapes("", "@inline ", "", "").contains("'Square.area' overrides 'Shape.area'; an @inline method cannot override or be overridden");
-	assert shapes("", "", "@inline ", "").contains("'Square.get name' overrides 'Shape.get name'; an @inline method cannot override or be overridden");
+	assert shapes("@inline ", "@inline ", "@inline ", "@inline ") == "";
+	assert shapes("@inline ", "", "", "@inline ") == "";
+	assert shapes("", "@inline ", "@inline ", "") == "";
+	assert shapes("@noinline ", "@inline ", "", "@noinline ") == "";
+}
+
+test "a call through the base of an overridden @inline method goes to an ordinary dispatcher that calls each body's copy" {
+	const cCode = emittedMethods();
+	assert !cCode.startsWith("ERROR"), cCode;
+	const main = moduleC(cCode, "main");
+	assert definesStaticInline(main, "Shape_area"), main;
+	assert definesStaticInline(main, "Square_area"), main;
+	const dispatcher = definitionLine(main, "msDisp_Shape_area");
+	assert dispatcher != "" && !dispatcher.startsWith("static inline "), main;
+	const other = moduleC(cCode, "other");
+	assert definesStaticInline(other, "Square_area"), other;
+	assert definesStaticInline(other, "Shape_area"), other;
+	assert definitionLine(other, "msDisp_Shape_area") == "", other;
 }
 
 function refusal(source: string): string {

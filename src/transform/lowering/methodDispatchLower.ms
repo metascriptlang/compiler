@@ -1,6 +1,6 @@
-import { Node, NodeKind, NodeFlag, SymbolKind, SymbolFlag, Symbol, Type, TypeKind, IdentifierData, ProgramData, SourceLocation } from "../../ast/node";
+import { Node, NodeKind, NodeFlag, SymbolKind, SymbolFlag, Symbol, Type, TypeKind, IdentifierData, CallExprData, ProgramData, SourceLocation, CallingConvention } from "../../ast/node";
 import { hasFlag } from "../../checker/symbol";
-import { int32Type, derivesFromClass } from "../../checker/types";
+import { int32Type, derivesFromClass, copyTypeShallow } from "../../checker/types";
 import { GcMode, DispMethodEntry, dispatchEntryFor, dispatchOverridesFor, dispatchMethodOf } from "../../checker/context";
 import { fitNode, projectTagUnionMember } from "../../checker/fit";
 import { declaredDefaults, fillDefaults, takeDefaultArgTemps } from "../../checker/callResolve";
@@ -99,7 +99,13 @@ export function lowerMethodDispatch(program: Node, ctx: TransformContext): Node 
 	const unionDispatchers = new HashMap<string, Symbol>();
 	const decls: Node[] = [];
 	const unionDecls: Node[] = [];
+	const minted = new HashSet<Symbol>();
 	const visit = (node: Node): Node => {
+		if (node.kind == NodeKind.CallExpr) {
+			const callee = (node.data as CallExprData).callee;
+			if (callee != null && callee.kind == NodeKind.Identifier && callee.resolvedSym != null && minted.has(callee.resolvedSym)) node.resolvedSym = callee.resolvedSym;
+			return node;
+		}
 		if (node.kind != NodeKind.Identifier || node.flags.has(NodeFlag.NoDispatch)) return node;
 		const sym = node.resolvedSym;
 		if (sym == null || sym.symbolKind != SymbolKind.Function || sym.nativeName != "") return node;
@@ -125,9 +131,11 @@ export function lowerMethodDispatch(program: Node, ctx: TransformContext): Node 
 			if (overrides.length == 0 || sym.symbolType == null || sym.symbolType.typeChildren.length == 0) return node;
 			dispatcher = buildDispatcher(ctx, sym, overrides, decls, node.location);
 			dispatchers.set(sym, dispatcher);
+			minted.add(dispatcher);
 		}
 		(node.data as IdentifierData).name = dispatcher.name;
 		node.resolvedSym = dispatcher;
+		node.nodeType = dispatcher.symbolType;
 		return node;
 	};
 	const result = walkNode(program, visit);
@@ -156,14 +164,23 @@ function buildDispatcher(ctx: TransformContext, base: Symbol, overrides: DispMet
 	for (const s of forward(ctx, base, baseType, baseType, params, returns, loc)) stmts.push(s);
 	const name = "msDisp_" + base.name;
 	const decl = makeFnDecl(name, params, paramTypes, makeBlock(stmts, loc), "", "", loc);
-	decl.nodeType = baseType;
-	const sym = mintSym(ctx, SymbolKind.Function, name, baseType);
+	const dispatchType = calledOutOfLine(baseType);
+	decl.nodeType = dispatchType;
+	const sym = mintSym(ctx, SymbolKind.Function, name, dispatchType);
+	sym.symFlags = base.symFlags.excl(SymbolFlag.Exported).excl(SymbolFlag.Inline).incl(SymbolFlag.Anon);
 	sym.mutatedParams = base.mutatedParams;
 	sym.declNode = decl;
 	sym.location = loc;
 	decl.resolvedSym = sym;
 	decls.push(decl);
 	return sym;
+}
+
+function calledOutOfLine(routineType: Type): Type {
+	if (routineType.callConv != CallingConvention.CcInline) return routineType;
+	const called = copyTypeShallow(routineType);
+	called.callConv = CallingConvention.CcDefault;
+	return called;
 }
 
 function forward(ctx: TransformContext, callee: Symbol, calleeType: Type, baseType: Type, params: Symbol[], returns: boolean, loc: SourceLocation): Node[] {
