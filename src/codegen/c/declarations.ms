@@ -10,12 +10,12 @@ import {
 	CGen, CProc, CSection,
 	createProc, add, addLine, addNewline, sec, nameSetHas, nameSetAdd, readProcStmts, readProcLocals,
 	emitProcBody, clearProcBuffers, typeCacheSet, typeCacheHas, aliveSetHasDecl, aliveSetHasModule, internString, addCGenError,
-	setLocalSymName, addIndirectSym, factClaimGeneric, genericClaimWins, scopeMangledParam, emitProcLocalsLine,
+	setLocalSymName, addIndirectSym, factClaimGeneric, genericClaimWins, scopeMangledParam, emitProcLocalsLine, noteEmitRead,
 } from "./context";
 import { genExpr } from "./expressions";
 import { emitCallRaiseCheck, genStmt, isComptimeOnlyVarDecl, readonlyDataBracedInit, resolveEmitArgs } from "./statements";
 import { mangledTypeName, mangleFieldName, mangledFunctionName, mangledGlobalName, safeName, paramCName, staticFieldCName, threadStorageOf, isModuleGlobalVar, isExportedStaticConst, exportedConstArrayType, isStdModule } from "./names";
-import { getTypeDesc, globalDeclaration, isNrvoReturnType, ccgIntroducedPtr, shouldIndirectParam, typeInfoRef, ensureRefArrayCellTypeInfo, isHcrImageModule, isNilableValueType, procHeader, assertExternLayout, isOpenArrayParam, returnsBorrow, openArrayDataName, openArrayLenName, isTypeBoundOp, enumCTypeName, zeroInit, defineDeferredElements } from "./types";
+import { getTypeDesc, globalDeclaration, emitSymKey, isNrvoReturnType, ccgIntroducedPtr, shouldIndirectParam, typeInfoRef, ensureRefArrayCellTypeInfo, isHcrImageModule, isNilableValueType, procHeader, assertExternLayout, isOpenArrayParam, returnsBorrow, openArrayDataName, openArrayLenName, isTypeBoundOp, enumCTypeName, zeroInit, defineDeferredElements } from "./types";
 import { genTestDeclNode } from "./test";
 import { formatCNumberLit, cBoolLiteral, cStringLiteral, msStringPoolRef, cStringByteLen } from "./literals";
 import { copiesInline, inlineDeclOf } from "./forward";
@@ -28,6 +28,17 @@ import { bakesIntoStaticCell, bakedFieldIsData, bakedRefArrayType, bakedArrayCar
 
 
 
+function declAlive(g: CGen, alive: boolean, sym: Readonly<Symbol | null>): boolean {
+	if (g.readsOn && g.aliveSet.computed) noteEmitRead(g, "", "alive", emitSymKey(g, sym), alive ? "1" : "0");
+	return alive;
+}
+
+function instanceOwner(g: CGen, name: string): string | null {
+	const owner = g.emissionFacts.genericOwners.readonlyGet(name);
+	if (g.readsOn) noteEmitRead(g, "", "owner", name, owner == null ? "none" : owner == g.modulePath ? "self" : "other");
+	return owner;
+}
+
 export function genDecl(g: CGen, node: Readonly<Node>, exported: boolean): void {
 	if (node == null) return;
 	if (g.preparingDeclarations && node.kind != NodeKind.FunctionDecl
@@ -36,7 +47,7 @@ export function genDecl(g: CGen, node: Readonly<Node>, exported: boolean): void 
 
 	match (node.kind) {
 		NodeKind.FunctionDecl => {
-			if (!functionDeclIsAlive(g.aliveSet, g.modulePath, node)) return;
+			if (!declAlive(g, functionDeclIsAlive(g.aliveSet, g.modulePath, node), node.resolvedSym)) return;
 			genFunctionDecl(g, node, exported);
 		},
 		NodeKind.EnumDecl => { genEnumDecl(g, node); },
@@ -104,7 +115,7 @@ function genFunctionDecl(g: CGen, node: Readonly<Node>, exported: boolean, inlin
 
 	// A hook another module owns is declared where it is called and defined by its owner.
 	if (g.emissionFacts.emitEverywhere && sym != null && hasFlag(sym, SymbolFlag.GeneratedOp) && !inlineCopy && !g.preparingDeclarations) {
-		const owner = g.emissionFacts.genericOwners.readonlyGet(name);
+		const owner = instanceOwner(g, name);
 		if (owner != null && owner != g.modulePath) return;
 	}
 
@@ -134,7 +145,7 @@ function genFunctionDecl(g: CGen, node: Readonly<Node>, exported: boolean, inlin
 	const protoMutBits: int32 = sym != null ? sym.mutatedParams : 0;
 
 	const instanceAlreadyEmitted = claimed && (g.emittedInstances.has(name)
-		|| (g.emissionFacts.genericOwners.has(name) && g.emissionFacts.genericOwners.readonlyGet(name) != g.modulePath));
+		|| (instanceOwner(g, name) != null && instanceOwner(g, name) != g.modulePath));
 	if (claimed && !instanceAlreadyEmitted && !inlineCopy) g.emittedInstances.add(name);
 
 	// main() is never static — called from dispatcher
@@ -146,6 +157,7 @@ function genFunctionDecl(g: CGen, node: Readonly<Node>, exported: boolean, inlin
 		&& !isStdModule(g.modulePath, g.emissionFacts.moduleNameRoots!);
 	const exportPrefix = isExported && g.isHcr ? "MS_HCR_EXPORT " : isLibraryApi ? "MS_LIB_EXPORT " : "";
 	const hcrCoreCallable = sym != null && sym.modulePath != "" && g.emissionFacts.hcrCoreUnits.has(g.modulePath);
+	if (g.readsOn) noteEmitRead(g, "", "hcr", "core", hcrCoreCallable ? "1" : "0");
 	const isTypeBound = sym != null && isTypeBoundOp(sym);
 	const isPublicLinkage = isExported || isExternFn || isDrcHookFn || isGenericInstance || isTypeBound || hcrCoreCallable;
 	const linkage = isPublicLinkage ? "" : (sym != null ? "MS_LIB_PRIVATE " : "static ");
@@ -679,7 +691,7 @@ function refuseBake(g: CGen, node: Readonly<Node>, why: string): void {
 function genBakedConstCell(g: CGen, node: Readonly<Node>, varName: string, staticPfx: string, cType: string): void {
 	if (cType.length < 2 || cType.slice(cType.length - 1, cType.length) != "*") return refuseBake(g, node, `its C type '${cType}' is not a pointer`);
 	const d = node.data as VariableDeclData;
-	if (g.aliveSet.computed && !aliveSetHasDecl(g.aliveSet, node.resolvedSym, d.declName)) return;
+	if (g.aliveSet.computed && !declAlive(g, aliveSetHasDecl(g.aliveSet, node.resolvedSym, d.declName), node.resolvedSym)) return;
 	const body = cType.slice(0, cType.length - 1);
 	if (isHcrImageModule(g, g.modulePath) && g.emissionFacts.hcrTypeInfoOwners.has(body)) return refuseBake(g, node, `its TypeInfo '${body}' belongs to a reloadable image`);
 	const od = d.initializer.data as ObjectLiteralData;
@@ -724,7 +736,7 @@ function genBakedConstArrayCell(g: CGen, node: Readonly<Node>, varName: string, 
 	const arrT = t0.kind == TypeKind.Ref ? t0.typeReturn : t0;
 	if (arrT == null || arrT.kind != TypeKind.Array) return refuseBake(g, node, "its type is not a reference array");
 	const d = node.data as VariableDeclData;
-	if (g.aliveSet.computed && !aliveSetHasDecl(g.aliveSet, node.resolvedSym, d.declName)) return;
+	if (g.aliveSet.computed && !declAlive(g, aliveSetHasDecl(g.aliveSet, node.resolvedSym, d.declName), node.resolvedSym)) return;
 	const cell = bakedArrayCellRef(g, node, varName, arrT, d.initializer!);
 	if (cell == "") return;
 	addLine(sec(g, CSection.GlobalVars), `${globalDeclaration(g, node.resolvedSym, staticPfx, cType, varName)} = ${cell};`);

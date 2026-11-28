@@ -10,6 +10,7 @@ import { djb2, fingerprint, hashToHex } from "std/hash";
 import { hasFlag, makeSymbol, SymbolFlag } from "../../checker/symbol";
 import { headerIncludes } from "../../module/cimport/emit";
 import { ModuleNameRoots, rootModulePath, rootedModuleKey } from "./names";
+import { emitOracleOn } from "../../compiler/transam/lowerReads";
 
 
 // ===== CSection — C file output sections (standard reference parity) =====
@@ -637,6 +638,7 @@ export class CEmissionFacts {
 	inlineDecls: HashMap<Symbol, Node> = new HashMap<Symbol, Node>();
 	exportedCNames: HashMap<string, Symbol> = new HashMap<string, Symbol>();
 	exportedCNameClashes: HashSet<string> = new HashSet<string>();
+	inlineDigests: HashMap<Symbol, string> = new HashMap<Symbol, string>();
 	preludeUnlowered: boolean = false;
 	headerIncludes: HashMap<string, string[]> | null = null;
 	trimPaths: boolean = false;
@@ -752,6 +754,8 @@ export class CGen {
 	deferredStructs: DeferredStructDef[];
 	inlineCopies: Cursor<Readonly<Symbol>>[];
 	deferredElements: DeferredElement[];
+	readsOn: boolean;          // MSC_LOWER_READS: record what this module's text reads of other modules
+	emitReads: HashSet<string>;
 }
 
 export interface TestEntry {
@@ -800,8 +804,24 @@ export function createCGen(ctx: Readonly<CheckerContext>, modulePath: string, al
 		deferredStructs: [],
 		inlineCopies: [],
 		deferredElements: [],
+		readsOn: emitOracleOn(),
+		emitReads: new HashSet<string>(),
 	};
 }
+
+// One fact of another module (`producer`) or of the whole program (`producer` "") that this module's C text depends on; callers test `g.readsOn` before building the digest.
+export function noteEmitRead(g: CGen, producer: string, kind: string, key: string, digest: string): void {
+	if (!g.readsOn || producer == g.modulePath) return;
+	g.emitReads.add(`${kind}\t${key}\t${digest}`);
+}
+
+export function emitReadRows(g: CGen): string[] {
+	const rows: string[] = [];
+	for (const row of g.emitReads) rows.push(row);
+	rows.sort();
+	return rows;
+}
+
 
 export function addCGenError(g: CGen, message: string, line: int32, column: int32): void {
 	g.errors.push({ message, line, column, endLine: 0, endColumn: 0, fatal: false, severity: Severity.Error, tags: 0 });
@@ -906,6 +926,7 @@ function emitOneInclude(g: CGen, header: string): void {
 // an include guard would declare everything twice.
 export function emitIncludes(g: CGen, facts: Readonly<CEmissionFacts>): void {
 	for (const header of g.includes) {
+		if (g.readsOn) noteEmitRead(g, "", "headerIncludes", header, headerIncludes(facts.headerIncludes!, header).join(","));
 		let covered = false;
 		for (const other of g.includes) {
 			if (other != header && headerIncludes(facts.headerIncludes!, other).includes(header) && !headerIncludes(facts.headerIncludes!, header).includes(other)) covered = true;

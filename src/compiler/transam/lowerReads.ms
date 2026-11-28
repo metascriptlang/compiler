@@ -9,6 +9,7 @@ import { nodeText } from "./hash";
 
 const _dir = env.get("MSC_LOWER_READS");
 const _treesOf = env.get("MSC_LOWER_READS_TREES");
+const _codeOf = env.get("MSC_LOWER_READS_CODE");
 let _current = "";
 let _rowsFile = "";
 const _reads = new HashMap<string, HashSet<string>>();
@@ -76,6 +77,18 @@ export function recordLowerRead(producer: string, kind: string, key: string, dig
 		_reads.set(_current, rows);
 	}
 	rows.add(`${kind}\t${key}\t${digest}`);
+}
+
+// C emission records the facts of other modules and of the whole program its text reads in the generator it runs in (emission runs on other threads), and the oracle writes them beside the module's text.
+export function emitOracleOn(): boolean {
+	return _dir != "";
+}
+
+// One row per emitted module in `rows.tsv.emit`: path, analysed tree digest as emission saw it, C text digest, emission reads; the C text itself next to it when MSC_LOWER_READS_CODE is a substring of the path.
+export function recordEmitOracle(modulePath: string, tree: Node, code: string, reads: string[]): void {
+	const text = lowerDigest(code);
+	appendFile(`${oracleRowsFile()}.emit`, `${modulePath}\t${lowerTreeDigest(tree)}\t${text}\t${reads.map((row: string): string => row.replaceAll("\t", "\u001f")).join("\u001e")}\n`);
+	if (_codeOf != "" && modulePath.contains(_codeOf)) writeFile(`${_rowsFile}.emit.${text}.txt`, code);
 }
 
 export function lowerReadsOf(modulePath: string): string[] {

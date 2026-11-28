@@ -6,8 +6,9 @@
 
 import { Type, TypeKind, Symbol, Node, NodeKind, FunctionDeclData, CallingConvention, DecoratedDeclData, ExportDeclData, ProgramData } from "../../ast/node";
 import { hasFlag, SymbolFlag } from "../../checker/symbol";
-import { CEmissionFacts, CGen, CSection, addLine, sec, nameSetHas, nameSetAdd, addCGenError } from "./context";
-import { ensureDrcProto, procHeader } from "./types";
+import { CEmissionFacts, CGen, CSection, addLine, sec, nameSetHas, nameSetAdd, addCGenError, noteEmitRead } from "./context";
+import { ensureDrcProto, procHeader, noteEmitSym, emitSymKey } from "./types";
+import { emitOracleOn, lowerTreeDigest } from "../../compiler/transam/lowerReads";
 import { mangledFunctionName } from "./names";
 import { placedInstanceOf } from "../../checker/instantiate";
 
@@ -34,6 +35,7 @@ export function ensureCrossModuleProto(g: CGen, calleeName: string, fnType: Read
 		return;
 	}
 	if (sym != null && sym.modulePath != "" && sym.modulePath == g.modulePath) return;
+	noteEmitSym(g, sym);
 	const protoKey = "proto:" + calleeName;
 	if (nameSetHas(g.declaredProcs, protoKey)) return;
 	nameSetAdd(g.declaredProcs, protoKey);
@@ -66,6 +68,7 @@ function refuseUnboundImageName(g: CGen, cName: string, routine: Readonly<Symbol
 	if (routine == null) return;
 	const facts = g.emissionFacts;
 	const owner = definingModule(facts, cName, routine);
+	if (g.readsOn) noteEmitRead(g, "", "owner", cName, owner == g.modulePath ? "self" : owner);
 	const image = owner == g.modulePath ? null : facts.hcrModules.readonlyGet(owner);
 	if (image == null || facts.hcrBoundNames.has(hcrBoundKey(g.modulePath, cName))) return;
 	addCGenError(g, `internal: HCR module '${g.modulePath}' names '${cName}' of the reloadable image '${image}' with no binding to it`, 0, 0);
@@ -74,8 +77,11 @@ function refuseUnboundImageName(g: CGen, cName: string, routine: Readonly<Symbol
 export function copiesInline(g: CGen, sym: Readonly<Symbol>, cName: string): boolean {
 	if (sym.symbolType == null || sym.symbolType.callConv != CallingConvention.CcInline) return false;
 	if (hasFlag(sym, SymbolFlag.ImportC)) return false;
-	if (g.emissionFacts.preludeUnlowered && sym.modulePath != g.modulePath && inlineDeclOf(g.emissionFacts, sym) == null) return false;
-	return !g.emissionFacts.hcrModules.has(definingModule(g.emissionFacts, cName, sym));
+	const held = g.emissionFacts.preludeUnlowered && sym.modulePath != g.modulePath ? inlineDeclOf(g.emissionFacts, sym) != null : true;
+	const image = g.emissionFacts.hcrModules.has(definingModule(g.emissionFacts, cName, sym));
+	if (g.readsOn) noteEmitRead(g, "", "inlineCopy", emitSymKey(g, sym), `${held ? "1" : "0"}${image ? "1" : "0"}`);
+	if (!held) return false;
+	return !image;
 }
 
 // An @exportName type is one C type under one verbatim name, so a second declaration of that name,
@@ -101,7 +107,10 @@ export function factInlineDecls(facts: CEmissionFacts, program: Node): void {
 		if (decl != null && decl.kind == NodeKind.FunctionDecl) factExportedName(facts, decl.resolvedSym, false);
 		if (decl == null || decl.kind != NodeKind.FunctionDecl || decl.nodeType == null || (decl.data as FunctionDeclData).fnBody == null) continue;
 		const sym = decl.resolvedSym;
-		if (sym != null && sym.symbolType != null && sym.symbolType.callConv == CallingConvention.CcInline) facts.inlineDecls.set(sym!, decl);
+		if (sym != null && sym.symbolType != null && sym.symbolType.callConv == CallingConvention.CcInline) {
+			facts.inlineDecls.set(sym!, decl);
+			if (emitOracleOn()) facts.inlineDigests.set(sym!, lowerTreeDigest(decl));
+		}
 	}
 }
 
@@ -115,6 +124,11 @@ function requestInlineCopy(g: CGen, facts: Readonly<CEmissionFacts>, calleeName:
 	nameSetAdd(g.declaredProcs, key);
 	const sym = placedInstanceOf(facts.placedInstances!, called);
 	const decl = inlineDeclOf(facts, sym);
+	if (g.readsOn) {
+		noteEmitRead(g, "", "placed", emitSymKey(g, called), emitSymKey(g, sym));
+		noteEmitSym(g, sym);
+		noteEmitRead(g, sym.modulePath, "inlineBody", emitSymKey(g, sym), facts.inlineDigests.readonlyGet(sym) ?? "none");
+	}
 	if (decl == null) {
 		addCGenError(g, `internal: @inline function '${sym.name}' has no declaration to copy into ${g.modulePath}`, 0, 0);
 		return;

@@ -4,13 +4,14 @@
 // Two-tier cache (forwTypeCache for forward decls, typeCache for full defs).
 // Topological emit with cycle detection via forward declarations.
 
-import { callConvKey, TargetInfo, unwrapVarargs, genericInstanceAbiRepr, isStructType, sizeOfType, alignOfType, offsetOfField, skipModifier, isAwaitable, awaitedType, isResult, createStruct, createArray, createRef, needsRC, hasAsgnFlag, importedScalarSym, isPrimitiveUnionMember, isStringLike, unwrapRefNullUnion, peelToStructOrUnion, peelTransparentInstance, distinctInstanceRepr, distinctBody, isAtomicRef, isUnownedSlot, setRepr, tupleTypeNameIn, inlineVariantStruct, genericParamsOf, nominalTypeKeyIn, isNominalKind, enumStorageKind, peelToRepr, isValueStorage, runtimeClassSym, typeDisplayNameUnprofiled, storesNothing, createPrimitive, createEnum, createTuple, createFunction, createDistinct, literalUnionBase, numberLiteralBase, createGenericInstance, isIntegerType, isUncountedElement, isReadonlyView, createReadonlyView, viewsAsReadonlyStruct, isReadonlyUnownedSlot, isSendableFunction, isTagCarriedUnion, isClassOrArrayRef, nullableUnionOf } from "../../checker/types";
+import { callConvKey, TargetInfo, unwrapVarargs, genericInstanceAbiRepr, isStructType, sizeOfType, alignOfType, offsetOfField, skipModifier, isAwaitable, awaitedType, isResult, createStruct, createArray, createRef, needsRC, hasAsgnFlag, importedScalarSym, isPrimitiveUnionMember, isStringLike, unwrapRefNullUnion, peelToStructOrUnion, peelTransparentInstance, distinctInstanceRepr, distinctBody, isAtomicRef, isUnownedSlot, setRepr, tupleTypeNameIn, inlineVariantStruct, spelled, genericParamsOf, nominalTypeKeyIn, isNominalKind, enumStorageKind, peelToRepr, isValueStorage, runtimeClassSym, typeDisplayNameUnprofiled, storesNothing, createPrimitive, createEnum, createTuple, createFunction, createDistinct, literalUnionBase, numberLiteralBase, createGenericInstance, isIntegerType, isUncountedElement, isReadonlyView, createReadonlyView, viewsAsReadonlyStruct, isReadonlyUnownedSlot, isSendableFunction, isTagCarriedUnion, isClassOrArrayRef, nullableUnionOf } from "../../checker/types";
 import { AttachedOp, Node, NodeKind, NodeFlag, CallExprData, ObjectLiteralData, Type, TypeKind, TypeFlag, SymbolKind, SymbolState, Symbol, CallingConvention } from "../../ast/node";
 import { monoInstanceName, monoInstanceNameIn } from "../../monomorphize/registry";
 import { hashToBase36 as _stdHashToBase36 } from "std/hash";
-import { createAliveSet, CEmissionFacts, CGen, CSection, CTypeInfoDemand, TypeInfoKind, DeferredStructDef, add, addLine, addNewline, extract, sec, typeCacheGet, typeCacheSet, typeCacheHas, nameSetHas, nameSetAdd, addCGenError, useHeader, createCGen } from "./context";
+import { noteEmitRead, } from "./context";
+import { createAliveSet, CEmissionFacts, CGen, CSection, CTypeInfoDemand, TypeInfoKind, DeferredStructDef, add, addLine, addNewline, extract, sec, typeCacheGet, typeCacheSet, typeCacheHas, nameSetHas, nameSetAdd, addCGenError, NameSet, createNameSet, useHeader, createCGen } from "./context";
 import { passedByValue } from "../../checker/varPartitions";
-import { SymbolFlag, hasFlag, makeSymbol, setFlag, isCTagSpelling } from "../../checker/symbol";
+import { SymbolFlag, hasFlag, makeSymbol, setFlag, isCTagSpelling, hasSymbolKey, symbolKeyIn } from "../../checker/symbol";
 import { mangle, mangledTypeName, mangledTypeIdentity, externHookBaseName, ownedGeneratedName, mangledFunctionName, mangleFieldName, resolveOverloadWinner, overloadAt, buildModuleNameRoots, ModuleNameRoots, paramCName, rootedModuleKey } from "./names";
 import { CheckerContext, GcMode, createContext } from "../../checker/context";
 import { cStringLiteral, escapeCString } from "./literals";
@@ -692,6 +693,7 @@ function declaredAs(g: CGen, declPattern: string, cType: string, name: string, r
 export function ensureDrcProto(g: CGen, callee: string, sym: Readonly<Symbol | null>): void {
 	const hook = sym;
 	if (hook == null || !hasFlag(hook, SymbolFlag.GeneratedOp)) return;
+	noteEmitSym(g, hook);
 	const fnType = hook.symbolType;
 	if (fnType == null || fnType.kind != TypeKind.Function) return;
 	const cName = hook.modulePath != "" ? mangledFunctionName(g.emissionFacts.moduleNameRoots!, hook, hook.name, hook.overloadIdx) : callee;
@@ -963,6 +965,19 @@ export function anonUnionCNameIn(roots: Readonly<ModuleNameRoots>, t: Readonly<T
 
 export function anonUnionCName(t: Readonly<Type>): string {
 	return anonUnionCNameIn(buildModuleNameRoots(), t);
+}
+
+export function emitSymKey(g: CGen, sym: Readonly<Symbol> | null): string {
+	if (sym == null) return "-";
+	if (hasSymbolKey(sym)) return symbolKeyIn(g.emissionFacts.moduleNameRoots!, sym);
+	return `L:${sym.symbolKind as number}:${sym.name}:${sym.disamb}:${sym.symFlags.toItems().join(",")}:${sym.symbolType == null ? "-" : typeKeyIn(g.emissionFacts.moduleNameRoots!, sym.symbolType)}`;
+}
+
+// The facts of a symbol another module declares that its uses read (a local of an @inline body copied into several modules is no fact of another module, and emission writes its native name while other modules copy the same body): the bits the analysis wrote on it, its native and export names, its flags, its type and its constructor routine.
+export function noteEmitSym(g: CGen, sym: Readonly<Symbol> | null): void {
+	if (!g.readsOn || sym == null || !hasSymbolKey(sym)) return;
+	const cName = sym.symbolKind == SymbolKind.Function ? mangledFunctionName(g.emissionFacts.moduleNameRoots!, sym, sym.name, sym.overloadIdx) : "";
+	noteEmitRead(g, sym.modulePath, "sym", emitSymKey(g, sym), `${cName}|${sym.mutatedParams}|${sym.nativeName}|${sym.exportName}|${sym.symFlags.toItems().join(",")}|${sym.symbolType == null ? "-" : typeKeyIn(g.emissionFacts.moduleNameRoots!, sym.symbolType)}|${sym.ctorRoutine == null ? "-" : emitSymKey(g, sym.ctorRoutine)}`);
 }
 
 export function typeKeyIn(roots: Readonly<ModuleNameRoots>, t: Readonly<Type | null>): string {
@@ -1548,6 +1563,7 @@ function undemandedTypeInfo(g: CGen, key: string, what: string): string {
 
 function demandedTypeInfoPointer(g: CGen, facts: Readonly<CEmissionFacts>, key: string, what: string): string {
 	const info = facts.typeInfos.readonlyGet(key);
+	if (g.readsOn) noteEmitRead(g, "", "typeInfo", key, info == null ? "none" : `${info.cName}|${info.owner == g.modulePath ? "self" : "other"}`);
 	return info == null ? undemandedTypeInfo(g, key, what) : typeInfoPointer(g, info.cName);
 }
 
@@ -1579,12 +1595,15 @@ export function refArrayCellOp(arrT: Readonly<Type>, op: AttachedOp): Symbol | n
 }
 
 export function isHcrImageModule(g: CGen, modulePath: string): boolean {
-	return g.emissionFacts.hcrModules.has(modulePath);
+	const image = g.emissionFacts.hcrModules.has(modulePath);
+	if (g.readsOn) noteEmitRead(g, "", "hcr", modulePath, image ? "1" : "0");
+	return image;
 }
 
 export function hcrTypeInfoRef(g: CGen, cName: string): boolean {
 	if (!isHcrImageModule(g, g.modulePath)) return false;
 	const owner = g.emissionFacts.hcrTypeInfoOwners.readonlyGet(cName);
+	if (g.readsOn) noteEmitRead(g, "", "hcr", `typeInfo:${cName}`, owner == null ? "none" : owner);
 	if (owner == null) return false;
 	const key = "hcrTypeInfo:" + cName;
 	if (typeCacheHas(g.forwTypeCache, key)) return true;
@@ -1602,12 +1621,13 @@ export function ensureRefArrayCellTypeInfo(g: CGen, arrT: Readonly<Type>): strin
 }
 
 function cellTypeInfoPointer(g: CGen, facts: Readonly<CEmissionFacts>, key: string, what: string): string {
-	const cName = demandedCName(facts, key);
+	const cName = demandedCName(g, facts, key);
 	return cName == "" ? undemandedTypeInfo(g, key, what) : declareCellTypeInfo(g, key, cName, what);
 }
 
-function demandedCName(facts: Readonly<CEmissionFacts>, key: string): string {
+function demandedCName(g: CGen, facts: Readonly<CEmissionFacts>, key: string): string {
 	const info = facts.typeInfos.readonlyGet(key);
+	if (g.readsOn) noteEmitRead(g, "", "typeInfo", key, info == null ? "none" : `${info.cName}|${info.owner == g.modulePath ? "self" : "other"}`);
 	return info == null ? "" : info.cName;
 }
 
@@ -1622,6 +1642,7 @@ function declareCellTypeInfo(g: CGen, key: string, cName: string, what: string):
 	typeCacheSet(g.forwTypeCache, forwKey, name);
 	g.cellTypeInfos.push(key);
 	const moduleId = g.emissionFacts.hcrModules.readonlyGet(g.modulePath);
+	if (g.readsOn) noteEmitRead(g, "", "hcr", g.modulePath, moduleId == null ? "none" : moduleId);
 	if (moduleId == null) {
 		addLine(sec(g, CSection.ForwardDecls), `static msTypeInfo ${name};`);
 		return `&${name}`;
@@ -1642,6 +1663,7 @@ function emitCellTypeInfos(g: CGen, facts: Readonly<CEmissionFacts>, viaRegistry
 function emitCellTypeInfo(g: CGen, facts: Readonly<CEmissionFacts>, viaRegistry: boolean, key: string): void {
 	for (const info of facts.typeInfoOrder) {
 		if (info.key != key) continue;
+		noteTypeInfoDemand(g, info);
 		const fields = typeInfoFields(g, facts, info, false);
 		if (viaRegistry) addLine(sec(g, CSection.DatInit), `  ${info.cName}TypeInfo = (msTypeInfo){ ${fields} };`);
 		else addLine(sec(g, CSection.GlobalVars), `static msTypeInfo ${info.cName}TypeInfo = { ${fields} };`);
@@ -1699,6 +1721,10 @@ export function valueCustodyRef(g: CGen, t: Readonly<Type | null>): string {
 
 function valueCustodyRefIn(g: CGen, facts: Readonly<CEmissionFacts>, t: Readonly<Type | null>): string {
 	const op = valueCustodyOpIn(facts.hookOps!, facts.moduleNameRoots!, t);
+	if (g.readsOn) {
+		noteEmitRead(g, "", "hookOp", opTypeKeyIn(facts.moduleNameRoots!, t), emitSymKey(g, op));
+		noteEmitSym(g, op);
+	}
 	if (op == null) {
 		addCGenError(g, `internal: a value disowned from its thread's cycle roots has neither a custody nor a trace op: ${opTypeKeyIn(facts.moduleNameRoots!, t)}`, 0, 0);
 		return "NULL";
@@ -1717,6 +1743,7 @@ export function valueReachOp(t: Readonly<Type | null>): Symbol | null {
 }
 
 function emitRttiHook(g: CGen, name: string, hook: Readonly<Symbol>, trace: boolean): string {
+	noteEmitSym(g, hook);
 	const hookName = opCNameIn(g.emissionFacts.moduleNameRoots!, hook);
 	ensureDrcProto(g, hookName, hook);
 	const params = trace ? "void* dest, void* env" : "void* dest";
@@ -1729,6 +1756,11 @@ export function emitOwnedTypeInfos(g: CGen, facts: Readonly<CEmissionFacts>): vo
 	if (g.checkerCtx != null && g.checkerCtx.gcMode == GcMode.Manual) return;
 	emitTypeInfoTable(g, facts, isHcrImageModule(g, g.modulePath));
 	emitCellTypeInfos(g, facts, isHcrImageModule(g, g.modulePath));
+}
+
+function noteTypeInfoDemand(g: CGen, info: Readonly<CTypeInfoDemand>): void {
+	if (!g.readsOn) return;
+	noteEmitRead(g, "", "typeInfoDemand", info.key, `${info.kind as number}|${info.owner == g.modulePath ? "self" : "other"}|${info.cName}|${info.baseKey}|${typeKeyIn(g.emissionFacts.moduleNameRoots!, info.subject)}|${emitSymKey(g, info.destroy)},${emitSymKey(g, info.trace)},${emitSymKey(g, info.custody)},${emitSymKey(g, info.finalize)},${emitSymKey(g, info.release)},${emitSymKey(g, info.reach)}`);
 }
 
 function typeInfoFields(g: CGen, facts: Readonly<CEmissionFacts>, info: Readonly<CTypeInfoDemand>, viaRegistry: boolean): string {
@@ -1758,12 +1790,14 @@ function emitTypeInfoTable(g: CGen, facts: Readonly<CEmissionFacts>, viaRegistry
 		if (info.kind == TypeInfoKind.Object && info.owner == g.modulePath) owned.push(info.key);
 	}
 	owned.sort();
+	if (g.readsOn) noteEmitRead(g, "", "typeInfoOwned", "", owned.join(","));
 	for (const key of owned) emitOwnedTypeInfo(g, facts, viaRegistry, key);
 }
 
 function emitOwnedTypeInfo(g: CGen, facts: Readonly<CEmissionFacts>, viaRegistry: boolean, key: string): void {
 	for (const info of facts.typeInfoOrder) {
 		if (info.key != key) continue;
+		noteTypeInfoDemand(g, info);
 		const fields = typeInfoFields(g, facts, info, viaRegistry);
 		if (viaRegistry && !hcrTypeInfoRef(g, info.cName)) {
 			addCGenError(g, `internal: HCR image ${g.modulePath} owns TypeInfo ${info.cName} but no image module registers it`, 0, 0);
@@ -1780,6 +1814,7 @@ function emitTypeInfoDisplay(g: CGen, facts: Readonly<CEmissionFacts>, info: Rea
 	let key = info.baseKey;
 	while (key != "") {
 		const base = facts.typeInfos.readonlyGet(key);
+		if (g.readsOn) noteEmitRead(g, "", "typeInfo", key, base == null ? "none" : `${base.cName}|${base.baseKey}`);
 		if (base == null) {
 			undemandedTypeInfo(g, key, "base class");
 			return;
@@ -2710,6 +2745,10 @@ export function ensurePromiseFirstInstance(g: CGen, promiseT: Readonly<Type>): s
 // name. The drop is the type's destructor hook.
 function futureDropHook(g: CGen, facts: Readonly<CEmissionFacts>, innerType: Readonly<Type>): string {
 	const hook = getOpByKeyIn(facts.hookOps!, facts.moduleNameRoots!, innerType, AttachedOp.AttachedDestructor);
+	if (g.readsOn) {
+		noteEmitRead(g, "", "hookOp", opKeyIn(facts.moduleNameRoots!, innerType, AttachedOp.AttachedDestructor), emitSymKey(g, hook));
+		noteEmitSym(g, hook);
+	}
 	if (hook == null) return "MS_NO_DROP";
 	const drop = opCNameIn(facts.moduleNameRoots!, hook);
 	ensureDrcProto(g, drop, hook);
