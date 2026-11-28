@@ -3285,77 +3285,77 @@ test "a candidate inferred through a mapped type yields to a direct one" {
 	assert alone.types[0] == viaMapped;
 }
 
-function keptCarrier(axis: int32): Type {
+function heldCarrier(axis: int32): Type {
 	return axis == 0 ? createUnion([stringType(), numberType()]) : nullableUnionOf([stringType(), nullType()]);
 }
 
-function keptMember(axis: int32): Type {
+function heldMember(axis: int32): Type {
 	return axis == 0 ? numberType() : stringType();
 }
 
-function keptOtherMember(axis: int32): Type {
+function heldOtherMember(axis: int32): Type {
 	return axis == 0 ? stringType() : nullType();
 }
 
-function keptRef(axis: int32, held: Type | null): Type {
-	const struct = createStruct("", ["id"], [keptCarrier(axis)], true);
+function heldRef(axis: int32, held: Type | null): Type {
+	const struct = createStruct("", ["id"], [heldCarrier(axis)], true);
 	if (held != null) struct.heldFields = [held];
 	return createRef(struct);
 }
 
 test "a kept struct is assignable into the read-only view of the struct it was declared as" {
 	for (let axis: int32 = 0; axis < 2; axis += 1) {
-		assert isAssignable(keptRef(axis, keptMember(axis)), createReadonlyView(keptRef(axis, null)));
+		assert isAssignable(heldRef(axis, heldMember(axis)), createReadonlyView(heldRef(axis, null)));
 	}
 }
 
 test "a kept struct is not assignable into the writable struct it was declared as" {
 	for (let axis: int32 = 0; axis < 2; axis += 1) {
-		assert !isAssignable(keptRef(axis, keptMember(axis)), keptRef(axis, null));
+		assert !isAssignable(heldRef(axis, heldMember(axis)), heldRef(axis, null));
 	}
 }
 
 test "a kept struct is not assignable into a kept struct holding another member" {
 	for (let axis: int32 = 0; axis < 2; axis += 1) {
-		assert !isAssignable(keptRef(axis, keptMember(axis)), keptRef(axis, keptOtherMember(axis)));
-		assert !isAssignable(keptRef(axis, keptMember(axis)), createReadonlyView(keptRef(axis, keptOtherMember(axis))));
+		assert !isAssignable(heldRef(axis, heldMember(axis)), heldRef(axis, heldOtherMember(axis)));
+		assert !isAssignable(heldRef(axis, heldMember(axis)), createReadonlyView(heldRef(axis, heldOtherMember(axis))));
 	}
 }
 
 test "a struct holding nothing narrower is not assignable into a kept struct, read-only or not" {
 	for (let axis: int32 = 0; axis < 2; axis += 1) {
-		assert !isAssignable(keptRef(axis, null), keptRef(axis, keptMember(axis)));
-		assert !isAssignable(keptRef(axis, null), createReadonlyView(keptRef(axis, keptMember(axis))));
+		assert !isAssignable(heldRef(axis, null), heldRef(axis, heldMember(axis)));
+		assert !isAssignable(heldRef(axis, null), createReadonlyView(heldRef(axis, heldMember(axis))));
 	}
 }
 
 test "a kept struct is assignable into a kept struct holding the same member" {
 	for (let axis: int32 = 0; axis < 2; axis += 1) {
-		assert isAssignable(keptRef(axis, keptMember(axis)), keptRef(axis, keptMember(axis)));
+		assert isAssignable(heldRef(axis, heldMember(axis)), heldRef(axis, heldMember(axis)));
 	}
 }
 
 test "two kept structs holding different members are not the same type" {
 	for (let axis: int32 = 0; axis < 2; axis += 1) {
-		assert !sameType(keptRef(axis, keptMember(axis)), keptRef(axis, keptOtherMember(axis)));
+		assert !sameType(heldRef(axis, heldMember(axis)), heldRef(axis, heldOtherMember(axis)));
 	}
 }
 
 test "a kept struct is not the same type as the struct holding nothing narrower" {
 	for (let axis: int32 = 0; axis < 2; axis += 1) {
-		assert !sameType(keptRef(axis, keptMember(axis)), keptRef(axis, null));
+		assert !sameType(heldRef(axis, heldMember(axis)), heldRef(axis, null));
 	}
 }
 
 test "two kept structs holding the same member are the same type" {
 	for (let axis: int32 = 0; axis < 2; axis += 1) {
-		assert sameType(keptRef(axis, keptMember(axis)), keptRef(axis, keptMember(axis)));
+		assert sameType(heldRef(axis, heldMember(axis)), heldRef(axis, heldMember(axis)));
 	}
 }
 
 test "a writable field naming a kept struct's member is refused with the field named" {
 	for (let axis: int32 = 0; axis < 2; axis += 1) {
-		const hint = explainStructuralPrefix(keptRef(axis, keptMember(axis)), keptRef(axis, null));
-		assert hint.includes("field 'id' is " + typeDisplayName(keptMember(axis)) + " here but " + typeDisplayName(keptCarrier(axis)) + " in the target"), hint;
+		const hint = explainStructuralPrefix(heldRef(axis, heldMember(axis)), heldRef(axis, null));
+		assert hint.includes("field 'id' is " + typeDisplayName(heldMember(axis)) + " here but " + typeDisplayName(heldCarrier(axis)) + " in the target"), hint;
 	}
 }

@@ -8424,19 +8424,19 @@ test "the tables kept apart by a swap answer on their own, and rows replay into 
 	swapHeldBeyond(outer);
 }
 
-function keptCarrier(axis: int32): Type {
+function heldCarrier(axis: int32): Type {
 	return axis == 0 ? createUnion([stringType(), numberType()]) : nullableUnionOf([stringType(), nullType()]);
 }
 
-function keptMember(axis: int32): Type {
+function heldMember(axis: int32): Type {
 	return axis == 0 ? numberType() : stringType();
 }
 
-function keptOtherMember(axis: int32): Type {
+function heldOtherMember(axis: int32): Type {
 	return axis == 0 ? stringType() : nullType();
 }
 
-function keptStruct(carrier: Type, held: Type | null): Type {
+function heldStruct(carrier: Type, held: Type | null): Type {
 	const struct = createStruct("", ["id", "tag"], [carrier, stringType()], true);
 	if (held != null) struct.heldFields = [held, null];
 	return struct;
@@ -8444,33 +8444,33 @@ function keptStruct(carrier: Type, held: Type | null): Type {
 
 test "heldProperty answers the member a field holds through a reference" {
 	for (let axis: int32 = 0; axis < 2; axis += 1) {
-		const struct = keptStruct(keptCarrier(axis), keptMember(axis));
-		assert heldProperty(createRef(struct), "id") == keptMember(axis);
-		assert heldProperty(struct, "id") == keptMember(axis);
+		const struct = heldStruct(heldCarrier(axis), heldMember(axis));
+		assert heldProperty(createRef(struct), "id") == heldMember(axis);
+		assert heldProperty(struct, "id") == heldMember(axis);
 	}
 }
 
 test "heldProperty answers nothing for a field that holds nothing narrower, an unknown field and a struct without the list" {
 	for (let axis: int32 = 0; axis < 2; axis += 1) {
-		const struct = keptStruct(keptCarrier(axis), keptMember(axis));
+		const struct = heldStruct(heldCarrier(axis), heldMember(axis));
 		assert heldProperty(createRef(struct), "tag") == null;
 		assert heldProperty(createRef(struct), "missing") == null;
-		assert heldProperty(createRef(keptStruct(keptCarrier(axis), null)), "id") == null;
+		assert heldProperty(createRef(heldStruct(heldCarrier(axis), null)), "id") == null;
 		assert heldProperty(null, "id") == null;
 	}
 }
 
 test "a shallow copy of a struct keeps which member each field holds" {
 	for (let axis: int32 = 0; axis < 2; axis += 1) {
-		const struct = keptStruct(keptCarrier(axis), keptMember(axis));
+		const struct = heldStruct(heldCarrier(axis), heldMember(axis));
 		assert heldProperty(copyTypeShallow(struct), "id") == struct.heldFields![0];
 	}
 }
 
 test "a read-only view of a struct keeps which member each field holds" {
 	for (let axis: int32 = 0; axis < 2; axis += 1) {
-		const struct = createStruct("", ["id", "inner"], [keptCarrier(axis), createRef(createStruct("", ["x"], [numberType()], true))], true);
-		struct.heldFields = [keptMember(axis), null];
+		const struct = createStruct("", ["id", "inner"], [heldCarrier(axis), createRef(createStruct("", ["x"], [numberType()], true))], true);
+		struct.heldFields = [heldMember(axis), null];
 		const view = createReadonlyView(struct);
 		assert view != struct && isReadonlyView(view);
 		assert heldProperty(view, "id") == struct.heldFields[0];
@@ -8479,8 +8479,8 @@ test "a read-only view of a struct keeps which member each field holds" {
 
 test "two kept structs holding different members have different type keys" {
 	for (let axis: int32 = 0; axis < 2; axis += 1) {
-		const a = keptStruct(keptCarrier(axis), keptMember(axis));
-		const b = keptStruct(keptCarrier(axis), keptOtherMember(axis));
+		const a = heldStruct(heldCarrier(axis), heldMember(axis));
+		const b = heldStruct(heldCarrier(axis), heldOtherMember(axis));
 		assert typeKey(a) != typeKey(b);
 		assert typeKey(createRef(a)) != typeKey(createRef(b));
 	}
@@ -8488,23 +8488,23 @@ test "two kept structs holding different members have different type keys" {
 
 test "a kept struct and the same struct holding nothing have different type keys" {
 	for (let axis: int32 = 0; axis < 2; axis += 1) {
-		assert typeKey(keptStruct(keptCarrier(axis), keptMember(axis))) != typeKey(keptStruct(keptCarrier(axis), null));
+		assert typeKey(heldStruct(heldCarrier(axis), heldMember(axis))) != typeKey(heldStruct(heldCarrier(axis), null));
 	}
 }
 
 test "two kept structs holding the same member have the same type key" {
 	for (let axis: int32 = 0; axis < 2; axis += 1) {
-		assert typeKey(keptStruct(keptCarrier(axis), keptMember(axis))) == typeKey(keptStruct(keptCarrier(axis), keptMember(axis)));
+		assert typeKey(heldStruct(heldCarrier(axis), heldMember(axis))) == typeKey(heldStruct(heldCarrier(axis), heldMember(axis)));
 	}
 }
 
 test "typeAsReadName prints each field at the member it holds, typeDisplayName keeps the stored spelling" {
 	for (let axis: int32 = 0; axis < 2; axis += 1) {
-		const struct = createRef(keptStruct(keptCarrier(axis), keptMember(axis)));
-		assert typeAsReadName(struct) == "{ id: " + typeDisplayName(keptMember(axis)) + "; tag: string; }";
-		assert typeDisplayName(struct) == "{ id: " + typeDisplayName(keptCarrier(axis)) + "; tag: string; }";
+		const struct = createRef(heldStruct(heldCarrier(axis), heldMember(axis)));
+		assert typeAsReadName(struct) == "{ id: " + typeDisplayName(heldMember(axis)) + "; tag: string; }";
+		assert typeDisplayName(struct) == "{ id: " + typeDisplayName(heldCarrier(axis)) + "; tag: string; }";
 		assert typeAsReadName(createReadonlyView(struct)) == "Readonly<" + typeAsReadName(struct) + ">";
-		const plain = createRef(keptStruct(keptCarrier(axis), null));
+		const plain = createRef(heldStruct(heldCarrier(axis), null));
 		assert typeAsReadName(plain) == typeDisplayName(plain);
 	}
 }
