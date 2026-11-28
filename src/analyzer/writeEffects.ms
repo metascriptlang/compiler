@@ -570,7 +570,8 @@ function writeTarget(w: WriteEffects, s: WriteSummary, target: Node | null, para
 			if ((inCtor && isThis(md.object)) || freshBase(md.object, fresh)) return false;
 			const field = (!freesNothing(w, t.nodeType) || isValueStruct(holderType(md.object.nodeType))) && addSlot(s, heldSlot(w, fieldSlot(md.property), md.object.nodeType));
 			const elements = md.property == "length" && addSlot(s, heldSlot(w, ELEMENT_SLOT, md.object.nodeType));
-			return field || elements;
+			const resized = md.property == "length" && resizeThroughRef(w, s, md.object, params);
+			return field || elements || resized;
 		},
 		NodeKind.ArrayAccess => { return !freshBase((t.data as ArrayAccessData).array, fresh) && !freesNothing(w, t.nodeType) && addSlot(s, heldSlot(w, ELEMENT_SLOT, (t.data as ArrayAccessData).array.nodeType)); },
 		NodeKind.HiddenDeref | NodeKind.HiddenAddr => { return writeTarget(w, s, (t.data as HiddenDerefData).expr, params, inCtor, fresh); },
@@ -931,10 +932,9 @@ function walkBody(w: WriteEffects, s: WriteSummary, body: Node | null, params: S
 				if (isLifecycleOp(w, n)) {
 					targets.push(args[0]);
 				} else {
-					const summarized = writesArgumentsBySummary(w, n);
 					for (let i = 0; i < args.length; i += 1) {
 						const a = args[i];
-						if (a == null || a.kind != NodeKind.HiddenAddr || summarized) continue;
+						if (a == null || a.kind != NodeKind.HiddenAddr) continue;
 						targets.push(a);
 						const inner = (a.data as HiddenDerefData).expr;
 						if (!isArrayStorage(inner.nodeType)) continue;
@@ -966,9 +966,11 @@ function walkBody(w: WriteEffects, s: WriteSummary, body: Node | null, params: S
 	if (isHookOfReceiver(w, s, params)) fresh.add(params![0]);
 	for (const t of targets) writeTarget(w, s, t, params, inCtor, fresh);
 	for (const b of stores) {
+		resizeThroughRef(w, s, b, params);
 		if (!freshBase(b, fresh) && !freesNothing(w, arrayElementType(b.nodeType))) addSlot(s, heldSlot(w, ELEMENT_SLOT, b.nodeType));
 	}
 	for (const b of appends) {
+		resizeThroughRef(w, s, b, params);
 		if (!freshBase(b, fresh) && !ownsItsBuffer(b, params)) addSlot(s, appendSlot(w, b));
 	}
 	return fresh;
@@ -1044,6 +1046,21 @@ function baseLocal(n: Node): Node {
 	let t = skipConvDfa(n);
 	while (t.kind == NodeKind.HiddenDeref || t.kind == NodeKind.HiddenAddr) t = skipConvDfa((t.data as HiddenDerefData).expr);
 	return t;
+}
+
+// A routine that grows, shrinks or empties an array it reaches through its `ref` parameter, by a runtime array
+// call or a `length` write, writes through that parameter, as assigning it does, so a caller's view is kept.
+function resizeThroughRef(w: WriteEffects, s: WriteSummary, base: Node, params: Symbol[] | null): boolean {
+	let t = skipConvDfa(base);
+	while (t.kind == NodeKind.HiddenDeref || t.kind == NodeKind.HiddenAddr || t.kind == NodeKind.MemberExpr || t.kind == NodeKind.ArrayAccess) {
+		t = skipConvDfa(match (t.kind) {
+			NodeKind.MemberExpr => (t.data as MemberExprData).object,
+			NodeKind.ArrayAccess => (t.data as ArrayAccessData).array,
+			_ => (t.data as HiddenDerefData).expr,
+		});
+	}
+	if (t.kind != NodeKind.Identifier || t.resolvedSym == null || paramIndex(params, t.resolvedSym!) < 0) return false;
+	return writeTarget(w, s, t, params, false, null);
 }
 
 // A value array in a local of this routine that is not a cursor owns its buffer, since giving the local
@@ -1441,9 +1458,10 @@ export function settleUnitFacts(w: WriteEffects): void {
 	}
 }
 
-// A routine with a body writes an argument it takes by address only as its summary says: its writes through
-// that `ref` parameter, mapped onto the argument, and the typed slots it writes. A native or unknown callee
-// may write anything it is handed by address.
+// Whether a view passed beside an argument taken by address is stranded is read from the callee's summary when
+// the callee has a body: its writes through that `ref` parameter, mapped onto the argument, and the typed slots
+// it writes. A native or unknown callee may write anything it is handed by address, and every other decision
+// still counts the argument as written, since a summary drops stores that free nothing.
 function writesArgumentsBySummary(w: WriteEffects, call: Node): boolean {
 	const sym = call.resolvedSym;
 	return isRoutineSym(sym) && !runsNativeOnC(w, sym!);
@@ -1456,11 +1474,11 @@ function rebindsByAddress(w: WriteEffects, call: Node, parts: WriteSummary[], at
 	return parts.some((p: WriteSummary): boolean => p.unknown || p.paramCalls.length > 0 || (p.refParamWrites & (1 << at)) != 0);
 }
 
-function callWriteParts(w: WriteEffects, call: Node, defs: LocalDefs | null): WriteSummary[] {
+function callWriteParts(w: WriteEffects, call: Node, defs: LocalDefs | null, bySummary: boolean = false): WriteSummary[] {
 	const s = newSummary(SummaryKind.Routine, null, []);
 	const parts = [s];
 	if (call.kind == NodeKind.CallExpr && isLifecycleOp(w, call)) return parts;
-	if (call.kind == NodeKind.CallExpr && !writesArgumentsBySummary(w, call)) addressWrites(w, s, call, null, false);
+	if (call.kind == NodeKind.CallExpr && !(bySummary && writesArgumentsBySummary(w, call))) addressWrites(w, s, call, null, false);
 	const callees = call.kind == NodeKind.NewExpr ? constructionsOf(w, call) : calleesOf(w, call, s, null, null, null, defs);
 	for (const a of call.kind == NodeKind.NewExpr ? (call.data as NewExprData).newArguments : (call.data as CallExprData).arguments) {
 		if (a != null && mayBeFunctionValue(a.nodeType) && !isLentCallback(w, a) && !routinesOf(w, a, null, null, defs, 0, callees)) markUnknown(s);
@@ -1953,12 +1971,15 @@ export function borrowedArgsToCopy(w: WriteEffects, call: Node, defs: LocalDefs 
 		if (borrowed) any = true;
 	}
 	if (!any) return flags;
-	const writes = callWriteParts(w, call, defs);
+	const callWrites = callWriteParts(w, call, defs);
+	let viewWrites: WriteSummary[] | null = null;
 	const lends = runsCallbacks(w, call);
 	for (let i = 0; i < args.length; i += 1) {
 		if (!flags[i] || cstringSource(args[i]) != null) continue;
 		let keep = false;
 		const held = viewSources(args[i], defs);
+		if (held.length > 0 && viewWrites == null) viewWrites = callWriteParts(w, call, defs, true);
+		const writes = held.length > 0 ? viewWrites! : callWrites;
 		for (let j = 0; j < args.length && !keep; j += 1) {
 			if (j != i && byAddress[j] && roots[i] != null && roots[j] === roots[i] && pathsMayOverlap(held.length > 0 ? held[0] : args[i], args[j])
 				&& (held.length == 0 || rebindsByAddress(w, call, writes, j))) keep = true;
