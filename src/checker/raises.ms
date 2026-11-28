@@ -482,17 +482,21 @@ function unseenOrRaisingBaseRaisesDerived(): void {
 	}
 }
 
-function rowKey(sym: Readonly<Symbol> | null, unit: int32): string {
-	if (sym == null) return "-";
+export function unitRowKey(sym: Readonly<Symbol>, unit: int32, home: int32, rows: string): string {
 	if (hasSymbolKey(sym)) return lowerSymKeyOf(sym);
 	const op = opKeyOfSym(sym);
 	if (op != null) return `O:${op}`;
-	const body = _routines.get(sym);
-	if (body != null && body.unit != unit) throw new Error(`internal: raise rows: unit ${unit} names '${sym.name}', a routine only unit ${body.unit} can name`);
+	if (home >= 0 && home != unit) throw new Error(`internal: ${rows} rows: unit ${unit} names '${sym.name}', a routine only unit ${home} can name`);
 	return lowerSymKeyOf(sym);
 }
 
-function scopedKey(key: string, unit: int32): string {
+function rowKey(sym: Readonly<Symbol> | null, unit: int32): string {
+	if (sym == null) return "-";
+	const body = _routines.get(sym);
+	return unitRowKey(sym, unit, body == null ? -1 : body.unit, "raise");
+}
+
+export function scopedKey(key: string, unit: int32): string {
 	return key.startsWith("L:") ? `${unit}#${key}` : key;
 }
 

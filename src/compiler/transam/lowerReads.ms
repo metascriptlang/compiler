@@ -208,7 +208,9 @@ function oracleRowsFile(): string {
 }
 
 export function recordUnitFacts(kind: string, unitPath: string, rows: string[]): void {
-	appendFile(`${oracleRowsFile()}.facts`, `${kind}\t${unitPath}\t${rows.length}\t${lowerDigest(rows.join("\n"))}\n`);
+	const digest = lowerDigest(rows.join("\n"));
+	appendFile(`${oracleRowsFile()}.facts`, `${kind}\t${unitPath}\t${rows.length}\t${digest}\n`);
+	if (_treesOf != "" && unitPath.contains(_treesOf)) writeFile(`${_rowsFile}.${kind}.${digest}.txt`, rows.join("\n"));
 }
 
 function appendOracleRow(inputKey: string, leanKey: string, loweredHash: string, modulePath: string, entry: string, reads: string[], instanceKind: string, unitKey: string, preHash: string): void {
