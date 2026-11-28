@@ -345,7 +345,7 @@ function valueFieldSlotsAt(w: WriteEffects, holder: Type | null, out: string[], 
 		const field = holder!.typeChildren[i];
 		out.push(heldSlot(w, fieldSlot(holder!.typeNames[i]), holder));
 		if (isValueArray(field)) {
-			out.push(heldSlot(w, ELEMENT_SLOT, field));
+			out.push(heldSlot(w, ELEMENT_SLOT + "<V:" + fieldSlot(holder!.typeNames[i]) + ">", field));
 			valueFieldSlotsAt(w, holderType(arrayElementType(field)), out, depth + 1);
 		} else {
 			valueFieldSlotsAt(w, holderType(field), out, depth + 1);
@@ -502,7 +502,9 @@ function canAliasIn(w: WriteEffects, arg: Type | null, ret: Type | null, seen: H
 }
 
 function slotMayHit(w: WriteEffects, write: string, read: string): boolean {
-	if (isAppendSlot(write) && isAppendSlot(read) ? !appendsMayMeet(bareSlot(write), bareSlot(read)) : bareSlot(write) != bareSlot(read)) return false;
+	const meet = isAppendSlot(write) && isAppendSlot(read) ? appendsMayMeet(bareSlot(write), bareSlot(read))
+		: isElementSlot(write) && isElementSlot(read) ? elementsMayMeet(bareSlot(write), bareSlot(read)) : bareSlot(write) == bareSlot(read);
+	if (!meet) return false;
 	const writtenHolder = slotHolder(w, write);
 	const readHolder = slotHolder(w, read);
 	return writtenHolder == null || readHolder == null || mayBePartOf(w, writtenHolder, readHolder, 0);
@@ -530,11 +532,34 @@ function appendSlot(w: WriteEffects, base: Node): string {
 	const derefsShared = e.kind == NodeKind.HiddenDeref && isSharedArray(withoutAddress((e.data as HiddenDerefData).expr.nodeType));
 	if (isSharedArray(t) || (t.kind == TypeKind.Array && derefsShared)) return heldSlot(w, APPEND_SLOT + "<S>", base.nodeType);
 	if (t.kind != TypeKind.Array || e.kind == NodeKind.HiddenDeref) return heldSlot(w, APPEND_SLOT, base.nodeType);
+	return heldSlot(w, APPEND_SLOT + "<V" + valueArrayPlace(base) + ">", base.nodeType);
+}
+
+// The place a value array lives in, as an append or element slot names it: ":G:…" a module variable, ":F:…" the
+// field holding it, "" a place known otherwise.
+function valueArrayPlace(base: Node): string {
 	const place = baseLocal(base);
 	let at = "";
 	if (place.kind == NodeKind.Identifier && place.resolvedSym != null && isModuleState(place.resolvedSym!)) at = ":" + globalSlot(place.resolvedSym!);
 	else if (place.kind == NodeKind.MemberExpr) at = ":" + fieldSlot((place.data as MemberExprData).property);
-	return heldSlot(w, APPEND_SLOT + "<V" + at.split(HOLDER_MARK).join("%") + ">", base.nodeType);
+	return at.split(HOLDER_MARK).join("%");
+}
+
+// An element store into a value array held by a module variable or a field names that place, "E<V:…>", because
+// the buffer belongs to that one place: a view of a struct reads its own value arrays' elements by field name, and
+// a store into another place's array never reaches them. A plain "E" read, as a path or a borrow makes, meets both.
+function elementSlotAt(w: WriteEffects, base: Node, array: Type | null): string {
+	const at = isValueArray(array) ? valueArrayPlace(base) : "";
+	return heldSlot(w, at == "" ? ELEMENT_SLOT : ELEMENT_SLOT + "<V" + at + ">", array);
+}
+
+function isElementSlot(slot: string): boolean {
+	const bare = bareSlot(slot);
+	return bare == ELEMENT_SLOT || bare.startsWith(ELEMENT_SLOT + "<");
+}
+
+function elementsMayMeet(a: string, b: string): boolean {
+	return a == ELEMENT_SLOT || b == ELEMENT_SLOT || a == b;
 }
 
 function isAppendSlot(slot: string): boolean {
@@ -594,7 +619,7 @@ function writeTarget(w: WriteEffects, s: WriteSummary, target: Node | null, para
 			const array = (t.data as ArrayAccessData).array;
 			const through = refParamAt(array, params);
 			if (through >= 0) return elementWriteThroughRef(s, through);
-			return !freshBase(array, fresh) && (!freesNothing(w, t.nodeType) || isValueArray(array.nodeType)) && addSlot(s, heldSlot(w, ELEMENT_SLOT, array.nodeType));
+			return !freshBase(array, fresh) && (!freesNothing(w, t.nodeType) || isValueArray(array.nodeType)) && addSlot(s, elementSlotAt(w, array, array.nodeType));
 		},
 		NodeKind.HiddenDeref | NodeKind.HiddenAddr => { return writeTarget(w, s, (t.data as HiddenDerefData).expr, params, inCtor, fresh); },
 		_ => {
@@ -622,7 +647,7 @@ function loweredElementWrite(w: WriteEffects, s: WriteSummary, access: Node, par
 	if (args.length == 0) return addSlot(s, ELEMENT_SLOT);
 	const through = refParamAt(args[0], params);
 	if (through >= 0) return elementWriteThroughRef(s, through);
-	return (!freesNothing(w, access.nodeType) || isValueArray(args[0].nodeType)) && addSlot(s, heldSlot(w, ELEMENT_SLOT, args[0].nodeType));
+	return (!freesNothing(w, access.nodeType) || isValueArray(args[0].nodeType)) && addSlot(s, elementSlotAt(w, args[0], args[0].nodeType));
 }
 
 function isRoutineSym(sym: Symbol | null): boolean {
@@ -656,7 +681,7 @@ function runsNativeOnC(w: WriteEffects, sym: Symbol): boolean {
 function elementWrite(w: WriteEffects, s: WriteSummary, base: Node, stores: Node[] | null): void {
 	if (freesNothing(w, arrayElementType(base.nodeType)) && !isValueArray(base.nodeType)) return;
 	if (stores != null) stores.push(base);
-	else addSlot(s, heldSlot(w, ELEMENT_SLOT, base.nodeType));
+	else addSlot(s, elementSlotAt(w, base, base.nodeType));
 }
 
 function appendWrite(w: WriteEffects, s: WriteSummary, base: Node, appends: Node[] | null): void {
@@ -998,7 +1023,7 @@ function walkBody(w: WriteEffects, s: WriteSummary, body: Node | null, params: S
 		resizeThroughRef(w, s, b, params);
 		const through = refParamAt(b, params);
 		if (through >= 0) elementWriteThroughRef(s, through);
-		else if (!freshBase(b, fresh) && (!freesNothing(w, arrayElementType(b.nodeType)) || isValueArray(b.nodeType))) addSlot(s, heldSlot(w, ELEMENT_SLOT, b.nodeType));
+		else if (!freshBase(b, fresh) && (!freesNothing(w, arrayElementType(b.nodeType)) || isValueArray(b.nodeType))) addSlot(s, elementSlotAt(w, b, b.nodeType));
 	}
 	for (const b of appends) {
 		const cell = jsCellPlace(b);
@@ -1141,7 +1166,7 @@ function elementWritesAt(w: WriteEffects, s: WriteSummary, arg: Node, params: Sy
 	let t = skipConvDfa(arg);
 	while (t.kind == NodeKind.HiddenAddr) t = skipConvDfa((t.data as HiddenDerefData).expr);
 	const array = t.nodeType != null && t.kind != NodeKind.ArrayLiteral ? t.nodeType : formal;
-	return (!freesNothing(w, arrayElementType(array)) || isValueArray(array)) && addSlot(s, heldSlot(w, ELEMENT_SLOT, array));
+	return (!freesNothing(w, arrayElementType(array)) || isValueArray(array)) && addSlot(s, elementSlotAt(w, t, array));
 }
 
 // On JS a variable passed by `ref` from its box arrives as the pair `[box, 0]`; the variable is the box's name.
@@ -1360,7 +1385,7 @@ function addressWrites(w: WriteEffects, s: WriteSummary, call: Node, params: Sym
 		}
 		writeTarget(w, s, a, params, inCtor, null);
 		const storage = (a.data as HiddenDerefData).expr.nodeType;
-		if (isArrayStorage(storage)) addSlot(s, i == 0 && appendsTo(call) ? appendSlot(w, (a.data as HiddenDerefData).expr) : heldSlot(w, ELEMENT_SLOT, storage));
+		if (isArrayStorage(storage)) addSlot(s, i == 0 && appendsTo(call) ? appendSlot(w, (a.data as HiddenDerefData).expr) : elementSlotAt(w, (a.data as HiddenDerefData).expr, storage));
 	}
 }
 
@@ -2226,7 +2251,7 @@ function slotValueType(w: WriteEffects, slot: string): Type | null {
 	const holder = slotHolder(w, slot);
 	if (holder == null) return null;
 	const bare = bareSlot(slot);
-	if (bare == ELEMENT_SLOT) return holder.kind == TypeKind.Array ? holder.typeReturn : null;
+	if (isElementSlot(bare)) return holder.kind == TypeKind.Array ? holder.typeReturn : null;
 	if (!bare.startsWith("F:") || holder.kind != TypeKind.Struct) return null;
 	const name = bare.slice(2);
 	for (let i = 0; i < holder.typeNames.length && i < holder.typeChildren.length; i += 1) {
@@ -2251,10 +2276,23 @@ export function routineMayWriteValue(w: WriteEffects, routine: Node, t: Type | n
 		if (isAppendSlot(slot)) continue;
 		const value = slotValueType(w, slot);
 		if (value == null || holdsValueOf(w, value, t, 0)) return true;
+		if (!elementPlaceMayBeIn(slot, parts)) continue;
 		const holder = slot.startsWith("G:") ? null : slotHolder(w, slot);
 		if (holder != null && parts.some((part: Type): boolean => mayBePartOf(w, holder, part, 0))) return true;
 	}
 	return false;
+}
+
+// An element store naming its place reaches a struct parameter's value parts only through a field of that name: a
+// module variable's array is no part of it, and a field's array is part of it only if a part has that field. An
+// array parameter may be that place itself.
+function elementPlaceMayBeIn(slot: string, parts: Type[]): boolean {
+	const bare = bareSlot(slot);
+	if (!bare.startsWith(ELEMENT_SLOT + "<V:") || (parts.length > 0 && parts[0].kind == TypeKind.Array)) return true;
+	const place = bare.slice(ELEMENT_SLOT.length + 3, bare.length - 1);
+	if (!place.startsWith("F:")) return false;
+	const name = place.slice(2);
+	return parts.some((part: Type): boolean => isValueStruct(part) && part.typeNames.includes(name));
 }
 
 // A call through the routine's own function parameter writes what each caller passes; a summary leaves it to the caller.
