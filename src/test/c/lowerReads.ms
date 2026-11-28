@@ -228,3 +228,30 @@ test "a library routine that starts to keep its parameter moves the library's si
 	assert before.length == 1 && before[0].endsWith("\t0") && after.length == 1 && after[0].endsWith("\t1"), `${onlyIn(lend, keep).join("|")} ## ${onlyIn(keep, lend).join("|")}`;
 	assert lend.hash != keep.hash, "the parameter the importer now gives away moves its analysed tree";
 }
+
+const SINK_CALLEES = `export class Box { n: int32 = 0; hold(b: Box): void { kept = b; } }
+let kept: Box | null = null;
+export function over(b: Box): void;
+export function over(b: Box, c: int32): void;
+export function over(b: Box, c: int32 = 0): void { kept = b; }
+export function each<T>(v: T, cb: (x: T) => void): void { cb(v); }
+export function count(): int32 { return kept == null ? 0 : kept!.n; }
+`;
+
+const SINK_CALLEES_MAIN = `import { Box, over, each, count } from "./lib";
+const a = new Box();
+over(a);
+over(new Box(), 2);
+a.hold(new Box());
+each<int32>(3, (x: int32): void => { console.log(x); });
+console.log(count());
+`;
+
+test "an importer records the sink formals of every callee its analysis reads: an overload body, a method, a function value a library generic calls" {
+	const rows = rowsOf(project("calleeReads", SINK_CALLEES, SINK_CALLEES_MAIN), "/main.ms");
+	assert rows.built && rows.found, "main.ms has a row";
+	for (const head of ["sinkFormals\tover.", "sinkFormals\tBox_hold.", "sinkFormals\tL:"]) {
+		const found = rows.reads.filter((r: string): boolean => r.startsWith(head) && (head != "sinkFormals\tL:" || r.contains(":cb:")));
+		assert found.length >= 1, `no ${head} row in the importer's reads: ${rows.reads.filter((r: string): boolean => r.startsWith("sinkFormals")).join("|")}`;
+	}
+}

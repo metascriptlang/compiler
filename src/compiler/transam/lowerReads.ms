@@ -175,6 +175,13 @@ export function noteForeignSinkFormals(tree: Node): void {
 	step(tree);
 }
 
+// Analysis takes a call's callee formals through calledRoutineType, so each such read records the sink formals of the routine it took, under the call's own symbol, in the module the analysis runs for.
+export function noteCalleeSinkFormals(call: Node, formals: readonly Unowned<Type>[] | null): void {
+	const sym = call.resolvedSym;
+	if (formals == null || sym == null || !lowerReadsOn()) return;
+	recordLowerRead(sym.modulePath, "sinkFormals", lowerSymKey(sym), formals.map((f: Type): string => f.kind == TypeKind.Sink ? "1" : "0").join(""));
+}
+
 export function lowerTreeDigest(node: Node): string {
 	return lowerDigest(loweredTreeText(node));
 }
