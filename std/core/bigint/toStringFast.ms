@@ -21,7 +21,7 @@ import { multiply } from "./multiply";
 export const TO_STRING_FAST_THRESHOLD: int32 = 43;
 
 // ceil(log2(radix) * 32) for each radix.
-const MAX_BITS_PER_CHAR: int32[] = [
+const MAX_BITS_PER_CHAR: Readonly<int32[]> = [
 	0,
 	0,
 	32,
