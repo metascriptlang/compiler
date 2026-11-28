@@ -1,13 +1,13 @@
 // guard: @builtin is refused in a module outside the std tree the compiler resolved, on a function,
 // an extern and a method, and in a user file whose path spells a std module, so every reader of a
-// builtin kind can trust that std declared it; so is @jsHost on a user class. @iteratorHelper is
+// builtin kind can trust that std declared it; so are @jsHost on a user class and @checks(false) on a user function. @iteratorHelper is
 // open to every module: a well-shaped user generator is accepted and each misuse shape is refused
 // at its declaration.
 //
 // WHY A SUBPROCESS: the fake std file needs a directory tree beside the entry module.
 //
 // RED MEANS: a user module can claim a builtin kind (PromiseSpawn, PtrBits, ToString) or a JS host
-//   class (@jsHost) and borrow the checker's trust in the std declaration, std membership is read
+//   class (@jsHost) or drop its own checks (@checks(false)) and borrow the checker's trust in the std declaration, std membership is read
 //   from a path spelling, a well-shaped user @iteratorHelper is refused, or a misused one reaches
 //   the lowering.
 
@@ -63,6 +63,21 @@ const cases: Case[] = [
 		refusal: "@jsHost is reserved for the standard library",
 		declaredIn: "/main.ms'",
 		files: [{ path: "main.ms", text: "@jsHost\nclass DataView {\n\tbyteLength: number = 0;\n}\nconsole.log(new DataView().byteLength);\n" }],
+	},
+	{
+		name: "a user function turning its checks off",
+		refusal: "@checks(false) is reserved for the standard library",
+		declaredIn: "/main.ms'",
+		files: [{ path: "main.ms", text: "@checks(false)\nfunction at(xs: int32[], i: int32): int32 { return xs[i + 1]; }\nconsole.log(at([1, 2], 0));\n" }],
+	},
+	{
+		name: "a user file at std/core/fast.ms turning its checks off",
+		refusal: "@checks(false) is reserved for the standard library",
+		declaredIn: "/std/core/fast.ms'",
+		files: [
+			{ path: "std/core/fast.ms", text: "@checks(false)\nexport function at(xs: int32[], i: int32): int32 { return xs[i + 1]; }\n" },
+			{ path: "main.ms", text: "import { at } from \"./std/core/fast\";\nconsole.log(at([1, 2], 0));\n" },
+		],
 	},
 	{
 		name: "a user file at std/core/struct.ms claiming PtrBits",
