@@ -1322,15 +1322,15 @@ function writableFieldHint(source: Type | null, target: Type | null): string {
 	return "";
 }
 
-function writableFieldHintAt(s: Type, t: Type, target: Type | null): string {
+function writableFieldHintAt(s: Type, t: Type, target: Type): string {
 	if (t.typeNames.length > s.typeNames.length) return "";
 	for (let i = 0; i < t.typeNames.length; i += 1) {
 		if (s.typeNames[i] != t.typeNames[i]) return "";
 		if (i >= s.typeChildren.length || i >= t.typeChildren.length) return "";
 		const held = heldAt(s, i as int32);
-		if (held != null && heldAt(t, i as int32) == null && sameType(s.typeChildren[i], t.typeChildren[i])) return writeBackHint(t.typeNames[i], held, t.typeChildren[i], target!);
+		if (held != null && heldAt(t, i as int32) == null && sameType(s.typeChildren[i], t.typeChildren[i])) return writeBackHint(t.typeNames[i], held, t.typeChildren[i], target);
 		if (!sameType(s.typeChildren[i], t.typeChildren[i]) && isAssignable(s.typeChildren[i], createReadonlyView(t.typeChildren[i]))) {
-			return writeBackHint(t.typeNames[i], s.typeChildren[i], t.typeChildren[i], target!);
+			return writeBackHint(t.typeNames[i], s.typeChildren[i], t.typeChildren[i], target);
 		}
 	}
 	return "";

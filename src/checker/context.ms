@@ -733,7 +733,8 @@ export function isReceiverMatch(ext: ExtensionMethod, objType: Type | null): boo
 		// Fall through to name-based matching below.
 	}
 	if (recvT.kind == TypeKind.Span) return isAssignable(objType, recvT);
-	if (addressed(objT).kind == TypeKind.Struct && isUnnamedShape(addressed(objT)) && addressed(withoutReadonlyView(recvT)).kind == TypeKind.Struct) return isAssignable(objType, createReadonlyView(withoutReadonlyView(recvT)));
+	const objBody = addressed(objT);
+	if (objBody.kind == TypeKind.Struct && isUnnamedShape(objBody) && addressed(withoutReadonlyView(recvT)).kind == TypeKind.Struct) return isAssignable(objType, createReadonlyView(withoutReadonlyView(recvT)));
 	// Concrete array extensions: element type compatibility is authoritative.
 	// Don't fall through to name-based matching (which matches all "Array" extensions
 	// regardless of element type — e.g., pop(number[]) would incorrectly match Bar[]).
