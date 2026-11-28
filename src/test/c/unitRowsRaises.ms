@@ -12,6 +12,7 @@ class Built {
 	log: string = "";
 	lib: string[] = [];
 	main: string[] = [];
+	mainReads: string[] = [];
 }
 
 function build(lib: string, main: string): Built {
@@ -32,6 +33,7 @@ function build(lib: string, main: string): Built {
 	}
 	out.lib = rowLines(dir, "raisesB", "/lib.ms");
 	out.main = rowLines(dir, "raisesB", "/main.ms");
+	out.mainReads = readsLines(dir, "/main.ms");
 	return out;
 }
 
@@ -44,6 +46,20 @@ function rowLines(dir: string, kind: string, file: string): string[] {
 			if (f.length != 4 || f[0] != kind || !f[1].endsWith(file)) continue;
 			const rows = readFile(`${dir}/reads/${folder.replace("/", "")}/rows.tsv.${kind}.${f[3]}.txt`);
 			return rows.ok ? rows.value.split("\n") : [];
+		}
+	}
+	return [];
+}
+
+function readsLines(dir: string, file: string): string[] {
+	for (const folder of readDir(`${dir}/reads`)) {
+		const index = readFile(`${dir}/reads/${folder.replace("/", "")}/rows.tsv.readsB`);
+		if (!index.ok) continue;
+		for (const line of index.value.split("\n")) {
+			const f = line.split("\t");
+			if (f.length != 2 || !f[0].endsWith(file)) continue;
+			const text = readFile(`${dir}/reads/${folder.replace("/", "")}/rows.tsv.readsB.${f[1]}.txt`);
+			return text.ok ? text.value.split("\n") : [];
 		}
 	}
 	return [];
@@ -78,4 +94,22 @@ test "a library routine that starts to throw moves its rows and leaves the flag 
 	assert quiet.lib.join("|") != loud.lib.join("|"), "the library's rows carry its own throw";
 	assert quiet.main.length > 0 && quiet.main.join("|") == loud.main.join("|"), `the importer's rows name the callee: ${quiet.main.join("|")} ## ${loud.main.join("|")}`;
 	assert quiet.main.some((r: string): boolean => r.startsWith("F\tB\tf.")), `the top-level call has a flag row naming f: ${quiet.main.join("|")}`;
+}
+
+test "a library routine that starts to throw changes the reads its importer's calls take after analysis and not its rows" {
+	const quiet = build("export function f(x: int32): int32 { return x + 1; }\n", CALL_MAIN);
+	const loud = build("export function f(x: int32): int32 {\n\tif (x > 7) throw new Error(\"boom\");\n\treturn x + 1;\n}\n", CALL_MAIN);
+	assert quiet.log == "" && loud.log == "", `both projects build: ${quiet.log}${loud.log}`;
+	assert quiet.mainReads.length > 0 && loud.mainReads.length > 0, "the importer has phase-B reads in both builds";
+	assert quiet.main.join("|") == loud.main.join("|"), "the importer's rows are the same";
+	assert quiet.mainReads.join("|") != loud.mainReads.join("|"), `the importer's reads carry the callee's verdict: ${quiet.mainReads.join("|")} ## ${loud.mainReads.join("|")}`;
+	assert quiet.mainReads.some((r: string): boolean => r.startsWith("raises\tf.")), quiet.mainReads.join("|");
+}
+
+test "a library destroy-carrying routine that starts to throw changes the reads of an importer that only holds its result" {
+	const quiet = build(QUIET_MAKE, DESTROY_MAIN);
+	const loud = build(LOUD_MAKE, DESTROY_MAIN);
+	assert quiet.log == "" && loud.log == "", `both projects build: ${quiet.log}${loud.log}`;
+	assert quiet.main.join("|") == loud.main.join("|"), "the importer's rows are the same";
+	assert quiet.mainReads.join("|") != loud.mainReads.join("|"), `the importer's reads carry make's verdict: ${quiet.mainReads.join("|")} ## ${loud.mainReads.join("|")}`;
 }

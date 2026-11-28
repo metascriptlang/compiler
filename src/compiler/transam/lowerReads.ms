@@ -213,6 +213,14 @@ export function recordUnitFacts(kind: string, unitPath: string, rows: string[]):
 	if (_treesOf != "" && unitPath.contains(_treesOf)) writeFile(`${_rowsFile}.${kind}.${digest}.txt`, rows.join("\n"));
 }
 
+// The reads a unit's calls take in the pass after analysis, which the unit's oracle row was written before; one line per unit.
+export function recordUnitReadsB(unitPath: string, reads: string[]): void {
+	const sorted = [...new HashSet<string>(reads)].sort();
+	const digest = lowerDigest(sorted.join("\n"));
+	appendFile(`${oracleRowsFile()}.readsB`, `${unitPath}\t${digest}\n`);
+	if (_treesOf != "" && unitPath.contains(_treesOf)) writeFile(`${_rowsFile}.readsB.${digest}.txt`, sorted.join("\n"));
+}
+
 function appendOracleRow(inputKey: string, leanKey: string, loweredHash: string, modulePath: string, entry: string, reads: string[], instanceKind: string, unitKey: string, preHash: string): void {
 	appendFile(oracleRowsFile(), `${inputKey}\t${leanKey}\t${loweredHash}\t${modulePath}\t${entry}\t${instanceKind}\t${reads.map((row: string): string => row.replaceAll("\t", "\u001f")).join("\u001e")}\t${unitKey}\t${preHash}\n`);
 }
