@@ -25,7 +25,8 @@ import { snapshotJsViewArgs } from "../transform/lowering/jsViewArgSnapshot";
 import { scanJsCells } from "../transform/lowering/jsVarParamLower";
 import { declareProgramActorsJs, resetProgramActorsJs } from "../transform/lowering/awaitLower";
 import { settleCallbackReaders, analyzeProgram, injectPrepared, prepareAnalysis } from "../analyzer/index";
-import { enterLowerReads, leaveLowerReads, lowerDigest, lowerTreeDigest, lowerReadsOn, lowerOracleOn, lowerSymKey, beginTurnReads, endTurnReads, recordLowerTurns, noteMacroBodies, recordLowerOracle, recordLowerRead, loweredTreeText, ctorBoundText } from "./transam/lowerReads";
+import { enterLowerReads, leaveLowerReads, lowerDigest, lowerTreeDigest, lowerReadsOn, lowerOracleOn, lowerSymKey, beginTurnReads, endTurnReads, recordLowerTurns, noteMacroBodies, recordLowerOracle, recordLowerRead, loweredTreeText, ctorBoundText, lowerReadsOf, lowerReadsBOf } from "./transam/lowerReads";
+import { loweredAMode, LoweredAToWrite, writeLoweredAUnits } from "./transam/loweredA";
 import { RwState, RwCapture, RwVerdict, rwOpen, unitKeyText, rwPlan, rwProbeAll, rwLoad, rwEncode, rwFlush, rwLine, rwCount, rwSensitive } from "./transam/loweredRw";
 import { moduleFlagMark, moduleFlagsSince, replayModuleFlag } from "../transform/lowering/moduleTdz";
 import { inferSinkParams } from "../analyzer/sinkInference";
@@ -4830,7 +4831,7 @@ resetLiftedOps();
 		const inst = routed == null || routed.every(instanceIsKeyable) ? loweredSourceDigest(instancesFingerprint(session, routed)) : "unkeyed";
 		return `${loweredSourceDigest(cm.source)}|${loweredSourceDigest(loweredTreeText(cm.program))}|${inst}|${asyncBodies.has(cm.modPath) ? "a" : "s"}`;
 	};
-	const oracleUnitKey = (cm: { program: Node, ctx: CheckerContext, modPath: string, source: string }, closure: HashSet<string>): string => {
+	const unitKeyTextOf = (cm: { program: Node, ctx: CheckerContext, modPath: string, source: string }, closure: HashSet<string>): string => {
 		const fps = new HashMap<string, string>();
 		const ifs = new HashMap<string, string>();
 		const order: string[] = [];
@@ -4840,8 +4841,9 @@ resetLiftedOps();
 			if (other.modPath == cm.modPath) fps.set(other.modPath, ownUnitFp(other));
 			else if (closure.has(other.modPath)) ifs.set(other.modPath, loweredSourceDigest(ifaceDigest(other.ctx)));
 		}
-		return lowerDigest(unitKeyText(cm.modPath, order, fps, ifs, closure));
+		return unitKeyText(cm.modPath, order, fps, ifs, closure);
 	};
+	const oracleUnitKey = (cm: { program: Node, ctx: CheckerContext, modPath: string, source: string }, closure: HashSet<string>): string => lowerDigest(unitKeyTextOf(cm, closure));
 	if (unitsMode == "rw") {
 		rw = rwOpen(loweredUnitsDir(), loweredConfigText(opts), compilerStamp());
 		recordLowerTurns(true);
@@ -5282,6 +5284,26 @@ resetLiftedOps();
 	else inferRaises(transformedPrograms, graph.dispatchRegistry, false, [], transformedPaths, "raisesB");
 
 	flowStop("b.raises", fRaises);
+	const aMode = loweredAMode();
+	if (aMode != "" && (unitsMode == "rw" || unitsMode == "write")) {
+		const aMods: LoweredAToWrite[] = [];
+		for (const st of staged) {
+			const cm = checkedMods[st.at];
+			const key = rw != null ? rw.keys.get(cm.modPath) ?? "" : (ownUnitFp(cm).includes("unkeyed") ? "" : loweredSourceDigest(unitKeyTextOf(cm, st.job.opClosure)));
+			if (key == "") continue;
+			const m = new LoweredAToWrite();
+			m.modPath = cm.modPath;
+			m.key = key;
+			m.tree = loweredByPath.get(cm.modPath)!;
+			m.ctx = cm.ctx;
+			m.rawSource = findModule(graph, cm.modPath)!.rawSource;
+			m.reads = lowerReadsOf(cm.modPath);
+			m.readsB = lowerReadsBOf(cm.modPath);
+			aMods.push(m);
+		}
+		const aLine = writeLoweredAUnits(loweredUnitsDir(), aMods, loweredConfigText(opts), compilerStamp(), aMode == "check");
+		if (opts.showTime) console.log(`    ${aLine}`);
+	}
 	const fAlive = flowStart();
 	const exportRootModules: string[] = [];
 	for (const path of hcrModulePaths) exportRootModules.push(path);

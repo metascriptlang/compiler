@@ -1283,8 +1283,12 @@ export function loweredCtxMoved(before: int32[], after: int32[], into: HashMap<s
 
 // Stage T: a module's tree as its transform tail leaves it, read back before any analysis runs.
 
+export function stageTStem(dir: string, modPath: string, key: string): string {
+	return `${dir}/${hashContent(modPath)}.${key.substring(0, 24)}`;
+}
+
 function stageTFile(dir: string, modPath: string, key: string): string {
-	return `${dir}/${hashContent(modPath)}.${key.substring(0, 24)}.lt`;
+	return `${stageTStem(dir, modPath, key)}.lt`;
 }
 
 export function loweredTextId(text: string): string {
@@ -1386,7 +1390,10 @@ export function stageTApply(p: OpenUnit): void {
 export function writeStageT(dir: string, modPath: string, key: string, text: string): void {
 	const made = ensureDir(dir);
 	if (!made.ok) throw new Error(`internal: the lowered unit directory ${dir} cannot be made`);
-	const file = stageTFile(dir, modPath, key);
+	publishUnitFile(stageTFile(dir, modPath, key), modPath, text);
+}
+
+export function publishUnitFile(file: string, modPath: string, text: string): void {
 	if (!publishRows(file, text)) throw new Error(`internal: the lowered unit of ${modPath} cannot be written`);
 }
 

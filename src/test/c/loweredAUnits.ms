@@ -1,0 +1,219 @@
+// A build under MSC_LOWER_UNITS (write or rw) with MSC_LOWER_A_ROUNDTRIP writes a stage-A unit beside the units of
+// every module, reads each back and throws when its tree or its reads differ from the ones written. The unit changes
+// no emitted C, and a file that is missing, foreign, cut short or altered is a reason, never a crash.
+import { execFileResult, cwd, env } from "std/process";
+import { writeFile, ensureDir, removeAll, readFile, readDir } from "std/fs";
+import { probeLoweredA } from "../../compiler/transam/loweredA";
+import { LoweredGuard } from "../../compiler/transam/lowered";
+
+const root = cwd();
+const mscEnv = env.get("MSC");
+const msc = mscEnv != "" ? mscEnv : `${root}/msc`;
+
+class Built {
+	ok: boolean = false;
+	log: string = "";
+	files: string[] = [];
+	texts: string[] = [];
+}
+
+function filesUnder(dir: string, prefix: string, out: Built): void {
+	for (const name of readDir(dir)) {
+		if (name.endsWith("/")) {
+			filesUnder(`${dir}/${name.replace("/", "")}`, `${prefix}${name}`, out);
+			continue;
+		}
+		if (!name.endsWith(".c")) continue;
+		const text = readFile(`${dir}/${name}`);
+		if (!text.ok) continue;
+		out.files.push(`${prefix}${name}`);
+		out.texts.push(text.value);
+	}
+}
+
+function build(dir: string, mode: string): Built {
+	removeAll(`${dir}/out`);
+	removeAll(`${dir}/units`);
+	removeAll(`${dir}/reads`);
+	if (mode != "") {
+		env.set("MSC_LOWER_UNITS", `${dir}/units`);
+		env.set("MSC_LOWER_UNITS_MODE", mode);
+		env.set("MSC_LOWER_READS", `${dir}/reads`);
+		env.set("MSC_LOWER_A_ROUNDTRIP", "1");
+	}
+	const r = execFileResult(msc, ["build", `${dir}/main.ms`, "--emit=c", "--output=prog"], dir);
+	env.set("MSC_LOWER_UNITS", "");
+	env.set("MSC_LOWER_UNITS_MODE", "");
+	env.set("MSC_LOWER_READS", "");
+	env.set("MSC_LOWER_A_ROUNDTRIP", "");
+	const out = new Built();
+	out.ok = r.exitCode == 0;
+	out.log = `${r.output}${r.errorOutput}`;
+	if (out.ok) filesUnder(`${dir}/out`, "", out);
+	return out;
+}
+
+function firstDifference(a: Built, b: Built): string {
+	if (!a.ok || !b.ok) return `build failed: ${a.ok ? "" : a.log} ${b.ok ? "" : b.log}`.substring(0, 1500);
+	if (a.files.length != b.files.length) return `${a.files.length} C files without the flag, ${b.files.length} with it`;
+	for (let i = 0; i < a.files.length; i += 1) {
+		if (a.files[i] != b.files[i]) return `file ${a.files[i]} against ${b.files[i]}`;
+		if (a.texts[i] != b.texts[i]) return `${a.files[i]} differs`;
+	}
+	return "";
+}
+
+function unitFiles(dir: string, ext: string): string[] {
+	return readDir(`${dir}/units`).filter((f: string): boolean => f.endsWith(ext));
+}
+
+function oracleModules(dir: string): number {
+	let n = 0;
+	for (const folder of readDir(`${dir}/reads`)) {
+		const text = readFile(`${dir}/reads/${folder.replace("/", "")}/rows.tsv`);
+		if (text.ok) n += text.value.split("\n").filter((l: string): boolean => l != "").length;
+	}
+	return n;
+}
+
+function project(name: string, files: string[][]): string {
+	const dir = `${root}/out/loweredAUnits/${name}`;
+	removeAll(dir);
+	ensureDir(dir);
+	for (const f of files) writeFile(`${dir}/${f[0]}`, f[1]);
+	return dir;
+}
+
+function checked(dir: string): string {
+	const plain = build(dir, "");
+	if (!plain.ok) return `plain build failed: ${plain.log}`.substring(0, 1500);
+	for (const mode of ["write", "rw"]) {
+		const a = build(dir, mode);
+		const moved = firstDifference(plain, a);
+		if (moved != "") return `${mode}: ${moved}`;
+		const wrote = unitFiles(dir, ".a").length;
+		const modules = oracleModules(dir);
+		if (wrote == 0 || wrote != modules) return `${mode}: ${wrote} stage-A units for ${modules} modules`;
+	}
+	return "";
+}
+
+const HOOK_FILES = [
+	["bag.ms", `export class Bag<T> {
+	n: T;
+	constructor(n: T) { this.n = n; }
+	onDestroy(): void { console.log("bye"); }
+}
+`],
+	["other.ms", `import { Bag } from "./bag";
+export function useOther(): int32 {
+	const b = new Bag<int32>(4);
+	return b.n;
+}
+`],
+	["main.ms", `import { Bag } from "./bag";
+import { useOther } from "./other";
+function use(): int32 {
+	const b = new Bag<int32>(3);
+	return b.n;
+}
+console.log(use(), useOther());
+`]];
+
+const CALLBACK_FILES = [
+	["a.ms", `let saved: ((s: string) => int32) | null = null;
+export function each(xs: string[], fn: (s: string) => int32): int32 {
+	saved = fn;
+	let n: int32 = 0;
+	for (const x of xs) n += fn(x);
+	return n;
+}
+export function again(): int32 {
+	return saved == null ? -1 : saved!("zz");
+}
+`],
+	["main.ms", `import { each, again } from "./a";
+function run(): int32 {
+	let total: int32 = 0;
+	const n = each(["a", "bb"], (s: string): int32 => {
+		total += 1;
+		return s.length;
+	});
+	return n + total;
+}
+console.log(\`\${run()} \${again()}\`);
+`]];
+
+test "a stage-A unit of every module of two modules reads back and the C is unchanged" {
+	const moved = checked(project("plain", [
+		["lib.ms", "export function twice(n: int32): int32 { return n * 2; }\n"],
+		["main.ms", "import { twice } from \"./lib\";\nconsole.log(twice(4));\n"]]));
+	assert moved == "", moved;
+}
+
+test "a tree that holds a hook routine of a generic instance another module minted reads back" {
+	const moved = checked(project("hook", HOOK_FILES));
+	assert moved == "", moved;
+}
+
+test "a tree that holds the clone of a callback reader another module declares reads back" {
+	const moved = checked(project("callback", CALLBACK_FILES));
+	assert moved == "", moved;
+}
+
+function guardOf(text: string): LoweredGuard {
+	const guard = new LoweredGuard();
+	for (const line of text.split("\n").slice(0, 7)) {
+		const f = line.split("\t");
+		if (f[0] != "G") continue;
+		if (f[1] == "source") guard.source = f[2];
+		else if (f[1] == "config") guard.config = f[2].replaceAll("\\n", "\n");
+		else if (f[1] == "compiler") guard.compiler = f[2].replaceAll("\\n", "\n");
+		else if (f[1] == "key") guard.key = f[2];
+	}
+	return guard;
+}
+
+test "a stage-A unit that is missing, foreign, cut short or altered is a reason" {
+	const dir = project("probe", [
+		["lib.ms", "export function twice(n: int32): int32 { return n * 2; }\n"],
+		["main.ms", "import { twice } from \"./lib\";\nconsole.log(twice(4));\n"]]);
+	const built = build(dir, "write");
+	assert built.ok, built.log;
+	const names = unitFiles(dir, ".a");
+	assert names.length >= 2, `${names.length} units`;
+	let found = false;
+	for (const name of names.slice(0, 3)) {
+		const path = `${dir}/units/${name}`;
+		const read = readFile(path);
+		assert read.ok, `${name} unreadable`;
+		const whole = read.ok ? read.value : "";
+		const modPath = whole.split("\n")[1].substring(2);
+		const guard = guardOf(whole);
+		assert guard.key != "" && guard.source != "", `${name}: guard not read`;
+		const good = probeLoweredA(`${dir}/units`, modPath, guard);
+		assert good.reason == "" && good.body != "", `${name}: ${good.reason}`;
+		const other = new LoweredGuard();
+		other.source = guard.source;
+		other.config = `${guard.config}x`;
+		other.compiler = guard.compiler;
+		other.key = guard.key;
+		assert probeLoweredA(`${dir}/units`, modPath, other).reason == "config", "foreign config is a reason";
+		const moved = new LoweredGuard();
+		moved.source = guard.source;
+		moved.config = guard.config;
+		moved.compiler = guard.compiler;
+		moved.key = `${guard.key.substring(0, 8)}00${guard.key.substring(10)}`;
+		assert probeLoweredA(`${dir}/units`, modPath, moved).reason == "no unit", "another key finds no unit";
+		writeFile(path, whole.substring(0, whole.length - 40));
+		assert probeLoweredA(`${dir}/units`, modPath, guard).reason == "torn", "a cut file is torn";
+		writeFile(path, `${whole.substring(0, whole.length - 3)}zzz`);
+		assert probeLoweredA(`${dir}/units`, modPath, guard).reason == "torn", "an altered file is torn";
+		writeFile(path, whole.substring(0, whole.indexOf("\nR\t") + 1));
+		assert probeLoweredA(`${dir}/units`, modPath, guard).reason == "torn", "a file with no body is torn";
+		writeFile(path, "");
+		assert probeLoweredA(`${dir}/units`, modPath, guard).reason == "format", "an empty file is another format";
+		found = true;
+	}
+	assert found, "a unit was probed";
+}

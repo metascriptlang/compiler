@@ -12,6 +12,7 @@ const _treesOf = env.get("MSC_LOWER_READS_TREES");
 let _current = "";
 let _rowsFile = "";
 const _reads = new HashMap<string, HashSet<string>>();
+const _readsB = new HashMap<string, string[]>();
 const _nodeMemo = new HashMap<Node, string>();
 let _symMemo = new HashMap<Symbol, string>();
 let _typeMemo = new HashMap<Type, string>();
@@ -83,6 +84,10 @@ export function lowerReadsOf(modulePath: string): string[] {
 	if (held != null) for (const row of held) rows.push(row);
 	rows.sort();
 	return rows;
+}
+
+export function lowerReadsBOf(modulePath: string): string[] {
+	return _readsB.get(modulePath) ?? [];
 }
 
 export function lowerDigest(text: string): string {
@@ -209,6 +214,7 @@ export function recordUnitFacts(kind: string, unitPath: string, rows: string[]):
 // The reads a unit's calls take in the pass after analysis, which the unit's oracle row was written before; one line per unit.
 export function recordUnitReadsB(unitPath: string, reads: string[]): void {
 	const sorted = [...new HashSet<string>(reads)].sort();
+	_readsB.set(unitPath, sorted);
 	const digest = lowerDigest(sorted.join("\n"));
 	appendFile(`${oracleRowsFile()}.readsB`, `${unitPath}\t${digest}\n`);
 	if (_treesOf != "" && unitPath.contains(_treesOf)) writeFile(`${_rowsFile}.readsB.${digest}.txt`, sorted.join("\n"));
