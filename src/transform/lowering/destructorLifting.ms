@@ -1118,9 +1118,9 @@ function unionTagIs(n: Node, idx: number, loc: SourceLocation): Node {
 	return makeBinary(makeMember(clonePath(n, loc), "_tag", loc), "===", makeNumber(idx, loc), loc);
 }
 
-function tagGuardedStringCall(fnName: string, xf: Node, px: Node, py: Node, sIdx: number, buf: NodeBuf, loc: SourceLocation): void {
+function tagGuardedStringCall(fnName: string, hook: string, xf: Node, px: Node, py: Node, sIdx: number, buf: NodeBuf, loc: SourceLocation): void {
 	const b = newBuf();
-	genCall(fnName, "destroy", px, py, b, loc);
+	genCall(fnName, hook, px, py, b, loc);
 	buf.items.push(makeIf(unionTagIs(xf, sIdx, loc), makeBlock(b.items, loc), null, loc));
 }
 
@@ -1134,15 +1134,15 @@ function primitiveUnionOp(hook: string, u: Type, xf: Node, yf: Node, buf: NodeBu
 	const px = makeMember(clonePath(xf, loc), vName, loc);
 	const py = makeMember(clonePath(yf, loc), vName, loc);
 	if (hook == "destroy") {
-		tagGuardedStringCall("msStringDecref", xf, px, py, sIdx, buf, loc);
+		tagGuardedStringCall("msStringDecref", "destroy", xf, px, py, sIdx, buf, loc);
 		return;
 	}
 	if (hook == "wasMoved") {
-		tagGuardedStringCall("msStringWasMoved", xf, px, py, sIdx, buf, loc);
+		tagGuardedStringCall("msStringWasMoved", "wasMoved", xf, px, py, sIdx, buf, loc);
 		return;
 	}
 	if (hook == "sink") {
-		tagGuardedStringCall("msStringDecref", xf, px, py, sIdx, buf, loc);
+		tagGuardedStringCall("msStringDecref", "destroy", xf, px, py, sIdx, buf, loc);
 		defaultOp(hook, clonePath(xf, loc), clonePath(yf, loc), buf, loc);
 		return;
 	}
@@ -1157,7 +1157,7 @@ function primitiveUnionOp(hook: string, u: Type, xf: Node, yf: Node, buf: NodeBu
 		const xStr = makeIf(unionTagIs(yf, sIdx, loc), makeBlock(ssBuf.items, loc), makeBlock(spBuf.items, loc), loc);
 		// dest pod → blit, then bump the shared string when src was active
 		const incBuf = newBuf();
-		genCall("msStringIncref", "destroy", clonePath(px, loc), py, incBuf, loc);
+		genOpCall(attachedOpSym("msStringIncref", AttachedOp.AttachedDup), "destroy", clonePath(px, loc), py, incBuf, loc);
 		const podBuf = newBuf();
 		defaultOp("copy", clonePath(xf, loc), clonePath(yf, loc), podBuf, loc);
 		podBuf.items.push(makeIf(unionTagIs(xf, sIdx, loc), makeBlock(incBuf.items, loc), null, loc));

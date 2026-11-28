@@ -488,8 +488,13 @@ export function runtimeRef(procName: string, loc: SourceLocation): Node {
 
 export function attachedOpSym(name: string, op: AttachedOp): Symbol {
 	const sym = runtimeProcSym(name);
-	if (op == AttachedOp.AttachedDestructor) setFlag(sym, SymbolFlag.DestroyOp);
-	else if (op == AttachedOp.AttachedWasMoved) setFlag(sym, SymbolFlag.WasMovedOp);
+	if (op == AttachedOp.AttachedDestructor) {
+		if (hasFlag(sym, SymbolFlag.WasMovedOp)) throw new Error(`internal: runtime routine '${name}' is asked for as a destroy operation and is a wasMoved operation`);
+		setFlag(sym, SymbolFlag.DestroyOp);
+	} else if (op == AttachedOp.AttachedWasMoved) {
+		if (hasFlag(sym, SymbolFlag.DestroyOp)) throw new Error(`internal: runtime routine '${name}' is asked for as a wasMoved operation and is a destroy operation`);
+		setFlag(sym, SymbolFlag.WasMovedOp);
+	}
 	return sym;
 }
 
