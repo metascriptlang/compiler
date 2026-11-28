@@ -2185,7 +2185,11 @@ agreeing with tsc: `x satisfies T` inside a generic function, `[1.5, 2.5] satisf
 `Readonly<Record<string, string>>` as the target. The 2026-11-28 probes of this section ran on `binary 91f039d23c1`
 with `msc check` and `msc run --target=js` only.
 
-Not measured: Windows; `in` over an instance of a generic object type or a value struct; a spread of a value with
+On native Windows (d87, a candidate of main `c97d4170860` with this section's tests, 2026-11-28): the ten corpus
+programs above `60 pass · 0 fail` on C, danger, JS, ESM and the Raiser and `10 pass` under SAN, and the handoff,
+`lang`, `c` and `js` files named here pass.
+
+Not measured: `in` over an instance of a generic object type or a value struct; a spread of a value with
 an optional member; a number-keyed `Record` with a literal operand; the index-signature form `{ [k: string]: V }` as
 the target; a held member of a generic object type's own parameter (no entry is recorded there); a generic target
 inside an async generator, whose consumer `for await (const x of each(1.5))` is `Parse: Expected '(' after 'for'`.
