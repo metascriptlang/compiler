@@ -858,15 +858,15 @@ function makeArchive(dir: string, name: string, result: int32): string {
 	return `${dir}/${name}.a`;
 }
 
-function homeDir(): string {
-	const home = env.get(windows ? "USERPROFILE" : "HOME");
-	return home.replaceAll("\\", "/");
-}
-
-// The prepared bundle msc builds Windows with when no --cc is given, as the words that drive its clang.
+// The prepared bundle msc builds Windows with when no --cc is given, asked of msc, as the words that drive its clang.
 function bundleRoot(): string {
-	const explicit = env.get("MSC_NATIVE_TOOLCHAIN").replaceAll("\\", "/");
-	return explicit != "" ? explicit : `${homeDir()}/.metascript/msc-toolchain`;
+	const asked = execFileCapture(compiler, ["cc", "-print-resource-dir"]);
+	if (!asked.ok) {
+		need(false, "the prepared bundle msc selects: msc cc -print-resource-dir failed");
+		return "";
+	}
+	const resource = asked.value.trim().replaceAll("\\", "/");
+	return resource.slice(0, resource.lastIndexOf("/lib/clang/"));
 }
 
 function bundleClangWords(): string[] {
