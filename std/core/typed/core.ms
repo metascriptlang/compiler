@@ -46,17 +46,17 @@ function wholeLength(value: number, name: string): number {
 function viewStart(buffer: ArrayBuffer, byteOffset: number, per: number, name: string): number {
 	const offset = wholeLength(byteOffset, "typed array offset");
 	if (offset % per != 0) throw new RangeError(`start offset of ${name} should be a multiple of ${per}`);
-	if (offset > buffer.bytes.length) throw new RangeError(`Start offset ${offset} is outside the bounds of the buffer`);
+	if (offset > buffer.byteLength) throw new RangeError(`Start offset ${offset} is outside the bounds of the buffer`);
 	return offset;
 }
 
 function viewLength(buffer: ArrayBuffer, offset: number, length: number, per: number, name: string): number {
 	if (length < 0) {
-		if (buffer.bytes.length % per != 0) throw new RangeError(`byte length of ${name} should be a multiple of ${per}`);
-		return (buffer.bytes.length - offset) / per;
+		if (buffer.byteLength % per != 0) throw new RangeError(`byte length of ${name} should be a multiple of ${per}`);
+		return (buffer.byteLength - offset) / per;
 	}
 	const count = wholeLength(length, "typed array length");
-	if (offset + count * per > buffer.bytes.length) throw new RangeError(`Invalid typed array length: ${count}`);
+	if (offset + count * per > buffer.byteLength) throw new RangeError(`Invalid typed array length: ${count}`);
 	return count;
 }
 
@@ -122,23 +122,32 @@ export function clampUint8(value: number): uint8 {
 	return (nearest - value == 0.5 && nearest % 2 != 0 ? nearest - 1 : nearest) as uint8;
 }
 
+export struct BufferPayload {
+	private bytes: Vec<uint8>;
+}
+
 @jsHost
 export class ArrayBuffer {
-	bytes: Vec<uint8>;
+	readonly payload: BufferPayload;
 
 	constructor(byteLength: number = 0) {
-		this.bytes = new Array<uint8>(wholeLength(byteLength, "array buffer length"));
+		this.payload = { bytes: new Array<uint8>(wholeLength(byteLength, "array buffer length")) };
 	}
 
-	get byteLength(): number { return this.bytes.length; }
+	get byteLength(): number { return this.payload.bytes.length; }
 
-	slice(begin: number = 0, end: number = this.bytes.length): ArrayBuffer {
-		const from = relativeIndex(begin, this.bytes.length);
-		const to = relativeIndex(end, this.bytes.length);
-		const out = new ArrayBuffer(to > from ? to - from : 0);
-		for (let i = 0; i < out.bytes.length; i++) out.bytes[i] = this.bytes[from + i];
-		return out;
+	slice(begin: number = 0, end: number = this.payload.bytes.length): ArrayBuffer {
+		const from = relativeIndex(begin, this.payload.bytes.length);
+		const to = relativeIndex(end, this.payload.bytes.length);
+		let out: Vec<uint8> = new Array<uint8>(to > from ? to - from : 0);
+		for (let i = 0; i < out.length; i++) out[i] = this.payload.bytes[from + i];
+		return adoptBytes(move out);
 	}
+}
+
+/** An ArrayBuffer over bytes a routine produced, without a copy. */
+export function adoptBytes(sink bytes: Vec<uint8>): ArrayBuffer {
+	return { payload: { bytes: move bytes } };
 }
 
 function joinElements<T>(elements: Readonly<Span<T>>, separator: string): string {
@@ -150,14 +159,19 @@ function joinElements<T>(elements: Readonly<Span<T>>, separator: string): string
 	return out;
 }
 
+export struct ViewStorage {
+	private own: Vec<uint8>;
+	private store: ArrayBuffer | null;
+}
+
 // A view made by length holds its bytes itself (`own`): one object and one payload. The first time it is
 // shared (`buffer`, `subarray`) the bytes move into an ArrayBuffer (`store`) that every view of them reads,
-// so `buffer` answers the same object each time.
+// so `buffer` answers the same object each time. `data` is the address of the view's first byte: the move
+// keeps the payload where it is, and only this module reaches a payload, so nothing moves it under a view.
 @builtin("TypedArray")
 @jsHost
 export class TypedArray<T> {
-	own: Vec<uint8>;
-	store: ArrayBuffer | null;
+	readonly storage: ViewStorage;
 	readonly byteStart: int64;
 	readonly count: int64;
 	private readonly data: Ptr<uint8>;
@@ -165,16 +179,15 @@ export class TypedArray<T> {
 	@inline
 	constructor(sink own: Vec<uint8>, store: ArrayBuffer | null, byteOffset: number, length: number) {
 		const held = store;
-		checkViewBounds(held == null ? own.length : held.bytes.length, byteOffset, length, (sizeof T) as number);
-		this.own = own;
-		this.store = store;
+		checkViewBounds(held == null ? own.length : held.byteLength, byteOffset, length, (sizeof T) as number);
+		this.storage = { own: own, store: store };
 		this.byteStart = byteOffset as int64;
 		this.count = length as int64;
 		when (raiser) {
 		} else {
 			when (c) {
-				if (held == null) this.data = viewData(this.own, this.byteStart);
-				else this.data = viewData(held.bytes, this.byteStart);
+				if (held == null) this.data = viewData(this.storage.own, this.byteStart);
+				else this.data = viewData(held.payload.bytes, this.byteStart);
 			}
 		}
 	}
@@ -184,11 +197,10 @@ export class TypedArray<T> {
 	get length(): number { return this.count as number; }
 
 	get buffer(): ArrayBuffer {
-		const held = this.store;
+		const held = this.storage.store;
 		if (held != null) return held;
-		const made = new ArrayBuffer(0);
-		made.bytes = move this.own;
-		this.store = made;
+		const made = adoptBytes(move this.storage.own);
+		this.storage.store = made;
 		return made;
 	}
 
@@ -199,6 +211,25 @@ export class TypedArray<T> {
 		for (let i = 0; i < source.length; i++) into[at + i] = source[i];
 	}
 
+}
+
+when (c) {
+	extern function heldCount(p: Ptr<void>): int64 from "msHeldCount";
+
+	export struct LeavingPayload {
+		first: uint64;
+		size: int64;
+		shared: boolean;
+	}
+
+	/** The payload a copy of `view` that leaves the program reads: its address and byte length, or `shared` when
+	 * another view or object holds the view's ArrayBuffer, so the copy would stop sharing it. */
+	export function leavingPayload<T>(view: TypedArray<T>): LeavingPayload {
+		const held = view.storage.store;
+		if (held == null) return { first: viewData(view.storage.own, 0) as uint64, size: view.storage.own.length as int64, shared: false };
+		if (heldCount(held as Ptr<void>) != 0) return { first: 0, size: 0, shared: true };
+		return { first: viewData(held.payload.bytes, 0) as uint64, size: held.payload.bytes.length as int64, shared: false };
+	}
 }
 
 @jsHost

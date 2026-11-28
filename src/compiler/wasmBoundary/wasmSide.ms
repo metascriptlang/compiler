@@ -208,11 +208,9 @@ function vecFromLines(kind: BoundaryKind): string[] {
 
 function typedResultLines(classes: string[]): string[] {
 	const lines = [
+		'import { leavingPayload } from "std/core/typed/core";',
 		'@emit("#define msbSameClass(a, b) (msHeader(a)->type == msHeader(b)->type)");',
 		"extern function msbSameClass(a: Ptr<void>, b: Ptr<void>): boolean;",
-		"function msbBufferHeld(b: ArrayBuffer): int64 {",
-		"\treturn msHeldCount(b as Ptr<void>);",
-		"}",
 	];
 	for (const c of classes) {
 		const copy = `return ${c}.from(x), a copy nothing else holds`;
@@ -228,18 +226,13 @@ function typedResultLines(classes: string[]): string[] {
 			`\t\tthrow new Error(f + ": it returns an instance of a class that `
 				+ `extends ${c}, which has no JS/wasm boundary form: ${copy}");`,
 			"\t}",
-			"\tif (r.store == null) {",
-			"\t\tconst own = (r.own as Span<uint8>) as Ptr<void> as uint64 as int32;",
-			"\t\tmsb_rt(own, r.own.length as int32, 0, r.length as int32);",
-			"\t\treturn;",
-			"\t}",
-			"\tif (msbBufferHeld(r.store!) != 0) {",
+			"\tconst payload = leavingPayload(r);",
+			"\tif (payload.shared) {",
 			`\t\tthrow new Error(f + ": the ${c} it returns views an ArrayBuffer that `
 				+ "another view or object still holds, so the copy JS receives would "
 				+ `stop sharing it: ${copy}");`,
 			"\t}",
-			"\tconst bytes = (r.store!.bytes as Span<uint8>) as Ptr<void> as uint64 as int32;",
-			"\tmsb_rt(bytes, r.store!.bytes.length as int32, r.byteOffset as int32, r.length as int32);",
+			"\tmsb_rt(payload.first as int32, payload.size as int32, r.byteOffset as int32, r.length as int32);",
 			"}",
 		];
 		for (const l of helper) lines.push(l);
