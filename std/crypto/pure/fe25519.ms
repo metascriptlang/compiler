@@ -1,7 +1,7 @@
 /**
  * GF(2^255 - 19) in five 51-bit limbs, after Go's crypto/internal/edwards25519/field (fe.go and fe_generic.go,
  * go1.22.2, BSD-3-Clause, see LICENSE.go): a limb product is a low and a high 64-bit word, the reduction by 19 is
- * folded into the multiplication, and one carry pass follows it. The high word comes from runtime/core/mulWide.h on C.
+ * folded into the multiplication, and one carry pass follows it. The 128-bit sums come from runtime/core/mulWide.h on C.
  *
  * Every exported element is tight, its limbs below 2^52, except the results of feAddLoose and feSubLoose, below 2^53,
  * which are valid only as operands of feMul, feSqr and feMul121666.
@@ -11,6 +11,8 @@ import { valueBarrier64 } from "./secret";
 when (c) {
 	@include("runtime/core/mulWide.h");
 	extern function mulHi64(a: uint64, b: uint64): uint64 from "msMulHi64";
+	/** The high word of the 128-bit `hi:lo + a * b`; its low word is `lo + a * b`. */
+	extern function mulAddHi64(hi: uint64, lo: uint64, a: uint64, b: uint64): uint64 from "msMulAddHi64";
 } else {
 	function mulHi64(a: uint64, b: uint64): uint64 {
 		const aLo = a & 0xffffffff;
@@ -20,6 +22,12 @@ when (c) {
 		const mid1 = aHi * bLo + ((aLo * bLo) >> 32);
 		const mid2 = aLo * bHi + (mid1 & 0xffffffff);
 		return aHi * bHi + (mid1 >> 32) + (mid2 >> 32);
+	}
+
+	function mulAddHi64(hi: uint64, lo: uint64, a: uint64, b: uint64): uint64 {
+		const product = a * b;
+		const sum = lo + product;
+		return hi + mulHi64(a, b) + (((lo & product) | ((lo | product) & ~sum)) >> 63);
 	}
 }
 
@@ -35,12 +43,6 @@ export const feEdwardsD: Fe = [929955233495203, 466365720129213, 166205946499895
 export const feEdwardsD2: Fe = [1859910466990425, 932731440258426, 1072319116312658, 1815898335770999, 633789495995903];
 /** A square root of -1. */
 export const feSqrtMinusOne: Fe = [1718705420411056, 234908883556509, 2233514472574048, 2117202627021982, 765476049583133];
-
-/** The carry out of `a + b`, which wrapped to `sum`, without a comparison the compiler could branch on. */
-@inline
-function carryOf(a: uint64, b: uint64, sum: uint64): uint64 {
-	return ((a & b) | ((a | b) & ~sum)) >> 63;
-}
 
 /** Brings every limb below 2^52; the carry out of the top limb comes back into the lowest times 19. */
 function carry(v: Fe): Fe {
@@ -146,94 +148,54 @@ export function feMul(a: Fe, b: Fe): Fe {
 	const a4x19 = a4 * 19;
 	let lo0 = a0 * b0;
 	let hi0 = mulHi64(a0, b0);
-	const p01 = a1x19 * b4;
-	const s01 = lo0 + p01;
-	hi0 = hi0 + mulHi64(a1x19, b4) + carryOf(lo0, p01, s01);
-	lo0 = s01;
-	const p02 = a2x19 * b3;
-	const s02 = lo0 + p02;
-	hi0 = hi0 + mulHi64(a2x19, b3) + carryOf(lo0, p02, s02);
-	lo0 = s02;
-	const p03 = a3x19 * b2;
-	const s03 = lo0 + p03;
-	hi0 = hi0 + mulHi64(a3x19, b2) + carryOf(lo0, p03, s03);
-	lo0 = s03;
-	const p04 = a4x19 * b1;
-	const s04 = lo0 + p04;
-	hi0 = hi0 + mulHi64(a4x19, b1) + carryOf(lo0, p04, s04);
-	lo0 = s04;
+	hi0 = mulAddHi64(hi0, lo0, a1x19, b4);
+	lo0 = lo0 + a1x19 * b4;
+	hi0 = mulAddHi64(hi0, lo0, a2x19, b3);
+	lo0 = lo0 + a2x19 * b3;
+	hi0 = mulAddHi64(hi0, lo0, a3x19, b2);
+	lo0 = lo0 + a3x19 * b2;
+	hi0 = mulAddHi64(hi0, lo0, a4x19, b1);
+	lo0 = lo0 + a4x19 * b1;
 	let lo1 = a0 * b1;
 	let hi1 = mulHi64(a0, b1);
-	const p11 = a1 * b0;
-	const s11 = lo1 + p11;
-	hi1 = hi1 + mulHi64(a1, b0) + carryOf(lo1, p11, s11);
-	lo1 = s11;
-	const p12 = a2x19 * b4;
-	const s12 = lo1 + p12;
-	hi1 = hi1 + mulHi64(a2x19, b4) + carryOf(lo1, p12, s12);
-	lo1 = s12;
-	const p13 = a3x19 * b3;
-	const s13 = lo1 + p13;
-	hi1 = hi1 + mulHi64(a3x19, b3) + carryOf(lo1, p13, s13);
-	lo1 = s13;
-	const p14 = a4x19 * b2;
-	const s14 = lo1 + p14;
-	hi1 = hi1 + mulHi64(a4x19, b2) + carryOf(lo1, p14, s14);
-	lo1 = s14;
+	hi1 = mulAddHi64(hi1, lo1, a1, b0);
+	lo1 = lo1 + a1 * b0;
+	hi1 = mulAddHi64(hi1, lo1, a2x19, b4);
+	lo1 = lo1 + a2x19 * b4;
+	hi1 = mulAddHi64(hi1, lo1, a3x19, b3);
+	lo1 = lo1 + a3x19 * b3;
+	hi1 = mulAddHi64(hi1, lo1, a4x19, b2);
+	lo1 = lo1 + a4x19 * b2;
 	let lo2 = a0 * b2;
 	let hi2 = mulHi64(a0, b2);
-	const p21 = a1 * b1;
-	const s21 = lo2 + p21;
-	hi2 = hi2 + mulHi64(a1, b1) + carryOf(lo2, p21, s21);
-	lo2 = s21;
-	const p22 = a2 * b0;
-	const s22 = lo2 + p22;
-	hi2 = hi2 + mulHi64(a2, b0) + carryOf(lo2, p22, s22);
-	lo2 = s22;
-	const p23 = a3x19 * b4;
-	const s23 = lo2 + p23;
-	hi2 = hi2 + mulHi64(a3x19, b4) + carryOf(lo2, p23, s23);
-	lo2 = s23;
-	const p24 = a4x19 * b3;
-	const s24 = lo2 + p24;
-	hi2 = hi2 + mulHi64(a4x19, b3) + carryOf(lo2, p24, s24);
-	lo2 = s24;
+	hi2 = mulAddHi64(hi2, lo2, a1, b1);
+	lo2 = lo2 + a1 * b1;
+	hi2 = mulAddHi64(hi2, lo2, a2, b0);
+	lo2 = lo2 + a2 * b0;
+	hi2 = mulAddHi64(hi2, lo2, a3x19, b4);
+	lo2 = lo2 + a3x19 * b4;
+	hi2 = mulAddHi64(hi2, lo2, a4x19, b3);
+	lo2 = lo2 + a4x19 * b3;
 	let lo3 = a0 * b3;
 	let hi3 = mulHi64(a0, b3);
-	const p31 = a1 * b2;
-	const s31 = lo3 + p31;
-	hi3 = hi3 + mulHi64(a1, b2) + carryOf(lo3, p31, s31);
-	lo3 = s31;
-	const p32 = a2 * b1;
-	const s32 = lo3 + p32;
-	hi3 = hi3 + mulHi64(a2, b1) + carryOf(lo3, p32, s32);
-	lo3 = s32;
-	const p33 = a3 * b0;
-	const s33 = lo3 + p33;
-	hi3 = hi3 + mulHi64(a3, b0) + carryOf(lo3, p33, s33);
-	lo3 = s33;
-	const p34 = a4x19 * b4;
-	const s34 = lo3 + p34;
-	hi3 = hi3 + mulHi64(a4x19, b4) + carryOf(lo3, p34, s34);
-	lo3 = s34;
+	hi3 = mulAddHi64(hi3, lo3, a1, b2);
+	lo3 = lo3 + a1 * b2;
+	hi3 = mulAddHi64(hi3, lo3, a2, b1);
+	lo3 = lo3 + a2 * b1;
+	hi3 = mulAddHi64(hi3, lo3, a3, b0);
+	lo3 = lo3 + a3 * b0;
+	hi3 = mulAddHi64(hi3, lo3, a4x19, b4);
+	lo3 = lo3 + a4x19 * b4;
 	let lo4 = a0 * b4;
 	let hi4 = mulHi64(a0, b4);
-	const p41 = a1 * b3;
-	const s41 = lo4 + p41;
-	hi4 = hi4 + mulHi64(a1, b3) + carryOf(lo4, p41, s41);
-	lo4 = s41;
-	const p42 = a2 * b2;
-	const s42 = lo4 + p42;
-	hi4 = hi4 + mulHi64(a2, b2) + carryOf(lo4, p42, s42);
-	lo4 = s42;
-	const p43 = a3 * b1;
-	const s43 = lo4 + p43;
-	hi4 = hi4 + mulHi64(a3, b1) + carryOf(lo4, p43, s43);
-	lo4 = s43;
-	const p44 = a4 * b0;
-	const s44 = lo4 + p44;
-	hi4 = hi4 + mulHi64(a4, b0) + carryOf(lo4, p44, s44);
-	lo4 = s44;
+	hi4 = mulAddHi64(hi4, lo4, a1, b3);
+	lo4 = lo4 + a1 * b3;
+	hi4 = mulAddHi64(hi4, lo4, a2, b2);
+	lo4 = lo4 + a2 * b2;
+	hi4 = mulAddHi64(hi4, lo4, a3, b1);
+	lo4 = lo4 + a3 * b1;
+	hi4 = mulAddHi64(hi4, lo4, a4, b0);
+	lo4 = lo4 + a4 * b0;
 	const c0 = (hi0 << 13) | (lo0 >> 51);
 	const c1 = (hi1 << 13) | (lo1 >> 51);
 	const c2 = (hi2 << 13) | (lo2 >> 51);
@@ -257,54 +219,34 @@ export function feSqr(a: Fe): Fe {
 	const l4x19 = l4 * 19;
 	let lo0 = l0 * l0;
 	let hi0 = mulHi64(l0, l0);
-	const p01 = l1x38 * l4;
-	const s01 = lo0 + p01;
-	hi0 = hi0 + mulHi64(l1x38, l4) + carryOf(lo0, p01, s01);
-	lo0 = s01;
-	const p02 = l2x38 * l3;
-	const s02 = lo0 + p02;
-	hi0 = hi0 + mulHi64(l2x38, l3) + carryOf(lo0, p02, s02);
-	lo0 = s02;
+	hi0 = mulAddHi64(hi0, lo0, l1x38, l4);
+	lo0 = lo0 + l1x38 * l4;
+	hi0 = mulAddHi64(hi0, lo0, l2x38, l3);
+	lo0 = lo0 + l2x38 * l3;
 	let lo1 = l0x2 * l1;
 	let hi1 = mulHi64(l0x2, l1);
-	const p11 = l2x38 * l4;
-	const s11 = lo1 + p11;
-	hi1 = hi1 + mulHi64(l2x38, l4) + carryOf(lo1, p11, s11);
-	lo1 = s11;
-	const p12 = l3x19 * l3;
-	const s12 = lo1 + p12;
-	hi1 = hi1 + mulHi64(l3x19, l3) + carryOf(lo1, p12, s12);
-	lo1 = s12;
+	hi1 = mulAddHi64(hi1, lo1, l2x38, l4);
+	lo1 = lo1 + l2x38 * l4;
+	hi1 = mulAddHi64(hi1, lo1, l3x19, l3);
+	lo1 = lo1 + l3x19 * l3;
 	let lo2 = l0x2 * l2;
 	let hi2 = mulHi64(l0x2, l2);
-	const p21 = l1 * l1;
-	const s21 = lo2 + p21;
-	hi2 = hi2 + mulHi64(l1, l1) + carryOf(lo2, p21, s21);
-	lo2 = s21;
-	const p22 = l3x38 * l4;
-	const s22 = lo2 + p22;
-	hi2 = hi2 + mulHi64(l3x38, l4) + carryOf(lo2, p22, s22);
-	lo2 = s22;
+	hi2 = mulAddHi64(hi2, lo2, l1, l1);
+	lo2 = lo2 + l1 * l1;
+	hi2 = mulAddHi64(hi2, lo2, l3x38, l4);
+	lo2 = lo2 + l3x38 * l4;
 	let lo3 = l0x2 * l3;
 	let hi3 = mulHi64(l0x2, l3);
-	const p31 = l1x2 * l2;
-	const s31 = lo3 + p31;
-	hi3 = hi3 + mulHi64(l1x2, l2) + carryOf(lo3, p31, s31);
-	lo3 = s31;
-	const p32 = l4x19 * l4;
-	const s32 = lo3 + p32;
-	hi3 = hi3 + mulHi64(l4x19, l4) + carryOf(lo3, p32, s32);
-	lo3 = s32;
+	hi3 = mulAddHi64(hi3, lo3, l1x2, l2);
+	lo3 = lo3 + l1x2 * l2;
+	hi3 = mulAddHi64(hi3, lo3, l4x19, l4);
+	lo3 = lo3 + l4x19 * l4;
 	let lo4 = l0x2 * l4;
 	let hi4 = mulHi64(l0x2, l4);
-	const p41 = l1x2 * l3;
-	const s41 = lo4 + p41;
-	hi4 = hi4 + mulHi64(l1x2, l3) + carryOf(lo4, p41, s41);
-	lo4 = s41;
-	const p42 = l2 * l2;
-	const s42 = lo4 + p42;
-	hi4 = hi4 + mulHi64(l2, l2) + carryOf(lo4, p42, s42);
-	lo4 = s42;
+	hi4 = mulAddHi64(hi4, lo4, l1x2, l3);
+	lo4 = lo4 + l1x2 * l3;
+	hi4 = mulAddHi64(hi4, lo4, l2, l2);
+	lo4 = lo4 + l2 * l2;
 	const c0 = (hi0 << 13) | (lo0 >> 51);
 	const c1 = (hi1 << 13) | (lo1 >> 51);
 	const c2 = (hi2 << 13) | (lo2 >> 51);
