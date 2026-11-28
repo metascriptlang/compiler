@@ -2039,220 +2039,159 @@ Measured on C (drc, orc) and JS, tree `d125e2de`, corpus `810-objectViewCast`:
 ```typescript
 type Kind = "circle" | "square";
 interface Shape { kind: Kind; size: number }
+interface Item { id: string | number; label: string | null }
 
 const p = { kind: "circle", size: 2 } satisfies Shape;
 const k: "circle" = p.kind;      // ok: the member keeps the literal its context asked for
 area(p);                         // ok when area(s: Readonly<Shape>)
 p.kind = "square";               // error: Type 'string' is not assignable to type '"circle"'
 mutate(p);                       // error when mutate(s: Shape): declare the parameter Readonly<Shape>
+
+const it = { id: 7, label: "x" } satisfies Item;
+it.id * 2;                       // ok: `it.id` reads as number, as in TypeScript
 ```
 
-`e satisfies T` checks `e` against `T` and keeps `e`'s own type, as TypeScript does. An object literal
-against an interface or an object type keeps each literal member whose context is a literal: a string or
-number literal under a literal-union member, `true` or `false` under `boolean`, a member under its enum,
-nested literals too. Its type is `T`'s fields in `T`'s order with those members narrowed, so it passes
-where the narrow type is asked for and into `Readonly<T>`. TypeScript also lets the named value into a
-writable `T`; here that is refused, because a write through `T` would leave the narrow member holding
-another value (`NIM-REF` CK-51, fields). A literal written in place where a writable `T` is asked for
-(`const c: Config = { … } satisfies Config`, an assignment, a return, an argument, a member of an outer
-literal, a `Config[]` element, a `Config | null`) has no other name, so it is built as `T`, as the same
-literal without `satisfies` is, and `c.mode = "prod"` is allowed.
+`e satisfies T` checks `e` against `T` and keeps `e`'s own type, as TypeScript does. The members that stay narrow
+are the literal ones (a string or number literal under a literal union, `true` or `false` under `boolean`, a
+member under its enum, nested literals too) and a member given one member of a union, a nullable or an optional.
+The value passes into `Readonly<T>` as the same object, and into a writable `T` only as the table below says. A
+literal written in place where a writable `T` is asked for (`const c: Config = { … } satisfies Config`, an
+assignment, a return, an argument, a member of an outer literal, a `Config[]` element, a `Config | null`) has no
+other name, so it is built as `T`, as the same literal without `satisfies` is, and `c.mode = "prod"` is allowed.
+`{ ...it }` written in place is the same.
 
-A member the literal gives one member of a union, a nullable or an optional reads as that member, as in
-TypeScript: `{ id: 7, label: "x" } satisfies { id: string | number; label: string | null }` reads `it.id` as
-`number` and `it.label` as `string`, and so does a member of `Partial<T>` (`part.port + 1`) and a function
-under `message?: string | ((p: string) => string)` (`withFn.message("x")`). Every name of the value reads it
-that way: a copy (`const k = it`), a destructured binding (`const { id } = it`), an import in another module,
-an extension function or an overload whose parameter is `Readonly<T>`. The field itself is stored as `T`
-stores it (the tagged union, the nullable carrier), so the value still passes into `Readonly<T>` as the same
-object, and the kept type records which member each such field holds. A store through the value is checked
-against that member, as TypeScript checks it: `it.id = 8` is accepted, `it.id = "s"` is `Type 'string' is not
-assignable to type 'number'`, `part.port = null` is `Type 'null' is not assignable to type 'number'`.
+**An object type or interface.** The kept type is `T`'s fields in `T`'s order with the narrow members narrowed.
+A member given one member of a union, a nullable or an optional reads as that member
+(`{ id: 7, label: "x" } satisfies Item` reads `it.label` as `string`, a member of `Partial<T>` reads as its base
+(`part.port + 1`), a function under `message?: string | ((p: string) => string)` is callable). Every name of the
+value reads it that way: a copy, a destructured binding, an import in another module, an extension function or an
+overload whose parameter is `Readonly<T>`. The field is stored as `T` stores it (the tagged union, the nullable
+carrier), which is why the value still reaches `Readonly<T>` as the same object. A store is checked against the
+held member: `it.id = 8` is accepted, `it.id = "s"` is `Type 'string' is not assignable to type 'number'`,
+`part.port = null` is `Type 'null' is not assignable to type 'number'`. Any literal that gives a union, nullable
+or optional member a value is kept; one that holds nothing narrower is a plain `T`. A member whose value is
+itself the wide type (`id: getId()`) stays wide.
 
-TypeScript also accepts what follows, and here it is refused, because a writable wider name could store
-another member under a read that expects this one (a read of a tagged-union member carries a tag check in the
-default build and none under `--danger`):
+**A union of object types.** The literal is the variant it matches, narrowed the same way
+(`{ kind: "b", mode: "x" } satisfies U` reads `mode` as `"x"`), and it passes into `Readonly<U>` and into the
+variant's `Readonly`; `satisfies U | null` checks against `U` and keeps the value's own type. A union value is
+stored as one member. An object that is no member but a structural subtype of one is stored as the member with the
+most fields among those that take it, the first declared among equals; `"b" in v` asks which member is held, so
+it agrees with TypeScript while the stored member has every key of the value that some member declares. A fresh
+literal must be one member whole: a key no member declares is the TypeScript error (`'c' does not exist in type
+…`), and keys that only different members declare are refused. A literal with a spread is built as the member
+the spread gives every required field of, the one with the most fields, leaving out what that member lacks. A
+literal with a computed key, a spread whose fields are not known and the empty literal (`{} as U`) are not checked
+this way. Over one object type or class `"k" in x` answers whether the type declares `k`, an optional member included.
 
-- the named value where a writable `T` is asked for, an extension function whose `this` is the writable `T`
-  included: `… field 'id' is number here but number | string in the target, and the target can write it back:
-  declare the parameter Readonly<…> to only read it`. `{ ...it }` is a copy and goes where a `T` goes.
-- the field as an `out` or `ref` argument of the union type (`… is written in place, so the variable must be
-  number | string, not number`); as an `out` or `ref` argument of the member it holds it is accepted.
-- a store through a join with a plain `T`: `(c ? it : other).id = "t"` is checked against `number`.
-- the value into the object type written with the narrow members: `const n: { id: number; label: string } =
-  it` is `memory layout differs … the field 'id' is stored as 'number | string' … build the target from its
-  fields, '{ id: value.id, label: value.label }'`.
+**A generic object type or union instance** (`Box<number>`, `Res<number>`) is a target like any other object type
+or union. Into `Readonly` of wider arguments it passes as the same object: `Box<"a">` into
+`Readonly<Box<"a" | "b">>`, a nested `Box<Box<"a">>`, a `Box<Puppy>` read as `Readonly<Box<Dog>>`, a `Res<"a">`
+into `Readonly<Res<"a" | "b">>`. A generic class stays invariant in its arguments.
 
-This reaches more values than the literal members above: a literal that gives any union, nullable or optional
-member a value is kept, so `const it = { id: getId(), label: "x" } satisfies Item` no longer passes by name
-into `take(x: Item)` (its `label` holds `string`), where before 2026-11-22 it did.
+**A class, a value struct, an array.** The kept type is `T`: an array literal against `Kind[]` is `Kind[]`, and
+an object literal against `Cell<number>` keeps `Cell<number>`, so a `tag` given `"bag"` reads `"bag" | "box"`
+where TypeScript reads `"bag"`.
 
-Left wide: a member whose value is itself the wide type (`id: getId()` with `getId(): string | number`) or is
-`null` (`label: null` reads `string | null` and takes a string later, where TypeScript reads `null`); a nested
-literal under a nullable or union field holds that field's member, so its own literal members read wide there
-(`o.next.kind` is `"a" | "b"` under `next: Inner | null`, TypeScript `"a"`); the rest object of a
-destructuring (`const { id, ...rest } = it`: `rest.label` is `string | null`).
+**A string-keyed map** (`Record<string, V>`, an alias of it, or `Map<string, V>` written out, which are one type
+here). A literal with written keys is checked key by key, each value typed by `V`, and stays an object with its
+own keys: `routes.home` reads, and `as const satisfies Record<string, string>` keeps `"/"`. It is then no `Map`.
+The annotation `const m: Record<string, V> = { … }` builds the map, and so does the literal written in place in
+such a slot. A literal with a computed key, the empty literal and an operand that is not a literal keep the map
+type. `Record<"a" | "b", V>` is the object type with those keys.
 
-Under a union target the literal is the variant it matches, narrowed the same way
-(`{ kind: "b", mode: "x" } satisfies U` reads `mode` as `"x"`), and it passes into `Readonly<U>` and into
-the variant's `Readonly`; `satisfies U | null` checks against `U` and keeps the value's own type. An
-instance of a generic object type or generic union (`Box<number>`, `Res<number>`) is a target like any
-other object type or union.
+**`as const`** takes the contextual type of the assertion, as TypeScript does, so `as const satisfies T` and
+`const r: Readonly<T> = { … } as const` check the literal against `T`. Every literal member keeps its own type (a
+string under `string` too) in `T`'s fields and order, and the value is `Readonly`, nested objects included.
+Without a contextual object type it is the anonymous read-only literal.
 
-An object value that is no member of a union but a structural subtype of one (the narrowed literal above,
-or an object type with more fields) is stored as that member, the one with the most fields when several
-take it and the first declared among equals. `"b" in v` asks which member is held, where TypeScript reads
-the object's own keys, so the two agree as long as the stored member has every key of the value that some
-member declares (`{ a; b; c }` into `{ a } | { a; b }` is stored as the second). A value whose stored
-member would lack such a key is refused: `AB = { a: number; b: string }` into `{ a: number } | { b: string }`
-is `… it would be stored as a member without 'b', which another member declares …`, where TypeScript accepts
-it and answers `"b" in v` true. `c as A` chooses the member; `"b" in v` is then false (TypeScript: true).
-Over one object type or class, `"k" in x` answers whether the type declares `k`, an optional member
-included, so a `size?:` the value leaves out answers true where TypeScript answers false.
+### TypeScript accepts it; here it is refused or read wider
 
-A fresh object literal against an undiscriminated union of object types must be one member whole, because
-a union value is stored as one member. A key no member declares is the error TypeScript reports
-(`'c' does not exist in type '{ a: number; } | { a: number; b: string; }'`); keys that only different
-members declare (`{ a: 1, b: "s" }` into `{ a: number } | { b: string }`) are refused too, where TypeScript
-keeps both on the one object. A literal with a spread is built as the member the spread gives every
-required field of, the one with the most fields, and leaves out what that member lacks, as a spread into
-one object type does; a spread whose fields fit no member, or that would leave out a field another member
-declares, is refused (`the fields 'a', 'b' fit no single member of …`), where TypeScript accepts it. A
-literal with a computed key, a spread whose fields are not known, and the empty literal (`{} as U`) are not
-checked this way.
+| what you wrote | what msc says or reads | what to write instead | why |
+|---|---|---|---|
+| the named `satisfies` value into a writable `T` (`take(it)`, or `it.rw()` for `function rw(this x: Item)`) | `… field 'id' is number here but number \| string in the target, and the target can write it back: declare the parameter Readonly<…>` | a `Readonly<T>` parameter; annotate the literal `const it: Item = {…}`; or write the literal in place | a write through `T` could store another member |
+| the held field as an `out`/`ref` argument of the union type (`setW(it.id)`) | `… is written in place, so the variable must be number \| string, not number` | `let w: string \| number`, pass it, convert after; an `out` of the member's own type is accepted | the callee may write any member |
+| a store through a join with a plain `T`: `(c ? it : other).id = "t"` | `Type 'string' is not assignable to type 'number'` | build both sides as `Item` (`const q: Item = { ...it }`), then store | the join keeps the narrow member |
+| the value into the object type written with the narrow members (`const n: { id: number; label: string } = it`) | `memory layout differs … the field 'id' is stored as 'number \| string'` | `{ id: it.id, label: it.label }` | the stored field is the union |
+| an object into a union whose stored member would lack a key another member declares (`AB` into `{ a } \| { b }`) | `it would be stored as a member without 'b', which another member declares`; TypeScript keeps both keys | `ab as A` chooses the member; `"b" in v` is then false (TypeScript true) | a union value is one member |
+| a fresh literal whose keys only different members declare (`{ a: 1, b: "s" }` into `{ a } \| { b }`) | `no member … declares 'a' and 'b' together` | the fields of one member, `{ a: 1 }` | a union value is one member |
+| a spread whose fields fit no member (`{ ...s }`) | `the fields 'a', 'b' fit no single member of …` | `{ a: s.a }` | a union value is one member |
+| `Box<"a">` into the writable `Box<"a" \| "b">` | `Type 'Box<"a">' is not assignable to type 'Box<"a" \| "b">'` | a `Readonly<Box<…>>` parameter, or build the value as the wider `Box` | a writable view could store `"b"` |
+| the kept `Record<string, V>` literal where a `Record`/`Map` is asked (`takeRec(routes)`) | `… is not a Map<string, string> …` | annotate `const routes: Record<string, string> = {…}`, or write the literal in place | the kept object has its own keys, no map |
+| an `as const` value into a writable `T` | `a read-only view never converts back to the mutable type` | a `Readonly<T>` parameter | the value is `Readonly` |
+| `[ … ] as const` | `'as const' on an array literal is not supported` | `const t: [number, string] = [1, "a"]` | needs a readonly tuple type |
+| `"b" in v` after `as` to one member; `"size" in pin` for an optional key the literal left out | `false`, where TypeScript is true; `true`, where TypeScript is false | not shown | `in` asks which member, or what the type declares |
+| a member given `null` (`label: null`) | reads `string \| null` (`Type 'string \| null' is not assignable to type 'null'`) | not shown | the field is stored as its nullable carrier |
+| a nested literal under a nullable or union field (`next: Inner \| null`) | `o.next.kind` reads `"a" \| "b"`, TypeScript `"a"` | a field typed `Inner` without `\| null` keeps `"a"` | the nested literal holds that field's member |
+| the rest object of a destructuring (`const { id, ...rest } = it`) | `rest.label` reads `string \| null`, TypeScript `string` | read `it.label` | the rest object is a new anonymous type |
+| an integer literal under `number` in `as const` | reads `number`: `Type 'number' is not assignable to type '2'` | nothing; `2.5` stays `2.5` | `2` would be a second representation beside `int32` |
+| an array literal against a tuple member of a union (`string \| [number, number, number]`) | `Type 'int32[]' is not assignable to type 'string \| [number, number, number]'`, with or without `satisfies` | `[1, 2, 3] as [number, number, number]`, or annotate the tuple alone | the literal is typed as an array |
+| `x satisfies never` in the `default` of a `switch` over every member | `Type '"a" \| "b"' does not satisfy the expected type 'never'` | an `if`/`else if` chain, then `x satisfies never` | `default` does not leave `never` |
+| `typeof value` as a type | `… not supported as a type query` | write the `interface` and annotate `value` with it | a type query names a namespace import only |
+| a required member the literal omits (`{ a: 1 } satisfies { a: number; b: string }`) | accepted; `v.b` reads the field's zero value (JS prints `1 ` for `v.a, v.b`); TypeScript TS1360; `{ a: 1, b: 2 } satisfies Record<"a" \| "b" \| "c", number>` is accepted too | nothing reports it today | any object literal keeps a value field's zero value |
+| `t[k]` with `k` of the key union on a literal-keyed object (`{ a: 1, b: 2 } satisfies Record<K, number>`) | `type '{ a: number; b: number; }' has no '[]' operator`, with or without `satisfies`, and for the annotated `Record<K, number>` | `const m: Record<string, number> = {…}; m[k] ?? 0`, or `k === "a" ? t.a : t.b` | a literal-keyed object has no index operator |
+| a named `const q = { ...it }` into `T` | `the literal froze as an anonymous type …` | `const q: Item = { ...it }`; `take({ ...it })` in place is accepted | a named literal has one type |
+| an optional member the literal leaves out (`{ text: "p" } satisfies Pin`, `size?: number`) | `pin.size` is `null` where node prints `undefined`; TypeScript refuses the read (TS2339) | compare with `null` (`pin.size ?? 9`) | `undefined` is an alias of `null` here |
 
-An instance of a generic object type reaches `Readonly` of an instance with wider arguments as the same
-object, as the object types written out do: `Box<"a">` into `Readonly<Box<"a" | "b">>`, a nested
-`Box<Box<"a">>`, a `Box<Puppy>` read as `Readonly<Box<Dog>>`. Into the writable `Box<"a" | "b">` it is
-refused (TypeScript accepts it), and an instance of a generic class stays invariant in its arguments.
+Rejected, each by the fact that killed it:
+- Seeding a flow fact that `p.kind` is `"circle"` while `p` keeps type `T`: TypeScript reads a property at its
+  declared type unless an assignment or a guard narrows it (typescript-go `getTypeAtFlowAssignment`,
+  `internal/checker/flow.go:220` at 89d5d5b28), so the narrow member must live in `p`'s own type.
+- A separate refinement view type over `T`: a structural object type whose fields are a prefix of `T`'s already
+  carries the narrow members and casts to `T` as a pointer.
+- Giving the kept type the narrow field itself, the layout of the same literal without `satisfies`, for a member
+  whose layout differs from `T`'s field: the value then passes into neither `T` nor `Readonly<T>` without a copy,
+  and of 188 named `satisfies` literals in 29 TypeScript projects outside one error table about 100 are only
+  passed whole (measured 2026-11-22).
+- A wrapper field type "union known to hold one member": every reader of a field's layout would have to peel it
+  and their default arms are silent, where the list beside the stored fields leaves every reader that does not
+  know it with the stored type.
+- The narrower array type `("a" | "b")[]` for an array literal: it reaches no `Kind[]` slot, since arrays are
+  invariant in their element (candidate of main `f4731dc`, rtx, 2026-11-20).
+- A second representation for an integer literal under `number` (the literal `2` beside the `int32` one): the
+  two compare by name.
+- A readonly tuple type for `[ … ] as const`: measured on main `f4731dc`, a tuple has no `length`, no `for … of`
+  and no `includes`, `(typeof t)[number]` is not a type query, and a `Readonly<[number, string]>` local takes
+  `t[0] = 2`.
 
-A literal with written keys against a string-keyed map type (`Record<string, V>`, an alias of it, or
-`Map<string, V>` written out, which are one type here) is checked key by key, each value typed by `V`, and
-stays an object with its own keys, as in TypeScript: `routes.home` reads, and `as const satisfies
-Record<string, string>` keeps `"/"`. It is then no `Map`: where a `Record<string, V>` is asked for it is
-refused (`… is not a Map<string, string> …`), which TypeScript accepts; the annotation `const m:
-Record<string, V> = { … }` builds the map, and so does the literal written in place in such a slot. A
-literal with a computed key, the empty literal and an operand that is not a literal keep the map type.
-`Record<"a" | "b", V>` is the object type with those keys.
+Measured on a candidate of `wt/ts-satisfies` for each slice, on C, danger, JS, ESM and the Raiser, SAN as noted;
+every program is accepted by tsc 5.9.2 and its lines are node's wherever TypeScript can say them. Corpus
+programs (their `@stdout` head owns the lines): `satisfiesKeepsLiteralMembers` and
+`asConstSatisfiesKeepsLiteralMembers` (literal members, `as const`; rtx and d87 on tip `499c62a`, 2026-11-13, the
+`as const` one on C and JS, rtx, 2026-11-14); `unionTakesStructuralSubtype` (union targets, the stored member and
+spreads, with `1211-inKeywordNarrowsUnion` and `1260-inKeywordSeesMethodsAndAccessors` for `in`; rtx on main
+`8912c12`, 2026-11-19, and m1m on main `a644e0a`, 2026-11-21, SAN too); `satisfiesGenericObjectTarget` (generic
+targets, the same values held in a local across a `yield` and an `await`; rtx on `8912c12`, d87 on main
+`1e63eb9`, 2026-11-19, SAN too) and `genericObjectAliasIsStructural` (`Readonly` of wider arguments; rtx, tree
+`add77c38942a`, 2026-11-20, SAN too); `satisfiesKeepsOperandType` (a non-literal operand keeps its own type);
+`satisfiesCommonTargets` (the targets above in the shapes authors write them, a literal in place, the string-keyed
+map, `satisfies never` after an `if` chain; rtx, main `547bbb74a39`, 2026-11-22, SAN too); `satisfiesNarrowMembers`,
+`satisfiesHeldMemberPlaces`, `satisfiesKeptValueCalls` and `satisfiesHeldMemberAcrossModules` (held members: reads,
+stores, `+=` and `++`, a guard, a spread copy, destructuring, an extension function, an overload set, a call
+argument, a template, a closure, a comparison; the `out` and `ref` lines are the C result, since TypeScript has no
+such parameter; Linux, main `ee8b187d281`, 2026-11-22, SAN too). `src/test/ic/cases/satisfiesHeldMember.txt`: an
+importer is checked again when an exporter's literal comes to hold another member. Refusals are handoff files:
+`satisfiesKeepsLiteralMembers.ms` (literal members, `as const`, union and generic targets),
+`satisfiesFreshLiteralSlot.ms`, `satisfiesRecordTarget.ms`, `satisfiesHeldMembers.ms`,
+`satisfiesHeldMemberAliases.ms` (every second name of the value), `satisfiesKeptValueCalls.ms` (extension
+receivers, overloads), `unionContextual.ms` and `writableViewInvariant.ms`. On the same candidates, C and JS,
+agreeing with tsc: `x satisfies T` inside a generic function, `[1.5, 2.5] satisfies Array<number>`, a `Map` against
+`Map<string, number>`, `satisfies U | null`, `new Cell(1.5, "box") satisfies Cell<number>` (m1m, `c0faa56`), a
+`Res<"a">` into `Readonly<Res<"a" | "b">>`, a quoted key (`"a-b"`) reading back, an alias of the map type and
+`Readonly<Record<string, string>>` as the target. The 2026-11-28 probes of this section ran on `binary 91f039d23c1`
+with `msc check` and `msc run --target=js` only.
 
-Wider than TypeScript, each measured: a class or value-struct target and an array keep `T` (an array
-literal against `Kind[]` is `Kind[]`); an optional member the literal leaves out stays readable as
-`undefined`, because the value keeps `T`'s fields and order. Kept that way after measuring what the TypeScript result would need (a candidate of main
-`f4731dc`, rtx, 2026-11-20): the narrower array `("a" | "b")[]` reaches no `Kind[]` slot, since arrays are
-invariant in their element; an integer literal under `number` would be the literal `2` in a second
-representation beside the `int32` one, and the two compare by name.
+Not measured: Windows; `in` over an instance of a generic object type or a value struct; a spread of a value with
+an optional member; a number-keyed `Record` with a literal operand; the index-signature form `{ [k: string]: V }` as
+the target; a held member of a generic object type's own parameter (no entry is recorded there); a generic target
+inside an async generator, whose consumer `for await (const x of each(1.5))` is `Parse: Expected '(' after 'for'`.
 
-`{ … } as const` takes the contextual type of the assertion, as TypeScript does, so `as const satisfies T`
-and `const r: Readonly<T> = { … } as const` check the literal against `T`. Every literal member keeps its
-own type (a string under `string` too) in `T`'s fields and order, and the value is `Readonly`, nested
-objects included: a write through it is refused, and so is passing it where a writable `T` is asked for,
-which TypeScript accepts. Wider than TypeScript: an integer literal under `number` reads as `number`, not
-`2`, because an integer literal type is stored as `int32` and the field as a double (`2.5` stays `2.5`).
-Without a contextual object type it is the anonymous read-only literal as before; `[ … ] as const` stays
-refused (it needs a readonly tuple type).
-
-Rejected: seeding a flow fact that `p.kind` is `"circle"` while `p` keeps type `T`, because TypeScript
-reads a property at its declared type unless an assignment or a guard narrows it (typescript-go
-`getTypeAtFlowAssignment`, `internal/checker/flow.go:220` at 89d5d5b28), so the narrow member must live in
-`p`'s own type; and a separate refinement view type over `T`, because a structural object type
-whose fields are a prefix of `T`'s already carries the narrow members and casts to `T` as a pointer.
-Also rejected, for a member whose layout differs from `T`'s field (measured 2026-11-22, inbox card
-`2026-11-22-satisfies-does-not-keep-a-non-literal-member-narrow.md`): giving the kept type the narrow field
-itself, the layout of the same literal without `satisfies`, because the value then passes into neither `T`
-nor `Readonly<T>` without a copy, and of 188 named `satisfies` literals in 29 TypeScript projects outside one
-error table about 100 are only passed whole; and a wrapper field type "union known to hold one member",
-because every reader of a field's layout would have to peel it and their default arms are silent, where the
-list beside the stored fields leaves every reader that does not know it with the stored type.
-
-Measured on C, danger, JS, ESM and the Raiser with a candidate of `wt/ts-satisfies` (tip `499c62a`, rtx and
-d87, 2026-11-13): corpus `satisfiesKeepsLiteralMembers` prints `circle 2 6`, `circle circle`, `square 2`,
-`true lib`; the refusals above are `handoff/satisfiesKeepsLiteralMembers.ms`. `as const` measured on C and
-JS with a candidate on rtx (2026-11-14): corpus `asConstSatisfiesKeepsLiteralMembers` prints `circle 2 6`,
-`square 2.5`, `6`, `circle 1 circle`, `true lib`, `x a`; tsc 5.9 accepts the same program and refuses the
-same writes.
-
-Union and generic targets measured on C, danger, JS, ESM and the Raiser with a candidate of `wt/ts-satisfies`
-on main `8912c12` (rtx, 2026-11-19), each program accepted by tsc 5.9.2 and printing the same lines under
-node: corpus `unionTakesStructuralSubtype` prints `x! x!`, `y y`, `y? x? x?`, `s 1`, `x! a`, `n n`;
-`satisfiesGenericObjectTarget` prints `box 1.5 1.5`, `x true`, `box`, `box`, `2.5 s`, `a bag`,
-`true 1.5 1.5`, `bad bad`, then with the same values held in a local across a `yield` and across an `await`
-`1.5`, `box`, `1.5`, `s`, `box`, `s`, `bag`, `bag`, `3.5`, `box 1.5 1.5`, `true 3.5 3.5 bad bad`, `box`, `box`,
-`2.5 s` (those 14 lines measured with a candidate on main `1e63eb9`, d87, the same day, SAN too);
-`genericObjectAliasIsStructural` prints `2.5 2.5`, `3.5 3.5`, `1.5 9.5`, `1.5`;
-`asConstSatisfiesKeepsLiteralMembers` now ends `x a x`. The installed build `eb182f1` failed all three new
-programs: clang refused the C (`incompatible pointer types`), JS read `undefined` from the undiscriminated
-union, and the checker read `b.tag` as `"bag" | "box"` under `Box<number>`. Also agreeing with tsc on the
-candidate: `x satisfies T` inside a generic function, `[1.5, 2.5] satisfies Array<number>`, a `Map` against
-`Map<string, number>`, and `satisfies U | null`. A generic class target is a class target (C and JS, a
-candidate of `c0faa56` on m1m): `new Cell(1.5, "box") satisfies Cell<number>` agrees with tsc, and an object
-literal against `Cell<number>` keeps `Cell<number>`, so `const g: "bag" = d.tag` is refused (`Type '"bag" |
-"box"' is not assignable to type '"bag"'`) where tsc accepts it. A generic target inside an async generator
-has no consumer to measure: `for await (const x of each(1.5))` is `Parse: Expected '(' after 'for'`.
-
-The union check and generic instances under `Readonly` measured with a candidate of tree `add77c38942a`
-(rtx, 2026-11-20), each accepted program also accepted by tsc 5.9.2 and printing the same lines under node:
-`const v: P | Q = { a: 1, b: "s", c: true }` is the one error above on C and JS, as an initializer, an
-argument and under `P | Q | null` (before: clang `assigning to 'V…' from incompatible type` on C, `true`
-printed on JS); corpus `genericObjectAliasIsStructural` ends `a a 1`, `a b`, `rex 1` on C, danger, JS, ESM,
-the Raiser and SAN (before: `Argument type mismatch … got Box<"a">, expected Readonly<Box<"a" | "b">>`);
-a generic union `Res<"a">` into `Readonly<Res<"a" | "b">>` prints `a` on C and JS. Refusals are
-`handoff/unionContextual.ms` and `handoff/writableViewInvariant.ms`. `[ … ] as const` stays refused, with
-what a readonly tuple would still lack measured on main `f4731dc`: a tuple has no `length`, no `for … of`
-and no `includes`, `(typeof t)[number]` is not a type query, and a `Readonly<[number, string]>` local
-takes `t[0] = 2`.
-
-The stored member, spreads and `in` measured with a candidate of `wt/ts-satisfies` on main `a644e0a` (m1m,
-2026-11-21; the corpus programs on C, danger, JS, ESM, the Raiser and SAN, each accepted by tsc 5.9.2):
-`AB` into `{ a: number } | { b: string }` is one error as an initializer, an assignment, a return, an array
-element, a field, under `| null`, under `Readonly` and as an argument, where tsc accepts each and node prints
-`ba` (the installed build `26f8f1c` accepted it and stored it as the member without `b`). Corpus
-`unionTakesStructuralSubtype` now ends `s 1 2 s`, `a a`; node prints `s 1 2 s`, `ba ba`, the second line
-being the `as` above (before: `processNode: unhandled kind SpreadExpr` on C, exit 1 on JS).
-`1211-inKeywordNarrowsUnion` ends `leaf pair`, `made`, `true false true true` and
-`1260-inKeywordSeesMethodsAndAccessors` ends `true true false`, as node prints (before, on C: `operator 'in'
-reached codegen unresolved`). `"size" in pin` for `const pin: Pin = { text: "p" }` with `size?: int32` prints
-`true` on C and JS, as the installed build's JS did, where node prints `false`. `"x" in xs` over an array or
-a `Map` still stops the C build with `internal: operator 'in' reached codegen unresolved` (JS prints
-`false`); guard `operatorUnresolvedGate` holds that message. Refusals are `handoff/unionContextual.ms`. Not
-measured: `in` over an instance of a generic object type or a value struct, and a spread of a value with an
-optional member.
-
-The common targets, a literal written in place and the string-keyed map measured with a candidate of
-`wt/ts-satisfies` on main `547bbb74a39` (rtx, 2026-11-22), the program accepted by tsc 5.9.2 and every line
-node's: corpus `satisfiesCommonTargets` prints `#00FF00 r`, `2 a 2`, `x4 K`, `x4 K`, `256`, `a a 6 4`,
-`circle 1`, `h 2 dev`, `prod 3`, `4 3`, `prod 7`, `dev:80 dev`, `/ 6`, `/`, `3 x` on C, danger, JS, ESM, the
-Raiser and SAN (a Record over literal keys, an array of objects, arrow parameters typed from an object type
-and from a mapped type, a tuple, a literal and a function, an arrow's returned literal, a nested
-`satisfies`, a call and a name as operand, `satisfies never` after an `if` chain, then the literal written
-in place and the map target). The synced build `45ec4b08095` refuses the program (its four cells fail to
-build): `const c: Config = { mode: "dev", port: 7 } satisfies Config` was `… field 'mode' is "dev" here but
-"dev" | "prod" in the target …`, `routes.home` was `Property 'home' does not exist on type 'Map'`, and `as
-const satisfies Record<string, string>` was `… does not satisfy the expected type 'Map<string, string>'`.
-Also on the candidate, C and JS: an alias `type Routes = Record<string, string>` and `Map<string, string>`
-written out print `/ 6 /`; a quoted key (`"a-b"`) reads back; `Readonly<Record<string, string>>` as the
-target prints `/`. Refusals are `handoff/satisfiesKeepsLiteralMembers.ms`. Not measured: Windows; a number-
-keyed Record with a literal operand; the index-signature form `{ [k: string]: V }` as the target. Measured
-and left: the `default` of a `switch` over every member does not leave `never` (`x satisfies never` is
-refused there and accepted after an `if` chain); an array literal is not typed as the tuple member of a
-union (`string | [number, number, number]`), under `satisfies` or an annotation; `typeof value` is no type
-query; a spread of an object into a map literal is refused on C (`a spread of '{ a: string; }' is
-unsupported on this backend`) and throws on JS (`TypeError: … is not iterable`), with or without
-`satisfies`.
-
-Held members measured with a candidate of `wt/ts-satisfies` on main `ee8b187d281` (Linux, 2026-11-22), the
-programs accepted by tsc 5.9.2 and their lines node's wherever TypeScript can say them: corpus
-`satisfiesNarrowMembers` and `satisfiesHeldMemberPlaces` on C, danger, JS, ESM, the Raiser and SAN (reads,
-stores, `+=` and `++`, a guard, a copy by spread, destructuring, an extension function, an overload set, a
-held member as a call argument, in a template, a closure, a comparison, and as an `out` and `ref` argument,
-whose three lines are the C result since TypeScript has no such parameter). The refusals are
-`handoff/satisfiesKeepsLiteralMembers.ms` and, for every way a second name could reach the value,
-`handoff/satisfiesHeldMemberAliases.ms`. An importer is checked again when an exporter's literal comes to
-hold another member: `src/test/ic/cases/satisfiesHeldMember.txt` prints `14`, then reports the `*` type
-error, then `16`. The same programs on `binary 746ddd7bf0c`: `it.id * 2` is `operator '*' cannot be applied
-to types 'number | string' and 'int32'`, and `take(it)` into a writable `Item` printed `7`. Not measured:
-Windows; a held member of a generic object type's own parameter (no entry is recorded there); an `out`
-argument of a held nullable or optional member on the Raiser, which loses the write as it does for any
-null-checked nullable (inbox `2026-11-22-raiser-loses-an-out-argument-of-a-narrowed-nullable.md`).
+Measured and left (each differs for a reason outside `satisfies`): `"x" in xs` over an array or a `Map` stops the C
+build with an internal error and prints `false` on JS (guard `src/test/guard/operatorUnresolvedGate.ms` holds the
+message); a spread of an object into a map literal is refused on C (`a spread of '{ a: string; }' is unsupported on
+this backend`) and throws on JS (`TypeError: … is not iterable`), with or without `satisfies`; an `out` argument of
+a held nullable or optional member on the Raiser loses the write, as it does for any null-checked nullable (inbox
+`2026-11-22-raiser-loses-an-out-argument-of-a-narrowed-nullable.md`).
 
 ## MetaScript-Specific Syntax
 
