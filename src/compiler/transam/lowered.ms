@@ -371,10 +371,10 @@ export function encodeLowered(modPath: string, tree: Node, ctx: CheckerContext, 
 		o.putTexts(pub!.mints);
 		o.putInt(pub!.mintsHead);
 		o.end();
-		o.begin("q");
-		o.putTexts(moduleItemPaths());
-		o.end();
 	}
+	o.begin("q");
+	o.putTexts(moduleItemPaths());
+	o.end();
 	o.begin(".");
 	o.end();
 	if (o.problem != "") throw new Error(`internal: lowered tree of ${modPath} cannot be written: ${o.problem}`);
@@ -936,10 +936,10 @@ function parseUnit(text: string, headerEnd: int32, modPath: string, ctx: Checker
 			p.mintsHead = u.getCount();
 			u.close();
 		}
-		if (u.problem == "" && u.row("q")) {
-			itemPaths = u.getTexts();
-			u.close();
-		}
+	}
+	if (u.problem == "" && u.row("q")) {
+		itemPaths = u.getTexts();
+		u.close();
 	}
 	if (u.problem != "" || p.root == null) throw new Error(`internal: lowered unit of ${modPath} cannot be read: ${u.problem != "" ? u.problem : "no root"}`);
 	const syms = u.objs.syms;
