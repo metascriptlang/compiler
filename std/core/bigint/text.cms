@@ -3,6 +3,8 @@ when (!bare && !solana) {
 	import { addDigitInPlace, normalizedLength } from "./digits";
 	import { multiplySingle } from "./multiply";
 	import { divideSingle } from "./divide";
+	import { FROM_STRING_LARGE_THRESHOLD, fromStringLarge } from "./fromStringLarge";
+	import { TO_STRING_FAST_THRESHOLD, fastText, textCapacity, textMinimumBits } from "./toStringFast";
 	@include("runtime/bigint/bigint.h");
 
 	extern function msBigIntFail(message: string): never;
@@ -155,6 +157,54 @@ when (!bare && !solana) {
 		return cell;
 	}
 
+	function chunkChars(base: uint64): int64 {
+		let multiplier = base;
+		let chars: int64 = 1;
+		while (multiplier <= maxWord / base) {
+			multiplier *= base;
+			chars += 1;
+		}
+		return chars;
+	}
+
+	function scaleOf(base: uint64, chars: int64): uint64 {
+		let scale: uint64 = 1;
+		for (let k: int64 = 0; k < chars; k++) scale *= base;
+		return scale;
+	}
+
+	function pairedValue(text: Readonly<Span<uint8>>, from: int64, to: int64, count: int64, radix: int32, negative: boolean): bigint | null {
+		if (textMinimumBits(count, radix) >= (maxDigits as int64) * 64) return null;
+		const base = radix as uint64;
+		const perChunk = chunkChars(base);
+		const chunks = ((count + perChunk - 1) / perChunk) as int32;
+		const parts = new Array<uint64>(chunks);
+		let filled: int32 = 0;
+		let chunk: uint64 = 0;
+		let held: int64 = 0;
+		for (let i = from; i < to; i++) {
+			if (text[i] == 95) continue;
+			chunk = chunk * base + (digitOf(text[i]) as uint64);
+			held += 1;
+			if (held == perChunk) {
+				parts[filled] = chunk;
+				filled += 1;
+				chunk = 0;
+				held = 0;
+			}
+		}
+		if (held > 0) parts[filled] = chunk;
+		const value = new Array<uint64>(chunks);
+		fromStringLarge(value, parts, scaleOf(base, perChunk), scaleOf(base, held > 0 ? held : perChunk));
+		const used = normalizedLength(value);
+		if (used > maxDigits) return null;
+		const cell = allocateCell(used);
+		const digits = writableDigitsPtr(cell)[0..used];
+		for (let i: int32 = 0; i < used; i++) digits[i] = value[i];
+		finish(cell, negative);
+		return cell;
+	}
+
 	function digitsValue(text: Readonly<Span<uint8>>, run: DigitRun): bigint | null {
 		let from = run.from;
 		let count = run.count;
@@ -164,8 +214,10 @@ when (!bare && !solana) {
 		}
 		if (count == 0) return fromWord(0, false);
 		const shift = bitsPerDigit(run.radix);
-		return shift > 0
-			? packedValue(text, from, run.to, count, shift, run.negative)
+		if (shift > 0) return packedValue(text, from, run.to, count, shift, run.negative);
+		const perChunk = chunkChars(run.radix as uint64);
+		return (count + perChunk - 1) / perChunk >= FROM_STRING_LARGE_THRESHOLD
+			? pairedValue(text, from, run.to, count, run.radix, run.negative)
 			: chunkedValue(text, from, run.to, count, run.radix, run.negative);
 	}
 
@@ -264,7 +316,7 @@ when (!bare && !solana) {
 			divisor *= base;
 			width += 1;
 		}
-		const cap = bitLengthOf(a) + 3;
+		const cap = textCapacity(bitLengthOf(a), radix) + 2;
 		const scratch = newBytes(cap);
 		const out = (scratch as cstring) as Ptr<uint8>;
 		let at = cap;
@@ -306,9 +358,31 @@ when (!bare && !solana) {
 		return result;
 	}
 
+	function halvedText(a: bigint, radix: int32, suffix: boolean): string {
+		const digits = digitsPtr(a)[0..lengthOf(a)];
+		const cap = textCapacity(bitLengthOf(a), radix) + 2;
+		const scratch = newBytes(cap);
+		const out = (scratch as cstring) as Ptr<uint8>;
+		let at = cap as int32;
+		if (suffix) {
+			at -= 1;
+			out[at] = 110;
+		}
+		at = fastText(out[0..cap as int32], at, digits, radix);
+		if (isNegative(a)) {
+			at -= 1;
+			out[at] = 45;
+		}
+		const result = newBytes(cap - at);
+		copyBytes((result as cstring) as Ptr<uint8>, 0, scratch.asBytes(), at, cap - at);
+		msStringMarkAscii(result);
+		return result;
+	}
+
 	export function toText(a: bigint, radix: int32, suffix: boolean): string {
 		const shift = bitsPerDigit(radix);
-		return shift > 0 && !suffix ? packedText(a, shift) : chunkedText(a, radix, suffix);
+		if (shift > 0 && !suffix) return packedText(a, shift);
+		return shift == 0 && lengthOf(a) >= TO_STRING_FAST_THRESHOLD ? halvedText(a, radix, suffix) : chunkedText(a, radix, suffix);
 	}
 
 	@exportName("msBigIntToString")
@@ -488,6 +562,124 @@ when (!bare && !solana) {
 		assert same(build(false, [8]), fromLiteral("0o10"));
 		assert same(build(false, []), fromLiteral("0"));
 		assert same(build(false, [0x0123456789ABCDEF, 1]), fromLiteral("0x1_0123_4567_89AB_CDEFn"));
+	}
+
+	function nextWord(ref state: uint64): uint64 {
+		let x = state;
+		x = x ^ (x << 13);
+		x = x ^ (x >> 7);
+		x = x ^ (x << 17);
+		state = x;
+		return x;
+	}
+
+	function patterned(length: int32, pattern: int32, negative: boolean): bigint {
+		const words = new Array<uint64>(length);
+		let state: uint64 = 0x9E3779B97F4A7C15 + ((length * 31 + pattern) as uint64);
+		for (let i: int32 = 0; i < length; i++) {
+			const word = nextWord(state);
+			words[i] = pattern == 0 ? word : pattern == 1 ? maxWord : i % 7 == 3 ? word : 0;
+		}
+		if (words[length - 1] == 0) words[length - 1] = 1;
+		return build(negative, words);
+	}
+
+	function halvesAsChunks(a: bigint, radix: int32, suffix: boolean): boolean {
+		const expected = chunkedText(a, radix, suffix);
+		return halvedText(a, radix, suffix) == expected && toText(a, radix, suffix) == expected;
+	}
+
+	function inRadix(text: string, radix: int32): bigint | null {
+		const bytes = text.asBytes();
+		const count = bytes.length as int64;
+		return chunkedValue(bytes, 0, count, count, radix, false);
+	}
+
+	function pairsAsChunks(text: string, radix: int32): boolean {
+		const bytes = text.asBytes();
+		const count = bytes.length as int64;
+		const positive = chunkedValue(bytes, 0, count, count, radix, false);
+		const negative = chunkedValue(bytes, 0, count, count, radix, true);
+		if (positive == null || negative == null) return false;
+		if (!same(positive, pairedValue(bytes, 0, count, count, radix, false))) return false;
+		if (!same(negative, pairedValue(bytes, 0, count, count, radix, true))) return false;
+		return radix != 10 || (same(positive, parsed(text)) && same(negative, parsed("-" + text)));
+	}
+
+	test "text: dividing in halves prints what dividing off one chunk at a time prints, around 43 digits and far past" {
+		const lengths: int32[] = [2, 3, 42, 43, 44, 86, 87, 100, 300, 1000];
+		const radixes: int32[] = [10, 36, 3, 7, 12];
+		for (const radix of radixes) {
+			for (const length of lengths) {
+				for (let pattern: int32 = 0; pattern < 3; pattern++) {
+					assert halvesAsChunks(patterned(length, pattern, false), radix, false);
+					assert halvesAsChunks(patterned(length, pattern, true), radix, false);
+				}
+			}
+		}
+		for (let pattern: int32 = 0; pattern < 3; pattern++) {
+			assert halvesAsChunks(patterned(3000, pattern, true), 10, true);
+			assert halvesAsChunks(patterned(44, pattern, false), 10, true);
+		}
+	}
+
+	test "text: a power of a halving divisor, one less and one more print digit for digit" {
+		const powers: int32[] = [19, 38, 76, 152, 304, 608, 1216, 2432];
+		for (const power of powers) {
+			const exact = "1" + "0".repeat(power);
+			const below = "9".repeat(power);
+			const above = "1" + "0".repeat(power - 1) + "1";
+			assert halvedText(parsed(exact)!, 10, false) == exact;
+			assert halvedText(parsed(below)!, 10, false) == below;
+			assert halvedText(parsed(above)!, 10, false) == above;
+			assert halvedText(parsed("-" + exact)!, 10, true) == "-" + exact + "n";
+		}
+		const inner = "7" + "0".repeat(303) + "1" + "0".repeat(304);
+		assert halvedText(parsed(inner)!, 10, false) == inner;
+		const base36: int32[] = [12, 24, 48, 96, 192, 384, 768];
+		for (const power of base36) {
+			const exact = "1" + "0".repeat(power);
+			const below = "z".repeat(power);
+			const above = "1" + "0".repeat(power - 1) + "1";
+			assert halvedText(inRadix(exact, 36)!, 36, false) == exact;
+			assert halvedText(inRadix(below, 36)!, 36, false) == below;
+			assert halvedText(inRadix(above, 36)!, 36, false) == above;
+		}
+	}
+
+	test "text: pairing chunks parses what multiplying them in one at a time parses, around 300 chunks and far past" {
+		const counts: int32[] = [20, 38, 39, 57, 58, 100, 5681, 5682, 5699, 5700, 5701, 5719, 20000];
+		for (const count of counts) {
+			assert pairsAsChunks("9".repeat(count), 10);
+			assert pairsAsChunks("1" + "0".repeat(count - 1), 10);
+			assert pairsAsChunks("1" + "0".repeat(count - 2) + "1", 10);
+			assert pairsAsChunks("3" + "0".repeat(count / 2) + "7".repeat(count - count / 2 - 1), 10);
+		}
+		const lengths: int32[] = [2, 43, 300, 1000];
+		const radixes: int32[] = [10, 36, 3, 7, 12];
+		for (const radix of radixes) {
+			for (const length of lengths) {
+				for (let pattern: int32 = 0; pattern < 3; pattern++) {
+					assert pairsAsChunks(toText(patterned(length, pattern, false), radix, false), radix);
+				}
+			}
+		}
+	}
+
+	test "text: a value survives printing and parsing in radix 2, 8, 10 and 16 on both sides of the thresholds" {
+		const lengths: int32[] = [42, 43, 44, 299, 300, 301, 3000];
+		for (const length of lengths) {
+			for (let pattern: int32 = 0; pattern < 3; pattern++) {
+				const positive = patterned(length, pattern, false);
+				const negative = patterned(length, pattern, true);
+				assert same(positive, parsed("0b" + toText(positive, 2, false)));
+				assert same(positive, parsed("0o" + toText(positive, 8, false)));
+				assert same(positive, parsed("0x" + toText(positive, 16, false)));
+				assert same(positive, parsed(toText(positive, 10, false)));
+				assert same(negative, parsed(toText(negative, 10, false)));
+				assert same(negative, fromLiteral(toText(negative, 10, true)));
+			}
+		}
 	}
 
 	function sizeError(text: string): boolean {
