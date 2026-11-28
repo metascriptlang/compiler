@@ -3411,8 +3411,8 @@ extern function ok<T>(val: T): Result<T, any>;
 | `@beforeReload` / `@afterReload` | module-level `(): void` function | Hot-reload lifecycle handler, run by `std/hcr` around a reload under `--hcr` ("Hot Code Reload" below) | DONE on Windows x64 and Linux x64 (`hcrEngine`, 2026-09-27) |
 | `@comptime` | block, function | Evaluate a block, or every call of the function, while compiling; see [docs/LANG-METAPROGRAMMING.md](LANG-METAPROGRAMMING.md) "`@comptime` functions" | Verified on C and JS (2026-10-03) |
 | `@emit("...")` | statement | Inline raw C/JS code into output | PLANNED |
-| `@inline` | module-level function, extension, operator, constructor or static method of a class | C gives every module that calls the routine its own `static inline` copy, so the C compiler can inline it without LTO; see [`@inline`](#inline) | Verified on C, JS and Raiser (2026-10-05; constructor and static method 2026-11-06; of a generic class 2026-11-08) |
-| `@noinline` | function | Keep the function out of line on the C backend (`__attribute__((noinline))` on its prototype and definition); the JS backend emits it unchanged; anything but a function is an error ("@noinline applies to a function, not to 'x'"), and so is a function marked both `@inline` and `@noinline` | Verified on C and JS (2026-10-05) |
+| `@inline` | module-level function, extension, operator, or a method, accessor, constructor or static method of a class | C gives every module that calls the routine its own `static inline` copy, so the C compiler can inline it without LTO; see [`@inline`](#inline) | Verified on C, JS and Raiser (2026-10-05; constructor and static method 2026-11-06; of a generic class 2026-11-08; instance method and accessor 2026-11-28) |
+| `@noinline` | function, or a method, accessor, constructor or static method of a class | Keep the routine out of line on the C backend (`__attribute__((noinline))` on its prototype and definition, on every instance of a generic one); the JS backend emits it unchanged; anything else is an error ("@noinline applies to a function, not to 'x'", on a class member the `@inline` refusals below), and so is a routine marked both `@inline` and `@noinline` | Verified on C and JS (2026-10-05; class members and generic instances 2026-11-28) |
 | `@threadLocal` | module-level `let` without an initializer, or an `extern let` | Every thread has its own copy, zero when the thread starts; on JS, which has one thread, it is a module `let`; see [A thread-local module let](#a-thread-local-module-let) | Verified on C (Linux, macOS), JS, ESM and the Raiser (2026-11-19) |
 
 ##### Which of the three a declaration wants
@@ -3463,9 +3463,22 @@ non-generic subclass reaching the generic constructor through `super`, a static 
 prints the same on C, `--danger`, JS, ESM and the Raiser and passes SAN, and `TypedArray<uint8>`'s
 constructor is emitted `static inline` in the module that builds a `Uint8Array`.
 
-Refused at compile time: the mark on an instance method, a member of an actor, a
-constructor overload signature, a nested function or a non-function; an `extern`
-or body-less routine; an argument; `@exportName` or a reload handler next to it (there is no single
+An instance method, a getter and a setter of a class take the mark as well, with the meaning it has on
+an extension function (the method is a function taking `this` first). A method that overrides
+another or is overridden takes it too: a call through the base goes to the calling module's
+dispatcher, an ordinary routine, which calls each override's copy, and a direct or `super` call copies
+the body it names. Measured 2026-11-28
+(`wt/std-ms-string-inline`): corpus `inlineMethodAcrossModules` (method, getter, setter, a generic class
+over `string` and `number`, a raise inside, an overridden method and getter called through the base,
+directly and through `super`, from two modules) prints the same on C, `--danger`, JS, ESM and the
+Raiser and passes SAN, as do the 135 corpus programs that declare a subclass (745 cells, 19 recorded
+xfails), and `hcrInlineFunctions` (rtx) keeps an `@inline` method of a
+reloaded module one routine. An `@inline` base `fill` whose override calls `super.fill` is pinned
+there too, through the base type, the subclass type and `super`.
+
+Refused at compile time: the mark on a member of an actor, a method with its own type parameters, an
+abstract method, a method or constructor overload signature, a nested function or a non-function; an `extern` or
+body-less routine; an argument; `@exportName` or a reload handler next to it (there is no single
 C symbol); a `static` slot inside it; and the routine as a value, a callback included — call it from a
 lambda (`(n) => addOne(n)`). Under `--hcr`, a routine of a reloadable module is an ordinary routine,
 so a reload never leaves a stale copy behind (`hcrInlineFunctions`, macOS; not run on Linux or
