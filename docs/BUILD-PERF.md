@@ -57,6 +57,32 @@ median difference +0.6% at noise 0.3% (no mark); wall time noise 17% and max rss
 time and rss under that load show nothing. Not measured: Linux (`perf stat` and the `/usr/bin/time -f`
 fallback are written, not run), and `rt:` programs.
 
+## Measured 2026-11-27 to 2026-11-28 — the Windows engine links with ThinLTO too
+
+The Windows engine's instrumented and final stages had no LTO only because the stages copied LLVM's Windows release
+script (`WINDOWS_STAGE_HOST.thinLto`). With it set, `prepareSourceEngine` on d87 (8 jobs, `.probe/winProducer.sh`,
+tree `7d8d9899f11a` with the flag) linked the engine in 4277 s against 2929 s without; `llvm.exe` is 110,922,752 bytes
+against 102,034,432 (+8.7%). The bundle on it is `d42832032bac` (the overlays of `c3e8078fad04`, so its runtime configs
+are the same files), archive 52,594,368 bytes against 48,882,752.
+
+Both bundles on d87, one msc (tree `95e4cbb9a43`) driving both arms with their own caches (`.probe/compileAB065.sh`,
+2 reps, arms alternated) in a `run-remote --quiet` window, in which Windows' own services still took 2 to 4 cores;
+the first cell of each window also ran slow in msc's own phases, which are the same binary in both arms, so a single
+cell decides nothing:
+
+| cell | ThinLTO engine | published engine |
+|---|---|---|
+| cold self-build `--lto=off`, CPU | 899, 879 s | 963, 960 s |
+| cold self-build `--danger` (thin LTO), CPU / wall | 995, 989 s / 223, 221 s | 1088, 1082 s / 232, 231 s |
+| edit rebuild, 6 rounds interleaved (`.probe/editAB081.py`, `MSC_FLOWS`), median total / `cc` / `phase.link` | 74.8 / 0.53 / 1.32 s | 75.3 / 0.60 / 1.28 s |
+| C-companion fixture cold, CPU | 21.7, 22.0 s | 24.1, 22.9 s |
+
+7 to 9% less CPU where clang does the work and nothing slower, so the flag stays on. The scoreboard from d87 with no
+zig on `PATH` (`.probe/winRev081.sh`, 3606 s) has the two FAIL rows the published bundle has on d87, and only those:
+`sharedLibrary` windows-x64 run (`spawnSync python ENOENT`: the proof's `PATH` has no Python) and `cppCompanion`
+wasm32-wasi build (the bundle has no `wasm32-wasi.cxx.cfg`). The archive installs through `MSC_TOOLCHAIN_ARCHIVE` and
+builds a hello. Two links a second apart are byte-identical; two builds of the engine were not compared.
+
 ## Measured 2026-11-23 to 2026-11-26 — a bundle for each of five hosts, installed from its published row
 
 Release `llvm-23.1.4-1` of `github.com/metascriptlang/msc-toolchain` holds one archive per host and `SHA256SUMS`;
