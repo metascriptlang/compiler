@@ -5565,6 +5565,58 @@ test files pin `$1`, `$$`, the refused `$2`, the plain JS name, the literal char
 `#`-after-`@` refusal. Not measured: extern class methods with a pattern, which the count check
 does not cover (the C refusal does).
 
+#### C function pointers: `CFunction<F>`
+
+A function type `F` written in `.ms` is a closure, as the reference's proc type starts as one;
+`CFunction<F>` is the plain C function pointer of the same signature, the counterpart of a
+calling-convention pragma on the type. It is what a header's function-pointer typedef imports as,
+so a `.ms` file needs no header to declare a callback slot:
+
+```ms
+type Compare = CFunction<(a: Ptr<void>, b: Ptr<void>) => int32>;
+extern function qsort(base: Ptr<void>, count: uint64, size: uint64, compare: Compare): void;
+struct Slot { destroy: CFunction<(p: Ptr<void> | null) => void> | null; k: int32; }
+
+function descending(a: Ptr<void>, b: Ptr<void>): int32 { return (b as Ptr<int32>)[0] - (a as Ptr<int32>)[0]; }
+qsort(xs as Span<int32> as Ptr<void>, 5, 4, descending);   // C receives the symbol `descending`
+const plusTwenty = (pointerFromC as CFunction<(n: int32) => int32>)(22);
+```
+
+- A module-level function converts implicitly and reaches C as its symbol; a generic function is
+  instantiated against the slot. A closure or lambda, a closure-typed binding and an `@inline`
+  routine are refused where the value is formed (`… is a C function pointer, which holds no
+  environment: a closure cannot fill it; pass a module-level function`).
+- `CFunction<F> | null` is the C pointer with `NULL` for null, as `Ptr<T> | null` is: a struct field
+  of that type has C's layout (`void (*destroy)(void*)`), has no destroy hook, compares with
+  `null`, takes `null` and falls back through `??`. A `CFunction<F>` value converts to the closure
+  type `F` where one is expected.
+- `p as CFunction<F>` on a `Ptr<void>` is a C cast; `p as F` for a closure type `F` is refused,
+  because a C pointer holds no environment (the reference casts to a closure only from a closure).
+  `CFunction<T>` of a type that is not a function is refused at the annotation.
+- On JS and the Raiser the type is `F`.
+- A raise inside a function C calls back sets the thread's error flag and returns to C, as on the
+  reference. A call to an extern handed a routine checks the flag when C returns, so a `try` around
+  it catches the raise. When nothing on that thread reads the flag again, the thread's exit
+  reports the error and ends the process with status 1 (`Error: unhandled exception: …`), as the
+  end of the main thread does: a C thread's start routine, or an `@exportName` function a C thread
+  calls. Before, that error was lost and the program went on with status 0.
+
+Measured 2026-11-28 on the `wt/std-ms-string-cfn` candidate: corpus `cFunctionFromMetaScript`
+prints `9,7,5,3,1|40 true -40|70|1|42|5 12|caught` on C and danger (rtx Linux and m1m macOS);
+`cFunctionValuesOnEveryBackend` prints `10 6 5 6 10|4 true 8|true 10` on C, danger, JS and the
+Raiser; `cFunctionRaiseOnForeignThreadFailsLoud` and `exportedFunctionRaiseOnForeignThreadFailsLoud`
+stop with status 1 and the error on rtx, m1m and d87 Windows (all four programs green there),
+where the installed compiler printed `joined 1` with status 0; `src/test/c/cFunctionPointer.ms`
+pins the emitted C and the refusals. Not verified: a signal handler or an `atexit` routine that raises; an `async` function or generator stored as a
+`CFunction` and called by C (it compiles and runs from `.ms`; C receives a future or iterator it
+does not release). A routine C calls again after it raised raises again and the first error is
+not released (the exception slot is overwritten).
+
+The card's other shape, an `extern function` parameter written as a closure type for a C function
+that takes a plain pointer (`cmp: (a: Ptr<void>, b: Ptr<void>) => int32` bound to `qsort`), still
+fails in the C compiler: the declaration says the C function takes a closure, and a foreign
+declaration is trusted. Write `CFunction<…>` there.
+
 #### Extern structs
 
 ```ms
