@@ -3147,6 +3147,13 @@ actor may read and write the variable, where a plain `extern let` is refused
 (`mutable variable 'errno' cannot be captured by spawn`). It is the author's word about the C side:
 on a C variable that every thread shares, it lets tasks write that variable without a lock.
 
+Written once over a declaration list, `@threadLocal let a: int32, b: int32;` makes every variable
+in it thread-local, as `export` and `static` reach every declarator; until 2026-11-28 it reached
+only `a` and left `b` a plain module `let` without a word (corpus
+`threadLocalListMarksEveryVariable`: 64 tasks write and read back both, `tasks 64 kept 64` on c,
+danger, js, esm, the Raiser and SAN on m1m; the installed `91f039d23c1` refuses it, `uses
+module-level 'last'`).
+
 Refused at the declaration, each with a message that names the case: an initializer (it would run on
 the main thread only), `const` and `extern const`, an argument, a function or a local declaration,
 and a type that is not plain data. The type rule is forced: nothing destroys a thread-local value when its thread ends,
@@ -3204,6 +3211,10 @@ The declaring module emits `int32_t appTally = (int32_t)5;` and `MS_THREAD_LOCAL
 modules leave it off), and a module that imports them declares `extern int32_t appTally;` and
 `extern MS_THREAD_LOCAL int32_t appMark;`. A computed initializer runs in the module's init under the
 same name. On JS the declaration and every reader take the name too, as for a function.
+
+Over a declaration list the bare form names every variable after itself, and a given name is
+refused, because one C symbol cannot name two variables (`@exportName names one C symbol, and this
+let declares 'b' beside another variable`).
 
 Refused at the declaration, each with a message that names the case: a `const` (its readers use
 the value itself, so a C write would not reach them), an `extern let` or `extern const` (it binds a
