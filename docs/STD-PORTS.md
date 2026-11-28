@@ -250,12 +250,34 @@ What cost a run:
   `runtime/crypto/mbedtls/wasiPlatform.c`, the WASI clock and entropy hooks of mbedtls, through the old
   bigint module; with no consumer left it and its two cases are gone.
 
-The size limit stays 10000 digits (640000 bits), what mbedtls's `MBEDTLS_MPI_MAX_LIMBS` allowed on a
-64-bit target, and an operation raises `Maximum BigInt size exceeded` only when its result needs more.
-Against the mbedtls build that changes four edges: `0n << n` is `0n` for every `n`; a value or a sum of
-exactly 10000 digits is accepted; `BigInt.asUintN` and `asIntN` at exactly 640000 bits return a value;
-wasm32 has the same cap as every target (it was 10000 32-bit limbs). JS computes `1n << 700000n`;
-raising the cap is not decided.
+The size limit is V8's: 2^30 bits (`kMaxLengthBits`, node `deps/v8/src/objects/bigint.h` at
+05f8772096f), 16777216 digits on every target, wasm32 included, so C and JS on node refuse the same
+values. The rule is V8's too, a length known before the digits are computed, not whether the value would
+fit: a same-sign sum takes one digit more than its longer operand, so `(1n << 1073741823n) + 1n` raises
+`Maximum BigInt size exceeded` in node although 2^1073741823 + 1 has 2^30 bits (`objects/bigint.cc`
+`BigInt::Add`, `MutableBigInt::New`); the first port of the cap tested the carry instead and returned
+the sum. Corpus `bigintPastSizeLimitThrowsRangeError` prints thirteen edge lines (shift, sum, product,
+power, `asUintN`, `asIntN` at and past the cap) and the runner compares them across C, `--danger`, JS
+and ESM: identical on m1m, a candidate of tree `83b9c1bbb2dc` plus the cap change, 2026-11-28. Until
+then the limit was 10000 digits, what mbedtls's `MBEDTLS_MPI_MAX_LIMBS` allowed.
+
+What the cap costs and what it exposed, d87 (i7-8700K, Windows, shared, not a quiet window),
+2026-11-28, C `--release` against the same program on node in one job: a value at the cap is 128 MB,
+`1n << 1073741823n` takes 21 ms on both, and a copy duplicates it. With schoolbook division, Karatsuba
+multiplication and digit-at-a-time text, the port falls behind node as values grow (ms, C then node):
+
+| bits | `a * a` | `a / b`, b of half the bits | `a.toString()` | `BigInt(text)` |
+|---|---|---|---|---|
+| 256 000 | 1, 1 | 8, 0 | 96, 8 | 8, 3 |
+| 1 024 000 | 7, 10 | 124, 3 | 1539, 52 | 123, 23 |
+| 4 096 000 | 54, 41 | 1975, 59 | not run, 308 | not run, 179 |
+| 16 384 000 | 442, 198 | not run, 365 | not run, 1452 | not run, 711 |
+| 65 536 000 | 3853, 916 | not run, 1204 | not run, 10781 | not run, 5629 |
+
+node builds V8 with `v8_advanced_bigint_algorithms` (`tools/v8_gypfiles/features.gypi`): Burnikel-Ziegler
+division from 57 digits and Barrett above it, Toom-Cook from 193 digits and FFT from 1500,
+divide-and-conquer text both ways (thresholds in `deps/v8/src/bigint/bigint-internal.h`). Not measured:
+Linux, arm64, a quiet host.
 
 Checks that judge the port from outside it: `src/test/c/bigintKernelOracle.ms` compares the kernel
 with mbedtls, which it compiles itself as a test-only oracle; corpus `bigintOperationSweep` carries
