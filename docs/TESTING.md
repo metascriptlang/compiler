@@ -298,11 +298,14 @@ Convention, applied by `corpus/run.ms` and `guard/run.ms` alike:
   L51); run tests from the tree root.
 - Probing a `runtime/` or `std/` edit with the installed `msc`: build a private
   home that symlinks every entry of `~/.metascript` except the tree you replace.
-  A home missing `vendor` fails with `'stdint.h' file not found`. A build run from a tree root finds the bundle at
-  `~/.metascript/msc-toolchain` (`nativeToolchainPath`); with no bundle anywhere, a build asks to download its
-  host's published bundle into `<tree>/msc-toolchain` (`installBundle`; `--yes` or `MSC_AUTO_INSTALL_CC=1` accepts:
-  15 s to download, verify and build a hello on rtx, 2026-11-25), and refused it fails with
-  `native toolchain: not installed` and names `--cc=zig` and `--cc=<path>`. A host with no row in
+  A home missing `vendor` fails with `'stdint.h' file not found`. A build run from a tree root uses a bundle only when its `IDENTITY` is
+  the one the compiler pins (`implicitBundle`: `<tree>/msc-toolchain`, `~/.metascript/toolchains/<identity>`,
+  `~/.metascript/msc-toolchain`); with none, a build asks to download its host's published bundle into
+  `~/.metascript/toolchains/<identity>` (`installBundle`; `--yes` or `MSC_AUTO_INSTALL_CC=1` accepts), and refused it
+  fails with `native toolchain: not installed`, names `--cc=zig` and `--cc=<path>`, and, when a bundle of another
+  identity was found, that path and both identities (a Mac, 2026-11-28: `<tree>/msc-toolchain holds identity
+  80f4dcc31fcd…, but this msc pins 3c9cb34b9acc…`; accepted, it installed under `toolchains/3c9cb34b9acc…` and left
+  the other bundle untouched). A host with no row in
   `PUBLISHED_BUNDLES` fails with `no prepared toolchain bundle is published for host`. A header
   edit re-keys the object cache: after appending `#error` to
   `runtime/core/string.h`, a warm rebuild failed on it (measured 2026-09-19,

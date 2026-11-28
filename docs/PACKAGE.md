@@ -577,8 +577,8 @@ non-ASCII template contents, nested `${}` beyond the cases the reference's own t
 (raw binary only), `strip` (`Debug`, `DebugAndSymbols`), `compressDebug`, `extractToSeparateFile`,
 `addSection`, `setSectionAlignment`, `setSectionFlags` and `basename`. `getOutput()` is the file,
 `getOutputSeparatedDebug()` the `.debug` file beside it (null unless `extractToSeparateFile`). The
-tool is the `llvm-objcopy` of the native toolchain bundle (`$MSC_NATIVE_TOOLCHAIN`, the bundle
-beside the compiler, then `~/.metascript/msc-toolchain`); with no bundle it is `llvm-objcopy`, then
+tool is the `llvm-objcopy` of the native toolchain bundle (`$MSC_NATIVE_TOOLCHAIN`, else the bundle
+msc selects for a build: the one holding the identity its release pins); with no bundle it is `llvm-objcopy`, then
 `objcopy`, from `PATH`, and a build with neither stops naming both. The store key is the tool, the
 options and the content of the input, so an unchanged input is reused. `Elf` passes no output
 format (the tool keeps the input's), `Hex` is the tool's `ihex`, and the separate debug file is

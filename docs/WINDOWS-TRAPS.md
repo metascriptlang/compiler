@@ -58,7 +58,7 @@ Only relevant when the dev box is Windows. On macOS/Linux hosts, skip.
   own `command -v bash` is `/usr/bin/bash`. `C:\Windows\System32\bash.exe`, the WSL launcher, exists
   on the host, and Windows searches the system directory before `PATH`. Tests spawn `sh`.
 - **A test that moves `HOME` and `USERPROFILE` hides the prepared toolchain**, which msc finds under
-  `~/.metascript/msc-toolchain`, so it names the bundle in `MSC_NATIVE_TOOLCHAIN` first
+  `~/.metascript` (`msc-toolchain` or `toolchains/<identity>`), so it names the bundle in `MSC_NATIVE_TOOLCHAIN` first
   (`withCacheRootFixture` in `src/test/nativeBuildBoundary.ms`). `--cc=clang` is no way around it:
   the `clang` on `PATH` is Scoop's and prints `Target: x86_64-pc-windows-msvc`.
 - **A C driver that appends to a log opened in text mode writes CRLF.** The call log of the
