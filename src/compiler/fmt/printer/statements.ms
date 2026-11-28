@@ -108,7 +108,8 @@ function noteFollowers(stmts: Node[], stmt: Node): void {
 }
 
 function listDeclarator(s: Node): Node | null {
-	const inner = s.kind == NodeKind.ExportDecl ? (s.data as ExportDeclData).exportedDecl : s;
+	const bare = s.kind == NodeKind.DecoratedDecl ? (s.data as DecoratedDeclData).decoratedNode : s;
+	const inner = bare.kind == NodeKind.ExportDecl ? (bare.data as ExportDeclData).exportedDecl : bare;
 	return inner != null && inner.flags.has(NodeFlag.ContinuesList) ? inner : null;
 }
 

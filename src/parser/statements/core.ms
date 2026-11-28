@@ -2,7 +2,7 @@
 // Pattern: ~/projects/metascript/src/parser/parser.zig parseStatement()
 
 import { TokenKind, Token } from "../../lexer/token";
-import { Node, NodeKind, NodeFlag, FunctionDeclData, BlockStmtData, IfStmtData, BooleanLiteralData, ProgramData, createNode } from "../../ast/node";
+import { Node, NodeKind, NodeFlag, ExportDeclData, FunctionDeclData, BlockStmtData, IfStmtData, BooleanLiteralData, ProgramData, createNode } from "../../ast/node";
 import { ParserState, current, advance, peek, isAtEnd, consumeSemicolon, addError, synchronize, finishNode, finishOnce, finishAfter, finishToken, parenGroupThen, takeTrailingDecls, peekIndex, tokenAt, matchingParenIndex } from "../cursor";
 import { captureGenericTypeArgs } from "../generics";
 import { isGenericCallAhead } from "../typeAnnotation";
@@ -30,6 +30,11 @@ type NodesResult = Result<Node[], string>;
 function parseEmptyStmt(state: ParserState): NodeResult {
 	const token = advance(state);
 	return Result.ok(createNode(NodeKind.BlockStmt, { statements: [] }, token));
+}
+
+function isListedVariable(n: Node): boolean {
+	const decl = n.kind == NodeKind.ExportDecl ? (n.data as ExportDeclData).exportedDecl : n;
+	return decl != null && decl.kind == NodeKind.VariableDecl && decl.flags.has(NodeFlag.ContinuesList);
 }
 
 export function parseStatement(state: ParserState): NodeResult {
@@ -72,6 +77,7 @@ export function parseStatement(state: ParserState): NodeResult {
 
 	// Decorator / directive handling — before match to avoid try-in-match-arm limitation
 	if (token.kind == TokenKind.At) {
+		const decoratorsAt = state.position;
 		const decorators: Node[] = [];
 		while (!isAtEnd(state) && current(state).kind == TokenKind.At) {
 			const dec = try parseMacroInvocation(state);
@@ -84,12 +90,24 @@ export function parseStatement(state: ParserState): NodeResult {
 			finishNode(state, node);
 			return Result.ok(node);
 		}
+		const mark = state.trailingDecls.length;
 		const decl = try parseStatement(state);
 		const node = createNode(NodeKind.DecoratedDecl, {
 			decorators,
 			decoratedNode: decl,
 		}, token);
 		finishNode(state, node);
+		for (let i = mark; i < state.trailingDecls.length; i += 1) {
+			if (!isListedVariable(state.trailingDecls[i])) continue;
+			const resume = state.position;
+			state.position = decoratorsAt;
+			const again: Node[] = [];
+			while (current(state).kind == TokenKind.At) again.push(try parseMacroInvocation(state));
+			state.position = resume;
+			const follower = createNode(NodeKind.DecoratedDecl, { decorators: again, decoratedNode: state.trailingDecls[i] }, token);
+			follower.location = { ...state.trailingDecls[i].location };
+			state.trailingDecls[i] = follower;
+		}
 		return Result.ok(node);
 	}
 
