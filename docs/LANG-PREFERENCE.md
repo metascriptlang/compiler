@@ -1147,7 +1147,7 @@ APIs in checked `Result` APIs at the application boundary.
 | Header import / `extern` function, variable or constant | Match C names, types, calling convention and linkage. Extern binding is not a native implementation. |
 | Opaque/header-owned `extern struct ... from ...` | C owns the layout; a declared subset of fields does not define its size/order. Do not guess packing, bitfields or alignment. |
 | Fixed arrays / array parameters | Distinguish inline storage from a decayed pointer; include the API's actual length type. |
-| `@exportName` | Stable symbol on an eligible nongeneric module-level function with a body and C-compatible signature. |
+| `@exportName` | Stable symbol on an eligible nongeneric module-level function with a body and C-compatible signature, or on a module-level `let` (a `@threadLocal` one included) that C reads and writes by that name. |
 | Callback plus context pointer | Keep callback code and context valid until C unregisters/releases them. Capturing closures are not universal C function pointers. |
 | `Handle<T>` | Explicit managed retention: `retain` adds a count, `borrow` does not; `at` reconstructs a wrapper, `value` reads it, `take` consumes the hand-off. Copying the wrapper does not retain. |
 

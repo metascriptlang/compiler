@@ -53,9 +53,11 @@ Each cost a gate or a run. Cards named here live in the workspace compiler inbox
   too or keep the callee in C. That is why `runtime/bigint/bigint.c` keeps its fatal stops
   (`281287342dd`) and `runtime/promise/drain.c` keeps `msDrainUntilIdle` (stored as a raw function
   pointer by kept `msArmExitDrain`).
-- **`@exportName` is function-only** (`src/codegen/c/declarations.ms`): no data symbols, no
-  `_Noreturn`; `@inline` with it is refused. A `@threadLocal let` is mangled, so it cannot replace
-  `msErr`'s published thread-local slot; that one is `extern let` over the C variable.
+- **`@exportName` names a function or a module `let`** (`mangledGlobalName` in
+  `src/codegen/c/names.ms`): no `_Noreturn`; `@inline` with it is refused. A `@threadLocal let` can
+  carry a runtime slot's name (`msErr`), but under `--hcr` its module must be in the core image for
+  the kept C to link it, and the core group is chosen by `@compilerFunc` function externs only
+  (`hcrCoreModules`, `src/compiler/compile.ms`); not yet measured with a runtime slot.
 - **A body gives the Raiser a separate branch only through `when (raiser) { … } else { … }`.** A std
   routine that reaches a C extern the Raiser has no host bridge for breaks every macro that calls it.
   Example: `std/crypto/pure/secret.cms` `declassify`.

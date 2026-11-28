@@ -3187,6 +3187,55 @@ spawn`). Pipeline `src/test/c/threadLocalEmit.ms` 14 of 14 on rtx and d87. Under
 module emits the same `errno` lines and no slot (emitted C read on the Mac, the program not run
 through a reload). Not verified: a C variable that is not thread-local declared so, Android and iOS.
 
+#### An exported C name
+
+`@exportName("cName")` on a module-level function or `let` gives its C definition that name, so C
+code linked into the program calls the function, or reads and writes the variable, by it. The bare
+form `@exportName` keeps the declared name. On a `@threadLocal let` the name stays one copy per
+thread, so C declares it `extern _Thread_local`.
+
+```ts
+@exportName("appTally") export let tally: int32 = 5;
+@threadLocal @exportName("appMark") export let mark: int32;
+```
+
+The declaring module emits `int32_t appTally = (int32_t)5;` and `MS_THREAD_LOCAL int32_t appMark;`
+(each prefixed `MS_LIB_EXPORT`, which exports it from a library build and is empty otherwise; std
+modules leave it off), and a module that imports them declares `extern int32_t appTally;` and
+`extern MS_THREAD_LOCAL int32_t appMark;`. A computed initializer runs in the module's init under the
+same name. On JS the declaration and every reader take the name too, as for a function.
+
+Refused at the declaration, each with a message that names the case: a `const` (its readers use
+the value itself, so a C write would not reach them), an `extern let` or `extern const` (it binds a
+C name: write `from "c_name"`), a local declaration, more than one argument or one that is not a
+string literal, and on a `@threadLocal` an initializer. Not checked by the compiler, and refused by
+the C toolchain instead: two declarations with one C name (`ld.lld: error: duplicate symbol:
+probeDupName`), a name the runtime defines (`duplicate symbol: msErr`, or `redefinition of 'msErr'
+with a different type` when the types differ), and a name a header defines as a macro (`illegal
+initializer` for `errno`).
+
+Under `--hcr` a `let` of a reloadable module has no storage in its image: the reload engine keeps
+its slot under the export name, so MetaScript readers keep it across a reload, and C code in the
+image cannot link to the name. A std module's let that the runtime's C reads is outside the HCR core
+image unless an `@compilerFunc` extern of that module pulls it in, because the core group is chosen
+by those function bindings only (`hcrCoreModules`, `collectCFunctionNames` in
+`src/compiler/compile.ms`); not measured.
+
+Measured 2026-11-28 on candidates of `wt/std-ms-string-exportvar` over main `95e4cbb9a43`: pipeline
+`src/test/c/exportedModuleLetEmit.ms` 6 of 6 on rtx (Linux x86-64), 0 of 6 with the source before
+the change; `src/test/lang/exportSymbols.ms` 2 of 2 (an `extern let` of the C name reads and writes
+the same storage); corpus `exportedModuleLet` (a C file reads `tally` and a computed `doubled`, adds
+to `tally`, and 64 tasks each write their id through the module and read it back through C, then the
+reverse: `tasks 64 kept 64`) passes on c, danger, js, esm and the Raiser with identical output and
+under SAN on m1m (macOS arm64), and does not build on the installed `2146a812ad9`; guard
+`libraryExportsOnlyItsApi` (a library exports `guardLibraryTally`, a host reads 9 through ctypes, and
+a plain exported let stays hidden) passes on rtx and fails to build on `2146a812ad9`; hcr
+`hcrThreadLocalExported` (the `hcrThreadLocal` fixture with the variable exported as `hcrTlsHits`:
+values kept across a reload, a type change rejected naming `logic::hcrTlsHits`) and `hcrThreadLocal`
+pass on m1m and on d87 (Windows x64), where the pipeline test, the lang test and the corpus program
+(c, danger, js, esm, Raiser) pass too and the three toolchain refusals read the same. Not verified: a library build on Windows, an exported thread-local in a library build on any
+platform, Android and iOS, and the HCR core-image case above.
+
 #### An immutable module const is shared (SHARE without atomics)
 
 A module const the checker judges immutable is one object every thread sees: an actor may keep it in
@@ -3406,6 +3455,7 @@ extern function ok<T>(val: T): Result<T, any>;
 | `@comptime` | block, function | Evaluate a block, or every call of the function, while compiling; see [docs/LANG-METAPROGRAMMING.md](LANG-METAPROGRAMMING.md) "`@comptime` functions" | Verified on C and JS (2026-10-03) |
 | `@emit("...")` | statement | Inline raw C/JS code into output | PLANNED |
 | `@inline` | module-level function, extension, operator, or a method, accessor, constructor or static method of a class | C gives every module that calls the routine its own `static inline` copy, so the C compiler can inline it without LTO; see [`@inline`](#inline) | Verified on C, JS and Raiser (2026-10-05; constructor and static method 2026-11-06; of a generic class 2026-11-08; instance method and accessor 2026-11-28) |
+| `@exportName("cName")` | module-level function with a body, module-level `let` (a `@threadLocal` one included) | The C definition takes that name instead of the module-qualified one, with external linkage, and every reference in another module uses it; the bare form keeps the declared name; in a library build (`--app=lib`) a project module's symbol is exported; see [An exported C name](#an-exported-c-name) | let: Verified on C (Linux, macOS, Windows), JS, ESM and the Raiser (2026-11-28) |
 | `@noinline` | function, or a method, accessor, constructor or static method of a class | Keep the routine out of line on the C backend (`__attribute__((noinline))` on its prototype and definition, on every instance of a generic one); the JS backend emits it unchanged; anything else is an error ("@noinline applies to a function, not to 'x'", on a class member the `@inline` refusals below), and so is a routine marked both `@inline` and `@noinline` | Verified on C and JS (2026-10-05; class members and generic instances 2026-11-28) |
 | `@threadLocal` | module-level `let` without an initializer, or an `extern let` | Every thread has its own copy, zero when the thread starts; on JS, which has one thread, it is a module `let`; see [A thread-local module let](#a-thread-local-module-let) | Verified on C (Linux, macOS), JS, ESM and the Raiser (2026-11-19) |
 
