@@ -20,6 +20,7 @@ import { SymbolKind, Symbol, Type, CallingConvention, AttachedOp } from "../ast/
 import { ctorRoutineOf, isSecondaryCtorRoutine, ctorBodiesOf, ctorVariantsOf } from "./ctorRoutine";
 import { DispatchRegistry, DispMethodEntry, dispatchEntryFor, dispatchOverridesFor } from "./context";
 import { instanceArgsOf, sameInstanceArgs } from "./instantiate";
+import { flowStart, flowStop } from "../compiler/flows";
 import { lowerOracleOn, lowerSymKeyOf, recordUnitFacts } from "../compiler/transam/lowerReads";
 import { settleReachRows } from "./reachRows";
 
@@ -1008,17 +1009,15 @@ function rowUnits(graph: ModuleGraph, programs: Node[], paths: string[], entryPa
 	return units;
 }
 
-function checkReachRows(graph: ModuleGraph, programs: Node[], paths: string[], entryPath: string, isTest: boolean, walkMs: number): void {
+function checkReachRows(graph: ModuleGraph, programs: Node[], paths: string[], entryPath: string, isTest: boolean): void {
 	_rowKeys = new HashMap<Symbol, string>();
 	rowRanks();
-	const extractStart = performance.now();
+	const fExtract = flowStart();
 	const rows = rowUnits(graph, programs, paths, entryPath, isTest);
-	const settleStart = performance.now();
+	flowStop("b.reachRows.extract", fExtract);
+	const fSettle = flowStart();
 	const settled = settleReachRows(rows, paths, entryPath);
-	const settleMs = performance.now() - settleStart;
-	let rowCount = 0;
-	for (const unit of rows) rowCount += unit.length;
-	console.error(`reach rows: ${rowCount} rows, tree walk ${walkMs} ms, extract ${settleStart - extractStart} ms, settle from rows ${settleMs} ms`);
+	flowStop("b.reachRows.settle", fSettle);
 	const syms = new HashSet<string>();
 	const declared = new HashSet<string>();
 	for (const sym of _aliveSet._syms) {
@@ -1076,7 +1075,6 @@ export function computeAliveSet(
 	sourceDependenciesOnly: boolean = false,
 	compileTimeModules: string[] = [],
 ): AliveSet {
-	const walkStart = performance.now();
 	_sourceDependenciesOnly = sourceDependenciesOnly;
 	_compileTimeModules = new HashSet<string>();
 	for (const path of compileTimeModules) _compileTimeModules.add(path);
@@ -1186,7 +1184,7 @@ export function computeAliveSet(
 	while (markAliveGlobalDestroys(graph.dispatchRegistry, globalDestroys)) markImportedModulesAlive(graph);
 	if (_immortalizes || _imageModules.size > 0) markReachWalks(graph.dispatchRegistry);
 	if (lowerOracleOn() && !_sourceDependenciesOnly && !rootModulesOnly && exportRootModules.length == 0 && imageModules.length == 0) {
-		checkReachRows(graph, programs, paths, entryPath, isTest, performance.now() - walkStart);
+		checkReachRows(graph, programs, paths, entryPath, isTest);
 	}
 	return takeReachability();
 }
