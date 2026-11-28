@@ -48,3 +48,56 @@ export class Slot<T> {
 		return this.held;
 	}
 }
+
+export class Shape {
+	side: number = 2;
+
+	@inline
+	area(): number {
+		return this.side * this.side;
+	}
+
+	@inline
+	get name(): string {
+		return "shape";
+	}
+}
+
+export class Square extends Shape {
+	@inline
+	area(): number {
+		return super.area() + 1;
+	}
+
+	@inline
+	get name(): string {
+		return "square";
+	}
+}
+
+export class Tile extends Square {
+	get name(): string {
+		return "tile";
+	}
+}
+
+export class Bytes {
+	data: number[] = [0, 0, 0, 0, 0];
+
+	get length(): number {
+		return this.data.length;
+	}
+
+	@inline
+	fill(value: number, begin: number = 0, end: number = this.length): Bytes {
+		for (let i = begin; i < end; i++) this.data[i] = value;
+		return this;
+	}
+}
+
+export class CheckedBytes extends Bytes {
+	fill(value: number, begin: number = 0, end: number = this.length): Bytes {
+		if (!(begin >= 0 && end <= this.length)) throw new RangeError(`out of range: ${begin}..${end}`);
+		return super.fill(value + 10, begin, end);
+	}
+}
