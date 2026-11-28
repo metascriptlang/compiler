@@ -106,3 +106,24 @@ test "a struct parameter whose callee in a module lowered later writes nothing i
 	assert !entryOf(b, "twice").startsWith("p = msValCopy_"), entryOf(b, "twice");
 	assert entryOf(a, "readsAfter").startsWith("p = msValCopy_"), entryOf(a, "readsAfter");
 }
+
+// The corpus program refCellWriteLeavesAStructParamUncopiedOnJs: `fill` writes its `ref` parameter, which JS reads as `out[0][out[1]]`.
+const LEVELS = "struct L { levels: Vec<int32>; }\nfunction fill(n: int32, ref out: Vec<int32>): void { out.push(n); }\n"
+	+ "function slots(this l: L, n: int32): Vec<int32> { let out: Vec<int32> = []; fill(l.levels[n], out); return out; }\n"
+	+ "let gl: L = { levels: [2, 3] };\nfunction written(this l: L): int32 { fill(9, gl.levels); return l.levels.length as int32; }\n"
+	+ "const l: L = { levels: [2, 3] };\nconsole.log(`${l.slots(1).length} ${gl.written()}`);\n";
+
+test "a struct parameter of a routine that fills its own local through a ref callee is not copied on entry" {
+	const dir = `${cwd()}/out/valueParamCopy-levels-${performance.now().toString()}`;
+	ensureDir(dir);
+	assert writeFile(`${dir}/main.ms`, LEVELS).ok;
+	const built = build(dir, ["build", "main.ms", "--target=js", `--output=${dir}/main.js`]);
+	assert built == "", built;
+	const js = readFile(`${dir}/main.js`);
+	assert js.ok;
+	if (!js.ok) return;
+	assert !entryOf(js.value, "slots").startsWith("l = msValCopy_"), entryOf(js.value, "slots");
+	assert entryOf(js.value, "written").startsWith("l = msValCopy_"), entryOf(js.value, "written");
+	const r = execFileCapture("node", [`${dir}/main.js`]);
+	assert r.ok && r.value.trim() == "1 2", r.ok ? r.value : r.error.errorOutput;
+}
