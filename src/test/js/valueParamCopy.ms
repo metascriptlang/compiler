@@ -1,6 +1,6 @@
 import { compileToJS } from "../helpers";
 import { cwd, env, execFileCapture } from "std/process";
-import { ensureDir, readFile, writeFile } from "std/fs";
+import { ensureDir, readDir, readFile, writeFile } from "std/fs";
 
 const VEC2 = "struct Vec2 { x: float32; y: float32; }\nfunction vec2(x: float32, y: float32): Vec2 { return { x: x, y: y }; }\nfunction sum(x: float32, y: float32): float32 { return x + y; }\n";
 
@@ -126,4 +126,40 @@ test "a struct parameter of a routine that fills its own local through a ref cal
 	assert entryOf(js.value, "written").startsWith("l = msValCopy_"), entryOf(js.value, "written");
 	const r = execFileCapture("node", [`${dir}/main.js`]);
 	assert r.ok && r.value.trim() == "1 2", r.ok ? r.value : r.error.errorOutput;
+}
+
+// The corpus program refElementStoreLeavesTheCallersStructUncopied, built on both backends: `fill` stores into an
+// element through its `ref` parameter, which `slots` points at its own local and `written` at the module variable.
+function builtProgram(name: string, args: string[]): string {
+	const dir = `${cwd()}/out/valueParamCopy-${name}-${performance.now().toString()}`;
+	ensureDir(dir);
+	const source = readFile(`${cwd()}/src/test/corpus/programs/refElementStoreLeavesTheCallersStructUncopied.ms`);
+	if (!source.ok || !writeFile(`${dir}/main.ms`, source.value).ok) return "";
+	const built = build(dir, args);
+	return built == "" ? dir : "";
+}
+
+test "an element store through a ref parameter copies the caller's struct on JS only where it lands in its source" {
+	const dir = builtProgram("elementjs", ["build", "main.ms", "--target=js", "--output=main.js"]);
+	assert dir != "";
+	const js = readFile(`${dir}/main.js`);
+	assert js.ok;
+	if (!js.ok) return;
+	assert !entryOf(js.value, "slots").startsWith("l = msValCopy_"), entryOf(js.value, "slots");
+	assert !entryOf(js.value, "rowEnd").startsWith("l = msValCopy_"), entryOf(js.value, "rowEnd");
+	assert entryOf(js.value, "written").startsWith("l = msValCopy_"), entryOf(js.value, "written");
+}
+
+test "a pure reader whose chain stores through a ref parameter into its own local copies no struct on C" {
+	const dir = builtProgram("elementc", ["build", "main.ms", "--emit=c"]);
+	assert dir != "";
+	const emitted = readDir(`${dir}/out/debug`).filter((name: string): boolean => name.endsWith("mainOms.c"));
+	assert emitted.length == 1, emitted.join(" ");
+	if (emitted.length != 1) return;
+	const c = readFile(`${dir}/out/debug/${emitted[0]}`);
+	assert c.ok;
+	if (!c.ok) return;
+	const copies = c.value.split("\n").filter((line: string): boolean => line.contains("OmsCopy((&(")).map((line: string): string => line.trim());
+	assert !copies.some((line: string): boolean => line.contains("shaped__") && line.contains("mainOms).layout")), copies.join("\n");
+	assert !copies.some((line: string): boolean => line.contains("(&(l__") && line.endsWith("mainOms)));")), copies.join("\n");
 }
