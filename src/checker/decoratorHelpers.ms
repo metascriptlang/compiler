@@ -1,6 +1,6 @@
 // Decorator accessor helpers — returns only primitives to avoid DRC cross-module Node lifecycle bugs.
 
-import { Node, NodeKind, Symbol, SymbolKind, DecoratedDeclData, ExprStmtData, MacroInvocationData, StringLiteralData, FunctionDeclData, ExternDeclData, MethodDeclData, ConstructorDeclData, ExportDeclData, PropertyDeclData, BuiltinKind, backEdges } from "../ast/node";
+import { Node, NodeKind, NodeFlag, Symbol, SymbolKind, DecoratedDeclData, ExprStmtData, MacroInvocationData, StringLiteralData, FunctionDeclData, ExternDeclData, MethodDeclData, ConstructorDeclData, ExportDeclData, PropertyDeclData, BuiltinKind, backEdges } from "../ast/node";
 import { markUsedIn, CheckerContext, sgRecordSym, addError, findExportedSymbol } from "./context";
 import { lookupSymbol, routineFlagSet, RoutineFlag } from "./symbol";
 import { findChar } from "../utils/string";
@@ -147,16 +147,19 @@ export function decoratorNamed(decorators: Node[], name: string): Node | null {
 }
 
 export function inlineMemberMisuse(dec: Node, member: Node, ownerKind: SymbolKind): string {
-	if ((dec.data as MacroInvocationData).macroArgs.length > 0) return "@inline takes no arguments";
+	const md = dec.data as MacroInvocationData;
+	const mark = "@" + md.macroName;
+	if (md.macroArgs.length > 0) return mark + " takes no arguments";
 	const ctor = member.kind == NodeKind.ConstructorDecl;
-	const staticMethod = member.kind == NodeKind.MethodDecl && (member.data as MethodDeclData).methodIsStatic;
-	if ((!ctor && !staticMethod) || ownerKind != SymbolKind.Class) return "@inline applies to a module-level function, a static method or a constructor of a class";
+	if ((!ctor && member.kind != NodeKind.MethodDecl) || ownerKind != SymbolKind.Class) return mark + " applies to a module-level function, or a method, accessor or constructor of a class";
 	if (ctor) {
 		const cd = member.data as ConstructorDeclData;
-		if (cd.ctorBody == null || routineFlagSet(cd.ctorFlags).has(RoutineFlag.Overload)) return "@inline goes on the constructor implementation, the one with a body";
+		if (cd.ctorBody == null || routineFlagSet(cd.ctorFlags).has(RoutineFlag.Overload)) return mark + " goes on the constructor implementation, the one with a body";
 	} else {
-		const md = member.data as MethodDeclData;
-		if (md.methodBody == null || routineFlagSet(md.methodFlags).has(RoutineFlag.Extern)) return "@inline needs a function with a body";
+		const method = member.data as MethodDeclData;
+		const flags = routineFlagSet(method.methodFlags);
+		if (flags.has(RoutineFlag.Overload)) return mark + " goes on the method implementation, the one with a body";
+		if (method.methodBody == null || member.flags.has(NodeFlag.Abstract) || flags.has(RoutineFlag.Extern) || (method.nativeName != null && method.nativeName != "")) return mark + " needs a function with a body";
 	}
 	return "";
 }

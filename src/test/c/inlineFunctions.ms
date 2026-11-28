@@ -183,6 +183,130 @@ test "a plain function stays one definition in its own module" {
 	assert !defines(main, "plain");
 }
 
+const METHOD_LIB_PATH = "test/inlineMethods/lib.ms";
+const METHOD_OTHER_PATH = "test/inlineMethods/other.ms";
+const METHOD_MAIN_PATH = "test/inlineMethods/main.ms";
+
+const METHOD_LIB = `export class Meter {
+	n: int32 = 0;
+
+	@inline
+	add(k: int32): int32 {
+		this.n = this.n + k;
+		return this.n;
+	}
+
+	@inline
+	get doubled(): int32 {
+		return this.n * 2;
+	}
+
+	@inline
+	set reading(v: int32) {
+		this.n = v;
+	}
+
+	@noinline
+	cold(): int32 {
+		return this.n - 1;
+	}
+}
+
+export class Slot<T> {
+	held: T;
+
+	constructor(held: T) {
+		this.held = held;
+	}
+
+	@inline
+	value(): T {
+		return this.held;
+	}
+}
+`;
+
+const METHOD_OTHER = `import { Meter } from "./lib";
+
+export function fromOther(m: Meter): int32 {
+	m.reading = m.add(1);
+	return m.doubled;
+}
+`;
+
+const METHOD_MAIN = `import { Meter, Slot } from "./lib";
+import { fromOther } from "./other";
+
+const m = new Meter();
+m.reading = 4;
+console.log(m.add(2), m.doubled, m.cold(), fromOther(m), new Slot<string>("s").value());
+`;
+
+function emittedMethods(): string {
+	const entries: MapEntry[] = [
+		{ entryPath: METHOD_LIB_PATH, entrySource: METHOD_LIB },
+		{ entryPath: METHOD_OTHER_PATH, entrySource: METHOD_OTHER },
+		{ entryPath: METHOD_MAIN_PATH, entrySource: METHOD_MAIN },
+	];
+	return compileProjectToC(entries, METHOD_MAIN_PATH);
+}
+
+function definitionLine(unit: string, routine: string): string {
+	for (const line of unit.split("\n")) {
+		if (line.contains(routine) && line.endsWith(") {")) return line;
+	}
+	return "";
+}
+
+test "an @inline instance method, getter and setter are defined static inline in every module that calls them" {
+	const cCode = emittedMethods();
+	assert !cCode.startsWith("ERROR"), cCode;
+	const main = moduleC(cCode, "main");
+	const other = moduleC(cCode, "other");
+	assert main != "" && other != "";
+	for (const routine of ["Meter_add", "Meter_get_doubled", "Meter_set_reading"]) {
+		assert definesStaticInline(main, routine), routine;
+		assert definesStaticInline(other, routine), routine;
+		assert !defines(moduleC(cCode, "lib"), routine), routine;
+	}
+	assert definitionLine(main, "Slot_value_").startsWith("static inline "), main;
+}
+
+test "an @noinline instance method keeps one out-of-line definition with the attribute" {
+	const cCode = emittedMethods();
+	assert !cCode.startsWith("ERROR"), cCode;
+	assert definitionLine(moduleC(cCode, "lib"), "Meter_cold__").startsWith("__attribute__((noinline)) "), moduleC(cCode, "lib");
+	assert !defines(moduleC(cCode, "main"), "Meter_cold");
+}
+
+const SHAPES = `class Shape {
+	side: int32 = 2;
+	BASE_AREA
+	BASE_NAME
+}
+class Square extends Shape {
+	OVER_AREA
+	OVER_NAME
+}
+function show(s: Shape): string { return \`\${s.name} \${s.area()}\`; }
+console.log(show(new Square()));
+`;
+
+function shapes(baseArea: string, overArea: string, baseName: string, overName: string): string {
+	return refusal(SHAPES.replace("BASE_AREA", baseArea + "area(): int32 { return this.side * this.side; }")
+		.replace("OVER_AREA", overArea + "area(): int32 { return this.side * 10; }")
+		.replace("BASE_NAME", baseName + "get name(): string { return \"shape\"; }")
+		.replace("OVER_NAME", overName + "get name(): string { return \"square\"; }"));
+}
+
+test "@inline is refused on a method an override reaches, on either side, naming the other side" {
+	assert shapes("", "", "", "") == "";
+	assert shapes("@noinline ", "@noinline ", "", "") == "";
+	assert shapes("@inline ", "", "", "").contains("'Square.area' overrides 'Shape.area'; an @inline method cannot override or be overridden");
+	assert shapes("", "@inline ", "", "").contains("'Square.area' overrides 'Shape.area'; an @inline method cannot override or be overridden");
+	assert shapes("", "", "@inline ", "").contains("'Square.get name' overrides 'Shape.get name'; an @inline method cannot override or be overridden");
+}
+
 function refusal(source: string): string {
 	const c = compileToC(source);
 	return c.ok ? "" : c.error;
@@ -197,16 +321,22 @@ function addOne(n: int32): int32 {
 test "@inline is refused on anything but a module-level function" {
 	const rows = [
 		`function outer(k: int32): int32 {\n\t@inline\n\tfunction inner(n: int32): int32 { return n + k; }\n\treturn inner(3);\n}\nconsole.log(outer(4));\n`,
-		`class A {\n\t@inline\n\tm(n: int32): int32 { return n + 1; }\n}\nconsole.log(new A().m(4));\n`,
 		`@inline\nconst k: int32 = 4;\nconsole.log(k);\n`,
 	];
 	for (const row of rows) assert refusal(row).contains("@inline applies to a module-level function"), row;
 }
 
-test "@inline on a class member takes a static method or the constructor implementation" {
+test "@inline on a class member takes a method, an accessor or the constructor implementation" {
 	assert refusal(`class G<T> {\n\tv: T;\n\t@inline\n\tconstructor(v: T) { this.v = v; }\n}\nconsole.log(new G<int32>(4).v);\n`) == "";
 	assert refusal(`class S {\n\tv: number = 0;\n\t@inline\n\tconstructor(v: number);\n\tconstructor(v: number | string) { this.v = 1; }\n}\nconsole.log(new S(4).v);\n`).contains("@inline goes on the constructor implementation");
 	assert refusal(`class K {\n\t@inline\n\tstatic f(n: int32): int32 { return n + 1; }\n}\nconsole.log(K.f(4));\n`) == "";
+	assert refusal(`class A {\n\t@inline\n\tm(n: int32): int32 { return n + 1; }\n}\nconsole.log(new A().m(4));\n`) == "";
+	assert refusal(`class A {\n\tn: int32 = 1;\n\t@inline\n\tget v(): int32 { return this.n; }\n\t@inline\n\tset v(x: int32) { this.n = x; }\n}\nconst a = new A();\na.v = 3;\nconsole.log(a.v);\n`) == "";
+	assert refusal(`class O {\n\t@inline\n\tm(x: int32): int32;\n\tm(x: int32 | string): int32 { return 1; }\n}\nconsole.log(new O().m(2));\n`).contains("@inline goes on the method implementation");
+	assert refusal(`abstract class B {\n\t@inline\n\tabstract m(): int32;\n}\nclass C extends B {\n\tm(): int32 { return 1; }\n}\nconsole.log(new C().m());\n`).contains("@inline needs a function with a body");
+	assert refusal(`class G {\n\t@inline\n\tpick<T>(v: T): T { return v; }\n}\nconsole.log(new G().pick<int32>(4));\n`).contains("@inline on a generic method is not supported");
+	assert refusal(`actor Counter {\n\tn: int32 = 0;\n\t@inline\n\tbump(): int32 { this.n += 1; return this.n; }\n}\nconsole.log(1);\n`).contains("@inline applies to a module-level function, or a method, accessor or constructor of a class");
+	assert refusal(`class A {\n\t@inline @noinline\n\tget v(): int32 { return 1; }\n}\nconsole.log(new A().v);\n`).contains("'get v' cannot be both @inline and @noinline");
 }
 
 test "@inline needs a body, takes no arguments and exports no C symbol" {

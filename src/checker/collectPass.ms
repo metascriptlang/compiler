@@ -383,11 +383,27 @@ function acceptsInlineMember(ctx: CheckerContext, dd: DecoratedDeclData, ownerKi
 	const dec = decoratorNamed(dd.decorators, "inline");
 	if (dec == null || dd.decoratedNode == null) return false;
 	let problem = inlineMemberMisuse(dec, dd.decoratedNode, ownerKind);
-	if (problem == "" && dd.decoratedNode.kind == NodeKind.MethodDecl && isGenericFn((dd.decoratedNode.data as MethodDeclData).methodFlags)) problem = "@inline on a generic static method is not supported: write it as a module-level @inline function";
+	if (problem == "" && dd.decoratedNode.kind == NodeKind.MethodDecl && isGenericFn((dd.decoratedNode.data as MethodDeclData).methodFlags)) problem = "@inline on a generic method is not supported: write it as a module-level @inline function";
 	if (decoratorNamed(dd.decorators, "exportName") != null) problem = "@inline puts a copy in every module that calls it, so it has no single C symbol to export";
+	if (problem == "" && decoratorNamed(dd.decorators, "noinline") != null) problem = `'${memberName(dd.decoratedNode)}' cannot be both @inline and @noinline`;
 	if (problem == "") return true;
 	addError(ctx, problem, dec.location.line, dec.location.column);
 	return false;
+}
+
+function keepsMemberOutOfLine(ctx: CheckerContext, dd: DecoratedDeclData, ownerKind: SymbolKind): boolean {
+	const dec = decoratorNamed(dd.decorators, "noinline");
+	if (dec == null || dd.decoratedNode == null || decoratorNamed(dd.decorators, "inline") != null) return false;
+	const problem = inlineMemberMisuse(dec, dd.decoratedNode, ownerKind);
+	if (problem == "") return true;
+	addError(ctx, problem, dec.location.line, dec.location.column);
+	return false;
+}
+
+function memberName(member: Node): string {
+	if (member.kind != NodeKind.MethodDecl) return "constructor";
+	const name = (member.data as MethodDeclData).methodName;
+	return member.flags.has(NodeFlag.Accessor) ? name.slice(0, 3) + " " + name.slice(4) : name;
 }
 
 function inlineMisuse(md: MacroInvocationData, dd: DecoratedDeclData): string {
@@ -960,10 +976,15 @@ function collectClassMethod(ctx: CheckerContext, classSym: Symbol, className: st
 	let throws = false;
 	let methodNode: Node | null = null;
 	let inlined = false;
-	if (member.kind == NodeKind.DecoratedDecl) inlined = acceptsInlineMember(ctx, member.data as DecoratedDeclData, classSym.symbolKind);
-	if (inlined && classMemberDecl(member).kind == NodeKind.ConstructorDecl) {
+	let keptOutOfLine = false;
+	if (member.kind == NodeKind.DecoratedDecl) {
+		inlined = acceptsInlineMember(ctx, member.data as DecoratedDeclData, classSym.symbolKind);
+		keptOutOfLine = keepsMemberOutOfLine(ctx, member.data as DecoratedDeclData, classSym.symbolKind);
+	}
+	if ((inlined || keptOutOfLine) && classMemberDecl(member).kind == NodeKind.ConstructorDecl) {
 		const cd = classMemberDecl(member).data as ConstructorDeclData;
-		cd.ctorFlags = cd.ctorFlags == "" ? "inline" : cd.ctorFlags + "|inline";
+		const flag = inlined ? "inline" : "noinline";
+		cd.ctorFlags = cd.ctorFlags == "" ? flag : cd.ctorFlags + "|" + flag;
 	}
 	if (member.kind == NodeKind.MethodDecl) {
 		methodNode = member;
@@ -1056,6 +1077,7 @@ function collectClassMethod(ctx: CheckerContext, classSym: Symbol, className: st
 	}
 	if (throws) setFlag(methodSym, SymbolFlag.Throws);
 	if (inlined) setFlag(methodSym, SymbolFlag.Inline);
+	if (keptOutOfLine) setFlag(methodSym, SymbolFlag.NoInline);
 	// Extern class methods → NativeMethod flag (don't set ExtCall, keep as native member call)
 	if (isExternClass) {
 		setFlag(methodSym, SymbolFlag.NativeMethod);

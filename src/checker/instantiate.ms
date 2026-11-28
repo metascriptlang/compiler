@@ -1277,6 +1277,7 @@ export function instantiateGenericFunction(sym: Symbol, params: Type[], concrete
 	instSym.instantiatedFrom = sym;
 	if (hasFlag(sym, SymbolFlag.Borrow)) setFlag(instSym, SymbolFlag.Borrow);
 	if (hasFlag(sym, SymbolFlag.IteratorHelper)) setFlag(instSym, SymbolFlag.IteratorHelper);
+	if (hasFlag(sym, SymbolFlag.NoInline)) setFlag(instSym, SymbolFlag.NoInline);
 	if (isAsyncFunctionNode(cloned)) setFlag(instSym, SymbolFlag.Async);
 	cacheInstance(host.procInstCache, sym, instSym, dedup.params, dedup.types);
 	cloned.resolvedSym = instSym;
@@ -1728,6 +1729,7 @@ function instanceCtorDecl(ctorNode: Node, classSym: Symbol, instSym: Symbol, nam
 		ctorSym.symbolType.callConv = CallingConvention.CcInline;
 		ctorDeclNode.nodeType.callConv = CallingConvention.CcInline;
 	}
+	if (hasFlag(ctorNode.resolvedSym, SymbolFlag.NoInline)) setFlag(ctorSym, SymbolFlag.NoInline);
 	ctorSym.instanceArgs = types;
 	ctorSym.instanceParams = params;
 

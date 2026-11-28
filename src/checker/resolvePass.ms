@@ -3337,6 +3337,7 @@ function resolveConstructorType(member: Node, sym: Symbol, ctx: CheckerContext):
 			routine.symbolType.callConv = CallingConvention.CcInline;
 			member.nodeType.callConv = CallingConvention.CcInline;
 		}
+		if (routineFlagSet(cd.ctorFlags).has(RoutineFlag.NoInline)) setFlag(routine, SymbolFlag.NoInline);
 		return;
 	}
 	const declaring = sym.declNode;
