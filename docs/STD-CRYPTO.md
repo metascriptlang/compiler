@@ -90,11 +90,13 @@ Cost of the pin on rtx, tree `0d21c5c1438e` plus the renamed test: 77 ms on C an
 |---|---|---|
 | AES-GCM seal 64 B / 16 KiB | 0.99 / 1.00 | 0.96 / 1.00 |
 | ChaCha20-Poly1305 seal 64 B / 16 KiB | 1.08 / 1.00 | 1.01 / 1.02 |
-| Ed25519 sign / verify | 0.92 / 0.93 | 0.86 / 0.91 |
-| X25519 shared secret | 1.26–1.30 | 1.16 |
+| Ed25519 sign / verify | 0.60 / 0.53 | 0.78 / 0.75 |
+| X25519 shared secret | 0.68–0.69 | 0.93 |
 | BLAKE2b 64 B / 16 KiB | 0.87 / 1.00 | 0.62 / 0.49 |
 
-X25519 is the one operation slower than the vendor (Monocypher) on both machines. The window reserved every core, but the load averages at start still carried earlier jobs (m1m 12.8, rtx 13.6 over one minute).
+The window reserved every core, but the load averages at start still carried earlier jobs (m1m 12.8, rtx 13.6 over one minute).
+
+The Ed25519 and X25519 rows are from 2026-11-28, tree `dd195e8fcf3a`, after the 51-bit field of 2026-11-24; on 2026-11-08 they read 0.92 / 0.93 and 1.26–1.30 on m1m, 0.86 / 0.91 and 1.16 on rtx. Same bench, three runs a host from one candidate, no quiet window (load 15.7 on m1m's 8 cores, 12.8 on rtx's 32); the runs agreed within 2%. On m1m the port takes 20.0 us to sign, 51.8 us to verify and 45.6 us for a shared secret against Monocypher's 33.4, 97.3 and 66.5; on rtx 16.6, 44.9 and 38.5 against 21.3, 60.1 and 41.5.
 
 ### At `--release`, the build an application ships
 
