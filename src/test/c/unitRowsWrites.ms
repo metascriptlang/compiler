@@ -178,3 +178,71 @@ test "a view-returning library routine whose return path changes moves the libra
 	assert ownRows(secondLib, "pick").some((r: string): boolean => r.startsWith("S\t") && r.includes("F:second")), `the second field is the return path: ${ownRows(secondLib, "pick").join("|")}`;
 	assert firstMain.join("|") == secondMain.join("|"), `the importer's rows carry no slot of the callee: ${firstMain.join("|")} ## ${secondMain.join("|")}`;
 }
+
+test "a library routine that starts to write a module variable gives the library a globals row and leaves its importer's" {
+	const quietDir = project("globals", [["lib.ms", GLOBAL_LIB(false)], ["main.ms", GLOBAL_MAIN]]);
+	assert build(quietDir), "the reading library builds";
+	const quietLib = unitRowLines(quietDir, "globals", "/lib.ms");
+	const quietMain = unitRowLines(quietDir, "globals", "/main.ms");
+	const loudDir = project("globals", [["lib.ms", GLOBAL_LIB(true)], ["main.ms", GLOBAL_MAIN]]);
+	assert build(loudDir), "the writing library builds";
+	const loudLib = unitRowLines(loudDir, "globals", "/lib.ms");
+	const loudMain = unitRowLines(loudDir, "globals", "/main.ms");
+	assert quietLib.filter((r: string): boolean => r.startsWith("G\t")).length == 0, `a library that only reads populates nothing: ${quietLib.join("|")}`;
+	assert loudLib.some((r: string): boolean => r.startsWith("G\tG:") && r.includes("|total|") && r.endsWith("\t1")), `the written variable is a row with its type and that it frees nothing: ${loudLib.join("|")}`;
+	assert quietMain.join("|") == loudMain.join("|"), `the importer's rows name no variable of the library: ${quietMain.join("|")} ## ${loudMain.join("|")}`;
+}
+
+const HOOK_LIB = (hooked: boolean): string => `export class Box { s: string = ""; }
+${hooked ? "export function onDestroy(this b: Box): void { console.log(\"bye\"); }\n" : ""}`;
+
+const HOOK_MAIN = `import { Box } from "./lib";
+function make(): string {
+	const b = new Box();
+	return b.s;
+}
+console.log(make());
+`;
+
+test "an importer records the hook list of a type a library declares hooks for" {
+	const bareDir = project("hooks", [["lib.ms", HOOK_LIB(false)], ["main.ms", HOOK_MAIN]]);
+	assert build(bareDir), "the library without a hook builds";
+	const bare = readsOf(bareDir, "/main.ms").filter((r: string): boolean => r.startsWith("hookList\t"));
+	const hookedDir = project("hooks", [["lib.ms", HOOK_LIB(true)], ["main.ms", HOOK_MAIN]]);
+	assert build(hookedDir), "the library with a hook builds";
+	const hooked = readsOf(hookedDir, "/main.ms").filter((r: string): boolean => r.startsWith("hookList\t"));
+	assert bare.some((r: string): boolean => r.includes("Box")) && hooked.some((r: string): boolean => r.includes("Box")), `main reads the hooks of Box: ${bare.join("|")} ## ${hooked.join("|")}`;
+	assert bare.join("|") != hooked.join("|"), `the hook list moves the read: ${bare.join("|")}`;
+}
+
+function holderIdFree(row: string): boolean {
+	for (let at = row.indexOf("@"); at >= 0; at = row.indexOf("@", at + 1)) {
+		const next = row.charAt(at + 1);
+		if (next >= "0" && next <= "9") return false;
+	}
+	return true;
+}
+
+const EACH_LIB = `export class Box { s: string = ""; }
+export function each(xs: Box[], f: () => void): number {
+	let n = 0;
+	for (const b of xs) {
+		f();
+		n += b.s.length;
+	}
+	return n;
+}
+`;
+
+test "the contract an importer reads names its slot holders by type, not by registration number" {
+	const main = "import { Box, each } from \"./lib\";\nconsole.log(each([new Box()], (): void => { console.log(\"x\"); }));\n";
+	const alone = project("contract", [["lib.ms", EACH_LIB], ["main.ms", main]]);
+	assert build(alone), "the project without the unrelated module builds";
+	const a = readsOf(alone, "/main.ms").filter((r: string): boolean => r.startsWith("contract\t") && r.includes("each."));
+	const first = project("contract", [["lib.ms", EACH_LIB], ["pre.ms", PRE], ["main.ms", `import { poke, Other } from "./pre";\npoke(new Other());\n${main}`]]);
+	assert build(first), "the project that met other holders first builds";
+	const b = readsOf(first, "/main.ms").filter((r: string): boolean => r.startsWith("contract\t") && r.includes("each."));
+	assert a.some((r: string): boolean => r.includes("each.")), `main reads the contract of each: ${a.join("|")}`;
+	assert a.every(holderIdFree) && b.every(holderIdFree), `a slot holder is named by its registration number: ${a.join("|")}`;
+	assert a.join("|") == b.join("|"), `${a.join("|")} ## ${b.join("|")}`;
+}

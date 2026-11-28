@@ -651,7 +651,9 @@ function writeTarget(w: WriteEffects, s: WriteSummary, target: Node | null, para
 			if (isModuleState(sym)) {
 				const slot = globalSlot(sym);
 				if (sym.symbolType != null) w.tables.globalSlotTypes.set(slot, sym.symbolType!);
-				if (freesNothing(w, sym.symbolType) && !(w.tables.valueCells && isValueStruct(sym.symbolType))) w.tables.freesNothingGlobals.add(slot);
+				const frees = freesNothing(w, sym.symbolType) && !(w.tables.valueCells && isValueStruct(sym.symbolType));
+				if (frees) w.tables.freesNothingGlobals.add(slot);
+				noteGlobal(w, sym, slot, frees);
 				return addSlot(s, slot);
 			}
 			const k = paramIndex(params, sym);
@@ -1012,6 +1014,12 @@ function isHookOfReceiver(w: WriteEffects, s: WriteSummary, params: Symbol[] | n
 }
 
 function ownerHooks(w: WriteEffects, owner: Symbol): Symbol[] {
+	const out = ownerHooksOf(w, owner);
+	if (lowerReadsOn()) recordLowerRead(owner.modulePath, "ownerHooks", lowerSymKey(owner), out.map((h: Symbol): string => lowerSymKey(h)).join(","));
+	return out;
+}
+
+function ownerHooksOf(w: WriteEffects, owner: Symbol): Symbol[] {
 	const known = w.tables.ownerHookCache.get(owner);
 	if (known != null) return known;
 	const out: Symbol[] = [];
@@ -1028,6 +1036,12 @@ function ownerHooks(w: WriteEffects, owner: Symbol): Symbol[] {
 }
 
 function hookSummary(w: WriteEffects, t: Type): WriteSummary | null {
+	const s = hookSummaryOf(w, t);
+	if (lowerReadsOn()) recordLowerRead("", "hookList", lowerTypeKey(t), s == null ? "none" : s.hooks.map((h: Symbol): string => lowerSymKey(h)).join(","));
+	return s;
+}
+
+function hookSummaryOf(w: WriteEffects, t: Type): WriteSummary | null {
 	if (w.tables.hookless.has(t)) return null;
 	const known = w.tables.hookSummaries.get(t);
 	if (known != null) return known;
@@ -1581,7 +1595,26 @@ function link(w: WriteEffects, s: WriteSummary, call: Node | null, callee: Write
 	}
 }
 
+function enterWalkUnit(w: WriteEffects, s: WriteSummary): string {
+	const rows = w.tables.writeRows;
+	if (rows == null) return "";
+	const outer = rows.walkUnit;
+	if ((s.kind == SummaryKind.Routine || s.kind == SummaryKind.Construction) && s.sym != null) rows.walkUnit = bodyUnit(w, s.sym!);
+	return outer;
+}
+
+function leaveWalkUnit(w: WriteEffects, outer: string): void {
+	const rows = w.tables.writeRows;
+	if (rows != null) rows.walkUnit = outer;
+}
+
 function walkSummary(w: WriteEffects, s: WriteSummary): void {
+	const outer = enterWalkUnit(w, s);
+	walkSummaryIn(w, s);
+	leaveWalkUnit(w, outer);
+}
+
+function walkSummaryIn(w: WriteEffects, s: WriteSummary): void {
 	if (s.sym != null && s.kind != SummaryKind.Hooks) s.reads.add(bodyUnit(w, s.sym!));
 	if (notLoweredYet(w, s)) {
 		markUnknown(s);
@@ -1683,6 +1716,7 @@ function absorb(w: WriteEffects, s: WriteSummary, e: Edge): boolean {
 		if (addSlot(s, slot)) changed = true;
 	}
 	if (e.call != null && (c.refParamWrites != 0 || c.refParamElementWrites != 0) && (s.kind == SummaryKind.Routine || s.kind == SummaryKind.Closure)) {
+		const outer = enterWalkUnit(w, s);
 		const decl = summaryDecl(w, s);
 		const params = decl != null ? decl.paramSyms : null;
 		const args = (e.call.data as CallExprData).arguments;
@@ -1690,6 +1724,7 @@ function absorb(w: WriteEffects, s: WriteSummary, e: Edge): boolean {
 			if ((c.refParamWrites & (1 << i)) != 0 && writeTarget(w, s, args[i], params, false, null)) changed = true;
 			if ((c.refParamElementWrites & (1 << i)) != 0 && args[i] != null && elementWritesAt(w, s, args[i], params, refParamTarget(w, c, i))) changed = true;
 		}
+		leaveWalkUnit(w, outer);
 	} else if (e.call == null && c.refParamElementWrites != 0 && elementWritesOfType(w, s, c)) {
 		changed = true;
 	}
@@ -1852,11 +1887,21 @@ export class WriteRows {
 	views: ViewPart[];
 	viewSeen: HashSet<Symbol>;
 	viewStack: ViewPart[];
+	globals: GlobalPart[];
+	walkUnit: string;
+	closed: boolean;
 	settledUnits: int32;
 }
 
+class GlobalPart {
+	unit: string;
+	slot: string;
+	type: string;
+	frees: boolean;
+}
+
 export function openWriteRows(units: string[]): WriteRows {
-	return { units, parts: [], retained: [], views: [], viewSeen: new HashSet<Symbol>(), viewStack: [], settledUnits: 0 };
+	return { units, parts: [], retained: [], views: [], viewSeen: new HashSet<Symbol>(), viewStack: [], globals: [], walkUnit: "", closed: false, settledUnits: 0 };
 }
 
 function ownParams(w: WriteEffects, s: WriteSummary): Symbol[] | null {
@@ -2151,6 +2196,60 @@ function checkWriteRows(w: WriteEffects, rows: WriteRows): void {
 	}
 	checkRetainedRows(w, rows, keys);
 	checkViewRows(w, rows, keys);
+	checkGlobalRows(w, rows);
+}
+
+function globalDeclValue(w: WriteEffects, slot: string): string {
+	const type = w.tables.globalSlotTypes.get(slot);
+	return type == null ? "absent" : `${lowerTypeKey(type)}|${w.tables.freesNothingGlobals.has(slot) ? 1 : 0}`;
+}
+
+function noteGlobalRead(w: WriteEffects, slot: string): void {
+	if (lowerReadsOn()) recordLowerRead("", "globalSlotType", slot, globalDeclValue(w, slot));
+}
+
+function noteGlobal(w: WriteEffects, sym: Symbol, slot: string, frees: boolean): void {
+	if (!lowerReadsOn()) return;
+	const type = sym.symbolType == null ? "-" : lowerTypeKey(sym.symbolType);
+	recordLowerRead("", "globalSlotType", slot, `${type}|${frees ? 1 : 0}`);
+	const rows = w.tables.writeRows;
+	if (rows != null && !rows.closed) rows.globals.push({ unit: rows.walkUnit != "" ? rows.walkUnit : w.unit, slot, type, frees });
+}
+
+function checkGlobalRows(w: WriteEffects, rows: WriteRows): void {
+	const lists: string[][] = rows.units.map((unit: string): string[] => []);
+	for (const g of rows.globals) {
+		const at = rows.units.indexOf(g.unit);
+		if (at < 0) throw new Error(`internal: globals rows: '${g.slot}' is written by unit '${g.unit}', which has no rows`);
+		lists[at].push(`G\t${g.slot}\t${g.type}\t${g.frees ? 1 : 0}`);
+	}
+	for (let i = 0; i < lists.length; i += 1) {
+		const list = lists[i];
+		list.sort();
+		let at = 0;
+		for (let k = 0; k < list.length; k += 1) if (k == 0 || list[k] != list[k - 1]) list[at++] = list[k];
+		list.length = at;
+		recordUnitFacts("globals", rows.units[i], list);
+	}
+	const settled = new HashMap<string, string>();
+	for (const list of lists) {
+		for (const row of list) {
+			const f = row.split("\t");
+			const value = `${f[2]}|${f[3]}`;
+			const known = settled.get(f[1]);
+			if (known != null && known != value) throw new Error(`internal: globals rows give '${f[1]}' as ${known} and as ${value}`);
+			settled.set(f[1], value);
+		}
+	}
+	for (const slot of w.tables.globalSlotTypes.keys()) {
+		const fromRows = settled.get(slot) ?? "absent";
+		const trees = globalDeclValue(w, slot);
+		if (fromRows != trees) throw new Error(`internal: globals rows settle '${slot}' as ${fromRows}, its trees as ${trees}`);
+	}
+	for (const slot of settled.keys()) {
+		if (!w.tables.globalSlotTypes.has(slot) && settled.get(slot) != "-|" + (w.tables.freesNothingGlobals.has(slot) ? "1" : "0")) throw new Error(`internal: globals rows name '${slot}', which its trees do not`);
+	}
+	rows.closed = true;
 }
 
 function unitOfRoutine(w: WriteEffects, rows: WriteRows, sym: Symbol, kind: string): string {
@@ -2732,7 +2831,10 @@ export function runsHooks(w: WriteEffects, target: Node): boolean {
 // release a value; a write of a value that frees nothing (a number, a struct of numbers) releases none. A
 // struct borrow names its own fields among the slots it reads, so it still sees such a write.
 function mayRelease(w: WriteEffects, written: string): boolean {
-	if (written.startsWith("G:")) return !w.tables.freesNothingGlobals.has(written);
+	if (written.startsWith("G:")) {
+		noteGlobalRead(w, written);
+		return !w.tables.freesNothingGlobals.has(written);
+	}
 	const value = slotValueType(w, written);
 	return value == null || !freesNothing(w, value);
 }
@@ -3320,7 +3422,10 @@ function partsMayRelease(w: WriteEffects, parts: WriteSummary[], held: Type | nu
 }
 
 function slotValueType(w: WriteEffects, slot: string): Type | null {
-	if (slot.startsWith("G:")) return w.tables.globalSlotTypes.get(slot) ?? null;
+	if (slot.startsWith("G:")) {
+		noteGlobalRead(w, slot);
+		return w.tables.globalSlotTypes.get(slot) ?? null;
+	}
 	const holder = slotHolder(w, slot);
 	if (holder == null) return null;
 	const bare = bareSlot(slot);
@@ -3914,7 +4019,7 @@ export function cloneForCall(w: WriteEffects, call: Node, defs: LocalDefs | null
 	const sym = call.resolvedSym;
 	if (sym == null || call.kind != NodeKind.CallExpr) return null;
 	const contract = w.tables.contracts.get(sym);
-	if (lowerReadsOn()) recordLowerRead(bodyUnit(w, sym), "contract", lowerSymKey(sym), contract == null ? "none" : `${contract.clone != null ? contract.clone!.name : "-"}|${contract.params.join(",")}|${contract.reads.slots.map((x: string): string => x).sort().join(",")}`);
+	if (lowerReadsOn()) recordLowerRead(bodyUnit(w, sym), "contract", lowerSymKey(sym), contract == null ? "none" : `${contract.clone != null ? contract.clone!.name : "-"}|${contract.params.join(",")}|${contract.reads.slots.map((x: string): string => slotKey(w, x)).sort().join(",")}`);
 	if (contract == null || contract.clone == null) return null;
 	if (w.tables.reloadableUnits.length > 0) {
 		const unit = w.tables.routineDecls.routineUnits.get(sym);
