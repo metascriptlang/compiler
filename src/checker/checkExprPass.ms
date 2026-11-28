@@ -3040,12 +3040,6 @@ function becomeOperand(node: Node, operand: Node): void {
 	node.data = operand.data;
 }
 
-// An object literal checked against a structural type keeps each literal member its context
-// asked for (`kind: "circle"` against `kind: Kind`), in the target's fields and order, so it
-// stays a field prefix of the target. A member that fits one member of its field's carrier
-// (`7` into `string | number`) keeps the field's stored type and records that member as held;
-// so does a nested literal whose own narrowing its field cannot store (`{ ... }` into `Inner | null`), as `Inner`.
-// Null when no member keeps more than the target says.
 function ownLiteralShape(node: Node, everyLiteral: boolean): Type | null {
 	if (node.kind != NodeKind.ObjectLiteral) return null;
 	const shape = objectTypeBody(node.nodeType);
@@ -3115,9 +3109,6 @@ function refuseHeldDestructuring(ctx: CheckerContext, pattern: Node, value: Node
 	}
 }
 
-// The member of `stored` a fitted value became: the slot a union fit stamped on its conversion, the payload
-// under a Maybe carrier (or its own union's member), or the pointer member of a nullable reference.
-// Null when the value is the whole carrier, a union of members, null or a generic parameter.
 function memberFittedAs(fitted: Node, stored: Type): Type | null {
 	const carrier = peelTransparentInstance(stored);
 	if (isMaybeType(carrier)) {
@@ -3144,7 +3135,6 @@ function heldMember(valueType: Type | null, member: Type | null): Type | null {
 	return member;
 }
 
-// The value a T -> Maybe<T> fit wrapped; null for a null, an already-Maybe value or any other node.
 function maybeWrappedValue(fitted: Node): Node | null {
 	if (fitted.kind != NodeKind.HiddenStdConv || !isMaybeType(fitted.nodeType)) return null;
 	const operand = (fitted.data as HiddenStdConvData).convExpr;
@@ -3181,9 +3171,7 @@ function ownKeysOfStringMap(ctx: CheckerContext, written: Type, operand: Node, e
 	return own;
 }
 
-// `e satisfies T` checks e with T as its contextual type and keeps e's own type.
-// The relation is into Readonly<T> because satisfies makes no alias of e; an object literal
-// retyped by ownLiteralShape was already checked against T itself.
+// The relation is into Readonly<T>: satisfies makes no alias of e, so nothing writes e through T.
 function checkSatisfiesExpr(ctx: CheckerContext, node: Node, expectedType: Type | null): void {
 	const d = node.data as SatisfiesExprData;
 	const typeLoc = node.typeExpr != null ? node.typeExpr.location : node.location;

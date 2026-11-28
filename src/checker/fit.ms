@@ -8,7 +8,7 @@ import { Token, TokenKind, createToken } from "../lexer/token";
 import { variantIndexInUnion, TypeRelation, maybePayloadWidenSlot, structuralMemberIndex, keyDroppedIntoUnion, sameNominal, typeRelation, convertsImplicitly, numericConvRefuses, numericRefusalReason, refusesIntConv, isUnsignedIntegerType, dropsReadonlyView, explainStructuralPrefix, isAnonStructAdoption, isAssignable, isValueStructDecl, valueStructBaseDepth, isNominalMismatch, isReinterpretUnsafe, isStructIntoPtr, needsStdConv, nonNullMemberOfNullable, sameType, unionOrderHint, isStructIntoRef, isRefIntoValue, isAnonLiteralName, crossesCharBoundary, returnReprRefusal, unownedElementsRefusal, arityAdapts, runtimeParams, closureIntoCPointerReason } from "./compat";
 import { CheckerContext, isEngineCheckMode, Severity, ExtensionMethod, isGenericFn, addError, addWarning, sgRecordSym, findAllExtensionsByName, findFirstMatchingExt, getExtFnType, resolveOperatorCall, resolveUserOperator, extDeclaresReceiver, newSym, markUsedIn } from "./context";
 import { unionOfTypes, canonicalizeBranchJoin, isPointerKindJoinPair, joinedPointerMember } from "./flow";
-import { typeShownName, heldProperty, heldOfMember, isReadonlyArray, isVarargs, createOwned, ownedClosureIn, peelTransparentInstance, isNullableShape, errorType, createUnionInOrder, heldKindNames, createUnifyBindings, unifyType, closureStorageType, isTagCarriedUnion, inlineVariantStruct, BITSET_MAX_MEMBERS, bitSetElemType, createBitSet, isOrdinalEnum, booleanType, createMaybeType, createPrimitive, createUnion, findUnionVariant, float64Type, hasGenericParams, inferredType, int32Type, integerRank, isAtomicRef, isFloatType, isIntegerType, isMaybeType, isMaybeWrappable, isNarrowingIntConv, isNumeric, unknownRefusal, unknownRefusalText, UnknownRefusal, isWideningInt64Conv, isPrimitiveUnionMember, jsValueKind, isStringLike, withoutNullMember, isUnknownType, isUnresolvedType, nullType, numberType, peelToStructOrUnion, skipModifier, stringType, typeDisplayName, unwrapRef, unwrapRefNullUnion, voidType, withoutReadonlyView, isReadonlyView, typeNameOf, distinctWidenBody, brandBase, distinctBody, PEEL_MAX_DEPTH, PEEL_ALIAS, peelThrough, isAwaitable, awaitedType, isResult, runtimeClassSym, objectConversion, ObjConv, enumOrdinalBounds, literalBase, classAncestorInstance, createIterator, maybePayloadWidenSlot, anonStructName, createRef, createStruct, createArray, primitiveMemberIndexInUnion, isDiscriminatedUnion, jsMemberKind, findSharedUnitDiscriminant, findSharedEnumDiscriminant, createStringLiteral, primitiveMemberHits, typeofResultType, isTypeofResultType, isPrimitiveKindName, holdsNoExactKind, variantIndexInUnion, typeofTagOf, primitiveKindName, classParentOf, unionMemberDisplay, isArrayShaped, holdsFalsyValue, unwrapMaybeType, matchUnionBehindInstance, literalUnionBase, isLiteralSet, holdsNumberLiteral, widenNumberLiteralType, numberLiteralSet, functionSlotOf, isSendableFunction, createSendable, instantiatedUnionBehind, isOwnedRef, withoutOwned, createOwned, withoutUnowned, createReadonlyView } from "./types";
+import { typeAsReadName, heldProperty, heldOfMember, isReadonlyArray, isVarargs, createOwned, ownedClosureIn, peelTransparentInstance, isNullableShape, errorType, createUnionInOrder, heldKindNames, createUnifyBindings, unifyType, closureStorageType, isTagCarriedUnion, inlineVariantStruct, BITSET_MAX_MEMBERS, bitSetElemType, createBitSet, isOrdinalEnum, booleanType, createMaybeType, createPrimitive, createUnion, findUnionVariant, float64Type, hasGenericParams, inferredType, int32Type, integerRank, isAtomicRef, isFloatType, isIntegerType, isMaybeType, isMaybeWrappable, isNarrowingIntConv, isNumeric, unknownRefusal, unknownRefusalText, UnknownRefusal, isWideningInt64Conv, isPrimitiveUnionMember, jsValueKind, isStringLike, withoutNullMember, isUnknownType, isUnresolvedType, nullType, numberType, peelToStructOrUnion, skipModifier, stringType, typeDisplayName, unwrapRef, unwrapRefNullUnion, voidType, withoutReadonlyView, isReadonlyView, typeNameOf, distinctWidenBody, brandBase, distinctBody, PEEL_MAX_DEPTH, PEEL_ALIAS, peelThrough, isAwaitable, awaitedType, isResult, runtimeClassSym, objectConversion, ObjConv, enumOrdinalBounds, literalBase, classAncestorInstance, createIterator, maybePayloadWidenSlot, anonStructName, createRef, createStruct, createArray, primitiveMemberIndexInUnion, isDiscriminatedUnion, jsMemberKind, findSharedUnitDiscriminant, findSharedEnumDiscriminant, createStringLiteral, primitiveMemberHits, typeofResultType, isTypeofResultType, isPrimitiveKindName, holdsNoExactKind, variantIndexInUnion, typeofTagOf, primitiveKindName, classParentOf, unionMemberDisplay, isArrayShaped, holdsFalsyValue, unwrapMaybeType, matchUnionBehindInstance, literalUnionBase, isLiteralSet, holdsNumberLiteral, widenNumberLiteralType, numberLiteralSet, functionSlotOf, isSendableFunction, createSendable, instantiatedUnionBehind, isOwnedRef, withoutOwned, createOwned, withoutUnowned, createReadonlyView } from "./types";
 import { cloneNodeKeepSem } from "../monomorphize/clone";
 import { callCheckExpr, callInstantiateGeneric } from "./checkerCallbacks";
 import { ensureShaped } from "./resolvePass";
@@ -3719,7 +3719,7 @@ function releasedOwnedEdge(formal: Type, exprType: Type): Type {
 
 export function reportReadonlyDrop(ctx: CheckerContext, source: Type | null, target: Type | null, line: int32, column: int32): void {
 	const fromArray = source != null && isReadonlyArray(nonNullMemberOfNullable(source) ?? source);
-	addError(ctx, notAssignableText(typeShownName(source), typeDisplayName(target))
+	addError(ctx, notAssignableText(typeAsReadName(source), typeDisplayName(target))
 		+ (fromArray ? " — a readonly array never converts back to the mutable type" : " — a read-only view never converts back to the mutable type (PARALOCK E24)"), line, column);
 }
 
@@ -3882,11 +3882,11 @@ function fitSlot(ctx: CheckerContext, expr: Node, formal: Type | null, exprType:
 		const unionFit = fitUnionIntoUnion(expr, exprType, formal);
 		if (unionFit != null) return unionFit;
 		if (isNominalMismatch(exprType, formal)) {
-			addError(ctx, notAssignableText(typeShownName(exprType), typeDisplayName(formal.typeReturn) + " | null"), expr.location.line, expr.location.column);
+			addError(ctx, notAssignableText(typeAsReadName(exprType), typeDisplayName(formal.typeReturn) + " | null"), expr.location.line, expr.location.column);
 			return expr;
 		}
 		if (exprType.kind != TypeKind.Null && slotRefuses(exprType, formal.typeReturn)) {
-			addError(ctx, notAssignableText(typeShownName(exprType), typeDisplayName(formal.typeReturn) + " | null") + explainStructuralPrefix(exprType, formal.typeReturn), expr.location.line, expr.location.column);
+			addError(ctx, notAssignableText(typeAsReadName(exprType), typeDisplayName(formal.typeReturn) + " | null") + explainStructuralPrefix(exprType, formal.typeReturn), expr.location.line, expr.location.column);
 			return expr;
 		}
 		return synthMaybeWrap(expr, formal, exprType, ctx);
@@ -3930,11 +3930,11 @@ function fitSlot(ctx: CheckerContext, expr: Node, formal: Type | null, exprType:
 	if (unionFit != null) return unionFit;
 	const numericRefusal = numericUnionRefusal(exprType, formal);
 	if (numericRefusal != "") {
-		addError(ctx, notAssignableText(typeShownName(exprType), typeDisplayName(formal)) + numericRefusal, expr.location.line, expr.location.column);
+		addError(ctx, notAssignableText(typeAsReadName(exprType), typeDisplayName(formal)) + numericRefusal, expr.location.line, expr.location.column);
 		return expr;
 	}
 	if (isNominalMismatch(exprType, formal)) {
-		addError(ctx, notAssignableText(typeShownName(exprType), typeDisplayName(formal)), expr.location.line, expr.location.column);
+		addError(ctx, notAssignableText(typeAsReadName(exprType), typeDisplayName(formal)), expr.location.line, expr.location.column);
 		return expr;
 	}
 	if (formal.kind == exprType.kind && !isReinterpretUnsafe(exprType, formal)) {
@@ -3975,26 +3975,26 @@ function fitSlot(ctx: CheckerContext, expr: Node, formal: Type | null, exprType:
 	}
 	if (formal.kind == TypeKind.Span && needsStdConv(exprType.kind == TypeKind.Ref && exprType.typeReturn != null ? exprType.typeReturn : exprType, formal)) return wrapInConv(expr, formal);
 	if (isStructIntoPtr(exprType, formal)) {
-		addError(ctx, notAssignableText(typeShownName(exprType), typeDisplayName(formal)) + " — a struct value is not a pointer, and its address is never taken implicitly", expr.location.line, expr.location.column);
+		addError(ctx, notAssignableText(typeAsReadName(exprType), typeDisplayName(formal)) + " — a struct value is not a pointer, and its address is never taken implicitly", expr.location.line, expr.location.column);
 		return expr;
 	}
 	if (isStructIntoRef(exprType, formal) && slotRefuses(exprType, formal)) {
-		addError(ctx, notAssignableText(typeShownName(exprType), typeDisplayName(formal)) + " — a struct value is never copied into a new Ref implicitly; build one from a literal: '{ ...value }'", expr.location.line, expr.location.column);
+		addError(ctx, notAssignableText(typeAsReadName(exprType), typeDisplayName(formal)) + " — a struct value is never copied into a new Ref implicitly; build one from a literal: '{ ...value }'", expr.location.line, expr.location.column);
 		return expr;
 	}
 	if (!isEngineCheckMode() && isReinterpretUnsafe(exprType, formal)) {
 		const order = unionOrderHint(exprType, formal);
 		if (order != "") {
-			addError(ctx, notAssignableText(typeShownName(exprType), typeDisplayName(formal)) + order, expr.location.line, expr.location.column);
+			addError(ctx, notAssignableText(typeAsReadName(exprType), typeDisplayName(formal)) + order, expr.location.line, expr.location.column);
 			return expr;
 		}
 		const wrap = returnReprRefusal(exprType, formal, wrappedFnText(expr)) + unownedElementsRefusal(exprType, formal);
 		if (wrap != "") {
-			addError(ctx, notAssignableText(typeShownName(exprType), typeDisplayName(formal)) + wrap, expr.location.line, expr.location.column);
+			addError(ctx, notAssignableText(typeAsReadName(exprType), typeDisplayName(formal)) + wrap, expr.location.line, expr.location.column);
 			return expr;
 		}
 		const shownSource = arrayDisplay(exprType);
-		addError(ctx, notAssignableText(shownSource == typeDisplayName(exprType) ? typeShownName(exprType) : shownSource, arrayDisplay(formal)) + " — memory layout differs (pointer vs scalar, array element, shared field, or function signature repr); a raw cast would reinterpret, not convert (convert explicitly or declare a converter to '" + typeDisplayName(formal) + "')" + heldLayoutHint(exprType), expr.location.line, expr.location.column);
+		addError(ctx, notAssignableText(shownSource == typeDisplayName(exprType) ? typeAsReadName(exprType) : shownSource, arrayDisplay(formal)) + " — memory layout differs (pointer vs scalar, array element, shared field, or function signature repr); a raw cast would reinterpret, not convert (convert explicitly or declare a converter to '" + typeDisplayName(formal) + "')" + heldLayoutHint(exprType), expr.location.line, expr.location.column);
 		return expr;
 	}
 	if (slotRefuses(exprType, formal)) {
@@ -4055,10 +4055,10 @@ function notAssignableText(source: string, target: string): string {
 function reportNotAssignable(ctx: CheckerContext, expr: Node, exprType: Type, formal: Type): void {
 	const pointer = closureIntoCPointerReason(exprType, formal);
 	if (pointer != "") {
-		addError(ctx, "Type '" + typeShownName(exprType) + "' is not assignable to " + pointer, expr.location.line, expr.location.column);
+		addError(ctx, "Type '" + typeAsReadName(exprType) + "' is not assignable to " + pointer, expr.location.line, expr.location.column);
 		return;
 	}
-	addError(ctx, notAssignableText(typeShownName(exprType), typeDisplayName(formal)) + returnReprRefusal(exprType, formal, wrappedFnText(expr)) + unownedElementsRefusal(exprType, formal) + explainStructuralPrefix(exprType, formal) + refDerefHint(expr, exprType, formal) + cstringIntoStringHint(exprType, formal), expr.location.line, expr.location.column);
+	addError(ctx, notAssignableText(typeAsReadName(exprType), typeDisplayName(formal)) + returnReprRefusal(exprType, formal, wrappedFnText(expr)) + unownedElementsRefusal(exprType, formal) + explainStructuralPrefix(exprType, formal) + refDerefHint(expr, exprType, formal) + cstringIntoStringHint(exprType, formal), expr.location.line, expr.location.column);
 }
 
 export function cstringIntoStringHint(exprType: Type | null, formal: Type | null): string {

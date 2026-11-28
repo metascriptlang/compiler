@@ -553,7 +553,7 @@ function isAssignableInner(source: Type | null, target: Type | null): boolean {
 		if (ancestor != null) return isAssignable(ancestor, target);
 		const sBody = structBodyOf(source);
 		const tBody = structBodyOf(target);
-		if (sBody != null && tBody != null) return (sBody.kind == TypeKind.Ref) == (tBody.kind == TypeKind.Ref) && heldLayoutFits(unwrapRefBase(sBody), unwrapRefBase(tBody), isReadonlyView(target), isReadonlyView(target));
+		if (sBody != null && tBody != null) return (sBody.kind == TypeKind.Ref) == (tBody.kind == TypeKind.Ref) && objectLayoutFitsNotingBeyond(unwrapRefBase(sBody), unwrapRefBase(tBody), isReadonlyView(target), isReadonlyView(target));
 	}
 
 	if (target.kind == TypeKind.GenericInstance && source.kind != TypeKind.GenericInstance && source.kind != TypeKind.Union) {
@@ -1233,7 +1233,7 @@ export function valueStructBaseDepth(source: Type, target: Type): int32 {
 function readOnlyObjectFits(source: Type, target: Type): boolean {
 	if (classOutsideLineage(source, target) || missingRoutine(source, target) != "") return false;
 	if (source == target || sameNominal(source, target)) return true;
-	return heldLayoutFits(source, target, true, true);
+	return objectLayoutFitsNotingBeyond(source, target, true, true);
 }
 
 function readOnlyInstanceFits(source: Type, target: Type): boolean {
@@ -1255,7 +1255,7 @@ function isObjectAssignable(source: Type | null, target: Type | null): boolean {
 	if (source == target) return true;
 	if (source == null || target == null) return false;
 	if (sameNominal(source, target)) return true;
-	return heldLayoutFits(source, target, isReadonlyView(target) || isMaybeType(target), isReadonlyView(target));
+	return objectLayoutFitsNotingBeyond(source, target, isReadonlyView(target) || isMaybeType(target), isReadonlyView(target));
 }
 
 // A writable target field aliases the source's slot, so it must hold the same type
@@ -1288,9 +1288,6 @@ function slotWritesFit(a: Type, b: Type): boolean {
 	return true;
 }
 
-// A field known to hold one member of its carrier fits a field that holds nothing narrower only through a
-// read-only target, since a writable one could store another member; a field that holds a member needs
-// a source that holds the same one.
 function heldFieldFits(source: Type, target: Type, index: int32, readonlyTarget: boolean): boolean {
 	const held = heldAt(source, index);
 	const wanted = heldAt(target, index);
@@ -1778,10 +1775,10 @@ function differentGenericsFit(source: Type, target: Type): boolean {
 	const s = unwrapRefBase(sBody);
 	const t = unwrapRefBase(tBody);
 	if (s.kind != TypeKind.Struct || t.kind != TypeKind.Struct) return isAssignable(sBody, tBody);
-	return (sBody.kind == TypeKind.Ref) == (tBody.kind == TypeKind.Ref) && heldLayoutFits(s, t, isReadonlyView(target), isReadonlyView(target));
+	return (sBody.kind == TypeKind.Ref) == (tBody.kind == TypeKind.Ref) && objectLayoutFitsNotingBeyond(s, t, isReadonlyView(target), isReadonlyView(target));
 }
 
-function heldLayoutFits(source: Type, target: Type, readonlyTarget: boolean, readThroughView: boolean): boolean {
+function objectLayoutFitsNotingBeyond(source: Type, target: Type, readonlyTarget: boolean, readThroughView: boolean): boolean {
 	if (!objectLayoutFits(source, target, readonlyTarget, readThroughView)) return false;
 	noteHeldBeyond(target, source);
 	return true;
