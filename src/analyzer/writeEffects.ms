@@ -1888,9 +1888,19 @@ export class WriteRows {
 	viewSeen: HashSet<Symbol>;
 	viewStack: ViewPart[];
 	globals: GlobalPart[];
+	contracts: ContractPart[];
+	contractUnits: string[];
 	walkUnit: string;
 	closed: boolean;
 	settledUnits: int32;
+}
+
+class ContractPart {
+	unit: string;
+	contract: CallbackContract;
+	clone: Symbol;
+	held: string[];
+	forwards: Symbol[];
 }
 
 class GlobalPart {
@@ -1901,7 +1911,7 @@ class GlobalPart {
 }
 
 export function openWriteRows(units: string[]): WriteRows {
-	return { units, parts: [], retained: [], views: [], viewSeen: new HashSet<Symbol>(), viewStack: [], globals: [], walkUnit: "", closed: false, settledUnits: 0 };
+	return { units, parts: [], retained: [], views: [], viewSeen: new HashSet<Symbol>(), viewStack: [], globals: [], contracts: [], contractUnits: [], walkUnit: "", closed: false, settledUnits: 0 };
 }
 
 function ownParams(w: WriteEffects, s: WriteSummary): Symbol[] | null {
@@ -1970,6 +1980,10 @@ function rowKeys(w: WriteEffects, rows: WriteRows): WriteRowKeys {
 	for (const part of rows.views) {
 		noteSym(part.sym);
 		for (const callee of part.callees) noteSym(callee);
+	}
+	for (const part of rows.contracts) {
+		noteSym(part.contract.fn);
+		for (const f of part.forwards) noteSym(f);
 	}
 	for (const base of bySymKey.keys()) {
 		const named = bySymKey.get(base)!;
@@ -2196,7 +2210,99 @@ function checkWriteRows(w: WriteEffects, rows: WriteRows): void {
 	}
 	checkRetainedRows(w, rows, keys);
 	checkViewRows(w, rows, keys);
+	checkContractRows(w, rows, keys);
 	checkGlobalRows(w, rows);
+}
+
+function contractRowLists(w: WriteEffects, rows: WriteRows, keys: WriteRowKeys): string[][] {
+	const lists: string[][] = rows.units.map((unit: string): string[] => []);
+	const keyOf = (sym: Symbol): string => {
+		const key = keys.symKeys.get(sym);
+		if (key == null) throw new Error(`internal: contract rows: '${sym.name}' has no row key`);
+		return key;
+	};
+	for (const part of rows.contracts) {
+		const list = lists[rows.units.indexOf(unitOfRoutine(w, rows, part.contract.fn, "contract"))];
+		const k = keyOf(part.contract.fn);
+		list.push(`C\t${k}\t${part.contract.params.join(",")}\t${k}$lent`);
+		for (const slot of part.held) list.push(`H\t${k}\t${slotKey(w, slot)}`);
+		for (const f of part.forwards) list.push(`F\t${k}\t${keyOf(f)}`);
+	}
+	for (const list of lists) {
+		list.sort();
+		let at = 0;
+		for (let i = 0; i < list.length; i += 1) if (i == 0 || list[i] != list[i - 1]) list[at++] = list[i];
+		list.length = at;
+	}
+	return lists;
+}
+
+// A contract sees the contracts of the units prepared before its own unit and every contract of its own,
+// because a unit settles its contracts when it is prepared; the order is the only input besides the rows.
+function settleContractRows(lists: string[][], units: string[], order: string[]): HashMap<string, string> {
+	const final = new HashMap<string, HashSet<string>>();
+	const out = new HashMap<string, string>();
+	for (const unit of order) {
+		const list = lists[units.indexOf(unit)];
+		const own = new HashMap<string, HashSet<string>>();
+		const forwards = new HashMap<string, string[]>();
+		for (const row of list) {
+			const f = row.split("\t");
+			if (f[0] == "C") {
+				own.set(f[1], new HashSet<string>());
+				forwards.set(f[1], []);
+			}
+		}
+		for (const row of list) {
+			const f = row.split("\t");
+			if (f[0] == "H") own.get(f[1])!.add(f[2]);
+			else if (f[0] == "F") forwards.get(f[1])!.push(f[2]);
+		}
+		let changed = true;
+		while (changed) {
+			changed = false;
+			for (const k of own.keys()) {
+				const mine = own.get(k)!;
+				for (const target of forwards.get(k)!) {
+					if (target == k) continue;
+					const theirs = own.get(target) ?? final.get(target);
+					if (theirs == null) continue;
+					for (const slot of theirs) {
+						if (!mine.has(slot)) {
+							mine.add(slot);
+							changed = true;
+						}
+					}
+				}
+			}
+		}
+		for (const k of own.keys()) {
+			final.set(k, own.get(k)!);
+			out.set(k, `${own.get(k)!.size > 0 ? 1 : 0}|${sortedText(own.get(k)!)}`);
+		}
+	}
+	return out;
+}
+
+function checkContractRows(w: WriteEffects, rows: WriteRows, keys: WriteRowKeys): void {
+	if (rows.contracts.length == 0) return;
+	const lists = contractRowLists(w, rows, keys);
+	for (let i = 0; i < rows.units.length; i += 1) recordUnitFacts("contracts", rows.units[i], lists[i]);
+	const settledRows = settleContractRows(lists, rows.units, rows.contractUnits);
+	for (const part of rows.contracts) {
+		const c = part.contract;
+		const key = keys.symKeys.get(c.fn)!;
+		const fromRows = settledRows.get(key);
+		if (fromRows == null) throw new Error(`internal: contract rows give no contract for '${key}'`);
+		const slots = new HashSet<string>();
+		for (const slot of c.reads.slots) slots.add(slotKey(w, slot));
+		const trees = `${c.clone != null ? 1 : 0}|${sortedText(slots)}`;
+		if (fromRows != trees) throw new Error(`internal: contract rows settle '${key}' as ${fromRows}, its trees as ${trees}`);
+		if (part.clone.name != `${c.fn.name}$lent` || part.clone.modulePath != c.fn.modulePath) throw new Error(`internal: contract rows name the clone of '${key}' '${key}$lent', its trees '${part.clone.name}'`);
+		if (w.tables.contracts.get(c.fn) !== c) throw new Error(`internal: contract rows settle '${key}' as a contract the tables do not hold`);
+		const held = w.tables.cloneContracts.get(part.clone);
+		if ((c.clone != null) != (held === c) || (held != null && held !== c)) throw new Error(`internal: contract rows settle '${key}' with clone choice ${fromRows.charAt(0)}, the tables hold the clone for ${held == null ? "no contract" : "another contract"}`);
+	}
 }
 
 function globalDeclValue(w: WriteEffects, slot: string): string {
@@ -3983,6 +4089,11 @@ export function openContract(w: WriteEffects, fn: Symbol, params: int32[], clone
 	const ofUnit = w.tables.unitContracts.get(w.unit);
 	if (ofUnit == null) w.tables.unitContracts.set(w.unit, [contract]);
 	else ofUnit.push(contract);
+	const rows = w.tables.writeRows;
+	if (rows != null && !rows.closed) {
+		if (!rows.contractUnits.includes(w.unit)) rows.contractUnits.push(w.unit);
+		rows.contracts.push({ unit: w.unit, contract, clone, held: held.map((x: string): string => x), forwards: forwards.map((x: Symbol): Symbol => x) });
+	}
 }
 
 export function settleContract(w: WriteEffects, fn: Symbol): Symbol | null {

@@ -246,3 +246,45 @@ test "the contract an importer reads names its slot holders by type, not by regi
 	assert a.every(holderIdFree) && b.every(holderIdFree), `a slot holder is named by its registration number: ${a.join("|")}`;
 	assert a.join("|") == b.join("|"), `${a.join("|")} ## ${b.join("|")}`;
 }
+
+const CB_LIB = (holds: boolean): string => `export class Box { s: string = ""; }
+export function each(xs: Box[], f: () => void): number {
+	${holds ? "const b = xs[0];\n\tf();\n\treturn b.s.length;" : "f();\n\treturn 0;"}
+}
+`;
+
+const CB_MAIN = `import { Box, each } from "./lib";
+function run(xs: Box[], f: () => void): number { return each(xs, f); }
+console.log(run([new Box()], (): void => { console.log("x"); }));
+console.log(each([new Box()], (): void => { console.log("y"); }));
+`;
+
+test "a library routine that starts to call its callback while it holds a borrowed slot moves the library's contract rows and leaves its importer's" {
+	const quietDir = project("contracts", [["lib.ms", CB_LIB(false)], ["main.ms", CB_MAIN]]);
+	assert build(quietDir), "the library that calls its callback last builds";
+	const quietLib = unitRowLines(quietDir, "contracts", "/lib.ms");
+	const quietMain = unitRowLines(quietDir, "contracts", "/main.ms");
+	const holdDir = project("contracts", [["lib.ms", CB_LIB(true)], ["main.ms", CB_MAIN]]);
+	assert build(holdDir), "the library that holds a slot across its callback builds";
+	const holdLib = unitRowLines(holdDir, "contracts", "/lib.ms");
+	const holdMain = unitRowLines(holdDir, "contracts", "/main.ms");
+	assert quietLib.some((r: string): boolean => r.startsWith("C\t") && r.includes("each") && r.endsWith("$lent")), `a callback reader has a contract row naming the clone it would mint: ${quietLib.join("|")}`;
+	assert quietLib.filter((r: string): boolean => r.startsWith("H\t")).length == 0, `nothing is held across the callback: ${quietLib.join("|")}`;
+	assert holdLib.some((r: string): boolean => r.startsWith("H\t") && r.includes("each")), `a slot held across the callback is a row: ${holdLib.join("|")}`;
+	assert holdLib.every(holderIdFree), `a held slot names its holder by type: ${holdLib.join("|")}`;
+	assert quietMain.join("|") == holdMain.join("|"), `the importer's rows name the routine it forwards to and not its slots: ${quietMain.join("|")} ## ${holdMain.join("|")}`;
+	assert holdMain.some((r: string): boolean => r.startsWith("F\t") && r.includes("run") && r.includes("each")), `the importer's callback reader forwards to the library's: ${holdMain.join("|")}`;
+}
+
+test "a contract that opens in the library is the one a call in the importer reads, and the importer's own rows do not move" {
+	const quietDir = project("contractClone", [["lib.ms", CB_LIB(false)], ["main.ms", CB_MAIN]]);
+	assert build(quietDir), "the library that calls its callback last builds";
+	const quiet = readsOf(quietDir, "/main.ms").filter((r: string): boolean => r.startsWith("contract\t") && r.includes("each."));
+	const quietMain = unitRowLines(quietDir, "contracts", "/main.ms");
+	const holdDir = project("contractClone", [["lib.ms", CB_LIB(true)], ["main.ms", CB_MAIN]]);
+	assert build(holdDir), "the library that holds a slot across its callback builds";
+	const hold = readsOf(holdDir, "/main.ms").filter((r: string): boolean => r.startsWith("contract\t") && r.includes("each."));
+	assert quiet.length > 0 && hold.length > 0, `main reads the contract of each: ${quiet.join("|")} ## ${hold.join("|")}`;
+	assert quiet.every((r: string): boolean => r.includes("\t-|")) && hold.every((r: string): boolean => r.includes("$lent|")), `only a held slot keeps the clone a call takes: ${quiet.join("|")} ## ${hold.join("|")}`;
+	assert quietMain.length > 0 && quietMain.join("|") == unitRowLines(holdDir, "contracts", "/main.ms").join("|"), "the importer's callback reader has contract rows of its own, whichever the library does";
+}
