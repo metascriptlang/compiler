@@ -80,8 +80,11 @@ function failureOf(path: string, r: Captured, shell: boolean): ProcessError | nu
 
 // Node-style `execFile`: no shell, forward-slash paths accepted natively.
 export function execFile(path: string, args: string[] = []): number {
-	const result = spawnSync(path, args, { stdio: "inherit" });
-	return result.status;
+	@emit(`const r = spawnSync(${path}, ${args}, { stdio: "inherit" });
+if (r.error && !r.pid) return -1;
+if (r.status !== null) return r.status;
+return r.signal ? 128 + (constants.signals[r.signal] ?? 0) : -1;`);
+	unreachable;
 }
 
 interface Captured {

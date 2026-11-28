@@ -25,3 +25,8 @@ test "execFile runs a program named by its bare name and gives its exit code" {
 test "execFile gives -1 for a program that does not exist" {
 	assert execFile(shellPath() + "NoSuchProgram", shellArgs(0)) == -1;
 }
+
+test "execFile gives 128 plus the signal for a program a signal ended on POSIX" {
+	if (ON_WINDOWS) return;
+	assert execFile("/bin/sh", ["-c", "kill -9 $$"]) == 137;
+}
