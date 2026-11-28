@@ -707,16 +707,26 @@ function searchStart(byteOffset: number, length: int64, needleLength: int64, for
 }
 
 @noinline
+function farSearchStart(byteOffset: number, length: int64, needleLength: int64): int64 {
+	return searchStart(byteOffset, length, needleLength, true);
+}
+
+@noinline
 function byteSearchWide(this buf: Buffer, value: number, byteOffset: number): int64 {
 	const rest = value % 256;
 	return buf.byteSearchIndex(rest == rest ? rest : 0, byteOffset);
 }
 
+@inline
 function byteSearchIndex(this buf: Buffer, value: number, byteOffset: number): int64 {
 	if (!(value >= -9007199254740991 && value <= 9007199254740991)) return buf.byteSearchWide(value, byteOffset);
 	const length = buf.byteCount();
-	const start = searchStart(byteOffset, length, 1, true);
-	if (start < 0 || start >= length) return -1;
+	let start: int64 = 0;
+	if (byteOffset >= -2147483648 && byteOffset <= 2147483647) {
+		start = byteOffset as int64;
+		if (start < 0) start = start + length < 0 ? 0 : start + length;
+	} else if (byteOffset > 0) return -1;
+	if (start >= length) return -1;
 	const bytes = buf.bytePointer();
 	const found = cMemchr(
 		bytes + start,
@@ -738,11 +748,17 @@ function lastIndexOfWide(this buf: Buffer, value: number, byteOffset: number): n
 
 export function lastIndexOf(this buf: Buffer, value: number, byteOffset: number = NaN): number {
 	if (!(value >= -9007199254740991 && value <= 9007199254740991)) return buf.lastIndexOfWide(value, byteOffset);
+	const length = buf.byteCount();
+	let at = length - 1;
+	if (byteOffset >= -2147483648 && byteOffset <= 2147483647) {
+		const from = byteOffset as int64;
+		if (from < 0) at = from + length;
+		else if (from < length) at = from;
+	} else if (byteOffset < 0) return -1;
 	const needle = (value as int64) as uint8;
 	const bytes = buf.bytePointer();
-	let at = searchStart(byteOffset, buf.byteCount(), 1, false);
 	while (at >= 0 && bytes[at] != needle) at -= 1;
-	return at as number;
+	return at < 0 ? -1 : at as number;
 }
 
 export function includes(this buf: Buffer, value: number, byteOffset: number = NaN): boolean {
@@ -754,8 +770,10 @@ export function includes(this buf: Buffer, value: number, byteOffset: number = N
 function bufferIndex(this buf: Buffer, needle: Buffer, byteOffset: number): int64 {
 	const length = buf.byteCount();
 	const needleLength = needle.byteCount();
-	const start = searchStart(byteOffset, length, needleLength, true);
-	if (needleLength == 0) return start;
+	let start: int64 = 0;
+	if (byteOffset >= 0 && byteOffset <= 2147483647) start = byteOffset as int64;
+	else start = farSearchStart(byteOffset, length, needleLength);
+	if (needleLength == 0) return start < length ? start : length;
 	if (start < 0 || needleLength > length - start) return -1;
 	const found = findBytes(
 		buf.bytePointer() + start,
