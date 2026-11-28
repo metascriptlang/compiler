@@ -55,9 +55,7 @@ function classHasInitFn(innerType: Readonly<Type>): boolean {
 	return decl != null && decl.kind == NodeKind.ClassDecl;
 }
 
-function ctorImplementation(g: CGen, routine: Readonly<Symbol | null>, owner: Readonly<Symbol | null>): Readonly<Symbol | null> {
-	noteEmitSym(g, routine);
-	noteEmitSym(g, owner);
+function ctorImplementation(routine: Readonly<Symbol | null>, owner: Readonly<Symbol | null>): Readonly<Symbol | null> {
 	if (routine == null || !hasFlag(routine, SymbolFlag.OverloadSig)) return routine;
 	return owner != null ? owner.ctorRoutine : null;
 }
@@ -1414,7 +1412,11 @@ function discoverExpr(g: CGen, p: CProc, node: Readonly<Node>, ctx: ExprEvalCtx)
 			const initName = classInitCName(cName, ctorNameIndex(node.resolvedSym));
 			const routineType: Readonly<Type | null> = node.resolvedSym != null ? node.resolvedSym.symbolType : null;
 			const initType = routineType != null && routineType.kind == TypeKind.Function ? routineType : null;
-			if (initType != null && node.nodeType != null) declareClassInit(g, initName, ctorImplementation(g, node.resolvedSym, d.newCallee.resolvedSym), initType, 0);
+			if (initType != null && node.nodeType != null) {
+				noteEmitSym(g, node.resolvedSym);
+				noteEmitSym(g, d.newCallee.resolvedSym);
+				declareClassInit(g, initName, ctorImplementation(node.resolvedSym, d.newCallee.resolvedSym), initType, 0);
+			}
 			if (initType == null && d.newArguments.length > 0) {
 				addCGenError(g, `internal: the constructor of '${d.newCallee.resolvedSym.name}' has no parameter types for its arguments at ${node.location.line}:${node.location.column}`, node.location.line, node.location.column);
 			}
@@ -1531,7 +1533,9 @@ function discoverCallExpr(g: CGen, p: CProc, node: Readonly<Node>, ctx: ExprEval
 		const parentName = getTypeDesc(g, parentThis.kind == TypeKind.Ref && parentThis.typeReturn != null ? parentThis.typeReturn : parentThis);
 		if (parentName != "") {
 			const parentInitName = classInitCName(parentName, ctorNameIndex(parentCtor));
-			declareClassInit(g, parentInitName, ctorImplementation(g, parentCtor, parentThis.kind == TypeKind.Ref && parentThis.typeReturn != null ? parentThis.typeReturn.sym : parentThis.sym), parentType, parentCtor.mutatedParams);
+			const parentOwner: Readonly<Symbol | null> = parentThis.kind == TypeKind.Ref && parentThis.typeReturn != null ? parentThis.typeReturn.sym : parentThis.sym;
+			noteEmitSym(g, parentOwner);
+			declareClassInit(g, parentInitName, ctorImplementation(parentCtor, parentOwner), parentType, parentCtor.mutatedParams);
 			if (p.params.length == 0) {
 				addCGenError(g, `internal: super() in '${p.name}' has no receiver parameter at ${node.location.line}:${node.location.column}`, node.location.line, node.location.column);
 				return;
