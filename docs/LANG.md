@@ -2107,6 +2107,10 @@ Without a contextual object type it is the anonymous read-only literal.
 
 ### TypeScript accepts it; here it is refused or read wider
 
+The first four rows keep one read right: a writable wider name could store another member under a read that
+expects this one, and the read of a tagged-union member carries a tag check in the default build and none under
+`--danger`.
+
 | what you wrote | what msc says or reads | what to write instead | why |
 |---|---|---|---|
 | the named `satisfies` value into a writable `T` (`take(it)`, or `it.rw()` for `function rw(this x: Item)`) | `… field 'id' is number here but number \| string in the target, and the target can write it back: declare the parameter Readonly<…>` | a `Readonly<T>` parameter; annotate the literal `const it: Item = {…}`; or write the literal in place | a write through `T` could store another member |
