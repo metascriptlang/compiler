@@ -5272,7 +5272,8 @@ resetLiftedOps();
 	// Phase B: Compute DCE alive set on post-transform ASTs (reference-aligned)
 	if (opts.verbose) verboseLog("computing alive set (post-transform DCE)");
 	const fRaises = flowStart();
-	inferRaises(transformedPrograms, graph.dispatchRegistry, false, transformedPaths.map((path: string): boolean => hcrModulePaths.includes(path)));
+	if (opts.isHcr) inferRaises(transformedPrograms, graph.dispatchRegistry, false, transformedPaths.map((path: string): boolean => hcrModulePaths.includes(path)));
+	else inferRaises(transformedPrograms, graph.dispatchRegistry, false, [], transformedPaths, "raisesB");
 
 	flowStop("b.raises", fRaises);
 	const fAlive = flowStart();

@@ -500,9 +500,10 @@ export function scopedKey(key: string, unit: int32): string {
 	return key.startsWith("L:") ? `${unit}#${key}` : key;
 }
 
-function verdictRow(out: string[], owner: string, target: Readonly<Symbol | null>, verdict: CallRaise, unit: int32): void {
-	if (verdict == CallRaise.Can || (verdict == CallRaise.AsBody && target!.symbolKind != SymbolKind.Function)) out.push(`C\t${owner}`);
-	else if (verdict == CallRaise.AsBody) out.push(`B\t${owner}\t${rowKey(target, unit)}`);
+function verdictSpec(target: Readonly<Symbol | null>, verdict: CallRaise, unit: int32): string[] {
+	if (verdict == CallRaise.Can || (verdict == CallRaise.AsBody && target!.symbolKind != SymbolKind.Function)) return ["C"];
+	if (verdict == CallRaise.AsBody) return ["B", rowKey(target, unit)];
+	return ["N"];
 }
 
 function verdictLetter(verdict: CallRaise): string {
@@ -512,49 +513,64 @@ function verdictLetter(verdict: CallRaise): string {
 // What each unit's tree alone adds to the raise facts, one list of rows per unit: R a routine with what its own body
 // decides, C a call that raises whatever any body does, B a call that raises as a routine's body does, D a destroy call
 // with the two routines it may reach, W a write to a module variable with the closure it binds, V a call through one.
-function raiseRows(units: int32): string[][] {
+// With `flagRows` every call, owned or not, also has an F row naming the verdict its flag follows (C, B, V or N), in call order.
+function raiseRows(units: int32, flagRows: boolean): string[][] {
 	const rows: string[][] = [];
 	for (let u: int32 = 0; u < units; u += 1) rows.push([]);
 	for (const info of _order) rows[info.unit].push(`R\t${rowKey(info.sym, info.unit)}\t${info.raises ? 1 : 0}\t${info.readsErrorFlag ? 1 : 0}`);
 	for (let i = 0; i < _repeatedBodies.length; i += 1) rows[_repeatedBodyUnits[i]].push(`R\t${rowKey(_repeatedBodies[i], _repeatedBodyUnits[i])}\t1\t0`);
 	for (let i = 0; i < _sharedWriteRows.length; i += 1) rows[_sharedWriteUnits[i]].push(_sharedWriteRows[i]);
 	for (let i = 0; i < _calls.length; i += 1) {
-		if (_callOwners[i] < 0) continue;
+		const owned = _callOwners[i] >= 0;
+		if (!owned && !flagRows) continue;
 		const unit = _callUnits[i];
 		const out = rows[unit];
-		const owner = rowKey(_order[_callOwners[i]].sym, unit);
+		const owner = owned ? rowKey(_order[_callOwners[i]].sym, unit) : "-";
 		const call = _calls[i];
+		let spec: string[];
+		let flag: string[];
 		if (call.kind == NodeKind.NewExpr) {
 			const init = call.resolvedSym != null && hasFlag(call.resolvedSym!, SymbolFlag.ClassInit) ? call.resolvedSym : null;
-			verdictRow(out, owner, init, verdictApartFromBodies(init, (call.data as NewExprData).newArguments), unit);
-			continue;
-		}
-		const d = call.data as CallExprData;
-		const sym = d.callee.resolvedSym;
-		if (d.callee.kind == NodeKind.CallExpr) out.push(`C\t${owner}`);
-		else if (sym == null) {
-			const pair = closurePairTarget(d.callee);
-			verdictRow(out, owner, pair, verdictApartFromBodies(pair, d.arguments), unit);
-		} else if (hasFlag(sym, SymbolFlag.DestroyOp)) {
-			const released = d.arguments.length > 0 && d.arguments[0].nodeType != null ? releasedTypeDestroy(_tables.ops, _tables.roots, d.arguments[0].nodeType!) : null;
-			if (released != null && verdictApartFromBodies(released, d.arguments) != CallRaise.Never) throw new Error(`internal: raise rows: the destroy '${released.name}' of a released type is no destroy operation`);
-			out.push(`D\t${owner}\t${rowKey(sym, unit)}\t${hasFlag(sym, SymbolFlag.ImportC) ? 1 : 0}\t${rowKey(released, unit)}`);
-		} else if (isOverloadSignature(sym)) {
-			const impl = implementationOf(call);
-			verdictRow(out, owner, impl, verdictApartFromBodies(impl, d.arguments), unit);
-		} else if (tracksWrites(sym) && hasSymbolKey(sym)) {
-			out.push(`V\t${owner}\t${lowerSymKey(sym)}\t${verdictApartFromBodies(sym, d.arguments) == CallRaise.Never ? "N" : "C"}`);
+			spec = verdictSpec(init, verdictApartFromBodies(init, (call.data as NewExprData).newArguments), unit);
+			flag = spec;
 		} else {
-			const bound = _tables.closureTargets.readonlyGet(sym);
-			if (bound != null && _tables.tempWrites.readonlyGet(sym) == 1) verdictRow(out, owner, bound, verdictApartFromBodies(bound, d.arguments), unit);
-			else verdictRow(out, owner, sym, verdictApartFromBodies(sym, d.arguments), unit);
+			const d = call.data as CallExprData;
+			const sym = d.callee.resolvedSym;
+			if (d.callee.kind == NodeKind.CallExpr) {
+				spec = ["C"];
+				flag = spec;
+			} else if (sym == null) {
+				const pair = closurePairTarget(d.callee);
+				spec = verdictSpec(pair, verdictApartFromBodies(pair, d.arguments), unit);
+				flag = spec;
+			} else if (hasFlag(sym, SymbolFlag.DestroyOp)) {
+				const released = d.arguments.length > 0 && d.arguments[0].nodeType != null ? releasedTypeDestroy(_tables.ops, _tables.roots, d.arguments[0].nodeType!) : null;
+				if (released != null && verdictApartFromBodies(released, d.arguments) != CallRaise.Never) throw new Error(`internal: raise rows: the destroy '${released.name}' of a released type is no destroy operation`);
+				spec = ["D", rowKey(sym, unit), hasFlag(sym, SymbolFlag.ImportC) ? "1" : "0", rowKey(released, unit)];
+				const target = calleeTarget(_tables, call);
+				flag = verdictSpec(target, classifyTarget(target, d.arguments), unit);
+			} else if (isOverloadSignature(sym)) {
+				const impl = implementationOf(call);
+				spec = verdictSpec(impl, verdictApartFromBodies(impl, d.arguments), unit);
+				flag = spec;
+			} else if (tracksWrites(sym) && hasSymbolKey(sym)) {
+				spec = ["V", lowerSymKey(sym), verdictApartFromBodies(sym, d.arguments) == CallRaise.Never ? "N" : "C"];
+				flag = spec;
+			} else {
+				const bound = _tables.closureTargets.readonlyGet(sym);
+				const target: Readonly<Symbol | null> = bound != null && _tables.tempWrites.readonlyGet(sym) == 1 ? bound : sym;
+				spec = verdictSpec(target, verdictApartFromBodies(target, d.arguments), unit);
+				flag = spec;
+			}
 		}
+		if (owned && spec[0] != "N") out.push([spec[0], owner, ...spec.slice(1)].join("\t"));
+		if (flagRows) out.push(["F", ...flag].join("\t"));
 	}
 	return rows;
 }
 
 // The raise facts settled from the rows alone must be the ones the trees gave: a build that reuses a unit has its rows and not its tree.
-function checkRaiseRows(rows: string[][]): void {
+function checkRaiseRows(rows: string[][], flagRows: boolean): void {
 	const ids = new HashMap<string, int32>();
 	const raises: boolean[] = [];
 	const reads: boolean[] = [];
@@ -588,7 +604,7 @@ function checkRaiseRows(rows: string[][]): void {
 	for (let unit: int32 = 0; unit < rows.length; unit += 1) {
 		for (const row of rows[unit]) {
 			const f = row.split("\t");
-			if (f[0] == "R" || f[0] == "W") continue;
+			if (f[0] == "R" || f[0] == "W" || f[0] == "F") continue;
 			const owner = ids.get(scopedKey(f[1], unit))!;
 			let verdict = f[0];
 			let target = f.length > 2 ? scopedKey(f[2], unit) : "";
@@ -632,6 +648,7 @@ function checkRaiseRows(rows: string[][]): void {
 			}
 		}
 	}
+	if (flagRows) checkFlagRows(rows, ids, raises, writes, bound);
 	for (const info of _order) {
 		const key = scopedKey(rowKey(info.sym, info.unit), info.unit);
 		const at = ids.get(key)!;
@@ -639,6 +656,32 @@ function checkRaiseRows(rows: string[][]): void {
 			throw new Error(`internal: raise rows settle '${key}' as raises=${raises[at]} readsErrorFlag=${reads[at]}, its trees as raises=${info.raises} readsErrorFlag=${info.readsErrorFlag}`);
 		}
 	}
+}
+
+// The flag each call carries follows from its row and the settled raises of the routines the rows name.
+function checkFlagRows(rows: string[][], ids: HashMap<string, int32>, raises: boolean[], writes: HashMap<string, int32>, bound: HashMap<string, string[]>): void {
+	let call = 0;
+	for (let unit: int32 = 0; unit < rows.length; unit += 1) {
+		for (const row of rows[unit]) {
+			const f = row.split("\t");
+			if (f[0] != "F") continue;
+			let verdict = f[1];
+			let target = f.length > 2 ? scopedKey(f[2], unit) : "";
+			if (verdict == "V") {
+				const closure = bound.get(f[2]);
+				verdict = closure != null && writes.get(f[2]) == 1 ? closure[1] : f[3];
+				if (closure != null) target = closure[0];
+			}
+			const at = ids.get(target);
+			const fromRows = verdict == "C" || (verdict == "B" && (at == null || raises[at]));
+			const v = _callVerdicts[call];
+			const t = _callTargets[call];
+			const fromTrees = v == CallRaise.Can || (v == CallRaise.AsBody && (t < 0 || _order[t].raises));
+			if (fromRows != fromTrees) throw new Error(`internal: raise rows settle the call at ${_calls[call].location.line}:${_calls[call].location.column} of unit ${unit} as raising=${fromRows}, its trees as raising=${fromTrees}`);
+			call += 1;
+		}
+	}
+	if (call != _calls.length) throw new Error(`internal: raise rows hold ${call} flag rows for ${_calls.length} calls`);
 }
 
 function recordRaiseReads(unitPaths: string[]): void {
@@ -660,7 +703,7 @@ function recordRaiseReads(unitPaths: string[]): void {
 	if (entered >= 0) leaveLowerReads(before);
 }
 
-export function inferRaises(programs: Node[], dispatchRegistry: DispatchRegistry, classesHoldRoutines: boolean = false, reloadable: boolean[] = [], unitPaths: string[] = []): void {
+export function inferRaises(programs: Node[], dispatchRegistry: DispatchRegistry, classesHoldRoutines: boolean = false, reloadable: boolean[] = [], unitPaths: string[] = [], pass: string = "raises"): void {
 	resetRaises(dispatchRegistry);
 	resetWalk();
 	_classesHoldRoutines = classesHoldRoutines;
@@ -672,7 +715,7 @@ export function inferRaises(programs: Node[], dispatchRegistry: DispatchRegistry
 		for (const stmt of (program.data as ProgramData).programStmts) walkProgram(stmt);
 	}
 	for (const info of _order) _tables.bodies.add(info.sym);
-	const rows = lowerOracleOn() && !classesHoldRoutines && reloadable.length == 0 ? raiseRows(programs.length as int32) : null;
+	const rows = lowerOracleOn() && !classesHoldRoutines && reloadable.length == 0 ? raiseRows(programs.length as int32, pass != "raises") : null;
 	unseenOrRaisingBaseRaisesDerived();
 	classifyWalkedCalls();
 	const pending: RoutineInfo[] = [];
@@ -694,10 +737,10 @@ export function inferRaises(programs: Node[], dispatchRegistry: DispatchRegistry
 	spreadErrorFlagReads();
 	markWalkedCalls();
 	if (rows != null) {
-		checkRaiseRows(rows);
-		if (unitPaths.length == programs.length) for (let unit = 0; unit < rows.length; unit += 1) recordUnitFacts("raises", unitPaths[unit], rows[unit]);
+		checkRaiseRows(rows, pass != "raises");
+		if (unitPaths.length == programs.length) for (let unit = 0; unit < rows.length; unit += 1) recordUnitFacts(pass, unitPaths[unit], rows[unit]);
 	}
-	if (lowerOracleOn() && unitPaths.length == programs.length) recordRaiseReads(unitPaths);
+	if (pass == "raises" && lowerOracleOn() && unitPaths.length == programs.length) recordRaiseReads(unitPaths);
 	resetWalk();
 }
 
