@@ -2321,9 +2321,9 @@ function memberBuiltFromSpread(d: ObjectLiteralData, union: Type, names: string[
 		if (whole && (built < 0 || body.typeNames.length > objectTypeBody(union.typeChildren[built])!.typeNames.length)) built = mi;
 	}
 	if (built < 0) return -1;
-	const kept = objectTypeBody(union.typeChildren[built])!.typeNames;
+	const builtFields = objectTypeBody(union.typeChildren[built])!.typeNames;
 	for (const name of names) {
-		if (kept.includes(name)) continue;
+		if (builtFields.includes(name)) continue;
 		if (d.keys.includes(name)) return -1;
 		for (const member of union.typeChildren) {
 			if (objectTypeBody(member)!.typeNames.includes(name)) return -1;
@@ -3014,8 +3014,8 @@ function structuralObjectContext(expectedType: Type | null): Type | null {
 
 function objectTypeBody(t: Type | null): Type | null {
 	if (t == null || t.kind != TypeKind.Ref || isAtomicRef(t) || t.typeReturn == null || classBodyOf(t) != null) return null;
-	const held = t.typeReturn;
-	const body = held.kind == TypeKind.GenericInstance && !isValueStructDecl(held.typeExtra != null ? unwrapRefBase(held.typeExtra) : null) ? held.typeReturn : held;
+	const pointee = t.typeReturn;
+	const body = pointee.kind == TypeKind.GenericInstance && !isValueStructDecl(pointee.typeExtra != null ? unwrapRefBase(pointee.typeExtra) : null) ? pointee.typeReturn : pointee;
 	return body != null && body.kind == TypeKind.Struct ? body : null;
 }
 
@@ -3049,7 +3049,7 @@ function ownLiteralShape(node: Node, everyLiteral: boolean): Type | null {
 	const types = shape.typeChildren.slice();
 	const held: (Unowned<Type> | null)[] = [];
 	const recordsHeld = !hasGenericParams(shape);
-	let kept = false;
+	let narrowsField = false;
 	let holdsAny = false;
 	let holdsNew = false;
 	for (let i = 0; i < shape.typeNames.length && i < types.length; i += 1) {
@@ -3062,7 +3062,7 @@ function ownLiteralShape(node: Node, everyLiteral: boolean): Type | null {
 		const own = nested ?? literal ?? literalOfUnionContext(value, types[i]) ?? value.nodeType;
 		if (own != null && !sameType(own, types[i]) && !fieldReprMismatch(own, types[i]) && (nested != null || isLiteralKind(own))) {
 			types[i] = own;
-			kept = true;
+			narrowsField = true;
 			continue;
 		}
 		const member = recordsHeld ? memberFittedAs(value, types[i]) : null;
@@ -3072,7 +3072,7 @@ function ownLiteralShape(node: Node, everyLiteral: boolean): Type | null {
 		const known = heldAt(shape, i as int32);
 		if (known == null || !sameType(known, member)) holdsNew = true;
 	}
-	if (!kept && !holdsNew) return null;
+	if (!narrowsField && !holdsNew) return null;
 	const objectType = createStruct("", shape.typeNames.slice(), types, true);
 	if (shape.optionalFields != null) objectType.optionalFields = shape.optionalFields;
 	if (holdsAny) objectType.heldFields = held;
@@ -3118,7 +3118,8 @@ function memberFittedAs(fitted: Node, stored: Type): Type | null {
 		const behind = instantiatedUnionBehind(payload);
 		return isSlotUnion(behind) ? memberFittedAs(given, payload) : heldMember(given.nodeType, payload);
 	}
-	if (carrier.kind == TypeKind.Union && unwrapRefNullUnion(carrier) != null) return heldMember(fitted.nodeType, unwrapRefNullUnion(carrier));
+	const pointerMember = carrier.kind == TypeKind.Union ? unwrapRefNullUnion(carrier) : null;
+	if (pointerMember != null) return heldMember(fitted.nodeType, pointerMember);
 	const behind = instantiatedUnionBehind(carrier);
 	if (!isSlotUnion(behind) || fitted.kind != NodeKind.HiddenSubConv || fitted.variantSlot < 1) return null;
 	const slot = fitted.variantSlot - 1;
@@ -3189,8 +3190,8 @@ function checkSatisfiesExpr(ctx: CheckerContext, node: Node, expectedType: Type 
 		checkExpr(ctx, node, literalShape);
 	}
 	const own = node.nodeType;
-	const held = own != null && isMaybeType(target) && target.typeReturn != null && !isMaybeType(own) && own.kind != TypeKind.Null ? target.typeReturn : target;
-	if (resolved && literalShape == null && !reportedErrorSince(ctx, operandMark) && own != null && !isUnresolvedType(own) && own.kind != TypeKind.Error && !isAssignable(own, createReadonlyView(held))) {
+	const ownTarget = own != null && isMaybeType(target) && target.typeReturn != null && !isMaybeType(own) && own.kind != TypeKind.Null ? target.typeReturn : target;
+	if (resolved && literalShape == null && !reportedErrorSince(ctx, operandMark) && own != null && !isUnresolvedType(own) && own.kind != TypeKind.Error && !isAssignable(own, createReadonlyView(ownTarget))) {
 		addError(ctx, "Type '" + typeDisplayName(own) + "' does not satisfy the expected type '" + typeDisplayName(target) + "'", node.location.line, node.location.column);
 	}
 }
