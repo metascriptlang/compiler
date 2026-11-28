@@ -6,12 +6,33 @@ import {
 	digitMul,
 	digitSub,
 	digitSub2,
+	add,
+	addSigned,
 	greaterThanOrEqual,
 	normalizedLength,
 	subAndReturnBorrow,
+	subtractSigned,
 } from "./digits";
+import {
+	backward,
+	computeParametersInner,
+	counterWeightAndRecombine,
+	FFT_INNER_THRESHOLD,
+	FftContainer,
+	FftParameters,
+	getParameters,
+	modFnDoubleWidth,
+	normalizeAndRecombine,
+	partAt,
+	start,
+	startDefault,
+	sumDiff,
+	tempPtr,
+} from "./multiplyFft";
 
 const KARATSUBA_THRESHOLD: int32 = 34;
+const TOOM_THRESHOLD: int32 = 193;
+const FFT_THRESHOLD: int32 = 1500;
 
 export function multiplyResultLength(xLength: int32, yLength: int32): int32 {
 	return xLength + yLength;
@@ -151,7 +172,9 @@ function multiplyNormalized(
 ): void {
 	if (y.length == 1) return multiplySingle(result, x, y[0]);
 	if (y.length < KARATSUBA_THRESHOLD) return multiplySchoolbook(result, x, y);
-	multiplyKaratsuba(result, x, y);
+	if (y.length < TOOM_THRESHOLD) return multiplyKaratsuba(result, x, y);
+	if (y.length < FFT_THRESHOLD) return multiplyToomCook(result, x, y);
+	multiplyFft(result, x, y);
 }
 
 function roundUpLength(length: int32): int32 {
@@ -321,6 +344,216 @@ function karatsubaMain(
 	karatsubaMain(p1, xDiff, yDiff, recursion, n2);
 	if (sign > 0) overflow += addAndReturnOverflow(middle, p1);
 	else overflow -= subAndReturnBorrow(middle, p1);
+}
+
+function timesTwo(x: Span<uint64>): void {
+	let carry: uint64 = 0;
+	for (let i: int32 = 0; i < x.length; i++) {
+		const d = x[i];
+		x[i] = (d << 1) | carry;
+		carry = d >> 63;
+	}
+}
+
+function divideByTwo(x: Span<uint64>): void {
+	let carry: uint64 = 0;
+	for (let i = x.length - 1; i >= 0; i--) {
+		const d = x[i];
+		x[i] = (d >> 1) | carry;
+		carry = d << 63;
+	}
+}
+
+function divideByThree(x: Span<uint64>): void {
+	let remainder: uint64 = 0;
+	for (let i = x.length - 1; i >= 0; i--) {
+		const d = x[i];
+		const upper = (remainder << 32) | (d >> 32);
+		const upperQuotient = upper / 3;
+		remainder = upper - 3 * upperQuotient;
+		const lower = (remainder << 32) | (d & 0xFFFFFFFF);
+		const lowerQuotient = lower / 3;
+		remainder = lower - 3 * lowerQuotient;
+		x[i] = (upperQuotient << 32) | lowerQuotient;
+	}
+}
+
+// Evaluates both operands at 0, 1, -1, -2 and infinity. A value takes over the storage of an
+// earlier one once that is dead: x(-1) the sum x0 + x2, x(-2) x(1), r(-2) both values at -1,
+// r(infinity) both values at -2; y alike.
+function toom3Main(
+	z: Span<uint64>,
+	x: Readonly<Span<uint64>>,
+	y: Readonly<Span<uint64>>,
+): void {
+	const longest = x.length > y.length ? x.length : y.length;
+	const i = (longest + 2) / 3;
+	const x0 = x[0 .. partEnd(x.length, 0, i)];
+	const x1 = x[partStart(x.length, i) .. partEnd(x.length, i, i)];
+	const x2 = x[partStart(x.length, 2 * i) .. partEnd(x.length, 2 * i, i)];
+	const y0 = y[0 .. partEnd(y.length, 0, i)];
+	const y1 = y[partStart(y.length, i) .. partEnd(y.length, i, i)];
+	const y2 = y[partStart(y.length, 2 * i) .. partEnd(y.length, 2 * i, i)];
+
+	const pLength = i + 1;
+	const rLength = 2 * pLength;
+	const storage: Span<uint64> = new Array<uint64>(4 * rLength);
+	const xSum = storage[0 .. pLength];
+	const ySum = storage[pLength .. rLength];
+	const xAt1 = storage[rLength .. rLength + pLength];
+	const yAt1 = storage[rLength + pLength .. 2 * rLength];
+	const rAt1 = storage[2 * rLength .. 3 * rLength];
+	const rAtMinus1 = storage[3 * rLength .. 4 * rLength];
+	const rAt0 = z[0 .. rLength];
+
+	add(xSum, x0, x2);
+	add(xAt1, xSum, x1);
+	const xAtMinus1 = xSum;
+	const xAtMinus1Sign = subtractSigned(xAtMinus1, xSum, false, x1, false);
+
+	add(ySum, y0, y2);
+	add(yAt1, ySum, y1);
+	const yAtMinus1 = ySum;
+	const yAtMinus1Sign = subtractSigned(yAtMinus1, ySum, false, y1, false);
+
+	multiply(rAt0, x0, y0);
+	multiply(rAt1, xAt1, yAt1);
+	multiply(rAtMinus1, xAtMinus1, yAtMinus1);
+	const rAtMinus1Sign = xAtMinus1Sign != yAtMinus1Sign;
+
+	const xAtMinus2 = xAt1;
+	let xAtMinus2Sign = addSigned(xAtMinus2, xAtMinus1, xAtMinus1Sign, x2, false);
+	timesTwo(xAtMinus2);
+	xAtMinus2Sign = subtractSigned(
+		xAtMinus2,
+		xAtMinus2,
+		xAtMinus2Sign,
+		x0,
+		false,
+	);
+
+	const yAtMinus2 = yAt1;
+	let yAtMinus2Sign = addSigned(yAtMinus2, yAtMinus1, yAtMinus1Sign, y2, false);
+	timesTwo(yAtMinus2);
+	yAtMinus2Sign = subtractSigned(
+		yAtMinus2,
+		yAtMinus2,
+		yAtMinus2Sign,
+		y0,
+		false,
+	);
+
+	const rAtMinus2 = storage[0 .. rLength];
+	multiply(rAtMinus2, xAtMinus2, yAtMinus2);
+	const rAtMinus2Sign = xAtMinus2Sign != yAtMinus2Sign;
+
+	const rAtInfinity = storage[rLength .. 2 * rLength];
+	multiply(rAtInfinity, x2, y2);
+
+	const r3 = rAtMinus2;
+	let r3Sign = subtractSigned(r3, rAtMinus2, rAtMinus2Sign, rAt1, false);
+	divideByThree(r3);
+	const r1 = rAt1;
+	let r1Sign = subtractSigned(r1, rAt1, false, rAtMinus1, rAtMinus1Sign);
+	divideByTwo(r1);
+	const r2 = rAtMinus1;
+	let r2Sign = subtractSigned(r2, rAtMinus1, rAtMinus1Sign, rAt0, false);
+	r3Sign = subtractSigned(r3, r2, r2Sign, r3, r3Sign);
+	divideByTwo(r3);
+	r3Sign = addSigned(r3, r3, r3Sign, rAtInfinity, false);
+	r3Sign = addSigned(r3, r3, r3Sign, rAtInfinity, false);
+	r2Sign = addSigned(r2, r2, r2Sign, r1, r1Sign);
+	r2Sign = subtractSigned(r2, r2, r2Sign, rAtInfinity, false);
+	r1Sign = subtractSigned(r1, r1, r1Sign, r3, r3Sign);
+
+	for (let j = rLength; j < z.length; j++) z[j] = 0;
+	addAndReturnOverflow(z[i .. z.length], r1);
+	addAndReturnOverflow(z[2 * i .. z.length], r2);
+	addAndReturnOverflow(z[3 * i .. z.length], r3);
+	addAndReturnOverflow(z[4 * i .. z.length], rAtInfinity);
+}
+
+function multiplyToomCook(
+	z: Span<uint64>,
+	x: Readonly<Span<uint64>>,
+	y: Readonly<Span<uint64>>,
+): void {
+	const k = y.length;
+	toom3Main(z, x[0 .. k], y);
+	if (x.length > y.length) {
+		const chunk: Span<uint64> = new Array<uint64>(2 * k);
+		for (let i = k; i < x.length; i += k) {
+			toom3Main(chunk, x[i .. partEnd(x.length, i, k)], y);
+			addAndReturnOverflow(z[i .. z.length], chunk);
+		}
+	}
+}
+
+function pointwiseMultiply(a: FftContainer, b: FftContainer): void {
+	const useFft = a.length >= FFT_INNER_THRESHOLD && (a.k & 3) == 0;
+	let parameters: FftParameters = { m: 0, k: 0, n: 0, s: 0, r: 0 };
+	if (useFft) parameters = computeParametersInner(a.k);
+	const temp = a.tempPtr();
+	const product = temp[0 .. 2 * a.length];
+	for (let i: int32 = 0; i < a.n; i++) {
+		const left = a.partAt(i)[0 .. a.length];
+		const right = b.partAt(i)[0 .. a.length];
+		if (useFft) {
+			multiplyFftInner(product, left, right, parameters);
+		} else {
+			multiply(product, left, right);
+		}
+		modFnDoubleWidth(a.partAt(i), temp, a.length);
+		if ((i & 1) == 1) {
+			sumDiff(
+				a.partAt(i - 1),
+				a.partAt(i),
+				a.partAt(i - 1),
+				a.partAt(i),
+				a.length,
+			);
+		}
+	}
+}
+
+function multiplyFftInner(
+	z: Span<uint64>,
+	x: Readonly<Span<uint64>>,
+	y: Readonly<Span<uint64>>,
+	parameters: FftParameters,
+): void {
+	const omega = 2 * parameters.r;
+	const theta = parameters.r;
+	const a = new FftContainer(parameters.n, parameters.k);
+	a.startDefault(x, parameters.s, theta, omega);
+	const b = new FftContainer(parameters.n, parameters.k);
+	b.startDefault(y, parameters.s, theta, omega);
+	pointwiseMultiply(a, b);
+	a.backward(0, parameters.n, omega, a.tempPtr());
+	a.counterWeightAndRecombine(theta, parameters.m, z, parameters.s);
+}
+
+function multiplyFft(
+	z: Span<uint64>,
+	x: Readonly<Span<uint64>>,
+	y: Readonly<Span<uint64>>,
+): void {
+	const parameters = getParameters(x.length + y.length);
+	const omega = parameters.r;
+	const a = new FftContainer(parameters.n, parameters.k);
+	a.start(x, parameters.s, 0, omega);
+	const squaring =
+		(x as Readonly<Ptr<uint64>>) == (y as Readonly<Ptr<uint64>>) &&
+		x.length == y.length;
+	if (squaring) {
+		pointwiseMultiply(a, a);
+	} else {
+		const b = new FftContainer(parameters.n, parameters.k);
+		b.start(y, parameters.s, 0, omega);
+		pointwiseMultiply(a, b);
+	}
+	a.backward(0, parameters.n, omega, a.tempPtr());
+	a.normalizeAndRecombine(omega, parameters.m, z, parameters.s);
 }
 
 function filled(length: int32, value: uint64): uint64[] {
@@ -961,5 +1194,238 @@ test "multiply: a sweep of 300 operand pairs of 34 to 160 digits matches the sch
 		multiplySchoolbook(expected, x, y);
 		assert same(product(x, y), expected);
 		assert same(product(y, x), expected);
+	}
+}
+
+function schoolbook(x: uint64[], y: uint64[]): uint64[] {
+	const expected = filled(x.length + y.length, 0xDEADBEEF);
+	if (x.length >= y.length) multiplySchoolbook(expected, x, y);
+	else multiplySchoolbook(expected, y, x);
+	return expected;
+}
+
+function toomProduct(x: uint64[], y: uint64[]): uint64[] {
+	const result = filled(x.length + y.length, 0xDEADBEEF);
+	multiplyToomCook(result, x, y);
+	return result;
+}
+
+function fftProduct(x: uint64[], y: uint64[]): uint64[] {
+	const result = filled(x.length + y.length, 0xDEADBEEF);
+	multiplyFft(result, x, y);
+	return result;
+}
+
+function hollowOperand(
+	length: int32,
+	seed: uint64,
+	from: int32,
+	to: int32,
+): uint64[] {
+	const digits = operand(length, seed);
+	for (let i = from; i < to; i++) digits[i] = 0;
+	return digits;
+}
+
+test "multiplyToomCook: equal lengths around a multiple of three match the schoolbook" {
+	for (const length of [193, 194, 195, 196, 299, 300]) {
+		const x = operand(length, (length as uint64) * 31 + 1);
+		const y = operand(length, (length as uint64) * 37 + 2);
+		assert same(toomProduct(x, y), schoolbook(x, y));
+	}
+}
+
+test "multiplyToomCook: a longer first operand is taken in chunks of the second's length" {
+	const lengths: int32[] = [
+		194,
+		193,
+		386,
+		193,
+		387,
+		193,
+		579,
+		193,
+		1000,
+		193,
+		450,
+		300,
+		901,
+		300,
+	];
+	for (let i: int32 = 0; i < lengths.length; i += 2) {
+		const x = operand(lengths[i], (i as uint64) + 101);
+		const y = operand(lengths[i + 1], (i as uint64) + 202);
+		assert same(toomProduct(x, y), schoolbook(x, y));
+	}
+}
+
+test "multiplyToomCook: all-ones operands, every evaluation carries" {
+	const x = filled(400, 0xFFFFFFFFFFFFFFFF);
+	const y = filled(193, 0xFFFFFFFFFFFFFFFF);
+	assert same(toomProduct(x, y), schoolbook(x, y));
+	const square = filled(240, 0xFFFFFFFFFFFFFFFF);
+	assert same(toomProduct(square, square), schoolbook(square, square));
+}
+
+test "multiplyToomCook: operands with a zero third or a zero half" {
+	const low = hollowOperand(240, 301, 0, 80);
+	const middle = hollowOperand(240, 302, 80, 160);
+	const high = hollowOperand(240, 303, 160, 239);
+	const half = hollowOperand(600, 304, 0, 300);
+	const dense = operand(240, 305);
+	assert same(toomProduct(low, dense), schoolbook(low, dense));
+	assert same(toomProduct(middle, dense), schoolbook(middle, dense));
+	assert same(toomProduct(high, dense), schoolbook(high, dense));
+	assert same(toomProduct(low, middle), schoolbook(low, middle));
+	assert same(toomProduct(high, high), schoolbook(high, high));
+	assert same(toomProduct(half, dense), schoolbook(half, dense));
+}
+
+test "multiply: 192, 193 and 194 digits, either side of the Toom-Cook threshold, in both operand orders" {
+	for (const yLength of [192, 193, 194]) {
+		for (const extra of [0, 1, 7, 400]) {
+			const x = operand(
+				yLength + extra,
+				(yLength as uint64) * 13 + (extra as uint64),
+			);
+			const y = operand(yLength, (yLength as uint64) * 17 + (extra as uint64));
+			const expected = schoolbook(x, y);
+			assert same(product(x, y), expected);
+			assert same(product(y, x), expected);
+		}
+	}
+}
+
+test "multiply: a result buffer longer than needed is zero filled past the Toom-Cook product" {
+	const x = operand(500, 401);
+	const y = operand(200, 402);
+	const exact = schoolbook(x, y);
+	const result = filled(760, 0xDEADBEEF);
+	multiply(result, x, y);
+	for (let i: int32 = 0; i < 700; i++) assert result[i] == exact[i];
+	for (let i: int32 = 700; i < 760; i++) assert result[i] == 0;
+}
+
+test "multiplyFft: operands that fill half the parts or more match the schoolbook" {
+	const lengths: int32[] = [
+		1500,
+		1500,
+		1501,
+		1500,
+		1536,
+		1536,
+		1537,
+		1537,
+		2200,
+		1700,
+		3000,
+		1600,
+		6100,
+		1500,
+	];
+	for (let i: int32 = 0; i < lengths.length; i += 2) {
+		const x = operand(lengths[i], (i as uint64) + 501);
+		const y = operand(lengths[i + 1], (i as uint64) + 602);
+		assert same(fftProduct(x, y), schoolbook(x, y));
+	}
+}
+
+test "multiplyFft: one operand passed twice is squared through a single transform" {
+	for (const length of [1500, 1777, 2048]) {
+		const x = operand(length, (length as uint64) + 701);
+		assert same(fftProduct(x, x), schoolbook(x, x));
+	}
+}
+
+test "multiplyFft: all-ones operands and operands with zero halves" {
+	const ones = filled(1600, 0xFFFFFFFFFFFFFFFF);
+	const shorter = filled(1500, 0xFFFFFFFFFFFFFFFF);
+	assert same(fftProduct(ones, shorter), schoolbook(ones, shorter));
+	assert same(fftProduct(ones, ones), schoolbook(ones, ones));
+	const low = hollowOperand(1800, 801, 0, 900);
+	const high = hollowOperand(1800, 802, 900, 1799);
+	const sparse = sparseOperand(1700, 803);
+	assert same(fftProduct(low, high), schoolbook(low, high));
+	assert same(fftProduct(high, sparse), schoolbook(high, sparse));
+	assert same(fftProduct(low, sparse), schoolbook(low, sparse));
+}
+
+test "multiply: 1499, 1500 and 1501 digits, either side of the FFT threshold, in both operand orders" {
+	for (const yLength of [1499, 1500, 1501]) {
+		for (const extra of [0, 1, 900]) {
+			const x = operand(
+				yLength + extra,
+				(yLength as uint64) * 19 + (extra as uint64),
+			);
+			const y = operand(yLength, (yLength as uint64) * 23 + (extra as uint64));
+			const expected = schoolbook(x, y);
+			assert same(product(x, y), expected);
+			assert same(product(y, x), expected);
+		}
+	}
+}
+
+test "multiply: a result buffer longer than needed is zero filled past the FFT product" {
+	const x = operand(1900, 901);
+	const y = operand(1600, 902);
+	const exact = schoolbook(x, y);
+	const result = filled(3600, 0xDEADBEEF);
+	multiply(result, x, y);
+	for (let i: int32 = 0; i < 3500; i++) assert result[i] == exact[i];
+	for (let i: int32 = 3500; i < 3600; i++) assert result[i] == 0;
+}
+
+function reducedProduct(wide: uint64[], k: int32): uint64[] {
+	const reduced = filled(k + 1, 0xDEADBEEF);
+	const target: Span<uint64> = reduced;
+	const source: Span<uint64> = wide;
+	modFnDoubleWidth(
+		target as Ptr<uint64>,
+		source as Readonly<Ptr<uint64>>,
+		k + 1,
+	);
+	return reduced;
+}
+
+function innerMatchesPlain(a: uint64[], b: uint64[], k: int32): boolean {
+	const viaFft = filled(2 * (k + 1), 0xDEADBEEF);
+	multiplyFftInner(viaFft, a, b, computeParametersInner(k));
+	const plain = filled(2 * (k + 1), 0xDEADBEEF);
+	multiply(plain, a, b);
+	return same(reducedProduct(viaFft, k), reducedProduct(plain, k));
+}
+
+function residue(k: int32, seed: uint64): uint64[] {
+	const digits = randomDigits(k + 1, seed);
+	digits[k] = 0;
+	return digits;
+}
+
+function powerResidue(k: int32): uint64[] {
+	const digits = filled(k + 1, 0);
+	digits[k] = 1;
+	return digits;
+}
+
+test "multiplyFftInner: a product of two residues equals the plain product reduced, for 4 to 64 parts" {
+	for (const k of [200, 204, 208, 256, 260, 512, 640]) {
+		const a = residue(k, (k as uint64) + 1001);
+		const b = residue(k, (k as uint64) + 2002);
+		assert innerMatchesPlain(a, b, k);
+		assert innerMatchesPlain(a, a, k);
+	}
+}
+
+test "multiplyFftInner: the residue 2^(64 k), one digit past the parts, and all-ones residues" {
+	for (const k of [200, 208, 256]) {
+		const top = powerResidue(k);
+		const ones = filled(k + 1, 0xFFFFFFFFFFFFFFFF);
+		ones[k] = 0;
+		const any = residue(k, (k as uint64) + 3003);
+		assert innerMatchesPlain(top, any, k);
+		assert innerMatchesPlain(any, top, k);
+		assert innerMatchesPlain(top, top, k);
+		assert innerMatchesPlain(ones, ones, k);
+		assert innerMatchesPlain(ones, any, k);
 	}
 }
