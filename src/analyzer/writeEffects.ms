@@ -4,7 +4,7 @@
 // run; borrowedArgsToCopy picks the arguments the caller must keep alive, and mayWrite tells
 // cursor inference which statements end a borrow.
 
-import { Node, NodeKind, NodeFlag, ObjectLiteralData, Symbol, SymbolKind, SourceLocation, Type, TypeFlag, TypeKind, makeLoc, BinaryExprData, BlockStmtData, CallExprData, ClassDeclData, ConditionalExprData, ConstructorDeclData, IfStmtData, DecoratedDeclData, HiddenDerefData, MemberExprData, MoveExprData, NewExprData, OutExprData, PropertyDeclData, ArrayAccessData, IdentifierData, ProgramData, ExportDeclData, FunctionDeclData, ReturnStmtData, UpdateExprData, VariableDeclData } from "../ast/node";
+import { Node, NodeKind, NodeFlag, ObjectLiteralData, ArrayLiteralData, Symbol, SymbolKind, SourceLocation, Type, TypeFlag, TypeKind, makeLoc, BinaryExprData, BlockStmtData, CallExprData, ClassDeclData, ConditionalExprData, ConstructorDeclData, IfStmtData, DecoratedDeclData, HiddenDerefData, MemberExprData, MoveExprData, NewExprData, OutExprData, PropertyDeclData, ArrayAccessData, IdentifierData, ProgramData, ExportDeclData, FunctionDeclData, ReturnStmtData, UpdateExprData, VariableDeclData } from "../ast/node";
 import { forEachChild } from "../ast/visitor";
 import { RoutineFlag, SymbolFlag, findOverloadImpl, hasFlag, makeSymbol, parentClassSymOf, routineFlagSet, setFlag } from "../checker/symbol";
 import { CheckerContext, DispatchRegistry, createDispatchRegistry, LIFECYCLE_HOOK_NAMES, dispatchEntryFor, routineSuspends, dispatchOverridesFor, extReceiverSym, findAllExtensionsByName, lifecycleHookOp, nominalTypeSym } from "../checker/context";
@@ -53,6 +53,7 @@ class WriteSummary {
 	slots: string[];
 	slotSet: HashSet<string>;
 	refParamWrites: int32;
+	refParamElementWrites: int32;
 	returnsFresh: boolean;
 	unknown: boolean;
 	paramCalls: Symbol[];
@@ -185,7 +186,7 @@ function notLoweredYet(w: WriteEffects, s: WriteSummary): boolean {
 
 function newSummary(kind: SummaryKind, sym: Symbol | null, hooks: Symbol[]): WriteSummary {
 	return {
-		kind, sym, literal: null, hooks, slots: [], slotSet: new HashSet<string>(), refParamWrites: 0, returnsFresh: false, unknown: false, paramCalls: [], paramsAssigned: new HashSet<Symbol>(), edgeReads: [], callsOpenValue: false,
+		kind, sym, literal: null, hooks, slots: [], slotSet: new HashSet<string>(), refParamWrites: 0, refParamElementWrites: 0, returnsFresh: false, unknown: false, paramCalls: [], paramsAssigned: new HashSet<Symbol>(), edgeReads: [], callsOpenValue: false,
 		edges: [], forwards: [], linked: new HashSet<Cursor<WriteSummary>>(), reads: new HashSet<string>(), index: -1, low: -1, onStack: false, done: false,
 	};
 }
@@ -591,11 +592,13 @@ function writeTarget(w: WriteEffects, s: WriteSummary, target: Node | null, para
 			const cell = jsCellPlace(t);
 			if (cell != null) return writeTarget(w, s, cell, params, inCtor, fresh);
 			const array = (t.data as ArrayAccessData).array;
+			const through = refParamAt(array, params);
+			if (through >= 0) return elementWriteThroughRef(s, through);
 			return !freshBase(array, fresh) && (!freesNothing(w, t.nodeType) || isValueArray(array.nodeType)) && addSlot(s, heldSlot(w, ELEMENT_SLOT, array.nodeType));
 		},
 		NodeKind.HiddenDeref | NodeKind.HiddenAddr => { return writeTarget(w, s, (t.data as HiddenDerefData).expr, params, inCtor, fresh); },
 		_ => {
-			let changed = isGeneratedProc(t.resolvedSym) && loweredElementWrite(w, s, t);
+			let changed = isGeneratedProc(t.resolvedSym) && loweredElementWrite(w, s, t, params);
 			forEachChild(t, (child: Node): void => { if (writeTarget(w, s, child, params, inCtor, fresh)) changed = true; });
 			return changed;
 		},
@@ -614,9 +617,11 @@ function loweredAccessStep(call: Node): string | null {
 	return LOWERED_INLINE_READS.includes(sym.name) ? "" : null;
 }
 
-function loweredElementWrite(w: WriteEffects, s: WriteSummary, access: Node): boolean {
+function loweredElementWrite(w: WriteEffects, s: WriteSummary, access: Node, params: Symbol[] | null): boolean {
 	const args = access.kind == NodeKind.CallExpr ? (access.data as CallExprData).arguments : [];
 	if (args.length == 0) return addSlot(s, ELEMENT_SLOT);
+	const through = refParamAt(args[0], params);
+	if (through >= 0) return elementWriteThroughRef(s, through);
 	return (!freesNothing(w, access.nodeType) || isValueArray(args[0].nodeType)) && addSlot(s, heldSlot(w, ELEMENT_SLOT, args[0].nodeType));
 }
 
@@ -956,7 +961,7 @@ function walkBody(w: WriteEffects, s: WriteSummary, body: Node | null, params: S
 						if (a == null || a.kind != NodeKind.HiddenAddr) continue;
 						targets.push(a);
 						const inner = (a.data as HiddenDerefData).expr;
-						if (!isArrayStorage(inner.nodeType)) continue;
+						if (!isArrayStorage(inner.nodeType) || writesArgumentsBySummary(w, n)) continue;
 						if (i == 0 && appendsTo(n)) appendWrite(w, s, inner, appends);
 						else stores.push(inner);
 					}
@@ -991,7 +996,9 @@ function walkBody(w: WriteEffects, s: WriteSummary, body: Node | null, params: S
 			continue;
 		}
 		resizeThroughRef(w, s, b, params);
-		if (!freshBase(b, fresh) && (!freesNothing(w, arrayElementType(b.nodeType)) || isValueArray(b.nodeType))) addSlot(s, heldSlot(w, ELEMENT_SLOT, b.nodeType));
+		const through = refParamAt(b, params);
+		if (through >= 0) elementWriteThroughRef(s, through);
+		else if (!freshBase(b, fresh) && (!freesNothing(w, arrayElementType(b.nodeType)) || isValueArray(b.nodeType))) addSlot(s, heldSlot(w, ELEMENT_SLOT, b.nodeType));
 	}
 	for (const b of appends) {
 		const cell = jsCellPlace(b);
@@ -999,7 +1006,7 @@ function walkBody(w: WriteEffects, s: WriteSummary, body: Node | null, params: S
 			writeTarget(w, s, cell, params, inCtor, fresh);
 			continue;
 		}
-		resizeThroughRef(w, s, b, params);
+		if (resizeThroughRef(w, s, b, params) || refParamAt(b, params) >= 0) continue;
 		if (!freshBase(b, fresh) && !ownsItsBuffer(b, params)) addSlot(s, appendSlot(w, b));
 	}
 	return fresh;
@@ -1099,6 +1106,75 @@ function ownsItsBuffer(n: Node, params: Symbol[] | null): boolean {
 	const t = baseLocal(n);
 	const sym = t.kind == NodeKind.Identifier ? t.resolvedSym : null;
 	return sym != null && isLocal(sym) && !hasFlag(sym!, SymbolFlag.Cursor) && paramIndex(params, sym!) < 0 && sym!.symbolType != null && sym!.symbolType!.kind == TypeKind.Array;
+}
+
+// The index of the `ref` parameter whose array an element store writes, read through the parameter on C or
+// through its cell on JS, or -1.
+function refParamAt(array: Node, params: Symbol[] | null): int32 {
+	if (params == null) return -1;
+	let t = skipConvDfa(array);
+	const cell = t.kind == NodeKind.ArrayAccess ? jsCellPlace(t) : null;
+	if (cell != null) t = cell;
+	while (t.kind == NodeKind.HiddenDeref || t.kind == NodeKind.HiddenAddr) t = skipConvDfa((t.data as HiddenDerefData).expr);
+	const sym = t.kind == NodeKind.Identifier ? t.resolvedSym : null;
+	if (sym == null || sym.symbolType == null || sym.symbolType!.kind != TypeKind.Var) return -1;
+	return paramIndex(params, sym!);
+}
+
+// An element store through a `ref` parameter writes the elements of the caller's argument, so it is charged to
+// that parameter and mapped onto the argument at each call, not to every array of its type.
+function elementWriteThroughRef(s: WriteSummary, k: int32): boolean {
+	if (k >= 31) return markUnknown(s);
+	if ((s.refParamElementWrites & (1 << k)) != 0) return false;
+	s.refParamElementWrites = s.refParamElementWrites | (1 << k);
+	return true;
+}
+
+// Where a call's argument receives the element stores its callee makes through a `ref` parameter: the caller's
+// own `ref` parameter passes them on, a local array of the caller's (params given) keeps them inside the caller,
+// and any other place, or any argument seen at the call itself, has its elements written.
+function elementWritesAt(w: WriteEffects, s: WriteSummary, arg: Node, params: Symbol[] | null, formal: Type | null): boolean {
+	const through = refParamAt(arg, params);
+	if (through >= 0) return elementWriteThroughRef(s, through);
+	const boxed = jsBoxedVariable(arg);
+	if (params != null && (boxed != null ? !isModuleState(boxed.resolvedSym!) && ownsItsBuffer(boxed, params) : ownsItsBuffer(arg, params))) return false;
+	let t = skipConvDfa(arg);
+	while (t.kind == NodeKind.HiddenAddr) t = skipConvDfa((t.data as HiddenDerefData).expr);
+	const array = t.nodeType != null && t.kind != NodeKind.ArrayLiteral ? t.nodeType : formal;
+	return (!freesNothing(w, arrayElementType(array)) || isValueArray(array)) && addSlot(s, heldSlot(w, ELEMENT_SLOT, array));
+}
+
+// On JS a variable passed by `ref` from its box arrives as the pair `[box, 0]`; the variable is the box's name.
+function jsBoxedVariable(arg: Node): Node | null {
+	const t = skipConvDfa(arg);
+	if (t.kind != NodeKind.ArrayLiteral) return null;
+	const elements = (t.data as ArrayLiteralData).elements;
+	if (elements.length != 2 || elements[0] == null) return null;
+	const box = skipConvDfa(elements[0]);
+	if (box.kind != NodeKind.Identifier || box.nodeType != null || box.resolvedSym == null || !hasFlag(box.resolvedSym!, SymbolFlag.JsCell)) return null;
+	const named = makeIdentResolved(box.resolvedSym!, box.location);
+	named.nodeType = box.resolvedSym!.symbolType;
+	return named;
+}
+
+// The type a routine's `ref` parameter k points at, the array its element stores write.
+function refParamTarget(w: WriteEffects, c: WriteSummary, k: int32): Type | null {
+	const decl = summaryDecl(w, c);
+	const params = decl != null ? decl.paramSyms : null;
+	if (params == null || k >= params.length || params[k].symbolType == null) return null;
+	return params[k].symbolType!.typeReturn;
+}
+
+// Seen with no call to map them onto, the element stores a routine makes through its `ref` parameters write
+// elements of arrays of those parameters' types.
+function elementWritesOfType(w: WriteEffects, s: WriteSummary, c: WriteSummary): boolean {
+	let changed = false;
+	for (let k = 0; k < 31; k += 1) {
+		if ((c.refParamElementWrites & (1 << k)) == 0) continue;
+		const array = refParamTarget(w, c, k);
+		if ((!freesNothing(w, arrayElementType(array)) || isValueArray(array)) && addSlot(s, heldSlot(w, ELEMENT_SLOT, array))) changed = true;
+	}
+	return changed;
 }
 
 // On JS a `ref` parameter is read as `p[0][p[1]]` and a variable taken by `ref` as `x[0]`, both built from untyped
@@ -1425,13 +1501,16 @@ function absorb(w: WriteEffects, s: WriteSummary, e: Edge): boolean {
 	for (const slot of c.slots) {
 		if (addSlot(s, slot)) changed = true;
 	}
-	if (e.call != null && c.refParamWrites != 0 && (s.kind == SummaryKind.Routine || s.kind == SummaryKind.Closure)) {
+	if (e.call != null && (c.refParamWrites != 0 || c.refParamElementWrites != 0) && (s.kind == SummaryKind.Routine || s.kind == SummaryKind.Closure)) {
 		const decl = summaryDecl(w, s);
 		const params = decl != null ? decl.paramSyms : null;
 		const args = (e.call.data as CallExprData).arguments;
 		for (let i = 0; i < args.length && i < 31; i += 1) {
 			if ((c.refParamWrites & (1 << i)) != 0 && writeTarget(w, s, args[i], params, false, null)) changed = true;
+			if ((c.refParamElementWrites & (1 << i)) != 0 && args[i] != null && elementWritesAt(w, s, args[i], params, refParamTarget(w, c, i))) changed = true;
 		}
+	} else if (e.call == null && c.refParamElementWrites != 0 && elementWritesOfType(w, s, c)) {
+		changed = true;
 	}
 	return changed;
 }
@@ -1472,7 +1551,7 @@ function summaryDigest(s: WriteSummary): string {
 	const units: string[] = [];
 	for (const unit of s.reads) units.push(unit);
 	units.sort();
-	const digest = lowerDigest(`${s.unknown}|${s.callsOpenValue}|${s.refParamWrites}|${s.returnsFresh}|${slots.join(",")}|${edges.join(",")}|${calls.join(",")}|${units.join(",")}`);
+	const digest = lowerDigest(`${s.unknown}|${s.callsOpenValue}|${s.refParamWrites}|${s.refParamElementWrites}|${s.returnsFresh}|${slots.join(",")}|${edges.join(",")}|${calls.join(",")}|${units.join(",")}`);
 	if (s.done) _summaryDigests.set(s, digest);
 	return digest;
 }
@@ -1504,10 +1583,9 @@ export function settleUnitFacts(w: WriteEffects): void {
 	}
 }
 
-// Whether a view passed beside an argument taken by address is stranded is read from the callee's summary when
-// the callee has a body: its writes through that `ref` parameter, mapped onto the argument, and the typed slots
-// it writes. A native or unknown callee may write anything it is handed by address, and every other decision
-// still counts the argument as written, since a summary drops stores that free nothing.
+// A callee with a body writes the elements of an argument it takes by address only as its summary says: the
+// element stores, resizes and rebindings it makes through that `ref` parameter, mapped onto the argument, and
+// the typed slots it writes. A native or unknown callee may write anything it is handed by address.
 function writesArgumentsBySummary(w: WriteEffects, call: Node): boolean {
 	const sym = call.resolvedSym;
 	return isRoutineSym(sym) && !runsNativeOnC(w, sym!);
@@ -1538,6 +1616,7 @@ function callWriteParts(w: WriteEffects, call: Node, defs: LocalDefs | null, byS
 		parts.push(settled(w, c));
 		for (let i = 0; i < args.length && i < 31; i += 1) {
 			if ((c.refParamWrites & (1 << i)) != 0 && args[i] != null) writeTarget(w, s, args[i], null, false, null);
+			if ((c.refParamElementWrites & (1 << i)) != 0 && args[i] != null) elementWritesAt(w, s, args[i], null, refParamTarget(w, c, i));
 		}
 	}
 	return parts;
@@ -2166,7 +2245,9 @@ export function routineMayWriteValue(w: WriteEffects, routine: Node, t: Type | n
 	if (s.unknown || s.paramCalls.length > 0 || s.refParamWrites != 0) return true;
 	const parts: Type[] = [];
 	valuePartsOf(t, parts, 0);
-	for (const slot of s.slots) {
+	const throughRefs = newSummary(SummaryKind.Routine, null, []);
+	elementWritesOfType(w, throughRefs, s);
+	for (const slot of s.slots.concat(throughRefs.slots)) {
 		if (isAppendSlot(slot)) continue;
 		const value = slotValueType(w, slot);
 		if (value == null || holdsValueOf(w, value, t, 0)) return true;
