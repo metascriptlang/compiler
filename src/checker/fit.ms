@@ -3719,8 +3719,8 @@ function releasedOwnedEdge(formal: Type, exprType: Type): Type {
 
 export function reportReadonlyDrop(ctx: CheckerContext, source: Type | null, target: Type | null, line: int32, column: int32): void {
 	const fromArray = source != null && isReadonlyArray(nonNullMemberOfNullable(source) ?? source);
-	addError(ctx, "Type '" + typeShownName(source) + "' is not assignable to type '" + typeDisplayName(target)
-		+ (fromArray ? "' — a readonly array never converts back to the mutable type" : "' — a read-only view never converts back to the mutable type (PARALOCK E24)"), line, column);
+	addError(ctx, notAssignableText(typeShownName(source), typeDisplayName(target))
+		+ (fromArray ? " — a readonly array never converts back to the mutable type" : " — a read-only view never converts back to the mutable type (PARALOCK E24)"), line, column);
 }
 
 export function fitSendable(ctx: CheckerContext, expr: Node, formal: Type, exprType: Type): Type | null {
@@ -3882,11 +3882,11 @@ function fitSlot(ctx: CheckerContext, expr: Node, formal: Type | null, exprType:
 		const unionFit = fitUnionIntoUnion(expr, exprType, formal);
 		if (unionFit != null) return unionFit;
 		if (isNominalMismatch(exprType, formal)) {
-			addError(ctx, "Type '" + typeShownName(exprType) + "' is not assignable to type '" + typeDisplayName(formal.typeReturn) + " | null'", expr.location.line, expr.location.column);
+			addError(ctx, notAssignableText(typeShownName(exprType), typeDisplayName(formal.typeReturn) + " | null"), expr.location.line, expr.location.column);
 			return expr;
 		}
 		if (exprType.kind != TypeKind.Null && slotRefuses(exprType, formal.typeReturn)) {
-			addError(ctx, "Type '" + typeShownName(exprType) + "' is not assignable to type '" + typeDisplayName(formal.typeReturn) + " | null'" + explainStructuralPrefix(exprType, formal.typeReturn), expr.location.line, expr.location.column);
+			addError(ctx, notAssignableText(typeShownName(exprType), typeDisplayName(formal.typeReturn) + " | null") + explainStructuralPrefix(exprType, formal.typeReturn), expr.location.line, expr.location.column);
 			return expr;
 		}
 		return synthMaybeWrap(expr, formal, exprType, ctx);
@@ -3930,11 +3930,11 @@ function fitSlot(ctx: CheckerContext, expr: Node, formal: Type | null, exprType:
 	if (unionFit != null) return unionFit;
 	const numericRefusal = numericUnionRefusal(exprType, formal);
 	if (numericRefusal != "") {
-		addError(ctx, "Type '" + typeShownName(exprType) + "' is not assignable to type '" + typeDisplayName(formal) + "'" + numericRefusal, expr.location.line, expr.location.column);
+		addError(ctx, notAssignableText(typeShownName(exprType), typeDisplayName(formal)) + numericRefusal, expr.location.line, expr.location.column);
 		return expr;
 	}
 	if (isNominalMismatch(exprType, formal)) {
-		addError(ctx, "Type '" + typeShownName(exprType) + "' is not assignable to type '" + typeDisplayName(formal) + "'", expr.location.line, expr.location.column);
+		addError(ctx, notAssignableText(typeShownName(exprType), typeDisplayName(formal)), expr.location.line, expr.location.column);
 		return expr;
 	}
 	if (formal.kind == exprType.kind && !isReinterpretUnsafe(exprType, formal)) {
@@ -3975,26 +3975,26 @@ function fitSlot(ctx: CheckerContext, expr: Node, formal: Type | null, exprType:
 	}
 	if (formal.kind == TypeKind.Span && needsStdConv(exprType.kind == TypeKind.Ref && exprType.typeReturn != null ? exprType.typeReturn : exprType, formal)) return wrapInConv(expr, formal);
 	if (isStructIntoPtr(exprType, formal)) {
-		addError(ctx, "Type '" + typeShownName(exprType) + "' is not assignable to type '" + typeDisplayName(formal) + "' — a struct value is not a pointer, and its address is never taken implicitly", expr.location.line, expr.location.column);
+		addError(ctx, notAssignableText(typeShownName(exprType), typeDisplayName(formal)) + " — a struct value is not a pointer, and its address is never taken implicitly", expr.location.line, expr.location.column);
 		return expr;
 	}
 	if (isStructIntoRef(exprType, formal) && slotRefuses(exprType, formal)) {
-		addError(ctx, "Type '" + typeShownName(exprType) + "' is not assignable to type '" + typeDisplayName(formal) + "' — a struct value is never copied into a new Ref implicitly; build one from a literal: '{ ...value }'", expr.location.line, expr.location.column);
+		addError(ctx, notAssignableText(typeShownName(exprType), typeDisplayName(formal)) + " — a struct value is never copied into a new Ref implicitly; build one from a literal: '{ ...value }'", expr.location.line, expr.location.column);
 		return expr;
 	}
 	if (!isEngineCheckMode() && isReinterpretUnsafe(exprType, formal)) {
 		const order = unionOrderHint(exprType, formal);
 		if (order != "") {
-			addError(ctx, "Type '" + typeShownName(exprType) + "' is not assignable to type '" + typeDisplayName(formal) + "'" + order, expr.location.line, expr.location.column);
+			addError(ctx, notAssignableText(typeShownName(exprType), typeDisplayName(formal)) + order, expr.location.line, expr.location.column);
 			return expr;
 		}
 		const wrap = returnReprRefusal(exprType, formal, wrappedFnText(expr)) + unownedElementsRefusal(exprType, formal);
 		if (wrap != "") {
-			addError(ctx, "Type '" + typeShownName(exprType) + "' is not assignable to type '" + typeDisplayName(formal) + "'" + wrap, expr.location.line, expr.location.column);
+			addError(ctx, notAssignableText(typeShownName(exprType), typeDisplayName(formal)) + wrap, expr.location.line, expr.location.column);
 			return expr;
 		}
 		const shownSource = arrayDisplay(exprType);
-		addError(ctx, "Type '" + (shownSource == typeDisplayName(exprType) ? typeShownName(exprType) : shownSource) + "' is not assignable to type '" + arrayDisplay(formal) + "' — memory layout differs (pointer vs scalar, array element, shared field, or function signature repr); a raw cast would reinterpret, not convert (convert explicitly or declare a converter to '" + typeDisplayName(formal) + "')" + heldLayoutHint(exprType), expr.location.line, expr.location.column);
+		addError(ctx, notAssignableText(shownSource == typeDisplayName(exprType) ? typeShownName(exprType) : shownSource, arrayDisplay(formal)) + " — memory layout differs (pointer vs scalar, array element, shared field, or function signature repr); a raw cast would reinterpret, not convert (convert explicitly or declare a converter to '" + typeDisplayName(formal) + "')" + heldLayoutHint(exprType), expr.location.line, expr.location.column);
 		return expr;
 	}
 	if (slotRefuses(exprType, formal)) {
@@ -4048,13 +4048,17 @@ export function variantIntoObjectRefusal(expr: Node, exprType: Type | null, form
 		+ name + " }', take the parameter as '" + unionName + "'" + share + ".";
 }
 
+function notAssignableText(source: string, target: string): string {
+	return "Type '" + source + "' is not assignable to type '" + target + "'";
+}
+
 function reportNotAssignable(ctx: CheckerContext, expr: Node, exprType: Type, formal: Type): void {
 	const pointer = closureIntoCPointerReason(exprType, formal);
 	if (pointer != "") {
 		addError(ctx, "Type '" + typeShownName(exprType) + "' is not assignable to " + pointer, expr.location.line, expr.location.column);
 		return;
 	}
-	addError(ctx, "Type '" + typeShownName(exprType) + "' is not assignable to type '" + typeDisplayName(formal) + "'" + returnReprRefusal(exprType, formal, wrappedFnText(expr)) + unownedElementsRefusal(exprType, formal) + explainStructuralPrefix(exprType, formal) + refDerefHint(expr, exprType, formal) + cstringIntoStringHint(exprType, formal), expr.location.line, expr.location.column);
+	addError(ctx, notAssignableText(typeShownName(exprType), typeDisplayName(formal)) + returnReprRefusal(exprType, formal, wrappedFnText(expr)) + unownedElementsRefusal(exprType, formal) + explainStructuralPrefix(exprType, formal) + refDerefHint(expr, exprType, formal) + cstringIntoStringHint(exprType, formal), expr.location.line, expr.location.column);
 }
 
 export function cstringIntoStringHint(exprType: Type | null, formal: Type | null): string {
