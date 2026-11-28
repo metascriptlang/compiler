@@ -25,14 +25,26 @@ test "heldMemberPlaces: a narrowed field read through a union receiver reads the
 	}
 }
 
-test "heldMemberPlaces: a read after a narrowing branch converts the stored union before it is shown" {
-	const r = compileToC(`type T = { v: string | number };
+const PLAIN = `type T = { v: string | number };
 const k: T = { v: 7 };
 if (typeof k.v == "number") { console.log(k.v * 2); }
 console.log(k.v);
-`);
+`;
+
+test "heldMemberPlaces: a narrowed read of a plain union field reads the member out of the stored union, with no satisfies" {
+	const r = compileToC(PLAIN);
 	assert r.ok;
 	if (r.ok) {
-		assert r.value.contains("msUnionConv_"), "no stored-union conversion";
+		const read = lineWith(r.value, "msNumberToString", ").v0 * 2");
+		assert read.contains(".v).v0 * 2"), "narrowed read: " + read;
+	}
+}
+
+test "heldMemberPlaces: a read after the narrowing branch converts the field's stored union at the read site, with no satisfies" {
+	const r = compileToC(PLAIN);
+	assert r.ok;
+	if (r.ok) {
+		const site = lineWith(r.value, "msUnionConv_", "(&((*k");
+		assert site.contains(").v)"), "no stored-union conversion of k.v: " + site;
 	}
 }
