@@ -60,3 +60,70 @@ test "the digest of a write summary does not depend on which holders the build m
 	assert a != "" && b != "", `main reads the summary of bump: ${a}|${b}`;
 	assert a == b, `${a} ## ${b}`;
 }
+
+function unitRowLines(dir: string, kind: string, file: string): string[] {
+	for (const folder of readDir(`${dir}/reads`)) {
+		const facts = readFile(`${dir}/reads/${folder.replace("/", "")}/rows.tsv.facts`);
+		if (!facts.ok) continue;
+		for (const line of facts.value.split("\n")) {
+			const f = line.split("\t");
+			if (f.length != 4 || f[0] != kind || !f[1].endsWith(file)) continue;
+			const rows = readFile(`${dir}/reads/${folder.replace("/", "")}/rows.tsv.${kind}.${f[3]}.txt`);
+			return rows.ok ? rows.value.split("\n") : [];
+		}
+	}
+	return [];
+}
+
+function ownRows(lines: string[], routine: string): string[] {
+	return lines.filter((r: string): boolean => r.split("\t")[1].includes(`#${routine}.`));
+}
+
+const GLOBAL_LIB = (writes: boolean): string => `let total: int32 = 0;
+export function add(n: int32): int32 { ${writes ? "total = total + n; return total;" : "return total + n;"} }
+`;
+
+const GLOBAL_MAIN = `import { add } from "./lib";
+function go(): int32 { return add(2); }
+console.log(go());
+`;
+
+test "a library routine that starts to write a module variable moves the library's write rows and leaves its importer's" {
+	const quietDir = project("rows", [["lib.ms", GLOBAL_LIB(false)], ["main.ms", GLOBAL_MAIN]]);
+	assert build(quietDir), "the reading library builds";
+	const quietLib = unitRowLines(quietDir, "writes", "/lib.ms");
+	const quietMain = unitRowLines(quietDir, "writes", "/main.ms");
+	const loudDir = project("rows", [["lib.ms", GLOBAL_LIB(true)], ["main.ms", GLOBAL_MAIN]]);
+	assert build(loudDir), "the writing library builds";
+	const loudLib = unitRowLines(loudDir, "writes", "/lib.ms");
+	const loudMain = unitRowLines(loudDir, "writes", "/main.ms");
+	assert quietLib.length > 0 && quietMain.length > 0, `rows of both units: ${quietLib.length}|${quietMain.length}`;
+	assert ownRows(quietLib, "add").some((r: string): boolean => r.startsWith("W\t")) == false, `a routine that only reads writes no slot: ${ownRows(quietLib, "add").join("|")}`;
+	assert ownRows(loudLib, "add").some((r: string): boolean => r.startsWith("W\t") && r.includes("G:")), `a routine that stores to a module variable writes its slot: ${ownRows(loudLib, "add").join("|")}`;
+	assert quietMain.join("|") == loudMain.join("|"), `the importer's rows name the callee and not its writes: ${quietMain.join("|")} ## ${loudMain.join("|")}`;
+	assert ownRows(loudMain, "go").some((r: string): boolean => r.startsWith("L\t")), `the importer's routine has an edge to add: ${ownRows(loudMain, "go").join("|")}`;
+}
+
+const REF_LIB = (writes: boolean): string => `export function put(ref arr: string[]): void { ${writes ? "arr = [\"z\"];" : "console.log(arr.length);"} }
+`;
+
+const REF_MAIN = `import { put } from "./lib";
+let cells: string[] = ["a", "b"];
+function go(): void { put(cells); }
+go();
+console.log(cells[0]);
+`;
+
+test "a library routine that starts to write through a ref parameter moves its own rows and the importer's edge row stays" {
+	const quietDir = project("ref", [["lib.ms", REF_LIB(false)], ["main.ms", REF_MAIN]]);
+	assert build(quietDir), "the reading library builds";
+	const quietLib = unitRowLines(quietDir, "writes", "/lib.ms");
+	const quietMain = unitRowLines(quietDir, "writes", "/main.ms");
+	const loudDir = project("ref", [["lib.ms", REF_LIB(true)], ["main.ms", REF_MAIN]]);
+	assert build(loudDir), "the writing library builds";
+	const loudLib = unitRowLines(loudDir, "writes", "/lib.ms");
+	const loudMain = unitRowLines(loudDir, "writes", "/main.ms");
+	assert ownRows(quietLib, "put").join("|") != ownRows(loudLib, "put").join("|"), `the library's rows carry its own store: ${ownRows(loudLib, "put").join("|")}`;
+	assert quietMain.join("|") == loudMain.join("|"), `the importer's rows hold what each argument would write, whichever the callee does: ${quietMain.join("|")} ## ${loudMain.join("|")}`;
+	assert ownRows(loudMain, "go").some((r: string): boolean => r.startsWith("X\t")), `the importer's call records what its argument names: ${ownRows(loudMain, "go").join("|")}`;
+}

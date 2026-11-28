@@ -6,7 +6,7 @@
 
 import { Node, NodeKind, NodeFlag, ObjectLiteralData, ArrayLiteralData, Symbol, SymbolKind, SourceLocation, Type, TypeFlag, TypeKind, makeLoc, BinaryExprData, BlockStmtData, CallExprData, ClassDeclData, ConditionalExprData, ConstructorDeclData, IfStmtData, DecoratedDeclData, HiddenDerefData, MemberExprData, MoveExprData, NewExprData, OutExprData, PropertyDeclData, ArrayAccessData, IdentifierData, ProgramData, StringLiteralData, ExportDeclData, FunctionDeclData, ReturnStmtData, UpdateExprData, VariableDeclData } from "../ast/node";
 import { forEachChild } from "../ast/visitor";
-import { RoutineFlag, SymbolFlag, findOverloadImpl, hasFlag, makeSymbol, parentClassSymOf, routineFlagSet, setFlag } from "../checker/symbol";
+import { RoutineFlag, SymbolFlag, findOverloadImpl, hasFlag, hasSymbolKey, makeSymbol, parentClassSymOf, routineFlagSet, setFlag } from "../checker/symbol";
 import { CheckerContext, DispatchRegistry, addOnce, createDispatchRegistry, LIFECYCLE_HOOK_NAMES, dispatchEntryFor, routineSuspends, dispatchOverridesFor, extReceiverSym, findAllExtensionsByName, lifecycleHookOp, nominalTypeSym } from "../checker/context";
 import { calledRoutine, calledRoutineType, isViewCall, routineBody as declaredBody, receiverOf, viewCallSources } from "../checker/effects";
 import { lookupInstanceHook, pickBodyCtx } from "../checker/instantiate";
@@ -15,7 +15,7 @@ import { containsPointer } from "../checker/varPartitions";
 import { pathText } from "../checker/places";
 import { skipConvDfa } from "./alias";
 import { RcInfo, RcKind, noRcInfo } from "./classify";
-import { returnsBorrow } from "../codegen/c/types";
+import { opKeyOfSym, returnsBorrow } from "../codegen/c/types";
 import { makeNumber, makeString } from "../checker/literalNodes";
 import { isClassOrArrayRef, genericParamsOf, instantiateGenericBody, isAwaitable, typeDisplayName, boundElement, declaredFieldType, isViewType, peelTransparentInstance, skipModifier, isUncountedElement, isSinkTypeForParam, isStructType, isUnownedRef, unownedElementOf, unwrapRefNullUnion, withoutUnowned, heldBeyond, opensToHeld, classDistance, enterSpeculation, leaveSpeculation, createArray, createFunction, createGenericParam, createUnion, int32Type, nullType, isReadonlyView, isSendableFunction, stringType, withoutReadonlyView } from "../checker/types";
 import { isAssignable, sameType } from "../checker/compat";
@@ -26,7 +26,7 @@ import { replaceInExpr } from "../transform/walker";
 import { cloneNodeKeepSem } from "../monomorphize/clone";
 import { cstringSource } from "../transform/native/cstringConvLower";
 import { recordBodyRead } from "../checker/bodyReads";
-import { lowerDigest, lowerNodeDigest, lowerOracleOn, lowerReadsOn, lowerSymKey, lowerTypeKey, recordLowerRead, recordUnitFacts } from "../compiler/transam/lowerReads";
+import { lowerDigest, lowerNodeDigest, lowerOracleOn, lowerReadsOn, lowerSymKey, lowerSymKeyOf, lowerTypeKey, recordLowerRead, recordUnitFacts } from "../compiler/transam/lowerReads";
 
 const ELEMENT_SLOT = "E";
 // An append moves the elements a value borrow copied out, so it can only strand a borrow that
@@ -122,6 +122,7 @@ export interface WriteSummaries {
 	jsArrayResizes: boolean;
 	programEdgeReads: Type[] | null;
 	programWrittenFields: HashMap<string, (Type | null)[]> | null;
+	writeRows: WriteRows | null;
 }
 
 export function createWriteSummaries(routineDecls: RoutineDecls, reloadableUnits: string[], dispatchRegistry: DispatchRegistry): WriteSummaries {
@@ -133,7 +134,7 @@ export function createWriteSummaries(routineDecls: RoutineDecls, reloadableUnits
 		slotHolders: [], slotHolderIds: new HashMap<Type, int32>(), freesNothingGlobals: new HashSet<string>(), globalSlotTypes: new HashMap<string, Type>(), ownMemo: new HashMap<Type, HashMap<Type, int32>>(), deathSeenMemo: new HashMap<Type, int32>(), heldMemo: new HashMap<Type, Type[]>(), unitClosures: new HashMap<string, HashSet<string>>(), stack: [], nextIndex: 0,
 		contracts: new HashMap<Symbol, CallbackContract>(), cloneContracts: new HashMap<Symbol, CallbackContract>(), unitContracts: new HashMap<string, CallbackContract[]>(), pendingClones: new HashMap<string, PendingClones>(),
 		reusedClones: new HashMap<Symbol, Symbol>(), lending: { callbacks: [], contract: null, held: null }, valueCells: false, jsArrayResizes: false,
-		envStores: new HashMap<string, HashMap<Type, HashMap<string, Node[]>>>(), literalFrames: new HashMap<Node, LocalDefs>(), unloweredWritesAnything: false, programEdgeReads: null, programWrittenFields: null,
+		envStores: new HashMap<string, HashMap<Type, HashMap<string, Node[]>>>(), literalFrames: new HashMap<Node, LocalDefs>(), unloweredWritesAnything: false, programEdgeReads: null, programWrittenFields: null, writeRows: null,
 	};
 }
 
@@ -1626,6 +1627,7 @@ function visit(w: WriteEffects, s: WriteSummary): void {
 	w.tables.stack.push(s);
 	s.onStack = true;
 	walkSummary(w, s);
+	if (w.tables.writeRows != null) captureLocal(w, w.tables.writeRows!, s);
 	if (s.low != s.index) return;
 	const members: WriteSummary[] = [];
 	let m: WriteSummary;
@@ -1785,6 +1787,331 @@ export function settleUnitFacts(w: WriteEffects): void {
 		settled(w, routineSummary(w, sym));
 		retainsParam(w, sym, 0);
 		if (!runsNativeOnC(w, sym) && dispatchEntryFor(w.tables.dispatchRegistry, sym) == null) routineReturnSlots(w, sym);
+	}
+	const rows = w.tables.writeRows;
+	if (rows != null) {
+		rows.settledUnits += 1;
+		if (rows.settledUnits == rows.units.length) checkWriteRows(w, rows);
+	}
+}
+
+class EffectPart {
+	arg: int32;
+	slots: string[];
+	refParamWrites: int32;
+	unknown: boolean;
+}
+
+class EdgePart {
+	callee: WriteSummary;
+	effects: EffectPart[];
+}
+
+class LocalPart {
+	s: WriteSummary;
+	unknown: boolean;
+	callsOpenValue: boolean;
+	returnsFresh: boolean;
+	refParamWrites: int32;
+	slots: string[];
+	edgeReads: Type[];
+	paramCalls: Symbol[];
+	paramsAssigned: Symbol[];
+	reads: string[];
+	edges: EdgePart[];
+}
+
+export class WriteRows {
+	units: string[];
+	parts: LocalPart[];
+	settledUnits: int32;
+}
+
+export function openWriteRows(units: string[]): WriteRows {
+	return { units, parts: [], settledUnits: 0 };
+}
+
+function ownParams(w: WriteEffects, s: WriteSummary): Symbol[] | null {
+	if (s.kind != SummaryKind.Routine && s.kind != SummaryKind.Closure) return null;
+	const decl = s.kind == SummaryKind.Closure ? s.literal : s.sym != null ? w.tables.routineDecls.decls.get(s.sym!) ?? unpackDecl(s.sym!.declNode) : null;
+	return decl != null ? decl.paramSyms : null;
+}
+
+function captureLocal(w: WriteEffects, rows: WriteRows, s: WriteSummary): void {
+	if (s.kind == SummaryKind.Contract) return;
+	const params = ownParams(w, s);
+	const edges: EdgePart[] = [];
+	for (const e of s.edges) {
+		const effects: EffectPart[] = [];
+		if (e.call != null && (s.kind == SummaryKind.Routine || s.kind == SummaryKind.Closure)) {
+			const args = (e.call.data as CallExprData).arguments;
+			for (let i = 0; i < args.length && i < 31; i += 1) {
+				const scratch = newSummary(SummaryKind.Routine, null, []);
+				writeTarget(w, scratch, args[i], params, false, null);
+				if (scratch.slots.length > 0 || scratch.refParamWrites != 0 || scratch.unknown) effects.push({ arg: i, slots: scratch.slots.map((x: string): string => x), refParamWrites: scratch.refParamWrites, unknown: scratch.unknown });
+			}
+		}
+		edges.push({ callee: e.callee, effects });
+	}
+	const reads: string[] = [];
+	for (const unit of s.reads) reads.push(unit);
+	rows.parts.push({
+		s, unknown: s.unknown, callsOpenValue: s.callsOpenValue, returnsFresh: s.returnsFresh, refParamWrites: s.refParamWrites, slots: s.slots.map((x: string): string => x), edgeReads: s.edgeReads.map((t: Type): Type => t),
+		paramCalls: s.paramCalls.map((p: Symbol): Symbol => p), paramsAssigned: (() => { const out: Symbol[] = []; for (const p of s.paramsAssigned) out.push(p); return out; })(), reads, edges,
+	});
+}
+
+function symBaseKey(w: WriteEffects, sym: Symbol): string {
+	const op = hasSymbolKey(sym) ? null : opKeyOfSym(sym);
+	return `${bodyUnit(w, sym)}#${op != null ? `O:${op}` : lowerSymKeyOf(sym)}`;
+}
+
+class WriteRowKeys {
+	byPart: HashMap<WriteSummary, string>;
+	unitOfPart: HashMap<WriteSummary, string>;
+	partOf: HashMap<WriteSummary, LocalPart>;
+	owners: HashMap<Symbol, WriteSummary>;
+	indexes: HashMap<Symbol, int32>;
+	checkKey: HashMap<WriteSummary, string>;
+	checkUnit: HashMap<WriteSummary, string>;
+	symKeys: HashMap<Symbol, string>;
+}
+
+function rowKeys(w: WriteEffects, rows: WriteRows): WriteRowKeys {
+	const keys: WriteRowKeys = { byPart: new HashMap<WriteSummary, string>(), unitOfPart: new HashMap<WriteSummary, string>(), partOf: new HashMap<WriteSummary, LocalPart>(), owners: new HashMap<Symbol, WriteSummary>(), indexes: new HashMap<Symbol, int32>(), checkKey: new HashMap<WriteSummary, string>(), checkUnit: new HashMap<WriteSummary, string>(), symKeys: new HashMap<Symbol, string>() };
+	const bySymKey = new HashMap<string, Symbol[]>();
+	const noteSym = (sym: Symbol): void => {
+		const base = symBaseKey(w, sym);
+		const named = bySymKey.get(base);
+		if (named == null) bySymKey.set(base, [sym]);
+		else if (!named.includes(sym)) named.push(sym);
+	};
+	for (const part of rows.parts) {
+		if (part.s.sym != null) noteSym(part.s.sym!);
+		for (const h of part.s.hooks) noteSym(h);
+	}
+	for (const base of bySymKey.keys()) {
+		const named = bySymKey.get(base)!;
+		const spelled = new HashSet<string>();
+		for (const sym of named) {
+			const key = named.length == 1 ? base : `${base}~${lowerTypeKey(sym.symbolType)}`;
+			if (spelled.has(key)) throw new Error(`internal: write rows: two routines share the key '${key}'`);
+			spelled.add(key);
+			keys.symKeys.set(sym, key);
+		}
+	}
+	for (const part of rows.parts) {
+		const s = part.s;
+		keys.partOf.set(s, part);
+		if (s.kind == SummaryKind.Routine || s.kind == SummaryKind.Construction) {
+			keys.unitOfPart.set(s, bodyUnit(w, s.sym!));
+			keys.byPart.set(s, `${s.kind as number}:${keys.symKeys.get(s.sym!)!}`);
+		} else if (s.kind == SummaryKind.Hooks) {
+			keys.byPart.set(s, `2:${s.hooks.map((h: Symbol): string => keys.symKeys.get(h)!).join(",")}`);
+		}
+		const params = ownParams(w, s);
+		if (params == null) continue;
+		for (let i = 0; i < params.length; i += 1) {
+			keys.owners.set(params[i], s);
+			keys.indexes.set(params[i], i as int32);
+		}
+	}
+	return keys;
+}
+
+function keyIn(keys: WriteRowKeys, s: WriteSummary, unit: string): string {
+	return s.kind == SummaryKind.Closure ? `3:${unit}#${s.literal!.location.line}:${s.literal!.location.column}` : keys.byPart.get(s)!;
+}
+
+function paramRowId(keys: WriteRowKeys, p: Symbol, unit: string): string {
+	const owner = keys.owners.get(p);
+	if (owner == null) throw new Error(`internal: write rows: parameter '${p.name}' belongs to no summarised routine`);
+	return `${keyIn(keys, owner, unit)}#${keys.indexes.get(p)!}`;
+}
+
+function partRows(w: WriteEffects, keys: WriteRowKeys, part: LocalPart, unit: string): string[] {
+	const k = keyIn(keys, part.s, unit);
+	const out: string[] = [`S\t${k}\t${part.unknown ? 1 : 0}${part.callsOpenValue ? 1 : 0}${part.returnsFresh ? 1 : 0}\t${part.refParamWrites}`];
+	for (const slot of part.slots) out.push(`W\t${k}\t${slotKey(w, slot)}`);
+	for (const t of part.edgeReads) out.push(`E\t${k}\t${lowerTypeKey(t)}`);
+	for (const p of part.paramCalls) out.push(`C\t${k}\t${paramRowId(keys, p, unit)}`);
+	for (const p of part.paramsAssigned) out.push(`A\t${k}\t${paramRowId(keys, p, unit)}`);
+	for (const read of part.reads) out.push(`R\t${k}\t${read}`);
+	for (const e of part.edges) {
+		if (e.callee.kind != SummaryKind.Closure && !keys.byPart.has(e.callee)) throw new Error(`internal: write rows: '${k}' calls a summary of no recorded routine`);
+		const callee = keyIn(keys, e.callee, unit);
+		out.push(`L\t${k}\t${callee}`);
+		for (const x of e.effects) out.push(`X\t${k}\t${callee}\t${x.arg}\t${x.refParamWrites}\t${x.unknown ? 1 : 0}\t${x.slots.map((slot: string): string => slotKey(w, slot)).join("\t")}`);
+	}
+	return out;
+}
+
+function unitRowLists(w: WriteEffects, rows: WriteRows, keys: WriteRowKeys): string[][] {
+	const lists: string[][] = [];
+	for (const unit of rows.units) {
+		const own = new HashSet<WriteSummary>();
+		const include = (s: WriteSummary): void => {
+			if (own.has(s)) return;
+			own.add(s);
+			if (s.kind != SummaryKind.Routine && s.kind != SummaryKind.Construction && !keys.checkKey.has(s)) { keys.checkKey.set(s, keyIn(keys, s, unit)); keys.checkUnit.set(s, unit); }
+			for (const e of keys.partOf.get(s)!.edges) {
+				if (e.callee.kind == SummaryKind.Hooks || e.callee.kind == SummaryKind.Closure) include(e.callee);
+			}
+		};
+		for (const part of rows.parts) {
+			if (keys.unitOfPart.get(part.s) == unit) include(part.s);
+		}
+		const seen = new HashSet<string>();
+		const list: string[] = [];
+		for (const part of rows.parts) {
+			if (!own.has(part.s)) continue;
+			for (const line of partRows(w, keys, part, unit)) {
+				if (seen.has(line)) continue;
+				seen.add(line);
+				list.push(line);
+			}
+		}
+		list.sort();
+		lists.push(list);
+	}
+	return lists;
+}
+
+class RowSummary {
+	unknown: boolean;
+	callsOpenValue: boolean;
+	returnsFresh: boolean;
+	refParamWrites: int32;
+	slots: HashSet<string>;
+	edgeReads: HashSet<string>;
+	paramCalls: HashSet<string>;
+	paramsAssigned: HashSet<string>;
+	reads: HashSet<string>;
+	callees: string[];
+	effects: HashMap<string, string[][]>;
+}
+
+function addRow(set: HashSet<string>, value: string): void {
+	set.add(value);
+}
+
+function settleWriteRows(lists: string[][]): HashMap<string, RowSummary> {
+	const all = new HashMap<string, RowSummary>();
+	const of = (key: string): RowSummary => {
+		const known = all.get(key);
+		if (known != null) return known;
+		const made: RowSummary = { unknown: false, callsOpenValue: false, returnsFresh: false, refParamWrites: 0, slots: new HashSet<string>(), edgeReads: new HashSet<string>(), paramCalls: new HashSet<string>(), paramsAssigned: new HashSet<string>(), reads: new HashSet<string>(), callees: [], effects: new HashMap<string, string[][]>() };
+		all.set(key, made);
+		return made;
+	};
+	for (const list of lists) {
+		for (const row of list) {
+			const f = row.split("\t");
+			const r = of(f[1]);
+			match (f[0]) {
+				"S" => {
+					r.unknown = r.unknown || f[2].charAt(0) == "1";
+					r.callsOpenValue = r.callsOpenValue || f[2].charAt(1) == "1";
+					r.returnsFresh = r.returnsFresh || f[2].charAt(2) == "1";
+					r.refParamWrites = r.refParamWrites | (parseInt(f[3]) as int32);
+				},
+				"W" => { addRow(r.slots, f[2]); },
+				"E" => { addRow(r.edgeReads, f[2]); },
+				"C" => { addRow(r.paramCalls, f[2]); },
+				"A" => { addRow(r.paramsAssigned, f[2]); },
+				"R" => { addRow(r.reads, f[2]); },
+				"L" => { if (!r.callees.includes(f[2])) r.callees.push(f[2]); },
+				"X" => {
+					const list = r.effects.get(f[2]);
+					if (list == null) r.effects.set(f[2], [f.slice(3)]);
+					else list.push(f.slice(3));
+				},
+				_ => { throw new Error(`internal: write rows: unknown row '${f[0]}'`); },
+			};
+		}
+	}
+	const callers = new HashMap<string, string[]>();
+	for (const key of all.keys()) {
+		for (const callee of all.get(key)!.callees) {
+			if (!all.has(callee)) throw new Error(`internal: write rows: '${key}' calls '${callee}', which no unit's rows give`);
+			const list = callers.get(callee);
+			if (list == null) callers.set(callee, [key]);
+			else list.push(key);
+		}
+	}
+	const pending: string[] = [];
+	for (const key of all.keys()) pending.push(key);
+	while (pending.length > 0) {
+		const key = pending.pop()!;
+		const r = all.get(key)!;
+		let changed = false;
+		for (const calleeKey of r.callees) {
+			if (absorbRow(r, key, all.get(calleeKey)!, calleeKey)) changed = true;
+		}
+		if (changed) for (const caller of callers.get(key) ?? []) pending.push(caller);
+	}
+	return all;
+}
+
+function absorbRow(r: RowSummary, key: string, c: RowSummary, calleeKey: string): boolean {
+	let changed = false;
+	const carries = key.startsWith("0:") || key.startsWith("3:");
+	if (c.unknown && !r.unknown) { r.unknown = true; changed = true; }
+	if (c.callsOpenValue && !r.callsOpenValue) { r.callsOpenValue = true; changed = true; }
+	for (const t of c.edgeReads) if (!r.edgeReads.has(t)) { r.edgeReads.add(t); changed = true; }
+	for (const unit of c.reads) if (!r.reads.has(unit)) { r.reads.add(unit); changed = true; }
+	for (const p of c.paramCalls) {
+		if (carries && p.slice(0, p.lastIndexOf("#")) == key) {
+			if (r.paramsAssigned.has(p) && !r.unknown) { r.unknown = true; changed = true; }
+		} else if (!r.paramCalls.has(p)) {
+			r.paramCalls.add(p);
+			changed = true;
+		}
+	}
+	for (const slot of c.slots) if (!r.slots.has(slot)) { r.slots.add(slot); changed = true; }
+	if (c.refParamWrites != 0 && carries) {
+		for (const x of r.effects.get(calleeKey) ?? []) {
+			if ((c.refParamWrites & (1 << (parseInt(x[0]) as int32))) == 0) continue;
+			const bits = r.refParamWrites | (parseInt(x[1]) as int32);
+			if (bits != r.refParamWrites) { r.refParamWrites = bits; changed = true; }
+			if (x[2] == "1" && !r.unknown) { r.unknown = true; changed = true; }
+			for (let i = 3; i < x.length; i += 1) if (x[i] != "" && !r.slots.has(x[i])) { r.slots.add(x[i]); changed = true; }
+		}
+	}
+	return changed;
+}
+
+function sortedText(set: HashSet<string>): string {
+	const out: string[] = [];
+	for (const x of set) out.push(x);
+	return out.sort().join(",");
+}
+
+function rowSummaryText(r: RowSummary): string {
+	return `${r.unknown ? 1 : 0}${r.callsOpenValue ? 1 : 0}${r.returnsFresh ? 1 : 0}|${r.refParamWrites}|${sortedText(r.slots)}|${sortedText(r.edgeReads)}|${sortedText(r.paramCalls)}|${sortedText(r.reads)}`;
+}
+
+function checkWriteRows(w: WriteEffects, rows: WriteRows): void {
+	const keys = rowKeys(w, rows);
+	const lists = unitRowLists(w, rows, keys);
+	for (let i = 0; i < rows.units.length; i += 1) recordUnitFacts("writes", rows.units[i], lists[i]);
+	const settledRows = settleWriteRows(lists);
+	for (const part of rows.parts) {
+		const s = part.s;
+		const key = s.kind == SummaryKind.Routine || s.kind == SummaryKind.Construction ? keys.byPart.get(s)! : keys.checkKey.get(s);
+		if (key == null) throw new Error(`internal: write rows: a ${s.kind == SummaryKind.Closure ? "closure" : "hook"} summary is linked from no routine`);
+		const fromRows = settledRows.get(key);
+		if (fromRows == null) throw new Error(`internal: write rows give no summary for '${key}'`);
+		const trees: RowSummary = {
+			unknown: s.unknown, callsOpenValue: s.callsOpenValue, returnsFresh: s.returnsFresh, refParamWrites: s.refParamWrites, slots: new HashSet<string>(), edgeReads: new HashSet<string>(), paramCalls: new HashSet<string>(), paramsAssigned: new HashSet<string>(), reads: new HashSet<string>(), callees: [], effects: new HashMap<string, string[][]>(),
+		};
+		for (const slot of s.slots) trees.slots.add(slotKey(w, slot));
+		for (const t of s.edgeReads) trees.edgeReads.add(lowerTypeKey(t));
+		for (const p of s.paramCalls) trees.paramCalls.add(paramRowId(keys, p, keys.unitOfPart.get(s) ?? keys.checkUnit.get(s)!));
+		for (const unit of s.reads) trees.reads.add(unit);
+		const a = rowSummaryText(fromRows);
+		const b = rowSummaryText(trees);
+		if (a != b) throw new Error(`internal: write rows settle '${key}' as ${a}, its trees as ${b}`);
 	}
 }
 
@@ -2842,6 +3169,7 @@ export function noteProgramWrittenFields(tables: WriteSummaries, trees: Node[], 
 		if (lowerOracleOn() && unitPaths.length == trees.length) recordUnitFacts("writtenFields", unitPaths[unit], own.map((write: FieldWrite): string => `${write.field}\t${lowerTypeKey(write.holder)}`).sort());
 	}
 	tables.programWrittenFields = written;
+	if (lowerOracleOn() && unitPaths.length == trees.length) tables.writeRows = openWriteRows(unitPaths);
 }
 
 function neverWritten(w: WriteEffects, slot: string): boolean {
