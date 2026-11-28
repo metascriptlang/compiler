@@ -1872,9 +1872,9 @@ function inlineFunctions(): void {
 	const tag = "hcrInlineFunctions";
 	const dir = buildLogicGenerations(tag, "inlineFunctions", ["logic.ms", "logicEdit.ms"]);
 	runPrebuilt(tag, dir, ["logic", "support"], "HCR-INLINE", [
-		"HCR-INLINE g1: step 7 quotient -3",
+		"HCR-INLINE g1: step 7 quotient -3 meter 2",
 		"HCR-INLINE g2: reloaded logic",
-		"HCR-INLINE after g2: step 302 quotient -4",
+		"HCR-INLINE after g2: step 302 quotient -4 meter 200",
 	]);
 }
 
