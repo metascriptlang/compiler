@@ -322,6 +322,14 @@ function isValueStruct(t: Type | null): boolean {
 	return t != null && t.kind == TypeKind.Struct && !isClassType(t);
 }
 
+// A value array is held inline by what holds it, as a value struct's fields are, so a view of its holder reads
+// its elements and a store into one changes that view even when it frees nothing.
+function isValueArray(t: Type | null): boolean {
+	let at = t;
+	while (at != null && (at.kind == TypeKind.Var || at.kind == TypeKind.Ptr || at.kind == TypeKind.Alias || at.kind == TypeKind.Distinct) && at.typeReturn != null) at = at.typeReturn;
+	return at != null && at.kind == TypeKind.Array;
+}
+
 // A view of a value struct reads every field it holds, so a write to any field of it, scalar or not,
 // changes what the view shows. A struct argument is such a view on every backend; a struct local is one
 // only where the backend makes structs counted cells (valueCells).
@@ -333,8 +341,14 @@ export function valueFieldSlots(w: WriteEffects, t: Type | null, out: string[]):
 function valueFieldSlotsAt(w: WriteEffects, holder: Type | null, out: string[], depth: int32): void {
 	if (!isValueStruct(holder) || depth > 4) return;
 	for (let i = 0; i < holder!.typeNames.length && i < holder!.typeChildren.length; i += 1) {
+		const field = holder!.typeChildren[i];
 		out.push(heldSlot(w, fieldSlot(holder!.typeNames[i]), holder));
-		valueFieldSlotsAt(w, holderType(holder!.typeChildren[i]), out, depth + 1);
+		if (isValueArray(field)) {
+			out.push(heldSlot(w, ELEMENT_SLOT, field));
+			valueFieldSlotsAt(w, holderType(arrayElementType(field)), out, depth + 1);
+		} else {
+			valueFieldSlotsAt(w, holderType(field), out, depth + 1);
+		}
 	}
 }
 
@@ -576,7 +590,8 @@ function writeTarget(w: WriteEffects, s: WriteSummary, target: Node | null, para
 		NodeKind.ArrayAccess => {
 			const cell = jsCellPlace(t);
 			if (cell != null) return writeTarget(w, s, cell, params, inCtor, fresh);
-			return !freshBase((t.data as ArrayAccessData).array, fresh) && !freesNothing(w, t.nodeType) && addSlot(s, heldSlot(w, ELEMENT_SLOT, (t.data as ArrayAccessData).array.nodeType));
+			const array = (t.data as ArrayAccessData).array;
+			return !freshBase(array, fresh) && (!freesNothing(w, t.nodeType) || isValueArray(array.nodeType)) && addSlot(s, heldSlot(w, ELEMENT_SLOT, array.nodeType));
 		},
 		NodeKind.HiddenDeref | NodeKind.HiddenAddr => { return writeTarget(w, s, (t.data as HiddenDerefData).expr, params, inCtor, fresh); },
 		_ => {
@@ -602,7 +617,7 @@ function loweredAccessStep(call: Node): string | null {
 function loweredElementWrite(w: WriteEffects, s: WriteSummary, access: Node): boolean {
 	const args = access.kind == NodeKind.CallExpr ? (access.data as CallExprData).arguments : [];
 	if (args.length == 0) return addSlot(s, ELEMENT_SLOT);
-	return !freesNothing(w, access.nodeType) && addSlot(s, heldSlot(w, ELEMENT_SLOT, args[0].nodeType));
+	return (!freesNothing(w, access.nodeType) || isValueArray(args[0].nodeType)) && addSlot(s, heldSlot(w, ELEMENT_SLOT, args[0].nodeType));
 }
 
 function isRoutineSym(sym: Symbol | null): boolean {
@@ -634,7 +649,7 @@ function runsNativeOnC(w: WriteEffects, sym: Symbol): boolean {
 }
 
 function elementWrite(w: WriteEffects, s: WriteSummary, base: Node, stores: Node[] | null): void {
-	if (freesNothing(w, arrayElementType(base.nodeType))) return;
+	if (freesNothing(w, arrayElementType(base.nodeType)) && !isValueArray(base.nodeType)) return;
 	if (stores != null) stores.push(base);
 	else addSlot(s, heldSlot(w, ELEMENT_SLOT, base.nodeType));
 }
@@ -976,7 +991,7 @@ function walkBody(w: WriteEffects, s: WriteSummary, body: Node | null, params: S
 			continue;
 		}
 		resizeThroughRef(w, s, b, params);
-		if (!freshBase(b, fresh) && !freesNothing(w, arrayElementType(b.nodeType))) addSlot(s, heldSlot(w, ELEMENT_SLOT, b.nodeType));
+		if (!freshBase(b, fresh) && (!freesNothing(w, arrayElementType(b.nodeType)) || isValueArray(b.nodeType))) addSlot(s, heldSlot(w, ELEMENT_SLOT, b.nodeType));
 	}
 	for (const b of appends) {
 		const cell = jsCellPlace(b);
