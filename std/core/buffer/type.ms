@@ -1,6 +1,10 @@
 import { ArrayBuffer, Uint8Array } from "../typed/core";
 import { decodeUtf8 } from "../typed/utf8";
-import { fillsRange, kMaxLength, receivedText } from "./codec";
+import { fillsRange, kMaxLength, lowByte, receivedText } from "./codec";
+
+when (c) {
+	extern function cMemset(p: Ptr<uint8>, value: int32, size: uint64): Ptr<uint8> from "memset";
+}
 
 export interface BufferJson {
 	type: string;
@@ -50,7 +54,17 @@ export class Buffer extends Uint8Array {
 	}
 
 	fill(value: number, offset: number = 0, end: number = this.length): Buffer {
-		if (fillsRange(offset, end, this.length)) super.fill(value, offset, end);
+		const length = this.length;
+		if (offset >= 0 && offset < end && end <= length && end <= 2147483647 && Math.trunc(offset) == offset && Math.trunc(end) == end) {
+			const byte = lowByte(value);
+			when (c) {
+				const into: Span<uint8> = this;
+				const from = offset as int64;
+				cMemset(((into as Ptr<void>) as Ptr<uint8>) + from, byte as int32, ((end as int64) - from) as uint64);
+			} else {
+				super.fill(byte, offset, end);
+			}
+		} else fillsRange(offset, end, length);
 		return this;
 	}
 

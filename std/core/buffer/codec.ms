@@ -253,6 +253,7 @@ export function needIndex(name: string, value: number, max: number): void {
 }
 
 /** Whether `fill` writes `offset..end` of `length` bytes, after Node's RangeError for either bound. */
+@noinline
 export function fillsRange(offset: number, end: number, length: number): boolean {
 	needIndex("offset", offset, kMaxLength);
 	needIndex("end", end, length);
@@ -342,6 +343,18 @@ export function textEnd(end: number, length: number): number {
 }
 
 /** The byte Node's search reads from a number: the low byte of `value >>> 0`. */
+/** The byte a number fill or search value stores: its low byte, NaN and infinities 0. */
+@inline
+export function lowByte(value: number): uint8 {
+	if (value >= 0 && value <= 9007199254740991) return ((value as int64) & 255) as uint8;
+	return farLowByte(value);
+}
+
+@noinline
+function farLowByte(value: number): uint8 {
+	return (searchByte(value) as int64) as uint8;
+}
+
 export function searchByte(value: number): number {
 	const rest = Math.trunc(value % 256);
 	if (rest != rest) return 0;
