@@ -91,7 +91,9 @@ const misuses: { source: string, refusal: string }[] = [
 	{ source: "@checks(false)\nconst k: int32 = 1;", refusal: "@checks(false) applies to a module-level function" },
 	{ source: "@checks(false)\nasync function f(): Promise<int32> { return 1; }", refusal: "@checks(false) applies to a function that is neither async nor a generator" },
 	{ source: "@checks(false)\nfunction* f(): Iterator<int32> { yield 1; }", refusal: "@checks(false) applies to a function that is neither async nor a generator" },
-	{ source: "@checks(false)\nfunction f(n: int32): int32 { const g = (k: int32): int32 => k + n; return g(1); }", refusal: "@checks(false) applies to a function without nested functions" },
+	{ source: "@checks(false)\nfunction f(n: int32): int32 { const g = (k: int32): int32 => k + n; return g(1); }", refusal: "@checks(false) applies to a function without nested functions or test blocks" },
+	{ source: "@checks(false)\nfunction f(n: int32): int32 {\n\ttest \"inner\" { assert n > 0; }\n\treturn n;\n}", refusal: "@checks(false) applies to a function without nested functions or test blocks" },
+	{ source: "@checks(false)\nfunction f(n: int32): int32 {\n\tassert n > 0;\n\treturn n;\n}", refusal: "'assert' can only be used inside test blocks" },
 	{ source: "class C {\n\t@checks(false)\n\tf(): int32 { return 1; }\n}\nconsole.log(new C().f());", refusal: "@checks(false) applies to a module-level function" },
 	{ source: "function outer(): int32 {\n\t@checks(false)\n\tfunction inner(): int32 { return 1; }\n\treturn inner();\n}\nconsole.log(outer());", refusal: "@checks(false) applies to a module-level function" },
 ];

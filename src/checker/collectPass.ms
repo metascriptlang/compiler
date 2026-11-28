@@ -22,7 +22,7 @@ import { normalize } from "std/fs/path";
 import { quoteCcArg } from "../utils/commandLine";
 import { declGenericParams } from "./types";
 import { forEachChild } from "../ast/visitor";
-import { isRoutineNode } from "../ast/shape";
+import { isRoutineOrTestNode } from "../ast/shape";
 import { callDecoratorDefers, callCheckExpr } from "./checkerCallbacks";
 import { refuseComputedGotoDecorator } from "./computedGoto";
 import { mangleModuleName, buildModuleNameRoots } from "../codegen/c/names";
@@ -429,14 +429,14 @@ function checksOffMisuse(md: MacroInvocationData, decorated: Node): string {
 	const flags = routineFlagSet(fd.fnFlags);
 	if (flags.has(RoutineFlag.Extern) || fd.fnBody == null) return "@checks(false) needs a function with a body";
 	if (flags.has(RoutineFlag.Async) || flags.has(RoutineFlag.Generator)) return "@checks(false) applies to a function that is neither async nor a generator: its body is lowered into routines of its own";
-	if (holdsRoutine(fd.fnBody)) return "@checks(false) applies to a function without nested functions: each is lowered into a routine of its own";
+	if (holdsRoutine(fd.fnBody)) return "@checks(false) applies to a function without nested functions or test blocks: each is lowered into a routine of its own";
 	return "";
 }
 
 function holdsRoutine(node: Node): boolean {
 	let found = false;
 	forEachChild(node, (child: Node): void => {
-		if (!found && child != null) found = isRoutineNode(child) || holdsRoutine(child);
+		if (!found && child != null) found = isRoutineOrTestNode(child) || holdsRoutine(child);
 	});
 	return found;
 }
