@@ -41,7 +41,7 @@ import { ctorKeepsParam, ctorParamsKnown } from "../checker/ctorSunkParams";
 import { cloneNodeKeepSem } from "../monomorphize/clone";
 import { LocalDefs, holderType, borrowedArgsToCopy, addressedHoldersToKeep, addressedHolderSite, argsByAddress, calleeToCopy, viewSources, spanLocalDefinition, borrowedReceiverToCopy, unownedReceiverToCopy, readsUnownedEdge, deathSeenBeforeScopeEnd, callerDefsOf, cloneForCall, createRoutineDecls, createWriteSummaries, enterRoutineLending, leaveRoutineLending } from "./writeEffects";
 import { cstringSource } from "../transform/native/cstringConvLower";
-import { cloneIfPure } from "../transform/place";
+import { cloneIfPure, cloneTargetIfPure } from "../transform/place";
 import { respanOver } from "../transform/lowering/spanLower";
 import { isLastReadCfgNodeCached, clearCfgCache, createCfgCache } from "./cfg";
 import { checkSource, checkProgram } from "../checker/checkPass";
@@ -646,7 +646,7 @@ function copyValueView(arg: Node, dctx: DrcContext): Node {
 // is a new buffer, so the call gets a view cut from the copy, which lives to the end of the scope.
 function rebaseViewOnKeptSource(view: Node, dctx: DrcContext): Node {
 	const rebuilt = respanOver(view, spanLocalDefinition(dctx.callerDefs), (held: Node): Node => {
-		const source = cloneIfPure(held);
+		const source = cloneTargetIfPure(held);
 		if (source == null) throw new Error("internal: the source of the view argument at " + held.location.line + ":" + held.location.column + " is not a pure path");
 		const copy = keepArgumentAlive(source, dctx);
 		if (copy === source) throw new Error("internal: the source of the view argument at " + held.location.line + ":" + held.location.column + " was not copied");
