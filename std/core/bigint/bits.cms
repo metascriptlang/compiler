@@ -766,8 +766,22 @@ when (!bare && !solana) {
 		return toText(a, 10, false);
 	}
 
+	const topBit: int32 = maxDigits * 64 - 1;
+
+	function amount(bits: int64): bigint {
+		return big(`${bits}`);
+	}
+
 	function power(exponent: int32): bigint {
-		return shl(big("1"), big(`${exponent}`));
+		return shl(big("1"), amount(exponent));
+	}
+
+	function same(a: bigint, b: bigint): boolean {
+		if (isNegative(a) != isNegative(b) || lengthOf(a) != lengthOf(b)) return false;
+		for (let i: int32 = 0; i < lengthOf(a); i++) {
+			if (digitsPtr(a)[i] != digitsPtr(b)[i]) return false;
+		}
+		return true;
 	}
 
 	function sizeFailure(failed: () => bigint): boolean {
@@ -896,22 +910,28 @@ when (!bare && !solana) {
 	}
 
 	test "bits: a shift of zero is 0 for every amount" {
-		assert text(shl(big("0"), big("640000"))) == "0";
-		assert text(shr(big("0"), big("-640000"))) == "0";
-		assert text(shl(big("0"), big("640001"))) == "0";
+		assert text(shl(big("0"), amount(topBit + 1))) == "0";
+		assert text(shr(big("0"), amount(-(topBit + 1)))) == "0";
+		assert text(shl(big("0"), amount(topBit + 2))) == "0";
 		assert text(shl(big("0"), big("1099511627776"))) == "0";
-		assert text(shr(big("0"), big("-640001"))) == "0";
+		assert text(shr(big("0"), amount(-(topBit + 2)))) == "0";
 		assert text(shr(big("0"), big("-18446744073709551616"))) == "0";
 	}
 
-	test "bits: a left shift fits up to 10000 digits and fails past them" {
-		const edge = power(639999);
-		assert lengthOf(edge) == 10000;
-		assert bitLengthOf(edge) == 640000;
-		assert sizeFailure(() => shl(big("1"), big("640000")));
-		assert isNegative(shl(big("-1"), big("639999")));
-		assert text(shr(edge, big("639999"))) == "1";
-		assert sizeFailure(() => shl(big("3"), big("639999")));
+	test "bits: a left shift fits up to maxDigits digits and fails past them" {
+		const edge = power(topBit);
+		assert lengthOf(edge) == maxDigits;
+		assert bitLengthOf(edge) == topBit as int64 + 1;
+		assert sizeFailure(() => shl(big("1"), amount(topBit + 1)));
+		assert isNegative(shl(big("-1"), amount(topBit)));
+		assert text(shr(edge, amount(topBit))) == "1";
+		assert sizeFailure(() => shl(big("3"), amount(topBit)));
+	}
+
+	test "bits: a left shift by 700000 gives the value" {
+		const wide = power(700000);
+		assert bitLengthOf(wide) == 700001;
+		assert text(shr(wide, big("699990"))) == "1024";
 	}
 
 	test "bits: asUintN matches the python answer at 1 to 128 bits" {
@@ -930,15 +950,14 @@ when (!bare && !solana) {
 	}
 
 	test "bits: asUintN of a negative value past the size limit is a size error" {
-		assert sizeFailure(() => wrapUnsigned(1000000, big("-1")));
-		assert sizeFailure(() => wrapUnsigned(640001, big("-1")));
+		assert sizeFailure(() => wrapUnsigned(maxBits + 1, big("-1")));
 		assert sizeFailure(() => wrapUnsigned(4611686018427387904, big("-1")));
-		const edge = wrapUnsigned(639999, big("-1"));
-		assert bitLengthOf(edge) == 639999;
-		assert lengthOf(edge) == 10000;
-		const full = wrapUnsigned(640000, big("-1"));
-		assert bitLengthOf(full) == 640000;
-		assert lengthOf(full) == 10000;
+		const edge = wrapUnsigned(maxBits - 1, big("-1"));
+		assert bitLengthOf(edge) == topBit as int64;
+		assert lengthOf(edge) == maxDigits;
+		const full = wrapUnsigned(maxBits, big("-1"));
+		assert bitLengthOf(full) == topBit as int64 + 1;
+		assert lengthOf(full) == maxDigits;
 	}
 
 	test "bits: a width above the value's bit length leaves the value unchanged" {
@@ -951,17 +970,13 @@ when (!bare && !solana) {
 		assert text(wrapSigned(4611686018427387904, y)) == text(y);
 	}
 
-	test "bits: asIntN at 640000 bits returns what fits and never fails" {
-		const edge = power(639999);
-		assert text(wrapSigned(640000, neg639999())) == text(neg639999());
-		assert isNegative(wrapSigned(640000, edge));
-		assert lengthOf(wrapSigned(640000, edge)) == 10000;
-		assert text(wrapSigned(640001, edge)) == text(edge);
-		assert text(wrapSigned(1000000, edge)) == text(edge);
-	}
-
-	function neg639999(): bigint {
-		return shl(big("-1"), big("639999"));
+	test "bits: asIntN at the widest value returns what fits and never fails" {
+		const edge = power(topBit);
+		const lowest = shl(big("-1"), amount(topBit));
+		assert same(wrapSigned(maxBits, lowest), lowest);
+		assert same(wrapSigned(maxBits, edge), lowest);
+		assert same(wrapSigned(maxBits + 1, edge), edge);
+		assert same(wrapSigned(4611686018427387904, edge), edge);
 	}
 
 	function sweepMismatches(check: int32): int32 {

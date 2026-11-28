@@ -10,7 +10,7 @@ when (!bare && !solana) {
 	extern function msBigIntClone(a: bigint): bigint;
 	extern function msBigIntFail(message: string): never;
 
-	export const maxDigits: int32 = 10000;
+	export const maxDigits: int32 = 16777216;
 	export const tooLarge = "Maximum BigInt size exceeded";
 
 	export function clone(a: bigint): bigint {
@@ -111,10 +111,11 @@ when (!bare && !solana) {
 		assert bitLengthOf(newCell(0)) == 0;
 	}
 
-	test "cell: more than 10000 digits is a size error and 10000 is not" {
-		assert sizeError(10001);
+	test "cell: more than maxDigits digits is a size error and maxDigits is not" {
+		assert maxDigits as int64 * 64 == 1073741824;
+		assert sizeError(maxDigits + 1);
 		assert sizeError(2147483647);
-		assert !sizeError(10000);
+		assert !sizeError(maxDigits);
 		assert !sizeError(0);
 	}
 

@@ -499,11 +499,11 @@ when (!bare && !solana) {
 		return false;
 	}
 
-	test "text: a string of more than 10000 digits is a size error, one that fits is not" {
+	test "text: a string of more than maxDigits digits is a size error, one that fits is not" {
 		assert lengthOf(parsed("1" + "0".repeat(192000))!) == 9966;
-		assert sizeError("9".repeat(193000));
-		assert lengthOf(parsed("0x" + "f".repeat(160000))!) == 10000;
-		assert sizeError("0x1" + "0".repeat(160000));
+		assert lengthOf(parsed("9".repeat(193000))!) == 10018;
+		assert lengthOf(parsed("0x" + "f".repeat(maxDigits * 16))!) == maxDigits;
+		assert sizeError("0x1" + "0".repeat(maxDigits * 16));
 		assert lengthOf(parsed("0x" + "0".repeat(200000) + "1")!) == 1;
 	}
 }

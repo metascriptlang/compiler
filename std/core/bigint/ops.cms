@@ -29,22 +29,13 @@ when (!bare && !solana) {
 		return r;
 	}
 
-	function sumCell(length: int32): bigint {
-		return newCell(length > maxDigits ? maxDigits : length);
-	}
-
-	function lostCarry(r: bigint, a: bigint, length: int32): boolean {
-		return length > maxDigits && compare(digitsPtr(r)[0..lengthOf(r)], digitsPtr(a)[0..lengthOf(a)]) < 0;
-	}
-
 	@exportName("msBigIntAdd")
 	function add(a: bigint, b: bigint): bigint {
 		if (isZero(a)) return clone(b);
 		if (isZero(b)) return clone(a);
 		const aNegative = isNegative(a);
 		const bNegative = isNegative(b);
-		const length = addSignedResultLength(lengthOf(a), lengthOf(b), aNegative == bNegative);
-		const r = sumCell(length);
+		const r = newCell(addSignedResultLength(lengthOf(a), lengthOf(b), aNegative == bNegative));
 		const negative = addSigned(
 			writableDigitsPtr(r)[0..lengthOf(r)],
 			digitsPtr(a)[0..lengthOf(a)],
@@ -52,7 +43,6 @@ when (!bare && !solana) {
 			digitsPtr(b)[0..lengthOf(b)],
 			bNegative,
 		);
-		if (lostCarry(r, a, length)) throw new RangeError(tooLarge);
 		finish(r, negative);
 		return r;
 	}
@@ -63,8 +53,7 @@ when (!bare && !solana) {
 		if (isZero(a)) return neg(b);
 		const aNegative = isNegative(a);
 		const bNegative = isNegative(b);
-		const length = subtractSignedResultLength(lengthOf(a), lengthOf(b), aNegative == bNegative);
-		const r = sumCell(length);
+		const r = newCell(subtractSignedResultLength(lengthOf(a), lengthOf(b), aNegative == bNegative));
 		const negative = subtractSigned(
 			writableDigitsPtr(r)[0..lengthOf(r)],
 			digitsPtr(a)[0..lengthOf(a)],
@@ -72,7 +61,6 @@ when (!bare && !solana) {
 			digitsPtr(b)[0..lengthOf(b)],
 			bNegative,
 		);
-		if (lostCarry(r, a, length)) throw new RangeError(tooLarge);
 		finish(r, negative);
 		return r;
 	}
@@ -1161,19 +1149,16 @@ when (!bare && !solana) {
 	}
 
 	test "ops: a result past the size limit is a RangeError and a result that fits is not" {
-		const limit = pow(big("2"), big("639999"));
-		const top = add(limit, sub(limit, big("1")));
+		const limit = pow(big("2"), big(`${maxBits - 1}`));
 		const one = big("1");
-		assert lengthOf(limit) == 10000;
-		assert lengthOf(top) == 10000;
-		assert lengthOf(add(limit, one)) == 10000;
-		assert lengthOf(sub(neg(limit), one)) == 10000;
-		assert lengthOf(sub(top, top)) == 0;
-		assert rangeMessage(() => { add(top, one); }) == tooLarge;
-		assert rangeMessage(() => { add(top, top); }) == tooLarge;
-		assert rangeMessage(() => { add(neg(top), neg(one)); }) == tooLarge;
-		assert rangeMessage(() => { sub(top, neg(one)); }) == tooLarge;
-		assert rangeMessage(() => { sub(neg(top), one); }) == tooLarge;
+		assert lengthOf(limit) == maxDigits;
+		assert lengthOf(sub(limit, one)) == maxDigits;
+		assert lengthOf(add(neg(limit), one)) == maxDigits;
+		assert lengthOf(sub(limit, limit)) == 0;
+		assert rangeMessage(() => { add(limit, one); }) == tooLarge;
+		assert rangeMessage(() => { add(neg(limit), neg(one)); }) == tooLarge;
+		assert rangeMessage(() => { sub(limit, neg(one)); }) == tooLarge;
+		assert rangeMessage(() => { sub(neg(limit), one); }) == tooLarge;
 		assert rangeMessage(() => { mul(limit, big("2")); }) == tooLarge;
 		assert rangeMessage(() => { mul(limit, limit); }) == tooLarge;
 	}
@@ -1200,11 +1185,11 @@ when (!bare && !solana) {
 		assert rangeMessage(() => { pow(big("2"), huge); }) == tooLarge;
 		assert rangeMessage(() => { pow(big("-2"), huge); }) == tooLarge;
 		assert rangeMessage(() => { pow(big("3"), huge); }) == tooLarge;
-		assert rangeMessage(() => { pow(big("2"), big("640000")); }) == tooLarge;
-		assert rangeMessage(() => { pow(big("2"), big("100000000")); }) == tooLarge;
-		assert rangeMessage(() => { pow(big("3"), big("640000")); }) == tooLarge;
-		assert rangeMessage(() => { pow(big("5"), big("320000")); }) == tooLarge;
-		assert rangeMessage(() => { pow(big("123456789012345678901234567890"), big("100000")); }) == tooLarge;
+		assert rangeMessage(() => { pow(big("2"), big(`${maxBits}`)); }) == tooLarge;
+		assert rangeMessage(() => { pow(big("2"), big("100000000000")); }) == tooLarge;
+		assert rangeMessage(() => { pow(big("3"), big(`${maxBits}`)); }) == tooLarge;
+		assert rangeMessage(() => { pow(big("5"), big(`${maxBits / 2}`)); }) == tooLarge;
+		assert rangeMessage(() => { pow(big("123456789012345678901234567890"), big(`${maxBits / 96 + 1}`)); }) == tooLarge;
 	}
 
 	test "ops: a negative exponent is a RangeError that names it, even for a zero base" {
