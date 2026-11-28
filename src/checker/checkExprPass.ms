@@ -3159,7 +3159,7 @@ function literalOfUnionContext(value: Node, context: Type): Type | null {
 	return null;
 }
 
-function ownKeysOfStringMap(written: Type, operand: Node, expectedType: Type | null): Type | null {
+function ownKeysOfStringMap(ctx: CheckerContext, written: Type, operand: Node, expectedType: Type | null): Type | null {
 	const constOperand = operand.kind == NodeKind.TypeAssertion && (operand.data as TypeAssertionData).asType == "const";
 	const literal = constOperand ? (operand.data as TypeAssertionData).asExpr : operand;
 	if (literal.kind != NodeKind.ObjectLiteral) return null;
@@ -3169,7 +3169,7 @@ function ownKeysOfStringMap(written: Type, operand: Node, expectedType: Type | n
 		if (keys.indexOf(keys[i]) != i) return null;
 	}
 	const map = unwrapRefBase(written);
-	if (map == null || map.kind != TypeKind.GenericInstance || map.typeName != "Map" || map.typeChildren.length != 2 || map.typeChildren[0].kind != TypeKind.String) return null;
+	if (map == null || map.kind != TypeKind.GenericInstance || declaringSymOf(map) != stdSymbol(ctx, "Map") || map.typeChildren.length != 2 || map.typeChildren[0].kind != TypeKind.String) return null;
 	const types: Unowned<Type>[] = [];
 	for (const k of keys) types.push(map.typeChildren[1]);
 	const own = createRef(createStruct("", keys.slice(), types, true));
@@ -3184,7 +3184,7 @@ function checkSatisfiesExpr(ctx: CheckerContext, node: Node, expectedType: Type 
 	const d = node.data as SatisfiesExprData;
 	const typeLoc = node.typeExpr != null ? node.typeExpr.location : node.location;
 	const written = annotatedType(d.satisfiesType, node.typeExpr, ctx, typeLoc.line, typeLoc.column);
-	const target = ownKeysOfStringMap(written, d.satisfiesExpr, expectedType) ?? written;
+	const target = ownKeysOfStringMap(ctx, written, d.satisfiesExpr, expectedType) ?? written;
 	resolveTypeExpr(node.typeExpr, ctx);
 	becomeOperand(node, d.satisfiesExpr);
 	const resolved = !isUnresolvedType(target) && target.kind != TypeKind.Error;
