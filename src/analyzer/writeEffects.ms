@@ -91,6 +91,11 @@ export interface WriteSummaries {
 	routineSummaries: HashMap<Symbol, WriteSummary>;
 	closureSummaries: HashMap<Node, WriteSummary>;
 	retainedParams: HashMap<Symbol, int32>;
+	retainedIndex: HashMap<Symbol, int32>;
+	retainedLow: HashMap<Symbol, int32>;
+	retainedOpen: HashSet<Symbol>;
+	retainedStack: Symbol[];
+	retainedPath: Symbol[];
 	constructionSummaries: HashMap<Symbol, WriteSummary>;
 	hookSummaries: HashMap<Type, WriteSummary>;
 	hookless: HashSet<Type>;
@@ -128,7 +133,7 @@ export interface WriteSummaries {
 export function createWriteSummaries(routineDecls: RoutineDecls, reloadableUnits: string[], dispatchRegistry: DispatchRegistry): WriteSummaries {
 	return {
 		routineDecls, reloadableUnits, dispatchRegistry,
-		routineSummaries: new HashMap<Symbol, WriteSummary>(), closureSummaries: new HashMap<Node, WriteSummary>(), retainedParams: new HashMap<Symbol, int32>(), constructionSummaries: new HashMap<Symbol, WriteSummary>(),
+		routineSummaries: new HashMap<Symbol, WriteSummary>(), closureSummaries: new HashMap<Node, WriteSummary>(), retainedParams: new HashMap<Symbol, int32>(), retainedIndex: new HashMap<Symbol, int32>(), retainedLow: new HashMap<Symbol, int32>(), retainedOpen: new HashSet<Symbol>(), retainedStack: [], retainedPath: [], constructionSummaries: new HashMap<Symbol, WriteSummary>(),
 		hookSummaries: new HashMap<Type, WriteSummary>(), hookless: new HashSet<Type>(), ownerHookCache: new HashMap<Symbol, Symbol[]>(),
 		viewReturns: new HashMap<Symbol, string[]>(), viewReturnsUnknown: new HashSet<Symbol>(), viewReturnsOpen: [], viewReturnsReach: 0,
 		slotHolders: [], slotHolderIds: new HashMap<Type, int32>(), freesNothingGlobals: new HashSet<string>(), globalSlotTypes: new HashMap<string, Type>(), ownMemo: new HashMap<Type, HashMap<Type, int32>>(), deathSeenMemo: new HashMap<Type, int32>(), heldMemo: new HashMap<Type, Type[]>(), unitClosures: new HashMap<string, HashSet<string>>(), stack: [], nextIndex: 0,
@@ -1821,14 +1826,37 @@ class LocalPart {
 	edges: EdgePart[];
 }
 
+class RetainedDep {
+	param: int32;
+	callee: Symbol;
+	formal: int32;
+}
+
+class RetainedPart {
+	sym: Symbol;
+	local: int32;
+	deps: RetainedDep[];
+}
+
+class ViewPart {
+	sym: Symbol;
+	fail: boolean;
+	slots: string[];
+	callees: Symbol[];
+}
+
 export class WriteRows {
 	units: string[];
 	parts: LocalPart[];
+	retained: RetainedPart[];
+	views: ViewPart[];
+	viewSeen: HashSet<Symbol>;
+	viewStack: ViewPart[];
 	settledUnits: int32;
 }
 
 export function openWriteRows(units: string[]): WriteRows {
-	return { units, parts: [], settledUnits: 0 };
+	return { units, parts: [], retained: [], views: [], viewSeen: new HashSet<Symbol>(), viewStack: [], settledUnits: 0 };
 }
 
 function ownParams(w: WriteEffects, s: WriteSummary): Symbol[] | null {
@@ -1889,6 +1917,14 @@ function rowKeys(w: WriteEffects, rows: WriteRows): WriteRowKeys {
 	for (const part of rows.parts) {
 		if (part.s.sym != null) noteSym(part.s.sym!);
 		for (const h of part.s.hooks) noteSym(h);
+	}
+	for (const part of rows.retained) {
+		noteSym(part.sym);
+		for (const dep of part.deps) noteSym(dep.callee);
+	}
+	for (const part of rows.views) {
+		noteSym(part.sym);
+		for (const callee of part.callees) noteSym(callee);
 	}
 	for (const base of bySymKey.keys()) {
 		const named = bySymKey.get(base)!;
@@ -2113,6 +2149,210 @@ function checkWriteRows(w: WriteEffects, rows: WriteRows): void {
 		const b = rowSummaryText(trees);
 		if (a != b) throw new Error(`internal: write rows settle '${key}' as ${a}, its trees as ${b}`);
 	}
+	checkRetainedRows(w, rows, keys);
+	checkViewRows(w, rows, keys);
+}
+
+function unitOfRoutine(w: WriteEffects, rows: WriteRows, sym: Symbol, kind: string): string {
+	const unit = bodyUnit(w, sym);
+	if (!rows.units.includes(unit)) throw new Error(`internal: ${kind} rows: '${sym.name}' belongs to unit '${unit}', which has no rows`);
+	return unit;
+}
+
+function retainedRowLists(w: WriteEffects, rows: WriteRows, keys: WriteRowKeys): string[][] {
+	const lists: string[][] = rows.units.map((unit: string): string[] => []);
+	for (const part of rows.retained) {
+		const k = keys.symKeys.get(part.sym)!;
+		const list = lists[rows.units.indexOf(unitOfRoutine(w, rows, part.sym, "retained"))];
+		list.push(`B\t${k}\t${part.local}`);
+		for (const dep of part.deps) list.push(`D\t${k}\t${dep.param}\t${keys.symKeys.get(dep.callee)!}\t${dep.formal}`);
+	}
+	for (const list of lists) list.sort();
+	return lists;
+}
+
+function bitOf(k: int32): int32 {
+	return k < 31 ? 1 << k : -1;
+}
+
+class RetainedNode {
+	local: int32;
+	deps: string[][];
+	index: int32;
+	low: int32;
+	onStack: boolean;
+	bits: int32;
+	done: boolean;
+}
+
+function settleRetainedRows(lists: string[][]): HashMap<string, RetainedNode> {
+	const nodes = new HashMap<string, RetainedNode>();
+	for (const list of lists) {
+		for (const row of list) {
+			const f = row.split("\t");
+			if (f[0] != "B") continue;
+			nodes.set(f[1], { local: parseInt(f[2]) as int32, deps: [], index: -1, low: -1, onStack: false, bits: 0, done: false });
+		}
+	}
+	for (const list of lists) {
+		for (const row of list) {
+			const f = row.split("\t");
+			if (f[0] == "D") nodes.get(f[1])!.deps.push([f[2], f[3], f[4]]);
+		}
+	}
+	let next: int32 = 0;
+	const stack: string[] = [];
+	const comp = new HashMap<string, int32>();
+	let comps: int32 = 0;
+	for (const root of nodes.keys()) {
+		if (nodes.get(root)!.index >= 0) continue;
+		const frames: { key: string, at: int32 }[] = [{ key: root, at: 0 }];
+		const open = (key: string): void => {
+			const n = nodes.get(key)!;
+			n.index = next;
+			n.low = next;
+			next += 1;
+			stack.push(key);
+			n.onStack = true;
+		};
+		open(root);
+		while (frames.length > 0) {
+			const top = frames[frames.length - 1];
+			const n = nodes.get(top.key)!;
+			if (top.at < n.deps.length) {
+				const calleeKey = n.deps[top.at][1];
+				top.at += 1;
+				const c = nodes.get(calleeKey);
+				if (c == null) throw new Error(`internal: retained rows: '${top.key}' passes a parameter to '${calleeKey}', which no unit's rows give`);
+				if (c.index < 0) {
+					open(calleeKey);
+					frames.push({ key: calleeKey, at: 0 });
+				} else if (c.onStack && c.index < n.low) {
+					n.low = c.index;
+				}
+				continue;
+			}
+			frames.pop();
+			if (frames.length > 0) {
+				const parent = nodes.get(frames[frames.length - 1].key)!;
+				if (n.low < parent.low) parent.low = n.low;
+			}
+			if (n.low != n.index) continue;
+			const members: string[] = [];
+			let m: string;
+			do {
+				m = stack.pop()!;
+				nodes.get(m)!.onStack = false;
+				comp.set(m, comps);
+				members.push(m);
+			} while (m != top.key);
+			for (const member of members) {
+				const node = nodes.get(member)!;
+				let bits = node.local;
+				for (const dep of node.deps) {
+					const k = parseInt(dep[0]) as int32;
+					const calleeNode = nodes.get(dep[1])!;
+					if (comp.get(dep[1]) == comps || (calleeNode.bits & (1 << (parseInt(dep[2]) as int32))) != 0) bits = bits | bitOf(k);
+				}
+				node.bits = bits;
+				node.done = true;
+			}
+			comps += 1;
+		}
+	}
+	return nodes;
+}
+
+function checkRetainedRows(w: WriteEffects, rows: WriteRows, keys: WriteRowKeys): void {
+	const lists = retainedRowLists(w, rows, keys);
+	for (let i = 0; i < rows.units.length; i += 1) recordUnitFacts("retained", rows.units[i], lists[i]);
+	const settledRows = settleRetainedRows(lists);
+	for (const part of rows.retained) {
+		const key = keys.symKeys.get(part.sym)!;
+		const fromRows = settledRows.get(key)!.bits;
+		const known = w.tables.retainedParams.get(part.sym);
+		if (known == null || known != fromRows) throw new Error(`internal: retained rows settle '${key}' as ${fromRows}, its trees as ${known}`);
+	}
+}
+
+function viewRowLists(w: WriteEffects, rows: WriteRows, keys: WriteRowKeys): string[][] {
+	const lists: string[][] = rows.units.map((unit: string): string[] => []);
+	for (const part of rows.views) {
+		const k = keys.symKeys.get(part.sym)!;
+		const list = lists[rows.units.indexOf(unitOfRoutine(w, rows, part.sym, "view"))];
+		list.push(`V\t${k}\t${part.fail ? 1 : 0}`);
+		for (const slot of part.slots) list.push(`S\t${k}\t${slotKey(w, slot)}`);
+		for (const callee of part.callees) list.push(`E\t${k}\t${keys.symKeys.get(callee)!}`);
+	}
+	for (const list of lists) {
+		list.sort();
+		let at = 0;
+		for (let i = 0; i < list.length; i += 1) if (i == 0 || list[i] != list[i - 1]) list[at++] = list[i];
+		list.length = at;
+	}
+	return lists;
+}
+
+class ViewNode {
+	unknown: boolean;
+	slots: HashSet<string>;
+	callees: string[];
+}
+
+function settleViewRows(lists: string[][]): HashMap<string, ViewNode> {
+	const nodes = new HashMap<string, ViewNode>();
+	for (const list of lists) {
+		for (const row of list) {
+			const f = row.split("\t");
+			if (f[0] == "V") nodes.set(f[1], { unknown: f[2] == "1", slots: new HashSet<string>(), callees: [] });
+		}
+	}
+	const callers = new HashMap<string, string[]>();
+	for (const list of lists) {
+		for (const row of list) {
+			const f = row.split("\t");
+			if (f[0] == "S") nodes.get(f[1])!.slots.add(f[2]);
+			else if (f[0] == "E") {
+				if (!nodes.has(f[2])) throw new Error(`internal: view rows: '${f[1]}' returns through '${f[2]}', which no unit's rows give`);
+				nodes.get(f[1])!.callees.push(f[2]);
+				const list2 = callers.get(f[2]);
+				if (list2 == null) callers.set(f[2], [f[1]]);
+				else list2.push(f[1]);
+			}
+		}
+	}
+	const pending: string[] = [];
+	for (const key of nodes.keys()) pending.push(key);
+	while (pending.length > 0) {
+		const key = pending.pop()!;
+		const n = nodes.get(key)!;
+		let changed = false;
+		for (const calleeKey of n.callees) {
+			const c = nodes.get(calleeKey)!;
+			if (c.unknown && !n.unknown) { n.unknown = true; changed = true; }
+			for (const slot of c.slots) if (!n.slots.has(slot)) { n.slots.add(slot); changed = true; }
+		}
+		if (changed) for (const caller of callers.get(key) ?? []) pending.push(caller);
+	}
+	return nodes;
+}
+
+function checkViewRows(w: WriteEffects, rows: WriteRows, keys: WriteRowKeys): void {
+	const lists = viewRowLists(w, rows, keys);
+	for (let i = 0; i < rows.units.length; i += 1) recordUnitFacts("views", rows.units[i], lists[i]);
+	const settledRows = settleViewRows(lists);
+	for (const part of rows.views) {
+		const key = keys.symKeys.get(part.sym)!;
+		const memo = w.tables.viewReturns.get(part.sym);
+		const unknown = w.tables.viewReturnsUnknown.has(part.sym);
+		if (memo == null && !unknown) continue;
+		const n = settledRows.get(key)!;
+		const fromRows = n.unknown ? "unknown" : sortedText(n.slots);
+		const trees = new HashSet<string>();
+		if (memo != null) for (const slot of memo) trees.add(slotKey(w, slot));
+		const fromTrees = unknown ? "unknown" : sortedText(trees);
+		if (fromRows != fromTrees) throw new Error(`internal: view rows settle '${key}' as ${fromRows}, its trees as ${fromTrees}`);
+	}
 }
 
 // A callee with a body writes the elements of an argument it takes by address only as its summary says: the
@@ -2164,31 +2404,85 @@ function partsMayWrite(w: WriteEffects, parts: WriteSummary[], slots: string[]):
 
 const SUBMITS_JOINED_BEFORE_FRAME_EXIT = ["msSpawnSlotSubmit", "msSpawnTaskSubmit", "msSpawnHeldSubmit", "msSpawnIntoHeldSubmit"];
 
-export function retainsArg(w: WriteEffects, call: Node, ai: int32): boolean {
+const ARG_RETAINED: int32 = -1;
+const ARG_NOT_RETAINED: int32 = -2;
+
+// The formal a call's argument lands in when the callee's answer decides whether the argument is
+// retained, else ARG_RETAINED or ARG_NOT_RETAINED.
+function retentionFormal(call: Node, ai: int32): int32 {
 	const called = call.resolvedSym;
-	if (!isRoutineSym(called)) return true;
-	if (SUBMITS_JOINED_BEFORE_FRAME_EXIT.some((name: string): boolean => isRuntimeProcSym(called, name))) return false;
+	if (!isRoutineSym(called)) return ARG_RETAINED;
+	if (SUBMITS_JOINED_BEFORE_FRAME_EXIT.some((name: string): boolean => isRuntimeProcSym(called, name))) return ARG_NOT_RETAINED;
 	const sym = findOverloadImpl(called!) ?? called!;
 	const fi = ai + (call.flags.has(NodeFlag.ExtCall) ? 1 : 0);
 	const formals = sym.symbolType != null && sym.symbolType.kind == TypeKind.Function ? sym.symbolType.typeChildren : null;
-	if (formals == null || fi >= formals.length || formals[fi] == null || isSinkTypeForParam(formals[fi])) return true;
-	return retainsParam(w, sym, fi);
+	if (formals == null || fi >= formals.length || formals[fi] == null || isSinkTypeForParam(formals[fi])) return ARG_RETAINED;
+	return fi;
 }
 
+function retentionCallee(call: Node): Symbol {
+	const called = call.resolvedSym!;
+	return findOverloadImpl(called) ?? called;
+}
+
+export function retainsArg(w: WriteEffects, call: Node, ai: int32): boolean {
+	const fi = retentionFormal(call, ai);
+	if (fi == ARG_RETAINED) return true;
+	if (fi == ARG_NOT_RETAINED) return false;
+	return retainsParam(w, retentionCallee(call), fi);
+}
+
+function paramAlwaysRetained(w: WriteEffects, sym: Symbol, i: int32): boolean {
+	return i < 0 || i >= 31 || runsNativeOnC(w, sym) || dispatchEntryFor(w.tables.dispatchRegistry, sym) != null || suspendsAcrossLowering(w, sym);
+}
+
+// A parameter that reaches a routine of its own recursive component is taken as retained, so the answer
+// for every member is the same whichever member is asked first: a member finished while the component is
+// still open keeps the bits it computed, and the component's readers see them only once its root is done.
 export function retainsParam(w: WriteEffects, sym: Symbol, i: int32): boolean {
-	if (i < 0 || i >= 31 || runsNativeOnC(w, sym) || dispatchEntryFor(w.tables.dispatchRegistry, sym) != null || suspendsAcrossLowering(w, sym)) return true;
-	const known = w.tables.retainedParams.get(sym);
+	if (paramAlwaysRetained(w, sym, i)) return true;
+	const tables = w.tables;
+	const known = tables.retainedParams.get(sym);
 	readBodyOf(w, bodyUnit(w, sym));
 	if (known != null) {
 		if (lowerReadsOn()) recordLowerRead(bodyUnit(w, sym), "retainedParams", lowerSymKey(sym), `${known}`);
-		return (known & (1 << i)) != 0;
+		if (!tables.retainedOpen.has(sym)) return (known & (1 << i)) != 0;
+		if (tables.retainedPath.length > 0) {
+			const from = tables.retainedPath[tables.retainedPath.length - 1];
+			const reach = tables.retainedIndex.get(sym)!;
+			if (reach < tables.retainedLow.get(from)!) tables.retainedLow.set(from, reach);
+		}
+		return true;
 	}
-	w.tables.retainedParams.set(sym, -1);
+	const index = tables.retainedIndex.size as int32;
+	tables.retainedIndex.set(sym, index);
+	tables.retainedLow.set(sym, index);
+	tables.retainedStack.push(sym);
+	tables.retainedPath.push(sym);
+	tables.retainedOpen.add(sym);
+	tables.retainedParams.set(sym, -1);
 	const decl = routineDecl(w, sym);
 	const body = routineBody(decl);
-	const bits = body != null && decl!.paramSyms != null ? retainedParams(w, body, decl!.paramSyms!) : -1;
-	w.tables.retainedParams.set(sym, bits);
+	const rows = w.tables.writeRows;
+	const part: RetainedPart = { sym, local: -1, deps: [] };
+	const bits = body != null && decl!.paramSyms != null ? retainedParams(w, body, decl!.paramSyms!, rows != null ? part : null) : -1;
+	if (rows != null) rows.retained.push(part);
+	tables.retainedParams.set(sym, bits);
+	tables.retainedPath.pop();
+	const low = tables.retainedLow.get(sym)!;
 	if (lowerReadsOn()) recordLowerRead(bodyUnit(w, sym), "retainedParams", lowerSymKey(sym), `${bits}`);
+	if (low < index) {
+		if (tables.retainedPath.length > 0) {
+			const parent = tables.retainedPath[tables.retainedPath.length - 1];
+			if (low < tables.retainedLow.get(parent)!) tables.retainedLow.set(parent, low);
+		}
+		return true;
+	}
+	let member: Symbol;
+	do {
+		member = tables.retainedStack.pop()!;
+		tables.retainedOpen.delete(member);
+	} while (member !== sym);
 	return (bits & (1 << i)) != 0;
 }
 
@@ -2198,12 +2492,16 @@ function suspendsAcrossLowering(w: WriteEffects, sym: Symbol): boolean {
 	return decl != null && decl.flags.has(NodeFlag.WasAsync);
 }
 
-function retainedParams(w: WriteEffects, body: Node, params: Symbol[]): int32 {
+function retainedParams(w: WriteEffects, body: Node, params: Symbol[], part: RetainedPart | null): int32 {
 	let bits: int32 = 0;
+	let local: int32 = 0;
 	const retain = (n: Node): void => {
 		if (n.kind == NodeKind.Identifier && n.resolvedSym != null) {
 			const k = paramIndex(params, n.resolvedSym!);
-			if (k >= 0) bits = bits | (k < 31 ? 1 << k : -1);
+			if (k >= 0) {
+				bits = bits | (k < 31 ? 1 << k : -1);
+				local = local | (k < 31 ? 1 << k : -1);
+			}
 		}
 		forEachChild(n, retain);
 	};
@@ -2223,11 +2521,22 @@ function retainedParams(w: WriteEffects, body: Node, params: Symbol[]): int32 {
 			const a = cd.arguments[ai];
 			if (a == null) continue;
 			const t = skipConvDfa(a);
-			if (t.kind == NodeKind.Identifier && t.resolvedSym != null && paramIndex(params, t.resolvedSym!) >= 0 && !retainsArg(w, n, ai as int32)) continue;
+			if (t.kind == NodeKind.Identifier && t.resolvedSym != null && paramIndex(params, t.resolvedSym!) >= 0) {
+				const retained = retainsArg(w, n, ai as int32);
+				const fi = part != null ? retentionFormal(n, ai as int32) : ARG_RETAINED;
+				if (fi >= 0 && !paramAlwaysRetained(w, retentionCallee(n), fi)) {
+					const k = paramIndex(params, t.resolvedSym!);
+					part!.deps.push({ param: k as int32, callee: retentionCallee(n), formal: fi });
+					if (retained) bits = bits | (k < 31 ? 1 << k : -1);
+					continue;
+				}
+				if (!retained) continue;
+			}
 			step(a);
 		}
 	};
 	step(body);
+	if (part != null) part.local = local;
 	return bits;
 }
 
@@ -2238,6 +2547,11 @@ function retainedParams(w: WriteEffects, body: Node, params: Symbol[]): int32 {
 export function viewReturnSlots(w: WriteEffects, call: Node): string[] | null {
 	const sym = calledRoutine(call);
 	if (sym == null || runsNativeOnC(w, sym) || dispatchEntryFor(w.tables.dispatchRegistry, sym) != null) return null;
+	const rows = w.tables.writeRows;
+	if (rows != null && rows.viewStack.length > 0) {
+		const frame = rows.viewStack[rows.viewStack.length - 1];
+		if (!frame.callees.includes(sym)) frame.callees.push(sym);
+	}
 	const slots = routineReturnSlots(w, sym);
 	if (lowerReadsOn()) recordLowerRead(bodyUnit(w, sym), "viewReturns", lowerSymKey(sym), slots == null ? "null" : slots.join(","));
 	return slots;
@@ -2255,13 +2569,21 @@ function routineReturnSlots(w: WriteEffects, sym: Symbol): string[] | null {
 	}
 	const decl = routineDecl(w, sym);
 	const body = routineBody(decl);
+	const rows = w.tables.writeRows;
+	const frame: ViewPart = { sym, fail: decl == null || body == null, slots: [], callees: [] };
+	if (rows != null && !rows.viewSeen.has(sym)) {
+		rows.viewSeen.add(sym);
+		rows.views.push(frame);
+	}
 	if (decl == null || body == null) return null;
+	if (rows != null) rows.viewStack.push(frame);
 	const depth = w.tables.viewReturnsOpen.length as int32;
 	const outerReach = w.tables.viewReturnsReach;
 	w.tables.viewReturnsReach = depth;
 	w.tables.viewReturnsOpen.push(sym);
 	const out: string[] = [];
 	const ok = returnArmsSlots(w, body, decl.paramSyms, localDefs(w, body), out);
+	if (rows != null) rows.viewStack.pop();
 	w.tables.viewReturnsOpen.pop();
 	if (w.tables.viewReturnsReach >= depth) {
 		if (ok) w.tables.viewReturns.set(sym, out);
@@ -2292,31 +2614,36 @@ function pathFromParams(w: WriteEffects, n: Node, params: Symbol[] | null, d: Lo
 		},
 		NodeKind.BinaryExpr => {
 			const bd = t.data as BinaryExprData;
-			return bd.operator == "??" && pathFromParams(w, bd.left, params, d, seen, out) && pathFromParams(w, bd.right, params, d, seen, out);
+			if (bd.operator != "??") return viewFail(w);
+			return pathFromParams(w, bd.left, params, d, seen, out) && pathFromParams(w, bd.right, params, d, seen, out);
 		},
 		NodeKind.MemberExpr => {
-			out.push(stepSlot(w, t)!);
+			viewSlot(w, out, stepSlot(w, t)!);
 			return pathFromParams(w, (t.data as MemberExprData).object, params, d, seen, out);
 		},
 		NodeKind.ArrayAccess => {
-			out.push(stepSlot(w, t)!);
+			viewSlot(w, out, stepSlot(w, t)!);
 			return pathFromParams(w, (t.data as ArrayAccessData).array, params, d, seen, out);
 		},
 		NodeKind.HiddenDeref | NodeKind.HiddenAddr => { return pathFromParams(w, (t.data as HiddenDerefData).expr, params, d, seen, out); },
 		NodeKind.MoveExpr => { return pathFromParams(w, (t.data as MoveExprData).moveArg, params, d, seen, out); },
 		NodeKind.CallExpr => {
 			if (readsUnownedEdge(t)) {
-				out.push(UNOWNED_TARGET_SLOT);
+				viewSlot(w, out, UNOWNED_TARGET_SLOT);
 				return pathFromParams(w, (t.data as CallExprData).arguments[0], params, d, seen, out);
 			}
 			const projected = loweredAccessStep(t);
 			if (projected != null) {
-				if (projected == ELEMENT_SLOT) out.push(heldSlot(w, ELEMENT_SLOT, (t.data as CallExprData).arguments[0].nodeType));
+				if (projected == ELEMENT_SLOT) viewSlot(w, out, heldSlot(w, ELEMENT_SLOT, (t.data as CallExprData).arguments[0].nodeType));
 				return pathFromParams(w, (t.data as CallExprData).arguments[0], params, d, seen, out);
 			}
-			if (!isViewCall(t)) return false;
+			if (!isViewCall(t)) return viewFail(w);
 			const inner = viewReturnSlots(w, t);
-			if (inner == null) return false;
+			if (inner == null) {
+				const callee = calledRoutine(t);
+				if (callee == null || runsNativeOnC(w, callee) || dispatchEntryFor(w.tables.dispatchRegistry, callee) != null) viewFail(w);
+				return false;
+			}
 			for (const slot of inner) out.push(slot);
 			const sources: Node[] = [];
 			viewCallSources(t, sources);
@@ -2327,24 +2654,36 @@ function pathFromParams(w: WriteEffects, n: Node, params: Symbol[] | null, d: Lo
 		},
 		NodeKind.Identifier => {
 			const sym = t.resolvedSym;
-			if (sym == null) return (t.data as IdentifierData).name == "this";
+			if (sym == null) return (t.data as IdentifierData).name == "this" || viewFail(w);
 			if (paramIndex(params, sym) >= 0 || (t.data as IdentifierData).name == "this") return true;
 			if (isModuleState(sym)) {
-				out.push(globalSlot(sym));
+				viewSlot(w, out, globalSlot(sym));
 				return true;
 			}
-			if (!isLocal(sym) || d.spoiled.has(sym)) return false;
+			if (!isLocal(sym) || d.spoiled.has(sym)) return viewFail(w);
 			if (seen.has(sym)) return true;
 			seen.add(sym);
 			const k = d.index.get(sym) ?? -1;
-			if (k < 0) return false;
+			if (k < 0) return viewFail(w);
 			for (const src of d.sources[k]) {
 				if (!pathFromParams(w, src, params, d, seen, out)) return false;
 			}
 			return true;
 		},
-		_ => { return false; },
+		_ => { return viewFail(w); },
 	};
+}
+
+function viewFail(w: WriteEffects): boolean {
+	const rows = w.tables.writeRows;
+	if (rows != null && rows.viewStack.length > 0) rows.viewStack[rows.viewStack.length - 1].fail = true;
+	return false;
+}
+
+function viewSlot(w: WriteEffects, out: string[], slot: string): void {
+	out.push(slot);
+	const rows = w.tables.writeRows;
+	if (rows != null && rows.viewStack.length > 0) rows.viewStack[rows.viewStack.length - 1].slots.push(slot);
 }
 
 export function stepSlot(w: WriteEffects, n: Node): string | null {

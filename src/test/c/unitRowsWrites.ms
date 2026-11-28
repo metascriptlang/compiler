@@ -127,3 +127,54 @@ test "a library routine that starts to write through a ref parameter moves its o
 	assert quietMain.join("|") == loudMain.join("|"), `the importer's rows hold what each argument would write, whichever the callee does: ${quietMain.join("|")} ## ${loudMain.join("|")}`;
 	assert ownRows(loudMain, "go").some((r: string): boolean => r.startsWith("X\t")), `the importer's call records what its argument names: ${ownRows(loudMain, "go").join("|")}`;
 }
+
+const RETAIN_LIB = (retains: boolean): string => `export class Box { n: int32 = 0; }
+export function touch(b: Box): void { ${retains ? "b.n = 1;" : ""} }
+`;
+
+const RETAIN_MAIN = `import { Box, touch } from "./lib";
+function go(b: Box): void { touch(b); }
+go(new Box());
+`;
+
+test "a library routine that starts to retain its parameter moves the library's retained rows and leaves its importer's" {
+	const lendDir = project("retain", [["lib.ms", RETAIN_LIB(false)], ["main.ms", RETAIN_MAIN]]);
+	assert build(lendDir), "the library that only receives the parameter builds";
+	const lendLib = unitRowLines(lendDir, "retained", "/lib.ms");
+	const lendMain = unitRowLines(lendDir, "retained", "/main.ms");
+	const keepDir = project("retain", [["lib.ms", RETAIN_LIB(true)], ["main.ms", RETAIN_MAIN]]);
+	assert build(keepDir), "the library that stores through the parameter builds";
+	const keepLib = unitRowLines(keepDir, "retained", "/lib.ms");
+	const keepMain = unitRowLines(keepDir, "retained", "/main.ms");
+	assert rowOf(lendLib, "B\t").length > 0 && ownRows(lendLib, "touch").some((r: string): boolean => r.startsWith("B\t") && r.endsWith("\t0")), `a parameter that is only received is not retained: ${ownRows(lendLib, "touch").join("|")}`;
+	assert ownRows(keepLib, "touch").some((r: string): boolean => r.startsWith("B\t") && r.endsWith("\t1")), `a parameter written through is retained: ${ownRows(keepLib, "touch").join("|")}`;
+	assert lendMain.join("|") == keepMain.join("|"), `the importer's rows name the callee's formal and not its answer: ${lendMain.join("|")} ## ${keepMain.join("|")}`;
+	assert ownRows(keepMain, "go").some((r: string): boolean => r.startsWith("D\t")), `the importer hands its parameter to the callee's: ${ownRows(keepMain, "go").join("|")}`;
+}
+
+const VIEW_LIB = (second: boolean): string => `export class Box { s: string = ""; }
+export class Group { first: Box = new Box(); second: Box = new Box(); }
+export function pick(g: Group): Borrow<Box> { return g.${second ? "second" : "first"}; }
+`;
+
+const VIEW_MAIN = `import { Group, pick } from "./lib";
+function go(g: Group): string {
+	const h = pick(g);
+	return h.s;
+}
+console.log(go(new Group()));
+`;
+
+test "a view-returning library routine whose return path changes moves the library's view rows and leaves its importer's" {
+	const firstDir = project("view", [["lib.ms", VIEW_LIB(false)], ["main.ms", VIEW_MAIN]]);
+	assert build(firstDir), "the library returning its first field builds";
+	const firstLib = unitRowLines(firstDir, "views", "/lib.ms");
+	const firstMain = unitRowLines(firstDir, "views", "/main.ms");
+	const secondDir = project("view", [["lib.ms", VIEW_LIB(true)], ["main.ms", VIEW_MAIN]]);
+	assert build(secondDir), "the library returning its second field builds";
+	const secondLib = unitRowLines(secondDir, "views", "/lib.ms");
+	const secondMain = unitRowLines(secondDir, "views", "/main.ms");
+	assert ownRows(firstLib, "pick").some((r: string): boolean => r.startsWith("S\t") && r.includes("F:first")), `the first field is the return path: ${ownRows(firstLib, "pick").join("|")}`;
+	assert ownRows(secondLib, "pick").some((r: string): boolean => r.startsWith("S\t") && r.includes("F:second")), `the second field is the return path: ${ownRows(secondLib, "pick").join("|")}`;
+	assert firstMain.join("|") == secondMain.join("|"), `the importer's rows carry no slot of the callee: ${firstMain.join("|")} ## ${secondMain.join("|")}`;
+}
