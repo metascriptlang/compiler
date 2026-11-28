@@ -51,7 +51,7 @@ const home = env.get("HOME") != "" ? env.get("HOME") : env.get("USERPROFILE");
 const DEST = slashes(env.get("MSC_INSTALL_DIR") != "" ? env.get("MSC_INSTALL_DIR") : `${home}/.metascript`);
 const EXE = windows ? ".exe" : "";
 
-const VENDOR_LIBS = ["argon2", "mbedtls", "miniz", "monocypher"];
+const VENDOR_LIBS = ["miniz"];
 
 const HOLD = `${DEST}/HOLD`;
 const BREAK_HOLD = env.get("MSC_SYNC_BREAK_HOLD");
@@ -182,7 +182,6 @@ if (dirty != "") {
 	die(`${SRC} holds uncommitted work under: src std runtime\n${dirty}\nsync from a clean worktree of main: tools/wt.sh new <name>`);
 }
 
-// Ignored files pass: mbedtls builds from driver wrappers its upstream generates and ignores.
 let vendorDirt = "";
 for (const lib of VENDOR_LIBS) {
 	if (git(["status", "--porcelain", "--", `vendor/${lib}`]) == "") continue;
@@ -387,12 +386,13 @@ if (syncBinary) {
 syncRoots("src", srcRoots);
 syncTree("std");
 syncTree("runtime");
+const vendorRoots: string[] = [];
 for (const lib of VENDOR_LIBS) {
 	const dir = `${SRC}/vendor/${lib}`;
-	if (!isDir(dir)) continue;
-	if (readDir(dir).length == 0) die(`${dir} is empty; syncing it would delete the installed copy`);
-	syncTree(`vendor/${lib}`);
+	if (!isDir(dir) || readDir(dir).length == 0) die(`${dir} is missing or empty; syncing it would delete the installed copy`);
+	vendorRoots.push(dir);
 }
+syncRoots("vendor", vendorRoots);
 
 function bundleIdentity(root: string): string {
 	const text = readFile(`${root}/IDENTITY`);
