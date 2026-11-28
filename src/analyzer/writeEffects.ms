@@ -1741,10 +1741,15 @@ export function resetSummaryDigests(): void {
 	_summaryDigests = new HashMap<WriteSummary, string>();
 }
 
-function summaryDigest(s: WriteSummary): string {
+function slotKey(w: WriteEffects, slot: string): string {
+	const holder = slotHolder(w, slot);
+	return holder == null ? slot : bareSlot(slot) + HOLDER_MARK + lowerTypeKey(holder);
+}
+
+function summaryDigest(w: WriteEffects, s: WriteSummary): string {
 	const memo = _summaryDigests.get(s);
 	if (memo != null) return memo;
-	const slots = s.slots.map((x: string): string => x).sort();
+	const slots = s.slots.map((x: string): string => slotKey(w, x)).sort();
 	const edges = s.edgeReads.map((t: Type): string => lowerTypeKey(t)).sort();
 	const calls = s.paramCalls.map((p: Symbol): string => lowerSymKey(p)).sort();
 	const units: string[] = [];
@@ -1756,8 +1761,8 @@ function summaryDigest(s: WriteSummary): string {
 }
 
 function noteSummaryRead(w: WriteEffects, s: WriteSummary): void {
-	if (s.kind == SummaryKind.Hooks) recordLowerRead("", "writeSummary", `hooks:${s.hooks.map((h: Symbol): string => lowerSymKey(h)).join(",")}`, summaryDigest(s));
-	else if (s.sym != null && s.kind != SummaryKind.Closure && s.kind != SummaryKind.Contract) recordLowerRead(unitOf(w, s), "writeSummary", `${s.kind as number}:${lowerSymKey(s.sym)}`, summaryDigest(s));
+	if (s.kind == SummaryKind.Hooks) recordLowerRead("", "writeSummary", `hooks:${s.hooks.map((h: Symbol): string => lowerSymKey(h)).join(",")}`, summaryDigest(w, s));
+	else if (s.sym != null && s.kind != SummaryKind.Closure && s.kind != SummaryKind.Contract) recordLowerRead(unitOf(w, s), "writeSummary", `${s.kind as number}:${lowerSymKey(s.sym)}`, summaryDigest(w, s));
 }
 
 function settled(w: WriteEffects, s: WriteSummary): WriteSummary {
