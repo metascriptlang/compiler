@@ -1,5 +1,4 @@
 // @serial
-// @skip-raiser: the raiser tier of std/core/math has no random
 // @stdout: tasks 16 in range 16 first draws apart 16
 // note: Math.random keeps one generator per thread and seeds it on that thread's first call.
 //   Each of sixteen tasks returns its first draw after checking that 20000 draws stay in
