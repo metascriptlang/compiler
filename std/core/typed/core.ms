@@ -251,6 +251,7 @@ export class Int8Array extends TypedArray<int8> {
 		return out;
 	}
 
+	@inline
 	fill(value: number, begin: number = 0, end: number = this.length): Int8Array {
 		const from = relativeWhole(begin, this.count);
 		const to = relativeWhole(end, this.count);
@@ -311,6 +312,7 @@ export class Uint8Array extends TypedArray<uint8> {
 		return out;
 	}
 
+	@inline
 	fill(value: number, begin: number = 0, end: number = this.length): Uint8Array {
 		const from = relativeWhole(begin, this.count);
 		const to = relativeWhole(end, this.count);
@@ -383,6 +385,7 @@ export class Uint8ClampedArray extends TypedArray<uint8> {
 		return out;
 	}
 
+	@inline
 	fill(value: number, begin: number = 0, end: number = this.length): Uint8ClampedArray {
 		const from = relativeWhole(begin, this.count);
 		const to = relativeWhole(end, this.count);
@@ -443,6 +446,7 @@ export class Int16Array extends TypedArray<int16> {
 		return out;
 	}
 
+	@inline
 	fill(value: number, begin: number = 0, end: number = this.length): Int16Array {
 		const from = relativeWhole(begin, this.count);
 		const to = relativeWhole(end, this.count);
@@ -503,6 +507,7 @@ export class Uint16Array extends TypedArray<uint16> {
 		return out;
 	}
 
+	@inline
 	fill(value: number, begin: number = 0, end: number = this.length): Uint16Array {
 		const from = relativeWhole(begin, this.count);
 		const to = relativeWhole(end, this.count);
@@ -563,6 +568,7 @@ export class Int32Array extends TypedArray<int32> {
 		return out;
 	}
 
+	@inline
 	fill(value: number, begin: number = 0, end: number = this.length): Int32Array {
 		const from = relativeWhole(begin, this.count);
 		const to = relativeWhole(end, this.count);
@@ -623,6 +629,7 @@ export class Uint32Array extends TypedArray<uint32> {
 		return out;
 	}
 
+	@inline
 	fill(value: number, begin: number = 0, end: number = this.length): Uint32Array {
 		const from = relativeWhole(begin, this.count);
 		const to = relativeWhole(end, this.count);
@@ -683,6 +690,7 @@ export class Float32Array extends TypedArray<float32> {
 		return out;
 	}
 
+	@inline
 	fill(value: number, begin: number = 0, end: number = this.length): Float32Array {
 		const from = relativeWhole(begin, this.count);
 		const to = relativeWhole(end, this.count);
@@ -743,6 +751,7 @@ export class Float64Array extends TypedArray<float64> {
 		return out;
 	}
 
+	@inline
 	fill(value: float64, begin: number = 0, end: number = this.length): Float64Array {
 		const from = relativeWhole(begin, this.count);
 		const to = relativeWhole(end, this.count);
