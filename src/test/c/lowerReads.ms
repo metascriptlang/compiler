@@ -31,8 +31,10 @@ function libRows(dir: string): Rows {
 
 function rowsOf(dir: string, file: string): Rows {
 	env.set("MSC_LOWER_READS", `${dir}/reads`);
+	env.set("MSC_LOWER_READS_TREES", "/lowerReads/");
 	const built = execFileResult(msc, ["build", `${dir}/main.ms`, "--emit=c", "--output=prog"], dir);
 	env.set("MSC_LOWER_READS", "");
+	env.set("MSC_LOWER_READS_TREES", "");
 	const rows = new Rows();
 	rows.built = built.exitCode == 0;
 	for (const folder of readDir(`${dir}/reads`)) {
@@ -153,13 +155,13 @@ test "a library routine that starts to throw changes the raise fact its importer
 	assert quiet.hash != loud.hash, "the raise fact moves the importer's analysed tree";
 }
 
-function raiseRowsOf(dir: string, file: string): string {
+function unitRowsOf(dir: string, kind: string, file: string): string {
 	for (const folder of readDir(`${dir}/reads`)) {
 		const text = readFile(`${dir}/reads/${folder.replace("/", "")}/rows.tsv.facts`);
 		if (!text.ok) continue;
 		for (const line of text.value.split("\n")) {
 			const f = line.split("\t");
-			if (f.length == 4 && f[0] == "raises" && f[1].endsWith(file)) return `${f[2]} rows ${f[3]}`;
+			if (f.length == 4 && f[0] == kind && f[1].endsWith(file)) return `${f[2]} rows ${f[3]}`;
 		}
 	}
 	return "";
@@ -168,14 +170,61 @@ function raiseRowsOf(dir: string, file: string): string {
 test "a library routine that starts to throw moves the library's raise rows and leaves its importer's" {
 	const quietDir = project("rowsQuiet", "export function f(x: int32): int32 { return x + 1; }\n", RAISE_MAIN);
 	assert rowsOf(quietDir, "/main.ms").built, "the quiet library builds";
-	const quietLib = raiseRowsOf(quietDir, "/lib.ms");
-	const quietMain = raiseRowsOf(quietDir, "/main.ms");
+	const quietLib = unitRowsOf(quietDir, "raises", "/lib.ms");
+	const quietMain = unitRowsOf(quietDir, "raises", "/main.ms");
 	const loudDir = project("rowsLoud", "export function f(x: int32): int32 {\n\tif (x > 7) throw new Error(\"boom\");\n\treturn x + 1;\n}\n", RAISE_MAIN);
 	assert rowsOf(loudDir, "/main.ms").built, "the throwing library builds";
-	const loudLib = raiseRowsOf(loudDir, "/lib.ms");
-	const loudMain = raiseRowsOf(loudDir, "/main.ms");
+	const loudLib = unitRowsOf(loudDir, "raises", "/lib.ms");
+	const loudMain = unitRowsOf(loudDir, "raises", "/main.ms");
 	assert quietLib != "" && quietMain != "" && loudLib != "" && loudMain != "", `rows of both units in both builds: ${quietLib}|${quietMain}|${loudLib}|${loudMain}`;
 	assert quietLib != loudLib, `the library's rows carry its own throw: ${quietLib}`;
 	assert quietMain == loudMain, `the importer's rows name the callee and not its verdict: ${quietMain} ## ${loudMain}`;
 	assert quietMain.startsWith("3 rows "), `one routine and its two calls: ${quietMain}`;
+}
+
+function unitRowLines(dir: string, kind: string, file: string): string[] {
+	for (const folder of readDir(`${dir}/reads`)) {
+		const facts = readFile(`${dir}/reads/${folder.replace("/", "")}/rows.tsv.facts`);
+		if (!facts.ok) continue;
+		for (const line of facts.value.split("\n")) {
+			const f = line.split("\t");
+			if (f.length != 4 || f[0] != kind || !f[1].endsWith(file)) continue;
+			const rows = readFile(`${dir}/reads/${folder.replace("/", "")}/rows.tsv.${kind}.${f[3]}.txt`);
+			return rows.ok ? rows.value.split("\n") : [];
+		}
+	}
+	return [];
+}
+
+function rowOf(lines: string[], head: string): string {
+	for (const line of lines) if (line.startsWith(head)) return line;
+	return "";
+}
+
+const KEEP_MAIN = `import { Box, keep, count } from "./lib";
+function pass(b: Box): void { keep(b); }
+pass(new Box());
+console.log(count());
+`;
+
+test "a library routine that starts to keep its parameter moves the library's sink rows and leaves its importer's" {
+	const lendDir = project("sinkRowsLend", SINK_LIB.replace("kept = b;", "kept = null; console.log(b.n);"), KEEP_MAIN);
+	const lend = rowsOf(lendDir, "/main.ms");
+	const lendLib = unitRowLines(lendDir, "sinks", "/lib.ms");
+	const lendMain = unitRowLines(lendDir, "sinks", "/main.ms");
+	const keepDir = project("sinkRowsKeep", SINK_LIB, KEEP_MAIN);
+	const keep = rowsOf(keepDir, "/main.ms");
+	const keepLib = unitRowLines(keepDir, "sinks", "/lib.ms");
+	const keepMain = unitRowLines(keepDir, "sinks", "/main.ms");
+	assert lend.built && keep.built && lend.found && keep.found, "main.ms has a row in both builds";
+	assert rowOf(lendLib, "R\tkeep.").endsWith("\t1\t0"), `a routine that only reads its parameter could take it and does not: ${lendLib.join("|")}`;
+	assert rowOf(keepLib, "R\tkeep.").endsWith("\t1\t1"), `a routine that stores its parameter takes it: ${keepLib.join("|")}`;
+	assert keepMain.length == 3 && keepMain.join("|") == lendMain.join("|"), `the importer's rows name the callee's parameter and not what it settles to: ${lendMain.join("|")} ## ${keepMain.join("|")}`;
+	assert rowOf(keepMain, "O\tBox_init.") != "", `the routine a new names is held as a value: ${keepMain.join("|")}`;
+	assert rowOf(keepMain, "R\tpass.").endsWith("\t1\t0"), `the importer's routine does not keep its parameter by itself: ${keepMain.join("|")}`;
+	assert rowOf(keepMain, "P\t0\tkeep.").endsWith("\t0"), `it hands parameter 0 to parameter 0 of keep: ${keepMain.join("|")}`;
+	const before = onlyIn(lend, keep).filter((r: string): boolean => r.startsWith("sinkFormals\tkeep."));
+	const after = onlyIn(keep, lend).filter((r: string): boolean => r.startsWith("sinkFormals\tkeep."));
+	assert before.length == 1 && before[0].endsWith("\t0") && after.length == 1 && after[0].endsWith("\t1"), `${onlyIn(lend, keep).join("|")} ## ${onlyIn(keep, lend).join("|")}`;
+	assert lend.hash != keep.hash, "the parameter the importer now gives away moves its analysed tree";
 }
