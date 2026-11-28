@@ -1,9 +1,8 @@
-// @skip-js: the js Buffer reads undefined outside the bounds of a search or fill; the C Buffer clamps them
-// note: a field read or write outside the buffer or the integer width throws a RangeError and writes nothing
+// note: a field read or write outside the buffer or the integer width throws a RangeError and writes nothing; search, fill and copy bounds follow Node v24 (digests taken from Node, kMaxLength read as the int32 bound of NIM-REF RT-43)
 // @stdout: bounds entries=1800 digest=694692821
 // @stdout: byteLength rejects=96 rejectedMessages=96 accepted=24 outside=24 unexpected=0 untouched=true
-// @stdout: search entries=264 digest=713819505
-// @stdout: ranges entries=224 digest=742016844
+// @stdout: search entries=264 digest=62614122
+// @stdout: ranges entries=224 digest=563105091
 // @stdout: strings entries=2880 digest=303732533
 
 let log = "";
@@ -42,6 +41,14 @@ function attempt(call: () => number): void {
 	} catch (error) {
 		log += `${error.message};`;
 		entries += 1;
+	}
+}
+
+function attemptVoid(call: () => void): void {
+	try {
+		call();
+	} catch (error) {
+		log += `${error.message};`;
 	}
 }
 
@@ -120,31 +127,27 @@ function checkRangeBounds(): void {
 	const ranges: number[][] = [[-5, 3], [2, 2], [5, 2], [3, 100], [-1, -1], [1.5, 4.5], [0, 12]];
 	for (const range of ranges) {
 		const out = patterned(12, 4);
-		out.fillByte(258, range[0], range[1]);
+		attemptVoid(() => out.fillByte(258, range[0], range[1]));
 		noteBytes(out);
-		out.fillBuffer(patterned(1, 5), range[0], range[1]);
+		attemptVoid(() => out.fillBuffer(patterned(1, 5), range[0], range[1]));
 		noteBytes(out);
-		out.fillBuffer(patterned(5, 6), range[0], range[1]);
+		attemptVoid(() => out.fillBuffer(patterned(5, 6), range[0], range[1]));
 		noteBytes(out);
-		out.fillBuffer(Buffer.alloc(0), range[0], range[1]);
+		attemptVoid(() => out.fillBuffer(Buffer.alloc(0), range[0], range[1]));
 		noteBytes(out);
 		for (const encoding of ["hex", "HEX", "hexadecimal", "base64", "base64url", "utf8", ""]) {
 			for (const text of ["a", "QUJD", ""]) {
-				try {
-					out.fillString(text, range[0], range[1], encoding);
-				} catch (error) {
-					log += `${error.message};`;
-				}
+				attemptVoid(() => out.fillString(text, range[0], range[1], encoding));
 				noteBytes(out);
 			}
 		}
 		const target = patterned(8, 7);
-		note(out.copyTo(target, range[0], range[0], range[1]));
-		note(out.copyTo(target, range[1], 0, 12));
-		note(Buffer.alloc(0).copyTo(target, 0, 0, 5));
-		note(out.copyTo(Buffer.alloc(0), 0, 0, 5));
+		attempt(() => out.copyTo(target, range[0], range[0], range[1]));
+		attempt(() => out.copyTo(target, range[1], 0, 12));
+		attempt(() => Buffer.alloc(0).copyTo(target, 0, 0, 5));
+		attempt(() => out.copyTo(Buffer.alloc(0), 0, 0, 5));
 		noteBytes(target);
-		note(target.copyTo(target, 2, 0, 6));
+		attempt(() => target.copyTo(target, 2, 0, 6));
 		noteBytes(target);
 	}
 	section("ranges");

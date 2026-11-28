@@ -44,13 +44,13 @@ function main(): void {
 	ok = check("swap64", bytesOf(sw) == "8 7 6 5 4 3 2 1") && ok;
 
 	const fl = Buffer.alloc(7);
-	fl.fillString("ab", 1, 99, "utf8");
+	fl.fillString("ab", 1, 7, "utf8");
 	ok = check("fillString", bytesOf(fl) == "0 61 62 61 62 61 62") && ok;
-	fl.fillBuffer(Buffer.fromArray([9]), -3, 2);
+	fl.fillBuffer(Buffer.fromArray([9]), 0, 2);
 	ok = check("fillBuffer", bytesOf(fl) == "9 9 62 61 62 61 62") && ok;
 
 	const hay = Buffer.fromArray([1, 2, 1, 2, 1]);
-	ok = check("indexOfEmpty", hay.indexOfBuffer(Buffer.alloc(0), 7) == 7 && hay.indexOf(2, 9) == -1 && hay.lastIndexOf(1, 99) == 4) && ok;
+	ok = check("indexOfEmpty", hay.indexOfBuffer(Buffer.alloc(0), 7) == 5 && hay.indexOf(2, 9) == -1 && hay.lastIndexOf(1, 99) == 4) && ok;
 
 	ok = check("rangeClamp", Buffer.fromArray([65, 66, 67]).toStringEncoded("utf8", -4, 99) == "ABC" && Buffer.fromArray([65]).toStringEncoded("utf8", 1, 1) == "") && ok;
 	ok = check("utf8Lossy", Buffer.fromArray([0x61, 0xf0, 0x9f, 0x61]).toStringEncoded("utf8", 0, 4) == "a�a") && ok;

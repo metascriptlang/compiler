@@ -1,31 +1,14 @@
 import { ArrayBuffer, Uint8Array } from "../typed/core";
 import { decodeUtf8 } from "../typed/utf8";
+import { fillsRange, kMaxLength, receivedText } from "./codec";
 
 export interface BufferJson {
 	type: string;
 	data: number[];
 }
 
-export const kMaxLength: number = 2147483647;
-
-function separated(text: string): string {
-	let out = "";
-	let i = text.length;
-	const start = text.startsWith("-") ? 1 : 0;
-	while (i >= start + 4) {
-		out = `_${text.slice(i - 3, i)}${out}`;
-		i -= 3;
-	}
-	return `${text.slice(0, i)}${out}`;
-}
-
-function received(value: number): string {
-	const wholeAndLarge = value - value == 0 && value % 1 == 0 && (value > 4294967296 || value < -4294967296);
-	return wholeAndLarge ? separated(`${value}`) : `${value}`;
-}
-
 function sizeOutOfRange(size: number): RangeError {
-	return new RangeError(`The value of "size" is out of range. It must be >= 0 && <= ${kMaxLength}. Received ${received(size)}`);
+	return new RangeError(`The value of "size" is out of range. It must be >= 0 && <= ${kMaxLength}. Received ${receivedText(size)}`);
 }
 
 @inline
@@ -66,6 +49,11 @@ export class Buffer extends Uint8Array {
 		return this.subarray(begin, end);
 	}
 
+	fill(value: number, offset: number = 0, end: number = this.length): Buffer {
+		if (fillsRange(offset, end, this.length)) super.fill(value, offset, end);
+		return this;
+	}
+
 	toString(): string {
 		return decodeUtf8(this);
 	}
@@ -79,7 +67,8 @@ export class Buffer extends Uint8Array {
 }
 
 function clampIndex(index: number, length: number): number {
-	const whole = index < 0 ? Math.ceil(index) : Math.floor(index);
+	const whole = Math.trunc(index);
 	if (whole < 0) return whole + length < 0 ? 0 : whole + length;
-	return whole > length ? length : whole;
+	if (whole > length) return length;
+	return whole == whole ? whole + 0 : 0;
 }

@@ -7,6 +7,8 @@ import { encodeBase64Bytes, decodeBase64Bytes } from "../encoding/base64";
 
 const equalsSign: uint8 = 61;
 
+export const kMaxLength: number = 2147483647;
+
 export const utf8Encoding: int32 = 0;
 export const hexEncoding: int32 = 1;
 export const base64Encoding: int32 = 2;
@@ -238,15 +240,127 @@ when (c) {
 
 /** The bytes `write` may fill from `offset`: Node's RangeError when `offset` or `length` is not an integer in 0..total, else `length` clamped to the room left. */
 export function writeRoom(total: int64, offset: number, length: number): int64 {
-	needWriteIndex("offset", offset, total as number);
-	needWriteIndex("length", length, total as number);
+	needIndex("offset", offset, total as number);
+	needIndex("length", length, total as number);
 	const room = total - (offset as int64);
 	return (length as int64) < room ? length as int64 : room;
 }
 
-function needWriteIndex(name: string, value: number, max: number): void {
-	if (Math.floor(value) != value) throw outOfRange(name, "an integer", receivedText(value));
+/** Node's `validateInteger(value, name, 0, max)`: a RangeError unless `value` is a finite integer in 0..max. */
+export function needIndex(name: string, value: number, max: number): void {
+	if (!(Math.floor(value) == value && value - value == 0)) throw outOfRange(name, "an integer", receivedText(value));
 	if (!(value >= 0 && value <= max)) throw outOfRange(name, `>= 0 && <= ${max}`, receivedText(value));
+}
+
+/** Whether `fill` writes `offset..end` of `length` bytes, after Node's RangeError for either bound. */
+export function fillsRange(offset: number, end: number, length: number): boolean {
+	needIndex("offset", offset, kMaxLength);
+	needIndex("end", end, length);
+	return offset < end;
+}
+
+@noinline
+export function invalidFillText(value: string): TypeError {
+	return invalidValue(quotedText(value));
+}
+
+@noinline
+export function invalidFillBuffer(): TypeError {
+	return invalidValue("<Buffer >");
+}
+
+function invalidValue(shown: string): TypeError {
+	const cut = shown.length > 128 ? `${shown.slice(0, 128)}...` : shown;
+	return new TypeError(`The argument 'value' is invalid. Received ${cut}`);
+}
+
+const hexUpper = "0123456789ABCDEF";
+const hexLower = "0123456789abcdef";
+
+function escapedUnit(unit: int32): string {
+	if (unit == 8) return "\\b";
+	if (unit == 9) return "\\t";
+	if (unit == 10) return "\\n";
+	if (unit == 12) return "\\f";
+	if (unit == 13) return "\\r";
+	if (unit == 39) return "\\'";
+	if (unit == 92) return "\\\\";
+	return `\\x${hexUpper.charAt(unit >> 4)}${hexUpper.charAt(unit & 15)}`;
+}
+
+/** A string as Node's `util.inspect` shows it: quoted, with control units and lone surrogates escaped. */
+export function quotedText(text: string): string {
+	let quote: int32 = 39;
+	if (text.includes("'")) {
+		if (!text.includes("\"")) quote = 34;
+		else if (!text.includes("`") && !text.includes("${")) quote = 96;
+	}
+	let out = "";
+	let last: int32 = 0;
+	let i: int32 = 0;
+	while (i < text.length) {
+		const unit = text.charCodeAt(i);
+		if ((unit == 39 && quote == 39) || unit == 92 || unit < 32 || (unit > 126 && unit < 160)) {
+			out += `${text.slice(last, i)}${escapedUnit(unit)}`;
+			last = i + 1;
+		} else if (unit >= 0xD800 && unit <= 0xDFFF) {
+			const paired = unit <= 0xDBFF && i + 1 < text.length && text.charCodeAt(i + 1) >= 0xDC00 && text.charCodeAt(i + 1) <= 0xDFFF;
+			if (paired) i += 1;
+			else {
+				out += `${text.slice(last, i)}\\u${hexLower.charAt(unit >> 12)}${hexLower.charAt((unit >> 8) & 15)}${hexLower.charAt((unit >> 4) & 15)}${hexLower.charAt(unit & 15)}`;
+				last = i + 1;
+			}
+		}
+		i += 1;
+	}
+	const mark = String.fromCharCode(quote);
+	return `${mark}${out}${text.slice(last, text.length)}${mark}`;
+}
+
+/** Node's `copy` reading of a bound: an integer as is, a fraction floored, NaN and an infinity as 0. */
+export function copyBound(value: number): number {
+	return value - value == 0 ? Math.floor(value) + 0 : 0;
+}
+
+@noinline
+export function copyBoundError(name: string, max: number, value: number): RangeError {
+	return outOfRange(name, max < 0 ? ">= 0" : `>= 0 && <= ${max}`, receivedText(value));
+}
+
+/** Node's `toString` reading of a range start: truncated, 0 below 0 and for NaN, the length past it. */
+export function textStart(start: number, length: number): number {
+	if (start >= length) return length;
+	const whole = Math.trunc(start);
+	return whole > 0 ? whole : 0;
+}
+
+/** Node's `toString` reading of a range end: truncated, NaN as 0, the length past it. */
+export function textEnd(end: number, length: number): number {
+	if (end > length) return length;
+	const whole = Math.trunc(end);
+	return whole == whole ? whole + 0 : 0;
+}
+
+/** The byte Node's search reads from a number: the low byte of `value >>> 0`. */
+export function searchByte(value: number): number {
+	const rest = Math.trunc(value % 256);
+	if (rest != rest) return 0;
+	return rest < 0 ? rest + 256 : rest + 0;
+}
+
+/** Where Node's search starts in `length` bytes for a needle of `needleLength`, or -1 when nothing can match. */
+export function searchStart(byteOffset: number, length: number, needleLength: number, forward: boolean): number {
+	let offset = forward ? 0 : length;
+	if (byteOffset > 2147483647) offset = 2147483647;
+	else if (byteOffset < -2147483648) offset = -2147483648;
+	else if (byteOffset == byteOffset) offset = Math.trunc(byteOffset) + 0;
+	if (offset < 0) {
+		if (offset + length >= 0) return offset + length;
+		return forward || needleLength == 0 ? 0 : -1;
+	}
+	if (offset + needleLength <= length) return offset;
+	if (needleLength == 0) return length;
+	return forward ? -1 : length - 1;
 }
 
 function outOfRange(name: string, rule: string, received: string): RangeError {
@@ -291,6 +405,11 @@ export function offsetError(offset: number, max: number): RangeError {
 	if (Math.floor(offset) != offset) return outOfRange("offset", "an integer", receivedText(offset));
 	if (max < 0) return new RangeError("Attempt to access memory outside buffer bounds");
 	return outOfRange("offset", `>= 0 and <= ${max}`, receivedText(offset));
+}
+
+@noinline
+export function swapSizeError(bits: int32): RangeError {
+	return new RangeError(`Buffer size must be a multiple of ${bits}-bits`);
 }
 
 @inline

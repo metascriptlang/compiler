@@ -9,6 +9,8 @@ import {
 	utf8Encoding, hexEncoding, base64Encoding, base64UrlEncoding, latin1Encoding, asciiEncoding,
 	encodingOf, textEncoding, sliceEncoding, encodedLength, utf8Fit, writeText, ucs2Text,
 	fieldLow, fieldHigh, offsetError, writeError, byteLengthError, wideValueError, widthOrZero,
+	swapSizeError, fillsRange, invalidFillText, invalidFillBuffer, copyBound, copyBoundError,
+	textStart, textEnd,
 } from "./codec";
 import { asciiWords, utf8String, wordAt } from "../string/bytes";
 
@@ -25,11 +27,6 @@ function bufferAlloc(size: number): Buffer {
 @inline
 function bufferAllocUninit(size: number): Buffer {
 	return new Buffer(size);
-}
-
-function putByte(this buf: Buffer, index: number, value: number): void {
-	const at = index as int64;
-	if (at >= 0 && at < buf.byteCount()) buf.bytePointer()[at] = (value as int64) as uint8;
 }
 
 @inline
@@ -461,9 +458,16 @@ function decodeString(value: string, encoding: int32): Buffer {
 	return written < capacity ? buf.subarray(0, written as number) : buf;
 }
 
+function byteOf(value: number): uint8 {
+	if (value >= -9007199254740991 && value <= 9007199254740991) return (value as int64) as uint8;
+	const rest = value % 256;
+	return rest == rest ? (rest as int64) as uint8 : 0;
+}
+
 export function fromArray(this typeof Buffer, arr: number[]): Buffer {
 	const buf = bufferAllocUninit(arr.length);
-	for (let i = 0; i < arr.length; i++) buf.putByte(i, arr[i]);
+	const bytes = buf.bytePointer();
+	for (let i = 0; i < arr.length; i++) bytes[i] = byteOf(arr[i]);
 	return buf;
 }
 
@@ -607,13 +611,10 @@ export function toStringEncoded(
 	end: number,
 ): string {
 	const data: Readonly<Span<uint8>> = buf;
-	const length = data.length as int64;
-	const first = start as int64;
-	const last = end as int64;
-	const from = first < 0 ? 0 : first;
-	const to = last < 0 || last > length ? length : last;
-	if (from >= to) return "";
-	return encodeRange(data[from..to], encoding);
+	const from = textStart(start, buf.length);
+	const to = textEnd(end, buf.length);
+	if (to <= from) return "";
+	return encodeRange(data[(from as int64)..(to as int64)], encoding);
 }
 
 function encodeRange(range: Readonly<Span<uint8>>, name: string): string {
@@ -666,32 +667,44 @@ export function copyTo(
 	sourceStart: number,
 	sourceEnd: number,
 ): number {
-	return buf.copyBytes(
-		target,
-		targetStart as int64,
-		sourceStart as int64,
-		sourceEnd as int64,
-	) as number;
+	const to = copyBound(targetStart);
+	const from = copyBound(sourceStart);
+	const end = copyBound(sourceEnd);
+	if (to < 0) throw copyBoundError("targetStart", -1, to);
+	if (from < 0 || from > buf.length) throw copyBoundError("sourceStart", buf.length, from);
+	if (end < 0) throw copyBoundError("sourceEnd", -1, end);
+	if (to >= target.length || from >= end) return 0;
+	let count = end - from;
+	if (count > target.length - to) count = target.length - to;
+	if (count > buf.length - from) count = buf.length - from;
+	if (count <= 0) return 0;
+	cMemmove(target.bytePointer() + (to as int64), buf.bytePointer() + (from as int64), count as uint64);
+	return count;
 }
 
 // --- Byte fill ---
 
 export function fillByte(this buf: Buffer, value: number, start: number, end: number): void {
-	const length = buf.byteCount();
-	const first = start as int64;
-	const last = end as int64;
-	const from = first < 0 ? 0 : first;
-	const to = last > length ? length : last;
-	if (from < to) {
-		cMemset(
-			buf.bytePointer() + from,
-			((value as int64) as uint8) as int32,
-			(to - from) as uint64,
-		);
-	}
+	buf.fill(value, start, end);
 }
 
 // --- Single-byte search (by value, not by string needle) ---
+
+// The constant bounds let `byteOffset as int64` drop its range check in --release.
+@inline
+function searchStart(byteOffset: number, length: int64, needleLength: int64, forward: boolean): int64 {
+	let offset: int64 = forward ? 0 : length;
+	if (byteOffset >= -2147483648 && byteOffset <= 2147483647) offset = byteOffset as int64;
+	else if (byteOffset > 0) offset = 2147483647;
+	else if (byteOffset < 0) offset = -2147483648;
+	if (offset < 0) {
+		if (offset + length >= 0) return offset + length;
+		return forward || needleLength == 0 ? 0 : -1;
+	}
+	if (offset + needleLength <= length) return offset;
+	if (needleLength == 0) return length;
+	return forward ? -1 : length - 1;
+}
 
 @noinline
 function byteSearchWide(this buf: Buffer, value: number, byteOffset: number): int64 {
@@ -702,9 +715,7 @@ function byteSearchWide(this buf: Buffer, value: number, byteOffset: number): in
 function byteSearchIndex(this buf: Buffer, value: number, byteOffset: number): int64 {
 	if (!(value >= -9007199254740991 && value <= 9007199254740991)) return buf.byteSearchWide(value, byteOffset);
 	const length = buf.byteCount();
-	let start: int64 = 0;
-	if (byteOffset >= 0 && byteOffset <= 9007199254740991) start = byteOffset as int64;
-	else if (byteOffset > 0) start = length;
+	const start = searchStart(byteOffset, length, 1, true);
 	if (start < 0 || start >= length) return -1;
 	const bytes = buf.bytePointer();
 	const found = cMemchr(
@@ -715,7 +726,7 @@ function byteSearchIndex(this buf: Buffer, value: number, byteOffset: number): i
 	return found == null ? -1 : (found as Ptr<uint8>) - bytes;
 }
 
-export function indexOf(this buf: Buffer, value: number, byteOffset: number): number {
+export function indexOf(this buf: Buffer, value: number, byteOffset: number = NaN): number {
 	return buf.byteSearchIndex(value, byteOffset) as number;
 }
 
@@ -725,22 +736,16 @@ function lastIndexOfWide(this buf: Buffer, value: number, byteOffset: number): n
 	return buf.lastIndexOf(rest == rest ? rest : 0, byteOffset);
 }
 
-export function lastIndexOf(this buf: Buffer, value: number, byteOffset: number): number {
+export function lastIndexOf(this buf: Buffer, value: number, byteOffset: number = NaN): number {
 	if (!(value >= -9007199254740991 && value <= 9007199254740991)) return buf.lastIndexOfWide(value, byteOffset);
-	const length = buf.byteCount();
-	if (length <= 0) return -1;
 	const needle = (value as int64) as uint8;
 	const bytes = buf.bytePointer();
-	let at = length - 1;
-	if (byteOffset >= 0 && byteOffset <= 9007199254740991) {
-		const from = byteOffset as int64;
-		if (from < length) at = from;
-	}
+	let at = searchStart(byteOffset, buf.byteCount(), 1, false);
 	while (at >= 0 && bytes[at] != needle) at -= 1;
 	return at as number;
 }
 
-export function includes(this buf: Buffer, value: number, byteOffset: number): boolean {
+export function includes(this buf: Buffer, value: number, byteOffset: number = NaN): boolean {
 	return buf.byteSearchIndex(value, byteOffset) != -1;
 }
 
@@ -748,12 +753,10 @@ export function includes(this buf: Buffer, value: number, byteOffset: number): b
 
 function bufferIndex(this buf: Buffer, needle: Buffer, byteOffset: number): int64 {
 	const length = buf.byteCount();
-	if (length == 0) return -1;
-	const offset = byteOffset as int64;
-	const start = offset < 0 ? 0 : offset;
 	const needleLength = needle.byteCount();
+	const start = searchStart(byteOffset, length, needleLength, true);
 	if (needleLength == 0) return start;
-	if (start >= length || needleLength > length - start) return -1;
+	if (start < 0 || needleLength > length - start) return -1;
 	const found = findBytes(
 		buf.bytePointer() + start,
 		length - start,
@@ -769,15 +772,13 @@ export function indexOfBuffer(this buf: Buffer, needle: Buffer, byteOffset: numb
 
 export function lastIndexOfBuffer(this buf: Buffer, needle: Buffer, byteOffset: number): number {
 	const length = buf.byteCount();
-	if (length == 0) return -1;
-	const offset = byteOffset as int64;
 	const needleLength = needle.byteCount();
-	if (needleLength == 0) return (offset < 0 || offset >= length ? length : offset) as number;
-	if (needleLength > length) return -1;
-	const maxStart = length - needleLength;
+	const start = searchStart(byteOffset, length, needleLength, false);
+	if (needleLength == 0) return start as number;
+	if (start < 0 || needleLength > length) return -1;
 	const bytes = buf.bytePointer();
 	const pattern = needle.bytePointer();
-	let at = offset < 0 || offset > maxStart ? maxStart : offset;
+	let at = start > length - needleLength ? length - needleLength : start;
 	while (at >= 0 && cMemcmp(bytes + at, pattern, needleLength as uint64) != 0) at -= 1;
 	return at as number;
 }
@@ -814,19 +815,6 @@ export function write(
 
 // --- Fill with pattern ---
 
-function fillDecoded(
-	this buf: Buffer,
-	from: int64,
-	to: int64,
-	text: string,
-	decoded: Buffer,
-): void {
-	if (decoded.byteCount() > 0) {
-		buf.fillRepeated(from, to, decoded.bytePointer(), decoded.byteCount());
-	}
-	else buf.fillRepeated(from, to, text.textPointer(), text.byteCount());
-}
-
 export function fillString(
 	this buf: Buffer,
 	value: string,
@@ -835,13 +823,13 @@ export function fillString(
 	name: string,
 ): void {
 	const encoding = textEncoding(name);
-	if (value.byteCount() == 0) return;
-	const length = buf.byteCount();
-	const first = start as int64;
-	const last = end as int64;
-	const from = first < 0 ? 0 : first;
-	const to = last > length ? length : last;
-	if (from >= to) return;
+	if (value.byteCount() == 0) {
+		buf.fill(0, start, end);
+		return;
+	}
+	if (!fillsRange(start, end, buf.length)) return;
+	const from = start as int64;
+	const to = end as int64;
 	// The plain path holds no string temporary: binding the text to a `let` copied a literal to the
 	// heap, and a temporary costs a destroy call on every fill.
 	if (encoding == utf8Encoding && surrogateFrom(value.textPointer(), 0, value.byteCount()) < 0) {
@@ -850,19 +838,21 @@ export function fillString(
 	else buf.fillDecoded(from, to, value, decodeString(value, encoding));
 }
 
+function fillDecoded(this buf: Buffer, from: int64, to: int64, text: string, decoded: Buffer): void {
+	if (decoded.byteCount() == 0) throw invalidFillText(text);
+	buf.fillRepeated(from, to, decoded.bytePointer(), decoded.byteCount());
+}
+
 // The range converts in the caller, where it inlines and a loop hoists it: converted in the
 // out-of-line fill, two float conversions and their reloads cost an empty fill 1.14x of C on x86.
 export function fillBuffer(this buf: Buffer, value: Buffer, start: number, end: number): void {
-	buf.fillPattern(value, start as int64, end as int64);
+	if (fillsRange(start, end, buf.length)) buf.fillPattern(value, start as int64, end as int64);
 }
 
-function fillPattern(this buf: Buffer, value: Buffer, first: int64, last: int64): void {
+function fillPattern(this buf: Buffer, value: Buffer, from: int64, to: int64): void {
 	const patternLength = value.byteCount();
-	if (patternLength == 0) return;
-	const length = buf.byteCount();
-	const from = first < 0 ? 0 : first;
-	const to = last > length ? length : last;
-	if (from < to) buf.fillRepeated(from, to, value.bytePointer(), patternLength);
+	if (patternLength == 0) throw invalidFillBuffer();
+	buf.fillRepeated(from, to, value.bytePointer(), patternLength);
 }
 
 // ===== Range contract =====
@@ -1065,31 +1055,25 @@ function byteSwap64(value: uint64): uint64 {
 		(byteSwap32((value >> 32) as uint32) as uint64);
 }
 
-function swapWordCount(this buf: Buffer, width: int64): int64 {
-	const length = buf.byteCount();
-	return length % width == 0 ? length / width : 0;
-}
-
 export function swap16(this buf: Buffer): void {
-	const count = buf.swapWordCount(2);
-	if (count == 0) return;
+	const length = buf.byteCount();
+	if (length % 2 != 0) throw swapSizeError(16);
 	const words = buf.bytePointer() as Ptr<uint16>;
-	for (let i: int64 = 0; i < count; i++) words[i] = byteSwap16(words[i]);
+	for (let i: int64 = 0; i < length / 2; i++) words[i] = byteSwap16(words[i]);
 }
 
 export function swap32(this buf: Buffer): void {
-	const words = buf.bytePointer() as Ptr<uint32>;
 	const length = buf.byteCount();
-	if (length % 4 != 0) return;
-	const count = length / 4;
-	for (let i: int64 = 0; i < count; i++) words[i] = byteSwap32(words[i]);
+	if (length % 4 != 0) throw swapSizeError(32);
+	const words = buf.bytePointer() as Ptr<uint32>;
+	for (let i: int64 = 0; i < length / 4; i++) words[i] = byteSwap32(words[i]);
 }
 
 export function swap64(this buf: Buffer): void {
-	const count = buf.swapWordCount(8);
-	if (count == 0) return;
+	const length = buf.byteCount();
+	if (length % 8 != 0) throw swapSizeError(64);
 	const words = buf.bytePointer() as Ptr<uint64>;
-	for (let i: int64 = 0; i < count; i++) words[i] = byteSwap64(words[i]);
+	for (let i: int64 = 0; i < length / 8; i++) words[i] = byteSwap64(words[i]);
 }
 
 export function bufReverse(this buf: Buffer): void {
