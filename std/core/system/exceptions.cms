@@ -6,6 +6,7 @@ when (!manual && !solana) {
 	extern function msDecrefAny(p: Ptr<void> | null): void;
 	extern function msTestErrorFlag(): void;
 	extern function cExit(code: int32): never from "exit";
+	extern function raiseUnreachable(text: cstring): never from "msRaiseUnreachable";
 
 	@exportName("msClearException")
 	function clearException(): void {
@@ -24,5 +25,11 @@ when (!manual && !solana) {
 	function exitProcess(code: int32): void {
 		msTestErrorFlag();
 		cExit(code);
+	}
+
+	@exportName("msRaiseDivByZero")
+	@codegenDecl("_Noreturn $# $#$#")
+	function raiseDivByZero(): never {
+		raiseUnreachable("division by zero");
 	}
 }

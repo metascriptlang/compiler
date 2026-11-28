@@ -386,12 +386,6 @@ _Noreturn void msRaiseSliceError(int64_t start, int64_t end, int64_t len) {
 	exit(1);
 }
 
-_Noreturn void msRaiseDivByZero(void) {
-	msErrorf("Error: division by zero\n");
-	if (msFatalTrap != NULL) msFatalTrap();
-	exit(1);
-}
-
 _Noreturn void msRaiseOverflow(void) {
 	msErrorf("Error: over- or underflow\n");
 	if (msFatalTrap != NULL) msFatalTrap();

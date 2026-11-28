@@ -1,4 +1,6 @@
-import { compileToC, compileToJSWithStd, compileProjectToC, MapEntry } from "../helpers";
+import { compileToC, compileToJSWithStd, compileProjectToC, MapEntry, builtModuleC } from "../helpers";
+import { cwd } from "std/process";
+import { readFile, readDir } from "std/fs";
 
 function emitted(source: string): string {
 	const c = compileToC(source);
@@ -86,4 +88,17 @@ test "JS: @codegenDecl writes a module let's declaration with part 2 its name" {
 	const js = compileToJSWithStd("@codegenDecl(\"var $2 /* kept */\")\nlet ticks: int32 = 4;\nfunction bump(): int32 { ticks += 1; return ticks; }\nconsole.log(bump());\n");
 	assert js.ok, js.ok ? "" : js.error;
 	assert js.value.split("\n").some((line: string): boolean => line.trimStart().startsWith("var ticks") && line.includes(" /* kept */")), js.value;
+}
+
+test "C: the runtime's division-by-zero raise is MetaScript and keeps its noreturn declaration" {
+	const own = builtModuleC("codegenDecl", "divide", "function d(a: int32, b: int32): int32 { return a / b; }\nconsole.log(d(7, 1));\n", []);
+	assert !own.startsWith("error:"), own;
+	const at = `${cwd()}/out/codegenDecl/divide/out`;
+	let unit = "";
+	for (const mode of readDir(at)) {
+		const text = readFile(`${at}/${mode}/SstdZcoreZsystemZexceptionsOcms.c`);
+		if (text.ok) unit = text.value;
+	}
+	assert unit.contains("_Noreturn void msRaiseDivByZero(void) {"), unit;
+	assert !unit.contains("MS_LIB_PRIVATE void msRaiseDivByZero"), unit;
 }
