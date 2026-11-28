@@ -1897,7 +1897,7 @@ function pickCtorSignature(ctx: CheckerContext, node: Node, args: Node[], classN
 		msg = `${msg}\n    ${formatCandidateSig("constructor", candidates[ci])}`;
 		const mpos = findFirstMismatch(candidates[ci].typeChildren, argTypes, getMinArity(candidates[ci]));
 		if (mpos >= 0 && mpos < argTypes.length && mpos < candidates[ci].typeChildren.length) {
-			const gotName = argTypes[mpos] != null ? typeDisplayName(argTypes[mpos]) : "<skipped>";
+			const gotName = argTypes[mpos] != null ? typeAsReadName(argTypes[mpos]) : "<skipped>";
 			msg = `${msg}\n      first mismatch at position ${mpos + 1}: expected '${typeDisplayName(candidates[ci].typeChildren[mpos])}', got '${gotName}'`;
 		} else if (candidates[ci].typeChildren.length != argTypes.length) {
 			msg = `${msg}\n      expected ${candidates[ci].typeChildren.length} argument(s), got ${argTypes.length}`;
@@ -5296,7 +5296,7 @@ function resolveOverloadCall(ctx: CheckerContext, primary: Symbol, callNode: Nod
 			msg = `${msg}\n    ${formatCandidateSig(sym.name, candType)}`;
 			const mpos = findFirstMismatch(candType.typeChildren, argTypes, getMinArity(candType));
 			if (mpos >= 0 && mpos < argTypes.length && mpos < candType.typeChildren.length) {
-				const gotName = argTypes[mpos] != null ? typeDisplayName(argTypes[mpos]) : "<skipped>";
+				const gotName = argTypes[mpos] != null ? typeAsReadName(argTypes[mpos]) : "<skipped>";
 				const why = argTypes[mpos] != null && numericConvRefuses(argTypes[mpos], candType.typeChildren[mpos])
 					? " — " + numericRefusalReason(argTypes[mpos], candType.typeChildren[mpos]) + "; write an explicit 'as " + typeDisplayName(candType.typeChildren[mpos]) + "'"
 					: argTypes[mpos] != null ? explainStructuralPrefix(argTypes[mpos], candType.typeChildren[mpos]) : "";
