@@ -931,9 +931,10 @@ function walkBody(w: WriteEffects, s: WriteSummary, body: Node | null, params: S
 				if (isLifecycleOp(w, n)) {
 					targets.push(args[0]);
 				} else {
+					const summarized = writesArgumentsBySummary(w, n);
 					for (let i = 0; i < args.length; i += 1) {
 						const a = args[i];
-						if (a == null || a.kind != NodeKind.HiddenAddr) continue;
+						if (a == null || a.kind != NodeKind.HiddenAddr || summarized) continue;
 						targets.push(a);
 						const inner = (a.data as HiddenDerefData).expr;
 						if (!isArrayStorage(inner.nodeType)) continue;
@@ -1440,11 +1441,26 @@ export function settleUnitFacts(w: WriteEffects): void {
 	}
 }
 
+// A routine with a body writes an argument it takes by address only as its summary says: its writes through
+// that `ref` parameter, mapped onto the argument, and the typed slots it writes. A native or unknown callee
+// may write anything it is handed by address.
+function writesArgumentsBySummary(w: WriteEffects, call: Node): boolean {
+	const sym = call.resolvedSym;
+	return isRoutineSym(sym) && !runsNativeOnC(w, sym!);
+}
+
+// A view of the array an argument passes by address is stranded only when the callee rebinds or resizes that
+// array, which its summary records as a write through the `ref` parameter; writing elements leaves the buffer.
+function rebindsByAddress(w: WriteEffects, call: Node, parts: WriteSummary[], at: int32): boolean {
+	if (!writesArgumentsBySummary(w, call) || at >= 31) return true;
+	return parts.some((p: WriteSummary): boolean => p.unknown || p.paramCalls.length > 0 || (p.refParamWrites & (1 << at)) != 0);
+}
+
 function callWriteParts(w: WriteEffects, call: Node, defs: LocalDefs | null): WriteSummary[] {
 	const s = newSummary(SummaryKind.Routine, null, []);
 	const parts = [s];
 	if (call.kind == NodeKind.CallExpr && isLifecycleOp(w, call)) return parts;
-	if (call.kind == NodeKind.CallExpr) addressWrites(w, s, call, null, false);
+	if (call.kind == NodeKind.CallExpr && !writesArgumentsBySummary(w, call)) addressWrites(w, s, call, null, false);
 	const callees = call.kind == NodeKind.NewExpr ? constructionsOf(w, call) : calleesOf(w, call, s, null, null, null, defs);
 	for (const a of call.kind == NodeKind.NewExpr ? (call.data as NewExprData).newArguments : (call.data as CallExprData).arguments) {
 		if (a != null && mayBeFunctionValue(a.nodeType) && !isLentCallback(w, a) && !routinesOf(w, a, null, null, defs, 0, callees)) markUnknown(s);
@@ -1944,7 +1960,8 @@ export function borrowedArgsToCopy(w: WriteEffects, call: Node, defs: LocalDefs 
 		let keep = false;
 		const held = viewSources(args[i], defs);
 		for (let j = 0; j < args.length && !keep; j += 1) {
-			if (j != i && byAddress[j] && roots[i] != null && roots[j] === roots[i] && pathsMayOverlap(held.length > 0 ? held[0] : args[i], args[j])) keep = true;
+			if (j != i && byAddress[j] && roots[i] != null && roots[j] === roots[i] && pathsMayOverlap(held.length > 0 ? held[0] : args[i], args[j])
+				&& (held.length == 0 || rebindsByAddress(w, call, writes, j))) keep = true;
 		}
 		const reads = reachesCalleeByValue(w, call, held.length > 0 ? held[0] : args[i], i) ? slots[i] : addressSlots(slots[i]);
 		const immutable = slots[i].length > 0 && slots[i].every((slot: string): boolean => isImmutableEnvSlot(w, slot));
