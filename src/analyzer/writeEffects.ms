@@ -573,7 +573,11 @@ function writeTarget(w: WriteEffects, s: WriteSummary, target: Node | null, para
 			const resized = md.property == "length" && resizeThroughRef(w, s, md.object, params);
 			return field || elements || resized;
 		},
-		NodeKind.ArrayAccess => { return !freshBase((t.data as ArrayAccessData).array, fresh) && !freesNothing(w, t.nodeType) && addSlot(s, heldSlot(w, ELEMENT_SLOT, (t.data as ArrayAccessData).array.nodeType)); },
+		NodeKind.ArrayAccess => {
+			const cell = jsCellPlace(t);
+			if (cell != null) return writeTarget(w, s, cell, params, inCtor, fresh);
+			return !freshBase((t.data as ArrayAccessData).array, fresh) && !freesNothing(w, t.nodeType) && addSlot(s, heldSlot(w, ELEMENT_SLOT, (t.data as ArrayAccessData).array.nodeType));
+		},
 		NodeKind.HiddenDeref | NodeKind.HiddenAddr => { return writeTarget(w, s, (t.data as HiddenDerefData).expr, params, inCtor, fresh); },
 		_ => {
 			let changed = isGeneratedProc(t.resolvedSym) && loweredElementWrite(w, s, t);
@@ -966,10 +970,20 @@ function walkBody(w: WriteEffects, s: WriteSummary, body: Node | null, params: S
 	if (isHookOfReceiver(w, s, params)) fresh.add(params![0]);
 	for (const t of targets) writeTarget(w, s, t, params, inCtor, fresh);
 	for (const b of stores) {
+		const cell = jsCellPlace(b);
+		if (cell != null) {
+			writeTarget(w, s, cell, params, inCtor, fresh);
+			continue;
+		}
 		resizeThroughRef(w, s, b, params);
 		if (!freshBase(b, fresh) && !freesNothing(w, arrayElementType(b.nodeType))) addSlot(s, heldSlot(w, ELEMENT_SLOT, b.nodeType));
 	}
 	for (const b of appends) {
+		const cell = jsCellPlace(b);
+		if (cell != null) {
+			writeTarget(w, s, cell, params, inCtor, fresh);
+			continue;
+		}
 		resizeThroughRef(w, s, b, params);
 		if (!freshBase(b, fresh) && !ownsItsBuffer(b, params)) addSlot(s, appendSlot(w, b));
 	}
@@ -1070,6 +1084,23 @@ function ownsItsBuffer(n: Node, params: Symbol[] | null): boolean {
 	const t = baseLocal(n);
 	const sym = t.kind == NodeKind.Identifier ? t.resolvedSym : null;
 	return sym != null && isLocal(sym) && !hasFlag(sym!, SymbolFlag.Cursor) && paramIndex(params, sym!) < 0 && sym!.symbolType != null && sym!.symbolType!.kind == TypeKind.Array;
+}
+
+// On JS a `ref` parameter is read as `p[0][p[1]]` and a variable taken by `ref` as `x[0]`, both built from untyped
+// names; a write through either is a write of that variable, as the `ref` is on C, not an element of an array.
+function jsCellPlace(n: Node): Node | null {
+	const t = skipConvDfa(n);
+	if (t.kind != NodeKind.ArrayAccess) return null;
+	const outer = t.data as ArrayAccessData;
+	const holder = skipConvDfa(outer.array);
+	if (holder.kind == NodeKind.Identifier && holder.nodeType == null && holder.resolvedSym != null && hasFlag(holder.resolvedSym!, SymbolFlag.JsCell)) return holder;
+	if (holder.kind != NodeKind.ArrayAccess) return null;
+	const pair = skipConvDfa((holder.data as ArrayAccessData).array);
+	const sym = pair.kind == NodeKind.Identifier && pair.nodeType == null ? pair.resolvedSym : null;
+	if (sym == null || sym.symbolType == null || (sym.symbolType!.kind != TypeKind.Var && sym.symbolType!.kind != TypeKind.Borrow)) return null;
+	const index = skipConvDfa(outer.index);
+	if (index.kind != NodeKind.ArrayAccess || skipConvDfa((index.data as ArrayAccessData).array).resolvedSym !== sym) return null;
+	return pair;
 }
 
 function freshBase(n: Node, fresh: HashSet<Symbol> | null): boolean {
