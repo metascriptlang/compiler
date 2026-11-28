@@ -1,176 +1,27 @@
 import {
-	addAndReturnCarry,
 	addAndReturnOverflow,
 	compare,
 	compareNoNormalize,
-	countLeadingZeros,
-	digitDiv,
-	digitMul,
 	normalizedLength,
-	subtractAndReturnBorrow,
 } from "./digits";
-import { multiplySingle } from "./multiply";
+import { BARRETT_THRESHOLD, divideBarrett } from "./divideBarrett";
+import { BURNIKEL_THRESHOLD, divideBurnikelZiegler } from "./divideBurnikel";
+import {
+	clearFrom,
+	copyInto,
+	divideSchoolbook,
+	divideSingle,
+	shiftLeftBits,
+	shiftRightBits,
+} from "./divideSchoolbook";
+import { multiply, multiplySingle } from "./multiply";
 
-const ALL_ONES: uint64 = 0xFFFFFFFFFFFFFFFF;
-
-function clearFrom(digits: Span<uint64>, start: int32): void {
-	for (let i = start; i < digits.length; i++) {
-		digits[i] = 0;
-	}
-}
-
-function copyInto(result: Span<uint64>, digits: Readonly<Span<uint64>>): void {
-	for (let i: int32 = 0; i < digits.length; i++) {
-		result[i] = digits[i];
-	}
-	clearFrom(result, digits.length);
-}
-
-export function shiftLeftBits(
-	result: Span<uint64>,
-	digits: Readonly<Span<uint64>>,
-	shift: int32,
-): void {
-	if (shift == 0) return copyInto(result, digits);
-	const left = shift as uint64;
-	const right = (64 - shift) as uint64;
-	let carry: uint64 = 0;
-	for (let i: int32 = 0; i < digits.length; i++) {
-		const d = digits[i];
-		result[i] = (d << left) | carry;
-		carry = d >> right;
-	}
-	if (digits.length < result.length) {
-		result[digits.length] = carry;
-		clearFrom(result, digits.length + 1);
-	}
-}
-
-export function shiftRightBits(
-	result: Span<uint64>,
-	digits: Readonly<Span<uint64>>,
-	shift: int32,
-): void {
-	const view = digits[0 .. normalizedLength(digits)];
-	if (shift == 0) return copyInto(result, view);
-	if (view.length == 0) return clearFrom(result, 0);
-	const right = shift as uint64;
-	const left = (64 - shift) as uint64;
-	let carry = view[0] >> right;
-	for (let i: int32 = 0; i + 1 < view.length; i++) {
-		const d = view[i + 1];
-		result[i] = (d << left) | carry;
-		carry = d >> right;
-	}
-	result[view.length - 1] = carry;
-	clearFrom(result, view.length);
-}
-
-export function divideSingle(
-	quotient: Span<uint64>,
-	dividend: Readonly<Span<uint64>>,
-	divisor: uint64,
-): uint64 {
-	const length = dividend.length;
-	let remainder: uint64 = 0;
-	let start = length;
-	if (dividend[length - 1] < divisor) {
-		start = length - 1;
-		remainder = dividend[length - 1];
-	}
-	if (quotient.length == 0) {
-		let i = start;
-		while (i > 0) {
-			i -= 1;
-			const low = dividend[i];
-			remainder = low - digitDiv(remainder, low, divisor) * divisor;
-		}
-		return remainder;
-	}
-	let i = start;
-	while (i > 0) {
-		i -= 1;
-		const low = dividend[i];
-		const q = digitDiv(remainder, low, divisor);
-		remainder = low - q * divisor;
-		quotient[i] = q;
-	}
-	clearFrom(quotient, start);
-	return remainder;
-}
-
-function productGreaterThan(
-	factor1: uint64,
-	factor2: uint64,
-	high: uint64,
-	low: uint64,
-): boolean {
-	let resultHigh: uint64 = 0;
-	const resultLow = digitMul(factor1, factor2, resultHigh);
-	return resultHigh > high || (resultHigh == high && resultLow > low);
-}
-
-export function divideSchoolbook(
-	quotient: Span<uint64>,
-	remainder: Span<uint64>,
-	dividend: Readonly<Span<uint64>>,
-	divisor: Readonly<Span<uint64>>,
-): void {
-	const n = divisor.length;
-	const m = dividend.length - n;
-	const qhatv = new Array<uint64>(n + 1);
-	const shift = countLeadingZeros(divisor[n - 1]);
-	const v = new Array<uint64>(n);
-	shiftLeftBits(v, divisor, shift);
-	const u = new Array<uint64>(dividend.length + 1);
-	shiftLeftBits(u, dividend, shift);
-	const vn1 = v[n - 1];
-	const vn2 = v[n - 2];
-	let j = m;
-	while (j >= 0) {
-		let qhat = ALL_ONES;
-		const ujn = u[j + n];
-		if (ujn != vn1) {
-			const ujn1 = u[j + n - 1];
-			qhat = digitDiv(ujn, ujn1, vn1);
-			let rhat = ujn1 - qhat * vn1;
-			const ujn2 = u[j + n - 2];
-			while (productGreaterThan(qhat, vn2, rhat, ujn2)) {
-				qhat -= 1;
-				const prevRhat = rhat;
-				rhat += vn1;
-				if (rhat < prevRhat) break;
-			}
-		}
-		if (qhat == 0) {
-			clearFrom(qhatv, 0);
-		} else {
-			multiplySingle(qhatv, v, qhat);
-		}
-		let c = subtractAndReturnBorrow(
-			u[j .. j + n + 1],
-			u[j .. j + n + 1],
-			qhatv,
-		);
-		if (c != 0) {
-			c = addAndReturnCarry(u[j .. j + n], u[j .. j + n], v);
-			u[j + n] = u[j + n] + c;
-			qhat -= 1;
-		}
-		if (quotient.length != 0) {
-			if (j >= quotient.length) {
-				if (qhat != 0) {
-					throw new Error("internal: divideSchoolbook: quotient too short");
-				}
-			} else {
-				quotient[j] = qhat;
-			}
-		}
-		j -= 1;
-	}
-	if (remainder.length != 0) shiftRightBits(remainder, u, shift);
-	clearFrom(quotient, m + 1);
-}
+export {
+	divideSchoolbook,
+	divideSingle,
+	shiftLeftBits,
+	shiftRightBits,
+} from "./divideSchoolbook";
 
 export function divide(
 	quotient: Span<uint64>,
@@ -192,7 +43,14 @@ export function divide(
 		divideSingle(quotient, a, b[0]);
 		return;
 	}
-	divideSchoolbook(quotient, quotient[0 .. 0], a, b);
+	if (divisorLength < BURNIKEL_THRESHOLD) {
+		return divideSchoolbook(quotient, quotient[0 .. 0], a, b);
+	}
+	if (divisorLength < BARRETT_THRESHOLD || dividendLength == divisorLength) {
+		return divideBurnikelZiegler(quotient, quotient[0 .. 0], a, b);
+	}
+	const remainder = new Array<uint64>(divisorLength);
+	divideBarrett(quotient, remainder, a, b);
 }
 
 export function modulo(
@@ -212,14 +70,25 @@ export function modulo(
 		remainder[0] = divideSingle(remainder[0 .. 0], a, b[0]);
 		return clearFrom(remainder, 1);
 	}
-	divideSchoolbook(remainder[0 .. 0], remainder, a, b);
+	if (divisorLength < BURNIKEL_THRESHOLD) {
+		return divideSchoolbook(remainder[0 .. 0], remainder, a, b);
+	}
+	const quotient = new Array<uint64>(
+		divideResultLength(dividendLength, divisorLength),
+	);
+	if (divisorLength < BARRETT_THRESHOLD || dividendLength == divisorLength) {
+		divideBurnikelZiegler(quotient, remainder, a, b);
+	} else {
+		divideBarrett(quotient, remainder, a, b);
+	}
 }
 
 export function divideResultLength(
 	dividendLength: int32,
 	divisorLength: int32,
 ): int32 {
-	return dividendLength - divisorLength + 1;
+	const barrettExtra = divisorLength >= BARRETT_THRESHOLD ? 1 : 0;
+	return dividendLength - divisorLength + 1 + barrettExtra;
 }
 
 export function moduloResultLength(divisorLength: int32): int32 {
@@ -706,4 +575,81 @@ test "divideResultLength is the digit difference plus one and moduloResultLength
 	assert divideResultLength(5, 2) == 4;
 	assert divideResultLength(3, 3) == 1;
 	assert moduloResultLength(3) == 3;
+}
+
+function withTop(digits: uint64[], top: uint64): uint64[] {
+	digits[digits.length - 1] = top;
+	return digits;
+}
+
+function rebuilt(a: uint64[], b: uint64[]): boolean {
+	const q = new Array<uint64>(divideResultLength(a.length, b.length));
+	divide(q, a, b);
+	const r = new Array<uint64>(moduloResultLength(b.length));
+	modulo(r, a, b);
+	const product = new Array<uint64>(q.length + b.length);
+	multiply(product, q, b);
+	if (addAndReturnOverflow(product, r) != 0) return false;
+	return compare(product, a) == 0 && compare(r, b) < 0;
+}
+
+test "divide and modulo equal schoolbook on both sides of 57 divisor digits" {
+	let state: uint64 = 0x9e3779b97f4a7c15;
+	for (const bLength of [56, 57, 58]) {
+		for (const top of [0xFFFFFFFFFFFFFFFF as uint64, 0x8000000000000000, 1]) {
+			for (const aLength of [
+				bLength,
+				bLength + 1,
+				2 * bLength,
+				3 * bLength + 1,
+			]) {
+				const b = withTop(biasedDigits(bLength, state), top);
+				const a = withTop(biasedDigits(aLength, state), 0xFFFFFFFFFFFFFFFF);
+				const schoolQ = new Array<uint64>(aLength - bLength + 1);
+				const schoolR = new Array<uint64>(bLength);
+				divideSchoolbook(schoolQ, schoolR, a, b);
+				const q = new Array<uint64>(divideResultLength(aLength, bLength));
+				divide(q, a, b);
+				const r = new Array<uint64>(moduloResultLength(bLength));
+				modulo(r, a, b);
+				assert compare(q, schoolQ) == 0;
+				assert compare(r, schoolR) == 0;
+				assert rebuilt(a, b);
+			}
+		}
+	}
+}
+
+test "divide and modulo rebuild the dividend on both sides of the Barrett threshold" {
+	let state: uint64 = 0xc2b2ae3d27d4eb4f;
+	const below = BARRETT_THRESHOLD - 1;
+	const above = BARRETT_THRESHOLD + 1;
+	assert rebuilt(
+		withTop(biasedDigits(2 * below, state), 0xFFFFFFFFFFFFFFFF),
+		withTop(biasedDigits(below, state), 0x00ffffffffffffff),
+	);
+	assert rebuilt(
+		withTop(biasedDigits(2 * BARRETT_THRESHOLD, state), 1),
+		withTop(biasedDigits(BARRETT_THRESHOLD, state), 0x00ffffffffffffff),
+	);
+	assert rebuilt(
+		withTop(biasedDigits(BARRETT_THRESHOLD + 5000, state), 0xFFFFFFFFFFFFFFFF),
+		withTop(biasedDigits(BARRETT_THRESHOLD, state), 0x00ffffffffffffff),
+	);
+	assert rebuilt(
+		withTop(biasedDigits(BARRETT_THRESHOLD, state), 0xFFFFFFFFFFFFFFFF),
+		withTop(biasedDigits(BARRETT_THRESHOLD, state), 0x8000000000000001),
+	);
+	assert rebuilt(
+		withTop(biasedDigits(3 * above + 7, state), 1),
+		withTop(biasedDigits(above, state), 0x8000000000000000),
+	);
+}
+
+test "divideResultLength holds one more digit from the Barrett threshold on" {
+	assert divideResultLength(30000, BARRETT_THRESHOLD - 1) ==
+		30000 - (BARRETT_THRESHOLD - 1) + 1;
+	assert divideResultLength(30000, BARRETT_THRESHOLD) ==
+		30000 - BARRETT_THRESHOLD + 2;
+	assert divideResultLength(BARRETT_THRESHOLD, BARRETT_THRESHOLD) == 2;
 }
