@@ -20,7 +20,7 @@
 
 import { Type, TypeKind, TypeFlag, SymbolKind } from "../ast/node";
 import { NameSet, createNameSet, createSharingNameSet, nameSetTypeKey, nameSetRememberTypeKey, nameSetAdd, nameSetContains } from "./context";
-import { isAwaitable, unwrapRefNullUnion, isUnknownType, genericParamsOf, instantiateGenericBody, nominalTypeKey, countedEvictElement, isAtomicRef, isOwnedRef, isUnownedRef, heldBeyond, subclassesOf, isOwnedClosure, hasGenericParams, hasTypeIdentity, isStdCollection, createPrimitive, createArray, createTypeRef, numberType } from "../checker/types";
+import { isAwaitable, unwrapRefNullUnion, isUnknownType, genericParamsOf, instantiateGenericBody, nominalTypeKey, countedEvictElement, isAtomicRef, isOwnedRef, isUnownedRef, heldBeyond, subclassesOf, isOwnedClosure, isPlainFunctionPointer, hasGenericParams, hasTypeIdentity, isStdCollection, createPrimitive, createArray, createTypeRef, numberType } from "../checker/types";
 import { anonTypeName, isAnonTypeName, typeKey } from "../codegen/c/types";
 import { monoInstanceName } from "../monomorphize/registry";
 
@@ -266,7 +266,7 @@ export function canFormAcycle(t: Type | null, cyclicCache: NameSet, acyclicCache
 		const refInner = unwrapRefNullUnion(subject);
 		if (refInner != null) subject = skipAbstract(refInner);
 	}
-	if (subject.kind == TypeKind.Function) return !isOwnedClosure(subject);
+	if (subject.kind == TypeKind.Function) return !isPlainFunctionPointer(subject) && !isOwnedClosure(subject);
 	if (isUnknownType(subject)) return true;
 	if (subject.kind == TypeKind.Ptr) return false;
 	if (subject.kind == TypeKind.Ref) {
@@ -342,7 +342,8 @@ function traceEdgeAux(t: Type | null, top: boolean, cyclicCache: NameSet, acycli
 		return canFormAcycle(ref, cyclicCache, acyclicCache);
 	}
 	return match (t.kind) {
-		TypeKind.Function | TypeKind.Unknown => true,
+		TypeKind.Function => !isPlainFunctionPointer(t),
+		TypeKind.Unknown => true,
 		TypeKind.Struct | TypeKind.Union | TypeKind.Tuple => firstVisit(typeIdentity(t, marker), marker) && traceEdgeFields(t, cyclicCache, acyclicCache, marker),
 		TypeKind.GenericInstance => {
 			if (isAwaitable(t)) return true;
@@ -408,7 +409,8 @@ function custodyEdgeAux(t: Type | null, top: boolean, cyclicCache: NameSet, acyc
 		return custodyEdgeAux(ref.typeReturn, true, cyclicCache, acyclicCache, marker);
 	}
 	return match (t.kind) {
-		TypeKind.Function | TypeKind.Unknown => true,
+		TypeKind.Function => !isPlainFunctionPointer(t),
+		TypeKind.Unknown => true,
 		TypeKind.Struct | TypeKind.Union | TypeKind.Tuple => firstVisit(typeIdentity(t, marker), marker) && custodyEdgeFields(t, t, cyclicCache, acyclicCache, marker),
 		TypeKind.GenericInstance => {
 			if (isAwaitable(t)) return true;

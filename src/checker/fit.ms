@@ -1137,6 +1137,7 @@ export function inferBinaryOp(op: string, leftType: Type, rightType: Type): Type
 		"=" | "+=" | "-=" | "*=" | "/=" | "%=" | "**=" | "&&=" | "||=" | "??="
 			| "&=" | "|=" | "^=" | "<<=" | ">>=" | ">>>=" => voidType(),
 		"??" => {
+			if (leftType != null && leftType.kind == TypeKind.Null) return rightType;
 			if (isMaybeType(leftType) && leftType.typeReturn != null) {
 				const joined = joinBranchTypes([leftType.typeReturn, rightType]);
 				return isUnresolvedType(joined) ? leftType.typeReturn : joined;

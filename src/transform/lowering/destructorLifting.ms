@@ -1030,7 +1030,7 @@ function fillBody(hook: string, x: Node, y: Node, fieldName: string, fieldType: 
 			if (refInner != null) {
 				if (refInner.kind == TypeKind.BigInt) {
 					bigIntOp(hook, xf, yf, fieldName, empties, refInner, lctx, buf, loc);
-				} else if (refInner.kind == TypeKind.Ptr || refInner.kind == TypeKind.Cursor || isForeignPointer(refInner)
+				} else if (refInner.kind == TypeKind.Ptr || refInner.kind == TypeKind.Cursor || isForeignPointer(refInner) || isPlainFunctionPointer(refInner)
 					|| (refInner.sym != null && refInner.sym.symbolKind == SymbolKind.Actor)) {
 					defaultOp(hook, xf, yf, buf, loc);
 				} else if (isUnownedRef(refInner)) {

@@ -4925,11 +4925,10 @@ export function isMaybeType(t: Readonly<Type | null>): boolean {
 }
 
 // Whether `t | null` should wrap into Maybe<T> at the resolver. Pointers
-// (Ref/Ptr) stay as Union — codegen unwraps to a bare pointer using NULL
-// as the natural sentinel. Null itself is degenerate. Everything else
-// (struct, primitive, string, function) needs the `{ value, present }` wrapper
-// because there is no spare bit pattern for "absent". Mirrors Nim's
-// SomePointer-vs-value-type split (~/projects/nim/lib/pure/options.nim:90-99).
+// (Ref/Ptr, a plain function pointer) stay as Union — codegen unwraps to a bare
+// pointer using NULL as the natural sentinel. Null itself is degenerate. Everything else
+// (struct, primitive, string, closure) needs the `{ value, present }` wrapper
+// because there is no spare bit pattern for "absent" (NIM-REF CK-131).
 export function isMaybeWrappable(t: Type | null): boolean {
 	if (t == null) return false;
 	t = peelTransparentInstance(t);
@@ -4939,7 +4938,7 @@ export function isMaybeWrappable(t: Type | null): boolean {
 	if (t.kind == TypeKind.Ref || t.kind == TypeKind.Ptr) return false;
 	// unknown is void* in C — pointer branch of the SomePointer split, same as Ref/Ptr
 	if (t.kind == TypeKind.Unknown || t.kind == TypeKind.CString) return false;
-	if (t.kind == TypeKind.Function) return true;
+	if (t.kind == TypeKind.Function) return !isPlainFunctionPointer(t);
 	if (isStructType(t)) return true;
 	if (isPrimitiveKind(t.kind)) return true;
 	if (t.kind == TypeKind.Set) return true;
@@ -5260,9 +5259,9 @@ export function unwrapRef(t: Type): Type {
 	return t;
 }
 
-// If t is Union(Ref<T>, Null), Union(Ptr<T>, Null), Union(unknown, Null) or
-// Union(bigint, Null), or a distinct of one of them with Null, return the
-// pointer-shaped member. Otherwise return null.
+// If t is Union(Ref<T>, Null), Union(Ptr<T>, Null), Union(unknown, Null),
+// Union(bigint, Null) or Union(plain function pointer, Null), or a distinct of one
+// of them with Null, return the pointer-shaped member. Otherwise return null.
 // Used by codegen to collapse nullable-pointer unions to bare pointer types (the
 // null pointer is the natural sentinel — no Maybe wrapper needed).
 export function unwrapRefNullUnion(t: Type): Type | null;
@@ -5281,8 +5280,9 @@ export function unwrapRefNullUnion(t: Readonly<Type>): Readonly<Type | null> {
 function isNullablePointer(t: Readonly<Type>): boolean {
 	if (t.kind == TypeKind.Cursor) return t.typeReturn != null && isNullablePointer(t.typeReturn);
 	if (isAwaitable(t)) return true;
-	const k = (peelToRepr(t) ?? t).kind;
-	return k == TypeKind.Ref || k == TypeKind.Ptr || k == TypeKind.Unknown || k == TypeKind.BigInt || k == TypeKind.CString;
+	const repr = peelToRepr(t) ?? t;
+	const k = repr.kind;
+	return k == TypeKind.Ref || k == TypeKind.Ptr || k == TypeKind.Unknown || k == TypeKind.BigInt || k == TypeKind.CString || isPlainFunctionPointer(repr);
 }
 
 export function isNullableBigInt(t: Type | null): boolean {
@@ -5387,7 +5387,7 @@ export function isCountedRef(t: Readonly<Type | null>): boolean {
 		TypeKind.Distinct | TypeKind.Sink => isCountedRef(t.typeReturn),
 		TypeKind.Union => {
 			const inner = unwrapRefNullUnion(t);
-			return inner != null && inner.kind != TypeKind.Ptr && !isForeignPointer(inner)
+			return inner != null && inner.kind != TypeKind.Ptr && !isPlainFunctionPointer(inner) && !isForeignPointer(inner)
 				&& (inner.sym == null || inner.sym.symbolKind != SymbolKind.Actor);
 		},
 		_ => false,
@@ -5408,7 +5408,7 @@ export function isClassOrArrayRef(t: Readonly<Type | null>): boolean {
 export function isUncountedElement(elem: Readonly<Type | null>): boolean {
 	if (elem == null) return false;
 	const bare = elem.kind == TypeKind.Union ? unwrapRefNullUnion(elem) : elem;
-	return bare != null && (bare.kind == TypeKind.Cursor || (bare.kind == TypeKind.Ptr && !isCountedRef(bare.typeReturn)) || isForeignPointer(bare));
+	return bare != null && (bare.kind == TypeKind.Cursor || (bare.kind == TypeKind.Ptr && !isCountedRef(bare.typeReturn)) || isForeignPointer(bare) || isPlainFunctionPointer(bare));
 }
 
 export function boundElement(formals: readonly Unowned<Type>[], i: int32, args: Node[], receiverFormal: Type | null, callee: Node): Type | null {

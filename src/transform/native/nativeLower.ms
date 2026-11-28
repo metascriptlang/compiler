@@ -14,7 +14,7 @@
 // Runtime macros are GCC statement expressions returning lvalues (read + write).
 
 import { Node, NodeKind, NodeFlag, ArrayAccessData, CallExprData, MemberExprData, ArrayLiteralData, VariableDeclData, BinaryExprData, NumberLiteralData, NewExprData, Symbol, Type, TypeKind, SymbolKind, SourceLocation, createNode, makeLoc } from "../../ast/node";
-import { isNumeric, distinctWidenBody, unwrapRefNullUnion, isAtomicRef, isLockedRef, peelTransparentInstance, setRepr, countedEvictElement, readonlyCountedElement, isUnownedSlot, isReadonlyUnownedSlot, isReadonlyView, createArray, createSizedArray, createSpan, createRef, createStruct, int32Type, getSysType } from "../../checker/types";
+import { isNumeric, distinctWidenBody, unwrapRefNullUnion, isPlainFunctionPointer, isAtomicRef, isLockedRef, peelTransparentInstance, setRepr, countedEvictElement, readonlyCountedElement, isUnownedSlot, isReadonlyUnownedSlot, isReadonlyView, createArray, createSizedArray, createSpan, createRef, createStruct, int32Type, getSysType } from "../../checker/types";
 import { findChar } from "../../utils/string";
 import { TransformContext } from "../context";
 import { isAcyclicRefElement } from "../cycles";
@@ -251,7 +251,8 @@ function getArrayMacroName(elemType: Type | null, boundChecks: boolean): string 
 	// Pointer element types (classes, refs) use msRefArray — void* indirection
 	if (elemType.kind == TypeKind.Ref || elemType.kind == TypeKind.Ptr || elemType.kind == TypeKind.Cursor) return ref;
 	// Union(Ref<T>, Null) collapses to T* in C — same representation as Ref<T>.
-	if (elemType.kind == TypeKind.Union && unwrapRefNullUnion(elemType) != null) return ref;
+	const nullable = elemType.kind == TypeKind.Union ? unwrapRefNullUnion(elemType) : null;
+	if (nullable != null) return isPlainFunctionPointer(nullable) ? value : ref;
 	// Value-type struct elements use per-type array typedefs
 	return value;
 }

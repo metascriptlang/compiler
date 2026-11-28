@@ -4460,7 +4460,8 @@ function fitNullishArms(ctx: CheckerContext, d: BinaryExprData, leftType: Type |
 	payloadArm.nodeType = payload;
 	payloadArm.flags = payloadArm.flags.incl(NodeFlag.Sem);
 	const arms = { ternaryCondition: d.left, ternaryConsequent: payloadArm, ternaryAlternate: d.right } as ConditionalExprData;
-	const joined = fitConditionalArms(ctx, arms, nullishArmExpected(expectedType), converting);
+	const reduced = isFunctionKind(payload) && isAssignable(rightType, payload) ? payload : null;
+	const joined = fitConditionalArms(ctx, arms, nullishArmExpected(expectedType) ?? reduced, converting);
 	d.right = arms.ternaryAlternate;
 	return joined;
 }
