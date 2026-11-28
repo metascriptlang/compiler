@@ -565,7 +565,8 @@ function runtimeCellDestroy(elem: Type | null, canon: Type, lctx: LiftCtx): stri
 	if (isAcyclicRefElement(elem, lctx.cyclicCache, lctx.nonCyclicCache)) return "msAcyclicRefArrayDestroy";
 	if (elem.kind == TypeKind.Ref || elem.kind == TypeKind.Ptr) {
 		if (elem.sym != null && elem.sym.symbolKind == SymbolKind.Actor) return "msNumberArrayDestroy";
-		return isAtomicRef(elem) ? "msAtomicRefArrayDestroy" : "msRefArrayDestroy";
+		if (isAtomicRef(elem)) return "msAtomicRefArrayDestroy";
+		return elem.kind == TypeKind.Ref && !isCyclicType(elem, lctx, createNameSet()) ? "msAcyclicRefArrayDestroy" : "msRefArrayDestroy";
 	}
 	const family = arrayCTypeName(canon);
 	if (family == "msRefArray") return "msRefArrayDestroy";
