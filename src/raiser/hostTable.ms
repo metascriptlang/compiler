@@ -1501,6 +1501,10 @@ function _bridgeMsTimeNow(vm: RaiserVM): void {
 	hostReturnFloat(vm, Date.now());
 }
 
+function _bridgeMsMathRandom(vm: RaiserVM): void {
+	hostReturnFloat(vm, Math.random());
+}
+
 function _bridgeMsStringReplace(vm: RaiserVM): void {
 	hostReturnString(vm, hostArgString(vm, 0).replace(hostArgString(vm, 1), hostArgString(vm, 2)));
 }
@@ -2025,6 +2029,7 @@ export function registerRuntimeHosts(): void {
 	registerInPlaceHostFn("msStringFromCodePoint", _bridgeMsStringFromCodePoint, HostCapability.Pure);
 	registerInPlaceHostFn("msPerformanceNow",      _bridgeMsPerformanceNow, HostCapability.Local);
 	registerInPlaceHostFn("msTimeNow",             _bridgeMsTimeNow, HostCapability.Local);
+	registerInPlaceHostFn("msMathRandom",          _bridgeMsMathRandom, HostCapability.Local);
 	registerHostFn("msProcessArgv",         _bridgeMsProcessArgv, HostCapability.Local);
 	registerHostFn("msProcessSetEnv",       _bridgeMsProcessSetEnv);
 	registerHostFn("msProcessUnsetEnv",     _bridgeMsProcessUnsetEnv);

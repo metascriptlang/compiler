@@ -40,6 +40,8 @@ export extern function tanh(this typeof Math, x: float64): float64 from "tanh";
 export extern function asinh(this typeof Math, x: float64): float64 from "asinh";
 export extern function acosh(this typeof Math, x: float64): float64 from "acosh";
 export extern function atanh(this typeof Math, x: float64): float64 from "atanh";
+// The generator state is host state, as the C tier keeps it per thread, so the draw is a host bridge.
+export extern function random(this typeof Math): float64 from "msMathRandom";
 
 export function round(this typeof Math, x: float64): float64 {
 	const down = Math.floor(x);
