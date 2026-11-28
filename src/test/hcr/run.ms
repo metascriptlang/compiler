@@ -1583,6 +1583,34 @@ function threadLocal(): void {
 	]);
 }
 
+function threadLocalExported(): void {
+	const tag = "hcrThreadLocalExported";
+	const fixture = `${FIXTURES}/threadLocal`;
+	const dir = freshDir(`${TMP}/threadLocalExported`);
+	const app = read(`${fixture}/app.ms`).replace(`load("g3", "hits")`, `load("g3", "hcrTlsHits")`);
+	need(tag, app.contains(`"hcrTlsHits"`), "the threadLocal fixture's app no longer names its binding check");
+	put(`${dir}/app.ms`, app);
+	copy(`${FIXTURES}/registrySupport.ms`, `${dir}/support.ms`);
+	const edits = ["logic.ms", "logicEdit.ms", "logicHitsType.ms"];
+	for (let i = 0; i < edits.length; i += 1) {
+		const logic = read(`${fixture}/${edits[i]}`).replace("@threadLocal export let hits", "@threadLocal @exportName(\"hcrTlsHits\") export let hits");
+		need(tag, logic.contains("@exportName"), `the threadLocal fixture's ${edits[i]} no longer declares hits`);
+		put(`${dir}/logic.ms`, logic);
+		mustBuild(tag, dir, ["build", "app.ms", "--hcr", `--output=g${i + 1}/module${sharedLibraryExt()}`],
+			`generation ${i + 1} failed to build`);
+	}
+	runPrebuilt(tag, dir, ["logic", "support"], "HCR-TLS", [
+		"HCR-TLS tasks: 16",
+		"HCR-TLS start: 8 8 v1",
+		"HCR-TLS g2: reloaded logic",
+		"HCR-TLS kept across the reload: 9 9 v2",
+		"HCR-TLS tasks through the reloaded module: 16",
+		"HCR-TLS g3: rejected",
+		"HCR-TLS binding hcrTlsHits: app true symbol true",
+		"HCR-TLS after the type rejection: 21 21 v2",
+	]);
+}
+
 function namespaceVariable(): void {
 	const tag = "hcrNamespaceVariable";
 	const dir = buildLogicGenerations(tag, "namespaceVariable", ["logic.ms", "logicEdit.ms"]);
@@ -2774,6 +2802,7 @@ const CASES: { name: string, run: () => void }[] = [
 	{ name: "hcrIndirect", run: indirect },
 	{ name: "hcrSharedVariable", run: sharedVariable },
 	{ name: "hcrThreadLocal", run: threadLocal },
+	{ name: "hcrThreadLocalExported", run: threadLocalExported },
 	{ name: "hcrNamespaceVariable", run: namespaceVariable },
 	{ name: "hcrNamespaceShift", run: namespaceShift },
 	{ name: "hcrEngine", run: engine },
