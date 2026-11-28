@@ -1,6 +1,6 @@
 import { Node, NodeKind, NodeFlag, SymbolKind, Type, TypeKind, TypeAssertionData, HiddenDerefData, MemberExprData, OutExprData, BinaryExprData, UpdateExprData, createNodeAt } from "../../ast/node";
 import { TransformContext } from "../context";
-import { walkNode } from "../walker";
+import { walkNodeChecked } from "../walker";
 import { isAssignOp } from "../../ast/operators";
 import { skipModifier, unwrapRefNullUnion, isUnknownType, isUnresolvedType, declaredFieldOfRead, unwrapCursor } from "../../checker/types";
 import { GcMode } from "../../checker/context";
@@ -10,11 +10,10 @@ import { makeBinary, makeConditional, makeTypedIdentResolved } from "../util";
 
 export function lowerDownConversions(program: Node, ctx: TransformContext): Node {
 	const headersCarryType = ctx.checkerCtx == null || ctx.checkerCtx.gcMode != GcMode.Manual;
-	const checks = ctx.objChecks && headersCarryType;
-	return walkNode(program, (node: Node): Node => {
+	return walkNodeChecked(program, ctx, (node: Node): Node => {
 		if (!ctx.rangeChecks && node.flags.has(NodeFlag.ConvCheck) && node.kind != NodeKind.MemberExpr) node.flags = node.flags.excl(NodeFlag.ConvCheck);
 		if (node.kind == NodeKind.TypeAssertion) {
-			if (!checks && node.flags.has(NodeFlag.ObjCheck)) node.flags = node.flags.excl(NodeFlag.ObjCheck);
+			if (!(ctx.objChecks && headersCarryType) && node.flags.has(NodeFlag.ObjCheck)) node.flags = node.flags.excl(NodeFlag.ObjCheck);
 			return node;
 		}
 		if (node.kind == NodeKind.HiddenAddr) {

@@ -4,7 +4,7 @@ import { isMaybeType, isTagCarriedUnion, instantiatedUnionBehind, unwrapRefNullU
 import { forEachChild } from "../../ast/visitor";
 import { cloneNodeKeepSem } from "../../monomorphize/clone";
 import { TransformContext } from "../context";
-import { walkNode } from "../walker";
+import { walkNode, uncheckedRoutine } from "../walker";
 import { makeBinary, makeBool, makeCall, makeConditional, makeTypedIdentResolved, makeMember, makeNumber, makeString, runtimeRef, generatedRef, enumToStringSym } from "../util";
 
 export function projectNarrowedUnions(program: Node, ctx: TransformContext): Node {
@@ -142,7 +142,7 @@ export function checkVariantReads(program: Node, ctx: TransformContext, jsBacken
 }
 
 function guardVariantReads(node: Node, ctx: TransformContext, jsBackend: boolean): void {
-	if (node == null) return;
+	if (node == null || (!jsBackend && uncheckedRoutine(node))) return;
 	if (!jsBackend && node.kind == NodeKind.HiddenSubConv && node.flags.has(NodeFlag.ObjectSlot)) {
 		guardObjectSlot(node);
 		forEachChild(node, (c: Node): void => guardVariantReads(c, ctx, jsBackend));

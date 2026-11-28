@@ -19,7 +19,7 @@ import { findChar } from "../../utils/string";
 import { TransformContext } from "../context";
 import { isAcyclicRefElement } from "../cycles";
 import { makeCtx } from "../testUtil";
-import { walkNode } from "../walker";
+import { walkNode, walkNodeChecked } from "../walker";
 import { makeCall, makeNumber, makeMember, syntheticToken, runtimeRef, generatedRef, makeTypedIdentResolved, makeArrayAccess, makeHiddenSubConv, isRuntimeProcCall, indexCannotLeave } from "../util";
 import { checkVariantReads } from "./unionProjectLower";
 import { makeSymbol } from "../../checker/symbol";
@@ -51,7 +51,7 @@ export function lowerNativeAccess(program: Node, ctx: TransformContext): Node {
 	checkVariantReads(program, ctx, false);
 	checkMaybeReads(program);
 	versionReductions(program, ctx);
-	walkNode(program, (n: Node): Node => { return rewriteAccess(n, ctx); });
+	walkNodeChecked(program, ctx, (n: Node): Node => { return rewriteAccess(n, ctx); });
 	return program;
 }
 

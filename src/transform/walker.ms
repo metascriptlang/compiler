@@ -1,8 +1,10 @@
 // AST Walker — recursive traversal for transforms
 // Two modes: walkNode (1:1 visitor) and walkBlockExpanding (1:N statement expansion, in blockExpand.ms)
 
-import { Node, NodeKind, BinaryExprData, UnaryExprData, UpdateExprData, CallExprData, MemberExprData, ArrayAccessData, ObjectLiteralData, ArrayLiteralData, ConditionalExprData, SpreadExprData, NewExprData, TryExprData, MatchExprData, HiddenDerefData, HiddenStdConvData, TypeAssertionData, PropertyDeclData, AwaitExprData, YieldExprData } from "../ast/node";
+import { Node, NodeKind, FunctionDeclData, BinaryExprData, UnaryExprData, UpdateExprData, CallExprData, MemberExprData, ArrayAccessData, ObjectLiteralData, ArrayLiteralData, ConditionalExprData, SpreadExprData, NewExprData, TryExprData, MatchExprData, HiddenDerefData, HiddenStdConvData, TypeAssertionData, PropertyDeclData, AwaitExprData, YieldExprData } from "../ast/node";
 import { Visitor, mapChildren, isFuncBoundary } from "../ast/visitor";
+import { TransformContext } from "./context";
+import { decodeRoutineFlags, RoutineFlag } from "../checker/symbol";
 
 export { mapChildren, isFuncBoundary } from "../ast/visitor";
 export { hasEffect, walkOnceEvaluated, OnceEvalState, OnceEvalVisitor } from "./walkEffects";
@@ -17,6 +19,49 @@ export function walkNode(node: Node, visitor: Visitor): Node {
 	walkChildren(node, visitor);
 	// Then let visitor transform this node
 	return visitor(node);
+}
+
+// walkNode for a pass that reads the context's checks: the body of a @checks(false) routine is walked
+// with every check --danger drops turned off, so the pass lowers it as --danger does.
+export function walkNodeChecked(node: Node, ctx: TransformContext, visitor: Visitor): Node {
+	if (node == null) return null as unknown as Node;
+	const walk = (child: Node): Node => {
+		if (child == null) return null as unknown as Node;
+		if (!uncheckedRoutine(child)) {
+			mapChildren(child, walk);
+			return visitor(child);
+		}
+		return withChecksOff(ctx, (): Node => {
+			mapChildren(child, walk);
+			return visitor(child);
+		});
+	};
+	return walk(node);
+}
+
+export function uncheckedRoutine(node: Node): boolean {
+	if (node.kind != NodeKind.FunctionDecl) return false;
+	const flags = (node.data as FunctionDeclData).fnFlags;
+	return flags != "" && decodeRoutineFlags(flags).has(RoutineFlag.ChecksOff);
+}
+
+export function withChecksOff<T>(ctx: TransformContext, f: () => T): T {
+	const range = ctx.rangeChecks;
+	const bound = ctx.boundChecks;
+	const obj = ctx.objChecks;
+	const overflow = ctx.jsOverflowChecks;
+	ctx.rangeChecks = false;
+	ctx.boundChecks = false;
+	ctx.objChecks = false;
+	ctx.jsOverflowChecks = false;
+	try {
+		return f();
+	} finally {
+		ctx.rangeChecks = range;
+		ctx.boundChecks = bound;
+		ctx.objChecks = obj;
+		ctx.jsOverflowChecks = overflow;
+	}
 }
 
 // Recurse into all child nodes using bottom-up walkNode traversal

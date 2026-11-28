@@ -1,4 +1,4 @@
-import { Node, NodeKind, NodeFlag, SourceLocation, createNodeAt, makeLoc, ProgramData, FunctionDeclData, ClassDeclData, ActorDeclData, InterfaceDeclData, EnumDeclData, TypeAliasDeclData, ExternDeclData, ExternKind, MacroDeclData, ImportDeclData, ExportDeclData, VariableDeclData, DecoratedDeclData, PropertyDeclData, MethodDeclData, ConstructorDeclData, ExprStmtData, MacroInvocationData, StringLiteralData, DeclKind, Type, Symbol, SymbolKind, SymbolState, TestDeclData, BlockStmtData, NumberLiteralData, UnaryExprData, BinaryExprData, MemberExprData, IdentifierData, TypeKind, AttachedOp, BuiltinKind, backEdges } from "../ast/node";
+import { Node, NodeKind, NodeFlag, SourceLocation, createNodeAt, makeLoc, ProgramData, FunctionDeclData, ClassDeclData, ActorDeclData, InterfaceDeclData, EnumDeclData, TypeAliasDeclData, ExternDeclData, ExternKind, MacroDeclData, ImportDeclData, ExportDeclData, VariableDeclData, DecoratedDeclData, PropertyDeclData, MethodDeclData, ConstructorDeclData, ExprStmtData, MacroInvocationData, StringLiteralData, BooleanLiteralData, DeclKind, Type, Symbol, SymbolKind, SymbolState, TestDeclData, BlockStmtData, NumberLiteralData, UnaryExprData, BinaryExprData, MemberExprData, IdentifierData, TypeKind, AttachedOp, BuiltinKind, backEdges } from "../ast/node";
 import { ITERATOR_HELPER_NEEDS_SOURCE } from "./iteratorHelperTexts";
 import { extractDecoratorInfo, intrinsicBuiltinOf, hasIntrinsicDecorator, stripIntrinsicMemberWrappers, decoratorNamed, exportedFunctionOf, reloadHandlerDecorator, inlineMemberMisuse, expandDeclPattern } from "./decoratorHelpers";
 import { expandAutoAccessors, isAutoAccessorField } from "./autoAccessor";
@@ -22,6 +22,7 @@ import { normalize } from "std/fs/path";
 import { quoteCcArg } from "../utils/commandLine";
 import { declGenericParams } from "./types";
 import { forEachChild } from "../ast/visitor";
+import { isRoutineNode } from "../ast/shape";
 import { callDecoratorDefers, callCheckExpr } from "./checkerCallbacks";
 import { refuseComputedGotoDecorator } from "./computedGoto";
 import { mangleModuleName, buildModuleNameRoots } from "../codegen/c/names";
@@ -293,6 +294,7 @@ export function applyDecoratedInfo(ctx: CheckerContext, node: Node): void {
 	const dd = node.data as DecoratedDeclData;
 	const exportNameRejected = reportExportNameMisuse(ctx, dd);
 	refuseComputedGotoDecorator(ctx, dd.decorators);
+	turnChecksOff(ctx, dd);
 	const declName = getDeclName(dd.decoratedNode);
 	if (declName == "") return;
 	const staticMember = staticExtSymOf(declOfStatement(dd.decoratedNode));
@@ -401,6 +403,42 @@ function acceptsThreadLocal(ctx: CheckerContext, dd: DecoratedDeclData): boolean
 	if (problem == "") return true;
 	addError(ctx, problem, dec.location.line, dec.location.column);
 	return false;
+}
+
+function turnChecksOff(ctx: CheckerContext, dd: DecoratedDeclData): void {
+	const dec = decoratorNamed(dd.decorators, "checks");
+	if (dec == null) return;
+	const problem = ctx.modulePath != "" && isOutsideResolvedStd(ctx, ctx.modulePath)
+		? `@checks(false) is reserved for the standard library, and '${ctx.modulePath}' is not one of its modules`
+		: checksOffMisuse(dec.data as MacroInvocationData, dd.decoratedNode);
+	if (problem != "") {
+		addError(ctx, problem, dec.location.line, dec.location.column);
+		return;
+	}
+	const fd = exportedFunctionOf(dd.decoratedNode)!.data as FunctionDeclData;
+	if (routineFlagSet(fd.fnFlags).has(RoutineFlag.ChecksOff)) return;
+	fd.fnFlags = fd.fnFlags == "" ? "checksOff" : fd.fnFlags + "|checksOff";
+	routineFlagSet(fd.fnFlags);
+}
+
+function checksOffMisuse(md: MacroInvocationData, decorated: Node): string {
+	if (md.macroArgs.length != 1 || md.macroArgs[0].kind != NodeKind.BooleanLiteral || (md.macroArgs[0].data as BooleanLiteralData).boolValue) return "@checks takes one argument, false";
+	const fn = exportedFunctionOf(decorated);
+	if (fn == null) return "@checks(false) applies to a module-level function";
+	const fd = fn.data as FunctionDeclData;
+	const flags = routineFlagSet(fd.fnFlags);
+	if (flags.has(RoutineFlag.Extern) || fd.fnBody == null) return "@checks(false) needs a function with a body";
+	if (flags.has(RoutineFlag.Async) || flags.has(RoutineFlag.Generator)) return "@checks(false) applies to a function that is neither async nor a generator: its body is lowered into routines of its own";
+	if (holdsRoutine(fd.fnBody)) return "@checks(false) applies to a function without nested functions: each is lowered into a routine of its own";
+	return "";
+}
+
+function holdsRoutine(node: Node): boolean {
+	let found = false;
+	forEachChild(node, (child: Node): void => {
+		if (!found && child != null) found = isRoutineNode(child) || holdsRoutine(child);
+	});
+	return found;
 }
 
 function threadLocalMisuse(md: MacroInvocationData, decorated: Node): string {

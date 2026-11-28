@@ -316,14 +316,15 @@ export function compileToJS(source: string, target: TargetInfo = hostTargetInfo(
 
 // compileToJS with the JS prelude read from disk: a lowering that synthesizes a call to a
 // prelude routine (a string for-of's byte reads, a bigint conversion) needs the routine declared.
-export function compileToJSWithStd(source: string, target: TargetInfo = hostTargetInfo(), danger: boolean = false): CompileResult {
+// `stdModule` places the source in the std tree, for what only std may write.
+export function compileToJSWithStd(source: string, target: TargetInfo = hostTargetInfo(), danger: boolean = false, stdModule: boolean = false): CompileResult {
 	resetBuildState();
-	const modPath = canonicalModulePath("test/e2e.ms");
+	const root = resolveRuntimeDir();
+	const stdPath = root != "" ? join(root, "std") : "std";
+	const modPath = stdModule ? join(stdPath, "e2eProbe.ms") : canonicalModulePath("test/e2e.ms");
 	const entries: MapEntry[] = [{ entryPath: modPath, entrySource: source }];
 	const provider = createMapProvider(entries);
 	provider.useFileSystem = true;
-	const root = resolveRuntimeDir();
-	const stdPath = root != "" ? join(root, "std") : "std";
 	const config = createDefaultConfig(Backend.JS, stdPath);
 	const graph = loadModuleGraphWithConfig(modPath, provider, config);
 

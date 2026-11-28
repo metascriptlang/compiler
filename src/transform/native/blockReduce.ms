@@ -14,7 +14,7 @@ import { Node, NodeKind, Symbol, Type, TypeKind, DeclKind, SourceLocation, Binar
 import { peelStdConv } from "../../ast/shape";
 import { peelToRepr, getSysType, booleanType } from "../../checker/types";
 import { TransformContext, freshTempSym } from "../context";
-import { walkNode } from "../walker";
+import { walkNodeChecked } from "../walker";
 import { makeCall, runtimeRef, makeIdentResolved, cloneIdent, makeVarDecl, makeBlock, makeWhile, makeIf, makeBinary, makeAssign, makeExprStmt, makeHiddenDeref, makeHiddenStdConv, isRuntimeProcCall } from "../util";
 import { makeIntNumber } from "../../checker/literalNodes";
 import { clonePlace } from "../place";
@@ -27,7 +27,7 @@ type Reduction = { acc: Node, op: string, arrays: Node[], index: Node, len: Node
 
 export function versionReductions(program: Node, ctx: TransformContext): Node {
 	if (!ctx.rangeChecks || ctx.jsBackend || ctx.raiserBackend) return program;
-	return walkNode(program, (n: Node): Node => n.kind == NodeKind.WhileStmt ? versionLoop(n, ctx) : n);
+	return walkNodeChecked(program, ctx, (n: Node): Node => n.kind == NodeKind.WhileStmt && ctx.rangeChecks ? versionLoop(n, ctx) : n);
 }
 
 function versionLoop(loop: Node, ctx: TransformContext): Node {

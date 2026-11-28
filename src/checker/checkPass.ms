@@ -446,6 +446,8 @@ function checkDecoratedStmt(ctx: CheckerContext, node: Node): void {
 	if (wasmDec != null) addError(ctx, "@wasm applies to an exported module-level function", wasmDec.location.line, wasmDec.location.column);
 	const declDec = local && node.kind == NodeKind.DecoratedDecl ? decoratorNamed((node.data as DecoratedDeclData).decorators, "codegenDecl") : null;
 	if (declDec != null) addError(ctx, "@codegenDecl applies to a module-level function or let", declDec.location.line, declDec.location.column);
+	const checksDec = local && node.kind == NodeKind.DecoratedDecl ? decoratorNamed((node.data as DecoratedDeclData).decorators, "checks") : null;
+	if (checksDec != null) addError(ctx, "@checks(false) applies to a module-level function", checksDec.location.line, checksDec.location.column);
 	if (local && callDecoratorDefers(ctx, node)) {
 		if (!mintDecoratedLocalType(ctx, node)) return;
 		after = applyNestedDecorators(ctx, node);

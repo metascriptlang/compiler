@@ -18,7 +18,7 @@ import { peelStdConv } from "../../ast/shape";
 import { peelToRepr, createPrimitive, typeDisplayName } from "../../checker/types";
 import { wrapInConv, isBitwiseBinaryOp, isBitwiseCompoundOp } from "../../checker/fit";
 import { TransformContext } from "../context";
-import { walkNode } from "../walker";
+import { walkNode, walkNodeChecked } from "../walker";
 import { makeCall, runtimeRef, makeNumber, isRuntimeProcCall } from "../util";
 import { is64Kind, isSignedKind, isFloatKind } from "../numKinds";
 
@@ -61,7 +61,7 @@ export function checkedScalarTarget(n: Node): Node | null {
 }
 
 export function injectIntChecks(program: Node, ctx: TransformContext): Node {
-	walkNode(program, (n: Node): Node => intCheckVisitor(n, ctx));
+	walkNodeChecked(program, ctx, (n: Node): Node => intCheckVisitor(n, ctx));
 	return program;
 }
 

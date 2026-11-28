@@ -31,7 +31,7 @@ import { peelStdConv } from "../../ast/shape";
 import { TransformContext } from "../context";
 import { peelToRepr, createPrimitive } from "../../checker/types";
 import { addError } from "../../checker/context";
-import { walkNode } from "../walker";
+import { walkNode, walkNodeChecked } from "../walker";
 import { makeBinary, makeCall, runtimeRef, makeMember, makeNumber, jsGlobalRef, markBoundedCounterStep } from "../util";
 import { truncateTo, isIntConvKind } from "./intConvJS";
 import { cloneIfPure } from "../place";
@@ -42,7 +42,7 @@ export { cloneIfPure } from "../place";
 
 export function lowerIntArithJS(program: Node, ctx: TransformContext): Node {
 	walkNode(program, markForCounterStep);
-	walkNode(program, (node: Node): Node => materializeIntOp(node, ctx));
+	walkNodeChecked(program, ctx, (node: Node): Node => materializeIntOp(node, ctx));
 	return program;
 }
 

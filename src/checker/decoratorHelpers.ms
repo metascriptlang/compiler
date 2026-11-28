@@ -21,7 +21,7 @@ export interface DecoratorInfo {
 
 const passThroughDirectives: string[] = [
 	"emit", "include", "compile", "link", "passC", "passL", "import",
-	"comptime", "builtin", "exportName", "beforeReload", "afterReload", "inline", "noinline", "computedGoto", "iteratorHelper", "wasm", "jsHost", "threadLocal", "codegenDecl",
+	"comptime", "builtin", "exportName", "beforeReload", "afterReload", "inline", "noinline", "computedGoto", "iteratorHelper", "wasm", "jsHost", "threadLocal", "codegenDecl", "checks",
 ];
 export const intrinsicBuiltins: BuiltinKind[] = [BuiltinKind.nonisolated, BuiltinKind.compilerFunc, BuiltinKind.throws, BuiltinKind.delegate];
 
@@ -127,6 +127,8 @@ export function stripIntrinsicMemberWrappers(ctx: CheckerContext, sym: Symbol, b
 		const dd = member.data as DecoratedDeclData;
 		const declDec = decoratorNamed(dd.decorators, "codegenDecl");
 		if (declDec != null) addError(ctx, "@codegenDecl applies to a module-level function or let", declDec.location.line, declDec.location.column);
+		const checks = decoratorNamed(dd.decorators, "checks");
+		if (checks != null) addError(ctx, "@checks(false) applies to a module-level function", checks.location.line, checks.location.column);
 		if (dd.decoratedNode == null || !allIntrinsic(ctx, dd.decorators)) continue;
 		recordFieldDecorators(ctx, sym, dd);
 		body[i] = dd.decoratedNode;

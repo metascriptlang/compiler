@@ -90,6 +90,7 @@ export function setFlag(sym: Symbol, flag: SymbolFlag): void {
 export enum RoutineFlag {
 	Async,
 	Generator,
+	ChecksOff,
 	Extern,
 	Overload,
 	Template,
@@ -183,6 +184,7 @@ export function decodeRoutineFlags(text: string): BitSet<RoutineFlag> {
 		match (key) {
 			"async" | "async_actor" => { set = set.incl(RoutineFlag.Async); }
 			"generator" => { set = set.incl(RoutineFlag.Generator); }
+			"checksOff" => { set = set.incl(RoutineFlag.ChecksOff); }
 			"async_generator" => { set = set.incl(RoutineFlag.Async).incl(RoutineFlag.Generator); }
 			"extern" => { set = set.incl(RoutineFlag.Extern); }
 			"extern_async" => { set = set.incl(RoutineFlag.Extern).incl(RoutineFlag.Async); }

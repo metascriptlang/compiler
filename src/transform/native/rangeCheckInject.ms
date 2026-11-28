@@ -9,7 +9,7 @@
 import { Node, NodeKind, NodeFlag, SourceLocation, TypeAssertionData, HiddenStdConvData, ArrayAccessData, Type, TypeKind, ExprStmtData, VariableDeclData, CallExprData, BlockStmtData, DeclKind, Symbol } from "../../ast/node";
 import { integerRank, isIntegerType, peelToRepr, enumOrdinalBounds, createPrimitive, distinctNumericBase } from "../../checker/types";
 import { TransformContext, freshTempSym } from "../context";
-import { walkNode } from "../walker";
+import { walkNode, walkNodeChecked } from "../walker";
 import { forEachChild } from "../../ast/visitor";
 import { isRoutineNode } from "../../ast/shape";
 import { makeCall, makeNumber, runtimeRef, makeVarDecl, makeIdentResolved } from "../util";
@@ -25,7 +25,7 @@ export function injectRangeChecks(program: Node, ctx: TransformContext): Node {
 	const twins = new HashMap<Symbol, Symbol>();
 	const indexes = new HashSet<Node>();
 	twinIntegerNumbers(program, ctx, twins, indexes);
-	walkNode(program, (n: Node): Node => { return rangeCheckVisitor(n, ctx, twins, indexes); });
+	walkNodeChecked(program, ctx, (n: Node): Node => { return rangeCheckVisitor(n, ctx, twins, indexes); });
 	return program;
 }
 
