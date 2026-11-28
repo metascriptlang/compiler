@@ -16,6 +16,7 @@ import { ctorRoutineOf } from "./ctorRoutine";
 import { lookupModuleProgram, takeInstanceHookChecks } from "./instantiate";
 import { ModuleGraph, addModule, createModule, createModuleGraph } from "../module/graph";
 import { recordBodyRead } from "./bodyReads";
+import { noteCalleeSinkFormals } from "../compiler/transam/lowerReads";
 
 export enum Effect {
 	SideEffect,
@@ -915,12 +916,16 @@ export function returnsView(t: Readonly<Type | null>): boolean {
 // their implementation's body, so a matched signature's result type does not decide.
 export function calledRoutineType(call: Node): Type | null {
 	const sym = call.resolvedSym;
+	let type: Type | null = null;
 	if (sym != null && sym.symbolType != null && sym.symbolType.kind == TypeKind.Function) {
 		const impl = calledRoutine(call);
-		return impl != null && impl.symbolType != null ? impl.symbolType : sym.symbolType;
+		type = impl != null && impl.symbolType != null ? impl.symbolType : sym.symbolType;
+	} else {
+		const callee = (call.data as CallExprData).callee;
+		type = callee != null && callee.nodeType != null && callee.nodeType.kind == TypeKind.Function ? callee.nodeType : null;
 	}
-	const callee = (call.data as CallExprData).callee;
-	return callee != null && callee.nodeType != null && callee.nodeType.kind == TypeKind.Function ? callee.nodeType : null;
+	if (type != null) noteCalleeSinkFormals(call, type.typeChildren);
+	return type;
 }
 
 export function calledRoutine(call: Node): Symbol | null {

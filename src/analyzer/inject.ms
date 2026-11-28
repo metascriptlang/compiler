@@ -51,7 +51,6 @@ import { checkSource, checkProgram } from "../checker/checkPass";
 import { parseSource } from "../parser/statements/validation";
 import { liftDestructors, userHookOf } from "../transform/lowering/destructorLifting";
 import { checkedCtx, bindCStd } from "../transform/testUtil";
-import { noteCalleeSinkFormals } from "../compiler/transam/lowerReads";
 
 // ===== DRC Modes (standard ProcessMode parity) =====
 
@@ -580,7 +579,6 @@ function processCall(node: Node, dctx: DrcContext, mode: DrcMode): Node {
 
 	const routineType = calledRoutineType(node);
 	const routineParams: readonly Unowned<Type>[] | null = routineType != null ? routineType.typeChildren : null;
-	noteCalleeSinkFormals(node, routineParams);
 	const receiverCall = routineParams != null && routineParams.length > 0 && sym != null && sym.symbolType != null && sym.symbolType.kind == TypeKind.Function && node.flags.has(NodeFlag.ExtCall) && !node.flags.has(NodeFlag.ExtStatic) && cd.callee.kind == NodeKind.MemberExpr;
 	const receiverFormal: Type | null = receiverCall ? routineParams![0] : null;
 	const sinkParams: Unowned<Type>[] | null = receiverCall ? routineParams!.slice(1) : routineParams;

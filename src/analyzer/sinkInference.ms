@@ -114,7 +114,7 @@ function routineKey(rows: SinkRows, r: Routine): string {
 	return scopedKey(unitRowKey(r.sym, r.at, rows.home.get(r.sym)!, "sink"), r.at);
 }
 
-function noteSinkSite(n: Node, params: Symbol[], hits: boolean[], ctx: TransformContext, rows: SinkRows | null, reads: boolean): void {
+function noteSinkSite(n: Node, params: Symbol[], hits: boolean[], ctx: TransformContext, rows: SinkRows | null): void {
 	if (n.kind == NodeKind.BinaryExpr) {
 		const d = n.data as BinaryExprData;
 		const at = paramIndex(d.right, params);
@@ -123,7 +123,6 @@ function noteSinkSite(n: Node, params: Symbol[], hits: boolean[], ctx: Transform
 		const d = n.data as CallExprData;
 		const called = calledRoutineType(n);
 		const formals = called?.typeChildren ?? null;
-		if (formals != null && n.resolvedSym != null && reads && lowerReadsOn()) recordLowerRead(n.resolvedSym!.modulePath, "sinkFormals", lowerSymKey(n.resolvedSym), formals.map((f: Type): string => f.kind == TypeKind.Sink ? "1" : "0").join(""));
 		if (formals != null) {
 			for (let i = 0; i < d.arguments.length && i < formals.length; i += 1) {
 				const at = paramIndex(d.arguments[i], params);
@@ -284,7 +283,7 @@ export function inferSinkParams(trees: Node[], ctxs: TransformContext[]): void {
 			rows.edges = [];
 			rows.edgeHits = hits.map((h: boolean): boolean => false);
 		}
-		forEachNodeRunBeforeAnyExit([body], loweredCallMayRaise, (n: Node): void => noteSinkSite(n, params, hits, r.ctx, rows, !skipped));
+		forEachNodeRunBeforeAnyExit([body], loweredCallMayRaise, (n: Node): void => noteSinkSite(n, params, hits, r.ctx, rows));
 		const takes: boolean[] = [];
 		for (let i = 0; i < formals.length; i += 1) {
 			const byAddress = i < 31 && (r.sym.mutatedParams & (1 << (i as int32))) != 0;

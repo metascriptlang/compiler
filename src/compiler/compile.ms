@@ -24,8 +24,8 @@ import { markJsProgramCursors } from "../transform/lowering/jsCursorMark";
 import { snapshotJsViewArgs } from "../transform/lowering/jsViewArgSnapshot";
 import { scanJsCells } from "../transform/lowering/jsVarParamLower";
 import { declareProgramActorsJs, resetProgramActorsJs } from "../transform/lowering/awaitLower";
-import { analyzeProgram, injectPrepared, prepareAnalysis, settleCallbackReaders } from "../analyzer/index";
-import { enterLowerReads, leaveLowerReads, lowerDigest, lowerTreeDigest, lowerReadsOn, lowerOracleOn, lowerSymKey, beginTurnReads, endTurnReads, recordLowerTurns, noteForeignSinkFormals, noteMacroBodies, recordLowerOracle, recordLowerRead, loweredTreeText, ctorBoundText } from "./transam/lowerReads";
+import { settleCallbackReaders, analyzeProgram, injectPrepared, prepareAnalysis } from "../analyzer/index";
+import { enterLowerReads, leaveLowerReads, lowerDigest, lowerTreeDigest, lowerReadsOn, lowerOracleOn, lowerSymKey, beginTurnReads, endTurnReads, recordLowerTurns, noteMacroBodies, recordLowerOracle, recordLowerRead, loweredTreeText, ctorBoundText } from "./transam/lowerReads";
 import { RwState, RwCapture, RwVerdict, rwOpen, unitKeyText, rwPlan, rwProbeAll, rwLoad, rwEncode, rwFlush, rwLine, rwCount, rwSensitive } from "./transam/loweredRw";
 import { moduleFlagMark, moduleFlagsSince, replayModuleFlag } from "../transform/lowering/moduleTdz";
 import { inferSinkParams } from "../analyzer/sinkInference";
@@ -999,7 +999,6 @@ function stopOnAnalysisErrors(ctx: CheckerContext, job: A2Job, from: int32): voi
 
 function prepareModuleA2(lowered: Node, ctx: CheckerContext, job: A2Job): void {
 	const readsBefore = enterLowerReads(job.modPath);
-	if (lowerReadsOn()) noteForeignSinkFormals(lowered);
 	enterModuleOps(job.modPath, job.opView);
 	const keyedOpMark = opMark();
 	ctx.gcMode = gcModeOf(job.opts.gcMode);
@@ -1055,7 +1054,6 @@ function settleModuleA2(ctx: CheckerContext, job: A2Job): void {
 
 function analyzeModuleA2(hcrLifted: Node, ctx: CheckerContext, job: A2Job): Node {
 	const readsBefore = enterLowerReads(job.modPath);
-	if (lowerReadsOn()) noteForeignSinkFormals(hcrLifted);
 	enterModuleOps(job.modPath, job.opView);
 	const keyedOpMark = opMark();
 	const opts = job.opts;

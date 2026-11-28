@@ -161,21 +161,7 @@ export function loweredTreeText(tree: Node): string {
 	return parts.join("\n");
 }
 
-// Sink formals are rewritten program-wide between a module's transform and its analysis; analysis reads them through many call-type sites, so the module's foreign callees are listed once at its start.
-export function noteForeignSinkFormals(tree: Node): void {
-	const seen = new HashSet<Symbol>();
-	const step = (n: Node): void => {
-		const sym = n.resolvedSym;
-		if (sym != null && sym.symbolKind == SymbolKind.Function && sym.modulePath != _current && sym.symbolType != null && sym.symbolType.kind == TypeKind.Function && !seen.has(sym)) {
-			seen.add(sym);
-			recordLowerRead(sym.modulePath, "sinkFormals", lowerSymKey(sym), sym.symbolType.typeChildren.map((f: Type): string => f.kind == TypeKind.Sink ? "1" : "0").join(""));
-		}
-		forEachChild(n, step);
-	};
-	step(tree);
-}
-
-// Analysis takes a call's callee formals through calledRoutineType, so each such read records the sink formals of the routine it took, under the call's own symbol, in the module the analysis runs for.
+// Sink formals are rewritten program-wide between a module's transform and its analysis, and every read of a callee's formals goes through calledRoutineType, so that one read records the sink formals of the routine it took, under the call's own symbol, in the module the analysis runs for.
 export function noteCalleeSinkFormals(call: Node, formals: readonly Unowned<Type>[] | null): void {
 	const sym = call.resolvedSym;
 	if (formals == null || sym == null || !lowerReadsOn()) return;

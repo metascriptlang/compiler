@@ -41,7 +41,6 @@ import { makeCtx } from "../transform/testUtil";
 import { RcInfo, classifyType } from "./classify";
 import { isAwaitable, isReadonlyView, withoutReadonlyView, ownedEdgeOf, isSinkTypeForParam } from "../checker/types";
 import { skipConvDfa } from "./alias";
-import { noteCalleeSinkFormals } from "../compiler/transam/lowerReads";
 
 // ===== VarFlag (per-variable analysis flags) =====
 
@@ -96,7 +95,6 @@ function lentSources(call: Node): Node[] {
 	viewCallSources(call, sources);
 	if (call.nodeType != null && call.nodeType.kind == TypeKind.Borrow) return borrowedFirstSource(call, sources);
 	const formals = calledRoutineType(call)?.typeChildren ?? null;
-	noteCalleeSinkFormals(call, formals);
 	const args = (call.data as CallExprData).arguments;
 	const shift = call.flags.has(NodeFlag.ExtCall) ? 1 : 0;
 	const recv = receiverOf(call);
@@ -439,9 +437,7 @@ function connectStore(p: Partitions, targets: Symbol[], destType: Type | null, s
 function callFormals(call: Node): readonly Unowned<Type>[] | null {
 	const sym = call.resolvedSym;
 	if (sym == null || sym.symbolType == null || sym.symbolType.kind != TypeKind.Function) return null;
-	const formals = calledRoutineType(call)!.typeChildren;
-	noteCalleeSinkFormals(call, formals);
-	return formals;
+	return calledRoutineType(call)!.typeChildren;
 }
 
 function callsFieldValue(callee: Node): boolean {
