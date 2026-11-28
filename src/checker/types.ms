@@ -6519,7 +6519,7 @@ export function heldOfMember(objectType: Type | null, name: string): Type | null
 
 function heldAcrossUnionMembers(objectType: Type | null, name: string): Type | null {
 	if (objectType == null) return null;
-	const union = objectType.kind == TypeKind.Ref && objectType.typeReturn != null ? objectType.typeReturn : objectType;
+	const union = unwrapRefBase(objectType);
 	if (union.kind != TypeKind.Union) return null;
 	let held: Type | null = null;
 	for (const member of union.typeChildren) {
@@ -6820,7 +6820,7 @@ export function typeShownName(t: Type | null): string {
 		const inner = typeShownName(withoutReadonlyView(t));
 		return inner == typeDisplayName(withoutReadonlyView(t)) ? typeDisplayName(t) : "Readonly<" + inner + ">";
 	}
-	const obj = t.kind == TypeKind.Ref && t.typeReturn != null ? t.typeReturn : t;
+	const obj = unwrapRefBase(t);
 	if (obj.kind != TypeKind.Struct || obj.heldFields == null || (obj.typeName != "" && !isAnonLiteralName(obj.typeName))) return typeDisplayName(t);
 	let out = "{ ";
 	for (let i = 0; i < obj.typeNames.length; i += 1) {

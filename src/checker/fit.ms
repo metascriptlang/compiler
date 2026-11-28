@@ -2917,7 +2917,7 @@ export function readUnionOperand(ctx: CheckerContext, op: string, node: Node, op
 // Transform phase (rangeCheckInject.ms) later converts HiddenStdConv → range check call.
 
 function heldLayoutHint(source: Type): string {
-	const obj = source.kind == TypeKind.Ref && source.typeReturn != null ? source.typeReturn : source;
+	const obj = unwrapRefBase(source);
 	if (obj.kind != TypeKind.Struct || obj.heldFields == null) return "";
 	const copied: string[] = [];
 	let stored = "";
