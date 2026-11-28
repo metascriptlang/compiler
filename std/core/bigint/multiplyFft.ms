@@ -343,20 +343,22 @@ export function getParameters(digits: int64): FftParameters {
 	return { m, k: current.k, n: current.n, s: current.s, r: current.r };
 }
 
-export class FftContainer {
+export struct FftContainer {
 	n: int32;
 	k: int32;
 	length: int32;
 	storage: uint64[];
 	temp: uint64[];
+}
 
-	constructor(n: int32, k: int32) {
-		this.n = n;
-		this.k = k;
-		this.length = k + 1;
-		this.storage = new Array<uint64>(n * (k + 1));
-		this.temp = new Array<uint64>(2 * (k + 1));
-	}
+export function fftContainer(n: int32, k: int32): FftContainer {
+	return {
+		n,
+		k,
+		length: k + 1,
+		storage: new Array<uint64>(n * (k + 1)),
+		temp: new Array<uint64>(2 * (k + 1)),
+	};
 }
 
 @inline

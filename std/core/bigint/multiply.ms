@@ -19,6 +19,7 @@ import {
 	counterWeightAndRecombine,
 	FFT_INNER_THRESHOLD,
 	FftContainer,
+	fftContainer,
 	FftParameters,
 	getParameters,
 	modFnDoubleWidth,
@@ -524,9 +525,9 @@ function multiplyFftInner(
 ): void {
 	const omega = 2 * parameters.r;
 	const theta = parameters.r;
-	const a = new FftContainer(parameters.n, parameters.k);
+	const a = fftContainer(parameters.n, parameters.k);
 	a.startDefault(x, parameters.s, theta, omega);
-	const b = new FftContainer(parameters.n, parameters.k);
+	const b = fftContainer(parameters.n, parameters.k);
 	b.startDefault(y, parameters.s, theta, omega);
 	pointwiseMultiply(a, b);
 	a.backward(0, parameters.n, omega, a.tempPtr());
@@ -540,7 +541,7 @@ function multiplyFft(
 ): void {
 	const parameters = getParameters(x.length + y.length);
 	const omega = parameters.r;
-	const a = new FftContainer(parameters.n, parameters.k);
+	const a = fftContainer(parameters.n, parameters.k);
 	a.start(x, parameters.s, 0, omega);
 	const squaring =
 		(x as Readonly<Ptr<uint64>>) == (y as Readonly<Ptr<uint64>>) &&
@@ -548,7 +549,7 @@ function multiplyFft(
 	if (squaring) {
 		pointwiseMultiply(a, a);
 	} else {
-		const b = new FftContainer(parameters.n, parameters.k);
+		const b = fftContainer(parameters.n, parameters.k);
 		b.start(y, parameters.s, 0, omega);
 		pointwiseMultiply(a, b);
 	}
