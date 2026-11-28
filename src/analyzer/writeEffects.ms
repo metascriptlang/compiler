@@ -26,7 +26,7 @@ import { replaceInExpr } from "../transform/walker";
 import { cloneNodeKeepSem } from "../monomorphize/clone";
 import { cstringSource } from "../transform/native/cstringConvLower";
 import { recordBodyRead } from "../checker/bodyReads";
-import { lowerDigest, lowerNodeDigest, lowerReadsOn, lowerSymKey, lowerTypeKey, recordLowerRead } from "../compiler/transam/lowerReads";
+import { lowerDigest, lowerNodeDigest, lowerOracleOn, lowerReadsOn, lowerSymKey, lowerTypeKey, recordLowerRead, recordUnitFacts } from "../compiler/transam/lowerReads";
 
 const ELEMENT_SLOT = "E";
 // An append moves the elements a value borrow copied out, so it can only strand a borrow that
@@ -2760,7 +2760,7 @@ function edgeReadsOf(call: Node): Type[] {
 	return out;
 }
 
-export function noteProgramEdgeReads(tables: WriteSummaries, trees: Node[]): void {
+function unitEdgeReads(tree: Node): Type[] {
 	const found = new HashSet<Type>();
 	const reads: Type[] = [];
 	const step = (n: Node): void => {
@@ -2773,15 +2773,34 @@ export function noteProgramEdgeReads(tables: WriteSummaries, trees: Node[]): voi
 		}
 		forEachChild(n, step);
 	};
-	for (const tree of trees) step(tree);
+	step(tree);
+	return reads;
+}
+
+export function noteProgramEdgeReads(tables: WriteSummaries, trees: Node[], unitPaths: string[] = []): void {
+	const found = new HashSet<Type>();
+	const reads: Type[] = [];
+	for (let unit = 0; unit < trees.length; unit += 1) {
+		const own = unitEdgeReads(trees[unit]);
+		for (const t of own) {
+			if (found.has(t)) continue;
+			found.add(t);
+			reads.push(t);
+		}
+		if (lowerOracleOn() && unitPaths.length == trees.length) recordUnitFacts("edgeReads", unitPaths[unit], own.map((t: Type): string => lowerTypeKey(t)).sort());
+	}
 	tables.programEdgeReads = reads;
 	tables.deathSeenMemo.clear();
 }
 
-// A new way a lowered tree can write a field must be noted here, or a closure called through that field
-// keeps no count on its env during the call (NIM-REF AN-36).
-export function noteProgramWrittenFields(tables: WriteSummaries, trees: Node[]): void {
+class FieldWrite {
+	field: string;
+	holder: Type | null;
+}
+
+function unitWrittenFields(tree: Node): FieldWrite[] {
 	const written = new HashMap<string, (Type | null)[]>();
+	const writes: FieldWrite[] = [];
 	const note = (target: Node | null): void => {
 		const t = target != null ? skipConvDfa(target) : null;
 		if (t == null || t.kind != NodeKind.MemberExpr) return;
@@ -2789,8 +2808,10 @@ export function noteProgramWrittenFields(tables: WriteSummaries, trees: Node[]):
 		const field = fieldSlot(md.property);
 		const holder = holderType(md.object.nodeType);
 		const holders = written.get(field);
+		if (holders != null && holders.includes(holder)) return;
 		if (holders == null) written.set(field, [holder]);
-		else if (!holders.includes(holder)) holders.push(holder);
+		else holders.push(holder);
+		writes.push({ field, holder });
 	};
 	const step = (n: Node): void => {
 		if (n.kind == NodeKind.BinaryExpr && isAssign((n.data as BinaryExprData).operator)) note((n.data as BinaryExprData).left);
@@ -2798,7 +2819,23 @@ export function noteProgramWrittenFields(tables: WriteSummaries, trees: Node[]):
 		else if (n.kind == NodeKind.HiddenAddr) note((n.data as HiddenDerefData).expr);
 		forEachChild(n, step);
 	};
-	for (const tree of trees) step(tree);
+	step(tree);
+	return writes;
+}
+
+// A new way a lowered tree can write a field must be noted here, or a closure called through that field
+// keeps no count on its env during the call (NIM-REF AN-36).
+export function noteProgramWrittenFields(tables: WriteSummaries, trees: Node[], unitPaths: string[] = []): void {
+	const written = new HashMap<string, (Type | null)[]>();
+	for (let unit = 0; unit < trees.length; unit += 1) {
+		const own = unitWrittenFields(trees[unit]);
+		for (const write of own) {
+			const holders = written.get(write.field);
+			if (holders == null) written.set(write.field, [write.holder]);
+			else if (!holders.includes(write.holder)) holders.push(write.holder);
+		}
+		if (lowerOracleOn() && unitPaths.length == trees.length) recordUnitFacts("writtenFields", unitPaths[unit], own.map((write: FieldWrite): string => `${write.field}\t${lowerTypeKey(write.holder)}`).sort());
+	}
 	tables.programWrittenFields = written;
 }
 
