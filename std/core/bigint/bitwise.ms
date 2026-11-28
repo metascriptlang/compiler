@@ -595,20 +595,22 @@ const KB: uint64[] = [0x0123456789ABCDEF, 0xFEDCBA9876543210];
 const KC: uint64[] = [0xFFFFFFFFFFFFFFFF];
 const KD: uint64[] = [0x0, 0x0, 0x1];
 
-const EDGE_MAGNITUDES: uint64[][] = [
-	[1],
-	[2],
-	[0xFFFFFFFFFFFFFFFF],
-	[0x8000000000000000],
-	[0x7FFFFFFFFFFFFFFF],
-	[0x0, 0x1],
-	[0xFFFFFFFFFFFFFFFF, 0xFFFFFFFFFFFFFFFF],
-	[0x0, 0x8000000000000000],
-	[0xFFFFFFFFFFFFFFFF, 0x1],
-	[0x0, 0x0, 0x1],
-	[0xFFFFFFFFFFFFFFFF, 0xFFFFFFFFFFFFFFFF, 0xFFFFFFFFFFFFFFFF],
-	[0x1, 0x0, 0x8000000000000000],
-];
+function edgeMagnitudes(): uint64[][] {
+	return [
+		[1],
+		[2],
+		[0xFFFFFFFFFFFFFFFF],
+		[0x8000000000000000],
+		[0x7FFFFFFFFFFFFFFF],
+		[0x0, 0x1],
+		[0xFFFFFFFFFFFFFFFF, 0xFFFFFFFFFFFFFFFF],
+		[0x0, 0x8000000000000000],
+		[0xFFFFFFFFFFFFFFFF, 0x1],
+		[0x0, 0x0, 0x1],
+		[0xFFFFFFFFFFFFFFFF, 0xFFFFFFFFFFFFFFFF, 0xFFFFFFFFFFFFFFFF],
+		[0x1, 0x0, 0x8000000000000000],
+	];
+}
 
 const EDGE_AMOUNTS: int32[] = [0, 1, 63, 64, 65, 127, 128, 129, 300];
 
@@ -987,8 +989,9 @@ function knownTruncate(
 
 function edgeBitwiseDisagreements(op: int32): int32 {
 	let bad = 0;
-	for (const x of EDGE_MAGNITUDES) {
-		for (const y of EDGE_MAGNITUDES) {
+	const edges = edgeMagnitudes();
+	for (const x of edges) {
+		for (const y of edges) {
 			for (let signs: int32 = 0; signs < 4; signs++) {
 				const xNeg = signs == 1 || signs == 2;
 				const yNeg = signs == 1 || signs == 3;
@@ -1122,7 +1125,7 @@ test "xor known answers hold for the kernel, the model and swapped operands" {
 
 test "left shift over edge operands and amounts matches the model" {
 	let bad = 0;
-	for (const x of EDGE_MAGNITUDES) {
+	for (const x of edgeMagnitudes()) {
 		for (const amount of EDGE_AMOUNTS) {
 			if (
 				!sameSigned(
@@ -1143,7 +1146,7 @@ test "left shift over edge operands and amounts matches the model" {
 
 test "right shift over edge operands and amounts matches the model" {
 	let bad = 0;
-	for (const x of EDGE_MAGNITUDES) {
+	for (const x of edgeMagnitudes()) {
 		for (const amount of EDGE_AMOUNTS) {
 			if (
 				!sameSigned(
@@ -1220,7 +1223,7 @@ test "right shift known answers round negatives down and grow on all-ones" {
 
 test "asIntN over edge operands and bit counts matches the model" {
 	let bad = 0;
-	for (const x of EDGE_MAGNITUDES) {
+	for (const x of edgeMagnitudes()) {
 		for (const n of EDGE_AMOUNTS) {
 			if (n == 0) continue;
 			if (
@@ -1236,7 +1239,7 @@ test "asIntN over edge operands and bit counts matches the model" {
 
 test "asUintN over edge operands and bit counts matches the model" {
 	let bad = 0;
-	for (const x of EDGE_MAGNITUDES) {
+	for (const x of edgeMagnitudes()) {
 		for (const n of EDGE_AMOUNTS) {
 			if (n == 0) continue;
 			if (
