@@ -838,6 +838,12 @@ const REPRODUCIBLE_RELEASE = "-Werror=date-time";
 // clang omits it by default; zig cc keeps it too.
 const DEBUG_FRAMES = "-fno-omit-frame-pointer";
 
+// msc cc, msc c++ and msc ar take no --cc: what their author can do is another bundle, or msc build.
+function missingRuntimeHint(opts: CliOptions, root: string): string {
+	if (isCompilerToolCommand(opts.command)) return `msc ${opts.command} builds only the targets its bundle carries (the configs under ${join(root, "runtime")}); use msc build --cc=zig or --cc=<path> for another target`;
+	return "install a bundle that carries it, or select another compiler with --cc=zig or --cc=<path>";
+}
+
 function selectNativeToolchain(opts: CliOptions, path: string, stampRoot: string): Result<void, string> {
 	selectedBundle = null;
 	const bundle = try readNativeToolchain(path);
@@ -864,7 +870,7 @@ function selectNativeToolchain(opts: CliOptions, path: string, stampRoot: string
 	const name = nativeRuntimeConfig(opts.targetOs, cpu, opts.abi);
 	const config = join(bundle.root, `runtime/${name}`);
 	const target = opts.abi == "musl" ? `${opts.targetOs}-musl/${cpu}` : `${opts.targetOs}/${cpu}`;
-	if (sdk == "" && (name == "" || !exists(config))) return Result.err(`native toolchain: prepared runtime for ${target} is not installed in ${bundle.root}\n  → install a bundle that carries it, or select another compiler with --cc=zig or --cc=<path>`);
+	if (sdk == "" && (name == "" || !exists(config))) return Result.err(`native toolchain: prepared runtime for ${target} is not installed in ${bundle.root}\n  → ${missingRuntimeHint(opts, bundle.root)}`);
 	if (darwin && debugUbChecks(opts)) {
 		// clang links a macOS sanitizer runtime as a dylib found through an rpath into the bundle, so the program
 		// would start only on a machine with this bundle at this path; the minimal runtime is an archive instead.
@@ -1552,9 +1558,9 @@ function implicitBundle(compilerRoot: string, home: string, identity: string): s
 	return "";
 }
 
-function requestedBundle(compilerRoot: string, explicit: string, assumeYes: boolean, home: string = "", host: string = hostKey()): Result<string, string> {
+function requestedBundle(compilerRoot: string, explicit: string, assumeYes: boolean, home: string = "", host: string = hostKey(), tool: boolean = false): Result<string, string> {
 	if (explicit != "") return Result.ok(explicit);
-	const hint = "\n  → use --cc=zig or --cc=<path> to select another compiler.";
+	const hint = tool ? "\n  → msc cc, msc c++ and msc ar run the prepared bundle only; use msc build --cc=zig or --cc=<path> to select another compiler." : "\n  → use --cc=zig or --cc=<path> to select another compiler.";
 	const source = bundleSourceFor(host);
 	if (!source.ok) {
 		const unversioned = firstExisting(unversionedBundleDirs(compilerRoot, home));
@@ -1613,7 +1619,7 @@ function resolveCCIn(opts: CliOptions, stampRoot: string, compilerRoot: string, 
 	if (opts.ccBinary != "" || opts.ccCompiler != 0) return;
 	if (opts.targetOs == "solana" || opts.targetOs == "emcc") return;
 
-	const native = requestedBundle(compilerRoot, explicit, opts.autoYes, home);
+	const native = requestedBundle(compilerRoot, explicit, opts.autoYes, home, hostKey(), isCompilerToolCommand(opts.command));
 	const selected: Result<void, string> = native.ok ? selectNativeToolchain(opts, native.value, stampRoot) : Result.err(native.error);
 	if (!selected.ok) {
 		eprintln(`error: ${selected.error}`);
@@ -1860,6 +1866,39 @@ test "an unpublished requested bundle fails naming the host and explicit alterna
 	assert !refused.ok;
 	assert refused.error.contains("no prepared toolchain bundle is published for host 'riscv64-linux'");
 	assert refused.error.contains("--cc=zig") && refused.error.contains("--cc=<path>");
+	assert removeAll(root).ok;
+}
+
+test "msc cc refuses a target its bundle lacks without offering --cc, which it does not take, and msc build still does" {
+	const bundle = selectionProbe(true);
+	assert bundle != "";
+	for (const command of ["cc", "c++", "ar"]) {
+		const wasm = linuxOptions();
+		wasm.targetOs = "wasm";
+		wasm.cpuTarget = "wasm32";
+		wasm.command = command;
+		const refused = selectNativeToolchain(wasm, bundle, "");
+		assert !refused.ok && refused.error.contains("is not installed in");
+		assert refused.error.contains(`msc ${command} builds only the targets its bundle carries`) && refused.error.contains("use msc build --cc=zig or --cc=<path> for another target");
+		assert !refused.error.contains("select another compiler with");
+	}
+	const build = linuxOptions();
+	build.targetOs = "wasm";
+	build.cpuTarget = "wasm32";
+	build.command = "build";
+	const refused = selectNativeToolchain(build, bundle, "");
+	assert !refused.ok && refused.error.endsWith("→ install a bundle that carries it, or select another compiler with --cc=zig or --cc=<path>");
+	assert removeAll(bundle).ok;
+}
+
+test "msc cc with no bundle for its host points at msc build for another compiler, msc build at --cc" {
+	if (env.get("MSC_TOOLCHAIN_ARCHIVE") != "") return;
+	const root = installRoot();
+	assert root != "";
+	const tool = requestedBundle(root, "", false, "", "riscv64-linux", true);
+	assert !tool.ok && tool.error.endsWith("→ msc cc, msc c++ and msc ar run the prepared bundle only; use msc build --cc=zig or --cc=<path> to select another compiler.");
+	const build = requestedBundle(root, "", false, "", "riscv64-linux");
+	assert !build.ok && build.error.endsWith("→ use --cc=zig or --cc=<path> to select another compiler.");
 	assert removeAll(root).ok;
 }
 
