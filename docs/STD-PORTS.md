@@ -249,6 +249,19 @@ What cost a run:
   `cell.cms` `digitsPtr` returns a plain pointer until it is fixed. The same file built
   `runtime/crypto/mbedtls/wasiPlatform.c`, the WASI clock and entropy hooks of mbedtls, through the old
   bigint module; with no consumer left it and its two cases are gone.
+- **A heap class in a prelude module costs HCR users a reload.** HCR counts the live values of a user
+  class through every object type whose leading field names match it (`src/compiler/hcrCount.ms`
+  `viewsAs`), and a prelude type is outside its registry, so a user class `{ n }` could no longer be
+  reloaded once the FFT port added `class FftContainer { n, k, ... }`: the runtime asked for a restart
+  with "may also be viewed through 'FftContainer'". The land gate caught it as `hcrRunEvents`, 5 of 5 red
+  on the slice and 0 of 5 on main; the ready proof had run `hcrIndirect` only. The container is a struct
+  built by `fftContainer(n, k)`. A prelude change that adds a type runs `hcrRunEvents` before submit.
+- **A self tail call that passes a view of a local reads the local after it is freed** on C (compiler
+  inbox `2026-11-28-self-tail-call-passes-views-of-freed-locals`; JS prints the right value).
+  `toStringFast.ms` `processLevel` binds its last recursive call to a local until that is fixed.
+- **`msc check` of a file under `std/` with the installed `msc` checks the installed copy of that
+  module**, not the tree's: a deliberate type error in a lane's `std/core/bigint` passed. A compiler at
+  the tree root reads the tree's std; `cp "$(command -v msc)" msc` there is enough for a std-only change.
 
 The size limit is V8's: 2^30 bits (`kMaxLengthBits`, node `deps/v8/src/objects/bigint.h` at
 05f8772096f), 16777216 digits on every target, wasm32 included, so C and JS on node refuse the same
@@ -261,28 +274,44 @@ power, `asUintN`, `asIntN` at and past the cap) and the runner compares them acr
 and ESM: identical on m1m, a candidate of tree `83b9c1bbb2dc` plus the cap change, 2026-11-28. Until
 then the limit was 10000 digits, what mbedtls's `MBEDTLS_MPI_MAX_LIMBS` allowed.
 
-What the cap costs and what it exposed, d87 (i7-8700K, Windows, shared, not a quiet window),
-2026-11-28, C `--release` against the same program on node in one job: a value at the cap is 128 MB,
-`1n << 1073741823n` takes 21 ms on both, and a copy duplicates it. With schoolbook division, Karatsuba
-multiplication and digit-at-a-time text, the port falls behind node as values grow (ms, C then node):
+A value at the cap is 128 MB and a copy duplicates it; `1n << 1073741823n` took 21 ms on C and on node
+(d87, 2026-11-28).
 
-| bits | `a * a` | `a / b`, b of half the bits | `a.toString()` | `BigInt(text)` |
-|---|---|---|---|---|
-| 256 000 | 1, 1 | 8, 0 | 96, 8 | 8, 3 |
-| 1 024 000 | 7, 10 | 124, 3 | 1539, 52 | 123, 23 |
-| 4 096 000 | 54, 41 | 1975, 59 | not run, 308 | not run, 179 |
-| 16 384 000 | 442, 198 | not run, 365 | not run, 1452 | not run, 711 |
-| 65 536 000 | 3853, 916 | not run, 1204 | not run, 10781 | not run, 5629 |
+Past the sizes where schoolbook division, Karatsuba multiplication and chunk-at-a-time text are enough,
+the kernel runs V8's algorithms at V8's thresholds (node builds V8 with `v8_advanced_bigint_algorithms`,
+`tools/v8_gypfiles/features.gypi`; thresholds in `deps/v8/src/bigint/bigint-internal.h` and `bigint.h`):
+Burnikel-Ziegler division from 57 divisor digits and Barrett from 13310 (`divideBurnikel.ms`,
+`divideBarrett.ms`), Toom-Cook multiplication from 193 digits and FFT modulo 2^(64k)+1 from 1500
+(`multiply.ms`, `multiplyFft.ms`), divide-and-conquer to-string from 43 digits and balanced from-string
+from 300 parts (`toStringFast.ms`, `fromStringLarge.ms`). V8's interrupt and work-estimate calls are not
+ported. One addition: `start` of an FFT container falls back to the general start when an operand is
+shorter than one chunk, where V8's unrolled first step would read past it.
 
-node builds V8 with `v8_advanced_bigint_algorithms` (`tools/v8_gypfiles/features.gypi`): Burnikel-Ziegler
-division from 57 digits and Barrett above it, Toom-Cook from 193 digits and FFT from 1500,
-divide-and-conquer text both ways (thresholds in `deps/v8/src/bigint/bigint-internal.h`). Not measured:
-Linux, arm64, a quiet host.
+`src/bench/bigint/sizes.ms`, dense operands, `msc run --release` then `msc run --target=js` of the same
+file, a candidate of tree `eb6bfe14be38`, 2026-11-28, two rounds a backend in one job a host, the lower
+round, ms as "C, node". Every row's checksum is the same on both backends. Neither host was quiet: rtx
+(Ryzen 9 9950X, Linux) at load 21-27 of 32 threads, m1m (M1 Pro) at load 13-16 of 8 cores.
+
+| bits | rtx `a * b` | rtx `a / b` | rtx to-string | rtx parse | m1m `a * b` | m1m `a / b` | m1m to-string | m1m parse |
+|---|---|---|---|---|---|---|---|---|
+| 64 000 | 0.1, 0.2 | 0.1, 0.2 | 0.5, 0.8 | 0.2, 0.3 | 0.2, 0.2 | 0.2, 0.2 | 0.8, 0.8 | 0.3, 0.3 |
+| 256 000 | 0.7, 1.0 | 0.9, 1.5 | 3.9, 6.6 | 1.5, 2.3 | 1.1, 1.0 | 1.5, 1.5 | 6.1, 6.0 | 2.4, 2.2 |
+| 1 024 000 | 3.5, 5.6 | 6.3, 9.5 | 24.0, 35.1 | 9.5, 13.7 | 5.5, 5.5 | 9.7, 9.6 | 36.3, 35.4 | 14.9, 13.9 |
+| 4 096 000 | 15.9, 26.4 | 35.1, 56.0 | 132.4, 196.6 | 54.3, 81.9 | 24.8, 25.4 | 54.3, 54.9 | 198.7, 195.4 | 83.7, 80.1 |
+| 16 384 000 | 71.4, 116.5 | 158.8, 251.6 | 706.8, 1085.8 | 297.5, 442.9 | 106.6, 109.2 | 244.3, 248.0 | 1063.6, 1051.6 | 450.4, 434.7 |
+
+The divisor has half the dividend's bits. Before the ports, the same bench on rtx, a candidate of main
+`5406de33d80` with only the multiplication port added, took 1403 ms for the 4 096 000-bit division,
+19 493 ms for its to-string and 1610 ms for its parse; in the multiplication
+port's own runs on d87, Karatsuba alone took 215 ms for a product of two dense 64 000-digit operands,
+where the port takes 33. The table the cap slice first put here measured `(1n << n) - c` operands, which
+are nearly all ones and zero every Karatsuba middle product: it showed multiplication 4 times behind
+node at 65 M bits where dense operands were about 25 times behind. Measure with dense operands.
 
 Checks that judge the port from outside it: `src/test/c/bigintKernelOracle.ms` compares the kernel
 with mbedtls, which it compiles itself as a test-only oracle; corpus `bigintOperationSweep` carries
-the lines node's BigInt prints and was green on the mbedtls build before the swap. Not measured: x86
-timing (the digit division is the portable path where V8 uses `divq`), a quiet window, Windows.
+the lines node's BigInt prints and was green on the mbedtls build before the swap. Not measured: a
+quiet window, the size rows on Windows, the digit division with `divq` in place of the portable path.
 
 ## Runtime C inventory
 
