@@ -16,6 +16,8 @@ import { createSocket, bind, listen, accept, connect, send, recv, close, setTime
 import { sleepAsync } from "std/core/promise";
 import { mkdirExclusive, removeAll, writeFile } from "std/fs";
 import { tmpDir } from "std/os";
+import { env } from "std/process";
+import { spawn as spawnProcess, ChildProcess, ChildStream } from "std/process/child";
 
 const ROUND_TRIP = `import { connect, bytesToString } from "std/core/websocket";
 async function roundTrip(url: string): Promise<string> {
@@ -291,4 +293,147 @@ test "a Raiser client's close under a pending recv leaves the connection to that
 	close(listenFd);
 	assert said == "close true 2 | recv 2 1000 | state 3 | again recv on Closed connection", said;
 	assert heard == "heard Close 1000 masked=true, open until the answer=true, ended after=true", heard;
+}
+
+// --- wss:// ---
+// openssl s_server ends TLS and relays the plaintext to the same echo server over bash's /dev/tcp, which Windows lacks.
+
+function readAll(child: ChildProcess): string {
+	let text = "";
+	for (let i = 0; i < 1000; i++) {
+		const got = child.read(ChildStream.Stdout, 5000);
+		if (!got.ok || got.value.ended) return text;
+		text += got.value.data;
+	}
+	return text;
+}
+
+function sh(script: string): void {
+	const r = spawnProcess("/bin/sh", ["-c", script]);
+	if (!r.ok) throw new Error(`spawn failed: ${r.error.message}`);
+	readAll(r.value);
+	r.value.close();
+}
+
+function stop(child: ChildProcess): void {
+	child.kill();
+	child.close();
+}
+
+// A CA that signs a localhost server certificate, and another CA that does not.
+function certificates(): string {
+	const dir = tmpDir() + "/ms-raiserWss-" + String(Math.floor(Math.random() * 1000000000));
+	sh(`set -e; mkdir -p ${dir}; cd ${dir}
+for n in ca other; do
+  openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -keyout $n.key -out $n.pem -subj /CN=$n -days 2
+done
+openssl req -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -keyout server.key -out server.csr -subj /CN=server
+printf 'subjectAltName=IP:127.0.0.1,DNS:localhost\\n' > ext.cnf
+openssl x509 -req -in server.csr -CA ca.pem -CAkey ca.key -CAcreateserial -out server.pem -days 2 -extfile ext.cnf`);
+	return dir;
+}
+
+interface TlsServer {
+	child: ChildProcess;
+	port: int32;
+}
+
+// openssl s_server on a free port once it accepts, its plaintext relayed to `plainPort` when one is given.
+function tlsServer(dir: string, plainPort: int32): Result<TlsServer, string> {
+	const portFd = createSocket();
+	const port = bindFreePort(portFd);
+	close(portFd);
+	const server = `openssl s_server -accept 127.0.0.1:${port} -cert ${dir}/server.pem -key ${dir}/server.key -quiet`;
+	const script = plainPort > 0 ? `exec 3<>/dev/tcp/127.0.0.1/${plainPort} && exec ${server} <&3 >&3` : `exec ${server}`;
+	const started = spawnProcess("/bin/bash", ["-c", script]);
+	if (!started.ok) return Result.err(`s_server spawn failed: ${started.error.message}`);
+	for (let i = 0; i < 100; i++) {
+		const probe = createSocket();
+		const up = connect(probe, "127.0.0.1", port) == 0;
+		close(probe);
+		if (up) return Result.ok({ child: started.value, port: port });
+		started.value.wait(100);
+	}
+	stop(started.value);
+	return Result.err(`s_server never listened on ${port}`);
+}
+
+// The client's round trip through a relay to `echoOne`; the relay ends first when the client never opened,
+// because the server's wait for an upgrade request ends with it.
+async function servedOverTls(dir: string, client: (url: string) => Promise<string>): Promise<string> {
+	const listenFd = createSocket();
+	const port = bindFreePort(listenFd);
+	listen(listenFd, 8);
+	const server = spawn((): string => echoOne(listenFd));
+	const relay = tlsServer(dir, port);
+	if (!relay.ok) {
+		wakeAccept(port);
+		await server;
+		close(listenFd);
+		return relay.error;
+	}
+	const said = await client(`wss://localhost:${relay.value.port}/echo`);
+	if (!said.startsWith("open")) stop(relay.value.child);
+	const echoed = await server;
+	if (said.startsWith("open")) stop(relay.value.child);
+	close(listenFd);
+	return echoed == "echoed 2" ? said : `${said} (server: ${echoed})`;
+}
+
+function trustOnly(caFile: string): string {
+	const before = env.get("SSL_CERT_FILE");
+	env.set("SSL_CERT_FILE", caFile);
+	return before;
+}
+
+function restoreTrust(before: string): void {
+	if (before == "") env.delete("SSL_CERT_FILE");
+	else env.set("SSL_CERT_FILE", before);
+}
+
+const CONNECT_ONLY = `import { connect } from "std/core/websocket";
+async function connectOnly(url: string): Promise<string> {
+	const opened = await connect(url);
+	return opened.ok ? "connected" : "refused " + String(opened.error.kind as int32) + " " + opened.error.message;
+}
+`;
+
+async function connectOnly(url: string): Promise<string> {
+	const opened = await wsConnect(url);
+	return opened.ok ? "connected" : "refused " + String(opened.error.kind as int32) + " " + opened.error.message;
+}
+
+when (!windows) {
+	test "a Raiser program's wss echo round trip over TLS prints what the C client prints" {
+		registerNetworkHosts();
+		const dir = certificates();
+		const before = trustOnly(dir + "/ca.pem");
+		const onC = await servedOverTls(dir, async (url: string): Promise<string> => await roundTrip(url));
+		const onRaiser = await servedOverTls(dir, async (url: string): Promise<string> => raiserPrints(ROUND_TRIP
+			+ `async function main(): Promise<void> { console.log(await roundTrip("${url}")); }\nmain();\n`));
+		restoreTrust(before);
+		removeAll(dir);
+		assert onC == EXPECTED, onC;
+		assert onRaiser == onC, onRaiser;
+	}
+
+	test "a Raiser program's wss connect refuses a certificate the trust roots do not sign, as the C client does" {
+		registerNetworkHosts();
+		const dir = certificates();
+		const started = tlsServer(dir, 0);
+		if (!started.ok) {
+			removeAll(dir);
+			assert false, started.error;
+			return;
+		}
+		const url = `wss://localhost:${started.value.port}/echo`;
+		const before = trustOnly(dir + "/other.pem");
+		const onC = await connectOnly(url);
+		const onRaiser = raiserPrints(CONNECT_ONLY + `async function main(): Promise<void> { console.log(await connectOnly("${url}")); }\nmain();\n`);
+		restoreTrust(before);
+		stop(started.value.child);
+		removeAll(dir);
+		assert onC.startsWith(`refused 0 TLS to localhost:${started.value.port} failed: certificate verification failed`), onC;
+		assert onRaiser == onC, onRaiser;
+	}
 }
