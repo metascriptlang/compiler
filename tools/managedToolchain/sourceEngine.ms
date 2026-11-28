@@ -112,7 +112,7 @@ export struct StageHost {
 export const WINDOWS_STAGE_HOST: StageHost = {
 	exe: ".exe", object: ".obj", configDir: "runtime/windows", config: "x86_64-windows-gnu",
 	bundleRoot: "<CFGDIR>/../..", defaultTriple: "x86_64-w64-windows-gnu", staticEngine: true,
-	thinLto: false,
+	thinLto: true,
 	system: "Windows", processor: "x86_64",
 };
 

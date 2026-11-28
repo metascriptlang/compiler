@@ -251,7 +251,7 @@ function windowsPlanCases(): void {
 		engine.contains("-DLLVM_PROFDATA_FILE=C:/w/profile.profdata") &&
 		!engine.contains("LLVM_BUILD_STATIC") &&
 		!engine.contains("BOOTSTRAP") &&
-		!engine.contains("LLVM_ENABLE_LTO") && !instrument.contains("LLVM_ENABLE_LTO") &&
+		engine.contains("-DLLVM_ENABLE_LTO=Thin") && instrument.contains("-DLLVM_ENABLE_LTO=Thin") &&
 		plan.engine[1].args.join(" ") == "-C C:/w/final -j8 install-distribution-stripped",
 		"the first stage builds the engine from the cache file with the merged profile");
 	const merge = mergeProfilesCommand(STAGES, ["C:/w/instrument/profiles/a.profraw"]);
