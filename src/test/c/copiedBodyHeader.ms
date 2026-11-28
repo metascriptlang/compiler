@@ -68,3 +68,15 @@ test "a copy made through a middle module brings the provider header" {
 	assert main.contains("portableRead(x_p0)");
 	assert main.contains(`#include "${HEADER}"`);
 }
+
+test "an @include decorating an extern function reaches each module that calls it" {
+	for (const binding of ["", " from \"portableRead\""]) {
+		const main = consumerC([
+			{ entryPath: LIB_PATH, entrySource: `@include("${HEADER}")\nexport extern function portableRead(x: int32): int32${binding};\n` },
+			{ entryPath: MAIN_PATH, entrySource: `import { portableRead } from "./lib";\nconsole.log(portableRead(40));\n` },
+		], MAIN_PATH, "main");
+		assert main != "" && !main.startsWith("ERROR"), main;
+		assert main.contains("portableRead(40)"), main;
+		assert main.contains(`#include "${HEADER}"`), main;
+	}
+}
