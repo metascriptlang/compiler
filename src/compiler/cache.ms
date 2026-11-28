@@ -89,8 +89,8 @@ export function hashFile(path: string): string {
 // cache entries of msc's own output (header translations, project cache), and an
 // on-disk runtime/vendor header edit must invalidate .o files even when their
 // generated C is byte-identical. vendor/ is a real compile input: runtime TUs
-// include vendor headers (zip/inflate/deflate → miniz.h, blake2b/chacha20/
-// x25519 → monocypher.h) and std modules @compile vendor .c directly.
+// include vendor headers (zip/inflate/deflate → miniz.h) and std modules
+// @compile vendor .c directly.
 let _toolchainStamp = "";
 let _objectStamp = "";
 let _compilerStamp = "";

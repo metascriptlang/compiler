@@ -1309,7 +1309,6 @@ function initCBuildState(opts: CliOptions): CBuildState {
 		allFlags = appendFlag(allFlags, quoteCcArg(`-I${compilerRoot}`));
 		if (opts.isHcr) {
 			allFlags = appendFlag(allFlags, quoteCcArg(`-I${compilerRoot}/runtime/compress`));
-			allFlags = appendFlag(allFlags, quoteCcArg(`-I${compilerRoot}/vendor/monocypher/src`));
 		}
 	}
 	// Project root is NOT added to global flags — it varies per project and
