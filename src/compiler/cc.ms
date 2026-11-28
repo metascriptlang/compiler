@@ -4,6 +4,7 @@
 
 import {
 	env,
+	cwd,
 	cmdExists,
 	findOnPath,
 	platform,
@@ -19,13 +20,14 @@ import {
 	ProcessError,
 	ProcessErrorKind,
 } from "std/process";
-import { writeFile, ensureDir, exists, readDir, remove, readFileBytes, chmod } from "std/fs";
+import { writeFile, ensureDir, exists, readDir, remove, removeAll, readFileBytes, chmod } from "std/fs";
 import { join, dirname, basename } from "std/fs/path";
 import { writeStderr } from "std/io";
 import { CliOptions, CC_PREPARED, MODE_DEBUG, MODE_DANGER, MODE_RELEASE, DEBUG_UB_CHECKS, debugUbChecks, buildCpu, namesTarget, newCliOptions, applyArgs } from "./options";
 import { renameReplace, atomicWriteFile, stopBuild, setRecoverableBuild, BUILD_STOPPED } from "./io";
 import { writeTmp } from "../utils/stampDirs";
-import { resolveRuntimeDir, metascriptHome } from "../utils/path";
+import { resolveRuntimeDir } from "../utils/path";
+import { bundledNativeTool } from "./toolchain";
 import { cacheRoot } from "./package/cache";
 import { splitCcFlags, quoteCcArg } from "../utils/commandLine";
 
@@ -2371,8 +2373,29 @@ test "a precompiled header zig serves from its cache after the header is rewritt
 }
 
 export function installedBundleClang(): string {
-	const clang = join(metascriptHome(), `msc-toolchain/bin/clang${platform == "windows" ? ".exe" : ""}`);
-	return exists(clang) ? `${quoteCcArg(clang)} --no-default-config` : "";
+	const clang = bundledNativeTool("clang");
+	return clang != "" ? `${quoteCcArg(clang)} --no-default-config` : "";
+}
+
+test "the installed bundle's clang is the bundle msc selects, never another identity in the MetaScript home" {
+	if (env.get("MSC_TOOLCHAIN_ARCHIVE") != "" || env.get("MSC_NATIVE_TOOLCHAIN") != "") return;
+	const home = join(cwd(), `out/bundleClangProbe-${performance.now()}`);
+	const bundle = join(home, ".metascript/msc-toolchain");
+	const clang = join(bundle, `bin/clang${platform == "windows" ? ".exe" : ""}`);
+	assert ensureDir(join(bundle, "bin")).ok && writeFile(clang, "x").ok;
+	const pinned = "a".repeat(64);
+	const savedHome = env.get("HOME");
+	env.set("HOME", home);
+	env.set("MSC_TOOLCHAIN_ARCHIVE", `/nowhere/bundle.tar,${"b".repeat(64)},${pinned}`);
+	assert writeFile(join(bundle, "IDENTITY"), `${"c".repeat(64)}\n`).ok;
+	const other = installedBundleClang();
+	assert writeFile(join(bundle, "IDENTITY"), `${pinned}\n`).ok;
+	const same = installedBundleClang();
+	env.delete("MSC_TOOLCHAIN_ARCHIVE");
+	env.set("HOME", savedHome);
+	assert removeAll(home).ok;
+	assert other == "";
+	assert same.contains(clang);
 }
 
 function bundlePchDir(): string {
