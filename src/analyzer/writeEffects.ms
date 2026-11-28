@@ -1956,6 +1956,13 @@ function pathsMayOverlap(a: Node, b: Node): boolean {
 	return true;
 }
 
+// A local array the same call also passes by address is no longer the routine's alone: the callee may grow it
+// under a view of it.
+function passedByAddress(w: WriteEffects, storage: Node, addressedRoots: Symbol[]): boolean {
+	const root = pathSlots(w, storage, []);
+	return root != null && addressedRoots.includes(root);
+}
+
 export function borrowedArgsToCopy(w: WriteEffects, call: Node, defs: LocalDefs | null): boolean[] {
 	const isNew = call.kind == NodeKind.NewExpr;
 	const args = isNew ? (call.data as NewExprData).newArguments : (call.data as CallExprData).arguments;
@@ -1987,7 +1994,7 @@ export function borrowedArgsToCopy(w: WriteEffects, call: Node, defs: LocalDefs 
 		}
 		if (held.length > 0) {
 			for (const storage of held) {
-				if (isArrayStorage(storage.nodeType) && !ownsItsBuffer(storage, null)) viewed.push(appendSlot(w, storage));
+				if (isArrayStorage(storage.nodeType) && (!ownsItsBuffer(storage, null) || passedByAddress(w, storage, addressedRoots))) viewed.push(appendSlot(w, storage));
 			}
 			const borrowed = (s.length > 0 || viewed.length > 0) && !byAddress[byAddress.length - 1] && w.rcOf(held[0].nodeType).needsCleanup;
 			flags.push(borrowed);
