@@ -3403,12 +3403,8 @@ function compileTypedArraySpan(s: RaiserCompState, view: Node): int32 {
 	return dest;
 }
 
-// The bytes a view reads: its own until it is shared, then its buffer's (the layout spanLower reads on C).
+// The bytes a view reads: its own until it is shared, then its buffer's.
 function typedArrayPayload(s: RaiserCompState, viewReg: int32, viewType: Type | null): int32 {
-	if (declaredFieldType(viewType, "own") == null) {
-		if (declaredFieldType(viewType, "bytes") != null) return loadFieldOf(s, viewReg, viewType, "bytes");
-		return loadFieldOf(s, loadFieldOf(s, viewReg, viewType, "buffer"), declaredFieldType(viewType, "buffer"), "bytes");
-	}
 	const bytesReg = allocRef(s);
 	const storeReg = loadFieldOf(s, viewReg, viewType, "store");
 	const unshared = emitBranchIfFalsy(s, storeReg);

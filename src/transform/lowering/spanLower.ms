@@ -11,7 +11,7 @@
 // - Stack-promoted literals: HiddenStdConv(ArrayLiteral, Span<T>) → SizedArray temp on stack
 
 import { Node, NodeKind, DeclKind, HiddenStdConvData, ArrayAccessData, BinaryExprData, ArrayLiteralData, CallExprData, ObjectLiteralData, VariableDeclData, ExprStmtData, ReturnStmtData, IfStmtData, ThrowStmtData, SwitchStmtData, AssertStmtData, MemberExprData, HiddenDerefData, TypeAssertionData, VariableDeclData, SourceLocation, makeLoc, Type, TypeKind } from "../../ast/node";
-import { createSpan, createSizedArray, createArray, createPtr, createPrimitive, peelToStructOrUnion, skipModifier, typedArrayElement, declaredFieldType, booleanType, isBrandDistinct, brandBase } from "../../checker/types";
+import { createSpan, createSizedArray, createArray, createPtr, createPrimitive, peelToStructOrUnion, skipModifier, typedArrayElement, declaredFieldType, isBrandDistinct, brandBase } from "../../checker/types";
 import { takesAddressAtCArg, nonNullMemberOfNullable } from "../../checker/compat";
 import { TransformContext, freshTempSym, freshOwnedSym } from "../context";
 import { walkNode, walkExpandBlocks, replaceInExpr, containsConditionalEval } from "../walker";
@@ -19,7 +19,7 @@ import { cloneIfPure } from "../place";
 import {
 	makeMember, makeTypedObjectLiteral, makeNumber, makeBinary, makeCall, makeIdent,
 	makeVarDecl, makeIdentResolved, makeHiddenAddr, isRuntimeProcSym,
-	makeConditional, makeNull, makeHiddenStdConv, runtimeRef, generatedRef,
+	makeConditional, makeHiddenStdConv, runtimeRef, generatedRef,
 } from "../util";
 import { overloadRoutine } from "../../checker/symbol";
 import { parseInput, makeCtx, checkedCtx } from "../testUtil";
@@ -269,7 +269,6 @@ const SPAN_DATA = "data";
 const SPAN_LEN = "len";
 const ARRAY_FIRST_SLOT = "msArrDataOr0";
 const ARRAY_SLOT_AT = "msArrDataAt";
-const ARRAY_SLOT_AT_EITHER = "msArrDataAtEither";
 const STRING_BYTES_SLOT = "msStringBytesOf";
 const SPAN_CHAIN_LIMIT = 32;
 
@@ -283,10 +282,6 @@ function arrayFirstSlot(array: Node, loc: SourceLocation): Node {
 
 function arraySlotAt(array: Node, offset: Node, loc: SourceLocation): Node {
 	return makeCall(runtimeRef(ARRAY_SLOT_AT, loc), [makeMember(array, "p", loc), offset], loc);
-}
-
-function arraySlotAtEither(shared: Node, held: Node, own: Node, offset: Node, loc: SourceLocation): Node {
-	return makeCall(runtimeRef(ARRAY_SLOT_AT_EITHER, loc), [shared, makeMember(held, "p", loc), makeMember(own, "p", loc), offset], loc);
 }
 
 function stringBytesSlot(str: Node, loc: SourceLocation): Node {
@@ -427,32 +422,13 @@ export function arraySpanLiteral(array: Node, elem: Type | null, spanType: Type,
 	return spanLiteral(dataExpr, lenExpr, spanType, loc);
 }
 
-// A typed array's view of its bytes: { data: payload + byteStart, len: count }. The constructor keeps
-// byteStart + count within the payload, so the view needs no clamp.
+// A typed array's view of its bytes: { data, len: count }, where `data` is the address of its first byte,
+// which its constructor sets and no later change of where the bytes live moves.
 function typedArraySpan(view: Node, elem: Type | null, spanType: Type, loc: SourceLocation): Node {
-	const offset = fieldOf(secondRead(view), "byteStart", loc);
-	const slot = typedArraySlot(view, offset, loc);
-	slot.nodeType = createPtr(elem);
-	const dataExpr = makeHiddenStdConv(slot, spanDataPtr(elem), loc);
+	const first = fieldOf(view, "data", loc);
+	const dataExpr = makeHiddenStdConv(first, spanDataPtr(elem), loc);
 	const lenExpr = fieldOf(secondRead(view), "count", loc);
 	return spanLiteral(dataExpr, lenExpr, spanType, loc);
-}
-
-// The address `offset` bytes into the payload a view reads: the bytes it holds itself (`own`) until it is
-// shared, then its buffer's. A view whose class has no `own` field holds them in `bytes`, or reads its buffer's.
-function typedArraySlot(view: Node, offset: Node, loc: SourceLocation): Node {
-	if (declaredFieldType(view.nodeType, "own") != null) {
-		const store = fieldOf(secondRead(view), "store", loc);
-		const shared = makeBinary(store, "!=", makeNull(loc), loc);
-		shared.nodeType = booleanType();
-		const held = makeMember(fieldOf(secondRead(view), "store", loc), "bytes", loc);
-		held.nodeType = declaredFieldType(nonNullMemberOfNullable(store.nodeType), "bytes");
-		if (held.nodeType == null) throw new Error(`internal: a typed array span source at ${loc.line}:${loc.column} has no store with 'bytes'`);
-		const own = fieldOf(view, "own", loc);
-		return arraySlotAtEither(shared, held, own, offset, loc);
-	}
-	const bytes = declaredFieldType(view.nodeType, "bytes") != null ? fieldOf(view, "bytes", loc) : fieldOf(fieldOf(view, "buffer", loc), "bytes", loc);
-	return arraySlotAt(bytes, offset, loc);
 }
 
 function fieldOf(obj: Node, name: string, loc: SourceLocation): Node {
@@ -799,13 +775,11 @@ test "a literal names nothing" { assert sourcesOfLastView("use([1, 2, 3]);") == 
 
 test "a slice of a pointer names nothing" { assert sourcesOfLastView("use(p[0..2]);") == ""; }
 
-test "a typed array's view names no source, because its held buffer exists only while the view is shared" {
+test "a typed array's view names no source, because it reads the address the view keeps" {
 	const ctx = makeCtx();
 	const loc = makeLoc(1, 1);
-	const shared = makeIdentResolved(freshTempSym(ctx, "shared", booleanType()), loc);
-	const held = makeIdentResolved(freshTempSym(ctx, "held", createArray(createPrimitive(TypeKind.Uint8))), loc);
-	const own = makeIdentResolved(freshTempSym(ctx, "own", createArray(createPrimitive(TypeKind.Uint8))), loc);
-	const slot = arraySlotAtEither(shared, held, own, makeNumber(0, loc), loc);
-	const view = spanLiteral(makeHiddenStdConv(slot, createPtr(createPrimitive(TypeKind.Uint8)), loc), makeNumber(0, loc), createSpan(createPrimitive(TypeKind.Uint8)), loc);
+	const typed = makeIdentResolved(freshTempSym(ctx, "typed", createPtr(createPrimitive(TypeKind.Uint8))), loc);
+	const first = makeMember(typed, "data", loc);
+	const view = spanLiteral(makeHiddenStdConv(first, createPtr(createPrimitive(TypeKind.Uint8)), loc), makeNumber(0, loc), createSpan(createPrimitive(TypeKind.Uint8)), loc);
 	assert spanSources(view, null).length == 0;
 }

@@ -8,6 +8,12 @@ import { Math, ceil, floor, round } from "../math";
 
 when (c) {
 	extern function cMemset(p: Ptr<uint8>, value: int32, size: uint64): Ptr<uint8> from "memset";
+
+	@inline
+	function viewData(payload: Span<uint8>, byteStart: int64): Ptr<uint8> {
+		const first = (payload as Ptr<void>) as Ptr<uint8>;
+		return payload.length == 0 ? first : first + byteStart;
+	}
 }
 
 // A `fill` loop counts in int64: with a number index clang emits a store per element instead of
@@ -154,6 +160,7 @@ export class TypedArray<T> {
 	store: ArrayBuffer | null;
 	readonly byteStart: int64;
 	readonly count: int64;
+	private readonly data: Ptr<uint8>;
 
 	@inline
 	constructor(own: Vec<uint8>, store: ArrayBuffer | null, byteOffset: number, length: number) {
@@ -163,6 +170,13 @@ export class TypedArray<T> {
 		this.store = store;
 		this.byteStart = byteOffset as int64;
 		this.count = length as int64;
+		when (raiser) {
+		} else {
+			when (c) {
+				if (held == null) this.data = viewData(this.own, this.byteStart);
+				else this.data = viewData(held.bytes, this.byteStart);
+			}
+		}
 	}
 
 	get byteOffset(): number { return this.byteStart as number; }
