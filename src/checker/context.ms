@@ -857,13 +857,21 @@ export function filterExtsByReceiverType(exts: ExtensionMethod[], objType: Type 
 	for (let depth = 0; level.length > 0 && depth < 64; depth += 1) {
 		for (const cur of level) {
 			for (const ext of exts) {
-				if (results.indexOf(ext) < 0 && isReceiverMatch(ext, cur)) results.push(ext);
+				if (results.indexOf(ext) < 0 && isReceiverMatch(ext, cur) && !receivesAsView(ext, cur)) results.push(ext);
 			}
 		}
 		if (results.length > 0) return results;
 		level = parentLevel(level);
 	}
+	for (const ext of exts) {
+		if (isReceiverMatch(ext, objType)) results.push(ext);
+	}
 	return results;
+}
+
+function receivesAsView(ext: ExtensionMethod, obj: Type | null): boolean {
+	const formal = extReceiverFormal(ext);
+	return formal != null && formal.kind == TypeKind.Span && obj != null && addressed(withoutReadonlyView(obj)).kind != TypeKind.Span;
 }
 
 export function hasAccessor(ctx: CheckerContext, objType: Type, routineName: string): boolean {

@@ -67,3 +67,21 @@ test "an array receiver resolves its extension" {
 	const xs: number[] = [1, 2, 3];
 	assert xs.total() == 6;
 }
+
+function seek(this b: Buffer, value: number, at: number = 0): string { return `buffer ${value} ${at}`; }
+function seek(this s: Readonly<Span<uint8>>, value: uint8, at: int32 = 0): string { return `view ${value} ${at}`; }
+
+test "a Buffer takes its own extension over one it reaches only as a Span, whatever the argument types" {
+	const bytes = Buffer.alloc(4);
+	const plain = new Uint8Array(4);
+	const array: uint8[] = [1, 2];
+	const v: uint8 = 2;
+	const k: int32 = -1;
+	const n: number = -1;
+	assert bytes.seek(v, k) == "buffer 2 -1";
+	assert bytes.seek(2, k) == "buffer 2 -1";
+	assert bytes.seek(2, n) == "buffer 2 -1";
+	assert bytes.seek(2) == "buffer 2 0";
+	assert plain.seek(v, k) == "view 2 -1";
+	assert array.seek(v, k) == "view 2 -1";
+}
