@@ -94,15 +94,11 @@ for cmd in msc zip; do
 done
 
 # Every target, native or cross, compiles with msc's prepared bundle; one whose runtime the bundle lacks is refused
-# here, before any build, rather than failing halfway through the list.
+# here, before any build, rather than failing halfway through the list. The bundle is the one msc selects, asked of msc.
 bundle_root() {
-    if [ -n "${MSC_NATIVE_TOOLCHAIN:-}" ]; then printf '%s' "$MSC_NATIVE_TOOLCHAIN"; return; fi
-    local dir
-    dir="$(cd "$(dirname "$(readlink -f "$(command -v msc)")")" && pwd)"
-    while [ "$dir" != "/" ]; do
-        if [ -e "$dir/std/core/system/index.ms" ]; then printf '%s/msc-toolchain' "$dir"; return; fi
-        dir="$(dirname "$dir")"
-    done
+    local resource
+    resource="$(msc cc -print-resource-dir </dev/null)" || return 1
+    printf '%s' "${resource%/lib/clang/*}"
 }
 
 bundle_runtime_config() {
@@ -116,9 +112,9 @@ bundle_runtime_config() {
     esac
 }
 
-BUNDLE="$(bundle_root)"
+BUNDLE="$(bundle_root)" || { echo "error: no prepared toolchain bundle: msc selects none (msc cc -print-resource-dir failed)"; exit 1; }
 if [ -z "$BUNDLE" ] || [ ! -d "$BUNDLE/runtime" ]; then
-    echo "error: no prepared toolchain bundle at '${BUNDLE:-<none>}' (msc-toolchain beside msc's runtime directory, or MSC_NATIVE_TOOLCHAIN)"
+    echo "error: no prepared toolchain bundle at '${BUNDLE:-<none>}' (the one msc selects)"
     exit 1
 fi
 for t in "${TARGETS[@]}"; do

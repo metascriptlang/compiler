@@ -6,15 +6,22 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 repo="$tmp/repo"
 install="$tmp/install with spaces"
-bundle="$install/msc-toolchain"
+bundle="$install/toolchains/pinned"
+guess="$install/msc-toolchain"
 override="$tmp/explicit bundle"
 trace="$tmp/compiler-called"
-mkdir -p "$repo/tools" "$repo/src/compiler" "$install/bin" "$install/std/core/system"
+mkdir -p "$repo/tools" "$repo/src/compiler" "$install/bin" "$guess/runtime" "$install/std/core/system"
 cp "$source_script" "$repo/tools/release.sh"
-printf 'export const VERSION = "0.0.0";\n' > "$repo/src/compiler/usage.ms"
 : > "$install/std/core/system/index.ms"
+printf 'export const VERSION = "0.0.0";\n' > "$repo/src/compiler/usage.ms"
 cat > "$install/bin/msc" <<'SH'
 #!/bin/sh
+if [ "$1 $2" = "cc -print-resource-dir" ]; then
+    selected="${MSC_NATIVE_TOOLCHAIN:-$SELECTED}"
+    [ -d "$selected" ] || { echo "native toolchain: not installed" >&2; exit 1; }
+    printf '%s/lib/clang/23\n' "$selected"
+    exit 0
+fi
 printf '%s\n' "$*" > "$TRACE"
 exit 91
 SH
@@ -22,7 +29,7 @@ for tool in zip gtar; do
     printf '#!/bin/sh\nexit 0\n' > "$install/bin/$tool"
 done
 chmod +x "$install/bin/msc" "$install/bin/zip" "$install/bin/gtar"
-export PATH="$install/bin:$PATH" TRACE="$trace"
+export PATH="$install/bin:$PATH" TRACE="$trace" SELECTED="$bundle"
 bad=0
 checks=0
 check() {
