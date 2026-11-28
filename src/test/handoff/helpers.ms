@@ -96,3 +96,13 @@ export function hasWarning(src: string, needle: string): boolean {
 	}
 	return false;
 }
+
+// ===== `satisfies` programs and the words their refusals carry =====
+
+export const SHAPE = "type Kind = \"circle\" | \"square\";\ninterface Shape { kind: Kind; size: number }\n";
+export const ITEM = "type Item = { id: string | number; label: string | null };\n";
+export const ITEM_VALUE = ITEM + "const it = { id: 7, label: \"x\" } satisfies Item;\n";
+export const WRITE_BACK = "the target can write it back";
+export const READONLY_PARAM = "declare the parameter Readonly<";
+export const NO_WRITE_THROUGH = "cannot write through Readonly<";
+export const NEVER_CONVERTS_BACK = "a read-only view never converts back";

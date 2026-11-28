@@ -311,3 +311,8 @@ import "./genericDefaultMacro";
 import "./ptrEscapeCall";
 import "./classUnionMethod";
 import "./readonlyDataDecision";
+import "./satisfiesFreshLiteralSlot";
+import "./satisfiesRecordTarget";
+import "./satisfiesHeldMembers";
+import "./satisfiesKeptValueCalls";
+import "./outRefUnionArgument";
