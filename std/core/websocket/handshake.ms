@@ -17,31 +17,32 @@ export const WS_MAGIC_GUID: string = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 // RFC 6455 §4.1 mandates protocol version 13.
 export const WS_VERSION: string = "13";
 
-// ===== URL parsing — minimal ws:// only =====
+// ===== URL parsing — ws:// and wss:// =====
 
 export interface WsUrl {
 	host: string;
-	port: int32;          // defaults: 80 for ws://
+	port: int32;          // defaults: 80 for ws://, 443 for wss://
 	path: string;         // includes query if any; defaults to "/"
-	secure: boolean;      // wss:// flag; v0 only supports ws:// (secure=false)
+	secure: boolean;      // wss://: the upgrade runs over TLS
 }
 
-// Parse a `ws://host[:port][/path][?query]` URL. Pure string scanning — no
-// regex, no allocations beyond slices. Out of scope: `wss://` (returns an
-// error so callers don't accidentally send plain-text upgrades to TLS hosts).
+function defaultPort(secure: boolean): int32 {
+	return secure ? 443 : 80;
+}
+
+// Parse a `ws[s]://host[:port][/path][?query]` URL. Pure string scanning — no
+// regex, no allocations beyond slices.
 export function parseWsUrl(url: string): Result<WsUrl, WsError> {
 	const lower = url.toLowerCase();
-	let scheme = "";
+	let secure = false;
 	let rest = "";
 	if (lower.startsWith("ws://")) {
-		scheme = "ws";
 		rest = url.slice(5, url.length);
 	} else if (lower.startsWith("wss://")) {
-		// Reject for v0 — TLS not in scope, and we don't want to silently
-		// downgrade to plain text.
-		return Result.err(wsInvalidUrl("wss:// not supported in v0 — use ws://"));
+		secure = true;
+		rest = url.slice(6, url.length);
 	} else {
-		return Result.err(wsInvalidUrl("URL must start with ws:// — got: " + url));
+		return Result.err(wsInvalidUrl("URL must start with ws:// or wss:// — got: " + url));
 	}
 
 	// Split host[:port] from /path. IPv6 hosts arrive as `[::1]:8080/path`
@@ -68,7 +69,7 @@ export function parseWsUrl(url: string): Result<WsUrl, WsError> {
 	// host from port. The bracket-stripped form is what TCP connect()
 	// expects (e.g. "::1" not "[::1]").
 	let host = hostPart;
-	let port: int32 = 80;
+	let port = defaultPort(secure);
 	if (hostPart.startsWith("[")) {
 		const close = hostPart.indexOf("]");
 		if (close < 0) {
@@ -98,7 +99,7 @@ export function parseWsUrl(url: string): Result<WsUrl, WsError> {
 		}
 	}
 
-	return Result.ok({ host: host, port: port, path: path, secure: scheme == "wss" });
+	return Result.ok({ host: host, port: port, path: path, secure: secure });
 }
 
 // indexOf(needle, fromIndex) — std/core/string only exposes a no-args indexOf
@@ -232,7 +233,7 @@ export function buildUpgradeRequest(
 	extraHeaders: string[],
 ): string {
 	let hostHeader = url.host;
-	if (url.port != 80) {
+	if (url.port != defaultPort(url.secure)) {
 		hostHeader = url.host + ":" + url.port.toString();
 	}
 
@@ -555,9 +556,18 @@ test "parseWsUrl with path and query" {
 	assert r.value.path == "/sub?room=42";
 }
 
-test "parseWsUrl rejects wss://" {
-	const r = parseWsUrl("wss://example.com");
-	assert !r.ok;
+test "parseWsUrl wss:// defaults to port 443 and keeps an explicit port" {
+	const r = parseWsUrl("WSS://example.com/sub?room=42");
+	assert r.ok;
+	assert r.value.secure;
+	assert r.value.host == "example.com";
+	assert r.value.port == 443;
+	assert r.value.path == "/sub?room=42";
+	const p = parseWsUrl("wss://[::1]:8443");
+	assert p.ok;
+	assert p.value.secure;
+	assert p.value.host == "::1";
+	assert p.value.port == 8443;
 }
 
 test "parseWsUrl rejects http://" {
@@ -645,6 +655,15 @@ test "buildUpgradeRequest omits :80 in Host header" {
 	const req = buildUpgradeRequest(url, "K", subs, extras);
 	assert req.indexOf("Host: example.com\r\n") >= 0;
 	assert req.indexOf("Host: example.com:80") < 0;
+}
+
+test "buildUpgradeRequest omits :443 in a wss Host header and keeps :80" {
+	const subs: string[] = [];
+	const extras: string[] = [];
+	const tls: WsUrl = { host: "example.com", port: 443 as int32, path: "/", secure: true };
+	assert buildUpgradeRequest(tls, "K", subs, extras).indexOf("Host: example.com\r\n") >= 0;
+	const tlsOn80: WsUrl = { host: "example.com", port: 80 as int32, path: "/", secure: true };
+	assert buildUpgradeRequest(tlsOn80, "K", subs, extras).indexOf("Host: example.com:80\r\n") >= 0;
 }
 
 test "buildUpgradeRequest single subprotocol" {

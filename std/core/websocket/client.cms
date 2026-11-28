@@ -1,13 +1,14 @@
 // WebSocket Client — RFC 6455.
 //
-// Async-first client over plain TCP (`ws://`). TLS (`wss://`) is out of scope
-// for v0. Synchronous wrappers are provided for tests / simple scripts.
+// Async-first client over plain TCP (`ws://`) or TLS (`wss://`, std/crypto/tls
+// with the default trust roots, as fetch uses). Synchronous wrappers are
+// provided for tests / simple scripts.
 //
 // Layered design:
 //   ./frame      — pure-MS frame parser/builder (uint8[] bytes)
 //   ./handshake  — pure-MS HTTP/1.1 upgrade builder + 101 response parser
 //   ./errors     — WsError + classification
-//   THIS FILE    — wires the layers into std/net + std/crypto and surfaces a
+//   THIS FILE    — wires the layers into std/net + std/crypto/tls and surfaces a
 //                  user-facing API: connect / sendText / sendBinary / recv / close
 //
 // All inbound bytes are accumulated in `WsClient._rxBuf` (uint8[]) and parsed
@@ -21,6 +22,12 @@ import {
 	connect as netConnect, close as netClose, createSocket, setTimeout as netSetTimeout,
 	send as netSend, recv as netRecv, recvTimedOut, recvAsync, sendAsync,
 } from "std/net";
+import {
+	tlsConnect, tlsConnectAsync, tlsConnectTimeoutOperation, TlsConnection,
+	read as tlsRead, write as tlsWrite, readAsync as tlsReadAsync, writeAsync as tlsWriteAsync, close as tlsClose,
+} from "std/crypto/tls";
+import { CryptoError } from "std/crypto/errors";
+import { ByteInput } from "../buffer/bytes";
 
 import {
 	OPCODE_TEXT, OPCODE_BINARY, OPCODE_CLOSE,
@@ -29,11 +36,11 @@ import {
 } from "./frame";
 
 import {
-	parseWsUrl, makeClientKey, deriveAcceptKey, buildUpgradeRequest, parse101Response,
+	WsUrl, parseWsUrl, makeClientKey, deriveAcceptKey, buildUpgradeRequest, parse101Response,
 } from "./handshake";
 
 import {
-	WsError, wsConnectionFailed, wsHandshakeFailed, wsProtocolError,
+	WsError, WsErrorKind, wsConnectionFailed, wsHandshakeFailed, wsProtocolError,
 	wsPayloadTooLarge, wsClosed, wsTimeout, wsSocketError, wsInternalError,
 } from "./errors";
 
@@ -43,9 +50,16 @@ import {
 	appendBytes, sliceBytes, findCRLFCRLF,
 } from "./state";
 
+// The connection's byte stream: the socket itself for ws://, a TLS connection over it for wss://.
+interface WsStream {
+	fd: int32;
+	tls: TlsConnection | null;
+}
+
 export interface WsClient {
 	fd: int32;
 	state: WsState;
+	_stream: WsStream;
 	subprotocol: string;     // server-negotiated subprotocol; "" if none
 	_rxBuf: uint8[];        // accumulator for inbound bytes across recv() calls
 	_rxStart: int32;         // offset into _rxBuf — bytes [0.._rxStart) already consumed
@@ -91,6 +105,48 @@ export function bytesToString(arr: uint8[]): string {
 	return msStringNew(wireBytes(arr) as cstring, arr.length as int64);
 }
 
+// ===== Stream =====
+
+async function streamSend<D extends ByteInput>(stream: WsStream, data: D): Promise<int32> {
+	const tls = stream.tls;
+	if (tls != null) return await tls.tlsWriteAsync(data);
+	return await sendAsync(stream.fd, data);
+}
+
+function streamSendSync<D extends ByteInput>(stream: WsStream, data: D): int32 {
+	const tls = stream.tls;
+	if (tls != null) return tls.tlsWrite(data);
+	return netSend(stream.fd, data);
+}
+
+async function streamRecv(stream: WsStream, maxBytes: int32): Promise<Buffer> {
+	const tls = stream.tls;
+	if (tls != null) return await tls.tlsReadAsync(maxBytes);
+	return await recvAsync(stream.fd, maxBytes);
+}
+
+function streamRecvSync(stream: WsStream, maxBytes: int32): Buffer {
+	const tls = stream.tls;
+	if (tls != null) return tls.tlsRead(maxBytes);
+	return netRecv(stream.fd, maxBytes);
+}
+
+// Why a receive that returned nothing ended; `socketTimedOut` is the plain socket's own answer. A Timeout
+// leaves the connection open, as a timed-out socket receive does.
+function receiveEnded(stream: WsStream, socketTimedOut: boolean): WsError {
+	const tls = stream.tls;
+	if (tls == null) return socketTimedOut ? wsTimeout("receive timed out") : wsClosed("connection closed by peer");
+	if (tls.timedOut) return wsTimeout("receive timed out");
+	if (tls.lastError != "") return wsSocketError(tls.lastError);
+	return wsClosed("connection closed by peer");
+}
+
+function streamClose(stream: WsStream): void {
+	const tls = stream.tls;
+	if (tls != null) tls.tlsClose();
+	else netClose(stream.fd);
+}
+
 // ===== State helpers =====
 
 function stateName(s: WsState): string {
@@ -121,7 +177,7 @@ function compactRxBuf(ws: WsClient): void {
 // The OS hands a freed descriptor's number to the next socket, so the fd is
 // freed only when the connection is Closed and no operation awaits it.
 function releaseIfIdle(ws: WsClient): void {
-	if (ws.state == WsState.Closed && ws._inFlight == 0) netClose(ws.fd);
+	if (ws.state == WsState.Closed && ws._inFlight == 0) streamClose(ws._stream);
 }
 
 function markClosed(ws: WsClient): void {
@@ -167,7 +223,7 @@ async function sendFrameAsync(ws: WsClient, opcode: int32, payload: uint8[]): Pr
 	const wireResult = buildAndMaskFrame(opcode, true, payload);
 	if (!wireResult.ok) return Result.err(wireResult.error);
 	ws._inFlight += 1;
-	const sent = await sendAsync(ws.fd, wireResult.value);
+	const sent = await streamSend(ws._stream, wireResult.value);
 	ws._inFlight -= 1;
 	releaseIfIdle(ws);
 	if (sent < 0) return Result.err(wsSocketError("send failed"));
@@ -183,7 +239,7 @@ function sendFrameSync(ws: WsClient, opcode: int32, payload: Readonly<Span<uint8
 	}
 	const wireResult = buildAndMaskFrame(opcode, true, payload);
 	if (!wireResult.ok) return Result.err(wireResult.error);
-	const sent = netSend(ws.fd, wireResult.value);
+	const sent = streamSendSync(ws._stream, wireResult.value);
 	if (sent < 0) return Result.err(wsSocketError("send failed"));
 	return Result.ok(null);
 }
@@ -214,6 +270,11 @@ export function sendBinarySync(this ws: WsClient, payload: Readonly<Span<uint8>>
 // After close() the connection is Closing: data frames are dropped and a
 // ping still gets its pong (RFC 6455 §5.5.2) until the peer's Close, which
 // is not echoed because this side sent the first one.
+
+function receiveFailed(ws: WsClient, error: WsError): WsError {
+	if (error.kind != WsErrorKind.Timeout) markClosed(ws);
+	return error;
+}
 
 function closedRecv(): Result<WsMessage, WsError> {
 	return Result.err(wsClosed("recv on Closed connection"));
@@ -248,11 +309,8 @@ async function receiveFrames(ws: WsClient): Promise<Result<WsMessage, WsError>> 
 		}
 
 		if (r.value.needMore) {
-			const chunk = await recvAsync(ws.fd, 16384);
-			if (chunk.length == 0) {
-				markClosed(ws);
-				return Result.err(wsClosed("connection closed by peer"));
-			}
+			const chunk = await streamRecv(ws._stream, 16384);
+			if (chunk.length == 0) return Result.err(receiveFailed(ws, receiveEnded(ws._stream, false)));
 			appendBytes(ws._rxBuf, chunk);
 			continue;
 		}
@@ -301,12 +359,8 @@ export function recvSync(this ws: WsClient): Result<WsMessage, WsError> {
 		}
 
 		if (r.value.needMore) {
-			const chunk = netRecv(ws.fd, 16384);
-			if (chunk.length == 0 && recvTimedOut()) return Result.err(wsTimeout("receive timed out"));
-			if (chunk.length == 0) {
-				markClosed(ws);
-				return Result.err(wsClosed("connection closed by peer"));
-			}
+			const chunk = streamRecvSync(ws._stream, 16384);
+			if (chunk.length == 0) return Result.err(receiveFailed(ws, receiveEnded(ws._stream, recvTimedOut())));
 			appendBytes(ws._rxBuf, chunk);
 			continue;
 		}
@@ -383,45 +437,45 @@ export interface HandshakeRead {
 	postHeaderBytes: uint8[];  // any frame bytes that arrived in the same recv chunk
 }
 
-async function readUntilHeaderEndAsync(fd: int32): Promise<Result<HandshakeRead, WsError>> {
+// The response head is whole once `bytes` holds CRLF CRLF; null while more is needed.
+function headerEnd(bytes: uint8[]): Result<HandshakeRead, WsError> | null {
+	const sep = findCRLFCRLF(bytes);
+	if (sep >= 0) {
+		const headerBytes = sliceBytes(bytes, 0, sep + 4);
+		const postBytes = sliceBytes(bytes, sep + 4, bytes.length);
+		return Result.ok({ headers: bytesToString(headerBytes), postHeaderBytes: postBytes });
+	}
+	if (bytes.length > HANDSHAKE_HEADER_CAP) {
+		return Result.err(wsHandshakeFailed("response headers exceeded " + HANDSHAKE_HEADER_CAP.toString() + " bytes"));
+	}
+	return null;
+}
+
+function handshakeEnded(stream: WsStream): WsError {
+	const ended = receiveEnded(stream, false);
+	return ended.kind == WsErrorKind.Closed ? wsHandshakeFailed("connection closed during handshake") : ended;
+}
+
+async function readUntilHeaderEndAsync(stream: WsStream): Promise<Result<HandshakeRead, WsError>> {
 	let bytes: uint8[] = [];
 	while (true) {
-		const chunk = await recvAsync(fd, HANDSHAKE_RECV_BUF);
-		if (chunk.length == 0) {
-			return Result.err(wsHandshakeFailed("connection closed during handshake"));
-		}
+		const chunk = await streamRecv(stream, HANDSHAKE_RECV_BUF);
+		if (chunk.length == 0) return Result.err(handshakeEnded(stream));
 		appendBytes(bytes, chunk);
-		const sep = findCRLFCRLF(bytes);
-		if (sep >= 0) {
-			const headerBytes = sliceBytes(bytes, 0, sep + 4);
-			const postBytes = sliceBytes(bytes, sep + 4, bytes.length);
-			return Result.ok({ headers: bytesToString(headerBytes), postHeaderBytes: postBytes });
-		}
-		if (bytes.length > HANDSHAKE_HEADER_CAP) {
-			return Result.err(wsHandshakeFailed("response headers exceeded " + HANDSHAKE_HEADER_CAP.toString() + " bytes"));
-		}
+		const read = headerEnd(bytes);
+		if (read != null) return read;
 	}
-	const empty: uint8[] = [];
 	return Result.err(wsHandshakeFailed("unreachable"));
 }
 
-function readUntilHeaderEndSync(fd: int32): Result<HandshakeRead, WsError> {
+function readUntilHeaderEndSync(stream: WsStream): Result<HandshakeRead, WsError> {
 	let bytes: uint8[] = [];
 	while (true) {
-		const chunk = netRecv(fd, HANDSHAKE_RECV_BUF);
-		if (chunk.length == 0) {
-			return Result.err(wsHandshakeFailed("connection closed during handshake"));
-		}
+		const chunk = streamRecvSync(stream, HANDSHAKE_RECV_BUF);
+		if (chunk.length == 0) return Result.err(handshakeEnded(stream));
 		appendBytes(bytes, chunk);
-		const sep = findCRLFCRLF(bytes);
-		if (sep >= 0) {
-			const headerBytes = sliceBytes(bytes, 0, sep + 4);
-			const postBytes = sliceBytes(bytes, sep + 4, bytes.length);
-			return Result.ok({ headers: bytesToString(headerBytes), postHeaderBytes: postBytes });
-		}
-		if (bytes.length > HANDSHAKE_HEADER_CAP) {
-			return Result.err(wsHandshakeFailed("response headers exceeded " + HANDSHAKE_HEADER_CAP.toString() + " bytes"));
-		}
+		const read = headerEnd(bytes);
+		if (read != null) return read;
 	}
 	return Result.err(wsHandshakeFailed("unreachable"));
 }
@@ -432,48 +486,56 @@ function defaultConnectOptions(): ConnectOptions {
 	return { subprotocols: subs, extraHeaders: extras, recvSendTimeoutMs: 0 };
 }
 
-export async function connect(url: string, options: ConnectOptions | null = null): Promise<Result<WsClient, WsError>> {
-	const opts = options == null ? defaultConnectOptions() : options;
-
-	const u = parseWsUrl(url);
-	if (!u.ok) return Result.err(u.error);
-	const wsUrl = u.value;
-
+// The TCP connection a ws:// URL names, with the receive and send timeout set.
+function plainStream(url: WsUrl, timeoutMs: int32): Result<WsStream, WsError> {
 	const fd = createSocket();
 	if (fd < 0) return Result.err(wsConnectionFailed("socket() failed"));
-	if (opts.recvSendTimeoutMs > 0) netSetTimeout(fd, opts.recvSendTimeoutMs);
-
-	if (netConnect(fd, wsUrl.host, wsUrl.port) < 0) {
+	if (timeoutMs > 0) netSetTimeout(fd, timeoutMs);
+	if (netConnect(fd, url.host, url.port) < 0) {
 		netClose(fd);
-		return Result.err(wsConnectionFailed("connect to " + wsUrl.host + ":" + wsUrl.port.toString() + " failed"));
+		return Result.err(wsConnectionFailed("connect to " + url.host + ":" + url.port.toString() + " failed"));
 	}
+	return Result.ok({ fd: fd, tls: null });
+}
 
+// A refused certificate, a failed handshake or a connect that ran out, as fetch reports them.
+function tlsRefused(url: WsUrl, error: CryptoError): WsError {
+	const message = `TLS to ${url.host}:${url.port} failed: ${error.message}`;
+	return error.operation == tlsConnectTimeoutOperation ? wsTimeout(message) : wsConnectionFailed(message);
+}
+
+function tlsStream(conn: TlsConnection): WsStream {
+	return { fd: conn._transport.fd, tls: conn };
+}
+
+interface Upgrade {
+	stream: WsStream;
+	clientKey: string;
+	request: string;
+}
+
+function upgradeFor(stream: WsStream, url: WsUrl, opts: ConnectOptions): Upgrade {
 	const clientKey = makeClientKey();
-	const expectedAccept = deriveAcceptKey(clientKey);
-	const req = buildUpgradeRequest(wsUrl, clientKey, opts.subprotocols, opts.extraHeaders);
+	return { stream: stream, clientKey: clientKey, request: buildUpgradeRequest(url, clientKey, opts.subprotocols, opts.extraHeaders) };
+}
 
-	const sent = await sendAsync(fd, req);
-	if (sent < 0) {
-		netClose(fd);
-		return Result.err(wsSocketError("failed to send upgrade request"));
+// The open client once the server answered the upgrade; the stream is closed when it did not.
+function upgraded(upgrade: Upgrade, response: Result<HandshakeRead, WsError>): Result<WsClient, WsError> {
+	const stream = upgrade.stream;
+	if (!response.ok) {
+		streamClose(stream);
+		return Result.err(response.error);
 	}
-
-	const rawResult = await readUntilHeaderEndAsync(fd);
-	if (!rawResult.ok) {
-		netClose(fd);
-		return Result.err(rawResult.error);
-	}
-	const raw = rawResult.value;
-
-	const parsed = parse101Response(raw.headers, expectedAccept);
+	const raw = response.value;
+	const parsed = parse101Response(raw.headers, deriveAcceptKey(upgrade.clientKey));
 	if (!parsed.ok) {
-		netClose(fd);
+		streamClose(stream);
 		return Result.err(parsed.error);
 	}
-
 	return Result.ok({
-		fd: fd,
+		fd: stream.fd,
 		state: WsState.Open,
+		_stream: stream,
 		subprotocol: parsed.value.subprotocol,
 		_rxBuf: raw.postHeaderBytes,
 		_rxStart: 0,
@@ -483,6 +545,34 @@ export async function connect(url: string, options: ConnectOptions | null = null
 	});
 }
 
+function requestNotSent(stream: WsStream): Result<WsClient, WsError> {
+	streamClose(stream);
+	return Result.err(wsSocketError("failed to send upgrade request"));
+}
+
+export async function connect(url: string, options: ConnectOptions | null = null): Promise<Result<WsClient, WsError>> {
+	const opts = options == null ? defaultConnectOptions() : options;
+
+	const u = parseWsUrl(url);
+	if (!u.ok) return Result.err(u.error);
+	const wsUrl = u.value;
+
+	let stream: WsStream;
+	if (wsUrl.secure) {
+		const opened = await tlsConnectAsync(wsUrl.host, wsUrl.port, { timeoutMs: opts.recvSendTimeoutMs });
+		if (!opened.ok) return Result.err(tlsRefused(wsUrl, opened.error));
+		stream = tlsStream(opened.value);
+	} else {
+		const opened = plainStream(wsUrl, opts.recvSendTimeoutMs);
+		if (!opened.ok) return Result.err(opened.error);
+		stream = opened.value;
+	}
+
+	const upgrade = upgradeFor(stream, wsUrl, opts);
+	if (await streamSend(stream, upgrade.request) < 0) return requestNotSent(stream);
+	return upgraded(upgrade, await readUntilHeaderEndAsync(stream));
+}
+
 export function connectSync(url: string, options: ConnectOptions | null = null): Result<WsClient, WsError> {
 	const opts = options == null ? defaultConnectOptions() : options;
 
@@ -490,48 +580,20 @@ export function connectSync(url: string, options: ConnectOptions | null = null):
 	if (!u.ok) return Result.err(u.error);
 	const wsUrl = u.value;
 
-	const fd = createSocket();
-	if (fd < 0) return Result.err(wsConnectionFailed("socket() failed"));
-	if (opts.recvSendTimeoutMs > 0) netSetTimeout(fd, opts.recvSendTimeoutMs);
-
-	if (netConnect(fd, wsUrl.host, wsUrl.port) < 0) {
-		netClose(fd);
-		return Result.err(wsConnectionFailed("connect to " + wsUrl.host + ":" + wsUrl.port.toString() + " failed"));
+	let stream: WsStream;
+	if (wsUrl.secure) {
+		const opened = tlsConnect(wsUrl.host, wsUrl.port, { timeoutMs: opts.recvSendTimeoutMs });
+		if (!opened.ok) return Result.err(tlsRefused(wsUrl, opened.error));
+		stream = tlsStream(opened.value);
+	} else {
+		const opened = plainStream(wsUrl, opts.recvSendTimeoutMs);
+		if (!opened.ok) return Result.err(opened.error);
+		stream = opened.value;
 	}
 
-	const clientKey = makeClientKey();
-	const expectedAccept = deriveAcceptKey(clientKey);
-	const req = buildUpgradeRequest(wsUrl, clientKey, opts.subprotocols, opts.extraHeaders);
-
-	const sentN = netSend(fd, req);
-	if (sentN < 0) {
-		netClose(fd);
-		return Result.err(wsSocketError("failed to send upgrade request"));
-	}
-
-	const rawResult = readUntilHeaderEndSync(fd);
-	if (!rawResult.ok) {
-		netClose(fd);
-		return Result.err(rawResult.error);
-	}
-	const raw = rawResult.value;
-
-	const parsed = parse101Response(raw.headers, expectedAccept);
-	if (!parsed.ok) {
-		netClose(fd);
-		return Result.err(parsed.error);
-	}
-
-	return Result.ok({
-		fd: fd,
-		state: WsState.Open,
-		subprotocol: parsed.value.subprotocol,
-		_rxBuf: raw.postHeaderBytes,
-		_rxStart: 0,
-		_frag: newFragState(),
-		_receiving: false,
-		_inFlight: 0,
-	});
+	const upgrade = upgradeFor(stream, wsUrl, opts);
+	if (streamSendSync(stream, upgrade.request) < 0) return requestNotSent(stream);
+	return upgraded(upgrade, readUntilHeaderEndSync(stream));
 }
 
 test "bytesToString keeps frame bytes that are not UTF-8" {
