@@ -63,6 +63,11 @@ export function checkPointerAddress(ctx: CheckerContext, node: Node, expr: Node,
 			+ ": a closure carries an environment, which a C pointer cannot hold; cast a module-level function instead", expr.location.line, expr.location.column);
 		return;
 	}
+	if (source != null && dest != null && (source.kind == TypeKind.Ptr || source.kind == TypeKind.Null) && dest.kind == TypeKind.Function && dest.callConv == CallingConvention.CcClosure) {
+		addError(ctx, "cannot cast " + typeDisplayName(source) + " to " + typeDisplayName(target)
+			+ ": a closure carries an environment, which a C pointer does not hold; cast to CFunction<...> of that function type to call a C function pointer", expr.location.line, expr.location.column);
+		return;
+	}
 	if (source != null && dest != null && dest.kind == TypeKind.Span && dest.typeReturn != null) {
 		let view = source;
 		if (view.kind == TypeKind.Ref && view.typeReturn != null) view = peelTransparentInstance(view.typeReturn);

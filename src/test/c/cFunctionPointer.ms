@@ -177,3 +177,51 @@ test "C: a routine passed to a sink parameter of a header's function pointer sta
 	assert !c.startsWith("ERROR"), c;
 	assert !c.contains("msClosure){ .fn = (void*)twice"), c;
 }
+
+const CFN = "type Unary = CFunction<(n: int32) => int32>;\nextern function corpusApply(f: Unary, x: int32): int32;\nfunction twice(n: int32): int32 { return n * 2; }\n";
+
+test "C: a module-level function reaches a CFunction<F> extern parameter as its C symbol" {
+	const c = compileC(CFN + "console.log(corpusApply(twice, 4));\nconst u: Unary = twice;\nconsole.log(u(5));\n");
+	assert !c.startsWith("ERROR"), c;
+	assert c.contains("typedef int32_t(*msFnPtr_"), c;
+	assert !c.contains("msClosure){ .fn = (void*)twice"), c;
+}
+
+test "C: a CFunction<F> | null struct field is a nullable C function pointer with no hook" {
+	const c = compileC(CFN + "struct Slot { f: Unary | null; k: int32; }\nlet s: Slot = { f: twice, k: 1 };\nconst had = s.f !== null ? s.f(2) : 0;\ns.f = null;\nconsole.log(had, s.f === null);\n");
+	assert !c.startsWith("ERROR"), c;
+	assert !c.contains("Maybe_fn"), c;
+	assert !c.contains("msPtrWasMoved"), c;
+	assert !c.contains("msDecref"), c;
+}
+
+test "C: a Ptr<void> cast to CFunction<F> is a C cast and a call" {
+	const c = compileC(CFN + "export function call(p: Ptr<void>): int32 { return (p as Unary)(3); }\n");
+	assert !c.startsWith("ERROR"), c;
+	assert c.contains("((msFnPtr_"), c;
+	assert c.contains("p_p0)(3)"), c;
+}
+
+test "C: a Ptr<void> cast to a closure type is refused" {
+	const c = compileC(CFN + "function call(p: Ptr<void>): int32 { return (p as (n: int32) => int32)(3); }\n");
+	assert c.startsWith("ERROR"), c;
+	assert c.contains("a closure carries an environment, which a C pointer does not hold"), c;
+}
+
+test "C: CFunction of a type that is not a function is refused" {
+	const c = compileC("type Bad = CFunction<int32>;\nconst b: Bad = 1;\n");
+	assert c.startsWith("ERROR"), c;
+	assert c.contains("CFunction<F> takes a function type, got 'int32'"), c;
+}
+
+test "C: a capturing lambda into a CFunction<F> parameter is refused" {
+	const c = compileC(CFN + "let bias: int32 = 1;\ncorpusApply((n: int32): int32 => n + bias, 1);\n");
+	assert c.startsWith("ERROR"), c;
+	assert c.contains("'corpusApply' parameter 'f' is a C function pointer"), c;
+}
+
+test "C: a closure binding into a CFunction<F> binding is refused" {
+	const c = compileC(CFN + "const c: (n: int32) => int32 = twice;\nconst u: Unary = c;\n");
+	assert c.startsWith("ERROR"), c;
+	assert c.contains("is not assignable to a C function pointer"), c;
+}

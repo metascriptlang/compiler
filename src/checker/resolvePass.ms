@@ -123,9 +123,12 @@ function settleForwardTypes(): void {
 			continue;
 		}
 		_forwardWraps.splice(w, 1);
-		const settled = entry.wrap == AnnotationWrap.Owned
-			? ownedAnnotationOf(entry.ctx, entry.inner, entry.line, entry.col)
-			: unownedAnnotationOf(entry.ctx, entry.inner, entry.line, entry.col);
+		const settled = match (entry.wrap) {
+			AnnotationWrap.Owned => ownedAnnotationOf(entry.ctx, entry.inner, entry.line, entry.col),
+			AnnotationWrap.Unowned => unownedAnnotationOf(entry.ctx, entry.inner, entry.line, entry.col),
+			AnnotationWrap.CFunction => cFunctionAnnotationOf(entry.ctx, entry.inner, entry.line, entry.col),
+			_ => { throw new Error(`internal: no deferred wrap for ${entry.wrap}`); },
+		};
 		assignType(entry.target, settled);
 	}
 	let i = 0;
@@ -989,6 +992,7 @@ enum AnnotationWrap {
 	Unowned,
 	Readonly,
 	ReadonlyArray,
+	CFunction,
 }
 
 struct AnnotationLayer { wrap: AnnotationWrap; size: int32; inner: string; }
@@ -1052,6 +1056,16 @@ function ownedClosureOf(ctx: CheckerContext, fn: Type, line: int32, col: int32):
 		return fn;
 	}
 	return createOwned(fn);
+}
+
+function cFunctionAnnotationOf(ctx: CheckerContext, inner: Type, line: int32, col: int32): Type {
+	if (waitsOnForwardAlias(inner)) return deferWrapUntilAliasShaped(ctx, AnnotationWrap.CFunction, inner, line, col);
+	if (isUnresolvedType(inner) || inner.kind == TypeKind.Error) return inner;
+	if (inner.kind != TypeKind.Function) {
+		addError(ctx, "CFunction<F> takes a function type, got '" + typeDisplayName(inner) + "'", line, col);
+		return errorType();
+	}
+	return plainFunctionPointerType(inner);
 }
 
 function unownedAnnotationOf(ctx: CheckerContext, inner: Type, line: int32, col: int32): Type {
@@ -1128,6 +1142,7 @@ function wrapAnnotation(layer: AnnotationLayer, inner: Type, ctx: CheckerContext
 		AnnotationWrap.Unowned => unownedAnnotationOf(ctx, inner, line, col),
 		AnnotationWrap.Readonly => readonlyAnnotationOf(inner),
 		AnnotationWrap.ReadonlyArray => createReadonlyArray(inner),
+		AnnotationWrap.CFunction => cFunctionAnnotationOf(ctx, inner, line, col),
 	};
 }
 
@@ -1564,6 +1579,9 @@ function resolveLayer(text: string, ctx: CheckerContext, line: int32, col: int32
 		}
 		if (builtinHead == "Unowned" && args.length == 1) {
 			return peelAnnotation(layers, AnnotationWrap.Unowned, args[0], 0);
+		}
+		if (builtinHead == "CFunction" && args.length == 1) {
+			return peelAnnotation(layers, AnnotationWrap.CFunction, args[0], 0);
 		}
 		if (builtinHead == "Readonly" && args.length == 1) {
 			return peelAnnotation(layers, AnnotationWrap.Readonly, args[0], 0);
