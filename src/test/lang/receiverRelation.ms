@@ -11,6 +11,15 @@ function bufferSize(this b: ReceiverBuffer): number { return b.length; }
 
 function countUp(this c: ReceiverCount): int32 { return c + 1; }
 
+interface Round { kind: "round" | "oval"; r: number }
+interface Boxy { kind: "boxy" | "cube"; side: number }
+function area(this x: Readonly<Round>): number { return x.r * 3; }
+function area(this x: Readonly<Boxy>): number { return x.side * x.side; }
+
+class Counter { n = 1 }
+function bump(this c: Counter): number { return c.n + 1; }
+function total(this xs: number[]): number { let t: number = 0; for (const x of xs) t += x; return t; }
+
 test "a string literal receives a string extension" {
 	const lit = "abc";
 	assert lit.shout() == "abc!";
@@ -38,15 +47,6 @@ test "an alias of a primitive receives by its target" {
 	assert c.countUp() == 5;
 }
 
-interface Round { kind: "round" | "oval"; r: number }
-interface Boxy { kind: "boxy" | "cube"; side: number }
-function area(this x: Readonly<Round>): number { return x.r * 3; }
-function area(this x: Readonly<Boxy>): number { return x.side * x.side; }
-
-class Counter { n = 1 }
-function bump(this c: Counter): number { return c.n + 1; }
-function total(this xs: number[]): number { let t: number = 0; for (const x of xs) t += x; return t; }
-
 test "a satisfies value takes the one overload whose this its members fit" {
 	const round = { kind: "round", r: 2 } satisfies Round;
 	const boxy = { kind: "boxy", side: 4 } satisfies Boxy;
@@ -54,35 +54,16 @@ test "a satisfies value takes the one overload whose this its members fit" {
 	assert boxy.area() == 16;
 }
 
-test "a named, a class and an array receiver resolve as before" {
+test "a named-type receiver resolves its overloaded extension" {
 	const named: Boxy = { kind: "boxy", side: 3 };
-	const xs: number[] = [1, 2, 3];
 	assert named.area() == 9;
+}
+
+test "a class receiver resolves its extension" {
 	assert new Counter().bump() == 2;
+}
+
+test "an array receiver resolves its extension" {
+	const xs: number[] = [1, 2, 3];
 	assert xs.total() == 6;
-}
-
-interface Disc { kind: "round" | "oval"; r: number }
-interface DiscBase { kind: "round" | "oval" }
-function weigh(s: Readonly<Disc>): string { return "disc" + s.r; }
-function weigh(s: string): string { return "text" + s; }
-function sized(s: Readonly<Disc>): string;
-function sized(s: Readonly<DiscBase>): string;
-function sized(s: Readonly<Disc> | Readonly<DiscBase>): string { return "kind:" + s.kind; }
-
-test "an overloaded function takes a satisfies value, its copy and a named value as a single function does" {
-	const kept = { kind: "round", r: 2 } satisfies Disc;
-	const copy = kept;
-	const named: Disc = { kind: "oval", r: 3 };
-	assert weigh(kept) == "disc2";
-	assert weigh(copy) == "disc2";
-	assert weigh(named) == "disc3";
-	assert weigh("x") == "textx";
-}
-
-test "an overload set of signatures takes a satisfies value that two of them admit" {
-	const kept = { kind: "round", r: 2 } satisfies Disc;
-	const named: Disc = { kind: "oval", r: 3 };
-	assert sized(kept) == "kind:round";
-	assert sized(named) == "kind:oval";
 }

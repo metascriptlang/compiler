@@ -84,6 +84,7 @@ import "./spawnThunkValues";
 import "./spreadModuleConstAcrossThreads";
 import "./receiverText";
 import "./receiverRelation";
+import "./overloadAdmitsKeptValue";
 import "./routineFlagWords";
 import "./importedBindingShadow";
 import "./staticReceiver";
