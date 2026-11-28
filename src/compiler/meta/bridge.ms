@@ -61,7 +61,7 @@ import {
 	// JSX (compile-time only — needs round-trip through macro VM)
 	JSXElementData, JSXFragmentData, JSXTextData, JSXExpressionContainerData, JSXAttributeData, JSXSpreadAttributeData, ComputedPropertyData, SatisfiesExprData, BuiltinKind, backEdges, strongNodes } from "../../ast/node";
 import { Token, TokenKind, createToken } from "../../lexer/token";
-import { holdType, actorHandleIndex, instantiateGenericBody, isMaybeType, genericParamsOf, nullType, voidType, unwrapRefBase, skipModifier, peelToRepr, unwrapMaybeType, isFloatType, numberLiteralBase } from "../../checker/types";
+import { holdType, actorHandleIndex, instantiateGenericBody, isMaybeType, genericParamsOf, nullType, voidType, unwrapRefBase, skipModifier, peelToRepr, unwrapMaybeType, isFloatType, numberLiteralBase, typedArrayElement } from "../../checker/types";
 import { isUnsignedIntegerType } from "../../checker/compat";
 import { adaptedValueOf } from "../../checker/fit";
 import { hasFlag, isTypeSymbol, SymbolFlag, symbolCarried, overloadWinner, holdSymbol } from "../../checker/symbol";
@@ -1861,11 +1861,42 @@ export function valueToTypedNode(val: RaiserValue, t: Type | null, objHeap: Rais
 				}
 				return out;
 			}
+			if (typedArrayElement(t) != null && holdsOnlyTypedArrayFields(handle, objHeap)) return typedArrayConstruction(handle, t!, objHeap, arrHeap, fallbackLoc);
 			// No "kind" field — fall back to ObjectLiteral
 			return deserializeObjectLiteral(handle, t, objHeap, arrHeap, fallbackLoc);
 		},
 		_ => fromTemplate(mkNull(fallbackLoc)),
 	};
+}
+
+const TYPED_ARRAY_FIELDS = ["own", "store", "byteStart", "count", "data"];
+
+function holdsOnlyTypedArrayFields(handle: int64, objHeap: RaiserObjectHeap): boolean {
+	const count = heapObjectFieldCount(objHeap, handle);
+	for (let i = 0; i < count; i += 1) {
+		if (!TYPED_ARRAY_FIELDS.includes(heapObjectFieldNameAt(objHeap, handle, i as int64))) return false;
+	}
+	return true;
+}
+
+// A typed array has no literal form, because its constructor sets the address it reads its bytes through:
+// it comes back as `new C(Uint8Array.from([bytes]).buffer, byteStart, count)` over a copy of the bytes it views.
+function typedArrayConstruction(handle: int64, t: Type, objHeap: RaiserObjectHeap, arrHeap: RaiserArrayHeap, loc: SourceLocation): Node {
+	const store = wireGet(arrHeap, objHeap, handle, "store");
+	const bytes = store.kind == RaiserValueKind.Object ? wireGet(arrHeap, objHeap, store.intVal, "bytes") : wireGet(arrHeap, objHeap, handle, "own");
+	if (bytes.kind != RaiserValueKind.Array) throw new Error(`internal: a typed array value at ${loc.line}:${loc.column} has no byte array`);
+	const elements: Node[] = [];
+	for (let i = 0; i < heapArrayLen(arrHeap, bytes.intVal); i += 1) elements.push(mkInt(heapArrayGet(arrHeap, bytes.intVal, i).intVal, loc));
+	const from = createNodeAt(NodeKind.MemberExpr, { object: createNodeAt(NodeKind.Identifier, { name: "Uint8Array" }, loc), property: "from", isOptional: false }, loc);
+	const raw = createNodeAt(NodeKind.CallExpr, { callee: from, arguments: [createNodeAt(NodeKind.ArrayLiteral, { elements }, loc)], isDirectCall: true, resolvedOverloadIdx: -1 }, loc);
+	const buffer = createNodeAt(NodeKind.MemberExpr, { object: raw, property: "buffer", isOptional: false }, loc);
+	const target = t.kind == TypeKind.Ref && t.typeReturn != null ? t.typeReturn : t;
+	if (target.sym == null) throw new Error(`internal: a typed array value at ${loc.line}:${loc.column} has a type with no class symbol`);
+	const cls = createNodeAt(NodeKind.Identifier, { name: target.sym.name }, loc);
+	cls.resolvedSym = target.sym;
+	cls.flags = cls.flags.incl(NodeFlag.BoundSym);
+	const at = [buffer, mkInt(wireGet(arrHeap, objHeap, handle, "byteStart").intVal, loc), mkInt(wireGet(arrHeap, objHeap, handle, "count").intVal, loc)];
+	return fromTemplate(createNodeAt(NodeKind.NewExpr, { newCallee: cls, newArguments: at }, loc));
 }
 
 function fromTemplate(n: Node): Node {
