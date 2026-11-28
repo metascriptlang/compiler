@@ -19,6 +19,7 @@ import { TargetInfo, hostTargetInfo, refuseWrittenSharedTypes, refuseWrittenInst
 import { findAllExtensionsByNameProfile } from "./context";
 import { checkCallExprProfile } from "./callResolve";
 import { instantiateProfile, instantiateTimings, lookupModuleCtx, lookupModuleProgram, resetInstantiationState } from "./instantiate";
+import { CheckedModuleUnit, judgeGraphModuleConsts } from "./effects";
 import { createTransAmDb, dbSetResolverConfig, dbBindGraph, dbTypeCheck, dbCheckRecord, dbCheckCurrent, TransAmDb } from "../compiler/transam/index";
 import { opMark, opsFrom, replayOps, KeyedOp } from "../codegen/c/types";
 import { HeldNote, heldNoteMark, heldNotesFrom, replayHeldNotes, heldNotesText } from "./types";
@@ -299,6 +300,7 @@ export function checkModuleGraph(graph: ModuleGraph, stdPath: string, backendExt
 		const fae = findAllExtensionsByNameProfile();
 		console.log(`    getProperty: n=${gp[0]} | findVariantByFieldName: n=${fvb[0]} | findAllExtByName: n=${fae[0]}`);
 	}
+	judgeGraphModuleConsts(graph, checkedUnits(graph));
 	refuseWrittenSharedTypes();
 	refuseWrittenInstances();
 	return db.exportRegistry;
@@ -317,6 +319,15 @@ class StdUnitPlan {
 	keyText: string = "";
 	engineMark: string = "";
 	lastPrelude: int32 = -1;
+}
+
+function checkedUnits(graph: ModuleGraph): CheckedModuleUnit[] {
+	const units: CheckedModuleUnit[] = [];
+	for (const path of graph.loadOrder) {
+		const program = lookupModuleProgram(path);
+		if (program != null) units.push({ program, ctx: lookupModuleCtx(path) });
+	}
+	return units;
 }
 
 function checkedInGraph(mod: Module | null): boolean {

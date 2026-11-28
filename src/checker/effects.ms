@@ -7,7 +7,7 @@ import { ActorDeclData, ArrayAccessData, ArrayLiteralData, ArrayPatternData, Arr
 import { forEachChild } from "../ast/visitor";
 import { CheckerContext, DispatchRegistry, ExtensionRegistry, LIFECYCLE_HOOK_NAMES, addError, hasErrors, isGenericFn, dispatchEntryFor, dispatchOverridesFor, extReceiverSym, findAllExtensionsByName, nominalTypeSym } from "./context";
 import { isAsyncFunctionNode, isSpawnCall } from "./freestanding";
-import { RoutineFlag, SymbolFlag, SymbolTable, findOverloadImpl, hasFlag, lookupSymbol, overloadWinner, parentClassSymOf, routineFlagSet, setFlag } from "./symbol";
+import { RoutineFlag, ScopeKind, SymbolFlag, SymbolTable, findOverloadImpl, hasFlag, lookupSymbol, overloadWinner, parentClassSymOf, routineFlagSet, setFlag } from "./symbol";
 import { brandBase, declaredFieldType, functionSlotOf, hasGenericParams, isAtomicRef, isImmortalConstType, isNumeric, widenNumberLiteralType, isPrimitiveKind, isReadonlyArray, isReadonlyView, isSendableFunction, isValueOnlyType, typeCarriesRef, typeNameOf } from "./types";
 import { constBindingInitializer } from "./constFold";
 import { isScalarPrimitive } from "./fit";
@@ -234,6 +234,51 @@ function judgeReadonlyModuleConsts(dispatchRegistry: DispatchRegistry, program: 
 	}
 }
 
+export interface CheckedModuleUnit {
+	program: Node;
+	ctx: CheckerContext | null;
+}
+
+export function judgeGraphModuleConsts(graph: ModuleGraph, units: CheckedModuleUnit[]): void {
+	moduleGraph = graph;
+	hookRegistry = null;
+	uncheckedBodiesReported = false;
+	for (const u of units) {
+		if (u.ctx != null && hasErrors(u.ctx!)) uncheckedBodiesReported = true;
+	}
+	for (const u of units) judgeModuleConsts(graph.dispatchRegistry, u);
+	forgetModuleWalks();
+	uncheckedBodiesReported = false;
+}
+
+function judgeModuleConsts(dispatchRegistry: DispatchRegistry, u: CheckedModuleUnit): void {
+	for (const stmt of stmtsOf(u.program)) {
+		let n: Node | null = stmt;
+		if (n != null && n.kind == NodeKind.DecoratedDecl) n = (n.data as DecoratedDeclData).decoratedNode;
+		if (n != null && n.kind == NodeKind.ExportDecl) n = (n.data as ExportDeclData).exportedDecl;
+		if (n == null) continue;
+		if (n.kind == NodeKind.VariableDecl && n.resolvedSym != null) isImmutableModuleConst(dispatchRegistry, n.resolvedSym);
+		if (n.kind == NodeKind.DestructuringDecl && u.ctx != null) {
+			for (const sym of moduleBindingsOf(u.ctx!, n)) isImmutableModuleConst(dispatchRegistry, sym);
+		}
+	}
+}
+
+function moduleBindingsOf(ctx: CheckerContext, decl: Node): Symbol[] {
+	const out: Symbol[] = [];
+	for (const scope of ctx.table.allScopes) {
+		if (scope.scopeKind != ScopeKind.Module && scope.scopeKind != ScopeKind.Global) continue;
+		for (const sym of scope.symbols.values()) {
+			if (sym.modulePath == ctx.modulePath && sym.declNode == decl) out.push(sym);
+		}
+	}
+	return out;
+}
+
+export function judgedImmutableModuleConst(sym: Symbol): boolean {
+	return hasFlag(sym, SymbolFlag.ImmutableModuleConst);
+}
+
 export function runDeferredEffectChecks(ctx: CheckerContext, program: Node): void {
 	const checks = deferred;
 	deferred = [];
@@ -245,6 +290,10 @@ export function runDeferredEffectChecks(ctx: CheckerContext, program: Node): voi
 	judgeReadonlyModuleConsts(ctx.dispatchRegistry, program);
 	hookRegistry = null;
 	checkHookEffects(ctx);
+	forgetModuleWalks();
+}
+
+function forgetModuleWalks(): void {
 	sideTable = emptyTable();
 	spawnTable = emptyTable();
 	actorReachTable = emptyTable();
@@ -1049,7 +1098,7 @@ function topLevelStartsTask(dispatchRegistry: DispatchRegistry, stmt: Node): boo
 
 function topLevelHas(dispatchRegistry: DispatchRegistry, stmt: Node, e: Effect): boolean {
 	const s = unpackDecl(stmt.kind == NodeKind.ExportDecl ? (stmt.data as ExportDeclData).exportedDecl : stmt);
-	if (s == null || isRoutineNode(s) || s.kind == NodeKind.TestDecl) return false;
+	if (s == null || isRoutineNode(s) || s.kind == NodeKind.TestDecl || s.kind == NodeKind.MacroDecl || s.kind == NodeKind.ComptimeBlock) return false;
 	const members = s.kind == NodeKind.ClassDecl ? membersOf(s)
 		: s.kind == NodeKind.ActorDecl ? (s.data as ActorDeclData).actorBody : null;
 	if (members == null) return walkEffect(dispatchRegistry, s, e) != null;

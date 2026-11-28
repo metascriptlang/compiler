@@ -35,7 +35,7 @@ import { routineFlags } from "../checker/context";
 import { parseSource } from "../parser/statements/validation";
 import { checkProgram } from "../checker/checkPass";
 import { CK_ROOT_OF, Partitions, createPartitions, variableId, registerVariable as registerPartitionVariable, ufRoot, ufConnect, potentialMutation, dangerousMutation, containsPointer } from "../checker/varPartitions";
-import { calledRoutineType, isImmutableModuleConst, isViewCall, receiverOf, routineBody, viewCallSources } from "../checker/effects";
+import { calledRoutineType, judgedImmutableModuleConst, isViewCall, receiverOf, routineBody, viewCallSources } from "../checker/effects";
 import { ANY_HEAP_SLOT, APPEND_SLOT, UNOWNED_TARGET_SLOT, addressSlots, callerDefsOf, callsPlainRoutine, canAlias, canOwn, collectsHeld, createRoutineDecls, createWriteSummaries, holdsUnownedRead, isAssign, LocalDefs, mayWrite, noteHeldAcrossCallbacks, reachesModuleState, readsArrayData, readsUnownedEdge, releasesAnything, retainsArg, runsCallbacks, runsHooks, stepSlot, storesUnownedEdge, valueFieldSlots, viewReturnSlots, WriteEffects } from "./writeEffects";
 import { makeCtx } from "../transform/testUtil";
 import { RcInfo, classifyType } from "./classify";
@@ -493,7 +493,7 @@ function destMightOwn(w: WriteEffects, p: Partitions, destIdx: int32, src: Node)
 			const srcId = variableId(p, src.resolvedSym);
 			if (srcId < 0) {
 				// Unknown variable (module-level, imported) — unsafe to alias
-				if ((src.resolvedSym == null || !isImmutableModuleConst(w.tables.dispatchRegistry, src.resolvedSym)) && !lentOwnedElement(p.vars[destIdx].sym!)) p.vars[destIdx].flags = p.vars[destIdx].flags | VF_OWNS_DATA;
+				if ((src.resolvedSym == null || !judgedImmutableModuleConst(src.resolvedSym)) && !lentOwnedElement(p.vars[destIdx].sym!)) p.vars[destIdx].flags = p.vars[destIdx].flags | VF_OWNS_DATA;
 			} else {
 				ufConnect(p, p.vars[destIdx].sym, p.vars[srcId].sym);
 				// [x] or {field: x} context — container owns a copy
@@ -1023,7 +1023,7 @@ function deps(w: WriteEffects, p: Partitions, dest: Symbol | null, src: Node): v
 		const viewedId = variableId(p, srcSym);
 		if (viewsThroughEdges && viewedId >= 0 && unownedViews[viewedId]) unownedViews[destId] = true;
 		if (hasFlag(srcSym, SymbolFlag.Global)) {
-			if (!isImmutableModuleConst(w.tables.dispatchRegistry, srcSym) && !lentOwnedElement(dest!)) p.vars[destId].flags = p.vars[destId].flags | VF_PREVENT_CURSOR;
+			if (!judgedImmutableModuleConst(srcSym) && !lentOwnedElement(dest!)) p.vars[destId].flags = p.vars[destId].flags | VF_PREVENT_CURSOR;
 			continue;
 		}
 		const srcId = variableId(p, srcSym);

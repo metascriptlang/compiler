@@ -43,7 +43,7 @@ const SITES: ReaderSite[] = [
 	{ file: "checker/converterCycle.ms", readers: 3, records: 1 },
 	{ file: "checker/importElision.ms", readers: 3, records: 0 },
 	{ file: "checker/vmOnly.ms", readers: 1, records: 0 },
-	{ file: "checker/orchestrator.ms", readers: 7, records: 0 },
+	{ file: "checker/orchestrator.ms", readers: 9, records: 0 },
 	{ file: "checker/moduleSegment.ms", readers: 2, records: 0 },
 	{ file: "compiler/meta/expand.ms", readers: 4, records: 1 },
 	{ file: "compiler/meta/decorators.ms", readers: 1, records: 0 },
