@@ -3,8 +3,9 @@
 // no emitted C, and a file that is missing, foreign, cut short or altered is a reason, never a crash.
 import { execFileResult, cwd, env } from "std/process";
 import { writeFile, ensureDir, removeAll, readFile, readDir } from "std/fs";
-import { probeLoweredA } from "../../compiler/transam/loweredA";
-import { LoweredGuard } from "../../compiler/transam/lowered";
+import { probeLoweredA, decodeLoweredA, AProbe } from "../../compiler/transam/loweredA";
+import { LoweredGuard, LoweredHomes, loweredTextId } from "../../compiler/transam/lowered";
+import { createContext } from "../../checker/context";
 
 const root = cwd();
 const mscEnv = env.get("MSC");
@@ -161,9 +162,21 @@ test "a tree that holds the clone of a callback reader another module declares r
 	assert moved == "", moved;
 }
 
+function headLines(text: string, count: number): string[] {
+	const out: string[] = [];
+	let at = 0;
+	while (out.length < count) {
+		const stop = text.indexOf("\n", at);
+		if (stop < 0) break;
+		out.push(text.substring(at, stop));
+		at = stop + 1;
+	}
+	return out;
+}
+
 function guardOf(text: string): LoweredGuard {
 	const guard = new LoweredGuard();
-	for (const line of text.split("\n").slice(0, 7)) {
+	for (const line of headLines(text, 7)) {
 		const f = line.split("\t");
 		if (f[0] != "G") continue;
 		if (f[1] == "source") guard.source = f[2];
@@ -216,4 +229,109 @@ test "a stage-A unit that is missing, foreign, cut short or altered is a reason"
 		found = true;
 	}
 	assert found, "a unit was probed";
+}
+
+class UnitAt {
+	path: string = "";
+	probe: AProbe = new AProbe();
+}
+
+function unitsIn(dir: string): UnitAt[] {
+	const out: UnitAt[] = [];
+	for (const name of unitFiles(dir, ".a")) {
+		const whole = readFile(`${dir}/units/${name}`);
+		if (!whole.ok) continue;
+		const at = new UnitAt();
+		at.path = headLines(whole.value, 2)[1].substring(2);
+		at.probe = probeLoweredA(`${dir}/units`, at.path, guardOf(whole.value));
+		out.push(at);
+	}
+	return out;
+}
+
+function unitOf(units: UnitAt[], path: string): UnitAt | null {
+	for (const u of units) if (u.path == path) return u;
+	return null;
+}
+
+function claimOwner(u: UnitAt): string {
+	for (const o of u.probe.owners) if (o[1] != "-") return o[0];
+	return "";
+}
+
+test "a unit lists each module whose claims it names with the digest of that module's unit" {
+	const dir = project("owners", HOOK_FILES);
+	const built = build(dir, "write");
+	assert built.ok, built.log;
+	const units = unitsIn(dir);
+	let pinned = 0;
+	for (const u of units) {
+		assert u.probe.reason == "", `${u.path}: ${u.probe.reason}`;
+		for (const o of u.probe.owners) {
+			assert o[0] != u.path, `${u.path} lists itself as an owner`;
+			assert o[2] != "", `${u.path} lists ${o[0]} with no key of its own`;
+			if (o[1] == "-") continue;
+			pinned += 1;
+			const owner = unitOf(units, o[0]);
+			assert owner != null && owner.probe.reason == "", `${u.path} pins ${o[0]}, which has no unit`;
+			assert loweredTextId(owner!.probe.body) == o[1], `${u.path} pins ${o[0]} as ${o[1]}, its unit is ${loweredTextId(owner!.probe.body)}`;
+		}
+	}
+	assert pinned > 0, "no unit names a claim of another module";
+	const main = unitOf(units, `${dir}/main.ms`);
+	assert main != null && claimOwner(main!) != "", "main.ms names no claim of the module that minted the instance and its hook";
+}
+
+test "no symbol that has an identity of its own is held in full by two units" {
+	const dir = project("single", HOOK_FILES);
+	const built = build(dir, "write");
+	assert built.ok, built.log;
+	const holder = new HashMap<string, string>();
+	let rows = 0;
+	for (const u of unitsIn(dir)) {
+		if (!u.path.startsWith(dir)) continue;
+		for (const line of u.probe.body.split("\n")) {
+			if (!line.startsWith("S\t")) continue;
+			const c = line.split("\t");
+			assert c.length == 44, `${u.path}: a symbol row of ${c.length} columns`;
+			if (c[39] == "0") continue;
+			rows += 1;
+			const id = `${c[38]}:${c[39]}`;
+			const held = holder.get(id);
+			assert held == null || held == u.path, `${c[14]} (${id}) is held in full by ${held} and by ${u.path}`;
+			holder.set(id, u.path);
+		}
+	}
+	assert rows > 0, "no unit holds a symbol with an identity";
+}
+
+test "a unit whose owner is not in the build is refused by name" {
+	const dir = project("absent", HOOK_FILES);
+	const built = build(dir, "write");
+	assert built.ok, built.log;
+	let tried = 0;
+	for (const u of unitsIn(dir)) {
+		const owner = claimOwner(u);
+		if (owner == "" || !u.path.startsWith(dir)) continue;
+		tried += 1;
+		let message = "";
+		try {
+			decodeLoweredA(u.probe, u.path, createContext(), new LoweredHomes());
+		} catch (e) {
+			message = (e as Error).message;
+		}
+		assert message.startsWith(`internal: stage-A unit of ${u.path} refers to `) && message.includes(owner) && message.endsWith(", which this build does not have"), `a pinned owner that is absent: ${message}`;
+		const named = new AProbe();
+		named.body = u.probe.body;
+		for (const o of u.probe.owners) named.owners.push([o[0], "-", o[2]]);
+		message = "";
+		try {
+			decodeLoweredA(named, u.path, createContext(), new LoweredHomes());
+		} catch (e) {
+			message = (e as Error).message;
+		}
+		assert message.startsWith(`internal: stage-A unit of ${u.path} refers to `) && message.includes(" of ") && message.endsWith(", which this build does not have"), `a name that is absent: ${message}`;
+		assert !message.includes("a module it does not list"), `the owner of the missing name is not found: ${message}`;
+	}
+	assert tried > 0, "no unit names a claim of another module";
 }

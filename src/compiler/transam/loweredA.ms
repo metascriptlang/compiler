@@ -1,13 +1,17 @@
 import { env } from "std/process";
 import { ensureDir, readFile, exists } from "std/fs";
 import { Node } from "../../ast/node";
+import { forEachChild } from "../../ast/visitor";
 import { CheckerContext } from "../../checker/context";
 import { escapeP, unescapeP } from "../../checker/rowCodec";
-import { LoweredHomes, LoweredGuard, encodeLowered, decodeLowered, loweredTextId, loweredSourceDigest, stageTStem, publishUnitFile } from "./lowered";
+import { buildModuleNameRoots, rootedModuleKey } from "../../codegen/c/names";
+import { LoweredHomes, LoweredGuard, LoweredRefs, encodeLowered, decodeLowered, loweredTextId, loweredSourceDigest, stageTStem, publishUnitFile } from "./lowered";
 import { loweredTreeText, lowerOracleOn } from "./lowerReads";
 
 // Stage A: a module's tree after analysis and the raise pass after it, with every read of another module's fact that produced it and the value read, beside the stage-T unit of the same key.
-const LOWERED_A_MAGIC = "MSLA1";
+// What another module owns is named, never copied; a header row per owner pins the unit of that owner a claim's position was taken from.
+const LOWERED_A_MAGIC = "MSLA2";
+const LIVE_OWNER = "-";
 
 // "" writes nothing, "write" writes the units, "check" also reads each back and compares it with the tree and reads that were written.
 export function loweredAMode(): string {
@@ -29,6 +33,7 @@ export class LoweredAToWrite {
 
 export class AProbe {
 	reason: string = "";
+	owners: string[][] = [];
 	reads: string[] = [];
 	readsB: string[] = [];
 	body: string = "";
@@ -52,11 +57,20 @@ function headerLines(modPath: string, guard: LoweredGuard): string[] {
 	return [LOWERED_A_MAGIC, `K\t${escapeP(modPath)}`, `G\tsource\t${guard.source}`, `G\tconfig\t${escapeP(guard.config)}`, `G\tcompiler\t${escapeP(guard.compiler)}`, `G\tkey\t${guard.key}`];
 }
 
-function encodeUnit(m: LoweredAToWrite, guard: LoweredGuard, body: string): string {
+function ownerRows(refs: LoweredRefs, reg: LoweredHomes): string[][] {
+	const roots = buildModuleNameRoots();
+	const rows: string[][] = [];
+	for (const owner of refs.claimed) rows.push([owner, reg.unitIds.get(owner) ?? "?", rootedModuleKey(roots, owner)]);
+	for (const owner of refs.keyed) rows.push([owner, LIVE_OWNER, rootedModuleKey(roots, owner)]);
+	return rows;
+}
+
+function encodeUnit(m: LoweredAToWrite, guard: LoweredGuard, owners: string[][], body: string, id: string): string {
 	const lines = headerLines(m.modPath, guard);
+	for (const o of owners) lines.push(`S\t${escapeP(o[0])}\t${o[1]}\t${escapeP(o[2])}`);
 	for (const row of m.reads) lines.push(`R\t${readRow(row)}`);
 	for (const row of m.readsB) lines.push(`Q\t${readRow(row)}`);
-	lines.push(`B\t${loweredTextId(body)}`);
+	lines.push(`B\t${id}`);
 	return `${lines.join("\n")}\n${body}`;
 }
 
@@ -96,7 +110,14 @@ export function probeLoweredA(dir: string, modPath: string, expected: LoweredGua
 		if (stop < 0) break;
 		const line = text.substring(at, stop);
 		at = stop + 1;
-		if (line.startsWith("R\t") || line.startsWith("Q\t")) {
+		if (line.startsWith("S\t")) {
+			const cols = line.substring(2).split("\t");
+			if (cols.length != 3) {
+				probe.reason = "torn";
+				return probe;
+			}
+			probe.owners.push([unescapeP(cols[0]), cols[1], unescapeP(cols[2])]);
+		} else if (line.startsWith("R\t") || line.startsWith("Q\t")) {
 			const cols = line.substring(2).split("\t");
 			if (cols.length != 3) {
 				probe.reason = "torn";
@@ -120,6 +141,30 @@ export function probeLoweredA(dir: string, modPath: string, expected: LoweredGua
 	return probe;
 }
 
+function isNumber(text: string): boolean {
+	if (text == "") return false;
+	for (let i = 0; i < text.length; i += 1) if (text.charCodeAt(i) < 48 || text.charCodeAt(i) > 57) return false;
+	return true;
+}
+
+function ownerOfName(name: string, owners: string[][]): string {
+	if (name.startsWith("@")) return name.substring(1, name.lastIndexOf("#"));
+	let key = name;
+	while (key.lastIndexOf("#") > 0 && isNumber(key.substring(key.lastIndexOf("#") + 1))) key = key.substring(0, key.lastIndexOf("#"));
+	for (const o of owners) if (key.endsWith(`.${o[2]}`)) return o[0];
+	return "a module it does not list";
+}
+
+export function decodeLoweredA(probe: AProbe, modPath: string, ctx: CheckerContext, reg: LoweredHomes): Node {
+	for (const o of probe.owners) {
+		if (o[1] == LIVE_OWNER) continue;
+		const held = reg.unitIds.get(o[0]);
+		if (held != o[1]) throw new Error(`internal: stage-A unit of ${modPath} refers to claims of ${o[0]} taken from its unit ${o[1].substring(0, 8)}, which this build does not have${held == null ? "" : ` (it holds unit ${held.substring(0, 8)})`}`);
+	}
+	const refusal = (name: string): string => `internal: stage-A unit of ${modPath} refers to ${name} of ${ownerOfName(name, probe.owners)}, which this build does not have`;
+	return decodeLowered(probe.body, modPath, ctx, reg, refusal);
+}
+
 function firstDifference(a: string, b: string): string {
 	const x = a.split("\n");
 	const y = b.split("\n");
@@ -135,6 +180,36 @@ function sameRows(what: string, written: string[], read: string[]): string {
 	return "";
 }
 
+function sameOwners(written: string[][], read: string[][]): string {
+	return sameRows("owners", written.map((o: string[]): string => o.join("\t")), read.map((o: string[]): string => o.join("\t")));
+}
+
+function preorder(n: Node, into: Node[]): void {
+	into.push(n);
+	forEachChild(n, (c: Node): void => preorder(c, into));
+}
+
+// The text of a tree names a symbol by its key, which two symbols can share, so the read tree must hold the very symbols and types the written one did.
+function sameBindings(written: Node, read: Node): string {
+	const a: Node[] = [];
+	const b: Node[] = [];
+	preorder(written, a);
+	preorder(read, b);
+	if (a.length != b.length) return `${a.length} nodes written, ${b.length} read`;
+	for (let i = 0; i < a.length; i += 1) {
+		if (a[i].resolvedSym != b[i].resolvedSym) return `node ${i} (${a[i].kind.toString()}): another symbol read back for '${a[i].resolvedSym == null ? "-" : a[i].resolvedSym!.name}'`;
+		if (a[i].nodeType != b[i].nodeType) return `node ${i} (${a[i].kind.toString()}): another type read back`;
+		const ps = a[i].paramSyms;
+		const qs = b[i].paramSyms;
+		if ((ps == null) != (qs == null)) return `node ${i} (${a[i].kind.toString()}): parameter symbols written and not read, or the reverse`;
+		if (ps != null && qs != null) {
+			if (ps.length != qs.length) return `node ${i} (${a[i].kind.toString()}): ${ps.length} parameter symbols written, ${qs.length} read`;
+			for (let k = 0; k < ps.length; k += 1) if (ps[k] != qs[k]) return `node ${i} (${a[i].kind.toString()}): another parameter symbol ${k} read back`;
+		}
+	}
+	return "";
+}
+
 export function writeLoweredAUnits(dir: string, mods: LoweredAToWrite[], config: string, compiler: string, check: boolean): string {
 	const made = ensureDir(dir);
 	if (!made.ok) throw new Error(`internal: the lowered unit directory ${dir} cannot be made`);
@@ -142,6 +217,7 @@ export function writeLoweredAUnits(dir: string, mods: LoweredAToWrite[], config:
 	let bytes = 0;
 	const t0 = performance.now();
 	const guards: LoweredGuard[] = [];
+	const owned: string[][][] = [];
 	for (const m of mods) {
 		const guard = new LoweredGuard();
 		guard.source = loweredSourceDigest(m.rawSource);
@@ -149,7 +225,13 @@ export function writeLoweredAUnits(dir: string, mods: LoweredAToWrite[], config:
 		guard.compiler = compiler;
 		guard.key = m.key;
 		guards.push(guard);
-		const text = encodeUnit(m, guard, encodeLowered(m.modPath, m.tree, m.ctx, reg));
+		const refs = new LoweredRefs();
+		const body = encodeLowered(m.modPath, m.tree, m.ctx, reg, null, null, null, refs);
+		const owners = ownerRows(refs, reg);
+		owned.push(owners);
+		const id = loweredTextId(body);
+		reg.unitIds.set(m.modPath, id);
+		const text = encodeUnit(m, guard, owners, body, id);
 		publishUnitFile(loweredAFile(dir, m.modPath, m.key), m.modPath, text);
 		bytes += text.length;
 	}
@@ -159,18 +241,20 @@ export function writeLoweredAUnits(dir: string, mods: LoweredAToWrite[], config:
 			const m = mods[i];
 			const probe = probeLoweredA(dir, m.modPath, guards[i]);
 			if (probe.reason != "") throw new Error(`internal: stage-A unit of ${m.modPath} does not read back: ${probe.reason}`);
-			let why = sameRows("reads", m.reads, probe.reads);
+			let why = sameOwners(owned[i], probe.owners);
+			if (why == "") why = sameRows("reads", m.reads, probe.reads);
 			if (why == "") why = sameRows("phase B reads", m.readsB, probe.readsB);
 			if (why == "") {
 				let back: Node;
 				try {
-					back = decodeLowered(probe.body, m.modPath, m.ctx, reg);
+					back = decodeLoweredA(probe, m.modPath, m.ctx, reg);
 				} catch (e) {
 					throw new Error(`internal: stage-A unit of ${m.modPath} does not read back: ${(e as Error).message}`);
 				}
 				const written = loweredTreeText(m.tree);
 				const read = loweredTreeText(back);
 				if (written != read) why = `tree: ${firstDifference(written, read)}`;
+				else why = sameBindings(m.tree, back);
 			}
 			if (why != "") throw new Error(`internal: stage-A unit of ${m.modPath} does not read back: ${why}`);
 		}
