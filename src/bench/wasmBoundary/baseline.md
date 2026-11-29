@@ -498,3 +498,38 @@ variable bound our raw export 16.02, our wrapper 15.94, wasm-bindgen's glue 16.0
 15.97; with a constant bound our wrapper 4.29 and wasm-bindgen's glue 4.36. Row for row the two meet. The bar
 4.248 is wasm-bindgen's constant-bound row (2026-11-08), while the MetaScript row runs the warmed
 shape (4.87 here), so that row misses the bar on every compiler since the warmed rows.
+
+## 2026-11-30, `makeVec 1k`: a typed array takes its bytes again; the `add64` bar on Node
+
+**`makeVec 1k` had slowed on main** (m1m, quiet, 9 rounds on the installed compiler `2146a812ad9`,
+2026-11-28): Node 0.791-0.855 against 0.633-0.651 at the 2026-11-23 table, Chrome 1.27-1.34 against
+1.18-1.23, which put Chrome 17% above wasm-bindgen's 1.103.
+
+The cause is the constructor every typed array runs, not the boundary: std `d4c618a63a0`
+(2026-11-25) put `checkViewBounds(...)`, which can throw, before `this.own = own`
+(`std/core/typed/core.ms` `TypedArray`), and a constructor lends a parameter it stores after a call
+(`docs/LANG.md` §Sink Parameters), so each `new Float32Array(n)` copied its fresh payload where it
+had moved it. The emitted constructor shows it: `msArrayUint8Copy(...)` on main,
+`msArrayUint8WasMoved((*own_p1))` from a compiler of `eccddc2a11e`, while `makeVec`'s own C is the same
+on both. Four probe constructors (a plain store, a store after a throwing call, after a read of the
+parameter, after both) lend alike on both compilers, so the rule did not move in that range. The
+parameter is now `sink own`, and `src/test/c/typedArraySpanEmit.ms` pins that no payload is copied.
+
+The person's Mac (Apple M3 Max, Node 24.1.0, emcc 5.0.5, load 4-8, not a quiet window), the `mixed`
+arm only, three builds run in turn for 7 rounds, us/op, median and range. `old` is a compiler built
+from `eccddc2a11e` with its own std (tree `990be9af6055`), `main` a candidate of main `f7e7dd2fc6f`
+(tree `e488615b29ea`), `fixed` the same candidate with `sink own`:
+
+| row | old | main | fixed |
+|---|---|---|---|
+| makeVec 1k | 0.599 (0.542-0.667) | 0.723 (0.680-0.803) | 0.599 (0.577-0.722) |
+
+A first run of `old` against `main` in a calmer window read 0.565 (0.538-0.576) against 0.690
+(0.670-0.701). Every other row of the three builds stays within 3% of `old`; `callback 1k` read
+5.3 to 15.1 in all three, so that row says nothing here. Not measured: Chrome, and the fix on m1m.
+
+**`add64 x1000` on Node answers to the run's wasm-bindgen again.** `accept.mjs` no longer holds a
+recorded best for that row: 4.248 was wasm-bindgen's constant-bound row, a shape the MetaScript row
+has not run since 2026-11-12, and row for row the two meet (the section above). What it costs: the
+run's wasm-bindgen reads about 16 on that row, so the row now fails only above about 17.6 and no
+longer catches a slower MetaScript `add64` on Node; the Chrome entry (4.653) stays.
