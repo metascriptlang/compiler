@@ -4,10 +4,11 @@
 
 import { cwd, env, execFileCapture } from "std/process";
 import { readFile, writeFile, ensureDir } from "std/fs";
+import { isAbsolute } from "std/fs/path";
 
 function compilerPath(): string {
 	const named = env.get("MSC");
-	if (named != "") return named.startsWith("/") ? named : `${cwd()}/${named}`;
+	if (named != "") return isAbsolute(named) ? named : `${cwd()}/${named}`;
 	return `${cwd()}/msc`;
 }
 
@@ -42,7 +43,7 @@ function treeFile(dir: string, source: string): string {
 	const manifest = readFile(`${dir}/tree/_manifest.json`);
 	if (!manifest.ok) return "FAILED no manifest";
 	for (const line of manifest.value.split("\n")) {
-		if (!line.includes(`"source": "${dir}/${source}"`)) continue;
+		if (!line.includes(`"source": "`) || !line.includes(`/${source}"`)) continue;
 		const at = line.indexOf("\"out\": \"") + 8;
 		const text = readFile(`${dir}/tree/${line.slice(at, line.indexOf("\"", at))}`);
 		return text.ok ? text.value : "FAILED unreadable " + source;
@@ -108,7 +109,7 @@ const patternMain = `import { shortHash } from "./lib";
 console.log(shortHash("a"));
 `;
 
-const splitEntry = "const t = process.argv[1], m = require(t + '/_manifest.json').modules.find((x) => x.source.endsWith('/main.ms')); import(t + '/' + m.out);";
+const splitEntry = "const t = process.argv[1], m = require(t + '/_manifest.json').modules.find((x) => x.source.endsWith('/main.ms')); import(require('url').pathToFileURL(t + '/' + m.out).href);";
 
 test "a host module reached only from compile-time code is not imported by the bundle" {
 	const dir = sandbox("comptime", ["main.ms", comptimeOnly, "data.txt", "hello\n"]);

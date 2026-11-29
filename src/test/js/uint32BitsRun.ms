@@ -5,6 +5,7 @@
 import { cwd, env, execFileCapture } from "std/process";
 import { writeFile, ensureDir } from "std/fs";
 import { compileToJS } from "../helpers";
+import { isAbsolute } from "std/fs/path";
 
 const program = `
 import { argv } from "std/process";
@@ -131,7 +132,7 @@ const rows: string[][] = [
 
 function compilerPath(): string {
 	const named = env.get("MSC");
-	if (named != "") return named.startsWith("/") ? named : `${cwd()}/${named}`;
+	if (named != "") return isAbsolute(named) ? named : `${cwd()}/${named}`;
 	return `${cwd()}/msc`;
 }
 

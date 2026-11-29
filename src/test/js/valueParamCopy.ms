@@ -1,6 +1,7 @@
 import { compileToJS } from "../helpers";
 import { cwd, env, execFileCapture } from "std/process";
 import { ensureDir, readDir, readFile, writeFile } from "std/fs";
+import { isAbsolute } from "std/fs/path";
 
 const VEC2 = "struct Vec2 { x: float32; y: float32; }\nfunction vec2(x: float32, y: float32): Vec2 { return { x: x, y: y }; }\nfunction sum(x: float32, y: float32): float32 { return x + y; }\n";
 
@@ -44,7 +45,7 @@ const CYCLE_B = "import { scaled } from \"./a\";\nexport struct Vec2 { x: int32;
 
 function compilerPath(): string {
 	const named = env.get("MSC");
-	if (named != "") return named.startsWith("/") ? named : `${cwd()}/${named}`;
+	if (named != "") return isAbsolute(named) ? named : `${cwd()}/${named}`;
 	return `${cwd()}/msc`;
 }
 

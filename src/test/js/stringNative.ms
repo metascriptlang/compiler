@@ -6,12 +6,13 @@
 
 import { cwd, env, execFileCapture } from "std/process";
 import { writeFile, readFile, ensureDir } from "std/fs";
+import { isAbsolute } from "std/fs/path";
 
 const source = "const s = \"Ab\";\nconsole.log(s.substring(1, 2) + s.charAt(1) + s.charCodeAt(1).toString() + s.parseInt().toString() + s.trim() + s.toUpperCase() + s.toLowerCase());\n";
 
 function compilerPath(): string {
 	const named = env.get("MSC");
-	if (named != "") return named.startsWith("/") ? named : `${cwd()}/${named}`;
+	if (named != "") return isAbsolute(named) ? named : `${cwd()}/${named}`;
 	return `${cwd()}/msc`;
 }
 
