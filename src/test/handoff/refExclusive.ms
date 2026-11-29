@@ -66,3 +66,28 @@ test "refExclusive: a later argument that resizes the array of a ref element is 
 		assert errors == "", item.name + ": " + errors;
 	}
 }
+
+test "refExclusive: a value array passed by value beside a ref into it is refused on every backend" {
+	const shapes = "struct Bag { xs: Vec<int32>; n: int32; }\nstruct Big { x: int32; a: int64; b: int64; c: int64; }\n";
+	const refused = [
+		{ name: "the same array by value and by ref", body: "function vv(v: Vec<int32>, ref w: Vec<int32>): int32 { w.push(1); w[0] = 9; return v[0] + (v.length as int32) * 100; }\nexport function run(): int32 { let a: Vec<int32> = [1, 2, 3]; return vv(a, a); }" },
+		{ name: "an element write only", body: "function e(v: Vec<int32>, ref w: Vec<int32>): int32 { w[0] = 9; return v[0]; }\nlet m: Vec<int32> = [1, 2, 3];\nexport function run(): int32 { return e(m, m); }" },
+		{ name: "the array by value beside a ref to one of its elements", body: "function e(v: Vec<int32>, ref x: int32): int32 { x = 9; return v[0]; }\nexport function run(): int32 { let a: Vec<int32> = [1, 2, 3]; return e(a, a[0]); }" },
+		{ name: "an array field by value beside a ref to its struct", body: "function f(v: Vec<int32>, ref b: Bag): int32 { b.xs[0] = 9; return v[0]; }\nexport function run(): int32 { let bag: Bag = { xs: [1], n: 1 }; return f(bag.xs, bag); }" },
+		{ name: "a ref receiver beside itself", body: "function addAll(this ref dst: Vec<int32>, src: Vec<int32>): void { for (const x of src) dst.push(x); }\nexport function run(): int32 { let a: Vec<int32> = [1, 2]; a.addAll(a); return a.length as int32; }" },
+	];
+	for (const item of refused) {
+		const why = refusedTwice(shapes + item.body, "the array is read in place");
+		assert why == "", item.name + ": " + why;
+	}
+	const kept = [
+		{ name: "another array by ref", body: "function vv(v: Vec<int32>, ref w: Vec<int32>): int32 { w.push(1); return v[0]; }\nexport function run(): int32 { let a: Vec<int32> = [1]; let b: Vec<int32> = [2]; return vv(a, b); }" },
+		{ name: "a struct by value beside a ref to it, which every backend copies", body: "function k(ref n: int32, p: Big): int32 { n = 5; return p.x; }\nexport function run(): int32 { let b: Big = { x: 1, a: 0, b: 0, c: 0 }; return k(b.x, b); }" },
+		{ name: "a struct holding an array by value beside a ref to it", body: "function sv(p: Bag, ref q: Bag): int32 { q.xs.push(1); q.n = 5; return p.n; }\nexport function run(): int32 { let s: Bag = { xs: [1], n: 1 }; return sv(s, s); }" },
+		{ name: "a sibling array field beside a ref to another field", body: "struct Two { a: Vec<int32>; b: Vec<int32>; }\nfunction f(v: Vec<int32>, ref w: Vec<int32>): int32 { w.push(1); return v[0]; }\nexport function run(): int32 { let t: Two = { a: [1], b: [2] }; return f(t.a, t.b); }" },
+	];
+	for (const item of kept) {
+		const errors = errorsOnBothBackends(shapes + item.body);
+		assert errors == "", item.name + ": " + errors;
+	}
+}
