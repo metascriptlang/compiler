@@ -47,8 +47,11 @@ zip and 1.13 on range.
 
 Why the rows behind Rust stay behind, each measured on rtx in the windows named:
 
-- **entries**: each step checks that the index it pairs with the value is an exact integer, in a loop that is
-  bound by its arithmetic; with the checks off the row reads as Rust (2026-11-22).
+- **entries**: the overflow check, in a loop bound by its arithmetic. The index is checked once per block since
+  `7304d13ce63` (2026-11-23, in this table's build); each step still feeds the sum's magnitude. Per 64 elements the
+  loop runs 22 vector operations where `keys()` runs 12: its 4 XORs and 4 ORs stay apart where `keys()` fuses them
+  into 4 ternary ORs, and the index adds 4 adds of `i & 1`, one AND and one counter step; read in the `-O2 -march=znver5` assembly of main `571b497d297`
+  (2026-11-29). With the checks off the row read as Rust (2026-11-22, before the per-block index check).
 - **chain**: Rust unrolls `take(n)` only when `n` is a constant, which the kit's Rust twin is; against a twin with
   a runtime limit the row reads about 1.15. The candidate counts `take` in a number, and counting it in an integer
   measured twice as slow (2026-11-22).
