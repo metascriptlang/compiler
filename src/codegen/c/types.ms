@@ -980,6 +980,28 @@ export function noteEmitSym(g: CGen, sym: Readonly<Symbol> | null): void {
 	noteEmitRead(g, sym.modulePath, "sym", emitSymKey(g, sym), `${cName}|${sym.mutatedParams}|${sym.nativeName}|${sym.exportName}|${sym.symFlags.toItems().join(",")}|${sym.symbolType == null ? "-" : typeKeyIn(g.emissionFacts.moduleNameRoots!, sym.symbolType)}|${sym.ctorRoutine == null ? "-" : emitSymKey(g, sym.ctorRoutine)}`);
 }
 
+// The member names and the field types or member values of a type that this module's text spells out, read from the module that declares it (a type with no declaring symbol is read from the program): a field's C type and an enum member's `#define` come from the type, and the type's key names neither.
+export function noteEmitShape(g: CGen, t: Readonly<Type>, key: string): void {
+	if (!g.readsOn) return;
+	const roots = g.emissionFacts.moduleNameRoots!;
+	const parts: string[] = [];
+	for (let i = 0; i < t.typeNames.length; i += 1) {
+		const child = i < t.typeChildren.length ? t.typeChildren[i] : null;
+		if (t.kind == TypeKind.Enum) parts.push(`${t.typeNames[i]}=${child == null ? i : child.typeValue}`);
+		else parts.push(`${t.typeNames[i]}:${typeKeyIn(roots, child)}`);
+	}
+	if (t.kind == TypeKind.Union) {
+		for (const variant of t.typeChildren) {
+			const body = inlineVariantStruct(variant);
+			if (body == null || body.kind != TypeKind.Struct) continue;
+			const fields: string[] = [];
+			for (let i = 0; i < body.typeNames.length; i += 1) fields.push(`${body.typeNames[i]}:${typeKeyIn(roots, i < body.typeChildren.length ? body.typeChildren[i] : null)}`);
+			parts.push(`{${fields.join(",")}}`);
+		}
+	}
+	noteEmitRead(g, t.sym == null ? "" : t.sym.modulePath, "shape", key, parts.join(","));
+}
+
 export function typeKeyIn(roots: Readonly<ModuleNameRoots>, t: Readonly<Type | null>): string {
 	if (t == null) return "null";
 	const imported = importedScalarName(t);
@@ -2019,6 +2041,7 @@ function genEnumType(g: CGen, t: Readonly<Type>): string {
 	}
 
 	if (isImportedType(t)) { useImportedTypeHeader(g, t); return name; }
+	noteEmitShape(g, t, key);
 
 	addLine(sec(g, CSection.Types), `typedef ${enumCTypeName(t)} ${name};`);
 
@@ -2068,6 +2091,7 @@ function genObjectTypeAs(g: CGen, t: Readonly<Type>, name: string, key: string, 
 	// Always value type — Ref<Object> adds the * via TypeKind.Ref path
 	const cTypeName = name;
 	typeCacheSet(g.typeCache, key, cTypeName);
+	noteEmitShape(g, t, key);
 	if (!isAnonTypeName(bareName) && bareName != "") {
 		typeCacheSet(g.typeCache, "decl:" + cTypeName, cTypeName);
 		typeCacheSet(g.typeCache, "bare:" + cTypeName, bareName);
@@ -2187,6 +2211,7 @@ function genUnionTypeAs(g: CGen, t: Readonly<Type>, key: string, identity: strin
 
 	const name = identity != "" ? identity : anonUnionCNameIn(g.emissionFacts.moduleNameRoots!, t);
 	typeCacheSet(g.typeCache, key, name);
+	noteEmitShape(g, t, key);
 	if (bareName != "") {
 		typeCacheSet(g.typeCache, "decl:" + name, name);
 		typeCacheSet(g.typeCache, "bare:" + name, bareName);
