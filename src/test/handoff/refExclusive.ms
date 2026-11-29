@@ -28,6 +28,7 @@ test "refExclusive: a ref to an element of an array the callee can reach and may
 		{ name: "a field of a struct element", body: "class H { rows: Vec<S> = [{ a: 1, b: 2 }]; }\nfunction g(ref v: int32, b: H): void { b.rows.push({ a: 0, b: 0 }); v = 5; }\nexport function run(a: H, b: H): void { g(a.rows[0].a, b); }" },
 		{ name: "a local array and one of its elements, both by ref", body: "function g(ref xs: Vec<int32>, ref e: int32): void { xs.push(0); e = 5; }\nexport function run(): void { let xs: Vec<int32> = [1]; g(xs, xs[0]); }" },
 		{ name: "an owned array inside an object and one of its elements", body: "function g(ref xs: Vec<Owned<N>>, ref e: Owned<N>): int32 { xs.push(new N()); return e.key; }\nexport function run(): int32 { const h: Owned<N> = new N(); h.kids.push(new N()); return g(h.kids, h.kids[0]); }" },
+		{ name: "an element of an array of a class reaching that array, when the callee swaps it and then grows the array", body: "class T { n: int32 = 0; kids: T[] = []; }\nfunction swapThenGrow(ref a: T, t: T): void { let other = new T(); swap(a, other); t.kids.push(other); }\nexport function run(t: T): void { swapThenGrow(t.kids[0], t); }" },
 		{ name: "an element of a let array a closure of the function can grow", body: "function poke(ref e: int32, hook: () => void): void { hook(); e = 1; }\nexport function run(later: () => void): void { let xs: Vec<int32> = [1]; const grow = (): void => { xs.push(1); }; grow(); poke(xs[0], later); }" },
 	];
 	for (const item of refused) {
@@ -38,6 +39,8 @@ test "refExclusive: a ref to an element of an array the callee can reach and may
 		{ name: "a field of an object", body: "export function run(): void { const r = new R(); setFirst(r.child.key, 1); }" },
 		{ name: "an element when the callee resizes nothing", body: "export function run(): void { const r = new R(); setFirst(r.items[0], 1); setFirst(r.buf[0], 2); }" },
 		{ name: "a shared array beside its element when the callee resizes nothing", body: "function g(xs: int32[], ref e: int32): void { e = xs.length as int32; }\nexport function run(): void { const xs: int32[] = [1]; g(xs, xs[0]); }" },
+		{ name: "two elements of an array of a class reaching that array, swapped", body: "class T { n: int32 = 0; kids: T[] = []; }\nexport function run(t: T): void { swap(t.kids[0], t.kids[1]); }" },
+		{ name: "two elements of an array of a class reaching that array, swapped through a generic ref helper", body: "class T { n: int32 = 0; kids: T[] = []; }\nfunction exchange<V>(ref a: V, ref b: V): void { swap(a, b); }\nexport function run(t: T): void { exchange(t.kids[0], t.kids[1]); }" },
 		{ name: "an element of a local value array beside another array the callee grows", body: "function setAndPush(ref e: int32, other: int32[]): void { other.push(9); e = 6; }\nexport function run(): void { let mine: Vec<int32> = [0]; const other: int32[] = []; setAndPush(mine[0], other); }" },
 	];
 	for (const item of kept) {
