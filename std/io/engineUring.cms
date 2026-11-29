@@ -126,7 +126,7 @@ when (linux || android) {
 	extern function growDirs(at: Ptr<Ptr<uint8> | null> | null, oldSize: uint64, newSize: uint64): Ptr<Ptr<uint8> | null> from "msRealloc";
 	extern function growText(at: Ptr<void>, oldSize: uint64, newSize: uint64): Ptr<void> from "msRealloc";
 	extern function msIoOpsAdd(delta: int32): void;
-	extern function msIoHoldFuture(fut: Ptr<void>): Ptr<void>;
+	extern function msIoHoldFuture(req: Ptr<IoRequest>, fut: Ptr<void>): void;
 	extern function msIoReleaseFuture(request: Ptr<IoRequest>): void;
 	extern function msIoNewInt32Future(): Ptr<void>;
 	extern function msIoStringFutureCreate(): Ptr<void>;
@@ -379,7 +379,7 @@ when (linux || android) {
 		req[0].op = MS_IO_ACCEPT;
 		req[0].fd = listenFd;
 		const fut = msIoNewInt32Future();
-		req[0].fut = msIoHoldFuture(fut);
+		msIoHoldFuture(req, fut);
 		const sqe = getSqe(e);
 		if (sqe == null) {
 			msIoCompleteInt32(fut, -1);
@@ -405,7 +405,7 @@ when (linux || android) {
 		req[0].buf = buf;
 		req[0].len = maxBytes;
 		const fut = msIoStringFutureCreate();
-		req[0].fut = msIoHoldFuture(fut);
+		msIoHoldFuture(req, fut);
 		const sqe = getSqe(e);
 		if (sqe == null) {
 			msMemFree(buf as Ptr<void>);
@@ -443,7 +443,7 @@ when (linux || android) {
 		req[0].buf = data;
 		req[0].len = len;
 		const fut = msIoNewInt32Future();
-		req[0].fut = msIoHoldFuture(fut);
+		msIoHoldFuture(req, fut);
 		if (!submitSend(e, req, fd, data, len)) {
 			msIoCompleteInt32(fut, -1);
 			freeRequest(e, req);
@@ -463,7 +463,7 @@ when (linux || android) {
 		req[0].buf = at;
 		req[0].len = len;
 		const fut = msIoNewInt32Future();
-		req[0].fut = msIoHoldFuture(fut);
+		msIoHoldFuture(req, fut);
 		if (!submitSend(e, req, fd, at, len)) {
 			req[0].strRef = "";
 			msIoCompleteInt32(fut, -1);
@@ -696,7 +696,7 @@ when (linux || android) {
 		req[0].offset = handle;
 		req[0].buf = msMemAlloc(WATCH_BUFFER as uint64) as Ptr<uint8>;
 		req[0].len = WATCH_BUFFER;
-		req[0].fut = msIoHoldFuture(fut);
+		msIoHoldFuture(req, fut);
 		watchArm(e, w, req);
 		return fut;
 	}

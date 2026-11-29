@@ -283,7 +283,7 @@ void* msIoWatchNext(msIoEngine* e, int32_t handle, int32_t recursive) {
 	req->op = MS_IO_WATCH;
 	req->fd = w->readFd;
 	req->offset = handle;
-	req->fut = msIoHoldFuture(fut);
+	msIoHoldFuture(req, fut);
 	fsWatchArm(e, w, req);
 	return fut;
 }
