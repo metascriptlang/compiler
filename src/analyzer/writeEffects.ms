@@ -1889,7 +1889,6 @@ export class WriteRows {
 	viewStack: ViewPart[];
 	globals: GlobalPart[];
 	contracts: ContractPart[];
-	contractUnits: string[];
 	walkUnit: string;
 	closed: boolean;
 	settledUnits: int32;
@@ -1911,7 +1910,7 @@ class GlobalPart {
 }
 
 export function openWriteRows(units: string[]): WriteRows {
-	return { units, parts: [], retained: [], views: [], viewSeen: new HashSet<Symbol>(), viewStack: [], globals: [], contracts: [], contractUnits: [], walkUnit: "", closed: false, settledUnits: 0 };
+	return { units, parts: [], retained: [], views: [], viewSeen: new HashSet<Symbol>(), viewStack: [], globals: [], contracts: [], walkUnit: "", closed: false, settledUnits: 0 };
 }
 
 function ownParams(w: WriteEffects, s: WriteSummary): Symbol[] | null {
@@ -2237,15 +2236,11 @@ function contractRowLists(w: WriteEffects, rows: WriteRows, keys: WriteRowKeys):
 	return lists;
 }
 
-// A contract sees the contracts of the units prepared before its own unit and every contract of its own,
-// because a unit settles its contracts when it is prepared; the order is the only input besides the rows.
-function settleContractRows(lists: string[][], units: string[], order: string[]): HashMap<string, string> {
-	const final = new HashMap<string, HashSet<string>>();
-	const out = new HashMap<string, string>();
-	for (const unit of order) {
-		const list = lists[units.indexOf(unit)];
-		const own = new HashMap<string, HashSet<string>>();
-		const forwards = new HashMap<string, string[]>();
+// Every contract sees every other: the contracts are settled once all of them are open, so the answer is a function of the rows.
+function settleContractRows(lists: string[][]): HashMap<string, string> {
+	const own = new HashMap<string, HashSet<string>>();
+	const forwards = new HashMap<string, string[]>();
+	for (const list of lists) {
 		for (const row of list) {
 			const f = row.split("\t");
 			if (f[0] == "C") {
@@ -2253,34 +2248,33 @@ function settleContractRows(lists: string[][], units: string[], order: string[])
 				forwards.set(f[1], []);
 			}
 		}
+	}
+	for (const list of lists) {
 		for (const row of list) {
 			const f = row.split("\t");
 			if (f[0] == "H") own.get(f[1])!.add(f[2]);
 			else if (f[0] == "F") forwards.get(f[1])!.push(f[2]);
 		}
-		let changed = true;
-		while (changed) {
-			changed = false;
-			for (const k of own.keys()) {
-				const mine = own.get(k)!;
-				for (const target of forwards.get(k)!) {
-					if (target == k) continue;
-					const theirs = own.get(target) ?? final.get(target);
-					if (theirs == null) continue;
-					for (const slot of theirs) {
-						if (!mine.has(slot)) {
-							mine.add(slot);
-							changed = true;
-						}
+	}
+	let changed = true;
+	while (changed) {
+		changed = false;
+		for (const k of own.keys()) {
+			const mine = own.get(k)!;
+			for (const target of forwards.get(k)!) {
+				const theirs = own.get(target);
+				if (target == k || theirs == null) continue;
+				for (const slot of theirs) {
+					if (!mine.has(slot)) {
+						mine.add(slot);
+						changed = true;
 					}
 				}
 			}
 		}
-		for (const k of own.keys()) {
-			final.set(k, own.get(k)!);
-			out.set(k, `${own.get(k)!.size > 0 ? 1 : 0}|${sortedText(own.get(k)!)}`);
-		}
 	}
+	const out = new HashMap<string, string>();
+	for (const k of own.keys()) out.set(k, `${own.get(k)!.size > 0 ? 1 : 0}|${sortedText(own.get(k)!)}`);
 	return out;
 }
 
@@ -2288,7 +2282,7 @@ function checkContractRows(w: WriteEffects, rows: WriteRows, keys: WriteRowKeys)
 	if (rows.contracts.length == 0) return;
 	const lists = contractRowLists(w, rows, keys);
 	for (let i = 0; i < rows.units.length; i += 1) recordUnitFacts("contracts", rows.units[i], lists[i]);
-	const settledRows = settleContractRows(lists, rows.units, rows.contractUnits);
+	const settledRows = settleContractRows(lists);
 	for (const part of rows.contracts) {
 		const c = part.contract;
 		const key = keys.symKeys.get(c.fn)!;
@@ -4091,7 +4085,6 @@ export function openContract(w: WriteEffects, fn: Symbol, params: int32[], clone
 	else ofUnit.push(contract);
 	const rows = w.tables.writeRows;
 	if (rows != null && !rows.closed) {
-		if (!rows.contractUnits.includes(w.unit)) rows.contractUnits.push(w.unit);
 		rows.contracts.push({ unit: w.unit, contract, clone, held: held.map((x: string): string => x), forwards: forwards.map((x: Symbol): Symbol => x) });
 	}
 }

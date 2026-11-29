@@ -24,7 +24,7 @@ import { markJsProgramCursors } from "../transform/lowering/jsCursorMark";
 import { snapshotJsViewArgs } from "../transform/lowering/jsViewArgSnapshot";
 import { scanJsCells } from "../transform/lowering/jsVarParamLower";
 import { declareProgramActorsJs, resetProgramActorsJs } from "../transform/lowering/awaitLower";
-import { settleCallbackReaders, analyzeProgram, injectPrepared, prepareAnalysis } from "../analyzer/index";
+import { analyzeProgram, injectPrepared, prepareAnalysis, settleCallbackReaders } from "../analyzer/index";
 import { enterLowerReads, leaveLowerReads, lowerDigest, lowerTreeDigest, lowerReadsOn, lowerOracleOn, emitOracleOn, recordEmitOracle, lowerSymKey, beginTurnReads, endTurnReads, recordLowerTurns, noteMacroBodies, recordLowerOracle, recordLowerRead, loweredTreeText, ctorBoundText, lowerReadsOf, lowerReadsBOf } from "./transam/lowerReads";
 import { loweredAMode, LoweredAToWrite, writeLoweredAUnits } from "./transam/loweredA";
 import { RwState, RwCapture, RwVerdict, rwOpen, unitKeyText, rwPlan, rwProbeAll, rwLoad, rwEncode, rwFlush, rwLine, rwCount, rwSensitive } from "./transam/loweredRw";
