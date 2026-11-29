@@ -15,7 +15,6 @@ import { p256 } from "../pure/p256";
 import { p384 } from "../pure/p384";
 import { RsaPublicData, rsaModulusOf, rsaVerifyPkcs1 } from "../pure/rsa";
 import { ed25519Verify } from "../pure/ed25519";
-import { bigFromBytes, bitLength } from "../pure/bigint";
 import { hashOf } from "../pure/hash";
 import { kindSha1, kindSha224, kindSha256, kindSha384, kindSha512 } from "../pure/state";
 import { encodeHex } from "../../core/encoding";
@@ -536,14 +535,13 @@ function verifyRsa(
 		return Result.err(X509Error.SignatureUnsupportedBitCount);
 	}
 	const modulus = key.slice(modulusStart, modulusElement.end);
-	const n = bigFromBytes(modulus);
-	if (bitLength(n) < 512) return Result.err(X509Error.SignatureInvalid);
 	if (exponentLength > 4) return Result.err(X509Error.SignatureInvalid);
 	let exponentStart = exponentElement.start;
 	while (exponentStart + 1 < exponentElement.end && key[exponentStart] == 0) exponentStart += 1;
 	const exponent = key.slice(exponentStart, exponentElement.end);
-	const e = bigFromBytes(exponent);
-	if (e % 2n == 0n || e < 2n || e >= n) return Result.err(X509Error.SignatureInvalid);
+	let e: uint64 = 0;
+	for (const byte of exponent) e = (e << 8) | (byte as uint64);
+	if (e % 2 == 0 || e < 2) return Result.err(X509Error.SignatureInvalid);
 	const publicKey: RsaPublicData = { n: modulus, e: exponent, nModulus: rsaModulusOf(modulus) };
 	if (!rsaVerifyPkcs1(publicKey, hashName, message, signature)) return Result.err(X509Error.SignatureInvalid);
 	return Result.ok(null);
