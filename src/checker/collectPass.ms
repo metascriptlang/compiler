@@ -10,6 +10,7 @@ import { constantLiteralOf } from "./constFold";
 import { makeIntNumber } from "./literalNodes";
 import { receiverBaseName, isEngineCheckMode, CheckerContext, ExportedSymInfo, exportSym, exportSymAs, noteImported, buildExportInfo, addError, addWarning, findExportedSymbol, findModuleExports, registerExtension, createExtMethod, isStaticExtensionFlag, isGenericFn, getExtTypeName, sgRecordSym, dispatchRecordMethod, nextDisamb, addRuntimeConverter, reportDuplicateConverter, stampOwner, stampItem, replicaOriginOf, isStaticExtensionSym, newSym, isExportedBy, isNativePattern, reexportExt, isLifecycleHookName, isOutsideResolvedStd, routineKindFlag } from "./context";
 import { isGlobalImport } from "./prelude";
+import { adoptCtorRoutines } from "./ctorRoutine";
 import { getParserDefines } from "../parser/context";
 import { definedValue } from "../compiler/defines";
 import { ModuleGraph } from "../module/graph";
@@ -539,7 +540,7 @@ function takeSymbol(ctx: CheckerContext, node: Node, name: string, kind: SymbolK
 	initSymbol(adopted, name, kind, symType, mutable, SymbolState.Hollow);
 	adopted.instanceArgs = null;
 	adopted.instanceParams = null;
-	adopted.ctorRoutine = null;
+	adoptCtorRoutines(adopted);
 	adopted.ctorOwner = null;
 	return adopted;
 }

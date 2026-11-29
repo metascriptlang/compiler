@@ -1,7 +1,7 @@
 import { membersOf } from "./unitsInCheck";
-import { Node, NodeKind, ActorDeclData, DecoratedDeclData, ConstructorDeclData, Symbol, SymbolKind, Type, TypeKind, backEdges } from "../ast/node";
-import { CheckerContext, addError, newSym } from "./context";
-import { RoutineFlag, SymbolFlag, classDeclNodeOf, hasFlag, initFnName, routineFlagSet, setFlag } from "./symbol";
+import { Node, NodeKind, ActorDeclData, DecoratedDeclData, ConstructorDeclData, Symbol, SymbolKind, SymbolState, Type, TypeKind, backEdges } from "../ast/node";
+import { CheckerContext, addError, newSym, stampOwner } from "./context";
+import { RoutineFlag, SymbolFlag, classDeclNodeOf, hasFlag, initFnName, initSymbol, routineFlagSet, setFlag } from "./symbol";
 import { createFunction, setMinArity, voidType } from "./types";
 import { pickBodyCtx } from "./instantiate";
 
@@ -12,10 +12,38 @@ export interface CtorRow {
 
 let _capture: CtorRow[] | null = null;
 let _variantDecls = new HashMap<Symbol, Node>();
+let _adoptedImpls = new HashMap<Symbol, Symbol>();
+let _adoptedSignatures = new HashMap<Symbol, Symbol[]>();
 
 export function resetCtorRoutines(): void {
 	_capture = null;
 	_variantDecls = new HashMap<Symbol, Node>();
+	_adoptedImpls = new HashMap<Symbol, Symbol>();
+	_adoptedSignatures = new HashMap<Symbol, Symbol[]>();
+}
+
+// An adopted class keeps the constructor routines its earlier collection minted: a module of its import
+// cycle checked against that collection already bound them, so this check declares the same Symbols again.
+export function adoptCtorRoutines(owner: Symbol): void {
+	const impl = owner.ctorRoutine;
+	owner.ctorRoutine = null;
+	_adoptedImpls.delete(owner);
+	_adoptedSignatures.delete(owner);
+	if (impl == null) return;
+	_adoptedImpls.set(owner, impl);
+	_adoptedSignatures.set(owner, ctorSignaturesOf(impl));
+}
+
+function takeAdoptedImpl(owner: Symbol): Symbol | null {
+	const impl = _adoptedImpls.get(owner);
+	if (impl != null) _adoptedImpls.delete(owner);
+	return impl;
+}
+
+function takeAdoptedSignature(owner: Symbol): Symbol | null {
+	const held = _adoptedSignatures.get(owner);
+	if (held == null || held.length == 0) return null;
+	return held.shift()!;
 }
 
 export function startCtorCapture(): CtorRow[] | null {
@@ -95,7 +123,7 @@ export function ctorVariantsOf(impl: Symbol | null): Symbol[] {
 }
 
 export function mintCtorVariant(ctx: CheckerContext, owner: Symbol, thisType: Type, userTypes: Type[], userNames: string[], declNode: Node): Symbol {
-	return newCtorRoutine(ctx, owner, owner.name, thisType, userTypes, userNames, declNode, []);
+	return newCtorRoutine(ctx, owner, owner.name, thisType, userTypes, userNames, declNode, [], null);
 }
 
 function registerCtorRoutine(owner: Symbol, routine: Symbol): void {
@@ -105,8 +133,20 @@ function registerCtorRoutine(owner: Symbol, routine: Symbol): void {
 }
 
 export function mintCtorRoutine(ctx: CheckerContext, owner: Symbol, ownerName: string, thisType: Type, userTypes: readonly Unowned<Type>[], userNames: string[], declNode: Node | null, defaults: Node[]): Symbol {
-	const routine = newCtorRoutine(ctx, owner, ownerName, thisType, userTypes, userNames, declNode, defaults);
+	const routine = newCtorRoutine(ctx, owner, ownerName, thisType, userTypes, userNames, declNode, defaults, takeAdoptedImpl(owner));
 	registerCtorRoutine(owner, routine);
+	return routine;
+}
+
+function remintCtorRoutine(ctx: CheckerContext, routine: Symbol, name: string, symType: Type): Symbol {
+	initSymbol(routine, name, SymbolKind.Function, symType, false, SymbolState.Hollow);
+	routine.instanceArgs = null;
+	routine.instanceParams = null;
+	routine.ctorRoutine = null;
+	routine.ctorOwner = null;
+	routine.subclasses = null;
+	_variantDecls.delete(routine);
+	stampOwner(ctx, routine);
 	return routine;
 }
 
@@ -115,18 +155,18 @@ export function isCtorSignature(member: Node): boolean {
 }
 
 export function mintCtorSignature(ctx: CheckerContext, owner: Symbol, ownerName: string, thisType: Type, userTypes: readonly Unowned<Type>[], userNames: string[], declNode: Node, defaults: Node[]): Symbol {
-	const routine = newCtorRoutine(ctx, owner, ownerName, thisType, userTypes, userNames, declNode, defaults);
+	const routine = newCtorRoutine(ctx, owner, ownerName, thisType, userTypes, userNames, declNode, defaults, takeAdoptedSignature(owner));
 	setFlag(routine, SymbolFlag.OverloadSig);
 	setMinArity(routine.symbolType, requiredCtorArgs(userTypes, defaults) + 1);
 	return routine;
 }
 
-function newCtorRoutine(ctx: CheckerContext, owner: Symbol, ownerName: string, thisType: Type, userTypes: readonly Unowned<Type>[], userNames: string[], declNode: Node | null, defaults: Node[]): Symbol {
+function newCtorRoutine(ctx: CheckerContext, owner: Symbol, ownerName: string, thisType: Type, userTypes: readonly Unowned<Type>[], userNames: string[], declNode: Node | null, defaults: Node[], adopted: Symbol | null): Symbol {
 	const types: Type[] = [thisType];
 	const names: string[] = ["this"];
 	for (const t of userTypes) types.push(t);
 	for (const n of userNames) names.push(n);
-	const routine = newSym(ctx, SymbolKind.Function, initFnName(ownerName), createFunction(types, names, voidType()));
+	const routine = adopted != null ? remintCtorRoutine(ctx, adopted, initFnName(ownerName), createFunction(types, names, voidType())) : newSym(ctx, SymbolKind.Function, initFnName(ownerName), createFunction(types, names, voidType()));
 	routine.modulePath = owner.modulePath;
 	if (declNode != null) {
 		routine.declNode = declNode;
