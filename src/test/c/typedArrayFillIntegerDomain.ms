@@ -26,7 +26,7 @@ function count(text: string, token: string): int32 {
 
 test "a typed array fill holds its range as integers: no number local, no length getter" {
 	for (const mode of ["--release", "--danger"]) {
-		const c = builtModuleC("typedArrayFillIntegerDomain", "fill", program, [mode], "core");
+		const c = builtModuleC("typedArrayFillIntegerDomain", "fill", program, [mode]);
 		for (const name of ["Uint8Array_fill", "Int16Array_fill"]) {
 			const body = bodyOf(c, name);
 			assert body != "", `${name} ${mode}\n${c}`;
@@ -36,7 +36,7 @@ test "a typed array fill holds its range as integers: no number local, no length
 }
 
 test "Uint8Array.fill and its helpers carry no conversion check and no checked sum in --release" {
-	const c = builtModuleC("typedArrayFillIntegerDomain", "fill", program, ["--release"], "core");
+	const c = builtModuleC("typedArrayFillIntegerDomain", "fill", program, ["--release"]);
 	for (const name of ["relativeWhole", "wrapUint8", "Uint8Array_fill"]) {
 		const body = bodyOf(c, name);
 		assert body != "", `${name}\n${c}`;
@@ -46,7 +46,7 @@ test "Uint8Array.fill and its helpers carry no conversion check and no checked s
 }
 
 test "another element type's fill converts no index under a range check and steps its loop unchecked in --release" {
-	const c = builtModuleC("typedArrayFillIntegerDomain", "fill", program, ["--release"], "core");
+	const c = builtModuleC("typedArrayFillIntegerDomain", "fill", program, ["--release"]);
 	const body = bodyOf(c, "Int16Array_fill");
 	assert body != "", c;
 	assert !body.contains("msCheckRangeI64("), body;
