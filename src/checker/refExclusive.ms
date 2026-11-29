@@ -7,10 +7,11 @@ import { isAssignOp } from "../ast/operators";
 import { CheckerContext, addOnce } from "./context";
 import { receiverOf, calledRoutineType, routineBody } from "./effects";
 import { hasFlag, SymbolFlag } from "./symbol";
+import { skipModifier, valueCopyRepr } from "./types";
 import { carriesPointer, formalAt, calleeMayResize, resizesReceiver } from "./varPartitions";
 import {
 	Place, PlaceScope, RootKind, Overlap, BufferSlot,
-	placeOf, sourcesOf, structuralOverlap, bufferOf, pathText,
+	placeOf, placesOf, sourcesOf, structuralOverlap, bufferOf, pathText,
 } from "./places";
 
 interface Passed {
@@ -20,6 +21,11 @@ interface Passed {
 
 function isRefFormal(t: Type | null): boolean {
 	return t != null && t.kind == TypeKind.Var;
+}
+
+function isValueArray(t: Type | null): boolean {
+	const repr = valueCopyRepr(skipModifier(t));
+	return repr != null && repr.kind == TypeKind.Array;
 }
 
 export function passesByAddress(call: Node): boolean {
@@ -135,8 +141,25 @@ function laterResize(ctx: CheckerContext, scope: PlaceScope, rp: Place, b: Buffe
 	return found;
 }
 
+function readInPlaceBeside(scope: PlaceScope, passed: Passed[], ri: int32): Node | null {
+	const taken = placesOf(scope, passed[ri].node);
+	for (let ai = 0; ai < passed.length; ai += 1) {
+		const a = passed[ai];
+		if (ai == ri || a.formal == null || isRefFormal(a.formal) || a.formal.kind == TypeKind.Sink || !isValueArray(a.node.nodeType)) continue;
+		for (const ap of placesOf(scope, a.node)) {
+			if (taken.some((rp: Place): boolean => structuralOverlap(rp, ap, false) != Overlap.Disjoint)) return a.node;
+		}
+	}
+	return null;
+}
+
 function checkRef(ctx: CheckerContext, scope: PlaceScope, call: Node, passed: Passed[], ri: int32): void {
 	const r = passed[ri];
+	const inPlace = readInPlaceBeside(scope, passed, ri);
+	if (inPlace != null) {
+		addOnce(ctx, `cannot pass '${pathText(inPlace)}' by value beside '${pathText(r.node)}', which ${calleeName(call)} takes by 'ref': the array is read in place, so ${calleeName(call)} would read through it what it writes through the 'ref' — copy it into a local before the call`, inPlace);
+		return;
+	}
 	const rp = placeOf(scope, r.node);
 	const b = rp != null && rp.root != null ? bufferOf(rp) : null;
 	if (b == null) return;
