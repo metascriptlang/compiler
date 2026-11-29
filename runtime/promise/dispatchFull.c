@@ -217,10 +217,13 @@ static _Atomic(int64_t) msLoopThread = 0;
 bool msIsLoopThread(void) {
 	return atomic_load_explicit(&msLoopThread, memory_order_relaxed) == msLockedSelf();
 }
+extern MS_THREAD_LOCAL int msMySchedulerID;  /* actor.c */
 bool msTryClaimLoopThread(void) {
 	int64_t self = msLockedSelf();
 	int64_t owner = 0;
-	return atomic_compare_exchange_strong_explicit(&msLoopThread, &owner, self, memory_order_relaxed, memory_order_relaxed) || owner == self;
+	if (!atomic_compare_exchange_strong_explicit(&msLoopThread, &owner, self, memory_order_relaxed, memory_order_relaxed) && owner != self) return false;
+	msMySchedulerID = 0;
+	return true;
 }
 void msClaimLoopThread(void) {
 	if (!msTryClaimLoopThread()) {

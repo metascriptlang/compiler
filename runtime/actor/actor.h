@@ -1982,15 +1982,6 @@ static inline bool msActorPollLocal(void);            /* defined below */
 
 #include "runtime/promise/pool.h"
 
-static inline void msActorClaimEventLoopScheduler(void) {
-    if (!msIsPoolWorker && msIsLoopThread()) msMySchedulerID = 0;
-}
-
-static inline bool msActorPollEventLoop(void) {
-    msActorClaimEventLoopScheduler();
-    return msActorPollLocal();
-}
-
 /* A loop about to sleep (a worker's condvar, an I/O engine poll, the host's wait) drops the amortized wake before its last look at
  * the run queue: a sender then either sees the flag dropped and wakes the loop, or pushed
  * before the re-read (the seq_cst exchange in msActorScheduleEdge pairs with the fence). */
@@ -2011,13 +2002,12 @@ extern _Atomic(bool) msActorSystemLive;
 
 static inline void msActorSystemInit(void) {
     msEnsureWakePipe();
-    msActorClaimEventLoopScheduler();
     msThreadPool* p = msPoolGet();
     int count = (p != NULL ? p->workerCount : 0) + 1;
     msSchedulerCount = count > MS_MAX_SCHEDULERS ? MS_MAX_SCHEDULERS : count;
     msPoolSetActorPollHook(msActorPollLocal);
     msCDInit();
-    msSetActorPollHook(msActorPollEventLoop);
+    msSetActorPollHook(msActorPollLocal);
     msSetActorIdleHook(msActorSystemIdle);
     msSetActorParkReadyHook(msActorLocalRunQueuedBeforePark);
     msSetActorExitHook(msActorShutdownAtExit);
@@ -2039,7 +2029,6 @@ static inline void msActorRegister(msActor* a) {
         }
     }
     pthread_once(&msActorSystemOnce, msActorSystemInit);
-    msActorClaimEventLoopScheduler();
     /* Placement is the parent's scheduler, never the executing thread's: the creating actor's,
      * else the origin the spawn job carries, else the scheduler of the thread that owns one.
      * A thread that does not own the scheduler hands the actor to its owner (msSchedRegister). */
