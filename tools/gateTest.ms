@@ -205,6 +205,25 @@ record("a run that is missing, names nothing, never ran the subject or timed out
 		unjudged("guard.2.log timed out", runs("main", "guard", [redRun, redRun.concat(["TIMEOUT after 5s, process tree killed"]), redRun]), threeRed),
 	].join("|"));
 
+const tsanRaceLog = log(["  \u2717 FAIL actorFoo [tsan] exit 66"], 1);
+function tsanUnjudged(reason: string, main: string[][], slice: string[][]): string {
+	const out = verdict("{}", [["tsan", tsanRaceLog]], "{}", [["changed.paths", "src/checker/checkPass.ms\n"]].concat(main).concat(slice), "run logs");
+	return out.includes("|new: actorFoo [tsan]|") && out.includes("gate: RED") && out.includes(`reruns could not judge, so the new reds stay the slice's: `) && out.includes(reason) ? reason : out;
+}
+const threeRaceMain = runs("main", "tsan", [["  \u2717 FAIL actorFoo [tsan] exit 66"], ["  \u2717 FAIL actorFoo [tsan] exit 66"], ["  \u2717 FAIL actorFoo [tsan] exit 66"]]);
+const threeRaceSlice = runs("slice", "tsan", [["  \u2717 FAIL actorFoo [tsan] exit 66"], ["  \u2717 FAIL actorFoo [tsan] exit 66"], ["  \u2717 FAIL actorFoo [tsan] exit 66"]]);
+record("a TSan rerun missing its SAN list stays owed: missing log, never ran the subject",
+	"tsan.3.log is missing|tsan.1.log never ran actorFoo",
+	[
+		tsanUnjudged("tsan.3.log is missing", runs("main", "tsan", [["  \u2717 FAIL actorFoo [tsan] exit 66"], ["  \u2717 FAIL actorFoo [tsan] exit 66"]]), threeRaceSlice),
+		tsanUnjudged("tsan.1.log never ran actorFoo", threeRaceMain, runs("slice", "tsan", [["ran something"], ["  \u2717 FAIL actorFoo [tsan] exit 66"], ["  \u2717 FAIL actorFoo [tsan] exit 66"]])),
+	].join("|"));
+record("a TSan rerun that finds the same race on both sides exonerates the slice",
+	"gate: tsan 3s \u00b7 1 red \u00b7 0 known \u00b7 0 new \u00b7 1 not the slice's|not the slice's: actorFoo [tsan] (red on main 3/3)|gate: GREEN (tsan)",
+	verdict("{}", [["tsan", tsanRaceLog]], "{}", [["changed.paths", "src/checker/checkPass.ms\n"]]
+		.concat(threeRaceMain)
+		.concat(threeRaceSlice), "run logs"));
+
 function inRepo(program: string, args: string[]): string {
 	const r = execFileCapture(program, args, `${root}/repo`);
 	return (r.ok ? r.value : `${r.error.output}${r.error.errorOutput}exit ${r.error.exitCode}`).trim().split("\n").map((l: string): string => l.trim()).join("|");

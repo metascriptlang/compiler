@@ -58,6 +58,27 @@ test "TSan reads SAN's threaded-list artifact, not its stdout" {
 	);
 }
 
+test "a narrowed TSan rerun wraps the corpus runner with a SAN prerun step" {
+	const ran = build(["--dry-run", "-Drerun=tsan=prog1", "-DrerunCount=1", "reruns"], cwd());
+	assert ran.ok, ran.ok ? "" : diagnostic(ran.error);
+	const commands = ran.value.split("\n");
+	const tsanRerun = commands.find((line: string): boolean =>
+		line.includes("MSCORPUS_TSAN=1") && line.includes("MSCORPUS_SAN=1"),
+	);
+	assert tsanRerun != null, `TSan rerun must embed a SAN prerun step`;
+	assert (tsanRerun ?? "").includes("prog1"), tsanRerun ?? "";
+}
+
+test "the main-side TSan rerun spec prepends a matching san= for each tsan=" {
+	const ran = build(["--dry-run", "-Drerun=tsan=prog2", "-DrerunBase=abc123", "-DrerunCount=1", "reruns"], cwd());
+	assert ran.ok, ran.ok ? "" : diagnostic(ran.error);
+	const commands = ran.value.split("\n");
+	const mainLine = commands.find((line: string): boolean =>
+		line.includes("san=prog2;tsan=prog2"),
+	);
+	assert mainLine != null, `main-side rerun must carry san=prog2;tsan=prog2`;
+}
+
 const FIXTURE_GRAPH = `
 import { Arg, executable, option, path, writeFiles } from "std/build";
 import { bootstrapCommand, compareCompilers } from "../../tools/build/compiler";
