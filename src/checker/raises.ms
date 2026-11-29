@@ -5,7 +5,7 @@ import { isMaybeType, isNoThrowFunction, peelTransparentInstance } from "./types
 import { DispatchRegistry, createDispatchRegistry, dispatchEntryFor, dispatchOverridesFor } from "./context";
 import { getOpByKeyIn, hookOps, opKeyOfSym } from "../codegen/c/types";
 import { buildModuleNameRoots, ModuleNameRoots } from "../codegen/c/names";
-import { enterLowerReads, leaveLowerReads, lowerOracleOn, lowerSymKey, lowerSymKeyOf, recordLowerRead, recordUnitFacts, recordUnitReadsB } from "../compiler/transam/lowerReads";
+import { enterLowerReads, leaveLowerReads, lowerOracleOn, lowerReadsOn, lowerSymKey, lowerSymKeyOf, recordLowerRead, recordUnitFacts, recordUnitReadsB } from "../compiler/transam/lowerReads";
 
 enum CallRaise { Never, Can, AsBody }
 
@@ -755,8 +755,8 @@ export function inferRaises(programs: Node[], dispatchRegistry: DispatchRegistry
 		checkRaiseRows(rows, pass != "raises");
 		if (unitPaths.length == programs.length) for (let unit = 0; unit < rows.length; unit += 1) recordUnitFacts(pass, unitPaths[unit], rows[unit]);
 	}
-	if (pass == "raises" && lowerOracleOn() && unitPaths.length == programs.length) recordRaiseReads(unitPaths);
-	if (pass != "raises" && lowerOracleOn() && unitPaths.length == programs.length) recordRaiseReadsB(unitPaths);
+	if (pass == "raises" && lowerReadsOn() && unitPaths.length == programs.length) recordRaiseReads(unitPaths);
+	if (pass != "raises" && lowerReadsOn() && unitPaths.length == programs.length) recordRaiseReadsB(unitPaths);
 	resetWalk();
 }
 

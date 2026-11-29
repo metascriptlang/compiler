@@ -6,7 +6,7 @@ import { CheckerContext } from "../../checker/context";
 import { escapeP, unescapeP } from "../../checker/rowCodec";
 import { buildModuleNameRoots, rootedModuleKey } from "../../codegen/c/names";
 import { LoweredHomes, LoweredGuard, LoweredRefs, encodeLowered, decodeLowered, loweredTextId, loweredSourceDigest, stageTStem, publishUnitFile } from "./lowered";
-import { loweredTreeText, lowerOracleOn } from "./lowerReads";
+import { loweredTreeText } from "./lowerReads";
 
 // Stage A: a module's tree after analysis and the raise pass after it, with every read of another module's fact that produced it and the value read, beside the stage-T unit of the same key.
 // What another module owns is named, never copied; a header row per owner pins the unit of that owner a claim's position was taken from.
@@ -17,7 +17,6 @@ const LIVE_OWNER = "-";
 export function loweredAMode(): string {
 	const check = env.get("MSC_LOWER_A_ROUNDTRIP") == "1";
 	if (env.get("MSC_LOWER_A") != "1" && !check) return "";
-	if (!lowerOracleOn()) throw new Error("internal: MSC_LOWER_A and MSC_LOWER_A_ROUNDTRIP need MSC_LOWER_READS, because only the oracle records the reads of analysis");
 	return check ? "check" : "write";
 }
 

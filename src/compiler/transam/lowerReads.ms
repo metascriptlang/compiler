@@ -1,11 +1,12 @@
 import { env } from "std/process";
 import { appendFile, ensureDir, mkdirExclusive, writeFile } from "std/fs";
 import { djb2 } from "std/hash";
-import { Node, NodeKind, ExportDeclData, MacroDeclData, ProgramData, Symbol, SymbolKind, Type, TypeKind } from "../../ast/node";
+import { Node, NodeKind, DecoratedDeclData, ExportDeclData, MacroDeclData, ProgramData, Symbol, SymbolKind, Type, TypeKind } from "../../ast/node";
 import { forEachChild } from "../../ast/visitor";
 import { hasSymbolKey, symbolKey } from "../../checker/symbol";
 import { typeKey } from "../../checker/types";
-import { nodeText } from "./hash";
+import { nodeText, nodeDigest } from "./hash";
+import { flowStart, flowStop, flowTally } from "../flows";
 
 const _dir = env.get("MSC_LOWER_READS");
 const _treesOf = env.get("MSC_LOWER_READS_TREES");
@@ -25,18 +26,51 @@ export function resetLowerKeyMemos(): void {
 
 let _turn = "";
 let _recording = false;
+let _bodyWindow = false;
+let _bodyCheck = false;
+const _bodyDigests = new HashMap<Node, string>();
+const _sealed = new HashSet<string>();
+const _late: string[] = [];
+let _produce = env.get("MSC_LOWER_A") == "1" || env.get("MSC_LOWER_A_ROUNDTRIP") == "1";
+let _producedAt: HashSet<int64> | null = null;
+const _produced = new HashMap<string, HashSet<int64>>();
+const _kindKeys = new HashMap<string, HashMap<string, int32>>();
+const _rowKinds: string[] = [];
+const _rowKeys: string[] = [];
+const _valueIds = new HashMap<string, int32>();
+const _values: string[] = [];
 
 // Under the lowered unit store the head and the tail of every module record what they read, with no oracle files.
 export function recordLowerTurns(on: boolean): void {
 	_recording = on;
 }
 
+// A stage-A unit holds every read of its module with the value read; this recorder keeps the same set as the oracle, as ids, and none of the oracle's rows, texts or files.
+export function recordProducedReads(on: boolean): void {
+	_produce = on;
+	_producedAt = null;
+	_produced.clear();
+	_kindKeys.clear();
+	_rowKinds.length = 0;
+	_rowKeys.length = 0;
+	_valueIds.clear();
+	_values.length = 0;
+	_bodyWindow = false;
+	_bodyDigests.clear();
+	_sealed.clear();
+}
+
 export function lowerReadsOn(): boolean {
-	return _dir != "" || _turn != "";
+	return _dir != "" || _turn != "" || _produce;
 }
 
 export function lowerOracleOn(): boolean {
 	return _dir != "";
+}
+
+function setCurrent(modulePath: string): void {
+	_current = modulePath;
+	_producedAt = null;
 }
 
 export function beginTurnReads(modulePath: string): string {
@@ -44,7 +78,7 @@ export function beginTurnReads(modulePath: string): string {
 	if (_recording) {
 		if (modulePath != _current) _nodeMemo.clear();
 		_turn = modulePath;
-		_current = modulePath;
+		setCurrent(modulePath);
 	}
 	return previous;
 }
@@ -52,31 +86,66 @@ export function beginTurnReads(modulePath: string): string {
 export function endTurnReads(previous: string): void {
 	if (!_recording) return;
 	_turn = previous;
-	_current = previous;
+	setCurrent(previous);
 }
 
 export function enterLowerReads(modulePath: string): string {
 	const previous = _current;
-	if (_dir != "") {
+	if (_dir != "" || _produce) {
 		if (modulePath != previous) _nodeMemo.clear();
-		_current = modulePath;
+		setCurrent(modulePath);
 	}
 	return previous;
 }
 
 export function leaveLowerReads(previous: string): void {
-	if (_dir != "") _current = previous;
+	if (_dir != "" || _produce) setCurrent(previous);
 }
 
 // A read of a fact the module under lowering did not produce itself; `producer` "" means not known cheaply and is always kept.
 export function recordLowerRead(producer: string, kind: string, key: string, digest: string): void {
 	if (_current == "" || producer == _current) return;
+	if (_produce) {
+		addProduced(kind, key, digest);
+		if (_dir == "") return;
+	}
 	let rows = _reads.get(_current);
 	if (rows == null) {
 		rows = new HashSet<string>();
 		_reads.set(_current, rows);
 	}
 	rows.add(`${kind}\t${key}\t${digest}`);
+}
+
+function addProduced(kind: string, key: string, digest: string): void {
+	let set = _producedAt;
+	if (set == null) {
+		set = _produced.get(_current);
+		if (set == null) {
+			set = new HashSet<int64>();
+			_produced.set(_current, set);
+		}
+		_producedAt = set;
+	}
+	let keys = _kindKeys.get(kind);
+	if (keys == null) {
+		keys = new HashMap<string, int32>();
+		_kindKeys.set(kind, keys);
+	}
+	let id: int32 = keys.get(key) ?? -1;
+	if (id < 0) {
+		id = _rowKinds.length as int32;
+		keys.set(key, id);
+		_rowKinds.push(kind);
+		_rowKeys.push(key);
+	}
+	let value: int32 = _valueIds.get(digest) ?? -1;
+	if (value < 0) {
+		value = _values.length as int32;
+		_valueIds.set(digest, value);
+		_values.push(digest);
+	}
+	set.add(((id as int64) << 32) | (value as int64));
 }
 
 // C emission records the facts of other modules and of the whole program its text reads in the generator it runs in (emission runs on other threads), and the oracle writes them beside the module's text.
@@ -92,11 +161,51 @@ export function recordEmitOracle(modulePath: string, tree: Node, code: string, r
 }
 
 export function lowerReadsOf(modulePath: string): string[] {
+	return _produce ? producedReadsOf(modulePath) : oracleReadsOf(modulePath);
+}
+
+function oracleReadsOf(modulePath: string): string[] {
 	const rows: string[] = [];
 	const held = _reads.get(modulePath);
 	if (held != null) for (const row of held) rows.push(row);
 	rows.sort();
 	return rows;
+}
+
+function producedReadsOf(modulePath: string): string[] {
+	const f0 = flowStart();
+	const rows: string[] = [];
+	const held = _produced.get(modulePath);
+	if (held != null) {
+		for (const pair of held) {
+			const id = (pair >> 32) as int32;
+			rows.push(`${_rowKinds[id]}\t${_rowKeys[id]}\t${_values[(pair & 4294967295) as int32]}`);
+		}
+	}
+	rows.sort();
+	const distinct: string[] = [];
+	for (const row of rows) if (distinct.length == 0 || distinct[distinct.length - 1] != row) distinct.push(row);
+	flowStop("a.readRows", f0);
+	flowTally("a.readRows.rows", distinct.length);
+	return distinct;
+}
+
+export function checkProducedReads(modulePaths: string[]): void {
+	if (!_produce) return;
+	const found: string[] = [];
+	let differing = 0;
+	for (const path of modulePaths) {
+		if (_dir == "") break;
+		const made = producedReadsOf(path);
+		const held = oracleReadsOf(path);
+		let why = made.length != held.length ? `${made.length} rows against ${held.length}` : "";
+		for (let i = 0; why == "" && i < made.length; i += 1) if (made[i] != held[i]) why = `row ${i + 1} '${made[i]}' against '${held[i]}'`;
+		if (why == "") continue;
+		differing += 1;
+		if (found.length < 5) found.push(`${path}: ${why}`);
+	}
+	if (differing > 0) throw new Error(`internal: production reads of ${differing} modules differ from the oracle's: ${found.join("; ")}`);
+	if (_late.length > 0) throw new Error(`internal: ${_late.length} routine bodies were first digested after the analysis of their module started, e.g. ${_late.slice(0, 4).join("; ")}`);
 }
 
 export function lowerReadsBOf(modulePath: string): string[] {
@@ -109,11 +218,65 @@ export function lowerDigest(text: string): string {
 
 export function lowerNodeDigest(node: Node | null): string {
 	if (node == null) return "-";
+	if (_bodyWindow) return bodyDigest(node);
 	const memo = _nodeMemo.get(node);
 	if (memo != null) return memo;
 	const digest = lowerDigest(nodeText(node));
 	_nodeMemo.set(node, digest);
 	return digest;
+}
+
+// Injection rewrites a module's bodies in place, so inside the analysis window a body is digested once, before its module's analysis starts, and every reader gets that digest. The check switch compares each early digest with the body at that moment and refuses a body first digested after its module started.
+export function beginBodyDigests(check: boolean): void {
+	_bodyDigests.clear();
+	_sealed.clear();
+	_late.length = 0;
+	_bodyWindow = true;
+	_bodyCheck = check;
+}
+
+export function endBodyDigests(): void {
+	flowTally("a2.bodyDigests.nodes", _bodyDigests.size);
+	_bodyDigests.clear();
+	_sealed.clear();
+	_bodyWindow = false;
+}
+
+function bodyDigest(node: Node): string {
+	const memo = _bodyDigests.get(node);
+	if (memo != null) return memo;
+	const sym = node.resolvedSym;
+	if (_bodyCheck && sym != null && _sealed.has(sym.modulePath)) _late.push(lowerSymKey(sym));
+	const digest = streamedDigest(node);
+	_bodyDigests.set(node, digest);
+	return digest;
+}
+
+function streamedDigest(node: Node): string {
+	const digest = nodeDigest(node);
+	if (_bodyCheck && digest != lowerDigest(nodeText(node))) throw new Error(`internal: the streamed digest ${digest} of the body of ${lowerSymKey(node.resolvedSym)} is not the digest of its text`);
+	return digest;
+}
+
+export function noteBodiesBeforeAnalysis(modulePath: string, tree: Node): void {
+	if (!_bodyWindow || tree.kind != NodeKind.Program) return;
+	const f0 = flowStart();
+	for (const stmt of (tree.data as ProgramData).programStmts) {
+		let decl: Node | null = stmt;
+		if (decl.kind == NodeKind.DecoratedDecl) decl = (decl.data as DecoratedDeclData).decoratedNode;
+		if (decl != null && decl.kind == NodeKind.ExportDecl) decl = (decl.data as ExportDeclData).exportedDecl;
+		if (decl != null && decl.kind == NodeKind.DecoratedDecl) decl = (decl.data as DecoratedDeclData).decoratedNode;
+		if (decl == null || decl.resolvedSym == null || (decl.kind != NodeKind.FunctionDecl && decl.kind != NodeKind.ClassDecl)) continue;
+		const held = _bodyDigests.get(decl);
+		if (held == null) {
+			_bodyDigests.set(decl, streamedDigest(decl));
+		} else if (_bodyCheck) {
+			const now = nodeDigest(decl);
+			if (now != held) throw new Error(`internal: the body of ${lowerSymKey(decl.resolvedSym)} in ${modulePath} was digested as ${held} and is ${now} when its analysis starts`);
+		}
+	}
+	_sealed.add(modulePath);
+	flowStop("a2.bodyDigests", f0);
 }
 
 export function lowerSymKey(sym: Symbol | null): string {
@@ -183,7 +346,9 @@ export function loweredTreeText(tree: Node): string {
 export function noteCalleeSinkFormals(call: Node, formals: readonly Unowned<Type>[] | null): void {
 	const sym = call.resolvedSym;
 	if (formals == null || sym == null || !lowerReadsOn()) return;
-	recordLowerRead(sym.modulePath, "sinkFormals", lowerSymKey(sym), formals.map((f: Type): string => f.kind == TypeKind.Sink ? "1" : "0").join(""));
+	const key = lowerSymKey(sym);
+	if (_current == "" || sym.modulePath == _current) return;
+	recordLowerRead(sym.modulePath, "sinkFormals", key, formals.map((f: Type): string => f.kind == TypeKind.Sink ? "1" : "0").join(""));
 }
 
 export function lowerTreeDigest(node: Node): string {
@@ -194,7 +359,7 @@ export function lowerTreeDigest(node: Node): string {
 export const UNIT_READ_KINDS = ["overrides", "asyncBody", "ctorBound", "iterOffer", "iterOffersAny", "hookOp"];
 
 export function recordLowerOracle(modulePath: string, source: string, closureText: string, config: string, instances: string, entry: string, lowered: Node, unitKey: string, preHash: string): void {
-	const reads = lowerReadsOf(modulePath);
+	const reads = oracleReadsOf(modulePath);
 	const unitReads = reads.filter((row: string): boolean => UNIT_READ_KINDS.includes(row.substring(0, row.indexOf("\t"))));
 	const unit = lowerDigest(`${unitKey}\n${unitReads.join("\n")}`);
 	const lean = lowerDigest([modulePath, lowerDigest(source), config, instances, reads.join("\n")].join("\n--\n"));
@@ -228,6 +393,7 @@ export function recordUnitFacts(kind: string, unitPath: string, rows: string[]):
 export function recordUnitReadsB(unitPath: string, reads: string[]): void {
 	const sorted = [...new HashSet<string>(reads)].sort();
 	_readsB.set(unitPath, sorted);
+	if (_dir == "") return;
 	const digest = lowerDigest(sorted.join("\n"));
 	appendFile(`${oracleRowsFile()}.readsB`, `${unitPath}\t${digest}\n`);
 	if (_treesOf != "" && unitPath.contains(_treesOf)) writeFile(`${_rowsFile}.readsB.${digest}.txt`, sorted.join("\n"));

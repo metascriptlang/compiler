@@ -25,7 +25,7 @@ import { snapshotJsViewArgs } from "../transform/lowering/jsViewArgSnapshot";
 import { scanJsCells } from "../transform/lowering/jsVarParamLower";
 import { declareProgramActorsJs, resetProgramActorsJs } from "../transform/lowering/awaitLower";
 import { analyzeProgram, injectPrepared, prepareAnalysis, settleCallbackReaders } from "../analyzer/index";
-import { enterLowerReads, leaveLowerReads, lowerDigest, lowerTreeDigest, lowerReadsOn, lowerOracleOn, emitOracleOn, recordEmitOracle, lowerSymKey, beginTurnReads, endTurnReads, recordLowerTurns, noteMacroBodies, recordLowerOracle, recordLowerRead, loweredTreeText, ctorBoundText, lowerReadsOf, lowerReadsBOf } from "./transam/lowerReads";
+import { enterLowerReads, leaveLowerReads, lowerDigest, lowerTreeDigest, lowerReadsOn, lowerOracleOn, emitOracleOn, recordEmitOracle, lowerSymKey, beginTurnReads, endTurnReads, recordLowerTurns, noteMacroBodies, recordLowerOracle, recordLowerRead, loweredTreeText, ctorBoundText, lowerReadsOf, lowerReadsBOf, recordProducedReads, checkProducedReads, beginBodyDigests, endBodyDigests, noteBodiesBeforeAnalysis } from "./transam/lowerReads";
 import { loweredAMode, LoweredAToWrite, writeLoweredAUnits } from "./transam/loweredA";
 import { RwState, RwCapture, RwVerdict, rwOpen, unitKeyText, rwPlan, rwProbeAll, rwLoad, rwEncode, rwFlush, rwLine, rwCount, rwSensitive } from "./transam/loweredRw";
 import { moduleFlagMark, moduleFlagsSince, replayModuleFlag } from "../transform/lowering/moduleTdz";
@@ -4815,6 +4815,8 @@ resetLiftedOps();
 	const staged: { at: int32, job: A2Job, tree: Node }[] = [];
 	const unitsMode = loweredUnitsMode();
 	if (unitsMode != "" && (session.keep || opts.isHcr)) throw new Error("internal: MSC_LOWER_UNITS does not support --watch or --hcr");
+	const aMode = session.keep || opts.isHcr ? "" : loweredAMode();
+	recordProducedReads(aMode != "");
 	const censusBefore = unitsMode == "write" ? loweredCensus(graph.dispatchRegistry) : [];
 	const loadJobs: { at: int32, job: A2Job }[] = [];
 	let rw: RwState | null = null;
@@ -5140,6 +5142,7 @@ resetLiftedOps();
 		}
 	}
 
+	if (lowerReadsOn() && unitsMode != "load" && !session.keep) beginBodyDigests(aMode == "check");
 	if (unitsMode == "rw" && !session.keep) {
 		dropNonOwnedHooks(staged.map((st: { at: int32, job: A2Job, tree: Node }): Node => st.tree), staged.map((st: { at: int32, job: A2Job, tree: Node }): string => st.job.modPath));
 	}
@@ -5162,6 +5165,7 @@ resetLiftedOps();
 		const job = st.job;
 		const modT0 = performance.now();
 		const preHash = lowerOracleOn() ? lowerDigest(loweredTreeText(st.tree)) : "";
+		noteBodiesBeforeAnalysis(modPath, st.tree);
 		const analyzedTree = analyzeModuleA2(st.tree, cm.ctx, job);
 		const nativeLowered = analyzedTree;
 		if (loweredHomes != null) stageLowered(modPath, analyzedTree, cm.ctx, loweredHomes);
@@ -5184,6 +5188,7 @@ resetLiftedOps();
 		}
 		loweredByPath.set(modPath, nativeLowered);
 	}
+	endBodyDigests();
 
 	if (loweredHomes != null) readStagedLowered(loweredHomes, loweredByPath);
 	if (unitsMode == "write") {
@@ -5284,9 +5289,10 @@ resetLiftedOps();
 	else inferRaises(transformedPrograms, graph.dispatchRegistry, false, [], transformedPaths, "raisesB");
 
 	flowStop("b.raises", fRaises);
-	const aMode = loweredAMode();
+	if (aMode == "check") checkProducedReads(staged.map((st: { at: int32, job: A2Job, tree: Node }): string => st.job.modPath));
 	if (aMode != "" && (unitsMode == "rw" || unitsMode == "write")) {
 		const aMods: LoweredAToWrite[] = [];
+		const fAKeys = flowStart();
 		for (const st of staged) {
 			const cm = checkedMods[st.at];
 			const key = rw != null ? rw.keys.get(cm.modPath) ?? "" : (ownUnitFp(cm).includes("unkeyed") ? "" : loweredSourceDigest(unitKeyTextOf(cm, st.job.opClosure)));
@@ -5301,7 +5307,10 @@ resetLiftedOps();
 			m.readsB = lowerReadsBOf(cm.modPath);
 			aMods.push(m);
 		}
+		flowStop("b.aUnits.keys", fAKeys);
+		const fAWrite = flowStart();
 		const aLine = writeLoweredAUnits(loweredUnitsDir(), aMods, loweredConfigText(opts), compilerStamp(), aMode == "check");
+		flowStop("b.aUnits.write", fAWrite);
 		if (opts.showTime) console.log(`    ${aLine}`);
 	}
 	const fAlive = flowStart();
