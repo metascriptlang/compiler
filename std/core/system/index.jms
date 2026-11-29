@@ -80,6 +80,7 @@ export extern function throws(): void;
 @builtin("delegate")
 export extern function delegate(): void;
 
+@builtin("Swap")
 export function swap<T>(ref a: T, ref b: T): void {
 	const held = a;
 	a = b;

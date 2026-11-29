@@ -1,4 +1,5 @@
 /** Exchanges the values held at `a` and `b`, each place evaluated once. */
+@builtin("Swap")
 export function swap<T>(ref a: T, ref b: T): void {
 	const held = a;
 	a = b;

@@ -382,6 +382,10 @@ function anyResize(): ResizeSummary {
 	return { unknown: true, keys: [], writes: true, leavesRunning: false };
 }
 
+function exchanges(): ResizeSummary {
+	return { unknown: false, keys: [], writes: true, leavesRunning: false };
+}
+
 function anyKey(): HandleKey {
 	return { any: true, text: false, elem: null };
 }
@@ -556,6 +560,7 @@ function calleeSummary(dispatchRegistry: DispatchRegistry, call: Node): ResizeSu
 	if (sym == null) return valueCallSummary(call);
 	if (sym.symbolKind != SymbolKind.Function && sym.symbolKind != SymbolKind.Method) return valueCallSummary(call);
 	if (hasFlag(sym, SymbolFlag.GeneratedOp) || isActorMessageCall(call)) return noResize();
+	if (sym.builtinKind == BuiltinKind.Swap) return exchanges();
 	if (isDispatched(dispatchRegistry, sym)) return dispatchedSummary(dispatchRegistry, sym);
 	if (routineBody(sym.declNode) == null) {
 		if (receiverOf(call) != null && !hasFlag(sym, SymbolFlag.ImportC)) return noResize();
