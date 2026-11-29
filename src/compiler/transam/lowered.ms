@@ -21,7 +21,7 @@ import { ModuleError, ErrorSeverity } from "../../module/graph";
 import { HeldNote, heldNoteMark, maybeMark, duVariantMark } from "../../checker/types";
 import { hookScanMark, hookChangeMark, localGenericCount } from "../../checker/instantiate";
 import { DispatchRegistry, defaultsMark, routineFlagTextMark, dispatchRegistryVersion } from "../../checker/context";
-import { routineFlagMark, hasFlag, SymbolFlag } from "../../checker/symbol";
+import { routineFlagMark, hasFlag, hasSymbolKey, symbolKey, SymbolFlag } from "../../checker/symbol";
 import { ctorVariantRoutines } from "../../checker/ctorRoutine";
 import { forwardTablesPending } from "../../checker/resolvePass";
 import { linkFlags, linkObjects } from "../../utils/linkState";
@@ -39,6 +39,7 @@ export class LoweredHomes {
 	typeClaims: HashMap<Type, string> = new HashMap<Type, string>();
 	refusal: string = "";
 	mintedBy: HashMap<Symbol, string> = new HashMap<Symbol, string>();
+	keyed: HashMap<string, Symbol> = new HashMap<string, Symbol>();
 	unitIds: HashMap<string, string> = new HashMap<string, string>();
 	encodeMs: number = 0;
 	decodeMs: number = 0;
@@ -203,6 +204,19 @@ function collectFrames(frames: InlineFrame[], at: HashMap<InlineFrame, int32>, f
 	frames.push(f);
 }
 
+// Each key a unit defines or names stands for one Symbol in this build: a second Symbol under a key it already holds
+// would decode to the first, an identity the cold build does not have.
+function refuseSplitKeys(reg: LoweredHomes, modPath: string, syms: Symbol[], owned: int32, names: DefinedNames, claims: Readonly<HashMap<Symbol, string>>): void {
+	for (let i = 0; i < names.keys.length; i += 1) holdKey(reg, modPath, names.keys[i], syms[names.syms[i]]);
+	for (let i = owned; i < syms.length; i += 1) if (!claims.has(syms[i]) && hasSymbolKey(syms[i])) holdKey(reg, modPath, symbolKey(syms[i]), syms[i]);
+}
+
+function holdKey(reg: LoweredHomes, modPath: string, key: string, sym: Symbol): void {
+	const held = reg.keyed.get(key);
+	if (held == null) reg.keyed.set(key, sym);
+	else if (held != sym) throw new Error(`internal: the lowered unit of ${modPath} holds '${sym.name}' under the key ${key}, which another Symbol of this build already holds`);
+}
+
 export function encodeLowered(modPath: string, tree: Node, ctx: CheckerContext, reg: LoweredHomes, pub: LoweredPub | null = null, guard: LoweredGuard | null = null, snap: LoweredSnap | null = null): string {
 	const stageT = guard != null && guard.key != "";
 	reg.refusal = "";
@@ -232,6 +246,7 @@ export function encodeLowered(modPath: string, tree: Node, ctx: CheckerContext, 
 	const nameTexts: string[] = [];
 	for (let i = 0; i < owned; i += 1) nameTexts.push(w.syms[i].nameId > 0 ? identName(cache, w.syms[i].nameId) : "");
 	const names = w.definedNames();
+	refuseSplitKeys(reg, modPath, w.syms, owned, names, reg.symClaims);
 	const clash = reg.homes.homeDefined(names, w.syms, w.types);
 	if (clash != "") throw new Error(`internal: lowered tree of ${modPath} defines ${clash}, which another module of this build already defines`);
 	const definedSyms = new HashSet<int32>();
