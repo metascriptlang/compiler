@@ -49,19 +49,34 @@ typedef struct msIoRequest {
 	int32_t len;           /* recv: buffer capacity. send: data length */
 	int32_t offset;        /* send: offset for partial writes */
 	void* fut;             /* msFuture* to complete with result; counted while the request is out, as a timer counts its future */
+	void* releaseJob;      /* issued in an actor's visit: the actor job that drops the count on fut (ULTRALOCK M1) */
 	msString strRef;       /* send: incref'd string (decref on completion to prevent use-after-free) */
 	struct msIoRequest* next;  /* free-list chain */
 } msIoRequest;
 
 /* A pending request is what will settle its future, so it holds a count on it until the
- * request is freed: a future awaited by a frame nothing else holds stays reachable from here. */
-static inline void* msIoHoldFuture(void* fut) {
+ * request is freed: a future awaited by a frame nothing else holds stays reachable from here.
+ * The engine frees the request on its own thread, outside any actor's visit, so a count an
+ * actor's visit took is dropped by that actor's job, as a spawn's env is. */
+static inline void msIoHoldFuture(msIoRequest* r, void* fut) {
 	msIncRef(fut);
-	return fut;
+	r->fut = fut;
+#if MS_ACTOR_JOBS
+	if (__builtin_expect(msActorCurrentForJobs() != NULL, 0)) r->releaseJob = msActorStampEnvRelease(fut);
+#endif
 }
 static inline void msIoReleaseFuture(msIoRequest* r) {
 	void* fut = r->fut;
 	r->fut = NULL;
+#if MS_ACTOR_JOBS
+	void* job = r->releaseJob;
+	r->releaseJob = NULL;
+	if (__builtin_expect(job != NULL, 0)) {
+		msActorJobEnvIdle(job);
+		msActorJobFire(job);
+		return;
+	}
+#endif
 	msFutureDrcDestroy(fut);
 }
 
