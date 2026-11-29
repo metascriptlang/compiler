@@ -104,3 +104,66 @@ test "an @inline body another module declares is read by the module that copies 
 	assert a.length == 1 && b.length == 1, `${onlyIn(one, two).join("|")} ## ${onlyIn(two, one).join("|")}`;
 	assert one.code != two.code, "the copied body is in the copying module's C text";
 }
+
+const FIELD_B = `import { C } from "./a";
+export { C } from "./a";
+export function make() {
+	return { value: new C() };
+}
+`;
+
+const FIELD_MAIN = `import { C, make } from "./b";
+const c = new C();
+console.log(\`\${c.x} \${make().value.x}\`);
+`;
+
+function fieldLib(type: string, init: string): string {
+	return `export class C {\n\tx: ${type} = ${init};\n}\n`;
+}
+
+test "a class another module declares is read through its field types by the module whose text spells the struct out" {
+	const num = emitRowOf([["a.ms", fieldLib("int32", "1")], ["b.ms", FIELD_B], ["main.ms", FIELD_MAIN]], "/b.ms");
+	const str = emitRowOf([["a.ms", fieldLib("string", "\"two\"")], ["b.ms", FIELD_B], ["main.ms", FIELD_MAIN]], "/b.ms");
+	assert num.built && str.built && num.found && str.found, "b.ms has an emission row in both builds";
+	assert num.tree == str.tree, "b's analysed tree is the same";
+	const a = onlyIn(num, str).filter((r: string): boolean => r.startsWith("shape\t"));
+	const b = onlyIn(str, num).filter((r: string): boolean => r.startsWith("shape\t"));
+	assert a.length == 1 && b.length == 1, `${onlyIn(num, str).join("|")} ## ${onlyIn(str, num).join("|")}`;
+	assert num.code != str.code, "the field's C type is in b's C text";
+}
+
+function colors(members: string): string {
+	return `export enum Color { ${members} }\n`;
+}
+
+const ENUM_B = `import { pick } from "./a";
+export function viaB(): string {
+	return pick(1);
+}
+`;
+
+const ENUM_A = `import { viaB } from "./b";
+import { Color } from "./d";
+export function pick(n: int32): string {
+	const c = n == 0 ? Color.Red : Color.Green;
+	return \`\${c}\`;
+}
+export function both(): string {
+	return viaB();
+}
+`;
+
+const ENUM_MAIN = `import { both } from "./a";
+console.log(both());
+`;
+
+test "an enum another module declares is read through its members by the module whose text defines them" {
+	const two = emitRowOf([["d.ms", colors("Red, Green")], ["b.ms", ENUM_B], ["a.ms", ENUM_A], ["main.ms", ENUM_MAIN]], "/a.ms");
+	const three = emitRowOf([["d.ms", colors("Red, Green, Blue")], ["b.ms", ENUM_B], ["a.ms", ENUM_A], ["main.ms", ENUM_MAIN]], "/a.ms");
+	assert two.built && three.built && two.found && three.found, "a.ms has an emission row in both builds";
+	assert two.tree == three.tree, "a's analysed tree is the same";
+	const x = onlyIn(two, three).filter((r: string): boolean => r.startsWith("shape\t"));
+	const y = onlyIn(three, two).filter((r: string): boolean => r.startsWith("shape\t"));
+	assert x.length == 1 && y.length == 1, `${onlyIn(two, three).join("|")} ## ${onlyIn(three, two).join("|")}`;
+	assert two.code != three.code, "the member's #define is in a's C text";
+}
