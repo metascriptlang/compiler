@@ -163,7 +163,7 @@ export class TypedArray<T> {
 	private readonly data: Ptr<uint8>;
 
 	@inline
-	constructor(own: Vec<uint8>, store: ArrayBuffer | null, byteOffset: number, length: number) {
+	constructor(sink own: Vec<uint8>, store: ArrayBuffer | null, byteOffset: number, length: number) {
 		const held = store;
 		checkViewBounds(held == null ? own.length : held.bytes.length, byteOffset, length, (sizeof T) as number);
 		this.own = own;
