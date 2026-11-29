@@ -1177,6 +1177,11 @@ triage_side() {
   local lane=$1 tree=$2 cmp=$3 bld=$4 runs=$6 out=$7 csv i log rc f graph=0
   csv=$(while IFS= read -r f; do triage_subject "$lane" "$f"; done <"$5" | sort -u | paste -sd, -)
   : >"$out"; : >"$out.unran"
+  if [ "$lane" = tsan ] && through_graph tsan && [ "$tree" != "$TOP" ]; then
+    mkdir -p "$tree/out/corpus" && rm -f "$tree/out/corpus/threaded.txt"
+    (cd "$tree" && env -u NO_COLOR -u FORCE_COLOR MSCORPUS_SAN=1 MSCORPUS_ONLY="$csv" MSC="$cmp" "$bld" run src/test/corpus/run.ms) \
+      || { printf 'triage: TSan SAN prereq for %s in %s failed\n' "$csv" "$tree"; return 1; }
+  fi
   ! through_graph "$lane" || { graph=1; reruns_through_graph "$lane" "$tree" "$cmp" "$bld" "$csv" "$runs" || return 1; }
   for ((i = 1; i <= runs; i++)); do
     log="$out.$i"
@@ -1188,10 +1193,19 @@ triage_side() {
           # a san rerun writes out/corpus/threaded.txt keyed to its narrowed selection, and the tsan lane after it refused
           # the slice's list (await-wake-regression, q1104115816-rtx, 2026-11-04), so the san lane's list is put back
           [ "$lane" != san ] || [ ! -f out/corpus/threaded.txt ] || cp -p out/corpus/threaded.txt "$out.threaded"
-          env -u FORCE_COLOR NO_COLOR=1 MSCORPUS_ONLY="$csv" MSCORPUS_CELL_TIMEOUT_MS=120000 \
-            $([ "$lane" = san ] && echo MSCORPUS_SAN=1) $([ "$lane" = tsan ] && echo MSCORPUS_TSAN=1) \
-            $([ "$lane" = corpus ] && [ "$raiser_on" -eq 1 ] && echo MSCORPUS_RAISER=1) \
-            MSC="$cmp" "$bld" run src/test/corpus/run.ms; r=$?
+          if [ "$lane" = tsan ]; then
+            env -u FORCE_COLOR NO_COLOR=1 MSCORPUS_SAN=1 MSCORPUS_ONLY="$csv" MSCORPUS_CELL_TIMEOUT_MS=120000 \
+              MSC="$cmp" "$bld" run src/test/corpus/run.ms "$out.tsanlist"; r=$?
+            [ "$r" = 0 ] || { rm -f "$out.tsanlist"; exit "$r"; }
+            env -u FORCE_COLOR NO_COLOR=1 MSCORPUS_TSAN=1 MSCORPUS_ONLY="$csv" MSCORPUS_CELL_TIMEOUT_MS=120000 \
+              MSC="$cmp" "$bld" run src/test/corpus/run.ms "$out.tsanlist"; r=$?
+            rm -f "$out.tsanlist"
+          else
+            env -u FORCE_COLOR NO_COLOR=1 MSCORPUS_ONLY="$csv" MSCORPUS_CELL_TIMEOUT_MS=120000 \
+              $([ "$lane" = san ] && echo MSCORPUS_SAN=1) \
+              $([ "$lane" = corpus ] && [ "$raiser_on" -eq 1 ] && echo MSCORPUS_RAISER=1) \
+              MSC="$cmp" "$bld" run src/test/corpus/run.ms; r=$?
+          fi
           [ ! -f "$out.threaded" ] || mv -f "$out.threaded" out/corpus/threaded.txt
           exit $r ;;
         guard) env -u FORCE_COLOR NO_COLOR=1 GUARD_ONLY="$csv" MSC="$cmp" "$cmp" run --target=raiser src/test/guard/run.ms ;;
