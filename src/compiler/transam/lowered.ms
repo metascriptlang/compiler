@@ -248,7 +248,7 @@ export function encodeLowered(modPath: string, tree: Node, ctx: CheckerContext, 
 	const names = w.definedNames();
 	refuseSplitKeys(reg, modPath, w.syms, owned, names, reg.symClaims);
 	const clash = reg.homes.homeDefined(names, w.syms, w.types);
-	if (clash != "") throw new Error(`internal: lowered tree of ${modPath} defines ${clash}, which another module of this build already defines`);
+	if (clash != "") throw new Error(`internal: lowered tree of ${modPath} defines ${clash}, which another module of this build already defines${holdersOf(reg, clash, w.syms)}`);
 	const definedSyms = new HashSet<int32>();
 	const definedTypes = new HashSet<int32>();
 	for (let i = 0; i < names.keys.length; i += 1) {
@@ -508,9 +508,19 @@ function sameIdentity(a: Symbol, b: Symbol): string {
 	if (a.symbolKind != b.symbolKind) return "symbolKind";
 	if (a.modulePath != b.modulePath) return "modulePath";
 	if (a.disamb != b.disamb) return "disamb";
-	if (a.itemModule != b.itemModule) return "itemModule";
-	if (a.item != b.item) return "item";
 	return "";
+}
+
+function keyedText(s: Symbol): string {
+	return `${s.symbolKind} '${s.name}' minted as item ${s.item} of module ${s.itemModule}`;
+}
+
+function holdersOf(reg: LoweredHomes, key: string, syms: readonly Symbol[]): string {
+	const found: string[] = [];
+	const held = reg.homes.symsByName.get(key);
+	if (held != null) found.push(keyedText(held));
+	for (const s of syms) if (s != held && hasSymbolKey(s) && symbolKey(s) == key) found.push(keyedText(s));
+	return found.length == 0 ? "" : ` (${found.join(" and ")})`;
 }
 
 function sameTypeIdentity(a: Type, b: Type): string {
@@ -804,7 +814,7 @@ function homeChecked(reg: LoweredHomes, modPath: string, program: Node): void {
 	const own: Symbol[] = [];
 	for (const s of w.syms) if (s.modulePath == modPath) own.push(s);
 	const twice = reg.homes.homeSymbols(own);
-	if (twice != "") throw new Error(`internal: the checked tree of ${modPath} defines ${twice} twice`);
+	if (twice != "") throw new Error(`internal: the checked tree of ${modPath} defines ${twice} twice${holdersOf(reg, twice, own)}`);
 }
 
 function openUnit(dir: string, m: LoweredToLoad, config: string, compiler: string, reg: LoweredHomes): OpenUnit {
@@ -973,7 +983,7 @@ function parseUnit(text: string, headerEnd: int32, modPath: string, ctx: Checker
 			p.adoptSym.push(si);
 			p.adoptSymShell.push(shell);
 			syms[si] = live;
-		} else if (!reg.homes.homeSym(key, shell)) throw new Error(`internal: lowered unit of ${modPath} defines ${key} twice`);
+		} else if (!reg.homes.homeSym(key, shell)) throw new Error(`internal: lowered unit of ${modPath} defines ${key} twice${holdersOf(reg, key, [shell])}`);
 		const tis: int32[] = [p.names.ownTypes[i], p.names.nominalTypes[i]];
 		for (let k = 0; k < 2; k += 1) {
 			const ti = tis[k];
@@ -1299,7 +1309,7 @@ export function writeStageT(dir: string, modPath: string, key: string, text: str
 // The operations the checker made, which no checked tree names, so a unit that declares one finds the symbol the rest of the build holds.
 export function homeCheckerOps(reg: LoweredHomes, syms: Symbol[]): void {
 	const twice = reg.homes.homeSymbols(syms);
-	if (twice != "") throw new Error(`internal: the operations the checker made define ${twice} twice`);
+	if (twice != "") throw new Error(`internal: the operations the checker made define ${twice} twice${holdersOf(reg, twice, syms)}`);
 }
 
 export function homeCheckedModule(reg: LoweredHomes, modPath: string, program: Node): void {
