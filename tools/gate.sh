@@ -955,6 +955,90 @@ test_one() {
   echo $rc >"$part.rc"
 }
 
+# A test process (`msc test src/index.ms`, the suite, or a tier `msc test <index> --tests-in-dir`) holds GBs at its peak
+# whatever the lane count: one gate's tests phase started every tier at once and reached 42-56 GB, and two such phases on oci-u
+# (94 GB) made earlyoom kill gates' test processes (10:48Z, 16:21Z, 17:08Z 2026-10-30). So one starts only while the RAM
+# available keeps it above a tenth of the host's RAM (earlyoom's kill line, doubled), counting each test process started on
+# this host in the last minute at its full peak too, because a test reaches its peak only after it has compiled for a while.
+# Both counts are host-wide and measured: charged per gate at a fixed 3.5 GB, while the handoff tier peaked at 6.7 GB and
+# the suite started unchecked, 8 of 123 rtx gates were killed on 2026-11-29 with 6-9 gates in flight (gate anon 78.9 of
+# 89 GB). A test waits only while another test on the host is running, so one too big for the host still runs, alone.
+# A tier or the suite killed by a signal earlyoom sends runs again once.
+TEST_JOB_KB=$((3500 * 1024))
+TEST_RAM=${GATE_TEST_RAM:-$HOME/.metascript/gate-test-ram}
+MEMINFO=/proc/meminfo
+test_peak_kb() {
+  local k
+  k=$(cat "$TEST_RAM/peak.$1" 2>/dev/null) || k=$(cat "$TEST_RAM"/peak.* 2>/dev/null | sort -n | tail -1)
+  echo "${k:-$TEST_JOB_KB}"
+}
+# record_test_peak <node> <graph output>: the largest MaxRSS the build summary printed, rounded up past its whole unit
+record_test_peak() {
+  local kb
+  kb=$(printf '%s\n' "$2" | grep -oE 'MaxRSS:[0-9]+[GMKB]' | awk -F: '{
+    n = substr($2, 1, length($2) - 1); u = substr($2, length($2))
+    b = (n + 1) * (u == "G" ? 1e9 : u == "M" ? 1e6 : u == "K" ? 1e3 : 1)
+    if (b > m) m = b } END { if (m) printf "%d", m / 1024 }')
+  [ -n "$kb" ] || return 0
+  mkdir -p "$TEST_RAM" && printf '%s\n' "$kb" >"$TEST_RAM/peak.$1.$$" && mv "$TEST_RAM/peak.$1.$$" "$TEST_RAM/peak.$1"
+}
+# a ticket is "<KB> <gate pid>" in run.*; one whose gate is gone counts for nothing and goes
+live_test_tickets() {
+  local t kb pid
+  for t in "$TEST_RAM"/run.*; do
+    [ -f "$t" ] || continue
+    read -r kb pid <"$t" 2>/dev/null
+    if kill -0 "$pid" 2>/dev/null; then echo "$t $kb"; else rm -f "$t"; fi
+  done
+}
+test_ram_room() {
+  [ -r "$MEMINFO" ] || return 0
+  local young
+  young=$(live_test_tickets | while read -r t kb; do [ -z "$(find "$t" -mmin -1 2>/dev/null)" ] || echo "$kb"; done | awk '{ s += $1 } END { print s + 0 }')
+  awk -v j="$(test_peak_kb "$1")" -v y="$young" '/^MemTotal/ { t = $2 } /^MemAvailable/ { a = $2 } END { exit !(a - j - y >= t / 10) }' "$MEMINFO"
+}
+# test_ticket <node>: waits for the RAM to hold the node, then prints the ticket that counts it until the caller removes it
+test_ticket() {
+  local p
+  until test_ram_room "$1"; do [ -n "$(live_test_tickets)" ] || break; sleep 2; done
+  mkdir -p "$TEST_RAM" && p=$(mktemp "$TEST_RAM/run.XXXXXX") && printf '%s %s\n' "$(test_peak_kb "$1")" "$$" >"$p" && echo "$p"
+}
+# ticketed_test <node> <command...>
+ticketed_test() {
+  local ticket rc
+  ticket=$(test_ticket "$1"); shift
+  "$@"; rc=$?
+  rm -f "$ticket"
+  return $rc
+}
+
+test_ram_self_test() (
+  local d got bad=0
+  d=$(mktemp -d) || return 1
+  trap 'rm -rf "$d"' EXIT
+  TEST_RAM=$d/ram MEMINFO=$d/meminfo
+  printf 'MemTotal: %d kB\nMemAvailable: %d kB\n' $((90 * 1048576)) $((20 * 1048576)) >"$MEMINFO"
+  record_test_peak tests.handoff $'+- lane tests.handoff success 9m MaxRSS:6G\n+- msc reused 1s MaxRSS:150M'
+  [ "$(cat "$TEST_RAM/peak.tests.handoff")" = $((7000000000 / 1024)) ] || { printf 'FAIL test ram: a 6G peak is kept as %s KB\n' "$(cat "$TEST_RAM/peak.tests.handoff")"; bad=1; }
+  record_test_peak tests.c0 'failure'
+  [ ! -e "$TEST_RAM/peak.tests.c0" ] || { printf 'FAIL test ram: a run with no MaxRSS recorded a peak\n'; bad=1; }
+  [ "$(test_peak_kb tests.c0)" = $((7000000000 / 1024)) ] || { printf 'FAIL test ram: an unmeasured node is not charged the largest peak\n'; bad=1; }
+  test_ram_room tests.handoff || { printf 'FAIL test ram: 20 GB available does not hold a 7 GB test over a 9 GB line\n'; bad=1; }
+  printf '%s %s\n' $((7 * 1048576)) $$ >"$TEST_RAM/run.live"
+  ! test_ram_room tests.handoff || { printf 'FAIL test ram: a test started this minute on the host is not counted\n'; bad=1; }
+  touch -t 202001010000 "$TEST_RAM/run.live"
+  test_ram_room tests.handoff || { printf 'FAIL test ram: a test running over a minute is counted twice\n'; bad=1; }
+  printf '%s %s\n' $((7 * 1048576)) 999999999 >"$TEST_RAM/run.dead"
+  test_ram_room tests.handoff && [ ! -e "$TEST_RAM/run.dead" ] || { printf 'FAIL test ram: a ticket of a gone gate is counted or kept\n'; bad=1; }
+  rm -f "$TEST_RAM"/run.*
+  printf 'MemTotal: %d kB\nMemAvailable: %d kB\n' $((90 * 1048576)) $((1 * 1048576)) >"$MEMINFO"
+  got=$(test_ticket tests.handoff) && [ -f "$got" ] || { printf 'FAIL test ram: a test waits with no other test on the host\n'; bad=1; }
+  rm -f "$got"
+  ticketed_test tests.handoff true
+  [ -z "$(ls "$TEST_RAM"/run.* 2>/dev/null)" ] || { printf 'FAIL test ram: a finished test left its ticket\n'; bad=1; }
+  return $bad
+)
+
 test_one_self_test() (
   local d f="src/test/lang/entry with space.ms" part code got want bad=0
   d=$(mktemp -d) || return 1
@@ -2084,11 +2168,13 @@ run_lane_through_graph() {
     solana) solana_wants_replays || more=("-DsolanaReplays=0") ;;
     crypto) [ "$release" -eq 0 ] || more=("-DcryptoSlow=1") ;;
   esac
+  case "$lane" in suite|tests.*) more+=("--summary=all") ;; esac
   out=$(env -u NO_COLOR -u FORCE_COLOR "$BUILDER" build --colors=off "-Dlanes=$nodes" "-Dsubject=$CAND" "-DlaneLimit=$LANE_LIMIT" "-DlaneRun=$run" ${more[@]+"${more[@]}"} lanes 2>&1) \
     || { printf '%s\n' "$out" | tail -40; printf 'graph: the build of lane %s failed\n' "$lane"; return 1; }
   dir=$(printf '%s\n' "$out" | sed -n 's/^.*Built lanes → //p' | tail -1)
   [ -n "$dir" ] && [ -d "$dir" ] || { printf '%s\n' "$out" | tail -40; printf 'graph: the build of lane %s named no log directory\n' "$lane"; return 1; }
   graph_dir=$dir
+  case "$lane" in suite|tests.*) record_test_peak "$lane" "$out" ;; esac
   graph_lane_log "$dir" "$lane"
 }
 
@@ -2503,6 +2589,7 @@ CASES
   adopt_self_test || bad=1
   boot_self_test || bad=1
   test_one_self_test || bad=1
+  test_ram_self_test || bad=1
   triage_self_test || bad=1
   bash "$TOP/tools/gateFailureFilterTest.sh" || bad=1
   bash "$TOP/tools/gateBuildReuseTest.sh" || bad=1
@@ -2838,19 +2925,6 @@ run_crypto_lane() {
 
 part_of() { printf '%s/%s.%s.part' "$OUT" "$1" "$(printf '%s' "$2" | tr '/.' '__')"; }
 
-# A tier test (`msc test <index> --tests-in-dir`) holds about 3.3 GB at its peak, whatever the lane count: one gate's tests
-# phase started every tier at once and reached 42-56 GB, and two such phases on oci-u (94 GB) made earlyoom kill gates'
-# test processes (10:48Z, 16:21Z, 17:08Z 2026-10-30). So the lane starts another tier only while the RAM available keeps
-# one more of them above a tenth of the host's RAM (earlyoom's kill line, doubled), counting each tier started in the last
-# minute at its full peak too, because a tier reaches its peak only after it has compiled for a while; it always runs one.
-# The estimate still misses (earlyoom killed tiers at 18:39Z and 18:49Z, the suite at 19:41Z), so a tier or the suite
-# killed by a signal earlyoom sends runs again once, alone: one that is itself too big is killed again and stays red.
-TEST_JOB_KB=$((3500 * 1024))
-test_ram_room() {
-  [ -r /proc/meminfo ] || return 0
-  awk -v j="$TEST_JOB_KB" -v y="$1" '/^MemTotal/ { t = $2 } /^MemAvailable/ { a = $2 } END { exit !(a - j * (1 + y) >= t / 10) }' /proc/meminfo
-}
-
 run_test_lane() {
   local rc=0 f shard part jobs="src/index.ms -" noresult=" "
   local one=test_one
@@ -2858,12 +2932,11 @@ run_test_lane() {
   case "$1" in
     suite)
       part=$(part_of suite src/index.ms)
-      with_test_binary with_slot "$one" "$BUILDER" src/index.ms "$part"
+      with_test_binary ticketed_test suite with_slot "$one" "$BUILDER" src/index.ms "$part"
       case "$(cat "$part.rc" 2>/dev/null)" in
         137|143)
           printf 'gate: %s was killed under host memory pressure; running it again once the RAM holds it\n' "${part##*/}"
-          until test_ram_room 0; do sleep 5; done
-          with_test_binary with_slot "$one" "$BUILDER" src/index.ms "$part" ;;
+          with_test_binary ticketed_test suite with_slot "$one" "$BUILDER" src/index.ms "$part" ;;
       esac ;;
     tests)
       jobs=$(test_jobs)
@@ -2872,19 +2945,15 @@ run_test_lane() {
       else
         rm -f "$OUT/tier/keep"
       fi
-      local started=() young t
+      local ticket
       while read -r f shard; do
         [ -n "$f" ] || continue
-        while [ -n "$(jobs -rp)" ]; do
-          young=0; for t in "${started[@]}"; do [ $((SECONDS - t)) -ge 60 ] || young=$((young + 1)); done
-          ! test_ram_room "$young" || break
-          sleep 2
-        done
-        started+=("$SECONDS")
         if [ "$shard" = - ]; then
-          with_slot "$one" "$CAND" "$f" "$(part_of tests "$f")" --tests-in-dir &
+          ticket=$(test_ticket "$(test_node "$f")")
+          { with_slot "$one" "$CAND" "$f" "$(part_of tests "$f")" --tests-in-dir; rm -f "$ticket"; } &
         else
-          with_slot "$one" "$CAND" "$f" "$(part_of tests "$f.$shard")" --tests-in-dir "--tests-shard=$shard" &
+          ticket=$(test_ticket "$(test_node "$f" - "--tests-shard=$shard")")
+          { with_slot "$one" "$CAND" "$f" "$(part_of tests "$f.$shard")" --tests-in-dir "--tests-shard=$shard"; rm -f "$ticket"; } &
         fi
       done <<<"$jobs"
       wait
@@ -2892,11 +2961,11 @@ run_test_lane() {
         [ -n "$f" ] || continue
         if [ "$shard" = - ]; then part=$(part_of tests "$f"); else part=$(part_of tests "$f.$shard"); fi
         case "$(cat "$part.rc" 2>/dev/null)" in 137|143) ;; *) continue ;; esac
-        printf 'gate: %s was killed under host memory pressure; running it again alone\n' "${part##*/}"
+        printf 'gate: %s was killed under host memory pressure; running it again once the RAM holds it\n' "${part##*/}"
         if [ "$shard" = - ]; then
-          with_slot "$one" "$CAND" "$f" "$part" --tests-in-dir
+          ticketed_test "$(test_node "$f")" with_slot "$one" "$CAND" "$f" "$part" --tests-in-dir
         else
-          with_slot "$one" "$CAND" "$f" "$part" --tests-in-dir "--tests-shard=$shard"
+          ticketed_test "$(test_node "$f" - "--tests-shard=$shard")" with_slot "$one" "$CAND" "$f" "$part" --tests-in-dir "--tests-shard=$shard"
         fi
       done <<<"$jobs" ;;
   esac
