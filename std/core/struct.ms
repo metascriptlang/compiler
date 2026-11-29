@@ -190,7 +190,10 @@ function farmLong(b: Readonly<Span<uint8>>): uint64 {
 }
 
 export function hashFarm(s: string): int64 {
-	const b = s.asBytes();
+	return hashFarmBytes(s.asBytes());
+}
+
+export function hashFarmBytes(b: Readonly<Span<uint8>>): int64 {
 	const len = b.length as int64;
 	if (len <= 16) return int64Bits(farmLen0To16(b));
 	if (len <= 32) return int64Bits(farmLen17To32(b));
