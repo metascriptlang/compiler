@@ -22,7 +22,7 @@ import { factInlineDecls } from "./forward";
 import { mangleModuleName, mangledFunctionName, buildModuleNameRoots } from "./names";
 import { emitStringPoolDecls } from "./literals";
 import { emitTestHeader, emitTestTable, emitModuleRecords } from "./test";
-import { emitIncludeDirectives, emitIncludes } from "./context";
+import { emitIncludeDirectives, emitIncludes, emitReadRows, noteEmitRead } from "./context";
 import { placedInstances } from "../../checker/instantiate";
 import { headerIncludeTable } from "../../module/cimport/emit";
 import { emitOwnedTypeInfos, refArrayCellName, arcCellName, typeInfoCName, defineDeferredElements, isHcrImageModule, objectTypeInfoKey, hookOps, hookHomes, opRanks, emitEverywhere } from "./types";
@@ -43,6 +43,7 @@ export class CModuleOutput {
 	hasDeinit: boolean = false;
 	immortalizes: boolean = false;
 	errors: CheckerError[] = [];
+	reads: string[] = [];
 }
 
 function prepareEmissionTypes(node: Node, ctx: CheckerContext): void {
@@ -137,6 +138,11 @@ export function generatePreparedCModuleOutput(program: Readonly<Node>, ctx: Read
 	const g = createCGen(ctx, modulePath, aliveSet, facts);
 	g.isTestBuild = isTestBuild;
 	g.isHcr = isHcr;
+	if (g.readsOn) {
+		const roots = facts.moduleNameRoots!;
+		noteEmitRead(g, "", "names", "roots", `${roots.compiler}|${roots.packages}|${roots.project}|${roots.uniqueNames.size}`);
+		noteEmitRead(g, "", "config", "", `${facts.emitEverywhere}|${facts.trimPaths}|${facts.preludeUnlowered}|${isTestBuild}|${isHcr}|${aliveSet.computed}`);
+	}
 
 	// Standard C headers (Standard reference implementation pattern)
 	addLine(sec(g, CSection.Headers), "#include <stdint.h>");
@@ -222,6 +228,7 @@ export function generatePreparedCModuleOutput(program: Readonly<Node>, ctx: Read
 
 	output.code = assembleOutput(g);
 	output.errors = g.errors;
+	output.reads = emitReadRows(g);
 	return output;
 }
 

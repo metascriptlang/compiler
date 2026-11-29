@@ -25,7 +25,7 @@ import { snapshotJsViewArgs } from "../transform/lowering/jsViewArgSnapshot";
 import { scanJsCells } from "../transform/lowering/jsVarParamLower";
 import { declareProgramActorsJs, resetProgramActorsJs } from "../transform/lowering/awaitLower";
 import { settleCallbackReaders, analyzeProgram, injectPrepared, prepareAnalysis } from "../analyzer/index";
-import { enterLowerReads, leaveLowerReads, lowerDigest, lowerTreeDigest, lowerReadsOn, lowerOracleOn, lowerSymKey, beginTurnReads, endTurnReads, recordLowerTurns, noteMacroBodies, recordLowerOracle, recordLowerRead, loweredTreeText, ctorBoundText, lowerReadsOf, lowerReadsBOf } from "./transam/lowerReads";
+import { enterLowerReads, leaveLowerReads, lowerDigest, lowerTreeDigest, lowerReadsOn, lowerOracleOn, emitOracleOn, recordEmitOracle, lowerSymKey, beginTurnReads, endTurnReads, recordLowerTurns, noteMacroBodies, recordLowerOracle, recordLowerRead, loweredTreeText, ctorBoundText, lowerReadsOf, lowerReadsBOf } from "./transam/lowerReads";
 import { loweredAMode, LoweredAToWrite, writeLoweredAUnits } from "./transam/loweredA";
 import { RwState, RwCapture, RwVerdict, rwOpen, unitKeyText, rwPlan, rwProbeAll, rwLoad, rwEncode, rwFlush, rwLine, rwCount, rwSensitive } from "./transam/loweredRw";
 import { moduleFlagMark, moduleFlagsSince, replayModuleFlag } from "../transform/lowering/moduleTdz";
@@ -5473,6 +5473,12 @@ resetLiftedOps();
 		reused.completed = true;
 		emissionResults.push(reused);
 		reusedEmits.add(job.modPath);
+	}
+	if (emitOracleOn()) {
+		for (let ei = 0; ei < emissionJobs.length; ei += 1) {
+			const emitted = emissionResults[ei];
+			if (emitted.completed && emitted.failure == "" && emitted.output.errors.length == 0 && !reusedEmits.has(emissionJobs[ei].modPath)) recordEmitOracle(emissionJobs[ei].modPath, emissionJobs[ei].program, emitted.output.code, emitted.output.reads);
+		}
 	}
 	let codegenTime: float64 = performance.now() - emitStart;
 	if (flowsEnabled()) {
