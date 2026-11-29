@@ -33,37 +33,73 @@ export function taHashString(s: string): int64 { return djb2(s); }
 
 // ===== Exact AST rendering =====
 
+const MASK32: int64 = 0xFFFFFFFF as int64;
+const SMALL_TOKENS = 1024;
+const _stringTokens: string[] = [];
+const _intTokens: string[] = [];
+
 export class TaText {
 	parts: string[];
+	stream: boolean;
+	hash: int64;
+	length: int32;
 }
 
 export function createText(): TaText {
-	return { parts: [] };
+	return { parts: [], stream: false, hash: 5381, length: 0 };
 }
 
 export function textOf(t: TaText): string {
 	return t.parts.join("");
 }
 
+function mixText(h: TaText, s: string): void {
+	const len = s.byteLength;
+	let v = h.hash;
+	for (let i = 0; i < len; i += 1) v = (v * (33 as int64) + (s.byteAt(i) as int64)) & MASK32;
+	h.hash = v;
+	h.length += s.length;
+}
+
+function stringToken(n: int32): string {
+	if (n >= SMALL_TOKENS) return `s${n}:`;
+	if (_stringTokens.length == 0) for (let i = 0; i < SMALL_TOKENS; i += 1) _stringTokens.push(`s${i}:`);
+	return _stringTokens[n];
+}
+
+function intToken(n: int64): string {
+	if (n < 0 || n >= SMALL_TOKENS) return `i${n};`;
+	if (_intTokens.length == 0) for (let i = 0; i < SMALL_TOKENS; i += 1) _intTokens.push(`i${i};`);
+	return _intTokens[n as int32];
+}
+
 export function hNull(h: TaText): TaText {
-	h.parts.push("_");
+	if (h.stream) mixText(h, "_");
+	else h.parts.push("_");
 	return h;
 }
 
 export function hS(h: TaText, s: string): TaText {
 	if (s == null) return hNull(h);
+	if (h.stream) {
+		mixText(h, stringToken(s.length as int32));
+		mixText(h, s);
+		return h;
+	}
 	h.parts.push(`s${s.length}:`);
 	h.parts.push(s);
 	return h;
 }
 
 export function hI(h: TaText, n: int64): TaText {
-	h.parts.push(`i${n};`);
+	if (h.stream) mixText(h, intToken(n));
+	else h.parts.push(`i${n};`);
 	return h;
 }
 
 export function hB(h: TaText, b: boolean): TaText {
-	h.parts.push(b ? "T" : "F");
+	if (h.stream) mixText(h, b ? "T" : "F");
+	else h.parts.push(b ? "T" : "F");
 	return h;
 }
 
@@ -127,6 +163,13 @@ function hFloats(h: TaText, nums: float64[]): TaText {
 
 export function nodeText(node: Node | null): string {
 	return textOf(hashInto(createText(), node, true));
+}
+
+export function nodeDigest(node: Node | null): string {
+	const h = createText();
+	h.stream = true;
+	hashInto(h, node, true);
+	return `${h.hash}.${h.length}`;
 }
 
 export function surfaceText(node: Node | null): string {
@@ -572,6 +615,16 @@ test "single char" {
 	const h = taHashString("a");
 	assert h != 5381;  // different from empty
 	assert h != 0;
+}
+
+test "the streamed digest of a node is the digest of its text" {
+	for (const source of ["const a = [1, 2];", "function f(x: int32, s: string): string { const e = -4096 + 7; return `${s}é\u00e9ü` + x; }", "class C { n: int64 = 1234567890123; m(): float64 { return 1.5e3; } }"]) {
+		const r = parseSource(source);
+		assert r.ok, source;
+		const text = nodeText(r.value);
+		assert nodeDigest(r.value) == `${taHashString(text)}.${text.length}`, source;
+	}
+	assert nodeDigest(null) == `${taHashString("_")}.1`;
 }
 
 test "a null node renders as the null token" {
