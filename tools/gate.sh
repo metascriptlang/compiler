@@ -958,11 +958,13 @@ test_one() {
 # A test process (`msc test src/index.ms`, the suite, or a tier `msc test <index> --tests-in-dir`) holds GBs at its peak
 # whatever the lane count: one gate's tests phase started every tier at once and reached 42-56 GB, and two such phases on oci-u
 # (94 GB) made earlyoom kill gates' test processes (10:48Z, 16:21Z, 17:08Z 2026-10-30). So one starts only while the RAM
-# available keeps it above a tenth of the host's RAM (earlyoom's kill line, doubled), counting each test process started on
-# this host in the last minute at its full peak too, because a test reaches its peak only after it has compiled for a while.
-# Both counts are host-wide and measured: charged per gate at a fixed 3.5 GB, while the handoff tier peaked at 6.7 GB and
-# the suite started unchecked, 8 of 123 rtx gates were killed on 2026-11-29 with 6-9 gates in flight (gate anon 78.9 of
-# 89 GB). A test waits only while another test on the host is running, so one too big for the host still runs, alone.
+# available keeps it above a tenth of the host's RAM (earlyoom's kill line, doubled) after every test process running on
+# this host, from any gate, has grown to its own peak: a ticket holds each running test's measured peak, and what the test
+# processes hold now is already out of the RAM available. Charged per gate at a fixed 3.5 GB, while the handoff tier peaked
+# at 6.7 GB and the suite started unchecked, 8 of 123 rtx gates were killed on 2026-11-29 with 6-9 gates in flight (gate
+# anon 78.9 of 89 GB); charging only the tests started in the last minute still let earlyoom kill 14 test processes of
+# 3.3-6.4 GB on 2026-11-30, because a tier grows through its whole run. A test waits only while another test on the host
+# is running, so one too big for the host still runs, alone.
 # A tier or the suite killed by a signal earlyoom sends runs again once.
 TEST_JOB_KB=$((3500 * 1024))
 TEST_RAM=${GATE_TEST_RAM:-$HOME/.metascript/gate-test-ram}
@@ -991,11 +993,19 @@ live_test_tickets() {
     if kill -0 "$pid" 2>/dev/null; then echo "$t $kb"; else rm -f "$t"; fi
   done
 }
+# KB the test processes on this host hold now: a test compiling (`msc test --time`) or running (`_test_*`)
+test_rss_kb() {
+  local procs
+  procs=$(grep -lsaE 'test.--time|/_test_' /proc/[0-9]*/cmdline 2>/dev/null | sed 's#/cmdline$#/status#')
+  [ -n "$procs" ] || { echo 0; return; }
+  # shellcheck disable=SC2086
+  cat $procs 2>/dev/null | awk '/^VmRSS:/ { s += $2 } END { print s + 0 }'
+}
 test_ram_room() {
   [ -r "$MEMINFO" ] || return 0
-  local young
-  young=$(live_test_tickets | while read -r t kb; do [ -z "$(find "$t" -mmin -1 2>/dev/null)" ] || echo "$kb"; done | awk '{ s += $1 } END { print s + 0 }')
-  awk -v j="$(test_peak_kb "$1")" -v y="$young" '/^MemTotal/ { t = $2 } /^MemAvailable/ { a = $2 } END { exit !(a - j - y >= t / 10) }' "$MEMINFO"
+  local owed
+  owed=$(live_test_tickets | awk -v held="$(test_rss_kb)" '{ s += $2 } END { o = s - held; print (o > 0 ? o : 0) }')
+  awk -v j="$(test_peak_kb "$1")" -v o="$owed" '/^MemTotal/ { t = $2 } /^MemAvailable/ { a = $2 } END { exit !(a - j - o >= t / 10) }' "$MEMINFO"
 }
 # test_ticket <node>: waits for the RAM to hold the node, then prints the ticket that counts it until the caller removes it
 test_ticket() {
@@ -1024,10 +1034,12 @@ test_ram_self_test() (
   [ ! -e "$TEST_RAM/peak.tests.c0" ] || { printf 'FAIL test ram: a run with no MaxRSS recorded a peak\n'; bad=1; }
   [ "$(test_peak_kb tests.c0)" = $((7000000000 / 1024)) ] || { printf 'FAIL test ram: an unmeasured node is not charged the largest peak\n'; bad=1; }
   test_ram_room tests.handoff || { printf 'FAIL test ram: 20 GB available does not hold a 7 GB test over a 9 GB line\n'; bad=1; }
+  test_rss_kb() { echo "$held"; }
+  local held=0
   printf '%s %s\n' $((7 * 1048576)) $$ >"$TEST_RAM/run.live"
-  ! test_ram_room tests.handoff || { printf 'FAIL test ram: a test started this minute on the host is not counted\n'; bad=1; }
-  touch -t 202001010000 "$TEST_RAM/run.live"
-  test_ram_room tests.handoff || { printf 'FAIL test ram: a test running over a minute is counted twice\n'; bad=1; }
+  ! test_ram_room tests.handoff || { printf 'FAIL test ram: a running test that has not reached its peak is not counted\n'; bad=1; }
+  held=$((6 * 1048576))
+  test_ram_room tests.handoff || { printf 'FAIL test ram: what a running test already holds is counted twice\n'; bad=1; }
   printf '%s %s\n' $((7 * 1048576)) 999999999 >"$TEST_RAM/run.dead"
   test_ram_room tests.handoff && [ ! -e "$TEST_RAM/run.dead" ] || { printf 'FAIL test ram: a ticket of a gone gate is counted or kept\n'; bad=1; }
   rm -f "$TEST_RAM"/run.*
