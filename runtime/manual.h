@@ -51,6 +51,8 @@ typedef struct {
     uint32_t allocSize;
 } msRefHeader;
 
+#define MS_RC_IMMORTAL ((int64_t)3 << 61)
+
 static inline msRefHeader* msHeader(void* p) {
     return (msRefHeader*)((char*)p - sizeof(msRefHeader));
 }
