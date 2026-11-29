@@ -191,6 +191,7 @@ import "./raiserRequiredField";
 import "./raiserRuntimeLayout";
 import "./raiserSpliceMovesElements";
 import "./raiserValueUnionCopy";
+import "./raiserLiteralUnionCarried";
 import "./raiserTypedStructRead";
 import "./raiserFetch";
 import "./embedRoutines";
