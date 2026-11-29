@@ -1085,6 +1085,20 @@ function runManualCrossModuleThrow(): void {
 	record("a throw in another module is caught under the default memory mode", expected, value(dir, "probeDrc"));
 }
 
+function runManualReadonlyArrayConst(): void {
+	const dir = `${root}/manual readonly array const`;
+	ensureDir(dir);
+	put(`${dir}/build.ms`, "const config = {};\nexport default config;\n");
+	put(`${dir}/main.ms`, [
+		"const NUMBERS: Readonly<int32[]> = [1, 2, 3];",
+		"const NAMES: Readonly<string[]> = [\"a\", \"b\"];",
+		"console.log(`${NUMBERS[1]} ${NAMES[1]} ${NUMBERS.length + NAMES.length}`);",
+		"",
+	].join("\n"));
+	need(build(dir, "manual-const", "probe", ["--mm=manual"]) == 0, "manual readonly array const build");
+	record("a module-level Readonly array const builds and reads under --mm=manual", "2 b 5", value(dir));
+}
+
 function ranLoadedGraph(dir: string, label: string): string {
 	const r = command(dir, label, compiler, ["run", "--verbose", "main.ms"]);
 	need(r.code == 0, `${label} run`);
@@ -2196,7 +2210,10 @@ if (group == "support-alias" || group == "all") runSupportAlias();
 if (group == "compile-cache" || group == "all") runCompileCache();
 if (group == "link-cache" || group == "all") runLinkCache();
 if (group == "link-store" || group == "all") runLinkStore();
-if (group == "manual-cross-module-throw" || group == "all") runManualCrossModuleThrow();
+if (group == "manual-cross-module-throw" || group == "all") {
+	runManualCrossModuleThrow();
+	runManualReadonlyArrayConst();
+}
 if (group == "run-cache" || group == "all") runRunCache();
 if (group == "audit" || group == "all") runAudit();
 if (group == "comptime-cache" || group == "all") runComptimeCache();
