@@ -59,16 +59,16 @@ import { globalCacheRoot } from "../utils/cachePaths";
 import { getParserDefines, setParserDefines } from "../parser/context";
 import { defineIdentity, createDefineTable, defineSymbol } from "../compiler/defines";
 import { defaultGlobalImports, setExtraGlobalImports } from "./prelude";
-import { readFile, writeFile, exists, remove, removeAll, ensureDir, rename } from "std/fs";
+import { readFile, readFileBytes, writeFile, exists, remove, removeAll, ensureDir, rename } from "std/fs";
 import { env, argv } from "std/process";
 import { collectStaleEntries, markUsed, nowSeconds, writeTmp } from "../utils/stampDirs";
-import { hashContent, collectFilesSorted } from "../utils/contentHash";
+import { hashContent, hashBytesContent, collectFilesSorted } from "../utils/contentHash";
 
 const PACK_MAGIC = "MSPK14";
 
 function hashFile(path: string): string {
-	const src = try readFile(path) catch "";
-	return hashContent(src);
+	const bytes = readFileBytes(path);
+	return bytes.ok ? hashBytesContent(bytes.value) : hashContent("");
 }
 
 function stampTreePack(acc: string, dir: string, prefix: string): string {

@@ -14,7 +14,7 @@
 //   BuildCache                   → project cache file (key=value format)
 
 import { env, platform, argv, cwd, execFileCapture, execFileResult, findOnPath } from "std/process";
-import { exists, isDir, readFile, writeFile, rename, fileSize, modifiedTime, changedTime, changeStamp, remove, removeAll, readDir, realpath } from "std/fs";
+import { exists, isDir, readFile, readFileBytes, writeFile, writeFileBytes, rename, fileSize, modifiedTime, changedTime, changeStamp, remove, removeAll, readDir, realpath } from "std/fs";
 import { join, dirname, basename, normalize, isAbsolute } from "std/fs/path";
 import { resolveRuntimeDir, resolveArgv0 } from "../utils/path";
 import { localCacheDir, globalCacheRoot, stampMemoRoot } from "../utils/cachePaths";
@@ -22,7 +22,7 @@ import { collectStaleEntries, collectStaleFlatEntries, markUsed, nowSeconds, cop
 import { ensureDir, atomicWriteFile, atomicCopyFile, renameReplace, stopBuild } from "./io";
 import { stepStoreRoot, storedOutput, storeScratch, storePublish, collectStepStore } from "./build/store";
 import { getCompilerName, compilerInvocation, objectCompileKey, objectCompileArgsKey, objectCompileArgs, objectSearchDirs, buildPch, installedBundleClang, prefixMapsByToken } from "./cc";
-import { hashContent, collectFilesSorted } from "../utils/contentHash";
+import { hashContent, hashBytesContent, collectFilesSorted } from "../utils/contentHash";
 import { headerQueries, type HeaderQueries } from "./headerQueries";
 import { VERSION } from "./usage";
 import { recordCompileTimeRead } from "./meta/compileTimeReads";
@@ -34,8 +34,9 @@ import { CC_PREPARED } from "./options";
 // Hash a file's content. Returns "hash:byteLength" string.
 function hashFileContent(path: string): string {
 	if (!exists(path)) return "absent";
-	const src = try readFile(path) catch "";
-	return `${hashContent(src)}:${src.byteLength}`;
+	const bytes = readFileBytes(path);
+	if (!bytes.ok) return `${hashContent("")}:0`;
+	return `${hashBytesContent(bytes.value)}:${bytes.value.length}`;
 }
 
 const _hashByStamp = new HashMap<string, string>();
@@ -1929,6 +1930,19 @@ function withProjectRecordFixture(name: string, body: (dir: string) => void): vo
 		_compileTimePresentReads = savedPresentReads;
 		_compileTimeProcessRan = savedProcessRan;
 	}
+}
+
+test "a file's hash reads its bytes: two files differing only in ill-formed UTF-8 bytes hash apart, a text file hashes as its text" {
+	withProjectRecordFixture("bytehash", (dir: string): void => {
+		const a = new Buffer(2);
+		const b = new Buffer(2);
+		a[0] = 0xFF; a[1] = 0x41;
+		b[0] = 0xFE; b[1] = 0x41;
+		assert writeFileBytes(`${dir}/a.bin`, a).ok && writeFileBytes(`${dir}/b.bin`, b).ok;
+		assert hashFileContent(`${dir}/a.bin`) != hashFileContent(`${dir}/b.bin`);
+		writeFile(`${dir}/t.txt`, "héllo");
+		assert hashFileContent(`${dir}/t.txt`) == `${hashContent("héllo")}:6`;
+	});
 }
 
 test "project records reject source changes between lookup and publication" {

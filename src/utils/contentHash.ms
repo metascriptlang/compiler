@@ -1,15 +1,19 @@
 import { readDir } from "std/fs";
 import { join } from "std/fs/path";
-import { hashFarm } from "std/core/struct";
+import { hashFarmBytes } from "std/core/struct";
 
 const HEX_DIGITS = "0123456789abcdef";
 
 // 64-bit hashFarm over the bytes, run in C, plus the byte length → "hex16_length".
 export function hashContent(s: string): string {
-	const h = hashFarm(s);
+	return hashBytesContent(s.asBytes());
+}
+
+export function hashBytesContent(b: Readonly<Span<uint8>>): string {
+	const h = hashFarmBytes(b);
 	let hex = "";
 	for (let shift: int64 = 60; shift >= 0; shift -= 4) hex += HEX_DIGITS.charAt(((h >> shift) & 15) as int32);
-	return `${hex}_${s.byteLength}`;
+	return `${hex}_${b.length}`;
 }
 
 // readDir order is filesystem-dependent; the stamp must be stable across runs.
