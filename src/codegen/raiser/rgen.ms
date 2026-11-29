@@ -40,7 +40,7 @@ import { packedSlotShapeOf } from "./valueCopy";
 import { createVmLayouts } from "./layout";
 import { RaiserSlotShape } from "../../raiser/bytecode";
 import { HiddenDerefData, HiddenStdConvData, ArrayAccessData, CallExprData, UnaryExprData, BinaryExprData } from "../../ast/node";
-import { skipModifier } from "../../checker/types";
+import { skipModifier, TypeVisitSet } from "../../checker/types";
 import { isFrameOwnershipCall } from "./drcLower";
 import { emitZeroValue, allocFor, regClassOf, zeroScalar, fieldInst, layoutOf, slotKindsOf } from "./valueCopy";
 import { registerCoreParsers } from "../../parser/statements/core";
@@ -193,7 +193,7 @@ export function collectLegacyRoots(s: RaiserCompState, node: Node, legacyParams:
 function collectRootsIn(s: RaiserCompState, node: Node, aliases: Symbol[]): void {
 	if (node.kind == NodeKind.CallExpr) {
 		const d = node.data as CallExprData;
-		if (d.arguments.length > 0 && locationResult(s, node.nodeType, [])) markLegacyRoot(s, d.arguments[0]);
+		if (d.arguments.length > 0 && locationResult(s, node.nodeType, new TypeVisitSet())) markLegacyRoot(s, d.arguments[0]);
 		if (isFrameOwnershipCall(d)) {
 			for (const arg of d.arguments) collectRootsIn(s, arg.kind == NodeKind.HiddenAddr ? (arg.data as HiddenDerefData).expr : arg, aliases);
 			return;
@@ -218,7 +218,7 @@ export function planPackedRoutine(funcMap: RaiserFuncMap, idx: int32, params: Sy
 	if (routine == null || routine.symbolType == null || runtimeHostName(routine) != "" || routine.symFlags.has(SymbolFlag.GeneratedOp) || dispatchEntryFor(funcMap.dispatchRegistry, routine) != null) return false;
 	const resultType = routine.symbolType.typeReturn;
 	const s = createCompState();
-	if (locationResult(s, resultType, [])) return false;
+	if (locationResult(s, resultType, new TypeVisitSet())) return false;
 	collectLegacyRoots(s, body);
 	const layouts = createVmLayouts();
 	const paramTypes: Type[] = [];

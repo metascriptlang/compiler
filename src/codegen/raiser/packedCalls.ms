@@ -1,5 +1,5 @@
 import { Type, TypeKind } from "../../ast/node";
-import { isViewKind } from "../../checker/types";
+import { isViewKind, TypeVisitSet, typeVisitAdd } from "../../checker/types";
 import {
 	RaiserCallShape, RaiserSlotShape, RaiserRegClass, RaiserOpcode,
 	raiserABC,
@@ -132,12 +132,11 @@ export function emitShapedCall(
 }
 
 export function locationResult(
-	s: RaiserCompState, t: Type | null, seen: Type[],
+	s: RaiserCompState, t: Type | null, seen: TypeVisitSet,
 ): boolean {
-	if (t == null || seen.includes(t)) return false;
+	if (t == null || !typeVisitAdd(seen, t)) return false;
 	if (isViewKind(t) || t.kind == TypeKind.Ptr ||
 		t.kind == TypeKind.Ref && heldByLocation(s, t.typeReturn)) return true;
-	seen.push(t);
 	if (t.kind == TypeKind.Function) return false;
 	if (locationResult(s, t.typeReturn, seen)) return true;
 	for (const child of t.typeChildren) {
@@ -161,7 +160,7 @@ export function createLegacyEntry(
 	}
 	const s = createCompState();
 	if ((actual.result.block || actual.params.some((p) => p.block)) &&
-		locationResult(s, resultType, [])) {
+		locationResult(s, resultType, new TypeVisitSet())) {
 		throw new Error("internal: packed legacy entry cannot return a location");
 	}
 	let physical: int32 = 0;
