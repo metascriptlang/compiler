@@ -21,7 +21,7 @@ function report(msg: string): void {
 	failed = failed + 1;
 }
 
-if (!isFile(msc)) {
+if (!isFile(msc) && !isFile(`${msc}.exe`)) {
 	console.log(`GUARD-FAIL compiler under test not found: ${msc}`);
 	exit(1);
 }

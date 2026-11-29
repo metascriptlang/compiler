@@ -48,7 +48,7 @@ function requireFile(path: string, what: string): void {
 	exit(1);
 }
 
-requireFile(msc, "compiler under test");
+if (!isFile(`${msc}.exe`)) requireFile(msc, "compiler under test");
 for (const f of ["checkImportDep", "checkImportMain", "checkImportMissingModule", "checkImportMissingExport"]) {
 	requireFile(`${fixtures}/${f}.ms`, "fixture");
 }
