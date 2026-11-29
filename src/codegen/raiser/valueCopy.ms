@@ -4,7 +4,7 @@ import { TAG_FIELD, VALUE_FIELD } from "../../transform/lowering/unionTagLower";
 import { getOpByKey } from "../c/types";
 import { isSlotUnion, storesUnionTag } from "../../checker/fit";
 import { RaiserCopyPlan, RaiserCopyKind } from "../../raiser/valueCopy";
-import { classParentOf, distinctBody, enumMemberValue, isDiscriminatedUnion, isMaybeType, isStructType, needsValueCopy, valueCopyRepr, skipModifier, peelToStructOrUnion, setRepr, isAwaitable, numberLiteralBase, literalBase } from "../../checker/types";
+import { classParentOf, distinctBody, enumMemberValue, isDiscriminatedUnion, isMaybeType, isStructType, needsValueCopy, valueCopyRepr, skipModifier, peelToStructOrUnion, setRepr, isAwaitable, numberLiteralBase, literalBase, literalUnionBase } from "../../checker/types";
 import { RaiserOpcode, RaiserInstruction, RaiserRegClass, raiserABC, raiserAx, MAX_SLOT, arrayClassSlot, ElemWidth, slotPlace, MAX_PLACE_OFFSET } from "../../raiser/bytecode";
 import { MemKind, VmPlacement } from "../../raiser/layout";
 import { VmLayouts, memKindOf, vmLayoutOf, vmStructPlacement } from "./layout";
@@ -618,6 +618,8 @@ export function allocFor(s: RaiserCompState, t: Type | null): int32 {
 
 function classOfUnion(s: RaiserCompState, t: Type, depth: int32): RaiserRegClass {
 	if (t.typeChildren.length == 0) return RaiserRegClass.Dyn;
+	const carried = literalUnionBase(t);
+	if (carried != null) return classOfType(s, carried, depth + 1);
 	let joined = classOfType(s, t.typeChildren[0], depth + 1);
 	for (let i = 1; i < t.typeChildren.length; i += 1) joined = joinClass(joined, classOfType(s, t.typeChildren[i], depth + 1));
 	return joined != RaiserRegClass.Ref && joined != RaiserRegClass.Dyn && t.typeChildren.length > 1 ? RaiserRegClass.Dyn : joined;
