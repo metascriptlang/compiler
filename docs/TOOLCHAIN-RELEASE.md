@@ -60,6 +60,30 @@ its arguments from its `USAGE`.
 10. **Install from the URL** on a host of that kind with a fresh `HOME` and `MSC_AUTO_INSTALL_CC=1`: msc downloads,
     verifies and builds a hello, and a second build downloads nothing.
 
+## The last run: x86_64-windows, revision 2
+
+`llvm-23.1.4-2`, 2026-11-27 to 29, the Windows engine with ThinLTO (`docs/BUILD-PERF.md` §Measured 2026-11-27 to
+2026-11-28 has the costs and the A/B). Steps 1 to 5 on d87 from main `95e4cbb9a43` with the flag; step 7 from the Mac,
+with the person's word:
+
+```
+$ tools/managedToolchain/publishRelease.sh ~/work/msc-toolchain-release/llvm-23.1.4-2 llvm-23.1.4-2 \
+    "LLVM 23.1.4, bundle revision 2" "x86_64-windows: the engine links with ThinLTO. Other hosts stay on llvm-23.1.4-1."
+msc-toolchain-x86_64-windows-23.1.4-d42832032bac.tar.xz: OK
+https://github.com/metascriptlang/msc-toolchain/releases/tag/llvm-23.1.4-2
+msc-toolchain-x86_64-windows-23.1.4-d42832032bac.tar.xz: OK
+row: url https://github.com/metascriptlang/msc-toolchain/releases/download/llvm-23.1.4-2/msc-toolchain-x86_64-windows-23.1.4-d42832032bac.tar.xz sha256 076844bbbcfa4c6c12a4f34b5efbb063f9f56e28bfe274490be86a6ccbd413ac
+```
+
+Then step 8, checked on d87 with a candidate carrying the new row (`.probe/rowWin082.sh`): the row matches the archive;
+in a fresh home the archive installs through `MSC_TOOLCHAIN_ARCHIVE` under `toolchains/d42832032bac…`, and a second
+build with no override selects it by the row (`hello 42`). Step 10 cannot run on d87, which has no route to github.com;
+on rtx `MSC_TOOLCHAIN_ARCHIVE=<the release URL>,<sha256>,<identity>` downloaded it, and msc then refused it by name
+(`bundle host x86_64-windows does not match x86_64-linux`), as a bundle of another host must be. Before the row
+landed, the bundle went into d87's own `~/.metascript/toolchains/` the same way (`.probe/installWin082.sh`), beside
+the installed `c3e8078fad04`, because a candidate pinning the new row could not build on d87 otherwise:
+`toolchain.ms` 170 and `cc.ms` 243 tests passed there after it, and before it `msc test` stopped at the install prompt.
+
 ## Not known yet
 
 Whether two builds of one engine give the same bytes was never measured; the overlays do, and two links a second
