@@ -612,7 +612,7 @@ function edgeMagnitudes(): uint64[][] {
 	];
 }
 
-const EDGE_AMOUNTS: int32[] = [0, 1, 63, 64, 65, 127, 128, 129, 300];
+const EDGE_AMOUNTS: Readonly<int32[]> = [0, 1, 63, 64, 65, 127, 128, 129, 300];
 
 struct Signed {
 	negative: boolean;
