@@ -44,3 +44,16 @@ test "E2E C: a typed array read in a loop takes the address its view keeps, whet
 		}
 	}
 }
+
+test "E2E C: a typed array built from a length or over a buffer moves its bytes in, copying no payload" {
+	const flags = [["--release"], ["--danger"]];
+	for (const kind of ["Uint8Array", "Float32Array", "Float64Array"]) {
+		for (const f of flags) {
+			const body = `function f(n: number): number { return new ${kind}(n).length + new ${kind}(new ArrayBuffer(16), 8, 1).length; }`;
+			const c = builtModuleC("typedArraySpan", `fresh${kind.toLowerCase()}${f[0].slice(2)}`, `${body}\nconsole.log(f(8));\n`, f);
+			assert !c.startsWith("error:"), c.slice(0, 400);
+			assert c.contains("msArrayPayloadNew("), `${kind} ${f[0]}`;
+			assert !c.contains("msArrayUint8Copy("), `${kind} ${f[0]}`;
+		}
+	}
+}
