@@ -288,3 +288,52 @@ test "a contract that opens in the library is the one a call in the importer rea
 	assert quiet.every((r: string): boolean => r.includes("\t-|")) && hold.every((r: string): boolean => r.includes("$lent|")), `only a held slot keeps the clone a call takes: ${quiet.join("|")} ## ${hold.join("|")}`;
 	assert quietMain.length > 0 && quietMain.join("|") == unitRowLines(holdDir, "contracts", "/main.ms").join("|"), "the importer's callback reader has contract rows of its own, whichever the library does";
 }
+
+const CYCLE_BOX = `export class Box { s: string = ""; }
+`;
+
+const CYCLE_A = `import { Box } from "./box";
+import { eachB } from "./b";
+export function eachA(xs: Box[], f: () => void): number { return eachB(xs, f); }
+`;
+
+const CYCLE_B = `import { Box } from "./box";
+import { eachA } from "./a";
+export function eachB(xs: Box[], f: () => void): number {
+	let n = 0;
+	for (const b of xs) {
+		f();
+		n += b.s.length;
+	}
+	return n;
+}
+export function viaA(xs: Box[], f: () => void): number { return eachA(xs, f); }
+`;
+
+function cycleMain(aFirst: boolean): string {
+	const a = "import { eachA } from \"./a\";\n";
+	const b = "import { viaA } from \"./b\";\n";
+	return `${aFirst ? a + b : b + a}import { Box } from "./box";
+console.log(eachA([new Box()], (): void => { console.log("x"); }) + viaA([new Box()], (): void => { console.log("y"); }));
+`;
+}
+
+function cycleProject(aFirst: boolean): string {
+	return project("cycle", [["box.ms", CYCLE_BOX], ["a.ms", CYCLE_A], ["b.ms", CYCLE_B], ["main.ms", cycleMain(aFirst)]]);
+}
+
+function cycleReads(dir: string): string[] {
+	return readsOf(dir, "/main.ms").filter((r: string): boolean => r.startsWith("contract\t") && (r.includes("eachA.") || r.includes("viaA.")));
+}
+
+test "a callback reader that forwards to the reader of a module later in an import cycle keeps its clone whichever module of the cycle is prepared first" {
+	const aDir = cycleProject(true);
+	assert build(aDir), "the two modules that forward callbacks to each other build with a imported first";
+	const aFirst = cycleReads(aDir);
+	const bDir = cycleProject(false);
+	assert build(bDir), "the two modules that forward callbacks to each other build with b imported first";
+	const bFirst = cycleReads(bDir);
+	assert aFirst.length == 2 && bFirst.length == 2, `main reads the contracts of eachA and viaA: ${aFirst.join("|")} ## ${bFirst.join("|")}`;
+	assert aFirst.every((r: string): boolean => r.includes("$lent|")), `the slot eachB holds across its callback reaches eachA and viaA through the forwards: ${aFirst.join("|")}`;
+	assert aFirst.join("|") == bFirst.join("|"), `${aFirst.join("|")} ## ${bFirst.join("|")}`;
+}
