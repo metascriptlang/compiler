@@ -120,10 +120,15 @@ function lowerIteratorForOf(d: ForOfStmtData, ctx: TransformContext, loc: Source
 	const bodyStmts: Node[] = [setLive(false), rDecl, finished, setLive(true)];
 	const itemType = resultType != null && resultType.typeChildren != null && resultType.typeChildren.length > 0 ? resultType.typeChildren[0] : null;
 	const itemDk = boolToDeclKind(d.forOfIsConst);
+	const readValue = (): Node => {
+		const value = makeMember(makeIdentResolved(rSym, loc), "value", loc);
+		if (itemType != null) value.nodeType = itemType;
+		return value;
+	};
 	const patKind = d.forOfPattern != null ? d.forOfPattern.kind : NodeKind.Identifier;
 	if (patKind == NodeKind.ArrayPattern || patKind == NodeKind.ObjectPattern) {
 		const elemSym = freshTempSym(ctx, "elem", itemType != null ? itemType : noneType());
-		const elemDecl = makeVarDecl(elemSym.name, makeMember(makeIdentResolved(rSym, loc), "value", loc), DeclKind.Const, loc);
+		const elemDecl = makeVarDecl(elemSym.name, readValue(), DeclKind.Const, loc);
 		elemDecl.resolvedSym = elemSym;
 		if (itemType != null) elemDecl.nodeType = itemType;
 		bodyStmts.push(elemDecl);
@@ -132,7 +137,7 @@ function lowerIteratorForOf(d: ForOfStmtData, ctx: TransformContext, loc: Source
 			: expandObjectRet(d.forOfPattern, makeIdentResolved(elemSym, loc), itemDk, loc, ctx);
 		for (const b of bindings) { bodyStmts.push(b); }
 	} else {
-		const itemDecl = makeVarDecl(d.forOfBinding, makeMember(makeIdentResolved(rSym, loc), "value", loc), itemDk, loc);
+		const itemDecl = makeVarDecl(d.forOfBinding, readValue(), itemDk, loc);
 		if (bindingSym != null) itemDecl.resolvedSym = bindingSym;
 		// Stamp the binding's resolved element type so downstream passes (generatorLower's
 		// collectDeclTypes → env field types, lambdaLifting's typeToEnvStr) see the
