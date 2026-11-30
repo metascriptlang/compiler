@@ -1,7 +1,15 @@
-import { ensureDir, readFile, exists } from "std/fs";
+import { ensureDir, readFile, exists, readDir } from "std/fs";
+import { hashContent } from "../../utils/contentHash";
 import { escapeP, unescapeP } from "../../checker/rowCodec";
 import { LoweredGuard, loweredTextId, loweredSourceDigest, stageTStem, publishUnitFile } from "./lowered";
-import { emitStoreOn } from "../../codegen/c/context";
+import { Node, Symbol, Type, AttachedOp } from "../../ast/node";
+import { forEachChild } from "../../ast/visitor";
+import { env } from "std/process";
+import { emitStoreOn, CEmissionFacts, AliveSet, aliveSetHasSym } from "../../codegen/c/context";
+import { emitSymKeyIn, symReadDigest, shapeReadDigest, typeInfoDemandDigest, typeKeyIn, opKeyOfTypeKey, isOpKeyText } from "../../codegen/c/types";
+import { headerIncludes } from "../../module/cimport/emit";
+import { placedInstanceOf } from "../../checker/instantiate";
+import { TypeInfoKind } from "../../codegen/c/context";
 import { flowStart, flowStop, flowTally } from "../flows";
 
 // A module's emitted C beside its lowered unit: the text, its digest, the four init flags the dispatcher reads, the unit key it was emitted from and the emission reads that text took.
@@ -192,4 +200,211 @@ export function readEmitted(dir: string, modPath: string, expected: LoweredGuard
 	if (rec.reason == "") tally.hits += 1;
 	else tally.misses.set(rec.reason, (tally.misses.get(rec.reason) ?? 0) + 1);
 	return rec;
+}
+
+// Whether a stored record still describes what this build would emit for its module: its unit key is the one asked for
+// (the file is found by it) and every read it recorded has the value the facts of this build give now, the way a
+// dependency node is green when each dependency it recorded still has its fingerprint. The first read that differs is named.
+export class EmitProbe {
+	facts: CEmissionFacts;
+	aliveSet: AliveSet;
+	isTestBuild: boolean = false;
+	isHcr: boolean = false;
+	syms: HashMap<string, Symbol[]> = new HashMap<string, Symbol[]>();
+	types: HashMap<string, Type[]> = new HashMap<string, Type[]>();
+	seenSyms: HashSet<Symbol> = new HashSet<Symbol>();
+	seenTypes: HashSet<Type> = new HashSet<Type>();
+	constructor(facts: CEmissionFacts, aliveSet: AliveSet) {
+		this.facts = facts;
+		this.aliveSet = aliveSet;
+	}
+}
+
+// A symbol or type whose key cannot be written is one no read can name, so it is left out of the index.
+function indexSym(p: EmitProbe, sym: Symbol | null): void {
+	if (sym == null || p.seenSyms.has(sym)) return;
+	p.seenSyms.add(sym);
+	let key = "";
+	try {
+		key = emitSymKeyIn(p.facts.moduleNameRoots!, sym);
+	} catch (e) {
+		return;
+	}
+	const held = p.syms.get(key);
+	if (held == null) p.syms.set(key, [sym]);
+	else held.push(sym);
+}
+
+function indexType(p: EmitProbe, t: Type | null): void {
+	if (t == null || p.seenTypes.has(t)) return;
+	p.seenTypes.add(t);
+	let key = "";
+	try {
+		key = typeKeyIn(p.facts.moduleNameRoots!, t);
+	} catch (e) {
+		key = "";
+	}
+	if (key != "") {
+		const held = p.types.get(key);
+		if (held == null) p.types.set(key, [t]);
+		else held.push(t);
+	}
+	indexSym(p, t.sym);
+	indexType(p, t.typeReturn);
+	for (const c of t.typeChildren) indexType(p, c);
+}
+
+function indexNode(p: EmitProbe, n: Node): void {
+	indexSym(p, n.resolvedSym);
+	if (n.paramSyms != null) for (const s of n.paramSyms) indexSym(p, s);
+	indexType(p, n.nodeType);
+	forEachChild(n, (c: Node): void => { indexNode(p, c); });
+}
+
+// The symbols and types a read names, found by the key the read recorded: every symbol and type the trees, the hook ops, the placed instances and the dispatch table of this build hold.
+export function buildEmitProbe(facts: CEmissionFacts, aliveSet: AliveSet, programs: Node[], isTestBuild: boolean, isHcr: boolean): EmitProbe {
+	const p = new EmitProbe(facts, aliveSet);
+	p.isTestBuild = isTestBuild;
+	p.isHcr = isHcr;
+	for (const program of programs) indexNode(p, program);
+	for (const s of facts.inlineDecls.keys()) indexSym(p, s);
+	if (facts.placedInstances != null) for (const s of facts.placedInstances.keys()) {
+		indexSym(p, s);
+		indexSym(p, facts.placedInstances.get(s));
+	}
+	if (facts.dispatchOverrides != null) for (const s of facts.dispatchOverrides.keys()) {
+		indexSym(p, s);
+		for (const o of facts.dispatchOverrides.get(s)!) indexSym(p, o);
+	}
+	if (facts.hookOps != null) for (const k of facts.hookOps.keys()) indexSym(p, facts.hookOps.get(k));
+	return p;
+}
+
+function onlyIf(d: string, current: string[]): boolean {
+	if (current.length == 0) return false;
+	for (const c of current) if (c != d) return false;
+	return true;
+}
+
+// The values a read could have now, one list per way the read's digest is written (a read kind can be written by more than one site); the read is current when every value of one list is the recorded digest. A key that names nothing of this build has no list.
+function currentReads(p: EmitProbe, modulePath: string, kind: string, key: string): string[][] {
+	const f = p.facts;
+	const roots = f.moduleNameRoots!;
+	if (kind == "names") return [[`${roots.compiler}|${roots.packages}|${roots.project}|${roots.uniqueNames.size}`]];
+	if (kind == "config") return [[`${f.emitEverywhere}|${f.trimPaths}|${f.preludeUnlowered}|${p.isTestBuild}|${p.isHcr}|${p.aliveSet.computed}`]];
+	if (kind == "headerIncludes") return f.headerIncludes == null ? [] : [[headerIncludes(f.headerIncludes, key).join(",")]];
+	if (kind == "owner") {
+		if (f.hcrModules.size > 0) return [];
+		const o = f.genericOwners.get(key);
+		if (o == null) return [["none"], ["own"], ["foreign"]];
+		return [[o == modulePath ? "self" : "other"]];
+	}
+	if (kind == "hcr") {
+		if (key == "core") return [[f.hcrCoreUnits.has(modulePath) ? "1" : "0"]];
+		if (key.startsWith("typeInfo:")) return [[f.hcrTypeInfoOwners.get(key.substring(9)) ?? "none"]];
+		return [[f.hcrModules.has(key) ? "1" : "0"], [f.hcrModules.get(key) ?? "none"]];
+	}
+	if (kind == "typeInfo") {
+		const info = f.typeInfos.get(key);
+		if (info == null) return [["none"]];
+		return [[`${info.cName}|${info.owner == modulePath ? "self" : "other"}`], [`${info.cName}|${info.baseKey}`]];
+	}
+	if (kind == "typeInfoDemand") {
+		const info = f.typeInfos.get(key);
+		return info == null ? [] : [[typeInfoDemandDigest(roots, modulePath, info)]];
+	}
+	if (kind == "typeInfoOwned") {
+		const owned: string[] = [];
+		for (const info of f.typeInfoOrder) if (info.kind == TypeInfoKind.Object && info.owner == modulePath) owned.push(info.key);
+		owned.sort();
+		return [[owned.join(",")]];
+	}
+	if (kind == "hookOp") {
+		if (f.hookOps == null) throw new Error("internal: the hook ops are not ready when an emitted record's reads are probed");
+		const ops = f.hookOps;
+		if (isOpKeyText(key)) return [[emitSymKeyIn(roots, ops.get(key))]];
+		const custody = ops.get(opKeyOfTypeKey(key, AttachedOp.AttachedCustody));
+		return [[emitSymKeyIn(roots, custody != null ? custody : ops.get(opKeyOfTypeKey(key, AttachedOp.AttachedTrace)))]];
+	}
+	if (kind == "shape") {
+		const ts = p.types.get(key);
+		if (ts == null) return [];
+		return [ts.map((t: Type): string => shapeReadDigest(roots, t))];
+	}
+	if (kind == "sym" || kind == "alive" || kind == "overrides" || kind == "inlineCopy" || kind == "placed" || kind == "inlineBody") {
+		const ss = p.syms.get(key);
+		if (ss == null) return [];
+		if (kind == "sym") return [ss.map((s: Symbol): string => symReadDigest(roots, s))];
+		if (kind == "alive") return p.aliveSet.computed ? [ss.map((s: Symbol): string => aliveSetHasSym(p.aliveSet, s) ? "1" : "0")] : [];
+		if (kind == "overrides") {
+			if (f.dispatchOverrides == null) throw new Error("internal: the dispatch table is not ready when an emitted record's reads are probed");
+			const d = f.dispatchOverrides;
+			return [ss.map((s: Symbol): string => d.get(s) == null ? "none" : "some")];
+		}
+		if (kind == "inlineCopy") {
+			return [ss.map((s: Symbol): string => {
+				const held = f.preludeUnlowered && s.modulePath != modulePath ? f.inlineDecls.get(s) != null : true;
+				return `${held ? "1" : "0"}${f.hcrModules.has(s.modulePath) ? "1" : "0"}`;
+			})];
+		}
+		if (kind == "placed") {
+			if (f.placedInstances == null) throw new Error("internal: the placed instances are not ready when an emitted record's reads are probed");
+			return [ss.map((s: Symbol): string => emitSymKeyIn(roots, placedInstanceOf(f.placedInstances!, s)))];
+		}
+		return [ss.map((s: Symbol): string => f.inlineDigests.get(s) ?? "none")];
+	}
+	throw new Error(`internal: an emitted record's read of kind ${kind} has no evaluator in the probe`);
+}
+
+// "" when the record is current, else the first read of it that is not, with what the build gives now.
+export function emittedHit(p: EmitProbe, rec: EmittedRecord, modulePath: string): string {
+	if (rec.reason != "") return `record: ${rec.reason}`;
+	if (!rec.readsRecorded) return "record: reads were not recorded";
+	for (const row of rec.reads) {
+		const cols = row.split("\t");
+		const lists = currentReads(p, modulePath, cols[0], cols[1]);
+		let green = false;
+		for (const list of lists) if (onlyIf(cols[2], list)) green = true;
+		if (!green) return `${cols[0]} ${cols[1]}: recorded ${cols[2]}, now ${lists.length == 0 ? "unresolved" : lists.map((l: string[]): string => l.join(" / ")).join(" or ")}`;
+	}
+	return "";
+}
+
+// With MSC_LOWER_EMITTED_PROBE=1 a build that writes records first asks, for each module, whether the record the last build wrote still holds; nothing uses the answer yet.
+export function emittedProbeOn(): boolean {
+	return env.get("MSC_LOWER_EMITTED_PROBE") == "1";
+}
+
+// One line per module: `emitted probe <path>: green`, or `red` and the first read that differs or the reason the record is no record.
+// A module whose unit key moved has no record under the new key; the record the last build left for it is still asked about its reads, and the line says the key moved.
+export function probeEmittedRecords(dir: string, mods: EmittedToWrite[], p: EmitProbe, config: string, compiler: string): string[] {
+	const lines: string[] = [];
+	const tally = new EmittedTally();
+	const names = readDir(dir);
+	for (const m of mods) {
+		const guard = new LoweredGuard();
+		guard.source = loweredSourceDigest(m.rawSource);
+		guard.config = config;
+		guard.compiler = compiler;
+		guard.key = m.key;
+		let rec = readEmitted(dir, m.modPath, guard, tally);
+		let moved = "";
+		if (rec.reason == "no record") {
+			const prefix = `${hashContent(m.modPath)}.`;
+			for (const name of names) {
+				if (!name.startsWith(prefix) || !name.endsWith(".e")) continue;
+				const text = readFile(`${dir}/${name}`);
+				if (!text.ok) continue;
+				const header = text.value.split("\n");
+				if (header.length < 6 || !header[5].startsWith("G\tkey\t")) continue;
+				guard.key = header[5].substring(6);
+				rec = probeEmitted(dir, m.modPath, guard);
+				moved = "moved";
+				break;
+			}
+		}
+		const why = emittedHit(p, rec, m.modPath);
+		lines.push(moved != "" ? `emitted probe ${m.modPath}: red unit key moved; reads ${why == "" ? "green" : why}` : `emitted probe ${m.modPath}: ${why == "" ? "green" : `red ${why}`}`);
+	}
+	return lines;
 }
