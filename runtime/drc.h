@@ -813,4 +813,70 @@ MS_TLS_EXTERN(int32_t, msFreedCyclicObjects);
 MS_TLS_EXTERN(int32_t, msOrcCollections);
 #endif
 
+/* ===== C layer of the ported collector =====
+ * std/core/system/drc/*.cms calls these as direct extern functions: they hold what the language
+ * cannot spell (a function-pointer call that must not check msErr, macros that vanish without
+ * -DMS_DRC_STAT, -DMS_DRC_LEDGER or -DMSGC_ORC_STATS, sizeof, a noreturn over a stack array). */
+#define MS_OWNED_CYCLE_NAMES 8
+_Noreturn void msRaiseOwnedCycle(const msTypeInfo** types, int32_t count);
+_Noreturn void msRootsLeaveUnmatched(void);
+void msRootOwnerCheck(void* p, const char* site);
+void msOrphanRootsAcquire(void);
+void msOrphanRootsRelease(void);
+
+static inline _Noreturn void msOwnedCycleStop(const uint64_t* ids, int32_t count) {
+	const msTypeInfo* types[MS_OWNED_CYCLE_NAMES];
+	for (int32_t k = 0; k < count; k++) types[k] = (const msTypeInfo*)(uintptr_t)ids[k];
+	msRaiseOwnedCycle(types, count);
+}
+static inline void msCellSeqPushCell(msCellSeq* s, void* p, const msTypeInfo* type) {
+	msCell cell = { p, type };
+	msCellSeqPush(s, cell);
+}
+static inline void msCellSeqResize(msCellSeq* s, int32_t newCap) {
+	s->data = (msCell*)msRealloc(s->data, (size_t)s->cap * sizeof(msCell), (size_t)newCap * sizeof(msCell));
+	s->cap = newCap;
+}
+static inline void msTypeTraceVisit(const msTypeInfo* t, void* p, void* j) { if (t != NULL && t->traceFn != NULL) t->traceFn(p, j); }
+static inline void msTypeCustodyVisit(const msTypeInfo* t, void* p, void* j) { if (t != NULL && t->custodyFn != NULL) t->custodyFn(p, j); }
+static inline void msTypeReachVisit(const msTypeInfo* t, void* p, void* j) { if (t != NULL && t->reachFn != NULL) t->reachFn(p, j); }
+static inline bool msTypeHasFinalize(const msTypeInfo* t) { return t != NULL && t->finalizeFn != NULL; }
+static inline void msTypeFinalize(const msTypeInfo* t, void* p) { t->finalizeFn(p); }
+static inline void msProcVisit(msTraceProc fn, void* p, void* env) { fn(p, env); }
+static inline void msDestroyDispatch(const msTypeInfo* t, void* p) { MS_DESTROY_DISPATCH(t, p); }
+static inline void msReleaseDispatch(const msTypeInfo* t, void* p) { MS_RELEASE_DISPATCH(t, p); }
+static inline void msStatCellSeqGrow(void) { MS_DRC_STAT_ADD(MS_DS_CELLSEQ_GROW, 1); }
+static inline void msStatCycle(const msTypeInfo* t) { MS_DRC_STAT_CYCLE(t); }
+static inline void msStatTraced(const void* p, const msTypeInfo* t) { MS_DRC_STAT_TRACED(p, t); (void)p; (void)t; }
+static inline void msStatCollected(int32_t touched) { MS_DRC_STAT_ADD(MS_DS_COLLECT, 1); MS_DRC_STAT_ADD(MS_DS_COLLECT_TRACED, touched); (void)touched; }
+static inline void msStatCollectFreed(int32_t freed) { MS_DRC_STAT_ADD(MS_DS_COLLECT_FREED, freed); (void)freed; }
+static inline void msLedgerRootRegistered(void) { MS_LEDGER_COUNT(MS_LEDGER_ROOT_REG); }
+static inline void msRootGuardRegister(void* p) {
+#ifdef MS_DRC_LEDGER
+	msRootOwnerCheck(p, "register");
+#endif
+	(void)p;
+}
+static inline void msRootGuardCollect(void* p) {
+#ifdef MS_DRC_LEDGER
+	msRootOwnerCheck(p, "collect");
+#endif
+	(void)p;
+}
+static inline void msRootGuardFree(void* p) { msRootOwnerCheck(p, "free"); }
+static inline void msOrcStatCollected(int32_t freed) {
+#ifdef MSGC_ORC_STATS
+	msFreedCyclicObjects += freed;
+	msOrcCollections += 1;
+#endif
+	(void)freed;
+}
+static inline void msImmortalsReleasingBegin(void) {
+#ifdef MS_DRC_LEDGER
+	msImmortalsReleasing = true;
+#endif
+}
+static inline int32_t msThresholdShrunk(int32_t t) { t = t / 3 * 2; return t < 16 ? 16 : t; }
+static inline int32_t msThresholdGrown(int32_t t) { if (t <= 0) t = 128; return t / 2 + t; }
+
 #endif /* MSGC_DRC_H */
