@@ -24,8 +24,42 @@ export extern function stop(pid: int64, reason: ExitReason): void from "msActorS
 
 // ===== Links — bidirectional exit propagation (Erlang: link/1) =====
 
-export extern function link(a: int64, b: int64): void from "msActorLinkPid";
-export extern function unlink(a: int64, b: int64): void from "msActorUnlinkPid";
+extern struct msActor {
+	monitorWatchers: Ptr<int64> | null;
+	monitorRefs: Ptr<int64> | null;
+	monitorCount: int32;
+}
+extern function msActorFromPid(pid: int64): Ptr<msActor> | null;
+extern function msHazardClear(p: Ptr<msActor>): void;
+extern function msActorAddLink(a: Ptr<msActor>, targetPid: int64): void;
+extern function msActorRemoveLink(a: Ptr<msActor>, targetPid: int64): void;
+
+export function link(a: int64, b: int64): void {
+	const pa = msActorFromPid(a);
+	if (pa == null) return;
+	const pb = msActorFromPid(b);
+	if (pb == null) {
+		msHazardClear(pa);
+		return;
+	}
+	msActorAddLink(pa, b);
+	msActorAddLink(pb, a);
+	msHazardClear(pa);
+	msHazardClear(pb);
+}
+
+export function unlink(a: int64, b: int64): void {
+	const pa = msActorFromPid(a);
+	if (pa != null) {
+		msActorRemoveLink(pa, b);
+		msHazardClear(pa);
+	}
+	const pb = msActorFromPid(b);
+	if (pb != null) {
+		msActorRemoveLink(pb, a);
+		msHazardClear(pb);
+	}
+}
 
 // Trap exits — receive EXIT signals as messages instead of dying
 export extern function trapExits(actorPid: int64, shouldTrap: boolean): void from "msActorTrapExits";
@@ -34,7 +68,20 @@ export extern function trapExits(actorPid: int64, shouldTrap: boolean): void fro
 
 // Returns a monitor reference. Target death sends DOWN message to watcher.
 export extern function monitor(watcherPid: int64, targetPid: int64): int64 from "msActorMonitorPid";
-export extern function demonitor(targetPid: int64, monitorRef: int64): void from "msActorDemonitorPid";
+export function demonitor(targetPid: int64, monitorRef: int64): void {
+	const target = msActorFromPid(targetPid);
+	if (target == null) return;
+	for (let i = 0; i < target.monitorCount; i += 1) {
+		if (target.monitorRefs![i] == monitorRef) {
+			const last = target.monitorCount - 1;
+			target.monitorWatchers![i] = target.monitorWatchers![last];
+			target.monitorRefs![i] = target.monitorRefs![last];
+			target.monitorCount = last;
+			break;
+		}
+	}
+	msHazardClear(target);
+}
 
 // ===== Idle Timeout (Erlang: gen_server timeout) =====
 
