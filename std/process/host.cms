@@ -1,13 +1,10 @@
 @include("stdlib.h");
 @include("runtime/processHost.h");
-@include("runtime/envLock.h");
+
+import { msEnvLockRead, msEnvUnlockRead, msEnvLockWrite, msEnvUnlockWrite } from "./locks";
 
 extern const MS_PROCESS_ARCH: cstring;
 extern function msTestErrorFlag(): void;
-extern function msEnvLockRead(): void;
-extern function msEnvUnlockRead(): void;
-extern function msEnvLockWrite(): void;
-extern function msEnvUnlockWrite(): void;
 extern function cExit(code: int32): never from "exit";
 extern function getenv(name: cstring): cstring | null;
 extern function msStringNew(data: cstring, length: int64): string;

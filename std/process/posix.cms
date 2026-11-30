@@ -12,9 +12,8 @@ when (posix) {
 	@include("sys/wait.h");
 	@include("time.h");
 	@include("unistd.h");
-	@include("runtime/spawnLock.h");
-	@include("runtime/envLock.h");
 
+	import { msEnvLockRead, msEnvUnlockRead, msSpawnLockTake, msSpawnLockRelease } from "./locks";
 	import {
 		ExecFileResult, CHILD_OK, CHILD_ENDED, CHILD_TIMEOUT, CHILD_PIPE_CLOSED, CHILD_OVERFLOW, CHILD_ERROR,
 		CHILD_BUFFER_CAP, SPAWN_MERGE_STDERR, SPAWN_OWN_GROUP,
@@ -63,10 +62,6 @@ when (posix) {
 	extern const CLOCK_MONOTONIC: int32;
 	extern const RUSAGE_SELF: int32;
 
-	extern function msEnvLockRead(): void;
-	extern function msEnvUnlockRead(): void;
-	extern function msSpawnLockTake(): void;
-	extern function msSpawnLockRelease(): void;
 	extern function cPipe(fds: Ptr<int32>): int32 from "pipe";
 	extern function fcntl(fd: int32, command: int32, arg: int32): int32;
 	extern function cClose(fd: int32): int32 from "close";
@@ -155,6 +150,8 @@ when (posix) {
 			execvp(file, argv);
 		}
 	} else {
+		@include("runtime/environ.h");
+
 		extern function msEnviron(): Ptr<cstring>;
 		extern function execvpe(file: cstring, argv: Ptr<cstring>, envp: Ptr<cstring>): int32;
 		extern function sigpending(ref set: SigSet): int32;

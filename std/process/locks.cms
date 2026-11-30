@@ -1,0 +1,28 @@
+when (!wasm && !emcc && !bare && !solana) {
+	@include("runtime/promise/locked.h");
+
+	extern function msLockedAcquire<T>(cell: Locked<T>): void;
+	extern function msLockedRelease<T>(cell: Locked<T>): void;
+
+	const spawnGate: Locked<int32> = new Locked<int32>(0);
+	const envGate: Locked<int32> = new Locked<int32>(0);
+}
+
+export function msSpawnLockTake(): void {
+	when (!wasm && !emcc && !bare && !solana) { msLockedAcquire(spawnGate); }
+}
+export function msSpawnLockRelease(): void {
+	when (!wasm && !emcc && !bare && !solana) { msLockedRelease(spawnGate); }
+}
+export function msEnvLockRead(): void {
+	when (!wasm && !emcc && !bare && !solana) { msLockedAcquire(envGate); }
+}
+export function msEnvUnlockRead(): void {
+	when (!wasm && !emcc && !bare && !solana) { msLockedRelease(envGate); }
+}
+export function msEnvLockWrite(): void {
+	when (!wasm && !emcc && !bare && !solana) { msLockedAcquire(envGate); }
+}
+export function msEnvUnlockWrite(): void {
+	when (!wasm && !emcc && !bare && !solana) { msLockedRelease(envGate); }
+}
