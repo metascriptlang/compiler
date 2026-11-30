@@ -145,12 +145,6 @@ const MSC = resolveMsc();
 // sees (header, exists() probe); MSC_CMD is the one that goes on a command line.
 const MSC_CMD = IS_WIN ? "\"" + winPath(MSC) + "\"" : MSC;
 const FILTER = envOr("MSCORPUS_FILTER", "");
-// std/os exports cpuCount(), but importing it here fails on Windows: msc's
-// header inliner does not evaluate preprocessor conditionals, so the
-// POSIX-only and Apple-only includes inside runtime/os.h's #ifdef _WIN32
-// #else arm get resolved anyway ('unistd.h' file not found, 'mach/mach.h'
-// file not found). Probe the way the rest of this file probes its host, and
-// fall back to 4 rather than guessing high.
 function detectCpus(): int32 {
 	if (IS_WIN) {
 		const n = envOr("NUMBER_OF_PROCESSORS", "0").parseInt() as int32;
