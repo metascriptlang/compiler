@@ -95,16 +95,6 @@ static msActorJob* msActorJobNew(msClosure cb, void (*drop)(void*), void* chain)
     return r;
 }
 
-void msActorVisitPark(msActor* a) {
-    msCurrentActor = NULL;
-    msRootsLeaveActor(&a->roots);
-}
-
-void msActorVisitResume(msActor* a) {
-    msRootsEnterActor(&a->roots);
-    msCurrentActor = a;
-}
-
 bool msActorVisitRunJobs(msActor* a, const void* awaited) {
     return a->jobs != NULL && msActorRunJobs(a, a->jobs, MS_ACTOR_BATCH, awaited) > 0;
 }
@@ -114,21 +104,6 @@ msClosure msActorStamp(msClosure cb, void (*drop)(void*), void* chain, void* sou
     if (chain != NULL) r->startedBy = ((msAsyncCbEnv*)chain)->scope;
     r->source = source;
     return (msClosure){ .fn = (msClosureFn)msActorJobFire, .env = r };
-}
-
-msActorScope msActorScopeNew(void) {
-    msActorJobs* j = msActorJobsEnsure(msCurrentActor);
-    uint64_t order = ++j->startCount;
-    return (msActorScope){ .methodCall = j->nowRunning.methodCall != 0 ? j->nowRunning.methodCall : order, .startOrder = order };
-}
-
-msActorScope msActorScopeSwap(msActorScope next) {
-    msActor* a = msCurrentActor;
-    if (a == NULL) return (msActorScope){0};
-    msActorJobs* j = msActorJobsEnsure(a);
-    msActorScope outer = j->nowRunning;
-    j->nowRunning = next;
-    return outer;
 }
 
 msClosure msActorStampCollector(msClosure cb, void (*drop)(void*), void* source) {
@@ -176,24 +151,6 @@ void* msActorStampCompletion(void* fut) {
     r->source = fut;
     atomic_store_explicit(&r->envBusy, true, memory_order_relaxed);
     return r;
-}
-
-void msActorCompletionPost(void* fut) {
-    msActorJob* r = (msActorJob*)((msFutureBase*)fut)->completionQueue;
-    msActorJobEnvIdle(r);
-    msActorJobFire(r);
-}
-
-void msActorCompletionTimer(void* fut, int64_t id) {
-    ((msActorJob*)((msFutureBase*)fut)->completionQueue)->timerId = id;
-}
-
-void msActorCompletionRelease(void* fut) {
-    if (msCurrentActor == NULL) {
-        fputs("internal: a future an actor's visit made is released off that actor (ULTRALOCK M1)\n", stderr);
-        abort();
-    }
-    msFutureDrcDestroy(fut);
 }
 
 #endif /* !MSOS_BARE && !MSOS_WASM && !MSOS_EMCC */
