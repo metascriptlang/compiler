@@ -289,6 +289,51 @@ int32_t msAllocatorCoreChecks(void) {
 	CHECK(msHeapAlloc(16) == boot);
 	msHeapReset();
 
+	phase = "a take that leaves room for another cell keeps its chunk listed, one that fills it unlists it, and each adds its cell to occupied";
+	for (unsigned zeroing = 0; zeroing < 2; ++zeroing) {
+		enum { FILLING = 1008, FILLING_PER = 4 };
+		msHeapReset();
+		msHeapRegion* filling = MS_HEAP_REGION(&msHeapOnly);
+		size_t occupiedBefore = filling->occupied;
+		unsigned char* first = zeroing ? msHeapCalloc(1, FILLING) : msHeapAlloc(FILLING);
+		msHeapSmall* fillingHome = (msHeapSmall*)msHeapPage(first);
+		for (unsigned i = 1; i < FILLING_PER; ++i) {
+			CHECK(filling->small[FILLING / MS_HEAP_ALIGN] == fillingHome);
+			unsigned char* next = zeroing ? msHeapCalloc(1, FILLING) : msHeapAlloc(FILLING);
+			CHECK(next == first + i * FILLING && filling->occupied == occupiedBefore + (i + 1) * FILLING);
+		}
+		CHECK(filling->small[FILLING / MS_HEAP_ALIGN] == NULL && fillingHome->free == 0);
+		CHECK(filling->occupied == occupiedBefore + FILLING_PER * FILLING);
+	}
+	msHeapReset();
+	unsigned char* onePerChunk = msHeapAlloc(2032);
+	CHECK(MS_HEAP_REGION(&msHeapOnly)->small[2032 / MS_HEAP_ALIGN] == NULL);
+	msHeapFree(onePerChunk);
+	msHeapReset();
+
+	phase = "a cell taken from a class's free list carries a zero mark";
+	unsigned char* marked = msHeapAlloc(48);
+	unsigned char* markedKeep = msHeapAlloc(48);
+	msHeapFree(marked);
+	CHECK(msHeapMarkOf((msHeapCell*)marked) != 0);
+	CHECK(msHeapAlloc(48) == marked && msHeapMarkOf((msHeapCell*)marked) == 0);
+	msHeapFree(marked);
+	msHeapFree(markedKeep);
+	msHeapReset();
+
+	phase = "a take of no bytes hands out a whole cell of the smallest class";
+	for (unsigned zeroing = 0; zeroing < 2; ++zeroing) {
+		msHeapReset();
+		msHeapRegion* none = MS_HEAP_REGION(&msHeapOnly);
+		unsigned char* sized = msHeapAlloc(MS_HEAP_ALIGN);
+		size_t occupiedBefore = none->occupied;
+		unsigned char* empty = zeroing ? msHeapCalloc(1, 0) : msHeapAlloc(0);
+		unsigned char* emptyToo = zeroing ? msHeapCalloc(0, 8) : msHeapAlloc(0);
+		CHECK(empty == sized + MS_HEAP_ALIGN && emptyToo == empty + MS_HEAP_ALIGN);
+		CHECK(none->occupied == occupiedBefore + 2 * MS_HEAP_ALIGN);
+	}
+	msHeapReset();
+
 	phase = "a cell taken and freed in turn keeps its chunk at the head of its class";
 	enum { CELL = 1008, PER_PAGE = 4, FILL_PAGES = 16, FILL = FILL_PAGES * PER_PAGE };
 	msHeapRegion* region = MS_HEAP_REGION(&msHeapOnly);

@@ -1153,7 +1153,49 @@ static void receivedLastCellsResetTheChunk(void) {
     msHeapFree(first);
 }
 
+#ifndef _WIN32
+#include <signal.h>
+static void takeWithoutRegionFaulted(int sig) {
+    (void)sig;
+    static const char message[] = "GUARD-FAIL allocator threads the first take of a thread acquires its region: the take read a region the thread did not have\n";
+    if (write(2, message, sizeof message - 1)) {}
+    _exit(134);
+}
+#endif
+
+static void* firstTakeBlock;
+static int firstTakeNoRegionBefore;
+static int firstTakeAttaches;
+static int firstTakeRegionAfter;
+
+static void takeFirstWithoutRegion(void* arg) {
+    (void)arg;
+    firstTakeNoRegionBefore = msHeapCurrent == NULL;
+    int attached = __atomic_load_n(&attachCalls, __ATOMIC_RELAXED);
+    firstTakeBlock = msHeapAlloc(48);
+    firstTakeAttaches = __atomic_load_n(&attachCalls, __ATOMIC_RELAXED) - attached;
+    firstTakeRegionAfter = msHeapCurrent != NULL;
+    msHeapFree(firstTakeBlock);
+    msHeapThreadRelease();
+}
+
+static void firstTakeAcquiresARegion(void) {
+    phase = "the first take of a thread acquires its region";
+#ifndef _WIN32
+    struct sigaction faulted = { .sa_handler = takeWithoutRegionFaulted };
+    struct sigaction before;
+    sigaction(SIGSEGV, &faulted, &before);
+#endif
+    probeJoin(probeSpawn(takeFirstWithoutRegion, NULL));
+#ifndef _WIN32
+    sigaction(SIGSEGV, &before, NULL);
+#endif
+    CHECK(firstTakeNoRegionBefore && firstTakeRegionAfter && firstTakeAttaches == 1);
+    CHECK(firstTakeBlock && (uintptr_t)firstTakeBlock % MS_HEAP_ALIGN == 0);
+}
+
 int32_t msAllocatorThreadChecks(void) {
+    firstTakeAcquiresARegion();
     freesAboveTheBumpAfterAResetAreRefused();
     remoteSmallReuse();
     firstFreeAcquiresARegion();
