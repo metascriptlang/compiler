@@ -113,6 +113,9 @@ import "./drc/dispose";
 import "./drc/drop";
 import "./drc/lock";
 import "./numLitConv";
+when (hcr && c) {
+	import "../../hcr/threadVars";
+}
 
 @compilerFunc @throws
 extern function msAssertFail(msg: cstring, file: cstring, line: int32): void from "msAssertFail";

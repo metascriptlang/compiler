@@ -73,7 +73,7 @@ int32_t msHcrModuleBegin(const char* moduleId);
 MsHcrCell* msHcrRegisterFunction(const char* moduleId, const char* symbol, const char* key, void* address, int32_t forwards);
 int32_t msHcrRegisterVariable(const char* moduleId, const char* symbol, const char* key, size_t size, void** out);
 MsHcrCell* msHcrBindThreadVariable(const char* moduleId, const char* symbol, const char* key);
-void* msHcrThreadVariable(const MsHcrCell* cell, int32_t size);
+void* msHcrThreadVariable(void* cell, int32_t size);
 void msHcrStageBegin(void);
 void msHcrStageEnd(void);
 int32_t msHcrStaged(const char* moduleId);

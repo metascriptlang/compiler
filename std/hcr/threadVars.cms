@@ -1,0 +1,133 @@
+@include("stdlib.h");
+@include("stdio.h");
+
+extern function calloc(count: uint64, size: uint64): Ptr<void> | null;
+extern function free(at: Ptr<void>): void;
+extern function abort(): never;
+extern function fputs(text: cstring, to: Ptr<void>): int32;
+extern let stderr: Ptr<void>;
+
+struct ThreadVarSlot {
+	next: Ptr<ThreadVarSlot> | null;
+	cell: Ptr<void>;
+	size: int32;
+	data: Ptr<void>;
+}
+
+function stop(reason: string): never {
+	fputs(`HCR: ${reason}\n` as cstring, stderr);
+	abort();
+}
+
+function freeThreadVarSlots(first: Ptr<ThreadVarSlot> | null): void {
+	let slot = first;
+	while (slot != null) {
+		const next = slot.next;
+		free(slot.data);
+		free(slot as Ptr<void>);
+		slot = next;
+	}
+}
+
+function slotMemory(size: uint64): Ptr<void> {
+	const memory = calloc(1, size);
+	if (memory == null) stop("cannot allocate a thread variable slot");
+	return memory;
+}
+
+when (windows) {
+	@include("windows.h");
+
+	extern function FlsAlloc(callback: CFunction<(data: Ptr<ThreadVarSlot> | null) => void>): uint32;
+	extern function FlsGetValue(index: uint32): Ptr<ThreadVarSlot> | null;
+	extern function FlsSetValue(index: uint32, data: Ptr<void>): int32;
+
+	const slotsKey: uint32 = FlsAlloc(freeThreadVarSlots);
+	if (slotsKey == 0xffffffff) stop("cannot make the key of the thread variable slots");
+
+	function firstSlot(): Ptr<ThreadVarSlot> | null {
+		return FlsGetValue(slotsKey);
+	}
+
+	function setFirstSlot(slot: Ptr<ThreadVarSlot>): boolean {
+		return FlsSetValue(slotsKey, slot as Ptr<void>) != 0;
+	}
+
+	@exportName("msHcrThreadVariable")
+	function threadVariable(cell: Ptr<void>, size: int32): Ptr<void> {
+		let slot = FlsGetValue(slotsKey);
+		while (slot != null) {
+			if (slot.cell == cell) {
+				if (slot.size != size) return resized();
+				return slot.data;
+			}
+			slot = slot.next;
+		}
+		return newSlot(cell, size);
+	}
+
+	@exportName("msHcrThreadVariable")
+	function threadVariable(cell: Ptr<void>, size: int32): Ptr<void> {
+		let slot = FlsGetValue(slotsKey);
+		while (slot != null) {
+			if (slot.cell == cell) {
+				if (slot.size != size) return resized();
+				return slot.data;
+			}
+			slot = slot.next;
+		}
+		return newSlot(cell, size);
+	}
+} else {
+	@include("pthread.h");
+
+	extern type PthreadKey: uint64 from "pthread_key_t";
+	extern function pthread_key_create(ref key: PthreadKey, destroy: CFunction<(data: Ptr<ThreadVarSlot> | null) => void>): int32;
+	extern function pthread_getspecific(key: PthreadKey): Ptr<ThreadVarSlot> | null;
+	extern function pthread_setspecific(key: PthreadKey, data: Ptr<void>): int32;
+
+	function makeKey(): PthreadKey {
+		let key = 0 as PthreadKey;
+		if (pthread_key_create(key, freeThreadVarSlots) != 0) stop("cannot make the key of the thread variable slots");
+		return key;
+	}
+
+	const slotsKey: PthreadKey = makeKey();
+
+	@inline
+	function firstSlot(): Ptr<ThreadVarSlot> | null {
+		return pthread_getspecific(slotsKey);
+	}
+
+	function setFirstSlot(slot: Ptr<ThreadVarSlot>): boolean {
+		return pthread_setspecific(slotsKey, slot as Ptr<void>) == 0;
+	}
+
+	@exportName("msHcrThreadVariable")
+	function threadVariable(cell: Ptr<void>, size: int32): Ptr<void> {
+		let slot = pthread_getspecific(slotsKey);
+		while (slot != null) {
+			if (slot.cell == cell) {
+				if (slot.size != size) return resized();
+				return slot.data;
+			}
+			slot = slot.next;
+		}
+		return newSlot(cell, size);
+	}
+}
+
+function newSlot(cell: Ptr<void>, size: int32): Ptr<void> {
+	if (size <= 0) stop("invalid thread variable size");
+	const made = slotMemory(sizeof(ThreadVarSlot) as uint64) as Ptr<ThreadVarSlot>;
+	made.cell = cell;
+	made.size = size;
+	made.data = slotMemory(size as uint64);
+	made.next = firstSlot();
+	if (!setFirstSlot(made)) stop("cannot store a thread variable slot");
+	return made.data;
+}
+
+function resized(): Ptr<void> {
+	stop("thread variable size changed without a changed contract key");
+}
