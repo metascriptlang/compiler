@@ -16,6 +16,7 @@ extern const capMask: int64 from "MS_CAP_MASK";
 extern const lenMax: int64 from "MS_LEN_MAX";
 
 extern function msMemAlloc(size: uint64): Ptr<void>;
+extern function msMemAlloc0(size: uint64): Ptr<void>;
 extern function msRealloc(old: Ptr<void>, oldSize: uint64, newSize: uint64): Ptr<void>;
 extern function msRaiseRangeError(value: int64, lo: int64, hi: int64): never;
 extern function msStrNeedsNoFree(s: Str): boolean;
@@ -27,6 +28,7 @@ extern function msStringMarkNonAscii(s: Str): void;
 extern function msBytesAscii(bytes: Readonly<Ptr<uint8>>, length: int64): boolean;
 extern function cMemcpy(to: Ptr<void>, from: Readonly<Ptr<void>>, size: uint64): Ptr<void> from "memcpy";
 extern function cMemset(to: Ptr<void>, byte: int32, size: uint64): Ptr<void> from "memset";
+extern function cStrlen(text: cstring): uint64 from "strlen";
 extern function cMemcmp(a: Readonly<Ptr<void>>, b: Readonly<Ptr<void>>, size: uint64): int32 from "memcmp";
 
 const headerSize: int64 = 8;
@@ -45,6 +47,14 @@ function checkCap(cap: int64): void {
 function allocPayload(cap: int64): Ptr<StrPayload> {
 	checkCap(cap);
 	const p = msMemAlloc((headerSize + cap + 1) as uint64) as Ptr<StrPayload>;
+	p.cap = cap;
+	return p;
+}
+
+@inline @checks(false)
+function allocPayload0(cap: int64): Ptr<StrPayload> {
+	checkCap(cap);
+	const p = msMemAlloc0((headerSize + cap + 1) as uint64) as Ptr<StrPayload>;
 	p.cap = cap;
 	return p;
 }
@@ -80,6 +90,27 @@ function stringNew(data: cstring, len: int64): Str {
 	cMemcpy(dataOf(p), (data as Readonly<Ptr<uint8>>), len as uint64);
 	dataOf(p)[len] = 0;
 	return { len: len, p: p };
+}
+
+@exportName("msStringFromCStr")
+@checks(false)
+function stringFromCStr(text: cstring): Str {
+	if ((text as Readonly<Ptr<uint8>>) as uint64 == 0) return { len: 0, p: null };
+	return stringNew(text, cStrlen(text) as int64);
+}
+
+@exportName("msStringNewCap")
+function stringNewCap(cap: int64): Str {
+	if (cap <= 0) return { len: 0, p: null };
+	const p = allocPayload(cap);
+	dataOf(p)[0] = 0;
+	return { len: 0, p: p };
+}
+
+@exportName("msStringNewLen")
+function stringNewLen(len: int64): Str {
+	if (len <= 0) return { len: 0, p: null };
+	return { len: len, p: allocPayload0(len) };
 }
 
 @exportName("msStringPrepareAdd")

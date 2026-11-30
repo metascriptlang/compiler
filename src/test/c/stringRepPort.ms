@@ -6,7 +6,7 @@ import { builtModuleC } from "../helpers";
 import { cwd } from "std/process";
 import { readFile, readDir } from "std/fs";
 
-const exported = ["msStringNew", "msStringPrepareAdd", "msStringAppendSlow", "msStringClear", "msStringEquals", "msStringParseFloat"];
+const exported = ["msStringNew", "msStringFromCStr", "msStringNewCap", "msStringNewLen", "msStringPrepareAdd", "msStringAppendSlow", "msStringClear", "msStringEquals", "msStringParseFloat"];
 
 const program = `function main(): void {
 	let s = "";

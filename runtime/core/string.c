@@ -4,12 +4,6 @@
  */
 
 #include "runtime/core/system.h"
-#include "runtime/core/array.h"
-#include <stdlib.h>
-#include <string.h>
-#include <stdio.h>
-#include <ctype.h>
-#include <math.h>
 
 /* ===== Single-Char Interning Table (zero-alloc s[i]) ===== */
 
@@ -28,44 +22,3 @@ const msCharPayload msCharPayloads[128] = {
 #define MS_CHAR_LIT_DEF(c) const msCharPayload msCharLit##c = MS_CP(c);
 MS_CHAR_LITS(MS_CHAR_LIT_DEF)
 #undef MS_CHAR_LIT_DEF
-
-/* ===== Internal Allocation Helpers ===== */
-
-static void checkCap(int64_t cap) {
-	if (cap < 0 || cap > MS_LEN_MAX) msRaiseRangeError(cap, 0, MS_LEN_MAX);
-}
-
-static msStrPayload* allocPayload(int64_t cap) {
-	checkCap(cap);
-	msStrPayload* p = (msStrPayload*)msMemAlloc(msStrContentSize(cap));
-	p->cap = cap;
-	return p;
-}
-
-static msStrPayload* allocPayload0(int64_t cap) {
-	checkCap(cap);
-	msStrPayload* p = (msStrPayload*)msMemAlloc0(msStrContentSize(cap));
-	p->cap = cap;
-	return p;
-}
-
-/* ===== Lifecycle ===== */
-
-msString msStringFromCStr(const char* cstr) {
-	if (cstr == NULL) return MS_EMPTY_STRING;
-	int64_t len = (int64_t)strlen(cstr);
-	return msStringNew(cstr, len);
-}
-
-msString msStringNewCap(int64_t cap) {
-	if (cap <= 0) return MS_EMPTY_STRING;
-	msStrPayload* p = allocPayload(cap);
-	p->data[0] = '\0';
-	return (msString){ .len = 0, .p = p };
-}
-
-msString msStringNewLen(int64_t len) {
-	if (len <= 0) return MS_EMPTY_STRING;
-	msStrPayload* p = allocPayload0(len);
-	return (msString){ .len = len, .p = p };
-}
