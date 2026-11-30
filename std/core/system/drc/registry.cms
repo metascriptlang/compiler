@@ -1,0 +1,147 @@
+when (!manual && !solana) {
+	import { CellSeq, Cell, TypeInfo, msHeader, msMemFree, msCellSeqPushCell } from "./types";
+
+	@threadLocal extern let msRoots: CellSeq;
+	@threadLocal extern let msRootsThreshold: int32;
+	@threadLocal let actorRootsDepth: int32;
+	let orphanRoots: CellSeq;
+
+	extern function msOrcCollect(): void;
+	extern function msCellSeqResize(s: Ptr<CellSeq>, newCap: int32): void;
+	extern function msStatCellSeqGrow(): void;
+	extern function msStatCycle(t: Readonly<Ptr<TypeInfo>>): void;
+	extern function msLedgerRootRegistered(): void;
+	extern function msRootGuardRegister(p: Ptr<void>): void;
+	extern function msRootGuardFree(p: Ptr<void>): void;
+	extern function msRootsLeaveUnmatched(): never;
+	extern function msOrphanRootsAcquire(): void;
+	extern function msOrphanRootsRelease(): void;
+
+	@exportName("msCellSeqInit")
+	@checks(false)
+	function cellSeqInit(s: Ptr<CellSeq>): void {
+		s[0].data = (0 as uint64) as Ptr<Cell>;
+		s[0].len = 0;
+		s[0].cap = 0;
+	}
+
+	@exportName("msCellSeqGrow")
+	@noinline
+	@checks(false)
+	function cellSeqGrow(s: Ptr<CellSeq>): void {
+		const start = s == (msRoots as Ptr<CellSeq>) && actorRootsDepth > 0 ? 16 : 1024;
+		const cap = s[0].cap;
+		msStatCellSeqGrow();
+		msCellSeqResize(s, cap <= 0 ? start : (cap >> 1) + cap);
+	}
+
+	@exportName("msCellSeqClear")
+	@checks(false)
+	function cellSeqClear(s: Ptr<CellSeq>): void {
+		s[0].len = 0;
+	}
+
+	@exportName("msCellSeqFree")
+	@checks(false)
+	function cellSeqFree(s: Ptr<CellSeq>): void {
+		msMemFree(s[0].data as Ptr<void>);
+		s[0].data = (0 as uint64) as Ptr<Cell>;
+		s[0].len = 0;
+		s[0].cap = 0;
+	}
+
+	@checks(false)
+	function removeAt(s: Ptr<CellSeq>, idx: int32): void {
+		s[0].len = s[0].len - 1;
+		if (idx < s[0].len) {
+			s[0].data[idx] = s[0].data[s[0].len];
+			msHeader(s[0].data[idx].ptr)[0].rootIdx = idx;
+		}
+	}
+
+	@exportName("msRegisterCycle")
+	@noinline
+	@checks(false)
+	function registerCycle(p: Ptr<void>, type: Readonly<Ptr<TypeInfo>>): void {
+		if (p == null) return;
+		const h = msHeader(p);
+		msRootGuardRegister(p);
+		if (h[0].rootIdx >= 0) return;
+		msLedgerRootRegistered();
+		h[0].rootIdx = msRoots.len;
+		msStatCycle(type);
+		msCellSeqPushCell(msRoots as Ptr<CellSeq>, p, type);
+		if (msRoots.len - 128 >= msRootsThreshold) {
+			msOrcCollect();
+		}
+	}
+
+	@exportName("msUnregisterCycle")
+	@noinline
+	@checks(false)
+	function unregisterCycle(p: Ptr<void>): void {
+		if (p == null) return;
+		const h = msHeader(p);
+		if (h[0].rootIdx < 0) return;
+		msRootGuardFree(p);
+		removeAt(msRoots as Ptr<CellSeq>, h[0].rootIdx);
+		h[0].rootIdx = -1;
+	}
+
+	@checks(false)
+	function rootsSwap(other: Ptr<CellSeq>): void {
+		const running = msRoots;
+		msRoots = other[0];
+		other[0] = running;
+	}
+
+	@exportName("msRootsEnterActor")
+	@checks(false)
+	function rootsEnterActor(actorRoots: Ptr<CellSeq>): void {
+		rootsSwap(actorRoots);
+		actorRootsDepth = actorRootsDepth + 1;
+	}
+
+	@exportName("msRootsLeaveActor")
+	@checks(false)
+	function rootsLeaveActor(actorRoots: Ptr<CellSeq>): void {
+		if (actorRootsDepth <= 0) msRootsLeaveUnmatched();
+		actorRootsDepth = actorRootsDepth - 1;
+		rootsSwap(actorRoots);
+	}
+
+	@exportName("msRootsAdopt")
+	@checks(false)
+	function rootsAdopt(orphan: Ptr<CellSeq>): void {
+		for (let i: int32 = 0; i < orphan[0].len; i = i + 1) {
+			const cell = orphan[0].data[i];
+			msHeader(cell.ptr)[0].rootIdx = msRoots.len;
+			msCellSeqPushCell(msRoots as Ptr<CellSeq>, cell.ptr, cell.type);
+		}
+		cellSeqFree(orphan);
+	}
+
+	@exportName("msRootsAdoptOrphans")
+	@checks(false)
+	function rootsAdoptOrphans(): void {
+		msOrphanRootsAcquire();
+		let spilled: CellSeq = orphanRoots;
+		cellSeqInit(orphanRoots as Ptr<CellSeq>);
+		msOrphanRootsRelease();
+		rootsAdopt(spilled as Ptr<CellSeq>);
+	}
+
+	@exportName("msRootsThreadTeardown")
+	@checks(false)
+	function rootsThreadTeardown(): void {
+		if (msRoots.len > 0) {
+			msOrphanRootsAcquire();
+			for (let i: int32 = 0; i < msRoots.len; i = i + 1) {
+				const cell = msRoots.data[i];
+				msCellSeqPushCell(orphanRoots as Ptr<CellSeq>, cell.ptr, cell.type);
+			}
+			msOrphanRootsRelease();
+		}
+		cellSeqFree(msRoots as Ptr<CellSeq>);
+	}
+}

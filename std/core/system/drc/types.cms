@@ -1,0 +1,41 @@
+when (!manual && !solana) {
+	@include("runtime/drc.h");
+
+	export extern type IntPtr: int64 from "intptr_t";
+	export extern struct TypeInfo from "msTypeInfo" { flags: uint8; }
+	export extern struct Cell from "msCell" { ptr: Ptr<void>; type: Readonly<Ptr<TypeInfo>>; }
+	export extern struct CellSeq from "msCellSeq" { data: Ptr<Cell>; len: int32; cap: int32; }
+	export extern struct GcEnv from "msGcEnv" {
+		traceStack: CellSeq;
+		toFree: CellSeq;
+		freed: int32;
+		touched: int32;
+		edges: IntPtr;
+		rcSum: IntPtr;
+		keepThreshold: boolean;
+		typeFlags: uint8;
+	}
+	export extern struct RefHeader from "msRefHeader" { rc: int64; type: Readonly<Ptr<TypeInfo>>; rootIdx: int32; allocSize: uint32; }
+
+	export extern const MS_RC_SHIFT: int64;
+	export extern const MS_RC_INCREMENT: int64;
+	export extern const MS_RC_MASK: int64;
+	export extern const MS_UNOWNED_MASK: int64;
+	export extern const MS_RC_IMMORTAL: int64;
+	export extern const MS_COLOR_MASK: int64;
+	export extern const MS_COLLECTING: int64;
+	export extern const MS_COL_BLACK: int64;
+	export extern const MS_COL_GRAY: int64;
+	export extern const MS_COL_WHITE: int64;
+	export extern const MS_TYPE_FLAG_FUTURE: uint8;
+	export extern const MS_TYPE_FLAG_ATOMIC: uint8;
+	export extern const MS_TYPE_FLAG_FINALIZER: uint8;
+	export extern const MS_TYPE_FLAG_OWNED_CYCLE: uint8;
+	export extern const MS_OWNED_CYCLE_NAMES: int32;
+
+	export extern function msHeader(p: Ptr<void>): Ptr<RefHeader>;
+	export extern function msMemFree(p: Ptr<void> | null): void;
+	export extern function msMemAlloc(size: uint64): Ptr<void>;
+	export extern function msCellSeqPushCell(s: Ptr<CellSeq>, p: Ptr<void>, type: Readonly<Ptr<TypeInfo>>): void;
+	export extern function msTypeTraceVisit(t: Readonly<Ptr<TypeInfo>>, p: Ptr<void>, j: Ptr<GcEnv>): void;
+}

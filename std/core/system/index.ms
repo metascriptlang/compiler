@@ -106,6 +106,9 @@ export extern function delegate(): void;
 export { swap } from "./swap";
 import "./console";
 import "./exceptions";
+import "./drc/registry";
+import "./drc/collect";
+import "./drc/immortal";
 import "./numLitConv";
 
 @compilerFunc @throws
