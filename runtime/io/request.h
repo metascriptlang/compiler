@@ -55,6 +55,9 @@ static inline msFuture_msString* msIoStringFutureCreate(void) {
 	return fut;
 }
 
+/* dispatchFull.c: counts a request in flight, so a pool worker knows it has I/O pending. */
+void msIoOpsAdd(int32_t delta);
+
 /* Defined in pool.c: the engine a scheduler's cross-thread wake targets, and its removal. */
 void msSchedWakeRegister(int sid, void* engine);
 void msSchedWakeUnregisterEngine(void* engine);

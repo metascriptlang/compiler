@@ -96,8 +96,8 @@ when (macos || ios || freebsd) {
 	// The pool wakes a parked scheduler through this hook, naming the engine it registered for it: the pool does not
 	// call the engine by name, so a program that never opens an engine links no engine code.
 	extern function msPoolSetIoWake(
-		wake: CFunction<(engine: Ptr<void>) => void> | null,
-		current: CFunction<() => Ptr<void> | null> | null,
+		wake: CFunction<(engine: Ptr<void>) => void>,
+		current: CFunction<() => Ptr<void> | null>,
 	): void;
 
 	when (macos) {
