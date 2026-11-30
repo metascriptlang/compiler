@@ -789,7 +789,7 @@ function sinkClassify(t: Type | null, dctx: DrcContext): RcInfo {
 
 // Reference parity: passCopyToSink — when a non-identifier expression (ArrayAccess, MemberExpr)
 // is consumed (sink param, push arg), create an independent deep copy in a temp.
-// Pattern: genWasMoved(tmp) → =copy(tmp, src) → use tmp → wasMoved(tmp) after consumption.
+// Pattern: zeroed tmp → =copy(tmp, src) → use tmp; nothing marks or destroys tmp afterwards.
 // For simple refcounted types (String, Ref, Closure): shallow copy + incref is sufficient.
 // For Named types (structs with managed fields): null-init + 2-arg copy avoids aliased-field destruction.
 function moveSourceText(n: Node): string {
@@ -875,7 +875,6 @@ function passCopyToSink(srcExpr: Node, dctx: DrcContext, viaDup: boolean = false
 		addPre(dctx, tmpDecl);
 		// Reference parity: passCopyToSink temps are NOT in s.final or s.wasMoved —
 		// the sink callee takes ownership, no cleanup at scope exit.
-		addPre(dctx, makeWasMovedCall(tmpSym, rcInfo, loc));
 		const copySym = rcInfo.copyFn;
 		if (copySym != null) {
 			const destArg = needsDestAddr(rcInfo)
@@ -951,6 +950,10 @@ function destructiveMoveVar(srcExpr: Node, rcInfo: RcInfo, dctx: DrcContext): No
 	const sourceRc = ownRcOrDest(isVar ? srcExpr.resolvedSym!.symbolType : source.nodeType, rcInfo, dctx);
 	addPre(dctx, isVar ? makeWasMovedCall(srcExpr.resolvedSym!, sourceRc, loc) : makeWasMovedOnExpr(cloneNodeKeepSem(source), sourceRc, loc));
 	return makeIdentResolved(tmpSym, loc);
+}
+
+function isTempNoScopeDestroys(sym: Symbol, dctx: DrcContext): boolean {
+	return hasFlag(sym, SymbolFlag.SinkTemp) && findVarInfoInContext(dctx, sym) == null;
 }
 
 function isMovableLastRead(node: Node, dctx: DrcContext): boolean {
@@ -1733,7 +1736,7 @@ function moveOrCopy(stmt: Node, dest: Node, rhs: Node, rcInfo: RcInfo,
 			if (rhsSym != null && isLastReadSafe(rhsSym, rhs, idx, stmts, dctx)) {
 				// Move: sink + wasMoved (Reference: genSink + genWasMoved)
 				const sourceRc = ownRcOrDest(rhsSym.symbolType, rcInfo, dctx);
-				if (sourceRc.wasMovedFn != null) {
+				if (sourceRc.wasMovedFn != null && !isTempNoScopeDestroys(rhsSym, dctx)) {
 					addPending(dctx, makeWasMovedCall(rhsSym, sourceRc, loc));
 				}
 				recordMove(dctx, rhsSym);
@@ -1809,7 +1812,7 @@ function classifyArrayElementRc(arrayExpr: Node, dctx: DrcContext): RcInfo {
 function emitMoveSourceWasMoved(moveArg: Node, rcInfo: RcInfo, idx: number, stmts: Node[], dctx: DrcContext, loc: SourceLocation, checkLastRead: boolean): boolean {
 	if (moveArg.kind == NodeKind.Identifier && moveArg.resolvedSym != null) {
 		const sourceRc = ownRcOrDest(moveArg.resolvedSym.symbolType, rcInfo, dctx);
-		if (sourceRc.wasMovedFn != null) {
+		if (sourceRc.wasMovedFn != null && !isTempNoScopeDestroys(moveArg.resolvedSym, dctx)) {
 			addPending(dctx, makeWasMovedCall(moveArg.resolvedSym, sourceRc, loc));
 		}
 		recordMoveInContext(dctx, moveArg.resolvedSym);
