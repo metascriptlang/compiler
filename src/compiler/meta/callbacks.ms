@@ -103,6 +103,15 @@ export function registerComptimeHelperPreparer(fn: ComptimeHelperPreparerFn): vo
 	comptimeHelperPreparerFn = fn;
 }
 
+type HelperBindSymBakerFn = (decl: Node, helper: Symbol, site: CheckerContext) => void;
+let helperBindSymBakerFn: HelperBindSymBakerFn = (decl: Node, helper: Symbol, site: CheckerContext): void => {};
+export function callHelperBindSymBaker(decl: Node, helper: Symbol, site: CheckerContext): void {
+	helperBindSymBakerFn(decl, helper, site);
+}
+export function registerHelperBindSymBaker(fn: HelperBindSymBakerFn): void {
+	helperBindSymBakerFn = fn;
+}
+
 interface ActiveMetaFrame {
 	ctx: CheckerContext;
 	line: int32;

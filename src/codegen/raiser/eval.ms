@@ -42,7 +42,7 @@ import { synthToken } from "../../compiler/meta/bridge";
 import { generateRaiser, appendProgramToImage, lowerForRaiser, underLiftedOps, unwrapToFuncDecl } from "./rgen";
 import { LiftedOpsState, freshLiftedOps } from "../../transform/lowering/destructorLifting";
 import { hasHostCallback, unservedCallReason } from "./expressions";
-import { getComptimeOuterCtx, keepingComptimeOuter, setOuterProgramForComptime, clearOuterCheckContext, registerMacroEngineCompiler, EngineMacroResult, callComptimeHelperPreparer, registerMacroEvaluator, registerMacroCompiler, registerEngineStdSymbol, enterEngineCompile, leaveEngineCompile, engineCompiling } from "../../compiler/meta/callbacks";
+import { getComptimeOuterCtx, keepingComptimeOuter, setOuterProgramForComptime, clearOuterCheckContext, registerMacroEngineCompiler, EngineMacroResult, callComptimeHelperPreparer, callHelperBindSymBaker, registerMacroEvaluator, registerMacroCompiler, registerEngineStdSymbol, enterEngineCompile, leaveEngineCompile, engineCompiling } from "../../compiler/meta/callbacks";
 import { ensureHostTableLoaded } from "../../compiler/meta/hostTable";
 import { registerTypeQueryHostFns } from "../../compiler/meta/typeQuery";
 import { callWithComptimeHostPolicy, observeComptimeRuns } from "../../compiler/meta/hostPolicy";
@@ -143,6 +143,7 @@ function compileCheckedBodyIntoEngine(sym: Symbol, decl: Node, engineName: strin
 	const before = _engine.image.functions.length as int32;
 	const clone = cloneNodeKeepSem(decl);
 	if (clone.kind == NodeKind.FunctionDecl) (clone.data as FunctionDeclData).fnName = engineName;
+	if (_engineToken != null) callHelperBindSymBaker(clone, sym, _engineToken);
 	const program = createNode(NodeKind.Program, { programStmts: [clone] }, synthToken(decl.location));
 	const transformed = transformCheckedForEngine(program, bodyCtx);
 	const idx = underLiftedOps(_engine.lifted, (): int32 => appendProgramToImage(_engine.image, _engine.funcMap, transformed, engineName, sym));
@@ -845,6 +846,7 @@ function lowerBuildCheckedHelper(sym: Symbol): int32 {
 	let engineName = "$comptime:helper";
 	if (clone.kind == NodeKind.ClassDecl) engineName = (clone.data as ClassDeclData).className + "_new";
 	else (clone.data as FunctionDeclData).fnName = engineName;
+	if (_engineToken != null) callHelperBindSymBaker(clone, sym, _engineToken);
 	const program = createNode(NodeKind.Program, { programStmts: [clone] }, synthToken(sym.declNode.location));
 	const transformed = transformCheckedForEngine(program, bodyCtx);
 	const unserved = blockedForm(transformed, true);
@@ -1008,6 +1010,7 @@ function ensureCompiledIntoEngine(sym: Symbol): int32 {
 		(clone.data as FunctionDeclData).fnName = engineName;
 	}
 	callComptimeHelperPreparer(clone, seedCtx != null ? seedCtx : _engineToken);
+	if (_engineToken != null) callHelperBindSymBaker(clone, sym, _engineToken);
 	if (isClass) declareReplica(clone, sym);
 	defer forgetReplica(clone);
 	const decls: Node[] = [clone];

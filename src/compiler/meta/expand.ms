@@ -58,7 +58,7 @@ import { CheckerContext, CheckerError, Severity, addError, addErrorFullRange, cr
 import { walkNode, mapChildren } from "../../transform/walker";
 import { forEachChild } from "../../ast/visitor";
 import { nextQuoteGensymSuffix } from "../../checker/template";
-import { isUnresolvedType, genericParamNamesOf } from "../../checker/types";
+import { isUnresolvedType, genericParamNamesOf, int32Type } from "../../checker/types";
 import { declaringModuleCtx } from "../../checker/instantiate";
 import { lookupSymbol, lookupSymbolInDefiningScope, scopeDefining, hasFlag, SymbolFlag, isTypeSymbol } from "../../checker/symbol";
 import { metaTaggedFor, registeredModuleSymbols, metaNodeType, metaNodeKindType, metaDeclKindType, metaExternKindType } from "./stdTags";
@@ -66,7 +66,7 @@ import { bindMetaBodyNames, metaIntrinsicOf } from "../../checker/bindNames";
 import { anyArgIsParametric, rewriteCallAsMacroInvocation, invokedMacroSym, macroDeclOf, macroFormalTypes, isDirectiveInvocation } from "../../checker/callResolve";
 import { macroParamNames } from "../../ast/macroParams";
 import { stillDecoratedMessage, peelToImpl } from "./typeQuery";
-import { callMacroEngineCompiler, EngineMacroResult, registerMacroBodyPreparer, registerComptimeHelperPreparer, pushActiveMetaCtx, popActiveMetaCtx, engineCompiling, engineStdSymbol } from "./callbacks";
+import { callMacroEngineCompiler, EngineMacroResult, registerMacroBodyPreparer, registerComptimeHelperPreparer, registerHelperBindSymBaker, pushActiveMetaCtx, popActiveMetaCtx, engineCompiling, engineStdSymbol } from "./callbacks";
 import { isBuiltinDirective } from "../../checker/decoratorHelpers";
 import "./decorators";
 import { cloneNodeForCheck, cloneNodeKeepSem } from "../../monomorphize/clone";
@@ -1665,6 +1665,45 @@ function bakeMacroBody(body: Node, ctx: CheckerContext, macroSym: Symbol, macroN
 	return baked;
 }
 
+function bakeHelperBindSyms(decl: Node, helper: Symbol, site: CheckerContext): void {
+	const home = macroScopeOf(site, helper);
+	const outer = decl.nodeType == null ? enterMetaScope(home, helper.name, [], decl) : null;
+	walkNode(decl, (node: Node): Node => {
+		bakeHelperBindSym(node, helper, home, site);
+		return node;
+	});
+	if (outer != null) leaveMetaScope(outer!);
+}
+
+function bakeHelperBindSym(node: Node, helper: Symbol, home: CheckerContext, site: CheckerContext): void {
+	if (node.kind != NodeKind.CallExpr) return;
+	const cd = node.data as CallExprData;
+	if (cd.arguments.length != 1 || cd.arguments[0].kind != NodeKind.StringLiteral) return;
+	const intrinsic = cd.callee.resolvedSym != null ? cd.callee.resolvedSym.builtinKind : metaKind(cd.callee);
+	if (intrinsic != BuiltinKind.MetaBindSym) return;
+	const symName = (cd.arguments[0].data as StringLiteralData).value;
+	const boundSym = lookupSymbolInDefiningScope(home.table, helper.name, symName);
+	if (boundSym == null) {
+		addError(site, `'${helper.name}': bindSym cannot resolve '${symName}' in its module scope`, node.location.line, node.location.column);
+		return;
+	}
+	if (boundSym.symbolKind != SymbolKind.Macro) ensureShaped(boundSym, home);
+	const hostSym = bindSymHostOf(home);
+	if (hostSym == null) {
+		addError(site, `'${helper.name}': bindSym('${symName}') needs "std/meta" in the module graph`, node.location.line, node.location.column);
+		return;
+	}
+	const baked = (bindSymCall(hostSym, symName, boundSym, node.location).data as TypeAssertionData).asExpr;
+	const bakedArgs = (baked.data as CallExprData).arguments;
+	if (node.nodeType != null) {
+		(baked.data as CallExprData).callee.nodeType = hostSym.symbolType;
+		bakedArgs[0].nodeType = cd.arguments[0].nodeType;
+		bakedArgs[1].nodeType = int32Type();
+	}
+	cd.callee = (baked.data as CallExprData).callee;
+	cd.arguments = bakedArgs;
+}
+
 // ===== rewriteCallExprToMacroInvocation: post-expansion macro-call detection =====
 //
 // SERIALIZE Bug 6: when a deferred macro (held by A3 defer) expands post-mono,
@@ -2490,6 +2529,7 @@ registerMacroBodyPreparer((body: Node, ctx: CheckerContext, macroSym: Symbol, ma
 registerComptimeHelperPreparer((decl: Node, scope: CheckerContext): void => {
 	preprocessMacroBody(decl, scope, "", []);
 });
+registerHelperBindSymBaker(bakeHelperBindSyms);
 
 // ===== Tests =====
 
