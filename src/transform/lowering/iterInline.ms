@@ -5,7 +5,7 @@ import {
 	TryCatchStmtData, BinaryExprData, UpdateExprData, ConditionalExprData, InlineFrame,
 	HiddenDerefData, OutExprData, BreakStmtData, ContinueStmtData, IdentifierData,
 	ArrayPatternData, BlockStmtData, VariableDeclData, TypeAssertionData, ArrowFunctionData, FunctionExprData,
-	NumberLiteralData, createNode,
+	NumberLiteralData, ObjectLiteralData, createNode,
 } from "../../ast/node";
 import { TransformContext, freshTempSym, freshOwnedSym, newLoweredSym } from "../context";
 import { walkNode, mapChildren, hasEffect } from "../walker";
@@ -17,7 +17,7 @@ import { hasFlag, hasSymbolKey, symbolKey, overloadRoutine } from "../../checker
 import { placedInstanceOf, placedInstances } from "../../checker/instantiate";
 import { isStaticExtensionFlag } from "../../checker/context";
 import { bodyIsErrorBlind } from "../../checker/raises";
-import { isIterator, peelTransparentInstance, destrPositionalElemType, getIteratorYieldType, isFloatType, isIntegerType, peelToRepr, withoutUnowned } from "../../checker/types";
+import { isIterator, isMaybeType, peelTransparentInstance, destrPositionalElemType, getIteratorYieldType, isFloatType, isIntegerType, peelToRepr, withoutUnowned } from "../../checker/types";
 import { expandArrayRet, expandObjectRet } from "../desugar/destructuringLower";
 import { Spiller, lowerAssign, lowerOperandList } from "./operandOrder";
 import { sameType } from "../../checker/compat";
@@ -1202,10 +1202,16 @@ function inlinedBody(call: InlineCall, out: Node[], st: InlineState, loc: Source
 	const params = call.decl.paramSyms!;
 	const renames = new HashMap<Symbol, Symbol>();
 	const sources = new HashMap<Symbol, Node>();
+	const arrows = new HashMap<Symbol, Node>();
 	for (let i = 0; i < call.args.length; i += 1) {
 		const param = params[i];
 		const arg = call.args[i];
 		const writes = writesTo(fd.fnBody, param);
+		const arrow = call.pure == true ? null : placedArrow(arg, param, fd.fnBody, st);
+		if (arrow != null) {
+			arrows.set(param, arrow);
+			continue;
+		}
 		if (call.pure == true && isArrayParam(param)) {
 			const read = placeOrBound(arg, out, st, loc);
 			sources.set(param, arg.nodeType != null && arg.nodeType.kind == TypeKind.Ref ? makeHiddenDeref(read, loc) : read);
@@ -1227,7 +1233,8 @@ function inlinedBody(call: InlineCall, out: Node[], st: InlineState, loc: Source
 		out.push(bound);
 		renames.set(param, temp);
 	}
-	const copy = cloneFresh(fd.fnBody, renames, ctx, true);
+	let copy = cloneFresh(fd.fnBody, renames, ctx, true);
+	for (const param of arrows.keys()) copy = placeArrowCalls(copy, param, arrows.get(param)!, st);
 	if (call.foreign) relocate(copy, loc);
 	return walkNode(copy, (n: Node): Node => {
 		const read = n.kind == NodeKind.Identifier ? n.resolvedSym : null;
@@ -1236,6 +1243,185 @@ function inlinedBody(call: InlineCall, out: Node[], st: InlineState, loc: Source
 		markCalls(copy, st.fromCaller);
 		return copy;
 	});
+}
+
+// An arrow literal handed straight to a callback parameter that the body only calls never escapes, so each call
+// runs the arrow's body where the call stood. This runs before lambda lifting, so a captured local is read and
+// written in place.
+function placedArrow(arg: Node, param: Symbol, body: Node, st: InlineState): Node | null {
+	const arrow = unconverted(arg);
+	if (st.ctx.jsBackend || arrow.kind != NodeKind.ArrowFunction || arrow.paramSyms == null) return null;
+	const a = arrow.data as ArrowFunctionData;
+	if (a.arrowFlags != "" || a.arrowBody == null || param.symbolType == null || param.symbolType.kind != TypeKind.Function) return null;
+	if (a.arrowParams.length != arrow.paramSyms!.length || writesTo(body, param) || holdsArrowEscape(a.arrowBody)) return null;
+	for (const dflt of a.arrowDefaults) {
+		if (dflt != null) return null;
+	}
+	for (const p of a.arrowParams) {
+		if (p.startsWith("...")) return null;
+	}
+	const sites: Node[] = [];
+	collectArrowSites(body, param, sites);
+	if (sites.length == 0 || sites.length != readCount(body, param)) return null;
+	for (const site of sites) {
+		if (!arrowFitsSite(arrow, site)) return null;
+	}
+	return arrow;
+}
+
+function holdsArrowEscape(node: Node): boolean {
+	if (isRoutineOrTestNode(node) || node.kind == NodeKind.AwaitExpr || node.kind == NodeKind.YieldExpr || node.kind == NodeKind.DeferStmt || node.kind == NodeKind.DestructuringDecl) return true;
+	if (node.kind == NodeKind.Identifier) {
+		const name = (node.data as IdentifierData).name;
+		if (name == "this" || (name == "arguments" && node.resolvedSym == null)) return true;
+	}
+	let found = false;
+	forEachChild(node, (child: Node): void => {
+		if (!found && holdsArrowEscape(child)) found = true;
+	});
+	return found;
+}
+
+function isCallOf(n: Node, fn: Symbol): boolean {
+	if (n.kind != NodeKind.CallExpr || n.flags.has(NodeFlag.ExtCall)) return false;
+	const callee = (n.data as CallExprData).callee;
+	return callee.kind == NodeKind.Identifier && callee.resolvedSym == fn;
+}
+
+function underConversions(e: Node): Node {
+	if (e.kind == NodeKind.HiddenStdConv || e.kind == NodeKind.HiddenSubConv) return underConversions((e.data as HiddenStdConvData).convExpr);
+	if (e.kind == NodeKind.ObjectLiteral && e.nodeType != null && isMaybeType(e.nodeType)) {
+		const wrap = e.data as ObjectLiteralData;
+		if (wrap.keys.length == 2 && wrap.keys[0] == "value" && wrap.keys[1] == "present" && wrap.properties[1].kind == NodeKind.BooleanLiteral) return underConversions(wrap.properties[0]);
+	}
+	return e;
+}
+
+// A call of `fn` that is the whole value of its statement: an expression statement, the right side of a plain
+// assignment to a name, a yielded value, a declaration's initializer or an `if` test, optionally negated.
+function arrowSite(stmt: Node, fn: Symbol): Node | null {
+	let e: Node | null = null;
+	if (stmt.kind == NodeKind.ExprStmt) {
+		e = (stmt.data as ExprStmtData).expr;
+		if (e.kind == NodeKind.YieldExpr) {
+			const y = e.data as YieldExprData;
+			e = y.isDelegate ? null : y.yieldArg;
+		} else if (e.kind == NodeKind.BinaryExpr) {
+			const b = e.data as BinaryExprData;
+			e = b.operator == "=" && b.left.kind == NodeKind.Identifier ? b.right : null;
+		}
+	} else if (stmt.kind == NodeKind.VariableDecl) {
+		e = (stmt.data as VariableDeclData).initializer;
+	} else if (stmt.kind == NodeKind.IfStmt) {
+		e = (stmt.data as IfStmtData).condition;
+		if (e.kind == NodeKind.UnaryExpr && (e.data as UnaryExprData).unaryOp == "!") e = (e.data as UnaryExprData).operand;
+	}
+	if (e == null) return null;
+	const call = underConversions(e);
+	return isCallOf(call, fn) ? call : null;
+}
+
+function collectArrowSites(node: Node, fn: Symbol, out: Node[]): void {
+	if (node.kind == NodeKind.BlockStmt) {
+		for (const s of (node.data as BlockStmtData).statements) {
+			const site = arrowSite(s, fn);
+			if (site != null) out.push(site);
+		}
+	}
+	forEachChild(node, (child: Node): void => { collectArrowSites(child, fn, out); });
+}
+
+function arrowFitsSite(arrow: Node, site: Node): boolean {
+	const params = arrow.paramSyms!;
+	const args = (site.data as CallExprData).arguments;
+	if (args.length < params.length) return false;
+	for (let i = 0; i < params.length; i += 1) {
+		if (!sameType(args[i].nodeType, params[i].symbolType)) return false;
+	}
+	const body = (arrow.data as ArrowFunctionData).arrowBody;
+	if (site.nodeType == null || site.nodeType.kind == TypeKind.Void) return true;
+	if (body.kind != NodeKind.BlockStmt) return sameType(body.nodeType, site.nodeType);
+	return returnsOfType(body, site.nodeType);
+}
+
+function returnsOfType(node: Node, t: Type | null): boolean {
+	if (node.kind == NodeKind.ReturnStmt) {
+		const arg = (node.data as ReturnStmtData).argument;
+		return arg != null && sameType(arg.nodeType, t);
+	}
+	let ok = true;
+	forEachChild(node, (child: Node): void => {
+		if (ok && !returnsOfType(child, t)) ok = false;
+	});
+	return ok;
+}
+
+function placeArrowCalls(body: Node, fn: Symbol, arrow: Node, st: InlineState): Node {
+	return walkNode(body, (n: Node): Node => {
+		if (n.kind != NodeKind.BlockStmt) return n;
+		const out: Node[] = [];
+		for (const stmt of (n.data as BlockStmtData).statements) {
+			const site = arrowSite(stmt, fn);
+			if (site == null) {
+				out.push(stmt);
+				continue;
+			}
+			const bare = stmt.kind == NodeKind.ExprStmt && (stmt.data as ExprStmtData).expr == site;
+			const placed = placedCall(site, arrow, !bare, st, stmt.location);
+			for (const s of placed.stmts) out.push(s);
+			if (bare) continue;
+			const res = placed.result;
+			if (res == null) throw new Error("internal: an arrow call whose value is read has no result slot");
+			out.push(walkNode(stmt, (c: Node): Node => c == site ? makeIdentResolved(res, stmt.location) : c));
+		}
+		n.data = { statements: out };
+		return n;
+	});
+}
+
+function placedCall(site: Node, arrow: Node, valueRead: boolean, st: InlineState, loc: SourceLocation): ConsumerExpansion {
+	const ctx = st.ctx;
+	const params = arrow.paramSyms!;
+	const args = (site.data as CallExprData).arguments;
+	const a = arrow.data as ArrowFunctionData;
+	const stmts: Node[] = [];
+	let result: Symbol | null = null;
+	if (valueRead && site.nodeType != null && site.nodeType.kind != TypeKind.Void) {
+		const held = withoutUnowned(site.nodeType);
+		result = freshOwnedSym(ctx, "res", held);
+		const decl = makeVarDecl(result.name, makeNull(loc), DeclKind.Let, loc);
+		decl.resolvedSym = result;
+		decl.nodeType = held;
+		stmts.push(decl);
+	}
+	const inner: Node[] = [];
+	const renames = new HashMap<Symbol, Symbol>();
+	for (let i = 0; i < args.length; i += 1) {
+		const arg = args[i];
+		const param = i < params.length ? params[i] : null;
+		const writes = param != null && writesTo(a.arrowBody, param);
+		if (param != null && !writes && isStableRead(arg) && storedRead(arg, st) == null) {
+			renames.set(param, arg.resolvedSym!);
+			continue;
+		}
+		if (param == null && droppable(arg)) continue;
+		const temp = freshOwnedSym(ctx, param != null ? param.name : "arg", param != null ? param.symbolType : arg.nodeType);
+		const bound = makeVarDecl(temp.name, cloneNodeKeepSem(arg), writes ? DeclKind.Let : DeclKind.Const, loc);
+		bound.resolvedSym = temp;
+		bound.nodeType = temp.symbolType;
+		inner.push(bound);
+		if (param != null) renames.set(param, temp);
+	}
+	const copy = cloneFresh(a.arrowBody, renames, ctx, true);
+	markCalls(copy, st.fromCaller);
+	if (copy.kind == NodeKind.BlockStmt) {
+		const endLabel = freshLabel(ctx, "arw");
+		inner.push(makeSwitchWrapper(extractBodyStmts(returnsAsBreaks(copy, result, endLabel)), endLabel, loc));
+	} else {
+		inner.push(makeExprStmt(result != null ? makeAssign(makeIdentResolved(result, loc), copy, loc) : copy, loc));
+	}
+	stmts.push(makeBlock(inner, loc));
+	return { stmts, result };
 }
 
 function isArrayParam(param: Symbol): boolean {
