@@ -8,7 +8,6 @@
 
 import { createSocket, bind, listen, accept, connect, send, recv, close, recvAsync, msIoRunOnce } from "std/net";
 
-@include("runtime/net/socket.h");
 @include("runtime/net/eventLoopUring.h");
 extern function msHasUringEventLoop(): int32;
 extern function msUringEvtInit(): int32;

@@ -1,0 +1,189 @@
+// What the server keeps per thread and refreshes once a wall-clock second: the "Date: ...\r\n" header line, and
+// whole responses of endpoints whose status, headers and body never change (sendStatic).
+
+@include("runtime/core/string.h");
+@include("runtime/promise/pool.h");
+@include("time.h");
+
+extern function time(at: Ptr<void> | null): int64;
+extern function msMemAlloc(size: uint64): Ptr<uint8>;
+extern function msMemFree(at: Ptr<uint8>): void;
+extern function msOnThreadDestruction(handler: CFunction<() => void>): void;
+extern function copyBytes(to: Ptr<uint8>, from: Readonly<Ptr<uint8>>, size: uint64): Ptr<uint8> from "memcpy";
+extern function reserveText(this s: string, n: int64): Ptr<uint8> from "&msStrReserve";
+extern function commitText(this s: string, n: int64): void from "&msStrCommit";
+
+const DAYS = "SunMonTueWedThuFriSat";
+const MONTHS = "JanFebMarAprMayJunJulAugSepOctNovDec";
+const DATE_LINE_LENGTH = 37;
+
+struct DateLine {
+	bytes: uint8[48];
+	second: int64;
+}
+
+@threadLocal let dateLine: DateLine;
+
+function put2(at: Ptr<uint8>, value: int64): void {
+	at[0] = (48 + value / 10) as uint8;
+	at[1] = (48 + value % 10) as uint8;
+}
+
+function putName(at: Ptr<uint8>, names: string, index: int64): void {
+	copyBytes(at, (names.asBytes() as Readonly<Ptr<uint8>>) + index * 3, 3);
+}
+
+// "Date: Sun, 06 Nov 1994 08:49:37 GMT\r\n" for the instant `seconds` after the epoch: the IMF-fixdate of RFC 9110
+// 5.6.7, whose day and month names are English whatever the process locale. Years 0000 to 9999 only.
+function writeDateLine(at: Ptr<uint8>, seconds: int64): void {
+	let days = seconds / 86400;
+	let rest = seconds % 86400;
+	if (rest < 0) {
+		rest += 86400;
+		days -= 1;
+	}
+	const shifted = days + 719468;
+	const era = (shifted >= 0 ? shifted : shifted - 146096) / 146097;
+	const dayOfEra = shifted - era * 146097;
+	const yearOfEra = (dayOfEra - dayOfEra / 1460 + dayOfEra / 36524 - dayOfEra / 146096) / 365;
+	const dayOfYear = dayOfEra - (365 * yearOfEra + yearOfEra / 4 - yearOfEra / 100);
+	const monthIndex = (5 * dayOfYear + 2) / 153;
+	const day = dayOfYear - (153 * monthIndex + 2) / 5 + 1;
+	const month = monthIndex < 10 ? monthIndex + 3 : monthIndex - 9;
+	const year = yearOfEra + era * 400 + (month <= 2 ? 1 : 0);
+	if (year < 0 || year > 9999) throw new Error(`std/http: the Date header cannot name the year ${year}`);
+	const weekday = (days % 7 + 11) % 7;
+	copyBytes(at, "Date: ".asBytes() as Readonly<Ptr<uint8>>, 6);
+	putName(at + 6, DAYS, weekday);
+	at[9] = 44;
+	at[10] = 32;
+	put2(at + 11, day);
+	at[13] = 32;
+	putName(at + 14, MONTHS, month - 1);
+	at[17] = 32;
+	put2(at + 18, year / 100);
+	put2(at + 20, year % 100);
+	at[22] = 32;
+	put2(at + 23, rest / 3600);
+	at[25] = 58;
+	put2(at + 26, rest / 60 % 60);
+	at[28] = 58;
+	put2(at + 29, rest % 60);
+	copyBytes(at + 31, " GMT\r\n".asBytes() as Readonly<Ptr<uint8>>, 6);
+}
+
+function appendDateLineAt(ref out: string, now: int64): void {
+	const line = (dateLine.bytes as Span<uint8>) as Ptr<uint8>;
+	if (now != dateLine.second || dateLine.second == 0) {
+		writeDateLine(line, now);
+		dateLine.second = now;
+	}
+	copyBytes(out.reserveText(DATE_LINE_LENGTH), line, DATE_LINE_LENGTH);
+	out.commitText(DATE_LINE_LENGTH);
+}
+
+// Appends the "Date: ...\r\n" header line of the current second to `out`.
+export function appendDateLine(ref out: string): void {
+	appendDateLineAt(out, time(null));
+}
+
+export function epochSeconds(): int64 {
+	return time(null);
+}
+
+const STATIC_SLOTS = 64;
+
+struct StaticSlot {
+	second: int64;
+	bytes: Ptr<uint8> | null;
+	length: int64;
+}
+
+struct StaticSlots { slot: StaticSlot[64]; registered: boolean; }
+
+@threadLocal let staticSlots: StaticSlots;
+
+function freeStaticSlots(): void {
+	for (let i = 0; i < STATIC_SLOTS; i++) {
+		const bytes = staticSlots.slot[i].bytes;
+		if (bytes != null) msMemFree(bytes);
+		staticSlots.slot[i].bytes = null;
+	}
+}
+
+// A slot answers only within the second it was filled in, since the response it holds bakes in that second's Date;
+// a slot id outside 0..63 is never filled, so its endpoint always builds its response.
+export function staticCacheHit(slotId: int32, second: int64): boolean {
+	if (slotId < 0 || slotId >= STATIC_SLOTS) return false;
+	return staticSlots.slot[slotId].bytes != null && staticSlots.slot[slotId].second == second;
+}
+
+// Appends the response `staticCachePut` stored in the slot.
+export function appendStaticCache(ref out: string, slotId: int32): void {
+	if (slotId < 0 || slotId >= STATIC_SLOTS) return;
+	const bytes = staticSlots.slot[slotId].bytes;
+	const length = staticSlots.slot[slotId].length;
+	if (bytes == null || length == 0) return;
+	copyBytes(out.reserveText(length), bytes, length as uint64);
+	out.commitText(length);
+}
+
+// Stores a copy of `source` in the slot, answering from `second` on; a response is never shared, since a hit copies it.
+export function staticCachePut(slotId: int32, second: int64, source: string): void {
+	if (slotId < 0 || slotId >= STATIC_SLOTS) return;
+	if (!staticSlots.registered) {
+		staticSlots.registered = true;
+		msOnThreadDestruction(freeStaticSlots);
+	}
+	const old = staticSlots.slot[slotId].bytes;
+	if (old != null) msMemFree(old);
+	const length = source.byteLength as int64;
+	const copy = msMemAlloc((length + 1) as uint64);
+	if (length > 0) copyBytes(copy, source.asBytes() as Readonly<Ptr<uint8>>, length as uint64);
+	copy[length] = 0;
+	staticSlots.slot[slotId].bytes = copy;
+	staticSlots.slot[slotId].length = length;
+	staticSlots.slot[slotId].second = second;
+}
+
+function dateLineAt(now: int64): string {
+	let out = "";
+	appendDateLineAt(out, now);
+	return out;
+}
+
+test "the Date line names an instant as an IMF-fixdate, leap days and the ends of the range included" {
+	assert dateLineAt(0) == "Date: Thu, 01 Jan 1970 00:00:00 GMT\r\n";
+	assert dateLineAt(784111777) == "Date: Sun, 06 Nov 1994 08:49:37 GMT\r\n";
+	assert dateLineAt(951782400) == "Date: Tue, 29 Feb 2000 00:00:00 GMT\r\n";
+	assert dateLineAt(1709164800) == "Date: Thu, 29 Feb 2024 00:00:00 GMT\r\n";
+	assert dateLineAt(1700000000) == "Date: Tue, 14 Nov 2023 22:13:20 GMT\r\n";
+	assert dateLineAt(-1) == "Date: Wed, 31 Dec 1969 23:59:59 GMT\r\n";
+	assert dateLineAt(253402300799) == "Date: Fri, 31 Dec 9999 23:59:59 GMT\r\n";
+}
+
+test "the Date line appends after what the response already holds" {
+	let out = "HTTP/1.1 200 OK\r\n";
+	appendDateLineAt(out, 0);
+	assert out == "HTTP/1.1 200 OK\r\nDate: Thu, 01 Jan 1970 00:00:00 GMT\r\n";
+}
+
+test "a static slot answers within the second it was stored in and appends a copy" {
+	staticCachePut(3, 100, "HTTP/1.1 200 OK\r\n\r\nok");
+	assert staticCacheHit(3, 100);
+	assert !staticCacheHit(3, 101);
+	assert !staticCacheHit(4, 100);
+	let out = "x";
+	appendStaticCache(out, 3);
+	assert out == "xHTTP/1.1 200 OK\r\n\r\nok";
+	staticCachePut(3, 101, "second");
+	assert !staticCacheHit(3, 100);
+	assert staticCacheHit(3, 101);
+}
+
+test "a slot id outside 0..63 is never stored" {
+	staticCachePut(-1, 5, "a");
+	staticCachePut(64, 5, "a");
+	assert !staticCacheHit(-1, 5);
+	assert !staticCacheHit(64, 5);
+}

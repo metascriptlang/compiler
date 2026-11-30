@@ -3,7 +3,6 @@
 // Parallel across cores (spawn; every loop accepts on the one listening socket), concurrent within each (selector).
 
 @emit("#define MS_SELECTOR_BRIDGE");
-@include("runtime/net/socket.h");
 @include("runtime/actor/selector.h");
 @include("runtime/net/eventLoopUring.h");
 @include("runtime/io/engine.h");
@@ -38,19 +37,6 @@ extern function msUringEventOp(idx: int32): int32;
 extern function msUringEventRes(idx: int32): int32;
 extern function msUringRecvData(fd: int32, bytesRecv: int32): string;
 
-// Cached "Date: <imf-fixdate>\r\n" header line — thread-local, refreshed at
-// most 1×/sec, returned as msString with literal flag (zero-alloc append).
-extern function msHttpDateLine(): string;
-
-// Static response cache (Layer D). See runtime/net/socket.h for design.
-extern function msEpochSec(): int64;
-extern function msStaticCacheHit(slotId: int32, sec: int64): int32;
-extern function msStaticCacheGet(slotId: int32): string;
-extern function msStaticCachePut(slotId: int32, sec: int64, source: string): void;
-
-// Zero-alloc hot path externs (Phase 1-4)
-extern function parsePathInto(this dest: string, data: string): void from "&msFastParsePathInto";
-extern function shiftLeft(this s: string, offset: int32): void from "&msStringShiftLeft";
 extern function emptyKeepingBuffer(this s: string): void from "&msStringClear";
 extern function msStringNewCap(cap: int64): string;
 
@@ -66,7 +52,8 @@ import {
 	netSocket, netBind, netListen, netAccept, netSend, netRecv, netClose, netSetTimeout, netSetNonBlocking,
 	netAcceptNonBlock, netSetTcpNoDelay, netSetNoSigpipe,
 } from "std/net/sys";
-import { fastHeadersCheck, slowHeadersCheck, fastParseMethod } from "./requestScan";
+import { fastHeadersCheck, slowHeadersCheck, fastParseMethod, parsePathInto, shiftLeft } from "./requestScan";
+import { appendDateLine, epochSeconds, staticCacheHit, appendStaticCache, staticCachePut } from "./responseCache";
 import { cpuCount } from "std/os";
 import { Buffer } from "std/core/buffer";
 import { utf8String, wellFormedString } from "std/core/string/bytes";
@@ -322,7 +309,7 @@ function endResponse(res: ServerResponse, data: string): void {
 	// RFC 7231 §7.1.1.2: emit Date on every response. Cached thread-local
 	// regenerated at most once per wall-clock second — zero strftime per
 	// request in the hot path. Skipped on 1xx since they aren't full responses.
-	if (status >= 200) res._responseData += msHttpDateLine();
+	if (status >= 200) appendDateLine(res._responseData);
 	// Inline header serialization — avoids an intermediate string from serializeHeaders().
 	for (let i = 0; i < res.headers._names.length; i = i + 1) {
 		res._responseData += res.headers._names[i];
@@ -384,22 +371,13 @@ export function sendRaw(res: ServerResponse, raw: string): void {
 // Trade-off vs sendJson: only valid when status / contentType / body are
 // pinned at the call site. Dynamic responses (per-user data, timestamps)
 // should keep using sendJson/sendBody — every request would be a cache miss
-// AND the overhead of msStaticCachePut would hurt.
+// AND the overhead of staticCachePut would hurt.
 export function sendStatic(res: ServerResponse, slotId: int32, status: int32, contentType: string, body: string): void {
-	const sec = msEpochSec();
-	if (msStaticCacheHit(slotId, sec) == 1) {
-		// HOT PATH — copy cached bytes into per-fd response buffer.
-		// _responseData keeps its own pre-allocated payload (4KB cap via
-		// initClient); the cached msString is literal-flagged so DRC won't
-		// touch refcount on it.
-		//
-		// Tried but reverted: `_responseData = cache` (struct assign, share
-		// payload, zero memcpy). Bench showed no win — memcpy of ~100 bytes
-		// is sub-noise (~5ns). The bug it exposed (per-second cache eviction
-		// race with in-flight io_uring SEND) drove the two-generation cache
-		// design in runtime/net/socket.h, which we keep for future use.
+	const sec = epochSeconds();
+	if (staticCacheHit(slotId, sec)) {
+		// HOT PATH — copy cached bytes into the per-fd response buffer, which keeps its own pre-allocated payload.
 		res._responseData.emptyKeepingBuffer();
-		res._responseData += msStaticCacheGet(slotId);
+		appendStaticCache(res._responseData, slotId);
 		res.headersSent = true;
 		res._finished = true;
 		return;
@@ -417,7 +395,7 @@ export function sendStatic(res: ServerResponse, slotId: int32, status: int32, co
 	res.headers._values.length = 0;
 	hdrs.setHeader(res.headers, "content-type", contentType);
 	endResponse(res, body);
-	msStaticCachePut(slotId, sec, res._responseData);
+	staticCachePut(slotId, sec, res._responseData);
 }
 
 // ===== Node-style extension methods on ServerResponse =====
