@@ -5,6 +5,7 @@ when (windows) {
 	@include("wchar.h");
 	@include("windows.h");
 	@include("psapi.h");
+	@include("runtime/envLock.h");
 
 	import {
 		ExecFileResult, CHILD_OK, CHILD_ENDED, CHILD_TIMEOUT, CHILD_PIPE_CLOSED, CHILD_OVERFLOW, CHILD_ERROR,
@@ -12,7 +13,7 @@ when (windows) {
 	} from "./outcome";
 	import { encodeHex } from "std/core/encoding";
 	import { childEnvironmentPairs } from "./environment";
-	import { msEnvLockRead, msEnvUnlockRead, msSpawnLockTake, msSpawnLockRelease } from "./locks";
+	import { msSpawnLockTake, msSpawnLockRelease } from "./locks";
 	import { windowsCommandLine, runsThroughCmd } from "./winCommandLine";
 
 	extern type Dword: uint32 from "DWORD";
@@ -74,6 +75,8 @@ when (windows) {
 	extern const CP_UTF8: uint32;
 	extern const CSTR_EQUAL: int32;
 
+	extern function msEnvLockRead(): void;
+	extern function msEnvUnlockRead(): void;
 	extern function GetStdHandle(which: uint32): Ptr<void> | null;
 	extern function CloseHandle(h: Ptr<void>): int32;
 	extern function GetLastError(): uint32;
