@@ -1,6 +1,6 @@
 import { compileToCWithStd, compileProjectToJSWithStd } from "../helpers";
 
-const HEAD = "struct S { n: int32; name: string; }\nstruct R { items: int32[]; k: int32; }\nclass Bag { items: S[] = []; count: int32 = 0; }\n"
+const HEAD = "class Foo { field: int32 = 1; }\nclass Counter { length: int32 = 0; }\nstruct S { n: int32; name: string; }\nstruct R { items: int32[]; k: int32; }\nclass Bag { items: S[] = []; count: int32 = 0; }\n"
 	+ "struct World { pets: S[]; k: int32; }\nstruct L { tags: Vec<int32>; n: int32; }\n"
 	+ "function grow(ref a: S[]): void { a.push({ n: 2, name: \"g\" }); }\n"
 	+ "function take(a: S[]): int32 { return a.length as int32; }\n"
@@ -41,6 +41,31 @@ test "a view is refused while the storage it reads can move or be freed" {
 	];
 	for (const body of refused) {
 		assert refusedWith(body, "is potentially changed at"), body;
+	}
+}
+
+test "a length assignment is a resize for the views of that array" {
+	const xs = "let xs: S[] = [{ n: 1, name: \"a\" }];";
+	const refused = [
+		`${xs} const sp: Span<S> = xs; xs.length = 0; return sp[0].n;`,
+		`${xs} const sp: Readonly<Span<S>> = xs; xs.length = 0; return sp[0].n;`,
+		`${xs} const sp: Span<S> = xs[0..1]; xs.length = 0; return sp[0].n;`,
+		`${xs} const b: Borrow<S> = xs[0]; xs.length = 5; return b.n;`,
+		"let ns: int32[] = [1, 2]; const sp: Span<int32> = ns; ns.length = 0; return sp[0];",
+		"let ts: string[] = [\"a\"]; const b: Borrow<string> = ts[0]; ts.length = 9; return b.length as int32;",
+		"const bag = new Bag(); const sp: Span<S> = bag.items; bag.items.length = 0; return sp.length as int32;",
+		"const s: Foo[] = [new Foo()]; const meh: Borrow<Foo> = s[0]; s.length = 0; return meh.field;",
+	];
+	for (const body of refused) {
+		assert refusedWith(body, "is potentially changed at"), body;
+	}
+	const legal = [
+		`${xs} const sp: Span<S> = xs; const n = sp[0].n; xs.length = 0; return n;`,
+		"const s: Foo[] = [new Foo()]; const v: Borrow<Foo> = s[0]; const n = v.field; s.length = 0; return n;",
+		"const c = new Counter(); const b: Borrow<Counter> = c; c.length = 3; return b.length;",
+	];
+	for (const body of legal) {
+		assert compiles(body) == "", body;
 	}
 }
 
