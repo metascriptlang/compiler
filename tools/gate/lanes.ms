@@ -86,7 +86,8 @@ export interface LaneRun {
 
 export function laneOptions(lane: string, r: LaneRun): string[] {
 	if (lane == "build") return ["-DcandidateLto=1"];
-	if (lane.startsWith("tests.")) return [`-DtestShards=${r.testShards}`];
+	if (lane.startsWith("tests.")) return [`-DtestShards=${r.testShards}`, "--summary=all"];
+	if (lane == "suite") return ["--summary=all"];
 	if (lane == "corpus" || lane == "san" || lane == "tsan") {
 		const more = lane == "corpus" ? [`-DcorpusRaiser=${r.raiser ? 1 : 0}`] : [];
 		if (r.only != "") more.push(`-DcorpusOnly=${r.only}`);
@@ -99,8 +100,12 @@ export function laneOptions(lane: string, r: LaneRun): string[] {
 	return [];
 }
 
+export function testMode(release: boolean): string {
+	return release ? "debug" : "release";
+}
+
 export function graphArgs(lane: string, nodes: string, r: LaneRun): string[] {
-	return ["build", "--colors=off", `-Dlanes=${nodes}`, `-Dsubject=${r.subject}`, `-DlaneLimit=${r.limitSecs}`, `-DlaneRun=${r.run}`].concat(laneOptions(lane, r)).concat(["lanes"]);
+	return ["build", "--colors=off", `-Dlanes=${nodes}`, `-Dsubject=${r.subject}`, `-DlaneLimit=${r.limitSecs}`, `-DlaneRun=${r.run}`, `-DtestMode=${testMode(r.release)}`].concat(laneOptions(lane, r)).concat(["lanes"]);
 }
 
 export function builtDirectory(output: string): string | null {
@@ -203,10 +208,11 @@ test "a changed tool selects its checks, and the gate's own modules run the gate
 
 test "a lane's build names its nodes, the candidate, its limit and what the lane asks for" {
 	const r: LaneRun = { subject: "/c/msc", limitSecs: 5400, run: "7.1", par: 4, guardShards: 4, hcrShards: 2, testShards: 3, raiser: true, only: "a,b", release: false, solanaReplays: false };
-	assert graphArgs("corpus", "corpus", r).join(" ") == "build --colors=off -Dlanes=corpus -Dsubject=/c/msc -DlaneLimit=5400 -DlaneRun=7.1 -DcorpusRaiser=1 -DcorpusOnly=a,b lanes";
+	assert graphArgs("corpus", "corpus", r).join(" ") == "build --colors=off -Dlanes=corpus -Dsubject=/c/msc -DlaneLimit=5400 -DlaneRun=7.1 -DtestMode=release -DcorpusRaiser=1 -DcorpusOnly=a,b lanes";
 	assert laneOptions("san", r).join(" ") == "-DcorpusOnly=a,b" && laneOptions("guard", r).join(" ") == "-DguardShards=4" && laneOptions("hcr", r).join(" ") == "-DhcrShards=2";
 	assert laneOptions("solana", r).join(" ") == "-DsolanaReplays=0" && laneOptions("crypto", r).length == 0 && laneOptions("build", r).join(" ") == "-DcandidateLto=1";
-	assert laneOptions("tests.c1", r).join(" ") == "-DtestShards=3" && laneOptions("lsp", r).length == 0;
+	assert laneOptions("tests.c1", r).join(" ") == "-DtestShards=3 --summary=all" && laneOptions("suite", r).join(" ") == "--summary=all" && laneOptions("lsp", r).length == 0;
+	assert graphArgs("suite", "suite", { ...r, release: true }).join(" ") == "build --colors=off -Dlanes=suite -Dsubject=/c/msc -DlaneLimit=5400 -DlaneRun=7.1 -DtestMode=debug --summary=all lanes";
 }
 
 test "the directory a build names last is the one read" {

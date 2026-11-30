@@ -3,7 +3,7 @@ import { appendFile, chmod, copyFile, ensureDir, fileSize, isDir, isExecutable, 
 import { availableParallelism } from "std/os";
 import { Choice, PHASES } from "./select";
 import { Ended, Job, runJobs, TIMED_OUT } from "./jobs";
-import { blindToTiers, builtDirectory, GRAPH_LANES_WINDOWS, compilerPath, graphArgs, laneLog, LaneLog, LaneRun, partName, solanaWantsReplays, TestJob, testJobs, testNode, tierCompiles, TIERS, toolsNodes } from "./lanes";
+import { blindToTiers, builtDirectory, GRAPH_LANES_WINDOWS, compilerPath, graphArgs, laneLog, LaneLog, LaneRun, partName, solanaWantsReplays, TestJob, testJobs, testNode, testMode, tierCompiles, TIERS, toolsNodes } from "./lanes";
 import { capJobs, freeCores, idleBetween, idleOfTop, owedKb, peakKbOf, ramRoom, shareOfCores, TEST_JOB_KB } from "./host";
 import { busy, green, keptFrom, logEnded, opened, resumeKey, ResumeFacts } from "./resume";
 import { addLog, freshOf, judge, Judged, Lane, plain, readKnown, rerunLanes, rerunReds, rerunSubjects, rerunsWholeLane, Scope, summary } from "./verdict";
@@ -604,6 +604,8 @@ function driven(top: string, asked: Asked, choice: Choice): number {
 			held.secs = seconds(phaseStart);
 			held.done = true;
 		};
+		// a test waits while another test on the host runs and the RAM cannot hold its peak beside what running tests still owe;
+		// with nothing of this gate running there is no output to pump, so it waits here, as tools/gate.sh test_ticket does
 		const room = (next: Job, startedAt: number[]): boolean => {
 			const part = partOf(next.name);
 			if (part == null) return true;
@@ -705,7 +707,7 @@ function driven(top: string, asked: Asked, choice: Choice): number {
 			const fork = call("git", ["merge-base", asked.base, "HEAD"], top).text.trim();
 			const limit = Math.floor(setting("GATE_TRIAGE_LIMIT", 1200) / 3);
 			removeAll(`${top}/out/reruns`);
-			const again = call(builder, ["build", "--colors=off", `-Drerun=${wanting.join(";")}`, `-DrerunBase=${fork}`, `-DlaneLimit=${limit}`, `-Dsubject=${cand}`, "reruns"], top);
+			const again = call(builder, ["build", "--colors=off", `-Drerun=${wanting.join(";")}`, `-DrerunBase=${fork}`, `-DlaneLimit=${limit}`, `-Dsubject=${cand}`, `-DtestMode=${testMode(asked.release)}`, "reruns"], top);
 			if (again.code != 0) unjudged = `the build of the reruns failed: ${tail(again.text, 3).trim()}`;
 		}
 		for (const lane of read1) {
