@@ -385,6 +385,15 @@ export function structCellInfo(): RcInfo {
 	};
 }
 
+// A union cell is copied by the cell row unless the union's own copy is unavailable (onDestroy and no onCopy): the analyzer
+// then meets that copy, as it does on a value struct, and refuses it.
+function unionCellInfo(t: Type): RcInfo {
+	const info = structCellInfo();
+	const own = getOpByKey(t, AttachedOp.AttachedAsgn);
+	if (own != null && hasFlag(own, SymbolFlag.UnavailableOp)) info.copyFn = own;
+	return info;
+}
+
 function cellOpSym(name: string, op: AttachedOp): Symbol {
 	const sym = generatedProcSym(name);
 	if (op == AttachedOp.AttachedDestructor) setFlag(sym, SymbolFlag.DestroyOp);
@@ -539,8 +548,7 @@ export function classifyType(t: Type | null, ctx: TransformContext, requireOps: 
 				if (canFormAcycle(t, ctx.cyclicCache, ctx.acyclicCache)) return makeRcInfo(RcKind.Ref, "", "msDecrefCyclic", "msIncrefCyclic", "msPtrWasMoved", "", false);
 				return makeRcInfo(RcKind.Ref, "", "msDecref", "msIncref", "msPtrWasMoved", "", false);
 			}
-			if (ctx.raiserBackend && raiserFlatCellUnion(t)) return structCellInfo();
-			if (ctx.raiserBackend && storesUnionTag(t)) return structCellInfo();
+			if (ctx.raiserBackend && (raiserFlatCellUnion(t) || storesUnionTag(t))) return unionCellInfo(t);
 			if (t.typeName != "" && hasAsgnFlag(t)) {
 				return makeOpsInfo(RcKind.Named, t.typeName, t, false, requireOps);
 			}
