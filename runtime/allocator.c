@@ -963,6 +963,12 @@ static __attribute__((noinline, cold)) void msHeapCheckFree(msHeapSmall* chunk, 
 }
 
 static inline __attribute__((always_inline)) void msHeapGainedRoom(msHeapRegion* a, msHeapSmall* chunk, size_t size, uint32_t before) {
+    /* rtx 2026-11-22: from 128 B a bump take costs 6.4 ns against 11.1 off the list, below it the list wins (32 B 2.06 against 2.84). */
+    if (__builtin_expect(chunk->free == MS_HEAP_SMALL_ROOM, 0) && size >= MS_HEAP_BUMP_AGAIN_CELL) {
+        chunk->freeList = NULL;
+        __atomic_store_n(&chunk->acc, 0, __ATOMIC_RELAXED);
+        chunk->bumpZeroed = 0;
+    }
     if (before < size) msHeapRelistSmall(a, chunk);
     else if (chunk->free == MS_HEAP_SMALL_ROOM && chunk != a->small[size / MS_HEAP_ALIGN]) msHeapNoteEmptied(a, chunk);
 }
@@ -1172,12 +1178,6 @@ static inline __attribute__((always_inline)) void* msHeapTake(size_t size, int* 
         msHeapSmall* chunk = a->small[slot];
         void* result;
         if (!chunk) chunk = msHeapOpenSmall(a, cellSize);
-        /* rtx 2026-11-22: from 128 B a bump take costs 6.4 ns against 11.1 off the list, below it the list wins (32 B 2.06 against 2.84). */
-        if (chunk->freeList && chunk->free == MS_HEAP_SMALL_ROOM && cellSize >= MS_HEAP_BUMP_AGAIN_CELL) {
-            chunk->freeList = NULL;
-            __atomic_store_n(&chunk->acc, 0, __ATOMIC_RELAXED);
-            chunk->bumpZeroed = 0;
-        }
         if (chunk->freeList) {
             result = chunk->freeList;
             chunk->freeList = chunk->freeList->next;

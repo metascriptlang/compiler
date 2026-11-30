@@ -580,7 +580,7 @@ static void freesAboveTheBumpAfterAResetAreRefused(void) {
         CHECK(resetCells[0] == chunk->data && resetCells[RESET_CELLS - 1] == chunk->data + (RESET_CELLS - 1) * RESET_CELL);
         size_t occupied = a->occupied;
         for (int i = 0; i < RESET_CELLS; ++i) msHeapFree(resetCells[i]);
-        CHECK(chunk->free == MS_HEAP_SMALL_ROOM && chunk->freeList != NULL);
+        CHECK(chunk->free == MS_HEAP_SMALL_ROOM && chunk->freeList == NULL && chunk->acc == 0 && chunk->bumpZeroed == 0);
         resetAgain = msHeapAlloc(RESET_CELL);
         CHECK(resetAgain == chunk->data && chunk->acc == RESET_CELL && chunk->freeList == NULL);
         memset(resetCells[5], 0x4c, RESET_CELL);
@@ -1114,6 +1114,45 @@ static void receivedRunsAreExact(void) {
     refusedCellEndsItsRun();
 }
 
+/* M10, M12: a chunk of cells from 128 bytes whose last cells another thread freed is all free once the
+ * owner receives them, with no free list and nothing handed out; a second free of one of its cells is
+ * refused by the owner and by another thread, and the chunk's next take is its first cell. */
+static void freeAgainFromAnotherThread(void* arg) {
+    (void)arg;
+    freeExpectingRefusal(resetCells[3]);
+    freeExpectingRefusal(resetCells[RESET_CELLS - 1]);
+    msHeapThreadRelease();
+}
+
+static void receivedLastCellsResetTheChunk(void) {
+    phase = "a receive that brings the last cells of a chunk of 128 bytes or more home leaves it with no list and nothing handed out";
+    msHeapFree(msHeapAlloc(16));
+    msHeapRegion* a = MS_HEAP_REGION(msHeapCurrent);
+    msHeapReturnIdle();
+    for (int i = 0; i < RESET_CELLS; ++i) resetCells[i] = msHeapAlloc(RESET_CELL);
+    msHeapSmall* chunk = (msHeapSmall*)msHeapPage(resetCells[0]);
+    CHECK(resetCells[0] == chunk->data);
+    size_t occupied = a->occupied;
+    runLength = RESET_CELLS;
+    runFlushAfter = runPauseAfter = 0;
+    for (int i = 0; i < RESET_CELLS; ++i) runOrder[i] = resetCells[i];
+    probeJoin(probeSpawn(freeRunOrder, NULL));
+    CHECK(chunk->free == MS_HEAP_SMALL_ROOM - RESET_CELLS * RESET_CELL);
+    CHECK(!msHeapReceive(a, SIZE_MAX));
+    CHECK(chunk->free == MS_HEAP_SMALL_ROOM && chunk->freeList == NULL && chunk->acc == 0 && chunk->bumpZeroed == 0);
+    CHECK(a->occupied == occupied - RESET_CELLS * RESET_CELL);
+    unsigned before = refusals;
+    refusedAtCall = 0;
+    freeExpectingRefusal(resetCells[3]);
+    freeExpectingRefusal(resetCells[RESET_CELLS - 1]);
+    probeJoin(probeSpawn(freeAgainFromAnotherThread, NULL));
+    CHECK(refusedAtCall == 4 && refusals == before + 4);
+    CHECK(chunk->free == MS_HEAP_SMALL_ROOM && chunk->freeList == NULL && chunk->acc == 0);
+    unsigned char* first = msHeapAlloc(RESET_CELL);
+    CHECK(first == chunk->data && chunk->acc == RESET_CELL);
+    msHeapFree(first);
+}
+
 int32_t msAllocatorThreadChecks(void) {
     freesAboveTheBumpAfterAResetAreRefused();
     remoteSmallReuse();
@@ -1123,6 +1162,7 @@ int32_t msAllocatorThreadChecks(void) {
     unhandedCellsAreRefused();
     claimAfterTheOwnersCheck();
     receivedRunsAreExact();
+    receivedLastCellsResetTheChunk();
     racingFreesAreRefusedOnce();
     spareBatchesGoBack();
     hugeSecondFreesAreRefused();

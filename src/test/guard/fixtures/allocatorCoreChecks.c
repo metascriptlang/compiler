@@ -410,7 +410,11 @@ int32_t msAllocatorCoreChecks(void) {
 	msHeapSmall* wideHome = (msHeapSmall*)msHeapPage(wide[0]);
 	CHECK(wide[0] == wideHome->data && wide[WIDE_PER - 1] == wideHome->data + (WIDE_PER - 1) * WIDE);
 	for (unsigned i = 0; i < WIDE_PER; ++i) msHeapFree(wide[i]);
-	CHECK(wideHome->free == MS_HEAP_SMALL_ROOM && region->small[wideSlot] == wideHome && wideHome->freeList != NULL);
+	CHECK(wideHome->free == MS_HEAP_SMALL_ROOM && region->small[wideSlot] == wideHome && wideHome->freeList == NULL && wideHome->acc == 0 && wideHome->bumpZeroed == 0);
+	occupiedBefore = region->occupied;
+	freeIsRefused(wide[3]);
+	freeIsRefused(wide[WIDE_PER - 1]);
+	CHECK(region->occupied == occupiedBefore && wideHome->free == MS_HEAP_SMALL_ROOM && wideHome->freeList == NULL && wideHome->acc == 0);
 	unsigned char* wideFirst = msHeapAlloc(WIDE);
 	CHECK(wideFirst == wideHome->data && wideHome->freeList == NULL);
 
@@ -444,7 +448,7 @@ int32_t msAllocatorCoreChecks(void) {
 	for (unsigned i = 0; i < NARROW_PER; ++i) narrow[i] = msHeapAlloc(NARROW);
 	msHeapSmall* narrowHome = (msHeapSmall*)msHeapPage(narrow[0]);
 	for (unsigned i = 0; i < NARROW_PER; ++i) msHeapFree(narrow[i]);
-	CHECK(narrowHome->free == MS_HEAP_SMALL_ROOM);
+	CHECK(narrowHome->free == MS_HEAP_SMALL_ROOM && narrowHome->freeList == (msHeapCell*)narrow[NARROW_PER - 1] && narrowHome->acc == NARROW_PER * NARROW);
 	CHECK(msHeapAlloc(NARROW) == narrow[NARROW_PER - 1] && narrowHome->freeList == (msHeapCell*)narrow[NARROW_PER - 2] && narrowHome->acc == NARROW_PER * NARROW);
 
 	phase = "a chunk reset while it waits on the emptied stack is dropped by the timed return when in use";
