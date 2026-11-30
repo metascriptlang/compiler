@@ -55,7 +55,6 @@ static inline int64_t msCheckRangeExact_(int64_t v, int64_t lo, int64_t hi) {
 #define msCheckRangeExactU8(v, lo, hi) ((uint8_t)msCheckRangeExact_((v), (lo), (hi)))
 #define msCheckRangeExactI16(v, lo, hi) ((int16_t)msCheckRangeExact_((v), (lo), (hi)))
 #define msCheckRangeExactU16(v, lo, hi) ((uint16_t)msCheckRangeExact_((v), (lo), (hi)))
-#define msCheckRangeExactI32(v, lo, hi) ((int32_t)msCheckRangeExact_((v), (lo), (hi)))
 #define msCheckRangeExactU32(v, lo, hi) ((uint32_t)msCheckRangeExact_((v), (lo), (hi)))
 
 static inline int64_t msExactI64(int64_t v) {

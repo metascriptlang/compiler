@@ -854,8 +854,13 @@ extern function msCheckRangeExactI16(v: int64, lo: int64, hi: int64): int16;
 @compilerFunc
 extern function msCheckRangeExactU16(v: int64, lo: int64, hi: int64): uint16;
 
-@compilerFunc
-extern function msCheckRangeExactI32(v: int64, lo: int64, hi: int64): int32;
+extern function msRaiseRangeErrorF(v: float64, lo: int64, hi: int64): never;
+
+@compilerFunc @inline @checks(false)
+function msCheckRangeExactI32(v: int64, lo: int64, hi: int64): int32 {
+	if (v < lo || v > hi) msRaiseRangeErrorF(v as float64, lo, hi);
+	return v as int32;
+}
 
 @compilerFunc
 extern function msCheckRangeExactU32(v: int64, lo: int64, hi: int64): uint32;
