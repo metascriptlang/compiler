@@ -4,7 +4,9 @@
 //
 // @skip-js: binds the selector's C bridge; the JS backend has none
 // @skip-raiser: the selector bridge is C only
-// @stdout: listener readable 1|client writable 1|after unregister 0
+// @stdout: listener readable 1
+// @stdout: client writable 1
+// @stdout: after unregister 0
 // @exit: 0
 import { createSelector, destroySelector, selectorRegister, selectorUnregister, selectorPoll, eventFd, eventFlags, EVENT_READ, EVENT_WRITE } from "std/runtime/selector";
 import { createSocket, bind, listen, connect, close, setNonBlocking } from "std/net";

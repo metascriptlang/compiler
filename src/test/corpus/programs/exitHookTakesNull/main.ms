@@ -3,7 +3,8 @@
 //
 // @skip-js: binds a C fixture; the JS backend has no C linkage
 // @skip-raiser: the fixture calls the runtime's C entry point, which the Raiser's host bridge does not
-// @stdout: cleared|tick
+// @stdout: cleared
+// @stdout: tick
 // @exit: 0
 @include("./hook.h")
 @compile("./hook.c")
