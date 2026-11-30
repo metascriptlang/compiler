@@ -40,7 +40,8 @@ static inline void* msIoHoldFuture(void* fut) {
 /* A typed future and its completion, which the typed macros of future.h spell for C only. */
 static inline void* msIoNewInt32Future(void) { return msFutureCreateT(msFuture_int32); }
 static inline void msIoCompleteInt32(void* fut, int32_t v) { msFutureCompleteT((msFuture_int32*)fut, v); }
-static inline void msIoCompleteString(void* fut, msString v) { msFutureCompleteT((msFuture_msString*)fut, v); }
+/* The future keeps its own count on the string: a caller's string is borrowed for the call. */
+static inline void msIoCompleteString(void* fut, msString v) { msString mine = msStringDup(v); msFutureCompleteT((msFuture_msString*)fut, mine); }
 
 static inline void msIoReleaseFuture(msIoRequest* r) {
 	void* fut = r->fut;
