@@ -133,10 +133,10 @@ void msDrcStatTraced(const void* p, const msTypeInfo* type);
  * exactly one finalize per object; a second is the drift signal.
  * See src/test/guard/ and the /nim-guard skill. */
 #if defined(MS_HCR_CORE) || defined(MS_HCR_MODULE)
-void msHcrCountAdd(const msTypeInfo* type, int32_t delta);
+void msHcrCountAdd(void* type, int32_t delta);
 #define MS_HCR_COUNT(t, delta) do { \
 	const msTypeInfo* __ct = (t); \
-	if (__ct != NULL && (__ct->flags & MS_TYPE_FLAG_HCR)) msHcrCountAdd(__ct, (delta)); \
+	if (__ct != NULL && (__ct->flags & MS_TYPE_FLAG_HCR)) msHcrCountAdd((void*)__ct, (delta)); \
 } while (0)
 #else
 #define MS_HCR_COUNT(t, delta) ((void)0)

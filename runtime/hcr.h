@@ -68,11 +68,11 @@ MS_HCR_CELL_READ int32_t msHcrMoved(const MsHcrCell* cell, void* self) {
 }
 MS_HCR_CELL_READ void* msHcrFunctionValue(const MsHcrCell* cell) { return cell->entry != NULL ? cell->entry : cell->current; }
 
-MsHcrCell* msHcrBind(const char* moduleId, const char* symbol, const char* key);
+void* msHcrBind(const char* moduleId, const char* symbol, const char* key);
 int32_t msHcrModuleBegin(const char* moduleId);
-MsHcrCell* msHcrRegisterFunction(const char* moduleId, const char* symbol, const char* key, void* address, int32_t forwards);
-int32_t msHcrRegisterVariable(const char* moduleId, const char* symbol, const char* key, size_t size, void** out);
-MsHcrCell* msHcrBindThreadVariable(const char* moduleId, const char* symbol, const char* key);
+void* msHcrRegisterFunction(const char* moduleId, const char* symbol, const char* key, void* address, int32_t forwards);
+int32_t msHcrRegisterVariable(const char* moduleId, const char* symbol, const char* key, uint64_t size, void** out);
+void* msHcrBindThreadVariable(const char* moduleId, const char* symbol, const char* key);
 void* msHcrThreadVariable(void* cell, int32_t size);
 void msHcrStageBegin(void);
 void msHcrStageEnd(void);
@@ -86,6 +86,9 @@ int32_t msHcrInvokeInit(void* raw);
 void* msHcrTypeInfo(const char* moduleId, const char* typeName);
 void msHcrRestoreTypeInfos(const char* moduleId);
 int64_t msHcrLiveCount(const char* moduleId, const char* typeName);
+void msHcrSetDeferred(const char* moduleId, void* record);
+void* msHcrDeferredRecord(const char* moduleId);
+const char* msHcrDeferredId(void* record);
 void msHcrCoreInit(void);
 void msHcrCoreDeinit(void);
 

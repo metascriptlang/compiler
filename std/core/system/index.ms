@@ -115,6 +115,7 @@ import "./drc/lock";
 import "./numLitConv";
 when (hcr && c) {
 	import "../../hcr/threadVars";
+	import "../../hcr/registry";
 }
 
 @compilerFunc @throws
