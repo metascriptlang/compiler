@@ -117,6 +117,7 @@ when (hcr && c) {
 	import "../../hcr/threadVars";
 	import "../../hcr/registry";
 }
+import "./raise";
 
 @compilerFunc @throws
 extern function msAssertFail(msg: cstring, file: cstring, line: int32): void from "msAssertFail";

@@ -102,3 +102,18 @@ test "C: the runtime's division-by-zero raise is MetaScript and keeps its noretu
 	assert unit.contains("_Noreturn void msRaiseDivByZero(void) {"), unit;
 	assert !unit.contains("MS_LIB_PRIVATE void msRaiseDivByZero"), unit;
 }
+
+test "C: the runtime's value and union raise routines are MetaScript and keep their noreturn declarations" {
+	const own = builtModuleC("codegenDecl", "raisefamily", "type Mode = \"a\" | \"b\";\nfunction pick(s: string): Mode { return s as Mode; }\nconsole.log(pick(\"a\"));\n", []);
+	assert !own.startsWith("error:"), own;
+	const at = `${cwd()}/out/codegenDecl/raisefamily/out`;
+	let unit = "";
+	for (const mode of readDir(at)) {
+		const text = readFile(`${at}/${mode}/SstdZcoreZsystemZraiseOcms.c`);
+		if (text.ok) unit = text.value;
+	}
+	const names = ["msRaiseRangeErrorF", "msRaiseRangeErrorFToU64", "msRaiseRangeErrorU64", "msRaiseIndexNotInteger", "msRaiseSliceError", "msRaiseVariantError", "msRaiseStrLitError", "msRaiseNumLitError", "msRaiseUnreachable", "msMapFatal", "msRaiseObjectConversionError", "msRaiseFieldError"];
+	for (const name of names) assert unit.contains(`_Noreturn void ${name}(`), name + "\n" + unit;
+	assert unit.contains("msString msStrLitConv("), unit;
+	assert !unit.contains("MS_LIB_PRIVATE void msRaiseSliceError"), unit;
+}

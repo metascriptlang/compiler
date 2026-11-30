@@ -328,13 +328,6 @@ static const char* msTypeInfoShownName(const msTypeInfo* t) {
 	return t->name != NULL ? t->name : "<untyped>";
 }
 
-_Noreturn void msRaiseObjectConversionError(void* p, const msTypeInfo* target) {
-	const msTypeInfo* t = msHeader(p)->type;
-	msErrorf("Error: invalid object conversion: %s is not %s\n", msTypeInfoShownName(t), msTypeInfoShownName(target));
-	if (msFatalTrap != NULL) msFatalTrap();
-	exit(1);
-}
-
 _Noreturn void msRaiseDestroyKeptSelf(void* p) {
 	msErrorf("Error: onDestroy kept a reference to the %s it destroys; that reference would dangle once the object is freed\n", msTypeInfoShownName(msHeader(p)->type));
 	if (msFatalTrap != NULL) msFatalTrap();
@@ -379,13 +372,6 @@ _Noreturn void msRaiseUnownedOverflow(void* p) {
 	exit(1);
 }
 
-_Noreturn void msRaiseSliceError(int64_t start, int64_t end, int64_t len) {
-	msErrorf("Error: slice %lld..%lld out of bounds (length %lld)\n",
-		(long long)start, (long long)end, (long long)len);
-	if (msFatalTrap != NULL) msFatalTrap();
-	exit(1);
-}
-
 _Noreturn void msRaiseOverflow(void) {
 	msErrorf("Error: over- or underflow\n");
 	if (msFatalTrap != NULL) msFatalTrap();
@@ -398,104 +384,6 @@ _Noreturn void msRaiseRangeError(int64_t val, int64_t lo, int64_t hi) {
 		(long long)val, (long long)lo, (long long)hi);
 	if (msFatalTrap != NULL) msFatalTrap();
 	exit(1);
-}
-
-_Noreturn void msRaiseRangeErrorF(double val, int64_t lo, int64_t hi) {
-	msString text = msNumberToString(val);
-	msErrorf("Error: value %.*s not in range %lld .. %lld\n",
-		(int)msStrLen(text), msStrData(&text), (long long)lo, (long long)hi);
-	if (msFatalTrap != NULL) msFatalTrap();
-	exit(1);
-}
-
-_Noreturn void msRaiseRangeErrorFToU64(double val) {
-	msString text = msNumberToString(val);
-	msErrorf("Error: value %.*s not in range 0 .. 18446744073709551615\n",
-		(int)msStrLen(text), msStrData(&text));
-	if (msFatalTrap != NULL) msFatalTrap();
-	exit(1);
-}
-
-_Noreturn void msRaiseIndexNotInteger(double val) {
-	msString text = msNumberToString(val);
-	msErrorf("Error: index %.*s is not an integer\n", (int)msStrLen(text), msStrData(&text));
-	if (msFatalTrap != NULL) msFatalTrap();
-	exit(1);
-}
-
-_Noreturn void msRaiseRangeErrorU64(uint64_t val, int64_t lo, int64_t hi) {
-	msErrorf("Error: value %llu not in range %lld .. %lld\n",
-		(unsigned long long)val, (long long)lo, (long long)hi);
-	if (msFatalTrap != NULL) msFatalTrap();
-	exit(1);
-}
-
-_Noreturn void msRaiseVariantError(int64_t tag, int64_t expected) {
-	msErrorf("Error: invalid union conversion: value holds member %lld, target expects %lld\n",
-		(long long)tag, (long long)expected);
-	if (msFatalTrap != NULL) msFatalTrap();
-	exit(1);
-}
-
-_Noreturn void msRaiseStrLitError(msString s, msString target) {
-	msErrorf("Error: invalid union conversion: \"%.*s\" is not %.*s\n", (int)msStrLen(s), msStrData(&s),
-		(int)msStrLen(target), msStrData(&target));
-	if (msFatalTrap != NULL) msFatalTrap();
-	exit(1);
-}
-
-msString msStrLitConv(msString s, msString members, msString target) {
-	const char* list = msStrData(&members);
-	const char* text = msStrData(&s);
-	int64_t i = 0;
-	while (i < msStrLen(members)) {
-		int64_t n = 0;
-		while (i < msStrLen(members) && list[i] != ':') {
-			n = n * 10 + (list[i] - '0');
-			i += 1;
-		}
-		i += 1;
-		if (n == msStrLen(s) && i + n <= msStrLen(members) && memcmp(list + i, text, (size_t)n) == 0) return s;
-		i += n;
-	}
-	msRaiseStrLitError(s, target);
-}
-
-_Noreturn void msRaiseNumLitError(double v, msString target) {
-	msString shown = msNumberToString(v);
-	msErrorf("Error: invalid union conversion: %.*s is not %.*s\n", (int)msStrLen(shown), msStrData(&shown),
-		(int)msStrLen(target), msStrData(&target));
-	if (msFatalTrap != NULL) msFatalTrap();
-	exit(1);
-}
-
-_Noreturn void msRaiseUnreachable(const char* text) {
-	msErrorf("Error: %s\n", text);
-	if (msFatalTrap != NULL) msFatalTrap();
-	exit(1);
-}
-
-_Noreturn void msRaiseFieldError(msString head, msString labels, int64_t tag) {
-	const char* text = msStrData(&labels);
-	int64_t start = 0;
-	int64_t seen = 0;
-	for (int64_t i = 0; i < msStrLen(labels) && seen < tag; i += 1) {
-		if (text[i] == '|') { seen += 1; start = i + 1; }
-	}
-	int64_t end = start;
-	while (end < msStrLen(labels) && text[end] != '|') end += 1;
-	if (seen < tag || tag < 0) end = start;
-	msErrorf("Error: %.*s%.*s'\n", (int)msStrLen(head), msStrData(&head),
-		(int)(end - start), text + start);
-	if (msFatalTrap != NULL) msFatalTrap();
-	exit(1);
-}
-
-_Noreturn void msMapFatal(msString msg) {
-	msErrorf("fatal error: %.*s\n",
-		(int)msStrLen(msg), msStrData(&msg));
-	if (msFatalTrap != NULL) msFatalTrap();
-	exit(2);
 }
 
 #endif /* !MSOS_BARE || !MSGC_MANUAL */

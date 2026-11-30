@@ -1,0 +1,160 @@
+when (!manual && !solana) {
+	@include("stdio.h");
+	@include("stdlib.h");
+
+	extern struct FILE;
+	extern const stderr: Ptr<FILE>;
+	extern function cFwrite(data: cstring, size: uint64, count: uint64, file: Ptr<FILE>): uint64 from "fwrite";
+	extern function cFwriteBytes(data: Ptr<uint8>, size: uint64, count: uint64, file: Ptr<FILE>): uint64 from "fwrite";
+	extern function cFputs(text: cstring, file: Ptr<FILE>): int32 from "fputs";
+	extern function cExit(code: int32): never from "exit";
+	extern function msStrLen(s: string): int64;
+	extern function msStringFromCStr(text: cstring): string;
+
+	extern let msFatalTrap: CFunction<() => void> | null;
+
+	extern struct msTypeInfo {
+		name: cstring | null;
+		displayName: cstring | null;
+	}
+
+	extern struct msRefHeader {
+		type: Ptr<msTypeInfo> | null;
+	}
+
+	extern function msHeader(p: Ptr<void>): Ptr<msRefHeader>;
+
+	function stop(text: string, code: int32): never {
+		cFwrite(text as cstring, 1, msStrLen(text) as uint64, stderr);
+		const trap = msFatalTrap;
+		if (trap != null) trap();
+		cExit(code);
+	}
+
+	function shownName(t: Readonly<Ptr<msTypeInfo>> | null): string {
+		if (t == null) return "<untyped>";
+		const shown = t.displayName ?? t.name;
+		return shown == null ? "<untyped>" : msStringFromCStr(shown);
+	}
+
+	@exportName("msRaiseRangeErrorF")
+	@codegenDecl("_Noreturn $# $#$#")
+	function raiseRangeErrorF(val: float64, lo: int64, hi: int64): never {
+		stop(`Error: value ${val} not in range ${lo} .. ${hi}\n`, 1);
+	}
+
+	@exportName("msRaiseRangeErrorFToU64")
+	@codegenDecl("_Noreturn $# $#$#")
+	function raiseRangeErrorFToU64(val: float64): never {
+		stop(`Error: value ${val} not in range 0 .. 18446744073709551615\n`, 1);
+	}
+
+	@exportName("msRaiseRangeErrorU64")
+	@codegenDecl("_Noreturn $# $#$#")
+	function raiseRangeErrorU64(val: uint64, lo: int64, hi: int64): never {
+		stop(`Error: value ${val} not in range ${lo} .. ${hi}\n`, 1);
+	}
+
+	@exportName("msRaiseIndexNotInteger")
+	@codegenDecl("_Noreturn $# $#$#")
+	function raiseIndexNotInteger(val: float64): never {
+		stop(`Error: index ${val} is not an integer\n`, 1);
+	}
+
+	@exportName("msRaiseSliceError")
+	@codegenDecl("_Noreturn $# $#$#")
+	function raiseSliceError(start: int64, end: int64, len: int64): never {
+		stop(`Error: slice ${start}..${end} out of bounds (length ${len})\n`, 1);
+	}
+
+	@exportName("msRaiseVariantError")
+	@codegenDecl("_Noreturn $# $#$#")
+	function raiseVariantError(tag: int64, expected: int64): never {
+		stop(`Error: invalid union conversion: value holds member ${tag}, target expects ${expected}\n`, 1);
+	}
+
+	@exportName("msRaiseStrLitError")
+	@codegenDecl("_Noreturn $# $#$#")
+	function raiseStrLitError(s: string, target: string): never {
+		stop(`Error: invalid union conversion: "${s}" is not ${target}\n`, 1);
+	}
+
+	@exportName("msRaiseNumLitError")
+	@codegenDecl("_Noreturn $# $#$#")
+	function raiseNumLitError(v: float64, target: string): never {
+		stop(`Error: invalid union conversion: ${v} is not ${target}\n`, 1);
+	}
+
+	@exportName("msRaiseUnreachable")
+	@codegenDecl("_Noreturn $# $#$#")
+	function raiseUnreachable(text: cstring): never {
+		stop("Error: " + msStringFromCStr(text) + "\n", 1);
+	}
+
+	@exportName("msMapFatal")
+	@codegenDecl("_Noreturn $# $#$#")
+	function mapFatal(msg: string): never {
+		stop(`fatal error: ${msg}\n`, 2);
+	}
+
+	@exportName("msRaiseObjectConversionError")
+	@codegenDecl("_Noreturn $# $#$#")
+	function raiseObjectConversionError(p: Ptr<void>, target: Readonly<Ptr<msTypeInfo>> | null): never {
+		stop(`Error: invalid object conversion: ${shownName(msHeader(p).type)} is not ${shownName(target)}\n`, 1);
+	}
+
+	@exportName("msRaiseFieldError")
+	@codegenDecl("_Noreturn $# $#$#")
+	function raiseFieldError(head: string, labels: string, tag: int64): never {
+		const text = (labels as cstring) as Ptr<uint8>;
+		const total = msStrLen(labels);
+		let start: int64 = 0;
+		let seen: int64 = 0;
+		for (let i: int64 = 0; i < total && seen < tag; i += 1) {
+			if (text[i] == 124) {
+				seen += 1;
+				start = i + 1;
+			}
+		}
+		let end = start;
+		while (end < total && text[end] != 124) end += 1;
+		if (seen < tag || tag < 0) end = start;
+		const label = end > start ? msStringFromBytes(text, start, end - start) : "";
+		stop(`Error: ${head}${label}'\n`, 1);
+	}
+
+	extern function msStringNew(data: cstring, length: int64): string;
+
+	function msStringFromBytes(text: Ptr<uint8>, start: int64, count: int64): string {
+		return msStringNew((text[start..start + count] as Ptr<uint8>) as cstring, count);
+	}
+
+	@exportName("msStrLitConv")
+	function strLitConv(s: string, members: string, target: string): string {
+		const list = (members as cstring) as Ptr<uint8>;
+		const text = (s as cstring) as Ptr<uint8>;
+		const total = msStrLen(members);
+		const length = msStrLen(s);
+		let i: int64 = 0;
+		while (i < total) {
+			let n: int64 = 0;
+			while (i < total && list[i] != 58) {
+				n = n * 10 + (list[i] as int64 - 48);
+				i += 1;
+			}
+			i += 1;
+			if (n == length && i + n <= total) {
+				let same = true;
+				for (let k: int64 = 0; k < n; k += 1) {
+					if (list[i + k] != text[k]) {
+						same = false;
+						break;
+					}
+				}
+				if (same) return s;
+			}
+			i += n;
+		}
+		raiseStrLitError(s, target);
+	}
+}
