@@ -2,7 +2,7 @@ import { ensureDir, readFile, exists, readDir } from "std/fs";
 import { hashContent } from "../../utils/contentHash";
 import { escapeP, unescapeP } from "../../checker/rowCodec";
 import { LoweredGuard, loweredTextId, loweredSourceDigest, stageTStem, publishUnitFile } from "./lowered";
-import { Node, Symbol, Type, AttachedOp } from "../../ast/node";
+import { Node, NodeKind, Symbol, Type, TypeKind, AttachedOp, ProgramData, ExportDeclData, DecoratedDeclData } from "../../ast/node";
 import { ModuleNameRoots } from "../../codegen/c/names";
 import { forEachChild } from "../../ast/visitor";
 import { env } from "std/process";
@@ -213,6 +213,7 @@ export class EmitIndex {
 	types: HashMap<string, Type[]> = new HashMap<string, Type[]>();
 	seenSyms: HashSet<Symbol> = new HashSet<Symbol>();
 	seenTypes: HashSet<Type> = new HashSet<Type>();
+	decls: HashMap<string, Symbol[]> = new HashMap<string, Symbol[]>();
 }
 
 export class EmitProbe {
@@ -268,6 +269,26 @@ function indexNode(roots: Readonly<ModuleNameRoots>, ix: EmitIndex, n: Node): vo
 	forEachChild(n, (c: Node): void => { indexNode(roots, ix, c); });
 }
 
+// The symbols of the declarations a module's program lists at its top level, which are the ones whose aliveness its text reads.
+function indexTopLevel(roots: Readonly<ModuleNameRoots>, ix: EmitIndex, program: Node): void {
+	if (program.kind != NodeKind.Program) return;
+	for (const stmt of (program.data as ProgramData).programStmts) {
+		let decl: Node | null = stmt;
+		if (decl.kind == NodeKind.ExportDecl) decl = (decl.data as ExportDeclData).exportedDecl;
+		if (decl != null && decl.kind == NodeKind.DecoratedDecl) decl = (decl.data as DecoratedDeclData).decoratedNode;
+		if (decl == null || decl.resolvedSym == null) continue;
+		let key = "";
+		try {
+			key = emitSymKeyIn(roots, decl.resolvedSym);
+		} catch (e) {
+			continue;
+		}
+		const held = ix.decls.get(key);
+		if (held == null) ix.decls.set(key, [decl.resolvedSym]);
+		else held.push(decl.resolvedSym);
+	}
+}
+
 // Every symbol and type the trees, the hook ops, the placed instances and the dispatch table of this build hold.
 export function buildEmitProbe(facts: CEmissionFacts, aliveSet: AliveSet, programs: Node[], isTestBuild: boolean, isHcr: boolean): EmitProbe {
 	const p = new EmitProbe(facts, aliveSet);
@@ -286,6 +307,14 @@ export function buildEmitProbe(facts: CEmissionFacts, aliveSet: AliveSet, progra
 	}
 	if (facts.hookOps != null) for (const k of facts.hookOps.keys()) indexSym(roots, p.all, facts.hookOps.get(k));
 	return p;
+}
+
+// The digests recorded under one key are the digests of the candidates the key names now, no more and no fewer.
+function sameSet(recorded: string[], now: string[]): boolean {
+	if (now.length == 0) return false;
+	for (const d of recorded) if (!now.includes(d)) return false;
+	for (const d of now) if (!recorded.includes(d)) return false;
+	return true;
 }
 
 function onlyIf(d: string, current: string[]): boolean {
@@ -335,15 +364,21 @@ function currentReads(p: EmitProbe, local: EmitIndex, modulePath: string, kind: 
 		return [[emitSymKeyIn(roots, custody != null ? custody : ops.get(opKeyOfTypeKey(key, AttachedOp.AttachedTrace)))]];
 	}
 	if (kind == "shape") {
-		const ts = local.types.get(key) ?? p.all.types.get(key);
-		if (ts == null) return [];
+		const found = local.types.get(key) ?? p.all.types.get(key);
+		if (found == null) return [];
+		const ts = found.filter((t: Type): boolean => t.kind != TypeKind.EnumLiteral && t.kind != TypeKind.StringLiteral && t.kind != TypeKind.BooleanLiteral && t.kind != TypeKind.NumberLiteral);
+		if (ts.length == 0) return [];
 		return [ts.map((t: Type): string => shapeReadDigest(roots, t))];
 	}
 	if (kind == "sym" || kind == "alive" || kind == "overrides" || kind == "inlineCopy" || kind == "placed" || kind == "inlineBody") {
 		const ss = local.syms.get(key) ?? p.all.syms.get(key);
 		if (ss == null) return [];
 		if (kind == "sym") return [ss.map((s: Symbol): string => symReadDigest(roots, s))];
-		if (kind == "alive") return p.aliveSet.computed ? [ss.map((s: Symbol): string => aliveSetHasSym(p.aliveSet, s) ? "1" : "0")] : [];
+		if (kind == "alive") {
+			if (!p.aliveSet.computed) return [];
+			const own = local.decls.get(key);
+			return [(own != null ? own : ss).map((s: Symbol): string => aliveSetHasSym(p.aliveSet, s) ? "1" : "0")];
+		}
 		if (kind == "overrides") {
 			if (f.dispatchOverrides == null) throw new Error("internal: the dispatch table is not ready when an emitted record's reads are probed");
 			const d = f.dispatchOverrides;
@@ -369,13 +404,38 @@ export function emittedHit(p: EmitProbe, rec: EmittedRecord, modulePath: string,
 	if (rec.reason != "") return `record: ${rec.reason}`;
 	if (!rec.readsRecorded) return "record: reads were not recorded";
 	const local = new EmitIndex();
-	indexNode(p.facts.moduleNameRoots!, local, program);
-	for (const row of rec.reads) {
-		const cols = row.split("\t");
-		const lists = currentReads(p, local, modulePath, cols[0], cols[1]);
+	const roots = p.facts.moduleNameRoots!;
+	indexNode(roots, local, program);
+	indexTopLevel(roots, local, program);
+	if (p.facts.placedInstances != null) {
+		const reached: Symbol[] = [];
+		for (const s of local.seenSyms) reached.push(s);
+		for (const s of reached) indexSym(roots, local, placedInstanceOf(p.facts.placedInstances, s));
+	}
+	let at = 0;
+	while (at < rec.reads.length) {
+		const first = rec.reads[at].split("\t");
+		const recorded: string[] = [];
+		let stop = at;
+		while (stop < rec.reads.length) {
+			const cols = rec.reads[stop].split("\t");
+			if (cols[0] != first[0] || cols[1] != first[1]) break;
+			if (!recorded.includes(cols[2])) recorded.push(cols[2]);
+			stop += 1;
+		}
+		at = stop;
+		const lists = currentReads(p, local, modulePath, first[0], first[1]);
 		let green = false;
-		for (const list of lists) if (onlyIf(cols[2], list)) green = true;
-		if (!green) return `${cols[0]} ${cols[1]}: recorded ${cols[2]}, now ${lists.length == 0 ? "unresolved" : lists.map((l: string[]): string => l.join(" / ")).join(" or ")}`;
+		if (lists.length == 1) green = sameSet(recorded, lists[0]);
+		else if (lists.length > 1) {
+			green = true;
+			for (const d of recorded) {
+				let found = false;
+				for (const list of lists) if (onlyIf(d, list)) found = true;
+				if (!found) green = false;
+			}
+		}
+		if (!green) return `${first[0]} ${first[1]}: recorded ${recorded.join(" / ")}, now ${lists.length == 0 ? "unresolved" : lists.map((l: string[]): string => l.join(" / ")).join(" or ")}`;
 	}
 	return "";
 }
