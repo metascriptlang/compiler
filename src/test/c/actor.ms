@@ -205,6 +205,33 @@ test "E2E C: a view operand of an actor message from a task is still refused" {
 	assert !sent.ok && sent.error.contains("fire-and-forget actor call would share a plain reference"), "a SEND of a view";
 }
 
+test "E2E C: a view an actor lends to an async function that holds it across its await is refused at the lending call" {
+	const src = `
+import { sleepAsync } from "std/core/promise";
+interface Route { name: string; handler: Sendable<(r: Route) => int32>; }
+interface Table { routes: Route[]; }
+async function pick(table: Readonly<Table>, i: int32): Promise<int32> {
+	const route = table.routes[i];
+	await sleepAsync(1);
+	return route.name.length;
+}
+actor Worker {
+	run(table: Readonly<Table>): int32 { return await pick(table, 0); }
+	count(table: Readonly<Table>): int32 { return table.routes.length; }
+}
+async function main(): Promise<void> {
+	const table: Table = { routes: [] };
+	table.routes.push({ name: "socket", handler: (r: Route): int32 => 1 });
+	console.log(await new Worker().METHOD_NAME(table));
+}
+await main();
+`;
+	const held = compileToC(src.replace("METHOD_NAME", "run"));
+	assert !held.ok && held.error.contains("actor method 'run' keeps its parameter 'table': it passes it to 'pick', whose parameter 'table' is held in the frame it suspends in"), "the lent table reaches pick's frame";
+	const read = compileToC(src.replace("METHOD_NAME", "count"));
+	assert read.ok, "a method that only reads the lent table still builds";
+}
+
 test "E2E C: E24 — compound assignment in spawn thunk fails" {
 	const src = `
 actor W {
