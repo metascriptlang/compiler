@@ -8,6 +8,7 @@
 
 import { Buffer } from "std/core/buffer";
 import { rawBuffer } from "std/core/buffer/bytes";
+import { CSize } from "std/ffi/cTypes";
 
 
 @include("errno.h");
@@ -29,7 +30,6 @@ extern function cRealloc(p: Ptr<uint8>, size: uint64): Ptr<uint8> | null from "r
 extern function cFree(p: Ptr<uint8>): void from "free";
 extern function cMemmove(to: Ptr<uint8>, from: Ptr<uint8>, size: uint64): Ptr<uint8> from "memmove";
 extern type CChar: uint8 from "char";
-extern type CSize: uint64 from "size_t";
 extern function cGetline(ref line: Ptr<CChar>, ref cap: CSize, file: Ptr<FILE>): int64 from "getline";
 extern function msStringNew(data: cstring, length: int64): string;
 

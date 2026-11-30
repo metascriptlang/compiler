@@ -4,6 +4,7 @@
 @include("string.h");
 
 import { env } from "../process";
+import { CSize } from "std/ffi/cTypes";
 
 extern type CChar: uint8 from "char";
 
@@ -200,7 +201,6 @@ when (windows) {
 
 		extern struct Timeval from "struct timeval" { tv_sec: int64; }
 		extern struct VmStatistics from "vm_statistics64_data_t" { free_count: uint32; }
-		extern type CSize: uint64 from "size_t";
 
 		extern const CTL_HW: int32;
 		extern const HW_MEMSIZE: int32;

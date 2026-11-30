@@ -20,10 +20,10 @@ import {
 	compressError,
 } from "./errors";
 import { growUninit, keep } from "./outputQueue";
+import { CSize } from "std/ffi/cTypes";
 
 export { CompressFormat, CompressError, CompressErrorKind } from "./errors";
 
-extern type CSize: uint64 from "size_t";
 extern struct Inflater from "tinfl_decompressor" {
 	m_state: uint32;
 }
