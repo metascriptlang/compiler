@@ -3236,13 +3236,15 @@ same name. On JS the declaration and every reader take the name too, as for a fu
 On a module-level `struct` the same attribute names its C type: `@exportName("corpusExportedPair") export struct Pair { tag: uint8; big: int64; }` emits `typedef struct corpusExportedPair corpusExportedPair;` and one definition with the fields in declaration order under their own names, in every module that uses the type, so C code that declares the same layout by that name reads and writes the same bytes. Refused at the declaration, each naming the case: a generic struct, an extern struct (a header defines its layout), a field C would rename (`register`), a class, interface or local struct, and a C name another `@exportName` struct, function or let also takes (reported by the codegen of the struct's module). A name a C header defines is refused by the C toolchain instead. A kept C header must not define the same type name in a unit that includes emitted C, so a type whose layout kept C reads stays an `extern struct` over its header.
 
 On a module-level `const` of static data (numbers, booleans, strings, and structs or sized arrays of them written as a
-literal, and in a struct field a plain function pointer or `CFunction<F> | null` given as a function name or `null`) the
+literal, and in a struct field a plain function pointer or `CFunction<F> | null` given as a function name or `null`, or a `cstring` given as a string literal) the
 name is a C `const` definition with a braced initializer: `@exportName("corpusInfoTable") const info: corpusInfo = { weight: 7, hook: triple, other: triple, big: 5000000000 };`
 emits `MS_LIB_EXPORT const corpusInfo corpusInfoTable = { .weight = 7, .hook = triple__…, … };` and a reader in another
 module declares it `extern const`. When the type is a header's struct, C declares the same symbol with its own
-`extern const` and the two agree (corpus `exportedConst`, c and danger). A sized array is emitted as the wrapper struct
-every MetaScript sized array is, not as a C array, so a C declaration `extern const T name[N]` in the same translation
-unit conflicts with it: such a table has no exported form yet. A const whose value is computed is refused
+`extern const` and the two agree (corpus `exportedConst`, c and danger). A sized array is the one place an exported
+const is a plain C array, `const T name[N] = { … };` with `extern const T name[N];` in every reader, so a header's own
+`extern const corpusRow corpusRows[3];` agrees with it; MetaScript reads it through a cast to the sized-array struct
+that has the same bytes. A `cstring` field takes a string literal and is written as the C literal (`.name = "Error"`).
+A const whose value is computed is refused
 (`@exportName on the const 'doubled' needs data a C definition can hold`), where `let` runs it at start.
 
 Over a declaration list the bare form names every variable after itself, and a given name is
