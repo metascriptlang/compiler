@@ -4836,15 +4836,22 @@ resetLiftedOps();
 		const inst = routed == null || routed.every(instanceIsKeyable) ? loweredSourceDigest(instancesFingerprint(session, routed)) : "unkeyed";
 		return `${loweredSourceDigest(cm.source)}|${loweredSourceDigest(loweredTreeText(cm.program))}|${inst}|${asyncBodies.has(cm.modPath) ? "a" : "s"}`;
 	};
-	const unitKeyTextOf = (cm: { program: Node, ctx: CheckerContext, modPath: string, source: string }, closure: HashSet<string>): string => {
+	const unitKeyTextOf = (cm: { program: Node, ctx: CheckerContext, modPath: string, source: string }, closure: HashSet<string>, ifMemo: HashMap<string, string> | null = null, ownFp: string = ""): string => {
 		const fps = new HashMap<string, string>();
 		const ifs = new HashMap<string, string>();
 		const order: string[] = [];
 		for (const at of lowerOrder) {
 			const other = checkedMods[at];
 			order.push(other.modPath);
-			if (other.modPath == cm.modPath) fps.set(other.modPath, ownUnitFp(other));
-			else if (closure.has(other.modPath)) ifs.set(other.modPath, loweredSourceDigest(ifaceDigest(other.ctx)));
+			if (other.modPath == cm.modPath) fps.set(other.modPath, ownFp != "" ? ownFp : ownUnitFp(other));
+			else if (closure.has(other.modPath)) {
+				if (ifMemo != null && ifMemo.has(other.modPath)) ifs.set(other.modPath, ifMemo.get(other.modPath)!);
+				else {
+					const digest = loweredSourceDigest(ifaceDigest(other.ctx));
+					if (ifMemo != null) ifMemo.set(other.modPath, digest);
+					ifs.set(other.modPath, digest);
+				}
+			}
 		}
 		return unitKeyText(cm.modPath, order, fps, ifs, closure);
 	};
@@ -5303,10 +5310,31 @@ resetLiftedOps();
 
 	flowStop("b.raises", fRaises);
 	const emittedKeys = new HashMap<string, string>();
+	const writeIfaceMemo = new HashMap<string, string>();
+	const writeKeys = new HashMap<string, string>();
+	const writeKeyOf = (cm: { program: Node, ctx: CheckerContext, modPath: string, source: string }, closure: HashSet<string>): string => {
+		if (rw != null) return rw.keys.get(cm.modPath) ?? "";
+		if (writeKeys.has(cm.modPath)) return writeKeys.get(cm.modPath)!;
+		const fFp = flowStart();
+		const fp = ownUnitFp(cm);
+		flowStop("b.aUnits.keys.fp", fFp);
+		if (fp.includes("unkeyed")) {
+			writeKeys.set(cm.modPath, "");
+			return "";
+		}
+		const fText = flowStart();
+		const text = unitKeyTextOf(cm, closure, writeIfaceMemo, fp);
+		flowStop("b.aUnits.keys.text", fText);
+		const fDigest = flowStart();
+		const key = loweredSourceDigest(text);
+		flowStop("b.aUnits.keys.digest", fDigest);
+		writeKeys.set(cm.modPath, key);
+		return key;
+	};
 	if (emittedMode() != "" && !session.keep && !opts.isHcr && (unitsMode == "rw" || unitsMode == "write")) {
 		for (const st of staged) {
 			const cm = checkedMods[st.at];
-			const key = rw != null ? rw.keys.get(cm.modPath) ?? "" : (ownUnitFp(cm).includes("unkeyed") ? "" : loweredSourceDigest(unitKeyTextOf(cm, st.job.opClosure)));
+			const key = writeKeyOf(cm, st.job.opClosure);
 			if (key != "") emittedKeys.set(cm.modPath, key);
 		}
 	}
@@ -5316,7 +5344,7 @@ resetLiftedOps();
 		const fAKeys = flowStart();
 		for (const st of staged) {
 			const cm = checkedMods[st.at];
-			const key = rw != null ? rw.keys.get(cm.modPath) ?? "" : (ownUnitFp(cm).includes("unkeyed") ? "" : loweredSourceDigest(unitKeyTextOf(cm, st.job.opClosure)));
+			const key = writeKeyOf(cm, st.job.opClosure);
 			if (key == "") continue;
 			const m = new LoweredAToWrite();
 			m.modPath = cm.modPath;
