@@ -98,11 +98,11 @@ export function stringToBytes(s: string): uint8[] {
 	return out;
 }
 
-extern function wireBytes(arr: uint8[]): Ptr<uint8> from "msBufferData";
 extern function msStringNew(data: cstring, length: int64): string;
 
 export function bytesToString(arr: uint8[]): string {
-	return msStringNew(wireBytes(arr) as cstring, arr.length as int64);
+	if (arr.length == 0) return "";
+	return msStringNew(((arr as Span<uint8>) as Ptr<uint8>) as cstring, arr.length as int64);
 }
 
 // ===== Stream =====

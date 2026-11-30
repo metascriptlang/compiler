@@ -5,6 +5,8 @@
 @include("src/test/crypto/oracle/tls/tls.h");
 @compile("src/test/crypto/oracle/tls/tls.c");
 
+import "std/core/buffer/fromC";
+
 // Include paths
 @passC("-Ivendor/mbedtls/include");
 @passC("-Ivendor/mbedtls/library");
