@@ -8,9 +8,10 @@ import {
 	UnitOut, UnitIn,
 	begin, end, putInt, putText, putIntList, putNode,
 	row, close, getI32, getCount, getText, getIntList, getNode,
+	publishRows, checkedRowPayload,
 } from "../../checker/stdUnit";
 import { flowStart, flowStop, flowTally } from "../flows";
-import { writeFile, ensureDir, readFile, rename, exists } from "std/fs";
+import { ensureDir, readFile, exists } from "std/fs";
 import { sha256 } from "std/crypto/sha256";
 import { hashContent } from "../../utils/contentHash";
 import { PublishedOffers } from "../../transform/lowering/iterInline";
@@ -26,8 +27,8 @@ import { ctorVariantRoutines } from "../../checker/ctorRoutine";
 import { forwardTablesPending } from "../../checker/resolvePass";
 import { linkFlags, linkObjects } from "../../utils/linkState";
 
-const LOWERED_MAGIC = "MSLW1";
-const LOWERED_T_MAGIC = "MSLT1";
+const LOWERED_MAGIC = "MSLW2";
+const LOWERED_T_MAGIC = "MSLT2";
 
 export function loweredRoundTripOn(): boolean {
 	return env.get("MSC_LOWER_ROUNDTRIP") == "1";
@@ -733,8 +734,7 @@ export function writeLoweredUnits(dir: string, mods: LoweredToWrite[], config: s
 		guard.config = config;
 		guard.compiler = compiler;
 		const text = encodeLowered(m.modPath, m.tree, m.ctx, reg, m.pub, guard);
-		const wrote = writeFile(unitFile(dir, m.modPath), text);
-		if (!wrote.ok) throw new Error(`internal: the lowered unit of ${m.modPath} cannot be written`);
+		if (!publishRows(unitFile(dir, m.modPath), text)) throw new Error(`internal: the lowered unit of ${m.modPath} cannot be written`);
 		bytes += text.length;
 	}
 	return `lowered units written: ${mods.length} modules, ${bytes} bytes, ${Math.round(performance.now() - t0)}ms`;
@@ -821,7 +821,9 @@ function openUnit(dir: string, m: LoweredToLoad, config: string, compiler: strin
 	const modPath = m.modPath;
 	const file = readFile(unitFile(dir, modPath));
 	if (!file.ok) throw new Error(`internal: lowered unit of ${modPath} is missing from ${dir}`);
-	const text = file.value;
+	const sealed = checkedRowPayload(file.value);
+	if (sealed == null) throw new Error(`internal: lowered unit of ${modPath} fails its payload checksum`);
+	const text = sealed;
 	const expected = new LoweredGuard();
 	expected.source = loweredSourceDigest(m.rawSource);
 	expected.config = config;
@@ -1234,7 +1236,12 @@ export function probeStageT(dir: string, modPath: string, expected: LoweredGuard
 		probe.reason = "unreadable";
 		return probe;
 	}
-	const text = read.value;
+	const sealed = checkedRowPayload(read.value);
+	if (sealed == null) {
+		probe.reason = "payload checksum";
+		return probe;
+	}
+	const text = sealed;
 	const want = [LOWERED_T_MAGIC, `K\t${escapeP(modPath)}`, `G\tsource\t${expected.source}`, `G\tconfig\t${escapeP(expected.config)}`, `G\tcompiler\t${escapeP(expected.compiler)}`, `G\tkey\t${expected.key}`];
 	const which = ["format", "module path", "module source", "config", "compiler", "key"];
 	let at = 0;
@@ -1301,9 +1308,7 @@ export function writeStageT(dir: string, modPath: string, key: string, text: str
 	const made = ensureDir(dir);
 	if (!made.ok) throw new Error(`internal: the lowered unit directory ${dir} cannot be made`);
 	const file = stageTFile(dir, modPath, key);
-	const part = `${file}.${hashContent(text)}.tmp`;
-	if (!writeFile(part, text).ok) throw new Error(`internal: the lowered unit of ${modPath} cannot be written`);
-	if (!rename(part, file).ok) throw new Error(`internal: the lowered unit of ${modPath} cannot be put in place`);
+	if (!publishRows(file, text)) throw new Error(`internal: the lowered unit of ${modPath} cannot be written`);
 }
 
 // The operations the checker made, which no checked tree names, so a unit that declares one finds the symbol the rest of the build holds.
