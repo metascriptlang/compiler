@@ -45,7 +45,7 @@ import { peelTransparentInstance, PEEL_MAX_DEPTH, isMaybeType, unwrapMaybeType, 
 import { readonlyDataConstBinding } from "../../checker/constFold";
 import { nodeHasPositionalNew } from "./newExprLower";
 import { armReadsItsOwnValue, parkArmSources } from "./armTemps";
-import { moveDoWhileTestIntoBody, wrapElseIfWhen } from "./jumpRetarget";
+import { moveDoWhileTestIntoBody, moveWhileTestIntoBody, wrapElseIfWhen } from "./jumpRetarget";
 import { isLowerableSpreadLiteral, beginSpreadLiteral, expandSpreadElement, endSpreadLiteral } from "../desugar/arraySpreadLower";
 import { spreadStructOf, expandObjectSpread } from "../desugar/objectSpreadLower";
 import { needsIntegerCompoundRewrite, needsIntegerUpdateRewrite, cloneIfPure } from "../coercion/intArithJS";
@@ -836,11 +836,7 @@ function expandWhileCond(stmt: Node, ctx: TransformContext): Node[] {
 	const pre: Node[] = [];
 	const cond = hoistRaisingCalls(wd.whileCondition, pre, ctx);
 	if (pre.length == 0) return [stmt];
-	const loc = stmt.location;
-	pre.push(makeIf(makeUnary("!", cond, loc), makeBlock([makeBreak(loc)], loc), null as unknown as Node, loc));
-	for (const s of extractBodyStmts(wd.whileBody)) { pre.push(s); }
-	wd.whileCondition = makeBool(true, loc);
-	wd.whileBody = makeBlock(pre, loc);
+	moveWhileTestIntoBody(stmt, pre, cond);
 	return [stmt];
 }
 

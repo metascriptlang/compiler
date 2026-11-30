@@ -27,7 +27,7 @@ import {
 } from "../transform/util";
 import { RcInfo, RcKind, isFreshExpr, noRcInfo } from "./classify";
 import {
-	DrcContext, DrcScope, noSym,
+	DrcContext, DrcScope, VarInfo, noSym,
 	createDrcContext, pushScope, popScope, currentScope, scopeDepth,
 	registerVar, markUninitialized, recordMove, recordMoveInContext, wasMovedInScope, varMovedInContext, clearMoveInContext, findVarInfo, findVarInfoInContext, findVarInfoInFunction, testVarSym, BorrowRead,
 	setNeedsTryAll, addPending, hasPending, clearPendingForVar, symListHas, symListAdd,
@@ -1230,17 +1230,19 @@ function processConditional(node: Node, dctx: DrcContext, mode: DrcMode, perBran
 	const resultType = node.nodeType;
 	const tmpSym = freshTempSym(dctx.ctx, "cond", resultType);
 	const tmpName = tmpSym.name;
-	const tmpDecl = makeVarDecl(tmpName, null as unknown as Node, DeclKind.Let, loc);
+	const rcInfo = classifyRc(resultType, dctx);
+	const keptAcrossTests = rcInfo.needsCleanup && currentScope(dctx) == loopTestScope;
+	const tmpDecl = makeVarDecl(tmpName, keptAcrossTests ? makeNull(loc) : null as unknown as Node, DeclKind.Let, loc);
 	tmpDecl.nodeType = resultType;
 	tmpDecl.resolvedSym = tmpSym;
-	addPre(dctx, tmpDecl);
+	if (keptAcrossTests) loopTestDecls.push(tmpDecl);
+	else addPre(dctx, tmpDecl);
 	// Reference parity (processScopeExpr): register VarInfo for the temp so that
 	// processAssignment inside each branch can find it and emit proper RC ops
 	// (copy/move). Without this, the branch assignment `$cond = src.field`
 	// falls through processAssignment (no resolvedSym, no VarInfo → no copy).
-	const rcInfo = classifyRc(resultType, dctx);
 	registerVar(dctx, rcInfo, false, tmpSym);
-	markUninitialized(dctx, tmpSym);
+	if (!keptAcrossTests) markUninitialized(dctx, tmpSym);
 	// Reference parity: push/pop scope for each branch isolates preStmts/pendingStmts
 	const thenProcessed = processBranchAssign(tmpSym, resultType!, cd.ternaryConsequent, dctx, loc);
 	const elseProcessed = processBranchAssign(tmpSym, resultType!, cd.ternaryAlternate, dctx, loc);
@@ -2435,6 +2437,8 @@ function processVarDecl(stmt: Node, idx: number, stmts: Node[], dctx: DrcContext
 	// Cursor variables borrow — no move/copy on initializer (source stays alive)
 	if (isCursor) return stmt;
 
+	if (varSym != null && currentScope(dctx) == loopTestScope && !hasFlag(varSym, SymbolFlag.AwaitHandle)) return storeLoopTestDecl(stmt, varSym, varType, dctx, loc);
+
 	// Phase D: first-write optimization — `let x;` without initializer is uninitialized
 	if (d.initializer == null) {
 		markUninitialized(dctx, varSym);
@@ -2455,6 +2459,21 @@ function processVarDecl(stmt: Node, idx: number, stmts: Node[], dctx: DrcContext
 	const destNode = makeIdentResolved(varSym, loc);
 	destNode.nodeType = varType;
 	return moveOrCopy(stmt, destNode, init, rcInfo, MOC_IS_DECL, idx, stmts, dctx, loc);
+}
+
+// A declaration in a loop's test, as the variable declared empty ahead of the loop and a store over the value
+// the last test left in it.
+function storeLoopTestDecl(stmt: Node, sym: Symbol, t: Type, dctx: DrcContext, loc: SourceLocation): Node {
+	const d = stmt.data as VariableDeclData;
+	const ahead = makeVarDecl(d.declName, makeNull(loc), DeclKind.Let, loc);
+	ahead.nodeType = t;
+	ahead.resolvedSym = sym;
+	loopTestDecls.push(ahead);
+	if (d.initializer == null || d.initializer.kind == NodeKind.NullLiteral) return makeBlock([], loc);
+	const dest = makeIdentResolved(sym, loc);
+	dest.nodeType = t;
+	const store = makeExprStmt(makeAssign(dest, d.initializer, loc), loc);
+	return processAssignment(store, -1, [store], dctx, loc);
 }
 
 // ===== Expression Statement (assignments + discarded calls) =====
@@ -2990,10 +3009,106 @@ function condBecomesStatements(n: Node, dctx: DrcContext): boolean {
 	return found;
 }
 
+// The scope around the loop whose moved-in test is being walked, and the declarations it puts ahead of the loop.
+let loopTestScope: DrcScope | null = null;
+let loopTestDecls: Node[] = [];
+
+function movedInTestEnd(body: Node): int32 {
+	if (body == null || body.kind != NodeKind.BlockStmt) return -1;
+	const stmts = (body.data as BlockStmtData).statements;
+	for (let i = 0; i < stmts.length; i += 1) {
+		if (stmts[i].kind == NodeKind.IfStmt && (stmts[i].data as IfStmtData).endsLoopTest) return i;
+	}
+	return -1;
+}
+
+// A loop evaluates its test once per iteration into the same temporaries, which belong to the scope around the
+// loop: each evaluation builds the new value, destroys the one the last test left and stores the new one, and
+// the scope destroys the last value where the loop ends (NIM-REF AN-4).
 function processWhile(stmt: Node, dctx: DrcContext, loc: SourceLocation): Node {
 	const d = stmt.data as WhileStmtData;
-	d.whileBody = processBlockBody(d.whileBody, dctx, true, false, loc);
-	return stmt;
+	const testEnd = movedInTestEnd(d.whileBody);
+	if (testEnd < 0) {
+		d.whileBody = processBlockBody(d.whileBody, dctx, true, false, loc);
+		return stmt;
+	}
+	const stmts = (d.whileBody.data as BlockStmtData).statements;
+	pushScope(dctx, true, false);
+	const scope = currentScope(dctx);
+	const outerScope = loopTestScope;
+	const outerDecls = loopTestDecls;
+	loopTestScope = scope;
+	loopTestDecls = [];
+	const walked = processStmtList(stmts.slice(0, testEnd + 1), dctx, loc);
+	const around = loopTestDecls;
+	loopTestScope = outerScope;
+	loopTestDecls = outerDecls;
+	const test: Node[] = [];
+	hoistScopeVars(walked, scope, around, test, loc);
+	const body = storeOverLastTest(test, scope, dctx, loc);
+	body.push(processBlockBody(makeBlock(stmts.slice(testEnd + 1), loc), dctx, true, false, loc));
+	popScope(dctx);
+	d.whileBody = makeBlock(body, loc);
+	if (around.length == 0 && scope.varsToCleanup.length == 0) return stmt;
+	around.push(stmt);
+	return makeBlock(assembleScope(around, generateCleanup(scope, loc), scope, loc), loc);
+}
+
+// Every first store into a variable of `scope` among `stmts`, and in the arms that share their scope, as a
+// store over the value the last test left there.
+function storeOverLastTest(stmts: Node[], scope: DrcScope, dctx: DrcContext, loc: SourceLocation): Node[] {
+	const out: Node[] = [];
+	for (const s of stmts) {
+		if (s.kind == NodeKind.BlockStmt) {
+			out.push(makeBlock(storeOverLastTest((s.data as BlockStmtData).statements, scope, dctx, loc), loc));
+			continue;
+		}
+		if (s.kind == NodeKind.IfStmt) {
+			storeOverLastTestInArms(s, scope, dctx, loc);
+			out.push(s);
+			continue;
+		}
+		const vi = firstStoreTarget(s, scope);
+		if (vi == null) {
+			out.push(s);
+			continue;
+		}
+		const asg = (s.data as ExprStmtData).expr.data as BinaryExprData;
+		const t = asg.left.nodeType != null ? asg.left.nodeType : vi.sym.symbolType;
+		const nextSym = freshTempSym(dctx.ctx, "next", t);
+		const next = makeVarDecl(nextSym.name, asg.right, DeclKind.Const, loc);
+		next.nodeType = t;
+		next.resolvedSym = nextSym;
+		const nextRef = makeIdentResolved(nextSym, loc);
+		nextRef.nodeType = t;
+		asg.right = nextRef;
+		out.push(next);
+		out.push(makeDestroyCall(vi.sym, vi.rcInfo, loc));
+		out.push(s);
+	}
+	return out;
+}
+
+function storeOverLastTestInArms(ifStmt: Node, scope: DrcScope, dctx: DrcContext, loc: SourceLocation): void {
+	const d = ifStmt.data as IfStmtData;
+	if (d.consequent != null && d.consequent.kind == NodeKind.BlockStmt) {
+		d.consequent = makeBlock(storeOverLastTest((d.consequent.data as BlockStmtData).statements, scope, dctx, loc), loc);
+	}
+	if (d.alternate == null) return;
+	if (d.alternate.kind == NodeKind.IfStmt) storeOverLastTestInArms(d.alternate, scope, dctx, loc);
+	else if (d.alternate.kind == NodeKind.BlockStmt) {
+		d.alternate = makeBlock(storeOverLastTest((d.alternate.data as BlockStmtData).statements, scope, dctx, loc), loc);
+	}
+}
+
+function firstStoreTarget(s: Node, scope: DrcScope): VarInfo | null {
+	if (s.kind != NodeKind.ExprStmt) return null;
+	const e = (s.data as ExprStmtData).expr;
+	if (e == null || e.kind != NodeKind.BinaryExpr || !e.flags.has(NodeFlag.FirstWrite)) return null;
+	const bd = e.data as BinaryExprData;
+	if (bd.operator != "=" || bd.left.kind != NodeKind.Identifier) return null;
+	const vi = findVarInfo(scope, bd.left.resolvedSym);
+	return vi != null && vi.rcInfo.needsCleanup && !vi.isCursor ? vi : null;
 }
 
 function processFor(stmt: Node, dctx: DrcContext, loc: SourceLocation): Node {

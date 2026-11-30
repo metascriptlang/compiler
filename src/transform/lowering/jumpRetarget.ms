@@ -122,7 +122,9 @@ export function moveDoWhileTestIntoBody(stmt: Node, pre: Node[], cond: Node, ctx
 export function moveWhileTestIntoBody(stmt: Node, pre: Node[], cond: Node): void {
 	const wd = stmt.data as WhileStmtData;
 	const loc = stmt.location;
-	pre.push(makeIf(makeUnary("!", cond, loc), makeBlock([makeBreak(loc)], loc), null as unknown as Node, loc));
+	const exit = makeIf(makeUnary("!", cond, loc), makeBlock([makeBreak(loc)], loc), null as unknown as Node, loc);
+	(exit.data as IfStmtData).endsLoopTest = true;
+	pre.push(exit);
 	for (const s of extractBodyStmts(wd.whileBody)) pre.push(s);
 	wd.whileCondition = makeBool(true, loc);
 	wd.whileBody = makeBlock(pre, loc);
