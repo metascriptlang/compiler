@@ -30,36 +30,6 @@ msActor* msActorCurrentNoHoist(void) { return msCurrentActor; }
 MS_THREAD_LOCAL int msMySchedulerID = -1;
 MS_TLS_PUBLISH(msMySchedulerID)
 
-/* The scheduler an actor made outside any actor is placed on while a spawn job runs: the job's
- * origin. NONE outside a job. Only these functions touch it. */
-static MS_THREAD_LOCAL int32_t placeOrigin = MS_PLACE_NONE;
-
-int32_t msPlaceOrigin(void) { return placeOrigin; }
-
-/* The origin a job submitted here carries: the creating actor's scheduler, else the origin of
- * the job or callback running here, else the scheduler this thread owns (the loop thread owns 0).
- * A thread the runtime did not start has none, and the actor its job creates aborts by name. */
-int32_t msPlaceCapture(void) {
-    msActor* a = msCurrentActor;
-    if (a != NULL) return a->schedulerID;
-    if (placeOrigin != MS_PLACE_NONE) return placeOrigin;
-    if (msMySchedulerID >= 0) return msMySchedulerID;
-    return msIsLoopThread() ? 0 : MS_PLACE_FOREIGN;
-}
-
-int32_t msPlaceEnter(int32_t origin) {
-    int32_t prev = placeOrigin;
-    placeOrigin = origin;
-    return prev;
-}
-
-/* A spare keeps the origin of the last job it ran: its loop callbacks after a job place like that
- * job's actors instead of aborting, and a spare runs only work submitted by a started thread. */
-void msPlaceLeave(int32_t prev) {
-    if (prev == MS_PLACE_NONE && msIsPoolWorker && msMySchedulerID < 0) return;
-    placeOrigin = prev;
-}
-
 /* Fixed-size scheduler registry. msSchedulerCount is bumped to
  * `pool.workerCount + 1` on first actor registration, then immutable. */
 msSchedActors msSchedulers[MS_MAX_SCHEDULERS];

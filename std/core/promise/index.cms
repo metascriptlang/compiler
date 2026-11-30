@@ -13,6 +13,9 @@ when (!bare && !solana) {
 when (!windows && !bare && !solana) {
 	@compile("runtime/fs/posix.c");
 }
+when (!bare && !solana && !wasm && !emcc) {
+	import "../actor/place";
+}
 when (drc && !bare && !solana) {
 	import "./combinator";
 	import "./moduleEval";

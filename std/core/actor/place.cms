@@ -1,0 +1,42 @@
+when (!bare && !solana && !wasm && !emcc) {
+	@include("runtime/actor/actor.h");
+
+	extern struct msActor { schedulerID: int32; }
+	@threadLocal extern let msCurrentActor: Ptr<msActor> | null;
+	@threadLocal extern let msMySchedulerID: int32;
+	@threadLocal extern let msIsPoolWorker: boolean;
+	extern const placeNone: int32 from "MS_PLACE_NONE";
+	extern const placeForeign: int32 from "MS_PLACE_FOREIGN";
+	extern function msIsLoopThread(): boolean;
+
+	// Zero when a thread starts, so the slot holds the origin plus one and zero means placeNone.
+	@threadLocal let originPlusOne: int32;
+
+	@exportName("msPlaceOrigin")
+	function placeOrigin(): int32 {
+		return originPlusOne - 1;
+	}
+
+	@exportName("msPlaceCapture")
+	function placeCapture(): int32 {
+		const a = msCurrentActor;
+		if (a != null) return a.schedulerID;
+		const origin = originPlusOne - 1;
+		if (origin != placeNone) return origin;
+		if (msMySchedulerID >= 0) return msMySchedulerID;
+		return msIsLoopThread() ? 0 : placeForeign;
+	}
+
+	@exportName("msPlaceEnter")
+	function placeEnter(origin: int32): int32 {
+		const prev = originPlusOne - 1;
+		originPlusOne = origin + 1;
+		return prev;
+	}
+
+	@exportName("msPlaceLeave")
+	function placeLeave(prev: int32): void {
+		if (prev == placeNone && msIsPoolWorker && msMySchedulerID < 0) return;
+		originPlusOne = prev + 1;
+	}
+}
