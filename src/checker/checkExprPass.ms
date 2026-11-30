@@ -3172,33 +3172,59 @@ function ownKeysOfStringMap(ctx: CheckerContext, written: Type, operand: Node, e
 	return own;
 }
 
-function literalMemberBody(literal: Node): Type | null {
-	let t = skipModifier(literal.nodeType);
+function unwrapLiteralContext(context: Type | null): Type | null {
+	let t = skipModifier(context);
 	if (t == null) return null;
 	const pointee = t.kind == TypeKind.Union ? unwrapRefNullUnion(t) : null;
 	if (pointee != null) t = pointee;
 	if (isMaybeType(t) && t.typeReturn != null) t = t.typeReturn;
-	t = peelToStructOrUnion(t);
-	if (t != null && t.kind == TypeKind.Union && literal.variantSlot >= 1 && literal.variantSlot <= t.typeChildren.length) t = peelToStructOrUnion(t.typeChildren[literal.variantSlot - 1]);
-	return t != null && t.kind == TypeKind.Struct && t.typeNames != null ? t : null;
+	return t;
 }
 
-// A literal under `satisfies` takes no default for a member it leaves out, so each member the checked literal
-// lacks, an optional one and a class initializer (already pushed into the literal's keys) aside, is refused.
-function refuseOmittedMembers(ctx: CheckerContext, expr: Node): void {
+function literalMember(literal: Node, context: Type | null): Type | null {
+	const t = unwrapLiteralContext(context);
+	if (t == null) return null;
+	const body = peelToStructOrUnion(t);
+	if (body == null || body.kind != TypeKind.Union) return t;
+	if (literal.variantSlot >= 1 && literal.variantSlot <= body.typeChildren.length) return body.typeChildren[literal.variantSlot - 1];
+	return unwrapLiteralContext(literal.nodeType);
+}
+
+function elementContext(context: Type | null, index: int32): Type | null {
+	let t = unwrapLiteralContext(context);
+	while (t != null && t.kind == TypeKind.Ref && t.typeReturn != null) t = t.typeReturn;
+	if (t == null) return null;
+	if (t.kind == TypeKind.Array || t.kind == TypeKind.SizedArray) return t.typeReturn;
+	return t.kind == TypeKind.Tuple && index < t.typeChildren.length ? t.typeChildren[index] : null;
+}
+
+function refuseOmittedMembers(ctx: CheckerContext, expr: Node, context: Type | null): void {
 	let literal = expr;
 	while (literal.kind == NodeKind.HiddenSubConv || literal.kind == NodeKind.HiddenStdConv) literal = (literal.data as HiddenStdConvData).convExpr;
+	if (literal.kind == NodeKind.ConditionalExpr) {
+		const branches = literal.data as ConditionalExprData;
+		refuseOmittedMembers(ctx, branches.ternaryConsequent, context);
+		refuseOmittedMembers(ctx, branches.ternaryAlternate, context);
+		return;
+	}
+	if (literal.kind == NodeKind.ArrayLiteral) {
+		const elements = (literal.data as ArrayLiteralData).elements;
+		for (let i = 0; i < elements.length; i += 1) {
+			if (elements[i].kind != NodeKind.SpreadExpr) refuseOmittedMembers(ctx, elements[i], elementContext(context, i as int32));
+		}
+		return;
+	}
 	if (literal.kind != NodeKind.ObjectLiteral) return;
 	const d = literal.data as ObjectLiteralData;
-	if (hasSpreadOrComputedKey(d.keys)) return;
-	const shape = literalMemberBody(literal);
-	if (shape != null) {
+	const member = hasSpreadOrComputedKey(d.keys) ? null : literalMember(literal, context);
+	const shape = member == null ? null : peelToStructOrUnion(member);
+	if (shape != null && shape.kind == TypeKind.Struct && shape.typeNames != null) {
 		const missing = shape.typeNames.filter((name) => !d.keys.includes(name) && (shape.optionalFields == null || !shape.optionalFields.includes(name)));
 		if (missing.length > 0) {
 			const givenTypes: Unowned<Type>[] = [];
 			for (const value of d.properties) givenTypes.push(value.nodeType ?? inferredType());
 			const given = typeDisplayName(createRef(createStruct("", d.keys.slice(), givenTypes, true)));
-			const required = typeDisplayName(shape);
+			const required = typeDisplayName(member);
 			const take = ", or annotate the literal to take the default";
 			if (missing.length == 1) {
 				addError(ctx, "Property '" + missing[0] + "' is missing in type '" + given + "' but required in type '" + required + "' — write it" + take, literal.location.line, literal.location.column);
@@ -3208,7 +3234,11 @@ function refuseOmittedMembers(ctx: CheckerContext, expr: Node): void {
 			}
 		}
 	}
-	for (const value of d.properties) refuseOmittedMembers(ctx, value);
+	if (hasSpreadOrComputedKey(d.keys)) return;
+	for (let i = 0; i < d.properties.length; i += 1) {
+		const at = shape != null && shape.kind == TypeKind.Struct && shape.typeNames != null ? shape.typeNames.indexOf(d.keys[i]) : -1;
+		refuseOmittedMembers(ctx, d.properties[i], at >= 0 && at < shape!.typeChildren.length ? shape!.typeChildren[at] : null);
+	}
 }
 
 // The relation is into Readonly<T>: satisfies makes no alias of e, so nothing writes e through T.
@@ -3222,13 +3252,13 @@ function checkSatisfiesExpr(ctx: CheckerContext, node: Node, expectedType: Type 
 	const resolved = !isUnresolvedType(target) && target.kind != TypeKind.Error;
 	const operandMark = ctx.errors.length;
 	checkExpr(ctx, node, resolved ? target : null);
+	if (resolved && !reportedErrorSince(ctx, operandMark)) refuseOmittedMembers(ctx, node, target);
 	let literalShape = resolved && !reportedErrorSince(ctx, operandMark) ? ownLiteralShape(node, false) : null;
 	if (literalShape != null && expectedType != null && !isAssignable(literalShape, expectedType) && isAssignable(target, expectedType)) literalShape = null;
 	if (literalShape != null) {
 		clearCheckerState(node);
 		checkExpr(ctx, node, literalShape);
 	}
-	if (resolved && !reportedErrorSince(ctx, operandMark)) refuseOmittedMembers(ctx, node);
 	const own = node.nodeType;
 	const ownTarget = own != null && isMaybeType(target) && target.typeReturn != null && !isMaybeType(own) && own.kind != TypeKind.Null ? target.typeReturn : target;
 	if (resolved && literalShape == null && !reportedErrorSince(ctx, operandMark) && own != null && !isUnresolvedType(own) && own.kind != TypeKind.Error && !isAssignable(own, createReadonlyView(ownTarget))) {
