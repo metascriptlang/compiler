@@ -1,0 +1,86 @@
+// The key a read names its symbol by tells apart the symbols a build holds: two enums of one module that both have a member
+// `Same` give two keys, and the instances of one generic give one key each. A build in census mode refuses a key that two
+// symbols with different facts share.
+import { execFileResult, cwd, env } from "std/process";
+import { writeFile, ensureDir, removeAll, readFile, readDir } from "std/fs";
+import { unescapeP } from "../../checker/rowCodec";
+import { makeSymbol } from "../../checker/symbol";
+import { createFunction, int32Type, stringType } from "../../checker/types";
+import { SymbolKind } from "../../ast/node";
+import { emitSymKeyIn } from "../../codegen/c/types";
+import { buildModuleNameRoots } from "../../codegen/c/names";
+
+const root = cwd();
+const mscEnv = env.get("MSC");
+const msc = mscEnv != "" ? mscEnv : `${root}/msc`;
+
+class Built {
+	ok: boolean = false;
+	log: string = "";
+	symKeys: string[] = [];
+}
+
+// The sym reads the record of main.ms holds and one key per read.
+function build(name: string, files: string[][], census: boolean): Built {
+	const dir = `${root}/out/emitKeyIdentity/${name}`;
+	removeAll(dir);
+	ensureDir(dir);
+	for (const f of files) writeFile(`${dir}/${f[0]}`, f[1]);
+	env.set("MSC_LOWER_UNITS", `${dir}/units`);
+	env.set("MSC_LOWER_UNITS_MODE", "write");
+	env.set("MSC_LOWER_EMITTED", "1");
+	if (census) env.set("MSC_LOWER_EMITTED_PROBE", "census");
+	const r = execFileResult(msc, ["build", `${dir}/main.ms`, "--emit=c", "--output=prog"], dir);
+	for (const v of ["MSC_LOWER_UNITS", "MSC_LOWER_UNITS_MODE", "MSC_LOWER_EMITTED", "MSC_LOWER_EMITTED_PROBE"]) env.set(v, "");
+	const out = new Built();
+	out.ok = r.exitCode == 0;
+	out.log = `${r.output}${r.errorOutput}`.substring(0, 1500);
+	if (!out.ok) return out;
+	for (const f of readDir(`${dir}/units`)) {
+		if (!f.endsWith(".m")) continue;
+		const text = readFile(`${dir}/units/${f}`);
+		if (!text.ok) continue;
+		const lines = text.value.split("\n");
+		const path = unescapeP(lines[1].split("\t")[1]);
+		if (!path.endsWith("/main.ms")) continue;
+		for (const line of lines) {
+			const c = line.split("\t");
+			if (c[0] != "R" || c.length != 4) continue;
+			if (unescapeP(c[1]) == "sym") out.symKeys.push(unescapeP(c[2]));
+		}
+	}
+	return out;
+}
+
+const KINDS = `export enum First { Same, Other }
+export enum Second { Other, Same }
+`;
+
+const KINDS_MAIN = `import { First, Second } from "./kinds";
+const a: First = First.Same;
+const b: Second = Second.Same;
+console.log(a == First.Same, b == Second.Same);
+`;
+
+test "the members of two enums that share a name have two keys" {
+	const b = build("enums", [["kinds.ms", KINDS], ["main.ms", KINDS_MAIN]], false);
+	assert b.ok, b.log;
+	const same = b.symKeys.filter((k: string): boolean => k.includes("Same"));
+	assert same.length >= 2 && same.some((k: string): boolean => k.startsWith("First:Same.")) && same.some((k: string): boolean => k.startsWith("Second:Same.")), `member keys: ${same.join(" | ")}`;
+	const census = build("enumsCensus", [["kinds.ms", KINDS], ["main.ms", KINDS_MAIN]], true);
+	assert census.ok, census.log;
+}
+
+test "the instances of one generic have one key each" {
+	const generic = makeSymbol("id", SymbolKind.Function, null, false);
+	const ofInt = makeSymbol("id", SymbolKind.Function, createFunction([int32Type()], ["x"], int32Type()), false);
+	const ofString = makeSymbol("id", SymbolKind.Function, createFunction([stringType()], ["x"], stringType()), false);
+	for (const s of [generic, ofInt, ofString]) s.modulePath = "/m/gen.ms";
+	ofInt.instantiatedFrom = generic;
+	ofString.instantiatedFrom = generic;
+	const roots = buildModuleNameRoots();
+	const a = emitSymKeyIn(roots, ofInt);
+	const b = emitSymKeyIn(roots, ofString);
+	assert a != b && a.startsWith("id.0.") && b.startsWith("id.0."), `${a} | ${b}`;
+	assert emitSymKeyIn(roots, generic) != a, "an instance has the key of its generic";
+}
