@@ -10,7 +10,7 @@
 // msIncRef and msDecRefIsLast turned into __atomic_fetch_add/sub: ldaddal in guardHotLoop.
 
 import { execFileResult, cwd, exit, env, platform } from "std/process";
-import { removeAll, ensureDir } from "std/fs";
+import { removeAll, ensureDir, exists } from "std/fs";
 
 const root = cwd();
 const mscEnv = env.get("MSC");
@@ -72,7 +72,8 @@ const danger = execFileResult(msc, ["build", fixture, "--danger", ...cc, `--outp
 if (danger.exitCode != 0) {
 	report(`danger build failed: ${danger.output}${danger.errorOutput}`);
 } else {
-	const dis = execFileResult("objdump", ["-d", "--no-show-raw-insn", `${dir}/danger`], dir);
+	const binary = exists(`${dir}/danger.exe`) ? `${dir}/danger.exe` : `${dir}/danger`;
+	const dis = execFileResult("objdump", ["-d", "--no-show-raw-insn", binary], dir);
 	const body = loopBody(dis.output);
 	if (body == "") report("guardHotLoop not found in the --danger binary");
 	else if (atomicIn(body) != "") report(`guardHotLoop has an atomic instruction: ${atomicIn(body)}`);
