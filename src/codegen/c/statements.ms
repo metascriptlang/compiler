@@ -15,8 +15,8 @@ import {
 	CSection, addLine, sec, nameSetAdd, nameSetHas, internString, addCGenError, addUnloweredError, isIndirectRef, raiseTarget,
 } from "./context";
 import { genExpr, genExprInto, buildsInPlace, shimCallArg } from "./expressions";
-import { formatCNumber, formatCNumberLit, cBoolLiteral, msStringPoolRef, cStringByteLen } from "./literals";
-import { readonlyDataConstBinding } from "../../checker/constFold";
+import { formatCNumber, formatCNumberLit, cBoolLiteral, msStringPoolRef, cStringByteLen, cStringLiteral } from "./literals";
+import { readonlyDataConstBinding, cstringLiteralOf } from "../../checker/constFold";
 import { ensureCrossModuleProto } from "./forward";
 import { safeName, mangledGlobalName, mangledFunctionName, isModuleGlobalVar, mangleFieldName, overloadAt, referenceName } from "./names";
 import { isRuntimeProcSym } from "../../transform/util";
@@ -472,7 +472,7 @@ function genNestedGlobalVar(g: CGen, p: CProc, node: Readonly<Node>, d: Readonly
 	emitStmtsLine(p, `${varName} = ${genExpr(g, p, d.initializer)};`);
 }
 
-export function readonlyDataBracedInit(g: CGen, init: Readonly<Node>, t: Readonly<Type | null>): string {
+export function readonlyDataBracedInit(g: CGen, init: Readonly<Node>, t: Readonly<Type | null>, plainArray: boolean = false): string {
 	match (init.kind) {
 		NodeKind.NumberLiteral => {
 			return formatCNumberLit(init.data as NumberLiteralData, init.nodeType);
@@ -486,6 +486,10 @@ export function readonlyDataBracedInit(g: CGen, init: Readonly<Node>, t: Readonl
 		},
 		NodeKind.NullLiteral => {
 			return "NULL";
+		},
+		NodeKind.CallExpr => {
+			const text = cstringLiteralOf(init);
+			return text == null ? "" : cStringLiteral((text.data as StringLiteralData).value);
 		},
 		NodeKind.Identifier => {
 			const sym = init.resolvedSym;
@@ -509,7 +513,7 @@ export function readonlyDataBracedInit(g: CGen, init: Readonly<Node>, t: Readonl
 				parts = parts.length == 0 ? part : parts + ", " + part;
 			}
 			const arrayBraced = `{ ${parts} }`;
-			return t != null && t.kind == TypeKind.SizedArray ? `{ ${arrayBraced} }` : arrayBraced;
+			return t != null && t.kind == TypeKind.SizedArray && !plainArray ? `{ ${arrayBraced} }` : arrayBraced;
 		},
 		NodeKind.ObjectLiteral => {
 			const od = init.data as ObjectLiteralData;

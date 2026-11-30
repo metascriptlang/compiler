@@ -4,7 +4,7 @@
 // Character classification, core mangling, C keyword avoidance,
 // module-qualified proc names, field/local manglers.
 
-import { Symbol, SymbolKind, NodeKind, VariableDeclData, DeclKind } from "../../ast/node";
+import { Symbol, SymbolKind, NodeKind, VariableDeclData, DeclKind, Type, TypeKind } from "../../ast/node";
 import { hasFlag, setFlag, SymbolFlag, makeSymbol } from "../../checker/symbol";
 import { noneType } from "../../checker/types";
 import { staticDataConstBinding } from "../../checker/constFold";
@@ -424,6 +424,15 @@ export function isExportedStaticConst(sym: Readonly<Symbol | null>): boolean {
 	if (decl == null || decl.kind != NodeKind.VariableDecl || decl.resolvedSym != sym) return false;
 	const d = decl.data as VariableDeclData;
 	return d.declKind == DeclKind.Const && staticDataConstBinding(decl, true);
+}
+
+// The sized-array type of an exported const array, which C holds as a plain `const T name[N]`: the symbol is
+// declared that way in every unit, and MetaScript reads it through a cast to the sized-array struct, which has
+// the same bytes.
+export function exportedConstArrayType(sym: Readonly<Symbol | null>): Readonly<Type | null> {
+	if (!isExportedStaticConst(sym)) return null;
+	const t = sym!.declNode!.nodeType;
+	return t != null && t.kind == TypeKind.SizedArray ? t : null;
 }
 
 export function isModuleGlobalVar(sym: Readonly<Symbol | null>): boolean {

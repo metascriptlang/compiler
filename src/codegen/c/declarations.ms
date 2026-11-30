@@ -14,7 +14,7 @@ import {
 } from "./context";
 import { genExpr } from "./expressions";
 import { emitCallRaiseCheck, genStmt, isComptimeOnlyVarDecl, readonlyDataBracedInit, resolveEmitArgs } from "./statements";
-import { mangle, mangledTypeName, mangleFieldName, mangledFunctionName, mangledGlobalName, safeName, paramCName, staticFieldCName, threadStorageOf, isModuleGlobalVar, isExportedStaticConst, isStdModule } from "./names";
+import { mangle, mangledTypeName, mangleFieldName, mangledFunctionName, mangledGlobalName, safeName, paramCName, staticFieldCName, threadStorageOf, isModuleGlobalVar, isExportedStaticConst, exportedConstArrayType, isStdModule } from "./names";
 import { getTypeDesc, globalDeclaration, isNrvoReturnType, ccgIntroducedPtr, shouldIndirectParam, shouldConstParam, typeInfoRef, ensureRefArrayCellTypeInfo, isHcrImageModule, isNilableValueType, procHeader, assertExternLayout, isOpenArrayParam, returnsBorrow, openArrayDataName, openArrayLenName, isTypeBoundOp, enumCTypeName, hcrTypeInfoRef, zeroInit, defineDeferredElements } from "./types";
 import { genTestDeclNode } from "./test";
 import { formatCNumberLit, cBoolLiteral, cStringLiteral, msStringPoolRef, cStringByteLen } from "./literals";
@@ -603,13 +603,16 @@ function genGlobalVar(g: CGen, node: Readonly<Node>): void {
 			return;
 		}
 		if (staticDataConstBinding(node, node.resolvedSym != null && node.resolvedSym.exportName != "")) {
-			const braced = readonlyDataBracedInit(g, init, node.nodeType);
+			const plainArrayType = exportedConstArrayType(node.resolvedSym);
+			const braced = readonlyDataBracedInit(g, init, node.nodeType, plainArrayType != null);
 			if (braced == "") {
 				addCGenError(g, `internal: module constant '${d.declName}' is static data, but its initializer has no braced form in ${g.modulePath}`, node.location.line, node.location.column);
 				return;
 			}
 			const qual = constQual != "" || (g.checkerCtx != null && g.checkerCtx.targetOs == "solana" && readonlyDataConstBinding(node)) ? "const " : "";
-			addLine(sec(g, CSection.GlobalVars), `${globalDeclaration(g, node.resolvedSym, staticPfx, qual + cType, varName)} = ${braced};`);
+			const declType = plainArrayType != null ? getTypeDesc(g, plainArrayType.typeReturn) : cType;
+			const declName = plainArrayType != null ? `${varName}[${plainArrayType.typeValue}]` : varName;
+			addLine(sec(g, CSection.GlobalVars), `${globalDeclaration(g, node.resolvedSym, staticPfx, qual + declType, declName)} = ${braced};`);
 			nameSetAdd(g.declaredGlobals, varName);
 			return;
 		}

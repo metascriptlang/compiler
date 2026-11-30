@@ -1,6 +1,6 @@
 import {
 	Node, NodeKind, NodeFlag, SourceLocation, DeclKind, SymbolKind, SymbolFlag, Symbol, Type, TypeKind, createNode,
-	BinaryExprData, UnaryExprData, VariableDeclData, PropertyDeclData, TypeAssertionData, HiddenStdConvData,
+	BinaryExprData, UnaryExprData, CallExprData, VariableDeclData, PropertyDeclData, TypeAssertionData, HiddenStdConvData,
 	NumberLiteralData, StringLiteralData, BooleanLiteralData,
 	MemberExprData, ArrayAccessData, ArrayLiteralData, ObjectLiteralData, ConditionalExprData, SpreadExprData, HiddenDerefData, BuiltinKind } from "../ast/node";
 import { isIntegerType, isFloatType, isStringLike, createPrimitive, enumMemberValue, isPlainFunctionPointer } from "./types";
@@ -861,6 +861,7 @@ export function readonlyDataInitializer(init: Readonly<Node> | null, depth: int3
 		NodeKind.NumberLiteral | NodeKind.BooleanLiteral => { return true; },
 		NodeKind.UnaryExpr => { return isSignedLiteral(init, depth); },
 		NodeKind.StringLiteral => { return strings; },
+		NodeKind.CallExpr => { return cdata && cstringLiteralOf(init) != null; },
 		NodeKind.NullLiteral => { return cdata; },
 		NodeKind.Identifier => {
 			return cdata && init.resolvedSym != null && init.resolvedSym.symbolKind == SymbolKind.Function;
@@ -895,6 +896,15 @@ function isSignedLiteral(node: Readonly<Node> | null, depth: int32): boolean {
 	return (d.unaryOp == "-" || d.unaryOp == "+" || d.unaryOp == "~") && isSignedLiteral(d.operand, depth + 1);
 }
 
+// The string literal a cstring initializer is once the transform has lowered the string-to-cstring conversion
+// (`msStringToCString("text")`), or null for any other call.
+export function cstringLiteralOf(init: Readonly<Node>): Readonly<Node> | null {
+	const cd = init.data as CallExprData;
+	const callee = cd.callee.resolvedSym;
+	if (callee == null || callee.name != "msStringToCString" || cd.arguments.length != 1) return null;
+	return cd.arguments[0].kind == NodeKind.StringLiteral ? cd.arguments[0] : null;
+}
+
 function isNullablePlainFunctionPointer(t: Readonly<Type>): boolean {
 	if (t.kind != TypeKind.Union) return false;
 	let fns = 0;
@@ -908,7 +918,7 @@ function isNullablePlainFunctionPointer(t: Readonly<Type>): boolean {
 
 export function readonlyDataTypeShape(t: Readonly<Type | null>, depth: int32, strings: boolean = false, cdata: boolean = false): boolean {
 	if (t == null || depth > READONLY_DATA_DEPTH_LIMIT) return false;
-	if (cdata && (isPlainFunctionPointer(t) || isNullablePlainFunctionPointer(t))) return true;
+	if (cdata && (t.kind == TypeKind.CString || isPlainFunctionPointer(t) || isNullablePlainFunctionPointer(t))) return true;
 	if (isIntegerType(t) || isFloatType(t) || t.kind == TypeKind.Number || t.kind == TypeKind.Boolean) return true;
 	if (strings && isStringLike(t)) return true;
 	if (t.kind == TypeKind.SizedArray) return readonlyDataTypeShape(t.typeReturn, depth + 1, strings, cdata);

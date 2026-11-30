@@ -18,7 +18,7 @@ import {
 	emitProcLocalsLine, lookupLocalName, lookupLocalSymName, typeCacheGet, addCGenError, addUnloweredError,
 	isIndirectRef,
 } from "./context";
-import { mangle, paramCName, classInitCName, mangledTypeName, mangleFieldName, mangledFunctionName, mangledGlobalName, isModuleGlobalVar, isExportedStaticConst, threadStorageOf, resolveOverloadWinner, overloadAt, safeName, staticFieldCName, referenceName } from "./names";
+import { mangle, paramCName, classInitCName, mangledTypeName, mangleFieldName, mangledFunctionName, mangledGlobalName, isModuleGlobalVar, isExportedStaticConst, exportedConstArrayType, threadStorageOf, resolveOverloadWinner, overloadAt, safeName, staticFieldCName, referenceName } from "./names";
 import { getTypeDesc, globalDeclaration, hasNoRuntimeRepr, isNrvoReturnType, getCalleeReturnType, getCalleeFuncType, isPointerType, isNilableValueType, annotationToC, genClHalfCast, genClFullCast, genClHalfCastNrvo, genClFullCastNrvo, shouldIndirectParam, isOpenArrayParam, returnsBorrow, borrowIsPointer, ccgIntroducedPtr, typeInfoRef, ensureForwardDecl, ensureRefArrayCellTypeInfo, ensureArcCellTypeInfo, valueCustodyRef, getArrayContentType, ensurePromiseAllInstance, ensurePromiseFirstInstance, ensureFutureThenBoxedInstance, typeKey, ensureDrcProto, procHeader, zeroInit, typeKeyIn, mayCarryForeignAlignment, cellNeedsAlignment, typeInfoSubject } from "./types";
 import { formatCNumber, formatCNumberLit, cBoolLiteral, cNullLiteral, msStringPoolRef, cStringByteLen } from "./literals";
 import { int64ToDecimal, parseIntegerLiteral, findChar } from "../../utils/string";
@@ -1156,7 +1156,12 @@ function discoverExpr(g: CGen, p: CProc, node: Readonly<Node>, ctx: ExprEvalCtx)
 				// The defining module emits a Solana rodata const as C `const`;
 				// the extern must carry the same qualifier or the types conflict.
 				const constQual = isSolanaReadonlyDataConst(g, idSym) ? "const " : "";
-				addLine(sec(g, CSection.GlobalVars), `extern ${globalDeclaration(g, idSym, threadStorageOf(idSym), constQual + cType, sName)};`);
+				const exportedArray = exportedConstArrayType(idSym);
+				if (exportedArray != null) {
+					addLine(sec(g, CSection.GlobalVars), `extern ${globalDeclaration(g, idSym, "", constQual + getTypeDesc(g, exportedArray.typeReturn), `${sName}[${exportedArray.typeValue}]`)};`);
+				} else {
+					addLine(sec(g, CSection.GlobalVars), `extern ${globalDeclaration(g, idSym, threadStorageOf(idSym), constQual + cType, sName)};`);
+				}
 				nameSetAdd(g.declaredGlobals, sName);
 			}
 		}
@@ -1206,6 +1211,7 @@ function discoverExpr(g: CGen, p: CProc, node: Readonly<Node>, ctx: ExprEvalCtx)
 				// enum members (they are SymbolKind.EnumMember, not Variable), so we
 				// don't need a nodeType-based guard here.
 				cName = mangledGlobalName(g.emissionFacts.moduleNameRoots!, idSym, referenceName(idSym, d.name));
+				if (exportedConstArrayType(idSym) != null && node.nodeType != null) cName = `(*(const ${getTypeDesc(g, node.nodeType)}*)${cName})`;
 				if (idSym != null && hasFlag(idSym, SymbolFlag.StaticLocal) && node.nodeType != null && !nameSetHas(g.declaredGlobals, cName)) {
 					addLine(sec(g, CSection.GlobalVars), `static ${getTypeDesc(g, node.nodeType)} ${cName};`);
 					nameSetAdd(g.declaredGlobals, cName);
@@ -1806,10 +1812,15 @@ function emitExpr(g: CGen, p: CProc, node: Readonly<Node>, item: Readonly<ExprSt
 				if (node.nodeType != null && !nameSetHas(g.declaredGlobals, sName)) {
 					const cType = getTypeDesc(g, node.nodeType);
 					const constQual = isSolanaReadonlyDataConst(g, nsSym) ? "const " : "";
-					addLine(sec(g, CSection.GlobalVars), `extern ${globalDeclaration(g, nsSym, threadStorageOf(nsSym), constQual + cType, sName)};`);
+					const exportedArray = exportedConstArrayType(nsSym);
+					if (exportedArray != null) {
+						addLine(sec(g, CSection.GlobalVars), `extern ${globalDeclaration(g, nsSym, "", constQual + getTypeDesc(g, exportedArray.typeReturn), `${sName}[${exportedArray.typeValue}]`)};`);
+					} else {
+						addLine(sec(g, CSection.GlobalVars), `extern ${globalDeclaration(g, nsSym, threadStorageOf(nsSym), constQual + cType, sName)};`);
+					}
 					nameSetAdd(g.declaredGlobals, sName);
 				}
-				ctx.results.push(sName);
+				ctx.results.push(exportedConstArrayType(nsSym) != null && node.nodeType != null ? `(*(const ${getTypeDesc(g, node.nodeType)}*)${sName})` : sName);
 			} else {
 				ctx.results.push(safeName(d.property));
 			}

@@ -87,7 +87,8 @@ test "C: an @exportName const of static data is a C const definition with a brac
 	const c = compileToC("struct Cp { cap: int64; data: uint8[2]; }\n@exportName(\"pinTable\") export const table: Cp[2] = [{ cap: 1, data: [65, 0] }, { cap: 2, data: [66, 0] }];\n@exportName(\"pinLimit\") const LIMIT: int32 = 3;\nconsole.log(table[1].cap + LIMIT);\n");
 	assert c.ok, c.ok ? "" : c.error;
 	const lines = c.value.split("\n");
-	assert lines.some((line: string): boolean => line.contains("const ") && line.contains(" pinTable = {") && line.endsWith("};")), c.value;
+	assert lines.some((line: string): boolean => line.contains("const ") && line.contains(" pinTable[2] = { {") && !line.contains("{ { {") && line.endsWith("};")), c.value;
+	assert c.value.contains("(*(const msSizedArray_"), c.value;
 	assert lines.some((line: string): boolean => line.contains("const int32_t pinLimit = ")), c.value;
 	assert !lines.some((line: string): boolean => line.contains("pinTable") && line.contains("static")), c.value;
 }
@@ -99,9 +100,19 @@ test "C: an exported const holds function pointers and null as static data" {
 	assert line.contains(".flags = 4") && line.contains(".trace = NULL") && line.contains(".destroy = dtor"), c.value;
 }
 
+test "C: an exported const holds a C string literal in a cstring field" {
+	const c = compileToC("struct Tag { name: cstring; flags: int32; }\n@exportName(\"pinTag\") export const tag: Tag = { name: \"Error\", flags: 2 };\nconsole.log(tag.flags);\n");
+	assert c.ok, c.ok ? "" : c.error;
+	const line = c.value.split("\n").find((l: string): boolean => l.contains("const ") && l.contains(" pinTag = {")) ?? "";
+	assert line.contains(".name = \"Error\"") && line.contains(".flags = 2"), c.value;
+}
+
 test "C: a reader in another module declares an exported const extern const" {
 	const c = emitProject("struct Cp { cap: int64; }\n@exportName(\"pinOne\") export const one: Cp = { cap: 7 };\nexport let tally: int32 = 0;\nexport let mark: int32 = 0;\nexport function bump(): void { tally += 1; }\n", "console.log(one.cap);\n", "one");
 	assert c.contains("extern const"), c;
+	const arr = emitProject("struct Cp { cap: int64; }\n@exportName(\"pinRows\") export const rows: Cp[2] = [{ cap: 7 }, { cap: 8 }];\nexport let tally: int32 = 0;\nexport let mark: int32 = 0;\nexport function bump(): void { tally += 1; }\n", "console.log(rows[1].cap);\n", "rows");
+	assert arr.split("\n").some((line: string): boolean => line.startsWith("extern const ") && line.contains(" pinRows[2];")), arr;
+	assert arr.contains("(*(const msSizedArray_"), arr;
 }
 
 test "C: @exportName on a const whose value is computed is refused at its declaration" {
