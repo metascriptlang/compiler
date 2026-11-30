@@ -18,7 +18,7 @@ import {
 	declareLocal, declaredSymbol, regIsFixedLocal, resetTemps, resolveLocal,
 	emitBranchIfFalsy, emitJumpPlaceholder, patchJumpTo, patchJumpsTo, codeLen,
 	emitAbxPlaceholder, patchAbxTo,
-	pushLoop, jumpTarget, currentLoop, landsPast, writesA, patchLoopBreaks, patchLoopContinues, queueRaiserCompileError, emitTrapNil,
+	pushLoop, jumpTarget, currentLoop, landsPast, writesA, patchLoopBreaks, patchLoopContinues, queueRaiserCompileError, emitTrapNil, emitTrap,
 	emitClosurePair,
 	registerRaiserStmtCompiler, resolveGlobal, resolveStaticInitGuard, resolveRoutine, addConst, isScalarClass,
 } from "./context";
@@ -726,11 +726,9 @@ function compileForOfStmt(s: RaiserCompState, node: Node): void {
 
 	const tailReg = readsLocation ? compileExpr(s, d.forOfIterable) : arrReg;
 	const nowReg = allocWord(s);
-	const messageReg = allocRef(s);
 	emitInst(s, raiserABC(lenOp, nowReg, tailReg, 0));
-	emitInst(s, raiserABC(RaiserOpcode.BeqI64, nowReg, lenReg, 2));
-	emitLoadConst(s, messageReg, raiserConstString(`the length of the ${isString ? "string" : "array"} changed while iterating over it`));
-	emitInst(s, raiserABC(RaiserOpcode.Throw, messageReg, 0, 0));
+	emitInst(s, raiserABC(RaiserOpcode.BeqI64, nowReg, lenReg, 1));
+	emitTrap(s, `unreachable: the length of the ${isString ? "string" : "array"} changed while iterating over it`);
 
 	// Increment index: __i++
 	const oneReg = allocWord(s);
