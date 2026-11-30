@@ -1,7 +1,3 @@
-// Directory listing and the errno that follows it: the C names `msFsLastErrno`,
-// `msFsReadDirEntries`, `msFsReadDirNames` (and `msFsErrnoFromWin32` on Windows) stay, because
-// the Raiser's std/fs/index.rms binds them by name.
-
 @include("errno.h");
 @include("stdlib.h");
 @include("string.h");
@@ -22,7 +18,6 @@ extern const EFBIG: int32;
 
 @threadLocal let lastErrno: int32;
 
-@exportName("msFsLastErrno")
 export function fsLastErrno(): int32 {
 	return lastErrno;
 }
@@ -106,7 +101,6 @@ when (windows) {
 	): int32;
 	extern struct FindData from "WIN32_FIND_DATAW" { dwFileAttributes: uint32; cFileName: Ptr<uint16>; }
 
-	@exportName("msFsErrnoFromWin32")
 	export function errnoFromWin32(code: uint32): int32 {
 		if (code == ERROR_FILE_NOT_FOUND || code == ERROR_PATH_NOT_FOUND || code == ERROR_INVALID_DRIVE
 			|| code == ERROR_BAD_NETPATH || code == ERROR_BAD_NET_NAME) return ENOENT;
@@ -155,7 +149,6 @@ when (windows) {
 		return wide;
 	}
 
-	@exportName("msFsReadDirEntries")
 	export function readDirEntries(path: string): string {
 		lastErrno = 0;
 		let end: uint64 = 0;
@@ -216,7 +209,6 @@ when (windows) {
 		return result;
 	}
 
-	@exportName("msFsReadDirNames")
 	export function readDirNames(path: string): string {
 		lastErrno = 0;
 		if (path.indexOf("\0") >= 0) {
@@ -306,7 +298,6 @@ when (windows) {
 		return cStat(full as cstring, st) == 0 && (st.st_mode & S_IFMT) == S_IFDIR;
 	}
 
-	@exportName("msFsReadDirEntries")
 	export function readDirEntries(path: string): string {
 		lastErrno = 0;
 		const dir = cOpendir(path as cstring);
@@ -357,7 +348,6 @@ when (windows) {
 		return result;
 	}
 
-	@exportName("msFsReadDirNames")
 	export function readDirNames(path: string): string {
 		lastErrno = 0;
 		if (path.indexOf("\0") >= 0) {
