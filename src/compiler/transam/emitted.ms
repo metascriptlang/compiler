@@ -226,7 +226,6 @@ export class EmitIndex {
 export class LocalIndex {
 	ix: EmitIndex = new EmitIndex();
 	program: Node;
-	built: boolean = false;
 	constructor(program: Node) {
 		this.program = program;
 	}
@@ -248,6 +247,8 @@ export class EmitProbe {
 	symKeys: HashMap<Symbol, string> = new HashMap<Symbol, string>();
 	typeKeys: HashMap<Type, string> = new HashMap<Type, string>();
 	unkeyable: string[] = [];
+	symDigests: HashMap<Symbol, string> = new HashMap<Symbol, string>();
+	shapeDigests: HashMap<Type, string> = new HashMap<Type, string>();
 	constructor(facts: CEmissionFacts, aliveSet: AliveSet) {
 		this.facts = facts;
 		this.aliveSet = aliveSet;
@@ -310,6 +311,8 @@ function indexType(p: EmitProbe, ix: EmitIndex, t: Type | null): void {
 		else held.push(t);
 	}
 	indexSym(p, ix, t.sym);
+	indexType(p, ix, t.typeInst);
+	indexType(p, ix, t.typeExtra);
 	indexType(p, ix, t.typeReturn);
 	for (const c of t.typeChildren) indexType(p, ix, c);
 }
@@ -462,40 +465,107 @@ function onlyIf(d: string, current: string[]): boolean {
 	return true;
 }
 
-// The module's own tree is walked only for a read nothing else names, and the placed instance of each symbol it reaches goes with it.
-function buildLocal(p: EmitProbe, local: LocalIndex): void {
-	if (local.built) return;
-	local.built = true;
-	const t0 = performance.now();
-	indexNode(p, local.ix, local.program);
-	if (p.facts.placedInstances != null) {
-		const reached: Symbol[] = [];
-		for (const s of local.ix.seenSyms) reached.push(s);
-		for (const s of reached) indexSym(p, local.ix, placedInstanceOf(p.facts.placedInstances, s));
+// The name a symbol's key is made from: the part of `name.disambiguator.module` before the dot, after the enum or the `field:` that qualifies it, and the name of a symbol with no module key.
+function keyName(key: string): string {
+	if (key.startsWith("L:")) {
+		const parts = key.split(":");
+		return parts.length > 2 ? parts[2] : key;
 	}
+	const dot = key.indexOf(".");
+	const head = dot < 0 ? key : key.substring(0, dot);
+	const colon = head.lastIndexOf(":");
+	return colon < 0 ? head : head.substring(colon + 1);
+}
+
+function symDigestOf(p: EmitProbe, s: Symbol): string {
+	const held = p.symDigests.get(s);
+	if (held != null) return held;
+	const d = symReadDigest(p.facts.moduleNameRoots!, s);
+	p.symDigests.set(s, d);
+	return d;
+}
+
+function shapeDigestOf(p: EmitProbe, t: Type): string {
+	const held = p.shapeDigests.get(t);
+	if (held != null) return held;
+	const d = shapeReadDigest(p.facts.moduleNameRoots!, t);
+	p.shapeDigests.set(t, d);
+	return d;
+}
+
+// The module's own tree is walked for the keys nothing else names (a member minted at a use, a compiler procedure, an instance made at a use) and for the keys several symbols share: a node's symbol is keyed only when its name is one a read asks for, and its placed instance goes with it.
+function buildLocal(p: EmitProbe, local: LocalIndex, names: HashSet<string>, shapes: string[]): void {
+	const t0 = performance.now();
+	const placed = p.facts.placedInstances;
+	const ix = local.ix;
+	const take = (sym: Symbol | null): void => {
+		if (sym == null || !names.has(sym.name)) return;
+		indexSym(p, ix, sym);
+		if (placed != null) indexSym(p, ix, placedInstanceOf(placed, sym));
+	};
+	const takeType = (t: Type | null): void => {
+		if (t == null || ix.seenTypes.has(t)) return;
+		ix.seenTypes.add(t);
+		if (keysShape(t) && t.typeName != "") {
+			for (const w of shapes) {
+				if (!w.includes(t.typeName)) continue;
+				const key = typeKeyOf(p, t);
+				if (key != "") {
+					const held = ix.types.get(key);
+					if (held == null) ix.types.set(key, [t]);
+					else held.push(t);
+				}
+				break;
+			}
+		}
+		takeType(t.typeInst);
+		takeType(t.typeExtra);
+		takeType(t.typeReturn);
+		for (const c of t.typeChildren) takeType(c);
+	};
+	const visit = (n: Node): void => {
+		take(n.resolvedSym);
+		if (n.paramSyms != null) for (const s of n.paramSyms) take(s);
+		if (shapes.length > 0) {
+			takeType(n.nodeType);
+			if (n.resolvedSym != null) takeType(n.resolvedSym.symbolType);
+		}
+		forEachChild(n, visit);
+	};
+	visit(local.program);
+	for (const key of ix.syms.keys()) if (!p.all.syms.has(key)) p.all.syms.set(key, ix.syms.get(key)!);
+	for (const key of ix.types.keys()) if (!p.all.types.has(key)) p.all.types.set(key, ix.types.get(key)!);
 	_probeLocalMs += performance.now() - t0;
 }
 
-// The candidates a symbol's key names: what the build's facts and the declaring module's members hold, then the module's own tree, then the declaring module's whole tree.
+// The candidates a symbol's key names: the module's own tree when it holds one, then what the build's facts and the declaring module's members hold, then the declaring module's whole tree.
 function findSyms(p: EmitProbe, local: LocalIndex, key: string): Symbol[] | null {
-	let ss = p.all.syms.get(key);
+	const mine = local.ix.syms.get(key);
+	if (mine != null) return mine;
+	return findGlobalSyms(p, key) ?? (walkDeclaring(p, key) ? p.all.syms.get(key) ?? null : null);
+}
+
+function findGlobalSyms(p: EmitProbe, key: string): Symbol[] | null {
+	const ss = p.all.syms.get(key);
 	if (ss != null) return ss;
-	if (walkMembers(p, key)) {
-		ss = p.all.syms.get(key);
-		if (ss != null) return ss;
-	}
-	buildLocal(p, local);
-	ss = local.ix.syms.get(key);
-	if (ss != null) return ss;
-	if (walkDeclaring(p, key)) return p.all.syms.get(key) ?? null;
-	return null;
+	return walkMembers(p, key) ? p.all.syms.get(key) ?? null : null;
 }
 
 function findTypes(p: EmitProbe, local: LocalIndex, key: string): Type[] | null {
-	let ts = p.all.types.get(key);
-	if (ts != null) return ts;
-	buildLocal(p, local);
-	return local.ix.types.get(key) ?? null;
+	return local.ix.types.get(key) ?? p.all.types.get(key) ?? null;
+}
+
+// Whether the symbols a key names here differ in the digest of their inline body, so that only the module's own tree tells which one it reached.
+function bodiesDiffer(p: EmitProbe, ss: Symbol[]): boolean {
+	const f = p.facts;
+	let seen = "";
+	for (const s of ss) {
+		if (f.inlineDecls.get(s) == null) continue;
+		const d = f.inlineDigests.get(s) ?? "none";
+		if (seen != "" && d != seen) return true;
+		seen = d;
+	}
+	return false;
 }
 
 // The values a read could have now, one list per way the read's digest is written (a read kind can be written by more than one site); the read is current when every value of one list is the recorded digest. A key that names nothing of this build has no list.
@@ -543,12 +613,12 @@ function currentReads(p: EmitProbe, local: LocalIndex, own: EmitIndex, modulePat
 		if (found == null) return [];
 		const ts = found.filter((t: Type): boolean => t.kind != TypeKind.EnumLiteral && t.kind != TypeKind.StringLiteral && t.kind != TypeKind.BooleanLiteral && t.kind != TypeKind.NumberLiteral);
 		if (ts.length == 0) return [];
-		return [ts.map((t: Type): string => shapeReadDigest(roots, t))];
+		return [ts.map((t: Type): string => shapeDigestOf(p, t))];
 	}
 	if (kind == "sym" || kind == "alive" || kind == "overrides" || kind == "inlineCopy" || kind == "placed" || kind == "inlineBody") {
 		const ss = findSyms(p, local, key);
 		if (ss == null) return [];
-		if (kind == "sym") return [ss.map((s: Symbol): string => symReadDigest(roots, s))];
+		if (kind == "sym") return [ss.map((s: Symbol): string => symDigestOf(p, s))];
 		if (kind == "alive") {
 			if (!p.aliveSet.computed) return [];
 			const mine = own.decls.get(key);
@@ -560,7 +630,8 @@ function currentReads(p: EmitProbe, local: LocalIndex, own: EmitIndex, modulePat
 			return [ss.map((s: Symbol): string => d.get(s) == null ? "none" : "some")];
 		}
 		if (kind == "inlineBody") {
-			const bodies = ss.filter((s: Symbol): boolean => f.inlineDecls.get(s) != null);
+			const placed = f.placedInstances;
+			const bodies = ss.filter((s: Symbol): boolean => f.inlineDecls.get(s) != null && (placed == null ? true : placedInstanceOf(placed, s) == s));
 			return bodies.length == 0 ? [] : [bodies.map((s: Symbol): string => f.inlineDigests.get(s) ?? "none")];
 		}
 		if (kind == "inlineCopy") {
@@ -586,6 +657,8 @@ export function emittedHit(p: EmitProbe, rec: EmittedRecord, modulePath: string,
 	const own = new EmitIndex();
 	indexTopLevel(p, own, program);
 	const tEval = performance.now();
+	const groups: string[][] = [];
+	const recordedOf: string[][] = [];
 	let at = 0;
 	while (at < rec.reads.length) {
 		const first = rec.reads[at].split("\t");
@@ -598,6 +671,24 @@ export function emittedHit(p: EmitProbe, rec: EmittedRecord, modulePath: string,
 			stop += 1;
 		}
 		at = stop;
+		groups.push(first);
+		recordedOf.push(recorded);
+	}
+	const names = new HashSet<string>();
+	const shapes: string[] = [];
+	for (const g of groups) {
+		const kind = g[0];
+		if (kind == "shape") {
+			if (p.all.types.get(g[1]) == null) shapes.push(g[1]);
+		} else if (kind == "sym" || kind == "alive" || kind == "overrides" || kind == "inlineCopy" || kind == "placed" || kind == "inlineBody") {
+			const ss = findGlobalSyms(p, g[1]);
+			if (ss == null || (kind == "inlineBody" && bodiesDiffer(p, ss))) names.add(keyName(g[1]));
+		}
+	}
+	if (names.size > 0 || shapes.length > 0) buildLocal(p, local, names, shapes);
+	for (let gi = 0; gi < groups.length; gi += 1) {
+		const first = groups[gi];
+		const recorded = recordedOf[gi];
 		if (first[1].includes(`@${UNKEYABLE}(`)) return `${first[0]} ${first[1]}: the key could not be written`;
 		const lists = currentReads(p, local, own, modulePath, first[0], first[1]);
 		let green = false;
