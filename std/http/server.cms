@@ -4,7 +4,6 @@
 
 @emit("#define MS_SELECTOR_BRIDGE");
 @include("runtime/actor/selector.h");
-@include("runtime/net/eventLoopUring.h");
 @include("runtime/io/engine.h");
 
 extern function msIoRecv_ms(fd: int32, maxBytes: int32): Promise<string>;
@@ -24,18 +23,6 @@ extern function msSelectorEventFd(index: int32): int32;
 extern function msSelectorEventFlags(index: int32): int32;
 extern function msSelectorClose(sel: int64): void;
 
-// io_uring native event loop (Linux only — falls back to selector on macOS)
-extern function msHasUringEventLoop(): int32;
-extern function msUringEvtInit(): int32;
-extern function msUringSubmitAccept(listenFd: int32): void;
-extern function msUringSubmitCancel(fd: int32, op: int32): void;
-extern function msUringSubmitRecv(fd: int32, buf: string, len: int32): void;
-extern function msUringSubmitSend(fd: int32, buf: string, len: int32): void;
-extern function msUringWait(timeoutMs: int32): int32;
-extern function msUringEventFd(idx: int32): int32;
-extern function msUringEventOp(idx: int32): int32;
-extern function msUringEventRes(idx: int32): int32;
-extern function msUringRecvData(fd: int32, bytesRecv: int32): string;
 
 extern function emptyKeepingBuffer(this s: string): void from "&msStringClear";
 extern function msStringNewCap(cap: int64): string;
@@ -48,6 +35,10 @@ import { HttpError, socketError } from "./errors";
 import * as hdrs from "./headers";
 import { frameRequest, FrameResult, decodeChunked, tryDecodeChunked } from "./parser";
 import { acceptAsync, sendAsync } from "std/net";
+import {
+	hasUringEventLoop, uringInit, uringSubmitAccept, uringSubmitCancel, uringSubmitRecv, uringSubmitSend, uringWait,
+	uringEventFd, uringEventOp, uringEventRes, uringRecvData,
+} from "std/net/uring";
 import {
 	netSocket, netBind, netListen, netAccept, netSend, netRecv, netClose, netSetTimeout, netSetNonBlocking,
 	netAcceptNonBlock, netSetTcpNoDelay, netSetNoSigpipe,
@@ -822,7 +813,7 @@ function takeListenFd(server: HttpServer): int32 {
 }
 
 function serveThread(cfg: Readonly<LoopConfig>, run: Locked<RunState>, fd: int32, handler: RequestHandler): null {
-	if (msHasUringEventLoop() == 1) {
+	if (hasUringEventLoop() == 1) {
 		eventLoopUring(cfg, run, fd, handler);
 	} else {
 		const clients = allocClients(cfg);
@@ -1081,7 +1072,7 @@ function dispatchUringRecv(cfg: Readonly<LoopConfig>, client: ClientState, fd: i
 				netClose(fd);
 				return CONN_CLOSED;
 			}
-			msUringSubmitRecv(fd, "", 4096);
+			uringSubmitRecv(fd, 4096);
 			return CONN_RECV;
 		}
 		client.headersEndPos = endPos;
@@ -1104,7 +1095,7 @@ function dispatchUringRecv(cfg: Readonly<LoopConfig>, client: ClientState, fd: i
 			netClose(fd);
 			return CONN_CLOSED;
 		}
-		msUringSubmitRecv(fd, "", 4096);
+		uringSubmitRecv(fd, 4096);
 		return CONN_RECV;
 	}
 	if (frame.kind == "reject") {
@@ -1128,7 +1119,7 @@ function dispatchUringRecv(cfg: Readonly<LoopConfig>, client: ClientState, fd: i
 	// path. SEND-complete branch will skip the re-arm recv when _upgraded.
 	if (client.response._upgraded) {
 		if (client.response._finished && client.response._responseData.length > 0) {
-			msUringSubmitSend(fd, client.response._responseData, client.response._responseData.length);
+			uringSubmitSend(fd, client.response._responseData, client.response._responseData.length);
 			return CONN_SEND;
 		}
 		// else: fd silently detached, no further uring ops
@@ -1136,15 +1127,15 @@ function dispatchUringRecv(cfg: Readonly<LoopConfig>, client: ClientState, fd: i
 	}
 
 	if (client.response._finished && client.response._responseData.length > 0) {
-		msUringSubmitSend(fd, client.response._responseData, client.response._responseData.length);
+		uringSubmitSend(fd, client.response._responseData, client.response._responseData.length);
 		return CONN_SEND;
 	}
-	msUringSubmitRecv(fd, "", 4096);
+	uringSubmitRecv(fd, 4096);
 	return CONN_RECV;
 }
 
 function eventLoopUring(cfg: Readonly<LoopConfig>, run: Locked<RunState>, listenFd: int32, handler: RequestHandler): void {
-	if (msUringEvtInit() < 0) {
+	if (uringInit() < 0) {
 		// Fallback to engine-based async event loop (kqueue / epoll / poll)
 		const clients = allocClients(cfg);
 		const loop = new AcceptLoop();
@@ -1165,19 +1156,19 @@ function eventLoopUring(cfg: Readonly<LoopConfig>, run: Locked<RunState>, listen
 	let stopping = false;
 	let accepting = true;
 
-	msUringSubmitAccept(listenFd);
+	uringSubmitAccept(listenFd);
 
 	while (!stopping || accepting || uringOpenCount(conns, clients) > 0) {
 		if (!stopping && !isRunning(run)) {
 			stopping = true;
-			msUringSubmitCancel(listenFd, URING_ACCEPT);
+			uringSubmitCancel(listenFd, URING_ACCEPT);
 		}
-		const count = msUringWait(DRIVER_POLL_MS);
+		const count = uringWait(DRIVER_POLL_MS);
 		let i = 0;
 		while (i < count) {
-			const evFd = msUringEventFd(i);
-			const op = msUringEventOp(i);
-			const res = msUringEventRes(i);
+			const evFd = uringEventFd(i);
+			const op = uringEventOp(i);
+			const res = uringEventRes(i);
 
 			if (op == 0) {
 				// ACCEPT — set socket opts, start recv
@@ -1191,7 +1182,7 @@ function eventLoopUring(cfg: Readonly<LoopConfig>, run: Locked<RunState>, listen
 					} else {
 						resetClient(clients[res], res);
 					}
-					msUringSubmitRecv(res, "", 4096);
+					uringSubmitRecv(res, 4096);
 					conns[res] = CONN_RECV;
 				} else if (res >= 0) {
 					netClose(res);
@@ -1199,7 +1190,7 @@ function eventLoopUring(cfg: Readonly<LoopConfig>, run: Locked<RunState>, listen
 				if (stopping) {
 					accepting = false;
 				} else {
-					msUringSubmitAccept(listenFd);
+					uringSubmitAccept(listenFd);
 				}
 			} else if (op == 1) {
 				// RECV — accumulate bytes into client.data, then dispatch via helper.
@@ -1211,7 +1202,7 @@ function eventLoopUring(cfg: Readonly<LoopConfig>, run: Locked<RunState>, listen
 				} else if (evFd >= 0 && evFd < conns.length) {
 					const client = clients[evFd];
 					if (client != null as unknown as ClientState) {
-						client.data += msUringRecvData(evFd, res);
+						client.data += uringRecvData(evFd, res);
 						conns[evFd] = dispatchUringRecv(cfg, client, evFd, handler);
 					}
 				}
@@ -1230,7 +1221,7 @@ function eventLoopUring(cfg: Readonly<LoopConfig>, run: Locked<RunState>, listen
 					} else if (clients[evFd].data.byteLength() > 0) {
 						conns[evFd] = dispatchUringRecv(cfg, clients[evFd], evFd, handler);
 					} else {
-						msUringSubmitRecv(evFd, "", 4096);
+						uringSubmitRecv(evFd, 4096);
 						conns[evFd] = CONN_RECV;
 					}
 				}
@@ -1253,7 +1244,7 @@ function uringOpenCount(conns: int32[], clients: ClientState[]): int32 {
 	let fd: int32 = 0;
 	while (fd < conns.length) {
 		if (conns[fd] == CONN_RECV && clients[fd].data.length == 0) {
-			msUringSubmitCancel(fd, URING_RECV);
+			uringSubmitCancel(fd, URING_RECV);
 			conns[fd] = CONN_CANCELLING;
 		}
 		if (conns[fd] != CONN_CLOSED) open = open + 1;

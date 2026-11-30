@@ -8,13 +8,9 @@
 
 import { createSocket, bind, listen, accept, connect, send, recv, close, recvAsync, msIoRunOnce } from "std/net";
 
-@include("runtime/net/eventLoopUring.h");
-extern function msHasUringEventLoop(): int32;
-extern function msUringEvtInit(): int32;
-extern function msUringSubmitRecv(fd: int32, s: string, len: int32): void;
-extern function msUringWait(timeoutMs: int32): int32;
-extern function msUringEventRes(idx: int32): int32;
-extern function msUringRecvData(fd: int32, bytesRecv: int32): string;
+import {
+	hasUringEventLoop, uringInit, uringSubmitRecv, uringWait, uringEventRes, uringRecvData,
+} from "std/net/uring";
 
 function freePort(): int32 {
 	let port = (20000 + Date.now() % 20000) as int32;
@@ -47,10 +43,10 @@ function closeAll(fds: int32[]): void {
 function uringTask(): int32 {
 	const fds = connectedPair();
 	let got = "";
-	if (msHasUringEventLoop() == 1 && msUringEvtInit() == 0) {
-		msUringSubmitRecv(fds[2], "", 4096);
+	if (hasUringEventLoop() == 1 && uringInit() == 0) {
+		uringSubmitRecv(fds[2], 4096);
 		while (got == "") {
-			if (msUringWait(-1) > 0) got = msUringRecvData(fds[2], msUringEventRes(0));
+			if (uringWait(-1) > 0) got = uringRecvData(fds[2], uringEventRes(0));
 		}
 	} else {
 		got = recv(fds[2], 4096).asString();

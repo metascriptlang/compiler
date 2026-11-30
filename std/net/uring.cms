@@ -1,0 +1,464 @@
+// The io_uring event loop of the HTTP server: one ring per thread, submitted and reaped in batches by the loop in
+// std/http/server. Off Linux every call is inert and `hasUringEventLoop` is 0, so the server falls back to its selector.
+
+when (linux || android) {
+	@include("stdlib.h");
+	@include("string.h");
+	@include("unistd.h");
+	@include("poll.h");
+	@include("sys/mman.h");
+	@include("sys/syscall.h");
+	@include("sys/socket.h");
+	@include("linux/io_uring.h");
+	@include("runtime/promise/pool.h");
+
+	extern struct SqOffsets from "struct io_sqring_offsets" { head: uint32; tail: uint32; ring_mask: uint32; array: uint32; }
+	extern struct CqOffsets from "struct io_cqring_offsets" { head: uint32; tail: uint32; ring_mask: uint32; cqes: uint32; }
+	extern struct Params from "struct io_uring_params" { sq_entries: uint32; cq_entries: uint32; sq_off: SqOffsets; cq_off: CqOffsets; }
+	extern struct Sqe from "struct io_uring_sqe" {
+		opcode: uint8; fd: int32; off: uint64; addr: uint64; len: uint32; msg_flags: uint32; poll_events: uint16; user_data: uint64;
+	}
+	extern struct Cqe from "struct io_uring_cqe" { user_data: uint64; res: int32; }
+
+	extern const IORING_OP_ACCEPT: uint8;
+	extern const IORING_OP_RECV: uint8;
+	extern const IORING_OP_SEND: uint8;
+	extern const IORING_OP_TIMEOUT: uint8;
+	extern const IORING_OP_ASYNC_CANCEL: uint8;
+	extern const IORING_OP_POLL_ADD: uint8;
+	extern const IORING_ENTER_GETEVENTS: uint32;
+	extern const IORING_OFF_SQ_RING: uint64;
+	extern const IORING_OFF_SQES: uint64;
+	extern const IORING_OFF_CQ_RING: uint64;
+	extern const PROT_READ: int32;
+	extern const PROT_WRITE: int32;
+	extern const MAP_SHARED: int32;
+	extern const MAP_POPULATE: int32;
+	extern const MAP_FAILED: Ptr<void>;
+	extern const MSG_NOSIGNAL: uint32;
+	extern const POLLIN: uint16;
+	extern const __NR_io_uring_setup: int64;
+	extern const __NR_io_uring_enter: int64;
+	extern const __ATOMIC_RELAXED: int32;
+	extern const __ATOMIC_ACQUIRE: int32;
+	extern const __ATOMIC_RELEASE: int32;
+
+	extern function syscall(number: int64, ...args: unknown[]): int64;
+	extern function mmap(at: Ptr<void> | null, size: uint64, protection: int32, flags: int32, fd: int32, offset: uint64): Ptr<void>;
+	extern function munmap(at: Ptr<void>, size: uint64): int32;
+	extern function close(fd: int32): int32;
+	extern function read(fd: int32, into: Ptr<void>, size: uint64): int64;
+	extern function memset(at: Ptr<void>, value: int32, size: uint64): Ptr<void>;
+	extern function atomicLoad(at: Ptr<uint32>, order: int32): uint32 from "__atomic_load_n";
+	extern function atomicStore(at: Ptr<uint32>, value: uint32, order: int32): void from "__atomic_store_n";
+	extern function freeBuf(at: Ptr<uint8> | null): void from "msMemFree";
+	extern function freeBufs(at: Ptr<Ptr<uint8> | null>): void from "msMemFree";
+	extern function freeSends(at: Ptr<SendState>): void from "msMemFree";
+	extern function msMemAllocN0(count: uint64, size: uint64): Ptr<void>;
+	extern function growBufs(at: Ptr<Ptr<uint8> | null>, oldSize: uint64, newSize: uint64): Ptr<Ptr<uint8> | null> | null from "msRealloc";
+	extern function growSends(at: Ptr<SendState>, oldSize: uint64, newSize: uint64): Ptr<SendState> | null from "msRealloc";
+	extern function msRaiseOutOfMemory(): void;
+	extern function msStringNew(data: cstring, length: int64): string;
+	@emit("int msIoEngineSchedWakeFd(void); bool msLoopHasReadyWork(void);");
+	extern function msLoopHasReadyWork(): boolean;
+	extern function msGetWakePipeFd(): int32;
+	extern function msIoEngineSchedWakeFd(): int32;
+	extern function msOnThreadDestruction(handler: CFunction<() => void>): void;
+
+	const RING_ENTRIES: uint32 = 512;
+	const EVENT_MAX = 64;
+	const RECV_BUF = 4096;
+
+	const OP_ACCEPT: int32 = 0;
+	const OP_RECV: int32 = 1;
+	const OP_SEND: int32 = 2;
+	const OP_TIMEOUT: int32 = 3;
+	const OP_CANCEL: int32 = 4;
+	const OP_WAKE: int32 = 5;
+
+	struct Event { fd: int32; op: int32; res: int32; }
+	struct SendState { at: Readonly<Ptr<uint8>> | null; len: int32; off: int32; }
+
+	// The kernel's wait deadline, read while io_uring_enter runs: seconds then nanoseconds.
+	struct Deadline { sec: int64; nsec: int64; }
+
+	struct Ring {
+		ringFd: int32;
+		ready: boolean;
+		releaseRegistered: boolean;
+		pending: int32;
+		sqHead: Ptr<uint32>;
+		sqTail: Ptr<uint32>;
+		sqMask: Ptr<uint32>;
+		sqArray: Ptr<uint32>;
+		sqes: Ptr<Sqe>;
+		sqEntries: uint32;
+		cqHead: Ptr<uint32>;
+		cqTail: Ptr<uint32>;
+		cqMask: Ptr<uint32>;
+		cqes: Ptr<Cqe>;
+		sqRing: Ptr<void>;
+		sqRingSize: uint64;
+		sqesSize: uint64;
+		cqRing: Ptr<void>;
+		cqRingSize: uint64;
+		recvBufs: Ptr<Ptr<uint8> | null>;
+		sends: Ptr<SendState>;
+		fdCap: int32;
+		bufOps: int32;
+		wakeFd0: int32;
+		wakeFd1: int32;
+		wakeArmed0: boolean;
+		wakeArmed1: boolean;
+		wakeKnown: boolean;
+		deadline: Deadline;
+		drain: uint8[64];
+		events: Event[64];
+	}
+
+	@threadLocal let ring: Ring;
+
+	function tag(fd: int32, op: int32): uint64 {
+		return (fd as uint32 as uint64) | ((op as uint32 as uint64) << 32);
+	}
+
+	@inline
+	function tagFd(v: uint64): int32 {
+		return v as uint32 as int32;
+	}
+
+	@inline
+	function tagOp(v: uint64): int32 {
+		return (v >> 32) as uint32 as int32;
+	}
+
+	function ringAt(base: Ptr<void>, offset: uint32): Ptr<uint32> {
+		return ((base as Ptr<uint8>) + (offset as int64)) as Ptr<uint32>;
+	}
+
+	function releaseRing(): void {
+		if (ring.bufOps != 0) return;
+		if (ring.ready) {
+			close(ring.ringFd);
+			munmap(ring.sqes as Ptr<void>, ring.sqesSize);
+			munmap(ring.sqRing, ring.sqRingSize);
+			munmap(ring.cqRing, ring.cqRingSize);
+			ring.ready = false;
+		}
+		if (ring.fdCap > 0) {
+			for (let i = 0; i < ring.fdCap; i++) freeBuf(ring.recvBufs[i]);
+			freeBufs(ring.recvBufs);
+			freeSends(ring.sends);
+		}
+		ring.fdCap = 0;
+		ring.releaseRegistered = false;
+	}
+
+	function registerRelease(): void {
+		if (ring.releaseRegistered) return;
+		ring.releaseRegistered = true;
+		msOnThreadDestruction(releaseRing);
+	}
+
+	// 0 once this thread has a ring, -1 when the kernel refuses one.
+	export function uringInit(): int32 {
+		if (ring.ready) return 0;
+		let params: Params = {};
+		const fd = syscall(__NR_io_uring_setup, RING_ENTRIES, (params as Ptr<Params>)) as int32;
+		if (fd < 0) return -1;
+		ring.ringFd = fd;
+		ring.sqEntries = params.sq_entries;
+		ring.pending = 0;
+
+		const sqRingSize = (params.sq_off.array as uint64) + (params.sq_entries as uint64) * 4;
+		const sqPtr = mmap(null, sqRingSize, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_POPULATE, fd, IORING_OFF_SQ_RING);
+		if (sqPtr == MAP_FAILED) {
+			close(fd);
+			return -1;
+		}
+		ring.sqRing = sqPtr;
+		ring.sqRingSize = sqRingSize;
+		ring.sqHead = ringAt(sqPtr, params.sq_off.head);
+		ring.sqTail = ringAt(sqPtr, params.sq_off.tail);
+		ring.sqMask = ringAt(sqPtr, params.sq_off.ring_mask);
+		ring.sqArray = ringAt(sqPtr, params.sq_off.array);
+
+		const sqesSize = (params.sq_entries as uint64) * (sizeof Sqe as uint64);
+		const sqes = mmap(null, sqesSize, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_POPULATE, fd, IORING_OFF_SQES);
+		if (sqes == MAP_FAILED) {
+			close(fd);
+			return -1;
+		}
+		ring.sqes = sqes as Ptr<Sqe>;
+		ring.sqesSize = sqesSize;
+
+		const cqRingSize = (params.cq_off.cqes as uint64) + (params.cq_entries as uint64) * (sizeof Cqe as uint64);
+		const cqPtr = mmap(null, cqRingSize, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_POPULATE, fd, IORING_OFF_CQ_RING);
+		if (cqPtr == MAP_FAILED) {
+			close(fd);
+			return -1;
+		}
+		ring.cqRing = cqPtr;
+		ring.cqRingSize = cqRingSize;
+		ring.cqHead = ringAt(cqPtr, params.cq_off.head);
+		ring.cqTail = ringAt(cqPtr, params.cq_off.tail);
+		ring.cqMask = ringAt(cqPtr, params.cq_off.ring_mask);
+		ring.cqes = (((cqPtr as Ptr<uint8>) + (params.cq_off.cqes as int64)) as Ptr<Cqe>);
+
+		ring.ready = true;
+		registerRelease();
+		return 0;
+	}
+
+	// A zeroed submission slot, or null when the ring is full.
+	@checks(false)
+	function getSqe(): Ptr<Sqe> | null {
+		const tail = atomicLoad(ring.sqTail, __ATOMIC_RELAXED);
+		const head = atomicLoad(ring.sqHead, __ATOMIC_ACQUIRE);
+		if (tail - head >= ring.sqEntries) return null;
+		const sqe = ring.sqes + ((tail & ring.sqMask[0]) as int64);
+		memset(sqe as Ptr<void>, 0, sizeof Sqe as uint64);
+		return sqe;
+	}
+
+	@checks(false)
+	function submitSqe(): void {
+		const tail = atomicLoad(ring.sqTail, __ATOMIC_RELAXED);
+		const slot = tail & ring.sqMask[0];
+		ring.sqArray[slot] = slot;
+		atomicStore(ring.sqTail, tail + 1, __ATOMIC_RELEASE);
+		ring.pending++;
+	}
+
+	function growFds(fd: int32): void {
+		let cap = ring.fdCap > 0 ? ring.fdCap : 1024;
+		while (cap <= fd) cap *= 2;
+		const bufs = growBufs(ring.recvBufs, (ring.fdCap as uint64) * 8, (cap as uint64) * 8);
+		if (bufs == null) msRaiseOutOfMemory();
+		ring.recvBufs = bufs as Ptr<Ptr<uint8> | null>;
+		const sends = growSends(ring.sends, (ring.fdCap as uint64) * (sizeof SendState as uint64), (cap as uint64) * (sizeof SendState as uint64));
+		if (sends == null) msRaiseOutOfMemory();
+		ring.sends = sends as Ptr<SendState>;
+		const added = (cap - ring.fdCap) as uint64;
+		memset((ring.recvBufs + (ring.fdCap as int64)) as Ptr<void>, 0, added * 8);
+		memset((ring.sends + (ring.fdCap as int64)) as Ptr<void>, 0, added * (sizeof SendState as uint64));
+		ring.fdCap = cap;
+		registerRelease();
+	}
+
+	@inline
+	function ensureFd(fd: int32): void {
+		if (fd >= ring.fdCap) growFds(fd);
+	}
+
+	// One buffer per fd, allocated once and never moved, because the kernel writes into it while a recv is in flight.
+	function recvBuf(fd: int32): Ptr<uint8> {
+		ensureFd(fd);
+		const bufs = ring.recvBufs;
+		const had = bufs[fd];
+		if (had != null) return had;
+		const fresh = msMemAllocN0(1, (RECV_BUF + 1) as uint64) as Ptr<uint8>;
+		bufs[fd] = fresh;
+		return fresh;
+	}
+
+	@checks(false)
+	export function uringSubmitAccept(listenFd: int32): void {
+		const sqe = getSqe();
+		if (sqe == null) return;
+		sqe[0].opcode = IORING_OP_ACCEPT;
+		sqe[0].fd = listenFd;
+		sqe[0].user_data = tag(listenFd, OP_ACCEPT);
+		submitSqe();
+	}
+
+	// The kernel writes into the thread's buffer for `fd`; `recvData` reads it after the completion.
+	@checks(false)
+	export function uringSubmitRecv(fd: int32, len: int32): void {
+		const buf = recvBuf(fd);
+		const sqe = getSqe();
+		if (sqe == null) return;
+		sqe[0].opcode = IORING_OP_RECV;
+		sqe[0].fd = fd;
+		sqe[0].addr = buf as Ptr<void> as uint64;
+		sqe[0].len = (len > RECV_BUF ? RECV_BUF : len) as uint32;
+		sqe[0].user_data = tag(fd, OP_RECV);
+		submitSqe();
+		ring.bufOps++;
+	}
+
+	// `data` must outlive the send: the kernel reads its bytes until the completion.
+	@checks(false)
+	export function uringSubmitSend(fd: int32, data: string, len: int32): void {
+		ensureFd(fd);
+		const sqe = getSqe();
+		if (sqe == null) return;
+		const sends = ring.sends;
+		const at = data.byteLength == 0 ? null : (data.asBytes() as Readonly<Ptr<uint8>>);
+		sends[fd].at = at;
+		sends[fd].len = len;
+		sends[fd].off = 0;
+		sqe[0].opcode = IORING_OP_SEND;
+		sqe[0].msg_flags = MSG_NOSIGNAL;
+		sqe[0].fd = fd;
+		sqe[0].addr = at == null ? 0 : (at as Readonly<Ptr<void>> as uint64);
+		sqe[0].len = len as uint32;
+		sqe[0].user_data = tag(fd, OP_SEND);
+		submitSqe();
+		ring.bufOps++;
+	}
+
+	// The in-flight op of kind `op` on fd completes with -ECANCELED.
+	export function uringSubmitCancel(fd: int32, op: int32): void {
+		const sqe = getSqe();
+		if (sqe == null) return;
+		sqe[0].opcode = IORING_OP_ASYNC_CANCEL;
+		sqe[0].fd = -1;
+		sqe[0].addr = tag(fd, op);
+		sqe[0].user_data = tag(fd, OP_CANCEL);
+		submitSqe();
+	}
+
+	function armWake(slot: int32, wakeFd: int32): void {
+		const sqe = getSqe();
+		if (sqe == null) return;
+		sqe[0].opcode = IORING_OP_POLL_ADD;
+		sqe[0].fd = wakeFd;
+		sqe[0].poll_events = POLLIN;
+		sqe[0].user_data = tag(slot, OP_WAKE);
+		submitSqe();
+		if (slot == 0) ring.wakeArmed0 = true; else ring.wakeArmed1 = true;
+	}
+
+	// The thread's loop-channel wake pipe and its scheduler's wake eventfd are each watched by a oneshot POLL_ADD that
+	// is armed again after it completes.
+	function armWakes(): void {
+		if (!ring.wakeKnown) {
+			ring.wakeFd0 = msGetWakePipeFd();
+			ring.wakeFd1 = msIoEngineSchedWakeFd();
+			ring.wakeKnown = true;
+		}
+		if (ring.wakeFd0 >= 0 && !ring.wakeArmed0) armWake(0, ring.wakeFd0);
+		if (ring.wakeFd1 >= 0 && !ring.wakeArmed1) armWake(1, ring.wakeFd1);
+	}
+
+	// Submits what is pending and waits for completions, at most `timeoutMs` when it is >= 0. Timer, cancel and wake
+	// completions are not events; the result is the number of events.
+	@checks(false)
+	export function uringWait(timeoutMsIn: int32): int32 {
+		let timeoutMs = timeoutMsIn;
+		if (timeoutMs > 0) {
+			armWakes();
+			if (msLoopHasReadyWork()) timeoutMs = 0;
+		}
+		if (timeoutMs >= 0 && atomicLoad(ring.cqHead, __ATOMIC_ACQUIRE) == atomicLoad(ring.cqTail, __ATOMIC_ACQUIRE)) {
+			const timer = getSqe();
+			if (timer != null) {
+				ring.deadline.sec = (timeoutMs / 1000) as int64;
+				ring.deadline.nsec = ((timeoutMs % 1000) as int64) * 1000000;
+				timer[0].opcode = IORING_OP_TIMEOUT;
+				timer[0].fd = -1;
+				timer[0].addr = (ring.deadline as Ptr<Deadline>) as Ptr<void> as uint64;
+				timer[0].len = 1;
+				timer[0].off = 1;
+				timer[0].user_data = tag(-1, OP_TIMEOUT);
+				submitSqe();
+			}
+		}
+		const pending = ring.pending;
+		ring.pending = 0;
+		const entered = syscall(__NR_io_uring_enter, ring.ringFd, pending > 0 ? pending as uint32 : 0 as uint32, 1 as uint32, IORING_ENTER_GETEVENTS, null, 0) as int32;
+		if (entered < 0) return 0;
+		return reap();
+	}
+
+	@checks(false)
+	function reap(): int32 {
+		let cqHead = atomicLoad(ring.cqHead, __ATOMIC_ACQUIRE);
+		const cqTail = atomicLoad(ring.cqTail, __ATOMIC_ACQUIRE);
+		let count = 0;
+		while (cqHead != cqTail && count < EVENT_MAX) {
+			const cqe = ring.cqes + ((cqHead & ring.cqMask[0]) as int64);
+			const user = cqe[0].user_data;
+			const op = tagOp(user);
+			if (op == OP_TIMEOUT || op == OP_CANCEL) {
+				cqHead++;
+				continue;
+			}
+			if (op == OP_WAKE) {
+				const slot = tagFd(user);
+				const wakeFd = slot == 0 ? ring.wakeFd0 : ring.wakeFd1;
+				while (read(wakeFd, (ring.drain as Span<uint8>) as Ptr<void>, 64) > 0) {}
+				if (slot == 0) ring.wakeArmed0 = false; else ring.wakeArmed1 = false;
+				cqHead++;
+				continue;
+			}
+			const fd = tagFd(user);
+			let res = cqe[0].res;
+			if (op == OP_SEND && res >= 0) {
+				const state = ring.sends + (fd as int64);
+				if (state[0].off + res < state[0].len) {
+					const sqe = getSqe();
+					if (sqe != null) {
+						state[0].off += res;
+						sqe[0].opcode = IORING_OP_SEND;
+						sqe[0].msg_flags = MSG_NOSIGNAL;
+						sqe[0].fd = fd;
+						sqe[0].addr = ((state[0].at as Readonly<Ptr<uint8>>) + (state[0].off as int64)) as Readonly<Ptr<void>> as uint64;
+						sqe[0].len = (state[0].len - state[0].off) as uint32;
+						sqe[0].user_data = user;
+						submitSqe();
+						cqHead++;
+						continue;
+					}
+					res = -1;
+				} else {
+					res = state[0].len;
+				}
+			}
+			ring.events[count].fd = fd;
+			ring.events[count].op = op;
+			ring.events[count].res = res;
+			if (op == OP_RECV || op == OP_SEND) ring.bufOps--;
+			count++;
+			cqHead++;
+		}
+		atomicStore(ring.cqHead, cqHead, __ATOMIC_RELEASE);
+		return count;
+	}
+
+	export function uringRecvData(fd: int32, bytesRecv: int32): string {
+		if (bytesRecv <= 0 || fd >= ring.fdCap) return "";
+		const buf = ring.recvBufs[fd];
+		if (buf == null) return "";
+		buf[bytesRecv] = 0;
+		return msStringNew(buf as cstring, bytesRecv as int64);
+	}
+
+	export function uringEventFd(index: int32): int32 {
+		return ring.events[index].fd;
+	}
+
+	export function uringEventOp(index: int32): int32 {
+		return ring.events[index].op;
+	}
+
+	export function uringEventRes(index: int32): int32 {
+		return ring.events[index].res;
+	}
+
+	export function hasUringEventLoop(): int32 { return 1; }
+} else {
+	export function uringInit(): int32 { return -1; }
+	export function uringSubmitAccept(listenFd: int32): void {}
+	export function uringSubmitRecv(fd: int32, len: int32): void {}
+	export function uringSubmitSend(fd: int32, data: string, len: int32): void {}
+	export function uringSubmitCancel(fd: int32, op: int32): void {}
+	export function uringWait(timeoutMs: int32): int32 { return 0; }
+	export function uringRecvData(fd: int32, bytesRecv: int32): string { return ""; }
+	export function uringEventFd(index: int32): int32 { return -1; }
+	export function uringEventOp(index: int32): int32 { return -1; }
+	export function uringEventRes(index: int32): int32 { return -1; }
+	export function hasUringEventLoop(): int32 { return 0; }
+}
+
