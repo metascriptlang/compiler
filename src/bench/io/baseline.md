@@ -454,6 +454,95 @@ Not built, each measured:
 Not measured: any Apple silicon or arm64 host for these rows; the ring with other counts of freers after
 2026-11-23; why 128 B and 192 B keep more of the one-thread gap than 256 B.
 
+## The gaps to Nim's allocator located in instructions, and the part closed — rtx and M3 Max, 2026-11-29 to 2026-11-30
+
+The arms are compiled from source into one driver as in the section above: `runtime/allocator.c` of main
+(`a425e0c2c02`), of the change (`e820752319b`) and Nim `15dd34468`. Every arm is built twice, with rtx's gcc
+15.2 `-O3` and with the clang 23.1.4 msc ships under its danger flags, because the ns tables of the two sections
+above were compiled with gcc only and the two compilers disagree on this code: gcc's default stack protector costs
+19 to 21 instructions on a big take and free and nothing under clang, and the owner's free carried a frame of ten
+instructions under clang against two under gcc. Raw output, drivers and scripts:
+`~/metascript/.wt/runtime-allocator.probes/gap1129/` (reports `laneA`, `laneB`, `laneC`, `fixF`; counts
+`fixF2/run3.out` and `fixF2/runAll1.out`; time `time1130/x86/summary.out`, `time1130/mac/run1.out`, `run2.out`).
+
+User-space instructions an operation, main / the change / Nim (`perf stat`, the driver's loop subtracted; the same
+in every run):
+
+| row | clang | gcc |
+|---|---|---|
+| take and free with 64 live, 64 B | 113.5 / 78.5 / 98.0 | 104.6 / 81.5 / 92.0 |
+| the same, 1 KiB | 129.7 / 95.7 / 98.0 | 121.7 / 102.3 / 92.0 |
+| the same, 64 KiB | 428.5 / 410.5 / 326.2 | 429.2 / 412.2 / 283.7 |
+| the calloc row, 32 B | 145.0 / 110.0 / 118.0 | 145.0 / 101.0 / 123.0 |
+| a free alone, 64 B | 60.3 / 47.3 / 40.0 | 51.4 / 48.3 / 36.0 |
+| a free alone, 64 KiB | 290.7 / 285.3 / 114.6 | 281.6 / 281.6 / 105.6 |
+
+The change keeps every program's result: over a fixed clock the hashes of every address handed out, of the zero
+flags and of the occupied counts equal main's under both compilers, threads on and off, and 40 refusals compare
+equal (`fixF2/run3.out`). A big take hands the cell its search found to the removal instead of mapping the size
+again. The reset that lets an all-free chunk bump again runs at the free that empties the chunk, not as a test at
+every take. The allocation entries take a cell inline and tail-call the slow and the big path. The owner's small
+free is a straight line whose cold calls are tail calls. On Mach-O the read of the thread's region is a call, so
+that free reads the chunk header ahead of it: built the other way it was up to 3 ns slower on the M3 Max than the
+commit before it (`fixF2/macAB*.out`).
+
+What stays above Nim in instructions is the price of a law, measured before the change by removing one check at a time from
+main `571b497d297` (never proposals; instructions a pair):
+
+- A big take and free, gcc / clang. Pages going back on time (ULTRALOCK M12): the countdown to the 64th operation's clock
+  reading and the return check at a take 33 / 21, the countdown and the stamp at a free 20 / 21, re-arming a
+  discarded chunk 13 / 21, the due test at an insert 8 / 7; together 82 / 68. The left neighbour's lookup at a free
+  17 / 23: Nim overwrites the previous chunk's size at a take (`alloc.nim:773`) and so never joins left. The
+  payload spread 16 / 18 (§Realloc in place and spread big payloads). The second-free test 2 / 5 (M10).
+- A small free at 64 B, gcc. The bound on the cells a chunk handed out 6, the mark test 3, the size test 4, the null
+  test 2, the region-at-first-free test 6 (M10), against 11.9 that Nim runs and ours does not (its fetch of shared
+  cells and its foreign-cell counts at every take).
+
+Time on rtx, with no quiet window (2026-11-30, load 18 to 24, one core, arms interleaved, 40 repeats; median ns an
+operation, main / the change / Nim):
+
+| row | clang | gcc |
+|---|---|---|
+| take and free with 64 live, 32 B | 5.73 / 4.45 / 7.43 | 5.20 / 4.34 / 5.79 |
+| 64 B | 5.88 / 5.23 / 6.98 | 5.90 / 4.60 / 6.14 |
+| 128 B | 6.07 / 5.04 / 7.01 | 5.99 / 4.73 / 6.19 |
+| 192 B | 6.72 / 6.01 / 7.00 | 6.32 / 5.45 / 6.22 |
+| 256 B | 5.84 / 4.86 / 6.95 | 5.56 / 4.52 / 6.21 |
+| 1 KiB | 6.79 / 5.90 / 7.40 | 6.85 / 6.09 / 6.10 |
+| 8 KiB | 22.63 / 21.20 / 21.77 | 24.44 / 22.13 / 21.00 |
+| 64 KiB | 22.43 / 22.08 / 22.26 | 24.56 / 22.62 / 20.53 |
+| a free alone, 64 B | 5.53 / 5.24 / 5.91 | 5.47 / 5.19 / 5.38 |
+| a free alone, 256 B | 12.47 / 12.44 / 9.43 | 12.10 / 12.05 / 9.51 |
+| a free alone, 64 KiB | 15.82 / 16.51 / 17.31 | 15.49 / 15.61 / 16.99 |
+
+Two arms count as apart only when their 10th and 25th percentiles and their medians order the same way and the
+medians differ by more than either arm's spread between those percentiles. By that rule the change is below main
+at 32 B and 1 KiB under both compilers and at 128 B under clang, below Nim at 32 B under both, and above Nim in one
+row, a free alone at 256 B, where it equals main (the load of the freed cell's mark, as in the section above). No
+other row is apart: the host has a quiet and a contended mode, and no cell had eight quiet repeats in every arm.
+The run was made once.
+
+Apple silicon, the first numbers with Nim's allocator (M3 Max, 2026-11-30, load 25 to 85, Apple clang 21 `-O3`, two
+runs of 15 repeats; minimum ns, main / the change / Nim, first run | second run; the medians reached 20 to 340 ns
+and are not used):
+
+| row | first run | second run |
+|---|---|---|
+| take and free with 64 live, 32 B | 13.52 / 8.97 / 12.09 | 9.65 / 8.68 / 11.22 |
+| 64 B | 13.74 / 10.83 / 11.01 | 12.48 / 9.03 / 11.85 |
+| 256 B | 13.30 / 9.69 / 11.17 | 10.63 / 8.32 / 8.62 |
+| 1 KiB | 17.16 / 13.51 / 12.54 | 12.37 / 9.82 / 8.79 |
+| 64 KiB | 33.41 / 32.93 / 39.68 | 31.35 / 29.75 / 40.45 |
+| 1M taken then freed, 32 B | 18.46 / 14.73 / 12.31 | 18.20 / 15.61 / 13.17 |
+| 200,000 taken then freed, 2 KiB | 894.27 / 589.56 / 350.69 | 219.35 / 231.27 / 190.95 |
+
+The change is at or below Nim in both runs at 32 B to 256 B and at 64 KiB, above it at 1 KiB, and Nim is ahead
+where blocks are taken in bulk and then freed, as at 32 B on rtx. At 8 KiB the two runs disagree. At load 11 to 19 the
+day before, main against the change alone: 32 B 6.90 against 5.26, 1 KiB 8.44 against 7.47 (`fixF2/macAB7.out`).
+
+Not measured: any of these rows on a quiet host or a second time on rtx; calloc, another thread's frees and the
+rows without threads in time; instructions on macOS; Linux arm64; Windows.
+
 ## The actor send's pid lookup — rtx and m1m, 2026-11-19
 
 A send resolves its pid through `msActorFromPidSlot`, which publishes the shell in a hazard slot and reads the
