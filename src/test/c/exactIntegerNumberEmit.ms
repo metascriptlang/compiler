@@ -16,7 +16,8 @@ test "E2E C: a key of keys() indexes through its integer" {
 test "E2E C: a key of entries() narrows through its integer" {
 	const c = built("entries", "function f(xs: int32[], n: int32): int32 { let t: int32 = 0; for (const [k, x] of xs.entries()) t += x + ((k as int32) & 1); return t; }");
 	assert !c.startsWith("error:"), c.slice(0, 400);
-	assert c.contains("msCheckRangeExactI32("), c.slice(0, 400);
+	assert c.contains("static inline int32_t msCheckRangeExactI32__"), c.slice(0, 400);
+	assert !c.contains("msCheckRangeExact_("), c.slice(0, 400);
 }
 
 test "E2E C: a const number of an int32 indexes and narrows through its integer" {
