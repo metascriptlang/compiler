@@ -4,7 +4,7 @@
 // Two-tier cache (forwTypeCache for forward decls, typeCache for full defs).
 // Topological emit with cycle detection via forward declarations.
 
-import { callConvKey, TargetInfo, unwrapVarargs, genericInstanceAbiRepr, isStructType, sizeOfType, alignOfType, offsetOfField, skipModifier, isAwaitable, awaitedType, isResult, createStruct, createArray, createRef, needsRC, hasAsgnFlag, importedScalarSym, isPrimitiveUnionMember, isStringLike, unwrapRefNullUnion, peelToStructOrUnion, peelTransparentInstance, distinctInstanceRepr, distinctBody, isAtomicRef, isUnownedSlot, setRepr, tupleTypeNameIn, inlineVariantStruct, spelled, genericParamsOf, nominalTypeKeyIn, isNominalKind, enumStorageKind, peelToRepr, isValueStorage, runtimeClassSym, typeDisplayNameUnprofiled, storesNothing, createPrimitive, createEnum, createTuple, createFunction, createDistinct, literalUnionBase, numberLiteralBase, createGenericInstance, isIntegerType, isUncountedElement, isReadonlyView, createReadonlyView, viewsAsReadonlyStruct, isReadonlyUnownedSlot, isSendableFunction, isTagCarriedUnion, isClassOrArrayRef, nullableUnionOf } from "../../checker/types";
+import { callConvKey, TargetInfo, unwrapVarargs, genericInstanceAbiRepr, isStructType, sizeOfType, alignOfType, offsetOfField, skipModifier, isAwaitable, awaitedType, isResult, createStruct, createArray, createRef, needsRC, hasAsgnFlag, importedScalarSym, isPrimitiveUnionMember, isStringLike, unwrapRefNullUnion, peelToStructOrUnion, peelTransparentInstance, distinctInstanceRepr, distinctBody, isAtomicRef, isUnownedSlot, setRepr, tupleTypeNameIn, inlineVariantStruct, spelled, genericParamsOf, nominalTypeKeyIn, isNominalKind, enumStorageKind, peelToRepr, isValueStorage, runtimeClassSym, typeDisplayNameUnprofiled, storesNothing, createPrimitive, createEnum, createTuple, createFunction, createDistinct, literalUnionBase, representedPayload, numberLiteralBase, createGenericInstance, isIntegerType, isUncountedElement, isReadonlyView, createReadonlyView, viewsAsReadonlyStruct, isReadonlyUnownedSlot, isSendableFunction, isTagCarriedUnion, isClassOrArrayRef, nullableUnionOf } from "../../checker/types";
 import { AttachedOp, Node, NodeKind, NodeFlag, CallExprData, ObjectLiteralData, Type, TypeKind, TypeFlag, SymbolKind, SymbolState, Symbol, CallingConvention } from "../../ast/node";
 import { monoInstanceName, monoInstanceNameIn } from "../../monomorphize/registry";
 import { hashToBase36 as _stdHashToBase36 } from "std/hash";
@@ -966,7 +966,6 @@ export function annotationToC(annotation: string): string {
 
 function structKeyIdentityIn(roots: Readonly<ModuleNameRoots>, t: Readonly<Type>): string {
 	const owner = namingSym(t);
-	if (owner == null && t.typeFlags.has(TypeFlag.IsMaybe) && t.typeReturn != null) return `${mangledTypeName(roots, null, t.typeName)}<${typeKeyIn(roots, t.typeReturn)}>`;
 	if (owner == null && t.typeFlags.has(TypeFlag.Spelled)) return mangledTypeName(roots, null, t.typeName);
 	if (owner != null && !t.typeFlags.has(TypeFlag.DuVariant)) return mangledTypeName(roots, owner, t.typeName);
 	return mangledTypeName(roots, null, nominalTypeKeyIn(roots, t));
@@ -1020,7 +1019,7 @@ export function shapeReadDigest(roots: Readonly<ModuleNameRoots>, t: Readonly<Ty
 	for (let i = 0; i < t.typeNames.length; i += 1) {
 		const child = i < t.typeChildren.length ? t.typeChildren[i] : null;
 		if (t.kind == TypeKind.Enum) parts.push(`${t.typeNames[i]}=${child == null ? i : child.typeValue}`);
-		else parts.push(`${t.typeNames[i]}:${typeKeyIn(roots, child)}`);
+		else parts.push(`${t.typeNames[i]}:${typeKeyIn(roots, t.typeFlags.has(TypeFlag.IsMaybe) && i == 0 && child != null ? representedPayload(child) : child)}`);
 	}
 	if (t.kind == TypeKind.Union) {
 		for (const variant of t.typeChildren) {

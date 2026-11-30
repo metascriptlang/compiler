@@ -5,9 +5,9 @@ import { execFileResult, cwd, env } from "std/process";
 import { writeFile, ensureDir, removeAll, readFile, readDir } from "std/fs";
 import { unescapeP } from "../../checker/rowCodec";
 import { makeSymbol } from "../../checker/symbol";
-import { createFunction, createStruct, createMaybeType, int32Type, stringType, booleanType } from "../../checker/types";
+import { createFunction, createStruct, createMaybeType, createUnion, createStringLiteral, int32Type, stringType } from "../../checker/types";
 import { SymbolKind } from "../../ast/node";
-import { emitSymKeyIn, typeKeyIn, UNKEYABLE } from "../../codegen/c/types";
+import { emitSymKeyIn, shapeReadDigest, UNKEYABLE } from "../../codegen/c/types";
 import { buildModuleNameRoots } from "../../codegen/c/names";
 
 const root = cwd();
@@ -94,16 +94,12 @@ test "a field and a function of one name have two keys" {
 	assert emitSymKeyIn(roots, fn) != emitSymKeyIn(roots, field), emitSymKeyIn(roots, fn);
 }
 
-test "two Maybe types of one name and two payloads have two keys" {
+test "two Maybe types of one name read one shape" {
 	const roots = buildModuleNameRoots();
-	const a = createMaybeType(stringType());
-	const b = createMaybeType(booleanType());
-	const bName = b.typeName;
-	b.typeName = a.typeName;
-	const ka = typeKeyIn(roots, a);
-	const kb = typeKeyIn(roots, b);
-	b.typeName = bName;
-	assert ka != kb, `${ka} | ${kb}`;
+	const plain = createMaybeType(stringType());
+	const literals = createMaybeType(createUnion([createStringLiteral("a"), createStringLiteral("b")]));
+	assert plain != literals && plain.typeName == literals.typeName, `${plain.typeName} | ${literals.typeName}`;
+	assert shapeReadDigest(roots, plain) == shapeReadDigest(roots, literals), `${shapeReadDigest(roots, plain)} | ${shapeReadDigest(roots, literals)}`;
 }
 
 test "an instance whose type has no key names the reason" {
