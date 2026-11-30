@@ -441,7 +441,7 @@ static inline void msFutureDestroyInner(void* fp) {
 /* Non-DRC destroy (direct call) */
 static inline void msFutureDestroy(void* f) { msFutureDestroyInner(f); }
 
-/* Orphan-failure tracking (drain.c). A future that completes FAILED with no
+/* Orphan-failure tracking (std/core/promise/drain.cms). A future that completes FAILED with no
  * callback attached and is never awaited/rejection-read is an unhandled
  * rejection: reported at process exit with exit code 1 (Node parity). */
 void msNoteOrphanFailure(void* fut);

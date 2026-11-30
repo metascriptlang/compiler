@@ -1,0 +1,269 @@
+@include("runtime/promise/dispatch.h");
+@include("runtime/core/errorf.h");
+@include("stdio.h");
+@include("stdlib.h");
+@emit("extern bool msCompletionQueueDrain(void);");
+
+extern struct Error from "msError" {
+	message: string;
+}
+
+extern struct Future from "msFutureBase" {
+	failed: boolean;
+	cancelled: boolean;
+	crossThreadPublished: boolean;
+	actorOwned: boolean;
+	completionQueue: Ptr<void> | null;
+	error: Ptr<Error> | null;
+	errorObserved: boolean;
+}
+
+type Hook = CFunction<() => void>;
+type Report = CFunction<() => int32>;
+
+extern struct File from "FILE" {}
+extern const stderr: Ptr<File>;
+extern const MS_ACTOR_JOBS: int32;
+extern const MS_FUTURE_SUBMIT_REF: int32;
+extern const memory_order_relaxed: int32;
+extern const __ATOMIC_ACQUIRE: int32;
+extern const __ATOMIC_RELEASE: int32;
+
+extern function observed(ref slot: boolean, order: int32): boolean from "atomic_load_explicit";
+extern function __atomic_load_n<T>(ref slot: T, order: int32): T;
+extern function __atomic_store_n<T>(ref slot: T, value: T, order: int32): void;
+extern function loadHook(ref slot: Hook | null, order: int32): Hook | null from "__atomic_load_n";
+extern function storeHook(ref slot: Hook | null, value: Hook, order: int32): void from "__atomic_store_n";
+extern function loadReport(ref slot: Report | null, order: int32): Report | null from "__atomic_load_n";
+extern function storeReport(ref slot: Report | null, value: Report, order: int32): void from "__atomic_store_n";
+extern function fputs(text: cstring, file: Ptr<File>): int32;
+extern function fputc(c: int32, file: Ptr<File>): int32;
+extern function fwrite(data: cstring, size: uint64, count: uint64, file: Ptr<File>): uint64;
+extern function abort(): void;
+extern function msErrorf(format: cstring, count: int32): void;
+extern function msMemAlloc0(size: uint64): Ptr<void>;
+extern function msIncRef(p: Ptr<void>): void;
+extern function msDecrefAny(p: Ptr<void>): void;
+extern function msFutureReleaseFlush(): void;
+extern function msHasDispatcher(): boolean;
+extern function msGetDispatcher(): Ptr<void>;
+extern function msProcessCallbacks(d: Ptr<void>, ref didWork: boolean): void;
+extern function msProcessTimers(d: Ptr<void>, ref didWork: boolean): int32;
+extern function msRunOnce(timeoutMs: int32): boolean;
+extern function msPoolPendingPeek(): int32;
+extern function msNothingCanSettle(): boolean;
+extern function msCompletionQueueDrain(): boolean;
+
+when (windows) {
+	@include("windows.h");
+	extern struct Lock from "SRWLOCK" {}
+	extern function AcquireSRWLockExclusive(ref lock: Lock): void;
+	extern function ReleaseSRWLockExclusive(ref lock: Lock): void;
+	@codegenDecl("$# $# = SRWLOCK_INIT")
+	let ledgerLock: Lock;
+	@inline function lockLedger(): void { AcquireSRWLockExclusive(ledgerLock); }
+	@inline function unlockLedger(): void { ReleaseSRWLockExclusive(ledgerLock); }
+}
+
+when (!windows && !wasm && !emcc && !bare) {
+	@include("pthread.h");
+	extern struct Lock from "pthread_mutex_t" {}
+	extern function pthread_mutex_lock(ref lock: Lock): int32;
+	extern function pthread_mutex_unlock(ref lock: Lock): int32;
+	@codegenDecl("$# $# = PTHREAD_MUTEX_INITIALIZER")
+	let ledgerLock: Lock;
+	@inline function lockLedger(): void { pthread_mutex_lock(ledgerLock); }
+	@inline function unlockLedger(): void { pthread_mutex_unlock(ledgerLock); }
+
+	@threadLocal extern let msIsPoolWorker: boolean;
+	@threadLocal extern let msCurrentActor: Ptr<void> | null;
+	extern function msLoopCompletionQueue(): Ptr<void> | null;
+	extern function msCompletionQueuePushOrphanNote(fut: Ptr<void>): void;
+
+	function failureNotedOffOwner(f: Ptr<Future>): boolean {
+		if (!f.crossThreadPublished) return false;
+		if (MS_ACTOR_JOBS != 0 && f.actorOwned) return msCurrentActor == null;
+		const q = f.completionQueue;
+		return q != msLoopCompletionQueue() || (msIsPoolWorker && q == null);
+	}
+}
+
+when (wasm || emcc || bare) {
+	@inline function lockLedger(): void {}
+	@inline function unlockLedger(): void {}
+}
+
+const LEDGER_MAX = 256;
+let failedFutures: Ptr<Ptr<Future> | null> | null = null;
+let failedCount: int32 = 0;
+let rejectedErrors: Ptr<Ptr<Error> | null> | null = null;
+let rejectedCount: int32 = 0;
+let overflow: int32 = 0;
+
+let actorExitHook: Hook | null = null;
+let exitDrain: Hook | null = null;
+let exitReport: Report | null = null;
+
+@exportName("msAdoptOrphanFailure")
+function adoptOrphanFailure(fut: Ptr<void>): void {
+	armExitDrain();
+	lockLedger();
+	const f = fut as Ptr<Future>;
+	if (observed(f.errorObserved, memory_order_relaxed)) {
+		unlockLedger();
+		return;
+	}
+	if (failedFutures == null) failedFutures = msMemAlloc0(LEDGER_MAX as uint64 * sizeof Ptr<Future> as uint64) as Ptr<Ptr<Future> | null>;
+	const slots = failedFutures as Ptr<Ptr<Future> | null>;
+	let slot = -1;
+	for (let i = 0; i < failedCount; i++) {
+		if (slots[i] == null) {
+			slot = i;
+			break;
+		}
+	}
+	if (slot < 0 && failedCount < LEDGER_MAX) slot = failedCount++;
+	if (slot >= 0) {
+		msIncRef(fut);
+		slots[slot] = f;
+	} else {
+		overflow++;
+	}
+	unlockLedger();
+}
+
+@exportName("msNoteOrphanFailure")
+function noteOrphanFailure(fut: Ptr<void> | null): void {
+	if (fut == null) return;
+	when (!wasm && !emcc && !bare) {
+		if (failureNotedOffOwner(fut as Ptr<Future>)) {
+			if (MS_FUTURE_SUBMIT_REF == 0) {
+				fputs("internal: orphan failure noted off the owner thread without a submit ref\n", stderr);
+				abort();
+			}
+			if (observed((fut as Ptr<Future>).errorObserved, memory_order_relaxed)) return;
+			msCompletionQueuePushOrphanNote(fut);
+			return;
+		}
+	}
+	adoptOrphanFailure(fut);
+}
+
+@exportName("msNoteOrphanError")
+function noteOrphanError(err: Ptr<void>): void {
+	armExitDrain();
+	lockLedger();
+	if (rejectedErrors == null) rejectedErrors = msMemAlloc0(LEDGER_MAX as uint64 * sizeof Ptr<Error> as uint64) as Ptr<Ptr<Error> | null>;
+	if (rejectedCount < LEDGER_MAX) {
+		(rejectedErrors as Ptr<Ptr<Error> | null>)[rejectedCount++] = err as Ptr<Error>;
+	} else {
+		overflow++;
+		msDecrefAny(err);
+	}
+	unlockLedger();
+}
+
+function reportRejection(error: Ptr<Error> | null): void {
+	fputs("Error: unhandled rejection: ", stderr);
+	if (error != null) {
+		const m = error.message;
+		if (m.length > 0) fwrite(m as cstring, 1, m.length as uint64, stderr);
+	}
+	fputc(10, stderr);
+}
+
+@exportName("msClearOrphanFailure")
+function clearOrphanFailure(fut: Ptr<void> | null): void {
+	if (fut == null) return;
+	lockLedger();
+	const slots = failedFutures;
+	for (let i = 0; i < failedCount; i++) {
+		const held = (slots as Ptr<Ptr<Future> | null>)[i];
+		if (held != null && (held as Ptr<void>) == fut) {
+			(slots as Ptr<Ptr<Future> | null>)[i] = null;
+			msDecrefAny(fut);
+		}
+	}
+	unlockLedger();
+}
+
+function reportOrphansNow(): int32 {
+	let reported = 0;
+	lockLedger();
+	for (let i = 0; i < failedCount; i++) {
+		const slots = failedFutures as Ptr<Ptr<Future> | null>;
+		const f = slots[i];
+		slots[i] = null;
+		if (f == null) continue;
+		if (f.failed && !f.cancelled) {
+			reportRejection(f.error);
+			reported++;
+		}
+		msDecrefAny(f as Ptr<void>);
+	}
+	failedCount = 0;
+	for (let i = 0; i < rejectedCount; i++) {
+		const errors = rejectedErrors as Ptr<Ptr<Error> | null>;
+		reportRejection(errors[i]);
+		msDecrefAny(errors[i] as Ptr<void>);
+		errors[i] = null;
+		reported++;
+	}
+	rejectedCount = 0;
+	if (overflow > 0) {
+		msErrorf("Error: %d additional unhandled rejection(s)\n", overflow);
+		reported++;
+	}
+	overflow = 0;
+	unlockLedger();
+	msFutureReleaseFlush();
+	return reported;
+}
+
+@exportName("msDrainUntilIdle")
+function drainUntilIdle(): void {
+	if (!msHasDispatcher() && msPoolPendingPeek() == 0 && !msCompletionQueueDrain()) return;
+	const d = msGetDispatcher();
+	while (true) {
+		let didWork = false;
+		msProcessCallbacks(d, didWork);
+		const nextTimer = msProcessTimers(d, didWork);
+		msProcessCallbacks(d, didWork);
+		if (didWork) continue;
+		const tasksPending = msPoolPendingPeek() > 0;
+		if (nextTimer >= 0 || tasksPending) {
+			msRunOnce(tasksPending && nextTimer < 0 ? 10 : nextTimer);
+			continue;
+		}
+		if (msNothingCanSettle()) return;
+		msRunOnce(10);
+	}
+}
+
+@exportName("msSetActorExitHook")
+function setActorExitHook(hook: Hook): void {
+	storeHook(actorExitHook, hook, __ATOMIC_RELEASE);
+}
+
+@exportName("msArmExitDrain")
+function armExitDrain(): void {
+	if (loadReport(exitReport, __ATOMIC_ACQUIRE) != null) return;
+	const drain: Hook = drainUntilIdle;
+	const report: Report = reportOrphansNow;
+	storeHook(exitDrain, drain, __ATOMIC_RELEASE);
+	storeReport(exitReport, report, __ATOMIC_RELEASE);
+}
+
+@exportName("msReportOrphanFailures")
+function reportOrphanFailures(): int32 {
+	const report = loadReport(exitReport, __ATOMIC_ACQUIRE);
+	return report != null ? report() : 0;
+}
+
+@exportName("msDrainAtExit")
+function drainAtExit(): void {
+	const drain = loadHook(exitDrain, __ATOMIC_ACQUIRE);
+	if (drain != null) drain();
+	const hook = loadHook(actorExitHook, __ATOMIC_ACQUIRE);
+	if (hook != null) hook();
+}
