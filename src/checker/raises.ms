@@ -6,6 +6,7 @@ import { DispatchRegistry, createDispatchRegistry, dispatchEntryFor, dispatchOve
 import { getOpByKeyIn, hookOps, opKeyOfSym } from "../codegen/c/types";
 import { buildModuleNameRoots, ModuleNameRoots } from "../codegen/c/names";
 import { enterLowerReads, leaveLowerReads, lowerOracleOn, lowerReadsOn, lowerSymKey, lowerSymKeyOf, recordLowerRead, recordUnitFacts, recordUnitReadsB } from "../compiler/transam/lowerReads";
+import { flowStart, flowStop } from "../compiler/flows";
 
 enum CallRaise { Never, Can, AsBody }
 
@@ -730,7 +731,9 @@ export function inferRaises(programs: Node[], dispatchRegistry: DispatchRegistry
 		for (const stmt of (program.data as ProgramData).programStmts) walkProgram(stmt);
 	}
 	for (const info of _order) _tables.bodies.add(info.sym);
+	const fCollect = flowStart();
 	const rows = lowerOracleOn() && !classesHoldRoutines && reloadable.length == 0 ? raiseRows(programs.length as int32, pass != "raises") : null;
+	flowStop(`${pass == "raises" ? "a" : "b"}.raiseRows.collect`, fCollect);
 	unseenOrRaisingBaseRaisesDerived();
 	classifyWalkedCalls();
 	const pending: RoutineInfo[] = [];
@@ -752,7 +755,9 @@ export function inferRaises(programs: Node[], dispatchRegistry: DispatchRegistry
 	spreadErrorFlagReads();
 	markWalkedCalls();
 	if (rows != null) {
+		const fSettle = flowStart();
 		checkRaiseRows(rows, pass != "raises");
+		flowStop(`${pass == "raises" ? "a" : "b"}.raiseRows.settle`, fSettle);
 		if (unitPaths.length == programs.length) for (let unit = 0; unit < rows.length; unit += 1) recordUnitFacts(pass, unitPaths[unit], rows[unit]);
 	}
 	if (pass == "raises" && lowerReadsOn() && unitPaths.length == programs.length) recordRaiseReads(unitPaths);

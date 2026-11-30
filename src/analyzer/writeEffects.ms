@@ -27,6 +27,7 @@ import { cloneNodeKeepSem } from "../monomorphize/clone";
 import { cstringSource } from "../transform/native/cstringConvLower";
 import { recordBodyRead } from "../checker/bodyReads";
 import { lowerDigest, lowerNodeDigest, lowerOracleOn, lowerReadsOn, lowerSymKey, lowerSymKeyOf, lowerTypeKey, recordLowerRead, recordUnitFacts } from "../compiler/transam/lowerReads";
+import { flowStart, flowStop } from "../compiler/flows";
 
 const ELEMENT_SLOT = "E";
 // An append moves the elements a value borrow copied out, so it can only strand a borrow that
@@ -2249,9 +2250,13 @@ function rowSummaryText(r: RowSummary): string {
 
 function checkWriteRows(w: WriteEffects, rows: WriteRows): void {
 	const keys = rowKeys(w, rows);
+	const fLists = flowStart();
 	const lists = unitRowLists(w, rows, keys);
 	for (let i = 0; i < rows.units.length; i += 1) recordUnitFacts("writes", rows.units[i], lists[i]);
+	flowStop("a.writeRows.lists", fLists);
+	const fSettle = flowStart();
 	const settledRows = settleWriteRows(lists);
+	flowStop("a.writeRows.settle", fSettle);
 	for (const part of rows.parts) {
 		const s = part.s;
 		const key = s.kind == SummaryKind.Routine || s.kind == SummaryKind.Construction ? keys.byPart.get(s)! : keys.checkKey.get(s);

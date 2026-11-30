@@ -10,6 +10,7 @@ import { TransformContext } from "../transform/context";
 import { classifyType } from "./classify";
 import { enterLowerReads, lowerOracleOn, lowerReadsOn, lowerSymKey, recordLowerRead, recordUnitFacts } from "../compiler/transam/lowerReads";
 import { isGeneratorBody, isPtrField } from "./inject";
+import { flowStart, flowStop } from "../compiler/flows";
 
 class Routine {
 	decl: Node;
@@ -313,7 +314,9 @@ export function inferSinkParams(trees: Node[], ctxs: TransformContext[]): void {
 			sets.sort();
 			unitRows.push(sets.concat(ordered[unit]));
 		}
+		const fSettle = flowStart();
 		checkSinkRows(unitRows, routines, rows);
+		flowStop("a.sinkRows.settle", fSettle);
 		for (let unit = 0; unit < unitRows.length; unit += 1) recordUnitFacts("sinks", ctxs[unit].checkerCtx.modulePath, unitRows[unit]);
 	}
 	if (lowerReadsOn()) enterLowerReads("");
