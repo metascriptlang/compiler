@@ -117,3 +117,16 @@ test "an instance whose type has no key names the reason" {
 	const k = emitSymKeyIn(roots, inst);
 	assert k.includes(`@${UNKEYABLE}(`) && k.includes("Keyless"), k;
 }
+
+test "the instances of one generic with one argument minted by two modules have two keys" {
+	const roots = buildModuleNameRoots();
+	const generic = makeSymbol("id", SymbolKind.Function, null, false);
+	const a = makeSymbol("id", SymbolKind.Function, createFunction([int32Type()], ["x"], int32Type()), false);
+	const b = makeSymbol("id", SymbolKind.Function, createFunction([int32Type()], ["x"], int32Type()), false);
+	for (const s of [generic, a, b]) s.modulePath = "/m/gen.ms";
+	a.instantiatedFrom = generic;
+	b.instantiatedFrom = generic;
+	a.itemModule = 5;
+	b.itemModule = 6;
+	assert emitSymKeyIn(roots, a) != emitSymKeyIn(roots, b), emitSymKeyIn(roots, a);
+}
