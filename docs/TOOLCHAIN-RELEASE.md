@@ -23,7 +23,20 @@ its arguments from its `USAGE`.
   host with no route to github.com (d87) gets it through `MSC_TOOLCHAIN_ARCHIVE=<archive>,<archive sha256>,<identity>`
   or the swap.
 - `"redistributionCertified": false` in every archive (`sourceEnginePackage.ms` `GAPS`) is a licence statement and
-  the person's; changing it re-identifies every bundle.
+  the person's; changing it re-identifies every bundle. What stands between it and `true` is the two `GAPS`: an audit
+  of the C/C++ runtime and system libraries each host's engine links, under their licences, and of the third-party
+  code the components' `LICENSE.TXT` files list. Whether to run that audit is open with the person (2026-11-30); once
+  they sign one off, the flag changes at each host's next revision, not in a revision of its own.
+
+## Hosts and targets
+
+A bundle is published for five hosts: x86_64-linux, aarch64-linux, aarch64-macos, x86_64-macos, x86_64-windows.
+Windows on ARM as a host, msc itself running there, is deferred (the person, 2026-11-22); windows-arm64 as a target
+builds from every host's bundle. Each bundle carries the nine targets of the scoreboard
+(`tools/managedToolchain/platformMatrix.ms`); FreeBSD, and Linux or musl on a CPU other than x86_64 and arm64, are
+refused by name and build only with `--cc=zig`, which msc downloads only when named (`docs/BUILD-PERF.md` §Measured
+2026-11-21 to 2026-11-23). No repository of the workspace targets them (all 13 searched, 2026-11-30); a first one is
+the trigger for an overlay of that target.
 
 ## Steps for one host
 
