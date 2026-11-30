@@ -1,0 +1,66 @@
+when (!solana) {
+	extern function memcpy(to: Ptr<void>, from: Ptr<void>, size: uint64): Ptr<void>;
+	extern function memset(to: Ptr<void>, value: int32, size: uint64): Ptr<void>;
+	extern function strnlen(text: cstring, limit: uint64): uint64;
+	extern function msStringNew(data: cstring, length: int64): string;
+
+	const REFUSED: uint64 = 0xFFFFFFFFFFFFFFFF;
+	const FAULT_TEXT_MAX: int64 = 159;
+
+	let faultCode: uint64;
+	let faultText: string = "";
+
+	function fault(result: uint64, text: string): void {
+		if (faultCode != 0) return;
+		faultCode = result;
+		const limit = text.byteLength() < FAULT_TEXT_MAX ? text.byteLength() : FAULT_TEXT_MAX;
+		faultText = msStringNew(text as cstring, strnlen(text as cstring, limit as uint64) as int64);
+	}
+
+	@exportName("msSolHostClearFault")
+	function clearFault(): void {
+		faultCode = 0;
+		faultText = "";
+	}
+
+	@exportName("msSolHostFaultCodeOf")
+	function faultCodeOf(): uint64 {
+		return faultCode;
+	}
+
+	@exportName("msSolHostFaultMessage")
+	function faultMessage(): string {
+		return faultText;
+	}
+
+	@checks(false)
+	@exportName("msSolHostCopy")
+	function hostCopy(destination: uint64, source: uint64, length: uint64): void {
+		if (destination < source + length && source < destination + length) {
+			fault(REFUSED, "ProgramFailedToComplete: sol_memcpy_: Overlapping copy");
+			return;
+		}
+		memcpy(destination as Ptr<void>, source as Ptr<void>, length);
+	}
+
+	@exportName("msSolHostFill")
+	function hostFill(destination: uint64, value: uint8, length: uint64): void {
+		memset(destination as Ptr<void>, value as int32, length);
+	}
+
+	@checks(false)
+	@exportName("msSolHostCompare")
+	function hostCompare(left: uint64, right: uint64, length: uint64): int32 {
+		const a = left as Ptr<uint8>;
+		const b = right as Ptr<uint8>;
+		for (let index: uint64 = 0; index < length; index++) {
+			if (a[index] != b[index]) return (a[index] as int32) - (b[index] as int32);
+		}
+		return 0;
+	}
+
+	@exportName("msSolHostRaise")
+	function hostRaise(code: uint64, text: string): void {
+		fault(code, text);
+	}
+}
