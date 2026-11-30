@@ -31,7 +31,7 @@ await benchAsync("echo round trip 64 B", 0, async (): Promise<void> => {
 
 // A fixed count per round, not the harness's time-boxed loop: each connection leaves a TIME_WAIT socket, and a
 // quarter second of them would use up the ephemeral ports.
-const STORM = 2500;
+const STORM = 500;
 const stormRounds: number[] = [];
 for (let round = 0; round < 4; round++) {
 	const start = performance.now();
