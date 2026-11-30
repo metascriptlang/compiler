@@ -887,6 +887,15 @@ declaration-side syntax is required.
 | `bindSym("name")` — a string literal | the scope where the MACRO is defined (module scope for a top-level macro) | once, when the body is baked; the baked body is cached per macro | compile error `Macro 'm': bindSym cannot resolve 'name' in the macro's module scope` |
 | `bindSym(expr)` — anything else | the scope where the macro is EXPANDED: the call site's scope for an expression macro, the enclosing function's for a decorator on a nested class | at every expansion, while the macro runs | `null`, no error — test it (`if (s == null) error(...)`) |
 
+A string literal in a routine the macro calls (a helper beside the macro, a `@comptime` function of
+another module, a generic one, one reached through another helper) resolves in the scope where that
+routine is declared, as one in the macro body does, and the file that expands the macro needs no
+import for it. A name not found there is the compile error
+`'helper': bindSym cannot resolve 'name' in its module scope`. Measured 2026-11-30 on C,
+`--target=js` and `--target=raiser` (corpus `macroHelperBindSymHomeScope`, `7 7 9 2 found`); before,
+the helper's literal resolved at the expansion site and answered `null` unless that file imported the
+name. Not measured: a helper declared inside a function body.
+
 The static form splices an Identifier that carries the resolved symbol itself — the
 node arrives back in the checker with `NodeFlag.BoundSym` + `Node.resolvedSym`
 set (bridge bound-symbol registry), and the checker uses that symbol instead of
