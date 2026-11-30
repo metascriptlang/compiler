@@ -386,7 +386,6 @@ when (!wasm && !emcc) {
 		}
 	}
 
-	extern function msPoolStarved(wait: cstring, count: int32): void;
 	extern function msPoolRunQueued(task: Ptr<SpawnCtx>): void;
 
 	@exportName("msPoolRunTask")
@@ -935,8 +934,19 @@ when (!wasm && !emcc) {
 			return false;
 		}
 		poolUnlock(pool);
-		msPoolStarved(wait, count);
+		starved(wait, count);
 		return false;
+	}
+
+	let starvedReported: AtomicBool;
+
+	@noinline
+	function starved(wait: cstring, count: int32): void {
+		if (atomic_exchange_bool(starvedReported, 1, memory_order_seq_cst) != 0) { while (true) { msSleepMs(1000); } }
+		msErrorfWait("Error: %s blocks while spawned tasks stay queued, and none of the %d pool threads is free to run them (%s)\n", wait, count, count < maxWorkers ? "a thread could not be started" : "thread limit reached");
+		const trap = msFatalTrap;
+		if (trap != null) (trap as CFunction<() => void>)();
+		_exit(1);
 	}
 
 	@exportName("msPoolCompensateEnd")

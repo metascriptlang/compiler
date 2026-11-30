@@ -117,17 +117,6 @@ void* msSchedWakeEngineOf(int sid) {
 }
 
 
-/* One report: a second waiter reaching the limit waits for the first to exit. Not exit(): its
- * pool shutdown joins the threads this wait starves. */
-__attribute__((noinline, cold)) void msPoolStarved(const char* wait, int count) {
-    static atomic_flag reported = ATOMIC_FLAG_INIT;
-    if (atomic_flag_test_and_set(&reported)) for (;;) msSleepMs(1000);
-    msErrorf("Error: %s blocks while spawned tasks stay queued, and none of the %d pool threads is free to run them (%s)\n",
-        wait, count, count < MS_POOL_MAX_WORKERS ? "a thread could not be started" : "thread limit reached");
-    if (msFatalTrap != NULL) msFatalTrap();
-    _exit(1);
-}
-
 void msPoolLedgerThreadStart(void) { MS_LEDGER_COUNT(MS_LEDGER_THREAD_START); }
 
 void msPoolLedgerCollect(void) {

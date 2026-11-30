@@ -72,7 +72,6 @@ extern bool msWorkerLoopPump(void);
 extern bool msTimerFiresHere(const void* fut);
 void msPoolRunQueued(struct msSpawnCtx* task);
 void msPoolRunTask(struct msSpawnCtx* task);
-void msPoolStarved(const char* wait, int count);
 void msPoolEdgeRan(void);
 void* msSchedWakeEngineOf(int sid);
 bool msCompletionQueueDrainAll(void);
