@@ -106,7 +106,7 @@ function lspPathEscape(path: string): string {
 }
 
 test "uri to path" {
-	assert lspUriToPath("file:///Users/foo/bar.ms") == "/Users/foo/bar.ms";
+	assert lspUriToPath("file:///msNoSuchRoot/foo/bar.ms") == "/msNoSuchRoot/foo/bar.ms";
 }
 
 test "path to uri" {
@@ -140,24 +140,24 @@ test "uri to path decodes the escaped windows drive colon and spells the drive a
 }
 
 test "uri to path decodes escaped spaces" {
-	assert lspUriToPath("file:///Users/My%20Docs/a.ms") == "/Users/My Docs/a.ms";
+	assert lspUriToPath("file:///msNoSuchRoot/My%20Docs/a.ms") == "/msNoSuchRoot/My Docs/a.ms";
 }
 
 test "uri to path leaves an unescaped uri unchanged" {
 	assert lspUriToPath("file:///C:/x/y.ms") == "C:/x/y.ms";
-	assert lspUriToPath("file:///Users/foo/bar.ms") == "/Users/foo/bar.ms";
+	assert lspUriToPath("file:///msNoSuchRoot/foo/bar.ms") == "/msNoSuchRoot/foo/bar.ms";
 }
 
 test "uri to path folds multi-byte utf-8 escapes into one code point" {
 	// caf%C3%A9 is two escapes for ONE character; byte-wise decoding would
 	// yield mojibake and a path that opens nothing.
-	const p = lspUriToPath("file:///Users/caf%C3%A9/a.ms");
-	assert p == "/Users/caf" + fromCodePoint(233) + "/a.ms";
+	const p = lspUriToPath("file:///msNoSuchRoot/caf%C3%A9/a.ms");
+	assert p == "/msNoSuchRoot/caf" + fromCodePoint(233) + "/a.ms";
 }
 
 test "uri to path keeps a literal percent that is not an escape" {
-	assert lspUriToPath("file:///Users/100%pure/a.ms") == "/Users/100%pure/a.ms";
-	assert lspUriToPath("file:///Users/a%zz/b.ms") == "/Users/a%zz/b.ms";
+	assert lspUriToPath("file:///msNoSuchRoot/100%pure/a.ms") == "/msNoSuchRoot/100%pure/a.ms";
+	assert lspUriToPath("file:///msNoSuchRoot/a%zz/b.ms") == "/msNoSuchRoot/a%zz/b.ms";
 }
 
 test "uri to path keeps an invalid utf-8 escape run literally" {
