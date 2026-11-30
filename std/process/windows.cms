@@ -13,6 +13,8 @@ when (windows) {
 		ExecFileResult, CHILD_OK, CHILD_ENDED, CHILD_TIMEOUT, CHILD_PIPE_CLOSED, CHILD_OVERFLOW, CHILD_ERROR,
 		CHILD_BUFFER_CAP, SPAWN_MERGE_STDERR, SPAWN_OWN_GROUP,
 	} from "./outcome";
+	import { encodeHex } from "std/core/encoding";
+	import { childEnvironmentPairs } from "./environment";
 	import { windowsCommandLine, runsThroughCmd } from "./winCommandLine";
 
 	extern type Dword: uint32 from "DWORD";
@@ -837,6 +839,66 @@ when (windows) {
 		}
 		msEnvUnlockRead();
 		return result;
+	}
+
+	// Lossless UTF-16 entries for cache identity. The normal text enumeration repairs lone surrogates.
+	export function childEnvironmentEntryKeys(variables: Map<string, string> | null): string[] {
+		let pairs: string[] | null = null;
+		if (variables != null) {
+			const prepared = childEnvironmentPairs(variables, true);
+			if (!prepared.ok) throw new Error(prepared.error);
+			pairs = prepared.value;
+		}
+		let failed: int32 = 0;
+		msEnvLockRead();
+		const block = pairs == null ? GetEnvironmentStringsW() : environmentBlock(pairs, failed);
+		msEnvUnlockRead();
+		if (block == null) throw new Error("cannot read the child environment");
+		try {
+			const entries: string[] = [];
+			let at: int64 = 0;
+			while (block[at] != 0) {
+				const item = block + at;
+				const units = wcslen(item) as int64;
+				entries.push(encodeHex(msStringNew(item as cstring, units * 2).asBytes()));
+				at += units + 1;
+			}
+			return entries;
+		} finally {
+			if (pairs == null) FreeEnvironmentStringsW(block);
+			else cFreeWide(block);
+		}
+	}
+
+	extern function msEnvLockWrite(): void;
+	extern function msEnvUnlockWrite(): void;
+	extern function SetEnvironmentVariableW(name: Ptr<uint16>, value: Ptr<uint16> | null): int32;
+
+	function setWideTestVariable(name: Ptr<uint16>, value: Ptr<uint16> | null): boolean {
+		msEnvLockWrite();
+		const ok = SetEnvironmentVariableW(name, value) != 0;
+		msEnvUnlockWrite();
+		return ok;
+	}
+
+	test "inherited environment keys distinguish lone UTF-16 surrogates" {
+		const name = wideOf(`MSC_TEST_WIDE_ENV_${nowMs() as int64}`, false);
+		assert name != null;
+		if (name == null) return;
+		defer cFreeWide(name);
+		assert GetEnvironmentVariableW(name, null, 0) == 0;
+		let units: uint16[2] = [0xd800, 0];
+		const value = (units as Span<uint16>) as Ptr<uint16>;
+		assert setWideTestVariable(name, value);
+		defer setWideTestVariable(name, null);
+		const repaired = utf8OfWide(value);
+		const first = childEnvironmentEntryKeys(null);
+		units[0] = 0xd801;
+		assert setWideTestVariable(name, value);
+		assert utf8OfWide(value) == repaired;
+		const second = childEnvironmentEntryKeys(null);
+		const distinct = first.some((key: string): boolean => !second.includes(key));
+		assert distinct;
 	}
 
 	function blockPath(block: Ptr<uint16>): string {

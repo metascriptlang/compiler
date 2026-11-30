@@ -120,8 +120,88 @@ function buildCorrectness(): void {
 		"11|11|22|22|11", runs.map((out: string): string => lastLine(out)).join("|"));
 }
 
+function commandEnvironmentCache(): void {
+	const dir = withDrive(`${root}/commandEnvironment`);
+	ensureDir(dir);
+	put(`${dir}/build.ms`, [
+		'import { path, systemCommand } from "std/build";',
+		'const args = ["sh", "-c", \'test "$BUILD_AUDIT_MODE" = good\'];',
+		'export const check = systemCommand(args, { expectExitCode: 0 });',
+		'export const fixed = systemCommand([...args, "fixed"], {',
+		'  expectExitCode: 0, env: { BUILD_AUDIT_MODE: "good" } });',
+		'export const clear = systemCommand(["sh", "-c", \'test -z "$BUILD_AUDIT_MODE"\'], { expectExitCode: 0 });',
+		'clear.clearEnvironment();',
+		'export const required = systemCommand(["sh", "-c", \'test "$LOGONSERVER" = good\'], { expectExitCode: 0 });',
+		'required.clearEnvironment();',
+		'export const frame = systemCommand(["sh", "-c", "exit 0"], { expectExitCode: 0 });',
+		'export const wrapped = systemCommand(["sh", "-c", "exit 0"], {',
+		'  expectExitCode: 0, env: { BUILD_AUDIT_MODE: "good" } });',
+		'export const input = systemCommand(["sh", "-c", \'test "$(cat "$INPUT_FILE")" = good\'], { expectExitCode: 0 });',
+		'input.setEnvironmentVariable("INPUT_FILE", path("input.txt"));',
+	].join("\n"));
+
+	const good = ["BUILD_AUDIT_MODE=good"];
+	const bad = ["BUILD_AUDIT_MODE=bad"];
+	record("a cached check observes a changed inherited variable", "ran|reused|check failed|reused",
+		commandOutcomes(dir, "check", [good, good, bad, good]));
+	record("an overridden inherited value does not invalidate a command", "ran|reused",
+		commandOutcomes(dir, "fixed", [good, bad]));
+	record("clearing the environment masks an ordinary inherited change", "ran|reused",
+		commandOutcomes(dir, "clear", [good, bad]));
+	if (platform == "windows") {
+		record("clearing the Windows environment still inherits required variables", "ran|check failed",
+			commandOutcomes(dir, "required", [["LOGONSERVER=good"], ["LOGONSERVER=bad"]]));
+	} else {
+		const direct = commandOutcomes(dir, "frame", [good, good]);
+		const wrapped = commandOutcomes(dir, "wrapped", [good, good]);
+		record("direct and /usr/bin/env launches do not share a cache entry", "ran|reused|ran|reused",
+			`${direct}|${wrapped}`);
+	}
+	// The space quotes the complete argv token for Git Bash's env.exe, which otherwise splits at the newline.
+	const a = platform == "windows" ? "BUILD_AUDIT_A=x value" : "BUILD_AUDIT_A=x";
+	const single = ["-u", "BUILD_AUDIT_B", `${a}\nBUILD_AUDIT_B=y`];
+	const split = [a, "BUILD_AUDIT_B=y"];
+	record("environment entries are framed independently of newlines and order", "ran|ran|reused",
+		commandOutcomes(dir, "frame", [single, split, [split[1], split[0]]]));
+	record("an empty environment value is not an absent name", "ran|ran|reused",
+		commandOutcomes(dir, "frame", [["-u", "BUILD_AUDIT_A"], ["BUILD_AUDIT_A="], ["BUILD_AUDIT_A="]]));
+	put(`${dir}/input.txt`, "good");
+	const first = commandOutcomes(dir, "input", [good, good]);
+	put(`${dir}/input.txt`, "bad");
+	record("a file-valued environment variable depends on the file contents", "ran|reused|check failed",
+		`${first}|${commandOutcomes(dir, "input", [good])}`);
+}
+
+function commandOutcomes(dir: string, node: string, environments: string[][]): string {
+	const outcomes: string[] = [];
+	for (const args of environments) {
+		const result = execFileCapture("env", args.concat([
+			compiler,
+			"build",
+			node,
+			"--colors=off",
+			`--global-cache-dir=${dir}/store`,
+			`--cache-dir=${dir}/cache`,
+		]), dir);
+		if (result.ok) {
+			outcomes.push(result.value.includes(`reused: ${node}`) ? "reused" : "ran");
+			continue;
+		}
+		const error = result.error;
+		const output = error.output + error.errorOutput;
+		outcomes.push(error.exitCode == 1 && output.includes("exited with 1, expected 0")
+			? "check failed" : `exit ${error.exitCode}: ${output}`);
+	}
+	return outcomes.join("|");
+}
+
+if (argv.includes("--command-env-cache")) {
+	commandEnvironmentCache();
+	report();
+}
 buildCorrectness();
 if (argv.includes("--build-correctness")) report();
+commandEnvironmentCache();
 
 ensureDir(`${root}/lib`);
 put(`${root}/lib/index.ms`, "export function hello(): string { return \"hi\"; }\n");

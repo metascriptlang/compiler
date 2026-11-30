@@ -11,6 +11,12 @@ import { atomicCopyFile, atomicWriteFile } from "../io";
 import { exists, isDir, readDir, readFile, writeFile, ensureDir, removeAll } from "std/fs";
 import { join, dirname, basename, isAbsolute } from "std/fs/path";
 import { execPath, platform, findOnPath, envPairs, execFileCapture } from "std/process";
+import { sha256, toHex } from "std/crypto/sha256";
+when (windows) {
+	import { childEnvironmentEntryKeys } from "std/process/windows";
+} else {
+	import { environmentEntries } from "std/process/native";
+}
 import { bundledNativeTool } from "../toolchain";
 import { spawn, ChildProcess, ChildStream } from "std/process/child";
 import { totalMem } from "std/os";
@@ -129,6 +135,32 @@ function environmentOf(x: Execution, set: GraphEnv[]): Record<string, string> {
 	const variables = new Map<string, string>();
 	for (const e of set) variables.set(e.name, e.path == null ? e.value : pathOf(x, e.path));
 	return variables;
+}
+
+function windowsCommandEnvironment(x: Execution, n: GraphNode): Record<string, string> | null {
+	if (platform != "windows") return null;
+	if (n.clearEnv) return environmentOf(x, n.env);
+	return n.env.length == 0 ? null : inheritedEnvironmentWith(x, n.env);
+}
+
+function commandEnvironmentKey(x: Execution, n: GraphNode, variables: Record<string, string> | null): string {
+	let entries: string[] = [];
+	when (windows) {
+		entries = childEnvironmentEntryKeys(variables);
+	} else {
+		if (!n.clearEnv) entries = environmentEntries();
+		// /usr/bin/env applies assignments in order to the inherited (or empty) environment.
+		for (const e of n.env) {
+			const pair = `${e.name}=${e.path == null ? e.value : pathOf(x, e.path)}`;
+			const prefix = pair.slice(0, pair.indexOf("=") + 1);
+			const i = entries.findIndex((entry: string): boolean => entry.startsWith(prefix));
+			if (i < 0) entries.push(pair);
+			else entries[i] = pair;
+		}
+	}
+	entries.sort();
+	const framed = entries.map((entry: string): string => `${entry.byteLength()}:${entry}`).join("");
+	return sha256(framed.asBytes()).toHex();
 }
 
 function storeDir(x: Execution): string {
@@ -338,11 +370,19 @@ function runCommand(x: Execution, n: GraphNode): Job | null {
 	for (const a of n.argv) key = `${key}${a.kind}:${a.text}:${a.path == null ? "" : inputHash(x, a.path)}\n`;
 	for (const a of extra) key = `${key}arg:${a}\n`;
 	if (n.cwd != null) key = `${key}cwd:${keyPath(x, pathOf(x, n.cwd))}\n`;
-	for (const e of n.env) key = `${key}${e.path == null ? `env:${e.name}=${e.value}` : `envPath:${e.name}:${inputHash(x, e.path)}`}\n`;
+	const variables = windowsCommandEnvironment(x, n);
+	const useEnvLauncher = platform != "windows" && (n.env.length > 0 || n.clearEnv);
+	if (!live && !n.sideEffects) {
+		key = `${key}env-v2:${useEnvLauncher ? "/usr/bin/env" : "direct"}:${commandEnvironmentKey(x, n, variables)}\n`;
+	}
+	const envInputs: string[] = [];
+	for (const e of n.env) {
+		if (e.path != null) envInputs.push(inputHash(x, e.path));
+	}
+	for (const input of envInputs.sort()) key = `${key}envInput:${input.byteLength()}:${input}\n`;
 	for (const p of n.inputs) key = `${key}in:${inputHash(x, p)}\n`;
 	key = `${key}stdout:${n.stdout}\nexpect:${n.expectExit}\n`;
 	if (n.stderr) key = `${key}stderr\n`;
-	if (n.clearEnv) key = `${key}clearEnv\n`;
 	if (n.stdinBytes != null) key = `${key}stdin:${hashContent(n.stdinBytes)}\n`;
 	if (n.stdin != null) key = `${key}stdinPath:${inputHash(x, n.stdin)}\n`;
 	for (const c of n.checks) key = `${key}check:${c.stderr}:${c.exact}:${hashContent(c.text)}\n`;
@@ -379,7 +419,7 @@ function runCommand(x: Execution, n: GraphNode): Job | null {
 	let args = argv.slice(1, argv.length);
 	let exe = found;
 	const env = n.env.map((e: GraphEnv): string => `${e.name}=${e.path == null ? e.value : pathOf(x, e.path)}`);
-	if ((env.length > 0 || n.clearEnv) && platform != "windows") {
+	if (useEnvLauncher) {
 		args = (n.clearEnv ? ["-i"] : []).concat(env).concat([found]).concat(args);
 		exe = "/usr/bin/env";
 	}
@@ -425,8 +465,7 @@ function runCommand(x: Execution, n: GraphNode): Job | null {
 	}, (): void => { if (tmp != "") removeAll(tmp); });
 	started.live = live;
 	started.expectExit = n.expectExit;
-	if (n.clearEnv && platform == "windows") started.env = environmentOf(x, n.env);
-	else if (env.length > 0 && platform == "windows") started.env = inheritedEnvironmentWith(x, n.env);
+	started.env = variables;
 	if (n.stdinBytes != null) started.stdin = n.stdinBytes;
 	else if (n.stdin != null) {
 		const given = readFile(pathOf(x, n.stdin));
