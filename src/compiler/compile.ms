@@ -2554,7 +2554,7 @@ function hcrSharedNativeDirectives(modules: ProcessedModule[], includePaths: Has
 	return directives;
 }
 
-function compilePlatformRuntime(includePaths: HashSet<string>, allFlags: string, opts: CliOptions, sharedDirectives: string = ""): string[] {
+function compilePlatformRuntime(includePaths: HashSet<string>, allFlags: string, opts: CliOptions, sharedDirectives: string = "", sourcesOnly: boolean = false): string[] {
 	if (opts.targetOs == "bare" && opts.cpuTarget == "wasm32") {
 		return processCompileDirectives(
 			"runtime/freestanding/libc.c", resolveRuntimeDir(), includePaths, allFlags,
@@ -2596,6 +2596,7 @@ function compilePlatformRuntime(includePaths: HashSet<string>, allFlags: string,
 	}
 
 	if (rtFiles == "") return [];
+	if (sourcesOnly) return rtFiles.split("\n");
 	const objects = processCompileDirectives(rtFiles, resolveRuntimeDir(), includePaths, allFlags, opts.mode, opts.ccCompiler, opts.ccBinary, opts.verbose, opts.targetOs, opts.projectRoot, resolveRuntimeDir());
 	if (opts.isHcr) {
 		for (const source of HCR_SHARED_NATIVE_SOURCES) {
@@ -3007,6 +3008,7 @@ function collectCFunctionNames(node: Node, exports: HashMap<string, string>, ext
 		else if (sym.exportName != "") exports.set(sym.exportName, path);
 		if (hasFlag(sym, SymbolFlag.ImportC) && hasFlag(sym, SymbolFlag.CompilerProc)) compilerCalls.push(sym.name);
 	}
+	if (node.kind == NodeKind.VariableDecl && sym != null && !hasFlag(sym, SymbolFlag.ImportC) && sym.exportName != "") exports.set(sym.exportName, path);
 	forEachChild(node, (child: Node): void => { collectCFunctionNames(child, exports, externs, compilerCalls, path); });
 }
 
@@ -3030,11 +3032,80 @@ function hcrCoreUserModules(graph: ModuleGraph, entryPath: string, opts: CliOpti
 	return users;
 }
 
+function isCIdentChar(c: number): boolean {
+	return (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95;
+}
+
+// The names in `exports` a C source mentions outside comments, strings and character literals.
+function cSourceMentions(text: string, exports: HashMap<string, string>): string[] {
+	const found: string[] = [];
+	const n = text.length;
+	let i = 0;
+	while (i < n) {
+		const c = text.charCodeAt(i);
+		const next = i + 1 < n ? text.charCodeAt(i + 1) : 0;
+		if (c == 47 && next == 47) {
+			while (i < n && text.charCodeAt(i) != 10) i += 1;
+		} else if (c == 47 && next == 42) {
+			i += 2;
+			while (i + 1 < n && !(text.charCodeAt(i) == 42 && text.charCodeAt(i + 1) == 47)) i += 1;
+			i += 2;
+		} else if (c == 34 || c == 39) {
+			i += 1;
+			while (i < n && text.charCodeAt(i) != c && text.charCodeAt(i) != 10) {
+				if (text.charCodeAt(i) == 92) i += 1;
+				i += 1;
+			}
+			i += 1;
+		} else if (isCIdentChar(c)) {
+			let end = i + 1;
+			while (end < n && isCIdentChar(text.charCodeAt(end))) end += 1;
+			const word = text.slice(i, end);
+			if (exports.has(word) && !found.includes(word)) found.push(word);
+			i = end;
+		} else {
+			i += 1;
+		}
+	}
+	return found;
+}
+
+// The C sources an --hcr core image compiles from `moduleDir`'s directives: one resolved path per `@compile` entry.
+function hcrCoreCSources(directives: string, moduleDir: string): string[] {
+	const sources: string[] = [];
+	for (const entry of directives.split("\n")) {
+		if (entry == "") continue;
+		const tab = entry.indexOf("\t");
+		sources.push(resolveCompileSource(tab < 0 ? entry : entry.slice(0, tab), moduleDir, new HashSet<string>(), resolveRuntimeDir()));
+	}
+	return sources;
+}
+
+// A C source the core image keeps runs inside core, so every std module whose @exportName symbol it names has to be a core member too.
+function placeKeptCOwners(source: string, cExports: HashMap<string, string>, mentions: HashMap<string, string[]>, members: string[], stdPath: string): void {
+	let names = mentions.get(source);
+	if (names == null) {
+		const text = readFile(source);
+		if (!text.ok) throw new Error(`internal: the kept C source '${source}' cannot be read: ${text.error}`);
+		names = cSourceMentions(text.value, cExports);
+		mentions.set(source, names);
+	}
+	for (const name of names) {
+		const owner = cExports.get(name)!;
+		if (raiserOnlyStd(owner, stdPath)) {
+			printError(`${source} is compiled into the --hcr core image and names '${name}', which ${owner} defines; that module only runs while macros expand and cannot be in the core image`);
+			stopBuild();
+		}
+		if (!members.includes(owner)) members.push(owner);
+	}
+}
+
 function hcrCoreModules(
 	graph: ModuleGraph,
 	stdPath: string,
 	session: BuildSession,
 	coreUsers: string[],
+	opts: CliOptions,
 ): string[] {
 	if (session.hcrCoreModules.length > 0) {
 		let changed = false;
@@ -3090,6 +3161,13 @@ function hcrCoreModules(
 	}
 	if (group.length == 0 && coreUsers.length == 0) return [];
 	group.sort();
+	const mentions = new HashMap<string, string[]>();
+	const baseSources = hcrCoreCSources(graphPreludeCtx != null ? graphPreludeCtx.compileDirectives : "", resolveRuntimeDir());
+	if (opts.targetOs != "bare" && opts.targetOs != "solana") {
+		for (const entry of compilePlatformRuntime(new HashSet<string>(), "", opts, "", true)) {
+			for (const source of hcrCoreCSources(entry, resolveRuntimeDir())) baseSources.push(source);
+		}
+	}
 	while (true) {
 		const roots = coreUsers.concat(group);
 		const alive = computeAliveSet(programs, paths, roots[0], false, graph, roots,
@@ -3098,11 +3176,20 @@ function hcrCoreModules(
 		for (const path of paths) {
 			if (isUnder(path, stdPath) && aliveSetHasModule(alive, path) && !raiserOnlyStd(path, stdPath)) next.push(path);
 		}
+		for (const source of baseSources) placeKeptCOwners(source, cExports, mentions, next, stdPath);
+		for (const path of coreUsers) {
+			const ctx = lookupModuleCtx(path);
+			if (ctx == null) continue;
+			for (const source of hcrCoreCSources(ctx.compileDirectives, dirname(path))) placeKeptCOwners(source, cExports, mentions, next, stdPath);
+		}
 		for (let i = 0; i < next.length; i += 1) {
 			for (const name of cExterns.get(next[i]) ?? []) {
 				const owner = cExports.get(name);
 				if (owner != null && !next.includes(owner) && !raiserOnlyStd(owner, stdPath)) next.push(owner);
 			}
+			const ctx = lookupModuleCtx(next[i]);
+			if (ctx == null) continue;
+			for (const source of hcrCoreCSources(ctx.compileDirectives, dirname(next[i]))) placeKeptCOwners(source, cExports, mentions, next, stdPath);
 		}
 		next.sort();
 		if (next.join("\n") == group.join("\n")) break;
@@ -4179,7 +4266,7 @@ resetLiftedOps();
 	const projectDeps: string[] = [];
 	for (const path of graph.loadOrder) projectDeps.push(path);
 	for (const path of linkInputs(opts)) projectDeps.push(path);
-	const hcrCore = opts.isHcr ? hcrCoreModules(graph, config.stdPath, session, hcrCoreUserModules(graph, entryPath, opts, config.stdPath)) : [] as string[];
+	const hcrCore = opts.isHcr ? hcrCoreModules(graph, config.stdPath, session, hcrCoreUserModules(graph, entryPath, opts, config.stdPath), opts) : [] as string[];
 	if (opts.verbose && opts.isHcr) {
 		for (const path of hcrCore) verboseLog(`hcr-core ${relative(config.stdPath, path)}`);
 	}
