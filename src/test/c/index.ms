@@ -146,6 +146,7 @@ import "./blockStoreEmit";
 import "./presizedPushEmit";
 import "./zipLockstepEmit";
 import "./iterArrowEmit";
+import "./concatSourcesEmit";
 import "./literalTagDispatch";
 import "./templateIntPartEmit";
 import "./threadLocalEmit";
