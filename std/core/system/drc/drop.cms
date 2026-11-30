@@ -1,7 +1,7 @@
 when (!manual && !solana) {
 	import { msHeader, msDestroyDispatch } from "./types";
+	import { UIntPtr, CSize } from "std/ffi/cTypes";
 
-	extern type UIntPtr: uint64 from "uintptr_t";
 	extern struct DropSlot from "msDropSlot" {}
 	extern struct DropState from "msDropState" { floor: UIntPtr; span: UIntPtr; cur: Ptr<void>; data: Ptr<DropSlot>; len: int32; cap: int32; base: int32; }
 	extern struct Slab from "msSlab" { drop: DropState; }
@@ -26,7 +26,6 @@ when (!manual && !solana) {
 	when (macos || ios) {
 		@include("pthread.h");
 		extern type PThread: uint64 from "pthread_t";
-		extern type CSize: uint64 from "size_t";
 		extern function pthread_self(): PThread;
 		extern function pthread_get_stackaddr_np(thread: PThread): Ptr<void>;
 		extern function pthread_get_stacksize_np(thread: PThread): CSize;
@@ -60,7 +59,6 @@ when (!manual && !solana) {
 		@include("sys/resource.h");
 		@include("sys/syscall.h");
 		extern type PThread: uint64 from "pthread_t";
-		extern type CSize: uint64 from "size_t";
 		extern struct PthreadAttr from "pthread_attr_t" {}
 		extern struct RLimit from "struct rlimit" { rlim_cur: uint64; }
 		extern const RLIMIT_STACK: int32;
