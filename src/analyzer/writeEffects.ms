@@ -2172,27 +2172,73 @@ function settleWriteRows(lists: string[][]): HashMap<string, RowSummary> {
 			};
 		}
 	}
-	const callers = new HashMap<string, string[]>();
 	for (const key of all.keys()) {
 		for (const callee of all.get(key)!.callees) {
 			if (!all.has(callee)) throw new Error(`internal: write rows: '${key}' calls '${callee}', which no unit's rows give`);
-			const list = callers.get(callee);
-			if (list == null) callers.set(callee, [key]);
-			else list.push(key);
 		}
 	}
-	const pending: string[] = [];
-	for (const key of all.keys()) pending.push(key);
-	while (pending.length > 0) {
-		const key = pending.pop()!;
-		const r = all.get(key)!;
-		let changed = false;
-		for (const calleeKey of r.callees) {
-			if (absorbRow(r, key, all.get(calleeKey)!, calleeKey)) changed = true;
-		}
-		if (changed) for (const caller of callers.get(key) ?? []) pending.push(caller);
-	}
+	settleRowComponents(all);
 	return all;
+}
+
+// Tarjan over the rows' call graph, as `visit` does over the summaries: a component settles once, after every component it calls, its members absorbing one another until none changes.
+function settleRowComponents(all: HashMap<string, RowSummary>): void {
+	const index = new HashMap<string, int32>();
+	const low = new HashMap<string, int32>();
+	const onStack = new HashSet<string>();
+	const stack: string[] = [];
+	let next: int32 = 0;
+	for (const root of all.keys()) {
+		if (index.has(root)) continue;
+		const frames: { key: string, at: int32 }[] = [{ key: root, at: 0 }];
+		index.set(root, next);
+		low.set(root, next);
+		next += 1;
+		stack.push(root);
+		onStack.add(root);
+		while (frames.length > 0) {
+			const top = frames[frames.length - 1];
+			const callees = all.get(top.key)!.callees;
+			if (top.at < callees.length) {
+				const callee = callees[top.at];
+				top.at += 1;
+				if (!index.has(callee)) {
+					index.set(callee, next);
+					low.set(callee, next);
+					next += 1;
+					stack.push(callee);
+					onStack.add(callee);
+					frames.push({ key: callee, at: 0 });
+				} else if (onStack.has(callee) && index.get(callee)! < low.get(top.key)!) {
+					low.set(top.key, index.get(callee)!);
+				}
+				continue;
+			}
+			frames.pop();
+			if (frames.length > 0) {
+				const parent = frames[frames.length - 1].key;
+				if (low.get(top.key)! < low.get(parent)!) low.set(parent, low.get(top.key)!);
+			}
+			if (low.get(top.key)! != index.get(top.key)!) continue;
+			const members: string[] = [];
+			let m: string;
+			do {
+				m = stack.pop()!;
+				onStack.delete(m);
+				members.push(m);
+			} while (m != top.key);
+			let changed = true;
+			while (changed) {
+				changed = false;
+				for (const member of members) {
+					const r = all.get(member)!;
+					for (const calleeKey of r.callees) {
+						if (absorbRow(r, member, all.get(calleeKey)!, calleeKey)) changed = true;
+					}
+				}
+			}
+		}
+	}
 }
 
 function absorbRow(r: RowSummary, key: string, c: RowSummary, calleeKey: string): boolean {
