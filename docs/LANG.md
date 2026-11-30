@@ -3244,6 +3244,7 @@ module declares it `extern const`. When the type is a header's struct, C declare
 const is a plain C array, `const T name[N] = { … };` with `extern const T name[N];` in every reader, so a header's own
 `extern const corpusRow corpusRows[3];` agrees with it; MetaScript reads it through a cast to the sized-array struct
 that has the same bytes. A `cstring` field takes a string literal and is written as the C literal (`.name = "Error"`).
+A header's macro or enum constant, declared `extern const NAME: T` with no definition, is written in the initializer by its C name, alone or as an `|` of such names (`flags: FLAG_A | FLAG_B` emits `.flags = (FLAG_A | FLAG_B)`).
 A const whose value is computed is refused
 (`@exportName on the const 'doubled' needs data a C definition can hold`), where `let` runs it at start.
 
