@@ -608,15 +608,19 @@ test "definition on JSX tag with attributes resolves" {
 // cards.ms exports a component that a member tag `<Ui.Card>` names through `import * as Ui`.
 const JSX_DIR = "src/test/fixtures/lsp/jsxNamespace";
 
+function jsxMainUri(): string {
+	return lspPathToUri(normalize(`${cwd()}/${JSX_DIR}/main.ms`));
+}
+
 // Opened as a client opens it, so the imports it names are recorded before the check.
 function jsxDb(main: string): TransAmDb {
 	const db = createTransAmDb(100);
-	handleDidOpen(`{"textDocument":{"uri":${lspJsonString(`file://${cwd()}/${JSX_DIR}/main.ms`)},"text":${lspJsonString(main)}}}`, db);
+	handleDidOpen(`{"textDocument":{"uri":${lspJsonString(jsxMainUri())},"text":${lspJsonString(main)}}}`, db);
 	return db;
 }
 
 function jsxQuery(db: TransAmDb, line: int32, character: int32, definition: boolean): string {
-	const params = `{"textDocument":{"uri":"file://${cwd()}/${JSX_DIR}/main.ms"},"position":{"line":${line},"character":${character}}}`;
+	const params = `{"textDocument":{"uri":${lspJsonString(jsxMainUri())}},"position":{"line":${line},"character":${character}}}`;
 	return definition ? handleDefinition("71", params, db) : handleHover("70", params, db);
 }
 
@@ -712,7 +716,7 @@ test "hover on a function component's JSX attribute typed by an alias body shows
 }
 
 function jsxComplete(main: string, line: int32, character: int32): string {
-	const params = `{"textDocument":{"uri":"file://${cwd()}/${JSX_DIR}/main.ms"},"position":{"line":${line},"character":${character}}}`;
+	const params = `{"textDocument":{"uri":${lspJsonString(jsxMainUri())}},"position":{"line":${line},"character":${character}}}`;
 	return handleCompletion("72", params, jsxDb(main), testCache());
 }
 
