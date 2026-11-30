@@ -1509,7 +1509,7 @@ export function restoreNativeObject(srcPath: string, compileCmd: string, key: st
 	const fp = computeFingerprint(srcPath, compileCmd);
 	const oFile = stableOFileFp(srcPath, fp);
 	if (!copyIntoLocal(hit.object, oFile)) return "";
-	atomicWriteFile(`${oFile}.fp`, fp);
+	atomicWriteFile(`${oFile}.fp`, objectRecord(oFile, fp));
 	return oFile;
 }
 
@@ -1565,6 +1565,43 @@ function tryRemoveFile(path: string): void {
 	}
 }
 
+// ===== Object integrity: the stat-then-hash check of the reference's cache manifest =====
+//
+// A compile-success record (.cfp, .fp) names the object it vouches for by size, mtime and content hash.
+// A hit with the same size and mtime costs one stat; any other stat re-hashes the object, so a copied
+// cache still hits and a truncated or flipped object is a counted miss that recompiles. An object written
+// within the timestamp granularity of now records no mtime, so its first check re-hashes it.
+
+const UNSETTLED_MTIME = "unsettled";
+const _objectMisses = new Map<string, int32>();
+
+export function objectMissSummary(): string {
+	let text = "";
+	for (const [why, count] of _objectMisses) text = `${text} [${why}]x${count}`;
+	return text;
+}
+
+function objectMiss(why: string): boolean {
+	_objectMisses.set(why, (_objectMisses.get(why) ?? 0) + 1);
+	return false;
+}
+
+function objectRecord(oFile: string, fp: string): string {
+	return `${fp}\n${fileSize(oFile)}\t${settled(oFile) ? modifiedTime(oFile) : UNSETTLED_MTIME}\t${hashFileContent(oFile)}`;
+}
+
+function objectHolds(oFile: string, recordPath: string, fp: string): boolean {
+	const lines = (try readFile(recordPath) catch "").split("\n");
+	if (lines[0] != fp) return false;
+	if (lines.length != 2) return objectMiss("object has no recorded digest");
+	const cols = lines[1].split("\t");
+	if (cols.length != 3) return objectMiss("object record is malformed");
+	if (cols[1] != UNSETTLED_MTIME && cols[0] == `${fileSize(oFile)}` && cols[1] == `${modifiedTime(oFile)}`) return true;
+	if (hashFileContent(oFile) != cols[2]) return objectMiss("object content changed since it was compiled");
+	atomicWriteFile(recordPath, objectRecord(oFile, fp));
+	return true;
+}
+
 // Check if cached .o is up-to-date.
 // Reference-aligned: addExternalFileToCompile — force bypass + tryRemoveFile on miss.
 // Caller is responsible for passing the exact same fingerprint to writeCompileCache
@@ -1575,17 +1612,13 @@ function tryRemoveFile(path: string): void {
 // object is published atomically over the stale one by the compile path.
 export function isCompileCached(oFile: string, fp: string): boolean {
 	const fpFile = oFile + ".fp";
-	if (!_forceRebuild && presenceTrusted(fp) && exists(oFile) && exists(fpFile)) {
-		const stored = try readFile(fpFile) catch "";
-		if (stored == fp) return true;
-	}
-	return false;
+	return !_forceRebuild && presenceTrusted(fp) && exists(oFile) && exists(fpFile) && objectHolds(oFile, fpFile, fp);
 }
 
 // Write the fingerprint for a compiled .o. Takes fingerprint explicitly so it's
 // safe to call from parallel workers without shared module state.
 export function writeCompileCache(oFile: string, fp: string): void {
-	atomicWriteFile(oFile + ".fp", fp);
+	atomicWriteFile(oFile + ".fp", objectRecord(oFile, fp));
 }
 
 // ===== Project-Level Cache (Layer 2) =====
@@ -2248,8 +2281,7 @@ export function isCCodeCached(modPath: string, fp: string): boolean {
 	const fpFile = oFile + ".cfp";
 	if (_forceRebuild || !presenceTrusted(fp)) return false;
 	if (!exists(oFile) || !exists(fpFile)) return false;
-	const storedFp = try readFile(fpFile) catch "";
-	if (storedFp != fp) return false;
+	if (!objectHolds(oFile, fpFile, fp)) return false;
 	markUsed(fpFile, nowSeconds(), LIVE_REFRESH_SECONDS);
 	return true;
 }
@@ -2304,7 +2336,8 @@ export function writeCompileFingerprint(modPath: string, cCode: string, compileC
 // Precomputed-fp variant for the parallel compile path (fp from moduleCompileFp).
 export function writeCompileFingerprintFp(modPath: string, fp: string): void {
 	if (fp == "") return; // dispatcher job — .o lives next to the output, not in the cache
-	atomicWriteFile(stableOFileFp(modPath, fp) + ".cfp", fp);
+	const oFile = stableOFileFp(modPath, fp);
+	atomicWriteFile(`${oFile}.cfp`, objectRecord(oFile, fp));
 }
 
 // Remove cache artifacts after a failed compile so the next run triggers a
