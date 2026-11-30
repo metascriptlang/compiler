@@ -61,12 +61,11 @@ export function lspUriToPath(uri: string): string {
 			const stripped = lspPercentDecode(
 				uri.slice(prefix.byteLength, uri.byteLength),
 			);
-			if (
-				stripped.length >= 3 &&
-				stripped.charAt(0) == "/" &&
-				stripped.charAt(2) == ":"
-			) {
-				return stripped.slice(1, stripped.length);
+			const drive = stripped.length >= 3 && stripped.charAt(0) == "/" && stripped.charAt(2) == ":"
+				? stripped.charAt(1).toUpperCase()
+				: "";
+			if (drive != "" && "ABCDEFGHIJKLMNOPQRSTUVWXYZ".includes(drive)) {
+				return drive + stripped.slice(2, stripped.length);
 			}
 			return physicalPath(stripped);
 		}
@@ -117,7 +116,7 @@ test "path to uri" {
 test "path to uri gives a windows drive as the escaped lower-case volume a client sends" {
 	assert lspPathToUri("C:/Users/foo/bar.ms") == "file:///c%3A/Users/foo/bar.ms";
 	assert lspPathToUri("d:/x.ms") == "file:///d%3A/x.ms";
-	assert lspUriToPath(lspPathToUri("C:/x/y.ms")) == "c:/x/y.ms";
+	assert lspUriToPath(lspPathToUri("C:/x/y.ms")) == "C:/x/y.ms";
 }
 
 test "path to uri escapes every byte of a segment outside the unreserved set" {
@@ -133,9 +132,10 @@ test "non-file uri unchanged" {
 	assert lspUriToPath("http://example.com") == "http://example.com";
 }
 
-test "uri to path decodes the escaped windows drive colon" {
+test "uri to path decodes the escaped windows drive colon and spells the drive as windows does" {
 	// What the VS Code plugin actually sends on Windows (vscode-uri toString).
-	assert lspUriToPath("file:///c%3A/Users/foo/bar.ms") == "c:/Users/foo/bar.ms";
+	assert lspUriToPath("file:///c%3A/Users/foo/bar.ms") == "C:/Users/foo/bar.ms";
+	assert lspUriToPath("file:///d:/x.ms") == "D:/x.ms";
 	assert lspUriToPath("file:///C%3A/Users/foo/bar.ms") == "C:/Users/foo/bar.ms";
 }
 
