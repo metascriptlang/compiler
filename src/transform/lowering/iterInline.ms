@@ -803,6 +803,7 @@ function callTarget(call: Node): CallTarget | null {
 	} else {
 		if (c.callee.kind != NodeKind.Identifier) return null;
 		sym = c.callee.resolvedSym;
+		if (sym != null && (sym.symbolKind == SymbolKind.Variable || sym.symbolKind == SymbolKind.Parameter)) return null;
 	}
 	if (sym == null) return null;
 	for (const a of c.arguments) { args.push(a); }
