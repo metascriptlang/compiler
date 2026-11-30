@@ -83,6 +83,18 @@ const GENERIC = ["g.ms", "export function twice<T>(x: T): T { return x; }\nexpor
 const USER_A = ["a.ms", "import { twice, Cell } from \"./g\";\nexport function fa(): int32 { return twice<int32>(1) + new Cell<int32>(3).get(); }\n"];
 const USER_B = ["b.ms", "import { twice, Cell } from \"./g\";\nexport function fb(): int32 { return twice<int32>(2) + new Cell<int32>(4).get(); }\n"];
 
+test "the reads of a build do not depend on the order its modules import a generic's users" {
+	const dir = project("order", [GENERIC, USER_A, USER_B]);
+	writeFile(`${dir}/main.ms`, "import { fa } from \"./a\";\nimport { fb } from \"./b\";\nconsole.log(fa() + fb());\n");
+	const ab = build(dir, "oracle");
+	writeFile(`${dir}/main.ms`, "import { fb } from \"./b\";\nimport { fa } from \"./a\";\nconsole.log(fa() + fb());\n");
+	const ba = build(dir, "oracle");
+	assert ab.ok && ba.ok, `${ab.log} ## ${ba.log}`;
+	assert ab.reads.length > 0, `the oracle recorded reads: ${ab.log}`;
+	const only = ab.reads.filter((r: string): boolean => !ba.reads.includes(r)).concat(ba.reads.filter((r: string): boolean => !ab.reads.includes(r)));
+	assert only.length == 0, only.slice(0, 8).join("|");
+}
+
 const FIELD_LIB = ["lib.ms", `export interface Ops { f: () => int32; }
 export interface Fns { g: () => int32; }
 export function runOps(o: Ops): int32 { return o.f(); }
@@ -107,6 +119,24 @@ test "a written-field read names its holder by type, never by the order holders 
 	assert a.length > 0, "a closure called through a field records which fields are ever written";
 	assert a.join("|") == b.join("|"), `${a.join("|")} ## ${b.join("|")}`;
 	assert !a.some(registrationId), a.join("|");
+}
+
+function unitKeyDifference(unitsMode: string): string {
+	const dir = project(`unitKey${unitsMode}`, [GENERIC, USER_A, USER_B, ["main.ms", "import { fa } from \"./a\";\nimport { fb } from \"./b\";\nconsole.log(fa() + fb());\n"]]);
+	const plain = build(dir, "a", unitsMode);
+	const oracle = build(dir, "oracleA", unitsMode);
+	if (!plain.ok || !oracle.ok) return `build failed: ${plain.log} ## ${oracle.log}`;
+	if (plain.units.length == 0) return "no units were written";
+	const only = plain.units.filter((u: string): boolean => !oracle.units.includes(u)).concat(oracle.units.filter((u: string): boolean => !plain.units.includes(u)));
+	return only.length == 0 ? "" : `${only.length} of ${plain.units.length} units differ, e.g. ${only.slice(0, 2).join(" ")}`;
+}
+
+test "the stage-A unit key is the same with and without the oracle" {
+	assert unitKeyDifference("rw") == "", unitKeyDifference("rw");
+}
+
+test "the stage-A unit key of a write-mode build is the same with and without the oracle" {
+	assert unitKeyDifference("write") == "", unitKeyDifference("write");
 }
 
 const REF_LIB = ["lib.ms", `export struct B { levels: Vec<int32>; }

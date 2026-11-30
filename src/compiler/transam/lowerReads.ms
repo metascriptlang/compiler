@@ -279,13 +279,20 @@ export function noteBodiesBeforeAnalysis(modulePath: string, tree: Node): void {
 	flowStop("a2.bodyDigests", f0);
 }
 
+// A key is memoised only when nothing it spells can change after the first ask: a local's key names its flags and type, which analysis rewrites, and a generic instance's names the module that homes it, which routing sets, so those are spelled again at each ask.
 export function lowerSymKey(sym: Symbol | null): string {
 	if (sym == null) return "-";
+	if (!keyIsFixed(sym)) return symKeyText(sym);
 	const memo = _symMemo.get(sym);
 	if (memo != null) return memo;
 	const key = symKeyText(sym);
 	_symMemo.set(sym, key);
 	return key;
+}
+
+function keyIsFixed(sym: Readonly<Symbol>): boolean {
+	if (sym.typeParamOwner != null) return keyIsFixed(sym.typeParamOwner);
+	return hasSymbolKey(sym) && sym.instantiatedFrom == null;
 }
 
 export function lowerSymKeyOf(sym: Readonly<Symbol> | null): string {
