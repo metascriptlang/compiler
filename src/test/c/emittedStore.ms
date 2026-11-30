@@ -142,10 +142,27 @@ test "a record written in rw mode is the same" {
 	assert why == "", why;
 }
 
-test "a record built without the oracle says its reads were not recorded and holds none" {
-	const plain = build("plainReads", "write", false);
+function readsOfModule(b: Built, suffix: string): string {
+	for (const f of b.files) if (modPathOf(f).endsWith(suffix)) return probeEmitted(`${b.dir}/units`, modPathOf(f), guardOf(f)).reads.join("\n");
+	return "";
+}
+
+test "a record built without the oracle holds the emission reads and says they were recorded" {
+	const plain = build("reads", "write", false);
 	assert checkStore(plain) == "", checkStore(plain);
-	for (const r of records(plain)) assert !r.readsRecorded && r.reads.length == 0, "reads written without the oracle";
+	const recs = records(plain);
+	for (const r of recs) {
+		assert r.readsRecorded, "a record does not say its reads were recorded";
+		assert r.reads.some((row: string): boolean => row.startsWith("config\t")), "a record holds no config read";
+		for (const row of r.reads) assert row.split("\t").length == 3, `a read has not three columns: ${row}`;
+	}
+	assert recs.some((r: EmittedRecord): boolean => r.reads.some((row: string): boolean => row.startsWith("sym\t"))), "no record holds a read of another module's symbol";
+	const lib = readsOfModule(plain, "/lib.ms");
+	assert lib != "", "the library's record holds no read";
+	const again = build("reads", "write", false);
+	assert readsOfModule(again, "/lib.ms") == lib, "a second build records other reads for the same module";
+	const rw = build("reads", "rw", false);
+	assert readsOfModule(rw, "/lib.ms").split("\n").some((row: string): boolean => row.startsWith("config\t")), "a rw build records no config read";
 }
 
 test "a record carries its emission reads, flags, key and text through the store unchanged" {
