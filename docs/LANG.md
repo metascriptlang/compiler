@@ -3531,7 +3531,7 @@ extern function ok<T>(val: T): Result<T, any>;
 | Decorator | Applies To | Purpose | Status |
 |-----------|-----------|---------|--------|
 | `@builtin("Name")` | function, method | Compiler intrinsic (inline codegen, no function call) | DONE (stub) |
-| `@compilerFunc` | extern function | The compiler may synthesize calls to this routine; its declaration is where they read their signature | DONE (2026-09-18) |
+| `@compilerFunc` | extern function, or a std function with a body | The compiler may synthesize calls to this routine; its declaration is where they read their signature. With a body and `@inline`, each unit that holds a synthesized call gets its own `static inline` copy under a module-qualified C name, so no C name is exported (`msCheckRangeExactI32` in `std/core/system/index.ms`) | extern: DONE (2026-09-18); with body and `@inline`: Verified on C (macOS arm64, Linux x86-64), JS and the Raiser for `msCheckRangeExactI32`, 2026-12-01 |
 | `@throws` | extern function | The routine raises by setting the runtime error flag instead of returning | DONE (2026-09-18) |
 | `@delegate` | body-less function, distinct type | Reuse the base function's implementation or expose the base's fields; see [Delegating a distinct](#delegating-a-distinct) | Verified on C and JS (2026-09-30) |
 | `@beforeReload` / `@afterReload` | module-level `(): void` function | Hot-reload lifecycle handler, run by `std/hcr` around a reload under `--hcr` ("Hot Code Reload" below) | DONE on Windows x64 and Linux x64 (`hcrEngine`, 2026-09-27) |
