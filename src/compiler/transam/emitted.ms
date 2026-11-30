@@ -3,6 +3,7 @@ import { hashContent } from "../../utils/contentHash";
 import { escapeP, unescapeP } from "../../checker/rowCodec";
 import { LoweredGuard, loweredTextId, loweredSourceDigest, stageTStem, publishUnitFile } from "./lowered";
 import { Node, Symbol, Type, AttachedOp } from "../../ast/node";
+import { ModuleNameRoots } from "../../codegen/c/names";
 import { forEachChild } from "../../ast/visitor";
 import { env } from "std/process";
 import { emitStoreOn, CEmissionFacts, AliveSet, aliveSetHasSym } from "../../codegen/c/context";
@@ -32,6 +33,7 @@ export class EmittedToWrite {
 	immortalizes: boolean = false;
 	reads: string[] = [];
 	readsRecorded: boolean = false;
+	program: Node = null as unknown as Node;
 }
 
 export class EmittedRecord {
@@ -205,15 +207,20 @@ export function readEmitted(dir: string, modPath: string, expected: LoweredGuard
 // Whether a stored record still describes what this build would emit for its module: its unit key is the one asked for
 // (the file is found by it) and every read it recorded has the value the facts of this build give now, the way a
 // dependency node is green when each dependency it recorded still has its fingerprint. The first read that differs is named.
+// A read names its symbol or type by key only; the ones the module's own tree reaches are looked at first, then every one of the build.
+export class EmitIndex {
+	syms: HashMap<string, Symbol[]> = new HashMap<string, Symbol[]>();
+	types: HashMap<string, Type[]> = new HashMap<string, Type[]>();
+	seenSyms: HashSet<Symbol> = new HashSet<Symbol>();
+	seenTypes: HashSet<Type> = new HashSet<Type>();
+}
+
 export class EmitProbe {
 	facts: CEmissionFacts;
 	aliveSet: AliveSet;
 	isTestBuild: boolean = false;
 	isHcr: boolean = false;
-	syms: HashMap<string, Symbol[]> = new HashMap<string, Symbol[]>();
-	types: HashMap<string, Type[]> = new HashMap<string, Type[]>();
-	seenSyms: HashSet<Symbol> = new HashSet<Symbol>();
-	seenTypes: HashSet<Type> = new HashSet<Type>();
+	all: EmitIndex = new EmitIndex();
 	constructor(facts: CEmissionFacts, aliveSet: AliveSet) {
 		this.facts = facts;
 		this.aliveSet = aliveSet;
@@ -221,62 +228,63 @@ export class EmitProbe {
 }
 
 // A symbol or type whose key cannot be written is one no read can name, so it is left out of the index.
-function indexSym(p: EmitProbe, sym: Symbol | null): void {
-	if (sym == null || p.seenSyms.has(sym)) return;
-	p.seenSyms.add(sym);
+function indexSym(roots: Readonly<ModuleNameRoots>, ix: EmitIndex, sym: Symbol | null): void {
+	if (sym == null || ix.seenSyms.has(sym)) return;
+	ix.seenSyms.add(sym);
 	let key = "";
 	try {
-		key = emitSymKeyIn(p.facts.moduleNameRoots!, sym);
+		key = emitSymKeyIn(roots, sym);
 	} catch (e) {
 		return;
 	}
-	const held = p.syms.get(key);
-	if (held == null) p.syms.set(key, [sym]);
+	const held = ix.syms.get(key);
+	if (held == null) ix.syms.set(key, [sym]);
 	else held.push(sym);
 }
 
-function indexType(p: EmitProbe, t: Type | null): void {
-	if (t == null || p.seenTypes.has(t)) return;
-	p.seenTypes.add(t);
+function indexType(roots: Readonly<ModuleNameRoots>, ix: EmitIndex, t: Type | null): void {
+	if (t == null || ix.seenTypes.has(t)) return;
+	ix.seenTypes.add(t);
 	let key = "";
 	try {
-		key = typeKeyIn(p.facts.moduleNameRoots!, t);
+		key = typeKeyIn(roots, t);
 	} catch (e) {
 		key = "";
 	}
 	if (key != "") {
-		const held = p.types.get(key);
-		if (held == null) p.types.set(key, [t]);
+		const held = ix.types.get(key);
+		if (held == null) ix.types.set(key, [t]);
 		else held.push(t);
 	}
-	indexSym(p, t.sym);
-	indexType(p, t.typeReturn);
-	for (const c of t.typeChildren) indexType(p, c);
+	indexSym(roots, ix, t.sym);
+	indexType(roots, ix, t.typeReturn);
+	for (const c of t.typeChildren) indexType(roots, ix, c);
 }
 
-function indexNode(p: EmitProbe, n: Node): void {
-	indexSym(p, n.resolvedSym);
-	if (n.paramSyms != null) for (const s of n.paramSyms) indexSym(p, s);
-	indexType(p, n.nodeType);
-	forEachChild(n, (c: Node): void => { indexNode(p, c); });
+function indexNode(roots: Readonly<ModuleNameRoots>, ix: EmitIndex, n: Node): void {
+	indexSym(roots, ix, n.resolvedSym);
+	if (n.paramSyms != null) for (const s of n.paramSyms) indexSym(roots, ix, s);
+	indexType(roots, ix, n.nodeType);
+	forEachChild(n, (c: Node): void => { indexNode(roots, ix, c); });
 }
 
-// The symbols and types a read names, found by the key the read recorded: every symbol and type the trees, the hook ops, the placed instances and the dispatch table of this build hold.
+// Every symbol and type the trees, the hook ops, the placed instances and the dispatch table of this build hold.
 export function buildEmitProbe(facts: CEmissionFacts, aliveSet: AliveSet, programs: Node[], isTestBuild: boolean, isHcr: boolean): EmitProbe {
 	const p = new EmitProbe(facts, aliveSet);
 	p.isTestBuild = isTestBuild;
 	p.isHcr = isHcr;
-	for (const program of programs) indexNode(p, program);
-	for (const s of facts.inlineDecls.keys()) indexSym(p, s);
+	const roots = facts.moduleNameRoots!;
+	for (const program of programs) indexNode(roots, p.all, program);
+	for (const s of facts.inlineDecls.keys()) indexSym(roots, p.all, s);
 	if (facts.placedInstances != null) for (const s of facts.placedInstances.keys()) {
-		indexSym(p, s);
-		indexSym(p, facts.placedInstances.get(s));
+		indexSym(roots, p.all, s);
+		indexSym(roots, p.all, facts.placedInstances.get(s));
 	}
 	if (facts.dispatchOverrides != null) for (const s of facts.dispatchOverrides.keys()) {
-		indexSym(p, s);
-		for (const o of facts.dispatchOverrides.get(s)!) indexSym(p, o);
+		indexSym(roots, p.all, s);
+		for (const o of facts.dispatchOverrides.get(s)!) indexSym(roots, p.all, o);
 	}
-	if (facts.hookOps != null) for (const k of facts.hookOps.keys()) indexSym(p, facts.hookOps.get(k));
+	if (facts.hookOps != null) for (const k of facts.hookOps.keys()) indexSym(roots, p.all, facts.hookOps.get(k));
 	return p;
 }
 
@@ -287,7 +295,7 @@ function onlyIf(d: string, current: string[]): boolean {
 }
 
 // The values a read could have now, one list per way the read's digest is written (a read kind can be written by more than one site); the read is current when every value of one list is the recorded digest. A key that names nothing of this build has no list.
-function currentReads(p: EmitProbe, modulePath: string, kind: string, key: string): string[][] {
+function currentReads(p: EmitProbe, local: EmitIndex, modulePath: string, kind: string, key: string): string[][] {
 	const f = p.facts;
 	const roots = f.moduleNameRoots!;
 	if (kind == "names") return [[`${roots.compiler}|${roots.packages}|${roots.project}|${roots.uniqueNames.size}`]];
@@ -327,12 +335,12 @@ function currentReads(p: EmitProbe, modulePath: string, kind: string, key: strin
 		return [[emitSymKeyIn(roots, custody != null ? custody : ops.get(opKeyOfTypeKey(key, AttachedOp.AttachedTrace)))]];
 	}
 	if (kind == "shape") {
-		const ts = p.types.get(key);
+		const ts = local.types.get(key) ?? p.all.types.get(key);
 		if (ts == null) return [];
 		return [ts.map((t: Type): string => shapeReadDigest(roots, t))];
 	}
 	if (kind == "sym" || kind == "alive" || kind == "overrides" || kind == "inlineCopy" || kind == "placed" || kind == "inlineBody") {
-		const ss = p.syms.get(key);
+		const ss = local.syms.get(key) ?? p.all.syms.get(key);
 		if (ss == null) return [];
 		if (kind == "sym") return [ss.map((s: Symbol): string => symReadDigest(roots, s))];
 		if (kind == "alive") return p.aliveSet.computed ? [ss.map((s: Symbol): string => aliveSetHasSym(p.aliveSet, s) ? "1" : "0")] : [];
@@ -357,12 +365,14 @@ function currentReads(p: EmitProbe, modulePath: string, kind: string, key: strin
 }
 
 // "" when the record is current, else the first read of it that is not, with what the build gives now.
-export function emittedHit(p: EmitProbe, rec: EmittedRecord, modulePath: string): string {
+export function emittedHit(p: EmitProbe, rec: EmittedRecord, modulePath: string, program: Node): string {
 	if (rec.reason != "") return `record: ${rec.reason}`;
 	if (!rec.readsRecorded) return "record: reads were not recorded";
+	const local = new EmitIndex();
+	indexNode(p.facts.moduleNameRoots!, local, program);
 	for (const row of rec.reads) {
 		const cols = row.split("\t");
-		const lists = currentReads(p, modulePath, cols[0], cols[1]);
+		const lists = currentReads(p, local, modulePath, cols[0], cols[1]);
 		let green = false;
 		for (const list of lists) if (onlyIf(cols[2], list)) green = true;
 		if (!green) return `${cols[0]} ${cols[1]}: recorded ${cols[2]}, now ${lists.length == 0 ? "unresolved" : lists.map((l: string[]): string => l.join(" / ")).join(" or ")}`;
@@ -403,7 +413,7 @@ export function probeEmittedRecords(dir: string, mods: EmittedToWrite[], p: Emit
 				break;
 			}
 		}
-		const why = emittedHit(p, rec, m.modPath);
+		const why = emittedHit(p, rec, m.modPath, m.program);
 		lines.push(moved != "" ? `emitted probe ${m.modPath}: red unit key moved; reads ${why == "" ? "green" : why}` : `emitted probe ${m.modPath}: ${why == "" ? "green" : `red ${why}`}`);
 	}
 	return lines;
