@@ -94,7 +94,7 @@ function parseAttrs(text: string): HashMap<string, string> {
 	return attrs;
 }
 
-const KNOWN_ATTRS = ["expect", "noop", "body-edit", "iface-edit", "modules", "rechecked", "lowered", "rebuilt", "fails", "segments-restored", "segments-evict", "segments-flip-bool", "lowered-loaded", "env", "define", "lowered-mode", "lowered-refused"];
+const KNOWN_ATTRS = ["expect", "noop", "body-edit", "iface-edit", "modules", "rechecked", "lowered", "rebuilt", "fails", "segments-restored", "segments-evict", "segments-flip-bool", "lowered-loaded", "env", "define", "lowered-mode", "lowered-refused", "analysed-green"];
 
 interface IcCase {
 	steps: IcStep[];
@@ -1028,6 +1028,8 @@ function runLoweredCase(name: string, steps: IcStep[], danger: boolean, totals: 
 	const everWritten = new HashSet<string>();
 	for (const s of steps) for (const f of s.writes.keys()) everWritten.add(f);
 	const state = new HashMap<string, string>();
+	let watchesAnalysis = false;
+	for (const s of steps) if (s.attrs.has("analysed-green")) watchesAnalysis = true;
 	env.set("MSC_NO_GLOBAL_CACHE", "1");
 	for (let k = 0; k < steps.length; k += 1) {
 		const step = steps[k];
@@ -1040,10 +1042,16 @@ function runLoweredCase(name: string, steps: IcStep[], danger: boolean, totals: 
 		env.set("MSC_LOWER_UNITS_MODE", step.attrs.has("lowered-mode") ? step.attrs.get("lowered-mode")! : "rw");
 		env.set("MSC_LOWER_UNITS_LIST", "1");
 		env.set("MSC_CACHE_DIR", `${dir}/warmCache${k}`);
+		if (watchesAnalysis) {
+			env.set("MSC_LOWER_A", "1");
+			env.set("MSC_LOWER_A_CEILING", "1");
+		}
 		const warm = execFileResult(MSC, [...build, "--time", ...defineArgs(steps, k)], work);
 		env.delete("MSC_LOWER_UNITS");
 		env.delete("MSC_LOWER_UNITS_MODE");
 		env.delete("MSC_LOWER_UNITS_LIST");
+		env.delete("MSC_LOWER_A");
+		env.delete("MSC_LOWER_A_CEILING");
 		const warmFiles: string[] = [];
 		cFilesUnder(emitted, "", warmFiles);
 		for (const f of warmFiles) put(`${dir}/warm${k}/${f}`, read(`${emitted}/${f}`));
@@ -1073,6 +1081,15 @@ function runLoweredCase(name: string, steps: IcStep[], danger: boolean, totals: 
 			else if (succeeded(warm)) reasons.push(`${where}: the build with units passed, declared refused with '${refused}'`);
 			else if (!both(warm).includes(refused)) reasons.push(`${where}: the build with units failed without '${refused}':\n${both(warm)}`);
 			continue;
+		}
+		const expectedGreen = step.attrs.get("analysed-green");
+		if (expectedGreen != null) {
+			const green: string[] = [];
+			for (const line of both(warm).split("\n")) {
+				if (line.startsWith(`analysed unit: green ${work}/`)) green.push(line.slice(`analysed unit: green ${work}/`.length, line.length));
+			}
+			green.sort();
+			if (green.join(" ") != expectedGreen) reasons.push(`${where}: modules whose reads equal those of the unit before: [${green.join(" ")}], declared [${expectedGreen}]; ${lineWith(both(warm), "analysed ceiling:")}\n${both(warm).split("\n").filter((l: string): boolean => l.startsWith(`analysed unit: red ${work}/`) || l.startsWith("analysed unit: same reads")).join("\n")}`);
 		}
 		const warmKeys = renderedDiagnostics(both(warm));
 		const coldKeys = renderedDiagnostics(both(cold));

@@ -26,7 +26,7 @@ import { scanJsCells } from "../transform/lowering/jsVarParamLower";
 import { declareProgramActorsJs, resetProgramActorsJs } from "../transform/lowering/awaitLower";
 import { analyzeProgram, injectPrepared, prepareAnalysis, settleCallbackReaders } from "../analyzer/index";
 import { enterLowerReads, leaveLowerReads, lowerDigest, lowerTreeDigest, lowerReadsOn, lowerOracleOn, lowerRowsOn, producedFactsOf, emitOracleOn, recordEmitOracle, lowerSymKey, beginTurnReads, endTurnReads, recordLowerTurns, noteMacroBodies, recordLowerOracle, recordLowerRead, loweredTreeText, ctorBoundText, lowerReadsOf, lowerReadsBOf, recordProducedReads, checkProducedReads, beginBodyDigests, endBodyDigests, noteBodiesBeforeAnalysis } from "./transam/lowerReads";
-import { loweredAMode, LoweredAToWrite, LoweredALate, LATE_FACT_KINDS, writeLoweredAUnits, writeLoweredALate } from "./transam/loweredA";
+import { loweredAMode, loweredACeilingOn, ACeiling, ceilingLine, LoweredAToWrite, LoweredALate, LATE_FACT_KINDS, writeLoweredAUnits, writeLoweredALate } from "./transam/loweredA";
 import { emittedMode, EmittedToWrite, writeEmittedRecords } from "./transam/emitted";
 import { emitReadsOn } from "../codegen/c/context";
 import { RwState, RwCapture, RwVerdict, rwOpen, unitKeyText, rwPlan, rwProbeAll, rwLoad, rwEncode, rwFlush, rwLine, rwCount, rwSensitive } from "./transam/loweredRw";
@@ -5364,9 +5364,16 @@ resetLiftedOps();
 		}
 		flowStop("b.aUnits.keys", fAKeys);
 		const fAWrite = flowStart();
-		const aLine = writeLoweredAUnits(loweredUnitsDir(), aMods, loweredConfigText(opts), compilerStamp(), aMode == "check");
+		const ceiling = loweredACeilingOn() ? new ACeiling() : null;
+		const aLine = writeLoweredAUnits(loweredUnitsDir(), aMods, loweredConfigText(opts), compilerStamp(), aMode == "check", ceiling);
 		flowStop("b.aUnits.write", fAWrite);
 		if (opts.showTime) console.log(`    ${aLine}`);
+		if (ceiling != null) {
+			if (opts.showTime) console.log(`    ${ceilingLine(ceiling)}`);
+			if (env.get("MSC_LOWER_UNITS_LIST") == "1") for (const line of ceiling.listing) console.log(line);
+			for (const line of ceiling.treeDiffers) console.log(`analysed unit: same reads, another tree: ${line}`);
+			for (const line of ceiling.rowsDiffer) console.log(`analysed unit: same reads, other rows: ${line}`);
+		}
 	}
 	const fAlive = flowStart();
 	const exportRootModules: string[] = [];

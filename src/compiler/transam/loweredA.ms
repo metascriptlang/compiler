@@ -6,11 +6,11 @@ import { CheckerContext } from "../../checker/context";
 import { escapeP, unescapeP } from "../../checker/rowCodec";
 import { buildModuleNameRoots, rootedModuleKey } from "../../codegen/c/names";
 import { LoweredHomes, LoweredGuard, LoweredRefs, encodeLowered, decodeLowered, loweredTextId, loweredSourceDigest, stageTStem, publishUnitFile } from "./lowered";
-import { loweredTreeText } from "./lowerReads";
+import { loweredTreeText, lowerDigest, UNIT_READ_KINDS } from "./lowerReads";
 
 // Stage A: a module's tree after analysis and the raise pass after it, with every read of another module's fact that produced it and the value read, beside the stage-T unit of the same key.
 // What another module owns is named, never copied; a header row per owner pins the unit of that owner a claim's position was taken from.
-const LOWERED_A_MAGIC = "MSLA3";
+const LOWERED_A_MAGIC = "MSLA4";
 const LOWERED_R_MAGIC = "MSLR1";
 // The passes that run after the unit is written: the alive walk and the preparation of each module for emission.
 export const LATE_FACT_KINDS = ["reach", "claims"];
@@ -21,6 +21,25 @@ export function loweredAMode(): string {
 	const check = env.get("MSC_LOWER_A_ROUNDTRIP") == "1";
 	if (env.get("MSC_LOWER_A") != "1" && !check) return "";
 	return check ? "check" : "write";
+}
+
+// Whether a build that takes the reads of a module again finds them as its previous unit of the same key stored them, and the tree and rows that follow from them the same.
+export function loweredACeilingOn(): boolean {
+	return env.get("MSC_LOWER_A_CEILING") == "1";
+}
+
+// The kinds of read that name a callee's body, which a settle that reads the callee's stored parts would not take.
+const BODY_KINDS = ["writeBody", "lowered"];
+
+export class ACeiling {
+	green: int32 = 0;
+	red: int32 = 0;
+	bodiesOnlySame: int32 = 0;
+	bodiesOnlyDiffer: int32 = 0;
+	reasons: HashMap<string, int32> = new HashMap<string, int32>();
+	listing: string[] = [];
+	treeDiffers: string[] = [];
+	rowsDiffer: string[] = [];
 }
 
 export class LoweredAToWrite {
@@ -40,6 +59,7 @@ export class AProbe {
 	reads: string[] = [];
 	readsB: string[] = [];
 	facts: string[][] = [];
+	treeDigest: string = "";
 	body: string = "";
 }
 
@@ -100,8 +120,10 @@ function readFactLine(line: string, into: string[][], left: int32[]): string {
 	return "";
 }
 
-function encodeUnit(m: LoweredAToWrite, guard: LoweredGuard, owners: string[][], body: string, id: string): string {
+// The ids a body spells its symbols and types with follow the order of the build that wrote it, so the identity of a tree is the digest of its text by symbol and type keys.
+function encodeUnit(m: LoweredAToWrite, guard: LoweredGuard, owners: string[][], body: string, id: string, treeDigest: string): string {
 	const lines = headerLines(m.modPath, guard);
+	lines.push(`T\t${treeDigest}`);
 	for (const o of owners) lines.push(`S\t${escapeP(o[0])}\t${o[1]}\t${escapeP(o[2])}`);
 	for (const row of m.reads) lines.push(`R\t${readRow(row)}`);
 	for (const row of m.readsB) lines.push(`Q\t${readRow(row)}`);
@@ -154,6 +176,8 @@ export function probeLoweredA(dir: string, modPath: string, expected: LoweredGua
 				return probe;
 			}
 			probe.owners.push([unescapeP(cols[0]), cols[1], unescapeP(cols[2])]);
+		} else if (line.startsWith("T\t")) {
+			probe.treeDigest = line.substring(2);
 		} else if (line.startsWith("R\t") || line.startsWith("Q\t")) {
 			const cols = line.substring(2).split("\t");
 			if (cols.length != 3) {
@@ -186,6 +210,44 @@ export function probeLoweredA(dir: string, modPath: string, expected: LoweredGua
 		probe.body = "";
 	}
 	return probe;
+}
+
+// The first read that is in one sorted list and not in the other, as the kind and key it names, and the two values when both lists read it.
+function readDifference(stored: string[], now: string[]): string {
+	let i = 0;
+	let j = 0;
+	while (i < stored.length || j < now.length) {
+		if (i < stored.length && j < now.length && stored[i] == now[j]) {
+			i += 1;
+			j += 1;
+			continue;
+		}
+		const a = i < stored.length ? stored[i].split("\t") : null;
+		const b = j < now.length ? now[j].split("\t") : null;
+		if (a != null && b != null && a[0] == b[0] && a[1] == b[1]) return `${a[0]} ${a[1]}: stored ${a[2]}, now ${b[2]}`;
+		if (b == null || (a != null && stored[i] < now[j])) return `${a![0]} ${a![1]}: no longer read (stored ${a![2]})`;
+		return `${b[0]} ${b[1]}: read now (${b[2]})`;
+	}
+	return "";
+}
+
+// The kinds of the reads that are in one list and not in the other.
+function differingKinds(stored: string[], now: string[], prefix: string, into: HashSet<string>): void {
+	const held = new HashSet<string>();
+	for (const row of stored) held.add(row);
+	const taken = new HashSet<string>();
+	for (const row of now) {
+		taken.add(row);
+		if (!held.has(row)) into.add(prefix + row.substring(0, row.indexOf("\t")));
+	}
+	for (const row of stored) if (!taken.has(row)) into.add(prefix + row.substring(0, row.indexOf("\t")));
+}
+
+function noteCeiling(c: ACeiling, modPath: string, word: string, why: string): void {
+	c.reasons.set(word, (c.reasons.get(word) ?? 0) + 1);
+	if (word == "green") c.green += 1;
+	else c.red += 1;
+	c.listing.push(`analysed unit: ${word == "green" ? "green" : "red"} ${modPath}${why == "" ? "" : ` (${why})`}`);
 }
 
 function isNumber(text: string): boolean {
@@ -267,7 +329,49 @@ function sameBindings(written: Node, read: Node): string {
 	return "";
 }
 
-export function writeLoweredAUnits(dir: string, mods: LoweredAToWrite[], config: string, compiler: string, check: boolean): string {
+// A module the stage-T unit loaded took no head or tail turn, so its reads of those kinds are asked again by that unit's own check and are not compared here.
+function notOfUnit(row: string): boolean {
+	return !UNIT_READ_KINDS.includes(row.substring(0, row.indexOf("\t")));
+}
+
+// Run before the unit is written again, because the file of the same key is the one this build replaces.
+function compareStored(c: ACeiling, dir: string, m: LoweredAToWrite, guard: LoweredGuard, treeDigest: string): void {
+	const old = probeLoweredA(dir, m.modPath, guard);
+	if (old.reason != "") {
+		noteCeiling(c, m.modPath, "no unit", old.reason);
+		return;
+	}
+	const kinds = new HashSet<string>();
+	const stored = old.reads.filter(notOfUnit);
+	const now = m.reads.filter(notOfUnit);
+	differingKinds(stored, now, "", kinds);
+	differingKinds(old.readsB, m.readsB, "B:", kinds);
+	if (kinds.size > 0) {
+		const list: string[] = [];
+		for (const k of kinds) list.push(k);
+		list.sort();
+		const first = readDifference(stored, now);
+		noteCeiling(c, m.modPath, list.join("+"), first != "" ? first : `phase B ${readDifference(old.readsB, m.readsB)}`);
+		if (list.every((k: string): boolean => BODY_KINDS.includes(k))) {
+			if (old.treeDigest == treeDigest) c.bodiesOnlySame += 1;
+			else c.bodiesOnlyDiffer += 1;
+		}
+		return;
+	}
+	noteCeiling(c, m.modPath, "green", "");
+	if (old.treeDigest != treeDigest) c.treeDiffers.push(`${m.modPath}: tree digest ${old.treeDigest} stored, ${treeDigest} now`);
+	const rows = sameFacts(old.facts, m.facts);
+	if (rows != "") c.rowsDiffer.push(`${m.modPath}: ${rows}`);
+}
+
+export function ceilingLine(c: ACeiling): string {
+	const parts: string[] = [];
+	for (const k of c.reasons.keys()) if (k != "green") parts.push(`[${k}]x${c.reasons.get(k)}`);
+	parts.sort();
+	return `analysed ceiling: ${c.green + c.red} modules, green=${c.green} red=${c.red} (only bodies read: tree same ${c.bodiesOnlySame}, tree differs ${c.bodiesOnlyDiffer}) tree-differs=${c.treeDiffers.length} rows-differ=${c.rowsDiffer.length} ${parts.join(" ")}`;
+}
+
+export function writeLoweredAUnits(dir: string, mods: LoweredAToWrite[], config: string, compiler: string, check: boolean, ceiling: ACeiling | null = null): string {
 	const made = ensureDir(dir);
 	if (!made.ok) throw new Error(`internal: the lowered unit directory ${dir} cannot be made`);
 	const reg = new LoweredHomes();
@@ -288,7 +392,9 @@ export function writeLoweredAUnits(dir: string, mods: LoweredAToWrite[], config:
 		owned.push(owners);
 		const id = loweredTextId(body);
 		reg.unitIds.set(m.modPath, id);
-		const text = encodeUnit(m, guard, owners, body, id);
+		const treeDigest = lowerDigest(loweredTreeText(m.tree));
+		if (ceiling != null) compareStored(ceiling, dir, m, guard, treeDigest);
+		const text = encodeUnit(m, guard, owners, body, id, treeDigest);
 		publishUnitFile(loweredAFile(dir, m.modPath, m.key), m.modPath, text);
 		bytes += text.length;
 	}
