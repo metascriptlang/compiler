@@ -2272,16 +2272,9 @@ function generateTupleHook(hook: string, tupleName: string, t: Type, lctx: LiftC
 
 	const x1 = hookParamDeref(s1, loc);
 	const x2 = hookParamDeref(s2, loc);
-	if (hook == "destroy") {
-		for (let i = t.typeChildren.length - 1; i >= 0; i -= 1) {
-			const visited: NameSet = createNameSet();
-			fillBody(hook, x1, x2, "_" + i.toString(), t.typeChildren[i], lctx, buf, visited, loc, i);
-		}
-	} else {
-		for (let i = 0; i < t.typeChildren.length; i += 1) {
-			const visited: NameSet = createNameSet();
-			fillBody(hook, x1, x2, "_" + i.toString(), t.typeChildren[i], lctx, buf, visited, loc, i);
-		}
+	for (let i = 0; i < t.typeChildren.length; i += 1) {
+		const visited: NameSet = createNameSet();
+		fillBody(hook, x1, x2, "_" + i.toString(), t.typeChildren[i], lctx, buf, visited, loc, i);
 	}
 
 	const suffix = hookSuffix(hook);
