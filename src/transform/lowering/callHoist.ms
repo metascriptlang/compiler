@@ -44,7 +44,7 @@
 // short-circuit in a VariableDecl/assignment initializer is left to the analyzer.
 
 import { Node, NodeKind, DeclKind, Symbol, SourceLocation, VariableDeclData, BinaryExprData, ExprStmtData, IfStmtData, WhileStmtData, DoWhileStmtData, ConditionalExprData, Type, TypeKind } from "../../ast/node";
-import { isResult, isAwaitable, noneType, booleanType, isBoolType, isViewType } from "../../checker/types";
+import { isResult, isAwaitable, noneType, booleanType, isBoolType, isViewType, isPrimitiveKind } from "../../checker/types";
 import { TransformContext, freshTempSym } from "../context";
 import { walkExpandBlocks, replaceInExpr, containsConditionalEval } from "../walker";
 import { liftArmTemps } from "./armTemps";
@@ -333,7 +333,8 @@ function expandIf(stmt: Node, ctx: TransformContext): Node[] {
 //   while (f().ok) { BODY }      → while (true) { const $t = f(); if (!($t.ok)) break; BODY }
 //   while (a && f().ok) { BODY } → while (true) { <flag eval>; if (!$flag) break; BODY }
 // `continue` in BODY jumps to the while(true) top and re-runs the condition eval, so
-// per-iteration semantics hold and the fresh temp is destroyed at each iteration's exit.
+// per-iteration semantics hold; the analyzer stores each test's fresh temp over the one
+// the last test left (the `if` that ends the test carries `endsLoopTest`).
 function expandWhile(stmt: Node, ctx: TransformContext): Node[] {
 	const wd = stmt.data as WhileStmtData;
 	const lowered = loopCondLowered(wd.whileCondition, ctx);
@@ -348,8 +349,19 @@ function expandWhile(stmt: Node, ctx: TransformContext): Node[] {
 function loopCondLowered(cond: Node, ctx: TransformContext): CondLower | null {
 	const lowered = lowerBoolCond(cond, ctx);
 	if (lowered != null) return lowered;
-	const holdsFresh = buildsString(cond) || (ctx.raiserBackend && containsFreshRcCall(cond));
+	const holdsFresh = buildsString(cond) || (ctx.raiserBackend && callsForStorage(cond));
 	return holdsFresh ? { pre: [], expr: cond } : null;
+}
+
+function callsForStorage(expr: Node): boolean {
+	let found = false;
+	replaceInExpr(expr, (node: Node): Node => {
+		const t = node.nodeType;
+		if ((node.kind == NodeKind.CallExpr || node.kind == NodeKind.NewExpr) && t != null
+			&& !isPrimitiveKind(t.kind) && !isViewType(t) && !isAwaitable(t)) found = true;
+		return node;
+	});
+	return found;
 }
 
 function buildsString(expr: Node): boolean {
