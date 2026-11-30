@@ -1,0 +1,156 @@
+// MetaScript String Representation — C Backend
+// Allocation, growth, append, clear and equality of the string layout in runtime/core/stringRep.h.
+// The header keeps the layout and the inline fast paths; C callers reach these by their runtime names.
+
+@include("runtime/core/string.h");
+@include("string.h");
+@include("stdlib.h");
+
+extern struct StrPayload from "msStrPayload" { cap: int64; }
+extern struct Str from "msString" { len: int64; p: Ptr<StrPayload> | null; }
+
+extern const strlitFlag: int64 from "MS_STRLIT_FLAG";
+extern const asciiChecked: int64 from "MS_ASCII_CHECKED";
+extern const asciiFlag: int64 from "MS_ASCII_FLAG";
+extern const capMask: int64 from "MS_CAP_MASK";
+extern const lenMax: int64 from "MS_LEN_MAX";
+
+extern function msMemAlloc(size: uint64): Ptr<void>;
+extern function msRealloc(old: Ptr<void>, oldSize: uint64, newSize: uint64): Ptr<void>;
+extern function msRaiseRangeError(value: int64, lo: int64, hi: int64): never;
+extern function msStrNeedsNoFree(s: Str): boolean;
+extern function msStrCapLoad(p: Ptr<StrPayload>): int64;
+extern function msStringResizeCap(old: int64): int64;
+extern function msStringKnownAscii(s: Str): boolean;
+extern function msStringMarkAscii(s: Str): void;
+extern function msStringMarkNonAscii(s: Str): void;
+extern function msBytesAscii(bytes: Readonly<Ptr<uint8>>, length: int64): boolean;
+extern function cMemcpy(to: Ptr<void>, from: Readonly<Ptr<void>>, size: uint64): Ptr<void> from "memcpy";
+extern function cMemset(to: Ptr<void>, byte: int32, size: uint64): Ptr<void> from "memset";
+extern function cMemcmp(a: Readonly<Ptr<void>>, b: Readonly<Ptr<void>>, size: uint64): int32 from "memcmp";
+
+const headerSize: int64 = 8;
+
+@inline
+function dataOf(p: Ptr<StrPayload>): Ptr<uint8> {
+	return (p as Ptr<uint8>) + headerSize;
+}
+
+@inline
+function checkCap(cap: int64): void {
+	if (cap < 0 || cap > lenMax) msRaiseRangeError(cap, 0, lenMax);
+}
+
+@inline @checks(false)
+function allocPayload(cap: int64): Ptr<StrPayload> {
+	checkCap(cap);
+	const p = msMemAlloc((headerSize + cap + 1) as uint64) as Ptr<StrPayload>;
+	p.cap = cap;
+	return p;
+}
+
+@inline @checks(false)
+function reallocPayload(old: Ptr<StrPayload>, oldCap: int64, newCap: int64): Ptr<StrPayload> {
+	checkCap(newCap);
+	const p = msRealloc(old as Ptr<void>, (headerSize + oldCap + 1) as uint64, (headerSize + newCap + 1) as uint64) as Ptr<StrPayload>;
+	p.cap = newCap;
+	return p;
+}
+
+// The cached ASCII answer describes the payload's current bytes, so a content change
+// retracts it; a literal is never written, its bytes cannot change.
+@inline
+function invalidateAscii(p: Ptr<StrPayload> | null): void {
+	if (p != null && (p.cap & strlitFlag) == 0) p.cap = p.cap & ~(asciiChecked | asciiFlag);
+}
+
+// The answer for the source of an append, without writing to it: the cached bit when present,
+// else a scan bounded by the appended chunk, so a build loop stays linear.
+function sourceAscii(p: Ptr<StrPayload> | null, len: int64): boolean {
+	if (p == null || len == 0) return true;
+	const cap = msStrCapLoad(p);
+	if ((cap & asciiChecked) != 0) return (cap & asciiFlag) != 0;
+	return msBytesAscii(dataOf(p), len);
+}
+
+@exportName("msStringNew")
+function stringNew(data: cstring, len: int64): Str {
+	if (len <= 0) return { len: 0, p: null };
+	const p = allocPayload(len);
+	cMemcpy(dataOf(p), (data as Readonly<Ptr<uint8>>), len as uint64);
+	dataOf(p)[len] = 0;
+	return { len: len, p: p };
+}
+
+@exportName("msStringPrepareAdd")
+@checks(false)
+function stringPrepareAdd(s: Ptr<Str>, addLen: int64): void {
+	const newLen = s.len + addLen;
+	if (msStrNeedsNoFree(s[0])) {
+		const old = s.p;
+		const p = allocPayload(newLen);
+		s.p = p;
+		if (s.len > 0) {
+			cMemcpy(dataOf(p), dataOf(old!), (s.len < newLen ? s.len : newLen) as uint64);
+		} else if (old == null) {
+			dataOf(p)[0] = 0;
+		}
+	} else {
+		const oldCap = s.p!.cap & capMask;
+		if (newLen > oldCap) {
+			const resized = msStringResizeCap(oldCap);
+			const newCap = resized > newLen ? resized : newLen;
+			const p = reallocPayload(s.p!, oldCap, newCap);
+			s.p = p;
+			if (newCap > s.len) cMemset(dataOf(p) + s.len + 1, 0, (newCap - s.len) as uint64);
+		}
+	}
+	invalidateAscii(s.p);
+}
+
+// `s = s + s` lowers to an in-place append, so `src` may alias `dest`: the grow can free the buffer
+// `src` points at, and the preserved bytes are read from `dest`'s grown buffer.
+@exportName("msStringAppendSlow")
+@checks(false)
+function stringAppendSlow(dest: Ptr<Str>, src: Str): void {
+	if (src.len <= 0) return;
+	const aliased = src.p == dest.p;
+	const destKnown = dest.len == 0 || (dest.p != null && (dest.p.cap & asciiChecked) != 0);
+	const destAscii = dest.len == 0 || msStringKnownAscii(dest[0]);
+	const srcAscii = sourceAscii(src.p, src.len);
+	stringPrepareAdd(dest, src.len);
+	const p = dest.p!;
+	cMemcpy(dataOf(p) + dest.len, aliased ? dataOf(p) : dataOf(src.p!), src.len as uint64);
+	dest.len += src.len;
+	dataOf(p)[dest.len] = 0;
+	if (!srcAscii || (destKnown && !destAscii)) msStringMarkNonAscii(dest[0]);
+	else if (destKnown) msStringMarkAscii(dest[0]);
+}
+
+@exportName("msStringClear")
+function stringClear(s: Ptr<Str>): void {
+	const p = s.p;
+	if (p != null && (p.cap & strlitFlag) == 0) {
+		dataOf(p)[0] = 0;
+		invalidateAscii(p);
+	}
+	s.len = 0;
+}
+
+@exportName("msStringEquals")
+function stringEquals(a: Str, b: Str): boolean {
+	if (a.len != b.len) return false;
+	if (a.len == 0) return true;
+	if (a.p == b.p) return true;
+	return cMemcmp(dataOf(a.p!), dataOf(b.p!), a.len as uint64) == 0;
+}
+
+when (!solana) {
+	extern function cStrtod(text: cstring, end: Ptr<cstring> | null): float64 from "strtod";
+
+	@exportName("msStringParseFloat")
+	function stringParseFloat(s: Str): float64 {
+		if (s.len == 0) return 0.0;
+		return cStrtod(dataOf(s.p!) as cstring, null);
+	}
+}

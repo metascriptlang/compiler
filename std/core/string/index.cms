@@ -193,4 +193,5 @@ export { repeat, reverse, equalsIgnoreCase } from "./shared";
 export { trim, trimStart, trimEnd, toLowerCase, toUpperCase } from "./caseText";
 export { indexOf, lastIndexOf, startsWith, endsWith, includes, contains, count } from "./search";
 import "./utf16";
+import "./rep";
 export { replace, replaceAll, padStart, padEnd, split } from "./editNative";
