@@ -533,3 +533,35 @@ recorded best for that row: 4.248 was wasm-bindgen's constant-bound row, a shape
 has not run since 2026-11-12, and row for row the two meet (the section above). What it costs: the
 run's wasm-bindgen reads about 16 on that row, so the row now fails only above about 17.6 and no
 longer catches a slower MetaScript `add64` on Node; the Chrome entry (4.653) stays.
+
+## 2026-11-30, m1m, closing run with the typed array fix
+
+The command at the top of this file, with `./msc` a candidate built in the same call from tree
+`7fa66e1059a3` (main `e615354b2ed` plus `sink own` and the `add64` bar above). `run-remote.sh --mac
+--host m1m --quiet 35`; load 10.8 before (the candidate build had just ended) and 3.0 after, Node
+24.1.0, Chrome 149.0.7827.114, wasm-bindgen 0.2.130, median of 5, us/op:
+
+| row | mixed | jsonly | neon | wasmbindgen | mixed-chrome | wasmbindgen-chrome |
+|---|---|---|---|---|---|---|
+| add x1000 | 2.666 | 0.486 | 35.144 | 2.518 | 3.045 | 3.852 |
+| add64 x1000 | 4.842 | 2.372 | 56.786 | 16.025 | 4.214 | 15.484 |
+| strLen16 x1000 | 22.711 | 6.227 | 68.714 | 25.783 | 23.742 | 25.265 |
+| echo16 x1000 | 124.814 | 0.323 | 81.088 | 148.81 | 127.635 | 204.53 |
+| mid x1000 | 5.211 | 0.911 | 354.201 | 322.603 | 5.508 | 205.996 |
+| sumVec 1k Array | 1.478 | 2.668 | 52.207 | 1.468 | 1.604 | 1.603 |
+| sumSpan 1k Float32Array | 1.024 | 2.672 | 1.035 | 1.003 | 1.024 | 1.005 |
+| scaleSpan 1k Float32Array | 0.28 | 0.463 | 0.151 | 0.413 | 0.264 | 0.417 |
+| scaleBox 1k held by callee | 0.108 | 0.523 | 0.088 | 0.187 | 0.113 | 0.194 |
+| makeVec 1k | 0.656 | 1.264 | 0.749 | 0.868 | 1.208 | 1.104 |
+| callback 1k | 6.788 | 0.429 | 46.735 | 114.545 | 8.206 | 119.351 |
+| method x1000 | 2.962 | 9.872 | - | 3.263 | 3.548 | 4.711 |
+| field x1000 | 1.282 | 9.775 | - | 3.176 | 0.946 | 4.448 |
+| construct x1000 | 50.119 | 11.54 | - | 152.925 | 41.943 | 94.875 |
+| primes 2M | 5704.456 | 20538.518 | 4387.955 | 5079.115 | 5950.98 | 6114 |
+
+`accept.mjs` exits 0: `accept node: 14/15` with `primes 2M` slower and parked on its card, `accept
+chrome: 15/15`. `add x1000` on Node is 6.0% above wasm-bindgen's recorded 2.515. `makeVec 1k` is
+back at its 2026-11-23 level on both runtimes (Node 0.656 against 0.651 then and 0.791-0.855 on main
+before the fix; Chrome 1.208 against 1.225 then), and in Chrome it sits 9.4% above wasm-bindgen's
+1.104, inside the 10% by a narrow margin. The machine's GPU driver held 32.6 GB of kernel memory
+before and after the run (`ioreg` `AGXAccelerator` `Alloc system memory`), 7 h 23 min after its boot.

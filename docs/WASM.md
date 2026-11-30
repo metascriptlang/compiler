@@ -618,7 +618,9 @@ Two checks answer it, both outside the land gate and the core tests, run on a ho
   in Chrome; its 2026-11-12 table, with the `x1000` rows warmed, reads 13 of 15 on Node (`add x1000`
   13% above, `primes` parked) and 15 of 15 in Chrome, and says which wasm-bindgen rows depend on
   the row's shape. `add x1000` on Node read 11 to 15% above wasm-bindgen's best from then until the
-  bound wrappers of 2026-11-23 (2.705 against 2.515, 7.6% above).
+  bound wrappers of 2026-11-23 (2.705 against 2.515, 7.6% above). Its 2026-11-30 closing
+  table, with the typed array constructor taking its bytes again, exits 0: 14 of 15 on Node (`primes`
+  parked), 15 of 15 in Chrome, `makeVec 1k` in Chrome 9.4% above wasm-bindgen.
 
 ## Measurements
 
