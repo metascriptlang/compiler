@@ -3,7 +3,6 @@
 // @stdout: tag 4 c
 // @stdout: refs 9 5 5
 // @stdout: box 8 owner 7
-// @xfail(raiser): a struct field Readonly<Span<char>> built from a string stops the Raiser with 'expected an array, got value kind String', the same on the installed msc; card 2026-11-01-raiser-a-struct-field-view-of-a-string-is-not-an-array
 struct Buf { data: Readonly<Span<uint8>>; base: int64; size: int32; }
 struct Info { data: Readonly<Span<uint8>>; cff: Buf; n: int32; }
 struct Tok { text: Readonly<Span<char>>; }
