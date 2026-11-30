@@ -1,8 +1,8 @@
 import { exit } from "../process";
 import { writeStderr } from "../io";
 import { ReloadKind, ReloadResult } from "./types";
-import { appendFile, changeStamp, fileSize, readDir, removeAll } from "../fs";
-import { imageOpen, imageSymbol, imageClose, imageFailure, imageExt, copyImage, makeDir, processId, processAlive } from "./image";
+import { appendFile, fileSize, readDir, removeAll } from "../fs";
+import { imageOpen, imageSymbol, imageClose, imageFailure, imageExt, fileStamp, copyImage, makeDir, processId, processAlive } from "./image";
 
 @include("runtime/hcrEngine.h");
 
@@ -52,23 +52,23 @@ interface HcrImage {
 interface HcrModule {
 	moduleId: string;
 	source: string;
-	identity: string;
+	identity: uint64;
 	image: HcrImage;
-	failedIdentity: string;
-	crashedIdentity: string;
+	failedIdentity: uint64;
+	crashedIdentity: uint64;
 }
 
 interface HcrUndo {
 	module: HcrModule;
 	image: HcrImage;
-	identity: string;
+	identity: uint64;
 	isNew: boolean;
 }
 
 interface HcrCandidate {
 	module: HcrModule;
 	image: HcrImage;
-	identity: string;
+	identity: uint64;
 	isNew: boolean;
 }
 
@@ -85,8 +85,8 @@ let copyRoot = "";
 let generation: int32 = 0;
 let retainedGenerations: int32 = 0;
 let retainedBytes: int64 = 0;
-let coreIdentity = "";
-let bundleIdentity = "";
+let coreIdentity: uint64 = 0;
+let bundleIdentity: uint64 = 0;
 let pending = false;
 let last: ReloadResult = { kind: ReloadKind.NoChange, modules: [], reason: "", generations: 0, retainedBytes: 0 };
 const modules: HcrModule[] = [];
@@ -271,10 +271,10 @@ function discover(moduleId: string, source: string, order: HcrCandidate[]): stri
 	const module: HcrModule = {
 		moduleId: loaded.image.moduleId,
 		source,
-		identity: changeStamp(source),
+		identity: fileStamp(source),
 		image: loaded.image,
-		failedIdentity: "",
-		crashedIdentity: "",
+		failedIdentity: 0,
+		crashedIdentity: 0,
 	};
 	if (moduleId != "" && module.moduleId != moduleId) {
 		return `${source} declares module '${module.moduleId}', expected '${moduleId}'`;
@@ -334,8 +334,8 @@ function loadAndInitialize(): void {
 	if (!makeDir(`${launchDir}/.hcr`) || !makeDir(copyRoot)) fatal(`cannot create ${copyRoot}`);
 	sweepEndedRuns(`${launchDir}/.hcr`);
 	generation = 1;
-	coreIdentity = changeStamp(corePath());
-	bundleIdentity = changeStamp(bundlePath());
+	coreIdentity = fileStamp(corePath());
+	bundleIdentity = fileStamp(bundlePath());
 	const order: HcrCandidate[] = [];
 	beginDiscovery();
 	const failure = discover("", entryPath(), order);
@@ -555,9 +555,9 @@ export function engineLastReload(): ReloadResult {
 
 function performReload(): ReloadResult {
 	if (!started) return result(ReloadKind.Rejected, [], "the program was not started by an HCR host");
-	const bundle = changeStamp(bundlePath());
+	const bundle = fileStamp(bundlePath());
 	if (bundle == bundleIdentity && !pending) return result(ReloadKind.NoChange, [], "");
-	if (changeStamp(corePath()) != coreIdentity) {
+	if (fileStamp(corePath()) != coreIdentity) {
 		bundleIdentity = bundle;
 		return result(ReloadKind.RestartRequired, [], "the core image changed (runtime, standard library or toolchain)");
 	}
@@ -567,7 +567,7 @@ function performReload(): ReloadResult {
 	const known = modules.length;
 	for (let i = 0; i < known; i += 1) {
 		const module = modules[i];
-		const identity = changeStamp(module.source);
+		const identity = fileStamp(module.source);
 		if (identity == module.identity || identity == module.crashedIdentity) continue;
 		if (identity == module.failedIdentity) {
 			release(candidates);
@@ -665,14 +665,14 @@ function performReload(): ReloadResult {
 	}
 	const names: string[] = [];
 	const previousImages: HcrImage[] = [];
-	const previousIdentities: string[] = [];
+	const previousIdentities: uint64[] = [];
 	for (const item of candidates) {
 		msHcrCommit(item.module.moduleId);
 		previousImages.push(item.module.image);
 		previousIdentities.push(item.module.identity);
 		item.module.image = item.image;
 		item.module.identity = item.identity;
-		item.module.failedIdentity = "";
+		item.module.failedIdentity = 0;
 		bindDeferred(item.module);
 		names.push(item.module.moduleId);
 	}

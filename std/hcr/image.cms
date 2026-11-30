@@ -1,6 +1,6 @@
 @include("runtime/hcr.h");
 import { platform, pid } from "../process";
-import { copyFile, ensureDir } from "../fs";
+import { changeStamp } from "../fs";
 
 extern function msStringFromCStr(s: cstring): string;
 extern function hcrIsNull(value: Ptr<void>): int32 from "msHcrImageIsNull";
@@ -20,17 +20,11 @@ export function processId(): uint32 {
 }
 
 export function copyImage(from: string, to: string): boolean {
-	const copied = copyFile(from, to);
-	if (copied.ok) return true;
-	failureText = `cannot copy ${from} to ${to}: ${copied.error.message}`;
-	return false;
+	return copyKernel(from, to);
 }
 
 export function makeDir(path: string): boolean {
-	const made = ensureDir(path);
-	if (made.ok) return true;
-	failureText = `cannot create ${path}: ${made.error.message}`;
-	return false;
+	return makeKernel(path);
 }
 
 when (windows) {
@@ -51,6 +45,30 @@ when (windows) {
 	extern function WaitForSingleObject(handle: Ptr<void>, ms: uint32): uint32;
 	extern function CloseHandle(handle: Ptr<void>): int32;
 	extern function hcrNull(): Ptr<void> from "msHcrImageNull";
+
+	extern function CopyFileA(from: cstring, to: cstring, failIfExists: int32): int32;
+	extern function CreateDirectoryA(path: cstring, security: Ptr<void> | null): int32;
+	extern const ERROR_ALREADY_EXISTS: uint32;
+
+	function copyKernel(from: string, to: string): boolean {
+		if (CopyFileA(from as cstring, to as cstring, 0) != 0) return true;
+		failureText = `error ${GetLastError() as uint32}`;
+		return false;
+	}
+
+	function makeKernel(path: string): boolean {
+		if (CreateDirectoryA(path as cstring, null) != 0 || (GetLastError() as uint32) == ERROR_ALREADY_EXISTS) return true;
+		failureText = `error ${GetLastError() as uint32}`;
+		return false;
+	}
+
+	export function fileStamp(path: string): uint64 {
+		const stamp = changeStamp(path);
+		if (stamp == "") return 0;
+		let hash: uint64 = 14695981039346656037;
+		for (let i: int32 = 0; i < stamp.byteLength; i += 1) hash = (hash ^ (stamp.byteAt(i) as uint64)) * 1099511628211;
+		return hash | 1;
+	}
 
 	export function imageOpen(path: string): Ptr<void> {
 		let full: uint8[260] = [];
@@ -93,6 +111,93 @@ when (windows) {
 	extern function dlclose(handle: Ptr<void>): int32;
 	extern function dlerror(): Ptr<void>;
 	extern function kill(id: int32, signal: int32): int32;
+	@include("unistd.h");
+	@include("fcntl.h");
+	@include("string.h");
+	@include("sys/stat.h");
+	extern function open(path: cstring, flags: int32, mode: int32): int32;
+	extern function read(fd: int32, at: Ptr<uint8>, size: uint64): int64;
+	extern function write(fd: int32, at: Ptr<uint8>, size: uint64): int64;
+	extern function close(fd: int32): int32;
+	extern function mkdir(path: cstring, mode: int32): int32;
+	extern function strerror(code: int32): cstring;
+	extern const O_RDONLY: int32;
+	extern const O_WRONLY: int32;
+	extern const O_CREAT: int32;
+	extern const O_TRUNC: int32;
+	extern const O_CLOEXEC: int32;
+	extern const EEXIST: int32;
+
+	extern struct Timespec from "struct timespec" { tv_sec: int64; tv_nsec: int64; }
+	when (macos || ios) {
+		extern struct Stat from "struct stat" {
+			st_dev: uint64; st_ino: uint64; st_size: int64;
+			st_mtimespec: Timespec; st_ctimespec: Timespec;
+		}
+		function mtimeOf(st: Stat): Timespec { return st.st_mtimespec; }
+		function ctimeOf(st: Stat): Timespec { return st.st_ctimespec; }
+	} else {
+		extern struct Stat from "struct stat" {
+			st_dev: uint64; st_ino: uint64; st_size: int64;
+			st_mtim: Timespec; st_ctim: Timespec;
+		}
+		function mtimeOf(st: Stat): Timespec { return st.st_mtim; }
+		function ctimeOf(st: Stat): Timespec { return st.st_ctim; }
+	}
+	extern function stat(path: cstring, ref buf: Stat): int32;
+
+	function mixStamp(hash: uint64, value: uint64): uint64 {
+		return (hash ^ value) * 1099511628211;
+	}
+
+	export function fileStamp(path: string): uint64 {
+		let st: Stat = {};
+		if (stat(path as cstring, st) != 0) return 0;
+		const modified = mtimeOf(st);
+		const changed = ctimeOf(st);
+		let hash: uint64 = 14695981039346656037;
+		hash = mixStamp(hash, st.st_dev);
+		hash = mixStamp(hash, st.st_ino);
+		hash = mixStamp(hash, st.st_size as uint64);
+		hash = mixStamp(hash, modified.tv_sec as uint64);
+		hash = mixStamp(hash, modified.tv_nsec as uint64);
+		hash = mixStamp(hash, changed.tv_sec as uint64);
+		hash = mixStamp(hash, changed.tv_nsec as uint64);
+		return hash | 1;
+	}
+
+	function recordErrno(what: string, path: string): void {
+		failureText = `${what} ${path}: ${msStringFromCStr(strerror(errno))}`;
+	}
+
+	function copyKernel(from: string, to: string): boolean {
+		const input = open(from as cstring, O_RDONLY | O_CLOEXEC, 0);
+		if (input < 0) { recordErrno("cannot open", from); return false; }
+		const output = open(to as cstring, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 493);
+		if (output < 0) { recordErrno("cannot create", to); close(input); return false; }
+		let buffer: uint8[65536] = [];
+		const at = (buffer as Span<uint8>) as Ptr<uint8>;
+		while (true) {
+			const got = read(input, at, 65536);
+			if (got == 0) break;
+			if (got < 0) { recordErrno("cannot read", from); close(input); close(output); return false; }
+			let done: int64 = 0;
+			while (done < got) {
+				const wrote = write(output, at[done as int32..got as int32] as Ptr<uint8>, (got - done) as uint64);
+				if (wrote < 0) { recordErrno("cannot write", to); close(input); close(output); return false; }
+				done += wrote;
+			}
+		}
+		close(input);
+		if (close(output) != 0) { recordErrno("cannot write", to); return false; }
+		return true;
+	}
+
+	function makeKernel(path: string): boolean {
+		if (mkdir(path as cstring, 493) == 0 || errno == EEXIST) return true;
+		recordErrno("cannot create", path);
+		return false;
+	}
 
 	export function imageOpen(path: string): Ptr<void> {
 		const handle = dlopen(path as cstring, RTLD_NOW | RTLD_LOCAL);
