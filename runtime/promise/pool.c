@@ -109,20 +109,10 @@ static void msCondWaitMs(pthread_cond_t* cv, pthread_mutex_t* m, int ms) {
 
 #define MS_POOL_MAX_QUEUE 256  /* max queue size before backpressure kicks in */
 
-/* Atomic busyCount + workerCount for lock-free shouldSend (Malebolgia parity).
- * Checked BEFORE acquiring pool mutex — avoids lock overhead on inline path. */
-static _Atomic(int32_t) msPoolBusyCount = 0;
+/* busyCount and pendingCount live in std/core/promise/pool.cms. */
+extern _Atomic(int32_t) msPoolBusyCount;
+extern _Atomic(int32_t) msPoolPendingCount;
 static int32_t msPoolWorkerCount = 0;
-
-static _Atomic(int32_t) msPoolPendingCount = 0;
-
-int32_t msPoolPendingPeek(void) {
-	return atomic_load_explicit(&msPoolPendingCount, memory_order_acquire);
-}
-
-void msPoolPendingAdd(int32_t delta) {
-	atomic_fetch_add_explicit(&msPoolPendingCount, delta, memory_order_acq_rel);
-}
 
 /* Thread-local: true when current thread is a pool worker executing a task.
  * Used by shouldSend: only inline when caller is already a worker (recursive spawn).
@@ -1066,28 +1056,8 @@ void msPoolCompensateEnd(void) {
 
 /* ===== Busy Signaling (for wait paths) ===== */
 
-/* Called when a worker enters a wait loop (msAwaitSlotWait, msWaitForReady).
- * Decrements the atomic busyCount so shouldSend sees available capacity,
- * allowing new spawns to be queued instead of inlined.
- *
- * Returns whether it actually decremented. The decrement SATURATES at 0 —
- * nested help-first wait chains reach it routinely (a waiter helps, the helped
- * task waits, that waiter helps again …) — so a caller that unconditionally
- * re-increments on exit adds a count it never removed, and the counter drifts
- * upward for good, and shouldSend then inlines spawns the idle pool could take.
- * Pair every Dec with an Inc ONLY when this returned true. */
-bool msPoolBusyDec(void) {
-	int32_t prev = atomic_load_explicit(&msPoolBusyCount, memory_order_relaxed);
-	while (prev > 0) {
-		if (atomic_compare_exchange_weak_explicit(&msPoolBusyCount, &prev, prev - 1,
-				memory_order_relaxed, memory_order_relaxed)) return true;
-	}
-	return false;
-}
-
-void msPoolBusyInc(void) {
-	atomic_fetch_add_explicit(&msPoolBusyCount, 1, memory_order_relaxed);
-}
+/* msPoolBusyDec and msPoolBusyInc (std/core/promise/pool.cms): busyCount saturates at 0, so a
+ * caller re-increments only when Dec returned true. */
 
 /* ===== Shutdown ===== */
 

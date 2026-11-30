@@ -1,0 +1,38 @@
+@include("stdatomic.h");
+
+when (!wasm && !emcc) {
+	extern type AtomicInt32: int32 from "_Atomic int32_t";
+	extern function atomic_load_explicit(ref location: AtomicInt32, order: int32): int32 from "atomic_load_explicit";
+	extern function atomic_fetch_add_explicit(ref location: AtomicInt32, value: int32, order: int32): int32 from "atomic_fetch_add_explicit";
+	extern function atomic_compare_exchange_weak_explicit(ref location: AtomicInt32, ref expected: int32, desired: int32, success: int32, failure: int32): boolean from "atomic_compare_exchange_weak_explicit";
+	extern const memory_order_relaxed: int32;
+	extern const memory_order_acquire: int32;
+	extern const memory_order_acq_rel: int32;
+
+	@exportName("msPoolBusyCount") export let busyCount: AtomicInt32 = 0;
+	@exportName("msPoolPendingCount") export let pendingCount: AtomicInt32 = 0;
+
+	@exportName("msPoolPendingPeek")
+	function pendingPeek(): int32 {
+		return atomic_load_explicit(pendingCount, memory_order_acquire);
+	}
+
+	@exportName("msPoolPendingAdd")
+	function pendingAdd(delta: int32): void {
+		atomic_fetch_add_explicit(pendingCount, delta, memory_order_acq_rel);
+	}
+
+	@exportName("msPoolBusyDec")
+	function busyDec(): boolean {
+		let prev = atomic_load_explicit(busyCount, memory_order_relaxed);
+		while (prev > 0) {
+			if (atomic_compare_exchange_weak_explicit(busyCount, prev, prev - 1, memory_order_relaxed, memory_order_relaxed)) return true;
+		}
+		return false;
+	}
+
+	@exportName("msPoolBusyInc")
+	function busyInc(): void {
+		atomic_fetch_add_explicit(busyCount, 1, memory_order_relaxed);
+	}
+}
