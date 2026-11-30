@@ -1,7 +1,11 @@
+import { define } from "std/meta";
+
 when (cpu32) {
 	export extern type CSize: uint32 from "size_t";
 	export extern type UIntPtr: uint32 from "uintptr_t";
-} else {
+} else when (cpu64) {
 	export extern type CSize: uint64 from "size_t";
 	export extern type UIntPtr: uint64 from "uintptr_t";
+} else {
+	@comptime { throw new Error("std/ffi/cTypes: no size_t width is known for cpu '" + define("cpu") + "'"); }
 }

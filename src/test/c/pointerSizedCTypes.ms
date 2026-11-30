@@ -1,7 +1,7 @@
 // std/ffi/cTypes declares size_t and uintptr_t over the base of the target's pointer width, so
 // sizeof folds to what the C type is there, and `cpu32` / `cpu64` name the width.
 
-import { compileProjectToCWithStd, MapEntry } from "../helpers";
+import { compileProjectToCWithStd, builtModuleC, MapEntry } from "../helpers";
 import { setParserDefines, resetParserDefines } from "../../parser/context";
 import { createDefineTable, applyDefineSwitch } from "../../compiler/defines";
 
@@ -31,4 +31,10 @@ test "pointerSizedCTypes: size_t and uintptr_t are 4 bytes on wasm32 and arm and
 		assert c.contains(bytes == "4" ? "flag32" : "flag64"), cpu;
 		assert !c.contains(bytes == "4" ? "flag64" : "flag32"), cpu;
 	}
+}
+
+test "pointerSizedCTypes: a cpu with no known pointer width is refused by its name" {
+	const c = builtModuleC("pointerSizedCTypes", "unknownCpu", USE, ["-d:cpu=bogus"]);
+	assert c.startsWith("error:"), c;
+	assert c.contains("no size_t width is known for cpu 'bogus'"), c;
 }
