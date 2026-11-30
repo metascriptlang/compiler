@@ -1316,14 +1316,15 @@ static __attribute__((noinline)) void msHeapFreeSlow(void* p);
 void msHeapFree(void* p) {
     if (__builtin_expect(!p, 0)) return;
     msHeapChunk* base = msHeapPage(p);
+    size_t size = msHeapSizeOf(base);
 #if MS_HEAP_THREADS
+    msHeapHandle* ownerReadAheadOfRegion = __atomic_load_n(&base->owner, __ATOMIC_RELAXED);
     msHeapHandle* here = msHeapCurrent;
     if (__builtin_expect(here == NULL, 0)) { msHeapFreeSlow(p); return; }
-    if (__atomic_load_n(&base->owner, __ATOMIC_RELAXED) != here) { msHeapFreeSlow(p); return; }
+    if (ownerReadAheadOfRegion != here) { msHeapFreeSlow(p); return; }
 #else
     msHeapHandle* here = &msHeapOnly;
 #endif
-    size_t size = msHeapSizeOf(base);
     if (msHeapNotCellSize(size)) {
 #if !(MS_HEAP_THREADS && MS_HEAP_DISCARD_STRICT)
         if (size > MS_HEAP_SMALL_ROOM) { msHeapDeallocBig(MS_HEAP_REGION(here), (msHeapBig*)base); return; }
