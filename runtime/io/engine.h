@@ -30,8 +30,8 @@
 #define MS_IO_HAS_ENGINE 1
 #endif
 
-/* The readiness backend (kqueue) is std/io/engineReadiness.cms; Linux has io_uring and Windows IOCP in C. */
-#if MS_IO_HAS_ENGINE && !defined(_WIN32) && !defined(__linux__)
+/* The readiness backend (kqueue) is std/io/engineReadiness.cms, the io_uring backend std/io/engineUring.cms; Windows IOCP is C. */
+#if MS_IO_HAS_ENGINE && !defined(_WIN32)
 #define MS_IO_ENGINE_IN_MS 1
 #endif
 

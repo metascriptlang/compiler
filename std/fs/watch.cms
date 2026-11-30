@@ -4,6 +4,7 @@
 import { IoError, IoErrorKind, ioError, notFound, permissionDenied, notDirectory } from "../io/errors";
 import { platform } from "../process";
 import "../io/engineReadiness";
+import "../io/engineUring";
 
 extern function msFsWatchOpen_ms(path: string): int32;
 extern function msFsWatchLastError(): int32;

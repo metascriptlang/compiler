@@ -1,0 +1,963 @@
+// The io_uring backend of the async I/O engine (Linux and Android): raw syscalls and the mmap'd rings, no liburing.
+// Every operation is one submission entry whose user data is its request, completed by the poll that reaps the ring.
+// The thread's file watchers are inotify descriptors polled through the same ring.
+//
+// The request layout and its future helpers are runtime/io/request.h's; the C prototypes of every export below are
+// runtime/io/engine.h's.
+
+when (linux || android) {
+	@include("runtime/io/request.h");
+	@include("runtime/promise/dispatch.h");
+	@include("runtime/promise/pool.h");
+	@include("runtime/actor/actor.h");
+	@include("errno.h");
+	@include("string.h");
+	@include("unistd.h");
+	@include("fcntl.h");
+	@include("poll.h");
+	@include("sys/mman.h");
+	@include("sys/syscall.h");
+	@include("sys/socket.h");
+	@include("sys/stat.h");
+	@include("sys/eventfd.h");
+	@include("sys/inotify.h");
+	@include("netinet/in.h");
+	@include("netinet/tcp.h");
+	@include("linux/io_uring.h");
+
+	extern struct IoRequest from "msIoRequest" {
+		op: int32; fd: int32; buf: Ptr<uint8> | null; len: int32; offset: int32; fut: Ptr<void> | null;
+		strRef: string; next: Ptr<IoRequest> | null;
+	}
+	extern struct SqOffsets from "struct io_sqring_offsets" { head: uint32; tail: uint32; ring_mask: uint32; array: uint32; }
+	extern struct CqOffsets from "struct io_cqring_offsets" { head: uint32; tail: uint32; ring_mask: uint32; cqes: uint32; }
+	extern struct Params from "struct io_uring_params" { sq_entries: uint32; cq_entries: uint32; sq_off: SqOffsets; cq_off: CqOffsets; }
+	extern struct Sqe from "struct io_uring_sqe" {
+		opcode: uint8; fd: int32; off: uint64; addr: uint64; len: uint32; msg_flags: uint32; cancel_flags: uint32;
+		poll_events: uint16; user_data: uint64;
+	}
+	extern struct Cqe from "struct io_uring_cqe" { user_data: uint64; res: int32; }
+	extern struct InotifyEvent from "struct inotify_event" { wd: int32; mask: uint32; len: uint32; }
+	extern struct Stat from "struct stat" { st_mode: uint32; }
+
+	@threadLocal extern let errno: int32;
+	@threadLocal extern let msIsPoolWorker: boolean;
+	@threadLocal extern let msMySchedulerID: int32;
+	extern const ENOENT: int32;
+	extern const EACCES: int32;
+	extern const ENOTDIR: int32;
+	extern const EINTR: int32;
+	extern const EAGAIN: int32;
+	extern const IPPROTO_TCP: int32;
+	extern const TCP_NODELAY: int32;
+	extern const MSG_NOSIGNAL: uint32;
+	extern const POLLIN: uint16;
+	extern const EFD_NONBLOCK: int32;
+	extern const EFD_CLOEXEC: int32;
+	extern const IN_NONBLOCK: int32;
+	extern const IN_CLOEXEC: int32;
+	extern const IN_CREATE: uint32;
+	extern const IN_DELETE: uint32;
+	extern const IN_MODIFY: uint32;
+	extern const IN_CLOSE_WRITE: uint32;
+	extern const IN_MOVED_FROM: uint32;
+	extern const IN_MOVED_TO: uint32;
+	extern const IN_ONLYDIR: uint32;
+	extern const IN_ISDIR: uint32;
+	extern const IN_Q_OVERFLOW: uint32;
+	extern const IN_IGNORED: uint32;
+	extern const S_IFMT: uint32;
+	extern const S_IFDIR: uint32;
+	extern const F_OK: int32;
+	extern const AT_FDCWD: int32;
+	extern const O_RDONLY: int32;
+	extern const O_DIRECTORY: int32;
+	extern const O_CLOEXEC: int32;
+	extern const __NR_openat: int64;
+	extern const __NR_getdents64: int64;
+	extern const IORING_OP_ACCEPT: uint8;
+	extern const IORING_OP_RECV: uint8;
+	extern const IORING_OP_SEND: uint8;
+	extern const IORING_OP_TIMEOUT: uint8;
+	extern const IORING_OP_ASYNC_CANCEL: uint8;
+	extern const IORING_OP_POLL_ADD: uint8;
+	extern const IORING_ENTER_GETEVENTS: uint32;
+	extern const IORING_ASYNC_CANCEL_FD: uint32;
+	extern const IORING_ASYNC_CANCEL_ALL: uint32;
+	extern const IORING_OFF_SQ_RING: uint64;
+	extern const IORING_OFF_SQES: uint64;
+	extern const IORING_OFF_CQ_RING: uint64;
+	extern const PROT_READ: int32;
+	extern const PROT_WRITE: int32;
+	extern const MAP_SHARED: int32;
+	extern const MAP_POPULATE: int32;
+	extern const MAP_FAILED: Ptr<void>;
+	extern const __NR_io_uring_setup: int64;
+	extern const __NR_io_uring_enter: int64;
+	extern const __ATOMIC_RELAXED: int32;
+	extern const __ATOMIC_ACQUIRE: int32;
+	extern const __ATOMIC_RELEASE: int32;
+	extern const MS_IO_ACCEPT: int32;
+	extern const MS_IO_RECV: int32;
+	extern const MS_IO_SEND: int32;
+	extern const MS_IO_CLOSE: int32;
+	extern const MS_IO_WATCH: int32;
+
+	extern function syscall(number: int64, ...args: unknown[]): int64;
+	extern function mmap(at: Ptr<void> | null, size: uint64, protection: int32, flags: int32, fd: int32, offset: uint64): Ptr<void>;
+	extern function close(fd: int32): int32;
+	extern function read(fd: int32, into: Ptr<void>, size: uint64): int64;
+	extern function write(fd: int32, data: Readonly<Ptr<void>>, size: uint64): int64;
+	extern function access(path: Readonly<Ptr<uint8>>, mode: int32): int32;
+	extern function eventfd(initial: uint32, flags: int32): int32;
+	extern function setsockopt(fd: int32, level: int32, name: int32, value: Ptr<void>, length: uint32): int32;
+	extern function inotify_init1(flags: int32): int32;
+	extern function inotify_add_watch(fd: int32, path: Readonly<Ptr<uint8>>, mask: uint32): int32;
+	extern function stat(path: Readonly<Ptr<uint8>>, into: Ptr<Stat>): int32;
+	extern function lstat(path: Readonly<Ptr<uint8>>, into: Ptr<Stat>): int32;
+	extern function strlen(s: Readonly<Ptr<uint8>>): uint64;
+	extern function memset(at: Ptr<void>, value: int32, size: uint64): Ptr<void>;
+	extern function memcpy(to: Ptr<void>, from: Readonly<Ptr<void>>, size: uint64): Ptr<void>;
+	extern function atomicLoad(at: Ptr<uint32>, order: int32): uint32 from "__atomic_load_n";
+	extern function atomicStore(at: Ptr<uint32>, value: uint32, order: int32): void from "__atomic_store_n";
+	extern function msMemAlloc(size: uint64): Ptr<void>;
+	extern function msMemAlloc0(size: uint64): Ptr<void>;
+	extern function msMemFree(at: Ptr<void>): void;
+	extern function growWds(at: Ptr<int32> | null, oldSize: uint64, newSize: uint64): Ptr<int32> from "msRealloc";
+	extern function growDirs(at: Ptr<Ptr<uint8> | null> | null, oldSize: uint64, newSize: uint64): Ptr<Ptr<uint8> | null> from "msRealloc";
+	extern function growText(at: Ptr<void>, oldSize: uint64, newSize: uint64): Ptr<void> from "msRealloc";
+	extern function msIoOpsAdd(delta: int32): void;
+	extern function msIoHoldFuture(fut: Ptr<void>): Ptr<void>;
+	extern function msIoReleaseFuture(request: Ptr<IoRequest>): void;
+	extern function msIoNewInt32Future(): Ptr<void>;
+	extern function msIoStringFutureCreate(): Ptr<void>;
+	extern function msIoCompleteInt32(fut: Ptr<void>, value: int32): void;
+	extern function msIoCompleteString(fut: Ptr<void>, value: string): void;
+	extern function msFutureCompleteVoid(fut: Ptr<void>): void;
+	extern function msStringNew(data: Readonly<Ptr<uint8>>, length: int64): string;
+	extern function textBytes(this s: string): Ptr<uint8> from "&msStrData";
+	extern function msSchedWakeRegister(schedulerId: int32, engine: Ptr<void>): void;
+	extern function msSchedWakeUnregisterEngine(engine: Ptr<void>): void;
+	extern function msGetWakePipeFd(): int32;
+	extern function msDispatcherWatchIoEngine(engineFd: int32, poll: CFunction<(timeoutMs: int32) => int32>): void;
+	extern function msOnThreadDestruction(handler: CFunction<() => void>): void;
+	extern function msPoolSetIoWake(
+		wake: CFunction<(engine: Ptr<void>) => void>,
+		current: CFunction<() => Ptr<void> | null>,
+	): void;
+
+	const RING_ENTRIES: uint32 = 256;
+	const POOL_INITIAL = 64;
+	const RECV_DEFAULT: int32 = 4096;
+	const RECV_LIMIT: int32 = 16777216;
+	const WATCH_BUFFER: int32 = 65536;
+
+	// User data of the submissions that are not requests. Each has its low bit set, so none equals a request's address.
+	const WAKE_UD: uint64 = 0xACC0DE17EFD1;
+	const TIMEOUT_UD: uint64 = 0xACC0DE17EFD3;
+	const LOOP_UD: uint64 = 0xACC0DE17EFD5;
+
+	// The kernel's wait deadline, read while io_uring_enter runs: seconds then nanoseconds.
+	struct Deadline { sec: int64; nsec: int64; }
+
+	struct DrainBuf { bytes: uint8[64]; }
+
+	struct Engine {
+		ringFd: int32;
+		loopFd: int32;
+		wakeFd: int32;
+		loopArmed: boolean;
+		freeCount: int32;
+		sqEntries: uint32;
+		sqHead: Ptr<uint32>;
+		sqTail: Ptr<uint32>;
+		sqMask: Ptr<uint32>;
+		sqArray: Ptr<uint32>;
+		sqes: Ptr<Sqe>;
+		cqHead: Ptr<uint32>;
+		cqTail: Ptr<uint32>;
+		cqMask: Ptr<uint32>;
+		cqes: Ptr<Cqe>;
+		freeList: Ptr<IoRequest> | null;
+	}
+
+	@threadLocal let threadEngine: Ptr<Engine> | null;
+
+	function ringAt(base: Ptr<void>, offset: uint32): Ptr<uint32> {
+		return ((base as Ptr<uint8>) + (offset as int64)) as Ptr<uint32>;
+	}
+
+	// 0 once the engine has its ring, -1 when the kernel refuses one.
+	function ringInit(e: Ptr<Engine>): int32 {
+		let params: Params = {};
+		const fd = syscall(__NR_io_uring_setup, RING_ENTRIES, (params as Ptr<Params>)) as int32;
+		if (fd < 0) return -1;
+		e[0].ringFd = fd;
+		e[0].sqEntries = params.sq_entries;
+
+		const sqRingSize = (params.sq_off.array as uint64) + (params.sq_entries as uint64) * 4;
+		const sqPtr = mmap(null, sqRingSize, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_POPULATE, fd, IORING_OFF_SQ_RING);
+		if (sqPtr == MAP_FAILED) {
+			close(fd);
+			return -1;
+		}
+		e[0].sqHead = ringAt(sqPtr, params.sq_off.head);
+		e[0].sqTail = ringAt(sqPtr, params.sq_off.tail);
+		e[0].sqMask = ringAt(sqPtr, params.sq_off.ring_mask);
+		e[0].sqArray = ringAt(sqPtr, params.sq_off.array);
+
+		const sqesSize = (params.sq_entries as uint64) * (sizeof Sqe as uint64);
+		const sqes = mmap(null, sqesSize, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_POPULATE, fd, IORING_OFF_SQES);
+		if (sqes == MAP_FAILED) {
+			close(fd);
+			return -1;
+		}
+		e[0].sqes = sqes as Ptr<Sqe>;
+
+		const cqRingSize = (params.cq_off.cqes as uint64) + (params.cq_entries as uint64) * (sizeof Cqe as uint64);
+		const cqPtr = mmap(null, cqRingSize, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_POPULATE, fd, IORING_OFF_CQ_RING);
+		if (cqPtr == MAP_FAILED) {
+			close(fd);
+			return -1;
+		}
+		e[0].cqHead = ringAt(cqPtr, params.cq_off.head);
+		e[0].cqTail = ringAt(cqPtr, params.cq_off.tail);
+		e[0].cqMask = ringAt(cqPtr, params.cq_off.ring_mask);
+		e[0].cqes = ((cqPtr as Ptr<uint8>) + (params.cq_off.cqes as int64)) as Ptr<Cqe>;
+		return 0;
+	}
+
+	// A zeroed submission slot, or null when the ring is full.
+	@checks(false)
+	function getSqe(e: Ptr<Engine>): Ptr<Sqe> | null {
+		const tail = atomicLoad(e[0].sqTail, __ATOMIC_RELAXED);
+		const head = atomicLoad(e[0].sqHead, __ATOMIC_ACQUIRE);
+		if (tail - head >= e[0].sqEntries) return null;
+		const sqe = e[0].sqes + ((tail & e[0].sqMask[0]) as int64);
+		memset(sqe as Ptr<void>, 0, sizeof Sqe as uint64);
+		return sqe;
+	}
+
+	// Publishes the slot getSqe returned and hands it to the kernel.
+	@checks(false)
+	function submitSqe(e: Ptr<Engine>): void {
+		const tail = atomicLoad(e[0].sqTail, __ATOMIC_RELAXED);
+		const slot = tail & e[0].sqMask[0];
+		e[0].sqArray[slot] = slot;
+		atomicStore(e[0].sqTail, tail + 1, __ATOMIC_RELEASE);
+		syscall(__NR_io_uring_enter, e[0].ringFd, 1 as uint32, 0 as uint32, 0 as uint32, null, 0);
+	}
+
+	// ===== Request pool =====
+
+	@exportName("msIoAllocRequest")
+	function allocRequest(e: Ptr<Engine>): Ptr<IoRequest> {
+		msIoOpsAdd(1);
+		const pooled = e[0].freeList;
+		if (pooled != null) {
+			e[0].freeList = pooled[0].next;
+			e[0].freeCount--;
+			memset(pooled as Ptr<void>, 0, sizeof IoRequest as uint64);
+			return pooled;
+		}
+		return msMemAlloc0(sizeof IoRequest as uint64) as Ptr<IoRequest>;
+	}
+
+	function freeRequest(e: Ptr<Engine>, r: Ptr<IoRequest>): void {
+		msIoReleaseFuture(r);
+		msIoOpsAdd(-1);
+		r[0].next = e[0].freeList;
+		e[0].freeList = r;
+		e[0].freeCount++;
+	}
+
+	// A oneshot poll on the wake eventfd, so a write to it from any thread breaks this engine's io_uring_enter; the
+	// poll re-arms it after each wake.
+	function armWake(e: Ptr<Engine>): void {
+		if (e[0].wakeFd < 0) return;
+		const sqe = getSqe(e);
+		if (sqe == null) return;
+		sqe[0].opcode = IORING_OP_POLL_ADD;
+		sqe[0].fd = e[0].wakeFd;
+		sqe[0].poll_events = POLLIN;
+		sqe[0].user_data = WAKE_UD;
+		submitSqe(e);
+	}
+
+	function armLoop(e: Ptr<Engine>): void {
+		if (e[0].loopFd < 0 || e[0].loopArmed) return;
+		const sqe = getSqe(e);
+		if (sqe == null) return;
+		sqe[0].opcode = IORING_OP_POLL_ADD;
+		sqe[0].fd = e[0].loopFd;
+		sqe[0].poll_events = POLLIN;
+		sqe[0].user_data = LOOP_UD;
+		submitSqe(e);
+		e[0].loopArmed = true;
+	}
+
+	// ===== Create, destroy and the thread's engine =====
+
+	@exportName("msIoEngineCreate")
+	function engineCreate(): Ptr<Engine> | null {
+		const e = msMemAlloc0(sizeof Engine as uint64) as Ptr<Engine>;
+		if (ringInit(e) < 0) {
+			msMemFree(e as Ptr<void>);
+			return null;
+		}
+		e[0].loopFd = -1;
+		e[0].wakeFd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
+		for (let i = 0; i < POOL_INITIAL; i++) {
+			const r = msMemAlloc0(sizeof IoRequest as uint64) as Ptr<IoRequest>;
+			r[0].next = e[0].freeList;
+			e[0].freeList = r;
+			e[0].freeCount++;
+		}
+		return e;
+	}
+
+	@exportName("msIoEngineDestroy")
+	function engineDestroy(e: Ptr<Engine> | null): void {
+		if (e == null) return;
+		msSchedWakeUnregisterEngine(e as Ptr<void>);
+		if (e[0].wakeFd >= 0) close(e[0].wakeFd);
+		close(e[0].ringFd);
+		let r = e[0].freeList;
+		while (r != null) {
+			const next = r[0].next;
+			msMemFree(r as Ptr<void>);
+			r = next;
+		}
+		msMemFree(e as Ptr<void>);
+	}
+
+	function threadDestroy(): void {
+		engineDestroy(threadEngine);
+		threadEngine = null;
+	}
+
+	@exportName("msGetIoEngineIfExists")
+	function engineIfExists(): Ptr<Engine> | null {
+		return threadEngine;
+	}
+
+	function pollThreadEngine(timeoutMs: int32): int32 {
+		const e = threadEngine;
+		return e == null ? 0 : enginePoll(e, timeoutMs);
+	}
+
+	function wakeEngine(engine: Ptr<void>): void {
+		engineWake(engine as Ptr<Engine>);
+	}
+
+	function currentEngine(): Ptr<void> | null {
+		const e = threadEngine;
+		return e == null ? null : (e as Ptr<void>);
+	}
+
+	// A pool thread parks in its engine while a read is pending (ULTRALOCK A9), wired as a serve loop wires its
+	// engine, so a loop message or a targeted wake breaks the poll.
+	@exportName("msGetIoEngine")
+	function getEngine(): Ptr<Engine> | null {
+		const had = threadEngine;
+		if (had != null) return had;
+		const e = engineCreate();
+		threadEngine = e;
+		if (e != null) {
+			msOnThreadDestruction(threadDestroy);
+			msPoolSetIoWake(wakeEngine, currentEngine);
+			msDispatcherWatchIoEngine(e[0].ringFd, pollThreadEngine);
+			if (msIsPoolWorker) engineAddWakeFd(e, msGetWakePipeFd());
+		}
+		return e;
+	}
+
+	// ===== Submit =====
+
+	@exportName("msIoAccept")
+	function ioAccept(e: Ptr<Engine>, listenFd: int32): Ptr<void> {
+		const req = allocRequest(e);
+		req[0].op = MS_IO_ACCEPT;
+		req[0].fd = listenFd;
+		const fut = msIoNewInt32Future();
+		req[0].fut = msIoHoldFuture(fut);
+		const sqe = getSqe(e);
+		if (sqe == null) {
+			msIoCompleteInt32(fut, -1);
+			freeRequest(e, req);
+			return fut;
+		}
+		sqe[0].opcode = IORING_OP_ACCEPT;
+		sqe[0].fd = listenFd;
+		sqe[0].user_data = req as Ptr<void> as uint64;
+		submitSqe(e);
+		return fut;
+	}
+
+	@exportName("msIoRecv")
+	function ioRecv(e: Ptr<Engine>, fd: int32, maxBytesIn: int32): Ptr<void> {
+		let maxBytes = maxBytesIn;
+		if (maxBytes <= 0) maxBytes = RECV_DEFAULT;
+		if (maxBytes > RECV_LIMIT) maxBytes = RECV_LIMIT;
+		const req = allocRequest(e);
+		const buf = msMemAlloc((maxBytes as uint64) + 1) as Ptr<uint8>;
+		req[0].op = MS_IO_RECV;
+		req[0].fd = fd;
+		req[0].buf = buf;
+		req[0].len = maxBytes;
+		const fut = msIoStringFutureCreate();
+		req[0].fut = msIoHoldFuture(fut);
+		const sqe = getSqe(e);
+		if (sqe == null) {
+			msMemFree(buf as Ptr<void>);
+			msIoCompleteString(fut, "");
+			freeRequest(e, req);
+			return fut;
+		}
+		sqe[0].opcode = IORING_OP_RECV;
+		sqe[0].fd = fd;
+		sqe[0].addr = buf as Ptr<void> as uint64;
+		sqe[0].len = maxBytes as uint32;
+		sqe[0].user_data = req as Ptr<void> as uint64;
+		submitSqe(e);
+		return fut;
+	}
+
+	function submitSend(e: Ptr<Engine>, req: Ptr<IoRequest>, fd: int32, at: Ptr<uint8>, len: int32): boolean {
+		const sqe = getSqe(e);
+		if (sqe == null) return false;
+		sqe[0].opcode = IORING_OP_SEND;
+		sqe[0].msg_flags = MSG_NOSIGNAL;
+		sqe[0].fd = fd;
+		sqe[0].addr = at as Ptr<void> as uint64;
+		sqe[0].len = len as uint32;
+		sqe[0].user_data = req as Ptr<void> as uint64;
+		submitSqe(e);
+		return true;
+	}
+
+	@exportName("msIoSend")
+	function ioSend(e: Ptr<Engine>, fd: int32, data: Ptr<uint8>, len: int32): Ptr<void> {
+		const req = allocRequest(e);
+		req[0].op = MS_IO_SEND;
+		req[0].fd = fd;
+		req[0].buf = data;
+		req[0].len = len;
+		const fut = msIoNewInt32Future();
+		req[0].fut = msIoHoldFuture(fut);
+		if (!submitSend(e, req, fd, data, len)) {
+			msIoCompleteInt32(fut, -1);
+			freeRequest(e, req);
+		}
+		return fut;
+	}
+
+	// The request holds a count on `data` until it completes, so the bytes outlive the send.
+	@exportName("msIoSendString")
+	function ioSendString(e: Ptr<Engine>, fd: int32, data: string): Ptr<void> {
+		const req = allocRequest(e);
+		const at = data.textBytes();
+		const len = data.byteLength as int32;
+		req[0].op = MS_IO_SEND;
+		req[0].fd = fd;
+		req[0].strRef = data;
+		req[0].buf = at;
+		req[0].len = len;
+		const fut = msIoNewInt32Future();
+		req[0].fut = msIoHoldFuture(fut);
+		if (!submitSend(e, req, fd, at, len)) {
+			req[0].strRef = "";
+			msIoCompleteInt32(fut, -1);
+			freeRequest(e, req);
+		}
+		return fut;
+	}
+
+	// ===== File watching (inotify) =====
+
+	struct Watcher {
+		fd: int32;
+		open: int32;
+		recursive: int32;
+		expanded: int32;
+		count: int32;
+		cap: int32;
+		root: Ptr<uint8> | null;
+		wds: Ptr<int32> | null;
+		dirs: Ptr<Ptr<uint8> | null> | null;
+		pending: Ptr<IoRequest> | null;
+	}
+
+	extern function growWatchers(at: Ptr<Watcher> | null, oldSize: uint64, newSize: uint64): Ptr<Watcher> from "msRealloc";
+
+	@threadLocal let watchers: Ptr<Watcher> | null;
+	@threadLocal let watcherCount: int32;
+	@threadLocal let watchLastError: int32;
+
+	function watchMask(): uint32 {
+		return IN_CREATE | IN_DELETE | IN_MODIFY | IN_CLOSE_WRITE | IN_MOVED_FROM | IN_MOVED_TO;
+	}
+
+	function watchErrorCode(err: int32): int32 {
+		if (err == ENOENT) return 2;
+		if (err == EACCES) return 5;
+		if (err == ENOTDIR) return 267;
+		return err;
+	}
+
+	@exportName("msFsWatchLastError")
+	function watchLastErrorCode(): int32 {
+		return watchLastError;
+	}
+
+	function cstringOf(s: string): Ptr<uint8> {
+		const n = s.byteLength;
+		const dst = msMemAlloc((n as uint64) + 1) as Ptr<uint8>;
+		if (n > 0) memcpy(dst as Ptr<void>, s.textBytes() as Readonly<Ptr<void>>, n as uint64);
+		dst[n] = 0;
+		return dst;
+	}
+
+	// `a` and `b` joined by a slash when both are non-empty.
+	function joinPath(a: Readonly<Ptr<uint8>>, b: Readonly<Ptr<uint8>>): Ptr<uint8> {
+		const la = strlen(a) as int64;
+		const lb = strlen(b) as int64;
+		const dst = msMemAlloc((la as uint64) + (lb as uint64) + 2) as Ptr<uint8>;
+		memcpy(dst as Ptr<void>, a as Readonly<Ptr<void>>, la as uint64);
+		let at = la;
+		if (la > 0 && lb > 0) {
+			dst[at] = 47;
+			at++;
+		}
+		memcpy((dst + at) as Ptr<void>, b as Readonly<Ptr<void>>, lb as uint64);
+		dst[at + lb] = 0;
+		return dst;
+	}
+
+	function watchAdd(w: Ptr<Watcher>, rel: Readonly<Ptr<uint8>>): int32 {
+		const full = joinPath(w[0].root as Ptr<uint8>, rel);
+		const wd = inotify_add_watch(w[0].fd, full as Readonly<Ptr<uint8>>, watchMask() | IN_ONLYDIR);
+		msMemFree(full as Ptr<void>);
+		if (wd < 0) return wd;
+		const wds = w[0].wds;
+		for (let i = 0; i < w[0].count; i++) {
+			if ((wds as Ptr<int32>)[i] == wd) return wd;
+		}
+		if (w[0].count == w[0].cap) {
+			const oldCap = w[0].cap;
+			w[0].cap = oldCap == 0 ? 16 : oldCap * 2;
+			w[0].wds = growWds(w[0].wds, (oldCap as uint64) * 4, (w[0].cap as uint64) * 4);
+			w[0].dirs = growDirs(w[0].dirs, (oldCap as uint64) * 8, (w[0].cap as uint64) * 8);
+		}
+		const size = strlen(rel) + 1;
+		const copy = msMemAlloc(size) as Ptr<uint8>;
+		memcpy(copy as Ptr<void>, rel as Readonly<Ptr<void>>, size);
+		(w[0].wds as Ptr<int32>)[w[0].count] = wd;
+		(w[0].dirs as Ptr<Ptr<uint8> | null>)[w[0].count] = copy;
+		w[0].count++;
+		return wd;
+	}
+
+	// The kernel's linux_dirent64 records, whose layout is the syscall's ABI: a 16-bit record length at byte 16 and the
+	// name from byte 19.
+	const DIRENT_RECLEN = 16;
+	const DIRENT_NAME = 19;
+	const DIRENT_BUFFER = 8192;
+
+	function watchAddTree(w: Ptr<Watcher>, rel: Readonly<Ptr<uint8>>): void {
+		if (watchAdd(w, rel) < 0) return;
+		const full = joinPath(w[0].root as Ptr<uint8>, rel);
+		const dirFd = syscall(__NR_openat, AT_FDCWD, full, O_RDONLY | O_DIRECTORY | O_CLOEXEC) as int32;
+		msMemFree(full as Ptr<void>);
+		if (dirFd < 0) return;
+		const records = msMemAlloc(DIRENT_BUFFER as uint64) as Ptr<uint8>;
+		while (true) {
+			const got = syscall(__NR_getdents64, dirFd, records, DIRENT_BUFFER as uint64) as int32;
+			if (got <= 0) break;
+			let at: int32 = 0;
+			while (at < got) {
+				const record = records + (at as int64);
+				at += (record[DIRENT_RECLEN] as int32) | ((record[DIRENT_RECLEN + 1] as int32) << 8);
+				const name = (record + (DIRENT_NAME as int64)) as Readonly<Ptr<uint8>>;
+				const dot = name[0] == 46 && (name[1] == 0 || (name[1] == 46 && name[2] == 0));
+				if (dot) continue;
+				const child = joinPath(rel, name);
+				const childFull = joinPath(w[0].root as Ptr<uint8>, child as Readonly<Ptr<uint8>>);
+				let info: Stat = {};
+				if (lstat(childFull as Readonly<Ptr<uint8>>, (info as Ptr<Stat>)) == 0 && (info.st_mode & S_IFMT) == S_IFDIR) {
+					watchAddTree(w, child as Readonly<Ptr<uint8>>);
+				}
+				msMemFree(childFull as Ptr<void>);
+				msMemFree(child as Ptr<void>);
+			}
+		}
+		msMemFree(records as Ptr<void>);
+		close(dirFd);
+	}
+
+	function watchDir(w: Ptr<Watcher>, wd: int32): Ptr<uint8> | null {
+		for (let i = 0; i < w[0].count; i++) {
+			if ((w[0].wds as Ptr<int32>)[i] == wd) return (w[0].dirs as Ptr<Ptr<uint8> | null>)[i];
+		}
+		return null;
+	}
+
+	function watchForget(w: Ptr<Watcher>, wd: int32): void {
+		const wds = w[0].wds as Ptr<int32>;
+		const dirs = w[0].dirs as Ptr<Ptr<uint8> | null>;
+		for (let i = 0; i < w[0].count; i++) {
+			if (wds[i] != wd) continue;
+			msMemFree(dirs[i] as Ptr<void>);
+			wds[i] = wds[w[0].count - 1];
+			dirs[i] = dirs[w[0].count - 1];
+			w[0].count--;
+			return;
+		}
+	}
+
+	function watchRelease(w: Ptr<Watcher>): void {
+		if (w[0].fd >= 0) close(w[0].fd);
+		w[0].fd = -1;
+		const dirs = w[0].dirs;
+		for (let i = 0; i < w[0].count; i++) msMemFree((dirs as Ptr<Ptr<uint8> | null>)[i] as Ptr<void>);
+		if (w[0].wds != null) msMemFree(w[0].wds as Ptr<void>);
+		if (dirs != null) msMemFree(dirs as Ptr<void>);
+		if (w[0].root != null) msMemFree(w[0].root as Ptr<void>);
+		w[0].wds = null;
+		w[0].dirs = null;
+		w[0].root = null;
+		w[0].count = 0;
+		w[0].cap = 0;
+	}
+
+	@exportName("msFsWatchOpen")
+	function watchOpen(e: Ptr<Engine> | null, path: string): int32 {
+		watchLastError = 0;
+		const root = cstringOf(path);
+		let info: Stat = {};
+		if (stat(root as Readonly<Ptr<uint8>>, (info as Ptr<Stat>)) != 0 || (info.st_mode & S_IFMT) != S_IFDIR) {
+			watchLastError = watchErrorCode(stat(root as Readonly<Ptr<uint8>>, (info as Ptr<Stat>)) != 0 ? errno : ENOTDIR);
+			msMemFree(root as Ptr<void>);
+			return -1;
+		}
+		const fd = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
+		if (fd < 0) {
+			watchLastError = watchErrorCode(errno);
+			msMemFree(root as Ptr<void>);
+			return -1;
+		}
+		let handle = watcherCount;
+		for (let i = 0; i < watcherCount; i++) {
+			const slot = (watchers as Ptr<Watcher>) + (i as int64);
+			if (slot[0].fd < 0 && slot[0].pending == null) {
+				handle = i;
+				break;
+			}
+		}
+		if (handle == watcherCount) {
+			const size = sizeof Watcher as uint64;
+			watchers = growWatchers(watchers, (watcherCount as uint64) * size, ((watcherCount + 1) as uint64) * size);
+			watcherCount++;
+		}
+		const w = (watchers as Ptr<Watcher>) + (handle as int64);
+		memset(w as Ptr<void>, 0, sizeof Watcher as uint64);
+		w[0].fd = fd;
+		w[0].open = 1;
+		w[0].root = root;
+		if (watchAdd(w, "".textBytes() as Readonly<Ptr<uint8>>) < 0) {
+			watchLastError = watchErrorCode(errno);
+			watchRelease(w);
+			return -1;
+		}
+		return handle;
+	}
+
+	function watchArm(e: Ptr<Engine>, w: Ptr<Watcher>, req: Ptr<IoRequest>): void {
+		const sqe = getSqe(e);
+		if (sqe == null) {
+			msMemFree(req[0].buf as Ptr<void>);
+			req[0].buf = null;
+			w[0].pending = null;
+			msIoCompleteString(req[0].fut as Ptr<void>, "*");
+			freeRequest(e, req);
+			return;
+		}
+		w[0].pending = req;
+		sqe[0].opcode = IORING_OP_POLL_ADD;
+		sqe[0].fd = w[0].fd;
+		sqe[0].poll_events = POLLIN;
+		sqe[0].user_data = req as Ptr<void> as uint64;
+		submitSqe(e);
+	}
+
+	@exportName("msIoWatchNext")
+	function watchNext(e: Ptr<Engine>, handle: int32, recursive: int32): Ptr<void> {
+		const fut = msIoStringFutureCreate();
+		if (handle < 0 || handle >= watcherCount || (watchers as Ptr<Watcher>)[handle].open == 0) {
+			msIoCompleteString(fut, "");
+			return fut;
+		}
+		const w = (watchers as Ptr<Watcher>) + (handle as int64);
+		w[0].recursive = recursive != 0 ? 1 : 0;
+		if (w[0].recursive != 0 && w[0].expanded == 0) {
+			w[0].expanded = 1;
+			watchAddTree(w, "".textBytes() as Readonly<Ptr<uint8>>);
+		}
+		const req = allocRequest(e);
+		req[0].op = MS_IO_WATCH;
+		req[0].fd = w[0].fd;
+		req[0].offset = handle;
+		req[0].buf = msMemAlloc(WATCH_BUFFER as uint64) as Ptr<uint8>;
+		req[0].len = WATCH_BUFFER;
+		req[0].fut = msIoHoldFuture(fut);
+		watchArm(e, w, req);
+		return fut;
+	}
+
+	@exportName("msFsWriteSettled")
+	function writeSettled(path: string): int32 {
+		const name = cstringOf(path);
+		const absent = access(name as Readonly<Ptr<uint8>>, F_OK) != 0;
+		msMemFree(name as Ptr<void>);
+		return absent ? 1 : 0;
+	}
+
+	@exportName("msFsWatchClose")
+	function watchClose(handle: int32): void {
+		if (handle < 0 || handle >= watcherCount) return;
+		const w = (watchers as Ptr<Watcher>) + (handle as int64);
+		if (w[0].open == 0) return;
+		w[0].open = 0;
+		const pending = w[0].pending;
+		if (pending == null) {
+			watchRelease(w);
+			return;
+		}
+		const e = getEngine();
+		if (e == null) return;
+		const sqe = getSqe(e);
+		if (sqe == null) return;
+		sqe[0].opcode = IORING_OP_ASYNC_CANCEL;
+		sqe[0].fd = -1;
+		sqe[0].addr = pending as Ptr<void> as uint64;
+		sqe[0].user_data = 0;
+		submitSqe(e);
+	}
+
+	// True when the watch was re-armed instead of completed.
+	function watchComplete(e: Ptr<Engine>, req: Ptr<IoRequest>, resIn: int32): boolean {
+		const w = (watchers as Ptr<Watcher>) + (req[0].offset as int64);
+		const buf = req[0].buf as Ptr<uint8>;
+		let res = resIn;
+		w[0].pending = null;
+		if (res > 0 && w[0].open != 0) {
+			const got = read(w[0].fd, buf as Ptr<void>, req[0].len as uint64);
+			if (got < 0 && (errno == EAGAIN || errno == EINTR)) {
+				watchArm(e, w, req);
+				return true;
+			}
+			res = got as int32;
+		}
+		if (res <= 0 || w[0].open == 0) {
+			msMemFree(buf as Ptr<void>);
+			req[0].buf = null;
+			if (w[0].open == 0) watchRelease(w);
+			msIoCompleteString(req[0].fut as Ptr<void>, "");
+			return false;
+		}
+		let cap: uint64 = 256;
+		let used: uint64 = 0;
+		let dst = msMemAlloc(cap) as Ptr<uint8>;
+		let overflow = false;
+		let at: int32 = 0;
+		while (at < res) {
+			const ev = (buf + (at as int64)) as Ptr<InotifyEvent>;
+			const name = ((ev as Ptr<uint8>) + (sizeof InotifyEvent as int64)) as Readonly<Ptr<uint8>>;
+			at += (sizeof InotifyEvent as int32) + (ev[0].len as int32);
+			if ((ev[0].mask & IN_Q_OVERFLOW) != 0) {
+				overflow = true;
+				continue;
+			}
+			if ((ev[0].mask & IN_IGNORED) != 0) {
+				watchForget(w, ev[0].wd);
+				continue;
+			}
+			const dir = watchDir(w, ev[0].wd);
+			if (dir == null || ev[0].len == 0 || name[0] == 0) continue;
+			const rel = joinPath(dir as Readonly<Ptr<uint8>>, name);
+			const isDir = (ev[0].mask & IN_ISDIR) != 0;
+			if (w[0].recursive != 0 && isDir && (ev[0].mask & (IN_CREATE | IN_MOVED_TO)) != 0) watchAddTree(w, rel as Readonly<Ptr<uint8>>);
+			const length = strlen(rel as Readonly<Ptr<uint8>>);
+			const oldCap = cap;
+			while (used + length + 3 > cap) cap *= 2;
+			dst = growText(dst as Ptr<void>, oldCap, cap) as Ptr<uint8>;
+			if (used > 0) {
+				dst[used] = 10;
+				used++;
+			}
+			dst[used] = !isDir && (ev[0].mask & (IN_CLOSE_WRITE | IN_MOVED_TO)) != 0 ? 119 : 99;
+			used++;
+			memcpy((dst + (used as int64)) as Ptr<void>, rel as Readonly<Ptr<void>>, length);
+			used += length;
+			msMemFree(rel as Ptr<void>);
+		}
+		if (!overflow && used == 0) {
+			msMemFree(dst as Ptr<void>);
+			watchArm(e, w, req);
+			return true;
+		}
+		const changes = overflow ? "*" : msStringNew(dst as Readonly<Ptr<uint8>>, used as int64);
+		msMemFree(dst as Ptr<void>);
+		msMemFree(buf as Ptr<void>);
+		req[0].buf = null;
+		msIoCompleteString(req[0].fut as Ptr<void>, changes);
+		return false;
+	}
+
+	// ===== Cancel, wake and poll =====
+
+	// close() does not end an in-flight io_uring op, which holds its own file reference: cancel every op on `fd`, and
+	// each completes with -ECANCELED, the peer-close shape.
+	@exportName("msIoEngineCancelFd")
+	function engineCancelFd(e: Ptr<Engine> | null, fd: int32): void {
+		if (e == null || fd < 0) return;
+		const sqe = getSqe(e);
+		if (sqe == null) return;
+		sqe[0].opcode = IORING_OP_ASYNC_CANCEL;
+		sqe[0].fd = fd;
+		sqe[0].cancel_flags = IORING_ASYNC_CANCEL_FD | IORING_ASYNC_CANCEL_ALL;
+		sqe[0].user_data = 0;
+		submitSqe(e);
+	}
+
+	// The loop's wake pipe completes here as it does in the readiness selector, so a completion or wake posted to this
+	// thread's loop breaks io_uring_enter. It is armed only when a poll is about to block: an armed pipe on a busy
+	// loop costs a re-arm per wake. The engine also becomes its scheduler's targeted cross-thread wake target.
+	@exportName("msIoEngineAddWakeFd")
+	function engineAddWakeFd(e: Ptr<Engine> | null, fd: int32): void {
+		if (e == null) return;
+		if (fd >= 0 && e[0].loopFd < 0) e[0].loopFd = fd;
+		msSchedWakeRegister(msMySchedulerID, e as Ptr<void>);
+		armWake(e);
+	}
+
+	// A serving thread that parks in its own ring rather than this engine's: the engine stays its scheduler's wake
+	// target, and the caller watches the eventfd returned.
+	@exportName("msIoEngineSchedWakeFd")
+	function engineSchedWakeFd(): int32 {
+		const e = getEngine();
+		if (e == null) return -1;
+		msSchedWakeRegister(msMySchedulerID, e as Ptr<void>);
+		return e[0].wakeFd;
+	}
+
+	// Any thread writes the eventfd and the pre-armed poll completes, breaking this engine's io_uring_enter; the waker
+	// needs no ring of its own.
+	@exportName("msIoEngineWake")
+	function engineWake(e: Ptr<Engine> | null): void {
+		if (e == null || e[0].wakeFd < 0) return;
+		let one: uint64 = 1;
+		write(e[0].wakeFd, ((one as Ptr<uint64>) as Ptr<void>) as Readonly<Ptr<void>>, 8);
+	}
+
+	@checks(false)
+	@exportName("msIoEnginePoll")
+	function enginePoll(e: Ptr<Engine>, timeoutMs: int32): int32 {
+		let cqHead = atomicLoad(e[0].cqHead, __ATOMIC_ACQUIRE);
+		let cqTail = atomicLoad(e[0].cqTail, __ATOMIC_ACQUIRE);
+
+		if (cqHead == cqTail) {
+			if (timeoutMs == 0) return 0;
+			armLoop(e);
+			let wait: Deadline = {};
+			wait.sec = (timeoutMs / 1000) as int64;
+			wait.nsec = ((timeoutMs % 1000) as int64) * 1000000;
+			const timer = timeoutMs > 0 ? getSqe(e) : null;
+			if (timer != null) {
+				timer[0].opcode = IORING_OP_TIMEOUT;
+				timer[0].fd = -1;
+				timer[0].addr = (wait as Ptr<Deadline>) as Ptr<void> as uint64;
+				timer[0].len = 1;
+				timer[0].off = 1;
+				timer[0].user_data = TIMEOUT_UD;
+				submitSqe(e);
+			}
+			const entered = syscall(__NR_io_uring_enter, e[0].ringFd, 0 as uint32, 1 as uint32, IORING_ENTER_GETEVENTS, null, 0) as int32;
+			if (entered < 0) return 0;
+			cqHead = atomicLoad(e[0].cqHead, __ATOMIC_ACQUIRE);
+			cqTail = atomicLoad(e[0].cqTail, __ATOMIC_ACQUIRE);
+			if (cqHead == cqTail) return 0;
+		}
+
+		let count = 0;
+		while (cqHead != cqTail) {
+			const cqe = e[0].cqes + ((cqHead & e[0].cqMask[0]) as int64);
+			const ud = cqe[0].user_data;
+
+			if (ud == TIMEOUT_UD) {
+				cqHead++;
+				continue;
+			}
+
+			if (ud == LOOP_UD) {
+				// The pipe carries only wake bytes; msRunOnce drains the queue they announce.
+				let drain: DrainBuf = {};
+				while (read(e[0].loopFd, ((drain.bytes as Span<uint8>) as Ptr<uint8>) as Ptr<void>, 64) > 0) {}
+				cqHead++;
+				e[0].loopArmed = false;
+				continue;
+			}
+
+			if (ud == WAKE_UD) {
+				// Drain the counter so the re-armed poll does not fire at once; the wake served only to break the
+				// enter, and the serve loop drains actor mailboxes after the poll returns.
+				let counter: uint64 = 0;
+				read(e[0].wakeFd, ((counter as Ptr<uint64>) as Ptr<void>), 8);
+				cqHead++;
+				armWake(e);
+				continue;
+			}
+
+			const req = ud as Ptr<void> as Ptr<IoRequest>;
+			let res = cqe[0].res;
+			cqHead++;
+			count++;
+			if (ud == 0) continue;
+
+			const op = req[0].op;
+			if (op == MS_IO_RECV) {
+				const buf = req[0].buf as Ptr<uint8>;
+				let result = "";
+				if (res > 0) {
+					buf[res] = 0;
+					result = msStringNew(buf as Readonly<Ptr<uint8>>, res as int64);
+				}
+				msIoCompleteString(req[0].fut as Ptr<void>, result);
+				msMemFree(buf as Ptr<void>);
+				req[0].buf = null;
+			} else if (op == MS_IO_ACCEPT) {
+				if (res >= 0) {
+					let flag: int32 = 1;
+					setsockopt(res, IPPROTO_TCP, TCP_NODELAY, (flag as Ptr<int32>) as Ptr<void>, sizeof int32 as uint32);
+				}
+				msIoCompleteInt32(req[0].fut as Ptr<void>, res < 0 ? -1 : res);
+			} else if (op == MS_IO_SEND) {
+				if (res >= 0 && req[0].offset + res < req[0].len) {
+					req[0].offset += res;
+					if (submitSend(e, req, req[0].fd, (req[0].buf as Ptr<uint8>) + (req[0].offset as int64), req[0].len - req[0].offset)) continue;
+					res = -1;
+				}
+				req[0].strRef = "";
+				msIoCompleteInt32(req[0].fut as Ptr<void>, res < 0 ? -1 : req[0].len);
+			} else if (op == MS_IO_CLOSE) {
+				msFutureCompleteVoid(req[0].fut as Ptr<void>);
+			} else if (op == MS_IO_WATCH) {
+				if (watchComplete(e, req, res)) continue;
+			}
+			freeRequest(e, req);
+		}
+
+		atomicStore(e[0].cqHead, cqHead, __ATOMIC_RELEASE);
+		return count;
+	}
+}

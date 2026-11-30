@@ -131,6 +131,7 @@ function sendNonBlockSpan(fd: int32, data: Readonly<Span<uint8>>, offset: int32)
 // User code is identical regardless of backend.
 
 import "../io/engineReadiness";
+import "../io/engineUring";
 
 @include("runtime/io/engine.h");
 
