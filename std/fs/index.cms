@@ -1,7 +1,5 @@
 // std/fs — File System
 
-@include("runtime/fs/header.h");
-
 import {
 	IoError, IoErrorKind, ioError, ioErrorFromErrno, writeFailed,
 } from "../io/errors";
@@ -484,9 +482,55 @@ when (windows) {
 	function symlinkErrno(target: string, path: string): int32 {
 		return cSymlink(target as cstring, path as cstring) == 0 ? 0 : errno;
 	}
-	extern function msFsCloneFile(src: cstring, dst: cstring, exclusive: int32): int32;
-	function cloneErrno(src: string, dst: string, exclusive: boolean): int32 {
-		return msFsCloneFile(src as cstring, dst as cstring, exclusive ? 1 : 0);
+	when (macos || ios) {
+		@include("sys/clonefile.h");
+		@include("sys/time.h");
+
+		extern function cClonefile(src: cstring, dst: cstring, flags: uint32): int32 from "clonefile";
+		extern function cUtimes(path: cstring, times: Ptr<void> | null): int32 from "utimes";
+
+		function cloneErrno(src: string, dst: string, exclusive: boolean): int32 {
+			if (cClonefile(src as cstring, dst as cstring, 0) != 0) return errno;
+			if (cUtimes(dst as cstring, null) == 0) return 0;
+			const err = errno;
+			cUnlink(dst as cstring);
+			return err;
+		}
+	} else when (linux || android) {
+		@include("fcntl.h");
+		@include("sys/ioctl.h");
+		@include("linux/fs.h");
+
+		extern const O_RDONLY: int32;
+		extern const O_WRONLY: int32;
+		extern const O_CREAT: int32;
+		extern const O_EXCL: int32;
+		extern const O_TRUNC: int32;
+		extern const O_CLOEXEC: int32;
+		extern const FICLONE: uint64;
+		extern function cOpen(path: cstring, flags: int32, mode: int32): int32 from "open";
+		extern function cClose(fd: int32): int32 from "close";
+		extern function cIoctl(fd: int32, request: uint64, arg: int32): int32 from "ioctl";
+
+		function cloneErrno(src: string, dst: string, exclusive: boolean): int32 {
+			const input = cOpen(src as cstring, O_RDONLY | O_CLOEXEC, 0);
+			if (input < 0) return errno;
+			const output = cOpen(dst as cstring, O_WRONLY | O_CREAT | (exclusive ? O_EXCL : O_TRUNC) | O_CLOEXEC, 438);
+			if (output < 0) {
+				const err = errno;
+				cClose(input);
+				return err;
+			}
+			const err = cIoctl(output, FICLONE, input) == 0 ? 0 : errno;
+			cClose(input);
+			cClose(output);
+			if (err != 0) cUnlink(dst as cstring);
+			return err;
+		}
+	} else {
+		function cloneErrno(src: string, dst: string, exclusive: boolean): int32 {
+			return ENOTSUP;
+		}
 	}
 	// Any later libc call (free included) may overwrite errno: read it straight after the
 	// syscall, before anything else runs.
