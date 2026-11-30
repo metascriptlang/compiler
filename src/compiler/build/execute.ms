@@ -3,7 +3,7 @@ import { CliOptions } from "../options";
 import { windowsOutputPath } from "../compile";
 import {
 	hashFile, loadFileHashes, saveFileHashes, buildStartMark, changedSinceBuild,
-	projectDependencyCurrent, PROJECT_DEP_COMMENT, PROJECT_DEP_HEADER,
+	resetHeaderPresence, projectDependencyCurrent, PROJECT_DEP_COMMENT, PROJECT_DEP_HEADER,
 } from "../cache";
 import { hashContent } from "../../utils/contentHash";
 import { stepStoreRoot, storedOutput, storeScratch, storePublish, storeKeepScratch } from "./store";
@@ -251,9 +251,10 @@ function runCompile(x: Execution, n: GraphNode, staticLib: boolean): Job | null 
 	for (const flag of args.slice(3, args.length)) key = `${key}${linked.includes(flag) ? "" : flag}\n`;
 	for (const libId of n.link) key = `${key}link:${x.digests.get(libId)!}\n`;
 	const store = storeDir(x);
+	resetHeaderPresence();
 	const known = storedOutput(store, key, (path: string): string => {
 		if (path.startsWith(PROJECT_DEP_COMMENT)) {
-			return projectDependencyCurrent(path.slice(PROJECT_DEP_COMMENT.length), false) ? "current" : "stale";
+			return projectDependencyCurrent(path.slice(PROJECT_DEP_COMMENT.length)) ? "current" : "stale";
 		}
 		x.hashed.push(rootedPath(x, path));
 		return hashFile(rootedPath(x, path));
@@ -282,9 +283,10 @@ function runCompile(x: Execution, n: GraphNode, staticLib: boolean): Job | null 
 		const read = readSetUnchangedSinceStart(x, j, [depFile], x.projectRoot, tmp);
 		removeAll(depFile);
 		if (read == null || read.length == 0 || !lines.includes(PROJECT_DEP_HEADER)) return removeAll(tmp);
+		resetHeaderPresence();
 		for (const line of lines) {
 			if (!line.startsWith(PROJECT_DEP_COMMENT)) continue;
-			if (!projectDependencyCurrent(line.slice(PROJECT_DEP_COMMENT.length), false)) return removeAll(tmp);
+			if (!projectDependencyCurrent(line.slice(PROJECT_DEP_COMMENT.length))) return removeAll(tmp);
 			read.push(`${line}\tcurrent`);
 		}
 		if (!atomicCopyFile(out, join(tmp, basename(out)))) return removeAll(tmp);

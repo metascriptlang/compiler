@@ -265,13 +265,7 @@ export function initCache(mode: number, forceRebuild: boolean, trimRoots: string
 	_compileTimeAbsentReads = new HashSet<string>();
 	_compileTimePresentReads = new HashSet<string>();
 	_compileTimeProcessRan = false;
-	_dirNames = new HashMap<string, HashSet<string>>();
-	_presenceByRecord = new HashMap<string, string>();
-	_subdirs = new HashMap<string, boolean>();
-	_dirEntries = new HashMap<string, string[]>();
-	_dirFolds = new HashMap<string, HashMap<string, string[]>>();
-	_dirUnfoldable = new HashMap<string, string[]>();
-	_dirStamps = new HashMap<string, string>();
+	resetHeaderPresence();
 	_cacheListing = null;
 	_buildStartMark = buildStartMark();
 	toolchainStamp();
@@ -635,6 +629,17 @@ let _dirEntries: HashMap<string, string[]> = new HashMap<string, string[]>();
 let _dirFolds: HashMap<string, HashMap<string, string[]>> = new HashMap<string, HashMap<string, string[]>>();
 let _dirUnfoldable: HashMap<string, string[]> = new HashMap<string, string[]>();
 let _dirStamps: HashMap<string, string> = new HashMap<string, string>();
+
+// Directory observations belong to one synchronous validation, not the whole graph.
+export function resetHeaderPresence(): void {
+	_dirNames = new HashMap<string, HashSet<string>>();
+	_presenceByRecord = new HashMap<string, string>();
+	_subdirs = new HashMap<string, boolean>();
+	_dirEntries = new HashMap<string, string[]>();
+	_dirFolds = new HashMap<string, HashMap<string, string[]>>();
+	_dirUnfoldable = new HashMap<string, string[]>();
+	_dirStamps = new HashMap<string, string>();
+}
 
 function storeRoot(): string {
 	const root = globalCacheRoot();
@@ -1212,16 +1217,16 @@ function recordQueries(depFile: string, sources: string[], deps: string[], searc
 	return settled;
 }
 
-function queryPresence(depFile: string, memoize: boolean = true): string {
+function queryPresence(depFile: string): string {
 	const text = try readFile(`${depFile}.q`) catch "";
-	const known = memoize ? _presenceByRecord.get(text) : null;
+	const known = _presenceByRecord.get(text);
 	if (known != null) return known;
 	const key = hashContent(text);
 	const memo = try readFile(presenceMemo(depFile)) catch "";
 	const remembered = rememberedPresence(memo, key);
 	let presence = remembered.presence;
 	if (presence == "") presence = presenceOfRecord(depFile, text, key, remembered.dirs, memo);
-	if (memoize) _presenceByRecord.set(text, presence);
+	_presenceByRecord.set(text, presence);
 	return presence;
 }
 
@@ -1713,11 +1718,11 @@ function readProjectRecord(cacheFile: string, outputFile: string, command: strin
 	return { inputs: storedInputs, deps: storedDeps };
 }
 
-export function projectDependencyCurrent(entry: string, memoize: boolean = true): boolean {
+export function projectDependencyCurrent(entry: string): boolean {
 	const path = storedDepPath(entry);
 	if (path.startsWith(ENV_ENTRY)) return entry == envEntry(path.slice(ENV_ENTRY.length, path.length));
 	if (path.startsWith(QUERY_ENTRY)) {
-		const presence = queryPresence(path.slice(QUERY_ENTRY.length, path.length), memoize);
+		const presence = queryPresence(path.slice(QUERY_ENTRY.length, path.length));
 		return presenceTrusted(presence) && entry == `${path}=${presence}`;
 	}
 	return path != "" && entry == `${path}=${hashFile(path)}`;
@@ -3498,13 +3503,36 @@ test "a record that cannot bound its header queries settles untrusted, so a cold
 	assert queryPresence(`${dir}/entry.d`) == HEADER_QUERY_UNBOUNDED;
 }
 
-function forgetPresenceMemory(): void {
-	_presenceByRecord = new HashMap<string, string>();
-	_dirStamps = new HashMap<string, string>();
-	_dirNames = new HashMap<string, HashSet<string>>();
-	_dirEntries = new HashMap<string, string[]>();
-	_dirFolds = new HashMap<string, HashMap<string, string[]>>();
-	_dirUnfoldable = new HashMap<string, string[]>();
+function headerValidationEntry(dir: string): string {
+	const depFile = `${dir}/entry.d`;
+	writeQueryRecord(depFile, { dirs: [`${dir}/inc`], rels: ["late.h"], paths: [], bounded: true }, true);
+	return `${QUERY_ENTRY}${depFile}=${queryPresence(depFile)}`;
+}
+
+test "compile node validation notices a header appearing in a previously absent directory" {
+	const dir = `out/test/headerAppears${performance.now()}`;
+	ensureDir(dir);
+	defer removeAll(dir);
+	const entry = headerValidationEntry(dir);
+	resetHeaderPresence();
+	assert projectDependencyCurrent(entry);
+	ensureDir(`${dir}/inc`);
+	assert writeFile(`${dir}/inc/late.h`, "int late;\n").ok;
+	resetHeaderPresence();
+	assert !projectDependencyCurrent(entry);
+}
+
+test "compile node validation notices a header disappearing from an existing directory" {
+	const dir = `out/test/headerDisappears${performance.now()}`;
+	ensureDir(`${dir}/inc`);
+	defer removeAll(dir);
+	assert writeFile(`${dir}/inc/late.h`, "int late;\n").ok;
+	const entry = headerValidationEntry(dir);
+	resetHeaderPresence();
+	assert projectDependencyCurrent(entry);
+	assert remove(`${dir}/inc/late.h`).ok;
+	resetHeaderPresence();
+	assert !projectDependencyCurrent(entry);
 }
 
 test "a second identical warm run rewrites no presence memo, even when a walked directory changed inside the settle window" {
@@ -3516,17 +3544,17 @@ test "a second identical warm run rewrites no presence memo, even when a walked 
 	const search: HeaderSearch = { dirs: [`${dir}/inc`], frameworks: [], complete: true };
 	const depFile = `${dir}/entry.d`;
 	assert recordQueries(depFile, [`${dir}/entry.c`], [`${cwd()}/${dir}/inc/x.h`], search, [], Date.now() / 1000 + 60);
-	forgetPresenceMemory();
+	resetHeaderPresence();
 	const first = queryPresence(depFile);
 	assert presenceTrusted(first);
 	const memo = presenceMemo(depFile);
 	assert exists(memo);
 	assert execFileCapture("touch", ["-t", "202001010000", memo]).ok;
-	forgetPresenceMemory();
+	resetHeaderPresence();
 	assert queryPresence(depFile) == first;
 	assert modifiedTime(memo) < Date.now() / 1000 - 3600;
 	assert remove(`${dir}/inc/x.h`).ok;
-	forgetPresenceMemory();
+	resetHeaderPresence();
 	assert queryPresence(depFile) != first;
 	assert modifiedTime(memo) > Date.now() / 1000 - 60;
 }
