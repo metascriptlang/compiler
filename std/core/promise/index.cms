@@ -10,9 +10,7 @@ when (!bare && !solana && !wasm && !emcc) {
 when (!bare && !solana) {
 	@compile("runtime/promise/drain.c");
 }
-when (windows) {
-	@compile("runtime/fs/windows.c");
-} else when (!bare && !solana) {
+when (!windows && !bare && !solana) {
 	@compile("runtime/fs/posix.c");
 }
 when (drc && !bare && !solana) {

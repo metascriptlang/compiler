@@ -11,11 +11,7 @@ import { utf8Text } from "../core/string/bytes";
 import { utf8Text } from "../core/string/bytes";
 import { rawBuffer } from "../core/buffer/bytes";
 
-extern function msFsLastErrno(): int32;
-// Parked: readdir returns NULL at the end, and `Ptr<Dirent> | null` does not build yet
-// (inbox 2026-10-22-nullable-ptr-to-extern-tag-struct-emits-a-field-copy-hook.md).
-extern function msFsReadDirEntries(path: string): string;
-extern function msFsReadDirNames(path: string): string;
+import { fsLastErrno, readDirEntries, readDirNames as readDirNameBytes } from "./dir";
 
 const FAILED_WITHOUT_ERRNO: int32 = -1;
 
@@ -60,7 +56,7 @@ when (windows) {
 	extern const EISDIR: int32;
 	extern const EINVAL: int32;
 	@threadLocal extern let _doserrno: uint32;
-	extern function msFsErrnoFromWin32(code: uint32): int32;
+	import { errnoFromWin32 } from "./dir";
 	extern function cChmod(path: Ptr<uint16>, mode: int32): int32 from "_wchmod";
 	extern function cMkdir(path: Ptr<uint16>): int32 from "_wmkdir";
 	extern function cRmdir(path: Ptr<uint16>): int32 from "_wrmdir";
@@ -157,7 +153,7 @@ when (windows) {
 		if (wide == null) return EINVAL;
 		_doserrno = 0;
 		const done = cRmdir(wide) == 0;
-		const err = done ? 0 : _doserrno != 0 ? msFsErrnoFromWin32(_doserrno) : errno;
+		const err = done ? 0 : _doserrno != 0 ? errnoFromWin32(_doserrno) : errno;
 		freeWide(wide);
 		return err;
 	}
@@ -223,7 +219,7 @@ when (windows) {
 		const failure = moved ? 0 : GetLastError();
 		freeWide(oldWide);
 		freeWide(newWide);
-		return moved ? 0 : msFsErrnoFromWin32(failure);
+		return moved ? 0 : errnoFromWin32(failure);
 	}
 
 	function symlinkErrno(target: string, path: string): int32 {
@@ -249,7 +245,7 @@ when (windows) {
 		const failure = made ? 0 : GetLastError();
 		freeWide(targetWide);
 		freeWide(pathWide);
-		return made ? 0 : msFsErrnoFromWin32(failure);
+		return made ? 0 : errnoFromWin32(failure);
 	}
 
 	function cloneErrno(src: string, dst: string, exclusive: boolean): int32 {
@@ -311,7 +307,7 @@ when (windows) {
 		const attributes = GetFileAttributesW(wide);
 		const failure = attributes == INVALID_FILE_ATTRIBUTES ? GetLastError() : 0;
 		freeWide(wide);
-		if (attributes == INVALID_FILE_ATTRIBUTES) return absentOrError(msFsErrnoFromWin32(failure), path);
+		if (attributes == INVALID_FILE_ATTRIBUTES) return absentOrError(errnoFromWin32(failure), path);
 		const directory = (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
 		const link = (attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
 		if (directory && link) return Result.ok(Removal.DirectoryLink);
@@ -330,7 +326,7 @@ when (windows) {
 		const failure = attributes == INVALID_FILE_ATTRIBUTES ? GetLastError() : 0;
 		freeWide(wide);
 		if (attributes == INVALID_FILE_ATTRIBUTES) {
-			return Result.err(ioErrorFromErrno(msFsErrnoFromWin32(failure), path));
+			return Result.err(ioErrorFromErrno(errnoFromWin32(failure), path));
 		}
 		return Result.ok((attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0);
 	}
@@ -760,7 +756,7 @@ export function removeAll(path: string): Result<void, IoError> {
 
 function removeTree(path: string): Result<void, IoError> {
 	// Raw names, so an entry that is not valid UTF-8 can still be addressed and removed.
-	for (const entry of entriesOf(msFsReadDirEntries(path))) {
+	for (const entry of entriesOf(readDirEntries(path))) {
 		// readDir marks directories with a trailing "/" — strip for the child path.
 		const name = entry.endsWith("/") ? entry.slice(0, entry.length - 1) : entry;
 		try removeAll(path + "/" + name);
@@ -798,15 +794,15 @@ export function changeStamp(path: string): string { return changeStampKernel(pat
 // when the directory is empty — callers that need to distinguish should
 // check `exists(path) && isDir(path)` first.
 export function readDir(path: string): string[] {
-	return entriesOf(utf8Text(msFsReadDirEntries(path), false));
+	return entriesOf(utf8Text(readDirEntries(path), false));
 }
 
 export function readDirNames(path: string): Result<string[], IoError> {
 	if (path.indexOf("\0") >= 0) {
 		return Result.err(ioErrorFromErrno(EINVAL, path));
 	}
-	const raw = msFsReadDirNames(path);
-	const error = msFsLastErrno();
+	const raw = readDirNameBytes(path);
+	const error = fsLastErrno();
 	if (error != 0) { return Result.err(ioErrorFromErrno(error, path)); }
 	const data = raw.asBytes();
 	if (wellFormedPrefix(data, 0, false) != data.length) {

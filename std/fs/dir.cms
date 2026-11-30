@@ -1,0 +1,400 @@
+// Directory listing and the errno that follows it: the C names `msFsLastErrno`,
+// `msFsReadDirEntries`, `msFsReadDirNames` (and `msFsErrnoFromWin32` on Windows) stay, because
+// the Raiser's std/fs/index.rms binds them by name.
+
+@include("errno.h");
+@include("stdlib.h");
+@include("string.h");
+
+extern function msStringFromCStr(s: cstring): string;
+extern function msStringNew(data: cstring, length: int64): string;
+extern function cStrlen(s: cstring): uint64 from "strlen";
+extern function cStrcmp(a: cstring, b: cstring): int32 from "strcmp";
+extern function cMalloc(size: uint64): Ptr<uint8> | null from "malloc";
+extern function cRealloc(p: Ptr<uint8>, size: uint64): Ptr<uint8> | null from "realloc";
+extern function cMemcpy(dst: Ptr<uint8>, src: Readonly<Ptr<uint8>>, size: uint64): Ptr<uint8> from "memcpy";
+extern function cFree(p: Ptr<uint8>): void from "free";
+extern const stringLengthMax: uint64 from "MS_LEN_MAX";
+@threadLocal extern let errno: int32;
+extern const ENOENT: int32;
+extern const ENOMEM: int32;
+extern const EINVAL: int32;
+extern const EFBIG: int32;
+
+@threadLocal let lastErrno: int32;
+
+@exportName("msFsLastErrno")
+export function fsLastErrno(): int32 {
+	return lastErrno;
+}
+
+const FIRST_CAPACITY: uint64 = 4096;
+
+function grown(buf: Ptr<uint8>, capacity: uint64, atLeast: uint64): Ptr<uint8> | null {
+	let next = capacity * 2;
+	if (next < atLeast) next = atLeast;
+	return cRealloc(buf, next);
+}
+
+when (windows) {
+	@include("windows.h");
+
+	import { allocWide, freeWide } from "./widePath";
+
+	extern const ENOTDIR: int32;
+	extern const EACCES: int32;
+	extern const EEXIST: int32;
+	extern const ENOTEMPTY: int32;
+	extern const ENAMETOOLONG: int32;
+	extern const ENOSPC: int32;
+	extern const EXDEV: int32;
+	extern const EMFILE: int32;
+	extern const EROFS: int32;
+	extern const EBUSY: int32;
+	extern const EIO: int32;
+	extern const ERROR_FILE_NOT_FOUND: uint32;
+	extern const ERROR_PATH_NOT_FOUND: uint32;
+	extern const ERROR_INVALID_DRIVE: uint32;
+	extern const ERROR_BAD_NETPATH: uint32;
+	extern const ERROR_BAD_NET_NAME: uint32;
+	extern const ERROR_DIRECTORY: uint32;
+	extern const ERROR_ACCESS_DENIED: uint32;
+	extern const ERROR_ALREADY_EXISTS: uint32;
+	extern const ERROR_FILE_EXISTS: uint32;
+	extern const ERROR_DIR_NOT_EMPTY: uint32;
+	extern const ERROR_INVALID_PARAMETER: uint32;
+	extern const ERROR_INVALID_NAME: uint32;
+	extern const ERROR_BAD_PATHNAME: uint32;
+	extern const ERROR_FILENAME_EXCED_RANGE: uint32;
+	extern const ERROR_NOT_ENOUGH_MEMORY: uint32;
+	extern const ERROR_OUTOFMEMORY: uint32;
+	extern const ERROR_DISK_FULL: uint32;
+	extern const ERROR_HANDLE_DISK_FULL: uint32;
+	extern const ERROR_NOT_SAME_DEVICE: uint32;
+	extern const ERROR_TOO_MANY_OPEN_FILES: uint32;
+	extern const ERROR_WRITE_PROTECT: uint32;
+	extern const ERROR_FILE_TOO_LARGE: uint32;
+	extern const ERROR_BUSY: uint32;
+	extern const ERROR_NO_MORE_FILES: uint32;
+	extern const CP_UTF8: uint32;
+	extern const MB_ERR_INVALID_CHARS: uint32;
+	extern const WC_ERR_INVALID_CHARS: uint32;
+	extern const INVALID_FILE_ATTRIBUTES: uint32;
+	extern const FILE_ATTRIBUTE_DIRECTORY: uint32;
+	extern const INVALID_HANDLE_VALUE: Ptr<void>;
+	extern function GetLastError(): uint32;
+	extern function GetFileAttributesW(path: Ptr<uint16>): uint32;
+	extern function FindFirstFileW(pattern: Ptr<uint16>, ref data: FindData): Ptr<void>;
+	extern function FindNextFileW(handle: Ptr<void>, ref data: FindData): int32;
+	extern function FindClose(handle: Ptr<void>): int32;
+	extern function MultiByteToWideChar(
+		codePage: uint32,
+		flags: uint32,
+		text: cstring,
+		length: int32,
+		wide: Ptr<uint16> | null,
+		room: int32,
+	): int32;
+	extern function WideCharToMultiByte(
+		codePage: uint32,
+		flags: uint32,
+		wide: Ptr<uint16>,
+		length: int32,
+		text: Ptr<uint8> | null,
+		room: int32,
+		fallback: Ptr<void> | null,
+		usedFallback: Ptr<void> | null,
+	): int32;
+	extern struct FindData from "WIN32_FIND_DATAW" { dwFileAttributes: uint32; cFileName: Ptr<uint16>; }
+
+	@exportName("msFsErrnoFromWin32")
+	export function errnoFromWin32(code: uint32): int32 {
+		if (code == ERROR_FILE_NOT_FOUND || code == ERROR_PATH_NOT_FOUND || code == ERROR_INVALID_DRIVE
+			|| code == ERROR_BAD_NETPATH || code == ERROR_BAD_NET_NAME) return ENOENT;
+		if (code == ERROR_DIRECTORY) return ENOTDIR;
+		if (code == ERROR_ACCESS_DENIED) return EACCES;
+		if (code == ERROR_ALREADY_EXISTS || code == ERROR_FILE_EXISTS) return EEXIST;
+		if (code == ERROR_DIR_NOT_EMPTY) return ENOTEMPTY;
+		if (code == ERROR_INVALID_PARAMETER || code == ERROR_INVALID_NAME || code == ERROR_BAD_PATHNAME) return EINVAL;
+		if (code == ERROR_FILENAME_EXCED_RANGE) return ENAMETOOLONG;
+		if (code == ERROR_NOT_ENOUGH_MEMORY || code == ERROR_OUTOFMEMORY) return ENOMEM;
+		if (code == ERROR_DISK_FULL || code == ERROR_HANDLE_DISK_FULL) return ENOSPC;
+		if (code == ERROR_NOT_SAME_DEVICE) return EXDEV;
+		if (code == ERROR_TOO_MANY_OPEN_FILES) return EMFILE;
+		if (code == ERROR_WRITE_PROTECT) return EROFS;
+		if (code == ERROR_FILE_TOO_LARGE) return EFBIG;
+		if (code == ERROR_BUSY) return EBUSY;
+		return EIO;
+	}
+
+	function isDots(name: Ptr<uint16>): boolean {
+		return name[0] == ".".code && (name[1] == 0 || (name[1] == ".".code && name[2] == 0));
+	}
+
+	// The wide spelling of `path` plus `\*`, ready for FindFirstFileW; `end` is where the
+	// separator went in, so a caller can cut the pattern back to the directory.
+	function patternOf(path: string, ref end: uint64): Ptr<uint16> | null {
+		const units = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path as cstring, -1, null, 0);
+		if (units <= 0) {
+			lastErrno = EINVAL;
+			return null;
+		}
+		const wide = allocWide((units + 2) as uint64);
+		if (wide == null) {
+			lastErrno = ENOMEM;
+			return null;
+		}
+		MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path as cstring, -1, wide, units);
+		let at = (units - 1) as uint64;
+		if (at > 0 && wide[at - 1] != "\\".code && wide[at - 1] != "/".code) {
+			wide[at] = "\\".code as uint16;
+			at += 1;
+		}
+		end = at;
+		wide[at] = "*".code as uint16;
+		wide[at + 1] = 0;
+		return wide;
+	}
+
+	@exportName("msFsReadDirEntries")
+	export function readDirEntries(path: string): string {
+		lastErrno = 0;
+		let end: uint64 = 0;
+		const pattern = patternOf(path, end);
+		if (pattern == null) return "";
+		let data: FindData = {};
+		const handle = FindFirstFileW(pattern, data);
+		freeWide(pattern);
+		if (handle == INVALID_HANDLE_VALUE) {
+			lastErrno = errnoFromWin32(GetLastError());
+			return "";
+		}
+		let capacity = FIRST_CAPACITY;
+		let length: uint64 = 0;
+		const first = cMalloc(capacity);
+		if (first == null) {
+			FindClose(handle);
+			lastErrno = ENOMEM;
+			return "";
+		}
+		let buf: Ptr<uint8> = first;
+		while (true) {
+			const name = data.cFileName;
+			if (!isDots(name)) {
+				const nlen = WideCharToMultiByte(CP_UTF8, 0, name, -1, null, 0, null, null) - 1;
+				if (nlen < 0) {
+					cFree(buf);
+					FindClose(handle);
+					lastErrno = EINVAL;
+					return "";
+				}
+				const isDir = (data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+				while (length + (nlen as uint64) + 2 >= capacity) {
+					const next = grown(buf, capacity, 0);
+					if (next == null) {
+						cFree(buf);
+						FindClose(handle);
+						lastErrno = ENOMEM;
+						return "";
+					}
+					buf = next;
+					capacity = capacity * 2;
+				}
+				WideCharToMultiByte(CP_UTF8, 0, name, -1, buf + (length as int64), nlen + 1, null, null);
+				length += nlen as uint64;
+				if (isDir) {
+					buf[length] = 47;
+					length += 1;
+				}
+				buf[length] = 10;
+				length += 1;
+			}
+			if (FindNextFileW(handle, data) == 0) break;
+		}
+		FindClose(handle);
+		const result = msStringNew(buf as cstring, length as int64);
+		cFree(buf);
+		return result;
+	}
+
+	@exportName("msFsReadDirNames")
+	export function readDirNames(path: string): string {
+		lastErrno = 0;
+		if (path.indexOf("\0") >= 0) {
+			lastErrno = EINVAL;
+			return "";
+		}
+		let end: uint64 = 0;
+		const pattern = patternOf(path, end);
+		if (pattern == null) return "";
+		let attributes = GetFileAttributesW(pattern);
+		if (attributes == INVALID_FILE_ATTRIBUTES || (attributes & FILE_ATTRIBUTE_DIRECTORY) == 0) {
+			lastErrno = attributes == INVALID_FILE_ATTRIBUTES ? errnoFromWin32(GetLastError()) : ENOTDIR;
+			freeWide(pattern);
+			return "";
+		}
+		let data: FindData = {};
+		const handle = FindFirstFileW(pattern, data);
+		let firstError: uint32 = handle == INVALID_HANDLE_VALUE ? GetLastError() : 0;
+		if (handle == INVALID_HANDLE_VALUE && firstError == ERROR_FILE_NOT_FOUND) {
+			pattern[end] = 0;
+			attributes = GetFileAttributesW(pattern);
+			if (attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0) firstError = 0;
+		}
+		freeWide(pattern);
+		if (handle == INVALID_HANDLE_VALUE) {
+			lastErrno = firstError == 0 ? 0 : errnoFromWin32(firstError);
+			return "";
+		}
+		let capacity = FIRST_CAPACITY;
+		let length: uint64 = 0;
+		const first = cMalloc(capacity);
+		let buf: Ptr<uint8> | null = first;
+		let error: int32 = first == null ? ENOMEM : 0;
+		while (error == 0) {
+			const name = data.cFileName;
+			if (!isDots(name)) {
+				const needed = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, name, -1, null, 0, null, null);
+				if (needed <= 0) { error = EINVAL; break; }
+				if ((needed as uint64) > stringLengthMax - length) { error = EFBIG; break; }
+				if ((needed as uint64) > capacity - length) {
+					const next = grown(buf!, capacity, length + (needed as uint64));
+					if (next == null) { error = ENOMEM; break; }
+					buf = next;
+					capacity = capacity * 2 < length + (needed as uint64) ? length + (needed as uint64) : capacity * 2;
+				}
+				const wrote = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, name, -1, buf! + (length as int64), needed, null, null);
+				if (wrote != needed) { error = EINVAL; break; }
+				length += needed as uint64;
+			}
+			if (FindNextFileW(handle, data) == 0) {
+				const code = GetLastError();
+				if (code != ERROR_NO_MORE_FILES) error = errnoFromWin32(code);
+				break;
+			}
+		}
+		if (FindClose(handle) == 0 && error == 0) error = errnoFromWin32(GetLastError());
+		lastErrno = error;
+		const result = error == 0 && length > 0 ? msStringNew(buf! as cstring, length as int64) : "";
+		if (buf != null) cFree(buf);
+		return result;
+	}
+} else {
+	@include("dirent.h");
+	@include("sys/stat.h");
+
+	extern struct DIR;
+	extern struct Dirent from "struct dirent" { d_type: uint8; d_name: cstring; }
+	extern struct DirEntryStat from "struct stat" { st_mode: uint32; }
+	extern function cOpendir(path: cstring): Ptr<DIR> | null from "opendir";
+	extern function cReaddir(dir: Ptr<DIR>): Ptr<Dirent> | null from "readdir";
+	extern function cClosedir(dir: Ptr<DIR>): int32 from "closedir";
+	extern function cStat(path: cstring, ref buf: DirEntryStat): int32 from "stat";
+	extern const DT_DIR: uint8;
+	extern const DT_UNKNOWN: uint8;
+	extern const DT_LNK: uint8;
+	extern const S_IFMT: uint32;
+	extern const S_IFDIR: uint32;
+
+	function isDirectory(entry: Ptr<Dirent>, path: string): boolean {
+		if (entry.d_type == DT_DIR) return true;
+		if (entry.d_type != DT_UNKNOWN && entry.d_type != DT_LNK) return false;
+		let st: DirEntryStat = {};
+		const full = path + "/" + msStringFromCStr(entry.d_name);
+		return cStat(full as cstring, st) == 0 && (st.st_mode & S_IFMT) == S_IFDIR;
+	}
+
+	@exportName("msFsReadDirEntries")
+	export function readDirEntries(path: string): string {
+		lastErrno = 0;
+		const dir = cOpendir(path as cstring);
+		if (dir == null) {
+			lastErrno = errno;
+			return "";
+		}
+		let capacity = FIRST_CAPACITY;
+		let length: uint64 = 0;
+		const first = cMalloc(capacity);
+		if (first == null) {
+			cClosedir(dir);
+			lastErrno = ENOMEM;
+			return "";
+		}
+		let buf: Ptr<uint8> = first;
+		while (true) {
+			const entry = cReaddir(dir);
+			if (entry == null) break;
+			const name = entry.d_name;
+			if (cStrcmp(name, ".") == 0 || cStrcmp(name, "..") == 0) continue;
+			const nlen = cStrlen(name);
+			const isDir = isDirectory(entry, path);
+			while (length + nlen + 2 >= capacity) {
+				const next = grown(buf, capacity, 0);
+				if (next == null) {
+					cFree(buf);
+					cClosedir(dir);
+					lastErrno = ENOMEM;
+					return "";
+				}
+				buf = next;
+				capacity = capacity * 2;
+			}
+			cMemcpy(buf + (length as int64), name as Readonly<Ptr<uint8>>, nlen);
+			length += nlen;
+			if (isDir) {
+				buf[length] = 47;
+				length += 1;
+			}
+			buf[length] = 10;
+			length += 1;
+		}
+		cClosedir(dir);
+		const result = msStringNew(buf as cstring, length as int64);
+		cFree(buf);
+		return result;
+	}
+
+	@exportName("msFsReadDirNames")
+	export function readDirNames(path: string): string {
+		lastErrno = 0;
+		if (path.indexOf("\0") >= 0) {
+			lastErrno = EINVAL;
+			return "";
+		}
+		const dir = cOpendir(path as cstring);
+		if (dir == null) {
+			lastErrno = errno;
+			return "";
+		}
+		let capacity = FIRST_CAPACITY;
+		let length: uint64 = 0;
+		const first = cMalloc(capacity);
+		let buf: Ptr<uint8> | null = first;
+		let error: int32 = first == null ? ENOMEM : 0;
+		while (error == 0) {
+			errno = 0;
+			const entry = cReaddir(dir);
+			if (entry == null) {
+				error = errno;
+				break;
+			}
+			const name = entry.d_name;
+			if (cStrcmp(name, ".") == 0 || cStrcmp(name, "..") == 0) continue;
+			const needed = cStrlen(name) + 1;
+			if (needed > stringLengthMax - length) { error = EFBIG; break; }
+			if (needed > capacity - length) {
+				const next = grown(buf!, capacity, length + needed);
+				if (next == null) { error = ENOMEM; break; }
+				buf = next;
+				capacity = capacity * 2 < length + needed ? length + needed : capacity * 2;
+			}
+			cMemcpy(buf! + (length as int64), name as Readonly<Ptr<uint8>>, needed);
+			length += needed;
+		}
+		if (cClosedir(dir) != 0 && error == 0) error = errno;
+		lastErrno = error;
+		const result = error == 0 && length > 0 ? msStringNew(buf! as cstring, length as int64) : "";
+		if (buf != null) cFree(buf);
+		return result;
+	}
+}
