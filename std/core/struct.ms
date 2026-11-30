@@ -375,8 +375,11 @@ export class HashMap<K, V> {
 
 function hashMapFill<K, V>(m: HashMap<K, V>, pairs: Array<[K, V]> | HashMap<K, V>): void {
 	if (pairs instanceof HashMap) {
-		for (const [key, value] of pairs) {
-			m.set(key, value);
+		let i: int32 = 0;
+		while (i < pairs.data.length) {
+			if (pairs.writing) { msMapFatal("concurrent map iteration and map write"); }
+			if (pairs.data[i].hcode != 0) m.set(pairs.data[i].key, pairs.data[i].value);
+			i = i + 1;
 		}
 	} else {
 		for (const pair of pairs) {
@@ -532,24 +535,31 @@ export function forEach<K, V>(this m: HashMap<K, V>, fn: (value: V, key: K) => v
 // Iterator protocol: toItems() makes HashMap iterable with for...of.
 export function* toItems<K, V>(this m: HashMap<K, V>): Iterator<K> {
 	const expectedSize = m.size;
-	for (const entry of m.data) {
+	const slots = m.data.length;
+	let i: int32 = 0;
+	while (i < slots) {
 		if (m.writing) { msMapFatal("concurrent map iteration and map write"); }
-		if (entry.hcode != 0) {
-			yield entry.key;
+		if (m.data[i].hcode != 0) {
+			yield m.data[i].key;
 			if (m.size != expectedSize) unreachable("the size of the map changed while iterating over it");
+			if (m.data.length != slots) unreachable("the length of the array changed while iterating over it");
 		}
+		i = i + 1;
 	}
 }
 
 export function* toPairs<K, V>(this m: HashMap<K, V>): Iterator<[K, V]> {
 	const expectedSize = m.size;
-	for (const entry of m.data) {
+	const slots = m.data.length;
+	let i: int32 = 0;
+	while (i < slots) {
 		if (m.writing) { msMapFatal("concurrent map iteration and map write"); }
-		if (entry.hcode != 0) {
-			const pair: [K, V] = [entry.key, entry.value];
-			yield pair;
+		if (m.data[i].hcode != 0) {
+			yield [m.data[i].key, m.data[i].value];
 			if (m.size != expectedSize) unreachable("the size of the map changed while iterating over it");
+			if (m.data.length != slots) unreachable("the length of the array changed while iterating over it");
 		}
+		i = i + 1;
 	}
 }
 
@@ -751,8 +761,11 @@ export class Map<K, V> {
 
 function orderedMapFill<K, V>(m: Map<K, V>, pairs: Array<[K, V]> | Map<K, V>): void {
 	if (pairs instanceof Map) {
-		for (const [key, value] of pairs) {
-			m.set(key, value);
+		let i: int32 = 0;
+		while (i < pairs.entries.length) {
+			if (pairs.writing) { msMapFatal("concurrent map iteration and map write"); }
+			if (pairs.entries[i].hcode != 0) m.set(pairs.entries[i].key, pairs.entries[i].value);
+			i = i + 1;
 		}
 	} else {
 		for (const pair of pairs) {
@@ -991,24 +1004,31 @@ export function forEach<K, V>(this m: Map<K, V>, fn: (value: V, key: K) => void)
 
 export function* toItems<K, V>(this m: Map<K, V>): Iterator<K> {
 	const expectedSize = m.size;
-	for (const entry of m.entries) {
+	const logged = m.entries.length;
+	let i: int32 = 0;
+	while (i < logged) {
 		if (m.writing) { msMapFatal("concurrent map iteration and map write"); }
-		if (entry.hcode != 0) {
-			yield entry.key;
+		if (m.entries[i].hcode != 0) {
+			yield m.entries[i].key;
 			if (m.size != expectedSize) unreachable("the size of the map changed while iterating over it");
+			if (m.entries.length != logged) unreachable("the length of the array changed while iterating over it");
 		}
+		i = i + 1;
 	}
 }
 
 export function* toPairs<K, V>(this m: Map<K, V>): Iterator<[K, V]> {
 	const expectedSize = m.size;
-	for (const entry of m.entries) {
+	const logged = m.entries.length;
+	let i: int32 = 0;
+	while (i < logged) {
 		if (m.writing) { msMapFatal("concurrent map iteration and map write"); }
-		if (entry.hcode != 0) {
-			const pair: [K, V] = [entry.key, entry.value];
-			yield pair;
+		if (m.entries[i].hcode != 0) {
+			yield [m.entries[i].key, m.entries[i].value];
 			if (m.size != expectedSize) unreachable("the size of the map changed while iterating over it");
+			if (m.entries.length != logged) unreachable("the length of the array changed while iterating over it");
 		}
+		i = i + 1;
 	}
 }
 
@@ -1043,24 +1063,31 @@ export function forEach<K, V>(this m: Readonly<Map<K, V>>, fn: (value: Readonly<
 
 export function* toItems<K, V>(this m: Readonly<Map<K, V>>): Iterator<Readonly<K>> {
 	const expectedSize = m.size;
-	for (const entry of m.entries) {
+	const logged = m.entries.length;
+	let i: int32 = 0;
+	while (i < logged) {
 		if (m.writing) { msMapFatal("concurrent map iteration and map write"); }
-		if (entry.hcode != 0) {
-			yield entry.key;
+		if (m.entries[i].hcode != 0) {
+			yield m.entries[i].key;
 			if (m.size != expectedSize) unreachable("the size of the map changed while iterating over it");
+			if (m.entries.length != logged) unreachable("the length of the array changed while iterating over it");
 		}
+		i = i + 1;
 	}
 }
 
 export function* toPairs<K, V>(this m: Readonly<Map<K, V>>): Iterator<[Readonly<K>, Readonly<V>]> {
 	const expectedSize = m.size;
-	for (const entry of m.entries) {
+	const logged = m.entries.length;
+	let i: int32 = 0;
+	while (i < logged) {
 		if (m.writing) { msMapFatal("concurrent map iteration and map write"); }
-		if (entry.hcode != 0) {
-			const pair: [Readonly<K>, Readonly<V>] = [entry.key, entry.value];
-			yield pair;
+		if (m.entries[i].hcode != 0) {
+			yield [m.entries[i].key, m.entries[i].value];
 			if (m.size != expectedSize) unreachable("the size of the map changed while iterating over it");
+			if (m.entries.length != logged) unreachable("the length of the array changed while iterating over it");
 		}
+		i = i + 1;
 	}
 }
 
