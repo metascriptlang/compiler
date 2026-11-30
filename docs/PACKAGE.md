@@ -443,6 +443,13 @@ merging by shape gives that result without intercepting calls (`keepOne`,
 - `expectExitCode(n)` makes the command a check: it is reused only after it passed, and a failure
   prints `exited with 3, expected 0` and runs again next time. Its key holds the content of every
   artifact and `addFileInput` it names, so editing one input reruns it and reverting reuses it.
+  A check can also read an inherited environment variable that `build.ms` never names. On Linux
+  and Windows, a check that required `BUILD_AUDIT_MODE=good` saw `good`, `good`, `bad`, `good`
+  as `ran|reused|check failed|reused`. When the node set the variable itself, changing the
+  parent's value gave `ran|reused`. `src/test/projectConfigCommands.ms --command-env-cache`
+  covers both cases: seven passed on each platform for the fix in `40e91bd23e6`. The earlier
+  macOS candidate (`46b35e8820cb`) passed six cases; the direct versus `/usr/bin/env` launch
+  distinction was tested on Linux.
 - `expectStdOutEqual(bytes)` and `expectStdErrEqual(bytes)` compare a stream byte for byte, as
   Zig's `Run` checks do (`Run.zig` `expectStdOutEqual`, `expect_stdout_exact` at 738d2be9d):
   the stdout one also expects exit code 0 unless a code was named, the stderr one leaves the
