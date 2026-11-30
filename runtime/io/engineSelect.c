@@ -2,15 +2,14 @@
  * MetaScript I/O Engine — Backend Selection
  *
  * Linux: io_uring by default (raw syscalls, zero dependency).
- * macOS/BSD: readiness simulation (kqueue).
- * Fallback: -DMS_USE_EPOLL forces epoll on Linux.
+ * macOS/BSD: the readiness engine is std/io/engineReadiness.cms; only its macOS file-watch half is C.
  * Emscripten/WASI: no engine; std/fs/watch reports unsupported.
  */
 
 #include "engine.h"
 #include "runtime/promise/pool.h"
 
-#if MS_IO_HAS_ENGINE
+#if MS_IO_HAS_ENGINE && !defined(MS_IO_ENGINE_IN_MS)
 #include "runtime/promise/dispatch.h"
 MS_TLS_EXTERN(bool, msIsPoolWorker);  /* pool.c */
 
@@ -30,10 +29,10 @@ static void msIoEngineCreated(int engineFd) {
 
 
 #if !MS_IO_HAS_ENGINE
-#elif defined(__linux__) && !defined(MS_USE_EPOLL)
+#elif defined(__linux__)
   #include "engineUring.c"
 #elif defined(_WIN32)
   #include "engineIOCP.c"
-#else
-  #include "engineReadiness.c"
+#elif defined(__APPLE__) && TARGET_OS_OSX
+  #include "engineWatchMac.c"
 #endif

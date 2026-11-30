@@ -1,0 +1,484 @@
+// The readiness backend of the async I/O engine (macOS and the BSDs): every operation waits for its fd to become
+// ready in the thread's kqueue selector, performs its syscall then, and completes its future, so callers see the
+// completion semantics runtime/io/engine.h describes. Linux and Windows have their own backends in C.
+//
+// The request layout and its future helpers are runtime/io/request.h's; the C prototypes of every export below are
+// runtime/io/engine.h's.
+
+when (macos || ios || freebsd) {
+	@include("runtime/io/request.h");
+	@include("runtime/actor/selector.h");
+	@include("runtime/promise/dispatch.h");
+	@include("runtime/promise/pool.h");
+	@include("runtime/actor/actor.h");
+	@include("errno.h");
+	@include("fcntl.h");
+	@include("string.h");
+	@include("unistd.h");
+	@include("sys/types.h");
+	@include("sys/socket.h");
+	@include("netinet/in.h");
+	@include("netinet/tcp.h");
+
+	extern struct IoRequest from "msIoRequest" {
+		op: int32; fd: int32; buf: Ptr<uint8> | null; len: int32; offset: int32; fut: Ptr<void> | null;
+		strRef: string; next: Ptr<IoRequest> | null;
+	}
+	extern struct ReadyEvent from "msReadyEvent" { fd: int32; events: uint32; userdata: Ptr<void> | null; }
+	extern struct SockaddrStorage from "struct sockaddr_storage" { ss_family: uint16; }
+	extern type SockLen: uint32 from "socklen_t";
+
+	@threadLocal extern let errno: int32;
+	@threadLocal extern let msIsPoolWorker: boolean;
+	extern const EINTR: int32;
+	extern const EAGAIN: int32;
+	extern const EWOULDBLOCK: int32;
+	extern const AF_INET: int32;
+	extern const AF_INET6: int32;
+	extern const IPPROTO_TCP: int32;
+	extern const TCP_NODELAY: int32;
+	extern const F_GETFL: int32;
+	extern const F_SETFL: int32;
+	extern const O_NONBLOCK: int32;
+	extern const MS_EVENT_READ: uint32;
+	extern const MS_EVENT_WRITE: uint32;
+	extern const MS_EVENT_EXCLUSIVE: uint32;
+	extern const MS_IO_ACCEPT: int32;
+	extern const MS_IO_RECV: int32;
+	extern const MS_IO_SEND: int32;
+	extern const MS_IO_CLOSE: int32;
+	extern const MS_IO_WATCH: int32;
+
+	when (freebsd) {
+		extern const MSG_NOSIGNAL: int32;
+		const SEND_FLAGS: int32 = MSG_NOSIGNAL;
+	} else {
+		const SEND_FLAGS: int32 = 0;
+	}
+
+	extern function recv(fd: int32, into: Ptr<void>, size: uint64, flags: int32): int64;
+	extern function send(fd: int32, data: Readonly<Ptr<void>>, size: uint64, flags: int32): int64;
+	extern function accept(fd: int32, address: Ptr<void>, ref length: SockLen): int32;
+	extern function setsockopt(fd: int32, level: int32, name: int32, value: Ptr<void>, length: uint32): int32;
+	extern function fcntl(fd: int32, command: int32, arg: int32): int32;
+	extern function close(fd: int32): int32;
+	extern function memset(at: Ptr<void>, value: int32, size: uint64): Ptr<void>;
+	extern function msMemAlloc(size: uint64): Ptr<void>;
+	extern function msMemAlloc0(size: uint64): Ptr<void>;
+	extern function msMemAllocN0(count: uint64, size: uint64): Ptr<void>;
+	extern function msMemFree(at: Ptr<void>): void;
+	extern function msRealloc(at: Ptr<void>, oldSize: uint64, newSize: uint64): Ptr<void>;
+	extern function msIoOpsAdd(delta: int32): void;
+	extern function msIoHoldFuture(fut: Ptr<void>): Ptr<void>;
+	extern function msIoReleaseFuture(request: Ptr<IoRequest>): void;
+	extern function msIoNewInt32Future(): Ptr<void>;
+	extern function msIoStringFutureCreate(): Ptr<void>;
+	extern function msIoCompleteInt32(fut: Ptr<void>, value: int32): void;
+	extern function msIoCompleteString(fut: Ptr<void>, value: string): void;
+	extern function msFutureCompleteVoid(fut: Ptr<void>): void;
+	extern function msStringNew(data: Readonly<Ptr<uint8>>, length: int64): string;
+	extern function textBytes(this s: string): Ptr<uint8> from "&msStrData";
+	extern function msSelectorCreate(): Ptr<void> | null;
+	extern function msSelectorDestroy(selector: Ptr<void>): void;
+	extern function msSelectorRegister(selector: Ptr<void>, fd: int32, events: uint32, userdata: Ptr<void> | null): int32;
+	extern function msSelectorUpdate(selector: Ptr<void>, fd: int32, events: uint32, userdata: Ptr<void> | null): int32;
+	extern function msSelectorUnregister(selector: Ptr<void>, fd: int32): int32;
+	extern function msSelectorPoll(selector: Ptr<void>, timeoutMs: int32, out: Ptr<ReadyEvent>, max: int32): int32;
+	extern function msSelectorGetFd(selector: Ptr<void>): int32;
+	extern function msSelectorWake(selector: Ptr<void>): void;
+	extern function msSchedWakeRegister(schedulerId: int32, engine: Ptr<void>): void;
+	extern function msSchedWakeUnregisterEngine(engine: Ptr<void>): void;
+	extern function msGetWakePipeFd(): int32;
+	extern function msDispatcherWatchIoEngine(engineFd: int32, poll: CFunction<(timeoutMs: int32) => int32>): void;
+	extern function msOnThreadDestruction(handler: CFunction<() => void>): void;
+	@threadLocal extern let msMySchedulerID: int32;
+
+	// The pool wakes a parked scheduler through this hook, naming the engine it registered for it: the pool does not
+	// call the engine by name, so a program that never opens an engine links no engine code.
+	extern function msPoolSetIoWake(
+		wake: CFunction<(engine: Ptr<void>) => void> | null,
+		current: CFunction<() => Ptr<void> | null> | null,
+	): void;
+
+	when (macos) {
+		extern function msFsWatchComplete(engine: Ptr<void>, request: Ptr<IoRequest>): int32;
+	}
+
+	const FD_MAP_INITIAL = 1024;
+	const POOL_INITIAL = 64;
+	const READY_MAX = 64;
+	const RECV_DEFAULT: int32 = 4096;
+	const RECV_LIMIT: int32 = 16777216;
+
+	// Room for READY_MAX msReadyEvent, 8-aligned; a poll keeps its own so one that a completion starts cannot overwrite it.
+	struct ReadyBuf { words: uint64[256]; }
+
+	struct FdSlot { read: Ptr<IoRequest> | null; write: Ptr<IoRequest> | null; }
+
+	struct Engine {
+		selector: Ptr<void>;
+		fdMap: Ptr<FdSlot>;
+		fdMapCap: int32;
+		freeList: Ptr<IoRequest> | null;
+		freeCount: int32;
+	}
+
+	@threadLocal let threadEngine: Ptr<Engine> | null;
+
+	// ===== Request pool =====
+
+	@exportName("msIoAllocRequest")
+	function allocRequest(e: Ptr<Engine>): Ptr<IoRequest> {
+		msIoOpsAdd(1);
+		const pooled = e[0].freeList;
+		if (pooled != null) {
+			e[0].freeList = pooled[0].next;
+			e[0].freeCount--;
+			memset(pooled as Ptr<void>, 0, sizeof IoRequest as uint64);
+			return pooled;
+		}
+		return msMemAlloc0(sizeof IoRequest as uint64) as Ptr<IoRequest>;
+	}
+
+	function freeRequest(e: Ptr<Engine>, r: Ptr<IoRequest>): void {
+		msIoReleaseFuture(r);
+		msIoOpsAdd(-1);
+		r[0].next = e[0].freeList;
+		e[0].freeList = r;
+		e[0].freeCount++;
+	}
+
+	// ===== fd map =====
+
+	function growFdMap(e: Ptr<Engine>, fd: int32): void {
+		if (fd < e[0].fdMapCap) return;
+		let cap = e[0].fdMapCap;
+		while (cap <= fd) cap *= 2;
+		const slot = sizeof FdSlot as uint64;
+		e[0].fdMap = msRealloc(e[0].fdMap as Ptr<void>, (e[0].fdMapCap as uint64) * slot, (cap as uint64) * slot) as Ptr<FdSlot>;
+		memset((e[0].fdMap + (e[0].fdMapCap as int64)) as Ptr<void>, 0, ((cap - e[0].fdMapCap) as uint64) * slot);
+		e[0].fdMapCap = cap;
+	}
+
+	function slotEvents(s: Ptr<FdSlot>): uint32 {
+		let events: uint32 = 0;
+		const read = s[0].read;
+		if (read != null) events |= MS_EVENT_READ | (read[0].op == MS_IO_ACCEPT ? MS_EVENT_EXCLUSIVE : 0);
+		if (s[0].write != null) events |= MS_EVENT_WRITE;
+		return events;
+	}
+
+	// A request waits on the side its op reads or writes; the selector holds the union of both sides.
+	@exportName("msIoArmRequest")
+	function armRequest(e: Ptr<Engine>, req: Ptr<IoRequest>): void {
+		growFdMap(e, req[0].fd);
+		const s = e[0].fdMap + (req[0].fd as int64);
+		const registered = s[0].read != null || s[0].write != null;
+		if (req[0].op == MS_IO_SEND) s[0].write = req; else s[0].read = req;
+		const events = slotEvents(s);
+		if (registered) msSelectorUpdate(e[0].selector, req[0].fd, events, req as Ptr<void>);
+		else msSelectorRegister(e[0].selector, req[0].fd, events, req as Ptr<void>);
+	}
+
+	function disarmSide(e: Ptr<Engine>, fd: int32, writeSide: boolean): void {
+		const s = e[0].fdMap + (fd as int64);
+		if (writeSide) s[0].write = null; else s[0].read = null;
+		const events = slotEvents(s);
+		if (events == 0) {
+			msSelectorUnregister(e[0].selector, fd);
+			return;
+		}
+		const read = s[0].read;
+		msSelectorUpdate(e[0].selector, fd, events, (read != null ? read : s[0].write) as Ptr<void>);
+	}
+
+	// ===== Create, destroy and the thread's engine =====
+
+	@exportName("msIoEngineCreate")
+	function engineCreate(): Ptr<Engine> | null {
+		const e = msMemAlloc0(sizeof Engine as uint64) as Ptr<Engine>;
+		const selector = msSelectorCreate();
+		if (selector == null) {
+			msMemFree(e as Ptr<void>);
+			return null;
+		}
+		e[0].selector = selector;
+		e[0].fdMapCap = FD_MAP_INITIAL;
+		e[0].fdMap = msMemAllocN0(FD_MAP_INITIAL as uint64, sizeof FdSlot as uint64) as Ptr<FdSlot>;
+		for (let i = 0; i < POOL_INITIAL; i++) {
+			const r = msMemAlloc0(sizeof IoRequest as uint64) as Ptr<IoRequest>;
+			r[0].next = e[0].freeList;
+			e[0].freeList = r;
+			e[0].freeCount++;
+		}
+		return e;
+	}
+
+	@exportName("msIoEngineDestroy")
+	function engineDestroy(e: Ptr<Engine> | null): void {
+		if (e == null) return;
+		msSchedWakeUnregisterEngine(e as Ptr<void>);
+		msSelectorDestroy(e[0].selector);
+		let r = e[0].freeList;
+		while (r != null) {
+			const next = r[0].next;
+			msMemFree(r as Ptr<void>);
+			r = next;
+		}
+		msMemFree(e[0].fdMap as Ptr<void>);
+		msMemFree(e as Ptr<void>);
+	}
+
+	function threadDestroy(): void {
+		engineDestroy(threadEngine);
+		threadEngine = null;
+	}
+
+	@exportName("msGetIoEngineIfExists")
+	function engineIfExists(): Ptr<Engine> | null {
+		return threadEngine;
+	}
+
+	function pollThreadEngine(timeoutMs: int32): int32 {
+		const e = threadEngine;
+		return e == null ? 0 : enginePoll(e, timeoutMs);
+	}
+
+	function wakeEngine(engine: Ptr<void>): void {
+		msSelectorWake((engine as Ptr<Engine>)[0].selector);
+	}
+
+	function currentEngine(): Ptr<void> | null {
+		const e = threadEngine;
+		return e == null ? null : (e as Ptr<void>);
+	}
+
+	// A pool thread parks in its engine while a read is pending (ULTRALOCK A9), wired as a serve loop wires its
+	// engine, so a loop message or a targeted wake breaks the poll.
+	@exportName("msGetIoEngine")
+	function getEngine(): Ptr<Engine> | null {
+		const had = threadEngine;
+		if (had != null) return had;
+		const e = engineCreate();
+		threadEngine = e;
+		if (e != null) {
+			msOnThreadDestruction(threadDestroy);
+			msPoolSetIoWake(wakeEngine, currentEngine);
+			msDispatcherWatchIoEngine(msSelectorGetFd(e[0].selector), pollThreadEngine);
+			if (msIsPoolWorker) engineAddWakeFd(e, msGetWakePipeFd());
+		}
+		return e;
+	}
+
+	// ===== Submit =====
+
+	@exportName("msIoAccept")
+	function ioAccept(e: Ptr<Engine>, listenFd: int32): Ptr<void> {
+		const req = allocRequest(e);
+		req[0].op = MS_IO_ACCEPT;
+		req[0].fd = listenFd;
+		const fut = msIoNewInt32Future();
+		req[0].fut = msIoHoldFuture(fut);
+		armRequest(e, req);
+		return fut;
+	}
+
+	@exportName("msIoRecv")
+	function ioRecv(e: Ptr<Engine>, fd: int32, maxBytesIn: int32): Ptr<void> {
+		let maxBytes = maxBytesIn;
+		if (maxBytes <= 0) maxBytes = RECV_DEFAULT;
+		if (maxBytes > RECV_LIMIT) maxBytes = RECV_LIMIT;
+		const req = allocRequest(e);
+		req[0].op = MS_IO_RECV;
+		req[0].fd = fd;
+		req[0].buf = msMemAlloc((maxBytes as uint64) + 1) as Ptr<uint8>;
+		req[0].len = maxBytes;
+		const fut = msIoStringFutureCreate();
+		req[0].fut = msIoHoldFuture(fut);
+		armRequest(e, req);
+		return fut;
+	}
+
+	@exportName("msIoSend")
+	function ioSend(e: Ptr<Engine>, fd: int32, data: Ptr<uint8>, len: int32): Ptr<void> {
+		const req = allocRequest(e);
+		req[0].op = MS_IO_SEND;
+		req[0].fd = fd;
+		req[0].buf = data;
+		req[0].len = len;
+		req[0].offset = 0;
+		const fut = msIoNewInt32Future();
+		req[0].fut = msIoHoldFuture(fut);
+		armRequest(e, req);
+		return fut;
+	}
+
+	// The request holds a count on `data` until it completes, so the bytes outlive the send.
+	@exportName("msIoSendString")
+	function ioSendString(e: Ptr<Engine>, fd: int32, data: string): Ptr<void> {
+		const req = allocRequest(e);
+		req[0].op = MS_IO_SEND;
+		req[0].fd = fd;
+		req[0].strRef = data;
+		req[0].buf = data.textBytes();
+		req[0].len = data.byteLength as int32;
+		req[0].offset = 0;
+		const fut = msIoNewInt32Future();
+		req[0].fut = msIoHoldFuture(fut);
+		armRequest(e, req);
+		return fut;
+	}
+
+	// Watch-only: no request and no fd map entry; the poll skips it. The caller's poll drains the fd.
+	@exportName("msIoEngineAddWakeFd")
+	function engineAddWakeFd(e: Ptr<Engine> | null, fd: int32): void {
+		if (e == null || fd < 0) return;
+		msSelectorRegister(e[0].selector, fd, MS_EVENT_READ, null);
+		msSchedWakeRegister(msMySchedulerID, e as Ptr<void>);
+	}
+
+	@exportName("msIoEngineWake")
+	function engineWake(e: Ptr<Engine> | null): void {
+		if (e != null) msSelectorWake(e[0].selector);
+	}
+
+	// ===== Completions =====
+
+	function completeRecv(e: Ptr<Engine>, req: Ptr<IoRequest>): boolean {
+		const buf = req[0].buf as Ptr<uint8>;
+		let n: int64;
+		do {
+			n = recv(req[0].fd, buf as Ptr<void>, req[0].len as uint64, 0);
+		} while (n < 0 && errno == EINTR);
+		let result = "";
+		if (n > 0) {
+			buf[n] = 0;
+			result = msStringNew(buf as Readonly<Ptr<uint8>>, n);
+		} else if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+			armRequest(e, req);
+			return true;
+		}
+		msIoCompleteString(req[0].fut as Ptr<void>, result);
+		msMemFree(buf as Ptr<void>);
+		req[0].buf = null;
+		return false;
+	}
+
+	function completeAccept(e: Ptr<Engine>, req: Ptr<IoRequest>): boolean {
+		let addr: SockaddrStorage = {};
+		let addrLen: SockLen = sizeof SockaddrStorage as SockLen;
+		let client: int32;
+		do {
+			client = accept(req[0].fd, (addr as Ptr<SockaddrStorage>) as Ptr<void>, addrLen);
+		} while (client < 0 && errno == EINTR);
+		if (client < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+			armRequest(e, req);
+			return true;
+		}
+		if (client >= 0 && (addr.ss_family == AF_INET || addr.ss_family == AF_INET6)) {
+			let flag: int32 = 1;
+			setsockopt(client, IPPROTO_TCP, TCP_NODELAY, (flag as Ptr<int32>) as Ptr<void>, sizeof int32 as uint32);
+		}
+		msIoCompleteInt32(req[0].fut as Ptr<void>, client);
+		return false;
+	}
+
+	// The fd belongs to the caller's sync API too, so it is non-blocking only for this one send: a blocking send of the
+	// whole remainder would wait for the peer to read.
+	function completeSend(e: Ptr<Engine>, req: Ptr<IoRequest>): boolean {
+		const fd = req[0].fd;
+		const flags = fcntl(fd, F_GETFL, 0);
+		const scoped = flags >= 0 && (flags & O_NONBLOCK) == 0;
+		if (scoped) fcntl(fd, F_SETFL, flags | O_NONBLOCK);
+		let sent: int64;
+		do {
+			sent = send(fd, ((req[0].buf as Ptr<uint8>) + (req[0].offset as int64)) as Readonly<Ptr<void>>, (req[0].len - req[0].offset) as uint64, SEND_FLAGS);
+		} while (sent < 0 && errno == EINTR);
+		const sendErrno = errno;
+		if (scoped) fcntl(fd, F_SETFL, flags);
+
+		const wouldBlock = sent < 0 && (sendErrno == EAGAIN || sendErrno == EWOULDBLOCK);
+		if (wouldBlock || (sent >= 0 && req[0].offset + (sent as int32) < req[0].len)) {
+			if (!wouldBlock) req[0].offset += sent as int32;
+			armRequest(e, req);
+			return true;
+		}
+		req[0].strRef = "";
+		msIoCompleteInt32(req[0].fut as Ptr<void>, sent < 0 ? sent as int32 : req[0].len);
+		return false;
+	}
+
+	// Settles a request whose fd is gone as a peer close does: complete, not cancel, because a cancel skips the
+	// callbacks and the fiber waiting on it would never resume.
+	function cancelRequest(e: Ptr<Engine>, req: Ptr<IoRequest>): void {
+		req[0].strRef = "";
+		const fut = req[0].fut;
+		if (fut != null) {
+			const op = req[0].op;
+			if (op == MS_IO_RECV) msIoCompleteString(fut, "");
+			else if (op == MS_IO_ACCEPT || op == MS_IO_SEND) msIoCompleteInt32(fut, -1);
+			else if (op == MS_IO_CLOSE) msFutureCompleteVoid(fut);
+		}
+		const buf = req[0].buf;
+		if (req[0].op == MS_IO_RECV && buf != null) {
+			msMemFree(buf as Ptr<void>);
+			req[0].buf = null;
+		}
+		freeRequest(e, req);
+	}
+
+	// Drops the pending I/O on `fd`, which kqueue silently stops reporting once it is closed.
+	@exportName("msIoEngineCancelFd")
+	function engineCancelFd(e: Ptr<Engine> | null, fd: int32): void {
+		if (e == null || fd < 0 || fd >= e[0].fdMapCap) return;
+		const slot = e[0].fdMap + (fd as int64);
+		const reader = slot[0].read;
+		const writer = slot[0].write;
+		if (reader == null && writer == null) return;
+		slot[0].read = null;
+		slot[0].write = null;
+		msSelectorUnregister(e[0].selector, fd);
+		if (reader != null) cancelRequest(e, reader);
+		if (writer != null) cancelRequest(e, writer);
+	}
+
+	// ===== Poll =====
+
+	@checks(false)
+	@exportName("msIoEnginePoll")
+	function enginePoll(e: Ptr<Engine>, timeoutMs: int32): int32 {
+		let ready: ReadyBuf = {};
+		const buffer = ((ready.words as Span<uint64>) as Ptr<uint8>) as Ptr<ReadyEvent>;
+		const n = msSelectorPoll(e[0].selector, timeoutMs, buffer, READY_MAX);
+		if (n <= 0) return n;
+		for (let i = 0; i < n; i++) {
+			const fd = buffer[i].fd;
+			if (fd < 0 || fd >= e[0].fdMapCap) continue;
+			let events = buffer[i].events & (MS_EVENT_READ | MS_EVENT_WRITE);
+			if (events == 0) events = MS_EVENT_READ | MS_EVENT_WRITE;
+			for (let side = 0; side < 2; side++) {
+				if ((events & (side == 0 ? MS_EVENT_READ : MS_EVENT_WRITE)) == 0) continue;
+				const slot = e[0].fdMap + (fd as int64);
+				const req = side == 0 ? slot[0].read : slot[0].write;
+				if (req == null) continue;
+				disarmSide(e, fd, side == 1);
+				const op = req[0].op;
+				if (op == MS_IO_RECV) {
+					if (completeRecv(e, req)) continue;
+				} else if (op == MS_IO_ACCEPT) {
+					if (completeAccept(e, req)) continue;
+				} else if (op == MS_IO_SEND) {
+					if (completeSend(e, req)) continue;
+				} else if (op == MS_IO_CLOSE) {
+					close(fd);
+					msFutureCompleteVoid(req[0].fut as Ptr<void>);
+				}
+				when (macos) {
+					if (op == MS_IO_WATCH && msFsWatchComplete(e as Ptr<void>, req) != 0) continue;
+				}
+				freeRequest(e, req);
+			}
+		}
+		return n;
+	}
+}

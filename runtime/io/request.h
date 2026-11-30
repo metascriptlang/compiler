@@ -1,0 +1,58 @@
+/*
+ * The request layout and future helpers of the async I/O engine: what std/io/engineReadiness.cms and the C backends share.
+ */
+#ifndef MS_IO_REQUEST_H
+#define MS_IO_REQUEST_H
+
+#include "runtime/promise/future.h"
+#include "runtime/core/system.h"
+#include <stdint.h>
+
+/* ===== Operation Types ===== */
+
+typedef enum {
+	MS_IO_ACCEPT  = 0,
+	MS_IO_RECV    = 1,
+	MS_IO_SEND    = 2,
+	MS_IO_CLOSE   = 3,
+	MS_IO_WATCH   = 4,
+} msIoOp;
+
+/* ===== I/O Request (SQE equivalent) ===== */
+
+typedef struct msIoRequest {
+	msIoOp op;
+	int fd;
+	char* buf;             /* recv: engine-allocated buffer. send: borrowed data pointer */
+	int32_t len;           /* recv: buffer capacity. send: data length */
+	int32_t offset;        /* send: offset for partial writes */
+	void* fut;             /* msFuture* to complete with result; counted while the request is out, as a timer counts its future */
+	msString strRef;       /* send: incref'd string (decref on completion to prevent use-after-free) */
+	struct msIoRequest* next;  /* free-list chain */
+} msIoRequest;
+
+/* A pending request is what will settle its future, so it holds a count on it until the
+ * request is freed: a future awaited by a frame nothing else holds stays reachable from here. */
+static inline void* msIoHoldFuture(void* fut) {
+	msIncRef(fut);
+	return fut;
+}
+/* A typed future and its completion, which the typed macros of future.h spell for C only. */
+static inline void* msIoNewInt32Future(void) { return msFutureCreateT(msFuture_int32); }
+static inline void msIoCompleteInt32(void* fut, int32_t v) { msFutureCompleteT((msFuture_int32*)fut, v); }
+static inline void msIoCompleteString(void* fut, msString v) { msFutureCompleteT((msFuture_msString*)fut, v); }
+
+static inline void msIoReleaseFuture(msIoRequest* r) {
+	void* fut = r->fut;
+	r->fut = NULL;
+	msFutureDrcDestroy(fut);
+}
+
+static inline void msIoDropStringValue(void* fut) { msStringDecref(msFutureTakeStringRaw(fut)); }
+static inline msFuture_msString* msIoStringFutureCreate(void) {
+	msFuture_msString* fut = msFutureCreateT(msFuture_msString);
+	((msFutureBase*)fut)->valueDrop = msIoDropStringValue;
+	return fut;
+}
+
+#endif /* MS_IO_REQUEST_H */

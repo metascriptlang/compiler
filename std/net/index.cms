@@ -130,6 +130,8 @@ function sendNonBlockSpan(fd: int32, data: Readonly<Span<uint8>>, offset: int32)
 // io_uring: native — submit SQE → kernel does I/O → CQE completes.
 // User code is identical regardless of backend.
 
+import "../io/engineReadiness";
+
 @include("runtime/io/engine.h");
 
 export extern function msIoRunOnce(timeoutMs: int32): int32;
