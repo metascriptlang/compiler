@@ -13,7 +13,7 @@ when (linux || android) {
 	@include("errno.h");
 	@include("string.h");
 	@include("unistd.h");
-	@include("fcntl.h");
+	@include("dirent.h");
 	@include("poll.h");
 	@include("sys/mman.h");
 	@include("sys/syscall.h");
@@ -38,7 +38,9 @@ when (linux || android) {
 	}
 	extern struct Cqe from "struct io_uring_cqe" { user_data: uint64; res: int32; }
 	extern struct InotifyEvent from "struct inotify_event" { wd: int32; mask: uint32; len: uint32; }
+	extern struct Dirent from "struct dirent" { d_name: cstring; }
 	extern struct Stat from "struct stat" { st_mode: uint32; }
+	extern struct DIR;
 
 	@threadLocal extern let errno: int32;
 	@threadLocal extern let msIsPoolWorker: boolean;
@@ -69,12 +71,6 @@ when (linux || android) {
 	extern const S_IFMT: uint32;
 	extern const S_IFDIR: uint32;
 	extern const F_OK: int32;
-	extern const AT_FDCWD: int32;
-	extern const O_RDONLY: int32;
-	extern const O_DIRECTORY: int32;
-	extern const O_CLOEXEC: int32;
-	extern const __NR_openat: int64;
-	extern const __NR_getdents64: int64;
 	extern const IORING_OP_ACCEPT: uint8;
 	extern const IORING_OP_RECV: uint8;
 	extern const IORING_OP_SEND: uint8;
@@ -114,6 +110,9 @@ when (linux || android) {
 	extern function inotify_init1(flags: int32): int32;
 	extern function inotify_add_watch(fd: int32, path: Readonly<Ptr<uint8>>, mask: uint32): int32;
 	extern function stat(path: Readonly<Ptr<uint8>>, into: Ptr<Stat>): int32;
+	extern function opendir(path: Readonly<Ptr<uint8>>): Ptr<DIR> | null;
+	extern function readdir(dir: Ptr<DIR>): Ptr<Dirent> | null;
+	extern function closedir(dir: Ptr<DIR>): int32;
 	extern function lstat(path: Readonly<Ptr<uint8>>, into: Ptr<Stat>): int32;
 	extern function strlen(s: Readonly<Ptr<uint8>>): uint64;
 	extern function memset(at: Ptr<void>, value: int32, size: uint64): Ptr<void>;
@@ -558,29 +557,17 @@ when (linux || android) {
 		return wd;
 	}
 
-	// The kernel's linux_dirent64 records, whose layout is the syscall's ABI: a 16-bit record length at byte 16 and the
-	// name from byte 19.
-	const DIRENT_RECLEN = 16;
-	const DIRENT_NAME = 19;
-	const DIRENT_BUFFER = 8192;
-
 	function watchAddTree(w: Ptr<Watcher>, rel: Readonly<Ptr<uint8>>): void {
 		if (watchAdd(w, rel) < 0) return;
 		const full = joinPath(w[0].root as Ptr<uint8>, rel);
-		const dirFd = syscall(__NR_openat, AT_FDCWD, full, O_RDONLY | O_DIRECTORY | O_CLOEXEC) as int32;
+		const dir = opendir(full as Readonly<Ptr<uint8>>);
 		msMemFree(full as Ptr<void>);
-		if (dirFd < 0) return;
-		const records = msMemAlloc(DIRENT_BUFFER as uint64) as Ptr<uint8>;
-		while (true) {
-			const got = syscall(__NR_getdents64, dirFd, records, DIRENT_BUFFER as uint64) as int32;
-			if (got <= 0) break;
-			let at: int32 = 0;
-			while (at < got) {
-				const record = records + (at as int64);
-				at += (record[DIRENT_RECLEN] as int32) | ((record[DIRENT_RECLEN + 1] as int32) << 8);
-				const name = (record + (DIRENT_NAME as int64)) as Readonly<Ptr<uint8>>;
-				const dot = name[0] == 46 && (name[1] == 0 || (name[1] == 46 && name[2] == 0));
-				if (dot) continue;
+		if (dir == null) return;
+		let entry = readdir(dir);
+		while (entry != null) {
+			const name = entry[0].d_name as Ptr<uint8> as Readonly<Ptr<uint8>>;
+			const dot = name[0] == 46 && (name[1] == 0 || (name[1] == 46 && name[2] == 0));
+			if (!dot) {
 				const child = joinPath(rel, name);
 				const childFull = joinPath(w[0].root as Ptr<uint8>, child as Readonly<Ptr<uint8>>);
 				let info: Stat = {};
@@ -590,9 +577,9 @@ when (linux || android) {
 				msMemFree(childFull as Ptr<void>);
 				msMemFree(child as Ptr<void>);
 			}
+			entry = readdir(dir);
 		}
-		msMemFree(records as Ptr<void>);
-		close(dirFd);
+		closedir(dir);
 	}
 
 	function watchDir(w: Ptr<Watcher>, wd: int32): Ptr<uint8> | null {
