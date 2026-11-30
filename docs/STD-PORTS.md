@@ -386,8 +386,9 @@ Ask the owner before porting.
   `engineReadiness.c`, `engineIOCP.c`, `engineUring.c`, `net/eventLoopUring.h` (their fs-watch
   halves are free). Each needs module-level thread-locals, now available, and moves with its C callers.
 - `iter-fusion`: `core/array.c`, `array.h`, `checkedArith.h`.
-- `std-crypto-ms`: `runtime/crypto/*` (43 files, 5394 lines). `std` still includes `randomFill.h`,
-  `ctValidation.h` and `pureHw.h`, so the audit line "referenced only from src/test" is stale.
+- `std-crypto-ms`: `runtime/crypto/*` (12 files, 2086 lines): the hardware kernels `std/crypto/pure/hw.cms`
+  compiles (`ciphers/{aesHw,chacha20Simd,poly1305x64}.c`) with the headers `pureHw.h` pulls, `ctValidation.h` and
+  `randomFill.h`. The glue only the test oracle compiles lives in `src/test/crypto/oracle/`.
 
 ### Not verified here
 
