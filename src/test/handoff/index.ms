@@ -196,6 +196,7 @@ import "./raiserSpliceMovesElements";
 import "./raiserValueUnionCopy";
 import "./raiserLiteralUnionCarried";
 import "./raiserTypedStructRead";
+import "./raiserNullableScalarPacked";
 import "./raiserFetch";
 import "./embedRoutines";
 import "./raiserWebSocket";
