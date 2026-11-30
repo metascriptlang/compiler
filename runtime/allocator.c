@@ -1170,29 +1170,8 @@ static int msHeapReleaseAged(msHeapRegion* a, int64_t now, size_t most) {
 }
 #endif
 
-static inline __attribute__((always_inline)) void* msHeapTake(size_t size, int* zeroed) {
+static inline __attribute__((always_inline)) void* msHeapTakeBigAt(size_t size, int* zeroed) {
     msHeapRegion* a = msHeapHere();
-    size_t cellSize = msHeapRound(size ? size : 1, MS_HEAP_ALIGN);
-    if (cellSize <= MS_HEAP_SMALL_ROOM) {
-        size_t slot = cellSize / MS_HEAP_ALIGN;
-        msHeapSmall* chunk = a->small[slot];
-        void* result;
-        if (!chunk) chunk = msHeapOpenSmall(a, cellSize);
-        if (chunk->freeList) {
-            result = chunk->freeList;
-            chunk->freeList = chunk->freeList->next;
-            *zeroed = 0;
-        } else {
-            result = chunk->data + chunk->acc;
-            *zeroed = chunk->bumpZeroed;
-            __atomic_store_n(&chunk->acc, (uint16_t)(chunk->acc + cellSize), __ATOMIC_RELAXED);
-        }
-        if (!*zeroed) msHeapSetMark(result, 0);
-        chunk->free -= cellSize;
-        if (chunk->free < cellSize) msHeapRemoveSmall(a, chunk);
-        a->occupied += cellSize;
-        return result;
-    }
     msHeapReceiveBeforeBig(a);
     if (size > SIZE_MAX - sizeof(msHeapBig)) msHeapOutOfMemory();
     size_t bytes = msHeapRound(size + sizeof(msHeapBig), MS_HEAP_PAGE_SIZE);
@@ -1207,27 +1186,104 @@ static inline __attribute__((always_inline)) void* msHeapTake(size_t size, int* 
         msHeapInclude(a, (uintptr_t)chunk);
     } else chunk = msHeapGetBig(a, bytes);
     a->occupied += chunk->base.size;
-    *zeroed = (chunk->zeroed & MS_HEAP_ZEROED) != 0;
+    if (zeroed) *zeroed = (chunk->zeroed & MS_HEAP_ZEROED) != 0;
     msHeapSetBigState(chunk, MS_HEAP_BIG_IN_USE);
     size_t slots = (chunk->base.size - offsetof(msHeapBig, data) - size) / MS_HEAP_SPREAD_STEP + 1;
     if (slots > MS_HEAP_SPREAD_SLOTS) slots = MS_HEAP_SPREAD_SLOTS;
     return chunk->data + (size_t)(a->spreadSeq++ * MS_HEAP_SPREAD_STRIDE % slots) * MS_HEAP_SPREAD_STEP;
 }
 
+static __attribute__((noinline)) void* msHeapTakeBig(size_t size, int* zeroed) {
+    return msHeapTakeBigAt(size, zeroed);
+}
+
+static __attribute__((noinline)) void* msHeapAllocBig(size_t size) {
+    return msHeapTakeBigAt(size, NULL);
+}
+
+static __attribute__((noinline)) void* msHeapTakeSlow(size_t size, int* zeroed) {
+    int unused;
+    if (!zeroed) zeroed = &unused;
+    msHeapRegion* a = msHeapHere();
+    size_t cellSize = msHeapRound(size ? size : 1, MS_HEAP_ALIGN);
+    if (cellSize > MS_HEAP_SMALL_ROOM) return msHeapTakeBig(size, zeroed);
+    size_t slot = cellSize / MS_HEAP_ALIGN;
+    msHeapSmall* chunk = a->small[slot];
+    void* result;
+    if (!chunk) chunk = msHeapOpenSmall(a, cellSize);
+    if (chunk->freeList) {
+        result = chunk->freeList;
+        chunk->freeList = chunk->freeList->next;
+        *zeroed = 0;
+    } else {
+        result = chunk->data + chunk->acc;
+        *zeroed = chunk->bumpZeroed;
+        __atomic_store_n(&chunk->acc, (uint16_t)(chunk->acc + cellSize), __ATOMIC_RELAXED);
+    }
+    if (!*zeroed) msHeapSetMark(result, 0);
+    chunk->free -= cellSize;
+    if (chunk->free < cellSize) msHeapRemoveSmall(a, chunk);
+    a->occupied += cellSize;
+    return result;
+}
+
+static inline __attribute__((always_inline)) void* msHeapTakeSmall(size_t size, int* zeroed, int clearing) {
+#if MS_HEAP_THREADS
+    msHeapHandle* handle = msHeapCurrent;
+    if (__builtin_expect(handle == NULL, 0)) return NULL;
+    msHeapRegion* a = MS_HEAP_REGION(handle);
+#else
+    msHeapRegion* a = msHeapHere();
+#endif
+    size_t cellSize = (size + MS_HEAP_ALIGN - 1) & ~((size_t)MS_HEAP_ALIGN - 1);
+    msHeapSmall* chunk = a->small[cellSize / MS_HEAP_ALIGN];
+    if (__builtin_expect(chunk == NULL, 0)) return NULL;
+    void* result;
+    if (__builtin_expect(chunk->freeList != NULL, 1)) {
+        result = chunk->freeList;
+        chunk->freeList = chunk->freeList->next;
+        *zeroed = 0;
+    } else {
+        result = chunk->data + chunk->acc;
+        *zeroed = chunk->bumpZeroed;
+        __atomic_store_n(&chunk->acc, (uint16_t)(chunk->acc + cellSize), __ATOMIC_RELAXED);
+    }
+    if (!*zeroed) msHeapSetMark(result, 0);
+    chunk->free -= cellSize;
+    a->occupied += cellSize;
+    if (chunk->free < cellSize) msHeapRemoveSmall(a, chunk);
+    if (clearing && !*zeroed) msHeapZero(result, size);
+    return result;
+}
+
 void* msHeapAlloc(size_t size) {
+    if (__builtin_expect(size > MS_HEAP_SMALL_ROOM, 0)) return msHeapAllocBig(size);
     int zeroed;
-    return msHeapTake(size, &zeroed);
+    void* p = msHeapTakeSmall(size, &zeroed, 0);
+    if (__builtin_expect(p == NULL, 0)) return msHeapTakeSlow(size, NULL);
+    return p;
 }
 
 static __attribute__((noinline)) void* msHeapTakeTracked(size_t size, int* zeroed) {
-    return msHeapTake(size, zeroed);
+    if (__builtin_expect(size > MS_HEAP_SMALL_ROOM, 0)) return msHeapTakeBig(size, zeroed);
+    void* p = msHeapTakeSmall(size, zeroed, 0);
+    if (__builtin_expect(p == NULL, 0)) return msHeapTakeSlow(size, zeroed);
+    return p;
+}
+
+static __attribute__((noinline)) void* msHeapCallocSlow(size_t bytes) {
+    int zeroed;
+    void* p = bytes > MS_HEAP_SMALL_ROOM ? msHeapTakeBig(bytes, &zeroed) : msHeapTakeSlow(bytes, &zeroed);
+    if (!zeroed) msHeapZero(p, bytes);
+    return p;
 }
 
 void* msHeapCalloc(size_t count, size_t size) {
-    size_t bytes = msHeapProduct(count, size);
+    size_t bytes = (count | size) <= SIZE_MAX >> (sizeof(size_t) * 4) ? count * size : msHeapProduct(count, size);
+    if (__builtin_expect(bytes > MS_HEAP_SMALL_ROOM, 0)) return msHeapCallocSlow(bytes);
     int zeroed;
-    void* p = msHeapTakeTracked(bytes, &zeroed);
-    if (!zeroed) msHeapZero(p, bytes);
+    void* p = msHeapTakeSmall(bytes, &zeroed, 1);
+    if (__builtin_expect(p == NULL, 0)) return msHeapCallocSlow(bytes);
     return p;
 }
 
