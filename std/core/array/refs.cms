@@ -1,0 +1,315 @@
+// msRefArray and msClosureArray: `{ len, p }` over a payload of counted references (and over `{ fn, env }`
+// closures). Every element is a raw handle: what leaves the array is given up by the release of the family the
+// array's element type uses, which is how these routines differ, as the compiler names them per type.
+
+import { capOf, headerSize, setCap, prepareAdd, payloadFree, removeRange, makeGap, spliceStart } from "./payload";
+
+extern const capMask: int64 from "MS_CAP_MASK";
+extern struct msRefArray { len: int64; p: Ptr<void> | null; }
+extern struct msClosure { env: Ptr<void> | null; }
+extern struct msClosureArray { len: int64; p: Ptr<void> | null; }
+extern function msMemAlloc(size: int64): Ptr<void>;
+extern function msMemAlloc0(size: int64): Ptr<void>;
+extern function msMemFree(p: Ptr<void>): void;
+extern function memcpy(to: Ptr<void>, from: Readonly<Ptr<void>>, size: int64): Ptr<void>;
+extern function msIncRef(p: Ptr<void>): void;
+extern function msAtomicIncRef(p: Ptr<void>): void;
+extern function msIncrefRo(p: Ptr<void> | null): void;
+extern function msDecrefCyclic(p: Ptr<void> | null): void;
+extern function msDecrefAny(p: Ptr<void> | null): void;
+extern function msAtomicDecref(p: Ptr<void> | null): void;
+extern function msUnownedDecref(p: Ptr<void> | null): void;
+extern function msDecrefCyclicRo(p: Ptr<void> | null): void;
+extern function msUnownedDecrefRo(p: Ptr<void> | null): void;
+
+// How the elements of one array are released.
+export const cyclic = 0;
+const atomic = 1;
+const acyclic = 2;
+const unowned = 3;
+const cyclicRo = 4;
+const unownedRo = 5;
+
+@inline
+function release(kind: int32, p: Ptr<void> | null): void {
+	if (kind == cyclic) msDecrefCyclic(p);
+	else if (kind == atomic) msAtomicDecref(p);
+	else if (kind == acyclic) msDecrefAny(p);
+	else if (kind == unowned) msUnownedDecref(p);
+	else if (kind == cyclicRo) msDecrefCyclicRo(p);
+	else msUnownedDecrefRo(p);
+}
+
+@inline
+function slots(p: Ptr<void>): Ptr<Ptr<void> | null> {
+	return ((p as Ptr<uint8>) + headerSize()) as Ptr<Ptr<void> | null>;
+}
+
+@inline
+function words(p: Ptr<void>): Ptr<Ptr<void> | null> {
+	return p as Ptr<Ptr<void> | null>;
+}
+
+@inline
+function closures(p: Ptr<void>): Ptr<msClosure> {
+	return ((p as Ptr<uint8>) + headerSize()) as Ptr<msClosure>;
+}
+
+@inline
+function destroyAll(arr: Ptr<msRefArray>, kind: int32): void {
+	const p = arr.p;
+	const len = arr.len;
+	arr.p = null;
+	arr.len = 0;
+	if (p != null) {
+		const data = slots(p);
+		for (let i: int64 = 0; i < len; i++) release(kind, data[i]);
+		payloadFree(p);
+	}
+}
+
+// Empties the tail one slot at a time, so an element's release sees the array already shortened past it.
+@inline
+function setLenOf(arr: Ptr<msRefArray>, newLen: int64, kind: int32): void {
+	const to = newLen < 0 ? 0 : newLen;
+	const len = arr.len;
+	if (to > len) {
+		let p = arr.p;
+		if (p == null || (capOf(p) & capMask) < to) {
+			p = prepareAdd(len, p, to - len, 8);
+			arr.p = p;
+		}
+		const data = slots(p!);
+		for (let i = len; i < to; i++) data[i] = null;
+		arr.len = to;
+		return;
+	}
+	while (arr.len > to) {
+		const last = arr.len - 1;
+		arr.len = last;
+		const data = slots(arr.p!);
+		const evicted = data[last];
+		data[last] = null;
+		release(kind, evicted);
+	}
+}
+
+@inline
+function spliceOf(arr: Ptr<msRefArray>, start: int64, deleteCount: int64, kind: int32): void {
+	const len = arr.len;
+	const at = spliceStart(start, len);
+	if (arr.p == null || at >= len || deleteCount <= 0) return;
+	const count = deleteCount > len - at ? len - at : deleteCount;
+	const data = slots(arr.p);
+	for (let i = at; i < at + count; i++) release(kind, data[i]);
+	removeRange(data, len, at, count, 8);
+	arr.len = len - count;
+}
+
+// The removed elements are released after the array is whole again, as a release may run code that reads it.
+@inline
+function splice3Of(arr: Ptr<msRefArray>, start: int64, deleteCount: int64, item: Ptr<void> | null, kind: int32): void {
+	let len = arr.len;
+	let at = spliceStart(start, len);
+	let few: Ptr<void>[8] = [];
+	let removedLen: int64 = 0;
+	let heap: Ptr<void> | null = null;
+	if (deleteCount > 0 && arr.p != null && at < len) {
+		removedLen = deleteCount > len - at ? len - at : deleteCount;
+		if (removedLen > 8) heap = msMemAlloc(removedLen * 8);
+		memcpy(heap ?? (few as Ptr<void>), slots(arr.p) + at, removedLen * 8);
+		removeRange(slots(arr.p), len, at, removedLen, 8);
+		len -= removedLen;
+		arr.len = len;
+	}
+	let p = arr.p;
+	if (p == null || (capOf(p) & capMask) < len + 1) {
+		p = prepareAdd(len, p, 1, 8);
+		arr.p = p;
+	}
+	if (at > len) at = len;
+	const data = slots(p!);
+	makeGap(data, len, at, 8);
+	data[at] = item;
+	arr.len = len + 1;
+	const removed = words(heap ?? (few as Ptr<void>));
+	for (let i: int64 = 0; i < removedLen; i++) release(kind, removed[i]);
+	if (heap != null) msMemFree(heap);
+}
+
+@exportName("msAtomicRefArrayDestroy")
+export function atomicRefDestroy(arr: Ptr<msRefArray>): void {
+	destroyAll(arr, atomic);
+}
+
+@exportName("msAcyclicRefArrayDestroy")
+export function acyclicRefDestroy(arr: Ptr<msRefArray>): void {
+	destroyAll(arr, acyclic);
+}
+
+@exportName("msUnownedRefArrayDestroy")
+export function unownedRefDestroy(arr: Ptr<msRefArray>): void {
+	destroyAll(arr, unowned);
+}
+
+@exportName("msRoRefArrayDestroy")
+export function roRefDestroy(arr: Ptr<msRefArray>): void {
+	destroyAll(arr, cyclicRo);
+}
+
+@exportName("msUnownedRoRefArrayDestroy")
+export function unownedRoRefDestroy(arr: Ptr<msRefArray>): void {
+	destroyAll(arr, unownedRo);
+}
+
+@exportName("msRefArraySetLen")
+export function refSetLen(arr: Ptr<msRefArray>, newLen: int64): void {
+	setLenOf(arr, newLen, cyclic);
+}
+
+@exportName("msAtomicRefArraySetLen")
+export function atomicRefSetLen(arr: Ptr<msRefArray>, newLen: int64): void {
+	setLenOf(arr, newLen, atomic);
+}
+
+@exportName("msAcyclicRefArraySetLen")
+export function acyclicRefSetLen(arr: Ptr<msRefArray>, newLen: int64): void {
+	setLenOf(arr, newLen, acyclic);
+}
+
+@exportName("msUnownedRefArraySetLen")
+export function unownedRefSetLen(arr: Ptr<msRefArray>, newLen: int64): void {
+	setLenOf(arr, newLen, unowned);
+}
+
+@exportName("msRoRefArraySetLen")
+export function roRefSetLen(arr: Ptr<msRefArray>, newLen: int64): void {
+	setLenOf(arr, newLen, cyclicRo);
+}
+
+@exportName("msUnownedRoRefArraySetLen")
+export function unownedRoRefSetLen(arr: Ptr<msRefArray>, newLen: int64): void {
+	setLenOf(arr, newLen, unownedRo);
+}
+
+@exportName("msRefArraySplice")
+export function refSplice(arr: Ptr<msRefArray>, start: int64, deleteCount: int64): void {
+	spliceOf(arr, start, deleteCount, cyclic);
+}
+
+@exportName("msAtomicRefArraySplice")
+export function atomicRefSplice(arr: Ptr<msRefArray>, start: int64, deleteCount: int64): void {
+	spliceOf(arr, start, deleteCount, atomic);
+}
+
+@exportName("msRoRefArraySplice")
+export function roRefSplice(arr: Ptr<msRefArray>, start: int64, deleteCount: int64): void {
+	spliceOf(arr, start, deleteCount, cyclicRo);
+}
+
+// The item is a borrowed value, the caller keeps its own copy, so the array takes a count of its own.
+@exportName("msRefArraySplice3")
+export function refSplice3(arr: Ptr<msRefArray>, start: int64, deleteCount: int64, item: Ptr<void> | null): void {
+	if (item != null) msIncRef(item);
+	splice3Of(arr, start, deleteCount, item, cyclic);
+}
+
+@exportName("msAtomicRefArraySplice3")
+export function atomicRefSplice3(arr: Ptr<msRefArray>, start: int64, deleteCount: int64, item: Ptr<void> | null): void {
+	if (item != null) msAtomicIncRef(item);
+	splice3Of(arr, start, deleteCount, item, atomic);
+}
+
+@exportName("msAcyclicRefArraySplice3")
+export function acyclicRefSplice3(arr: Ptr<msRefArray>, start: int64, deleteCount: int64, item: Ptr<void> | null): void {
+	if (item != null) msIncRef(item);
+	splice3Of(arr, start, deleteCount, item, acyclic);
+}
+
+@exportName("msRoRefArraySplice3")
+export function roRefSplice3(arr: Ptr<msRefArray>, start: int64, deleteCount: int64, item: Ptr<void> | null): void {
+	msIncrefRo(item);
+	splice3Of(arr, start, deleteCount, item, cyclicRo);
+}
+
+// A closure's function pointer is untracked: only its environment is counted.
+@exportName("msClosureArrayDestroy")
+export function closureDestroy(arr: Ptr<msClosureArray>): void {
+	const p = arr.p;
+	const len = arr.len;
+	arr.p = null;
+	arr.len = 0;
+	if (p != null) {
+		const data = closures(p);
+		for (let i: int64 = 0; i < len; i++) {
+			if (data[i].env != null) msDecrefCyclic(data[i].env);
+		}
+		payloadFree(p);
+	}
+}
+
+@exportName("msRoClosureArrayDestroy")
+export function roClosureDestroy(arr: Ptr<msClosureArray>): void {
+	const p = arr.p;
+	const len = arr.len;
+	arr.p = null;
+	arr.len = 0;
+	if (p != null) {
+		const data = closures(p);
+		for (let i: int64 = 0; i < len; i++) msDecrefCyclicRo(data[i].env);
+		payloadFree(p);
+	}
+}
+
+// The caller already counted the environment if it needed to: the array takes ownership.
+@exportName("msClosureArrayPush")
+export function closurePush(arr: Ptr<msClosureArray>, value: msClosure): void {
+	const len = arr.len;
+	let p = arr.p;
+	if (p == null || (capOf(p) & capMask) < len + 1) {
+		p = prepareAdd(len, p, 1, sizeof(msClosure));
+		arr.p = p;
+	}
+	closures(p!)[len] = value;
+	arr.len = len + 1;
+}
+
+@exportName("msClosureArrayWasMoved")
+export function closureWasMoved(arr: Ptr<msClosureArray>): void {
+	arr.len = 0;
+	arr.p = null;
+}
+
+// The copy is built from a snapshot of `src` before `dest` is destroyed, so a self-assignment reads live memory.
+@inline
+function closureCopyOf(dest: Ptr<msClosureArray>, src: Readonly<Ptr<msClosureArray>>, ro: boolean): void {
+	const len = src.len;
+	let newp: Ptr<void> | null = null;
+	if (src.p != null) {
+		const from = (src.p as Readonly<Ptr<uint8>>) + headerSize();
+		const cap = ((src.p as Readonly<Ptr<int64>>)[0]) & capMask;
+		newp = msMemAlloc0(headerSize() + cap * sizeof(msClosure));
+		setCap(newp, cap);
+		const to = closures(newp);
+		memcpy(to, from, len * sizeof(msClosure));
+		for (let i: int64 = 0; i < len; i++) {
+			if (ro) msIncrefRo(to[i].env);
+			else if (to[i].env != null) msIncRef(to[i].env!);
+		}
+	}
+	let old: msClosureArray = dest[0];
+	dest.len = len;
+	dest.p = newp;
+	if (ro) roClosureDestroy(old as Ptr<msClosureArray>);
+	else closureDestroy(old as Ptr<msClosureArray>);
+}
+
+@exportName("msClosureArrayCopy")
+export function closureCopy(dest: Ptr<msClosureArray>, src: Readonly<Ptr<msClosureArray>>): void {
+	closureCopyOf(dest, src, false);
+}
+
+@exportName("msRoClosureArrayCopy")
+export function roClosureCopy(dest: Ptr<msClosureArray>, src: Readonly<Ptr<msClosureArray>>): void {
+	closureCopyOf(dest, src, true);
+}

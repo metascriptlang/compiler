@@ -1,0 +1,43 @@
+// msRefArrayDestroy: the destroy hook of an array of cyclic-capable references. Past the drop stack's room, an
+// element that can form a cycle is released as an edge of this array's payload, and the payload is freed after
+// the drop it deferred has run.
+
+import { payloadFree, headerSize } from "./payload";
+
+extern struct msTypeInfo { isCyclic: boolean; }
+extern struct msRefHeader { type: Ptr<msTypeInfo> | null; }
+extern struct msRefArray { len: int64; p: Ptr<void> | null; }
+extern function msHeader(p: Ptr<void>): Ptr<msRefHeader>;
+extern function msDecrefCyclic(p: Ptr<void> | null): void;
+extern function msDecrefCyclicEdge(owner: Ptr<void>, p: Ptr<void> | null): boolean;
+extern function msDropHasRoom(): boolean;
+extern function msDropDefer(owner: Ptr<void>, resume: CFunction<(owner: Ptr<void>, resume: int32) => void>, step: int32): void;
+
+function freePayloadAfterDrop(payload: Ptr<void>, resume: int32): void {
+	payloadFree(payload);
+}
+
+@exportName("msRefArrayDestroy")
+export function refDestroy(arr: Ptr<msRefArray>): void {
+	const p = arr.p;
+	const len = arr.len;
+	arr.p = null;
+	arr.len = 0;
+	if (p == null) return;
+	const data = ((p as Ptr<uint8>) + headerSize()) as Ptr<Ptr<void> | null>;
+	let pending = false;
+	if (msDropHasRoom()) {
+		for (let i: int64 = 0; i < len; i++) msDecrefCyclic(data[i]);
+	} else {
+		for (let i: int64 = 0; i < len; i++) {
+			const e = data[i];
+			if (e != null && msHeader(e).type != null && !msHeader(e).type!.isCyclic) msDecrefCyclic(e);
+			else if (msDecrefCyclicEdge(arr as Ptr<void>, e)) pending = true;
+		}
+	}
+	if (pending) {
+		msDropDefer(p, freePayloadAfterDrop, 0);
+		return;
+	}
+	payloadFree(p);
+}

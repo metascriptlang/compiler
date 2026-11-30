@@ -1,0 +1,266 @@
+// msNumberArray and msUint8Array: `{ len, p }` over a payload of doubles and of bytes. The layouts are
+// runtime/core/array.h. A mutator takes the array by its address and reads the payload through
+// pointers; a reader takes the array as a `Vec` view.
+
+import { capOf, headerSize, payloadNew, prepareAdd, payloadFree, removeRange, makeGap, spliceStart } from "./payload";
+
+extern const capMask: int64 from "MS_CAP_MASK";
+extern struct msNumberArray { len: int64; p: Ptr<void> | null; }
+extern struct msUint8Array { len: int64; p: Ptr<void> | null; }
+extern function raiseIndex(idx: int64, len: int64): never from "msRaiseIndexError";
+extern function memcpy(to: Ptr<void>, from: Readonly<Ptr<void>>, size: int64): Ptr<void>;
+extern function memmove(to: Ptr<void>, from: Readonly<Ptr<void>>, size: int64): Ptr<void>;
+
+@inline
+function doubles(p: Ptr<void>): Ptr<float64> {
+	return ((p as Ptr<uint8>) + headerSize()) as Ptr<float64>;
+}
+
+@inline
+function doublesShared(p: Readonly<Ptr<void>>): Readonly<Ptr<float64>> {
+	return ((p as Readonly<Ptr<uint8>>) + headerSize()) as Readonly<Ptr<float64>>;
+}
+
+@inline
+function bytes(p: Ptr<void>): Ptr<uint8> {
+	return (p as Ptr<uint8>) + headerSize();
+}
+
+@exportName("msNumberArrayDestroy")
+export function numberDestroy(arr: Ptr<msNumberArray>): void {
+	const p = arr.p;
+	if (p != null) {
+		payloadFree(p);
+		arr.p = null;
+	}
+	arr.len = 0;
+}
+
+@exportName("msNumberArrayPush")
+export function numberPush(arr: Ptr<msNumberArray>, value: number): void {
+	const len = arr.len;
+	let p = arr.p;
+	if (p == null || (capOf(p) & capMask) < len + 1) {
+		p = prepareAdd(len, p, 1, 8);
+		arr.p = p;
+	}
+	doubles(p!)[len] = value;
+	arr.len = len + 1;
+}
+
+@exportName("msNumberArrayPop")
+export function numberPop(arr: Ptr<msNumberArray>): number {
+	const len = arr.len;
+	if (len <= 0) raiseIndex(len - 1, len);
+	arr.len = len - 1;
+	return doubles(arr.p!)[len - 1];
+}
+
+@exportName("msNumberArrayShift")
+export function numberShift(arr: Ptr<msNumberArray>): number {
+	const len = arr.len;
+	if (len <= 0) return 0;
+	const data = doubles(arr.p!);
+	const first = data[0];
+	memmove(data, data + 1, (len - 1) * 8);
+	arr.len = len - 1;
+	return first;
+}
+
+@exportName("msNumberArrayAt")
+export function numberAt(arr: Ptr<msNumberArray>, idx: int64): number {
+	const len = arr.len;
+	const i = idx < 0 ? len + idx : idx;
+	if (i < 0 || i >= len) raiseIndex(idx, len);
+	return doubles(arr.p!)[i];
+}
+
+@exportName("msNumberArrayIndexOf")
+export function numberIndexOf(arr: Ptr<msNumberArray>, value: number, fromIndex: int64): int64 {
+	const p = arr.p;
+	if (p == null) return -1;
+	const len = arr.len;
+	const data = doubles(p);
+	let i = fromIndex < 0 ? len + fromIndex : fromIndex;
+	if (i < 0) i = 0;
+	while (i < len) {
+		if (data[i] == value) return i;
+		i++;
+	}
+	return -1;
+}
+
+@exportName("msNumberArrayIncludes")
+export function numberIncludes(arr: Ptr<msNumberArray>, value: number, fromIndex: int64): boolean {
+	return numberIndexOf(arr, value, fromIndex) >= 0;
+}
+
+@exportName("msNumberArrayCount")
+export function numberCount(arr: Ptr<msNumberArray>, value: number): int64 {
+	const p = arr.p;
+	if (p == null) return 0;
+	const data = doubles(p);
+	let count: int64 = 0;
+	for (let i: int64 = 0; i < arr.len; i++) {
+		if (data[i] == value) count++;
+	}
+	return count;
+}
+
+@exportName("msNumberArraySlice")
+export function numberSlice(arr: Ptr<msNumberArray>, start: int64, end: int64): msNumberArray {
+	const len = arr.len;
+	let from = start < 0 ? len + start : start;
+	let to = end < 0 ? len + end : end;
+	if (from < 0) from = 0;
+	if (to > len) to = len;
+	if (from >= to) return { len: 0, p: null };
+	const count = to - from;
+	const q = payloadNew(count, 8)!;
+	memcpy(doubles(q), doubles(arr.p!) + from, count * 8);
+	return { len: count, p: q };
+}
+
+@exportName("msNumberArrayConcat")
+export function numberConcat(a: Ptr<msNumberArray>, b: Readonly<Ptr<msNumberArray>>): msNumberArray {
+	const total = a.len + b.len;
+	if (total == 0) return { len: 0, p: null };
+	const q = payloadNew(total, 8)!;
+	if (a.len > 0 && a.p != null) memcpy(doubles(q), doubles(a.p), a.len * 8);
+	if (b.len > 0 && b.p != null) memcpy(doubles(q) + a.len, doublesShared(b.p), b.len * 8);
+	return { len: total, p: q };
+}
+
+@exportName("msNumberArrayReverse")
+export function numberReverse(arr: Ptr<msNumberArray>): void {
+	if (arr.len <= 1 || arr.p == null) return;
+	const data = doubles(arr.p);
+	let i: int64 = 0;
+	let j = arr.len - 1;
+	while (i < j) {
+		const t = data[i];
+		data[i] = data[j];
+		data[j] = t;
+		i++;
+		j--;
+	}
+}
+
+@exportName("msNumberArrayFill")
+export function numberFill(arr: Ptr<msNumberArray>, value: number): void {
+	if (arr.p == null) return;
+	const data = doubles(arr.p);
+	for (let i: int64 = 0; i < arr.len; i++) data[i] = value;
+}
+
+@exportName("msNumberArrayJoin")
+export function numberJoin(arr: Ptr<msNumberArray>, sep: string): string {
+	const len = arr.len;
+	if (len == 0) return "";
+	const data = doubles(arr.p!);
+	let out = `${data[0]}`;
+	for (let i: int64 = 1; i < len; i++) out += sep + `${data[i]}`;
+	return out;
+}
+
+@exportName("msNumberArraySetLen")
+export function numberSetLen(arr: Ptr<msNumberArray>, newLen: int64): void {
+	const len = arr.len;
+	if (newLen < len) {
+		arr.len = newLen < 0 ? 0 : newLen;
+	} else if (newLen > len) {
+		let p = arr.p;
+		if (p == null || (capOf(p) & capMask) < newLen) {
+			p = prepareAdd(len, p, newLen - len, 8);
+			arr.p = p;
+		}
+		const data = doubles(p!);
+		for (let i = len; i < newLen; i++) data[i] = 0;
+		arr.len = newLen;
+	}
+}
+
+@exportName("msNumberArrayCapacity")
+export function numberCapacity(arr: Ptr<msNumberArray>): int64 {
+	const p = arr.p;
+	return p == null ? 0 : capOf(p) & capMask;
+}
+
+@exportName("msNumberArraySplice")
+export function numberSplice(arr: Ptr<msNumberArray>, start: int64, deleteCount: int64): void {
+	const len = arr.len;
+	const at = spliceStart(start, len);
+	if (arr.p == null || at >= len || deleteCount <= 0) return;
+	const count = deleteCount > len - at ? len - at : deleteCount;
+	removeRange(doubles(arr.p), len, at, count, 8);
+	arr.len = len - count;
+}
+
+@exportName("msNumberArraySplice3")
+export function numberSplice3(arr: Ptr<msNumberArray>, start: int64, deleteCount: int64, item: number): void {
+	let len = arr.len;
+	let at = spliceStart(start, len);
+	if (deleteCount > 0 && arr.p != null && at < len) {
+		const count = deleteCount > len - at ? len - at : deleteCount;
+		removeRange(doubles(arr.p), len, at, count, 8);
+		len -= count;
+		arr.len = len;
+	}
+	let p = arr.p;
+	if (p == null || (capOf(p) & capMask) < len + 1) {
+		p = prepareAdd(len, p, 1, 8);
+		arr.p = p;
+	}
+	if (at > len) at = len;
+	const data = doubles(p!);
+	makeGap(data, len, at, 8);
+	data[at] = item;
+	arr.len = len + 1;
+}
+
+// A uint8 array's payload is binary-compatible with a string's, so its cap may carry the string flag bits.
+@exportName("msUint8ArrayDestroy")
+export function uint8Destroy(arr: Ptr<msUint8Array>): void {
+	const p = arr.p;
+	if (p != null) {
+		payloadFree(p);
+		arr.p = null;
+	}
+	arr.len = 0;
+}
+
+// The masked compare and the flag divert keep a byte view of a string from being written in place: its cap
+// would read as an astronomically large capacity and the store would land in static memory for a literal.
+@exportName("msUint8ArrayPush")
+export function uint8Push(arr: Ptr<msUint8Array>, value: uint8): void {
+	const len = arr.len;
+	let p = arr.p;
+	if (p == null || (capOf(p) & ~capMask) != 0 || (capOf(p) & capMask) < len + 1) {
+		p = prepareAdd(len, p, 1, 1);
+		arr.p = p;
+	}
+	bytes(p!)[len] = value;
+	arr.len = len + 1;
+}
+
+@exportName("msUint8ArraySplice3")
+export function uint8Splice3(arr: Ptr<msUint8Array>, start: int64, deleteCount: int64, item: uint8): void {
+	let len = arr.len;
+	let at = spliceStart(start, len);
+	if (deleteCount > 0 && arr.p != null && at < len) {
+		const count = deleteCount > len - at ? len - at : deleteCount;
+		removeRange(bytes(arr.p), len, at, count, 1);
+		len -= count;
+		arr.len = len;
+	}
+	let p = arr.p;
+	if (p == null || (capOf(p) & capMask) < len + 1) {
+		p = prepareAdd(len, p, 1, 1);
+		arr.p = p;
+	}
+	if (at > len) at = len;
+	const data = bytes(p!);
+	makeGap(data, len, at, 1);
+	data[at] = item;
+	arr.len = len + 1;
+}

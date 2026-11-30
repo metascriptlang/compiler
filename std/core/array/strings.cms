@@ -1,0 +1,260 @@
+// msStringArray: `{ len, p }` over a payload of `msString` handles. An element is moved between slots as the
+// plain two-word value it is, so `msString` is declared here as the C struct itself and the owning calls
+// (msStringDup, msStringDestroy) are the only ones that touch its buffer.
+
+import { capOf, headerSize, payloadNew, prepareAdd, payloadFree, removeRange, makeGap, spliceStart } from "./payload";
+
+extern const capMask: int64 from "MS_CAP_MASK";
+extern struct msString { len: int64; p: Ptr<void> | null; }
+extern struct msStringArray { len: int64; p: Ptr<void> | null; }
+extern function msStringDup(s: msString): msString;
+extern function dupShared(s: Readonly<msString>): msString from "msStringDup";
+extern function msStringDestroy(s: msString): void;
+extern function msStringEquals(a: msString, b: msString): boolean;
+extern function msStringCompare(a: msString, b: msString): int32;
+extern function msStringJoin(arr: Ptr<msStringArray>, sep: msString): msString;
+extern function raiseIndex(idx: int64, len: int64): never from "msRaiseIndexError";
+extern function memcpy(to: Ptr<void>, from: Readonly<Ptr<void>>, size: int64): Ptr<void>;
+extern function memmove(to: Ptr<void>, from: Readonly<Ptr<void>>, size: int64): Ptr<void>;
+
+const emptyString: msString = { len: 0, p: null };
+
+@inline
+function slots(p: Ptr<void>): Ptr<msString> {
+	return ((p as Ptr<uint8>) + headerSize()) as Ptr<msString>;
+}
+
+@inline
+function slotsShared(p: Readonly<Ptr<void>>): Readonly<Ptr<msString>> {
+	return ((p as Readonly<Ptr<uint8>>) + headerSize()) as Readonly<Ptr<msString>>;
+}
+
+@exportName("msStringArrayNew")
+export function stringNew(cap: int64): msStringArray {
+	return { len: 0, p: payloadNew(cap, sizeof(msString)) };
+}
+
+// Each element arrives already independently owned: the analyzer copies aliased occurrences and moves the
+// last-read ones, so the handle is taken as it is. A deep copy here would allocate a second buffer and orphan
+// the analyzer's owned element.
+@exportName("msStringArrayFromArr")
+export function stringFromArr(src: Readonly<Ptr<msString>>, count: int64): msStringArray {
+	if (count <= 0) return { len: 0, p: null };
+	const q = payloadNew(count, sizeof(msString))!;
+	memcpy(slots(q), src, count * sizeof(msString));
+	return { len: count, p: q };
+}
+
+@exportName("msStringArrayDestroy")
+export function stringDestroy(arr: Ptr<msStringArray>): void {
+	const p = arr.p;
+	if (p != null) {
+		const data = slots(p);
+		for (let i: int64 = 0; i < arr.len; i++) msStringDestroy(data[i]);
+		payloadFree(p);
+		arr.p = null;
+	}
+	arr.len = 0;
+}
+
+// The array takes ownership of `value`: the call site marks its source moved, so the handle is stored
+// without a copy.
+@exportName("msStringArrayPush")
+export function stringPush(arr: Ptr<msStringArray>, value: msString): void {
+	const len = arr.len;
+	let p = arr.p;
+	if (p == null || (capOf(p) & capMask) < len + 1) {
+		p = prepareAdd(len, p, 1, sizeof(msString));
+		arr.p = p;
+	}
+	slots(p!)[len] = value;
+	arr.len = len + 1;
+}
+
+@exportName("msStringArrayPop")
+export function stringPop(arr: Ptr<msStringArray>): msString {
+	const len = arr.len;
+	if (len <= 0) raiseIndex(len - 1, len);
+	arr.len = len - 1;
+	return slots(arr.p!)[len - 1];
+}
+
+@exportName("msStringArrayShift")
+export function stringShift(arr: Ptr<msStringArray>): msString {
+	const len = arr.len;
+	if (len <= 0) return emptyString;
+	const data = slots(arr.p!);
+	const first = data[0];
+	memmove(data, data + 1, (len - 1) * sizeof(msString));
+	arr.len = len - 1;
+	return first;
+}
+
+@exportName("msStringArrayIndexOf")
+export function stringIndexOf(arr: Ptr<msStringArray>, value: msString, fromIndex: int64): int64 {
+	const p = arr.p;
+	if (p == null) return -1;
+	const len = arr.len;
+	const data = slots(p);
+	let i = fromIndex < 0 ? len + fromIndex : fromIndex;
+	if (i < 0) i = 0;
+	while (i < len) {
+		if (msStringEquals(data[i], value)) return i;
+		i++;
+	}
+	return -1;
+}
+
+@exportName("msStringArrayLastIndexOf")
+export function stringLastIndexOf(arr: Ptr<msStringArray>, value: msString, fromIndex: int64): int64 {
+	const p = arr.p;
+	if (p == null) return -1;
+	const len = arr.len;
+	const data = slots(p);
+	let i = fromIndex < 0 ? len + fromIndex : fromIndex;
+	if (i >= len) i = len - 1;
+	while (i >= 0) {
+		if (msStringEquals(data[i], value)) return i;
+		i--;
+	}
+	return -1;
+}
+
+@exportName("msStringArrayIncludes")
+export function stringIncludes(arr: Ptr<msStringArray>, value: msString, fromIndex: int64): boolean {
+	return stringIndexOf(arr, value, fromIndex) >= 0;
+}
+
+@exportName("msStringArrayCount")
+export function stringCount(arr: Ptr<msStringArray>, value: msString): int64 {
+	const p = arr.p;
+	if (p == null) return 0;
+	const data = slots(p);
+	let count: int64 = 0;
+	for (let i: int64 = 0; i < arr.len; i++) {
+		if (msStringEquals(data[i], value)) count++;
+	}
+	return count;
+}
+
+// The result owns copies of its elements: sharing a buffer would let destroying either array free the other's.
+@exportName("msStringArraySlice")
+export function stringSlice(arr: Ptr<msStringArray>, start: int64, end: int64): msStringArray {
+	const len = arr.len;
+	let from = start < 0 ? len + start : start;
+	let to = end < 0 ? len + end : end;
+	if (from < 0) from = 0;
+	if (to > len) to = len;
+	if (from >= to) return { len: 0, p: null };
+	const count = to - from;
+	const q = payloadNew(count, sizeof(msString))!;
+	const dst = slots(q);
+	const src = slots(arr.p!);
+	for (let i: int64 = 0; i < count; i++) dst[i] = msStringDup(src[from + i]);
+	return { len: count, p: q };
+}
+
+@exportName("msStringArrayConcat")
+export function stringConcat(a: Ptr<msStringArray>, b: Readonly<Ptr<msStringArray>>): msStringArray {
+	const alen = a.len;
+	const blen = b.len;
+	const total = alen + blen;
+	if (total == 0) return { len: 0, p: null };
+	const q = payloadNew(total, sizeof(msString))!;
+	const dst = slots(q);
+	for (let i: int64 = 0; i < alen; i++) dst[i] = msStringDup(slots(a.p!)[i]);
+	for (let i: int64 = 0; i < blen; i++) dst[alen + i] = dupShared(slotsShared(b.p!)[i]);
+	return { len: total, p: q };
+}
+
+@exportName("msStringArrayReverse")
+export function stringReverse(arr: Ptr<msStringArray>): void {
+	if (arr.len <= 1 || arr.p == null) return;
+	const data = slots(arr.p);
+	let i: int64 = 0;
+	let j = arr.len - 1;
+	while (i < j) {
+		const t = data[i];
+		data[i] = data[j];
+		data[j] = t;
+		i++;
+		j--;
+	}
+}
+
+@exportName("msStringArrayFill")
+export function stringFill(arr: Ptr<msStringArray>, value: msString): void {
+	if (arr.p == null) return;
+	const data = slots(arr.p);
+	for (let i: int64 = 0; i < arr.len; i++) msStringDestroy(data[i]);
+	for (let i: int64 = 0; i < arr.len; i++) data[i] = msStringDup(value);
+}
+
+@exportName("msStringArrayJoin")
+export function stringJoin(arr: Ptr<msStringArray>, sep: msString): msString {
+	return msStringJoin(arr, sep);
+}
+
+@exportName("msStringArraySetLen")
+export function stringSetLen(arr: Ptr<msStringArray>, newLen: int64): void {
+	const len = arr.len;
+	if (newLen < len) {
+		const keep = newLen < 0 ? 0 : newLen;
+		const data = slots(arr.p!);
+		for (let i = keep; i < len; i++) msStringDestroy(data[i]);
+		arr.len = keep;
+	} else if (newLen > len) {
+		let p = arr.p;
+		if (p == null || (capOf(p) & capMask) < newLen) {
+			p = prepareAdd(len, p, newLen - len, sizeof(msString));
+			arr.p = p;
+		}
+		const data = slots(p!);
+		for (let i = len; i < newLen; i++) data[i] = emptyString;
+		arr.len = newLen;
+	}
+}
+
+@exportName("msStringArrayCapacity")
+export function stringCapacity(arr: Ptr<msStringArray>): int64 {
+	const p = arr.p;
+	return p == null ? 0 : capOf(p) & capMask;
+}
+
+@exportName("msStringArraySplice")
+export function stringSplice(arr: Ptr<msStringArray>, start: int64, deleteCount: int64): void {
+	const len = arr.len;
+	const at = spliceStart(start, len);
+	if (arr.p == null || at >= len || deleteCount <= 0) return;
+	const count = deleteCount > len - at ? len - at : deleteCount;
+	const data = slots(arr.p);
+	for (let i = at; i < at + count; i++) msStringDestroy(data[i]);
+	removeRange(data, len, at, count, sizeof(msString));
+	arr.len = len - count;
+}
+
+// The item is a borrowed value, the caller keeps its own copy, so the array stores one of its own.
+@exportName("msStringArraySplice3")
+export function stringSplice3(arr: Ptr<msStringArray>, start: int64, deleteCount: int64, item: msString): void {
+	const owned = msStringDup(item);
+	let len = arr.len;
+	let at = spliceStart(start, len);
+	if (deleteCount > 0 && arr.p != null && at < len) {
+		const count = deleteCount > len - at ? len - at : deleteCount;
+		const data = slots(arr.p);
+		for (let i = at; i < at + count; i++) msStringDestroy(data[i]);
+		removeRange(data, len, at, count, sizeof(msString));
+		len -= count;
+		arr.len = len;
+	}
+	let p = arr.p;
+	if (p == null || (capOf(p) & capMask) < len + 1) {
+		p = prepareAdd(len, p, 1, sizeof(msString));
+		arr.p = p;
+	}
+	if (at > len) at = len;
+	const data = slots(p!);
+	makeGap(data, len, at, sizeof(msString));
+	data[at] = owned;
+	arr.len = len + 1;
+}

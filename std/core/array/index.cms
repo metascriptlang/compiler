@@ -4,7 +4,6 @@
 
 @include("runtime/core/array.h");
 @include("runtime/core/bytesAlloc.h");
-@compile("runtime/core/array.c");
 
 // ===== Array<T> — Generic array type =====
 // Backed by per-element-type C arrays (monomorphized by the compiler).
@@ -22,6 +21,12 @@ export class Array<T> {
 }
 
 export { toString } from "./shared";
+import "./payload";
+import "./numbers";
+import "./strings";
+import "./refs";
+import "./refDestroy";
+import "./sorting";
 import { holdsArray, isPlainData } from "std/typetraits";
 import { spliceStart, spliceCount } from "./shared";
 import { utf8String } from "../string/bytes";

@@ -1,0 +1,33 @@
+// The sorts of number and string arrays: libc's qsort over the payload, the comparator the C array runtime used.
+
+import { headerSize } from "./payload";
+
+extern struct msString { len: int64; p: Ptr<void> | null; }
+extern struct msNumberArray { len: int64; p: Ptr<void> | null; }
+extern struct msStringArray { len: int64; p: Ptr<void> | null; }
+extern function msStringCompare(a: msString, b: msString): int32;
+extern function qsort(base: Ptr<void>, count: int64, size: int64, compare: CFunction<(a: Ptr<void>, b: Ptr<void>) => int32>): void;
+
+function compareNumbers(a: Ptr<void>, b: Ptr<void>): int32 {
+	const x = (a as Ptr<float64>)[0];
+	const y = (b as Ptr<float64>)[0];
+	if (x < y) return -1;
+	if (x > y) return 1;
+	return 0;
+}
+
+function compareStrings(a: Ptr<void>, b: Ptr<void>): int32 {
+	return msStringCompare((a as Ptr<msString>)[0], (b as Ptr<msString>)[0]);
+}
+
+@exportName("msNumberArraySort")
+export function numberSort(arr: Ptr<msNumberArray>): void {
+	if (arr.len <= 1 || arr.p == null) return;
+	qsort((arr.p as Ptr<uint8>) + headerSize(), arr.len, 8, compareNumbers);
+}
+
+@exportName("msStringArraySort")
+export function stringSort(arr: Ptr<msStringArray>): void {
+	if (arr.len <= 1 || arr.p == null) return;
+	qsort((arr.p as Ptr<uint8>) + headerSize(), arr.len, sizeof(msString), compareStrings);
+}

@@ -1,0 +1,234 @@
+// The array payload: `{ cap, data[] }`, the block behind every `{ len, p }` array.
+// Its C contract is runtime/core/array.h; the layout and the flag bits of `cap` are
+// runtime/core/stringRep.h.
+
+extern const capMask: int64 from "MS_CAP_MASK";
+extern const lenMax: int64 from "MS_LEN_MAX";
+extern struct msArrayPayloadBase { cap: int64; }
+
+extern function msMemAlloc(size: int64): Ptr<void>;
+extern function msMemAlloc0(size: int64): Ptr<void>;
+extern function msMemFree(p: Ptr<void>): void;
+extern function msMemCallocAligned(size: int64, align: int64): Ptr<void>;
+extern function msRealloc0(old: Ptr<void>, oldSize: int64, newSize: int64): Ptr<void>;
+export extern function payloadFree(p: Ptr<void>): void from "msArrayPayloadFree";
+extern function msArrayPayloadFreeAligned(p: Ptr<void>): void;
+extern function memcpy(to: Ptr<void>, from: Readonly<Ptr<void>>, size: int64): Ptr<void>;
+extern function memmove(to: Ptr<void>, from: Readonly<Ptr<void>>, size: int64): Ptr<void>;
+extern function memset(to: Ptr<void>, value: int32, size: int64): Ptr<void>;
+extern function raiseRange(value: int64, lo: int64, hi: int64): never from "msRaiseRangeError";
+extern function raiseOverflow(): never from "msRaiseOverflow";
+
+const int64Max: int64 = 9223372036854775807;
+
+@inline
+export function headerSize(): int64 {
+	return sizeof(msArrayPayloadBase);
+}
+
+@inline
+export function capOf(p: Ptr<void>): int64 {
+	return (p as Ptr<int64>)[0];
+}
+
+@inline
+function capOfShared(p: Readonly<Ptr<void>>): int64 {
+	return (p as Readonly<Ptr<int64>>)[0];
+}
+
+@inline
+export function setCap(p: Ptr<void>, cap: int64): void {
+	(p as Ptr<int64>)[0] = cap;
+}
+
+@inline
+function bytesAt(p: Ptr<void>, offset: int64): Ptr<uint8> {
+	return (p as Ptr<uint8>) + offset;
+}
+
+@inline
+function bytesAtShared(p: Readonly<Ptr<void>>, offset: int64): Readonly<Ptr<uint8>> {
+	return (p as Readonly<Ptr<uint8>>) + offset;
+}
+
+/** Growth: <= 0 -> 4, <= 32K -> x2, else x3/2 up to the longest array. */
+@inline
+export function resizeCap(old: int64): int64 {
+	if (old <= 0) return 4;
+	if (old <= 32767) return old * 2;
+	const grown = old + old / 2;
+	return grown < lenMax ? grown : lenMax;
+}
+
+// A count is a length: outside 0 .. lenMax is a range error, and a payload size that does not fit int64 is an
+// overflow, both before any allocation, so no array reports a length its block does not hold.
+export function payloadBytes(cap: int64, elemSize: int64): int64 {
+	if (cap < 0 || cap > lenMax) raiseRange(cap, 0, lenMax);
+	if (cap > 0 && elemSize > int64Max / cap) raiseOverflow();
+	const body = cap * elemSize;
+	if (body > int64Max - headerSize()) raiseOverflow();
+	return body + headerSize();
+}
+
+export function countAdd(len: int64, addLen: int64): int64 {
+	if (len > int64Max - addLen) raiseOverflow();
+	return len + addLen;
+}
+
+@exportName("msArrayPayloadNew")
+export function payloadNew(cap: int64, elemSize: int64): Ptr<void> | null {
+	if (cap == 0) return null;
+	const p = msMemAlloc0(payloadBytes(cap, elemSize));
+	setCap(p, cap);
+	return p;
+}
+
+@exportName("msArrayPayloadNewAligned")
+export function payloadNewAligned(cap: int64, elemSize: int64, elemAlign: int64): Ptr<void> | null {
+	if (cap == 0) return null;
+	const body = payloadBytes(cap, elemSize) - headerSize();
+	if (body > int64Max - elemAlign) raiseOverflow();
+	const p = msMemCallocAligned(body + elemAlign, elemAlign);
+	setCap(p, cap);
+	return p;
+}
+
+@exportName("msArrayPayloadNewUninit")
+export function payloadNewUninit(cap: int64, elemSize: int64): Ptr<void> | null {
+	if (cap == 0) return null;
+	const p = msMemAlloc(payloadBytes(cap, elemSize));
+	setCap(p, cap);
+	return p;
+}
+
+@exportName("msArrayPayloadDupAligned")
+export function payloadDupAligned(src: Readonly<Ptr<void>>, len: int64, elemSize: int64, elemAlign: int64): Ptr<void> | null {
+	const q = payloadNewAligned(capOfShared(src) & capMask, elemSize, elemAlign);
+	if (q == null) return null;
+	memcpy(bytesAt(q, elemAlign), bytesAtShared(src, elemAlign), len * elemSize);
+	return q;
+}
+
+@exportName("msArrayPrepareAddAligned")
+export function prepareAddAligned(len: int64, p: Ptr<void> | null, addLen: int64, elemSize: int64, elemAlign: int64): Ptr<void> | null {
+	if (addLen <= 0) return p;
+	if (p == null) return payloadNewAligned(countAdd(len, addLen), elemSize, elemAlign);
+	const oldCap = capOf(p) & capMask;
+	const needed = countAdd(len, addLen);
+	const owned = (capOf(p) & ~capMask) == 0;
+	if (needed <= oldCap && owned) return p;
+	let newCap = resizeCap(oldCap);
+	if (newCap < needed) newCap = needed;
+	const q = payloadNewAligned(newCap, elemSize, elemAlign);
+	if (q == null) return null;
+	memcpy(bytesAt(q, elemAlign), bytesAt(p, elemAlign), len * elemSize);
+	if (owned) msArrayPayloadFreeAligned(p);
+	return q;
+}
+
+@exportName("msArrayReserveAligned")
+export function reserveAligned(len: int64, p: Ptr<void> | null, cap: int64, elemSize: int64, elemAlign: int64): Ptr<void> | null {
+	if (p == null) return payloadNewAligned(cap, elemSize, elemAlign);
+	if (cap <= len) return p;
+	return prepareAddAligned(len, p, cap - len, elemSize, elemAlign);
+}
+
+// A payload whose cap carries string flag bits reached us through the byte-view bridge (a string literal is static
+// memory, a heap string may carry its ASCII cache bits). It is not uniquely owned: the live prefix is copied to a
+// fresh payload, the source is never reallocated or freed, and the stale cache bits go with the copy.
+function copyFlagged(len: int64, p: Ptr<void>, needed: int64, elemSize: int64): Ptr<void> {
+	const oldCap = capOf(p) & capMask;
+	let newCap = resizeCap(oldCap);
+	if (newCap < needed) newCap = needed;
+	const newSize = payloadBytes(newCap, elemSize);
+	const q = msMemAlloc(newSize);
+	const live = len * elemSize;
+	memcpy(bytesAt(q, headerSize()), bytesAt(p, headerSize()), live);
+	memset(bytesAt(q, headerSize() + live), 0, newSize - headerSize() - live);
+	setCap(q, newCap);
+	return q;
+}
+
+@noinline
+@exportName("msArrayPrepareAdd")
+export function prepareAdd(len: int64, p: Ptr<void> | null, addLen: int64, elemSize: int64): Ptr<void> | null {
+	if (addLen <= 0) return p;
+	if (p == null) return payloadNew(countAdd(len, addLen), elemSize);
+	if ((capOf(p) & ~capMask) != 0) return copyFlagged(len, p, countAdd(len, addLen), elemSize);
+	const oldCap = capOf(p);
+	const needed = countAdd(len, addLen);
+	if (needed <= oldCap) return p;
+	let newCap = resizeCap(oldCap);
+	if (newCap < needed) newCap = needed;
+	const oldSize = headerSize() + oldCap * elemSize;
+	const newSize = payloadBytes(newCap, elemSize);
+	const q = msRealloc0(p, oldSize, newSize);
+	setCap(q, newCap);
+	return q;
+}
+
+@exportName("msArrayFitCap")
+export function fitCap(len: int64, p: Ptr<void> | null, elemSize: int64): Ptr<void> | null {
+	if (p == null || (capOf(p) & ~capMask) != 0) return p;
+	const cap = capOf(p);
+	if (cap <= resizeCap(len)) return p;
+	if (len == 0) {
+		payloadFree(p);
+		return null;
+	}
+	const q = msRealloc0(p, payloadBytes(cap, elemSize), payloadBytes(len, elemSize));
+	setCap(q, len);
+	return q;
+}
+
+/** Capacity only: the length is unchanged and the slots past it are never read. */
+@exportName("msArrayReserve")
+export function reserve(len: int64, p: Ptr<void> | null, cap: int64, elemSize: int64): Ptr<void> | null {
+	if (p == null) return payloadNewUninit(cap, elemSize);
+	if (cap <= len) return p;
+	return prepareAdd(len, p, cap - len, elemSize);
+}
+
+@exportName("msArrayRotateBytes")
+export function rotateBytes(data: Ptr<uint8>, lo: int64, mid: int64, hi: int64, elemSize: int64): void {
+	const left = (mid - lo) * elemSize;
+	const right = (hi - mid) * elemSize;
+	const small = left < right ? left : right;
+	const base = data + lo * elemSize;
+	let few: uint8[256] = [];
+	const tmp = small <= 256 ? (few as Ptr<uint8>) : (msMemAlloc(small) as Ptr<uint8>);
+	if (left <= right) {
+		memcpy(tmp, base, left);
+		memmove(base, base + left, right);
+		memcpy(base + right, tmp, left);
+	} else {
+		memcpy(tmp, base + left, right);
+		memmove(base + right, base, left);
+		memcpy(base, tmp, right);
+	}
+	if (small > 256) msMemFree(tmp);
+}
+
+/** The index a splice starts at: a negative start counts from the end, and both ends clamp. */
+export function spliceStart(start: int64, len: int64): int64 {
+	if (start < 0) return start < -len ? 0 : start + len;
+	return start > len ? len : start;
+}
+
+/** Closes the gap left by removing `count` elements at `at` from the `len` elements at `data`. */
+export function removeRange(data: Ptr<void>, len: int64, at: int64, count: int64, elemSize: int64): void {
+	const remaining = len - at - count;
+	if (remaining > 0) {
+		const base = data as Ptr<uint8>;
+		memmove(base + at * elemSize, base + (at + count) * elemSize, remaining * elemSize);
+	}
+}
+
+/** Opens one slot at `at` in the `len` elements at `data`, which has room for it. */
+export function makeGap(data: Ptr<void>, len: int64, at: int64, elemSize: int64): void {
+	const tail = len - at;
+	if (tail > 0) {
+		const base = data as Ptr<uint8>;
+		memmove(base + (at + 1) * elemSize, base + at * elemSize, tail * elemSize);
+	}
+}
