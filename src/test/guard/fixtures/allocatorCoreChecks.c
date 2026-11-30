@@ -269,6 +269,8 @@ int32_t msAllocatorCoreChecks(void) {
 
 	phase = "calloc overflow";
 	if (!setjmp(oom)) { msHeapCalloc(SIZE_MAX, 2); abort(); }
+	phase = "calloc whose product wraps to a small size is refused";
+	if (!setjmp(oom)) { msHeapCalloc((size_t)1 << (sizeof(size_t) * 8 - 1), 2); CHECK(!"the product wrapped without a refusal"); }
 	phase = "allocation overflow";
 	if (!setjmp(oom)) { msHeapAlloc(SIZE_MAX); abort(); }
 	phase = "realloc overflow preserves original";
@@ -279,7 +281,7 @@ int32_t msAllocatorCoreChecks(void) {
 	checkBytes(p, 32, 0xb7);
 	phase = "bounded exhaustion";
 	if (!setjmp(oom)) { msHeapAlloc(sizeof(ram)); abort(); }
-	CHECK(fatals == 5);
+	CHECK(fatals == 6);
 	expectingOOM = 0;
 	msHeapFree(p);
 	msHeapFree(NULL);
