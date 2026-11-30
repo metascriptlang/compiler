@@ -549,8 +549,11 @@ test "emcc leaves LTO disabled when explicitly off" {
 }
 
 function acceptsFilePrefixMap(cc: string): boolean {
-	const name = basename(cc);
-	return isZigCC(cc) || isGnuGcc(cc) || name == "clang" || name == "clang.exe" || name.endsWith("-clang");
+	if (isZigCC(cc)) return true;
+	const words = splitCcFlags(cc);
+	const exe = words.ok && words.value.length > 0 ? words.value[0] : cc;
+	const name = basename(exe);
+	return isGnuGcc(exe) || name == "clang" || name == "clang.exe" || name.endsWith("-clang");
 }
 
 export function trimPrefixMapFlags(cc: string, projectRoot: string, supportRoot: string, packagesRoot: string): string[] {
@@ -2475,6 +2478,15 @@ test "an object key names a trimmed root by its token, so two checkouts of one t
 	assert a.join(" ") == "-O2 -ffile-prefix-map=. -ffile-prefix-map=msc";
 	assert a.join(" ") == b.join(" ");
 	assert keyedArgs(["-ffile-prefix-map=/work/a=pkg"]).join(" ") != keyedArgs(["-ffile-prefix-map=/work/a=."]).join(" ");
+}
+
+test "trim mode maps the roots for a compiler named by a command line, the prepared bundle's form" {
+	const prepared = "/home/u/.metascript/msc-toolchain/bin/clang --no-default-config --config=/home/u/.metascript/msc-toolchain/runtime/x86_64-linux-gnu.2.31.cfg";
+	assert trimPrefixMapFlags(prepared, "/work/app", "/opt/msc", "/cache/extracted").length == 3;
+	assert trimPrefixMapFlags("\"/home/my user/bin/clang\" --no-default-config", "/work/app", "", "").length == 1;
+	assert trimPrefixMapFlags("/usr/bin/x86_64-linux-gnu-gcc -pipe", "/work/app", "", "").length == 1;
+	assert trimPrefixMapFlags("/opt/bin/cl --nologo", "/work/app", "/opt/msc", "").length == 0;
+	assert trimPrefixMapFlags("/opt/bin/tool --config=/x/clang", "/work/app", "", "").length == 0;
 }
 
 test "trim mode adds no flag for a compiler that may not take it" {

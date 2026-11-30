@@ -2415,8 +2415,20 @@ export function writeLinkCache(oFiles: string[], externalInputs: string[], linkF
 
 // The linked-output store: an image linked from the same object contents, flags and toolchain
 // is restored from the shared step store instead of linked again, across trees and projects.
+export function linkFlagsKey(linkFlags: string): string {
+	return prefixMapsByToken(linkFlags.split(" ")).join(" ");
+}
+
+test "a link key names a trimmed root by its token, so two checkouts of one tree share it" {
+	const a = linkFlagsKey("-O0 -ffile-prefix-map=/work/a=. -ffile-prefix-map=/opt/msc-1=msc");
+	const b = linkFlagsKey("-O0 -ffile-prefix-map=/work/b/c=. -ffile-prefix-map=/opt/msc-2=msc");
+	assert a == "-O0 -ffile-prefix-map=. -ffile-prefix-map=msc";
+	assert a == b;
+	assert linkFlagsKey("-ffile-prefix-map=/work/a=pkg") != linkFlagsKey("-ffile-prefix-map=/work/a=.");
+}
+
 export function linkStoreKey(oFiles: string[], linkFlags: string, ccOption: number, ccBinary: string, mode: number, targetOs: string, appMode: string): string {
-	let key = `link1\n${platform}\n${targetOs}\n${mode}\n${appMode}\n${linkToolchainKey(ccOption, ccBinary)}\n${linkFlags}\n`;
+	let key = `link1\n${platform}\n${targetOs}\n${mode}\n${appMode}\n${linkToolchainKey(ccOption, ccBinary)}\n${linkFlagsKey(linkFlags)}\n`;
 	for (const path of oFiles) key = `${key}${hashFile(path)}\n`;
 	for (const token of linkFlags.split(" ")) {
 		if (token != "" && !token.startsWith("-") && exists(token) && !isDir(token)) key = `${key}${token}:${hashFile(token)}\n`;
