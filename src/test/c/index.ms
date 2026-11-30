@@ -6,6 +6,7 @@ import "./functions";
 import "./classes";
 import "./control";
 import "./strings";
+import "./stringRepPort";
 import "./expressions";
 import "./closures";
 import "./sendableClosureEnv";
