@@ -1330,6 +1330,10 @@ function refParamTarget(w: WriteEffects, c: WriteSummary, k: int32): Type | null
 	return params[k].symbolType!.kind == TypeKind.Span ? params[k].symbolType : params[k].symbolType!.typeReturn;
 }
 
+function takesRefParams(c: WriteSummary): boolean {
+	return c.kind == SummaryKind.Routine || c.kind == SummaryKind.Closure;
+}
+
 // Seen with no call to map them onto, the element stores a routine makes through its `ref` parameters write
 // elements of arrays of those parameters' types.
 function elementWritesOfType(w: WriteEffects, s: WriteSummary, c: WriteSummary): boolean {
@@ -1842,9 +1846,23 @@ class EffectPart {
 	unknown: boolean;
 }
 
+class ElementEffectPart {
+	arg: int32;
+	slots: string[];
+	refParamElementWrites: int32;
+	unknown: boolean;
+}
+
+class TypeElementPart {
+	param: int32;
+	slot: string;
+}
+
 class EdgePart {
 	callee: WriteSummary;
 	effects: EffectPart[];
+	elementEffects: ElementEffectPart[];
+	typeElements: TypeElementPart[];
 }
 
 class LocalPart {
@@ -1853,6 +1871,7 @@ class LocalPart {
 	callsOpenValue: boolean;
 	returnsFresh: boolean;
 	refParamWrites: int32;
+	refParamElementWrites: int32;
 	slots: string[];
 	edgeReads: Type[];
 	paramCalls: Symbol[];
@@ -1925,20 +1944,32 @@ function captureLocal(w: WriteEffects, rows: WriteRows, s: WriteSummary): void {
 	const edges: EdgePart[] = [];
 	for (const e of s.edges) {
 		const effects: EffectPart[] = [];
+		const elementEffects: ElementEffectPart[] = [];
+		const typeElements: TypeElementPart[] = [];
 		if (e.call != null && (s.kind == SummaryKind.Routine || s.kind == SummaryKind.Closure)) {
 			const args = (e.call.data as CallExprData).arguments;
 			for (let i = 0; i < args.length && i < 31; i += 1) {
 				const scratch = newSummary(SummaryKind.Routine, null, []);
 				writeTarget(w, scratch, args[i], params, false, null);
 				if (scratch.slots.length > 0 || scratch.refParamWrites != 0 || scratch.unknown) effects.push({ arg: i, slots: scratch.slots.map((x: string): string => x), refParamWrites: scratch.refParamWrites, unknown: scratch.unknown });
+				if (args[i] == null) continue;
+				const element = newSummary(SummaryKind.Routine, null, []);
+				elementWritesAt(w, element, args[i], params, takesRefParams(e.callee) ? refParamTarget(w, e.callee, i) : null);
+				if (element.slots.length > 0 || element.refParamElementWrites != 0 || element.unknown) elementEffects.push({ arg: i, slots: element.slots.map((x: string): string => x), refParamElementWrites: element.refParamElementWrites, unknown: element.unknown });
+			}
+		} else if (e.call == null && takesRefParams(e.callee)) {
+			for (let k = 0; k < 31; k += 1) {
+				const array = refParamTarget(w, e.callee, k);
+				if (array == null || !(!freesNothing(w, arrayElementType(array)) || isValueArray(array))) continue;
+				typeElements.push({ param: k, slot: heldSlot(w, ELEMENT_SLOT, array) });
 			}
 		}
-		edges.push({ callee: e.callee, effects });
+		edges.push({ callee: e.callee, effects, elementEffects, typeElements });
 	}
 	const reads: string[] = [];
 	for (const unit of s.reads) reads.push(unit);
 	rows.parts.push({
-		s, unknown: s.unknown, callsOpenValue: s.callsOpenValue, returnsFresh: s.returnsFresh, refParamWrites: s.refParamWrites, slots: s.slots.map((x: string): string => x), edgeReads: s.edgeReads.map((t: Type): Type => t),
+		s, unknown: s.unknown, callsOpenValue: s.callsOpenValue, returnsFresh: s.returnsFresh, refParamWrites: s.refParamWrites, refParamElementWrites: s.refParamElementWrites, slots: s.slots.map((x: string): string => x), edgeReads: s.edgeReads.map((t: Type): Type => t),
 		paramCalls: s.paramCalls.map((p: Symbol): Symbol => p), paramsAssigned: (() => { const out: Symbol[] = []; for (const p of s.paramsAssigned) out.push(p); return out; })(), reads, edges,
 	});
 }
@@ -2025,7 +2056,7 @@ function paramRowId(keys: WriteRowKeys, p: Symbol, unit: string): string {
 
 function partRows(w: WriteEffects, keys: WriteRowKeys, part: LocalPart, unit: string): string[] {
 	const k = keyIn(keys, part.s, unit);
-	const out: string[] = [`S\t${k}\t${part.unknown ? 1 : 0}${part.callsOpenValue ? 1 : 0}${part.returnsFresh ? 1 : 0}\t${part.refParamWrites}`];
+	const out: string[] = [`S\t${k}\t${part.unknown ? 1 : 0}${part.callsOpenValue ? 1 : 0}${part.returnsFresh ? 1 : 0}\t${part.refParamWrites}\t${part.refParamElementWrites}`];
 	for (const slot of part.slots) out.push(`W\t${k}\t${slotKey(w, slot)}`);
 	for (const t of part.edgeReads) out.push(`E\t${k}\t${lowerTypeKey(t)}`);
 	for (const p of part.paramCalls) out.push(`C\t${k}\t${paramRowId(keys, p, unit)}`);
@@ -2036,6 +2067,8 @@ function partRows(w: WriteEffects, keys: WriteRowKeys, part: LocalPart, unit: st
 		const callee = keyIn(keys, e.callee, unit);
 		out.push(`L\t${k}\t${callee}`);
 		for (const x of e.effects) out.push(`X\t${k}\t${callee}\t${x.arg}\t${x.refParamWrites}\t${x.unknown ? 1 : 0}\t${x.slots.map((slot: string): string => slotKey(w, slot)).join("\t")}`);
+		for (const x of e.elementEffects) out.push(`Y\t${k}\t${callee}\t${x.arg}\t${x.refParamElementWrites}\t${x.unknown ? 1 : 0}\t${x.slots.map((slot: string): string => slotKey(w, slot)).join("\t")}`);
+		for (const x of e.typeElements) out.push(`Z\t${k}\t${callee}\t${x.param}\t${slotKey(w, x.slot)}`);
 	}
 	return out;
 }
@@ -2076,6 +2109,7 @@ class RowSummary {
 	callsOpenValue: boolean;
 	returnsFresh: boolean;
 	refParamWrites: int32;
+	refParamElementWrites: int32;
 	slots: HashSet<string>;
 	edgeReads: HashSet<string>;
 	paramCalls: HashSet<string>;
@@ -2083,6 +2117,8 @@ class RowSummary {
 	reads: HashSet<string>;
 	callees: string[];
 	effects: HashMap<string, string[][]>;
+	elementEffects: HashMap<string, string[][]>;
+	typeElements: HashMap<string, string[][]>;
 }
 
 function addRow(set: HashSet<string>, value: string): void {
@@ -2094,7 +2130,7 @@ function settleWriteRows(lists: string[][]): HashMap<string, RowSummary> {
 	const of = (key: string): RowSummary => {
 		const known = all.get(key);
 		if (known != null) return known;
-		const made: RowSummary = { unknown: false, callsOpenValue: false, returnsFresh: false, refParamWrites: 0, slots: new HashSet<string>(), edgeReads: new HashSet<string>(), paramCalls: new HashSet<string>(), paramsAssigned: new HashSet<string>(), reads: new HashSet<string>(), callees: [], effects: new HashMap<string, string[][]>() };
+		const made: RowSummary = { unknown: false, callsOpenValue: false, returnsFresh: false, refParamWrites: 0, refParamElementWrites: 0, slots: new HashSet<string>(), edgeReads: new HashSet<string>(), paramCalls: new HashSet<string>(), paramsAssigned: new HashSet<string>(), reads: new HashSet<string>(), callees: [], effects: new HashMap<string, string[][]>(), elementEffects: new HashMap<string, string[][]>(), typeElements: new HashMap<string, string[][]>() };
 		all.set(key, made);
 		return made;
 	};
@@ -2108,6 +2144,7 @@ function settleWriteRows(lists: string[][]): HashMap<string, RowSummary> {
 					r.callsOpenValue = r.callsOpenValue || f[2].charAt(1) == "1";
 					r.returnsFresh = r.returnsFresh || f[2].charAt(2) == "1";
 					r.refParamWrites = r.refParamWrites | (parseInt(f[3]) as int32);
+					r.refParamElementWrites = r.refParamElementWrites | (parseInt(f[4]) as int32);
 				},
 				"W" => { addRow(r.slots, f[2]); },
 				"E" => { addRow(r.edgeReads, f[2]); },
@@ -2118,6 +2155,16 @@ function settleWriteRows(lists: string[][]): HashMap<string, RowSummary> {
 				"X" => {
 					const list = r.effects.get(f[2]);
 					if (list == null) r.effects.set(f[2], [f.slice(3)]);
+					else list.push(f.slice(3));
+				},
+				"Y" => {
+					const list = r.elementEffects.get(f[2]);
+					if (list == null) r.elementEffects.set(f[2], [f.slice(3)]);
+					else list.push(f.slice(3));
+				},
+				"Z" => {
+					const list = r.typeElements.get(f[2]);
+					if (list == null) r.typeElements.set(f[2], [f.slice(3)]);
 					else list.push(f.slice(3));
 				},
 				_ => { throw new Error(`internal: write rows: unknown row '${f[0]}'`); },
@@ -2172,6 +2219,21 @@ function absorbRow(r: RowSummary, key: string, c: RowSummary, calleeKey: string)
 			for (let i = 3; i < x.length; i += 1) if (x[i] != "" && !r.slots.has(x[i])) { r.slots.add(x[i]); changed = true; }
 		}
 	}
+	if (c.refParamElementWrites != 0 && carries) {
+		for (const x of r.elementEffects.get(calleeKey) ?? []) {
+			if ((c.refParamElementWrites & (1 << (parseInt(x[0]) as int32))) == 0) continue;
+			const bits = r.refParamElementWrites | (parseInt(x[1]) as int32);
+			if (bits != r.refParamElementWrites) { r.refParamElementWrites = bits; changed = true; }
+			if (x[2] == "1" && !r.unknown) { r.unknown = true; changed = true; }
+			for (let i = 3; i < x.length; i += 1) if (x[i] != "" && !r.slots.has(x[i])) { r.slots.add(x[i]); changed = true; }
+		}
+	}
+	if (c.refParamElementWrites != 0) {
+		for (const x of r.typeElements.get(calleeKey) ?? []) {
+			if ((c.refParamElementWrites & (1 << (parseInt(x[0]) as int32))) == 0) continue;
+			if (!r.slots.has(x[1])) { r.slots.add(x[1]); changed = true; }
+		}
+	}
 	return changed;
 }
 
@@ -2182,7 +2244,7 @@ function sortedText(set: HashSet<string>): string {
 }
 
 function rowSummaryText(r: RowSummary): string {
-	return `${r.unknown ? 1 : 0}${r.callsOpenValue ? 1 : 0}${r.returnsFresh ? 1 : 0}|${r.refParamWrites}|${sortedText(r.slots)}|${sortedText(r.edgeReads)}|${sortedText(r.paramCalls)}|${sortedText(r.reads)}`;
+	return `${r.unknown ? 1 : 0}${r.callsOpenValue ? 1 : 0}${r.returnsFresh ? 1 : 0}|${r.refParamWrites}|${r.refParamElementWrites}|${sortedText(r.slots)}|${sortedText(r.edgeReads)}|${sortedText(r.paramCalls)}|${sortedText(r.reads)}`;
 }
 
 function checkWriteRows(w: WriteEffects, rows: WriteRows): void {
@@ -2197,7 +2259,7 @@ function checkWriteRows(w: WriteEffects, rows: WriteRows): void {
 		const fromRows = settledRows.get(key);
 		if (fromRows == null) throw new Error(`internal: write rows give no summary for '${key}'`);
 		const trees: RowSummary = {
-			unknown: s.unknown, callsOpenValue: s.callsOpenValue, returnsFresh: s.returnsFresh, refParamWrites: s.refParamWrites, slots: new HashSet<string>(), edgeReads: new HashSet<string>(), paramCalls: new HashSet<string>(), paramsAssigned: new HashSet<string>(), reads: new HashSet<string>(), callees: [], effects: new HashMap<string, string[][]>(),
+			unknown: s.unknown, callsOpenValue: s.callsOpenValue, returnsFresh: s.returnsFresh, refParamWrites: s.refParamWrites, refParamElementWrites: s.refParamElementWrites, slots: new HashSet<string>(), edgeReads: new HashSet<string>(), paramCalls: new HashSet<string>(), paramsAssigned: new HashSet<string>(), reads: new HashSet<string>(), callees: [], effects: new HashMap<string, string[][]>(), elementEffects: new HashMap<string, string[][]>(), typeElements: new HashMap<string, string[][]>(),
 		};
 		for (const slot of s.slots) trees.slots.add(slotKey(w, slot));
 		for (const t of s.edgeReads) trees.edgeReads.add(lowerTypeKey(t));
