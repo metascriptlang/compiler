@@ -319,63 +319,6 @@ __attribute__((constructor)) static void msDsRegisterDump(void) { atexit(msDsDum
 MS_TLS_STORAGE msSlab msSlabTLS;
 MS_TLS_PUBLISH(msSlabTLS)
 
-#include <stdio.h>
-#if defined(MSOS_BARE)
-#elif defined(_WIN32)
-#include <windows.h>
-#else
-#include <pthread.h>
-#endif
-#if defined(__linux__) && !defined(MSOS_BARE)
-#include <sys/resource.h>
-#include <sys/syscall.h>
-#include <unistd.h>
-#endif
-
-void msDropBounds(msDropState* d) {
-	uintptr_t lo = 0;
-	uintptr_t hi = 0;
-#if defined(MSOS_BARE)
-#elif defined(__APPLE__)
-	pthread_t self = pthread_self();
-	hi = (uintptr_t)pthread_get_stackaddr_np(self);
-	lo = hi - (uintptr_t)pthread_get_stacksize_np(self);
-#elif defined(_WIN32)
-	ULONG_PTR low = 0;
-	ULONG_PTR high = 0;
-	GetCurrentThreadStackLimits(&low, &high);
-	lo = (uintptr_t)low;
-	hi = (uintptr_t)high;
-#elif defined(__linux__)
-	pthread_attr_t attr;
-	if (pthread_getattr_np(pthread_self(), &attr) == 0) {
-		void* addr = NULL;
-		size_t size = 0;
-		if (pthread_attr_getstack(&attr, &addr, &size) == 0) {
-			lo = (uintptr_t)addr;
-			hi = lo + size;
-		}
-		pthread_attr_destroy(&attr);
-	}
-	struct rlimit limit;
-	if (hi != 0 && getpid() == (pid_t)syscall(SYS_gettid) && getrlimit(RLIMIT_STACK, &limit) == 0
-		&& limit.rlim_cur != RLIM_INFINITY && hi - lo > (uintptr_t)limit.rlim_cur) {
-		lo = hi - (uintptr_t)limit.rlim_cur;
-	}
-#endif
-	uintptr_t size = hi > lo ? hi - lo : 0;
-	uintptr_t headroom = size / 8;
-	if (headroom < 64 * 1024) headroom = 64 * 1024;
-	if (headroom > 1024 * 1024) headroom = 1024 * 1024;
-	if (size <= 2 * headroom) {
-		d->floor = UINTPTR_MAX;
-		d->span = 1;
-		return;
-	}
-	d->floor = lo + headroom;
-	d->span = hi - d->floor;
-}
-
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
@@ -394,20 +337,6 @@ MS_TLS_PUBLISH(msFreedCyclicObjects)
 MS_TLS_STORAGE int32_t msOrcCollections = 0;
 MS_TLS_PUBLISH(msOrcCollections)
 #endif
-
-void msRootOwnerCheck(void* p, const char* site) {
-	int32_t idx = msHeader(p)->rootIdx;
-	if (idx < 0 || (idx < msRoots.len && msRoots.data[idx].ptr == p)) return;
-	msErrorf("msc: M1 owner violation at %s: cell %p has root entry %d outside the running executor's root set (len %d)\n",
-		site, p, idx, msRoots.len);
-	abort();
-}
-
-_Noreturn void msRootsLeaveUnmatched(void) {
-	msErrorf("msc: internal: msRootsLeaveActor without a matching msRootsEnterActor\n");
-	abort();
-}
-
 
 /* The collector (trial deletion, the cell sequences, the registry, disown and immortal) is std/core/system/drc/*.cms */
 

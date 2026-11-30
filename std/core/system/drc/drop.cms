@@ -9,7 +9,6 @@ when (!manual && !solana) {
 
 	@threadLocal extern let msSlabTLS: Slab;
 
-	extern function msDropBounds(d: Ptr<DropState>): void;
 	extern function msStackPointer(): UIntPtr;
 	extern function msDropDispose(slab: Ptr<Slab>, p: Ptr<void>): void;
 	extern function msMemFree(p: Ptr<void> | null): void;
@@ -22,6 +21,102 @@ when (!manual && !solana) {
 	extern function msDropSlotSetN(s: Ptr<DropSlot>, n: int64): void;
 	extern function msDropResize(d: Ptr<DropState>, cap: int32): void;
 	extern function msDropCallSlot(s: Ptr<DropSlot>, owner: Ptr<void>, resume: int32): void;
+
+
+	when (macos || ios) {
+		@include("pthread.h");
+		extern type PThread: uint64 from "pthread_t";
+		extern type CSize: uint64 from "size_t";
+		extern function pthread_self(): PThread;
+		extern function pthread_get_stackaddr_np(thread: PThread): Ptr<void>;
+		extern function pthread_get_stacksize_np(thread: PThread): CSize;
+
+		@checks(false)
+		function stackRange(ref lo: uint64, ref hi: uint64): void {
+			const self = pthread_self();
+			hi = pthread_get_stackaddr_np(self) as uint64;
+			lo = hi - (pthread_get_stacksize_np(self) as uint64);
+		}
+	}
+
+	when (windows) {
+		@include("windows.h");
+		extern type ULongPtr: uint64 from "ULONG_PTR";
+		extern function GetCurrentThreadStackLimits(ref low: ULongPtr, ref high: ULongPtr): void;
+
+		@checks(false)
+		function stackRange(ref lo: uint64, ref hi: uint64): void {
+			let low: ULongPtr = 0 as ULongPtr;
+			let high: ULongPtr = 0 as ULongPtr;
+			GetCurrentThreadStackLimits(low, high);
+			lo = low as uint64;
+			hi = high as uint64;
+		}
+	}
+
+	when (linux || android) {
+		@include("pthread.h");
+		@include("unistd.h");
+		@include("sys/resource.h");
+		@include("sys/syscall.h");
+		extern type PThread: uint64 from "pthread_t";
+		extern type CSize: uint64 from "size_t";
+		extern struct PthreadAttr from "pthread_attr_t" {}
+		extern struct RLimit from "struct rlimit" { rlim_cur: uint64; }
+		extern const RLIMIT_STACK: int32;
+		extern const RLIM_INFINITY: uint64;
+		extern const SYS_gettid: int64;
+		extern function pthread_self(): PThread;
+		extern function pthread_getattr_np(thread: PThread, ref attr: PthreadAttr): int32;
+		extern function pthread_attr_getstack(ref attr: PthreadAttr, ref addr: Ptr<void>, ref size: CSize): int32;
+		extern function pthread_attr_destroy(ref attr: PthreadAttr): int32;
+		extern function getpid(): int32;
+		extern function syscall(number: int64): int64;
+		extern function getrlimit(resource: int32, ref limit: RLimit): int32;
+
+		@checks(false)
+		function stackRange(ref lo: uint64, ref hi: uint64): void {
+			let attr: PthreadAttr = {};
+			if (pthread_getattr_np(pthread_self(), attr) == 0) {
+				let addr: Ptr<void> = (0 as uint64) as Ptr<void>;
+				let size: CSize = 0 as CSize;
+				if (pthread_attr_getstack(attr, addr, size) == 0) {
+					lo = addr as uint64;
+					hi = lo + (size as uint64);
+				}
+				pthread_attr_destroy(attr);
+			}
+			let limit: RLimit = {};
+			if (hi != 0 && (getpid() as int64) == syscall(SYS_gettid) && getrlimit(RLIMIT_STACK, limit) == 0
+				&& limit.rlim_cur != RLIM_INFINITY && hi - lo > limit.rlim_cur) {
+				lo = hi - limit.rlim_cur;
+			}
+		}
+	}
+
+	when (!macos && !ios && !windows && !linux && !android) {
+		@checks(false)
+		function stackRange(ref lo: uint64, ref hi: uint64): void {}
+	}
+
+	@exportName("msDropBounds")
+	@checks(false)
+	function dropBounds(d: Ptr<DropState>): void {
+		let lo: uint64 = 0;
+		let hi: uint64 = 0;
+		stackRange(lo, hi);
+		const size = hi > lo ? hi - lo : 0;
+		let headroom = size >> 3;
+		if (headroom < 65536) headroom = 65536;
+		if (headroom > 1048576) headroom = 1048576;
+		if (size <= 2 * headroom) {
+			d[0].floor = (~(0 as uint64)) as UIntPtr;
+			d[0].span = 1 as UIntPtr;
+			return;
+		}
+		d[0].floor = (lo + headroom) as UIntPtr;
+		d[0].span = (hi - (d[0].floor as uint64)) as UIntPtr;
+	}
 
 	const FRAME: uint64 = 1;
 	const CONT: uint64 = 2;
@@ -113,7 +208,7 @@ when (!manual && !solana) {
 		const s = msSlabTLS as Ptr<Slab>;
 		const d = s[0].drop as Ptr<DropState>;
 		if ((d[0].span as uint64) == 0) {
-			msDropBounds(d);
+			dropBounds(d);
 			if (hasRoom(d)) {
 				msDestroyDispatch(msHeader(p)[0].type, p);
 				msDropDispose(s, p);

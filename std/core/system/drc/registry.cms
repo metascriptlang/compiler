@@ -13,9 +13,26 @@ when (!manual && !solana) {
 	extern function msLedgerRootRegistered(): void;
 	extern function msRootGuardRegister(p: Ptr<void>): void;
 	extern function msRootGuardFree(p: Ptr<void>): void;
-	extern function msRootsLeaveUnmatched(): never;
+	extern function abort(): never;
+	extern function errorText(format: cstring): void from "msErrorf";
+	extern function errorOwner(format: cstring, site: cstring, cell: Ptr<void>, index: int32, length: int32): void from "msErrorf";
 	extern function msOrphanRootsAcquire(): void;
 	extern function msOrphanRootsRelease(): void;
+
+	@exportName("msRootOwnerCheck")
+	@checks(false)
+	function rootOwnerCheck(p: Ptr<void>, site: cstring): void {
+		const idx = msHeader(p)[0].rootIdx;
+		if (idx < 0 || (idx < msRoots.len && msRoots.data[idx].ptr == p)) return;
+		errorOwner("msc: M1 owner violation at %s: cell %p has root entry %d outside the running executor's root set (len %d)\n", site, p, idx, msRoots.len);
+		abort();
+	}
+
+	@exportName("msRootsLeaveUnmatched")
+	function rootsLeaveUnmatched(): void {
+		errorText("msc: internal: msRootsLeaveActor without a matching msRootsEnterActor\n");
+		abort();
+	}
 
 	@exportName("msCellSeqInit")
 	@checks(false)
@@ -105,7 +122,7 @@ when (!manual && !solana) {
 	@exportName("msRootsLeaveActor")
 	@checks(false)
 	function rootsLeaveActor(actorRoots: Ptr<CellSeq>): void {
-		if (actorRootsDepth <= 0) msRootsLeaveUnmatched();
+		if (actorRootsDepth <= 0) rootsLeaveUnmatched();
 		actorRootsDepth = actorRootsDepth - 1;
 		rootsSwap(actorRoots);
 	}
