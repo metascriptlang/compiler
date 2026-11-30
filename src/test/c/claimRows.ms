@@ -18,7 +18,6 @@ class Built {
 	log: string = "";
 	definesInit: string[] = [];
 	definesGet: string[] = [];
-	files: string = "";
 	rows: HashMap<string, string[]> = new HashMap<string, string[]>();
 }
 
@@ -36,14 +35,29 @@ function unitRows(kind: string, file: string): string[] {
 	return [];
 }
 
-function definedIn(module: string, stem: string): boolean {
+function emittedText(module: string): string {
 	for (const name of readDir(`${dir}/out/debug`)) {
 		if (!name.endsWith(`${module}Oms.c`) || name.startsWith("S")) continue;
 		const text = readFile(`${dir}/out/debug/${name}`);
-		if (!text.ok) continue;
-		for (const line of text.value.split("\n")) {
-			if (line.contains(stem) && line.endsWith(") {")) return true;
+		if (text.ok) return text.value;
+	}
+	for (const folder of readDir(`${dir}/reads`)) {
+		const base = `${dir}/reads/${folder.replace("/", "")}/rows.tsv.emit`;
+		const rows = readFile(base);
+		if (!rows.ok) continue;
+		for (const line of rows.value.split("\n")) {
+			const f = line.split("\t");
+			if (f.length < 3 || !f[0].endsWith(`/${module}.ms`)) continue;
+			const text = readFile(`${base}.${f[2]}.txt`);
+			if (text.ok) return text.value;
 		}
+	}
+	return "";
+}
+
+function definedIn(module: string, stem: string): boolean {
+	for (const line of emittedText(module).split("\n")) {
+		if (line.contains(stem) && line.endsWith(") {")) return true;
 	}
 	return false;
 }
@@ -62,18 +76,19 @@ function build(users: string[], imports: string[]): Built {
 	writeFile(`${dir}/main.ms`, main);
 	env.set("MSC_LOWER_READS", `${dir}/reads`);
 	env.set("MSC_LOWER_READS_TREES", "/claimRows/");
+	env.set("MSC_LOWER_READS_CODE", "/claimRows/");
 	env.set("MSC_NO_GLOBAL_CACHE", "1");
 	env.set("MSC_CACHE_DIR", `${dir}/cache`);
 	const built = execFileResult(msc, ["build", "--force", `${dir}/main.ms`, "--emit=c", "--output=prog"], dir);
 	env.set("MSC_LOWER_READS", "");
 	env.set("MSC_LOWER_READS_TREES", "");
+	env.set("MSC_LOWER_READS_CODE", "");
 	env.set("MSC_NO_GLOBAL_CACHE", "");
 	env.set("MSC_CACHE_DIR", "");
 	const result = new Built();
 	result.ok = built.exitCode == 0;
 	result.log = `${built.output}${built.errorOutput}`;
 	if (!result.ok) return result;
-	result.files = readDir(`${dir}/out/debug`).filter((name: string): boolean => !name.startsWith("S")).join(",");
 	for (const user of users) {
 		if (definedIn(user, "_init(")) result.definesInit.push(user);
 		if (definedIn(user, "Box_get_")) result.definesGet.push(user);
@@ -86,7 +101,7 @@ test "a constructor two importers both use is defined by the smaller module whic
 	const forward = build(["m1", "m2"], ["m1", "m2"]);
 	const backward = build(["m1", "m2"], ["m2", "m1"]);
 	assert forward.ok && backward.ok, `both builds link: ${forward.log.substring(0, 300)} ## ${backward.log.substring(0, 300)}`;
-	assert forward.definesInit.join(",") == "m1", `defined by m1 when m1 is imported first: ${forward.definesInit.join(",")} in ${forward.files}`;
+	assert forward.definesInit.join(",") == "m1", `defined by m1 when m1 is imported first: ${forward.definesInit.join(",")}`;
 	assert backward.definesInit.join(",") == "m1", `defined by m1 when m2 is imported first: ${backward.definesInit.join(",")}`;
 }
 
