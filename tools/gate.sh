@@ -2454,7 +2454,7 @@ std/crypto/sha256.ms|build corpus fmt hcr solana suite tests wasmmix
 std/crypto/pure/sha512.ms|build corpus crypto fmt hcr solana suite tests wasmmix
 src/test/crypto/suite.sh|build crypto suite tests
 runtime/manual.h|boundary build corpus guard hcr san solana suite tests wasmmix
-runtime/solana/host.c|boundary build corpus guard hcr solana suite tests wasmmix
+std/solana/hostMemory.cms|build corpus guard hcr solana suite tests wasmmix
 std/solana/core.ms|build corpus fmt guard hcr solana suite tests wasmmix
 std/solana/test.ms|build corpus fmt guard hcr solana suite tests wasmmix
 runtime/solana/solana.h|boundary build corpus guard hcr solana suite tests wasmmix
