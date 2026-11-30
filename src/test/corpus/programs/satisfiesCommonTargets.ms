@@ -14,6 +14,7 @@
 // @stdout: /
 // @stdout: 3 x
 // @stdout: off b
+// @stdout: 6 5 7 x
 // note: a fresh `{…} satisfies Config` into a writable `Config` slot (declaration, argument, return) takes a written `mode`; the targets `satisfies` meets most often, each accepted by tsc 5.9.2 and printing node's line: a Record over literal keys and over `string` (the literal keeps its own keys), an array of objects, arrow parameters typed from an object type and from a mapped type, a tuple, a literal and a function, an arrow's returned literal, a nested satisfies, an operand that is a call or a name, `satisfies never` after an if chain that leaves nothing, and, wider than TypeScript, a class target and an array literal that keep `Sw` and `Kind[]`, so the value reaches a writable `Sw` and a `Kind[]` slot.
 type Colors = "red" | "green" | "blue";
 const palette = { red: "r", green: "#00ff00", blue: "b" } satisfies Record<Colors, string>;
@@ -93,3 +94,10 @@ const ks = ["a", "b"] satisfies Kind[];
 const ws: Kind[] = ks;
 ws[0] = "b";
 console.log(sw.mode, ks[0]);
+
+const table = { a: 1, b: 2, c: 3 } satisfies Record<"a" | "b" | "c", number>;
+interface Opt { id: number; label?: string }
+class Stamped { n: number = 7; m: number; }
+const opt = { id: 5 } satisfies Opt;
+const stamped = { m: 1 } satisfies Stamped;
+console.log(table.a + table.b + table.c, opt.id, stamped.n, opt.label ?? "x");
