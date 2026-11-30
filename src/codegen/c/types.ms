@@ -985,8 +985,21 @@ export function emitSymKey(g: CGen, sym: Readonly<Symbol> | null): string {
 
 export function emitSymKeyIn(roots: Readonly<ModuleNameRoots>, sym: Readonly<Symbol> | null): string {
 	if (sym == null) return "-";
-	if (hasSymbolKey(sym)) return symbolKeyIn(roots, sym);
+	if (hasSymbolKey(sym)) return instanceSymKeyIn(roots, sym);
 	return `L:${sym.symbolKind as number}:${sym.name}:${sym.disamb}:${sym.symFlags.toItems().join(",")}:${sym.symbolType == null ? "-" : typeKeyIn(roots, sym.symbolType)}`;
+}
+
+// The instances of one generic share `name.0.module`; an instance's key adds the key of its own type, whose arguments tell it from the others.
+function instanceSymKeyIn(roots: Readonly<ModuleNameRoots>, sym: Readonly<Symbol>): string {
+	const base = symbolKeyIn(roots, sym);
+	if (sym.instantiatedFrom == null || sym.symbolType == null) return base;
+	let inst = "?";
+	try {
+		inst = typeKeyIn(roots, sym.symbolType);
+	} catch (e) {
+		inst = "?";
+	}
+	return `${base}@${inst}`;
 }
 
 // The facts of a symbol another module declares that its uses read (a local of an @inline body copied into several modules is no fact of another module, and emission writes its native name while other modules copy the same body): the bits the analysis wrote on it, its native and export names, its flags, its type and its constructor routine.
