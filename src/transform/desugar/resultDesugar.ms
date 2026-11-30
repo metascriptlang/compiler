@@ -26,7 +26,7 @@ import { widenVariantToUnion } from "../../checker/fit";
 import { TransformContext, freshTempSym, mintingChecker } from "../context";
 import { walkNode, walkExpandBlocksHooked, containsExprKind } from "../walker";
 import { hoistStmtValue } from "../blockExpand";
-import { hoistGuarded, lowerGuardedTernary, expandConditionStmt, KindHoister } from "../lowering/guardedLower";
+import { hoistGuarded, lowerGuardedTernary, expandConditionStmt, KindHoister, returnArrowBodyHolding } from "../lowering/guardedLower";
 import { frameReach } from "../lowering/operandOrder";
 import {
 	makeIdentResolved, makeVarDecl, makeBlock, makeCallResolved,
@@ -65,6 +65,7 @@ interface TryRun {
 }
 
 function onFnEntry(node: Node, run: TryRun): void {
+	returnArrowBodyHolding(node, NodeKind.TryExpr);
 	run.fnRetTypeStack.push(run.enclosingFnRetType);
 	run.enclosingFnRetType = node.nodeType != null ? node.nodeType.typeReturn : null;
 }

@@ -6,7 +6,7 @@
 // An operand written left of the hoisted kind is evaluated first (operandOrder).
 // A loop condition becomes `while (true) { <hoisted>; if (!cond) break; body }`.
 
-import { Node, NodeKind, DeclKind, TypeKind, Symbol, SourceLocation, WhileStmtData, DoWhileStmtData, ForStmtData, SwitchStmtData, AssertStmtData, IfStmtData, VariableDeclData, ExprStmtData, BinaryExprData, ConditionalExprData } from "../../ast/node";
+import { Node, NodeKind, DeclKind, TypeKind, Symbol, SourceLocation, WhileStmtData, DoWhileStmtData, ForStmtData, SwitchStmtData, AssertStmtData, IfStmtData, VariableDeclData, ExprStmtData, BinaryExprData, ConditionalExprData, ArrowFunctionData } from "../../ast/node";
 import { TransformContext, freshTempSym } from "../context";
 import { containsExprKind, mapExprChildren } from "../walker";
 import { isEagerAssignOp } from "../../ast/operators";
@@ -14,9 +14,18 @@ import { lowerForStmt } from "./forLoopLower";
 import { moveDoWhileTestIntoBody, moveWhileTestIntoBody } from "./jumpRetarget";
 import { Spiller, lowerOperandList, lowerAssign } from "./operandOrder";
 import { lowerShortCircuitExpr } from "./conditionalExprLower";
-import { makeIdentResolved, makeBlock, makeVarDecl, makeExprStmt, makeNull, makeIf, makeAssign } from "../util";
+import { makeIdentResolved, makeBlock, makeVarDecl, makeExprStmt, makeNull, makeIf, makeAssign, makeReturn } from "../util";
 
 export type KindHoister = (node: Node, hoisted: Node[], ctx: TransformContext) => Node;
+
+// An arrow whose expression body holds `kind` takes the block body it means, `{ return body; }`,
+// so what is hoisted out of the body has a statement list to run in.
+export function returnArrowBodyHolding(fn: Node, kind: NodeKind): void {
+	if (fn.kind != NodeKind.ArrowFunction) return;
+	const d = fn.data as ArrowFunctionData;
+	if (d.arrowBody.kind == NodeKind.BlockStmt || !containsExprKind(d.arrowBody, kind)) return;
+	d.arrowBody = makeBlock([makeReturn(d.arrowBody, d.arrowBody.location)], d.arrowBody.location);
+}
 
 export function hoistGuarded(expr: Node, kind: NodeKind, hoistKind: KindHoister, hoisted: Node[], ctx: TransformContext): Node {
 	if (!containsExprKind(expr, kind)) return expr;

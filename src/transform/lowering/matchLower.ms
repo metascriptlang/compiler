@@ -13,10 +13,10 @@
 // Or-patterns [p1, p2] → $m === p1 || $m === p2
 // Binding patterns (identifier) → const name = $m; prepended to body
 
-import { Node, NodeKind, DeclKind, TypeKind, SourceLocation, BlockStmtData, MatchStmtData, MatchExprData, MatchCaseData, MemberExprData, VariableDeclData, ReturnStmtData, ExprStmtData, IfStmtData, IdentifierData, NumberLiteralData, ArrowFunctionData, StringLiteralData, Type, Symbol, SymbolKind, isEmptyBlock } from "../../ast/node";
+import { Node, NodeKind, DeclKind, TypeKind, SourceLocation, BlockStmtData, MatchStmtData, MatchExprData, MatchCaseData, MemberExprData, VariableDeclData, ReturnStmtData, ExprStmtData, IfStmtData, IdentifierData, NumberLiteralData, StringLiteralData, Type, Symbol, SymbolKind, isEmptyBlock } from "../../ast/node";
 import { TransformContext, freshTempSym, reportTransformError } from "../context";
 import { walkExpandBlocksHooked, containsExprKind } from "../walker";
-import { hoistGuarded, expandConditionStmt } from "./guardedLower";
+import { hoistGuarded, expandConditionStmt, returnArrowBodyHolding } from "./guardedLower";
 import { frameReach } from "./operandOrder";
 import {
 	makeIdentResolved, makeTypedIdentResolved, makeBlock, makeVarDecl, makeExprStmt,
@@ -64,16 +64,9 @@ function hoistMatchExpr(node: Node, hoisted: Node[], ctx: TransformContext): Nod
 export function lowerMatch(program: Node, ctx: TransformContext): Node {
 	const outer = ctx.frameReach;
 	ctx.frameReach = frameReach(program, NodeKind.MatchExpr);
-	walkExpandBlocksHooked(program, expandMatchStmt, ctx, returnArrowBodyMatch, null);
+	walkExpandBlocksHooked(program, expandMatchStmt, ctx, (fn: Node): void => returnArrowBodyHolding(fn, NodeKind.MatchExpr), null);
 	ctx.frameReach = outer;
 	return program;
-}
-
-function returnArrowBodyMatch(fn: Node): void {
-	if (fn.kind != NodeKind.ArrowFunction) return;
-	const d = fn.data as ArrowFunctionData;
-	if (d.arrowBody.kind == NodeKind.BlockStmt || !containsExprKind(d.arrowBody, NodeKind.MatchExpr)) return;
-	d.arrowBody = makeBlock([makeReturn(d.arrowBody, d.arrowBody.location)], d.arrowBody.location);
 }
 
 function expandMatchStmt(stmt: Node, ctx: TransformContext): Node[] {
