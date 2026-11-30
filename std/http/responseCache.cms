@@ -15,10 +15,15 @@ extern function commitText(this s: string, n: int64): void from "&msStrCommit";
 
 const DAYS = "SunMonTueWedThuFriSat";
 const MONTHS = "JanFebMarAprMayJunJulAugSepOctNovDec";
-const DATE_LINE_LENGTH = 37;
+when (macos || ios) {
+	const YEAR_DIGITS_MIN = 4;
+} else {
+	const YEAR_DIGITS_MIN = 1;
+}
 
 struct DateLine {
-	bytes: uint8[48];
+	bytes: uint8[64];
+	length: int64;
 	second: int64;
 }
 
@@ -33,9 +38,27 @@ function putName(at: Ptr<uint8>, names: string, index: int64): void {
 	copyBytes(at, (names.asBytes() as Readonly<Ptr<uint8>>) + index * 3, 3);
 }
 
+// The year as C's %Y writes it: a minus sign for a negative year, then the digits, at least YEAR_DIGITS_MIN of them.
+function putYear(at: Ptr<uint8>, year: int64): int64 {
+	let n: int64 = 0;
+	if (year < 0) {
+		at[0] = 45;
+		n = 1;
+	}
+	let magnitude = year < 0 ? -year : year;
+	let digits: int64 = 1;
+	for (let rest = magnitude / 10; rest > 0; rest /= 10) digits++;
+	if (digits < YEAR_DIGITS_MIN) digits = YEAR_DIGITS_MIN;
+	for (let i = digits - 1; i >= 0; i--) {
+		at[n + i] = (48 + magnitude % 10) as uint8;
+		magnitude /= 10;
+	}
+	return n + digits;
+}
+
 // "Date: Sun, 06 Nov 1994 08:49:37 GMT\r\n" for the instant `seconds` after the epoch: the IMF-fixdate of RFC 9110
-// 5.6.7, whose day and month names are English whatever the process locale. Years 0000 to 9999 only.
-function writeDateLine(at: Ptr<uint8>, seconds: int64): void {
+// 5.6.7, whose day and month names are English whatever the process locale. Returns the length written.
+function writeDateLine(at: Ptr<uint8>, seconds: int64): int64 {
 	let days = seconds / 86400;
 	let rest = seconds % 86400;
 	if (rest < 0) {
@@ -51,7 +74,6 @@ function writeDateLine(at: Ptr<uint8>, seconds: int64): void {
 	const day = dayOfYear - (153 * monthIndex + 2) / 5 + 1;
 	const month = monthIndex < 10 ? monthIndex + 3 : monthIndex - 9;
 	const year = yearOfEra + era * 400 + (month <= 2 ? 1 : 0);
-	if (year < 0 || year > 9999) throw new Error(`std/http: the Date header cannot name the year ${year}`);
 	const weekday = (days % 7 + 11) % 7;
 	copyBytes(at, "Date: ".asBytes() as Readonly<Ptr<uint8>>, 6);
 	putName(at + 6, DAYS, weekday);
@@ -61,25 +83,25 @@ function writeDateLine(at: Ptr<uint8>, seconds: int64): void {
 	at[13] = 32;
 	putName(at + 14, MONTHS, month - 1);
 	at[17] = 32;
-	put2(at + 18, year / 100);
-	put2(at + 20, year % 100);
-	at[22] = 32;
-	put2(at + 23, rest / 3600);
-	at[25] = 58;
-	put2(at + 26, rest / 60 % 60);
-	at[28] = 58;
-	put2(at + 29, rest % 60);
-	copyBytes(at + 31, " GMT\r\n".asBytes() as Readonly<Ptr<uint8>>, 6);
+	let n = 18 + putYear(at + 18, year);
+	at[n] = 32;
+	put2(at + n + 1, rest / 3600);
+	at[n + 3] = 58;
+	put2(at + n + 4, rest / 60 % 60);
+	at[n + 6] = 58;
+	put2(at + n + 7, rest % 60);
+	copyBytes(at + n + 9, " GMT\r\n".asBytes() as Readonly<Ptr<uint8>>, 6);
+	return n + 15;
 }
 
 function appendDateLineAt(ref out: string, now: int64): void {
 	const line = (dateLine.bytes as Span<uint8>) as Ptr<uint8>;
-	if (now != dateLine.second || dateLine.second == 0) {
-		writeDateLine(line, now);
+	if (now != dateLine.second || dateLine.length == 0) {
+		dateLine.length = writeDateLine(line, now);
 		dateLine.second = now;
 	}
-	copyBytes(out.reserveText(DATE_LINE_LENGTH), line, DATE_LINE_LENGTH);
-	out.commitText(DATE_LINE_LENGTH);
+	copyBytes(out.reserveText(dateLine.length), line, dateLine.length as uint64);
+	out.commitText(dateLine.length);
 }
 
 // Appends the "Date: ...\r\n" header line of the current second to `out`.
@@ -160,6 +182,20 @@ test "the Date line names an instant as an IMF-fixdate, leap days and the ends o
 	assert dateLineAt(1700000000) == "Date: Tue, 14 Nov 2023 22:13:20 GMT\r\n";
 	assert dateLineAt(-1) == "Date: Wed, 31 Dec 1969 23:59:59 GMT\r\n";
 	assert dateLineAt(253402300799) == "Date: Fri, 31 Dec 9999 23:59:59 GMT\r\n";
+}
+
+test "the Date line writes a year below 1000 as the platform's %Y does: padded to four digits on macOS, bare on glibc" {
+	when (macos || ios) {
+		assert dateLineAt(-62135596800) == "Date: Mon, 01 Jan 0001 00:00:00 GMT\r\n";
+	} else {
+		assert dateLineAt(-62135596800) == "Date: Mon, 01 Jan 1 00:00:00 GMT\r\n";
+	}
+	assert dateLineAt(-100000000000) == "Date: Thu, 15 Feb -1199 14:13:20 GMT\r\n";
+}
+
+test "the Date line writes a year past 9999 with as many digits as it has, as C's %Y does" {
+	assert dateLineAt(253402300800) == "Date: Sat, 01 Jan 10000 00:00:00 GMT\r\n";
+	assert dateLineAt(1099511627776) == "Date: Mon, 20 Feb 36812 00:36:16 GMT\r\n";
 }
 
 test "the Date line appends after what the response already holds" {
