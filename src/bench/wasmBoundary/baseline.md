@@ -537,7 +537,7 @@ longer catches a slower MetaScript `add64` on Node; the Chrome entry (4.653) sta
 ## 2026-11-30, m1m, closing run with the typed array fix
 
 The command at the top of this file, with `./msc` a candidate built in the same call from tree
-`7fa66e1059a3` (main `e615354b2ed` plus `sink own` and the `add64` bar above). `run-remote.sh --mac
+`7fa66e1059a3` (main `f7e7dd2fc6f` plus `sink own` and the `add64` bar above). `run-remote.sh --mac
 --host m1m --quiet 35`; load 10.8 before (the candidate build had just ended) and 3.0 after, Node
 24.1.0, Chrome 149.0.7827.114, wasm-bindgen 0.2.130, median of 5, us/op:
 
