@@ -38,7 +38,7 @@ actor Reader {
 	inCallback(bag: Bag): int32 { return bag.items.some((x: Box): boolean => x.n == 3) ? 3 : 0; }
 	scratch(b: Box): int32 { const h = new Holder(); h.inner = b; h.count = 1; const xs: Box[] = []; xs.push(b); return h.count + xs.length; }
 	keepsCopy(b: Box): int32 { this.copy = copyOf(b); const n = b.n; this.get = (): int32 => n; return this.copy!.n; }
-	awaits(b: Box): int32 { const v = await later(b); return v + b.n; }
+	awaits(b: Box): int32 { await sleepAsync(1); const v = await later(copyOf(b)); return v + b.n; }
 	forwards(b: Box): int32 { return await this.leaf.read(b); }
 	kept(): int32 { return this.copy!.n + this.get!(); }
 }
