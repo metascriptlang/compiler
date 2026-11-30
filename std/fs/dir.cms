@@ -9,7 +9,6 @@
 extern function msStringFromCStr(s: cstring): string;
 extern function msStringNew(data: cstring, length: int64): string;
 extern function cStrlen(s: cstring): uint64 from "strlen";
-extern function cStrcmp(a: cstring, b: cstring): int32 from "strcmp";
 extern function cMalloc(size: uint64): Ptr<uint8> | null from "malloc";
 extern function cRealloc(p: Ptr<uint8>, size: uint64): Ptr<uint8> | null from "realloc";
 extern function cMemcpy(dst: Ptr<uint8>, src: Readonly<Ptr<uint8>>, size: uint64): Ptr<uint8> from "memcpy";
@@ -296,9 +295,12 @@ when (windows) {
 	extern const S_IFMT: uint32;
 	extern const S_IFDIR: uint32;
 
-	function isDirectory(entry: Ptr<Dirent>, path: string): boolean {
-		if (entry.d_type == DT_DIR) return true;
-		if (entry.d_type != DT_UNKNOWN && entry.d_type != DT_LNK) return false;
+	function isDots(name: cstring): boolean {
+		const bytes = name as Ptr<uint8>;
+		return bytes[0] == 46 && (bytes[1] == 0 || (bytes[1] == 46 && bytes[2] == 0));
+	}
+
+	function linkedToDirectory(entry: Ptr<Dirent>, path: string): boolean {
 		let st: DirEntryStat = {};
 		const full = path + "/" + msStringFromCStr(entry.d_name);
 		return cStat(full as cstring, st) == 0 && (st.st_mode & S_IFMT) == S_IFDIR;
@@ -325,9 +327,10 @@ when (windows) {
 			const entry = cReaddir(dir);
 			if (entry == null) break;
 			const name = entry.d_name;
-			if (cStrcmp(name, ".") == 0 || cStrcmp(name, "..") == 0) continue;
+			if (isDots(name)) continue;
 			const nlen = cStrlen(name);
-			const isDir = isDirectory(entry, path);
+			const kind = entry.d_type;
+			const isDir = kind == DT_DIR || ((kind == DT_UNKNOWN || kind == DT_LNK) && linkedToDirectory(entry, path));
 			while (length + nlen + 2 >= capacity) {
 				const next = grown(buf, capacity, 0);
 				if (next == null) {
@@ -379,7 +382,7 @@ when (windows) {
 				break;
 			}
 			const name = entry.d_name;
-			if (cStrcmp(name, ".") == 0 || cStrcmp(name, "..") == 0) continue;
+			if (isDots(name)) continue;
 			const needed = cStrlen(name) + 1;
 			if (needed > stringLengthMax - length) { error = EFBIG; break; }
 			if (needed > capacity - length) {
