@@ -1,7 +1,8 @@
-import { argv, cwd, envPairs, execFileCapture, exit } from "std/process";
+import { argv, cwd, envPairs, execFileCapture, exit, pid } from "std/process";
 import { ensureDir, exists, isDir, isFile, readDirNames, readFile, removeAll, writeFile } from "std/fs";
 import { blindToTiers, compilerPath, GRAPH_LANES_WINDOWS, laneLog, partName, testJobs, testNode, tierCompiles, toolsNodes } from "./gate/lanes";
-import { capJobs, freeCores, idleBetween, ramRoom, shareOfCores, TEST_JOB_KB } from "./gate/host";
+import { capJobs, freeCores, idleBetween, owedKb, peakKbOf, ramRoom, shareOfCores } from "./gate/host";
+import { liveTickets, testPeakKb, Ticket } from "./gate/drive";
 import { scopeKnown } from "./gate/verdict";
 import { busy, digestOf, green, keptFrom, logEnded, opened, resumeKey, ResumeFacts } from "./gate/resume";
 import { acquire, lockQueue, release, scanQueue } from "./gate/queue";
@@ -421,13 +422,46 @@ const freeBySh = inCheckout("bash", ["-c", `set -uo pipefail; source <(sed -n '/
 record("the free cores of a host are read from two readings of its processor times as tools/gate.sh reads them",
 	"5 rows|the same rows", `${freeBySh.length - 1} rows|${firstDifference(freeBySh, readings.map((r: string[]): string => freeCores(idleBetween(r[0], r[1]), r[2].parseFloat())).concat([""]))}`);
 
+interface RamRow {
+	available: number;
+	node: string;
+	peaks: string[];
+	tickets: string[];
+	held: number;
+}
 const memory = (available: number): string => `MemTotal:       100000000 kB\nMemFree:         1000 kB\nMemAvailable:   ${available} kB\nSwapTotal: 0 kB\n`;
-const rooms: number[][] = [[21000000, 0], [21000000, 2], [21000000, 3], [13584000, 0], [13583999, 0], [9000000, 0]];
-for (let i = 0; i < rooms.length; i++) put(`${root}/mem/${i}`, memory(rooms[i][0]));
-const roomBySh = inCheckout("bash", ["-c", `set -uo pipefail; ` + rooms.map((r: number[], i: number): string =>
-	`source <(sed -n '/^TEST_JOB_KB=/p;/^test_ram_room() {/,/^}/p' tools/gate.sh | sed 's|/proc/meminfo|${root}/mem/${i}|g'); test_ram_room ${r[1]}; echo "rc $?"`).join("; ")]);
-record("a tier test starts while the RAM holds it, by the reckoning of tools/gate.sh",
-	"6 rows|the same rows", `${roomBySh.length - 1} rows|${firstDifference(roomBySh, rooms.map((r: number[]): string => `rc ${ramRoom(memory(r[0]), TEST_JOB_KB, r[1]) ? 0 : 1}`).concat([""]))}`);
+const rams: RamRow[] = [
+	{ available: 21000000, node: "tests.a", peaks: [], tickets: [], held: 0 },
+	{ available: 21000000, node: "tests.a", peaks: ["tests.a 7000000"], tickets: [`7000000 ${pid}`], held: 0 },
+	{ available: 21000000, node: "tests.a", peaks: ["tests.a 7000000"], tickets: [`7000000 ${pid}`], held: 6000000 },
+	{ available: 21000000, node: "tests.b", peaks: ["tests.a 7000000", "tests.c 12000000"], tickets: [], held: 0 },
+	{ available: 21000000, node: "tests.a", peaks: ["tests.a 7000000"], tickets: ["7000000 999999999"], held: 0 },
+	{ available: 13584000, node: "suite", peaks: [], tickets: [], held: 0 },
+	{ available: 13583999, node: "suite", peaks: [], tickets: [], held: 0 },
+];
+for (const side of ["sh", "ms"]) for (let i = 0; i < rams.length; i++) {
+	ensureDir(`${root}/ram/${side}/${i}`);
+	for (const peak of rams[i].peaks) put(`${root}/ram/${side}/${i}/peak.${peak.split(" ")[0]}`, `${peak.split(" ")[1]}\n`);
+	for (let t = 0; t < rams[i].tickets.length; t++) put(`${root}/ram/${side}/${i}/run.${t}`, `${rams[i].tickets[t]}\n`);
+	put(`${root}/mem/${i}`, memory(rams[i].available));
+}
+const roomBySh = shFunctions(["TEST_JOB_KB", "test_peak_kb", "live_test_tickets", "test_ram_room"], rams.map((r: RamRow, i: number): string =>
+	`TEST_RAM=${root}/ram/sh/${i} MEMINFO=${root}/mem/${i}; test_rss_kb() { echo ${r.held}; }; test_ram_room ${r.node}; echo "rc $?"`).join("; "));
+const roomByMs = rams.map((r: RamRow, i: number): string => {
+	const ram = `${root}/ram/ms/${i}`;
+	const owed = owedKb(liveTickets(ram).map((t: Ticket): number => t.kb), r.held);
+	return `rc ${ramRoom(memory(r.available), testPeakKb(ram, r.node), owed) ? 0 : 1}`;
+});
+record("a test starts while the RAM holds its peak beside what running tests owe, by the reckoning of tools/gate.sh",
+	"7 rows|the same rows", `${roomBySh.length - 1} rows|${firstDifference(roomBySh, roomByMs.concat([""]))}`);
+record("a ticket of a gone gate goes, as tools/gate.sh drops it",
+	"gone|gone", `${exists(`${root}/ram/sh/4/run.0`) ? "kept" : "gone"}|${exists(`${root}/ram/ms/4/run.0`) ? "kept" : "gone"}`);
+
+const summaries = ["+- lane tests.handoff success 9m MaxRSS:6G\n+- msc reused 1s MaxRSS:150M", "MaxRSS:900K MaxRSS:3B", "failure"];
+const peaksBySh = shFunctions(["record_test_peak"], summaries.map((text: string, i: number): string =>
+	`TEST_RAM=${root}/peaks; record_test_peak n${i} '${text.split("\n").join("'$'\\n''")}'; cat ${root}/peaks/peak.n${i} 2>/dev/null || echo none`).join("; "));
+record("a test's peak is read from its build summary as tools/gate.sh reads it",
+	"3 rows|the same rows", `${peaksBySh.length - 1} rows|${firstDifference(peaksBySh, summaries.map((text: string): string => peakKbOf(text) == 0 ? "none" : `${peakKbOf(text)}`).concat([""]))}`);
 
 const resumed = `${root}/resume`;
 put(`${resumed}/builder`, "builder\n");

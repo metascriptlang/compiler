@@ -69,8 +69,30 @@ function kilobytes(meminfo: string, key: string): number {
 	return found;
 }
 
-export function ramRoom(meminfo: string, jobKb: number, young: number): boolean {
-	return kilobytes(meminfo, "MemAvailable") - jobKb * (1 + young) >= kilobytes(meminfo, "MemTotal") / 10;
+export function ramRoom(meminfo: string, peakKb: number, owedKb: number): boolean {
+	return kilobytes(meminfo, "MemAvailable") - peakKb - owedKb >= kilobytes(meminfo, "MemTotal") / 10;
+}
+
+export function owedKb(ticketKbs: number[], heldKb: number): number {
+	let owed: number = -heldKb;
+	for (const kb of ticketKbs) owed += kb;
+	return owed > 0 ? owed : 0;
+}
+
+// 0 when the output names no MaxRSS
+export function peakKbOf(output: string): number {
+	let most: number = 0;
+	let at = output.indexOf("MaxRSS:");
+	while (at >= 0) {
+		let i = at + "MaxRSS:".length;
+		let n: number = 0;
+		while (i < output.length && output.charCodeAt(i) >= 48 && output.charCodeAt(i) <= 57) n = n * 10 + (output.charCodeAt(i++) - 48);
+		const unit = i > at + "MaxRSS:".length && i < output.length ? output.charAt(i) : "";
+		const scale = unit == "G" ? 1e9 : unit == "M" ? 1e6 : unit == "K" ? 1e3 : unit == "B" ? 1 : 0;
+		if ((n + 1) * scale > most) most = (n + 1) * scale;
+		at = output.indexOf("MaxRSS:", i);
+	}
+	return Math.floor(most / 1024);
 }
 
 test "the least of the limits holds, and a limit that is no positive integer is refused by name" {
@@ -96,9 +118,17 @@ test "idle time counts idle and iowait between two readings" {
 	assert idleOfTop("CPU usage: 9.0% user, 9.0% sys, 82.0% idle\nx\nCPU usage: 5.26% user, 10.52% sys, 84.21% idle \n") == 84.21;
 }
 
-test "another tier starts only while a tenth of the RAM stays free past each young tier's peak" {
+test "a test starts only while a tenth of the RAM stays free past its peak and what running tests still owe" {
 	const meminfo = "MemTotal:       100000000 kB\nMemFree:         1000 kB\nMemAvailable:   21000000 kB\n";
 	assert ramRoom(meminfo, TEST_JOB_KB, 0);
-	assert ramRoom(meminfo, TEST_JOB_KB, 2);
-	assert !ramRoom(meminfo, TEST_JOB_KB, 3);
+	assert ramRoom(meminfo, TEST_JOB_KB, owedKb([7000000], 0));
+	assert !ramRoom(meminfo, TEST_JOB_KB, owedKb([7000000, 1000000], 0));
+	assert ramRoom(meminfo, TEST_JOB_KB, owedKb([7000000, 1000000], 6000000));
+	assert owedKb([1000], 5000) == 0;
+}
+
+test "a peak is the largest MaxRSS a build summary prints, rounded up past its whole unit" {
+	assert peakKbOf("+- lane tests.handoff success 9m MaxRSS:6G\n+- msc reused 1s MaxRSS:150M") == Math.floor(7000000000 / 1024);
+	assert peakKbOf("MaxRSS:900K MaxRSS:3B") == Math.floor(901000 / 1024);
+	assert peakKbOf("failure") == 0 && peakKbOf("MaxRSS:G") == 0;
 }

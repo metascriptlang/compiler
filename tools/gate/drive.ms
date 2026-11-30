@@ -4,7 +4,7 @@ import { availableParallelism } from "std/os";
 import { Choice, PHASES } from "./select";
 import { Ended, Job, runJobs, TIMED_OUT } from "./jobs";
 import { blindToTiers, builtDirectory, GRAPH_LANES_WINDOWS, compilerPath, graphArgs, laneLog, LaneLog, LaneRun, partName, solanaWantsReplays, TestJob, testJobs, testNode, tierCompiles, TIERS, toolsNodes } from "./lanes";
-import { capJobs, freeCores, idleBetween, idleOfTop, ramRoom, shareOfCores, TEST_JOB_KB } from "./host";
+import { capJobs, freeCores, idleBetween, idleOfTop, owedKb, peakKbOf, ramRoom, shareOfCores, TEST_JOB_KB } from "./host";
 import { busy, green, keptFrom, logEnded, opened, resumeKey, ResumeFacts } from "./resume";
 import { addLog, freshOf, judge, Judged, Lane, plain, readKnown, rerunLanes, rerunReds, rerunSubjects, rerunsWholeLane, Scope, summary } from "./verdict";
 import { formatKnown, heldRows, recordedKnown, unnotedRows } from "./known";
@@ -213,8 +213,55 @@ function freeNow(): string {
 	return freeCores(idleOfTop(call("top", ["-l", "2", "-n", "0", "-s", "1"], "").text), hostCores());
 }
 
-function roomForTier(young: number): boolean {
-	return !procReadable("/proc/meminfo") || ramRoom(call("cat", ["/proc/meminfo"], "").text, TEST_JOB_KB, young);
+export function testPeakKb(ram: string, node: string): number {
+	const own = wholeNumber(read(`${ram}/peak.${node}`) ?? "");
+	if (own >= 0) return own;
+	let most: number = -1;
+	const names = readDirNames(ram);
+	for (const name of names.ok ? names.value : []) if (name.startsWith("peak.")) most = Math.max(most, wholeNumber(read(`${ram}/${name}`) ?? ""));
+	return most >= 0 ? most : TEST_JOB_KB;
+}
+
+function recordTestPeak(ram: string, node: string, output: string): void {
+	const kb = peakKbOf(output);
+	if (kb == 0 || !ensureDir(ram).ok) return;
+	writeFile(`${ram}/peak.${node}.${pid}`, `${kb}\n`);
+	rename(`${ram}/peak.${node}.${pid}`, `${ram}/peak.${node}`);
+}
+
+export interface Ticket {
+	path: string;
+	kb: number;
+}
+
+// a ticket is "<KB> <gate pid>" in run.*; one whose gate is gone counts for nothing and goes
+export function liveTickets(ram: string): Ticket[] {
+	const live: Ticket[] = [];
+	const names = readDirNames(ram);
+	for (const name of names.ok ? names.value : []) {
+		if (!name.startsWith("run.")) continue;
+		const words = (read(`${ram}/${name}`) ?? "").trim().split(" ");
+		if (words.length == 2 && alive(words[1])) live.push({ path: `${ram}/${name}`, kb: wholeNumber(words[0]) });
+		else remove(`${ram}/${name}`);
+	}
+	return live;
+}
+
+function testRssKb(): number {
+	const held = call("sh", ["-c", `procs=$(grep -lsaE 'test.--time|/_test_' /proc/[0-9]*/cmdline 2>/dev/null | sed 's#/cmdline$#/status#'); [ -n "$procs" ] || { echo 0; exit; }; cat $procs 2>/dev/null | awk '/^VmRSS:/ { s += $2 } END { print s + 0 }'`], "");
+	return Math.max(0, wholeNumber(held.text));
+}
+
+function roomForTest(ram: string, node: string): boolean {
+	if (!procReadable("/proc/meminfo")) return true;
+	const owed = owedKb(liveTickets(ram).map((t: Ticket): number => t.kb), testRssKb());
+	return ramRoom(call("cat", ["/proc/meminfo"], "").text, testPeakKb(ram, node), owed);
+}
+
+function takeTicket(ram: string, node: string): string {
+	const path = `${ram}/run.${pid}.${performance.now()}`;
+	if (ensureDir(ram).ok) writeFile(path, `${testPeakKb(ram, node)} ${pid}\n`);
+	return path;
 }
 
 function childEnvironment(buildJobs: number): Record<string, string> {
@@ -530,9 +577,9 @@ function driven(top: string, asked: Asked, choice: Choice): number {
 				jobs.push(graphJob(lane, lane, lane, only, graphRun));
 			}
 		}
-		const tierStarts: number[] = [];
 		const testJob = (part: Part, run: string): Job => graphJob(`part ${part.file}`, part.node, part.node, "", run);
-		let tiersRunning: number = 0;
+		const ram = env.get("GATE_TEST_RAM") != "" ? env.get("GATE_TEST_RAM") : `${home}/.metascript/gate-test-ram`;
+		const tickets = new Map<string, string>();
 		for (const part of parts) jobs.push(testJob(part, graphRun));
 		const partOf = (name: string): Part | null => parts.find((part: Part): boolean => `part ${part.file}` == name) ?? null;
 		const ended = (e: Ended): void => {
@@ -544,7 +591,9 @@ function driven(top: string, asked: Asked, choice: Choice): number {
 				partCode.set(part.file, made.rc);
 				const held = state.get(part.lane);
 				if (held != null) held.secs = seconds(phaseStart);
-				if (part.lane == "tests") tiersRunning -= 1;
+				remove(tickets.get(part.file) ?? "");
+				tickets.delete(part.file);
+				if (e.code == 0) recordTestPeak(ram, part.node, e.output);
 				return;
 			}
 			const held = state.get(e.name);
@@ -557,10 +606,12 @@ function driven(top: string, asked: Asked, choice: Choice): number {
 		};
 		const room = (next: Job, startedAt: number[]): boolean => {
 			const part = partOf(next.name);
-			if (part == null || part.lane != "tests") return true;
-			if (tiersRunning > 0 && !roomForTier(tierStarts.filter((at: number): boolean => performance.now() - at < 60000).length)) return false;
-			tierStarts.push(performance.now());
-			tiersRunning += 1;
+			if (part == null) return true;
+			while (!roomForTest(ram, part.node) && liveTickets(ram).length > 0) {
+				if (startedAt.length > 0) return false;
+				call("sleep", ["2"], "");
+			}
+			tickets.set(part.file, takeTicket(ram, part.node));
 			return true;
 		};
 		runJobs(jobs, slots, room, ended);
@@ -568,11 +619,8 @@ function driven(top: string, asked: Asked, choice: Choice): number {
 			const code = partCode.get(part.file) ?? 1;
 			if (code != 137 && code != 143) continue;
 			const held = state.get(part.lane);
-			const again = part.lane == "suite" ? "it again once the RAM holds it" : "it again alone";
-			if (held != null) held.text += `gate: ${part.file} was killed under host memory pressure; running ${again}\n`;
-			while (part.lane == "suite" && !roomForTier(0)) call("sleep", ["5"], "");
-			tiersRunning = 1;
-			runJobs([testJob(part, `${graphRun}.again`)], 1, (next: Job, startedAt: number[]): boolean => true, ended);
+			if (held != null) held.text += `gate: ${part.file} was killed under host memory pressure; running it again once the RAM holds it\n`;
+			runJobs([testJob(part, `${graphRun}.again`)], 1, room, ended);
 		}
 		const buildState = state.get("build");
 		if (buildState != null && buildState.rc == 0) {
