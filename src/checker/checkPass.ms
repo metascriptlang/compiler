@@ -441,7 +441,7 @@ function checkDecoratedStmt(ctx: CheckerContext, node: Node): void {
 	const threadDec = local && node.kind == NodeKind.DecoratedDecl ? decoratorNamed((node.data as DecoratedDeclData).decorators, "threadLocal") : null;
 	if (threadDec != null) addError(ctx, "@threadLocal applies to a module-level let", threadDec.location.line, threadDec.location.column);
 	const exportDec = local && node.kind == NodeKind.DecoratedDecl ? decoratorNamed((node.data as DecoratedDeclData).decorators, "exportName") : null;
-	if (exportDec != null) addError(ctx, "@exportName applies to a module-level function or let", exportDec.location.line, exportDec.location.column);
+	if (exportDec != null) addError(ctx, "@exportName applies to a module-level function, let or struct", exportDec.location.line, exportDec.location.column);
 	const wasmDec = local && node.kind == NodeKind.DecoratedDecl ? decoratorNamed((node.data as DecoratedDeclData).decorators, "wasm") : null;
 	if (wasmDec != null) addError(ctx, "@wasm applies to an exported module-level function", wasmDec.location.line, wasmDec.location.column);
 	const declDec = local && node.kind == NodeKind.DecoratedDecl ? decoratorNamed((node.data as DecoratedDeclData).decorators, "codegenDecl") : null;

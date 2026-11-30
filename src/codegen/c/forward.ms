@@ -74,11 +74,27 @@ export function copiesInline(g: CGen, sym: Readonly<Symbol>): boolean {
 	return !g.emissionFacts.hcrModules.has(sym.modulePath);
 }
 
+// An @exportName type is one C type under one verbatim name, so a second declaration of that name,
+// a type's or a function's or a let's, would give two units two layouts for it that no linker compares.
+function factExportedName(facts: CEmissionFacts, sym: Symbol | null, isType: boolean): void {
+	if (sym == null || sym.exportName == "") return;
+	const prev = facts.exportedCNames.readonlyGet(sym.exportName);
+	if (prev == null) {
+		facts.exportedCNames.set(sym.exportName, sym!);
+		return;
+	}
+	if (prev == sym) return;
+	if (isType || prev.symbolKind == SymbolKind.Struct) facts.exportedCNameClashes.add(sym.exportName);
+}
+
 export function factInlineDecls(facts: CEmissionFacts, program: Node): void {
 	for (const stmt of (program.data as ProgramData).programStmts) {
 		let decl = stmt;
 		if (decl.kind == NodeKind.ExportDecl) decl = (decl.data as ExportDeclData).exportedDecl;
 		if (decl != null && decl.kind == NodeKind.DecoratedDecl) decl = (decl.data as DecoratedDeclData).decoratedNode;
+		if (decl != null && decl.kind == NodeKind.StructDecl) factExportedName(facts, decl.resolvedSym, true);
+		if (decl != null && decl.kind == NodeKind.VariableDecl) factExportedName(facts, decl.resolvedSym, false);
+		if (decl != null && decl.kind == NodeKind.FunctionDecl) factExportedName(facts, decl.resolvedSym, false);
 		if (decl == null || decl.kind != NodeKind.FunctionDecl || decl.nodeType == null || (decl.data as FunctionDeclData).fnBody == null) continue;
 		const sym = decl.resolvedSym;
 		if (sym != null && sym.symbolType != null && sym.symbolType.callConv == CallingConvention.CcInline) facts.inlineDecls.set(sym!, decl);

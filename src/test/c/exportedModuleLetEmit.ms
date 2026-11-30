@@ -54,13 +54,13 @@ test "C: @exportName refuses a const, an extern variable, a local and an initial
 	const bound = refusal("@exportName(\"pinErr\") extern let cErr: int32 from \"errno\";\nconsole.log(cErr);\n");
 	assert bound.contains("an extern variable binds one"), bound;
 	const local = refusal("function f(): int32 {\n\t@exportName(\"pinInner\") let inner: int32 = 2;\n\tinner += 1;\n\treturn inner;\n}\nconsole.log(f());\n");
-	assert local.contains("@exportName applies to a module-level function or let"), local;
+	assert local.contains("@exportName applies to a module-level function, let or struct"), local;
 	const localFn = refusal("function f(): int32 {\n\t@exportName(\"pinInnerFn\") function g(): int32 { return 3; }\n\treturn g();\n}\nconsole.log(f());\n");
-	assert localFn.contains("@exportName applies to a module-level function or let"), localFn;
+	assert localFn.contains("@exportName applies to a module-level function, let or struct"), localFn;
 	const started = refusal("@threadLocal @exportName(\"pinMark\") let mark: int32 = 3;\nconsole.log(mark);\n");
 	assert started.contains("a @threadLocal variable takes no initializer"), started;
 	const shape = refusal("@exportName(\"pinShape\") class Shape {}\nconsole.log(new Shape() != null);\n");
-	assert shape.contains("@exportName applies to a module-level function or let"), shape;
+	assert shape.contains("@exportName applies to a module-level function, let or struct"), shape;
 }
 
 test "C: a bare @exportName on a declaration list names every variable, and a named one is refused there" {

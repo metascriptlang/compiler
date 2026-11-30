@@ -1,6 +1,6 @@
 import { Node, NodeKind, NodeFlag, SourceLocation, createNodeAt, makeLoc, ProgramData, FunctionDeclData, ClassDeclData, ActorDeclData, InterfaceDeclData, EnumDeclData, TypeAliasDeclData, ExternDeclData, ExternKind, MacroDeclData, ImportDeclData, ExportDeclData, VariableDeclData, DecoratedDeclData, PropertyDeclData, MethodDeclData, ConstructorDeclData, ExprStmtData, MacroInvocationData, StringLiteralData, BooleanLiteralData, DeclKind, Type, Symbol, SymbolKind, SymbolState, TestDeclData, BlockStmtData, NumberLiteralData, UnaryExprData, BinaryExprData, MemberExprData, IdentifierData, TypeKind, AttachedOp, BuiltinKind, backEdges } from "../ast/node";
 import { ITERATOR_HELPER_NEEDS_SOURCE } from "./iteratorHelperTexts";
-import { wasmMisuse, extractDecoratorInfo, intrinsicBuiltinOf, hasIntrinsicDecorator, stripIntrinsicMemberWrappers, decoratorNamed, exportedFunctionOf, reloadHandlerDecorator, inlineMemberMisuse, expandDeclPattern } from "./decoratorHelpers";
+import { wasmMisuse, extractDecoratorInfo, intrinsicBuiltinOf, hasIntrinsicDecorator, stripIntrinsicMemberWrappers, decoratorNamed, exportedFunctionOf, exportedStructOf, reloadHandlerDecorator, inlineMemberMisuse, expandDeclPattern } from "./decoratorHelpers";
 import { expandAutoAccessors, isAutoAccessorField } from "./autoAccessor";
 import { expandParamProperties, hasParamProperties, isParamProperty } from "./paramProperty";
 import { isBuiltinStubHeader } from "../utils/path";
@@ -25,7 +25,7 @@ import { forEachChild } from "../ast/visitor";
 import { isRoutineOrTestNode } from "../ast/shape";
 import { callDecoratorDefers, callCheckExpr } from "./checkerCallbacks";
 import { refuseComputedGotoDecorator } from "./computedGoto";
-import { mangleModuleName, buildModuleNameRoots } from "../codegen/c/names";
+import { mangleModuleName, buildModuleNameRoots, mangleFieldName } from "../codegen/c/names";
 import { setOpByKey, getOpByKey } from "../codegen/c/types";
 
 // ===== Top-Level Collector =====
@@ -369,7 +369,7 @@ function codegenDeclMisuse(md: MacroInvocationData, decorated: Node): string {
 	}
 	const decl = declOfStatement(decorated);
 	if (decl.kind == NodeKind.ExternDecl) return "@codegenDecl writes the declaration this module emits, and an extern declaration is declared by its header";
-	if (decl.kind != NodeKind.VariableDecl || (decl.data as VariableDeclData).declKind != DeclKind.Let) return "@codegenDecl applies to a module-level function or let";
+	if (decl.kind != NodeKind.VariableDecl || (decl.data as VariableDeclData).declKind != DeclKind.Let) return "@codegenDecl applies to a module-level function, let or struct";
 	return declPatternMisuse(pattern, ["$1", "$2"]);
 }
 
@@ -597,11 +597,22 @@ function exportNameMisuse(md: MacroInvocationData, decorated: Node): string {
 		return "@exportName takes at most one string literal: the C symbol name";
 	}
 	const fn = exportedFunctionOf(decorated);
-	if (fn == null) return exportNameVariableMisuse(md, declOfStatement(decorated));
+	if (fn == null) return exportedStructOf(decorated) != null ? exportNameStructMisuse(decorated) : exportNameVariableMisuse(md, declOfStatement(decorated));
 	const fd = fn.data as FunctionDeclData;
 	if (routineFlagSet(fd.fnFlags).has(RoutineFlag.Extern)) return "@exportName defines a C symbol; an extern function binds one, name the import with `from \"c_name\"`";
 	if (isGenericFn(fd.fnFlags)) return "@exportName needs one C definition; a generic function has one per instantiation";
 	if (fd.fnBody == null) return "@exportName needs a function body";
+	return "";
+}
+
+function exportNameStructMisuse(decorated: Node): string {
+	const decl = declOfStatement(decorated);
+	const d = decl.data as InterfaceDeclData;
+	if (declGenericParams(decl) != "") return `@exportName needs one C definition; '${d.interfaceName}' is generic and has one per instantiation`;
+	if (decl.flags.has(NodeFlag.ExternC)) return "@exportName defines a C type; an extern struct binds one that a header defines";
+	for (const field of d.interfaceFields) {
+		if (mangleFieldName(field) != field) return `@exportName gives '${d.interfaceName}' a C layout read by name, and its field '${field}' would be renamed in C: rename the field`;
+	}
 	return "";
 }
 
@@ -610,10 +621,10 @@ function exportNameVariableMisuse(md: MacroInvocationData, decl: Node): string {
 		const kind = (decl.data as ExternDeclData).externKind;
 		if (kind == ExternKind.Let || kind == ExternKind.Const) return "@exportName defines a C symbol; an extern variable binds one, name the import with `from \"c_name\"`";
 	}
-	if (decl.kind != NodeKind.VariableDecl) return "@exportName applies to a module-level function or let";
+	if (decl.kind != NodeKind.VariableDecl) return "@exportName applies to a module-level function, let or struct";
 	const d = decl.data as VariableDeclData;
 	if (d.declKind == DeclKind.Const) return `@exportName gives C storage to read and write, and a const has none of its own: its readers use the value itself, so declare '${d.declName}' with let`;
-	if (d.declKind != DeclKind.Let) return "@exportName applies to a module-level function or let";
+	if (d.declKind != DeclKind.Let) return "@exportName applies to a module-level function, let or struct";
 	if (md.macroArgs.length == 1 && decl.flags.has(NodeFlag.ContinuesList)) return `@exportName names one C symbol, and this let declares '${d.declName}' beside another variable: give each its own declaration`;
 	return "";
 }

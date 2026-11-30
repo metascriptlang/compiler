@@ -692,6 +692,8 @@ export class CEmissionFacts {
 	hookOps: HashMap<string, Symbol> | null = null;
 	placedInstances: HashMap<Symbol, Symbol> | null = null;
 	inlineDecls: HashMap<Symbol, Node> = new HashMap<Symbol, Node>();
+	exportedCNames: HashMap<string, Symbol> = new HashMap<string, Symbol>();
+	exportedCNameClashes: HashSet<string> = new HashSet<string>();
 	preludeUnlowered: boolean = false;
 	headerIncludes: HashMap<string, string[]> | null = null;
 	trimPaths: boolean = false;

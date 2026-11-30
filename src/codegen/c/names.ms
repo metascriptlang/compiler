@@ -309,6 +309,7 @@ export function externHookBaseName(sym: Readonly<Symbol>, name: string): string 
 
 export function mangledTypeName(roots: Readonly<ModuleNameRoots>, sym: Readonly<Symbol> | null, name: string): string {
 	if (sym != null) {
+		if (sym.exportName != "") return sym.exportName;
 		const early = symExternOrImportName(sym, name);
 		if (early != "") return early;
 	}

@@ -295,6 +295,10 @@ function genInterfaceDecl(g: CGen, node: Readonly<Node>): void {
 	if (declType != null && hasGenericParams(declType)) return;
 
 	const name = mangledTypeName(g.emissionFacts.moduleNameRoots!, declTypeSym(node), d.interfaceName);
+	if (g.emissionFacts.exportedCNameClashes.has(name) && declTypeSym(node)!.exportName == name) {
+		addCGenError(g, `@exportName("${name}") on '${d.interfaceName}' names a C symbol that another declaration also names: one C type has one definition`, node.location.line, node.location.column);
+		return;
+	}
 
 	// Skip if already declared (check both declaration set and type cache)
 	const ifaceKey = "object:" + name;
