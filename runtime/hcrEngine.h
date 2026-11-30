@@ -8,53 +8,6 @@ void msHcrLaunch(const char* dir, const char* stem);
 msString msHcrLaunchDir(void);
 msString msHcrLaunchStem(void);
 
-static inline msString msHcrCallText(void* raw) { return msStringFromCStr(((const char* (*)(void))raw)()); }
-
-static inline int32_t msHcrImportCount(void* raw) {
-	const char* const* imports = ((const char* const* (*)(void))raw)();
-	int32_t count = 0;
-	while (imports[count * 2] != NULL) count += 1;
-	return count;
-}
-
-static inline msString msHcrImportId(void* raw, int32_t index) {
-	return msStringFromCStr(((const char* const* (*)(void))raw)()[index * 2]);
-}
-
-static inline msString msHcrImportKey(void* raw, int32_t index) {
-	return msStringFromCStr(((const char* const* (*)(void))raw)()[index * 2 + 1]);
-}
-
-static inline int32_t msHcrListCount(void* raw) {
-	const char* const* values = ((const char* const* (*)(void))raw)();
-	int32_t count = 0;
-	while (values[count] != NULL) count += 1;
-	return count;
-}
-
-static inline msString msHcrListItem(void* raw, int32_t index) {
-	return msStringFromCStr(((const char* const* (*)(void))raw)()[index]);
-}
-
-static inline int32_t msHcrBindingCount(void* raw) {
-	const char* const* values = ((const char* const* (*)(void))raw)();
-	int32_t count = 0;
-	while (values[count * 3] != NULL) count += 1;
-	return count;
-}
-
-static inline msString msHcrBindingOwner(void* raw, int32_t index) {
-	return msStringFromCStr(((const char* const* (*)(void))raw)()[index * 3]);
-}
-
-static inline msString msHcrBindingName(void* raw, int32_t index) {
-	return msStringFromCStr(((const char* const* (*)(void))raw)()[index * 3 + 1]);
-}
-
-static inline msString msHcrBindingKey(void* raw, int32_t index) {
-	return msStringFromCStr(((const char* const* (*)(void))raw)()[index * 3 + 2]);
-}
-
 int32_t msHcrGuardRun(msClosure body);
 int32_t msHcrGuardInit(void* raw);
 int32_t msHcrGuardProbe(void* raw);

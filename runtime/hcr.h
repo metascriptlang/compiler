@@ -50,9 +50,6 @@ static inline int32_t msHcrImageIsNull(void* value) { return value == NULL ? 1 :
 static inline uint64_t msHcrImageAddress(void* value) { return (uint64_t)(uintptr_t)value; }
 static inline void msHcrImageCallInit(void* raw) { ((void (*)(void))raw)(); }
 static inline int32_t msHcrImageCallProbe(void* raw) { return ((int32_t (*)(void))raw)(); }
-static inline void msHcrImageCallLaunch(void* raw, const char* dir, const char* stem) {
-	((void (*)(const char*, const char*))raw)(dir, stem);
-}
 
 typedef struct MsHcrCell {
 	void* current;

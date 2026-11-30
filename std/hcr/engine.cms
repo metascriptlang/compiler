@@ -13,16 +13,7 @@ extern function msHcrCommit(moduleId: cstring): void;
 extern function msHcrDiscard(moduleId: cstring): void;
 extern function msHcrFinalize(moduleId: cstring): void;
 extern function msHcrCallInitStatus(raw: Ptr<void>): int32 from "msHcrGuardInit";
-extern function msHcrListCount(raw: Ptr<void>): int32;
-extern function msHcrListItem(raw: Ptr<void>, index: int32): string;
-extern function msHcrBindingCount(raw: Ptr<void>): int32;
-extern function msHcrBindingOwner(raw: Ptr<void>, index: int32): string;
-extern function msHcrBindingName(raw: Ptr<void>, index: int32): string;
-extern function msHcrBindingKey(raw: Ptr<void>, index: int32): string;
-extern function msHcrCallText(raw: Ptr<void>): string;
-extern function msHcrImportCount(raw: Ptr<void>): int32;
-extern function msHcrImportId(raw: Ptr<void>, index: int32): string;
-extern function msHcrImportKey(raw: Ptr<void>, index: int32): string;
+extern function msStringFromCStr(s: cstring): string;
 extern function msHcrFileIdentity(path: cstring): uint64;
 extern function msHcrCopyImage(from: cstring, to: cstring): int32;
 extern function msHcrMakeDir(path: cstring): int32;
@@ -198,6 +189,24 @@ function emptyImage(handle: Ptr<void>): HcrImage {
 		bindOwners: [], bindNames: [], bindKeys: [], typeNames: [], typeKeys: [], typeCounts: [] };
 }
 
+type HcrText = CFunction<() => cstring>;
+type HcrTable = CFunction<() => Ptr<Ptr<void>>>;
+
+function callText(raw: Ptr<void>): string {
+	return msStringFromCStr((raw as HcrText)());
+}
+
+function tableCount(raw: Ptr<void>, stride: int32): int32 {
+	const cells = (raw as HcrTable)();
+	let count: int32 = 0;
+	while (hcrIsNull(cells[count * stride]) == 0) count += 1;
+	return count;
+}
+
+function tableText(raw: Ptr<void>, index: int32): string {
+	return msStringFromCStr((raw as HcrTable)()[index] as cstring);
+}
+
 function describe(handle: Ptr<void>): HcrImage {
 	const idRaw = symbolOf(handle, "HcrModuleId000");
 	const functionsRaw = symbolOf(handle, "HcrFunctions000");
@@ -210,32 +219,32 @@ function describe(handle: Ptr<void>): HcrImage {
 	const image = emptyImage(handle);
 	if (hcrIsNull(idRaw) != 0 || hcrIsNull(functionsRaw) != 0 || hcrIsNull(variablesRaw) != 0 || hcrIsNull(variableNamesRaw) != 0
 		|| hcrIsNull(bindingsRaw) != 0 || hcrIsNull(importsRaw) != 0 || hcrIsNull(typeKeysRaw) != 0 || hcrIsNull(typeCountsRaw) != 0) return image;
-	image.moduleId = msHcrCallText(idRaw);
+	image.moduleId = callText(idRaw);
 	const deferredRaw = symbolOf(handle, "HcrDeferred000");
-	if (hcrIsNull(deferredRaw) == 0) image.deferred = msHcrCallText(deferredRaw);
-	for (let i: int32 = 0; i < msHcrListCount(importsRaw); i += 1) image.importIds.push(msHcrListItem(importsRaw, i));
-	for (let i: int32 = 0; i < msHcrImportCount(functionsRaw); i += 1) {
-		image.symbolNames.push(msHcrImportId(functionsRaw, i));
-		image.symbolKeys.push(msHcrImportKey(functionsRaw, i));
+	if (hcrIsNull(deferredRaw) == 0) image.deferred = callText(deferredRaw);
+	for (let i: int32 = 0; i < tableCount(importsRaw, 1); i += 1) image.importIds.push(tableText(importsRaw, i));
+	for (let i: int32 = 0; i < tableCount(functionsRaw, 2); i += 1) {
+		image.symbolNames.push(tableText(functionsRaw, i * 2));
+		image.symbolKeys.push(tableText(functionsRaw, i * 2 + 1));
 	}
-	for (let i: int32 = 0; i < msHcrImportCount(variablesRaw); i += 1) {
-		image.symbolNames.push(msHcrImportId(variablesRaw, i));
-		image.symbolKeys.push(msHcrImportKey(variablesRaw, i));
+	for (let i: int32 = 0; i < tableCount(variablesRaw, 2); i += 1) {
+		image.symbolNames.push(tableText(variablesRaw, i * 2));
+		image.symbolKeys.push(tableText(variablesRaw, i * 2 + 1));
 	}
-	for (let i: int32 = 0; i < msHcrImportCount(variableNamesRaw); i += 1) {
-		image.variableSymbols.push(msHcrImportId(variableNamesRaw, i));
-		image.variableNames.push(msHcrImportKey(variableNamesRaw, i));
+	for (let i: int32 = 0; i < tableCount(variableNamesRaw, 2); i += 1) {
+		image.variableSymbols.push(tableText(variableNamesRaw, i * 2));
+		image.variableNames.push(tableText(variableNamesRaw, i * 2 + 1));
 	}
-	for (let i: int32 = 0; i < msHcrBindingCount(bindingsRaw); i += 1) {
-		image.bindOwners.push(msHcrBindingOwner(bindingsRaw, i));
-		image.bindNames.push(msHcrBindingName(bindingsRaw, i));
-		image.bindKeys.push(msHcrBindingKey(bindingsRaw, i));
+	for (let i: int32 = 0; i < tableCount(bindingsRaw, 3); i += 1) {
+		image.bindOwners.push(tableText(bindingsRaw, i * 3));
+		image.bindNames.push(tableText(bindingsRaw, i * 3 + 1));
+		image.bindKeys.push(tableText(bindingsRaw, i * 3 + 2));
 	}
-	for (let i: int32 = 0; i < msHcrImportCount(typeKeysRaw); i += 1) {
-		image.typeNames.push(msHcrImportId(typeKeysRaw, i));
-		image.typeKeys.push(msHcrImportKey(typeKeysRaw, i));
+	for (let i: int32 = 0; i < tableCount(typeKeysRaw, 2); i += 1) {
+		image.typeNames.push(tableText(typeKeysRaw, i * 2));
+		image.typeKeys.push(tableText(typeKeysRaw, i * 2 + 1));
 	}
-	for (let i: int32 = 0; i < msHcrImportCount(typeCountsRaw); i += 1) image.typeCounts.push(msHcrImportKey(typeCountsRaw, i));
+	for (let i: int32 = 0; i < tableCount(typeCountsRaw, 2); i += 1) image.typeCounts.push(tableText(typeCountsRaw, i * 2 + 1));
 	return image;
 }
 

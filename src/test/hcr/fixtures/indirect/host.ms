@@ -9,13 +9,25 @@ extern function hcrSymbol(handle: Ptr<void>, name: cstring): Ptr<void> from "msH
 extern function hcrIsNull(value: Ptr<void>): int32 from "msHcrImageIsNull";
 extern function hcrCallInit(raw: Ptr<void>): void from "msHcrImageCallInit";
 extern function hcrCallProbe(raw: Ptr<void>): int32 from "msHcrImageCallProbe";
-extern function msHcrListCount(raw: Ptr<void>): int32;
-extern function msHcrListItem(raw: Ptr<void>, index: int32): string;
+extern function msStringFromCStr(s: cstring): string;
+
+type HcrList = CFunction<() => Ptr<Ptr<void>>>;
 extern function hcrFixtureCore(): Ptr<void> from "hcrFixtureCore";
 extern function hcrImageExt(): string from "hcrFixtureImageExt";
 extern function hcrFixtureCallName(raw: Ptr<void>, name: cstring): void from "hcrFixtureCallName";
 extern function hcrFixtureCallNameInt(raw: Ptr<void>, name: cstring): int32 from "hcrFixtureCallNameInt";
 extern function hcrFixtureBindingsMatch(bindings: Ptr<void>, moduleId: cstring, functions: Ptr<void>, variables: Ptr<void>): int32 from "hcrFixtureBindingsMatch";
+
+function listCount(raw: Ptr<void>): int32 {
+	const cells = (raw as HcrList)();
+	let count: int32 = 0;
+	while (hcrIsNull(cells[count]) == 0) count += 1;
+	return count;
+}
+
+function listItem(raw: Ptr<void>, index: int32): string {
+	return msStringFromCStr((raw as HcrList)()[index] as cstring);
+}
 
 function required(handle: Ptr<void>, name: string): Ptr<void> {
 	const raw = hcrSymbol(handle, name);
@@ -63,8 +75,8 @@ function load(path: string): void {
 	const image = open(path);
 	const imports = required(image, "HcrImports000");
 	const directory = path.substring(0, path.lastIndexOf("/") + 1);
-	for (let i: int32 = 0; i < msHcrListCount(imports); i += 1) {
-		const id = msHcrListItem(imports, i);
+	for (let i: int32 = 0; i < listCount(imports); i += 1) {
+		const id = listItem(imports, i);
 		load(`${directory}module.${id.replaceAll("/", ".")}${hcrImageExt()}`);
 	}
 	images.push(image);
