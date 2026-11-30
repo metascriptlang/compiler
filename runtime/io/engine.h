@@ -177,6 +177,10 @@ static inline void msIoEngineAddWakeFd_ms(int32_t fd) {
  * still delivers there, just at coarser latency. */
 void msIoEngineWake(msIoEngine* e);
 
+/* The engine's scheduler wake eventfd (io_uring backend), -1 where it has none; and whether this thread's loop has work ready. */
+int msIoEngineSchedWakeFd(void);
+bool msLoopHasReadyWork(void);
+
 /* Per-scheduler registry (defined in pool.c). A serve thread publishes its engine
  * as scheduler `sid`'s wake target via msIoEngineAddWakeFd; msPoolWakeWorker routes
  * a cross-thread send through msIoEngineWake so it reaches a scheduler parked in its
@@ -225,7 +229,6 @@ static inline int32_t msFsWriteSettled_ms(msString path) {
 static inline int32_t msIoRunOnce(int32_t timeoutMs) {
 	int32_t did = 0;
 #if MS_IO_HAS_ENGINE
-	extern bool msLoopHasReadyWork(void);
 	msIoEngine* eng = msGetIoEngineIfExists();
 	if (eng != NULL) {
 		did = (int32_t)msIoEnginePoll(eng, timeoutMs > 0 && msLoopHasReadyWork() ? 0 : timeoutMs);

@@ -11,6 +11,7 @@ when (linux || android) {
 	@include("sys/socket.h");
 	@include("linux/io_uring.h");
 	@include("runtime/promise/pool.h");
+	@include("runtime/io/engine.h");
 
 	extern struct SqOffsets from "struct io_sqring_offsets" { head: uint32; tail: uint32; ring_mask: uint32; array: uint32; }
 	extern struct CqOffsets from "struct io_cqring_offsets" { head: uint32; tail: uint32; ring_mask: uint32; cqes: uint32; }
@@ -59,7 +60,6 @@ when (linux || android) {
 	extern function growSends(at: Ptr<SendState>, oldSize: uint64, newSize: uint64): Ptr<SendState> | null from "msRealloc";
 	extern function msRaiseOutOfMemory(): void;
 	extern function msStringNew(data: cstring, length: int64): string;
-	@emit("int msIoEngineSchedWakeFd(void); bool msLoopHasReadyWork(void);");
 	extern function msLoopHasReadyWork(): boolean;
 	extern function msGetWakePipeFd(): int32;
 	extern function msIoEngineSchedWakeFd(): int32;
