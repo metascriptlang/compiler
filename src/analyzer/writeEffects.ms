@@ -26,7 +26,7 @@ import { replaceInExpr } from "../transform/walker";
 import { cloneNodeKeepSem } from "../monomorphize/clone";
 import { cstringSource } from "../transform/native/cstringConvLower";
 import { recordBodyRead } from "../checker/bodyReads";
-import { lowerDigest, lowerNodeDigest, lowerOracleOn, lowerReadsOn, lowerSymKey, lowerSymKeyOf, lowerTypeKey, recordLowerRead, recordUnitFacts } from "../compiler/transam/lowerReads";
+import { lowerDigest, lowerNodeDigest, lowerOracleOn, lowerReadsOn, lowerRowsOn, lowerSymKey, lowerSymKeyOf, lowerTypeKey, recordLowerRead, recordUnitFacts } from "../compiler/transam/lowerReads";
 import { flowStart, flowStop } from "../compiler/flows";
 
 const ELEMENT_SLOT = "E";
@@ -1902,6 +1902,7 @@ class ViewPart {
 
 export class WriteRows {
 	units: string[];
+	unitAt: HashMap<string, int32>;
 	parts: LocalPart[];
 	retained: RetainedPart[];
 	views: ViewPart[];
@@ -1929,8 +1930,15 @@ class GlobalPart {
 	frees: boolean;
 }
 
+// The first unit of that path, -1 when no unit has it, as `indexOf` answers.
+function rowUnitAt(rows: WriteRows, unit: string): int32 {
+	return rows.unitAt.get(unit) ?? -1;
+}
+
 export function openWriteRows(units: string[]): WriteRows {
-	return { units, parts: [], retained: [], views: [], viewSeen: new HashSet<Symbol>(), viewStack: [], globals: [], contracts: [], walkUnit: "", closed: false, settledUnits: 0 };
+	const unitAt = new HashMap<string, int32>();
+	for (let i = 0; i < units.length; i += 1) if (!unitAt.has(units[i])) unitAt.set(units[i], i as int32);
+	return { units, unitAt, parts: [], retained: [], views: [], viewSeen: new HashSet<Symbol>(), viewStack: [], globals: [], contracts: [], walkUnit: "", closed: false, settledUnits: 0 };
 }
 
 function ownParams(w: WriteEffects, s: WriteSummary): Symbol[] | null {
@@ -2076,6 +2084,18 @@ function partRows(w: WriteEffects, keys: WriteRowKeys, part: LocalPart, unit: st
 
 function unitRowLists(w: WriteEffects, rows: WriteRows, keys: WriteRowKeys): string[][] {
 	const lists: string[][] = [];
+	const rootsOf = new HashMap<string, WriteSummary[]>();
+	const partsOf = new HashMap<WriteSummary, LocalPart[]>();
+	for (const part of rows.parts) {
+		const held = partsOf.get(part.s);
+		if (held == null) partsOf.set(part.s, [part]);
+		else held.push(part);
+		const home = keys.unitOfPart.get(part.s);
+		if (home == null) continue;
+		const roots = rootsOf.get(home);
+		if (roots == null) rootsOf.set(home, [part.s]);
+		else roots.push(part.s);
+	}
 	for (const unit of rows.units) {
 		const own = new HashSet<WriteSummary>();
 		const include = (s: WriteSummary): void => {
@@ -2086,17 +2106,16 @@ function unitRowLists(w: WriteEffects, rows: WriteRows, keys: WriteRowKeys): str
 				if (e.callee.kind == SummaryKind.Hooks || e.callee.kind == SummaryKind.Closure) include(e.callee);
 			}
 		};
-		for (const part of rows.parts) {
-			if (keys.unitOfPart.get(part.s) == unit) include(part.s);
-		}
+		for (const root of rootsOf.get(unit) ?? []) include(root);
 		const seen = new HashSet<string>();
 		const list: string[] = [];
-		for (const part of rows.parts) {
-			if (!own.has(part.s)) continue;
-			for (const line of partRows(w, keys, part, unit)) {
-				if (seen.has(line)) continue;
-				seen.add(line);
-				list.push(line);
+		for (const s of own) {
+			for (const part of partsOf.get(s)!) {
+				for (const line of partRows(w, keys, part, unit)) {
+					if (seen.has(line)) continue;
+					seen.add(line);
+					list.push(line);
+				}
 			}
 		}
 		list.sort();
@@ -2300,6 +2319,14 @@ function checkWriteRows(w: WriteEffects, rows: WriteRows): void {
 	const lists = unitRowLists(w, rows, keys);
 	for (let i = 0; i < rows.units.length; i += 1) recordUnitFacts("writes", rows.units[i], lists[i]);
 	flowStop("a.writeRows.lists", fLists);
+	if (lowerOracleOn()) compareWriteRows(w, rows, keys, lists);
+	checkRetainedRows(w, rows, keys);
+	checkViewRows(w, rows, keys);
+	checkContractRows(w, rows, keys);
+	checkGlobalRows(w, rows);
+}
+
+function compareWriteRows(w: WriteEffects, rows: WriteRows, keys: WriteRowKeys, lists: string[][]): void {
 	const fSettle = flowStart();
 	const settledRows = settleWriteRows(lists);
 	flowStop("a.writeRows.settle", fSettle);
@@ -2320,10 +2347,6 @@ function checkWriteRows(w: WriteEffects, rows: WriteRows): void {
 		const b = rowSummaryText(trees);
 		if (a != b) throw new Error(`internal: write rows settle '${key}' as ${a}, its trees as ${b}`);
 	}
-	checkRetainedRows(w, rows, keys);
-	checkViewRows(w, rows, keys);
-	checkContractRows(w, rows, keys);
-	checkGlobalRows(w, rows);
 }
 
 function contractRowLists(w: WriteEffects, rows: WriteRows, keys: WriteRowKeys): string[][] {
@@ -2334,7 +2357,7 @@ function contractRowLists(w: WriteEffects, rows: WriteRows, keys: WriteRowKeys):
 		return key;
 	};
 	for (const part of rows.contracts) {
-		const list = lists[rows.units.indexOf(unitOfRoutine(w, rows, part.contract.fn, "contract"))];
+		const list = lists[rowUnitAt(rows, unitOfRoutine(w, rows, part.contract.fn, "contract"))];
 		const k = keyOf(part.contract.fn);
 		list.push(`C\t${k}\t${part.contract.params.join(",")}\t${k}$lent`);
 		for (const slot of part.held) list.push(`H\t${k}\t${slotKey(w, slot)}`);
@@ -2395,6 +2418,7 @@ function checkContractRows(w: WriteEffects, rows: WriteRows, keys: WriteRowKeys)
 	if (rows.contracts.length == 0) return;
 	const lists = contractRowLists(w, rows, keys);
 	for (let i = 0; i < rows.units.length; i += 1) recordUnitFacts("contracts", rows.units[i], lists[i]);
+	if (!lowerOracleOn()) return;
 	const settledRows = settleContractRows(lists);
 	for (const part of rows.contracts) {
 		const c = part.contract;
@@ -2432,7 +2456,7 @@ function noteGlobal(w: WriteEffects, sym: Symbol, slot: string, frees: boolean):
 function checkGlobalRows(w: WriteEffects, rows: WriteRows): void {
 	const lists: string[][] = rows.units.map((unit: string): string[] => []);
 	for (const g of rows.globals) {
-		const at = rows.units.indexOf(g.unit);
+		const at = rowUnitAt(rows, g.unit);
 		if (at < 0) throw new Error(`internal: globals rows: '${g.slot}' is written by unit '${g.unit}', which has no rows`);
 		lists[at].push(`G\t${g.slot}\t${g.type}\t${g.frees ? 1 : 0}`);
 	}
@@ -2444,6 +2468,7 @@ function checkGlobalRows(w: WriteEffects, rows: WriteRows): void {
 		list.length = at;
 		recordUnitFacts("globals", rows.units[i], list);
 	}
+	if (!lowerOracleOn()) return;
 	const settled = new HashMap<string, string>();
 	for (const list of lists) {
 		for (const row of list) {
@@ -2475,7 +2500,7 @@ function retainedRowLists(w: WriteEffects, rows: WriteRows, keys: WriteRowKeys):
 	const lists: string[][] = rows.units.map((unit: string): string[] => []);
 	for (const part of rows.retained) {
 		const k = keys.symKeys.get(part.sym)!;
-		const list = lists[rows.units.indexOf(unitOfRoutine(w, rows, part.sym, "retained"))];
+		const list = lists[rowUnitAt(rows, unitOfRoutine(w, rows, part.sym, "retained"))];
 		list.push(`B\t${k}\t${part.local}`);
 		for (const dep of part.deps) list.push(`D\t${k}\t${dep.param}\t${keys.symKeys.get(dep.callee)!}\t${dep.formal}`);
 	}
@@ -2578,6 +2603,7 @@ function settleRetainedRows(lists: string[][]): HashMap<string, RetainedNode> {
 function checkRetainedRows(w: WriteEffects, rows: WriteRows, keys: WriteRowKeys): void {
 	const lists = retainedRowLists(w, rows, keys);
 	for (let i = 0; i < rows.units.length; i += 1) recordUnitFacts("retained", rows.units[i], lists[i]);
+	if (!lowerOracleOn()) return;
 	const settledRows = settleRetainedRows(lists);
 	for (const part of rows.retained) {
 		const key = keys.symKeys.get(part.sym)!;
@@ -2591,7 +2617,7 @@ function viewRowLists(w: WriteEffects, rows: WriteRows, keys: WriteRowKeys): str
 	const lists: string[][] = rows.units.map((unit: string): string[] => []);
 	for (const part of rows.views) {
 		const k = keys.symKeys.get(part.sym)!;
-		const list = lists[rows.units.indexOf(unitOfRoutine(w, rows, part.sym, "view"))];
+		const list = lists[rowUnitAt(rows, unitOfRoutine(w, rows, part.sym, "view"))];
 		list.push(`V\t${k}\t${part.fail ? 1 : 0}`);
 		for (const slot of part.slots) list.push(`S\t${k}\t${slotKey(w, slot)}`);
 		for (const callee of part.callees) list.push(`E\t${k}\t${keys.symKeys.get(callee)!}`);
@@ -2652,6 +2678,7 @@ function settleViewRows(lists: string[][]): HashMap<string, ViewNode> {
 function checkViewRows(w: WriteEffects, rows: WriteRows, keys: WriteRowKeys): void {
 	const lists = viewRowLists(w, rows, keys);
 	for (let i = 0; i < rows.units.length; i += 1) recordUnitFacts("views", rows.units[i], lists[i]);
+	if (!lowerOracleOn()) return;
 	const settledRows = settleViewRows(lists);
 	for (const part of rows.views) {
 		const key = keys.symKeys.get(part.sym)!;
@@ -3776,7 +3803,7 @@ export function noteProgramEdgeReads(tables: WriteSummaries, trees: Node[], unit
 			found.add(t);
 			reads.push(t);
 		}
-		if (lowerOracleOn() && unitPaths.length == trees.length) recordUnitFacts("edgeReads", unitPaths[unit], own.map((t: Type): string => lowerTypeKey(t)).sort());
+		if (lowerRowsOn() && unitPaths.length == trees.length) recordUnitFacts("edgeReads", unitPaths[unit], own.map((t: Type): string => lowerTypeKey(t)).sort());
 	}
 	tables.programEdgeReads = reads;
 	tables.deathSeenMemo.clear();
@@ -3823,10 +3850,10 @@ export function noteProgramWrittenFields(tables: WriteSummaries, trees: Node[], 
 			if (holders == null) written.set(write.field, [write.holder]);
 			else if (!holders.includes(write.holder)) holders.push(write.holder);
 		}
-		if (lowerOracleOn() && unitPaths.length == trees.length) recordUnitFacts("writtenFields", unitPaths[unit], own.map((write: FieldWrite): string => `${write.field}\t${lowerTypeKey(write.holder)}`).sort());
+		if (lowerRowsOn() && unitPaths.length == trees.length) recordUnitFacts("writtenFields", unitPaths[unit], own.map((write: FieldWrite): string => `${write.field}\t${lowerTypeKey(write.holder)}`).sort());
 	}
 	tables.programWrittenFields = written;
-	if (lowerOracleOn() && unitPaths.length == trees.length) tables.writeRows = openWriteRows(unitPaths);
+	if (lowerRowsOn() && unitPaths.length == trees.length) tables.writeRows = openWriteRows(unitPaths);
 }
 
 function neverWritten(w: WriteEffects, slot: string): boolean {

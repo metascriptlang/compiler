@@ -39,6 +39,7 @@ const _rowKinds: string[] = [];
 const _rowKeys: string[] = [];
 const _valueIds = new HashMap<string, int32>();
 const _values: string[] = [];
+const _unitFacts = new HashMap<string, string[][]>();
 
 // Under the lowered unit store the head and the tail of every module record what they read, with no oracle files.
 export function recordLowerTurns(on: boolean): void {
@@ -55,6 +56,7 @@ export function recordProducedReads(on: boolean): void {
 	_rowKeys.length = 0;
 	_valueIds.clear();
 	_values.length = 0;
+	_unitFacts.clear();
 	_bodyWindow = false;
 	_bodyDigests.clear();
 	_sealed.clear();
@@ -66,6 +68,11 @@ export function lowerReadsOn(): boolean {
 
 export function lowerOracleOn(): boolean {
 	return _dir != "";
+}
+
+// The per-unit rows of the whole-program passes are collected for the oracle's check and for the rows a stage-A unit stores.
+export function lowerRowsOn(): boolean {
+	return _dir != "" || _produce;
 }
 
 function setCurrent(modulePath: string): void {
@@ -390,7 +397,22 @@ function oracleRowsFile(): string {
 	return _rowsFile;
 }
 
+// The rows each pass recorded for a unit, one list per kind, its first element the kind.
+export function producedFactsOf(unitPath: string): string[][] {
+	return _unitFacts.get(unitPath) ?? [];
+}
+
 export function recordUnitFacts(kind: string, unitPath: string, rows: string[]): void {
+	if (_produce) {
+		let held = _unitFacts.get(unitPath);
+		if (held == null) {
+			held = [];
+			_unitFacts.set(unitPath, held);
+		}
+		for (const list of held) if (list[0] == kind) throw new Error(`internal: the '${kind}' rows of ${unitPath} are recorded twice`);
+		held.push([kind, ...rows]);
+	}
+	if (_dir == "") return;
 	const digest = lowerDigest(rows.join("\n"));
 	appendFile(`${oracleRowsFile()}.facts`, `${kind}\t${unitPath}\t${rows.length}\t${digest}\n`);
 	if (_treesOf != "" && unitPath.contains(_treesOf)) writeFile(`${_rowsFile}.${kind}.${digest}.txt`, rows.join("\n"));

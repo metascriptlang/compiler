@@ -8,7 +8,7 @@ import { callMayRaise, newMayRaise, scopedKey, unitRowKey } from "../checker/rai
 import { boundElement, createSink, getElementType, isUncountedElement } from "../checker/types";
 import { TransformContext } from "../transform/context";
 import { classifyType } from "./classify";
-import { enterLowerReads, lowerOracleOn, lowerReadsOn, lowerSymKey, recordLowerRead, recordUnitFacts } from "../compiler/transam/lowerReads";
+import { enterLowerReads, lowerOracleOn, lowerRowsOn, lowerReadsOn, lowerSymKey, recordLowerRead, recordUnitFacts } from "../compiler/transam/lowerReads";
 import { isGeneratorBody, isPtrField } from "./inject";
 import { flowStart, flowStop } from "../compiler/flows";
 
@@ -224,7 +224,7 @@ export function inferSinkParams(trees: Node[], ctxs: TransformContext[]): void {
 	});
 	const actorImpls = new HashSet<Symbol>();
 	for (const ctx of ctxs) ctx.actorImpls.forEach((impl: Symbol): void => { actorImpls.add(impl); });
-	const rows = lowerOracleOn() ? new SinkRows() : null;
+	const rows = lowerRowsOn() ? new SinkRows() : null;
 	const routines: Routine[] = [];
 	const candidates = new HashSet<Symbol>();
 	for (let i = 0; i < trees.length; i += 1) {
@@ -315,7 +315,7 @@ export function inferSinkParams(trees: Node[], ctxs: TransformContext[]): void {
 			unitRows.push(sets.concat(ordered[unit]));
 		}
 		const fSettle = flowStart();
-		checkSinkRows(unitRows, routines, rows);
+		if (lowerOracleOn()) checkSinkRows(unitRows, routines, rows);
 		flowStop("a.sinkRows.settle", fSettle);
 		for (let unit = 0; unit < unitRows.length; unit += 1) recordUnitFacts("sinks", ctxs[unit].checkerCtx.modulePath, unitRows[unit]);
 	}

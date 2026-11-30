@@ -21,7 +21,7 @@ import { ctorRoutineOf, isSecondaryCtorRoutine, ctorBodiesOf, ctorVariantsOf } f
 import { DispatchRegistry, DispMethodEntry, dispatchEntryFor, dispatchOverridesFor } from "./context";
 import { instanceArgsOf, sameInstanceArgs } from "./instantiate";
 import { flowStart, flowStop } from "../compiler/flows";
-import { lowerOracleOn, lowerSymKeyOf, recordUnitFacts } from "../compiler/transam/lowerReads";
+import { lowerOracleOn, lowerRowsOn, lowerSymKeyOf, recordUnitFacts } from "../compiler/transam/lowerReads";
 import { settleReachRows } from "./reachRows";
 
 export function functionDeclIsAlive(aliveSet: Readonly<AliveSet>, modulePath: string, node: Readonly<Node>): boolean {
@@ -1015,6 +1015,11 @@ function checkReachRows(graph: ModuleGraph, programs: Node[], paths: string[], e
 	const fExtract = flowStart();
 	const rows = rowUnits(graph, programs, paths, entryPath, isTest);
 	flowStop("b.reachRows.extract", fExtract);
+	for (let m = 0; m < rows.length; m += 1) recordUnitFacts("reach", paths[m], rows[m]);
+	if (!lowerOracleOn()) {
+		_rowKeys = new HashMap<Symbol, string>();
+		return;
+	}
 	const fSettle = flowStart();
 	const settled = settleReachRows(rows, paths, entryPath);
 	flowStop("b.reachRows.settle", fSettle);
@@ -1056,7 +1061,6 @@ function checkReachRows(graph: ModuleGraph, programs: Node[], paths: string[], e
 	settledForeign.sort();
 	if (foreign.join("\n") != settledForeign.join("\n")) throw new Error(`internal: reach rows settle ${settledForeign.length} generated hooks used from another module, its trees ${foreign.length}`);
 	if (_aliveSet.compileTimeReaches.join("\n") != settled.compileTimeReaches.join("\n")) throw new Error(`internal: reach rows settle the compile-time reaches '${settled.compileTimeReaches.join("|")}', its trees '${_aliveSet.compileTimeReaches.join("|")}'`);
-	for (let m = 0; m < rows.length; m += 1) recordUnitFacts("reach", paths[m], rows[m]);
 	_rowKeys = new HashMap<Symbol, string>();
 }
 
@@ -1183,7 +1187,7 @@ export function computeAliveSet(
 	markImportedModulesAlive(graph);
 	while (markAliveGlobalDestroys(graph.dispatchRegistry, globalDestroys)) markImportedModulesAlive(graph);
 	if (_immortalizes || _imageModules.size > 0) markReachWalks(graph.dispatchRegistry);
-	if (lowerOracleOn() && !_sourceDependenciesOnly && !rootModulesOnly && exportRootModules.length == 0 && imageModules.length == 0) {
+	if (lowerRowsOn() && !_sourceDependenciesOnly && !rootModulesOnly && exportRootModules.length == 0 && imageModules.length == 0) {
 		checkReachRows(graph, programs, paths, entryPath, isTest);
 	}
 	return takeReachability();

@@ -4,7 +4,7 @@
 // build checks the owners the prepare loop elected against these.
 import { CEmissionFacts } from "./context";
 import { rootedModuleKey } from "./names";
-import { recordUnitFacts } from "../../compiler/transam/lowerReads";
+import { lowerOracleOn, recordUnitFacts } from "../../compiler/transam/lowerReads";
 
 class RowClaim {
 	claimant: string = "";
@@ -84,6 +84,8 @@ export function claimRows(facts: CEmissionFacts, paths: string[], writes: string
 
 export function checkClaimRows(facts: CEmissionFacts, paths: string[], writes: string[][]): void {
 	const units = claimRows(facts, paths, writes);
+	for (let i = 0; i < paths.length; i += 1) recordUnitFacts("claims", paths[i], units[i]);
+	if (!lowerOracleOn()) return;
 	const settled = settleClaimRows(facts, paths, units);
 	for (const [name, owner] of facts.genericOwners) {
 		const expected = `${owner}\t${facts.genericOwnedByHome.has(name) ? "h" : "n"}`;
@@ -92,5 +94,4 @@ export function checkClaimRows(facts: CEmissionFacts, paths: string[], writes: s
 		if (got != expected) throw new Error(`internal: claim rows settle '${name}' to '${got}', its trees to '${expected}'`);
 	}
 	if (settled.size != facts.genericOwners.size) throw new Error(`internal: claim rows settle ${settled.size} owners, its trees ${facts.genericOwners.size}`);
-	for (let i = 0; i < paths.length; i += 1) recordUnitFacts("claims", paths[i], units[i]);
 }

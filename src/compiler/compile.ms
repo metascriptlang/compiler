@@ -25,8 +25,8 @@ import { snapshotJsViewArgs } from "../transform/lowering/jsViewArgSnapshot";
 import { scanJsCells } from "../transform/lowering/jsVarParamLower";
 import { declareProgramActorsJs, resetProgramActorsJs } from "../transform/lowering/awaitLower";
 import { analyzeProgram, injectPrepared, prepareAnalysis, settleCallbackReaders } from "../analyzer/index";
-import { enterLowerReads, leaveLowerReads, lowerDigest, lowerTreeDigest, lowerReadsOn, lowerOracleOn, emitOracleOn, recordEmitOracle, lowerSymKey, beginTurnReads, endTurnReads, recordLowerTurns, noteMacroBodies, recordLowerOracle, recordLowerRead, loweredTreeText, ctorBoundText, lowerReadsOf, lowerReadsBOf, recordProducedReads, checkProducedReads, beginBodyDigests, endBodyDigests, noteBodiesBeforeAnalysis } from "./transam/lowerReads";
-import { loweredAMode, LoweredAToWrite, writeLoweredAUnits } from "./transam/loweredA";
+import { enterLowerReads, leaveLowerReads, lowerDigest, lowerTreeDigest, lowerReadsOn, lowerOracleOn, lowerRowsOn, producedFactsOf, emitOracleOn, recordEmitOracle, lowerSymKey, beginTurnReads, endTurnReads, recordLowerTurns, noteMacroBodies, recordLowerOracle, recordLowerRead, loweredTreeText, ctorBoundText, lowerReadsOf, lowerReadsBOf, recordProducedReads, checkProducedReads, beginBodyDigests, endBodyDigests, noteBodiesBeforeAnalysis } from "./transam/lowerReads";
+import { loweredAMode, LoweredAToWrite, LoweredALate, LATE_FACT_KINDS, writeLoweredAUnits, writeLoweredALate } from "./transam/loweredA";
 import { emittedMode, EmittedToWrite, writeEmittedRecords } from "./transam/emitted";
 import { emitReadsOn } from "../codegen/c/context";
 import { RwState, RwCapture, RwVerdict, rwOpen, unitKeyText, rwPlan, rwProbeAll, rwLoad, rwEncode, rwFlush, rwLine, rwCount, rwSensitive } from "./transam/loweredRw";
@@ -5339,6 +5339,7 @@ resetLiftedOps();
 		}
 	}
 	if (aMode == "check") checkProducedReads(staged.map((st: { at: int32, job: A2Job, tree: Node }): string => st.job.modPath));
+	const lateMods: LoweredALate[] = [];
 	if (aMode != "" && (unitsMode == "rw" || unitsMode == "write")) {
 		const aMods: LoweredAToWrite[] = [];
 		const fAKeys = flowStart();
@@ -5354,7 +5355,12 @@ resetLiftedOps();
 			m.rawSource = findModule(graph, cm.modPath)!.rawSource;
 			m.reads = lowerReadsOf(cm.modPath);
 			m.readsB = lowerReadsBOf(cm.modPath);
+			m.facts = producedFactsOf(cm.modPath);
 			aMods.push(m);
+			const late = new LoweredALate();
+			late.modPath = cm.modPath;
+			late.key = key;
+			lateMods.push(late);
 		}
 		flowStop("b.aUnits.keys", fAKeys);
 		const fAWrite = flowStart();
@@ -5481,16 +5487,23 @@ resetLiftedOps();
 				emissionFacts.writes = null;
 				if (session.keep) session.prepareMemos.set(p.modPath, { program: p.program, alive: aliveKey, writes });
 			}
-			if (lowerOracleOn()) {
+			if (lowerRowsOn()) {
 				claimPaths.push(p.modPath);
 				claimWrites.push(writes);
 			}
 		}
 		if (session.keep) sealEmissionTrace(emissionFacts);
-		if (lowerOracleOn()) {
+		if (lowerRowsOn()) {
 			const fClaims = flowStart();
 			checkClaimRows(emissionFacts, claimPaths, claimWrites);
 			flowStop("c.claimRows", fClaims);
+		}
+		if (lateMods.length > 0) {
+			const fLate = flowStart();
+			for (const late of lateMods) late.facts = producedFactsOf(late.modPath).filter((list: string[]): boolean => LATE_FACT_KINDS.includes(list[0]));
+			const lateLine = writeLoweredALate(loweredUnitsDir(), lateMods, aMode == "check");
+			flowStop("c.aUnits.late", fLate);
+			if (opts.showTime) console.log(`    ${lateLine}`);
 		}
 		if (opts.isHcr) bindHcrUnits(graph, hcrModules, processed, aliveSet, emissionFacts, gcModeOf(opts.gcMode) == GcMode.Drc, hcrStorage);
 	} catch (e) {

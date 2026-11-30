@@ -10,7 +10,10 @@ import { loweredTreeText } from "./lowerReads";
 
 // Stage A: a module's tree after analysis and the raise pass after it, with every read of another module's fact that produced it and the value read, beside the stage-T unit of the same key.
 // What another module owns is named, never copied; a header row per owner pins the unit of that owner a claim's position was taken from.
-const LOWERED_A_MAGIC = "MSLA2";
+const LOWERED_A_MAGIC = "MSLA3";
+const LOWERED_R_MAGIC = "MSLR1";
+// The passes that run after the unit is written: the alive walk and the preparation of each module for emission.
+export const LATE_FACT_KINDS = ["reach", "claims"];
 const LIVE_OWNER = "-";
 
 // "" writes nothing, "write" writes the units, "check" also reads each back and compares it with the tree and reads that were written.
@@ -28,6 +31,7 @@ export class LoweredAToWrite {
 	rawSource: string = "";
 	reads: string[] = [];
 	readsB: string[] = [];
+	facts: string[][] = [];
 }
 
 export class AProbe {
@@ -35,7 +39,14 @@ export class AProbe {
 	owners: string[][] = [];
 	reads: string[] = [];
 	readsB: string[] = [];
+	facts: string[][] = [];
 	body: string = "";
+}
+
+export class LoweredALate {
+	modPath: string = "";
+	key: string = "";
+	facts: string[][] = [];
 }
 
 function loweredAFile(dir: string, modPath: string, key: string): string {
@@ -64,11 +75,37 @@ function ownerRows(refs: LoweredRefs, reg: LoweredHomes): string[][] {
 	return rows;
 }
 
+// A list of rows per pass, the pass first: `F kind count` and then one `f row` line for each row.
+function factLines(facts: string[][]): string[] {
+	const lines: string[] = [];
+	for (const list of facts) {
+		lines.push(`F\t${list[0]}\t${list.length - 1}`);
+		for (let i = 1; i < list.length; i += 1) lines.push(`f\t${escapeP(list[i])}`);
+	}
+	return lines;
+}
+
+// Reads the lines `factLines` wrote; "" when they are whole, else why not.
+function readFactLine(line: string, into: string[][], left: int32[]): string {
+	if (line.startsWith("F\t")) {
+		const cols = line.substring(2).split("\t");
+		if (cols.length != 2 || left[0] != 0) return "torn";
+		into.push([cols[0]]);
+		left[0] = parseInt(cols[1]) as int32;
+		return "";
+	}
+	if (left[0] <= 0) return "torn";
+	into[into.length - 1].push(unescapeP(line.substring(2)));
+	left[0] -= 1;
+	return "";
+}
+
 function encodeUnit(m: LoweredAToWrite, guard: LoweredGuard, owners: string[][], body: string, id: string): string {
 	const lines = headerLines(m.modPath, guard);
 	for (const o of owners) lines.push(`S\t${escapeP(o[0])}\t${o[1]}\t${escapeP(o[2])}`);
 	for (const row of m.reads) lines.push(`R\t${readRow(row)}`);
 	for (const row of m.readsB) lines.push(`Q\t${readRow(row)}`);
+	for (const line of factLines(m.facts)) lines.push(line);
 	lines.push(`B\t${id}`);
 	return `${lines.join("\n")}\n${body}`;
 }
@@ -104,6 +141,7 @@ export function probeLoweredA(dir: string, modPath: string, expected: LoweredGua
 		at = stop + 1;
 	}
 	let sum = "";
+	const owing: int32[] = [0];
 	while (at < text.length) {
 		const stop = text.indexOf("\n", at);
 		if (stop < 0) break;
@@ -124,7 +162,17 @@ export function probeLoweredA(dir: string, modPath: string, expected: LoweredGua
 			}
 			if (line.startsWith("R\t")) probe.reads.push(unreadRow(cols));
 			else probe.readsB.push(unreadRow(cols));
+		} else if (line.startsWith("F\t") || line.startsWith("f\t")) {
+			const why = readFactLine(line, probe.facts, owing);
+			if (why != "") {
+				probe.reason = why;
+				return probe;
+			}
 		} else if (line.startsWith("B\t")) {
+			if (owing[0] != 0) {
+				probe.reason = "torn";
+				return probe;
+			}
 			sum = line.substring(2);
 			break;
 		} else {
@@ -176,6 +224,16 @@ function firstDifference(a: string, b: string): string {
 function sameRows(what: string, written: string[], read: string[]): string {
 	if (written.length != read.length) return `${what}: written ${written.length} rows, read ${read.length}`;
 	for (let i = 0; i < written.length; i += 1) if (written[i] != read[i]) return `${what}: row ${i + 1} written '${written[i]}', read '${read[i]}'`;
+	return "";
+}
+
+function sameFacts(written: string[][], read: string[][]): string {
+	if (written.length != read.length) return `rows: written ${written.length} passes, read ${read.length}`;
+	for (let k = 0; k < written.length; k += 1) {
+		if (written[k][0] != read[k][0]) return `rows: pass ${k + 1} written '${written[k][0]}', read '${read[k][0]}'`;
+		const why = sameRows(`${written[k][0]} rows`, written[k].slice(1), read[k].slice(1));
+		if (why != "") return why;
+	}
 	return "";
 }
 
@@ -243,6 +301,7 @@ export function writeLoweredAUnits(dir: string, mods: LoweredAToWrite[], config:
 			let why = sameOwners(owned[i], probe.owners);
 			if (why == "") why = sameRows("reads", m.reads, probe.reads);
 			if (why == "") why = sameRows("phase B reads", m.readsB, probe.readsB);
+			if (why == "") why = sameFacts(m.facts, probe.facts);
 			if (why == "") {
 				let back: Node;
 				try {
@@ -259,4 +318,58 @@ export function writeLoweredAUnits(dir: string, mods: LoweredAToWrite[], config:
 		}
 	}
 	return `lowered A units written: ${mods.length} modules, ${bytes} bytes, encode and write ${Math.round(t1 - t0)}ms${check ? `, round trip checked ${Math.round(performance.now() - t1)}ms` : ""}`;
+}
+
+function loweredLateFile(dir: string, modPath: string, key: string): string {
+	return `${stageTStem(dir, modPath, key)}.ar`;
+}
+
+function lateHeader(modPath: string, key: string): string[] {
+	return [LOWERED_R_MAGIC, `K\t${escapeP(modPath)}`, `G\tkey\t${key}`];
+}
+
+// The rows of the passes that run after the stage-A unit is written, beside it under the same key; "" when whole, else why not.
+export function probeLoweredALate(dir: string, modPath: string, key: string, into: string[][]): string {
+	const file = loweredLateFile(dir, modPath, key);
+	if (!exists(file)) return "no late rows";
+	const read = readFile(file);
+	if (!read.ok) return "unreadable";
+	const lines = read.value.split("\n");
+	const want = lateHeader(modPath, key);
+	for (let k = 0; k < want.length; k += 1) if (lines[k] != want[k]) return "header";
+	const owing: int32[] = [0];
+	let sum = "";
+	for (let k = want.length; k < lines.length; k += 1) {
+		const line = lines[k];
+		if (line == "") continue;
+		if (line.startsWith("E\t")) {
+			sum = line.substring(2);
+			break;
+		}
+		const why = readFactLine(line, into, owing);
+		if (why != "") return why;
+	}
+	if (owing[0] != 0 || sum != loweredTextId(factLines(into).join("\n"))) return "torn";
+	return "";
+}
+
+export function writeLoweredALate(dir: string, mods: LoweredALate[], check: boolean): string {
+	let bytes = 0;
+	for (const m of mods) {
+		const lines = lateHeader(m.modPath, m.key);
+		const body = factLines(m.facts);
+		for (const line of body) lines.push(line);
+		lines.push(`E\t${loweredTextId(body.join("\n"))}`);
+		const text = `${lines.join("\n")}\n`;
+		publishUnitFile(loweredLateFile(dir, m.modPath, m.key), m.modPath, text);
+		bytes += text.length;
+		if (check) {
+			const back: string[][] = [];
+			const why = probeLoweredALate(dir, m.modPath, m.key, back);
+			if (why != "") throw new Error(`internal: the late rows of ${m.modPath} do not read back: ${why}`);
+			const different = sameFacts(m.facts, back);
+			if (different != "") throw new Error(`internal: the late rows of ${m.modPath} do not read back: ${different}`);
+		}
+	}
+	return `lowered A late rows written: ${mods.length} modules, ${bytes} bytes`;
 }

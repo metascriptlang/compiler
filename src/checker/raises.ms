@@ -5,7 +5,7 @@ import { isMaybeType, isNoThrowFunction, peelTransparentInstance } from "./types
 import { DispatchRegistry, createDispatchRegistry, dispatchEntryFor, dispatchOverridesFor } from "./context";
 import { getOpByKeyIn, hookOps, opKeyOfSym } from "../codegen/c/types";
 import { buildModuleNameRoots, ModuleNameRoots } from "../codegen/c/names";
-import { enterLowerReads, leaveLowerReads, lowerOracleOn, lowerReadsOn, lowerSymKey, lowerSymKeyOf, recordLowerRead, recordUnitFacts, recordUnitReadsB } from "../compiler/transam/lowerReads";
+import { enterLowerReads, leaveLowerReads, lowerOracleOn, lowerReadsOn, lowerRowsOn, lowerSymKey, lowerSymKeyOf, recordLowerRead, recordUnitFacts, recordUnitReadsB } from "../compiler/transam/lowerReads";
 import { flowStart, flowStop } from "../compiler/flows";
 
 enum CallRaise { Never, Can, AsBody }
@@ -101,7 +101,7 @@ function noteTempWrite(sym: Symbol, value: Node | null): void {
 	_tables.tempWrites.set(sym, seen == null ? 1 : seen + 1);
 	const target = closurePairTarget(value);
 	if (target != null) _tables.closureTargets.set(sym, target);
-	if (lowerOracleOn() && hasSymbolKey(sym)) {
+	if (lowerRowsOn() && hasSymbolKey(sym)) {
 		if (target != null && hasFlag(target, SymbolFlag.ImportC)) throw new Error(`internal: raise rows: '${sym.name}' binds a closure over the extern '${target.name}'`);
 		_sharedWriteRows.push(`W\t${lowerSymKey(sym)}\t${lowerSymKeyOf(target)}\t${verdictLetter(verdictApartFromBodies(target, []))}`);
 		_sharedWriteUnits.push(_walkUnit);
@@ -732,7 +732,7 @@ export function inferRaises(programs: Node[], dispatchRegistry: DispatchRegistry
 	}
 	for (const info of _order) _tables.bodies.add(info.sym);
 	const fCollect = flowStart();
-	const rows = lowerOracleOn() && !classesHoldRoutines && reloadable.length == 0 ? raiseRows(programs.length as int32, pass != "raises") : null;
+	const rows = lowerRowsOn() && !classesHoldRoutines && reloadable.length == 0 ? raiseRows(programs.length as int32, pass != "raises") : null;
 	flowStop(`${pass == "raises" ? "a" : "b"}.raiseRows.collect`, fCollect);
 	unseenOrRaisingBaseRaisesDerived();
 	classifyWalkedCalls();
@@ -756,7 +756,7 @@ export function inferRaises(programs: Node[], dispatchRegistry: DispatchRegistry
 	markWalkedCalls();
 	if (rows != null) {
 		const fSettle = flowStart();
-		checkRaiseRows(rows, pass != "raises");
+		if (lowerOracleOn()) checkRaiseRows(rows, pass != "raises");
 		flowStop(`${pass == "raises" ? "a" : "b"}.raiseRows.settle`, fSettle);
 		if (unitPaths.length == programs.length) for (let unit = 0; unit < rows.length; unit += 1) recordUnitFacts(pass, unitPaths[unit], rows[unit]);
 	}
