@@ -1,0 +1,118 @@
+@include("runtime/hcr.h");
+import { platform, pid } from "../process";
+import { copyFile, ensureDir } from "../fs";
+
+extern function msStringFromCStr(s: cstring): string;
+extern function hcrIsNull(value: Ptr<void>): int32 from "msHcrImageIsNull";
+
+let failureText = "";
+
+export function imageFailure(): string {
+	return failureText;
+}
+
+export function imageExt(): string {
+	return platform == "windows" ? ".dll" : platform == "darwin" ? ".dylib" : ".so";
+}
+
+export function processId(): uint32 {
+	return pid as uint32;
+}
+
+export function copyImage(from: string, to: string): boolean {
+	const copied = copyFile(from, to);
+	if (copied.ok) return true;
+	failureText = `cannot copy ${from} to ${to}: ${copied.error.message}`;
+	return false;
+}
+
+export function makeDir(path: string): boolean {
+	const made = ensureDir(path);
+	if (made.ok) return true;
+	failureText = `cannot create ${path}: ${made.error.message}`;
+	return false;
+}
+
+when (windows) {
+	@include("windows.h");
+
+	extern type Dword: uint32 from "DWORD";
+	extern const LOAD_WITH_ALTERED_SEARCH_PATH: uint32;
+	extern const MAX_PATH: uint32;
+	extern const SYNCHRONIZE: uint32;
+	extern const WAIT_TIMEOUT: uint32;
+	extern const ERROR_INVALID_PARAMETER: uint32;
+	extern function GetLastError(): Dword;
+	extern function GetFullPathNameA(path: cstring, size: Dword, at: Ptr<uint8>, part: Ptr<void> | null): Dword;
+	extern function LoadLibraryExA(path: cstring, file: Ptr<void> | null, flags: uint32): Ptr<void>;
+	extern function GetProcAddress(handle: Ptr<void>, name: cstring): Ptr<void>;
+	extern function FreeLibrary(handle: Ptr<void>): int32;
+	extern function OpenProcess(access: uint32, inherit: int32, id: uint32): Ptr<void> | null;
+	extern function WaitForSingleObject(handle: Ptr<void>, ms: uint32): uint32;
+	extern function CloseHandle(handle: Ptr<void>): int32;
+	extern function hcrNull(): Ptr<void> from "msHcrImageNull";
+
+	export function imageOpen(path: string): Ptr<void> {
+		let full: uint8[260] = [];
+		const length = GetFullPathNameA(path as cstring, MAX_PATH, (full as Span<uint8>) as Ptr<uint8>, null) as uint32;
+		if (length == 0 || length >= MAX_PATH) {
+			failureText = `error ${GetLastError() as uint32}`;
+			return hcrNull();
+		}
+		const handle = LoadLibraryExA(((full as Span<uint8>) as Ptr<uint8>) as cstring, null, LOAD_WITH_ALTERED_SEARCH_PATH);
+		if (hcrIsNull(handle) != 0) failureText = `error ${GetLastError() as uint32}`;
+		return handle;
+	}
+
+	export function imageSymbol(handle: Ptr<void>, name: string): Ptr<void> {
+		return GetProcAddress(handle, name as cstring);
+	}
+
+	export function imageClose(handle: Ptr<void>): int32 {
+		return FreeLibrary(handle) != 0 ? 1 : 0;
+	}
+
+	export function processAlive(id: uint32): boolean {
+		const handle = OpenProcess(SYNCHRONIZE, 0, id);
+		if (handle == null) return (GetLastError() as uint32) != ERROR_INVALID_PARAMETER;
+		const waited = WaitForSingleObject(handle, 0);
+		CloseHandle(handle);
+		return waited == WAIT_TIMEOUT;
+	}
+} else {
+	@include("dlfcn.h");
+	@include("errno.h");
+	@include("signal.h");
+
+	extern const RTLD_NOW: int32;
+	extern const RTLD_LOCAL: int32;
+	extern const EPERM: int32;
+	@threadLocal extern let errno: int32;
+	extern function dlopen(path: cstring, mode: int32): Ptr<void>;
+	extern function dlsym(handle: Ptr<void>, name: cstring): Ptr<void>;
+	extern function dlclose(handle: Ptr<void>): int32;
+	extern function dlerror(): Ptr<void>;
+	extern function kill(id: int32, signal: int32): int32;
+
+	export function imageOpen(path: string): Ptr<void> {
+		const handle = dlopen(path as cstring, RTLD_NOW | RTLD_LOCAL);
+		if (hcrIsNull(handle) != 0) {
+			const reason = dlerror();
+			failureText = hcrIsNull(reason) != 0 ? "dlopen failed" : msStringFromCStr(reason as cstring);
+		}
+		return handle;
+	}
+
+	export function imageSymbol(handle: Ptr<void>, name: string): Ptr<void> {
+		return dlsym(handle, name as cstring);
+	}
+
+	export function imageClose(handle: Ptr<void>): int32 {
+		return dlclose(handle) == 0 ? 1 : 0;
+	}
+
+	export function processAlive(id: uint32): boolean {
+		if (id == 0 || id > 0x7fffffff) return false;
+		return kill(id as int32, 0) == 0 || errno == EPERM;
+	}
+}

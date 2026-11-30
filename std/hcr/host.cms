@@ -1,15 +1,8 @@
 import { argv, exit } from "std/process";
+@include("runtime/hcr.h");
+import { imageOpen, imageSymbol, imageFailure, imageExt, copyImage, makeDir, processId } from "std/hcr/image";
 
-@include("runtime/hcrEngine.h");
-
-extern function hcrOpen(path: cstring): Ptr<void> from "msHcrImageOpen";
-extern function hcrSymbol(handle: Ptr<void>, name: cstring): Ptr<void> from "msHcrImageSymbol";
 extern function hcrIsNull(value: Ptr<void>): int32 from "msHcrImageIsNull";
-extern function hcrFailure(): string from "msHcrFailureText";
-extern function hcrImageExt(): string from "msHcrImageExt";
-extern function hcrCopyImage(from: cstring, to: cstring): int32 from "msHcrCopyImage";
-extern function hcrMakeDir(path: cstring): int32 from "msHcrMakeDir";
-extern function hcrProcessId(): uint32 from "msHcrProcessId";
 
 type HcrLaunch = CFunction<(dir: cstring, stem: cstring) => void>;
 type HcrStart = CFunction<() => int32>;
@@ -20,7 +13,7 @@ function fail(message: string): void {
 }
 
 function required(handle: Ptr<void>, name: string): Ptr<void> {
-	const raw = hcrSymbol(handle, name);
+	const raw = imageSymbol(handle, name);
 	if (hcrIsNull(raw) != 0) fail(`the core image does not export ${name}`);
 	return raw;
 }
@@ -28,14 +21,14 @@ function required(handle: Ptr<void>, name: string): Ptr<void> {
 if (argv.length != 3) fail("usage: host <image dir> <stem>");
 const dir = argv[1];
 const stem = argv[2];
-const coreDir = `${dir}/.hcr/${hcrProcessId()}/core`;
-for (const path of [`${dir}/.hcr`, `${dir}/.hcr/${hcrProcessId()}`, coreDir]) {
-	if (hcrMakeDir(path) == 0) fail(`cannot create ${path}`);
+const coreDir = `${dir}/.hcr/${processId()}/core`;
+for (const path of [`${dir}/.hcr`, `${dir}/.hcr/${processId()}`, coreDir]) {
+	if (!makeDir(path)) fail(`cannot create ${path}`);
 }
-const coreName = `${stem}.core${hcrImageExt()}`;
+const coreName = `${stem}.core${imageExt()}`;
 const coreCopy = `${coreDir}/${coreName}`;
-if (hcrCopyImage(`${dir}/${coreName}`, coreCopy) == 0) fail(`cannot copy the core image (${hcrFailure()})`);
-const core = hcrOpen(coreCopy);
-if (hcrIsNull(core) != 0) fail(`cannot load ${coreCopy} (${hcrFailure()})`);
+if (!copyImage(`${dir}/${coreName}`, coreCopy)) fail(`cannot copy the core image (${imageFailure()})`);
+const core = imageOpen(coreCopy);
+if (hcrIsNull(core) != 0) fail(`cannot load ${coreCopy} (${imageFailure()})`);
 (required(core, "msHcrLaunch") as HcrLaunch)(dir as cstring, stem as cstring);
 exit((required(core, "msHcrEngineStart") as HcrStart)());

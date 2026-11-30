@@ -1,7 +1,8 @@
 import { exit } from "../process";
 import { writeStderr } from "../io";
 import { ReloadKind, ReloadResult } from "./types";
-import { appendFile, fileSize, readDir, removeAll } from "../fs";
+import { appendFile, changeStamp, fileSize, readDir, removeAll } from "../fs";
+import { imageOpen, imageSymbol, imageClose, imageFailure, imageExt, copyImage, makeDir, processId, processAlive } from "./image";
 
 @include("runtime/hcrEngine.h");
 
@@ -14,16 +15,6 @@ extern function msHcrDiscard(moduleId: cstring): void;
 extern function msHcrFinalize(moduleId: cstring): void;
 extern function msHcrCallInitStatus(raw: Ptr<void>): int32 from "msHcrGuardInit";
 extern function msStringFromCStr(s: cstring): string;
-extern function msHcrFileIdentity(path: cstring): uint64;
-extern function msHcrCopyImage(from: cstring, to: cstring): int32;
-extern function msHcrMakeDir(path: cstring): int32;
-extern function msHcrProcessId(): uint32;
-extern function msHcrProcessAlive(pid: uint32): int32;
-extern function hcrOpen(path: cstring): Ptr<void> from "msHcrImageOpen";
-extern function hcrSymbol(handle: Ptr<void>, name: cstring): Ptr<void> from "msHcrImageSymbol";
-extern function hcrClose(handle: Ptr<void>): int32 from "msHcrImageClose";
-extern function msHcrFailureText(): string;
-extern function msHcrImageExt(): string;
 extern function hcrIsNull(value: Ptr<void>): int32 from "msHcrImageIsNull";
 extern function hcrNull(): Ptr<void> from "msHcrImageNull";
 extern function hcrCallStatus(raw: Ptr<void>): int32 from "msHcrGuardProbe";
@@ -61,23 +52,23 @@ interface HcrImage {
 interface HcrModule {
 	moduleId: string;
 	source: string;
-	identity: uint64;
+	identity: string;
 	image: HcrImage;
-	failedIdentity: uint64;
-	crashedIdentity: uint64;
+	failedIdentity: string;
+	crashedIdentity: string;
 }
 
 interface HcrUndo {
 	module: HcrModule;
 	image: HcrImage;
-	identity: uint64;
+	identity: string;
 	isNew: boolean;
 }
 
 interface HcrCandidate {
 	module: HcrModule;
 	image: HcrImage;
-	identity: uint64;
+	identity: string;
 	isNew: boolean;
 }
 
@@ -94,8 +85,8 @@ let copyRoot = "";
 let generation: int32 = 0;
 let retainedGenerations: int32 = 0;
 let retainedBytes: int64 = 0;
-let coreIdentity: uint64 = 0;
-let bundleIdentity: uint64 = 0;
+let coreIdentity = "";
+let bundleIdentity = "";
 let pending = false;
 let last: ReloadResult = { kind: ReloadKind.NoChange, modules: [], reason: "", generations: 0, retainedBytes: 0 };
 const modules: HcrModule[] = [];
@@ -148,19 +139,19 @@ function publishVerdict(outcome: ReloadResult): void {
 }
 
 function corePath(): string {
-	return `${launchDir}/${launchStem}.core${msHcrImageExt()}`;
+	return `${launchDir}/${launchStem}.core${imageExt()}`;
 }
 
 function bundlePath(): string {
-	return `${launchDir}/${launchStem}${msHcrImageExt()}.hcrabi`;
+	return `${launchDir}/${launchStem}${imageExt()}.hcrabi`;
 }
 
 function entryPath(): string {
-	return `${launchDir}/${launchStem}${msHcrImageExt()}`;
+	return `${launchDir}/${launchStem}${imageExt()}`;
 }
 
 function imagePath(moduleId: string): string {
-	return moduleId == entryId ? entryPath() : `${launchDir}/${launchStem}.${moduleId.replaceAll("/", ".")}${msHcrImageExt()}`;
+	return moduleId == entryId ? entryPath() : `${launchDir}/${launchStem}.${moduleId.replaceAll("/", ".")}${imageExt()}`;
 }
 
 function baseName(path: string): string {
@@ -181,7 +172,7 @@ function fatal(message: string): void {
 }
 
 function symbolOf(image: Ptr<void>, name: string): Ptr<void> {
-	return hcrSymbol(image, name);
+	return imageSymbol(image, name);
 }
 
 function emptyImage(handle: Ptr<void>): HcrImage {
@@ -251,16 +242,16 @@ function describe(handle: Ptr<void>): HcrImage {
 function copyLoad(source: string): HcrLoad {
 	const dir = `${copyRoot}/${generation}`;
 	const empty = emptyImage(hcrNull());
-	if (msHcrMakeDir(dir) == 0) return { image: empty, failure: `cannot load ${source} (${msHcrFailureText()})` };
+	if (!makeDir(dir)) return { image: empty, failure: `cannot load ${source} (${imageFailure()})` };
 	const copy = `${dir}/${baseName(source)}`;
-	if (msHcrCopyImage(source, copy) == 0) return { image: empty, failure: `cannot load ${source} (${msHcrFailureText()})` };
+	if (!copyImage(source, copy)) return { image: empty, failure: `cannot load ${source} (${imageFailure()})` };
 	const copied = fileSize(copy);
 	if (copied >= 0) retainedBytes = retainedBytes + (copied as int64);
-	const handle = hcrOpen(copy);
-	if (hcrIsNull(handle) != 0) return { image: empty, failure: `cannot load ${source} (${msHcrFailureText()})` };
+	const handle = imageOpen(copy);
+	if (hcrIsNull(handle) != 0) return { image: empty, failure: `cannot load ${source} (${imageFailure()})` };
 	const image = describe(handle);
 	if (image.moduleId == "") {
-		hcrClose(handle);
+		imageClose(handle);
 		return { image: empty, failure: `${source} is not an HCR module image` };
 	}
 	return { image, failure: "" };
@@ -280,10 +271,10 @@ function discover(moduleId: string, source: string, order: HcrCandidate[]): stri
 	const module: HcrModule = {
 		moduleId: loaded.image.moduleId,
 		source,
-		identity: msHcrFileIdentity(source),
+		identity: changeStamp(source),
 		image: loaded.image,
-		failedIdentity: 0,
-		crashedIdentity: 0,
+		failedIdentity: "",
+		crashedIdentity: "",
 	};
 	if (moduleId != "" && module.moduleId != moduleId) {
 		return `${source} declares module '${module.moduleId}', expected '${moduleId}'`;
@@ -295,7 +286,7 @@ function discover(moduleId: string, source: string, order: HcrCandidate[]): stri
 		if (findModule(dependency) != null || discovering.includes(dependency)) continue;
 		const failure = discover(dependency, imagePath(dependency), order);
 		if (failure != "") {
-			hcrClose(loaded.image.handle);
+			imageClose(loaded.image.handle);
 			return failure;
 		}
 	}
@@ -321,14 +312,14 @@ function awaitsFirstImport(module: HcrModule): boolean {
 
 
 function sweepEndedRuns(root: string): void {
-	const own = `${msHcrProcessId()}`;
+	const own = `${processId()}`;
 	for (const entry of readDir(root)) {
 		if (!entry.endsWith("/")) continue;
 		const name = entry.slice(0, entry.length - 1);
 		if (name.length > 10) continue;
 		const pid = name.parseInt();
 		if (name == own || `${pid}` != name || pid <= 0 || pid > 4294967295) continue;
-		if (msHcrProcessAlive(pid as uint32) != 0) continue;
+		if (processAlive(pid as uint32)) continue;
 		const removed = removeAll(`${root}/${name}`);
 		if (!removed.ok) writeStderr(`HCR: cannot remove the copies of ended run ${root}/${name}: ${removed.error.message}\n`);
 	}
@@ -339,12 +330,12 @@ function loadAndInitialize(): void {
 	launchDir = msHcrLaunchDir();
 	launchStem = msHcrLaunchStem();
 	if (launchDir == "" || launchStem == "") fatal("msHcrLaunch(dir, stem) must run before msHcrEngineStart");
-	copyRoot = `${launchDir}/.hcr/${msHcrProcessId()}`;
-	if (msHcrMakeDir(`${launchDir}/.hcr`) == 0 || msHcrMakeDir(copyRoot) == 0) fatal(`cannot create ${copyRoot}`);
+	copyRoot = `${launchDir}/.hcr/${processId()}`;
+	if (!makeDir(`${launchDir}/.hcr`) || !makeDir(copyRoot)) fatal(`cannot create ${copyRoot}`);
 	sweepEndedRuns(`${launchDir}/.hcr`);
 	generation = 1;
-	coreIdentity = msHcrFileIdentity(corePath());
-	bundleIdentity = msHcrFileIdentity(bundlePath());
+	coreIdentity = changeStamp(corePath());
+	bundleIdentity = changeStamp(bundlePath());
 	const order: HcrCandidate[] = [];
 	beginDiscovery();
 	const failure = discover("", entryPath(), order);
@@ -387,7 +378,7 @@ function destroyGlobals(): void {
 }
 
 function release(candidates: HcrCandidate[]): void {
-	for (const item of candidates) hcrClose(item.image.handle);
+	for (const item of candidates) imageClose(item.image.handle);
 }
 
 function failingHandler(entry: string, count: int32): string {
@@ -564,9 +555,9 @@ export function engineLastReload(): ReloadResult {
 
 function performReload(): ReloadResult {
 	if (!started) return result(ReloadKind.Rejected, [], "the program was not started by an HCR host");
-	const bundle = msHcrFileIdentity(bundlePath());
+	const bundle = changeStamp(bundlePath());
 	if (bundle == bundleIdentity && !pending) return result(ReloadKind.NoChange, [], "");
-	if (msHcrFileIdentity(corePath()) != coreIdentity) {
+	if (changeStamp(corePath()) != coreIdentity) {
 		bundleIdentity = bundle;
 		return result(ReloadKind.RestartRequired, [], "the core image changed (runtime, standard library or toolchain)");
 	}
@@ -576,7 +567,7 @@ function performReload(): ReloadResult {
 	const known = modules.length;
 	for (let i = 0; i < known; i += 1) {
 		const module = modules[i];
-		const identity = msHcrFileIdentity(module.source);
+		const identity = changeStamp(module.source);
 		if (identity == module.identity || identity == module.crashedIdentity) continue;
 		if (identity == module.failedIdentity) {
 			release(candidates);
@@ -590,7 +581,7 @@ function performReload(): ReloadResult {
 			return result(ReloadKind.Pending, [module.moduleId], loaded.failure);
 		}
 		if (loaded.image.moduleId != module.moduleId) {
-			hcrClose(loaded.image.handle);
+			imageClose(loaded.image.handle);
 			release(candidates);
 			bundleIdentity = bundle;
 			return result(ReloadKind.Rejected, [module.moduleId],
@@ -674,14 +665,14 @@ function performReload(): ReloadResult {
 	}
 	const names: string[] = [];
 	const previousImages: HcrImage[] = [];
-	const previousIdentities: uint64[] = [];
+	const previousIdentities: string[] = [];
 	for (const item of candidates) {
 		msHcrCommit(item.module.moduleId);
 		previousImages.push(item.module.image);
 		previousIdentities.push(item.module.identity);
 		item.module.image = item.image;
 		item.module.identity = item.identity;
-		item.module.failedIdentity = 0;
+		item.module.failedIdentity = "";
 		bindDeferred(item.module);
 		names.push(item.module.moduleId);
 	}
