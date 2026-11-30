@@ -7,7 +7,6 @@ when (windows) {
 	@include("psapi.h");
 	@include("runtime/spawnLock.h");
 	@include("runtime/envLock.h");
-	@include("runtime/windowsEnvSort.h");
 
 	import {
 		ExecFileResult, CHILD_OK, CHILD_ENDED, CHILD_TIMEOUT, CHILD_PIPE_CLOSED, CHILD_OVERFLOW, CHILD_ERROR,
@@ -139,7 +138,8 @@ when (windows) {
 	extern function cFree(at: Ptr<uint8>): void from "free";
 	extern function cFreeWide(at: Ptr<uint16>): void from "free";
 	extern function msStringNew(data: cstring, length: int64): string;
-	extern function msWindowsEnvSort(items: Ptr<Ptr<uint16>>, count: uint64): void;
+	type SortCompare = CFunction<(a: Ptr<void>, b: Ptr<void>) => int32>;
+	extern function qsort(base: Ptr<void>, count: uint64, size: uint64, compare: SortCompare): void;
 
 	// Matches the errno Windows' CRT gives EFTYPE.
 	const EFTYPE: int32 = 4028;
@@ -721,6 +721,11 @@ when (windows) {
 		return CompareStringOrdinal(a, keyUnits(a), b, keyUnits(b), 1) - CSTR_EQUAL;
 	}
 
+	// Entries whose keys compare equal (two keys that encode to one) keep the CRT qsort's order, as libuv's.
+	function compareEntries(a: Ptr<void>, b: Ptr<void>): int32 {
+		return compareKeys((a as Ptr<Ptr<uint16>>)[0], (b as Ptr<Ptr<uint16>>)[0]);
+	}
+
 	function freeAll(items: Ptr<uint16>[]): void {
 		for (const item of items) cFreeWide(item);
 	}
@@ -766,7 +771,7 @@ when (windows) {
 			}
 			supplied.push(wide);
 		}
-		if (supplied.length > 1) msWindowsEnvSort((supplied as Span<Ptr<uint16>>) as Ptr<Ptr<uint16>>, supplied.length as uint64);
+		if (supplied.length > 1) qsort((supplied as Span<Ptr<uint16>>) as Ptr<void>, supplied.length as uint64, sizeof Ptr<uint16>, compareEntries);
 		const required = [
 			"HOMEDRIVE", "HOMEPATH", "LOGONSERVER", "PATH", "SYSTEMDRIVE",
 			"SYSTEMROOT", "TEMP", "USERDOMAIN", "USERNAME", "USERPROFILE", "WINDIR",
