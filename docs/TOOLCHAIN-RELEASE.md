@@ -97,7 +97,22 @@ landed, the bundle went into d87's own `~/.metascript/toolchains/` the same way 
 the installed `c3e8078fad04`, because a candidate pinning the new row could not build on d87 otherwise:
 `toolchain.ms` 170 and `cc.ms` 243 tests passed there after it, and before it `msc test` stopped at the install prompt.
 
-## Not known yet
+## Two builds of one engine
 
-Whether two builds of one engine give the same bytes was never measured; the overlays do, and two links a second
-apart through one bundle are byte-identical.
+The overlays are the same bytes on every host, and two links a second apart through one bundle are byte-identical.
+An engine is not reproducible yet. The Windows engine built a second time on d87 (`.probe/engineRepro083.sh`,
+2026-11-30, 4172 s) from the same LLVM tarball, cache file, producer, bundle `c3e8078fad04`, cmake, ninja and 8 jobs
+as `d42832032bac`'s, only in another work directory, printed:
+
+```
+files: 323 / 323; differing: 27
+llvm.exe differing bytes: 100940490
+```
+
+The 27 are the names of the one multicall `llvm.exe` (110,909,440 bytes against 110,922,752); every header, runtime
+and notice is the same. `stage0`'s clang and lld-link are the same bytes in both builds. The instrumented clang is
+not: it names its profile directory, under the work directory, 53,255 times, and the merged profile differs
+(59,400,224 bytes against 59,506,584), so the final stage built from it differs too, though the final `llvm.exe`
+names no work path. Not measured: whether one work-directory path gives one engine, or the training run is itself
+not deterministic. A release does not depend on it, since every row pins its archive's sha256; checking an engine
+against its corresponding source does.

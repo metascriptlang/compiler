@@ -81,7 +81,8 @@ cell decides nothing:
 zig on `PATH` (`.probe/winRev081.sh`, 3606 s) has the two FAIL rows the published bundle has on d87, and only those:
 `sharedLibrary` windows-x64 run (`spawnSync python ENOENT`: the proof's `PATH` has no Python) and `cppCompanion`
 wasm32-wasi build (the bundle has no `wasm32-wasi.cxx.cfg`). The archive installs through `MSC_TOOLCHAIN_ARCHIVE` and
-builds a hello. Two links a second apart are byte-identical; two builds of the engine were not compared.
+builds a hello. Two links a second apart are byte-identical; two builds of the engine are not
+(`docs/TOOLCHAIN-RELEASE.md` §Two builds of one engine).
 
 ## Measured 2026-11-23 to 2026-11-26 — a bundle for each of five hosts, installed from its published row
 
