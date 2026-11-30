@@ -190,6 +190,7 @@ import "./raiserLogicalValueBranches";
 import "./raiserReturnLeavesTries";
 import "./raiserScopeTryFollowsInferredRaises";
 import "./raiserRequiredField";
+import "./raiserHookedCopyRefused";
 import "./raiserRuntimeLayout";
 import "./raiserSpliceMovesElements";
 import "./raiserValueUnionCopy";
