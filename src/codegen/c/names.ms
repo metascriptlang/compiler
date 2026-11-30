@@ -300,6 +300,13 @@ function ownedTypeName(roots: Readonly<ModuleNameRoots>, sym: Readonly<Symbol>, 
 	return mangleQualified(name, mangleModuleName(roots, sym.modulePath)) + identitySuffix(sym);
 }
 
+// A lifecycle hook of an extern struct is named after the C type it stands for under a runtime prefix,
+// never the bare C name, so it cannot collide with a function the header defines. Every module that
+// declares the same C struct reaches one hook, as the type identity is the C name.
+export function externHookBaseName(sym: Readonly<Symbol>, name: string): string {
+	return "msExt_" + symExternOrImportName(sym, name);
+}
+
 export function mangledTypeName(roots: Readonly<ModuleNameRoots>, sym: Readonly<Symbol> | null, name: string): string {
 	if (sym != null) {
 		const early = symExternOrImportName(sym, name);
