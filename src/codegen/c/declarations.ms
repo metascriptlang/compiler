@@ -10,7 +10,7 @@ import {
 	CGen, CProc, CSection,
 	createProc, add, addLine, addNewline, sec, nameSetHas, nameSetAdd, readProcStmts, readProcLocals,
 	emitProcBody, clearProcBuffers, typeCacheSet, typeCacheHas, aliveSetHasDecl, aliveSetHasModule, internString, addCGenError,
-	setLocalSymName, addIndirectSym, factClaimGeneric, genericClaimWins, scopeMangledParam, emitProcLocalsLine, noteEmitRead,
+	setLocalSymName, addIndirectSym, factClaimGeneric, scopeMangledParam, emitProcLocalsLine, noteEmitRead,
 } from "./context";
 import { genExpr } from "./expressions";
 import { emitCallRaiseCheck, genStmt, isComptimeOnlyVarDecl, readonlyDataBracedInit, resolveEmitArgs } from "./statements";
@@ -132,9 +132,7 @@ function genFunctionDecl(g: CGen, node: Readonly<Node>, exported: boolean, inlin
 	const claimed = isGenericInstance || isDrcHookFn;
 	if (g.preparingDeclarations) {
 		const home = isDrcHookFn || (sym != null && sym.modulePath == g.modulePath);
-		if (claimed && g.preparationFacts != null && genericClaimWins(g.preparationFacts, name, g.modulePath, home, isDrcHookFn)) {
-			factClaimGeneric(g.preparationFacts, name, g.modulePath, home);
-		}
+		if (claimed && g.preparationFacts != null) factClaimGeneric(g.preparationFacts, name, g.modulePath, home, isDrcHookFn);
 		return;
 	}
 	let cRetType = getTypeDesc(g, fnType.typeReturn);

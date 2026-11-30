@@ -645,23 +645,23 @@ export class CEmissionFacts {
 }
 
 function noteFactWrite(facts: CEmissionFacts, write: string): void {
-	const mixed = `${facts.trace}\n${write}`;
-	facts.trace = `${hashToHex(djb2(mixed))}${hashToHex(fingerprint(mixed))}`;
 	if (facts.writes != null) facts.writes.push(write);
 }
 
-export function factClaimGeneric(facts: CEmissionFacts, name: string, owner: string, home: boolean): void {
-	facts.genericOwners.set(name, owner);
+// A module's claim on a shared name is recorded whether or not it wins, so the claim rows of its unit do not depend
+// on which modules prepared first; the owner is the best claimant in `claimBeats` order, whatever the arrival order.
+export function factClaimGeneric(facts: CEmissionFacts, name: string, claimant: string, home: boolean, hook: boolean = false): void {
+	noteFactWrite(facts, `q\t${name}\t${claimant}\t${home ? "h" : "n"}\t${hook ? "k" : "f"}`);
+	if (!genericClaimWins(facts, name, claimant, home, hook)) return;
+	facts.genericOwners.set(name, claimant);
 	if (home) facts.genericOwnedByHome.add(name);
 	else facts.genericOwnedByHome.delete(name);
-	noteFactWrite(facts, `g\t${name}\t${owner}\t${home ? "h" : "n"}`);
 }
 
-export function genericClaimWins(facts: Readonly<CEmissionFacts>, name: string, claimant: string, home: boolean, hook: boolean = false): boolean {
-	const prev = facts.genericOwners.readonlyGet(name);
-	if (prev == null) return true;
-	if (!home) return false;
-	if (!facts.genericOwnedByHome.has(name)) return true;
+// A strict total order on the claimants of one name: a home before a user, an HCR core module before an image, a hook's
+// home, the earlier of two ranked modules, then the smaller rooted key. A claimant set has one best element whatever order it arrives in.
+function claimBeats(facts: Readonly<CEmissionFacts>, name: string, hook: boolean, claimant: string, home: boolean, prev: string, prevHome: boolean): boolean {
+	if (home != prevHome) return home;
 	const core = facts.hcrCoreUnits.has(claimant);
 	if (core != facts.hcrCoreUnits.has(prev)) return core;
 	const homes = facts.hookHomes;
@@ -671,12 +671,20 @@ export function genericClaimWins(facts: Readonly<CEmissionFacts>, name: string, 
 		if (prev == hookHome) return false;
 	}
 	const ranks = facts.opRanks;
-	if (hook && ranks != null && ranks.has(claimant) && ranks.has(prev)) return ranks.readonlyGet(claimant)! < ranks.readonlyGet(prev)!;
+	if (hook && ranks != null && (ranks.has(claimant) || ranks.has(prev))) {
+		if (ranks.has(claimant) != ranks.has(prev)) return ranks.has(claimant);
+		return ranks.readonlyGet(claimant)! < ranks.readonlyGet(prev)!;
+	}
 	const roots = facts.moduleNameRoots;
 	if (roots == null) throw new Error(`internal: generic instance '${name}' is claimed before the build's module roots are set`);
 	return rootedModuleKey(roots, claimant) < rootedModuleKey(roots, prev);
 }
 
+export function genericClaimWins(facts: Readonly<CEmissionFacts>, name: string, claimant: string, home: boolean, hook: boolean = false): boolean {
+	const prev = facts.genericOwners.readonlyGet(name);
+	if (prev == null) return true;
+	return claimBeats(facts, name, hook, claimant, home, prev, facts.genericOwnedByHome.has(name));
+}
 
 export function factCoreUnit(facts: CEmissionFacts, modulePath: string): void {
 	facts.hcrCoreUnits.add(modulePath);
@@ -686,9 +694,19 @@ export function factCoreUnit(facts: CEmissionFacts, modulePath: string): void {
 export function replayFactWrites(facts: CEmissionFacts, writes: string[]): void {
 	for (const write of writes) {
 		const fields = write.split("\t");
-		if (fields[0] == "g") factClaimGeneric(facts, fields[1], fields[2], fields[3] == "h");
+		if (fields[0] == "q") factClaimGeneric(facts, fields[1], fields[2], fields[3] == "h", fields[4] == "k");
 		else if (fields[0] == "c") factCoreUnit(facts, fields[1]);
 	}
+}
+
+// What the build's emission keys on: the owners of the shared names and the core units, which no module's own facts hold.
+export function sealEmissionTrace(facts: CEmissionFacts): void {
+	const rows: string[] = [];
+	for (const [name, owner] of facts.genericOwners) rows.push(`g\t${name}\t${owner}\t${facts.genericOwnedByHome.has(name) ? "h" : "n"}`);
+	for (const path of facts.hcrCoreUnits) rows.push(`c\t${path}`);
+	rows.sort();
+	const joined = rows.join("\n");
+	facts.trace = `${hashToHex(djb2(joined))}${hashToHex(fingerprint(joined))}`;
 }
 
 function aliveSymKey(sym: Readonly<Symbol>): string {
@@ -947,9 +965,7 @@ function claimedOwner(claims: { path: string, home: boolean }[], core: string[])
 	const facts = new CEmissionFacts();
 	facts.moduleNameRoots = { compiler: "/opt/msc", packages: "/cache/extracted", project: "/work/app", uniqueNames: new HashMap<string, string>() };
 	for (const path of core) factCoreUnit(facts, path);
-	for (const claim of claims) {
-		if (genericClaimWins(facts, "box_int32", claim.path, claim.home)) factClaimGeneric(facts, "box_int32", claim.path, claim.home);
-	}
+	for (const claim of claims) factClaimGeneric(facts, "box_int32", claim.path, claim.home);
 	return facts.genericOwners.get("box_int32") ?? "";
 }
 
@@ -965,6 +981,13 @@ test "a home claim takes an instance from a module that only uses it, and a user
 	const home = { path: "/work/app/z.ms", home: true };
 	assert claimedOwner([user, home], []) == "/work/app/z.ms";
 	assert claimedOwner([home, user], []) == "/work/app/z.ms";
+}
+
+test "two modules that only use an instance leave it to the smaller one whichever prepares first" {
+	const a = { path: "/work/app/a.ms", home: false };
+	const b = { path: "/work/app/b.ms", home: false };
+	assert claimedOwner([a, b], []) == "/work/app/a.ms";
+	assert claimedOwner([b, a], []) == "/work/app/a.ms";
 }
 
 test "an HCR core module owns an instance an image also mints, even when the image sorts first" {

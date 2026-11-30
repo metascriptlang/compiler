@@ -56,7 +56,8 @@ import { RaiserValueKind } from "../raiser/value";
 import { factInlineDecls, hcrBoundKey } from "../codegen/c/forward";
 import { CModuleOutput, generatePreparedCModuleOutput, genHcrCoreDispatcher, genHcrImageDispatcher, genProjectDispatcher, prepareCModuleEmission, replayCModuleEmission } from "../codegen/c/index";
 import { isModuleGlobalVar, mangledFunctionName, mangledGlobalName, mangleModuleName, mangleProcName, safeName, setModuleNameRoots, moduleDisplayPath, buildModuleNameRoots, registerModuleNames, overloadAt } from "../codegen/c/names";
-import { aliveSetHasDecl, aliveSetHasModule, aliveSetImportsC, createAliveSet, AliveSet, CEmissionFacts, aliveSetFingerprint, factCoreUnit, TypeInfoKind } from "../codegen/c/context";
+import { aliveSetHasDecl, aliveSetHasModule, aliveSetImportsC, createAliveSet, AliveSet, CEmissionFacts, aliveSetFingerprint, factCoreUnit, sealEmissionTrace, TypeInfoKind } from "../codegen/c/context";
+import { checkClaimRows } from "../codegen/c/claimRows";
 import { genTestDispatcher } from "../codegen/c/test";
 import { registerCoreParsers } from "../parser/statements/core";
 import { getParserDefines, setParserDefines } from "../parser/context";
@@ -5414,21 +5415,34 @@ resetLiftedOps();
 		}
 	}
 	setConcurrentTypeQueries(true);
+	const claimPaths: string[] = [];
+	const claimWrites: string[][] = [];
 	try {
 		for (const p of processed) {
 			if (!aliveSetHasModule(aliveSet, p.modPath)) continue;
 			const prepared = session.keep ? session.prepareMemos.get(p.modPath) : null;
-			if (prepared != null && prepared.program == p.program && prepared.alive == aliveKey && prepared.before == emissionFacts.trace) {
-				replayCModuleEmission(aliveSet, emissionFacts, prepared.writes, p.ctx);
+			let writes: string[];
+			if (prepared != null && prepared.program == p.program && prepared.alive == aliveKey) {
+				writes = prepared.writes;
+				replayCModuleEmission(aliveSet, emissionFacts, writes, p.ctx);
 			} else {
-				const before = emissionFacts.trace;
 				emissionFacts.writes = [];
 				prepareCModuleEmission(p.program, p.ctx, p.modPath, aliveSet, emissionFacts);
 				const recorded = emissionFacts.writes;
-				const writes: string[] = recorded != null ? recorded : [];
+				writes = recorded != null ? recorded : [];
 				emissionFacts.writes = null;
-				if (session.keep) session.prepareMemos.set(p.modPath, { program: p.program, alive: aliveKey, before, writes });
+				if (session.keep) session.prepareMemos.set(p.modPath, { program: p.program, alive: aliveKey, writes });
 			}
+			if (lowerOracleOn()) {
+				claimPaths.push(p.modPath);
+				claimWrites.push(writes);
+			}
+		}
+		if (session.keep) sealEmissionTrace(emissionFacts);
+		if (lowerOracleOn()) {
+			const fClaims = flowStart();
+			checkClaimRows(emissionFacts, claimPaths, claimWrites);
+			flowStop("c.claimRows", fClaims);
 		}
 		if (opts.isHcr) bindHcrUnits(graph, hcrModules, processed, aliveSet, emissionFacts, gcModeOf(opts.gcMode) == GcMode.Drc, hcrStorage);
 	} catch (e) {

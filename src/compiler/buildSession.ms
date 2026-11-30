@@ -74,7 +74,6 @@ function sameContract(a: ContractClaim, b: ContractClaim): boolean {
 export interface PrepareMemo {
 	program: Node;
 	alive: string;
-	before: string;
 	writes: string[];
 }
 
