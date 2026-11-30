@@ -62,6 +62,7 @@ import { lowerObjectSpread } from "./desugar/objectSpreadLower";
 import { lowerArraySpread } from "./desugar/arraySpreadLower";
 import { lowerForLoop } from "./lowering/forLoopLower";
 import { lowerForOf } from "./lowering/forOfLower";
+import { lowerYieldDelegate } from "./lowering/yieldDelegateLower";
 import { lowerIterInline, offerIterBodies, lowerLambdaLeafCalls } from "./lowering/iterInline";
 import { lowerTryExpr, lowerResultConstructors } from "./desugar/resultDesugar";
 import { lowerMatch } from "./lowering/matchLower";
@@ -285,7 +286,12 @@ function transformProgramBody(head: TransformHead, asyncModuleBody: boolean): No
 	for (const decl of head.generatedFns) addGeneratedFn(decl);
 	bindCompilerFuncs(checkerCtx.compilerFuncs, checkerCtx.table.identCache);
 	flowMark();
-	let result = lowerIterInline(head.program, ctx);
+	let result = head.program;
+	if (!jsBackend) {
+		if (runs(result, ctx, fact(ModuleFact.Generator), "pass.lowerYieldDelegate")) result = lowerYieldDelegate(result, ctx);
+		flowLap("pass.lowerYieldDelegate");
+	}
+	result = lowerIterInline(result, ctx);
 	flowLap("pass.lowerIterInline");
 	if (!jsBackend) { result = lowerLambdaLeafCalls(result); flowLap("pass.lowerLambdaLeafCalls"); }
 	result = lowerForOf(result, ctx);

@@ -27,6 +27,7 @@ import { lowerDestructuring } from "./desugar/destructuringLower";
 import { eraseVoidParamReads } from "./desugar/voidBindLower";
 import { lowerForLoop } from "./lowering/forLoopLower";
 import { lowerForOf } from "./lowering/forOfLower";
+import { lowerYieldDelegate } from "./lowering/yieldDelegateLower";
 import { retargetJumps } from "./lowering/jumpRetarget";
 import { lowerTailCall } from "./lowering/tailCallLower";
 import { lowerObjectSpread } from "./desugar/objectSpreadLower";
@@ -113,6 +114,7 @@ function lowerForRaiser(program: Node, ctx: TransformContext, placed: boolean, n
 	const inlineStart = performance.now();
 	result = lowerCallInline(result, inlining);
 	flowAddMs("pass.lowerCallInline", performance.now() - inlineStart);
+	result = lowerYieldDelegate(result, ctx);
 	result = lowerForOf(result, ctx);
 	result = lowerTryExpr(result, ctx);
 	// Result.ok/err are `static extern` (no body, no nativeName) — Raiser
