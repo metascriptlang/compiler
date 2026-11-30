@@ -2152,7 +2152,9 @@ tools_nodes() {
     case "$p" in
       *.sh)
         tool_node "$p: bash -n"
-        [ "$p" != tools/gate.sh ] || tool_node "$p: self-test"
+        # gateTest holds gate.ms to what gate.sh does, so a change to either side runs it (the RAM rule of a test moved in gate.sh
+        # alone on 2026-11-30 and gateTest stayed red on main until a slice touching gate.ms ran it)
+        [ "$p" != tools/gate.sh ] || { tool_node "$p: self-test"; tool_node "tools/gateTest.ms: run"; }
         case "$p" in tools/wt.sh | tools/landQueue.sh | tools/landQueueTest.sh) queue=1 ;; esac
         case "$p" in tools/release.sh | tools/releaseToolchainTest.sh) release=1 ;; esac ;;
       *.ms)
@@ -2225,7 +2227,7 @@ graph_lane_self_test() (
   OUT=$d
   printf 'tools\ttools/gate.sh\ntools\ttools/gate.ms\nbuild\ttools/release.sh\ntools\ttools/wt.sh\ntools\ttools/managedToolchain/archiveTest.ms\ntools\ttools/managedToolchain/archiveBatchContractTest.ms\ntools\ttools/gone.sh\ntools\tsrc/test/js/declarationBundlers/run.mjs\n' >"$d/why"
   got=$(tools_nodes | tr '\n' ' ')
-  [ "$got" = "tools.tools_gate.sh.bash_-n tools.tools_gate.sh.self-test tools.tools_gate.ms.check tools.tools_gateTest.ms.run tools.tools_wt.sh.bash_-n tools.tools_managedToolchain_archiveTest.ms.check tools.tools_managedToolchain_archiveTest.ms.run tools.tools_managedToolchain_archiveBatchContractTest.ms.check tools.tools_landQueueTest.sh.self-test tools.tools_bundler-plugin_test.test.mjs.self-test tools.tools_bundler-plugin_test.mjs.check " ] \
+  [ "$got" = "tools.tools_gate.sh.bash_-n tools.tools_gate.sh.self-test tools.tools_gateTest.ms.run tools.tools_gate.ms.check tools.tools_gateTest.ms.run tools.tools_wt.sh.bash_-n tools.tools_managedToolchain_archiveTest.ms.check tools.tools_managedToolchain_archiveTest.ms.run tools.tools_managedToolchain_archiveBatchContractTest.ms.check tools.tools_landQueueTest.sh.self-test tools.tools_bundler-plugin_test.test.mjs.self-test tools.tools_bundler-plugin_test.mjs.check " ] \
     || { printf 'FAIL graph lanes: the tool nodes of the paths a change touches: %s\n' "$got"; bad=1; }
   run_lane_through_graph() { printf 'ran %s as %s\n' "$1" "$2"; return 143; }
   GRAPH_RUN=7 test_one_through_graph cand src/test/c/index.ms "$d/c.part" --tests-in-dir --tests-shard=0/3
