@@ -10,6 +10,9 @@ import { noneType, int32Type, destrPositionalElemType, destrNamedFieldType, dest
 import { walkExpandBlocks } from "../walker";
 import { cloneNodeKeepSem } from "../../monomorphize/clone";
 import { cloneIfPure } from "../place";
+import { sameType } from "../../checker/compat";
+import { declaredNames } from "../../checker/bindNames";
+import { forEachChild } from "../../ast/visitor";
 import { nullishLowered } from "../coercion/nullishCoalesce";
 import { boundPushStmt } from "./arraySpreadLower";
 import { makeIdentResolved, makeVarDecl, makeNumber, makeArrayAccess, makeMember, makeCall, boolToDeclKind, makeWhile, makeBinary, makeAssign, makeExprStmt, makeBlock, makeTypedObjectLiteral, makeConditional, syntheticToken, counterType, makeCounterStep, takeOverDecl } from "../util";
@@ -294,12 +297,76 @@ function expandPatternAssign(stmt: Node, ctx: TransformContext): Node[] {
 	return items;
 }
 
+function bindsEachLiteralElement(pattern: Node, init: Node): boolean {
+	if (pattern.kind != NodeKind.ArrayPattern || init.kind != NodeKind.ArrayLiteral) return false;
+	const apd = pattern.data as ArrayPatternData;
+	const elements = (init.data as ArrayLiteralData).elements;
+	if (apd.hasRestElement || apd.patternElements.length != elements.length) return false;
+	for (const fallback of apd.patternDefaults) {
+		if (fallback != null) return false;
+	}
+	for (let i = 0; i < elements.length; i += 1) {
+		const target = apd.patternElements[i];
+		const element = elements[i];
+		if (element.kind == NodeKind.SpreadExpr) return false;
+		if (isNestedPattern(target)) {
+			if (!bindsEachLiteralElement(target, element)) return false;
+			continue;
+		}
+		if (target.kind != NodeKind.Identifier) return false;
+		const bound = target.resolvedSym != null ? target.resolvedSym.symbolType : null;
+		if (bound != null && element.nodeType != null && !sameType(bound, element.nodeType)) return false;
+	}
+	return true;
+}
+
+function namesAnyOf(n: Node | null, names: string[]): boolean {
+	if (n == null) return false;
+	if (n.kind == NodeKind.Identifier) return names.includes((n.data as IdentifierData).name);
+	let found = false;
+	forEachChild(n, (child: Node): void => {
+		if (!found && namesAnyOf(child, names)) found = true;
+	});
+	return found;
+}
+
+function initNamesABinding(decl: Node): boolean {
+	const bound: string[] = [];
+	declaredNames(decl, bound);
+	return namesAnyOf((decl.data as DestructuringDeclData).destrInit, bound);
+}
+
+function bindLiteralElements(pattern: Node, init: Node, declKind: DeclKind, loc: SourceLocation, ctx: TransformContext, items: Node[]): void {
+	const targets = (pattern.data as ArrayPatternData).patternElements;
+	const elements = (init.data as ArrayLiteralData).elements;
+	for (let i = 0; i < elements.length; i += 1) {
+		const target = targets[i];
+		if (isNestedPattern(target)) {
+			bindLiteralElements(target, elements[i], declKind, loc, ctx, items);
+			continue;
+		}
+		const name = (target.data as IdentifierData).name;
+		if (name == "_") {
+			if (cloneIfPure(elements[i]) == null) tempOf(elements[i], loc, ctx, items);
+			continue;
+		}
+		const decl = makeVarDecl(name, elements[i], declKind, loc);
+		decl.resolvedSym = target.resolvedSym;
+		takeOverDecl(decl, target.resolvedSym);
+		items.push(decl);
+	}
+}
+
 function expandDestructuring(stmt: Node, ctx: TransformContext): Node[] {
 	if (stmt.kind == NodeKind.ExprStmt) return expandPatternAssign(stmt, ctx);
 	if (stmt.kind != NodeKind.DestructuringDecl) return [stmt];
 	const d = stmt.data as DestructuringDeclData;
 	const loc = stmt.location;
 	const result: Node[] = [];
+	if (bindsEachLiteralElement(d.destrPattern, d.destrInit) && !initNamesABinding(stmt)) {
+		bindLiteralElements(d.destrPattern, d.destrInit, boolToDeclKind(d.destrIsConst), loc, ctx, result);
+		return result;
+	}
 
 	// Simple RHS (identifier/member/access) → skip temp
 	let baseExpr: Node | null = null;
@@ -369,3 +436,21 @@ test "a pattern assignment evaluates its right side once into a temp" { assert s
 test "a nested pattern assignment takes one temp per level" { assert stmtCountAfter("[a, [b, c]] = f();", lowerDestructuring) == 5; }
 
 test "an assignment to a plain target passes through" { assert stmtCountAfter("a = [b];", lowerDestructuring) == 1; }
+
+test "a literal initializer becomes one declaration per binding, with no temp" {
+	assert stmtCountAfter("const [a, b] = [f(), g()];", lowerDestructuring) == 2;
+	assert lastInitKind("const [a, b] = [f(), g()];") == NodeKind.CallExpr;
+}
+
+test "a nested literal initializer becomes one declaration per binding" { assert stmtCountAfter("const [[a, b], c] = [[f(), g()], h()];", lowerDestructuring) == 3; }
+
+test "an elided element of a literal initializer is still evaluated" { assert stmtCountAfter("const [, b] = [f(), g()];", lowerDestructuring) == 2; }
+
+test "a literal initializer keeps its temp beside a default, a spread or another length" {
+	assert stmtCountAfter("const [a = 1, b] = [f(), g()];", lowerDestructuring) == 3;
+	assert stmtCountAfter("const [a, b] = [...xs, g()];", lowerDestructuring) == 3;
+	assert stmtCountAfter("const [a, b] = [f()];", lowerDestructuring) == 3;
+	assert stmtCountAfter("const [[a, b], c] = [h(), g()];", lowerDestructuring) == 4;
+}
+
+test "a literal initializer that names one of its bindings keeps its temp" { assert stmtCountAfter("const [a, b] = [f(), a];", lowerDestructuring) == 3; }
