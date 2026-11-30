@@ -1,0 +1,181 @@
+when (macos || ios || freebsd) {
+	@include("runtime/actor/selector.h");
+	@include("runtime/core/errorf.h");
+	@include("sys/types.h");
+	@include("sys/event.h");
+	@include("sys/time.h");
+	@include("unistd.h");
+	@include("errno.h");
+	@include("stdlib.h");
+
+	extern struct ReadyEvent from "msReadyEvent" {
+		fd: int32;
+		events: uint32;
+		userdata: Ptr<void> | null;
+	}
+	extern struct Kevent from "struct kevent" {
+		ident: uint64;
+		filter: int16;
+		flags: uint16;
+		data: int64;
+		udata: Ptr<void> | null;
+	}
+	extern struct Timespec from "struct timespec" {
+		tv_sec: int64;
+		tv_nsec: int64;
+	}
+
+	@threadLocal extern let errno: int32;
+	extern const EINTR: int32;
+	extern const ENOENT: int32;
+	extern const EVFILT_READ: int32;
+	extern const EVFILT_WRITE: int32;
+	extern const EVFILT_USER: int32;
+	extern const EV_ADD: int32;
+	extern const EV_ENABLE: int32;
+	extern const EV_DELETE: int32;
+	extern const EV_RECEIPT: int32;
+	extern const EV_CLEAR: int32;
+	extern const EV_EOF: int32;
+	extern const EV_ERROR: int32;
+	extern const NOTE_TRIGGER: uint32;
+	extern const MS_EVENT_READ: uint32;
+	extern const MS_EVENT_WRITE: uint32;
+	extern const MS_EVENT_ERROR: uint32;
+
+	extern function kqueue(): int32;
+	extern function kevent(kq: int32, changes: Ptr<Kevent> | null, nchanges: int32, events: Ptr<Kevent> | null, nevents: int32, timeout: Ptr<Timespec> | null): int32;
+	extern function EV_SET(ref kev: Kevent, ident: uint64, filter: int32, flags: int32, fflags: uint32, data: int64, udata: Ptr<void> | null): void;
+	extern function close(fd: int32): int32;
+	extern function abort(): void;
+	extern function msErrorf(format: cstring, ident: int32, filter: int32, data: int64): void;
+	extern function msMemAlloc(size: uint64): Ptr<void>;
+	extern function msMemFree(p: Ptr<void> | null): void;
+
+	const WAKE_IDENT: uint64 = 0xACC0DE;
+	const KEVENT_BATCH = 64;
+
+	@exportName("msSelector")
+	struct Selector {
+		kqfd: int32;
+	}
+
+	@exportName("msSelectorCreate")
+	function selectorCreate(): Ptr<Selector> | null {
+		const kqfd = kqueue();
+		if (kqfd < 0) return null;
+		const sel = msMemAlloc(sizeof Selector as uint64) as Ptr<Selector>;
+		sel.kqfd = kqfd;
+		let wake: Kevent[1] = [];
+		EV_SET(wake[0], WAKE_IDENT, EVFILT_USER, EV_ADD | EV_CLEAR, 0, 0, null);
+		kevent(kqfd, wake as Ptr<Kevent>, 1, null, 0, null);
+		return sel;
+	}
+
+	@exportName("msSelectorWake")
+	function selectorWake(sel: Ptr<Selector> | null): void {
+		if (sel == null) return;
+		let ev: Kevent[1] = [];
+		EV_SET(ev[0], WAKE_IDENT, EVFILT_USER, 0, NOTE_TRIGGER, 0, null);
+		kevent(sel.kqfd, ev as Ptr<Kevent>, 1, null, 0, null);
+	}
+
+	@exportName("msSelectorDestroy")
+	function selectorDestroy(sel: Ptr<Selector> | null): void {
+		if (sel == null) return;
+		close(sel.kqfd);
+		msMemFree(sel as Ptr<void>);
+	}
+
+	@exportName("msSelectorRegister")
+	function selectorRegister(sel: Ptr<Selector>, fd: int32, events: uint32, userdata: Ptr<void> | null): int32 {
+		let changes: Kevent[2] = [];
+		let nchanges = 0;
+		if ((events & MS_EVENT_READ) != 0) {
+			EV_SET(changes[nchanges], fd as uint64, EVFILT_READ, EV_ADD | EV_ENABLE, 0, 0, userdata);
+			nchanges++;
+		}
+		if ((events & MS_EVENT_WRITE) != 0) {
+			EV_SET(changes[nchanges], fd as uint64, EVFILT_WRITE, EV_ADD | EV_ENABLE, 0, 0, userdata);
+			nchanges++;
+		}
+		if (nchanges == 0) return -1;
+		return kevent(sel.kqfd, changes as Ptr<Kevent>, nchanges, null, 0, null) < 0 ? -1 : 0;
+	}
+
+	@exportName("msSelectorUpdate")
+	function selectorUpdate(sel: Ptr<Selector>, fd: int32, events: uint32, userdata: Ptr<void> | null): int32 {
+		let changes: Kevent[2] = [];
+		let errs: Kevent[2] = [];
+		const wantRead = (events & MS_EVENT_READ) != 0;
+		const wantWrite = (events & MS_EVENT_WRITE) != 0;
+		EV_SET(changes[0], fd as uint64, EVFILT_READ, wantRead ? EV_ADD | EV_ENABLE | EV_RECEIPT : EV_DELETE | EV_RECEIPT, 0, 0, wantRead ? userdata : null);
+		EV_SET(changes[1], fd as uint64, EVFILT_WRITE, wantWrite ? EV_ADD | EV_ENABLE | EV_RECEIPT : EV_DELETE | EV_RECEIPT, 0, 0, wantWrite ? userdata : null);
+		const n = kevent(sel.kqfd, changes as Ptr<Kevent>, 2, errs as Ptr<Kevent>, 2, null);
+		if (n < 0) return -1;
+		let failed = false;
+		for (let i = 0; i < n; i++) {
+			if (((errs[i].flags as int32) & EV_ERROR) == 0 || errs[i].data == 0) continue;
+			const wanted = (errs[i].filter as int32) == EVFILT_READ ? wantRead : wantWrite;
+			if (wanted) {
+				failed = true;
+				continue;
+			}
+			if (errs[i].data == ENOENT) continue;
+			msErrorf("FATAL: kevent EV_DELETE (update) failed on fd=%d filter=%d data=%lld — selector state diverged.\n", errs[i].ident as int32, errs[i].filter as int32, errs[i].data);
+			abort();
+		}
+		return failed || (!wantRead && !wantWrite) ? -1 : 0;
+	}
+
+	@exportName("msSelectorUnregister")
+	function selectorUnregister(sel: Ptr<Selector>, fd: int32): int32 {
+		let deletes: Kevent[2] = [];
+		let errs: Kevent[2] = [];
+		EV_SET(deletes[0], fd as uint64, EVFILT_READ, EV_DELETE | EV_RECEIPT, 0, 0, null);
+		EV_SET(deletes[1], fd as uint64, EVFILT_WRITE, EV_DELETE | EV_RECEIPT, 0, 0, null);
+		const n = kevent(sel.kqfd, deletes as Ptr<Kevent>, 2, errs as Ptr<Kevent>, 2, null);
+		if (n < 0) return -1;
+		for (let i = 0; i < n; i++) {
+			if (((errs[i].flags as int32) & EV_ERROR) == 0) continue;
+			if (errs[i].data == 0 || errs[i].data == ENOENT) continue;
+			msErrorf("FATAL: kevent EV_DELETE failed on fd=%d filter=%d data=%lld — selector state diverged.\n", errs[i].ident as int32, errs[i].filter as int32, errs[i].data);
+			abort();
+		}
+		return 0;
+	}
+
+	@exportName("msSelectorGetFd")
+	function selectorGetFd(sel: Ptr<Selector> | null): int32 {
+		if (sel == null) return -1;
+		return sel.kqfd;
+	}
+
+	@exportName("msSelectorPoll")
+	function selectorPoll(sel: Ptr<Selector>, timeoutMs: int32, out: Ptr<ReadyEvent>, maxEvents: int32): int32 {
+		let ts: Timespec = { tv_sec: (timeoutMs / 1000) as int64, tv_nsec: ((timeoutMs % 1000) as int64) * 1000000 };
+		let kevents: Kevent[64] = [];
+		const limit = maxEvents < KEVENT_BATCH ? maxEvents : KEVENT_BATCH;
+		let nready: int32;
+		do {
+			nready = kevent(sel.kqfd, null, 0, kevents as Ptr<Kevent>, limit, timeoutMs >= 0 ? ts as Ptr<Timespec> : null);
+		} while (nready < 0 && errno == EINTR);
+		if (nready < 0) return -1;
+
+		let n = 0;
+		for (let i = 0; i < nready; i++) {
+			const filter = kevents[i].filter as int32;
+			if (filter == EVFILT_USER) continue;
+			const flags = kevents[i].flags as int32;
+			let events: uint32 = 0;
+			if (filter == EVFILT_READ) events |= MS_EVENT_READ;
+			if (filter == EVFILT_WRITE) events |= MS_EVENT_WRITE;
+			if ((flags & (EV_EOF | EV_ERROR)) != 0) events |= MS_EVENT_ERROR;
+			out[n].fd = kevents[i].ident as int32;
+			out[n].userdata = kevents[i].udata;
+			out[n].events = events;
+			n++;
+		}
+		return n;
+	}
+}

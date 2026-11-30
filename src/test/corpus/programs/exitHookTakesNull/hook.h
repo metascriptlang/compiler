@@ -1,0 +1,1 @@
+void corpusClearActorExitHook(void);
