@@ -155,6 +155,7 @@ import "./templateIntPartEmit";
 import "./threadLocalEmit";
 import "./exportedModuleLetEmit";
 import "./noInitLocalEmit";
+import "./exportedStructEmit";
 import "./loweredRoundTrip";
 import "./loweredUnits";
 import "./analysisOrder";
