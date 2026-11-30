@@ -800,7 +800,7 @@ typedef struct {
 
 /* Wait edges (pool.c): an input of a Promise.all / allSettled result, and the
  * future an async function's body is suspended on. */
-void msFutureEdgeAll(void* result, void* const* inputs, int32_t count);
+void msFutureEdgeAll(void* result, void** inputs, int32_t count);
 void msFutureEdgeSettle(void* result, int32_t index);
 void msFutureEdgeAwait(void* retFut, void* awaited);
 bool msFutureWaitsOn(const void* awaited, const void* target);

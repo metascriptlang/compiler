@@ -1,6 +1,10 @@
 @include("stdatomic.h");
 
 when (!wasm && !emcc) {
+	@include("stdlib.h");
+	@include("runtime/core/errorf.h");
+	@include("runtime/promise/thread.h");
+
 	extern type AtomicInt32: int32 from "_Atomic int32_t";
 	extern function atomic_load_explicit(ref location: AtomicInt32, order: int32): int32 from "atomic_load_explicit";
 	extern function atomic_fetch_add_explicit(ref location: AtomicInt32, value: int32, order: int32): int32 from "atomic_fetch_add_explicit";
@@ -34,5 +38,109 @@ when (!wasm && !emcc) {
 	@exportName("msPoolBusyInc")
 	function busyInc(): void {
 		atomic_fetch_add_explicit(busyCount, 1, memory_order_relaxed);
+	}
+
+	extern type AtomicBool: uint8 from "_Atomic bool";
+	extern type AtomicEdge: uint64 from "msFutureEdge* _Atomic";
+	extern function atomic_load_bool(ref location: AtomicBool, order: int32): uint8 from "atomic_load_explicit";
+	extern function atomic_load_edge(ref location: AtomicEdge, order: int32): Ptr<FutureEdge> | null from "atomic_load_explicit";
+	extern function atomic_store_edge(ref location: AtomicEdge, value: Ptr<FutureEdge>, order: int32): void from "atomic_store_explicit";
+	extern const memory_order_release: int32;
+
+	extern struct TicketLock from "msTicketLock" { nextTicket: int32; nowServing: int32; holder: int64; }
+	extern struct FutureEdge from "msFutureEdge" { count: int32; }
+	extern struct FutureBase from "msFutureBase" { finished: AtomicBool; edge: AtomicEdge; }
+	extern function msTicketLockAcquire(ref lock: TicketLock): void;
+	extern function msTicketLockRelease(ref lock: TicketLock): void;
+	extern function msMemAlloc(size: uint64): Ptr<void> | null;
+	extern function msErrorf(format: cstring): void;
+	extern function msErrorfCount(format: cstring, count: int32): void from "msErrorf";
+	extern function abort(): void;
+
+	const edgeSlotOffset: uint64 = sizeof(Ptr<void>);
+	const edgeWalkMax: int32 = 64;
+	let edgeLock: TicketLock = { nextTicket: 0, nowServing: 0, holder: 0 };
+
+	function edgeSlots(e: Ptr<FutureEdge>): Ptr<Ptr<void> | null> {
+		return ((e as uint64) + edgeSlotOffset) as Ptr<Ptr<void> | null>;
+	}
+
+	function edgeAlloc(count: int32, what: cstring): Ptr<FutureEdge> {
+		const e = msMemAlloc(edgeSlotOffset + (count as uint64) * sizeof(Ptr<void>));
+		if (e == null) {
+			msErrorfCount(what, count);
+			abort();
+		}
+		return e as Ptr<FutureEdge>;
+	}
+
+	@exportName("msFutureEdgeLockAcquire")
+	function edgeLockAcquire(): void { msTicketLockAcquire(edgeLock); }
+
+	@exportName("msFutureEdgeLockRelease")
+	function edgeLockRelease(): void { msTicketLockRelease(edgeLock); }
+
+	@exportName("msFutureEdgeAll")
+	function futureEdgeAll(result: Ptr<void>, inputs: Ptr<Ptr<void>>, count: int32): void {
+		const e = edgeAlloc(count, "msFutureEdgeAll: out of memory for %d inputs\n");
+		e.count = count;
+		const slots = edgeSlots(e);
+		for (let i: int32 = 0; i < count; i++) slots[i] = inputs[i];
+		atomic_store_edge((result as Ptr<FutureBase>).edge, e, memory_order_release);
+	}
+
+	@exportName("msFutureEdgeSettle")
+	function futureEdgeSettle(result: Ptr<void>, index: int32): void {
+		const e = atomic_load_edge((result as Ptr<FutureBase>).edge, memory_order_relaxed);
+		if (e == null) return;
+		msTicketLockAcquire(edgeLock);
+		edgeSlots(e)[index] = null;
+		msTicketLockRelease(edgeLock);
+	}
+
+	@exportName("msFutureEdgeAwait")
+	function futureEdgeAwait(retFut: Ptr<void> | null, awaited: Ptr<void> | null): void {
+		if (retFut == null) return;
+		const r = retFut as Ptr<FutureBase>;
+		let e = atomic_load_edge(r.edge, memory_order_relaxed);
+		if (e == null) {
+			if (awaited == null) return;
+			const fresh = edgeAlloc(1, "msFutureEdgeAwait: out of memory for %d inputs\n");
+			fresh.count = 1;
+			edgeSlots(fresh)[0] = awaited;
+			msTicketLockAcquire(edgeLock);
+			atomic_store_edge(r.edge, fresh, memory_order_release);
+			msTicketLockRelease(edgeLock);
+			return;
+		}
+		msTicketLockAcquire(edgeLock);
+		edgeSlots(e)[0] = awaited;
+		msTicketLockRelease(edgeLock);
+	}
+
+	@exportName("msEdgeCollectIn")
+	function edgeCollectIn(set: Ptr<Ptr<void>>, settled: boolean): int32 {
+		let n: int32 = 1;
+		for (let i: int32 = 0; i < n; i++) {
+			const e = atomic_load_edge((set[i] as Ptr<FutureBase>).edge, memory_order_acquire);
+			if (e == null) continue;
+			const slots = edgeSlots(e);
+			for (let k: int32 = 0; k < e.count && n < edgeWalkMax; k++) {
+				const t = slots[k];
+				if (t == null || (!settled && atomic_load_bool((t as Ptr<FutureBase>).finished, memory_order_acquire) != 0)) continue;
+				let seen = false;
+				for (let j: int32 = 0; j < n && !seen; j++) seen = set[j] == t;
+				if (!seen) {
+					set[n] = t;
+					n++;
+				}
+			}
+		}
+		return n;
+	}
+
+	@exportName("msEdgeCollect")
+	function edgeCollect(set: Ptr<Ptr<void>>): int32 {
+		return edgeCollectIn(set, false);
 	}
 }

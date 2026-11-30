@@ -17,7 +17,7 @@ const msTaskFrame* msPoolFrameSwap(const msTaskFrame* frame) { (void)frame; retu
 int32_t msPoolRunningPeek(void) { return 0; }
 int32_t msPoolSparesPeek(void) { return 0; }
 void msPoolUnwound(int32_t running, int32_t spares, void* error) { (void)running; (void)spares; (void)error; }
-void msFutureEdgeAll(void* result, void* const* inputs, int32_t count) { (void)result; (void)inputs; (void)count; }
+void msFutureEdgeAll(void* result, void** inputs, int32_t count) { (void)result; (void)inputs; (void)count; }
 void msFutureEdgeSettle(void* result, int32_t index) { (void)result; (void)index; }
 void msFutureEdgeAwait(void* retFut, void* awaited) { (void)retFut; (void)awaited; }
 bool msFutureWaitsOn(const void* awaited, const void* target) { return target == awaited; }
@@ -798,88 +798,26 @@ void msPoolSubmit(struct msSpawnCtx* ctx) {
 
 /* ===== Waits run only what they depend on ===== */
 
-/* Guards every msFutureEdge slot and is held while a waiter walks them: a target
- * stays alive while its slot is set, because its owner drops the target only after
- * clearing the slot under this lock. */
-static msTicketLock gEdgeLock = { 0, 0 };
-
-void msFutureEdgeAll(void* result, void* const* inputs, int32_t count) {
-	msFutureEdge* e = (msFutureEdge*)msMemAlloc(sizeof(msFutureEdge) + (size_t)count * sizeof(void*));
-	if (e == NULL) {
-		msErrorf("msFutureEdgeAll: out of memory for %d inputs\n", count);
-		abort();
-	}
-	e->count = count;
-	for (int32_t i = 0; i < count; i++) e->to[i] = inputs[i];
-	atomic_store_explicit(&((msFutureBase*)result)->edge, e, memory_order_release);
-}
-
-void msFutureEdgeSettle(void* result, int32_t index) {
-	msFutureEdge* e = atomic_load_explicit(&((msFutureBase*)result)->edge, memory_order_relaxed);
-	if (e == NULL) return;
-	msTicketLockAcquire(&gEdgeLock);
-	e->to[index] = NULL;
-	msTicketLockRelease(&gEdgeLock);
-}
-
-/* `awaited` NULL: the function resumed. */
-void msFutureEdgeAwait(void* retFut, void* awaited) {
-	if (retFut == NULL) return;
-	msFutureBase* r = (msFutureBase*)retFut;
-	msFutureEdge* e = atomic_load_explicit(&r->edge, memory_order_relaxed);
-	if (e == NULL) {
-		if (awaited == NULL) return;
-		e = (msFutureEdge*)msMemAlloc(sizeof(msFutureEdge) + sizeof(void*));
-		if (e == NULL) {
-			msErrorf("msFutureEdgeAwait: out of memory\n");
-			abort();
-		}
-		e->count = 1;
-		e->to[0] = awaited;
-		msTicketLockAcquire(&gEdgeLock);
-		atomic_store_explicit(&r->edge, e, memory_order_release);
-		msTicketLockRelease(&gEdgeLock);
-		return;
-	}
-	msTicketLockAcquire(&gEdgeLock);
-	e->to[0] = awaited;
-	msTicketLockRelease(&gEdgeLock);
-}
+/* msFutureEdgeAll, msFutureEdgeSettle, msFutureEdgeAwait, msEdgeCollect and msEdgeCollectIn (std/core/promise/pool.cms)
+ * work under one lock, held while a waiter walks the slots: a target stays alive while its slot is
+ * set, because its owner drops the target only after clearing the slot under this lock. */
+extern void msFutureEdgeLockAcquire(void);
+extern void msFutureEdgeLockRelease(void);
+extern int msEdgeCollect(const void** set);
+extern int msEdgeCollectIn(const void** set, bool settled);
 
 #define MS_EDGE_WALK_MAX 64
-
-/* The futures `root` transitively waits on, root first; under gEdgeLock. Without `settled`, only
- * the unsettled ones; with it, also an input whose settling has not yet reached its waiter. */
-static int msEdgeCollectIn(const void** set, bool settled) {
-	int n = 1;
-	for (int i = 0; i < n; i++) {
-		msFutureEdge* e = atomic_load_explicit(&((msFutureBase*)set[i])->edge, memory_order_acquire);
-		if (e == NULL) continue;
-		for (int32_t k = 0; k < e->count && n < MS_EDGE_WALK_MAX; k++) {
-			void* t = e->to[k];
-			if (t == NULL || (!settled && atomic_load_explicit(&((msFutureBase*)t)->finished, memory_order_acquire))) continue;
-			bool seen = false;
-			for (int j = 0; j < n && !seen; j++) seen = set[j] == t;
-			if (!seen) set[n++] = t;
-		}
-	}
-	return n;
-}
-
-static int msEdgeCollect(const void** set) {
-	return msEdgeCollectIn(set, false);
-}
 
 bool msFutureWaitsOn(const void* awaited, const void* target) {
 	if (target == awaited) return true;
 	if (target == NULL || atomic_load_explicit(&((const msFutureBase*)awaited)->edge, memory_order_acquire) == NULL) return false;
 	const void* set[MS_EDGE_WALK_MAX];
 	set[0] = awaited;
-	msTicketLockAcquire(&gEdgeLock);
+	msFutureEdgeLockAcquire();
 	int n = msEdgeCollectIn(set, true);
 	bool found = false;
 	for (int i = 1; i < n && !found; i++) found = set[i] == target;
-	msTicketLockRelease(&gEdgeLock);
+	msFutureEdgeLockRelease();
 	return found;
 }
 
@@ -921,7 +859,7 @@ static bool msPoolRunEdgeQueued(const void* awaited, bool follow, bool descend) 
 	int n = 1;
 	bool walk = follow && atomic_load_explicit(&((const msFutureBase*)awaited)->edge, memory_order_acquire) != NULL;
 	if (walk) {
-		msTicketLockAcquire(&gEdgeLock);
+		msFutureEdgeLockAcquire();
 		n = msEdgeCollect(set);
 	}
 	struct msSpawnCtx task;
@@ -939,7 +877,7 @@ static bool msPoolRunEdgeQueued(const void* awaited, bool follow, bool descend) 
 		found = true;
 	}
 	MS_UNLOCK(pool);
-	if (walk) msTicketLockRelease(&gEdgeLock);
+	if (walk) msFutureEdgeLockRelease();
 	if (!found) return false;
 #ifdef MSPOOL_STATS
 	atomic_fetch_add_explicit(&msPoolEdgeRunCount, 1, memory_order_relaxed);
@@ -958,7 +896,7 @@ extern bool msTimerFiresHere(const void* fut);
 static bool msEdgeLessLeaf(const void* awaited) {
 	const void* set[MS_EDGE_WALK_MAX];
 	set[0] = awaited;
-	msTicketLockAcquire(&gEdgeLock);
+	msFutureEdgeLockAcquire();
 	int n = msEdgeCollect(set);
 	bool edgeLess = n == MS_EDGE_WALK_MAX;
 	for (int i = 0; i < n && !edgeLess; i++) {
@@ -967,7 +905,7 @@ static bool msEdgeLessLeaf(const void* awaited) {
 			&& atomic_load_explicit(&f->edge, memory_order_acquire) == NULL && !f->spawned
 			&& !msTimerFiresHere(f);
 	}
-	msTicketLockRelease(&gEdgeLock);
+	msFutureEdgeLockRelease();
 	return edgeLess;
 }
 
