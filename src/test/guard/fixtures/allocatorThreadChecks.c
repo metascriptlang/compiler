@@ -1194,11 +1194,64 @@ static void firstTakeAcquiresARegion(void) {
     CHECK(firstTakeBlock && (uintptr_t)firstTakeBlock % MS_HEAP_ALIGN == 0);
 }
 
+static void* ownerlessBlock;
+static int ownerlessNoRegionBefore, ownerlessRegionAfter, ownerlessClaimed;
+
+#ifndef _WIN32
+static void ownerlessFreeFaulted(int sig) {
+    (void)sig;
+    static const char message[] = "GUARD-FAIL allocator threads a free by a thread without a region of a cell whose chunk names no owner: the free used a region the thread did not have\n";
+    if (write(2, message, sizeof message - 1)) {}
+    _exit(134);
+}
+#endif
+
+static void freeOwnerlessWithoutRegion(void* arg) {
+    (void)arg;
+    msHeapSmall* chunk = (msHeapSmall*)msHeapPage(ownerlessBlock);
+    ownerlessNoRegionBefore = msHeapCurrent == NULL;
+    msHeapFree(ownerlessBlock);
+    ownerlessRegionAfter = msHeapCurrent != NULL;
+    ownerlessClaimed = msHeapMarkOf(ownerlessBlock) == msHeapSentMark(chunk);
+    if (msHeapCurrent) {
+        msHeapCurrent->open[msHeapOpenSlot(NULL)] = NULL;
+        msHeapCurrent->heldBytes = 0;
+    }
+    msHeapThreadRelease();
+}
+
+static void aThreadWithoutARegionDoesNotFreeAsTheOwnerOfAnOwnerlessChunk(void) {
+    phase = "a free by a thread without a region of a cell whose chunk names no owner takes the claim path, not the owner's";
+    msHeapReturnIdle();
+    unsigned char* first = msHeapAlloc(48);
+    unsigned char* second = msHeapAlloc(48);
+    msHeapSmall* chunk = (msHeapSmall*)msHeapPage(first);
+    msHeapHandle* owner = __atomic_load_n(&chunk->base.owner, __ATOMIC_RELAXED);
+    CHECK((msHeapSmall*)msHeapPage(second) == chunk && owner == msHeapCurrent);
+    __atomic_store_n(&chunk->base.owner, NULL, __ATOMIC_RELAXED);
+    ownerlessBlock = second;
+#ifndef _WIN32
+    struct sigaction faulted = { .sa_handler = ownerlessFreeFaulted };
+    struct sigaction before;
+    sigaction(SIGSEGV, &faulted, &before);
+#endif
+    probeJoin(probeSpawn(freeOwnerlessWithoutRegion, NULL));
+#ifndef _WIN32
+    sigaction(SIGSEGV, &before, NULL);
+#endif
+    __atomic_store_n(&chunk->base.owner, owner, __ATOMIC_RELAXED);
+    CHECK(ownerlessNoRegionBefore && ownerlessRegionAfter && ownerlessClaimed);
+    msHeapSetMark((msHeapCell*)second, 0);
+    msHeapFree(second);
+    msHeapFree(first);
+}
+
 int32_t msAllocatorThreadChecks(void) {
     firstTakeAcquiresARegion();
     freesAboveTheBumpAfterAResetAreRefused();
     remoteSmallReuse();
     firstFreeAcquiresARegion();
+    aThreadWithoutARegionDoesNotFreeAsTheOwnerOfAnOwnerlessChunk();
     remoteBatches();
     secondFreesAreRefused();
     unhandedCellsAreRefused();

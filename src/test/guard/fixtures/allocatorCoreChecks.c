@@ -421,6 +421,23 @@ int32_t msAllocatorCoreChecks(void) {
 	msHeapFree(twice[2]);
 	msHeapFree(twice[3]);
 
+	phase = "a free into a chunk whose recorded cell size is zero or not a multiple of the cell step is refused and leaves the chunk as it was";
+	unsigned char* sized = msHeapAlloc(CELL);
+	unsigned char* sizedNext = msHeapAlloc(CELL);
+	msHeapSmall* sizedHome = (msHeapSmall*)msHeapPage(sized);
+	CHECK((msHeapSmall*)msHeapPage(sizedNext) == sizedHome);
+	size_t sizedOccupied = region->occupied;
+	msHeapCell* sizedList = sizedHome->freeList;
+	const size_t recorded[] = { 0, 8, 24, 1000 };
+	for (size_t i = 0; i < sizeof(recorded) / sizeof(*recorded); ++i) {
+		sizedHome->base.size = recorded[i];
+		freeIsRefused(sizedNext);
+		CHECK(sizedHome->freeList == sizedList && region->occupied == sizedOccupied);
+	}
+	sizedHome->base.size = CELL;
+	msHeapFree(sizedNext);
+	msHeapFree(sized);
+
 	phase = "a free of a cell its reopened chunk has not handed out again is refused, whatever its page's reuse left in its bytes";
 	enum { THIRD = 1344 };
 	unsigned char* thirds[3];
