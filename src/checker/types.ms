@@ -8508,3 +8508,21 @@ test "typeAsReadName prints each field at the member it holds, typeDisplayName k
 		assert typeAsReadName(plain) == typeDisplayName(plain);
 	}
 }
+
+export function iterableElemType(t: Type | null): Type {
+	if (t == null) return inferredType();
+	// reference array: see through Ref<Array> to the value array's element type so
+	// for..of takes the direct array-iteration path, not the implicit toItems iterator.
+	let it = peelTransparentInstance(t);
+	if (it.kind == TypeKind.Ref && it.typeReturn != null
+			&& (it.typeReturn.kind == TypeKind.Array || it.typeReturn.kind == TypeKind.SizedArray || it.typeReturn.kind == TypeKind.Span)) {
+		it = it.typeReturn;
+	}
+	const iteratorYield = isIterator(it) ? getIteratorYieldType(it) : null;
+	return match (it.kind) {
+		TypeKind.Array | TypeKind.SizedArray | TypeKind.Span =>
+			it.typeReturn != null ? it.typeReturn : inferredType(),
+		TypeKind.String => charType(),
+		_ => iteratorYield != null ? iteratorYield : inferredType(),
+	};
+}
