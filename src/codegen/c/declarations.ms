@@ -154,7 +154,15 @@ function genFunctionDecl(g: CGen, node: Readonly<Node>, exported: boolean, inlin
 	// Extern functions with 'from' clause bind to existing C functions — header provides declaration.
 	// Extern functions without 'from' use mangled name and need our prototype.
 	const hasNativeName = (sym != null && sym.nativeName != "") || (d.nativeName != null && d.nativeName != "");
-	if (isExternFn && hasNativeName) return;
+	if (isExternFn && hasNativeName && declPattern == "") return;
+	if (isExternFn && hasNativeName) {
+		const boundName = sym != null && sym.nativeName != "" ? sym.nativeName : d.nativeName!;
+		const boundKey = "proto:" + boundName;
+		if (nameSetHas(g.declaredProcs, boundKey)) return;
+		nameSetAdd(g.declaredProcs, boundKey);
+		addLine(sec(g, CSection.ProcHeaders), procHeader(g, boundName, fnType, d.params, protoMutBits, false, declPattern) + ";");
+		return;
+	}
 
 	if (!alreadyDeclared && !inlineCopy) {
 		addLine(sec(g, CSection.ProcHeaders), proto + ";");

@@ -39,6 +39,16 @@ test "C: another module's prototype of a @codegenDecl function carries the patte
 	assert c.split("__attribute__((cold)) int32_t rare").length - 1 >= 3, c;
 }
 
+test "C: @codegenDecl writes the prototype of a bodyless extern function, bound with from or not" {
+	const c = emitted(`@codegenDecl("__attribute__((import_module(\\"env\\"))) $# $#$#")
+		extern function pinHostAdd(a: int32, b: int32): int32;
+		@codegenDecl("__attribute__((import_name(\\"mul\\"))) $# $#$#")
+		extern function pinHostMul(a: int32): int32 from "pin_host_mul";
+		console.log(pinHostAdd(1, 2) + pinHostMul(3));`);
+	assert c.split("\n").some((line: string): boolean => line.startsWith("__attribute__((import_module(\"env\"))) int32_t pinHostAdd(") && line.endsWith(";")), c;
+	assert c.split("\n").some((line: string): boolean => line.startsWith("__attribute__((import_name(\"mul\"))) int32_t pin_host_mul(") && line.endsWith(";")), c;
+}
+
 test "C: @codegenDecl writes a module let's definition and another module's extern from its pattern" {
 	const entries: MapEntry[] = [
 		{ entryPath: "test/lib.ms", entrySource: "@codegenDecl(\"volatile $# $#\")\nexport let ticks: int32 = 0;\n@codegenDecl(\"volatile $# $#\")\nexport let seen: int32;\nexport function bump(): void { ticks += 1; seen = ticks; }\n" },
@@ -56,7 +66,6 @@ test "C: @codegenDecl is refused where it writes no declaration or names a part 
 	assert emitted("@codegenDecl(\"$# $#$#\") let x: int32 = 1;\nconsole.log(x);\n").contains("names part 3, and the declaration has parts 1 to 2");
 	assert emitted("@codegenDecl(\"$x $#\") let x: int32 = 1;\nconsole.log(x);\n").contains("'$x' is no placeholder");
 	assert emitted("@codegenDecl(\"$# $#\") const k: int32 = 1;\nconsole.log(k);\n").contains("@codegenDecl applies to a module-level function or let");
-	assert emitted("@codegenDecl(\"$# $#$#\") extern function abs(n: int32): int32 from \"abs\";\nconsole.log(abs(1));\n").contains("an extern function bound with `from` is declared by its header");
 	assert emitted("@codegenDecl(\"$# $#\") extern let errno: int32;\nconsole.log(errno);\n").contains("an extern declaration is declared by its header");
 	assert emitted("@codegenDecl function f(): void {}\nf();\n").contains("@codegenDecl takes one string literal");
 	assert emitted("@codegenDecl(\"$# $#\") class Box { v: int32 = 1; }\nconsole.log(new Box().v);\n").contains("@codegenDecl applies to a module-level function or let");

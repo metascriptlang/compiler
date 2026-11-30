@@ -363,13 +363,11 @@ function codegenDeclMisuse(md: MacroInvocationData, decorated: Node): string {
 	const pattern = (md.macroArgs[0].data as StringLiteralData).value;
 	const fn = exportedFunctionOf(decorated);
 	if (fn != null) {
-		const fd = fn.data as FunctionDeclData;
-		if (fd.nativeName != null && fd.nativeName != "") return "@codegenDecl writes the declaration this module emits, and an extern function bound with `from` is declared by its header";
 		return declPatternMisuse(pattern, ["$1", "$2", "$3"]);
 	}
 	const decl = declOfStatement(decorated);
 	if (decl.kind == NodeKind.ExternDecl) return "@codegenDecl writes the declaration this module emits, and an extern declaration is declared by its header";
-	if (decl.kind != NodeKind.VariableDecl || (decl.data as VariableDeclData).declKind != DeclKind.Let) return "@codegenDecl applies to a module-level function, let or struct";
+	if (decl.kind != NodeKind.VariableDecl || (decl.data as VariableDeclData).declKind != DeclKind.Let) return "@codegenDecl applies to a module-level function or let";
 	return declPatternMisuse(pattern, ["$1", "$2"]);
 }
 
