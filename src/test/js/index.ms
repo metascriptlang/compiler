@@ -37,6 +37,7 @@ import "./throwLineBreak";
 import "./stringNative";
 import "./aliasedExternImport";
 import "./externImportDemand";
+import "./processWithoutNode";
 import "./valueParamCopy";
 
 import "./declarations";
