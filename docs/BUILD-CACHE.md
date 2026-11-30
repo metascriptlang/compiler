@@ -183,8 +183,12 @@ Code: `src/checker/stdUnit.ms` (`stdUnitKeyText`, `writeStdUnit`, `loadStdUnit`,
 
 ## The prelude pack
 
-Each prelude a process checks (the build backend's, and the Raiser's `.rms` prelude the macro
-evaluator runs from) is stored as one pack, `prelude/<format>/<key>.pk`. The file name hashes
+Each prelude a process checks on its own (the Raiser's `.rms` prelude the macro evaluator runs
+from; the build backend's for a check with no module graph, as the language server makes, or with
+extra global imports) is stored as one pack, `prelude/<format>/<key>.pk`. A graph build never
+reads or writes the build backend's pack, because its graph already holds the prelude modules and
+the std unit holds their check (§Who reads the pack). Beside it, `prelude/<format>/<key>.deps` holds
+the std module graph, which every graph build reads before the std unit can be keyed. The file name hashes
 the std path, backend extension, global imports, the define table and the compiler binary's
 hash (`preludePackKey`); the first line inside holds the binary's hash and the content hash of
 the whole std tree (`preludePackStamp`, from `compilerStamp` and `stdTreeStamp`), and a pack
@@ -222,6 +226,34 @@ reader put back, 2 fail (`row count 5812 against 3422`; `after the pack: (string
 Result<<inferring>, IoError>, after the fresh check: (string) => Result<Buffer, IoError>`). Not measured: macOS,
 Windows, Void's program on the candidate (it reproduced on this Mac with candidate
 `20c2fd8fa6d` alone, 2026-11-22), and the std unit, which does not hold the Raiser prelude.
+
+### Who reads the pack
+
+Measured on rtx Linux, 2026-11-30, host msc `8c8e59c52f5` (the tree's installed compiler), load
+average about 19 (shared, noisy), `msc build <file> --emit=c --time` or `msc check`, a fresh global
+store and local cache per project, `MSC_NO_PRELUDE_PACK=1` and `MSC_NO_STD_UNIT=1` as the switches
+(script `preludeMeasure.sh` of the `cache-reuse-prelude` tree, 3 runs each; medians, ms):
+
+| Project, store warm | `preludeMods` (graph load of std) | `.pk` | std unit load | check |
+|---|---|---|---|---|
+| hello, both on | 6 | not read | 333 to 385 | 4 |
+| hello, pack off | 170 | not read | 250 to 460 | 4 |
+| hello, unit off | 7 | not read | none | 625 |
+| 50 modules, both on / pack off | 5 / 101 | not read | 255 / 262 | 8 / 10 |
+| a program with `@comptime`, both on | 4 | hit, load 58 | 241 to 267 | 66 |
+| the same, pack off | 108 | none (fresh check) | 256 to 278 | 181 |
+| the same, unit off | 6 | hit, load 50 to 102 | none | 645 to 1388 |
+| `msc check src/index.ms`, both on / pack off | 497 / 620 | hit, load 54 to 61 / none | 247 / 244 to 394 | 8714 / 8987 to 14497 |
+
+So with the std unit warm the pack is worth the graph seed (95 to 165 ms a build, every build) and,
+in a build that runs compile-time code, the Raiser prelude (about 110 ms). The unit is worth
+little on a hello world (graph load and check 517 to 810 ms with it and the pack off, 644 to 659
+with neither) and 1 to 3 s on the compiler (11434 to 14044 ms unit off, 10529 to 10672 warm). The unit does not replace the pack in those two flows: it is keyed
+from the graph, which the seed exists to build, and it is written only by a process whose prelude
+ran no compile-time code, so it never holds the Raiser prelude. A cold store pays the pack's key
+(`stdTreeStamp`, 118 ms on a hello world, 318 ms on the compiler) on top of the check, where the
+unit's key costs 0.3 ms. Not measured: the language server and extra global imports (read from
+`transam/index.ms` `dbPrelude` and `orchestrator.ms` `checkModuleGraph`), macOS, Windows.
 
 Code: `src/checker/preludePack.ms` (`preludePackKey`, `preludePackStamp`, `writePreludePack`,
 `tryLoadPreludePack`), `src/checker/checkPass.ms` (`buildPreludeUnderDefines`,
