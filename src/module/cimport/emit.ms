@@ -648,7 +648,7 @@ test "emit pointer types" {
 }
 
 test "a function-pointer type's pointer return is nullable like its pointer parameters" {
-	const ms = translateHeaderModule("typedef void* (*Alloc)(void* ctx, unsigned long len);\ntypedef struct Vt { Alloc alloc; } Vt;").source;
+	const ms = translateHeaderModule("typedef void* (*Alloc)(void* ctx, unsigned long len);\ntypedef struct Vt { Alloc alloc; } Vt;", "header.h", [], null, null, targetFor("linux", "x86_64")).source;
 	assert ms.indexOf("(ctx: Ptr<void> | null, len: uint64) => Ptr<void> | null") >= 0, ms;
 }
 
