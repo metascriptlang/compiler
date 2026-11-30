@@ -3,7 +3,7 @@ import { hashContent } from "../../utils/contentHash";
 import { escapeP, unescapeP } from "../../checker/rowCodec";
 import { LoweredGuard, loweredTextId, loweredSourceDigest, stageTStem, publishUnitFile } from "./lowered";
 import { Node, NodeKind, Symbol, Type, TypeKind, AttachedOp, ProgramData, ExportDeclData, DecoratedDeclData } from "../../ast/node";
-import { ModuleNameRoots } from "../../codegen/c/names";
+import { ModuleNameRoots, rootedModuleKey } from "../../codegen/c/names";
 import { forEachChild } from "../../ast/visitor";
 import { env } from "std/process";
 import { emitStoreOn, CEmissionFacts, AliveSet, aliveSetHasSym } from "../../codegen/c/context";
@@ -11,7 +11,7 @@ import { emitSymKeyIn, symReadDigest, shapeReadDigest, typeInfoDemandDigest, typ
 import { headerIncludes } from "../../module/cimport/emit";
 import { placedInstanceOf } from "../../checker/instantiate";
 import { TypeInfoKind } from "../../codegen/c/context";
-import { flowStart, flowStop, flowTally } from "../flows";
+import { flowStart, flowStop, flowTally, flowAddMs } from "../flows";
 
 // A module's emitted C beside its lowered unit: the text, its digest, the four init flags the dispatcher reads, the unit key it was emitted from and the emission reads that text took.
 // Stored and read back only; nothing loads it as a hit yet. The inline bodies other modules copy stay in the unit of the same key, which a later reader decodes on demand.
@@ -56,8 +56,8 @@ export class EmittedTally {
 	misses: HashMap<string, int32> = new HashMap<string, int32>();
 }
 
-function emittedFile(dir: string, modPath: string, key: string): string {
-	return `${stageTStem(dir, modPath, key)}.e`;
+function emittedFile(dir: string, modPath: string, key: string, ext: string = "e"): string {
+	return `${stageTStem(dir, modPath, key)}.${ext}`;
 }
 
 function flag(on: boolean): string {
@@ -83,7 +83,7 @@ function encodeRecord(m: EmittedToWrite, guard: LoweredGuard): string {
 		lines.push(`R\t${escapeP(cols[0])}\t${escapeP(cols[1])}\t${escapeP(cols[2])}`);
 	}
 	lines.push(`T\t${loweredTextId(m.code)}`);
-	return `${lines.join("\n")}\n${m.code}`;
+	return `${lines.join("\n")}\n`;
 }
 
 export function writeEmittedRecords(dir: string, mods: EmittedToWrite[], config: string, compiler: string): string {
@@ -98,9 +98,10 @@ export function writeEmittedRecords(dir: string, mods: EmittedToWrite[], config:
 		guard.config = config;
 		guard.compiler = compiler;
 		guard.key = m.key;
-		const text = encodeRecord(m, guard);
-		publishUnitFile(emittedFile(dir, m.modPath, m.key), m.modPath, text);
-		bytes += text.length;
+		const head = encodeRecord(m, guard);
+		publishUnitFile(emittedFile(dir, m.modPath, m.key), m.modPath, `${head}${m.code}`);
+		publishUnitFile(emittedFile(dir, m.modPath, m.key, "m"), m.modPath, head);
+		bytes += head.length * 2 + m.code.length;
 	}
 	flowStop("emitted.write", stamp);
 	flowTally("emitted.bytes", bytes);
@@ -119,9 +120,10 @@ function flagsOf(text: string, rec: EmittedRecord): boolean {
 }
 
 // A record that is missing, written for another compiler or config, cut short or altered is a reason to emit the module again, never an error.
-export function probeEmitted(dir: string, modPath: string, expected: LoweredGuard): EmittedRecord {
+// With `meta` only the small file beside the text is read: the flags, the unit key and the reads, without the C text.
+export function probeEmitted(dir: string, modPath: string, expected: LoweredGuard, meta: boolean = false): EmittedRecord {
 	const rec = new EmittedRecord();
-	const file = emittedFile(dir, modPath, expected.key);
+	const file = emittedFile(dir, modPath, expected.key, meta ? "m" : "e");
 	if (!exists(file)) {
 		rec.reason = "no record";
 		return rec;
@@ -187,8 +189,9 @@ export function probeEmitted(dir: string, modPath: string, expected: LoweredGuar
 		rec.reason = "torn";
 		return rec;
 	}
-	rec.code = text.substring(at);
 	rec.textId = sum;
+	if (meta) return rec;
+	rec.code = text.substring(at);
 	if (loweredTextId(rec.code) != sum) {
 		rec.reason = "torn";
 		rec.code = "";
@@ -197,8 +200,8 @@ export function probeEmitted(dir: string, modPath: string, expected: LoweredGuar
 }
 
 // The one way a record is read: a refusal is counted under its reason.
-export function readEmitted(dir: string, modPath: string, expected: LoweredGuard, tally: EmittedTally): EmittedRecord {
-	const rec = probeEmitted(dir, modPath, expected);
+export function readEmitted(dir: string, modPath: string, expected: LoweredGuard, tally: EmittedTally, meta: boolean = false): EmittedRecord {
+	const rec = probeEmitted(dir, modPath, expected, meta);
 	if (rec.reason == "") tally.hits += 1;
 	else tally.misses.set(rec.reason, (tally.misses.get(rec.reason) ?? 0) + 1);
 	return rec;
@@ -208,6 +211,10 @@ export function readEmitted(dir: string, modPath: string, expected: LoweredGuard
 // (the file is found by it) and every read it recorded has the value the facts of this build give now, the way a
 // dependency node is green when each dependency it recorded still has its fingerprint. The first read that differs is named.
 // A read names its symbol or type by key only; the ones the module's own tree reaches are looked at first, then every one of the build.
+let _probeLocalMs: float64 = 0;
+let _probeEvalMs: float64 = 0;
+let _probeReadMs: float64 = 0;
+
 export class EmitIndex {
 	syms: HashMap<string, Symbol[]> = new HashMap<string, Symbol[]>();
 	types: HashMap<string, Type[]> = new HashMap<string, Type[]>();
@@ -222,91 +229,176 @@ export class EmitProbe {
 	isTestBuild: boolean = false;
 	isHcr: boolean = false;
 	all: EmitIndex = new EmitIndex();
+	programs: Node[] = [];
+	paths: string[] = [];
+	rooted: string[] = [];
+	walkedModules: HashSet<int32> = new HashSet<int32>();
+	walked: boolean = false;
+	symKeys: HashMap<Symbol, string> = new HashMap<Symbol, string>();
+	typeKeys: HashMap<Type, string> = new HashMap<Type, string>();
 	constructor(facts: CEmissionFacts, aliveSet: AliveSet) {
 		this.facts = facts;
 		this.aliveSet = aliveSet;
 	}
 }
 
-// A symbol or type whose key cannot be written is one no read can name, so it is left out of the index.
-function indexSym(roots: Readonly<ModuleNameRoots>, ix: EmitIndex, sym: Symbol | null): void {
-	if (sym == null || ix.seenSyms.has(sym)) return;
-	ix.seenSyms.add(sym);
+// A symbol or type whose key cannot be written is one no read can name, so it is left out of the index. A key is written once for the build: the same symbol is met in the trees of every module that names it.
+function symKeyOf(p: EmitProbe, sym: Symbol): string {
+	const held = p.symKeys.get(sym);
+	if (held != null) return held;
 	let key = "";
 	try {
-		key = emitSymKeyIn(roots, sym);
+		key = emitSymKeyIn(p.facts.moduleNameRoots!, sym);
 	} catch (e) {
-		return;
+		key = "";
 	}
+	p.symKeys.set(sym, key);
+	return key;
+}
+
+function typeKeyOf(p: EmitProbe, t: Type): string {
+	const held = p.typeKeys.get(t);
+	if (held != null) return held;
+	let key = "";
+	try {
+		key = typeKeyIn(p.facts.moduleNameRoots!, t);
+	} catch (e) {
+		key = "";
+	}
+	p.typeKeys.set(t, key);
+	return key;
+}
+
+function indexSym(p: EmitProbe, ix: EmitIndex, sym: Symbol | null): void {
+	if (sym == null || ix.seenSyms.has(sym)) return;
+	ix.seenSyms.add(sym);
+	const key = symKeyOf(p, sym);
+	if (key == "") return;
 	const held = ix.syms.get(key);
 	if (held == null) ix.syms.set(key, [sym]);
 	else held.push(sym);
 }
 
-function indexType(roots: Readonly<ModuleNameRoots>, ix: EmitIndex, t: Type | null): void {
+function indexType(p: EmitProbe, ix: EmitIndex, t: Type | null): void {
 	if (t == null || ix.seenTypes.has(t)) return;
 	ix.seenTypes.add(t);
-	let key = "";
-	try {
-		key = typeKeyIn(roots, t);
-	} catch (e) {
-		key = "";
-	}
+	const key = typeKeyOf(p, t);
 	if (key != "") {
 		const held = ix.types.get(key);
 		if (held == null) ix.types.set(key, [t]);
 		else held.push(t);
 	}
-	indexSym(roots, ix, t.sym);
-	indexType(roots, ix, t.typeReturn);
-	for (const c of t.typeChildren) indexType(roots, ix, c);
+	indexSym(p, ix, t.sym);
+	indexType(p, ix, t.typeReturn);
+	for (const c of t.typeChildren) indexType(p, ix, c);
 }
 
-function indexNode(roots: Readonly<ModuleNameRoots>, ix: EmitIndex, n: Node): void {
-	indexSym(roots, ix, n.resolvedSym);
-	if (n.paramSyms != null) for (const s of n.paramSyms) indexSym(roots, ix, s);
-	indexType(roots, ix, n.nodeType);
-	forEachChild(n, (c: Node): void => { indexNode(roots, ix, c); });
+function indexNode(p: EmitProbe, ix: EmitIndex, n: Node): void {
+	indexSym(p, ix, n.resolvedSym);
+	if (n.paramSyms != null) for (const s of n.paramSyms) indexSym(p, ix, s);
+	indexType(p, ix, n.nodeType);
+	forEachChild(n, (c: Node): void => { indexNode(p, ix, c); });
 }
 
 // The symbols of the declarations a module's program lists at its top level, which are the ones whose aliveness its text reads.
-function indexTopLevel(roots: Readonly<ModuleNameRoots>, ix: EmitIndex, program: Node): void {
+function indexTopLevel(p: EmitProbe, ix: EmitIndex, program: Node): void {
 	if (program.kind != NodeKind.Program) return;
 	for (const stmt of (program.data as ProgramData).programStmts) {
 		let decl: Node | null = stmt;
 		if (decl.kind == NodeKind.ExportDecl) decl = (decl.data as ExportDeclData).exportedDecl;
 		if (decl != null && decl.kind == NodeKind.DecoratedDecl) decl = (decl.data as DecoratedDeclData).decoratedNode;
 		if (decl == null || decl.resolvedSym == null) continue;
-		let key = "";
-		try {
-			key = emitSymKeyIn(roots, decl.resolvedSym);
-		} catch (e) {
-			continue;
-		}
+		const key = symKeyOf(p, decl.resolvedSym);
+		if (key == "") continue;
 		const held = ix.decls.get(key);
 		if (held == null) ix.decls.set(key, [decl.resolvedSym]);
 		else held.push(decl.resolvedSym);
 	}
 }
 
-// Every symbol and type the trees, the hook ops, the placed instances and the dispatch table of this build hold.
-export function buildEmitProbe(facts: CEmissionFacts, aliveSet: AliveSet, programs: Node[], isTestBuild: boolean, isHcr: boolean): EmitProbe {
+// The symbols the facts of this build name: the hook ops, the placed instances, the inline bodies and the dispatch table. The trees are walked per module when a record is asked about, or all at once to check keys in census mode.
+export function buildEmitProbe(facts: CEmissionFacts, aliveSet: AliveSet, programs: Node[], paths: string[], isTestBuild: boolean, isHcr: boolean): EmitProbe {
 	const p = new EmitProbe(facts, aliveSet);
 	p.isTestBuild = isTestBuild;
 	p.isHcr = isHcr;
 	const roots = facts.moduleNameRoots!;
-	for (const program of programs) indexNode(roots, p.all, program);
-	for (const s of facts.inlineDecls.keys()) indexSym(roots, p.all, s);
+	p.programs = programs;
+	p.paths = paths;
+	for (const path of paths) p.rooted.push(rootedModuleKey(roots, path));
+	for (const program of programs) indexDeclarations(p, p.all, program);
+	for (const s of facts.inlineDecls.keys()) {
+		indexSym(p, p.all, s);
+		indexNode(p, p.all, facts.inlineDecls.get(s)!);
+	}
 	if (facts.placedInstances != null) for (const s of facts.placedInstances.keys()) {
-		indexSym(roots, p.all, s);
-		indexSym(roots, p.all, facts.placedInstances.get(s));
+		indexSym(p, p.all, s);
+		indexSym(p, p.all, facts.placedInstances.get(s));
 	}
 	if (facts.dispatchOverrides != null) for (const s of facts.dispatchOverrides.keys()) {
-		indexSym(roots, p.all, s);
-		for (const o of facts.dispatchOverrides.get(s)!) indexSym(roots, p.all, o);
+		indexSym(p, p.all, s);
+		for (const o of facts.dispatchOverrides.get(s)!) indexSym(p, p.all, o);
 	}
-	if (facts.hookOps != null) for (const k of facts.hookOps.keys()) indexSym(roots, p.all, facts.hookOps.get(k));
+	if (facts.hookOps != null) for (const k of facts.hookOps.keys()) indexSym(p, p.all, facts.hookOps.get(k));
+	if (env.get("MSC_LOWER_EMITTED_PROBE") == "census") {
+		walkAll(p);
+		censusKeys(roots, p.all);
+	}
 	return p;
+}
+
+// What every module declares at its top level, by the declaration's symbol and type: the symbols and types another module's text names are mostly these.
+function indexDeclarations(p: EmitProbe, ix: EmitIndex, program: Node): void {
+	if (program.kind != NodeKind.Program) return;
+	for (const stmt of (program.data as ProgramData).programStmts) {
+		let decl: Node | null = stmt;
+		if (decl.kind == NodeKind.ExportDecl) decl = (decl.data as ExportDeclData).exportedDecl;
+		if (decl != null && decl.kind == NodeKind.DecoratedDecl) decl = (decl.data as DecoratedDeclData).decoratedNode;
+		if (decl == null) continue;
+		indexSym(p, ix, decl.resolvedSym);
+		if (decl.resolvedSym != null) indexType(p, ix, decl.resolvedSym.symbolType);
+		indexType(p, ix, decl.nodeType);
+	}
+}
+
+// The tree of the module a key names, walked once: the module's rooted key is the tail of a symbol's key.
+function walkDeclaring(p: EmitProbe, key: string): boolean {
+	let any = false;
+	for (let i = 0; i < p.rooted.length; i += 1) {
+		if (!key.includes(`.${p.rooted[i]}`) || p.walkedModules.has(i as int32)) continue;
+		p.walkedModules.add(i as int32);
+		indexNode(p, p.all, p.programs[i]);
+		any = true;
+	}
+	return any;
+}
+
+// The trees of every module, walked once when a read names something no tree of its module and no fact of the build reaches.
+function walkAll(p: EmitProbe): void {
+	if (p.walked) return;
+	p.walked = true;
+	const roots = p.facts.moduleNameRoots!;
+	for (const program of p.programs) indexNode(p, p.all, program);
+}
+
+// Two live symbols or declared types of one build must not share a key with different facts, or a read that names the key names neither.
+function censusKeys(roots: Readonly<ModuleNameRoots>, ix: EmitIndex): void {
+	for (const key of ix.syms.keys()) {
+		const ss = ix.syms.get(key)!;
+		const first = symReadDigest(roots, ss[0]);
+		for (let i = 1; i < ss.length; i += 1) {
+			const d = symReadDigest(roots, ss[i]);
+			if (d != first) throw new Error(`internal: two symbols of this build share the key ${key} with different facts: ${first} / ${d}`);
+		}
+	}
+	for (const key of ix.types.keys()) {
+		const ts = ix.types.get(key)!.filter((t: Type): boolean => t.sym != null && t.kind != TypeKind.EnumLiteral && t.kind != TypeKind.StringLiteral && t.kind != TypeKind.BooleanLiteral && t.kind != TypeKind.NumberLiteral);
+		if (ts.length < 2) continue;
+		const first = shapeReadDigest(roots, ts[0]);
+		for (let i = 1; i < ts.length; i += 1) {
+			const d = shapeReadDigest(roots, ts[i]);
+			if (d != first) throw new Error(`internal: two types of this build share the key ${key} with different shapes: ${first} / ${d}`);
+		}
+	}
 }
 
 // The digests recorded under one key are the digests of the candidates the key names now, no more and no fewer.
@@ -364,14 +456,15 @@ function currentReads(p: EmitProbe, local: EmitIndex, modulePath: string, kind: 
 		return [[emitSymKeyIn(roots, custody != null ? custody : ops.get(opKeyOfTypeKey(key, AttachedOp.AttachedTrace)))]];
 	}
 	if (kind == "shape") {
-		const found = local.types.get(key) ?? p.all.types.get(key);
+		let found = local.types.get(key) ?? p.all.types.get(key);
 		if (found == null) return [];
 		const ts = found.filter((t: Type): boolean => t.kind != TypeKind.EnumLiteral && t.kind != TypeKind.StringLiteral && t.kind != TypeKind.BooleanLiteral && t.kind != TypeKind.NumberLiteral);
 		if (ts.length == 0) return [];
 		return [ts.map((t: Type): string => shapeReadDigest(roots, t))];
 	}
 	if (kind == "sym" || kind == "alive" || kind == "overrides" || kind == "inlineCopy" || kind == "placed" || kind == "inlineBody") {
-		const ss = local.syms.get(key) ?? p.all.syms.get(key);
+		let ss = local.syms.get(key) ?? p.all.syms.get(key);
+		if (ss == null && walkDeclaring(p, key)) ss = p.all.syms.get(key);
 		if (ss == null) return [];
 		if (kind == "sym") return [ss.map((s: Symbol): string => symReadDigest(roots, s))];
 		if (kind == "alive") {
@@ -403,15 +496,18 @@ function currentReads(p: EmitProbe, local: EmitIndex, modulePath: string, kind: 
 export function emittedHit(p: EmitProbe, rec: EmittedRecord, modulePath: string, program: Node): string {
 	if (rec.reason != "") return `record: ${rec.reason}`;
 	if (!rec.readsRecorded) return "record: reads were not recorded";
+	const tLocal = performance.now();
 	const local = new EmitIndex();
 	const roots = p.facts.moduleNameRoots!;
-	indexNode(roots, local, program);
-	indexTopLevel(roots, local, program);
+	indexNode(p, local, program);
+	indexTopLevel(p, local, program);
 	if (p.facts.placedInstances != null) {
 		const reached: Symbol[] = [];
 		for (const s of local.seenSyms) reached.push(s);
-		for (const s of reached) indexSym(roots, local, placedInstanceOf(p.facts.placedInstances, s));
+		for (const s of reached) indexSym(p, local, placedInstanceOf(p.facts.placedInstances, s));
 	}
+	const tEval = performance.now();
+	_probeLocalMs += tEval - tLocal;
 	let at = 0;
 	while (at < rec.reads.length) {
 		const first = rec.reads[at].split("\t");
@@ -435,8 +531,12 @@ export function emittedHit(p: EmitProbe, rec: EmittedRecord, modulePath: string,
 				if (!found) green = false;
 			}
 		}
-		if (!green) return `${first[0]} ${first[1]}: recorded ${recorded.join(" / ")}, now ${lists.length == 0 ? "unresolved" : lists.map((l: string[]): string => l.join(" / ")).join(" or ")}`;
+		if (!green) {
+			_probeEvalMs += performance.now() - tEval;
+			return `${first[0]} ${first[1]}: recorded ${recorded.join(" / ")}, now ${lists.length == 0 ? "unresolved" : lists.map((l: string[]): string => l.join(" / ")).join(" or ")}`;
+		}
 	}
+	_probeEvalMs += performance.now() - tEval;
 	return "";
 }
 
@@ -457,24 +557,29 @@ export function probeEmittedRecords(dir: string, mods: EmittedToWrite[], p: Emit
 		guard.config = config;
 		guard.compiler = compiler;
 		guard.key = m.key;
-		let rec = readEmitted(dir, m.modPath, guard, tally);
+		const tRead = performance.now();
+		let rec = readEmitted(dir, m.modPath, guard, tally, true);
 		let moved = "";
 		if (rec.reason == "no record") {
 			const prefix = `${hashContent(m.modPath)}.`;
 			for (const name of names) {
-				if (!name.startsWith(prefix) || !name.endsWith(".e")) continue;
+				if (!name.startsWith(prefix) || !name.endsWith(".m")) continue;
 				const text = readFile(`${dir}/${name}`);
 				if (!text.ok) continue;
 				const header = text.value.split("\n");
 				if (header.length < 6 || !header[5].startsWith("G\tkey\t")) continue;
 				guard.key = header[5].substring(6);
-				rec = probeEmitted(dir, m.modPath, guard);
+				rec = probeEmitted(dir, m.modPath, guard, true);
 				moved = "moved";
 				break;
 			}
 		}
+		_probeReadMs += performance.now() - tRead;
 		const why = emittedHit(p, rec, m.modPath, m.program);
 		lines.push(moved != "" ? `emitted probe ${m.modPath}: red unit key moved; reads ${why == "" ? "green" : why}` : `emitted probe ${m.modPath}: ${why == "" ? "green" : `red ${why}`}`);
 	}
+	flowAddMs("emitted.probe.read", _probeReadMs);
+	flowAddMs("emitted.probe.local", _probeLocalMs);
+	flowAddMs("emitted.probe.eval", _probeEvalMs);
 	return lines;
 }
