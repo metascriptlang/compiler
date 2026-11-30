@@ -109,6 +109,9 @@ import "./exceptions";
 import "./drc/registry";
 import "./drc/collect";
 import "./drc/immortal";
+import "./drc/dispose";
+import "./drc/drop";
+import "./drc/lock";
 import "./numLitConv";
 
 @compilerFunc @throws

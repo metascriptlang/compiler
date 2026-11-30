@@ -1,0 +1,155 @@
+when (!manual && !solana) {
+	import { msHeader, msDestroyDispatch } from "./types";
+
+	extern type UIntPtr: uint64 from "uintptr_t";
+	extern struct DropSlot from "msDropSlot" {}
+	extern struct DropState from "msDropState" { floor: UIntPtr; span: UIntPtr; cur: Ptr<void>; data: Ptr<DropSlot>; len: int32; cap: int32; base: int32; }
+	extern struct Slab from "msSlab" { drop: DropState; }
+	type DropCont = CFunction<(owner: Ptr<void>, resume: int32) => void>;
+
+	@threadLocal extern let msSlabTLS: Slab;
+
+	extern function msDropBounds(d: Ptr<DropState>): void;
+	extern function msStackPointer(): UIntPtr;
+	extern function msDropDispose(slab: Ptr<Slab>, p: Ptr<void>): void;
+	extern function msMemFree(p: Ptr<void> | null): void;
+	extern function msDropSlotAt(d: Ptr<DropState>, i: int32): Ptr<DropSlot>;
+	extern function msDropSlotSwap(d: Ptr<DropState>, i: int32, j: int32): void;
+	extern function msDropSlotPtr(s: Ptr<DropSlot>): Ptr<void>;
+	extern function msDropSlotSetPtr(s: Ptr<DropSlot>, p: Ptr<void>): void;
+	extern function msDropSlotSetFn(s: Ptr<DropSlot>, fn: DropCont): void;
+	extern function msDropSlotN(s: Ptr<DropSlot>): int64;
+	extern function msDropSlotSetN(s: Ptr<DropSlot>, n: int64): void;
+	extern function msDropResize(d: Ptr<DropState>, cap: int32): void;
+	extern function msDropCallSlot(s: Ptr<DropSlot>, owner: Ptr<void>, resume: int32): void;
+
+	const FRAME: uint64 = 1;
+	const CONT: uint64 = 2;
+	const TAG: uint64 = 3;
+
+	@inline @checks(false)
+	function noPointer(): Ptr<void> {
+		return (0 as uint64) as Ptr<void>;
+	}
+
+	@inline @checks(false)
+	function hasRoom(d: Ptr<DropState>): boolean {
+		return ((msStackPointer() as uint64) - (d[0].floor as uint64)) < (d[0].span as uint64);
+	}
+
+	@checks(false)
+	function reserve(d: Ptr<DropState>, extra: int32): void {
+		if (d[0].len + extra <= d[0].cap) return;
+		let cap = d[0].cap < 64 ? 64 : d[0].cap;
+		while (cap < d[0].len + extra) cap = cap * 2;
+		msDropResize(d, cap);
+	}
+
+	@checks(false)
+	function reverse(d: Ptr<DropState>, first: int32, last: int32): void {
+		let a = first;
+		let b = last;
+		while (a < b) {
+			msDropSlotSwap(d, a, b);
+			a = a + 1;
+			b = b - 1;
+		}
+	}
+
+	@checks(false)
+	function run(s: Ptr<Slab>, root: Ptr<void>): void {
+		const d = s[0].drop as Ptr<DropState>;
+		const outerCur = d[0].cur;
+		const outerBase = d[0].base;
+		const floor = d[0].len;
+		let p = root;
+		while (true) {
+			d[0].cur = p;
+			d[0].base = d[0].len;
+			msDestroyDispatch(msHeader(p)[0].type, p);
+			if (d[0].len == d[0].base) {
+				msDropDispose(s, p);
+			} else {
+				reserve(d, 1);
+				msDropSlotSetPtr(msDropSlotAt(d, d[0].len), (((p as uint64) | FRAME)) as Ptr<void>);
+				d[0].len = d[0].len + 1;
+				reverse(d, d[0].base, d[0].len - 1);
+			}
+			p = noPointer();
+			while (p == null && d[0].len > floor) {
+				d[0].len = d[0].len - 1;
+				const word = msDropSlotPtr(msDropSlotAt(d, d[0].len)) as uint64;
+				const tag = word & TAG;
+				const obj = (word - tag) as Ptr<void>;
+				if (tag == 0) {
+					p = obj;
+				} else if (tag == FRAME) {
+					msDropDispose(s, obj);
+				} else {
+					d[0].len = d[0].len - 1;
+					const fnSlot = msDropSlotAt(d, d[0].len);
+					d[0].len = d[0].len - 1;
+					const resume = msDropSlotN(msDropSlotAt(d, d[0].len)) as int32;
+					d[0].cur = obj;
+					d[0].base = d[0].len;
+					msDropCallSlot(fnSlot, obj, resume);
+					if (d[0].len - d[0].base > 1) reverse(d, d[0].base, d[0].len - 1);
+				}
+			}
+			if (p == null) break;
+		}
+		d[0].cur = outerCur;
+		d[0].base = outerBase;
+		if (outerCur == null && floor == 0) {
+			msMemFree(d[0].data as Ptr<void>);
+			d[0].data = (0 as uint64) as Ptr<DropSlot>;
+			d[0].cap = 0;
+		}
+	}
+
+	@exportName("msDropEdgeSlow")
+	@checks(false)
+	function dropEdgeSlow(owner: Ptr<void>, p: Ptr<void>): boolean {
+		const s = msSlabTLS as Ptr<Slab>;
+		const d = s[0].drop as Ptr<DropState>;
+		if ((d[0].span as uint64) == 0) {
+			msDropBounds(d);
+			if (hasRoom(d)) {
+				msDestroyDispatch(msHeader(p)[0].type, p);
+				msDropDispose(s, p);
+				return false;
+			}
+		}
+		if (owner != null && owner == d[0].cur) {
+			reserve(d, 1);
+			msDropSlotSetPtr(msDropSlotAt(d, d[0].len), p);
+			d[0].len = d[0].len + 1;
+			return true;
+		}
+		run(s, p);
+		return false;
+	}
+
+	@exportName("msDropDefer")
+	@checks(false)
+	function dropDefer(owner: Ptr<void>, fn: DropCont, resume: int32): void {
+		const d = msSlabTLS.drop as Ptr<DropState>;
+		reserve(d, 3);
+		msDropSlotSetPtr(msDropSlotAt(d, d[0].len), (((owner as uint64) | CONT)) as Ptr<void>);
+		d[0].len = d[0].len + 1;
+		msDropSlotSetFn(msDropSlotAt(d, d[0].len), fn);
+		d[0].len = d[0].len + 1;
+		msDropSlotSetN(msDropSlotAt(d, d[0].len), resume as int64);
+		d[0].len = d[0].len + 1;
+	}
+
+	@exportName("msDropRestore")
+	@checks(false)
+	function dropRestore(saved: Readonly<Ptr<DropState>>): void {
+		const d = msSlabTLS.drop as Ptr<DropState>;
+		const source = (saved as uint64) as Ptr<DropState>;
+		d[0].cur = source[0].cur;
+		d[0].len = source[0].len;
+		d[0].base = source[0].base;
+	}
+}

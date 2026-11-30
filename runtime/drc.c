@@ -332,9 +332,7 @@ MS_TLS_PUBLISH(msSlabTLS)
 #include <unistd.h>
 #endif
 
-enum { MS_DROP_FRAME = 1, MS_DROP_CONT = 2, MS_DROP_TAG = 3 };
-
-static void msDropBounds(msDropState* d) {
+void msDropBounds(msDropState* d) {
 	uintptr_t lo = 0;
 	uintptr_t hi = 0;
 #if defined(MSOS_BARE)
@@ -378,103 +376,6 @@ static void msDropBounds(msDropState* d) {
 	d->span = hi - d->floor;
 }
 
-static void msDropReserve(msDropState* d, int32_t extra) {
-	if (d->len + extra <= d->cap) return;
-	int32_t cap = d->cap < 64 ? 64 : d->cap;
-	while (cap < d->len + extra) cap *= 2;
-	d->data = (msDropSlot*)msRealloc(d->data, (size_t)d->cap * sizeof(msDropSlot), (size_t)cap * sizeof(msDropSlot));
-	d->cap = cap;
-}
-
-static void msDropReverse(msDropSlot* a, msDropSlot* b) {
-	while (a < b) {
-		msDropSlot swap = *a;
-		*a++ = *b;
-		*b-- = swap;
-	}
-}
-
-static void msDropRun(msSlab* s, void* root) {
-	msDropState* d = &s->drop;
-	void* const outerCur = d->cur;
-	const int32_t outerBase = d->base;
-	const int32_t floor = d->len;
-	void* p = root;
-	for (;;) {
-		d->cur = p;
-		d->base = d->len;
-		MS_DESTROY_DISPATCH(msHeader(p)->type, p);
-		if (d->len == d->base) {
-			msDropDispose(s, p);
-		} else {
-			msDropReserve(d, 1);
-			d->data[d->len++].p = (void*)((uintptr_t)p | MS_DROP_FRAME);
-			msDropReverse(d->data + d->base, d->data + d->len - 1);
-		}
-		p = NULL;
-		while (p == NULL && d->len > floor) {
-			void* item = d->data[--d->len].p;
-			uintptr_t tag = (uintptr_t)item & MS_DROP_TAG;
-			void* obj = (void*)((uintptr_t)item & ~(uintptr_t)MS_DROP_TAG);
-			if (tag == 0) {
-				p = obj;
-			} else if (tag == MS_DROP_FRAME) {
-				msDropDispose(s, obj);
-			} else {
-				msDropCont fn = d->data[--d->len].fn;
-				int32_t resume = (int32_t)d->data[--d->len].n;
-				d->cur = obj;
-				d->base = d->len;
-				fn(obj, resume);
-				if (d->len - d->base > 1) msDropReverse(d->data + d->base, d->data + d->len - 1);
-			}
-		}
-		if (p == NULL) break;
-	}
-	d->cur = outerCur;
-	d->base = outerBase;
-	if (outerCur == NULL && floor == 0) {
-		msMemFree(d->data);
-		d->data = NULL;
-		d->cap = 0;
-	}
-}
-
-bool msDropEdgeSlow(void* owner, void* p) {
-	msSlab* s = &msSlabTLS;
-	msDropState* d = &s->drop;
-	if (d->span == 0) {
-		msDropBounds(d);
-		if (msStackPointer() - d->floor < d->span) {
-			MS_DESTROY_DISPATCH(msHeader(p)->type, p);
-			msDropDispose(s, p);
-			return false;
-		}
-	}
-	if (owner != NULL && owner == d->cur) {
-		msDropReserve(d, 1);
-		d->data[d->len++].p = p;
-		return true;
-	}
-	msDropRun(s, p);
-	return false;
-}
-
-void msDropDefer(void* owner, msDropCont fn, int32_t resume) {
-	msDropState* d = &msSlabTLS.drop;
-	msDropReserve(d, 3);
-	d->data[d->len++].p = (void*)((uintptr_t)owner | MS_DROP_CONT);
-	d->data[d->len++].fn = fn;
-	d->data[d->len++].n = resume;
-}
-
-void msDropRestore(const msDropState* saved) {
-	msDropState* d = &msSlabTLS.drop;
-	d->cur = saved->cur;
-	d->len = saved->len;
-	d->base = saved->base;
-}
-
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
@@ -507,49 +408,8 @@ _Noreturn void msRootsLeaveUnmatched(void) {
 	abort();
 }
 
-#if defined(_WIN32) && !defined(MSOS_BARE)
-static SRWLOCK msOrphanRootsLock = SRWLOCK_INIT;
-
-void msOrphanRootsAcquire(void) {
-	AcquireSRWLockExclusive(&msOrphanRootsLock);
-}
-
-void msOrphanRootsRelease(void) {
-	ReleaseSRWLockExclusive(&msOrphanRootsLock);
-}
-#elif !defined(MSOS_EMCC) && !defined(MSOS_WASM) && !defined(MSOS_BARE)
-#include <pthread.h>
-static pthread_mutex_t msOrphanRootsLock = PTHREAD_MUTEX_INITIALIZER;
-
-void msOrphanRootsAcquire(void) {
-	pthread_mutex_lock(&msOrphanRootsLock);
-}
-
-void msOrphanRootsRelease(void) {
-	pthread_mutex_unlock(&msOrphanRootsLock);
-}
-#else
-void msOrphanRootsAcquire(void) {}
-
-void msOrphanRootsRelease(void) {}
-#endif
 
 /* The collector (trial deletion, the cell sequences, the registry, disown and immortal) is std/core/system/drc/*.cms */
 
-
-/* The last Unowned<T> edge to a husk went: its memory goes back. */
-void msUnownedFreeHusk(void* p) {
-	msRefHeader* h = msHeader(p);
-	MS_DRC_STAT_ADD(MS_DS_FREE, 1);
-	MS_HCR_COUNT(h->type, -1);
-	msFreeCell(h);
-}
-
-__attribute__((noinline)) void msDestroyAndDisposeDyn(void* p) {
-	msRefHeader* h = msHeader(p);
-	if (h->rootIdx >= 0) msUnregisterCycle(p);
-	MS_DESTROY_DISPATCH(h->type, p);
-	msDestroyAndDispose(p);
-}
 
 #endif /* MSGC_MANUAL */

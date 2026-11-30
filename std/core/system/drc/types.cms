@@ -34,6 +34,9 @@ when (!manual && !solana) {
 	export extern const MS_OWNED_CYCLE_NAMES: int32;
 
 	export extern function msHeader(p: Ptr<void>): Ptr<RefHeader>;
+	export extern function msDestroyDispatch(t: Readonly<Ptr<TypeInfo>>, p: Ptr<void>): void;
+	export extern function msDestroyAndDispose(p: Ptr<void>): void;
+	export extern function msUnregisterCycle(p: Ptr<void>): void;
 	export extern function msMemFree(p: Ptr<void> | null): void;
 	export extern function msMemAlloc(size: uint64): Ptr<void>;
 	export extern function msCellSeqPushCell(s: Ptr<CellSeq>, p: Ptr<void>, type: Readonly<Ptr<TypeInfo>>): void;

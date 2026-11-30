@@ -1,0 +1,47 @@
+when (!manual && !solana) {
+	when (windows) {
+		@include("windows.h");
+		extern struct Lock from "SRWLOCK" {}
+		extern function AcquireSRWLockExclusive(ref lock: Lock): void;
+		extern function ReleaseSRWLockExclusive(ref lock: Lock): void;
+		@codegenDecl("$# $# = SRWLOCK_INIT")
+		let orphanRootsLock: Lock;
+
+		@exportName("msOrphanRootsAcquire")
+		function acquire(): void {
+			AcquireSRWLockExclusive(orphanRootsLock);
+		}
+
+		@exportName("msOrphanRootsRelease")
+		function release(): void {
+			ReleaseSRWLockExclusive(orphanRootsLock);
+		}
+	}
+
+	when (!windows && !wasm && !emcc && !bare) {
+		@include("pthread.h");
+		extern struct Lock from "pthread_mutex_t" {}
+		extern function pthread_mutex_lock(ref lock: Lock): int32;
+		extern function pthread_mutex_unlock(ref lock: Lock): int32;
+		@codegenDecl("$# $# = PTHREAD_MUTEX_INITIALIZER")
+		let orphanRootsLock: Lock;
+
+		@exportName("msOrphanRootsAcquire")
+		function acquire(): void {
+			pthread_mutex_lock(orphanRootsLock);
+		}
+
+		@exportName("msOrphanRootsRelease")
+		function release(): void {
+			pthread_mutex_unlock(orphanRootsLock);
+		}
+	}
+
+	when (wasm || emcc || bare) {
+		@exportName("msOrphanRootsAcquire")
+		function acquire(): void {}
+
+		@exportName("msOrphanRootsRelease")
+		function release(): void {}
+	}
+}

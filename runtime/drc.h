@@ -879,4 +879,21 @@ static inline void msImmortalsReleasingBegin(void) {
 static inline int32_t msThresholdShrunk(int32_t t) { t = t / 3 * 2; return t < 16 ? 16 : t; }
 static inline int32_t msThresholdGrown(int32_t t) { if (t <= 0) t = 128; return t / 2 + t; }
 
+/* The ported dispose and drop routines read the union slots and the stack through these. */
+void msDropBounds(msDropState* d);
+static inline msDropSlot* msDropSlotAt(msDropState* d, int32_t i) { return d->data + i; }
+static inline void msDropSlotSwap(msDropState* d, int32_t i, int32_t j) { msDropSlot t = d->data[i]; d->data[i] = d->data[j]; d->data[j] = t; }
+static inline void* msDropSlotPtr(const msDropSlot* s) { return s->p; }
+static inline void msDropSlotSetPtr(msDropSlot* s, void* p) { s->p = p; }
+static inline void msDropSlotSetFn(msDropSlot* s, msDropCont fn) { s->fn = fn; }
+static inline intptr_t msDropSlotN(const msDropSlot* s) { return s->n; }
+static inline void msDropSlotSetN(msDropSlot* s, intptr_t n) { s->n = n; }
+static inline void msDropResize(msDropState* d, int32_t cap) {
+	d->data = (msDropSlot*)msRealloc(d->data, (size_t)d->cap * sizeof(msDropSlot), (size_t)cap * sizeof(msDropSlot));
+	d->cap = cap;
+}
+static inline void msDropCallSlot(const msDropSlot* s, void* owner, int32_t resume) { s->fn(owner, resume); }
+static inline void msStatFree(void) { MS_DRC_STAT_ADD(MS_DS_FREE, 1); }
+static inline void msHcrCountDown(const msTypeInfo* t) { MS_HCR_COUNT(t, -1); (void)t; }
+
 #endif /* MSGC_DRC_H */
