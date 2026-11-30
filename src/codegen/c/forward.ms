@@ -6,9 +6,9 @@
 
 import { Type, TypeKind, Symbol, Node, NodeKind, FunctionDeclData, CallingConvention, DecoratedDeclData, ExportDeclData, ProgramData } from "../../ast/node";
 import { hasFlag, SymbolFlag } from "../../checker/symbol";
-import { CEmissionFacts, CGen, CSection, addLine, sec, nameSetHas, nameSetAdd, addCGenError, noteEmitRead } from "./context";
+import { CEmissionFacts, CGen, CSection, addLine, sec, nameSetHas, nameSetAdd, addCGenError, noteEmitRead, emitReadsOn } from "./context";
 import { ensureDrcProto, procHeader, noteEmitSym, emitSymKey } from "./types";
-import { emitOracleOn, lowerTreeDigest } from "../../compiler/transam/lowerReads";
+import { lowerTreeDigest } from "../../compiler/transam/lowerReads";
 import { mangledFunctionName } from "./names";
 import { placedInstanceOf } from "../../checker/instantiate";
 
@@ -109,7 +109,7 @@ export function factInlineDecls(facts: CEmissionFacts, program: Node): void {
 		const sym = decl.resolvedSym;
 		if (sym != null && sym.symbolType != null && sym.symbolType.callConv == CallingConvention.CcInline) {
 			facts.inlineDecls.set(sym!, decl);
-			if (emitOracleOn()) facts.inlineDigests.set(sym!, lowerTreeDigest(decl));
+			if (emitReadsOn()) facts.inlineDigests.set(sym!, lowerTreeDigest(decl));
 		}
 	}
 }

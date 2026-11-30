@@ -1,7 +1,7 @@
-import { env } from "std/process";
 import { ensureDir, readFile, exists } from "std/fs";
 import { escapeP, unescapeP } from "../../checker/rowCodec";
 import { LoweredGuard, loweredTextId, loweredSourceDigest, stageTStem, publishUnitFile } from "./lowered";
+import { emitStoreOn } from "../../codegen/c/context";
 import { flowStart, flowStop, flowTally } from "../flows";
 
 // A module's emitted C beside its lowered unit: the text, its digest, the four init flags the dispatcher reads, the unit key it was emitted from and the emission reads that text took.
@@ -10,7 +10,7 @@ const EMITTED_MAGIC = "MSE1";
 
 // "" writes nothing; any other value writes a record per module after C emission, beside the units of MSC_LOWER_UNITS in rw or write mode.
 export function emittedMode(): string {
-	return env.get("MSC_LOWER_EMITTED") == "1" ? "write" : "";
+	return emitStoreOn() ? "write" : "";
 }
 
 export class EmittedToWrite {

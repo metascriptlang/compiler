@@ -10,6 +10,7 @@ import { djb2, fingerprint, hashToHex } from "std/hash";
 import { hasFlag, makeSymbol, SymbolFlag } from "../../checker/symbol";
 import { headerIncludes } from "../../module/cimport/emit";
 import { ModuleNameRoots, rootModulePath, rootedModuleKey } from "./names";
+import { env } from "std/process";
 import { emitOracleOn } from "../../compiler/transam/lowerReads";
 
 
@@ -772,7 +773,7 @@ export class CGen {
 	deferredStructs: DeferredStructDef[];
 	inlineCopies: Cursor<Readonly<Symbol>>[];
 	deferredElements: DeferredElement[];
-	readsOn: boolean;          // MSC_LOWER_READS: record what this module's text reads of other modules
+	readsOn: boolean;          // MSC_LOWER_READS or MSC_LOWER_EMITTED: record what this module's text reads of other modules
 	emitReads: HashSet<string>;
 }
 
@@ -822,9 +823,20 @@ export function createCGen(ctx: Readonly<CheckerContext>, modulePath: string, al
 		deferredStructs: [],
 		inlineCopies: [],
 		deferredElements: [],
-		readsOn: emitOracleOn(),
+		readsOn: emitReadsOn(),
 		emitReads: new HashSet<string>(),
 	};
+}
+
+const EMIT_STORE_ON: boolean = env.get("MSC_LOWER_EMITTED") == "1";
+
+export function emitStoreOn(): boolean {
+	return EMIT_STORE_ON;
+}
+
+// Emission records its reads for the oracle and for the emitted records a store writes.
+export function emitReadsOn(): boolean {
+	return EMIT_STORE_ON || emitOracleOn();
 }
 
 // One fact of another module (`producer`) or of the whole program (`producer` "") that this module's C text depends on; callers test `g.readsOn` before building the digest.
