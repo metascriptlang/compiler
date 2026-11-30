@@ -1248,11 +1248,16 @@ test "engine: exit inside a spawned strand ends the program with its code" {
 	assert ctx.exitValue.intVal == 3;
 }
 
-test "engine: for-of raises when its body changes the array length" {
-	const ctx = evalVM("function run(mode: int32): string { const arr: int32[] = [1, 2, 3]; let seen = ''; try { for (const x of arr) { seen = seen + String(x) + ','; if (seen.length > 20) break; if (mode == 0) arr.push(x); if (mode == 1 && x == 1) { arr.push(9); continue; } if (mode == 2) { arr.push(9); break; } } } catch (e) { return 'raised after ' + seen; } return 'finished ' + seen; }"
-		+ " console.log(run(0)); console.log(run(1)); console.log(run(2)); console.log(run(3));");
-	assert ctx.error == "";
-	assert ctx.output == "raised after 1,\nraised after 1,\nfinished 1,\nfinished 1,2,3,\n";
+test "engine: for-of stops when its body changes the array length, a catch around it sees nothing" {
+	const run = "function run(mode: int32): string { const arr: int32[] = [1, 2, 3]; let seen = ''; for (const x of arr) { seen = seen + String(x) + ','; if (seen.length > 20) break; if (mode == 0) arr.push(x); if (mode == 1 && x == 1) { arr.push(9); continue; } if (mode == 2) { arr.push(9); break; } } return 'finished ' + seen; }";
+	for (const mode of [0, 1]) {
+		const stops = evalVM(run + ` try { console.log(run(${mode})); } catch (e) { console.log('caught'); }`);
+		assert stops.error.contains("the length of the array changed while iterating over it"), stops.error;
+		assert stops.output == "", stops.output;
+	}
+	const quiet = evalVM(run + " console.log(run(2)); console.log(run(3));");
+	assert quiet.error == "", quiet.error;
+	assert quiet.output == "finished 1,\nfinished 1,2,3,\n", quiet.output;
 }
 
 test "engine: a for-of over a string yields its bytes as chars" {
