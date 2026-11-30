@@ -19,6 +19,8 @@ sources at every step. The format follows the reference compiler's metamorphic I
   `segments-flip-bool: <path>` changes one persisted true literal to false before that replay step,
   leaving its seal untouched; `artifactPayloadIntegrity.txt` pins the checksum miss and healed hit
   under the same cold-byte/diagnostic oracle.
+- `env: NAME=VALUE` sets a variable for this step and the steps after it; only the replays that start a process per step (`segments`, `lowered`) apply it, and the kept watch session skips a case that carries one.
+- `lowered-mode: <mode>` runs this step of the `lowered` replay under that `MSC_LOWER_UNITS_MODE` (default `rw`); `lowered-refused: <text>` declares the build with units must fail with that text while the cold build passes.
 - `lowered-loaded: <a.ms b.ms>` pins which of the case's own modules the `lowered` replay loads from the units of the steps
   before instead of lowering them (sorted, space separated; empty for none). Std modules are not listed.
 - `#!VERIFY` runs the warm session under `MSC_IC_VERIFY=1`: after each warm build the session builds the

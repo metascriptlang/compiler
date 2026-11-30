@@ -94,7 +94,7 @@ function parseAttrs(text: string): HashMap<string, string> {
 	return attrs;
 }
 
-const KNOWN_ATTRS = ["expect", "noop", "body-edit", "iface-edit", "modules", "rechecked", "lowered", "rebuilt", "fails", "segments-restored", "segments-evict", "segments-flip-bool", "lowered-loaded"];
+const KNOWN_ATTRS = ["expect", "noop", "body-edit", "iface-edit", "modules", "rechecked", "lowered", "rebuilt", "fails", "segments-restored", "segments-evict", "segments-flip-bool", "lowered-loaded", "env", "lowered-mode", "lowered-refused"];
 
 interface IcCase {
 	steps: IcStep[];
@@ -152,6 +152,31 @@ function parseCase(path: string): IcCase {
 		exit(1);
 	}
 	return { steps, xfail, verify };
+}
+
+// `env: NAME=VALUE` sets a variable for this step's builds and the steps after it. Only the replays that start a process per step
+// (segments, lowered) can change it between steps; the kept watch session holds one process, so runCase skips a case that carries one.
+function applyStepEnv(step: IcStep): void {
+	const text = step.attrs.get("env");
+	if (text == null) return;
+	const at = text.indexOf("=");
+	if (at <= 0) {
+		console.log(`FAIL icRunner: step at line ${step.line}: env wants NAME=VALUE, got '${text}'`);
+		exit(1);
+	}
+	env.set(text.slice(0, at), text.slice(at + 1, text.length));
+}
+
+function clearStepEnv(steps: IcStep[]): void {
+	for (const step of steps) {
+		const text = step.attrs.get("env");
+		if (text != null) env.delete(text.slice(0, text.indexOf("=")));
+	}
+}
+
+function carriesStepEnv(steps: IcStep[]): boolean {
+	for (const step of steps) if (step.attrs.has("env")) return true;
+	return false;
 }
 
 function cFilesIn(dir: string): string[] {
@@ -310,6 +335,10 @@ function emittedDiffers(warmDir: string, coldDir: string): boolean {
 
 function runCase(name: string, steps: IcStep[], verify: boolean): CaseFailure {
 	const fail = new CaseFailure();
+	if (carriesStepEnv(steps)) {
+		console.log(`     ${name}: carries env steps, replayed by segments and lowered only`);
+		return fail;
+	}
 	const dir = `${TMP}/${name.replace(".txt", "")}`;
 	removeAll(dir);
 	const work = `${dir}/work`;
@@ -848,6 +877,7 @@ function runSegmentsCase(name: string, steps: IcStep[], totals: SegmentTotals): 
 		const where = `step ${k + 1} (line ${step.line})`;
 		for (const [f, text] of step.writes) state.set(f, text);
 		materialize(work, state, everWritten);
+		applyStepEnv(step);
 		const evicted = step.attrs.get("segments-evict");
 		if (evicted != null) {
 			const why = evictSegment(`${dir}/globalCache`, `${work}/${evicted}`);
@@ -900,6 +930,7 @@ function runSegmentsCase(name: string, steps: IcStep[], totals: SegmentTotals): 
 			if (warmFiles.includes(f) && read(`${dir}/segments${k}/${f}`) != read(`${debug}/${f}`)) reasons.push(`${where}: ${f} differs from a cold build (diff ${dir}/segments${k}/${f} ${debug}/${f}); ${lineWith(both(warm), "segments:")}`);
 		}
 	}
+	clearStepEnv(steps);
 	return reasons;
 }
 
@@ -961,9 +992,10 @@ function runLoweredCase(name: string, steps: IcStep[], danger: boolean, totals: 
 		const where = `step ${k + 1} (line ${step.line})`;
 		for (const [f, text] of step.writes) state.set(f, text);
 		materialize(work, state, everWritten);
+		applyStepEnv(step);
 		removeAll(`${work}/out`);
 		env.set("MSC_LOWER_UNITS", `${dir}/units`);
-		env.set("MSC_LOWER_UNITS_MODE", "rw");
+		env.set("MSC_LOWER_UNITS_MODE", step.attrs.has("lowered-mode") ? step.attrs.get("lowered-mode")! : "rw");
 		env.set("MSC_LOWER_UNITS_LIST", "1");
 		env.set("MSC_CACHE_DIR", `${dir}/warmCache${k}`);
 		const warm = execFileResult(MSC, [...build, "--time"], work);
@@ -989,6 +1021,13 @@ function runLoweredCase(name: string, steps: IcStep[], danger: boolean, totals: 
 			own.sort();
 			if (own.join(" ") != expectedLoaded) reasons.push(`${where}: loaded [${own.join(" ")}] of the project's modules, declared [${expectedLoaded}]; ${lineWith(both(warm), "lowered: loaded=")}`);
 		}
+		const refused = step.attrs.get("lowered-refused");
+		if (refused != null) {
+			if (!succeeded(cold)) reasons.push(`${where}: the cold build failed:\n${both(cold)}`);
+			else if (succeeded(warm)) reasons.push(`${where}: the build with units passed, declared refused with '${refused}'`);
+			else if (!both(warm).includes(refused)) reasons.push(`${where}: the build with units failed without '${refused}':\n${both(warm)}`);
+			continue;
+		}
 		const warmKeys = renderedDiagnostics(both(warm));
 		const coldKeys = renderedDiagnostics(both(cold));
 		if (warmKeys.join("\n") != coldKeys.join("\n")) reasons.push(`${where}: diagnostics differ from a cold build:\nwith units:\n${warmKeys.join("\n")}\ncold:\n${coldKeys.join("\n")}`);
@@ -1009,6 +1048,7 @@ function runLoweredCase(name: string, steps: IcStep[], danger: boolean, totals: 
 		}
 	}
 	env.delete("MSC_CACHE_DIR");
+	clearStepEnv(steps);
 	return reasons;
 }
 

@@ -1,0 +1,11 @@
+An environment variable read at compile time changes what the module computes, though no source module changes; in a lowered unit written for one value and loaded for another (MSC_LOWER_UNITS_MODE write, then load) the module is not reused stale; replayed by the lowered check only.
+#!FILE b.ms
+import { env } from "std/process";
+@comptime function pick(): string { return env.get("IC_FOLD_X"); }
+export const folded: string = @comptime { return pick(); };
+#!FILE main.ms
+import { folded } from "./b";
+console.log(`got ${folded}`);
+#!STEP env: IC_FOLD_X=1; lowered-mode: write
+#!STEP env: IC_FOLD_X=2; lowered-mode: load; lowered-refused: written for other inputs: module source
+#!STEP env: IC_FOLD_X=3; lowered-mode: load; lowered-refused: written for other inputs: module source

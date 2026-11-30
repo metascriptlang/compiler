@@ -1,0 +1,19 @@
+A process run at compile time changes what the module computes, though no source module changes; replayed by the segments and lowered checks, which start a process per step.
+#!FILE b.ms
+import { execFileResult } from "std/process";
+@comptime function pick(): string { const r = execFileResult("sh", ["-c", "echo $IC_FOLD_X"], ""); return r.output.trim(); }
+export const folded: string = @comptime { return pick(); };
+#!FILE main.ms
+import { folded } from "./b";
+console.log(`got ${folded}`);
+#!STEP env: IC_FOLD_X=1
+#!STEP env: IC_FOLD_X=2
+#!FILE main.ms
+import { folded } from "./b";
+console.log(`got ${folded}`);
+console.log("edited");
+#!STEP env: IC_FOLD_X=2
+#!FILE main.ms
+import { folded } from "./b";
+console.log(`got ${folded}`);
+#!STEP env: IC_FOLD_X=3
