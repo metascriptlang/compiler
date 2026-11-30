@@ -14,7 +14,7 @@ import {
 } from "./context";
 import { genExpr } from "./expressions";
 import { emitCallRaiseCheck, genStmt, isComptimeOnlyVarDecl, readonlyDataBracedInit, resolveEmitArgs } from "./statements";
-import { mangle, mangledTypeName, mangleFieldName, mangledFunctionName, mangledGlobalName, safeName, paramCName, staticFieldCName, threadStorageOf, isModuleGlobalVar, isStdModule } from "./names";
+import { mangle, mangledTypeName, mangleFieldName, mangledFunctionName, mangledGlobalName, safeName, paramCName, staticFieldCName, threadStorageOf, isModuleGlobalVar, isExportedStaticConst, isStdModule } from "./names";
 import { getTypeDesc, globalDeclaration, isNrvoReturnType, ccgIntroducedPtr, shouldIndirectParam, shouldConstParam, typeInfoRef, ensureRefArrayCellTypeInfo, isHcrImageModule, isNilableValueType, procHeader, assertExternLayout, isOpenArrayParam, returnsBorrow, openArrayDataName, openArrayLenName, isTypeBoundOp, enumCTypeName, hcrTypeInfoRef, zeroInit, defineDeferredElements } from "./types";
 import { genTestDeclNode } from "./test";
 import { formatCNumberLit, cBoolLiteral, cStringLiteral, msStringPoolRef, cStringByteLen } from "./literals";
@@ -571,6 +571,7 @@ function genGlobalVar(g: CGen, node: Readonly<Node>): void {
 	// Critical for things like `const INITIAL_CAPACITY: int32 = 32;` — if left to
 	// Init000 and another module's Init000 runs first and reads INITIAL_CAPACITY
 	// (e.g. via HashSet constructor), it reads 0 and loops forever.
+	const constQual = isExportedStaticConst(node.resolvedSym) ? "const " : "";
 	if (d.initializer != null) {
 		const init = d.initializer;
 		if (init.kind == NodeKind.NumberLiteral) {
@@ -580,30 +581,34 @@ function genGlobalVar(g: CGen, node: Readonly<Node>): void {
 			const castedLit = (node.nodeType != null && isIntegerType(node.nodeType))
 				? `(${cType})${litStr}`
 				: litStr;
-			addLine(sec(g, CSection.GlobalVars), `${globalDeclaration(g, node.resolvedSym, staticPfx, cType, varName)} = ${castedLit};`);
+			addLine(sec(g, CSection.GlobalVars), `${globalDeclaration(g, node.resolvedSym, staticPfx, constQual + cType, varName)} = ${castedLit};`);
 			nameSetAdd(g.declaredGlobals, varName);
 			return;
 		}
 		if (init.kind == NodeKind.BooleanLiteral) {
 			const bd = init.data as BooleanLiteralData;
-			addLine(sec(g, CSection.GlobalVars), `${globalDeclaration(g, node.resolvedSym, staticPfx, cType, varName)} = ${cBoolLiteral(bd.boolValue)};`);
+			addLine(sec(g, CSection.GlobalVars), `${globalDeclaration(g, node.resolvedSym, staticPfx, constQual + cType, varName)} = ${cBoolLiteral(bd.boolValue)};`);
 			nameSetAdd(g.declaredGlobals, varName);
 			return;
 		}
 		if (init.kind == NodeKind.StringLiteral && node.nodeType != null && node.nodeType.kind == TypeKind.String) {
 			const sd = init.data as StringLiteralData;
 			const poolName = internString(g.stringPool, sd.value);
-			addLine(sec(g, CSection.GlobalVars), `${globalDeclaration(g, node.resolvedSym, staticPfx, cType, varName)} = ${msStringPoolRef(poolName, cStringByteLen(sd.value))};`);
+			addLine(sec(g, CSection.GlobalVars), `${globalDeclaration(g, node.resolvedSym, staticPfx, constQual + cType, varName)} = ${msStringPoolRef(poolName, cStringByteLen(sd.value))};`);
 			nameSetAdd(g.declaredGlobals, varName);
 			return;
 		}
-		if (staticDataConstBinding(node)) {
+		if (isModuleSlot && node.resolvedSym!.exportName != "" && d.declKind == DeclKind.Const && !isExportedStaticConst(node.resolvedSym)) {
+			addCGenError(g, `@exportName on the const '${d.declName}' needs data a C definition can hold: a struct or sized array written as a literal of numbers, booleans and strings, so the symbol has a static initializer; use let for a value computed at start`, node.location.line, node.location.column);
+			return;
+		}
+		if (staticDataConstBinding(node, node.resolvedSym != null && node.resolvedSym.exportName != "")) {
 			const braced = readonlyDataBracedInit(g, init, node.nodeType);
 			if (braced == "") {
 				addCGenError(g, `internal: module constant '${d.declName}' is static data, but its initializer has no braced form in ${g.modulePath}`, node.location.line, node.location.column);
 				return;
 			}
-			const qual = g.checkerCtx != null && g.checkerCtx.targetOs == "solana" && readonlyDataConstBinding(node) ? "const " : "";
+			const qual = constQual != "" || (g.checkerCtx != null && g.checkerCtx.targetOs == "solana" && readonlyDataConstBinding(node)) ? "const " : "";
 			addLine(sec(g, CSection.GlobalVars), `${globalDeclaration(g, node.resolvedSym, staticPfx, qual + cType, varName)} = ${braced};`);
 			nameSetAdd(g.declaredGlobals, varName);
 			return;

@@ -619,10 +619,9 @@ function exportNameVariableMisuse(md: MacroInvocationData, decl: Node): string {
 		const kind = (decl.data as ExternDeclData).externKind;
 		if (kind == ExternKind.Let || kind == ExternKind.Const) return "@exportName defines a C symbol; an extern variable binds one, name the import with `from \"c_name\"`";
 	}
-	if (decl.kind != NodeKind.VariableDecl) return "@exportName applies to a module-level function, let or struct";
+	if (decl.kind != NodeKind.VariableDecl) return "@exportName applies to a module-level function, let, const or struct";
 	const d = decl.data as VariableDeclData;
-	if (d.declKind == DeclKind.Const) return `@exportName gives C storage to read and write, and a const has none of its own: its readers use the value itself, so declare '${d.declName}' with let`;
-	if (d.declKind != DeclKind.Let) return "@exportName applies to a module-level function, let or struct";
+	if (d.declKind != DeclKind.Let && d.declKind != DeclKind.Const) return "@exportName applies to a module-level function, let, const or struct";
 	if (md.macroArgs.length == 1 && decl.flags.has(NodeFlag.ContinuesList)) return `@exportName names one C symbol, and this let declares '${d.declName}' beside another variable: give each its own declaration`;
 	return "";
 }

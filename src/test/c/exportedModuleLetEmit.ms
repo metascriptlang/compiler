@@ -10,10 +10,10 @@ function refusal(source: string): string {
 	return c.ok ? "" : c.error;
 }
 
-function emitProject(lib: string): string {
+function emitProject(lib: string, main: string = "bump();\nconst n: int32 = tally + mark;\n", names: string = "tally, mark, bump"): string {
 	const entries: MapEntry[] = [
 		{ entryPath: "test/lib.ms", entrySource: lib },
-		{ entryPath: "test/main.ms", entrySource: "import { tally, mark, bump } from \"./lib\";\nbump();\nconst n: int32 = tally + mark;\n" },
+		{ entryPath: "test/main.ms", entrySource: `import { ${names} } from "./lib";\n${main}` },
 	];
 	return compileProjectToC(entries, "test/main.ms");
 }
@@ -47,20 +47,17 @@ test "C: an @exportName let with a computed initializer is assigned under its C 
 	assert c.value.contains("pinTwice = twice"), c.value;
 }
 
-test "C: @exportName refuses a const, an extern variable, a local and an initialized @threadLocal" {
-	const fixed = refusal("@exportName(\"pinLimit\") const LIMIT: int32 = 3;\nconsole.log(LIMIT);\n");
-	assert fixed.contains("a const has none of its own"), fixed;
-	assert fixed.contains("declare 'LIMIT' with let"), fixed;
+test "C: @exportName refuses an extern variable, a local and an initialized @threadLocal" {
 	const bound = refusal("@exportName(\"pinErr\") extern let cErr: int32 from \"errno\";\nconsole.log(cErr);\n");
 	assert bound.contains("an extern variable binds one"), bound;
 	const local = refusal("function f(): int32 {\n\t@exportName(\"pinInner\") let inner: int32 = 2;\n\tinner += 1;\n\treturn inner;\n}\nconsole.log(f());\n");
-	assert local.contains("@exportName applies to a module-level function, let or struct"), local;
+	assert local.contains("@exportName applies to a module-level function, let, const or struct"), local;
 	const localFn = refusal("function f(): int32 {\n\t@exportName(\"pinInnerFn\") function g(): int32 { return 3; }\n\treturn g();\n}\nconsole.log(f());\n");
-	assert localFn.contains("@exportName applies to a module-level function, let or struct"), localFn;
+	assert localFn.contains("@exportName applies to a module-level function, let, const or struct"), localFn;
 	const started = refusal("@threadLocal @exportName(\"pinMark\") let mark: int32 = 3;\nconsole.log(mark);\n");
 	assert started.contains("a @threadLocal variable takes no initializer"), started;
 	const shape = refusal("@exportName(\"pinShape\") class Shape {}\nconsole.log(new Shape() != null);\n");
-	assert shape.contains("@exportName applies to a module-level function, let or struct"), shape;
+	assert shape.contains("@exportName applies to a module-level function, let, const or struct"), shape;
 }
 
 test "C: a bare @exportName on a declaration list names every variable, and a named one is refused there" {
@@ -84,4 +81,30 @@ test "JS: a bare @exportName on a declaration list names every variable" {
 	assert js.ok, js.ok ? "" : js.error;
 	assert js.value.contains("let tallyA = 1"), js.value;
 	assert js.value.contains("let tallyB = 2"), js.value;
+}
+
+test "C: an @exportName const of static data is a C const definition with a braced initializer under its name" {
+	const c = compileToC("struct Cp { cap: int64; data: uint8[2]; }\n@exportName(\"pinTable\") export const table: Cp[2] = [{ cap: 1, data: [65, 0] }, { cap: 2, data: [66, 0] }];\n@exportName(\"pinLimit\") const LIMIT: int32 = 3;\nconsole.log(table[1].cap + LIMIT);\n");
+	assert c.ok, c.ok ? "" : c.error;
+	const lines = c.value.split("\n");
+	assert lines.some((line: string): boolean => line.contains("const ") && line.contains(" pinTable = {") && line.endsWith("};")), c.value;
+	assert lines.some((line: string): boolean => line.contains("const int32_t pinLimit = ")), c.value;
+	assert !lines.some((line: string): boolean => line.contains("pinTable") && line.contains("static")), c.value;
+}
+
+test "C: an exported const holds function pointers and null as static data" {
+	const c = compileToC("type Fn = CFunction<(p: Ptr<void>) => void>;\nfunction dtor(p: Ptr<void>): void {}\nstruct Info { flags: int32; trace: Fn | null; destroy: Fn | null; }\n@exportName(\"pinInfo\") export const info: Info = { flags: 4, trace: null, destroy: dtor };\nconsole.log(info.flags);\n");
+	assert c.ok, c.ok ? "" : c.error;
+	const line = c.value.split("\n").find((l: string): boolean => l.contains("const ") && l.contains(" pinInfo = {")) ?? "";
+	assert line.contains(".flags = 4") && line.contains(".trace = NULL") && line.contains(".destroy = dtor"), c.value;
+}
+
+test "C: a reader in another module declares an exported const extern const" {
+	const c = emitProject("struct Cp { cap: int64; }\n@exportName(\"pinOne\") export const one: Cp = { cap: 7 };\nexport let tally: int32 = 0;\nexport let mark: int32 = 0;\nexport function bump(): void { tally += 1; }\n", "console.log(one.cap);\n", "one");
+	assert c.contains("extern const"), c;
+}
+
+test "C: @exportName on a const whose value is computed is refused at its declaration" {
+	const computed = refusal("function twice(n: int32): int32 { return n * 2; }\n@exportName(\"pinTwice\") const doubled: int32 = twice(21);\nconsole.log(doubled);\n");
+	assert computed.contains("@exportName on the const 'doubled' needs data a C definition can hold"), computed;
 }

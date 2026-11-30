@@ -18,7 +18,7 @@ import { genExpr, genExprInto, buildsInPlace, shimCallArg } from "./expressions"
 import { formatCNumber, formatCNumberLit, cBoolLiteral, msStringPoolRef, cStringByteLen } from "./literals";
 import { readonlyDataConstBinding } from "../../checker/constFold";
 import { ensureCrossModuleProto } from "./forward";
-import { safeName, mangledGlobalName, mangledFunctionName, isModuleGlobalVar, mangleFieldName, overloadAt } from "./names";
+import { safeName, mangledGlobalName, mangledFunctionName, isModuleGlobalVar, mangleFieldName, overloadAt, referenceName } from "./names";
 import { isRuntimeProcSym } from "../../transform/util";
 import { getTypeDesc, isNrvoReturnType, getCalleeReturnType, getCalleeFuncType, callOverloadWinner, genClFullCastNrvo, genClHalfCastNrvo, zeroInit, returnsBorrow } from "./types";
 import { computedGotoSize, isComputedGotoMark } from "../../checker/computedGoto";
@@ -483,6 +483,16 @@ export function readonlyDataBracedInit(g: CGen, init: Readonly<Node>, t: Readonl
 		NodeKind.StringLiteral => {
 			const value = (init.data as StringLiteralData).value;
 			return msStringPoolRef(internString(g.stringPool, value), cStringByteLen(value));
+		},
+		NodeKind.NullLiteral => {
+			return "NULL";
+		},
+		NodeKind.Identifier => {
+			const sym = init.resolvedSym;
+			if (sym == null || sym.symbolKind != SymbolKind.Function) return "";
+			const fnName = mangledFunctionName(g.emissionFacts.moduleNameRoots!, sym, referenceName(sym, sym.name), sym.overloadIdx);
+			ensureCrossModuleProto(g, fnName, sym.symbolType, sym);
+			return fnName;
 		},
 		NodeKind.HiddenStdConv => {
 			return readonlyDataBracedInit(g, (init.data as HiddenStdConvData).convExpr, t);

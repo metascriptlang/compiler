@@ -40,11 +40,11 @@ test "C: @exportName on a struct is refused for a generic, an extern, a class, a
 	const bound = refusal("@exportName(\"pinExt\") extern struct Ext { a: int32; }\n");
 	assert bound.contains("an extern struct binds one that a header defines"), bound;
 	const shape = refusal("@exportName(\"pinCls\") class Cls { a: int32 = 1; }\nconsole.log(new Cls().a);\n");
-	assert shape.contains("@exportName applies to a module-level function, let or struct"), shape;
+	assert shape.contains("@exportName applies to a module-level function, let, const or struct"), shape;
 	const keyword = refusal("@exportName(\"pinKw\") struct Kw { register: int32; }\nconst k: Kw = { register: 1 };\nconsole.log(k.register);\n");
 	assert keyword.contains("its field 'register' would be renamed in C"), keyword;
 	const local = refusal("function f(): int32 {\n\t@exportName(\"pinLoc\") struct L { a: int32; }\n\tconst l: L = { a: 1 };\n\treturn l.a;\n}\nconsole.log(f());\n");
-	assert local.contains("@exportName applies to a module-level function, let or struct"), local;
+	assert local.contains("@exportName applies to a module-level function, let, const or struct"), local;
 }
 
 test "C: two declarations of one exported C name are refused, a struct against a struct and against a function" {

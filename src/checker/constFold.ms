@@ -3,7 +3,7 @@ import {
 	BinaryExprData, UnaryExprData, VariableDeclData, PropertyDeclData, TypeAssertionData, HiddenStdConvData,
 	NumberLiteralData, StringLiteralData, BooleanLiteralData,
 	MemberExprData, ArrayAccessData, ArrayLiteralData, ObjectLiteralData, ConditionalExprData, SpreadExprData, HiddenDerefData, BuiltinKind } from "../ast/node";
-import { isIntegerType, isFloatType, isStringLike, createPrimitive, enumMemberValue } from "./types";
+import { isIntegerType, isFloatType, isStringLike, createPrimitive, enumMemberValue, isPlainFunctionPointer } from "./types";
 import { makeNumber, makeFloatNumber, makeIntNumber, makeString, makeBool, syntheticToken } from "./literalNodes";
 import { int64Bits } from "../utils/stdBackport";
 
@@ -855,19 +855,23 @@ const READONLY_DATA_DEPTH_LIMIT: int32 = 32;
 // scalar literals is read-only data: nothing can write it (a `const` binding is
 // deep — element and field writes are checker errors), so the SBF link may keep
 // it in .rodata instead of writable static storage.
-export function readonlyDataInitializer(init: Readonly<Node> | null, depth: int32, strings: boolean = false): boolean {
+export function readonlyDataInitializer(init: Readonly<Node> | null, depth: int32, strings: boolean = false, cdata: boolean = false): boolean {
 	if (init == null || depth > READONLY_DATA_DEPTH_LIMIT) return false;
 	match (init.kind) {
 		NodeKind.NumberLiteral | NodeKind.BooleanLiteral => { return true; },
 		NodeKind.UnaryExpr => { return isSignedLiteral(init, depth); },
 		NodeKind.StringLiteral => { return strings; },
+		NodeKind.NullLiteral => { return cdata; },
+		NodeKind.Identifier => {
+			return cdata && init.resolvedSym != null && init.resolvedSym.symbolKind == SymbolKind.Function;
+		},
 		NodeKind.HiddenStdConv => {
-			return readonlyDataInitializer((init.data as HiddenStdConvData).convExpr, depth + 1);
+			return readonlyDataInitializer((init.data as HiddenStdConvData).convExpr, depth + 1, false, cdata);
 		},
 		NodeKind.ArrayLiteral => {
 			const ad = init.data as ArrayLiteralData;
 			for (const e of ad.elements) {
-				if (!readonlyDataInitializer(e, depth + 1, strings)) return false;
+				if (!readonlyDataInitializer(e, depth + 1, strings, cdata)) return false;
 			}
 			return true;
 		},
@@ -875,7 +879,7 @@ export function readonlyDataInitializer(init: Readonly<Node> | null, depth: int3
 			const od = init.data as ObjectLiteralData;
 			if (od.properties.length == 0) return false;
 			for (const p of od.properties) {
-				if (!readonlyDataInitializer(p, depth + 1)) return false;
+				if (!readonlyDataInitializer(p, depth + 1, false, cdata)) return false;
 			}
 			return true;
 		},
@@ -891,14 +895,26 @@ function isSignedLiteral(node: Readonly<Node> | null, depth: int32): boolean {
 	return (d.unaryOp == "-" || d.unaryOp == "+" || d.unaryOp == "~") && isSignedLiteral(d.operand, depth + 1);
 }
 
-export function readonlyDataTypeShape(t: Readonly<Type | null>, depth: int32, strings: boolean = false): boolean {
+function isNullablePlainFunctionPointer(t: Readonly<Type>): boolean {
+	if (t.kind != TypeKind.Union) return false;
+	let fns = 0;
+	for (const m of t.typeChildren) {
+		if (m.kind == TypeKind.Null) continue;
+		if (!isPlainFunctionPointer(m)) return false;
+		fns += 1;
+	}
+	return fns == 1;
+}
+
+export function readonlyDataTypeShape(t: Readonly<Type | null>, depth: int32, strings: boolean = false, cdata: boolean = false): boolean {
 	if (t == null || depth > READONLY_DATA_DEPTH_LIMIT) return false;
+	if (cdata && (isPlainFunctionPointer(t) || isNullablePlainFunctionPointer(t))) return true;
 	if (isIntegerType(t) || isFloatType(t) || t.kind == TypeKind.Number || t.kind == TypeKind.Boolean) return true;
 	if (strings && isStringLike(t)) return true;
-	if (t.kind == TypeKind.SizedArray) return readonlyDataTypeShape(t.typeReturn, depth + 1, strings);
+	if (t.kind == TypeKind.SizedArray) return readonlyDataTypeShape(t.typeReturn, depth + 1, strings, cdata);
 	if (t.kind == TypeKind.Struct) {
 		for (const f of t.typeChildren) {
-			if (!readonlyDataTypeShape(f, depth + 1)) return false;
+			if (!readonlyDataTypeShape(f, depth + 1, false, cdata)) return false;
 		}
 		return true;
 	}
@@ -910,9 +926,9 @@ export function readonlyDataConstBinding(binding: Readonly<Node>): boolean {
 		&& readonlyDataInitializer((binding.data as VariableDeclData).initializer, 0);
 }
 
-export function staticDataConstBinding(binding: Readonly<Node>): boolean {
+export function staticDataConstBinding(binding: Readonly<Node>, cdata: boolean = false): boolean {
 	const d = binding.data as VariableDeclData;
 	return d.declKind == DeclKind.Const
-		&& readonlyDataTypeShape(binding.nodeType, 0, true)
-		&& readonlyDataInitializer(d.initializer, 0, true);
+		&& readonlyDataTypeShape(binding.nodeType, 0, true, cdata)
+		&& readonlyDataInitializer(d.initializer, 0, true, cdata);
 }

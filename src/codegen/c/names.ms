@@ -4,9 +4,10 @@
 // Character classification, core mangling, C keyword avoidance,
 // module-qualified proc names, field/local manglers.
 
-import { Symbol, SymbolKind } from "../../ast/node";
+import { Symbol, SymbolKind, NodeKind, VariableDeclData, DeclKind } from "../../ast/node";
 import { hasFlag, setFlag, SymbolFlag, makeSymbol } from "../../checker/symbol";
 import { noneType } from "../../checker/types";
+import { staticDataConstBinding } from "../../checker/constFold";
 import { isAbsolute, relative } from "std/fs/path";
 
 
@@ -414,6 +415,16 @@ export function resolveOverloadWinner(sym: Readonly<Symbol>, rawIdx: number): nu
 // Criteria: Symbol is a Variable (or a lowering's Temp), has Global flag (set by
 // collectPass on module-level declarations, and by the JS pipeline on bindings the
 // lowerings declare at module scope), and has a known defining module.
+
+// An @exportName const of static data is a C `const` definition with a braced initializer, so every
+// declaration of it carries the qualifier.
+export function isExportedStaticConst(sym: Readonly<Symbol | null>): boolean {
+	if (sym == null || sym.exportName == "" || !isModuleGlobalVar(sym)) return false;
+	const decl = sym.declNode;
+	if (decl == null || decl.kind != NodeKind.VariableDecl || decl.resolvedSym != sym) return false;
+	const d = decl.data as VariableDeclData;
+	return d.declKind == DeclKind.Const && staticDataConstBinding(decl, true);
+}
 
 export function isModuleGlobalVar(sym: Readonly<Symbol | null>): boolean {
 	if (sym == null) return false;
