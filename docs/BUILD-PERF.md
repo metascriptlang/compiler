@@ -133,6 +133,12 @@ symbol libglib takes from the machine's glibc. Rejected: the host directories ah
 resolved to the machine's libm and the link stopped on `__strtold_nan@GLIBC_PRIVATE`. Not measured: gtk3,
 webkit2gtk and curl (no headers on rtx), a distribution with `/usr/lib64` (Fedora), an arm64 Linux host.
 
+After the change landed (`67ddbdef240`), the scoreboard from rtx with no zig on `PATH`, a candidate of main
+`1b14367de3e` on bundle `1b0b6b3a925b` (`.probe/scoreRtx083.sh`, 2026-11-30): `scoreboard in 869s`, and the only FAIL
+is the one the bundle had before, `cppCompanion wasm32-wasi bundle build rtx FAIL … configuration file
+'…/runtime/wasm32-wasi.cxx.cfg' cannot be opened`. The host directories behind the bundle's change no cross target's
+result.
+
 ## Measured 2026-11-23 — the Linux engine built in stages links with ThinLTO, or costs 3.6% CPU
 
 The Linux engine is now built in stages by the bundle against its glibc 2.31 stubs, as the Windows engine is
