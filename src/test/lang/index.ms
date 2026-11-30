@@ -51,6 +51,7 @@ import "./cryptoX25519Pilot";
 import "./cryptoX25519Wipe";
 import "./functionCarriers";
 import "./generatorControl";
+import "./iterInlineLocalCallee";
 import "./genericCallbacks";
 import "./genericRoutineInstances";
 import "./lexicalIdentity";
