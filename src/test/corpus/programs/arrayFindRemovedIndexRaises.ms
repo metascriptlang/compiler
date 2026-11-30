@@ -2,6 +2,7 @@
 // @stdout: some 0 1 · filter 0,1 · find before its next index 1 · grown findIndex -1 after 3
 // @stdout: findIndex visits 0
 // @stdout: Error: unreachable: the length of the array changed while iterating over it
+// @ledger-slack(int32_tArrayRefCell) 5
 // note: TS passes `undefined` to a find callback for an index the callback removed; no element type holds it, so findIndex stops the program as a failed run-time check, inside a `try` too, while some and filter skip the removed tail as TS does.
 
 let nums: int32[] = [];
