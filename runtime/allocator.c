@@ -1305,7 +1305,40 @@ static __attribute__((noinline)) void msHeapFreeRemote(msHeapHandle* here, msHea
 }
 #endif
 
+static inline int msHeapNotCellSize(size_t size) {
+    _Static_assert(MS_HEAP_ALIGN == 16, "the rotate by 4 below divides by MS_HEAP_ALIGN");
+    size_t rest = size - MS_HEAP_ALIGN;
+    return (rest >> 4 | rest << (sizeof(size_t) * 8 - 4)) > MS_HEAP_SMALL_ROOM / MS_HEAP_ALIGN - 1;
+}
+
+static __attribute__((noinline)) void msHeapFreeSlow(void* p);
+
 void msHeapFree(void* p) {
+    if (__builtin_expect(!p, 0)) return;
+    msHeapChunk* base = msHeapPage(p);
+#if MS_HEAP_THREADS
+    msHeapHandle* here = msHeapCurrent;
+    if (__builtin_expect(here == NULL, 0)) { msHeapFreeSlow(p); return; }
+    if (__atomic_load_n(&base->owner, __ATOMIC_RELAXED) != here) { msHeapFreeSlow(p); return; }
+#else
+    msHeapHandle* here = &msHeapOnly;
+#endif
+    size_t size = msHeapSizeOf(base);
+    if (msHeapNotCellSize(size)) {
+#if !(MS_HEAP_THREADS && MS_HEAP_DISCARD_STRICT)
+        if (size > MS_HEAP_SMALL_ROOM) { msHeapDeallocBig(MS_HEAP_REGION(here), (msHeapBig*)base); return; }
+#endif
+        msHeapFreeSlow(p);
+        return;
+    }
+    msHeapSmall* chunk = (msHeapSmall*)base;
+    msHeapCell* cell = p;
+    if (msHeapCellOffset(chunk, cell) >= chunk->acc) { msHeapFreeSlow(p); return; }
+    if (msHeapMarkOf(cell) == msHeapHomeMark(chunk)) { msHeapFreeSlow(p); return; }
+    msHeapLinkHome(MS_HEAP_REGION(here), chunk, cell, size);
+}
+
+static __attribute__((noinline)) void msHeapFreeSlow(void* p) {
     if (!p) return;
     msHeapChunk* base = msHeapPage(p);
     msHeapHandle* owner = __atomic_load_n(&base->owner, __ATOMIC_RELAXED);
