@@ -1300,7 +1300,8 @@ from a function the raise leaves). Measured 2026-10-05 on C (drc, orc, danger), 
 `--target=raiser` with corpus `raiseKeepsAssignedValue`; before, C stored the callee's zeroed result.
 
 A failed run-time check (an index out of bounds, a wrong class in `as`, an integer division by zero,
-a value outside an enum or integer range, a union member that is not the one held) is not an
+a value outside an enum or integer range, a union member that is not the one held, a change of an
+array's length while a `for..of` or `find`, `findIndex`, `findLast` or `findLastIndex` walks it) is not an
 exception: it stops the program with `Error: <message>` on stderr and exit 1, inside a `try` too,
 and no `catch` sees it. On a JS host without `process.exit` the failure is an error that every
 emitted `catch` throws again (read from the emitted code, not run in a browser). Measured 2026-10-06 with C, `--target=js` and `--target=esm` (corpus
