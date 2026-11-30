@@ -427,7 +427,8 @@ function inlineStmt(node: Node, st: InlineState): Node {
 				d.forOfIterable = boundSource(d.forOfIterable, call, [], st, node.location);
 				return inlineStmt(node, st);
 			}
-			if (call != null) return isGenerator(call.decl) ? expand(node, d, call, st) : forwardFor(node, d, call, st);
+			if (call != null && isGenerator(call.decl)) return expand(node, d, unrolledRest(call, st) ?? call, st);
+			if (call != null) return forwardFor(node, d, call, st);
 		},
 		NodeKind.ExprStmt => {
 			const e = (node.data as ExprStmtData).expr;
@@ -1195,6 +1196,104 @@ function expandedBody(call: InlineCall, body: Node, st: InlineState): Node {
 	const inlined = walkNode(body, (n: Node): Node => inlineStmt(n, st));
 	st.expanding.delete(sym);
 	return inlined;
+}
+
+function unrolledRest(call: InlineCall, st: InlineState): InlineCall | null {
+	if (!isGenerator(call.decl) || call.pure == true) return null;
+	const fd = call.decl.data as FunctionDeclData;
+	const params = call.decl.paramSyms!;
+	for (let at = 0; at < params.length; at += 1) {
+		const list = unconverted(call.args[at]);
+		if (list.kind != NodeKind.ArrayLiteral) continue;
+		const elements = (list.data as ArrayLiteralData).elements;
+		if (!loopsOnlyOver(fd.fnBody, params[at]) || writesTo(fd.fnBody, params[at])) continue;
+		let plain = true;
+		for (const e of elements) { if (e.kind == NodeKind.SpreadExpr) plain = false; }
+		if (plain) return unrolledAt(call, at, elements, st);
+	}
+	return null;
+}
+
+function loopsOnlyOver(body: Node, param: Symbol): boolean {
+	const total = readCount(body, param);
+	return total > 0 && readOncePerPath(body, param) && loopHeads(body, param) == total;
+}
+
+function loopHeads(node: Node, param: Symbol): int32 {
+	let n: int32 = 0;
+	if (node.kind == NodeKind.ForOfStmt) {
+		const d = node.data as ForOfStmtData;
+		const head = d.forOfIterable;
+		if (head.kind == NodeKind.Identifier && head.resolvedSym == param) {
+			if (d.forOfPattern != null || holdsJump(d.forOfBody)) return -1;
+			n = 1;
+		}
+	}
+	if (isRoutineOrTestNode(node)) return 0;
+	let bad = false;
+	forEachChild(node, (child: Node): void => {
+		const k = loopHeads(child, param);
+		if (k < 0) bad = true;
+		else n += k;
+	});
+	return bad ? -1 : n;
+}
+
+function holdsJump(node: Node): boolean {
+	if (node.kind == NodeKind.BreakStmt || node.kind == NodeKind.ContinueStmt || node.kind == NodeKind.ReturnStmt) return true;
+	if (isRoutineOrTestNode(node)) return false;
+	let found = false;
+	forEachChild(node, (child: Node): void => {
+		if (!found && holdsJump(child)) found = true;
+	});
+	return found;
+}
+
+function unrolledAt(call: InlineCall, at: int32, elements: Node[], st: InlineState): InlineCall {
+	const ctx = st.ctx;
+	const fd = call.decl.data as FunctionDeclData;
+	const params = call.decl.paramSyms!;
+	const loc = call.decl.location;
+	const heads: Symbol[] = [];
+	for (const e of elements) { heads.push(freshOwnedSym(ctx, "src", e.nodeType)); }
+	const body = walkNode(cloneNodeKeepSem(fd.fnBody), (n: Node): Node => {
+		if (n.kind != NodeKind.ForOfStmt) return n;
+		const d = n.data as ForOfStmtData;
+		if (d.forOfIterable.kind != NodeKind.Identifier || d.forOfIterable.resolvedSym != params[at]) return n;
+		const each: Node[] = [];
+		for (const head of heads) {
+			const renames = new HashMap<Symbol, Symbol>();
+			renames.set(n.resolvedSym!, head);
+			each.push(cloneFresh(d.forOfBody, renames, ctx, false));
+		}
+		return makeBlock(each, n.location);
+	});
+	const syms: Symbol[] = [];
+	const names: string[] = [];
+	const args: Node[] = [];
+	for (let i = 0; i < params.length; i += 1) {
+		if (i == at) {
+			for (let k = 0; k < heads.length; k += 1) {
+				syms.push(heads[k]);
+				names.push(heads[k].name);
+				args.push(elements[k]);
+			}
+		} else {
+			syms.push(params[i]);
+			names.push(fd.params[i]);
+			args.push(call.args[i]);
+		}
+	}
+	const types: string[] = [];
+	for (const _n of names) { types.push(""); }
+	const data = {
+		fnName: fd.fnName, params: names, fnParamTypes: types, fnBody: body, fnFlags: fd.fnFlags, fnReturnType: fd.fnReturnType,
+		fnDefaults: [], nativeName: fd.nativeName, nameLocation: fd.nameLocation,
+	} as FunctionDeclData;
+	const decl = createNode(NodeKind.FunctionDecl, data, syntheticToken(loc));
+	decl.paramSyms = syms;
+	decl.resolvedSym = call.decl.resolvedSym;
+	return { decl, args, foreign: call.foreign };
 }
 
 function inlinedBody(call: InlineCall, out: Node[], st: InlineState, loc: SourceLocation): Node {
