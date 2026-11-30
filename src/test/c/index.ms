@@ -145,6 +145,7 @@ import "./lambdaLeafEmit";
 import "./blockStoreEmit";
 import "./presizedPushEmit";
 import "./zipLockstepEmit";
+import "./iterArrowEmit";
 import "./literalTagDispatch";
 import "./templateIntPartEmit";
 import "./threadLocalEmit";
