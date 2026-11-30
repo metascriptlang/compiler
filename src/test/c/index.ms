@@ -84,6 +84,7 @@ import "./inlineFunctions";
 import "./pointerAddress";
 import "./noinlinePragma";
 import "./codegenDecl";
+import "./externStructHooks";
 import "./trimLineDirective";
 import "./forOfCounterEmit";
 import "./forOfIteratorResultScope";
