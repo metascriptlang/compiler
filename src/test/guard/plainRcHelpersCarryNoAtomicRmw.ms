@@ -5,7 +5,8 @@
 // WHY MACHINE CODE: `rc` is `_Atomic`, so `+=` and `fetch_sub` on it compile to a seq_cst RMW
 // (ldaddal on arm64, lock add on x86-64) while the C reads as plain; the emitted-name guards
 // (refArrayElementFamily) cannot see that. The fixture's helper bodies are compiled with
-// `clang -O2 -S` (with runtime/drc.c for msOrcCollect) for the host and for x86-64 and scanned for atomic instructions.
+// `msc cc -O2 -S`, the bundle clang msc builds with (with runtime/drc.c for msOrcCollect), for the host and for x86-64
+// and scanned for atomic instructions.
 //
 // RED MEANS an owner helper in runtime/drc.h went back to `+=`, `-=`, `|=`, `atomic_fetch_*` or a
 // seq_cst store on `rc`, or a SHARE helper lost its RMW. Compiler under test: $MSC, else `./msc`;
@@ -22,8 +23,8 @@ const runtimeRoot = mscDir != "" && exists(`${mscDir}/runtime/drc.h`) ? mscDir :
 const dir = `${root}/out/guardPlainRc`;
 const owners = ["rcPinOwnerInc", "rcPinOwnerDec", "rcPinOwnerOrcInc", "rcPinOwnerOrcDec", "rcPinOwnerMark", "rcPinIsAscii"];
 const shares = ["rcPinShareInc", "rcPinShareDec"];
-const sdk = platform == "darwin" ? execFileResult("xcrun", ["--show-sdk-path"], root).output.trim() : "";
-const targets = sdk == "" ? [["host", ""]] : [["host", ""], ["x86_64", `--target=x86_64-linux-gnu -isystem ${sdk}/usr/include`]];
+const targets = platform == "darwin" ? [["host", ""], ["x86_64", "--os=linux --cpu=x86_64"]] : [["host", ""]];
+const lockCall = platform == "windows" ? "AcquireSRWLockExclusive" : "pthread_mutex_lock";
 const atomicMarks = ["ldadd", "ldclr", "ldset", "ldeor", "swp", "ldaxr", "ldxr", "stlxr", "stxr", "stlr", "cas", "ldar", "dmb", "lock", "xchg", "xadd", "cmpxchg", "mfence"];
 
 let failed = 0;
@@ -43,7 +44,7 @@ function body(listing: string, name: string): string {
 			continue;
 		}
 		if (!inside) continue;
-		if (t.startsWith(".cfi_endproc") || t.startsWith(".size")) break;
+		if (t.startsWith(".cfi_endproc") || t.startsWith(".size") || t.includes("-- End function")) break;
 		if (!t.startsWith(".") && !t.startsWith(";") && !t.startsWith("#")) out += `${t}\n`;
 	}
 	return out;
@@ -58,11 +59,11 @@ function atomicIn(text: string): string {
 	return "";
 }
 function listingOf(cell: string, label: string, flag: string, source: string, name: string): string {
-	const args = ["-O2", "-std=c11", "-S", "-D_GNU_SOURCE", `-I${runtimeRoot}`, `-I${runtimeRoot}/runtime`, source, "-o", `${cell}/${name}.s`];
+	const args = ["cc", "-O2", "-std=c11", "-S", "-D_GNU_SOURCE", `-I${runtimeRoot}`, `-I${runtimeRoot}/runtime`, source, "-o", `${cell}/${name}.s`];
 	if (flag != "") for (const f of flag.split(" ")) args.push(f);
-	const built = execFileResult("clang", args, cell);
+	const built = execFileResult(msc, args, cell);
 	if (built.exitCode != 0) {
-		report(`${label}: clang failed on ${name}: ${built.output}${built.errorOutput}`);
+		report(`${label}: msc cc failed on ${name}: ${built.output}${built.errorOutput}`);
 		return "";
 	}
 	const read = readFile(`${cell}/${name}.s`);
@@ -89,10 +90,10 @@ for (const [label, flag] of targets) {
 		const collector = body(drcListing, "msOrcCollect");
 		if (collector == "") report(`${label}: msOrcCollect not found in the assembly`);
 		else if (atomicIn(collector) != "") report(`${label}: msOrcCollect has an atomic instruction: ${atomicIn(collector)}`);
-		else if (collector.includes("pthread_mutex_lock")) report(`${label}: msOrcCollect takes the orphan-roots lock`);
+		else if (collector.includes(lockCall)) report(`${label}: msOrcCollect takes the orphan-roots lock`);
 		const adoption = body(drcListing, "msRootsAdoptOrphans");
 		if (adoption == "") report(`${label}: msRootsAdoptOrphans not found in the assembly`);
-		else if (!adoption.includes("pthread_mutex_lock")) report(`${label}: msRootsAdoptOrphans lost the lock that hands roots across threads`);
+		else if (!adoption.includes(lockCall)) report(`${label}: msRootsAdoptOrphans lost the lock that hands roots across threads`);
 	}
 }
 

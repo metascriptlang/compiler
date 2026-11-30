@@ -9,7 +9,7 @@
 // since the header declares sqrt without a body.
 //
 // WHY A SUBPROCESS: no host build reads this header (host and --os=bare use the system libm),
-// so the guard compiles a C probe against it with host clang under UBSan float-cast-overflow,
+// so the guard compiles a C probe against it with the bundle clang msc builds with (`msc cc`) under UBSan float-cast-overflow,
 // without FMA contraction, as SBF computes.
 //
 // RED PRE-FIX: UBSan stops floor(1e300) and pow(2, 1e300) at the int64 cast, isfinite is an
@@ -18,10 +18,12 @@
 // MSOS_SOLANA.
 // GREEN POST-FIX: GUARD-OK.
 
-import { execFileResult, ExecFileResult, cwd, exit, findOnPath } from "std/process";
+import { execFileResult, ExecFileResult, cwd, env, exit } from "std/process";
 import { writeFile, ensureDir } from "std/fs";
 
 const root = cwd();
+const mscEnv = env.get("MSC");
+const msc = mscEnv != "" ? mscEnv : `${root}/msc`;
 const dir = `${root}/out/guardFreestandingMath`;
 const muslPow = ["pow.c", "pow_data.c", "exp_data.c"].map((f: string): string => `${root}/runtime/freestanding/musl/${f}`);
 
@@ -172,9 +174,9 @@ function firstLines(r: ExecFileResult): string {
 
 function buildAndRun(name: string, source: string): ExecFileResult {
 	writeFile(`${dir}/${name}.c`, source);
-	const flags = ["-std=c11", "-ffreestanding", "-fno-builtin", "-isystem", `${root}/runtime/freestanding`, "-I", root, "-DMSOS_SOLANA",
-		"-ffp-contract=off", "-U__FP_FAST_FMA", "-fsanitize=float-cast-overflow", "-fno-sanitize-recover=all", `${name}.c`, ...muslPow, "-o", name];
-	const built = execFileResult("clang", flags, dir);
+	const flags = ["cc", "-std=c11", "-ffreestanding", "-fno-builtin", "-I", `${root}/runtime/freestanding`, "-I", root, "-DMSOS_SOLANA",
+		"-ffp-contract=off", "-U__FP_FAST_FMA", "-fsanitize=float-cast-overflow", "-fsanitize-trap=float-cast-overflow", `${name}.c`, ...muslPow, "-o", name];
+	const built = execFileResult(msc, flags, dir);
 	if (built.exitCode != 0) {
 		console.log(`GUARD-FAIL the ${name} probe against runtime/freestanding/math.h did not build:\n${firstLines(built)}`);
 		exit(1);
@@ -182,10 +184,6 @@ function buildAndRun(name: string, source: string): ExecFileResult {
 	return execFileResult(`${dir}/${name}`, [], dir);
 }
 
-if (findOnPath("clang") == "") {
-	console.log("GUARD-FAIL no clang on PATH: the header probe needs a host C compiler");
-	exit(1);
-}
 ensureDir(dir);
 const ran = buildAndRun("probe", probe);
 console.log(ran.output.trim());
