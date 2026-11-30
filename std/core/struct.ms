@@ -31,17 +31,6 @@ function setEndWrite<T>(s: Set<T>): void { if (!s.writing) { msMapFatal("concurr
 import { Iterator, IteratorResult } from "./array/iteratorBase";
 export { Iterator, IteratorResult, ZipMode, ZipOptions, peekable, toItems, Peekable, min, max, RangeOptions } from "./array/iteratorBase";
 
-// Drain iterator to array. Uses while+next() (not for...of — would be circular).
-export function toItems<T>(this iter: Iterator<T>): T[] {
-	const result: T[] = [];
-	let r = iter.next();
-	while (!r.done) {
-		result.push(r.value);
-		r = iter.next();
-	}
-	return result;
-}
-
 // Array items iterator — standard library parity (items for openArray).
 // Arrays normally hit the fast path in iterableElemType and never need this.
 // Exists as fallback: if the fast path fails, the checker's synthetic toItems() call resolves.

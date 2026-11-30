@@ -159,6 +159,17 @@ export function toItems<T>(this p: Peekable<T>): Iterator<T> {
 	return { next: p.next, return: p.return };
 }
 
+// Drain iterator to array. Uses while+next() (not for...of — would be circular).
+export function toItems<T>(this iter: Iterator<T>): T[] {
+	const result: T[] = [];
+	let r = iter.next();
+	while (!r.done) {
+		result.push(r.value);
+		r = iter.next();
+	}
+	return result;
+}
+
 export function peekable<T>(this it: Iterator<T>): Peekable<T> {
 	const slot: T[] = [];
 	const tail: T[] = [];
