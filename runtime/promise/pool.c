@@ -43,7 +43,6 @@ void msPoolPendingAdd(int32_t delta) { (void)delta; }
  */
 #include "runtime/core/system.h"  /* pulls in thread.h + msDecref + msCurrException */
 #include "runtime/promise/pool.h"
-#include "runtime/io/engine.h"  /* msIoEngine, msIoEngineWake — Amendment B targeted wake */
 #include "runtime/promise/locked.h"
 #include "runtime/core/cpus.h"
 #include <stdio.h>
@@ -214,13 +213,33 @@ static _Atomic(bool) msPoolActorWake[MS_POOL_MAX_WORKERS] = {false};
 
 /* The io engine a pool thread parks in instead of its condvar while a read it started is
  * pending (ULTRALOCK A1); written and read under the pool lock, so a signal reaches either. */
-static msIoEngine* msPoolParkEngine[MS_POOL_MAX_WORKERS];
+static void* msPoolParkEngine[MS_POOL_MAX_WORKERS];
 /* The serve loop's DRIVER_POLL_MS: a selector with no wake primitive still returns this often. */
 enum { MS_POOL_ENGINE_PARK_MS = 10 };
 
+/* The io engine reaches the pool through this slot, as the pool never names it: the engine
+ * registers how to wake one engine and how to find the calling thread's engine when it is
+ * created (runtime/io/engineSelect.c), before any engine pointer exists. Readers hold an engine
+ * pointer published with release (msSchedWakeRegister) or read under the pool lock, so a relaxed
+ * load sees the slot; an acquire load here costs the atomics budgets of the pool functions. */
+typedef void (*msPoolIoWakeFn)(void* engine);
+typedef void* (*msPoolIoCurrentFn)(void);
+static _Atomic(msPoolIoWakeFn) msPoolIoWake = NULL;
+static _Atomic(msPoolIoCurrentFn) msPoolIoCurrent = NULL;
+
+void msPoolSetIoWake(void (*wake)(void* engine), void* (*current)(void)) {
+	atomic_store_explicit(&msPoolIoCurrent, current, memory_order_release);
+	atomic_store_explicit(&msPoolIoWake, wake, memory_order_release);
+}
+
+static inline void msPoolIoWakeEngine(void* engine) {
+	msPoolIoWakeFn wake = atomic_load_explicit(&msPoolIoWake, memory_order_relaxed);
+	if (wake != NULL) wake(engine);
+}
+
 static inline void msPoolSignal(msThreadPool* pool, int i) {
 	MS_SIGNAL(pool->workerConds[i]);
-	if (msPoolParkEngine[i] != NULL) msIoEngineWake(msPoolParkEngine[i]);
+	if (msPoolParkEngine[i] != NULL) msPoolIoWakeEngine(msPoolParkEngine[i]);
 }
 
 /* Set by a thief wake before it looks for a sleeper and taken by a worker before it parks, so
@@ -436,7 +455,8 @@ static void* msPoolWorkerLoop(void* arg) {
 	extern bool msWorkerLoopPending(void);
 	while (1) {
 		int timerMs = msWorkerTimerDelayMs();
-		msIoEngine* parkEngine = msWorkerIoPending() ? msGetIoEngineIfExists() : NULL;
+		msPoolIoCurrentFn ioCurrent = atomic_load_explicit(&msPoolIoCurrent, memory_order_relaxed);
+		void* parkEngine = ioCurrent != NULL && msWorkerIoPending() ? ioCurrent() : NULL;
 #if MS_HEAP_THREADS
 		msHeapReturnUnused();
 #endif
@@ -549,17 +569,17 @@ static void* msPoolWorkerLoop(void* arg) {
 /* A serve loop parks in its I/O engine poll, not the pool condvar, so a cross-thread
  * actor send must also break that scheduler's engine poll. The serve thread publishes
  * its engine here (via msIoEngineAddWakeFd); msPoolWakeWorker routes the wake through
- * msIoEngineWake — backend-specific, so it works on every poll mechanism.
+ * the engine wake registered in msPoolSetIoWake, backend-specific, so it works on every poll mechanism.
  * Atomic: published on the serve thread, read on the sender thread. */
 #define MS_SCHED_WAKE_MAX 64  /* = MS_MAX_SCHEDULERS (runtime/actor/actor.h) */
-static _Atomic(msIoEngine*) gSchedWakeEngine[MS_SCHED_WAKE_MAX];
+static _Atomic(void*) gSchedWakeEngine[MS_SCHED_WAKE_MAX];
 
-void msSchedWakeRegister(int sid, msIoEngine* e) {
+void msSchedWakeRegister(int sid, void* e) {
 	if (sid >= 0 && sid < MS_SCHED_WAKE_MAX)
 		atomic_store_explicit(&gSchedWakeEngine[sid], e, memory_order_release);
 }
 
-void msSchedWakeUnregisterEngine(msIoEngine* e) {
+void msSchedWakeUnregisterEngine(void* e) {
 	for (int i = 0; i < MS_SCHED_WAKE_MAX; i++) {
 		if (atomic_load_explicit(&gSchedWakeEngine[i], memory_order_acquire) == e)
 			atomic_store_explicit(&gSchedWakeEngine[i], NULL, memory_order_release);
@@ -582,8 +602,8 @@ void msPoolWakeWorker(int schedulerID) {
 	 * (only this sid), self-clearing, no herd. NULL when the scheduler isn't running
 	 * a serve loop (pure pool worker → condvar above already woke it). */
 	if (schedulerID >= 0 && schedulerID < MS_SCHED_WAKE_MAX) {
-		msIoEngine* e = atomic_load_explicit(&gSchedWakeEngine[schedulerID], memory_order_acquire);
-		if (e != NULL) msIoEngineWake(e);
+		void* e = atomic_load_explicit(&gSchedWakeEngine[schedulerID], memory_order_acquire);
+		if (e != NULL) msPoolIoWakeEngine(e);
 	}
 }
 

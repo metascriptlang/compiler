@@ -112,6 +112,10 @@ void msPoolBusyInc(void);
 int32_t msPoolPendingPeek(void);
 bool msPoolQuiescentWith(bool (*mainIdle)(void));
 
+/* Registers the io engine's hooks: wake(engine) breaks that engine's poll, current() answers the
+ * calling thread's engine or NULL. The engine registers them when its first engine is created. */
+void msPoolSetIoWake(void (*wake)(void* engine), void* (*current)(void));
+
 /* Wake a specific worker by scheduler ID (targeted: no spurious wakeups) */
 void msPoolWakeWorker(int schedulerID);
 void msPoolWakeThief(int ownerSchedulerID);

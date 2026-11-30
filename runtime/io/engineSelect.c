@@ -22,6 +22,7 @@ static int msIoPollThreadEngine(int timeoutMs) {
 /* A pool thread parks in its engine while a read is pending (ULTRALOCK A9), wired as a serve
  * loop wires its engine, so a loop message or a targeted wake breaks the poll. */
 static void msIoEngineCreated(int engineFd) {
+	msPoolSetIoWake((void (*)(void*))msIoEngineWake, (void* (*)(void))msGetIoEngineIfExists);
 	msDispatcherWatchIoEngine(engineFd, msIoPollThreadEngine);
 	if (msIsPoolWorker) msIoEngineAddWakeFd(msGetIoEngineIfExists(), msGetWakePipeFd());
 }
