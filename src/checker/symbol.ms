@@ -633,11 +633,12 @@ export function hasSymbolKey(sym: Readonly<Symbol>): boolean {
 export function symbolKeyIn(roots: Readonly<ModuleNameRoots>, sym: Readonly<Symbol>): string {
 	if (sym.typeParamOwner != null) return `${symbolKeyIn(roots, sym.typeParamOwner)}#${sym.disamb}`;
 	if (!hasSymbolKey(sym)) throw new Error(`internal: ${sym.symbolKind} '${sym.name}' of '${sym.modulePath}' is local to its module and has no key another module can name`);
-	return `${enumMemberName(sym)}.${sym.instantiatedFrom != null ? 0 : sym.disamb}.${rootedModuleKey(roots, sym.modulePath)}`;
+	return `${keyedName(sym)}.${sym.instantiatedFrom != null ? 0 : sym.disamb}.${rootedModuleKey(roots, sym.modulePath)}`;
 }
 
-// An enum member is minted at each use under its own name, so two enums of one module that both name a member `Struct` would share a key: a member's key names its enum.
-function enumMemberName(sym: Readonly<Symbol>): string {
+// An enum member is minted at each use under its own name, so two enums of one module that both name a member `Struct` would share a key: a member's key names its enum. A field shares its name with the module-level function of that name (`leading` the field and `leading` the extension function), so a field's key names its kind.
+function keyedName(sym: Readonly<Symbol>): string {
+	if (sym.symbolKind == SymbolKind.Property) return `field:${sym.name}`;
 	if (sym.symbolKind != SymbolKind.EnumMember || sym.symbolType == null) return sym.name;
 	const t = sym.symbolType;
 	const e = t.kind == TypeKind.EnumLiteral && t.typeReturn != null ? t.typeReturn : t;
