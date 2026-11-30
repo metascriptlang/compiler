@@ -1605,6 +1605,49 @@ test "a saved program records the defines it was compiled under, and saving for 
 	removeAll(dir);
 }
 
+function appChunkId(bytes: Uint8Array, os: string): string {
+	const read = readRaiserArtifact(rawBytes(bytes), RAISER_RUNTIME_FINGERPRINT, os);
+	if (!read.ok) return `unreadable: ${read.error.message}`;
+	for (const c of read.value.chunks) if (c.id.endsWith("app.ms")) return c.id;
+	return "no app chunk";
+}
+
+// A project whose generated entry imports an app module beside its own directory.
+function generatedEntryProject(buildMs: string, entry: string): string {
+	const dir = projectDir();
+	for (const sub of ["src", "gen", "kit"]) ensureDir(`${dir}/${sub}`);
+	writeFile(`${dir}/build.ms`, buildMs);
+	writeFile(`${dir}/kit/index.ms`, `export function kitName(): string { return "kit"; }\n`);
+	writeFile(`${dir}/src/app.ms`, `export function label(): string { return "app"; }\n`);
+	writeFile(`${dir}/gen/main.ms`, entry);
+	return dir;
+}
+
+test "a program saved for another OS keys the project's modules as app chunks, as a save for its own OS does" {
+	const dir = generatedEntryProject(`const config = {};\nexport default config;\n`, `import { label } from "../src/app";\nexport function where(): string { return label(); }\n`);
+	const editor = configuredInterpreter(dir);
+	const own = appChunkId(savedBytes(editor, `${dir}/gen/main.ms`), RAISER_RUNTIME_OS);
+	const forIos = appChunkId(savedBytesFor(editor, `${dir}/gen/main.ms`, "ios"), "ios");
+	assert own == "src/app.ms" && forIos == "src/app.ms", `${own} | ${forIos}`;
+	removeAll(dir);
+}
+
+test "a program saved for another OS resolves the project's deps and reads its projectDir, as a save for its own OS does" {
+	const dir = generatedEntryProject(`const config = { deps: { "kit": "file:./kit" } };\nexport default config;\n`,
+		`import { label } from "../src/app";\nimport { kitName } from "kit";\nimport { define } from "std/meta";\n`
+		+ `const project = @comptime { return define("projectDir"); };\n`
+		+ `export function where(): string { return \`\${label()} \${kitName()} \${project}\`; }\n`);
+	const editor = configuredInterpreter(dir);
+	const forIos = saveProgram(editor, `${dir}/gen/main.ms`, "ios");
+	assert forIos.ok, forIos.ok ? "" : forIos.error[0].message;
+	const here = loadProgram(savedBytes(editor, `${dir}/gen/main.ms`));
+	const there = loadedOn("ios", forIos.value);
+	assert here.ok && there.ok, here.ok ? (there.ok ? "" : there.error.message) : here.error.message;
+	const expected = textCall(here.value, "where");
+	assert expected.startsWith("app kit ") && expected.length > "app kit ".length && textCall(there.value, "where") == expected, `${expected} | ${textCall(there.value, "where")}`;
+	removeAll(dir);
+}
+
 test "a reload compiled under other defines than the running program needs a restart, naming the define" {
 	const dir = projectDir();
 	writeFile(`${dir}/main.ms`, PER_DEFINE);
