@@ -187,8 +187,9 @@ Each prelude a process checks on its own (the Raiser's `.rms` prelude the macro 
 from; the build backend's for a check with no module graph, as the language server makes, or with
 extra global imports) is stored as one pack, `prelude/<format>/<key>.pk`. A graph build never
 reads or writes the build backend's pack, because its graph already holds the prelude modules and
-the std unit holds their check (§Who reads the pack). Beside it, `prelude/<format>/<key>.deps` holds
-the std module graph, which every graph build reads before the std unit can be keyed. The file name hashes
+the std unit holds their check (§Who reads the pack).
+
+The file name hashes
 the std path, backend extension, global imports, the define table and the compiler binary's
 hash (`preludePackKey`); the first line inside holds the binary's hash and the content hash of
 the whole std tree (`preludePackStamp`, from `compilerStamp` and `stdTreeStamp`), and a pack
@@ -245,7 +246,7 @@ store and local cache per project, `MSC_NO_PRELUDE_PACK=1` and `MSC_NO_STD_UNIT=
 | the same, unit off | 6 | hit, load 50 to 102 | none | 645 to 1388 |
 | `msc check src/index.ms`, both on / pack off | 497 / 620 | hit, load 54 to 61 / none | 247 / 244 to 394 | 8714 / 8987 to 14497 |
 
-So with the std unit warm the pack is worth the graph seed (95 to 165 ms a build, every build) and,
+So with the std unit warm the pack was worth the graph seed (95 to 165 ms a build, every build; replaced by §Import records) and,
 in a build that runs compile-time code, the Raiser prelude (about 110 ms). The unit is worth
 little on a hello world (graph load and check 517 to 810 ms with it and the pack off, 644 to 659
 with neither) and 1 to 3 s on the compiler (11434 to 14044 ms unit off, 10529 to 10672 warm). The unit does not replace the pack in those two flows: it is keyed
@@ -367,6 +368,39 @@ character, a spread or a computed value is an error naming the field, not a sile
 The perf runner (`src/bench/compiler/run.ms`) disables the global store on purpose to time
 compilation itself; keep it so.
 
+## Import records
+
+A module's parse says which modules it imports: specifier, names, aliases and line, in statement
+order. That is a function of its source text and the parse defines, so the std prelude closure keeps it
+per module as a record in `headers/<shard>/<key>.hi` (the header store's entry, atomic publish and
+age sweep; the key hashes the source, the backend and every parse define, and the compiler binary
+through the shard). `src/module/loader.ms` `loadSourceModule` replays a record through the same
+`processImport` a parse feeds, so resolution, load order and cycles come from the disk as it is, and
+a hit lexes and parses nothing and leaves `program` null. Anything else is a counted miss named on
+the `graphLoad: imports=<hits>/<misses> <reason>x<n>` line of `--time` (`no record`, `corrupt`,
+`off`, `not stored: parse errors | dynamic import | unrecordable text`). `MSC_NO_HEADER_CACHE=1`
+turns the records off with the header cache. Only the closure `loadPreludeModules` loads uses them;
+the entry tree is parsed as before. This replaced a whole-closure `prelude/<format>/<key>.deps` seed,
+which needed the std tree stamp (118 ms on a hello world, 318 ms on the compiler, cold) as its key.
+Pins: `src/test/handoff/importRecords.ms`.
+
+Measured on rtx Linux, 2026-11-30, installed `msc` 8c8e59c52f5 against a candidate of
+`0b4a9a7bd4a`, interleaved warm runs (4) on one host at load about 20, medians:
+
+| Project, store warm | `preludeMods` before / after | graph load and check before / after | C |
+|---|---|---|---|
+| hello | 4.7 / 7.0 ms | 315 / 320 ms | same |
+| 50 modules | 4.7 / 7.5 ms | 333 / 342 ms | same |
+| `@comptime` program | 4.7 / 7.2 ms | 393 / 398 ms | same |
+| `msc check src/index.ms` | 507 / 521 ms | 10168 / 9926 ms | same |
+
+A warm load reads 153 records (153 hits, 0 misses, no parse). The std prelude load is 2 to 3 ms
+slower than the seed on a small program, inside the noise of the whole figure; a cold store writes
+153 records and measured the same as before (hello graph load and check 2893 / 2850 ms, one run).
+C is byte-identical (`diff -rq`) between a cold store, a warm store, `MSC_NO_PRELUDE_PACK=1`,
+`MSC_NO_STD_UNIT=1` and no global store, for the four programs above (16 comparisons). Not measured:
+macOS, Windows, the language server.
+
 ## Collection
 
 The global store has no byte budget; an age sweep bounds it. On each invocation, at most once an
@@ -379,7 +413,7 @@ std unit and the prelude pack: one day), and a temporary file of an entry left o
 | `headers/<shard>/` | `<key>.hi` | yes, at most hourly |
 | `stamps/` | `<key>.sum`, `.files`, `.exe` | no; a miss recomputes the memo |
 | `stdunit/<format>/` | `<key>.su`, unused for a day, units of an older format included | yes, at most hourly, on a unit load |
-| `prelude/<stamp>/` | `<key>.pk` with its `.deps`, after each pack write, unused for a day | yes, at most hourly, on a pack hit |
+| `prelude/<stamp>/` | `<key>.pk` (a `.deps` an older compiler wrote is swept the same way), unused for a day | yes, at most hourly, on a pack hit |
 | `build/` | `m/<key>.m` (a node's manifest: per input state, the output digest, then `path<TAB>hash` per depfile input); `o/<digest>/` with its stamp `o/<digest>.u`; scratch `tmp/<id>/` after an hour, which a node that still runs keeps from happening by refreshing its own scratch once it is half that old (`keepFresh`; pin `projectConfigCommands.ms` "a node running past the store's scratch age") | yes, on a hit (`collectStepStore`, `src/compiler/build/store.ms`) |
 
 The collector deletes only files with those names, record before companion, so a reader never
