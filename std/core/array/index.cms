@@ -3,7 +3,6 @@
 // Loaded automatically via globalImports() -> "std/core/array"
 
 @include("runtime/core/array.h");
-@include("runtime/core/bytesAlloc.h");
 
 // ===== Array<T> — Generic array type =====
 // Backed by per-element-type C arrays (monomorphized by the compiler).
@@ -410,7 +409,17 @@ export function join<T>(this arr: Vec<T>, sep: string): string {
 	return out;
 }
 
-extern function sliceBytes(src: Readonly<Span<uint8>>, lo: int64, hi: int64): uint8[] from "msBytesSlice";
+extern function copyBytes(dst: Ptr<uint8>, at: int64, src: Readonly<Span<uint8>>, from: int64, n: int64): void from "msMemCopyTo";
+
+function sliceBytes(src: Readonly<Span<uint8>>, lo: int64, hi: int64): uint8[] {
+	const bytes: uint8[] = [];
+	const count = hi - lo;
+	if (count <= 0) return bytes;
+	bytes.growUninit(count);
+	const at = (bytes as Span<uint8>) as Ptr<uint8>;
+	copyBytes(at, 0, src, lo, count);
+	return bytes;
+}
 
 /**
  * Returns a copy of a section of an array.

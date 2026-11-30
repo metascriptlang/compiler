@@ -1,5 +1,3 @@
-@include("runtime/core/buffer.h");
-@include("runtime/core/bytesAlloc.h");
 
 import { Math } from "std/core/math";
 import { encodeHex, encodeBase64 } from "std/core/encoding";
