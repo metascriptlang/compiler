@@ -388,7 +388,7 @@ when (amd64) {
 	function polyVecBlocks(ref st: PolyState, m: Readonly<Ptr<uint8>>, blocks: int64): int64 {
 		if (blocks < avx2MinBlocks || !cpuHasAvx2()) return 0;
 		avx2Blocks(st, m, blocks >> 3);
-		return blocks & ~7;
+		return blocks & ~(7 as int64);
 	}
 } else when (arm64) {
 	@include("arm_neon.h");

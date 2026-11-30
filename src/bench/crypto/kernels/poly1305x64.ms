@@ -40,7 +40,7 @@ function row(label: string, size: int32): void {
 		const start = performance.now();
 		for (let i = 0; i < calls; i++) {
 			poly1305HwAead(tagC, key, aad, text, 0, size);
-			sink += tagC[0];
+			sink = (sink + tagC[0]) & 255;
 		}
 		const elapsed = performance.now() - start;
 		if (elapsed >= MIN_ROUND_MS) break;
@@ -52,13 +52,13 @@ function row(label: string, size: int32): void {
 		const msStart = performance.now();
 		for (let i = 0; i < calls; i++) {
 			poly1305HwAeadMs(tagMs, key, aad, text, 0, size);
-			sink += tagMs[0];
+			sink = (sink + tagMs[0]) & 255;
 		}
 		msTimes.push((performance.now() - msStart) * 1000000.0 / calls);
 		const cStart = performance.now();
 		for (let i = 0; i < calls; i++) {
 			poly1305HwAead(tagC, key, aad, text, 0, size);
-			sink += tagC[0];
+			sink = (sink + tagC[0]) & 255;
 		}
 		cTimes.push((performance.now() - cStart) * 1000000.0 / calls);
 	}
