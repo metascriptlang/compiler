@@ -107,7 +107,14 @@ The two engines no machine of ours runs natively are built for another host by `
 packaged and scored in the m1a VM; x86_64-macos on m1m, 2569 s at 4 jobs (training on arm64, the engine stage for
 x86_64), packaged and assembled under Rosetta.
 
-Not verified: the download step on Windows; an Intel Mac; an arm64 Linux host other than the VM. An msc that finds a bundle already installed does not compare it with its row
+The download step on Windows ran on d87 on 2026-11-30 from a server on the machine itself, since d87 cannot reach
+github.com (`.probe/urlWin084.sh`, the synced msc `8c8e59c52f5`, a fresh `HOME`, the `llvm-23.1.4-2` archive given as
+`MSC_TOOLCHAIN_ARCHIVE=http://127.0.0.1:<port>/<archive>,<sha256>,<identity>`): a wrong sha256 stops with `error:
+native toolchain: archive sha256 076844bb… does not match the expected 1111…`; the right one prints `Downloading the
+prepared toolchain bundle (x86_64-windows)…`, builds `hello 42` and installs under `toolchains/d42832032bac…`; with the
+server stopped, a second build prints no download and `hello 42`.
+
+Not verified: a download from github.com on Windows; an Intel Mac; an arm64 Linux host other than the VM. An msc that finds a bundle already installed does not compare it with its row
 (`~/metascript/.inbox/compiler/2026-11-26-msc-uses-an-installed-bundle-without-comparing-it-to-its-pinned-row.md`).
 
 ## Measured 2026-11-25 — a host build on Linux uses the packages installed on the machine
