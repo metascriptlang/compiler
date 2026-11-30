@@ -33,9 +33,9 @@ extern function observed(ref slot: boolean, order: int32): boolean from "atomic_
 extern function __atomic_load_n<T>(ref slot: T, order: int32): T;
 extern function __atomic_store_n<T>(ref slot: T, value: T, order: int32): void;
 extern function loadHook(ref slot: Hook | null, order: int32): Hook | null from "__atomic_load_n";
-extern function storeHook(ref slot: Hook | null, value: Hook, order: int32): void from "__atomic_store_n";
+extern function storeHook(ref slot: Hook | null, value: Hook | null, order: int32): void from "__atomic_store_n";
 extern function loadReport(ref slot: Report | null, order: int32): Report | null from "__atomic_load_n";
-extern function storeReport(ref slot: Report | null, value: Report, order: int32): void from "__atomic_store_n";
+extern function storeReport(ref slot: Report | null, value: Report | null, order: int32): void from "__atomic_store_n";
 extern function fputs(text: cstring, file: Ptr<File>): int32;
 extern function fputc(c: int32, file: Ptr<File>): int32;
 extern function fwrite(data: cstring, size: uint64, count: uint64, file: Ptr<File>): uint64;
@@ -241,15 +241,15 @@ function drainUntilIdle(): void {
 }
 
 @exportName("msSetActorExitHook")
-function setActorExitHook(hook: Hook): void {
+function setActorExitHook(hook: Hook | null): void {
 	storeHook(actorExitHook, hook, __ATOMIC_RELEASE);
 }
 
 @exportName("msArmExitDrain")
 function armExitDrain(): void {
 	if (loadReport(exitReport, __ATOMIC_ACQUIRE) != null) return;
-	const drain: Hook = drainUntilIdle;
-	const report: Report = reportOrphansNow;
+	const drain: Hook | null = drainUntilIdle;
+	const report: Report | null = reportOrphansNow;
 	storeHook(exitDrain, drain, __ATOMIC_RELEASE);
 	storeReport(exitReport, report, __ATOMIC_RELEASE);
 }
