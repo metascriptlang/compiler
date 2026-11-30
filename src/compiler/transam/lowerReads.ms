@@ -312,7 +312,9 @@ function symKeyText(sym: Readonly<Symbol>): string {
 		return `L:${sym.symbolKind as number}:${sym.name}:${sym.disamb}:${sym.symFlags.toItems().join(",")}:${sym.symbolType == null ? "-" : _typeMemo.get(sym.symbolType!) ?? typeKeyText(sym.symbolType!)}`;
 	}
 	try {
-		return symbolKey(sym);
+		const base = symbolKey(sym);
+		if (sym.instantiatedFrom == null || sym.symbolType == null) return base;
+		return `${base}@${typeKey(sym.symbolType)}`;
 	} catch (e) {
 		return `U:${sym.modulePath}:${sym.name}:${sym.disamb}`;
 	}

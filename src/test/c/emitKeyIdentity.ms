@@ -5,9 +5,9 @@ import { execFileResult, cwd, env } from "std/process";
 import { writeFile, ensureDir, removeAll, readFile, readDir } from "std/fs";
 import { unescapeP } from "../../checker/rowCodec";
 import { makeSymbol } from "../../checker/symbol";
-import { createFunction, int32Type, stringType } from "../../checker/types";
+import { createFunction, createStruct, createMaybeType, int32Type, stringType, booleanType } from "../../checker/types";
 import { SymbolKind } from "../../ast/node";
-import { emitSymKeyIn } from "../../codegen/c/types";
+import { emitSymKeyIn, typeKeyIn, UNKEYABLE } from "../../codegen/c/types";
 import { buildModuleNameRoots } from "../../codegen/c/names";
 
 const root = cwd();
@@ -83,4 +83,37 @@ test "the instances of one generic have one key each" {
 	const b = emitSymKeyIn(roots, ofString);
 	assert a != b && a.startsWith("id.0.") && b.startsWith("id.0."), `${a} | ${b}`;
 	assert emitSymKeyIn(roots, generic) != a, "an instance has the key of its generic";
+}
+
+test "a field and a function of one name have two keys" {
+	const roots = buildModuleNameRoots();
+	const fn = makeSymbol("leading", SymbolKind.Function, createFunction([], [], int32Type()), false);
+	const field = makeSymbol("leading", SymbolKind.Property, int32Type(), false);
+	fn.modulePath = "/m/comments.ms";
+	field.modulePath = "/m/comments.ms";
+	assert emitSymKeyIn(roots, fn) != emitSymKeyIn(roots, field), emitSymKeyIn(roots, fn);
+}
+
+test "two Maybe types of one name and two payloads have two keys" {
+	const roots = buildModuleNameRoots();
+	const a = createMaybeType(stringType());
+	const b = createMaybeType(booleanType());
+	const bName = b.typeName;
+	b.typeName = a.typeName;
+	const ka = typeKeyIn(roots, a);
+	const kb = typeKeyIn(roots, b);
+	b.typeName = bName;
+	assert ka != kb, `${ka} | ${kb}`;
+}
+
+test "an instance whose type has no key names the reason" {
+	const roots = buildModuleNameRoots();
+	const generic = makeSymbol("id", SymbolKind.Function, null, false);
+	const keyless = createStruct("Keyless", [], [], true);
+	const inst = makeSymbol("id", SymbolKind.Function, createFunction([keyless], ["x"], keyless), false);
+	generic.modulePath = "/m/gen.ms";
+	inst.modulePath = "/m/gen.ms";
+	inst.instantiatedFrom = generic;
+	const k = emitSymKeyIn(roots, inst);
+	assert k.includes(`@${UNKEYABLE}(`) && k.includes("Keyless"), k;
 }

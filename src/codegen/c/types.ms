@@ -966,6 +966,7 @@ export function annotationToC(annotation: string): string {
 
 function structKeyIdentityIn(roots: Readonly<ModuleNameRoots>, t: Readonly<Type>): string {
 	const owner = namingSym(t);
+	if (owner == null && t.typeFlags.has(TypeFlag.IsMaybe) && t.typeReturn != null) return `${mangledTypeName(roots, null, t.typeName)}<${typeKeyIn(roots, t.typeReturn)}>`;
 	if (owner == null && t.typeFlags.has(TypeFlag.Spelled)) return mangledTypeName(roots, null, t.typeName);
 	if (owner != null && !t.typeFlags.has(TypeFlag.DuVariant)) return mangledTypeName(roots, owner, t.typeName);
 	return mangledTypeName(roots, null, nominalTypeKeyIn(roots, t));
@@ -989,18 +990,18 @@ export function emitSymKeyIn(roots: Readonly<ModuleNameRoots>, sym: Readonly<Sym
 	return `L:${sym.symbolKind as number}:${sym.name}:${sym.disamb}:${sym.symFlags.toItems().join(",")}:${sym.symbolType == null ? "-" : typeKeyIn(roots, sym.symbolType)}`;
 }
 
-// The instances of one generic share `name.0.module`; an instance's key adds the key of its own type, whose arguments tell it from the others.
+// The instances of one generic share `name.0.module`; an instance's key adds the key of its own type, whose arguments tell it from the others (an instance is its generic's identity plus its arguments). A type no key can be written for makes a key that names the reason, so a record that read it is refused by that name.
 function instanceSymKeyIn(roots: Readonly<ModuleNameRoots>, sym: Readonly<Symbol>): string {
 	const base = symbolKeyIn(roots, sym);
 	if (sym.instantiatedFrom == null || sym.symbolType == null) return base;
-	let inst = "?";
 	try {
-		inst = typeKeyIn(roots, sym.symbolType);
+		return `${base}@${typeKeyIn(roots, sym.symbolType)}`;
 	} catch (e) {
-		inst = "?";
+		return `${base}@${UNKEYABLE}(${(e as Error).message})`;
 	}
-	return `${base}@${inst}`;
 }
+
+export const UNKEYABLE = "unkeyable";
 
 // The facts of a symbol another module declares that its uses read (a local of an @inline body copied into several modules is no fact of another module, and emission writes its native name while other modules copy the same body): the bits the analysis wrote on it, its native and export names, its flags, its type and its constructor routine.
 export function symReadDigest(roots: Readonly<ModuleNameRoots>, sym: Readonly<Symbol>): string {
