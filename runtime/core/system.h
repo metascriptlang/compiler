@@ -158,6 +158,7 @@ static inline void msRaise(msException* e) {
 }
 static inline void msThrow(msString msg) { msRaise((msException*)msMakeError(msg)); }
 void msTestErrorFlag(void);
+void msRaiseAwaitedError(void* err);
 void msExit(int32_t code);
 #include "runtime/promise/moduleEval.h"
 extern void (*msFatalTrap)(void);

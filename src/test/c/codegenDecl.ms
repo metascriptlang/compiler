@@ -117,3 +117,21 @@ test "C: the runtime's value and union raise routines are MetaScript and keep th
 	assert unit.contains("msString msStrLitConv("), unit;
 	assert !unit.contains("MS_LIB_PRIVATE void msRaiseSliceError"), unit;
 }
+
+test "C: the runtime's fatal stops and error-state routines are MetaScript and keep their declarations" {
+	const own = builtModuleC("codegenDecl", "raisestops", "function pick(a: int32, b: int32): int32 { return a + b; }\nconsole.log(pick(1, 2));\n", []);
+	assert !own.startsWith("error:"), own;
+	const at = `${cwd()}/out/codegenDecl/raisestops/out`;
+	let raise = "";
+	let exceptions = "";
+	for (const mode of readDir(at)) {
+		const a = readFile(`${at}/${mode}/SstdZcoreZsystemZraiseOcms.c`);
+		if (a.ok) raise = a.value;
+		const b = readFile(`${at}/${mode}/SstdZcoreZsystemZexceptionsOcms.c`);
+		if (b.ok) exceptions = b.value;
+	}
+	const names = ["msRaiseOutOfMemory", "msRaiseOverflow", "msRaiseIndexError", "msRaiseRangeError", "msRaiseDestroyKeptSelf", "msRaiseUnownedDead", "msRaiseUnownedOverflow", "msRaiseCellTooLarge", "msRaiseAlignTooLarge", "msRaiseAlignUnrecorded", "msRaiseOwnedCycle"];
+	for (const name of names) assert raise.contains(`_Noreturn void ${name}(`), name + "\n" + raise;
+	assert exceptions.contains("__attribute__((cold, noinline)) void msSetCurrentException("), exceptions;
+	for (const name of ["msReportUnhandledError", "msTestErrorFlag", "msRaiseAwaitedError"]) assert exceptions.contains(`void ${name}(`), name + "\n" + exceptions;
+}

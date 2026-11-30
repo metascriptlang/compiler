@@ -243,34 +243,10 @@ msError* msMakeError(msString message) {
 	return e;
 }
 
-void msSetCurrentException(msException* e) {
-	msCurrException = e;
-}
-
 int32_t msModuleEvalDepth = 0;
 void (*msModuleGuard)(msModuleRecord* record, void (*fn)(void)) = NULL;
 
-void msTestErrorFlag(void) {
-	if (!msErr || msCurrException == NULL || msModuleEvalDepth > 0) return;
-	msReportUnhandledError();
-}
-
-void msReportUnhandledError(void) {
-	msString m = ((msError*)msCurrException)->message;
-	fputs("Error: unhandled exception: ", stderr);
-	if (msStrLen(m) > 0) fwrite(msStrData(&m), 1, (size_t)msStrLen(m), stderr);
-	fputc('\n', stderr);
-	msDecrefAny((void*)msCurrException);
-	msCurrException = NULL;
-	exit(1);
-}
-
 void msFutureDecref(void* fut) { msFutureDeferredRelease(fut); }
-
-void msRaiseAwaitedError(void* err) {
-	msRaise(err != NULL ? (msException*)err : (msException*)msMakeError(msStringFromCStr("noproc")));
-	msErrPayload = (void*)msCurrException;
-}
 
 void msFutureRaiseFrom(msFutureBase* f) {
 	if (f != NULL) {
@@ -308,82 +284,5 @@ void msFutureReturnLent(msFutureBase* f) {
 }
 
 void (*msFatalTrap)(void) = NULL;
-
-_Noreturn void msRaiseOutOfMemory(void) {
-	fputs("Error: out of memory\n", stderr);
-	if (msFatalTrap != NULL) msFatalTrap();
-	exit(1);
-}
-
-_Noreturn void msRaiseIndexError(int64_t idx, int64_t len) {
-	msErrorf("Error: index %lld out of bounds (length %lld)\n",
-		(long long)idx, (long long)len);
-	if (msFatalTrap != NULL) msFatalTrap();
-	exit(1);
-}
-
-static const char* msTypeInfoShownName(const msTypeInfo* t) {
-	if (t == NULL) return "<untyped>";
-	if (t->displayName != NULL) return t->displayName;
-	return t->name != NULL ? t->name : "<untyped>";
-}
-
-_Noreturn void msRaiseDestroyKeptSelf(void* p) {
-	msErrorf("Error: onDestroy kept a reference to the %s it destroys; that reference would dangle once the object is freed\n", msTypeInfoShownName(msHeader(p)->type));
-	if (msFatalTrap != NULL) msFatalTrap();
-	exit(1);
-}
-
-_Noreturn void msRaiseOwnedCycle(const msTypeInfo** types, int32_t count) {
-	msErrorf("Error: an owned cycle became garbage:");
-	for (int32_t i = 0; i < count; i++) msErrorf("%s %s", i == 0 ? "" : ",", msTypeInfoShownName(types[i]));
-	msErrorf(" objects own each other only through Owned<T> edges, so a release build would leak them; make the edge back up the cycle Unowned<T>\n");
-	if (msFatalTrap != NULL) msFatalTrap();
-	exit(1);
-}
-
-_Noreturn void msRaiseUnownedDead(void* p) {
-	msErrorf("Error: an Unowned<%s> edge was read after its %s was destroyed\n", msTypeInfoShownName(msHeader(p)->type), msTypeInfoShownName(msHeader(p)->type));
-	if (msFatalTrap != NULL) msFatalTrap();
-	exit(1);
-}
-
-_Noreturn void msRaiseCellTooLarge(size_t total) {
-	msErrorf("Error: an object of %llu bytes is larger than the 2 GiB an object can be\n", (unsigned long long)total);
-	if (msFatalTrap != NULL) msFatalTrap();
-	exit(1);
-}
-
-_Noreturn void msRaiseAlignTooLarge(size_t align) {
-	msErrorf("Error: a type aligned to %llu bytes cannot be allocated: the alignment must be a power of two of at most 4096\n", (unsigned long long)align);
-	if (msFatalTrap != NULL) msFatalTrap();
-	exit(1);
-}
-
-_Noreturn void msRaiseAlignUnrecorded(size_t align) {
-	msErrorf("Error: an object aligned to %llu bytes was allocated with a TypeInfo that does not record that alignment, so it could not be freed\n", (unsigned long long)align);
-	if (msFatalTrap != NULL) msFatalTrap();
-	exit(1);
-}
-
-_Noreturn void msRaiseUnownedOverflow(void* p) {
-	msErrorf("Error: too many Unowned<%s> edges point at one %s\n", msTypeInfoShownName(msHeader(p)->type), msTypeInfoShownName(msHeader(p)->type));
-	if (msFatalTrap != NULL) msFatalTrap();
-	exit(1);
-}
-
-_Noreturn void msRaiseOverflow(void) {
-	msErrorf("Error: over- or underflow\n");
-	if (msFatalTrap != NULL) msFatalTrap();
-	exit(1);
-}
-
-/* Parity: standard reference range error handling */
-_Noreturn void msRaiseRangeError(int64_t val, int64_t lo, int64_t hi) {
-	msErrorf("Error: value %lld not in range %lld .. %lld\n",
-		(long long)val, (long long)lo, (long long)hi);
-	if (msFatalTrap != NULL) msFatalTrap();
-	exit(1);
-}
 
 #endif /* !MSOS_BARE || !MSGC_MANUAL */

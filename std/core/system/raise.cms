@@ -11,6 +11,7 @@ when (!manual && !solana) {
 	extern function msStrLen(s: string): int64;
 	extern function msStringFromCStr(text: cstring): string;
 
+	extern type CSize: uint64 from "size_t";
 	extern let msFatalTrap: CFunction<() => void> | null;
 
 	extern struct msTypeInfo {
@@ -35,6 +36,76 @@ when (!manual && !solana) {
 		if (t == null) return "<untyped>";
 		const shown = t.displayName ?? t.name;
 		return shown == null ? "<untyped>" : msStringFromCStr(shown);
+	}
+
+	@exportName("msRaiseOutOfMemory")
+	@codegenDecl("_Noreturn $# $#$#")
+	function raiseOutOfMemory(): never {
+		stop("Error: out of memory\n", 1);
+	}
+
+	@exportName("msRaiseOverflow")
+	@codegenDecl("_Noreturn $# $#$#")
+	function raiseOverflow(): never {
+		stop("Error: over- or underflow\n", 1);
+	}
+
+	@exportName("msRaiseIndexError")
+	@codegenDecl("_Noreturn $# $#$#")
+	function raiseIndexError(idx: int64, len: int64): never {
+		stop(`Error: index ${idx} out of bounds (length ${len})\n`, 1);
+	}
+
+	@exportName("msRaiseRangeError")
+	@codegenDecl("_Noreturn $# $#$#")
+	function raiseRangeError(val: int64, lo: int64, hi: int64): never {
+		stop(`Error: value ${val} not in range ${lo} .. ${hi}\n`, 1);
+	}
+
+	@exportName("msRaiseDestroyKeptSelf")
+	@codegenDecl("_Noreturn $# $#$#")
+	function raiseDestroyKeptSelf(p: Ptr<void>): never {
+		stop(`Error: onDestroy kept a reference to the ${shownName(msHeader(p).type)} it destroys; that reference would dangle once the object is freed\n`, 1);
+	}
+
+	@exportName("msRaiseUnownedDead")
+	@codegenDecl("_Noreturn $# $#$#")
+	function raiseUnownedDead(p: Ptr<void>): never {
+		const name = shownName(msHeader(p).type);
+		stop(`Error: an Unowned<${name}> edge was read after its ${name} was destroyed\n`, 1);
+	}
+
+	@exportName("msRaiseUnownedOverflow")
+	@codegenDecl("_Noreturn $# $#$#")
+	function raiseUnownedOverflow(p: Ptr<void>): never {
+		const name = shownName(msHeader(p).type);
+		stop(`Error: too many Unowned<${name}> edges point at one ${name}\n`, 1);
+	}
+
+	@exportName("msRaiseCellTooLarge")
+	@codegenDecl("_Noreturn $# $#$#")
+	function raiseCellTooLarge(total: CSize): never {
+		stop(`Error: an object of ${total as uint64} bytes is larger than the 2 GiB an object can be\n`, 1);
+	}
+
+	@exportName("msRaiseAlignTooLarge")
+	@codegenDecl("_Noreturn $# $#$#")
+	function raiseAlignTooLarge(align: CSize): never {
+		stop(`Error: a type aligned to ${align as uint64} bytes cannot be allocated: the alignment must be a power of two of at most 4096\n`, 1);
+	}
+
+	@exportName("msRaiseAlignUnrecorded")
+	@codegenDecl("_Noreturn $# $#$#")
+	function raiseAlignUnrecorded(align: CSize): never {
+		stop(`Error: an object aligned to ${align as uint64} bytes was allocated with a TypeInfo that does not record that alignment, so it could not be freed\n`, 1);
+	}
+
+	@exportName("msRaiseOwnedCycle")
+	@codegenDecl("_Noreturn $# $#$#")
+	function raiseOwnedCycle(types: Ptr<Readonly<Ptr<msTypeInfo>>>, count: int32): never {
+		let text = "Error: an owned cycle became garbage:";
+		for (let i: int32 = 0; i < count; i += 1) text += `${i == 0 ? "" : ","} ${shownName(types[i])}`;
+		stop(text + " objects own each other only through Owned<T> edges, so a release build would leak them; make the edge back up the cycle Unowned<T>\n", 1);
 	}
 
 	@exportName("msRaiseRangeErrorF")
