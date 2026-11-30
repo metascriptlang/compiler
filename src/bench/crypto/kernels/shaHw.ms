@@ -32,7 +32,7 @@ function row(kind: int32, blocks: int32): void {
 	const mine = new Array<uint32>(words);
 	const theirs = new Array<uint32>(words);
 	for (let i = 0; i < words; i++) {
-		mine[i] = (i * 0x9e3779b1) as uint32;
+		mine[i] = ((i * 0x1000193) as uint32) ^ 0x9e3779b1;
 		theirs[i] = mine[i];
 	}
 	const doneMs = wide ? sha512HwBlocksMs(mine, data, 0, blocks) : sha256HwBlocksMs(mine, data, 0, blocks);
