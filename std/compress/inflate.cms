@@ -5,7 +5,6 @@
 
 @passC("-Iruntime/compress");
 @include("vendor/miniz/miniz.h");
-@include("runtime/compress/crc32.h");
 @compile("vendor/miniz/miniz.c");
 @compile("vendor/miniz/miniz_tdef.c");
 @compile("vendor/miniz/miniz_tinfl.c");
@@ -21,6 +20,7 @@ import {
 } from "./errors";
 import { growUninit, keep } from "./outputQueue";
 import { CSize } from "std/ffi/cTypes";
+import { crc32Update } from "./crc32";
 
 export { CompressFormat, CompressError, CompressErrorKind } from "./errors";
 
@@ -36,10 +36,6 @@ extern function inflateSome(
 	ref outputSize: CSize,
 	flags: uint32,
 ): int32 from "tinfl_decompress";
-extern function crc32Update(
-	crc: uint32,
-	bytes: Readonly<Span<uint8>>,
-): uint32 from "msCrc32Update";
 const WINDOW_SIZE: int32 = 32768;
 
 const PARSE_ZLIB_HEADER: uint32 = 1;
