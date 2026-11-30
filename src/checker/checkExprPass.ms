@@ -3172,6 +3172,45 @@ function ownKeysOfStringMap(ctx: CheckerContext, written: Type, operand: Node, e
 	return own;
 }
 
+function literalMemberBody(literal: Node): Type | null {
+	let t = skipModifier(literal.nodeType);
+	if (t == null) return null;
+	const pointee = t.kind == TypeKind.Union ? unwrapRefNullUnion(t) : null;
+	if (pointee != null) t = pointee;
+	if (isMaybeType(t) && t.typeReturn != null) t = t.typeReturn;
+	t = peelToStructOrUnion(t);
+	if (t != null && t.kind == TypeKind.Union && literal.variantSlot >= 1 && literal.variantSlot <= t.typeChildren.length) t = peelToStructOrUnion(t.typeChildren[literal.variantSlot - 1]);
+	return t != null && t.kind == TypeKind.Struct && t.typeNames != null ? t : null;
+}
+
+// A literal under `satisfies` takes no default for a member it leaves out, so each member the checked literal
+// lacks, an optional one and a class initializer (already pushed into the literal's keys) aside, is refused.
+function refuseOmittedMembers(ctx: CheckerContext, expr: Node): void {
+	let literal = expr;
+	while (literal.kind == NodeKind.HiddenSubConv || literal.kind == NodeKind.HiddenStdConv) literal = (literal.data as HiddenStdConvData).convExpr;
+	if (literal.kind != NodeKind.ObjectLiteral) return;
+	const d = literal.data as ObjectLiteralData;
+	if (hasSpreadOrComputedKey(d.keys)) return;
+	const shape = literalMemberBody(literal);
+	if (shape != null) {
+		const missing = shape.typeNames.filter((name) => !d.keys.includes(name) && (shape.optionalFields == null || !shape.optionalFields.includes(name)));
+		if (missing.length > 0) {
+			const givenTypes: Unowned<Type>[] = [];
+			for (const value of d.properties) givenTypes.push(value.nodeType ?? inferredType());
+			const given = typeDisplayName(createRef(createStruct("", d.keys.slice(), givenTypes, true)));
+			const required = typeDisplayName(shape);
+			const take = ", or annotate the literal to take the default";
+			if (missing.length == 1) {
+				addError(ctx, "Property '" + missing[0] + "' is missing in type '" + given + "' but required in type '" + required + "' — write it" + take, literal.location.line, literal.location.column);
+			} else {
+				const shown = missing.length > 5 ? missing.slice(0, 4).join(", ") + " and " + (missing.length - 4) + " more" : missing.join(", ");
+				addError(ctx, "Type '" + given + "' is missing the following properties from type '" + required + "': " + shown + " — write them" + take, literal.location.line, literal.location.column);
+			}
+		}
+	}
+	for (const value of d.properties) refuseOmittedMembers(ctx, value);
+}
+
 // The relation is into Readonly<T>: satisfies makes no alias of e, so nothing writes e through T.
 function checkSatisfiesExpr(ctx: CheckerContext, node: Node, expectedType: Type | null): void {
 	const d = node.data as SatisfiesExprData;
@@ -3189,6 +3228,7 @@ function checkSatisfiesExpr(ctx: CheckerContext, node: Node, expectedType: Type 
 		clearCheckerState(node);
 		checkExpr(ctx, node, literalShape);
 	}
+	if (resolved && !reportedErrorSince(ctx, operandMark)) refuseOmittedMembers(ctx, node);
 	const own = node.nodeType;
 	const ownTarget = own != null && isMaybeType(target) && target.typeReturn != null && !isMaybeType(own) && own.kind != TypeKind.Null ? target.typeReturn : target;
 	if (resolved && literalShape == null && !reportedErrorSince(ctx, operandMark) && own != null && !isUnresolvedType(own) && own.kind != TypeKind.Error && !isAssignable(own, createReadonlyView(ownTarget))) {

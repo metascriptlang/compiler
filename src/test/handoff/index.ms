@@ -317,4 +317,5 @@ import "./satisfiesFreshLiteralSlot";
 import "./satisfiesRecordTarget";
 import "./satisfiesHeldMembers";
 import "./satisfiesKeptValueCalls";
+import "./satisfiesRefusesOmittedMember";
 import "./outRefUnionArgument";
