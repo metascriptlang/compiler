@@ -602,9 +602,7 @@ static void msHeapInsertBig(msHeapRegion* a, msHeapBig* chunk) {
     a->flBitmap |= (uint32_t)1 << fl;
 }
 
-static void msHeapRemoveBig(msHeapRegion* a, msHeapBig* chunk) {
-    unsigned fl, sl;
-    msHeapMapping(chunk->base.size, &fl, &sl);
+static void msHeapRemoveBigFrom(msHeapRegion* a, msHeapBig* chunk, unsigned fl, unsigned sl) {
     if (chunk->next) chunk->next->prev = chunk->prev;
     if (chunk->prev) chunk->prev->next = chunk->next;
     else a->matrix[fl][sl] = chunk->next;
@@ -615,7 +613,13 @@ static void msHeapRemoveBig(msHeapRegion* a, msHeapBig* chunk) {
     chunk->next = chunk->prev = NULL;
 }
 
-static msHeapBig* msHeapFindBig(msHeapRegion* a, unsigned fl, unsigned sl) {
+static void msHeapRemoveBig(msHeapRegion* a, msHeapBig* chunk) {
+    unsigned fl, sl;
+    msHeapMapping(chunk->base.size, &fl, &sl);
+    msHeapRemoveBigFrom(a, chunk, fl, sl);
+}
+
+static msHeapBig* msHeapFindBig(msHeapRegion* a, unsigned fl, unsigned sl, unsigned* foundFl, unsigned* foundSl) {
     uint32_t bits = a->slBitmap[fl] & (UINT32_MAX << sl);
     if (!bits) {
         bits = a->flBitmap & (UINT32_MAX << (fl + 1));
@@ -623,7 +627,9 @@ static msHeapBig* msHeapFindBig(msHeapRegion* a, unsigned fl, unsigned sl) {
         fl = msHeapLsBit(bits);
         bits = a->slBitmap[fl];
     }
-    return a->matrix[fl][msHeapLsBit(bits)];
+    *foundFl = fl;
+    *foundSl = msHeapLsBit(bits);
+    return a->matrix[fl][*foundSl];
 }
 
 static void msHeapUpdateNext(msHeapRegion* a, msHeapBig* chunk) {
@@ -792,10 +798,11 @@ static msHeapBig* msHeapGetBigShelving(msHeapRegion* a, size_t size, size_t turn
     unsigned fl, sl;
     msHeapReturnOld(a, turnMost);
     size = msHeapSearchMapping(size, &fl, &sl);
-    msHeapBig* chunk = msHeapFindBig(a, fl, sl);
-    if (!chunk && msHeapReleaseEmpty(a, releaseMost)) chunk = msHeapFindBig(a, fl, sl);
+    unsigned foundFl, foundSl;
+    msHeapBig* chunk = msHeapFindBig(a, fl, sl, &foundFl, &foundSl);
+    if (!chunk && msHeapReleaseEmpty(a, releaseMost)) chunk = msHeapFindBig(a, fl, sl, &foundFl, &foundSl);
     if (chunk) {
-        msHeapRemoveBig(a, chunk);
+        msHeapRemoveBigFrom(a, chunk, foundFl, foundSl);
         msHeapRearm(a, chunk, size);
     } else {
         size_t request = MS_HEAP_MIN_PAGES * (size_t)MS_HEAP_PAGE_SIZE;
