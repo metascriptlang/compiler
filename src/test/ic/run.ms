@@ -335,10 +335,6 @@ function emittedDiffers(warmDir: string, coldDir: string): boolean {
 
 function runCase(name: string, steps: IcStep[], verify: boolean): CaseFailure {
 	const fail = new CaseFailure();
-	if (carriesStepEnv(steps)) {
-		console.log(`     ${name}: carries env steps, replayed by segments and lowered only`);
-		return fail;
-	}
 	const dir = `${TMP}/${name.replace(".txt", "")}`;
 	removeAll(dir);
 	const work = `${dir}/work`;
@@ -1315,8 +1311,14 @@ if (only.length > 0 && checks != only.length) {
 }
 let failed = 0;
 let expected = 0;
+let skipped = 0;
 for (const name of names) {
 	const c = parseCase(`${CASES}/${name}`);
+	if (carriesStepEnv(c.steps)) {
+		skipped += 1;
+		console.log(`skip ${name.replace(".txt", "")}: carries env steps, replayed by segments and lowered only`);
+		continue;
+	}
 	const result = runCase(name, c.steps, c.verify);
 	const reasons = result.reasons;
 	const tag = name.replace(".txt", "");
@@ -1390,5 +1392,5 @@ if (loweredSelected) {
 		for (const r of reasons) console.log(`FAIL ${LOWERED_CHECK}: ${r}`);
 	}
 }
-console.log(`ic: ${checks - failed - expected} passed, ${expected} expected red, ${failed} failed`);
+console.log(`ic: ${checks - failed - expected - skipped} passed, ${expected} expected red, ${skipped} skipped, ${failed} failed`);
 if (failed > 0) exit(1);
