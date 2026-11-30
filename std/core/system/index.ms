@@ -763,11 +763,18 @@ extern function msAtomicRefArraySplice3(arr: Ptr<void>, start: int64, deleteCoun
 @compilerFunc
 extern function msAcyclicRefArraySplice3(arr: Ptr<void>, start: int64, deleteCount: int64, item: Ptr<void>): void;
 
-@compilerFunc
-extern function msSliceLen(start: int64, end: int64, len: int64): int64;
+extern function msRaiseSliceError(start: int64, end: int64, len: int64): never;
 
-@compilerFunc
-extern function msSliceLenUnchecked(start: int64, end: int64, len: int64): int64;
+@compilerFunc @inline @checks(false)
+function msSliceLen(start: int64, end: int64, len: int64): int64 {
+	if (end != start && (start < 0 || end < start || end > len)) msRaiseSliceError(start, end, len);
+	return end - start;
+}
+
+@compilerFunc @inline @checks(false)
+function msSliceLenUnchecked(start: int64, end: int64, len: int64): int64 {
+	return end - start;
+}
 
 @compilerFunc
 extern function msClosureCopy(c: () => void): void;
@@ -818,43 +825,154 @@ function msSetHashWord(acc: int64, word: uint32): int64 {
 @compilerFunc
 extern function msToInt32(x: float64): int32;
 
-@compilerFunc
-extern function msCheckRangeI8(v: float64, lo: int64, hi: int64): int8;
+extern function msRaiseIndexNotInteger(v: float64): never;
 
-@compilerFunc
-extern function msCheckRangeU8(v: float64, lo: int64, hi: int64): uint8;
+@compilerFunc @inline @checks(false)
+function msCheckRangeI64(v: float64): int64 {
+	if (!(v >= -9223372036854775808.0 && v < 9223372036854775808.0)) msRaiseRangeErrorF(v, -9223372036854775807 - 1, 9223372036854775807);
+	return v as int64;
+}
 
-@compilerFunc
-extern function msCheckRangeI16(v: float64, lo: int64, hi: int64): int16;
+@compilerFunc @inline @checks(false)
+function msCheckIndexI64(v: float64): int64 {
+	const i = msCheckRangeI64(v);
+	if ((i as float64) != v) msRaiseIndexNotInteger(v);
+	return i;
+}
 
-@compilerFunc
-extern function msCheckRangeU16(v: float64, lo: int64, hi: int64): uint16;
+@compilerFunc @inline @checks(false)
+function msCheckRangeExactI8(v: int64, lo: int64, hi: int64): int8 {
+	if (v < lo || v > hi) msRaiseRangeErrorF(v as float64, lo, hi);
+	return v as int8;
+}
 
-@compilerFunc
-extern function msCheckRangeI32(v: float64, lo: int64, hi: int64): int32;
+@compilerFunc @inline @checks(false)
+function msCheckRangeExactU8(v: int64, lo: int64, hi: int64): uint8 {
+	if (v < lo || v > hi) msRaiseRangeErrorF(v as float64, lo, hi);
+	return v as uint8;
+}
 
-@compilerFunc
-extern function msCheckRangeU32(v: float64, lo: int64, hi: int64): uint32;
+@compilerFunc @inline @checks(false)
+function msCheckRangeExactI16(v: int64, lo: int64, hi: int64): int16 {
+	if (v < lo || v > hi) msRaiseRangeErrorF(v as float64, lo, hi);
+	return v as int16;
+}
 
-@compilerFunc
-extern function msCheckRangeI64(v: float64): int64;
-
-@compilerFunc
-extern function msCheckIndexI64(v: float64): int64;
-
-@compilerFunc
-extern function msCheckRangeExactI8(v: int64, lo: int64, hi: int64): int8;
-
-@compilerFunc
-extern function msCheckRangeExactU8(v: int64, lo: int64, hi: int64): uint8;
-
-@compilerFunc
-extern function msCheckRangeExactI16(v: int64, lo: int64, hi: int64): int16;
-
-@compilerFunc
-extern function msCheckRangeExactU16(v: int64, lo: int64, hi: int64): uint16;
+@compilerFunc @inline @checks(false)
+function msCheckRangeExactU16(v: int64, lo: int64, hi: int64): uint16 {
+	if (v < lo || v > hi) msRaiseRangeErrorF(v as float64, lo, hi);
+	return v as uint16;
+}
 
 extern function msRaiseRangeErrorF(v: float64, lo: int64, hi: int64): never;
+
+@compilerFunc @inline @checks(false)
+function msCheckRangeI8(v: float64, lo: int64, hi: int64): int8 {
+	if (!(v > (lo as float64) - 1.0 && v < (hi as float64) + 1.0)) msRaiseRangeErrorF(v, lo, hi);
+	return v as int8;
+}
+
+@compilerFunc @inline @checks(false)
+function msCheckRangeIntI8(v: int64, lo: int64, hi: int64): int8 {
+	if (v < lo || v > hi) msRaiseRangeError(v, lo, hi);
+	return v as int8;
+}
+
+@compilerFunc @inline @checks(false)
+function msCheckRangeUintI8(v: uint64, lo: int64, hi: int64): int8 {
+	if (hi < 0 || v > (hi as uint64) || (lo > 0 && v < (lo as uint64))) msRaiseRangeErrorU64(v, lo, hi);
+	return v as int8;
+}
+
+@compilerFunc @inline @checks(false)
+function msCheckRangeU8(v: float64, lo: int64, hi: int64): uint8 {
+	if (!(v > (lo as float64) - 1.0 && v < (hi as float64) + 1.0)) msRaiseRangeErrorF(v, lo, hi);
+	return v as uint8;
+}
+
+@compilerFunc @inline @checks(false)
+function msCheckRangeIntU8(v: int64, lo: int64, hi: int64): uint8 {
+	if (v < lo || v > hi) msRaiseRangeError(v, lo, hi);
+	return v as uint8;
+}
+
+@compilerFunc @inline @checks(false)
+function msCheckRangeUintU8(v: uint64, lo: int64, hi: int64): uint8 {
+	if (hi < 0 || v > (hi as uint64) || (lo > 0 && v < (lo as uint64))) msRaiseRangeErrorU64(v, lo, hi);
+	return v as uint8;
+}
+
+@compilerFunc @inline @checks(false)
+function msCheckRangeI16(v: float64, lo: int64, hi: int64): int16 {
+	if (!(v > (lo as float64) - 1.0 && v < (hi as float64) + 1.0)) msRaiseRangeErrorF(v, lo, hi);
+	return v as int16;
+}
+
+@compilerFunc @inline @checks(false)
+function msCheckRangeIntI16(v: int64, lo: int64, hi: int64): int16 {
+	if (v < lo || v > hi) msRaiseRangeError(v, lo, hi);
+	return v as int16;
+}
+
+@compilerFunc @inline @checks(false)
+function msCheckRangeUintI16(v: uint64, lo: int64, hi: int64): int16 {
+	if (hi < 0 || v > (hi as uint64) || (lo > 0 && v < (lo as uint64))) msRaiseRangeErrorU64(v, lo, hi);
+	return v as int16;
+}
+
+@compilerFunc @inline @checks(false)
+function msCheckRangeU16(v: float64, lo: int64, hi: int64): uint16 {
+	if (!(v > (lo as float64) - 1.0 && v < (hi as float64) + 1.0)) msRaiseRangeErrorF(v, lo, hi);
+	return v as uint16;
+}
+
+@compilerFunc @inline @checks(false)
+function msCheckRangeIntU16(v: int64, lo: int64, hi: int64): uint16 {
+	if (v < lo || v > hi) msRaiseRangeError(v, lo, hi);
+	return v as uint16;
+}
+
+@compilerFunc @inline @checks(false)
+function msCheckRangeUintU16(v: uint64, lo: int64, hi: int64): uint16 {
+	if (hi < 0 || v > (hi as uint64) || (lo > 0 && v < (lo as uint64))) msRaiseRangeErrorU64(v, lo, hi);
+	return v as uint16;
+}
+
+@compilerFunc @inline @checks(false)
+function msCheckRangeI32(v: float64, lo: int64, hi: int64): int32 {
+	if (!(v > (lo as float64) - 1.0 && v < (hi as float64) + 1.0)) msRaiseRangeErrorF(v, lo, hi);
+	return v as int32;
+}
+
+@compilerFunc @inline @checks(false)
+function msCheckRangeIntI32(v: int64, lo: int64, hi: int64): int32 {
+	if (v < lo || v > hi) msRaiseRangeError(v, lo, hi);
+	return v as int32;
+}
+
+@compilerFunc @inline @checks(false)
+function msCheckRangeUintI32(v: uint64, lo: int64, hi: int64): int32 {
+	if (hi < 0 || v > (hi as uint64) || (lo > 0 && v < (lo as uint64))) msRaiseRangeErrorU64(v, lo, hi);
+	return v as int32;
+}
+
+@compilerFunc @inline @checks(false)
+function msCheckRangeU32(v: float64, lo: int64, hi: int64): uint32 {
+	if (!(v > (lo as float64) - 1.0 && v < (hi as float64) + 1.0)) msRaiseRangeErrorF(v, lo, hi);
+	return v as uint32;
+}
+
+@compilerFunc @inline @checks(false)
+function msCheckRangeIntU32(v: int64, lo: int64, hi: int64): uint32 {
+	if (v < lo || v > hi) msRaiseRangeError(v, lo, hi);
+	return v as uint32;
+}
+
+@compilerFunc @inline @checks(false)
+function msCheckRangeUintU32(v: uint64, lo: int64, hi: int64): uint32 {
+	if (hi < 0 || v > (hi as uint64) || (lo > 0 && v < (lo as uint64))) msRaiseRangeErrorU64(v, lo, hi);
+	return v as uint32;
+}
 
 @compilerFunc @inline @checks(false)
 function msCheckRangeExactI32(v: int64, lo: int64, hi: int64): int32 {
@@ -862,22 +980,40 @@ function msCheckRangeExactI32(v: int64, lo: int64, hi: int64): int32 {
 	return v as int32;
 }
 
-@compilerFunc
-extern function msCheckRangeExactU32(v: int64, lo: int64, hi: int64): uint32;
+@compilerFunc @inline @checks(false)
+function msCheckRangeExactU32(v: int64, lo: int64, hi: int64): uint32 {
+	if (v < lo || v > hi) msRaiseRangeErrorF(v as float64, lo, hi);
+	return v as uint32;
+}
 
-@compilerFunc
-extern function msExactI64(v: int64): int64;
+@compilerFunc @inline @checks(false)
+function msExactI64(v: int64): int64 {
+	return v > -9007199254740992 && v < 9007199254740992 ? v : msCheckRangeI64(v as float64);
+}
 
-@compilerFunc
-extern function msExactI64Unchecked(v: int64): int64;
+@compilerFunc @inline @checks(false)
+function msExactI64Unchecked(v: int64): int64 {
+	return v > -9007199254740992 && v < 9007199254740992 ? v : (v as float64) as int64;
+}
 
-@compilerFunc
-extern function msCheckRangeI64FromU64(v: uint64): int64;
+extern function msRaiseRangeErrorU64(v: uint64, lo: int64, hi: int64): never;
+
+@compilerFunc @inline @checks(false)
+function msCheckRangeI64FromU64(v: uint64): int64 {
+	if (v > 9223372036854775807) msRaiseRangeErrorU64(v, -9223372036854775807 - 1, 9223372036854775807);
+	return v as int64;
+}
+
 @compilerFunc
 extern function msCheckRangeI32FromU64(v: uint64, lo: int64, hi: int64): int32;
 
-@compilerFunc
-extern function msCheckRangeU64(v: float64): uint64;
+extern function msRaiseRangeErrorFToU64(v: float64): never;
+
+@compilerFunc @inline @checks(false)
+function msCheckRangeU64(v: float64): uint64 {
+	if (!(v > -1.0 && v < 18446744073709551616.0)) msRaiseRangeErrorFToU64(v);
+	return v as uint64;
+}
 
 @compilerFunc
 extern function msDivI32(a: int32, b: int32): int32;

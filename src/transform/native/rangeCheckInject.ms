@@ -127,6 +127,13 @@ function exactCheckName(fnName: string): string {
 	};
 }
 
+// One helper per source kind, as the reference has chckRangeF, chckRange64 and chckRangeU: the dest names the
+// float source's helper, and a signed or unsigned-64 source takes the Int or Uint spelling of the same dest.
+function sourceKindedCheck(fnName: string, src: Type | null): string {
+	if (isInt64Check(fnName) || exactCheckName(fnName) == "" || isFloatSource(src)) return fnName;
+	return (isUint64Source(src) ? "msCheckRangeUint" : "msCheckRangeInt") + fnName.slice("msCheckRange".length);
+}
+
 export function injectRaiserRangeChecks(program: Node, ctx: TransformContext): Node {
 	walkNode(program, (n: Node): Node => {
 		const conv = n.kind == NodeKind.ArrayAccess && ctx.rangeChecks ? indexConvOf(n) : null;
@@ -304,7 +311,7 @@ function checkedConv(
 		return exact;
 	}
 	if (twin != null && dest.kind != TypeKind.Enum && exactCheckName(fnName) != "") return makeRangeCheckFor(exactCheckName(fnName), makeIdentResolved(twin, node.location), dest, node.location);
-	const call = makeRangeCheckFor(fnName, expr, dest, node.location);
+	const call = makeRangeCheckFor(sourceKindedCheck(fnName, src), expr, dest, node.location);
 	if (isInt64Check(fnName)) call.nodeType = dest;
 	return call;
 }
@@ -313,7 +320,7 @@ function checkedEnumSource(ctx: TransformContext, expr: Node, dest: Type, untype
 	const fnName = rangeCheckHelper(expr.nodeType, dest, ctx.rangeChecks);
 	if (fnName == "") return expr;
 	const fromU64 = untypedBridge && isUint64Source(expr.nodeType);
-	const call = makeRangeCheckFor(fromU64 ? "msCheckRangeI32FromU64" : fnName, expr, dest, expr.location);
+	const call = makeRangeCheckFor(fromU64 ? "msCheckRangeI32FromU64" : sourceKindedCheck(fnName, expr.nodeType), expr, dest, expr.location);
 	call.nodeType = createPrimitive(TypeKind.Int32);
 	return call;
 }

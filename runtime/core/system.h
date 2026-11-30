@@ -727,7 +727,6 @@ __attribute__((import_module("env"), import_name("msb_fn_free"))) void msb_fn_fr
 	__vm; \
 })
 
-#include "runtime/core/checks.h"
 _Noreturn void msRaiseDivByZero(void);
 _Noreturn void msRaiseOverflow(void);
 #include "runtime/core/checkedArith.h"

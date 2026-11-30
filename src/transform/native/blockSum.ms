@@ -271,7 +271,7 @@ function stickyName(n: Node): string {
 	}
 	if (name == "msExactI64") return "msStickyExactI64";
 	for (const w of ["I8", "U8", "I16", "U16", "I32", "U32"]) {
-		if ((name == `msCheckRange${w}` && isIntegral(d.arguments[0].nodeType) && !isUint64(d.arguments[0].nodeType)) || name == `msCheckRangeExact${w}`) return `msStickyRange${w}`;
+		if (name == `msCheckRangeInt${w}` || name == `msCheckRangeExact${w}`) return `msStickyRange${w}`;
 	}
 	return "";
 }

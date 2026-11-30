@@ -736,7 +736,6 @@ _Noreturn static inline void msRaiseRangeErrorFToU64(double val) {
     __mv; \
 })
 
-#include "runtime/core/checks.h"
 
 _Noreturn static inline void msRaiseDivByZero(void) { __builtin_trap(); }
 _Noreturn static inline void msRaiseOverflow(void) { __builtin_trap(); }
