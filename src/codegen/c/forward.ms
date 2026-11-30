@@ -67,8 +67,9 @@ function definingModule(facts: Readonly<CEmissionFacts>, cName: string, routine:
 function refuseUnboundImageName(g: CGen, cName: string, routine: Readonly<Symbol | null>): void {
 	if (routine == null) return;
 	const facts = g.emissionFacts;
-	const owner = definingModule(facts, cName, routine);
-	if (g.readsOn) noteEmitRead(g, "", "owner", cName, owner == g.modulePath ? "self" : owner);
+	const held = facts.genericOwners.readonlyGet(cName);
+	const owner = held ?? routine.modulePath;
+	if (g.readsOn) noteEmitRead(g, "", "owner", cName, facts.hcrModules.size > 0 ? (owner == g.modulePath ? "self" : owner) : held != null ? (held == g.modulePath ? "self" : "other") : owner == g.modulePath ? "own" : "foreign");
 	const image = owner == g.modulePath ? null : facts.hcrModules.readonlyGet(owner);
 	if (image == null || facts.hcrBoundNames.has(hcrBoundKey(g.modulePath, cName))) return;
 	addCGenError(g, `internal: HCR module '${g.modulePath}' names '${cName}' of the reloadable image '${image}' with no binding to it`, 0, 0);

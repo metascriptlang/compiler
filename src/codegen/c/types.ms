@@ -334,6 +334,18 @@ function attachedOpName(op: AttachedOp): string {
 	};
 }
 
+export function opKeyOfTypeKey(typeKey: string, op: AttachedOp): string {
+	return attachedOpName(op) + "|" + typeKey;
+}
+
+const ATTACHED_OPS: AttachedOp[] = [AttachedOp.AttachedWasMoved, AttachedOp.AttachedDestructor, AttachedOp.AttachedAsgn, AttachedOp.AttachedDup, AttachedOp.AttachedSink, AttachedOp.AttachedTrace, AttachedOp.AttachedEq, AttachedOp.AttachedLt, AttachedOp.AttachedLe, AttachedOp.AttachedToString, AttachedOp.AttachedCustody, AttachedOp.AttachedFinalize, AttachedOp.AttachedRelease, AttachedOp.AttachedReach];
+
+// Whether a hook-op key is the whole key of an op (`destroy|T`) rather than the key of a type.
+export function isOpKeyText(key: string): boolean {
+	for (const op of ATTACHED_OPS) if (key.startsWith(attachedOpName(op) + "|")) return true;
+	return false;
+}
+
 export function arrayOpElement(elem: Type | null): Type | null;
 export function arrayOpElement(elem: Readonly<Type | null>): Readonly<Type | null>;
 export function arrayOpElement(elem: Readonly<Type | null>): Readonly<Type | null> {
@@ -968,22 +980,28 @@ export function anonUnionCName(t: Readonly<Type>): string {
 }
 
 export function emitSymKey(g: CGen, sym: Readonly<Symbol> | null): string {
+	return emitSymKeyIn(g.emissionFacts.moduleNameRoots!, sym);
+}
+
+export function emitSymKeyIn(roots: Readonly<ModuleNameRoots>, sym: Readonly<Symbol> | null): string {
 	if (sym == null) return "-";
-	if (hasSymbolKey(sym)) return symbolKeyIn(g.emissionFacts.moduleNameRoots!, sym);
-	return `L:${sym.symbolKind as number}:${sym.name}:${sym.disamb}:${sym.symFlags.toItems().join(",")}:${sym.symbolType == null ? "-" : typeKeyIn(g.emissionFacts.moduleNameRoots!, sym.symbolType)}`;
+	if (hasSymbolKey(sym)) return symbolKeyIn(roots, sym);
+	return `L:${sym.symbolKind as number}:${sym.name}:${sym.disamb}:${sym.symFlags.toItems().join(",")}:${sym.symbolType == null ? "-" : typeKeyIn(roots, sym.symbolType)}`;
 }
 
 // The facts of a symbol another module declares that its uses read (a local of an @inline body copied into several modules is no fact of another module, and emission writes its native name while other modules copy the same body): the bits the analysis wrote on it, its native and export names, its flags, its type and its constructor routine.
+export function symReadDigest(roots: Readonly<ModuleNameRoots>, sym: Readonly<Symbol>): string {
+	const cName = sym.symbolKind == SymbolKind.Function ? mangledFunctionName(roots, sym, sym.name, sym.overloadIdx) : "";
+	return `${cName}|${sym.mutatedParams}|${sym.nativeName}|${sym.exportName}|${sym.symFlags.toItems().join(",")}|${sym.symbolType == null ? "-" : typeKeyIn(roots, sym.symbolType)}|${sym.ctorRoutine == null ? "-" : emitSymKeyIn(roots, sym.ctorRoutine)}`;
+}
+
 export function noteEmitSym(g: CGen, sym: Readonly<Symbol> | null): void {
 	if (!g.readsOn || sym == null || !hasSymbolKey(sym)) return;
-	const cName = sym.symbolKind == SymbolKind.Function ? mangledFunctionName(g.emissionFacts.moduleNameRoots!, sym, sym.name, sym.overloadIdx) : "";
-	noteEmitRead(g, sym.modulePath, "sym", emitSymKey(g, sym), `${cName}|${sym.mutatedParams}|${sym.nativeName}|${sym.exportName}|${sym.symFlags.toItems().join(",")}|${sym.symbolType == null ? "-" : typeKeyIn(g.emissionFacts.moduleNameRoots!, sym.symbolType)}|${sym.ctorRoutine == null ? "-" : emitSymKey(g, sym.ctorRoutine)}`);
+	noteEmitRead(g, sym.modulePath, "sym", emitSymKey(g, sym), symReadDigest(g.emissionFacts.moduleNameRoots!, sym));
 }
 
 // The member names and the field types or member values of a type that this module's text spells out, read from the module that declares it (a type with no declaring symbol is read from the program): a field's C type and an enum member's `#define` come from the type, and the type's key names neither.
-export function noteEmitShape(g: CGen, t: Readonly<Type>, key: string): void {
-	if (!g.readsOn) return;
-	const roots = g.emissionFacts.moduleNameRoots!;
+export function shapeReadDigest(roots: Readonly<ModuleNameRoots>, t: Readonly<Type>): string {
 	const parts: string[] = [];
 	for (let i = 0; i < t.typeNames.length; i += 1) {
 		const child = i < t.typeChildren.length ? t.typeChildren[i] : null;
@@ -999,7 +1017,12 @@ export function noteEmitShape(g: CGen, t: Readonly<Type>, key: string): void {
 			parts.push(`{${fields.join(",")}}`);
 		}
 	}
-	noteEmitRead(g, t.sym == null ? "" : t.sym.modulePath, "shape", key, parts.join(","));
+	return parts.join(",");
+}
+
+export function noteEmitShape(g: CGen, t: Readonly<Type>, key: string): void {
+	if (!g.readsOn) return;
+	noteEmitRead(g, t.sym == null ? "" : t.sym.modulePath, "shape", key, shapeReadDigest(g.emissionFacts.moduleNameRoots!, t));
 }
 
 export function typeKeyIn(roots: Readonly<ModuleNameRoots>, t: Readonly<Type | null>): string {
@@ -1780,9 +1803,13 @@ export function emitOwnedTypeInfos(g: CGen, facts: Readonly<CEmissionFacts>): vo
 	emitCellTypeInfos(g, facts, isHcrImageModule(g, g.modulePath));
 }
 
+export function typeInfoDemandDigest(roots: Readonly<ModuleNameRoots>, modulePath: string, info: Readonly<CTypeInfoDemand>): string {
+	return `${info.kind as number}|${info.owner == modulePath ? "self" : "other"}|${info.cName}|${info.baseKey}|${typeKeyIn(roots, info.subject)}|${emitSymKeyIn(roots, info.destroy)},${emitSymKeyIn(roots, info.trace)},${emitSymKeyIn(roots, info.custody)},${emitSymKeyIn(roots, info.finalize)},${emitSymKeyIn(roots, info.release)},${emitSymKeyIn(roots, info.reach)}`;
+}
+
 function noteTypeInfoDemand(g: CGen, info: Readonly<CTypeInfoDemand>): void {
 	if (!g.readsOn) return;
-	noteEmitRead(g, "", "typeInfoDemand", info.key, `${info.kind as number}|${info.owner == g.modulePath ? "self" : "other"}|${info.cName}|${info.baseKey}|${typeKeyIn(g.emissionFacts.moduleNameRoots!, info.subject)}|${emitSymKey(g, info.destroy)},${emitSymKey(g, info.trace)},${emitSymKey(g, info.custody)},${emitSymKey(g, info.finalize)},${emitSymKey(g, info.release)},${emitSymKey(g, info.reach)}`);
+	noteEmitRead(g, "", "typeInfoDemand", info.key, typeInfoDemandDigest(g.emissionFacts.moduleNameRoots!, g.modulePath, info));
 }
 
 function typeInfoFields(g: CGen, facts: Readonly<CEmissionFacts>, info: Readonly<CTypeInfoDemand>, viaRegistry: boolean): string {
