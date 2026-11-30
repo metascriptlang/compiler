@@ -10,6 +10,7 @@ import {
 	createDefineTable,
 	applyDefineSwitch,
 	initDefines,
+	cpuPointerBytes,
 	defineSymbol,
 	applyConfigDefines,
 	seedProjectDir,
@@ -132,20 +133,6 @@ export interface CliOptions {
 }
 
 // -- Argument parsing --
-
-function cpuPointerBytes(cpu: string): int32 {
-	if (cpu == "amd64" || cpu == "x86_64" || cpu == "arm64" || cpu == "aarch64"
-			|| cpu == "riscv64" || cpu == "mips64" || cpu == "mips64el"
-			|| cpu == "powerpc64" || cpu == "powerpc64el" || cpu == "sparc64"
-			|| cpu == "s390x" || cpu == "ia64" || cpu == "alpha" || cpu == "e2k"
-			|| cpu == "loongarch64") return 8;
-	if (cpu == "i386" || cpu == "386" || cpu == "arm" || cpu == "wasm32"
-			|| cpu == "riscv32" || cpu == "mips" || cpu == "mipsel"
-			|| cpu == "powerpc" || cpu == "sparc" || cpu == "hppa"
-			|| cpu == "m68k" || cpu == "esp") return 4;
-	if (cpu == "avr" || cpu == "msp430") return 2;
-	return 0;
-}
 
 function cpuFloatBytes(cpu: string): int32 {
 	if (cpu == "avr" || cpu == "msp430") return 4;

@@ -1,12 +1,12 @@
 // std/ffi/cTypes declares size_t and uintptr_t over the base of the target's pointer width, so
-// sizeof folds to what the C type is there.
+// sizeof folds to what the C type is there, and `cpu32` / `cpu64` name the width.
 
 import { compileProjectToCWithStd, MapEntry } from "../helpers";
 import { setParserDefines, resetParserDefines } from "../../parser/context";
 import { createDefineTable, applyDefineSwitch } from "../../compiler/defines";
 
 const MAIN = "/proj/main.ms";
-const USE = "import { CSize, UIntPtr } from \"std/ffi/cTypes\";\nlet n: CSize = 3;\nconsole.log(sizeof(CSize), sizeof(UIntPtr), n);\n";
+const USE = "import { CSize, UIntPtr } from \"std/ffi/cTypes\";\nlet n: CSize = 3;\nconsole.log(sizeof(CSize), sizeof(UIntPtr), n);\nwhen (cpu32) {\n\tconsole.log(\"flag32\");\n}\nwhen (cpu64) {\n\tconsole.log(\"flag64\");\n}\n";
 
 function compileOn(os: string, cpu: string): string {
 	const t = createDefineTable();
@@ -28,5 +28,7 @@ test "pointerSizedCTypes: size_t and uintptr_t are 4 bytes on wasm32 and arm and
 		assert c.contains("size_t n__"), c;
 		assert c.contains(`msIntToString(${bytes})`), cpu + ": " + c;
 		assert !c.contains(`msIntToString(${bytes == "4" ? "8" : "4"})`), cpu;
+		assert c.contains(bytes == "4" ? "flag32" : "flag64"), cpu;
+		assert !c.contains(bytes == "4" ? "flag64" : "flag32"), cpu;
 	}
 }

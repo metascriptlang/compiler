@@ -60,6 +60,20 @@ export function definedValue(t: DefineTable, name: string): string {
 	return v != null ? v : "";
 }
 
+export function cpuPointerBytes(cpu: string): int32 {
+	if (cpu == "amd64" || cpu == "x86_64" || cpu == "arm64" || cpu == "aarch64"
+			|| cpu == "riscv64" || cpu == "mips64" || cpu == "mips64el"
+			|| cpu == "powerpc64" || cpu == "powerpc64el" || cpu == "sparc64"
+			|| cpu == "s390x" || cpu == "ia64" || cpu == "alpha" || cpu == "e2k"
+			|| cpu == "loongarch64") return 8;
+	if (cpu == "i386" || cpu == "386" || cpu == "arm" || cpu == "wasm32"
+			|| cpu == "riscv32" || cpu == "mips" || cpu == "mipsel"
+			|| cpu == "powerpc" || cpu == "sparc" || cpu == "hppa"
+			|| cpu == "m68k" || cpu == "esp") return 4;
+	if (cpu == "avr" || cpu == "msp430") return 2;
+	return 0;
+}
+
 // Tiered lookup, shape of options.nim:634-684: stored symbols first, then the
 // computed OS-family aliases. An unknown symbol is FALSE, never an error
 // (options.nim:684) — the open-world price both Nim and Haxe accept, answered by
@@ -72,6 +86,8 @@ export function isDefined(t: DefineTable, name: string): boolean {
 		"posix" | "unix" => os == "linux" || os == "macos" || os == "ios"
 			|| os == "android" || os == "freebsd",
 		"bsd" => os == "freebsd",
+		"cpu32" => cpuPointerBytes(definedValue(t, "cpu")) == 4,
+		"cpu64" => cpuPointerBytes(definedValue(t, "cpu")) == 8,
 		_ => false,
 	};
 }
@@ -112,7 +128,7 @@ export function seedProjectDir(t: DefineTable, dir: string): void {
 
 // A name msc answers from its own options, on this build or another: a project define of it would
 // turn `when solana` or `os == …` into a lie about the build.
-const OPTION_NAMES = ["msc", "backend", "os", "cpu", "mm", "mode", "hcr", "projectDir", "posix", "unix", "bsd",
+const OPTION_NAMES = ["msc", "backend", "os", "cpu", "mm", "mode", "hcr", "projectDir", "posix", "unix", "bsd", "cpu32", "cpu64",
 	"c", "js", "raiser", "debug", "release", "danger", "drc", "none", "manual",
 	"bare", "solana", "wasm", "emcc", "linux", "macos", "windows", "darwin", "freebsd", "ios", "android"];
 
@@ -314,4 +330,16 @@ test "a project define of a name msc answers is refused whole" {
 	assert !isDefined(t, "programId");
 	assert applyConfigDefines(t, ["arm64"], ["true"]) == "arm64";
 	assert applyConfigDefines(t, ["os"], ["linux"]) == "os";
+}
+
+test "cpu32 and cpu64 follow the target cpu's pointer width" {
+	const t = createDefineTable();
+	initDefines(t, "c", "emcc", "wasm32", "drc", 0);
+	assert isDefined(t, "cpu32") && !isDefined(t, "cpu64");
+	const u = createDefineTable();
+	initDefines(u, "c", "linux", "amd64", "drc", 0);
+	assert isDefined(u, "cpu64") && !isDefined(u, "cpu32");
+	const v = createDefineTable();
+	applyDefineSwitch(v, "-d:cpu=arm");
+	assert isDefined(v, "cpu32");
 }
