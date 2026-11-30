@@ -133,5 +133,7 @@ test "C: the runtime's fatal stops and error-state routines are MetaScript and k
 	const names = ["msRaiseOutOfMemory", "msRaiseOverflow", "msRaiseIndexError", "msRaiseRangeError", "msRaiseDestroyKeptSelf", "msRaiseUnownedDead", "msRaiseUnownedOverflow", "msRaiseCellTooLarge", "msRaiseAlignTooLarge", "msRaiseAlignUnrecorded", "msRaiseOwnedCycle"];
 	for (const name of names) assert raise.contains(`_Noreturn void ${name}(`), name + "\n" + raise;
 	assert exceptions.contains("__attribute__((cold, noinline)) void msSetCurrentException("), exceptions;
+	assert exceptions.contains("const msTypeInfo msErrorTypeInfo = {"), exceptions;
+	assert exceptions.contains("msError* msMakeError(msString message"), exceptions;
 	for (const name of ["msReportUnhandledError", "msTestErrorFlag", "msRaiseAwaitedError"]) assert exceptions.contains(`void ${name}(`), name + "\n" + exceptions;
 }

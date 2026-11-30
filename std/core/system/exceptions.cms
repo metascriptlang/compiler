@@ -8,11 +8,21 @@ when (!manual && !solana) {
 	extern function cFputs(text: cstring, file: Ptr<FILE>): int32 from "fputs";
 	extern function cFputc(c: int32, file: Ptr<FILE>): int32 from "fputc";
 	extern function msStrLen(s: string): int64;
-	extern function msMakeError(message: string): Ptr<msError>;
 	extern struct msException;
 	extern struct msError {
 		message: string;
+		name: string;
 	}
+	extern struct msTypeInfo {
+		name: cstring;
+		isCyclic: boolean;
+		traceFn: CFunction<(visited: Ptr<void>, context: Ptr<void>) => void> | null;
+		destroyFn: CFunction<(p: Ptr<void>) => void> | null;
+		flags: uint8;
+	}
+	extern function msStringDecref(s: string): void;
+	extern function msAllocTyped(size: uint64, ref type: msTypeInfo): Ptr<msError>;
+	extern let errorTypeInfoSlot: msTypeInfo from "msErrorTypeInfo";
 	extern let msModuleEvalDepth: int32;
 	@threadLocal extern let msErrPayload: Ptr<msException> | null;
 
@@ -74,10 +84,27 @@ when (!manual && !solana) {
 
 	@exportName("msRaiseAwaitedError")
 	function raiseAwaitedError(err: Ptr<void> | null): void {
-		const e: Ptr<msException> | null = err != null ? (err as Ptr<msException>) : (msMakeError("noproc") as Ptr<msException>);
+		const e: Ptr<msException> | null = err != null ? (err as Ptr<msException>) : (makeError("noproc") as Ptr<msException>);
 		setCurrentException(e);
 		msErr = true;
 		msErrPayload = msCurrException;
+	}
+
+	function errorDestroy(p: Ptr<void>): void {
+		const e = p as Ptr<msError>;
+		msStringDecref(e.message);
+		msStringDecref(e.name);
+	}
+
+	@exportName("msErrorTypeInfo")
+	const errorTypeInfo: msTypeInfo = { name: "Error", isCyclic: false, traceFn: null, destroyFn: errorDestroy, flags: 0 };
+
+	@exportName("msMakeError")
+	function makeError(sink message: string): Ptr<msError> {
+		const e = msAllocTyped(sizeof(msError) as uint64, errorTypeInfoSlot);
+		e.message = message;
+		e.name = "Error";
+		return e;
 	}
 
 }
