@@ -1,4 +1,4 @@
-import { compileProjectToC, MapEntry } from "../helpers";
+import { compileToC, compileProjectToC, MapEntry } from "../helpers";
 import { setParserDefines, resetParserDefines } from "../../parser/context";
 import { createDefineTable, applyDefineSwitch } from "../../compiler/defines";
 
@@ -224,4 +224,15 @@ test "C: a closure binding into a CFunction<F> binding is refused" {
 	const c = compileC(CFN + "const c: (n: int32) => int32 = twice;\nconst u: Unary = c;\n");
 	assert c.startsWith("ERROR"), c;
 	assert c.contains("is not assignable to a C function pointer"), c;
+}
+
+test "C: a function into an extern parameter typed CFunction<F> | null, plain or as a generic T, reaches C as the pointer" {
+	const r = compileToC("type H = CFunction<() => void>;\n"
+		+ "extern function storeNullable(ref slot: H | null, value: H | null, order: int32): void from \"__atomic_store_n\";\n"
+		+ "extern function storeGeneric<T>(ref slot: T, value: T, order: int32): void from \"__atomic_store_n\";\n"
+		+ "let slot: H | null = null;\nfunction f(): void {}\n"
+		+ "storeNullable(slot, f, 0);\nstoreGeneric<H | null>(slot, f, 0);\nconst held: H = f;\nstoreNullable(slot, held, 0);\nstoreNullable(slot, null, 0);\n");
+	assert r.ok, r.ok ? "" : r.error;
+	assert !r.value.contains("msClosure){ .fn = (void*)f"), r.value;
+	assert !r.value.contains("msClosure){ .fn = (void*)held"), r.value;
 }

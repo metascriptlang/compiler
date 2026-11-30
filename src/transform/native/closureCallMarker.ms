@@ -15,7 +15,7 @@
 // and Sink/Lent are never built for a callee — probed, not assumed.
 
 import { Node, NodeKind, SymbolKind, Symbol, CallExprData, ObjectLiteralData, BinaryExprData, makeLoc, NodeFlag, Type, TypeKind, CallingConvention } from "../../ast/node";
-import { createFunction, voidType, peelTransparentInstance, closureStorageType, peelToStructOrUnion, isPlainFunctionPointer, peelSink } from "../../checker/types";
+import { createFunction, voidType, peelTransparentInstance, closureStorageType, peelToStructOrUnion, isPlainFunctionPointer, peelSink, withoutNullMember } from "../../checker/types";
 import { TransformContext } from "../context";
 import { walkNode } from "../walker";
 import { makeObjectLiteral, makeNull, makeHiddenStdConv } from "../util";
@@ -69,8 +69,9 @@ function wrapFuncArgsAsThunks(node: Node): void {
 		if (arg.kind == NodeKind.HiddenStdConv && arg.nodeType != null && isPlainFunctionPointer(arg.nodeType)) continue;
 		const formal = i < calleeType.typeChildren.length ? peelSink(calleeType.typeChildren[i]) : null;
 		if (formal != null && formal.kind == TypeKind.Ptr) continue;
-		if (formal != null && isPlainFunctionPointer(formal)) {
-			cd.arguments[i] = asPointerSlot(arg, formal);
+		const pointerSlot = formal == null ? null : pointerSlotOf(formal);
+		if (pointerSlot != null) {
+			cd.arguments[i] = asPointerSlot(arg, pointerSlot);
 			continue;
 		}
 		let argType = arg.nodeType;
@@ -99,8 +100,15 @@ function eraseFieldRoutines(node: Node): void {
 	}
 }
 
-function asPointerSlot(value: Node, slot: Type | null): Node {
-	if (slot == null || !isPlainFunctionPointer(slot)) return value;
+function pointerSlotOf(slot: Type): Type | null {
+	if (isPlainFunctionPointer(slot)) return slot;
+	const bare = withoutNullMember(slot);
+	return bare != slot && isPlainFunctionPointer(bare) ? bare : null;
+}
+
+function asPointerSlot(value: Node, slotType: Type | null): Node {
+	const slot = slotType == null ? null : pointerSlotOf(slotType);
+	if (slot == null) return value;
 	if (value.resolvedSym == null || value.resolvedSym.symbolKind != SymbolKind.Function) return value;
 	return makeHiddenStdConv(value, slot, value.location);
 }
