@@ -235,6 +235,7 @@ const fakeBuilder = [
 	"#!/bin/bash",
 	`printf '%s\\n' "$@" >${root}/repo.args`,
 	"mkdir -p out/reruns out/gate-main/out/reruns",
+	"printf '\\nSECS=1\\nRC=0\\nEND\\n' >out/reruns/main.log",
 	"for run in 1 2 3; do",
 	"  printf 'FAIL hookOrder: the ledger differs\\n\\nSECS=1\\nRC=1\\nEND\\n' | tee out/reruns/guard.$run.log >out/gate-main/out/reruns/guard.$run.log",
 	"done",
@@ -253,6 +254,11 @@ record("with a builder the tool runs the plan on both sides, from the merge base
 		inRepo(tool, [`${root}/repo.lanes`, `${root}/repo.json`, `--rerun-with=${root}/fakeBuilder`, "--subject=/the/candidate"]),
 		inRepo("cat", [`${root}/repo.args`]),
 	].join(" after "));
+
+put(`${root}/fakeBuilder`, fakeBuilder.replace("RC=0", "RC=7"));
+const failedSetup = inRepo(tool, [`${root}/repo.lanes`, `${root}/repo.json`, `--rerun-with=${root}/fakeBuilder`]);
+record("a failed main setup cannot exonerate a red from trial logs left on disk", "stays new",
+	failedSetup.includes("new: hookOrder") && failedSetup.includes("reruns in main's checkout did not finish") && !failedSetup.includes("not the slice's: hookOrder") ? "stays new" : failedSetup);
 
 function inCheckout(program: string, args: string[]): string[] {
 	const r = execFileCapture(program, args, cwd());

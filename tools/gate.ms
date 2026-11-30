@@ -4,7 +4,7 @@ import { Ask, choose, routeOf } from "./gate/select";
 import { formatKnown, heldRows, unapprovedRows } from "./gate/known";
 import { JsonKind, JsonValue } from "std/serialize/json/types";
 import { drive } from "./gate/drive";
-import { freshOf, judge, linesOf, readKnown, readLanes, rerunLanes, rerunReds, rerunSubjects, rerunsWholeLane, summary, trailer } from "./gate/verdict";
+import { freshOf, judge, linesOf, readKnown, readLanes, rerunLanes, rerunReds, rerunSubjects, rerunsWholeLane, summary, mainRerunFailure } from "./gate/verdict";
 
 function git(args: string[]): string[] {
 	const ran = execFileCapture("git", args, cwd());
@@ -185,6 +185,7 @@ if (planOnly) {
 	console.log(planOf(changed));
 	exit(0);
 }
+let rerunFailure = "";
 if (builder != null && changed != null && planOf(changed) != "") {
 	const build = ["build", "--colors=off", `-Drerun=${planOf(changed)}`, `-DrerunBase=${git(["merge-base", base, "HEAD"])[0]}`, `-DlaneLimit=${flag("limit") ?? "400"}`];
 	const subject = flag("subject");
@@ -192,22 +193,21 @@ if (builder != null && changed != null && planOf(changed) != "") {
 	build.push("reruns");
 	removeAll(`${cwd()}/out/reruns`);
 	const ran = execFileCapture(builder, build, cwd());
-	if (!ran.ok) console.log(`gate: ${builder} ${build.join(" ")} failed: ${(ran.error.output + ran.error.errorOutput).trim()}`);
-	const onMainLog = linesOf(`${cwd()}/out/reruns/main.log`);
-	if (onMainLog != null && trailer(onMainLog, "RC") != 0) console.log(`gate: the reruns in main's checkout did not finish, see ${cwd()}/out/reruns/main.log`);
+	if (!ran.ok) rerunFailure = `${builder} ${build.join(" ")} failed: ${(ran.error.output + ran.error.errorOutput).trim()}`;
+	if (ran.ok) rerunFailure = mainRerunFailure(cwd());
 	mainRoot = `${cwd()}/out/gate-main`;
 }
 let anyNew = false;
 for (const lane of lanes) {
 	let onMain = rerunLanes.includes(lane.name) ? linesOf(`${dir}/${lane.name}.reruns.main`) : null;
 	let onSlice = rerunLanes.includes(lane.name) ? linesOf(`${dir}/${lane.name}.reruns.slice`) : null;
-	let unjudged = "";
+	let unjudged = rerunFailure;
 	if (mainRoot != null) {
 		if (changed == null) throw new Error(`gate: --main needs ${dir}/changed.paths`);
 		const subjects = rerunSubjects(lane.name, freshOf(lane, known), changed);
 		onMain = null;
 		onSlice = null;
-		if (subjects.length > 0) {
+		if (subjects.length > 0 && rerunFailure == "") {
 			const main = rerunReds(lane.name, mainRoot, subjects);
 			const slice = rerunReds(lane.name, sliceRoot, subjects);
 			if (!main.ok) unjudged = main.error;

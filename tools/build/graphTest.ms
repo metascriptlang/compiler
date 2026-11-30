@@ -58,18 +58,6 @@ test "TSan reads SAN's threaded-list artifact, not its stdout" {
 	);
 }
 
-test "a narrowed TSan rerun produces a per-selection list and passes it to the corpus runner via its list argument" {
-	const ran = build(["--dry-run", "-Drerun=tsan=prog1", "-DrerunCount=1", "reruns"], cwd());
-	assert ran.ok, ran.ok ? "" : diagnostic(ran.error);
-	const commands = ran.value.split("\n");
-	assert commands.some((line: string): boolean =>
-		line.startsWith("update ") && line.endsWith("tsan.list"),
-	), `narrowed TSan rerun must produce a per-selection list at tsan.list`;
-	assert commands.some((line: string): boolean =>
-		line.includes("MSCORPUS_TSAN=1") && line.includes("tsan.list"),
-	), `TSan rerun must receive the per-selection list as an argument`;
-}
-
 test "a narrowed TSan rerun leaves the ordinary lane list unchanged" {
 	const ran = build(["--dry-run", "-Drerun=tsan=prog2", "-DrerunCount=1", "reruns"], cwd());
 	assert ran.ok, ran.ok ? "" : diagnostic(ran.error);
@@ -180,4 +168,55 @@ test "a self-host timeout fails the command before it publishes lane outputs" {
 	const text = diagnostic(ran.error);
 	assert text.includes("ran past its timeout of 200 ms"), text;
 	assert builtDirectory(text) == null;
+}
+
+const SAN_PREREQ_FIXTURE = `
+import { option, systemCommand, writeFiles } from "std/build";
+import { makeSanPrereq } from "../../tools/build/reruns";
+
+const failSan = option("failSan", "make the fake SAN runner exit 7 after writing partial content", false);
+
+const prereq = makeSanPrereq(
+	["bash", "-c", failSan ? 'printf partial > "$1"; exit 7' : 'printf prog1 > "$1"', "runner"], {}, [],
+);
+
+const narrowList = prereq.addOutputFileArg("threaded.txt");
+
+export const lanes = writeFiles();
+for (let run = 1; run <= 2; run++) {
+	const trial = systemCommand(
+		["bash", "-c", 'echo yes > "ran.$0" && cat "$1"', "" + run, narrowList],
+		{ description: "fake tsan trial " + run, timeout: 10000, expectExitCode: 0 },
+	);
+	lanes.addCopyFile(trial.captureStdOut(), "trial." + run + ".log");
+}
+`;
+
+function prepareSanPrereqFixture(name: string): string {
+	const dir = `${cwd()}/out/graph test ${pid} ${name}`;
+	if (!ensureDir(dir).ok || !writeFile(`${dir}/build.ms`, SAN_PREREQ_FIXTURE).ok) {
+		throw new Error(`cannot create san prereq fixture in ${dir}`);
+	}
+	return dir;
+}
+
+test "a SAN prereq that exits 7 prevents all consumers and makes build nonzero" {
+	const dir = prepareSanPrereqFixture("san fail");
+	defer removeAll(dir);
+	const ran = build(["-DfailSan=true", "lanes"], dir);
+	assert !ran.ok && diagnostic(ran.error).includes("exited with 7");
+	assert !readFile(`${dir}/ran.1`).ok && !readFile(`${dir}/ran.2`).ok;
+}
+
+test "a SAN prereq that exits 0 enables all trial runs" {
+	const dir = prepareSanPrereqFixture("san pass");
+	defer removeAll(dir);
+	const ran = build(["lanes"], dir);
+	assert ran.ok, ran.ok ? "" : diagnostic(ran.error);
+	const built = builtDirectory(ran.value);
+	assert built != null, `no built directory in: ${ran.value}`;
+	for (let run = 1; run <= 2; run++) {
+		const actual = readFile(`${built}/trial.${run}.log`);
+		assert actual.ok && actual.value == "prog1";
+	}
 }

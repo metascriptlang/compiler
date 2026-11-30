@@ -1173,16 +1173,30 @@ reruns_through_graph() {
     || { printf '%s\n' "$out" | tail -40; printf 'triage: the build of the reruns of %s in %s failed\n' "$lane" "$tree"; return 1; }
 }
 
-triage_side() {
-  local lane=$1 tree=$2 cmp=$3 bld=$4 runs=$6 out=$7 csv i log rc f graph=0
+triage_side() (
+  local lane=$1 tree=$2 cmp=$3 bld=$4 runs=$6 out=$7 csv i log rc f graph=0 list="$7.tsanlist"
   csv=$(while IFS= read -r f; do triage_subject "$lane" "$f"; done <"$5" | sort -u | paste -sd, -)
   : >"$out"; : >"$out.unran"
-  if [ "$lane" = tsan ] && through_graph tsan && [ "$tree" != "$TOP" ]; then
-    mkdir -p "$tree/out/corpus" && rm -f "$tree/out/corpus/threaded.txt"
-    (cd "$tree" && env -u NO_COLOR -u FORCE_COLOR MSCORPUS_SAN=1 MSCORPUS_ONLY="$csv" MSC="$cmp" "$bld" run src/test/corpus/run.ms) \
-      || { printf 'triage: TSan SAN prereq for %s in %s failed\n' "$csv" "$tree"; return 1; }
+  if through_graph "$lane"; then
+    graph=1
+    if [ "$lane" = tsan ] && [ "$tree" != "$TOP" ]; then
+      "$BUILDER" run "$TOP/tools/build/baseReruns.ms" "$tree" "$bld" "$cmp" "tsan=$csv" "$runs" "$((TRIAGE_LIMIT / runs))" || return 1
+    else
+      reruns_through_graph "$lane" "$tree" "$cmp" "$bld" "$csv" "$runs" || return 1
+    fi
+  elif [ "$lane" = tsan ]; then
+    if [ "$tree" != "$TOP" ]; then
+      list="$tree/out/corpus/threaded.txt"
+      if [ -e "$list" ]; then
+        cp -p "$list" "$out.threaded" || return 1
+        trap 'mv -f "$out.threaded" "$list" || exit 1' EXIT
+      else
+        trap 'rm -f "$list" || exit 1' EXIT
+      fi
+    fi
+    (cd "$tree" && env -u FORCE_COLOR NO_COLOR=1 MSCORPUS_SAN=1 MSCORPUS_ONLY="$csv" MSCORPUS_CELL_TIMEOUT_MS=120000 \
+      MSC="$cmp" "$bld" run src/test/corpus/run.ms "$list") >"$out.san.log" 2>&1 || { printf 'triage: SAN prerequisite failed (%s.san.log)\n' "$out"; return 1; }
   fi
-  ! through_graph "$lane" || { graph=1; reruns_through_graph "$lane" "$tree" "$cmp" "$bld" "$csv" "$runs" || return 1; }
   for ((i = 1; i <= runs; i++)); do
     log="$out.$i"
     if [ "$graph" -eq 1 ]; then graph_lane_log "$tree/out/reruns" "$lane.$i" >"$log" 2>&1; rc=$?; else
@@ -1194,19 +1208,15 @@ triage_side() {
           # the slice's list (await-wake-regression, q1104115816-rtx, 2026-11-04), so the san lane's list is put back
           [ "$lane" != san ] || [ ! -f out/corpus/threaded.txt ] || cp -p out/corpus/threaded.txt "$out.threaded"
           if [ "$lane" = tsan ]; then
-            env -u FORCE_COLOR NO_COLOR=1 MSCORPUS_SAN=1 MSCORPUS_ONLY="$csv" MSCORPUS_CELL_TIMEOUT_MS=120000 \
-              MSC="$cmp" "$bld" run src/test/corpus/run.ms "$out.tsanlist"; r=$?
-            [ "$r" = 0 ] || { rm -f "$out.tsanlist"; exit "$r"; }
             env -u FORCE_COLOR NO_COLOR=1 MSCORPUS_TSAN=1 MSCORPUS_ONLY="$csv" MSCORPUS_CELL_TIMEOUT_MS=120000 \
-              MSC="$cmp" "$bld" run src/test/corpus/run.ms "$out.tsanlist"; r=$?
-            rm -f "$out.tsanlist"
+              MSC="$cmp" "$bld" run src/test/corpus/run.ms "$list"; r=$?
           else
             env -u FORCE_COLOR NO_COLOR=1 MSCORPUS_ONLY="$csv" MSCORPUS_CELL_TIMEOUT_MS=120000 \
               $([ "$lane" = san ] && echo MSCORPUS_SAN=1) \
               $([ "$lane" = corpus ] && [ "$raiser_on" -eq 1 ] && echo MSCORPUS_RAISER=1) \
               MSC="$cmp" "$bld" run src/test/corpus/run.ms; r=$?
           fi
-          [ ! -f "$out.threaded" ] || mv -f "$out.threaded" out/corpus/threaded.txt
+          [ "$lane" != san ] || [ ! -f "$out.threaded" ] || mv -f "$out.threaded" out/corpus/threaded.txt
           exit $r ;;
         guard) env -u FORCE_COLOR NO_COLOR=1 GUARD_ONLY="$csv" MSC="$cmp" "$cmp" run --target=raiser src/test/guard/run.ms ;;
         hcr) r=0; for f in ${csv//,/ }; do env -u FORCE_COLOR NO_COLOR=1 HCR_ONLY="$f" MSC="$cmp" "$cmp" run --target=raiser src/test/hcr/run.ms || r=1; done; exit $r ;;
@@ -1224,7 +1234,7 @@ triage_side() {
     done
     cat "$log.reds" >>"$out"
   done
-}
+)
 
 # lane triage unran: the names of triage whose subject some rerun never ran; a name absent from both sides' reds would
 # otherwise be judged "red 0/N on this candidate" and leave the slice, while it never ran at all (q1127214452-rtx)
@@ -1282,6 +1292,19 @@ triage_self_test() (
   printf '#!/bin/bash\necho "only=$MSCORPUS_ONLY" >out/corpus/threaded.txt\necho "  ✗ FAIL p1 [c] exit 1"\nexit 1\n' >"$d/bld"; chmod +x "$d/bld"
   triage_side san "$d/tree" "$d/bld" "$d/bld" "$d/new" 1 "$d/tri" >/dev/null
   [ "$(cat "$d/tree/out/corpus/threaded.txt")" = 'only=' ] || { echo "FAIL triage: a san rerun left threaded.txt as '$(cat "$d/tree/out/corpus/threaded.txt")', want the lane's 'only='"; bad=1; }
+  local TOP="$d/slice-tree" side
+  mkdir -p "$TOP/out/corpus" "$d/base/out/corpus" || return 1
+  printf '%s\n' 'p1 [tsan]' >"$d/tsanNew"
+  printf '%s\n' '#!/bin/bash' 'file=${3:-out/corpus/threaded.txt}; [ ! -f legacy ] || file=out/corpus/threaded.txt' 'if [ "$MSCORPUS_SAN" = 1 ]; then echo prep >>calls; echo "$MSC:$MSCORPUS_ONLY" >"$file"; test ! -e fail; exit; fi' 'echo trial >>calls; [ "$(cat "$file")" = "$MSC:p1" ] || exit 8; echo "  ✗ FAIL p1 [tsan] exit 66"; exit 1' >"$d/tsanRunner"
+  chmod +x "$d/tsanRunner"; touch "$d/base/legacy"
+  for side in "$TOP" "$d/base"; do
+    printf '%s\n' ordinary >"$side/out/corpus/threaded.txt"
+    triage_side tsan "$side" "$side/candidate" "$d/tsanRunner" "$d/tsanNew" 2 "$side/judged" || bad=1
+    [ "$(paste -sd, "$side/calls")|$(wc -l <"$side/judged" | tr -d ' ')|$(cat "$side/out/corpus/threaded.txt")" = 'prep,trial,trial|2|ordinary' ] || { echo 'FAIL triage: TSan trials did not use their own list'; bad=1; }
+    rm "$side/out/corpus/threaded.txt" "$side/calls"; touch "$side/fail"
+    if triage_side tsan "$side" "$side/candidate" "$d/tsanRunner" "$d/tsanNew" 2 "$side/failed"; then bad=1; fi
+    [ "$(cat "$side/calls")" = prep ] && [ ! -s "$side/failed" ] && [ ! -e "$side/out/corpus/threaded.txt" ] || { echo 'FAIL triage: a failed prerequisite leaked its list or ran a trial'; bad=1; }
+  done
   printf '%s\n' hcrFirst hcrSecond >"$d/hcrNew"
   printf '#!/bin/bash\ncase ",$HCR_ONLY," in *,hcrFirst,*) echo "FAIL hcrFirst: stops the runner"; exit 1 ;; esac\necho "ok   hcrSecond"\n' >"$d/hcr"; chmod +x "$d/hcr"
   printf '#!/bin/bash\nmkdir -p out/reruns\nprintf "%%s\\n" "$*" >out/reruns/argv\nprintf "  ✗ FAIL p1 [c] exit 1\\n\\nSECS=1\\nRC=1\\nEND\\n" >out/reruns/corpus.1.log\n' >"$d/graph"; chmod +x "$d/graph"

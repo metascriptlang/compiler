@@ -6,7 +6,7 @@ import { Ended, Job, runJobs, TIMED_OUT } from "./jobs";
 import { blindToTiers, builtDirectory, GRAPH_LANES_WINDOWS, compilerPath, graphArgs, laneLog, LaneLog, LaneRun, partName, solanaWantsReplays, TestJob, testJobs, testNode, testMode, tierCompiles, TIERS, toolsNodes } from "./lanes";
 import { capJobs, freeCores, idleBetween, idleOfTop, owedKb, peakKbOf, ramRoom, shareOfCores, TEST_JOB_KB } from "./host";
 import { busy, green, keptFrom, logEnded, opened, resumeKey, ResumeFacts } from "./resume";
-import { addLog, freshOf, judge, Judged, Lane, plain, readKnown, rerunLanes, rerunReds, rerunSubjects, rerunsWholeLane, Scope, summary } from "./verdict";
+import { addLog, freshOf, judge, Judged, Lane, plain, readKnown, rerunLanes, rerunReds, rerunSubjects, rerunsWholeLane, Scope, summary, mainRerunFailure } from "./verdict";
 import { formatKnown, heldRows, recordedKnown, unnotedRows } from "./known";
 import { acquire, liveGates as liveGatesIn, release } from "./queue";
 
@@ -708,7 +708,7 @@ function driven(top: string, asked: Asked, choice: Choice): number {
 			const limit = Math.floor(setting("GATE_TRIAGE_LIMIT", 1200) / 3);
 			removeAll(`${top}/out/reruns`);
 			const again = call(builder, ["build", "--colors=off", `-Drerun=${wanting.join(";")}`, `-DrerunBase=${fork}`, `-DlaneLimit=${limit}`, `-Dsubject=${cand}`, `-DtestMode=${testMode(asked.release)}`, "reruns"], top);
-			if (again.code != 0) unjudged = `the build of the reruns failed: ${tail(again.text, 3).trim()}`;
+			unjudged = again.code == 0 ? mainRerunFailure(top) : `the build of the reruns failed: ${tail(again.text, 3).trim()}`;
 		}
 		for (const lane of read1) {
 			const text = texts.get(lane.name) ?? "";

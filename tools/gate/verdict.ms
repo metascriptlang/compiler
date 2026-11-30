@@ -77,6 +77,12 @@ export function trailer(lines: string[], key: string): number | null {
 export const rerunLanes = ["corpus", "san", "tsan", "guard", "hcr", "lsp", "tests", "suite"];
 export const rerunCount = 3;
 
+export function mainRerunFailure(root: string): string {
+	const path = `${root}/out/reruns/main.log`;
+	const log = readFile(path);
+	return log.ok && log.value.trimEnd().endsWith("\nRC=0\nEND") ? "" : `the reruns in main's checkout did not finish, see ${path}`;
+}
+
 export function linesOf(path: string): string[] | null {
 	const text = readFile(path);
 	return text.ok ? text.value.split("\n").filter((line: string): boolean => line != "") : null;
