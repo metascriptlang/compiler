@@ -7,7 +7,7 @@
 
 #include "runtime/core/string.h"
 #include "runtime/core/system.h"
-#include "runtime/crypto/psaOnce.h"
+#include "src/test/crypto/oracle/psaOnce.h"
 #include <stdint.h>
 #include <string.h>
 

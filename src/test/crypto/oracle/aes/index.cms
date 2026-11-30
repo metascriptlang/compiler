@@ -5,9 +5,9 @@
 // CBC mode available for legacy interop (expert use).
 // Keys are AesKey objects: the raw bytes stay in native state the object owns and wipes.
 
-@include("runtime/crypto/ciphers/aes.h");
-@compile("runtime/crypto/ciphers/aes.c");
-@compile("runtime/crypto/ciphers/aesGcmHw.c");
+@include("src/test/crypto/oracle/ciphers/aes.h");
+@compile("src/test/crypto/oracle/ciphers/aes.c");
+@compile("src/test/crypto/oracle/ciphers/aesGcmHw.c");
 @compile("runtime/crypto/ciphers/aesHw.c");
 
 // mbedTLS AES source + platform_util (needed if aes imported without base crypto)
@@ -27,7 +27,7 @@
 @passC("-Ivendor/mbedtls/tf-psa-crypto/drivers/builtin/include");
 @passC("-Ivendor/mbedtls/tf-psa-crypto/drivers/builtin/src");
 @passC("-Ivendor/mbedtls/tf-psa-crypto/core");
-@passC("-Iruntime/crypto");
+@passC("-Isrc/test/crypto/oracle");
 @passC("-DMBEDTLS_CONFIG_FILE=\"<mbedtls/mbedtlsConfig.h>\"");
 @passC("-DMBEDTLS_DECLARE_PRIVATE_IDENTIFIERS");
 

@@ -1,4 +1,4 @@
-#include "runtime/crypto/psaOnce.h"
+#include "src/test/crypto/oracle/psaOnce.h"
 #include "psa/crypto.h"
 
 #ifdef _WIN32

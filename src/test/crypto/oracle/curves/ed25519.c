@@ -5,7 +5,7 @@
  * RNG via arc4random_buf (macOS/BSD) or getrandom (Linux).
  */
 
-#include "runtime/crypto/curves/ed25519.h"
+#include "src/test/crypto/oracle/curves/ed25519.h"
 #include "vendor/monocypher/src/optional/monocypher-ed25519.h"
 
 #include <stdlib.h>

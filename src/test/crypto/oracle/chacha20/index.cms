@@ -6,8 +6,8 @@
 // Uses Monocypher (audited by Cure53).
 // Keys are ChaChaKey objects: the raw bytes stay in native state the object owns and wipes.
 
-@include("runtime/crypto/ciphers/chacha20.h");
-@compile("runtime/crypto/ciphers/chacha20.c");
+@include("src/test/crypto/oracle/ciphers/chacha20.h");
+@compile("src/test/crypto/oracle/ciphers/chacha20.c");
 @compile("runtime/crypto/ciphers/chacha20Simd.c");
 @compile("runtime/crypto/ciphers/poly1305x64.c");
 @compile("vendor/monocypher/src/monocypher.c");

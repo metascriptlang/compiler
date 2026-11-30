@@ -29,7 +29,7 @@ import { CryptoError, CryptoErrorKind, HashAlgorithm, createHash, createHmac, di
 	sha256Sync, sha384Sync, sha512Sync, timingSafeEqual, toBase64, toHex } from "std/crypto";
 import { Buffer } from "std/core/buffer";
 
-@include("runtime/crypto/hash.h");
+@include("src/test/crypto/oracle/hash.h");
 extern function hashInto(
 	algorithm: string, data: string, ref output: uint8[64], capacity: int64,
 ): int64 from "msCryptoHashInto";

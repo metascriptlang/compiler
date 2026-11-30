@@ -2,8 +2,8 @@
  * MetaScript EC — ECDSA and ECDH on P-256 and P-384
  */
 
-#include "runtime/crypto/curves/ec.h"
-#include "runtime/crypto/rsa/pkCommon.h"
+#include "src/test/crypto/oracle/curves/ec.h"
+#include "src/test/crypto/oracle/rsa/pkCommon.h"
 #include <stdlib.h>
 
 #define EC_TO_HANDLE(p) ((int64_t)(intptr_t)(p))

@@ -2,8 +2,8 @@
  * MetaScript AES Runtime — AES-GCM and AES-CBC on the vendored mbedTLS
  */
 
-#include "runtime/crypto/ciphers/aes.h"
-#include "runtime/crypto/ciphers/aesGcmHw.h"
+#include "src/test/crypto/oracle/ciphers/aes.h"
+#include "src/test/crypto/oracle/ciphers/aesGcmHw.h"
 #include "runtime/core/system.h"
 #include "runtime/crypto/randomFill.h"
 #include <stdlib.h>

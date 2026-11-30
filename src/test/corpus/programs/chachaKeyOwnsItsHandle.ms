@@ -13,7 +13,7 @@
 // @skip-js: the program counts native key state through msChacha20KeysLive, which only the C backend has; a JS key holds plain words and nothing to free (cryptoJsChacha pins the JS tier)
 // @skip-raiser: src/test/crypto/oracle/chacha20 has only a C backend (index.cms over Monocypher); there is no chacha20.rms
 
-@include("runtime/crypto/ciphers/chacha20.h");
+@include("src/test/crypto/oracle/ciphers/chacha20.h");
 
 import { Buffer } from "std/core/buffer";
 import { ChaChaKey, seal, open } from "../../crypto/oracle/chacha20";

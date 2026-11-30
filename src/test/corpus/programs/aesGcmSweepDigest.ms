@@ -9,7 +9,7 @@
 // @skip-js: the fixed-nonce seal is the C test seam msCryptoAesSealWithNonceInto; cryptoJsAesSweep pins the same digests through the portable seal
 // @skip-raiser: src/test/crypto/oracle/aes has only a C backend (index.cms over mbedTLS); there is no aes.rms
 
-@include("runtime/crypto/ciphers/aes.h");
+@include("src/test/crypto/oracle/ciphers/aes.h");
 
 import { Buffer } from "std/core/buffer";
 import { rawString } from "std/core/buffer/bytes";

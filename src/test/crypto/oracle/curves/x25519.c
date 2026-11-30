@@ -2,7 +2,7 @@
  * MetaScript X25519 Runtime — Monocypher wrapper
  */
 
-#include "runtime/crypto/curves/x25519.h"
+#include "src/test/crypto/oracle/curves/x25519.h"
 #include "vendor/monocypher/src/monocypher.h"
 
 #include <stdlib.h>

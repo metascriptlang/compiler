@@ -2,8 +2,8 @@
 // Opaque handle pattern: connect → read/write → close
 // Only compiled when imported — no cost if not used.
 
-@include("runtime/crypto/tls/tls.h");
-@compile("runtime/crypto/tls/tls.c");
+@include("src/test/crypto/oracle/tls/tls.h");
+@compile("src/test/crypto/oracle/tls/tls.c");
 
 // Include paths
 @passC("-Ivendor/mbedtls/include");
@@ -12,7 +12,7 @@
 @passC("-Ivendor/mbedtls/tf-psa-crypto/drivers/builtin/include");
 @passC("-Ivendor/mbedtls/tf-psa-crypto/drivers/builtin/src");
 @passC("-Ivendor/mbedtls/tf-psa-crypto/core");
-@passC("-Iruntime/crypto");
+@passC("-Isrc/test/crypto/oracle");
 @passC("-DMBEDTLS_CONFIG_FILE=\"<mbedtls/mbedtlsConfig.h>\"");
 @passC("-DMBEDTLS_PLATFORM_MEMORY");
 
@@ -106,8 +106,8 @@
 @compile("vendor/mbedtls/tf-psa-crypto/drivers/builtin/src/ecjpake.c");
 
 // PSA ITS stubs (persistent key storage not used)
-@compile("runtime/crypto/tls/psaTlsStubs.c");
-@compile("runtime/crypto/psaOnce.c");
+@compile("src/test/crypto/oracle/tls/psaTlsStubs.c");
+@compile("src/test/crypto/oracle/psaOnce.c");
 
 // The oracle core carries the hash objects (md.c, sha*.c, platform*.c) the PSA drivers here call into; psa_util.c
 // is compiled here (see above).

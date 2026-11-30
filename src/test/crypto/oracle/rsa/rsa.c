@@ -5,8 +5,8 @@
  * Adapted: ms_crypto_* → msCrypto*, msBool → double, msOptionalString → msString
  */
 
-#include "runtime/crypto/rsa/rsa.h"
-#include "runtime/crypto/rsa/pkCommon.h"
+#include "src/test/crypto/oracle/rsa/rsa.h"
+#include "src/test/crypto/oracle/rsa/pkCommon.h"
 #include <stdlib.h>
 
 #define RSA_TO_HANDLE(p) ((int64_t)(intptr_t)(p))

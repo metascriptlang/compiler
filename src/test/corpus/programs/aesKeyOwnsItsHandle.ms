@@ -12,7 +12,7 @@
 // @skip-js: the C key handle count msCryptoAesKeysLive has no JS counterpart; an AesKey there is garbage collected
 // @skip-raiser: src/test/crypto/oracle/aes has only a C backend (index.cms over mbedTLS); there is no aes.rms
 
-@include("runtime/crypto/ciphers/aes.h");
+@include("src/test/crypto/oracle/ciphers/aes.h");
 
 import { AesKey, seal, open } from "../../crypto/oracle/aes";
 

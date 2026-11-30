@@ -2,7 +2,7 @@
  * MetaScript ChaCha20-Poly1305 Runtime — Monocypher wrapper
  */
 
-#include "runtime/crypto/ciphers/chacha20.h"
+#include "src/test/crypto/oracle/ciphers/chacha20.h"
 #include "runtime/crypto/ciphers/chacha20Simd.h"
 #include "runtime/crypto/ciphers/poly1305x64.h"
 #include "vendor/monocypher/src/monocypher.h"

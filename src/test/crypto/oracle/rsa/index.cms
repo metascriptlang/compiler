@@ -4,8 +4,8 @@
 // Heavy: compiles the PSA core and the PK layer. Only import when asymmetric crypto is needed.
 // Keys of at least 2048 bits only. ECDSA and ECDH are in std/crypto/ec.
 
-@include("runtime/crypto/rsa/rsa.h");
-@compile("runtime/crypto/rsa/rsa.c");
+@include("src/test/crypto/oracle/rsa/rsa.h");
+@compile("src/test/crypto/oracle/rsa/rsa.c");
 
 // The PSA core and the PK layer, the same set std/crypto/tls lists. A path is compiled once per
 // build however many modules list it, so a program importing both links one copy of each.
@@ -64,8 +64,8 @@
 @compile("vendor/mbedtls/tf-psa-crypto/drivers/builtin/src/chacha20.c");
 @compile("vendor/mbedtls/tf-psa-crypto/drivers/builtin/src/chachapoly.c");
 @compile("vendor/mbedtls/tf-psa-crypto/drivers/builtin/src/poly1305.c");
-@compile("runtime/crypto/tls/psaTlsStubs.c");
-@compile("runtime/crypto/psaOnce.c");
+@compile("src/test/crypto/oracle/tls/psaTlsStubs.c");
+@compile("src/test/crypto/oracle/psaOnce.c");
 
 @passC("-Ivendor/mbedtls/include");
 @passC("-Ivendor/mbedtls/library");
@@ -73,7 +73,7 @@
 @passC("-Ivendor/mbedtls/tf-psa-crypto/drivers/builtin/include");
 @passC("-Ivendor/mbedtls/tf-psa-crypto/drivers/builtin/src");
 @passC("-Ivendor/mbedtls/tf-psa-crypto/core");
-@passC("-Iruntime/crypto");
+@passC("-Isrc/test/crypto/oracle");
 @passC("-DMBEDTLS_CONFIG_FILE=\"<mbedtls/mbedtlsConfig.h>\"");
 @passC("-DMBEDTLS_PLATFORM_MEMORY");
 @passC("-Wno-deprecated-declarations");

@@ -7,14 +7,14 @@
  * mbedTLS 4.x: RNG handled internally via PSA crypto (no manual entropy/ctr_drbg).
  */
 
-#include "runtime/crypto/tls/tls.h"
+#include "src/test/crypto/oracle/tls/tls.h"
 
 /* mbedTLS headers — resolved via @passC include paths in index.cms */
 #include "mbedtls/ssl.h"
 #include "mbedtls/x509_crt.h"
 #include "mbedtls/error.h"
 #include "psa/crypto.h"
-#include "runtime/crypto/psaOnce.h"
+#include "src/test/crypto/oracle/psaOnce.h"
 
 #include <stdlib.h>
 #include <string.h>

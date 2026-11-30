@@ -7,8 +7,8 @@
 // A private key derives its public half once, when it is made, so sign never derives it again and
 // no caller can supply a public half that differs from the seed's.
 
-@include("runtime/crypto/curves/ed25519.h");
-@compile("runtime/crypto/curves/ed25519.c");
+@include("src/test/crypto/oracle/curves/ed25519.h");
+@compile("src/test/crypto/oracle/curves/ed25519.c");
 
 // Monocypher sources (core + Ed25519 optional)
 @compile("vendor/monocypher/src/monocypher.c");

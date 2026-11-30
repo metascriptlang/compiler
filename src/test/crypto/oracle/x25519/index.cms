@@ -5,8 +5,8 @@
 // 32-byte keys, 32-byte shared secret.
 // Uses Monocypher (audited by Cure53).
 
-@include("runtime/crypto/curves/x25519.h");
-@compile("runtime/crypto/curves/x25519.c");
+@include("src/test/crypto/oracle/curves/x25519.h");
+@compile("src/test/crypto/oracle/curves/x25519.c");
 @compile("vendor/monocypher/src/monocypher.c");
 @passC("-Ivendor/monocypher/src");
 

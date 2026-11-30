@@ -3,7 +3,7 @@ import * as multiply from "std/core/bigint/multiply";
 import * as divide from "std/core/bigint/divide";
 import * as bitwise from "std/core/bigint/bitwise";
 
-@passC("-Iruntime/crypto");
+@passC("-Isrc/test/crypto/oracle");
 @passC("-Ivendor/mbedtls/tf-psa-crypto/include");
 @passC("-Ivendor/mbedtls/tf-psa-crypto/core");
 @passC("-Ivendor/mbedtls/tf-psa-crypto/drivers/builtin/include");

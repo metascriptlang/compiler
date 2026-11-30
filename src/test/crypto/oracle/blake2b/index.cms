@@ -5,8 +5,8 @@
 // Uses Monocypher (audited by Cure53).
 // A hash, so it has the sync forms and the streaming hasher as well as the async default.
 
-@include("runtime/crypto/kdf/blake2b.h");
-@compile("runtime/crypto/kdf/blake2b.c");
+@include("src/test/crypto/oracle/kdf/blake2b.h");
+@compile("src/test/crypto/oracle/kdf/blake2b.c");
 @compile("vendor/monocypher/src/monocypher.c");
 @passC("-Ivendor/monocypher/src");
 

@@ -1,11 +1,11 @@
-@include("runtime/crypto/hash.h");
+@include("src/test/crypto/oracle/hash.h");
 
 import { Buffer } from "std/core/buffer";
 import { ByteInput, rawBuffer } from "std/core/buffer/bytes";
 import { newUninitOutputBuffer, outputBytes } from "std/crypto/outputBuffer";
 
 // mbedTLS include paths + minimal config
-@passC("-Iruntime/crypto");
+@passC("-Isrc/test/crypto/oracle");
 @passC("-Ivendor/mbedtls/tf-psa-crypto/include");
 @passC("-Ivendor/mbedtls/tf-psa-crypto/core");
 @passC("-Ivendor/mbedtls/tf-psa-crypto/drivers/builtin/include");
@@ -17,7 +17,7 @@ import { newUninitOutputBuffer, outputBytes } from "std/crypto/outputBuffer";
 @passC("-DMBEDTLS_SHA512_USE_A64_CRYPTO_IF_PRESENT");
 
 // Our crypto implementation
-@compile("runtime/crypto/hash.c");
+@compile("src/test/crypto/oracle/hash.c");
 // psa_util.c is NOT compiled here: nothing in this module references any of its
 // exports (mbedtls_psa_get_random, mbedtls_ecdsa_{raw_to_der,der_to_raw}, …) —
 // its only callers are the PSA/TLS vendor sources, which std/crypto/tls owns.
@@ -29,11 +29,11 @@ import { newUninitOutputBuffer, outputBytes } from "std/crypto/outputBuffer";
 // compiled but never called here, so the COFF linker demands them even though
 // ELF strips the section. psaMdStubs.c supplies weak definitions; when
 // std/crypto/tls is alive its psa_util.c provides the strong ones and wins.
-@compile("runtime/crypto/psaMdStubs.c");
+@compile("src/test/crypto/oracle/psaMdStubs.c");
 
 // mbedTLS vendor sources (hash algorithms)
 @compile("vendor/mbedtls/tf-psa-crypto/drivers/builtin/src/md.c");
-@compile("runtime/crypto/sha256Hw.c");
+@compile("src/test/crypto/oracle/sha256Hw.c");
 @compile("vendor/mbedtls/tf-psa-crypto/drivers/builtin/src/sha512.c");
 @compile("vendor/mbedtls/tf-psa-crypto/drivers/builtin/src/sha1.c");
 @compile("vendor/mbedtls/tf-psa-crypto/drivers/builtin/src/sha3.c");

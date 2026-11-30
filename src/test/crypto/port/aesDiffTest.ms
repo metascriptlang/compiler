@@ -1,5 +1,5 @@
 // The pure AES against the public std/crypto/aes surface: on C that is the vendored mbedTLS (with AES-NI or the
-// ARMv8 AES extension where the CPU has them) and runtime/crypto/ciphers/aesGcmHw.c; on JS its `*Sync` forms are this
+// ARMv8 AES extension where the CPU has them) and src/test/crypto/oracle/ciphers/aesGcmHw.c; on JS its `*Sync` forms are this
 // pure code, so there the run only proves the two entry points agree.
 
 import { expandKey, expandKeyDecrypt, gcmSealWithNonce, gcmOpen, cbcEncrypt, cbcDecrypt } from "std/crypto/pure/aes";

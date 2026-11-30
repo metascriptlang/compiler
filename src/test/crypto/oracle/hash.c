@@ -5,7 +5,7 @@
  * Uses mbedTLS legacy MD API.
  */
 
-#include "runtime/crypto/hash.h"
+#include "src/test/crypto/oracle/hash.h"
 #include "runtime/crypto/randomFill.h"
 #include "runtime/core/system.h"
 #include <stdlib.h>

@@ -4,7 +4,7 @@
  * A CPU without the extensions stays on the vendored gcm.c.
  */
 
-#include "runtime/crypto/ciphers/aesGcmHw.h"
+#include "src/test/crypto/oracle/ciphers/aesGcmHw.h"
 #include "runtime/crypto/ciphers/aesHw.h"
 
 /* The caller has already refused lengths past the SP 800-38D limits (msAesGcmLengthsOk). */

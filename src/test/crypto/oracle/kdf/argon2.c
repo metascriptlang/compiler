@@ -2,7 +2,7 @@
  * MetaScript Argon2 Runtime — wraps PHC winner reference implementation.
  */
 
-#include "runtime/crypto/kdf/argon2.h"
+#include "src/test/crypto/oracle/kdf/argon2.h"
 #include "runtime/core/system.h"
 #include "vendor/argon2/include/argon2.h"
 #include <stdlib.h>

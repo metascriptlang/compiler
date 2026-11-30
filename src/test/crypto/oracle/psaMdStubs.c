@@ -31,7 +31,7 @@
  * silently wrong status conversion inside a crypto path is worse than a crash.
  *
  * Types are spelled out locally rather than pulled from psa_util_internal.h,
- * matching runtime/crypto/tls/psaTlsStubs.c, so this file stays independent of
+ * matching src/test/crypto/oracle/tls/psaTlsStubs.c, so this file stays independent of
  * the mbedTLS config. They must keep matching:
  *   psa_util_internal.h  mbedtls_error_pair_t { int16_t psa_status; int16_t mbedtls_error; }
  *   psa_util_internal.h  extern const mbedtls_error_pair_t psa_to_md_errors[4];

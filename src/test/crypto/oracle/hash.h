@@ -100,7 +100,7 @@ int64_t msCryptoHmacFinalInto(msCryptoHmacCtx* ctx, void* output, int64_t capaci
 void msCryptoHmacFree(msCryptoHmacCtx* ctx);
 
 /* ===== Handle Wrappers (int64 ↔ pointer for MetaScript) ===== */
-/* Lost during runtime relocation (std/crypto/native.h → runtime/crypto/hash.h) */
+/* Lost during runtime relocation (std/crypto/native.h → src/test/crypto/oracle/hash.h) */
 
 #define HASH_CTX_TO_HANDLE(p)   ((int64_t)(uintptr_t)(p))
 #define HASH_CTX_FROM_HANDLE(h) ((msCryptoHashCtx*)(uintptr_t)(h))

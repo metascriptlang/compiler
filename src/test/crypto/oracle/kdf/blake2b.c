@@ -2,7 +2,7 @@
  * MetaScript BLAKE2b Runtime — Monocypher wrapper
  */
 
-#include "runtime/crypto/kdf/blake2b.h"
+#include "src/test/crypto/oracle/kdf/blake2b.h"
 #include "vendor/monocypher/src/monocypher.h"
 
 #include <stdlib.h>
