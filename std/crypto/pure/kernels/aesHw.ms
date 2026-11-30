@@ -112,7 +112,7 @@ when (arm64) {
 	extern function _mm_srli_epi64(v: V, n: int32): V;
 	extern function _mm_slli_si128(v: V, n: int32): V;
 	extern function _mm_srli_si128(v: V, n: int32): V;
-	extern function _mm_insert_epi32(v: V, x: int32, lane: int32): V;
+	extern function _mm_insert_epi32(v: V, x: uint32, lane: int32): V;
 	extern function _mm_aesenc_si128(a: V, k: V): V;
 	extern function _mm_aesenclast_si128(a: V, k: V): V;
 	extern function _mm_aesdec_si128(a: V, k: V): V;
@@ -136,7 +136,7 @@ when (arm64) {
 	@inline function lowToHigh(v: V): V { return _mm_slli_si128(v, 8); }
 	@inline function highToLow(v: V): V { return _mm_srli_si128(v, 8); }
 	@inline function counterBlock(base: V, counter: uint32): V {
-		return _mm_insert_epi32(base, __builtin_bswap32(counter) as int32, 3);
+		return _mm_insert_epi32(base, __builtin_bswap32(counter), 3);
 	}
 	@inline function aesRounds(b: V, rk: Ptr<V>, nr: int32): V {
 		let x = _mm_xor_si128(b, rk[0]);
