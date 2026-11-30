@@ -85,31 +85,14 @@ test "array filter, map and some: a callback that shrinks the array stops at its
 	assert seen.join(",") == "0,1";
 }
 
-test "array find, findIndex, findLast and findLastIndex: an index the callback removed raises instead of passing undefined" {
-	const fresh = (): int32[] => [1, 2, 3, 4, 5, 6];
-	const raised = (search: (xs: int32[], cut: (x: int32, i: number) => boolean) => void): string => {
-		const xs = fresh();
-		const seen: string[] = [];
-		try {
-			search(xs, (x: int32, i: number): boolean => {
-				seen.push(`${i}:${x}`);
-				if (xs.length > 2) {
-					xs.pop();
-					xs.pop();
-					xs.pop();
-				}
-				return false;
-			});
-		} catch (e) {
-			return seen.join(" ") + " | " + e.message;
-		}
-		return seen.join(" ") + " | none";
-	};
-	const changed = "the length of the array changed while iterating over it";
-	assert raised((xs, cut) => { xs.find(cut); }) == `0:1 1:2 | ${changed}`;
-	assert raised((xs, cut) => { xs.findIndex(cut); }) == `0:1 1:2 | ${changed}`;
-	assert raised((xs, cut) => { xs.findLast(cut); }) == `5:6 | ${changed}`;
-	assert raised((xs, cut) => { xs.findLastIndex(cut); }) == `5:6 | ${changed}`;
+test "array find, findIndex, findLast and findLastIndex: a callback that leaves the length alone sees every index once" {
+	const xs: int32[] = [1, 2, 3];
+	const seen: string[] = [];
+	assert xs.find((x: int32, i: number): boolean => { seen.push(`${i}:${x}`); return false; }) == null;
+	assert xs.findIndex((x: int32, i: number): boolean => { seen.push(`${i}:${x}`); return false; }) == -1;
+	assert xs.findLast((x: int32, i: number): boolean => { seen.push(`${i}:${x}`); return false; }) == null;
+	assert xs.findLastIndex((x: int32, i: number): boolean => { seen.push(`${i}:${x}`); return false; }) == -1;
+	assert seen.join(" ") == "0:1 1:2 2:3 0:1 1:2 2:3 2:3 1:2 0:1 2:3 1:2 0:1";
 }
 
 test "array find: a callback that shrinks the array but answers before its next index returns that element" {

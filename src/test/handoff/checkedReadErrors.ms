@@ -1,13 +1,14 @@
 import { compileToJSWithStd } from "../helpers";
 
-test "checked reads: JavaScript iteration raises construct Error objects" {
+test "checked reads: a JavaScript length change during iteration is a stop, not a thrown Error" {
 	const cases = [
-		{ source: "const xs: string[] = [\"a\", \"b\"]; for (const x of xs) { xs.pop(); }", raised: "throw new globalThis.Error(\"the length of the array changed while iterating over it\")" },
+		{ source: "const xs: string[] = [\"a\", \"b\"]; for (const x of xs) { xs.pop(); }", raised: "unreachable: the length of the array changed while iterating over it\")" },
 	];
 	for (const item of cases) {
 		const js = compileToJSWithStd(item.source);
 		assert js.ok, js.error;
 		assert js.value.contains(item.raised), item.source;
+		assert !js.value.contains("throw new globalThis.Error(\"the length of the"), item.source;
 	}
 }
 

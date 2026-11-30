@@ -2,7 +2,7 @@
 // @stdout: len 3
 // @stdout: Error: unreachable: the length of the array changed while iterating over it
 // @skip-js: C-only by design: user lifecycle hooks run where the DRC runs; JS has no destructors
-// note: a for-of inside onDestroy over an array the hook grows stops the program, because a hook cannot throw and a catch around the release cannot keep it going (old compiler: the length check threw out of the hook, the error was lost and the program printed "returned")
+// note: a for-of inside onDestroy over an array the hook grows stops the program, as it does anywhere else: a length change is a failed run-time check, so the catch around the release never sees it (old compiler: the check threw out of the hook, the error was lost and the program printed "returned")
 
 class Bag { items: int32[] = [1, 2, 3]; }
 function onDestroy(this b: Bag): void {

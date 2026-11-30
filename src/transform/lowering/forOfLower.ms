@@ -6,18 +6,17 @@
 //   for (const item of arr) { body }
 //   → { let $idx = 0; const $len = arr.length;
 //       while ($idx < $len) { const item = arr[$idx]; $idx++; body;
-//                             if (arr.length != $len) throw "..." } }
+//                             if (arr.length != $len) unreachable "..." } }
 
 import {
 	Node, NodeKind, NodeFlag, DeclKind, ForOfStmtData, SourceLocation, ArrayPatternData, IdentifierData, MemberExprData, Type, TypeKind, Symbol, SymbolKind, createNodeAt,
-	BlockStmtData, WhileStmtData, IfStmtData, ThrowStmtData, FunctionDeclData, StringLiteralData, VariableDeclData, CallExprData, TypeAssertionData, HiddenStdConvData, HiddenDerefData,
+	BlockStmtData, WhileStmtData, IfStmtData, UnreachableStmtData, VariableDeclData, CallExprData, TypeAssertionData, HiddenStdConvData, HiddenDerefData,
 	ArrayAccessData, NumberLiteralData, TryCatchStmtData, BinaryExprData, UpdateExprData, OutExprData,
 } from "../../ast/node";
 import { TransformContext, SymSet, createSymSet, symSetAdd, symSetContains, freshTempSym } from "../context";
 import { forEachChild } from "../../ast/visitor";
 import { isAssignOp } from "../../ast/operators";
 import { hasFlag, setFlag, makeSymbol, SymbolFlag } from "../../checker/symbol";
-import { isExtensionFlag } from "../../checker/context";
 import { appendLoopTail } from "./forLoopLower";
 import { calleeFormals } from "./jsVarParamLower";
 import { receiverIsPlace } from "./operandOrder";
@@ -29,7 +28,7 @@ import { isRangeSlice } from "./spanLower";
 import {
 	makeIdentResolved, makeNumber, makeBlock, makeVarDecl, makeWhile,
 	makeBinary, makeUnary, makeAssign, makeExprStmt, makeMember, makeArrayAccess, makeCall,
-	makeIf, makeString, runtimeRef, extractBodyStmts, boolToDeclKind, counterType, makeCounterStep,
+	makeIf, runtimeRef, extractBodyStmts, boolToDeclKind, counterType, makeCounterStep,
 	makeBool, makeNull, makeBreak, makeTryCatch, makeTryFinally, makeCatchSym,
 } from "../util";
 import { stmtCountAfter, firstStmtKindAfter, parseInput, getStmts, makeCtx } from "../testUtil";
@@ -37,32 +36,11 @@ import { stmtCountAfter, firstStmtKindAfter, parseInput, getStmts, makeCtx } fro
 // ===== Main Entry Point =====
 
 export function lowerForOf(program: Node, ctx: TransformContext): Node {
-	const hookLoops = new HashSet<Node>();
-	collectHookLoops(program, hookLoops);
-	return walkNode(program, forOfVisitor(ctx, program, hookLoops));
-}
-
-function collectHookLoops(node: Node | null, out: HashSet<Node>): void {
-	if (node == null) return;
-	if (node.kind == NodeKind.FunctionDecl && isNoThrowHook(node.data as FunctionDeclData)) {
-		collectLoops((node.data as FunctionDeclData).fnBody, out);
-		return;
-	}
-	forEachChild(node, (child: Node): void => { collectHookLoops(child, out); });
-}
-
-function isNoThrowHook(d: Readonly<FunctionDeclData>): boolean {
-	return (d.fnName == "onDestroy" || d.fnName == "onTrace") && isExtensionFlag(d.fnFlags);
-}
-
-function collectLoops(node: Node | null, out: HashSet<Node>): void {
-	if (node == null || node.kind == NodeKind.FunctionDecl || node.kind == NodeKind.ArrowFunction || node.kind == NodeKind.FunctionExpr || node.kind == NodeKind.ClassDecl) return;
-	if (node.kind == NodeKind.ForOfStmt) out.add(node);
-	forEachChild(node, (child: Node): void => { collectLoops(child, out); });
+	return walkNode(program, forOfVisitor(ctx, program));
 }
 
 // Closure-returning visitor to capture ctx
-function forOfVisitor(ctx: TransformContext, program: Node, hookLoops: Readonly<HashSet<Node>>): (node: Node) => Node {
+function forOfVisitor(ctx: TransformContext, program: Node): (node: Node) => Node {
 	const rebound = new Rebound(program);
 	return (node: Node): Node => {
 		if (node.kind != NodeKind.ForOfStmt) return node;
@@ -80,7 +58,7 @@ function forOfVisitor(ctx: TransformContext, program: Node, hookLoops: Readonly<
 		}
 
 		// Array/String: index-based pattern
-		return lowerArrayForOf(d, ctx, loc, bindingSym, rebound, hookLoops.has(node));
+		return lowerArrayForOf(d, ctx, loc, bindingSym, rebound);
 	};
 }
 
@@ -189,7 +167,7 @@ function makeBareCatch(tryBody: Node, loc: SourceLocation): Node {
 
 // ===== Array/String For-Of =====
 
-function lowerArrayForOf(d: ForOfStmtData, ctx: TransformContext, loc: SourceLocation, bindingSym: Symbol | null, rebound: Rebound, inHook: boolean): Node {
+function lowerArrayForOf(d: ForOfStmtData, ctx: TransformContext, loc: SourceLocation, bindingSym: Symbol | null, rebound: Rebound): Node {
 	const indexType = counterType(ctx);
 	const idxSym = freshTempSym(ctx, "idx", indexType);
 	const lenSym = freshTempSym(ctx, "len", indexType);
@@ -297,7 +275,7 @@ function lowerArrayForOf(d: ForOfStmtData, ctx: TransformContext, loc: SourceLoc
 	let bodyStmts = extractBodyStmts(d.forOfBody);
 	let whileLabel = "";
 	if (lengthCanChange) {
-		const tail = appendLoopTail(bodyStmts, lengthCheck(iterExpr, lenSym, isString, inHook, loc), ctx, loc);
+		const tail = appendLoopTail(bodyStmts, lengthCheck(iterExpr, lenSym, isString, loc), ctx, loc);
 		bodyStmts = tail.tailStmts;
 		whileLabel = tail.tailLabel;
 	}
@@ -385,9 +363,9 @@ function addTarget(target: Node, out: SymSet): void {
 	forEachChild(target, (c: Node): void => addTarget(c, out));
 }
 
-function lengthCheck(iterExpr: Node, lenSym: Symbol, isString: boolean, inHook: boolean, loc: SourceLocation): Node {
+function lengthCheck(iterExpr: Node, lenSym: Symbol, isString: boolean, loc: SourceLocation): Node {
 	const changed = makeBinary(lengthOf(iterExpr, isString, loc), "!=", makeIdentResolved(lenSym, loc), loc);
-	const raise = inHook ? createNodeAt(NodeKind.UnreachableStmt, { unreachableMsg: lengthChangedMessage(isString) }, loc) : createNodeAt(NodeKind.ThrowStmt, { throwArg: makeString(lengthChangedMessage(isString), loc) }, loc);
+	const raise = createNodeAt(NodeKind.UnreachableStmt, { unreachableMsg: lengthChangedMessage(isString) }, loc);
 	const guard = makeIf(changed, makeBlock([raise], loc), makeBlock([], loc), loc);
 	if (!isString) guard.flags = guard.flags.incl(NodeFlag.LengthGuard);
 	return guard;
@@ -493,8 +471,8 @@ function lastIsLengthCheck(stmts: Node[]): boolean {
 	const guard = stmts[stmts.length - 1];
 	if (guard.kind != NodeKind.IfStmt) return false;
 	const raise = ((guard.data as IfStmtData).consequent.data as BlockStmtData).statements[0];
-	return raise.kind == NodeKind.ThrowStmt
-		&& ((raise.data as ThrowStmtData).throwArg.data as StringLiteralData).value.contains("array changed while iterating");
+	return raise.kind == NodeKind.UnreachableStmt
+		&& (raise.data as UnreachableStmtData).unreachableMsg.contains("array changed while iterating");
 }
 
 test "an array for-of checks the length after the body, under a bounded condition" {

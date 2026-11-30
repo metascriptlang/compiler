@@ -19,13 +19,12 @@ export function lastIndexOf<T>(this arr: Vec<T>, value: T, fromIndex: int32 = -1
 }
 
 // TS hands the find family's callback `undefined` for an index the callback removed; no `T` holds it (NIM-REF TR-42).
-const LENGTH_CHANGED = "the length of the array changed while iterating over it";
 
 @inline
 export function findIndex<T>(this arr: Vec<T>, fn: (x: T, i: number) => boolean): number {
 	const n = arr.length;
 	for (let i = 0; i < n; i += 1) {
-		if (i >= arr.length) throw new Error(LENGTH_CHANGED);
+		if (i >= arr.length) unreachable("the length of the array changed while iterating over it");
 		const x = arr[i];
 		if (fn(x, i)) return i;
 	}
@@ -35,7 +34,7 @@ export function findIndex<T>(this arr: Vec<T>, fn: (x: T, i: number) => boolean)
 @inline
 export function findLastIndex<T>(this arr: Vec<T>, fn: (x: T, i: number) => boolean): number {
 	for (let i = arr.length - 1; i >= 0; i -= 1) {
-		if (i >= arr.length) throw new Error(LENGTH_CHANGED);
+		if (i >= arr.length) unreachable("the length of the array changed while iterating over it");
 		if (fn(arr[i], i)) return i;
 	}
 	return -1;
@@ -86,7 +85,7 @@ export function some<T>(this arr: Vec<T>, fn: (x: T, i: number) => boolean): boo
 export function find<T>(this arr: Vec<T>, fn: (x: T, i: number) => boolean): T | null {
 	const n = arr.length;
 	for (let i = 0; i < n; i += 1) {
-		if (i >= arr.length) throw new Error(LENGTH_CHANGED);
+		if (i >= arr.length) unreachable("the length of the array changed while iterating over it");
 		const x = arr[i];
 		if (fn(x, i)) return x;
 	}
@@ -96,7 +95,7 @@ export function find<T>(this arr: Vec<T>, fn: (x: T, i: number) => boolean): T |
 @inline
 export function findLast<T>(this arr: Vec<T>, fn: (x: T, i: number) => boolean): T | null {
 	for (let i = arr.length - 1; i >= 0; i -= 1) {
-		if (i >= arr.length) throw new Error(LENGTH_CHANGED);
+		if (i >= arr.length) unreachable("the length of the array changed while iterating over it");
 		const x = arr[i];
 		if (fn(x, i)) return x;
 	}
