@@ -3036,21 +3036,81 @@ function isCIdentChar(c: number): boolean {
 	return (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95;
 }
 
-// The names in `exports` a C source mentions outside comments, strings and character literals.
-function cSourceMentions(text: string, exports: HashMap<string, string>): string[] {
-	const found: string[] = [];
+class CScan {
+	names: HashSet<string> = new HashSet<string>();
+	defs: HashMap<string, string[]> = new HashMap<string, string[]>();
+	includes: string[] = [];
+}
+
+function addCDef(scan: CScan, def: string, word: string): void {
+	if (def == word) return;
+	const mentions = scan.defs.get(def);
+	if (mentions == null) scan.defs.set(def, [word]);
+	else if (!mentions.includes(word)) mentions.push(word);
+}
+
+function skipCLine(text: string, from: int32): int32 {
+	let i = from;
+	const n = text.length;
+	while (i < n && text.charCodeAt(i) != 10) {
+		if (text.charCodeAt(i) == 92 && i + 1 < n) i += 1;
+		i += 1;
+	}
+	return i;
+}
+
+// What a C text mentions outside comments, strings and character literals: every name, the names each function body and each #define mentions under that definition's name, and its quoted includes.
+function scanCText(text: string): CScan {
+	const scan = new CScan();
 	const n = text.length;
 	let i = 0;
+	let depth = 0;
+	let paren = 0;
+	let atLineStart = true;
+	let candidate = "";
+	let body = "";
+	let macro = "";
 	while (i < n) {
 		const c = text.charCodeAt(i);
 		const next = i + 1 < n ? text.charCodeAt(i + 1) : 0;
-		if (c == 47 && next == 47) {
-			while (i < n && text.charCodeAt(i) != 10) i += 1;
+		if (c == 10) {
+			if (macro != "" && !(i > 0 && text.charCodeAt(i - 1) == 92)) macro = "";
+			atLineStart = true;
+			i += 1;
+		} else if (c == 32 || c == 9 || c == 13) {
+			i += 1;
+		} else if (c == 47 && next == 47) {
+			i = skipCLine(text, i);
 		} else if (c == 47 && next == 42) {
 			i += 2;
 			while (i + 1 < n && !(text.charCodeAt(i) == 42 && text.charCodeAt(i + 1) == 47)) i += 1;
 			i += 2;
+		} else if (c == 35 && atLineStart) {
+			i += 1;
+			while (i < n && (text.charCodeAt(i) == 32 || text.charCodeAt(i) == 9)) i += 1;
+			let end = i;
+			while (end < n && isCIdentChar(text.charCodeAt(end))) end += 1;
+			const directive = text.slice(i, end);
+			if (directive == "define") {
+				i = end;
+				while (i < n && (text.charCodeAt(i) == 32 || text.charCodeAt(i) == 9)) i += 1;
+				let nameEnd = i;
+				while (nameEnd < n && isCIdentChar(text.charCodeAt(nameEnd))) nameEnd += 1;
+				macro = text.slice(i, nameEnd);
+				i = nameEnd;
+			} else {
+				const lineEnd = skipCLine(text, end);
+				if (directive == "include") {
+					const line = text.slice(end, lineEnd);
+					const open = line.indexOf("\"");
+					const close = open < 0 ? -1 : line.indexOf("\"", open + 1);
+					if (close > open) scan.includes.push(line.slice(open + 1, close));
+				}
+				i = lineEnd;
+			}
+			atLineStart = false;
 		} else if (c == 34 || c == 39) {
+			atLineStart = false;
 			i += 1;
 			while (i < n && text.charCodeAt(i) != c && text.charCodeAt(i) != 10) {
 				if (text.charCodeAt(i) == 92) i += 1;
@@ -3058,16 +3118,103 @@ function cSourceMentions(text: string, exports: HashMap<string, string>): string
 			}
 			i += 1;
 		} else if (isCIdentChar(c)) {
+			atLineStart = false;
 			let end = i + 1;
 			while (end < n && isCIdentChar(text.charCodeAt(end))) end += 1;
 			const word = text.slice(i, end);
-			if (exports.has(word) && !found.includes(word)) found.push(word);
+			scan.names.add(word);
+			if (macro != "") addCDef(scan, macro, word);
+			else if (depth > 0) {
+				if (body != "") addCDef(scan, body, word);
+			} else if (paren == 0) {
+				let after = end;
+				while (after < n && (text.charCodeAt(after) == 32 || text.charCodeAt(after) == 9)) after += 1;
+				if (after < n && text.charCodeAt(after) == 40) candidate = word;
+			}
 			i = end;
 		} else {
+			atLineStart = false;
+			if (c == 123) {
+				if (depth == 0) body = candidate;
+				depth += 1;
+			} else if (c == 125) {
+				if (depth > 0) depth -= 1;
+				if (depth == 0) {
+					body = "";
+					candidate = "";
+				}
+			} else if (c == 40) paren += 1;
+			else if (c == 41) {
+				if (paren > 0) paren -= 1;
+			} else if (c == 59 && depth == 0) {
+				candidate = "";
+			}
 			i += 1;
 		}
 	}
-	return found;
+	return scan;
+}
+
+// The C a core image keeps runs inside core: its own sources, and the static inline functions and macros of the headers they and every emitted unit include, once something uses them. Every std module whose @exportName symbol that C names has to be a core member.
+class KeptCUse {
+	exports: HashMap<string, string> = new HashMap<string, string>();
+	stdPath: string = "";
+	scans: HashMap<string, CScan> = new HashMap<string, CScan>();
+	headers: HashSet<string> = new HashSet<string>();
+	defs: HashMap<string, string[]> = new HashMap<string, string[]>();
+	used: HashSet<string> = new HashSet<string>();
+	owners: string[] = [];
+	root: string = "";
+}
+
+function keptCScan(kept: KeptCUse, path: string): CScan {
+	let scan = kept.scans.get(path);
+	if (scan == null) {
+		const text = readFile(path);
+		if (!text.ok) throw new Error(`internal: the kept C file '${path}' cannot be read: ${text.error}`);
+		scan = scanCText(text.value);
+		kept.scans.set(path, scan);
+	}
+	return scan;
+}
+
+function keptCUse(kept: KeptCUse, name: string, strict: boolean): void {
+	if (kept.used.has(name)) return;
+	kept.used.add(name);
+	const owner = kept.exports.get(name);
+	if (owner != null) {
+		if (raiserOnlyStd(owner, kept.stdPath)) {
+			if (!strict) return;
+			printError(`${kept.root} is compiled into the --hcr core image and reaches '${name}', which ${owner} defines; that module only runs while macros expand and cannot be in the core image`);
+			stopBuild();
+		}
+		if (!kept.owners.includes(owner)) kept.owners.push(owner);
+	}
+	for (const word of kept.defs.get(name) ?? []) keptCUse(kept, word, strict);
+}
+
+function keptCHeader(kept: KeptCUse, header: string, includer: string): void {
+	let path = join(dirname(includer), header);
+	if (!exists(path)) path = join(resolveRuntimeDir(), header);
+	if (!exists(path)) return;
+	path = canonicalModulePath(path);
+	if (kept.headers.has(path)) return;
+	kept.headers.add(path);
+	const scan = keptCScan(kept, path);
+	for (const [def, words] of scan.defs) {
+		const known = kept.defs.get(def);
+		if (known == null) kept.defs.set(def, words.slice());
+		else for (const word of words) if (!known.includes(word)) known.push(word);
+		if (kept.used.has(def)) for (const word of words) keptCUse(kept, word, true);
+	}
+	for (const inner of scan.includes) keptCHeader(kept, inner, path);
+}
+
+function keptCSource(kept: KeptCUse, source: string): void {
+	kept.root = source;
+	const scan = keptCScan(kept, source);
+	for (const header of scan.includes) keptCHeader(kept, header, source);
+	for (const name of scan.names) keptCUse(kept, name, true);
 }
 
 // The C sources an --hcr core image compiles from `moduleDir`'s directives: one resolved path per `@compile` entry.
@@ -3079,25 +3226,6 @@ function hcrCoreCSources(directives: string, moduleDir: string): string[] {
 		sources.push(resolveCompileSource(tab < 0 ? entry : entry.slice(0, tab), moduleDir, new HashSet<string>(), resolveRuntimeDir()));
 	}
 	return sources;
-}
-
-// A C source the core image keeps runs inside core, so every std module whose @exportName symbol it names has to be a core member too.
-function placeKeptCOwners(source: string, cExports: HashMap<string, string>, mentions: HashMap<string, string[]>, members: string[], stdPath: string): void {
-	let names = mentions.get(source);
-	if (names == null) {
-		const text = readFile(source);
-		if (!text.ok) throw new Error(`internal: the kept C source '${source}' cannot be read: ${text.error}`);
-		names = cSourceMentions(text.value, cExports);
-		mentions.set(source, names);
-	}
-	for (const name of names) {
-		const owner = cExports.get(name)!;
-		if (raiserOnlyStd(owner, stdPath)) {
-			printError(`${source} is compiled into the --hcr core image and names '${name}', which ${owner} defines; that module only runs while macros expand and cannot be in the core image`);
-			stopBuild();
-		}
-		if (!members.includes(owner)) members.push(owner);
-	}
 }
 
 function hcrCoreModules(
@@ -3161,7 +3289,10 @@ function hcrCoreModules(
 	}
 	if (group.length == 0 && coreUsers.length == 0) return [];
 	group.sort();
-	const mentions = new HashMap<string, string[]>();
+	const kept = new KeptCUse();
+	kept.exports = cExports;
+	kept.stdPath = stdPath;
+	keptCHeader(kept, "runtime/core/system.h", resolveRuntimeDir());
 	const baseSources = hcrCoreCSources(graphPreludeCtx != null ? graphPreludeCtx.compileDirectives : "", resolveRuntimeDir());
 	if (opts.targetOs != "bare" && opts.targetOs != "solana") {
 		for (const entry of compilePlatformRuntime(new HashSet<string>(), "", opts, "", true)) {
@@ -3176,20 +3307,28 @@ function hcrCoreModules(
 		for (const path of paths) {
 			if (isUnder(path, stdPath) && aliveSetHasModule(alive, path) && !raiserOnlyStd(path, stdPath)) next.push(path);
 		}
-		for (const source of baseSources) placeKeptCOwners(source, cExports, mentions, next, stdPath);
+		for (const source of baseSources) keptCSource(kept, source);
 		for (const path of coreUsers) {
 			const ctx = lookupModuleCtx(path);
 			if (ctx == null) continue;
-			for (const source of hcrCoreCSources(ctx.compileDirectives, dirname(path))) placeKeptCOwners(source, cExports, mentions, next, stdPath);
+			for (const source of hcrCoreCSources(ctx.compileDirectives, dirname(path))) keptCSource(kept, source);
 		}
 		for (let i = 0; i < next.length; i += 1) {
 			for (const name of cExterns.get(next[i]) ?? []) {
 				const owner = cExports.get(name);
 				if (owner != null && !next.includes(owner) && !raiserOnlyStd(owner, stdPath)) next.push(owner);
+				keptCUse(kept, name, false);
 			}
 			const ctx = lookupModuleCtx(next[i]);
-			if (ctx == null) continue;
-			for (const source of hcrCoreCSources(ctx.compileDirectives, dirname(next[i]))) placeKeptCOwners(source, cExports, mentions, next, stdPath);
+			if (ctx != null) {
+				for (const source of hcrCoreCSources(ctx.compileDirectives, dirname(next[i]))) keptCSource(kept, source);
+			}
+			for (const owner of kept.owners) {
+				if (!next.includes(owner)) next.push(owner);
+			}
+		}
+		for (const owner of kept.owners) {
+			if (!next.includes(owner)) next.push(owner);
 		}
 		next.sort();
 		if (next.join("\n") == group.join("\n")) break;
