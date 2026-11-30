@@ -12,7 +12,7 @@ import { hashToBase36 as _stdHashToBase36 } from "std/hash";
 import { createAliveSet, CEmissionFacts, CGen, CSection, CTypeInfoDemand, TypeInfoKind, DeferredStructDef, add, addLine, addNewline, extract, sec, typeCacheGet, typeCacheSet, typeCacheHas, nameSetHas, nameSetAdd, addCGenError, NameSet, createNameSet, useHeader, createCGen } from "./context";
 import { passedByValue } from "../../checker/varPartitions";
 import { SymbolFlag, hasFlag, makeSymbol, setFlag, lookupSymbolReadonly, isCTagSpelling } from "../../checker/symbol";
-import { mangle, mangledTypeName, externHookBaseName, ownedGeneratedName, mangledFunctionName, mangleFieldName, safeName, resolveOverloadWinner, overloadAt, mangleQualified, mangleModuleName, buildModuleNameRoots, ModuleNameRoots, paramCName, rootedModuleKey } from "./names";
+import { mangle, mangledTypeName, mangledTypeIdentity, externHookBaseName, ownedGeneratedName, mangledFunctionName, mangleFieldName, safeName, resolveOverloadWinner, overloadAt, mangleQualified, mangleModuleName, buildModuleNameRoots, ModuleNameRoots, paramCName, rootedModuleKey } from "./names";
 import { CheckerContext, GcMode, addError, createContext } from "../../checker/context";
 import { cStringLiteral, escapeCString } from "./literals";
 import { expandDeclPattern } from "../../checker/decoratorHelpers";
@@ -29,6 +29,12 @@ export function resolvedTypeCNameIn(roots: Readonly<ModuleNameRoots>, t: Readonl
 	if (owner != null) return mangledTypeName(roots, owner, t.typeName);
 	if (hasCheckerCtx && t.typeName != "" && isNominalKind(t.kind)) nominalTypeKeyIn(roots, t);
 	return mangledTypeName(roots, null, t.typeName);
+}
+
+function typeIdentityIn(roots: Readonly<ModuleNameRoots>, t: Readonly<Type>, hasCheckerCtx: boolean): string {
+	const owner = namingSym(t);
+	if (owner != null && !t.typeFlags.has(TypeFlag.DuVariant)) return mangledTypeIdentity(roots, owner, t.typeName);
+	return resolvedTypeCNameIn(roots, t, hasCheckerCtx);
 }
 
 export function resolvedTypeCName(t: Readonly<Type>, hasCheckerCtx: boolean): string {
@@ -49,7 +55,7 @@ export function hookBaseCName(typeName: string, t: Type | null, cc: Readonly<Che
 	const named = t != null && t.typeName == typeName;
 	if (named && t.typeInst != null) return monoInstanceName(t.typeInst);
 	if (named && t.kind == TypeKind.Struct && t.sym != null && hasFlag(t.sym, SymbolFlag.ImportC)) return externHookBaseName(t.sym, typeName);
-	if (named) return resolvedTypeCName(t, cc != null);
+	if (named) return typeIdentityIn(buildModuleNameRoots(), t, cc != null);
 	return typeName;
 }
 

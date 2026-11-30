@@ -31,7 +31,7 @@ test "C: a bare @exportName struct keeps its declared name" {
 	const c = compileToC("@exportName struct Bare { x: int32; }\nconst b: Bare = { x: 4 };\nconsole.log(b.x);\n");
 	assert c.ok, c.ok ? "" : c.error;
 	assert c.value.contains("struct Bare {\n  int32_t x;\n};"), c.value;
-	assert !c.value.contains("Bare__"), c.value;
+	assert !c.value.contains("struct Bare__"), c.value;
 }
 
 test "C: @exportName on a struct is refused for a generic, an extern, a class, a local declaration and a field C would rename" {
@@ -57,4 +57,14 @@ test "C: two declarations of one exported C name are refused, a struct against a
 test "JS: an @exportName struct is an ordinary struct" {
 	const js = compileToJS("@exportName(\"pinProbe\") struct Probe { a: int32; b: int64; }\nconst p: Probe = { a: 1, b: 2 };\nconsole.log(p.a);\n");
 	assert js.ok, js.ok ? "" : js.error;
+}
+
+test "C: an exported struct's lifted hooks are named from its module identity, not its C name" {
+	const c = compileToC("@exportName(\"pinSelector\") struct S { a: int32; label: string; }\n@exportName(\"pinSelectorDestroy\") function drop(s: S): void {}\nlet s: S = { a: 1, label: \"x\" };\ndrop(s);\nconsole.log(s.a);\n");
+	assert c.ok, c.ok ? "" : c.error;
+	assert c.value.contains("struct pinSelector {"), c.value;
+	assert !c.value.contains("pinSelectorCopy") && !c.value.contains("pinSelectorSink") && !c.value.contains("pinSelectorWasMoved"), c.value;
+	let defs = 0;
+	for (const line of c.value.split("\n")) if (line.contains("pinSelectorDestroy(") && !line.startsWith(" ") && line.endsWith("{")) defs += 1;
+	assert defs == 1, c.value;
 }
