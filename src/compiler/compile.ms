@@ -27,6 +27,8 @@ import { declareProgramActorsJs, resetProgramActorsJs } from "../transform/lower
 import { analyzeProgram, injectPrepared, prepareAnalysis, settleCallbackReaders } from "../analyzer/index";
 import { enterLowerReads, leaveLowerReads, lowerDigest, lowerTreeDigest, lowerReadsOn, lowerOracleOn, emitOracleOn, recordEmitOracle, lowerSymKey, beginTurnReads, endTurnReads, recordLowerTurns, noteMacroBodies, recordLowerOracle, recordLowerRead, loweredTreeText, ctorBoundText, lowerReadsOf, lowerReadsBOf, recordProducedReads, checkProducedReads, beginBodyDigests, endBodyDigests, noteBodiesBeforeAnalysis } from "./transam/lowerReads";
 import { loweredAMode, LoweredAToWrite, writeLoweredAUnits } from "./transam/loweredA";
+import { emittedMode, EmittedToWrite, writeEmittedRecords } from "./transam/emitted";
+import { emitReadsOn } from "../codegen/c/context";
 import { RwState, RwCapture, RwVerdict, rwOpen, unitKeyText, rwPlan, rwProbeAll, rwLoad, rwEncode, rwFlush, rwLine, rwCount, rwSensitive } from "./transam/loweredRw";
 import { moduleFlagMark, moduleFlagsSince, replayModuleFlag } from "../transform/lowering/moduleTdz";
 import { inferSinkParams } from "../analyzer/sinkInference";
@@ -5290,6 +5292,14 @@ resetLiftedOps();
 	else inferRaises(transformedPrograms, graph.dispatchRegistry, false, [], transformedPaths, "raisesB");
 
 	flowStop("b.raises", fRaises);
+	const emittedKeys = new HashMap<string, string>();
+	if (emittedMode() != "" && !session.keep && !opts.isHcr && (unitsMode == "rw" || unitsMode == "write")) {
+		for (const st of staged) {
+			const cm = checkedMods[st.at];
+			const key = rw != null ? rw.keys.get(cm.modPath) ?? "" : (ownUnitFp(cm).includes("unkeyed") ? "" : loweredSourceDigest(unitKeyTextOf(cm, st.job.opClosure)));
+			if (key != "") emittedKeys.set(cm.modPath, key);
+		}
+	}
 	if (aMode == "check") checkProducedReads(staged.map((st: { at: int32, job: A2Job, tree: Node }): string => st.job.modPath));
 	if (aMode != "" && (unitsMode == "rw" || unitsMode == "write")) {
 		const aMods: LoweredAToWrite[] = [];
@@ -5539,6 +5549,28 @@ resetLiftedOps();
 		}
 	}
 	if (emissionFailed) throw new Error(BUILD_STOPPED);
+	if (emittedKeys.size > 0) {
+		const eMods: EmittedToWrite[] = [];
+		for (let ei = 0; ei < emissionJobs.length; ei += 1) {
+			const out = emissionResults[ei].output;
+			const key = emittedKeys.get(emissionJobs[ei].modPath) ?? "";
+			if (key == "" || !emissionResults[ei].completed) continue;
+			const m = new EmittedToWrite();
+			m.modPath = emissionJobs[ei].modPath;
+			m.key = key;
+			m.rawSource = findModule(graph, m.modPath)!.rawSource;
+			m.code = out.code;
+			m.hasDatInit = out.hasDatInit;
+			m.hasInit = out.hasInit;
+			m.hasDeinit = out.hasDeinit;
+			m.immortalizes = out.immortalizes;
+			m.reads = out.reads;
+			m.readsRecorded = emitReadsOn();
+			eMods.push(m);
+		}
+		const eLine = writeEmittedRecords(loweredUnitsDir(), eMods, loweredConfigText(opts), compilerStamp());
+		if (opts.showTime) console.log(`    ${eLine}`);
+	}
 	for (const p of processed) {
 		p.program = null as unknown as Node;
 		p.ctx = null as unknown as CheckerContext;
