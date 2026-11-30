@@ -19,7 +19,6 @@ struct CpuInfo {
 
 when (windows) {
 	@include("windows.h");
-	@include("runtime/os.h");
 
 	import { allocWide, freeWide, utf8Of } from "../fs/widePath";
 
@@ -51,7 +50,14 @@ when (windows) {
 	extern function GlobalMemoryStatusEx(ref status: MemoryStatus): int32;
 	extern function GetTickCount64(): uint64;
 	extern function GetTempPathW(room: uint32, path: Ptr<uint16> | null): uint32;
-	extern function releaseKernel(): string from "msOsRelease";
+	extern struct OsVersionInfo from "OSVERSIONINFOW" {
+		dwOSVersionInfoSize: uint32;
+		dwMajorVersion: uint32;
+		dwMinorVersion: uint32;
+		dwBuildNumber: uint32;
+	}
+	extern function GetModuleHandleA(name: cstring): Ptr<void> | null;
+	extern function GetProcAddress(module: Ptr<void>, name: cstring): Ptr<void> | null;
 	extern function RegOpenKeyExA(root: RegistryKey, path: cstring, options: uint32, access: uint32, ref key: RegistryKey): int32;
 	extern function RegQueryValueExA(
 		key: RegistryKey, name: cstring, reserved: Ptr<Dword> | null, kind: Ptr<Dword> | null, at: Ptr<uint8>, ref size: Dword,
@@ -81,6 +87,22 @@ when (windows) {
 		if (info.wProcessorArchitecture == PROCESSOR_ARCHITECTURE_ARM64) return "arm64";
 		if (info.wProcessorArchitecture == PROCESSOR_ARCHITECTURE_INTEL) return "x86";
 		return "unknown";
+	}
+
+	// RtlGetVersion reports the real version without a manifest (GetVersionEx lies on Win8.1+). Only the
+	// driver header declares it, so it is found through GetProcAddress.
+	function releaseKernel(): string {
+		const ntdll = GetModuleHandleA("ntdll.dll");
+		if (ntdll != null) {
+			const found = GetProcAddress(ntdll, "RtlGetVersion");
+			if (found != null) {
+				let info: OsVersionInfo = {};
+				info.dwOSVersionInfoSize = sizeof(OsVersionInfo) as uint32;
+				(found as CFunction<(info: Ptr<OsVersionInfo>) => int32>)(info as Ptr<OsVersionInfo>);
+				return `${info.dwMajorVersion}.${info.dwMinorVersion}.${info.dwBuildNumber}`;
+			}
+		}
+		return "10.0";
 	}
 
 	function typeKernel(): string {
