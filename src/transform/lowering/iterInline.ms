@@ -5,7 +5,7 @@ import {
 	TryCatchStmtData, BinaryExprData, UpdateExprData, ConditionalExprData, InlineFrame,
 	HiddenDerefData, OutExprData, BreakStmtData, ContinueStmtData, IdentifierData,
 	ArrayPatternData, BlockStmtData, VariableDeclData, TypeAssertionData, ArrowFunctionData, FunctionExprData,
-	NumberLiteralData, ObjectLiteralData, createNode,
+	NumberLiteralData, ObjectLiteralData, StringLiteralData, BooleanLiteralData, createNode,
 } from "../../ast/node";
 import { TransformContext, freshTempSym, freshOwnedSym, newLoweredSym } from "../context";
 import { walkNode, mapChildren, hasEffect } from "../walker";
@@ -17,13 +17,14 @@ import { hasFlag, hasSymbolKey, symbolKey, overloadRoutine } from "../../checker
 import { placedInstanceOf, placedInstances } from "../../checker/instantiate";
 import { isStaticExtensionFlag } from "../../checker/context";
 import { bodyIsErrorBlind } from "../../checker/raises";
-import { isIterator, isMaybeType, peelTransparentInstance, destrPositionalElemType, getIteratorYieldType, isFloatType, isIntegerType, peelToRepr, withoutUnowned } from "../../checker/types";
+import { isIterator, isMaybeType, peelTransparentInstance, destrPositionalElemType, getIteratorYieldType, isFloatType, isIntegerType, peelToRepr, withoutUnowned, booleanType } from "../../checker/types";
 import { expandArrayRet, expandObjectRet } from "../desugar/destructuringLower";
 import { Spiller, lowerAssign, lowerOperandList } from "./operandOrder";
 import { sameType } from "../../checker/compat";
 import {
 	makeBlock, makeVarDecl, makeIdentResolved, makeBreak, makeSwitchWrapper, makeExprStmt, makeHiddenDeref,
 	extractBodyStmts, boolToDeclKind, makeNull, makeAssign, makeBinary, makeWhile, syntheticToken,
+	makeIf, makeUnary, makeTypedIdentResolved, makeBool,
 } from "../util";
 import { parseInput, getStmts, makeCtx, makeJsCtx } from "../testUtil";
 import { checkProgram, checkProgramJs } from "../../checker/checkPass";
@@ -420,8 +421,8 @@ function inlineStmt(node: Node, st: InlineState): Node {
 	match (node.kind) {
 		NodeKind.ForOfStmt => {
 			const d = node.data as ForOfStmtData;
-			const zipped = zipSources(d, st);
-			if (zipped != null) return zipFor(node, d, zipped, st);
+			const zipped = zipFor(node, d, st);
+			if (zipped != null) return zipped;
 			const call = matchCall(d, st);
 			if (call != null && storedRead(d.forOfIterable, st) != null) {
 				d.forOfIterable = boundSource(d.forOfIterable, call, [], st, node.location);
@@ -952,62 +953,205 @@ function forwardedSource(call: InlineCall, out: Node[], st: InlineState, loc: So
 	return makeIdentResolved(temp, loc);
 }
 
-function zipSources(d: ForOfStmtData, st: InlineState): InlineCall[] | null {
-	const it = d.forOfIterable;
-	if (patternHasDefaults(d.forOfPattern) || it.kind != NodeKind.CallExpr) return null;
-	const target = callTarget(it);
+interface ZipShape {
+	mode: string;
+	padding: Node[];
+}
+
+interface Stepper {
+	start: Node[];
+	counter: Symbol | null;
+	guard: Node;
+	pre: Node[];
+	value: Node;
+	post: Node[];
+}
+
+interface ZipLoop {
+	setup: Node[];
+	guard: Node;
+	round: Node[];
+	values: Node[];
+	next: Node[];
+}
+
+interface Quiet {
+	own: HashSet<Symbol>;
+	leaves: HashSet<Symbol>;
+	counter: Symbol | null;
+	bounded: Symbol | null;
+}
+
+function zipFor(node: Node, d: ForOfStmtData, st: InlineState): Node | null {
+	if (patternHasDefaults(d.forOfPattern) || d.forOfIterable.kind != NodeKind.CallExpr) return null;
+	const target = callTarget(d.forOfIterable);
 	if (target == null || hostRoutineKey(target.sym) != ZIP_KEY) return null;
 	const args = target.args;
 	if (args.length == 0 || args.length > 2 || args[0].kind != NodeKind.ArrayLiteral) return null;
-	if (args.length == 2 && args[1].kind != NodeKind.NullLiteral) return null;
-	const calls: InlineCall[] = [];
-	let counterType: Type | null = null;
-	for (const e of (args[0].data as ArrayLiteralData).elements) {
-		const call = e.kind == NodeKind.CallExpr ? matchIterable(e, st) : null;
-		const loop = call != null && isGenerator(call.decl) ? countedLoop((call.decl.data as FunctionDeclData).fnBody) : null;
-		if (loop == null || loop.counter.symbolType == null) return null;
-		if (counterType != null && !sameType(counterType, loop.counter.symbolType)) return null;
-		counterType = loop.counter.symbolType;
-		calls.push(call!);
-	}
-	return calls.length > 0 ? calls : null;
-}
-
-function zipFor(node: Node, d: ForOfStmtData, calls: InlineCall[], st: InlineState): Node {
+	const elements = (args[0].data as ArrayLiteralData).elements;
+	const shape = elements.length > 0 ? zipShape(args, elements.length as int32) : null;
+	if (shape == null) return null;
+	const tuple = getIteratorYieldType(peelTransparentInstance(d.forOfIterable.nodeType!));
+	const elemType = destrPositionalElemType(tuple, 0);
+	const longest = shape.mode == "longest";
+	if (longest && !isWordType(elemType)) return null;
 	const loc = node.location;
 	const ctx = st.ctx;
+	const out: Node[] = [];
+	const steppers: Stepper[] = [];
+	for (const e of elements) {
+		const bound: Node[] = [];
+		const source = zipSource(e, bound, st, loc);
+		if (source == null) return null;
+		for (const s of bound) { out.push(s); }
+		steppers.push(source);
+	}
 	const bindingSym = node.resolvedSym;
 	node.resolvedSym = null;
-	const out: Node[] = [];
-	const loops: CountedLoop[] = [];
-	for (const call of calls) {
-		const loop = countedLoop(inlinedBody(call, out, st, loc));
-		if (loop == null) throw new Error("internal: a zip source lost its counted loop when its body was copied");
-		loops.push(loop);
-	}
-	const first = loops[0];
-	const shared = new HashMap<Symbol, Symbol>();
-	let guard = first.guard;
-	const values: Node[] = [first.value];
-	for (let k = 1; k < loops.length; k += 1) {
-		shared.set(loops[k].counter, first.counter);
-		applyRenames(loops[k].guard, shared, new HashMap<string, string>());
-		applyRenames(loops[k].value, shared, new HashMap<string, string>());
-		guard = makeBinary(guard, "&&", loops[k].guard, loc);
-		values.push(loops[k].value);
-	}
-	const tuple = getIteratorYieldType(peelTransparentInstance(d.forOfIterable.nodeType!));
-	const yielded = createNode(NodeKind.ArrayLiteral, { elements: values } as ArrayLiteralData, syntheticToken(loc));
+	const zl = longest ? longestLoop(steppers, shape.padding, elemType, out, ctx, loc) : lockstepLoop(steppers, loc);
+	const yielded = createNode(NodeKind.ArrayLiteral, { elements: zl.values } as ArrayLiteralData, syntheticToken(loc));
 	yielded.nodeType = tuple;
-	const parts = bindingSym != null && d.forOfPattern == null ? partsPattern(d, bindingSym, values.length as int32, tuple, ctx) : null;
+	const parts = bindingSym != null && d.forOfPattern == null ? partsPattern(d, bindingSym, zl.values.length as int32, tuple, ctx) : null;
 	if (parts != null) d.forOfPattern = parts;
 	const step = makeExprStmt(createNode(NodeKind.YieldExpr, { yieldArg: yielded, isDelegate: false } as YieldExprData, syntheticToken(loc)), loc);
-	const loop = makeWhile(guard, makeBlock([step, makeExprStmt(first.step, loc)], loc), loc);
+	const body = zl.round.concat([step]).concat(zl.next);
+	const loop = makeWhile(zl.guard, makeBlock(body, loc), loc);
 	const endLabel = freshLabel(ctx, "inl");
 	const plan: JumpPlan = { endLabel, contLabel: "", loopLabel: d.forOfLabel, contUsed: false };
-	const stmts = extractBodyStmts(replaceYields(makeBlock([first.start, loop], loc), d, bindingSym, plan, ctx));
+	const stmts = extractBodyStmts(replaceYields(makeBlock(zl.setup.concat([loop]), loc), d, bindingSym, plan, ctx));
 	out.push(makeSwitchWrapper(stmts, endLabel, loc));
 	return makeBlock(out, loc);
+}
+
+function zipShape(args: Node[], count: int32): ZipShape | null {
+	if (args.length == 1 || args[1].kind == NodeKind.NullLiteral) return { mode: "shortest", padding: [] };
+	const options = unconverted(args[1]);
+	if (options.kind != NodeKind.ObjectLiteral) return null;
+	const o = options.data as ObjectLiteralData;
+	if (o.keys.length != o.properties.length) return null;
+	let mode = "shortest";
+	let padding: Node[] = [];
+	for (let i = 0; i < o.keys.length; i += 1) {
+		const value = presentValue(unconverted(o.properties[i]));
+		if (o.keys[i] == "mode" && value.kind == NodeKind.StringLiteral) mode = (value.data as StringLiteralData).value;
+		else if (o.keys[i] == "padding" && value.kind == NodeKind.ArrayLiteral) padding = (value.data as ArrayLiteralData).elements;
+		else return null;
+	}
+	if (mode != "shortest" && mode != "longest") return null;
+	for (const p of padding) {
+		if (p.kind == NodeKind.SpreadExpr || hasEffect(p)) return null;
+	}
+	if (mode == "longest" && padding.length < count) return null;
+	return { mode, padding };
+}
+
+function presentValue(v: Node): Node {
+	if (v.kind != NodeKind.ObjectLiteral) return v;
+	const w = (v.data as ObjectLiteralData).properties;
+	return w.length == 2 && w[1].kind == NodeKind.BooleanLiteral && (w[1].data as BooleanLiteralData).boolValue ? unconverted(w[0]) : v;
+}
+
+function zipSource(e: Node, bound: Node[], st: InlineState, loc: SourceLocation): Stepper | null {
+	if (e.kind != NodeKind.CallExpr || bypassesCopy(e, st)) return null;
+	const copy = cloneNodeKeepSem(e);
+	const call = matchIterable(copy, st);
+	if (call == null || !isGenerator(call.decl)) return null;
+	const body = expandedBody(call, inlinedBody(call, bound, st, loc), st);
+	const leaves = new HashSet<Symbol>();
+	for (const s of bound) {
+		if (leafArrowDecl(s)) leaves.add(s.resolvedSym!);
+	}
+	return stepper(body, leaves);
+}
+
+function bypassesCopy(node: Node, st: InlineState): boolean {
+	if (st.fromCaller.has(node)) return true;
+	if (node.kind == NodeKind.Identifier && node.resolvedSym != null && st.stored.has(node.resolvedSym!)) return true;
+	let found = false;
+	forEachChild(node, (child: Node): void => {
+		if (!found && bypassesCopy(child, st)) found = true;
+	});
+	return found;
+}
+
+function lockstepLoop(steppers: Stepper[], loc: SourceLocation): ZipLoop {
+	const zl: ZipLoop = { setup: [], guard: steppers[0].guard, round: [], values: [], next: [] };
+	const anchors: Stepper[] = [];
+	for (let k = 0; k < steppers.length; k += 1) {
+		const s = steppers[k];
+		const anchor = sharedAnchor(anchors, s);
+		if (k > 0) zl.guard = makeBinary(zl.guard, "&&", s.guard, loc);
+		zl.values.push(s.value);
+		if (anchor == null) {
+			if (s.counter != null) anchors.push(s);
+			for (const t of s.start) { zl.setup.push(t); }
+			for (const t of s.pre) { zl.round.push(t); }
+			for (const t of s.post) { zl.next.push(t); }
+			continue;
+		}
+		const shared = new HashMap<Symbol, Symbol>();
+		shared.set(s.counter!, anchor.counter!);
+		applyRenames(s.guard, shared, new HashMap<string, string>());
+		applyRenames(s.value, shared, new HashMap<string, string>());
+	}
+	return zl;
+}
+
+function sharedAnchor(anchors: Stepper[], s: Stepper): Stepper | null {
+	if (s.counter == null) return null;
+	for (const a of anchors) {
+		if (sameType(a.counter!.symbolType, s.counter!.symbolType)) return a;
+	}
+	return null;
+}
+
+function longestLoop(steppers: Stepper[], padding: Node[], elemType: Type | null, out: Node[], ctx: TransformContext, loc: SourceLocation): ZipLoop {
+	const zl: ZipLoop = { setup: [], guard: makeBool(true, loc), round: [], values: [], next: [] };
+	const flag = (sym: Symbol): Node => makeTypedIdentResolved(sym, booleanType(), loc);
+	const word = (sym: Symbol): Node => makeTypedIdentResolved(sym, elemType, loc);
+	const seen = freshMutable(ctx, "zany", booleanType());
+	zl.setup.push(letDecl(seen, makeBool(false, loc), loc));
+	zl.round.push(makeExprStmt(makeAssign(flag(seen), makeBool(false, loc), loc), loc));
+	for (let k = 0; k < steppers.length; k += 1) {
+		const s = steppers[k];
+		const pad = freshOwnedSym(ctx, "zpad", elemType);
+		out.push(constDecl(pad, padding[k], loc));
+		const open = freshMutable(ctx, "zopen", booleanType());
+		const held = freshMutable(ctx, "zval", elemType);
+		for (const t of s.start) { zl.setup.push(t); }
+		zl.setup.push(letDecl(open, makeBool(true, loc), loc));
+		zl.setup.push(letDecl(held, word(pad), loc));
+		const live: Node[] = [];
+		for (const t of s.pre) { live.push(t); }
+		live.push(makeExprStmt(makeAssign(word(held), s.value, loc), loc));
+		live.push(makeExprStmt(makeAssign(flag(seen), makeBool(true, loc), loc), loc));
+		const ended = makeExprStmt(makeAssign(flag(open), makeBool(false, loc), loc), loc);
+		zl.round.push(makeExprStmt(makeAssign(word(held), word(pad), loc), loc));
+		zl.round.push(makeIf(flag(open), makeBlock([makeIf(s.guard, makeBlock(live, loc), makeBlock([ended], loc), loc)], loc), null, loc));
+		zl.values.push(word(held));
+		if (s.post.length > 0) zl.next.push(makeIf(flag(open), makeBlock(s.post, loc), null, loc));
+	}
+	zl.round.push(makeIf(makeUnary("!", flag(seen), loc), makeBlock([makeBreak(loc)], loc), null, loc));
+	return zl;
+}
+
+function freshMutable(ctx: TransformContext, prefix: string, t: Type | null): Symbol {
+	ctx.tempCounter += 1;
+	return newLoweredSym(ctx, SymbolKind.Variable, `__${prefix}_${ctx.tempCounter}`, t, true);
+}
+
+function letDecl(sym: Symbol, init: Node, loc: SourceLocation): Node {
+	const decl = makeVarDecl(sym.name, init, DeclKind.Let, loc);
+	decl.resolvedSym = sym;
+	decl.nodeType = sym.symbolType;
+	return decl;
+}
+
+function constDecl(sym: Symbol, init: Node, loc: SourceLocation): Node {
+	const decl = makeVarDecl(sym.name, init, DeclKind.Const, loc);
+	decl.resolvedSym = sym;
+	decl.nodeType = sym.symbolType;
+	return decl;
 }
 
 function partsPattern(d: ForOfStmtData, binding: Symbol, arity: int32, tuple: Type | null, ctx: TransformContext): Node | null {
@@ -1048,62 +1192,212 @@ function partIndex(node: Node, binding: Symbol, arity: int32): int32 {
 	return lit.intVal as int32;
 }
 
-interface CountedLoop {
-	start: Node;
-	counter: Symbol;
-	guard: Node;
-	value: Node;
-	step: Node;
-}
-
-function countedLoop(body: Node): CountedLoop | null {
+function stepper(body: Node, leaves: HashSet<Symbol>): Stepper | null {
 	const stmts = flatStatements(body);
-	let start: Node;
+	if (stmts.length == 0) return null;
+	const loop = stmts[stmts.length - 1];
+	const start = stmts.slice(0, stmts.length - 1);
 	let guard: Node;
-	let step: Node;
-	let yields: Node[];
-	if (stmts.length == 1 && stmts[0].kind == NodeKind.ForStmt) {
-		const f = stmts[0].data as ForStmtData;
-		if (f.forInit == null || f.forCondition == null || f.forUpdate == null) return null;
-		start = f.forInit;
+	let inner: Node[];
+	let update: Node | null = null;
+	if (loop.kind == NodeKind.ForStmt) {
+		const f = loop.data as ForStmtData;
+		if (f.forInit == null || f.forInit.kind != NodeKind.VariableDecl || f.forCondition == null || f.forUpdate == null) return null;
+		start.push(f.forInit);
 		guard = f.forCondition;
-		step = f.forUpdate;
-		yields = extractBodyStmts(f.forBody);
-	} else if (stmts.length == 2 && stmts[1].kind == NodeKind.WhileStmt) {
-		const w = stmts[1].data as WhileStmtData;
-		const inner = extractBodyStmts(w.whileBody);
-		if (w.whileLabel != "" || inner.length != 2 || inner[1].kind != NodeKind.ExprStmt) return null;
-		start = stmts[0];
+		update = f.forUpdate;
+		inner = flatStatements(f.forBody);
+	} else if (loop.kind == NodeKind.WhileStmt) {
+		const w = loop.data as WhileStmtData;
+		if (w.whileLabel != "") return null;
 		guard = w.whileCondition;
-		step = (inner[1].data as ExprStmtData).expr;
-		yields = [inner[0]];
+		inner = flatStatements(w.whileBody);
 	} else {
 		return null;
 	}
-	const counter = start.kind == NodeKind.VariableDecl ? start.resolvedSym : null;
-	if (counter == null || !isZero((start.data as VariableDeclData).initializer) || !stepsByOne(step, counter)) return null;
+	for (const s of start) {
+		if (leafArrowDecl(s)) leaves.add(s.resolvedSym!);
+	}
+	let at = -1;
+	for (let k = 0; k < inner.length; k += 1) {
+		if (isYieldStmt(inner[k])) {
+			if (at >= 0) return null;
+			at = k;
+		} else if (holdsYield(inner[k])) {
+			return null;
+		}
+	}
+	if (at < 0) return null;
+	const value = ((inner[at].data as ExprStmtData).expr.data as YieldExprData).yieldArg;
+	if (value == null) return null;
+	const pre = inner.slice(0, at);
+	const post = inner.slice(at + 1);
+	if (update != null) post.push(makeExprStmt(update, update.location));
+	const own = new HashSet<Symbol>();
+	for (const s of start.concat(pre)) {
+		if (s.kind == NodeKind.VariableDecl) {
+			if (s.resolvedSym == null) return null;
+			own.add(s.resolvedSym!);
+		}
+	}
+	const counter = loopCounter(guard, start, pre, post);
+	const q: Quiet = { own, leaves, counter, bounded: counter != null ? boundArray((guard.data as BinaryExprData).right) : null };
+	if (!quiet(guard, q) || !quiet(value, q)) return null;
+	for (const s of start.concat(pre).concat(post)) {
+		if (!quietStmt(s, q)) return null;
+	}
+	const shareable = counter != null && pre.length == 0 && post.length == 1 && start.length == 1;
+	return { start, counter: shareable ? counter : null, guard, pre, value, post };
+}
+
+function isYieldStmt(s: Node): boolean {
+	if (s.kind != NodeKind.ExprStmt) return false;
+	const e = (s.data as ExprStmtData).expr;
+	return e.kind == NodeKind.YieldExpr && !(e.data as YieldExprData).isDelegate;
+}
+
+function loopCounter(guard: Node, start: Node[], pre: Node[], post: Node[]): Symbol | null {
 	if (guard.kind != NodeKind.BinaryExpr) return null;
 	const g = guard.data as BinaryExprData;
-	if (g.operator != "<" || g.left.kind != NodeKind.Identifier || g.left.resolvedSym != counter) return null;
+	if (g.operator != "<" || g.left.kind != NodeKind.Identifier || g.left.resolvedSym == null) return null;
+	const counter = g.left.resolvedSym!;
 	if (hasEffect(g.right) || mentions(g.right, counter)) return null;
-	if (yields.length != 1 || yields[0].kind != NodeKind.ExprStmt) return null;
-	const y = (yields[0].data as ExprStmtData).expr;
-	if (y.kind != NodeKind.YieldExpr || (y.data as YieldExprData).isDelegate) return null;
-	const value = (y.data as YieldExprData).yieldArg;
-	if (value == null || !readsUnder(value, counter, boundArray(g.right))) return null;
-	return { start, counter, guard, value, step };
+	let zero = false;
+	for (const s of start) {
+		if (s.kind == NodeKind.VariableDecl && s.resolvedSym == counter && isZero((s.data as VariableDeclData).initializer)) zero = true;
+	}
+	if (!zero) return null;
+	for (const s of pre) {
+		if (writesTo(s, counter)) return null;
+	}
+	let steps: int32 = 0;
+	for (const s of post) {
+		if (!writesTo(s, counter)) continue;
+		if (s.kind != NodeKind.ExprStmt || !stepsByOne((s.data as ExprStmtData).expr, counter)) return null;
+		steps += 1;
+	}
+	return steps == 1 ? counter : null;
+}
+
+function leafArrowDecl(s: Node): boolean {
+	if (s.kind != NodeKind.VariableDecl || s.resolvedSym == null) return false;
+	const d = s.data as VariableDeclData;
+	if (d.declKind != DeclKind.Const || d.initializer == null) return false;
+	const arrow = unconverted(d.initializer);
+	if (arrow.kind != NodeKind.ArrowFunction) return false;
+	const value = lambdaLeafValue(arrow);
+	return value != null && trapFree(value);
+}
+
+function trapFree(e: Node): boolean {
+	if (e.kind == NodeKind.BinaryExpr && divides((e.data as BinaryExprData).operator) && !isFloatType(e.nodeType)) return false;
+	let free = true;
+	forEachChild(e, (child: Node): void => {
+		if (free && !trapFree(child)) free = false;
+	});
+	return free;
+}
+
+function divides(op: string): boolean {
+	return op == "/" || op == "%" || op == "**" || op == "/=" || op == "%=" || op == "**=";
+}
+
+function quietStmt(s: Node, q: Quiet): boolean {
+	if (s.kind == NodeKind.VariableDecl) {
+		const init = (s.data as VariableDeclData).initializer;
+		return init != null && (leafArrowDecl(s) || quiet(init, q));
+	}
+	return s.kind == NodeKind.ExprStmt && quiet((s.data as ExprStmtData).expr, q);
+}
+
+function quiet(e: Node, q: Quiet): boolean {
+	match (e.kind) {
+		NodeKind.Identifier | NodeKind.NumberLiteral | NodeKind.StringLiteral | NodeKind.BooleanLiteral | NodeKind.NullLiteral => {
+			return true;
+		},
+		NodeKind.HiddenStdConv => {
+			return quiet((e.data as HiddenStdConvData).convExpr, q);
+		},
+		NodeKind.TypeAssertion => {
+			const checked = e.flags.has(NodeFlag.ObjCheck) || e.flags.has(NodeFlag.ConvCheck);
+			return isWordType(e.nodeType) && !checked && quiet((e.data as TypeAssertionData).asExpr, q);
+		},
+		NodeKind.ArrayLiteral => {
+			for (const el of (e.data as ArrayLiteralData).elements) {
+				if (!quiet(el, q)) return false;
+			}
+			return true;
+		},
+		NodeKind.ArrayAccess => {
+			const a = e.data as ArrayAccessData;
+			const arr = derefed(a.array);
+			return q.bounded != null && arr.kind == NodeKind.Identifier && arr.resolvedSym == q.bounded
+				&& a.index.kind == NodeKind.Identifier && a.index.resolvedSym == q.counter;
+		},
+		NodeKind.MemberExpr => {
+			const m = e.data as MemberExprData;
+			return m.property == "length" && !m.isOptional && derefed(m.object).kind == NodeKind.Identifier;
+		},
+		NodeKind.BinaryExpr => {
+			const b = e.data as BinaryExprData;
+			if (isAssignOp(b.operator)) {
+				return !divides(b.operator) && b.operator != "&&=" && b.operator != "||=" && b.operator != "??="
+					&& b.left.kind == NodeKind.Identifier && b.left.resolvedSym != null && q.own.has(b.left.resolvedSym!) && quiet(b.right, q);
+			}
+			if (e.flags.has(NodeFlag.UserOp) || !isWordType(e.nodeType)) return false;
+			if (divides(b.operator) && !isFloatType(e.nodeType)) return false;
+			return quiet(b.left, q) && quiet(b.right, q);
+		},
+		NodeKind.UnaryExpr => {
+			const u = e.data as UnaryExprData;
+			const op = u.unaryOp;
+			return isWordType(e.nodeType) && (op == "-" || op == "+" || op == "!" || op == "~") && quiet(u.operand, q);
+		},
+		NodeKind.UpdateExpr => {
+			const u = e.data as UpdateExprData;
+			return u.updateArg.kind == NodeKind.Identifier && u.updateArg.resolvedSym != null && q.own.has(u.updateArg.resolvedSym!);
+		},
+		NodeKind.ConditionalExpr => {
+			const c = e.data as ConditionalExprData;
+			return isWordType(e.nodeType) && quiet(c.ternaryCondition, q) && quiet(c.ternaryConsequent, q) && quiet(c.ternaryAlternate, q);
+		},
+		NodeKind.CallExpr => {
+			const c = e.data as CallExprData;
+			if (c.callee.kind != NodeKind.Identifier || c.callee.resolvedSym == null || !q.leaves.has(c.callee.resolvedSym!)) return false;
+			for (const a of c.arguments) {
+				if (!quiet(a, q)) return false;
+			}
+			return true;
+		},
+		_ => {
+			return false;
+		},
+	};
 }
 
 function flatStatements(body: Node): Node[] {
 	const out: Node[] = [];
 	for (const s of extractBodyStmts(body)) {
-		if (s.kind == NodeKind.BlockStmt) {
-			for (const inner of flatStatements(s)) { out.push(inner); }
+		if (s.kind == NodeKind.BlockStmt || isOpenWrapper(s)) {
+			for (const inner of flatStatements(s.kind == NodeKind.BlockStmt ? s : (s.data as DoWhileStmtData).doBody)) { out.push(inner); }
 		} else {
 			out.push(s);
 		}
 	}
 	return out;
+}
+
+function isOpenWrapper(node: Node): boolean {
+	return isWrapper(node) && !leavesTo(node, (node.data as DoWhileStmtData).dwLabel);
+}
+
+function leavesTo(node: Node, label: string): boolean {
+	if (node.kind == NodeKind.BreakStmt && (node.data as BreakStmtData).breakLabel == label) return true;
+	let found = false;
+	forEachChild(node, (child: Node): void => {
+		if (!found && leavesTo(child, label)) found = true;
+	});
+	return found;
 }
 
 function isZero(e: Node | null): boolean {
@@ -1139,35 +1433,6 @@ function boundArray(bound: Node): Symbol | null {
 
 function derefed(e: Node): Node {
 	return e.kind == NodeKind.HiddenDeref ? derefed((e.data as HiddenDerefData).expr) : e;
-}
-
-function readsUnder(e: Node, counter: Symbol, bounded: Symbol | null): boolean {
-	match (e.kind) {
-		NodeKind.Identifier | NodeKind.NumberLiteral | NodeKind.StringLiteral | NodeKind.BooleanLiteral | NodeKind.NullLiteral => {
-			return true;
-		},
-		NodeKind.HiddenStdConv => {
-			return readsUnder((e.data as HiddenStdConvData).convExpr, counter, bounded);
-		},
-		NodeKind.TypeAssertion => {
-			return isFloatType(e.nodeType) && readsUnder((e.data as TypeAssertionData).asExpr, counter, bounded);
-		},
-		NodeKind.ArrayLiteral => {
-			for (const el of (e.data as ArrayLiteralData).elements) {
-				if (!readsUnder(el, counter, bounded)) return false;
-			}
-			return true;
-		},
-		NodeKind.ArrayAccess => {
-			const a = e.data as ArrayAccessData;
-			const arr = derefed(a.array);
-			return bounded != null && arr.kind == NodeKind.Identifier && arr.resolvedSym == bounded
-				&& a.index.kind == NodeKind.Identifier && a.index.resolvedSym == counter;
-		},
-		_ => {
-			return false;
-		},
-	};
 }
 
 function expandConsumer(call: InlineCall, returned: Type | null, st: InlineState, loc: SourceLocation): ConsumerExpansion {
