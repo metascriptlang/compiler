@@ -1,4 +1,4 @@
-#include "../examples/hcrProbe/hostCalls.h"
+#include "hostCalls.h"
 #include <unistd.h>
 
 typedef int32_t (*ProbeFn)(void);

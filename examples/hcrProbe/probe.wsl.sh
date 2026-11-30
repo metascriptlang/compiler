@@ -2,7 +2,7 @@
 set -euo pipefail
 cd "$1"
 
-gcc -O1 -I../.. -o out/hcrHost ../../runtime/hcrHost.c -ldl
+gcc -O1 -I../.. -o out/hcrHost ../../examples/hcrProbe/hcrHost.c -ldl
 
 SYMBOL=hcrProbeBump
 
