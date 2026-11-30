@@ -654,7 +654,7 @@ export type NodeData =
 	| { destrPattern: Owned<Node>, destrInit: Owned<Node>, destrIsConst: boolean, destrType: string } // DestructuringDecl
 	// Statement variants
 	| { declName: string, declType: string, initializer: Owned<Node>, declKind: DeclKind, nameLocation: SourceLocation }  // VariableDecl
-	| { condition: Owned<Node>, consequent: Owned<Node>, alternate: Owned<Node>, thenSharesScope: boolean, elseSharesScope: boolean } // IfStmt
+	| { condition: Owned<Node>, consequent: Owned<Node>, alternate: Owned<Node>, thenSharesScope: boolean, elseSharesScope: boolean, endsLoopTest: boolean } // IfStmt
 	| { whileCondition: Owned<Node>, whileBody: Owned<Node>, whileLabel: string } // WhileStmt
 	| { forInit: Owned<Node>, forCondition: Owned<Node>, forUpdate: Owned<Node>, forBody: Owned<Node>, forLabel: string } // ForStmt
 	| { forOfBinding: string, forOfIsConst: boolean, forOfIterable: Owned<Node>, forOfBody: Owned<Node>, forOfPattern: Owned<Node>, bindingLocation: SourceLocation, forOfLabel: string } // ForOfStmt
@@ -896,7 +896,7 @@ export type DestructuringDeclData = { destrPattern: Owned<Node>, destrInit: Owne
 
 // Statements
 export type VariableDeclData = { declName: string, declType: string, initializer: Owned<Node>, declKind: DeclKind, nameLocation: SourceLocation };
-export type IfStmtData = { condition: Owned<Node>, consequent: Owned<Node>, alternate: Owned<Node>, thenSharesScope: boolean, elseSharesScope: boolean };
+export type IfStmtData = { condition: Owned<Node>, consequent: Owned<Node>, alternate: Owned<Node>, thenSharesScope: boolean, elseSharesScope: boolean, endsLoopTest: boolean };
 export type WhileStmtData = { whileCondition: Owned<Node>, whileBody: Owned<Node>, whileLabel: string };
 export type ForStmtData = { forInit: Owned<Node>, forCondition: Owned<Node>, forUpdate: Owned<Node>, forBody: Owned<Node>, forLabel: string };
 export type ForOfStmtData = { forOfBinding: string, forOfIsConst: boolean, forOfIterable: Owned<Node>, forOfBody: Owned<Node>, forOfPattern: Owned<Node>, bindingLocation: SourceLocation, forOfLabel: string };
