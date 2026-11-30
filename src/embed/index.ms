@@ -9,7 +9,7 @@ import { ensureHostTableLoaded } from "../compiler/meta/hostTable";
 import { Uint8Array } from "std/core/typed/core";
 import { setRecoverableBuild, BUILD_STOPPED } from "../compiler/io";
 import { CliOptions, ProjectOverlay, Target, applyProjectConfig, newCliOptions, seedOptionDefines, targetOsNamed } from "../compiler/options";
-import { DefineTable, defineIdentity, defineSymbol, definedValue } from "../compiler/defines";
+import { DefineTable, defineIdentity, defineSymbol, definedValue, seedProjectDir } from "../compiler/defines";
 import { getParserDefines, setParserDefines } from "../parser/context";
 import { unboundProjectConfig, installedProjectConfig, installProjectConfig } from "../checker/prelude";
 import { BuildSession, createBuildSession, holdsBuildState } from "../compiler/buildSession";
@@ -167,12 +167,15 @@ function raiserOptions(targetOs: string = "", carried: DefineTable | null = null
 	return opts;
 }
 
-// The interpreter that compiles a program saved for `targetOs`: `interp` for its own OS, else one whose defines answer for that OS.
+// The interpreter that compiles a program saved for `targetOs`: `interp` for its own OS, else one of the same project whose defines answer for that OS.
 function savingFor(interp: Interpreter, targetOs: string): Result<Interpreter, string> {
 	if (targetOs == "") return Result.ok(interp);
 	const opts = raiserOptions(try targetOsNamed(targetOs), interp.opts.defines);
 	if (definedValue(opts.defines, "os") == definedValue(interp.opts.defines, "os")) return Result.ok(interp);
-	for (const dir of interp.opts.resolve.searchPaths) opts.resolve.searchPaths.push(dir);
+	opts.projectRoot = interp.opts.projectRoot;
+	opts.resolve = interp.opts.resolve;
+	const projectDirDefine = definedValue(interp.opts.defines, "projectDir");
+	if (projectDirDefine != "") seedProjectDir(opts.defines, projectDirDefine);
 	opts.project = unboundProjectConfig(interp.opts.project);
 	return Result.ok({ opts, session: createBuildSession(true), run: null, output: [], system: interp.system, routines: interp.routines, artifact: null, registry: null });
 }
