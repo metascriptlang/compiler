@@ -1,9 +1,7 @@
 import { EncodingBytes, EncodingIndex, EncodingText, encodingCursor, putEncodingByte } from "./output";
 
 when (c) {
-	@include("runtime/core/base64.h");
-	extern function msBase64EncodeBlocks(data: EncodingText, length: int64, out: EncodingBytes, url: int32): int64;
-	extern function msBase64DecodeBlocks(text: EncodingText, length: int64, out: EncodingBytes, limit: int64, standardOnly: int32): int64;
+	import { encodeBlocks, decodeBlocks } from "./base64Simd.cms";
 }
 
 const stdDigits: uint8[64] = [
@@ -61,7 +59,7 @@ export function encodeBase64Bytes(data: EncodingText, length: EncodingIndex, out
 	let done: EncodingIndex = 0;
 	let at: EncodingIndex = 0;
 	when (c) {
-		done = msBase64EncodeBlocks(data, length, out, url ? 1 : 0);
+		done = encodeBlocks(data, length, out, url ? 1 : 0);
 		if (done != 0) at = done / 3 * 4;
 	}
 	if (done < length) encodeBase64Tail(data, done, length, out, at, url);
@@ -118,7 +116,7 @@ export function decodeBase64Bytes(text: EncodingText, length: EncodingIndex, out
 	let done: EncodingIndex = 0;
 	let written: EncodingIndex = 0;
 	when (c) {
-		done = msBase64DecodeBlocks(text, length, out + at, limit, standardOnly ? 1 : 0);
+		done = decodeBlocks(text, length, out + at, limit, standardOnly ? 1 : 0);
 		written = done / 64 * 48;
 	}
 	if (done >= length) return written;
