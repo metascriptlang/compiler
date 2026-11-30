@@ -8,7 +8,6 @@ extern const ENOMEM: int32;
 
 when (windows) {
 	@include("windows.h");
-	@include("runtime/fs/header.h");
 	import { normalize } from "std/fs";
 	import { freeWide, widePath, allocWide, utf8Of } from "std/fs/widePath";
 
@@ -26,7 +25,7 @@ when (windows) {
 	extern const INVALID_HANDLE_VALUE: Ptr<void>;
 	extern function GetLastError(): uint32;
 	extern function CloseHandle(handle: Ptr<void>): int32;
-	extern function msFsErrnoFromWin32(code: uint32): int32;
+	import { errnoFromWin32 } from "std/fs/dir";
 	extern function CreateFileW(
 		path: Ptr<uint16>, access: uint32, share: uint32,
 		security: Ptr<void> | null, disposition: uint32, flags: uint32,
@@ -55,7 +54,7 @@ when (windows) {
 			const error = count == 0 ? GetLastError() : 0;
 			if (count == 0) {
 				freeWide(buffer);
-				return Result.err(ioErrorFromErrno(msFsErrnoFromWin32(error), path));
+				return Result.err(ioErrorFromErrno(errnoFromWin32(error), path));
 			}
 			if (count >= room) {
 				freeWide(buffer);
@@ -95,7 +94,7 @@ when (windows) {
 			freeWide(wideLeft);
 			freeWide(wideRight);
 			return Result.err(ioErrorFromErrno(
-				msFsErrnoFromWin32(leftError), left));
+				errnoFromWin32(leftError), left));
 		}
 		const b = openMetadata(wideRight);
 		const rightError = b == INVALID_HANDLE_VALUE ? GetLastError() : 0;
@@ -104,7 +103,7 @@ when (windows) {
 		if (b == INVALID_HANDLE_VALUE) {
 			CloseHandle(a);
 			return Result.err(ioErrorFromErrno(
-				msFsErrnoFromWin32(rightError), right));
+				errnoFromWin32(rightError), right));
 		}
 		let first: FileInformation = {};
 		let second: FileInformation = {};
@@ -122,7 +121,7 @@ when (windows) {
 		CloseHandle(b);
 		CloseHandle(a);
 		if (failed) {
-			return Result.err(ioErrorFromErrno(msFsErrnoFromWin32(code), path));
+			return Result.err(ioErrorFromErrno(errnoFromWin32(code), path));
 		}
 		const sameVolume = first.dwVolumeSerialNumber ==
 			second.dwVolumeSerialNumber;
@@ -138,14 +137,14 @@ when (windows) {
 		const openError = handle == INVALID_HANDLE_VALUE ? GetLastError() : 0;
 		freeWide(wide);
 		if (handle == INVALID_HANDLE_VALUE) {
-			return Result.err(ioErrorFromErrno(msFsErrnoFromWin32(openError), path));
+			return Result.err(ioErrorFromErrno(errnoFromWin32(openError), path));
 		}
 		let info: FileInformation = {};
 		const read = GetFileInformationByHandle(handle, info);
 		const readError = read == 0 ? GetLastError() : 0;
 		CloseHandle(handle);
 		if (read == 0) {
-			return Result.err(ioErrorFromErrno(msFsErrnoFromWin32(readError), path));
+			return Result.err(ioErrorFromErrno(errnoFromWin32(readError), path));
 		}
 		return Result.ok(String(info.dwVolumeSerialNumber) + ":" +
 			String(info.nFileIndexHigh) + ":" + String(info.nFileIndexLow));
