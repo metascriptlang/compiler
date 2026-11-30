@@ -1579,7 +1579,7 @@ export function writeStdUnit(u: StdUnitInput): string {
 	const started = performance.now();
 	const path = unitPath(u.keyText);
 	if (path == "") return "the global cache is off";
-	const blocker = dbStdUnitBlocker(u.db);
+	const blocker = dbStdUnitBlocker(u.db, u.modules.map((m: StdUnitModule): string => m.path));
 	if (blocker != "") return blocker;
 	if (!effectsAtRestAfter(u.graph)) return "the effect checker holds deferred work";
 	if (!opTablesAtRest()) return "type-bound ops are written to a module table";

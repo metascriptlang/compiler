@@ -1426,8 +1426,13 @@ export function dbCheckRecord(db: TransAmDb, filePath: string): TaCheckRecord | 
 	return record;
 }
 
-export function dbStdUnitBlocker(db: TransAmDb): string {
-	if (db.handedToCheck == null) return "the db is kept across builds";
+export function dbStdUnitBlocker(db: TransAmDb, unitPaths: string[]): string {
+	if (db.handedToCheck == null) {
+		for (const path of unitPaths) {
+			const parsed = db.parses.get(getFileId(db.fileInput, path));
+			if (parsed != null && parsed.consumedBy == "") return `${path} holds a parse no check took`;
+		}
+	}
 	if (db.depStack.frames.length > 0) return "a query frame is still open";
 	if (db.bound.size > 0) return "a module was bound and never checked";
 	if (db.checkInProgress.size > 0) return "a check is still in progress";
