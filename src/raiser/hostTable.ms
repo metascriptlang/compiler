@@ -1706,6 +1706,30 @@ function _bridgeRaiseRange(vm: RaiserVM): void {
 	raiseFromHost(`value ${hostArg(vm, 0).intVal} not in range ${hostArg(vm, 1).intVal} .. ${hostArg(vm, 2).intVal}`, true);
 }
 
+function _hostFloat(v: RaiserValue): float64 {
+	return v.kind == RaiserValueKind.Float ? v.floatVal : v.intVal as float64;
+}
+
+function _bridgeRaiseRangeF(vm: RaiserVM): void {
+	raiseFromHost(`value ${_hostFloat(hostArg(vm, 0))} not in range ${hostArg(vm, 1).intVal} .. ${hostArg(vm, 2).intVal}`, true);
+}
+
+function _bridgeRaiseRangeU64(vm: RaiserVM): void {
+	raiseFromHost(`value ${hostArg(vm, 0).intVal as uint64} not in range ${hostArg(vm, 1).intVal} .. ${hostArg(vm, 2).intVal}`, true);
+}
+
+function _bridgeRaiseRangeFToU64(vm: RaiserVM): void {
+	raiseFromHost(`value ${_hostFloat(hostArg(vm, 0))} not in range 0 .. 18446744073709551615`, true);
+}
+
+function _bridgeRaiseIndexNotInteger(vm: RaiserVM): void {
+	raiseFromHost(`index ${_hostFloat(hostArg(vm, 0))} is not an integer`, true);
+}
+
+function _bridgeRaiseSlice(vm: RaiserVM): void {
+	raiseFromHost(`slice ${hostArg(vm, 0).intVal}..${hostArg(vm, 1).intVal} out of bounds (length ${hostArg(vm, 2).intVal})`, true);
+}
+
 function _bridgeRaiseField(vm: RaiserVM): void {
 	const labels = hostArgString(vm, 1).split("|");
 	const tag = unboxInt(hostArg(vm, 2));
@@ -1758,6 +1782,11 @@ function registerArrayKernels(): void {
 	registerInPlaceHostFn("&msNumberArrayJoin", _bridgeNumberArrayJoin, HostCapability.Pure);
 	registerInPlaceHostFn("&msNumberArrayAt", _bridgeNumberArrayAt, HostCapability.Pure);
 	registerInPlaceHostFn("msRaiseRangeError", _bridgeRaiseRange, HostCapability.Pure);
+	registerInPlaceHostFn("msRaiseRangeErrorF", _bridgeRaiseRangeF, HostCapability.Pure);
+	registerInPlaceHostFn("msRaiseRangeErrorU64", _bridgeRaiseRangeU64, HostCapability.Pure);
+	registerInPlaceHostFn("msRaiseRangeErrorFToU64", _bridgeRaiseRangeFToU64, HostCapability.Pure);
+	registerInPlaceHostFn("msRaiseIndexNotInteger", _bridgeRaiseIndexNotInteger, HostCapability.Pure);
+	registerInPlaceHostFn("msRaiseSliceError", _bridgeRaiseSlice, HostCapability.Pure);
 	registerInPlaceHostFn("msRaiseFieldError", _bridgeRaiseField, HostCapability.Pure);
 	registerInPlaceHostFn("&msStringArrayIndexOf", _bridgeStringArrayIndexOf, HostCapability.Pure);
 	registerInPlaceHostFn("&msStringArrayIncludes", _bridgeStringArrayIncludes, HostCapability.Pure);
@@ -2236,6 +2265,15 @@ test "the index bridge stops a fractional, NaN or out-of-int64 number and passes
 	const whole = callHost("msCheckIndexI64", [raiserFloat(2.0)]);
 	assert whole.error == "", whole.error;
 	assert whole.exitValue.kind == RaiserValueKind.Int && whole.exitValue.intVal == 2;
+}
+
+test "the raise routines the std range checks call report as the C runtime does" {
+	registerRuntimeHosts();
+	assert callHost("msRaiseRangeErrorF", [raiserFloat(2.5), raiserInt(0), raiserInt(2)]).error == "value 2.5 not in range 0 .. 2";
+	assert callHost("msRaiseRangeErrorU64", [raiserInt(int64Bits(18446744073709551613)), raiserInt(-5), raiserInt(1)]).error == "value 18446744073709551613 not in range -5 .. 1";
+	assert callHost("msRaiseRangeErrorFToU64", [raiserFloat(-1.0)]).error == "value -1 not in range 0 .. 18446744073709551615";
+	assert callHost("msRaiseIndexNotInteger", [raiserFloat(1.5)]).error == "index 1.5 is not an integer";
+	assert callHost("msRaiseSliceError", [raiserInt(3), raiserInt(1), raiserInt(4)]).error == "slice 3..1 out of bounds (length 4)";
 }
 
 test "the enum range bridge for a uint64 source reports a value past int64 unsigned and refuses it" {
