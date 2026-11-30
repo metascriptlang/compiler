@@ -1,7 +1,7 @@
 // AST Walker — recursive traversal for transforms
 // Two modes: walkNode (1:1 visitor) and walkBlockExpanding (1:N statement expansion, in blockExpand.ms)
 
-import { Node, NodeKind, BinaryExprData, UnaryExprData, UpdateExprData, CallExprData, MemberExprData, ArrayAccessData, ObjectLiteralData, ArrayLiteralData, ConditionalExprData, SpreadExprData, NewExprData, TryExprData, MatchExprData, HiddenDerefData, HiddenStdConvData, TypeAssertionData, PropertyDeclData } from "../ast/node";
+import { Node, NodeKind, BinaryExprData, UnaryExprData, UpdateExprData, CallExprData, MemberExprData, ArrayAccessData, ObjectLiteralData, ArrayLiteralData, ConditionalExprData, SpreadExprData, NewExprData, TryExprData, MatchExprData, HiddenDerefData, HiddenStdConvData, TypeAssertionData, PropertyDeclData, AwaitExprData, YieldExprData } from "../ast/node";
 import { Visitor, mapChildren, isFuncBoundary } from "../ast/visitor";
 
 export { mapChildren, isFuncBoundary } from "../ast/visitor";
@@ -72,7 +72,7 @@ export function mapExprChildrenWith<S>(node: Node, s: S, f: (s: S, child: Node) 
 	match (node.kind) {
 		NodeKind.CallExpr | NodeKind.BinaryExpr | NodeKind.UnaryExpr | NodeKind.MemberExpr | NodeKind.ArrayAccess => mapExprCalls(node, s, f),
 		NodeKind.ConditionalExpr | NodeKind.ObjectLiteral | NodeKind.ArrayLiteral | NodeKind.SpreadExpr | NodeKind.NewExpr => mapExprLiterals(node, s, f),
-		NodeKind.TryExpr | NodeKind.MatchExpr | NodeKind.TypeAssertion | NodeKind.HiddenDeref | NodeKind.HiddenAddr | NodeKind.HiddenStdConv | NodeKind.HiddenSubConv | NodeKind.UpdateExpr => mapExprWrappers(node, s, f),
+		NodeKind.TryExpr | NodeKind.MatchExpr | NodeKind.TypeAssertion | NodeKind.HiddenDeref | NodeKind.HiddenAddr | NodeKind.HiddenStdConv | NodeKind.HiddenSubConv | NodeKind.UpdateExpr | NodeKind.AwaitExpr | NodeKind.YieldExpr => mapExprWrappers(node, s, f),
 		_ => {},
 	};
 }
@@ -166,6 +166,14 @@ function mapExprWrappers<S>(node: Node, s: S, f: (s: S, child: Node) => Node): v
 		NodeKind.UpdateExpr => {
 			const d = node.data as UpdateExprData;
 			d.updateArg = f(s, d.updateArg);
+		},
+		NodeKind.AwaitExpr => {
+			const d = node.data as AwaitExprData;
+			d.awaitArg = f(s, d.awaitArg);
+		},
+		NodeKind.YieldExpr => {
+			const d = node.data as YieldExprData;
+			if (d.yieldArg != null) d.yieldArg = f(s, d.yieldArg);
 		},
 		_ => { throw new Error(`internal: mapExprWrappers got NodeKind ${node.kind.toString()}`); },
 	};
