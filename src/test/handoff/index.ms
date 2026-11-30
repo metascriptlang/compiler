@@ -116,6 +116,7 @@ import "./icComptimeReads";
 import "./bitSetCaseLabel";
 import "./destructuringRestLast";
 import "./destructuringWriteTargets";
+import "./destructuredLiteralOwnership";
 import "./stringMutatorsRemoved";
 import "./checkTakesParse";
 import "./hostCallbackBeforeBody";
