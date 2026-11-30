@@ -75,6 +75,7 @@ export function countAdd(len: int64, addLen: int64): int64 {
 	return len + addLen;
 }
 
+@checks(false)
 @exportName("msArrayPayloadNew")
 export function payloadNew(cap: int64, elemSize: int64): Ptr<void> | null {
 	if (cap == 0) return null;
@@ -83,6 +84,7 @@ export function payloadNew(cap: int64, elemSize: int64): Ptr<void> | null {
 	return p;
 }
 
+@checks(false)
 @exportName("msArrayPayloadNewAligned")
 export function payloadNewAligned(cap: int64, elemSize: int64, elemAlign: int64): Ptr<void> | null {
 	if (cap == 0) return null;
@@ -93,6 +95,7 @@ export function payloadNewAligned(cap: int64, elemSize: int64, elemAlign: int64)
 	return p;
 }
 
+@checks(false)
 @exportName("msArrayPayloadNewUninit")
 export function payloadNewUninit(cap: int64, elemSize: int64): Ptr<void> | null {
 	if (cap == 0) return null;
@@ -101,6 +104,7 @@ export function payloadNewUninit(cap: int64, elemSize: int64): Ptr<void> | null 
 	return p;
 }
 
+@checks(false)
 @exportName("msArrayPayloadDupAligned")
 export function payloadDupAligned(src: Readonly<Ptr<void>>, len: int64, elemSize: int64, elemAlign: int64): Ptr<void> | null {
 	const q = payloadNewAligned(capOfShared(src) & capMask, elemSize, elemAlign);
@@ -109,6 +113,7 @@ export function payloadDupAligned(src: Readonly<Ptr<void>>, len: int64, elemSize
 	return q;
 }
 
+@checks(false)
 @exportName("msArrayPrepareAddAligned")
 export function prepareAddAligned(len: int64, p: Ptr<void> | null, addLen: int64, elemSize: int64, elemAlign: int64): Ptr<void> | null {
 	if (addLen <= 0) return p;
@@ -126,6 +131,7 @@ export function prepareAddAligned(len: int64, p: Ptr<void> | null, addLen: int64
 	return q;
 }
 
+@checks(false)
 @exportName("msArrayReserveAligned")
 export function reserveAligned(len: int64, p: Ptr<void> | null, cap: int64, elemSize: int64, elemAlign: int64): Ptr<void> | null {
 	if (p == null) return payloadNewAligned(cap, elemSize, elemAlign);
@@ -150,6 +156,7 @@ function copyFlagged(len: int64, p: Ptr<void>, needed: int64, elemSize: int64): 
 }
 
 @noinline
+@checks(false)
 @exportName("msArrayPrepareAdd")
 export function prepareAdd(len: int64, p: Ptr<void> | null, addLen: int64, elemSize: int64): Ptr<void> | null {
 	if (addLen <= 0) return p;
@@ -167,6 +174,7 @@ export function prepareAdd(len: int64, p: Ptr<void> | null, addLen: int64, elemS
 	return q;
 }
 
+@checks(false)
 @exportName("msArrayFitCap")
 export function fitCap(len: int64, p: Ptr<void> | null, elemSize: int64): Ptr<void> | null {
 	if (p == null || (capOf(p) & ~capMask) != 0) return p;
@@ -182,6 +190,7 @@ export function fitCap(len: int64, p: Ptr<void> | null, elemSize: int64): Ptr<vo
 }
 
 /** Capacity only: the length is unchanged and the slots past it are never read. */
+@checks(false)
 @exportName("msArrayReserve")
 export function reserve(len: int64, p: Ptr<void> | null, cap: int64, elemSize: int64): Ptr<void> | null {
 	if (p == null) return payloadNewUninit(cap, elemSize);
@@ -189,6 +198,7 @@ export function reserve(len: int64, p: Ptr<void> | null, cap: int64, elemSize: i
 	return prepareAdd(len, p, cap - len, elemSize);
 }
 
+@checks(false)
 @exportName("msArrayRotateBytes")
 export function rotateBytes(data: Ptr<uint8>, lo: int64, mid: int64, hi: int64, elemSize: int64): void {
 	const left = (mid - lo) * elemSize;

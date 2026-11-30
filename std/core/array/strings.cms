@@ -29,6 +29,7 @@ function slotsShared(p: Readonly<Ptr<void>>): Readonly<Ptr<msString>> {
 	return ((p as Readonly<Ptr<uint8>>) + headerSize()) as Readonly<Ptr<msString>>;
 }
 
+@checks(false)
 @exportName("msStringArrayNew")
 export function stringNew(cap: int64): msStringArray {
 	return { len: 0, p: payloadNew(cap, sizeof(msString)) };
@@ -37,6 +38,7 @@ export function stringNew(cap: int64): msStringArray {
 // Each element arrives already independently owned: the analyzer copies aliased occurrences and moves the
 // last-read ones, so the handle is taken as it is. A deep copy here would allocate a second buffer and orphan
 // the analyzer's owned element.
+@checks(false)
 @exportName("msStringArrayFromArr")
 export function stringFromArr(src: Readonly<Ptr<msString>>, count: int64): msStringArray {
 	if (count <= 0) return { len: 0, p: null };
@@ -45,6 +47,7 @@ export function stringFromArr(src: Readonly<Ptr<msString>>, count: int64): msStr
 	return { len: count, p: q };
 }
 
+@checks(false)
 @exportName("msStringArrayDestroy")
 export function stringDestroy(arr: Ptr<msStringArray>): void {
 	const p = arr.p;
@@ -59,6 +62,7 @@ export function stringDestroy(arr: Ptr<msStringArray>): void {
 
 // The array takes ownership of `value`: the call site marks its source moved, so the handle is stored
 // without a copy.
+@checks(false)
 @exportName("msStringArrayPush")
 export function stringPush(arr: Ptr<msStringArray>, value: msString): void {
 	const len = arr.len;
@@ -71,6 +75,7 @@ export function stringPush(arr: Ptr<msStringArray>, value: msString): void {
 	arr.len = len + 1;
 }
 
+@checks(false)
 @exportName("msStringArrayPop")
 export function stringPop(arr: Ptr<msStringArray>): msString {
 	const len = arr.len;
@@ -79,6 +84,7 @@ export function stringPop(arr: Ptr<msStringArray>): msString {
 	return slots(arr.p!)[len - 1];
 }
 
+@checks(false)
 @exportName("msStringArrayShift")
 export function stringShift(arr: Ptr<msStringArray>): msString {
 	const len = arr.len;
@@ -90,6 +96,7 @@ export function stringShift(arr: Ptr<msStringArray>): msString {
 	return first;
 }
 
+@checks(false)
 @exportName("msStringArrayIndexOf")
 export function stringIndexOf(arr: Ptr<msStringArray>, value: msString, fromIndex: int64): int64 {
 	const p = arr.p;
@@ -105,6 +112,7 @@ export function stringIndexOf(arr: Ptr<msStringArray>, value: msString, fromInde
 	return -1;
 }
 
+@checks(false)
 @exportName("msStringArrayLastIndexOf")
 export function stringLastIndexOf(arr: Ptr<msStringArray>, value: msString, fromIndex: int64): int64 {
 	const p = arr.p;
@@ -120,11 +128,13 @@ export function stringLastIndexOf(arr: Ptr<msStringArray>, value: msString, from
 	return -1;
 }
 
+@checks(false)
 @exportName("msStringArrayIncludes")
 export function stringIncludes(arr: Ptr<msStringArray>, value: msString, fromIndex: int64): boolean {
 	return stringIndexOf(arr, value, fromIndex) >= 0;
 }
 
+@checks(false)
 @exportName("msStringArrayCount")
 export function stringCount(arr: Ptr<msStringArray>, value: msString): int64 {
 	const p = arr.p;
@@ -138,6 +148,7 @@ export function stringCount(arr: Ptr<msStringArray>, value: msString): int64 {
 }
 
 // The result owns copies of its elements: sharing a buffer would let destroying either array free the other's.
+@checks(false)
 @exportName("msStringArraySlice")
 export function stringSlice(arr: Ptr<msStringArray>, start: int64, end: int64): msStringArray {
 	const len = arr.len;
@@ -154,6 +165,7 @@ export function stringSlice(arr: Ptr<msStringArray>, start: int64, end: int64): 
 	return { len: count, p: q };
 }
 
+@checks(false)
 @exportName("msStringArrayConcat")
 export function stringConcat(a: Ptr<msStringArray>, b: Readonly<Ptr<msStringArray>>): msStringArray {
 	const alen = a.len;
@@ -167,6 +179,7 @@ export function stringConcat(a: Ptr<msStringArray>, b: Readonly<Ptr<msStringArra
 	return { len: total, p: q };
 }
 
+@checks(false)
 @exportName("msStringArrayReverse")
 export function stringReverse(arr: Ptr<msStringArray>): void {
 	if (arr.len <= 1 || arr.p == null) return;
@@ -182,6 +195,7 @@ export function stringReverse(arr: Ptr<msStringArray>): void {
 	}
 }
 
+@checks(false)
 @exportName("msStringArrayFill")
 export function stringFill(arr: Ptr<msStringArray>, value: msString): void {
 	if (arr.p == null) return;
@@ -190,11 +204,13 @@ export function stringFill(arr: Ptr<msStringArray>, value: msString): void {
 	for (let i: int64 = 0; i < arr.len; i++) data[i] = msStringDup(value);
 }
 
+@checks(false)
 @exportName("msStringArrayJoin")
 export function stringJoin(arr: Ptr<msStringArray>, sep: msString): msString {
 	return msStringJoin(arr, sep);
 }
 
+@checks(false)
 @exportName("msStringArraySetLen")
 export function stringSetLen(arr: Ptr<msStringArray>, newLen: int64): void {
 	const len = arr.len;
@@ -215,12 +231,14 @@ export function stringSetLen(arr: Ptr<msStringArray>, newLen: int64): void {
 	}
 }
 
+@checks(false)
 @exportName("msStringArrayCapacity")
 export function stringCapacity(arr: Ptr<msStringArray>): int64 {
 	const p = arr.p;
 	return p == null ? 0 : capOf(p) & capMask;
 }
 
+@checks(false)
 @exportName("msStringArraySplice")
 export function stringSplice(arr: Ptr<msStringArray>, start: int64, deleteCount: int64): void {
 	const len = arr.len;
@@ -234,6 +252,7 @@ export function stringSplice(arr: Ptr<msStringArray>, start: int64, deleteCount:
 }
 
 // The item is a borrowed value, the caller keeps its own copy, so the array stores one of its own.
+@checks(false)
 @exportName("msStringArraySplice3")
 export function stringSplice3(arr: Ptr<msStringArray>, start: int64, deleteCount: int64, item: msString): void {
 	const owned = msStringDup(item);

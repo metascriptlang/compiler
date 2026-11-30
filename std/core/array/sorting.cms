@@ -20,12 +20,14 @@ function compareStrings(a: Ptr<void>, b: Ptr<void>): int32 {
 	return msStringCompare((a as Ptr<msString>)[0], (b as Ptr<msString>)[0]);
 }
 
+@checks(false)
 @exportName("msNumberArraySort")
 export function numberSort(arr: Ptr<msNumberArray>): void {
 	if (arr.len <= 1 || arr.p == null) return;
 	qsort((arr.p as Ptr<uint8>) + headerSize(), arr.len, 8, compareNumbers);
 }
 
+@checks(false)
 @exportName("msStringArraySort")
 export function stringSort(arr: Ptr<msStringArray>): void {
 	if (arr.len <= 1 || arr.p == null) return;

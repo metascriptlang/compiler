@@ -17,6 +17,7 @@ function freePayloadAfterDrop(payload: Ptr<void>, resume: int32): void {
 	payloadFree(payload);
 }
 
+@checks(false)
 @exportName("msRefArrayDestroy")
 export function refDestroy(arr: Ptr<msRefArray>): void {
 	const p = arr.p;

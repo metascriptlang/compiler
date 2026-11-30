@@ -26,6 +26,7 @@ function bytes(p: Ptr<void>): Ptr<uint8> {
 	return (p as Ptr<uint8>) + headerSize();
 }
 
+@checks(false)
 @exportName("msNumberArrayDestroy")
 export function numberDestroy(arr: Ptr<msNumberArray>): void {
 	const p = arr.p;
@@ -36,6 +37,7 @@ export function numberDestroy(arr: Ptr<msNumberArray>): void {
 	arr.len = 0;
 }
 
+@checks(false)
 @exportName("msNumberArrayPush")
 export function numberPush(arr: Ptr<msNumberArray>, value: number): void {
 	const len = arr.len;
@@ -48,6 +50,7 @@ export function numberPush(arr: Ptr<msNumberArray>, value: number): void {
 	arr.len = len + 1;
 }
 
+@checks(false)
 @exportName("msNumberArrayPop")
 export function numberPop(arr: Ptr<msNumberArray>): number {
 	const len = arr.len;
@@ -56,6 +59,7 @@ export function numberPop(arr: Ptr<msNumberArray>): number {
 	return doubles(arr.p!)[len - 1];
 }
 
+@checks(false)
 @exportName("msNumberArrayShift")
 export function numberShift(arr: Ptr<msNumberArray>): number {
 	const len = arr.len;
@@ -67,6 +71,7 @@ export function numberShift(arr: Ptr<msNumberArray>): number {
 	return first;
 }
 
+@checks(false)
 @exportName("msNumberArrayAt")
 export function numberAt(arr: Ptr<msNumberArray>, idx: int64): number {
 	const len = arr.len;
@@ -75,6 +80,7 @@ export function numberAt(arr: Ptr<msNumberArray>, idx: int64): number {
 	return doubles(arr.p!)[i];
 }
 
+@checks(false)
 @exportName("msNumberArrayIndexOf")
 export function numberIndexOf(arr: Ptr<msNumberArray>, value: number, fromIndex: int64): int64 {
 	const p = arr.p;
@@ -90,11 +96,13 @@ export function numberIndexOf(arr: Ptr<msNumberArray>, value: number, fromIndex:
 	return -1;
 }
 
+@checks(false)
 @exportName("msNumberArrayIncludes")
 export function numberIncludes(arr: Ptr<msNumberArray>, value: number, fromIndex: int64): boolean {
 	return numberIndexOf(arr, value, fromIndex) >= 0;
 }
 
+@checks(false)
 @exportName("msNumberArrayCount")
 export function numberCount(arr: Ptr<msNumberArray>, value: number): int64 {
 	const p = arr.p;
@@ -107,6 +115,7 @@ export function numberCount(arr: Ptr<msNumberArray>, value: number): int64 {
 	return count;
 }
 
+@checks(false)
 @exportName("msNumberArraySlice")
 export function numberSlice(arr: Ptr<msNumberArray>, start: int64, end: int64): msNumberArray {
 	const len = arr.len;
@@ -121,6 +130,7 @@ export function numberSlice(arr: Ptr<msNumberArray>, start: int64, end: int64): 
 	return { len: count, p: q };
 }
 
+@checks(false)
 @exportName("msNumberArrayConcat")
 export function numberConcat(a: Ptr<msNumberArray>, b: Readonly<Ptr<msNumberArray>>): msNumberArray {
 	const total = a.len + b.len;
@@ -131,6 +141,7 @@ export function numberConcat(a: Ptr<msNumberArray>, b: Readonly<Ptr<msNumberArra
 	return { len: total, p: q };
 }
 
+@checks(false)
 @exportName("msNumberArrayReverse")
 export function numberReverse(arr: Ptr<msNumberArray>): void {
 	if (arr.len <= 1 || arr.p == null) return;
@@ -146,6 +157,7 @@ export function numberReverse(arr: Ptr<msNumberArray>): void {
 	}
 }
 
+@checks(false)
 @exportName("msNumberArrayFill")
 export function numberFill(arr: Ptr<msNumberArray>, value: number): void {
 	if (arr.p == null) return;
@@ -153,6 +165,7 @@ export function numberFill(arr: Ptr<msNumberArray>, value: number): void {
 	for (let i: int64 = 0; i < arr.len; i++) data[i] = value;
 }
 
+@checks(false)
 @exportName("msNumberArrayJoin")
 export function numberJoin(arr: Ptr<msNumberArray>, sep: string): string {
 	const len = arr.len;
@@ -163,6 +176,7 @@ export function numberJoin(arr: Ptr<msNumberArray>, sep: string): string {
 	return out;
 }
 
+@checks(false)
 @exportName("msNumberArraySetLen")
 export function numberSetLen(arr: Ptr<msNumberArray>, newLen: int64): void {
 	const len = arr.len;
@@ -180,12 +194,14 @@ export function numberSetLen(arr: Ptr<msNumberArray>, newLen: int64): void {
 	}
 }
 
+@checks(false)
 @exportName("msNumberArrayCapacity")
 export function numberCapacity(arr: Ptr<msNumberArray>): int64 {
 	const p = arr.p;
 	return p == null ? 0 : capOf(p) & capMask;
 }
 
+@checks(false)
 @exportName("msNumberArraySplice")
 export function numberSplice(arr: Ptr<msNumberArray>, start: int64, deleteCount: int64): void {
 	const len = arr.len;
@@ -196,6 +212,7 @@ export function numberSplice(arr: Ptr<msNumberArray>, start: int64, deleteCount:
 	arr.len = len - count;
 }
 
+@checks(false)
 @exportName("msNumberArraySplice3")
 export function numberSplice3(arr: Ptr<msNumberArray>, start: int64, deleteCount: int64, item: number): void {
 	let len = arr.len;
@@ -219,6 +236,7 @@ export function numberSplice3(arr: Ptr<msNumberArray>, start: int64, deleteCount
 }
 
 // A uint8 array's payload is binary-compatible with a string's, so its cap may carry the string flag bits.
+@checks(false)
 @exportName("msUint8ArrayDestroy")
 export function uint8Destroy(arr: Ptr<msUint8Array>): void {
 	const p = arr.p;
@@ -231,6 +249,7 @@ export function uint8Destroy(arr: Ptr<msUint8Array>): void {
 
 // The masked compare and the flag divert keep a byte view of a string from being written in place: its cap
 // would read as an astronomically large capacity and the store would land in static memory for a literal.
+@checks(false)
 @exportName("msUint8ArrayPush")
 export function uint8Push(arr: Ptr<msUint8Array>, value: uint8): void {
 	const len = arr.len;
@@ -243,6 +262,7 @@ export function uint8Push(arr: Ptr<msUint8Array>, value: uint8): void {
 	arr.len = len + 1;
 }
 
+@checks(false)
 @exportName("msUint8ArraySplice3")
 export function uint8Splice3(arr: Ptr<msUint8Array>, start: int64, deleteCount: int64, item: uint8): void {
 	let len = arr.len;

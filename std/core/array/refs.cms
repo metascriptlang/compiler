@@ -137,95 +137,113 @@ function splice3Of(arr: Ptr<msRefArray>, start: int64, deleteCount: int64, item:
 	if (heap != null) msMemFree(heap);
 }
 
+@checks(false)
 @exportName("msAtomicRefArrayDestroy")
 export function atomicRefDestroy(arr: Ptr<msRefArray>): void {
 	destroyAll(arr, atomic);
 }
 
+@checks(false)
 @exportName("msAcyclicRefArrayDestroy")
 export function acyclicRefDestroy(arr: Ptr<msRefArray>): void {
 	destroyAll(arr, acyclic);
 }
 
+@checks(false)
 @exportName("msUnownedRefArrayDestroy")
 export function unownedRefDestroy(arr: Ptr<msRefArray>): void {
 	destroyAll(arr, unowned);
 }
 
+@checks(false)
 @exportName("msRoRefArrayDestroy")
 export function roRefDestroy(arr: Ptr<msRefArray>): void {
 	destroyAll(arr, cyclicRo);
 }
 
+@checks(false)
 @exportName("msUnownedRoRefArrayDestroy")
 export function unownedRoRefDestroy(arr: Ptr<msRefArray>): void {
 	destroyAll(arr, unownedRo);
 }
 
+@checks(false)
 @exportName("msRefArraySetLen")
 export function refSetLen(arr: Ptr<msRefArray>, newLen: int64): void {
 	setLenOf(arr, newLen, cyclic);
 }
 
+@checks(false)
 @exportName("msAtomicRefArraySetLen")
 export function atomicRefSetLen(arr: Ptr<msRefArray>, newLen: int64): void {
 	setLenOf(arr, newLen, atomic);
 }
 
+@checks(false)
 @exportName("msAcyclicRefArraySetLen")
 export function acyclicRefSetLen(arr: Ptr<msRefArray>, newLen: int64): void {
 	setLenOf(arr, newLen, acyclic);
 }
 
+@checks(false)
 @exportName("msUnownedRefArraySetLen")
 export function unownedRefSetLen(arr: Ptr<msRefArray>, newLen: int64): void {
 	setLenOf(arr, newLen, unowned);
 }
 
+@checks(false)
 @exportName("msRoRefArraySetLen")
 export function roRefSetLen(arr: Ptr<msRefArray>, newLen: int64): void {
 	setLenOf(arr, newLen, cyclicRo);
 }
 
+@checks(false)
 @exportName("msUnownedRoRefArraySetLen")
 export function unownedRoRefSetLen(arr: Ptr<msRefArray>, newLen: int64): void {
 	setLenOf(arr, newLen, unownedRo);
 }
 
+@checks(false)
 @exportName("msRefArraySplice")
 export function refSplice(arr: Ptr<msRefArray>, start: int64, deleteCount: int64): void {
 	spliceOf(arr, start, deleteCount, cyclic);
 }
 
+@checks(false)
 @exportName("msAtomicRefArraySplice")
 export function atomicRefSplice(arr: Ptr<msRefArray>, start: int64, deleteCount: int64): void {
 	spliceOf(arr, start, deleteCount, atomic);
 }
 
+@checks(false)
 @exportName("msRoRefArraySplice")
 export function roRefSplice(arr: Ptr<msRefArray>, start: int64, deleteCount: int64): void {
 	spliceOf(arr, start, deleteCount, cyclicRo);
 }
 
 // The item is a borrowed value, the caller keeps its own copy, so the array takes a count of its own.
+@checks(false)
 @exportName("msRefArraySplice3")
 export function refSplice3(arr: Ptr<msRefArray>, start: int64, deleteCount: int64, item: Ptr<void> | null): void {
 	if (item != null) msIncRef(item);
 	splice3Of(arr, start, deleteCount, item, cyclic);
 }
 
+@checks(false)
 @exportName("msAtomicRefArraySplice3")
 export function atomicRefSplice3(arr: Ptr<msRefArray>, start: int64, deleteCount: int64, item: Ptr<void> | null): void {
 	if (item != null) msAtomicIncRef(item);
 	splice3Of(arr, start, deleteCount, item, atomic);
 }
 
+@checks(false)
 @exportName("msAcyclicRefArraySplice3")
 export function acyclicRefSplice3(arr: Ptr<msRefArray>, start: int64, deleteCount: int64, item: Ptr<void> | null): void {
 	if (item != null) msIncRef(item);
 	splice3Of(arr, start, deleteCount, item, acyclic);
 }
 
+@checks(false)
 @exportName("msRoRefArraySplice3")
 export function roRefSplice3(arr: Ptr<msRefArray>, start: int64, deleteCount: int64, item: Ptr<void> | null): void {
 	msIncrefRo(item);
@@ -233,6 +251,7 @@ export function roRefSplice3(arr: Ptr<msRefArray>, start: int64, deleteCount: in
 }
 
 // A closure's function pointer is untracked: only its environment is counted.
+@checks(false)
 @exportName("msClosureArrayDestroy")
 export function closureDestroy(arr: Ptr<msClosureArray>): void {
 	const p = arr.p;
@@ -248,6 +267,7 @@ export function closureDestroy(arr: Ptr<msClosureArray>): void {
 	}
 }
 
+@checks(false)
 @exportName("msRoClosureArrayDestroy")
 export function roClosureDestroy(arr: Ptr<msClosureArray>): void {
 	const p = arr.p;
@@ -262,6 +282,7 @@ export function roClosureDestroy(arr: Ptr<msClosureArray>): void {
 }
 
 // The caller already counted the environment if it needed to: the array takes ownership.
+@checks(false)
 @exportName("msClosureArrayPush")
 export function closurePush(arr: Ptr<msClosureArray>, value: msClosure): void {
 	const len = arr.len;
@@ -274,6 +295,7 @@ export function closurePush(arr: Ptr<msClosureArray>, value: msClosure): void {
 	arr.len = len + 1;
 }
 
+@checks(false)
 @exportName("msClosureArrayWasMoved")
 export function closureWasMoved(arr: Ptr<msClosureArray>): void {
 	arr.len = 0;
@@ -304,11 +326,13 @@ function closureCopyOf(dest: Ptr<msClosureArray>, src: Readonly<Ptr<msClosureArr
 	else closureDestroy(old as Ptr<msClosureArray>);
 }
 
+@checks(false)
 @exportName("msClosureArrayCopy")
 export function closureCopy(dest: Ptr<msClosureArray>, src: Readonly<Ptr<msClosureArray>>): void {
 	closureCopyOf(dest, src, false);
 }
 
+@checks(false)
 @exportName("msRoClosureArrayCopy")
 export function roClosureCopy(dest: Ptr<msClosureArray>, src: Readonly<Ptr<msClosureArray>>): void {
 	closureCopyOf(dest, src, true);
