@@ -176,8 +176,8 @@ async function fetchArchive(source, url, hash, entries, verify) {
   writeFileSync(archivePath, archive, { flag: 'wx' });
   const extracted = join(work, 'source');
   mkdirSync(extracted);
-  const result = await runCommand('tar', ['-xzf', archivePath, '-C', extracted, '--strip-components=1',
-    ...entries], { timeout: 120000 });
+  const result = await runCommand('tar', ['-xzf', 'source.tar.gz', '-C', 'source', '--strip-components=1',
+    ...entries], { cwd: work, timeout: 120000 });
   if (result.exit !== 0 || result.status !== 'exited') throw new Error(`upstream extract failed: ${result.stderr}`);
   verify(extracted);
   renameSync(extracted, source);

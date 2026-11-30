@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { lstatSync, readdirSync, readFileSync, realpathSync, existsSync } from 'node:fs';
 import { isAbsolute, relative, resolve, sep, dirname, join } from 'node:path';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 
 export function sha256(value) {
   return createHash('sha256').update(value).digest('hex');
@@ -68,6 +68,11 @@ function terminateGroup(pid, force = false) {
   const signal = force ? 'SIGKILL' : 'SIGTERM';
   if (!state || state.signal === 'SIGKILL' || state.signal === signal) return;
   state.signal = signal;
+  if (process.platform === 'win32') {
+    state.signal = 'SIGKILL';
+    spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true });
+    return;
+  }
   try { process.kill(-pid, signal); }
   catch (error) { if (error.code !== 'ESRCH') throw error; return; }
   if (!force) state.escalation = setTimeout(() => terminateGroup(pid, true), TERMINATION_GRACE_MS);
@@ -82,12 +87,11 @@ for (const [signal, code] of [['SIGINT', 130], ['SIGTERM', 143]]) {
 }
 
 export function runCommand(command, args, options = {}) {
-  if (process.platform === 'win32') throw new Error('subprocess tree isolation currently requires a POSIX host');
   const started = performance.now();
   const { timeout = 30000, maxBuffer = 4 * 1024 * 1024, ...spawnOptions } = options;
   return new Promise(resolveResult => {
     const child = spawn(command, args, {
-      ...spawnOptions, detached: true, stdio: ['ignore', 'pipe', 'pipe'],
+      ...spawnOptions, detached: process.platform !== 'win32', windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],
       env: { ...process.env, NO_COLOR: '1', FORCE_COLOR: '0', ...options.env },
     });
     if (child.pid) activeChildren.set(child.pid, {});
