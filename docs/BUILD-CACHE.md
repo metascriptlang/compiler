@@ -45,11 +45,15 @@ written by older compilers only, and `gate-ctl` by gates before the records.
 - **The prelude pack** is shared by every compiler build that reads the same pack format; a
   foreign compiler stamp is a miss, never a deletion. See §The prelude pack for its key and
   what it must hold.
-- **Two checkouts of the compiler** share little even under `--trimpath` (off by default): its C
-  holds no absolute path, yet the names of generic instances still hash each module's absolute
-  path, so self-host builds of one tree at two paths differ in 2.8 MB of 25 MB of C, while one
-  checkout built twice is byte-identical. Inbox card
-  `2026-10-23-emitted-c-names-depend-on-the-compilers-install-path.md` owns the fix.
+- **Two checkouts of one tree** emit the same C: module, instance and type names are rooted
+  (`rootedModuleKey`, `src/codegen/c/names.ms`), so no absolute path reaches a name. Measured on
+  rtx (2026-12-01, tree `a20a06711ba` built by the candidate, self-build `--emit=c`, 623 modules,
+  at `/tmp/pm2/a` and `/tmp/pm2/bb/cc/dd`): without `--trimpath` 461 of 623 files differ and
+  every difference is a `#line` line (0 differ once those lines are dropped); with `--trimpath`
+  0 of 623 differ. One checkout built twice is byte-identical. Pinned by
+  `src/test/c/pathIndependence.ms`. The lowered units (`MSC_LOWER_UNITS`) are not path
+  independent: their file name, header and claim names carry the absolute module path, so a unit
+  written at one path misses at another (read from `src/compiler/transam/lowered.ms`, not yet run).
 - **A build graph command** (`systemCommand`, `writeFiles` in `build.ms`) is keyed by its tool,
   its arguments and the content of its inputs, each input path relative to the project root
   (`runCommand`, `src/compiler/build/execute.ms`), so a copy of the project at another path
@@ -61,8 +65,15 @@ written by older compilers only, and `gate-ctl` by gates before the records.
   [PACKAGE.md](PACKAGE.md) "Reuse".
 - **A linked image** is stored under `build/` keyed by its objects and link flags
   (`linkStoreKey`, `src/compiler/cache.ms`) and restored when the same tree lost `out/`
-  ("(link restored)"). Another worktree never hits it: its objects embed absolute paths, so its
-  key differs, even under `--trimpath` (the card above).
+  ("(link restored)"). Another path never hits it, with or without `--trimpath`. Measured on rtx
+  (2026-12-01, `a.ms` + `main.ms` using a std `HashMap`, one fresh global store per mode, second
+  build at another directory): the second build restored 0 project modules and 34 std/support
+  modules without `--trimpath`, 2 and 36 with it, plus 17 native objects in both, and restored the
+  linked image in neither; the same directory rebuilt after losing `out/` restored it in both.
+  The two `link.cache` files differ in the objects hash. With `--trimpath` the restored project
+  objects still name the first build's directory in their debug info and `_dispatch.o`, compiled
+  per build, names its own (`strings -a`); the flag's `-ffile-prefix-map` did not remove them on
+  that host, and why was not traced.
 
 Measured on installed v0.3.2 (tree `5d2c1980d`, macOS arm64, Apple clang 21, fresh `HOME` and
 local caches): a second root building `console.log(42)` with the first root's global store
