@@ -946,6 +946,25 @@ captured by a closure`), as the reference refuses capturing a `var` parameter (l
 `illegalCapture`): the closure could outlive the caller's variable. Before 2026-10-03 the capture
 compiled on JS and failed in clang on C; copy the value into a local, or pass it as an argument.
 
+A `ref` argument may not share its place with another argument of the same call in the two ways whose result
+would depend on the backend (handoff `refExclusive`, C and JS, on tree `f025aa483e0`; the outputs quoted
+below were measured 2026-11-30 on rtx on a candidate of main `11ec9fe2007`):
+
+- an element of an array the call can reach another way and may resize: `g(xs, xs[0])` with
+  `g(xs: int32[], ref e: int32)` pushing to `xs` is `cannot pass 'xs[…]' by 'ref' to 'g': it is an element of
+  an array 'g' can reach another way and may resize, which moves the element — copy it into a local, call,
+  then write it back`. A later argument that resizes the array is refused the same way;
+- a `Vec` passed by value beside a `ref` into it: `vv(v, v)` with `vv(v: Vec<int32>, ref w: Vec<int32>)` is
+  `cannot pass 'v' by value beside 'v', which 'vv' takes by 'ref': the array is read in place, … — copy it
+  into a local before the call`. Before the rule C and the Raiser printed `301` and JS `409`.
+
+Two `ref` arguments naming one place, and a struct by value beside a `ref` into it, compile and print one
+result on C, JS and the Raiser (corpus `refParamAliasedByAnotherRef`, `refArgumentBesideItsStruct`); a later
+argument that calls a function leaves the `ref` on the place itself (corpus `refArgumentBesideALaterCall`).
+Not covered: a `Span` argument cut from an array the same call grows shows the live array on JS and the array
+as it was at the call on C and the Raiser (`g(xs[0..1], xs)` reading the view after `xs[0] = 9` prints `9` on
+JS and `1` on C), and a rule by call site refused six corpus programs that are one result today.
+
 `move` is not a parameter modifier: it is written at the call site, `f(move v)` (see Move
 Semantics). A `sink` parameter (`function f(sink v: T)`) takes ownership of the argument; see
 Sink Parameters.
@@ -2247,6 +2266,15 @@ let w: Wrap = made();            // struct Wrap { leaf: Leaf }
 const k = move w.leaf;           // ok: w is a local never named again
 w.leaf.v;                        // with this line the move is refused: 'w' is used again at line …
 ```
+
+Until the slot is put back it may not be read through any name that can reach it: a `const` or a `let` that
+names its holder, a destructured binding, or a local computed from the holder by `?:`, a call or a closure.
+`let kids = h.kids; h.kids[0] = peek(move h.kids[0], kids)` is the `cannot move 'h.kids[…]': type 'Owned<N>'
+has no default value` of the `const` form, and a read of such a local between a move and its write-back is
+`cannot use 'h.k.v': 'g.h.k' was moved out of it at … and is not put back yet`. A local holding its own
+count of the moved value (`const k: N = h.kids[0]`, or a struct literal built from it) is read freely.
+Measured 2026-11-28 on rtx, C and JS (handoff `bindingOwnership`, 16 tests): the compiler before it accepted
+13 of the refused shapes, and the callee printed the emptied slot (`callee sees 5`).
 
 The same holds for a local that lives across an `await` in an async function or actor method: its
 storage moves into the routine's frame, and `move answered.body` still empties the field there, so a
