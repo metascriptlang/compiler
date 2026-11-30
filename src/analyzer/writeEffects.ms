@@ -3793,7 +3793,7 @@ function neverWritten(w: WriteEffects, slot: string): boolean {
 			}
 		}
 	}
-	if (lowerReadsOn()) recordLowerRead("", "writtenField", slot, never ? "0" : "1");
+	if (lowerReadsOn()) recordLowerRead("", "writtenField", slotKey(w, slot), never ? "0" : "1");
 	return never;
 }
 

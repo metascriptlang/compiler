@@ -29,7 +29,7 @@ function clearEnv(): void {
 }
 
 // mode "oracle" records the reads with the oracle; "a" writes stage-A units without it; "oracleA" writes them with it.
-function build(dir: string, mode: string): Built {
+function build(dir: string, mode: string, unitsMode: string = "rw"): Built {
 	clearEnv();
 	for (const part of ["out", "units", "reads", "cache"]) removeAll(`${dir}/${part}`);
 	env.set("MSC_CACHE_DIR", `${dir}/cache`);
@@ -37,7 +37,7 @@ function build(dir: string, mode: string): Built {
 	if (mode == "oracle" || mode == "oracleA") env.set("MSC_LOWER_READS", `${dir}/reads`);
 	if (mode == "a" || mode == "oracleA") {
 		env.set("MSC_LOWER_UNITS", `${dir}/units`);
-		env.set("MSC_LOWER_UNITS_MODE", "write");
+		env.set("MSC_LOWER_UNITS_MODE", unitsMode);
 		env.set("MSC_LOWER_A", "1");
 	}
 	const r = execFileResult(msc, ["build", `${dir}/main.ms`, "--emit=c", "--output=prog"], dir);
@@ -77,6 +77,36 @@ function registrationId(row: string): boolean {
 		if (key.charAt(i) == "@" && c >= "0" && c <= "9") return true;
 	}
 	return false;
+}
+
+const GENERIC = ["g.ms", "export function twice<T>(x: T): T { return x; }\nexport class Cell<T> { v: T; constructor(v: T) { this.v = v; } get(): T { return this.v; } }\n"];
+const USER_A = ["a.ms", "import { twice, Cell } from \"./g\";\nexport function fa(): int32 { return twice<int32>(1) + new Cell<int32>(3).get(); }\n"];
+const USER_B = ["b.ms", "import { twice, Cell } from \"./g\";\nexport function fb(): int32 { return twice<int32>(2) + new Cell<int32>(4).get(); }\n"];
+
+const FIELD_LIB = ["lib.ms", `export interface Ops { f: () => int32; }
+export interface Fns { g: () => int32; }
+export function runOps(o: Ops): int32 { return o.f(); }
+export function runFns(o: Fns): int32 { return o.g(); }
+`];
+
+function fieldMain(first: string): string {
+	const ops = "const o: Ops = { f: (): int32 => 1 };\nconsole.log(runOps(o));\n";
+	const fns = "const p: Fns = { g: (): int32 => 2 };\nconsole.log(runFns(p));\n";
+	return `import { Ops, Fns, runOps, runFns } from "./lib";\n${first == "ops" ? ops + fns : fns + ops}`;
+}
+
+test "a written-field read names its holder by type, never by the order holders were met in" {
+	const dir = project("holders", [FIELD_LIB]);
+	writeFile(`${dir}/main.ms`, fieldMain("ops"));
+	const first = build(dir, "oracle");
+	writeFile(`${dir}/main.ms`, fieldMain("fns"));
+	const second = build(dir, "oracle");
+	assert first.ok && second.ok, `${first.log} ## ${second.log}`;
+	const a = ofKind(first.reads, "writtenField");
+	const b = ofKind(second.reads, "writtenField");
+	assert a.length > 0, "a closure called through a field records which fields are ever written";
+	assert a.join("|") == b.join("|"), `${a.join("|")} ## ${b.join("|")}`;
+	assert !a.some(registrationId), a.join("|");
 }
 
 const REF_LIB = ["lib.ms", `export struct B { levels: Vec<int32>; }
