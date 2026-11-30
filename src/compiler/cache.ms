@@ -3462,7 +3462,7 @@ test "a cache hit refreshes its version so the publish of another version keeps 
 	const usedObjectFp = `${used}:objects`;
 	const v1 = versionFixture(modPath, used, usedObjectFp);
 	const v2 = versionFixture(modPath, idle, `${idle}:objects`);
-	writeFile(v1[4], usedObjectFp);
+	writeCompileFingerprintFp(modPath, usedObjectFp);
 	settleModuleVersion(modPath, used, [v1[3]]);
 	settleModuleVersion(modPath, idle, [v2[3]]);
 	assert execFileCapture("touch", ["-t", "200001010000", ...v1, ...v2]).ok;
