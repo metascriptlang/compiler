@@ -1698,8 +1698,16 @@ extern function msActorCtorLeave(pid: int64): void;
 @compilerFunc
 extern function msActorSendOrDrop(a: Ptr<void>, msg: Ptr<void>, drop: Ptr<void>): void;
 
-@compilerFunc
-extern function msActorTrapExits(pid: int64, trap: boolean): void;
+extern struct msActor { trapExits: boolean; }
+extern function msHazardClear(p: Ptr<msActor>): void;
+
+@compilerFunc @inline
+export function msActorTrapExits(pid: int64, trap: boolean): void {
+	const a = msActorFromPid(pid) as Ptr<msActor> | null;
+	if (a == null) return;
+	a.trapExits = trap;
+	msHazardClear(a);
+}
 
 @compilerFunc
 extern function msActorSetOnTerminate(actor: Ptr<void>, fn: Ptr<void>): void;

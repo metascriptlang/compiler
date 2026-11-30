@@ -2,6 +2,7 @@
 // Import: import { ExitReason, link, stop, monitor } from "std/actor";
 
 @include("runtime/actor/actor.h");
+import { msActorTrapExits } from "std/core/system";
 
 // ===== Actor Isolation =====
 
@@ -62,7 +63,9 @@ export function unlink(a: int64, b: int64): void {
 }
 
 // Trap exits — receive EXIT signals as messages instead of dying
-export extern function trapExits(actorPid: int64, shouldTrap: boolean): void from "msActorTrapExits";
+export function trapExits(actorPid: int64, shouldTrap: boolean): void {
+	msActorTrapExits(actorPid, shouldTrap);
+}
 
 // ===== Monitors — unidirectional DOWN notification (Erlang: monitor/2) =====
 

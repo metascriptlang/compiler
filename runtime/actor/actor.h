@@ -1737,14 +1737,6 @@ static inline void msActorRemoveLink(msActor* a, int64_t targetPid) {
     }
 }
 
-/* Set trap_exits flag (Erlang: process_flag(trap_exit, true)). */
-static inline void msActorTrapExits(int64_t pid, bool trap) {
-    msActor* a = msActorFromPid(pid);
-    if (a == NULL) return;
-    a->trapExits = trap;
-    msHazardClear(a);
-}
-
 /* ===== Idle Timeout (Erlang: gen_server timeout) ===== */
 
 /* Set idle timeout: onIdle fires after ms of no messages. 0 = disable. */
