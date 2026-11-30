@@ -1946,6 +1946,32 @@ function coreCell(): void {
 	console.log(`ok   ${tag}`);
 }
 
+function keptCExport(): void {
+	const tag = "hcrKeptCExport";
+	const dir = freshDir(`${TMP}/keptCExport`);
+	for (const sub of ["app", "box"]) ensureDir(`${dir}/${sub}`);
+	for (const f of ["app/app.ms", "box/box.ms", "box/kept.c", "box/kept.h"]) {
+		copy(`${FIXTURES}/keptCExport/${f}`, `${dir}/${f}`);
+	}
+	const app = `${dir}/app`;
+	const group: string[] = [];
+	const emitted = mustBuild(tag, app, ["build", "app.ms", "--hcr", "--emit=c", "--verbose"], "the emit failed");
+	for (const line of lines(emitted)) {
+		if (line.startsWith("  hcr-core ")) group.push(line.slice(11, line.length));
+	}
+	need(tag, group.includes("core/date/index.cms"), "the module defining msTimeNow, which a kept C source calls, is not in hcr-core");
+	const ran = msc(app, ["run", "--hcr", "app.ms"]);
+	const seen: string[] = [];
+	for (const line of lines(both(ran))) {
+		if (line.startsWith("HCR-KEPT ")) seen.push(line);
+	}
+	if (!succeeded(ran) || seen.join("\n") != "HCR-KEPT 1") {
+		console.log(both(ran));
+		failWith(tag, "a core image whose kept C calls a std export did not link and load");
+	}
+	console.log(`ok   ${tag}`);
+}
+
 function coreOp(): void {
 	const tag = "hcrCoreOp";
 	const dir = freshDir(`${TMP}/coreOp`);
@@ -2848,6 +2874,7 @@ const CASES: { name: string, run: () => void }[] = [
 	{ name: "hcrOverloadCall", run: overloadCall },
 	{ name: "hcrCoreConstant", run: coreConstant },
 	{ name: "hcrCoreNative", run: coreNative },
+	{ name: "hcrKeptCExport", run: keptCExport },
 	{ name: "hcrGlobalCell", run: globalCell },
 	{ name: "hcrBorrowAcrossReload", run: borrowAcrossReload },
 	{ name: "hcrWatchWarmDependency", run: watchWarmDependency },
