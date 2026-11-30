@@ -1,0 +1,7 @@
+when (cpu == "wasm32" || cpu == "i386" || cpu == "386" || cpu == "arm" || cpu == "riscv32" || cpu == "mips" || cpu == "mipsel" || cpu == "powerpc" || cpu == "sparc" || cpu == "hppa" || cpu == "m68k" || cpu == "esp") {
+	export extern type CSize: uint32 from "size_t";
+	export extern type UIntPtr: uint32 from "uintptr_t";
+} else {
+	export extern type CSize: uint64 from "size_t";
+	export extern type UIntPtr: uint64 from "uintptr_t";
+}
