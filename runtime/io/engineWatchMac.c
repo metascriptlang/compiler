@@ -316,7 +316,8 @@ static void fsWatchDrainWakeBeforeTakingBatch(msFsWatcher* w) {
 	while (read(w->readFd, drained, sizeof(drained)) > 0) {}
 }
 
-int msFsWatchComplete(msIoEngine* e, msIoRequest* req) {
+int msFsWatchComplete(void* engine, msIoRequest* req) {
+	msIoEngine* e = (msIoEngine*)engine;
 	msFsWatcher* w = _msFsWatchers[req->offset];
 	w->pending = NULL;
 	fsWatchDrainWakeBeforeTakingBatch(w);

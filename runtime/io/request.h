@@ -55,4 +55,11 @@ static inline msFuture_msString* msIoStringFutureCreate(void) {
 	return fut;
 }
 
+/* Defined in pool.c: the engine a scheduler's cross-thread wake targets, and its removal. */
+void msSchedWakeRegister(int sid, void* engine);
+void msSchedWakeUnregisterEngine(void* engine);
+
+/* The macOS file-watch half in engineWatchMac.c: completes a watch request; 1 when it armed the request again. */
+int msFsWatchComplete(void* engine, msIoRequest* req);
+
 #endif /* MS_IO_REQUEST_H */

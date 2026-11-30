@@ -107,7 +107,6 @@ static inline void msIoEngineCancelFd_ms(int32_t fd) {
 /* The readiness backend's request pool and arming, which its macOS file-watch half in C calls. */
 msIoRequest* msIoAllocRequest(msIoEngine* e);
 void msIoArmRequest(msIoEngine* e, msIoRequest* req);
-int msFsWatchComplete(msIoEngine* e, msIoRequest* req);
 
 /* Watch an external wake fd (the thread's loop-channel pipe) so cross-thread
  * completions wake the engine immediately; the caller drains the queue it
@@ -141,8 +140,6 @@ bool msLoopHasReadyWork(void);
  * a cross-thread send through msIoEngineWake so it reaches a scheduler parked in its
  * engine poll, not just the pool condvar. msSchedWakeUnregisterEngine clears any slot
  * pointing at `e` before it is destroyed. */
-void msSchedWakeRegister(int sid, msIoEngine* e);
-void msSchedWakeUnregisterEngine(msIoEngine* e);
 
 /* ===== MetaScript Bridge Wrappers ===== */
 
