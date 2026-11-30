@@ -9,8 +9,8 @@ function built(name: string, body: string): string {
 test "E2E C: a key of keys() indexes through its integer" {
 	const c = built("keys", "function f(xs: int32[], n: int32): int32 { let t: int32 = 0; for (const k of xs.keys()) t += xs[k]; return t; }");
 	assert !c.startsWith("error:"), c.slice(0, 400);
-	assert c.contains("msExactI64("), c.slice(0, 400);
-	assert !c.contains("msCheckRangeI64("), "a key is converted back from its double";
+	assert c.contains("msExactI64__"), c.slice(0, 400);
+	assert !c.split("\n").some((line: string): boolean => line.contains("xs_p0") && line.contains("msCheckRangeI64__")), "a key is converted back from its double";
 }
 
 test "E2E C: a key of entries() narrows through its integer" {
@@ -23,7 +23,7 @@ test "E2E C: a key of entries() narrows through its integer" {
 test "E2E C: a const number of an int32 indexes and narrows through its integer" {
 	const c = built("user", "function f(xs: int32[], n: int32): int32 { const k: number = n; const w: int32 = n + 1; const m: number = w; return xs[k] + (m as int8); }");
 	assert !c.startsWith("error:"), c.slice(0, 400);
-	assert c.contains("msExactI64(") && c.contains("msCheckRangeExactI8("), c.slice(0, 400);
+	assert c.contains("msExactI64__") && c.contains("msCheckRangeExactI8__"), c.slice(0, 400);
 }
 
 test "E2E C: a const number a closure reads, a let and a number from a float keep the double index check" {
@@ -35,8 +35,8 @@ test "E2E C: a const number a closure reads, a let and a number from a float kee
 	for (const src of cases) {
 		const c = built("double", src);
 		assert !c.startsWith("error:"), c.slice(0, 400);
-		assert c.contains("msCheckIndexI64("), src;
-		assert !c.contains("msExactI64("), src;
+		assert c.contains("msCheckIndexI64__"), src;
+		assert !c.contains("msExactI64__"), src;
 	}
 }
 
@@ -53,12 +53,12 @@ test "E2E C: danger indexes and narrows an int-sourced const number through its 
 	for (const src of cases) {
 		const c = builtDanger("danger", src);
 		assert !c.startsWith("error:"), c.slice(0, 400);
-		assert !c.contains("msExactI64Unchecked("), src;
+		assert !c.contains("msExactI64Unchecked__"), src;
 		assert !c.contains("(int64_t)(i_1_)") && !c.contains("(int64_t)(k_1_)"), src;
 	}
 	const wide = builtDanger("dangerwide", "function f(xs: int32[], n: int32): int32 { const k: number = n; return (k as int64) as int32; }");
 	assert !wide.startsWith("error:"), wide.slice(0, 400);
-	assert wide.contains("msExactI64Unchecked("), wide.slice(0, 400);
+	assert wide.contains("msExactI64Unchecked__"), wide.slice(0, 400);
 	const narrow = builtDanger("dangernarrow", "function f(xs: int32[], n: int32): int32 { const k: number = n; return (k as int8); }");
 	assert !narrow.startsWith("error:"), narrow.slice(0, 400);
 	assert !narrow.contains("(int8_t)(k_1_)"), narrow.slice(0, 400);

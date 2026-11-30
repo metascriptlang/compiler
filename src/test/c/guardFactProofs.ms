@@ -104,12 +104,12 @@ function main(): void { console.log(toI32(5), toI32Float(5), toI64Float(5), toI6
 
 test "a conversion the facts do not keep inside the target keeps its range check" {
 	for (const [body, check] of [
-		["function f(x: int64): int32 { if (x < 0 || x > 2147483648) return -1; return x as int32; }", "msCheckRangeI32("],
-		["function f(x: int64): int32 { if (x < 0) return -1; return x as int32; }", "msCheckRangeI32("],
-		["function f(x: int64): int32 { if (x < 0 || x > 5) { x = 1; } return x as int32; }", "msCheckRangeI32("],
-		["function f(x: number): int32 { if (x < 0 || x > 1000) return -1; return x as int32; }", "msCheckRangeI32("],
-		["function f(x: number): int64 { if (!(x >= 0)) return -1; return x as int64; }", "msCheckRangeI64("],
-		["function f(x: number): int64 { if (!(x >= 0 && x <= 9007199254740992)) return -1; return x as int64; }", "msCheckRangeI64("],
+		["function f(x: int64): int32 { if (x < 0 || x > 2147483648) return -1; return x as int32; }", "msCheckRangeIntI32__"],
+		["function f(x: int64): int32 { if (x < 0) return -1; return x as int32; }", "msCheckRangeIntI32__"],
+		["function f(x: int64): int32 { if (x < 0 || x > 5) { x = 1; } return x as int32; }", "msCheckRangeIntI32__"],
+		["function f(x: number): int32 { if (x < 0 || x > 1000) return -1; return x as int32; }", "msCheckRangeI32__"],
+		["function f(x: number): int64 { if (!(x >= 0)) return -1; return x as int64; }", "msCheckRangeI64__"],
+		["function f(x: number): int64 { if (!(x >= 0 && x <= 9007199254740992)) return -1; return x as int64; }", "msCheckRangeI64__"],
 	]) {
 		const c = emitted(body + "\nfunction main(): void { console.log(f(5)); }");
 		assert c != "" && c.contains(check), body;
@@ -120,7 +120,7 @@ test "an index read from a number keeps its whole-number check whatever range th
 	const c = emitted(`
 function f(xs: int32[], k: number): int32 { if (!(k >= 0 && k <= 3)) return -1; return xs[k]; }
 function main(): void { console.log(f([1, 2, 3, 4], 2)); }`);
-	assert c != "" && c.contains("msCheckIndexI64("), c;
+	assert c != "" && c.contains("msCheckIndexI64__"), c;
 }
 
 test "a branch that is not a block keeps the facts it does not write and drops those it writes" {
