@@ -93,17 +93,31 @@ function buildCorrectness(): void {
 
 	const header = withDrive(`${root}/lateGraphHeader`);
 	ensureDir(header);
-	put(`${header}/build.ms`, 'import { executable, path } from "std/build";\nexport default executable({ entry: path("main.ms") });\n');
+	put(`${header}/build.ms`, [
+		'import { executable, option, path, step } from "std/build";',
+		'import { writeFile, remove } from "std/fs";',
+		'export const first = executable({ entry: path("main.ms") });',
+		'const mutation = option("mutation", "change header", "keep");',
+		'const edit = step({ description: "edit header", inputs: [first], make: (): void => {',
+		'\tif (mutation == "add") writeFile("late.h", "// present\\n");',
+		'\tif (mutation == "remove") remove("late.h");',
+		'} });',
+		'export const second = executable({ entry: path("main.ms") });',
+		'second.deps.push(edit);',
+	].join("\n"));
 	put(`${header}/main.ms`, '@include("./api.h");\n@compile("./native.c");\nextern function probeValue(): int32;\nconsole.log(probeValue());\n');
 	put(`${header}/api.h`, "int probeValue(void);\n");
-	put(`${header}/native.c`, '#if __has_include("late.h")\n#include "late.h"\n#else\n#define VALUE 11\n#endif\nint probeValue(void) { return VALUE; }\n');
-	const args = ["run", "--colors=off", `--global-cache-dir=${header}/store`, `--cache-dir=${header}/cache`];
-	const values = [lastLine(run(header, args)), lastLine(run(header, args))];
-	put(`${header}/late.h`, "#define VALUE 22\n");
-	values.push(lastLine(run(header, args)));
-	removeAll(`${header}/late.h`);
-	values.push(lastLine(run(header, args)));
-	record("compile node notices a header becoming present and absent", "11|11|22|11", values.join("|"));
+	put(`${header}/native.c`, '#if __has_include("late.h")\n#define VALUE 22\n#else\n#define VALUE 11\n#endif\nint probeValue(void) { return VALUE; }\n');
+	const runs: string[] = [];
+	for (const mutation of ["keep", "keep", "add", "keep", "remove"]) {
+		runs.push(run(header, ["run", "--colors=off", "-j1",
+			`--global-cache-dir=${header}/store`, `--cache-dir=${header}/cache`,
+			`-Dmutation=${mutation}`, "second"]));
+	}
+	record("unchanged header reuses both compile nodes", "first|second",
+		reusedNodes(runs[1]).join("|"));
+	record("compile node notices a header added or removed by its dependency",
+		"11|11|22|22|11", runs.map((out: string): string => lastLine(out)).join("|"));
 }
 
 buildCorrectness();
