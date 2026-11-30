@@ -1839,7 +1839,8 @@ function assign(u: BorrowUnit, node: Node, d: BinaryExprData): void {
 		return;
 	}
 	if (d.operator == "=" && (left.kind == NodeKind.ArrayLiteral || left.kind == NodeKind.ObjectLiteral)) assignPattern(u, left, d.right);
-	mutateRoots(u, left, d.left, "", ownsStorage(left.nodeType) ? "" : VALUE_WRITE);
+	if (resizesByLength(left)) mutateRoots(u, (left.data as MemberExprData).object, d.left);
+	else mutateRoots(u, left, d.left, "", ownsStorage(left.nodeType) ? "" : VALUE_WRITE);
 	if (d.operator != "=") return;
 	refuseModuleStore(u, left, d.right);
 	const targets0: Symbol[] = [];
@@ -1994,6 +1995,16 @@ function argEffect(u: BorrowUnit, arg: Node, formal: Type | null, resizes: boole
 		return;
 	}
 	changeReachable(u, arg, formal != null ? formal : arg.nodeType, false, summary);
+}
+
+function resizesByLength(target: Node): boolean {
+	if (target.kind != NodeKind.MemberExpr) return false;
+	const md = target.data as MemberExprData;
+	if (md.property != "length") return false;
+	const t = md.object.nodeType;
+	if (t == null || isReadonlyView(t)) return false;
+	const held = t.kind == TypeKind.Ref && t.typeReturn != null ? t.typeReturn : t;
+	return held.kind == TypeKind.Array;
 }
 
 export function resizesReceiver(node: Node, recv: Node): boolean {
