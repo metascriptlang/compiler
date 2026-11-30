@@ -918,6 +918,11 @@ function isAsyncRoutine(decl: Node): boolean {
 	return flags.has(RoutineFlag.Async) && !flags.has(RoutineFlag.Generator);
 }
 
+function suspendsInFrame(decl: Node): boolean {
+	const flags = routineFlagSet(routineFlagsOf(decl));
+	return flags.has(RoutineFlag.Async) || flags.has(RoutineFlag.Generator);
+}
+
 function pendingLends(dispatchRegistry: DispatchRegistry, decl: Node): PendingLend[] {
 	const done = pendingDone.get(decl);
 	if (done != null) return done;
@@ -4311,8 +4316,10 @@ function lentCallUse(w: LentWalk, call: Node, parent: Node | null): LentUse | nu
 	const bodies = calledBodies(call);
 	for (const b of bodies) {
 		const params = b.decl.paramSyms ?? [];
+		const framed = suspendsInFrame(b.decl) && !(staysPending(call) && !joinedCall(w.u, call, parent));
 		for (let i = 0; i < params.length; i += 1) {
 			if (!reachesLent(w, actualAt(call, b.decl, i as int32))) continue;
+			if (framed && hasFlag(params[i], SymbolFlag.Used)) return lentHit(call, false, "passes it to '" + name + "', whose parameter '" + params[i].name + "' is held in the frame it suspends in");
 			const use = lentParamUse(ctx, b.decl, i as int32);
 			if (use != null) return lentHit(call, use.writes, "passes it to '" + name + "', which " + use.action);
 		}
