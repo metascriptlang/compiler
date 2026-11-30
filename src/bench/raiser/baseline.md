@@ -127,6 +127,39 @@ The ns costs of the call opcodes are differences between rows, not measured in i
 
 ## m1m — Apple M1 Pro, macOS arm64
 
+### 2026-11-30
+
+Main `f092ec8e44b` plus spine step 7.1 (since landed as `4776bd34cf2`), without the Map callbacks of `cb1e6261e17`; candidate built `--danger` (thin LTO) on m1m by `run-remote.sh --mac --host m1m`, two calls on the same tree, each two alternated rounds of raiser, c (`--release`), LuaJIT `-joff` and `-jon`; the table holds the best of the four rounds per arm. Load 18.9 and 15.4 at the start of each call (its own compiler build), 5.1 and 4.9 after. The two calls agree to within 3% on every row.
+
+| row | unit | raiser | c | luajit-joff | luajit-jon |
+|---|---|---|---|---|---|
+| int add loop 1k | us/op | 3.814 | 0.319 | 5.89 | 0.328 |
+| float add loop 1k | us/op | 4.499 | 0.801 | 6.121 | 0.869 |
+| int to float 1k | us/op | 4.322 | 0.823 | 5.891 | 0.327 |
+| fib(25) recursion | us/op | 3619.723 | 283.234 | 3015.47 | 469.933 |
+| module variable read 1k | us/op | 4.976 | 0.003 | 6.263 | 0.324 |
+| module object read 1k | us/op | 4.473 | 0.32 | 7.128 | 0.348 |
+| field read/write 1k | us/op | 9.219 | 0.322 | 13.896 | 0.535 |
+| field ref store 1k | us/op | 12.196 | 2.68 | 20.483 | 1.596 |
+| ms call 1k | us/op | 4.615 | 0.319 | 9.931 | 0.478 |
+| closure call 1k | us/op | 22.088 | 1.262 | 10.754 | 0.559 |
+| Math.sqrt host call 1k | us/op | 14.457 | 4.785 | 10.947 | 4.787 |
+| user C sqrt call 1k | us/op | 19.877 | 4.784 | 34.823 | 4.851 |
+| array push 1k | us/op | 4.862 | 1.072 | 8.076 | 1.532 |
+| array index 1k | us/op | 4.584 | 0.472 | 7.037 | 0.567 |
+| string concat 1k | us/op | 18.967 | 2.282 | 197.183 | 42.42 |
+| Map set 1k | us/op | 286.668 | 6.399 | 13.956 | 1.961 |
+| Map get 1k | us/op | 341.599 | 3.738 | 28.37 | 2.308 |
+| object alloc 1k | us/op | 39.718 | 9.364 | 44.149 | 0.342 |
+| union string tag 1k | us/op | 65.123 | 2.725 | 29.586 | 4.549 |
+| union number tag 1k | us/op | 59.887 | 2.285 | 29.882 | 4.726 |
+| int tag record 1k | us/op | 58.033 | 1.484 | 26.532 | 4.779 |
+| sha256 64 KB host bridge | MB/s | 2048.744 | 2429.233 | - | - |
+
+13 of 21 rows at or past `-joff` (11 of 20 on 2026-11-13). Since 11-13: object alloc 76.2 -> 39.7 us (past `-joff` 44.3); `field ref store` is a new row and passes. Behind `-joff`: Map set and get (before the Map callbacks), the three union and tag rows (2.0-2.2x), closure call (2.1x), Math.sqrt host call (1.3x), fib(25) (1.2x). Against `-jon` every row but string concat is behind. Apps on the same candidate: rowsEl 3576 ms (17.3x its C), haro 3867 ms (33.1x its C).
+
+### 2026-11-13
+
 Commit `b8cd6f4631e2` (main), builder msc `1b493b622aca`, 2026-11-13, load 15.3 before, 9.1 after (8 cores): loaded,
 so `-joff` itself reads slower than on 11-04. Host flags `--mac --cores 8`, `--cc=clang` on the candidate build. Lua 5.4
 did not build on the host.
