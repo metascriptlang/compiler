@@ -143,7 +143,7 @@ function _setFsErrno(ioErrKind: IoErrorKind): void {
 
 // Helper: convert Result<void, IoError> into the rv+errno contract used by the
 // C runtime's mutating fs functions. The C ABI is **1 = ok, 0 = failure** with
-// errno populated (runtime/fs/posix.c, runtime/fs/windows.c: every mutating
+// errno populated (the fs runtime's C entries before they moved to std/fs: every mutating
 // entry returns 1.0 on success), and the MS wrappers test for exactly that
 // (`if (msFsMkdir(path) === 1)`, std/fs/index.cms). Shared by
 // mkdir/rmdir/remove/rename/chmod/writeFileMode.
