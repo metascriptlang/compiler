@@ -651,7 +651,7 @@ day before. On d87 zig's own rows moved between the two days by 2 to 10 times (`
 4.932 us, `map toArray --release` 2,026.643 then 185.082), and the ratio went from 0.42 to 1.26.
 
 The marker `-DMSC_HOST_CPU_<digest>` that keys the caches is in [BUILD-CACHE.md](BUILD-CACHE.md) §Rules. The digest
-is taken in the compiler's own process (`runtime/core/hostCpu.h`) from what LLVM 23.1.4 reads to resolve `native`
+is taken in the compiler's own process (`src/compiler/hostCpu.ms`) from what LLVM 23.1.4 reads to resolve `native`
 (`llvm/lib/TargetParser/Host.cpp`): on x86-64 cpuid leaves 0, 1, 7.0, 7.1, 0xd.1, 0x14.0, 0x19, 0x1e.1, 0x24.0,
 0x80000001, 0x80000008, 0x80000021 and XCR0; on Apple arm64 `hw.cpufamily` alone (it has no feature detection
 there). Linux aarch64 reads `/proc/cpuinfo` and Windows arm64 `IsProcessorFeaturePresent`; neither is read yet, no
