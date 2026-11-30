@@ -946,10 +946,15 @@ self_host_boot() {
   done
 }
 
+# The test binaries build as release (-O2 without LTO) in every gate but the release ladder, which keeps debug (-O0 with UB
+# checks): measured on rtx 2026-11-30, a tier compiled in 28 s and ran in 1 s against 25 s and 19 s in debug after a one-line
+# compiler edit, LTO added 9 s of link, and danger gained nothing; a Raiser tier ran 10.7x faster on d87.
+test_mode() { if [ "${release:-0}" -eq 1 ]; then echo debug; else echo release; fi; }
+test_flags() { [ "$(test_mode)" = debug ] || printf '%s\n' --release --lto=off; }
 test_one() {
   local bin=$1 f=$2 part=$3; shift 3
   printf 'gate: test job=%s %s\n' "${part##*/}" "$*" >"$part"
-  env -u NO_COLOR -u FORCE_COLOR MSC="$bin" "$bin" test --time "$f" "$@" >>"$part" 2>&1
+  env -u NO_COLOR -u FORCE_COLOR MSC="$bin" "$bin" test $(test_flags) --time "$f" "$@" >>"$part" 2>&1
   local rc=$?
   case $rc in 137|143) echo "(exit $rc)" >>"$part" ;; esac
   echo $rc >"$part.rc"
@@ -1060,7 +1065,7 @@ test_one_self_test() (
 printf '%s\n' "$@" >"$GATE_TEST_ARGS"
 [ -z "${NO_COLOR+x}${FORCE_COLOR+x}" ] || exit 9
 [ "$MSC" = "$0" ] || exit 8
-[ "$2" != --time ] || printf 'compiled in 1.0ms\n'
+case " $* " in *" --time "*) printf 'compiled in 1.0ms\n' ;; esac
 if [ "$GATE_TEST_RC" != 0 ]; then
   printf ' FAIL  %s\n\n  × preserved failure\n' "$GATE_TEST_ENTRY"
 fi
@@ -1073,7 +1078,7 @@ FAKE
     GATE_TEST_RC=$code
     NO_COLOR=1 FORCE_COLOR=1 test_one "$d/compiler" "$f" "$part" --tests-in-dir --tests-shard=1/3
     got=$(paste -sd'|' "$d/args")
-    want="test|--time|$f|--tests-in-dir|--tests-shard=1/3"
+    want="test|--release|--lto=off|--time|$f|--tests-in-dir|--tests-shard=1/3"
     [ "$got" = "$want" ] || { printf 'FAIL test timing: argv %s\n' "$got"; bad=1; }
     [ "$(head -1 "$part")" = "gate: test job=result --tests-in-dir --tests-shard=1/3" ] \
       && grep -q '^compiled in ' "$part" \
@@ -1163,7 +1168,7 @@ reruns_through_graph() {
   [ "$lane" != corpus ] || more=("-DcorpusRaiser=$raiser_on")
   rm -f "$tree/out/reruns/$lane".*.log
   out=$(cd "$tree" && env -u NO_COLOR -u FORCE_COLOR "$4" build --colors=off "-Drerun=$lane=$csv" "-DrerunCount=$6" "-Dsubject=$3" \
-    "-DlaneLimit=$((TRIAGE_LIMIT / $6))" "-DlaneRun=$GRAPH_RUN" ${more[@]+"${more[@]}"} reruns 2>&1) \
+    "-DlaneLimit=$((TRIAGE_LIMIT / $6))" "-DlaneRun=$GRAPH_RUN" "-DtestMode=$(test_mode)" ${more[@]+"${more[@]}"} reruns 2>&1) \
     || { printf '%s\n' "$out" | tail -40; printf 'triage: the build of the reruns of %s in %s failed\n' "$lane" "$tree"; return 1; }
 }
 
@@ -1193,7 +1198,7 @@ triage_side() {
         lsp) env -u FORCE_COLOR NO_COLOR=1 MSC="$cmp" "$cmp" run --target=raiser src/test/lsp/run.ms ;;
         tests|suite)
           [ "$lane" = tests ] || cmp=$bld
-          r=0; for f in ${csv//,/ }; do env -u NO_COLOR -u FORCE_COLOR MSC="$cmp" "$cmp" test --time "$f" --tests-in-dir || r=1; done; exit $r ;;
+          r=0; for f in ${csv//,/ }; do env -u NO_COLOR -u FORCE_COLOR MSC="$cmp" "$cmp" test $(test_flags) --time "$f" --tests-in-dir || r=1; done; exit $r ;;
       esac
     ) >"$log" 2>&1; rc=$?
     fi
@@ -1266,7 +1271,7 @@ triage_self_test() (
   printf '#!/bin/bash\ncase ",$HCR_ONLY," in *,hcrFirst,*) echo "FAIL hcrFirst: stops the runner"; exit 1 ;; esac\necho "ok   hcrSecond"\n' >"$d/hcr"; chmod +x "$d/hcr"
   printf '#!/bin/bash\nmkdir -p out/reruns\nprintf "%%s\\n" "$*" >out/reruns/argv\nprintf "  ✗ FAIL p1 [c] exit 1\\n\\nSECS=1\\nRC=1\\nEND\\n" >out/reruns/corpus.1.log\n' >"$d/graph"; chmod +x "$d/graph"
   got=$(GATE_GRAPH_LANES=corpus GRAPH_RUN=7 TRIAGE_LIMIT=1200 raiser_on=0 triage_side corpus "$d/tree" /cand "$d/graph" "$d/new" 1 "$d/graphTri" 2>&1; echo "rc=$?|$(cat "$d/graphTri")|$(cat "$d/tree/out/reruns/argv")")
-  [ "$got" = 'rc=0|p1 [c]|build --colors=off -Drerun=corpus=p1 -DrerunCount=1 -Dsubject=/cand -DlaneLimit=1200 -DlaneRun=7 -DcorpusRaiser=0 reruns' ] \
+  [ "$got" = 'rc=0|p1 [c]|build --colors=off -Drerun=corpus=p1 -DrerunCount=1 -Dsubject=/cand -DlaneLimit=1200 -DlaneRun=7 -DtestMode=release -DcorpusRaiser=0 reruns' ] \
     || { echo "FAIL triage: a corpus rerun through the build graph: $got"; bad=1; }
   triage_side hcr "$d/tree" "$d/hcr" "$d/hcr" "$d/hcrNew" 1 "$d/hcrTri" >/dev/null && [ "$(cat "$d/hcrTri")" = hcrFirst ] \
     || { echo "FAIL triage: an hcr rerun of two names, the first red, judged '$(cat "$d/hcrTri" 2>/dev/null)', want hcrFirst with hcrSecond run"; bad=1; }
@@ -2181,7 +2186,7 @@ run_lane_through_graph() {
     crypto) [ "$release" -eq 0 ] || more=("-DcryptoSlow=1") ;;
   esac
   case "$lane" in suite|tests.*) more+=("--summary=all") ;; esac
-  out=$(env -u NO_COLOR -u FORCE_COLOR "$BUILDER" build --colors=off "-Dlanes=$nodes" "-Dsubject=$CAND" "-DlaneLimit=$LANE_LIMIT" "-DlaneRun=$run" ${more[@]+"${more[@]}"} lanes 2>&1) \
+  out=$(env -u NO_COLOR -u FORCE_COLOR "$BUILDER" build --colors=off "-Dlanes=$nodes" "-Dsubject=$CAND" "-DlaneLimit=$LANE_LIMIT" "-DlaneRun=$run" "-DtestMode=$(test_mode)" ${more[@]+"${more[@]}"} lanes 2>&1) \
     || { printf '%s\n' "$out" | tail -40; printf 'graph: the build of lane %s failed\n' "$lane"; return 1; }
   dir=$(printf '%s\n' "$out" | sed -n 's/^.*Built lanes → //p' | tail -1)
   [ -n "$dir" ] && [ -d "$dir" ] || { printf '%s\n' "$out" | tail -40; printf 'graph: the build of lane %s named no log directory\n' "$lane"; return 1; }

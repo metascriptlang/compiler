@@ -1,7 +1,7 @@
 import { Arg, executable, LazyPath, mscExe, option, systemCommand } from "std/build";
 import { msc, stage2, stage3 } from "./compiler";
 import {
-	candidate, lane, laneLimit, laneNode, laneRun, lanes, raiser, wanted,
+	candidate, lane, laneLimit, laneNode, laneRun, lanes, raiser, testModeFlags, wanted,
 } from "./laneGraph";
 import { repoPath, sources } from "./paths";
 import { corpusRunner, guardShards } from "./tests";
@@ -21,19 +21,27 @@ function addBuildLane(): void {
 	lanes.addCopyFile(boot.addOutputFileArg("msc"), "candidate");
 }
 
+function testCommand(compiler: Arg, args: Arg[]): Arg[] {
+	const command: Arg[] = [compiler, "test"];
+	for (const flag of testModeFlags) command.push(flag);
+	command.push("--time");
+	for (const arg of args) command.push(arg);
+	return command;
+}
+
 export function addGateLanes(): number {
 	if (wanted("build")) addBuildLane();
 	const under: Record<string, Arg> = { MSC: candidate };
-	lane("suite", [mscExe(), "test", "--time", "src/index.ms"], { MSC: mscExe() });
+	lane("suite", testCommand(mscExe(), ["src/index.ms"]), { MSC: mscExe() });
 	const testShards = option("testShards", "how many runs split the C tier between them; 1 runs it whole", 3);
 	const wholeTiers = ["js", "handoff", "checker3pass", "lang", "fmt", "crypto"];
 	if (testShards <= 1) wholeTiers.push("c");
 	for (const name of wholeTiers) {
-		lane(`tests.${name}`, [candidate, "test", "--time", `src/test/${name}/index.ms`, "--tests-in-dir"], under);
+		lane(`tests.${name}`, testCommand(candidate, [`src/test/${name}/index.ms`, "--tests-in-dir"]), under);
 	}
-	lane("tests.helpers", [candidate, "test", "--time", "src/test/helpers.ms", "--tests-in-dir"], under);
+	lane("tests.helpers", testCommand(candidate, ["src/test/helpers.ms", "--tests-in-dir"]), under);
 	for (let i = 0; i < testShards && testShards > 1; i++) {
-		lane(`tests.c${i}`, [candidate, "test", "--time", "src/test/c/index.ms", "--tests-in-dir", `--tests-shard=${i}/${testShards}`], under);
+		lane(`tests.c${i}`, testCommand(candidate, ["src/test/c/index.ms", "--tests-in-dir", `--tests-shard=${i}/${testShards}`]), under);
 	}
 	for (let i = 0; i < guardShards; i++) {
 		lane(`guard.${i}`, raiser.concat(["src/test/guard/run.ms"]), { MSC: candidate, GUARD_SHARD: `${i}/${guardShards}` });
