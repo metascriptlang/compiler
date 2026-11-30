@@ -15,7 +15,7 @@ import { forEachChild } from "../ast/visitor";
 import { exportedFunctionOf } from "../checker/decoratorHelpers";
 import { duVariantMark, duVariantsFrom, replayDuVariants, heldNotesFrom, replayHeldNotes } from "../checker/types";
 import { CheckerContext, CheckerError, mintJournalOpen, mintJournalTake, replayMints, ExportedSymInfo, GcMode, dispatchOverridesFor, dispatchRegistryVersion, routineFlagTextMark, routineFlagTextKeysFrom, prewarmRoutineFlagTexts, hasErrors, hasFatalErrors, errorCount, findModuleExports, isGenericFn, isOutsideResolvedStd, isStaticExtensionSym, Severity, ExportRegistry, JsImportEntry } from "../checker/context";
-import { checkModuleGraph, getPreludeContext, setGraphCheckTiming, loadStdGlobalImportModules, loadExtraGlobalImportModules, noteStdGlobalImportModules, CheckSession } from "../checker/orchestrator";
+import { checkModuleGraph, getPreludeContext, setGraphCheckTiming, loadStdGlobalImportModules, loadExtraGlobalImportModules, CheckSession } from "../checker/orchestrator";
 import { validateTypedAST } from "../checker/validate";
 import { transformProgram, transformProgramHead, transformProgramTail, transformJsUnitBody, transformProgramEnd, TransformHead } from "../transform/index";
 import { snapshotJsValueParams } from "../transform/lowering/valueParamSnapshot";
@@ -81,10 +81,10 @@ import { markVmOnlyRoutines } from "../checker/vmOnly";
 import { TransformContext, createTransformContextWithChecker } from "../transform/context";
 import { resetLiftedOps, setJsProgramScope, swapLiftedOps, copyLiftedOps } from "../transform/lowering/destructorLifting";
 import { setOwnedCycleCheck } from "../transform/cycles";
-import { createModuleGraph, findModule, addModule, ModuleGraph, Module, ModuleState, createModule, createImportEntry, ModuleError, ErrorSeverity, planDynamicModules, DynamicModulePlan } from "../module/graph";
-import { canonicalModulePath, createFileSystemProvider, loadModule, provideSource, SourceProvider, takeHeaderTimings, registerHeaderCache, headerModuleSource, isCHeaderPath } from "../module/loader";
+import { createModuleGraph, findModule, addModule, ModuleGraph, Module, createModule, ModuleError, ErrorSeverity, planDynamicModules, DynamicModulePlan } from "../module/graph";
+import { canonicalModulePath, createFileSystemProvider, loadModule, provideSource, SourceProvider, takeHeaderTimings, registerHeaderCache, useImportRecords, importRecordReport } from "../module/loader";
 import { registerStdUnitStamps } from "../checker/stdUnit";
-import { registerPreludeStampFn, preludePackKey, preludePackStamp, packRoot, tryLoadPreludeDeps, writePreludeDeps, PreludeDepsSnapshot, DepsModuleRow, DepsImportRow, DepsCircularRow } from "../checker/preludePack";
+import { registerPreludeStampFn, preludePackKey } from "../checker/preludePack";
 import { modulePassIdentity } from "../checker/prelude";
 import { ResolverConfig, createDefaultConfig, Backend } from "../module/resolver";
 import { readLockfile, entryName } from "./package/lockfile";
@@ -631,7 +631,7 @@ function loadAndCheckGraph(entryPath: string, config: ResolverConfig, opts: CliO
 	registerModuleNames(buildModuleNameRoots(), graph.loadOrder);
 	if (graphLoadTiming) {
 		const ht = takeHeaderTimings();
-		console.log(`    graphLoad: preludeMods=${performance.now() - _gl0}ms entryTree=${performance.now() - _pl0}ms modules=${graph.loadOrder.length} seed=${_preludeSeedHit ? 1 : 0} headers=${ht.ms}ms/${ht.n} hits=${ht.hits}`);
+		console.log(`    graphLoad: preludeMods=${performance.now() - _gl0}ms entryTree=${performance.now() - _pl0}ms modules=${graph.loadOrder.length} imports=${importRecordReport()} headers=${ht.ms}ms/${ht.n} hits=${ht.hits}`);
 	}
 
 	reportGraphErrors(graph);
@@ -669,118 +669,17 @@ function loadAndCheckGraph(entryPath: string, config: ResolverConfig, opts: CliO
 // Load prelude modules (globalImports) into the module graph.
 // Extension resolved by the resolver based on target backend.
 //
-// BUILD-PERF Phase A2: on a warm key the graph is SEEDED from the deps pack
-// (<key>.deps, written next to the prelude pack). provideSource and the
-// header translation still run per module — mod.source and header
-// diagnostics must stay byte-identical to the fresh path — only the
-// lex+parse+resolver-probe discovery of the std closure is skipped. Any
-// doubt (pack off, no snapshot, a source gone missing) falls back to the
-// fresh parse path below, which then re-captures the snapshot for the
-// writer.
-let _preludeSeedHit: boolean = false;
-
-function preludeSeedKey(config: ResolverConfig): string {
-	return preludePackKey(config.stdPath, config.extensions.join(","));
-}
-
+// Each std module's imports come from its own import record when its source and the parse defines
+// match one (module/loader.ms Import Records), so a warm build lexes and parses no std module;
+// a miss parses the module and stores the record. Records are used for the std closure only.
 function loadPreludeModules(graph: ModuleGraph, provider: SourceProvider, config: ResolverConfig): void {
-	_preludeSeedHit = false;
-	if (config.stdPath != "") {
-		const deps = tryLoadPreludeDeps(preludeSeedKey(config), preludePackStamp(config.stdPath));
-		if (deps != null && seedPreludeModules(graph, provider, deps)) _preludeSeedHit = true;
-	}
-	if (_preludeSeedHit) noteStdGlobalImportModules(graph, provider, config);
-	if (!_preludeSeedHit) {
+	useImportRecords(config.stdPath != "", config);
+	try {
 		loadStdGlobalImportModules(graph, provider, config);
-		if (config.stdPath != "") writeStdGraphDeps(graph, preludeSeedKey(config), preludePackStamp(config.stdPath));
+	} finally {
+		useImportRecords(false, config);
 	}
 	loadExtraGlobalImportModules(graph, provider, config);
-}
-
-// Replay a deps snapshot into the graph. All sources are provided UP FRONT —
-// the seed either builds the whole closure or leaves the graph untouched
-// (a half-seeded graph would poison the fresh fallback: modules already in
-// loadOrder). A header translates exactly like the fresh path; module state
-// jumps straight to Ready (no importStack walk — no recursion happens).
-function seedPreludeModules(graph: ModuleGraph, provider: SourceProvider, deps: PreludeDepsSnapshot): boolean {
-	const sources: string[] = [];
-	let mi = 0;
-	while (mi < deps.mods.length) {
-		const raw = provideSource(provider, deps.mods[mi].path);
-		if (!raw.ok) return false;
-		sources.push(raw.value);
-		mi = mi + 1;
-	}
-	mi = 0;
-	while (mi < deps.mods.length) {
-		const row = deps.mods[mi];
-		const mod = createModule(row.path);
-		if (isCHeaderPath(row.path)) {
-			const headerErrors: ModuleError[] = [];
-			mod.rawSource = headerModuleSource(row.path, provider, graph, headerErrors);
-			for (const he of headerErrors) mod.errors.push(he);
-		} else {
-			mod.rawSource = sources[mi];
-		}
-		mod.source = mod.rawSource;
-		let ii = 0;
-		while (ii < row.imports.length) {
-			const imp = row.imports[ii];
-			mod.imports.push(createImportEntry(imp.names, imp.aliases, imp.sourcePath, imp.sourceSpecifier));
-			ii = ii + 1;
-		}
-		mod.state = ModuleState.Ready;
-		addModule(graph, mod);
-		graph.loadOrder.push(mod.path);
-		mi = mi + 1;
-	}
-	let ci = 0;
-	while (ci < deps.circulars.length) {
-		const c = deps.circulars[ci];
-		graph.circularDeps.push({ fromPath: c.fromPath, toPath: c.toPath, cycle: c.cycle, importLine: c.importLine, importNames: c.importNames });
-		ci = ci + 1;
-	}
-	return true;
-}
-
-// Write the std closure (this graph's ENTIRE loadOrder — preludeModules
-// runs before the entry tree, so it is exactly the prelude closure) to the
-// deps file the next build seeds from.
-function writeStdGraphDeps(graph: ModuleGraph, key: string, stamp: string): void {
-	const mods: DepsModuleRow[] = [];
-	for (const p of graph.loadOrder) {
-		const m = findModule(graph, p);
-		if (m == null) continue;
-		const imports: DepsImportRow[] = [];
-		let ii = 0;
-		while (ii < m.imports.length) {
-			const ie = m.imports[ii];
-			if (ie.dynamic) return;
-			const names: string[] = [];
-			let ni = 0;
-			while (ni < ie.names.length) { names.push(ie.names[ni]); ni = ni + 1; }
-			const aliases: string[] = [];
-			let ai = 0;
-			while (ai < ie.aliases.length) { aliases.push(ie.aliases[ai]); ai = ai + 1; }
-			imports.push({ names, aliases, sourcePath: ie.sourcePath, sourceSpecifier: ie.sourceSpecifier });
-			ii = ii + 1;
-		}
-		mods.push({ path: p, imports });
-	}
-	const circulars: DepsCircularRow[] = [];
-	let ci = 0;
-	while (ci < graph.circularDeps.length) {
-		const c = graph.circularDeps[ci];
-		const cycle: string[] = [];
-		let yi = 0;
-		while (yi < c.cycle.length) { cycle.push(c.cycle[yi]); yi = yi + 1; }
-		const importNames: string[] = [];
-		let inmi = 0;
-		while (inmi < c.importNames.length) { importNames.push(c.importNames[inmi]); inmi = inmi + 1; }
-		circulars.push({ fromPath: c.fromPath, toPath: c.toPath, cycle, importLine: c.importLine as int32, importNames });
-		ci = ci + 1;
-	}
-	writePreludeDeps(key, stamp, { mods, circulars });
 }
 
 // Stored result of Phase A (transform all modules) for Phase B (DCE) and Phase C (codegen).
@@ -6877,33 +6776,6 @@ test "msc run --hcr needs the std/hcr engine in the program's graph" {
 	assert !hcrHostMissesEngine(graph, "/std");
 }
 
-test "a prelude load seeds the std graph from the deps file the previous load wrote" {
-	const prevHome = env.get("HOME");
-	env.set("HOME", "out/test/preludeDepsHome");
-	try {
-		const config = createDefaultConfig(Backend.C, join(resolveRuntimeDir(), "std"));
-		remove(`${packRoot()}/${preludeSeedKey(config)}.deps`);
-		const fresh = createModuleGraph();
-		loadPreludeModules(fresh, createFileSystemProvider(), config);
-		assert !_preludeSeedHit;
-		const seeded = createModuleGraph();
-		loadPreludeModules(seeded, createFileSystemProvider(), config);
-		assert _preludeSeedHit;
-		assert seeded.loadOrder.join("\n") == fresh.loadOrder.join("\n");
-		for (const path of fresh.loadOrder) {
-			const a = findModule(fresh, path)!;
-			const b = findModule(seeded, path)!;
-			assert b.source == a.source;
-			assert b.imports.map((ie) => ie.sourcePath).join(",") == a.imports.map((ie) => ie.sourcePath).join(",");
-			assert b.preludeSpecifier == a.preludeSpecifier;
-			assert b.stdPrelude == a.stdPrelude;
-		}
-	} finally {
-		if (prevHome == "") env.delete("HOME");
-		else env.set("HOME", prevHome);
-	}
-}
-
 test "the prelude pack key names every define a std when-block can read" {
 	const prevDefines = getParserDefines();
 	try {
@@ -6934,49 +6806,6 @@ test "the prelude pack key names every define a std when-block can read" {
 		assert bareKey != chainKey;
 	} finally {
 		setParserDefines(prevDefines);
-	}
-}
-
-test "a prelude load never seeds the std graph from a deps file written for another target" {
-	const prevHome = env.get("HOME");
-	const prevDefines = getParserDefines();
-	env.set("HOME", "out/test/preludeDepsHome");
-	try {
-		const config = createDefaultConfig(Backend.C, join(resolveRuntimeDir(), "std"));
-		const onChain = createDefineTable();
-		initDefines(onChain, "c", "solana", "sbf", "manual", 0);
-		const onHost = createDefineTable();
-		initDefines(onHost, "c", "linux", "amd64", "drc", 0);
-
-		setParserDefines(onHost);
-		remove(`${packRoot()}/${preludeSeedKey(config)}.deps`);
-		setParserDefines(onChain);
-		remove(`${packRoot()}/${preludeSeedKey(config)}.deps`);
-		const chainFresh = createModuleGraph();
-		loadPreludeModules(chainFresh, createFileSystemProvider(), config);
-		assert !_preludeSeedHit;
-
-		setParserDefines(onHost);
-		const hostFresh = createModuleGraph();
-		loadPreludeModules(hostFresh, createFileSystemProvider(), config);
-		assert !_preludeSeedHit;
-		assert hostFresh.loadOrder.length > chainFresh.loadOrder.length;
-
-		setParserDefines(onChain);
-		const chainSeeded = createModuleGraph();
-		loadPreludeModules(chainSeeded, createFileSystemProvider(), config);
-		assert _preludeSeedHit;
-		assert chainSeeded.loadOrder.join("\n") == chainFresh.loadOrder.join("\n");
-
-		setParserDefines(onHost);
-		const hostSeeded = createModuleGraph();
-		loadPreludeModules(hostSeeded, createFileSystemProvider(), config);
-		assert _preludeSeedHit;
-		assert hostSeeded.loadOrder.join("\n") == hostFresh.loadOrder.join("\n");
-	} finally {
-		setParserDefines(prevDefines);
-		if (prevHome == "") env.delete("HOME");
-		else env.set("HOME", prevHome);
 	}
 }
 

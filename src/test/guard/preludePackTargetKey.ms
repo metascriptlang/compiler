@@ -1,4 +1,4 @@
-// A prelude pack or std graph seed written for one target is a miss for every other target. The
+// A prelude pack or std import record written for one target is a miss for every other target. The
 // std closure and the parsed prelude follow the `when` blocks in std, which read --os, --cpu, --mm,
 // the build mode and -d flags, so a host, an `--os=solana` and an `--os=bare` run each read only
 // what their own target wrote to $HOME/.metascript/cache/prelude.
@@ -130,14 +130,14 @@ function depsIn(dir: string): int32 {
 	if (!exists(dir)) return 0;
 	let n: int32 = 0;
 	for (const entry of readDir(dir)) {
-		if (entry.endsWith(".deps")) n = n + 1;
+		if (entry.endsWith(".hi")) n = n + 1;
 		else if (entry.endsWith("/")) n = n + depsIn(`${dir}/${entry.slice(0, entry.length - 1)}`);
 	}
 	return n;
 }
 
 function seedCount(home: string): int32 {
-	return depsIn(`${home}/.metascript/cache/prelude`);
+	return depsIn(`${home}/.metascript/cache/headers`);
 }
 
 function checkAlone(target: string): int32 {
@@ -157,7 +157,7 @@ function checkOrder(first: string, second: string): void {
 		if (n != modulesAlone(target)) {
 			report(`${first} then ${second}, step ${step + 1}: check of ${target} saw ${n} module(s), alone it sees ${modulesAlone(target)}: ${firstLines(r)}`);
 		}
-		if (step == 0 && seedCount(home) == 0) report(`${first}: no std graph seed was written, the guard measures nothing`);
+		if (step == 0 && seedCount(home) == 0) report(`${first}: no std import record was written, the guard measures nothing`);
 		step = step + 1;
 	}
 }
@@ -165,14 +165,14 @@ function checkOrder(first: string, second: string): void {
 function checkDefineAxes(): void {
 	const home = privateHome("defines");
 	const variants: string[][] = [[], ["-d:probeFlag"], ["--release"]];
-	let want: int32 = 1;
+	let before: int32 = 0;
 	for (const extra of variants) {
 		const r = runMsc(home, targetArgs("check", "host", extra));
 		if (r.exitCode != 0 || moduleCount(`${r.errorOutput}${r.output}`) != hostModules) {
 			report(`host check with [${extra.join(" ")}] saw ${moduleCount(`${r.errorOutput}${r.output}`)} module(s), alone it sees ${hostModules}: ${firstLines(r)}`);
 		}
-		if (seedCount(home) != want) report(`host check with [${extra.join(" ")}]: ${seedCount(home)} std graph seed(s) in the cache, want ${want}: a define the std when-blocks read is not part of the key`);
-		want = want + 1;
+		if (seedCount(home) <= before) report(`host check with [${extra.join(" ")}]: ${seedCount(home)} std import record(s) in the cache after ${before}: a define the std when-blocks read is not part of the record key`);
+		before = seedCount(home);
 	}
 }
 

@@ -275,10 +275,10 @@ function recordRootRouting(
 	recordTrue("local schema initialized at selected root", exists(`${local}/.schema-fpkey`));
 	if (sharing) {
 		let snapshot = false;
-		for (const format of readDir(`${shared}/prelude`)) {
-			if (hasCacheFile(`${shared}/prelude/${format}`, "", ".deps")) snapshot = true;
+		for (const stamp of readDir(`${shared}/headers`)) {
+			if (hasCacheFile(`${shared}/headers/${stamp.replace("/", "")}`, "", ".hi")) snapshot = true;
 		}
-		recordTrue("prelude consumer writes dependency snapshot in selected shared root", snapshot);
+		recordTrue("prelude consumer writes std import records in selected shared root", snapshot);
 		recordTrue("stamp consumer writes selected shared root",
 			readDir(`${shared}/stamps`).length > 0);
 	} else {

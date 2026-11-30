@@ -182,63 +182,6 @@ function atomicWritePack(path: string, content: string): boolean {
 	return false;
 }
 
-// ===== Std-Graph Deps (BUILD-PERF Phase A2) =====
-//
-// The loader half of the pack family: <key>.deps records the std module
-// graph that loadPreludeModules (compile.ms) produced — modules in
-// loadOrder order, their resolved import entries, circular-dep records —
-// so a warm build seeds the graph directly and skips the lex+parse+resolver
-// probe of the ~45 std modules. Same key/root/marker-GC/kill-switches as
-// the .pk closure; this is pure DISCOVERY data (no symbols, no AST), so
-// none of the v1 identity traps apply.
-//
-// Rows (tab-separated, same escaping as the .pk):
-//   G \t path                                                     module; G-row order IS loadOrder
-//   I \t sourcePath \t sourceSpecifier \t namesCsv \t aliasesCsv   import of the last G row
-//   R \t fromPath \t toPath \t cycleCsv \t importLine \t importNamesCsv
-
-export interface DepsImportRow {
-	names: string[];
-	aliases: string[];
-	sourcePath: string;
-	sourceSpecifier: string;
-}
-
-export interface DepsModuleRow {
-	path: string;
-	imports: DepsImportRow[];
-}
-
-export interface DepsCircularRow {
-	fromPath: string;
-	toPath: string;
-	cycle: string[];
-	importLine: int32;
-	importNames: string[];
-}
-
-export interface PreludeDepsSnapshot {
-	mods: DepsModuleRow[];
-	circulars: DepsCircularRow[];
-}
-
-export function writePreludeDeps(key: string, stamp: string, snap: PreludeDepsSnapshot): void {
-	if (packDisabled()) return;
-	const root = packRoot();
-	ensureDir(root);
-	const lines: string[] = [`K\t${key}\t${stamp}`];
-	for (const m of snap.mods) {
-		lines.push(`G\t${escapeP(m.path)}`);
-		for (const imp of m.imports) {
-			lines.push(`I\t${escapeP(imp.sourcePath)}\t${escapeP(imp.sourceSpecifier)}\t${joinCsv(imp.names)}\t${joinCsv(imp.aliases)}`);
-		}
-	}
-	for (const c of snap.circulars) {
-		lines.push(`R\t${escapeP(c.fromPath)}\t${escapeP(c.toPath)}\t${joinCsv(c.cycle)}\t${c.importLine}\t${joinCsv(c.importNames)}`);
-	}
-	atomicWritePack(`${root}/${key}.deps`, lines.join("\n"));
-}
-
 // What a prelude check registers in the per-build tables beside its context.
 export interface PreludeTables {
 	duVariants: Type[];
@@ -426,48 +369,6 @@ export function tryLoadPreludePack(key: string, stamp: string, dispatchRegistry:
 	_loadMs = _loadMs + (performance.now() - _l0);
 	_lastHit = loaded != null;
 	return loaded;
-}
-
-// Reader for the deps half. Returns null on any doubt (disabled, missing,
-// empty, unknown/malformed row) — the caller falls back to the fresh parse
-// path, which is always correct, just slower.
-export function tryLoadPreludeDeps(key: string, stamp: string): PreludeDepsSnapshot | null {
-	if (packDisabled()) return null;
-	const root = packRoot();
-	ensureDir(root);
-	const body = try readFile(`${root}/${key}.deps`) catch "";
-	if (!body.startsWith(`K\t${key}\t${stamp}\n`)) return null;
-	const snap: PreludeDepsSnapshot = { mods: [], circulars: [] };
-	const rd = new PackReader(body);
-	while (rd.pos < rd.b.length && rd.b[rd.pos] != 10) rd.pos += 1;
-	rd.pos += 1;
-	while (true) {
-		const tag = rd.startRow();
-		if (tag < 0) break;
-		if (rd.bad) return null;
-		if (tag == 71) {
-			snap.mods.push({ path: unescapeP(rd.str()), imports: [] });
-		} else if (tag == 73 && snap.mods.length > 0) {
-			const sourcePath = unescapeP(rd.str());
-			const sourceSpecifier = unescapeP(rd.str());
-			const names = splitCsv(rd.str());
-			const aliases = splitCsv(rd.str());
-			snap.mods[snap.mods.length - 1].imports.push({ sourcePath, sourceSpecifier, names, aliases });
-		} else if (tag == 82) {
-			const fromPath = unescapeP(rd.str());
-			const toPath = unescapeP(rd.str());
-			const cycle = splitCsv(rd.str());
-			const importLine = rd.int() as int32;
-			const importNames = splitCsv(rd.str());
-			snap.circulars.push({ fromPath, toPath, cycle, importLine, importNames });
-		} else {
-			return null;
-		}
-		rd.endRow();
-		if (rd.bad) return null;
-	}
-	if (snap.mods.length == 0) return null;
-	return snap;
 }
 
 function tryLoadPreludePackBody(body: string, dispatchRegistry: DispatchRegistry): CheckerContext | null {
@@ -1201,74 +1102,7 @@ test "preludePack: corrupt entry is a miss" {
 	}
 }
 
-test "preludePack: deps snapshot roundtrip through the .deps file" {
-	const prevHome = pkEnterPrivateCache();
-	try {
-		const key = preludePackKey("deps-roundtrip-probe", ".depstest");
-		// Snapshot with the awkward corners: empty name/alias lists, an
-		// import of the last G row, a circular record with a multi-hop
-		// cycle, and a path containing separator bytes (\t and ,).
-		writePreludeDeps(key, PK_STAMP, {
-			mods: [
-				{
-					path: "/std/core/a.ms",
-					imports: [
-						{ names: ["x", "y"], aliases: ["x", "y2"], sourcePath: "/std/core/b,ms", sourceSpecifier: "./b\tws" },
-						{ names: [], aliases: [], sourcePath: "/std/sub/c.ms", sourceSpecifier: "std/sub/c" },
-					],
-				},
-				{ path: "/std/core/b,ms", imports: [] },
-			],
-			circulars: [
-				{ fromPath: "/std/core/a.ms", toPath: "/std/core/b.ms", cycle: ["/std/core/a.ms", "/std/core/b.ms", "/std/core/a.ms"], importLine: 3, importNames: ["z"] },
-			],
-		});
-		const loaded = tryLoadPreludeDeps(key, PK_STAMP);
-		assert loaded != null;
-		assert loaded.mods.length == 2;
-		assert loaded.mods[0].path == "/std/core/a.ms";
-		assert loaded.mods[0].imports.length == 2;
-		assert loaded.mods[0].imports[0].names.length == 2;
-		assert loaded.mods[0].imports[0].names[1] == "y";
-		assert loaded.mods[0].imports[0].aliases[1] == "y2";
-		assert loaded.mods[0].imports[0].sourcePath == "/std/core/b,ms";
-		assert loaded.mods[0].imports[0].sourceSpecifier == "./b\tws";
-		assert loaded.mods[0].imports[1].names.length == 0;
-		assert loaded.mods[0].imports[1].aliases.length == 0;
-		assert loaded.mods[1].path == "/std/core/b,ms";
-		assert loaded.mods[1].imports.length == 0;
-		assert loaded.circulars.length == 1;
-		assert loaded.circulars[0].fromPath == "/std/core/a.ms";
-		assert loaded.circulars[0].toPath == "/std/core/b.ms";
-		assert loaded.circulars[0].cycle.length == 3;
-		assert loaded.circulars[0].cycle[2] == "/std/core/a.ms";
-		assert loaded.circulars[0].importLine == 3;
-		assert loaded.circulars[0].importNames[0] == "z";
-		assert tryLoadPreludeDeps(preludePackKey("deps-roundtrip-probe", ".other-backend"), PK_STAMP) == null;
-		remove(`${packRoot()}/${key}.deps`);
-	} finally {
-		pkLeavePrivateCache(prevHome);
-	}
-}
-
-test "preludePack: corrupt deps file is a miss" {
-	const prevHome = pkEnterPrivateCache();
-	try {
-		const key = preludePackKey("deps-corrupt-probe", ".depstest");
-		const root = packRoot();
-		if (root != "") {
-			ensureDir(root);
-			writeFile(`${root}/${key}.deps`, "G\t/ok.ms\nQ\tbogus row\n");
-			const loaded = tryLoadPreludeDeps(key, PK_STAMP);
-			assert loaded == null;
-			remove(`${root}/${key}.deps`);
-		}
-	} finally {
-		pkLeavePrivateCache(prevHome);
-	}
-}
-
-test "preludePack: the key ignores build.ms extras — the pack and its deps hold std only" {
+test "preludePack: the key ignores build.ms extras — the pack holds std only" {
 	setExtraGlobalImports([]);
 	const bare = preludePackKey("key-extras-probe", ".keytest");
 	setExtraGlobalImports(["/probe/converters"]);
@@ -1327,41 +1161,6 @@ test "preludePack: interleaved compilers keep their typed preludes" {
 	}
 }
 
-test "preludePack: interleaved compilers keep their dependency graphs" {
-	const prevHome = pkEnterPrivateCache();
-	const savedStamp = _toolStamp;
-	const savedStdHash = _stdTreeHash;
-	const savedStdPath = _stdTreeHashPath;
-	let firstKey = "";
-	let secondKey = "";
-	try {
-		_toolStamp = "compiler-a";
-		firstKey = preludePackKey("deps-stamp-probe", ".depstest");
-		const firstStamp = preludePackStamp("deps-stamp-probe");
-		writePreludeDeps(firstKey, firstStamp, { mods: [{ path: "/std/core/a.ms", imports: [] }], circulars: [] });
-		_toolStamp = "compiler-b";
-		secondKey = preludePackKey("deps-stamp-probe", ".depstest");
-		const secondStamp = preludePackStamp("deps-stamp-probe");
-		writePreludeDeps(secondKey, secondStamp, { mods: [{ path: "/std/core/b.ms", imports: [] }], circulars: [] });
-		assert tryLoadPreludeDeps(firstKey, secondStamp) == null;
-		_toolStamp = "compiler-a";
-		const first = tryLoadPreludeDeps(preludePackKey("deps-stamp-probe", ".depstest"), preludePackStamp("deps-stamp-probe"));
-		assert first != null;
-		if (first != null) assert first.mods[0].path == "/std/core/a.ms";
-		_toolStamp = "compiler-b";
-		const second = tryLoadPreludeDeps(preludePackKey("deps-stamp-probe", ".depstest"), preludePackStamp("deps-stamp-probe"));
-		assert second != null;
-		if (second != null) assert second.mods[0].path == "/std/core/b.ms";
-	} finally {
-		remove(`${packRoot()}/${firstKey}.deps`);
-		remove(`${packRoot()}/${secondKey}.deps`);
-		_toolStamp = savedStamp;
-		_stdTreeHash = savedStdHash;
-		_stdTreeHashPath = savedStdPath;
-		pkLeavePrivateCache(prevHome);
-	}
-}
-
 test "preludePack: a load leaves a peer's in-flight write alone" {
 	const prevHome = pkEnterPrivateCache();
 	try {
@@ -1412,7 +1211,6 @@ test "preludePack: a format keeps a peer's pack and in-flight write" {
 		assert inFlight == "peer-owned in-flight write";
 		assert currentMarker == "MSPK0";
 		remove(`${own}/${key}.pk`);
-		remove(`${own}/${key}.deps`);
 	} finally {
 		remove(peer);
 		remove(pending);
@@ -1444,7 +1242,7 @@ test "a pack is written even when the collector removed its emptied format direc
 	removeAll(root);
 }
 
-test "a pack unused for a day is collected with its deps record, a pack used within the day stays" {
+test "a pack unused for a day is collected with a deps record an older compiler wrote, a pack used within the day stays" {
 	const saved = env.get("MSC_GLOBAL_CACHE_DIR");
 	const root = `/tmp/msc-pack-age-${performance.now()}`;
 	env.set("MSC_GLOBAL_CACHE_DIR", root);

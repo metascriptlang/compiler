@@ -26,7 +26,7 @@ import {
 import { lex } from "../lexer/lexer";
 import { getParserDefines, setParserDefines, parseAsBuildOf } from "../parser/context";
 import { createState } from "../parser/cursor";
-import { definedValue, createDefineTable, initDefines } from "../compiler/defines";
+import { definedValue, createDefineTable, initDefines, defineIdentity } from "../compiler/defines";
 import { callStateProgramParser } from "../parser/statements/callbacks";
 import "../parser/statements/core";
 import { Node, NodeKind, ProgramData, ImportDeclData, ExportDeclData, CallExprData, IdentifierData, StringLiteralData } from "../ast/node";
@@ -339,6 +339,119 @@ export function parsedImports(program: Node, sawImportCall: boolean): ImportEntr
 	return imports;
 }
 
+// ===== Import Records =====
+//
+// What a module's parse says about its imports (specifier, names, aliases, line, in statement
+// order) is a function of its source text and the build's parse defines, so it is kept per module
+// in the header store, as the reference keeps one deps file per module. Resolution is not kept: a
+// hit replays every import through processImport, which resolves against the disk as it is, so
+// the graph, its load order and its cycles come out as a parse would give them. Only the std
+// prelude closure uses records (compile.ms loadPreludeModules): a hit leaves `program` null, as
+// the deps seed this replaced did.
+interface ImportRow {
+	specifier: string;
+	names: string[];
+	aliases: string[];
+	line: int32;
+}
+
+let _irOn = false;
+let _irTarget = "";
+let _irHits: int32 = 0;
+let _irMisses: int32 = 0;
+const _irReasons: Map<string, int32> = new Map<string, int32>();
+
+export function useImportRecords(on: boolean, config: ResolverConfig): void {
+	_irOn = on;
+	if (!on) return;
+	_irHits = 0;
+	_irMisses = 0;
+	_irReasons.clear();
+	const backend = backendName(config.backend);
+	_irTarget = `${backend}\t${parseAsBuildOf(backend, (): string => defineIdentity(getParserDefines()))}`;
+}
+
+export function importRecordCounts(): int32[] {
+	return [_irHits, _irMisses];
+}
+
+export function importRecordReport(): string {
+	let out = `${_irHits}/${_irMisses}`;
+	for (const reason of _irReasons.keys()) out = `${out} ${reason}x${_irReasons.get(reason)}`;
+	return out;
+}
+
+function noteImportMiss(reason: string): void {
+	_irMisses += 1;
+	_irReasons.set(reason, (_irReasons.get(reason) ?? 0) + 1);
+}
+
+function importRecordKey(source: string, provider: SourceProvider): string {
+	if (_hcLookupFn == null || provider.taReadFn != null || !provider.useFileSystem || env.get("MSC_NO_HEADER_CACHE") != "") return "";
+	return _hcKeyFn(source, "@imports", _irTarget);
+}
+
+function importList(items: string[]): string {
+	let out = "";
+	for (const item of items) out = `${out}:${item}`;
+	return out;
+}
+
+function importListOf(text: string): string[] | null {
+	if (text == "") return [];
+	if (!text.startsWith(":")) return null;
+	return text.slice(1, text.length).split(":");
+}
+
+function importRowText(rows: ImportRow[]): string {
+	const lines: string[] = ["R"];
+	for (const r of rows) {
+		const fields: string[] = [r.specifier, `${r.line}`, importList(r.names), importList(r.aliases)];
+		for (const f of fields) if (f.includes("\t") || f.includes("\n")) return "";
+		for (const n of [...r.names, ...r.aliases]) if (n.includes(":")) return "";
+		lines.push(fields.join("\t"));
+	}
+	return lines.join("\n");
+}
+
+function importLineOf(text: string): int32 {
+	if (text.length == 0 || text.length > 9) return -1;
+	let n: int32 = 0;
+	for (let i = 0; i < text.length; i += 1) {
+		const code = text.byteAt(i);
+		if (code < 48 || code > 57) return -1;
+		n = n * 10 + (code - 48);
+	}
+	return n;
+}
+
+function importRowsOf(text: string): ImportRow[] | null {
+	const lines = text.split("\n");
+	if (lines[0] != "R") return null;
+	const rows: ImportRow[] = [];
+	for (let i = 1; i < lines.length; i += 1) {
+		const f = lines[i].split("\t");
+		if (f.length != 4) return null;
+		const line = importLineOf(f[1]);
+		const names = importListOf(f[2]);
+		const aliases = importListOf(f[3]);
+		if (line < 0 || names == null || aliases == null) return null;
+		rows.push({ specifier: f[0], names, aliases, line });
+	}
+	return rows;
+}
+
+function parsedImportRows(program: Node): ImportRow[] {
+	const rows: ImportRow[] = [];
+	for (const stmt of (program.data as ProgramData).programStmts) {
+		const decl = stmt.kind == NodeKind.ExportDecl ? (stmt.data as ExportDeclData).exportedDecl : stmt;
+		if (decl == null || decl.kind != NodeKind.ImportDecl) continue;
+		const d = decl.data as ImportDeclData;
+		rows.push({ specifier: d.importSource, names: d.importNames, aliases: d.importAliases, line: decl.location != null ? decl.location.line : 0 });
+	}
+	return rows;
+}
+
 // Load .ms source module — DRC-isolated (mod stays in this scope)
 function loadSourceModule(graph: ModuleGraph, path: string, provider: SourceProvider, config: ResolverConfig, useConfig: int32): boolean {
 	const mod = createModule(path);
@@ -360,6 +473,21 @@ function loadSourceModule(graph: ModuleGraph, path: string, provider: SourceProv
 		mod.rawSource = sourceResult.value;
 	}
 	mod.source = mod.rawSource;
+
+	const recordKey = _irOn && useConfig == 1 && mod.errors.length == 0 ? importRecordKey(mod.source, provider) : "";
+	if (recordKey != "") {
+		const kept = _hcLookupFn(recordKey);
+		const rows = kept != "" ? importRowsOf(kept) : null;
+		if (rows != null) {
+			_irHits += 1;
+			for (const r of rows) processImport(graph, mod, r.specifier, r.names, r.aliases, r.line, false, provider, config, useConfig);
+			finalizeModule(graph, mod, path);
+			return true;
+		}
+		noteImportMiss(kept != "" ? "corrupt" : "no record");
+	} else if (_irOn) {
+		noteImportMiss("off");
+	}
 
 	// Parse with recovery — always get partial AST, errors in state.errors
 	_moduleParses += 1;
@@ -388,6 +516,15 @@ function loadSourceModule(graph: ModuleGraph, path: string, provider: SourceProv
 	const program = parseResult.value;
 	mod.program = program;
 	mod.parsedImports = parsedImports(program, parseState.sawImportCall);
+	if (recordKey != "") {
+		if (mod.errors.length > 0) noteImportMiss("not stored: parse errors");
+		else if (parseState.sawImportCall) noteImportMiss("not stored: dynamic import");
+		else {
+			const text = importRowText(parsedImportRows(program));
+			if (text == "") noteImportMiss("not stored: unrecordable text");
+			else _hcStoreFn(recordKey, [], text);
+		}
+	}
 	const pd = program.data as ProgramData;
 	for (const stmt of pd.programStmts) {
 		if (stmt.kind == NodeKind.ImportDecl) {
