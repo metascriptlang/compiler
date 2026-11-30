@@ -954,7 +954,7 @@ test_flags() { [ "$(test_mode)" = debug ] || printf '%s\n' --release --lto=off; 
 test_one() {
   local bin=$1 f=$2 part=$3; shift 3
   printf 'gate: test job=%s %s\n' "${part##*/}" "$*" >"$part"
-  env -u NO_COLOR -u FORCE_COLOR MSC="$bin" "$bin" test $(test_flags) --time "$f" "$@" >>"$part" 2>&1
+  env -u NO_COLOR -u FORCE_COLOR MSC="$bin" "$bin" test --time $(test_flags) "$f" "$@" >>"$part" 2>&1
   local rc=$?
   case $rc in 137|143) echo "(exit $rc)" >>"$part" ;; esac
   echo $rc >"$part.rc"
@@ -998,7 +998,8 @@ live_test_tickets() {
     if kill -0 "$pid" 2>/dev/null; then echo "$t $kb"; else rm -f "$t"; fi
   done
 }
-# KB the test processes on this host hold now: a test compiling (`msc test --time`) or running (`_test_*`)
+# KB the test processes on this host hold now: a test compiling (`msc test --time`, so --time comes right after test in every
+# test command of the gate) or running (`_test_*`)
 test_rss_kb() {
   local procs
   procs=$(grep -lsaE 'test.--time|/_test_' /proc/[0-9]*/cmdline 2>/dev/null | sed 's#/cmdline$#/status#')
@@ -1078,7 +1079,7 @@ FAKE
     GATE_TEST_RC=$code
     NO_COLOR=1 FORCE_COLOR=1 test_one "$d/compiler" "$f" "$part" --tests-in-dir --tests-shard=1/3
     got=$(paste -sd'|' "$d/args")
-    want="test|--release|--lto=off|--time|$f|--tests-in-dir|--tests-shard=1/3"
+    want="test|--time|--release|--lto=off|$f|--tests-in-dir|--tests-shard=1/3"
     [ "$got" = "$want" ] || { printf 'FAIL test timing: argv %s\n' "$got"; bad=1; }
     [ "$(head -1 "$part")" = "gate: test job=result --tests-in-dir --tests-shard=1/3" ] \
       && grep -q '^compiled in ' "$part" \
@@ -1198,7 +1199,7 @@ triage_side() {
         lsp) env -u FORCE_COLOR NO_COLOR=1 MSC="$cmp" "$cmp" run --target=raiser src/test/lsp/run.ms ;;
         tests|suite)
           [ "$lane" = tests ] || cmp=$bld
-          r=0; for f in ${csv//,/ }; do env -u NO_COLOR -u FORCE_COLOR MSC="$cmp" "$cmp" test $(test_flags) --time "$f" --tests-in-dir || r=1; done; exit $r ;;
+          r=0; for f in ${csv//,/ }; do env -u NO_COLOR -u FORCE_COLOR MSC="$cmp" "$cmp" test --time $(test_flags) "$f" --tests-in-dir || r=1; done; exit $r ;;
       esac
     ) >"$log" 2>&1; rc=$?
     fi

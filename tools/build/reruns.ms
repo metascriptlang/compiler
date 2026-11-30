@@ -3,7 +3,7 @@ import { bounded, candidate, laneLimit, raiser, testModeFlags } from "./laneGrap
 import { repoPath, sources } from "./paths";
 import { corpusRunner } from "./tests";
 
-const eachFile = `r=0; for file in "\${@:2}"; do "$1" test ${testModeFlags.join(" ")} --time "$file" --tests-in-dir || r=1; done; exit $r`;
+const eachFile = `r=0; for file in "\${@:2}"; do "$1" test --time ${testModeFlags.join(" ")} "$file" --tests-in-dir || r=1; done; exit $r`;
 const eachHcrTest = 'r=0; for name in "${@:2}"; do HCR_ONLY=$name "$1" run --target=raiser src/test/hcr/run.ms || r=1; done; exit $r';
 const keepingTheSanLanesThreadedList = 'list=out/corpus/threaded.txt; [ ! -f $list ] || cp -p $list $list.lane; "$@"; r=$?; [ ! -f $list.lane ] || mv -f $list.lane $list; exit $r';
 const inMainsCheckout = 'base=$1; builder=$2; shift 2; d=out/gate-main; if [ ! -e $d/.git ] || [ "$(git -C $d rev-parse HEAD)" != "$base" ]; then git worktree remove --force $d 2>/dev/null; rm -rf $d; git worktree prune; git worktree add -q -f --detach $d "$base" && mkdir -p $d/vendor && (cd vendor && tar cf - --exclude=.git .) | (cd $d/vendor && tar xf -) || exit 1; fi; cp -p "$builder" "$d/${builder##*/}" && rm -rf $d/out/reruns && cd $d && exec "./${builder##*/}" build "$@" reruns';

@@ -22,9 +22,8 @@ function addBuildLane(): void {
 }
 
 function testCommand(compiler: Arg, args: Arg[]): Arg[] {
-	const command: Arg[] = [compiler, "test"];
+	const command: Arg[] = [compiler, "test", "--time"];
 	for (const flag of testModeFlags) command.push(flag);
-	command.push("--time");
 	for (const arg of args) command.push(arg);
 	return command;
 }
