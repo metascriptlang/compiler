@@ -56,7 +56,7 @@ const RULES: Rule[] = [
 	rule("build,tools", ["/tools/bundler-plugin/", "/src/test/js/declarationBundlers/"]),
 	rule("hcr", ["/src/test/{hcr,ic}/", "/src/compiler/transam/", "/src/compiler/{cache,compile,hcrAbi}.ms", "/src/transform/native/hcr*", "/src/transform/native/hcr*/", "/{std,runtime}/", "/examples/hcrProbe/"]),
 	rule("tests", ["/src/test/{c,js,handoff,fmt,checker3pass,lang,crypto}/", "/src/test/helpers.ms", "/std/crypto/", "/runtime/crypto/", "/tools/crypto/"]),
-	rule("crypto", ["/std/crypto/pure/", "/runtime/crypto/", "/src/test/crypto/"]),
+	rule("crypto", ["/std/crypto/pure/", "/std/crypto/tls/", "/runtime/crypto/", "/src/test/crypto/"]),
 	rule("lsp", ["/src/compiler/{lsp,transam}/", "/src/checker/", "/src/test/lsp/", "/std/process/", "/runtime/process.h"]),
 	rule("tests,corpus", emits),
 	rule("solana", solanaSdk.concat(solanaCompiler)),
