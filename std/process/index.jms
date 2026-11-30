@@ -34,19 +34,27 @@ export { processError, spawnFailed, startFailed, notFound, nonZeroExit, signalTe
 // Re-export from fs (Result-returning)
 export { readFile, writeFile } from "../fs/index";
 
+// A bundle a browser loads has no Node `process`; there the module still starts, with no
+// arguments, no executable or pid, and the platform name the npm `process` shim reports.
+function hasNodeProcess(): boolean {
+	@emit(`return typeof process === "object" && process !== null;`);
+	unreachable;
+}
+const nodeProcess = hasNodeProcess();
+
 // Node reports [node, script, ...args]; the C backend reports [argv0, ...args].
 // Dropping node's own executable makes index 0 the program on both.
-const nodeArgv: string[] = process.argv;
+const nodeArgv: string[] = nodeProcess ? process.argv : [];
 export const argv: string[] = nodeArgv.slice(1);
-export const execPath: string = process.execPath;
-export const pid: int32 = process.pid;
+export const execPath: string = nodeProcess ? process.execPath : "";
+export const pid: int32 = nodeProcess ? process.pid : 0;
 
 // Platform identifier — normalize Node's "win32" to our "windows" so MS code
 // sees the same values across backends.
-const nodePlatform: string = process.platform;
+const nodePlatform: string = nodeProcess ? process.platform : "browser";
 export const platform: string = nodePlatform == "win32" ? "windows" : nodePlatform;
 
-const nodeArch: string = process.arch;
+const nodeArch: string = nodeProcess ? process.arch : "";
 export const arch: string = nodeArch == "x64" ? "amd64"
 	: nodeArch == "ia32" ? "i386"
 	: nodeArch == "arm64" || nodeArch == "arm" || nodeArch == "riscv64" ? nodeArch
