@@ -502,6 +502,31 @@ export function registerCompileTimeProcess(): void {
 	_compileTimeProcessRan = true;
 }
 
+/** Every compile-time input this build registered, as lines: env name=value hash, file read content hash or absence, and a process run. */
+function compileTimeInputsText(): string {
+	const lines: string[] = [];
+	for (const name of _compileTimeEnvReads) lines.push(envEntry(name));
+	for (const path of _compileTimePresentReads) lines.push(`$file:${path}=${hashFile(path)}`);
+	for (const path of _compileTimeAbsentReads) if (readOnlyAbsent(path)) lines.push(`$absent:${path}`);
+	lines.sort();
+	if (_compileTimeProcessRan) lines.push("$process");
+	return lines.join("\n") + "\n";
+}
+
+const COMPILE_TIME_INPUTS_FILE = "compileTimeInputs.txt";
+
+export function writeCompileTimeInputs(dir: string): void {
+	if (!writeFile(`${dir}/${COMPILE_TIME_INPUTS_FILE}`, compileTimeInputsText()).ok) throw new Error(`internal: the compile-time inputs of the units in ${dir} cannot be written`);
+}
+
+/** A set of units is reused only for the compile-time inputs it was written under, and never when a process ran in either build: "" when it may be, else the reason. */
+export function compileTimeInputsRefusal(dir: string): string {
+	if (_compileTimeProcessRan) return "a process ran at compile time";
+	const recorded = readFile(`${dir}/${COMPILE_TIME_INPUTS_FILE}`);
+	if (!recorded.ok) return "the units record no compile-time inputs";
+	return recorded.value == compileTimeInputsText() ? "" : "an env variable, a file read or a process run at compile time differs from the one the units were written under";
+}
+
 const ENV_ENTRY = "$env:";
 
 function envEntry(name: string): string {

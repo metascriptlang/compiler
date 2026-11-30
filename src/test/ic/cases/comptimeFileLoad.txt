@@ -1,0 +1,21 @@
+A file read at compile time changes what the module computes, though no source module changes; in a lowered unit written for one content and loaded for another (MSC_LOWER_UNITS_MODE write, then load) the module is not reused stale; replayed by the lowered check only.
+#!FILE data.txt
+abc
+#!FILE main.ms
+import { expansionFile, readFile } from "std/meta";
+function beside(name: string): string {
+	const self = expansionFile();
+	return self.substring(0, self.lastIndexOf("/") + 1) + name;
+}
+const length = @comptime { return readFile(beside("data.txt")).length; };
+console.log(`${length}`);
+#!STEP lowered-mode: write
+#!FILE data.txt
+abcdef
+#!STEP lowered-mode: load; lowered-refused: written for other compile-time inputs
+#!FILE data.txt
+abcdef
+#!STEP lowered-mode: write
+#!FILE data.txt
+abcdef
+#!STEP lowered-mode: load

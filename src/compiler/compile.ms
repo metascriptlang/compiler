@@ -115,7 +115,7 @@ import { compileC, compileCFile, trimRootList, withoutPreprocessorArgs, objectCo
 import { defineIdentity, definedValue, createDefineTable, initDefines, applyDefineSwitch, isDefined } from "./defines";
 import { resolveCC, requirePreparedToolchain } from "./toolchain";
 import { linkFlags as globalLinkFlags, linkObjects as globalLinkObjects } from "../utils/linkState";
-import { initCache, buildStartMark, stableOFileFp, fullCompileCmd, isCompileCached, objectStoreKey, nativeStoreSource, moduleStoreSource, restoreNativeObject, restoreModuleObject, publishToStore, computeFingerprint, publishNativeObject, nativeDepFile, registerNativeDependencies, projectCacheChanged, projectRecordCurrent, writeProjectCache, writeProjectDepFile, writeBuildDepFile, stableCFileFp, isCCodeCached, writeCSource, writeCompileFingerprintFp, moduleCompileFp, moduleObjectFp, moduleDepFile, publishModuleObject, headerSearch, invalidateCompileCache, isLinkCached, writeLinkCache, linkStoreKey, restoreLinked, publishLinked, cacheDir, headerModuleKey, lookupHeaderModule, storeHeaderModule, toolchainStamp, compilerStamp, objectStamp, stdTreeStamp, writePchManifest, pchManifestCurrent, setToolchainHeaderRoot } from "./cache";
+import { initCache, writeCompileTimeInputs, compileTimeInputsRefusal, buildStartMark, stableOFileFp, fullCompileCmd, isCompileCached, objectStoreKey, nativeStoreSource, moduleStoreSource, restoreNativeObject, restoreModuleObject, publishToStore, computeFingerprint, publishNativeObject, nativeDepFile, registerNativeDependencies, projectCacheChanged, projectRecordCurrent, writeProjectCache, writeProjectDepFile, writeBuildDepFile, stableCFileFp, isCCodeCached, writeCSource, writeCompileFingerprintFp, moduleCompileFp, moduleObjectFp, moduleDepFile, publishModuleObject, headerSearch, invalidateCompileCache, isLinkCached, writeLinkCache, linkStoreKey, restoreLinked, publishLinked, cacheDir, headerModuleKey, lookupHeaderModule, storeHeaderModule, toolchainStamp, compilerStamp, objectStamp, stdTreeStamp, writePchManifest, pchManifestCurrent, setToolchainHeaderRoot } from "./cache";
 import { stampMemoRoot } from "../utils/cachePaths";
 import { writeTmp } from "../utils/stampDirs";
 import { hashContent } from "../utils/contentHash";
@@ -4727,6 +4727,8 @@ resetLiftedOps();
 			mods.push(m);
 		}
 		const tLoad = performance.now();
+		const inputsWhy = compileTimeInputsRefusal(loweredUnitsDir());
+		if (inputsWhy != "") throw new Error(`internal: the lowered units in ${loweredUnitsDir()} were written for other compile-time inputs: ${inputsWhy}`);
 		const loaded = loadLoweredUnits(loweredUnitsDir(), mods, loweredConfigText(opts), compilerStamp());
 		if (opts.showTime) console.log(`    lowered units loaded: ${loaded.length} modules in ${Math.round(performance.now() - tLoad)}ms`);
 		for (let k = 0; k < loadJobs.length; k += 1) {
@@ -4812,6 +4814,7 @@ resetLiftedOps();
 		const moved = loweredCensusMoved(censusBefore, loweredCensus(graph.dispatchRegistry));
 		for (const name of ctxMoved.keys()) moved.push(`ctx.${name} in ${ctxMoved.get(name)!} modules`);
 		const writtenLine = writeLoweredUnits(loweredUnitsDir(), toWrite, loweredConfigText(opts), compilerStamp());
+		writeCompileTimeInputs(loweredUnitsDir());
 		if (opts.showTime) {
 			console.log(`    lowered census moved: ${moved.length == 0 ? "nothing" : moved.join("; ")}`);
 			console.log(`    ${writtenLine}`);

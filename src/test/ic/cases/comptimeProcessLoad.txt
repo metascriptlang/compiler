@@ -7,5 +7,5 @@ export const folded: string = @comptime { return pick(); };
 import { folded } from "./b";
 console.log(`got ${folded}`);
 #!STEP env: IC_FOLD_X=1; lowered-mode: write
-#!STEP env: IC_FOLD_X=2; lowered-mode: load; lowered-refused: written for other inputs: module source
-#!STEP env: IC_FOLD_X=3; lowered-mode: load; lowered-refused: written for other inputs: module source
+#!STEP env: IC_FOLD_X=2; lowered-mode: load; lowered-refused: written for other compile-time inputs
+#!STEP env: IC_FOLD_X=3; lowered-mode: load; lowered-refused: written for other compile-time inputs
