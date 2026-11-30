@@ -10,6 +10,11 @@
 // @stdout: raised 2
 // @stdout: effects t1 t2 t3 33
 // @stdout: escaping 1,10|2,20
+// @stdout: counters 0:10,1:20,2:30,10:0,20:1,0:10:0,1:20:1,2:30:2
+// @stdout: mapped 2:10,4:20,6:30,10:4,20:9,30:16,101:10,103:20,105:30
+// @stdout: options 1:4,2:5,3:6,0:7,0:8,4:1,5:2,6:3,7:-1,8:-1,1:4:0,2:5:9,3:6:9,7:7:9,7:8:9,1:4,2:5,3:6,1:1,2:2,3:3,14,25,36
+// @stdout: strict 1:4,2:5,zip: iterators have different lengths
+// @stdout: live 1:10,2:20,101:30,102:40,0:10,1:20
 // Iterator.zip over array iterators keeps the spec's lockstep: it stops at the shortest source, reads each
 // length live, evaluates its sources' receivers once in order, and runs a source's value before it finds the next source done.
 function dot(a: int32[], b: int32[]): int32 {
@@ -145,6 +150,76 @@ function escaping(): string {
 	return kept.map((p) => p.join(",")).join("|");
 }
 
+function* upTo(n: int32): Iterator<int32> {
+	for (let i: int32 = 0; i < n; i++) yield i;
+}
+
+function mixedCounters(): string {
+	const b: int32[] = [10, 20, 30];
+	const out: string[] = [];
+	for (const [x, y] of Iterator.zip([upTo(5), b.values()])) out.push(`${x}:${y}`);
+	for (const [x, y] of Iterator.zip([b.values(), upTo(2)])) out.push(`${x}:${y}`);
+	for (const [x, y, z] of Iterator.zip([upTo(4), b.values(), upTo(3)])) out.push(`${x}:${y}:${z}`);
+	return out.join(",");
+}
+
+function mapped(): string {
+	const a: int32[] = [1, 2, 3, 4];
+	const b: int32[] = [10, 20, 30];
+	const out: string[] = [];
+	for (const [x, y] of Iterator.zip([a.values().map((v) => v * 2), b.values()])) out.push(`${x}:${y}`);
+	for (const [x, y] of Iterator.zip([b.values(), a.values().map((v) => v + 1).map((v) => v * v)])) out.push(`${x}:${y}`);
+	let k: int32 = 100;
+	for (const [x, y] of Iterator.zip([a.values().map((v) => v + k), b.values()])) {
+		k += 1;
+		out.push(`${x}:${y}`);
+	}
+	return out.join(",");
+}
+
+function options(): string {
+	const a: int32[] = [1, 2, 3];
+	const b: int32[] = [4, 5, 6, 7, 8];
+	const out: string[] = [];
+	for (const [x, y] of Iterator.zip([a.values(), b.values()], { mode: "longest", padding: [0, -1] })) out.push(`${x}:${y}`);
+	for (const [x, y] of Iterator.zip([b.values(), a.values()], { mode: "longest", padding: [0, -1] })) out.push(`${x}:${y}`);
+	for (const [x, y, z] of Iterator.zip([a.values(), b.values(), upTo(1)], { mode: "longest", padding: [7, 8, 9] })) out.push(`${x}:${y}:${z}`);
+	for (const [x, y] of Iterator.zip([a.values(), b.values()], { mode: "shortest" })) out.push(`${x}:${y}`);
+	for (const [x, y] of Iterator.zip([a.values(), a.values()], { mode: "strict" })) out.push(`${x}:${y}`);
+	for (const [x, y] of Iterator.zip([a.values(), b.values()], { mode: "longest", padding: [0, 0] })) {
+		if (x == 0) break;
+		out.push(`${x}${y}`);
+	}
+	return out.join(",");
+}
+
+function strictApart(): string {
+	const a: int32[] = [1, 2, 3];
+	const b: int32[] = [4, 5];
+	const out: string[] = [];
+	try {
+		for (const [x, y] of Iterator.zip([a.values(), b.values()], { mode: "strict" })) out.push(`${x}:${y}`);
+	} catch (e) {
+		out.push((e as Error).message);
+	}
+	return out.join(",");
+}
+
+function liveLengths(): string {
+	const a: int32[] = [1, 2];
+	const b: int32[] = [10, 20, 30, 40];
+	const out: string[] = [];
+	for (const [x, y] of Iterator.zip([a.values(), b.values()], { mode: "longest", padding: [0, 0] })) {
+		if (a.length < 4) a.push(x + 100);
+		out.push(`${x}:${y}`);
+	}
+	for (const [x, y] of Iterator.zip([a.values().map((v) => v - 1), b.values()])) {
+		b.pop();
+		out.push(`${x}:${y}`);
+	}
+	return out.join(",");
+}
+
 console.log("dot " + String(dot([1, 2, 3], [4, 5, 6, 7])));
 console.log("indexed " + indexed([1, 2, 3], [10, 20, 30, 40]));
 console.log("grown " + grown());
@@ -157,3 +232,8 @@ console.log("rebound " + rebound());
 console.log("raised " + raised());
 console.log("effects " + effects());
 console.log("escaping " + escaping());
+console.log("counters " + mixedCounters());
+console.log("mapped " + mapped());
+console.log("options " + options());
+console.log("strict " + strictApart());
+console.log("live " + liveLengths());
