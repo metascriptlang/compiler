@@ -132,9 +132,10 @@ function altChainHasFreshCond(node: Node): boolean {
 }
 
 // A block that runs `lowered.pre` then assigns `lowered.expr` to `sym` (typed `ty`).
-// Shared by the short-circuit flag branch and the ternary result branches: the fresh
-// temps in `lowered.pre` live in this block, so the analyzer destroys them at its scope
-// exit only when the branch runs.
+// Shared by the short-circuit flag branch and the ternary result branches. A ternary
+// branch is a scope, so the analyzer destroys the fresh temps of `lowered.pre` at its
+// exit; the flag branch shares the scope of its statement (`thenSharesScope`), which
+// destroys them at its own exit, as an operand of `&&` or `||` belongs to no branch.
 function assignBlock(sym: Symbol, ty: Type, lowered: CondLower, loc: SourceLocation): Node {
 	const stmts: Node[] = [];
 	for (const s of lowered.pre) { stmts.push(s); }
@@ -163,9 +164,8 @@ function asTruth(operand: Node, loc: SourceLocation): Node {
 //   a && f().ok   →   let $flag = false; if (a) { const $t = f(); $flag = $t.ok; }   test $flag
 //   a || f().ok   →   let $flag = true;  if (!(a)) { const $t = f(); $flag = $t.ok; } test $flag
 //
-// The fresh `$t` lives in the inner if-block, so the analyzer destroys it at that
-// block's scope exit only when the call actually ran — leak-free AND short-circuit
-// correct. Ternary operands are handled by lowerTernary; a fresh call buried inside a
+// The fresh `$t` is assigned only when the call actually ran and destroyed at the exit
+// of the scope that holds the statement. Ternary operands are handled by lowerTernary; a fresh call buried inside a
 // non-short-circuit/non-ternary leaf (e.g. `(c ? f() : g()).ok`) returns null (caller
 // leaves the statement untouched).
 function lowerShortCircuit(cond: Node, ctx: TransformContext, scope: Node[] | null = null): CondLower | null {
@@ -192,7 +192,9 @@ function lowerShortCircuit(cond: Node, ctx: TransformContext, scope: Node[] | nu
 			pre.push(flagDecl);
 			const guard = isAnd ? left.expr : makeUnary("!", left.expr, loc);
 			const flagged: CondLower = { pre: right.pre, expr: asTruth(right.expr, loc) };
-			pre.push(makeIf(guard, assignBlock(flagSym, booleanType(), flagged, loc), null, loc));
+			const guarded = makeIf(guard, assignBlock(flagSym, booleanType(), flagged, loc), null, loc);
+			(guarded.data as IfStmtData).thenSharesScope = true;
+			pre.push(guarded);
 			const flagRef = makeIdentResolved(flagSym, loc);
 			flagRef.nodeType = booleanType();
 			return { pre, expr: flagRef };

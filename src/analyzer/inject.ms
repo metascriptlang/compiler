@@ -340,21 +340,25 @@ function processNonRcRead(expr: Node, dctx: DrcContext): Node {
 // Without this, the temporary leaks (no destructor called).
 // Reference: ensureDestruction + call site pattern.
 function ensureDestructionIfNeeded(node: Node, dctx: DrcContext): Node {
-	if (node == null) return node;
+	if (node == null || !buildsValueToDestroy(node, dctx)) return node;
+	return destroyAtScopeExit(node, dctx);
+}
+
+function buildsValueToDestroy(node: Node, dctx: DrcContext): boolean {
 	// Only dynamically-produced values need ensureDestruction — NOT literals.
 	// Reference: ensureDestruction for call/constructor nodes, NOT literals.
 	// Literals are compile-time constants (no heap allocation in C).
 	const k = node.kind;
-	if (k != NodeKind.CallExpr && k != NodeKind.AwaitExpr && k != NodeKind.ObjectLiteral && k != NodeKind.ArrayLiteral && k != NodeKind.NewExpr) return node;
-	if (isViewCall(node) || node.flags.has(NodeFlag.Closure) || readsMemberInPlace(node)) return node;
+	if (k != NodeKind.CallExpr && k != NodeKind.AwaitExpr && k != NodeKind.ObjectLiteral && k != NodeKind.ArrayLiteral && k != NodeKind.NewExpr) return false;
+	if (isViewCall(node) || node.flags.has(NodeFlag.Closure) || readsMemberInPlace(node)) return false;
 	const exprType = node.nodeType;
-	if (exprType == null) return node;
+	if (exprType == null) return false;
 	// Inside a non-RC binding/condition walk (skipAwaitableCapture), never capture a future:
 	// the await/spawn lowering's stepper owns awaited futures, so scope-exit destroy here
 	// double-frees (PARALOCK). A genuine discarded fire-and-forget future is captured by the
 	// ordinary discarded-call path, where this flag is false.
-	if (dctx.skipAwaitableCapture && isAwaitable(exprType)) return node;
-	return destroyAtScopeExit(node, dctx);
+	if (dctx.skipAwaitableCapture && isAwaitable(exprType)) return false;
+	return classifyRc(exprType, dctx).needsCleanup;
 }
 
 function destroyAtScopeExit(node: Node, dctx: DrcContext): Node {
@@ -713,7 +717,7 @@ function processGuardedBool(node: Node, dctx: DrcContext): Node {
 	const tmpSym = freshTempSym(dctx.ctx, "cond", resultType);
 	registerVar(dctx, classifyRc(resultType, dctx), false, tmpSym);
 	markUninitialized(dctx, tmpSym);
-	const rightArm = processBranchAssign(tmpSym, resultType, bd.right, dctx, loc);
+	const rightArm = processBranchAssign(tmpSym, resultType, bd.right, dctx, loc, false);
 	const sole = soleAssignedValue(rightArm, tmpSym);
 	if (sole != null) {
 		bd.right = sole;
@@ -1258,7 +1262,7 @@ function processConditional(node: Node, dctx: DrcContext, mode: DrcMode, perBran
 // Mid-statement lowering: branch reads land in preStmts and run BEFORE any later
 // move's zero — safe as-is, must NOT be retro-hoisted (a rewrite is use-before-assign).
 // The enclosing statement's stmtBorrowReads must survive the nested clear: save/restore.
-function processBranchAssign(tmpSym: Symbol, resultType: Type, branchExpr: Node, dctx: DrcContext, loc: SourceLocation): Node[] {
+function processBranchAssign(tmpSym: Symbol, resultType: Type, branchExpr: Node, dctx: DrcContext, loc: SourceLocation, opensScope: boolean = true): Node[] {
 	let stmt = makeExprStmt(branchExpr, loc);
 	if (branchExpr.nodeType == null || branchExpr.nodeType.kind != TypeKind.Never) {
 		const lhs = makeIdentResolved(tmpSym, loc);
@@ -1267,7 +1271,7 @@ function processBranchAssign(tmpSym: Symbol, resultType: Type, branchExpr: Node,
 	}
 	const savedReads = dctx.stmtBorrowReads;
 	dctx.stmtBorrowReads = [];
-	const processed = processBranchScoped(stmt, dctx, loc);
+	const processed = opensScope ? processBranchScoped(stmt, dctx, loc) : processInEnclosingScope([stmt], dctx, loc);
 	dctx.stmtBorrowReads = savedReads;
 	return processed;
 }
@@ -1279,6 +1283,27 @@ function processBranchScoped(stmt: Node, dctx: DrcContext, loc: SourceLocation):
 	const processed = processStmtList([stmt], dctx, loc);
 	const scope = popScope(dctx);
 	return assembleScope(processed, generateCleanup(scope, loc), scope, loc);
+}
+
+// A statement list opens no scope (NIM-REF AN-4): what it declares belongs to the scope around it, which
+// declares each such variable empty ahead of the statement being processed and destroys it at its own exit.
+function processInEnclosingScope(stmts: Node[], dctx: DrcContext, loc: SourceLocation): Node[] {
+	const scope = currentScope(dctx);
+	const outerPre = scope.preStmts;
+	const outerPending = scope.pendingStmts;
+	scope.preStmts = [];
+	scope.pendingStmts = [];
+	const processed = processStmtList(stmts, dctx, loc);
+	scope.preStmts = outerPre;
+	scope.pendingStmts = outerPending;
+	const kept: Node[] = [];
+	hoistScopeVars(processed, scope, scope.preStmts, kept, loc);
+	return kept;
+}
+
+function processArmSharingScope(arm: Node, dctx: DrcContext, loc: SourceLocation): Node {
+	if (arm.kind != NodeKind.BlockStmt) throw new Error("internal: an `if` arm that shares its statement's scope reached the analyzer as " + NodeKind[arm.kind]);
+	return makeBlock(processInEnclosingScope((arm.data as BlockStmtData).statements, dctx, loc), loc);
 }
 
 function processIdentifier(node: Node, dctx: DrcContext, mode: DrcMode): Node {
@@ -2941,11 +2966,13 @@ function processIf(stmt: Node, dctx: DrcContext, loc: SourceLocation): Node {
 	// callHoist and fresh-cond else-ifs are block-wrapped there, so this only sees a once-eval
 	// condition. Retires callHoist's expandIf plain-hoist for this position.
 	d.condition = processNonRcRead(d.condition, dctx);
-	d.consequent = processBlockBody(d.consequent, dctx, false, false, loc);
-	wrapElseIfWhen(d, (alt: Node): boolean => condBecomesStatements((alt.data as IfStmtData).condition));
+	d.consequent = d.thenSharesScope ? processArmSharingScope(d.consequent, dctx, loc) : processBlockBody(d.consequent, dctx, false, false, loc);
+	wrapElseIfWhen(d, (alt: Node): boolean => condBecomesStatements((alt.data as IfStmtData).condition, dctx));
 	if (d.alternate != null) {
 		if (d.alternate.kind == NodeKind.IfStmt) {
 			processIf(d.alternate, dctx, loc);
+		} else if (d.elseSharesScope) {
+			d.alternate = processArmSharingScope(d.alternate, dctx, loc);
 		} else {
 			d.alternate = processBlockBody(d.alternate, dctx, false, false, loc);
 		}
@@ -2953,12 +2980,12 @@ function processIf(stmt: Node, dctx: DrcContext, loc: SourceLocation): Node {
 	return stmt;
 }
 
-function condBecomesStatements(n: Node): boolean {
+function condBecomesStatements(n: Node, dctx: DrcContext): boolean {
 	if (n == null || isFunctionNode(n)) return false;
-	if (n.kind == NodeKind.ConditionalExpr || isGuardedBoolValue(n)) return true;
+	if (n.kind == NodeKind.ConditionalExpr || isGuardedBoolValue(n) || buildsValueToDestroy(n, dctx)) return true;
 	let found = false;
 	forEachChild(n, (c: Node): void => {
-		if (!found && condBecomesStatements(c)) found = true;
+		if (!found && condBecomesStatements(c, dctx)) found = true;
 	});
 	return found;
 }

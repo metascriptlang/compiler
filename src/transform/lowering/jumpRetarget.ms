@@ -130,7 +130,9 @@ export function moveWhileTestIntoBody(stmt: Node, pre: Node[], cond: Node): void
 
 export function wrapElseIfWhen(d: IfStmtData, alternateNeedsWalk: (alternate: Node) => boolean): void {
 	const alt = d.alternate;
-	if (alt != null && alt.kind == NodeKind.IfStmt && alternateNeedsWalk(alt)) d.alternate = makeBlock([alt], alt.location);
+	if (alt == null || alt.kind != NodeKind.IfStmt || !alternateNeedsWalk(alt)) return;
+	d.alternate = makeBlock([alt], alt.location);
+	d.elseSharesScope = true;
 }
 
 function ensureLoopLabel(target: JumpTarget, ctx: TransformContext): string {
