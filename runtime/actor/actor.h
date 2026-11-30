@@ -951,6 +951,7 @@ typedef struct msActorJobs {
 } msActorJobs;
 
 extern void msTimerCancelId(int64_t id);  /* dispatchFull.c */
+extern void* msAsyncCurrentChain(void);  /* dispatchFull.c */
 
 static inline void msActorJobUnref(msActorJob* r) {
     if (atomic_fetch_sub_explicit(&r->refs, 1, memory_order_acq_rel) == 1) msMemFree(r);

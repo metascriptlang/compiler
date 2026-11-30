@@ -196,44 +196,4 @@ void msActorCompletionRelease(void* fut) {
     msFutureDrcDestroy(fut);
 }
 
-void msActorJobEnvIdle(void* r) {
-    atomic_store_explicit(&((msActorJob*)r)->envBusy, false, memory_order_release);
-}
-
-void msActorJobFire(void* r) {
-    msActorJobPost((msActorJob*)r);
-    msActorJobUnref((msActorJob*)r);
-}
-
-void msActorJobTick(void* r) {
-    msActorJobPost((msActorJob*)r);
-}
-
-void msActorJobCancelMark(void* r) {
-    atomic_store_explicit(&((msActorJob*)r)->cancelled, true, memory_order_release);
-}
-
-void msActorJobAbandon(void* raw) {
-    msActorJob* r = (msActorJob*)raw;
-    atomic_store_explicit(&r->cancelled, true, memory_order_release);
-    msActorPostJob(r->pid, r);
-    msActorJobUnref(r);
-}
-
-void msActorClearTimerJob(int64_t id) {
-    msActor* a = msCurrentActor;
-    if (a != NULL && a->jobs != NULL) msActorJobsCancelTimer(a->jobs, id);
-}
-
-extern void* msAsyncCurrentChain(void);  /* dispatchFull.c */
-
-void msActorLendNote(void* fut) {
-    msActorLendNoteIn(msCurrentActor, fut, msAsyncCurrentChain());
-}
-
-void msActorLendStepped(void* chain) {
-    msActor* a = msCurrentActor;
-    if (a != NULL && a->jobs != NULL && a->jobs->lentLen > 0) msActorLendJoin(a->jobs, chain);
-}
-
 #endif /* !MSOS_BARE && !MSOS_WASM && !MSOS_EMCC */

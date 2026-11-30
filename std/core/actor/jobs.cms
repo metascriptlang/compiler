@@ -1,0 +1,77 @@
+when (!bare && !solana && !wasm && !emcc) {
+	@include("runtime/actor/actor.h");
+
+	extern type AtomicBool: uint8 from "_Atomic bool";
+	extern const acqRel: int32 from "memory_order_acq_rel";
+	extern const release: int32 from "memory_order_release";
+
+	extern struct msActorJob { envBusy: AtomicBool; cancelled: AtomicBool; pid: int64; }
+	extern struct msActorJobs { lentLen: int32; }
+	extern struct msActor { jobs: Ptr<msActorJobs> | null; }
+	@threadLocal extern let msCurrentActor: Ptr<msActor> | null;
+
+	extern function atomic_store_explicit(ref p: AtomicBool, v: uint8, order: int32): void;
+	extern function msActorJobPost(r: Ptr<msActorJob>): void;
+	extern function msActorJobUnref(r: Ptr<msActorJob>): void;
+	extern function msActorPostJob(pid: int64, r: Ptr<msActorJob>): void;
+	extern function msActorJobsCancelTimer(j: Ptr<msActorJobs>, id: int64): void;
+	extern function msActorLendJoin(j: Ptr<msActorJobs>, chain: Ptr<void>): void;
+	extern function msActorLendNoteIn(a: Ptr<msActor> | null, fut: Ptr<void>, chain: Ptr<void>): void;
+	extern function msAsyncCurrentChain(): Ptr<void>;
+
+	@exportName("msActorJobEnvIdle")
+	function jobEnvIdle(raw: Ptr<void>): void {
+		const r = raw as Ptr<msActorJob>;
+		atomic_store_explicit(r.envBusy, 0, release);
+	}
+
+	@exportName("msActorJobFire")
+	function jobFire(raw: Ptr<void>): void {
+		const r = raw as Ptr<msActorJob>;
+		msActorJobPost(r);
+		msActorJobUnref(r);
+	}
+
+	@exportName("msActorJobTick")
+	function jobTick(raw: Ptr<void>): void {
+		const r = raw as Ptr<msActorJob>;
+		msActorJobPost(r);
+	}
+
+	@exportName("msActorJobCancelMark")
+	function jobCancelMark(raw: Ptr<void>): void {
+		const r = raw as Ptr<msActorJob>;
+		atomic_store_explicit(r.cancelled, 1, release);
+	}
+
+	@exportName("msActorJobAbandon")
+	function jobAbandon(raw: Ptr<void>): void {
+		const r = raw as Ptr<msActorJob>;
+		atomic_store_explicit(r.cancelled, 1, release);
+		msActorPostJob(r.pid, r);
+		msActorJobUnref(r);
+	}
+
+	@exportName("msActorClearTimerJob")
+	function clearTimerJob(id: int64): void {
+		const a = msCurrentActor;
+		if (a != null) {
+			const j = a.jobs;
+			if (j != null) msActorJobsCancelTimer(j, id);
+		}
+	}
+
+	@exportName("msActorLendNote")
+	function lendNote(fut: Ptr<void>): void {
+		msActorLendNoteIn(msCurrentActor, fut, msAsyncCurrentChain());
+	}
+
+	@exportName("msActorLendStepped")
+	function lendStepped(chain: Ptr<void>): void {
+		const a = msCurrentActor;
+		if (a != null) {
+			const j = a.jobs;
+			if (j != null && j.lentLen > 0) msActorLendJoin(j, chain);
+		}
+	}
+}

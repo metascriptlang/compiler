@@ -15,6 +15,7 @@ when (!windows && !bare && !solana) {
 }
 when (!bare && !solana && !wasm && !emcc) {
 	import "../actor/place";
+	import "../actor/jobs";
 }
 when (drc && !bare && !solana) {
 	import "./combinator";
