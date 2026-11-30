@@ -44,3 +44,13 @@ export function addressSanitizerArgs(workDir: string): string[] {
 	args.push(`--passL=${flags} -pthread`);
 	return args;
 }
+
+// The directory whose ASan DLL a Windows binary built with addressSanitizerArgs loads; "" elsewhere.
+export function addressSanitizerRuntimeDir(): string {
+	if (platform != "windows") return "";
+	const got = execFileResult("clang", ["-print-resource-dir"]);
+	if (!got.started || !got.pipeOk || got.exitCode != 0 || got.signal != 0 || got.output.trim() == "") {
+		throw new Error("cannot locate host clang ASan runtime");
+	}
+	return `${got.output.trim().replaceAll("\\", "/")}/lib/windows`;
+}
