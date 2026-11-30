@@ -136,6 +136,10 @@ into a writable `Config`. Write `{ … } satisfies Config` when its members shou
 (`c.mode` reads `"prod"`) and the functions that take it declare `Readonly<Config>`: a named
 `satisfies` value is refused into a writable `Config` (`LANG.md` §`satisfies`).
 
+A `satisfies` literal gives every required member, because it takes no zero default: write
+`{ … } satisfies Record<Kind, Handler>` for a table that must cover every `Kind`, and annotate the
+literal instead when the omitted members should read their default.
+
 ### Formatting is part of the API's readability
 
 This complete module shows trailing commas, an operator at the end of a continued line and
