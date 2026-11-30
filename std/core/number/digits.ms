@@ -1,12 +1,9 @@
 @include("runtime/core/mulWide.h");
-@include("runtime/core/dragonbox.h");
 @include("string.h");
 
+import { pow10Table, mod5Table } from "./dragonboxTable";
+
 extern function msMulHi64(a: uint64, b: uint64): uint64;
-extern function msDragonboxPow10Hi(k: int32): uint64;
-extern function msDragonboxPow10Lo(k: int32): uint64;
-extern function msDragonboxMod5Mul(e5: int32): uint64;
-extern function msDragonboxMod5Cmp(e5: int32): uint64;
 extern function msFloat64Bits(d: float64): uint64;
 extern function msStringNew(data: cstring, length: int64): string;
 extern function cMemcpy(to: Ptr<uint8>, from: Ptr<uint8>, size: uint64): Ptr<uint8> from "memcpy";
@@ -14,6 +11,30 @@ extern function cMemmove(to: Ptr<uint8>, from: Ptr<uint8>, size: uint64): Ptr<ui
 extern function msStrReserve(s: Ptr<string>, n: int64): Ptr<uint8>;
 extern function msStrCommit(s: Ptr<string>, n: int64): void;
 extern function msStringAppend(dest: Ptr<string>, src: string): void;
+
+@inline
+@checks(false)
+function msDragonboxPow10Hi(k: int32): uint64 {
+	return pow10Table[(k + 292) * 2];
+}
+
+@inline
+@checks(false)
+function msDragonboxPow10Lo(k: int32): uint64 {
+	return pow10Table[(k + 292) * 2 + 1];
+}
+
+@inline
+@checks(false)
+function msDragonboxMod5Mul(e5: int32): uint64 {
+	return mod5Table[e5 * 2];
+}
+
+@inline
+@checks(false)
+function msDragonboxMod5Cmp(e5: int32): uint64 {
+	return mod5Table[e5 * 2 + 1];
+}
 
 struct Decimal {
 	significand: uint64;
