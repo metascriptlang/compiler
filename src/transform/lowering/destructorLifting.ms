@@ -143,6 +143,7 @@ function namedTypeHasHooks(t: Type, lctx: LiftCtx): boolean {
 
 function fieldTypeHasHooks(t: Type, typeName: string, hook: string, lctx: LiftCtx): boolean {
 	if (namedTypeHasHooks(t, lctx)) return true;
+	if (nameSetContains(lctx.trivial, opTypeKey(t))) return false;
 	if (walksCells(hook) || t.kind != TypeKind.Struct || !nameSetContains(lctx.generating, opTypeKey(t))) return false;
 	if (t.sym != null && (t.sym.symbolKind == SymbolKind.Class || t.sym.symbolKind == SymbolKind.Actor || t.sym.symbolKind == SymbolKind.Interface)) return false;
 	const cName = hookCName(typeName, t, lctx);
@@ -1286,6 +1287,10 @@ function hookedDistinctLayer(t: Type, hook: string, lctx: LiftCtx): Type | null 
 	return null;
 }
 
+function importedStruct(t: Type): boolean {
+	return t.kind == TypeKind.Struct && t.sym != null && t.sym.symFlags.has(SymbolFlag.ImportC);
+}
+
 // A pointer-held distinct is null only in a slot that holds no value (zeroed, moved from), so its
 // hooks skip null where the reference passes nil to them.
 function heldAsPointer(t: Type): boolean {
@@ -2027,7 +2032,7 @@ function ensureHooks(typeName: string, objType: Type, refType: Type, orig: Type,
 		return;
 	}
 	if (!needsHooks && !userHook) {
-		const isPlainValueAggregate = !isClassOrInterface
+		const isPlainValueAggregate = !isClassOrInterface && !importedStruct(objType)
 			&& (objType.kind == TypeKind.Struct || isTaggedUnion(objType) || (lctx.raiserBackend && objType.kind == TypeKind.Union && raiserFlatCellUnion(objType)));
 		if (!isPlainValueAggregate) {
 			nameSetAdd(lctx.trivial, typeId);
