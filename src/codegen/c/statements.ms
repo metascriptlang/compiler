@@ -1,4 +1,4 @@
-import { CBlock } from "./context";
+import { CBlock, useHeader } from "./context";
 // C Codegen — Statement Emission
 //
 // Follows standard reference implementation patterns for statement emission.
@@ -16,7 +16,7 @@ import {
 } from "./context";
 import { genExpr, genExprInto, buildsInPlace, shimCallArg } from "./expressions";
 import { formatCNumber, formatCNumberLit, cBoolLiteral, msStringPoolRef, cStringByteLen, cStringLiteral } from "./literals";
-import { readonlyDataConstBinding, cstringLiteralOf } from "../../checker/constFold";
+import { readonlyDataConstBinding, cstringLiteralOf, isCConstant } from "../../checker/constFold";
 import { ensureCrossModuleProto } from "./forward";
 import { safeName, mangledGlobalName, mangledFunctionName, isModuleGlobalVar, mangleFieldName, overloadAt, referenceName } from "./names";
 import { isRuntimeProcSym } from "../../transform/util";
@@ -491,8 +491,18 @@ export function readonlyDataBracedInit(g: CGen, init: Readonly<Node>, t: Readonl
 			const text = cstringLiteralOf(init);
 			return text == null ? "" : cStringLiteral((text.data as StringLiteralData).value);
 		},
+		NodeKind.BinaryExpr => {
+			const bd = init.data as BinaryExprData;
+			const left = readonlyDataBracedInit(g, bd.left, null);
+			const right = readonlyDataBracedInit(g, bd.right, null);
+			return left == "" || right == "" ? "" : `(${left} ${bd.operator} ${right})`;
+		},
 		NodeKind.Identifier => {
 			const sym = init.resolvedSym;
+			if (sym != null && isCConstant(sym)) {
+				useHeader(g, sym);
+				return sym.nativeName != "" ? sym.nativeName : sym.name;
+			}
 			if (sym == null || sym.symbolKind != SymbolKind.Function) return "";
 			const fnName = mangledFunctionName(g.emissionFacts.moduleNameRoots!, sym, referenceName(sym, sym.name), sym.overloadIdx);
 			ensureCrossModuleProto(g, fnName, sym.symbolType, sym);

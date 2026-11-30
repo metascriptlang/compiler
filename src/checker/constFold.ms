@@ -4,6 +4,7 @@ import {
 	NumberLiteralData, StringLiteralData, BooleanLiteralData,
 	MemberExprData, ArrayAccessData, ArrayLiteralData, ObjectLiteralData, ConditionalExprData, SpreadExprData, HiddenDerefData, BuiltinKind } from "../ast/node";
 import { isIntegerType, isFloatType, isStringLike, createPrimitive, enumMemberValue, isPlainFunctionPointer } from "./types";
+import { hasFlag } from "./symbol";
 import { makeNumber, makeFloatNumber, makeIntNumber, makeString, makeBool, syntheticToken } from "./literalNodes";
 import { int64Bits } from "../utils/stdBackport";
 
@@ -864,7 +865,13 @@ export function readonlyDataInitializer(init: Readonly<Node> | null, depth: int3
 		NodeKind.CallExpr => { return cdata && cstringLiteralOf(init) != null; },
 		NodeKind.NullLiteral => { return cdata; },
 		NodeKind.Identifier => {
-			return cdata && init.resolvedSym != null && init.resolvedSym.symbolKind == SymbolKind.Function;
+			if (!cdata || init.resolvedSym == null) return false;
+			return init.resolvedSym.symbolKind == SymbolKind.Function || isCConstant(init.resolvedSym);
+		},
+		NodeKind.BinaryExpr => {
+			if (!cdata || init.flags.has(NodeFlag.UserOp)) return false;
+			const bd = init.data as BinaryExprData;
+			return bd.operator == "|" && readonlyDataInitializer(bd.left, depth + 1, false, cdata) && readonlyDataInitializer(bd.right, depth + 1, false, cdata);
 		},
 		NodeKind.HiddenStdConv => {
 			return readonlyDataInitializer((init.data as HiddenStdConvData).convExpr, depth + 1, false, cdata);
@@ -903,6 +910,11 @@ export function cstringLiteralOf(init: Readonly<Node>): Readonly<Node> | null {
 	const callee = cd.callee.resolvedSym;
 	if (callee == null || callee.name != "msStringToCString" || cd.arguments.length != 1) return null;
 	return cd.arguments[0].kind == NodeKind.StringLiteral ? cd.arguments[0] : null;
+}
+
+// An `extern const` with no definition: a header's macro or enum constant, which a C initializer names.
+export function isCConstant(sym: Readonly<Symbol>): boolean {
+	return sym.symbolKind == SymbolKind.Variable && hasFlag(sym, SymbolFlag.ImportC) && !hasFlag(sym, SymbolFlag.Mutable);
 }
 
 function isNullablePlainFunctionPointer(t: Readonly<Type>): boolean {

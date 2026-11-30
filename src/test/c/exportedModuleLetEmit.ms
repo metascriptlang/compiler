@@ -107,6 +107,13 @@ test "C: an exported const holds a C string literal in a cstring field" {
 	assert line.contains(".name = \"Error\"") && line.contains(".flags = 2"), c.value;
 }
 
+test "C: an exported const names a header constant, and an or of them, in its initializer" {
+	const c = compileToC("extern const FLAG_A: int64;\nextern const FLAG_B: int64;\nstruct F { flags: int64; n: int32; }\n@exportName(\"pinFlags\") export const f: F = { flags: FLAG_A | FLAG_B, n: 3 };\nconsole.log(f.n);\n");
+	assert c.ok, c.ok ? "" : c.error;
+	const line = c.value.split("\n").find((l: string): boolean => l.contains("const ") && l.contains(" pinFlags = {")) ?? "";
+	assert line.contains(".flags = (FLAG_A | FLAG_B)") && line.contains(".n = 3"), c.value;
+}
+
 test "C: a reader in another module declares an exported const extern const" {
 	const c = emitProject("struct Cp { cap: int64; }\n@exportName(\"pinOne\") export const one: Cp = { cap: 7 };\nexport let tally: int32 = 0;\nexport let mark: int32 = 0;\nexport function bump(): void { tally += 1; }\n", "console.log(one.cap);\n", "one");
 	assert c.contains("extern const"), c;
