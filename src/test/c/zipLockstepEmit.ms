@@ -44,10 +44,12 @@ test "zip lockstep: a pair kept past its step is built fresh each step" {
 	assert f.includes("msArrayPayloadNew"), "the kept pair was not built";
 }
 
-test "zip lockstep: a source whose value calls a capturing callback keeps the zip generator" {
+test "zip lockstep: a source mapped by a capturing arrow runs in place, its value read before the body" {
 	const c = builtC("effect", "for (const [x, y] of Iterator.zip([a.values().map((v) => v + s), b.values()])) s += x * y;");
 	assert !c.startsWith("error:"), c.slice(0, 400);
-	assert routineOf(c, "f").includes("Iterator__"), "a source with a callback was stepped out of order";
+	const f = routineOf(c, "f");
+	assert !f.includes("Iterator__"), "the zip generator was still called";
+	assert !f.includes(".fn)"), "the arrow was called through its closure";
 }
 
 function loopFault(c: string): string {

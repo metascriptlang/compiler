@@ -15,6 +15,7 @@
 // @stdout: options 1:4,2:5,3:6,0:7,0:8,4:1,5:2,6:3,7:-1,8:-1,1:4:0,2:5:9,3:6:9,7:7:9,7:8:9,1:4,2:5,3:6,1:1,2:2,3:3,14,25,36
 // @stdout: strict 1:4,2:5,zip: iterators have different lengths
 // @stdout: live 1:10,2:20,101:30,102:40,0:10,1:20
+// @stdout: capture 466
 // Iterator.zip over array iterators keeps the spec's lockstep: it stops at the shortest source, reads each
 // length live, evaluates its sources' receivers once in order, and runs a source's value before it finds the next source done.
 function dot(a: int32[], b: int32[]): int32 {
@@ -236,4 +237,13 @@ console.log("counters " + mixedCounters());
 console.log("mapped " + mapped());
 console.log("options " + options());
 console.log("strict " + strictApart());
+function capturedCallback(): string {
+	const a: int32[] = [1, 2, 3];
+	const b: int32[] = [4, 5, 6];
+	let s: int32 = 1;
+	for (const [x, y] of Iterator.zip([a.values().map((v) => v + s), b.values()])) s += x * y;
+	return `${s}`;
+}
+
 console.log("live " + liveLengths());
+console.log("capture " + capturedCallback());
