@@ -5,7 +5,8 @@
 // WHY MACHINE CODE: `rc` is `_Atomic`, so `+=` and `fetch_sub` on it compile to a seq_cst RMW
 // (ldaddal on arm64, lock add on x86-64) while the C reads as plain; the emitted-name guards
 // (refArrayElementFamily) cannot see that. The fixture's helper bodies are compiled with
-// `msc cc -O2 -S`, the bundle clang msc builds with (with runtime/drc.c for msOrcCollect), for the host and for x86-64
+// `msc cc -O2 -S`, the bundle clang msc builds with (with the emitted std/core/system/drc units for msOrcCollect and
+// msRootsAdoptOrphans), for the host and for x86-64
 // and scanned for atomic instructions.
 //
 // RED MEANS an owner helper in runtime/drc.h went back to `+=`, `-=`, `|=`, `atomic_fetch_*` or a
@@ -13,7 +14,7 @@
 // the runtime read is the one beside it.
 
 import { execFileResult, cwd, exit, env, platform } from "std/process";
-import { removeAll, ensureDir, readFile, exists } from "std/fs";
+import { removeAll, ensureDir, readFile, writeFile, readDir, exists } from "std/fs";
 
 const root = cwd();
 const mscEnv = env.get("MSC");
@@ -70,6 +71,27 @@ function listingOf(cell: string, label: string, flag: string, source: string, na
 	return read.ok ? read.value : "";
 }
 
+// The collector and the root registry are std/core/system/drc modules: build a program once, then compile the C unit
+// msc emitted for the named module.
+function drcUnitListing(cell: string, label: string, unit: string): string {
+	const probe = `${cell}/drcUnits`;
+	if (!exists(`${probe}/main.ms`)) {
+		ensureDir(probe);
+		writeFile(`${probe}/main.ms`, "console.log(1);\n");
+		const built = execFileResult(msc, ["build", "main.ms", "--release"], probe);
+		if (built.exitCode != 0) {
+			report(`${label}: the drc unit probe did not build: ${built.output}${built.errorOutput}`);
+			return "";
+		}
+	}
+	const cache = `${probe}/out/release/.cache`;
+	for (const entry of readDir(cache)) {
+		if (entry.includes(`_d_drc_d_${unit}_x_cms.`) && entry.endsWith(".c")) return listingOf(cell, label, `-I${cache}`, `${cache}/${entry}`, unit);
+	}
+	report(`${label}: no emitted C unit for std/core/system/drc/${unit}`);
+	return "";
+}
+
 for (const [label, flag] of targets) {
 	const cell = `${dir}/${label}`;
 	removeAll(cell);
@@ -86,12 +108,11 @@ for (const [label, flag] of targets) {
 		else if (atomicIn(text) == "") report(`${label}: ${name} lost its read-modify-write`);
 	}
 	if (flag == "") {
-		const drcListing = listingOf(cell, label, flag, `${runtimeRoot}/runtime/drc.c`, "drc");
-		const collector = body(drcListing, "msOrcCollect");
+		const collector = body(drcUnitListing(cell, label, "collect"), "msOrcCollect");
 		if (collector == "") report(`${label}: msOrcCollect not found in the assembly`);
 		else if (atomicIn(collector) != "") report(`${label}: msOrcCollect has an atomic instruction: ${atomicIn(collector)}`);
 		else if (collector.includes(lockCall)) report(`${label}: msOrcCollect takes the orphan-roots lock`);
-		const adoption = body(drcListing, "msRootsAdoptOrphans");
+		const adoption = body(drcUnitListing(cell, label, "registry"), "msRootsAdoptOrphans");
 		if (adoption == "") report(`${label}: msRootsAdoptOrphans not found in the assembly`);
 		else if (!adoption.includes(lockCall)) report(`${label}: msRootsAdoptOrphans lost the lock that hands roots across threads`);
 	}

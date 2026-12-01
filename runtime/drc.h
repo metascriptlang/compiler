@@ -814,7 +814,7 @@ MS_TLS_EXTERN(int32_t, msOrcCollections);
 #endif
 
 /* ===== C layer of the ported collector =====
- * std/core/system/drc/*.cms calls these as direct extern functions: they hold what the language
+ * the std/core/system/drc modules call these as direct extern functions: they hold what the language
  * cannot spell (a function-pointer call that must not check msErr, macros that vanish without
  * -DMS_DRC_STAT, -DMS_DRC_LEDGER or -DMSGC_ORC_STATS, sizeof, a noreturn over a stack array). */
 #define MS_OWNED_CYCLE_NAMES 8
