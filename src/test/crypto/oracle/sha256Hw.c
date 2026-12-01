@@ -1,6 +1,6 @@
 /*
- * SHA-256 block kernels the vendor file lacks or schedules badly (sha256HwKernel.h, shared with the portable
- * std/crypto modules). On aarch64 the Armv8 crypto round is written so the copy of the old state is off the
+ * SHA-256 block kernels the vendor file lacks or schedules badly (kernels/sha256HwKernel.h, the oracle of
+ * std/crypto/pure/kernels/shaHw.ms). On aarch64 the Armv8 crypto round is written so the copy of the old state is off the
  * dependency chain: the vendor kernel lets the compiler place `mov` between consecutive sha256h. On x86-64 the
  * SHA extension kernel runs only where cpuid reports SHA, SSSE3 and SSE4.1; every other CPU keeps the vendor
  * scalar blocks. On both, this file is the sha256.c translation unit, with the vendor update,

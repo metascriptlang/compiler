@@ -9,7 +9,7 @@
 @include("src/test/crypto/oracle/ciphers/chacha20.h");
 @compile("src/test/crypto/oracle/ciphers/chacha20.c");
 @compile("runtime/crypto/ciphers/chacha20Simd.c");
-@compile("runtime/crypto/ciphers/poly1305x64.c");
+@compile("src/test/crypto/oracle/kernels/poly1305x64.c");
 @compile("vendor/monocypher/src/monocypher.c");
 @passC("-Ivendor/monocypher/src");
 
