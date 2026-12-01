@@ -5,6 +5,7 @@ import { createDefineTable, applyDefineSwitch } from "../../compiler/defines";
 function compileAsCBuild(source: string): Result<string, string> {
 	const t = createDefineTable();
 	applyDefineSwitch(t, "-d:c");
+	applyDefineSwitch(t, "-d:cpu=amd64");
 	applyDefineSwitch(t, "-d:backend=c");
 	setParserDefines(t);
 	const r = compileToC(source);

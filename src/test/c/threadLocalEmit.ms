@@ -115,6 +115,7 @@ test "C: a @threadLocal extern let names C's own thread-local and declares no st
 test "C: a @threadLocal extern let inside a when block is accepted" {
 	const defines = createDefineTable();
 	applyDefineSwitch(defines, "-d:c");
+	applyDefineSwitch(defines, "-d:cpu=amd64");
 	setParserDefines(defines);
 	const c = compileToC("when (c) {\n\t@threadLocal" + C_ERRNO + "}\nfunction fail(): int32 { cErr = 2; return cErr; }\nconst n = fail();\n");
 	resetParserDefines();
