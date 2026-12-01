@@ -27,7 +27,7 @@ import { declareProgramActorsJs, resetProgramActorsJs } from "../transform/lower
 import { analyzeProgram, injectPrepared, prepareAnalysis, settleCallbackReaders } from "../analyzer/index";
 import { enterLowerReads, leaveLowerReads, lowerDigest, lowerTreeDigest, lowerReadsOn, lowerOracleOn, lowerRowsOn, producedFactsOf, emitOracleOn, recordEmitOracle, lowerSymKey, beginTurnReads, endTurnReads, recordLowerTurns, noteMacroBodies, recordLowerOracle, recordLowerRead, loweredTreeText, ctorBoundText, lowerReadsOf, lowerReadsBOf, recordProducedReads, checkProducedReads, beginBodyDigests, endBodyDigests, noteBodiesBeforeAnalysis } from "./transam/lowerReads";
 import { loweredAMode, loweredACeilingOn, ACeiling, ceilingLine, LoweredAToWrite, LoweredALate, LATE_FACT_KINDS, writeLoweredAUnits, writeLoweredALate } from "./transam/loweredA";
-import { emittedMode, EmittedToWrite, writeEmittedRecords, emittedProbeOn, emittedReuseOn, buildEmitProbe, probeEmittedRecords, EmittedRecord } from "./transam/emitted";
+import { emittedMode, EmittedToWrite, writeEmittedRecords, emittedProbeOn, emittedReuseOn, buildEmitProbe, probeEmittedRecords, emittedTreeRow, EmittedRecord } from "./transam/emitted";
 import { emitReadsOn } from "../codegen/c/context";
 import { RwState, RwCapture, RwVerdict, rwOpen, unitKeyText, rwPlan, rwProbeAll, rwLoad, rwEncode, rwFlush, rwLine, rwCount, rwSensitive } from "./transam/loweredRw";
 import { moduleFlagMark, moduleFlagsSince, replayModuleFlag } from "../transform/lowering/moduleTdz";
@@ -5683,8 +5683,9 @@ resetLiftedOps();
 			m.hasInit = out.hasInit;
 			m.hasDeinit = out.hasDeinit;
 			m.immortalizes = out.immortalizes;
-			m.reads = out.reads;
+			m.reads = out.reads.slice();
 			m.readsRecorded = emitReadsOn();
+			if (m.readsRecorded) m.reads.push(emittedTreeRow(emissionJobs[ei].program));
 			eMods.push(m);
 		}
 		const eLine = writeEmittedRecords(loweredUnitsDir(), eMods, loweredConfigText(opts), compilerStamp());

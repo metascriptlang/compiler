@@ -7,6 +7,7 @@ import { ModuleNameRoots, rootedModuleKey } from "../../codegen/c/names";
 import { forEachChild } from "../../ast/visitor";
 import { env } from "std/process";
 import { emitStoreOn, CEmissionFacts, AliveSet, aliveSetHasSym } from "../../codegen/c/context";
+import { lowerTreeDigest } from "./lowerReads";
 import { emitSymKeyIn, symReadDigest, shapeReadDigest, typeInfoDemandDigest, typeKeyIn, opKeyOfTypeKey, isOpKeyText, UNKEYABLE } from "../../codegen/c/types";
 import { headerIncludes } from "../../module/cimport/emit";
 import { placedInstanceOf } from "../../checker/instantiate";
@@ -214,6 +215,7 @@ export function readEmitted(dir: string, modPath: string, expected: LoweredGuard
 let _probeLocalMs: float64 = 0;
 let _probeEvalMs: float64 = 0;
 let _probeReadMs: float64 = 0;
+let _probeTreeMs: float64 = 0;
 
 export class EmitIndex {
 	syms: HashMap<string, Symbol[]> = new HashMap<string, Symbol[]>();
@@ -226,6 +228,7 @@ export class EmitIndex {
 export class LocalIndex {
 	ix: EmitIndex = new EmitIndex();
 	program: Node;
+	tree: string = "";
 	constructor(program: Node) {
 		this.program = program;
 	}
@@ -477,6 +480,19 @@ function keyName(key: string): string {
 	return colon < 0 ? head : head.substring(colon + 1);
 }
 
+// The analysed tree a module is emitted from is an input of its text beside every fact it reads: the analysis wrote its copies, moves and releases into the tree.
+export function treeDigestOf(local: LocalIndex): string {
+	if (local.tree != "") return local.tree;
+	const t0 = performance.now();
+	local.tree = lowerTreeDigest(local.program);
+	_probeTreeMs += performance.now() - t0;
+	return local.tree;
+}
+
+export function emittedTreeRow(program: Node): string {
+	return `tree\t\t${lowerTreeDigest(program)}`;
+}
+
 function symDigestOf(p: EmitProbe, s: Symbol): string {
 	const held = p.symDigests.get(s);
 	if (held != null) return held;
@@ -572,6 +588,7 @@ function bodiesDiffer(p: EmitProbe, ss: Symbol[]): boolean {
 function currentReads(p: EmitProbe, local: LocalIndex, own: EmitIndex, modulePath: string, kind: string, key: string): string[][] {
 	const f = p.facts;
 	const roots = f.moduleNameRoots!;
+	if (kind == "tree") return [[treeDigestOf(local)]];
 	if (kind == "names") return [[`${roots.compiler}|${roots.packages}|${roots.project}`]];
 	if (kind == "config") return [[`${f.emitEverywhere}|${f.trimPaths}|${f.preludeUnlowered}|${p.isTestBuild}|${p.isHcr}|${p.aliveSet.computed}`]];
 	if (kind == "headerIncludes") return f.headerIncludes == null ? [] : [[headerIncludes(f.headerIncludes, key).join(",")]];
@@ -657,6 +674,9 @@ export function emittedHit(p: EmitProbe, rec: EmittedRecord, modulePath: string,
 	const own = new EmitIndex();
 	indexTopLevel(p, own, program);
 	const tEval = performance.now();
+	let treeRead = false;
+	for (const row of rec.reads) if (row.startsWith("tree\t")) treeRead = true;
+	if (!treeRead) return "record: no read of the tree";
 	const groups: string[][] = [];
 	const recordedOf: string[][] = [];
 	let at = 0;
@@ -778,5 +798,6 @@ export function probeEmittedRecords(dir: string, mods: EmittedToWrite[], p: Emit
 	flowAddMs("emitted.probe.read", _probeReadMs);
 	flowAddMs("emitted.probe.local", _probeLocalMs);
 	flowAddMs("emitted.probe.eval", _probeEvalMs);
+	flowAddMs("emitted.probe.tree", _probeTreeMs);
 	return out;
 }
