@@ -16,7 +16,7 @@ when (!bare && !solana && !wasm && !emcc) {
 		pid: int64;
 		timerId: int64;
 		cb: ClosureCell;
-		drop: Ptr<void> | null;
+		drop: DropFn | null;
 		chain: Ptr<void> | null;
 		source: Ptr<void> | null;
 		startedBy: msActorScope;
@@ -44,7 +44,7 @@ when (!bare && !solana && !wasm && !emcc) {
 	extern function msFutureDrcDestroy(f: Ptr<void>): void;
 	extern function msActorJobFire(r: Ptr<void> | null): void;
 
-	function jobNew(cb: ClosureCell, drop: Ptr<void> | null, chain: Ptr<void> | null): Ptr<msActorJob> {
+	function jobNew(cb: ClosureCell, drop: DropFn | null, chain: Ptr<void> | null): Ptr<msActorJob> {
 		const a = msCurrentActor!;
 		const j = msActorJobsEnsure(a);
 		const r = msMemAlloc0(sizeof(msActorJob) as uint64);
@@ -81,7 +81,7 @@ when (!bare && !solana && !wasm && !emcc) {
 
 	@exportName("msActorStamp")
 	function stamp(cb: ClosureCell, drop: DropFn | null, chain: Ptr<void> | null, source: Ptr<void> | null): ClosureCell {
-		const r = jobNew(cb, drop == null ? null : drop as Ptr<void>, chain);
+		const r = jobNew(cb, drop, chain);
 		if (chain != null) r.startedBy = (chain as Ptr<msAsyncCbEnv>).scope;
 		r.source = source;
 		return { fn: msActorJobFire as Ptr<void>, env: r as Ptr<void> };
@@ -89,7 +89,7 @@ when (!bare && !solana && !wasm && !emcc) {
 
 	@exportName("msActorStampCollector")
 	function stampCollector(cb: ClosureCell, drop: DropFn | null, source: Ptr<void> | null): ClosureCell {
-		const r = jobNew(cb, drop == null ? null : drop as Ptr<void>, null);
+		const r = jobNew(cb, drop, null);
 		r.completion = true;
 		r.source = source;
 		return { fn: msActorJobFire as Ptr<void>, env: r as Ptr<void> };
@@ -97,7 +97,7 @@ when (!bare && !solana && !wasm && !emcc) {
 
 	@exportName("msActorStampTimer")
 	function stampTimer(cb: ClosureCell, id: int64, periodic: boolean): Ptr<void> {
-		const r = jobNew(cb, envDrop as Ptr<void>, null);
+		const r = jobNew(cb, (envDrop as Ptr<void>) as DropFn, null);
 		r.timerId = id;
 		r.periodic = periodic;
 		r.dropAfterRun = true;
@@ -106,14 +106,14 @@ when (!bare && !solana && !wasm && !emcc) {
 
 	@exportName("msActorStampEnvRelease")
 	function stampEnvRelease(env: Ptr<void>): Ptr<void> {
-		const r = jobNew({ fn: envDrop as Ptr<void>, env: env }, envDrop as Ptr<void>, null);
+		const r = jobNew({ fn: envDrop as Ptr<void>, env: env }, (envDrop as Ptr<void>) as DropFn, null);
 		atomic_store_explicit_bool(r.envBusy, 1, relaxed);
 		return r as Ptr<void>;
 	}
 
 	@exportName("msActorStampCompletion")
 	function stampCompletion(fut: Ptr<void>): Ptr<void> {
-		const r = jobNew({ fn: settleOnActor as Ptr<void>, env: fut }, inFlightDrop as Ptr<void>, null);
+		const r = jobNew({ fn: settleOnActor as Ptr<void>, env: fut }, (inFlightDrop as Ptr<void>) as DropFn, null);
 		r.completion = true;
 		r.source = fut;
 		atomic_store_explicit_bool(r.envBusy, 1, relaxed);
