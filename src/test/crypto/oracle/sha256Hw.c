@@ -23,7 +23,7 @@
 #undef mbedtls_sha256
 
 #include "runtime/crypto/cpuFeatures.h"
-#include "runtime/crypto/sha256HwKernel.h"
+#include "src/test/crypto/oracle/kernels/sha256HwKernel.h"
 
 #if defined(__x86_64__)
 

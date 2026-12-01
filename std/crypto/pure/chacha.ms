@@ -9,7 +9,8 @@ import { declassify, wipeBytes, wipeWords } from "./secret";
 import { load32LE, store32LE } from "./endian";
 
 when (c) {
-	import { chachaHwXor, poly1305HwAead } from "./hw";
+	import { chachaHwXor } from "./hw";
+	import { poly1305HwAead } from "./kernels/poly1305x64";
 }
 when (js) {
 	import { wordsAt } from "./chachaWords";

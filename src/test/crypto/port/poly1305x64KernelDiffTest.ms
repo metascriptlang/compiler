@@ -1,5 +1,5 @@
-import { poly1305HwAead } from "../hw";
-import { poly1305HwAeadMs } from "./poly1305x64";
+import { poly1305HwAead } from "std/crypto/pure/kernels/poly1305x64";
+import { poly1305OracleAead } from "../oracle/kernels";
 
 let seed: uint64 = 0x9e3779b97f4a7c15;
 
@@ -32,8 +32,8 @@ function keyOf(r: uint8, s: uint8): uint8[] {
 function sameAsC(key: uint8[], aad: uint8[], text: uint8[], off: int32, length: int32): boolean {
 	const tagMs = filled(16, 0xaa);
 	const tagC = filled(16, 0xaa);
-	const okMs = poly1305HwAeadMs(tagMs, key, aad, text, off, length);
-	const okC = poly1305HwAead(tagC, key, aad, text, off, length);
+	const okMs = poly1305HwAead(tagMs, key, aad, text, off, length);
+	const okC = poly1305OracleAead(tagC, key, aad, text, off, length);
 	if (okMs != okC) return false;
 	for (let i = 0; i < 16; i++) if (tagMs[i] != tagC[i]) return false;
 	return true;

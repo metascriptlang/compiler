@@ -1,7 +1,7 @@
 /**
  * Poly1305 over three 44/44/42-bit limbs held in 64-bit words, the products summed in 128 bits, with an AVX2 block
- * loop on x86-64 and a NEON one on arm64. The same algorithm and instruction sequence as runtime/crypto/ciphers/
- * poly1305x64.c; the 128-bit sums come from runtime/core/mulWide.h.
+ * loop on x86-64 and a NEON one on arm64. The same algorithm and instruction sequence as its differential oracle
+ * src/test/crypto/oracle/kernels/poly1305x64.c; the 128-bit sums come from runtime/core/mulWide.h.
  */
 import { wipeBytes } from "../secret";
 import { portableForced } from "../hw";
@@ -756,7 +756,7 @@ function polyFinal(ref st: PolyState, mac: Ptr<uint8>, pad: Readonly<Ptr<uint8>>
 }
 
 /** The ChaCha20-Poly1305 tag over `aad` and `text[off, +length)` under `authKey` into `tag`; false when MS_CRYPTO_PORTABLE forces the portable code. */
-export function poly1305HwAeadMs(tag: Span<uint8>, authKey: Readonly<Span<uint8>>, aad: Readonly<Span<uint8>>, text: Readonly<Span<uint8>>, off: int64, length: int64): boolean {
+export function poly1305HwAead(tag: Span<uint8>, authKey: Readonly<Span<uint8>>, aad: Readonly<Span<uint8>>, text: Readonly<Span<uint8>>, off: int64, length: int64): boolean {
 	if (portableForced()) return false;
 	const key = (authKey as Readonly<Ptr<void>>) as Readonly<Ptr<uint8>>;
 	const aadp = (aad as Readonly<Ptr<void>>) as Readonly<Ptr<uint8>>;

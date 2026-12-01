@@ -1,5 +1,6 @@
-import { sha256HwBlocksMs, sha512HwBlocksMs } from "./shaHw";
-import { sha256HwBlocks, sha512HwBlocks, pureCpuFeatures } from "../hw";
+import { sha256HwBlocks, sha512HwBlocks } from "std/crypto/pure/kernels/shaHw";
+import { pureCpuFeatures } from "std/crypto/pure/hw";
+import { sha256OracleBlocks, sha512OracleBlocks } from "../oracle/kernels";
 
 let seed: uint32 = 0x9e3779b9;
 let compared = 0;
@@ -29,8 +30,8 @@ function mismatch(kind: int32, blocks: int32, off: int32): string {
 	const data = randomBytes(off + blocks * size + 7);
 	const mine = randomWords(wide ? 16 : 8);
 	const theirs = [...mine];
-	const doneMs = wide ? sha512HwBlocksMs(mine, data, off, blocks) : sha256HwBlocksMs(mine, data, off, blocks);
-	const doneC = wide ? sha512HwBlocks(theirs, data, off, blocks) : sha256HwBlocks(theirs, data, off, blocks);
+	const doneMs = wide ? sha512HwBlocks(mine, data, off, blocks) : sha256HwBlocks(mine, data, off, blocks);
+	const doneC = wide ? sha512OracleBlocks(theirs, data, off, blocks) : sha256OracleBlocks(theirs, data, off, blocks);
 	if (doneMs != doneC) return `kind ${kind} blocks ${blocks} off ${off}: returned ${doneMs}, C ${doneC}`;
 	if (doneMs != ((pureCpuFeatures() & kind) != 0 ? blocks : 0)) return `kind ${kind} blocks ${blocks} off ${off}: returned ${doneMs}`;
 	if (doneMs > 0) compared++;

@@ -5,7 +5,8 @@ import { initMd5 } from "./md5";
 import { encodeHex } from "../../core/encoding";
 
 when (!js) {
-	import { sha256HwBlocks, sha512HwBlocks, pureCpuFeatures } from "./hw";
+	import { pureCpuFeatures } from "./hw";
+	import { sha256HwBlocks, sha512HwBlocks } from "./kernels/shaHw";
 	import { compress256Words, compress512Words } from "./sha2";
 	import { compressSha1Words } from "./sha1";
 	import { compressMd5Words } from "./md5";

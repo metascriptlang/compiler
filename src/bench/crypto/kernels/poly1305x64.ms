@@ -1,7 +1,7 @@
 // Run one binary at a time: a parallel job moves every number.
 
-import { poly1305HwAead } from "../../../../std/crypto/pure/hw";
-import { poly1305HwAeadMs } from "../../../../std/crypto/pure/kernels/poly1305x64";
+import { poly1305OracleAead } from "../../../test/crypto/oracle/kernels";
+import { poly1305HwAead } from "std/crypto/pure/kernels/poly1305x64";
 
 const MIN_ROUND_MS = 250.0;
 const ROUNDS = 5;
@@ -25,7 +25,7 @@ function row(label: string, size: int32): void {
 		tagMs.push(0);
 		tagC.push(0);
 	}
-	if (!poly1305HwAeadMs(tagMs, key, aad, text, 0, size) || !poly1305HwAead(tagC, key, aad, text, 0, size)) {
+	if (!poly1305HwAead(tagMs, key, aad, text, 0, size) || !poly1305OracleAead(tagC, key, aad, text, 0, size)) {
 		console.log(label + "  a kernel declined");
 		return;
 	}
@@ -39,7 +39,7 @@ function row(label: string, size: int32): void {
 	while (true) {
 		const start = performance.now();
 		for (let i = 0; i < calls; i++) {
-			poly1305HwAead(tagC, key, aad, text, 0, size);
+			poly1305OracleAead(tagC, key, aad, text, 0, size);
 			sink = (sink + tagC[0]) & 255;
 		}
 		const elapsed = performance.now() - start;
@@ -51,13 +51,13 @@ function row(label: string, size: int32): void {
 	for (let r = 0; r < ROUNDS; r++) {
 		const msStart = performance.now();
 		for (let i = 0; i < calls; i++) {
-			poly1305HwAeadMs(tagMs, key, aad, text, 0, size);
+			poly1305HwAead(tagMs, key, aad, text, 0, size);
 			sink = (sink + tagMs[0]) & 255;
 		}
 		msTimes.push((performance.now() - msStart) * 1000000.0 / calls);
 		const cStart = performance.now();
 		for (let i = 0; i < calls; i++) {
-			poly1305HwAead(tagC, key, aad, text, 0, size);
+			poly1305OracleAead(tagC, key, aad, text, 0, size);
 			sink = (sink + tagC[0]) & 255;
 		}
 		cTimes.push((performance.now() - cStart) * 1000000.0 / calls);

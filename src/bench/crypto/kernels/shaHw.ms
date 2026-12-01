@@ -2,8 +2,9 @@
 //   msc run --release src/bench/crypto/kernels/shaHw.ms
 // Run one binary at a time: a parallel job moves every number.
 
-import { sha256HwBlocksMs, sha512HwBlocksMs } from "std/crypto/pure/kernels/shaHw";
-import { sha256HwBlocks, sha512HwBlocks, pureCpuFeatures } from "std/crypto/pure/hw";
+import { sha256HwBlocks, sha512HwBlocks } from "std/crypto/pure/kernels/shaHw";
+import { pureCpuFeatures } from "std/crypto/pure/hw";
+import { sha256OracleBlocks, sha512OracleBlocks } from "../../../test/crypto/oracle/kernels";
 
 const MIN_ROUND_MS = 60.0;
 const ROUNDS = 5;
@@ -35,8 +36,8 @@ function row(kind: int32, blocks: int32): void {
 		mine[i] = ((i * 0x1000193) as uint32) ^ 0x9e3779b1;
 		theirs[i] = mine[i];
 	}
-	const doneMs = wide ? sha512HwBlocksMs(mine, data, 0, blocks) : sha256HwBlocksMs(mine, data, 0, blocks);
-	const doneC = wide ? sha512HwBlocks(theirs, data, 0, blocks) : sha256HwBlocks(theirs, data, 0, blocks);
+	const doneMs = wide ? sha512HwBlocks(mine, data, 0, blocks) : sha256HwBlocks(mine, data, 0, blocks);
+	const doneC = wide ? sha512OracleBlocks(theirs, data, 0, blocks) : sha256OracleBlocks(theirs, data, 0, blocks);
 	if (doneMs != blocks || doneC != blocks) throw new Error(`${name} ${blocks} blocks: done ${doneMs}, C ${doneC}`);
 	for (let i = 0; i < words; i++) {
 		if (mine[i] != theirs[i]) throw new Error(`${name} ${blocks} blocks: word ${i} is ${mine[i]}, C ${theirs[i]}`);
@@ -44,7 +45,7 @@ function row(kind: int32, blocks: int32): void {
 	let calls = 1;
 	while (true) {
 		const start = performance.now();
-		for (let i = 0; i < calls; i++) sink += wide ? sha512HwBlocksMs(mine, data, 0, blocks) : sha256HwBlocksMs(mine, data, 0, blocks);
+		for (let i = 0; i < calls; i++) sink += wide ? sha512HwBlocks(mine, data, 0, blocks) : sha256HwBlocks(mine, data, 0, blocks);
 		if (performance.now() - start >= MIN_ROUND_MS) break;
 		calls = calls * 4;
 	}
@@ -52,10 +53,10 @@ function row(kind: int32, blocks: int32): void {
 	const cRounds: number[] = [];
 	for (let r = 0; r < ROUNDS; r++) {
 		const msStart = performance.now();
-		for (let i = 0; i < calls; i++) sink += wide ? sha512HwBlocksMs(mine, data, 0, blocks) : sha256HwBlocksMs(mine, data, 0, blocks);
+		for (let i = 0; i < calls; i++) sink += wide ? sha512HwBlocks(mine, data, 0, blocks) : sha256HwBlocks(mine, data, 0, blocks);
 		msRounds.push(((performance.now() - msStart) * 1000000.0) / calls / blocks);
 		const cStart = performance.now();
-		for (let i = 0; i < calls; i++) sink += wide ? sha512HwBlocks(theirs, data, 0, blocks) : sha256HwBlocks(theirs, data, 0, blocks);
+		for (let i = 0; i < calls; i++) sink += wide ? sha512OracleBlocks(theirs, data, 0, blocks) : sha256OracleBlocks(theirs, data, 0, blocks);
 		cRounds.push(((performance.now() - cStart) * 1000000.0) / calls / blocks);
 	}
 	const ms = median(msRounds);

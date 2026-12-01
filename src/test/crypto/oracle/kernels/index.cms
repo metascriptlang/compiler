@@ -1,0 +1,8 @@
+@include("src/test/crypto/oracle/kernels/kernels.h");
+@compile("src/test/crypto/oracle/kernels/poly1305x64.c");
+
+export extern function sha256OracleBlocks(state: Span<uint32>, data: Readonly<Span<uint8>>, off: int64, blocks: int64): int64 from "msOracleSha256Blocks";
+
+export extern function sha512OracleBlocks(state: Span<uint32>, data: Readonly<Span<uint8>>, off: int64, blocks: int64): int64 from "msOracleSha512Blocks";
+
+export extern function poly1305OracleAead(tag: Span<uint8>, authKey: Readonly<Span<uint8>>, aad: Readonly<Span<uint8>>, text: Readonly<Span<uint8>>, off: int64, length: int64): boolean from "msOraclePoly1305Aead";

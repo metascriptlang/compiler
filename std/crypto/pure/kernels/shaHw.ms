@@ -1,4 +1,5 @@
 import { pureCpuFeatures } from "../hw";
+import { wipeBytes } from "../secret";
 const k256: uint32[64] = [
 	0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
 	0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
@@ -128,20 +129,6 @@ when (amd64 || x86_64) {
 		state1 = _mm_shuffle_epi32(state1, 0xB1);
 		storeState(st, 0, _mm_blend_epi16(tmp, state1, 0xF0));
 		storeState(st, 4, _mm_alignr_epi8(state1, tmp, 8));
-	}
-
-	/** SHA-256 compression of `blocks` blocks of `data` from `off` on the x86 SHA extensions; the blocks done, 0 without the extension. Needs the target features sha, sse4.1, ssse3 on sha256X86Kernel and the externs it inlines. */
-	export function sha256HwBlocksMs(state: Span<uint32>, data: Readonly<Span<uint8>>, off: int64, blocks: int64): int64 {
-		if ((pureCpuFeatures() & sha256Feature) == 0) return 0;
-		if (blocks == 0) return 0;
-		const base = data as Readonly<Ptr<uint8>>;
-		sha256X86Kernel(state as Ptr<uint32>, base[off..off + blocks * 64] as Readonly<Ptr<uint8>>, blocks);
-		return blocks;
-	}
-
-	/** x86-64 has no SHA-512 extension: always 0, the caller runs its portable code. */
-	export function sha512HwBlocksMs(state: Span<uint32>, data: Readonly<Span<uint8>>, off: int64, blocks: int64): int64 {
-		return 0;
 	}
 } else when (arm64 || aarch64) {
 	@include("arm_neon.h");
@@ -415,36 +402,37 @@ when (amd64 || x86_64) {
 		vst1q_u64(st[4..6] as Ptr<uint64>, ef);
 		vst1q_u64(st[6..8] as Ptr<uint64>, gh);
 	}
+}
 
-	/** SHA-256 compression of `blocks` blocks of `data` from `off` on the Armv8 SHA2 extension; the blocks done, 0 without it. Needs target feature sha2 on sha256Armv8Kernel. */
-	export function sha256HwBlocksMs(state: Span<uint32>, data: Readonly<Span<uint8>>, off: int64, blocks: int64): int64 {
-		if ((pureCpuFeatures() & sha256Feature) == 0) return 0;
-		if (blocks == 0) return 0;
-		const base = data as Readonly<Ptr<uint8>>;
-		sha256Armv8Kernel(state as Ptr<uint32>, base[off..off + blocks * 64] as Readonly<Ptr<uint8>>, blocks);
+/** SHA-256 compression of `blocks` blocks of `data` from `off` into the first eight words of `state`; the blocks done, 0 when the CPU has no SHA-256 extension. */
+export function sha256HwBlocks(state: Span<uint32>, data: Readonly<Span<uint8>>, off: int64, blocks: int64): int64 {
+	if (blocks == 0 || (pureCpuFeatures() & sha256Feature) == 0) return 0;
+	const msg = (data as Readonly<Ptr<uint8>>)[off..off + blocks * 64] as Readonly<Ptr<uint8>>;
+	when (amd64 || x86_64) {
+		sha256X86Kernel(state as Ptr<uint32>, msg, blocks);
 		return blocks;
+	} else when (arm64 || aarch64) {
+		sha256Armv8Kernel(state as Ptr<uint32>, msg, blocks);
+		return blocks;
+	} else {
+		return 0;
 	}
+}
 
-	/** SHA-512 compression of `blocks` blocks on the Armv8.2 SHA512 extension, the state as sixteen words, high word first in each pair; the blocks done, 0 without it. Needs target feature sha3 on sha512Kernel. */
-	export function sha512HwBlocksMs(pairs: Span<uint32>, data: Readonly<Span<uint8>>, off: int64, blocks: int64): int64 {
-		if ((pureCpuFeatures() & sha512Feature) == 0) return 0;
-		if (blocks == 0) return 0;
-		let st: uint64[8] = [0];
+/** As sha256HwBlocks for SHA-512, the state as sixteen words, high word first in each pair; 0 where no SHA-512 extension exists. */
+export function sha512HwBlocks(pairs: Span<uint32>, data: Readonly<Span<uint8>>, off: int64, blocks: int64): int64 {
+	when (arm64 || aarch64) {
+		if (blocks == 0 || (pureCpuFeatures() & sha512Feature) == 0) return 0;
+		@noInit let st: uint64[8];
 		for (let i = 0; i < 8; i++) st[i] = ((pairs[2 * i] as uint64) << 32) | (pairs[2 * i + 1] as uint64);
-		const base = data as Readonly<Ptr<uint8>>;
-		sha512Kernel(st as Ptr<uint64>, base[off..off + blocks * 128] as Readonly<Ptr<uint8>>, blocks);
+		sha512Kernel(st as Ptr<uint64>, (data as Readonly<Ptr<uint8>>)[off..off + blocks * 128] as Readonly<Ptr<uint8>>, blocks);
 		for (let i = 0; i < 8; i++) {
 			pairs[2 * i] = (st[i] >> 32) as uint32;
 			pairs[2 * i + 1] = st[i] as uint32;
 		}
+		wipeBytes((st as Ptr<uint8>)[0..64]);
 		return blocks;
-	}
-} else {
-	export function sha256HwBlocksMs(state: Span<uint32>, data: Readonly<Span<uint8>>, off: int64, blocks: int64): int64 {
-		return 0;
-	}
-
-	export function sha512HwBlocksMs(state: Span<uint32>, data: Readonly<Span<uint8>>, off: int64, blocks: int64): int64 {
+	} else {
 		return 0;
 	}
 }

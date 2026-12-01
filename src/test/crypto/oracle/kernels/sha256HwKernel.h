@@ -1,6 +1,6 @@
 /*
- * SHA-256 block kernels on the Armv8 SHA2 and x86-64 SHA extensions, over a bare eight-word state so both the
- * vendor wrapper (sha256Hw.c) and the portable std/crypto modules run the same code. msSha256HwKernel compresses
+ * SHA-256 block kernels on the Armv8 SHA2 and x86-64 SHA extensions, over a bare eight-word state: the oracle
+ * vendor wrapper (sha256Hw.c) and the differential test of std/crypto/pure/kernels/shaHw.ms run it. msSha256HwKernel compresses
  * the whole 64-byte blocks of msg into st and returns the bytes it consumed; the caller checks the CPU first
  * (cpuFeatures.h, MS_CPU_SHA256). MS_SHA256_HW_KERNEL is defined where a kernel exists. On x86-64 the kernel is
  * compiled by function target, so the baseline build carries it. The kernels have no secret-dependent branch or index.

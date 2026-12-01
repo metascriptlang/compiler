@@ -4,5 +4,7 @@
 import "./argon2DiffTest";
 import "./blake2bDiffTest";
 import "./legacyHashDiffTest";
+import "./poly1305x64KernelDiffTest";
 import "./ripemd160Native";
 import "./sha3Differential";
+import "./shaHwKernelDiffTest";

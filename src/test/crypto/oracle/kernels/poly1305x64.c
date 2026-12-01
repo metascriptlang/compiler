@@ -2,7 +2,7 @@
  * Poly1305 over three 44/44/42-bit limbs held in 64-bit words, products in unsigned __int128.
  */
 
-#include "runtime/crypto/ciphers/poly1305x64.h"
+#include "src/test/crypto/oracle/kernels/poly1305x64.h"
 
 #ifdef __SIZEOF_INT128__
 
