@@ -184,7 +184,7 @@ function wipeWords(p: Ptr<uint64>, count: int32): void {
 	wipeBytes((p as Ptr<uint8>)[0..count * 8]);
 }
 
-when (amd64) {
+when (amd64 || x86_64) {
 	@include("immintrin.h");
 	@include("cpuid.h");
 
@@ -204,7 +204,6 @@ when (amd64) {
 	extern function zeroall(): void from "_mm256_zeroall";
 	extern function cpuid(leaf: uint32, a: Ptr<uint32>, b: Ptr<uint32>, c: Ptr<uint32>, d: Ptr<uint32>): int32 from "__get_cpuid";
 	extern function cpuidCount(leaf: uint32, sub: uint32, a: Ptr<uint32>, b: Ptr<uint32>, c: Ptr<uint32>, d: Ptr<uint32>): int32 from "__get_cpuid_count";
-	extern function xgetbv(index: uint32): uint64 from "_xgetbv";
 
 	struct V5 {
 		v0: M256;
@@ -216,22 +215,17 @@ when (amd64) {
 
 	const avx2MinBlocks = 32;
 
-	let avx2Cached: int32 = -1;
-
-	function cpuHasAvx2(): boolean {
-		let v = avx2Cached;
-		if (v < 0) {
-			let r: uint32[4] = [0, 0, 0, 0];
-			const p = r as Ptr<uint32>;
-			v = 0;
-			if (cpuid(1, p, p + 1, p + 2, p + 3) != 0 && (r[2] & (1 << 27)) != 0 && (r[2] & (1 << 28)) != 0) {
-				const lo = xgetbv(0) as uint32;
-				if ((lo & 6) == 6 && cpuidCount(7, 0, p, p + 1, p + 2, p + 3) != 0 && (r[1] & (1 << 5)) != 0) v = 1;
-			}
-			avx2Cached = v;
-		}
-		return v != 0;
+	function detectAvx2(): boolean {
+		let regs: uint32[4] = [0, 0, 0, 0];
+		const r = regs as Ptr<uint32>;
+		if (cpuid(1, r, r + 1, r + 2, r + 3) == 0 || (regs[2] & (1 << 27)) == 0 || (regs[2] & (1 << 28)) == 0) return false;
+		let lo: uint32 = 0;
+		let hi: uint32 = 0;
+		@emit(`__asm__ volatile("xgetbv" : "=a"(${lo}), "=d"(${hi}) : "c"(0));`);
+		return (lo & 6) == 6 && cpuidCount(7, 0, r, r + 1, r + 2, r + 3) != 0 && (regs[1] & (1 << 5)) != 0;
 	}
+
+	const avx2Usable: boolean = detectAvx2();
 
 	@inline
 	function sum5(x0: M256, x1: M256, x2: M256, x3: M256, x4: M256): M256 {
@@ -386,7 +380,7 @@ when (amd64) {
 	}
 
 	function polyVecBlocks(ref st: PolyState, m: Readonly<Ptr<uint8>>, blocks: int64): int64 {
-		if (blocks < avx2MinBlocks || !cpuHasAvx2()) return 0;
+		if (blocks < avx2MinBlocks || !avx2Usable) return 0;
 		avx2Blocks(st, m, blocks >> 3);
 		return blocks & ~(7 as int64);
 	}
@@ -611,7 +605,7 @@ when (amd64) {
 
 @inline
 function takeVector(ref st: PolyState, m: Readonly<Ptr<uint8>>, blocks: int64): int64 {
-	when (amd64 || arm64) {
+	when (amd64 || x86_64 || arm64) {
 		return polyVecBlocks(st, m, blocks);
 	} else {
 		return 0;
