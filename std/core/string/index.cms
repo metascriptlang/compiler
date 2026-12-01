@@ -5,6 +5,8 @@
 @include("runtime/core/string.h");
 @compile("runtime/core/string.c");
 
+import "./charTable";
+
 // ===== Operators =====
 // Primitive operators (C runtime)
 @compilerFunc @inline
