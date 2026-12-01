@@ -4,7 +4,7 @@ import { CheckerContext } from "../../checker/context";
 import { invokedMacroSym } from "../../checker/callResolve";
 import { hasModuleFlag } from "../../transform/lowering/moduleTdz";
 import {
-	LoweredHomes, LoweredGuard, LoweredPub, LoweredSnap, LoadedLowered, OpenUnit, UnitProbe,
+	LoweredHomes, LoweredGuard, LoweredPub, LoweredSnap, LoadedLowered, OpenUnit, UnitProbe, claimedIdentityNow,
 	snapMoved, noteMinter, unitOwners, probeStageT, openStageT, stageTPub, stageTStub, writeStageT, encodeLowered, loweredSourceDigest, loweredReadRows,
 } from "./lowered";
 
@@ -175,11 +175,17 @@ export function rwLoad(rw: RwState, modPath: string, ctx: CheckerContext, readNo
 		}
 	}
 	for (const r of probe.refs) {
-		if (rw.reg.unitIds.get(r[0]) != r[1]) {
-			v.reason = "claims from a module that is not loaded";
-			const have = rw.reg.unitIds.get(r[0]);
-			v.detail = `${r[0]} (${r[2]}) wanted ${r[1].substring(0, 8)}, ${have == null ? "not loaded" : "loaded as " + have.substring(0, 8)}, position ${rw.position.get(r[0]) ?? -1} of ${rw.position.get(modPath) ?? -1}`;
-			return v;
+		for (const item of r[1].split("\u001e")) {
+			if (item == "") continue;
+			const cut = item.indexOf("\u0001");
+			if (cut < 0) throw new Error(`internal: lowered unit of ${modPath} has a malformed claim '${item}' of ${r[0]}`);
+			const name = item.substring(0, cut);
+			const now = claimedIdentityNow(rw.reg, name);
+			if (now != item.substring(cut + 1)) {
+				v.reason = "a claimed symbol of an import changed";
+				v.detail = `${name} of ${r[0]} wanted '${item.substring(cut + 1)}', now '${now}'`;
+				return v;
+			}
 		}
 	}
 	const open = openStageT(probe, modPath, ctx, rw.reg);

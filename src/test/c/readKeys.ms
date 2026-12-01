@@ -4,6 +4,8 @@
 // builds small projects with the compiler under test ($MSC, else `./msc`).
 import { execFileResult, cwd, env } from "std/process";
 import { writeFile, ensureDir, removeAll, readFile, readDir } from "std/fs";
+import { createArray, createFunction, createReadonlyView, createRef, createUnion, int32Type, nullType, voidType } from "../../checker/types";
+import { claimedTypeIdentity } from "../../compiler/transam/lowered";
 
 const root = cwd();
 const mscEnv = env.get("MSC");
@@ -167,4 +169,14 @@ console.log(written(), local({ levels: [2, 3, 5] }));
 		const one = build(project(`corpus${name.length}`, [["main.ms", src.value]]), "oracle");
 		assert one.ok, `${name}: ${one.log}`;
 	}
+}
+
+test "a claimed type's identity tells a read-only view from the type it views" {
+	const cells = createRef(createArray(int32Type()));
+	const maybe = createUnion([cells, nullType()]);
+	assert claimedTypeIdentity(createReadonlyView(maybe)) != claimedTypeIdentity(maybe);
+	assert claimedTypeIdentity(createUnion([cells, nullType()])) == claimedTypeIdentity(maybe);
+	const reads = createFunction([createReadonlyView(cells)], ["xs"], voidType());
+	const writes = createFunction([cells], ["xs"], voidType());
+	assert claimedTypeIdentity(reads) != claimedTypeIdentity(writes);
 }
