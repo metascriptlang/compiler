@@ -65,15 +65,16 @@ written by older compilers only, and `gate-ctl` by gates before the records.
   [PACKAGE.md](PACKAGE.md) "Reuse".
 - **A linked image** is stored under `build/` keyed by its objects and link flags
   (`linkStoreKey`, `src/compiler/cache.ms`) and restored when the same tree lost `out/`
-  ("(link restored)"). Another path never hits it, with or without `--trimpath`. Measured on rtx
-  (2026-12-01, `a.ms` + `main.ms` using a std `HashMap`, one fresh global store per mode, second
-  build at another directory): the second build restored 0 project modules and 34 std/support
-  modules without `--trimpath`, 2 and 36 with it, plus 17 native objects in both, and restored the
-  linked image in neither; the same directory rebuilt after losing `out/` restored it in both.
-  The two `link.cache` files differ in the objects hash. With `--trimpath` the restored project
-  objects still name the first build's directory in their debug info and `_dispatch.o`, compiled
-  per build, names its own (`strings -a`); the flag's `-ffile-prefix-map` did not remove them on
-  that host, and why was not traced.
+  ("(link restored)"). Without `--trimpath` another path never hits it: its objects name the
+  directory they were built in. With `--trimpath` (since 53586efd2bb) the project and `_dispatch`
+  objects are byte-equal at two paths and name neither directory, so a second checkout through the
+  same global store restores the linked image. The pin is `src/test/c/trimpathLinkReuse.ms` (Linux
+  only): "under --trimpath the second checkout restores the linked image" asserts the second
+  build prints `restored the linked image from the store`, the next test compares the objects with
+  `cmp` and `grep -F` for the directory, and the control builds without the flag and asserts an
+  object still names its directory. An earlier measurement on rtx (2026-12-01, before the fix) had
+  restored the image in neither mode at another directory. The pin passed on rtx (2026-12-01,
+  candidate of `aa9823b7176`): 3 tests in 26 s.
 
 Measured on installed v0.3.2 (tree `5d2c1980d`, macOS arm64, Apple clang 21, fresh `HOME` and
 local caches): a second root building `console.log(42)` with the first root's global store
@@ -255,6 +256,26 @@ ran no compile-time code, so it never holds the Raiser prelude. A cold store pay
 (`stdTreeStamp`, 118 ms on a hello world, 318 ms on the compiler) on top of the check, where the
 unit's key costs 0.3 ms. Not measured: the language server and extra global imports (read from
 `transam/index.ms` `dbPrelude` and `orchestrator.ms` `checkModuleGraph`), macOS, Windows.
+
+### Why the unit does not hold the Raiser prelude
+
+Measured on rtx Linux, 2026-12-01, candidate of `aa9823b7176` (4 warm runs each, load 8 to 10,
+throwaway scripts, not kept, medians): a build with
+`@comptime` or a `build.ms` module pass checks 56 ms after the engine's `.rms` prelude loads from the
+pack (load 50 ms) and 150 ms with `MSC_NO_PRELUDE_PACK=1` (a fresh check of that prelude); the std unit
+of the build's own `.cms` prelude loads in 235 ms. `msc lsp` with `initialize` and one `didOpen`
+(installed `8c8e59c52`): publish 125 ms with a pack hit, 320 ms on a miss, 740 ms on the first run
+(which writes the pack). A graph build with no compile-time code never reads the pack (hello: pack
+`hit=0`, unit load 260 ms). So a unit holding the `.rms` closure would load in about the unit's
+rate, not the pack's, and the two flows above would be slower than today.
+
+The unit also cannot hold a second closure as written: `applyStdUnit` replays into the process's
+own tables (identifier cache names, item module ids numbered from 0 and compared by
+`moduleItemId`, the Maybe cache, union variants, defaults, hooks, held-beyond, ops, link state,
+dispatch and export registries), and `planStdUnit` plans nothing in a process that already ran a
+graph check (`processFreshness`), which is the state in which the engine builds its prelude. The
+pack holds the engine's world apart (its own `IdentCache`, its own dispatch registry, and capture and
+replay of constructor routines, dispatch and union variants). Not measured: macOS, Windows.
 
 Code: `src/checker/preludePack.ms` (`preludePackKey`, `preludePackStamp`, `writePreludePack`,
 `tryLoadPreludePack`), `src/checker/checkPass.ms` (`buildPreludeUnderDefines`,
