@@ -94,7 +94,7 @@ function parseAttrs(text: string): HashMap<string, string> {
 	return attrs;
 }
 
-const KNOWN_ATTRS = ["expect", "noop", "body-edit", "iface-edit", "modules", "rechecked", "lowered", "rebuilt", "fails", "segments-restored", "segments-evict", "segments-flip-bool", "lowered-loaded", "env", "define", "lowered-mode", "lowered-refused", "analysed-green"];
+const KNOWN_ATTRS = ["expect", "noop", "body-edit", "iface-edit", "modules", "rechecked", "lowered", "rebuilt", "fails", "segments-restored", "segments-evict", "segments-flip-bool", "lowered-loaded", "env", "define", "lowered-mode", "lowered-refused", "analysed-green", "emitted-reused"];
 
 interface IcCase {
 	steps: IcStep[];
@@ -1041,6 +1041,7 @@ function runLoweredCase(name: string, steps: IcStep[], danger: boolean, totals: 
 		env.set("MSC_LOWER_UNITS", `${dir}/units`);
 		env.set("MSC_LOWER_UNITS_MODE", step.attrs.has("lowered-mode") ? step.attrs.get("lowered-mode")! : "rw");
 		env.set("MSC_LOWER_UNITS_LIST", "1");
+		env.set("MSC_LOWER_EMITTED", "1");
 		env.set("MSC_CACHE_DIR", `${dir}/warmCache${k}`);
 		if (watchesAnalysis) {
 			env.set("MSC_LOWER_A", "1");
@@ -1050,6 +1051,7 @@ function runLoweredCase(name: string, steps: IcStep[], danger: boolean, totals: 
 		env.delete("MSC_LOWER_UNITS");
 		env.delete("MSC_LOWER_UNITS_MODE");
 		env.delete("MSC_LOWER_UNITS_LIST");
+		env.delete("MSC_LOWER_EMITTED");
 		env.delete("MSC_LOWER_A");
 		env.delete("MSC_LOWER_A_CEILING");
 		const warmFiles: string[] = [];
@@ -1081,6 +1083,15 @@ function runLoweredCase(name: string, steps: IcStep[], danger: boolean, totals: 
 			else if (succeeded(warm)) reasons.push(`${where}: the build with units passed, declared refused with '${refused}'`);
 			else if (!both(warm).includes(refused)) reasons.push(`${where}: the build with units failed without '${refused}':\n${both(warm)}`);
 			continue;
+		}
+		const expectedReused = step.attrs.get("emitted-reused");
+		if (expectedReused != null) {
+			const reused: string[] = [];
+			for (const line of both(warm).split("\n")) {
+				if (line.startsWith(`emitted unit: reused ${work}/`)) reused.push(line.slice(`emitted unit: reused ${work}/`.length, line.length));
+			}
+			reused.sort();
+			if (reused.join(" ") != expectedReused) reasons.push(`${where}: modules that took their stored C [${reused.join(" ")}], declared [${expectedReused}]; ${lineWith(both(warm), "emitted reuse:")}`);
 		}
 		const expectedGreen = step.attrs.get("analysed-green");
 		if (expectedGreen != null) {
@@ -1122,7 +1133,7 @@ function runLoweredCheck(caseNames: string[], everyCase: boolean): string[] {
 		const c = parseCase(`${CASES}/${name}`);
 		for (const r of runLoweredCase(name, c.steps, false, totals)) reasons.push(`${name.replace(".txt", "")}: ${r}`);
 		let pinned = false;
-		for (const st of c.steps) if (st.attrs.has("lowered-loaded")) pinned = true;
+		for (const st of c.steps) if (st.attrs.has("lowered-loaded") || st.attrs.has("emitted-reused")) pinned = true;
 		if (pinned) for (const r of runLoweredCase(name, c.steps, true, totals)) reasons.push(`${name.replace(".txt", "")} (danger): ${r}`);
 	}
 	console.log(`     ${LOWERED_CHECK}: ${caseNames.length} cases, ${totals.steps} builds, ${totals.loaded} modules loaded, ${totals.transformed} transformed`);

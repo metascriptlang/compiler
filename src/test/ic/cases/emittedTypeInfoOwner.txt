@@ -1,0 +1,29 @@
+Two modules hold values of one class: the type information of the class is emitted by one of them. When that one
+stops using the class the other emits it, so its C changes; the module that shares nothing keeps its stored C.
+#!FILE shape.ms
+export class Shape {
+	n: int32 = 1;
+}
+#!FILE other.ms
+export function other(): int32 {
+	return 5;
+}
+#!FILE a.ms
+import { Shape } from "./shape";
+export const held: Shape[] = [new Shape()];
+#!FILE b.ms
+import { Shape } from "./shape";
+export const heldToo: Shape[] = [new Shape()];
+#!FILE main.ms
+import { held } from "./a";
+import { heldToo } from "./b";
+import { other } from "./other";
+console.log(held.length + heldToo.length + other());
+#!STEP expect: 7
+#!FILE a.ms
+export const held: int32[] = [1];
+#!STEP expect: 7
+#!FILE a.ms
+import { Shape } from "./shape";
+export const held: Shape[] = [new Shape()];
+#!STEP expect: 7

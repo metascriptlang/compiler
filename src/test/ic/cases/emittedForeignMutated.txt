@@ -1,0 +1,26 @@
+A body edit makes a library function write the array it is given, which changes whether the importer copies
+the array before the call, though no signature changes; the module that shares nothing keeps its stored C.
+#!FILE lib.ms
+export function fill(a: int32[]): int32 {
+	return a.length;
+}
+#!FILE other.ms
+export function other(): int32 {
+	return 5;
+}
+#!FILE main.ms
+import { fill } from "./lib";
+import { other } from "./other";
+function run(): int32 {
+	const a: int32[] = [1];
+	const before = a.length;
+	return fill(a) + before + other();
+}
+console.log(run());
+#!STEP expect: 7
+#!FILE lib.ms
+export function fill(a: int32[]): int32 {
+	a.push(2);
+	return a.length;
+}
+#!STEP expect: 8

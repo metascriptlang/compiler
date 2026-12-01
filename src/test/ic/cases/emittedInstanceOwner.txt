@@ -1,0 +1,38 @@
+Two modules use one generic function with one argument: the instance is emitted by one of them. When that
+one stops using it the other takes the instance over, so the other's emitted C changes though its own tree
+and the library's do not.
+#!FILE gen.ms
+export function id<T>(x: T): T {
+	return x;
+}
+#!FILE other.ms
+export function other(): int32 {
+	return 5;
+}
+#!FILE a.ms
+import { id } from "./gen";
+export function fa(): int32 {
+	return id(1);
+}
+#!FILE b.ms
+import { id } from "./gen";
+export function fb(): int32 {
+	return id(2);
+}
+#!FILE main.ms
+import { fa } from "./a";
+import { fb } from "./b";
+import { other } from "./other";
+console.log(fa() + fb() + other());
+#!STEP expect: 8
+#!FILE a.ms
+export function fa(): int32 {
+	return 7;
+}
+#!STEP expect: 14
+#!FILE a.ms
+import { id } from "./gen";
+export function fa(): int32 {
+	return id(1);
+}
+#!STEP expect: 8

@@ -15,7 +15,7 @@ import { NodeFlag, BinaryExprData, CallExprData, NewExprData, ClassDeclData, Dec
 import { forEachChild } from "../ast/visitor";
 import { exportedFunctionOf } from "../checker/decoratorHelpers";
 import { duVariantMark, duVariantsFrom, replayDuVariants, heldNotesFrom, replayHeldNotes } from "../checker/types";
-import { CheckerContext, CheckerError, stdSymbol, mintJournalOpen, mintJournalTake, replayMints, ExportedSymInfo, GcMode, dispatchOverridesFor, dispatchRegistryEntries, dispatchDeclaredEntry, installDispatchReadSink, DispatchRegistry, DispatchReadSink, DispMethodEntry, dispatchRegistryVersion, routineFlagTextMark, routineFlagTextKeysFrom, prewarmRoutineFlagTexts, hasErrors, hasFatalErrors, errorCount, findModuleExports, isGenericFn, isOutsideResolvedStd, isStaticExtensionSym, Severity, ExportRegistry, JsImportEntry } from "../checker/context";
+import { CheckerContext, CheckerError, stdSymbol, mintJournalOpen, mintJournalTake, replayMints, ExportedSymInfo, GcMode, dispatchOverridesFor, dispatchRegistryEntries, dispatchDeclaredEntry, installDispatchReadSink, DispatchRegistry, DispatchReadSink, DispMethodEntry, dispatchRegistryVersion, routineFlagTextMark, routineFlagTextKeysFrom, prewarmRoutineFlagTexts, hasErrors, hasFatalErrors, errorCount, findModuleExports, isGenericFn, isOutsideResolvedStd, isStaticExtensionSym, Severity, ExportRegistry, JsImportEntry, moduleItemPaths } from "../checker/context";
 import { checkModuleGraph, getPreludeContext, setGraphCheckTiming, loadStdGlobalImportModules, loadExtraGlobalImportModules, noteStdGlobalImportModules, CheckSession } from "../checker/orchestrator";
 import { validateTypedAST } from "../checker/validate";
 import { transformProgram, transformProgramHead, transformProgramTail, transformJsUnitBody, transformProgramMiddle, transformProgramFinish, TransformHead } from "../transform/index";
@@ -27,7 +27,7 @@ import { declareProgramActorsJs, resetProgramActorsJs } from "../transform/lower
 import { analyzeProgram, injectPrepared, prepareAnalysis, settleCallbackReaders } from "../analyzer/index";
 import { enterLowerReads, leaveLowerReads, lowerDigest, lowerTreeDigest, lowerReadsOn, lowerOracleOn, lowerRowsOn, producedFactsOf, emitOracleOn, recordEmitOracle, lowerSymKey, beginTurnReads, endTurnReads, recordLowerTurns, noteMacroBodies, recordLowerOracle, recordLowerRead, loweredTreeText, ctorBoundText, lowerReadsOf, lowerReadsBOf, recordProducedReads, checkProducedReads, beginBodyDigests, endBodyDigests, noteBodiesBeforeAnalysis } from "./transam/lowerReads";
 import { loweredAMode, loweredACeilingOn, ACeiling, ceilingLine, LoweredAToWrite, LoweredALate, LATE_FACT_KINDS, writeLoweredAUnits, writeLoweredALate } from "./transam/loweredA";
-import { emittedMode, EmittedToWrite, writeEmittedRecords } from "./transam/emitted";
+import { emittedMode, EmittedToWrite, writeEmittedRecords, emittedProbeOn, emittedReuseOn, buildEmitProbe, probeEmittedRecords, EmittedRecord } from "./transam/emitted";
 import { emitReadsOn } from "../codegen/c/context";
 import { RwState, RwCapture, RwVerdict, rwOpen, unitKeyText, rwPlan, rwProbeAll, rwLoad, rwEncode, rwFlush, rwLine, rwCount, rwSensitive } from "./transam/loweredRw";
 import { moduleFlagMark, moduleFlagsSince, replayModuleFlag } from "../transform/lowering/moduleTdz";
@@ -57,7 +57,7 @@ import { RaiserPrintSink } from "../raiser/marshal";
 import { RaiserValueKind } from "../raiser/value";
 import { factInlineDecls, hcrBoundKey } from "../codegen/c/forward";
 import { CModuleOutput, generatePreparedCModuleOutput, genHcrCoreDispatcher, genHcrImageDispatcher, genProjectDispatcher, prepareCModuleEmission, replayCModuleEmission } from "../codegen/c/index";
-import { isModuleGlobalVar, mangledFunctionName, mangledGlobalName, mangleModuleName, mangleProcName, safeName, setModuleNameRoots, moduleDisplayPath, buildModuleNameRoots, registerModuleNames, overloadAt } from "../codegen/c/names";
+import { isModuleGlobalVar, mangledFunctionName, mangledGlobalName, mangleModuleName, mangleProcName, safeName, setModuleNameRoots, moduleDisplayPath, buildModuleNameRoots, registerModuleNames, registerItemPaths, overloadAt } from "../codegen/c/names";
 import { aliveSetHasDecl, aliveSetHasModule, aliveSetImportsC, createAliveSet, AliveSet, CEmissionFacts, aliveSetFingerprint, factCoreUnit, sealEmissionTrace, TypeInfoKind } from "../codegen/c/context";
 import { checkClaimRows } from "../codegen/c/claimRows";
 import { genTestDispatcher } from "../codegen/c/test";
@@ -5474,6 +5474,7 @@ resetLiftedOps();
 	}
 
 	// Phase C: Codegen + compile each module
+	registerItemPaths(buildModuleNameRoots(), moduleItemPaths());
 	const emissionFacts = new CEmissionFacts();
 	emissionFacts.trimPaths = opts.trimpath;
 	const aliveKey = session.keep ? aliveSetFingerprint(aliveSet) : "";
@@ -5538,6 +5539,39 @@ resetLiftedOps();
 		if (!aliveSetHasModule(aliveSet, p.modPath)) continue;
 		emissionJobs.push({ slot: emissionJobs.length, program: p.program, ctx: p.ctx, modPath: p.modPath, weight: p.program.location.endLine });
 	}
+	const stored = new HashMap<string, EmittedRecord>();
+	const reuseEmits = unitsMode == "rw" && emittedReuseOn();
+	if (emittedKeys.size > 0 && (emittedProbeOn() || reuseEmits)) {
+		const fProbe = flowStart();
+		const probePrograms: Node[] = [];
+		const probePaths: string[] = [];
+		const probeMods: EmittedToWrite[] = [];
+		for (const job of emissionJobs) {
+			const key = emittedKeys.get(job.modPath) ?? "";
+			if (key == "") continue;
+			probePrograms.push(job.program);
+			probePaths.push(job.modPath);
+			const m = new EmittedToWrite();
+			m.modPath = job.modPath;
+			m.key = key;
+			m.rawSource = findModule(graph, job.modPath)!.rawSource;
+			m.program = job.program;
+			probeMods.push(m);
+		}
+		const fIndex = flowStart();
+		const probe = buildEmitProbe(emissionFacts, aliveSet, probePrograms, probePaths, false, opts.isHcr);
+		flowStop("emitted.probe.index", fIndex);
+		const answers = probeEmittedRecords(loweredUnitsDir(), probeMods, probe, loweredConfigText(opts), compilerStamp(), reuseEmits);
+		if (emittedProbeOn()) for (const line of answers.lines) console.log(line);
+		for (const modPath of answers.records.keys()) stored.set(modPath, answers.records.get(modPath)!);
+		if (opts.showTime) {
+			const why: string[] = [];
+			for (const reason of answers.misses.keys()) why.push(`${reason} ${answers.misses.get(reason)}`);
+			for (const modPath of stored.keys()) console.log(`emitted unit: reused ${modPath}`);
+			console.log(`    emitted reuse: ${stored.size} of ${probeMods.length} modules take their stored text${why.length > 0 ? `; refused: ${why.join(", ")}` : ""}`);
+		}
+		flowStop("emitted.probe", fProbe);
+	}
 	const emitStart = performance.now();
 	const emitWidth: int32 = opts.emitJobs < 1 ? emissionJobs.length : opts.emitJobs;
 	const imagePaths: string[] = [];
@@ -5549,7 +5583,7 @@ resetLiftedOps();
 	const reusedEmits = new HashSet<string>();
 	for (const job of emissionJobs) {
 		const memo = session.keep && emissionFacts.hcrCoreUnits.has(job.modPath) ? session.emitMemos.get(job.modPath) : null;
-		if (memo != null && memo.program == job.program && memo.key == emitKey) {
+		if (stored.has(job.modPath) || (memo != null && memo.program == job.program && memo.key == emitKey)) {
 			freshSlots.push(-1);
 			continue;
 		}
@@ -5576,7 +5610,18 @@ resetLiftedOps();
 		}
 		const reused = new ModuleEmissionResult();
 		reused.slot = ei as int32;
-		reused.output = copyModuleOutput(session.emitMemos.get(job.modPath)!.output);
+		const record = stored.get(job.modPath);
+		if (record != null) {
+			reused.output = new CModuleOutput();
+			reused.output.code = record.code;
+			reused.output.modulePath = job.modPath;
+			reused.output.hasDatInit = record.hasDatInit;
+			reused.output.hasInit = record.hasInit;
+			reused.output.hasDeinit = record.hasDeinit;
+			reused.output.immortalizes = record.immortalizes;
+		} else {
+			reused.output = copyModuleOutput(session.emitMemos.get(job.modPath)!.output);
+		}
 		reused.completed = true;
 		emissionResults.push(reused);
 		reusedEmits.add(job.modPath);
@@ -5628,7 +5673,7 @@ resetLiftedOps();
 		for (let ei = 0; ei < emissionJobs.length; ei += 1) {
 			const out = emissionResults[ei].output;
 			const key = emittedKeys.get(emissionJobs[ei].modPath) ?? "";
-			if (key == "" || !emissionResults[ei].completed) continue;
+			if (key == "" || !emissionResults[ei].completed || stored.has(emissionJobs[ei].modPath)) continue;
 			const m = new EmittedToWrite();
 			m.modPath = emissionJobs[ei].modPath;
 			m.key = key;
