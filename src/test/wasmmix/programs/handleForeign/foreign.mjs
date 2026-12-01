@@ -1,0 +1,45 @@
+import { pathToFileURL } from "node:url";
+import { resolve } from "node:path";
+
+const m = await import(pathToFileURL(resolve(process.argv[2])).href);
+
+function attempt(label, call) {
+	try {
+		console.log(`${label}: ok ${String(call())}`);
+	} catch (e) {
+		console.log(`${label}: ${e.name}: ${e.message}`);
+	}
+}
+
+const h = m.make(3);
+const o = h.ptr.object();
+attempt("method", () => o.bump(2));
+attempt("field", () => o.n);
+attempt("field write", () => { o.n = 9; return o.n; });
+attempt("enum field", () => { o.mode = 2; return "set"; });
+attempt("enum field range", () => { o.mode = 7; return "set"; });
+attempt("string and enum", () => o.named("p", 1));
+attempt("wrong type", () => o.bump("x"));
+attempt("range", () => o.bump(2 ** 40));
+attempt("missing", () => o.bump());
+attempt("fraction", () => o.bump(1.5));
+attempt("enum range", () => o.named("p", 9));
+attempt("string type", () => o.named(5, 1));
+attempt("struct", () => o.move({ x: 4, y: 5 }));
+attempt("struct field", () => o.move({ x: "a", y: 5 }));
+attempt("struct missing", () => o.move());
+attempt("unreached write", () => { o.label = "x"; return "set"; });
+attempt("unreached call", () => o.unused());
+attempt("handle", () => m.read(h));
+const g = m.gauge();
+attempt("other class", () => m.read(g));
+g.ptr.release();
+attempt("not a handle", () => m.read({ ptr: { p: 8, t: "Handle<Counter>" } }));
+attempt("proxy as handle", () => m.read(o));
+attempt("after state", () => o.n);
+h.ptr.release();
+attempt("method after release", () => o.bump(1));
+attempt("field after release", () => o.n);
+attempt("write after release", () => { o.n = 1; return "set"; });
+attempt("handle after release", () => m.read(h));
+attempt("release twice", () => h.ptr.release());

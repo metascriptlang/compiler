@@ -1,0 +1,61 @@
+import { Handle } from "std/ffi";
+
+export enum Mode { Idle, Busy, Done }
+
+export struct Point {
+	x: int32;
+	y: int32;
+}
+
+export class Counter {
+	n: int32 = 0;
+	label: string = "c";
+	mode: Mode = Mode.Idle;
+	at: Point = { x: 1, y: 2 };
+
+	bump(by: int32): int32 {
+		this.n += by;
+		return this.n;
+	}
+
+	named(prefix: string, m: Mode): string {
+		return `${prefix}${this.label}=${this.n} ${this.mode as int32} ${m as int32}`;
+	}
+
+	move(to: Point): int32 {
+		this.at = to;
+		return to.x + to.y;
+	}
+
+	unused(): int32 {
+		return 0;
+	}
+}
+
+export class Gauge {
+	level: float64 = 1.5;
+}
+
+@wasm
+export function open(start: int32): Handle<Counter> {
+	const c = new Counter();
+	c.n = start;
+	return Handle.retain(c);
+}
+
+@wasm
+export function make(start: int32): Handle<Counter> {
+	const c = new Counter();
+	c.n = start;
+	return Handle.retain(c);
+}
+
+@wasm
+export function gauge(): Handle<Gauge> {
+	return Handle.retain(new Gauge());
+}
+
+@wasm
+export function read(h: Handle<Counter>): int32 {
+	return h.value().n;
+}
