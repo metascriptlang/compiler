@@ -21,7 +21,6 @@ export extern function add<T>(this s: Set<T>, value: T): void from "#.add(#)";
 export extern function has<T>(this s: Readonly<Set<T>>, value: Readonly<T>): boolean from "#.has(#)";
 export extern function delete<T>(this s: Set<T>, value: Readonly<T>): boolean from "#.delete(#)";
 export extern function clear<T>(this s: Set<T>): void from "#.clear()";
-export extern function forEach<T>(this s: Set<T>, fn: (value: T) => void): void from "#.forEach(#)";
 
 @builtin("IndexableMap")
 export extern class Map<K, V> {
@@ -40,12 +39,6 @@ export extern function keys<K, V>(this m: Map<K, V>): K[] from "Array.from(#.key
 export extern function keys<K, V>(this m: Readonly<Map<K, V>>): Readonly<K>[] from "Array.from(#.keys())";
 export extern function values<K, V>(this m: Map<K, V>): V[] from "Array.from(#.values())";
 export extern function values<K, V>(this m: Readonly<Map<K, V>>): Readonly<V>[] from "Array.from(#.values())";
-export extern function toItems<K, V>(this m: Map<K, V>): K[] from "Array.from(#.keys())";
-export extern function toItems<K, V>(this m: Readonly<Map<K, V>>): Readonly<K>[] from "Array.from(#.keys())";
-export extern function toPairs<K, V>(this m: Map<K, V>): Array<[K, V]> from "Array.from(#.entries())";
-export extern function toPairs<K, V>(this m: Readonly<Map<K, V>>): Array<[Readonly<K>, Readonly<V>]> from "Array.from(#.entries())";
-export extern function forEach<K, V>(this m: Map<K, V>, fn: (value: V, key: K) => void): void from "#.forEach(#)";
-export extern function forEach<K, V>(this m: Readonly<Map<K, V>>, fn: (value: Readonly<V>, key: Readonly<K>) => void): void from "#.forEach(#)";
 
 // HashMap/HashSet promise NO iteration order; native insertion order is a
 // permitted strengthening (STRING-CONTRACT §5). C keeps open addressing.
@@ -66,9 +59,6 @@ export extern function delete<K, V>(this m: HashMap<K, V>, key: Readonly<K>): bo
 export extern function clear<K, V>(this m: HashMap<K, V>): void from "#.clear()";
 export extern function keys<K, V>(this m: HashMap<K, V>): K[] from "Array.from(#.keys())";
 export extern function values<K, V>(this m: HashMap<K, V>): V[] from "Array.from(#.values())";
-export extern function toItems<K, V>(this m: HashMap<K, V>): K[] from "Array.from(#.keys())";
-export extern function toPairs<K, V>(this m: HashMap<K, V>): Array<[K, V]> from "Array.from(#.entries())";
-export extern function forEach<K, V>(this m: HashMap<K, V>, fn: (value: V, key: K) => void): void from "#.forEach(#)";
 
 @builtin("MapFromPairs")
 @compilerFunc
@@ -87,9 +77,119 @@ export extern function add<T>(this s: HashSet<T>, value: T): void from "#.add(#)
 export extern function has<T>(this s: Readonly<HashSet<T>>, value: Readonly<T>): boolean from "#.has(#)";
 export extern function delete<T>(this s: HashSet<T>, value: Readonly<T>): boolean from "#.delete(#)";
 export extern function clear<T>(this s: HashSet<T>): void from "#.clear()";
-export extern function toItems<T>(this s: HashSet<T>): T[] from "Array.from(#.values())";
-export extern function forEach<T>(this s: HashSet<T>, fn: (value: T) => void): void from "#.forEach(#)";
-export extern function toItems<T>(this s: Set<T>): T[] from "Array.from(#.values())";
+
+extern function nativeKeys<K, V>(this m: Map<K, V>): Iterator<K> from "Object.assign(#.keys(), { return: () => ({ done: true, value: undefined }) })";
+extern function nativeKeys<K, V>(this m: Readonly<Map<K, V>>): Iterator<Readonly<K>> from "Object.assign(#.keys(), { return: () => ({ done: true, value: undefined }) })";
+extern function nativeKeys<K, V>(this m: HashMap<K, V>): Iterator<K> from "Object.assign(#.keys(), { return: () => ({ done: true, value: undefined }) })";
+extern function nativeEntries<K, V>(this m: Map<K, V>): Iterator<[K, V]> from "Object.assign(#.entries(), { return: () => ({ done: true, value: undefined }) })";
+extern function nativeEntries<K, V>(this m: Readonly<Map<K, V>>): Iterator<[Readonly<K>, Readonly<V>]> from "Object.assign(#.entries(), { return: () => ({ done: true, value: undefined }) })";
+extern function nativeEntries<K, V>(this m: HashMap<K, V>): Iterator<[K, V]> from "Object.assign(#.entries(), { return: () => ({ done: true, value: undefined }) })";
+extern function nativeValues<T>(this s: Set<T>): Iterator<T> from "Object.assign(#.values(), { return: () => ({ done: true, value: undefined }) })";
+extern function nativeValues<T>(this s: HashSet<T>): Iterator<T> from "Object.assign(#.values(), { return: () => ({ done: true, value: undefined }) })";
+
+export function* toItems<K, V>(this m: Map<K, V>): Iterator<K> {
+	const expectedSize = m.size;
+	for (const key of m.nativeKeys()) {
+		yield key;
+		if (m.size != expectedSize) unreachable("the size of the map changed while iterating over it");
+	}
+}
+
+export function* toPairs<K, V>(this m: Map<K, V>): Iterator<[K, V]> {
+	const expectedSize = m.size;
+	for (const pair of m.nativeEntries()) {
+		yield pair;
+		if (m.size != expectedSize) unreachable("the size of the map changed while iterating over it");
+	}
+}
+
+export function forEach<K, V>(this m: Map<K, V>, fn: (value: V, key: K) => void): void {
+	const expectedSize = m.size;
+	for (const pair of m.nativeEntries()) {
+		fn(pair[1], pair[0]);
+		if (m.size != expectedSize) unreachable("the size of the map changed while iterating over it");
+	}
+}
+
+export function* toItems<K, V>(this m: Readonly<Map<K, V>>): Iterator<Readonly<K>> {
+	const expectedSize = m.size;
+	for (const key of m.nativeKeys()) {
+		yield key;
+		if (m.size != expectedSize) unreachable("the size of the map changed while iterating over it");
+	}
+}
+
+export function* toPairs<K, V>(this m: Readonly<Map<K, V>>): Iterator<[Readonly<K>, Readonly<V>]> {
+	const expectedSize = m.size;
+	for (const pair of m.nativeEntries()) {
+		yield pair;
+		if (m.size != expectedSize) unreachable("the size of the map changed while iterating over it");
+	}
+}
+
+export function forEach<K, V>(this m: Readonly<Map<K, V>>, fn: (value: Readonly<V>, key: Readonly<K>) => void): void {
+	const expectedSize = m.size;
+	for (const pair of m.nativeEntries()) {
+		fn(pair[1], pair[0]);
+		if (m.size != expectedSize) unreachable("the size of the map changed while iterating over it");
+	}
+}
+
+export function* toItems<K, V>(this m: HashMap<K, V>): Iterator<K> {
+	const expectedSize = m.size;
+	for (const key of m.nativeKeys()) {
+		yield key;
+		if (m.size != expectedSize) unreachable("the size of the map changed while iterating over it");
+	}
+}
+
+export function* toPairs<K, V>(this m: HashMap<K, V>): Iterator<[K, V]> {
+	const expectedSize = m.size;
+	for (const pair of m.nativeEntries()) {
+		yield pair;
+		if (m.size != expectedSize) unreachable("the size of the map changed while iterating over it");
+	}
+}
+
+export function forEach<K, V>(this m: HashMap<K, V>, fn: (value: V, key: K) => void): void {
+	const expectedSize = m.size;
+	for (const pair of m.nativeEntries()) {
+		fn(pair[1], pair[0]);
+		if (m.size != expectedSize) unreachable("the size of the map changed while iterating over it");
+	}
+}
+
+export function* toItems<T>(this s: Set<T>): Iterator<T> {
+	const expectedSize = s.size;
+	for (const value of s.nativeValues()) {
+		yield value;
+		if (s.size != expectedSize) unreachable("the size of the set changed while iterating over it");
+	}
+}
+
+export function forEach<T>(this s: Set<T>, fn: (value: T) => void): void {
+	const expectedSize = s.size;
+	for (const value of s.nativeValues()) {
+		fn(value);
+		if (s.size != expectedSize) unreachable("the size of the set changed while iterating over it");
+	}
+}
+
+export function* toItems<T>(this s: HashSet<T>): Iterator<T> {
+	const expectedSize = s.size;
+	for (const value of s.nativeValues()) {
+		yield value;
+		if (s.size != expectedSize) unreachable("the size of the set changed while iterating over it");
+	}
+}
+
+export function forEach<T>(this s: HashSet<T>, fn: (value: T) => void): void {
+	const expectedSize = s.size;
+	for (const value of s.nativeValues()) {
+		fn(value);
+		if (s.size != expectedSize) unreachable("the size of the set changed while iterating over it");
+	}
+}
 
 // ===== BitSet<E> =====
 // Same source as the native prelude: a set of enum members, bit position =
