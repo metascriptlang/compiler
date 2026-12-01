@@ -13,7 +13,7 @@ extern function msMemAlloc0(size: int64): Ptr<void>;
 extern function msMemFree(p: Ptr<void>): void;
 extern function memcpy(to: Ptr<void>, from: Readonly<Ptr<void>>, size: int64): Ptr<void>;
 extern function msIncRef(p: Ptr<void>): void;
-extern function msAtomicIncRef(p: Ptr<void>): void;
+extern function msAtomicIncref(p: Ptr<void>): void;
 extern function msIncrefRo(p: Ptr<void> | null): void;
 extern function msDecrefCyclic(p: Ptr<void> | null): void;
 extern function msDecrefAny(p: Ptr<void> | null): void;
@@ -232,7 +232,7 @@ export function refSplice3(arr: Ptr<msRefArray>, start: int64, deleteCount: int6
 @checks(false)
 @exportName("msAtomicRefArraySplice3")
 export function atomicRefSplice3(arr: Ptr<msRefArray>, start: int64, deleteCount: int64, item: Ptr<void> | null): void {
-	if (item != null) msAtomicIncRef(item);
+	if (item != null) msAtomicIncref(item);
 	splice3Of(arr, start, deleteCount, item, atomic);
 }
 
