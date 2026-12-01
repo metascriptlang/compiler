@@ -14,7 +14,7 @@
 // the runtime read is the one beside it.
 
 import { execFileResult, cwd, exit, env, platform } from "std/process";
-import { removeAll, ensureDir, readFile, writeFile, readDir, exists } from "std/fs";
+import { removeAll, ensureDir, readFile, writeFile, exists } from "std/fs";
 
 const root = cwd();
 const mscEnv = env.get("MSC");
@@ -71,23 +71,21 @@ function listingOf(cell: string, label: string, flag: string, source: string, na
 	return read.ok ? read.value : "";
 }
 
-// The collector and the root registry are std/core/system/drc modules: build a program once, then compile the C unit
-// msc emitted for the named module.
+// The collector, the root registry and the orphan-roots lock are std/core/system/drc modules: emit a program's C
+// once, then compile the unit of the named module.
 function drcUnitListing(cell: string, label: string, unit: string): string {
 	const probe = `${cell}/drcUnits`;
 	if (!exists(`${probe}/main.ms`)) {
 		ensureDir(probe);
 		writeFile(`${probe}/main.ms`, "console.log(1);\n");
-		const built = execFileResult(msc, ["build", "main.ms", "--release"], probe);
+		const built = execFileResult(msc, ["build", "main.ms", "--release", "--emit=c"], probe);
 		if (built.exitCode != 0) {
-			report(`${label}: the drc unit probe did not build: ${built.output}${built.errorOutput}`);
+			report(`${label}: the drc unit probe did not emit: ${built.output}${built.errorOutput}`);
 			return "";
 		}
 	}
-	const cache = `${probe}/out/release/.cache`;
-	for (const entry of readDir(cache)) {
-		if (entry.includes(`_d_drc_d_${unit}_x_cms.`) && entry.endsWith(".c")) return listingOf(cell, label, `-I${cache}`, `${cache}/${entry}`, unit);
-	}
+	const source = `${probe}/out/release/SstdZcoreZsystemZdrcZ${unit}Ocms.c`;
+	if (exists(source)) return listingOf(cell, label, "", source, unit);
 	report(`${label}: no emitted C unit for std/core/system/drc/${unit}`);
 	return "";
 }
@@ -111,10 +109,13 @@ for (const [label, flag] of targets) {
 		const collector = body(drcUnitListing(cell, label, "collect"), "msOrcCollect");
 		if (collector == "") report(`${label}: msOrcCollect not found in the assembly`);
 		else if (atomicIn(collector) != "") report(`${label}: msOrcCollect has an atomic instruction: ${atomicIn(collector)}`);
-		else if (collector.includes(lockCall)) report(`${label}: msOrcCollect takes the orphan-roots lock`);
+		else if (collector.includes(lockCall) || collector.includes("msOrphanRootsAcquire")) report(`${label}: msOrcCollect takes the orphan-roots lock`);
 		const adoption = body(drcUnitListing(cell, label, "registry"), "msRootsAdoptOrphans");
 		if (adoption == "") report(`${label}: msRootsAdoptOrphans not found in the assembly`);
-		else if (!adoption.includes(lockCall)) report(`${label}: msRootsAdoptOrphans lost the lock that hands roots across threads`);
+		else if (!adoption.includes("msOrphanRootsAcquire")) report(`${label}: msRootsAdoptOrphans lost the lock that hands roots across threads`);
+		const acquire = body(drcUnitListing(cell, label, "lock"), "msOrphanRootsAcquire");
+		if (acquire == "") report(`${label}: msOrphanRootsAcquire not found in the assembly`);
+		else if (!acquire.includes(lockCall)) report(`${label}: msOrphanRootsAcquire takes no ${lockCall}`);
 	}
 }
 
