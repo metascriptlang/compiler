@@ -17,7 +17,7 @@ extern function raiseIndex(idx: int64, len: int64): never from "msRaiseIndexErro
 extern function memcpy(to: Ptr<void>, from: Readonly<Ptr<void>>, size: int64): Ptr<void>;
 extern function memmove(to: Ptr<void>, from: Readonly<Ptr<void>>, size: int64): Ptr<void>;
 
-const emptyString: msString = { len: 0, p: null };
+extern const emptyString: msString from "MS_EMPTY_STRING";
 
 @inline
 function slots(p: Ptr<void>): Ptr<msString> {
