@@ -390,6 +390,23 @@ static inline void msMemFree(void* p) {
     free(p);
 }
 
+#ifndef MSOS_BARE
+/* Desktop: drc.h's realloc without its heap. */
+static inline void* msRealloc(void* old, size_t oldSize, size_t newSize) {
+    (void)oldSize;
+    void* p = realloc(old, newSize);
+    if (p == (void*)0 && newSize != 0) msRaiseOutOfMemory();
+    return p;
+}
+
+static inline void* msRealloc0(void* old, size_t oldSize, size_t newSize) {
+    void* p = realloc(old, newSize);
+    if (p != (void*)0 && newSize > oldSize) memset((char*)p + oldSize, 0, newSize - oldSize);
+    if (p == (void*)0 && newSize != 0) msRaiseOutOfMemory();
+    return p;
+}
+#endif
+
 static inline void* msMemCallocAligned(size_t size, size_t align) {
     if (align > 4096 || (align & (align - 1)) != 0) __builtin_trap();
     char* base = (char*)calloc(1, size + align - 1 + sizeof(uint16_t));
