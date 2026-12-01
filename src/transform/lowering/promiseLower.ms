@@ -25,7 +25,7 @@ import { Node, NodeKind, NodeFlag, SourceLocation, CallExprData, MemberExprData,
 import { isAwaitable, awaitedType, unwrapRef, createFunction, typeDisplayName, literalBase } from "../../checker/types";
 import { TransformContext, mintSym } from "../context";
 import { promisePendingAlloc, makeRetFutAlloc, ownedCompletion } from "./asyncBridge";
-import { makeCall, makeNumber, makeNull, inlineInFuture, boxedInFuture, runtimeRef, generatedProcSym, makeTypedIdentResolved, makeValueShareFn, makeLocalDecl, makeReturn, makeBlock, makeFnDecl, generatedFnCount, addGeneratedFn, ownedInFuture, makeFutureDropClosure } from "../util";
+import { makeCall, makeNumber, makeNull, inlineInFuture, boxedInFuture, runtimeRef, generatedProcSym, makeTypedIdentResolved, makeValueShareFn, makeLocalDecl, makeReturn, makeBlock, makeFnDecl, generatedFnCount, addGeneratedFn, ownedInFuture, makeFutureDropClosure, futureRepr } from "../util";
 
 // ===== Type-tag dispatch =====
 
@@ -80,7 +80,8 @@ function futureCatchFnForInner(t: Type | null): string {
 // for an array (falls through to legacy generic msPromiseAll). Struct types use their
 // declared typeName which matches codegen's mangle(getTypeDesc(t)) for simple
 // names — genFutureType emits the matching MS_PROMISE_ALL_FOR instance.
-function promiseAllFnForInner(t: Type | null, raiser: boolean): string {
+function promiseAllFnForInner(raw: Type | null, raiser: boolean): string {
+	const t = futureRepr(raw);
 	if (t != null && (t.kind == TypeKind.Void || t.kind == TypeKind.Null)) return "msPromiseAllFor_msFuture_ptr";
 	const suffix = futureTypedSuffix(t);
 	if (suffix != "") return "msPromiseAllFor_msFuture_" + suffix;
@@ -117,7 +118,7 @@ function lowerPromiseThenCatchFinally(node: Node, builtinKind: BuiltinKind, loc:
 	const receiver = receiverFirst ? cd.arguments[0] : (cd.callee.data as MemberExprData).object;
 	const handlers: Node[] = [];
 	for (let i = receiverFirst ? 1 : 0; i < cd.arguments.length; i += 1) handlers.push(cd.arguments[i]);
-	const innerType = awaitedType(receiver.nodeType);
+	const innerType = futureRepr(awaitedType(receiver.nodeType));
 	const cb = handlers[0];
 	return match (builtinKind) {
 		BuiltinKind.PromiseThen => {

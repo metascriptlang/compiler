@@ -53,7 +53,7 @@ export function isCSwitchableType(t: Type | null): boolean {
 // branch on layout anywhere else. A closure is a two-word value, so it is boxed,
 // and so is a union C holds as a tagged struct: neither a nullable reference nor
 // a union of literals, which C holds as their base type.
-function futureRepr(t: Type | null): Type | null {
+export function futureRepr(t: Type | null): Type | null {
 	const body = distinctBody(t);
 	return body != null ? futureRepr(body) : t;
 }
