@@ -1,10 +1,7 @@
-// The dispatcher and pool C are listed by src/compiler/compile.ms, which knows the target; the C a
-// std port replaces is compiled here, so dropping it needs no compiler that still lists it.
+// Platform-specific @compile (dispatch, pool, selectors) moved to src/compiler/compile.ms
+// — the compiler knows osTarget and picks only the right files.
 when (wasm || emcc) {
 	import "./dispatchWasm";
-}
-when (!bare && !solana && !wasm && !emcc) {
-	@compile("runtime/promise/selectorKqueue.c");
 }
 when (!bare && !solana && !wasm && !emcc) {
 	import "../actor/place";
