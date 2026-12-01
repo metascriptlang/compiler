@@ -2869,7 +2869,8 @@ export function createBrandDistinct(brandKey: string, inner: Type): Type {
 }
 
 export function importedScalarSym(t: Readonly<Type | null>): Readonly<Symbol> | null {
-	if (t == null || t.sym == null || t.sym.symbolKind != SymbolKind.TypeAlias || !t.sym.symFlags.has(SymbolFlag.ImportC) || !isNumeric(t)) return null;
+	if (t == null || t.sym == null || t.sym.symbolKind != SymbolKind.TypeAlias || !t.sym.symFlags.has(SymbolFlag.ImportC)) return null;
+	if (!isNumeric(t) && t.kind != TypeKind.Boolean) return null;
 	return t.sym;
 }
 

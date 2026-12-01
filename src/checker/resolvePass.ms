@@ -3150,13 +3150,8 @@ export function resolveTypeAlias(ctx: CheckerContext, node: Node): void {
 		if (hasFlag(sym, SymbolFlag.Borrow)) distType.typeFlags = distType.typeFlags.incl(TypeFlag.BorrowDot);
 		assignType(sym.symbolType, distType);
 		node.nodeType = sym.symbolType;
-	} else if ((hasGenericAlias ? declaredByAnotherSymbol(resolved, sym) : resolved.sym != null)
-		&& (resolved.kind == TypeKind.Struct || resolved.kind == TypeKind.Enum || resolved.kind == TypeKind.Distinct)) {
-		const wrap = emptyType();
-		wrap.kind = TypeKind.Alias;
-		wrap.typeName = d.aliasName;
-		wrap.typeReturn = resolved;
-		assignType(sym.symbolType, wrap);
+	} else if ((hasGenericAlias ? declaredByAnotherSymbol(resolved, sym) : resolved.sym != null) && isNamedByItsDeclaration(resolved)) {
+		assignType(sym.symbolType, aliasTo(d.aliasName, resolved));
 		node.nodeType = sym.symbolType;
 	} else {
 		assignType(sym.symbolType, resolved);
@@ -3306,8 +3301,8 @@ function resolveVariable(ctx: CheckerContext, node: Node): void {
 	}
 }
 
-// Resolve extern const/let/var type annotation → set symbol type.
-// Reference parity: importc symbols get their type resolved during sem pass.
+// A declared type gets its own Type, as a type alias does, because the type it is declared over is
+// often shared (`boolean`, `Ptr<uint8>`) or names another declaration, whose symbol must stay its own.
 export function resolveExtern(ctx: CheckerContext, node: Node): void {
 	const d = node.data as ExternDeclData;
 	const sym = lookupSymbol(ctx.table, d.externName);
@@ -3317,22 +3312,33 @@ export function resolveExtern(ctx: CheckerContext, node: Node): void {
 	// Resolve type annotation if present
 	if (d.externType != "") {
 		const resolved = resolveAnnotation(d.externType, ctx, node.location.line, node.location.column);
-		if (!isUnresolvedType(resolved)) {
-			if (d.externKind == ExternKind.Type && isNumeric(resolved)) {
-				assignType(sym.symbolType, resolved);
-				node.nodeType = sym.symbolType;
-				return;
-			}
+		if (isUnresolvedType(resolved)) return;
+		if (declaresValue(d.externKind)) {
 			sym.symbolType = resolved;
-			if (!declaresValue(d.externKind)) resolved.sym = sym;
 			node.nodeType = resolved;
+			return;
 		}
+		const namesDeclared = resolved.sym != null && isNamedByItsDeclaration(resolved);
+		assignType(sym.symbolType, namesDeclared ? aliasTo(d.externName, resolved) : resolved);
+		node.nodeType = sym.symbolType;
 	}
 }
 
 // A variable's annotation names the type it holds, a type declared elsewhere, not a type it owns.
 function declaresValue(kind: ExternKind): boolean {
 	return kind == ExternKind.Const || kind == ExternKind.Var || kind == ExternKind.Let;
+}
+
+function isNamedByItsDeclaration(t: Type): boolean {
+	return t.kind == TypeKind.Struct || t.kind == TypeKind.Enum || t.kind == TypeKind.Distinct;
+}
+
+function aliasTo(name: string, body: Type): Type {
+	const wrap = emptyType();
+	wrap.kind = TypeKind.Alias;
+	wrap.typeName = name;
+	wrap.typeReturn = body;
+	return wrap;
 }
 
 function resolveConstructorType(member: Node, sym: Symbol, ctx: CheckerContext): void {

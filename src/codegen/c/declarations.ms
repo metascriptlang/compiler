@@ -5,7 +5,7 @@
 
 import { Node, NodeKind, NodeFlag, ExternKind, FunctionDeclData, EnumDeclData, InterfaceDeclData, ClassDeclData, ExportDeclData, VariableDeclData, DecoratedDeclData, ExternDeclData, ProgramData, PropertyDeclData, ObjectLiteralData, ExprStmtData, MacroInvocationData, NumberLiteralData, StringLiteralData, BooleanLiteralData, ArrayLiteralData, HiddenStdConvData, DeclKind, TypeKind, Type, Symbol, SymbolKind, MethodDeclData } from "../../ast/node";
 import { readonlyDataConstBinding, staticDataConstBinding } from "../../checker/constFold";
-import { hasGenericParams, isIntegerType, isNumeric, classParentOf, storesNothing, fieldTypeView, peelToStructOrUnion, skipModifier } from "../../checker/types";
+import { hasGenericParams, isIntegerType, importedScalarSym, classParentOf, storesNothing, fieldTypeView, peelToStructOrUnion, skipModifier } from "../../checker/types";
 import {
 	CGen, CProc, CSection,
 	createProc, add, addLine, addNewline, sec, nameSetHas, nameSetAdd, readProcStmts, readProcLocals,
@@ -74,7 +74,7 @@ export function genDecl(g: CGen, node: Readonly<Node>, exported: boolean): void 
 function genExternDecl(g: CGen, node: Readonly<Node>): void {
 	const d = node.data as ExternDeclData;
 
-	const isScalar = d.externKind == ExternKind.Type && node.nodeType != null && isNumeric(node.nodeType);
+	const isScalar = d.externKind == ExternKind.Type && importedScalarSym(node.nodeType) != null;
 	if (!isScalar && (d.externKind == ExternKind.Class || d.externKind == ExternKind.Type)) {
 		// Opaque type forward decl for classes/types without @include definition
 		addLine(sec(g, CSection.ForwardDecls), `typedef struct ${d.externName} ${d.externName};`);
