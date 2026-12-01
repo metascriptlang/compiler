@@ -21,7 +21,7 @@ function run(): void {
 }
 run();
 console.log(`end${trailOf()}${other()}`);
-#!STEP expect: end5
+#!STEP expect: end5; emitted-reused:
 #!FILE a.ms
 let trail = "";
 export function trailOf(): string {
@@ -34,4 +34,4 @@ export class Bag<T> {
 function onDestroy<T>(this self: Bag<T>): void {
 	trail = trail + " d";
 }
-#!STEP expect: end d5
+#!STEP expect: end d5; rebuilt; emitted-reused: other.ms

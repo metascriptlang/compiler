@@ -15,14 +15,14 @@ export function other(): int32 {
 import { used } from "./lib";
 import { other } from "./other";
 console.log(used() + other());
-#!STEP expect: 6
+#!STEP expect: 6; emitted-reused:
 #!FILE main.ms
 import { used, spare } from "./lib";
 import { other } from "./other";
 console.log(used() + spare() + other());
-#!STEP expect: 8
+#!STEP expect: 8; emitted-reused: other.ms
 #!FILE main.ms
 import { used, spare } from "./lib";
 import { other } from "./other";
 console.log(used() + spare() + other());
-#!STEP expect: 8
+#!STEP expect: 8; emitted-reused: lib.ms main.ms other.ms

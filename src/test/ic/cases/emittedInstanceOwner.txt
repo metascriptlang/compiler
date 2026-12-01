@@ -24,15 +24,15 @@ import { fa } from "./a";
 import { fb } from "./b";
 import { other } from "./other";
 console.log(fa() + fb() + other());
-#!STEP expect: 8
+#!STEP expect: 8; emitted-reused:
 #!FILE a.ms
 export function fa(): int32 {
 	return 7;
 }
-#!STEP expect: 14
+#!STEP expect: 14; emitted-reused: other.ms
 #!FILE a.ms
 import { id } from "./gen";
 export function fa(): int32 {
 	return id(1);
 }
-#!STEP expect: 8
+#!STEP expect: 8; emitted-reused: a.ms main.ms other.ms

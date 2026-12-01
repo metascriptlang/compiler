@@ -1,26 +1,24 @@
-A body edit makes a library function write the array it is given, which changes whether the importer copies
-the array before the call, though no signature changes; the module that shares nothing keeps its stored C.
+A body edit makes a library function write the struct it is given, which changes how the importer passes
+it, though no signature changes; the module that shares nothing keeps its stored C.
 #!FILE lib.ms
-export function fill(a: int32[]): int32 {
-	return a.length;
+export type P = { x: int32 };
+export function bump(p: P): int32 {
+	return p.x + 1;
 }
 #!FILE other.ms
 export function other(): int32 {
 	return 5;
 }
 #!FILE main.ms
-import { fill } from "./lib";
+import { P, bump } from "./lib";
 import { other } from "./other";
-function run(): int32 {
-	const a: int32[] = [1];
-	const before = a.length;
-	return fill(a) + before + other();
-}
-console.log(run());
-#!STEP expect: 7
+const v: P = { x: 1 };
+console.log(bump(v) + v.x + other());
+#!STEP expect: 8; emitted-reused:
 #!FILE lib.ms
-export function fill(a: int32[]): int32 {
-	a.push(2);
-	return a.length;
+export type P = { x: int32 };
+export function bump(p: P): int32 {
+	p.x = p.x + 1;
+	return p.x;
 }
-#!STEP expect: 8
+#!STEP expect: 9; emitted-reused: other.ms
