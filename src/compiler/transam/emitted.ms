@@ -1,6 +1,7 @@
 import { ensureDir, readFile, exists, readDir } from "std/fs";
 import { hashContent } from "../../utils/contentHash";
 import { escapeP, unescapeP } from "../../checker/rowCodec";
+import { checkedRowPayload } from "../../checker/stdUnit";
 import { LoweredGuard, loweredTextId, loweredSourceDigest, stageTStem, publishUnitFile } from "./lowered";
 import { Node, NodeKind, Symbol, Type, TypeKind, AttachedOp, ProgramData, ExportDeclData, DecoratedDeclData } from "../../ast/node";
 import { ModuleNameRoots, rootedModuleKey } from "../../codegen/c/names";
@@ -134,7 +135,11 @@ export function probeEmitted(dir: string, modPath: string, expected: LoweredGuar
 		rec.reason = "unreadable";
 		return rec;
 	}
-	const text = read.value;
+	const text = checkedRowPayload(read.value);
+	if (text == null) {
+		rec.reason = "payload checksum";
+		return rec;
+	}
 	const want = headerLines(modPath, expected);
 	const which = ["format", "module path", "module source", "config", "compiler", "key"];
 	let at = 0;
@@ -767,8 +772,9 @@ export function probeEmittedRecords(dir: string, mods: EmittedToWrite[], p: Emit
 			for (const name of names) {
 				if (!name.startsWith(prefix) || !name.endsWith(".m")) continue;
 				const text = readFile(`${dir}/${name}`);
-				if (!text.ok) continue;
-				const header = text.value.split("\n");
+				const sealed = text.ok ? checkedRowPayload(text.value) : null;
+				if (sealed == null) continue;
+				const header = sealed.split("\n");
 				if (header.length < 6 || !header[5].startsWith("G\tkey\t")) continue;
 				guard.key = header[5].substring(6);
 				rec = probeEmitted(dir, m.modPath, guard, true);

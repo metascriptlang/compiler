@@ -222,11 +222,11 @@ test "a cut-short record, an altered one and one of another compiler, config, so
 		assert r.reason != "" && r.code == "", `a record cut at ${cut} of ${text.length} was read back`;
 	}
 	writeFile(file, `${text.substring(0, text.length - 2)}~\n`);
-	assert readEmitted(units, modPath, good, tally).reason == "torn", "a record with an altered text was not refused as torn";
+	assert readEmitted(units, modPath, good, tally).reason == "payload checksum", "a record with an altered text was not refused by its payload checksum";
 	writeFile(file, text);
 	assert readEmitted(units, modPath, good, tally).reason == "", "the restored record does not read back";
 
 	assert tally.hits == 2, `${tally.hits} hits counted`;
-	assert (tally.misses.get("torn") ?? 0) >= 3, `torn misses counted: ${tally.misses.get("torn") ?? 0}`;
+	assert (tally.misses.get("payload checksum") ?? 0) >= 5, `payload checksum misses counted: ${tally.misses.get("payload checksum") ?? 0}`;
 	assert tally.misses.get("compiler") == 1 && tally.misses.get("config") == 1 && tally.misses.get("module source") == 1 && tally.misses.get("key") == 1, "the other misses are not each counted once";
 }

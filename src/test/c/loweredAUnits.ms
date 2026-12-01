@@ -219,13 +219,13 @@ test "a stage-A unit that is missing, foreign, cut short or altered is a reason"
 		moved.key = `${guard.key.substring(0, 8)}00${guard.key.substring(10)}`;
 		assert probeLoweredA(`${dir}/units`, modPath, moved).reason == "no unit", "another key finds no unit";
 		writeFile(path, whole.substring(0, whole.length - 40));
-		assert probeLoweredA(`${dir}/units`, modPath, guard).reason == "torn", "a cut file is torn";
+		assert probeLoweredA(`${dir}/units`, modPath, guard).reason == "payload checksum", "a cut file fails its payload checksum";
 		writeFile(path, `${whole.substring(0, whole.length - 3)}zzz`);
-		assert probeLoweredA(`${dir}/units`, modPath, guard).reason == "torn", "an altered file is torn";
+		assert probeLoweredA(`${dir}/units`, modPath, guard).reason == "payload checksum", "an altered file fails its payload checksum";
 		writeFile(path, whole.substring(0, whole.indexOf("\nR\t") + 1));
-		assert probeLoweredA(`${dir}/units`, modPath, guard).reason == "torn", "a file with no body is torn";
+		assert probeLoweredA(`${dir}/units`, modPath, guard).reason == "payload checksum", "a file with no body fails its payload checksum";
 		writeFile(path, "");
-		assert probeLoweredA(`${dir}/units`, modPath, guard).reason == "format", "an empty file is another format";
+		assert probeLoweredA(`${dir}/units`, modPath, guard).reason == "payload checksum", "an empty file fails its payload checksum";
 		found = true;
 	}
 	assert found, "a unit was probed";
