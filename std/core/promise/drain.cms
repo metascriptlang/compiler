@@ -74,7 +74,9 @@ when (!windows && !wasm && !emcc && !bare) {
 	let ledgerLock: Lock;
 	@inline function lockLedger(): void { pthread_mutex_lock(ledgerLock); }
 	@inline function unlockLedger(): void { pthread_mutex_unlock(ledgerLock); }
+}
 
+when (!wasm && !emcc && !bare) {
 	@threadLocal extern let msIsPoolWorker: boolean;
 	@threadLocal extern let msCurrentActor: Ptr<void> | null;
 	extern function msLoopCompletionQueue(): Ptr<void> | null;
