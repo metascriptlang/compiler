@@ -2,6 +2,7 @@
 
 import { parseSource } from "../../parser/statements/validation";
 import "../../parser/statements/core";
+import "../../compiler/meta/decorators";
 import { checkProgram } from "../../checker/checkPass";
 import { hasErrors } from "../../checker/context";
 import { Node, ProgramData } from "../../ast/node";
