@@ -7,6 +7,12 @@ import { compileToC, compileProjectToC, compileProjectToCWithStd } from "../help
 
 const prelude = "extern type CChar: uint8 from \"char\";\nextern type CSize: uint64 from \"size_t\";\nextern struct Node;\n";
 
+function declaredType(c: string, name: string): string {
+	const at = c.indexOf(" " + name + ";");
+	if (at < 0) return "missing " + name;
+	return c.substring(c.lastIndexOf("\n", at) + 1, at).trim();
+}
+
 test "importedScalarSpelling: a variable of an imported scalar is spelled by its C name" {
 	const result = compileToC(prelude + "let cap: CSize = 0;\nlet line: Ptr<CChar> = null as Ptr<CChar>;\nconsole.log(cap);");
 	assert result.ok;
@@ -23,6 +29,28 @@ test "importedScalarSpelling: a pointer to an imported scalar and one to its bas
 	assert result.value.contains("size_t* a__");
 	assert result.value.contains("uint64_t* b__");
 	assert result.value.contains("uint64_t c__");
+}
+
+test "importedScalarSpelling: a sized array of an imported scalar and one of its base are different C types" {
+	for (const lets of ["let a: CSize[4];\nlet b: uint64[4];\n", "let b: uint64[4];\nlet a: CSize[4];\n"]) {
+		const result = compileToC(prelude + lets + "a[1] = 3;\nb[2] = 7;\nconsole.log(a[1], b[2]);");
+		assert result.ok;
+		assert result.value.contains("msSizedArray_size_t_4 a__"), result.value;
+		assert result.value.contains("msSizedArray_uint64_t_4 b__"), result.value;
+	}
+}
+
+test "importedScalarSpelling: a Vec and a tuple of an imported scalar and of its base are different C types" {
+	const result = compileToC(prelude + "function f(): void {\n\tconst a: CSize[] = [3 as CSize];\n\tconst b: uint64[] = [4];\n"
+		+ "\tconst t: [CSize, int32] = [5 as CSize, 6];\n\tconst u: [uint64, int32] = [7, 8];\n\tconsole.log(a[0], b[0], t[0], u[0]);\n}\nf();");
+	assert result.ok;
+	assert result.value.contains("size_tArray* a_"), result.value;
+	assert result.value.contains("uint64_tArray* b_"), result.value;
+	const t = declaredType(result.value, "t_1_");
+	const u = declaredType(result.value, "u_1_");
+	assert t.startsWith("msTuple_") && u.startsWith("msTuple_") && t != u, `${t} ${u}`;
+	assert result.value.contains("size_t _0;"), result.value;
+	assert result.value.contains("uint64_t _0;"), result.value;
 }
 
 test "importedScalarSpelling: a ref parameter passes the address of the imported name" {

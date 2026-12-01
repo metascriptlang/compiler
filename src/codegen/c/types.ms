@@ -815,6 +815,11 @@ export function anonUnionCName(t: Readonly<Type>): string {
 
 export function typeKeyIn(roots: Readonly<ModuleNameRoots>, t: Readonly<Type | null>): string {
 	if (t == null) return "null";
+	const imported = importedScalarName(t);
+	return imported == "" ? kindTypeKeyIn(roots, t) : `${kindTypeKeyIn(roots, t)}=${imported}`;
+}
+
+function kindTypeKeyIn(roots: Readonly<ModuleNameRoots>, t: Readonly<Type>): string {
 	return match (t.kind) {
 		TypeKind.Alias => typeKeyIn(roots, t.typeReturn),
 		TypeKind.Number | TypeKind.Float64 => "float64",
@@ -876,11 +881,11 @@ export function typeKeyIn(roots: Readonly<ModuleNameRoots>, t: Readonly<Type | n
 			key = key + "):" + typeKeyIn(roots, t.typeReturn);
 			return key;
 		},
-		TypeKind.Ref => { return "ref:" + typeKeyIn(roots, t.typeReturn) + importedScalarName(t.typeReturn); },
-		TypeKind.Ptr => { return (isReadonlyView(t) ? "cptr:" : "ptr:") + typeKeyIn(roots, t.typeReturn) + importedScalarName(t.typeReturn); },
+		TypeKind.Ref => { return "ref:" + typeKeyIn(roots, t.typeReturn); },
+		TypeKind.Ptr => { return (isReadonlyView(t) ? "cptr:" : "ptr:") + typeKeyIn(roots, t.typeReturn); },
 		TypeKind.Cursor => { return typeKeyIn(roots, t.typeReturn); },
-		TypeKind.Var => { return "var:" + typeKeyIn(roots, t.typeReturn) + importedScalarName(t.typeReturn); },
-		TypeKind.Borrow => { return "borrow:" + typeKeyIn(roots, t.typeReturn) + importedScalarName(t.typeReturn); },
+		TypeKind.Var => { return "var:" + typeKeyIn(roots, t.typeReturn); },
+		TypeKind.Borrow => { return "borrow:" + typeKeyIn(roots, t.typeReturn); },
 		TypeKind.GenericInstance => {
 			const seen = peelTransparentInstance(t);
 			if (seen != t && seen.kind == TypeKind.Union && seen.typeInst == null) return typeKeyIn(roots, seen);
