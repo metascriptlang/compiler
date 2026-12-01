@@ -2633,7 +2633,7 @@ function compilePlatformRuntime(includePaths: HashSet<string>, allFlags: string,
 			opts.targetOs, opts.projectRoot, resolveRuntimeDir(),
 		);
 	}
-	if (opts.targetOs == "bare") return [];
+	if (opts.targetOs == "bare" || opts.gcMode == "manual") return [];
 
 	let rtFiles = "";
 	if (opts.targetOs == "emcc") {
