@@ -1,13 +1,5 @@
-// Manual memory has no dispatcher (FREESTANDING E01), so no future exists to drain or report at exit; the
-// program's main and runtime/core/system.c still call these three.
+// Manual memory has no dispatcher (FREESTANDING E01), so no future exists whose orphan failure runtime/core/system.c
+// could clear.
 
 @exportName("msClearOrphanFailure")
 function clearOrphanFailure(fut: Ptr<void> | null): void {}
-
-@exportName("msReportOrphanFailures")
-function reportOrphanFailures(): int32 {
-	return 0;
-}
-
-@exportName("msDrainAtExit")
-function drainAtExit(): void {}

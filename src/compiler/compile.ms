@@ -5551,6 +5551,7 @@ resetLiftedOps();
 			opts.appMode == "lib" || opts.appMode == "staticlib",
 			moduleOutputs,
 			dynamicPlan,
+			opts.gcMode == "manual" && opts.targetOs != "solana" && opts.targetOs != "bare",
 		);
 		const emitDir = emitDirOf(opts);
 		const dispPath = `${emitDir}/_dispatch.c`;
@@ -5600,6 +5601,7 @@ resetLiftedOps();
 			opts.appMode == "lib" || opts.appMode == "staticlib",
 			moduleOutputs,
 			dynamicPlan,
+			opts.gcMode == "manual" && opts.targetOs != "solana" && opts.targetOs != "bare",
 		);
 		dispatcherSlot = oSlots.length;
 		pushDispatcherJob(cJobs, oSlots, "_dispatch", dispatcherSource, allFlags, opts);
