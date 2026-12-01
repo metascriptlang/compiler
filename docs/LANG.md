@@ -2345,6 +2345,21 @@ function returns. With `struct Fd { n: int32 }` and a hook that prints `close <n
 `const r = ret()` for `function ret(): Fd { let a: Fd = { n: 2 }; return a; }` prints `close 0` before
 `close 2`, the same lines the reference prints for its twin. Measured on tree 061f3da2c3f8 (C, macOS arm64); not measured on the Raiser.
 
+A temporary a condition makes lives to the end of the scope that holds the statement, not to the end of
+the arm: the condition of an `else if`, and the right operand of `&&` or `||`. With a hook that prints
+`destroy<id>`, an `else if (mk(3).id == 3)` that is taken prints `begin mk3 elif end destroy3`, and two
+conditions in a chain destroy in reverse (`mk1 mk2 two end destroy2 destroy1`). A loop test's temporary
+lives to the next test: each test stores its value over the one before, and the scope around the loop
+destroys the last, so a `while` or `for` test prints `mk1 body1 mk2 destroy1 body2 mk3 destroy2 destroy3 end`.
+The slot of an operand that never ran, and a loop test's slot before the first test, is zero-filled, so a
+struct hook runs on those zeros too (`elif skipped: if end bare0`). A for-of iterable and a `do while`
+test already lived this long. Measured 2026-12-01 on rtx (Linux x86-64): corpus
+`conditionTemporaryLivesToScopeEnd`, `loopTestTemporaryLivesToTheNextTest`, `elseIfSpanSourceLivesToScopeEnd`
+on C, `--danger`, the Raiser and under SAN, and `conditionTemporaryHookRunsOnEmptySlot` on C, `--danger` and
+under SAN; the Raiser runs no hook on the empty slot (inbox card
+`2026-12-01-raiser-runs-no-hook-on-the-empty-slot-of-a-compiler-temporary`). Not measured: macOS, Windows,
+and async or generator bodies beyond one probe.
+
 ### Defer
 
 ```typescript
