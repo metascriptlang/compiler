@@ -2035,6 +2035,10 @@ function ensureHooks(typeName: string, objType: Type, refType: Type, orig: Type,
 		const isPlainValueAggregate = !isClassOrInterface && !importedStruct(objType)
 			&& (objType.kind == TypeKind.Struct || isTaggedUnion(objType) || (lctx.raiserBackend && objType.kind == TypeKind.Union && raiserFlatCellUnion(objType)));
 		if (!isPlainValueAggregate) {
+			if (importedStruct(objType)) {
+				objType.typeFlags = objType.typeFlags.excl(TypeFlag.HasAsgn);
+				orig.typeFlags = orig.typeFlags.excl(TypeFlag.HasAsgn);
+			}
 			nameSetAdd(lctx.trivial, typeId);
 			return;
 		}

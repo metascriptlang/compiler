@@ -31,3 +31,17 @@ test "JS: an extern struct of plain fields still compiles" {
 		console.log(w.a);`);
 	assert js.ok, js.ok ? "" : js.error;
 }
+
+test "C: a pointer to an extern struct with a plain function pointer field is classified without a hook" {
+	const c = emitted(`type DropFn = CFunction<(p: Ptr<void> | null) => void>;
+		extern struct S { drop: DropFn | null; n: int64; }
+		extern function make(): Ptr<S>;
+		function drop(p: Ptr<void> | null): void {}
+		function f(): Ptr<S> {
+			const r = make();
+			r.drop = (drop as Ptr<void>) as DropFn;
+			return r;
+		}
+		console.log(f);`);
+	assert !c.startsWith("error"), c;
+}
