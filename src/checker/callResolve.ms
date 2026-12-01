@@ -20,8 +20,8 @@ import { checkImportCall } from "./importCall";
 import { isImportKeyword } from "../module/loader";
 import { getFlowTypeOfReference, isDefinitelyNonNullAt } from "./flow";
 import { BreakState, breaksBlock, collectNewInits, markInitialized, mergeInitBranches, restoreInitState, saveInitState, unwrittenOutParam } from "./initTracker";
-import { declaringModuleCtx, instantiateClassConstructor, pickBodyCtx, clearCheckerState, declaresUserHook, signatureCtorRoutine } from "./instantiate";
-import { ctorRoutineOf, ctorRoutineFor, ctorFormalTypes, ctorSignaturesOf, requiredCtorArgs } from "./ctorRoutine";
+import { declaringModuleCtx, instantiateClassConstructor, instanceCtorBody, pickBodyCtx, clearCheckerState, declaresUserHook, signatureCtorRoutine } from "./instantiate";
+import { ctorRoutineOf, ctorRoutineFor, ctorFormalTypes, ctorSignaturesOf, requiredCtorArgs, ctorBodiesOf, ctorBodyPosition } from "./ctorRoutine";
 import { bindFromExplicitTypeArgs, explicitTypeArgs, hasExplicitTypeArgs, suppliedTypeArgs, annotatedType, defineGenericParam, operandAt, builtinTypeHead, checkExplicitTypeArgArity, ensureShaped, resolveAnnotation, builtinTypeNamed, thenSignatureOf, thenablePromised } from "./resolvePass";
 import { markConsumedName, symbolConsumeKey } from "./spawnAffinity";
 import { isNodeWireMetaField } from "../raiser/wire";
@@ -79,10 +79,34 @@ function instantiates(instance: Type, generic: Symbol | null, writtenName: strin
 
 // Source 4: a `new` resolves like a call to the constructor, so the arguments bind the class's
 // type parameters. Nothing binds one when no argument mentions it, and then `new` stays refused.
+// A class with several constructor bodies infers from each body the arguments can call, as each
+// candidate of an overloaded generic routine binds its own type arguments; bodies that disagree
+// leave the type arguments to the author.
 function inferClassArgsFromConstructor(ctx: CheckerContext, newNode: Node, classSym: Symbol, paramNames: string[]): Type[] | null {
 	const args = (newNode.data as NewExprData).newArguments;
 	if (args.length == 0 || !hasFlag(classSym, SymbolFlag.HasConstructor)) return null;
-	const formals = ctorFormalTypes(ctorRoutineOf(classSym));
+	const bodies = ctorBodiesOf(classSym);
+	if (bodies.length < 2) return inferClassArgsFromFormals(ctx, args, classSym, paramNames, ctorFormalTypes(ctorRoutineOf(classSym)));
+	let inferred: Type[] | null = null;
+	for (const body of bodies) {
+		const formals = ctorFormalTypes(body);
+		if (formals == null) continue;
+		const rest = formals.length > 0 && formals[formals.length - 1].kind == TypeKind.Varargs;
+		if (args.length < requiredCtorArgs(formals, strongNodes(body.defaultParams)) || (!rest && args.length > formals.length)) continue;
+		const fromBody = inferClassArgsFromFormals(ctx, args, classSym, paramNames, formals);
+		if (fromBody == null) continue;
+		if (inferred == null) {
+			inferred = fromBody;
+			continue;
+		}
+		for (let i = 0; i < inferred.length; i += 1) {
+			if (!sameType(inferred[i], fromBody[i])) return null;
+		}
+	}
+	return inferred;
+}
+
+function inferClassArgsFromFormals(ctx: CheckerContext, args: Node[], classSym: Symbol, paramNames: string[], formals: Unowned<Type>[] | null): Type[] | null {
 	const own = ownTypeParams(classSym, paramNames.map((n: string): string => n.trim()));
 	if (formals == null || own.length != paramNames.length) return null;
 	const candParams: Type[] = [];
@@ -1417,32 +1441,23 @@ export function checkNewExpr(ctx: CheckerContext, node: Node, expected: Type | n
 	if (signatures.length > 0) d.newArguments = writtenArguments(d.newArguments);
 	const pickedSig = signatures.length > 0 ? pickCtorSignature(ctx, node, d.newArguments, classSym!.name, signatureImpl!, signatures, expected) : null;
 	if (signatures.length > 0 && pickedSig == null) return resolvedType != null ? resolvedType : inferredType();
-	const declaredCtor = pickedSig != null ? pickedSig : implCtor;
+	const bodies = hasCtor && signatures.length == 0 ? ctorBodiesOf(classSym) : [];
+	const takesArguments = (ctorFormalTypes(pickedSig != null ? pickedSig : implCtor) ?? []).length > 0;
+	const classBindings = hasCtor && classSym != null && (bodies.length > 1 || takesArguments) ? newClassBindings(ctx, node, classSym, innerType) : null;
+	const inheritedFrom = bodies.length > 1 && classSym != null ? constructorDeclaringClass(classSym) : null;
+	const declaredBodies = inheritedFrom != null && ctorBodiesOf(inheritedFrom).length == bodies.length ? ctorBodiesOf(inheritedFrom) : bodies;
+	const pickedBody = bodies.length > 1 ? pickCtorBody(ctx, node, d.newArguments, classSym!.name, bodies, declaredBodies, classBindings, expected) : -1;
+	if (bodies.length > 1 && pickedBody < 0) return resolvedType != null ? resolvedType : inferredType();
+	const declaredCtor = pickedSig != null ? pickedSig : pickedBody >= 0 ? bodies[pickedBody] : implCtor;
 	let ctorFormals: readonly Unowned<Type>[] | null = null;
 	if (hasCtor && classSym != null) {
 		const rawCtorTypes = ctorFormalTypes(declaredCtor);
 		if (rawCtorTypes != null && rawCtorTypes.length > 0) {
 			ctorFormals = rawCtorTypes;
-			const classGenericDecl = symGenericParams(classSym);
-			if (classGenericDecl != "") {
-				const classGenericNames: string[] = [];
-				const segs = splitTopLevel(classGenericDecl, ",");
-				for (const seg of segs) {
-					const trimmed = seg.trim();
-					const colonAt = findChar(trimmed, ":");
-					classGenericNames.push(colonAt > 0 ? trimmed.slice(0, colonAt).trim() : trimmed);
-				}
-				const classBindings = innerType != null && innerType.kind == TypeKind.GenericInstance
-					&& innerType.typeChildren.length == classGenericNames.length
-					? instanceBindings(ownTypeParams(classSym, classGenericNames), innerType.typeChildren)
-					: bindFromExplicitTypeArgs(node, ownTypeParams(classSym, classGenericNames), ctx);
-				if (classBindings.names.length > 0) {
-					const substituted: Unowned<Type>[] = [];
-					for (const t of rawCtorTypes) {
-						substituted.push(substituteBound(t, classBindings));
-					}
-					ctorFormals = substituted;
-				}
+			if (classBindings != null) {
+				const substituted: Unowned<Type>[] = [];
+				for (const t of rawCtorTypes) substituted.push(substituteBound(t, classBindings));
+				ctorFormals = substituted;
 			}
 		}
 	}
@@ -1471,12 +1486,15 @@ export function checkNewExpr(ctx: CheckerContext, node: Node, expected: Type | n
 		ai = ai + 1;
 	}
 	const ctorOwner = generic.instance != null ? generic.instance : classSym;
-	const ownRoutine = ctorOwner != null ? ctorRoutineFor(ctx, ctorOwner) : null;
+	const ownRoutine = ctorOwner == null ? null
+		: pickedBody < 0 ? ctorRoutineFor(ctx, ctorOwner)
+		: generic.instance == null ? bodies[pickedBody]
+		: instanceCtorBody(ctx, classSym!, generic.instance, bodies[pickedBody], instanceTypeArgs(innerType), node.location);
 	const ctorRoutine = pickedSig != null && ownRoutine == signatureImpl && generic.instance == null ? signatureCtorRoutine(ctx, classSym!, signatureImpl!, pickedSig) : ownRoutine;
 	const typedBy = pickedSig != null ? pickedSig : ctorRoutine;
 	const declaring = hasCtor && ctorOwner != null ? constructorDeclaringClass(ctorOwner) : null;
 	if (hasCtor && ctorOwner != null) refuseHiddenConstructor(ctx, declaring != null ? declaring : ctorOwner, node.location.line, node.location.column);
-	const defaultsFrom = declaring != null ? ctorRoutineOf(declaring) : ownRoutine;
+	const defaultsFrom = pickedBody >= 0 && inheritedFrom != null ? declaredBodies[pickedBody] : declaring != null ? ctorRoutineOf(declaring) : ownRoutine;
 	const ctorDefaults = defaultsFrom == null ? null : pickedSig != null ? defaultsThroughSignature(defaultsFrom, pickedSig) : strongNodes(defaultsFrom.defaultParams);
 	const routineFormals = hasCtor && ctorRoutine != null ? ctorFormalTypes(ctorRoutine) : null;
 	let ctorSpread: SpreadTake = { spread: null, at: -1, taken: false };
@@ -1861,6 +1879,103 @@ function argumentsFit(ctx: CheckerContext, args: Node[], formals: readonly Unown
 // filled; a signature is picked on what the call wrote, and the defaults are filled again after.
 function writtenArguments(args: Node[]): Node[] {
 	return args.some((a: Node): boolean => a.flags.has(NodeFlag.FilledDefault)) ? args.filter((a: Node): boolean => !a.flags.has(NodeFlag.FilledDefault)) : args;
+}
+
+function newClassBindings(ctx: CheckerContext, node: Node, classSym: Symbol, innerType: Type | null): UnifyBindings | null {
+	const classGenericDecl = symGenericParams(classSym);
+	if (classGenericDecl == "") return null;
+	const classGenericNames: string[] = [];
+	for (const seg of splitTopLevel(classGenericDecl, ",")) {
+		const trimmed = seg.trim();
+		const colonAt = findChar(trimmed, ":");
+		classGenericNames.push(colonAt > 0 ? trimmed.slice(0, colonAt).trim() : trimmed);
+	}
+	const bindings = innerType != null && innerType.kind == TypeKind.GenericInstance
+		&& innerType.typeChildren.length == classGenericNames.length
+		? instanceBindings(ownTypeParams(classSym, classGenericNames), innerType.typeChildren)
+		: bindFromExplicitTypeArgs(node, ownTypeParams(classSym, classGenericNames), ctx);
+	return bindings.names.length > 0 ? bindings : null;
+}
+
+function instanceTypeArgs(innerType: Type | null): Unowned<Type>[] {
+	if (innerType == null || innerType.kind != TypeKind.GenericInstance) throw new Error("internal: a generic class instance reached its constructor without type arguments");
+	return innerType.typeChildren;
+}
+
+// `new` and `super` rank a class's constructor bodies as a call ranks the bodies of an overloaded
+// routine: the best score wins and an equal best is ambiguous. The one body whose arity admits the
+// call is picked before any argument is typed, so its parameters type the arguments as a single
+// constructor's do. `declared` holds, body for body, the routines whose defaults the call fills: the
+// bodies themselves, or the ones an inheriting class forwards to.
+function pickCtorBody(ctx: CheckerContext, node: Node, args: Node[], className: string, bodies: Symbol[], declared: Symbol[], bindings: UnifyBindings | null, expected: Type | null): int32 {
+	if (hasSpreadArg(args)) {
+		addError(ctx, "a spread argument cannot call an overloaded constructor", node.location.line, node.location.column);
+		return -1;
+	}
+	const mark = ctx.errors.length;
+	const candidates: Type[] = [];
+	for (let bi = 0; bi < bodies.length; bi += 1) {
+		const raw = ctorFormalTypes(bodies[bi]) ?? [];
+		const formals: Type[] = raw.map((t: Type): Type => bindings != null ? substituteBound(t, bindings) : t);
+		const candidate = createFunction(formals, bodies[bi].symbolType.typeNames.slice(1), voidType());
+		setMinArity(candidate, requiredCtorArgs(formals, strongNodes(declared[bi].defaultParams)));
+		candidates.push(candidate);
+	}
+	let admitted: int32 = -1;
+	let admittedCount = 0;
+	for (let ci = 0; ci < candidates.length; ci += 1) {
+		const formals = candidates[ci].typeChildren;
+		const rest = formals.length > 0 && formals[formals.length - 1].kind == TypeKind.Varargs;
+		if (args.length < getMinArity(candidates[ci]) || (!rest && args.length > formals.length)) continue;
+		admitted = ci;
+		admittedCount += 1;
+	}
+	if (admittedCount == 1) return admitted;
+	const argTypes: Type[] = [];
+	const skipMask: boolean[] = [];
+	for (const arg of args) {
+		skipMask.push(isContextSensitive(arg));
+		argTypes.push(skipMask[skipMask.length - 1] ? null as unknown as Type : checkArgWithExpected(ctx, arg, null as unknown as Type));
+	}
+	const scores: CandidateScore[] = [];
+	let pick: int32 = -1;
+	let ambiguous = false;
+	for (let ci = 0; ci < candidates.length; ci += 1) {
+		const score = trialScore(candidates[ci], args, argTypes, skipMask);
+		scores.push(score);
+		const cmp = score.exactMatches < 0 ? -1 : pick < 0 ? 1 : cmpCandidates(score, scores[pick], candidates[ci], candidates[pick]);
+		if (cmp > 0) {
+			pick = ci;
+			ambiguous = false;
+		} else if (cmp == 0 && !adapterTie(candidates[ci], candidates[pick], argTypes, skipMask) && !restTie(candidates[ci], candidates[pick])) {
+			ambiguous = true;
+		}
+	}
+	if (pick >= 0 && skipMask.includes(true)) {
+		const ranked = rankContextFits(ctx, node, bodies, candidates, scores, args, argTypes, skipMask, expected, false);
+		ambiguous = ranked.tie;
+		if (!ranked.tie) pick = ranked.index;
+	}
+	ctx.errors = ctx.errors.slice(0, mark);
+	for (const arg of args) clearCheckerState(arg);
+	if (ambiguous) {
+		addError(ctx, `Ambiguous call to the overloaded constructor of '${className}'`, node.location.line, node.location.column);
+		return -1;
+	}
+	if (pick >= 0) return pick;
+	let msg = `No matching overload for the constructor of '${className}'\n  Expected one of:`;
+	for (let ci = 0; ci < candidates.length; ci += 1) {
+		msg = `${msg}\n    ${formatCandidateSig("constructor", candidates[ci])}`;
+		const mpos = findFirstMismatch(candidates[ci].typeChildren, argTypes, getMinArity(candidates[ci]));
+		if (mpos >= 0 && mpos < argTypes.length && mpos < candidates[ci].typeChildren.length) {
+			const gotName = argTypes[mpos] != null ? typeAsReadName(argTypes[mpos]) : "<skipped>";
+			msg = `${msg}\n      first mismatch at position ${mpos + 1}: expected '${typeDisplayName(candidates[ci].typeChildren[mpos])}', got '${gotName}'`;
+		} else if (candidates[ci].typeChildren.length != argTypes.length) {
+			msg = `${msg}\n      expected ${candidates[ci].typeChildren.length} argument(s), got ${argTypes.length}`;
+		}
+	}
+	addError(ctx, msg, node.location.line, node.location.column);
+	return -1;
 }
 
 function pickCtorSignature(ctx: CheckerContext, node: Node, args: Node[], className: string, impl: Symbol, sigs: Symbol[], expected: Type | null): Symbol | null {
@@ -2292,6 +2407,7 @@ function checkCallExprInner(ctx: CheckerContext, node: Node, expectedType: Type 
 			&& (d.callee.data as IdentifierData).name == "super"
 			&& d.callee.resolvedSym != null) {
 		let parentSym = d.callee.resolvedSym;
+		const declaredParent = parentSym;
 		const parentInst = superInstance(d.callee.nodeType);
 		let substNames: string[] = [];
 		if (parentInst != null && !hasGenericParams(parentInst)) {
@@ -2301,7 +2417,25 @@ function checkCallExprInner(ctx: CheckerContext, node: Node, expectedType: Type 
 		} else if (parentInst != null) {
 			substNames = splitTopLevel(genericParamNamesOf(symGenericParams(parentSym)), ",").map((n: string): string => n.trim());
 		}
-		const parentCtor = parentSym.symbolKind == SymbolKind.Function ? parentSym : ctorRoutineFor(ctx, parentSym);
+		const parentBodies = declaredParent.symbolKind == SymbolKind.Class ? ctorBodiesOf(declaredParent) : [];
+		let pickedDefaults: Symbol | null = null;
+		let parentCtor: Symbol | null = null;
+		if (parentBodies.length > 1) {
+			const inheritedFrom = constructorDeclaringClass(declaredParent);
+			const declaredBodies = inheritedFrom != null && ctorBodiesOf(inheritedFrom).length == parentBodies.length ? ctorBodiesOf(inheritedFrom) : parentBodies;
+			const parentNames = splitTopLevel(genericParamNamesOf(symGenericParams(declaredParent)), ",").map((n: string): string => n.trim());
+			const bindings = parentInst != null ? instanceBindings(declaredTypeParams(declaredParent, parentNames.length), parentInst.typeChildren) : null;
+			const forwards = ctx.currentFunction != null && hasFlag(ctx.currentFunction, SymbolFlag.InheritsConstructor);
+			const picked = forwards ? ctorBodyPosition(ctx.currentFunction) : pickCtorBody(ctx, node, d.arguments, declaredParent.name, parentBodies, declaredBodies, bindings, null);
+			if (picked < 0 || picked >= parentBodies.length) {
+				node.nodeType = voidType();
+				return voidType();
+			}
+			parentCtor = parentSym != declaredParent ? instanceCtorBody(ctx, declaredParent, parentSym, parentBodies[picked], parentInst!.typeChildren, node.location) : parentBodies[picked];
+			pickedDefaults = inheritedFrom != null ? declaredBodies[picked] : parentCtor;
+		} else {
+			parentCtor = parentSym.symbolKind == SymbolKind.Function ? parentSym : ctorRoutineFor(ctx, parentSym);
+		}
 		if (parentCtor == null) {
 			addError(ctx, `internal: the parent class '${parentSym.name}' has no constructor routine for super()`, node.location.line, node.location.column);
 			return errorType();
@@ -2346,7 +2480,7 @@ function checkCallExprInner(ctx: CheckerContext, node: Node, expectedType: Type 
 		}
 		if (d.arguments.length < fixedCount) {
 			const owner = constructorDeclaringClass(parentSym) ?? parentSym;
-			const defaultsFrom = owner == parentSym ? parentCtor : ctorRoutineOf(owner);
+			const defaultsFrom = pickedDefaults != null ? pickedDefaults : owner == parentSym ? parentCtor : ctorRoutineOf(owner);
 			if (defaultsFrom != null && defaultsFrom.defaultParams.length > 0) {
 				fillDefaults(ctx, d.arguments, strongNodes(defaultsFrom.defaultParams), fixedCount, 0, ctorParamTypes!, defaultsFrom.modulePath, defaultsFrom.symbolType.typeNames.slice(1));
 			}

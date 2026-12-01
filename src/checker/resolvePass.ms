@@ -25,7 +25,7 @@ import { completeStructKey, isCompleteStruct, isCompleteUnion } from "../module/
 import { ITERATOR_HELPER_NEEDS_SOURCE, ITERATOR_HELPER_RETURNS_ITERATOR } from "./iteratorHelperTexts";
 import { getDeclName, staticExtSymOf, fillClass, fillActor, markDeclMethodsExported } from "./collectPass";
 import { isAssignable as isAssignableCheck, isValueStructDecl, sameType } from "./compat";
-import { mintCtorRoutine, mintCtorSignature, isCtorSignature, linkCtorSignatures, ctorRoutineOf, ctorRoutineFor, ctorFormalTypes } from "./ctorRoutine";
+import { mintCtorRoutine, mintCtorBody, isLaterCtorBody, ctorBodiesOf, mintCtorSignature, isCtorSignature, linkCtorSignatures, ctorRoutineOf, ctorRoutineFor, ctorFormalTypes } from "./ctorRoutine";
 import { monoTypeKey } from "../monomorphize/registry";
 import { constantLiteralOf } from "./constFold";
 import { lex } from "../lexer/lexer";
@@ -3361,7 +3361,14 @@ function resolveConstructorType(member: Node, sym: Symbol, ctx: CheckerContext):
 	const defaults = cd.ctorDefaults != null ? cd.ctorDefaults : [];
 	if (member.flags.has(NodeFlag.Abstract)) addError(ctx, "'abstract' modifier can only appear on a class, method, or property declaration", member.location.line, member.location.column);
 	if (!isCtorSignature(member)) {
-		const routine = mintCtorRoutine(ctx, sym, sym.name, sym.symbolType, member.nodeType.typeChildren, member.nodeType.typeNames, member, defaults);
+		const later = isLaterCtorBody(sym, member);
+		if (later && sym.symbolKind != SymbolKind.Class) {
+			addError(ctx, `an actor has one constructor body: '${sym.name}' declares a second`, member.location.line, member.location.column);
+			return;
+		}
+		const routine = later
+			? mintCtorBody(ctx, sym, sym.name, sym.symbolType, member.nodeType.typeChildren, member.nodeType.typeNames, member, defaults)
+			: mintCtorRoutine(ctx, sym, sym.name, sym.symbolType, member.nodeType.typeChildren, member.nodeType.typeNames, member, defaults);
 		if (routineFlagSet(cd.ctorFlags).has(RoutineFlag.Inline)) {
 			setFlag(routine, SymbolFlag.Inline);
 			routine.symbolType.callConv = CallingConvention.CcInline;
@@ -3393,38 +3400,44 @@ function declaresConstructor(body: Node[]): boolean {
 function inheritConstructor(ctx: CheckerContext, node: Node, sym: Symbol, parentSym: Symbol, parentType: Type): void {
 	const d = node.data as ClassDeclData;
 	if (!hasFlag(parentSym, SymbolFlag.HasConstructor) || declaresConstructor(d.classBody)) return;
-	const parentRoutine = ctorRoutineOf(parentSym);
-	if (parentRoutine == null || parentRoutine.symbolType == null) return;
-	const parentCtor = createFunction(ctorFormalTypes(parentRoutine)!, parentRoutine.symbolType.typeNames.slice(1), voidType());
 	const instance = unwrapRef(parentType);
 	const names = instance.kind == TypeKind.GenericInstance
 		? splitTopLevel(genericParamNamesOf(symGenericParams(parentSym)), ",").map((n: string): string => n.trim())
 		: [];
 	const loc = node.location;
-	const params: string[] = [];
-	const paramTypes: Type[] = [];
-	const typeTexts: string[] = [];
-	const args: Node[] = [];
-	const locs: SourceLocation[] = [];
-	for (let i = 0; i < parentCtor.typeChildren.length; i += 1) {
-		const pt = names.length > 0 ? substituteParams(parentCtor.typeChildren[i], declaredTypeParams(parentSym, names.length), instance.typeChildren) : parentCtor.typeChildren[i];
-		const name = i < parentCtor.typeNames.length && parentCtor.typeNames[i] != "" ? parentCtor.typeNames[i] : "p" + i.toString();
-		params.push(name);
-		paramTypes.push(pt);
-		typeTexts.push(typeDisplayName(pt));
-		locs.push(loc);
-		const ref = createNodeAt(NodeKind.Identifier, { name }, loc);
-		args.push(pt.kind == TypeKind.Varargs ? createNodeAt(NodeKind.SpreadExpr, { spreadArg: ref }, loc) : ref);
+	let first = true;
+	for (const parentRoutine of ctorBodiesOf(parentSym)) {
+		if (parentRoutine.symbolType == null) continue;
+		const parentCtor = createFunction(ctorFormalTypes(parentRoutine)!, parentRoutine.symbolType.typeNames.slice(1), voidType());
+		const params: string[] = [];
+		const paramTypes: Type[] = [];
+		const typeTexts: string[] = [];
+		const args: Node[] = [];
+		const locs: SourceLocation[] = [];
+		for (let i = 0; i < parentCtor.typeChildren.length; i += 1) {
+			const pt = names.length > 0 ? substituteParams(parentCtor.typeChildren[i], declaredTypeParams(parentSym, names.length), instance.typeChildren) : parentCtor.typeChildren[i];
+			const name = i < parentCtor.typeNames.length && parentCtor.typeNames[i] != "" ? parentCtor.typeNames[i] : "p" + i.toString();
+			params.push(name);
+			paramTypes.push(pt);
+			typeTexts.push(typeDisplayName(pt));
+			locs.push(loc);
+			const ref = createNodeAt(NodeKind.Identifier, { name }, loc);
+			args.push(pt.kind == TypeKind.Varargs ? createNodeAt(NodeKind.SpreadExpr, { spreadArg: ref }, loc) : ref);
+		}
+		const superCall = createNodeAt(NodeKind.CallExpr, { callee: createNodeAt(NodeKind.Identifier, { name: "super" }, loc), arguments: args, isDirectCall: true, resolvedOverloadIdx: -1 }, loc);
+		const body = createNodeAt(NodeKind.BlockStmt, { statements: [createNodeAt(NodeKind.ExprStmt, { expr: superCall }, loc)] }, loc);
+		const ctorNode = createNodeAt(NodeKind.ConstructorDecl, { ctorParams: params, ctorParamTypes: typeTexts, ctorBody: body, ctorDefaults: [], ctorVisibility: "", ctorParamProps: [], ctorFlags: "" }, loc);
+		ctorNode.nodeType = createFunction(paramTypes, params, voidType());
+		ctorNode.paramLocations = locs;
+		d.classBody.push(ctorNode);
+		setFlag(sym, SymbolFlag.HasConstructor);
+		setFlag(sym, SymbolFlag.InheritsConstructor);
+		const routine = first
+			? mintCtorRoutine(ctx, sym, sym.name, sym.symbolType, paramTypes, params, ctorNode, [])
+			: mintCtorBody(ctx, sym, sym.name, sym.symbolType, paramTypes, params, ctorNode, []);
+		setFlag(routine, SymbolFlag.InheritsConstructor);
+		first = false;
 	}
-	const superCall = createNodeAt(NodeKind.CallExpr, { callee: createNodeAt(NodeKind.Identifier, { name: "super" }, loc), arguments: args, isDirectCall: true, resolvedOverloadIdx: -1 }, loc);
-	const body = createNodeAt(NodeKind.BlockStmt, { statements: [createNodeAt(NodeKind.ExprStmt, { expr: superCall }, loc)] }, loc);
-	const ctorNode = createNodeAt(NodeKind.ConstructorDecl, { ctorParams: params, ctorParamTypes: typeTexts, ctorBody: body, ctorDefaults: [], ctorVisibility: "", ctorParamProps: [], ctorFlags: "" }, loc);
-	ctorNode.nodeType = createFunction(paramTypes, params, voidType());
-	ctorNode.paramLocations = locs;
-	d.classBody.push(ctorNode);
-	setFlag(sym, SymbolFlag.HasConstructor);
-	setFlag(sym, SymbolFlag.InheritsConstructor);
-	setFlag(mintCtorRoutine(ctx, sym, sym.name, sym.symbolType, paramTypes, params, ctorNode, []), SymbolFlag.InheritsConstructor);
 }
 
 // A resolved class names its parent by Symbol; one not resolved yet is declared in

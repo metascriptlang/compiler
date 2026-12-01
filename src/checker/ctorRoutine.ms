@@ -14,12 +14,14 @@ let _capture: CtorRow[] | null = null;
 let _variantDecls = new HashMap<Symbol, Node>();
 let _adoptedImpls = new HashMap<Symbol, Symbol>();
 let _adoptedSignatures = new HashMap<Symbol, Symbol[]>();
+let _adoptedBodies = new HashMap<Symbol, Symbol[]>();
 
 export function resetCtorRoutines(): void {
 	_capture = null;
 	_variantDecls = new HashMap<Symbol, Node>();
 	_adoptedImpls = new HashMap<Symbol, Symbol>();
 	_adoptedSignatures = new HashMap<Symbol, Symbol[]>();
+	_adoptedBodies = new HashMap<Symbol, Symbol[]>();
 }
 
 // An adopted class keeps the constructor routines its earlier collection minted: a module of its import
@@ -29,9 +31,11 @@ export function adoptCtorRoutines(owner: Symbol): void {
 	owner.ctorRoutine = null;
 	_adoptedImpls.delete(owner);
 	_adoptedSignatures.delete(owner);
+	_adoptedBodies.delete(owner);
 	if (impl == null) return;
 	_adoptedImpls.set(owner, impl);
 	_adoptedSignatures.set(owner, ctorSignaturesOf(impl));
+	_adoptedBodies.set(owner, laterCtorBodies(impl));
 }
 
 function takeAdoptedImpl(owner: Symbol): Symbol | null {
@@ -42,6 +46,12 @@ function takeAdoptedImpl(owner: Symbol): Symbol | null {
 
 function takeAdoptedSignature(owner: Symbol): Symbol | null {
 	const held = _adoptedSignatures.get(owner);
+	if (held == null || held.length == 0) return null;
+	return held.shift()!;
+}
+
+function takeAdoptedBody(owner: Symbol): Symbol | null {
+	const held = _adoptedBodies.get(owner);
 	if (held == null || held.length == 0) return null;
 	return held.shift()!;
 }
@@ -136,6 +146,74 @@ export function mintCtorRoutine(ctx: CheckerContext, owner: Symbol, ownerName: s
 	const routine = newCtorRoutine(ctx, owner, ownerName, thisType, userTypes, userNames, declNode, defaults, takeAdoptedImpl(owner));
 	registerCtorRoutine(owner, routine);
 	return routine;
+}
+
+function laterCtorBodies(head: Symbol): Symbol[] {
+	return head.overloads.filter((s: Symbol): boolean => !hasFlag(s, SymbolFlag.OverloadSig));
+}
+
+// A class's constructor bodies in declaration order. The first is the class's routine and each later
+// one joins its overload chain, as the methods of one name chain; `new` and `super` rank them.
+export function ctorBodiesOf(owner: Symbol | null): Symbol[] {
+	const head = ctorRoutineOf(owner);
+	if (head == null) return [];
+	const out: Symbol[] = [head];
+	for (const later of laterCtorBodies(head)) out.push(later);
+	return out;
+}
+
+export function isLaterCtorBody(owner: Symbol, member: Node): boolean {
+	const decl = classDeclNodeOf(owner);
+	if (decl == null) return false;
+	const body = decl.kind == NodeKind.ActorDecl ? (decl.data as ActorDeclData).actorBody : membersOf(decl);
+	for (const raw of body) {
+		const first = raw.kind == NodeKind.DecoratedDecl ? (raw.data as DecoratedDeclData).decoratedNode : raw;
+		if (first.kind == NodeKind.ConstructorDecl && !isCtorSignature(first)) return first != member;
+	}
+	return false;
+}
+
+export function mintCtorBody(ctx: CheckerContext, owner: Symbol, ownerName: string, thisType: Type, userTypes: readonly Unowned<Type>[], userNames: string[], declNode: Node, defaults: Node[]): Symbol {
+	const head = owner.ctorRoutine;
+	if (head == null) throw new Error(`internal: a later constructor body of '${owner.name}' has no first body to join`);
+	const routine = newCtorRoutine(ctx, owner, ownerName, thisType, userTypes, userNames, declNode, defaults, takeAdoptedBody(owner));
+	joinCtorBody(owner, head, routine);
+	return routine;
+}
+
+export function joinCtorBody(owner: Symbol, head: Symbol, routine: Symbol): void {
+	routine.ctorOwner = owner;
+	head.overloads.push(routine);
+	routine.overloadIdx = head.overloads.length;
+}
+
+// Where a constructor body stands among its class's bodies: 0 for the first. A generic instance's
+// body answers for the body it was made from, so one body has one position and one emitted name
+// whichever instance or module instantiates it first.
+export function ctorBodyPosition(routine: Readonly<Symbol | null>): int32 {
+	if (routine == null) return 0;
+	const declared = routine.instantiatedFrom != null ? routine.instantiatedFrom : routine;
+	if (declared.ctorOwner == null) return 0;
+	const head = declared.ctorOwner.ctorRoutine;
+	if (head == null || head == declared) return 0;
+	for (let i = 0; i < head.overloads.length; i += 1) {
+		if (head.overloads[i] == declared) return i + 1;
+	}
+	return 0;
+}
+
+// A constructor routine a call binds that is not its class's first: a signature variant, a later
+// body, or the body a generic instance instantiated after its first. The class does not lead to
+// it, so the call that binds it keeps it.
+export function isSecondaryCtorRoutine(routine: Readonly<Symbol | null>): boolean {
+	return routine != null && routine.ctorOwner != null && routine.ctorOwner.ctorRoutine != routine;
+}
+
+// The number that names a constructor's emitted function beside the first body's: a signature
+// variant's or a later body's, which one class never has both of; -1 for the first body.
+export function ctorNameIndex(routine: Readonly<Symbol | null>): int32 {
+	const variant = ctorVariantIndex(routine);
+	return variant >= 0 ? variant : ctorBodyPosition(routine) - 1;
 }
 
 function remintCtorRoutine(ctx: CheckerContext, routine: Symbol, name: string, symType: Type): Symbol {

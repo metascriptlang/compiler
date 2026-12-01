@@ -13,7 +13,7 @@ import { decideInstanceTypeTests, decideParameterTypeTests, decideSignatureTypeT
 import { instanceIdentityFlags, boxedCountedReference, boxedReferenceRefusal, boundParamName, getAttachedOp, setAttachedOp, isMaybeType, createGenericParam, inferredType, isUnresolvedType, createFunction, createRef, createStruct, isStructType, typeDisplayName, voidType, createEnum, createEnumLiteral, int32Type, createUnifyBindings, unifyType, hasGenericParams, createGenericInstance, isAwaitable, unwrapRef, genericParamsOf, instantiateGenericBody, symGenericParams, isReadonlyView, peelTransparentInstance, classParentOf, runtimeClassSym, genericParamNamesOf, substituteParams, substituteBound, declaredTypeParams, TypeVisitSet, typeVisitAdd, isDeclaredStruct, UnifyBindings, bindParam, bindAt, boundSlot, isBrandDistinct } from "./types";
 import { ensureShaped, refuseHookInferredReturn } from "./resolvePass";
 import { lookupSymbol, makeSymbol, initFnName, addSymbolToScope, globalScope, SymbolFlag, hasFlag, setFlag, openScope, Scope, ScopeKind } from "./symbol";
-import { mintCtorRoutine, mintCtorVariant, resetCtorRoutines, ctorRoutineOf, ctorFormalTypes, signatureRoutine, linkSignatureRoutine } from "./ctorRoutine";
+import { mintCtorRoutine, mintCtorBody, joinCtorBody, ctorBodiesOf, ctorBodyPosition, isCtorSignature, mintCtorVariant, resetCtorRoutines, ctorRoutineOf, ctorFormalTypes, signatureRoutine, linkSignatureRoutine } from "./ctorRoutine";
 import { splitTopLevel } from "../utils/string";
 import { monoRoutineBaseName } from "../monomorphize/registry";
 import { callCheckExpr } from "./checkerCallbacks";
@@ -591,6 +591,7 @@ export function distinctInstances(order: Node[]): Node[] {
 		}
 		if (placed != null) {
 			_placedInstances.set(inst.sym, placed);
+			adoptCtorBodies(placed, node);
 			continue;
 		}
 		_placedInstances.set(inst.sym, inst.sym);
@@ -598,6 +599,31 @@ export function distinctInstances(order: Node[]): Node[] {
 		out.push(node);
 	}
 	return out;
+}
+
+// A constructor body one module's instance instantiated joins the instance that is emitted, so
+// the emitted class carries every body some call picked.
+function adoptCtorBodies(placed: Symbol, duplicate: Node): void {
+	const into = placed.declNode;
+	const generic = placed.instantiatedFrom;
+	if (duplicate.kind != NodeKind.ClassDecl || into == null || into.kind != NodeKind.ClassDecl || into == duplicate) return;
+	if (generic == null || ctorBodiesOf(generic).length < 2) return;
+	for (const member of (duplicate.data as ClassDeclData).classBody) {
+		const routine = member.kind == NodeKind.ConstructorDecl ? member.resolvedSym : null;
+		if (routine == null) continue;
+		let held = false;
+		for (const minted of ctorBodiesOf(placed)) {
+			if (minted.instantiatedFrom == routine.instantiatedFrom) held = true;
+		}
+		if (held) continue;
+		(into.data as ClassDeclData).classBody.push(member);
+		if (placed.ctorRoutine == null) {
+			placed.ctorRoutine = routine;
+			routine.ctorOwner = placed;
+		} else {
+			joinCtorBody(placed, placed.ctorRoutine, routine);
+		}
+	}
 }
 
 // The placement table, handed to emission through its facts.
@@ -1554,8 +1580,11 @@ export function instantiateClassConstructor(classSym: Symbol, paramNames: string
 	const classData = classDeclNode.data as ClassDeclData;
 	const members = membersOf(classDeclNode);
 	let ctorNode: Node | null = null;
+	let ctorBodies = 0;
 	for (const member of members) {
-		if (member.kind == NodeKind.ConstructorDecl) { ctorNode = member; }
+		if (member.kind != NodeKind.ConstructorDecl) continue;
+		ctorNode = member;
+		if (!isCtorSignature(member)) ctorBodies += 1;
 	}
 	const loc = ctorNode != null && ctorNode.location != null ? ctorNode.location : (classDeclNode.location != null ? classDeclNode.location : makeLoc(0, 0));
 	const structBase = unwrapClassStruct(classSym);
@@ -1574,7 +1603,7 @@ export function instantiateClassConstructor(classSym: Symbol, paramNames: string
 	substStruct.sym = instSym;
 	cacheInstance(host.typeInstCache, classSym, instSym, params, dedup.types);
 	const classBody: Node[] = instanceFieldInits(members, params, dedup.types, substStruct, classSym, ctx, loc);
-	if (ctorNode != null) classBody.push(instanceCtorDecl(ctorNode, classSym, instSym, dedup.names, params, dedup.types, mangledClass, createRef(canonical), ctx, loc, newSite));
+	if (ctorNode != null && ctorBodies < 2) classBody.push(instanceCtorDecl(ctorNode, classSym, instSym, dedup.names, params, dedup.types, mangledClass, createRef(canonical), ctx, loc, newSite));
 	// Set classNode.nodeType to the concrete (instantiated) class type so the
 	// methodToFunction transform can pull the right receiver type when lifting
 	// the ctor — without it, `this` falls back to `void*` in the generated
@@ -1591,6 +1620,35 @@ export function instantiateClassConstructor(classSym: Symbol, paramNames: string
 	const instType = createGenericInstance(structBase, dedup.types, classSym.name);
 	instantiateHooksInType(instType, ctx, loc, 0);
 	return instSym;
+}
+
+// A generic class with several constructor bodies instantiates the body a `new` or `super` picked,
+// as a generic routine is instantiated for the call that picks it: a body no call picks is never
+// checked for this instance.
+export function instanceCtorBody(ctx: CheckerContext, classSym: Symbol, instSym: Symbol, body: Symbol, concreteTypes: Unowned<Type>[], newSite: SourceLocation | null): Symbol {
+	for (const minted of ctorBodiesOf(instSym)) {
+		if (minted.instantiatedFrom == body) return minted;
+	}
+	const position = ctorBodyPosition(body);
+	let ctorNode: Node | null = null;
+	let seen = 0;
+	for (const member of classSym.declNode != null ? membersOf(classSym.declNode) : []) {
+		if (member.kind != NodeKind.ConstructorDecl || isCtorSignature(member)) continue;
+		if (seen == position) ctorNode = member;
+		seen += 1;
+	}
+	const classNode = instSym.declNode;
+	if (ctorNode == null || ctorNode.resolvedSym != body || classNode == null || classNode.kind != NodeKind.ClassDecl) {
+		throw new Error(`internal: the constructor body of '${classSym.name}' picked for '${instSym.name}' has no declaration to instantiate`);
+	}
+	const names = splitTopLevel(genericParamNamesOf(symGenericParams(classSym)), ",").map((n: string): string => n.trim());
+	const dedup = deduplicateBindings(names, concreteTypes);
+	const params = declaredTypeParams(classSym, dedup.names.length);
+	const canonical = canonicalInstance(unwrapClassStruct(classSym), concreteTypes, classSym);
+	const loc = ctorNode.location != null ? ctorNode.location : classNode.location;
+	const decl = instanceCtorDecl(ctorNode, classSym, instSym, dedup.names, params, dedup.types, instSym.name, createRef(canonical), ctx, loc, newSite);
+	(classNode.data as ClassDeclData).classBody.push(decl);
+	return decl.resolvedSym!;
 }
 
 // An actor instance is the actor declaration written again with its type arguments in place of its
@@ -1721,7 +1779,9 @@ function instanceCtorDecl(ctorNode: Node, classSym: Symbol, instSym: Symbol, nam
 
 	const host = ctx.instantiatingCtx != null ? ctx.instantiatingCtx : ctx;
 	const bodyCtx = pickBodyCtx(classSym.modulePath, ctx, classSym);
-	const ctorSym = mintCtorRoutine(host, instSym, mangledClass, thisType, resolvedParamTypes, fnParams, ctorDeclNode, fnDefaults);
+	const ctorSym = instSym.ctorRoutine == null
+		? mintCtorRoutine(host, instSym, mangledClass, thisType, resolvedParamTypes, fnParams, ctorDeclNode, fnDefaults)
+		: mintCtorBody(host, instSym, mangledClass, thisType, resolvedParamTypes, fnParams, ctorDeclNode, fnDefaults);
 	ctorSym.state = SymbolState.Checked;
 	ctorSym.instantiatedFrom = ctorNode.resolvedSym;
 	if (ctorNode.resolvedSym != null && hasFlag(ctorNode.resolvedSym, SymbolFlag.InheritsConstructor)) setFlag(ctorSym, SymbolFlag.InheritsConstructor);
