@@ -3,7 +3,7 @@
 // C compiler checks. The base keeps its checker meaning: the imported name and the base interchange.
 
 import { builtinIncludeDir } from "../../utils/path";
-import { compileToC, compileProjectToCWithStd } from "../helpers";
+import { compileToC, compileProjectToC, compileProjectToCWithStd } from "../helpers";
 
 const prelude = "extern type CChar: uint8 from \"char\";\nextern type CSize: uint64 from \"size_t\";\nextern struct Node;\n";
 
@@ -46,6 +46,35 @@ test "importedScalarSpelling: const char and a struct pointer keep their own poi
 test "importedScalarSpelling: the imported name and its base interchange" {
 	const result = compileToC(prelude + "let a: CSize = 3;\nconst b: uint64 = a + 1;\nlet c: CSize = b;\nlet p: Ptr<CChar> = null as Ptr<CChar>;\nconst q: Ptr<uint8> = p;\nconsole.log(c);");
 	assert result.ok;
+}
+
+const atomicBool = "@include(\"stdatomic.h\");\nextern type AtomicBool: boolean from \"_Atomic bool\";\n"
+	+ "extern function atomic_load_bool(ref location: AtomicBool, order: int32): boolean from \"atomic_load_explicit\";\n";
+
+test "importedScalarSpelling: an imported boolean is spelled by its C name as a field, a local and a ref pointee" {
+	const result = compileToC(atomicBool + "class Flag {\n\tdone: AtomicBool = false;\n}\n"
+		+ "function raised(): boolean {\n\tlet local: AtomicBool = true;\n\treturn atomic_load_bool(local, 2);\n}\n"
+		+ "const flag = new Flag();\nconst plain: boolean = atomic_load_bool(flag.done, 2);\nconsole.log(plain, raised());");
+	assert result.ok, result.error;
+	assert result.value.contains("_Atomic bool done;"), result.value;
+	assert result.value.contains("_Atomic bool local"), result.value;
+	assert result.value.contains("atomic_load_explicit((&((*flag__"), result.value;
+	assert result.value.contains("MS_BOOL plain__"), result.value;
+	assert !result.value.contains("typedef struct AtomicBool"), result.value;
+}
+
+test "importedScalarSpelling: an extern type leaves the shared type it is declared over unwritten" {
+	for (const decl of ["type B: boolean", "type V: void", "type P: Ptr<uint8>", "type L: \"lit\"", "enum E: int32", "struct T: int32", "interface I: int32"]) {
+		const c = compileProjectToC([{ entryPath: "/proj/main.ms", entrySource: "extern " + decl + " from \"c_t\";\nconsole.log(1);\n" }], "/proj/main.ms");
+		assert !c.startsWith("ERROR") && !c.contains("internal:"), decl + ": " + c;
+	}
+}
+
+test "importedScalarSpelling: an extern type over a declared struct leaves the struct its own name" {
+	const c = compileProjectToC([{ entryPath: "/proj/main.ms", entrySource: "interface S { a: int32; }\nextern type X: S from \"c_t\";\nfunction made(): S { return { a: 1 }; }\nconsole.log(made().a);\n" }], "/proj/main.ms");
+	assert !c.startsWith("ERROR"), c;
+	assert !c.contains("struct c_t {"), c;
+	assert c.contains("S__"), c;
 }
 
 test "importedScalarSpelling: a char ** parameter takes null or the address of a pointer variable" {
