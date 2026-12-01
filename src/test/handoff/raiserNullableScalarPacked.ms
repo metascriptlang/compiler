@@ -3,6 +3,8 @@ import { newCliOptions } from "../../compiler/options";
 import { RaiserModule, RaiserFunction } from "../../raiser/module";
 import { RaiserOpcode } from "../../raiser/bytecode";
 import { disasmFunc } from "../../raiser/disasm";
+import { NOT_MAYBE } from "../../raiser/layout";
+import { RaiserClassType } from "../../raiser/value";
 import { mkdirExclusive, removeAll, writeFile } from "std/fs";
 import { tmpDir } from "std/os";
 
@@ -73,4 +75,31 @@ test "a number or int32 that may be null is held in its two-word frame block, wi
 		const f = named(run.mod, name);
 		assert boxes(f) == 0, `${name}\n${disasmFunc(f)}`;
 	}
+}
+
+const FIELDS = `class Opt {
+	a: number | null = null;
+	n: int32 | null = null;
+	b: boolean | null = null;
+	s: string | null = null;
+}
+
+const o = new Opt();
+o.a = 0;
+o.b = false;
+console.log(\`\${o.a} \${o.n} \${o.b} \${o.s}\`);
+`;
+
+function classNamed(mod: RaiserModule, name: string): RaiserClassType {
+	for (const f of mod.functions) for (const t of f.classTypes) if (t.name == name) return t;
+	throw new Error(`no class ${name}`);
+}
+
+test "a class field of a scalar T | null holds its value and present byte in the cell, as C lays Maybe, and a nullable string stays a handle" {
+	const run = compiledAndRun(FIELDS);
+	assert run.printed == "0 null false null", run.printed;
+	const t = classNamed(run.mod, "Opt");
+	for (let i = 0; i < 3; i += 1) assert t.placement.maybePresent[i] != NOT_MAYBE, `${t.fields[i]} ${t.placement.maybePresent.join(",")}`;
+	assert t.placement.maybePresent[3] == NOT_MAYBE;
+	assert t.plain == false;
 }
