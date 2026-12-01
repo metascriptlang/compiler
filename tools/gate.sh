@@ -14,8 +14,9 @@ RULES=(
   'hcr|^src/test/(hcr|ic)/|^src/compiler/transam/|^src/compiler/(cache|compile|hcrAbi)\.ms$|^src/transform/native/hcr|^(std|runtime)/|^examples/hcrProbe/'
   'tests|^src/test/(c|js|handoff|fmt|checker3pass|lang|crypto)/|^src/test/helpers\.ms$|^std/crypto/|^runtime/crypto/|^tools/crypto/'
   'crypto|^std/crypto/(pure|tls)/|^runtime/crypto/|^src/test/crypto/'
+  'wasmmix|^src/compiler/wasmBoundary/|^src/test/wasmmix/|^src/compiler/(placement|compile)\.ms$'
   'lsp|^src/compiler/(lsp|transam)/|^src/checker/|^src/test/lsp/|^std/process/|^runtime/process\.h$'
-  "tests,corpus|$EMITS"
+  "tests,corpus,wasmmix|$EMITS"
   "solana|$SOLANA_SDK|$SOLANA_COMPILER"
   'guard|^(std|runtime)/solana/'
   'guard|^src/test/guard/|^src/compiler/meta/|^src/raiser/(hostTable|wire|bigintHost)\.ms$|^std/meta/|^src/checker/bindNames\.ms$'
@@ -26,10 +27,10 @@ RULES=(
   'boundary|^src/compiler/(buildConfig|cache|cc|commands|compile|defines|options|toolchain)\.ms$|^src/compiler/(meta/(hostTable|typeQuery)\.ms$|package/)|^src/raiser/hostTable\.ms$|^src/index\.ms$|^src/test/(nativeBuildBoundary|projectConfigCommands|preludePackKey|packageGitDeps)\.ms$|^src/compiler/build/|^std/build/|^(runtime|vendor)/|^std/(fs|process)/'
 )
 DEFAULT_LANES="build suite"
-ORDER="tools build boundary cache suite lsp hcr tests crypto fmt corpus san tsan guard solana"
+ORDER="tools build boundary cache suite lsp hcr tests crypto wasmmix fmt corpus san tsan guard solana"
 LADDER="build boundary cache suite lsp hcr tests crypto fmt corpus san guard solana"
-PHASES=("build" "tools boundary cache suite tests crypto fmt lsp guard" "hcr" "corpus" "san" "tsan" "solana")
-KNOWN_LANES="boundary cache suite lsp hcr tests crypto fmt corpus san tsan guard solana"
+PHASES=("build" "tools boundary cache suite tests crypto wasmmix fmt lsp guard" "hcr" "corpus" "san" "tsan" "solana")
+KNOWN_LANES="boundary cache suite lsp hcr tests crypto wasmmix fmt corpus san tsan guard solana"
 # The land gate keeps the lanes that are very cheap, very important or often red (the person, 2026-10-30), from 3 days
 # of gate logs to 2026-10-30 (median wall, runs with a new red): cheap lsp 0.5m, tools 1.1m, solana 1.5m, fmt 2.6m;
 # important build 5.9m, suite 3.5m, tests 5.4m (15%); often red guard 5.0m (11%), hcr 5.7m (11%), and corpus 17m
@@ -51,7 +52,7 @@ after another, and compare every red against src/test/known-red.json.
 
   --base <rev>   diff against <rev> (default: main); uncommitted paths count too
   --release      the full ladder, whatever the diff says
-  --lanes a,b    run exactly these lanes: tools build boundary suite lsp hcr tests crypto fmt corpus san tsan guard solana
+  --lanes a,b    run exactly these lanes: tools build boundary suite lsp hcr tests crypto wasmmix fmt corpus san tsan guard solana
   --programs a,b corpus programs the owner picks for corpus and san, beside the ones the change adds or edits; the owner
                  knows what its change reaches, so this replaces the select's emit of every program
   --full        the lanes the diff selects, all of them, corpus and san on every program: the full gate a release
@@ -667,6 +668,9 @@ reds_of() {
     crypto)
       sed -nE 's/^RED +([a-z]+ [^ ]+) .*$/\1/p' "$log"
       [ "$rc" -eq 0 ] || grep -q '^RED ' "$log" || echo "crypto setup" ;;
+    wasmmix)
+      sed -nE 's/^  FAIL (.+)$/\1/p; s/^unit ([^ :]+): *$/\1/p; s/^unit ([^ :]+): Tests .*failed.*$/\1/p; /^wasmmix setup: /p' "$log"
+      [ "$rc" -eq 0 ] || grep -qE '^(  FAIL |unit [^ :]+: *$|unit [^ :]+: Tests .*failed|wasmmix setup: )' "$log" || echo "wasmmix setup: exit $rc with no named failure" ;;
     fmt) sed -nE 's/^(LOSSY|UNSTABLE|NO-FMT|UNREADABLE) (.*\.ms).*$/\2/p' "$log" ;;
   esac | sort -u
 }
@@ -1107,7 +1111,7 @@ FAKE
 # On 2026-10-29..30, 66 of 93 reds were not the slice's and each one cost its owner a re-proof and a new gate; a flake now
 # lands on a slice at most ~7% of the time, while a red the diff causes every time stays the slice's.
 TRIAGE_RUNS=3 TRIAGE_LIMIT=${GATE_TRIAGE_LIMIT:-1200}
-TRIAGE_LANES=" corpus san tsan guard hcr lsp tests suite "
+TRIAGE_LANES=" corpus san tsan guard hcr lsp tests suite wasmmix "
 
 triage_subject() {
   case "$1" in
@@ -1120,7 +1124,8 @@ triage_subject() {
 triage_eligible() {
   local lane=$1 name subj
   while IFS= read -r name; do
-    case "$name" in *"no result"|*"no named failure"*|"timed out"|setup:*|"self-host: "*) continue ;; esac
+    case "$name" in *"no result"|*"no named failure"*|"timed out"|setup:*|"self-host: "*|"wasmmix setup: "*) continue ;; esac
+    [ "$lane" != wasmmix ] || case "$name" in *.ms) continue ;; esac
     subj=$(triage_subject "$lane" "$name")
     [ -n "$subj" ] || continue
     printf '%s\n' "$paths" | grep -F -- "$subj" >/dev/null && continue
@@ -2153,7 +2158,7 @@ lane_cmd() {
 }
 
 GRAPH_RUN="$(date +%s).$$"
-GRAPH_LANES="boundary build cache corpus crypto fmt guard hcr lsp san solana suite tests tools tsan"
+GRAPH_LANES="boundary build cache corpus crypto fmt guard hcr lsp san solana suite tests tools tsan wasmmix"
 GRAPH_LANES_WINDOWS="boundary build cache crypto guard suite tests"
 graph_lanes_default() {
   [ "$3" -eq 0 ] || return 0
@@ -2263,7 +2268,7 @@ graph_lane_self_test() (
   got="$(test_node src/index.ms) $(test_node src/test/helpers.ms --tests-in-dir) $(test_node src/test/js/index.ms --tests-in-dir) $(test_node src/test/c/index.ms --tests-in-dir --tests-shard=2/3)"
   [ "$got" = "suite tests.helpers tests.js tests.c2" ] || { printf 'FAIL graph lanes: the node of a test job: %s\n' "$got"; bad=1; }
   got="$(graph_lanes_default Linux 0 0)|$(graph_lanes_default Darwin 0 0)|$(graph_lanes_default MINGW64_NT-10.0 0 0)|$(graph_lanes_default Linux 1 0)|$(graph_lanes_default Linux 0 1)|$(graph_lanes_default Darwin 1 1)"
-  [ "$got" = "$GRAPH_LANES|boundary build cache corpus crypto fmt guard hcr lsp san solana suite tests tools|boundary build cache crypto guard suite tests|$GRAPH_LANES||" ] || { printf 'FAIL graph lanes: the default by platform and mode: %s\n' "$got"; bad=1; }
+  [ "$got" = "$GRAPH_LANES|boundary build cache corpus crypto fmt guard hcr lsp san solana suite tests tools wasmmix|boundary build cache crypto guard suite tests|$GRAPH_LANES||" ] || { printf 'FAIL graph lanes: the default by platform and mode: %s\n' "$got"; bad=1; }
   OUT=$d
   printf 'tools\ttools/gate.sh\ntools\ttools/gate.ms\nbuild\ttools/release.sh\ntools\ttools/wt.sh\ntools\ttools/managedToolchain/archiveTest.ms\ntools\ttools/managedToolchain/archiveBatchContractTest.ms\ntools\ttools/gone.sh\ntools\tsrc/test/js/declarationBundlers/run.mjs\n' >"$d/why"
   got=$(tools_nodes | tr '\n' ' ')
@@ -2361,38 +2366,41 @@ reread_share_self_test() (
 self_test() {
   local bad=0 cases got want log
   cases=$(cat <<'CASES'
-src/checker/checkPass.ms|build corpus fmt lsp solana suite tests
-src/checker/bindNames.ms|build corpus fmt guard lsp solana suite tests
-src/parser/parser.ms|build corpus fmt suite tests
-src/lexer/lexer.ms|build corpus fmt suite tests
-std/meta/node.ms|build corpus fmt guard hcr solana suite tests
-std/fs/index.ms|boundary build corpus fmt hcr suite tests
-vendor/miniz/miniz.c|boundary build corpus suite tests
-src/module/loader.ms|build corpus fmt suite tests
-src/monomorphize/index.ms|build corpus fmt solana suite tests
-src/utils/path.ms|build corpus fmt suite tests
-src/index.ms|boundary build corpus fmt suite tests
-src/analyzer/inject.ms|build corpus fmt guard san suite tests
-runtime/drc.h|boundary build corpus guard hcr san suite tests
-runtime/promise/future.h|boundary build corpus guard hcr san suite tests
-runtime/actor/actor.h|boundary build corpus guard hcr san suite tests
-runtime/hcr.c|boundary build corpus hcr suite tests
-src/codegen/c/expressions.ms|build corpus fmt solana suite tests
-src/transform/lowering/deferLower.ms|build corpus fmt guard san suite tests
-src/compiler/cc.ms|boundary build cache corpus fmt solana suite tests
-src/compiler/compile.ms|boundary build cache corpus fmt hcr solana suite tests
-src/compiler/meta/comptime.ms|build corpus fmt guard solana suite tests
+src/checker/checkPass.ms|build corpus fmt lsp solana suite tests wasmmix
+src/checker/bindNames.ms|build corpus fmt guard lsp solana suite tests wasmmix
+src/parser/parser.ms|build corpus fmt suite tests wasmmix
+src/lexer/lexer.ms|build corpus fmt suite tests wasmmix
+std/meta/node.ms|build corpus fmt guard hcr solana suite tests wasmmix
+std/fs/index.ms|boundary build corpus fmt hcr suite tests wasmmix
+vendor/miniz/miniz.c|boundary build corpus suite tests wasmmix
+src/module/loader.ms|build corpus fmt suite tests wasmmix
+src/monomorphize/index.ms|build corpus fmt solana suite tests wasmmix
+src/utils/path.ms|build corpus fmt suite tests wasmmix
+src/index.ms|boundary build corpus fmt suite tests wasmmix
+src/analyzer/inject.ms|build corpus fmt guard san suite tests wasmmix
+runtime/drc.h|boundary build corpus guard hcr san suite tests wasmmix
+runtime/promise/future.h|boundary build corpus guard hcr san suite tests wasmmix
+runtime/actor/actor.h|boundary build corpus guard hcr san suite tests wasmmix
+runtime/hcr.c|boundary build corpus hcr suite tests wasmmix
+src/codegen/c/expressions.ms|build corpus fmt solana suite tests wasmmix
+src/transform/lowering/deferLower.ms|build corpus fmt guard san suite tests wasmmix
+src/compiler/cc.ms|boundary build cache corpus fmt solana suite tests wasmmix
+src/compiler/compile.ms|boundary build cache corpus fmt hcr solana suite tests wasmmix
+src/compiler/meta/comptime.ms|build corpus fmt guard solana suite tests wasmmix
 src/compiler/lsp/server.ms|build fmt lsp suite
 src/compiler/transam/query.ms|build fmt hcr lsp suite
 src/test/lsp/run.ms|build fmt lsp suite
-std/process/child.cms|boundary build corpus hcr lsp suite tests
-runtime/process.h|boundary build corpus hcr lsp suite tests
+src/compiler/wasmBoundary/jsSide.ms|build fmt suite wasmmix
+src/test/wasmmix/run.ms|build fmt suite wasmmix
+src/test/wasmmix/programs/scalars/main.ms|build fmt suite wasmmix
+std/process/child.cms|boundary build corpus hcr lsp suite tests wasmmix
+runtime/process.h|boundary build corpus hcr lsp suite tests wasmmix
 src/compiler/package/install.ms|boundary build fmt suite
-src/compiler/meta/hostTable.ms|boundary build corpus fmt guard solana suite tests
-src/raiser/hostTable.ms|boundary build corpus fmt guard solana suite tests
+src/compiler/meta/hostTable.ms|boundary build corpus fmt guard solana suite tests wasmmix
+src/raiser/hostTable.ms|boundary build corpus fmt guard solana suite tests wasmmix
 src/test/nativeBuildBoundary.ms|boundary build fmt suite
 src/test/cache/run.ms|build cache fmt suite
-src/compiler/cache.ms|boundary build cache corpus fmt hcr suite tests
+src/compiler/cache.ms|boundary build cache corpus fmt hcr suite tests wasmmix
 src/compiler/fmt/printer.ms|build fmt suite
 src/test/c/json.ms|build fmt suite tests
 src/test/helpers.ms|build fmt suite tests
@@ -2420,16 +2428,16 @@ examples/anchorBench/helloworld/program.ms|build solana suite
 examples/anchorBench/vault/program.ms|build solana suite
 src/test/c/solanaVaultHost.ms|build fmt solana suite tests
 src/test/guard/solanaCpiFrame.ms|build fmt guard suite
-src/codegen/js/expressions.ms|build corpus fmt suite tests
-std/crypto/sha256.ms|build corpus fmt hcr solana suite tests
-std/crypto/pure/sha512.ms|build corpus crypto fmt hcr solana suite tests
+src/codegen/js/expressions.ms|build corpus fmt suite tests wasmmix
+std/crypto/sha256.ms|build corpus fmt hcr solana suite tests wasmmix
+std/crypto/pure/sha512.ms|build corpus crypto fmt hcr solana suite tests wasmmix
 src/test/crypto/suite.sh|build crypto suite tests
-runtime/manual.h|boundary build corpus guard hcr san solana suite tests
-runtime/solana/host.c|boundary build corpus guard hcr solana suite tests
-std/solana/core.ms|build corpus fmt guard hcr solana suite tests
-std/solana/test.ms|build corpus fmt guard hcr solana suite tests
-runtime/solana/solana.h|boundary build corpus guard hcr solana suite tests
-runtime/freestanding/musl/pow.c|boundary build corpus hcr solana suite tests
+runtime/manual.h|boundary build corpus guard hcr san solana suite tests wasmmix
+runtime/solana/host.c|boundary build corpus guard hcr solana suite tests wasmmix
+std/solana/core.ms|build corpus fmt guard hcr solana suite tests wasmmix
+std/solana/test.ms|build corpus fmt guard hcr solana suite tests wasmmix
+runtime/solana/solana.h|boundary build corpus guard hcr solana suite tests wasmmix
+runtime/freestanding/musl/pow.c|boundary build corpus hcr solana suite tests wasmmix
 docs/TESTING.md|
 src/test/known-red.json|
 CASES
@@ -2528,6 +2536,17 @@ CASES
   printf '%s\n' 'suite: /x/msc is outside /y, so it would test its own std/, not this tree'"'"'s' >"$log"
   got=$(reds_of crypto "$log" 2)
   [ "$got" = "crypto setup" ] || { printf 'FAIL reds crypto setup: want "crypto setup", got "%s"\n' "$got"; bad=1; }
+  printf '%s\n' 'unit src/compiler/wasmBoundary/jsSideTest.ms: Tests  1 failed | 5 passed (6)' 'unit src/test/wasmmix/spec.ms: Tests  4 passed (4)' \
+    'unit src/test/js/wasmRefusals.ms: ' '  PASS scalars' '  FAIL handleForeign' '    [mixed] stdout differs' 'wasmmix: 122/124 pass' >"$log"
+  got=$(reds_of wasmmix "$log" 1 | paste -sd'|' -)
+  want="handleForeign|src/compiler/wasmBoundary/jsSideTest.ms|src/test/js/wasmRefusals.ms"
+  [ "$got" = "$want" ] || { printf 'FAIL reds wasmmix: want "%s", got "%s"\n' "$want" "$got"; bad=1; }
+  printf '%s\n' 'wasmmix setup: emsdk not found at ~/projects/emsdk' >"$log"
+  got=$(reds_of wasmmix "$log" 2)
+  [ "$got" = "wasmmix setup: emsdk not found at ~/projects/emsdk" ] || { printf 'FAIL reds wasmmix setup: got "%s"\n' "$got"; bad=1; }
+  printf '%s\n' 'nothing named' >"$log"
+  got=$(reds_of wasmmix "$log" 1)
+  [ "$got" = "wasmmix setup: exit 1 with no named failure" ] || { printf 'FAIL reds wasmmix unnamed: got "%s"\n' "$got"; bad=1; }
   rm -f "$log"
   got=$(printf 'key\t%s\tsrc/test/corpus/programs/%s\n' o1 100-file.ms o2 200-dir o3 630-escapes.ms o4 802-nested o5 803-up o6 804-dirty \
     | cat - <(printf 'ref\t\tsrc/test/corpus/programs/%s\n' '630-escapes.ms:"../../../' '802-nested/app/direct.ms:"../' '802-nested/main.ms:"./' '803-up/main.ms:"../') \
@@ -2986,6 +3005,13 @@ run_crypto_lane() {
   MSC="$CAND" bash src/test/crypto/suite.sh $([ "$release" -eq 1 ] && echo --slow)
 }
 
+# the wasm boundary's units and programs (tools/gate/wasmmixLane.sh): the 124 programs alone take about 16 min on rtx (2026-12-01), so only
+# --with wasmmix, --full or a path hint the owner follows runs them
+run_wasmmix_lane() {
+  [ -f tools/gate/wasmmixLane.sh ] || { printf 'wasmmix setup: tools/gate/wasmmixLane.sh is missing\n'; return 2; }
+  MSC="$CAND" bash tools/gate/wasmmixLane.sh
+}
+
 part_of() { printf '%s/%s.%s.part' "$OUT" "$1" "$(printf '%s' "$2" | tr '/.' '__')"; }
 
 run_test_lane() {
@@ -3064,6 +3090,7 @@ totals_of() {
         /^[0-9]+ pass · [0-9]+ fail/ { p = $1; f = $4 }
         END { if (p != "") printf "%d/%d", p, p + f }' ;;
     crypto) sed -n 's/^suite: .* cells green, \([0-9]*\)\/\([0-9]*\) tests passed$/\1\/\2/p' "$log" | tail -1 ;;
+    wasmmix) sed -n 's/^wasmmix: \([0-9]*\)\/\([0-9]*\) pass$/\1\/\2/p' "$log" | tail -1 ;;
     suite|tests)
       sed $'s/\x1b\\[[0-9;]*m//g' "$log" | awk '
         /^ *Tests +[0-9]/ {
@@ -3237,6 +3264,7 @@ lane_body() {
     hcr) bounded run_sharded_lane hcr HCR_SHARD src/test/hcr/run.ms "${GATE_HCR_SHARDS:-$PAR}" >"$log" 2>&1; rc=$? ;;
     solana) with_slot bounded run_solana_lane >"$log" 2>&1; rc=$? ;;
     crypto) with_slot bounded run_crypto_lane >"$log" 2>&1; rc=$? ;;
+    wasmmix) with_slot bounded run_wasmmix_lane >"$log" 2>&1; rc=$? ;;
     boundary|corpus|san|tsan|lsp) with_slot bounded env -u FORCE_COLOR NO_COLOR=1 bash -c "$(lane_cmd "$lane")" >"$log" 2>&1; rc=$? ;;
     *) with_slot bounded env -u NO_COLOR -u FORCE_COLOR bash -c "$(lane_cmd "$lane")" >"$log" 2>&1; rc=$? ;;
   esac

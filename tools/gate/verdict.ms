@@ -56,6 +56,14 @@ export function redsOf(lane: string, lines: string[], top: string): string[] {
 		} else if (lane == "crypto") {
 			const words = line.startsWith("RED ") ? line.substring(4).trim().split(" ") : [];
 			if (words.length > 2) red = `${words[0]} ${words[1]}`;
+		} else if (lane == "wasmmix") {
+			if (line.startsWith("  FAIL ")) red = line.substring(7);
+			else if (line.startsWith("wasmmix setup: ")) red = line;
+			else if (line.startsWith("unit ") && line.includes(":")) {
+				const rest = line.substring(5);
+				const tail = rest.substring(rest.indexOf(":") + 1).trim();
+				if (tail == "" || (tail.startsWith("Tests ") && tail.includes("failed"))) red = rest.substring(0, rest.indexOf(":"));
+			}
 		} else if (lane == "fmt") {
 			for (const kind of ["LOSSY ", "UNSTABLE ", "NO-FMT ", "UNREADABLE "]) {
 				const end = line.indexOf(".ms");
@@ -166,6 +174,13 @@ export function casesOf(lane: string, lines: string[]): number[] {
 				cases = Number(tally[1]);
 				counted = true;
 			}
+		} else if (lane == "wasmmix") {
+			const tally = line.startsWith("wasmmix: ") && line.endsWith(" pass") ? line.substring(9, line.length - 5).split("/") : [];
+			if (tally.length == 2 && digits(tally[0]) && digits(tally[1])) {
+				passed = Number(tally[0]);
+				cases = Number(tally[1]);
+				counted = true;
+			}
 		} else if (lane == "suite" || lane == "tests") {
 			if (words.length > 1 && words[0] == "Tests" && digits(words[1].substring(0, 1))) {
 				for (let i = 2; i < words.length; i++) if (words[i] == "passed" && digits(words[i - 1])) passed += Number(words[i - 1]);
@@ -223,7 +238,7 @@ export function addLog(lanes: Lane[], entry: string, content: string, top: strin
 		reds.push(`${part}: the log has no RC and SECS trailer`);
 	} else {
 		if (secs > lane.secs) lane.secs = secs;
-		if (rc != 0 && reds.length == 0) reds.push(name == "build" ? "build" : name == "crypto" ? "crypto setup" : `${part}: exit ${rc} with no named failure`);
+		if (rc != 0 && reds.length == 0) reds.push(name == "build" ? "build" : name == "crypto" ? "crypto setup" : name == "wasmmix" ? `wasmmix setup: exit ${rc} with no named failure` : `${part}: exit ${rc} with no named failure`);
 	}
 	for (const red of reds) if (!lane.reds.includes(red)) lane.reds.push(red);
 }

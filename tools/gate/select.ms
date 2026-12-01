@@ -1,9 +1,9 @@
 import { compileGlob, globMatch, Glob } from "std/fs/glob";
 
-export const ORDER = ["tools", "build", "boundary", "cache", "suite", "lsp", "hcr", "tests", "crypto", "fmt", "corpus", "san", "tsan", "guard", "solana"];
+export const ORDER = ["tools", "build", "boundary", "cache", "suite", "lsp", "hcr", "tests", "crypto", "wasmmix", "fmt", "corpus", "san", "tsan", "guard", "solana"];
 export const LADDER = ["build", "boundary", "cache", "suite", "lsp", "hcr", "tests", "crypto", "fmt", "corpus", "san", "guard", "solana"];
 export const LAND_LANES = ["tools", "build", "suite", "tests", "lsp", "fmt", "solana", "guard", "hcr", "corpus", "san"];
-export const PHASES = [["build"], ["tools", "boundary", "cache", "suite", "tests", "crypto", "fmt", "lsp", "guard"], ["hcr"], ["corpus"], ["san"], ["tsan"], ["solana"]];
+export const PHASES = [["build"], ["tools", "boundary", "cache", "suite", "tests", "crypto", "wasmmix", "fmt", "lsp", "guard"], ["hcr"], ["corpus"], ["san"], ["tsan"], ["solana"]];
 const FLOOR = ["build", "suite"];
 const PROGRAMS = "src/test/corpus/programs/";
 
@@ -57,8 +57,9 @@ const RULES: Rule[] = [
 	rule("hcr", ["/src/test/{hcr,ic}/", "/src/compiler/transam/", "/src/compiler/{cache,compile,hcrAbi}.ms", "/src/transform/native/hcr*", "/src/transform/native/hcr*/", "/{std,runtime}/", "/examples/hcrProbe/"]),
 	rule("tests", ["/src/test/{c,js,handoff,fmt,checker3pass,lang,crypto}/", "/src/test/helpers.ms", "/std/crypto/", "/runtime/crypto/", "/tools/crypto/"]),
 	rule("crypto", ["/std/crypto/pure/", "/std/crypto/tls/", "/runtime/crypto/", "/src/test/crypto/"]),
+	rule("wasmmix", ["/src/compiler/wasmBoundary/", "/src/test/wasmmix/", "/src/compiler/{placement,compile}.ms"]),
 	rule("lsp", ["/src/compiler/{lsp,transam}/", "/src/checker/", "/src/test/lsp/", "/std/process/", "/runtime/process.h"]),
-	rule("tests,corpus", emits),
+	rule("tests,corpus,wasmmix", emits),
 	rule("solana", solanaSdk.concat(solanaCompiler)),
 	rule("guard", ["/{std,runtime}/solana/"]),
 	rule("guard", ["/src/test/guard/", "/src/compiler/meta/", "/src/raiser/{hostTable,wire,bigintHost}.ms", "/std/meta/", "/src/checker/bindNames.ms"]),
@@ -228,16 +229,19 @@ test "a document reaches no lane and a compiler file gets the floor and its rule
 	assert routeOf("docs/PACKAGE.md").length == 0;
 	assert routeOf("src/checker/README.md").length == 0;
 	assert routeOf("LICENSE-MIT").length == 0;
-	assert routeOf("src/checker/flow.ms").join(",") == "build,suite,lsp,tests,corpus,solana,fmt";
+	assert routeOf("src/checker/flow.ms").join(",") == "build,suite,lsp,tests,corpus,wasmmix,solana,fmt";
 	assert routeOf("tools/gate.sh").join(",") == "tools";
 	assert routeOf("tools/gate/select.ms").join(",") == "tools,build";
-	assert routeOf("runtime/drc.h").join(",") == "build,suite,hcr,tests,corpus,san,guard,boundary";
+	assert routeOf("runtime/drc.h").join(",") == "build,suite,hcr,tests,corpus,wasmmix,san,guard,boundary";
+	assert routeOf("src/compiler/wasmBoundary/jsSide.ms").join(",") == "build,suite,wasmmix,fmt";
+	assert routeOf("src/test/wasmmix/programs/scalars/main.ms").join(",") == "build,suite,wasmmix,fmt";
+	assert routeOf("src/compiler/lsp/server.ms").includes("wasmmix") == false;
 	assert routeOf("src/test/c/solanaLayout.ms").join(",") == "build,suite,tests,solana,fmt";
 }
 
 test "a land gate keeps the core lanes and names the ones left to the full gate" {
 	assert linesOf(["src/compiler/cache.ms"], ask()) == [
-		"gate: core only; boundary cache run in the full gate (--full or --release; gate-queue submit --full)",
+		"gate: core only; boundary cache wasmmix run in the full gate (--full or --release; gate-queue submit --full)",
 		"gate: build <- src/compiler/cache.ms",
 		"gate: suite <- src/compiler/cache.ms",
 		"gate: hcr <- src/compiler/cache.ms",
@@ -269,7 +273,7 @@ test "corpus and san run in a land gate only for a program the change touches or
 test "--with adds a lane the owner names, and corpus named there runs whole" {
 	const added = ask([], ["cache", "corpus"]);
 	assert linesOf(["src/compiler/cache.ms"], added) == [
-		"gate: core only; boundary run in the full gate (--full or --release; gate-queue submit --full)",
+		"gate: core only; boundary wasmmix run in the full gate (--full or --release; gate-queue submit --full)",
 		"gate: build <- src/compiler/cache.ms",
 		"gate: cache <- src/compiler/cache.ms, --with (the owner pays for it)",
 		"gate: suite <- src/compiler/cache.ms",

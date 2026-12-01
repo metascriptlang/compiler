@@ -14,14 +14,16 @@ function rerunCommand(lane: string, subjects: string[]): Arg[] {
 	for (const subject of subjects) perSubject.push(subject);
 	if (lane == "tests" || lane == "suite" || lane == "hcr") return perSubject;
 	if (lane == "guard" || lane == "lsp") return raiser.concat([`src/test/${lane}/run.ms`]);
+	if (lane == "wasmmix") return ["bash", "tools/gate/wasmmixLane.sh"];
 	if (lane == "corpus" || lane == "tsan") return [corpusRunner];
 	if (lane == "san") return ["bash", "-c", keepingTheSanLanesThreadedList, lane, corpusRunner];
-	throw new Error(`rerun: '${lane}' is not a lane whose reds run again (corpus, san, tsan, guard, hcr, lsp, tests, suite)`);
+	throw new Error(`rerun: '${lane}' is not a lane whose reds run again (corpus, san, tsan, guard, hcr, lsp, tests, suite, wasmmix)`);
 }
 
 function rerunEnv(lane: string, subjects: string[], run: number, corpusRaiser: number): Record<string, Arg> {
 	const env: Record<string, Arg> = { MSC: lane == "suite" ? mscExe() : candidate, GATE_RERUN: `${run}` };
 	if (lane == "guard") env.set("GUARD_ONLY", subjects.join(","));
+	if (lane == "wasmmix") env.set("WASMMIX_ONLY", subjects.join(","));
 	if (lane != "corpus" && lane != "san" && lane != "tsan") return env;
 	env.set("MSCORPUS_ONLY", subjects.join(","));
 	env.set("MSCORPUS_CELL_TIMEOUT_MS", "120000");

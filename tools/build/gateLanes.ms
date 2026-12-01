@@ -101,6 +101,7 @@ export function addGateLanes(): number {
 	const cryptoSuite: Arg[] = ["bash", "src/test/crypto/suite.sh"];
 	if (cryptoSlow != 0) cryptoSuite.push("--slow");
 	lane("crypto", cryptoSuite, testEnvironment);
+	lane("wasmmix", ["bash", "tools/gate/wasmmixLane.sh"], testEnvironment);
 	return corpusRaiser;
 }
 

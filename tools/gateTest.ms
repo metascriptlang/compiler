@@ -75,6 +75,7 @@ record("each lane names its reds the way its runner prints them",
 		"self-host: builder changed during gen1", "self-host: gen2 differs from gen3",
 		"711-http [c]", "js src/test/crypto/ecApiVectors.ms", "src/a.ms",
 		"hookOrder", "std/solana/test.ms", "src/test/c/index.ms > no result", "src/x.ms > adds", "tools/wt.sh",
+		"handleForeign", "src/compiler/wasmBoundary/jsSideTest.ms", "wasmmix setup: emsdk not found at ~/projects/emsdk",
 	].join("|"),
 	news(verdict("{}", [
 		["boundary", log(["FAIL  wrongKey  expected=a actual=b", "boundary: setup step failed: build the fixture (root /tmp/x)"], 1)],
@@ -86,10 +87,11 @@ record("each lane names its reds the way its runner prints them",
 		["solana", log(["FAIL solana std/solana/test.ms: exit 1"], 1)],
 		["suite", log([` FAIL  ${cwd()}/src/x.ms`, "  × adds", "NORESULT src/test/c/index.ms > no result"], 1)],
 		["tools", log(["FAIL tools/wt.sh: bash -n", "FAIL tools/y.ms: run"], 1)],
+		["wasmmix", log(["unit src/test/wasmmix/spec.ms: Tests  4 passed (4)", "unit src/compiler/wasmBoundary/jsSideTest.ms: Tests  1 failed | 5 passed (6)", "  PASS scalars", "  FAIL handleForeign", "    [mixed] stdout differs", "wasmmix setup: emsdk not found at ~/projects/emsdk"], 1)],
 	])));
 
 record("a failed part that names nothing is a red of its own",
-	"build|crypto setup|guard.1: exit 2 with no named failure|timed out|lsp: the log has no RC and SECS trailer",
+	"build|crypto setup|guard.1: exit 2 with no named failure|timed out|lsp: the log has no RC and SECS trailer|wasmmix setup: exit 2 with no named failure",
 	news(verdict("{}", [
 		["build", log(["nothing named"], 2)],
 		["crypto", log(["nothing named"], 2)],
@@ -97,6 +99,7 @@ record("a failed part that names nothing is a red of its own",
 		["guard.1", log(["nothing named"], 2)],
 		["hcr", log(["TIMEOUT after 600s"], 124)],
 		["lsp", "ok\n"],
+		["wasmmix", log(["nothing named"], 2)],
 	])));
 
 record("the parts of a lane give one line with the slowest part's seconds, and green exits 0",
@@ -155,7 +158,7 @@ record("reruns with no list of the slice's changed paths are refused",
 	`${verdict("{}", [["hcr", log(["FAIL hcrRun: exit 1"], 1)]], "{}", [["hcr.reruns.main", ""], ["hcr.reruns.slice", ""]]).includes("hcr has reruns and")}`);
 
 record("a lane's line ends with its passed and total cases, and names its xpass count",
-	"gate: corpus 3s · 0 red · 0 known · 0 new · 2 xpass · 7/9 case|gate: crypto 3s · 0 red · 0 known · 0 new · 40/41 case|gate: fmt 3s · 0 red · 0 known · 0 new|gate: suite 3s · 0 red · 0 known · 0 new · 5/5 case|gate: tests 3s · 0 red · 0 known · 0 new · 82/85 case|gate: GREEN (corpus, crypto, fmt, suite, tests)",
+	"gate: corpus 3s · 0 red · 0 known · 0 new · 2 xpass · 7/9 case|gate: crypto 3s · 0 red · 0 known · 0 new · 40/41 case|gate: fmt 3s · 0 red · 0 known · 0 new|gate: suite 3s · 0 red · 0 known · 0 new · 5/5 case|gate: tests 3s · 0 red · 0 known · 0 new · 82/85 case|gate: wasmmix 3s · 0 red · 0 known · 0 new · 122/124 case|gate: GREEN (corpus, crypto, fmt, suite, tests, wasmmix)",
 	verdict("{}", [
 		["corpus", log(["1 pass · 0 fail · 0 xfail · 0 xpass", "  9 pass · 9 fail · 0 xfail · 5 xpass", "\x1b[32m7 pass · 2 fail · 4 xfail · 2 xpass"], 0)],
 		["crypto", log(["suite: 3/3 cells green, 40/41 tests passed"], 0)],
@@ -163,6 +166,7 @@ record("a lane's line ends with its passed and total cases, and names its xpass 
 		["suite", log([" Test Files  1 passed (1)", "      Tests  5 passed (5)"], 0)],
 		["tests.c0", log(["      Tests  80 passed (80)"], 0)],
 		["tests.c1", log(["      Tests  3 failed | 2 passed (5)", "      Tests  none"], 0)],
+		["wasmmix", log(["wasmmix: 122/124 pass"], 0)],
 	]));
 
 record("the plan names once each subject a rerun can judge, lane by lane",
@@ -344,7 +348,7 @@ inPicked("bash", ["-c", `mkdir -p src/test && echo '{"corpus":{${heldRow}}}' >sr
 const refused = picks(["--base", "HEAD"], ["--base=HEAD"]);
 inPicked("bash", ["-c", `echo '{"corpus":{${heldRow},"new [c]":{"since":"b","note":"n","approved":"2026-11-19 ok"}}}' >src/test/known-red.json`]);
 record("a known red added without the person's yes stops both before any lane, and one with it does not",
-	`the same lines, and no build lane: needs approval: corpus · new [c]|gate: RED (known red(s) added without the person's yes: record it in "approved" as the date and their words)|exit 1|the same lines`,
+	`the same lines, and no build lane: gate: core only; wasmmix run in the full gate (--full or --release; gate-queue submit --full)|needs approval: corpus · new [c]|gate: RED (known red(s) added without the person's yes: record it in "approved" as the date and their words)|exit 1|the same lines`,
 	[refused, picks(["--base", "HEAD"], ["--base=HEAD"])].join("|"));
 
 function shKnown(body: string): string[] {

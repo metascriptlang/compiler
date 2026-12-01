@@ -2,7 +2,7 @@ import { JsonKind, JsonValue } from "std/serialize/json/types";
 import { stringify } from "std/serialize/json/stringify";
 import { jsonString } from "std/serialize/json/builder";
 
-export const KNOWN_LANES = ["boundary", "cache", "suite", "lsp", "hcr", "tests", "crypto", "fmt", "corpus", "san", "tsan", "guard", "solana"];
+export const KNOWN_LANES = ["boundary", "cache", "suite", "lsp", "hcr", "tests", "crypto", "wasmmix", "fmt", "corpus", "san", "tsan", "guard", "solana"];
 
 function member(of: JsonValue, key: string): JsonValue | null {
 	if (of.kind != JsonKind.Object) return null;
