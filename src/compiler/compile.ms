@@ -2582,14 +2582,10 @@ function compilePlatformRuntime(includePaths: HashSet<string>, allFlags: string,
 		rtFiles = rtFiles + "\n" + "runtime/promise/pool.c";
 		if (sharedDirectives == "") rtFiles = rtFiles + "\n" + "runtime/io/engineSelect.c";
 		rtFiles = rtFiles + "\n" + "runtime/promise/awaitGroup.c";
-		rtFiles = rtFiles + "\n" + "runtime/promise/selectorKqueue.c";
-		rtFiles = rtFiles + "\n" + "runtime/promise/selectorEpoll.c";
 		rtFiles = rtFiles + "\n" + "runtime/promise/selectorPoll.c";
 		rtFiles = rtFiles + "\n" + "runtime/actor/actor.c";
 	}
-	rtFiles = rtFiles + "\n" + (opts.targetOs == "windows" ? "runtime/fs/windows.c" : "runtime/fs/posix.c");
 
-	rtFiles = rtFiles + "\n" + "runtime/promise/drain.c";
 	if (opts.isHcr) {
 		rtFiles = rtFiles + "\n" + "runtime/hcr.c";
 		rtFiles = rtFiles + "\n" + sharedDirectives;
