@@ -89,7 +89,8 @@ function plainCallback(): BoundaryCallback {
 function paramOf(name: string, kind: BoundaryKind, leaves: BoundaryLeaf[], element: BoundaryKind): BoundaryParam {
 	const mode = kind == BoundaryKind.Span ? BoundaryMode.Shared : kind == BoundaryKind.Callback ? BoundaryMode.Borrowed : BoundaryMode.Copied;
 	const handle = kind == BoundaryKind.Handle ? "Counter" : null;
-	return { name, kind, mode, callback: kind == BoundaryKind.Callback ? plainCallback() : null, leaves, element, handle };
+	const object = kind == BoundaryKind.Object ? "Bag" : null;
+	return { name, kind, mode, callback: kind == BoundaryKind.Callback ? plainCallback() : null, leaves, element, handle, object };
 }
 
 function leavesOf(kind: BoundaryKind): BoundaryLeaf[] {
@@ -108,7 +109,7 @@ function rowsParamOf(element: BoundaryKind): BoundaryParam {
 }
 
 function functionOf(params: BoundaryParam[], result: BoundaryKind, resultLeaves: BoundaryLeaf[], resultElement: BoundaryKind): BoundaryFunction {
-	return { modulePath: "/p/calc.ms", moduleKey: "calc", name: "f", exportSymbol: "msb_calc_f", params, result, resultLeaves, resultElement, resultHandle: result == BoundaryKind.Handle ? "Counter" : null, resultLabel: "", resultClass: result == BoundaryKind.Typed ? "Float32Array" : "" };
+	return { modulePath: "/p/calc.ms", moduleKey: "calc", name: "f", exportSymbol: "msb_calc_f", params, result, resultLeaves, resultElement, resultHandle: result == BoundaryKind.Handle ? "Counter" : null, resultLabel: "", resultClass: result == BoundaryKind.Typed ? "Float32Array" : result == BoundaryKind.Object ? "Bag" : "" };
 }
 
 function functionAt(kind: BoundaryKind, at: Position): BoundaryFunction {

@@ -18,6 +18,7 @@ import {
 	ProgramData,
 	PropertyDeclData,
 	MethodDeclData,
+	SourceLocation,
 } from "../../ast/node";
 import { DispatchRegistry } from "../../checker/dispatchRegistry";
 import { unwrapDecl } from "../../checker/visibility";
@@ -29,12 +30,14 @@ import { PEEL_ALIAS, getBuiltinKind, peelThrough, typeDisplayName } from "../../
 import { jsMethodMemberName } from "../../codegen/js/expressions";
 import {
 	BoundaryRefusal,
+	HeldAccess,
 	MemberAccess,
 	MemberUse,
 	classSymOf,
 	handleTarget,
 	isHandleType,
 } from "./manifest";
+import { HeldUse, JsObjectFinder } from "./jsCalls";
 
 function unlocated(
 	file: string,
@@ -345,27 +348,26 @@ function refuseObjectUse(s: ObjectScan, node: Node, code: string, cls: Symbol, w
 	s.errors.push({ file: s.path, code, message, line: at.line, column: at.column, endLine: at.line, endColumn: at.column });
 }
 
+function heldClassValue(s: ObjectScan, node: Node): Symbol | null {
+	const sym = node.resolvedSym;
+	return sym != null && sym!.symbolKind == SymbolKind.Class && s.objects.includes(sym!) ? sym : null;
+}
+
 function scanObjectUses(s: ObjectScan, node: Node): void {
-	if (node.kind == NodeKind.MemberExpr) {
-		const d = node.data as MemberExprData;
-		const cls = heldClassOf(s, d.object.nodeType);
-		if (cls != null) {
-			refuseObjectUse(s, node, "js-object-member", cls!, `'${d.property}' is a member of`,
-				`declare an extern function for JS that takes the ${cls!.name} and reads or calls '${d.property}'`);
-		}
-	} else if (node.kind == NodeKind.TypeAssertion && (node.data as TypeAssertionData).asType != "!") {
+	if (node.kind == NodeKind.TypeAssertion && (node.data as TypeAssertionData).asType != "!") {
 		const from = heldClassOf(s, (node.data as TypeAssertionData).asExpr.nodeType);
 		const to = heldClassOf(s, node.nodeType);
-		if (from != to) {
+		if ((from == null) != (to == null)) {
 			refuseObjectUse(s, node, "js-object-cast", (to ?? from)!, "this is a cast to or from",
-				"declare an extern function for JS that converts it");
+				"cast between JS classes only, or declare an extern function for JS that converts it");
 		}
 	} else if (node.kind == NodeKind.BinaryExpr && (node.data as BinaryExprData).operator == "instanceof") {
 		const d = node.data as BinaryExprData;
-		const cls = heldClassOf(s, d.left.nodeType) ?? heldClassOf(s, d.right.nodeType);
-		if (cls != null) {
-			refuseObjectUse(s, node, "js-object-test", cls!, "this is an instanceof test of",
-				"declare an extern function for JS that tests it");
+		const left = heldClassOf(s, d.left.nodeType);
+		const right = heldClassValue(s, d.right);
+		if ((left == null) != (right == null)) {
+			refuseObjectUse(s, node, "js-object-test", (left ?? right)!, "this is an instanceof test of",
+				"test a JS class against a JS class, or declare an extern function for JS that tests it");
 		}
 	}
 	forEachChild(node, (child: Node): void => {
@@ -381,6 +383,142 @@ export function placedObjectUses(
 	const s: ObjectScan = { path, objects, inWasm, errors: [] };
 	if (objects.length == 0) return s.errors;
 	for (const routine of inWasm) scanObjectUses(s, routine);
+	return s.errors;
+}
+
+interface HeldScan {
+	path: string;
+	finder: JsObjectFinder;
+	inWasm: Node[];
+	uses: HeldUse[];
+	errors: BoundaryRefusal[];
+}
+
+function heldSymOf(s: HeldScan, t: Type | null): Symbol | null {
+	const cls = t == null ? null : classSymOf(t!);
+	return cls != null && s.finder.heldOf(cls!) != null ? cls : null;
+}
+
+function refuseHeld(s: HeldScan, node: Node, code: string, message: string): void {
+	const at = node.location;
+	s.errors.push({ file: s.path, code, message, line: at.line, column: at.column, endLine: at.line, endColumn: at.column });
+}
+
+function declaresMember(owner: Symbol, property: string): boolean {
+	const decl = classDeclNodeOf(owner);
+	if (decl == null || decl.kind != NodeKind.ClassDecl) return false;
+	for (const member of membersOf(decl)) {
+		const m = unwrapDecl(member);
+		if (m == null) continue;
+		if (m.kind == NodeKind.PropertyDecl && (m.data as PropertyDeclData).propName == property) return true;
+		if (m.kind == NodeKind.MethodDecl && (m.data as MethodDeclData).methodName == property) return true;
+	}
+	return false;
+}
+
+function memberOwnerOf(cls: Symbol, property: string): Symbol {
+	let owner: Symbol | null = cls;
+	for (let depth = 0; owner != null && depth < 64; depth += 1) {
+		if (declaresMember(owner!, property)) return owner!;
+		owner = parentClassSymOf(owner!);
+	}
+	return cls;
+}
+
+function descendsFromHeld(s: HeldScan, cls: Symbol): Symbol | null {
+	let up: Symbol | null = parentClassSymOf(cls);
+	for (let depth = 0; up != null && depth < 64; depth += 1) {
+		if (s.finder.heldOf(up!) != null) return up;
+		up = parentClassSymOf(up!);
+	}
+	return null;
+}
+
+function noteHeld(
+	s: HeldScan,
+	cls: Symbol,
+	access: HeldAccess,
+	property: string,
+	method: Symbol | null,
+	valueType: Type | null,
+	at: SourceLocation,
+): void {
+	s.uses.push({ cls, access, property, method, valueType, file: s.path, at });
+}
+
+function heldMemberAt(s: HeldScan, member: Node, above: Node[]): void {
+	const d = member.data as MemberExprData;
+	const object = d.object.kind == NodeKind.HiddenDeref ? (d.object.data as HiddenDerefData).expr : d.object;
+	const named = object.resolvedSym;
+	const owned = named != null && named!.symbolKind == SymbolKind.Class && s.finder.heldOf(named!) != null ? named : null;
+	const instance = owned == null ? heldSymOf(s, object.nodeType) : null;
+	const receiver = instance ?? owned;
+	if (receiver == null) return;
+	const isStatic = instance == null;
+	const shown = `${receiver!.name}.${d.property}`;
+	const owner = memberOwnerOf(receiver!, d.property);
+	const parent = above.length > 0 ? above[above.length - 1] : null;
+	if (parent != null && isCallee(parent!, member)) {
+		const method = parent!.resolvedSym ?? member.resolvedSym;
+		if (method == null || method!.symbolKind != SymbolKind.Function) {
+			refuseHeld(s, member, "js-object-member", `'${shown}' is called, and wasm-placed code calls only a method a JS class declares`);
+			return;
+		}
+		noteHeld(s, owner, isStatic ? HeldAccess.Static : HeldAccess.Call, d.property, method, null, member.location);
+		return;
+	}
+	const sym = member.resolvedSym;
+	if (sym != null && sym!.symbolKind == SymbolKind.Function) {
+		refuseHeld(s, member, "js-object-member", `'${shown}' is a method used as a value, and wasm-placed code calls a JS method only where it is written: call it`);
+		return;
+	}
+	if (isStatic) {
+		refuseHeld(s, member, "js-object-member", `'${shown}' is a static field of a JS class, and wasm-placed code reaches a static method only: declare an extern function for JS that reads it`);
+		return;
+	}
+	if (parent != null && isAssignTarget(parent!, member)) {
+		const plain = parent!.kind == NodeKind.BinaryExpr && (parent!.data as BinaryExprData).operator == "=";
+		if (!plain) noteHeld(s, owner, HeldAccess.Get, d.property, null, member.nodeType, member.location);
+		noteHeld(s, owner, HeldAccess.Set, d.property, null, member.nodeType, member.location);
+		return;
+	}
+	noteHeld(s, owner, HeldAccess.Get, d.property, null, member.nodeType, member.location);
+}
+
+function scanHeldUses(s: HeldScan, node: Node, above: Node[]): void {
+	if (node.kind == NodeKind.MemberExpr) {
+		heldMemberAt(s, node, above);
+	} else if (node.kind == NodeKind.NewExpr) {
+		const cls = node.nodeType == null ? null : classSymOf(node.nodeType!);
+		if (cls != null && s.finder.heldOf(cls!) != null) {
+			const made = node.resolvedSym;
+			const ctor = made != null && made!.symbolKind == SymbolKind.Function ? made : null;
+			noteHeld(s, cls!, HeldAccess.New, "constructor", ctor, null, node.location);
+		} else if (cls != null) {
+			const base = descendsFromHeld(s, cls!);
+			if (base != null) {
+				refuseHeld(s, node, "js-object-extends", `'${cls!.name}' extends '${base!.name}', a JS class declared for JS only: a class wasm-placed code builds cannot extend a JS class, because its objects live in wasm while a JS class's live in JS`);
+			}
+		}
+	} else if (node.kind == NodeKind.TypeAssertion && (node.data as TypeAssertionData).asType != "!") {
+		heldSymOf(s, node.nodeType);
+		heldSymOf(s, (node.data as TypeAssertionData).asExpr.nodeType);
+	}
+	above.push(node);
+	forEachChild(node, (child: Node): void => {
+		if (!s.inWasm.includes(child)) scanHeldUses(s, child, above);
+	});
+	above.pop();
+}
+
+export function placedHeldUses(
+	finder: JsObjectFinder,
+	path: string,
+	inWasm: Node[],
+	uses: HeldUse[],
+): BoundaryRefusal[] {
+	const s: HeldScan = { path, finder, inWasm, uses, errors: [] };
+	for (const routine of inWasm) scanHeldUses(s, routine, []);
 	return s.errors;
 }
 

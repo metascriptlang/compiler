@@ -12,9 +12,12 @@ import {
 	VariableDeclData,
 	ClassDeclData,
 	ImportDeclData,
+	SourceLocation,
 } from "../../ast/node";
 import { ExportedSymInfo, isNativePattern } from "../../checker/context";
-import { RoutineFlag, routineFlagSet } from "../../checker/symbol";
+import { RoutineFlag, routineFlagSet, parentClassSymOf } from "../../checker/symbol";
+import { createFunction } from "../../checker/types";
+import { jsMethodMemberName } from "../../codegen/js/expressions";
 import { getParserDefines, setParserDefines } from "../../parser/context";
 import { parseSource } from "../../parser/statements/validation";
 import "../../parser/statements/core";
@@ -22,8 +25,8 @@ import { exists, readFile } from "std/fs";
 import { DefineTable } from "../defines";
 import { createDefaultConfig, Backend } from "../../module/resolver";
 import { BoundaryKind } from "./boundaryKinds";
-import { BoundaryCallback, BoundaryRefusal, JsObjectOf, jsCallShape } from "./manifest";
-import { JS_OBJECT_CLASS, jsCallName } from "./wasmSide";
+import { BoundaryCallback, BoundaryMode, BoundaryRefusal, HeldAccess, JsObjectOf, jsCallShape, jsCallShapeOf } from "./manifest";
+import { ObjectView, jsCallName, viewClassOf } from "./wasmSide";
 
 export interface JsCall {
 	modulePath: string;
@@ -157,6 +160,7 @@ export interface JsObjectClass {
 
 export interface JsObjectFinder {
 	classOf: JsObjectOf;
+	heldOf: (sym: Symbol) => JsObjectClass | null;
 	found: JsObjectClass[];
 }
 
@@ -165,21 +169,160 @@ export function jsObjectFinder(
 	jsOnlyOf: (sym: Symbol, decl: Node) => JsOnlyDecl | null,
 ): JsObjectFinder {
 	const found: JsObjectClass[] = [];
-	const classOf = (t: Type): string | null => {
-		const sym = t.sym;
-		if (sym == null || sym!.symbolKind != SymbolKind.Class) return null;
-		const decl = sym!.declNode;
+	const heldOf = (sym: Symbol): JsObjectClass | null => {
+		if (sym.symbolKind != SymbolKind.Class) return null;
+		const decl = sym.declNode;
 		if (decl == null || !decl!.flags.has(NodeFlag.ExternC)) return null;
-		const only = jsOnlyOf(sym!, decl!);
+		const only = jsOnlyOf(sym, decl!);
 		if (only == null) return null;
 		const inWasm = wasmNamesOf(only!.modulePath);
-		if (!inWasm.ok || inWasm.value.includes(sym!.name)) return null;
-		if (!found.some((o) => o.sym == sym!)) {
-			found.push({ modulePath: only!.modulePath, name: sym!.name, exported: only!.exported, sym: sym! });
-		}
-		return sym!.name;
+		if (!inWasm.ok || inWasm.value.includes(sym.name)) return null;
+		const known = found.find((o) => o.sym == sym);
+		if (known != null) return known;
+		const made: JsObjectClass = { modulePath: only!.modulePath, name: sym.name, exported: only!.exported, sym };
+		found.push(made);
+		return made;
 	};
-	return { classOf, found };
+	const classOf = (t: Type): string | null => {
+		const sym = t.sym;
+		if (sym == null) return null;
+		const held = heldOf(sym!);
+		return held == null ? null : held!.name;
+	};
+	return { classOf, heldOf, found };
+}
+
+export function objectViews(finder: JsObjectFinder): ObjectView[] {
+	const parentOf = (o: JsObjectClass): JsObjectClass | null => {
+		const parent = parentClassSymOf(o.sym);
+		return parent == null ? null : finder.heldOf(parent);
+	};
+	for (let i = 0; i < finder.found.length; i += 1) parentOf(finder.found[i]);
+	return finder.found.map((o): ObjectView => {
+		const parent = parentOf(o);
+		return { name: o.name, parent: parent == null ? null : parent!.name };
+	});
+}
+
+export interface HeldUse {
+	cls: Symbol;
+	access: HeldAccess;
+	property: string;
+	method: Symbol | null;
+	valueType: Type | null;
+	file: string;
+	at: SourceLocation;
+}
+
+function heldNative(use: HeldUse): string {
+	const name = use.cls.name;
+	const sym = use.method;
+	if (use.access == HeldAccess.Get) return `#.${use.property}`;
+	if (use.access == HeldAccess.Set) return `(#.${use.property} = #)`;
+	const pattern = sym != null && sym!.nativeName != "" && isNativePattern(sym!.nativeName);
+	if (use.access == HeldAccess.New) return `new ${name}(@)`;
+	const member = sym == null ? use.property : jsMethodMemberName(use.property, sym);
+	if (pattern) return sym!.nativeName;
+	return use.access == HeldAccess.Static ? `${name}.${member}(@)` : `#.${member}(@)`;
+}
+
+function heldShapeType(use: HeldUse): Type | null {
+	const owner = use.cls.symbolType;
+	if (owner == null) return null;
+	if (use.access == HeldAccess.Get) return createFunction([owner!], ["this"], use.valueType);
+	if (use.access == HeldAccess.Set) return createFunction([owner!, use.valueType!], ["this", "value"], null);
+	const sym = use.method;
+	if (use.access == HeldAccess.New) {
+		const children: Type[] = [];
+		const names: string[] = [];
+		if (sym != null && sym!.symbolType != null) {
+			const t = sym!.symbolType!;
+			for (let i = 0; i < t.typeChildren.length; i += 1) {
+				if (i == 0 && t.typeNames[i] == "this") continue;
+				children.push(t.typeChildren[i]);
+				names.push(t.typeNames[i]);
+			}
+		}
+		return createFunction(children, names, owner!);
+	}
+	if (sym == null || sym!.symbolType == null) return null;
+	const t = sym!.symbolType!;
+	if (use.access == HeldAccess.Static || (t.typeNames.length > 0 && t.typeNames[0] == "this")) return t;
+	return createFunction([owner!, ...t.typeChildren], ["this", ...t.typeNames], t.typeReturn);
+}
+
+function planHeldCalls(plan: JsCallPlan, uses: HeldUse[], finder: JsObjectFinder, entryPath: string): void {
+	const done: string[] = [];
+	for (const use of uses) {
+		const held = finder.heldOf(use.cls);
+		if (held == null) {
+			plan.errors.push({ file: use.file, code: "js-object-member", message: `'${use.property}' is declared by '${use.cls.name}', which is not a JS class declared for JS only`, line: use.at.line, column: use.at.column, endLine: use.at.endLine, endColumn: use.at.endColumn });
+			continue;
+		}
+		const key = `${use.cls.name}\n${use.access}\n${use.property}`;
+		if (done.includes(key)) continue;
+		done.push(key);
+		const type = heldShapeType(use);
+		const shown = use.access == HeldAccess.New ? `new ${use.cls.name}` : `${use.cls.name}.${use.property}`;
+		if (type == null) {
+			plan.errors.push({ file: use.file, code: "js-object-member", message: `'${shown}' has no declared signature wasm can call`, line: use.at.line, column: use.at.column, endLine: use.at.endLine, endColumn: use.at.endColumn });
+			continue;
+		}
+		const overloaded = use.method != null && use.method!.overloads.length > 0;
+		const shape = jsCallShapeOf(held!.modulePath, entryPath, shown, type, overloaded, use.at, finder.classOf, []);
+		for (const e of shape.errors) plan.errors.push(e);
+		if (shape.callback == null) continue;
+		shape.callback!.held = { cls: use.cls.name, access: use.access, name: use.property };
+		plan.calls.push({
+			modulePath: held!.modulePath,
+			name: shown,
+			exported: false,
+			native: heldNative(use),
+			callback: shape.callback!,
+		});
+	}
+}
+
+function planKindCall(plan: JsCallPlan, views: ObjectView[], modulePath: string): void {
+	const related = (v: ObjectView): boolean => v.parent != null || views.some((o) => o.parent == v.name);
+	const tested: ObjectView[] = views.filter(related);
+	if (tested.length == 0) return;
+	const depthOf = (v: ObjectView): int32 => {
+		let depth = 0;
+		let at: ObjectView | null = v;
+		while (at != null && at!.parent != null && depth < 64) {
+			const parent = at!.parent;
+			at = views.find((o) => o.name == parent) ?? null;
+			depth += 1;
+		}
+		return depth as int32;
+	};
+	tested.sort((a, b) => depthOf(b) - depthOf(a));
+	let chain = "";
+	for (const v of tested) {
+		chain += `(typeof ${v.name} === 'function' && v instanceof ${v.name}) ? ${views.indexOf(v) + 1} : `;
+	}
+	const callback: BoundaryCallback = {
+		params: [BoundaryKind.I32],
+		nullables: [false],
+		elements: [BoundaryKind.Void],
+		modes: [BoundaryMode.Copied],
+		enums: [null],
+		result: BoundaryKind.I32,
+		resultEnum: null,
+		resultNullable: false,
+		resultAwaited: false,
+		objects: [tested[0].name],
+		held: { cls: "", access: HeldAccess.Kind, name: "" },
+		signature: "i_i",
+	};
+	plan.calls.push({
+		modulePath,
+		name: "msbKind",
+		exported: false,
+		native: `((v) => ${chain}0)(#)`,
+		callback,
+	});
 }
 
 export interface JsCallPlan {
@@ -193,6 +336,8 @@ export function planJsCalls(
 	wasmNamesOf: (modulePath: string) => Result<string[], string>,
 	jsObjectOf: JsObjectOf | null = null,
 	exportsOf: (modulePath: string) => ExportedSymInfo[] = (modulePath: string): ExportedSymInfo[] => [],
+	uses: HeldUse[] = [],
+	finder: JsObjectFinder | null = null,
 ): JsCallPlan {
 	const plan: JsCallPlan = { calls: [], errors: [] };
 	for (const r of reached) {
@@ -208,6 +353,7 @@ export function planJsCalls(
 		}
 		if (inWasm.value.includes(name)) continue;
 		const sym = r.decl.resolvedSym;
+		if (finder != null && sym != null && finder!.heldOf(sym!) != null) continue;
 		if (!isExternFunction(r.decl) || sym == null) {
 			refuse(
 				"js-only",
@@ -233,6 +379,11 @@ export function planJsCalls(
 			native: sym!.nativeName,
 			callback: shape.callback!,
 		});
+	}
+	if (finder != null) {
+		planHeldCalls(plan, uses, finder!, entryPath);
+		const views = objectViews(finder!);
+		if (finder!.found.length > 0) planKindCall(plan, views, finder!.found[0].modulePath);
 	}
 	return plan;
 }
@@ -287,8 +438,9 @@ export function jsCallAppends(
 		if (own != null) own!.source += " " + bound;
 		else appends.push({ modulePath, source: bound });
 	};
-	for (const o of objects) bind(o.modulePath, o.exported, JS_OBJECT_CLASS, o.name);
+	for (const o of objects) bind(o.modulePath, o.exported, viewClassOf(o.name), o.name);
 	for (let i = 0; i < calls.length; i += 1) {
+		if (calls[i].callback.held != null) continue;
 		bind(calls[i].modulePath, calls[i].exported, jsCallName(i as int32), calls[i].name);
 	}
 	return appends;

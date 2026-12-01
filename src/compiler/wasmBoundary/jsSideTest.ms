@@ -2,7 +2,7 @@ import { ExtensionRegistry, buildExportInfo, ExportedSymInfo, CheckerContext } f
 import { lookupSymbol } from "../../checker/symbol";
 import { checkSource } from "../../test/handoff/helpers";
 import { BoundaryKind } from "./boundaryKinds";
-import { BoundaryCallback, BoundaryFunction, BoundaryMode, Manifest, MemberAccess, copiesArgsIn, manifestFor } from "./manifest";
+import { BoundaryCallback, BoundaryFunction, BoundaryMode, HeldAccess, Manifest, MemberAccess, copiesArgsIn, manifestFor } from "./manifest";
 import { JsBindings, jsBindings } from "./jsSide";
 import { JsCall } from "./jsCalls";
 import { wasmEntrySource } from "./wasmSide";
@@ -1163,19 +1163,66 @@ test "a JS object wasm holds: the adapter reads it from its slot and holds a res
 	assert b.prelude.includes("((a0) => (jsHit(a0)))(__msb.obj(x0))");
 	assert b.prelude.includes("__msb.hold(__msbObj(((a0) => (jsBag(a0)))(__msbDec(x0, x1)), \"Bag\", \"jsBag\", \"result\"))");
 	assert b.prelude.includes("const v = __msb.hold(__msbObj(r, \"Bag\", \"jsFind\", \"result\"));");
-	assert b.prelude.includes("__msb.wait(x0, r, \"Obj\", (v) => [__msb.hold(__msbObj(v, \"Bag\", \"jsLater\", \"result\"))]);");
+	assert b.prelude.includes("__msb.wait(x0, r, \"Obj_Bag\", (v) => [__msb.hold(__msbObj(v, \"Bag\", \"jsLater\", \"result\"))]);");
 	assert b.prelude.includes("\tconst held = new Map();") && b.prelude.includes("\t\thold(v) {") && b.prelude.includes("\t\tdrop(id) {");
 	const none = jsBindings(m, "./app.wasm.mjs", (f) => "bundled_" + f.name, { checked: (name) => false, jsCalls: [jsCallOf("jsMeasure", "measure(#, #)")] });
 	assert !none.prelude.includes("hold(v)") && !none.prelude.includes("const held");
 	const e = wasmEntrySource(m.functions, (p: string) => "./calc", calls.map((c) => c.callback));
-	assert e.jsCalls.includes("export class MsbObj { id: int32 = 0; }") && e.jsCalls.includes("\tmsb_obj_free(o.id);");
-	assert e.jsCalls.includes("export function msbJs0(a0: MsbObj): int32 { const w = msb_cb_i_i(0, a0.id);");
-	assert e.jsCalls.includes("export function msbJs1(a0: string): MsbObj {") && e.jsCalls.includes("msbCheck(); return msbObjOf(w); }");
-	assert e.jsCalls.includes("export function msbJs2(a0: string): MsbObj | null {") && e.jsCalls.includes("return (msbSome() != 0 ? msbObjOf(w) : null); }");
-	assert e.jsCalls.includes("export function msbJs3(a0: int32): Promise<MsbObj> {") && e.jsCalls.includes("export function msb_got_Obj(id: int32, v: int32): void {") && e.jsCalls.includes("\tresolve(msbObjOf(v));");
+	assert e.jsCalls.includes("export class MsbObj { msbId: int32 = 0; }") && e.jsCalls.includes("\tmsb_obj_free(o.msbId);");
+	assert e.jsCalls.includes("export function msbJs0(a0: MsbObj_Bag): int32 { const w = msb_cb_i_i(0, a0.msbId);");
+	assert e.jsCalls.includes("export function msbJs1(a0: string): MsbObj_Bag {") && e.jsCalls.includes("msbCheck(); return msbObjOf_Bag(w); }");
+	assert e.jsCalls.includes("export function msbJs2(a0: string): MsbObj_Bag | null {") && e.jsCalls.includes("return (msbSome() != 0 ? msbObjOf_Bag(w) : null); }");
+	assert e.jsCalls.includes("export function msbJs3(a0: int32): Promise<MsbObj_Bag> {") && e.jsCalls.includes("export function msb_got_Obj_Bag(id: int32, v: int32): void {") && e.jsCalls.includes("\tresolve(msbObjOf_Bag(v));");
 	assert e.jsLibrary.includes("msb_obj_free: (a0) => { try { return Module['msb'].drop(a0); }");
 	const plain = wasmEntrySource(m.functions, (p: string) => "./calc", [jsCallOf("jsMeasure", "measure(#, #)").callback]);
 	assert !plain.jsCalls.includes("MsbObj") && !plain.jsLibrary.includes("msb_obj_free");
+}
+
+test "a JS object's members: a view class per declared class carries the members wasm-placed code uses, a subclass extends its parent's view, and one kind call picks the class of an object wasm has not seen" {
+	const member = (cls: string, access: HeldAccess, name: string, params: BoundaryKind[], objects: (string | null)[], result: BoundaryKind, resultObject: string | null, signature: string): BoundaryCallback => {
+		return {
+			params,
+			nullables: params.map((p) => false),
+			elements: params.map((p) => BoundaryKind.Void),
+			modes: params.map((p) => BoundaryMode.Copied),
+			enums: params.map((p) => null),
+			result,
+			resultEnum: null,
+			resultNullable: false,
+			resultAwaited: false,
+			objects,
+			resultObject,
+			held: { cls, access, name },
+			signature,
+		};
+	};
+	const calls = [
+		member("Animal", HeldAccess.Call, "speak", [BoundaryKind.I32, BoundaryKind.F64], ["Animal", null], BoundaryKind.String, null, "s_id"),
+		member("Animal", HeldAccess.Get, "legs", [BoundaryKind.I32], ["Animal"], BoundaryKind.F64, null, "d_i"),
+		member("Animal", HeldAccess.Set, "name", [BoundaryKind.I32, BoundaryKind.String], ["Animal", null], BoundaryKind.Void, null, "v_is"),
+		member("Dog", HeldAccess.New, "constructor", [BoundaryKind.String], [null], BoundaryKind.I32, "Dog", "i_s"),
+		member("Animal", HeldAccess.Static, "kind", [], [], BoundaryKind.String, null, "s_"),
+		member("", HeldAccess.Kind, "", [BoundaryKind.I32], ["Animal"], BoundaryKind.I32, null, "i_i"),
+	];
+	const m = manifestFrom(KEPT, ["sum"]);
+	const e = wasmEntrySource(m.functions, (p: string) => "./calc", calls, "./msbJsCalls", [], [{ name: "Animal", parent: null }, { name: "Dog", parent: "Animal" }]);
+	const js = e.jsCalls;
+	assert js.includes("export class MsbObj { msbId: int32 = 0; }");
+	assert js.includes("export class MsbObj_Animal extends MsbObj {");
+	assert js.includes("export class MsbObj_Dog extends MsbObj_Animal {");
+	assert js.indexOf("export class MsbObj_Animal ") < js.indexOf("export class MsbObj_Dog ");
+	assert js.includes("\tspeak(a1: float64): string { return msbJs0(this, a1); }");
+	assert js.includes("\tget legs(): float64 { return msbJs1(this); }");
+	assert js.includes("\tset name(a1: string): void { msbJs2(this, a1); }");
+	assert js.includes("\tstatic kind(): string { return msbJs4(); }");
+	assert js.includes("\tconstructor(a0: string | null = null) {") && js.includes("if (!msbAdopting) {");
+	assert js.includes("this.msbId = msbJs3(a0 as string);");
+	assert js.includes("export function msbJs3(a0: string): int32 { const w = msb_cb_i_s(3, msbStrPtr(a0), a0.asBytes().length); msbCheck(); return w; }");
+	assert !js.includes("msbJs5");
+	assert js.includes("const k = msb_cb_i_i(5, id);");
+	assert js.includes("const o = live != null ? live.value() : msbObjAdopt(id, msbKind(id, 2));");
+	assert js.includes("export function msbObjOf_Animal(id: int32): MsbObj_Animal {");
+	assert js.includes("function onDestroy(this o: MsbObj_Dog): void {}");
 }
 
 const HELD_EXPORTS = `
@@ -1209,22 +1256,22 @@ test "a JS object through an exported function: JS holds the argument right befo
 	assert textOf(b).includes("const o0 = __msb.hold(a0); try { v = __msbMod._msb_calc_seen(o0); }");
 	assert b.prelude.includes("\t\thold(v) {") && b.prelude.includes("\t\tdrop(id) {");
 	const e = wasmEntrySource(m.functions, (p: string) => "./calc");
-	assert e.source.includes("import { MsbObj, msbObjOf } from \"./msbJsCalls\";");
-	assert e.source.includes("export function msb_calc_touch(b: int32): void {") && e.source.includes("\t\tconst r = msbm0_touch(msbObjOf(b));") && e.source.includes("\t\tmsb_rs_i(r.id);");
-	assert e.source.includes("export function msb_calc_pick(aSome: int32, a: int32, n: int32): void {") && e.source.includes("msbm0_pick((aSome != 0 ? msbObjOf(a) : null), n);");
-	assert e.source.includes("\t\tif (r != null) {\n\t\t\tmsb_rs_i(r.id);\n\t\t}");
-	assert e.source.includes("export function msb_calc_seen(b: int32): int32 {") && e.source.includes("return msbm0_seen(msbObjOf(b));");
-	assert e.jsCalls.includes("export class MsbObj { id: int32 = 0; }") && e.jsCalls.includes("export function msbObjOf(id: int32): MsbObj {") && !e.jsCalls.includes("msbJs0");
+	assert e.source.includes("import { MsbObj_Bag, msbObjOf_Bag } from \"./msbJsCalls\";");
+	assert e.source.includes("export function msb_calc_touch(b: int32): void {") && e.source.includes("\t\tconst r = msbm0_touch(msbObjOf_Bag(b));") && e.source.includes("\t\tmsb_rs_i(r.msbId);");
+	assert e.source.includes("export function msb_calc_pick(aSome: int32, a: int32, n: int32): void {") && e.source.includes("msbm0_pick((aSome != 0 ? msbObjOf_Bag(a) : null), n);");
+	assert e.source.includes("\t\tif (r != null) {\n\t\t\tmsb_rs_i(r.msbId);\n\t\t}");
+	assert e.source.includes("export function msb_calc_seen(b: int32): int32 {") && e.source.includes("return msbm0_seen(msbObjOf_Bag(b));");
+	assert e.jsCalls.includes("export class MsbObj { msbId: int32 = 0; }") && e.jsCalls.includes("export function msbObjOf_Bag(id: int32): MsbObj_Bag {") && !e.jsCalls.includes("msbJs0");
 	assert e.jsLibrary.includes("\tmsb_rs_i: (a0) => Module['msb'].takes.pop()(a0),") && e.jsLibrary.includes("msb_obj_free: (a0) =>");
 }
 
 test "a JS object through a callback and a Promise of an exported function: the entry's closure and its pending map use the glue module's class" {
 	const m = heldManifest(["each", "later"]);
 	const e = wasmEntrySource(m.functions, (p: string) => "./calc");
-	assert e.source.includes("import { msbCheck, MsbObj, msbObjOf } from \"./msbJsCalls\";") && !e.source.includes("export function msb_fail(");
-	assert e.source.includes("(a0: MsbObj): MsbObj => { const w = msb_cb_i_i(see, a0.id); msbCheck(); return msbObjOf(w); }");
-	assert e.source.includes("const msbPend_msb_calc_later = new Map<int32, MsbObj>();");
-	assert e.source.includes("export function msb_calc_later_take(msbSlot: int32): void {") && e.source.includes("\t\tmsb_rs_i(r.id);");
+	assert e.source.includes("import { msbCheck, MsbObj_Bag, msbObjOf_Bag } from \"./msbJsCalls\";") && !e.source.includes("export function msb_fail(");
+	assert e.source.includes("(a0: MsbObj_Bag): MsbObj_Bag => { const w = msb_cb_i_i(see, a0.msbId); msbCheck(); return msbObjOf_Bag(w); }");
+	assert e.source.includes("const msbPend_msb_calc_later = new Map<int32, MsbObj_Bag>();");
+	assert e.source.includes("export function msb_calc_later_take(msbSlot: int32): void {") && e.source.includes("\t\tmsb_rs_i(r.msbId);");
 	assert e.jsCalls.includes("export function msb_fail(ptr: uint32, len: int32): void {");
 	const b = jsBindings(m, "./app.wasm.mjs", (f) => "bundled_" + f.name, { checked: (name) => false });
 	assert textOf(b).includes("__msb.push((x0) => __msb.hold(a0(__msb.obj(x0))))");

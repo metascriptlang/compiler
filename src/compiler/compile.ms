@@ -103,12 +103,12 @@ import { callsWasmWrapper, wasmFunctionNames, wasmFunctionOf, withoutJsSideCode,
 import { ThunkLine, applyInitThunks, callInitThunks, decodeThunks, encodeThunks, getterName, lineOf, movesToWasm, planInitThunks, thunkSource } from "./wasmBoundary/initOnce";
 import { buildWasmHalf, jsCallsModulePath, wasmHalfDefines } from "./wasmBoundary/placementBuild";
 import { installJsOnly, runsJs } from "../checker/effects";
-import { JsOnlyDecl, WasmPlan, encodeAppends, encodeCreates, jsCallAppends, jsCallCreates, jsObjectFinder, noteJsOnlyDecls, planJsCalls, splitPlan, wasmNamesOfModule, wasmPlaceOf } from "./wasmBoundary/jsCalls";
+import { HeldUse, JsOnlyDecl, WasmPlan, encodeAppends, encodeCreates, jsCallAppends, jsCallCreates, jsObjectFinder, noteJsOnlyDecls, objectViews, planJsCalls, splitPlan, wasmNamesOfModule, wasmPlaceOf } from "./wasmBoundary/jsCalls";
 import { manifestFor, memberFunctions, initFunctions, BoundaryFunction, BoundaryRefusal, InitCopy, JsObjectOf, MemberAccess, MemberUse } from "./wasmBoundary/manifest";
 import { BoundaryKind } from "./wasmBoundary/boundaryKinds";
 import { JS_CALLS_MODULE, wasmEntrySource } from "./wasmBoundary/wasmSide";
 import { jsBindings, JsBindings } from "./wasmBoundary/jsSide";
-import { placedModuleErrors, placedImportErrors, placedMemberUses, placedObjectUses, publicMemberUses } from "./wasmBoundary/refusals";
+import { placedModuleErrors, placedImportErrors, placedHeldUses, placedMemberUses, placedObjectUses, publicMemberUses } from "./wasmBoundary/refusals";
 import { isWasmGlueModule, setWasmGlueModule, wasmReachedRoutines } from "../checker/sendable";
 import { flowStart, flowStop, flowAddMs, flowsEnabled, flowsWrite } from "./flows";
 import { atomicWriteFile, writeOutput, printTiming, verboseLog, replaceExt, ensureDir, exeSuffix, soSuffix, outDirForMode, stopBuild, setRecoverableBuild, BUILD_STOPPED } from "./io";
@@ -2144,6 +2144,13 @@ function placeWasmModules(
 	const jsObjects = jsObjectFinder(wasmNamesOf, (sym: Symbol, decl: Node): JsOnlyDecl | null => jsOnly.has(decl) ? jsOnly.get(decl)! : null);
 	const functions: BoundaryFunction[] = [];
 	const handles: Symbol[] = [];
+	const heldUses: HeldUse[] = [];
+	const reachedIn: PlacedRoutines[] = [];
+	for (const m of importers) {
+		const inWasm = wasmReachedRoutines(m.ctx, m.program);
+		reachedIn.push({ path: m.path, inWasm });
+		for (const e of placedHeldUses(jsObjects, m.path, inWasm, heldUses)) errors.push(e);
+	}
 	for (let i = 0; i < placed.paths.length; i += 1) {
 		const manifest = manifestFor(
 			placed.paths[i],
@@ -2157,11 +2164,8 @@ function placeWasmModules(
 		for (const h of manifest.handles) handles.push(h);
 	}
 	const uses: MemberUse[] = [];
-	const reachedIn: PlacedRoutines[] = [];
-	for (const m of importers) {
-		const inWasm = wasmReachedRoutines(m.ctx, m.program);
-		reachedIn.push({ path: m.path, inWasm });
-		for (const e of placedMemberUses(handles, m.path, m.program, inWasm, uses)) {
+	for (let i = 0; i < importers.length; i += 1) {
+		for (const e of placedMemberUses(handles, importers[i].path, importers[i].program, reachedIn[i].inWasm, uses)) {
 			errors.push(e);
 		}
 	}
@@ -2189,7 +2193,7 @@ function placeWasmModules(
 	}
 	const reachedJsOnly: JsOnlyDecl[] = [];
 	const thunks = moveInitializersToWasm(placed, importerPaths, handles, entryPath, errors, functions, wrapperCalledIn, reachedJsOnly, jsOnly, jsObjects.classOf);
-	const jsCalls = planJsCalls(reachedJsOnly, entryPath, wasmNamesOf, jsObjects.classOf, exportsOf);
+	const jsCalls = planJsCalls(reachedJsOnly, entryPath, wasmNamesOf, jsObjects.classOf, exportsOf, heldUses, jsObjects);
 	for (const e of jsCalls.errors) errors.push(e);
 	const heldClasses = jsObjects.found.map((o) => o.sym);
 	for (const r of reachedIn) {
@@ -2200,7 +2204,7 @@ function placeWasmModules(
 		stopBuild();
 	}
 	const callsModule = jsCallsModulePath(outStem);
-	const entry = wasmEntrySource(functions, (path: string): string => path.replaceAll("\\", "/"), jsCalls.calls.map((c) => c.callback), callsModule, jsCalls.calls.map((c) => wasmPlaceOf(c.modulePath).path));
+	const entry = wasmEntrySource(functions, (path: string): string => path.replaceAll("\\", "/"), jsCalls.calls.map((c) => c.callback), callsModule, jsCalls.calls.map((c) => wasmPlaceOf(c.modulePath).path), objectViews(jsObjects));
 	const plan = encodeThunks(thunks) + encodeCreates(jsCallCreates(jsCalls.calls, jsObjects.found)) + encodeAppends(jsCallAppends(jsCalls.calls, callsModule, jsObjects.found));
 	const built = buildWasmHalf(entry.source, entry.exportedFunctions, entry.runtimeMethods, entry.jsLibrary, plan, entry.jsCalls, outStem, opts);
 	if (!built.ok) {

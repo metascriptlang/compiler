@@ -88,7 +88,23 @@ export interface BoundaryCallback {
 	resultAwaited?: boolean;
 	objects?: (string | null)[];
 	resultObject?: string | null;
+	held?: HeldMember | null;
 	signature: string;
+}
+
+export enum HeldAccess {
+	Call,
+	Get,
+	Set,
+	New,
+	Static,
+	Kind,
+}
+
+export interface HeldMember {
+	cls: string;
+	access: HeldAccess;
+	name: string;
 }
 
 export function holdsJsObject(cb: BoundaryCallback): boolean {
@@ -104,7 +120,7 @@ export function crossesJsObject(f: BoundaryFunction): boolean {
 }
 
 export function waitKeyOf(cb: BoundaryCallback): string {
-	const kind = cb.resultObject != null ? "Obj" : BoundaryKind[cb.result];
+	const kind = cb.resultObject != null ? "Obj_" + cb.resultObject : BoundaryKind[cb.result];
 	return kind + (cb.resultNullable == true ? "N" : "");
 }
 
@@ -1942,9 +1958,22 @@ export function jsCallShape(
 	jsObjectOf: JsObjectOf | null = null,
 	exports: ExportedSymInfo[] = [],
 ): JsCallShape {
+	return jsCallShapeOf(modulePath, entryPath, sym.name, sym.symbolType, sym.overloads.length > 0, at, jsObjectOf, exports);
+}
+
+export function jsCallShapeOf(
+	modulePath: string,
+	entryPath: string,
+	name: string,
+	t: Type | null,
+	overloaded: boolean,
+	at: SourceLocation,
+	jsObjectOf: JsObjectOf | null = null,
+	exports: ExportedSymInfo[] = [],
+): JsCallShape {
 	const c: Collector = {
 		errors: [],
-		fnName: sym.name,
+		fnName: name,
 		modulePath,
 		entryPath,
 		at,
@@ -1952,8 +1981,7 @@ export function jsCallShape(
 		handles: [],
 		jsObjectOf,
 	};
-	const t = sym.symbolType;
-	if (t == null || t!.kind != TypeKind.Function || hasGenericParams(t!) || sym.overloads.length > 0) {
+	if (t == null || t!.kind != TypeKind.Function || hasGenericParams(t!) || overloaded) {
 		cannotCross(
 			c,
 			"js-call-shape",
