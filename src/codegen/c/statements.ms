@@ -504,7 +504,8 @@ export function readonlyDataBracedInit(g: CGen, init: Readonly<Node>, t: Readonl
 				return sym.nativeName != "" ? sym.nativeName : sym.name;
 			}
 			if (sym == null || sym.symbolKind != SymbolKind.Function) return "";
-			const fnName = mangledFunctionName(g.emissionFacts.moduleNameRoots!, sym, referenceName(sym, sym.name), sym.overloadIdx);
+			const refName = referenceName(sym, sym.name);
+			const fnName = mangledFunctionName(g.emissionFacts.moduleNameRoots!, sym, refName, sym.overloadIdx);
 			ensureCrossModuleProto(g, fnName, sym.symbolType, sym);
 			return fnName;
 		},
