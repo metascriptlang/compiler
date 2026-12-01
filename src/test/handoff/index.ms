@@ -117,6 +117,7 @@ import "./bitSetCaseLabel";
 import "./destructuringRestLast";
 import "./destructuringWriteTargets";
 import "./destructuredLiteralOwnership";
+import "./constructorBodies";
 import "./stringMutatorsRemoved";
 import "./checkTakesParse";
 import "./hostCallbackBeforeBody";
