@@ -249,6 +249,7 @@ when (linux || android) {
 
 	// ===== Request pool =====
 
+	@checks(false)
 	@exportName("msIoAllocRequest")
 	function allocRequest(e: Ptr<Engine>): Ptr<IoRequest> {
 		msIoOpsAdd(1);
@@ -262,6 +263,7 @@ when (linux || android) {
 		return msMemAlloc0(sizeof IoRequest as uint64) as Ptr<IoRequest>;
 	}
 
+	@checks(false)
 	function freeRequest(e: Ptr<Engine>, r: Ptr<IoRequest>): void {
 		msIoReleaseFuture(r);
 		msIoOpsAdd(-1);

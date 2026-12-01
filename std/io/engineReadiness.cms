@@ -127,6 +127,7 @@ when (macos || ios || freebsd) {
 
 	// ===== Request pool =====
 
+	@checks(false)
 	@exportName("msIoAllocRequest")
 	function allocRequest(e: Ptr<Engine>): Ptr<IoRequest> {
 		msIoOpsAdd(1);
@@ -140,6 +141,7 @@ when (macos || ios || freebsd) {
 		return msMemAlloc0(sizeof IoRequest as uint64) as Ptr<IoRequest>;
 	}
 
+	@checks(false)
 	function freeRequest(e: Ptr<Engine>, r: Ptr<IoRequest>): void {
 		msIoReleaseFuture(r);
 		msIoOpsAdd(-1);
