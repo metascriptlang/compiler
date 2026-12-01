@@ -296,17 +296,18 @@ export function printWhileStmt(node: Node, options: FormatOptions): Doc {
 
 export function printForStmt(node: Node, options: FormatOptions): Doc {
 	const d = node.data as ForStmtData;
-	return docGroup([
-		docText("for ("),
-		callPrintNode(d.forInit, options),
-		docText(" "),
-		callPrintNode(d.forCondition, options),
-		docText("; "),
-		callPrintNode(d.forUpdate, options),
-		docText(")"),
-		bodyGap(d.forBody, options),
-		printBody(d.forBody, options, true),
-	]);
+	const header: Doc[] = d.forInit == null && d.forCondition == null && d.forUpdate == null
+		? [docText("for (;;)")]
+		: [
+			docText("for ("),
+			d.forInit != null ? callPrintNode(d.forInit, options) : docText(";"),
+			docText(" "),
+			d.forCondition != null ? callPrintNode(d.forCondition, options) : docText(""),
+			docText(d.forUpdate != null ? "; " : ";"),
+			d.forUpdate != null ? callPrintNode(d.forUpdate, options) : docText(" "),
+			docText(")"),
+		];
+	return docGroup([...header, bodyGap(d.forBody, options), printBody(d.forBody, options, true)]);
 }
 
 export function printForOfStmt(node: Node, options: FormatOptions): Doc {
