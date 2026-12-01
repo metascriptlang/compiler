@@ -4221,7 +4221,8 @@ live in `checkPointerAddress` (`src/checker/pointerAddress.ms`); the JS and Rais
 | `view as Ptr<T>` (`Span<T>`) | `&view[0]`; an empty span raises the bound error | same, raises the same | a VM location of element 0; raises the same |
 | `view as Ptr<void>` | the data pointer, `null` for an empty array | refused | refused |
 | `s as Ptr<U>`, `U` not the type of `s` | `cast[ptr U](addr s)`: a struct `{ a: 258 }` reads `2 1` | refused at compile time | refused, traps |
-| `n as Ptr<T>` for an integer | the address `n` holds (`cast[ptr T](n)`), unchanged | refused at compile time | refused, traps |
+| `n as Ptr<T>` for an `int64` or `uint64` (an imported scalar over one, such as `size_t`, included) | the address `n` holds (`cast[ptr T](n)`), unchanged | refused at compile time | refused, traps |
+| `n as Ptr<T>` for a narrower integer (`int32`, `uint32`, `int16`, `uint8`, …, an imported scalar over one such as `extern type AtomicInt32: int32 from "_Atomic int"`) | refused at compile time: ``an address does not fit in int32; widen an integer that holds one first (`x as uint64 as Ptr<int32>`), or pass a `let` variable to a `ref` parameter to give its address``; before 2026-12-01 a cast of the value (`((_Atomic int*)ctr)`) | the same checker rule | the same checker rule |
 | `p as Ptr<U>` for a pointer `p` | a pointer cast; `Ptr<Ptr<T>>` is `T**` | same pointee only | same pointee only |
 | `x as Ptr<void>` for a float or a boolean | refused at compile time: only an integer holds an address | the same checker rule (not run) | the same checker rule (not run) |
 | `p as int64` / `p as uint64` for a pointer | the address as an integer (`null` reads 0) | refused (measured for `int32`) | not measured |
@@ -4259,6 +4260,8 @@ refusals. Before, on installed `e5e932d0`: `uint8[] as Ptr<uint8>` read the arra
 (`2 0`), and on JS a byte view printed `[object Object]` and `p + 1` gave `NaN`. The integer forms
 of std/solana and Hibernal (`address as Ptr<Pubkey>`, `records[seat] as Ptr<PetAccount>`,
 `(address + 24) as Ptr<uint64>`) print the same as installed `e5e932d0` (`i1 9 6 8 7 6`).
+
+The narrow-integer refusal, measured 2026-12-01 on a candidate of `wt/fix-scalar-as-ptr` (rtx, Linux): `ctr as Ptr<AtomicInt32>` on an `extern const ctr: AtomicInt32`, `x as Ptr<int32>` on an `extern const x: int32` and on a `let y: int32` each give the message above, where the installed build compiled them to a cast of the value; `extern let ctr: AtomicInt32` passed to a `ref p: AtomicInt32` parameter emits `atomic_fetch_add_explicit((&(ctr)), 1, 5)` (`src/test/c/importedScalarSpelling.ms`). A candidate `msc check` of the 137 std, corpus and compiler files that write `as Ptr<` raised it nowhere. Not covered: a `distinct int32` (`d as Ptr<int32>` still casts), and an imported scalar over a 64-bit base (`AtomicInt64: int64`), whose `as Ptr<T>` is the integer cast above; an `extern const` scalar has no address spelling (`ref` refuses a const), so declare it `extern let`.
 
 Checked again on 2026-10-04, source tree
 `de24e7b64206d38fb57f76d36cf1a3c3086b3b9a`: a same-element
