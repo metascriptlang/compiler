@@ -59,6 +59,7 @@ import "./cases/asyncFlags";
 import "./cases/anonymousParamModifiers";
 import "./cases/statementEndLines";
 import "./cases/awaitYieldAtom";
+import "./cases/forEmptyClauses";
 import "./cases/assertEscape";
 import "./cases/literalTypeSuffix";
 import "./cases/unreachableMessage";
