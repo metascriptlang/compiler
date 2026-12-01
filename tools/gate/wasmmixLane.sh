@@ -10,7 +10,7 @@ command -v emcc >/dev/null || { echo "wasmmix setup: emcc is not on PATH after s
 [ -n "${MSC:-}" ] || { echo "wasmmix setup: MSC names no candidate"; exit 2; }
 
 if [ -n "${WASMMIX_ONLY:-}" ]; then
-  msc run src/test/wasmmix/run.ms
+  "$MSC" run src/test/wasmmix/run.ms
 else
-  bash src/test/wasmmix/check.sh
+  HARNESS="$MSC" bash src/test/wasmmix/check.sh
 fi
