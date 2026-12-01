@@ -50,3 +50,13 @@ attempt("field after release", () => o.n);
 attempt("write after release", () => { o.n = 1; return "set"; });
 attempt("handle after release", () => m.read(h));
 attempt("release twice", () => h.ptr.release());
+
+const d = m.derived();
+const p = d.ptr.object();
+attempt("derived method", () => p.shade(2));
+attempt("derived field", () => p.tag);
+attempt("derived own field", () => p.extra);
+attempt("derived override", () => p.who());
+attempt("derived write", () => { p.tag = 3; return p.shade(2); });
+attempt("derived wrong type", () => p.shade("x"));
+d.ptr.release();

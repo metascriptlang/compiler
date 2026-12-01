@@ -1855,7 +1855,8 @@ export function memberFunctions(
 		const tag = accessTag(use.access);
 		const exportSymbol = `msb_${key}_${className}_${tag}_${use.jsName}`;
 		if (functions.some((f) => f.exportSymbol == exportSymbol)) continue;
-		c.fnName = `${className}.${use.property}`;
+		const accessor = accessorOf(use);
+		c.fnName = `${className}.${accessor ?? use.property}`;
 		c.modulePath = use.file;
 		c.at = use.at;
 		const params = use.access == MemberAccess.New ? [] : [receiverParam(className)];
@@ -1869,7 +1870,7 @@ export function memberFunctions(
 			property: use.property,
 			jsName: use.jsName,
 			access: use.access,
-			accessor: accessorOf(use),
+			accessor,
 		};
 		functions.push(f);
 	}

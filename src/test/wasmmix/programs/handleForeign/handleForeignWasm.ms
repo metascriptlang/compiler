@@ -44,6 +44,26 @@ export class Counter {
 	}
 }
 
+export class Base {
+	tag: int32 = 7;
+
+	shade(by: int32): int32 {
+		return this.tag + by;
+	}
+
+	who(): string {
+		return "base";
+	}
+}
+
+export class Derived extends Base {
+	extra: int32 = 1;
+
+	override who(): string {
+		return "derived";
+	}
+}
+
 export class Gauge {
 	level: float64 = 1.5;
 }
@@ -70,4 +90,9 @@ export function gauge(): Handle<Gauge> {
 @wasm
 export function read(h: Handle<Counter>): int32 {
 	return h.value().n;
+}
+
+@wasm
+export function derived(): Handle<Derived> {
+	return Handle.retain(new Derived());
 }

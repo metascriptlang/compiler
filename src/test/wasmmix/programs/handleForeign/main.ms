@@ -21,7 +21,7 @@
 // @foreign-stdout: unused method enum range: RangeError: Counter.tint: parameter 'm' expected Mode, got 9
 // @foreign-stdout: accessor read: ok 18
 // @foreign-stdout: accessor write: ok 4
-// @foreign-stdout: accessor wrong type: TypeError: Counter.set_twice: parameter 'v' expected int32, found string
+// @foreign-stdout: accessor wrong type: TypeError: Counter.twice: parameter 'v' expected int32, found string
 // @foreign-stdout: missing member: ok undefined
 // @foreign-stdout: missing write: TypeError: Cannot add property nothing, object is not extensible
 // @foreign-stdout: handle: ok 4
@@ -29,14 +29,20 @@
 // @foreign-stdout: not a handle: TypeError: read: parameter 'h' expected Handle<Counter> returned by a @wasm function
 // @foreign-stdout: proxy as handle: TypeError: read: parameter 'h' expected Handle<Counter> returned by a @wasm function
 // @foreign-stdout: after state: ok 4
-// @foreign-stdout: method after release: Error: use of Handle<Counter> created at handleForeignWasm.ms:59 after release
-// @foreign-stdout: field after release: Error: use of Handle<Counter> created at handleForeignWasm.ms:59 after release
-// @foreign-stdout: write after release: Error: use of Handle<Counter> created at handleForeignWasm.ms:59 after release
-// @foreign-stdout: handle after release: Error: use of Handle<Counter> created at handleForeignWasm.ms:59 after release
-// @foreign-stdout: release twice: Error: release of Handle<Counter> created at handleForeignWasm.ms:59: already released
+// @foreign-stdout: method after release: Error: use of Handle<Counter> created at handleForeignWasm.ms:79 after release
+// @foreign-stdout: field after release: Error: use of Handle<Counter> created at handleForeignWasm.ms:79 after release
+// @foreign-stdout: write after release: Error: use of Handle<Counter> created at handleForeignWasm.ms:79 after release
+// @foreign-stdout: handle after release: Error: use of Handle<Counter> created at handleForeignWasm.ms:79 after release
+// @foreign-stdout: release twice: Error: release of Handle<Counter> created at handleForeignWasm.ms:79: already released
+// @foreign-stdout: derived method: ok 9
+// @foreign-stdout: derived field: ok 7
+// @foreign-stdout: derived own field: ok 1
+// @foreign-stdout: derived override: ok derived
+// @foreign-stdout: derived write: ok 5
+// @foreign-stdout: derived wrong type: TypeError: Derived.shade: parameter 'by' expected int32, found string
 import { Handle } from "std/ffi";
 import { open, Mode } from "./handleForeignWasm";
-export { make, gauge, read } from "./handleForeignWasm";
+export { make, gauge, read, derived } from "./handleForeignWasm";
 
 const h = open(5);
 console.log(`${h.value().bump(2)}`);

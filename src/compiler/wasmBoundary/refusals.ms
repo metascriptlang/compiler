@@ -22,7 +22,7 @@ import {
 import { DispatchRegistry } from "../../checker/dispatchRegistry";
 import { unwrapDecl } from "../../checker/visibility";
 import { membersOf } from "../../checker/unitsInCheck";
-import { classDeclNodeOf } from "../../checker/symbol";
+import { classDeclNodeOf, parentClassSymOf } from "../../checker/symbol";
 import { forEachChild } from "../../ast/visitor";
 import { isAssignOp } from "../../ast/operators";
 import { PEEL_ALIAS, getBuiltinKind, peelThrough, typeDisplayName } from "../../checker/types";
@@ -395,13 +395,29 @@ export function publicMemberUses(
 	taken: MemberUse[],
 ): MemberUse[] {
 	const out: MemberUse[] = [];
-	const decl = classDeclNodeOf(cls);
-	if (decl == null || decl.kind != NodeKind.ClassDecl) return out;
 	const add = (u: MemberUse): void => {
 		const dup = taken.some((t) => t.access == u.access && t.jsName == u.jsName)
 			|| out.some((t) => t.access == u.access && t.jsName == u.jsName);
 		if (!dup) out.push(u);
 	};
+	let owner: Symbol | null = cls;
+	for (let depth = 0; owner != null && depth < 64; depth += 1) {
+		addOwnMembers(cls, owner!, registry, path, add);
+		const parent = parentClassSymOf(owner!);
+		owner = parent;
+	}
+	return out;
+}
+
+function addOwnMembers(
+	cls: Symbol,
+	owner: Symbol,
+	registry: DispatchRegistry,
+	path: string,
+	add: (u: MemberUse) => void,
+): void {
+	const decl = classDeclNodeOf(owner);
+	if (decl == null || decl.kind != NodeKind.ClassDecl) return;
 	let body = cls.symbolType;
 	if (body != null && body.kind == TypeKind.Ref && body.typeReturn != null) body = body.typeReturn;
 	for (const member of membersOf(decl)) {
@@ -426,7 +442,7 @@ export function publicMemberUses(
 		add(field(MemberAccess.Get));
 		if (!pd.propIsReadonly) add(field(MemberAccess.Set));
 	}
-	const entries = registry.byClass.get(cls) ?? [];
+	const entries = registry.byClass.get(owner) ?? [];
 	for (const e of entries) {
 		const m = unwrapDecl(e.sym.declNode);
 		if (m == null || m.kind != NodeKind.MethodDecl) continue;
@@ -446,5 +462,4 @@ export function publicMemberUses(
 			receiver: null,
 		});
 	}
-	return out;
 }
