@@ -1,10 +1,11 @@
-// @stdout: alias splice raised after k0,
+// @exit: 1
 // @stdout: alias drop owner k0,k1,k2, 3 0
 // @stdout: direct drop owner k0,k1,k2, 0
-// @stdout: alias push raised after k0,
 // @stdout: let rebound k0,k1,k2, 0
 // @stdout: awaited k0!k02,k1!k12,
-// note: a for-of over a T[] held by a const reads the array through the const, with no temp, while the elements may be borrowed; a body that empties the array, drops its other owner, pushes, or suspends must still see live elements, and a rebound let still iterates the array it started. Each case also runs on the direct field form, which keeps its temp.
+// @stdout: alias splice saw k0
+// @stdout: Error: unreachable: the length of the array changed while iterating over it
+// note: a for-of over a T[] held by a const reads the array through the const, with no temp, while the elements may be borrowed; a body that empties the array, drops its other owner, pushes, or suspends must still see live elements, and a rebound let still iterates the array it started. Each case also runs on the direct field form, which keeps its temp. A body that changes the length reads its live element, then the length check stops the program: the splice here, a push in forOfAliasPushReadsLiveElementThenStops and forOfFieldPushReadsLiveElementThenStops.
 
 class Node {
 	kids: Node[] = [];
@@ -22,50 +23,14 @@ function tree(n: int32): Node {
 	return root;
 }
 
-function aliasSplice(): string {
+function aliasSplice(): void {
 	const n = tree(3);
 	const kids = n.kids;
-	let seen = "";
 	try {
-		for (const k of kids) { kids.splice(0, 3); seen = seen + k.tag + ","; }
+		for (const k of kids) { kids.splice(0, 3); console.log("alias splice saw " + k.tag); }
 	} catch (e) {
-		return "alias splice raised after " + seen;
+		console.log("alias splice caught");
 	}
-	return "alias splice finished " + seen;
-}
-
-function directSplice(): string {
-	const n = tree(3);
-	let seen = "";
-	try {
-		for (const k of n.kids) { n.kids.splice(0, 3); seen = seen + k.tag + ","; }
-	} catch (e) {
-		return "direct splice raised after " + seen;
-	}
-	return "direct splice finished " + seen;
-}
-
-function aliasPop(): string {
-	const n = tree(1);
-	const kids = n.kids;
-	let seen = "";
-	try {
-		for (const k of kids) { kids.pop(); seen = seen + k.tag + ","; }
-	} catch (e) {
-		return "alias pop raised after " + seen;
-	}
-	return "alias pop finished " + seen;
-}
-
-function directPop(): string {
-	const n = tree(1);
-	let seen = "";
-	try {
-		for (const k of n.kids) { n.kids.pop(); seen = seen + k.tag + ","; }
-	} catch (e) {
-		return "direct pop raised after " + seen;
-	}
-	return "direct pop finished " + seen;
 }
 
 function aliasDropOwner(): string {
@@ -81,29 +46,6 @@ function directDropOwner(): string {
 	let seen = "";
 	for (const k of n.kids) { n.kids = []; seen = seen + k.tag + ","; }
 	return "direct drop owner " + seen + " " + String(n.kids.length);
-}
-
-function aliasPush(): string {
-	const n = tree(2);
-	const kids = n.kids;
-	let seen = "";
-	try {
-		for (const k of kids) { kids.push(new Node()); seen = seen + k.tag + ","; }
-	} catch (e) {
-		return "alias push raised after " + seen;
-	}
-	return "alias push finished " + seen;
-}
-
-function directPush(): string {
-	const n = tree(2);
-	let seen = "";
-	try {
-		for (const k of n.kids) { n.kids.push(new Node()); seen = seen + k.tag + ","; }
-	} catch (e) {
-		return "direct push raised after " + seen;
-	}
-	return "direct push finished " + seen;
 }
 
 function letRebound(): string {
@@ -156,15 +98,11 @@ async function awaited(): Promise<string> {
 	return "awaited " + seen;
 }
 
-console.log(aliasSplice());
-console.log(directSplice());
-console.log(aliasPop());
-console.log(directPop());
 console.log(aliasDropOwner());
 console.log(directDropOwner());
-console.log(aliasPush());
-console.log(directPush());
 console.log(letRebound());
 console.log(captured());
 console.log(generated());
 console.log(await awaited());
+aliasSplice();
+console.log("not reached");
