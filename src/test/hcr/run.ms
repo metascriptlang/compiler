@@ -2039,6 +2039,25 @@ function coreStd(): void {
 	console.log(`ok   ${tag}`);
 }
 
+function coreExportedConst(): void {
+	const tag = "hcrCoreExportedConst";
+	const dir = freshDir(`${TMP}/coreExportedConst`);
+	for (const sub of ["app", "lib"]) ensureDir(`${dir}/${sub}`);
+	for (const f of ["app/app.ms", "lib/table.ms"]) {
+		copy(`${FIXTURES}/coreExportedConst/${f}`, `${dir}/${f}`);
+	}
+	const ran = msc(`${dir}/app`, ["run", "--hcr", "app.ms"]);
+	const seen: string[] = [];
+	for (const line of lines(both(ran))) {
+		if (line.startsWith("HCR-CONST ")) seen.push(line);
+	}
+	if (!succeeded(ran) || seen.join("\n") != "HCR-CONST 7 core") {
+		console.log(both(ran));
+		failWith(tag, "an @exportName const with a cstring and function pointers in a module outside the project, which the core image holds, did not keep its static initializer");
+	}
+	console.log(`ok   ${tag}`);
+}
+
 function coreGenericInit(): void {
 	const tag = "hcrCoreGenericInit";
 	const dir = freshDir(`${TMP}/coreGenericInit`);
@@ -2867,6 +2886,7 @@ const CASES: { name: string, run: () => void }[] = [
 	{ name: "hcrCoreCell", run: coreCell },
 	{ name: "hcrCoreOp", run: coreOp },
 	{ name: "hcrCoreStd", run: coreStd },
+	{ name: "hcrCoreExportedConst", run: coreExportedConst },
 	{ name: "hcrCoreUsesProject", run: coreUsesProject },
 	{ name: "hcrCoreGenericInit", run: coreGenericInit },
 	{ name: "hcrMacroHelper", run: macroHelper },
