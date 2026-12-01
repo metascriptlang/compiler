@@ -34,6 +34,18 @@ test "importedScalarSpelling: a ref parameter passes the address of the imported
 	assert result.value.contains("getline((&(line__");
 }
 
+test "importedScalarSpelling: an extern let of an imported scalar reaches a ref parameter as its address, and as Ptr is refused" {
+	const atomic = "extern type AtomicInt32: int32 from \"_Atomic int\";\nextern let ctr: AtomicInt32;\n";
+	const byRef = compileToC(atomic + "extern function atomic_fetch_add_explicit(ref p: AtomicInt32, v: int32, order: int32): int32;\n"
+		+ "atomic_fetch_add_explicit(ctr, 1, 5);");
+	assert byRef.ok;
+	assert byRef.value.contains("atomic_fetch_add_explicit((&(ctr)), 1, 5)"), byRef.value;
+	const cast = compileToC(atomic + "extern function atomic_fetch_add_explicit(p: Ptr<AtomicInt32>, v: int32, order: int32): int32;\n"
+		+ "atomic_fetch_add_explicit(ctr as Ptr<AtomicInt32>, 1, 5);");
+	assert !cast.ok;
+	assert cast.error.contains("an address does not fit in AtomicInt32"), cast.error;
+}
+
 test "importedScalarSpelling: const char and a struct pointer keep their own pointee" {
 	const result = compileToC(prelude + "extern function names(ref v: cstring, n: Ptr<CSize> | null): int32;\nextern function nodes(out slot: Ptr<Node>): int32;\n"
 		+ "let v: cstring = \"a\";\nlet n: CSize = 0;\nlet slot: Ptr<Node>;\nconsole.log(names(v, n));\nconsole.log(nodes(slot));");

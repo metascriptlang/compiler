@@ -1894,6 +1894,10 @@ function pointerScalarReason(src: Type, target: Type): string {
 	if (target.kind == TypeKind.Ptr && (isFloatType(src) || fromBool)) {
 		return "only an integer holds an address; convert the value to int64 or uint64 first if it is one";
 	}
+	if (target.kind == TypeKind.Ptr && isIntegerType(src) && src.kind != TypeKind.Int64 && src.kind != TypeKind.Uint64) {
+		return "an address does not fit in " + typeDisplayName(src) + "; widen an integer that holds one first (`x as uint64 as "
+			+ typeDisplayName(target) + "`), or pass a `let` variable to a `ref` parameter to give its address";
+	}
 	if (src.kind != TypeKind.Ptr) return "";
 	if (isFloatType(target) || target.kind == TypeKind.Boolean || target.kind == TypeKind.BooleanLiteral) {
 		return "a pointer is not a number; read its address with `as int64` or `as uint64`";

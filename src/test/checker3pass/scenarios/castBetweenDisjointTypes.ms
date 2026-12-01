@@ -93,10 +93,27 @@ test "as between an address and a 64-bit integer, or an integer into an address,
 	const sources: string[] = [
 		"const p = null as Ptr<void>;\nconst a = p as int64;\nconst b = p as uint64;",
 		"const n = 16 as int64;\nconst p = n as Ptr<void>;",
-		"const n = 16 as int32;\nconst p = n as Ptr<void>;",
+		"const n = 16 as int32;\nconst p = n as uint64 as Ptr<void>;",
+		"extern type CSize: uint64 from \"size_t\";\nextern const n: CSize;\nconst p = n as Ptr<CSize>;",
 	];
 	for (const src of sources) {
 		const text = refusal(src);
 		assert text == "", src + " must check: " + text;
+	}
+}
+
+test "as from an integer narrower than an address to a pointer is refused, naming the widening and the ref parameter" {
+	const atomic = "extern type AtomicInt32: int32 from \"_Atomic int\";\nextern const ctr: AtomicInt32;\n";
+	const cases: string[][] = [
+		[atomic + "const r = ctr as Ptr<AtomicInt32>;", "cannot convert AtomicInt32 to Ptr<int32> — an address does not fit in AtomicInt32; widen an integer that holds one first (`x as uint64 as Ptr<int32>`), or pass a `let` variable to a `ref` parameter to give its address"],
+		["extern const x: int32;\nconst r = x as Ptr<int32>;", "cannot convert int32 to Ptr<int32> — an address does not fit in int32"],
+		["let y: int32 = 4;\nconst r = y as Ptr<int32>;", "cannot convert int32 to Ptr<int32> — an address does not fit in int32"],
+		["const n = 16 as int32;\nconst p = n as Ptr<void>;", "an address does not fit in int32"],
+		["const n = 16 as uint32;\nconst p = n as Ptr<uint8>;", "an address does not fit in uint32"],
+		["function h<T>(x: T): Ptr<void> { return x as Ptr<void>; }\nconst r = h(7 as int16);", "an address does not fit in int16"],
+	];
+	for (const c of cases) {
+		const text = refusal(c[0]);
+		assert text.contains(c[1]), c[0] + " must be refused: " + text;
 	}
 }
