@@ -171,6 +171,113 @@ console.log(written(), local({ levels: [2, 3, 5] }));
 	}
 }
 
+class Warm {
+	ok: boolean = false;
+	log: string = "";
+	loaded: int32 = -1;
+	transformed: int32 = -1;
+	c: string[] = [];
+	line: string = "";
+}
+
+function cTexts(dir: string, prefix: string, out: string[]): void {
+	for (const name of readDir(dir)) {
+		if (name.endsWith("/")) {
+			cTexts(`${dir}/${name.replace("/", "")}`, `${prefix}${name}`, out);
+			continue;
+		}
+		if (!name.endsWith(".c")) continue;
+		const text = readFile(`${dir}/${name}`);
+		if (text.ok) out.push(`${prefix}${name}\n${text.value}`);
+	}
+	out.sort();
+}
+
+function numberAfter(text: string, label: string): int32 {
+	const at = text.indexOf(label);
+	if (at < 0) return -1;
+	let end = at + label.length;
+	while (end < text.length && text.charAt(end) >= "0" && text.charAt(end) <= "9") end += 1;
+	return parseInt(text.substring(at + label.length, end)) as int32;
+}
+
+// units "" is a cold build, else the rw store the build reads and writes.
+function rwBuild(dir: string, units: string): Warm {
+	clearEnv();
+	removeAll(`${dir}/out`);
+	removeAll(`${dir}/cache`);
+	env.set("MSC_CACHE_DIR", `${dir}/cache`);
+	env.set("MSC_NO_GLOBAL_CACHE", "1");
+	if (units != "") {
+		env.set("MSC_LOWER_UNITS", units);
+		env.set("MSC_LOWER_UNITS_MODE", "rw");
+	}
+	const r = execFileResult(msc, ["build", `${dir}/main.ms`, "--emit=c", "--time", "--output=prog"], dir);
+	clearEnv();
+	const w = new Warm();
+	w.ok = r.exitCode == 0;
+	w.log = `${r.output}${r.errorOutput}`.substring(0, 1500);
+	if (!w.ok) return w;
+	w.loaded = numberAfter(r.output, "lowered: loaded=");
+	w.transformed = numberAfter(r.output, " transformed=");
+	const at = r.output.indexOf("lowered: loaded=");
+	if (at >= 0) w.line = r.output.substring(at, r.output.indexOf("\n", at) < 0 ? r.output.length : r.output.indexOf("\n", at));
+	cTexts(`${dir}/out`, "", w.c);
+	return w;
+}
+
+const HUB = (bumpBody: string, makeSignature: string): string => `export class Cell { next: Cell | null = null; v: int32 = 0; }
+function bump(x: int32): int32 { ${bumpBody} }
+export function make(${makeSignature}): Cell { const c = new Cell(); c.v = bump(v); return c; }
+export function sum(c: Cell | null): int32 { let t: int32 = 0; let at = c; while (at != null) { t += at!.v; at = at!.next; } return t; }
+export function each<T>(xs: T[], f: (x: T) => void): void { for (const x of xs) f(x); }
+`;
+
+const HUB_USER = (name: string, k: int32): string => `import { Cell, make, sum, each } from "./hub";
+export function ${name}(): int32 {
+	let total: int32 = 0;
+	each([${k}, ${k + 1}], (x: int32): void => { total += sum(make(x)); });
+	const a = make(${k});
+	a.next = make(${k + 2});
+	return total + sum(a);
+}
+`;
+
+function hubProject(name: string, bumpBody: string, makeSignature: string): string {
+	return project(name, [["hub.ms", HUB(bumpBody, makeSignature)], ["a.ms", HUB_USER("fa", 1)], ["b.ms", HUB_USER("fb", 5)], ["c.ms", HUB_USER("fc", 9)],
+		["main.ms", "import { fa } from \"./a\";\nimport { fb } from \"./b\";\nimport { fc } from \"./c\";\nconsole.log(fa() + fb() + fc());\n"]]);
+}
+
+test "a private body edit of a hub transforms only the hub and gives the cold build's C" {
+	const dir = hubProject("hubBody", "return x + 1;", "v: int32");
+	const first = rwBuild(dir, `${dir}/units`);
+	assert first.ok, first.log;
+	const same = rwBuild(dir, `${dir}/units`);
+	assert same.ok && same.loaded > 0, `an unedited rebuild loads units: ${same.log}`;
+	writeFile(`${dir}/hub.ms`, HUB("const k = x; return k + 1;", "v: int32"));
+	const warm = rwBuild(dir, `${dir}/units`);
+	assert warm.ok, warm.log;
+	const cold = rwBuild(dir, "");
+	assert cold.ok, cold.log;
+	assert warm.c.join("\n") == cold.c.join("\n"), "the warm build's C is the cold build's C";
+	assert warm.transformed <= same.transformed + 1, `${warm.transformed} modules were transformed after the edit, ${same.transformed} without it: ${warm.line}`;
+}
+
+test "an interface edit of a hub transforms the importers that read it and gives the cold build's C" {
+	const dir = hubProject("hubIface", "return x + 1;", "v: int32");
+	const first = rwBuild(dir, `${dir}/units`);
+	assert first.ok, first.log;
+	const same = rwBuild(dir, `${dir}/units`);
+	assert same.ok && same.loaded > 0, `an unedited rebuild loads units: ${same.log}`;
+	writeFile(`${dir}/hub.ms`, HUB("return x + 1;", "v: int32, w: int32 = 0"));
+	const warm = rwBuild(dir, `${dir}/units`);
+	assert warm.ok, warm.log;
+	const cold = rwBuild(dir, "");
+	assert cold.ok, cold.log;
+	assert warm.c.join("\n") == cold.c.join("\n"), "the warm build's C is the cold build's C";
+	assert warm.transformed >= same.transformed + 4, `${warm.transformed} modules were transformed after the edit, ${same.transformed} without it: ${warm.line}`;
+}
+
 test "a claimed type's identity tells a read-only view from the type it views" {
 	const cells = createRef(createArray(int32Type()));
 	const maybe = createUnion([cells, nullType()]);
@@ -179,4 +286,41 @@ test "a claimed type's identity tells a read-only view from the type it views" {
 	const reads = createFunction([createReadonlyView(cells)], ["xs"], voidType());
 	const writes = createFunction([cells], ["xs"], voidType());
 	assert claimedTypeIdentity(reads) != claimedTypeIdentity(writes);
+}
+
+// n.ms holds the read-only view of `next`'s type in a cold build; a warm build loads n.ms and leaves the view to o.ms, met there before the result type of `firstOf` that i.ms names.
+function fieldViewFiles(list: boolean, edit: string): string[][] {
+	const field = list ? "Cell[] = []" : "Cell | null = null";
+	const result = list ? "Cell[]" : "Cell | null";
+	const empty = list ? "[]" : "null";
+	const read = list ? "return c.next.length;" : "const nx = c.next; return nx == null ? 0 : nx.v;";
+	const use = list ? "const d = firstOf(k); return d.length;" : "const d = firstOf(k) ?? new Cell(); return d.v;";
+	return [
+		["n.ms", `export class Cell { v: int32 = 0; next: ${field}; }\n`],
+		["o.ms", `import { Cell } from "./n";\nexport function peek(c: Readonly<Cell>): int32 { ${read} }\nfunction pad(k: int32): int32 { ${edit} return k; }\nexport function firstOf(k: int32): ${result} { if (pad(k) > 0) return ${empty}; return ${empty}; }\n`],
+		["i.ms", `import { Cell } from "./n";\nimport { firstOf } from "./o";\nexport function use(k: int32): int32 { ${use} }\n`],
+		["main.ms", "import { use } from \"./i\";\nimport { peek } from \"./o\";\nimport { Cell } from \"./n\";\nconsole.log(use(1) + peek(new Cell()));\n"],
+	];
+}
+
+function fieldViewWarmMismatch(name: string, list: boolean): string {
+	const dir = project(name, fieldViewFiles(list, ""));
+	const first = rwBuild(dir, `${dir}/units`);
+	if (!first.ok) return first.log;
+	writeFile(`${dir}/o.ms`, fieldViewFiles(list, "const z = k + 1; if (z < 0) return z;")[1][1]);
+	const warm = rwBuild(dir, `${dir}/units`);
+	if (!warm.ok || warm.loaded <= 0) return `the warm build loads units: ${warm.log}`;
+	const cold = rwBuild(dir, "");
+	if (!cold.ok) return cold.log;
+	return warm.c.join("\n") == cold.c.join("\n") ? "" : `the warm build's C is not the cold build's C: ${warm.line}`;
+}
+
+test "a body edit gives the cold build's C when a loaded module held the read-only view of a nullable field's type" {
+	const wrong = fieldViewWarmMismatch("fieldViewMaybe", false);
+	assert wrong == "", wrong;
+}
+
+test "a body edit gives the cold build's C when a loaded module held the read-only view of an array field's type" {
+	const wrong = fieldViewWarmMismatch("fieldViewList", true);
+	assert wrong == "", wrong;
 }

@@ -4913,6 +4913,76 @@ resetLiftedOps();
 	};
 	const ctxBefore: int32[][] = [];
 	if (unitsMode == "write") for (const cm of checkedMods) ctxBefore.push(loweredCtxWatch(cm.ctx));
+	const runTail = (st: { at: int32, job: A2Job, tree: Node }): void => {
+		const tailCm = checkedMods[st.at];
+		const tailPath = tailCm.modPath;
+		const loadedUnit = rwLoaded.get(tailPath);
+		if (loadedUnit != null) {
+			const pub = loadedUnit.pub!;
+			stageTApply(loadedUnit.open!);
+			registerModuleProgram(tailPath, pub.tree);
+			enterModuleOps(tailPath, st.job.opView);
+			replayOps(pub.pub.ops.slice(pub.pub.headOps, pub.pub.ops.length));
+			replaySeededNames(tailPath, pub.pub.seededNames);
+			leaveModuleOps();
+			const unminted = replayMints(pub.pub.mints.slice(pub.pub.mintsHead, pub.pub.mints.length), (path: string): CheckerContext | null => rwCtxOf.get(path) ?? null);
+			if (unminted != "") throw new Error(`internal: lowered unit of ${tailPath} counts items of ${unminted}, which this build has no context for`);
+			replayDuVariants(pub.pub.duVariants.slice(pub.pub.duHead, pub.pub.duVariants.length));
+			replayHeldNotes(pub.pub.heldNotes.slice(pub.pub.heldHead, pub.pub.heldNotes.length));
+			prewarmRoutineFlagTexts(pub.pub.flagTexts.slice(pub.pub.textsHead, pub.pub.flagTexts.length));
+			bindCompilerFuncs(tailCm.ctx.compilerFuncs, tailCm.ctx.table.identCache);
+			applyLoweredCtxTexts(tailCm.ctx, pub.pub.ctxTexts);
+			const nativeCtx = createTransformContextWithChecker(tailCm.ctx);
+			nativeCtx.rangeChecks = opts.mode != MODE_DANGER;
+			nativeCtx.boundChecks = opts.mode != MODE_DANGER;
+			nativeCtx.objChecks = opts.mode != MODE_DANGER;
+			nativeCtx.tempCounter = pub.pub.tempCounter;
+			st.job.nativeCtx = nativeCtx;
+			st.job.transformOps = pub.pub.ops;
+			st.tree = pub.tree;
+			noteUnitDecls(liftTables, tailPath, st.tree);
+			return;
+		}
+		const tailCap = rwCaptures.get(tailPath);
+		if (tailCap != null) {
+			tailCap.census = loweredCensus(graph.dispatchRegistry);
+			tailCap.duMark = duVariantMark();
+			tailCap.textMark = routineFlagTextMark();
+		}
+		if (rw != null && tailCap != null) mintJournalOpen();
+		st.tree = transformTailA2(tailCm.ctx, st.job);
+		noteUnitDecls(liftTables, tailPath, st.tree);
+		if (rw != null && tailCap != null) {
+			for (const row of mintJournalTake()) tailCap.pub.mints.push(row);
+			const moved = tailCap.moved;
+			for (const m of loweredCensusTables(tailCap.census, loweredCensus(graph.dispatchRegistry), true)) if (!moved.includes(m)) moved.push(m);
+			for (const t of duVariantsFrom(tailCap.duMark)) tailCap.pub.duVariants.push(t);
+			for (const n of heldNotesFrom(tailCap.census[0])) tailCap.pub.heldNotes.push(n);
+			for (const k of routineFlagTextKeysFrom(tailCap.textMark)) tailCap.pub.flagTexts.push(k);
+			let refusal = tailCap.sensitive != "" ? `the module ${tailCap.sensitive}` : "";
+			if (refusal == "" && moved.length > 0) refusal = `its transform moves ${moved.join(", ")}`;
+			if (refusal == "") for (const row of tailCap.pub.mints) if (!rwCtxOf.has(row.split("\t")[1])) refusal = `it counts items of ${row.split("\t")[1]}, which is no module of this build`;
+			const dirty = nativeCtxDirty(st.job.nativeCtx!);
+			if (refusal == "" && dirty != "") refusal = `its native context holds ${dirty}`;
+			tailCap.pub.ops = st.job.transformOps;
+			tailCap.pub.seededNames = seededNamesOf(tailPath);
+			for (const op of st.job.transformOps) noteMinter(rw.reg, op.sym, tailPath);
+			tailCap.pub.ctxTexts = loweredCtxTexts(tailCm.ctx);
+			tailCap.pub.tempCounter = st.job.nativeCtx!.tempCounter as int32;
+			rwEncode(rw, tailPath, tailCm.source, st.tree, tailCm.ctx, tailCap.pub, refusal);
+		}
+	};
+	let tailCursor = 0;
+	const headedMods = new HashSet<string>();
+	const advanceTails = (): void => {
+		if (rw == null) return;
+		while (tailCursor < staged.length) {
+			const st = staged[tailCursor];
+			for (const c of rwClosures.get(checkedMods[st.at].modPath)!) if (!headedMods.has(c)) return;
+			runTail(st);
+			tailCursor += 1;
+		}
+	};
 	for (const at of lowerOrder) {
 		const cm = checkedMods[at];
 		const program = cm.program;
@@ -5003,6 +5073,8 @@ resetLiftedOps();
 					rw.listing.push(`lowered unit: loaded ${modPath}`);
 					rwLoaded.set(modPath, verdict);
 					staged.push({ at, job, tree: program });
+					headedMods.add(modPath);
+					advanceTails();
 					continue;
 				}
 				rwCount(rw, verdict.reason);
@@ -5046,68 +5118,12 @@ resetLiftedOps();
 				for (const op of job.headOps) noteMinter(rw.reg, op.sym, modPath);
 			}
 			staged.push({ at, job, tree: program });
+			headedMods.add(modPath);
+			advanceTails();
 		}
 	}
 	if (!session.keep) {
-		for (const st of staged) {
-			const tailCm = checkedMods[st.at];
-			const tailPath = tailCm.modPath;
-			const loadedUnit = rwLoaded.get(tailPath);
-			if (loadedUnit != null) {
-				const pub = loadedUnit.pub!;
-				stageTApply(loadedUnit.open!);
-				registerModuleProgram(tailPath, pub.tree);
-				enterModuleOps(tailPath, st.job.opView);
-				replayOps(pub.pub.ops.slice(pub.pub.headOps, pub.pub.ops.length));
-				replaySeededNames(tailPath, pub.pub.seededNames);
-				leaveModuleOps();
-				const unminted = replayMints(pub.pub.mints.slice(pub.pub.mintsHead, pub.pub.mints.length), (path: string): CheckerContext | null => rwCtxOf.get(path) ?? null);
-				if (unminted != "") throw new Error(`internal: lowered unit of ${tailPath} counts items of ${unminted}, which this build has no context for`);
-				replayDuVariants(pub.pub.duVariants.slice(pub.pub.duHead, pub.pub.duVariants.length));
-				replayHeldNotes(pub.pub.heldNotes.slice(pub.pub.heldHead, pub.pub.heldNotes.length));
-				prewarmRoutineFlagTexts(pub.pub.flagTexts.slice(pub.pub.textsHead, pub.pub.flagTexts.length));
-				bindCompilerFuncs(tailCm.ctx.compilerFuncs, tailCm.ctx.table.identCache);
-				applyLoweredCtxTexts(tailCm.ctx, pub.pub.ctxTexts);
-				const nativeCtx = createTransformContextWithChecker(tailCm.ctx);
-				nativeCtx.rangeChecks = opts.mode != MODE_DANGER;
-				nativeCtx.boundChecks = opts.mode != MODE_DANGER;
-				nativeCtx.objChecks = opts.mode != MODE_DANGER;
-				nativeCtx.tempCounter = pub.pub.tempCounter;
-				st.job.nativeCtx = nativeCtx;
-				st.job.transformOps = pub.pub.ops;
-				st.tree = pub.tree;
-				noteUnitDecls(liftTables, tailPath, st.tree);
-				continue;
-			}
-			const tailCap = rwCaptures.get(tailPath);
-			if (tailCap != null) {
-				tailCap.census = loweredCensus(graph.dispatchRegistry);
-				tailCap.duMark = duVariantMark();
-				tailCap.textMark = routineFlagTextMark();
-			}
-			if (rw != null && tailCap != null) mintJournalOpen();
-			st.tree = transformTailA2(tailCm.ctx, st.job);
-			noteUnitDecls(liftTables, tailPath, st.tree);
-			if (rw != null && tailCap != null) {
-				for (const row of mintJournalTake()) tailCap.pub.mints.push(row);
-				const moved = tailCap.moved;
-				for (const m of loweredCensusTables(tailCap.census, loweredCensus(graph.dispatchRegistry), true)) if (!moved.includes(m)) moved.push(m);
-				for (const t of duVariantsFrom(tailCap.duMark)) tailCap.pub.duVariants.push(t);
-				for (const n of heldNotesFrom(tailCap.census[0])) tailCap.pub.heldNotes.push(n);
-				for (const k of routineFlagTextKeysFrom(tailCap.textMark)) tailCap.pub.flagTexts.push(k);
-				let refusal = tailCap.sensitive != "" ? `the module ${tailCap.sensitive}` : "";
-				if (refusal == "" && moved.length > 0) refusal = `its transform moves ${moved.join(", ")}`;
-				if (refusal == "") for (const row of tailCap.pub.mints) if (!rwCtxOf.has(row.split("\t")[1])) refusal = `it counts items of ${row.split("\t")[1]}, which is no module of this build`;
-				const dirty = nativeCtxDirty(st.job.nativeCtx!);
-				if (refusal == "" && dirty != "") refusal = `its native context holds ${dirty}`;
-				tailCap.pub.ops = st.job.transformOps;
-				tailCap.pub.seededNames = seededNamesOf(tailPath);
-				for (const op of st.job.transformOps) noteMinter(rw.reg, op.sym, tailPath);
-				tailCap.pub.ctxTexts = loweredCtxTexts(tailCm.ctx);
-				tailCap.pub.tempCounter = st.job.nativeCtx!.tempCounter as int32;
-				rwEncode(rw, tailPath, tailCm.source, st.tree, tailCm.ctx, tailCap.pub, refusal);
-			}
-		}
+		for (let k = tailCursor; k < staged.length; k += 1) runTail(staged[k]);
 		if (rw != null) {
 			const byPath = new HashMap<string, string>();
 			for (const cm of checkedMods) byPath.set(cm.modPath, cm.source);
