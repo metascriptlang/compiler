@@ -106,7 +106,7 @@ when (linux || android) {
 	extern function write(fd: int32, data: Readonly<Ptr<void>>, size: uint64): int64;
 	extern function access(path: Readonly<Ptr<uint8>>, mode: int32): int32;
 	extern function eventfd(initial: uint32, flags: int32): int32;
-	extern function setsockopt(fd: int32, level: int32, name: int32, value: Ptr<void>, length: uint32): int32;
+	extern function setsockopt(fd: int32, level: int32, name: int32, ref value: int32, length: uint32): int32;
 	extern function inotify_init1(flags: int32): int32;
 	extern function inotify_add_watch(fd: int32, path: Readonly<Ptr<uint8>>, mask: uint32): int32;
 	extern function stat(path: Readonly<Ptr<uint8>>, into: Ptr<Stat>): int32;
@@ -927,7 +927,7 @@ when (linux || android) {
 			} else if (op == MS_IO_ACCEPT) {
 				if (res >= 0) {
 					let flag: int32 = 1;
-					setsockopt(res, IPPROTO_TCP, TCP_NODELAY, (flag as Ptr<int32>) as Ptr<void>, sizeof int32 as uint32);
+					setsockopt(res, IPPROTO_TCP, TCP_NODELAY, flag, sizeof int32 as uint32);
 				}
 				msIoCompleteInt32(req[0].fut as Ptr<void>, res < 0 ? -1 : res);
 			} else if (op == MS_IO_SEND) {

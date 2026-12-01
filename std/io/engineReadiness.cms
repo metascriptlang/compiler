@@ -59,7 +59,7 @@ when (macos || ios || freebsd) {
 	extern function recv(fd: int32, into: Ptr<void>, size: uint64, flags: int32): int64;
 	extern function send(fd: int32, data: Readonly<Ptr<void>>, size: uint64, flags: int32): int64;
 	extern function accept(fd: int32, address: Ptr<void>, ref length: SockLen): int32;
-	extern function setsockopt(fd: int32, level: int32, name: int32, value: Ptr<void>, length: uint32): int32;
+	extern function setsockopt(fd: int32, level: int32, name: int32, ref value: int32, length: uint32): int32;
 	extern function fcntl(fd: int32, command: int32, arg: int32): int32;
 	extern function close(fd: int32): int32;
 	extern function memset(at: Ptr<void>, value: int32, size: uint64): Ptr<void>;
@@ -379,7 +379,7 @@ when (macos || ios || freebsd) {
 		}
 		if (client >= 0 && (addr.ss_family == AF_INET || addr.ss_family == AF_INET6)) {
 			let flag: int32 = 1;
-			setsockopt(client, IPPROTO_TCP, TCP_NODELAY, (flag as Ptr<int32>) as Ptr<void>, sizeof int32 as uint32);
+			setsockopt(client, IPPROTO_TCP, TCP_NODELAY, flag, sizeof int32 as uint32);
 		}
 		msIoCompleteInt32(req[0].fut as Ptr<void>, client);
 		return false;
