@@ -1,4 +1,8 @@
 when (js) {
+	extern class Meter {
+		constructor(n: string) {}
+		get size(): number { return 0; }
+	}
 	extern class Event {
 		constructor(type: string) {}
 		readonly type: string;
@@ -19,4 +23,9 @@ export function built(): string {
 @wasm
 export function constant(): number {
 	return Event.NONE;
+}
+
+@wasm
+export function sized(): number {
+	return new Meter("a").size;
 }

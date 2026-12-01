@@ -2,6 +2,7 @@ import { ImportEntry } from "../../module/graph";
 import {
 	Node,
 	NodeKind,
+	NodeFlag,
 	Symbol,
 	SymbolKind,
 	Type,
@@ -457,6 +458,12 @@ function heldMemberAt(s: HeldScan, member: Node, above: Node[]): void {
 	const isStatic = instance == null;
 	const shown = `${receiver!.name}.${d.property}`;
 	const owner = memberOwnerOf(receiver!, d.property);
+	const target = member.resolvedSym == null ? null : member.resolvedSym!.declNode;
+	if (target != null && target!.flags.has(NodeFlag.Accessor)) {
+		const plain = d.property.startsWith("get_") || d.property.startsWith("set_") ? d.property.slice(4) : d.property;
+		refuseHeld(s, member, "js-object-accessor", `'${receiver!.name}.${plain}' is an accessor of a JS class, and a JS class declares fields and methods only: declare '${plain}' as a field`);
+		return;
+	}
 	const parent = above.length > 0 ? above[above.length - 1] : null;
 	if (parent != null && isCallee(parent!, member)) {
 		const method = parent!.resolvedSym ?? member.resolvedSym;

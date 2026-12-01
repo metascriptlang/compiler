@@ -37,8 +37,10 @@ export const JS_CALLS_MODULE = "msbJsCalls";
 
 export const JS_OBJECT_CLASS = "MsbObj";
 
+export const GLUE_NAMES = ["Handle", "Map", "Error", "Promise", "Array", "Set", "Slot", JS_OBJECT_CLASS];
+
 export function viewClassOf(name: string): string {
-	return `${JS_OBJECT_CLASS}_${name}`;
+	return name;
 }
 
 function viewOfName(name: string): string {
@@ -1668,7 +1670,7 @@ function viewsOf(fns: BoundaryFunction[], calls: BoundaryCallback[], hierarchy: 
 	const noteCallback = (cb: BoundaryCallback): void => {
 		note(cb.resultObject ?? null);
 		if (cb.objects != null) for (const o of cb.objects!) note(o);
-		if (cb.held != null) note(cb.held!.cls);
+		if (cb.held != null && cb.held!.cls != "") note(cb.held!.cls);
 	};
 	for (const h of hierarchy) note(h.name);
 	for (const f of fns) {

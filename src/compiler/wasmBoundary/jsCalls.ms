@@ -26,7 +26,7 @@ import { DefineTable } from "../defines";
 import { createDefaultConfig, Backend } from "../../module/resolver";
 import { BoundaryKind } from "./boundaryKinds";
 import { BoundaryCallback, BoundaryMode, BoundaryRefusal, HeldAccess, JsObjectOf, jsCallShape, jsCallShapeOf } from "./manifest";
-import { ObjectView, jsCallName, viewClassOf } from "./wasmSide";
+import { GLUE_NAMES, ObjectView, jsCallName, viewClassOf } from "./wasmSide";
 
 export interface JsCall {
 	modulePath: string;
@@ -381,6 +381,11 @@ export function planJsCalls(
 		});
 	}
 	if (finder != null) {
+		for (const o of finder!.found) {
+			if (!GLUE_NAMES.includes(o.name) && !o.name.startsWith("msb")) continue;
+			const at = o.sym.declNode!.location;
+			plan.errors.push({ file: o.modulePath, code: "js-object-name", message: `'${o.name}' is a JS class wasm-placed code holds, and the wasm half names the class it makes for it '${o.name}' beside its own helpers: rename the declaration`, line: at.line, column: at.column, endLine: at.endLine, endColumn: at.endColumn });
+		}
 		planHeldCalls(plan, uses, finder!, entryPath);
 		const views = objectViews(finder!);
 		if (finder!.found.length > 0) planKindCall(plan, views, finder!.found[0].modulePath);
