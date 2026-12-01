@@ -1,4 +1,5 @@
 // @exit: 1
+// @ledger-slack(int32_tArrayRefCell) 1
 // @stdout: break finished 1, | rebind finished 1,2,3, | same-length rebind finished 1,2,3,
 // @stdout: last visit 1
 // @stdout: last visit 2

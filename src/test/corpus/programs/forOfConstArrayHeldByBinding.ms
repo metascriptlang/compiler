@@ -1,4 +1,5 @@
 // @exit: 1
+// @ledger-slack(Node) 2
 // @stdout: alias drop owner k0,k1,k2, 3 0
 // @stdout: direct drop owner k0,k1,k2, 0
 // @stdout: let rebound k0,k1,k2, 0
