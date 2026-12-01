@@ -145,7 +145,7 @@ function rebuildObjectPattern(n: Node, X: FieldXform): NodeData { const d = n.da
 function rebuildObjectPatternProp(n: Node, X: FieldXform): NodeData { const d = n.data as ObjectPatternPropData; return { propKey: X.str(d.propKey), propAlias: X.node(d.propAlias) as Node, propDefault: X.node(d.propDefault) } as NodeData; }
 function rebuildDestructuringDecl(n: Node, X: FieldXform): NodeData { const d = n.data as DestructuringDeclData; return { destrPattern: X.node(d.destrPattern) as Node, destrInit: X.node(d.destrInit) as Node, destrIsConst: X.bool(d.destrIsConst), destrType: X.str(d.destrType) } as NodeData; }
 function rebuildVariableDecl(n: Node, X: FieldXform): NodeData { const d = n.data as VariableDeclData; return { declName: X.str(d.declName), declType: X.str(d.declType), initializer: X.node(d.initializer) as Node, declKind: X.integer(d.declKind as int32 as int64) as int32 as DeclKind, nameLocation: X.loc(d.nameLocation) as SourceLocation } as NodeData; }
-function rebuildIfStmt(n: Node, X: FieldXform): NodeData { const d = n.data as IfStmtData; return { condition: X.node(d.condition) as Node, consequent: X.node(d.consequent) as Node, alternate: X.node(d.alternate) as Node } as NodeData; }
+function rebuildIfStmt(n: Node, X: FieldXform): NodeData { const d = n.data as IfStmtData; return { condition: X.node(d.condition) as Node, consequent: X.node(d.consequent) as Node, alternate: X.node(d.alternate) as Node, thenSharesScope: X.bool(d.thenSharesScope), elseSharesScope: X.bool(d.elseSharesScope), endsLoopTest: X.bool(d.endsLoopTest) } as NodeData; }
 function rebuildWhileStmt(n: Node, X: FieldXform): NodeData { const d = n.data as WhileStmtData; return { whileCondition: X.node(d.whileCondition) as Node, whileBody: X.node(d.whileBody) as Node, whileLabel: X.str(d.whileLabel) } as NodeData; }
 function rebuildForStmt(n: Node, X: FieldXform): NodeData { const d = n.data as ForStmtData; return { forInit: X.node(d.forInit) as Node, forCondition: X.node(d.forCondition) as Node, forUpdate: X.node(d.forUpdate) as Node, forBody: X.node(d.forBody) as Node } as NodeData; }
 function rebuildForOfStmt(n: Node, X: FieldXform): NodeData { const d = n.data as ForOfStmtData; return { forOfBinding: X.str(d.forOfBinding), forOfIsConst: X.bool(d.forOfIsConst), forOfIterable: X.node(d.forOfIterable) as Node, forOfBody: X.node(d.forOfBody) as Node, forOfPattern: X.node(d.forOfPattern) as Node, bindingLocation: X.loc(d.bindingLocation) as SourceLocation } as NodeData; }
@@ -616,7 +616,7 @@ export function pkDumpNode(n: Node | null, withMeta: boolean = true): string {
 	if (kind == NodeKind.ObjectPatternProp) { const d = n.data as ObjectPatternPropData; s = s + `oprop=${d.propKey}:${pkDumpNode(d.propAlias, withMeta)}`; if (d.propDefault != null) s = s + "=" + pkDumpNode(d.propDefault, withMeta); return s; }
 	if (kind == NodeKind.DestructuringDecl) { const d = n.data as DestructuringDeclData; return s + `destr=${pkDumpNode(d.destrPattern, withMeta)}=${pkDumpNode(d.destrInit, withMeta)}${d.destrIsConst ? "C" : "L"}${d.destrType != "" ? ":" + d.destrType : ""}`; }
 	if (kind == NodeKind.VariableDecl) { const d = n.data as VariableDeclData; return s + `var=${d.declName}:${d.declType}:${d.declKind as int32}:${pkDumpLoc(d.nameLocation)}=${pkDumpNode(d.initializer, withMeta)}`; }
-	if (kind == NodeKind.IfStmt) { const d = n.data as IfStmtData; return s + `if=(${pkDumpNode(d.condition, withMeta)}${pkDumpNode(d.consequent, withMeta)}${pkDumpNode(d.alternate, withMeta)})`; }
+	if (kind == NodeKind.IfStmt) { const d = n.data as IfStmtData; return s + `if=${d.thenSharesScope ? "T" : "F"}${d.elseSharesScope ? "T" : "F"}${d.endsLoopTest ? "T" : "F"}(${pkDumpNode(d.condition, withMeta)}${pkDumpNode(d.consequent, withMeta)}${pkDumpNode(d.alternate, withMeta)})`; }
 	if (kind == NodeKind.WhileStmt) { const d = n.data as WhileStmtData; return s + `while=${d.whileLabel}(${pkDumpNode(d.whileCondition, withMeta)}${pkDumpNode(d.whileBody, withMeta)})`; }
 	if (kind == NodeKind.ForStmt) { const d = n.data as ForStmtData; return s + `for=(${pkDumpNode(d.forInit, withMeta)}${pkDumpNode(d.forCondition, withMeta)}${pkDumpNode(d.forUpdate, withMeta)}${pkDumpNode(d.forBody, withMeta)})`; }
 	if (kind == NodeKind.ForOfStmt) { const d = n.data as ForOfStmtData; return s + `forof=${d.forOfBinding}${d.forOfIsConst ? "C" : "L"}:${pkDumpLoc(d.bindingLocation)}(${pkDumpNode(d.forOfIterable, withMeta)}${pkDumpNode(d.forOfBody, withMeta)}${pkDumpNode(d.forOfPattern, withMeta)})`; }
@@ -774,4 +774,30 @@ export function nodeKindName(kind: NodeKind): string {
 		NodeKind.SatisfiesExpr => "SatisfiesExpr",
 		_ => `Kind${kind as int32}`,
 	};
+}
+
+const sameValues: FieldXform = {
+	node: (n: Node | null): Node | null => n,
+	nodes: (a: Node[] | null): Node[] => a == null ? [] : a,
+	nodesNested: (a: Node[][] | null): Node[][] => a == null ? [] : a,
+	typ: (t: Type | null): Type | null => t,
+	str: (s: string): string => s,
+	strArr: (a: string[] | null): string[] => a == null ? [] : a,
+	integer: (v: int64): int64 => v,
+	float: (v: float64): float64 => v,
+	bool: (b: boolean): boolean => b,
+	loc: (l: SourceLocation | null): SourceLocation | null => l,
+	locs: (l: SourceLocation[] | null): SourceLocation[] => l == null ? [] : l,
+	floats: (a: number[] | null): number[] => a == null ? [] : a,
+};
+
+test "fieldspec: a rebuilt if statement keeps which arm shares its scope and whether it ends a loop test" {
+	const a = pkIdent("a");
+	const first = createNodeAt(NodeKind.IfStmt, { condition: a, consequent: a, alternate: a, thenSharesScope: true, elseSharesScope: false, endsLoopTest: true } as NodeData, makeLoc(1, 1));
+	const second = createNodeAt(NodeKind.IfStmt, { condition: a, consequent: a, alternate: a, thenSharesScope: false, elseSharesScope: true, endsLoopTest: false } as NodeData, makeLoc(2, 1));
+	const gotFirst = rebuildNodeData(first, sameValues) as IfStmtData;
+	const gotSecond = rebuildNodeData(second, sameValues) as IfStmtData;
+	assert gotFirst.thenSharesScope && !gotFirst.elseSharesScope && gotFirst.endsLoopTest;
+	assert !gotSecond.thenSharesScope && gotSecond.elseSharesScope && !gotSecond.endsLoopTest;
+	assert pkDumpNode(first, false) != pkDumpNode(second, false);
 }
