@@ -1,0 +1,47 @@
+when (windows) {
+	@include("windows.h");
+	extern type DwordPtr: uint64 from "DWORD_PTR";
+	extern struct SystemInfo from "SYSTEM_INFO" { dwNumberOfProcessors: uint32; }
+	extern function GetCurrentProcess(): Ptr<void>;
+	extern function GetProcessAffinityMask(process: Ptr<void>, ref processMask: DwordPtr, ref systemMask: DwordPtr): int32;
+	extern function GetSystemInfo(ref info: SystemInfo): void;
+	extern function __builtin_popcountll(x: uint64): int32;
+
+	@checks(false)
+	export function cpusAllowed(): int32 {
+		let processMask: DwordPtr = 0;
+		let systemMask: DwordPtr = 0;
+		if (GetProcessAffinityMask(GetCurrentProcess(), processMask, systemMask) != 0 && processMask != 0) {
+			return __builtin_popcountll(processMask);
+		}
+		let info: SystemInfo = {};
+		GetSystemInfo(info);
+		return info.dwNumberOfProcessors as int32;
+	}
+} else {
+	@include("unistd.h");
+	extern const _SC_NPROCESSORS_ONLN: int32;
+	extern function sysconf(name: int32): int64;
+
+	when (linux || android) {
+		@include("sys/syscall.h");
+		extern const SYS_sched_getaffinity: int32;
+		extern function syscall(number: int32, pid: int32, size: uint64, mask: Ptr<uint8>): int64;
+		extern function __builtin_popcount(x: uint32): int32;
+	}
+
+	@checks(false)
+	export function cpusAllowed(): int32 {
+		when (linux || android) {
+			let mask: uint8[128] = [];
+			const bytes = syscall(SYS_sched_getaffinity, 0, 128, (mask as Span<uint8>) as Ptr<uint8>);
+			if (bytes > 0) {
+				let n: int32 = 0;
+				for (let i: int64 = 0; i < bytes; i++) n += __builtin_popcount(mask[i] as uint32);
+				if (n > 0) return n;
+			}
+		}
+		const online = sysconf(_SC_NPROCESSORS_ONLN);
+		return online > 0 ? online as int32 : 0;
+	}
+}

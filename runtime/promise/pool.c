@@ -36,7 +36,6 @@ void msPoolPendingAdd(int32_t delta) { (void)delta; }
  */
 #include "runtime/core/system.h"  /* pulls in thread.h + msDecref + msCurrException */
 #include "runtime/promise/pool.h"
-#include "runtime/core/cpus.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <stdatomic.h>

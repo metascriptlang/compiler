@@ -7,7 +7,7 @@ when (!wasm && !emcc) {
 	@include("runtime/promise/thread.h");
 	@include("runtime/promise/poolLayout.h");
 	@include("runtime/allocator.h");
-	@include("runtime/core/cpus.h");
+	import { cpusAllowed } from "./cpus";
 
 	extern type AtomicInt32: int32 from "_Atomic int32_t";
 	extern type AtomicU64: uint64 from "_Atomic uint64_t";
@@ -85,7 +85,6 @@ when (!wasm && !emcc) {
 	extern function msAfterThreadRuns(): void;
 	extern function msPoolLedgerThreadStart(): void;
 	extern function msPoolConfiguredWorkers(): int32;
-	extern function msAvailableCpus(): int32;
 	extern function msPoolEdgeRan(): void;
 
 	@threadLocal extern let msIsPoolWorker: boolean;
@@ -670,7 +669,7 @@ when (!wasm && !emcc) {
 
 	@checks(false)
 	function detectCpus(): int32 {
-		const n = msAvailableCpus();
+		const n = cpusAllowed();
 		return n > 0 ? n : 4;
 	}
 

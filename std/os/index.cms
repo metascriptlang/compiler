@@ -1,15 +1,14 @@
 // std/os — System information (Node.js os module parity)
 
-@include("runtime/core/cpus.h");
 @include("string.h");
 
 import { env } from "../process";
 import { CSize } from "std/ffi/cTypes";
+import { cpusAllowed } from "../core/promise/cpus";
 
 extern type CChar: uint8 from "char";
 
 extern function msStringFromCStr(s: cstring): string;
-extern function availableCpus(): int32 from "msAvailableCpus";
 extern function firstByte(ref to: uint8, ref from: uint16, size: uint64): Ptr<void> from "memcpy";
 
 struct CpuInfo {
@@ -437,7 +436,7 @@ export function machine(): string {
 }
 
 export function availableParallelism(): int32 {
-	const n = availableCpus();
+	const n = cpusAllowed();
 	return n > 0 ? n : 1;
 }
 
