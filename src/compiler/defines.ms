@@ -88,6 +88,8 @@ export function isDefined(t: DefineTable, name: string): boolean {
 		"bsd" => os == "freebsd",
 		"cpu32" => cpuPointerBytes(definedValue(t, "cpu")) == 4,
 		"cpu64" => cpuPointerBytes(definedValue(t, "cpu")) == 8,
+		"amd64" | "x86_64" => definedValue(t, "cpu") == "amd64" || definedValue(t, "cpu") == "x86_64",
+		"arm64" | "aarch64" => definedValue(t, "cpu") == "arm64" || definedValue(t, "cpu") == "aarch64",
 		_ => false,
 	};
 }
@@ -330,6 +332,18 @@ test "a project define of a name msc answers is refused whole" {
 	assert !isDefined(t, "programId");
 	assert applyConfigDefines(t, ["arm64"], ["true"]) == "arm64";
 	assert applyConfigDefines(t, ["os"], ["linux"]) == "os";
+}
+
+test "each spelling of a cpu defines the other" {
+	const t = createDefineTable();
+	initDefines(t, "c", "linux", "x86_64", "drc", 0);
+	assert isDefined(t, "amd64") && isDefined(t, "x86_64") && !isDefined(t, "arm64");
+	const u = createDefineTable();
+	applyDefineSwitch(u, "-d:cpu=aarch64");
+	assert isDefined(u, "arm64") && isDefined(u, "aarch64") && !isDefined(u, "amd64");
+	const v = createDefineTable();
+	initDefines(v, "c", "linux", "riscv64", "drc", 0);
+	assert !isDefined(v, "amd64") && !isDefined(v, "arm64");
 }
 
 test "cpu32 and cpu64 follow the target cpu's pointer width" {
