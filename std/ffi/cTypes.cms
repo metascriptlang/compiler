@@ -1,4 +1,5 @@
-import { define } from "std/meta";
+// std/core reads these types, so the refusal below names the cpu through the host bridge, not std/meta.
+extern function msMetaDefine(name: string): string;
 
 when (cpu32) {
 	export extern type CSize: uint32 from "size_t";
@@ -7,5 +8,5 @@ when (cpu32) {
 	export extern type CSize: uint64 from "size_t";
 	export extern type UIntPtr: uint64 from "uintptr_t";
 } else {
-	@comptime { throw new Error("std/ffi/cTypes: no size_t width is known for cpu '" + define("cpu") + "'"); }
+	@comptime { throw new Error("std/ffi/cTypes: no size_t width is known for cpu '" + msMetaDefine("cpu") + "'"); }
 }
