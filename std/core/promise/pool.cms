@@ -651,7 +651,7 @@ when (!wasm && !emcc) {
 			InitializeCriticalSection(pool.cs);
 			for (let i: int32 = 0; i < maxWorkers; i++) InitializeConditionVariable(pool.workerConds[i]);
 			InitializeConditionVariable(pool.space);
-			pool.workers = msMemAllocN0(maxWorkers as uint64, sizeof(Ptr<void>)) as Ptr<Ptr<void>>;
+			pool.workers = (msMemAllocN0(maxWorkers as uint64, sizeof(Ptr<void>)) as uint64) as Ptr<Ptr<void>>;
 		} else {
 			pthread_mutex_init(pool.mutex, null);
 			for (let i: int32 = 0; i < maxWorkers; i++) pthread_cond_init(pool.workerConds[i], null);
