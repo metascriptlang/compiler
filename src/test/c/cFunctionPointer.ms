@@ -236,3 +236,12 @@ test "C: a function into an extern parameter typed CFunction<F> | null, plain or
 	assert !r.value.contains("msClosure){ .fn = (void*)f"), r.value;
 	assert !r.value.contains("msClosure){ .fn = (void*)held"), r.value;
 }
+
+test "C: a CFunction<F> value into a plain function's CFunction<F> | null parameter reaches the callee as the pointer" {
+	const r = compileToC("type H = CFunction<() => void>;\n"
+		+ "function take(v: H | null): void {}\nfunction f(): void {}\n"
+		+ "const held: H = f;\ntake(held);\ntake(f);\ntake(null);\n");
+	assert r.ok, r.ok ? "" : r.error;
+	assert !r.value.contains("msClosure){ .fn = (void*)held"), r.value;
+	assert !r.value.contains("msClosure){ .fn = (void*)f"), r.value;
+}
