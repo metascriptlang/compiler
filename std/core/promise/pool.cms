@@ -909,7 +909,7 @@ when (!wasm && !emcc) {
 			msTicketLockAcquire(edgeLock);
 			n = edgeCollect(set);
 		}
-		let task: SpawnCtx = {};
+		@noInit let task: SpawnCtx;
 		let found = false;
 		poolLock(pool);
 		let i = pool.tail;
