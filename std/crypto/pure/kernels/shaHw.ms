@@ -68,6 +68,7 @@ when (amd64 || x86_64) {
 		_mm_storeu_si128((p[at..at + 4] as Ptr<uint32>) as Ptr<M128>, v);
 	}
 
+	@codegenDecl("MS_LIB_PRIVATE __attribute__((target(\"sha,sse4.1,ssse3\"))) $# $#$#")
 	function sha256X86Kernel(st: Ptr<uint32>, msg: Readonly<Ptr<uint8>>, blocks: int64): void {
 		const bswap = _mm_set_epi64x(0x0c0d0e0f08090a0b, 0x0405060700010203);
 		let tmp = _mm_shuffle_epi32(loadState(st, 0), 0xB1);
@@ -176,23 +177,27 @@ when (amd64 || x86_64) {
 		return vld1q_u8(p[at..at + 16] as Readonly<Ptr<uint8>>);
 	}
 
+	@codegenDecl("static inline __attribute__((target(\"+sha2\"))) $# $#$#")
 	@inline
 	function sha256Round(ref abcd: U32x4, ref efgh: U32x4, w: U32x4): void {
 		let copy = abcd;
 		@emit(`__asm__("mov %2.16b, %0.16b\\n\\t" "sha256h %q0, %q1, %3.4s\\n\\t" "sha256h2 %q1, %q2, %3.4s" : "+w"(${abcd}), "+w"(${efgh}), "=&w"(${copy}) : "w"(${w}));`);
 	}
 
+	@codegenDecl("static inline __attribute__((target(\"+sha2\"))) $# $#$#")
 	@inline
 	function sha256Step(ref abcd: U32x4, ref efgh: U32x4, sched: U32x4, k: int64): void {
 		const w = vaddq_u32(sched, loadK256(k));
 		sha256Round(abcd, efgh, w);
 	}
 
+	@codegenDecl("static inline __attribute__((target(\"+sha2\"))) $# $#$#")
 	@inline
 	function sha256Schedule(a: U32x4, b: U32x4, c: U32x4, d: U32x4): U32x4 {
 		return vsha256su1q_u32(vsha256su0q_u32(a, b), c, d);
 	}
 
+	@codegenDecl("MS_LIB_PRIVATE __attribute__((target(\"+sha2\"))) $# $#$#")
 	function sha256Armv8Kernel(st: Ptr<uint32>, msg: Readonly<Ptr<uint8>>, blocks: int64): void {
 		let abcd = loadWords(st, 0);
 		let efgh = loadWords(st, 4);
@@ -229,24 +234,28 @@ when (amd64 || x86_64) {
 		vst1q_u32(st[4..8] as Ptr<uint32>, efgh);
 	}
 
+	@codegenDecl("static inline __attribute__((target(\"+sha3\"))) $# $#$#")
 	@inline
 	function sha512su0(x: U64x2, y: U64x2): U64x2 {
 		@emit(`__asm__("sha512su0 %0.2D,%1.2D" : "+w"(${x}) : "w"(${y}));`);
 		return x;
 	}
 
+	@codegenDecl("static inline __attribute__((target(\"+sha3\"))) $# $#$#")
 	@inline
 	function sha512su1(x: U64x2, y: U64x2, z: U64x2): U64x2 {
 		@emit(`__asm__("sha512su1 %0.2D,%1.2D,%2.2D" : "+w"(${x}) : "w"(${y}), "w"(${z}));`);
 		return x;
 	}
 
+	@codegenDecl("static inline __attribute__((target(\"+sha3\"))) $# $#$#")
 	@inline
 	function sha512h(x: U64x2, y: U64x2, z: U64x2): U64x2 {
 		@emit(`__asm__("sha512h %q0,%q1,%2.2D" : "+w"(${x}) : "w"(${y}), "w"(${z}));`);
 		return x;
 	}
 
+	@codegenDecl("static inline __attribute__((target(\"+sha3\"))) $# $#$#")
 	@inline
 	function sha512h2(x: U64x2, y: U64x2, z: U64x2): U64x2 {
 		@emit(`__asm__("sha512h2 %q0,%q1,%2.2D" : "+w"(${x}) : "w"(${y}), "w"(${z}));`);
@@ -262,6 +271,7 @@ when (amd64 || x86_64) {
 		return vreinterpretq_u64_u8(vrev64q_u8(vld1q_u8(p[at..at + 16] as Readonly<Ptr<uint8>>)));
 	}
 
+	@codegenDecl("MS_LIB_PRIVATE __attribute__((target(\"+sha3\"))) $# $#$#")
 	function sha512Kernel(st: Ptr<uint64>, msg: Readonly<Ptr<uint8>>, blocks: int64): void {
 		let ab = vld1q_u64(st[0..2] as Readonly<Ptr<uint64>>);
 		let cd = vld1q_u64(st[2..4] as Readonly<Ptr<uint64>>);
