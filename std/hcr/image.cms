@@ -166,8 +166,6 @@ when (windows) {
 		return hash | 1;
 	}
 
-	let copyBuffer: uint8[65536] = [];
-
 	function recordErrno(what: string, path: string): void {
 		failureText = `${what} ${path}: ${msStringFromCStr(strerror(errno))}`;
 	}
@@ -177,7 +175,8 @@ when (windows) {
 		if (input < 0) { recordErrno("cannot open", from); return false; }
 		const output = open(to as cstring, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 493);
 		if (output < 0) { recordErrno("cannot create", to); close(input); return false; }
-		const at = (copyBuffer as Span<uint8>) as Ptr<uint8>;
+		@noInit let buffer: uint8[65536];
+		const at = (buffer as Span<uint8>) as Ptr<uint8>;
 		while (true) {
 			const got = read(input, at, 65536);
 			if (got == 0) break;
