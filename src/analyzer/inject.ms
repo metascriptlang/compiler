@@ -1231,11 +1231,11 @@ function processConditional(node: Node, dctx: DrcContext, mode: DrcMode, perBran
 	const tmpSym = freshTempSym(dctx.ctx, "cond", resultType);
 	const tmpName = tmpSym.name;
 	const rcInfo = classifyRc(resultType, dctx);
-	const keptAcrossTests = rcInfo.needsCleanup && currentScope(dctx) == loopTestScope;
+	const keptAcrossTests = rcInfo.needsCleanup && currentScope(dctx) == dctx.loopTestScope;
 	const tmpDecl = makeVarDecl(tmpName, keptAcrossTests ? makeNull(loc) : null as unknown as Node, DeclKind.Let, loc);
 	tmpDecl.nodeType = resultType;
 	tmpDecl.resolvedSym = tmpSym;
-	if (keptAcrossTests) loopTestDecls.push(tmpDecl);
+	if (keptAcrossTests) dctx.loopTestDecls.push(tmpDecl);
 	else addPre(dctx, tmpDecl);
 	// Reference parity (processScopeExpr): register VarInfo for the temp so that
 	// processAssignment inside each branch can find it and emit proper RC ops
@@ -2437,7 +2437,7 @@ function processVarDecl(stmt: Node, idx: number, stmts: Node[], dctx: DrcContext
 	// Cursor variables borrow — no move/copy on initializer (source stays alive)
 	if (isCursor) return stmt;
 
-	if (varSym != null && currentScope(dctx) == loopTestScope && !hasFlag(varSym, SymbolFlag.AwaitHandle)) return storeLoopTestDecl(stmt, varSym, varType, dctx, loc);
+	if (varSym != null && currentScope(dctx) == dctx.loopTestScope && !hasFlag(varSym, SymbolFlag.AwaitHandle)) return storeLoopTestDecl(stmt, varSym, varType, dctx, loc);
 
 	// Phase D: first-write optimization — `let x;` without initializer is uninitialized
 	if (d.initializer == null) {
@@ -2468,7 +2468,7 @@ function storeLoopTestDecl(stmt: Node, sym: Symbol, t: Type, dctx: DrcContext, l
 	const ahead = makeVarDecl(d.declName, makeNull(loc), DeclKind.Let, loc);
 	ahead.nodeType = t;
 	ahead.resolvedSym = sym;
-	loopTestDecls.push(ahead);
+	dctx.loopTestDecls.push(ahead);
 	if (d.initializer == null || d.initializer.kind == NodeKind.NullLiteral) return makeBlock([], loc);
 	const dest = makeIdentResolved(sym, loc);
 	dest.nodeType = t;
@@ -3009,10 +3009,6 @@ function condBecomesStatements(n: Node, dctx: DrcContext): boolean {
 	return found;
 }
 
-// The scope around the loop whose moved-in test is being walked, and the declarations it puts ahead of the loop.
-let loopTestScope: DrcScope | null = null;
-let loopTestDecls: Node[] = [];
-
 function movedInTestEnd(body: Node): int32 {
 	if (body == null || body.kind != NodeKind.BlockStmt) return -1;
 	const stmts = (body.data as BlockStmtData).statements;
@@ -3035,14 +3031,14 @@ function processWhile(stmt: Node, dctx: DrcContext, loc: SourceLocation): Node {
 	const stmts = (d.whileBody.data as BlockStmtData).statements;
 	pushScope(dctx, true, false);
 	const scope = currentScope(dctx);
-	const outerScope = loopTestScope;
-	const outerDecls = loopTestDecls;
-	loopTestScope = scope;
-	loopTestDecls = [];
+	const outerScope = dctx.loopTestScope;
+	const outerDecls = dctx.loopTestDecls;
+	dctx.loopTestScope = scope;
+	dctx.loopTestDecls = [];
 	const walked = processStmtList(stmts.slice(0, testEnd + 1), dctx, loc);
-	const around = loopTestDecls;
-	loopTestScope = outerScope;
-	loopTestDecls = outerDecls;
+	const around = dctx.loopTestDecls;
+	dctx.loopTestScope = outerScope;
+	dctx.loopTestDecls = outerDecls;
 	const test: Node[] = [];
 	hoistScopeVars(walked, scope, around, test, loc);
 	const body = storeOverLastTest(test, scope, dctx, loc);
