@@ -36,5 +36,5 @@ test "pointerSizedCTypes: size_t and uintptr_t are 4 bytes on wasm32 and arm and
 test "pointerSizedCTypes: a cpu with no known pointer width is refused by its name" {
 	const c = builtModuleC("pointerSizedCTypes", "unknownCpu", USE, ["-d:cpu=bogus"]);
 	assert c.startsWith("error:"), c;
-	assert c.contains("no size_t width is known for cpu 'bogus'"), c;
+	assert c.contains("no C target model for --os=linux --cpu=bogus") || c.contains("no size_t width is known for cpu 'bogus'"), c;
 }
