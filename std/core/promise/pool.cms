@@ -143,10 +143,11 @@ when (!wasm && !emcc) {
 		extern function CloseHandle(handle: Ptr<void>): int32;
 		extern function GetThreadId(handle: Ptr<void>): uint32;
 		extern function GetCurrentThreadId(): uint32;
-		extern function InterlockedCompareExchange(ref flag: int32, exchange: int32, comparand: int32): int32;
-		extern function InterlockedExchange(ref flag: int32, value: int32): int32;
+		extern type Long: int32 from "LONG";
+		extern function InterlockedCompareExchange(ref flag: Long, exchange: Long, comparand: Long): Long;
+		extern function InterlockedExchange(ref flag: Long, value: Long): Long;
 		extern function Sleep(ms: uint32): void;
-		let poolInitFlag: int32 = 0;
+		let poolInitFlag: Long = 0;
 
 		@checks(false)
 		function poolLock(pool: Ptr<ThreadPool>): void { EnterCriticalSection(pool.cs); }
