@@ -4,10 +4,10 @@ import { TAG_FIELD, VALUE_FIELD } from "../../transform/lowering/unionTagLower";
 import { getOpByKey } from "../c/types";
 import { isSlotUnion, storesUnionTag } from "../../checker/fit";
 import { RaiserCopyPlan, RaiserCopyKind } from "../../raiser/valueCopy";
-import { classParentOf, distinctBody, enumMemberValue, isDiscriminatedUnion, isMaybeType, isStructType, needsValueCopy, valueCopyRepr, skipModifier, peelToStructOrUnion, setRepr, isAwaitable, numberLiteralBase, literalBase, literalUnionBase } from "../../checker/types";
+import { peelTransparentInstance, classParentOf, distinctBody, enumMemberValue, isDiscriminatedUnion, isMaybeType, isStructType, needsValueCopy, valueCopyRepr, skipModifier, peelToStructOrUnion, setRepr, isAwaitable, numberLiteralBase, literalBase, literalUnionBase } from "../../checker/types";
 import { RaiserOpcode, RaiserInstruction, RaiserRegClass, raiserABC, raiserAx, MAX_SLOT, arrayClassSlot, ElemWidth, slotPlace, MAX_PLACE_OFFSET } from "../../raiser/bytecode";
-import { MemKind, VmPlacement } from "../../raiser/layout";
-import { VmLayouts, memKindOf, vmLayoutOf, vmStructPlacement } from "./layout";
+import { MemKind, VmPlacement, NOT_MAYBE } from "../../raiser/layout";
+import { VmLayouts, memKindOf, vmLayoutOf, vmStructPlacement, isScalarClass } from "./layout";
 import { RaiserSlotShape } from "../../raiser/bytecode";
 import { raiserPackedEligible } from "../../analyzer/classify";
 import { RaiserValue, RaiserValueKind, createClassType, setClassPlacement, CLOSURE_LAYOUT, raiserInt, raiserConstString, raiserFloat, raiserBool, raiserNil, RAISER_NO_CLASS } from "../../raiser/value";
@@ -301,7 +301,7 @@ export function structShapeOperand(s: RaiserCompState, t: Type | null, laid: Typ
 	const classType = tagged ? createClassType("", -1, [], [TAG_FIELD, VALUE_FIELD], [RaiserRegClass.Word, RaiserRegClass.Dyn]) : createClassType(isClosureValue(t) ? CLOSURE_LAYOUT : "", -1, [], fields, kinds);
 	if (!tagged) {
 		const placement = slotPlacementOf(s, laid, kinds);
-		if (placement != null) setClassPlacement(classType, placement);
+		if (placement != null) setClassPlacement(classType, placement, placedMaybeValues(s, laid, placement));
 	}
 	const cyclic = slotCyclicOf(laid);
 	for (let i = 0; i < cyclic.length && i < classType.cyclic.length; i += 1) classType.cyclic[i] = cyclic[i];
@@ -542,9 +542,29 @@ export function slotPlacementOf(s: RaiserCompState, t: Type | null, kinds: Raise
 	const shape = peelToStructOrUnion(t);
 	if (isClosureValue(t) || shape == null || shape.kind != TypeKind.Struct || isMaybeType(shape)) return null;
 	const parent = classParentOf(t) ?? classParentOf(shape);
-	if (parent == null) return vmStructPlacement(s.layouts, shape, kinds, null);
+	const maybeValues = maybeValueClassesOf(s, shape);
+	if (parent == null) return vmStructPlacement(s.layouts, shape, kinds, maybeValues, null);
 	const base = slotPlacementOf(s, parent, slotKindsOf(s, parent));
-	return base == null ? null : vmStructPlacement(s.layouts, shape, kinds, base);
+	return base == null ? null : vmStructPlacement(s.layouts, shape, kinds, maybeValues, base);
+}
+
+function maybeValueClassesOf(s: RaiserCompState, shape: Type): RaiserRegClass[] {
+	const classes: RaiserRegClass[] = [];
+	for (let i = 0; i < shape.typeNames.length; i += 1) {
+		const bare = i < shape.typeChildren.length ? skipModifier(shape.typeChildren[i]) : null;
+		const child = bare != null ? peelTransparentInstance(bare) : null;
+		const value = child != null && isMaybeType(child) && child.typeReturn != null ? regClassOf(s, child.typeReturn) : RaiserRegClass.Dyn;
+		classes.push(isScalarClass(value) ? value : RaiserRegClass.Dyn);
+	}
+	return classes;
+}
+
+// Per slot of a placed class: the class of the value a Maybe field holds in place, Dyn for every other field.
+export function placedMaybeValues(s: RaiserCompState, t: Type | null, placement: VmPlacement): RaiserRegClass[] {
+	const declared = maybeValueClassesOf(s, peelToStructOrUnion(t)!);
+	const classes: RaiserRegClass[] = [];
+	for (let i = 0; i < placement.maybePresent.length; i += 1) classes.push(placement.maybePresent[i] != NOT_MAYBE ? declared[i] : RaiserRegClass.Dyn);
+	return classes;
 }
 
 // The placement a slot opcode on slot `slot` of `t` carries: the offset and width its cell holds the field at, 0 when

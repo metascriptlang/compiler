@@ -15,7 +15,8 @@ import { CHUNK_IMPORT_BASE, RaiserFunctionSource, classIdOf } from "../../raiser
 import { CheckerError, Severity, DispatchRegistry, createDispatchRegistry } from "../../checker/context";
 import { placedInstanceOf, placedInstances } from "../../checker/instantiate";
 import { raiserRefusal, stdModuleName, tiersDeclaring } from "../../module/tiers";
-import { VmLayouts, createVmLayouts } from "./layout";
+import { VmLayouts, createVmLayouts, isScalarClass } from "./layout";
+export { isScalarClass } from "./layout";
 
 // --- Bytecode-compiler error queue ---
 // The expression/statement compilers used to silently emit LoadConst nil
@@ -511,9 +512,6 @@ export function resetTemps(s: RaiserCompState, enclosingRegs: int32 = 0): void {
 
 // --- Typed emit helpers ---
 
-export function isScalarClass(cls: RaiserRegClass): boolean {
-	return cls != RaiserRegClass.Ref && cls != RaiserRegClass.Dyn;
-}
 
 export function classOfConstant(val: RaiserValue): RaiserRegClass {
 	return match (val.kind) {

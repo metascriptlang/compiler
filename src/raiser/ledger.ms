@@ -7,7 +7,8 @@ import {
 	RaiserObjectData, RaiserValue, RaiserValueKind, RaiserHeapKind, handleIndex, handleHeapKind, raiserArray, raiserObject,
 	RaiserArrayHeap, RaiserObjectHeap, createArrayHeap, createStructHeap, heapAllocString, heapStringText, heapAllocArray, heapAllocObject, heapAllocBox, heapBoxHandles, heapBoxValue, heapBoxRc,
 	heapArrayPush, rcIncref, rcDecref, objectFieldCount, fieldNameAt, fieldValueAt, arrayHoldsHandles, arrayHeldCount, arrayHeldAt, stringBytesHandles, heapStringHandles, heapSeqHandles, heapObjectCellHandles, objectCellClass, objectCellFieldValue, objectCellRawSlot, stringHandleRc,
-	heapArrayIsView, heapArrayRc, makeHandle, createClassType, objectCellHandle, holdsCount, isObjectCell, seqCellOf, heapObjectSetField, raiserNil
+	heapArrayIsView, heapArrayRc, makeHandle, createClassType, objectCellHandle, holdsCount, isObjectCell, seqCellOf, heapObjectSetField, raiserNil,
+	holdsBox,
 } from "./value";
 import { RaiserRegClass } from "./bytecode";
 import { objectCellNew, objectCellSetSlot } from "./objectCell";
@@ -55,7 +56,7 @@ function objectFieldNames(data: RaiserObjectData): string {
 }
 
 function cellFieldRef(arr: RaiserArrayHeap, handle: int64, f: int32): RaiserValue {
-	if (objectCellClass(handle).kinds[f] != RaiserRegClass.Dyn) return objectCellFieldValue(arr, handle, f);
+	if (!holdsBox(objectCellClass(handle), f)) return objectCellFieldValue(arr, handle, f);
 	const box = objectCellRawSlot(handle, f);
 	return box != 0 ? { kind: RaiserValueKind.Box, intVal: box, floatVal: 0.0 } : raiserNil();
 }

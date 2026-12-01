@@ -11,7 +11,7 @@ import { utf8String } from "std/core/string/bytes";
 import { Buffer } from "std/core/buffer";
 
 export const CHUNK_IMPORT_BASE: int32 = 32768;
-export const CHUNK_MAGIC = "RCK4";
+export const CHUNK_MAGIC = "RCK5";
 
 // The code a function was compiled to before layout, with what layout and the linker read beside it.
 export interface RaiserFunctionSource {
@@ -246,7 +246,7 @@ function relocatedClassType(ls: RaiserChunkLink, chunk: int32, t: RaiserClassTyp
 	const display: int64[] = [];
 	for (const id of t.display) display.push(relocatedClassId(ls, chunk, id));
 	const moved = createClassType(t.name, t.depth, display, t.fields, t.kinds);
-	setClassPlacement(moved, t.placement);
+	setClassPlacement(moved, t.placement, t.maybeValues);
 	for (let i = 0; i < t.cyclic.length && i < moved.cyclic.length; i += 1) moved.cyclic[i] = t.cyclic[i];
 	for (let i = 0; i < t.uncounted.length && i < moved.uncounted.length; i += 1) moved.uncounted[i] = t.uncounted[i];
 	moved.destroyFn = t.destroyFn >= 0 ? ls.funcIndex.get(nodeName(resolveFunc(ls, chunk, t.destroyFn)))! : -1;
@@ -495,6 +495,8 @@ function putClassType(w: ChunkWriter, t: RaiserClassType): void {
 		putBool(w, i < t.uncounted.length && t.uncounted[i]);
 		putVar(w, t.placement.offsets[i] as int64);
 		putByte(w, t.placement.mems[i] as int32);
+		putVar(w, (t.placement.maybePresent[i] + 1) as int64);
+		putByte(w, t.maybeValues[i] as int32);
 	}
 	putVar(w, t.placement.size as int64);
 	putVar(w, t.destroyFn as int64);
@@ -759,6 +761,8 @@ function getClassType(r: ChunkReader): RaiserClassType {
 	const uncounted: boolean[] = [];
 	const offsets: int32[] = [];
 	const mems: MemKind[] = [];
+	const maybePresent: int32[] = [];
+	const maybeValues: RaiserRegClass[] = [];
 	for (let n = getCount(r, "a field count"); n > 0; n -= 1) {
 		fields.push(getText(r));
 		kinds.push(getRegClass(r));
@@ -766,11 +770,13 @@ function getClassType(r: ChunkReader): RaiserClassType {
 		uncounted.push(getBool(r));
 		offsets.push(getInt(r, 0, INT32_MAX, "a field offset"));
 		mems.push(getTag(r, MemKind.Ptr as int32, "a field memory kind") as MemKind);
+		maybePresent.push(getInt(r, 0, INT32_MAX, "a field's present byte offset") - 1);
+		maybeValues.push(getRegClass(r));
 	}
 	const size = getInt(r, 0, INT32_MAX, "a cell size");
 	const destroyFn = getInt(r, -1, INT32_MAX, "a destroy routine");
 	const ownedCycle = getBool(r);
-	return { name, depth, display, fields, fieldIds: [], kinds, zeroSlots: [], zeroWordSlots: 0, zeroRefSlots: 0, dynCount: 0, cyclic, uncounted, destroyFn, ownedCycle, tableIndex: -1, placement: { offsets, mems, size } };
+	return { name, depth, display, fields, fieldIds: [], kinds, maybeValues, zeroSlots: [], zeroWordSlots: 0, zeroRefSlots: 0, dynCount: 0, cyclic, uncounted, destroyFn, ownedCycle, tableIndex: -1, placement: { offsets, mems, maybePresent, size } };
 }
 
 function getShape(r: ChunkReader): RaiserSlotShape {

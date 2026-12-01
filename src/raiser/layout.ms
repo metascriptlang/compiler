@@ -20,5 +20,14 @@ export interface VmLayout {
 export interface VmPlacement {
 	offsets: int32[];
 	mems: MemKind[];
+	maybePresent: int32[];
 	size: int32;
+}
+
+export const NOT_MAYBE: int32 = -1;
+
+export function noMaybeFields(count: number): int32[] {
+	const offsets: int32[] = [];
+	for (let i = 0; i < count; i += 1) offsets.push(NOT_MAYBE);
+	return offsets;
 }

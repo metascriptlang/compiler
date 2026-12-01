@@ -4,7 +4,8 @@ import {
 	heapAllocArray, heapSeqHandles, heapAllocArrayLike, heapArrayUncounted, heapArrayUnowned, heapUnownedRc, heapAllocObject, heapArrayPush, heapArrayLen, heapArrayGet, heapObjectSetField, rcIncref,
 	isObjectCell, objectCellClass, objectCellHandle, seqCellOf, handleValue, rcCountOf, OWNED_BY_RECEIVER_RC,
 	createArrayHeap, createStructHeap, heapObjectGetField, raiserInt, rcDecref, fieldNameAt, appendField, objectFieldCount, fieldValueAt,
-	RaiserClassType, RaiserObjectData, RAISER_NO_CLASS, createClassType, layOutObject, fieldStoreAt, heapAllocBox, heapBoxValue, raiserFloat, raiserBool
+	RaiserClassType, RaiserObjectData, RAISER_NO_CLASS, createClassType, layOutObject, fieldStoreAt, heapAllocBox, heapBoxValue, raiserFloat, raiserBool,
+	holdsBox, copyMaybeField,
 } from "./value";
 import { RaiserRegClass } from "./bytecode";
 import { objectCellNew, objectCellSlot, objectCellSetSlot } from "./objectCell";
@@ -83,7 +84,7 @@ function copyCell(arrays: RaiserArrayHeap, objects: RaiserObjectHeap, source: in
 			if (children[f] >= 0 && !cls.uncounted[f]) copied = copyTypedValue(arrays, objects, original, plans, children[f]);
 			objectCellSetSlot(cell, f, copied.kind == RaiserValueKind.Nil ? 0 : copied.intVal);
 			if (!cls.uncounted[f]) holdCopied(arrays, objects, original, copied);
-		} else if (cls.kinds[f] == RaiserRegClass.Dyn) {
+		} else if (holdsBox(cls, f)) {
 			const box = objectCellSlot(from, f);
 			if (box == 0) continue;
 			const original = heapBoxValue(arrays, box);
@@ -91,6 +92,8 @@ function copyCell(arrays: RaiserArrayHeap, objects: RaiserObjectHeap, source: in
 			if (children[f] >= 0 && !cls.uncounted[f]) copied = copyTypedValue(arrays, objects, original, plans, children[f]);
 			objectCellSetSlot(cell, f, heapAllocBox(arrays, copied));
 			if (!cls.uncounted[f]) holdCopied(arrays, objects, original, copied);
+		} else if (cls.kinds[f] == RaiserRegClass.Dyn) {
+			copyMaybeField(from, cell, cls, f);
 		} else {
 			objectCellSetSlot(cell, f, objectCellSlot(from, f));
 		}

@@ -3,7 +3,7 @@ import {
 	TargetInfo, hostTargetInfo, sizeOfType, alignOfType, offsetOfField, storesNothing, enumStorageKind, unwrapRefNullUnion, literalUnionBase,
 	createStruct, createPrimitive, isAwaitable, typeDisplayName, typeKey, offsetOfUnionPayload, isPlainFunctionPointer, numberLiteralBase,
 } from "../../checker/types";
-import { MemKind, VmSlot, VmLayout, VmPlacement, CELL_HEADER_SIZE } from "../../raiser/layout";
+import { MemKind, VmSlot, VmLayout, VmPlacement, CELL_HEADER_SIZE, NOT_MAYBE, noMaybeFields } from "../../raiser/layout";
 import { RaiserRegClass } from "../../raiser/bytecode";
 
 export interface VmLayouts {
@@ -147,35 +147,42 @@ function holdsHandle(cls: RaiserRegClass): boolean {
 // that class keeps one 8 byte slot per field. A subclass of a placed `base` keeps the base's placement for the
 // fields it inherits, so a read through the base type finds them, and lays its own fields in 8 byte slots past the
 // base when they cannot sit at their C offsets.
-export function vmStructPlacement(layouts: VmLayouts, shape: Type, kinds: RaiserRegClass[], base: VmPlacement | null): VmPlacement | null {
+export function vmStructPlacement(layouts: VmLayouts, shape: Type, kinds: RaiserRegClass[], maybeValues: RaiserRegClass[], base: VmPlacement | null): VmPlacement | null {
 	const cached = layouts.placements.get(shape);
 	if (cached != null) return cached.size < 0 ? null : cached;
-	const placed = buildStructPlacement(layouts, shape, kinds);
+	const placed = buildStructPlacement(layouts, shape, kinds, maybeValues);
 	const built = placed == null && base != null ? extendPacked(base, kinds.length) : placed;
-	layouts.placements.set(shape, built != null ? built : { offsets: [], mems: [], size: -1 });
+	layouts.placements.set(shape, built != null ? built : { offsets: [], mems: [], maybePresent: [], size: -1 });
 	return built;
 }
 
 function extendPacked(base: VmPlacement, count: number): VmPlacement {
 	const offsets = base.offsets.slice();
 	const mems = base.mems.slice();
+	const maybePresent = base.maybePresent.slice();
 	let at = (base.size + 7) & ~7;
 	for (let i = offsets.length; i < count; i += 1) {
 		offsets.push(at);
 		mems.push(MemKind.I64);
+		maybePresent.push(NOT_MAYBE);
 		at += 8;
 	}
-	return { offsets, mems, size: at };
+	return { offsets, mems, maybePresent, size: at };
+}
+
+export function isScalarClass(cls: RaiserRegClass): boolean {
+	return cls != RaiserRegClass.Ref && cls != RaiserRegClass.Dyn;
 }
 
 // A match arm's C struct omits its one-value fields, while its VM cell keeps them and an object converted into the
 // arm passes as it is: the arm's cell lays every field in order as that object's struct does, so both read alike.
-function buildStructPlacement(layouts: VmLayouts, shape: Type, kinds: RaiserRegClass[]): VmPlacement | null {
+function buildStructPlacement(layouts: VmLayouts, shape: Type, kinds: RaiserRegClass[], maybeValues: RaiserRegClass[]): VmPlacement | null {
 	const tg = layouts.target;
-	if (shape.typeNames.length != kinds.length || shape.typeChildren.length != kinds.length) return null;
+	if (shape.typeNames.length != kinds.length || shape.typeChildren.length != kinds.length || maybeValues.length != kinds.length) return null;
 	const keepsOmitted = shape.typeFlags.has(TypeFlag.DuVariant);
 	const offsets: int32[] = [];
 	const mems: MemKind[] = [];
+	const maybePresent = noMaybeFields(kinds.length);
 	let end: int32 = 0;
 	let maxAlign: int32 = 1;
 	for (let i = 0; i < kinds.length; i += 1) {
@@ -186,13 +193,23 @@ function buildStructPlacement(layouts: VmLayouts, shape: Type, kinds: RaiserRegC
 		const align = alignOfType(tg, child);
 		if (width < 0 || align < 1) return null;
 		const offset = keepsOmitted ? (end + align - 1) & ~(align - 1) : offsetOfField(tg, shape, shape.typeNames[i]);
-		if (!fieldFits(kinds[i], mem, width) || (holdsHandle(kinds[i]) && offset % 8 != 0)) return null;
 		end = offset + width;
 		if (align > maxAlign) maxAlign = align;
+		if (isScalarClass(maybeValues[i])) {
+			const maybe = stripped(child);
+			const value = maybe.typeReturn!;
+			const valueMem = memKindOf(value);
+			if (kinds[i] != RaiserRegClass.Dyn || !fieldFits(maybeValues[i], valueMem, sizeOfType(tg, value)) || offsetOfField(tg, maybe, "value") != 0) return null;
+			offsets.push(offset);
+			mems.push(valueMem == MemKind.U64 ? MemKind.I64 : valueMem);
+			maybePresent[i] = offset + offsetOfField(tg, maybe, "present");
+			continue;
+		}
+		if (!fieldFits(kinds[i], mem, width) || (holdsHandle(kinds[i]) && offset % 8 != 0)) return null;
 		offsets.push(offset);
 		mems.push(holdsHandle(kinds[i]) ? MemKind.I64 : mem == MemKind.Ptr || mem == MemKind.U64 ? MemKind.I64 : mem);
 	}
 	const size = keepsOmitted ? (end == 0 ? 0 : (end + maxAlign - 1) & ~(maxAlign - 1)) : sizeOfType(tg, shape);
 	if (size < 0 || (keepsOmitted ? maxAlign : alignOfType(tg, shape)) > 8) return null;
-	return { offsets, mems, size };
+	return { offsets, mems, maybePresent, size };
 }

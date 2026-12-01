@@ -1,5 +1,5 @@
 import { Type, TypeKind, SymbolKind } from "../ast/node";
-import { createStruct, createPrimitive, createArray, createRef, createTuple, createUnion, createFunction, createClosureType, createEnum } from "../checker/types";
+import { createStruct, createPrimitive, createArray, createRef, createTuple, createUnion, createFunction, createClosureType, createEnum, createMaybeType } from "../checker/types";
 import { makeSymbol } from "../checker/symbol";
 import { CheckerContext } from "../checker/context";
 import { createAliveSet, CEmissionFacts, CSection, createCGen, sec, extract } from "../codegen/c/context";
@@ -8,14 +8,14 @@ import { mangleFieldName } from "../codegen/c/names";
 import { cwd, execFileCapture } from "std/process";
 import { writeFile, exists, mkdirExclusive, removeAll } from "std/fs";
 import { tmpDir } from "std/os";
-import { MemKind, VmLayout, CELL_HEADER_SIZE } from "./layout";
+import { MemKind, VmLayout, CELL_HEADER_SIZE, NOT_MAYBE, noMaybeFields } from "./layout";
 import { createVmLayouts, vmLayoutOf, vmCellOf, vmStructPlacement } from "../codegen/raiser/layout";
 @include("runtime/core/hashBits.h");
 extern function msBitsFloat64(u: int64): float64;
 extern function msFloat64Bits(d: float64): int64;
 import { RaiserRegClass } from "./bytecode";
-import { createClassType, setClassPlacement, heapNewObjectCell, cellSlotLoad, cellSlotStore } from "./value";
-import { createVmMemory, cellAllocSize, ld64, memLoad } from "./memory";
+import { createClassType, setClassPlacement, heapNewObjectCell, cellSlotLoad, cellSlotStore, createArrayHeap, createStructHeap, objectCellHandle, objectCellFieldValue, objectCellStoreField, raiserFloat, raiserInt, raiserBool, raiserNil, RaiserValueKind, rcFreeHandle } from "./value";
+import { createVmMemory, cellAllocSize, ld64, memLoad, liveCellBlocks } from "./memory";
 
 function declared(t: Type): Type {
 	t.sym = makeSymbol(t.typeName, SymbolKind.Struct, t, false);
@@ -169,18 +169,19 @@ function wideClass(): Type {
 }
 
 const WIDE_KINDS = [RaiserRegClass.Word, RaiserRegClass.Word, RaiserRegClass.Word, RaiserRegClass.Bool, RaiserRegClass.Float, RaiserRegClass.Float, RaiserRegClass.Word, RaiserRegClass.Ref];
+const WIDE_NO_MAYBE = [RaiserRegClass.Dyn, RaiserRegClass.Dyn, RaiserRegClass.Dyn, RaiserRegClass.Dyn, RaiserRegClass.Dyn, RaiserRegClass.Dyn, RaiserRegClass.Dyn, RaiserRegClass.Dyn];
 
 test "a VM cell's field offsets and size equal the C compiler's offsetof and sizeof, and every field reads back at its width" {
 	const cls = wideClass();
 	const layouts = createVmLayouts();
 	const cell = vmCellOf(layouts, cls);
-	const placement = vmStructPlacement(layouts, cls.typeReturn!, WIDE_KINDS, null);
+	const placement = vmStructPlacement(layouts, cls.typeReturn!, WIDE_KINDS, WIDE_NO_MAYBE, null);
 	assert placement != null && placement.size == cell.size && placement.offsets.length == cell.slots.length;
 	for (let i = 0; i < cell.slots.length; i += 1) assert placement.offsets[i] == cell.slots[i].offset && placement.mems[i] == (i == 7 ? MemKind.I64 : cell.slots[i].kind), `${i}`;
 	const verdict = pin([cls], ["struct Wide"], [cell]);
 	assert verdict == "", verdict;
 	const t = createClassType("Wide", -1, [], ["a", "b", "c", "flag", "f", "d", "n", "next"], WIDE_KINDS);
-	setClassPlacement(t, placement!);
+	setClassPlacement(t, placement!, WIDE_NO_MAYBE);
 	const mem = createVmMemory();
 	const obj = heapNewObjectCell(mem, t, 0);
 	assert cellAllocSize(obj) >= 24 + cell.size && cellAllocSize(obj) < 24 + cell.size + 16;
@@ -196,4 +197,49 @@ test "a VM cell's field offsets and size equal the C compiler's offsetof and siz
 	assert msBitsFloat64(cellSlotLoad(obj, 4)) == 1.5 && msBitsFloat64(cellSlotLoad(obj, 5)) == -2.25 && cellSlotLoad(obj, 6) == (1 << 40) && cellSlotLoad(obj, 7) == 4096;
 	assert memLoad(obj + placement.offsets[0], MemKind.U8) == 251 && memLoad(obj + placement.offsets[1], MemKind.U16) == 65236 && memLoad(obj + placement.offsets[3], MemKind.U8) == 1;
 	assert ld64(obj + placement.offsets[6]) == (1 << 40) && ld64(obj + placement.offsets[7]) == 4096;
+}
+
+test "a scalar `T | null` field sits in its cell as C lays Maybe<T>: value and present byte at C's offsetof, null as absent" {
+	const names = ["k", "a", "n", "b"];
+	const cls = createRef(declared(createStruct("Opt", names, [createPrimitive(TypeKind.Int8), createMaybeType(createPrimitive(TypeKind.Number)), createMaybeType(createPrimitive(TypeKind.Int32)), createMaybeType(createPrimitive(TypeKind.Boolean))], false)));
+	const kinds = [RaiserRegClass.Word, RaiserRegClass.Dyn, RaiserRegClass.Dyn, RaiserRegClass.Dyn];
+	const values = [RaiserRegClass.Dyn, RaiserRegClass.Float, RaiserRegClass.Word, RaiserRegClass.Bool];
+	const placement = vmStructPlacement(createVmLayouts(), cls.typeReturn!, kinds, values, null)!;
+	assert placement.maybePresent[0] == NOT_MAYBE && placement.mems[1] == MemKind.F64 && placement.mems[2] == MemKind.I32 && placement.mems[3] == MemKind.U8;
+	let asserts = `_Static_assert(sizeof(struct Opt) == ${placement.size}, "size");\n`;
+	for (let i = 1; i < names.length; i += 1) {
+		const field = mangleFieldName(names[i]);
+		asserts += `_Static_assert(offsetof(struct Opt, ${field}.${mangleFieldName("value")}) == ${placement.offsets[i]}, "${field} value");\n`;
+		asserts += `_Static_assert(offsetof(struct Opt, ${field}.${mangleFieldName("present")}) == ${placement.maybePresent[i]}, "${field} present");\n`;
+	}
+	const verdict = compileC(prelude() + emitted([cls])[1] + asserts);
+	assert verdict == "", verdict;
+
+	const t = createClassType("Opt", -1, [], names, kinds);
+	setClassPlacement(t, placement, values);
+	assert t.plain;
+	const arr = createArrayHeap();
+	const handle = objectCellHandle(heapNewObjectCell(arr.mem, t, 0));
+	for (let i = 1; i < names.length; i += 1) assert objectCellFieldValue(arr, handle, i).kind == RaiserValueKind.Nil, names[i];
+	objectCellStoreField(arr, handle, 1, raiserFloat(0));
+	objectCellStoreField(arr, handle, 2, raiserInt(-7));
+	objectCellStoreField(arr, handle, 3, raiserBool(false));
+	assert objectCellFieldValue(arr, handle, 1).kind == RaiserValueKind.Float && objectCellFieldValue(arr, handle, 1).floatVal == 0;
+	assert objectCellFieldValue(arr, handle, 2).intVal == -7 && objectCellFieldValue(arr, handle, 3).kind == RaiserValueKind.Bool && objectCellFieldValue(arr, handle, 3).intVal == 0;
+	objectCellStoreField(arr, handle, 2, raiserNil());
+	assert objectCellFieldValue(arr, handle, 2).kind == RaiserValueKind.Nil && objectCellFieldValue(arr, handle, 1).floatVal == 0;
+	rcFreeHandle(arr, createStructHeap(), handle);
+	assert liveCellBlocks(arr.mem).length == 0;
+}
+
+test "a class whose Maybe field is not laid in place refuses a placement that says it is" {
+	const t = createClassType("Bad", -1, [], ["a"], [RaiserRegClass.Float]);
+	let refused = "";
+	try {
+		setClassPlacement(t, { offsets: [0], mems: [MemKind.F64], maybePresent: [8], size: 16 }, [RaiserRegClass.Float]);
+	} catch (e) {
+		refused = e.message;
+	}
+	assert refused.contains("laid as a Maybe"), refused;
+	setClassPlacement(t, { offsets: [0], mems: [MemKind.F64], maybePresent: noMaybeFields(1), size: 8 }, [RaiserRegClass.Dyn]);
 }

@@ -17,6 +17,7 @@ import {
 	raiserFuture, raiserElemAddr, raiserFieldAddrAt, fieldAddrName, heapObjectSetField, heapAllocString, heapStringText, heapStringLive, stringHandleRc, heapBoxLive,
 	rcIncref, rcDecref, holdsCount, rcIncrefHandle, rcDecrefHandle, rcDecIsLast, rcFreeHandle, rcCountOf, copyGraph, copiesAsValue, raiserToBool, constStringText, constStringCount, raiserEqual, heapStringEquals, heapStringLess, heapStringLessEq, heapStringLength, heapStringByteLength, heapStringDataAt, heapAllocStringUnfilled, heapAllocBytes, heapStringSlice, heapStringSliceEquals, heapHandleSliceEquals, heapConcat, heapAppend, heapStringHeldOnce, asciiCharString, heapConcatHandles, heapAppendHandle, heapHandleHeldOnce, heapHandleByteAt, heapHandleCharCodeAt, heapHandleLength, clearArrayHeap, clearObjectHeap, ORC_DEFAULT_THRESHOLD,
 	RaiserFutureCounts, createFutureCounts, futureHandle, futureSlot, futureHandleLive, futureCountUp, futureCountDown, CLOSURE_LAYOUT,
+	holdsBox,
 } from "./value";
 import {
 	RaiserModule, RaiserFunction,
@@ -5103,7 +5104,7 @@ function vmReleaseContents(vm: RaiserVM, handle: int64): void {
 			if (isObjectCell(handle)) {
 				const t = objectCellClass(handle);
 				for (let i = 0; i < t.kinds.length; i += 1) {
-					if (t.kinds[i] == RaiserRegClass.Dyn) {
+					if (holdsBox(t, i)) {
 						const held = objectCellFieldValue(vm.arrayHeap, handle, i);
 						if (holdsCount(held.kind)) {
 							objectCellStoreField(vm.arrayHeap, handle, i, raiserNil());

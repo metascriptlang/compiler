@@ -5,7 +5,7 @@ import { SEQ_TYPE_INDEX, seqNew, seqNewView, seqNewViewAs, seqFree, seqDynKind, 
 
 import { RaiserRegClass, ElemWidth, regClassLetter, TYPED_SLOTS } from "./bytecode";
 import { VmMemory, createVmMemory, reserveSlots, st64, liveCellBlocks, refBlockOffset, ld64, ldByte, isHeapBlock, isConstMemory, cellRc, setCellRc, cellTypeIndex, disposeCell, newCell, setCellRootIdx, cellRootIdx, copyBytes, memLoad, memStore } from "./memory";
-import { MemKind, VmPlacement } from "./layout";
+import { MemKind, VmPlacement, NOT_MAYBE, noMaybeFields } from "./layout";
 import { bigToString, bigIsZero } from "./bigint";
 import { EMPTY_TEXT, constMemory, allocConstText, allocHeapText, freeHeapText, textRc, setTextRc, textLoad, textByteLength, textLength, textEquals, textLess, textLessEq, textSlice, textSliceEquals, textCharCodeAt, textByteAt, textConcat, textAppend, allocHeapTextToFill, textDataAt } from "./vmString";
 
@@ -1184,6 +1184,7 @@ export interface RaiserClassType {
 	fields: string[];   // the layout NewObject lays out, so a field sits at the slot its type gives it
 	fieldIds: int64[];   // constNameIds(fields): the interned handle of each field name, so a cached field read compares integers
 	kinds: RaiserRegClass[];
+	maybeValues: RaiserRegClass[];
 	zeroSlots: int64[];   // the slots of a fresh object: zero bits, a nil handle, the index of each Dyn slot's value in order
 	zeroWordSlots: int64;
 	zeroRefSlots: int64;
@@ -1223,7 +1224,7 @@ export function createClassType(name: string, depth: int32, display: int64[], fi
 			zeroSlots.push(0);
 		}
 	}
-	const type: RaiserClassType = { name, depth, display, fields, fieldIds: constNameIds(fields), kinds, zeroSlots, zeroWordSlots, zeroRefSlots, dynCount, cyclic, uncounted, destroyFn: -1, plain, ownedCycle: false, tableIndex: classTypes.length as int32, placement: packedPlacement(kinds) };
+	const type: RaiserClassType = { name, depth, display, fields, fieldIds: constNameIds(fields), kinds, maybeValues: dynClasses(kinds.length), zeroSlots, zeroWordSlots, zeroRefSlots, dynCount, cyclic, uncounted, destroyFn: -1, plain, ownedCycle: false, tableIndex: classTypes.length as int32, placement: packedPlacement(kinds) };
 	classTypes.push(type);
 	return type;
 }
@@ -1237,13 +1238,38 @@ function packedPlacement(kinds: RaiserRegClass[]): VmPlacement {
 		offsets.push((i * 8) as int32);
 		mems.push(MemKind.I64);
 	}
-	return { offsets, mems, size: (kinds.length * 8) as int32 };
+	return { offsets, mems, maybePresent: noMaybeFields(kinds.length), size: (kinds.length * 8) as int32 };
+}
+
+function dynClasses(count: number): RaiserRegClass[] {
+	const classes: RaiserRegClass[] = [];
+	for (let i = 0; i < count; i += 1) classes.push(RaiserRegClass.Dyn);
+	return classes;
 }
 
 // Lays the cells of `t` out as `placement` says; no cell of `t` exists yet.
-export function setClassPlacement(t: RaiserClassType, placement: VmPlacement): void {
-	if (placement.offsets.length != t.fields.length || placement.mems.length != t.fields.length) throw new Error(`internal: class ${t.name} has ${t.fields.length} fields and a placement of ${placement.offsets.length}`);
+export function setClassPlacement(t: RaiserClassType, placement: VmPlacement, maybeValues: RaiserRegClass[]): void {
+	if (placement.offsets.length != t.fields.length || placement.mems.length != t.fields.length || placement.maybePresent.length != t.fields.length || maybeValues.length != t.fields.length) throw new Error(`internal: class ${t.name} has ${t.fields.length} fields and a placement of ${placement.offsets.length}`);
+	for (let i = 0; i < t.fields.length; i += 1) {
+		const inline = placement.maybePresent[i] != NOT_MAYBE;
+		const scalar = maybeValues[i] == RaiserRegClass.Word || maybeValues[i] == RaiserRegClass.Float || maybeValues[i] == RaiserRegClass.Bool;
+		if (inline != scalar || inline && t.kinds[i] != RaiserRegClass.Dyn) throw new Error(`internal: field '${t.fields[i]}' of class ${t.name} is laid as a Maybe without a scalar value in a Dyn slot`);
+	}
 	t.placement = placement;
+	t.maybeValues = maybeValues;
+	let plain = true;
+	for (let i = 0; i < t.fields.length; i += 1) if (t.kinds[i] == RaiserRegClass.Ref || holdsBox(t, i)) plain = false;
+	t.plain = plain;
+}
+
+export function copyMaybeField(from: int64, to: int64, t: RaiserClassType, i: number): void {
+	const present = t.placement.maybePresent[i] as int64;
+	cellSlotStore(to, i, cellSlotLoad(from, i));
+	memStore(to + present, MemKind.U8, memLoad(from + present, MemKind.U8));
+}
+
+export function holdsBox(t: RaiserClassType, i: number): boolean {
+	return t.kinds[i] == RaiserRegClass.Dyn && t.placement.maybePresent[i] == NOT_MAYBE;
 }
 
 // The word of laid slot `i` of a cell, read at its offset and width. Index based: host code and the collector come
@@ -1405,14 +1431,31 @@ export function heapObjectClass(heap: RaiserObjectHeap, handle: int64): RaiserCl
 
 // The value of laid slot `index` of an object cell, read in its slot's class.
 export function objectCellFieldValue(arr: RaiserArrayHeap, handle: int64, index: number): RaiserValue {
-	const bits = cellSlotLoad(seqCellOf(handle), index);
-	return match (objectCellClass(handle).kinds[index]) {
+	const t = objectCellClass(handle);
+	const cell = seqCellOf(handle);
+	const present = t.placement.maybePresent[index];
+	if (present != NOT_MAYBE) return memLoad(cell + (present as int64), MemKind.U8) == 0 ? raiserNil() : scalarSlotValue(t.maybeValues[index], cellSlotLoad(cell, index));
+	const bits = cellSlotLoad(cell, index);
+	return match (t.kinds[index]) {
 		RaiserRegClass.Word => raiserInt(bits),
 		RaiserRegClass.Float => raiserFloat(msBitsFloat64(bits)),
 		RaiserRegClass.Bool => raiserBool(bits != 0),
 		RaiserRegClass.Ref => handleValue(bits),
 		RaiserRegClass.Dyn => bits == 0 ? raiserNil() : heapBoxValue(arr, bits),
 	};
+}
+
+function scalarSlotValue(cls: RaiserRegClass, bits: int64): RaiserValue {
+	return match (cls) {
+		RaiserRegClass.Word => raiserInt(bits),
+		RaiserRegClass.Float => raiserFloat(msBitsFloat64(bits)),
+		RaiserRegClass.Bool => raiserBool(bits != 0),
+		RaiserRegClass.Ref | RaiserRegClass.Dyn => { throw new Error(`internal: a Maybe field holds a value of class ${regClassLetter(cls)}, not a scalar`); },
+	};
+}
+
+function maybeValueFits(cls: RaiserRegClass, val: RaiserValue): boolean {
+	return val.kind == RaiserValueKind.Nil || slotFits(cls, val);
 }
 
 // The word in laid slot `index` of an object cell as stored: a Dyn slot reads as its box handle, 0 when it holds none.
@@ -1428,6 +1471,15 @@ export function objectCellStoreField(arr: RaiserArrayHeap, handle: int64, index:
 	const cls = t.kinds[index];
 	if (!slotFits(cls, val)) throw new Error(`internal: field '${t.fields[index]}' of ${t.name} is a ${regClassLetter(cls)} slot, got a value of kind ${val.kind}`);
 	const cell = seqCellOf(handle);
+	const present = t.placement.maybePresent[index];
+	if (present != NOT_MAYBE) {
+		const value = t.maybeValues[index];
+		if (!maybeValueFits(value, val)) throw new Error(`internal: field '${t.fields[index]}' of ${t.name} holds a ${regClassLetter(value)} or null, got a value of kind ${val.kind}`);
+		const absent = val.kind == RaiserValueKind.Nil;
+		cellSlotStore(cell, index, absent ? 0 : slotWord(value, val));
+		memStore(cell + (present as int64), MemKind.U8, absent ? 0 : 1);
+		return;
+	}
 	if (cls == RaiserRegClass.Dyn) {
 		const box = cellSlotLoad(cell, index);
 		if (box == 0) { if (val.kind != RaiserValueKind.Nil) cellSlotStore(cell, index, heapAllocBox(arr, val)); }
@@ -1441,6 +1493,7 @@ export function objectCellStoreField(arr: RaiserArrayHeap, handle: int64, index:
 export function heapObjectFieldRefusal(heap: RaiserObjectHeap, handle: int64, index: number, val: RaiserValue): string {
 	if (!isObjectCell(handle)) return fieldRefusal(heap.objects[handleIndex(handle)], index, val);
 	const t = objectCellClass(handle);
+	if (t.placement.maybePresent[index] != NOT_MAYBE) return maybeValueFits(t.maybeValues[index], val) ? "" : `internal: field '${t.fields[index]}' of ${t.name} holds a ${regClassLetter(t.maybeValues[index])} or null, got a value of kind ${val.kind}`;
 	const cls = t.kinds[index];
 	if (slotFits(cls, val)) return "";
 	return `internal: field '${t.fields[index]}' of ${t.name} is a ${regClassLetter(cls)} slot, got a value of kind ${val.kind}`;
@@ -1830,7 +1883,7 @@ function rcFreeSeq(arrHeap: RaiserArrayHeap, handle: int64): void {
 		const t = classTypeAt(cellTypeIndex(c));
 		const kinds = t.kinds;
 		for (let i = 0; i < kinds.length; i += 1) {
-			if (kinds[i] != RaiserRegClass.Dyn) continue;
+			if (!holdsBox(t, i)) continue;
 			const box = ld64(c + (t.placement.offsets[i] as int64));
 			if (box == 0) continue;
 			heapFreeBox(arrHeap, box);
@@ -1874,7 +1927,7 @@ function rcDestroyObjectCell(arrHeap: RaiserArrayHeap, objHeap: RaiserObjectHeap
 	const t = classTypeAt(cellTypeIndex(cell));
 	for (let i = 0; i < t.kinds.length; i += 1) {
 		const cls = t.kinds[i];
-		if (cls != RaiserRegClass.Ref && cls != RaiserRegClass.Dyn) continue;
+		if (cls != RaiserRegClass.Ref && !holdsBox(t, i)) continue;
 		if (cls == RaiserRegClass.Ref && t.uncounted[i]) continue;
 		const at = cell + (t.placement.offsets[i] as int64);
 		const held = ld64(at);
@@ -2044,6 +2097,10 @@ function fillObject(srcArr: RaiserArrayHeap, srcObj: RaiserObjectHeap, dstArr: R
 		const from = seqCellOf(job.source.intVal);
 		const to = seqCellOf(job.dst);
 		for (let i = 0; i < kinds.length; i += 1) {
+			if (cls.placement.maybePresent[i] != NOT_MAYBE) {
+				copyMaybeField(from, to, cls, i);
+				continue;
+			}
 			if (kinds[i] == RaiserRegClass.Dyn) {
 				const box = cellSlotLoad(from, i);
 				if (box == 0) continue;
