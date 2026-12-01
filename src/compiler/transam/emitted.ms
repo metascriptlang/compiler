@@ -572,7 +572,7 @@ function bodiesDiffer(p: EmitProbe, ss: Symbol[]): boolean {
 function currentReads(p: EmitProbe, local: LocalIndex, own: EmitIndex, modulePath: string, kind: string, key: string): string[][] {
 	const f = p.facts;
 	const roots = f.moduleNameRoots!;
-	if (kind == "names") return [[`${roots.compiler}|${roots.packages}|${roots.project}|${roots.uniqueNames.size}`]];
+	if (kind == "names") return [[`${roots.compiler}|${roots.packages}|${roots.project}`]];
 	if (kind == "config") return [[`${f.emitEverywhere}|${f.trimPaths}|${f.preludeUnlowered}|${p.isTestBuild}|${p.isHcr}|${p.aliveSet.computed}`]];
 	if (kind == "headerIncludes") return f.headerIncludes == null ? [] : [[headerIncludes(f.headerIncludes, key).join(",")]];
 	if (kind == "owner") {
@@ -710,15 +710,27 @@ export function emittedHit(p: EmitProbe, rec: EmittedRecord, modulePath: string,
 	return "";
 }
 
-// With MSC_LOWER_EMITTED_PROBE=1 a build that writes records first asks, for each module, whether the record the last build wrote still holds; nothing uses the answer yet.
+// With MSC_LOWER_EMITTED_PROBE=1 a build that writes records first asks, for each module, whether the record the last build wrote still holds and prints the answer.
 export function emittedProbeOn(): boolean {
 	return env.get("MSC_LOWER_EMITTED_PROBE") == "1";
 }
 
+// A build with the records on takes the stored text of a module whose record is current instead of emitting it, unless MSC_LOWER_EMITTED_REUSE=0.
+export function emittedReuseOn(): boolean {
+	return env.get("MSC_LOWER_EMITTED_REUSE") != "0";
+}
+
+export class EmittedReuse {
+	lines: string[] = [];
+	records: HashMap<string, EmittedRecord> = new HashMap<string, EmittedRecord>();
+	misses: HashMap<string, int32> = new HashMap<string, int32>();
+}
+
 // One line per module: `emitted probe <path>: green`, or `red` and the first read that differs or the reason the record is no record.
 // A module whose unit key moved has no record under the new key; the record the last build left for it is still asked about its reads, and the line says the key moved.
-export function probeEmittedRecords(dir: string, mods: EmittedToWrite[], p: EmitProbe, config: string, compiler: string): string[] {
-	const lines: string[] = [];
+// With `take` the record of a module that is green is read whole, text included, and kept for the build to use in place of emitting the module; a build that met a key it could not write takes none.
+export function probeEmittedRecords(dir: string, mods: EmittedToWrite[], p: EmitProbe, config: string, compiler: string, take: boolean): EmittedReuse {
+	const out = new EmittedReuse();
 	const tally = new EmittedTally();
 	const names = readDir(dir);
 	for (const m of mods) {
@@ -746,10 +758,25 @@ export function probeEmittedRecords(dir: string, mods: EmittedToWrite[], p: Emit
 		}
 		_probeReadMs += performance.now() - tRead;
 		const why = emittedHit(p, rec, m.modPath, m.program);
-		lines.push(moved != "" ? `emitted probe ${m.modPath}: red unit key moved; reads ${why == "" ? "green" : why}` : `emitted probe ${m.modPath}: ${why == "" ? "green" : `red ${why}`}`);
+		out.lines.push(moved != "" ? `emitted probe ${m.modPath}: red unit key moved; reads ${why == "" ? "green" : why}` : `emitted probe ${m.modPath}: ${why == "" ? "green" : `red ${why}`}`);
+		if (why != "" || moved != "") {
+			const reason = moved != "" ? "unit key moved" : why.startsWith("record:") ? why : why.split(" ")[0];
+			out.misses.set(reason, (out.misses.get(reason) ?? 0) + 1);
+			continue;
+		}
+		if (!take) continue;
+		guard.key = m.key;
+		const whole = probeEmitted(dir, m.modPath, guard, false);
+		if (whole.reason != "") {
+			const reason = `record: ${whole.reason}`;
+			out.misses.set(reason, (out.misses.get(reason) ?? 0) + 1);
+			continue;
+		}
+		out.records.set(m.modPath, whole);
 	}
+	if (p.unkeyable.length > 0) out.records = new HashMap<string, EmittedRecord>();
 	flowAddMs("emitted.probe.read", _probeReadMs);
 	flowAddMs("emitted.probe.local", _probeLocalMs);
 	flowAddMs("emitted.probe.eval", _probeEvalMs);
-	return lines;
+	return out;
 }

@@ -12,7 +12,7 @@ import { noteEmitRead, } from "./context";
 import { createAliveSet, CEmissionFacts, CGen, CSection, CTypeInfoDemand, TypeInfoKind, DeferredStructDef, add, addLine, addNewline, extract, sec, typeCacheGet, typeCacheSet, typeCacheHas, nameSetHas, nameSetAdd, addCGenError, NameSet, createNameSet, useHeader, createCGen } from "./context";
 import { passedByValue } from "../../checker/varPartitions";
 import { SymbolFlag, hasFlag, makeSymbol, setFlag, isCTagSpelling, hasSymbolKey, symbolKeyIn } from "../../checker/symbol";
-import { mangle, mangledTypeName, mangledTypeIdentity, externHookBaseName, ownedGeneratedName, mangledFunctionName, mangleFieldName, resolveOverloadWinner, overloadAt, buildModuleNameRoots, ModuleNameRoots, paramCName, rootedModuleKey } from "./names";
+import { mangle, mangledTypeName, mangledTypeIdentity, externHookBaseName, ownedGeneratedName, mangledFunctionName, mangleFieldName, resolveOverloadWinner, overloadAt, buildModuleNameRoots, ModuleNameRoots, paramCName, rootedModuleKey, itemModulePath } from "./names";
 import { CheckerContext, GcMode, createContext } from "../../checker/context";
 import { cStringLiteral, escapeCString } from "./literals";
 import { expandDeclPattern } from "../../checker/decoratorHelpers";
@@ -989,12 +989,14 @@ export function emitSymKeyIn(roots: Readonly<ModuleNameRoots>, sym: Readonly<Sym
 	return `L:${sym.symbolKind as number}:${sym.name}:${sym.disamb}:${sym.symFlags.toItems().join(",")}:${sym.symbolType == null ? "-" : typeKeyIn(roots, sym.symbolType)}`;
 }
 
-// The instances of one generic share `name.0.module`; an instance's key adds the key of its own type, whose arguments tell it from the others, and the index of the module that minted it, because each instantiating module mints its own instance of the same arguments (an instance is its generic's identity plus its arguments). A type no key can be written for makes a key that names the reason, so a record that read it is refused by that name.
+// The instances of one generic share `name.0.module`; an instance's key adds the key of its own type, whose arguments tell it from the others, and the module that minted it, because each instantiating module mints its own instance of the same arguments (an instance is its generic's identity plus its arguments). A type no key can be written for makes a key that names the reason, so a record that read it is refused by that name.
 function instanceSymKeyIn(roots: Readonly<ModuleNameRoots>, sym: Readonly<Symbol>): string {
 	const base = symbolKeyIn(roots, sym);
 	if (sym.instantiatedFrom == null || sym.symbolType == null) return base;
 	try {
-		return `${base}@${typeKeyIn(roots, sym.symbolType)}#${sym.itemModule}`;
+		const minter = itemModulePath(roots, sym.itemModule);
+		if (minter == "") return `${base}@${UNKEYABLE}(no module has the index ${sym.itemModule} that minted it)`;
+		return `${base}@${typeKeyIn(roots, sym.symbolType)}#${rootedModuleKey(roots, minter)}`;
 	} catch (e) {
 		return `${base}@${UNKEYABLE}(${(e as Error).message})`;
 	}

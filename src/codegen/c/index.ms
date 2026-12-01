@@ -140,7 +140,7 @@ export function generatePreparedCModuleOutput(program: Readonly<Node>, ctx: Read
 	g.isHcr = isHcr;
 	if (g.readsOn) {
 		const roots = facts.moduleNameRoots!;
-		noteEmitRead(g, "", "names", "roots", `${roots.compiler}|${roots.packages}|${roots.project}|${roots.uniqueNames.size}`);
+		noteEmitRead(g, "", "names", "roots", `${roots.compiler}|${roots.packages}|${roots.project}`);
 		noteEmitRead(g, "", "config", "", `${facts.emitEverywhere}|${facts.trimPaths}|${facts.preludeUnlowered}|${isTestBuild}|${isHcr}|${aliveSet.computed}`);
 	}
 

@@ -8,7 +8,7 @@ import { makeSymbol } from "../../checker/symbol";
 import { createFunction, createStruct, createMaybeType, createUnion, createStringLiteral, int32Type, stringType } from "../../checker/types";
 import { SymbolKind } from "../../ast/node";
 import { emitSymKeyIn, shapeReadDigest, UNKEYABLE } from "../../codegen/c/types";
-import { buildModuleNameRoots } from "../../codegen/c/names";
+import { buildModuleNameRoots, registerItemPaths } from "../../codegen/c/names";
 
 const root = cwd();
 const mscEnv = env.get("MSC");
@@ -78,7 +78,10 @@ test "the instances of one generic have one key each" {
 	for (const s of [generic, ofInt, ofString]) s.modulePath = "/m/gen.ms";
 	ofInt.instantiatedFrom = generic;
 	ofString.instantiatedFrom = generic;
+	ofInt.itemModule = 1;
+	ofString.itemModule = 1;
 	const roots = buildModuleNameRoots();
+	registerItemPaths(roots, ["", "/m/gen.ms"]);
 	const a = emitSymKeyIn(roots, ofInt);
 	const b = emitSymKeyIn(roots, ofString);
 	assert a != b && a.startsWith("id.0.") && b.startsWith("id.0."), `${a} | ${b}`;
@@ -110,6 +113,8 @@ test "an instance whose type has no key names the reason" {
 	generic.modulePath = "/m/gen.ms";
 	inst.modulePath = "/m/gen.ms";
 	inst.instantiatedFrom = generic;
+	inst.itemModule = 1;
+	registerItemPaths(roots, ["", "/m/gen.ms"]);
 	const k = emitSymKeyIn(roots, inst);
 	assert k.includes(`@${UNKEYABLE}(`) && k.includes("Keyless"), k;
 }
@@ -124,5 +129,22 @@ test "the instances of one generic with one argument minted by two modules have 
 	b.instantiatedFrom = generic;
 	a.itemModule = 5;
 	b.itemModule = 6;
+	registerItemPaths(roots, ["", "", "", "", "", "/m/a.ms", "/m/b.ms"]);
 	assert emitSymKeyIn(roots, a) != emitSymKeyIn(roots, b), emitSymKeyIn(roots, a);
+	assert emitSymKeyIn(roots, a).endsWith("#/m/a.ms"), emitSymKeyIn(roots, a);
+	registerItemPaths(roots, ["", "", "", "", "", "", "", "/m/c.ms", "/m/b.ms"]);
+	b.itemModule = 8;
+	assert emitSymKeyIn(roots, b).endsWith("#/m/b.ms"), "a key follows the module, not its index";
+}
+
+test "an instance minted by a module no index names has a key that names the reason" {
+	const roots = buildModuleNameRoots();
+	const generic = makeSymbol("id", SymbolKind.Function, null, false);
+	const inst = makeSymbol("id", SymbolKind.Function, createFunction([int32Type()], ["x"], int32Type()), false);
+	generic.modulePath = "/m/gen.ms";
+	inst.modulePath = "/m/gen.ms";
+	inst.instantiatedFrom = generic;
+	inst.itemModule = 900;
+	const k = emitSymKeyIn(roots, inst);
+	assert k.includes(`@${UNKEYABLE}(`) && k.includes("900"), k;
 }

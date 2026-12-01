@@ -222,6 +222,15 @@ export function buildModuleNameRoots(): ModuleNameRoots {
 	return moduleNameRoots;
 }
 
+export function registerItemPaths(roots: ModuleNameRoots, paths: Readonly<string[]>): void {
+	for (let i = 0; i < paths.length; i += 1) if (paths[i] != "") roots.uniqueNames.set(`#item:${i}`, paths[i]);
+}
+
+// The path of the module whose index a symbol carries as the one that minted it; "" when no module of this build has that index.
+export function itemModulePath(roots: Readonly<ModuleNameRoots>, id: int32): string {
+	return roots.uniqueNames.readonlyGet(`#item:${id}`) ?? "";
+}
+
 export function registerModuleNames(roots: ModuleNameRoots, modulePaths: Readonly<string[]>): void {
 	for (const modulePath of modulePaths) {
 		if (!roots.uniqueNames.has(modulePath)) roots.uniqueNames.set(modulePath, mangleRootedModuleName(modulePath, roots));

@@ -161,3 +161,22 @@ test "an instance whose owner moves turns the record of the module that read the
 	const b = verdictOf(two, "/b.ms");
 	assert b.startsWith("red owner "), `b.ms: ${b}`;
 }
+
+const FRONT_MAIN = `import { front } from "./front";
+import { fa } from "./a";
+import { fb } from "./b";
+console.log(front(), fa(), fb());
+`;
+
+const FRONT = `export function front(): int32 { return 0; }
+`;
+
+test "a module added before the others leaves the record of a module that uses an instance current" {
+	const dir = fresh("shift");
+	const one = build(dir, [["gen.ms", GEN], ["a.ms", user("fa", "1")], ["b.ms", user("fb", "2")], ["main.ms", GEN_MAIN]]);
+	assert one.ok, one.log;
+	const two = build(dir, [["front.ms", FRONT], ["gen.ms", GEN], ["a.ms", user("fa", "1")], ["b.ms", user("fb", "2")], ["main.ms", FRONT_MAIN]]);
+	assert two.ok, two.log;
+	assert verdictOf(two, "/a.ms") == "green", `a.ms: ${verdictOf(two, "/a.ms")}`;
+	assert verdictOf(two, "/b.ms") == "green", `b.ms: ${verdictOf(two, "/b.ms")}`;
+}
