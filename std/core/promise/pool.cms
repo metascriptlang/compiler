@@ -149,13 +149,21 @@ when (!wasm && !emcc) {
 		extern function Sleep(ms: uint32): void;
 		let poolInitFlag: int32 = 0;
 
+		@checks(false)
 		function poolLock(pool: Ptr<ThreadPool>): void { EnterCriticalSection(pool.cs); }
+		@checks(false)
 		function poolUnlock(pool: Ptr<ThreadPool>): void { LeaveCriticalSection(pool.cs); }
+		@checks(false)
 		function waitCond(pool: Ptr<ThreadPool>, index: int32): void { SleepConditionVariableCS(pool.workerConds[index], pool.cs, 0xFFFFFFFF); }
+		@checks(false)
 		function waitCondMs(pool: Ptr<ThreadPool>, index: int32, ms: int32): void { SleepConditionVariableCS(pool.workerConds[index], pool.cs, ms as uint32); }
+		@checks(false)
 		function waitSpace(pool: Ptr<ThreadPool>): void { SleepConditionVariableCS(pool.space, pool.cs, 0xFFFFFFFF); }
+		@checks(false)
 		function signalCond(pool: Ptr<ThreadPool>, index: int32): void { WakeConditionVariable(pool.workerConds[index]); }
+		@checks(false)
 		function signalSpace(pool: Ptr<ThreadPool>): void { WakeConditionVariable(pool.space); }
+		@checks(false)
 		function broadcastSpace(pool: Ptr<ThreadPool>): void { WakeAllConditionVariable(pool.space); }
 	} else {
 		@include("pthread.h");
@@ -203,9 +211,13 @@ when (!wasm && !emcc) {
 		extern function clock_gettime(clock: int32, ref ts: Timespec): int32;
 		extern const CLOCK_REALTIME: int32;
 
+		@checks(false)
 		function poolLock(pool: Ptr<ThreadPool>): void { pthread_mutex_lock(pool.mutex); }
+		@checks(false)
 		function poolUnlock(pool: Ptr<ThreadPool>): void { pthread_mutex_unlock(pool.mutex); }
+		@checks(false)
 		function waitCond(pool: Ptr<ThreadPool>, index: int32): void { pthread_cond_wait(pool.workerConds[index], pool.mutex); }
+		@checks(false)
 		function waitCondMs(pool: Ptr<ThreadPool>, index: int32, ms: int32): void {
 			let ts: Timespec = {};
 			clock_gettime(CLOCK_REALTIME, ts);
@@ -217,9 +229,13 @@ when (!wasm && !emcc) {
 			}
 			pthread_cond_timedwait(pool.workerConds[index], pool.mutex, ts);
 		}
+		@checks(false)
 		function waitSpace(pool: Ptr<ThreadPool>): void { pthread_cond_wait(pool.space, pool.mutex); }
+		@checks(false)
 		function signalCond(pool: Ptr<ThreadPool>, index: int32): void { pthread_cond_signal(pool.workerConds[index]); }
+		@checks(false)
 		function signalSpace(pool: Ptr<ThreadPool>): void { pthread_cond_signal(pool.space); }
+		@checks(false)
 		function broadcastSpace(pool: Ptr<ThreadPool>): void { pthread_cond_broadcast(pool.space); }
 	}
 
@@ -247,22 +263,26 @@ when (!wasm && !emcc) {
 
 	const edgeSlotOffset: uint64 = sizeof(Ptr<void>);
 
+	@checks(false)
 	function fatalCount(format: cstring, count: int32): void {
 		msErrorfCount(format, count);
 		abort();
 	}
 
 	@exportName("msPoolPendingPeek")
+	@checks(false)
 	function pendingPeek(): int32 {
 		return atomic_load_explicit(pendingCount, memory_order_acquire);
 	}
 
 	@exportName("msPoolPendingAdd")
+	@checks(false)
 	function pendingAdd(delta: int32): void {
 		atomic_fetch_add_explicit(pendingCount, delta, memory_order_acq_rel);
 	}
 
 	@exportName("msPoolBusyDec")
+	@checks(false)
 	function busyDec(): boolean {
 		let prev = atomic_load_explicit(busyCount, memory_order_relaxed);
 		while (prev > 0) {
@@ -272,40 +292,49 @@ when (!wasm && !emcc) {
 	}
 
 	@exportName("msPoolBusyInc")
+	@checks(false)
 	function busyInc(): void {
 		atomic_fetch_add_explicit(busyCount, 1, memory_order_relaxed);
 	}
 
 	@exportName("msPoolThreadPeek")
+	@checks(false)
 	function threadPeek(): int32 {
 		return atomic_load_explicit(threadCount, memory_order_acquire);
 	}
 
 	@exportName("msPoolRunningPeek")
+	@checks(false)
 	function runningPeek(): int32 { return msPoolRunning; }
 
 	@exportName("msPoolSparesPeek")
+	@checks(false)
 	function sparesPeek(): int32 { return msPoolSpares; }
 
 	@exportName("msPoolFrameSwap")
+	@checks(false)
 	function frameSwap(frame: Ptr<TaskFrame> | null): Ptr<TaskFrame> | null {
 		const outer = msPoolFrame;
 		msPoolFrame = frame;
 		return outer;
 	}
 
+	@checks(false)
 	function idleSet(pool: Ptr<ThreadPool>, i: int32): void {
 		atomic_fetch_or_u64(pool.idleMask[i / 64], (1 as uint64) << ((i % 64) as uint64), memory_order_release);
 	}
 
+	@checks(false)
 	function idleClear(pool: Ptr<ThreadPool>, i: int32): void {
 		atomic_fetch_and_u64(pool.idleMask[i / 64], ~((1 as uint64) << ((i % 64) as uint64)), memory_order_acquire);
 	}
 
+	@checks(false)
 	function idleIs(pool: Ptr<ThreadPool>, i: int32): boolean {
 		return ((atomic_load_u64(pool.idleMask[i / 64], memory_order_acquire) >> ((i % 64) as uint64)) & 1) != 0;
 	}
 
+	@checks(false)
 	function idleFirst(pool: Ptr<ThreadPool>, from: int32): int32 {
 		for (let w: int32 = from / 64; w < idleWords; w++) {
 			let bits = atomic_load_u64(pool.idleMask[w], memory_order_acquire);
@@ -315,16 +344,19 @@ when (!wasm && !emcc) {
 		return -1;
 	}
 
+	@checks(false)
 	function queueLen(pool: Ptr<ThreadPool>): int32 {
 		return (pool.tail - pool.head + pool.cap) % pool.cap;
 	}
 
+	@checks(false)
 	function skipClaimed(pool: Ptr<ThreadPool>): void {
 		while (pool.head != pool.tail && pool.queue[pool.head].claimed) {
 			pool.head = (pool.head + 1) % pool.cap;
 		}
 	}
 
+	@checks(false)
 	function dropClaimed(pool: Ptr<ThreadPool>): void {
 		let w = pool.head;
 		for (let i = pool.head; i != pool.tail; i = (i + 1) % pool.cap) {
@@ -335,6 +367,7 @@ when (!wasm && !emcc) {
 		pool.tail = w;
 	}
 
+	@checks(false)
 	function unclaimed(pool: Ptr<ThreadPool>): int32 {
 		let n: int32 = 0;
 		for (let i = pool.head; i != pool.tail; i = (i + 1) % pool.cap) {
@@ -344,22 +377,26 @@ when (!wasm && !emcc) {
 	}
 
 	@exportName("msPoolSetIoWake")
+	@checks(false)
 	function setIoWake(wake: Ptr<void> | null, current: Ptr<void> | null): void {
 		atomic_store_ptr(ioCurrent, current, memory_order_release);
 		atomic_store_ptr(ioWake, wake, memory_order_release);
 	}
 
+	@checks(false)
 	function ioWakeEngine(engine: Ptr<void>): void {
 		const wake = atomic_load_ptr(ioWake, memory_order_relaxed);
 		if (wake != null) (wake as CFunction<(engine: Ptr<void>) => void>)(engine);
 	}
 
+	@checks(false)
 	function signalWorker(pool: Ptr<ThreadPool>, i: int32): void {
 		signalCond(pool, i);
 		const engine = parkEngine[i];
 		if (engine != 0) ioWakeEngine(engine as Ptr<void>);
 	}
 
+	@checks(false)
 	function stealTaken(): boolean {
 		atomic_thread_fence(memory_order_seq_cst);
 		return atomic_load_bool(stealWanted, memory_order_relaxed) != 0
@@ -367,11 +404,13 @@ when (!wasm && !emcc) {
 	}
 
 	@exportName("msPoolSetActorPollHook")
+	@checks(false)
 	function setActorPollHook(poll: Ptr<void> | null): void {
 		atomic_store_ptr(actorPollFn, poll, memory_order_release);
 	}
 
 	@exportName("msPoolUnwound")
+	@checks(false)
 	function poolUnwound(running: int32, spares: int32, error: Ptr<void>): void {
 		while (msPoolSpares > spares) poolCompensateEnd();
 		while (msPoolRunning > running) {
@@ -389,10 +428,12 @@ when (!wasm && !emcc) {
 	extern function msPoolRunQueued(task: Ptr<SpawnCtx>): void;
 
 	@exportName("msPoolRunTask")
+	@checks(false)
 	function runTask(task: Ptr<SpawnCtx>): void {
 		msSpawnWorkerRun(task);
 	}
 
+	@checks(false)
 	function workerMain(arg: Ptr<void>): void {
 		const pool = poolPtr as Ptr<ThreadPool>;
 		const argBits = arg as uint64;
@@ -487,6 +528,7 @@ when (!wasm && !emcc) {
 	extern function msSchedWakeEngineOf(sid: int32): Ptr<void> | null;
 
 	@exportName("msPoolWakeWorker")
+	@checks(false)
 	function wakeWorker(schedulerID: int32): void {
 		const idx = schedulerID - 1;
 		if (idx < 0 || idx >= atomic_load_explicit(threadCount, memory_order_acquire)) return;
@@ -503,6 +545,7 @@ when (!wasm && !emcc) {
 	}
 
 	@exportName("msPoolWakeThief")
+	@checks(false)
 	function wakeThief(ownerSchedulerID: int32): void {
 		const pool = poolPtr;
 		if (pool == null) return;
@@ -521,6 +564,7 @@ when (!wasm && !emcc) {
 	}
 
 	@exportName("msPoolQuiescentWith")
+	@checks(false)
 	function quiescentWith(mainIdle: CFunction<() => boolean>): boolean {
 		const pool = poolPtr;
 		if (pool == null) return pendingPeek() == 0 && mainIdle();
@@ -537,6 +581,7 @@ when (!wasm && !emcc) {
 	}
 
 	@exportName("msPoolWakeWorkers")
+	@checks(false)
 	function wakeWorkers(): void {
 		if (atomic_load_explicit(threadCount, memory_order_acquire) == 0) return;
 		const pool = poolPtr;
@@ -548,11 +593,13 @@ when (!wasm && !emcc) {
 	}
 
 	when (windows) {
+		@checks(false)
 		function workerEntry(arg: Ptr<void>): uint32 {
 			workerMain(arg);
 			return 0;
 		}
 
+		@checks(false)
 		function startThread(pool: Ptr<ThreadPool>, idx: int32, spare: boolean): boolean {
 			const spareBit: uint64 = spare ? 1 : 0;
 			const start = (((idx as uint64) << 1) | spareBit) as Ptr<void>;
@@ -562,11 +609,13 @@ when (!wasm && !emcc) {
 			return handle != null;
 		}
 	} else {
+		@checks(false)
 		function workerEntry(arg: Ptr<void>): Ptr<void> | null {
 			workerMain(arg);
 			return null;
 		}
 
+		@checks(false)
 		function startThread(pool: Ptr<ThreadPool>, idx: int32, spare: boolean): boolean {
 			const spareBit: uint64 = spare ? 1 : 0;
 			const start = (((idx as uint64) << 1) | spareBit) as Ptr<void>;
@@ -581,12 +630,14 @@ when (!wasm && !emcc) {
 	}
 
 	@exportName("msPoolSetWorkerCount")
+	@checks(false)
 	function setWorkerCount(count: int32): boolean {
 		if (poolPtr != null || count < 1) return false;
 		workersWanted = count;
 		return true;
 	}
 
+	@checks(false)
 	function poolInit(): void {
 		msArmExitDrain();
 		const pool = msMemAlloc0((sizeof ThreadPool) as uint64) as Ptr<ThreadPool>;
@@ -617,12 +668,14 @@ when (!wasm && !emcc) {
 		atexit(poolShutdown);
 	}
 
+	@checks(false)
 	function detectCpus(): int32 {
 		const n = msAvailableCpus();
 		return n > 0 ? n : 4;
 	}
 
 	@exportName("msPoolShutdown")
+	@checks(false)
 	function poolShutdown(): void {
 		const pool = poolPtr;
 		if (pool == null || msIsPoolWorker) return;
@@ -662,6 +715,7 @@ when (!wasm && !emcc) {
 	extern function msPoolLedgerCollect(): void;
 
 	when (windows) {
+		@checks(false)
 		function ensurePool(): Ptr<ThreadPool> {
 			if (InterlockedCompareExchange(poolInitFlag, 1, 0) == 0) {
 				poolInit();
@@ -672,6 +726,7 @@ when (!wasm && !emcc) {
 			return poolPtr as Ptr<ThreadPool>;
 		}
 	} else {
+		@checks(false)
 		function ensurePool(): Ptr<ThreadPool> {
 			pthread_once(poolOnce, poolInit);
 			return poolPtr as Ptr<ThreadPool>;
@@ -679,11 +734,13 @@ when (!wasm && !emcc) {
 	}
 
 	@exportName("msPoolGet")
+	@checks(false)
 	function poolGet(): Ptr<ThreadPool> {
 		return ensurePool();
 	}
 
 	@exportName("msPoolSubmit")
+	@checks(false)
 	function poolSubmit(ctx: Ptr<SpawnCtx>): void {
 		ctx.placeSched = msPlaceCapture();
 		if (msIsPoolWorker && atomic_load_explicit(busyCount, memory_order_relaxed) >= workerCount) {
@@ -712,10 +769,12 @@ when (!wasm && !emcc) {
 		poolUnlock(pool);
 	}
 
+	@checks(false)
 	function edgeSlots(e: Ptr<FutureEdge>): Ptr<Ptr<void> | null> {
 		return ((e as uint64) + edgeSlotOffset) as Ptr<Ptr<void> | null>;
 	}
 
+	@checks(false)
 	function edgeAlloc(count: int32, what: cstring): Ptr<FutureEdge> {
 		const e = msMemAlloc(edgeSlotOffset + (count as uint64) * sizeof(Ptr<void>));
 		if (e == null) fatalCount(what, count);
@@ -723,6 +782,7 @@ when (!wasm && !emcc) {
 	}
 
 	@exportName("msFutureEdgeAll")
+	@checks(false)
 	function futureEdgeAll(result: Ptr<void>, inputs: Ptr<Ptr<void>>, count: int32): void {
 		const e = edgeAlloc(count, "msFutureEdgeAll: out of memory for %d inputs\n");
 		e.count = count;
@@ -732,6 +792,7 @@ when (!wasm && !emcc) {
 	}
 
 	@exportName("msFutureEdgeSettle")
+	@checks(false)
 	function futureEdgeSettle(result: Ptr<void>, index: int32): void {
 		const e = atomic_load_edge((result as Ptr<FutureBase>).edge, memory_order_relaxed);
 		if (e == null) return;
@@ -741,6 +802,7 @@ when (!wasm && !emcc) {
 	}
 
 	@exportName("msFutureEdgeAwait")
+	@checks(false)
 	function futureEdgeAwait(retFut: Ptr<void> | null, awaited: Ptr<void> | null): void {
 		if (retFut == null) return;
 		const r = retFut as Ptr<FutureBase>;
@@ -760,6 +822,7 @@ when (!wasm && !emcc) {
 		msTicketLockRelease(edgeLock);
 	}
 
+	@checks(false)
 	function edgeCollectIn(set: Ptr<Ptr<void>>, settled: boolean): int32 {
 		let n: int32 = 1;
 		for (let i: int32 = 0; i < n; i++) {
@@ -780,11 +843,13 @@ when (!wasm && !emcc) {
 		return n;
 	}
 
+	@checks(false)
 	function edgeCollect(set: Ptr<Ptr<void>>): int32 {
 		return edgeCollectIn(set, false);
 	}
 
 	@exportName("msFutureWaitsOn")
+	@checks(false)
 	function futureWaitsOn(awaited: Readonly<Ptr<void>>, target: Readonly<Ptr<void>> | null): boolean {
 		if (target == null) return false;
 		const from = (awaited as uint64) as Ptr<void>;
@@ -801,12 +866,14 @@ when (!wasm && !emcc) {
 		return found;
 	}
 
+	@checks(false)
 	function groupVoid(task: Ptr<SpawnCtx>): Ptr<void> | null {
 		const g = task.group;
 		if (g == null) return null;
 		return g as Ptr<void>;
 	}
 
+	@checks(false)
 	function taskIn(task: Ptr<SpawnCtx>, set: Ptr<Ptr<void>>, n: int32, descend: boolean): boolean {
 		for (let i: int32 = 0; i < n; i++) {
 			const a = set[i];
@@ -823,12 +890,14 @@ when (!wasm && !emcc) {
 	}
 
 	@exportName("msPoolRunEdge")
+	@checks(false)
 	function poolRunEdge(awaited: Readonly<Ptr<void>>, follow: boolean, descend: boolean): boolean {
 		if (pendingPeek() == 0) return false;
 		const runEdge = atomic_load_ptr(waitsRunEdge, memory_order_acquire);
 		return runEdge != null && (runEdge as CFunction<(awaited: Ptr<void>, follow: boolean, descend: boolean) => boolean>)((awaited as uint64) as Ptr<void>, follow, descend);
 	}
 
+	@checks(false)
 	function runEdgeQueued(awaited: Ptr<void>, follow: boolean, descend: boolean): boolean {
 		const pool = poolPtr;
 		if (pool == null) return false;
@@ -862,6 +931,7 @@ when (!wasm && !emcc) {
 		return true;
 	}
 
+	@checks(false)
 	function edgeLessLeaf(awaited: Ptr<void>): boolean {
 		const set = edgeSetStore as Ptr<Ptr<void>>;
 		set[0] = awaited;
@@ -879,12 +949,14 @@ when (!wasm && !emcc) {
 	}
 
 	@exportName("msPoolCompensate")
+	@checks(false)
 	function poolCompensate(awaited: Readonly<Ptr<void>>, wait: cstring): boolean {
 		if (atomic_load_ptr(waitsRunEdge, memory_order_acquire) == null) return false;
 		const compensate = atomic_load_ptr(waitsCompensate, memory_order_relaxed);
 		return compensate != null && (compensate as CFunction<(awaited: Ptr<void>, wait: cstring) => boolean>)((awaited as uint64) as Ptr<void>, wait);
 	}
 
+	@checks(false)
 	function compensateStart(awaited: Ptr<void>, wait: cstring): boolean {
 		if (atomic_load_explicit(busyCount, memory_order_relaxed) >= workerCount) return false;
 		if (!edgeLessLeaf(awaited)) return false;
@@ -941,6 +1013,7 @@ when (!wasm && !emcc) {
 	let starvedReported: AtomicBool;
 
 	@noinline
+	@checks(false)
 	function starved(wait: cstring, count: int32): void {
 		if (atomic_exchange_bool(starvedReported, 1, memory_order_seq_cst) != 0) { while (true) { msSleepMs(1000); } }
 		msErrorfWait("Error: %s blocks while spawned tasks stay queued, and none of the %d pool threads is free to run them (%s)\n", wait, count, count < maxWorkers ? "a thread could not be started" : "thread limit reached");
@@ -950,6 +1023,7 @@ when (!wasm && !emcc) {
 	}
 
 	@exportName("msPoolCompensateEnd")
+	@checks(false)
 	function poolCompensateEnd(): void {
 		const pool = poolPtr as Ptr<ThreadPool>;
 		msPoolSpares = msPoolSpares - 1;
