@@ -5,7 +5,7 @@
 // The request layout and its future helpers are runtime/io/request.h's; the C prototypes of every export below are
 // runtime/io/engine.h's.
 
-when (linux || android) {
+when ((linux || android) && !manual) {
 	@include("runtime/io/request.h");
 	@include("runtime/promise/dispatch.h");
 	@include("runtime/promise/pool.h");

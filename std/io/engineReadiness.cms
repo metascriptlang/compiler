@@ -5,7 +5,7 @@
 // The request layout and its future helpers are runtime/io/request.h's; the C prototypes of every export below are
 // runtime/io/engine.h's.
 
-when (macos || ios || freebsd) {
+when ((macos || ios || freebsd) && !manual) {
 	@include("runtime/io/request.h");
 	@include("runtime/actor/selector.h");
 	@include("runtime/promise/dispatch.h");

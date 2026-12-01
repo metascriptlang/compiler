@@ -3,18 +3,21 @@
 when (wasm || emcc) {
 	import "./dispatchWasm";
 }
-when (!bare && !solana && !wasm && !emcc) {
+when (!manual && !bare && !solana && !wasm && !emcc) {
 	import "../actor/place";
 	import "../actor/jobs";
 	import "../actor/scope";
 	import "../actor/stamp";
 }
-when (!bare && !solana) {
+when (!manual && !bare && !solana) {
 	import "./drain";
 	import "./pool";
 	import "./dispatch";
 }
-when (!bare && !solana && !wasm && !emcc) {
+when (manual && !bare && !solana) {
+	import "./drainManual";
+}
+when (!manual && !bare && !solana && !wasm && !emcc) {
 	import "./selectorEpoll";
 	import "./selectorKqueue";
 }
