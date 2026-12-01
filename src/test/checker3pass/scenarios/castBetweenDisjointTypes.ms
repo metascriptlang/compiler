@@ -95,6 +95,8 @@ test "as between an address and a 64-bit integer, or an integer into an address,
 		"const n = 16 as int64;\nconst p = n as Ptr<void>;",
 		"const n = 16 as int32;\nconst p = n as uint64 as Ptr<void>;",
 		"extern type CSize: uint64 from \"size_t\";\nextern const n: CSize;\nconst p = n as Ptr<CSize>;",
+		"const a = 0x1000 as Ptr<uint8>;\nconst b = 4096 as Ptr<void>;\nconst c = (0x1000 + 8) as Ptr<uint32>;",
+		"const base = 0x1000;\nconst r = (base + 8) as Ptr<uint32>;",
 	];
 	for (const src of sources) {
 		const text = refusal(src);

@@ -36,6 +36,7 @@ import { getFlowTypeOfReference, isDefinitelyNonNullAt, isEndOfBodyReachable, un
 import { isContextSensitive } from "./speculate";
 import { isTemplateSym, expandTemplate } from "./template";
 import { slotRefuses, LAYOUT_DIFFERS_REASON, heldOfPlace, brandArrayBase, widenArrayBrand, releaseOwnedRead, storedTypeOfNullRead, branchFitsSlot, checkBitwiseOperands, checkNegatedIntLiteral, reportConstIndexBound, reportConstCast, tupleIndexType, checkRelationalOperands, checkBinaryOperands, recordLiteralContext, fitJoinedBranch, fitNode, reportReadonlyDrop, inferBinaryOp, inferUnaryOp, isBitwiseAllowed, isBitwiseBinaryOp, isNodeIntLit, joinBranchTypes, branchContributesToJoin, literalFitsInType, narrowUnionToVariant, assertIntoNullable, checkedProjection, assertionNarrows, rejectBigIntMix, reportLiteralRange, synthCStringConv, cstringIntoStringHint, synthMaybeWrap, synthClosureThunk, synthStringify, tryAdoptAnonStruct, tryApplyConverter, convertsWithoutRoutine, operandConverter, slotTakesValue, reportedErrorSince, valueOfInPlace, ReadNeed, operandReadsValue, refuseFunctionTruthiness, isFunctionShaped, unaryArithFails, arrayIndexFails, widenVariantToUnion, wrapInConv, tagUnionMemberSlot, projectTagUnionMember, isSlotUnion, constantOperandAs, nullishPayloadType, exactConstantType, untypedIntegerLiteralType, wideOperandLiteralSlot, rejectLossyIntFloatMix, literalAdoptsFloat32, intLiteralExactInFloat, reportFloat32LiteralRange, constantAdoptsFloat32, compoundOperandRefuses, reportCompoundOperand, synthValueEquality, synthExplicitDump, objectPathHolders, isPayloadCarrier, isScalarPrimitive, narrowsToMember, isFittingNumericConstant, declaredTagUnionOf, isSyncGeneratorFlags, settleYields, isBitwiseCompoundOp, compoundBase, refuseMixedSignedOperands, convertsBetweenUnions, unionConversionRefusal, convertUnionToUnion, nullableUnionPayloads, convertStoredUnionRead, heldInTarget, unionsOverlap, adoptLiteralArms, literalArmJoinsInto, fitLiteralArmInto, refuseDisjointStrings, fitComparedOperands, fitDistinctComparison, DistinctComparison, comparesAtBase, widenBrandOperands, typeofComparisonHint, UnionRead, readUnionOperand, integerLiteralText, convertedTo, wrapsIntoUnsignedTarget, rejectCharArith, rejectCharUnary, textlessValue, scalarConversionRefusal, scalarConversionReason, adoptLiteralTo, shortCircuitLeftShare, shortCircuitRightRuns, widenNumberLiteral, declaredTypeOfLocation, refuseMatchStructEquality, widenEqualityOperand, replaceWithCall, boundCallOf } from "./fit";
+import { isUntypedIntegerConstant } from "./constFold";
 import { resolveRuntimeDir } from "../utils/path";
 import { sgTypeToString } from "./suggest";
 
@@ -3538,7 +3539,8 @@ function checkTypeAssertion(ctx: CheckerContext, node: Node, expectedType: Type 
 	if (node.kind == NodeKind.TypeAssertion && srcType != null && !viaConverter
 		&& !isUnresolvedType(srcType) && !isUnresolvedType(targetType)
 		&& !reportedErrorSince(ctx, operandMark)) {
-		const refusal = scalarConversionRefusal(srcType, targetType);
+		const constantAddress = skipModifier(targetType)!.kind == TypeKind.Ptr && isUntypedIntegerConstant(d.asExpr, 0);
+		const refusal = scalarConversionRefusal(constantAddress ? createPrimitive(TypeKind.Int64) : srcType, targetType);
 		if (refusal != "") addError(ctx, refusal, asLoc.line, asLoc.column);
 	}
 	if (srcType != null && isReadonlyView(srcType) && node.nodeType != null) node.nodeType = propagateReadonlyView(node.nodeType);
