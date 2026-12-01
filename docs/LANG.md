@@ -3215,6 +3215,23 @@ spawn`). Pipeline `src/test/c/threadLocalEmit.ms` 14 of 14 on rtx and d87. Under
 module emits the same `errno` lines and no slot (emitted C read on the Mac, the program not run
 through a reload). Not verified: a C variable that is not thread-local declared so, Android and iOS.
 
+#### A local left unwritten
+
+`@noInit let name: T;` inside a function declares a local with no zero store, for a buffer the function
+fills itself. It takes no initializer and holds only numbers, booleans, enums, `Ptr<T>` or a struct or
+sized array of those; a type that owns memory or runs a hook (`string`, a class) is refused, because it
+could be released before its first store. The read-before-assigned check treats the name as written.
+
+```ts
+@noInit let buf: uint8[128];
+```
+
+The C for `use` above holds `msSizedArray_uint8_t_128 buf_1_;`, where the same `let` without the
+decorator holds `buf_1_ = (msSizedArray_uint8_t_128){0};`. Pipeline `src/test/c/noInitLocalEmit.ms`
+4 of 4 on rtx (Linux x86-64); the installed compiler refuses the decorator
+(`Decorators are not valid here`). Not verified: the JS backend, Windows and macOS, and the
+speed of a consumer (lane POOL's edge local, lane HCR's copy buffer).
+
 #### An exported C name
 
 `@exportName("cName")` on a module-level function or `let` gives its C definition that name, so C
