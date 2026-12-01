@@ -874,7 +874,9 @@ export function readonlyDataInitializer(init: Readonly<Node> | null, depth: int3
 			return bd.operator == "|" && readonlyDataInitializer(bd.left, depth + 1, false, cdata) && readonlyDataInitializer(bd.right, depth + 1, false, cdata);
 		},
 		NodeKind.HiddenStdConv => {
-			return readonlyDataInitializer((init.data as HiddenStdConvData).convExpr, depth + 1, false, cdata);
+			const conv = init.data as HiddenStdConvData;
+			if (cdata && conv.convType != null && conv.convType.kind == TypeKind.CString && conv.convExpr.kind == NodeKind.StringLiteral) return true;
+			return readonlyDataInitializer(conv.convExpr, depth + 1, false, cdata);
 		},
 		NodeKind.ArrayLiteral => {
 			const ad = init.data as ArrayLiteralData;
@@ -904,7 +906,9 @@ function isSignedLiteral(node: Readonly<Node> | null, depth: int32): boolean {
 }
 
 // The string literal a cstring initializer is once the transform has lowered the string-to-cstring conversion
-// (`msStringToCString("text")`), or null for any other call.
+// (`msStringToCString("text")`), or null for any other call. Before the lowering the same initializer is a
+// HiddenStdConv of the literal, and readonlyDataInitializer accepts both: a symbol's declaration node is the
+// unlowered one when a build keeps the checked program apart from the lowered copy (--hcr).
 export function cstringLiteralOf(init: Readonly<Node>): Readonly<Node> | null {
 	const cd = init.data as CallExprData;
 	const callee = cd.callee.resolvedSym;
