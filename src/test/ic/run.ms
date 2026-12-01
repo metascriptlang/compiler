@@ -1042,6 +1042,7 @@ function runLoweredCase(name: string, steps: IcStep[], danger: boolean, totals: 
 		env.set("MSC_LOWER_UNITS_MODE", step.attrs.has("lowered-mode") ? step.attrs.get("lowered-mode")! : "rw");
 		env.set("MSC_LOWER_UNITS_LIST", "1");
 		env.set("MSC_LOWER_EMITTED", "1");
+		env.set("MSC_LOWER_EMITTED_REUSE", "1");
 		env.set("MSC_CACHE_DIR", `${dir}/warmCache${k}`);
 		if (watchesAnalysis) {
 			env.set("MSC_LOWER_A", "1");
@@ -1052,6 +1053,7 @@ function runLoweredCase(name: string, steps: IcStep[], danger: boolean, totals: 
 		env.delete("MSC_LOWER_UNITS_MODE");
 		env.delete("MSC_LOWER_UNITS_LIST");
 		env.delete("MSC_LOWER_EMITTED");
+		env.delete("MSC_LOWER_EMITTED_REUSE");
 		env.delete("MSC_LOWER_A");
 		env.delete("MSC_LOWER_A_CEILING");
 		const warmFiles: string[] = [];

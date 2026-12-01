@@ -735,9 +735,9 @@ export function emittedProbeOn(): boolean {
 	return env.get("MSC_LOWER_EMITTED_PROBE") == "1";
 }
 
-// A build with the records on takes the stored text of a module whose record is current instead of emitting it, unless MSC_LOWER_EMITTED_REUSE=0.
+// With MSC_LOWER_EMITTED_REUSE=1 a build with the records on takes the stored text of a module whose record is current instead of emitting it. Off by default: the probe costs more than the emission it skips.
 export function emittedReuseOn(): boolean {
-	return env.get("MSC_LOWER_EMITTED_REUSE") != "0";
+	return env.get("MSC_LOWER_EMITTED_REUSE") == "1";
 }
 
 export class EmittedReuse {
