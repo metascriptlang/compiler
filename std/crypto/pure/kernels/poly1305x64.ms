@@ -227,11 +227,13 @@ when (amd64 || x86_64) {
 
 	const avx2Usable: boolean = detectAvx2();
 
+	@codegenDecl("static inline __attribute__((target(\"avx2\"))) $# $#$#")
 	@inline
 	function sum5(x0: M256, x1: M256, x2: M256, x3: M256, x4: M256): M256 {
 		return add64(add64(add64(x0, x1), add64(x2, x3)), x4);
 	}
 
+	@codegenDecl("static inline __attribute__((target(\"avx2\"))) $# $#$#")
 	@inline
 	function vMul(a: V5, r: V5, s: V5): V5 {
 		return {
@@ -244,6 +246,7 @@ when (amd64 || x86_64) {
 	}
 
 	/** Four blocks, one per 64-bit lane in the order b0, b2, b1, b3 that the unpack leaves them in. */
+	@codegenDecl("static inline __attribute__((target(\"avx2\"))) $# $#$#")
 	@inline
 	function vLoad(m: Readonly<Ptr<uint8>>, mask: M256, hibit: M256): V5 {
 		const x0 = loadu(m as Readonly<Ptr<M256>>);
@@ -259,6 +262,7 @@ when (amd64 || x86_64) {
 		};
 	}
 
+	@codegenDecl("static inline __attribute__((target(\"avx2\"))) $# $#$#")
 	@inline
 	function vCarry(dIn: V5, mask: M256): V5 {
 		let d0 = dIn.v0;
@@ -290,16 +294,19 @@ when (amd64 || x86_64) {
 		return { v0: d0, v1: d1, v2: d2, v3: d3, v4: d4 };
 	}
 
+	@codegenDecl("static inline __attribute__((target(\"avx2\"))) $# $#$#")
 	@inline
 	function vAdd(a: V5, n: V5): V5 {
 		return { v0: add64(a.v0, n.v0), v1: add64(a.v1, n.v1), v2: add64(a.v2, n.v2), v3: add64(a.v3, n.v3), v4: add64(a.v4, n.v4) };
 	}
 
+	@codegenDecl("static inline __attribute__((target(\"avx2\"))) $# $#$#")
 	@inline
 	function folded(r: V5): V5 {
 		return { v0: r.v0, v1: add64(r.v1, sll64(r.v1, 2)), v2: add64(r.v2, sll64(r.v2, 2)), v3: add64(r.v3, sll64(r.v3, 2)), v4: add64(r.v4, sll64(r.v4, 2)) };
 	}
 
+	@codegenDecl("static inline __attribute__((target(\"avx2\"))) $# $#$#")
 	@inline
 	function splat(pw: Ptr<uint64>, k: int32): V5 {
 		return {
@@ -312,21 +319,25 @@ when (amd64 || x86_64) {
 	}
 
 	/** The limb i of the powers x, y, z, w in lanes 0 to 3, lane 3 first as _mm256_set_epi64x takes it. */
+	@codegenDecl("static inline __attribute__((target(\"avx2\"))) $# $#$#")
 	@inline
 	function lane(pw: Ptr<uint64>, i: int32, x: int32, y: int32, z: int32, w: int32): M256 {
 		return set4(pw[5 * w + i] as int64, pw[5 * z + i] as int64, pw[5 * y + i] as int64, pw[5 * x + i] as int64);
 	}
 
+	@codegenDecl("static inline __attribute__((target(\"avx2\"))) $# $#$#")
 	@inline
 	function lanes(pw: Ptr<uint64>, x: int32, y: int32, z: int32, w: int32): V5 {
 		return { v0: lane(pw, 0, x, y, z, w), v1: lane(pw, 1, x, y, z, w), v2: lane(pw, 2, x, y, z, w), v3: lane(pw, 3, x, y, z, w), v4: lane(pw, 4, x, y, z, w) };
 	}
 
+	@codegenDecl("static inline __attribute__((target(\"avx2\"))) $# $#$#")
 	@inline
 	function startLane(x: M256, n: uint64): M256 {
 		return add64(x, set4(0, 0, 0, n as int64));
 	}
 
+	@codegenDecl("MS_LIB_PRIVATE __attribute__((target(\"avx2\"))) $# $#$#")
 	function avx2Blocks(ref st: PolyState, mIn: Readonly<Ptr<uint8>>, steps: int64): void {
 		let m = mIn;
 		let pw: uint64[40] = [0];
