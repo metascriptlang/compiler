@@ -185,6 +185,15 @@ export function exportedFunctionOf(decorated: Node): Node | null {
 	return decl;
 }
 
+export function wasmMisuse(md: MacroInvocationData, decorated: Node): string {
+	if (md.macroArgs.length > 0) return "@wasm takes no arguments";
+	const fn = decorated.kind == NodeKind.ExportDecl ? exportedFunctionOf(decorated) : null;
+	if (fn == null || (fn.data as FunctionDeclData).fnBody == null) {
+		return "@wasm applies to an exported module-level function with a body: the JS side calls it through its export";
+	}
+	return "";
+}
+
 function exportNameOf(dec: Node, decorated: Node): string {
 	const md = dec.data as MacroInvocationData;
 	if (md.macroArgs.length == 1 && md.macroArgs[0].kind == NodeKind.StringLiteral) {

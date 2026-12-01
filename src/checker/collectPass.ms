@@ -1,6 +1,6 @@
 import { Node, NodeKind, NodeFlag, SourceLocation, createNodeAt, makeLoc, ProgramData, FunctionDeclData, ClassDeclData, ActorDeclData, InterfaceDeclData, EnumDeclData, TypeAliasDeclData, ExternDeclData, ExternKind, MacroDeclData, ImportDeclData, ExportDeclData, VariableDeclData, DecoratedDeclData, PropertyDeclData, MethodDeclData, ConstructorDeclData, ExprStmtData, MacroInvocationData, StringLiteralData, BooleanLiteralData, DeclKind, Type, Symbol, SymbolKind, SymbolState, TestDeclData, BlockStmtData, NumberLiteralData, UnaryExprData, BinaryExprData, MemberExprData, IdentifierData, TypeKind, AttachedOp, BuiltinKind, backEdges } from "../ast/node";
 import { ITERATOR_HELPER_NEEDS_SOURCE } from "./iteratorHelperTexts";
-import { extractDecoratorInfo, intrinsicBuiltinOf, hasIntrinsicDecorator, stripIntrinsicMemberWrappers, decoratorNamed, exportedFunctionOf, reloadHandlerDecorator, inlineMemberMisuse, expandDeclPattern } from "./decoratorHelpers";
+import { wasmMisuse, extractDecoratorInfo, intrinsicBuiltinOf, hasIntrinsicDecorator, stripIntrinsicMemberWrappers, decoratorNamed, exportedFunctionOf, reloadHandlerDecorator, inlineMemberMisuse, expandDeclPattern } from "./decoratorHelpers";
 import { expandAutoAccessors, isAutoAccessorField } from "./autoAccessor";
 import { expandParamProperties, hasParamProperties, isParamProperty } from "./paramProperty";
 import { isBuiltinStubHeader } from "../utils/path";
@@ -315,7 +315,7 @@ export function applyDecoratedInfo(ctx: CheckerContext, node: Node): void {
 	if (info.compileTime && sym.symbolKind == SymbolKind.Function) setFlag(sym, SymbolFlag.CompileTime);
 	if (acceptsInline(ctx, dd)) setFlag(sym, SymbolFlag.Inline);
 	if (acceptsThreadLocal(ctx, dd)) setFlag(sym, SymbolFlag.ThreadLocal);
-	if (decoratorNamed(dd.decorators, "wasm") != null && sym.symbolKind == SymbolKind.Function) setFlag(sym, SymbolFlag.Wasm);
+	if (acceptsWasm(ctx, dd) && sym.symbolKind == SymbolKind.Function) setFlag(sym, SymbolFlag.Wasm);
 	if (info.noInline) {
 		if (sym.symbolKind != SymbolKind.Function) addError(ctx, `@noinline applies to a function, not to '${declName}'`, node.location.line, node.location.column);
 		else if (hasFlag(sym, SymbolFlag.Inline)) addError(ctx, `'${declName}' cannot be both @inline and @noinline`, node.location.line, node.location.column);
@@ -391,6 +391,15 @@ function acceptsInline(ctx: CheckerContext, dd: DecoratedDeclData): boolean {
 	const dec = decoratorNamed(dd.decorators, "inline");
 	if (dec == null) return false;
 	const problem = inlineMisuse(dec.data as MacroInvocationData, dd);
+	if (problem == "") return true;
+	addError(ctx, problem, dec.location.line, dec.location.column);
+	return false;
+}
+
+function acceptsWasm(ctx: CheckerContext, dd: DecoratedDeclData): boolean {
+	const dec = decoratorNamed(dd.decorators, "wasm");
+	if (dec == null) return false;
+	const problem = wasmMisuse(dec.data as MacroInvocationData, dd.decoratedNode);
 	if (problem == "") return true;
 	addError(ctx, problem, dec.location.line, dec.location.column);
 	return false;

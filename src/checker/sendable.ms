@@ -729,10 +729,6 @@ function refuseKeptBorrow(call: Node, argNode: Node, pi: number): void {
 	});
 }
 
-const WASM_PLACEMENT_SITE =
-	"@wasm applies to an exported module-level function with a body: " +
-	"the JS side calls it through its export";
-
 export function checkWasmFunctions(ctx: CheckerContext, program: Node): void {
 	const roots: Node[] = [];
 	for (const stmt of (program.data as ProgramData).programStmts) {
@@ -746,21 +742,9 @@ export function checkWasmFunctions(ctx: CheckerContext, program: Node): void {
 		}
 		if (stmt.kind != NodeKind.DecoratedDecl) continue;
 		const dd = stmt.data as DecoratedDeclData;
-		const dec = decoratorNamed(dd.decorators, "wasm");
-		if (dec == null) continue;
-		const at = dec.location;
-		if ((dec.data as MacroInvocationData).macroArgs.length > 0) {
-			addError(ctx, "@wasm takes no arguments", at.line, at.column);
-			continue;
-		}
-		const fn =
-			dd.decoratedNode != null && dd.decoratedNode.kind == NodeKind.ExportDecl
-				? exportedFunctionOf(dd.decoratedNode)
-				: null;
-		if (fn == null || (fn.data as FunctionDeclData).fnBody == null) {
-			addError(ctx, WASM_PLACEMENT_SITE, at.line, at.column);
-			continue;
-		}
+		if (decoratorNamed(dd.decorators, "wasm") == null) continue;
+		const fn = dd.decoratedNode != null ? exportedFunctionOf(dd.decoratedNode) : null;
+		if (fn == null || (fn.data as FunctionDeclData).fnBody == null) continue;
 		refuseLentHandleUse(ctx, fn);
 		roots.push(fn);
 	}
