@@ -39,13 +39,16 @@ struct Wide3 {
 	hi2: uint64;
 }
 
+@checks(false)
 @inline
 function load64(p: Readonly<Ptr<uint8>>): uint64 {
-	let v: uint64[1] = [0];
+	@noInit let v: uint64[1];
 	copyBytes(v as Ptr<void>, p as Readonly<Ptr<void>>, 8);
 	return v[0];
 }
 
+@checks(false)
+@codegenDecl("static inline __attribute__((always_inline)) $# $#$#")
 @inline
 function mulAcc(this ref d: Wide3, a0: uint64, a1: uint64, a2: uint64, p: Readonly<Ptr<uint64>>): void {
 	d.hi0 = mulAddHi64(d.hi0, d.lo0, a0, p[0]);
@@ -68,6 +71,8 @@ function mulAcc(this ref d: Wide3, a0: uint64, a1: uint64, a2: uint64, p: Readon
 	d.lo2 = d.lo2 + a2 * p[0];
 }
 
+@checks(false)
+@codegenDecl("static inline __attribute__((always_inline)) $# $#$#")
 @inline
 function carry(d: Wide3): Limbs3 {
 	let c = (d.hi0 << 20) | (d.lo0 >> 44);
@@ -88,6 +93,8 @@ function carry(d: Wide3): Limbs3 {
 }
 
 /** (h + m[0]) * r^k + m[1] * r^(k-1) + ... + m[k-1] * r: the k products are independent, so only one carry chain stays serial per k blocks. */
+@checks(false)
+@codegenDecl("static inline __attribute__((always_inline)) $# $#$#")
 @inline
 function polyStep(ref h: Limbs3, rp: Readonly<Ptr<uint64>>, m: Readonly<Ptr<uint8>>, k: int32): void {
 	let d: Wide3 = { lo0: 0, hi0: 0, lo1: 0, hi1: 0, lo2: 0, hi2: 0 };
@@ -107,6 +114,7 @@ function polyStep(ref h: Limbs3, rp: Readonly<Ptr<uint64>>, m: Readonly<Ptr<uint
 	h = carry(d);
 }
 
+@checks(false)
 function toLimbs26(l: Ptr<uint64>, a0In: uint64, a1In: uint64, a2In: uint64): void {
 	let a0 = a0In;
 	let a1 = a1In;
@@ -133,6 +141,7 @@ function toLimbs26(l: Ptr<uint64>, a0In: uint64, a1In: uint64, a2In: uint64): vo
 	l[4] = a2 >> 16;
 }
 
+@checks(false)
 function fromSums26(ref st: PolyState, e0: uint64, e1: uint64, e2: uint64, e3: uint64, e4: uint64): void {
 	let d0 = e0;
 	let d1 = e1;
@@ -169,6 +178,7 @@ function fromSums26(ref st: PolyState, e0: uint64, e1: uint64, e2: uint64, e3: u
 	st.h2 = (hi >> 24) + (d4 << 16);
 }
 
+@checks(false)
 function powers26(pw: Ptr<uint64>, ref st: PolyState): void {
 	const rp = st.rp as Ptr<uint64>;
 	for (let k = 0; k < 4; k++) toLimbs26(pw + 5 * k, rp[5 * k], rp[5 * k + 1], rp[5 * k + 2]);
@@ -180,6 +190,7 @@ function powers26(pw: Ptr<uint64>, ref st: PolyState): void {
 	}
 }
 
+@checks(false)
 function wipeWords(p: Ptr<uint64>, count: int32): void {
 	wipeBytes((p as Ptr<uint8>)[0..count * 8]);
 }
@@ -215,6 +226,7 @@ when (amd64 || x86_64) {
 
 	const avx2MinBlocks = 32;
 
+	@checks(false)
 	function detectAvx2(): boolean {
 		let regs: uint32[4] = [0, 0, 0, 0];
 		const r = regs as Ptr<uint32>;
@@ -227,13 +239,15 @@ when (amd64 || x86_64) {
 
 	const avx2Usable: boolean = detectAvx2();
 
-	@codegenDecl("static inline __attribute__((target(\"avx2\"))) $# $#$#")
+	@checks(false)
+	@codegenDecl("static inline __attribute__((always_inline, target(\"avx2\"))) $# $#$#")
 	@inline
 	function sum5(x0: M256, x1: M256, x2: M256, x3: M256, x4: M256): M256 {
 		return add64(add64(add64(x0, x1), add64(x2, x3)), x4);
 	}
 
-	@codegenDecl("static inline __attribute__((target(\"avx2\"))) $# $#$#")
+	@checks(false)
+	@codegenDecl("static inline __attribute__((always_inline, target(\"avx2\"))) $# $#$#")
 	@inline
 	function vMul(a: V5, r: V5, s: V5): V5 {
 		return {
@@ -246,7 +260,8 @@ when (amd64 || x86_64) {
 	}
 
 	/** Four blocks, one per 64-bit lane in the order b0, b2, b1, b3 that the unpack leaves them in. */
-	@codegenDecl("static inline __attribute__((target(\"avx2\"))) $# $#$#")
+	@checks(false)
+	@codegenDecl("static inline __attribute__((always_inline, target(\"avx2\"))) $# $#$#")
 	@inline
 	function vLoad(m: Readonly<Ptr<uint8>>, mask: M256, hibit: M256): V5 {
 		const x0 = loadu(m as Readonly<Ptr<M256>>);
@@ -262,7 +277,8 @@ when (amd64 || x86_64) {
 		};
 	}
 
-	@codegenDecl("static inline __attribute__((target(\"avx2\"))) $# $#$#")
+	@checks(false)
+	@codegenDecl("static inline __attribute__((always_inline, target(\"avx2\"))) $# $#$#")
 	@inline
 	function vCarry(dIn: V5, mask: M256): V5 {
 		let d0 = dIn.v0;
@@ -294,19 +310,22 @@ when (amd64 || x86_64) {
 		return { v0: d0, v1: d1, v2: d2, v3: d3, v4: d4 };
 	}
 
-	@codegenDecl("static inline __attribute__((target(\"avx2\"))) $# $#$#")
+	@checks(false)
+	@codegenDecl("static inline __attribute__((always_inline, target(\"avx2\"))) $# $#$#")
 	@inline
 	function vAdd(a: V5, n: V5): V5 {
 		return { v0: add64(a.v0, n.v0), v1: add64(a.v1, n.v1), v2: add64(a.v2, n.v2), v3: add64(a.v3, n.v3), v4: add64(a.v4, n.v4) };
 	}
 
-	@codegenDecl("static inline __attribute__((target(\"avx2\"))) $# $#$#")
+	@checks(false)
+	@codegenDecl("static inline __attribute__((always_inline, target(\"avx2\"))) $# $#$#")
 	@inline
 	function folded(r: V5): V5 {
 		return { v0: r.v0, v1: add64(r.v1, sll64(r.v1, 2)), v2: add64(r.v2, sll64(r.v2, 2)), v3: add64(r.v3, sll64(r.v3, 2)), v4: add64(r.v4, sll64(r.v4, 2)) };
 	}
 
-	@codegenDecl("static inline __attribute__((target(\"avx2\"))) $# $#$#")
+	@checks(false)
+	@codegenDecl("static inline __attribute__((always_inline, target(\"avx2\"))) $# $#$#")
 	@inline
 	function splat(pw: Ptr<uint64>, k: int32): V5 {
 		return {
@@ -319,29 +338,33 @@ when (amd64 || x86_64) {
 	}
 
 	/** The limb i of the powers x, y, z, w in lanes 0 to 3, lane 3 first as _mm256_set_epi64x takes it. */
-	@codegenDecl("static inline __attribute__((target(\"avx2\"))) $# $#$#")
+	@checks(false)
+	@codegenDecl("static inline __attribute__((always_inline, target(\"avx2\"))) $# $#$#")
 	@inline
 	function lane(pw: Ptr<uint64>, i: int32, x: int32, y: int32, z: int32, w: int32): M256 {
 		return set4(pw[5 * w + i] as int64, pw[5 * z + i] as int64, pw[5 * y + i] as int64, pw[5 * x + i] as int64);
 	}
 
-	@codegenDecl("static inline __attribute__((target(\"avx2\"))) $# $#$#")
+	@checks(false)
+	@codegenDecl("static inline __attribute__((always_inline, target(\"avx2\"))) $# $#$#")
 	@inline
 	function lanes(pw: Ptr<uint64>, x: int32, y: int32, z: int32, w: int32): V5 {
 		return { v0: lane(pw, 0, x, y, z, w), v1: lane(pw, 1, x, y, z, w), v2: lane(pw, 2, x, y, z, w), v3: lane(pw, 3, x, y, z, w), v4: lane(pw, 4, x, y, z, w) };
 	}
 
-	@codegenDecl("static inline __attribute__((target(\"avx2\"))) $# $#$#")
+	@checks(false)
+	@codegenDecl("static inline __attribute__((always_inline, target(\"avx2\"))) $# $#$#")
 	@inline
 	function startLane(x: M256, n: uint64): M256 {
 		return add64(x, set4(0, 0, 0, n as int64));
 	}
 
+	@checks(false)
 	@codegenDecl("MS_LIB_PRIVATE __attribute__((target(\"avx2\"))) $# $#$#")
 	function avx2Blocks(ref st: PolyState, mIn: Readonly<Ptr<uint8>>, steps: int64): void {
 		let m = mIn;
-		let pw: uint64[40] = [0];
-		let hl: uint64[5] = [0];
+		@noInit let pw: uint64[40];
+		@noInit let hl: uint64[5];
 		const pwp = pw as Ptr<uint64>;
 		const hlp = hl as Ptr<uint64>;
 		powers26(pwp, st);
@@ -373,8 +396,8 @@ when (amd64 || x86_64) {
 		s = folded(r);
 		e = vMul(b, r, s);
 		d = vAdd(d, e);
-		let o: uint64[20] = [0];
-		let t: uint64[5] = [0];
+		@noInit let o: uint64[20];
+		@noInit let t: uint64[5];
 		const op = o as Ptr<uint64>;
 		storeu((op) as Ptr<M256>, d.v0);
 		storeu((op + 4) as Ptr<M256>, d.v1);
@@ -390,6 +413,7 @@ when (amd64 || x86_64) {
 		wipeWords(t as Ptr<uint64>, 5);
 	}
 
+	@checks(false)
 	function polyVecBlocks(ref st: PolyState, m: Readonly<Ptr<uint8>>, blocks: int64): int64 {
 		if (blocks < avx2MinBlocks || !avx2Usable) return 0;
 		avx2Blocks(st, m, blocks >> 3);
@@ -438,6 +462,7 @@ when (amd64 || x86_64) {
 	const nv = 3;
 	const neonMinBlocks = 24;
 
+	@checks(false)
 	@inline
 	function nLoad(m: Readonly<Ptr<uint8>>): N5 {
 		const x = vreinterpretq_u64_u8(vld1q_u8(m));
@@ -454,6 +479,7 @@ when (amd64 || x86_64) {
 		};
 	}
 
+	@checks(false)
 	@inline
 	function nMul(a: N5, r: N5, s: N5): D5 {
 		let d0 = vmull_u32(a.v0, r.v0);
@@ -484,6 +510,7 @@ when (amd64 || x86_64) {
 		return { v0: d0, v1: d1, v2: d2, v3: d3, v4: d4 };
 	}
 
+	@checks(false)
 	@inline
 	function nCarry(dIn: D5): D5 {
 		let d0 = dIn.v0;
@@ -516,16 +543,19 @@ when (amd64 || x86_64) {
 		return { v0: d0, v1: d1, v2: d2, v3: d3, v4: d4 };
 	}
 
+	@checks(false)
 	@inline
 	function nAdd(a: N5, n: N5): N5 {
 		return { v0: vadd_u32(a.v0, n.v0), v1: vadd_u32(a.v1, n.v1), v2: vadd_u32(a.v2, n.v2), v3: vadd_u32(a.v3, n.v3), v4: vadd_u32(a.v4, n.v4) };
 	}
 
+	@checks(false)
 	@inline
 	function nNarrow(d: D5, n: N5): N5 {
 		return { v0: vadd_u32(vmovn_u64(d.v0), n.v0), v1: vadd_u32(vmovn_u64(d.v1), n.v1), v2: vadd_u32(vmovn_u64(d.v2), n.v2), v3: vadd_u32(vmovn_u64(d.v3), n.v3), v4: vadd_u32(vmovn_u64(d.v4), n.v4) };
 	}
 
+	@checks(false)
 	@inline
 	function nSplat(pw: Ptr<uint64>, k: int32): N5 {
 		return {
@@ -537,6 +567,7 @@ when (amd64 || x86_64) {
 		};
 	}
 
+	@checks(false)
 	@inline
 	function nSplatFolded(pw: Ptr<uint64>, k: int32): N5 {
 		return {
@@ -548,6 +579,7 @@ when (amd64 || x86_64) {
 		};
 	}
 
+	@checks(false)
 	@inline
 	function nPair(pw: Ptr<uint64>, x: int32, y: int32, scale: uint64): N5 {
 		return {
@@ -559,6 +591,7 @@ when (amd64 || x86_64) {
 		};
 	}
 
+	@checks(false)
 	@inline
 	function nStart(a: N5, hl: Ptr<uint64>): N5 {
 		return {
@@ -570,10 +603,11 @@ when (amd64 || x86_64) {
 		};
 	}
 
+	@checks(false)
 	function neonBlocks(ref st: PolyState, mIn: Readonly<Ptr<uint8>>, steps: int64): void {
 		let m = mIn;
-		let pw: uint64[40] = [0];
-		let hl: uint64[5] = [0];
+		@noInit let pw: uint64[40];
+		@noInit let hl: uint64[5];
 		const pwp = pw as Ptr<uint64>;
 		const hlp = hl as Ptr<uint64>;
 		powers26(pwp, st);
@@ -605,6 +639,7 @@ when (amd64 || x86_64) {
 		wipeWords(t as Ptr<uint64>, 5);
 	}
 
+	@checks(false)
 	function polyVecBlocks(ref st: PolyState, m: Readonly<Ptr<uint8>>, blocks: int64): int64 {
 		if (blocks < neonMinBlocks) return 0;
 		const per = 2 * nv;
@@ -614,6 +649,7 @@ when (amd64 || x86_64) {
 	}
 }
 
+@checks(false)
 @inline
 function takeVector(ref st: PolyState, m: Readonly<Ptr<uint8>>, blocks: int64): int64 {
 	when (amd64 || x86_64 || arm64) {
@@ -623,6 +659,7 @@ function takeVector(ref st: PolyState, m: Readonly<Ptr<uint8>>, blocks: int64): 
 	}
 }
 
+@checks(false)
 function polyBlocks(ref st: PolyState, mIn: Readonly<Ptr<uint8>>, blocksIn: int64): void {
 	let m = mIn;
 	let blocks = blocksIn;
@@ -652,6 +689,7 @@ function polyBlocks(ref st: PolyState, mIn: Readonly<Ptr<uint8>>, blocksIn: int6
 }
 
 /** Whole 16-byte blocks of data, then the remainder zero-padded to one more block. */
+@checks(false)
 function polyPadded(ref st: PolyState, data: Readonly<Ptr<uint8>>, len: int64): void {
 	polyBlocks(st, data, len >> 4);
 	const rest = len & 15;
@@ -662,6 +700,7 @@ function polyPadded(ref st: PolyState, data: Readonly<Ptr<uint8>>, len: int64): 
 	}
 }
 
+@checks(false)
 function polyFinal(ref st: PolyState, mac: Ptr<uint8>, pad: Readonly<Ptr<uint8>>): void {
 	let h0 = st.h0;
 	let h1 = st.h1;
@@ -722,7 +761,7 @@ export function poly1305HwAeadMs(tag: Span<uint8>, authKey: Readonly<Span<uint8>
 	const key = (authKey as Readonly<Ptr<void>>) as Readonly<Ptr<uint8>>;
 	const aadp = (aad as Readonly<Ptr<void>>) as Readonly<Ptr<uint8>>;
 	const textp = (text as Readonly<Ptr<void>>) as Readonly<Ptr<uint8>>;
-	let st: PolyState = { rp: [0], h0: 0, h1: 0, h2: 0 };
+	@noInit let st: PolyState;
 	const t0 = load64(key);
 	const t1 = load64(key + 8);
 	st.rp[0] = t0 & 0xffc0fffffff;
@@ -741,6 +780,10 @@ export function poly1305HwAeadMs(tag: Span<uint8>, authKey: Readonly<Span<uint8>
 		rp[5 * k + 3] = h.h1 * (5 << 2);
 		rp[5 * k + 4] = h.h2 * (5 << 2);
 	}
+
+	st.h0 = 0;
+	st.h1 = 0;
+	st.h2 = 0;
 
 	polyPadded(st, aadp, aad.length);
 	polyPadded(st, textp + off, length);
