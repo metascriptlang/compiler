@@ -6,7 +6,7 @@ import { CBlock } from "./context";
 
 import { Node, NodeKind, NodeFlag, DeclKind, VariableDeclData, ArrayLiteralData, IfStmtData, WhileStmtData, DoWhileStmtData, BreakStmtData, ContinueStmtData, BlockStmtData, ExprStmtData, ReturnStmtData, TryCatchStmtData, ThrowStmtData, SwitchStmtData, SwitchCaseData, CallExprData, IdentifierData, UnreachableStmtData, MacroInvocationData, StringLiteralData, BooleanLiteralData, TypeAssertionData, NumberLiteralData, BinaryExprData, isEmptyBlock, Type, TypeKind, Symbol, SymbolKind, NewExprData, MemberExprData, ArrayAccessData, HiddenStdConvData, UnaryExprData, ConditionalExprData, ObjectLiteralData, SpreadExprData, MoveExprData, HiddenDerefData } from "../../ast/node";
 import { isStructType, isUnresolvedType, mayHoldAddress, peelThrough, PEEL_ALL, PEEL_ALIAS, hasAsgnFlag, isIntegerType, isFloatType, peelTransparentInstance } from "../../checker/types";
-import { hasFlag, SymbolFlag } from "../../checker/symbol";
+import { hasFlag, noInitFlag, SymbolFlag } from "../../checker/symbol";
 import { statementCanRaise, inferredCallRaises, finallyIsErrorBlind } from "../../checker/raises";
 import {
 	CGen, CProc, CTryEntry,
@@ -653,8 +653,11 @@ function genVarDecl(g: CGen, p: CProc, node: Readonly<Node>): void {
 			else { emitStmtsLine(p, `${cType} ${varName} = ${finalInit};`); }
 		}
 	} else {
-		// No initializer: emit zero-initialized declaration (reference: resetLoc/constructLoc)
-		if (isNumericCType(cType)) {
+		// No initializer: emit zero-initialized declaration (reference: resetLoc/constructLoc), unless @noInit (sfNoInit)
+		if (node.resolvedSym != null && hasFlag(node.resolvedSym, noInitFlag)) {
+			if (hoistDecl) { declareLocal(p, reuse, `${cType} ${varName};`); }
+			else { emitStmtsLine(p, `${cType} ${varName};`); }
+		} else if (isNumericCType(cType)) {
 			if (hoistDecl) { declareLocal(p, reuse, `${cType} ${varName};`); emitStmtsLine(p, `${varName} = 0;`); }
 			else { emitStmtsLine(p, `${cType} ${varName} = 0;`); }
 		} else if (isStructCType(cType)) {

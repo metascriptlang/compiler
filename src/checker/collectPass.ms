@@ -315,6 +315,8 @@ export function applyDecoratedInfo(ctx: CheckerContext, node: Node): void {
 	if (info.compileTime && sym.symbolKind == SymbolKind.Function) setFlag(sym, SymbolFlag.CompileTime);
 	if (acceptsInline(ctx, dd)) setFlag(sym, SymbolFlag.Inline);
 	if (acceptsThreadLocal(ctx, dd)) setFlag(sym, SymbolFlag.ThreadLocal);
+	const noInitDec = decoratorNamed(dd.decorators, "noInit");
+	if (noInitDec != null) addError(ctx, "@noInit applies to a local let", noInitDec.location.line, noInitDec.location.column);
 	if (acceptsWasm(ctx, dd) && sym.symbolKind == SymbolKind.Function) setFlag(sym, SymbolFlag.Wasm);
 	if (info.noInline) {
 		if (sym.symbolKind != SymbolKind.Function) addError(ctx, `@noinline applies to a function, not to '${declName}'`, node.location.line, node.location.column);

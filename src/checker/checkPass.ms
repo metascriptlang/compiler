@@ -8,7 +8,7 @@ import { linkFlags, linkObjects } from "../utils/linkState";
 
 import { iterableElemType, errorType, stringType, booleanType, inferredType, noneType, isUnresolvedType, charType, createReadonlyView, propagateReadonlyView, isReadonlyView, float64Type, voidType, nullType, createFunction, createClosureType, closureStorageType, withoutUnowned, withoutOwned, createPromise, typeDisplayName, isAwaitable, isAffineAwaitable, awaitedType, asyncBodyType, isResult, detectUnionDiscriminant, collectStringDiscriminantValues, destrPositionalElemType, destrNamedFieldType, destrRestElemType, destrObjectRestType, destrDefaultedType, PEEL_MAX_DEPTH, isMaybeType, peelToStructOrUnion, hasGenericParams, createArray, substituteParams, unwrapRef, numberType, findViewType, viewShown, ownedAlternativeOf, getProperty, declGenericParams, duVariantMark, duVariantsFrom, peelTransparentInstance, withoutReadonlyView, symGenericParams, classParentOf, classDeclaredParentOf, isOutParam, typedArrayElement, createSpan, isPlainDataType } from "./types";
 import { AffineTracker, saveConsumeState, restoreConsumeState, collectNewConsumes, mergeConsumeBranches, isConsumedName, removeConsumedName, symbolConsumeKey, leaveConsumeScope, markConsumedName, isMovedKey, MOVED_PREFIX } from "./spawnAffinity";
-import { Scope, ScopeKind, SymbolTable, classDeclNodeOf, defineSymbol, lookupSymbol, lookupLocal, isFrameValue, makeSymbol, openScope, closeScope, addSymbolToScope, setFlag, hasFlag, markConsumed, SymbolFlag, globalScope, moduleScopeSymbols, RoutineFlag, routineFlagSet, NamedSymbol, parentClassSymOf } from "./symbol";
+import { Scope, ScopeKind, SymbolTable, classDeclNodeOf, defineSymbol, lookupSymbol, lookupLocal, isFrameValue, makeSymbol, openScope, closeScope, addSymbolToScope, setFlag, hasFlag, noInitFlag, markConsumed, SymbolFlag, globalScope, moduleScopeSymbols, RoutineFlag, routineFlagSet, NamedSymbol, parentClassSymOf } from "./symbol";
 import { findAllExtensionsByName, getExtFnType, getExtTypeName, isStaticExtensionFlag, markUsedIn, CheckerContext, CheckerError, startDispatchCapture, endDispatchCapture, isExportedBy, isPreludeExport, CancelCtx, addRuntimeConverter, JsImportEntry, createContext, createContextWithCache, createModuleContextWithCache, addError, addFatalError, addWarning, addWarningRange, addHintRange, hasErrors, errorCount, createExtensionRegistry, registerExtension, createExtMethod, reexportExt, ExtensionMethod, ExportRegistry, ExportedSymInfo, registerModuleExports, findModuleExports, buildExportInfo, collectExports, isCancelled, stopForInput, isGenericFn, sgRecordSym, isEngineCheckMode, dispatchOverriddenEntry, dispatchDeclaredEntry, DispMethodEntry, isLifecycleHookName, getExtReceiverType, stampOwner, nextDisamb, stdSymbol, createExportRegistry, createLayeredExtensionRegistry, exportedExtensionLayer, extensionsOf, ExtensionRegistry, filterExtsByReceiverType, hasAccessor, extDeclaresReceiver } from "./context";
 import { collectFunction, collectClass, collectActor, collectInterface, collectStruct, collectEnumDecl, collectTypeAlias, collectExtern, collectMacro, collectExport, collectDecorated, collectVariable, mintClass, fillClass, mintActor, fillActor, collectTopLevel, collectTopLevelStmt, isComptimeNodeAliasDecl, defineOrError, declSymbol, registerConverter, getDeclName, classMemberDecl, declOfStatement } from "./collectPass";
 import { IdentCache, createIdentCache, getIdentId } from "./idents";
@@ -455,10 +455,45 @@ function checkDecoratedStmt(ctx: CheckerContext, node: Node): void {
 	if (node.kind == NodeKind.DecoratedDecl) {
 		const inner = (node.data as DecoratedDeclData).decoratedNode;
 		if (inner != null) checkStmt(ctx, inner);
+		const noInitDec = decoratorNamed((node.data as DecoratedDeclData).decorators, "noInit");
+		if (noInitDec != null) acceptNoInit(ctx, noInitDec, node, inner, local);
 	} else {
 		checkStmt(ctx, node);
 	}
 	hoistNestedInits(ctx, after);
+}
+
+// `@noInit let x: T;` leaves the local's storage unwritten (reference: sfNoInit). Only a value with nothing to
+// destroy may start that way, because a counted or hooked value read before its first store is a wild release.
+// The author owns the first store, so the read-before-assigned check treats the name as written.
+function acceptNoInit(ctx: CheckerContext, dec: Node, wrapper: Node, inner: Node | null, local: boolean): void {
+	const at = dec.location;
+	if (!local || inner == null || inner.kind != NodeKind.VariableDecl) {
+		addError(ctx, "@noInit applies to a local let", at.line, at.column);
+		return;
+	}
+	const d = inner.data as VariableDeclData;
+	if ((dec.data as MacroInvocationData).macroArgs.length > 0) {
+		addError(ctx, "@noInit takes no arguments", at.line, at.column);
+	} else if (d.declKind != DeclKind.Let || d.initializer != null) {
+		addError(ctx, `@noInit applies to a let with no initializer: '${d.declName}' is left unwritten, so a value would contradict it`, at.line, at.column);
+	}
+	const sym = inner.resolvedSym;
+	if (sym == null || sym.symbolType == null) return;
+	if (!isPlainDataType(sym.symbolType, declaresUserHook)) {
+		addError(ctx, `'${d.declName}' is @noInit and cannot hold ${typeDisplayName(sym.symbolType)}: a value that owns memory or runs a hook must be initialised, so it holds numbers, booleans, enums, Ptr<T> or a struct or array of those`, at.line, at.column);
+		return;
+	}
+	setFlag(sym, noInitFlag);
+	markInitialized(ctx.initTracker, d.declName);
+	wrapper.kind = inner.kind;
+	wrapper.data = inner.data;
+	wrapper.location = inner.location;
+	wrapper.nodeType = inner.nodeType;
+	wrapper.resolvedSym = sym;
+	sym.declNode = wrapper;
+	wrapper.flags = inner.flags;
+	wrapper.variantSlot = inner.variantSlot;
 }
 
 // An extern binds a bare C name — nativeName defaults to the identifier itself —

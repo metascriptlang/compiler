@@ -87,6 +87,10 @@ export function setFlag(sym: Symbol, flag: SymbolFlag): void {
 	sym.symFlags = sym.symFlags.incl(flag);
 }
 
+// SymbolFlag holds 64 members, the width of the bit set the row codec stores, so a local's "left unwritten"
+// shares the bit of a class-only flag: a variable never meets the sites that read InheritsConstructor.
+export const noInitFlag = SymbolFlag.InheritsConstructor;
+
 export enum RoutineFlag {
 	Async,
 	Generator,
