@@ -4,6 +4,7 @@ import { Node } from "../../ast/node";
 import { forEachChild } from "../../ast/visitor";
 import { CheckerContext } from "../../checker/context";
 import { escapeP, unescapeP } from "../../checker/rowCodec";
+import { checkedRowPayload } from "../../checker/stdUnit";
 import { buildModuleNameRoots, rootedModuleKey } from "../../codegen/c/names";
 import { LoweredHomes, LoweredGuard, LoweredRefs, encodeLowered, decodeLowered, loweredTextId, loweredSourceDigest, stageTStem, publishUnitFile } from "./lowered";
 import { loweredTreeText, lowerDigest, UNIT_READ_KINDS } from "./lowerReads";
@@ -145,7 +146,11 @@ export function probeLoweredA(dir: string, modPath: string, expected: LoweredGua
 		probe.reason = "unreadable";
 		return probe;
 	}
-	const text = read.value;
+	const text = checkedRowPayload(read.value);
+	if (text == null) {
+		probe.reason = "payload checksum";
+		return probe;
+	}
 	const want = headerLines(modPath, expected);
 	const which = ["format", "module path", "module source", "config", "compiler", "key"];
 	let at = 0;
@@ -440,7 +445,9 @@ export function probeLoweredALate(dir: string, modPath: string, key: string, int
 	if (!exists(file)) return "no late rows";
 	const read = readFile(file);
 	if (!read.ok) return "unreadable";
-	const lines = read.value.split("\n");
+	const sealed = checkedRowPayload(read.value);
+	if (sealed == null) return "payload checksum";
+	const lines = sealed.split("\n");
 	const want = lateHeader(modPath, key);
 	for (let k = 0; k < want.length; k += 1) if (lines[k] != want[k]) return "header";
 	const owing: int32[] = [0];
