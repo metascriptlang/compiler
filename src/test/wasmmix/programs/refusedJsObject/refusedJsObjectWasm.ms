@@ -14,7 +14,7 @@ export function hrefOf(s: string): string {
 
 @wasm
 export function tested(s: string): boolean {
-	const u = jsUrl(s);
+	const u: unknown = jsUrl(s);
 	return u instanceof URL;
 }
 
