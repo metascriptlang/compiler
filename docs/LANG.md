@@ -3972,10 +3972,13 @@ export function twice(label: string): int32 {
 Wasm-placed code keeps it in a variable, a module variable, an array or a `Map` and passes it back
 to a JS function; `a == b`, a `Map` key and `includes` mean the JS object's identity, as in the
 all-JS program. The JS side keeps the object alive until wasm-placed code drops its last
-reference. Reaching into the object from wasm is refused for now, the message naming the fix: a
-member (`'href' is a member of 'URL', a JS object that wasm-placed code holds, and wasm reaches a JS
-object only by passing it to a JS function: declare an extern function for JS that takes the URL
-and reads or calls 'href'`), a cast to or from it and an `instanceof` test. It is also a parameter
+reference. Wasm-placed code uses it as the all-JS program does: it calls its declared methods,
+reads and writes its declared fields, writes `new URL(s)` and calls static methods such as
+`URL.canParse(s)`, awaits a `Promise` one returns, passes an `AbortSignal` where an `EventTarget` is
+declared (`extern class AbortSignal extends EventTarget`), and tests `instanceof` or casts with `as`
+between declared JS classes, a failed `as` being the `invalid object conversion` defect. A wasm class
+extending a JS class, a static field, an accessor declared on a JS class and a method used as a
+value are refused by name. It is also a parameter
 or a result of an exported `@wasm` function, its `Promise` result and its callbacks, nullable too,
 and crosses as the object itself: JS gets back the object it passed. A `ref` or `out` of it is
 refused (`drop 'ref' and return the object`), and so is a struct field of it at the boundary
