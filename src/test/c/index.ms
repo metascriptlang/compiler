@@ -153,6 +153,7 @@ import "./literalTagDispatch";
 import "./templateIntPartEmit";
 import "./threadLocalEmit";
 import "./exportedModuleLetEmit";
+import "./noInitLocalEmit";
 import "./loweredRoundTrip";
 import "./loweredUnits";
 import "./analysisOrder";
