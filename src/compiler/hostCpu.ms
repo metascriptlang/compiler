@@ -16,7 +16,7 @@ function hex(value: uint32): string {
 	return text;
 }
 
-when (amd64) {
+when (amd64 || x86_64) {
 	@include("cpuid.h");
 	@include("immintrin.h");
 
@@ -57,7 +57,7 @@ when (amd64) {
 		}
 		return text;
 	}
-} else when (arm64 && (macos || ios)) {
+} else when ((arm64 || aarch64) && (macos || ios)) {
 	@include("sys/types.h");
 	@include("sys/sysctl.h");
 
@@ -69,7 +69,7 @@ when (amd64) {
 		let size: CSize = 4;
 		return sysctlbyname("hw.cpufamily", family, size, null, 0) == 0 ? `apple ${hex(family)}` : "";
 	}
-} else when (arm64 && linux) {
+} else when ((arm64 || aarch64) && linux) {
 	import { readFile } from "std/fs";
 
 	const PREFIXES: string[] = ["CPU implementer", "Hardware", "CPU part", "CPU variant", "Features"];
