@@ -1,53 +1,18 @@
-// @stdout: pop raised after 1, | push raised after 1, | last raised after 1,2,3, | continue raised after 1, | break finished 1, | rebind finished 1,2,3, | same-length rebind finished 1,2,3, | field raised after 1, | vec raised after 1,
-// note: for-of over an array checks the length after each element and raises when the body changed it, as Nim's items does for seq. The loop used to fix the length once and then read past the end (C: index error, JS: undefined) or skip the pushed elements. Rebinding the iterated T[] variable leaves the loop on the array it started, as TypeScript's for-of holds it (NIM-REF TR-26); the loop used to read through the rebinding and raise, or mix the two arrays when their lengths matched (1,8,9).
+// @exit: 1
+// @stdout: break finished 1, | rebind finished 1,2,3, | same-length rebind finished 1,2,3,
+// @stdout: last visit 1
+// @stdout: last visit 2
+// @stdout: last visit 3
+// @stdout: Error: unreachable: the length of the array changed while iterating over it
+// note: for-of over an array checks the length after each element, the last one included, and stops the program when the body changed it, as Nim's items asserts for seq; a break leaves before the check. The loop used to fix the length once and then read past the end (C: index error, JS: undefined) or skip the pushed elements. Rebinding the iterated T[] variable leaves the loop on the array it started, as TypeScript's for-of holds it (NIM-REF TR-26); the loop used to read through the rebinding and raise, or mix the two arrays when their lengths matched (1,8,9). The stop after a continue, through a field and through a Vec has a program each (forOfLengthChangeAfterContinueStops, forOfFieldLengthChangeStops, forOfVecLengthChangeStops).
 
-class Bag { items: int32[]; constructor() { this.items = [1, 2, 3]; } }
-
-function pop(): string {
-	const arr: int32[] = [1, 2, 3, 4];
-	let seen = "";
-	try {
-		for (const x of arr) { seen = seen + String(x) + ","; arr.pop(); }
-	} catch (e) {
-		return "pop raised after " + seen;
-	}
-	return "pop finished " + seen;
-}
-
-function push(): string {
+function last(): void {
 	const arr: int32[] = [1, 2, 3];
-	let seen = "";
 	try {
-		for (const x of arr) { seen = seen + String(x) + ","; arr.push(x * 10); }
+		for (const x of arr) { console.log("last visit " + String(x)); if (x == 3) arr.push(4); }
 	} catch (e) {
-		return "push raised after " + seen;
+		console.log("last caught");
 	}
-	return "push finished " + seen;
-}
-
-function last(): string {
-	const arr: int32[] = [1, 2, 3];
-	let seen = "";
-	try {
-		for (const x of arr) { seen = seen + String(x) + ","; if (x == 3) arr.push(4); }
-	} catch (e) {
-		return "last raised after " + seen;
-	}
-	return "last finished " + seen;
-}
-
-function viaContinue(): string {
-	const arr: int32[] = [1, 2, 3];
-	let seen = "";
-	try {
-		for (const x of arr) {
-			seen = seen + String(x) + ",";
-			if (x == 1) { arr.push(9); continue; }
-		}
-	} catch (e) {
-		return "continue raised after " + seen;
-	}
-	return "continue finished " + seen;
 }
 
 function viaBreak(): string {
@@ -83,26 +48,6 @@ function sameLengthRebind(): string {
 	return "same-length rebind finished " + seen;
 }
 
-function field(): string {
-	const b = new Bag();
-	let seen = "";
-	try {
-		for (const x of b.items) { seen = seen + String(x) + ","; b.items.pop(); }
-	} catch (e) {
-		return "field raised after " + seen;
-	}
-	return "field finished " + seen;
-}
-
-function vecPop(): string {
-	let v: Vec<int32> = [1, 2, 3];
-	let seen = "";
-	try {
-		for (const x of v) { seen = seen + String(x) + ","; v.pop(); }
-	} catch (e) {
-		return "vec raised after " + seen;
-	}
-	return "vec finished " + seen;
-}
-
-console.log([pop(), push(), last(), viaContinue(), viaBreak(), rebind(), sameLengthRebind(), field(), vecPop()].join(" | "));
+console.log([viaBreak(), rebind(), sameLengthRebind()].join(" | "));
+last();
+console.log("not reached");
