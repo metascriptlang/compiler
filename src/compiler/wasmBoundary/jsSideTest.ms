@@ -886,7 +886,7 @@ test "js side: a member the JS half reaches is a method of the class's proxy, wh
 	m.functions[0].resultClass = "calc$Counter";
 	m.functions[1].member = { classKey: "calc$Counter", property: "bump", jsName: "bump_u1", access: MemberAccess.Call };
 	const b = jsBindings(m, "./app.wasm.mjs", (f) => "bundled_" + f.name, { checked: (name) => false, dev: false });
-	assert b.prelude.includes("class __msbRef$calc$Counter {\n\tconstructor(r) { this[__msbSelf] = r; }\n"
+	assert b.prelude.includes("class __msbRef$calc$Counter {\n\tconstructor(r) { this[__msbSelf] = r; Object.preventExtensions(this); }\n"
 		+ "\tbump_u1(a1) { return bundled_bump({ ptr: this[__msbSelf] }, a1); }\n}\n");
 	assert textOf(b).includes("return { ptr: __msb.own(v, \"Handle<Counter>\", \"\", null, __msbRef$calc$Counter) };");
 	const entry = wasmEntrySource(m.functions, (path) => path).source;
@@ -894,12 +894,30 @@ test "js side: a member the JS half reaches is a method of the class's proxy, wh
 	assert !entry.includes("bump as msbm0_bump");
 }
 
+test "js side: a proxy method checks its arguments when a checked function hands out the class, and not otherwise" {
+	const m = manifestFrom(HANDLES, ["open", "bump"], ["Counter"]);
+	m.functions[0].resultClass = "calc$Counter";
+	m.functions[1].member = { classKey: "calc$Counter", property: "bump", jsName: "bump_u1", access: MemberAccess.Call };
+	const names = (f: BoundaryFunction): string => "bundled_" + f.name;
+	const on = jsBindings(m, "./app.wasm.mjs", names, { checked: (name) => name == "bundled_open", dev: false });
+	assert on.prelude.includes("\tbump_u1(a1) { __msbInt(a1, \"number\", -2147483648, 2147483647, \"int32\", \"bump\", \"parameter 'by'\"); return bundled_bump({ ptr: this[__msbSelf] }, a1); }\n"), on.prelude;
+	const off = jsBindings(m, "./app.wasm.mjs", names, { checked: (name) => false, dev: false });
+	assert off.prelude.includes("\tbump_u1(a1) { return bundled_bump({ ptr: this[__msbSelf] }, a1); }\n"), off.prelude;
+}
+
+test "js side: a checked Handle parameter must be a handle of its own type" {
+	const m = manifestFrom(HANDLES, ["peek"], ["Counter"]);
+	const b = jsBindings(m, "./app.wasm.mjs", (f) => "bundled_" + f.name, { checked: (name) => true, dev: false });
+	assert textOf(b).includes("__msbHandle(a0, \"Handle<Counter>\", \"peek\", \"parameter 'h'\");"), textOf(b);
+	assert b.prelude.includes("function __msbHandle(v, t, f, p) {"), b.prelude;
+}
+
 test "js side: a constructor builds the object in wasm and owns it with the class's proxy" {
 	const m = manifestFrom(HANDLES, ["open"], ["Counter"]);
 	m.functions[0].resultClass = "calc$Counter";
 	m.functions[0].member = { classKey: "calc$Counter", property: "constructor", jsName: "new", access: MemberAccess.New };
 	const b = jsBindings(m, "./app.wasm.mjs", (f) => "bundled_" + f.name, { checked: (name) => false, dev: false });
-	assert b.prelude.includes("class __msbRef$calc$Counter {\n\tconstructor(r) { this[__msbSelf] = r; }\n}\n");
+	assert b.prelude.includes("class __msbRef$calc$Counter {\n\tconstructor(r) { this[__msbSelf] = r; Object.preventExtensions(this); }\n}\n");
 	assert textOf(b).includes("return { ptr: __msb.own(v, \"Handle<Counter>\", \"\", null, __msbRef$calc$Counter) };");
 	const entry = wasmEntrySource(m.functions, (path) => path).source;
 	assert entry.includes("const r = Handle.retain(new msbm0_Counter(start));");

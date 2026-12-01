@@ -194,9 +194,9 @@ function leafChecks(
 	return out;
 }
 
-function paramChecks(f: BoundaryFunction): string[] {
+function paramChecks(f: BoundaryFunction, from: int32 = 0): string[] {
 	const out: string[] = [];
-	for (let i = 0; i < f.params.length; i += 1) {
+	for (let i = from; i < f.params.length; i += 1) {
 		const p: BoundaryParam = f.params[i];
 		const label = `parameter '${p.name}'`;
 		const at = (what: string): string => `${quoted(f.name)}, ${quoted(what)}`;
@@ -242,7 +242,7 @@ function paramChecks(f: BoundaryFunction): string[] {
 			}
 			BoundaryKind.Handle => {
 				const type = quoted(`Handle<${p.handle!}>`);
-				out.push(`__msbType(${x}, "object", ${type}, ${at(label)});`);
+				out.push(`__msbHandle(${x}, ${type}, ${at(label)});`);
 			}
 			BoundaryKind.Object => {
 				out.push(`__msbObj(${x}, ${quoted(p.object!)}, ${at(label)});`);
@@ -998,19 +998,21 @@ function proxyClassLines(
 	classKey: string,
 	fns: BoundaryFunction[],
 	bundleNameOf: (f: BoundaryFunction) => string,
+	checked: boolean,
 ): string[] {
 	const name = proxyName(classKey);
-	const out = [`class ${name} {`, "\tconstructor(r) { this[__msbSelf] = r; }"];
+	const out = [`class ${name} {`, "\tconstructor(r) { this[__msbSelf] = r; Object.preventExtensions(this); }"];
 	for (const f of fns) {
 		if (f.member == null || f.member!.classKey != classKey) continue;
 		const m = f.member!;
 		const args: string[] = [];
 		for (let i = 1; i < f.params.length; i += 1) args.push(`a${i}`);
 		const call = `${bundleNameOf(f)}(${["{ ptr: this[__msbSelf] }", ...args].join(", ")})`;
+		const guard = checked ? paramChecks(f, 1).map((c) => `${c} `).join("") : "";
 		const line = match (m.access) {
-			MemberAccess.Call => `\t${m.jsName}(${args.join(", ")}) { return ${call}; }`,
+			MemberAccess.Call => `\t${m.jsName}(${args.join(", ")}) { ${guard}return ${call}; }`,
 			MemberAccess.Get => `\tget ${m.jsName}() { return ${call}; }`,
-			MemberAccess.Set => `\tset ${m.jsName}(a1) { ${call}; }`,
+			MemberAccess.Set => `\tset ${m.jsName}(a1) { ${guard}${call}; }`,
 			MemberAccess.New => null,
 		};
 		if (line != null) out.push(line!);
@@ -1058,6 +1060,7 @@ export function jsBindings(
 	const cells = keeps && m.functions.some((f) => f.params.some(writesBack));
 	const aliasing = m.functions.some((f) => aliasGuard(f) != null);
 	const proxies: string[] = [];
+	const handedOut: string[] = [];
 	for (const f of m.functions) {
 		if (f.member != null && !proxies.includes(f.member!.classKey)) proxies.push(f.member!.classKey);
 	}
@@ -1096,6 +1099,7 @@ export function jsBindings(
 		const bundleName = awaited == null ? named : named + awaitedSuffix(awaited!, f);
 		const checked = options.checked(named);
 		if (checked) anyChecked = true;
+		if (checked && f.member == null && f.result == BoundaryKind.Handle) handedOut.push(f.resultClass);
 		const runsJs = mayRunJs(awaited ?? f);
 		const wrapper = wrapperLines(f, bundleName, checked, dev, runsJs, proxies);
 		for (const l of wrapper.lines) (wrapper.bound ? bound : lines[at]).push(l);
@@ -1136,6 +1140,8 @@ export function jsBindings(
 		calls.some((c) => holdsJsObject(c.callback)) || m.functions.some(crossesJsObject),
 		bound,
 	);
-	const members = proxies.map((key) => proxyClassLines(key, m.functions, bundleNameOf));
+	const members = proxies.map((key) => {
+		return proxyClassLines(key, m.functions, bundleNameOf, handedOut.includes(key));
+	});
 	return { prelude: prelude + members.map((l) => l.join("\n") + "\n").join(""), modules };
 }
