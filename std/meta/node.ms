@@ -338,7 +338,6 @@ export enum BuiltinKind {
 	NaN,
 	NeedsCopy,
 	nonisolated,
-	NumberArrayFrom,
 	OrcDisownValue,
 	Promise,
 	PromiseAll,

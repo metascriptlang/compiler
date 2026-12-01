@@ -201,9 +201,6 @@ extern function msStringAppendArr(dest: Ptr<void>, count: int32, ...parts: strin
 @compilerFunc @builtin("StringArrayFromArr")
 extern function msStringArrayFromArr(count: int32, ...parts: string[]): string[];
 
-@compilerFunc @builtin("NumberArrayFrom")
-extern function msNumberArrayFrom(count: int32, ...values: float64[]): float64[];
-
 @compilerFunc
 extern function msMsgCompleteDouble(fut: Ptr<void>, sink val: float64): void from "msMsgCompleteDouble";
 
