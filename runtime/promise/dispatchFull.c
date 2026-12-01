@@ -44,22 +44,6 @@ bool msLoopHasReadyWork(void);
 static int msActorIdleCapMs = 0;
 void msSetActorIdleCap(int ms) { msActorIdleCapMs = ms; }
 
-/* Actor destroy hook: auto-unregister from name registry.
- * Set by the TU that owns the registry. Called from any TU's msActorDestroyWithReason. */
-typedef void (*msActorDestroyFn)(void* actor);
-static _Atomic(msActorDestroyFn) msActorDestroyHook = NULL;
-void msSetActorDestroyHook(void (*hook)(void*)) { atomic_store_explicit(&msActorDestroyHook, hook, memory_order_release); }
-void msCallActorDestroyHook(void* actor) {
-	msActorDestroyFn hook = atomic_load_explicit(&msActorDestroyHook, memory_order_acquire);
-	if (hook != NULL) hook(actor);
-}
-
-
-/* ===== Global Future Completion Condvar (worker thread await) =====
- * Signaled on every future completion. Worker threads block here instead
- * of spinning, since they have no event loop. Thundering herd is acceptable
- * for <64 concurrent worker waits; 1ms timeout caps worst-case latency. */
-
 /* A future an actor's visit made settles and releases on that actor (ULTRALOCK M1): its
  * completion is the actor job stamped at publish, never a loop channel message. */
 static inline bool msCompletionOnActor(void* fut) {
@@ -82,88 +66,6 @@ static inline void msRefuseActorOwnedOnChannel(void* fut, const char* what) {
 #endif
 	(void)fut; (void)what;
 }
-
-#ifdef _WIN32
-static CRITICAL_SECTION gFutCompCs;
-static CONDITION_VARIABLE gFutCompCv;
-static volatile LONG gFutCompInitFlag = 0;
-
-static void msInitFutComp(void) {
-	if (InterlockedCompareExchange(&gFutCompInitFlag, 1, 0) == 0) {
-		InitializeCriticalSection(&gFutCompCs);
-		InitializeConditionVariable(&gFutCompCv);
-		InterlockedExchange(&gFutCompInitFlag, 2);
-	} else {
-		while (InterlockedCompareExchange(&gFutCompInitFlag, 2, 2) != 2) { Sleep(0); }
-	}
-}
-
-void msNotifyFutureComplete(void) {
-	if (gFutCompInitFlag == 2) WakeAllConditionVariable(&gFutCompCv);
-}
-
-void msWorkerWaitOnFuture(void* fp) {
-	msInitFutComp();
-	msFutureBase* fut = (msFutureBase*)fp;
-	EnterCriticalSection(&gFutCompCs);
-	if (!atomic_load_explicit(&fut->finished, memory_order_acquire)) {
-		SleepConditionVariableCS(&gFutCompCv, &gFutCompCs, 1);
-	}
-	LeaveCriticalSection(&gFutCompCs);
-}
-#else
-#include <time.h>
-static pthread_mutex_t gFutCompMtx = PTHREAD_MUTEX_INITIALIZER;
-static pthread_cond_t  gFutCompCv  = PTHREAD_COND_INITIALIZER;
-
-void msNotifyFutureComplete(void) {
-	pthread_cond_broadcast(&gFutCompCv);
-}
-
-void msWorkerWaitOnFuture(void* fp) {
-	msFutureBase* fut = (msFutureBase*)fp;
-	pthread_mutex_lock(&gFutCompMtx);
-	if (!atomic_load_explicit(&fut->finished, memory_order_acquire)) {
-		struct timespec ts;
-		clock_gettime(CLOCK_REALTIME, &ts);
-		ts.tv_nsec += 1000000; /* 1ms timeout */
-		if (ts.tv_nsec >= 1000000000) { ts.tv_sec++; ts.tv_nsec -= 1000000000; }
-		pthread_cond_timedwait(&gFutCompCv, &gFutCompMtx, &ts);
-	}
-	pthread_mutex_unlock(&gFutCompMtx);
-}
-#endif
-
-/* ===== Platform-specific time + sleep ===== */
-
-#ifdef _WIN32
-#include <windows.h>
-int64_t msMonoTimeMs(void) {
-	LARGE_INTEGER freq, cnt;
-	QueryPerformanceFrequency(&freq);
-	QueryPerformanceCounter(&cnt);
-	return (int64_t)(cnt.QuadPart * 1000 / freq.QuadPart);
-}
-void msSleepMs(int ms) {
-	if (ms > 0) Sleep((DWORD)ms);
-}
-#else
-#include <time.h>
-#include <unistd.h>
-int64_t msMonoTimeMs(void) {
-	struct timespec ts;
-	clock_gettime(CLOCK_MONOTONIC, &ts);
-	return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
-}
-void msSleepMs(int ms) {
-	if (ms > 0) {
-		struct timespec ts;
-		ts.tv_sec = ms / 1000;
-		ts.tv_nsec = (ms % 1000) * 1000000L;
-		nanosleep(&ts, NULL);
-	}
-}
-#endif
 
 /* ===== Ring Buffer Callback Deque (Standard reference pattern) ===== */
 

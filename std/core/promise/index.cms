@@ -15,6 +15,7 @@ when (!bare && !solana && !wasm && !emcc) {
 when (!bare && !solana) {
 	import "./drain";
 	import "./pool";
+	import "./dispatch";
 }
 when (!bare && !solana && !wasm && !emcc) {
 	import "./selectorEpoll";

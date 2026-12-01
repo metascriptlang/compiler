@@ -1,0 +1,159 @@
+when (!wasm && !emcc) {
+	@include("stdatomic.h");
+	@include("runtime/promise/dispatch.h");
+
+	extern type AtomicBool: uint8 from "_Atomic bool";
+	extern type AtomicPtr: uint64 from "void* _Atomic";
+	extern function atomic_load_bool(ref location: AtomicBool, order: int32): uint8 from "atomic_load_explicit";
+	extern function atomic_load_ptr(ref location: AtomicPtr, order: int32): Ptr<void> | null from "atomic_load_explicit";
+	extern function atomic_store_ptr(ref location: AtomicPtr, value: Ptr<void> | null, order: int32): void from "atomic_store_explicit";
+	extern const memory_order_acquire: int32;
+	extern const memory_order_release: int32;
+	extern struct FutureBase from "msFutureBase" { finished: AtomicBool; }
+
+	let actorDestroyHook: AtomicPtr;
+
+	@exportName("msSetActorDestroyHook")
+	@checks(false)
+	function setActorDestroyHook(hook: CFunction<(actor: Ptr<void>) => void>): void {
+		atomic_store_ptr(actorDestroyHook, hook as Ptr<void>, memory_order_release);
+	}
+
+	@exportName("msCallActorDestroyHook")
+	@checks(false)
+	function callActorDestroyHook(actor: Ptr<void>): void {
+		const hook = atomic_load_ptr(actorDestroyHook, memory_order_acquire);
+		if (hook != null) (hook as CFunction<(actor: Ptr<void>) => void>)(actor);
+	}
+
+	when (windows) {
+		@include("windows.h");
+		extern type CritSec: uint8 from "CRITICAL_SECTION";
+		extern type CondVar: uint8 from "CONDITION_VARIABLE";
+		extern type AtomicInt32: int32 from "_Atomic int32_t";
+		extern struct LargeInt from "LARGE_INTEGER" { QuadPart: int64; }
+		extern function atomic_load_i32(ref location: AtomicInt32, order: int32): int32 from "atomic_load_explicit";
+		extern function atomic_store_i32(ref location: AtomicInt32, value: int32, order: int32): void from "atomic_store_explicit";
+		extern function atomic_compare_exchange_strong_explicit(ref location: AtomicInt32, ref expected: int32, desired: int32, success: int32, failure: int32): boolean;
+		extern const memory_order_acq_rel: int32;
+		extern function InitializeCriticalSection(ref cs: CritSec): void;
+		extern function InitializeConditionVariable(ref cv: CondVar): void;
+		extern function EnterCriticalSection(ref cs: CritSec): void;
+		extern function LeaveCriticalSection(ref cs: CritSec): void;
+		extern function SleepConditionVariableCS(ref cv: CondVar, ref cs: CritSec, ms: uint32): int32;
+		extern function WakeAllConditionVariable(ref cv: CondVar): void;
+		extern function QueryPerformanceFrequency(ref freq: LargeInt): int32;
+		extern function QueryPerformanceCounter(ref count: LargeInt): int32;
+		extern function Sleep(ms: uint32): void;
+
+		let futureCs: CritSec;
+		let futureCv: CondVar;
+		let futureInit: AtomicInt32;
+
+		@checks(false)
+		function initFutureWait(): void {
+			let expected: int32 = 0;
+			if (atomic_compare_exchange_strong_explicit(futureInit, expected, 1, memory_order_acq_rel, memory_order_acquire)) {
+				InitializeCriticalSection(futureCs);
+				InitializeConditionVariable(futureCv);
+				atomic_store_i32(futureInit, 2, memory_order_release);
+			} else {
+				while (atomic_load_i32(futureInit, memory_order_acquire) != 2) Sleep(0);
+			}
+		}
+
+		@exportName("msNotifyFutureComplete")
+		@checks(false)
+		function notifyFutureComplete(): void {
+			if (atomic_load_i32(futureInit, memory_order_acquire) == 2) WakeAllConditionVariable(futureCv);
+		}
+
+		@exportName("msWorkerWaitOnFuture")
+		@checks(false)
+		function workerWaitOnFuture(fut: Ptr<void>): void {
+			initFutureWait();
+			EnterCriticalSection(futureCs);
+			if (atomic_load_bool((fut as Ptr<FutureBase>).finished, memory_order_acquire) == 0) {
+				SleepConditionVariableCS(futureCv, futureCs, 1);
+			}
+			LeaveCriticalSection(futureCs);
+		}
+
+		@exportName("msMonoTimeMs")
+		@checks(false)
+		function monoTimeMs(): int64 {
+			let freq: LargeInt = {};
+			let count: LargeInt = {};
+			QueryPerformanceFrequency(freq);
+			QueryPerformanceCounter(count);
+			return count.QuadPart * 1000 / freq.QuadPart;
+		}
+
+		@exportName("msSleepMs")
+		@checks(false)
+		function sleepMs(ms: int32): void {
+			if (ms > 0) Sleep(ms as uint32);
+		}
+	} else {
+		@include("pthread.h");
+		@include("time.h");
+		extern type PMutex: uint8 from "pthread_mutex_t";
+		extern type PCond: uint8 from "pthread_cond_t";
+		extern struct Timespec from "struct timespec" { tv_sec: int64; tv_nsec: int64; }
+		extern function pthread_mutex_lock(ref m: PMutex): int32;
+		extern function pthread_mutex_unlock(ref m: PMutex): int32;
+		extern function pthread_cond_broadcast(ref c: PCond): int32;
+		extern function pthread_cond_timedwait(ref c: PCond, ref m: PMutex, ref ts: Timespec): int32;
+		extern function clock_gettime(clock: int32, ref ts: Timespec): int32;
+		extern function nanosleep(ref pause: Timespec, rest: Ptr<Timespec> | null): int32;
+		extern const CLOCK_REALTIME: int32;
+		extern const CLOCK_MONOTONIC: int32;
+
+		@codegenDecl("$# $# = PTHREAD_MUTEX_INITIALIZER")
+		let futureMutex: PMutex;
+		@codegenDecl("$# $# = PTHREAD_COND_INITIALIZER")
+		let futureCond: PCond;
+
+		@exportName("msNotifyFutureComplete")
+		@checks(false)
+		function notifyFutureComplete(): void {
+			pthread_cond_broadcast(futureCond);
+		}
+
+		@exportName("msWorkerWaitOnFuture")
+		@checks(false)
+		function workerWaitOnFuture(fut: Ptr<void>): void {
+			pthread_mutex_lock(futureMutex);
+			if (atomic_load_bool((fut as Ptr<FutureBase>).finished, memory_order_acquire) == 0) {
+				@noInit let ts: Timespec;
+				clock_gettime(CLOCK_REALTIME, ts);
+				ts.tv_nsec = ts.tv_nsec + 1000000;
+				if (ts.tv_nsec >= 1000000000) {
+					ts.tv_sec = ts.tv_sec + 1;
+					ts.tv_nsec = ts.tv_nsec - 1000000000;
+				}
+				pthread_cond_timedwait(futureCond, futureMutex, ts);
+			}
+			pthread_mutex_unlock(futureMutex);
+		}
+
+		@exportName("msMonoTimeMs")
+		@checks(false)
+		function monoTimeMs(): int64 {
+			@noInit let ts: Timespec;
+			clock_gettime(CLOCK_MONOTONIC, ts);
+			return ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+		}
+
+		@exportName("msSleepMs")
+		@checks(false)
+		function sleepMs(ms: int32): void {
+			if (ms > 0) {
+				@noInit let pause: Timespec;
+				pause.tv_sec = (ms / 1000) as int64;
+				pause.tv_nsec = ((ms % 1000) as int64) * 1000000;
+				nanosleep(pause, null);
+			}
+		}
+	}
+}
