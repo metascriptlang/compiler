@@ -3,7 +3,6 @@
 // Loaded automatically via globalImports() -> "std/core/string"
 
 @include("runtime/core/string.h");
-@compile("runtime/core/string.c");
 
 import "./charTable";
 import "./copy";

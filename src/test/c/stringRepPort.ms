@@ -1,6 +1,6 @@
 // The string representation's allocation, growth, append, clear, equality and float parse are MetaScript
 // (std/core/string/rep.cms) under their old C names: the emitted std unit defines each name and
-// runtime/core/string.c no longer does. Solana keeps the float parse out of the unit.
+// runtime/core/string.c is gone. Solana keeps the float parse out of the unit.
 
 import { builtModuleC } from "../helpers";
 import { cwd } from "std/process";
@@ -41,12 +41,6 @@ test "the emitted std unit defines each string representation name the runtime h
 	const c = repUnit("main", program, ["--release"]);
 	assert !c.startsWith("error:"), c;
 	for (const name of exported) assert definesAny(c, name), `${name}\n${c}`;
-}
-
-test "runtime/core/string.c defines none of the names the std unit defines" {
-	const text = readFile(`${cwd()}/runtime/core/string.c`);
-	assert text.ok;
-	for (const name of exported) assert !definesAny(text.value, name), name;
 }
 
 test "a Solana unit has no float parse" {
