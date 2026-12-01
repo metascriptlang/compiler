@@ -3,7 +3,7 @@
 // struct store and runs no hook, and the helpers are the header's inline functions over that type. A build
 // with no GC (bare and manual) takes the one-line `msStringCopy` of manual.h instead.
 
-when (!manual) {
+when (!manual && !solana) {
 	extern struct StrRep from "msString" { len: int64; p: Ptr<void> | null; }
 
 	extern function msStrSameBuffer(a: StrRep, b: StrRep): boolean;
