@@ -652,9 +652,12 @@ reds_of() {
     cache) sed -n 's/^FAIL  \(.*\)  expected=.*$/\1/p; s/^cache: setup step failed: \(.*\) (root .*$/setup: \1/p' "$log" ;;
     tools) sed -nE 's/^FAIL (.*): (bash -n|self-test|check)$/\1/p' "$log" ;;
     suite|tests)
+      # a Git Bash tree /c/x prints its files as C:/x: main's triage tree outside the checkout (~/.metascript/gate-main) named
+      # every red absolute on d87, none matched the slice's, and main's Windows reds stayed every slice's (2026-12-01)
       sed $'s/\x1b\\[[0-9;]*m//g' "$log" | awk -v top="$TOP/" '
+        BEGIN { wtop = top ~ /^\/[a-zA-Z]\// ? toupper(substr(top, 2, 1)) ":" substr(top, 3) : top }
         /^NORESULT / { sub(/^NORESULT /,""); print; next }
-        /^ FAIL  / { f=$0; sub(/^ FAIL  /,"",f); if (index(f,top)==1) f=substr(f,length(top)+1); next }
+        /^ FAIL  / { f=$0; sub(/^ FAIL  /,"",f); if (index(f,top)==1) f=substr(f,length(top)+1); else if (index(f,wtop)==1) f=substr(f,length(wtop)+1); next }
         /^  × / { t=$0; sub(/^  × /,"",t); print f " > " t }
       '
       ;;
@@ -2495,6 +2498,9 @@ CASES
   got=$(reds_of tests "$log" 1 | paste -sd'|' -)
   want="src/test/c/bigint.ms > unary plus|src/test/c/json.ms > parses numbers"
   [ "$got" = "$want" ] || { printf 'FAIL reds tests across a split character: want "%s", got "%s"\n' "$want" "$got"; bad=1; }
+  printf '%s\n' " FAIL  C:/Users/p/.metascript/gate-main/b2/src/test/c/json.ms" "  × parses numbers" >"$log"
+  got=$(TOP=/c/Users/p/.metascript/gate-main/b2 reds_of tests "$log" 1)
+  [ "$got" = "src/test/c/json.ms > parses numbers" ] || { printf 'FAIL reds tests of a Git Bash tree printed as C:/: got "%s"\n' "$got"; bad=1; }
   printf '%s\n' "FAIL  when branch after a -d: value change  expected=two actual=other" \
     "boundary: setup step failed: source baseline (root C:/tmp/msc-native-boundary-1)" "pass  argv  expected=1 actual=1" >"$log"
   got=$(reds_of boundary "$log" 1 | paste -sd'|' -)
