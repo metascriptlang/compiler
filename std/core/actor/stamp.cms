@@ -1,0 +1,122 @@
+when (!bare && !solana && !wasm && !emcc) {
+	@include("runtime/actor/actor.h");
+
+	extern type AtomicInt32: int32 from "_Atomic int32_t";
+	extern type AtomicBool: uint8 from "_Atomic bool";
+	extern const relaxed: int32 from "memory_order_relaxed";
+
+	extern struct ClosureCell from "msClosure" { fn: Ptr<void> | null; env: Ptr<void> | null; }
+	extern struct msActorScope { methodCall: uint64; startOrder: uint64; }
+	extern struct msActorJob {
+		refs: AtomicInt32;
+		envBusy: AtomicBool;
+		periodic: boolean;
+		dropAfterRun: boolean;
+		completion: boolean;
+		pid: int64;
+		timerId: int64;
+		cb: ClosureCell;
+		drop: Ptr<void> | null;
+		chain: Ptr<void> | null;
+		source: Ptr<void> | null;
+		startedBy: msActorScope;
+		liveNext: Ptr<void> | null;
+		livePrev: Ptr<void> | null;
+	}
+	extern struct msActorJobs { live: Ptr<void> | null; nowRunning: msActorScope; }
+	extern struct msActor { pid: int64; }
+	extern struct msAsyncCbEnv { scope: msActorScope; }
+	extern struct msTypeInfo { size: uint64; }
+	extern struct msRefHeader { type: Readonly<Ptr<msTypeInfo>> | null; }
+	type DropFn = CFunction<(p: Ptr<void> | null) => void>;
+	@threadLocal extern let msCurrentActor: Ptr<msActor> | null;
+
+	extern function atomic_store_explicit(ref p: AtomicInt32, v: int32, order: int32): void from "atomic_store_explicit";
+	extern function atomic_store_explicit_bool(ref p: AtomicBool, v: uint8, order: int32): void from "atomic_store_explicit";
+	extern function msMemAlloc0(size: uint64): Ptr<msActorJob>;
+	extern function msActorJobsEnsure(a: Ptr<msActor>): Ptr<msActorJobs>;
+	extern function msHeader(p: Ptr<void>): Ptr<msRefHeader>;
+	extern function msDecRefIsLast(p: Ptr<void>): boolean;
+	extern function MS_DESTROY_DISPATCH(t: Readonly<Ptr<msTypeInfo>> | null, p: Ptr<void>): void;
+	extern function msDestroyAndDispose(p: Ptr<void>): void;
+	extern function msFutureEndLend(f: Ptr<void>): void;
+	extern function msFutureFireCallbacks(f: Ptr<void>): void;
+	extern function msFutureDrcDestroy(f: Ptr<void>): void;
+	extern function msActorJobFire(r: Ptr<void> | null): void;
+
+	function jobNew(cb: ClosureCell, drop: Ptr<void> | null, chain: Ptr<void> | null): Ptr<msActorJob> {
+		const a = msCurrentActor!;
+		const j = msActorJobsEnsure(a);
+		const r = msMemAlloc0(sizeof(msActorJob) as uint64);
+		atomic_store_explicit(r.refs, 2, relaxed);
+		r.pid = a.pid;
+		r.cb = cb;
+		r.drop = drop;
+		r.chain = chain;
+		r.startedBy = j.nowRunning;
+		r.liveNext = j.live;
+		const live = j.live;
+		if (live != null) (live as Ptr<msActorJob>).livePrev = r as Ptr<void>;
+		j.live = r as Ptr<void>;
+		return r;
+	}
+
+	function envDrop(env: Ptr<void>): void {
+		const t = msHeader(env).type;
+		if (msDecRefIsLast(env)) {
+			MS_DESTROY_DISPATCH(t, env);
+			msDestroyAndDispose(env);
+		}
+	}
+
+	function settleOnActor(fut: Ptr<void>): void {
+		msFutureEndLend(fut);
+		msFutureFireCallbacks(fut);
+		msFutureDrcDestroy(fut);
+	}
+
+	function inFlightDrop(fut: Ptr<void>): void {
+		msFutureDrcDestroy(fut);
+	}
+
+	@exportName("msActorStamp")
+	function stamp(cb: ClosureCell, drop: DropFn | null, chain: Ptr<void> | null, source: Ptr<void> | null): ClosureCell {
+		const r = jobNew(cb, drop == null ? null : drop as Ptr<void>, chain);
+		if (chain != null) r.startedBy = (chain as Ptr<msAsyncCbEnv>).scope;
+		r.source = source;
+		return { fn: msActorJobFire as Ptr<void>, env: r as Ptr<void> };
+	}
+
+	@exportName("msActorStampCollector")
+	function stampCollector(cb: ClosureCell, drop: DropFn | null, source: Ptr<void> | null): ClosureCell {
+		const r = jobNew(cb, drop == null ? null : drop as Ptr<void>, null);
+		r.completion = true;
+		r.source = source;
+		return { fn: msActorJobFire as Ptr<void>, env: r as Ptr<void> };
+	}
+
+	@exportName("msActorStampTimer")
+	function stampTimer(cb: ClosureCell, id: int64, periodic: boolean): Ptr<void> {
+		const r = jobNew(cb, envDrop as Ptr<void>, null);
+		r.timerId = id;
+		r.periodic = periodic;
+		r.dropAfterRun = true;
+		return r as Ptr<void>;
+	}
+
+	@exportName("msActorStampEnvRelease")
+	function stampEnvRelease(env: Ptr<void>): Ptr<void> {
+		const r = jobNew({ fn: envDrop as Ptr<void>, env: env }, envDrop as Ptr<void>, null);
+		atomic_store_explicit_bool(r.envBusy, 1, relaxed);
+		return r as Ptr<void>;
+	}
+
+	@exportName("msActorStampCompletion")
+	function stampCompletion(fut: Ptr<void>): Ptr<void> {
+		const r = jobNew({ fn: settleOnActor as Ptr<void>, env: fut }, inFlightDrop as Ptr<void>, null);
+		r.completion = true;
+		r.source = fut;
+		atomic_store_explicit_bool(r.envBusy, 1, relaxed);
+		return r as Ptr<void>;
+	}
+}

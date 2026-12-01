@@ -79,78 +79,8 @@ MS_THREAD_LOCAL msReadyEvent _msEvtBuf[64];
 MS_TLS_PUBLISH(_msEvtBuf)
 
 
-static msActorJob* msActorJobNew(msClosure cb, void (*drop)(void*), void* chain) {
-    msActor* a = msCurrentActor;
-    msActorJobs* j = msActorJobsEnsure(a);
-    msActorJob* r = (msActorJob*)msMemAlloc0(sizeof(msActorJob));
-    atomic_store_explicit(&r->refs, 2, memory_order_relaxed);
-    r->pid = a->pid;
-    r->cb = cb;
-    r->drop = drop;
-    r->chain = chain;
-    r->startedBy = j->nowRunning;
-    r->liveNext = j->live;
-    if (j->live != NULL) j->live->livePrev = r;
-    j->live = r;
-    return r;
-}
-
 bool msActorVisitRunJobs(msActor* a, const void* awaited) {
     return a->jobs != NULL && msActorRunJobs(a, a->jobs, MS_ACTOR_BATCH, awaited) > 0;
-}
-
-msClosure msActorStamp(msClosure cb, void (*drop)(void*), void* chain, void* source) {
-    msActorJob* r = msActorJobNew(cb, drop, chain);
-    if (chain != NULL) r->startedBy = ((msAsyncCbEnv*)chain)->scope;
-    r->source = source;
-    return (msClosure){ .fn = (msClosureFn)msActorJobFire, .env = r };
-}
-
-msClosure msActorStampCollector(msClosure cb, void (*drop)(void*), void* source) {
-    msActorJob* r = msActorJobNew(cb, drop, NULL);
-    r->completion = true;
-    r->source = source;
-    return (msClosure){ .fn = (msClosureFn)msActorJobFire, .env = r };
-}
-
-static void msActorEnvDrop(void* env) {
-    const msTypeInfo* t = msHeader(env)->type;
-    if (msDecRefIsLast(env)) {
-        MS_DESTROY_DISPATCH(t, env);
-        msDestroyAndDispose(env);
-    }
-}
-
-void* msActorStampTimer(msClosure cb, int64_t id, bool periodic) {
-    msActorJob* r = msActorJobNew(cb, msActorEnvDrop, NULL);
-    r->timerId = id;
-    r->periodic = periodic;
-    r->dropAfterRun = true;
-    return r;
-}
-
-void* msActorStampEnvRelease(void* env) {
-    msActorJob* r = msActorJobNew((msClosure){ .fn = (msClosureFn)msActorEnvDrop, .env = env }, msActorEnvDrop, NULL);
-    atomic_store_explicit(&r->envBusy, true, memory_order_relaxed);
-    return r;
-}
-
-static void msFutureSettleOnActor(void* fut) {
-    msFutureEndLend((msFutureBase*)fut);
-    msFutureFireCallbacks((msFutureBase*)fut);
-    msFutureDrcDestroy(fut);
-}
-
-static void msFutureInFlightDrop(void* fut) {
-    msFutureDrcDestroy(fut);
-}
-
-void* msActorStampCompletion(void* fut) {
-    msActorJob* r = msActorJobNew((msClosure){ .fn = (msClosureFn)msFutureSettleOnActor, .env = fut }, msFutureInFlightDrop, NULL);
-    r->completion = true;
-    r->source = fut;
-    atomic_store_explicit(&r->envBusy, true, memory_order_relaxed);
-    return r;
 }
 
 #endif /* !MSOS_BARE && !MSOS_WASM && !MSOS_EMCC */

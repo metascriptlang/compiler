@@ -17,6 +17,7 @@ when (!bare && !solana && !wasm && !emcc) {
 	import "../actor/place";
 	import "../actor/jobs";
 	import "../actor/scope";
+	import "../actor/stamp";
 }
 when (drc && !bare && !solana) {
 	import "./combinator";
