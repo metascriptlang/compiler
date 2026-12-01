@@ -450,15 +450,15 @@ test "an integer converted to an unsigned type wraps unchecked" {
 }
 
 test "an integer or a float converted to char is range checked, as an unsigned byte that stops" {
-	assert rangeHelperOf("function f(v: int32): void { const r = v as char; }") == "msCheckRangeU8";
-	assert rangeHelperOf("function f(v: uint16): void { const r = v as char; }") == "msCheckRangeU8";
-	assert rangeHelperOf("function f(v: int8): void { const r = v as char; }") == "msCheckRangeU8";
+	assert rangeHelperOf("function f(v: int32): void { const r = v as char; }") == "msCheckRangeIntU8";
+	assert rangeHelperOf("function f(v: uint16): void { const r = v as char; }") == "msCheckRangeIntU8";
+	assert rangeHelperOf("function f(v: int8): void { const r = v as char; }") == "msCheckRangeIntU8";
 	assert rangeHelperOf(castOf("char")) == "msCheckRangeU8";
 	assert castExprKind("function f(v: uint8): void { const r = v as char; }") == NodeKind.TypeAssertion;
 }
 
 test "a char converted to a signed type is checked only where the type cannot hold 255" {
-	assert rangeHelperOf("function f(v: char): void { const r = v as int8; }") == "msCheckRangeI8";
+	assert rangeHelperOf("function f(v: char): void { const r = v as int8; }") == "msCheckRangeIntI8";
 	assert castExprKind("function f(v: char): void { const r = v as int16; }") == NodeKind.TypeAssertion;
 	assert castExprKind("function f(v: char): void { const r = v as int32; }") == NodeKind.TypeAssertion;
 	assert castExprKind("function f(v: char): void { const r = v as uint8; }") == NodeKind.TypeAssertion;
