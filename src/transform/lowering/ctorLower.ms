@@ -19,7 +19,7 @@ import { TransformContext, newLoweredSym, mintingChecker } from "../context";
 import { makeAssign, makeMember, makeExprStmt, makeTypedIdent, makeTypedIdentResolved, makeBlock, makeCall, makeIdent } from "../util";
 import { createFunction, voidType, classParentOf, getProperty, isUnresolvedType } from "../../checker/types";
 import { parentClassSymOf, makeSymbol } from "../../checker/symbol";
-import { ctorRoutineFor, ctorFormalTypes, isCtorSignature } from "../../checker/ctorRoutine";
+import { ctorRoutineFor, ctorFormalTypes, isCtorSignature, ctorBodiesOf } from "../../checker/ctorRoutine";
 import { cloneNodeKeepSem } from "../../monomorphize/clone";
 import { instantiateParentClass } from "../../checker/instantiate";
 import { lowerMethodToFunction } from "./methodToFunction";
@@ -203,6 +203,8 @@ function lowerClassNode(classNode: Node, ctx: TransformContext): void {
 		if (ctor != null && ctor.kind == NodeKind.ConstructorDecl && !isCtorSignature(ctor)) ctorNodes.push(ctor);
 	}
 	if (ctorNodes.length == 0) {
+		const generic = classNode.resolvedSym != null ? classNode.resolvedSym.instantiatedFrom : null;
+		if (generic != null && ctorBodiesOf(generic).length > 1) return;
 		synthesizeCtor(classNode, cd, ctx);
 		return;
 	}
