@@ -289,25 +289,21 @@ test "a claimed type's identity tells a read-only view from the type it views" {
 }
 
 // n.ms holds the read-only view of `next`'s type in a cold build; a warm build loads n.ms and leaves the view to o.ms, met there before the result type of `firstOf` that i.ms names.
-function fieldViewFiles(list: boolean, edit: string): string[][] {
-	const field = list ? "Cell[] = []" : "Cell | null = null";
-	const result = list ? "Cell[]" : "Cell | null";
-	const empty = list ? "[]" : "null";
-	const read = list ? "return c.next.length;" : "const nx = c.next; return nx == null ? 0 : nx.v;";
-	const use = list ? "const d = firstOf(k); return d.length;" : "const d = firstOf(k) ?? new Cell(); return d.v;";
+function fieldViewFiles(edit: string, cycle: boolean): string[][] {
 	return [
-		["n.ms", `export class Cell { v: int32 = 0; next: ${field}; }\n`],
-		["o.ms", `import { Cell } from "./n";\nexport function peek(c: Readonly<Cell>): int32 { ${read} }\nfunction pad(k: int32): int32 { ${edit} return k; }\nexport function firstOf(k: int32): ${result} { if (pad(k) > 0) return ${empty}; return ${empty}; }\n`],
-		["i.ms", `import { Cell } from "./n";\nimport { firstOf } from "./o";\nexport function use(k: int32): int32 { ${use} }\n`],
+		["n.ms", "export class Cell { v: int32 = 0; next: Cell | null = null; }\n"],
+		["o.ms", `import { Cell } from "./n";\n${cycle ? "import { mid } from \"./m\";\nexport function viaMid(): int32 { return mid(); }\n" : ""}export function peek(c: Readonly<Cell>): int32 { const nx = c.next; return nx == null ? 0 : nx.v; }\nfunction pad(k: int32): int32 { ${edit} return k; }\nexport function firstOf(k: int32): Cell | null { if (pad(k) > 0) return null; return null; }\n`],
+		["i.ms", "import { Cell } from \"./n\";\nimport { firstOf } from \"./o\";\nexport function use(k: int32): int32 { const d = firstOf(k) ?? new Cell(); return d.v; }\n"],
+		["m.ms", "import { peek } from \"./o\";\nimport { Cell } from \"./n\";\nexport function mid(): int32 { return 1; }\nexport function back(): int32 { return peek(new Cell()); }\n"],
 		["main.ms", "import { use } from \"./i\";\nimport { peek } from \"./o\";\nimport { Cell } from \"./n\";\nconsole.log(use(1) + peek(new Cell()));\n"],
 	];
 }
 
-function fieldViewWarmMismatch(name: string, list: boolean): string {
-	const dir = project(name, fieldViewFiles(list, ""));
+function fieldViewWarmMismatch(name: string, cycle: boolean): string {
+	const dir = project(name, fieldViewFiles("", cycle));
 	const first = rwBuild(dir, `${dir}/units`);
 	if (!first.ok) return first.log;
-	writeFile(`${dir}/o.ms`, fieldViewFiles(list, "const z = k + 1; if (z < 0) return z;")[1][1]);
+	writeFile(`${dir}/o.ms`, fieldViewFiles("const z = k + 1; if (z < 0) return z;", cycle)[1][1]);
 	const warm = rwBuild(dir, `${dir}/units`);
 	if (!warm.ok || warm.loaded <= 0) return `the warm build loads units: ${warm.log}`;
 	const cold = rwBuild(dir, "");
@@ -315,12 +311,12 @@ function fieldViewWarmMismatch(name: string, list: boolean): string {
 	return warm.c.join("\n") == cold.c.join("\n") ? "" : `the warm build's C is not the cold build's C: ${warm.line}`;
 }
 
-test "a body edit gives the cold build's C when a loaded module held the read-only view of a nullable field's type" {
-	const wrong = fieldViewWarmMismatch("fieldViewMaybe", false);
+test "a body edit gives the cold build's C when a loaded module held the read-only view of a field's type" {
+	const wrong = fieldViewWarmMismatch("fieldView", false);
 	assert wrong == "", wrong;
 }
 
-test "a body edit gives the cold build's C when a loaded module held the read-only view of an array field's type" {
-	const wrong = fieldViewWarmMismatch("fieldViewList", true);
+test "a body edit gives the cold build's C when the module that meets the read-only view is in an import cycle" {
+	const wrong = fieldViewWarmMismatch("fieldViewCycle", true);
 	assert wrong == "", wrong;
 }
