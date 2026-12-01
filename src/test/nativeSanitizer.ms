@@ -1,6 +1,8 @@
 import { execFileResult, env, platform, arch } from "std/process";
 import { ensureDir, copyFile, exists } from "std/fs";
 
+const BUNDLE_WINDOWS_EXE_STACK_16MB = "-Xlinker --stack=16777216";
+
 export function addressSanitizerArgs(workDir: string): string[] {
 	const args = ["--sanitize=address"];
 	if (env.get("MSC_NATIVE_TOOLCHAIN") != "" && platform != "windows") return args;
@@ -41,7 +43,7 @@ export function addressSanitizerArgs(workDir: string): string[] {
 	if (!exists(`${shim}/include/mm_malloc.h`)) throw new Error(`clang ASan headers missing at ${shim}`);
 	const flags = `--target=${cpu}-w64-mingw32 -resource-dir "${shim}"`;
 	args.push(`--passC=${flags} -Wno-error=incompatible-pointer-types`);
-	args.push(`--passL=${flags} -pthread`);
+	args.push(`--passL=${flags} -pthread ${BUNDLE_WINDOWS_EXE_STACK_16MB}`);
 	return args;
 }
 
