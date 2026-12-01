@@ -16,7 +16,13 @@ import {
 	HiddenStdConvData,
 	TypeAssertionData,
 	ProgramData,
+	PropertyDeclData,
+	MethodDeclData,
 } from "../../ast/node";
+import { DispatchRegistry } from "../../checker/dispatchRegistry";
+import { unwrapDecl } from "../../checker/visibility";
+import { membersOf } from "../../checker/unitsInCheck";
+import { classDeclNodeOf } from "../../checker/symbol";
 import { forEachChild } from "../../ast/visitor";
 import { isAssignOp } from "../../ast/operators";
 import { PEEL_ALIAS, getBuiltinKind, peelThrough, typeDisplayName } from "../../checker/types";
@@ -376,4 +382,69 @@ export function placedObjectUses(
 	if (objects.length == 0) return s.errors;
 	for (const routine of inWasm) scanObjectUses(s, routine);
 	return s.errors;
+}
+
+function isPublicName(visibility: string): boolean {
+	return visibility != "private" && visibility != "protected";
+}
+
+export function publicMemberUses(
+	cls: Symbol,
+	registry: DispatchRegistry,
+	path: string,
+	taken: MemberUse[],
+): MemberUse[] {
+	const out: MemberUse[] = [];
+	const decl = classDeclNodeOf(cls);
+	if (decl == null || decl.kind != NodeKind.ClassDecl) return out;
+	const add = (u: MemberUse): void => {
+		const dup = taken.some((t) => t.access == u.access && t.jsName == u.jsName)
+			|| out.some((t) => t.access == u.access && t.jsName == u.jsName);
+		if (!dup) out.push(u);
+	};
+	let body = cls.symbolType;
+	if (body != null && body.kind == TypeKind.Ref && body.typeReturn != null) body = body.typeReturn;
+	for (const member of membersOf(decl)) {
+		const m = unwrapDecl(member);
+		if (m == null || m.kind != NodeKind.PropertyDecl) continue;
+		const pd = m.data as PropertyDeclData;
+		if (pd.propIsStatic || !isPublicName(pd.propVisibility) || body == null) continue;
+		const at = body.typeNames.indexOf(pd.propName);
+		if (at < 0) continue;
+		const field = (access: MemberAccess): MemberUse => ({
+			classSym: cls,
+			property: pd.propName,
+			jsName: pd.propName,
+			access,
+			method: null,
+			valueType: body!.typeChildren[at],
+			file: path,
+			at: m.location,
+			site: null,
+			receiver: null,
+		});
+		add(field(MemberAccess.Get));
+		if (!pd.propIsReadonly) add(field(MemberAccess.Set));
+	}
+	const entries = registry.byClass.get(cls) ?? [];
+	for (const e of entries) {
+		const m = unwrapDecl(e.sym.declNode);
+		if (m == null || m.kind != NodeKind.MethodDecl) continue;
+		const md = m.data as MethodDeclData;
+		if (md.methodIsStatic || !isPublicName(md.methodVisibility) || md.methodBody == null) continue;
+		if (e.methodName == "constructor" || e.methodName.startsWith("#")) continue;
+		add({
+			classSym: cls,
+			property: e.methodName,
+			jsName: jsMethodMemberName(e.methodName, e.sym),
+			access: MemberAccess.Call,
+			method: e.sym,
+			valueType: null,
+			file: path,
+			at: m.location,
+			site: null,
+			receiver: null,
+		});
+	}
+	return out;
 }

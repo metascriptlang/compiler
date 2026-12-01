@@ -15,18 +15,25 @@
 // @foreign-stdout: struct: ok 9
 // @foreign-stdout: struct field: TypeError: Counter.move: parameter 'to' field 'x' expected int32, found string
 // @foreign-stdout: struct missing: TypeError: Counter.move: parameter 'to' expected object, found undefined
-// @foreign-stdout: unreached write: TypeError: Cannot add property label, object is not extensible
-// @foreign-stdout: unreached call: TypeError: o.unused is not a function
-// @foreign-stdout: handle: ok 9
+// @foreign-stdout: unused field: ok x
+// @foreign-stdout: unused method: ok 0
+// @foreign-stdout: unused method enum: ok 10
+// @foreign-stdout: unused method enum range: RangeError: Counter.tint: parameter 'm' expected Mode, got 9
+// @foreign-stdout: accessor read: ok 18
+// @foreign-stdout: accessor write: ok 4
+// @foreign-stdout: accessor wrong type: TypeError: Counter.set_twice: parameter 'v' expected int32, found string
+// @foreign-stdout: missing member: ok undefined
+// @foreign-stdout: missing write: TypeError: Cannot add property nothing, object is not extensible
+// @foreign-stdout: handle: ok 4
 // @foreign-stdout: other class: TypeError: read: parameter 'h' expected Handle<Counter>, got Handle<Gauge>
 // @foreign-stdout: not a handle: TypeError: read: parameter 'h' expected Handle<Counter> returned by a @wasm function
 // @foreign-stdout: proxy as handle: TypeError: read: parameter 'h' expected Handle<Counter> returned by a @wasm function
-// @foreign-stdout: after state: ok 9
-// @foreign-stdout: method after release: Error: use of Handle<Counter> created at handleForeignWasm.ms:47 after release
-// @foreign-stdout: field after release: Error: use of Handle<Counter> created at handleForeignWasm.ms:47 after release
-// @foreign-stdout: write after release: Error: use of Handle<Counter> created at handleForeignWasm.ms:47 after release
-// @foreign-stdout: handle after release: Error: use of Handle<Counter> created at handleForeignWasm.ms:47 after release
-// @foreign-stdout: release twice: Error: release of Handle<Counter> created at handleForeignWasm.ms:47: already released
+// @foreign-stdout: after state: ok 4
+// @foreign-stdout: method after release: Error: use of Handle<Counter> created at handleForeignWasm.ms:59 after release
+// @foreign-stdout: field after release: Error: use of Handle<Counter> created at handleForeignWasm.ms:59 after release
+// @foreign-stdout: write after release: Error: use of Handle<Counter> created at handleForeignWasm.ms:59 after release
+// @foreign-stdout: handle after release: Error: use of Handle<Counter> created at handleForeignWasm.ms:59 after release
+// @foreign-stdout: release twice: Error: release of Handle<Counter> created at handleForeignWasm.ms:59: already released
 import { Handle } from "std/ffi";
 import { open, Mode } from "./handleForeignWasm";
 export { make, gauge, read } from "./handleForeignWasm";

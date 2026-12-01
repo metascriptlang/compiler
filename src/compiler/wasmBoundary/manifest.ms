@@ -6,6 +6,7 @@ import {
 	SymbolFlag,
 	Node,
 	NodeKind,
+	NodeFlag,
 	FunctionDeclData,
 	SourceLocation,
 	makeLoc,
@@ -134,6 +135,7 @@ export interface BoundaryMember {
 	property: string;
 	jsName: string;
 	access: MemberAccess;
+	accessor?: string | null;
 }
 
 export interface BoundaryFunction {
@@ -1822,6 +1824,13 @@ function accessTag(access: MemberAccess): string {
 	};
 }
 
+function accessorOf(use: MemberUse): string | null {
+	if (use.access != MemberAccess.Call || use.method == null) return null;
+	const decl = use.method!.declNode;
+	const flagged = decl != null && (decl.kind == NodeKind.DecoratedDecl ? false : decl.flags.has(NodeFlag.Accessor));
+	return flagged ? use.property.substring(4) : null;
+}
+
 export function memberFunctions(
 	modulePath: string,
 	entryPath: string,
@@ -1860,6 +1869,7 @@ export function memberFunctions(
 			property: use.property,
 			jsName: use.jsName,
 			access: use.access,
+			accessor: accessorOf(use),
 		};
 		functions.push(f);
 	}

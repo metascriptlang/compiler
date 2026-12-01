@@ -105,9 +105,10 @@ import { buildWasmHalf, jsCallsModulePath, wasmHalfDefines } from "./wasmBoundar
 import { installJsOnly, runsJs } from "../checker/effects";
 import { JsOnlyDecl, WasmPlan, encodeAppends, encodeCreates, jsCallAppends, jsCallCreates, jsObjectFinder, noteJsOnlyDecls, planJsCalls, splitPlan, wasmNamesOfModule, wasmPlaceOf } from "./wasmBoundary/jsCalls";
 import { manifestFor, memberFunctions, initFunctions, BoundaryFunction, BoundaryRefusal, InitCopy, JsObjectOf, MemberAccess, MemberUse } from "./wasmBoundary/manifest";
+import { BoundaryKind } from "./wasmBoundary/boundaryKinds";
 import { JS_CALLS_MODULE, wasmEntrySource } from "./wasmBoundary/wasmSide";
 import { jsBindings, JsBindings } from "./wasmBoundary/jsSide";
-import { placedModuleErrors, placedImportErrors, placedMemberUses, placedObjectUses } from "./wasmBoundary/refusals";
+import { placedModuleErrors, placedImportErrors, placedMemberUses, placedObjectUses, publicMemberUses } from "./wasmBoundary/refusals";
 import { isWasmGlueModule, setWasmGlueModule, wasmReachedRoutines } from "../checker/sendable";
 import { flowStart, flowStop, flowAddMs, flowsEnabled, flowsWrite } from "./flows";
 import { atomicWriteFile, writeOutput, printTiming, verboseLog, replaceExt, ensureDir, exeSuffix, soSuffix, outDirForMode, stopBuild, setRecoverableBuild, BUILD_STOPPED } from "./io";
@@ -2166,13 +2167,16 @@ function placeWasmModules(
 	}
 	for (const cls of handles) {
 		const used = uses.filter((u) => u.classSym == cls);
-		if (used.length == 0) continue;
 		for (const path of placed.paths) {
 			const exported = exportsOf(path).find((e) => e.sym == cls);
 			if (exported == null) continue;
 			const members = memberFunctions(path, entryPath, exportsOf(path), exported!.name, used, jsObjects.classOf);
 			for (const e of members.errors) errors.push(e);
 			for (const f of members.functions) functions.push(f);
+			const spare = publicMemberUses(cls, graph.dispatchRegistry, path, used);
+			for (const f of memberFunctions(path, entryPath, exportsOf(path), exported!.name, spare, jsObjects.classOf).functions) {
+				if (!f.params.some((p) => p.kind == BoundaryKind.Callback)) functions.push(f);
+			}
 			for (const u of used) {
 				if (u.site == null) continue;
 				const f = members.functions.find((m) => m.member!.access == u.access && m.member!.jsName == u.jsName);

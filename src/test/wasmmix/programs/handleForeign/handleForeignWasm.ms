@@ -30,6 +30,18 @@ export class Counter {
 	unused(): int32 {
 		return 0;
 	}
+
+	tint(m: Mode): int32 {
+		return (m as int32) + this.n;
+	}
+
+	get twice(): int32 {
+		return this.n * 2;
+	}
+
+	set twice(v: int32) {
+		this.n = v / 2;
+	}
 }
 
 export class Gauge {

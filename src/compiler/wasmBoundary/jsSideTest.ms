@@ -912,6 +912,16 @@ test "js side: a checked Handle parameter must be a handle of its own type" {
 	assert b.prelude.includes("function __msbHandle(v, t, f, p) {"), b.prelude;
 }
 
+test "js side: a getter and a setter of the class are accessors of its proxy under the property's own name" {
+	const m = manifestFrom(HANDLES, ["open", "bump", "peek"], ["Counter"]);
+	m.functions[0].resultClass = "calc$Counter";
+	m.functions[1].member = { classKey: "calc$Counter", property: "set_twice", jsName: "set_twice", access: MemberAccess.Call, accessor: "twice" };
+	m.functions[2].member = { classKey: "calc$Counter", property: "get_twice", jsName: "get_twice", access: MemberAccess.Call, accessor: "twice" };
+	const b = jsBindings(m, "./app.wasm.mjs", (f) => "bundled_" + f.name, { checked: (name) => false, dev: false });
+	assert b.prelude.includes("\tset twice(a1) { bundled_bump({ ptr: this[__msbSelf] }, a1); }\n"
+		+ "\tget twice() { return bundled_peek({ ptr: this[__msbSelf] }); }\n"), b.prelude;
+}
+
 test "js side: a constructor builds the object in wasm and owns it with the class's proxy" {
 	const m = manifestFrom(HANDLES, ["open"], ["Counter"]);
 	m.functions[0].resultClass = "calc$Counter";

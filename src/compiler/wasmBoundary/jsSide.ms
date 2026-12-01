@@ -994,6 +994,11 @@ function proxyName(classKey: string): string {
 	return `__msbRef$${classKey}`;
 }
 
+function accessorLine(f: BoundaryFunction, name: string, args: string[], call: string, guard: string): string {
+	if (f.member!.property.startsWith("get_")) return `\tget ${name}() { return ${call}; }`;
+	return `\tset ${name}(${args.join(", ")}) { ${guard}${call}; }`;
+}
+
 function proxyClassLines(
 	classKey: string,
 	fns: BoundaryFunction[],
@@ -1009,7 +1014,7 @@ function proxyClassLines(
 		for (let i = 1; i < f.params.length; i += 1) args.push(`a${i}`);
 		const call = `${bundleNameOf(f)}(${["{ ptr: this[__msbSelf] }", ...args].join(", ")})`;
 		const guard = checked ? paramChecks(f, 1).map((c) => `${c} `).join("") : "";
-		const line = match (m.access) {
+		const line = m.accessor != null ? accessorLine(f, m.accessor!, args, call, guard) : match (m.access) {
 			MemberAccess.Call => `\t${m.jsName}(${args.join(", ")}) { ${guard}return ${call}; }`,
 			MemberAccess.Get => `\tget ${m.jsName}() { return ${call}; }`,
 			MemberAccess.Set => `\tset ${m.jsName}(a1) { ${guard}${call}; }`,
