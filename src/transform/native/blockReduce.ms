@@ -261,8 +261,8 @@ function isLengthCheck(stmt: Node, array: Node, len: Node): boolean {
 	const checked = lengthOf(c.left);
 	if (c.operator != "!=" || checked == null || rootSym(checked) != rootSym(array) || !sameLocal(c.right, len)) return false;
 	if (d.consequent.kind != NodeKind.BlockStmt) return false;
-	const thrown = (d.consequent.data as BlockStmtData).statements;
-	if (thrown.length != 1 || thrown[0].kind != NodeKind.ThrowStmt) return false;
+	const stops = (d.consequent.data as BlockStmtData).statements;
+	if (stops.length != 1 || stops[0].kind != NodeKind.UnreachableStmt) return false;
 	return d.alternate == null || (d.alternate.kind == NodeKind.BlockStmt && (d.alternate.data as BlockStmtData).statements.length == 0);
 }
 
