@@ -1,5 +1,8 @@
 import { pureCpuFeatures } from "../hw";
-import { wipeBytes } from "../secret";
+
+when (arm64 || aarch64) {
+	import { wipeBytes } from "../secret";
+}
 const k256: uint32[64] = [
 	0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
 	0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
@@ -53,20 +56,20 @@ when (amd64 || x86_64) {
 	extern function _mm_sha256msg2_epu32(a: M128, b: M128): M128;
 
 	function load(p: Readonly<Ptr<uint8>>, at: int64): M128 {
-		return _mm_loadu_si128((p[at..at + 16] as Readonly<Ptr<uint8>>) as Readonly<Ptr<M128>>);
+		return _mm_loadu_si128((p + at) as Readonly<Ptr<M128>>);
 	}
 
 	function loadK(at: int64): M128 {
 		const p = k256 as Readonly<Ptr<uint32>>;
-		return _mm_loadu_si128((p[at..at + 4] as Readonly<Ptr<uint32>>) as Readonly<Ptr<M128>>);
+		return _mm_loadu_si128((p + at) as Readonly<Ptr<M128>>);
 	}
 
 	function loadState(p: Ptr<uint32>, at: int64): M128 {
-		return _mm_loadu_si128((p[at..at + 4] as Ptr<uint32>) as Readonly<Ptr<M128>>);
+		return _mm_loadu_si128((p + at) as Readonly<Ptr<M128>>);
 	}
 
 	function storeState(p: Ptr<uint32>, at: int64, v: M128): void {
-		_mm_storeu_si128((p[at..at + 4] as Ptr<uint32>) as Ptr<M128>, v);
+		_mm_storeu_si128((p + at) as Ptr<M128>, v);
 	}
 
 	@codegenDecl("MS_LIB_PRIVATE __attribute__((target(\"sha,sse4.1,ssse3\"))) $# $#$#")
@@ -153,15 +156,15 @@ when (amd64 || x86_64) {
 
 	function loadK256(at: int64): U32x4 {
 		const p = k256 as Readonly<Ptr<uint32>>;
-		return vld1q_u32(p[at..at + 4] as Readonly<Ptr<uint32>>);
+		return vld1q_u32(p + at);
 	}
 
 	function loadWords(p: Ptr<uint32>, at: int64): U32x4 {
-		return vld1q_u32(p[at..at + 4] as Readonly<Ptr<uint32>>);
+		return vld1q_u32(p + at);
 	}
 
 	function loadBytes(p: Readonly<Ptr<uint8>>, at: int64): U8x16 {
-		return vld1q_u8(p[at..at + 16] as Readonly<Ptr<uint8>>);
+		return vld1q_u8(p + at);
 	}
 
 	@codegenDecl("static inline __attribute__((target(\"+sha2\"))) $# $#$#")
@@ -217,8 +220,8 @@ when (amd64 || x86_64) {
 			efgh = vaddq_u32(efgh, efghOrig);
 		}
 
-		vst1q_u32(st[0..4] as Ptr<uint32>, abcd);
-		vst1q_u32(st[4..8] as Ptr<uint32>, efgh);
+		vst1q_u32(st, abcd);
+		vst1q_u32(st + 4, efgh);
 	}
 
 	@codegenDecl("static inline __attribute__((target(\"+sha3\"))) $# $#$#")
@@ -251,19 +254,19 @@ when (amd64 || x86_64) {
 
 	function loadK512(at: int64): U64x2 {
 		const p = k512 as Readonly<Ptr<uint64>>;
-		return vld1q_u64(p[at..at + 2] as Readonly<Ptr<uint64>>);
+		return vld1q_u64(p + at);
 	}
 
 	function loadWide(p: Readonly<Ptr<uint8>>, at: int64): U64x2 {
-		return vreinterpretq_u64_u8(vrev64q_u8(vld1q_u8(p[at..at + 16] as Readonly<Ptr<uint8>>)));
+		return vreinterpretq_u64_u8(vrev64q_u8(vld1q_u8(p + at)));
 	}
 
 	@codegenDecl("MS_LIB_PRIVATE __attribute__((target(\"+sha3\"))) $# $#$#")
 	function sha512Kernel(st: Ptr<uint64>, msg: Readonly<Ptr<uint8>>, blocks: int64): void {
-		let ab = vld1q_u64(st[0..2] as Readonly<Ptr<uint64>>);
-		let cd = vld1q_u64(st[2..4] as Readonly<Ptr<uint64>>);
-		let ef = vld1q_u64(st[4..6] as Readonly<Ptr<uint64>>);
-		let gh = vld1q_u64(st[6..8] as Readonly<Ptr<uint64>>);
+		let ab = vld1q_u64(st);
+		let cd = vld1q_u64(st + 2);
+		let ef = vld1q_u64(st + 4);
+		let gh = vld1q_u64(st + 6);
 
 		for (let block: int64 = 0; block < blocks; block++) {
 			const at = block * 128;
@@ -397,17 +400,17 @@ when (amd64 || x86_64) {
 			gh = vaddq_u64(gh, ghOrig);
 		}
 
-		vst1q_u64(st[0..2] as Ptr<uint64>, ab);
-		vst1q_u64(st[2..4] as Ptr<uint64>, cd);
-		vst1q_u64(st[4..6] as Ptr<uint64>, ef);
-		vst1q_u64(st[6..8] as Ptr<uint64>, gh);
+		vst1q_u64(st, ab);
+		vst1q_u64(st + 2, cd);
+		vst1q_u64(st + 4, ef);
+		vst1q_u64(st + 6, gh);
 	}
 }
 
 /** SHA-256 compression of `blocks` blocks of `data` from `off` into the first eight words of `state`; the blocks done, 0 when the CPU has no SHA-256 extension. */
 export function sha256HwBlocks(state: Span<uint32>, data: Readonly<Span<uint8>>, off: int64, blocks: int64): int64 {
 	if (blocks == 0 || (pureCpuFeatures() & sha256Feature) == 0) return 0;
-	const msg = (data as Readonly<Ptr<uint8>>)[off..off + blocks * 64] as Readonly<Ptr<uint8>>;
+	const msg = (data as Readonly<Ptr<uint8>>) + off;
 	when (amd64 || x86_64) {
 		sha256X86Kernel(state as Ptr<uint32>, msg, blocks);
 		return blocks;
@@ -425,7 +428,7 @@ export function sha512HwBlocks(pairs: Span<uint32>, data: Readonly<Span<uint8>>,
 		if (blocks == 0 || (pureCpuFeatures() & sha512Feature) == 0) return 0;
 		@noInit let st: uint64[8];
 		for (let i = 0; i < 8; i++) st[i] = ((pairs[2 * i] as uint64) << 32) | (pairs[2 * i + 1] as uint64);
-		sha512Kernel(st as Ptr<uint64>, (data as Readonly<Ptr<uint8>>)[off..off + blocks * 128] as Readonly<Ptr<uint8>>, blocks);
+		sha512Kernel(st as Ptr<uint64>, ((data as Readonly<Ptr<uint8>>) + off), blocks);
 		for (let i = 0; i < 8; i++) {
 			pairs[2 * i] = (st[i] >> 32) as uint32;
 			pairs[2 * i + 1] = st[i] as uint32;
