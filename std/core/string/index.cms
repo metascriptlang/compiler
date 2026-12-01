@@ -6,6 +6,7 @@
 @compile("runtime/core/string.c");
 
 import "./charTable";
+import "./copy";
 
 // ===== Operators =====
 // Primitive operators (C runtime)

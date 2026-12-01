@@ -1,0 +1,48 @@
+// The string copy hook, written at its C contract: `msStringCopy(msString* dest, msString src)` of
+// runtime/core/system.h. The parameters are the header's own `msString`, so a store into `dest` is a plain C
+// struct store and runs no hook, and the helpers are the header's inline functions over that type. A build
+// with no GC (bare and manual) takes the one-line `msStringCopy` of manual.h instead.
+
+when (!bare || !manual) {
+	extern struct StrRep from "msString" { len: int64; p: Ptr<void> | null; }
+
+	extern function msStrSameBuffer(a: StrRep, b: StrRep): boolean;
+	extern function msStrNeedsNoFree(s: StrRep): boolean;
+	extern function msStrIsHeap(s: StrRep): boolean;
+	extern function msStrCap(s: StrRep): int64;
+	extern function msStrSetLen(s: Ptr<StrRep>, len: int64): void;
+	extern function msStrWritable(s: Ptr<StrRep>): Ptr<void>;
+	extern function msStringBytesOf(s: StrRep): Ptr<void>;
+	extern function msStringInheritAscii(to: StrRep, from: StrRep): void;
+	extern function msStrDupHeap(s: StrRep): StrRep;
+	extern function msStringDup(s: StrRep): StrRep;
+	extern function msStringDestroy(s: StrRep): void;
+	extern function memcpy(to: Ptr<void>, from: Ptr<void>, count: uint64): Ptr<void>;
+
+	@noinline @exportName("msStringCopy")
+	function stringCopy(dest: Ptr<StrRep>, src: StrRep): void {
+		// The same string: nothing to do.
+		if (msStrSameBuffer(dest[0], src) && dest[0].len == src.len) return;
+		// A shared payload (after a bitwise copy): the source still owns it, so this side takes its own copy.
+		if (msStrSameBuffer(dest[0], src)) {
+			dest[0] = msStringDup(src);
+			return;
+		}
+		// A literal or interned source is copied as the pointer alone.
+		if (msStrNeedsNoFree(src)) {
+			msStringDestroy(dest[0]);
+			dest[0] = src;
+			return;
+		}
+		// A heap source into a heap destination with room: reuse the buffer.
+		if (msStrIsHeap(dest[0]) && msStrCap(dest[0]) >= src.len) {
+			msStrSetLen(dest, src.len);
+			memcpy(msStrWritable(dest), msStringBytesOf(src), (src.len + 1) as uint64);
+			msStringInheritAscii(dest[0], src);
+			return;
+		}
+		const fresh = msStrDupHeap(src);
+		msStringDestroy(dest[0]);
+		dest[0] = fresh;
+	}
+}
