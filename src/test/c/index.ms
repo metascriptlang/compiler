@@ -101,6 +101,7 @@ import "./copiedBodyHeader";
 import "./solanaVaultHost";
 import "./externPattern";
 import "./cFunctionPointer";
+import "./jsFunctionKept";
 import "./headerSizeof";
 import "./headerScalarRefusal";
 import "./headerSizeTSlots";
