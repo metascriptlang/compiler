@@ -25,9 +25,9 @@ struct msSelector {
 #define MS_SELECTOR_WAKE_IDENT ((uintptr_t)0xACC0DE)
 
 msSelector* msSelectorCreate(void) {
-	msSpawnLock();
+	msSpawnLockTake();
 	int kqfd = msCloexecOrClose(kqueue());
-	msSpawnUnlock();
+	msSpawnLockRelease();
 	if (kqfd < 0) return NULL;
 	msSelector* sel = (msSelector*)msMemAlloc(sizeof(msSelector));
 	sel->kqfd = kqfd;
