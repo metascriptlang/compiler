@@ -21,7 +21,7 @@ import { transformProgram, transformProgramHead, transformProgramTail, transform
 import { snapshotJsValueParams } from "../transform/lowering/valueParamSnapshot";
 import { scanJsCells } from "../transform/lowering/jsVarParamLower";
 import { declareProgramActorsJs, resetProgramActorsJs } from "../transform/lowering/awaitLower";
-import { analyzeProgram, injectPrepared, prepareAnalysis } from "../analyzer/index";
+import { analyzeProgram, injectPrepared, prepareAnalysis, settleCallbackReaders } from "../analyzer/index";
 import { enterLowerReads, leaveLowerReads, lowerDigest, lowerTreeDigest, lowerReadsOn, lowerOracleOn, lowerSymKey, beginTurnReads, endTurnReads, recordLowerTurns, noteForeignSinkFormals, noteMacroBodies, recordLowerOracle, recordLowerRead, loweredTreeText, ctorBoundText } from "./transam/lowerReads";
 import { RwState, RwCapture, RwVerdict, rwOpen, rwPlan, rwProbeAll, rwLoad, rwEncode, rwFlush, rwLine, rwCount, rwSensitive } from "./transam/loweredRw";
 import { moduleFlagMark, moduleFlagsSince, replayModuleFlag } from "../transform/lowering/moduleTdz";
@@ -943,9 +943,26 @@ function prepareModuleA2(lowered: Node, ctx: CheckerContext, job: A2Job): void {
 	const preAnErrors = ctx.errors.length;
 	job.prepared = prepareAnalysis(lowered, ctx, job.writeTables);
 	stopOnAnalysisErrors(ctx, job, preAnErrors);
-	job.preparedContracts = contractClaims(job.writeTables);
+	job.preparedContracts = [];
 	job.timers.analyze = job.timers.analyze + (performance.now() - _ta0);
 	flowStop("a2.prepare", _fa0);
+	for (const op of opsFrom(keyedOpMark)) job.transformOps.push(op);
+	leaveModuleOps();
+	leaveLowerReads(readsBefore);
+}
+
+function settleContractsA2(job: A2Job): void {
+	const prepared = job.prepared;
+	if (prepared == null) return;
+	const readsBefore = enterLowerReads(job.modPath);
+	enterModuleOps(job.modPath, job.opClosure);
+	const keyedOpMark = opMark();
+	const _ta0 = performance.now();
+	const _fa0 = flowStart();
+	settleCallbackReaders(prepared.writes);
+	job.preparedContracts = contractClaims(job.writeTables, prepared.writes.unit);
+	job.timers.analyze = job.timers.analyze + (performance.now() - _ta0);
+	flowStop("a2.contracts", _fa0);
 	for (const op of opsFrom(keyedOpMark)) job.transformOps.push(op);
 	leaveModuleOps();
 	leaveLowerReads(readsBefore);
@@ -998,7 +1015,7 @@ function analyzeModuleA2(hcrLifted: Node, ctx: CheckerContext, job: A2Job): Node
 	const ops = job.transformOps;
 	for (const op of opsFrom(keyedOpMark)) ops.push(op);
 	leaveModuleOps();
-	job.claims = { ops, contracts: phased ?? contractClaims(job.writeTables) };
+	job.claims = { ops, contracts: phased ?? contractClaims(job.writeTables, ctx.modulePath) };
 	leaveLowerReads(readsBefore);
 	return nativeLowered;
 }
@@ -4887,6 +4904,7 @@ resetLiftedOps();
 		noteProgramWrittenFields(writeTables, trees);
 		for (const st of staged) noteUnitDecls(writeTables, st.job.modPath, st.tree);
 		for (const st of staged) prepareModuleA2(st.tree, checkedMods[st.at].ctx, st.job);
+		for (const st of staged) settleContractsA2(st.job);
 		for (const st of staged) settleModuleA2(checkedMods[st.at].ctx, st.job);
 	}
 	const loweredHomes = loweredRoundTripOn() ? new LoweredHomes() : null;
@@ -5698,6 +5716,7 @@ resetLiftedOps();
 			errorsBefore.push(ctx.errors.length as int32);
 			prepared.push(prepareAnalysis(st.tree, ctx, writeTables));
 		}
+		for (const each of prepared) if (each != null) settleCallbackReaders(each.writes);
 		for (const each of prepared) if (each != null) settleUnitFacts(each.writes);
 	}
 	for (let at = 0; at < stagedTests.length; at += 1) {

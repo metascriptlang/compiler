@@ -107,7 +107,8 @@ export interface WriteSummaries {
 	nextIndex: int32;
 	contracts: HashMap<Symbol, CallbackContract>;
 	cloneContracts: HashMap<Symbol, CallbackContract>;
-	unitContracts: CallbackContract[];
+	unitContracts: HashMap<string, CallbackContract[]>;
+	pendingClones: HashMap<string, PendingClones>;
 	reusedClones: HashMap<Symbol, Symbol>;
 	lending: Lending;
 	envStores: HashMap<string, HashMap<Type, HashMap<string, Node[]>>>;
@@ -125,7 +126,7 @@ export function createWriteSummaries(routineDecls: RoutineDecls, reloadableUnits
 		hookSummaries: new HashMap<Type, WriteSummary>(), hookless: new HashSet<Type>(), ownerHookCache: new HashMap<Symbol, Symbol[]>(),
 		viewReturns: new HashMap<Symbol, string[]>(), viewReturnsUnknown: new HashSet<Symbol>(), viewReturnsOpen: [], viewReturnsReach: 0,
 		slotHolders: [], slotHolderIds: new HashMap<Type, int32>(), freesNothingGlobals: new HashSet<string>(), globalSlotTypes: new HashMap<string, Type>(), ownMemo: new HashMap<Type, HashMap<Type, int32>>(), deathSeenMemo: new HashMap<Type, int32>(), heldMemo: new HashMap<Type, Type[]>(), unitClosures: new HashMap<string, HashSet<string>>(), stack: [], nextIndex: 0,
-		contracts: new HashMap<Symbol, CallbackContract>(), cloneContracts: new HashMap<Symbol, CallbackContract>(), unitContracts: [],
+		contracts: new HashMap<Symbol, CallbackContract>(), cloneContracts: new HashMap<Symbol, CallbackContract>(), unitContracts: new HashMap<string, CallbackContract[]>(), pendingClones: new HashMap<string, PendingClones>(),
 		reusedClones: new HashMap<Symbol, Symbol>(), lending: { callbacks: [], contract: null, held: null }, valueCells: false,
 		envStores: new HashMap<string, HashMap<Type, HashMap<string, Node[]>>>(), literalFrames: new HashMap<Node, LocalDefs>(), unloweredWritesAnything: false, programEdgeReads: null, programWrittenFields: null,
 	};
@@ -1594,6 +1595,7 @@ function settled(w: WriteEffects, s: WriteSummary): WriteSummary {
 }
 
 export function settleUnitFacts(w: WriteEffects): void {
+	if (w.tables.pendingClones.has(w.unit)) throw new Error(`internal: the callback readers of ${w.unit} were prepared and never settled before its facts`);
 	const decls = w.tables.routineDecls;
 	for (const sym of decls.unitRoutines.get(w.unit) ?? []) {
 		const decl = decls.decls.get(sym);
@@ -2629,6 +2631,13 @@ function reachesCalleeByValue(w: WriteEffects, call: Node, arg: Node, i: int32):
 	return i > 0 || !returnsBorrow(fnType);
 }
 
+export class PendingClones {
+	program: Node;
+	at: int32[];
+	fns: Symbol[];
+	clones: Node[];
+}
+
 class CallbackContract {
 	fn: Symbol;
 	params: int32[];
@@ -2746,7 +2755,9 @@ export function openContract(w: WriteEffects, fn: Symbol, params: int32[], clone
 	const contract: CallbackContract = { fn, params, reads, clone };
 	w.tables.contracts.set(fn, contract);
 	w.tables.cloneContracts.set(clone, contract);
-	w.tables.unitContracts.push(contract);
+	const ofUnit = w.tables.unitContracts.get(w.unit);
+	if (ofUnit == null) w.tables.unitContracts.set(w.unit, [contract]);
+	else ofUnit.push(contract);
 }
 
 export function settleContract(w: WriteEffects, fn: Symbol): Symbol | null {
@@ -2800,10 +2811,10 @@ function onTables(tables: WriteSummaries): WriteEffects {
 	return { tables, checker: null, unit: "", rcOf: (t: Type | null): RcInfo => noRcInfo(), aliasMemo: new HashMap<Type, HashMap<Type, int32>>() };
 }
 
-export function contractClaims(tables: WriteSummaries): ContractClaim[] {
+export function contractClaims(tables: WriteSummaries, unit: string): ContractClaim[] {
 	const w = onTables(tables);
 	const out: ContractClaim[] = [];
-	for (const c of tables.unitContracts) {
+	for (const c of tables.unitContracts.get(unit) ?? []) {
 		const slots: string[] = [];
 		const holders: (Type | null)[] = [];
 		for (const slot of c.reads.slots) {
