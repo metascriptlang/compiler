@@ -4032,6 +4032,81 @@ the wrong type handed to the closure throws before wasm runs (`TypeError: jsMisu
 closure 'f' expected string, found number`, `RangeError: jsMisuse: argument 2 of closure 'f'
 expected Color, got 9`); `--danger` hands it over unchecked.
 
+**A function JS keeps is a `JsFunction<F>`, and the wasm side owns it.** A lent closure is for a JS
+function that calls it before returning. When JS stores the function and calls it later (a
+listener, a timer, a handler kept in a JS object), the declaration says `JsFunction<F>` (`std/ffi`)
+and the caller passes `JsFunction.from(f)`:
+
+```ms
+import { JsFunction } from "std/ffi";
+
+when (js) {
+	extern function jsListen(f: JsFunction<(n: int32) => void>): void
+		from "(globalThis.onTick = #)";
+}
+
+let listener: JsFunction<(n: int32) => void> | null = null;
+
+@wasm
+export function install(): void {
+	let total = 0;
+	const h = JsFunction.from((n: int32): void => {
+		total += n;
+		console.log(`total ${total}`);
+	});
+	listener = h;
+	jsListen(h);
+}
+
+@wasm
+export function uninstall(): void {
+	listener = null;
+}
+```
+
+`JsFunction.from(f)` returns an owner, and JS may call the function for as long as wasm-placed code
+holds a reference to that owner: here `listener`, so `onTick` works until `uninstall()`. When the
+last reference goes (the variable or field is set to null or replaced, or the scope holding it
+ends), the closure's environment is released, so the `onDestroy` of an object only the closure
+holds runs then, and a later call from JS throws without entering wasm: `'jsListen' used a function
+after wasm dropped its last reference to it`, naming the JS function that first received the owner.
+Without the `listener = h` line the owner would go when `install` returns and the first `onTick`
+would throw. An owner dropped inside its own running call goes when that call ends. `--release` and
+`--danger` keep the check.
+
+JS receives one function per owner: the same owner passed again, to any JS function, arrives as the
+function JS already has (`===`), so JS can find and remove a listener by it, and two `from` of one
+closure are two owners and two functions. The function takes a bool, an integer, a float or a
+string, each also nullable, or a JS object, and returns void or a bool, an integer, a float or a
+string, each also nullable. It may call JS functions and wasm functions, itself included; a throw
+inside it reaches the JS caller as an `Error` with the message; outside `--danger` a JS value of the
+wrong type throws before wasm runs, as for a lent closure (`TypeError: jsKeepMisuse: argument 1 of
+closure 'f' expected string, found number`). A method, a constructor and a static method of a held
+JS class take one too, so does a JS function that returns a `Promise`, and one declaration may take
+a lent closure and a kept function. A `JsFunction` still held at exit is not reported as a leak.
+
+The type is opaque on every backend: `.ms` code cannot call a `JsFunction`, cast it to or from `F`,
+or compare two of them (only against `null`), and a plain function where one is declared is refused
+with the fix: `'jsTake' parameter 'f' is a JsFunction, which JS keeps beyond this call: pass
+JsFunction.from(…) of it and keep that owner for as long as JS may call it`. A program that also
+calls the closure keeps it in a variable of its own. Built for C, a `JsFunction<F>` holds its
+closure as a value of `F` does and releases what it captured when the last owner goes.
+
+Two results to know:
+
+- **The all-JS build has no ownership.** With `--wasm-placement=off`, or in a program without
+  `@wasm`, `from` returns a new function that forwards to `f` and nothing is ever dropped, so a call
+  after the drop runs: the example's `onTick(4)` after `uninstall()` prints `total 9` there and
+  throws in the mixed build. It is the one difference between the two builds, and only a program
+  that calls a function it has dropped sees it.
+- **An owner that only its own closure references is dropped by the cycle collector.** A closure
+  that captures the variable holding its owner, with no other holder, is unreachable on the wasm
+  side: the function works until the collector finds the cycle, then throws as above; on the all-JS
+  build it keeps working. Keep the owner in a place the closure does not own.
+
+How it is built, what was not taken from the reference's owned closure and the measurements:
+[`WASM.md`](WASM.md), "A function JS keeps has an owner on the wasm side".
+
 **Refused at compile time, with the reason and the fix in the message:**
 
 - a `view` kept past `f`;
@@ -4063,6 +4138,15 @@ expected Color, got 9`); `--danger` hands it over unchecked.
   parameter`), and a function stored in a field of a JS object (`'Button.onclick' cannot cross the
   JS/wasm boundary: it stores a function in a JS field, and a closure is lent to a JS function for
   the call only`);
+- a `JsFunction` anywhere but as a parameter of a JS function, each message naming the function: a
+  nullable one (`a function wasm owns for JS cannot be null: pass the owner, or declare a second
+  extern function without it`), one a JS function returns or a field read gives (`a JsFunction is
+  handed to a JS function and never comes back`), one written to a field of a JS object (`it stores
+  a JsFunction in a JS field, which is not supported yet: declare an extern method that takes it
+  until field writes are designed`), one in the signature of a lent closure or of another
+  `JsFunction`, an `async` closure inside one (`the owner returns before the Promise settles`), and
+  a parameter or result of an exported `@wasm` function (`a JsFunction is made by wasm code and
+  handed to a JS function; it is not a parameter or result of an exported function`);
 - a parameter mode with no copy form, each message naming the mode: a `ref` or `out` `Vec`
   (`parameter 'xs' is 'ref Vec<int32>', and a Vec crosses the boundary only as a copy for the
   call: take a Span to write its elements in place, or return the new Vec`), a `Span`, `Handle` or
@@ -4111,7 +4195,15 @@ wasmmix program under `src/test/wasmmix/programs/` (the example's parts `typedAr
 `handleLeak`, the errors `callbackThrow*` and `trapPoison`). `src/test/wasmmix/check.sh` runs them
 on C, JS, mixed JS + wasm and headless Chrome 149. Kept callbacks are `keptCallback*` and
 `closureEnvDestroy`; a closure lent to a JS function is `closureLent*`, its refusals `refusedClosure`
-and `refusedClosureField`; a callback's `Span` view is `callbackSpanViews` and `callbackSpanGrowth`; the
+and `refusedClosureField`; a function JS keeps is `jsFunctionKept`, `jsFunctionKeptDrop`,
+`jsFunctionKeptSelfDrop`, `jsFunctionKeptIdentity`, `jsFunctionKeptCollector`, `jsFunctionKeptKinds`,
+`jsFunctionKeptWrong`, `jsFunctionKeptThrow`, `jsFunctionKeptSites`, `jsFunctionKeptLeak` and
+`jsFunctionKeptRecursion`, its refusals `refusedJsFunction` and `refusedJsFunctionChecker`, and
+its example, with a driver that calls `onTick` with 2, 3 and, after `uninstall()`, 4, printed
+`total 2`, `total 5` and the throw built mixed (also `--release` and `--danger`), and `total 2`,
+`total 5`, `total 9` with `--wasm-placement=off` (m1m, 2026-12-03, tree `dbd0221f9212`; with the
+driver's top-level calls in the same file the wasm half of the mixed build stops with `Undefined
+variable 'jsTick'`, the driver's own JS function, so the driver sat in a second module); a callback's `Span` view is `callbackSpanViews` and `callbackSpanGrowth`; the
 `ref`, `out` and `sink` rows and their refusals are `refOutScalars`, `refOutStructs`, `sinkCopies`,
 `refusedModes`, `refAliased`, `keptCallbackDuringRef` and `refForeign`. On m1m 2026-11-09, main
 `379c2cb440b`: all 93 programs and the units, 188/188, pass. Not run:
