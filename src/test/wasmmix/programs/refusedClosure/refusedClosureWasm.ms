@@ -1,3 +1,9 @@
+import { Handle } from "std/ffi";
+
+class Gauge {
+	n: int32 = 0;
+}
+
 struct Point {
 	x: int32;
 	y: int32;
@@ -12,6 +18,7 @@ when (js) {
 	extern function jsStruct(f: (p: Point) => void): int32 from "((f) => 1)(#)";
 	extern function jsAsync(f: (i: int32) => Promise<void>): int32 from "((f) => 1)(#)";
 	extern function jsReturns(f: () => () => void): int32 from "((f) => 1)(#)";
+	extern function jsHandle(f: (h: Handle<Gauge>) => void): int32 from "((f) => 1)(#)";
 	extern function jsAwaited(f: (i: int32) => void): Promise<int32> from "((f) => Promise.resolve(1))(#)";
 }
 
@@ -58,4 +65,9 @@ export function returned(): int32 {
 @wasm
 export async function awaited(): Promise<int32> {
 	return await jsAwaited((i: int32): void => {});
+}
+
+@wasm
+export function handled(): int32 {
+	return jsHandle((h: Handle<Gauge>): void => {});
 }

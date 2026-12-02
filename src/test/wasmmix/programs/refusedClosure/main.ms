@@ -5,6 +5,7 @@
 // @mixed-error: 'jsSpan' in ~> and a closure lent to a JS function takes only bool, integer, float and string parameters, each also nullable
 // @mixed-error: 'jsVec' in ~> and a closure lent to a JS function takes only bool, integer, float and string parameters, each also nullable
 // @mixed-error: 'jsStruct' in ~> and a closure lent to a JS function takes only bool, integer, float and string parameters, each also nullable
+// @mixed-error: 'jsHandle' in ~> and a closure lent to a JS function takes only bool, integer, float and string parameters, each also nullable
 // @mixed-error: 'jsAsync' in ~> a closure lent to a JS function returns void, bool, integer, float or string
 // @mixed-error: 'jsReturns' in ~> and a closure lent to a JS function returns only void, bool, integer, float and string
 // @mixed-error: 'jsAwaited' in ~> returns a Promise, and a JS function that returns a Promise takes no closure parameter
