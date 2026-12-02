@@ -796,8 +796,7 @@ static msHeapBig* msHeapRequest(msHeapRegion* a, size_t size) {
 #if MS_HEAP_THREADS
 /* Re-arms the front of a discarded chunk taken off the free lists, `bytes` or a discard's least
  * size, and leaves the rest discarded and free: one syscall then serves many page-sized takes. */
-static void msHeapRearm(msHeapRegion* a, msHeapBig* chunk, size_t bytes) {
-    if (!(chunk->zeroed & MS_HEAP_DISCARDED)) return;
+static __attribute__((noinline)) void msHeapRearmDiscarded(msHeapRegion* a, msHeapBig* chunk, size_t bytes) {
     size_t front = bytes < MS_HEAP_DISCARD_MIN_BYTES ? MS_HEAP_DISCARD_MIN_BYTES : bytes;
     int keepsRest = chunk->base.size >= front + MS_HEAP_PAGE_SIZE + MS_HEAP_DISCARD_MIN_BYTES;
     if (!keepsRest) front = chunk->base.size - MS_HEAP_PAGE_SIZE;
@@ -805,6 +804,10 @@ static void msHeapRearm(msHeapRegion* a, msHeapBig* chunk, size_t bytes) {
     if (keepsRest) msHeapInsertBig(a, msHeapSplit(a, chunk, front));
     chunk->zeroed = 0;
     *msHeapUnusedSince(chunk) = msHeapUnusedNow();
+}
+
+static inline void msHeapRearm(msHeapRegion* a, msHeapBig* chunk, size_t bytes) {
+    if (__builtin_expect(chunk->zeroed & MS_HEAP_DISCARDED, 0)) msHeapRearmDiscarded(a, chunk, bytes);
 }
 #else
 #define msHeapRearm(a, chunk, bytes) ((void)0)
