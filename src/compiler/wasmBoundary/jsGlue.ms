@@ -554,6 +554,24 @@ const OBJECT_METHODS = [
 	"\t\t},",
 ];
 
+const FN_METHODS = [
+	"\t\tfn(id, make) {",
+	"\t\t\tlet e = fns.get(id);",
+	"\t\t\tif (e === undefined) {",
+	"\t\t\t\te = { on: true };",
+	"\t\t\t\te.f = make(e);",
+	"\t\t\t\tfns.set(id, e);",
+	"\t\t\t}",
+	"\t\t\treturn e.f;",
+	"\t\t},",
+	"\t\tunfn(id) {",
+	"\t\t\tconst e = fns.get(id);",
+	"\t\t\tif (e === undefined) return;",
+	"\t\t\te.on = false;",
+	"\t\t\tfns.delete(id);",
+	"\t\t},",
+];
+
 const SLOT_BITS: int32 = 16;
 const SLOT_CAP: int32 = 1 << SLOT_BITS;
 const SLOT_MASK: int32 = SLOT_CAP - 1;
@@ -610,6 +628,7 @@ export function preludeFor(
 		"\tconst free = [];",
 		...(tagged ? ["\tconst tags = [];"] : []),
 		...(objects ? ["\tconst held = new Map();"] : []),
+		"\tconst fns = new Map();",
 		"\tlet dead = false;",
 		"\tlet cause;",
 		"\tconst vw = [];",
@@ -735,6 +754,7 @@ export function preludeFor(
 			"\t\t},",
 			...OBJECT_METHODS,
 		] : []),
+		...FN_METHODS,
 		"\t\tleave() {",
 		"\t\t\tthis.dirty = false;",
 		"\t\t\tconst p = pending;",

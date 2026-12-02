@@ -19,6 +19,8 @@ import {
 	awaitedStartOf,
 	awaitedTakeOf,
 	closureFunctionOf,
+	closureKept,
+	keptSymbolOf,
 	fieldInWasmMemory,
 	leafLetters,
 	structResultInSlots,
@@ -351,6 +353,7 @@ interface LentSite {
 	jsName: string;
 	lends: string;
 	ends: string;
+	kept: string;
 }
 
 function adapterOf(
@@ -376,6 +379,14 @@ function adapterOf(
 			if (site == null) throw new Error("internal: a closure parameter reaches an adapter that is not a JS call");
 			const inner: string[] = [];
 			for (let k = 0; k < lent!.params.length; k += 1) inner.push(`b${k}`);
+			if (closureKept(cb, i)) {
+				const dropped = `'${site.jsName}' used a function after wasm dropped its last reference to it`;
+				const made = `(k) => (${inner.join(", ")}) => { if (!k.on) throw new Error(${quoted(dropped)}); return ${site.kept}_${i}(${["x" + w, ...inner].join(", ")}); }`;
+				names.push(`x${w}`);
+				args.push(`__msb.fn(x${w}, ${made})`);
+				w += 1;
+				continue;
+			}
 			const refusal = `'${site.jsName}' used the closure it was given after the call returned: a closure is lent to a JS function for the call only`;
 			const at = `${site.prefix}_${i}`;
 			site.lends += `const k${i} = { on: true }; const c${i} = (${inner.join(", ")}) => { if (!k${i}.on) throw new Error(${quoted(refusal)}); return ${at}(${["a[" + w + "]", ...inner].join(", ")}); }; `;
@@ -466,7 +477,7 @@ function adapterOf(
 }
 
 function jsCallAdapterOf(c: JsCall, index: int32, resultAt: string | null): string {
-	const site: LentSite = { prefix: `__msbFn${index}`, jsName: c.name, lends: "", ends: "" };
+	const site: LentSite = { prefix: `__msbFn${index}`, jsName: c.name, lends: "", ends: "", kept: `__msbFnK${index}` };
 	const core = adapterOf(c.callback, jsCallTarget(c), resultAt, site);
 	if (site.lends == "") return core;
 	return `(...a) => { ${site.lends}try { return (${core})(...a); } finally { ${site.ends}} }`;
@@ -1091,7 +1102,6 @@ export function jsBindings(
 	let handles = false;
 	const dev = options.dev ?? true;
 	const calls = options.jsCalls ?? [];
-	for (const call of calls) if (call.callback.keptClosures != null && call.callback.keptClosures!.includes(true)) throw new Error(`internal: kept closure '${call.callback.closureNames![call.callback.keptClosures!.indexOf(true)]}' reached the JS half generator before it exists`);
 	const keptCallbacks = m.functions.some((f) => f.params.some((p) => p.mode == BoundaryMode.Kept));
 	const keeps = calls.length > 0 || keptCallbacks;
 	const mayRunJs = (f: BoundaryFunction): boolean => {
@@ -1170,10 +1180,11 @@ export function jsBindings(
 		for (let i = 0; i < lents.length; i += 1) {
 			const lent = lents[i];
 			if (lent == null) continue;
-			const f = closureFunctionOf(lent!, c.name, c.callback.closureNames![i]);
+			const kept = closureKept(c.callback, i as int32);
+			const f = closureFunctionOf(lent!, c.name, c.callback.closureNames![i], false, kept ? keptSymbolOf(n as int32, i as int32) : null);
 			if (options.jsCallsChecked == true) anyChecked = true;
 			if (allocatesInWasm(f)) scratch = true;
-			const made = wrapperLines(f, `__msbFn${n}_${i}`, options.jsCallsChecked == true, dev, true, []);
+			const made = wrapperLines(f, `${kept ? "__msbFnK" : "__msbFn"}${n}_${i}`, options.jsCallsChecked == true, dev, true, []);
 			for (const l of made.lines) bound.push(l);
 		}
 	}
