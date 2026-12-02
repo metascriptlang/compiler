@@ -1,7 +1,8 @@
 // A Windows build sets stdin, stdout and stderr to binary mode in the console module's init and takes the
 // line lock from the OS: no runtime C holds either, so a lone `\n` stays `\n` and println serializes.
-// RED MEANS the binary-mode constructor or msLineLock moved back into runtime C, or the console module
-// stopped taking the lock around a line.
+// RED MEANS the line lock is a module variable instead of a const Locked gate, the binary-mode
+// constructor or msLineLock moved back into runtime C, or the console module stopped taking the
+// lock around a line.
 import { cwd, env, execFileResult } from "std/process";
 import { ensureDir, readFile, removeAll, writeFile } from "std/fs";
 
@@ -24,11 +25,12 @@ for (const wanted of [
 	"_setmode(_fileno(stdin), _O_BINARY);",
 	"_setmode(_fileno(stdout), _O_BINARY);",
 	"_setmode(_fileno(stderr), _O_BINARY);",
-	"AcquireSRWLockExclusive(",
-	"ReleaseSRWLockExclusive(",
+	"msLockedAcquire(",
+	"msLockedRelease(",
 ]) {
 	if (!c.includes(wanted)) throw new Error(`console module C lacks ${wanted}`);
 }
+if (c.includes("SRWLOCK")) throw new Error("the line lock is a module variable again, not a Locked gate");
 if (c.includes("msLineLockTake") || c.includes("msLineLockRelease")) {
 	throw new Error("the console module still calls the runtime C line lock");
 }
