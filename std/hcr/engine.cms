@@ -177,7 +177,7 @@ when (android) {
 
 @exportName("msHcrLaunch")
 function launch(dir: cstring | null, stem: cstring | null): void {
-	if (launched) fatal(`the engine was already launched from '${launchDir}'`);
+	if (launched) { fatal(`the engine was already launched from '${launchDir}'`); return; }
 	if (dir == null) { fatal("launch directory is missing"); return; }
 	if (stem == null) { fatal("launch stem is missing"); return; }
 	when (android) {
