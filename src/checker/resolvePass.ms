@@ -475,10 +475,16 @@ function warnOncePerLine(ctx: CheckerContext, msg: string, line: int32, col: int
 	addWarning(ctx, msg, line, col);
 }
 
+export function returnedSpan(t: Type | null): Type | null {
+	if (t != null && isMaybeType(t)) return returnedSpan(t.typeReturn);
+	return t != null && t.kind == TypeKind.Span ? t : null;
+}
+
 export function resolveReturnAnnotation(text: string, ctx: CheckerContext, line: int32, col: int32, operand: Node | null = null): Type {
 	const t = annotatedType(text, operand, ctx, line, col);
-	if (t.kind == TypeKind.Span) {
-		const elem = t.typeReturn != null ? typeDisplayName(t.typeReturn) : "T";
+	const span = returnedSpan(t);
+	if (span != null) {
+		const elem = span.typeReturn != null ? typeDisplayName(span.typeReturn) : "T";
 		addError(ctx, "cannot return Span<" + elem + ">: a Span borrows memory owned by its source; return the owning container (Vec<" + elem + "> or " + elem + "[]) instead", line, col);
 	} else {
 		refuseNestedView(ctx, "a return value", t, line, col);
