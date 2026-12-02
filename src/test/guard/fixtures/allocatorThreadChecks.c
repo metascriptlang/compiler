@@ -355,7 +355,7 @@ static void allocateThenRetire(void* arg) {
     for (int i = 0; i < CELLS; ++i) { cells[i] = msHeapAlloc(80); memset(cells[i], 0x33, 80); }
     retiredOwner = msHeapCurrent;
     msHeapThreadRelease();
-    CHECK(msHeapCurrent == NULL);
+    CHECK(msHeapCurrent == &msHeapUnattached);
 }
 
 static msHeapHandle* adoptedOwner;
@@ -553,7 +553,7 @@ static int resetNoRegionBefore, resetAttaches, resetBatched;
 static void freeAboveTheBump(void* arg) {
     int withRegion = (int)(intptr_t)arg;
     if (withRegion) msHeapFree(msHeapAlloc(16));
-    resetNoRegionBefore = msHeapCurrent == NULL;
+    resetNoRegionBefore = msHeapCurrent == &msHeapUnattached;
     int attached = __atomic_load_n(&attachCalls, __ATOMIC_RELAXED);
     freeExpectingRefusal(resetCells[5]);
     freeExpectingRefusal(resetCells[9]);
@@ -592,13 +592,13 @@ static void freesAboveTheBumpAfterAResetAreRefused(void) {
         CHECK(msHeapMarkOf((msHeapCell*)resetCells[5]) != msHeapHomeMark(chunk));
         unsigned before = refusals;
         refusedAtCall = 0;
-        resetHere = NULL;
+        resetHere = &msHeapUnattached;
         probeJoin(probeSpawn(freeAboveTheBump, (void*)(intptr_t)withRegion));
         CHECK(resetNoRegionBefore == !withRegion);
         CHECK(refusedAtCall == 2 && refusals == before + 2);
         CHECK(memcmp(homeBytes, resetCells[9], RESET_CELL) == 0);
         CHECK(memcmp(otherBytes, resetCells[5], RESET_CELL) == 0);
-        CHECK(resetHere != NULL && resetHere != msHeapCurrent && !resetBatched);
+        CHECK(resetHere != &msHeapUnattached && resetHere != msHeapCurrent && !resetBatched);
         CHECK(resetAttaches == !withRegion);
         CHECK(msHeapRetired == resetHere);
         CHECK(chunk->acc == RESET_CELL && chunk->free == MS_HEAP_SMALL_ROOM - RESET_CELL);
@@ -832,7 +832,7 @@ static void freeCollidingOwners(void* arg) {
 }
 
 static void freeCollidingOwnersWithoutARegion(void* arg) {
-    CHECK(msHeapCurrent == NULL);
+    CHECK(msHeapCurrent == &msHeapUnattached);
     freeCollidingOwners(arg);
     msHeapThreadFlush();
     msHeapThreadRelease();
@@ -891,12 +891,12 @@ static msHeapHandle* firstFreeOwner;
 
 static void freeFirstWithoutRegion(void* arg) {
     (void)arg;
-    firstFreeNoRegionBefore = msHeapCurrent == NULL;
+    firstFreeNoRegionBefore = msHeapCurrent == &msHeapUnattached;
     int attached = __atomic_load_n(&attachCalls, __ATOMIC_RELAXED);
     msHeapFree(firstFreeBlock);
     firstFreeHere = msHeapCurrent;
     firstFreeAttaches = __atomic_load_n(&attachCalls, __ATOMIC_RELAXED) - attached;
-    if (firstFreeHere) {
+    if (firstFreeHere != &msHeapUnattached) {
         msHeapBatch* open = firstFreeHere->open[msHeapOpenSlot(firstFreeOwner)];
         msHeapBatch* posted = __atomic_load_n(&firstFreeOwner->inbox, __ATOMIC_ACQUIRE);
         firstFreeInOwnBatch = open ? open->owner == firstFreeOwner && open->count == 1 && !posted
@@ -920,10 +920,10 @@ static void firstFreeAcquiresARegion(void) {
         firstFreeBlock = msHeapAlloc(sizes[s]);
         size_t before = a->occupied, charged = msHeapPage(firstFreeBlock)->size;
         refusedAtCall = 0;
-        firstFreeHere = NULL;
+        firstFreeHere = &msHeapUnattached;
         probeJoin(probeSpawn(freeFirstWithoutRegion, NULL));
         CHECK(firstFreeNoRegionBefore);
-        CHECK(firstFreeHere != NULL && firstFreeHere != msHeapCurrent);
+        CHECK(firstFreeHere != &msHeapUnattached && firstFreeHere != msHeapCurrent);
         CHECK(firstFreeAttaches == 1);
         CHECK(firstFreeInOwnBatch);
         CHECK(firstFreeRefusals == 1);
@@ -1171,11 +1171,11 @@ static int firstTakeRegionAfter;
 
 static void takeFirstWithoutRegion(void* arg) {
     (void)arg;
-    firstTakeNoRegionBefore = msHeapCurrent == NULL;
+    firstTakeNoRegionBefore = msHeapCurrent == &msHeapUnattached;
     int attached = __atomic_load_n(&attachCalls, __ATOMIC_RELAXED);
     firstTakeBlock = msHeapAlloc(48);
     firstTakeAttaches = __atomic_load_n(&attachCalls, __ATOMIC_RELAXED) - attached;
-    firstTakeRegionAfter = msHeapCurrent != NULL;
+    firstTakeRegionAfter = msHeapCurrent != &msHeapUnattached;
     msHeapFree(firstTakeBlock);
     msHeapThreadRelease();
 }
@@ -1210,11 +1210,11 @@ static void ownerlessFreeFaulted(int sig) {
 static void freeOwnerlessWithoutRegion(void* arg) {
     (void)arg;
     msHeapSmall* chunk = (msHeapSmall*)msHeapPage(ownerlessBlock);
-    ownerlessNoRegionBefore = msHeapCurrent == NULL;
+    ownerlessNoRegionBefore = msHeapCurrent == &msHeapUnattached;
     msHeapFree(ownerlessBlock);
-    ownerlessRegionAfter = msHeapCurrent != NULL;
+    ownerlessRegionAfter = msHeapCurrent != &msHeapUnattached;
     ownerlessClaimed = msHeapMarkOf(ownerlessBlock) == msHeapSentMark(chunk);
-    if (msHeapCurrent) {
+    if (msHeapCurrent != &msHeapUnattached) {
         msHeapCurrent->open[msHeapOpenSlot(NULL)] = NULL;
         msHeapCurrent->heldBytes = 0;
     }
@@ -1310,6 +1310,26 @@ static void freeWithNoCellSizeIsRefusedOnTheFreeingThread(void) {
     msHeapFree(cell);
 }
 
+static void callEveryEntryWithoutARegion(void* arg) {
+    (void)arg;
+    msHeapFree(NULL);
+    msHeapThreadFlush();
+    msHeapReturnIdle();
+    msHeapReturnUnused();
+    CHECK(msHeapIdleWaitMs(5) == 5);
+    msHeapThreadRelease();
+    CHECK(msHeapCurrent == &msHeapUnattached);
+}
+
+static void theHandleOfThreadsWithoutARegionStaysEmpty(void) {
+    phase = "the handle of threads without a region stays empty";
+    msHeapHandle* retired = msHeapRetired;
+    probeJoin(probeSpawn(callEveryEntryWithoutARegion, NULL));
+    CHECK(msHeapRetired == retired && msHeapRetired != &msHeapUnattached);
+    const unsigned char* bytes = (const unsigned char*)&msHeapUnattached;
+    for (size_t i = 0; i < sizeof msHeapUnattached; ++i) CHECK(bytes[i] == 0);
+}
+
 int32_t msAllocatorThreadChecks(void) {
     firstTakeAcquiresARegion();
     freesAboveTheBumpAfterAResetAreRefused();
@@ -1336,5 +1356,7 @@ int32_t msAllocatorThreadChecks(void) {
     foreignThreadExit();
     collidingOwnersKeepTheirBlocks();
     msHeapThreadRelease();
+    CHECK(msHeapCurrent == &msHeapUnattached);
+    theHandleOfThreadsWithoutARegionStaysEmpty();
     return 0;
 }
