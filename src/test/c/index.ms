@@ -144,6 +144,7 @@ import "./threadLocalEmit";
 import "./exportedModuleLetEmit";
 import "./noInitLocalEmit";
 import "./exportedStructEmit";
+import "./rewrittenTypeKeys";
 import "./preludeComptime";
 import "./heldMemberPlaces";
 import "./atomicCopyRefused";
