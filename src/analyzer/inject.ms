@@ -466,8 +466,15 @@ function readsAnyOf(n: Node, writes: Symbol[]): boolean {
 	return found;
 }
 
+function isClosurePairOverBindings(n: Node): boolean {
+	let pair = n;
+	while (pair.kind == NodeKind.HiddenStdConv || pair.kind == NodeKind.HiddenSubConv) pair = (pair.data as HiddenStdConvData).convExpr;
+	if (pair.kind != NodeKind.ObjectLiteral || !pair.flags.has(NodeFlag.Closure)) return false;
+	return (pair.data as ObjectLiteralData).properties.every((p: Node): boolean => p != null && p.kind == NodeKind.Identifier);
+}
+
 function captureOperand(n: Node, captured: Node[], writes: Symbol[], dctx: DrcContext): Node {
-	if (n == null || isFunctionNode(n)) return n;
+	if (n == null || isFunctionNode(n) || isClosurePairOverBindings(n)) return n;
 	if (!hasEffect(n) && !readsAnyOf(n, writes)) return n;
 	if (n.kind == NodeKind.HiddenAddr) return captureAddressed(n, captured, writes, dctx);
 	const t = n.nodeType;
