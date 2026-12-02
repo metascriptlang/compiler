@@ -24,6 +24,7 @@ import "./modulePassEmit";
 import "./macroSandbox";
 import "./macroCacheStates";
 import "./killedCheckWarm";
+import "./alternatingTreesVerdict";
 import "./toycodec";
 import "./structuralPrefix";
 import "./drcLifecycle";
