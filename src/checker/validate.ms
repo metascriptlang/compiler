@@ -23,6 +23,7 @@
 import { Node, NodeKind, IdentifierData, FunctionDeclData, MethodDeclData, Type, TypeKind } from "../ast/node";
 import { forEachChild } from "../ast/visitor";
 import { CheckerContext, addError, addWarning, isGenericFn } from "./context";
+import { TypeVisitSet, typeVisitAdd } from "./types";
 
 // Public entry point. Walks top-level for Invariant #1 (existing behavior),
 // then runs a separate full-tree walk for Invariant #2 (GenericParam leak
@@ -92,7 +93,7 @@ function validateInvariant2Full(ctx: CheckerContext, node: Node, inTemplate: boo
 	// at the reference point. Mirrors src/test/checker3pass/invariant.ms.
 	const isClosureLiteral = node.kind == NodeKind.ArrowFunction || node.kind == NodeKind.FunctionExpr;
 	if (!nextInTemplate && isClosureLiteral && node.nodeType != null) {
-		const leak = findGenericParamInType(node.nodeType, "");
+		const leak = findGenericParamInType(node.nodeType, "", new TypeVisitSet());
 		if (leak.found) {
 			addWarning(ctx,
 				`GenericParam leakage: '${leak.name}' at ${leak.path} on node kind=${node.kind} (post-Pass-3 invariant violation — likely missing type substitution in checkCallExpr or related path)`,
@@ -115,8 +116,8 @@ interface LeakResult {
 // Returns first GenericParam encountered with its dot-path location for
 // diagnostics. See `Type Storage Schema` block in src/checker/types.ms for
 // field semantics.
-function findGenericParamInType(t: Type, path: string): LeakResult {
-	if (t == null) return { found: false, path: "", name: "" };
+function findGenericParamInType(t: Type, path: string, seen: TypeVisitSet): LeakResult {
+	if (t == null || !typeVisitAdd(seen, t)) return { found: false, path: "", name: "" };
 
 	if (t.kind == TypeKind.GenericParam) {
 		return { found: true, path: path == "" ? "<self>" : path, name: t.typeName };
@@ -131,12 +132,12 @@ function findGenericParamInType(t: Type, path: string): LeakResult {
 	}
 
 	if (t.typeReturn != null) {
-		const r = findGenericParamInType(t.typeReturn, path == "" ? "typeReturn" : path + ".typeReturn");
+		const r = findGenericParamInType(t.typeReturn, path == "" ? "typeReturn" : path + ".typeReturn", seen);
 		if (r.found) return r;
 	}
 
 	if (t.typeExtra != null) {
-		const r = findGenericParamInType(t.typeExtra, path == "" ? "typeExtra" : path + ".typeExtra");
+		const r = findGenericParamInType(t.typeExtra, path == "" ? "typeExtra" : path + ".typeExtra", seen);
 		if (r.found) return r;
 	}
 
@@ -144,7 +145,7 @@ function findGenericParamInType(t: Type, path: string): LeakResult {
 		for (let i = 0; i < t.typeChildren.length; i = i + 1) {
 			const child = t.typeChildren[i];
 			const childPath = (path == "" ? "typeChildren[" : path + ".typeChildren[") + i.toString() + "]";
-			const r = findGenericParamInType(child, childPath);
+			const r = findGenericParamInType(child, childPath, seen);
 			if (r.found) return r;
 		}
 	}
