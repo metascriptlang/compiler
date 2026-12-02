@@ -304,7 +304,7 @@ This proves the tested scalar-grammar/width boundary, not whole-artifact integri
 byte-preserving change from `1` to the valid boolean token `0` still restored **1** module and
 printed `false` on both C and JS, while cold printed `true`; JS emission also differed from cold.
 The focused framing check now rejects that mutation on both backends. See `publishRows` and
-`checkedRowPayload` in `src/checker/stdUnit.ms`, used by both disk loaders before object decoding;
+`checkedRowPayload` in `src/utils/stampDirs.ms`, used by both disk loaders before object decoding;
 the serialized row/identity/ownership guards are unchanged.
 
 The output-integrity algorithm follows Go 1.22.2, commit
@@ -361,6 +361,52 @@ green through a red dependency. Measurements, source fingerprints, tested scope 
 [TESTING.md, Checked-dependency segment pins](TESTING.md#edit-loop-check-costs).
 No default-on, concurrent-writer, whole-corpus or controlled speed claim follows from these pins.
 
+## Payload seals
+
+A store entry is checked against a digest of its payload before it is used, so a payload that
+changed after it was published (a flipped byte, a truncation, a file another writer replaced)
+with its framing intact is a miss, never a hit. Text records are published through
+`publishRows` and read through `checkedRowPayload` (`src/utils/stampDirs.ms`): the record ends
+with `\nH\t<sha256 of the rest>`, and a record whose digest does not match is refused before it
+is parsed. A binary payload is bound by the content digest (`hashFileContent`, a 64-bit content
+hash and the byte length) recorded beside it, the digest the local `.cfp`/`.fp` records already
+use.
+
+| Store | Seal | A damaged payload | Pin |
+|---|---|---|---|
+| Std unit `.su`, segments `.seg`, lowered units | `publishRows` | counted miss on the `stdUnit:` / `segments:` line; units `load` refuses by name | `handoff/artifactIntegrity.ms`, `c/unitIntegrity.ms` |
+| Global object store `store/<key>/<stem>.m` + `.o` | `.m` sealed by `publishRows` and carries `o<TAB><digest>` of the `.o`; the copy restored into the local cache is hashed before it is renamed in, and that digest becomes its `.cfp`/`.fp` record | counted miss `store manifest does not match its seal` or `stored object does not match its digest` on the `objectCache:` line; the recompiled object is published over it | `c/storeSeal.ms` (flip, truncate) |
+| Linked image `build/o/<digest>/image` | the directory is named by the digest of the stored image; restore hashes the image first | linked again; the damaged directory is removed so the next link publishes a good one | `c/storeSeal.ms` (Linux) |
+| Header modules and import records `headers/<stamp>/<key>.hi` | `publishRows` | a header module is translated again; an import record is a `corrupt` miss on the `graphLoad:` line; both are rewritten | `c/storeSeal.ms`, `compiler/cache.ms` "header cache: an output changed …" |
+| Prelude pack `prelude/MSPK15/<key>.pk` | `publishRows`, checked after the stamp line matches | `preludePack: hit=0`, checked from source and written again | `c/storeSeal.ms`, `checker/preludePack.ms` "a pack whose rows changed …" |
+| Build-graph step outputs `build/o/<digest>/` | none yet: the directory is named by the tree hash of its output, but a hit does not hash it again | a hit | none |
+| Local object cache `.o` + `.cfp`/`.fp` | size and mtime, else the content digest (`objectHolds`) | counted miss `object content changed since it was compiled` | `c/objectIntegrity.ms` |
+
+The reference model differs by store. A mainstream build cache recomputes SHA-256 of a cached
+blob on read and turns a mismatch into a miss (Go, see §Module segments); Zig's `Cache.zig`
+(`16d31ceed5`, lines 575-587, `setStatChanged`) trusts a recorded file by size, inode and mtime
+and hashes it again only when they moved, and trusts its `o/<digest>` outputs; rustc
+(`1e166996026`, `rustc_incremental/src/persist/file_format.rs` 134-160 and `load.rs` 64-78)
+checks a magic, a format version and the compiler version, then only that each work product
+file exists. The seals above go further than Zig and rustc on purpose: an entry here is shared
+across worktrees, jobs and compilers through one global root, so a damaged payload must cost a
+miss, not a wrong program.
+
+Cost on a hit, measured on rtx Linux 2026-12-02 (load 10 to 23), the base `5e6a532c8b4` against
+it with the seals, both built `--danger --lto=off` by one builder in one job, 7 interleaved rounds,
+medians (`--time` fields):
+
+| Flow | Without seals | With seals |
+|---|---|---|
+| `@comptime` program `msc check`, prelude pack `load=` | 49.9 ms | 71.1 ms |
+| the same, whole check | 358 ms | 390 ms |
+| hello, `graphLoad: preludeMods=` (154 import records) | 6.8 ms | 8.8 ms |
+| hello, fresh local cache restoring every object, phase C | 104 ms | 95 ms (noise) |
+| hello, linked image restored | 2339 ms | 2326 ms (noise) |
+
+The pack's cost is the SHA-256 of its payload (8.2 MB on this Mac) in `std/crypto/sha256`, which reads one byte at a
+time; the std unit, segments and units pay the same digest.
+
 ## Controls
 
 Each root is chosen by the first source that names it; a relative path resolves against the
@@ -398,8 +444,9 @@ age sweep; the key hashes the source, the backend and every parse define, and th
 through the shard). `src/module/loader.ms` `loadSourceModule` replays a record through the same
 `processImport` a parse feeds, so resolution, load order and cycles come from the disk as it is, and
 a hit lexes and parses nothing and leaves `program` null. Anything else is a counted miss named on
-the `graphLoad: imports=<hits>/<misses> <reason>x<n>` line of `--time` (`no record`, `corrupt`,
-`off`, `not stored: parse errors | dynamic import | unrecordable text`). `MSC_NO_HEADER_CACHE=1`
+the `graphLoad: imports=<hits>/<misses> <reason>x<n>` line of `--time` (`no record`, `corrupt`
+for a record whose seal or rows do not hold, `off`, `not stored: parse errors | dynamic import |
+unrecordable text`). `MSC_NO_HEADER_CACHE=1`
 turns the records off with the header cache. Only the closure `loadPreludeModules` loads uses them;
 the entry tree is parsed as before. This replaced a whole-closure `prelude/<format>/<key>.deps` seed,
 which needed the std tree stamp (118 ms on a hello world, 318 ms on the compiler, cold) as its key.
