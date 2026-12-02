@@ -88,6 +88,7 @@ let _opWriting = _opShared;
 let _opView: OpTable[] = [];
 let _opRanked: string[] = [];
 let _opRank: HashMap<string, int32> = new HashMap<string, int32>();
+let _opRankTexts: HashMap<string, string> = new HashMap<string, string>();
 let _opMerged: HashMap<string, Symbol> | null = null;
 let _reusedOps: HashMap<string, Symbol> = new HashMap<string, Symbol>();
 let _opNameKey: HashMap<string, string> = new HashMap<string, string>();
@@ -203,6 +204,7 @@ export function resetHookSyms(): void {
 	_opView = [];
 	_opRanked = [];
 	_opRank = new HashMap<string, int32>();
+	_opRankTexts = new HashMap<string, string>();
 	_opMerged = null;
 	_reusedOps = new HashMap<string, Symbol>();
 	_opNameKey = new HashMap<string, string>();
@@ -214,11 +216,13 @@ export function resetHookSyms(): void {
 export function rankOpModules(paths: Readonly<string[]>, images: Readonly<string[]>): void {
 	_opRanked = [];
 	_opRank = new HashMap<string, int32>();
+	_opRankTexts = new HashMap<string, string>();
 	if (_emitEverywhere) {
 		for (const image of [false, true]) {
 			for (const path of paths) {
 				if (images.includes(path) != image) continue;
 				_opRank.set(path, _opRanked.length as int32);
+				_opRankTexts.set(path, image ? "1" : "0");
 				_opRanked.push(path);
 			}
 		}
@@ -232,9 +236,30 @@ export function rankOpModules(paths: Readonly<string[]>, images: Readonly<string
 	for (const entry of keyed) {
 		const path = entry.substring(entry.indexOf("\t") + 1);
 		_opRank.set(path, _opRanked.length as int32);
+		_opRankTexts.set(path, entry);
 		_opRanked.push(path);
 	}
 	_opMerged = null;
+}
+
+export function opRankText(modulePath: string): string {
+	const text = _opRankTexts.get(modulePath);
+	if (text == null || !_opRank.has(modulePath)) throw new Error(`internal: module ${modulePath} lifts operations but was never ranked for their ownership`);
+	return text;
+}
+
+export function opTableKeys(modulePath: string): KeyedOp[] {
+	const keys: KeyedOp[] = [];
+	const table = _opTables.get(modulePath);
+	if (table == null) return keys;
+	for (const [key, sym] of table.syms) keys.push({ key, sym, canon: table.keyOfSym.get(sym) == key, seeded: table.seededKeys.has(key) });
+	return keys;
+}
+
+export function opSharedKeys(): HashSet<string> {
+	const keys = new HashSet<string>();
+	for (const key of _opShared.syms.keys()) keys.add(key);
+	return keys;
 }
 
 function opRankOf(modulePath: string): int32 {

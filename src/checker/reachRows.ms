@@ -5,6 +5,9 @@
 //   D a top-level declaration   S a symbol marked    X a compile-time routine reached    G a generated hook used here
 //   I a type's TypeInfo demand  K a cell TypeInfo demand
 //   Rt Ri Rg Ry roots of the unit in statement order: test, init statement, global destroys, name walk
+//   H a key of the unit's own op table: seeded, rank text, the routine it holds (`#` when another module's routine replaced
+//     its own), generated, the routine's lowered key; equal rank texts rank by the unit's order
+// `O:<key>` stands for the routine the tables' merge keeps for a hook key, `=O:<key>\u001f<fallback>` for its home.
 import { isCHeaderPath } from "../module/loader";
 
 export class ReachSettled {
@@ -56,6 +59,16 @@ class Demand {
 	blocks: ReachBlock[] = [];
 }
 
+class HookAt {
+	seeded: boolean = false;
+	rank: string = "";
+	symKey: string = "";
+	lowered: string = "";
+	generated: boolean = false;
+	path: string = "";
+	order: int32 = 0;
+}
+
 class Import {
 	source: string = "";
 	names: string[] = [];
@@ -80,9 +93,43 @@ let _cells = new HashMap<string, Demand>();
 let _reached = new HashSet<string>();
 let _stack: string[] = [];
 let _immortalizes = false;
+let _hooks = new HashMap<string, HookAt>();
+let _hookOwners = new HashMap<string, string>();
 
 function keyOrEmpty(key: string): string {
 	return key == "-" ? "" : key;
+}
+
+function hookOf(key: string): HookAt {
+	const hook = _hooks.get(key);
+	if (hook == null) throw new Error(`internal: reach rows settle names the hook ${key} no unit's op table holds`);
+	if (hook.symKey == "#") {
+		const owned = _hookOwners.get(hook.lowered);
+		if (owned == null || owned == "") throw new Error(`internal: reach rows settle keeps ${hook.path}'s copy of the hook ${key}, whose routine '${hook.lowered}' ${owned == null ? "no" : "more than one"} module's op table holds as its own`);
+		hook.symKey = owned;
+	}
+	return hook;
+}
+
+function symOf(token: string): string {
+	return token.startsWith("O:") ? hookOf(token.substring(2)).symKey : token;
+}
+
+function homeOf(symKey: string, user: string): string {
+	const node = _nodes.get(symKey);
+	if (node == null) throw new Error(`internal: reach rows settle '${symKey}' has no node row`);
+	if (node.symModule != "") return node.symModule;
+	const decls = _declsOfSym.get(symKey) ?? [];
+	for (const id of decls) if (declOf(id).path == user) return user;
+	return decls.length > 0 ? declOf(decls[0]).path : "";
+}
+
+function pathOf(token: string): string {
+	if (!token.startsWith("=O:")) return token;
+	const at = token.indexOf("\u001f");
+	const fallback = token.substring(at + 1);
+	const home = homeOf(hookOf(token.substring(3, at)).symKey, fallback);
+	return home != "" ? home : fallback;
 }
 
 function markSym(key: string, user: string): void {
@@ -90,7 +137,9 @@ function markSym(key: string, user: string): void {
 	_visited.add(key);
 	const node = _nodes.get(key);
 	if (node == null) throw new Error(`internal: reach rows settle '${key}' has no node row`);
-	if (node.winner != "") markSym(node.winner, user);
+	if (node.winner.startsWith("O:")) {
+		if (_hooks.has(node.winner.substring(2))) markSym(hookOf(node.winner.substring(2)).symKey, user);
+	} else if (node.winner != "") markSym(node.winner, user);
 	if (node.immortal) _immortalizes = true;
 	_out.syms.add(key);
 	const home = node.symModule != "" ? node.symModule : user;
@@ -142,7 +191,7 @@ function execRange(unit: int32, from: int32, to: int32): void {
 		const f = rows[i].split("\t");
 		const n = parseInt(f[1]) as int32;
 		const kind = f[0];
-		if (kind == "S") markSym(f[2], f[3]);
+		if (kind == "S") markSym(symOf(f[2]), pathOf(f[3]));
 		else if (kind == "X") {
 			if (!_reached.has(f[2])) {
 				_reached.add(f[2]);
@@ -150,15 +199,26 @@ function execRange(unit: int32, from: int32, to: int32): void {
 				chain.push(f[3]);
 				_out.compileTimeReaches.push(chain.join(" -> "));
 			}
-		} else if (kind == "G") {
-			const users = _out.foreignOps.get(f[2]);
-			if (users == null) _out.foreignOps.set(f[2], [f[3]]);
-			else if (!users.includes(f[3])) users.push(f[3]);
-		} else if (kind == "I") settleObject(unit, i, f);
+		} else if (kind == "G") noteForeignOp(f[2], pathOf(f[3])); else if (kind == "I") settleObject(unit, i, f);
 		else if (kind == "K") settleCell(unit, i, f);
 		else throw new Error(`internal: reach rows settle meets the row '${kind}' where an event belongs`);
 		i += 1 + n;
 	}
+}
+
+function noteForeignOp(token: string, user: string): void {
+	const hook = token.startsWith("O:") ? hookOf(token.substring(2)) : null;
+	if (hook != null && !hook.generated) return;
+	const key = hook != null ? hook.symKey : token;
+	const home = homeOf(key, user);
+	if (home == "" || home == user) return;
+	const users = _out.foreignOps.get(key);
+	if (users == null) _out.foreignOps.set(key, [user]);
+	else if (!users.includes(user)) users.push(user);
+}
+
+function opOf(token: string): string {
+	return token == "-" ? "" : symOf(token);
 }
 
 function settleObject(unit: int32, at: int32, f: string[]): void {
@@ -171,14 +231,14 @@ function settleObject(unit: int32, at: int32, f: string[]): void {
 	execRange(unit, at + 1, at + 1 + baseLen);
 	const demand = new Demand();
 	demand.key = key;
-	demand.owner = f[3];
+	demand.owner = pathOf(f[3]);
 	demand.baseKey = keyOrEmpty(f[4]);
-	demand.destroy = keyOrEmpty(f[5]);
-	demand.trace = keyOrEmpty(f[6]);
-	demand.custody = keyOrEmpty(f[7]);
-	demand.finalize = keyOrEmpty(f[8]);
-	demand.release = keyOrEmpty(f[9]);
-	demand.reachOp = keyOrEmpty(f[10]);
+	demand.destroy = opOf(f[5]);
+	demand.trace = opOf(f[6]);
+	demand.custody = opOf(f[7]);
+	demand.finalize = opOf(f[8]);
+	demand.release = opOf(f[9]);
+	demand.reachOp = opOf(f[10]);
 	const block = new ReachBlock();
 	block.unit = unit;
 	block.from = at + 1 + baseLen + opsLen;
@@ -200,10 +260,10 @@ function settleCell(unit: int32, at: int32, f: string[]): void {
 		_typeInfoKeys.add(key);
 		demand = new Demand();
 		demand.key = key;
-		demand.destroy = keyOrEmpty(f[5]);
-		demand.trace = keyOrEmpty(f[6]);
-		demand.custody = keyOrEmpty(f[7]);
-		demand.reachOp = keyOrEmpty(f[9]);
+		demand.destroy = opOf(f[5]);
+		demand.trace = opOf(f[6]);
+		demand.custody = opOf(f[7]);
+		demand.reachOp = opOf(f[9]);
 		_demands.push(demand);
 		_cells.set(key, demand);
 	}
@@ -298,6 +358,28 @@ function markImportedModulesAlive(): void {
 	}
 }
 
+function noteHook(f: string[], path: string, order: int32): void {
+	const hook = new HookAt();
+	hook.seeded = f[3] == "1";
+	hook.rank = f[4];
+	hook.symKey = f[5];
+	hook.generated = f[6] == "1";
+	hook.lowered = f[7];
+	hook.path = path;
+	hook.order = order;
+	if (hook.generated && hook.symKey != "#") {
+		const held = _hookOwners.get(hook.lowered);
+		_hookOwners.set(hook.lowered, held != null && held != hook.symKey ? "" : hook.symKey);
+	}
+	const held = _hooks.get(f[2]);
+	if (held != null) {
+		if (held.order == hook.order) throw new Error(`internal: reach rows settle the hook ${f[2]} twice for ${path}`);
+		const first = held.rank != hook.rank ? held.rank < hook.rank : held.order < hook.order;
+		if (held.seeded != hook.seeded ? held.seeded : first) return;
+	}
+	_hooks.set(f[2], hook);
+}
+
 function demandEntry(d: Demand): string {
 	return `t\t${d.key}\t${d.owner}\t${d.destroy}\t${d.trace}\t${d.baseKey}\t${d.custody}\t${d.finalize}\t${d.release}\t${d.reach}`;
 }
@@ -320,7 +402,11 @@ export function settleReachRows(rows: string[][], paths: string[], entryPath: st
 	_reached = new HashSet<string>();
 	_stack = [];
 	_immortalizes = false;
+	_hooks = new HashMap<string, HookAt>();
+	_hookOwners = new HashMap<string, string>();
 	const unitDecls: string[][] = [];
+	const order = new HashMap<string, int32>();
+	for (let unit: int32 = 0; unit < rows.length; unit += 1) if (!order.has(paths[unit])) order.set(paths[unit], unit);
 	for (let unit: int32 = 0; unit < rows.length; unit += 1) {
 		const ids: string[] = [];
 		unitDecls.push(ids);
@@ -354,7 +440,8 @@ export function settleReachRows(rows: string[][], paths: string[], entryPath: st
 				const named = _declsOfName.get(`${decl.path}:${decl.name}`);
 				if (named == null) _declsOfName.set(`${decl.path}:${decl.name}`, [f[2]]);
 				else named.push(f[2]);
-			} else if (f[0] == "P") {
+			} else if (f[0] == "H") noteHook(f, paths[unit], order.get(paths[unit])!);
+			else if (f[0] == "P") {
 				const imp = new Import();
 				imp.source = f[2];
 				imp.names = f[3] == "" ? [] : f[3].split("\u001f");
@@ -398,7 +485,7 @@ export function settleReachRows(rows: string[][], paths: string[], entryPath: st
 				pending.push(block);
 				pendingPaths.push(paths[unit]);
 				pendingDone.push(false);
-			} else if (kind == "S") markSym(f[2], f[3]);
+			} else if (kind == "S") markSym(symOf(f[2]), pathOf(f[3]));
 			else if (kind == "Ry") walkNamed(paths[unit], f[2]);
 			i += 1 + n;
 		}

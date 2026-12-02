@@ -13,7 +13,7 @@ import { isBuiltinDirective } from "./decoratorHelpers";
 import { AliveSet, CTypeInfoDemand, TypeInfoKind, createAliveSet, aliveSetAddSym, aliveSetHasSym, aliveSetAddModule, aliveSetHasDecl, aliveSetHasModule, aliveSetModuleCount } from "../codegen/c/context";
 import { ModuleGraph, findModule, createModuleGraph, createModule, addModule, createImportEntry } from "../module/graph";
 import { isCHeaderPath } from "../module/loader";
-import { opMergeWinner, refArrayCellKey, refArrayCellOp, getOpByKey, typeInfoSubject, objectTypeInfoKey, arcCellKey, promiseAllShape, PromiseAllShape, valueCustodyOp } from "../codegen/c/types";
+import { opMergeWinner, refArrayCellKey, refArrayCellOp, getOpByKey, opKey, opKeyOfTypeKey, opKeyOfSym, opByKey, opRankText, opTableKeys, opSharedKeys, emitEverywhere, KeyedOp, typeInfoSubject, objectTypeInfoKey, arcCellKey, promiseAllShape, PromiseAllShape, valueCustodyOp } from "../codegen/c/types";
 import { hasFlag, SymbolFlag, makeSymbol } from "./symbol";
 import { hasGenericParams, isIntegerType, isFloatType, isMaybeType, arrayElementNeedsCleanup, unwrapPointerLikeForVariant, unwrapRefNullUnion, awaitedType, createArray, createRef, peelTransparentInstance, classParentOf, runtimeClassSym, storesNothing, fieldTypeView, peelToStructOrUnion, isReadonlyView, declaredFieldType } from "./types";
 import { SymbolKind, Symbol, Type, CallingConvention, AttachedOp } from "../ast/node";
@@ -147,7 +147,8 @@ function walkBody(dispatchRegistry: DispatchRegistry, node: Node, modulePath: st
 			markPromiseAllResult(dispatchRegistry, node.nodeType, modulePath);
 		} else if (magic == BuiltinKind.OrcDisownValue && cd.arguments.length > 0) {
 			const custody = valueCustodyOp(cd.arguments[0].nodeType);
-			if (custody != null) markReferenced(dispatchRegistry, custody, modulePath);
+			if (custody != null && _rowsOn) rowMergedReferenced(dispatchRegistry, custody, mergedKeyOf(custody), modulePath);
+			else if (custody != null) markReferenced(dispatchRegistry, custody, modulePath);
 		}
 		walkBody(dispatchRegistry, cd.callee, modulePath);
 		for (const arg of cd.arguments) {
@@ -319,19 +320,22 @@ function markUnionHookEdges(dispatchRegistry: DispatchRegistry, t: Type): void {
 		if (vt == null) continue;
 		let vbase = vt;
 		if ((vt.kind == TypeKind.Ref || vt.kind == TypeKind.Ptr) && vt.typeReturn != null) vbase = vt.typeReturn;
-		markOpEdge(dispatchRegistry, getOpByKey(vbase, AttachedOp.AttachedAsgn));
-		markOpEdge(dispatchRegistry, getOpByKey(vbase, AttachedOp.AttachedDestructor));
-		markOpEdge(dispatchRegistry, getOpByKey(vbase, AttachedOp.AttachedTrace));
+		markOpEdge(dispatchRegistry, vbase, AttachedOp.AttachedAsgn);
+		markOpEdge(dispatchRegistry, vbase, AttachedOp.AttachedDestructor);
+		markOpEdge(dispatchRegistry, vbase, AttachedOp.AttachedTrace);
 	}
 	if (t.typeName.length > 0) {
-		markOpEdge(dispatchRegistry, getOpByKey(t, AttachedOp.AttachedAsgn));
-		markOpEdge(dispatchRegistry, getOpByKey(t, AttachedOp.AttachedSink));
-		markOpEdge(dispatchRegistry, getOpByKey(t, AttachedOp.AttachedWasMoved));
+		markOpEdge(dispatchRegistry, t, AttachedOp.AttachedAsgn);
+		markOpEdge(dispatchRegistry, t, AttachedOp.AttachedSink);
+		markOpEdge(dispatchRegistry, t, AttachedOp.AttachedWasMoved);
 	}
 }
 
-function markOpEdge(dispatchRegistry: DispatchRegistry, op: Symbol | null): void {
-	if (op != null) markSymAndWalk(dispatchRegistry, op, "");
+function markOpEdge(dispatchRegistry: DispatchRegistry, t: Type, op: AttachedOp): void {
+	const sym = getOpByKey(t, op);
+	if (sym == null) return;
+	if (_rowsOn) rowMergedSym(dispatchRegistry, sym, opKey(t, op), "");
+	else markSymAndWalk(dispatchRegistry, sym, "");
 }
 
 function markRematerializedMemberTypeInfo(dispatchRegistry: DispatchRegistry, conv: Type | null, modulePath: string): void {
@@ -734,6 +738,8 @@ let _nodeDone = new HashSet<Symbol>();
 let _rowKeys = new HashMap<Symbol, string>();
 let _rootFunctions = new HashSet<Symbol>();
 let _rowRank = new HashMap<Symbol, int32>();
+let _sharedOpKeys = new HashSet<string>();
+let _rowPath = "";
 
 function rowHome(sym: Symbol): string {
 	const di = _symDeclHead.get(sym) ?? -1;
@@ -761,10 +767,6 @@ function rowRanks(): void {
 		counts.set(slot, n + 1);
 		_rowRank.set(sym, n);
 	}
-}
-
-function rowKeyOrNone(sym: Symbol | null): string {
-	return sym == null ? "-" : rowKeyOf(sym);
 }
 
 function rowDeclId(di: int32): string {
@@ -800,7 +802,9 @@ function rowNode(dispatchRegistry: DispatchRegistry, sym: Symbol): void {
 	if (_nodeDone.has(sym)) return;
 	_nodeDone.add(sym);
 	const winner = opMergeWinner(sym);
-	if (winner != sym) rowNode(dispatchRegistry, winner);
+	const anyKey = emitEverywhere() ? opKeyOfSym(sym) : null;
+	const byKey = anyKey != null && !_sharedOpKeys.has(anyKey);
+	if (!byKey && winner != sym) rowNode(dispatchRegistry, winner);
 	let copies = "-";
 	if ((_symDeclHead.get(sym) ?? -1) < 0 && sym.instantiatedFrom != null) {
 		const checked = instanceArgsOf(sym);
@@ -816,11 +820,22 @@ function rowNode(dispatchRegistry: DispatchRegistry, sym: Symbol): void {
 	markDispatchOverrides(dispatchRegistry, dispatchEntryFor(dispatchRegistry, sym));
 	const pre = rowClose();
 	const immortal = sym.name == "msImmortalize" || sym.name == "msImmortalEnd" || sym.name == "msImmortalizeClosure";
-	_nodeRows.push(`N\t${pre.length}\t${rowKeyOf(sym)}\t${winner != sym ? rowKeyOf(winner) : "-"}\t${immortal ? 1 : 0}\t${sym.modulePath}\t${copies}`);
+	_nodeRows.push(`N\t${pre.length}\t${rowKeyOf(sym)}\t${byKey ? `O:${anyKey}` : winner != sym ? rowKeyOf(winner) : "-"}\t${immortal ? 1 : 0}\t${sym.modulePath}\t${copies}`);
 	for (const row of pre) _nodeRows.push(row);
 }
 
+function reboundHookKey(sym: Symbol): string | null {
+	if (!emitEverywhere() || !hasFlag(sym, SymbolFlag.GeneratedOp) || rowHome(sym) == _rowPath) return null;
+	const key = opKeyOfSym(sym);
+	return key == null || _sharedOpKeys.has(key) ? null : mergedKeyOf(sym);
+}
+
 function rowSym(dispatchRegistry: DispatchRegistry, sym: Symbol, user: string): void {
+	const rebound = reboundHookKey(sym);
+	if (rebound != null) {
+		rowPush(`S\t0\tO:${rebound}\t${user}`);
+		return;
+	}
 	rowNode(dispatchRegistry, sym);
 	rowPush(`S\t0\t${rowKeyOf(sym)}\t${user}`);
 }
@@ -828,6 +843,11 @@ function rowSym(dispatchRegistry: DispatchRegistry, sym: Symbol, user: string): 
 function rowReferenced(dispatchRegistry: DispatchRegistry, sym: Symbol, user: string): void {
 	if (isCompileTimeExtern(sym)) {
 		rowPush(`X\t0\t${rowKeyOf(sym)}\t${sym.name}`);
+		return;
+	}
+	const rebound = reboundHookKey(sym);
+	if (rebound != null) {
+		rowMergedReferenced(dispatchRegistry, sym, rebound, user);
 		return;
 	}
 	if (hasFlag(sym, SymbolFlag.GeneratedOp)) {
@@ -838,9 +858,43 @@ function rowReferenced(dispatchRegistry: DispatchRegistry, sym: Symbol, user: st
 	for (const overload of sym.overloads) rowSym(dispatchRegistry, overload, user);
 }
 
-function rowReferencedAll(dispatchRegistry: DispatchRegistry, ops: (Symbol | null)[], user: string): string[] {
+function rowOpToken(sym: Symbol | null, key: string): string {
+	if (sym == null) return "-";
+	return _sharedOpKeys.has(key) ? rowKeyOf(sym) : `O:${key}`;
+}
+
+function rowOpOwner(sym: Symbol | null, key: string, fallback: string): string {
+	if (sym == null) return fallback;
+	return _sharedOpKeys.has(key) ? opOwner(sym, fallback) : `=O:${key}\u001f${fallback}`;
+}
+
+function mergedKeyOf(sym: Symbol): string {
+	const key = opKeyOfSym(sym);
+	if (key == null || opByKey(key) != sym) throw new Error(`internal: reach rows meet '${sym.name}' through the merged op tables, yet it is not the routine the merge keeps for its key ${key ?? "-"}`);
+	return key;
+}
+
+function rowMergedSym(dispatchRegistry: DispatchRegistry, sym: Symbol, key: string, user: string): void {
+	if (_sharedOpKeys.has(key)) rowSym(dispatchRegistry, sym, user);
+	else rowPush(`S\t0\tO:${key}\t${user}`);
+}
+
+function rowMergedReferenced(dispatchRegistry: DispatchRegistry, sym: Symbol, key: string, user: string): void {
+	if (_sharedOpKeys.has(key)) {
+		rowReferenced(dispatchRegistry, sym, user);
+		return;
+	}
+	if (isCompileTimeExtern(sym) || sym.overloads.length > 0) throw new Error(`internal: reach rows name the hook ${key} by its key, yet '${sym.name}' is a compile-time or overloaded routine`);
+	rowPush(`G\t0\tO:${key}\t${user}`);
+	rowPush(`S\t0\tO:${key}\t${user}`);
+}
+
+function rowMergedAll(dispatchRegistry: DispatchRegistry, ops: (Symbol | null)[], keys: string[], user: string): string[] {
 	rowOpen();
-	for (const op of ops) if (op != null) rowReferenced(dispatchRegistry, op, user);
+	for (let i = 0; i < ops.length; i += 1) {
+		const op = ops[i];
+		if (op != null) rowMergedReferenced(dispatchRegistry, op, keys[i], user);
+	}
 	return rowClose();
 }
 
@@ -851,13 +905,12 @@ function rowObject(dispatchRegistry: DispatchRegistry, type: Type | null, module
 	const key = objectTypeInfoKey(subject);
 	if (_rowSeen.has(`I:${key}`)) return;
 	_rowSeen.add(`I:${key}`);
-	const destroy = getOpByKey(subject, AttachedOp.AttachedDestructor);
-	const trace = getOpByKey(subject, AttachedOp.AttachedTrace);
-	const custody = getOpByKey(subject, AttachedOp.AttachedCustody);
-	const finalize = getOpByKey(subject, AttachedOp.AttachedFinalize);
-	const release = getOpByKey(subject, AttachedOp.AttachedRelease);
+	const kinds = [AttachedOp.AttachedDestructor, AttachedOp.AttachedTrace, AttachedOp.AttachedCustody, AttachedOp.AttachedFinalize, AttachedOp.AttachedRelease];
+	const keys = kinds.map((op: AttachedOp): string => opKey(subject, op));
+	const ops = kinds.map((op: AttachedOp): Symbol | null => getOpByKey(subject, op));
+	const reachKey = opKey(subject, AttachedOp.AttachedReach);
 	const reach = getOpByKey(subject, AttachedOp.AttachedReach);
-	const owner = subject.sym != null && subject.sym.modulePath != "" ? subject.sym.modulePath : opOwner(destroy, modulePath);
+	const owner = subject.sym != null && subject.sym.modulePath != "" ? subject.sym.modulePath : rowOpOwner(ops[0], keys[0], modulePath);
 	let baseKey = "-";
 	rowOpen();
 	const base = classBaseOf(subject);
@@ -866,31 +919,34 @@ function rowObject(dispatchRegistry: DispatchRegistry, type: Type | null, module
 		baseKey = objectTypeInfoKey(typeInfoSubject(base)!);
 	}
 	const baseRows = rowClose();
-	const opRows = rowReferencedAll(dispatchRegistry, [destroy, trace, custody, finalize, release], owner);
-	const reachRows = rowReferencedAll(dispatchRegistry, [reach], owner != "" ? owner : reach != null ? reach.modulePath : "");
-	_rowSink.push(`I\t${baseRows.length + opRows.length + reachRows.length}\t${key}\t${owner}\t${baseKey}\t${rowKeyOrNone(destroy)}\t${rowKeyOrNone(trace)}\t${rowKeyOrNone(custody)}\t${rowKeyOrNone(finalize)}\t${rowKeyOrNone(release)}\t${rowKeyOrNone(reach)}\t${baseRows.length}\t${opRows.length}`);
+	const opRows = rowMergedAll(dispatchRegistry, ops, keys, owner);
+	const reachRows = rowMergedAll(dispatchRegistry, [reach], [reachKey], owner != "" ? owner : reach != null ? reach.modulePath : "");
+	const tokens = ops.map((op: Symbol | null, i: number): string => rowOpToken(op, keys[i]));
+	_rowSink.push(`I\t${baseRows.length + opRows.length + reachRows.length}\t${key}\t${owner}\t${baseKey}\t${tokens.join("\t")}\t${rowOpToken(reach, reachKey)}\t${baseRows.length}\t${opRows.length}`);
 	rowAppend([baseRows, opRows, reachRows]);
 }
 
-function rowCell(dispatchRegistry: DispatchRegistry, key: string, kind: int32, user: string, destroy: Symbol | null, trace: Symbol | null, custody: Symbol | null, reach: Symbol | null): void {
+function rowCell(dispatchRegistry: DispatchRegistry, key: string, kind: int32, user: string, ops: (Symbol | null)[], keys: string[]): void {
 	if (_rowSeen.has(`K:${key}`)) return;
 	_rowSeen.add(`K:${key}`);
-	const opRows = rowReferencedAll(dispatchRegistry, [destroy, trace, custody], user);
-	const reachRows = rowReferencedAll(dispatchRegistry, [reach], user);
-	_rowSink.push(`K\t${opRows.length + reachRows.length}\t${key}\t${kind}\t${user}\t${rowKeyOrNone(destroy)}\t${rowKeyOrNone(trace)}\t${rowKeyOrNone(custody)}\t${opRows.length}\t${rowKeyOrNone(reach)}`);
+	const opRows = rowMergedAll(dispatchRegistry, ops.slice(0, 3), keys.slice(0, 3), user);
+	const reachRows = rowMergedAll(dispatchRegistry, [ops[3]], [keys[3]], user);
+	const tokens = ops.map((op: Symbol | null, i: number): string => rowOpToken(op, keys[i]));
+	_rowSink.push(`K\t${opRows.length + reachRows.length}\t${key}\t${kind}\t${user}\t${tokens[0]}\t${tokens[1]}\t${tokens[2]}\t${opRows.length}\t${tokens[3]}`);
 	rowAppend([opRows, reachRows]);
 }
 
 function rowRefArrayCell(dispatchRegistry: DispatchRegistry, arrT: Type, modulePath: string): void {
 	const key = refArrayCellKey(arrT);
-	const destroy = refArrayCellOp(arrT, AttachedOp.AttachedDestructor);
-	if (destroy == null) throw new Error(`internal: ref-array cell ${key} is boxed in ${modulePath} before its destroy op was lifted`);
-	rowCell(dispatchRegistry, key, 0, modulePath, destroy, refArrayCellOp(arrT, AttachedOp.AttachedTrace), refArrayCellOp(arrT, AttachedOp.AttachedCustody), refArrayCellOp(arrT, AttachedOp.AttachedReach));
+	const kinds = [AttachedOp.AttachedDestructor, AttachedOp.AttachedTrace, AttachedOp.AttachedCustody, AttachedOp.AttachedReach];
+	const ops = kinds.map((op: AttachedOp): Symbol | null => refArrayCellOp(arrT, op));
+	if (ops[0] == null) throw new Error(`internal: ref-array cell ${key} is boxed in ${modulePath} before its destroy op was lifted`);
+	rowCell(dispatchRegistry, key, 0, modulePath, ops, kinds.map((op: AttachedOp): string => opKeyOfTypeKey(key, op)));
 }
 
 function rowArcCell(dispatchRegistry: DispatchRegistry, pointee: Type, modulePath: string): void {
 	const destroy = arrayElementNeedsCleanup(pointee) ? getOpByKey(pointee, AttachedOp.AttachedDestructor) : null;
-	rowCell(dispatchRegistry, arcCellKey(pointee), 2, modulePath, destroy, null, null, null);
+	rowCell(dispatchRegistry, arcCellKey(pointee), 2, modulePath, [destroy, null, null, null], [opKey(pointee, AttachedOp.AttachedDestructor), "", "", ""]);
 }
 
 function rowBlock(head: string, rows: string[], out: string[]): void {
@@ -899,6 +955,7 @@ function rowBlock(head: string, rows: string[], out: string[]): void {
 }
 
 function rowUnit(dispatchRegistry: DispatchRegistry, graph: ModuleGraph, program: Node, path: string, first: boolean, entryPath: string, isTest: boolean): string[] {
+	_rowPath = path;
 	_nodeRows = [];
 	_nodeDone = new HashSet<Symbol>();
 	const imports: string[] = [];
@@ -908,6 +965,14 @@ function rowUnit(dispatchRegistry: DispatchRegistry, graph: ModuleGraph, program
 	if (first) {
 		const mod = findModule(graph, path);
 		if (mod != null) for (const imp of mod.imports) imports.push(`P\t0\t${imp.sourcePath}\t${imp.names.join("\u001f")}\t${imp.aliases.join("\u001f")}`);
+		const held = opTableKeys(path).filter((op: KeyedOp): boolean => !_sharedOpKeys.has(op.key));
+		held.sort((x: KeyedOp, y: KeyedOp): number => x.key < y.key ? -1 : x.key > y.key ? 1 : 0);
+		const rank = held.length > 0 ? opRankText(path).replaceAll("\t", "\u001f") : "";
+		for (const op of held) {
+			const rebound = reboundHookKey(op.sym) != null;
+			if (!rebound) rowNode(dispatchRegistry, op.sym);
+			imports.push(`H\t0\t${op.key}\t${op.seeded == true ? 1 : 0}\t${rank}\t${rebound ? "#" : rowKeyOf(op.sym)}\t${hasFlag(op.sym, SymbolFlag.GeneratedOp) ? 1 : 0}\t${lowerSymKeyOf(op.sym)}`);
+		}
 		for (let s = 0; s < stmts.length; s += 1) {
 			const decl = topDecl(stmts[s]);
 			if (decl == null) continue;
@@ -1011,6 +1076,7 @@ function rowUnits(graph: ModuleGraph, programs: Node[], paths: string[], entryPa
 
 function checkReachRows(graph: ModuleGraph, programs: Node[], paths: string[], entryPath: string, isTest: boolean): void {
 	_rowKeys = new HashMap<Symbol, string>();
+	_sharedOpKeys = opSharedKeys();
 	rowRanks();
 	const fExtract = flowStart();
 	const rows = rowUnits(graph, programs, paths, entryPath, isTest);
