@@ -4264,13 +4264,17 @@ function dispatch(vm: RaiserVM, code: Span<int64>, slots: Ptr<int64>, objects: S
 				const ia = ((word >> 8) & 65535) as int32;
 				const ib = ((word >> 24) & 65535) as int32;
 				const ic = ((word >> 40) & 65535) as int32;
-				copyBytes((slots as int64) + ((fb + ia) as int64) * 8, (slots as int64) + ((fb + ib) as int64) * 8, (ic as int64) * 8);
+				const d = fb + ia;
+				const s = fb + ib;
+				if (d <= s) { for (let k = 0; k < ic; k += 1) slots[d + k] = slots[s + k]; }
+				else { for (let k = ic - 1; k >= 0; k -= 1) slots[d + k] = slots[s + k]; }
 				break;
 			}
 			case RaiserOpcode.ZeroN: {
 				const ia = ((word >> 8) & 65535) as int32;
 				const ib = ((word >> 24) & 65535) as int32;
-				zeroRange((slots as int64) + ((fb + ia) as int64) * 8, (ib as int64) * 8);
+				const d = fb + ia;
+				for (let k = 0; k < ib; k += 1) slots[d + k] = 0;
 				break;
 			}
 			case RaiserOpcode.LoadFrame: {
@@ -4294,28 +4298,7 @@ function dispatch(vm: RaiserVM, code: Span<int64>, slots: Ptr<int64>, objects: S
 				break;
 			}
 			case RaiserOpcode.RetN: {
-				const ia = ((word >> 8) & 65535) as int32;
-				const ib = ((word >> 24) & 65535) as int32;
-				const depth = vm.callStack.depth;
-				if (depth > 0 && vm.safePoints.length == vm.callStack.items[depth - 1].spBase) {
-					const frame: Cursor<RaiserCallFrame> = vm.callStack.items[depth - 1];
-					const dest = frame.returnDest;
-					if ((dest & CROSS_RETURN) == 0 && dest != DISPOSE_DEST) {
-						copyBytes((slots as int64) + ((frame.base + (dest >> 3)) as int64) * 8, (slots as int64) + ((fb + ia) as int64) * 8, (ib as int64) * 8);
-						if (func.ownRefs.length != 0 && !leftWithoutShells(slots, fb as int64, func.ownRefs)) leaveFrame(vm, slots, fb as int64, func);
-						const caller: Cursor<RaiserFunction> = mod.functions[frame.funcIdx];
-						vm.callStack.depth = depth - 1;
-						fb = frame.base;
-						funcIdx = frame.funcIdx;
-						func = caller;
-						code = func.packed;
-						ip = frame.returnIp;
-					} else {
-						slow = true;
-					}
-				} else {
-					slow = true;
-				}
+				slow = true;
 				break;
 			}
 			case RaiserOpcode.LoadFieldRequired:
