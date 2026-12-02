@@ -125,10 +125,6 @@ function hFloats(h: TaText, nums: float64[]): TaText {
 // semantics is added, ensure it lives inside NodeData (not Node.typeExpr) OR
 // extend this function to hash the new channel.
 
-export function transAmHashNode(node: Node): number {
-	return taHashString(nodeText(node)) as number;
-}
-
 export function nodeText(node: Node | null): string {
 	return textOf(hashInto(createText(), node, true));
 }

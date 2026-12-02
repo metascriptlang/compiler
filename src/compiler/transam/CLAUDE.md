@@ -25,7 +25,7 @@ Demand-driven cache of compilation results with red-green invalidation and chang
 | `redGreen.ms` | `tryMarkGreen` (re-executes a failed dependency through its `TaRefresh`), `executeQueryWith` |
 | `fileInput.ms` | `TaFileInputStore`, `setFileText`, `getFileText`, `getFileChangedAt`, `getFileId`, `getFileDurability`, `setFileDurability`, `getLastChange` |
 | `moduleDeps.ms` | `TaModuleDepGraph`, `recordModuleImport`, `clearImportsFor`, `getTransitiveDependents`, `detectCycle` |
-| `hash.ms` | `taHashString`, `transAmHashNode`, `nodeText`, `surfaceText`, `TaText` |
+| `hash.ms` | `taHashString`, `nodeText`, `surfaceText`, `TaText` |
 | `digest.ms` | `ifaceDigest` (a check's exact interface text), `implDigest` |
 | `outputs.ms` | `TaOutputStore`, `outputChangedAt` |
 | `exportStore.ms` | `TaExportStore`: the exports a written module held (`keepPreviousExports`), a module's implementation `changedAt` (`recordImpl`) and the revision its exports were collected at (`markCollected`) |
