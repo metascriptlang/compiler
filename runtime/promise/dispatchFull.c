@@ -73,44 +73,6 @@ static inline void msRefuseActorOwnedOnChannel(void* fut, const char* what) {
 	(void)fut; (void)what;
 }
 
-/* ===== Ring Buffer Callback Deque (Standard reference pattern) ===== */
-
-static int msDequeLen(msCallbackDeque* d) {
-	if (d->cap == 0) return 0;
-	return (d->tail - d->head + d->cap) % d->cap;
-}
-
-static void msDequeGrow(msCallbackDeque* d) {
-	int oldCap = d->cap;
-	int newCap = oldCap == 0 ? 8 : oldCap * 2;
-	msClosure* newItems = (msClosure*)msMemAlloc(newCap * sizeof(msClosure));
-	/* Copy existing items in order */
-	int len = msDequeLen(d);
-	for (int i = 0; i < len; i++) {
-		newItems[i] = d->items[(d->head + i) % oldCap];
-	}
-	msMemFree(d->items);
-	d->items = newItems;
-	d->head = 0;
-	d->tail = len;
-	d->cap = newCap;
-}
-
-static void msDequePush(msCallbackDeque* d, msClosure cb) {
-	if (d->cap == 0 || msDequeLen(d) >= d->cap - 1) {
-		msDequeGrow(d);
-	}
-	d->items[d->tail] = cb;
-	d->tail = (d->tail + 1) % d->cap;
-}
-
-static msClosure msDequePop(msCallbackDeque* d) {
-	assert(msDequeLen(d) > 0 && "Deque is empty");
-	msClosure cb = d->items[d->head];
-	d->head = (d->head + 1) % d->cap;
-	return cb;
-}
-
 /* ===== Global dispatcher (Standard reference threadvar pattern) ===== */
 
 static MS_THREAD_LOCAL msDispatcher* gDispatcher = NULL;
@@ -224,12 +186,6 @@ static void msReleaseEnvOnLoop(void* env) {
 		MS_DESTROY_DISPATCH(__t, env);
 		msDestroyAndDispose(env);
 	}
-}
-
-/* callSoon dispatcher impl — registered as msCallSoonProc */
-static void msDispatcherCallSoon(msClosure cb) {
-	msDispatcher* d = msGetDispatcher();
-	msDequePush(&d->callbacks, cb);
 }
 
 /* ===== Platform-Specific Cross-Thread Signaling ===== */
@@ -1067,16 +1023,6 @@ int msNextTimerDelayMs(void) {
 	return msTimerDelayFrom(msThreadTimers(), msMonoTimeMs());
 }
 
-/* Standard reference processPendingCallbacks pattern
- * Drain ALL pending callbacks (enables eager resume of pre-resolved chains) */
-void msProcessCallbacks(msDispatcher* d, bool* didWork) {
-	while (msDequeLen(&d->callbacks) > 0) {
-		msClosure cb = msDequePop(&d->callbacks);
-		((void(*)(void*))cb.fn)(cb.env);
-		*didWork = true;
-	}
-}
-
 /* The one question every loop asks before it sleeps (a worker's condvar, an I/O engine poll, the
  * host's next delay): it drops the amortized actor wake, so a send after it wakes the sleeper. */
 bool msLoopHasReadyWork(void) {
@@ -1232,50 +1178,8 @@ static bool msRunOnceIn(int timeoutMs) {
 	return didWork;
 }
 
-/* Standard reference poll pattern */
-void msPoll(int timeoutMs) {
-	(void)msRunOnce(timeoutMs);
-}
-
-/* Dual-path wait: main thread runs event loop (msRunOnce), workers use condvar.
- * Uses the pool's TLS worker flag — set in msPoolWorkerLoop at thread entry. */
-static inline bool msIsWorkerWait(void) {
-	return msIsPoolWorker;
-}
-
-/* Active-wait timeout for msWaitFor/msWaitForReady.
- * Short timeout (5ms) bounds worst-case latency when pipe wakes miss the
- * selector (timing race between worker completion and kqueue poll start).
- * Cost: ~1 kqueue syscall per 5ms while waiting — negligible.
- * Production runtimes use similar bounds (Tokio ~50μs, Go ~10ms, Pony ~1ms). */
-#define MS_ACTIVE_WAIT_MS 5
-#define MS_LOOP_POLL_MS 500
-
-static inline int msMainWaitMs(void) {
-	return msPoolThreadPeek() > 0 ? MS_ACTIVE_WAIT_MS : MS_LOOP_POLL_MS;
-}
-
-static void msMarkReached(void* reached) { *(bool*)reached = true; }
-
-static void msResumeBehindQueuedCallbacks(void* fp) {
-	msDispatcher* d = msGetDispatcher();
-	if (msDequeLen(&d->callbacks) == 0) return;
-	bool reached = false;
-	msFutureAddCallback(fp, (msClosure){ .fn = (msClosureFn)msMarkReached, .env = &reached });
-	while (!reached) {
-		msClosure cb = msDequePop(&d->callbacks);
-		((void(*)(void*))cb.fn)(cb.env);
-	}
-}
-
-/* A spawn's task is submitted before its future is returned: once it is not queued,
- * it never will be. A future with edges gains tasks as its inputs and awaits run. */
-static inline bool msFutureHasEdge(msFutureBase* f) {
-	return atomic_load_explicit(&f->edge, memory_order_acquire) != NULL;
-}
-
 /* Read under the pool lock with every worker parked (msPoolQuiescentWith). */
-static bool msMainLoopIdle(void) {
+bool msMainLoopIdle(void) {
 	msDispatcher* d = msGetDispatcher();
 	if (msDequeLen(&d->callbacks) != 0 || msMainIoOps != 0 || atomic_load_explicit(&gWorkerIoOps, memory_order_relaxed) != 0) return false;
 	msTimerLock();
@@ -1284,98 +1188,6 @@ static bool msMainLoopIdle(void) {
 	if (timers) return false;
 	msActorPollFn actorIdle = atomic_load_explicit(&msActorIdleHook, memory_order_acquire);
 	return actorIdle == NULL || actorIdle();
-}
-
-/* A main-thread wait that found nothing left to run. With every worker parked only
- * this thread can wake one, so a last pass that does no work proves no posted
- * completion was missed between the snapshot and here. */
-bool msNothingCanSettle(void) {
-	return msPoolQuiescentWith(msMainLoopIdle) && !msRunOnce(0);
-}
-
-void msRunUntilNothingCanSettle(void) {
-	msGetDispatcher();
-	while (msRunOnce(msMainWaitMs()) || !msNothingCanSettle()) {}
-}
-
-static void msExitUnsettledAwait(void) {
-	fflush(stdout);
-	fputs("Warning: Detected unsettled await: no task, timer, message or I/O is left to settle it\n", stderr);
-	exit(13);
-}
-
-/* A blocked caller that owns the reply ends the lend where it resumes, as the drain does for
- * a caller that waits by callback. */
-static inline void msWaitEndsLend(msFutureBase* fut) {
-	if (fut->lent != NULL && !fut->actorOwned && fut->completionQueue == msLoopCompletionQueue()) msFutureReturnLent(fut);
-}
-
-void* msWaitFor(void* fp) {
-	msFutureBase* fut = (msFutureBase*)fp;
-	bool worker = msIsWorkerWait();
-	if (!worker) msGetDispatcher(); /* ensure event loop exists on main thread */
-	/* Re-increment ONLY if the decrement took — see msPoolBusyDec (pool.c). */
-	bool dec = worker && msPoolBusyDec();
-	bool spare = false;
-	bool queued = true;
-	while (!atomic_load_explicit(&fut->finished, memory_order_acquire)) {
-		if (queued && msPoolRunEdge(fp, true, true)) continue;
-		queued = msFutureHasEdge(fut);
-		if (msActorWaitRunsJobs(fp)) continue;
-		if (!worker) {
-			if (!spare) spare = msPoolCompensate(fp, "an await of a promise");
-			if (!msRunOnce(msMainWaitMs()) && msNothingCanSettle()) msExitUnsettledAwait();
-		} else if (!msWorkerLoopPump()) {
-			if (!spare) spare = msPoolCompensate(fp, "an await of a promise");
-			msWorkerWaitOnFuture(fp);
-		}
-	}
-	if (spare) msPoolCompensateEnd();
-	if (dec) msPoolBusyInc();  /* back to own work */
-	msWaitEndsLend(fut);
-	if (!worker) msResumeBehindQueuedCallbacks(fp);
-	return msFutureRead(fp);
-}
-
-void msWaitForReady(void* fp) {
-	msFutureBase* fut = (msFutureBase*)fp;
-	bool worker = msIsWorkerWait();
-	if (!worker) msGetDispatcher(); /* ensure event loop exists on main thread */
-	bool dec = worker && msPoolBusyDec();  /* see msWaitFor */
-	int spins = 0;
-	bool helped = false;
-	bool spare = false;
-	bool queued = true;
-	while (!atomic_load_explicit(&fut->finished, memory_order_acquire)) {
-		if (queued && msPoolRunEdge(fp, true, true)) { spins = 0; helped = true; continue; }
-		queued = msFutureHasEdge(fut);
-		if (msActorWaitRunsJobs(fp)) { spins = 0; continue; }
-		if (!worker) {
-			if (!spare) spare = msPoolCompensate(fp, "an await of a promise");
-			if (!msRunOnce(msMainWaitMs()) && msNothingCanSettle()) msExitUnsettledAwait();
-		} else if (msWorkerLoopPump()) {
-			spins = 0;
-		} else if (helped && spins < 32) {
-			spins++;
-			msYield();
-		} else {
-			if (!spare) spare = msPoolCompensate(fp, "an await of a promise");
-			msWorkerWaitOnFuture(fp);
-			spins = 0;
-			helped = false;
-		}
-	}
-	if (spare) msPoolCompensateEnd();
-	if (dec) msPoolBusyInc();  /* back to own work */
-	msWaitEndsLend(fut);
-	if (!worker) msResumeBehindQueuedCallbacks(fp);
-}
-
-/* Standard reference runForever pattern */
-void msRunForever(void) {
-	while (1) {
-		msPoll(500);
-	}
 }
 
 /* Amendment H (Windows mirror of msCompletionQueuePushEnvRelease): deferred
@@ -1961,10 +1773,8 @@ void msDestroyDispatcher(void) {
 	gTimers.live = 0;
 	msTimerUnlock();
 	/* Drain remaining callbacks (execute them) */
-	while (msDequeLen(&d->callbacks) > 0) {
-		msClosure cb = msDequePop(&d->callbacks);
-		((void(*)(void*))cb.fn)(cb.env);
-	}
+	bool ran = false;
+	msProcessCallbacks(d, &ran);
 	msMemFree(d->callbacks.items);
 	/* Destroy platform-specific I/O notification */
 #ifdef _WIN32

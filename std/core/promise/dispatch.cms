@@ -1,6 +1,6 @@
 when (!wasm && !emcc) {
 	@include("stdatomic.h");
-	@include("runtime/promise/dispatch.h");
+	@include("runtime/promise/dispatchMs.h");
 
 	extern type AtomicBool: uint8 from "_Atomic bool";
 	extern type AtomicPtr: uint64 from "void* _Atomic";
@@ -9,7 +9,86 @@ when (!wasm && !emcc) {
 	extern function atomic_store_ptr(ref location: AtomicPtr, value: Ptr<void> | null, order: int32): void from "atomic_store_explicit";
 	extern const memory_order_acquire: int32;
 	extern const memory_order_release: int32;
-	extern struct FutureBase from "msFutureBase" { finished: AtomicBool; }
+	extern struct FutureBase from "msFutureBase" {
+		finished: AtomicBool;
+		edge: AtomicPtr;
+		lent: Ptr<void> | null;
+		actorOwned: boolean;
+		completionQueue: Ptr<void> | null;
+	}
+
+	extern struct Closure from "msClosure" {
+		fn: Ptr<void>;
+		env: Ptr<void> | null;
+	}
+
+	extern struct CallbackDeque from "msCallbackDeque" {
+		items: Ptr<Closure>;
+		head: int32;
+		tail: int32;
+		cap: int32;
+	}
+
+	extern struct Dispatcher from "msDispatcher" {
+		callbacks: CallbackDeque;
+	}
+
+	extern function msMemAllocN0(count: uint64, size: uint64): Ptr<void>;
+	extern function msMemFree(p: Ptr<void>): void;
+	extern function msGetDispatcher(): Ptr<Dispatcher>;
+	extern function msDispatchRun(cb: Closure): void;
+
+	@inline
+	@checks(false)
+	function ringLen(head: int32, tail: int32, cap: int32): int32 {
+		if (cap == 0) return 0;
+		return (tail - head + cap) & (cap - 1);
+	}
+
+	@inline
+	@checks(false)
+	function dequeLen(ref q: CallbackDeque): int32 {
+		return ringLen(q.head, q.tail, q.cap);
+	}
+
+	@checks(false)
+	function dequeGrow(ref q: CallbackDeque): void {
+		const newCap = q.cap == 0 ? 8 : q.cap * 2;
+		const items = msMemAllocN0(newCap as uint64, sizeof Closure as uint64) as Ptr<Closure>;
+		const len = dequeLen(q);
+		for (let i: int32 = 0; i < len; i++) items[i] = q.items[(q.head + i) & (q.cap - 1)];
+		msMemFree(q.items as Ptr<void>);
+		q.items = items;
+		q.head = 0;
+		q.tail = len;
+		q.cap = newCap;
+	}
+
+	@exportName("msDequeLen")
+	@checks(false)
+	function callbacksLen(d: Ptr<CallbackDeque>): int32 {
+		return ringLen(d.head, d.tail, d.cap);
+	}
+
+	@exportName("msDispatcherCallSoon")
+	@checks(false)
+	function callSoon(cb: Closure): void {
+		const d = msGetDispatcher();
+		if (d.callbacks.cap == 0 || dequeLen(d.callbacks) >= d.callbacks.cap - 1) dequeGrow(d.callbacks);
+		d.callbacks.items[d.callbacks.tail] = cb;
+		d.callbacks.tail = (d.callbacks.tail + 1) & (d.callbacks.cap - 1);
+	}
+
+	@exportName("msProcessCallbacks")
+	@checks(false)
+	function processCallbacks(d: Ptr<Dispatcher>, ref didWork: boolean): void {
+		while (dequeLen(d.callbacks) > 0) {
+			const cb = d.callbacks.items[d.callbacks.head];
+			d.callbacks.head = (d.callbacks.head + 1) & (d.callbacks.cap - 1);
+			msDispatchRun(cb);
+			didWork = true;
+		}
+	}
 
 	let actorDestroyHook: AtomicPtr;
 
@@ -24,6 +103,187 @@ when (!wasm && !emcc) {
 	function callActorDestroyHook(actor: Ptr<void>): void {
 		const hook = atomic_load_ptr(actorDestroyHook, memory_order_acquire);
 		if (hook != null) (hook as CFunction<(actor: Ptr<void>) => void>)(actor);
+	}
+
+	@include("stdio.h");
+	@include("stdlib.h");
+	@include("runtime/promise/pool.h");
+	@include("runtime/promise/awaitGroup.h");
+
+	extern struct File from "FILE" {}
+	extern const stdout: Ptr<File>;
+	extern const stderr: Ptr<File>;
+	extern function fflush(file: Ptr<File>): int32;
+	extern function fputs(text: cstring, file: Ptr<File>): int32;
+	extern function exit(status: int32): void;
+	extern function msYield(): void;
+
+	@threadLocal extern let msIsPoolWorker: boolean;
+	extern function msRunOnce(timeoutMs: int32): boolean;
+	extern function msMainLoopIdle(): boolean;
+	extern function msWorkerLoopPump(): boolean;
+	extern function msLoopCompletionQueue(): Ptr<void> | null;
+	extern function msPoolThreadPeek(): int32;
+	extern function msPoolRunEdge(awaited: Ptr<void>, follow: boolean, descend: boolean): boolean;
+	extern function msPoolCompensate(awaited: Ptr<void>, wait: cstring): boolean;
+	extern function msPoolCompensateEnd(): void;
+	extern function msPoolBusyDec(): boolean;
+	extern function msPoolBusyInc(): void;
+	extern function msPoolQuiescentWith(mainIdle: CFunction<() => boolean>): boolean;
+	extern function msFutureAddCallback(fut: Ptr<void>, cb: Closure): void;
+	extern function msFutureReturnLent(fut: Ptr<FutureBase>): void;
+	extern function msFutureRead(fut: Ptr<void>): Ptr<void> | null;
+	extern function msActorWaitRunsJobs(awaited: Ptr<void>): boolean;
+
+	const ACTIVE_WAIT_MS = 5;
+	const LOOP_POLL_MS = 500;
+
+	@checks(false)
+	function mainWaitMs(): int32 {
+		return msPoolThreadPeek() > 0 ? ACTIVE_WAIT_MS : LOOP_POLL_MS;
+	}
+
+	@inline
+	@checks(false)
+	function futureFinished(fut: Ptr<FutureBase>): boolean {
+		return atomic_load_bool(fut.finished, memory_order_acquire) != 0;
+	}
+
+	@inline
+	@checks(false)
+	function futureHasEdge(fut: Ptr<FutureBase>): boolean {
+		return atomic_load_ptr(fut.edge, memory_order_acquire) != null;
+	}
+
+	struct Reached {
+		value: boolean;
+	}
+
+	@checks(false)
+	function markReached(flag: Ptr<Reached>): void {
+		flag.value = true;
+	}
+
+	@checks(false)
+	function resumeBehindQueuedCallbacks(fut: Ptr<void>): void {
+		const d = msGetDispatcher();
+		if (dequeLen(d.callbacks) == 0) return;
+		let reached: Reached = { value: false };
+		const mark: CFunction<(flag: Ptr<Reached>) => void> = markReached;
+		msFutureAddCallback(fut, { fn: mark as Ptr<void>, env: (reached as Ptr<Reached>) as Ptr<void> });
+		while (!reached.value) {
+			const cb = d.callbacks.items[d.callbacks.head];
+			d.callbacks.head = (d.callbacks.head + 1) & (d.callbacks.cap - 1);
+			msDispatchRun(cb);
+		}
+	}
+
+	@checks(false)
+	function exitUnsettledAwait(): void {
+		fflush(stdout);
+		fputs("Warning: Detected unsettled await: no task, timer, message or I/O is left to settle it\n", stderr);
+		exit(13);
+	}
+
+	@checks(false)
+	function waitEndsLend(fut: Ptr<FutureBase>): void {
+		if (fut.lent != null && !fut.actorOwned && fut.completionQueue == msLoopCompletionQueue()) msFutureReturnLent(fut);
+	}
+
+	@exportName("msPoll")
+	@checks(false)
+	function poll(timeoutMs: int32): void {
+		msRunOnce(timeoutMs);
+	}
+
+	@exportName("msNothingCanSettle")
+	@checks(false)
+	function nothingCanSettle(): boolean {
+		return msPoolQuiescentWith(msMainLoopIdle) && !msRunOnce(0);
+	}
+
+	@exportName("msRunUntilNothingCanSettle")
+	@checks(false)
+	function runUntilNothingCanSettle(): void {
+		msGetDispatcher();
+		while (msRunOnce(mainWaitMs()) || !nothingCanSettle()) {}
+	}
+
+	@exportName("msWaitFor")
+	@checks(false)
+	function waitFor(fut: Ptr<void>): Ptr<void> | null {
+		const base = fut as Ptr<FutureBase>;
+		const worker = msIsPoolWorker;
+		if (!worker) msGetDispatcher();
+		const dec = worker && msPoolBusyDec();
+		let spare = false;
+		let queued = true;
+		while (!futureFinished(base)) {
+			if (queued && msPoolRunEdge(fut, true, true)) continue;
+			queued = futureHasEdge(base);
+			if (msActorWaitRunsJobs(fut)) continue;
+			if (!worker) {
+				if (!spare) spare = msPoolCompensate(fut, "an await of a promise");
+				if (!msRunOnce(mainWaitMs()) && nothingCanSettle()) exitUnsettledAwait();
+			} else if (!msWorkerLoopPump()) {
+				if (!spare) spare = msPoolCompensate(fut, "an await of a promise");
+				workerWaitOnFuture(fut);
+			}
+		}
+		if (spare) msPoolCompensateEnd();
+		if (dec) msPoolBusyInc();
+		waitEndsLend(base);
+		if (!worker) resumeBehindQueuedCallbacks(fut);
+		return msFutureRead(fut);
+	}
+
+	@exportName("msWaitForReady")
+	@checks(false)
+	function waitForReady(fut: Ptr<void>): void {
+		const base = fut as Ptr<FutureBase>;
+		const worker = msIsPoolWorker;
+		if (!worker) msGetDispatcher();
+		const dec = worker && msPoolBusyDec();
+		let spins: int32 = 0;
+		let helped = false;
+		let spare = false;
+		let queued = true;
+		while (!futureFinished(base)) {
+			if (queued && msPoolRunEdge(fut, true, true)) {
+				spins = 0;
+				helped = true;
+				continue;
+			}
+			queued = futureHasEdge(base);
+			if (msActorWaitRunsJobs(fut)) {
+				spins = 0;
+				continue;
+			}
+			if (!worker) {
+				if (!spare) spare = msPoolCompensate(fut, "an await of a promise");
+				if (!msRunOnce(mainWaitMs()) && nothingCanSettle()) exitUnsettledAwait();
+			} else if (msWorkerLoopPump()) {
+				spins = 0;
+			} else if (helped && spins < 32) {
+				spins++;
+				msYield();
+			} else {
+				if (!spare) spare = msPoolCompensate(fut, "an await of a promise");
+				workerWaitOnFuture(fut);
+				spins = 0;
+				helped = false;
+			}
+		}
+		if (spare) msPoolCompensateEnd();
+		if (dec) msPoolBusyInc();
+		waitEndsLend(base);
+		if (!worker) resumeBehindQueuedCallbacks(fut);
+	}
+
+	@exportName("msRunForever")
+	@checks(false)
+	function runForever(): void {
+		while (true) poll(500);
 	}
 
 	when (windows) {

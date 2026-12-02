@@ -29,6 +29,12 @@ typedef struct msCallbackDeque {
 	int cap;
 } msCallbackDeque;
 
+#if !defined(MSOS_EMCC) && !defined(MSOS_WASM) && !defined(MSOS_BARE)
+/* std/core/promise/dispatch.cms */
+int msDequeLen(msCallbackDeque* d);
+void msDispatcherCallSoon(msClosure cb);
+#endif
+
 /* ===== Timer Heap (Standard reference pattern) ===== */
 
 typedef struct msTimer {
@@ -134,6 +140,7 @@ int32_t msPoolThreadPeek(void);
 bool msPoolSetWorkerCount(int32_t count);
 
 bool msRunOnce(int timeoutMs);
+bool msMainLoopIdle(void);
 bool msNothingCanSettle(void);
 int32_t msGetWakePipeFd(void);
 void msPoll(int timeoutMs);
