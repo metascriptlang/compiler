@@ -11,7 +11,7 @@ import {
 	SwitchStmtData, SwitchCaseData,
 	TryCatchStmtData, ThrowStmtData,
 } from "../../ast/node";
-import { RaiserOpcode, RaiserRegClass, RaiserRole, RaiserInstruction, raiserABC, raiserAx, immValue, branchField, branchOffset, isBranchI64, getBx, getSignedAx, opRole, roleNamesNextRegister, opHasSite, siteArgCount, immField, FINALLY_LEAVE } from "../../raiser/bytecode";
+import { RaiserOpcode, RaiserRegClass, RaiserRole, RaiserInstruction, raiserABC, raiserABx, raiserAx, immValue, branchField, branchOffset, isBranchI64, getBx, getSignedAx, opRole, roleNamesNextRegister, opHasSite, siteArgCount, immField, FINALLY_LEAVE } from "../../raiser/bytecode";
 import { raiserNil, raiserInt, raiserConstString, RaiserValueKind } from "../../raiser/value";
 import {
 	RaiserCompState, RaiserTryInfo, emitInst, allocReg, allocBlock, allocWord, allocRef, allocDyn, classOfReg, emitLoadConst, emitRet, emitReturnNothing,
@@ -480,13 +480,11 @@ function fuseCountedStep(s: RaiserCompState, loopStart: int32, exitJumps: int32[
 
 export function threadConstantTests(s: RaiserCompState): void {
 	const code = s.code;
-	for (const inst of code) {
-		if (inst.op == RaiserOpcode.Try || inst.op == RaiserOpcode.Catch || inst.op == RaiserOpcode.Finally || inst.op == RaiserOpcode.FinallyEnd) return;
-	}
 	const landed: boolean[] = code.map((): boolean => false);
 	for (let pc = 0; pc < code.length; pc += 1) {
 		const to = jumpDestination(code[pc], pc);
 		if (to >= 0 && to < code.length) landed[to] = true;
+		if (code[pc].op == RaiserOpcode.Try) for (const entry of handlerEntries(code, pc)) landed[entry] = true;
 		if (to < 0 && landsPast(code[pc], pc as int32, (pc + 2) as int32) && pc + 1 + code[pc].c < code.length) landed[pc + 1 + code[pc].c] = true;
 	}
 	for (let pc = 0; pc < code.length; pc += 1) {
@@ -499,24 +497,42 @@ export function threadConstantTests(s: RaiserCompState): void {
 
 export function dropDeadConstantLoads(s: RaiserCompState): void {
 	const code = s.code;
-	for (const inst of code) {
-		if (inst.op == RaiserOpcode.Try || inst.op == RaiserOpcode.Catch || inst.op == RaiserOpcode.Finally || inst.op == RaiserOpcode.FinallyEnd) return;
-	}
 	const dead: boolean[] = code.map((): boolean => false);
+	const guard = guardingTries(code);
+	const guardedReturns: number[] = [];
+	for (let pc = 0; pc < code.length; pc += 1) {
+		if (guard[pc] >= 0 && (code[pc].op == RaiserOpcode.Ret || code[pc].op == RaiserOpcode.RetN)) guardedReturns.push(pc);
+	}
 	let any = false;
 	for (let pc = 0; pc < code.length; pc += 1) {
 		const inst = code[pc];
 		if (inst.op != RaiserOpcode.LoadConst && inst.op != RaiserOpcode.LoadInt) continue;
 		const cls = classOfReg(s, inst.a as int32);
 		if (cls != RaiserRegClass.Word && cls != RaiserRegClass.Bool && cls != RaiserRegClass.Float) continue;
-		if (readBeforeWritten(code, pc + 1, inst.a)) continue;
+		if (readBeforeWritten(code, guard, guardedReturns, pc + 1, inst.a)) continue;
 		dead[pc] = true;
 		any = true;
 	}
 	if (any) dropInstructions(s, dead);
 }
 
-function readBeforeWritten(code: RaiserInstruction[], from: number, reg: number): boolean {
+function guardingTries(code: RaiserInstruction[]): number[] {
+	const guard: number[] = code.map((): number => -1);
+	for (let tryPc = 0; tryPc < code.length; tryPc += 1) {
+		if (code[tryPc].op != RaiserOpcode.Try) continue;
+		const handler = tryPc + getBx(code[tryPc]);
+		for (let pc = tryPc + 1; pc < handler; pc += 1) guard[pc] = tryPc;
+	}
+	return guard;
+}
+
+function handlerEntries(code: RaiserInstruction[], tryPc: number): number[] {
+	const handler = tryPc + getBx(code[tryPc]);
+	if (code[handler].op != RaiserOpcode.Catch) return [handler + 1];
+	return [handler + 1, handler + getBx(code[handler]) + 1];
+}
+
+function readBeforeWritten(code: RaiserInstruction[], guard: number[], guardedReturns: number[], from: number, reg: number): boolean {
 	const seen: boolean[] = code.map((): boolean => false);
 	const work: number[] = [from];
 	while (work.length > 0) {
@@ -524,6 +540,8 @@ function readBeforeWritten(code: RaiserInstruction[], from: number, reg: number)
 		if (pc >= code.length || seen[pc]) continue;
 		seen[pc] = true;
 		const inst = code[pc];
+		if (guard[pc] >= 0) for (const entry of handlerEntries(code, guard[pc])) work.push(entry);
+		if (inst.op == RaiserOpcode.FinallyEnd && inst.c != FINALLY_LEAVE) for (const ret of guardedReturns) work.push(ret);
 		if (overwrites(inst, reg)) continue;
 		if (isFrameDataOp(inst.op) || namesRegister(inst, reg)) return true;
 		if (inst.op == RaiserOpcode.Ret || inst.op == RaiserOpcode.Throw || inst.op == RaiserOpcode.Halt) continue;
@@ -574,7 +592,11 @@ function dropInstructions(s: RaiserCompState, dead: boolean[]): void {
 			jump.site = inst.site;
 			code[pc] = jump;
 		} else if (to >= 0) inst.c = branchField((at[to] - at[pc] - 1) as int64);
-		else if (landsPast(inst, pc as int32, (pc + 2) as int32)) inst.c = at[pc + 1 + inst.c] - at[pc] - 1;
+		else if (inst.op == RaiserOpcode.Try || inst.op == RaiserOpcode.Catch) {
+			const moved = raiserABx(inst.op, inst.a, at[pc + getBx(inst)] - at[pc]);
+			inst.b = moved.b;
+			inst.c = moved.c;
+		} else if (landsPast(inst, pc as int32, (pc + 2) as int32)) inst.c = at[pc + 1 + inst.c] - at[pc] - 1;
 	}
 	const live: RaiserInstruction[] = [];
 	for (let pc = 0; pc < code.length; pc += 1) if (!dead[pc]) live.push(code[pc]);
