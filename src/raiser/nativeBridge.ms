@@ -1,11 +1,7 @@
 import { RaiserVM, registerInPlaceHostFn, hostArgInt, hostArgFloat, hostArgString, hostReturnInt, hostReturnFloat } from "./vm";
+import { imageOpen, imageSymbol, imageFailure } from "std/hcr/image";
 
-@include("runtime/hcr.h")
 @include("runtime/raiser/bridge.h")
-extern function msHcrImageOpen(path: cstring): Ptr<void>;
-extern function msHcrImageSymbol(handle: Ptr<void>, name: cstring): Ptr<void>;
-extern function msHcrImageFailure(): cstring;
-extern function msHcrImageIsNull(value: Ptr<void>): int32;
 extern function msRaiserBridgeF64(bits: int64): float64;
 extern function msRaiserBridgeBits(d: float64): int64;
 extern struct MsRaiserBridge from "MsRaiserBridge" {
@@ -87,9 +83,9 @@ export function registerBridgeTable(table: Ptr<void>): string | null {
 }
 
 export function loadBridgeLibrary(path: string): string | null {
-	const handle = msHcrImageOpen(path as cstring);
-	if (msHcrImageIsNull(handle) != 0) return `cannot load the native bridges of the program from ${path}: ${msHcrImageFailure() as string}`;
-	const table = msHcrImageSymbol(handle, BRIDGE_TABLE_SYMBOL as cstring);
-	if (msHcrImageIsNull(table) != 0) return `${path} exports no '${BRIDGE_TABLE_SYMBOL}' table`;
+	const handle = imageOpen(path);
+	if (handle == null) return `cannot load the native bridges of the program from ${path}: ${imageFailure()}`;
+	const table = imageSymbol(handle, BRIDGE_TABLE_SYMBOL);
+	if (table == null) return `${path} exports no '${BRIDGE_TABLE_SYMBOL}' table`;
 	return registerBridgeTable(table);
 }
