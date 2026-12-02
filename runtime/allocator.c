@@ -913,6 +913,10 @@ static __attribute__((noinline)) void msHeapDeallocBig(msHeapRegion* a, msHeapBi
     msHeapReleaseBig(a, chunk);
 }
 
+static inline __attribute__((always_inline)) void msHeapLinkPrevIfChanged(msHeapSmall* chunk, msHeapSmall* prev) {
+    if (chunk->prev != prev) chunk->prev = prev;
+}
+
 static void msHeapInsertSmall(msHeapRegion* a, msHeapSmall* chunk) {
     size_t slot = chunk->base.size / MS_HEAP_ALIGN;
     chunk->prev = NULL;
@@ -923,7 +927,7 @@ static void msHeapInsertSmall(msHeapRegion* a, msHeapSmall* chunk) {
 
 static void msHeapRemoveSmall(msHeapRegion* a, msHeapSmall* chunk) {
     size_t slot = chunk->base.size / MS_HEAP_ALIGN;
-    if (chunk->next) chunk->next->prev = chunk->prev;
+    if (chunk->next) msHeapLinkPrevIfChanged(chunk->next, chunk->prev);
     if (chunk->prev) chunk->prev->next = chunk->next;
     else a->small[slot] = chunk->next;
     chunk->next = chunk->prev = NULL;
