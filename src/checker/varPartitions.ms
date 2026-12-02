@@ -555,12 +555,20 @@ function dispatchedSummary(dispatchRegistry: DispatchRegistry, sym: Symbol): Res
 	return { unknown: true, keys: [], writes: true, leavesRunning };
 }
 
+function joinsPromises(sym: Symbol): boolean {
+	return match (sym.builtinKind) {
+		BuiltinKind.PromiseAll | BuiltinKind.PromiseAllSettled | BuiltinKind.PromiseAny | BuiltinKind.PromiseRace => true,
+		_ => false,
+	};
+}
+
 function calleeSummary(dispatchRegistry: DispatchRegistry, call: Node): ResizeSummary {
 	const sym = call.resolvedSym;
 	if (sym == null) return valueCallSummary(call);
 	if (sym.symbolKind != SymbolKind.Function && sym.symbolKind != SymbolKind.Method) return valueCallSummary(call);
 	if (hasFlag(sym, SymbolFlag.GeneratedOp) || isActorMessageCall(call)) return noResize();
 	if (sym.builtinKind == BuiltinKind.Swap) return exchanges();
+	if (joinsPromises(sym)) return noResize();
 	if (isDispatched(dispatchRegistry, sym)) return dispatchedSummary(dispatchRegistry, sym);
 	if (routineBody(sym.declNode) == null) {
 		if (receiverOf(call) != null && !hasFlag(sym, SymbolFlag.ImportC)) return noResize();
