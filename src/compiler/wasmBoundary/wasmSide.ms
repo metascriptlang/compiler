@@ -17,6 +17,8 @@ import {
 	BoundaryParam,
 	MemberAccess,
 	awaitedTakeOf,
+	closureFunctionOf,
+	closureKeyOf,
 	fieldInWasmMemory,
 	leafLetters,
 	leafLiteral,
@@ -565,12 +567,21 @@ function closurePartsOf(cb: BoundaryCallback, idName: string, prefix: string, ra
 	const paramTexts: string[] = [];
 	const typeTexts: string[] = [];
 	let args = awaited ? `${idName}, w` : nullable ? `${idName}, msbSomeAt()` : idName;
+	let ends = "";
 	for (let i = 0; i < params.length; i += 1) {
 		const nullable = cb.nullables[i];
 		const typed = (type: string): void => {
 			typeTexts.push(type);
 			paramTexts.push(`a${i}: ${type}`);
 		};
+		const lent = cb.closures == null ? null : cb.closures![i];
+		if (lent != null) {
+			const key = closureKeyOf(lent!);
+			typed(closureTypeOf(lent!));
+			args += `, msbLend_${key}(a${i})`;
+			ends += `msbUnlend_${key}(); `;
+			continue;
+		}
 		if (params[i] == BoundaryKind.String) {
 			typed(`string${nullable ? " | null" : ""}`);
 			args += ", " + wireArgsOut(BoundaryKind.String, nullable, `a${i}`, "");
@@ -608,10 +619,10 @@ function closurePartsOf(cb: BoundaryCallback, idName: string, prefix: string, ra
 		return { sig, params: paramTexts, types: typeTexts, result: `Promise<${settled}>`, body: `const w = msbWaitNext(); ${call}; msbCheck(); return ${value};` };
 	}
 	if (cb.result == BoundaryKind.Void) {
-		return { sig, params: paramTexts, types: typeTexts, result: "void", body: `${call}; msbCheck();` };
+		return { sig, params: paramTexts, types: typeTexts, result: "void", body: `${call}; ${ends}msbCheck();` };
 	}
 	if (rawObject) {
-		return { sig, params: paramTexts, types: typeTexts, result: "int32", body: `const w = ${call}; msbCheck(); return w;` };
+		return { sig, params: paramTexts, types: typeTexts, result: "int32", body: `const w = ${call}; ${ends}msbCheck(); return w;` };
 	}
 	const isString = cb.result == BoundaryKind.String;
 	const isObject = cb.resultObject != null;
@@ -621,7 +632,42 @@ function closurePartsOf(cb: BoundaryCallback, idName: string, prefix: string, ra
 	const some = alias != "" ? `(${wire} as ${alias})` : wire;
 	const value = nullable ? orMaybe("msbSome()", some) : some;
 	const result = nullable ? `${type} | null` : type;
-	return { sig, params: paramTexts, types: typeTexts, result, body: `const w = ${call}; msbCheck(); return ${value};` };
+	return { sig, params: paramTexts, types: typeTexts, result, body: `const w = ${call}; ${ends}msbCheck(); return ${value};` };
+}
+
+function closureTypeOf(cb: BoundaryCallback): string {
+	const c = closurePartsOf(cb, "0", "");
+	return `(${c.params.join(", ")}) => ${c.result}`;
+}
+
+function closureLentLines(cb: BoundaryCallback): string[] {
+	const key = closureKeyOf(cb);
+	const c = closurePartsOf(cb, "0", "");
+	const type = closureTypeOf(cb);
+	const table = `msbLent_${key}`;
+	const names = cb.params.map((p, i) => `a${i}`).join(", ");
+	const sig = ["id: int32", ...c.params].join(", ");
+	return [
+		`const ${table}: (${type})[] = [];`,
+		`function msbLend_${key}(f: ${type}): int32 { ${table}.push(f); return (${table}.length - 1) as int32; }`,
+		`function msbUnlend_${key}(): void { ${table}.pop(); }`,
+		`export function msbFn_${key}(${sig}): ${c.result} { return ${table}[id](${names}); }`,
+	];
+}
+
+function closuresOf(calls: BoundaryCallback[]): BoundaryCallback[] {
+	const made: BoundaryCallback[] = [];
+	for (const cb of calls) {
+		if (cb.closures == null) continue;
+		for (const lent of cb.closures!) {
+			if (lent != null && !made.some((m) => closureKeyOf(m) == closureKeyOf(lent!))) made.push(lent!);
+		}
+	}
+	return made;
+}
+
+function trampolinesOf(calls: BoundaryCallback[]): BoundaryFunction[] {
+	return closuresOf(calls).map((cb) => closureFunctionOf(cb, `msbFn_${closureKeyOf(cb)}`, null));
 }
 
 function wireArgsOut(
@@ -1207,7 +1253,7 @@ function usageOf(fns: BoundaryFunction[], calls: BoundaryCallback[], views: Obje
 		if (!usage.resultImports.includes(name)) usage.resultImports.push(name);
 	};
 	for (const f of fns) {
-		if (!usage.modules.includes(f.modulePath)) {
+		if (f.closure == null && !usage.modules.includes(f.modulePath)) {
 			usage.modules.push(f.modulePath);
 		}
 		const field = fieldInWasmMemory(f);
@@ -1468,6 +1514,7 @@ function jsCallsLines(
 		declared.push(cb.signature);
 		for (const l of callbackLines(cb)) lines.push(l);
 	}
+	for (const cb of closuresOf(calls)) for (const l of closureLentLines(cb)) lines.push(l);
 	const modules: string[] = [];
 	const imported: string[][] = [];
 	const awaited: string[] = [];
@@ -1583,6 +1630,7 @@ function entryLines(
 		glued.push("msbWaitNext");
 		for (const key of waitKeysOf(usage.awaitedCallbacks)) glued.push(`msbWaited_${key}`);
 	}
+	for (const f of fns) if (f.closure != null) glued.push(f.name);
 	if (glued.length > 0) {
 		lines.push(`import { ${glued.join(", ")} } from "${callsModule}";`);
 	}
@@ -1607,7 +1655,7 @@ function entryLines(
 	}
 	if (usage.awaits) for (const l of importLines("msb_settle", "ii", "v", false)) lines.push(l);
 	for (const f of fns) {
-		const alias = aliasOf(f, usage.modules);
+		const alias = f.closure != null ? f.name : aliasOf(f, usage.modules);
 		if (f.awaits == true) {
 			for (const l of awaitedLines(f, usage.modules)) lines.push(l);
 			if (f.result != BoundaryKind.Void) {
@@ -1704,13 +1752,14 @@ export function wasmEntrySource(
 	hierarchy: ObjectView[] = [],
 ): WasmEntry {
 	const views = viewsOf(fns, calls, hierarchy);
-	const usage = usageOf(fns, calls, views);
+	const exported = fns.concat(trampolinesOf(calls));
+	const usage = usageOf(exported, calls, views);
 	return {
-		source: entryLines(fns, usage, importPathOf, callsModule).join("\n") + "\n",
+		source: entryLines(exported, usage, importPathOf, callsModule).join("\n") + "\n",
 		jsCalls: hasGlueModule(usage)
 			? jsCallsLines(calls, views, callPaths, importPathOf, usage.awaitedCallbacks).join("\n") + "\n"
 			: "",
-		exportedFunctions: exportedSymbolsOf(fns, usage),
+		exportedFunctions: exportedSymbolsOf(exported, usage),
 		jsLibrary: jsLibraryOf(usage),
 		runtimeMethods: runtimeMethodsOf(usage),
 	};
