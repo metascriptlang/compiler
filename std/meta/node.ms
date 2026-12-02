@@ -151,7 +151,7 @@ export enum AttachedOp {
 //   heldFields     — Struct: parallel to typeChildren, the member of the field's stored union, nullable
 //                    or optional carrier the field is known to hold; null list or null entry when the
 //                    field holds nothing narrower. typeChildren keep the stored types, so layout is unchanged.
-//   typeInst       — a union built as a generic instance's body: that instance, which names it.
+//   typeInst       — a generic instance's body (struct, union or distinct): that instance, which names it.
 //   defaultsFrom   — Function: the routine whose parameter defaults a call through this type
 //                    fills (its defaultParams, read in its modulePath); null when none. Like
 //                    minArity it is not part of the type's identity.

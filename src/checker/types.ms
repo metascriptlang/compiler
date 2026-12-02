@@ -3287,10 +3287,15 @@ export function instantiateGenericBody(gi: Type, declaredParams: string): void {
 		if (innerBase == null || !phantomShaped(innerBase)) return;
 		instBody = instanceStructOf(innerBase, innerBase.typeChildren.slice(), innerBase.heldFields);
 	}
-	if (body != innerBase && body.kind == TypeKind.Union && isUnionAlias(innerBase)) body.typeInst = gi;
+	if (instBody != innerBase && (instBody.kind != TypeKind.Union || isUnionAlias(innerBase)) && recordsInstance(instBody)) instBody.typeInst = gi;
 	// Re-wrap in Ref if the base was Ref<Struct>
 	setInstanceBody(gi, isRefWrapped ? createRef(instBody) : instBody);
 	_instantiatedBodies = _instantiatedBodies + 1;
+}
+
+function recordsInstance(body: Readonly<Type>): boolean {
+	return body.typeInst == null && body.sym == null && !isMaybeType(body)
+		&& (body.kind == TypeKind.Struct || body.kind == TypeKind.Union || body.kind == TypeKind.Distinct);
 }
 
 function setInstanceBody(gi: Type, body: Type): void {
@@ -5659,7 +5664,7 @@ export function typeVisitAdd(visited: TypeVisitSet, t: Cursor<Readonly<Type>>): 
 // assignment so DRC generates =copy (incref) in C. JS gets independence from push.
 function nameInstanceBody(gi: Type, from: Type): void {
 	const body = gi.typeReturn;
-	if (body != null && body.kind == TypeKind.Union && body != from.typeReturn && from.typeReturn != null && from.typeReturn.typeInst != null) body.typeInst = gi;
+	if (body != null && body != from.typeReturn && from.typeReturn != null && from.typeReturn.typeInst != null && recordsInstance(body)) body.typeInst = gi;
 }
 
 function copyTypeForSubst(t: Type): Type {
