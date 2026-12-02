@@ -76,10 +76,10 @@ import { getParserDefines } from "../parser/context";
 import { defineIdentity } from "../compiler/defines";
 import { globalCacheRoot } from "../utils/cachePaths";
 import { resolveRuntimeDir } from "../utils/path";
-import { markUsed, nowSeconds, writeTmp } from "../utils/stampDirs";
+import { markUsed, nowSeconds, publishRows, checkedRowPayload, ROW_SEAL_BYTES } from "../utils/stampDirs";
+export { publishRows, checkedRowPayload } from "../utils/stampDirs";
 import { hashContent } from "../utils/contentHash";
-import { sha256, toHex } from "std/crypto/sha256";
-import { readFile, ensureDir, rename, remove } from "std/fs";
+import { readFile, ensureDir } from "std/fs";
 import { env } from "std/process";
 
 const STD_UNIT_MAGIC = "MSSU2";
@@ -473,31 +473,6 @@ function unitPath(keyText: string): string {
 
 function unitHeader(keyText: string): string {
 	return `${STD_UNIT_MAGIC}\nK\t${escapeP(keyText)}\n`;
-}
-
-const ROW_DIGEST_TAG = "\nH\t";
-const ROW_DIGEST_HEX_LENGTH = 64;
-
-export function checkedRowPayload(content: string): string | null {
-	const at = content.length - ROW_DIGEST_TAG.length - ROW_DIGEST_HEX_LENGTH;
-	if (at < 0 || content.slice(at, at + ROW_DIGEST_TAG.length) != ROW_DIGEST_TAG) return null;
-	const body = content.slice(0, at);
-	if (content.slice(at + ROW_DIGEST_TAG.length) != sha256(body.asBytes()).toHex()) return null;
-	return body;
-}
-
-export function publishRows(path: string, content: string): boolean {
-	const sealed = `${content}${ROW_DIGEST_TAG}${sha256(content.asBytes()).toHex()}`;
-	const dir = path.slice(0, path.lastIndexOf("/"));
-	let tmp = writeTmp(path, sealed);
-	if (tmp == "") {
-		ensureDir(dir);
-		tmp = writeTmp(path, sealed);
-		if (tmp == "") return false;
-	}
-	if (rename(tmp, path).ok) return true;
-	remove(tmp);
-	return false;
 }
 
 export class StdUnitModule {
@@ -1609,7 +1584,7 @@ export function writeStdUnit(u: StdUnitInput): string {
 	const written = publishRows(path, blob);
 	_writeMs = _writeMs + (performance.now() - started);
 	if (!written) return "the unit could not be published";
-	_bytes = (blob.byteLength + ROW_DIGEST_TAG.byteLength + ROW_DIGEST_HEX_LENGTH) as int64;
+	_bytes = (blob.byteLength + ROW_SEAL_BYTES) as int64;
 	u.symbols = o.w.syms;
 	note("written", "");
 	return "";

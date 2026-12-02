@@ -1,6 +1,7 @@
 import { readDir, remove, rmdir, removeAll, writeFile, writeFileExclusive, copyFileExclusive, readFile, modifiedTime, ensureDir, exists, realpath, symlink, rename } from "std/fs";
 import { writeStderr } from "std/io";
 import { IoError, IoErrorKind } from "std/io/errors";
+import { sha256, toHex } from "std/crypto/sha256";
 import { tmpDir } from "./path";
 
 const STALE_ENTRY_SECONDS = 7 * 24 * 3600;
@@ -120,6 +121,32 @@ export function writeTmp(path: string, content: string, stamp: float64 = perform
 
 export function copyTmp(from: string, path: string, stamp: float64 = performance.now()): string {
 	return claimTmp(path, stamp, (tmp: string): Result<void, IoError> => copyFileExclusive(from, tmp));
+}
+
+const ROW_DIGEST_TAG = "\nH\t";
+const ROW_DIGEST_HEX_LENGTH = 64;
+export const ROW_SEAL_BYTES = ROW_DIGEST_TAG.length + ROW_DIGEST_HEX_LENGTH;
+
+export function checkedRowPayload(content: string): string | null {
+	const at = content.length - ROW_DIGEST_TAG.length - ROW_DIGEST_HEX_LENGTH;
+	if (at < 0 || content.slice(at, at + ROW_DIGEST_TAG.length) != ROW_DIGEST_TAG) return null;
+	const body = content.slice(0, at);
+	if (content.slice(at + ROW_DIGEST_TAG.length) != sha256(body.asBytes()).toHex()) return null;
+	return body;
+}
+
+export function publishRows(path: string, content: string): boolean {
+	const sealed = `${content}${ROW_DIGEST_TAG}${sha256(content.asBytes()).toHex()}`;
+	const dir = path.slice(0, path.lastIndexOf("/"));
+	let tmp = writeTmp(path, sealed);
+	if (tmp == "") {
+		ensureDir(dir);
+		tmp = writeTmp(path, sealed);
+		if (tmp == "") return false;
+	}
+	if (rename(tmp, path).ok) return true;
+	remove(tmp);
+	return false;
 }
 
 export function keepFresh(dir: string, now: float64): void {
