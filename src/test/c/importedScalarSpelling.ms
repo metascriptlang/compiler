@@ -88,6 +88,24 @@ test "importedScalarSpelling: the imported name and its base interchange" {
 	assert result.ok;
 }
 
+function initializerOf(c: string, decl: string): string {
+	const at = c.indexOf(decl);
+	if (at < 0) return "missing " + decl;
+	const eq = c.indexOf(" = ", at);
+	return c.substring(eq + 3, c.indexOf(";", eq));
+}
+
+test "importedScalarSpelling: a module let of an imported scalar starts at its bare literal, which a qualified C name accepts statically" {
+	const atomics = "extern type AtomicU8: uint8 from \"_Atomic unsigned char\";\nextern type AtomicI32: int32 from \"_Atomic int\";\n";
+	const result = compileToC(prelude + atomics + "let flag: AtomicU8 = 0;\nlet n: AtomicI32 = -4;\nconst k: AtomicI32 = 3;\nlet cap: CSize = 42;\nlet plain: uint8 = 5;\nconsole.log(flag, n, k, cap, plain);");
+	assert result.ok, result.error;
+	assert initializerOf(result.value, "_Atomic unsigned char flag__") == "0", result.value;
+	assert initializerOf(result.value, "_Atomic int n__") == "-4", result.value;
+	assert initializerOf(result.value, "_Atomic int k__") == "3", result.value;
+	assert initializerOf(result.value, "size_t cap__") == "42ULL", result.value;
+	assert initializerOf(result.value, "uint8_t plain__") == "(uint8_t)5", result.value;
+}
+
 const atomicBool = "@include(\"stdatomic.h\");\nextern type AtomicBool: boolean from \"_Atomic bool\";\n"
 	+ "extern function atomic_load_bool(ref location: AtomicBool, order: int32): boolean from \"atomic_load_explicit\";\n";
 

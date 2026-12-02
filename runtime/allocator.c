@@ -280,6 +280,7 @@ struct msHeapRegion {
     int64_t returnDue;
     int64_t agedSince;
     int64_t clockMs;
+    int64_t stampMs;
     uint32_t clockLeft;
     msHeapBatch* received;
     size_t receivedAt;
@@ -616,6 +617,17 @@ static void msHeapRemoveBigFrom(msHeapRegion* a, msHeapBig* chunk, unsigned fl, 
     chunk->next = chunk->prev = NULL;
 }
 
+static inline void msHeapRemoveBigHead(msHeapRegion* a, msHeapBig* chunk, unsigned fl, unsigned sl) {
+    msHeapBig* next = chunk->next;
+    a->matrix[fl][sl] = next;
+    if (next) next->prev = NULL;
+    else {
+        a->slBitmap[fl] &= ~((uint32_t)1 << sl);
+        if (!a->slBitmap[fl]) a->flBitmap &= ~((uint32_t)1 << fl);
+    }
+    chunk->next = chunk->prev = NULL;
+}
+
 static void msHeapRemoveBig(msHeapRegion* a, msHeapBig* chunk) {
     unsigned fl, sl;
     msHeapMapping(chunk->base.size, &fl, &sl);
@@ -635,12 +647,14 @@ static msHeapBig* msHeapFindBig(msHeapRegion* a, unsigned fl, unsigned sl, unsig
     return a->matrix[fl][*foundSl];
 }
 
+static void msHeapSetNextPrevSize(msHeapBig* chunk, uintptr_t address) {
+    msHeapChunk* next = (msHeapChunk*)address;
+    next->prevSize = chunk->base.size | (next->prevSize & 1);
+}
+
 static void msHeapUpdateNext(msHeapRegion* a, msHeapBig* chunk) {
     uintptr_t address = (uintptr_t)chunk + chunk->base.size;
-    if (msHeapContains(a, address)) {
-        msHeapChunk* next = (msHeapChunk*)address;
-        next->prevSize = chunk->base.size | (next->prevSize & 1);
-    }
+    if (msHeapContains(a, address)) msHeapSetNextPrevSize(chunk, address);
 }
 
 static msHeapBig* msHeapSplit(msHeapRegion* a, msHeapBig* chunk, size_t size) {
@@ -683,7 +697,9 @@ static int64_t msHeapNowMs(void) {
 
 static int64_t msHeapReadClock(msHeapRegion* a) {
     a->clockLeft = MS_HEAP_CLOCK_EVERY;
-    return a->clockMs = MS_HEAP_NOW_MS();
+    a->clockMs = MS_HEAP_NOW_MS();
+    a->stampMs = a->clockMs - a->clockMs % MS_HEAP_RETURN_STEP_MS;
+    return a->clockMs;
 }
 
 static inline int64_t msHeapClockOfBigOp(msHeapRegion* a) {
@@ -702,8 +718,8 @@ static int64_t msHeapUnusedNow(void) {
 }
 
 static int64_t msHeapUnusedAtBigOp(msHeapRegion* a) {
-    int64_t now = msHeapClockOfBigOp(a);
-    return now - now % MS_HEAP_RETURN_STEP_MS;
+    msHeapClockOfBigOp(a);
+    return a->stampMs;
 }
 
 /* Two free chunks joined keep the age of the larger: a small one neither renews a large chunk
@@ -783,8 +799,7 @@ static msHeapBig* msHeapRequest(msHeapRegion* a, size_t size) {
 #if MS_HEAP_THREADS
 /* Re-arms the front of a discarded chunk taken off the free lists, `bytes` or a discard's least
  * size, and leaves the rest discarded and free: one syscall then serves many page-sized takes. */
-static void msHeapRearm(msHeapRegion* a, msHeapBig* chunk, size_t bytes) {
-    if (!(chunk->zeroed & MS_HEAP_DISCARDED)) return;
+static __attribute__((noinline)) void msHeapRearmDiscarded(msHeapRegion* a, msHeapBig* chunk, size_t bytes) {
     size_t front = bytes < MS_HEAP_DISCARD_MIN_BYTES ? MS_HEAP_DISCARD_MIN_BYTES : bytes;
     int keepsRest = chunk->base.size >= front + MS_HEAP_PAGE_SIZE + MS_HEAP_DISCARD_MIN_BYTES;
     if (!keepsRest) front = chunk->base.size - MS_HEAP_PAGE_SIZE;
@@ -792,6 +807,10 @@ static void msHeapRearm(msHeapRegion* a, msHeapBig* chunk, size_t bytes) {
     if (keepsRest) msHeapInsertBig(a, msHeapSplit(a, chunk, front));
     chunk->zeroed = 0;
     *msHeapUnusedSince(chunk) = msHeapUnusedNow();
+}
+
+static inline void msHeapRearm(msHeapRegion* a, msHeapBig* chunk, size_t bytes) {
+    if (__builtin_expect(chunk->zeroed & MS_HEAP_DISCARDED, 0)) msHeapRearmDiscarded(a, chunk, bytes);
 }
 #else
 #define msHeapRearm(a, chunk, bytes) ((void)0)
@@ -805,7 +824,7 @@ static msHeapBig* msHeapGetBigShelving(msHeapRegion* a, size_t size, size_t turn
     msHeapBig* chunk = msHeapFindBig(a, fl, sl, &foundFl, &foundSl);
     if (!chunk && msHeapReleaseEmpty(a, releaseMost)) chunk = msHeapFindBig(a, fl, sl, &foundFl, &foundSl);
     if (chunk) {
-        msHeapRemoveBigFrom(a, chunk, foundFl, foundSl);
+        msHeapRemoveBigHead(a, chunk, foundFl, foundSl);
         msHeapRearm(a, chunk, size);
     } else {
         size_t request = MS_HEAP_MIN_PAGES * (size_t)MS_HEAP_PAGE_SIZE;
@@ -863,11 +882,13 @@ static void msHeapReleaseBigSince(msHeapRegion* a, msHeapBig* chunk, int64_t sin
         }
     }
     uintptr_t address = (uintptr_t)chunk + chunk->base.size;
-    if (msHeapContains(a, address)) {
+    int rightHeld = msHeapContains(a, address);
+    int rightJoined = 0;
+    if (rightHeld) {
         msHeapBig* right = (msHeapBig*)address;
         if (!(right->base.prevSize & 1) && !(right->zeroed & MS_HEAP_DISCARDED) && chunk->base.size < MS_HEAP_MAX_BIG) {
             msHeapRemoveBig(a, right);
-            joined = 1;
+            joined = rightJoined = 1;
             since = msHeapJoinedSince(right, chunk->base.size, since);
             msHeapSetSize(&chunk->base, chunk->base.size + right->base.size);
             msHeapExclude(a, address);
@@ -875,7 +896,10 @@ static void msHeapReleaseBigSince(msHeapRegion* a, msHeapBig* chunk, int64_t sin
                 msHeapInsertUnused(a, msHeapSplit(a, chunk, MS_HEAP_MAX_BIG), since);
         }
     }
-    if (joined) msHeapUpdateNext(a, chunk);
+    if (joined) {
+        if (rightJoined) msHeapUpdateNext(a, chunk);
+        else if (rightHeld) msHeapSetNextPrevSize(chunk, address);
+    }
     msHeapInsertUnused(a, chunk, since);
 }
 
@@ -1290,6 +1314,7 @@ void* msHeapCalloc(size_t count, size_t size) {
 static __attribute__((noinline)) void msHeapFreeRemote(msHeapHandle* here, msHeapHandle* owner, void* p, size_t size) {
     msHeapChunk* base = msHeapPage(p);
     if (size <= MS_HEAP_SMALL_ROOM) {
+        if (!size || size % MS_HEAP_ALIGN) msHeapFreedTwice(p);
         msHeapSmall* chunk = (msHeapSmall*)base;
         if (msHeapCellOffset(chunk, p) >= msHeapHandedOut(chunk)) msHeapFreedTwice(p);
         uintptr_t home = msHeapHomeMark(chunk), seen = msHeapMarkOf(p);
@@ -1321,7 +1346,7 @@ void msHeapFree(void* p) {
     msHeapHandle* ownerReadAheadOfRegion = __atomic_load_n(&base->owner, __ATOMIC_RELAXED);
     msHeapHandle* here = msHeapCurrent;
     if (__builtin_expect(here == NULL, 0)) { msHeapFreeSlow(p); return; }
-    if (ownerReadAheadOfRegion != here) { msHeapFreeSlow(p); return; }
+    if (ownerReadAheadOfRegion != here) { msHeapFreeRemote(here, ownerReadAheadOfRegion, p, size); return; }
 #else
     msHeapHandle* here = &msHeapOnly;
 #endif

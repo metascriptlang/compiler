@@ -202,7 +202,9 @@ function expandWalk(node: Node, w: ExpandWalk, visit: Visitor): void {
 			const d = node.data as IfStmtData;
 			expandWalk(d.condition, w, visit);
 			d.consequent = expandStmtBodyHooked(d.consequent, w, visit);
+			const elseIf = d.alternate != null && d.alternate.kind == NodeKind.IfStmt;
 			d.alternate = expandStmtBodyHooked(d.alternate, w, visit);
+			if (elseIf && d.alternate.kind == NodeKind.BlockStmt) d.elseSharesScope = true;
 		},
 		NodeKind.WhileStmt => {
 			const d = node.data as WhileStmtData;

@@ -79,6 +79,8 @@ export interface DrcContext {
 	                                // args there stay borrows instead of SEND-class consumption
 	globalsToDestroy: VarInfo[];
 	resultIsCursor: boolean;
+	loopTestScope: DrcScope | null;
+	loopTestDecls: Node[];
 }
 
 // ===== Constructors =====
@@ -106,6 +108,8 @@ export function createDrcContext(ctx: TransformContext, tables: WriteSummaries):
 		rcMemo,
 		globalsToDestroy: [],
 		resultIsCursor: false,
+		loopTestScope: null,
+		loopTestDecls: [],
 	};
 }
 

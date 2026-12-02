@@ -715,6 +715,47 @@ function runStdUnitSupportSteps(dir: string, reasons: string[]): void {
 	if (!lineWith(session, "watch: rebuilding from scratch: ").endsWith(" of the prelude changed")) problems.push("step 10: a prelude module edited under the session did not rebuild it from scratch");
 	if (!lineWith(session, "watch: build 2 ").startsWith("watch: build 2 rebuilt ")) problems.push("step 10: the build after the prelude edit is not a rebuild");
 	if (problems.length > 0) reasons.push(`steps 9-10 (a watch session after a hit; a prelude module edited under it): ${problems.join("; ")}:\n${unitEvidence(watched)}`);
+
+	env.set("MSC_GLOBAL_CACHE_DIR", `${dir}/emptyStoreCache`);
+	env.delete("MSC_IC_VERIFY");
+	const store = `${dir}/emptyStore`;
+	put(`${store}/main.ms`, UNIT_PROGRAM_A);
+	put(`${dir}/emptyStoreSteps/main.ms`, UNIT_PROGRAM_A.replace("counter.bump(2)", "counter.bump(3)"));
+	put(`${dir}/emptyStoreReplay.txt`, `${dir}/emptyStoreSteps/main.ms main.ms\n`);
+	const watchSession = (localCache: string): ExecFileResult => {
+		env.set("MSC_CACHE_DIR", localCache);
+		return execFileResult(homeExe, ["build", "main.ms", "--hcr", `--watch-replay=${dir}/emptyStoreReplay.txt`, "--emit=c", "--time"], store);
+	};
+	const firstSession = watchSession(`${dir}/localCache11a`);
+	if (!succeeded(firstSession) || !lineWith(both(firstSession), "stdUnit: ").contains("state=written ")) {
+		reasons.push(`step 11 (a watch session on an empty store): no unit written:\n${unitEvidence(firstSession)}`);
+		return;
+	}
+	put(`${store}/main.ms`, UNIT_PROGRAM_A);
+	const secondSession = watchSession(`${dir}/localCache11b`);
+	if (!succeeded(secondSession) || !lineWith(both(secondSession), "stdUnit: ").contains("state=hit ")) {
+		reasons.push(`step 12 (a second watch session on that store): the unit was not loaded:\n${unitEvidence(secondSession)}`);
+		return;
+	}
+	const debugDir = `${store}/out/debug`;
+	const differ: string[] = [];
+	const sources = [UNIT_PROGRAM_A, UNIT_PROGRAM_A.replace("counter.bump(2)", "counter.bump(3)")];
+	for (let k = 0; k < 2; k += 1) {
+		put(`${store}/main.ms`, sources[k]);
+		for (const f of cFilesIn(debugDir)) remove(`${debugDir}/${f}`);
+		env.set("MSC_CACHE_DIR", `${dir}/localCache12cold${k}`);
+		env.set("MSC_NO_STD_UNIT", "1");
+		const cold = execFileResult(homeExe, ["build", "main.ms", "--hcr", "--emit=c"], store);
+		env.delete("MSC_NO_STD_UNIT");
+		const coldFiles = cFilesIn(debugDir);
+		const warmFiles = cFilesIn(`${debugDir}/watch${k}`);
+		if (!succeeded(cold) || coldFiles.length == 0) differ.push(`build ${k}: the cold build failed or wrote no C`);
+		if (warmFiles.join(",") != coldFiles.join(",")) differ.push(`build ${k}: ${warmFiles.length} C files in the session, ${coldFiles.length} cold`);
+		for (const f of coldFiles) {
+			if (warmFiles.includes(f) && read(`${debugDir}/watch${k}/${f}`) != read(`${debugDir}/${f}`)) differ.push(`build ${k}: ${f}`);
+		}
+	}
+	if (differ.length > 0) reasons.push(`step 12 (a second watch session on that store): C differs from a cold build: ${differ.slice(0, 8).join(", ")}`);
 }
 
 function runStdUnitCheck(): string[] {

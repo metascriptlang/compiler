@@ -3,7 +3,7 @@
 
 import {
 	RaiserOpcode, RaiserInstruction, RaiserRegClass, RaiserRole, RaiserConvClass, opRole, convOperand,
-	raiserABC, raiserABx, raiserAx, getSignedAx, fitsImm, immField, isBranchI64, branchField, branchOffset,
+	raiserABC, raiserABx, raiserAx, getBx, getSignedAx, fitsImm, immField, isBranchI64, branchField, branchOffset,
 	RaiserSlotShape, RaiserCallShape, slotPlace
 } from "../../raiser/bytecode";
 import { MemKind } from "../../raiser/layout";
@@ -1034,7 +1034,7 @@ export function landResult(
 }
 
 // A body that cannot fall off its end returns nil only where the code says so: its last instruction
-// is a Ret, no jump or skip lands past it, and no handler (whose offsets are not scanned) exists.
+// is a Ret, and no jump, skip or handler lands past it.
 function endIsUnreachable(s: RaiserCompState): boolean {
 	const end = s.code.length;
 	if (end == 0) return false;
@@ -1043,8 +1043,7 @@ function endIsUnreachable(s: RaiserCompState): boolean {
 	for (let i = 0; i < end; i = i + 1) {
 		const inst = s.code[i];
 		if (landsPast(inst, i, end)) return false;
-		if (inst.op == RaiserOpcode.Try || inst.op == RaiserOpcode.Catch || inst.op == RaiserOpcode.Finally
-			|| inst.op == RaiserOpcode.FinallyEnd) return false;
+		if ((inst.op == RaiserOpcode.Try || inst.op == RaiserOpcode.Catch) && i + getBx(inst) + 1 >= end) return false;
 	}
 	return true;
 }

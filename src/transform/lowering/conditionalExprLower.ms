@@ -45,7 +45,7 @@ import { peelTransparentInstance, PEEL_MAX_DEPTH, isMaybeType, unwrapMaybeType, 
 import { readonlyDataConstBinding } from "../../checker/constFold";
 import { nodeHasPositionalNew } from "./newExprLower";
 import { armReadsItsOwnValue, parkArmSources } from "./armTemps";
-import { moveDoWhileTestIntoBody } from "./jumpRetarget";
+import { moveDoWhileTestIntoBody, moveWhileTestIntoBody, wrapElseIfWhen } from "./jumpRetarget";
 import { isLowerableSpreadLiteral, beginSpreadLiteral, expandSpreadElement, endSpreadLiteral } from "../desugar/arraySpreadLower";
 import { spreadStructOf, expandObjectSpread } from "../desugar/objectSpreadLower";
 import { needsIntegerCompoundRewrite, needsIntegerUpdateRewrite, cloneIfPure } from "../coercion/intArithJS";
@@ -563,7 +563,13 @@ export function lowerShortCircuitExpr(expr: Node, hoisted: Node[], ctx: Transfor
 	const isAnd = bd.operator == "&&";
 	const thenBlk = makeBlock(isAnd ? rhsAssign : lhsAssign, loc);
 	const elseBlk = makeBlock(isAnd ? lhsAssign : rhsAssign, loc);
-	hoisted.push(makeIf(truthinessTest(makeIdentResolved(lhsSym, loc), ctx), thenBlk, elseBlk, loc));
+	const guarded = makeIf(truthinessTest(makeIdentResolved(lhsSym, loc), ctx), thenBlk, elseBlk, loc);
+	if (expr.nodeType != null && isBoolType(expr.nodeType)) {
+		const arms = guarded.data as IfStmtData;
+		arms.thenSharesScope = true;
+		arms.elseSharesScope = true;
+	}
+	hoisted.push(guarded);
 	return makeIdentResolved(resSym, loc);
 }
 
@@ -830,11 +836,7 @@ function expandWhileCond(stmt: Node, ctx: TransformContext): Node[] {
 	const pre: Node[] = [];
 	const cond = hoistRaisingCalls(wd.whileCondition, pre, ctx);
 	if (pre.length == 0) return [stmt];
-	const loc = stmt.location;
-	pre.push(makeIf(makeUnary("!", cond, loc), makeBlock([makeBreak(loc)], loc), null as unknown as Node, loc));
-	for (const s of extractBodyStmts(wd.whileBody)) { pre.push(s); }
-	wd.whileCondition = makeBool(true, loc);
-	wd.whileBody = makeBlock(pre, loc);
+	moveWhileTestIntoBody(stmt, pre, cond);
 	return [stmt];
 }
 
@@ -983,9 +985,7 @@ function expandDoWhileCond(stmt: Node, ctx: TransformContext): Node[] {
 
 function expandIfCond(stmt: Node, ctx: TransformContext): Node[] {
 	const d = stmt.data as IfStmtData;
-	if (d.alternate != null && d.alternate.kind == NodeKind.IfStmt && condLowersToStatements((d.alternate.data as IfStmtData).condition)) {
-		d.alternate = makeBlock([d.alternate], d.alternate.location);
-	}
+	wrapElseIfWhen(d, (alt: Node): boolean => condLowersToStatements((alt.data as IfStmtData).condition));
 	const pre: Node[] = [];
 	d.condition = hoistRaisingCalls(d.condition, pre, ctx);
 	if (pre.length == 0) return [stmt];

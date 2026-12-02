@@ -27,7 +27,7 @@ import {
 } from "../transform/util";
 import { RcInfo, RcKind, isFreshExpr, noRcInfo } from "./classify";
 import {
-	DrcContext, DrcScope, noSym,
+	DrcContext, DrcScope, VarInfo, noSym,
 	createDrcContext, pushScope, popScope, currentScope, scopeDepth,
 	registerVar, markUninitialized, recordMove, recordMoveInContext, wasMovedInScope, varMovedInContext, clearMoveInContext, findVarInfo, findVarInfoInContext, findVarInfoInFunction, testVarSym, BorrowRead,
 	setNeedsTryAll, addPending, hasPending, clearPendingForVar, symListHas, symListAdd,
@@ -340,21 +340,25 @@ function processNonRcRead(expr: Node, dctx: DrcContext): Node {
 // Without this, the temporary leaks (no destructor called).
 // Reference: ensureDestruction + call site pattern.
 function ensureDestructionIfNeeded(node: Node, dctx: DrcContext): Node {
-	if (node == null) return node;
+	if (node == null || !buildsValueToDestroy(node, dctx)) return node;
+	return destroyAtScopeExit(node, dctx);
+}
+
+function buildsValueToDestroy(node: Node, dctx: DrcContext): boolean {
 	// Only dynamically-produced values need ensureDestruction — NOT literals.
 	// Reference: ensureDestruction for call/constructor nodes, NOT literals.
 	// Literals are compile-time constants (no heap allocation in C).
 	const k = node.kind;
-	if (k != NodeKind.CallExpr && k != NodeKind.AwaitExpr && k != NodeKind.ObjectLiteral && k != NodeKind.ArrayLiteral && k != NodeKind.NewExpr) return node;
-	if (isViewCall(node) || node.flags.has(NodeFlag.Closure) || readsMemberInPlace(node)) return node;
+	if (k != NodeKind.CallExpr && k != NodeKind.AwaitExpr && k != NodeKind.ObjectLiteral && k != NodeKind.ArrayLiteral && k != NodeKind.NewExpr) return false;
+	if (isViewCall(node) || node.flags.has(NodeFlag.Closure) || readsMemberInPlace(node)) return false;
 	const exprType = node.nodeType;
-	if (exprType == null) return node;
+	if (exprType == null) return false;
 	// Inside a non-RC binding/condition walk (skipAwaitableCapture), never capture a future:
 	// the await/spawn lowering's stepper owns awaited futures, so scope-exit destroy here
 	// double-frees (PARALOCK). A genuine discarded fire-and-forget future is captured by the
 	// ordinary discarded-call path, where this flag is false.
-	if (dctx.skipAwaitableCapture && isAwaitable(exprType)) return node;
-	return destroyAtScopeExit(node, dctx);
+	if (dctx.skipAwaitableCapture && isAwaitable(exprType)) return false;
+	return classifyRc(exprType, dctx).needsCleanup;
 }
 
 function destroyAtScopeExit(node: Node, dctx: DrcContext): Node {
@@ -713,7 +717,7 @@ function processGuardedBool(node: Node, dctx: DrcContext): Node {
 	const tmpSym = freshTempSym(dctx.ctx, "cond", resultType);
 	registerVar(dctx, classifyRc(resultType, dctx), false, tmpSym);
 	markUninitialized(dctx, tmpSym);
-	const rightArm = processBranchAssign(tmpSym, resultType, bd.right, dctx, loc);
+	const rightArm = processBranchAssign(tmpSym, resultType, bd.right, dctx, loc, false);
 	const sole = soleAssignedValue(rightArm, tmpSym);
 	if (sole != null) {
 		bd.right = sole;
@@ -789,7 +793,7 @@ function sinkClassify(t: Type | null, dctx: DrcContext): RcInfo {
 
 // Reference parity: passCopyToSink — when a non-identifier expression (ArrayAccess, MemberExpr)
 // is consumed (sink param, push arg), create an independent deep copy in a temp.
-// Pattern: genWasMoved(tmp) → =copy(tmp, src) → use tmp → wasMoved(tmp) after consumption.
+// Pattern: zeroed tmp → =copy(tmp, src) → use tmp; nothing marks or destroys tmp afterwards.
 // For simple refcounted types (String, Ref, Closure): shallow copy + incref is sufficient.
 // For Named types (structs with managed fields): null-init + 2-arg copy avoids aliased-field destruction.
 function moveSourceText(n: Node): string {
@@ -875,7 +879,6 @@ function passCopyToSink(srcExpr: Node, dctx: DrcContext, viaDup: boolean = false
 		addPre(dctx, tmpDecl);
 		// Reference parity: passCopyToSink temps are NOT in s.final or s.wasMoved —
 		// the sink callee takes ownership, no cleanup at scope exit.
-		addPre(dctx, makeWasMovedCall(tmpSym, rcInfo, loc));
 		const copySym = rcInfo.copyFn;
 		if (copySym != null) {
 			const destArg = needsDestAddr(rcInfo)
@@ -951,6 +954,10 @@ function destructiveMoveVar(srcExpr: Node, rcInfo: RcInfo, dctx: DrcContext): No
 	const sourceRc = ownRcOrDest(isVar ? srcExpr.resolvedSym!.symbolType : source.nodeType, rcInfo, dctx);
 	addPre(dctx, isVar ? makeWasMovedCall(srcExpr.resolvedSym!, sourceRc, loc) : makeWasMovedOnExpr(cloneNodeKeepSem(source), sourceRc, loc));
 	return makeIdentResolved(tmpSym, loc);
+}
+
+function isTempNoScopeDestroys(sym: Symbol, dctx: DrcContext): boolean {
+	return hasFlag(sym, SymbolFlag.SinkTemp) && findVarInfoInContext(dctx, sym) == null;
 }
 
 function isMovableLastRead(node: Node, dctx: DrcContext): boolean {
@@ -1223,17 +1230,19 @@ function processConditional(node: Node, dctx: DrcContext, mode: DrcMode, perBran
 	const resultType = node.nodeType;
 	const tmpSym = freshTempSym(dctx.ctx, "cond", resultType);
 	const tmpName = tmpSym.name;
-	const tmpDecl = makeVarDecl(tmpName, null as unknown as Node, DeclKind.Let, loc);
+	const rcInfo = classifyRc(resultType, dctx);
+	const keptAcrossTests = rcInfo.needsCleanup && currentScope(dctx) == dctx.loopTestScope;
+	const tmpDecl = makeVarDecl(tmpName, keptAcrossTests ? makeNull(loc) : null as unknown as Node, DeclKind.Let, loc);
 	tmpDecl.nodeType = resultType;
 	tmpDecl.resolvedSym = tmpSym;
-	addPre(dctx, tmpDecl);
+	if (keptAcrossTests) dctx.loopTestDecls.push(tmpDecl);
+	else addPre(dctx, tmpDecl);
 	// Reference parity (processScopeExpr): register VarInfo for the temp so that
 	// processAssignment inside each branch can find it and emit proper RC ops
 	// (copy/move). Without this, the branch assignment `$cond = src.field`
 	// falls through processAssignment (no resolvedSym, no VarInfo → no copy).
-	const rcInfo = classifyRc(resultType, dctx);
 	registerVar(dctx, rcInfo, false, tmpSym);
-	markUninitialized(dctx, tmpSym);
+	if (!keptAcrossTests) markUninitialized(dctx, tmpSym);
 	// Reference parity: push/pop scope for each branch isolates preStmts/pendingStmts
 	const thenProcessed = processBranchAssign(tmpSym, resultType!, cd.ternaryConsequent, dctx, loc);
 	const elseProcessed = processBranchAssign(tmpSym, resultType!, cd.ternaryAlternate, dctx, loc);
@@ -1255,7 +1264,7 @@ function processConditional(node: Node, dctx: DrcContext, mode: DrcMode, perBran
 // Mid-statement lowering: branch reads land in preStmts and run BEFORE any later
 // move's zero — safe as-is, must NOT be retro-hoisted (a rewrite is use-before-assign).
 // The enclosing statement's stmtBorrowReads must survive the nested clear: save/restore.
-function processBranchAssign(tmpSym: Symbol, resultType: Type, branchExpr: Node, dctx: DrcContext, loc: SourceLocation): Node[] {
+function processBranchAssign(tmpSym: Symbol, resultType: Type, branchExpr: Node, dctx: DrcContext, loc: SourceLocation, opensScope: boolean = true): Node[] {
 	let stmt = makeExprStmt(branchExpr, loc);
 	if (branchExpr.nodeType == null || branchExpr.nodeType.kind != TypeKind.Never) {
 		const lhs = makeIdentResolved(tmpSym, loc);
@@ -1264,7 +1273,7 @@ function processBranchAssign(tmpSym: Symbol, resultType: Type, branchExpr: Node,
 	}
 	const savedReads = dctx.stmtBorrowReads;
 	dctx.stmtBorrowReads = [];
-	const processed = processBranchScoped(stmt, dctx, loc);
+	const processed = opensScope ? processBranchScoped(stmt, dctx, loc) : processInEnclosingScope([stmt], dctx, loc);
 	dctx.stmtBorrowReads = savedReads;
 	return processed;
 }
@@ -1276,6 +1285,27 @@ function processBranchScoped(stmt: Node, dctx: DrcContext, loc: SourceLocation):
 	const processed = processStmtList([stmt], dctx, loc);
 	const scope = popScope(dctx);
 	return assembleScope(processed, generateCleanup(scope, loc), scope, loc);
+}
+
+// A statement list opens no scope (NIM-REF AN-4): what it declares belongs to the scope around it, which
+// declares each such variable empty ahead of the statement being processed and destroys it at its own exit.
+function processInEnclosingScope(stmts: Node[], dctx: DrcContext, loc: SourceLocation): Node[] {
+	const scope = currentScope(dctx);
+	const outerPre = scope.preStmts;
+	const outerPending = scope.pendingStmts;
+	scope.preStmts = [];
+	scope.pendingStmts = [];
+	const processed = processStmtList(stmts, dctx, loc);
+	scope.preStmts = outerPre;
+	scope.pendingStmts = outerPending;
+	const kept: Node[] = [];
+	hoistScopeVars(processed, scope, scope.preStmts, kept, loc);
+	return kept;
+}
+
+function processArmSharingScope(arm: Node, dctx: DrcContext, loc: SourceLocation): Node {
+	if (arm.kind != NodeKind.BlockStmt) throw new Error("internal: an `if` arm that shares its statement's scope reached the analyzer as " + NodeKind[arm.kind]);
+	return makeBlock(processInEnclosingScope((arm.data as BlockStmtData).statements, dctx, loc), loc);
 }
 
 function processIdentifier(node: Node, dctx: DrcContext, mode: DrcMode): Node {
@@ -1733,7 +1763,7 @@ function moveOrCopy(stmt: Node, dest: Node, rhs: Node, rcInfo: RcInfo,
 			if (rhsSym != null && isLastReadSafe(rhsSym, rhs, idx, stmts, dctx)) {
 				// Move: sink + wasMoved (Reference: genSink + genWasMoved)
 				const sourceRc = ownRcOrDest(rhsSym.symbolType, rcInfo, dctx);
-				if (sourceRc.wasMovedFn != null) {
+				if (sourceRc.wasMovedFn != null && !isTempNoScopeDestroys(rhsSym, dctx)) {
 					addPending(dctx, makeWasMovedCall(rhsSym, sourceRc, loc));
 				}
 				recordMove(dctx, rhsSym);
@@ -1809,7 +1839,7 @@ function classifyArrayElementRc(arrayExpr: Node, dctx: DrcContext): RcInfo {
 function emitMoveSourceWasMoved(moveArg: Node, rcInfo: RcInfo, idx: number, stmts: Node[], dctx: DrcContext, loc: SourceLocation, checkLastRead: boolean): boolean {
 	if (moveArg.kind == NodeKind.Identifier && moveArg.resolvedSym != null) {
 		const sourceRc = ownRcOrDest(moveArg.resolvedSym.symbolType, rcInfo, dctx);
-		if (sourceRc.wasMovedFn != null) {
+		if (sourceRc.wasMovedFn != null && !isTempNoScopeDestroys(moveArg.resolvedSym, dctx)) {
 			addPending(dctx, makeWasMovedCall(moveArg.resolvedSym, sourceRc, loc));
 		}
 		recordMoveInContext(dctx, moveArg.resolvedSym);
@@ -2407,6 +2437,8 @@ function processVarDecl(stmt: Node, idx: number, stmts: Node[], dctx: DrcContext
 	// Cursor variables borrow — no move/copy on initializer (source stays alive)
 	if (isCursor) return stmt;
 
+	if (varSym != null && currentScope(dctx) == dctx.loopTestScope && !hasFlag(varSym, SymbolFlag.AwaitHandle)) return storeLoopTestDecl(stmt, varSym, varType, dctx, loc);
+
 	// Phase D: first-write optimization — `let x;` without initializer is uninitialized
 	if (d.initializer == null) {
 		markUninitialized(dctx, varSym);
@@ -2427,6 +2459,21 @@ function processVarDecl(stmt: Node, idx: number, stmts: Node[], dctx: DrcContext
 	const destNode = makeIdentResolved(varSym, loc);
 	destNode.nodeType = varType;
 	return moveOrCopy(stmt, destNode, init, rcInfo, MOC_IS_DECL, idx, stmts, dctx, loc);
+}
+
+// A declaration in a loop's test, as the variable declared empty ahead of the loop and a store over the value
+// the last test left in it.
+function storeLoopTestDecl(stmt: Node, sym: Symbol, t: Type, dctx: DrcContext, loc: SourceLocation): Node {
+	const d = stmt.data as VariableDeclData;
+	const ahead = makeVarDecl(d.declName, makeNull(loc), DeclKind.Let, loc);
+	ahead.nodeType = t;
+	ahead.resolvedSym = sym;
+	dctx.loopTestDecls.push(ahead);
+	if (d.initializer == null || d.initializer.kind == NodeKind.NullLiteral) return makeBlock([], loc);
+	const dest = makeIdentResolved(sym, loc);
+	dest.nodeType = t;
+	const store = makeExprStmt(makeAssign(dest, d.initializer, loc), loc);
+	return processAssignment(store, -1, [store], dctx, loc);
 }
 
 // ===== Expression Statement (assignments + discarded calls) =====
@@ -2938,11 +2985,13 @@ function processIf(stmt: Node, dctx: DrcContext, loc: SourceLocation): Node {
 	// callHoist and fresh-cond else-ifs are block-wrapped there, so this only sees a once-eval
 	// condition. Retires callHoist's expandIf plain-hoist for this position.
 	d.condition = processNonRcRead(d.condition, dctx);
-	d.consequent = processBlockBody(d.consequent, dctx, false, false, loc);
-	wrapElseIfWhen(d, (alt: Node): boolean => condBecomesStatements((alt.data as IfStmtData).condition));
+	d.consequent = d.thenSharesScope ? processArmSharingScope(d.consequent, dctx, loc) : processBlockBody(d.consequent, dctx, false, false, loc);
+	wrapElseIfWhen(d, (alt: Node): boolean => condBecomesStatements((alt.data as IfStmtData).condition, dctx));
 	if (d.alternate != null) {
 		if (d.alternate.kind == NodeKind.IfStmt) {
 			processIf(d.alternate, dctx, loc);
+		} else if (d.elseSharesScope) {
+			d.alternate = processArmSharingScope(d.alternate, dctx, loc);
 		} else {
 			d.alternate = processBlockBody(d.alternate, dctx, false, false, loc);
 		}
@@ -2950,20 +2999,112 @@ function processIf(stmt: Node, dctx: DrcContext, loc: SourceLocation): Node {
 	return stmt;
 }
 
-function condBecomesStatements(n: Node): boolean {
+function condBecomesStatements(n: Node, dctx: DrcContext): boolean {
 	if (n == null || isFunctionNode(n)) return false;
-	if (n.kind == NodeKind.ConditionalExpr || isGuardedBoolValue(n)) return true;
+	if (n.kind == NodeKind.ConditionalExpr || isGuardedBoolValue(n) || buildsValueToDestroy(n, dctx)) return true;
 	let found = false;
 	forEachChild(n, (c: Node): void => {
-		if (!found && condBecomesStatements(c)) found = true;
+		if (!found && condBecomesStatements(c, dctx)) found = true;
 	});
 	return found;
 }
 
+function movedInTestEnd(body: Node): int32 {
+	if (body == null || body.kind != NodeKind.BlockStmt) return -1;
+	const stmts = (body.data as BlockStmtData).statements;
+	for (let i = 0; i < stmts.length; i += 1) {
+		if (stmts[i].kind == NodeKind.IfStmt && (stmts[i].data as IfStmtData).endsLoopTest) return i;
+	}
+	return -1;
+}
+
+// A loop evaluates its test once per iteration into the same temporaries, which belong to the scope around the
+// loop: each evaluation builds the new value, destroys the one the last test left and stores the new one, and
+// the scope destroys the last value where the loop ends (NIM-REF AN-4).
 function processWhile(stmt: Node, dctx: DrcContext, loc: SourceLocation): Node {
 	const d = stmt.data as WhileStmtData;
-	d.whileBody = processBlockBody(d.whileBody, dctx, true, false, loc);
-	return stmt;
+	const testEnd = movedInTestEnd(d.whileBody);
+	if (testEnd < 0) {
+		d.whileBody = processBlockBody(d.whileBody, dctx, true, false, loc);
+		return stmt;
+	}
+	const stmts = (d.whileBody.data as BlockStmtData).statements;
+	pushScope(dctx, true, false);
+	const scope = currentScope(dctx);
+	const outerScope = dctx.loopTestScope;
+	const outerDecls = dctx.loopTestDecls;
+	dctx.loopTestScope = scope;
+	dctx.loopTestDecls = [];
+	const walked = processStmtList(stmts.slice(0, testEnd + 1), dctx, loc);
+	const around = dctx.loopTestDecls;
+	dctx.loopTestScope = outerScope;
+	dctx.loopTestDecls = outerDecls;
+	const test: Node[] = [];
+	hoistScopeVars(walked, scope, around, test, loc);
+	const body = storeOverLastTest(test, scope, dctx, loc);
+	body.push(processBlockBody(makeBlock(stmts.slice(testEnd + 1), loc), dctx, true, false, loc));
+	popScope(dctx);
+	d.whileBody = makeBlock(body, loc);
+	if (around.length == 0 && scope.varsToCleanup.length == 0) return stmt;
+	around.push(stmt);
+	return makeBlock(assembleScope(around, generateCleanup(scope, loc), scope, loc), loc);
+}
+
+// Every first store into a variable of `scope` among `stmts`, and in the arms that share their scope, as a
+// store over the value the last test left there.
+function storeOverLastTest(stmts: Node[], scope: DrcScope, dctx: DrcContext, loc: SourceLocation): Node[] {
+	const out: Node[] = [];
+	for (const s of stmts) {
+		if (s.kind == NodeKind.BlockStmt) {
+			out.push(makeBlock(storeOverLastTest((s.data as BlockStmtData).statements, scope, dctx, loc), loc));
+			continue;
+		}
+		if (s.kind == NodeKind.IfStmt) {
+			storeOverLastTestInArms(s, scope, dctx, loc);
+			out.push(s);
+			continue;
+		}
+		const vi = firstStoreTarget(s, scope);
+		if (vi == null) {
+			out.push(s);
+			continue;
+		}
+		const asg = (s.data as ExprStmtData).expr.data as BinaryExprData;
+		const t = asg.left.nodeType != null ? asg.left.nodeType : vi.sym.symbolType;
+		const nextSym = freshTempSym(dctx.ctx, "next", t);
+		const next = makeVarDecl(nextSym.name, asg.right, DeclKind.Const, loc);
+		next.nodeType = t;
+		next.resolvedSym = nextSym;
+		const nextRef = makeIdentResolved(nextSym, loc);
+		nextRef.nodeType = t;
+		asg.right = nextRef;
+		out.push(next);
+		out.push(makeDestroyCall(vi.sym, vi.rcInfo, loc));
+		out.push(s);
+	}
+	return out;
+}
+
+function storeOverLastTestInArms(ifStmt: Node, scope: DrcScope, dctx: DrcContext, loc: SourceLocation): void {
+	const d = ifStmt.data as IfStmtData;
+	if (d.consequent != null && d.consequent.kind == NodeKind.BlockStmt) {
+		d.consequent = makeBlock(storeOverLastTest((d.consequent.data as BlockStmtData).statements, scope, dctx, loc), loc);
+	}
+	if (d.alternate == null) return;
+	if (d.alternate.kind == NodeKind.IfStmt) storeOverLastTestInArms(d.alternate, scope, dctx, loc);
+	else if (d.alternate.kind == NodeKind.BlockStmt) {
+		d.alternate = makeBlock(storeOverLastTest((d.alternate.data as BlockStmtData).statements, scope, dctx, loc), loc);
+	}
+}
+
+function firstStoreTarget(s: Node, scope: DrcScope): VarInfo | null {
+	if (s.kind != NodeKind.ExprStmt) return null;
+	const e = (s.data as ExprStmtData).expr;
+	if (e == null || e.kind != NodeKind.BinaryExpr || !e.flags.has(NodeFlag.FirstWrite)) return null;
+	const bd = e.data as BinaryExprData;
+	if (bd.operator != "=" || bd.left.kind != NodeKind.Identifier) return null;
+	const vi = findVarInfo(scope, bd.left.resolvedSym);
+	return vi != null && vi.rcInfo.needsCleanup && !vi.isCursor ? vi : null;
 }
 
 function processFor(stmt: Node, dctx: DrcContext, loc: SourceLocation): Node {
