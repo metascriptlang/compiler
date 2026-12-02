@@ -58,6 +58,8 @@ void* msHeapCalloc(size_t count, size_t size) {
     return msHeapTagHere(calloc(sizeof(msHeapPairing) + bytes, 1), bytes);
 }
 
+void* msHeapAlloc0(size_t size) { return msHeapCalloc(1, size); }
+
 void* msHeapRealloc(void* p, size_t oldSize, size_t newSize) {
     (void)oldSize;
     if (!newSize) {
@@ -101,6 +103,8 @@ void* msHeapCalloc(size_t count, size_t size) {
     if (!p && bytes) msHeapOutOfMemory();
     return p;
 }
+
+void* msHeapAlloc0(size_t size) { return msHeapCalloc(1, size); }
 
 void* msHeapRealloc(void* p, size_t oldSize, size_t newSize) {
     (void)oldSize;
@@ -1302,14 +1306,17 @@ static __attribute__((noinline)) void* msHeapCallocSlow(size_t bytes) {
     return p;
 }
 
-void* msHeapCalloc(size_t count, size_t size) {
-    size_t bytes = msHeapProduct(count, size);
+static inline __attribute__((always_inline)) void* msHeapTakeZeroed(size_t bytes) {
     if (__builtin_expect(bytes > MS_HEAP_SMALL_ROOM, 0)) return msHeapCallocSlow(bytes);
     int zeroed;
     void* p = msHeapTakeSmall(bytes, &zeroed, 1);
     if (__builtin_expect(p == NULL, 0)) return msHeapCallocSlow(bytes);
     return p;
 }
+
+void* msHeapCalloc(size_t count, size_t size) { return msHeapTakeZeroed(msHeapProduct(count, size)); }
+
+void* msHeapAlloc0(size_t size) { return msHeapTakeZeroed(size); }
 
 #if MS_HEAP_THREADS
 /* A free of a block whose chunk another thread owns claims the block before it sends the address:

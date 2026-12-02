@@ -5,6 +5,7 @@
 #undef MS_ALLOCATOR_H
 #define msHeapAlloc msHeapZeroProbeAlloc
 #define msHeapCalloc msHeapZeroProbeCalloc
+#define msHeapAlloc0 msHeapZeroProbeAlloc0
 #define msHeapRealloc msHeapZeroProbeRealloc
 #define msHeapRealloc0 msHeapZeroProbeRealloc0
 #define msHeapFree msHeapZeroProbeFree
