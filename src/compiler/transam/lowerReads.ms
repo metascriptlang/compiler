@@ -17,11 +17,9 @@ const _reads = new HashMap<string, HashSet<string>>();
 const _readsB = new HashMap<string, string[]>();
 const _nodeMemo = new HashMap<Node, string>();
 let _symMemo = new HashMap<Symbol, string>();
-let _typeMemo = new HashMap<Type, string>();
 
 export function resetLowerKeyMemos(): void {
 	_symMemo = new HashMap<Symbol, string>();
-	_typeMemo = new HashMap<Type, string>();
 }
 
 let _turn = "";
@@ -308,9 +306,7 @@ export function lowerSymKeyOf(sym: Readonly<Symbol> | null): string {
 }
 
 function symKeyText(sym: Readonly<Symbol>): string {
-	if (!hasSymbolKey(sym)) {
-		return `L:${sym.symbolKind as number}:${sym.name}:${sym.disamb}:${sym.symFlags.toItems().join(",")}:${sym.symbolType == null ? "-" : _typeMemo.get(sym.symbolType!) ?? typeKeyText(sym.symbolType!)}`;
-	}
+	if (!hasSymbolKey(sym)) return localKeyText(sym, lowerTypeKey(sym.symbolType));
 	try {
 		const base = symbolKey(sym);
 		if (sym.instantiatedFrom == null || sym.symbolType == null) return base;
@@ -320,13 +316,12 @@ function symKeyText(sym: Readonly<Symbol>): string {
 	}
 }
 
-export function lowerTypeKey(t: Type | null): string {
-	if (t == null) return "-";
-	const memo = _typeMemo.get(t);
-	if (memo != null) return memo;
-	const key = typeKeyText(t);
-	_typeMemo.set(t, key);
-	return key;
+function localKeyText(sym: Readonly<Symbol>, typeText: string): string {
+	return `L:${sym.symbolKind as number}:${sym.name}:${sym.disamb}:${sym.symFlags.toItems().join(",")}:${typeText}`;
+}
+
+export function lowerTypeKey(t: Readonly<Type> | null): string {
+	return t == null ? "-" : typeKeyText(t);
 }
 
 function typeKeyText(t: Readonly<Type>): string {
@@ -349,9 +344,19 @@ export function noteMacroBodies(tree: Node, phase: string): void {
 // Structure by content (nodeText) plus, per node in preorder, its flags, symbol key and type key; field layouts behind a nominal type key and side tables keyed by Node stay outside.
 export function loweredTreeText(tree: Node): string {
 	const parts: string[] = [nodeText(tree)];
+	const typeKeys = new HashMap<Type, string>();
+	const typeKeyOf = (t: Type | null): string => {
+		if (t == null) return "-";
+		const known = typeKeys.get(t);
+		if (known != null) return known;
+		const key = typeKeyText(t);
+		typeKeys.set(t, key);
+		return key;
+	};
+	const symKeyOf = (sym: Symbol | null): string => sym != null && !hasSymbolKey(sym) ? localKeyText(sym, typeKeyOf(sym.symbolType)) : lowerSymKey(sym);
 	const step = (n: Node): void => {
-		parts.push(`${n.kind as number}|${n.flags.toItems().join(",")}|${lowerSymKey(n.resolvedSym)}|${lowerTypeKey(n.nodeType)}`);
-		if (n.paramSyms != null) for (const p of n.paramSyms) parts.push(lowerSymKey(p));
+		parts.push(`${n.kind as number}|${n.flags.toItems().join(",")}|${symKeyOf(n.resolvedSym)}|${typeKeyOf(n.nodeType)}`);
+		if (n.paramSyms != null) for (const p of n.paramSyms) parts.push(symKeyOf(p));
 		forEachChild(n, step);
 	};
 	step(tree);
