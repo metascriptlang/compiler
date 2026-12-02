@@ -92,6 +92,52 @@ test "JsFunction takes a function type, and two different function types do not 
 	assert misses == 0;
 }
 
+const SWEEP = "type F = (n: int32) => void;\nconst plain: F = (n: int32): void => { total += n; };\nconst k: Tick = JsFunction.from(plain);\n";
+
+test "a user-written extension on JsFunction cannot cast either way, and from still works" {
+	assert holds(errorFor(SWEEP + "function leak(this typeof JsFunction, h: Tick): F { return h as F; }\nconst a = JsFunction.leak(k);\n"), "cannot cast JsFunction<function> to function: a JsFunction is made only by JsFunction.from");
+	assert holds(errorFor(SWEEP + "function leak(this typeof JsFunction, h: F): Tick { return h as Tick; }\nconst a = JsFunction.leak(plain);\n"), "cannot cast function to JsFunction<function>: a JsFunction is made only by JsFunction.from");
+	assert accepted(SWEEP + "const a = JsFunction.from(plain);\nconst b: Tick = JsFunction.from(onTick);\n") == "";
+	assert misses == 0;
+}
+
+test "a JsFunction never meets a plain function inside Vec, Map, a generic class, a default or a field initializer" {
+	assert holds(errorFor(SWEEP + "const v: Vec<Tick> = [k];\nconst w: Vec<F> = v;\n"), "Type 'Vec<JsFunction<function>>' is not assignable to type 'Vec<function>'");
+	assert holds(errorFor(SWEEP + "const v: Vec<F> = [plain];\nconst w: Vec<Tick> = v;\n"), "Type 'Vec<function>' is not assignable to type 'Vec<JsFunction<function>>'");
+	assert holds(errorFor(SWEEP + "const v: Vec<Tick> = [plain];\n"), KEEP);
+	assert holds(errorFor(SWEEP + "let v: Vec<Tick> = [k];\nv.push(plain);\n"), "Argument type mismatch in 'push'");
+	assert holds(errorFor(SWEEP + "const m = new Map<string, Tick>();\nm.set(\"a\", plain);\n"), "Argument type mismatch in 'set'");
+	assert holds(errorFor(SWEEP + "class Box<T> { v: T; constructor(v: T) { this.v = v; } }\nconst a = new Box<Tick>(k);\nconst b: Box<F> = a;\n"), "Type 'Box<JsFunction<function>>' is not assignable to type 'Box<function>'");
+	assert holds(errorFor(SWEEP + "class Box<T> { v: T; constructor(v: T) { this.v = v; } }\nconst a = new Box<Tick>(k);\na.v = plain;\n"), KEEP);
+	assert holds(errorFor(SWEEP + "function d(f: Tick = plain): void {}\n"), KEEP);
+	assert holds(errorFor(SWEEP + "class H { f: Tick = plain; }\nconst h = new H();\n"), KEEP);
+	assert holds(errorFor(SWEEP + "const t: [Tick, int32] = [k, 1];\nconst [a, b] = t;\nconst g: F = a;\n"), "is not assignable to a function: a JsFunction is handed");
+	assert holds(errorFor(SWEEP + "function r(...xs: Tick[]): void {}\nr(k, k);\nr(plain);\n"), "'r' parameter 'xs' is " + KEEP);
+	assert misses == 0;
+}
+
+test "the flag survives a generic round trip, an overload and a nullable, and a Readonly wrap keeps it" {
+	assert accepted(SWEEP + "function id<T>(x: T): T { return x; }\nconst g: Tick = id(k);\n") == "";
+	assert holds(errorFor(SWEEP + "function id<T>(x: T): T { return x; }\nconst g: F = id(k);\n"), "is not assignable to a function: a JsFunction is handed");
+	assert accepted(SWEEP + "function pick(f: F): int32 { return 1; }\nfunction pick(f: Tick): string { return \"k\"; }\nconst a: int32 = pick(plain);\nconst b: string = pick(k);\n") == "";
+	assert holds(errorFor(SWEEP + "const r: Readonly<Tick> = k;\nconst g: F = r;\n"), "a JsFunction is handed");
+	assert accepted(SWEEP + "let u: Tick | F = k;\nu = plain;\n") == "";
+	assert misses == 0;
+}
+
+test "JsFunction of a C function pointer is refused at the annotation" {
+	assert holds(errorFor("type X = JsFunction<CFunction<(n: int32) => void>>;\n"), "JsFunction<F> takes a closure type, got 'function': a C function pointer holds no environment for JS to keep");
+	assert misses == 0;
+}
+
+test "from infers F from an untyped lambda under an annotated variable, a field and a parameter" {
+	assert accepted("const h: Tick = JsFunction.from((n) => { total += n; });\n") == "";
+	assert accepted("class H { f: Tick = JsFunction.from((n) => { total += n; }); }\nconst h = new H();\n") == "";
+	assert accepted("function take(f: Tick): void {}\ntake(JsFunction.from((n) => { total += n; }));\n") == "";
+	assert accepted("function make<G>(g: JsFunction<G>): JsFunction<G> { return g; }\nconst a = make(JsFunction.from(onTick));\n") == "";
+	assert misses == 0;
+}
+
 test "the C of a JsFunction program names no JsFunction" {
 	const c = compileToCWithStd("import { JsFunction } from \"std/ffi\";\nlet total: int32 = 0;\nfunction onTick(n: int32): void { total += n; }\n"
 		+ "const h = JsFunction.from(onTick);\nconsole.log(h == null, total);\n");
