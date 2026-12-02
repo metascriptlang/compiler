@@ -693,6 +693,7 @@ export function createTypeRef(name: string): Type {
 }
 
 export function nullableUnionOf(members: readonly Unowned<Type>[]): Type {
+	if (holdsInstanceAwaitingBody(members)) return nullableAwaitingBody(members);
 	let sawNull = false;
 	const parts: Type[] = [];
 	for (const member of members) {
@@ -3277,6 +3278,7 @@ export function instantiateGenericBody(gi: Type, declaredParams: string): void {
 function setInstanceBody(gi: Type, body: Type): void {
 	gi.typeReturn = body;
 	propagateToOwner(gi, body);
+	if (_nullablesAwaitingBody.length > 0) settleNullablesAwaitingBody();
 }
 
 // ===== System Types (Standard reference parity) =====
@@ -5463,6 +5465,7 @@ function carriesAsgn(child: Type | null): boolean {
 }
 
 export function propagateToOwner(parent: Type, child: Type): void {
+	noteOwnerOfAwaiting(parent, child);
 	if (carriesAsgn(child)) {
 		parent.typeFlags = parent.typeFlags.incl(TypeFlag.HasAsgn);
 	}
@@ -5793,6 +5796,75 @@ export function substituteBound(t: Type | null, b: UnifyBindings): Type {
 // to it reaches the substituted instance instead of the one that still names the parameter.
 const _substitutingFrom: Type[] = [];
 const _substitutingTo: Type[] = [];
+
+interface NullableAwaitingBody {
+	target: Type;
+	members: Unowned<Type>[];
+}
+
+interface OwnerOfAwaiting {
+	owner: Type;
+	member: Type;
+}
+
+const _nullablesAwaitingBody: NullableAwaitingBody[] = [];
+const _ownersOfAwaiting: OwnerOfAwaiting[] = [];
+
+function isInstanceAwaitingBody(t: Type | null): boolean {
+	return t != null && t.kind == TypeKind.GenericInstance && t.typeReturn == null
+		&& (_instancesBuilding.includes(t) || _substitutingTo.includes(t));
+}
+
+function holdsInstanceAwaitingBody(members: readonly Unowned<Type>[]): boolean {
+	if (_instancesBuilding.length == 0 && _substitutingTo.length == 0) return false;
+	for (const m of members) {
+		if (isInstanceAwaitingBody(m)) return true;
+	}
+	return false;
+}
+
+function isAwaitingNullable(t: Type): boolean {
+	for (const entry of _nullablesAwaitingBody) {
+		if (entry.target == t) return true;
+	}
+	return false;
+}
+
+function nullableAwaitingBody(members: readonly Unowned<Type>[]): Type {
+	const target = emptyType();
+	target.kind = TypeKind.Union;
+	target.typeChildren = members.slice();
+	for (const m of members) propagateToOwner(target, m);
+	_nullablesAwaitingBody.push({ target: target, members: members.slice() });
+	return target;
+}
+
+function noteOwnerOfAwaiting(owner: Type, member: Type): void {
+	if (_nullablesAwaitingBody.length > 0 && isAwaitingNullable(member)) _ownersOfAwaiting.push({ owner: owner, member: member });
+}
+
+function settleNullablesAwaitingBody(): void {
+	let i = 0;
+	while (i < _nullablesAwaitingBody.length) {
+		const entry = _nullablesAwaitingBody[i];
+		if (holdsInstanceAwaitingBody(entry.members)) {
+			i = i + 1;
+			continue;
+		}
+		_nullablesAwaitingBody.splice(i, 1);
+		assignType(entry.target, nullableUnionOf(entry.members));
+	}
+	let j = 0;
+	while (j < _ownersOfAwaiting.length) {
+		const entry = _ownersOfAwaiting[j];
+		if (isAwaitingNullable(entry.member)) {
+			j = j + 1;
+			continue;
+		}
+		_ownersOfAwaiting.splice(j, 1);
+		propagateToOwner(entry.owner, entry.member);
+	}
+}
 
 function substituteAllParamsInner(t: Type | null, params: Type[], concretes: readonly Unowned<Type>[], seen: Cursor<Type>[]): Type {
 	if (t == null) return inferredType();
