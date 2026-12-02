@@ -58,7 +58,8 @@ export function toolsNodes(changed: string[], isFile: (path: string) => boolean)
 	let native = false;
 	for (const path of changed) {
 		if (under(path, "tools/bundler-plugin/") || under(path, "src/test/js/declarationBundlers/")) native = true;
-		if (!isFile(path)) continue;
+		if (path == "build.ms" || (under(path, "tools/build/") && path.endsWith(".ms"))) nodes.push("tools.buildGraph");
+		if (path == "build.ms" || !isFile(path)) continue;
 		if (path.endsWith(".sh")) {
 			nodes.push(toolNode(`${path}: bash -n`));
 			if (path == "tools/gate.sh") {
@@ -215,6 +216,7 @@ test "a changed tool selects its checks, and the gate's own modules run the gate
 	const there = (path: string): boolean => path != "tools/gone.ms";
 	assert toolsNodes(["tools/gate.sh", "tools/gate/select.ms", "tools/gate.ms", "tools/gone.ms"], there).join(" ")
 		== "tools.tools_gate.ms.check tools.tools_gate.sh.bash_-n tools.tools_gate.sh.self-test tools.tools_gateTest.ms.run tools.tools_gate_select.ms.check";
+	assert toolsNodes(["build.ms", "tools/build/removed.ms"], (path: string): boolean => false).join(" ") == "tools.buildGraph";
 	assert toolsNodes(["tools/gate.sh"], there).join(" ") == "tools.tools_gate.sh.bash_-n tools.tools_gate.sh.self-test tools.tools_gateTest.ms.run";
 	assert toolsNodes(["tools/bundler-plugin/gone.mjs"], (path: string): boolean => false).join(" ") == "tools.tools_bundler-plugin_test.mjs.check tools.tools_bundler-plugin_test.test.mjs.self-test";
 	assert toolsNodes(["tools/managedToolchain/fooTest.ms", "tools/managedToolchain/archiveBatchContractTest.ms", "tools/wt.sh"], there).join(" ")

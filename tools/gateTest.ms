@@ -381,12 +381,19 @@ function shFunctions(names: string[], body: string): string[] {
 	return inCheckout("bash", ["-c", `set -uo pipefail; export LC_ALL=C; source <(sed -n '${picked}' tools/gate.sh); ${body}`]);
 }
 const toolPaths = inCheckout("bash", ["-c", "git ls-files tools 2>/dev/null | grep . || find tools -type f"]).filter((path: string): boolean => path != "")
-	.concat(["tools/bundler-plugin/gone.mjs", "src/test/js/declarationBundlers/gone.ts", "tools/gone.sh", "tools/gone.ms"]);
+	.concat(["build.ms", "tools/build/gone.ms", "tools/bundler-plugin/gone.mjs", "src/test/js/declarationBundlers/gone.ts", "tools/gone.sh", "tools/gone.ms"]);
 put(`${root}/tools.out/why`, toolPaths.map((path: string): string => `tools\t${path}`).concat(["build\ttools/gate.ms", ""]).join("\n"));
 const nodesBySh = shFunctions(["tool_node", "tools_nodes"], `OUT=${root}/tools.out; tools_nodes | sort -u`);
 record("every tool of the tree selects the checks tools/gate.sh selects for it",
 	"more than 20 rows|the same rows",
 	`${nodesBySh.length > 20 ? "more than 20" : `${nodesBySh.length}`} rows|${firstDifference(nodesBySh, toolsNodes(toolPaths, (path: string): boolean => isFile(`${cwd()}/${path}`)).concat([""]))}`);
+
+put(`${root}/rootGraph/why`, "tools\tbuild.ms\ntools\ttools/build/removed.ms\n");
+put(`${root}/rootGraph/candidate`, '#!/bin/sh\n[ "$1" = check ] && exit 0\n[ "$MSC" = "$0" ] || exit 9\nprintf "%s\\n" "$*"\nexit 7\n');
+inCheckout("chmod", ["+x", `${root}/rootGraph/candidate`]);
+const directGraph = shFunctions(["run_tool_test", "run_tools_lane"], `OUT=${root}/rootGraph; CAND=$OUT/candidate; run_tools_lane`);
+record("the direct tools lane tests the root graph with the candidate once and propagates its failure",
+	"test tools/build/graphTest.ms --tests-in-dir|FAIL tools/build/graphTest.ms: run|exit 1", directGraph.join("|").trim());
 
 const windowsLanesBySh = shFunctions(["GRAPH_LANES_WINDOWS"], `echo $GRAPH_LANES_WINDOWS`);
 record("the lanes a Windows gate runs through the build graph are those of tools/gate.sh",

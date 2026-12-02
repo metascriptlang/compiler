@@ -51,7 +51,7 @@ function rule(lanes: string, patterns: string[]): Rule {
 }
 
 const RULES: Rule[] = [
-	rule("tools", ["/tools/"]),
+	rule("tools", ["/tools/", "/build.ms"]),
 	rule("build", ["/tools/**/*.ms"]),
 	rule("build,tools", ["/tools/bundler-plugin/", "/src/test/js/declarationBundlers/"]),
 	rule("hcr", ["/src/test/{hcr,ic}/", "/src/compiler/transam/", "/src/compiler/{cache,compile,hcrAbi}.ms", "/src/transform/native/hcr*", "/src/transform/native/hcr*/", "/{std,runtime}/", "/examples/hcrProbe/"]),
@@ -230,6 +230,7 @@ test "a document reaches no lane and a compiler file gets the floor and its rule
 	assert routeOf("src/checker/README.md").length == 0;
 	assert routeOf("LICENSE-MIT").length == 0;
 	assert routeOf("src/checker/flow.ms").join(",") == "build,suite,lsp,tests,corpus,wasmmix,solana,fmt";
+	assert routeOf("build.ms").join(",") == "build,suite,tools";
 	assert routeOf("tools/gate.sh").join(",") == "tools";
 	assert routeOf("tools/gate/select.ms").join(",") == "tools,build";
 	assert routeOf("runtime/drc.h").join(",") == "build,suite,hcr,tests,corpus,wasmmix,san,guard,boundary";

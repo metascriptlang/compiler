@@ -8,7 +8,7 @@ SOLANA_SDK='^(std/(solana|crypto|meta|serialize/json)|runtime/(solana|freestandi
 SOLANA_COMPILER='^src/(checker|codegen/c|monomorphize)/|^src/module/cparse/target\.ms$|^src/compiler/(meta/|(buildConfig|cc|compile|defines|options|toolchain)\.ms$)|^src/raiser/(hostTable|wire|bigintHost)\.ms$'
 EMITS='^src/(analyzer|ast|binder|checker|codegen|diagnostics|lexer|module|monomorphize|parser|raiser|transform|utils)/|^src/compiler/(meta/|[^/]+\.ms$)|^src/index\.ms$|^(std|runtime|vendor)/'
 RULES=(
-  'tools|^tools/'
+  'tools|^tools/|^build\.ms$'
   'build|^tools/.*\.ms$'
   'build,tools|^tools/bundler-plugin/|^src/test/js/declarationBundlers/'
   'hcr|^src/test/(hcr|ic)/|^src/compiler/transam/|^src/compiler/(cache|compile|hcrAbi)\.ms$|^src/transform/native/hcr|^(std|runtime)/|^examples/hcrProbe/'
@@ -2190,8 +2190,9 @@ graph_lane_log() {
 tool_node() { printf 'tools.%s\n' "$(printf '%s' "$1" | sed 's|/|_|g; s|: |.|g; s| |_|g')"; }
 
 tools_nodes() {
-  local p queue=0 release=0 native=0
+  local p queue=0 release=0 native=0 graph=0
   while IFS=$'\t' read -r _ p; do
+    case "$p" in build.ms) graph=1; continue ;; tools/build/*.ms) graph=1 ;; esac
     case "$p" in tools/bundler-plugin/* | src/test/js/declarationBundlers/*) native=1 ;; esac
     [ -f "$p" ] || continue
     case "$p" in
@@ -2211,6 +2212,7 @@ tools_nodes() {
         esac ;;
     esac
   done < <(awk -F'\t' '$1=="tools"' "$OUT/why")
+  [ "$graph" -eq 0 ] || printf '%s\n' tools.buildGraph
   [ "$release" -eq 0 ] || tool_node "tools/releaseToolchainTest.sh: self-test"
   [ "$queue" -eq 0 ] || tool_node "tools/landQueueTest.sh: self-test"
   [ "$native" -eq 0 ] || { tool_node "tools/bundler-plugin/test.test.mjs: self-test"; tool_node "tools/bundler-plugin/test.mjs: check"; }
@@ -2274,6 +2276,9 @@ graph_lane_self_test() (
   got=$(tools_nodes | tr '\n' ' ')
   [ "$got" = "tools.tools_gate.sh.bash_-n tools.tools_gate.sh.self-test tools.tools_gateTest.ms.run tools.tools_gate.ms.check tools.tools_gateTest.ms.run tools.tools_wt.sh.bash_-n tools.tools_managedToolchain_archiveTest.ms.check tools.tools_managedToolchain_archiveTest.ms.run tools.tools_managedToolchain_archiveBatchContractTest.ms.check tools.tools_landQueueTest.sh.self-test tools.tools_bundler-plugin_test.test.mjs.self-test tools.tools_bundler-plugin_test.mjs.check " ] \
     || { printf 'FAIL graph lanes: the tool nodes of the paths a change touches: %s\n' "$got"; bad=1; }
+  printf 'tools\tbuild.ms\ntools\ttools/build/removed.ms\n' >"$d/why"
+  got=$(tools_nodes)
+  [ "$got" = tools.buildGraph ] || { printf 'FAIL graph lanes: graph edits select its contract tests once: %s\n' "$got"; bad=1; }
   run_lane_through_graph() { printf 'ran %s as %s\n' "$1" "$2"; return 143; }
   GRAPH_RUN=7 test_one_through_graph cand src/test/c/index.ms "$d/c.part" --tests-in-dir --tests-shard=0/3
   got=$(cat "$d/c.part" "$d/c.part.rc" | tr '\n' '|')
@@ -2869,8 +2874,9 @@ run_tool_test() {
 }
 
 run_tools_lane() {
-  local p rc=0 queue=0 release=0 native=0
+  local p rc=0 queue=0 release=0 native=0 graph=0
   while IFS=$'\t' read -r _ p; do
+    case "$p" in build.ms | tools/build/*.ms) graph=1 ;; esac
     case "$p" in tools/bundler-plugin/* | src/test/js/declarationBundlers/*) native=1 ;; esac
     [ -f "$p" ] || continue
     case "$p" in
@@ -2887,6 +2893,7 @@ run_tools_lane() {
         fi ;;
     esac
   done < <(awk -F'\t' '$1=="tools"' "$OUT/why")
+  if [ "$graph" -eq 1 ] && ! MSC="$CAND" "$CAND" test tools/build/graphTest.ms --tests-in-dir; then printf 'FAIL %s: run\n' tools/build/graphTest.ms; rc=1; fi
   if [ "$release" -eq 1 ] && ! bash tools/releaseToolchainTest.sh; then printf 'FAIL %s: self-test\n' tools/releaseToolchainTest.sh; rc=1; fi
   if [ "$queue" -eq 1 ] && ! bash tools/landQueueTest.sh; then printf 'FAIL %s: self-test\n' tools/landQueueTest.sh; rc=1; fi
   if [ "$native" -eq 1 ]; then
