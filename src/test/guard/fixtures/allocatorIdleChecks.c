@@ -318,16 +318,19 @@ static void releasingThreadReturnsPages(void) {
     CHECK(discardedBytes - before >= MIB - MS_HEAP_PAGE_SIZE);
 }
 
+static int64_t stampOf(int64_t now) { return now - now % MS_HEAP_RETURN_STEP_MS; }
+
 static void unusedChunkWaitsItsAge(void) {
     phase = "a free chunk goes back once it stayed unused for the return age, on a turn that never waits";
     msHeapReturnIdle();
     unsigned char* p = msHeapAlloc(MIB);
     memset(p, 0x5a, MIB);
+    probeNowMs += MS_HEAP_RETURN_STEP_MS + 300 - probeNowMs % MS_HEAP_RETURN_STEP_MS;
     msHeapFree(p);
     size_t before = discardedBytes;
     CHECK(msHeapIdleWaitMs(0) == 0);
     int wait = msHeapIdleWaitMs(-1);
-    CHECK(wait > MS_HEAP_RETURN_AFTER_MS && wait <= AGE_MS && msHeapIdleWaitMs(wait + 1) == wait && msHeapIdleWaitMs(5) == 5);
+    CHECK(wait == stampOf(probeNowMs) + AGE_MS - probeNowMs && msHeapIdleWaitMs(wait + 1) == wait && msHeapIdleWaitMs(5) == 5);
     probeNowMs += wait - 1;
     msHeapReturnUnused();
     CHECK(discardedBytes == before && msHeapIdleWaitMs(-1) == 1);
@@ -961,8 +964,6 @@ static size_t waitingLength(void) {
     for (msHeapSmall* c = region()->empties; c; c = c->next) ++count;
     return count;
 }
-
-static int64_t stampOf(int64_t now) { return now - now % MS_HEAP_RETURN_STEP_MS; }
 
 static void emptyBurst(size_t chunks) {
     msHeapReturnIdle();
