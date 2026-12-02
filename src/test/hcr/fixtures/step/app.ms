@@ -2,7 +2,7 @@ import { readFile, writeFile } from "std/fs";
 import { exit } from "std/process";
 import { step, lastReload, ReloadKind } from "std/hcr";
 import { work } from "./logic";
-import { cpuCount } from "std/os";
+import { availableParallelism } from "std/os";
 @include("./hold.h");
 extern function holdWorker(): int32;
 extern function holdWaitAll(n: int32): void;
@@ -57,8 +57,8 @@ while (!done && performance.now() < deadline) {
 		install(edits[next]);
 		if (heldEdits.includes(edits[next])) {
 			holdRearm();
-			for (let i = 0; i < cpuCount(); i++) held.push(spawn(() => holdWorker()));
-			holdWaitAll(cpuCount());
+			for (let i = 0; i < availableParallelism(); i++) held.push(spawn(() => holdWorker()));
+			holdWaitAll(availableParallelism());
 		}
 	} else if (kind == ReloadKind.Reloaded) {
 		console.log(`STEP reloaded ${value}`);
