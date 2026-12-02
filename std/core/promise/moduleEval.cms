@@ -1,7 +1,7 @@
 @include("runtime/promise/moduleEvalMs.h");
 
-extern function msModuleQueueLock(): void;
-extern function msModuleQueueUnlock(): void;
+extern function msLockedAcquire<T>(cell: Locked<T>): void;
+extern function msLockedRelease<T>(cell: Locked<T>): void;
 extern function msModuleIndexOf(base: Ptr<void>, record: Ptr<void>): int32;
 extern function msModuleStringText(name: string): Readonly<Ptr<void>>;
 extern function msModuleStringLen(name: string): int64;
@@ -29,6 +29,8 @@ extern function msMemAlloc(size: uint64): Ptr<void>;
 extern function msMemAllocN0(count: uint64, size: uint64): Ptr<void>;
 extern function msRealloc(old: Ptr<void>, oldSize: uint64, newSize: uint64): Ptr<void>;
 extern function msMemFree(p: Ptr<void>): void;
+
+const queueGate: Locked<int32> = new Locked<int32>(0);
 
 const PENDING: int32 = 0;
 const EVALUATING: int32 = 1;
@@ -405,12 +407,12 @@ function runPending(env: Ptr<void>): void {
 		msModuleArmTask();
 		return;
 	}
-	msModuleQueueLock();
+	msLockedAcquire(queueGate);
 	let w = gPendingHead;
 	gPendingHead = nil as Ptr<Waiter>;
 	gPendingTail = nil as Ptr<Waiter>;
 	gTaskArmed = false;
-	msModuleQueueUnlock();
+	msLockedRelease(queueGate);
 	while (w != null) {
 		const next = w.next;
 		w.next = nil as Ptr<Waiter>;
@@ -427,13 +429,13 @@ function moduleImport(name: string): Ptr<void> {
 	w.record = r;
 	w.fut = fut;
 	w.next = nil as Ptr<Waiter>;
-	msModuleQueueLock();
+	msLockedAcquire(queueGate);
 	if (gPendingTail == null) gPendingHead = w;
 	else gPendingTail.next = w;
 	gPendingTail = w;
 	const arm = !gTaskArmed;
 	gTaskArmed = true;
-	msModuleQueueUnlock();
+	msLockedRelease(queueGate);
 	if (arm) msModuleArmTask();
 	return fut;
 }
