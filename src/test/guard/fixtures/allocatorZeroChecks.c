@@ -60,7 +60,7 @@ int32_t msAllocatorZeroChecks(void) {
 	phase = "a freed small cell is zeroed on reuse";
 	memset(first, 0xf7, 96);
 	msHeapFree(first);
-	unsigned char* again = msHeapCalloc(1, 96);
+	unsigned char* again = msHeapAlloc0(96);
 	CHECK(again == first);
 	checkBytes(again, 96, 0);
 
@@ -95,10 +95,10 @@ int32_t msAllocatorZeroChecks(void) {
 	CHECK(page == bigA);
 	memset(page, 0xf7, 4096 - sizeof(msHeapBig));
 	msHeapFree(page);
-	unsigned char* cell = msHeapCalloc(1, 208);
+	unsigned char* cell = msHeapAlloc0(208);
 	CHECK(msHeapPage(cell) == msHeapPage(page));
 	checkBytes(cell, 208, 0);
-	unsigned char* next = msHeapCalloc(1, 208);
+	unsigned char* next = msHeapAlloc0(208);
 	CHECK(next == cell + 208);
 	checkBytes(next, 208, 0);
 

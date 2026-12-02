@@ -213,6 +213,17 @@ int32_t msAllocatorCoreChecks(void) {
 	checkBytes(clean, 15, 0);
 	msHeapFree(clean);
 
+	phase = "a one-object zeroing take clears dirty memory at the edges of the small classes";
+	static const size_t edges[] = {1, 16, 32, 4032, 4033, 65536};
+	for (unsigned i = 0; i < sizeof(edges) / sizeof(edges[0]); ++i) {
+		unsigned char* stale = msHeapAlloc(edges[i]);
+		memset(stale, 0xf7, edges[i]);
+		msHeapFree(stale);
+		unsigned char* cleared = msHeapAlloc0(edges[i]);
+		checkBytes(cleared, edges[i], 0);
+		msHeapFree(cleared);
+	}
+
 	phase = "realloc copies the block, not the caller's old size";
 	unsigned char* whole = msHeapAlloc(100);
 	for (unsigned i = 0; i < 100; ++i) whole[i] = (unsigned char)(i + 1);
