@@ -1,7 +1,7 @@
 /*
  * MetaScript I/O Engine — Backend Selection
  *
- * Linux: std/io/engineUring.cms. macOS/BSD: std/io/engineReadiness.cms, with its macOS file-watch half in C.
+ * Linux: std/io/engineUring.cms. macOS/BSD: std/io/engineReadiness.cms.
  * Windows: IOCP, in C.
  * Emscripten/WASI: no engine; std/fs/watch reports unsupported.
  */
@@ -31,6 +31,4 @@ static void msIoEngineCreated(int engineFd) {
 #if !MS_IO_HAS_ENGINE
 #elif defined(_WIN32)
   #include "engineIOCP.c"
-#elif defined(__APPLE__) && TARGET_OS_OSX
-  #include "engineWatchMac.c"
 #endif

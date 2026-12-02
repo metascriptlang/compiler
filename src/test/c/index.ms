@@ -160,3 +160,4 @@ import "./testsFilter";
 import "./testsSkipFrom";
 import "./testsIsolated";
 import "./raiserRunFailures";
+import "./macFsWatchInStd";
