@@ -598,3 +598,32 @@ The MetaScript row did not move (1.225 on 2026-11-23, 1.208 on 2026-11-30); wasm
 1.14, then 1.104, then 1.076, so the row that passed by 0.6 points on 2026-11-30 fails on the bar's
 own drift. The same row on Node is 0.667 against 0.831: the Chrome run of the MetaScript bundle
 costs 81% over its Node run, wasm-bindgen's 29%.
+
+## 2026-12-02, the typed result taker: one `slice` when the array views its whole buffer
+
+`makeVec 1k` returns a `Float32Array`, and the JS taker rebuilt it in two steps (`jsSide.ms`
+`takerOf`: `HEAPU8.slice(…).buffer`, then a view of the class over it). When the array views its
+whole buffer from offset 0, one `HEAPF32.slice` gives the same array (class, length, `byteOffset`
+0, a buffer of exactly its bytes); any other view keeps the two steps, and so does a
+`Uint8ClampedArray`, which has no heap view of its class.
+
+A/B before the change was written, on the person's Mac (Apple M3 Max, load 5 to 7, not a quiet
+window; m1m was down): the bundle the installed compiler `ef8b28e0fdf` builds (`--target=js
+--danger`), and the same bundle with the taker's text replaced by the one-slice form, 7 rounds,
+before then after in each, headless Chrome through `src/test/wasmmix/browser/runPage.mjs` and
+Node; us/op with the row's own spread:
+
+| round | Chrome before | Chrome after | Node before | Node after |
+|---|---|---|---|---|
+| 1 | 0.764 (1%) | 0.729 (12.7%) | 0.632 (5.4%) | 0.615 (6.6%) |
+| 2 | 0.77 (2.7%) | 0.717 (3.9%) | 0.678 (3.3%) | 0.718 (1.2%) |
+| 3 | 0.831 (19.8%) | 0.796 (12.6%) | 0.805 (10.2%) | 0.832 (11.3%) |
+| 4 | 0.897 (26.4%) | 0.798 (14%) | 0.875 (13.7%) | 0.706 (23.9%) |
+| 5 | 0.91 (9.9%) | 0.989 (4.4%) | 0.696 (10.3%) | 0.613 (12.9%) |
+| 6 | 1.057 (12.7%) | 0.836 (14.2%) | 0.686 (13.3%) | 0.968 (11.3%) |
+| 7 | 0.74 (7.5%) | 0.717 (2.5%) | 0.817 (28.4%) | 0.639 (7.4%) |
+
+Chrome: after is lower in 6 of 7 rounds, medians 0.831 and 0.796 (4.2%); in the two rounds where
+both spreads stayed under 8% (2 and 7) it is 6.9% and 3.1% lower. Node: medians 0.696 and 0.706,
+no difference outside the noise. Not measured: m1m, where the Chrome row has to come down from
+1.206 to 1.183 to meet the bar, a typed class other than `Float32Array`, a quiet window.
