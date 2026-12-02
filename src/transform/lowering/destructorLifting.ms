@@ -1233,6 +1233,24 @@ function baseClassOf(t: Type): Type | null {
 	return base.kind == TypeKind.Struct && base.typeName != "" ? base : null;
 }
 
+// The class a hook walk continues into. A generic instance's body is rebuilt from its fields and
+// keeps no parent, so its parent is read from the instance type, with the declared class's own.
+function hookBaseOf(objType: Type, orig: Type): Type | null {
+	const own = baseClassOf(objType);
+	if (own != null || unwrapRef(orig).kind != TypeKind.GenericInstance) return own;
+	const parent = classParentOf(orig);
+	const base = parent == null ? null : unwrapRef(parent);
+	return base != null && base.kind == TypeKind.Struct && base.typeName != "" && classSymOf(base) != null ? base : null;
+}
+
+// The flag sits on the declared class; a generic instance's body is rebuilt without it, so it is read
+// from the instance's own body.
+function flattensInheritedFields(objType: Type, orig: Type): boolean {
+	if (objType.typeFlags.has(TypeFlag.HasInheritedFields)) return true;
+	const inst = unwrapRef(orig);
+	return inst.kind == TypeKind.GenericInstance && inst.typeReturn != null && inst.typeReturn.typeFlags.has(TypeFlag.HasInheritedFields);
+}
+
 function baseSymOf(base: Type): Symbol {
 	const sym = base.sym;
 	if (sym == null || (sym.symbolKind != SymbolKind.Class && sym.symbolKind != SymbolKind.Interface)) {
@@ -1309,8 +1327,8 @@ function distinctTakesOp(t: Type, hook: string, lctx: LiftCtx): boolean {
 	return walksCells(hook) ? hasUserDefinedHook(t, "trace", lctx) : hasAnyUserHook(t, lctx);
 }
 
-function baseHookOwner(t: Type, hook: string, lctx: LiftCtx): Type | null {
-	let a = baseClassOf(t);
+function baseHookOwner(first: Type | null, hook: string, lctx: LiftCtx): Type | null {
+	let a = first;
 	while (a != null) {
 		const own = hasUserDefinedHook(a, hook, lctx);
 		const takes = hook == "destroy" || hook == "wasMoved"
@@ -1734,7 +1752,7 @@ function buildHook(hook: string, typeName: string, cName: string, objType: Type,
 	if (hookSym == null && hook == "sink" && hasUserDefinedHook(subject, "destroy", lctx)) {
 		storeThenDestroyWhole(objType, s1, s2, lctx, buf, loc);
 	} else if (hookSym == null || releasesAfterHook) {
-		const base = baseClassOf(objType);
+		const base = hookBaseOf(objType, subject);
 		if (base != null) ensureClassHooks(base, lctx, loc);
 
 		// Param accessors (Reference liftdestructors.nim:1340): deref at the
@@ -1743,8 +1761,8 @@ function buildHook(hook: string, typeName: string, cName: string, objType: Type,
 		const x1 = hookParamDeref(s1, loc);
 		const x2 = isTrace ? makeIdentResolved(s2, loc) : hookParamDeref(s2, loc);
 
-		const fieldsFlattened = objType.typeFlags.has(TypeFlag.HasInheritedFields);
-		const owner = fieldsFlattened ? baseHookOwner(objType, walk, lctx) : null;
+		const fieldsFlattened = flattensInheritedFields(objType, subject);
+		const owner = fieldsFlattened ? baseHookOwner(base, walk, lctx) : null;
 		const firstOwn = owner != null ? owner.typeNames.length : 0;
 		if (objType.kind == TypeKind.Union && unwrapRefNullUnion(objType) != null) {
 			x1.nodeType = objType;
@@ -1842,7 +1860,7 @@ function buildHook(hook: string, typeName: string, cName: string, objType: Type,
 // a class whose destroy runs an onDestroy, its own or a base's, has both.
 function finalizesBeforeRelease(t: Type, orig: Type, lctx: LiftCtx): boolean {
 	if (hasUserDefinedHook(orig, "destroy", lctx)) return true;
-	for (let a = baseClassOf(t); a != null; a = baseClassOf(a)) {
+	for (let a = hookBaseOf(t, orig); a != null; a = baseClassOf(a)) {
 		if (hasUserDefinedHook(a, "destroy", lctx)) return true;
 	}
 	return false;
@@ -1857,7 +1875,7 @@ function generateFinalize(typeName: string, cName: string, objType: Type, subjec
 		hookIdent.flags = hookIdent.flags.incl(NodeFlag.NoDispatch);
 		buf.items.push(makeExprStmt(makeCall(hookIdent, [userHookArg(own, 0, self, classType, loc)], loc), loc));
 	}
-	let base = baseClassOf(objType);
+	let base = hookBaseOf(objType, subject);
 	while (base != null && !hasUserDefinedHook(base, "destroy", lctx)) base = baseClassOf(base);
 	if (base != null) callBaseHook(base, "finalize", self, self, lctx, buf, loc);
 	const name = cName + hookSuffix("finalize");
@@ -2023,15 +2041,18 @@ function ensureHooks(typeName: string, objType: Type, refType: Type, orig: Type,
 	// Primitive/string unions (`type X = "a" | "b"` → msString) still skip — their hooks
 	// would touch `_tag` on a non-tagged value.
 	const needsHooks = typeNeedsHooks(objType, lctx, loc);
-	const userHook = hasAnyUserHook(orig, lctx);
+	const base = hookBaseOf(objType, orig);
+	if (base != null) ensureClassHooks(base, lctx, loc);
+	const baseHooked = base != null && namedTypeHasHooks(base, lctx);
+	const hooked = hasAnyUserHook(orig, lctx) || baseHooked;
 	for (const field of objType.typeChildren) propagateToOwner(objType, field);
-	if (userHook) objType.typeFlags = objType.typeFlags.incl(TypeFlag.HasAsgn);
+	if (hooked) objType.typeFlags = objType.typeFlags.incl(TypeFlag.HasAsgn);
 	if (hasAsgnFlag(objType)) orig.typeFlags = orig.typeFlags.incl(TypeFlag.HasAsgn);
-	if (lctx.raiserBackend && !userHook && objType.kind == TypeKind.Union && raiserBareUnion(objType)) {
+	if (lctx.raiserBackend && !hooked && objType.kind == TypeKind.Union && raiserBareUnion(objType)) {
 		nameSetAdd(lctx.trivial, typeId);
 		return;
 	}
-	if (!needsHooks && !userHook) {
+	if (!needsHooks && !hooked) {
 		const isPlainValueAggregate = !isClassOrInterface && !importedStruct(objType)
 			&& (objType.kind == TypeKind.Struct || isTaggedUnion(objType) || (lctx.raiserBackend && objType.kind == TypeKind.Union && raiserFlatCellUnion(objType)));
 		if (!isPlainValueAggregate) {
