@@ -4,7 +4,7 @@
 // functions), so a std module a macro loads later resolves its imports as it does without a pack.
 import { env } from "std/process";
 import { join } from "std/fs/path";
-import { readFile, writeFile, removeAll } from "std/fs";
+import { readFile, removeAll } from "std/fs";
 import { Symbol, Type, NodeKind } from "../../ast/node";
 import { pkDumpNode } from "../../ast/fieldspec";
 import { CheckerContext, extensionsOf, createDispatchRegistry, dispatchEntryCount, dispatchOverridesFor, startDispatchCapture, endDispatchCapture, resetDispatchRegistry } from "../../checker/context";
@@ -15,6 +15,7 @@ import { lookupSymbol } from "../../checker/symbol";
 import { parseSource } from "../../parser/statements/validation";
 import { writePreludePack, tryLoadPreludePack, packRoot, emptyPreludeTables } from "../../checker/preludePack";
 import { resolveRuntimeDir } from "../../utils/path";
+import { checkedRowPayload, publishRows } from "../../utils/stampDirs";
 
 const STAMP = "pack-parity-stamp";
 const KEY = "pack-parity-key";
@@ -133,7 +134,7 @@ test "a pack read back holds the symbols, types, declaration trees and tables of
 		const tableDiff = firstMismatch(tableRows(fresh), tableRows(loaded));
 		assert tableDiff == "", tableDiff;
 
-		const text = try readFile(path) catch "";
+		const text = checkedRowPayload(try readFile(path) catch "") ?? "";
 		const lines = text.split("\n");
 		let swapped = false;
 		for (let i = 0; i < lines.length; i += 1) {
@@ -148,7 +149,7 @@ test "a pack read back holds the symbols, types, declaration trees and tables of
 			swapped = true;
 		}
 		assert swapped, "no binary-expression row to damage";
-		writeFile(path, lines.join("\n"));
+		publishRows(path, lines.join("\n"));
 		const damaged = tryLoadPreludePack(KEY, STAMP);
 		assert damaged != null;
 		const damage = firstMismatch(sameScopeText(fresh), sameScopeText(damaged)) + firstMismatch(tableRows(fresh), tableRows(damaged));
