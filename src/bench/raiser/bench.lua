@@ -214,4 +214,13 @@ bench("int tag record 1k", 0, function()
 	sink = sink + a
 end)
 
+bench("nullable local 1k", 0, function()
+	local s, m = 0, nil
+	for i = 0, 999 do
+		if i % 2 == 0 then m = i else m = nil end
+		if m ~= nil then s = s + m end
+	end
+	sink = sink + s
+end)
+
 if sink < 0 then print("unreachable", sink) end

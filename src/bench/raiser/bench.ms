@@ -222,6 +222,15 @@ bench("int tag record 1k", 0, () => {
 	for (const s of xs) a = a + tArea(s);
 	sink += a;
 });
+bench("nullable local 1k", 0, () => {
+	let s: int64 = 0;
+	let m: int64 | null = null;
+	for (let i: int64 = 0; i < 1000; i = i + 1) {
+		m = (i & 1) == 0 ? i : null;
+		if (m !== null) s = s + m;
+	}
+	sink += s as float64;
+});
 bench("sha256 64 KB host bridge", 65536, () => { sink += must(digestSync("sha256", b64k)).length; });
 
 if (sink < 0) console.log("unreachable", sink);
