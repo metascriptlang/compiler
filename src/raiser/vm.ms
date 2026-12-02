@@ -470,6 +470,7 @@ const CLS_REF: int32 = 1;
 const CLS_DYN: int32 = 2;
 const CLS_FLOAT: int32 = 3;
 const CLS_BOOL: int32 = 4;
+const WORD_KINDS: int64 = (1 << (MemKind.I64 as int64)) | (1 << (MemKind.U64 as int64)) | (1 << (MemKind.F64 as int64)) | (1 << (MemKind.Ptr as int64));
 
 function slotOutside(cls: int32, idx: number): Error {
 	return new Error(`internal: ${regClassLetter(cls as RaiserRegClass)} register ${idx} is outside the reserved register files`);
@@ -4259,8 +4260,62 @@ function dispatch(vm: RaiserVM, code: Span<int64>, slots: Ptr<int64>, objects: S
 				slots[fb + (((word >> 8) & 65535) as int32)] = heapHandleSliceEquals(slots[texts], slots[range], slots[range + 1], slots[texts + 1]) ? 1 : 0;
 				break;
 			}
-			case RaiserOpcode.RetN: case RaiserOpcode.MoveN: case RaiserOpcode.ZeroN: case RaiserOpcode.LoadFrame: case RaiserOpcode.StoreFrame: {
-				slow = true;
+			case RaiserOpcode.MoveN: {
+				const ia = ((word >> 8) & 65535) as int32;
+				const ib = ((word >> 24) & 65535) as int32;
+				const ic = ((word >> 40) & 65535) as int32;
+				copyBytes((slots as int64) + ((fb + ia) as int64) * 8, (slots as int64) + ((fb + ib) as int64) * 8, (ic as int64) * 8);
+				break;
+			}
+			case RaiserOpcode.ZeroN: {
+				const ia = ((word >> 8) & 65535) as int32;
+				const ib = ((word >> 24) & 65535) as int32;
+				zeroRange((slots as int64) + ((fb + ia) as int64) * 8, (ib as int64) * 8);
+				break;
+			}
+			case RaiserOpcode.LoadFrame: {
+				const ia = ((word >> 8) & 65535) as int32;
+				const ib = ((word >> 24) & 65535) as int32;
+				const ic = ((word >> 40) & 65535) as int32;
+				const kind = (word >> 56) & 255;
+				const at = (slots as int64) + ((fb + ib) as int64) * 8 + (ic as int64);
+				const value = ((WORD_KINDS >> kind) & 1) != 0 ? ld64(at) : loadNarrow(at, kind);
+				slots[fb + (ia >> 3)] = (ia & 7) == CLS_BOOL ? (value == 0 ? 0 : 1) : value;
+				break;
+			}
+			case RaiserOpcode.StoreFrame: {
+				const ia = ((word >> 8) & 65535) as int32;
+				const ib = ((word >> 24) & 65535) as int32;
+				const ic = ((word >> 40) & 65535) as int32;
+				const kind = (word >> 56) & 255;
+				const at = (slots as int64) + ((fb + ia) as int64) * 8 + (ib as int64);
+				if (((WORD_KINDS >> kind) & 1) != 0) st64(at, slots[fb + (ic >> 3)]);
+				else storeNarrow(at, kind, slots[fb + (ic >> 3)]);
+				break;
+			}
+			case RaiserOpcode.RetN: {
+				const ia = ((word >> 8) & 65535) as int32;
+				const ib = ((word >> 24) & 65535) as int32;
+				const depth = vm.callStack.depth;
+				if (depth > 0 && vm.safePoints.length == vm.callStack.items[depth - 1].spBase) {
+					const frame: Cursor<RaiserCallFrame> = vm.callStack.items[depth - 1];
+					const dest = frame.returnDest;
+					if ((dest & CROSS_RETURN) == 0 && dest != DISPOSE_DEST) {
+						copyBytes((slots as int64) + ((frame.base + (dest >> 3)) as int64) * 8, (slots as int64) + ((fb + ia) as int64) * 8, (ib as int64) * 8);
+						if (func.ownRefs.length != 0 && !leftWithoutShells(slots, fb as int64, func.ownRefs)) leaveFrame(vm, slots, fb as int64, func);
+						const caller: Cursor<RaiserFunction> = mod.functions[frame.funcIdx];
+						vm.callStack.depth = depth - 1;
+						fb = frame.base;
+						funcIdx = frame.funcIdx;
+						func = caller;
+						code = func.packed;
+						ip = frame.returnIp;
+					} else {
+						slow = true;
+					}
+				} else {
+					slow = true;
+				}
 				break;
 			}
 			case RaiserOpcode.LoadFieldRequired:
@@ -4373,28 +4428,6 @@ function vmStepHeap(vm: RaiserVM, op: RaiserOpcode, ia: int32, ib: int32, ic: in
 	match (op) {
 		RaiserOpcode.RetN => {
 			vmHandleRetN(vm, (absOf(vm, ia) - vm.base) as int32, ib);
-		},
-		RaiserOpcode.MoveN => {
-			const base = vm.regs.slots as int64;
-			copyBytes(base + (absOf(vm, ia) as int64) * 8,
-				base + (absOf(vm, ib) as int64) * 8, (ic as int64) * 8);
-		},
-		RaiserOpcode.ZeroN => {
-			zeroRange((vm.regs.slots as int64) + (absOf(vm, ia) as int64) * 8,
-				(ib as int64) * 8);
-		},
-		RaiserOpcode.LoadFrame => {
-			const kind = ((func.packed[pc] >> 56) & 255) as MemKind;
-			const address = (vm.regs.slots as int64) +
-				(absOf(vm, ib) as int64) * 8 + (ic as int64);
-			const value = memLoad(address, kind);
-			vm.regs.slots[absOf(vm, ia)] = (ia & 7) == CLS_BOOL ? (value == 0 ? 0 : 1) : value;
-		},
-		RaiserOpcode.StoreFrame => {
-			const kind = ((func.packed[pc] >> 56) & 255) as MemKind;
-			const address = (vm.regs.slots as int64) +
-				(absOf(vm, ia) as int64) * 8 + (ib as int64);
-			memStore(address, kind, vm.regs.slots[absOf(vm, ic)]);
 		},
 		RaiserOpcode.CopyValue => {
 			const source = getDyn(vm, ib);
@@ -10655,6 +10688,24 @@ test "frame fields pack narrow integers and F64 using true memory widths" {
 		assert vm.regs.slots[10] == -300 && vm.regs.slots[11] == 4000000000;
 		assert vm.exitValue.floatVal == 2.5;
 		assert vm.regs.slots[13] == 65236 && vm.regs.slots[14] == -294967296;
+	}
+}
+
+test "frame fields keep every bit of a 64-bit I64 and U64 value" {
+	const word = RaiserRegClass.Word;
+	for (const inferred of [false, true]) {
+		const vm = execFrameData([
+			raiserABC(RaiserOpcode.ZeroN, 0, 2, 0),
+			raiserABx(RaiserOpcode.LoadConst, 2, 0),
+			raiserABx(RaiserOpcode.LoadConst, 3, 1),
+			frameField(RaiserOpcode.StoreFrame, 0, 0, 2, MemKind.I64),
+			frameField(RaiserOpcode.StoreFrame, 0, 8, 3, MemKind.U64),
+			frameField(RaiserOpcode.LoadFrame, 4, 0, 0, MemKind.U64),
+			frameField(RaiserOpcode.LoadFrame, 5, 0, 8, MemKind.I64),
+			raiserABC(RaiserOpcode.Halt, 0, 0, 0),
+		], [raiserInt(-5000000000), raiserInt(-1)], [word, word, word, word, word, word], inferred);
+		assert vm.error == "", vm.error;
+		assert vm.regs.slots[4] == -5000000000 && vm.regs.slots[5] == -1;
 	}
 }
 
