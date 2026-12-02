@@ -646,12 +646,14 @@ static msHeapBig* msHeapFindBig(msHeapRegion* a, unsigned fl, unsigned sl, unsig
     return a->matrix[fl][*foundSl];
 }
 
+static void msHeapSetNextPrevSize(msHeapBig* chunk, uintptr_t address) {
+    msHeapChunk* next = (msHeapChunk*)address;
+    next->prevSize = chunk->base.size | (next->prevSize & 1);
+}
+
 static void msHeapUpdateNext(msHeapRegion* a, msHeapBig* chunk) {
     uintptr_t address = (uintptr_t)chunk + chunk->base.size;
-    if (msHeapContains(a, address)) {
-        msHeapChunk* next = (msHeapChunk*)address;
-        next->prevSize = chunk->base.size | (next->prevSize & 1);
-    }
+    if (msHeapContains(a, address)) msHeapSetNextPrevSize(chunk, address);
 }
 
 static msHeapBig* msHeapSplit(msHeapRegion* a, msHeapBig* chunk, size_t size) {
@@ -874,11 +876,13 @@ static void msHeapReleaseBigSince(msHeapRegion* a, msHeapBig* chunk, int64_t sin
         }
     }
     uintptr_t address = (uintptr_t)chunk + chunk->base.size;
-    if (msHeapContains(a, address)) {
+    int rightHeld = msHeapContains(a, address);
+    int rightJoined = 0;
+    if (rightHeld) {
         msHeapBig* right = (msHeapBig*)address;
         if (!(right->base.prevSize & 1) && !(right->zeroed & MS_HEAP_DISCARDED) && chunk->base.size < MS_HEAP_MAX_BIG) {
             msHeapRemoveBig(a, right);
-            joined = 1;
+            joined = rightJoined = 1;
             since = msHeapJoinedSince(right, chunk->base.size, since);
             msHeapSetSize(&chunk->base, chunk->base.size + right->base.size);
             msHeapExclude(a, address);
@@ -886,7 +890,10 @@ static void msHeapReleaseBigSince(msHeapRegion* a, msHeapBig* chunk, int64_t sin
                 msHeapInsertUnused(a, msHeapSplit(a, chunk, MS_HEAP_MAX_BIG), since);
         }
     }
-    if (joined) msHeapUpdateNext(a, chunk);
+    if (joined) {
+        if (rightJoined) msHeapUpdateNext(a, chunk);
+        else if (rightHeld) msHeapSetNextPrevSize(chunk, address);
+    }
     msHeapInsertUnused(a, chunk, since);
 }
 
