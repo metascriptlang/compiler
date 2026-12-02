@@ -59,12 +59,12 @@ import { globalCacheRoot } from "../utils/cachePaths";
 import { getParserDefines, setParserDefines } from "../parser/context";
 import { defineIdentity, createDefineTable, defineSymbol } from "../compiler/defines";
 import { defaultGlobalImports, setExtraGlobalImports } from "./prelude";
-import { readFile, readFileBytes, writeFile, exists, remove, removeAll, ensureDir, rename } from "std/fs";
+import { readFile, readFileBytes, writeFile, exists, remove, removeAll, ensureDir } from "std/fs";
 import { env, argv } from "std/process";
-import { collectStaleEntries, markUsed, nowSeconds, writeTmp } from "../utils/stampDirs";
+import { collectStaleEntries, markUsed, nowSeconds, publishRows, checkedRowPayload } from "../utils/stampDirs";
 import { hashContent, hashBytesContent, collectFilesSorted } from "../utils/contentHash";
 
-const PACK_MAGIC = "MSPK14";
+const PACK_MAGIC = "MSPK15";
 
 function hashFile(path: string): string {
 	const bytes = readFileBytes(path);
@@ -167,19 +167,6 @@ export function packRoot(): string {
 function packDisabled(): boolean {
 	if (env.get("MSC_NO_PRELUDE_PACK") != "") return true;
 	return packRoot() == "";
-}
-
-function atomicWritePack(path: string, content: string): boolean {
-	let tmp = writeTmp(path, content);
-	if (tmp == "") {
-		ensureDir(path.slice(0, path.lastIndexOf("/")));
-		tmp = writeTmp(path, content);
-		if (tmp == "") return false;
-	}
-	const r = rename(tmp, path);
-	if (r.ok) return true;
-	remove(tmp);
-	return false;
 }
 
 // What a prelude check registers in the per-build tables beside its context.
@@ -341,7 +328,7 @@ export function writePreludePack(key: string, stamp: string, ctx: CheckerContext
 	if (packDebug) console.log(`[pack] rows=${lines.length} joining at ms=${performance.now() - _w0}`);
 	const blob = lines.join("\n");
 	if (packDebug) console.log(`[pack] bytes=${blob.byteLength} at ms=${performance.now() - _w0}`);
-	const okw = atomicWritePack(`${root}/${key}.pk`, blob);
+	const okw = publishRows(`${root}/${key}.pk`, blob);
 	if (packDebug) console.log(`[pack] write ok=${okw ? 1 : 0} total ms=${performance.now() - _w0}`);
 	collectUnusedPacks(nowSeconds());
 	_writeMs = _writeMs + (performance.now() - _w0);
@@ -358,8 +345,9 @@ export function tryLoadPreludePack(key: string, stamp: string, dispatchRegistry:
 	const _l0 = performance.now();
 	const root = packRoot();
 	ensureDir(root);
-	const body = try readFile(`${root}/${key}.pk`) catch "";
-	if (!body.startsWith(`${PACK_MAGIC}\nV\t${stamp}\n`)) {
+	const stored = try readFile(`${root}/${key}.pk`) catch "";
+	const body = stored.startsWith(`${PACK_MAGIC}\nV\t${stamp}\n`) ? checkedRowPayload(stored) : null;
+	if (body == null) {
 		_loadMs = _loadMs + (performance.now() - _l0);
 		_lastHit = false;
 		return null;
@@ -1055,7 +1043,7 @@ test "preludePack: escaped and unicode names, negative and large int fields surv
 		assert gd.intVal == -9223372036854775807 && gd.outOfRangeText == name;
 
 		const path = `${packRoot()}/${key}.pk`;
-		const text = try readFile(path) catch "";
+		const text = checkedRowPayload(try readFile(path) catch "") ?? "";
 		const lines = text.split("\n");
 		let tRow = -1;
 		let binRow = -1;
@@ -1070,15 +1058,15 @@ test "preludePack: escaped and unicode names, negative and large int fields surv
 		payload[20] = "q";
 		const broken: string[] = [];
 		for (let i = 0; i < lines.length; i += 1) broken.push(i == tRow ? header.join("\t") : i == binRow ? payload.join("\t") : lines[i]);
-		writeFile(path, broken.join("\n"));
+		publishRows(path, broken.join("\n"));
 		assert tryLoadPreludePack(key, PK_STAMP) == null, "a row with a field that is not a number loaded";
 		const onlyHeader: string[] = [];
 		for (let i = 0; i < lines.length; i += 1) onlyHeader.push(i == tRow ? header.join("\t") : lines[i]);
-		writeFile(path, onlyHeader.join("\n"));
+		publishRows(path, onlyHeader.join("\n"));
 		assert tryLoadPreludePack(key, PK_STAMP) == null, "a type row with a non-numeric kind loaded";
 		const onlyPayload: string[] = [];
 		for (let i = 0; i < lines.length; i += 1) onlyPayload.push(i == binRow ? payload.join("\t") : lines[i]);
-		writeFile(path, onlyPayload.join("\n"));
+		publishRows(path, onlyPayload.join("\n"));
 		assert tryLoadPreludePack(key, PK_STAMP) == null, "a node payload with a non-numeric index loaded";
 		remove(path);
 	} finally {
@@ -1098,6 +1086,24 @@ test "preludePack: corrupt entry is a miss" {
 			assert loaded == null;
 			remove(`${root}/${key}.pk`);
 		}
+	} finally {
+		pkLeavePrivateCache(prevHome);
+	}
+}
+
+test "preludePack: a pack whose rows changed under an intact seal line is a miss, and its rewrite loads" {
+	const prevHome = pkEnterPrivateCache();
+	try {
+		const key = preludePackKey("seal-probe", ".test");
+		writePreludePack(key, PK_STAMP, pkCtxWithOneSym(), emptyPreludeTables());
+		const path = `${packRoot()}/${key}.pk`;
+		const sealed = try readFile(path) catch "";
+		assert sealed.includes("pkStampFn");
+		writeFile(path, sealed.replace("pkStampFn", "pkStampFm"));
+		assert tryLoadPreludePack(key, PK_STAMP) == null, "a renamed symbol under the old seal loaded";
+		writeFile(path, sealed);
+		assert tryLoadPreludePack(key, PK_STAMP) != null;
+		remove(path);
 	} finally {
 		pkLeavePrivateCache(prevHome);
 	}
@@ -1238,8 +1244,8 @@ test "a pack is written even when the collector removed its emptied format direc
 	const dir = `${root}/fmt`;
 	ensureDir(dir);
 	removeAll(dir);
-	assert atomicWritePack(`${dir}/k.pk`, "pack");
-	assert (try readFile(`${dir}/k.pk`) catch "") == "pack";
+	assert publishRows(`${dir}/k.pk`, "pack");
+	assert checkedRowPayload(try readFile(`${dir}/k.pk`) catch "") == "pack";
 	removeAll(root);
 }
 
