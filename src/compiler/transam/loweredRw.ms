@@ -5,7 +5,7 @@ import { invokedMacroSym } from "../../checker/callResolve";
 import { hasModuleFlag } from "../../transform/lowering/moduleTdz";
 import {
 	LoweredHomes, LoweredGuard, LoweredPub, LoweredSnap, LoadedLowered, OpenUnit, UnitProbe, claimedIdentityNow,
-	snapMoved, noteMinter, unitOwners, probeStageT, openStageT, stageTPub, stageTStub, writeStageT, encodeLowered, loweredSourceDigest, loweredReadRows,
+	snapMoved, noteMinter, unitOwners, probeStageT, openStageT, stageTPub, stageTStub, writeStageT, encodeLowered, unitModuleKey, loweredSourceDigest, loweredReadRows,
 } from "./lowered";
 
 // Partial hits before analysis (MSC_LOWER_UNITS_MODE=rw): a module whose unit is valid is loaded in place of its transform head and tail.
@@ -50,8 +50,8 @@ export function rwCount(rw: RwState, reason: string): void {
 export function unitKeyText(modPath: string, order: string[], fps: HashMap<string, string>, ifs: HashMap<string, string>, closure: HashSet<string>): string {
 	const rows: string[] = [];
 	for (const path of order) {
-		if (path == modPath) rows.push(`${path}\t${fps.get(path) ?? "?"}`);
-		else if (closure.has(path)) rows.push(`${path}\t${ifs.get(path) ?? "?"}`);
+		if (path == modPath) rows.push(`${unitModuleKey(path)}\t${fps.get(path) ?? "?"}`);
+		else if (closure.has(path)) rows.push(`${unitModuleKey(path)}\t${ifs.get(path) ?? "?"}`);
 	}
 	return rows.join("\n");
 }
@@ -196,7 +196,7 @@ export function rwLoad(rw: RwState, modPath: string, ctx: CheckerContext, readNo
 			return v;
 		}
 	}
-	rw.reg.unitIds.set(modPath, rw.keys.get(modPath)!);
+	rw.reg.unitIds.set(unitModuleKey(modPath), rw.keys.get(modPath)!);
 	for (const op of pub.pub.ops) noteMinter(rw.reg, op.sym, modPath);
 	for (const f of pub.pub.flagSyms) rw.reg.mintedBy.set(f, modPath);
 	rw.probes.delete(modPath);
@@ -222,7 +222,7 @@ export function rwEncode(rw: RwState, modPath: string, rawSource: string, tree: 
 		else {
 			rw.units.set(modPath, text);
 			rw.snaps.set(modPath, snap);
-			rw.reg.unitIds.set(modPath, guard.key);
+			rw.reg.unitIds.set(unitModuleKey(modPath), guard.key);
 		}
 	}
 	if (why != "") {
@@ -239,16 +239,19 @@ export function rwFlush(rw: RwState, byPath: HashMap<string, string>): void {
 	for (const modPath of rw.units.keys()) written.push(modPath);
 	written.sort((a: string, b: string): number => (rw.position.get(a) ?? 0) - (rw.position.get(b) ?? 0));
 	const dead = new HashMap<string, string>();
+	const stubbed = new HashSet<string>();
+	for (const modPath of rw.stubs.keys()) stubbed.add(unitModuleKey(modPath));
 	for (const modPath of written) {
 		const moved = snapMoved(rw.snaps.get(modPath)!);
 		let why = moved.refusal == "" ? "" : `a symbol or type moved after its tail (${moved.refusal})`;
 		if (why == "") {
 			for (const owner of unitOwners(rw.units.get(modPath)!)) {
-				if (dead.has(owner) || rw.stubs.has(owner)) why = `it names ${owner}, which has no unit`;
+				if (dead.has(owner) || stubbed.has(owner)) why = `it names ${owner}, which has no unit`;
 			}
 		}
 		if (why != "") {
-			dead.set(modPath, why);
+			dead.set(unitModuleKey(modPath), why);
+			stubbed.add(unitModuleKey(modPath));
 			rwCount(rw, why.startsWith("it names") ? "no unit written: its owner has no unit" : "no unit written: a symbol or type moved after its tail");
 			rw.listing.push(`lowered unit: not written ${modPath} (${why})`);
 			rw.stubs.set(modPath, stageTStub(modPath, rwGuard(rw, modPath, byPath.get(modPath)!), loweredReadRows(modPath), why));

@@ -2,7 +2,7 @@ import { ensureDir, readFile, exists, readDir } from "std/fs";
 import { hashContent } from "../../utils/contentHash";
 import { escapeP, unescapeP } from "../../checker/rowCodec";
 import { checkedRowPayload } from "../../checker/stdUnit";
-import { LoweredGuard, loweredTextId, loweredSourceDigest, stageTStem, publishUnitFile } from "./lowered";
+import { LoweredGuard, loweredTextId, loweredSourceDigest, stageTStem, publishUnitFile, unitModuleKey } from "./lowered";
 import { Node, NodeKind, Symbol, Type, TypeKind, AttachedOp, ProgramData, ExportDeclData, DecoratedDeclData } from "../../ast/node";
 import { ModuleNameRoots, rootedModuleKey } from "../../codegen/c/names";
 import { forEachChild } from "../../ast/visitor";
@@ -71,7 +71,7 @@ function readsText(reads: string[]): string {
 }
 
 function headerLines(modPath: string, guard: LoweredGuard): string[] {
-	return [EMITTED_MAGIC, `K\t${escapeP(modPath)}`, `G\tsource\t${guard.source}`, `G\tconfig\t${escapeP(guard.config)}`, `G\tcompiler\t${escapeP(guard.compiler)}`, `G\tkey\t${guard.key}`];
+	return [EMITTED_MAGIC, `K\t${escapeP(unitModuleKey(modPath))}`, `G\tsource\t${guard.source}`, `G\tconfig\t${escapeP(guard.config)}`, `G\tcompiler\t${escapeP(guard.compiler)}`, `G\tkey\t${guard.key}`];
 }
 
 function encodeRecord(m: EmittedToWrite, guard: LoweredGuard): string {
@@ -768,7 +768,7 @@ export function probeEmittedRecords(dir: string, mods: EmittedToWrite[], p: Emit
 		let rec = readEmitted(dir, m.modPath, guard, tally, true);
 		let moved = "";
 		if (rec.reason == "no record") {
-			const prefix = `${hashContent(m.modPath)}.`;
+			const prefix = `${hashContent(unitModuleKey(m.modPath))}.`;
 			for (const name of names) {
 				if (!name.startsWith(prefix) || !name.endsWith(".m")) continue;
 				const text = readFile(`${dir}/${name}`);

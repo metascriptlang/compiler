@@ -6,7 +6,7 @@ import { CheckerContext } from "../../checker/context";
 import { escapeP, unescapeP } from "../../checker/rowCodec";
 import { checkedRowPayload } from "../../checker/stdUnit";
 import { buildModuleNameRoots, rootedModuleKey } from "../../codegen/c/names";
-import { LoweredHomes, LoweredGuard, LoweredRefs, encodeLowered, decodeLowered, loweredTextId, loweredSourceDigest, stageTStem, publishUnitFile } from "./lowered";
+import { LoweredHomes, LoweredGuard, LoweredRefs, encodeLowered, decodeLowered, loweredTextId, loweredSourceDigest, stageTStem, publishUnitFile, unitModuleKey } from "./lowered";
 import { loweredTreeText, lowerDigest, UNIT_READ_KINDS } from "./lowerReads";
 
 // Stage A: a module's tree after analysis and the raise pass after it, with every read of another module's fact that produced it and the value read, beside the stage-T unit of the same key.
@@ -85,13 +85,13 @@ function unreadRow(cols: string[]): string {
 }
 
 function headerLines(modPath: string, guard: LoweredGuard): string[] {
-	return [LOWERED_A_MAGIC, `K\t${escapeP(modPath)}`, `G\tsource\t${guard.source}`, `G\tconfig\t${escapeP(guard.config)}`, `G\tcompiler\t${escapeP(guard.compiler)}`, `G\tkey\t${guard.key}`];
+	return [LOWERED_A_MAGIC, `K\t${escapeP(unitModuleKey(modPath))}`, `G\tsource\t${guard.source}`, `G\tconfig\t${escapeP(guard.config)}`, `G\tcompiler\t${escapeP(guard.compiler)}`, `G\tkey\t${guard.key}`];
 }
 
 function ownerRows(refs: LoweredRefs, reg: LoweredHomes): string[][] {
 	const roots = buildModuleNameRoots();
 	const rows: string[][] = [];
-	for (const owner of refs.claimed) rows.push([owner, reg.unitIds.get(owner) ?? "?", rootedModuleKey(roots, owner)]);
+	for (const owner of refs.claimed) rows.push([owner, reg.unitIds.get(owner) ?? "?", owner]);
 	for (const owner of refs.keyed) rows.push([owner, LIVE_OWNER, rootedModuleKey(roots, owner)]);
 	return rows;
 }
@@ -396,7 +396,7 @@ export function writeLoweredAUnits(dir: string, mods: LoweredAToWrite[], config:
 		const owners = ownerRows(refs, reg);
 		owned.push(owners);
 		const id = loweredTextId(body);
-		reg.unitIds.set(m.modPath, id);
+		reg.unitIds.set(unitModuleKey(m.modPath), id);
 		const treeDigest = lowerDigest(loweredTreeText(m.tree));
 		if (ceiling != null) compareStored(ceiling, dir, m, guard, treeDigest);
 		const text = encodeUnit(m, guard, owners, body, id, treeDigest);
@@ -436,7 +436,7 @@ function loweredLateFile(dir: string, modPath: string, key: string): string {
 }
 
 function lateHeader(modPath: string, key: string): string[] {
-	return [LOWERED_R_MAGIC, `K\t${escapeP(modPath)}`, `G\tkey\t${key}`];
+	return [LOWERED_R_MAGIC, `K\t${escapeP(unitModuleKey(modPath))}`, `G\tkey\t${key}`];
 }
 
 // The rows of the passes that run after the stage-A unit is written, beside it under the same key; "" when whole, else why not.

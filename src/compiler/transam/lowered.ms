@@ -1,6 +1,6 @@
 import { env } from "std/process";
 import { Node, NodeKind, Symbol, Type, TypeKind, InlineFrame } from "../../ast/node";
-import { CheckerContext, moduleItemPaths, moduleItemId } from "../../checker/context";
+import { CheckerContext, moduleItemPaths, moduleItemId, mapMintRowPaths } from "../../checker/context";
 import { identName, getIdentId } from "../../checker/idents";
 import { wellKnownTypes, isNominalKind } from "../../checker/types";
 import { RowWriter, escapeP, unescapeP, startRow, closeOver, emitObjectRows, readObjectRow, linkTypesAndSymbols, linkNodes, HomeTable, DefinedNames, ownedSymCount, definedNames, homeDefined, homeSymbols, isCtorVariantMintedAtUse, isKeyedAtHome } from "../../checker/rowCodec";
@@ -18,6 +18,8 @@ import { PublishedOffers } from "../../transform/lowering/iterInline";
 import { lowerNodeDigest, lowerReadsOf, lowerSymKey, lowerTypeKey, UNIT_READ_KINDS } from "./lowerReads";
 import { takenOverDecl } from "../../transform/util";
 import { KeyedOp } from "../../codegen/c/types";
+import { buildModuleNameRoots, rootedModuleKey, rootModulePath, portableModulePath, resolvePortableModulePath } from "../../codegen/c/names";
+import { isAbsolute } from "std/fs/path";
 import { ModuleError, ErrorSeverity } from "../../module/graph";
 import { HeldNote, heldNoteMark, maybeMark, duVariantMark } from "../../checker/types";
 import { hookScanMark, hookChangeMark, localGenericCount } from "../../checker/instantiate";
@@ -342,7 +344,7 @@ function encodeLoweredOf(modPath: string, tree: Node, ctx: CheckerContext, reg: 
 		}
 	}
 	o.emitting = true;
-	o.lines = [stageT ? LOWERED_T_MAGIC : LOWERED_MAGIC, `K\t${escapeP(modPath)}`];
+	o.lines = [stageT ? LOWERED_T_MAGIC : LOWERED_MAGIC, `K\t${escapeP(unitModuleKey(modPath))}`];
 	if (guard != null) {
 		o.lines.push(`G\tsource\t${guard.source}`);
 		o.lines.push(`G\tconfig\t${escapeP(guard.config)}`);
@@ -464,12 +466,12 @@ function encodeLoweredOf(modPath: string, tree: Node, ctx: CheckerContext, reg: 
 		o.putInt(pub!.textsHead);
 		o.end();
 		o.begin("k");
-		o.putTexts(pub!.mints);
+		o.putTexts(pub!.mints.map((row: string): string => mapMintRowPaths(row, storedPath)));
 		o.putInt(pub!.mintsHead);
 		o.end();
 	}
 	o.begin("q");
-	o.putTexts(moduleItemPaths());
+	o.putTexts(moduleItemPaths().map(storedPath));
 	o.end();
 	o.begin(".");
 	o.end();
@@ -599,7 +601,7 @@ function sameSymbol(a: Symbol, b: Symbol): string {
 
 // What a unit that names another module's claimed symbol or type reads about it: the answer is the same when the owner is lowered again if nothing that tells the symbol apart moved, wherever it sits in the owner's table.
 export function claimedSymbolIdentity(s: Symbol): string {
-	return `${s.name}|${s.symbolKind as number}|${s.modulePath}|${s.disamb}|${s.overloadIdx}|${s.nativeName}|${s.exportName}|${s.builtinKind as number}|${s.symbolType == null ? "-" : claimedTypeIdentity(s.symbolType)}`;
+	return `${s.name}|${s.symbolKind as number}|${portableModulePath(buildModuleNameRoots(), s.modulePath)}|${s.disamb}|${s.overloadIdx}|${s.nativeName}|${s.exportName}|${s.builtinKind as number}|${s.symbolType == null ? "-" : claimedTypeIdentity(s.symbolType)}`;
 }
 
 // A claimed type is told apart by everything a unit restores of it, flags included, as the reference interns a type by its content: `typeKey` does not tell a read-only view from the type it views, and an owner holds many unions of one key.
@@ -658,7 +660,7 @@ function claimNameOf(modPath: string, name: string, seen: HashMap<string, int32>
 	const base = name.replaceAll("#", "\u0002");
 	const n = seen.get(base) ?? 0;
 	seen.set(base, n + 1);
-	return `@${modPath}#${mark}${n}.${base}`;
+	return `@${unitModuleKey(modPath)}#${mark}${n}.${base}`;
 }
 
 function sameIdentity(a: Symbol, b: Symbol): string {
@@ -707,7 +709,7 @@ function missingNames(modPath: string, u: UnitIn, reg: LoweredHomes, refusal: ((
 
 export function decodeLowered(text: string, modPath: string, ctx: CheckerContext, reg: LoweredHomes, refusal: ((name: string) => string) | null = null): Node {
 	const u = new UnitIn(text);
-	const header = `${LOWERED_MAGIC}\nK\t${escapeP(modPath)}`;
+	const header = `${LOWERED_MAGIC}\nK\t${escapeP(unitModuleKey(modPath))}`;
 	if (!text.startsWith(header)) throw new Error(`internal: the lowered tree text is not the one of ${modPath}`);
 	u.rd.pos = header.byteLength as int32;
 	u.objs.homes = reg.homes;
@@ -869,12 +871,28 @@ export function loweredUnitsMode(): string {
 	return mode;
 }
 
+function storedPath(modPath: string): string {
+	return modPath == "" ? "" : portableModulePath(buildModuleNameRoots(), modPath);
+}
+
+function loadedPath(text: string): string {
+	return resolvePortableModulePath(buildModuleNameRoots(), text);
+}
+
+export function unitModuleKey(modPath: string): string {
+	if (modPath.startsWith("//S/") || modPath.startsWith("//P/")) return modPath;
+	const roots = buildModuleNameRoots();
+	const rooted = rootModulePath(modPath, roots);
+	if (rooted.mark == "" && isAbsolute(rooted.path)) throw new Error(`internal: the module ${modPath} is under no module root, so a unit cannot name it apart from this checkout`);
+	return rootedModuleKey(roots, modPath);
+}
+
 export function loweredSourceDigest(rawSource: string): string {
 	return sha256(rawSource.asBytes()).toHex();
 }
 
 function unitFile(dir: string, modPath: string): string {
-	return `${dir}/${hashContent(modPath)}.lu`;
+	return `${dir}/${hashContent(unitModuleKey(modPath))}.lu`;
 }
 
 export class LoweredToWrite {
@@ -959,7 +977,7 @@ export class OpenUnit {
 }
 
 function checkHeader(text: string, modPath: string, expected: LoweredGuard): int32 {
-	const want = [LOWERED_MAGIC, `K\t${escapeP(modPath)}`, `G\tsource\t${expected.source}`, `G\tconfig\t${escapeP(expected.config)}`, `G\tcompiler\t${escapeP(expected.compiler)}`];
+	const want = [LOWERED_MAGIC, `K\t${escapeP(unitModuleKey(modPath))}`, `G\tsource\t${expected.source}`, `G\tconfig\t${escapeP(expected.config)}`, `G\tcompiler\t${escapeP(expected.compiler)}`];
 	const which = ["format", "module path", "module source", "config", "compiler"];
 	let at = 0;
 	for (let k = 0; k < want.length; k += 1) {
@@ -1132,13 +1150,13 @@ function parseUnit(text: string, headerEnd: int32, modPath: string, ctx: Checker
 			u.close();
 		}
 		if (u.problem == "" && u.row("k")) {
-			p.mints = u.getTexts();
+			p.mints = u.getTexts().map((row: string): string => mapMintRowPaths(row, loadedPath));
 			p.mintsHead = u.getCount();
 			u.close();
 		}
 	}
 	if (u.problem == "" && u.row("q")) {
-		itemPaths = u.getTexts();
+		itemPaths = u.getTexts().map(loadedPath);
 		u.close();
 	}
 	if (u.problem != "" || p.root == null) throw new Error(`internal: lowered unit of ${modPath} cannot be read: ${u.problem != "" ? u.problem : "no root"}`);
@@ -1403,7 +1421,7 @@ export function loweredCtxMoved(before: int32[], after: int32[], into: HashMap<s
 // Stage T: a module's tree as its transform tail leaves it, read back before any analysis runs.
 
 export function stageTStem(dir: string, modPath: string, key: string): string {
-	return `${dir}/${hashContent(modPath)}.${key.substring(0, 24)}`;
+	return `${dir}/${hashContent(unitModuleKey(modPath))}.${key.substring(0, 24)}`;
 }
 
 function stageTFile(dir: string, modPath: string, key: string): string {
@@ -1443,7 +1461,7 @@ export function probeStageT(dir: string, modPath: string, expected: LoweredGuard
 		return probe;
 	}
 	const text = sealed;
-	const want = [LOWERED_T_MAGIC, `K\t${escapeP(modPath)}`, `G\tsource\t${expected.source}`, `G\tconfig\t${escapeP(expected.config)}`, `G\tcompiler\t${escapeP(expected.compiler)}`, `G\tkey\t${expected.key}`];
+	const want = [LOWERED_T_MAGIC, `K\t${escapeP(unitModuleKey(modPath))}`, `G\tsource\t${expected.source}`, `G\tconfig\t${escapeP(expected.config)}`, `G\tcompiler\t${escapeP(expected.compiler)}`, `G\tkey\t${expected.key}`];
 	const which = ["format", "module path", "module source", "config", "compiler", "key"];
 	let at = 0;
 	for (let k = 0; k < want.length; k += 1) {
@@ -1553,7 +1571,7 @@ export function loweredReadRows(modPath: string): string[] {
 
 // A module whose unit cannot be loaded still records its key and reads, so the modules that import it can tell its output did not move.
 export function stageTStub(modPath: string, guard: LoweredGuard, reads: string[], reason: string): string {
-	const lines = [LOWERED_T_MAGIC, `K\t${escapeP(modPath)}`, `G\tsource\t${guard.source}`, `G\tconfig\t${escapeP(guard.config)}`, `G\tcompiler\t${escapeP(guard.compiler)}`, `G\tkey\t${guard.key}`];
+	const lines = [LOWERED_T_MAGIC, `K\t${escapeP(unitModuleKey(modPath))}`, `G\tsource\t${guard.source}`, `G\tconfig\t${escapeP(guard.config)}`, `G\tcompiler\t${escapeP(guard.compiler)}`, `G\tkey\t${guard.key}`];
 	for (const row of reads) lines.push(`R\t${row}`);
 	lines.push(`Z\t${escapeP(reason)}`);
 	return lines.join("\n");

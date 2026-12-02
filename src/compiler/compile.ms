@@ -57,7 +57,7 @@ import { RaiserPrintSink } from "../raiser/marshal";
 import { RaiserValueKind } from "../raiser/value";
 import { factInlineDecls, hcrBoundKey } from "../codegen/c/forward";
 import { CModuleOutput, generatePreparedCModuleOutput, genHcrCoreDispatcher, genHcrImageDispatcher, genProjectDispatcher, prepareCModuleEmission, replayCModuleEmission } from "../codegen/c/index";
-import { isModuleGlobalVar, mangledFunctionName, mangledGlobalName, mangleModuleName, mangleProcName, safeName, setModuleNameRoots, moduleDisplayPath, buildModuleNameRoots, registerModuleNames, registerItemPaths, overloadAt } from "../codegen/c/names";
+import { isModuleGlobalVar, mangledFunctionName, mangledGlobalName, mangleModuleName, mangleProcName, safeName, setModuleNameRoots, moduleDisplayPath, buildModuleNameRoots, rootedModuleKey, registerModuleNames, registerItemPaths, overloadAt } from "../codegen/c/names";
 import { aliveSetHasDecl, aliveSetHasModule, aliveSetImportsC, createAliveSet, AliveSet, CEmissionFacts, aliveSetFingerprint, factCoreUnit, sealEmissionTrace, TypeInfoKind } from "../codegen/c/context";
 import { checkClaimRows } from "../codegen/c/claimRows";
 import { genTestDispatcher } from "../codegen/c/test";
@@ -899,7 +899,7 @@ function transformHeadA2(checked: Node, ctx: CheckerContext, job: A2Job): void {
 	const readsBefore = enterLowerReads(job.modPath);
 	const turnBefore = beginTurnReads(job.modPath);
 	if (lowerReadsOn()) noteMacroBodies(checked, "head");
-	if (lowerReadsOn()) recordLowerRead("", "ctorBound", job.modPath, job.ctorBound);
+	if (lowerReadsOn()) recordLowerRead("", "ctorBound", rootedModuleKey(buildModuleNameRoots(), job.modPath), job.ctorBound);
 	enterModuleOps(job.modPath, job.opView);
 	job.opMarkAt = opMark();
 	const opts = job.opts;
@@ -960,7 +960,7 @@ function transformTailA2(ctx: CheckerContext, job: A2Job): Node {
 	job.head = null;
 	const readsBefore = enterLowerReads(job.modPath);
 	const turnBefore = beginTurnReads(job.modPath);
-	if (lowerReadsOn()) recordLowerRead("", "asyncBody", job.modPath, job.asyncModuleBody ? "1" : "0");
+	if (lowerReadsOn()) recordLowerRead("", "asyncBody", rootedModuleKey(buildModuleNameRoots(), job.modPath), job.asyncModuleBody ? "1" : "0");
 	if (lowerReadsOn()) noteMacroBodies(head.program, "tail");
 	enterModuleOps(job.modPath, job.opView);
 	const opts = job.opts;

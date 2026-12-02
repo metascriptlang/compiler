@@ -6,6 +6,7 @@ import { writeFile, ensureDir, removeAll, readFile, readDir } from "std/fs";
 import { probeLoweredA, decodeLoweredA, AProbe } from "../../compiler/transam/loweredA";
 import { LoweredGuard, LoweredHomes, loweredTextId } from "../../compiler/transam/lowered";
 import { createContext } from "../../checker/context";
+import { setModuleNameRoots } from "../../codegen/c/names";
 
 const root = cwd();
 const mscEnv = env.get("MSC");
@@ -254,6 +255,10 @@ function unitOf(units: UnitAt[], path: string): UnitAt | null {
 	return null;
 }
 
+function inProject(u: UnitAt, dir: string): boolean {
+	return u.path.includes(`${dir.substring(root.length + 1)}/`);
+}
+
 function claimOwner(u: UnitAt): string {
 	for (const o of u.probe.owners) if (o[1] != "-") return o[0];
 	return "";
@@ -278,7 +283,8 @@ test "a unit lists each module whose claims it names with the digest of that mod
 		}
 	}
 	assert pinned > 0, "no unit names a claim of another module";
-	const main = unitOf(units, `${dir}/main.ms`);
+	let main: UnitAt | null = null;
+	for (const u of units) if (inProject(u, dir) && u.path.endsWith("/main.ms")) main = u;
 	assert main != null && claimOwner(main!) != "", "main.ms names no claim of the module that minted the instance and its hook";
 }
 
@@ -289,7 +295,7 @@ test "no symbol that has an identity of its own is held in full by two units" {
 	const holder = new HashMap<string, string>();
 	let rows = 0;
 	for (const u of unitsIn(dir)) {
-		if (!u.path.startsWith(dir)) continue;
+		if (!inProject(u, dir)) continue;
 		for (const line of u.probe.body.split("\n")) {
 			if (!line.startsWith("S\t")) continue;
 			const c = line.split("\t");
@@ -309,10 +315,11 @@ test "a unit whose owner is not in the build is refused by name" {
 	const dir = project("absent", HOOK_FILES);
 	const built = build(dir, "write");
 	assert built.ok, built.log;
+	setModuleNameRoots({ compiler: root, packages: "", project: root, uniqueNames: new HashMap<string, string>() });
 	let tried = 0;
 	for (const u of unitsIn(dir)) {
 		const owner = claimOwner(u);
-		if (owner == "" || !u.path.startsWith(dir)) continue;
+		if (owner == "" || !inProject(u, dir)) continue;
 		tried += 1;
 		let message = "";
 		try {

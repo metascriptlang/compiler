@@ -67,6 +67,15 @@ function guardOf(text: string): LoweredGuard {
 	return guard;
 }
 
+// A module's path below its project directory, or from `std/` for a std module, as a stored unit names it by its rooted key and the oracle by its absolute path.
+function underProject(dir: string, modPath: string): string {
+	const rel = `${dir.substring(root.length + 1)}/`;
+	const at = modPath.lastIndexOf(rel);
+	if (at >= 0) return modPath.substring(at + rel.length);
+	const std = modPath.lastIndexOf("/std/");
+	return std >= 0 ? modPath.substring(std + 1) : modPath;
+}
+
 // The digest of every (pass, unit) the stored units hold, early and late.
 function storedDigests(dir: string): HashMap<string, string> {
 	const out = new HashMap<string, string>();
@@ -78,11 +87,11 @@ function storedDigests(dir: string): HashMap<string, string> {
 		const guard = guardOf(whole.value);
 		const probe = probeLoweredA(`${dir}/units`, modPath, guard);
 		if (probe.reason != "") throw new Error(`${name}: ${probe.reason}`);
-		for (const list of probe.facts) out.set(`${list[0]}\t${modPath}`, lowerDigest(list.slice(1).join("\n")));
+		for (const list of probe.facts) out.set(`${list[0]}\t${underProject(dir, modPath)}`, lowerDigest(list.slice(1).join("\n")));
 		const late: string[][] = [];
 		const why = probeLoweredALate(`${dir}/units`, modPath, guard.key, late);
 		if (why != "") throw new Error(`${name}: ${why}`);
-		for (const list of late) out.set(`${list[0]}\t${modPath}`, lowerDigest(list.slice(1).join("\n")));
+		for (const list of late) out.set(`${list[0]}\t${underProject(dir, modPath)}`, lowerDigest(list.slice(1).join("\n")));
 	}
 	return out;
 }
@@ -94,7 +103,7 @@ function oracleDigests(dir: string): HashMap<string, string> {
 		if (!text.ok) continue;
 		for (const line of text.value.split("\n")) {
 			const f = line.split("\t");
-			if (f.length == 4) out.set(`${f[0]}\t${f[1]}`, f[3]);
+			if (f.length == 4) out.set(`${f[0]}\t${underProject(dir, f[1])}`, f[3]);
 		}
 	}
 	return out;

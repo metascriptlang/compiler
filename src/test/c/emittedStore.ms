@@ -169,7 +169,7 @@ test "a record carries its emission reads, flags, key and text through the store
 	const dir = `${root}/out/emittedStore/roundTrip`;
 	removeAll(dir);
 	const m = new EmittedToWrite();
-	m.modPath = "/x/lib.ms";
+	m.modPath = "x/lib.ms";
 	m.key = "0123456789abcdef0123456789abcdef";
 	m.rawSource = "export const a = 1;\n";
 	m.code = "int a;\n\tx\u00e9\n";
