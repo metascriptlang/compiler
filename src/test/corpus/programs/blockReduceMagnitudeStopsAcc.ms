@@ -2,7 +2,6 @@
 // @stdout: prefix 2147481600
 // @stdout: over- or underflow
 // @xfail(danger): --danger drops the overflow check on C, so the sum wraps instead of stopping
-// @skip-raiser: the raiser stops with the same message but writes it to stderr, which the raiser lane does not read; src/raiser/vm.ms and src/codegen/raiser/eval.ms pin the raiser check
 // note: two blocks of 1024 terms of 1048575 fit int32 with 2047 to spare, so the third block's one term overflows only
 // because of what the sum already holds; the fused guard counts it and the checked rerun stops there.
 

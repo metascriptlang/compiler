@@ -2,7 +2,6 @@
 // @stdout: kept 32761
 // @stdout: over- or underflow
 // @xfail(danger): --danger drops the overflow check on C, so the power wraps in C instead of stopping
-// @skip-raiser: the raiser stops too, with a range error on stderr, which the raiser lane does not read; run it with msc run --target=raiser
 // note: `**=` on an int16 field stops when the power leaves int16 but still fits int32, where it wrapped to -25536 on C before.
 
 class Box {

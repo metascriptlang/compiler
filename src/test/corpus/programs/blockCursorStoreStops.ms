@@ -2,7 +2,6 @@
 // @stdout: start 2000
 // @stdout: Error: index 2000 out of bounds (length 2000)
 // @xfail(danger): --danger drops bound checks, so the store past the end is undefined behaviour there, not an index error
-// @skip-raiser: the raiser stops with the same message but writes it to stderr, which the raiser lane does not read; src/raiser/vm.ms pins the raiser bound check
 // note: a block of stores at a cursor checks before it runs that the array has room for a store on every step; a
 // block the array may not hold runs only the checked loop, which stops at the first store past the end, so the SAN
 // cell sees no write past the array.

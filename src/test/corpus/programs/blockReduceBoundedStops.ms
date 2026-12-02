@@ -4,7 +4,6 @@
 // @stdout: drain -2045901696
 // @stdout: over- or underflow
 // @xfail(danger): --danger drops the overflow check on C, so the int32 sum wraps instead of stopping
-// @skip-raiser: the raiser stops with the same message but writes it to stderr, which the raiser lane does not read; src/raiser/vm.ms and src/codegen/raiser/eval.ms pin the raiser check
 // note: a generator's masked int32 reduction sums through range-guarded blocks of 1024, then stops where the sum passes MAX.
 
 function* upTo(limit: int32): Iterator<int32> {

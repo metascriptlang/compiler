@@ -3,7 +3,6 @@
 // @stdout: over- or underflow
 // @xfail(danger): --danger drops the overflow check on C, so the doubled element wraps instead of stopping
 // @skip-js: JS numbers do not overflow at 2^31, so the doubled element is exact there
-// @skip-raiser: the raiser stops with the same message but writes it to stderr, which the raiser lane does not read; src/raiser/vm.ms and src/codegen/raiser/eval.ms pin the raiser check
 // note: a mapped toArray `x * 2` stores through range-guarded blocks of 1024, keeps the exact values at both ends of
 // the range, then stops where one element passes MAX / 2 inside a block whose other elements all fit.
 

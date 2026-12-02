@@ -1,7 +1,6 @@
 // @exit: 1
 // @stdout: value 200 not in range -128 .. 127
 // @xfail(danger): --danger drops range checks, so the conversion wraps instead of stopping
-// @skip-raiser: the raiser stops with the same range error but writes it to stderr, which the raiser lane does not read; src/raiser/vm.ms tests pin the raiser check
 // note: a conversion into a distinct type checks the value as a conversion into its base type does: an in-range value is kept (from int32, int64 and a float, which truncates), a value outside a signed base stops with a range error, and a value converted to a distinct over an unsigned base wraps to its width. Same on every backend.
 
 type Small = distinct int8;

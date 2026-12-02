@@ -7,7 +7,7 @@
 // @xfail(js): the default JS build stops on a signed overflow instead of wrapping
 // @xfail(esm): the default JS build stops on a signed overflow instead of wrapping
 // @xfail(san): the SAN lane builds in the default mode, which stops on a signed overflow instead of wrapping
-// @skip-raiser: the raiser stops on a signed overflow and writes it to stderr
+// @xfail(raiser): the Raiser lane runs the default mode, which stops on a signed overflow instead of wrapping
 // note: --danger drops the overflow check and signed arithmetic wraps in two's complement on C and JS alike; every line of a group is folded into an FNV-1a hash, and the pinned hashes were computed outside MetaScript.
 
 let hash: uint32 = 2166136261;

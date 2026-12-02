@@ -2,7 +2,6 @@
 // @stdout: prefix 2143289344
 // @stdout: over- or underflow
 // @xfail(danger): --danger drops the overflow check on C, so the difference wraps instead of stopping
-// @skip-raiser: the raiser stops with the same message but writes it to stderr, which the raiser lane does not read; src/raiser/vm.ms and src/codegen/raiser/eval.ms pin the raiser check
 // note: a keys() `-=` of terms -4194304, whose magnitude bound is [-2^22, 2^22 - 1], fits for 511 terms and passes
 // int32 at the 512th, so the sticky block refuses the 512-term block and its checked rerun stops there; a bound one
 // bit lower would take the block and wrap.

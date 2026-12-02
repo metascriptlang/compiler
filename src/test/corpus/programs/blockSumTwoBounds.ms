@@ -3,7 +3,6 @@
 // @stdout: zipped 986184
 // @stdout: over- or underflow
 // @xfail(danger): --danger drops the overflow check on C, so the sum wraps instead of stopping
-// @skip-raiser: the raiser stops with the same message but writes it to stderr, which the raiser lane does not read; src/raiser/vm.ms and src/codegen/raiser/eval.ms pin the raiser check
 // note: a reduction bounded by two lengths sums across several 1024-element blocks to the same total as one bound,
 // and the overflowing product sum stops with the overflow error.
 

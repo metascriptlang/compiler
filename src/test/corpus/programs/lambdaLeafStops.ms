@@ -2,7 +2,6 @@
 // @stdout: start 2,4,6
 // @stdout: over- or underflow
 // @xfail(danger): --danger drops the overflow check on C, so the product wraps instead of stopping
-// @skip-raiser: the raiser stops with the same message but writes it to stderr, which the raiser lane does not read; src/raiser/vm.ms and src/codegen/raiser/eval.ms pin the raiser check
 // note: a map callback that is a pure leaf arrow runs inline in the store loop and still stops at the element
 // whose checked product overflows.
 
