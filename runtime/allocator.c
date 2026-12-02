@@ -819,7 +819,12 @@ static inline void msHeapRearm(msHeapRegion* a, msHeapBig* chunk, size_t bytes) 
 #define msHeapRearm(a, chunk, bytes) ((void)0)
 #endif
 
-static msHeapBig* msHeapGetBigShelving(msHeapRegion* a, size_t size, size_t turnMost, size_t releaseMost) {
+#if MS_HEAP_THREADS
+static inline __attribute__((always_inline))
+#else
+static
+#endif
+msHeapBig* msHeapGetBigShelvingBody(msHeapRegion* a, size_t size, size_t turnMost, size_t releaseMost) {
     unsigned fl, sl;
     msHeapReturnOld(a, turnMost);
     size = msHeapSearchMapping(size, &fl, &sl);
@@ -844,8 +849,16 @@ static msHeapBig* msHeapGetBigShelving(msHeapRegion* a, size_t size, size_t turn
     return chunk;
 }
 
+#if MS_HEAP_THREADS
+static __attribute__((noinline)) msHeapBig* msHeapGetBigShelving(msHeapRegion* a, size_t size, size_t turnMost, size_t releaseMost) {
+    return msHeapGetBigShelvingBody(a, size, turnMost, releaseMost);
+}
+#else
+#define msHeapGetBigShelving msHeapGetBigShelvingBody
+#endif
+
 static msHeapBig* msHeapGetBig(msHeapRegion* a, size_t size) {
-    return msHeapGetBigShelving(a, size, MS_HEAP_TURN_CELLS, SIZE_MAX);
+    return msHeapGetBigShelvingBody(a, size, MS_HEAP_TURN_CELLS, SIZE_MAX);
 }
 
 #if MS_HEAP_THREADS
