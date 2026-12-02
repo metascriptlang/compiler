@@ -590,6 +590,23 @@ test "evalModule reloads an edited import in one interpreter" {
 	removeAll(dir);
 }
 
+test "evalModule recompiles an edited entry whose import has a subclass constructor calling super, at one and two levels" {
+	const shapes = [
+		`export class Base {\n\tvalue(): int32 { return 0; }\n}\nexport class Sub extends Base {\n\tconstructor() { super(); }\n\tvalue(): int32 { return 7; }\n}\n`,
+		`export class Base {\n\tvalue(): int32 { return 0; }\n}\nexport class Mid extends Base {\n\tconstructor() { super(); }\n\tvalue(): int32 { return 3; }\n}\nexport class Sub extends Mid {\n\tconstructor() { super(); }\n\tvalue(): int32 { return 7; }\n}\n`,
+	];
+	for (const shape of shapes) {
+		const dir = scratchDir();
+		writeFile(`${dir}/shape.ms`, shape);
+		const interp = testInterpreter();
+		for (const marker of ["one", "two"]) {
+			writeFile(`${dir}/main.ms`, `import { Sub } from "./shape";\nconst made = new Sub();\nconsole.log(\`${marker} \${made.value()}\`);\n`);
+			assert outputOf(interp, `${dir}/main.ms`) == `${marker} 7\n`;
+		}
+		removeAll(dir);
+	}
+}
+
 test "evalModule reloads an edited macro in an imported module" {
 	const dir = scratchDir();
 	writeFile(`${dir}/main.ms`, `import { flag } from "./flags";\nconsole.log(\`\${flag()}\`);\n`);
