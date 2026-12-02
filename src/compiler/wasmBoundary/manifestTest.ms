@@ -977,23 +977,16 @@ extern function jsHandle(f: (h: Handle<Counter>) => void): void;
 	assert !shape.errors[0].message.includes(",:");
 }
 
-test "manifest: until the generators exist a kept closure is refused loudly by both halves" {
+test "manifest: one kept closure record gives the wasm half and the JS half the same trampoline and free" {
 	const cb = keptCallback(KEPT_DECLS, "jsOn");
-	let wasmSaid = "";
-	try {
-		wasmEntrySource([], (p: string) => "./calc", [cb]);
-	} catch (e) {
-		wasmSaid = e.message;
-	}
-	assert wasmSaid == "internal: kept closure 'f' reached the wasm half generator before it exists", wasmSaid;
+	const entry = wasmEntrySource([], (p: string) => "./calc", [cb]);
+	assert entry.exportedFunctions.includes("_" + keptSymbolOf(0, 1)), entry.exportedFunctions.join(" ");
+	assert entry.jsLibrary.includes("msb_fn_free") && entry.jsLibrary.includes(".unfn(a0)"), entry.jsLibrary;
 	const m = manifestFor(MODULE, ENTRY, [], []);
-	let jsSaid = "";
-	try {
-		jsBindings(m, "./app.wasm.mjs", (f) => "bundled_" + f.name, { checked: (name) => false, jsCalls: [{ modulePath: MODULE, name: "jsOn", exported: false, native: "jsOn(#, #)", callback: cb }] });
-	} catch (e) {
-		jsSaid = e.message;
-	}
-	assert jsSaid == "internal: kept closure 'f' reached the JS half generator before it exists", jsSaid;
+	const js = jsBindings(m, "./app.wasm.mjs", (f) => "bundled_" + f.name, { checked: (name) => false, jsCalls: [{ modulePath: MODULE, name: "jsOn", exported: false, native: "jsOn(#, #)", callback: cb }] });
+	const text = js.prelude + js.modules.map((mod) => mod.code).join("");
+	assert text.includes("__msbMod._" + keptSymbolOf(0, 1) + "("), "the JS half calls no " + keptSymbolOf(0, 1);
+	assert text.includes("unfn(id) {") && text.includes("__msb.fn(");
 }
 
 const KEPT_HELD = `
