@@ -143,3 +143,18 @@ test "a refusal carries its file, a code and the position of the annotation it r
 		view.line == 8 &&
 		view.column == 40, `${view.code} ${view.line}:${view.column}`;
 }
+
+const KEPT_SOURCE = `
+@builtin("JsFunction")
+export struct JsFunction<F> {}
+export function keeps(f: JsFunction<(n: int32) => void>): void {}
+`;
+
+test "an exported function taking a JsFunction is refused at its annotation with the fix" {
+	const m = manifestFor("/p/calc.ms", "/p/app.ms", exportsFrom(KEPT_SOURCE, ["keeps"]), ["keeps"]);
+	assert m.functions.length == 0 && m.errors.length == 1, m.errors.map((e) => e.message).join("; ");
+	const e = m.errors[0];
+	assert e.code == "jsfunction-export" && e.file == "/p/calc.ms";
+	assert e.line == 4 && e.column == 26, `${e.line}:${e.column}`;
+	assert e.message.includes("it is not a parameter or result of an exported function: pass the function it wraps"), e.message;
+}

@@ -3,8 +3,12 @@ import { CheckerContext } from "../../checker/context";
 import { lookupSymbol } from "../../checker/symbol";
 import { checkSource } from "../../test/handoff/helpers";
 import { BoundaryKind } from "./boundaryKinds";
-import { BoundaryMode, BoundaryRefusal, InitCopy, initFunctions, manifestFor, moduleKeyOf } from "./manifest";
-import { makeLoc } from "../../ast/node";
+import { BoundaryCallback, BoundaryMode, BoundaryRefusal, HeldAccess, InitCopy, JsCallShape, closureFunctionOf, closureKept, closureKeyOf, initFunctions, jsCallShape, jsCallShapeOf, keptSymbolOf, manifestFor, moduleKeyOf } from "./manifest";
+import { jsBindings } from "./jsSide";
+import { HeldUse, JsCallPlan, JsObjectClass, JsObjectFinder, planJsCalls } from "./jsCalls";
+import { wasmEntrySource } from "./wasmSide";
+import { Symbol, Type, makeLoc } from "../../ast/node";
+import { createFunction } from "../../checker/types";
 
 const ENTRY = "/proj/app/main.ms";
 const MODULE = "/proj/app/calc/core.ms";
@@ -12,6 +16,10 @@ const MODULE = "/proj/app/calc/core.ms";
 function exportsOf(source: string, names: string[]): ExportedSymInfo[] {
 	const ctx = checkSource(source);
 	if (ctx == null) throw new Error("internal: test source did not check");
+	return exportsIn(ctx, names);
+}
+
+function exportsIn(ctx: CheckerContext, names: string[]): ExportedSymInfo[] {
 	const out: ExportedSymInfo[] = [];
 	for (const n of names) {
 		const sym = lookupSymbol(ctx.table, n);
@@ -793,4 +801,256 @@ test "manifest: a JS object is refused where the boundary makes a copy or writes
 	assert without.functions.length == 0 && without.errors.length == 2;
 }
 
-import { Type } from "../../ast/node";
+
+const KEPT_DECLS = `
+@builtin("JsFunction")
+export struct JsFunction<F> {}
+export enum Mode { Off, On }
+extern class Bag {}
+type Tick = (n: int32) => void;
+type Owner = JsFunction<Tick>;
+extern function jsOn(name: string, f: JsFunction<(n: int32) => void>): void;
+extern function jsMix(f: JsFunction<(n: int32) => void>, g: (s: string) => void, h: JsFunction<(s: string) => void>): void;
+extern function jsShapes(f: JsFunction<(m: Mode, s: string | null, b: Bag) => string | null>): void;
+extern function jsAlias(f: JsFunction<Tick>): void;
+extern function jsVia(f: Owner): void;
+extern function jsAfter(f: JsFunction<(n: int32) => void>): Promise<int32>;
+`;
+
+function callShapeOf(source: string, name: string): JsCallShape {
+	const ctx = checkSource(source);
+	if (ctx == null) throw new Error("internal: test source did not check");
+	const sym = lookupSymbol(ctx.table, name);
+	if (sym == null) throw new Error("internal: test source lacks " + name);
+	return jsCallShape(MODULE, ENTRY, sym!, makeLoc(3, 1), heldBag, source.includes("export enum Mode") ? exportsIn(ctx, ["Mode"]) : []);
+}
+
+function keptCallback(source: string, name: string): BoundaryCallback {
+	const shape = callShapeOf(source, name);
+	if (shape.callback == null) {
+		console.log(`${name} was refused: ` + shape.errors.map((e) => e.message).join("; "));
+		throw new Error(`${name} was refused`);
+	}
+	return shape.callback!;
+}
+
+function keptRefusal(extra: string, name: string): BoundaryRefusal {
+	const shape = callShapeOf(KEPT_DECLS + extra, name);
+	if (shape.callback != null || shape.errors.length != 1) throw new Error("expected one refusal: " + shape.errors.map((e) => e.message).join("; "));
+	return shape.errors[0];
+}
+
+test "manifest: a JsFunction parameter of a JS call is a kept closure with its own shape, beside a lent one" {
+	const alone = callShapeOf(KEPT_DECLS, "jsOn");
+	assert alone.errors.length == 0, alone.errors.map((e) => e.message).join("; ");
+	const cb = alone.callback!;
+	assert cb.params.length == 2 && cb.params[1] == BoundaryKind.I32 && cb.nullables[1] == false && cb.signature == "v_si";
+	assert cb.closures != null && cb.closures![0] == null && cb.closures![1] != null;
+	assert cb.keptClosures != null && cb.keptClosures!.join(",") == "false,true";
+	assert !closureKept(cb, 0) && closureKept(cb, 1);
+	assert cb.closureNames![1] == "f";
+	const inner = cb.closures![1]!;
+	assert inner.signature == "v_i" && closureKeyOf(inner) == "Void_I32";
+	const mixed = keptCallback(KEPT_DECLS, "jsMix");
+	assert mixed.signature == "v_iii";
+	assert mixed.keptClosures!.join(",") == "true,false,true";
+	assert closureKept(mixed, 0) && !closureKept(mixed, 1) && closureKept(mixed, 2);
+	assert closureKeyOf(mixed.closures![1]!) == "Void_String" && closureKeyOf(mixed.closures![2]!) == "Void_String";
+	const after = callShapeOf(KEPT_DECLS, "jsAfter");
+	assert after.errors.length == 0 && closureKept(after.callback!, 0) && after.callback!.resultAwaited == true, after.errors.map((e) => e.message).join("; ");
+}
+
+test "manifest: a kept closure is found through an alias of the function, an alias of the owner and the lent closure keeps its record" {
+	for (const name of ["jsAlias", "jsVia"]) {
+		const cb = keptCallback(KEPT_DECLS, name);
+		assert closureKept(cb, 0) && cb.signature == "v_i" && closureKeyOf(cb.closures![0]!) == "Void_I32", name;
+	}
+	const lent = keptCallback(KEPT_DECLS + "extern function jsLent(f: (n: int32) => void): void;", "jsLent");
+	assert lent.keptClosures != null && !closureKept(lent, 0) && lent.closures![0] != null;
+}
+
+test "manifest: a kept closure carries enum, object and nullable string parameters as the lent closure does" {
+	const cb = keptCallback(KEPT_DECLS, "jsShapes");
+	const inner = cb.closures![0]!;
+	assert closureKept(cb, 0);
+	assert inner.enums[0] != null && inner.enums[0]!.name == "Mode" && inner.params[0] == BoundaryKind.U8;
+	assert inner.nullables.join(",") == "false,true,false" && inner.params[1] == BoundaryKind.String;
+	assert inner.objects != null && inner.objects![2] == "Bag" && inner.resultNullable == true && inner.result == BoundaryKind.String;
+}
+
+test "manifest: a kept closure's trampoline has its own symbol per call site and the lent trampoline's signature" {
+	const cb = keptCallback(KEPT_DECLS, "jsOn");
+	assert keptSymbolOf(3, 1) == "msb_fnk_3_1";
+	const f = closureFunctionOf(cb.closures![1]!, "msbFnK3_1", "f", true, keptSymbolOf(3, 1));
+	assert f.exportSymbol == "msb_fnk_3_1" && f.name == "msbFnK3_1";
+	assert f.params.length == 2 && f.params[0].name == "id" && f.params[0].kind == BoundaryKind.I32;
+	assert f.params[1].name == "argument 1 of closure 'f'" && f.params[1].kind == BoundaryKind.I32 && f.result == BoundaryKind.Void;
+	const lent = closureFunctionOf(cb.closures![1]!, "msbFn", null, true);
+	assert lent.exportSymbol == "msb_fn_Void_I32";
+}
+
+test "manifest: a member, a constructor and a static taking a JsFunction record a kept closure" {
+	const ctx = checkSource(KEPT_DECLS + "class Btn {}");
+	if (ctx == null) throw new Error("internal: test source did not check");
+	const owner = lookupSymbol(ctx.table, "Btn")!.symbolType!;
+	const owned = lookupSymbol(ctx.table, "jsOn")!.symbolType!.typeChildren[1];
+	const at = makeLoc(3, 1);
+	const held = (t: Type): string | null => t.sym != null && t.sym!.name == "Btn" ? "Btn" : null;
+	const through = (t: Type): JsCallShape => jsCallShapeOf(MODULE, ENTRY, "Btn.on", t, false, at, held);
+	const member = through(createFunction([owner, owned], ["this", "f"], null));
+	const made = through(createFunction([owned], ["f"], owner));
+	const stat = through(createFunction([owned], ["f"], null));
+	for (const shape of [member, made, stat]) {
+		assert shape.errors.length == 0, shape.errors.map((e) => e.message).join("; ");
+		assert shape.callback!.keptClosures!.includes(true);
+	}
+	assert closureKept(member.callback!, 1) && closureKept(made.callback!, 0) && closureKept(stat.callback!, 0);
+}
+
+test "manifest: a JsFunction a JS call cannot receive is refused by name with the fix" {
+	const where = "parameter 1 of this JS function, which wasm-placed code calls, has type";
+	const nulled = keptRefusal("extern function jsNull(f: JsFunction<(a: int32, b: string) => void> | null): void;", "jsNull");
+	assert nulled.code == "jsfunction-null", nulled.message;
+	assert nulled.message.endsWith(`${where} 'JsFunction<function> | null', and a function wasm owns for JS cannot be null: pass the owner, or declare a second extern function without it`), nulled.message;
+	const asKeyNull = keptRefusal("type K = JsFunction<(a: int32, b: string) => void>;\nextern function jsKNull(f: K | null): void;", "jsKNull");
+	assert asKeyNull.code == "jsfunction-null";
+	const returned = keptRefusal("extern function jsGet(): JsFunction<(n: int32) => void>;", "jsGet");
+	const NEVER = "and a JsFunction is handed to a JS function and never comes back: JS owns the functions it makes, so take the function as a parameter, or return a value it computes";
+	assert returned.code == "jsfunction-result";
+	assert returned.message.endsWith(`the result of this JS function, which wasm-placed code calls, has type 'JsFunction<function>', ${NEVER}`), returned.message;
+	const promised = keptRefusal("extern function jsLater(): Promise<JsFunction<(n: int32) => void>>;", "jsLater");
+	assert promised.code == "jsfunction-result" && promised.message.endsWith(NEVER), promised.message;
+	const asyncInner = keptRefusal("extern function jsAsync(f: JsFunction<(n: int32) => Promise<void>>): void;", "jsAsync");
+	assert asyncInner.code == "closure-async";
+	assert asyncInner.message.endsWith("closure parameter 1 of this JS function, which wasm-placed code calls, is async, and a function a JS function keeps returns void, bool, integer, float or string, each but void also nullable: the owner returns before the Promise settles: return void, bool, integer, float or string, each but void also nullable"), asyncInner.message;
+	const wide = keptRefusal("extern function jsWide(f: JsFunction<(s: Span<int32>) => void>): void;", "jsWide");
+	assert wide.code == "callback-param" && wide.message.includes("and a function a JS function keeps takes only bool, integer, float and string parameters"), wide.message;
+	assert !wide.message.includes("lent") && !wide.message.includes("borrowed");
+	const modeled = keptRefusal("extern function jsRef(f: JsFunction<(ref n: int32) => void>): void;", "jsRef");
+	assert modeled.code == "callback-param-mode" && modeled.message.includes("and a function a JS function keeps cannot write a variable of its wasm caller"), modeled.message;
+	const handled = keptRefusal("@builtin(\"FfiHandle\")\nexport struct Handle<T> { ptr: Ptr<void>; }\nexport class Counter { n: int32 = 0; }\nextern function jsHandle(f: JsFunction<(h: Handle<Counter>) => void>): void;", "jsHandle");
+	assert handled.code == "handle-callback";
+}
+
+test "manifest: a JsFunction inside a closure signature or a callback of an exported function is refused by its own code" {
+	const NESTED = "and a function a JS function keeps cannot take a JsFunction, which only a JS function receives as a parameter of its own: declare the extern function with the JsFunction parameter and pass the owner there";
+	const inKept = keptRefusal("extern function jsIn(f: JsFunction<(g: JsFunction<(n: int32) => void>) => void>): void;", "jsIn");
+	assert inKept.code == "jsfunction-callback-param" && inKept.message.includes(`parameter 1 of closure parameter 1 of this JS function, which wasm-placed code calls, has type 'JsFunction<function>', ${NESTED}`), inKept.message;
+	const inLent = keptRefusal("extern function jsInLent(f: (g: JsFunction<(n: int32) => void>) => void): void;", "jsInLent");
+	assert inLent.code == "jsfunction-callback-param" && inLent.message.includes("and a closure lent to a JS function cannot take a JsFunction"), inLent.message;
+	const src = KEPT_DECLS + "export function viaCb(cb: (f: JsFunction<(n: int32) => void>) => void): void {}";
+	const m = manifestFor(MODULE, ENTRY, exportsOf(src, ["viaCb"]), ["viaCb"]);
+	assert m.functions.length == 0 && m.errors.length == 1 && m.errors[0].code == "jsfunction-callback-param", m.errors.map((e) => e.message).join("; ");
+	assert m.errors[0].message.includes("and a callback crossing the boundary cannot take a JsFunction"), m.errors[0].message;
+}
+
+test "manifest: an exported function, a struct field or a nullable one taking or returning a JsFunction is refused" {
+	const src = KEPT_DECLS + `
+export struct Carries { f: JsFunction<(n: int32) => void>; n: int32; }
+export function takes(f: JsFunction<(n: int32) => void>): void {}
+export function takesAlias(f: Owner): void {}
+export function takesNull(f: JsFunction<(a: int32, b: string) => void> | null): void {}
+export function gives(): JsFunction<(n: int32) => void> { throw new Error("never"); }
+export function carries(c: Carries): int32 { return 0; }
+`;
+	const names = ["takes", "takesAlias", "takesNull", "gives", "carries"];
+	const m = manifestFor(MODULE, ENTRY, exportsOf(src, ["Carries", ...names]), names);
+	assert m.functions.length == 0 && m.errors.length == 5, m.errors.map((e) => e.message).join("; ");
+	for (const e of m.errors) assert e.code == "jsfunction-export", e.message;
+	const WHY = "and a JsFunction is made by wasm code and handed to a JS function; it is not a parameter or result of an exported function: pass the function it wraps, borrowed for the call, or keep the owner in the wasm half";
+	assert errorFor(m.errors, "takes").endsWith(`parameter 'f' has type 'JsFunction<function>', ${WHY}`), errorFor(m.errors, "takes");
+	assert errorFor(m.errors, "gives").endsWith(`the result has type 'JsFunction<function>', ${WHY}`), errorFor(m.errors, "gives");
+	assert errorFor(m.errors, "carries").includes("field 'f' of parameter 'c' has type") && errorFor(m.errors, "carries").endsWith(WHY);
+	assert !errorFor(m.errors, "takesAlias").includes("borrowed for the call, so it cannot be");
+}
+
+test "manifest: a Handle refusal of a JS function's callback reads as one sentence" {
+	const src = `
+@builtin("FfiHandle")
+export struct Handle<T> { ptr: Ptr<void>; }
+export class Counter { n: int32 = 0; }
+extern function jsHandle(f: (h: Handle<Counter>) => void): void;
+`;
+	const shape = callShapeOf(src, "jsHandle");
+	assert shape.errors.length == 1 && shape.errors[0].code == "handle-callback";
+	assert shape.errors[0].message.endsWith("parameter 1 of closure parameter 1 of this JS function, which wasm-placed code calls, has type 'Handle<Counter>', and Handle<T> as a callback parameter or result is not supported: pass the values it holds as parameters, or return them"), shape.errors[0].message;
+	assert !shape.errors[0].message.includes(",:");
+}
+
+test "manifest: until the generators exist a kept closure is refused loudly by both halves" {
+	const cb = keptCallback(KEPT_DECLS, "jsOn");
+	let wasmSaid = "";
+	try {
+		wasmEntrySource([], (p: string) => "./calc", [cb]);
+	} catch (e) {
+		wasmSaid = e.message;
+	}
+	assert wasmSaid == "internal: kept closure 'f' reached the wasm half generator before it exists", wasmSaid;
+	const m = manifestFor(MODULE, ENTRY, [], []);
+	let jsSaid = "";
+	try {
+		jsBindings(m, "./app.wasm.mjs", (f) => "bundled_" + f.name, { checked: (name) => false, jsCalls: [{ modulePath: MODULE, name: "jsOn", exported: false, native: "jsOn(#, #)", callback: cb }] });
+	} catch (e) {
+		jsSaid = e.message;
+	}
+	assert jsSaid == "internal: kept closure 'f' reached the JS half generator before it exists", jsSaid;
+}
+
+const KEPT_HELD = `
+@builtin("JsFunction")
+export struct JsFunction<F> {}
+class Btn {}
+extern function take(f: JsFunction<(n: int32) => void>): void;
+`;
+
+function heldPlan(access: HeldAccess): JsCallPlan {
+	const ctx = checkSource(KEPT_HELD);
+	if (ctx == null) throw new Error("internal: test source did not check");
+	const cls = lookupSymbol(ctx.table, "Btn")!;
+	const take = lookupSymbol(ctx.table, "take")!;
+	const finder: JsObjectFinder = {
+		classOf: (t: Type): string | null => t.sym == cls ? "Btn" : null,
+		heldOf: (sym: Symbol): JsObjectClass | null => sym == cls ? { modulePath: "/p/dom.jms", name: "Btn", exported: true, sym } : null,
+		found: [],
+	};
+	const field = access == HeldAccess.Get || access == HeldAccess.Set;
+	const use: HeldUse = {
+		cls,
+		access,
+		property: "f",
+		method: field ? null : take,
+		valueType: field ? take.symbolType!.typeChildren[0] : null,
+		file: "/p/m.ms",
+		at: makeLoc(3, 1),
+	};
+	return planJsCalls([], "/p/m.ms", (modulePath: string): Result<string[], string> => Result.ok([]), finder.classOf, (modulePath: string): ExportedSymInfo[] => [], [use], finder);
+}
+
+test "a held class's member, constructor and static taking a JsFunction are JS calls with a kept closure" {
+	for (const access of [HeldAccess.Call, HeldAccess.New, HeldAccess.Static]) {
+		const plan = heldPlan(access);
+		assert plan.errors.length == 0, plan.errors.map((e) => e.message).join("; ");
+		assert plan.calls.length == 1 && plan.calls[0].callback.keptClosures!.includes(true), `${access}`;
+	}
+}
+
+test "a field write of a JsFunction is refused and says how to pass it" {
+	const plan = heldPlan(HeldAccess.Set);
+	assert plan.calls.length == 0 && plan.errors.length == 1;
+	assert plan.errors[0].code == "js-object-member";
+	assert plan.errors[0].message == "'Btn.f' cannot cross the JS/wasm boundary: it stores a JsFunction in a JS field, which is not supported yet: declare an extern method that takes it until field writes are designed", plan.errors[0].message;
+}
+
+test "a field read of a JsFunction is refused as a function JS made" {
+	const plan = heldPlan(HeldAccess.Get);
+	assert plan.calls.length == 0 && plan.errors.length == 1;
+	assert plan.errors[0].code == "jsfunction-result", plan.errors[0].message;
+	assert plan.errors[0].message.includes("the result of this JS function, which wasm-placed code calls, has type 'JsFunction<") && plan.errors[0].message.includes("and a JsFunction is handed to a JS function and never comes back"), plan.errors[0].message;
+}
+
+test "manifest: an unexported enum in a JS function's closure is refused in one sentence naming the fix" {
+	const src = "@builtin(\"JsFunction\")\nexport struct JsFunction<F> {}\nenum Hidden { A, B }\nextern function jsHidden(f: JsFunction<(h: Hidden) => void>): void;";
+	const shape = callShapeOf(src, "jsHidden");
+	assert shape.errors.length == 1 && shape.errors[0].code == "enum-unexported", shape.errors.map((e) => e.message).join("; ");
+	assert shape.errors[0].message.endsWith("parameter 1 of closure parameter 1 of this JS function, which wasm-placed code calls: Hidden must be exported by this module to cross: export it, or re-export it with export { Hidden }"), shape.errors[0].message;
+}
