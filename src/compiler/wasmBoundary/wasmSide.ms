@@ -33,6 +33,7 @@ import {
 	crossesJsObject,
 	structResultInSlots,
 	writesBack,
+	wholeTypedHeap,
 } from "./manifest";
 
 const REGISTRY = "Module['msb']";
@@ -1298,6 +1299,8 @@ function usageOf(fns: BoundaryFunction[], calls: BoundaryCallback[], views: Obje
 		}
 		if (f.result == BoundaryKind.Typed) {
 			usage.readsHeap = true;
+			const whole = wholeTypedHeap(f);
+			if (whole != null && !usage.fieldHeaps.includes(whole!.heap)) usage.fieldHeaps.push(whole!.heap);
 			addResultImport("msb_rt");
 			if (!usage.typedClasses.includes(f.resultClass)) {
 				usage.typedClasses.push(f.resultClass);

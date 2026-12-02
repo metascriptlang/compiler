@@ -24,6 +24,7 @@ import {
 	structResultInSlots,
 	leafLiteral,
 	writesBack,
+	wholeTypedHeap,
 	waitKeyOf,
 	holdsJsObject,
 	crossesJsObject,
@@ -543,8 +544,14 @@ function takerOf(f: BoundaryFunction): string {
 		return `(p, n) => { r = ${vecOut("p >>> 0", "n", f.resultElement)}; }`;
 	}
 	if (f.result == BoundaryKind.Typed) {
-		const bytes = "__msbMod.HEAPU8.slice(p >>> 0, (p >>> 0) + n).buffer";
-		return `(p, n, o, k) => { r = new globalThis.${f.resultClass}(${bytes}, o, k); }`;
+		const bytes = "__msbMod.HEAPU8.slice(q, q + n).buffer";
+		const copy = `new globalThis.${f.resultClass}(${bytes}, o, k)`;
+		const heap = wholeTypedHeap(f);
+		if (heap == null) return `(p, n, o, k) => { const q = p >>> 0; r = ${copy}; }`;
+		const shift = heap!.heapShift;
+		const whole = shift == 0 ? "o === 0 && n === k" : `o === 0 && n === k << ${shift} && (q & ${(1 << shift) - 1}) === 0`;
+		const at = shift == 0 ? "q" : `q >>> ${shift}`;
+		return `(p, n, o, k) => { const q = p >>> 0; r = ${whole} ? __msbMod.${heap!.heap}.slice(${at}, (${at}) + k) : ${copy}; }`;
 	}
 	const names: string[] = [];
 	const values: string[] = [];

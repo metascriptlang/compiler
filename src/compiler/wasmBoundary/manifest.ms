@@ -48,7 +48,7 @@ import {
 	unwrapRefNullUnion,
 } from "../../checker/types";
 import { dirname, relative } from "std/fs/path";
-import { BoundaryKind, signatureLetter } from "./boundaryKinds";
+import { BoundaryKind, ScalarFacts, scalarFacts, signatureLetter } from "./boundaryKinds";
 
 function storedInline(kind: BoundaryKind): boolean {
 	return (kind as int32) <= (BoundaryKind.F64 as int32);
@@ -305,6 +305,12 @@ export function fieldInWasmMemory(f: BoundaryFunction): BoundaryKind {
 	if (f.member!.access != MemberAccess.Set || f.params.length != 2) return BoundaryKind.Void;
 	const value = f.params[1];
 	return storedInline(value.kind) && !value.nullable ? value.kind : BoundaryKind.Void;
+}
+
+export function wholeTypedHeap(f: BoundaryFunction): ScalarFacts | null {
+	if (f.result != BoundaryKind.Typed) return null;
+	const facts = scalarFacts(f.resultElement, "typed array result");
+	return facts.typedArray == f.resultClass ? facts : null;
 }
 
 export function allocatesInWasm(f: BoundaryFunction): boolean {
