@@ -22,8 +22,6 @@ static inline void* msHcrImageOpen(const char* path) {
 	return handle;
 }
 static inline void* msHcrImageSymbol(void* handle, const char* name) { return (void*)GetProcAddress((HMODULE)handle, name); }
-static inline int32_t msHcrImageClose(void* handle) { return FreeLibrary((HMODULE)handle) ? 1 : 0; }
-static inline uint32_t msHcrImageLastError(void) { return (uint32_t)GetLastError(); }
 #else
 #include <dlfcn.h>
 #define MS_HCR_EXPORT __attribute__((visibility("default")))
@@ -41,13 +39,11 @@ static inline void* msHcrImageOpen(const char* path) {
 	return handle;
 }
 static inline void* msHcrImageSymbol(void* handle, const char* name) { return dlsym(handle, name); }
-static inline int32_t msHcrImageClose(void* handle) { return dlclose(handle) == 0 ? 1 : 0; }
 #endif
 
 static inline const char* msHcrImageFailure(void) { return msHcrImageFailureText; }
 static inline void* msHcrImageNull(void) { return NULL; }
 static inline int32_t msHcrImageIsNull(void* value) { return value == NULL ? 1 : 0; }
-static inline uint64_t msHcrImageAddress(void* value) { return (uint64_t)(uintptr_t)value; }
 static inline void msHcrImageCallInit(void* raw) { ((void (*)(void))raw)(); }
 static inline int32_t msHcrImageCallProbe(void* raw) { return ((int32_t (*)(void))raw)(); }
 
@@ -82,7 +78,6 @@ void msHcrRollback(const char* moduleId);
 void msHcrRevert(const char* moduleId);
 void msHcrDiscard(const char* moduleId);
 void msHcrFinalize(const char* moduleId);
-int32_t msHcrInvokeInit(void* raw);
 void* msHcrTypeInfo(const char* moduleId, const char* typeName);
 void msHcrRestoreTypeInfos(const char* moduleId);
 int64_t msHcrLiveCount(const char* moduleId, const char* typeName);

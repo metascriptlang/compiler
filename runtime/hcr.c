@@ -10,28 +10,6 @@
 uint32_t msHcrTlsIndex;
 #endif
 
-static char* msHcrDir = NULL;
-static char* msHcrStem = NULL;
-
-static void msHcrFail(const char* moduleId, const char* reason) {
-	fprintf(stderr, "HCR: module '%s': %s\n", moduleId != NULL ? moduleId : "<null>", reason);
-	abort();
-}
-
-static void* msHcrAllocate(size_t size) {
-	void* result = calloc(1, size);
-	if (result == NULL) msHcrFail(NULL, "cannot allocate registry storage");
-	return result;
-}
-
-static char* msHcrCopy(const char* text, const char* what) {
-	if (text == NULL) msHcrFail(NULL, what);
-	size_t length = strlen(text);
-	char* copy = (char*)msHcrAllocate(length + 1);
-	memcpy(copy, text, length + 1);
-	return copy;
-}
-
 #if defined(__ANDROID__)
 #include <dlfcn.h>
 #include <pthread.h>
@@ -89,7 +67,7 @@ static void msHcrLogDrain(void) {
 	}
 }
 
-static void msHcrLogToLogcat(void) {
+void msHcrLogToLogcat(void) {
 	void* liblog = dlopen("liblog.so", RTLD_NOW);
 	if (liblog == NULL) return;
 	msHcrLogWrite = (int (*)(int, const char*, const char*))dlsym(liblog, "__android_log_write");
@@ -107,25 +85,6 @@ static void msHcrLogToLogcat(void) {
 	atexit(msHcrLogDrain);
 }
 #endif
-
-int32_t msHcrInvokeInit(void* raw) { return msHcrCallInitStatus(raw); }
-
-void msHcrLaunch(const char* dir, const char* stem) {
-	if (msHcrDir != NULL) {
-		fprintf(stderr, "HCR: the engine was already launched from '%s'\n", msHcrDir);
-		abort();
-	}
-#if defined(__ANDROID__)
-	msHcrLogToLogcat();
-#endif
-	msHcrDir = msHcrCopy(dir, "launch directory");
-	msHcrStem = msHcrCopy(stem, "launch stem");
-	msHcrCoreInit();
-}
-
-msString msHcrLaunchDir(void) { return msStringFromCStr(msHcrDir != NULL ? msHcrDir : ""); }
-
-msString msHcrLaunchStem(void) { return msStringFromCStr(msHcrStem != NULL ? msHcrStem : ""); }
 
 /* Windows resumes a guard from its captured register context: the fatal trap restores it
  * directly, the vectored handler hands it back to the OS, so nothing jumps out of the dispatcher. */
@@ -268,7 +227,11 @@ static void msHcrGuardSignal(int sig, siginfo_t* info, void* context) {
 static void msHcrGuardInstall(void) {
 	if (msHcrGuardAltStack == NULL) {
 		size_t size = 65536;
-		msHcrGuardAltStack = msHcrAllocate(size);
+		msHcrGuardAltStack = calloc(1, size);
+		if (msHcrGuardAltStack == NULL) {
+			fprintf(stderr, "HCR: cannot allocate the guard's signal stack\n");
+			abort();
+		}
 		stack_t stack;
 		stack.ss_sp = msHcrGuardAltStack;
 		stack.ss_size = size;
@@ -413,9 +376,4 @@ static void msHcrGuardModule(msModuleRecord* record, void (*fn)(void)) {
 void msHcrDefer(const char* moduleId, const char* name, void* init, void* deinit) {
 	msHcrSetDeferred(moduleId, msModuleBind(name, (void (*)(void))init, (void (*)(void))deinit));
 	msModuleGuard = msHcrGuardModule;
-}
-
-int32_t msHcrDeferredPending(const char* moduleId) {
-	const msModuleRecord* record = (const msModuleRecord*)msHcrDeferredRecord(moduleId);
-	return record != NULL && record->status == MS_MODULE_PENDING;
 }

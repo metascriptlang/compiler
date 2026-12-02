@@ -547,6 +547,11 @@ function hcrDeferredRecord(moduleId: cstring): Ptr<MsModuleRecord> | null {
 	return moduleOf(moduleId).deferred;
 }
 
+@exportName("msHcrDeferredPending")
+function hcrDeferredPending(moduleId: cstring): int32 {
+	return pendingOf(moduleOf(moduleId)) ? 1 : 0;
+}
+
 @exportName("msHcrDeferredId")
 function hcrDeferredId(record: Ptr<MsModuleRecord>): cstring | null {
 	if (moduleBuckets == null) return null;

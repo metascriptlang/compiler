@@ -6,8 +6,7 @@ import { imageOpen, imageSymbol, imageClose, imageFailure, imageExt, fileStamp, 
 
 @include("runtime/hcrEngine.h");
 
-extern function msHcrLaunchDir(): string;
-extern function msHcrLaunchStem(): string;
+extern function msHcrCoreInit(): void;
 extern function msHcrStageBegin(): void;
 extern function msHcrStageEnd(): void;
 extern function msHcrCommit(moduleId: cstring): void;
@@ -78,6 +77,7 @@ struct HcrLoad {
 }
 
 let started = false;
+let launched = false;
 let launchDir = "";
 let launchStem = "";
 let entryId = "";
@@ -169,6 +169,24 @@ function findModule(moduleId: string): HcrModule | null {
 function fatal(message: string): void {
 	writeStderr(`HCR: ${message}\n`);
 	exit(1);
+}
+
+when (android) {
+	extern function msHcrLogToLogcat(): void;
+}
+
+@exportName("msHcrLaunch")
+function launch(dir: cstring | null, stem: cstring | null): void {
+	if (launched) fatal(`the engine was already launched from '${launchDir}'`);
+	if (dir == null) { fatal("launch directory is missing"); return; }
+	if (stem == null) { fatal("launch stem is missing"); return; }
+	when (android) {
+		msHcrLogToLogcat();
+	}
+	launched = true;
+	launchDir = msStringFromCStr(dir);
+	launchStem = msStringFromCStr(stem);
+	msHcrCoreInit();
 }
 
 function symbolOf(image: Ptr<void>, name: string): Ptr<void> {
@@ -327,8 +345,6 @@ function sweepEndedRuns(root: string): void {
 
 function loadAndInitialize(): void {
 	if (started) fatal("the engine was already started");
-	launchDir = msHcrLaunchDir();
-	launchStem = msHcrLaunchStem();
 	if (launchDir == "" || launchStem == "") fatal("msHcrLaunch(dir, stem) must run before msHcrEngineStart");
 	copyRoot = `${launchDir}/.hcr/${processId()}`;
 	if (!makeDir(`${launchDir}/.hcr`) || !makeDir(copyRoot)) fatal(`cannot create ${copyRoot}`);
