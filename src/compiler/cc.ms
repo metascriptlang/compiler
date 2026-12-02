@@ -1574,7 +1574,15 @@ export function compileC(cFile: string, outBinary: string, extraFlags: string, m
 	if (isCpp) _hasCppCompile = true;
 	const resolved = compilerCommand(ccOption, ccBinary, isCpp);
 	if (!resolved.ok) return Result.err(resolved.error);
-	const command = resolved.value;
+	const flagArgs: string[] = [];
+	const parsed = appendParsedFlags(resolved.value.path, flagArgs, extraFlags);
+	if (!parsed.ok) return Result.err(parsed.error);
+	let command = resolved.value;
+	if (ccOption == CC_PREPARED) {
+		const native = nativeLinkInvocation(command, targetOs, flagArgs.includes("-shared"));
+		if (!native.ok) return Result.err(native.error);
+		command = native.value;
+	}
 	const args = command.args;
 	args.push(isCpp ? "-std=c++17" : "-std=gnu11");
 	const modeArgs = appendParsedFlags(command.path, args, modeFlags(mode));
@@ -1584,8 +1592,7 @@ export function compileC(cFile: string, outBinary: string, extraFlags: string, m
 	args.push(cFile);
 	args.push("-o");
 	args.push(outBinary);
-	const flags = appendParsedFlags(command.path, args, extraFlags);
-	if (!flags.ok) return Result.err(flags.error);
+	for (const arg of flagArgs) args.push(arg);
 	if (needsMathLibrary(targetOs) && !args.includes("-nostdlib") && !args.includes("-nodefaultlibs")) args.push("-lm");
 	const r = runCc(command, args);
 	if (!r.ok) return Result.err(r.error);
