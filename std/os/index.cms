@@ -4,7 +4,7 @@
 
 import { env } from "../process";
 import { CSize } from "std/ffi/cTypes";
-import { cpusAllowed } from "../core/promise/cpus";
+import { cpusAllowed } from "./cpus";
 
 extern type CChar: uint8 from "char";
 
