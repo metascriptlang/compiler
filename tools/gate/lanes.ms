@@ -39,6 +39,12 @@ function under(path: string, dir: string): boolean {
 	return path.startsWith(dir) && path.length > dir.length;
 }
 
+export function portableToolchainTest(path: string): boolean {
+	return under(path, "tools/managedToolchain/") && path.endsWith("Test.ms") &&
+		path != "tools/managedToolchain/archiveBatchContractTest.ms" &&
+		path != "tools/managedToolchain/windowsEngineProducerTest.ms";
+}
+
 export function toolsNodes(changed: string[], isFile: (path: string) => boolean): string[] {
 	const nodes: string[] = [];
 	let queue = false;
@@ -57,8 +63,7 @@ export function toolsNodes(changed: string[], isFile: (path: string) => boolean)
 			if (path == "tools/release.sh" || path == "tools/releaseToolchainTest.sh") release = true;
 		} else if (path.endsWith(".ms")) {
 			nodes.push(toolNode(`${path}: check`));
-			if (path == "tools/managedToolchain/archiveBatchContractTest.ms" || path == "tools/managedToolchain/windowsEngineProducerTest.ms") continue;
-			if (under(path, "tools/managedToolchain/") && path.endsWith("Test.ms")) nodes.push(toolNode(`${path}: run`));
+			if (portableToolchainTest(path)) nodes.push(toolNode(`${path}: run`));
 			else if (path == "tools/gate.ms" || path == "tools/gateTest.ms" || under(path, "tools/gate/")) nodes.push(toolNode("tools/gateTest.ms: run"));
 		}
 	}

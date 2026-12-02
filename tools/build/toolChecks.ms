@@ -1,16 +1,16 @@
 import { Arg, LazyPath, systemCommand } from "std/build";
+import { portableToolchainTest, toolNode } from "../gate/lanes";
 import { candidate, laneNode, wanted } from "./laneGraph";
 import { repoGlob as glob, repoPath as path, sources } from "./paths";
 
 const named = 'label=$1; shift; "$@"; rc=$?; [ $rc -eq 0 ] || printf "FAIL %s\\n" "$label"; exit $rc';
 function tool(label: string, command: Arg[], inputs: LazyPath[]): LazyPath[] {
 	const argv: Arg[] = ["bash", "-c", named, "tool", label];
-	const name = `tools.${label.split("/").join("_").split(": ").join(".").split(" ").join("_")}`;
+	const name = toolNode(label);
 	return wanted(name) ? [laneNode(name, argv.concat(command), {}, inputs).captureStdOut()] : [];
 }
 
 const inScratch = '"$@" "$(mktemp -u "${TMPDIR:-/tmp}/msc-tools.XXXXXX")"';
-const windowsOnly = ["archiveBatchContractTest.ms", "windowsEngineProducerTest.ms"];
 
 export function addToolChecks(): void {
 	for (const script of glob("tools/**/*.sh")) tool(`${script.sub}: bash -n`, ["bash", "-n", script], [script]);
@@ -30,7 +30,7 @@ export function addToolChecks(): void {
 		if (source.sub.startsWith("tools/build/") && check.length > 0) {
 			checkBuildGraph = true;
 		}
-		if (!source.sub.startsWith("tools/managedToolchain/") || !file.endsWith("Test.ms") || windowsOnly.includes(file)) continue;
+		if (!portableToolchainTest(source.sub)) continue;
 		if (file == "processContractTest.ms") tool(`${source.sub}: run`, ["bash", "-c", inScratch, "scratch", candidate, "run", source, "parent"], toolSources);
 		else if (file == "nativePathTest.ms") tool(`${source.sub}: run`, ["bash", "-c", inScratch, "scratch", candidate, "run", source], toolSources);
 		else if (file == "windowsRuntimeTest.ms") tool(`${source.sub}: run`, ["bash", "-c", inScratch, "scratch", candidate, "run", "--target=raiser", source], toolSources);
