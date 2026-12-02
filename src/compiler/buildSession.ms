@@ -22,6 +22,7 @@ import { HcrIndirectModule } from "../transform/native/hcrIndirect";
 import { TaText, createText, hS, hI, hNull, textOf, nodeText } from "./transam/hash";
 import { sha256 } from "std/crypto/sha256";
 import { KeyedOp } from "../codegen/c/types";
+import { buildModuleNameRoots, rootedModuleKey } from "../codegen/c/names";
 import { ContractClaim } from "../analyzer/writeEffects";
 import { sameType } from "../checker/compat";
 import { hasSymbolKey, symbolKey, swapHeldSymbols } from "../checker/symbol";
@@ -329,7 +330,7 @@ function writeTypes(session: BuildSession, node: Node, into: TaText): void {
 	if (sym == null) hNull(into);
 	else {
 		hS(into, sym.name);
-		hS(into, sym.modulePath);
+		hS(into, rootedModuleKey(buildModuleNameRoots(), sym.modulePath));
 		hI(into, sym.disamb);
 		hS(into, typeShape(session, sym.symbolType));
 	}
