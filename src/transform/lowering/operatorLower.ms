@@ -6,7 +6,7 @@ import { TransformContext, reportTransformError, createTransformContextWithCheck
 import { liftedOp, hookBaseCName, hasUnionEq, anonUnionCName, opTypeKey } from "../../codegen/c/types";
 import { walkNode, hasEffect } from "../walker";
 import { cloneIdent, makeCall, makeUnary, makeBool, makeMember, makeBinary, makeNull, receiverKind, makeTypedIdentResolved, runtimeRef, isRuntimeProcCall } from "../util";
-import { typeNameOf, tupleTypeName, createFunction, createStruct, createClosureType, createTuple, createRef, createPtr, createMaybeType, inferredType, numberType, stringType, booleanType, isMaybeType, isResult, isStringLike, hasNullMember, peelThrough, PEEL_ALIAS, peelTransparentInstance, isAwaitable, peelToStructOrUnion, isStdCollectionKind } from "../../checker/types";
+import { typeNameOf, tupleTypeName, createFunction, createStruct, createClosureType, createTuple, createRef, createPtr, createMaybeType, inferredType, numberType, stringType, booleanType, isMaybeType, isResult, isStringLike, hasNullMember, peelThrough, PEEL_ALIAS, peelTransparentInstance, isAwaitable, peelToStructOrUnion, isStdCollectionKind, isNumeric } from "../../checker/types";
 import { cloneIfPure } from "../place";
 import { resolveOperatorCall, ExtensionMethod, getExtFnType, declaredKeyHash, createContext, createExtensionRegistry, registerExtension } from "../../checker/context";
 import { defineSymbol, makeSymbol, lookupSymbol, SymbolTable } from "../../checker/symbol";
@@ -81,11 +81,18 @@ function hasValueEq(t: Type): boolean {
 // A union with a Null member (`Ref<T> | null`, `Promise<T> | null`) and a Maybe carrier
 // stay runtime checks.
 function neverHoldsNull(t: Type): boolean {
-	if (hasValueEq(t)) return true;
+	if (hasValueEq(t) || isScalarValue(t)) return true;
 	if (isMaybeType(t)) return false;
 	const vk = t.kind;
+	if (vk == TypeKind.Distinct) return t.typeReturn != null && neverHoldsNull(t.typeReturn);
 	if (vk == TypeKind.Array || vk == TypeKind.GenericInstance || vk == TypeKind.Tuple || vk == TypeKind.String || vk == TypeKind.BigInt) return true;
 	return vk == TypeKind.Union && !hasNullMember(t);
+}
+
+function isScalarValue(t: Type): boolean {
+	const vk = t.kind;
+	return isNumeric(t) || vk == TypeKind.Boolean || vk == TypeKind.BooleanLiteral || vk == TypeKind.NumberLiteral
+		|| vk == TypeKind.StringLiteral || vk == TypeKind.Enum || vk == TypeKind.EnumLiteral;
 }
 
 // The operand of an `==`/`!=` against `null` whose answer is a constant, else null.
@@ -99,7 +106,7 @@ export function foldedNullOperand(ctx: TransformContext, node: Node): Node | nul
 	if (nullLeft == isNullExpr(d.right)) return null;
 	const operand = nullLeft ? d.right : d.left;
 	let valueType = resolveType(ctx, operand);
-	if (valueType != null && !nullLeft) {
+	if (valueType != null) {
 		const peeled = peelThrough(valueType, PEEL_ALIAS);
 		valueType = peelTransparentInstance(peeled != null ? peeled : valueType);
 	}
