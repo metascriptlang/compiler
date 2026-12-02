@@ -37,11 +37,29 @@ export function release<T extends object>(this h: Handle<T>): void {
 	msFfiRelease(h.ptr);
 }
 
-@builtin("JsFunction")
-export struct JsFunction<F> {}
+when (wasmHalf) {
+	extern function msb_fn_free(id: int32): void;
 
-export function from<F>(this typeof JsFunction, f: F): JsFunction<F> {
-	return f as JsFunction<F>;
+	export class JsFunction<F> {
+		f: F;
+		constructor(f: F) { this.f = f; }
+	}
+
+	export function from<F>(this typeof JsFunction, f: F): JsFunction<F> {
+		return new JsFunction<F>(f);
+	}
+
+	function onDestroy<F>(this self: JsFunction<F>): void {
+		const a = self as Ptr<void> as uint64 as uint32;
+		msb_fn_free(a > 2147483647 ? -((~a) as int32) - 1 : a as int32);
+	}
+} else {
+	@builtin("JsFunction")
+	export struct JsFunction<F> {}
+
+	export function from<F>(this typeof JsFunction, f: F): JsFunction<F> {
+		return f as JsFunction<F>;
+	}
 }
 
 @builtin("FfiVecBox")

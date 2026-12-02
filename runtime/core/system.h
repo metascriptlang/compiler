@@ -668,6 +668,9 @@ static inline void msDestroyLeftNoRef(void* p, int64_t held) {
 
 static inline void msFfiRetain(void* p) { msIncrefCyclic(p); }
 static inline void msFfiRelease(void* p) { msDecrefCyclic(p); }
+#ifdef MSOS_HOST_PUMPED
+__attribute__((import_module("env"), import_name("msb_fn_free"))) void msb_fn_free(int32_t id);
+#endif
 
 #define msVariantAccess(u, slot, head, labels) (*({ \
 	__typeof__(u)* __vu = &(u); \
