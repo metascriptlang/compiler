@@ -26,7 +26,7 @@ import { exists, readFile } from "std/fs";
 import { DefineTable } from "../defines";
 import { createDefaultConfig, Backend } from "../../module/resolver";
 import { BoundaryKind } from "./boundaryKinds";
-import { BoundaryCallback, BoundaryMode, BoundaryRefusal, HeldAccess, JsObjectOf, closureKeyOf, jsCallShape, jsCallShapeOf } from "./manifest";
+import { BoundaryCallback, BoundaryMode, BoundaryRefusal, HeldAccess, JsObjectOf, closureKeyOf, isKeptType, jsCallShape, jsCallShapeOf } from "./manifest";
 import { GLUE_NAMES, ObjectView, jsCallName, viewClassOf } from "./wasmSide";
 
 export interface JsCall {
@@ -267,6 +267,10 @@ function planHeldCalls(plan: JsCallPlan, uses: HeldUse[], finder: JsObjectFinder
 		const shown = use.access == HeldAccess.New ? `new ${use.cls.name}` : `${use.cls.name}.${use.property}`;
 		if (type == null) {
 			plan.errors.push({ file: use.file, code: "js-object-member", message: `'${shown}' has no declared signature wasm can call`, line: use.at.line, column: use.at.column, endLine: use.at.endLine, endColumn: use.at.endColumn });
+			continue;
+		}
+		if (use.access == HeldAccess.Set && type!.typeChildren.some((ch) => isKeptType(ch))) {
+			plan.errors.push({ file: use.file, code: "js-object-member", message: `'${shown}' cannot cross the JS/wasm boundary: it stores a JsFunction in a JS field, which is not supported yet: declare an extern method that takes it until field writes are designed`, line: use.at.line, column: use.at.column, endLine: use.at.endLine, endColumn: use.at.endColumn });
 			continue;
 		}
 		if (use.access == HeldAccess.Set && type!.typeChildren.some((ch) => ch.kind == TypeKind.Function)) {

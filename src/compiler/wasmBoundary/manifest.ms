@@ -31,6 +31,7 @@ import {
 	hasGenericParams,
 	isAtomicRef,
 	isAwaitable,
+	isJsKeptFunction,
 	isLockedRef,
 	isMaybeType,
 	isOutParam,
@@ -89,6 +90,7 @@ export interface BoundaryCallback {
 	objects?: (string | null)[];
 	resultObject?: string | null;
 	closures?: (BoundaryCallback | null)[];
+	keptClosures?: boolean[];
 	closureNames?: string[];
 	held?: HeldMember | null;
 	signature: string;
@@ -101,6 +103,14 @@ export function closureKeyOf(cb: BoundaryCallback): string {
 		key += "_" + (cb.nullables[i] ? "N" : "") + (held != null ? "Obj_" + held : BoundaryKind[cb.params[i]]);
 	}
 	return key;
+}
+
+export function closureKept(cb: BoundaryCallback, i: int32): boolean {
+	return cb.keptClosures != null && cb.keptClosures![i];
+}
+
+export function keptSymbolOf(n: int32, i: int32): string {
+	return `msb_fnk_${n}_${i}`;
 }
 
 export function wireClosureOf(cb: BoundaryCallback): BoundaryCallback {
@@ -468,6 +478,25 @@ function handleRefusal(
 	return null;
 }
 
+function handleCallbackRefusal(c: Collector, what: string, t: Type): void {
+	refuse(
+		c,
+		"handle-callback",
+		what,
+		t,
+		"and Handle<T> as a callback parameter or result is not supported: "
+			+ "pass the values it holds as parameters, or return them",
+	);
+}
+
+export function isKeptType(t: Type): boolean {
+	return isJsKeptFunction(payloadOf(peeled(t)));
+}
+
+const KEPT_EXPORT_WHY = "and a JsFunction is made by wasm code and handed to a JS function; "
+	+ "it is not a parameter or result of an exported function: pass the function "
+	+ "it wraps, borrowed for the call, or keep the owner in the wasm half";
+
 function checkHandle(
 	c: Collector,
 	what: string,
@@ -521,7 +550,7 @@ function enumOf(c: Collector, what: string, t: Type): BoundaryEnum | null {
 		cannotCross(
 			c,
 			"enum-unexported",
-			`${what}: ${name} must be exported by this module to cross: export it, `
+			`${what.endsWith(",") ? what.slice(0, what.length - 1) : what}: ${name} must be exported by this module to cross: export it, `
 				+ `or re-export it with export { ${name} }`,
 		);
 		return null;
@@ -569,9 +598,11 @@ function callbackOf(
 	awaitable: boolean = false,
 	closuresLent: boolean = false,
 	isLent: boolean = false,
+	kept: boolean = false,
 ): BoundaryCallback | null {
 	let ok = true;
 	const closures: (BoundaryCallback | null)[] = [];
+	const keptClosures: boolean[] = [];
 	const closureNames: string[] = [];
 	const params: BoundaryKind[] = [];
 	const nullables: boolean[] = [];
@@ -600,6 +631,39 @@ function callbackOf(
 		const pt = payloadOf(declared);
 		const nullRef = nullRefOf(declared);
 		const held = objectAt(nullRef ?? pt);
+		if (isJsKeptFunction(pt)) {
+			const own = `closure parameter ${i + 1} of ${what}`;
+			if (!closuresLent) {
+				refuse(c, "jsfunction-callback-param", `parameter ${i + 1} of ${what}`, declared, `and ${role} cannot take a JsFunction, which only a JS function receives as a parameter of its own: declare the extern function with the JsFunction parameter and pass the owner there`);
+				ok = false;
+				continue;
+			}
+			if (nullable) {
+				refuse(c, "jsfunction-null", `parameter ${i + 1} of ${what}`, declared, "and a function wasm owns for JS cannot be null: pass the owner, or declare a second extern function without it");
+				ok = false;
+				continue;
+			}
+			if (hasGenericParams(pt)) {
+				refuse(c, "closure-generic", `parameter ${i + 1} of ${what}`, declared, "and a function a JS function keeps has one signature: drop the type parameters");
+				ok = false;
+				continue;
+			}
+			const inner = callbackOf(c, own, pt, "a function a JS function keeps", false, false, true, true);
+			if (inner == null) {
+				ok = false;
+				continue;
+			}
+			params.push(BoundaryKind.I32);
+			nullables.push(false);
+			elements.push(BoundaryKind.Void);
+			modes.push(BoundaryMode.Copied);
+			enums.push(null);
+			objects.push(null);
+			closures.push(inner);
+			keptClosures.push(true);
+			closureNames.push(t.typeNames.length > i && t.typeNames[i] != "" ? t.typeNames[i] : `closure ${i + 1}`);
+			continue;
+		}
 		if (closuresLent && pt.kind == TypeKind.Function) {
 			const own = `closure parameter ${i + 1} of ${what}`;
 			if (nullable) {
@@ -624,6 +688,7 @@ function callbackOf(
 			enums.push(null);
 			objects.push(null);
 			closures.push(inner);
+			keptClosures.push(false);
 			closureNames.push(t.typeNames.length > i && t.typeNames[i] != "" ? t.typeNames[i] : `closure ${i + 1}`);
 			continue;
 		}
@@ -635,6 +700,7 @@ function callbackOf(
 			enums.push(null);
 			objects.push(held);
 			closures.push(null);
+			keptClosures.push(false);
 			closureNames.push("");
 			continue;
 		}
@@ -651,6 +717,7 @@ function callbackOf(
 			enums.push(e);
 			objects.push(null);
 			closures.push(null);
+			keptClosures.push(false);
 			closureNames.push("");
 			continue;
 		}
@@ -665,12 +732,7 @@ function callbackOf(
 			}
 		}
 		if (k == null && isHandleType(pt)) {
-			handleRefusal(
-				c,
-				"handle-callback",
-				`parameter ${i + 1} of ${what}`,
-				"Handle<T> as a callback parameter or result is not supported",
-			);
+			handleCallbackRefusal(c, `parameter ${i + 1} of ${what}`, pt);
 			ok = false;
 		} else if (k == null) {
 			refuse(
@@ -691,6 +753,7 @@ function callbackOf(
 			enums.push(null);
 			objects.push(null);
 			closures.push(null);
+			keptClosures.push(false);
 			closureNames.push("");
 		}
 	}
@@ -699,7 +762,11 @@ function callbackOf(
 	let resultNullable = false;
 	let resultObject: string | null = null;
 	if (isLent && isAwaitable(t.typeReturn)) {
-		cannotCross(c, "closure-async", `${what} is async, and a closure lent to a JS function returns void, bool, integer, float or string, each but void also nullable: the call has ended when a Promise settles`);
+		const who = kept ? "a function a JS function keeps" : "a closure lent to a JS function";
+		const why = kept
+			? "the owner returns before the Promise settles: return void, bool, integer, float or string, each but void also nullable"
+			: "the call has ended when a Promise settles";
+		cannotCross(c, "closure-async", `${what} is async, and ${who} returns void, bool, integer, float or string, each but void also nullable: ${why}`);
 		return null;
 	}
 	const resultAwaited = awaitable && isAwaitable(t.typeReturn);
@@ -711,7 +778,10 @@ function callbackOf(
 		const k = callbackValueKind(rt);
 		const nullRef = nullRefOf(returned);
 		resultObject = objectAt(nullRef ?? rt);
-		if (resultObject != null) {
+		if (isJsKeptFunction(rt)) {
+			refuse(c, "jsfunction-result", `the result of ${what}`, returned, "and a JsFunction is handed to a JS function and never comes back: JS owns the functions it makes, so take the function as a parameter, or return a value it computes");
+			ok = false;
+		} else if (resultObject != null) {
 			result = BoundaryKind.I32;
 			resultNullable = nullRef != null;
 		} else if (rt.kind == TypeKind.Enum) {
@@ -719,12 +789,7 @@ function callbackOf(
 			if (resultEnum == null) ok = false;
 			else result = enumStorage(rt);
 		} else if (k == null && isHandleType(rt)) {
-			handleRefusal(
-				c,
-				"handle-callback",
-				`the result of ${what}`,
-				"Handle<T> as a callback parameter or result is not supported",
-			);
+			handleCallbackRefusal(c, `the result of ${what}`, rt);
 			ok = false;
 		} else if (k == null) {
 			refuse(
@@ -753,11 +818,12 @@ function callbackOf(
 		made.resultObject = resultObject;
 	}
 	if (closures.some((k) => k != null)) {
-		if (resultAwaited) {
+		if (resultAwaited && closures.some((k, i) => k != null && !keptClosures[i])) {
 			cannotCross(c, "closure-async", `${what} returns a Promise, and a JS function that returns a Promise takes no closure parameter: a closure is lent for the call only, and the call has not ended when the Promise is returned`);
 			return null;
 		}
 		made.closures = closures;
+		made.keptClosures = keptClosures;
 		made.closureNames = closureNames;
 	}
 	return made;
@@ -841,6 +907,9 @@ function structLeaves(
 			else out.push({ path: fieldPath, kind: enumStorage(ft), nullable, enumOf: e });
 		} else if (!nullable && isStructType(ft) && !isMaybeType(ft)) {
 			ok = structLeaves(c, fieldWhat, ft, fieldPath, out) && ok;
+		} else if (isJsKeptFunction(ft)) {
+			refuse(c, "jsfunction-export", fieldWhat, declared, KEPT_EXPORT_WHY);
+			ok = false;
 		} else {
 			const why = heldObjectOf(c, declared) != null
 				? "and a struct crosses the boundary as a copy of its values, which a "
@@ -1017,6 +1086,7 @@ function arrayWhy(at: NoFormAt): string {
 
 function noFormWhy(t: Type, at: NoFormAt): string | null {
 	if (isMaybeType(t)) return null;
+	if (isJsKeptFunction(t)) return KEPT_EXPORT_WHY;
 	if (t.kind == TypeKind.Function) return functionWhy(at);
 	if (t.kind == TypeKind.EnumLiteral) return enumMemberWhy(t);
 	if (t.kind == TypeKind.Union) return unionWhy(t, at);
@@ -1231,7 +1301,7 @@ export function closureSymbolOf(cb: BoundaryCallback): string {
 	return "msb_fn_" + closureKeyOf(cb);
 }
 
-export function closureFunctionOf(cb: BoundaryCallback, name: string, label: string | null, wire: boolean = false): BoundaryFunction {
+export function closureFunctionOf(cb: BoundaryCallback, name: string, label: string | null, wire: boolean = false, exportSymbol: string | null = null): BoundaryFunction {
 	const shape = wire ? wireClosureOf(cb) : cb;
 	const params: BoundaryParam[] = [plainParam("id", BoundaryKind.I32, false, BoundaryMode.Copied)];
 	for (let i = 0; i < shape.params.length; i += 1) {
@@ -1248,7 +1318,7 @@ export function closureFunctionOf(cb: BoundaryCallback, name: string, label: str
 		moduleKey: "",
 		name,
 		overloadIndex: 0,
-		exportSymbol: closureSymbolOf(cb),
+		exportSymbol: exportSymbol ?? closureSymbolOf(cb),
 		params,
 		result: object != null ? BoundaryKind.Object : shape.result,
 		resultNullable: shape.resultNullable == true,
@@ -1272,6 +1342,10 @@ function paramOf(
 	const nullable = isMaybeType(declared);
 	const t = payloadOf(declared);
 	const what = `parameter '${name}'`;
+	if (isJsKeptFunction(t)) {
+		refuse(c, "jsfunction-export", what, declared, KEPT_EXPORT_WHY);
+		return null;
+	}
 	const held = heldObjectOf(c, declared);
 	if (held != null) {
 		const param = plainParam(
@@ -1393,6 +1467,10 @@ function resultOf(
 	const declared = peeled(type!);
 	const nullable = isMaybeType(declared);
 	const t = payloadOf(declared);
+	if (isJsKeptFunction(t)) {
+		refuse(c, "jsfunction-export", what, declared, KEPT_EXPORT_WHY);
+		return null;
+	}
 	const held = heldObjectOf(c, declared);
 	if (held != null) {
 		const shape = plainShape(BoundaryKind.Object, held.nullable);
