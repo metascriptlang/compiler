@@ -976,18 +976,23 @@ export class OpenUnit {
 	lateFlags: int32[][] = [];
 }
 
-function checkHeader(text: string, modPath: string, expected: LoweredGuard): int32 {
+function headerMiss(text: string, modPath: string, expected: LoweredGuard, into: ProbedUnits): boolean {
 	const want = [LOWERED_MAGIC, `K\t${escapeP(unitModuleKey(modPath))}`, `G\tsource\t${expected.source}`, `G\tconfig\t${escapeP(expected.config)}`, `G\tcompiler\t${escapeP(expected.compiler)}`];
 	const which = ["format", "module path", "module source", "config", "compiler"];
 	let at = 0;
 	for (let k = 0; k < want.length; k += 1) {
 		const stop = text.indexOf("\n", at);
 		const line = stop < 0 ? text.substring(at) : text.substring(at, stop);
-		if (line != want[k]) throw new Error(`internal: lowered unit of ${modPath} was written for other inputs: ${which[k]}`);
+		if (line != want[k]) {
+			into.reason = which[k];
+			return true;
+		}
 		at = stop < 0 ? text.length : stop;
 		if (k + 1 < want.length) at += 1;
 	}
-	return at as int32;
+	into.texts.push(text);
+	into.headerEnds.push(at as int32);
+	return false;
 }
 
 function homeChecked(reg: LoweredHomes, modPath: string, program: Node): Symbol[] {
@@ -1002,19 +1007,40 @@ function homeChecked(reg: LoweredHomes, modPath: string, program: Node): Symbol[
 	return own;
 }
 
-function openUnit(dir: string, m: LoweredToLoad, config: string, compiler: string, reg: LoweredHomes): OpenUnit {
-	const modPath = m.modPath;
-	const file = readFile(unitFile(dir, modPath));
-	if (!file.ok) throw new Error(`internal: lowered unit of ${modPath} is missing from ${dir}`);
-	const sealed = checkedRowPayload(file.value);
-	if (sealed == null) throw new Error(`internal: lowered unit of ${modPath} fails its payload checksum`);
-	const text = sealed;
-	const expected = new LoweredGuard();
-	expected.source = loweredSourceDigest(m.rawSource);
-	expected.config = config;
-	expected.compiler = compiler;
-	const headerEnd = checkHeader(text, modPath, expected);
-	return parseUnit(text, headerEnd, modPath, m.ctx, reg, false);
+export class ProbedUnits {
+	reason: string = "";
+	culprit: string = "";
+	texts: string[] = [];
+	headerEnds: int32[] = [];
+}
+
+export function probeLoweredUnits(dir: string, mods: LoweredToLoad[], config: string, compiler: string): ProbedUnits {
+	const out = new ProbedUnits();
+	for (const m of mods) {
+		out.culprit = m.modPath;
+		const path = unitFile(dir, m.modPath);
+		if (!exists(path)) {
+			out.reason = "no unit";
+			return out;
+		}
+		const file = readFile(path);
+		if (!file.ok) {
+			out.reason = "unreadable";
+			return out;
+		}
+		const sealed = checkedRowPayload(file.value);
+		if (sealed == null) {
+			out.reason = "payload checksum";
+			return out;
+		}
+		const expected = new LoweredGuard();
+		expected.source = loweredSourceDigest(m.rawSource);
+		expected.config = config;
+		expected.compiler = compiler;
+		if (headerMiss(sealed, m.modPath, expected, out)) return out;
+	}
+	out.culprit = "";
+	return out;
 }
 
 function parseUnit(text: string, headerEnd: int32, modPath: string, ctx: CheckerContext, reg: LoweredHomes, stageT: boolean): OpenUnit {
@@ -1364,11 +1390,12 @@ function finishUnit(p: OpenUnit, reg: LoweredHomes): LoadedLowered {
 	return unitPub(p);
 }
 
-export function loadLoweredUnits(dir: string, mods: LoweredToLoad[], config: string, compiler: string): LoadedLowered[] {
+export function loadLoweredUnits(probed: ProbedUnits, mods: LoweredToLoad[]): LoadedLowered[] {
+	if (probed.reason != "" || probed.texts.length != mods.length) throw new Error(`internal: lowered units loaded after their probe found ${probed.reason != "" ? probed.reason : `${probed.texts.length} units for ${mods.length} modules`}`);
 	const reg = new LoweredHomes();
 	for (const m of mods) homeChecked(reg, m.modPath, m.program);
 	const open: OpenUnit[] = [];
-	for (const m of mods) open.push(openUnit(dir, m, config, compiler, reg));
+	for (let i = 0; i < mods.length; i += 1) open.push(parseUnit(probed.texts[i], probed.headerEnds[i], mods[i].modPath, mods[i].ctx, reg, false));
 	const out: LoadedLowered[] = [];
 	for (const p of open) out.push(finishUnit(p, reg));
 	return out;

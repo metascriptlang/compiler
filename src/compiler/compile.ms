@@ -32,7 +32,7 @@ import { emitReadsOn } from "../codegen/c/context";
 import { RwState, RwCapture, RwVerdict, rwOpen, unitKeyText, rwPlan, rwProbeAll, rwLoad, rwEncode, rwFlush, rwLine, rwCount, rwSensitive } from "./transam/loweredRw";
 import { moduleFlagMark, moduleFlagsSince, replayModuleFlag } from "../transform/lowering/moduleTdz";
 import { inferSinkParams } from "../analyzer/sinkInference";
-import { LoweredHomes, LoweredToWrite, LoweredToLoad, loweredSourceDigest, homeCheckedModule, homeCheckerOps, stageTApply, loweredRoundTripOn, loweredRoundTripLine, stageLowered, readStagedLowered, loweredUnitsMode, loweredUnitsDir, writeLoweredUnits, loadLoweredUnits, loweredCensus, loweredCensusMoved, loweredCensusTables, loweredCtxTexts, loweredCtxAdded, applyLoweredCtxTexts, loweredCtxWatch, loweredCtxMoved, noteMinter } from "./transam/lowered";
+import { LoweredHomes, LoweredToWrite, LoweredToLoad, ProbedUnits, probeLoweredUnits, loweredSourceDigest, homeCheckedModule, homeCheckerOps, stageTApply, loweredRoundTripOn, loweredRoundTripLine, stageLowered, readStagedLowered, loweredUnitsMode, loweredUnitsDir, writeLoweredUnits, loadLoweredUnits, loweredCensus, loweredCensusMoved, loweredCensusTables, loweredCtxTexts, loweredCtxAdded, applyLoweredCtxTexts, loweredCtxWatch, loweredCtxMoved, noteMinter } from "./transam/lowered";
 import { ContractClaim, WriteSummaries, contractClaims, createRoutineDecls, createWriteSummaries, noteProgramEdgeReads, noteProgramWrittenFields, noteUnitDecls, restoreContracts, reuseClones, settleUnitFacts } from "../analyzer/writeEffects";
 import { DrcContext } from "../analyzer/scope";
 import { generateJSBundleModule, generateJSModule, hasTopLevelAwait, bundleModuleEvaluator, JsModuleResult } from "../codegen/js/jsgen";
@@ -4816,8 +4816,34 @@ resetLiftedOps();
 	}
 	const loweredByPath = new HashMap<string, Node>();
 	const staged: { at: int32, job: A2Job, tree: Node }[] = [];
-	const unitsMode = loweredUnitsMode();
+	let unitsMode = loweredUnitsMode();
 	if (unitsMode != "" && (session.keep || opts.isHcr)) throw new Error("internal: MSC_LOWER_UNITS does not support --watch or --hcr");
+	const loadMods: LoweredToLoad[] = [];
+	let loadProbe = new ProbedUnits();
+	if (unitsMode == "load") {
+		const tProbe = performance.now();
+		for (const at of lowerOrder) {
+			const cm = checkedMods[at];
+			const m = new LoweredToLoad();
+			m.modPath = cm.modPath;
+			m.program = cm.program;
+			m.ctx = cm.ctx;
+			m.rawSource = findModule(graph, cm.modPath)!.rawSource;
+			loadMods.push(m);
+		}
+		const inputsWhy = compileTimeInputsRefusal(loweredUnitsDir());
+		if (inputsWhy == "") loadProbe = probeLoweredUnits(loweredUnitsDir(), loadMods, loweredConfigText(opts), compilerStamp());
+		const miss = inputsWhy != "" ? `compile-time inputs: ${inputsWhy}` : loadProbe.reason != "" ? `${loadProbe.reason} in the unit of ${loadProbe.culprit}` : "";
+		if (miss != "") {
+			const line = rwOpen(loweredUnitsDir(), "", "");
+			line.transformed = loadMods.length as int32;
+			line.reasons.set(miss, loadMods.length as int32);
+			line.loadMs = performance.now() - tProbe;
+			if (opts.showTime) console.log(`    ${rwLine(line)}`);
+			if (env.get("MSC_LOWER_UNITS_LIST") == "1") for (const m of loadMods) console.log(`lowered unit: transformed ${m.modPath} (${miss})`);
+			unitsMode = "";
+		}
+	}
 	const aMode = session.keep || opts.isHcr ? "" : loweredAMode();
 	recordProducedReads(aMode != "");
 	const censusBefore = unitsMode == "write" ? loweredCensus(graph.dispatchRegistry) : [];
@@ -5136,21 +5162,15 @@ resetLiftedOps();
 		}
 	}
 	if (unitsMode == "load") {
-		const mods: LoweredToLoad[] = [];
-		for (const lj of loadJobs) {
-			const cm = checkedMods[lj.at];
-			const m = new LoweredToLoad();
-			m.modPath = cm.modPath;
-			m.program = cm.program;
-			m.ctx = cm.ctx;
-			m.rawSource = findModule(graph, cm.modPath)!.rawSource;
-			mods.push(m);
-		}
 		const tLoad = performance.now();
-		const inputsWhy = compileTimeInputsRefusal(loweredUnitsDir());
-		if (inputsWhy != "") throw new Error(`internal: the lowered units in ${loweredUnitsDir()} were written for other compile-time inputs: ${inputsWhy}`);
-		const loaded = loadLoweredUnits(loweredUnitsDir(), mods, loweredConfigText(opts), compilerStamp());
-		if (opts.showTime) console.log(`    lowered units loaded: ${loaded.length} modules in ${Math.round(performance.now() - tLoad)}ms`);
+		const loaded = loadLoweredUnits(loadProbe, loadMods);
+		if (opts.showTime) {
+			const line = rwOpen(loweredUnitsDir(), "", "");
+			line.loaded = loaded.length as int32;
+			line.loadMs = performance.now() - tLoad;
+			console.log(`    lowered units loaded: ${loaded.length} modules in ${Math.round(line.loadMs)}ms`);
+			console.log(`    ${rwLine(line)}`);
+		}
 		for (let k = 0; k < loadJobs.length; k += 1) {
 			const cm = checkedMods[loadJobs[k].at];
 			const modPath = cm.modPath;
