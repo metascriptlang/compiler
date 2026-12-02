@@ -1,4 +1,4 @@
-// @xfail(raiser): the Raiser VM has no actors
+// @xfail(raiser): new Arc and new Locked are not built on the Raiser VM yet
 // @skip-js: Arc<T> is a C-backend atomic-rc box; no js binding
 // @maxrss: 20
 // @stdout: undelivered stopped=400 reaped=400 queued=400 call=400

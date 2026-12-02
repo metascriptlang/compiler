@@ -1,4 +1,4 @@
-// @xfail(raiser): raiser error: 'corpusPaMake' cannot run on the Raiser: no host bridge for 'corpusPaMake'
+// @xfail(raiser): the Raiser refuses a C function of its header: the generated native bridge carries numbers, booleans and C string arguments, not this parameter or result type (card .inbox/compiler/2026-10-27-raiser-has-no-host-bridge-for-a-user-c-header-import)
 // Parity program — an element of a `Ptr<T>[N]` or `cstring[N]` array passed to a C `const T *`
 // parameter goes as the element's address, so C reads the array from that element on; a class or
 // array Borrow staying the reference itself is pinned by 1231-borrowReturnOfReferenceParam.

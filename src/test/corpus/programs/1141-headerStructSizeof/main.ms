@@ -6,7 +6,7 @@
 // by value to C and through a MetaScript function, an embedding MetaScript struct, and a union.
 //
 // @skip-js: a C header import binds C symbols; the JS backend has no C linkage
-// @xfail(raiser): raiser has no C layout, so `sizeof` of a header struct is refused
+// @xfail(raiser): the checker refuses sizeof of a header struct on the Raiser: C's layout folds to a constant only on the C backend
 // @stdout: 24 true 7 true | 64 true
 // @stdout: 152 152 | 32 3 | 8 true
 // @exit: 0

@@ -1,6 +1,6 @@
 // @stdout: kicked 3
 // @stdout: stopped
-// @xfail(raiser): the Raiser VM has no actors: stdout empty, exit 1
+// @xfail(raiser): prints the C stdout, then the program-end audit finds 2 Error objects live and exits 1
 // note: an actor is stopped while Promise.all, race and any it started still wait on inputs that never
 // settle. The stop drops each combinator's pending work on the actor and releases the inputs it holds
 // (ULTRALOCK A4); the sanitizer lane's ledger shows nothing left.

@@ -1,4 +1,4 @@
-// @xfail(raiser): raiser error: 'corpus808New' cannot run on the Raiser: no host bridge for 'corpus808New'
+// @xfail(raiser): the Raiser refuses a C function of its header: the generated native bridge carries numbers, booleans and C string arguments, not this parameter or result type (card .inbox/compiler/2026-10-27-raiser-has-no-host-bridge-for-a-user-c-header-import)
 // Parity program — a C header's pointer to an incomplete struct or union imports as `Ptr<Tag>`
 // over an opaque `extern struct` carrying the C spelling, so every local and out-param reaches C
 // with the prototype's own pointer type and `-Werror=incompatible-pointer-types` holds.

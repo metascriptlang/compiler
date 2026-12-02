@@ -1,6 +1,6 @@
 // @stdout: module=22 field=22 element=22 popped=22 nested=22
 // @skip-js: binds libc strcspn through string.h
-// @skip-raiser: binds libc strcspn through string.h, which has no Raiser host bridge
+// @xfail(raiser): stops with 'index 0 out of bounds (length 0)' where C prints the five lengths
 
 @include("string.h")
 extern function strcspn(a: cstring, b: cstring): int64;

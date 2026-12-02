@@ -1,7 +1,7 @@
 // @stdout: busy 16
 // @stdout: nap 24
 // @stdout: chain 18
-// @xfail(raiser): the Raiser VM has no actors: stdout empty, exit 1
+// @xfail(raiser): the checker refuses onTerminate calling stop, which reaches std module state on the Raiser (card .inbox/compiler/2026-11-23-raiser-stop-inside-an-actor-method-is-refused-for-module-state)
 // note: actors on worker schedulers that are busy, suspended on a timer, or awaiting another actor keep the awaiting main thread alive; the unsettled-await check sees them through the parked-worker snapshot and must not end the program with exit 13.
 
 import { stop, ExitReason } from "std/actor";

@@ -1,6 +1,6 @@
 // @stdout: field=28 element=28 module=28 after=short:short:short
 // @skip-js: binds the C fixture pump.c, which runs the event loop inside the call
-// @skip-raiser: binds the C fixture pump.c, whose msTestLengthAfterPump has no Raiser host bridge
+// @xfail(raiser): the native bridge library does not load: undefined symbol msRunOnce
 
 @include("./pump.h")
 @compile("./pump.c")

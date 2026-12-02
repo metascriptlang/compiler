@@ -1,4 +1,4 @@
-// @xfail(raiser): raiser error: 'readRes' cannot run on the Raiser: no host bridge for 'readRes'
+// @xfail(raiser): the Raiser refuses a C function of its header: the generated native bridge carries numbers, booleans and C string arguments, not this parameter or result type (card .inbox/compiler/2026-10-27-raiser-has-no-host-bridge-for-a-user-c-header-import)
 // Parity program — an incomplete C struct or union that two headers name is one type, so a
 // handle one header returns is the handle the other header takes.
 // Axes: a struct and a union tag, named through a typedef in one header and bare in the other;

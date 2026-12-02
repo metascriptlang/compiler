@@ -5,7 +5,7 @@
 // @stdout: cleared destroyed=3
 // @exit: 0
 // @skip-js: onDestroy runs where the DRC runs; JS has no destructors
-// @skip-raiser: the Raiser VM runs no destructors
+// @xfail(raiser): prints 'kept 7 destroyed=0' and 'cleared destroyed=0' where C prints destroyed=1 and destroyed=3
 // note: an actor method that keeps a `move`d argument that can form a cycle takes the sender's count and root, as a send does: before, the CALL lent it and the reply's return registered a root on the sender's thread, so the actor's free aborted with an M1 owner violation. A parameter the method only reads stays lent (`peek`), and is destroyed by the sender's last use, so `c` is already destroyed when the actor is asked for its count.
 
 let destroyed: int32 = 0;

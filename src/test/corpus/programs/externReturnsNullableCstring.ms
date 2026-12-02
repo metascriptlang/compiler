@@ -1,4 +1,4 @@
-// @xfail(raiser): the Raiser VM cannot call a C extern (strstr)
+// @xfail(raiser): the Raiser refuses a C function of its header: the generated native bridge carries numbers, booleans and C string arguments, not this parameter or result type (card .inbox/compiler/2026-10-27-raiser-has-no-host-bridge-for-a-user-c-header-import)
 // @skip-js: strstr is an extern C function; JS has none
 // @stdout: unset
 // @stdout: set xc-value

@@ -7,7 +7,7 @@
 // rounding (char[9] + int32), a union nested in a union, and a struct holding all of them.
 //
 // @skip-js: a C header import binds C symbols; the JS backend has no C linkage
-// @xfail(raiser): raiser has no C layout, so `sizeof` of a header struct is refused
+// @xfail(raiser): the checker refuses sizeof of a header struct on the Raiser: C's layout folds to a constant only on the C backend
 // @stdout: 8 true | 48 true 6
 // @stdout: 24 true | 8 true | 12 true | 24 true | 88 true
 // @exit: 0

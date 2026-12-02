@@ -1,7 +1,7 @@
 // @stdout: B.back begin
 // @exit: 13
 // @skip-js: Node exits 13 here too, but its warning names the emitted .js file and quotes its source, so the output cannot be byte-compared with the native lanes
-// @xfail(raiser): the Raiser VM has no actors: stdout empty, exit 1
+// @xfail(raiser): the program-end audit stops it with exit 1 where C exits 13: an actor object counts 7 holders where 8 hold it
 // note: A awaits B, and B awaits a call back into A, which stays frozen until its own method returns (ULTRALOCK A2). Nothing can settle either reply, so the program ends with exit 13 instead of hanging.
 
 actor A {

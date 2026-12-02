@@ -1,4 +1,4 @@
-// @xfail(raiser): raiser error: 'corpus890FillI32' cannot run on the Raiser: no host bridge for 'corpus890FillI32'
+// @xfail(raiser): the Raiser refuses a C function of its header: the generated native bridge carries numbers, booleans and C string arguments, not this parameter or result type (card .inbox/compiler/2026-10-27-raiser-has-no-host-bridge-for-a-user-c-header-import)
 // Parity program — a local passed to an imported `T*` or `void*` parameter reaches C as its own
 // address, so the C writes land in the local (NIM-REF CK-102, Nim's `addr`).
 // Axes: int32, uint16, double, bool and enum pointees; `void*` given a uint16, an enum and a

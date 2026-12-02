@@ -1,6 +1,6 @@
 // @skip-js: the JS tier has no pollable stdin
 // @skip-windows: the child is fed through a POSIX shell pipe
-// @skip-raiser: readBytes returns Buffer, which the Raiser tier has no type for
+// @skip-raiser: prints 'child failed' because argv[0] is the script, so the self-spawn fails (card .inbox/compiler/2026-10-27-raiser-argv0-is-the-script-so-a-self-spawn-fails); on Windows the cell did not end within 60 s
 // @serial
 // @stdout: data true ab
 // @stdout: empty false

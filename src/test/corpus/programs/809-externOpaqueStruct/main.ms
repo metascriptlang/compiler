@@ -1,4 +1,4 @@
-// @skip-raiser: the Raiser calls no C function outside the host table std registers
+// @xfail(raiser): the Raiser refuses a C function of its header: the generated native bridge carries numbers, booleans and C string arguments, not this parameter or result type (card .inbox/compiler/2026-10-27-raiser-has-no-host-bridge-for-a-user-c-header-import)
 // Parity program — an `extern struct` without a body is an opaque C struct: a pointer to it
 // reaches C as a pointer to that struct under its C name, never as `void*`, so the C compiler
 // sees the prototype's own type and `-Werror=incompatible-pointer-types` holds.

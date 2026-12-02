@@ -2,7 +2,7 @@
 // filled by element assignment, read and called as `t.fs[i](n)`, in an array of three, and
 // nested one struct deep.
 //
-// @xfail(raiser): raiser has no host bridge for the header's C function 'corpusMakeTable', so the extern cannot run in the VM
+// @xfail(raiser): the Raiser refuses a C function of its header: the generated native bridge carries numbers, booleans and C string arguments, not this parameter or result type (card .inbox/compiler/2026-10-27-raiser-has-no-host-bridge-for-a-user-c-header-import)
 // @skip-js: a C header import binds C symbols; the JS backend has no C linkage
 // @stdout: 10 6 3|6 7 8|11 20
 // @exit: 0
