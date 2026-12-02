@@ -78,7 +78,7 @@ import { lookupModuleCtx, lookupModuleProgram, registerModuleProgram, drainPendi
 import { setOuterProgramForComptime, setOuterCheckContext } from "./meta/callbacks";
 import { markTypeOnlyImports } from "../checker/importElision";
 import { markVmOnlyRoutines } from "../checker/vmOnly";
-import { TransformContext, createTransformContextWithChecker } from "../transform/context";
+import { TransformContext, createTransformContextWithChecker, swapCheckedDecls, restoreCheckedDecls } from "../transform/context";
 import { resetLiftedOps, setJsProgramScope, swapLiftedOps, copyLiftedOps } from "../transform/lowering/destructorLifting";
 import { setOwnedCycleCheck } from "../transform/cycles";
 import { createModuleGraph, findModule, addModule, ModuleGraph, Module, createModule, ModuleError, ErrorSeverity, planDynamicModules, DynamicModulePlan } from "../module/graph";
@@ -6666,7 +6666,9 @@ function lowerFromCheck(ctxs: CheckerContext[], kept: boolean): () => void {
 		ctx.disambTable = copy;
 	}
 	const checked = swapLiftedOps(copyLiftedOps());
+	const outerDecls = swapCheckedDecls([]);
 	return (): void => {
+		restoreCheckedDecls(swapCheckedDecls(outerDecls)!);
 		swapLiftedOps(checked);
 		for (let i = 0; i < ctxs.length; i += 1) ctxs[i].disambTable = tables[i];
 	};

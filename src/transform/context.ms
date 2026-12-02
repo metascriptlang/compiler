@@ -217,6 +217,33 @@ export function stampLoweredSym(ctx: TransformContext, sym: Symbol): Symbol {
 	return sym;
 }
 
+export interface CheckedDecl {
+	sym: Symbol;
+	decl: Node;
+	symType: Type;
+}
+
+let _checkedDecls: CheckedDecl[] | null = null;
+
+export function pointDeclAt(sym: Symbol, decl: Node, symType: Type | null = null): void {
+	if (_checkedDecls != null) _checkedDecls.push({ sym, decl: sym.declNode, symType: sym.symbolType });
+	sym.declNode = decl;
+	if (symType != null) sym.symbolType = symType;
+}
+
+export function swapCheckedDecls(next: CheckedDecl[] | null): CheckedDecl[] | null {
+	const outer = _checkedDecls;
+	_checkedDecls = next;
+	return outer;
+}
+
+export function restoreCheckedDecls(noted: CheckedDecl[]): void {
+	for (let i = noted.length - 1; i >= 0; i -= 1) {
+		noted[i].sym.declNode = noted[i].decl;
+		noted[i].sym.symbolType = noted[i].symType;
+	}
+}
+
 export function mintingChecker(ctx: TransformContext, name: string): CheckerContext {
 	if (ctx.checkerCtx == null) throw new Error(`internal: symbol '${name}' minted by a transform with no checker context`);
 	return ctx.checkerCtx;
