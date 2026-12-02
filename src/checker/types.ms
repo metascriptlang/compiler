@@ -5167,14 +5167,15 @@ export function typedArrayElement(t: Type | null): Type | null {
 export function declaredAncestorInstance(t: Type | null, target: Type): Type | null {
 	const tgt = target.kind == TypeKind.Ref && target.typeReturn != null ? target.typeReturn : target;
 	const origin = tgt.kind == TypeKind.GenericInstance ? genericInstanceClass(tgt) : null;
-	if (origin == null || origin.sym == null) return null;
+	if (origin == null) return null;
 	let level = declaredBasesOf(t);
 	for (let depth = 0; level.length > 0 && depth < PEEL_MAX_DEPTH; depth += 1) {
 		const next: Type[] = [];
 		for (const cur of level) {
 			const body = cur.kind == TypeKind.Ref && cur.typeReturn != null ? cur.typeReturn : cur;
 			const base = body.kind == TypeKind.GenericInstance ? genericInstanceClass(body) : null;
-			if (base != null && base.sym != null && sameDeclaredSym(base.sym, origin.sym)) return body;
+			// A built-in base such as Iterator<T> has no declaring symbol, so only its spelling names it.
+			if (base != null && (origin.sym == null ? sameGenericBase(body, tgt) : base.sym != null && sameDeclaredSym(base.sym, origin.sym))) return body;
 			for (const parent of declaredBasesOf(body)) next.push(parent);
 		}
 		level = next;
