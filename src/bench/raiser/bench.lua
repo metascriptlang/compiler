@@ -35,6 +35,8 @@ end
 
 local sink = 0
 
+local counted = { count = nil }
+
 local function area(s)
 	local k = s.kind
 	if k == "circle" then return s.r * s.r * 3.0 elseif k == "rect" then return s.w * s.h end
@@ -219,6 +221,15 @@ bench("nullable local 1k", 0, function()
 	for i = 0, 999 do
 		if i % 2 == 0 then m = i else m = nil end
 		if m ~= nil then s = s + m end
+	end
+	sink = sink + s
+end)
+
+bench("nullable field 1k", 0, function()
+	local o, s = counted, 0
+	for i = 0, 999 do
+		if o.count ~= nil then s = s + o.count end
+		if i % 2 == 0 then o.count = i else o.count = nil end
 	end
 	sink = sink + s
 end)

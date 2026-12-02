@@ -70,10 +70,15 @@ class Holder {
 	}
 }
 
+class Counted {
+	count: int64 | null = null;
+}
+
 const scale = makeScale(3);
 const point = new P(0, 0);
 const origin = new P(1, 2);
 const holder = new Holder(point);
+const counted = new Counted();
 let counter: int64 = 1;
 
 const ints: int64[] = [];
@@ -232,5 +237,14 @@ bench("nullable local 1k", 0, () => {
 	sink += s as float64;
 });
 bench("sha256 64 KB host bridge", 65536, () => { sink += must(digestSync("sha256", b64k)).length; });
+bench("nullable field 1k", 0, () => {
+	const o = counted;
+	let s: int64 = 0;
+	for (let i: int64 = 0; i < 1000; i = i + 1) {
+		if (o.count !== null) s = s + o.count;
+		o.count = (i & 1) == 0 ? i : null;
+	}
+	sink += s as float64;
+});
 
 if (sink < 0) console.log("unreachable", sink);
