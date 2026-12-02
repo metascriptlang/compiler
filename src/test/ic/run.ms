@@ -94,7 +94,7 @@ function parseAttrs(text: string): HashMap<string, string> {
 	return attrs;
 }
 
-const KNOWN_ATTRS = ["expect", "noop", "body-edit", "iface-edit", "modules", "rechecked", "lowered", "rebuilt", "fails", "segments-restored", "segments-evict", "segments-flip-bool", "lowered-loaded", "env", "define", "lowered-mode", "lowered-refused", "analysed-green", "emitted-reused"];
+const KNOWN_ATTRS = ["expect", "noop", "body-edit", "iface-edit", "modules", "rechecked", "lowered", "rebuilt", "fails", "segments-restored", "segments-evict", "segments-flip-bool", "lowered-loaded", "env", "define", "lowered-mode", "lowered-missed", "analysed-green", "emitted-reused"];
 
 interface IcCase {
 	steps: IcStep[];
@@ -1079,13 +1079,8 @@ function runLoweredCase(name: string, steps: IcStep[], danger: boolean, totals: 
 			own.sort();
 			if (own.join(" ") != expectedLoaded) reasons.push(`${where}: loaded [${own.join(" ")}] of the project's modules, declared [${expectedLoaded}]; ${lineWith(both(warm), "lowered: loaded=")}\n${both(warm).split("\n").filter((l: string): boolean => l.startsWith(`lowered unit: transformed ${work}/`)).join("\n")}`);
 		}
-		const refused = step.attrs.get("lowered-refused");
-		if (refused != null) {
-			if (!succeeded(cold)) reasons.push(`${where}: the cold build failed:\n${both(cold)}`);
-			else if (succeeded(warm)) reasons.push(`${where}: the build with units passed, declared refused with '${refused}'`);
-			else if (!both(warm).includes(refused)) reasons.push(`${where}: the build with units failed without '${refused}':\n${both(warm)}`);
-			continue;
-		}
+		const missed = step.attrs.get("lowered-missed");
+		if (missed != null && !lineWith(both(warm), "lowered: loaded=").includes(missed)) reasons.push(`${where}: the build with units names no miss '${missed}': ${lineWith(both(warm), "lowered: loaded=")}`);
 		const expectedReused = step.attrs.get("emitted-reused");
 		if (expectedReused != null) {
 			const reused: string[] = [];

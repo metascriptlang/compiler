@@ -33,11 +33,12 @@ function filesUnder(dir: string, prefix: string, out: Built): void {
 	}
 }
 
-function build(dir: string, danger: boolean, mode: string): Built {
+function build(dir: string, danger: boolean, mode: string, timed: boolean = false): Built {
 	removeAll(`${dir}/out`);
 	env.set("MSC_LOWER_UNITS", mode == "" ? "" : `${dir}/units`);
 	env.set("MSC_LOWER_UNITS_MODE", mode);
 	const args = ["build", `${dir}/main.ms`, "--emit=c", "--output=prog"];
+	if (timed) args.push("--time");
 	const runArgs = ["run"];
 	if (danger) {
 		args.push("--danger");
@@ -93,6 +94,8 @@ function same(name: string, files: string[][], expected: string): string {
 		const loaded = build(dir, danger, "load");
 		const moved = firstDifference(plain, loaded);
 		if (moved != "") return `${name}${danger ? " --danger" : ""} loading: ${moved}`;
+		const timed = build(dir, danger, "load", true);
+		if (!timed.log.contains("lowered units loaded:")) return `${name}${danger ? " --danger" : ""}: the units were not loaded: ${timed.log}`.substring(0, 1500);
 	}
 	return "";
 }

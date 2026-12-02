@@ -1,6 +1,7 @@
 // A lowered unit a build finds torn, corrupted or half-written is a counted miss: the module is transformed
 // again, the build's C equals a build with no units, and nothing throws. The same damage to a whole-program
-// unit (MSC_LOWER_UNITS_MODE=load) fails loud with the checksum named.
+// unit (MSC_LOWER_UNITS_MODE=load), or a unit missing or written for another source, is a miss of the whole set
+// named on the `lowered:` line, after which every module is transformed and the C equals a build with no units.
 import { execFileResult, cwd, env } from "std/process";
 import { writeFile, ensureDir, removeAll, readFile, readDir } from "std/fs";
 
@@ -44,7 +45,7 @@ function build(dir: string, units: string, mode: string, cache: string): Run {
 	env.set("MSC_LOWER_UNITS", units);
 	env.set("MSC_LOWER_UNITS_MODE", mode);
 	env.set("MSC_LOWER_UNITS_LIST", units == "" ? "" : "1");
-	const r = execFileResult(msc, ["build", "main.ms", "--force", "--emit=c"], dir);
+	const r = execFileResult(msc, ["build", "main.ms", "--force", "--emit=c", "--time"], dir);
 	const out = new Run();
 	out.code = r.exitCode;
 	out.log = `${r.output}${r.errorOutput}`;
@@ -66,6 +67,11 @@ function unitOf(units: string, suffix: string, ext: string): string {
 		const text = read(`${units}/${n}`);
 		if (text.contains(`\nK\t`) && text.split("\n")[1].endsWith(suffix)) return `${units}/${n}`;
 	}
+	return "";
+}
+
+function loweredLine(log: string): string {
+	for (const l of log.split("\n")) if (l.contains("lowered: loaded=")) return l;
 	return "";
 }
 
@@ -98,16 +104,45 @@ test "a damaged unit of the partial-hit store is a counted miss, never a load or
 	}
 }
 
-test "a damaged whole-program unit fails loud and names its checksum" {
-	for (const kind of KINDS) {
-		const dir = project("whole");
-		const units = `${BASE}/whole/units`;
-		const written = build(dir, units, "write", "seedWhole");
-		assert written.code == 0, written.log;
-		const victim = unitOf(units, "/a.ms", ".lu");
-		assert victim != "", "no whole-program unit of a.ms was written";
-		writeFile(victim, damage(kind, read(victim)));
-		const loaded = build(dir, units, "load", "loadWhole");
-		assert loaded.code != 0 && loaded.log.contains("fails its payload checksum"), `${kind}: ${loaded.code} ${loaded.log}`.slice(0, 600);
+function wholeMiss(kind: string): string {
+	const dir = project("whole");
+	const cold = build(dir, "", "", "coldWhole");
+	if (cold.code != 0) return `${kind}: cold ${cold.log}`;
+	const units = `${BASE}/whole/units`;
+	const written = build(dir, units, "write", "seedWhole");
+	if (written.code != 0) return `${kind}: write ${written.log}`;
+	const victim = unitOf(units, "/a.ms", ".lu");
+	if (victim == "") return "no whole-program unit of a.ms was written";
+	if (kind == "remove") removeAll(victim);
+	else if (kind == "source") writeFile(`${dir}/a.ms`, `${read(`${dir}/a.ms`)}\n`);
+	else writeFile(victim, damage(kind, read(victim)));
+	const after = kind == "source" ? build(dir, "", "", "coldWhole2") : cold;
+	const loaded = build(dir, units, "load", "loadWhole");
+	if (loaded.code != 0) return `${kind}: ${loaded.log}`.slice(0, 600);
+	if (loaded.c != after.c) return `${kind}: the C differs from a build with no units`;
+	const line = loweredLine(loaded.log);
+	const want = kind == "remove" ? "no unit in the unit of" : kind == "source" ? "module source in the unit of" : "payload checksum in the unit of";
+	if (!line.contains("loaded=0 transformed=") || !line.contains(want) || !line.contains("/a.ms]")) return `${kind}: ${line}`;
+	return "";
+}
+
+test "a damaged, missing or out-of-date whole-program unit is a named miss and the build equals one with no units" {
+	for (const kind of [...KINDS, "remove", "source"]) {
+		const problem = wholeMiss(kind);
+		assert problem == "", problem;
 	}
+}
+
+test "an undamaged whole-program unit set loads" {
+	const dir = project("whole");
+	const cold = build(dir, "", "", "coldWhole");
+	assert cold.code == 0, cold.log;
+	const units = `${BASE}/whole/units`;
+	const written = build(dir, units, "write", "seedWhole");
+	assert written.code == 0, written.log;
+	const loaded = build(dir, units, "load", "loadWhole");
+	assert loaded.code == 0, loaded.log;
+	const line = loweredLine(loaded.log);
+	assert line != "" && !line.contains("loaded=0 ") && line.contains(" transformed=0 "), loaded.log;
+	assert loaded.c == cold.c, "the C of a load differs from a build with no units";
 }

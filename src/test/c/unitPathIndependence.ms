@@ -113,8 +113,8 @@ function checkTwoPaths(files: string[][], mode: string, trim: boolean = true): s
 	if (!again.ok) return `same path again: ${again.log.substring(0, 1500)}`;
 	if (!second.ok) return `second path: ${second.log.substring(0, 1500)}`;
 	if (!cold.ok) return `cold: ${cold.log.substring(0, 1500)}`;
-	if (mode == "rw" && again.loaded <= 0) return `the same path loaded ${again.loaded} modules`;
-	if (mode == "rw" && second.loaded != again.loaded) return `the second path loaded ${second.loaded} modules, the same path ${again.loaded}: ${second.line}`;
+	if (again.loaded <= 0) return `the same path loaded ${again.loaded} modules`;
+	if (second.loaded != again.loaded) return `the second path loaded ${second.loaded} modules, the same path ${again.loaded}: ${second.line}`;
 	if (second.c != cold.c) return "the C at the second path differs from a cold build there";
 	return "";
 }
@@ -139,14 +139,17 @@ test "a second checkout without --trimpath loads the units of the first" {
 	assert moved == "", moved;
 }
 
-test "a project that reads its projectDir at compile time refuses the units of another path by name" {
+test "a project that reads its projectDir at compile time misses the units of another path by name" {
 	const work = scratchRoot();
 	const files = [["lib.ms", LIB], ["main.ms", "import { twice } from \"./lib\";\nimport { define } from \"std/meta\";\nconst here = @comptime { return define(\"projectDir\"); };\nconsole.log(twice(2), here.length);\n"]];
 	place(`${work}/a`, files);
 	place(`${work}/bb/cc/dd`, files);
 	const first = build(`${work}/a`, `${work}/cacheA`, `${work}/units`, "write");
 	const second = build(`${work}/bb/cc/dd`, `${work}/cacheB`, `${work}/units`, "load");
+	const cold = build(`${work}/bb/cc/dd`, `${work}/cacheCold`, "", "rw");
 	removeAll(work);
 	assert first.ok, first.log.substring(0, 1500);
-	assert !second.ok && second.log.includes("compile-time inputs"), `the second path built from the units of a project that read its path: ${second.log.substring(0, 800)}`;
+	assert second.ok && cold.ok, `${second.log}\n${cold.log}`.substring(0, 1500);
+	assert second.loaded == 0 && second.line.includes("compile-time inputs"), `the second path built from the units of a project that read its path: ${second.line}`;
+	assert second.c == cold.c, "the C at the second path differs from a cold build there";
 }
