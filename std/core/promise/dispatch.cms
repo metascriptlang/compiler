@@ -33,7 +33,7 @@ when (!wasm && !emcc) {
 		callbacks: CallbackDeque;
 	}
 
-	extern function msMemAllocN0(count: uint64, size: uint64): Ptr<void>;
+	extern function msMemAlloc(size: uint64): Ptr<void>;
 	extern function msMemFree(p: Ptr<void>): void;
 	extern function msGetDispatcher(): Ptr<Dispatcher>;
 	extern function msDispatchRun(cb: Closure): void;
@@ -54,7 +54,7 @@ when (!wasm && !emcc) {
 	@checks(false)
 	function dequeGrow(ref q: CallbackDeque): void {
 		const newCap = q.cap == 0 ? 8 : q.cap * 2;
-		const items = msMemAllocN0(newCap as uint64, sizeof Closure as uint64) as Ptr<Closure>;
+		const items = msMemAlloc((newCap as uint64) * (sizeof Closure as uint64)) as Ptr<Closure>;
 		const len = dequeLen(q);
 		for (let i: int32 = 0; i < len; i++) items[i] = q.items[(q.head + i) & (q.cap - 1)];
 		msMemFree(q.items as Ptr<void>);
