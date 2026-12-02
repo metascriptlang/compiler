@@ -1,5 +1,5 @@
 // @stdout: 1 1.5;2.5 1 3 9
-// note: the array readers declare a Vec<T> receiver, so a const Vec, a shared T[] and a Readonly<T[]> call them alike and a class element they return stays writable; a receiver declared T[] writes and needs a writable source. Same output on every lane.
+// note: the array readers declare a Vec<T> receiver, so a const Vec, a shared T[] and a Readonly<T[]> call them alike and a class element they return stays writable; a receiver that writes is declared Span<T> (elements) or `this ref arr: Vec<T>` (resize), and a MetaScript function declaring T[] takes a T[] only (arrayMutatorReceiverShapes). Same output on every lane.
 class C { n: int32 = 1; }
 
 function firstOf<T>(this arr: Vec<T>): T {

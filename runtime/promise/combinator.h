@@ -373,8 +373,8 @@ static inline void msPromiseAllArrRelease(void* arr) { msDecrefAny(arr); }
 /* Pre-instances for element types whose array mapping is stable across codegen:
  *   number[]  → msNumberArray (double element storage)
  *   Ref<T>[]  → msRefArray    (all reference/pointer arrays collapse to void*[])
- * int32[] / int64[] / user-struct[] map to per-type codegen-emitted array typedefs
- * (int32_tArray / int64_tArray / T##Array) — the matching MS_PROMISE_ALL_FOR
+ * boolean[] / int32[] / int64[] / user-struct[] map to per-type codegen-emitted array typedefs
+ * (msUint8Array / int32_tArray / int64_tArray / T##Array) — the matching MS_PROMISE_ALL_FOR
  * instance is emitted by codegen at the msFuture_<T> struct site. */
 MS_PROMISE_ALL_FOR(double, msFuture_double, double, msNumberArray, msNumberPayload, MS_COPY_SAME, msNumberArrayDestroy)
 MS_PROMISE_ALL_FOR(void*,  msFuture_ptr,    void*,  msRefArray,    msRefPayload,    MS_COPY_MOVE_PTR, msRefArrayDestroy)

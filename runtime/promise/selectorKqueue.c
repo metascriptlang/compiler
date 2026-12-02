@@ -13,6 +13,7 @@
 #include <sys/time.h>
 #include <unistd.h>
 #include <errno.h>
+#include "runtime/core/cloexec.h"
 
 struct msSelector {
 	int kqfd;
@@ -24,7 +25,9 @@ struct msSelector {
 #define MS_SELECTOR_WAKE_IDENT ((uintptr_t)0xACC0DE)
 
 msSelector* msSelectorCreate(void) {
-	int kqfd = kqueue();
+	msSpawnLock();
+	int kqfd = msCloexecOrClose(kqueue());
+	msSpawnUnlock();
 	if (kqfd < 0) return NULL;
 	msSelector* sel = (msSelector*)msMemAlloc(sizeof(msSelector));
 	sel->kqfd = kqfd;

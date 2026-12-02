@@ -772,16 +772,16 @@ function buildNodeData(kind: NodeKind, rd: PackReader, nodes: Node[], types: Typ
 	if (kind == NodeKind.VariableDecl) return { declName: rd.text(), declType: rd.text(), initializer: rd.nodeRef(nodes) as Node, declKind: rd.dec() as DeclKind, nameLocation: rd.location() as SourceLocation } as NodeData;
 	if (kind == NodeKind.IfStmt) return { condition: rd.nodeRef(nodes) as Node, consequent: rd.nodeRef(nodes) as Node, alternate: rd.nodeRef(nodes) as Node } as NodeData;
 	if (kind == NodeKind.WhileStmt) return { whileCondition: rd.nodeRef(nodes) as Node, whileBody: rd.nodeRef(nodes) as Node, whileLabel: rd.text() } as NodeData;
-	if (kind == NodeKind.ForStmt) return { forInit: rd.nodeRef(nodes) as Node, forCondition: rd.nodeRef(nodes) as Node, forUpdate: rd.nodeRef(nodes) as Node, forBody: rd.nodeRef(nodes) as Node, forLabel: "" } as NodeData;
-	if (kind == NodeKind.ForOfStmt) return { forOfBinding: rd.text(), forOfIsConst: rd.flag(), forOfIterable: rd.nodeRef(nodes) as Node, forOfBody: rd.nodeRef(nodes) as Node, forOfPattern: rd.nodeRef(nodes) as Node, bindingLocation: rd.location() as SourceLocation, forOfLabel: "" } as NodeData;
-	if (kind == NodeKind.ForInStmt) return { forInBinding: rd.text(), forInIsConst: rd.flag(), forInObject: rd.nodeRef(nodes) as Node, forInBody: rd.nodeRef(nodes) as Node, forInLabel: "" } as NodeData;
+	if (kind == NodeKind.ForStmt) return { forInit: rd.nodeRef(nodes) as Node, forCondition: rd.nodeRef(nodes) as Node, forUpdate: rd.nodeRef(nodes) as Node, forBody: rd.nodeRef(nodes) as Node, forLabel: rd.text() } as NodeData;
+	if (kind == NodeKind.ForOfStmt) return { forOfBinding: rd.text(), forOfIsConst: rd.flag(), forOfIterable: rd.nodeRef(nodes) as Node, forOfBody: rd.nodeRef(nodes) as Node, forOfPattern: rd.nodeRef(nodes) as Node, bindingLocation: rd.location() as SourceLocation, forOfLabel: rd.text() } as NodeData;
+	if (kind == NodeKind.ForInStmt) return { forInBinding: rd.text(), forInIsConst: rd.flag(), forInObject: rd.nodeRef(nodes) as Node, forInBody: rd.nodeRef(nodes) as Node, forInLabel: rd.text() } as NodeData;
 	if (kind == NodeKind.BlockStmt) return { statements: rd.nodeList(nodes) } as NodeData;
 	if (kind == NodeKind.ExprStmt) return { expr: rd.nodeRef(nodes) as Node } as NodeData;
 	if (kind == NodeKind.ReturnStmt) return { argument: rd.nodeRef(nodes) } as NodeData;
 	if (kind == NodeKind.BreakStmt) return { breakLabel: rd.text() } as NodeData;
 	if (kind == NodeKind.ContinueStmt) return { continueLabel: rd.text() } as NodeData;
 	if (kind == NodeKind.FunctionDecl) return { fnName: rd.text(), params: rd.strList(), fnParamTypes: rd.strList(), fnBody: rd.nodeRef(nodes) as Node, fnFlags: rd.text(), fnReturnType: rd.text(), fnDefaults: rd.nodeList(nodes), nativeName: rd.text(), nameLocation: rd.location() as SourceLocation } as NodeData;
-	if (kind == NodeKind.DoWhileStmt) return { doBody: rd.nodeRef(nodes) as Node, doCondition: rd.nodeRef(nodes) as Node, dwLabel: "", dwSwitchWrapper: false } as NodeData;
+	if (kind == NodeKind.DoWhileStmt) return { doBody: rd.nodeRef(nodes) as Node, doCondition: rd.nodeRef(nodes) as Node, dwLabel: rd.text(), dwSwitchWrapper: false } as NodeData;
 	if (kind == NodeKind.SwitchStmt) return { switchDisc: rd.nodeRef(nodes) as Node, switchCases: rd.nodeList(nodes), switchLowered: false } as NodeData;
 	if (kind == NodeKind.SwitchCase) return { caseTests: rd.nodeList(nodes), caseStmts: rd.nodeList(nodes), isDefault: rd.flag() } as NodeData;
 	if (kind == NodeKind.UnreachableStmt) return { unreachableMsg: rd.text() } as NodeData;
@@ -1215,14 +1215,7 @@ function symIdxs(this w: RowWriter, ss: Symbol[] | null): string {
 
 function transformOnlyField(n: Node): string {
 	const kind = n.kind;
-	if (kind == NodeKind.ForStmt && (n.data as ForStmtData).forLabel != "") return "forLabel";
-	if (kind == NodeKind.ForOfStmt && (n.data as ForOfStmtData).forOfLabel != "") return "forOfLabel";
-	if (kind == NodeKind.ForInStmt && (n.data as ForInStmtData).forInLabel != "") return "forInLabel";
-	if (kind == NodeKind.DoWhileStmt) {
-		const d = n.data as DoWhileStmtData;
-		if (d.dwLabel != "") return "dwLabel";
-		if (d.dwSwitchWrapper) return "dwSwitchWrapper";
-	}
+	if (kind == NodeKind.DoWhileStmt && (n.data as DoWhileStmtData).dwSwitchWrapper) return "dwSwitchWrapper";
 	if (kind == NodeKind.SwitchStmt && (n.data as SwitchStmtData).switchLowered) return "switchLowered";
 	return "";
 }
@@ -2374,14 +2367,10 @@ test "rowCodec: a field only a transform writes is refused at write when it left
 	const a = createNodeAt(NodeKind.Identifier, { name: "a" } as NodeData, makeLoc(1, 1));
 	const loc = makeLoc(2, 1);
 	const cases: Node[] = [
-		createNodeAt(NodeKind.ForStmt, { forInit: a, forCondition: a, forUpdate: a, forBody: a, forLabel: "__lp1" } as NodeData, loc),
-		createNodeAt(NodeKind.ForOfStmt, { forOfBinding: "x", forOfIsConst: true, forOfIterable: a, forOfBody: a, forOfPattern: null as unknown as Node, bindingLocation: loc, forOfLabel: "__lp2" } as NodeData, loc),
-		createNodeAt(NodeKind.ForInStmt, { forInBinding: "k", forInIsConst: true, forInObject: a, forInBody: a, forInLabel: "__lp3" } as NodeData, loc),
-		createNodeAt(NodeKind.DoWhileStmt, { doBody: a, doCondition: a, dwLabel: "__lp4", dwSwitchWrapper: false } as NodeData, loc),
 		createNodeAt(NodeKind.DoWhileStmt, { doBody: a, doCondition: a, dwLabel: "", dwSwitchWrapper: true } as NodeData, loc),
 		createNodeAt(NodeKind.SwitchStmt, { switchDisc: a, switchCases: [], switchLowered: true } as NodeData, loc),
 	];
-	const fields = ["forLabel", "forOfLabel", "forInLabel", "dwLabel", "dwSwitchWrapper", "switchLowered"];
+	const fields = ["dwSwitchWrapper", "switchLowered"];
 	for (let k = 0; k < cases.length; k += 1) {
 		const message = refusalAtWrite(cases[k]);
 		assert message.startsWith("internal:") && message.includes(fields[k]), fields[k];

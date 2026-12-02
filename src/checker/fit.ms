@@ -2,13 +2,13 @@
 // Split out of checkExprPass.ms — depends on the expression dispatcher only
 // through the checkerCallbacks door.
 
-import { ArrayAccessData, BinaryExprData, CallingConvention, FunctionDeclData, HiddenDerefData, IdentifierData, MemberExprData, Node, NodeData, NodeFlag, NodeKind, NumberLiteralData, SourceLocation, Symbol, Type, TypeAssertionData, TypeKind, TypeFlag, UnaryExprData, VariableDeclData, createNode, createNodeAt, CallExprData, StringLiteralData, YieldExprData, ArrayLiteralData, ConditionalExprData, HiddenStdConvData, ObjectLiteralData, SymbolKind, SymbolFlag, SizeofExprData, UpdateExprData, BuiltinKind } from "../ast/node";
+import { ArrayAccessData, BinaryExprData, CallingConvention, FunctionDeclData, HiddenDerefData, IdentifierData, MemberExprData, Node, NodeData, NodeFlag, NodeKind, NumberLiteralData, SourceLocation, Symbol, Type, TypeAssertionData, TypeKind, TypeFlag, UnaryExprData, VariableDeclData, createNode, createNodeAt, CallExprData, StringLiteralData, YieldExprData, ArrayLiteralData, ConditionalExprData, HiddenStdConvData, ObjectLiteralData, SymbolKind, SymbolFlag, SizeofExprData, UpdateExprData, BuiltinKind, MethodDeclData, DecoratedDeclData } from "../ast/node";
 import { refusePrivateField, hiddenPrivateField, declaringSymOf } from "./visibility";
 import { Token, TokenKind, createToken } from "../lexer/token";
-import { variantIndexInUnion, TypeRelation, maybePayloadWidenSlot, structuralMemberIndex, keyDroppedIntoUnion, sameNominal, typeRelation, convertsImplicitly, numericConvRefuses, numericRefusalReason, refusesIntConv, isUnsignedIntegerType, dropsReadonlyView, explainStructuralPrefix, isAnonStructAdoption, isAssignable, isValueStructDecl, valueStructBaseDepth, isNominalMismatch, isReinterpretUnsafe, isStructIntoPtr, needsStdConv, nonNullMemberOfNullable, sameType, unionOrderHint, isStructIntoRef, isRefIntoValue, isAnonLiteralName, crossesCharBoundary, returnReprRefusal, unownedElementsRefusal, arityAdapts, runtimeParams, closureIntoCPointerReason } from "./compat";
-import { CheckerContext, isEngineCheckMode, Severity, ExtensionMethod, isGenericFn, addError, addWarning, sgRecordSym, findAllExtensionsByName, findFirstMatchingExt, getExtFnType, resolveOperatorCall, resolveUserOperator, extDeclaresReceiver, newSym, markUsedIn } from "./context";
+import { variantIndexInUnion, TypeRelation, maybePayloadWidenSlot, structuralMemberIndex, keyDroppedIntoUnion, sameNominal, typeRelation, convertsImplicitly, numericConvRefuses, numericRefusalReason, refusesIntConv, isUnsignedIntegerType, dropsReadonlyView, explainStructuralPrefix, isAnonStructAdoption, isAssignable, isValueStructDecl, valueStructBaseDepth, isNominalMismatch, isReinterpretUnsafe, isStructIntoPtr, needsStdConv, nonNullMemberOfNullable, sameType, unionOrderHint, isStructIntoRef, isRefIntoValue, isAnonLiteralName, crossesCharBoundary, returnReprRefusal, unownedElementsRefusal, arityAdapts, runtimeParams, closureIntoCPointerReason, fixedTupleRest, referenceIntoValue } from "./compat";
+import { CheckerContext, isEngineCheckMode, Severity, ExtensionMethod, isGenericFn, addError, addWarning, sgRecordSym, findAllExtensionsByName, findFirstMatchingExt, getExtFnType, resolveOperatorCall, resolveUserOperator, extDeclaresReceiver, newSym, markUsedIn, stripReceiverParam, extractGenericNames } from "./context";
 import { unionOfTypes, canonicalizeBranchJoin, isPointerKindJoinPair, joinedPointerMember } from "./flow";
-import { typeAsReadName, heldProperty, heldOfMember, isReadonlyArray, isVarargs, createOwned, ownedClosureIn, peelTransparentInstance, isNullableShape, errorType, createUnionInOrder, heldKindNames, createUnifyBindings, unifyType, closureStorageType, isTagCarriedUnion, inlineVariantStruct, BITSET_MAX_MEMBERS, bitSetElemType, createBitSet, isOrdinalEnum, booleanType, createMaybeType, createPrimitive, createUnion, findUnionVariant, float64Type, hasGenericParams, inferredType, int32Type, integerRank, isAtomicRef, isFloatType, isIntegerType, isMaybeType, isMaybeWrappable, isNarrowingIntConv, isNumeric, unknownRefusal, unknownRefusalText, UnknownRefusal, isWideningInt64Conv, isPrimitiveUnionMember, jsValueKind, isStringLike, withoutNullMember, isUnknownType, isUnresolvedType, nullType, numberType, peelToStructOrUnion, skipModifier, stringType, typeDisplayName, unwrapRef, unwrapRefNullUnion, voidType, withoutReadonlyView, isReadonlyView, typeNameOf, distinctWidenBody, brandBase, distinctBody, PEEL_MAX_DEPTH, PEEL_ALIAS, peelThrough, isAwaitable, awaitedType, isResult, runtimeClassSym, objectConversion, ObjConv, enumOrdinalBounds, literalBase, classAncestorInstance, createIterator, maybePayloadWidenSlot, anonStructName, createRef, createStruct, createArray, primitiveMemberIndexInUnion, isDiscriminatedUnion, jsMemberKind, findSharedUnitDiscriminant, findSharedEnumDiscriminant, createStringLiteral, primitiveMemberHits, typeofResultType, isTypeofResultType, isPrimitiveKindName, holdsNoExactKind, variantIndexInUnion, typeofTagOf, primitiveKindName, classParentOf, unionMemberDisplay, isArrayShaped, holdsFalsyValue, unwrapMaybeType, matchUnionBehindInstance, literalUnionBase, isLiteralSet, holdsNumberLiteral, widenNumberLiteralType, numberLiteralSet, functionSlotOf, isSendableFunction, createSendable, instantiatedUnionBehind, isOwnedRef, withoutOwned, createOwned, withoutUnowned, createReadonlyView } from "./types";
+import { typeAsReadName, heldProperty, heldOfMember, isReadonlyArray, isVarargs, createOwned, ownedClosureIn, peelTransparentInstance, isNullableShape, errorType, createUnionInOrder, heldKindNames, createUnifyBindings, unifyType, closureStorageType, isTagCarriedUnion, inlineVariantStruct, BITSET_MAX_MEMBERS, bitSetElemType, createBitSet, isOrdinalEnum, booleanType, createMaybeType, createPrimitive, createUnion, findUnionVariant, float64Type, hasGenericParams, inferredType, int32Type, integerRank, isAtomicRef, isFloatType, isIntegerType, isMaybeType, isMaybeWrappable, isNarrowingIntConv, isNumeric, unknownRefusal, unknownRefusalText, UnknownRefusal, isWideningInt64Conv, isPrimitiveUnionMember, jsValueKind, isStringLike, withoutNullMember, isUnknownType, isUnresolvedType, nullType, numberType, peelToStructOrUnion, skipModifier, stringType, typeDisplayName, unwrapRef, unwrapRefNullUnion, voidType, withoutReadonlyView, isReadonlyView, typeNameOf, distinctWidenBody, brandBase, distinctBody, PEEL_MAX_DEPTH, PEEL_ALIAS, peelThrough, isAwaitable, awaitedType, isResult, runtimeClassSym, objectConversion, ObjConv, enumOrdinalBounds, literalBase, classAncestorInstance, createIterator, maybePayloadWidenSlot, anonStructName, createRef, createStruct, createArray, primitiveMemberIndexInUnion, isDiscriminatedUnion, jsMemberKind, findSharedUnitDiscriminant, findSharedEnumDiscriminant, createStringLiteral, primitiveMemberHits, typeofResultType, isTypeofResultType, isPrimitiveKindName, holdsNoExactKind, variantIndexInUnion, typeofTagOf, primitiveKindName, classParentOf, unionMemberDisplay, isArrayShaped, holdsFalsyValue, unwrapMaybeType, matchUnionBehindInstance, literalUnionBase, isLiteralSet, holdsNumberLiteral, widenNumberLiteralType, numberLiteralSet, functionSlotOf, isSendableFunction, createSendable, instantiatedUnionBehind, isOwnedRef, withoutOwned, createOwned, withoutUnowned, createReadonlyView, UnifyBindings, bindParam, declaredAncestorStruct, declaredAncestorInstance } from "./types";
 import { cloneNodeKeepSem } from "../monomorphize/clone";
 import { callCheckExpr, callInstantiateGeneric } from "./checkerCallbacks";
 import { ensureShaped } from "./resolvePass";
@@ -1309,7 +1309,98 @@ export function synthCStringConv(expr: Node, cstr: Type): Node {
 	return conv;
 }
 
+// The read under a method value whose method has type parameters of its own, before it is instantiated.
+function genericMethodRead(expr: Node): Node | null {
+	if (expr.kind != NodeKind.HiddenStdConv && expr.kind != NodeKind.MemberExpr) return null;
+	const read = expr.kind == NodeKind.HiddenStdConv ? (expr.data as HiddenStdConvData).convExpr : expr;
+	if (read.kind != NodeKind.MemberExpr || read.resolvedSym == null || read.resolvedSym.instantiatedFrom != null) return null;
+	const method = methodDeclOfRead(read);
+	return method != null && isGenericFn(method.methodFlags) ? read : null;
+}
+
+function genericFnRead(expr: Node): Symbol | null {
+	const read = expr.kind == NodeKind.HiddenStdConv ? (expr.data as HiddenStdConvData).convExpr : expr;
+	const sym = read.kind == NodeKind.Identifier ? read.resolvedSym : null;
+	if (sym == null || sym.declNode == null || sym.declNode.kind != NodeKind.FunctionDecl || sym.instantiatedFrom != null) return null;
+	return isGenericFn((sym.declNode.data as FunctionDeclData).fnFlags) ? sym : null;
+}
+
+function methodDeclOfRead(read: Node): MethodDeclData | null {
+	let decl = read.resolvedSym.declNode;
+	while (decl != null && decl.kind == NodeKind.DecoratedDecl) decl = (decl.data as DecoratedDeclData).decoratedNode;
+	return decl != null && decl.kind == NodeKind.MethodDecl ? decl.data as MethodDeclData : null;
+}
+
+// What the read's receiver and the slot it flows into bind: the class parameters from the object, the
+// method's own from the slot's parameter and return types.
+function methodReadBindings(read: Node, slot: Type | null): UnifyBindings {
+	const fn = read.resolvedSym.symbolType!;
+	const raw = createUnifyBindings();
+	const offset = fn.typeNames.length > 0 && fn.typeNames[0] == "this" ? 1 : 0;
+	const object = (read.data as MemberExprData).object.nodeType;
+	if (offset == 1 && object != null && hasGenericParams(fn.typeChildren[0])) unifyType(fn.typeChildren[0], peelTransparentInstance(object), raw);
+	if (slot != null) {
+		for (let i = offset; i < fn.typeChildren.length && i - offset < slot.typeChildren.length; i += 1) unifyType(fn.typeChildren[i], slot.typeChildren[i - offset], raw);
+		unifyType(fn.typeReturn, slot.typeReturn, raw);
+	}
+	const bound = createUnifyBindings();
+	for (let i = 0; i < raw.names.length; i += 1) {
+		if (!hasGenericParams(raw.types[i])) bindParam(bound, raw.params[i], raw.types[i]);
+	}
+	return bound;
+}
+
+function unboundMethodParam(read: Node, bound: UnifyBindings): string {
+	for (const name of extractGenericNames(methodDeclOfRead(read)!.methodFlags)) {
+		if (bound.names.indexOf(name) < 0) return name;
+	}
+	return "";
+}
+
+// A generic function or method read with no destination to give its type parameters has nothing to instantiate with.
+export function refuseUninstantiatedGenericValue(ctx: CheckerContext, expr: Node): void {
+	if (expr.kind == NodeKind.ArrayLiteral) {
+		for (const element of (expr.data as ArrayLiteralData).elements) refuseUninstantiatedGenericValue(ctx, element);
+		return;
+	}
+	const free = genericFnRead(expr);
+	if (free != null) {
+		const at = expr.kind == NodeKind.HiddenStdConv ? (expr.data as HiddenStdConvData).convExpr.location : expr.location;
+		addError(ctx, "cannot instantiate: '" + extractGenericNames((free.declNode!.data as FunctionDeclData).fnFlags)[0] + "' — annotate the destination type", at.line, at.column);
+		return;
+	}
+	const read = genericMethodRead(expr);
+	if (read == null) return;
+	const missing = unboundMethodParam(read, methodReadBindings(read, null));
+	if (missing != "") addError(ctx, "cannot instantiate: '" + missing + "' — annotate the destination type", expr.location.line, expr.location.column);
+}
+
+function instantiateGenericMethodValue(ctx: CheckerContext, expr: Node, formal: Type): boolean {
+	const read = genericMethodRead(expr);
+	if (read == null) return false;
+	const target = skipModifier(formal) ?? formal;
+	if (target.kind != TypeKind.Function || hasGenericParams(target)) return false;
+	const sym = read.resolvedSym;
+	const bound = methodReadBindings(read, target);
+	const missing = unboundMethodParam(read, bound);
+	if (missing != "") {
+		addError(ctx, "cannot instantiate: '" + missing + "' — the destination type does not bind it", expr.location.line, expr.location.column);
+		return false;
+	}
+	const inst = callInstantiateGeneric(sym!, bound.params, bound.types, ctx, expr.location);
+	if (inst == null || inst.symbolType == null) return false;
+	const fn = sym.symbolType!.typeNames.length > 0 && sym.symbolType!.typeNames[0] == "this" ? stripReceiverParam(inst.symbolType) : inst.symbolType;
+	read.resolvedSym = inst;
+	read.nodeType = fn;
+	if (expr.kind == NodeKind.MemberExpr) return true;
+	const conv = expr.data as HiddenStdConvData;
+	conv.convType = closureStorageType(fn);
+	expr.nodeType = conv.convType;
+	return true;
+}
+
 export function instantiateGenericFnValue(ctx: CheckerContext, expr: Node, formal: Type): boolean {
+	if (expr.kind == NodeKind.HiddenStdConv || expr.kind == NodeKind.MemberExpr) return instantiateGenericMethodValue(ctx, expr, formal);
 	const sym = expr.kind == NodeKind.Identifier ? expr.resolvedSym : null;
 	if (sym == null || sym.declNode == null || sym.declNode.kind != NodeKind.FunctionDecl || sym.symbolType == null) return false;
 	if (!isGenericFn((sym.declNode.data as FunctionDeclData).fnFlags)) return false;
@@ -1356,9 +1447,16 @@ function arityAdapterConv(ctx: CheckerContext | null, expr: Node, formal: Type, 
 	const sourceParams = runtimeParams(exprType);
 	const takesRest = sourceParams.length > 0 && isVarargs(sourceParams[sourceParams.length - 1]);
 	const sourceCount = takesRest ? sourceParams.length - 1 : sourceParams.length;
+	const slotTuple = fixedTupleRest(formal);
 	const params: Symbol[] = [];
 	const args: Node[] = [];
 	for (let i = 0; i < slotParams.length; i += 1) {
+		if (slotTuple != null && i == slotParams.length - 1) {
+			const packed = newSym(ctx, SymbolKind.Parameter, "a" + String(i), slotTuple);
+			params.push(packed);
+			for (let e = 0; e < slotTuple.typeChildren.length && args.length < sourceCount; e += 1) args.push(tupleElementRead(packed, e, expr.location));
+			continue;
+		}
 		const sym = newSym(ctx, SymbolKind.Parameter, "a" + String(i), slotParams[i]);
 		params.push(sym);
 		if (i < sourceCount || takesRest) args.push(boundParamRead(sym, expr.location));
@@ -1431,6 +1529,12 @@ function boundParamRead(sym: Symbol, loc: SourceLocation): Node {
 	id.nodeType = sym.symbolType;
 	id.flags = id.flags.incl(NodeFlag.Sem).incl(NodeFlag.BoundSym);
 	return id;
+}
+
+function tupleElementRead(tuple: Symbol, index: int32, loc: SourceLocation): Node {
+	const at = createNodeAt(NodeKind.NumberLiteral,
+		{ value: index, isFloat: false, intVal: index as int64, outOfRangeText: "", isBitPattern: false }, loc);
+	return createNodeAt(NodeKind.ArrayAccess, { array: boundParamRead(tuple, loc), index: at }, loc);
 }
 
 function hiddenFnConv(expr: Node, formal: Type): Node {
@@ -1601,13 +1705,14 @@ export function checkBitwiseOperands(ctx: CheckerContext, op: string, leftType: 
 		addWarning(ctx, "bitwise operator '" + op + "' on 'number' implicitly casts to int32; prefer explicit integer type", node.location.line, node.location.column);
 	}
 	// Reject non-integer, non-number, non-enum types (string, boolean, etc.)
+	const operands = node.data as BinaryExprData;
 	if (!leftInt && !leftNum) {
 		const name = leftType != null ? typeDisplayName(leftType) : "unknown";
-		addError(ctx, "bitwise operator '" + op + "' requires integer type, got '" + name + "'", node.location.line, node.location.column);
+		addError(ctx, "bitwise operator '" + op + "' requires integer type, got '" + name + "'", operands.left.location.line, operands.left.location.column);
 	}
 	if (!rightInt && !rightNum) {
 		const name = rightType != null ? typeDisplayName(rightType) : "unknown";
-		addError(ctx, "bitwise operator '" + op + "' requires integer type, got '" + name + "'", node.location.line, node.location.column);
+		addError(ctx, "bitwise operator '" + op + "' requires integer type, got '" + name + "'", operands.right.location.line, operands.right.location.column);
 	}
 	// Reference parity: both operands must be the same integer size (skip if either is number/enum)
 	if (leftInt && rightInt && isIntegerType(leftType) && isIntegerType(rightType) && leftType.kind != rightType.kind) {
@@ -3635,7 +3740,7 @@ export function tryStructUpcast(expr: Node, formalIn: Type | null, exprTypeIn: T
 	const neverPromise = neverPromiseUpcast(expr, formal, exprType);
 	if (neverPromise != null) return neverPromise;
 	if (formal.kind == TypeKind.GenericInstance || exprType.kind == TypeKind.GenericInstance) {
-		if (hasGenericParams(exprType) || hasGenericParams(formal) || classBodyOf(exprType) != null || !derivesByValue(exprType, formal)) return null as unknown as Node;
+		if (hasGenericParams(exprType) || hasGenericParams(formal) || classBodyOf(exprType) != null || referenceIntoValue(exprType, formal) || !derivesByValue(exprType, formal)) return null as unknown as Node;
 	} else {
 		if (formal.kind != TypeKind.Struct || exprType.kind != TypeKind.Struct) return null as unknown as Node;
 		if (!isValueStructDecl(formal) || !isValueStructDecl(exprType)) return null as unknown as Node;

@@ -707,13 +707,23 @@ A macro can take a `this` receiver too (`macro whereM(this src: Node, fn: Node)`
 
 An extension on an actor is a free function on the caller's side, not a message: `a.describe()` for `function describe(this a: A): string` is a `string` with no `await`, its body reaches the actor only through its messages (a field read there is refused), and an `async` one is `Promise<T>` as declared. Measured 2026-10-31 on C, `--danger`, JS and ESM (corpus `actorExtensionIsCallerSide`, handoff `actorFieldIsolation`): `a.describe()` prints `A ext` and `b.describe()` on a second actor prints `B ext`; the Raiser has no actors.
 
-An array receiver says whether the method writes. `this arr: T[]` may write the array (`push`,
-`arr[i] = …`), so a value `Vec<T>` reaches it only from a writable place: a `const`, a value parameter
-or a `for..of` binding is refused (`cannot mutate 'v' with 'zero' — 'v' is const (use 'let')`), and a
-`Readonly<T[]>` is refused as a read-only view (PARALOCK E24). `this arr: Vec<T>` only reads and takes
-a `T[]`, a `Vec<T>` and a `Readonly<T[]>` alike; the std array readers (`indexOf`, `includes`, `join`,
-`slice`, `at`, `concat`, `map`, …) are declared that way. Measured 2026-10-05 on C, JS and Raiser
-(corpus `arrayReaderReceivers`, handoff `storageMutability`).
+An array receiver says what the method does with the array, and a value `Vec<T>` (no RC header) never
+reaches a body that could keep it:
+
+| receiver written in MetaScript | takes | body may |
+|---|---|---|
+| `this arr: Vec<T>` | `Vec<T>`, `T[]`, `Readonly<T[]>` | read |
+| `this arr: Span<T>` | `Vec<T>`, `T[]` (a `const` Vec is refused: `cannot view 'v' as a writable Span`) | write elements; cannot store or capture the view |
+| `this ref arr: Vec<T>` | `Vec<T>` local or struct field, `T[]` local or class field (a `const` is refused: `cannot pass 'v' to a 'ref' parameter`) | resize (`push`, `pop`, `splice`); cannot store or capture it |
+| `this arr: T[]` | `T[]` only | keep (store, capture, return) |
+
+A `Vec<T>` called on a `this arr: T[]` function is a checker error naming the three forms above. An
+`extern function … this arr: T[] … from "&…"` (std's `push`, `pop`, native `sort`) borrows the array for
+the call and never keeps it, so it takes a `Vec<T>` too. The std array readers (`indexOf`, `includes`,
+`join`, `slice`, `at`, `concat`, `map`, …) are `Vec<T>`, the element-wise mutators (`sort`, `reverse`,
+`fill`) are `Span<T>`, the resizers (`shift`, `splice`, `shrink`, `setLength`) are `this ref arr: Vec<T>`.
+Measured 2026-10-25 on C and JS (corpus `arrayMutatorReceiverShapes`, `refVecReceiverOnHeapArray`,
+`arrayReaderReceivers`, handoff `storageMutability`); not measured on Raiser.
 
 ### Classes
 ```typescript
@@ -1393,6 +1403,7 @@ function longest<T extends { length: number }>(a: T, b: T): T { ... }
 // Default type parameters
 type Result<T, E = Error> = { ok: true; value: T } | { ok: false; error: E };
 ```
+**Default type parameters** (measured 2026-10-25 on C and `--target=js`, corpus `genericTypeParamDefault`, handoff `typeParamDefault`): a type argument left out takes its default on a type alias, interface, class and function, and a default may name a parameter before it. `type Pair<T, E = string>` makes `Pair<int32>` a `{ a: int32; b: string }`; `interface Holder<T = int32>` and `class Box<T = int32>` make a bare `Holder` and `Box` mean `Holder<int32>` and `Box<int32>`; `function make<T = int32>(): T[]` called as `make()` returns `int32[]`; with `<T, U = T[]>` the default of `U` follows the `T` given. A type parameter that inference leaves unbound takes its default before the call fails, and an explicit argument overrides it (`Box<string>`). A default naming a later or its own parameter, a required parameter after an optional one, a default that breaks its constraint, and a count of type arguments outside the fewest and the most are errors. A class has no inference from constructor arguments, so `new Box("s")` with no destination type takes the default `int32` and then refuses the argument; write `new Box<string>("s")`. Not measured: a default on a method's own type parameter, a default read across modules, and the Raiser backend.
 **Declaration identity across module checks.** Re-reading a generic declaration must not turn
 it into a different type. This matters when a generic class method calls another module's
 generic method: `Shelf<Item>.put` can call `Map<string, Item>.set` without a spurious

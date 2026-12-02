@@ -2,7 +2,7 @@
 // Pattern: ~/projects/metascript/src/parser/parser.zig parseStatement()
 
 import { TokenKind, Token } from "../../lexer/token";
-import { Node, NodeKind, NodeFlag, ExportDeclData, FunctionDeclData, BlockStmtData, IfStmtData, BooleanLiteralData, ProgramData, createNode } from "../../ast/node";
+import { Node, NodeKind, NodeFlag, ExportDeclData, FunctionDeclData, BlockStmtData, IfStmtData, BooleanLiteralData, ProgramData, createNode, WhileStmtData, DoWhileStmtData, ForStmtData, ForOfStmtData, ForInStmtData } from "../../ast/node";
 import { ParserState, current, advance, peek, isAtEnd, consumeSemicolon, addError, synchronize, finishNode, finishOnce, finishAfter, finishToken, parenGroupThen, takeTrailingDecls, peekIndex, tokenAt, matchingParenIndex } from "../cursor";
 import { captureGenericTypeArgs } from "../generics";
 import { isGenericCallAhead } from "../typeAnnotation";
@@ -111,6 +111,8 @@ export function parseStatement(state: ParserState): NodeResult {
 		return Result.ok(node);
 	}
 
+	if (isIdentLike(token) && peek(state, 1).kind == TokenKind.Colon) return parseLabelledLoop(state);
+
 	const res = match (token.kind) {
 		TokenKind.Const | TokenKind.Let | TokenKind.Var => parseVariableDecl(state),
 		TokenKind.Static => parseStaticVariableDecl(state),
@@ -152,6 +154,43 @@ export function parseStatement(state: ParserState): NodeResult {
 	return Result.ok(res.value);
 }
 
+
+// `name: loop`. The label rides on the loop node, where every backend reads it.
+function parseLabelledLoop(state: ParserState): NodeResult {
+	const labelToken = current(state);
+	advance(state);
+	advance(state);
+	const loop = try parseStatement(state);
+	const kind = loop.kind;
+	if (kind == NodeKind.WhileStmt) {
+		const d = loop.data as WhileStmtData;
+		if (d.whileLabel != "") return Result.err(labelNesting(labelToken));
+		d.whileLabel = labelToken.value;
+	} else if (kind == NodeKind.DoWhileStmt) {
+		const d = loop.data as DoWhileStmtData;
+		if (d.dwLabel != "") return Result.err(labelNesting(labelToken));
+		d.dwLabel = labelToken.value;
+	} else if (kind == NodeKind.ForStmt) {
+		const d = loop.data as ForStmtData;
+		if (d.forLabel != "") return Result.err(labelNesting(labelToken));
+		d.forLabel = labelToken.value;
+	} else if (kind == NodeKind.ForOfStmt) {
+		const d = loop.data as ForOfStmtData;
+		if (d.forOfLabel != "") return Result.err(labelNesting(labelToken));
+		d.forOfLabel = labelToken.value;
+	} else if (kind == NodeKind.ForInStmt) {
+		const d = loop.data as ForInStmtData;
+		if (d.forInLabel != "") return Result.err(labelNesting(labelToken));
+		d.forInLabel = labelToken.value;
+	} else {
+		return Result.err(`label '${labelToken.value}' at line ${labelToken.line} must label a loop: a labelled block or other statement is not supported`);
+	}
+	return Result.ok(loop);
+}
+
+function labelNesting(labelToken: Token): string {
+	return `label '${labelToken.value}' at line ${labelToken.line} labels a statement that already has a label: a loop takes one label`;
+}
 
 // `unreachable;` and `unreachable("why")` are the statement; any other
 // continuation reads `unreachable` as a name.

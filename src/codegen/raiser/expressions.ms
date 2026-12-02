@@ -1850,6 +1850,10 @@ function compileBinaryExpr(s: RaiserCompState, node: Node): int32 {
 	const d = node.data as BinaryExprData;
 	const op = d.operator;
 	if (op == "instanceof") return compileInstanceOf(s, node, d);
+	if (op == ",") {
+		compileExpr(s, d.left);
+		return compileExpr(s, d.right);
+	}
 
 	// Assignment: x = expr  or  arr[i] = expr
 	if (op == "=") {
@@ -2897,7 +2901,7 @@ function compileCallExprBody(s: RaiserCompState, node: Node): int32 {
 			const closures = reserveClosureArgs(s, node, runtimeArgs, -1, declaredParams != null ? runtimeParams : null);
 			const dest = callBlock(s, node.nodeType, runtimeArgs, declaredParams != null ? runtimeParams : null, calleeSym != null ? placedInstanceOf(placedInstances(), calleeSym).symbolType : null);
 			for (let i = 0; i < runtimeArgs.length; i = i + 1) compileClosureArg(s, runtimeArgs[i], dest + 1 + i, closures.held[i]);
-			const dispatches = runtimeArgs.length > 0 && !d.callee.flags.has(NodeFlag.NoDispatch);
+			const dispatches = runtimeArgs.length > 0 && !d.callee.flags.has(NodeFlag.NoDispatch) && !d.callee.flags.has(NodeFlag.DirectMethod);
 			const dispatcher = dispatches ? chunkDispatcher(calleeSym) : -1;
 			const pastBase = dispatches && dispatcher < 0 ? emitOverrideCalls(s, node, dest, dispatchOverrides(s, calleeSym), runtimeArgs.length) : [];
 			emitInst(s, raiserABC(RaiserOpcode.Call, dest, dispatcher >= 0 ? dispatcher : funcIdx, runtimeArgs.length));
@@ -3982,8 +3986,12 @@ export function classTargetOperand(s: RaiserCompState, t: Type | null, key: stri
 	return addConst(s, raiserInt(classPackedKey(t, key)));
 }
 
+function literalObjectType(t: Type | null): Type | null {
+	return t != null && t.kind == TypeKind.Ref ? t.typeReturn : t;
+}
+
 function literalClass(t: Type | null): Symbol | null {
-	const bare = t != null && t.kind == TypeKind.Ref ? t.typeReturn : t;
+	const bare = literalObjectType(t);
 	if (runtimeClassSym(bare) == null) return null;
 	const sym = classSymOfType(bare);
 	return sym != null ? placedInstanceOf(placedInstances(), sym) : null;

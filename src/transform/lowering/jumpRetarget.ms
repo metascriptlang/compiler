@@ -55,15 +55,28 @@ function isSwitchWrapper(node: Node): boolean {
 	return node.kind == NodeKind.DoWhileStmt && (node.data as DoWhileStmtData).dwSwitchWrapper;
 }
 
+function continuesLabelled(node: Node, loopLabel: string): boolean {
+	return anyDescendant(
+		node,
+		(n: Node): Visit => {
+			if (n.kind == NodeKind.ContinueStmt) return (n.data as ContinueStmtData).continueLabel == loopLabel ? Visit.Hit : Visit.Descend;
+			return isRoutineOrTestNode(n) ? Visit.Skip : Visit.Descend;
+		});
+}
+
 function continuesLoop(node: Node, loopLabel: string): boolean {
 	return anyDescendant(
 		node,
 		(n: Node): Visit => {
 			if (n.kind == NodeKind.ContinueStmt) {
 				const label = (n.data as ContinueStmtData).continueLabel;
-				if (label == "" || label == loopLabel) return Visit.Hit;
+				return label == "" || label == loopLabel ? Visit.Hit : Visit.Descend;
 			}
-			return isRoutineOrTestNode(n) || (isLoopKind(n.kind) && !isSwitchWrapper(n)) ? Visit.Skip : Visit.Descend;
+			if (isRoutineOrTestNode(n)) return Visit.Skip;
+			if (isLoopKind(n.kind) && !isSwitchWrapper(n)) {
+				return loopLabel != "" && continuesLabelled(n, loopLabel) ? Visit.Hit : Visit.Skip;
+			}
+			return Visit.Descend;
 		});
 }
 
@@ -74,27 +87,28 @@ export function hasLoopContinue(stmts: Node[], loopLabel: string): boolean {
 	return false;
 }
 
-export function retargetLoopJumps(node: Node, jumps: LoopJumps, inSwitch: boolean): Node {
+export function retargetLoopJumps(node: Node, jumps: LoopJumps, inSwitch: boolean, nested: boolean = false): Node {
 	if (node == null) return node;
 	if (node.kind == NodeKind.ContinueStmt) {
 		const label = (node.data as ContinueStmtData).continueLabel;
-		if (label != "" && label != jumps.loopLabel) return node;
+		if (label == "" ? nested : label != jumps.loopLabel) return node;
 		const leave = makeBreak(node.location);
 		(leave.data as BreakStmtData).breakLabel = jumps.bodyLabel;
 		return leave;
 	}
 	if (node.kind == NodeKind.BreakStmt) {
 		const bd = node.data as BreakStmtData;
-		if (bd.breakLabel == "" && !inSwitch) {
+		if (bd.breakLabel == "" && !inSwitch && !nested) {
 			bd.breakLabel = jumps.loopLabel;
 			jumps.loopBroken = true;
 		}
 		return node;
 	}
 	const wrapper = isSwitchWrapper(node);
-	if (isRoutineOrTestNode(node) || (isLoopKind(node.kind) && !wrapper)) return node;
+	if (isRoutineOrTestNode(node)) return node;
+	const childNested = nested || (isLoopKind(node.kind) && !wrapper);
 	const childInSwitch = inSwitch || wrapper || node.kind == NodeKind.SwitchStmt;
-	mapChildren(node, (child: Node): Node => retargetLoopJumps(child, jumps, childInSwitch));
+	mapChildren(node, (child: Node): Node => retargetLoopJumps(child, jumps, childInSwitch, childNested));
 	return node;
 }
 

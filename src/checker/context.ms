@@ -1,7 +1,7 @@
 import { platform } from "std/process";
 import { DispatchRegistry, DispatchRecords, DispatchReadSink, DispMethodEntry, createDispatchRegistry } from "./dispatchRegistry";
 export { DispatchRegistry, DispatchRecords, DispatchReadSink, DispMethodEntry, createDispatchRegistry } from "./dispatchRegistry";
-import { sameDeclaredSym, isNumeric, peelThrough, PEEL_ALIAS, TargetInfo, hostTargetInfo, unknownRefusal, UnknownRefusal, noneType, inferredType, isUnresolvedType, hasGenericParams, unifyType, createUnifyBindings, typeNameOf, typeDisplayName, createFunction, getMinArity, setMinArity, withoutReadonlyView, createReadonlyView, classParentOf, declaredBasesOf, classDeclaredParentOf, distinctWidenBody, isArrayShaped } from "./types";
+import { sameDeclaredSym, isNumeric, peelThrough, PEEL_ALIAS, TargetInfo, hostTargetInfo, unknownRefusal, UnknownRefusal, noneType, inferredType, isUnresolvedType, hasGenericParams, unifyType, createUnifyBindings, typeNameOf, typeDisplayName, createFunction, getMinArity, setMinArity, withoutReadonlyView, createReadonlyView, classParentOf, declaredBasesOf, classDeclaredParentOf, distinctWidenBody, isArrayShaped, sameGenericBase } from "./types";
 import { isUnnamedShape, isAssignable, sameType, isReinterpretUnsafe, scoreCandidatePriority, cmpCandidates, isNoMatch, emptyCandidateScore, typeRelation, TypeRelation } from "./compat";
 import { isMetaBuiltin, Scope, SymbolTable, ScopeKind, SymbolFlag, createSymbolTable, hasFlag, isTypeSymbol, setFlag, lookupSymbol, lookupStd, markUsed, makeSymbol, RoutineFlag, routineFlagSet, refuseRoutineFlagDecodeWhileSealed, decodeRoutineFlags } from "./symbol";
 import { IdentCache } from "./idents";
@@ -697,6 +697,39 @@ export function stripReceiverParam(fnType: Type): Type {
 // Standard reference pattern: compare nominal types by identity using isAssignable,
 // not a name comparison.
 
+function isHeapArray(t: Type): boolean {
+	const s = withoutReadonlyView(t);
+	return s.kind == TypeKind.Ref && s.typeReturn != null && s.typeReturn.kind == TypeKind.Array;
+}
+
+// A value `Vec<T>` has no RC header, so a body that keeps a `T[]` receiver (a field, a generator
+// env, a return) would incref outside any object. Only a native routine, which borrows the array
+// for the call, takes a Vec as `this arr: T[]`.
+export function vecMeetsRetainingReceiver(ext: ExtensionMethod, receiverType: Type, objType: Type): boolean {
+	if (!isHeapArray(receiverType)) return false;
+	let obj = withoutReadonlyView(objType);
+	if ((obj.kind == TypeKind.Var || obj.kind == TypeKind.Ptr) && obj.typeReturn != null) obj = obj.typeReturn;
+	if (obj.kind != TypeKind.Array) return false;
+	if (ext.sym == null || ext.sym.declNode == null || ext.sym.declNode.kind != NodeKind.FunctionDecl) return true;
+	return (ext.sym.declNode.data as FunctionDeclData).fnFlags.indexOf("extern", 0) < 0;
+}
+
+// The extension a Vec call would have reached before `vecMeetsRetainingReceiver` refused it, for the message.
+export function findVecRefusedExt(exts: ExtensionMethod[], objType: Type): ExtensionMethod | null {
+	for (const ext of exts) {
+		if (ext.isStatic) continue;
+		const fnType = getExtFnType(ext);
+		if (fnType.kind != TypeKind.Function || fnType.typeChildren.length == 0) continue;
+		if (vecMeetsRetainingReceiver(ext, fnType.typeChildren[0], objType)) return ext;
+	}
+	return null;
+}
+
+export function vecRefusalMessage(ext: ExtensionMethod, property: string, objType: Type): string {
+	const recv = typeDisplayName(withoutReadonlyView(getExtFnType(ext).typeChildren[0]));
+	return `'${property}' takes a heap array receiver (${recv}) its body may keep, so it cannot take the value ${typeDisplayName(objType)}: declare the receiver 'this arr: Vec<T>' to read, 'this arr: Span<T>' to write elements, or 'this ref arr: Vec<T>' to resize, or pass the array as ${recv}`;
+}
+
 export function isReceiverMatch(ext: ExtensionMethod, objType: Type | null): boolean {
 	if (ext.isStatic) return false;
 	if (objType == null) return false;
@@ -716,6 +749,7 @@ export function isReceiverMatch(ext: ExtensionMethod, objType: Type | null): boo
 	// Array methods are Ref-agnostic: T[] (Ref<Array>) and Vec<T> (value Array) share
 	// one element-typed method set. Unwrap the Ref<Array> envelope on both sides so
 	// matching compares element types; codegen dispatches &value vs ptr on the receiver.
+	if (vecMeetsRetainingReceiver(ext, receiverType, objType)) return false;
 	let recvT = receiverType;
 	if (recvT.kind == TypeKind.Ref && recvT.typeReturn != null && recvT.typeReturn.kind == TypeKind.Array) recvT = recvT.typeReturn;
 	let objT = objType;
@@ -728,7 +762,7 @@ export function isReceiverMatch(ext: ExtensionMethod, objType: Type | null): boo
 	if (hasGenericParams(recvT)) {
 		const eb = createUnifyBindings();
 		unifyType(recvT, objT, eb);
-		if (eb.names.length > 0) return true;
+		if (eb.names.length > 0) return recvNominal != null || !derivesThroughSpelledBase(recvT, objT);
 		// Unification failed (e.g., Array<T> class vs uint8[] array — different type kinds).
 		// Fall through to name-based matching below.
 	}
@@ -754,6 +788,13 @@ export function isReceiverMatch(ext: ExtensionMethod, objType: Type | null): boo
 	const recvObj = addressed(recvT);
 	if (recvObj.kind == TypeKind.Union && recvObj.typeName != "") return sameType(recvObj, addressed(objT));
 	return typeRelation(addressed(withoutReadonlyView(recvT)), addressed(withoutReadonlyView(objT))) != TypeRelation.None;
+}
+
+// A formal spelled as a built-in generic base (it has no symbol, so the nominal check cannot refuse it) fits a
+// receiver that merely extends it at the level of that base, so a nearer extension on a derived type wins.
+function derivesThroughSpelledBase(recvT: Type, objT: Type): boolean {
+	const recv = addressed(recvT);
+	return recv.kind == TypeKind.GenericInstance && !sameGenericBase(recv, addressed(objT)) && declaredBasesOf(objT).length > 0;
 }
 
 function instanceArgs(t: Type): readonly Unowned<Type>[] | null {
@@ -1731,6 +1772,8 @@ export class CheckerContext {
 	typeTestDepth: int32;
 	inLoop: boolean;           // break/continue validation
 	inSwitch: boolean;         // break-inside-switch validation (TS: break may target a switch)
+	jumpLabels: string[];      // labels of the enclosing loops, innermost last
+	jumpOwners: (Symbol | null)[];    // the function each jumpLabels entry was written in
 	computedGotoMarks: Node[]; // @computedGoto statements of the loops being checked
 	decoratorsPending: boolean;
 	inTestBlock: boolean;      // assert validation — only allowed inside test blocks
@@ -1847,6 +1890,8 @@ export function createContext(dispatchRegistry: DispatchRegistry = createDispatc
 		typeTestDepth: 0,
 		inLoop: false,
 		inSwitch: false,
+		jumpLabels: [],
+		jumpOwners: [],
 		computedGotoMarks: [],
 		decoratorsPending: false,
 		inTestBlock: false,
@@ -2100,6 +2145,11 @@ export function replicaOriginOf(decl: Node): Symbol | null {
 }
 
 export function addError(ctx: CheckerContext, msg: string, line: int32, col: int32): void {
+	if (ctx.instantiatingCtx == null) {
+		for (const e of ctx.errors) {
+			if (e.line == line && e.column == col && e.severity == Severity.Error && e.message == msg) return;
+		}
+	}
 	ctx.errors.push({ message: msg, line, column: col, endLine: 0, endColumn: 0, fatal: false, severity: Severity.Error, tags: 0 });
 }
 

@@ -127,6 +127,7 @@ function lowerIteratorForOf(d: ForOfStmtData, ctx: TransformContext, loc: Source
 	for (const s of extractBodyStmts(d.forOfBody)) { bodyStmts.push(s); }
 
 	const loop = makeWhile(makeBool(true, loc), makeBlock(bodyStmts, loc), loc);
+	(loop.data as WhileStmtData).whileLabel = d.forOfLabel;
 	const liveDecl = makeVarDecl(liveSym.name, makeBool(false, loc), DeclKind.Let, loc);
 	liveDecl.resolvedSym = liveSym;
 	stmts.push(liveDecl);
@@ -273,9 +274,9 @@ function lowerArrayForOf(d: ForOfStmtData, ctx: TransformContext, loc: SourceLoc
 	whileStmts.push(incStmt);
 
 	let bodyStmts = extractBodyStmts(d.forOfBody);
-	let whileLabel = "";
+	let whileLabel = d.forOfLabel;
 	if (lengthCanChange) {
-		const tail = appendLoopTail(bodyStmts, lengthCheck(iterExpr, lenSym, isString, loc), ctx, loc);
+		const tail = appendLoopTail(bodyStmts, lengthCheck(iterExpr, lenSym, isString, loc), ctx, loc, d.forOfLabel);
 		bodyStmts = tail.tailStmts;
 		whileLabel = tail.tailLabel;
 	}

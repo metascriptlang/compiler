@@ -90,6 +90,22 @@ test "string & string produces 2 errors" {
 	assert strictErrorCount(src) == 2;
 }
 
+test "string & string reports each operand at its own column" {
+	const ctx = checkSource("const a = \"hi\";\nconst b = \"lo\";\nconst c = a & b;");
+	assert ctx != null;
+	const cols: int32[] = [];
+	for (const e of ctx.errors) if (e.severity == Severity.Error && e.message.indexOf("requires integer type") >= 0) cols.push(e.column);
+	assert cols.length == 2 && cols[0] != cols[1];
+}
+
+test "a compound bitwise assignment on two strings reports each operand at its own column" {
+	const ctx = checkSource("let a = \"hi\";\nconst b = \"lo\";\na &= b;");
+	assert ctx != null;
+	const cols: int32[] = [];
+	for (const e of ctx.errors) if (e.severity == Severity.Error && e.message.indexOf("requires integer type") >= 0) cols.push(e.column);
+	assert cols.length == 2 && cols[0] != cols[1];
+}
+
 test "int32 & int64 produces 1 error (size mismatch)" {
 	const src = "const a: int32 = 1 as int32;\nconst b: int64 = 2 as int64;\nconst c = a & b;";
 	const ctx = checkSource(src);

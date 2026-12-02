@@ -733,7 +733,7 @@ test "hash sees parser flags and ignores checker flags" {
 	if (!r.ok) throw new Error("parse failed");
 	const fn = (r.value.data as ProgramData).programStmts[0];
 	const before = nodeText(r.value);
-	fn.flags = fn.flags.incl(NodeFlag.Sem).incl(NodeFlag.LastRead).incl(NodeFlag.OptionalChainEnd);
+	fn.flags = fn.flags.incl(NodeFlag.Sem).incl(NodeFlag.FirstWrite).incl(NodeFlag.OptionalChainEnd);
 	assert nodeText(r.value) == before;
 	fn.flags = fn.flags.incl(NodeFlag.ExternC);
 	assert nodeText(r.value) != before;

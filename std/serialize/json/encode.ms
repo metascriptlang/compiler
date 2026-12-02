@@ -8,7 +8,7 @@
 // for non-atomic field types — the outer macro's return AST contains an inner
 // macro call which walkExpand re-expands at the appropriate recursion depth.
 //
-import { Node, NodeKind, IdentifierData, TypeGenericData, TypeUnionData, declaredCallType, getType } from "std/meta";
+import { Node, NodeKind, IdentifierData, TypeGenericData, TypeUnionData, declaredCallType, getType, TypeKind, typeKind } from "std/meta";
 import {
 	detectUnionDisc,
 	namesStruct,
@@ -94,6 +94,46 @@ export macro jsonValueOf(arg: Node): Node {
 		}
 	}
 	let tt = implementationOf(t);
+
+	// Tuple — a JSON array of its elements, each re-expanded by type like a struct field.
+	if (tt.kind == NodeKind.TypeGeneric && typeKind(tt) == TypeKind.Tuple) {
+		const elementTypes: Node[] = tt.typExprArgs;
+		const items: Node[] = [];
+		for (let i = 0; i < elementTypes.length; i = i + 1) {
+			items.push({
+				kind: NodeKind.CallExpr,
+				line: t.line,
+				column: t.column,
+				callee: { kind: NodeKind.Identifier, line: t.line, column: t.column, name: "jsonValueOf" },
+				arguments: [{
+					kind: NodeKind.ArrayAccess,
+					line: t.line,
+					column: t.column,
+					array: t,
+					index: { kind: NodeKind.NumberLiteral, line: t.line, column: t.column, value: i as int64, isFloat: false, intVal: i as int64, outOfRangeText: "", isBitPattern: false },
+					nodeType: elementTypes[i],
+				}],
+			});
+		}
+		let slots: Node = { kind: NodeKind.ArrayLiteral, line: t.line, column: t.column, elements: items };
+		if (elementTypes.length > 0 && elementTypes[elementTypes.length - 1].kind == NodeKind.TypeUnion) {
+			slots = {
+				kind: NodeKind.CallExpr, line: t.line, column: t.column,
+				callee: { kind: NodeKind.MemberExpr, line: t.line, column: t.column, object: slots, property: "slice", isOptional: false },
+				arguments: [
+					{ kind: NodeKind.NumberLiteral, line: t.line, column: t.column, value: 0, isFloat: false, intVal: 0, outOfRangeText: "", isBitPattern: false },
+					{ kind: NodeKind.MemberExpr, line: t.line, column: t.column, object: t, property: "length", isOptional: false },
+				],
+			};
+		}
+		return {
+			kind: NodeKind.CallExpr,
+			line: t.line,
+			column: t.column,
+			callee: { kind: NodeKind.Identifier, line: t.line, column: t.column, name: "jsonArray" },
+			arguments: [slots],
+		};
+	}
 	const isDistinct = distinctBase(tt) != null;
 	while (tt.kind == NodeKind.TypeGeneric) tt = unwrapType(tt);
 

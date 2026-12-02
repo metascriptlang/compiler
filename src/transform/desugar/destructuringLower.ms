@@ -1,7 +1,7 @@
 // Destructuring Lowering — transforms DestructuringDecl → temp var + field access
 
 import {
-	Node, NodeKind, DeclKind, SourceLocation, Type, TypeKind, createNode,
+	Node, NodeKind, NodeFlag, DeclKind, SourceLocation, Type, TypeKind, createNode,
 	DestructuringDeclData, ArrayPatternData, ObjectPatternData, ObjectPatternPropData, IdentifierData, SpreadExprData, VariableDeclData,
 	ArrayLiteralData, ObjectLiteralData, ExprStmtData, BinaryExprData,
 } from "../../ast/node";
@@ -294,6 +294,65 @@ function expandPatternAssign(stmt: Node, ctx: TransformContext): Node[] {
 	return items;
 }
 
+// Simple RHS (identifier/member/access) → skip temp
+function destructuringBase(d: DestructuringDeclData, loc: SourceLocation, ctx: TransformContext, result: Node[]): Node {
+	const initKind = d.destrInit.kind;
+	if ((initKind == NodeKind.Identifier || initKind == NodeKind.MemberExpr || initKind == NodeKind.ArrayAccess) && cloneIfPure(d.destrInit) != null) return d.destrInit;
+	const sym = freshTempSym(ctx, "destr", d.destrInit.nodeType != null ? d.destrInit.nodeType : noneType());
+	const tempDecl = makeVarDecl(sym.name, d.destrInit, DeclKind.Const, loc);
+	tempDecl.resolvedSym = sym;
+	// Propagate type so nativeLower can rewrite tuple access (t[0] → t._0)
+	if (d.destrInit.nodeType != null) {
+		tempDecl.nodeType = d.destrInit.nodeType;
+	}
+	result.push(tempDecl);
+	return makeIdentResolved(sym, loc);
+}
+
+// A pattern key that names a method binds the method value; it runs ahead of
+// lowerImplicitConv, which turns the conversion into a closure pair.
+export function lowerMethodDestructuring(program: Node, ctx: TransformContext): Node {
+	walkExpandBlocks(program, expandMethodDestructuring, ctx);
+	return program;
+}
+
+function expandMethodDestructuring(stmt: Node, ctx: TransformContext): Node[] {
+	if (stmt.kind != NodeKind.DestructuringDecl) return [stmt];
+	const d = stmt.data as DestructuringDeclData;
+	if (d.destrPattern.kind != NodeKind.ObjectPattern) return [stmt];
+	const pattern = d.destrPattern.data as ObjectPatternData;
+	const methods: Node[] = [];
+	const rest: Node[] = [];
+	for (const prop of pattern.patternProps) {
+		if (prop.kind == NodeKind.ObjectPatternProp && prop.resolvedSym != null) methods.push(prop);
+		else rest.push(prop);
+	}
+	if (methods.length == 0) return [stmt];
+	const loc = stmt.location;
+	const result: Node[] = [];
+	const base = destructuringBase(d, loc, ctx, result);
+	const declKind = boolToDeclKind(d.destrIsConst);
+	for (const prop of methods) {
+		const p = prop.data as ObjectPatternPropData;
+		if (p.propAlias.kind != NodeKind.Identifier) throw new Error("internal: destructured method '" + p.propKey + "' has no identifier binding");
+		const read = makeMember(base, p.propKey, loc);
+		read.resolvedSym = prop.resolvedSym;
+		read.nodeType = prop.resolvedSym!.symbolType;
+		const conv = createNode(NodeKind.HiddenStdConv, { convExpr: read, convType: prop.nodeType! }, syntheticToken(loc));
+		conv.nodeType = prop.nodeType;
+		conv.flags = conv.flags.incl(NodeFlag.Sem);
+		const decl = makeVarDecl((p.propAlias.data as IdentifierData).name, conv, declKind, loc);
+		decl.resolvedSym = p.propAlias.resolvedSym;
+		result.push(decl);
+	}
+	if (rest.length > 0) {
+		pattern.patternProps = rest;
+		d.destrInit = base;
+		result.push(stmt);
+	}
+	return result;
+}
+
 function expandDestructuring(stmt: Node, ctx: TransformContext): Node[] {
 	if (stmt.kind == NodeKind.ExprStmt) return expandPatternAssign(stmt, ctx);
 	if (stmt.kind != NodeKind.DestructuringDecl) return [stmt];
@@ -301,22 +360,7 @@ function expandDestructuring(stmt: Node, ctx: TransformContext): Node[] {
 	const loc = stmt.location;
 	const result: Node[] = [];
 
-	// Simple RHS (identifier/member/access) → skip temp
-	let baseExpr: Node | null = null;
-	const initKind = d.destrInit.kind;
-	if ((initKind == NodeKind.Identifier || initKind == NodeKind.MemberExpr || initKind == NodeKind.ArrayAccess) && cloneIfPure(d.destrInit) != null) {
-		baseExpr = d.destrInit;
-	} else {
-		const sym = freshTempSym(ctx, "destr", d.destrInit.nodeType != null ? d.destrInit.nodeType : noneType());
-		const tempDecl = makeVarDecl(sym.name, d.destrInit, DeclKind.Const, loc);
-		tempDecl.resolvedSym = sym;
-		// Propagate type so nativeLower can rewrite tuple access (t[0] → t._0)
-		if (d.destrInit.nodeType != null) {
-			tempDecl.nodeType = d.destrInit.nodeType;
-		}
-		result.push(tempDecl);
-		baseExpr = makeIdentResolved(sym, loc);
-	}
+	const baseExpr = destructuringBase(d, loc, ctx, result);
 
 	const dk = boolToDeclKind(d.destrIsConst);
 	if (d.destrPattern.kind == NodeKind.ArrayPattern) {

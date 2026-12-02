@@ -22,7 +22,7 @@ import {
 } from "../ast/node";
 import { CheckerContext, addError, extractGenericNames } from "./context";
 import { RoutineFlag, routineFlagSet } from "./symbol";
-import { inferredType, errorType, voidType, typeDisplayName, hasGenericParams, isUnknownType, isUnresolvedType, boundSlot, bindParam } from "./types";
+import { inferredType, errorType, voidType, typeDisplayName, hasGenericParams, isUnknownType, isUnresolvedType, boundSlot, bindParam, declaredTypeParams } from "./types";
 import { isAssignable, unmetConstraint, foldTypeParamCandidates } from "./compat";
 import { bindFromExplicitTypeArgs, checkExplicitTypeArgArity } from "./resolvePass";
 import { cloneNodeForCheck, cloneNodeKeepSem } from "../monomorphize/clone";
@@ -206,7 +206,7 @@ function templateArgsFit(ctx: CheckerContext, sym: Symbol, fd: FunctionDeclData,
 		return true;
 	}
 	const genNames = extractGenericNames(fd.fnFlags);
-	if (!checkExplicitTypeArgArity(ctx, callNode, genNames, sym.name)) return false;
+	if (!checkExplicitTypeArgArity(ctx, callNode, genNames, sym.name, declaredTypeParams(sym, genNames.length))) return false;
 	const own = sym.typeParams.length == genNames.length ? sym.typeParams : [];
 	const bound = bindFromExplicitTypeArgs(callNode, own, ctx);
 	const boundFrom: int32[] = bound.params.map((_p: Type): int32 => -1);

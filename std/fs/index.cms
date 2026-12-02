@@ -503,7 +503,7 @@ when (windows) {
 		return file;
 	}
 	function writeFileErrno(path: string, content: Readonly<Span<uint8>>, mode: string): int32 {
-		const file = cFopen(path as cstring, mode as cstring);
+		const file = cFopen(path as cstring, (mode + "e") as cstring);
 		if (file == null) return errno;
 		return writeAndClose(file, content);
 	}

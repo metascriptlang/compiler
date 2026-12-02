@@ -7,6 +7,7 @@
 
 import { Node, NodeKind, SourceLocation, ForStmtData, BlockStmtData, WhileStmtData, DoWhileStmtData, VariableDeclData, IdentifierData, BreakStmtData, ContinueStmtData, DeclKind, Symbol, createNode } from "../../ast/node";
 import { forEachChild, anyChild, anyDescendant, Visit } from "../../ast/visitor";
+import { isRoutineOrTestNode } from "../../ast/shape";
 import { TransformContext, freshOwnedSym } from "../context";
 import { walkNode, isFuncBoundary } from "../walker";
 import { makeBool, makeBlock, makeWhile, makeExprStmt, makeBreak, makeSwitchWrapper, extractBodyStmts, makeVarDecl, makeIdentResolved, makeAssign, makeIf, makeUnary, syntheticToken } from "../util";
@@ -43,10 +44,10 @@ export function lowerForStmt(node: Node, ctx: TransformContext): Node {
 	}
 
 	let bodyStmts: Node[] = extractBodyStmts(d.forBody);
-	let whileLabel = "";
+	let whileLabel = d.forLabel;
 	if (d.forUpdate != null) {
 		const updateStmt = makeExprStmt(d.forUpdate, loc);
-		const tail = appendLoopTail(bodyStmts, updateStmt, ctx, loc);
+		const tail = appendLoopTail(bodyStmts, updateStmt, ctx, loc, d.forLabel);
 		bodyStmts = tail.tailStmts;
 		whileLabel = tail.tailLabel;
 	}
@@ -65,12 +66,12 @@ export interface LoopTail {
 	tailLabel: string;
 }
 
-export function appendLoopTail(bodyStmts: Node[], tail: Node, ctx: TransformContext, loc: SourceLocation): LoopTail {
+export function appendLoopTail(bodyStmts: Node[], tail: Node, ctx: TransformContext, loc: SourceLocation, userLabel: string = ""): LoopTail {
 	let stmts = bodyStmts;
-	let label = "";
-	if (hasLoopContinue(stmts, "")) {
+	let label = userLabel;
+	if (hasLoopContinue(stmts, userLabel)) {
 		ctx.tempCounter += 1;
-		const jumps: LoopJumps = { bodyLabel: `__cont${ctx.tempCounter}`, loopLabel: `__lp${ctx.tempCounter}`, loopBroken: false };
+		const jumps: LoopJumps = { bodyLabel: `__cont${ctx.tempCounter}`, loopLabel: userLabel != "" ? userLabel : `__lp${ctx.tempCounter}`, loopBroken: false };
 		let i = 0;
 		while (i < stmts.length) {
 			stmts[i] = retargetLoopJumps(stmts[i], jumps, false);
@@ -158,17 +159,32 @@ function assignOf(sym: Symbol, value: Node, loc: SourceLocation): Node {
 	return makeExprStmt(makeAssign(makeIdentResolved(sym, loc), value, loc), loc);
 }
 
-function iterationBody(body: Node, ctx: TransformContext, loc: SourceLocation): { stmts: Node[], label: string } {
+function iterationBody(body: Node, ctx: TransformContext, loc: SourceLocation, userLabel: string): { stmts: Node[], label: string } {
 	const stmts = extractBodyStmts(body);
-	if (!hasOwnContinue(body)) return { stmts, label: "" };
+	const jumpsToLoop = userLabel != "" && hasLoopContinue(stmts, userLabel);
+	if (!hasOwnContinue(body) && !jumpsToLoop) return { stmts, label: userLabel };
 	ctx.tempCounter += 1;
-	const label = `__lp${ctx.tempCounter}`;
+	const label = userLabel != "" ? userLabel : `__lp${ctx.tempCounter}`;
 	let labelled = false;
 	for (const s of stmts) {
 		if (labelOwnBreaks(s, label)) labelled = true;
 	}
-	const wrapper = createNode(NodeKind.DoWhileStmt, { doBody: makeBlock(stmts, loc), doCondition: makeBool(false, loc), dwLabel: "", dwSwitchWrapper: false }, syntheticToken(loc));
-	return { stmts: [wrapper], label: labelled ? label : "" };
+	const wrapperLabel = jumpsToLoop ? `__cont${ctx.tempCounter}` : "";
+	const wrapper = createNode(NodeKind.DoWhileStmt, { doBody: makeBlock(stmts, loc), doCondition: makeBool(false, loc), dwLabel: wrapperLabel, dwSwitchWrapper: false }, syntheticToken(loc));
+	if (jumpsToLoop) {
+		for (const s of stmts) retargetLabelledContinues(s, userLabel, wrapperLabel);
+	}
+	return { stmts: [wrapper], label: userLabel != "" || labelled ? label : "" };
+}
+
+function retargetLabelledContinues(node: Node, from: string, to: string): void {
+	if (node.kind == NodeKind.ContinueStmt) {
+		const cd = node.data as ContinueStmtData;
+		if (cd.continueLabel == from) cd.continueLabel = to;
+		return;
+	}
+	if (isRoutineOrTestNode(node)) return;
+	forEachChild(node, (child: Node): void => { retargetLabelledContinues(child, from, to); });
 }
 
 function lowerPerIteration(d: ForStmtData, sym: Symbol, ctx: TransformContext, loc: SourceLocation): Node {
@@ -202,7 +218,7 @@ function lowerPerIteration(d: ForStmtData, sym: Symbol, ctx: TransformContext, l
 		}
 		cond = makeBool(true, loc);
 	}
-	const body = iterationBody(d.forBody, ctx, loc);
+	const body = iterationBody(d.forBody, ctx, loc, d.forLabel);
 	for (const s of body.stmts) loopStmts.push(s);
 	loopStmts.push(assignOf(carrier, makeIdentResolved(iter, loc), loc));
 	if (!inHeader && d.forUpdate != null) loopStmts.push(makeExprStmt(d.forUpdate, loc));

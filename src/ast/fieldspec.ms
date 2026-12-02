@@ -147,16 +147,16 @@ function rebuildDestructuringDecl(n: Node, X: FieldXform): NodeData { const d = 
 function rebuildVariableDecl(n: Node, X: FieldXform): NodeData { const d = n.data as VariableDeclData; return { declName: X.str(d.declName), declType: X.str(d.declType), initializer: X.node(d.initializer) as Node, declKind: X.integer(d.declKind as int32 as int64) as int32 as DeclKind, nameLocation: X.loc(d.nameLocation) as SourceLocation } as NodeData; }
 function rebuildIfStmt(n: Node, X: FieldXform): NodeData { const d = n.data as IfStmtData; return { condition: X.node(d.condition) as Node, consequent: X.node(d.consequent) as Node, alternate: X.node(d.alternate) as Node } as NodeData; }
 function rebuildWhileStmt(n: Node, X: FieldXform): NodeData { const d = n.data as WhileStmtData; return { whileCondition: X.node(d.whileCondition) as Node, whileBody: X.node(d.whileBody) as Node, whileLabel: X.str(d.whileLabel) } as NodeData; }
-function rebuildForStmt(n: Node, X: FieldXform): NodeData { const d = n.data as ForStmtData; return { forInit: X.node(d.forInit) as Node, forCondition: X.node(d.forCondition) as Node, forUpdate: X.node(d.forUpdate) as Node, forBody: X.node(d.forBody) as Node } as NodeData; }
-function rebuildForOfStmt(n: Node, X: FieldXform): NodeData { const d = n.data as ForOfStmtData; return { forOfBinding: X.str(d.forOfBinding), forOfIsConst: X.bool(d.forOfIsConst), forOfIterable: X.node(d.forOfIterable) as Node, forOfBody: X.node(d.forOfBody) as Node, forOfPattern: X.node(d.forOfPattern) as Node, bindingLocation: X.loc(d.bindingLocation) as SourceLocation } as NodeData; }
-function rebuildForInStmt(n: Node, X: FieldXform): NodeData { const d = n.data as ForInStmtData; return { forInBinding: X.str(d.forInBinding), forInIsConst: X.bool(d.forInIsConst), forInObject: X.node(d.forInObject) as Node, forInBody: X.node(d.forInBody) as Node } as NodeData; }
+function rebuildForStmt(n: Node, X: FieldXform): NodeData { const d = n.data as ForStmtData; return { forInit: X.node(d.forInit) as Node, forCondition: X.node(d.forCondition) as Node, forUpdate: X.node(d.forUpdate) as Node, forBody: X.node(d.forBody) as Node, forLabel: X.str(d.forLabel) } as NodeData; }
+function rebuildForOfStmt(n: Node, X: FieldXform): NodeData { const d = n.data as ForOfStmtData; return { forOfBinding: X.str(d.forOfBinding), forOfIsConst: X.bool(d.forOfIsConst), forOfIterable: X.node(d.forOfIterable) as Node, forOfBody: X.node(d.forOfBody) as Node, forOfPattern: X.node(d.forOfPattern) as Node, bindingLocation: X.loc(d.bindingLocation) as SourceLocation, forOfLabel: X.str(d.forOfLabel) } as NodeData; }
+function rebuildForInStmt(n: Node, X: FieldXform): NodeData { const d = n.data as ForInStmtData; return { forInBinding: X.str(d.forInBinding), forInIsConst: X.bool(d.forInIsConst), forInObject: X.node(d.forInObject) as Node, forInBody: X.node(d.forInBody) as Node, forInLabel: X.str(d.forInLabel) } as NodeData; }
 function rebuildBlockStmt(n: Node, X: FieldXform): NodeData { const d = n.data as BlockStmtData; return { statements: X.nodes(d.statements) as Node[] } as NodeData; }
 function rebuildExprStmt(n: Node, X: FieldXform): NodeData { const d = n.data as ExprStmtData; return { expr: X.node(d.expr) as Node } as NodeData; }
 function rebuildReturnStmt(n: Node, X: FieldXform): NodeData { const d = n.data as ReturnStmtData; return { argument: X.node(d.argument) } as NodeData; }
 function rebuildBreakStmt(n: Node, X: FieldXform): NodeData { const d = n.data as BreakStmtData; return { breakLabel: X.str(d.breakLabel) } as NodeData; }
 function rebuildContinueStmt(n: Node, X: FieldXform): NodeData { const d = n.data as ContinueStmtData; return { continueLabel: X.str(d.continueLabel) } as NodeData; }
 function rebuildFunctionDecl(n: Node, X: FieldXform): NodeData { const d = n.data as FunctionDeclData; return { fnName: X.str(d.fnName), params: X.strArr(d.params), fnParamTypes: X.strArr(d.fnParamTypes), fnBody: X.node(d.fnBody) as Node, fnFlags: X.str(d.fnFlags), fnReturnType: X.str(d.fnReturnType), fnDefaults: X.nodes(d.fnDefaults) as Node[], nativeName: X.str(d.nativeName), nameLocation: X.loc(d.nameLocation) as SourceLocation } as NodeData; }
-function rebuildDoWhileStmt(n: Node, X: FieldXform): NodeData { const d = n.data as DoWhileStmtData; return { doBody: X.node(d.doBody) as Node, doCondition: X.node(d.doCondition) as Node } as NodeData; }
+function rebuildDoWhileStmt(n: Node, X: FieldXform): NodeData { const d = n.data as DoWhileStmtData; return { doBody: X.node(d.doBody) as Node, doCondition: X.node(d.doCondition) as Node, dwLabel: X.str(d.dwLabel) } as NodeData; }
 function rebuildSwitchStmt(n: Node, X: FieldXform): NodeData { const d = n.data as SwitchStmtData; return { switchDisc: X.node(d.switchDisc) as Node, switchCases: X.nodes(d.switchCases) as Node[] } as NodeData; }
 function rebuildSwitchCase(n: Node, X: FieldXform): NodeData { const d = n.data as SwitchCaseData; return { caseTests: X.nodes(d.caseTests) as Node[], caseStmts: X.nodes(d.caseStmts) as Node[], isDefault: X.bool(d.isDefault) } as NodeData; }
 function rebuildUnreachableStmt(n: Node, X: FieldXform): NodeData { const d = n.data as UnreachableStmtData; return { unreachableMsg: X.str(d.unreachableMsg) } as NodeData; }
@@ -336,16 +336,16 @@ export function nodeFields(n: Node, V: FieldSink): void {
 	if (kind == NodeKind.VariableDecl) { const d = n.data as VariableDeclData; V.str("declName", d.declName); V.str("declType", d.declType); V.node("initializer", d.initializer); V.integer("declKind", d.declKind as int32 as int64); V.loc("nameLocation", d.nameLocation); return; }
 	if (kind == NodeKind.IfStmt) { const d = n.data as IfStmtData; V.node("condition", d.condition); V.node("consequent", d.consequent); V.node("alternate", d.alternate); return; }
 	if (kind == NodeKind.WhileStmt) { const d = n.data as WhileStmtData; V.node("whileCondition", d.whileCondition); V.node("whileBody", d.whileBody); V.str("whileLabel", d.whileLabel); return; }
-	if (kind == NodeKind.ForStmt) { const d = n.data as ForStmtData; V.node("forInit", d.forInit); V.node("forCondition", d.forCondition); V.node("forUpdate", d.forUpdate); V.node("forBody", d.forBody); return; }
-	if (kind == NodeKind.ForOfStmt) { const d = n.data as ForOfStmtData; V.str("forOfBinding", d.forOfBinding); V.bool("forOfIsConst", d.forOfIsConst); V.node("forOfIterable", d.forOfIterable); V.node("forOfBody", d.forOfBody); V.node("forOfPattern", d.forOfPattern); V.loc("bindingLocation", d.bindingLocation); return; }
-	if (kind == NodeKind.ForInStmt) { const d = n.data as ForInStmtData; V.str("forInBinding", d.forInBinding); V.bool("forInIsConst", d.forInIsConst); V.node("forInObject", d.forInObject); V.node("forInBody", d.forInBody); return; }
+	if (kind == NodeKind.ForStmt) { const d = n.data as ForStmtData; V.node("forInit", d.forInit); V.node("forCondition", d.forCondition); V.node("forUpdate", d.forUpdate); V.node("forBody", d.forBody); V.str("forLabel", d.forLabel); return; }
+	if (kind == NodeKind.ForOfStmt) { const d = n.data as ForOfStmtData; V.str("forOfBinding", d.forOfBinding); V.bool("forOfIsConst", d.forOfIsConst); V.node("forOfIterable", d.forOfIterable); V.node("forOfBody", d.forOfBody); V.node("forOfPattern", d.forOfPattern); V.loc("bindingLocation", d.bindingLocation); V.str("forOfLabel", d.forOfLabel); return; }
+	if (kind == NodeKind.ForInStmt) { const d = n.data as ForInStmtData; V.str("forInBinding", d.forInBinding); V.bool("forInIsConst", d.forInIsConst); V.node("forInObject", d.forInObject); V.node("forInBody", d.forInBody); V.str("forInLabel", d.forInLabel); return; }
 	if (kind == NodeKind.BlockStmt) { const d = n.data as BlockStmtData; V.nodes("statements", d.statements); return; }
 	if (kind == NodeKind.ExprStmt) { const d = n.data as ExprStmtData; V.node("expr", d.expr); return; }
 	if (kind == NodeKind.ReturnStmt) { const d = n.data as ReturnStmtData; V.node("argument", d.argument); return; }
 	if (kind == NodeKind.BreakStmt) { const d = n.data as BreakStmtData; V.str("breakLabel", d.breakLabel); return; }
 	if (kind == NodeKind.ContinueStmt) { const d = n.data as ContinueStmtData; V.str("continueLabel", d.continueLabel); return; }
 	if (kind == NodeKind.FunctionDecl) { const d = n.data as FunctionDeclData; V.str("fnName", d.fnName); V.strArr("params", d.params); V.strArr("fnParamTypes", d.fnParamTypes); V.node("fnBody", d.fnBody); V.str("fnFlags", d.fnFlags); V.str("fnReturnType", d.fnReturnType); V.nodes("fnDefaults", d.fnDefaults); V.str("nativeName", d.nativeName); V.loc("nameLocation", d.nameLocation); return; }
-	if (kind == NodeKind.DoWhileStmt) { const d = n.data as DoWhileStmtData; V.node("doBody", d.doBody); V.node("doCondition", d.doCondition); return; }
+	if (kind == NodeKind.DoWhileStmt) { const d = n.data as DoWhileStmtData; V.node("doBody", d.doBody); V.node("doCondition", d.doCondition); V.str("dwLabel", d.dwLabel); return; }
 	if (kind == NodeKind.SwitchStmt) { const d = n.data as SwitchStmtData; V.node("switchDisc", d.switchDisc); V.nodes("switchCases", d.switchCases); return; }
 	if (kind == NodeKind.SwitchCase) { const d = n.data as SwitchCaseData; V.nodes("caseTests", d.caseTests); V.nodes("caseStmts", d.caseStmts); V.bool("isDefault", d.isDefault); return; }
 	if (kind == NodeKind.UnreachableStmt) { const d = n.data as UnreachableStmtData; V.str("unreachableMsg", d.unreachableMsg); return; }
@@ -482,16 +482,16 @@ export function pkSamples(rootSym: Symbol, nodeTypeSample: Type, convTypeSample:
 	out.push(createNodeAt(NodeKind.VariableDecl, { declName: "v", declType: "int32", initializer: n1, declKind: 2 as int32 as DeclKind, nameLocation: pkLoc(6) } as NodeData, makeLoc(17, 38)));
 	out.push(createNodeAt(NodeKind.IfStmt, { condition: a, consequent: block, alternate: a } as NodeData, makeLoc(17, 39)));
 	out.push(createNodeAt(NodeKind.WhileStmt, { whileCondition: a, whileBody: block, whileLabel: "lbl" } as NodeData, makeLoc(17, 40)));
-	out.push(createNodeAt(NodeKind.ForStmt, { forInit: a, forCondition: a, forUpdate: a, forBody: block } as NodeData, makeLoc(17, 41)));
-	out.push(createNodeAt(NodeKind.ForOfStmt, { forOfBinding: "x", forOfIsConst: true, forOfIterable: a, forOfBody: block, forOfPattern: a, bindingLocation: pkLoc(7) } as NodeData, makeLoc(17, 42)));
-	out.push(createNodeAt(NodeKind.ForInStmt, { forInBinding: "y", forInIsConst: true, forInObject: a, forInBody: block } as NodeData, makeLoc(17, 43)));
+	out.push(createNodeAt(NodeKind.ForStmt, { forInit: a, forCondition: a, forUpdate: a, forBody: block, forLabel: "fl" } as NodeData, makeLoc(17, 41)));
+	out.push(createNodeAt(NodeKind.ForOfStmt, { forOfBinding: "x", forOfIsConst: true, forOfIterable: a, forOfBody: block, forOfPattern: a, bindingLocation: pkLoc(7), forOfLabel: "fo" } as NodeData, makeLoc(17, 42)));
+	out.push(createNodeAt(NodeKind.ForInStmt, { forInBinding: "y", forInIsConst: true, forInObject: a, forInBody: block, forInLabel: "fi" } as NodeData, makeLoc(17, 43)));
 	out.push(block);
 	out.push(createNodeAt(NodeKind.ExprStmt, { expr: a } as NodeData, makeLoc(17, 45)));
 	out.push(createNodeAt(NodeKind.ReturnStmt, { argument: n1 } as NodeData, makeLoc(17, 46)));
 	out.push(createNodeAt(NodeKind.BreakStmt, { breakLabel: "bk" } as NodeData, makeLoc(17, 47)));
 	out.push(createNodeAt(NodeKind.ContinueStmt, { continueLabel: "ct" } as NodeData, makeLoc(17, 48)));
 	out.push(fnDecl);
-	out.push(createNodeAt(NodeKind.DoWhileStmt, { doBody: block, doCondition: a } as NodeData, makeLoc(17, 50)));
+	out.push(createNodeAt(NodeKind.DoWhileStmt, { doBody: block, doCondition: a, dwLabel: "dw" } as NodeData, makeLoc(17, 50)));
 	out.push(createNodeAt(NodeKind.SwitchStmt, { switchDisc: a, switchCases: [switchCase] } as NodeData, makeLoc(17, 51)));
 	out.push(switchCase);
 	out.push(createNodeAt(NodeKind.UnreachableStmt, { unreachableMsg: "um" } as NodeData, makeLoc(17, 53)));
@@ -618,16 +618,16 @@ export function pkDumpNode(n: Node | null, withMeta: boolean = true): string {
 	if (kind == NodeKind.VariableDecl) { const d = n.data as VariableDeclData; return s + `var=${d.declName}:${d.declType}:${d.declKind as int32}:${pkDumpLoc(d.nameLocation)}=${pkDumpNode(d.initializer, withMeta)}`; }
 	if (kind == NodeKind.IfStmt) { const d = n.data as IfStmtData; return s + `if=(${pkDumpNode(d.condition, withMeta)}${pkDumpNode(d.consequent, withMeta)}${pkDumpNode(d.alternate, withMeta)})`; }
 	if (kind == NodeKind.WhileStmt) { const d = n.data as WhileStmtData; return s + `while=${d.whileLabel}(${pkDumpNode(d.whileCondition, withMeta)}${pkDumpNode(d.whileBody, withMeta)})`; }
-	if (kind == NodeKind.ForStmt) { const d = n.data as ForStmtData; return s + `for=(${pkDumpNode(d.forInit, withMeta)}${pkDumpNode(d.forCondition, withMeta)}${pkDumpNode(d.forUpdate, withMeta)}${pkDumpNode(d.forBody, withMeta)})`; }
-	if (kind == NodeKind.ForOfStmt) { const d = n.data as ForOfStmtData; return s + `forof=${d.forOfBinding}${d.forOfIsConst ? "C" : "L"}:${pkDumpLoc(d.bindingLocation)}(${pkDumpNode(d.forOfIterable, withMeta)}${pkDumpNode(d.forOfBody, withMeta)}${pkDumpNode(d.forOfPattern, withMeta)})`; }
-	if (kind == NodeKind.ForInStmt) { const d = n.data as ForInStmtData; return s + `forin=${d.forInBinding}${d.forInIsConst ? "C" : "L"}(${pkDumpNode(d.forInObject, withMeta)}${pkDumpNode(d.forInBody, withMeta)})`; }
+	if (kind == NodeKind.ForStmt) { const d = n.data as ForStmtData; return s + `for=${d.forLabel}(${pkDumpNode(d.forInit, withMeta)}${pkDumpNode(d.forCondition, withMeta)}${pkDumpNode(d.forUpdate, withMeta)}${pkDumpNode(d.forBody, withMeta)})`; }
+	if (kind == NodeKind.ForOfStmt) { const d = n.data as ForOfStmtData; return s + `forof=${d.forOfLabel}:${d.forOfBinding}${d.forOfIsConst ? "C" : "L"}:${pkDumpLoc(d.bindingLocation)}(${pkDumpNode(d.forOfIterable, withMeta)}${pkDumpNode(d.forOfBody, withMeta)}${pkDumpNode(d.forOfPattern, withMeta)})`; }
+	if (kind == NodeKind.ForInStmt) { const d = n.data as ForInStmtData; return s + `forin=${d.forInLabel}:${d.forInBinding}${d.forInIsConst ? "C" : "L"}(${pkDumpNode(d.forInObject, withMeta)}${pkDumpNode(d.forInBody, withMeta)})`; }
 	if (kind == NodeKind.BlockStmt) { const d = n.data as BlockStmtData; s = s + "blk="; for (const x of d.statements) s = s + pkDumpNode(x, withMeta) + ";"; return s; }
 	if (kind == NodeKind.ExprStmt) { const d = n.data as ExprStmtData; return s + `expr=${pkDumpNode(d.expr, withMeta)}`; }
 	if (kind == NodeKind.ReturnStmt) { const d = n.data as ReturnStmtData; return s + `ret=${pkDumpNode(d.argument, withMeta)}`; }
 	if (kind == NodeKind.BreakStmt) { const d = n.data as BreakStmtData; return s + `brk=${d.breakLabel}`; }
 	if (kind == NodeKind.ContinueStmt) { const d = n.data as ContinueStmtData; return s + `cont=${d.continueLabel}`; }
 	if (kind == NodeKind.FunctionDecl) { const d = n.data as FunctionDeclData; s = s + `fn=${d.fnName}:${d.params.join("|")}:${d.fnParamTypes.join("|")}:${d.fnFlags}:${d.fnReturnType}:${d.nativeName}:${pkDumpLoc(d.nameLocation)}body=${pkDumpNode(d.fnBody, withMeta)}defs=`; for (const x of d.fnDefaults) s = s + pkDumpNode(x, withMeta) + ";"; return s; }
-	if (kind == NodeKind.DoWhileStmt) { const d = n.data as DoWhileStmtData; return s + `do=(${pkDumpNode(d.doBody, withMeta)}${pkDumpNode(d.doCondition, withMeta)})`; }
+	if (kind == NodeKind.DoWhileStmt) { const d = n.data as DoWhileStmtData; return s + `do=${d.dwLabel}(${pkDumpNode(d.doBody, withMeta)}${pkDumpNode(d.doCondition, withMeta)})`; }
 	if (kind == NodeKind.SwitchStmt) { const d = n.data as SwitchStmtData; s = s + `sw=${pkDumpNode(d.switchDisc, withMeta)}cases=`; for (const c of d.switchCases) s = s + pkDumpNode(c, withMeta) + ";"; return s; }
 	if (kind == NodeKind.SwitchCase) { const d = n.data as SwitchCaseData; s = s + `swc=${d.isDefault ? "T" : "F"}t=`; for (const t of d.caseTests) s = s + pkDumpNode(t, withMeta) + ";"; s = s + "s="; for (const x of d.caseStmts) s = s + pkDumpNode(x, withMeta) + ";"; return s; }
 	if (kind == NodeKind.UnreachableStmt) { const d = n.data as UnreachableStmtData; return s + `unr=${d.unreachableMsg}`; }

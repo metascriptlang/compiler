@@ -82,6 +82,7 @@ import "./scenarios/distinctCollectionKey";
 import "./scenarios/spreadLiteralFieldRefusals";
 import "./scenarios/unionLiteralDiscriminant";
 import "./scenarios/restTupleArity";
+import "./scenarios/constraintMembers";
 import "./scenarios/mappedTypeRefusals";
 import "./scenarios/readonlyArrayForms";
 import "./scenarios/literalLocalKeepsType";

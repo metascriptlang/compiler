@@ -2,7 +2,8 @@ import { env } from "std/process";
 import {
 	Node, NodeKind, NodeFlag,
 	FunctionDeclData, MethodDeclData, FunctionExprData, ArrowFunctionData,
-	MemberExprData, BinaryExprData, SwitchStmtData, CallExprData, BuiltinKind } from "../ast/node";
+	MemberExprData, BinaryExprData, SwitchStmtData, CallExprData, BuiltinKind, TypeKind,
+	DestructuringDeclData, ObjectPatternData } from "../ast/node";
 import { forEachChild } from "../ast/visitor";
 import { isLogicalAssignOp } from "../ast/operators";
 import { RoutineFlag, routineFlagSet } from "../checker/symbol";
@@ -32,6 +33,20 @@ function isSpawnCall(node: Node): boolean {
 	return sym != null && (sym.builtinKind == BuiltinKind.PromiseSpawn || isRuntimeProcSym(sym, "msSpawn"));
 }
 
+function isTupleLength(node: Node): boolean {
+	const d = node.data as MemberExprData;
+	return d.property == "length" && d.object.nodeType != null && d.object.nodeType.kind == TypeKind.Tuple;
+}
+
+function bindsMethod(node: Node): boolean {
+	const d = node.data as DestructuringDeclData;
+	if (d.destrPattern.kind != NodeKind.ObjectPattern) return false;
+	for (const prop of (d.destrPattern.data as ObjectPatternData).patternProps) {
+		if (prop.kind == NodeKind.ObjectPatternProp && prop.resolvedSym != null) return true;
+	}
+	return false;
+}
+
 function factIf(holds: boolean, f: ModuleFact): BitSet<ModuleFact> {
 	return holds ? NO_FACTS.incl(f) : NO_FACTS;
 }
@@ -45,7 +60,8 @@ export function factsOf(node: Node): BitSet<ModuleFact> {
 		NodeKind.AwaitExpr => NO_FACTS.incl(ModuleFact.Await),
 		NodeKind.CallExpr => factIf(isSpawnCall(node), ModuleFact.Spawn),
 		NodeKind.DeferStmt => NO_FACTS.incl(ModuleFact.Defer),
-		NodeKind.MemberExpr => factIf((node.data as MemberExprData).isOptional, ModuleFact.OptionalChain),
+		NodeKind.MemberExpr => factIf((node.data as MemberExprData).isOptional, ModuleFact.OptionalChain).union(factIf(isTupleLength(node), ModuleFact.TupleLength)),
+		NodeKind.DestructuringDecl => factIf(bindsMethod(node), ModuleFact.MethodDestructuring),
 		NodeKind.ConditionalExpr => factIf(sharedProbe(node) != null, ModuleFact.OptionalChain),
 		NodeKind.BinaryExpr => factIf(lowersAsNullish((node.data as BinaryExprData).operator), ModuleFact.Nullish),
 		NodeKind.SpreadExpr => NO_FACTS.incl(ModuleFact.Spread),

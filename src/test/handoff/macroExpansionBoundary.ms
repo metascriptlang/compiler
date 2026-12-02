@@ -136,7 +136,7 @@ import { Node, NodeKind, NodeFlag } from "std/meta";
 macro invalid(): Node {
 	return {
 		kind: NodeKind.Identifier, line: 0, column: 0,
-		flags: (0 as BitSet<NodeFlag>).incl(NodeFlag.Sem).incl(NodeFlag.Transf).incl(NodeFlag.LL),
+		flags: (0 as BitSet<NodeFlag>).incl(NodeFlag.Sem).incl(NodeFlag.FirstWrite).incl(NodeFlag.ConstData),
 		name: "notDeclaredByTheCaller",
 	};
 }

@@ -16,7 +16,7 @@ import { lookupSymbol, makeSymbol, initFnName, addSymbolToScope, globalScope, Sy
 import { mintCtorRoutine, mintCtorVariant, resetCtorRoutines, ctorRoutineOf, ctorFormalTypes, signatureRoutine, linkSignatureRoutine } from "./ctorRoutine";
 import { splitTopLevel } from "../utils/string";
 import { monoRoutineBaseName } from "../monomorphize/registry";
-import { callCheckExpr } from "./checkerCallbacks";
+import { callCheckExpr, boundModuleCtx } from "./checkerCallbacks";
 import { fitNode, adaptedValueOf } from "./fit";
 import { CheckerContext, stripGenFlag, getExtReceiverType, isExtensionFlag, registerExtension, truncateExtensions, addError, isEngineCheckMode, nominalTypeSym, newSym, stampItem, LIFECYCLE_HOOK_NAMES, isLifecycleHookName, lifecycleHookOp, hookReceiverSym, hookReceiverFormal, declaredTypeSym, ownExtensionCount, extensionsUnsharedWith } from "./context";
 import { createContext, resetDefaultsCheckedAtDeclaration } from "./context";
@@ -171,6 +171,8 @@ export function pickBodyCtx(definingModulePath: string, ctx: CheckerContext, own
 	}
 	const defining = lookupModuleCtx(definingModulePath);
 	if (defining != null && !preludeModuleDeclares(ctx.preludeCtx != null ? ctx.preludeCtx! : ctx, definingModulePath, owner)) return defining;
+	const bound = ownerBoundCtx(definingModulePath, ctx);
+	if (bound != null) return bound;
 	if (ctx.preludeCtx != null) return preludeBodyCtx(ctx, definingModulePath);
 	if (ctx.preludeModuleScopes.has(definingModulePath)) return preludeBodyCtx(ctx, definingModulePath);
 	return ctx;
@@ -184,6 +186,12 @@ function preludeModuleDeclares(prelude: CheckerContext, modulePath: string, owne
 		if (held == owner || held.overloads.includes(owner)) return true;
 	}
 	return false;
+}
+
+function ownerBoundCtx(definingModulePath: string, ctx: CheckerContext): CheckerContext | null {
+	const prelude = ctx.preludeCtx != null ? ctx.preludeCtx! : ctx;
+	if (prelude.preludeModuleScopes.has(definingModulePath)) return null;
+	return boundModuleCtx(definingModulePath);
 }
 
 const _preludeBodyCtxs = new HashMap<CheckerContext, HashMap<string, CheckerContext>>();

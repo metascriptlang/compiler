@@ -21,6 +21,10 @@ export interface DefineTable {
 
 export function createDefineTable(): DefineTable {
 	const t: DefineTable = { symbols: new HashMap<string, string>(), names: [], seeded: [] };
+	// std receivers typed Span<T> and this ref Vec<T> need the compiler that passes the payload of a T[] to a ref Vec<T>; the guard goes one sync cycle after it lands.
+	defineSymbol(t, "msRefArrayPayload", "true");
+	// std names IteratorResult a builtin only for the compiler that resolves it; the guard goes one sync cycle after it lands.
+	defineSymbol(t, "msIteratorResultBuiltin", "true");
 	return t;
 }
 
@@ -228,9 +232,9 @@ test "define: bare flag stores true" {
 	assert definedValue(t, "myFlag") == "true";
 }
 
-test "define: a fresh table carries no capability symbol" {
+test "define: a fresh table carries only the capability symbols std reads while a builder predates them" {
 	const names = createDefineTable().names;
-	assert names.length == 0, names.join(",");
+	assert names.join(",") == "msRefArrayPayload,msIteratorResultBuiltin", names.join(",");
 }
 
 test "define: unknown flag is false, never an error" {

@@ -35,7 +35,7 @@ static void growUserData(msSelector* sel, int fd) {
 }
 
 msSelector* msSelectorCreate(void) {
-	int epfd = epoll_create1(0);
+	int epfd = epoll_create1(EPOLL_CLOEXEC);
 	if (epfd < 0) return NULL;
 	msSelector* sel = (msSelector*)msMemAlloc0(sizeof(msSelector));
 	sel->epfd = epfd;

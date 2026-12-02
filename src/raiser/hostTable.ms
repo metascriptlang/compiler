@@ -38,7 +38,7 @@
 
 import {
 	RaiserValue, RaiserValueKind, RaiserObjectHeap, RaiserArrayHeap, raiserNil,
-	heapObjectFieldCount, heapObjectFieldNameAt, heapObjectFieldValueAt, heapObjectGetField,
+	heapObjectFieldCount, heapObjectFieldNameAt, heapObjectFieldValueAt, heapObjectGetField, heapObjectClass, ARITY_ADAPTER_LAYOUT,
 	heapArrayLen, heapArrayGet, heapStringText, heapAllocArray, heapArrayPush, heapAllocStoredString, rcIncref, raiserArray,
 	raiserObject, raiserInt, createStructHeap, createArrayHeap, raiserEqual, handleIndex, stringBytesHandle, setStringBytesHandle,
 	heapAllocBytesOf, heapArrayAssignBytes, heapAllocStringOfBytes, asciiCharString,
@@ -1902,11 +1902,15 @@ function _bridgeMsCheckIndexI64(vm: RaiserVM): void {
 	hostReturn(vm, raiserInt(i));
 }
 
+function isReceiverEnv(objHeap: RaiserObjectHeap, env: RaiserValue): boolean {
+	return env.kind == RaiserValueKind.Object && heapObjectClass(objHeap, env.intVal).depth >= 0;
+}
+
 function closureAdaptee(arrHeap: RaiserArrayHeap, objHeap: RaiserObjectHeap, closure: RaiserValue): RaiserValue {
 	let c = closure;
 	while (c.kind == RaiserValueKind.Object) {
 		const env = heapObjectGetField(arrHeap, objHeap, c.intVal, "env");
-		if (env.kind != RaiserValueKind.Object) break;
+		if (env.kind != RaiserValueKind.Object || heapObjectClass(objHeap, env.intVal).name != ARITY_ADAPTER_LAYOUT) break;
 		const adaptee = heapObjectGetField(arrHeap, objHeap, env.intVal, ADAPTEE_FIELD);
 		if (adaptee.kind != RaiserValueKind.Object) break;
 		c = adaptee;
@@ -1920,8 +1924,10 @@ function _bridgeMsClosureSame(vm: RaiserVM): void {
 	const a = closureAdaptee(arrHeap, objHeap, hostArg(vm, 0));
 	const b = closureAdaptee(arrHeap, objHeap, hostArg(vm, 1));
 	if (a.kind != RaiserValueKind.Object || b.kind != RaiserValueKind.Object) { hostReturnBool(vm, raiserEqual(arrHeap, a, b)); return; }
-	hostReturnBool(vm, raiserEqual(arrHeap, heapObjectGetField(arrHeap, objHeap, a.intVal, "fn"), heapObjectGetField(arrHeap, objHeap, b.intVal, "fn"))
-		&& raiserEqual(arrHeap, heapObjectGetField(arrHeap, objHeap, a.intVal, "env"), heapObjectGetField(arrHeap, objHeap, b.intVal, "env")));
+	const envA = heapObjectGetField(arrHeap, objHeap, a.intVal, "env");
+	const envB = heapObjectGetField(arrHeap, objHeap, b.intVal, "env");
+	if (!raiserEqual(arrHeap, heapObjectGetField(arrHeap, objHeap, a.intVal, "fn"), heapObjectGetField(arrHeap, objHeap, b.intVal, "fn"))) { hostReturnBool(vm, false); return; }
+	hostReturnBool(vm, raiserEqual(arrHeap, envA, envB) || (isReceiverEnv(objHeap, envA) && isReceiverEnv(objHeap, envB)));
 }
 
 function _bridgeMsMaybeGet(vm: RaiserVM): void {
@@ -2604,6 +2610,7 @@ test "cms extern closure: declared externs are bridged, intercepted, or listed u
 	const unserved: string[] = [
 		"&msGenericArrayCapacity", "&msNumberArrayCapacity", "&msStringArrayCapacity", "msStringCapacity",
 		"&msGenericArrayRotate", "&msGenericArraySwap", "&msGenericArraySwapWith", "&msGenericArrayGiveUpEdges",
+		"msSpanSwap", "msSpanSwapWith",
 		"msBytesSlice", "&msRefArraySplice3",
 		"&msStringAppend", "&msStringSetLength", "&msStringSetSlice", "msStringSetSlice", "&msStringStripInPlace",
 		"msStringNewUninit", "msMemCopyTo", "memcpy",

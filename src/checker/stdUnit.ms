@@ -130,6 +130,8 @@ export const CHECKER_CONTEXT_FIELD_ROLES: { [K in keyof CheckerContext]-?: Field
 	typeTestDepth: encodedAs("scalar row 0"),
 	inLoop: encodedAs("scalar row 0"),
 	inSwitch: encodedAs("scalar row 0"),
+	jumpLabels: derivedAs("empty: the labels of the loops a walk is inside, popped as each loop's check ends"),
+	jumpOwners: derivedAs("empty: one entry per jumpLabels entry"),
 	computedGotoMarks: encodedAs("node list row 2"),
 	decoratorsPending: encodedAs("scalar row 0"),
 	inTestBlock: encodedAs("scalar row 0"),

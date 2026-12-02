@@ -35,7 +35,7 @@ import { bindContainerNames, releaseNames, paramSymbol } from "./bindNames";
 import { getFlowTypeOfReference, isDefinitelyNonNullAt, isEndOfBodyReachable, unionOfTypes } from "./flow";
 import { isContextSensitive } from "./speculate";
 import { isTemplateSym, expandTemplate } from "./template";
-import { slotRefuses, LAYOUT_DIFFERS_REASON, heldOfPlace, brandArrayBase, widenArrayBrand, releaseOwnedRead, storedTypeOfNullRead, branchFitsSlot, checkBitwiseOperands, checkNegatedIntLiteral, reportConstIndexBound, reportConstCast, tupleIndexType, checkRelationalOperands, checkBinaryOperands, recordLiteralContext, fitJoinedBranch, fitNode, reportReadonlyDrop, inferBinaryOp, inferUnaryOp, isBitwiseAllowed, isBitwiseBinaryOp, isNodeIntLit, joinBranchTypes, branchContributesToJoin, literalFitsInType, narrowUnionToVariant, assertIntoNullable, checkedProjection, assertionNarrows, rejectBigIntMix, reportLiteralRange, synthCStringConv, cstringIntoStringHint, synthMaybeWrap, synthClosureThunk, synthStringify, tryAdoptAnonStruct, tryApplyConverter, convertsWithoutRoutine, operandConverter, slotTakesValue, reportedErrorSince, valueOfInPlace, ReadNeed, operandReadsValue, refuseFunctionTruthiness, isFunctionShaped, unaryArithFails, arrayIndexFails, widenVariantToUnion, wrapInConv, tagUnionMemberSlot, projectTagUnionMember, isSlotUnion, constantOperandAs, nullishPayloadType, exactConstantType, untypedIntegerLiteralType, wideOperandLiteralSlot, rejectLossyIntFloatMix, literalAdoptsFloat32, intLiteralExactInFloat, reportFloat32LiteralRange, constantAdoptsFloat32, compoundOperandRefuses, reportCompoundOperand, synthValueEquality, synthExplicitDump, objectPathHolders, isPayloadCarrier, isScalarPrimitive, narrowsToMember, isFittingNumericConstant, declaredTagUnionOf, isSyncGeneratorFlags, settleYields, isBitwiseCompoundOp, compoundBase, refuseMixedSignedOperands, convertsBetweenUnions, unionConversionRefusal, convertUnionToUnion, nullableUnionPayloads, convertStoredUnionRead, heldInTarget, unionsOverlap, adoptLiteralArms, literalArmJoinsInto, fitLiteralArmInto, refuseDisjointStrings, fitComparedOperands, fitDistinctComparison, DistinctComparison, comparesAtBase, widenBrandOperands, typeofComparisonHint, UnionRead, readUnionOperand, integerLiteralText, convertedTo, wrapsIntoUnsignedTarget, rejectCharArith, rejectCharUnary, textlessValue, scalarConversionRefusal, scalarConversionReason, adoptLiteralTo, shortCircuitLeftShare, shortCircuitRightRuns, widenNumberLiteral, declaredTypeOfLocation, refuseMatchStructEquality, widenEqualityOperand, replaceWithCall, boundCallOf } from "./fit";
+import { slotRefuses, LAYOUT_DIFFERS_REASON, heldOfPlace, brandArrayBase, widenArrayBrand, releaseOwnedRead, storedTypeOfNullRead, branchFitsSlot, checkBitwiseOperands, checkNegatedIntLiteral, reportConstIndexBound, reportConstCast, tupleIndexType, checkRelationalOperands, checkBinaryOperands, recordLiteralContext, fitJoinedBranch, fitNode, reportReadonlyDrop, inferBinaryOp, inferUnaryOp, isBitwiseAllowed, isBitwiseBinaryOp, isNodeIntLit, joinBranchTypes, branchContributesToJoin, literalFitsInType, narrowUnionToVariant, assertIntoNullable, checkedProjection, assertionNarrows, rejectBigIntMix, reportLiteralRange, synthCStringConv, cstringIntoStringHint, synthMaybeWrap, synthClosureThunk, synthStringify, tryAdoptAnonStruct, tryApplyConverter, convertsWithoutRoutine, operandConverter, slotTakesValue, reportedErrorSince, valueOfInPlace, ReadNeed, operandReadsValue, refuseFunctionTruthiness, isFunctionShaped, unaryArithFails, arrayIndexFails, widenVariantToUnion, wrapInConv, tagUnionMemberSlot, projectTagUnionMember, isSlotUnion, constantOperandAs, nullishPayloadType, exactConstantType, untypedIntegerLiteralType, wideOperandLiteralSlot, rejectLossyIntFloatMix, literalAdoptsFloat32, intLiteralExactInFloat, reportFloat32LiteralRange, constantAdoptsFloat32, compoundOperandRefuses, reportCompoundOperand, synthValueEquality, synthExplicitDump, objectPathHolders, isPayloadCarrier, isScalarPrimitive, narrowsToMember, isFittingNumericConstant, declaredTagUnionOf, isSyncGeneratorFlags, settleYields, isBitwiseCompoundOp, compoundBase, refuseMixedSignedOperands, convertsBetweenUnions, unionConversionRefusal, convertUnionToUnion, nullableUnionPayloads, convertStoredUnionRead, heldInTarget, unionsOverlap, adoptLiteralArms, literalArmJoinsInto, fitLiteralArmInto, refuseDisjointStrings, fitComparedOperands, fitDistinctComparison, DistinctComparison, comparesAtBase, widenBrandOperands, typeofComparisonHint, UnionRead, readUnionOperand, integerLiteralText, convertedTo, wrapsIntoUnsignedTarget, rejectCharArith, rejectCharUnary, textlessValue, scalarConversionRefusal, scalarConversionReason, adoptLiteralTo, shortCircuitLeftShare, shortCircuitRightRuns, widenNumberLiteral, declaredTypeOfLocation, refuseMatchStructEquality, widenEqualityOperand, replaceWithCall, boundCallOf, refuseUninstantiatedGenericValue } from "./fit";
 import { isUntypedIntegerConstant } from "./constFold";
 import { resolveRuntimeDir } from "../utils/path";
 import { sgTypeToString } from "./suggest";
@@ -292,6 +292,8 @@ function refuseTargetWrite(ctx: CheckerContext, target: Node, operator: string, 
 			addError(ctx, "cannot assign to 'length' on string (strings are immutable)", target.location.line, target.location.column);
 		} else if (md.object.nodeType.kind == TypeKind.SizedArray) {
 			addError(ctx, "cannot modify 'length' on fixed-size array", target.location.line, target.location.column);
+		} else if (peelTransparentInstance(unwrapRef(md.object.nodeType)).kind == TypeKind.Tuple) {
+			addError(ctx, "cannot assign to 'length' on a tuple: its length is the number of its elements", target.location.line, target.location.column);
 		} else if (md.object.nodeType.kind == TypeKind.Array && operator != "=") {
 			addError(ctx, "compound assignment to 'length' is not allowed; use 'arr.length = arr.length " + operator.slice(0, operator.length - 1) + " n' instead", target.location.line, target.location.column);
 		}
@@ -2479,6 +2481,15 @@ function judgeSpreadFields(ctx: CheckerContext, d: ObjectLiteralData, target: Ty
 	}
 }
 
+function genericFieldContext(formal: Type, key: string): Type | null {
+	const at = formal.typeNames.indexOf(key);
+	if (at < 0 || at >= formal.typeChildren.length) return null;
+	const field = formal.typeChildren[at];
+	if (field.kind == TypeKind.GenericParam) return field;
+	const inner = peelToStructOrUnion(field);
+	return inner != null && inner.kind == TypeKind.Struct && hasGenericParams(inner) ? field : null;
+}
+
 function checkObjectLiteral(ctx: CheckerContext, node: Node, expectedType: Type | null): void {
 	const d = node.data as ObjectLiteralData;
 	// Unwrap ownership modifiers (Sink/Lent/Var) and Ref — transparent wrappers.
@@ -2867,10 +2878,11 @@ function checkObjectLiteral(ctx: CheckerContext, node: Node, expectedType: Type 
 		let pi = 0;
 		let spreadSeen = false;
 		const inConstContext = ctx.constContext.has(node);
+		const formal = objExpected != null && objExpected.kind == TypeKind.Struct && hasGenericParams(objExpected) ? objExpected : null;
 		while (pi < d.properties.length) {
 			const value = d.properties[pi];
 			if (inConstContext && value.kind == NodeKind.ObjectLiteral) ctx.constContext.add(value);
-			checkExpr(ctx, value, inConstContext ? constLiteralType(value) : null);
+			checkExpr(ctx, value, inConstContext ? constLiteralType(value) : formal != null && pi < d.keys.length ? genericFieldContext(formal, d.keys[pi]) : null);
 			if (inConstContext && value.kind == NodeKind.ArrayLiteral) refuseConstArray(ctx, value);
 			const readFt = d.properties[pi].nodeType;
 			const rawFt = readFt != null ? storedTypeOfNullRead(d.properties[pi], readFt, readFt) : readFt;
@@ -3614,6 +3626,38 @@ function checkArrayLiteral(ctx: CheckerContext, node: Node, expectedType: Type |
 	// defaults to Ref<Array> and mismatches the expected tuple (e.g. `return [a, b]`
 	// for a `[T, U]` return type errors "expected Tuple, got Array"). Sibling of the
 	// Array / SizedArray / Ref<Array> contextual cases below.
+	if (arrExpected != null && arrExpected.kind == TypeKind.Tuple && arrExpected.typeChildren != null
+			&& hasGenericParams(arrExpected)) {
+		const elementTypes: Unowned<Type>[] = [];
+		for (let ti = 0; ti < d.elements.length; ti += 1) {
+			if (d.elements[ti].kind == NodeKind.SpreadExpr) {
+				addError(ctx, "a spread element cannot fill the slots of a generic tuple parameter '" + typeDisplayName(arrExpected) + "': write the elements out", d.elements[ti].location.line, d.elements[ti].location.column);
+				node.nodeType = errorType();
+				return;
+			}
+			const te = ti < arrExpected.typeChildren.length ? arrExpected.typeChildren[ti] : null;
+			checkExpr(ctx, d.elements[ti], te != null && !hasGenericParams(te) ? te : null);
+			if (te != null && !hasGenericParams(te)) d.elements[ti] = fitNode(ctx, d.elements[ti], te, d.elements[ti].nodeType);
+			elementTypes.push(d.elements[ti].nodeType!);
+		}
+		const slots = arrExpected.typeChildren;
+		if (d.elements.length > slots.length || d.elements.length < getMinArity(arrExpected)) {
+			fitTupleLength(ctx, node, d.elements, arrExpected);
+			node.nodeType = errorType();
+			return;
+		}
+		for (let si = d.elements.length; si < slots.length; si += 1) {
+			if (!hasGenericParams(slots[si])) continue;
+			addError(ctx, "optional slot " + String(si) + " of '" + typeDisplayName(arrExpected) + "' has no element to infer its type parameter from: write the element or pass the type arguments",
+				node.location.line, node.location.column);
+			node.nodeType = errorType();
+			return;
+		}
+		fitTupleLength(ctx, node, d.elements, arrExpected);
+		for (let pi = elementTypes.length; pi < d.elements.length; pi += 1) elementTypes.push(d.elements[pi].nodeType!);
+		node.nodeType = createTuple(elementTypes);
+		return;
+	}
 	if (arrExpected != null && arrExpected.kind == TypeKind.Tuple && arrExpected.typeChildren != null) {
 		const slots: Unowned<Type>[] = [];
 		let takesElementTypes = false;
@@ -4916,7 +4960,8 @@ export function checkAnonymousFunction(ctx: CheckerContext, name: string, params
 	sym.declNode = fnNode;
 	if (isAsync) setFlag(sym, SymbolFlag.Async);
 	ctx.currentFunction = sym;
-	const boundNames = bindContainerNames(ctx, params, body);
+	const restAt = restParamIndex(params);
+	const boundNames = bindContainerNames(ctx, restAt >= 0 ? withoutRestMark(params) : params, body);
 	const savedCtorExits = ctx.ctorExits;
 	ctx.ctorExits = null;
 	const invoked = ctx.calleeExpr == fnNode;
@@ -4944,8 +4989,9 @@ export function checkAnonymousFunction(ctx: CheckerContext, name: string, params
 			pType = ctxParamTypes[pi];
 		}
 		paramValueTypes.push(pType);
-		if (defaults != null && pi < defaults.length && defaults[pi] != null) checkAnonymousDefault(ctx, defaults, pi, p, pType);
-		const paramSym = paramSymbol(ctx, body, pi, p, SymbolKind.Parameter, pType);
+		const paramName = pi == restAt ? p.slice(3, p.length) : p;
+		if (defaults != null && pi < defaults.length && defaults[pi] != null) checkAnonymousDefault(ctx, defaults, pi, paramName, pType);
+		const paramSym = paramSymbol(ctx, body, pi, paramName, SymbolKind.Parameter, pType);
 		if (paramLocs != null && pi < paramLocs.length && paramLocs[pi] != null) {
 			paramSym.location = paramLocs[pi];
 		}
@@ -4979,6 +5025,7 @@ export function checkAnonymousFunction(ctx: CheckerContext, name: string, params
 		if (returnTypeAnnotation == "void" && body.kind == NodeKind.ConditionalExpr) ctx.stmtPosExpr = body;
 		checkExpr(ctx, body, bodyExpected);
 		ctx.stmtPosExpr = prevStmtPos;
+		if (bodyExpected == null) refuseUninstantiatedGenericValue(ctx, body);
 		let result = body;
 		if (fnNode.kind == NodeKind.ArrowFunction && returnsFromAsyncBody(ctx)) {
 			result = awaitReturnedThenable(ctx, awaitReturnedPromise(ctx, body, bodyExpected));
@@ -5155,6 +5202,17 @@ function refuseCapturedDefaultRead(ctx: CheckerContext, def: Node, param: string
 		}
 	}
 	forEachChild(def, (child: Node): void => { refuseCapturedDefaultRead(ctx, child, param, fnScope); });
+}
+
+function restParamIndex(params: string[]): int32 {
+	const last = params.length - 1;
+	return last >= 0 && params[last].length > 3 && params[last].slice(0, 3) == "..." ? last : -1;
+}
+
+function withoutRestMark(params: string[]): string[] {
+	const names = params.slice(0, params.length);
+	names[names.length - 1] = names[names.length - 1].slice(3, names[names.length - 1].length);
+	return names;
 }
 
 function checkArrowExpr(ctx: CheckerContext, node: Node, expectedType: Type | null): Type {

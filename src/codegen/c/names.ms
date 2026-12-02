@@ -23,7 +23,9 @@ function isCKeyword(name: string): boolean {
 		"typeof" | "union" | "unsigned" | "void" | "volatile" | "while" => true,
 		"_Alignas" | "_Alignof" | "_Atomic" | "_Bool" | "_Complex" => true,
 		"_Generic" | "_Imaginary" | "_Noreturn" | "_Static_assert" => true,
-		"_Thread_local" => true,
+		"_Thread_local" | "_BitInt" | "_Decimal32" | "_Decimal64" | "_Decimal128" => true,
+		"asm" | "alignas" | "alignof" | "constexpr" | "nullptr" => true,
+		"static_assert" | "thread_local" | "typeof_unqual" => true,
 		"bool" | "true" | "false" | "NULL" | "main" => true,
 		_ => false,
 	};
@@ -749,6 +751,12 @@ test "a parameter name carries its position, so no runtime C name or keyword is 
 	assert paramCName("msPrintln", 0) == "msPrintln_p0";
 	assert paramCName("int", 2) == "int_p2";
 	assert paramCName("$a", 1) == "dollara__p1";
+}
+
+test "a GNU or C23 keyword gets a suffix" {
+	assert safeName("asm") == "asm_";
+	assert safeName("constexpr") == "constexpr_";
+	assert safeName("typeof_unqual") == "typeof_unqual_";
 }
 
 test "simple lowercase path" { assert mangleModuleName(buildModuleNameRoots(), "mymod") == "mymod"; }

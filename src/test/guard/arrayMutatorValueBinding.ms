@@ -1,5 +1,7 @@
 // GUARD-CHECK-FAIL cannot mutate value-type parameter 'v'
 // GUARD-CHECK-FAIL cannot mutate value-type parameter 'w'
+// GUARD-CHECK-FAIL cannot mutate value-type parameter 'x'
+// GUARD-CHECK-FAIL cannot mutate value-type parameter 'y'
 // GUARD-CHECK-FAIL cannot mutate value-type loop variable 'p'
 
 function f(v: Vec<int32>): int32 {
@@ -17,4 +19,14 @@ function h(vv: Vec<Vec<int32>>): int32 {
 		p.push(7); // GUARD-REFUSED
 	}
 	return vv.length;
+}
+
+function k(x: Vec<number>): number {
+	x.sort(); // GUARD-REFUSED
+	return x.length;
+}
+
+function m(y: Vec<string>): number {
+	y.fill("z"); // GUARD-REFUSED
+	return y.length;
 }
