@@ -4877,7 +4877,7 @@ function typeKeyInner(roots: Readonly<ModuleNameRoots>, t: Readonly<Type>, keyin
 				k = k + (t.typeChildren[i] != null ? typeKeyIn(roots, t.typeChildren[i], keying, considerOwned) : "any");
 				i += 1;
 			}
-			return k + ")_" + (t.typeReturn != null ? typeKeyIn(roots, t.typeReturn, keying, considerOwned) : "void");
+			return k + ")_" + (t.typeReturn != null ? typeKeyIn(roots, t.typeReturn, keying, considerOwned) : "void") + (considerOwned && isJsKeptFunction(t) ? "~jskept" : "");
 		},
 		TypeKind.Union => {
 			let k = "union(";
