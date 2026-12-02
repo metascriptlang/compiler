@@ -61,6 +61,33 @@ await k.put("w");
 console.log(await k.get());
 `;
 
+const DOCS = `export enum DocKind { Nil, Text, Group }
+export interface DocData {
+	text?: string;
+	children?: Doc[];
+}
+export class Doc {
+	kind: DocKind = DocKind.Nil;
+	data: DocData = {} as DocData;
+}
+function createDoc(kind: DocKind, data: DocData): Doc {
+	const d = new Doc();
+	d.kind = kind;
+	d.data = data;
+	return d;
+}
+export function docText(text: string): Doc {
+	return createDoc(DocKind.Text, { text } as DocData);
+}
+export function docGroup(children: Doc[]): Doc {
+	return createDoc(DocKind.Group, { children } as DocData);
+}
+`;
+const DOCS_MAIN = `import { docText, docGroup } from "./lib";
+const g = docGroup([docText("("), docText(")")]);
+console.log(g.kind);
+`;
+
 const HELD = `export interface Note {
 	text: string;
 }
@@ -135,6 +162,18 @@ function rebuildDifference(name: string, lib: string, main: string): string {
 	return "";
 }
 
+function differenceAfterImporterEdit(name: string, lib: string, main: string): string {
+	const dir = project(name, lib, main);
+	build(dir);
+	writeFile(`${dir}/main.ms`, `${main}console.log("edited");\n`);
+	build(dir);
+	const third = build(dir);
+	const differing = otherTrees(third, dir);
+	if (differing.length > 0) return differing.join("\n");
+	for (const file of ["lib.ms", "main.ms"]) if (verdict(third, dir, file) != "green") return `${file}: ${verdict(third, dir, file)}`;
+	return "";
+}
+
 test "a routine whose formals turn sink keeps its analysed tree when its module is loaded" {
 	const why = rebuildDifference("errors", ERRORS, ERRORS_MAIN);
 	assert why == "", why;
@@ -147,6 +186,16 @@ test "a method whose formal turns sink keeps the trees of its module and its imp
 
 test "an actor method whose formal turns sink keeps the trees of its module and its importer when they are loaded" {
 	const why = rebuildDifference("actor", ACTOR, ACTOR_MAIN);
+	assert why == "", why;
+}
+
+test "an importer transformed again while its callee's module is loaded sees the callee's sink formals" {
+	const why = differenceAfterImporterEdit("importer", DOCS, DOCS_MAIN);
+	assert why == "", why;
+}
+
+test "an importer transformed again while its method's module is loaded sees the method's sink formals" {
+	const why = differenceAfterImporterEdit("importerMethod", METHOD, METHOD_MAIN);
 	assert why == "", why;
 }
 
