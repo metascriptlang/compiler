@@ -14,7 +14,7 @@ import {
 	testModeFlags,
 	wanted,
 } from "./laneGraph";
-import { guardShards } from "./tests";
+import { guardShards, suiteCommand } from "./tests";
 
 function addBuildLane(): void {
 	const check = bootstrapCommand(
@@ -36,7 +36,7 @@ function testCommand(compiler: Arg, args: string[]): Arg[] {
 export function addGateLanes(): void {
 	if (wanted("build")) addBuildLane();
 	const testEnvironment: Record<string, Arg> = { MSC: candidate };
-	lane("suite", testCommand(mscExe(), ["src/index.ms"]), { MSC: mscExe() });
+	lane("suite", suiteCommand(mscExe(), ["--time"].concat(testModeFlags)), { MSC: mscExe() });
 	const testShards = positiveOption(
 		"testShards",
 		"how many runs split the C tier between them; 1 runs it whole",

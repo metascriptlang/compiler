@@ -2,7 +2,7 @@ import { Arg, Command, LazyPath, option, systemCommand, writeFiles } from "std/b
 import { msc } from "./compiler";
 import { repoPath, sources } from "./paths";
 
-const subject = option("subject", "the compiler the gate lanes test; the graph's own msc when unset", "");
+const subject = option("subject", "the compiler the gate lanes and standalone suite and corpus test; the graph's own msc when unset", "");
 export const candidate: Arg = subject == "" ? msc : repoPath(subject);
 export const raiser: Arg[] = [candidate, "run", "--target=raiser"];
 export const laneLimit = positiveOption(
