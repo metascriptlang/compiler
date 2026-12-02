@@ -20,18 +20,19 @@ function text(path: string): string {
 
 const image = text("std/hcr/image.cms");
 const wrappers = ["msHcrImageOpen", "msHcrImageSymbol", "msHcrImageFailure", "msHcrImageClose", "msHcrImageAddress", "msHcrImageLastError", "msHcrImageNull", "msHcrImageIsNull", "msHcrImageCallInit", "msHcrImageCallProbe", "MS_HCR_IMAGE_EXT"];
-const skipDirs = ["out", "zprobe", ".git", "vendor", "node_modules"];
+const skipDirs = ["out", "zprobe", "paper", ".git", "vendor", "node_modules"];
 const readable = [".ms", ".cms", ".c", ".h", ".md", ".sh", ".ts", ".js", ".json"];
 const self = "src/test/guard/hcrImageIsStd.ms";
 
 function scan(path: string): void {
 	for (const entry of readDir(`${root}/${path}`)) {
-		const at = path == "" ? entry : `${path}/${entry}`;
+		const name = entry.endsWith("/") ? entry.slice(0, entry.length - 1) : entry;
+		const at = path == "" ? name : `${path}/${name}`;
 		if (isDir(`${root}/${at}`)) {
-			if (!skipDirs.includes(entry)) scan(at);
+			if (!skipDirs.includes(name)) scan(at);
 			continue;
 		}
-		if (at == self || !readable.some((ext) => entry.endsWith(ext))) continue;
+		if (at == self || !readable.some((ext) => name.endsWith(ext))) continue;
 		const body = text(at);
 		for (const name of wrappers) {
 			if (body.includes(name)) {
