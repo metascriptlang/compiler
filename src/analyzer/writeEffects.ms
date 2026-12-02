@@ -4,7 +4,7 @@
 // run; borrowedArgsToCopy picks the arguments the caller must keep alive, and mayWrite tells
 // cursor inference which statements end a borrow.
 
-import { Node, NodeKind, NodeFlag, ObjectLiteralData, ArrayLiteralData, Symbol, SymbolKind, SourceLocation, Type, TypeFlag, TypeKind, makeLoc, BinaryExprData, BlockStmtData, CallExprData, ClassDeclData, ConditionalExprData, ConstructorDeclData, IfStmtData, DecoratedDeclData, HiddenDerefData, MemberExprData, MoveExprData, NewExprData, OutExprData, PropertyDeclData, ArrayAccessData, IdentifierData, ProgramData, ExportDeclData, FunctionDeclData, ReturnStmtData, UpdateExprData, VariableDeclData } from "../ast/node";
+import { Node, NodeKind, NodeFlag, ObjectLiteralData, ArrayLiteralData, Symbol, SymbolKind, SourceLocation, Type, TypeFlag, TypeKind, makeLoc, BinaryExprData, BlockStmtData, CallExprData, ClassDeclData, ConditionalExprData, ConstructorDeclData, IfStmtData, DecoratedDeclData, HiddenDerefData, MemberExprData, MoveExprData, NewExprData, OutExprData, PropertyDeclData, ArrayAccessData, IdentifierData, ProgramData, StringLiteralData, ExportDeclData, FunctionDeclData, ReturnStmtData, UpdateExprData, VariableDeclData } from "../ast/node";
 import { forEachChild } from "../ast/visitor";
 import { RoutineFlag, SymbolFlag, findOverloadImpl, hasFlag, makeSymbol, parentClassSymOf, routineFlagSet, setFlag } from "../checker/symbol";
 import { CheckerContext, DispatchRegistry, createDispatchRegistry, LIFECYCLE_HOOK_NAMES, dispatchEntryFor, routineSuspends, dispatchOverridesFor, extReceiverSym, findAllExtensionsByName, lifecycleHookOp, nominalTypeSym } from "../checker/context";
@@ -585,6 +585,27 @@ function paramIndex(params: Symbol[] | null, sym: Symbol): int32 {
 	return -1;
 }
 
+function writeChildren(w: WriteEffects, s: WriteSummary, t: Node, params: Symbol[] | null, inCtor: boolean, fresh: HashSet<Symbol> | null): boolean {
+	let changed = false;
+	forEachChild(t, (child: Node): void => { if (writeTarget(w, s, child, params, inCtor, fresh)) changed = true; });
+	return changed;
+}
+
+// jsVarParamLower passes a `ref` to `object.field` as `[object, "field"]` with `object` untyped; a write
+// through it writes that field, as on C, not the variable naming the object.
+function jsFieldPairName(n: Node): string | null {
+	const elements = (n.data as ArrayLiteralData).elements;
+	if (elements.length != 2 || elements[0] == null || elements[1] == null || elements[0]!.nodeType != null) return null;
+	const key = skipConvDfa(elements[1]!);
+	return key.kind == NodeKind.StringLiteral ? (key.data as StringLiteralData).value : null;
+}
+
+function jsPairObjectType(object: Node): Type | null {
+	const t = baseLocal(object);
+	const sym = t.kind == NodeKind.Identifier ? t.resolvedSym : null;
+	return sym != null && !hasFlag(sym!, SymbolFlag.JsCell) ? sym!.symbolType : null;
+}
+
 function writeTarget(w: WriteEffects, s: WriteSummary, target: Node | null, params: Symbol[] | null, inCtor: boolean, fresh: HashSet<Symbol> | null): boolean {
 	if (target == null) return false;
 	const t = skipConvDfa(target);
@@ -623,6 +644,13 @@ function writeTarget(w: WriteEffects, s: WriteSummary, target: Node | null, para
 			return !freshBase(array, fresh) && (!freesNothing(w, t.nodeType) || isValueArray(array.nodeType)) && addSlot(s, elementSlotAt(w, array, array.nodeType));
 		},
 		NodeKind.HiddenDeref | NodeKind.HiddenAddr => { return writeTarget(w, s, (t.data as HiddenDerefData).expr, params, inCtor, fresh); },
+		NodeKind.ArrayLiteral => {
+			const field = jsFieldPairName(t);
+			if (field == null) return writeChildren(w, s, t, params, inCtor, fresh);
+			const object = (t.data as ArrayLiteralData).elements[0]!;
+			if ((inCtor && isThis(object)) || freshBase(object, fresh)) return false;
+			return addSlot(s, heldSlot(w, fieldSlot(field), jsPairObjectType(object)));
+		},
 		_ => {
 			let changed = isGeneratedProc(t.resolvedSym) && loweredElementWrite(w, s, t, params);
 			forEachChild(t, (child: Node): void => { if (writeTarget(w, s, child, params, inCtor, fresh)) changed = true; });
