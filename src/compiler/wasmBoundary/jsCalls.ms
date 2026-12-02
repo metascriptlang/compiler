@@ -5,6 +5,7 @@ import {
 	Symbol,
 	SymbolKind,
 	Type,
+	TypeKind,
 	ProgramData,
 	ExportDeclData,
 	DecoratedDeclData,
@@ -25,7 +26,7 @@ import { exists, readFile } from "std/fs";
 import { DefineTable } from "../defines";
 import { createDefaultConfig, Backend } from "../../module/resolver";
 import { BoundaryKind } from "./boundaryKinds";
-import { BoundaryCallback, BoundaryMode, BoundaryRefusal, HeldAccess, JsObjectOf, jsCallShape, jsCallShapeOf } from "./manifest";
+import { BoundaryCallback, BoundaryMode, BoundaryRefusal, HeldAccess, JsObjectOf, closureKeyOf, jsCallShape, jsCallShapeOf } from "./manifest";
 import { GLUE_NAMES, ObjectView, jsCallName, viewClassOf } from "./wasmSide";
 
 export interface JsCall {
@@ -268,8 +269,12 @@ function planHeldCalls(plan: JsCallPlan, uses: HeldUse[], finder: JsObjectFinder
 			plan.errors.push({ file: use.file, code: "js-object-member", message: `'${shown}' has no declared signature wasm can call`, line: use.at.line, column: use.at.column, endLine: use.at.endLine, endColumn: use.at.endColumn });
 			continue;
 		}
+		if (use.access == HeldAccess.Set && type!.typeChildren.some((ch) => ch.kind == TypeKind.Function)) {
+			plan.errors.push({ file: use.file, code: "js-object-member", message: `'${shown}' cannot cross the JS/wasm boundary: it stores a function in a JS field, and a closure is lent to a JS function for the call only, so a field would keep it after the call: pass the function to a JS function that calls it`, line: use.at.line, column: use.at.column, endLine: use.at.endLine, endColumn: use.at.endColumn });
+			continue;
+		}
 		const overloaded = use.method != null && use.method!.overloads.length > 0;
-		const shape = jsCallShapeOf(held!.modulePath, entryPath, shown, type, overloaded, use.at, finder.classOf, []);
+		const shape = jsCallShapeOf(held!.modulePath, entryPath, shown, type, overloaded, use.at, finder.classOf, [], use.access != HeldAccess.Set);
 		for (const e of shape.errors) plan.errors.push(e);
 		if (shape.callback == null) continue;
 		shape.callback!.held = { cls: use.cls.name, access: use.access, name: use.property };
@@ -724,4 +729,34 @@ test "a plan carries the modules the wasm half must create" {
 	const plan = splitPlan(text);
 	assert plan.creates.length == 1 && plan.creates[0] == "/p/dom.ms";
 	assert plan.thunks == "/p/m.ms\t0\tx\t0\t\n\n";
+}
+
+test "a function parameter of a JS extern is a closure lent for the call, with its own shape and key" {
+	const source = 'export extern function each(n: int32, f: (i: int32, s: string | null) => string | null): void from "each(#, #)";';
+	const plan = jmsPlan(source, ["each"], []);
+	assert plan.errors.length == 0, plan.errors.map((e) => e.message).join("; ");
+	const cb = plan.calls[0].callback;
+	assert cb.params.length == 2 && cb.params[1] == BoundaryKind.I32 && cb.signature == "v_ii";
+	assert cb.closures != null && cb.closures![0] == null && cb.closures![1] != null;
+	const lent = cb.closures![1]!;
+	assert lent.params.join(",") == [BoundaryKind.I32, BoundaryKind.String].join(",");
+	assert lent.nullables.join(",") == "false,true" && lent.resultNullable == true;
+	assert closureKeyOf(lent) == "StringN_I32_NString";
+	assert cb.closureNames![1] == "f";
+}
+
+test "a closure parameter a JS function cannot lend is refused by name with what is allowed" {
+	const refused = (type: string, part: string): void => {
+		const plan = jmsPlan(`export extern function run(f: ${type}): void from "run(#)";`, ["run"], []);
+		assert plan.calls.length == 0 && plan.errors.length == 1, type;
+		assert plan.errors[0].message.includes("'run' in") && plan.errors[0].message.includes(part), plan.errors[0].message;
+	};
+	refused("((i: int32) => void) | null", "a closure lent to a JS function cannot be null");
+	refused("(ref i: int32) => void", "a closure lent to a JS function cannot write a variable");
+	refused("(g: () => void) => void", "a closure lent to a JS function takes only bool, integer, float and string parameters");
+	refused("(s: Span<int32>) => void", "a closure lent to a JS function takes only bool, integer, float and string parameters");
+	refused("(i: int32) => Promise<void>", "a closure lent to a JS function returns void, bool, integer, float or string");
+	refused("() => () => void", "a closure lent to a JS function returns only void, bool, integer, float and string");
+	const awaited = jmsPlan('export extern function run(f: (i: int32) => void): Promise<int32> from "run(#)";', ["run"], []);
+	assert awaited.errors.length == 1 && awaited.errors[0].message.includes("a JS function that returns a Promise takes no closure parameter");
 }

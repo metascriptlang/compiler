@@ -88,8 +88,18 @@ export interface BoundaryCallback {
 	resultAwaited?: boolean;
 	objects?: (string | null)[];
 	resultObject?: string | null;
+	closures?: (BoundaryCallback | null)[];
+	closureNames?: string[];
 	held?: HeldMember | null;
 	signature: string;
+}
+
+export function closureKeyOf(cb: BoundaryCallback): string {
+	let key = BoundaryKind[cb.result] + (cb.resultNullable == true ? "N" : "");
+	for (let i = 0; i < cb.params.length; i += 1) {
+		key += "_" + (cb.nullables[i] ? "N" : "") + BoundaryKind[cb.params[i]];
+	}
+	return key;
 }
 
 export enum HeldAccess {
@@ -173,6 +183,7 @@ export interface BoundaryFunction {
 	initializes?: boolean;
 	awaits?: boolean;
 	resultStruct?: string | null;
+	closure?: string;
 }
 
 export interface BoundaryRefusal {
@@ -528,8 +539,12 @@ function callbackOf(
 	t: Type,
 	role: string = "a callback crossing the boundary",
 	awaitable: boolean = false,
+	closuresLent: boolean = false,
+	isLent: boolean = false,
 ): BoundaryCallback | null {
 	let ok = true;
+	const closures: (BoundaryCallback | null)[] = [];
+	const closureNames: string[] = [];
 	const params: BoundaryKind[] = [];
 	const nullables: boolean[] = [];
 	const elements: BoundaryKind[] = [];
@@ -557,6 +572,39 @@ function callbackOf(
 		const pt = payloadOf(declared);
 		const nullRef = nullRefOf(declared);
 		const held = objectAt(nullRef ?? pt);
+		if (closuresLent && pt.kind == TypeKind.Function) {
+			const own = `closure parameter ${i + 1} of ${what}`;
+			if (nullable) {
+				refuse(c, "closure-null", `parameter ${i + 1} of ${what}`, declared, "and a closure lent to a JS function cannot be null: pass a function");
+				ok = false;
+				continue;
+			}
+			if (hasGenericParams(pt)) {
+				refuse(c, "closure-generic", `parameter ${i + 1} of ${what}`, declared, "and a closure lent to a JS function has one signature: drop the type parameters");
+				ok = false;
+				continue;
+			}
+			const inner = callbackOf(c, own, pt, "a closure lent to a JS function", false, false, true);
+			if (inner == null) {
+				ok = false;
+				continue;
+			}
+			params.push(BoundaryKind.I32);
+			nullables.push(false);
+			elements.push(BoundaryKind.Void);
+			modes.push(BoundaryMode.Copied);
+			enums.push(null);
+			objects.push(null);
+			closures.push(inner);
+			closureNames.push(t.typeNames.length > i && t.typeNames[i] != "" ? t.typeNames[i] : `closure ${i + 1}`);
+			continue;
+		}
+		if (isLent && (held != null || pt.kind == TypeKind.Enum)) {
+			const what1 = held != null ? "a JS object" : "an exported enum";
+			refuse(c, "closure-param", `parameter ${i + 1} of ${what}`, declared, `and a closure lent to a JS function takes only bool, integer, float and string parameters, each also nullable, not ${what1}`);
+			ok = false;
+			continue;
+		}
 		if (held != null) {
 			params.push(BoundaryKind.I32);
 			nullables.push(nullRef != null);
@@ -564,6 +612,8 @@ function callbackOf(
 			modes.push(BoundaryMode.Copied);
 			enums.push(null);
 			objects.push(held);
+			closures.push(null);
+			closureNames.push("");
 			continue;
 		}
 		if (pt.kind == TypeKind.Enum) {
@@ -578,11 +628,13 @@ function callbackOf(
 			modes.push(BoundaryMode.Copied);
 			enums.push(e);
 			objects.push(null);
+			closures.push(null);
+			closureNames.push("");
 			continue;
 		}
 		let k = callbackValueKind(pt);
 		let element = BoundaryKind.Void;
-		if (!nullable && pt.kind == TypeKind.Span && pt.typeReturn != null) {
+		if (!isLent && !nullable && pt.kind == TypeKind.Span && pt.typeReturn != null) {
 			const et = peeled(pt.typeReturn!);
 			const ek = isMaybeType(et) ? null : scalarKind(et);
 			if (ek != null) {
@@ -605,8 +657,8 @@ function callbackOf(
 				`parameter ${i + 1} of ${what}`,
 				declared,
 				`and ${role} takes only bool, integer, `
-					+ "float and string parameters, each also nullable, and "
-					+ "Span-of-number parameters" + orObject + arrayFix(pt),
+					+ "float and string parameters, each also nullable"
+					+ (isLent ? "" : ", and Span-of-number parameters" + orObject + arrayFix(pt)),
 			);
 			ok = false;
 		} else {
@@ -616,12 +668,18 @@ function callbackOf(
 			modes.push(callbackParamMode(k, pt));
 			enums.push(null);
 			objects.push(null);
+			closures.push(null);
+			closureNames.push("");
 		}
 	}
 	let result = BoundaryKind.Void;
 	let resultEnum: BoundaryEnum | null = null;
 	let resultNullable = false;
 	let resultObject: string | null = null;
+	if (isLent && isAwaitable(t.typeReturn)) {
+		cannotCross(c, "closure-async", `${what} is async, and a closure lent to a JS function returns void, bool, integer, float or string, each but void also nullable: the call has ended when a Promise settles`);
+		return null;
+	}
 	const resultAwaited = awaitable && isAwaitable(t.typeReturn);
 	const settled = resultAwaited ? awaitedType(t.typeReturn) : t.typeReturn;
 	if (!isVoidType(settled)) {
@@ -631,7 +689,10 @@ function callbackOf(
 		const k = callbackValueKind(rt);
 		const nullRef = nullRefOf(returned);
 		resultObject = objectAt(nullRef ?? rt);
-		if (resultObject != null) {
+		if (isLent && (resultObject != null || rt.kind == TypeKind.Enum)) {
+			refuse(c, "closure-result", `the result of ${what}`, returned, `and a closure lent to a JS function returns only void, bool, integer, float and string, each but void also nullable, not ${resultObject != null ? "a JS object" : "an exported enum"}`);
+			ok = false;
+		} else if (resultObject != null) {
 			result = BoundaryKind.I32;
 			resultNullable = nullRef != null;
 		} else if (rt.kind == TypeKind.Enum) {
@@ -653,7 +714,7 @@ function callbackOf(
 				`the result of ${what}`,
 				returned,
 				`and ${role} returns only void, bool, `
-					+ "integer, float and string, each but void also nullable" + orObject,
+					+ "integer, float and string, each but void also nullable" + (isLent ? "" : orObject),
 			);
 			ok = false;
 		} else {
@@ -671,6 +732,14 @@ function callbackOf(
 	if (resultObject != null || objects.some((o) => o != null)) {
 		made.objects = objects;
 		made.resultObject = resultObject;
+	}
+	if (closures.some((k) => k != null)) {
+		if (resultAwaited) {
+			cannotCross(c, "closure-async", `${what} returns a Promise, and a JS function that returns a Promise takes no closure parameter: a closure is lent for the call only, and the call has not ended when the Promise is returned`);
+			return null;
+		}
+		made.closures = closures;
+		made.closureNames = closureNames;
 	}
 	return made;
 }
@@ -1137,6 +1206,34 @@ function modeParamOf(
 	}
 	p.mode = mode == "out" ? BoundaryMode.Out : BoundaryMode.Ref;
 	return p;
+}
+
+export function closureSymbolOf(cb: BoundaryCallback): string {
+	return "msb_fn_" + closureKeyOf(cb);
+}
+
+export function closureFunctionOf(cb: BoundaryCallback, name: string, label: string | null): BoundaryFunction {
+	const params: BoundaryParam[] = [plainParam("id", BoundaryKind.I32, false, BoundaryMode.Copied)];
+	for (let i = 0; i < cb.params.length; i += 1) {
+		params.push(plainParam(label == null ? `a${i}` : `${label} argument ${i + 1}`, cb.params[i], cb.nullables[i], BoundaryMode.Copied));
+	}
+	return {
+		modulePath: "",
+		moduleKey: "",
+		name,
+		overloadIndex: 0,
+		exportSymbol: closureSymbolOf(cb),
+		params,
+		result: cb.result,
+		resultNullable: cb.resultNullable == true,
+		resultLeaves: [],
+		resultElement: BoundaryKind.Void,
+		resultHandle: null,
+		resultLabel: "",
+		resultClass: "",
+		resultEnum: null,
+		closure: closureKeyOf(cb),
+	};
 }
 
 function paramOf(
@@ -1970,6 +2067,7 @@ export function jsCallShapeOf(
 	at: SourceLocation,
 	jsObjectOf: JsObjectOf | null = null,
 	exports: ExportedSymInfo[] = [],
+	closuresLent: boolean = true,
 ): JsCallShape {
 	const c: Collector = {
 		errors: [],
@@ -1997,6 +2095,7 @@ export function jsCallShapeOf(
 		t!,
 		"a JS function called from wasm",
 		true,
+		closuresLent,
 	);
 	return { callback, errors: c.errors };
 }
