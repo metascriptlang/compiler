@@ -1021,6 +1021,11 @@ export function closureIntoCPointerReason(source: Type | null, target: Type | nu
 	return "a C function pointer, which holds no environment: a closure cannot fill it; pass a module-level function";
 }
 
+export function functionRefusalReason(source: Type | null, target: Type | null): string {
+	const pointer = closureIntoCPointerReason(source, target);
+	return pointer != "" ? pointer : jsKeptRefusalReason(source, target);
+}
+
 export function jsKeptRefusalReason(source: Type | null, target: Type | null): string {
 	if (source == null || target == null) return "";
 	const from = withoutNullMember(source);

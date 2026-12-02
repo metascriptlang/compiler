@@ -1088,6 +1088,10 @@ function jsFunctionAnnotationOf(ctx: CheckerContext, inner: Type, line: int32, c
 		addError(ctx, "JsFunction<F> takes a function type, got '" + typeDisplayName(inner) + "'", line, col);
 		return errorType();
 	}
+	if (isPlainFunctionPointer(inner)) {
+		addError(ctx, "JsFunction<F> takes a closure type, got '" + typeDisplayName(inner) + "': a C function pointer holds no environment for JS to keep", line, col);
+		return errorType();
+	}
 	return createJsKept(inner);
 }
 
