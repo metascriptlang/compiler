@@ -651,7 +651,7 @@ function expressionNeedsPass(n: Node, inCall: boolean, inLiteral: boolean): bool
 	if (n.kind == NodeKind.ConditionalExpr || n.kind == NodeKind.SpreadExpr || tdzFlagOf(n) != null) return true;
 	if (isFunctionNode(n)) return false;
 	if (inCall && n.kind == NodeKind.BinaryExpr && (n.data as BinaryExprData).operator == "=") return true;
-	if (inLiteral && callMayRaiseValue(n)) return true;
+	if ((inLiteral || inCall) && callMayRaiseValue(n)) return true;
 	if (n.kind == NodeKind.ArrayAccess && handleReadPrecedesCall(n)) return true;
 	const call = inCall || n.kind == NodeKind.CallExpr || n.kind == NodeKind.NewExpr;
 	const literal = inLiteral || n.kind == NodeKind.ArrayLiteral || n.kind == NodeKind.ObjectLiteral;
