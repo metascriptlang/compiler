@@ -23,6 +23,7 @@ import "./modulePassDiagnostics";
 import "./modulePassEmit";
 import "./macroSandbox";
 import "./macroCacheStates";
+import "./killedCheckWarm";
 import "./toycodec";
 import "./structuralPrefix";
 import "./drcLifecycle";
