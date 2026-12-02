@@ -7,8 +7,8 @@
 // where the output sits against the input moves an x86 row by half (about 1150 or 1750 ns for CBC decrypt) on either kernel.
 
 import { expandKey } from "std/crypto/pure/aes";
-import { aesHwAvailable, aesGcmHwSeal, aesCbcHwDecrypt } from "std/crypto/pure/hw";
-import { aesGcmHwSealMs, aesCbcHwDecryptMs } from "std/crypto/pure/kernels/aesHw";
+import { aesCbcHwDecrypt, aesGcmHwSeal, aesHwAvailable } from "std/crypto/pure/kernels/aesHw";
+import { aesCbcOracleDecrypt, aesGcmOracleSeal } from "../../../test/crypto/oracle/kernels";
 
 const ROUND_MS = 60.0;
 const ROUNDS = 9;
@@ -23,14 +23,14 @@ function elapsedMs(gcm: boolean, useMs: boolean, calls: int32, keys: Readonly<Sp
 	const start = performance.now();
 	if (gcm) {
 		if (useMs) {
-			for (let i = 0; i < calls; i++) aesGcmHwSealMs(keys, nonce, aad, input, 0, size, out, 0, tag, 0);
-		} else {
 			for (let i = 0; i < calls; i++) aesGcmHwSeal(keys, nonce, aad, input, 0, size, out, 0, tag, 0);
+		} else {
+			for (let i = 0; i < calls; i++) aesGcmOracleSeal(keys, nonce, aad, input, 0, size, out, 0, tag, 0);
 		}
 	} else if (useMs) {
-		for (let i = 0; i < calls; i++) aesCbcHwDecryptMs(keys, nonce, input, out);
-	} else {
 		for (let i = 0; i < calls; i++) aesCbcHwDecrypt(keys, nonce, input, out);
+	} else {
+		for (let i = 0; i < calls; i++) aesCbcOracleDecrypt(keys, nonce, input, out);
 	}
 	return performance.now() - start;
 }
@@ -79,8 +79,8 @@ for (const keySize of [16, 32]) {
 		const cOut = new Array<uint8>(size);
 		const msTag = new Array<uint8>(16);
 		const cTag = new Array<uint8>(16);
-		aesGcmHwSealMs(keys, nonce, aad, plain, 0, size, msOut, 0, msTag, 0);
-		aesGcmHwSeal(keys, nonce, aad, plain, 0, size, cOut, 0, cTag, 0);
+		aesGcmHwSeal(keys, nonce, aad, plain, 0, size, msOut, 0, msTag, 0);
+		aesGcmOracleSeal(keys, nonce, aad, plain, 0, size, cOut, 0, cTag, 0);
 		for (let i = 0; i < size; i++) {
 			if (msOut[i] != cOut[i]) throw new Error(`gcm text differs at ${i}`);
 		}
@@ -95,8 +95,8 @@ const keys128 = expandKey(patterned(16));
 const cipher = patterned(16384);
 const msPlain = new Array<uint8>(16384);
 const cPlain = new Array<uint8>(16384);
-aesCbcHwDecryptMs(keys128, iv, cipher, msPlain);
-aesCbcHwDecrypt(keys128, iv, cipher, cPlain);
+aesCbcHwDecrypt(keys128, iv, cipher, msPlain);
+aesCbcOracleDecrypt(keys128, iv, cipher, cPlain);
 for (let i = 0; i < 16384; i++) {
 	if (msPlain[i] != cPlain[i]) throw new Error(`cbc text differs at ${i}`);
 }

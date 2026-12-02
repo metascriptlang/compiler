@@ -7,7 +7,7 @@
  * No secret-dependent branch or index.
  */
 
-#include "runtime/crypto/ciphers/aesHw.h"
+#include "src/test/crypto/oracle/kernels/aesHw.h"
 #include "runtime/crypto/cpuFeatures.h"
 #include "runtime/crypto/ctValidation.h"
 #include <string.h>

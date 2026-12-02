@@ -11,84 +11,12 @@
 #include <stdint.h>
 #include <string.h>
 #include "runtime/crypto/cpuFeatures.h"
-#include "runtime/crypto/ctValidation.h"
-#include "runtime/crypto/ciphers/aesHw.h"
 #include "runtime/crypto/ciphers/chacha20Simd.h"
 
 static inline void msPureHwWipe(void *p, size_t n) {
 	if (n == 0) return;
 	memset(p, 0, n);
 	__asm__ __volatile__("" : : "r"(p) : "memory");
-}
-
-/* The portable AES key schedule ends with the FIPS 197 round keys, two 64-bit words per 16-byte round key, then
- * the round count (std/crypto/pure/aes.ms putHwKeys). */
-static inline const uint8_t *msPureAesRoundKeys(const uint64_t *keys, int64_t keysLen, int *nr) {
-	*nr = (int)keys[keysLen - 1];
-	return (const uint8_t *)(keys + keysLen - 1 - 2 * (*nr + 1));
-}
-
-static inline int32_t msPureAesAvailable(void) {
-	return (msPureCpuFeatures() & MS_CPU_AES) != 0 && msAesHwAvailable();
-}
-
-static inline void msPureAesGcmSeal(const uint64_t *keys, int64_t keysLen, const uint8_t *nonce, int64_t nonceLen,
-		const uint8_t *aad, int64_t aadLen, const uint8_t *src, int64_t srcLen, int64_t srcAt, int64_t length,
-		uint8_t *dst, int64_t dstLen, int64_t dstAt, uint8_t *tag, int64_t tagLen, int64_t tagAt) {
-	(void)nonceLen; (void)srcLen; (void)dstLen; (void)tagLen;
-	int nr;
-	const uint8_t *rk = msPureAesRoundKeys(keys, keysLen, &nr);
-	msAesGcmHwRun(rk, nr, nonce, aad, (size_t)aadLen, src + srcAt, (size_t)length, dst + dstAt, tag + tagAt, 0);
-}
-
-static inline int32_t msPureAesGcmOpen(const uint64_t *keys, int64_t keysLen, const uint8_t *nonce, int64_t nonceLen,
-		const uint8_t *aad, int64_t aadLen, const uint8_t *src, int64_t srcLen, int64_t srcAt, int64_t length,
-		const uint8_t *tag, int64_t tagLen, int64_t tagAt, uint8_t *dst, int64_t dstLen, int64_t dstAt) {
-	(void)nonceLen; (void)srcLen; (void)dstLen; (void)tagLen;
-	int nr;
-	const uint8_t *rk = msPureAesRoundKeys(keys, keysLen, &nr);
-	return msAesGcmHwOpen(rk, nr, nonce, aad, (size_t)aadLen, src + srcAt, (size_t)length, tag + tagAt, dst + dstAt);
-}
-
-/* GCM open in one pass into a buffer the caller owns alone: the plain text lands in dst before the tag is checked,
- * and a mismatch zeroes dst[dstAt, +length) and returns 0. */
-static inline int32_t msPureAesGcmOpenFresh(const uint64_t *keys, int64_t keysLen, const uint8_t *nonce, int64_t nonceLen,
-		const uint8_t *aad, int64_t aadLen, const uint8_t *src, int64_t srcLen, int64_t srcAt, int64_t length,
-		const uint8_t *tag, int64_t tagLen, int64_t tagAt, uint8_t *dst, int64_t dstLen, int64_t dstAt) {
-	(void)nonceLen; (void)srcLen; (void)dstLen; (void)tagLen;
-	int nr;
-	const uint8_t *rk = msPureAesRoundKeys(keys, keysLen, &nr);
-	uint8_t computed[16];
-	msAesGcmHwRun(rk, nr, nonce, aad, (size_t)aadLen, src + srcAt, (size_t)length, dst + dstAt, computed, 1);
-	uint8_t diff = 0;
-	for (int i = 0; i < 16; i++) diff |= computed[i] ^ tag[tagAt + i];
-	msPureHwWipe(computed, sizeof(computed));
-	msDeclassify(&diff, sizeof(diff));
-	if (diff != 0) {
-		msPureHwWipe(dst + dstAt, (size_t)length);
-		return 0;
-	}
-	return 1;
-}
-
-/* CBC encryption of src's whole blocks into dst, then of dst's last block in place: the caller has put the rest of
- * src and the padding there, so dst is one block longer than src's whole blocks. */
-static inline void msPureAesCbcEncrypt(const uint64_t *keys, int64_t keysLen, const uint8_t *iv, int64_t ivLen,
-		const uint8_t *src, int64_t srcLen, uint8_t *dst, int64_t dstLen) {
-	(void)ivLen; (void)srcLen;
-	int nr;
-	const uint8_t *rk = msPureAesRoundKeys(keys, keysLen, &nr);
-	size_t whole = (size_t)dstLen - 16;
-	msAesCbcHwEncrypt(rk, nr, iv, src, whole, dst);
-	msAesCbcHwEncrypt(rk, nr, whole ? dst + whole - 16 : iv, dst + whole, 16, dst + whole);
-}
-
-static inline void msPureAesCbcDecrypt(const uint64_t *keys, int64_t keysLen, const uint8_t *iv, int64_t ivLen,
-		const uint8_t *src, int64_t srcLen, uint8_t *dst, int64_t dstLen) {
-	(void)ivLen; (void)dstLen;
-	int nr;
-	const uint8_t *rk = msPureAesRoundKeys(keys, keysLen, &nr);
-	msAesCbcHwDecrypt(rk, nr, iv, src, (size_t)srcLen, dst);
 }
 
 /* IETF ChaCha20 (key words, nonce words, 32-bit counter) over the leading whole blocks the vector kernel batches:

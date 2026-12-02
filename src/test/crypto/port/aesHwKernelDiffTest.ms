@@ -1,6 +1,6 @@
-import { expandKey } from "../aes";
-import { aesHwAvailable, aesGcmHwSeal, aesGcmHwOpen, aesGcmHwOpenFresh, aesCbcHwEncrypt, aesCbcHwDecrypt } from "../hw";
-import { aesGcmHwSealMs, aesGcmHwOpenMs, aesGcmHwOpenFreshMs, aesCbcHwEncryptMs, aesCbcHwDecryptMs } from "./aesHw";
+import { expandKey } from "std/crypto/pure/aes";
+import { aesCbcHwDecrypt, aesCbcHwEncrypt, aesGcmHwOpen, aesGcmHwOpenFresh, aesGcmHwSeal, aesHwAvailable } from "std/crypto/pure/kernels/aesHw";
+import { aesCbcOracleDecrypt, aesCbcOracleEncrypt, aesGcmOracleOpen, aesGcmOracleOpenFresh, aesGcmOracleSeal } from "../oracle/kernels";
 
 let rngState: uint64 = 0x9e3779b97f4a7c15;
 
@@ -43,8 +43,8 @@ function gcmCase(keySize: int32, aadSize: int32, length: int32, offset: int32): 
 	const msOut = cOut.slice(0);
 	const cTag = randomBytes(20);
 	const msTag = cTag.slice(0);
-	aesGcmHwSeal(keys, nonce, aad, src, offset, length, cOut, offset + 1, cTag, 2);
-	aesGcmHwSealMs(keys, nonce, aad, src, offset, length, msOut, offset + 1, msTag, 2);
+	aesGcmOracleSeal(keys, nonce, aad, src, offset, length, cOut, offset + 1, cTag, 2);
+	aesGcmHwSeal(keys, nonce, aad, src, offset, length, msOut, offset + 1, msTag, 2);
 	expect(sameBytes(cOut, msOut), `seal text ${where}`);
 	expect(sameBytes(cTag, msTag), `seal tag ${where}`);
 
@@ -52,28 +52,28 @@ function gcmCase(keySize: int32, aadSize: int32, length: int32, offset: int32): 
 	const text = cOut.slice(offset + 1, offset + 1 + length);
 	const cBack = randomBytes(length + 5);
 	const msBack = cBack.slice(0);
-	expect(aesGcmHwOpen(keys, nonce, aad, text, 0, length, tag, 0, cBack, 3), `C open ${where}`);
-	expect(aesGcmHwOpenMs(keys, nonce, aad, text, 0, length, tag, 0, msBack, 3), `ms open ${where}`);
+	expect(aesGcmOracleOpen(keys, nonce, aad, text, 0, length, tag, 0, cBack, 3), `C open ${where}`);
+	expect(aesGcmHwOpen(keys, nonce, aad, text, 0, length, tag, 0, msBack, 3), `ms open ${where}`);
 	expect(sameBytes(cBack, msBack), `open text ${where}`);
 	expect(sameBytes(cBack.slice(3, 3 + length), src.slice(offset)), `open round trip ${where}`);
 
 	const cFresh = randomBytes(length + 5);
 	const msFresh = cFresh.slice(0);
-	expect(aesGcmHwOpenFresh(keys, nonce, aad, text, 0, length, tag, 0, cFresh, 1), `C fresh ${where}`);
-	expect(aesGcmHwOpenFreshMs(keys, nonce, aad, text, 0, length, tag, 0, msFresh, 1), `ms fresh ${where}`);
+	expect(aesGcmOracleOpenFresh(keys, nonce, aad, text, 0, length, tag, 0, cFresh, 1), `C fresh ${where}`);
+	expect(aesGcmHwOpenFresh(keys, nonce, aad, text, 0, length, tag, 0, msFresh, 1), `ms fresh ${where}`);
 	expect(sameBytes(cFresh, msFresh), `fresh text ${where}`);
 
 	const bad = tag.slice(0);
 	bad[(length + aadSize) & 15] ^= 0x40;
 	const cDenied = randomBytes(length + 5);
 	const msDenied = cDenied.slice(0);
-	expect(!aesGcmHwOpen(keys, nonce, aad, text, 0, length, bad, 0, cDenied, 3), `C tampered tag ${where}`);
-	expect(!aesGcmHwOpenMs(keys, nonce, aad, text, 0, length, bad, 0, msDenied, 3), `ms tampered tag ${where}`);
+	expect(!aesGcmOracleOpen(keys, nonce, aad, text, 0, length, bad, 0, cDenied, 3), `C tampered tag ${where}`);
+	expect(!aesGcmHwOpen(keys, nonce, aad, text, 0, length, bad, 0, msDenied, 3), `ms tampered tag ${where}`);
 	expect(sameBytes(cDenied, msDenied), `tampered open leaves dst ${where}`);
 	const cWiped = randomBytes(length + 5);
 	const msWiped = cWiped.slice(0);
-	expect(!aesGcmHwOpenFresh(keys, nonce, aad, text, 0, length, bad, 0, cWiped, 1), `C fresh tampered ${where}`);
-	expect(!aesGcmHwOpenFreshMs(keys, nonce, aad, text, 0, length, bad, 0, msWiped, 1), `ms fresh tampered ${where}`);
+	expect(!aesGcmOracleOpenFresh(keys, nonce, aad, text, 0, length, bad, 0, cWiped, 1), `C fresh tampered ${where}`);
+	expect(!aesGcmHwOpenFresh(keys, nonce, aad, text, 0, length, bad, 0, msWiped, 1), `ms fresh tampered ${where}`);
 	expect(sameBytes(cWiped, msWiped), `tampered fresh dst ${where}`);
 }
 
@@ -87,14 +87,14 @@ function cbcCase(keySize: int32, length: int32): void {
 	const cOut = new Array<uint8>(length + 16);
 	for (let i = 0; i < 16; i++) cOut[length + i] = last[i];
 	const msOut = cOut.slice(0);
-	aesCbcHwEncrypt(keys, iv, src, cOut);
-	aesCbcHwEncryptMs(keys, iv, src, msOut);
+	aesCbcOracleEncrypt(keys, iv, src, cOut);
+	aesCbcHwEncrypt(keys, iv, src, msOut);
 	expect(sameBytes(cOut, msOut), `cbc encrypt ${where}`);
 
 	const cPlain = new Array<uint8>(length);
 	const msPlain = new Array<uint8>(length);
-	aesCbcHwDecrypt(keys, iv, src, cPlain);
-	aesCbcHwDecryptMs(keys, iv, src, msPlain);
+	aesCbcOracleDecrypt(keys, iv, src, cPlain);
+	aesCbcHwDecrypt(keys, iv, src, msPlain);
 	expect(sameBytes(cPlain, msPlain), `cbc decrypt ${where}`);
 }
 

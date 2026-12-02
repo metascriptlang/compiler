@@ -1,11 +1,12 @@
 /**
- * AES on the CPU's AES and carry-less multiply extensions, as runtime/crypto/ciphers/aesHw.c runs them: GCM as 8
- * blocks of CTR and one aggregated GHASH per pass, and CBC, encryption serial and decryption 8 blocks per pass. The
- * entries take what hw.cms declares for the C kernel. The C compiler must target the CPU (a build that names no
- * --cpu does), and the caller checks aesHwAvailable first.
+ * AES-GCM and AES-CBC on the CPU's AES and carry-less multiply extensions (Arm AES + PMULL, x86-64 AES-NI +
+ * PCLMULQDQ): GCM as 8 blocks of CTR and one aggregated GHASH per pass, and CBC, encryption serial and decryption 8
+ * blocks per pass. The same algorithm as its differential oracle src/test/crypto/oracle/kernels/aesHw.c. Every entry
+ * takes the portable key schedule of std/crypto/pure/aes.ms, and the caller checks aesHwAvailable first.
  */
 
 import { wipeBytes, declassify } from "../secret";
+import { pureCpuFeatures } from "../hw";
 
 @include("runtime/crypto/cpuFeatures.h");
 
@@ -615,7 +616,19 @@ when (arm64 || amd64 || x86_64) {
 	}
 }
 
-export function aesGcmHwSealMs(
+const aesFeature = 4;
+
+/** True when AES-GCM and AES-CBC run on the CPU's AES and carry-less multiply extensions. */
+export function aesHwAvailable(): boolean {
+	when (arm64 || amd64 || x86_64) {
+		return (pureCpuFeatures() & aesFeature) != 0;
+	} else {
+		return false;
+	}
+}
+
+/** AES-GCM seal of `src[srcAt, +length)` into `dst[dstAt, +length)` (the same range is allowed) and the tag into `tag[tagAt, +16)`. */
+export function aesGcmHwSeal(
 	keys: Readonly<Span<uint64>>,
 	nonce: Readonly<Span<uint8>>,
 	aad: Readonly<Span<uint8>>,
@@ -631,11 +644,12 @@ export function aesGcmHwSealMs(
 		const nr = roundCount(keys);
 		gcmHwRun(roundKeyBytes(keys, nr), nr, readPtr(nonce, 0), readPtr(aad, 0), aad.length, readPtr(src, srcAt), length, writePtr(dst, dstAt), writePtr(tag, tagAt), false);
 	} else {
-		throw new Error("aesGcmHwSealMs: no AES kernel for this cpu; callers check aesHwAvailable first");
+		throw new Error("aesGcmHwSeal: no AES kernel for this cpu; callers check aesHwAvailable first");
 	}
 }
 
-export function aesGcmHwOpenMs(
+/** AES-GCM open: true with the plain text in `dst[dstAt, +length)`, or false with `dst` untouched when the tag does not verify. */
+export function aesGcmHwOpen(
 	keys: Readonly<Span<uint64>>,
 	nonce: Readonly<Span<uint8>>,
 	aad: Readonly<Span<uint8>>,
@@ -651,11 +665,12 @@ export function aesGcmHwOpenMs(
 		const nr = roundCount(keys);
 		return gcmHwOpen(roundKeyBytes(keys, nr), nr, readPtr(nonce, 0), readPtr(aad, 0), aad.length, readPtr(src, srcAt), length, readPtr(tag, tagAt), writePtr(dst, dstAt));
 	} else {
-		throw new Error("aesGcmHwOpenMs: no AES kernel for this cpu; callers check aesHwAvailable first");
+		throw new Error("aesGcmHwOpen: no AES kernel for this cpu; callers check aesHwAvailable first");
 	}
 }
 
-export function aesGcmHwOpenFreshMs(
+/** AES-GCM open in one pass into a buffer only the caller holds: true with the plain text in `dst[dstAt, +length)`, or false with that range zeroed. */
+export function aesGcmHwOpenFresh(
 	keys: Readonly<Span<uint64>>,
 	nonce: Readonly<Span<uint8>>,
 	aad: Readonly<Span<uint8>>,
@@ -683,11 +698,12 @@ export function aesGcmHwOpenFreshMs(
 		}
 		return true;
 	} else {
-		throw new Error("aesGcmHwOpenFreshMs: no AES kernel for this cpu; callers check aesHwAvailable first");
+		throw new Error("aesGcmHwOpenFresh: no AES kernel for this cpu; callers check aesHwAvailable first");
 	}
 }
 
-export function aesCbcHwEncryptMs(
+/** AES-CBC encryption of the whole blocks of `src` into `dst`, then of `dst`'s last block, which the caller filled with the rest of `src` and the padding, in place. */
+export function aesCbcHwEncrypt(
 	keys: Readonly<Span<uint64>>,
 	iv: Readonly<Span<uint8>>,
 	src: Readonly<Span<uint8>>,
@@ -701,11 +717,12 @@ export function aesCbcHwEncryptMs(
 		cbcHwEncrypt(rk, nr, readPtr(iv, 0), readPtr(src, 0), whole, out);
 		cbcHwEncrypt(rk, nr, whole != 0 ? out + (whole - 16) : readPtr(iv, 0), out + whole, 16, out + whole);
 	} else {
-		throw new Error("aesCbcHwEncryptMs: no AES kernel for this cpu; callers check aesHwAvailable first");
+		throw new Error("aesCbcHwEncrypt: no AES kernel for this cpu; callers check aesHwAvailable first");
 	}
 }
 
-export function aesCbcHwDecryptMs(
+/** AES-CBC decryption of the whole blocks of `src` into `dst` of the same length. */
+export function aesCbcHwDecrypt(
 	keys: Readonly<Span<uint64>>,
 	iv: Readonly<Span<uint8>>,
 	src: Readonly<Span<uint8>>,
@@ -715,6 +732,6 @@ export function aesCbcHwDecryptMs(
 		const nr = roundCount(keys);
 		cbcHwDecrypt(roundKeyBytes(keys, nr), nr, readPtr(iv, 0), readPtr(src, 0), src.length, writePtr(dst, 0));
 	} else {
-		throw new Error("aesCbcHwDecryptMs: no AES kernel for this cpu; callers check aesHwAvailable first");
+		throw new Error("aesCbcHwDecrypt: no AES kernel for this cpu; callers check aesHwAvailable first");
 	}
 }
