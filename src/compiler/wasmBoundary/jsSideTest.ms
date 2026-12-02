@@ -999,11 +999,11 @@ test "js side: a VecBox result is owned with its typed array and a view reports 
 
 test "js side: a typed array result is rebuilt as a new array of its class over a copy of its bytes, keeping its offset and length" {
 	const code = textOf(bindingsFor(["rampF"]));
-	assert code.includes("const d = __msb.takes.push((p, n, o, k) => { r = new globalThis.Float32Array(__msbMod.HEAPU8.slice(p >>> 0, (p >>> 0) + n).buffer, o, k); }) - 1;"), code;
+	assert code.includes("const d = __msb.takes.push((p, n, o, k) => { const q = p >>> 0; r = o === 0 && n === k << 2 && (q & 3) === 0 ? __msbMod.HEAPF32.slice(q >>> 2, (q >>> 2) + k) : new globalThis.Float32Array(__msbMod.HEAPU8.slice(q, q + n).buffer, o, k); }) - 1;"), code;
 	assert code.includes("try { __msbMod._msb_calc_rampF(a0); } catch (e) { throw __msb.die(e); }"), code;
 	assert code.includes("return r;");
 	const maybe = textOf(nullableBindings(["maybeBytes"]));
-	assert maybe.includes("\tlet r = null;\n\tconst d = __msb.takes.push((p, n, o, k) => { r = new globalThis.Uint8ClampedArray("), maybe;
+	assert maybe.includes("\tlet r = null;\n\tconst d = __msb.takes.push((p, n, o, k) => { const q = p >>> 0; r = new globalThis.Uint8ClampedArray(__msbMod.HEAPU8.slice(q, q + n).buffer, o, k); }"), maybe;
 }
 
 const MODES = `

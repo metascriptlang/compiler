@@ -334,10 +334,10 @@ test "wasm entry: each runtime export is used by the js glue of that function an
 		if (allocates || callback) want += ",_malloc,_free";
 		want += ",_MsMain";
 		assert e.exportedFunctions.join(",") == want;
-		const copiesFloat32 = ["scale", "total"].includes(name);
+		const readsFloat32 = ["scale", "total"].includes(name) || code.includes("__msbMod.HEAPF32.slice(");
 		assert e.runtimeMethods.join(",") == (
-			copiesFloat32 ? "HEAPU8,HEAPF32" : "HEAPU8"
-		);
+			readsFloat32 ? "HEAPU8,HEAPF32" : "HEAPU8"
+		), name + ": " + e.runtimeMethods.join(",");
 		assert (code.includes("_free(") || code.includes("__msbFree(")) == allocates;
 	}
 }
@@ -530,6 +530,7 @@ test "wasm entry: a Handle of a VecBox is typed in place and its view exports ap
 test "wasm entry: a typed array result is handed to msb_rt only when it is exactly its class and nothing else holds it or its buffer" {
 	const e = entryFor(["rampF", "rampI", "rampF2"]);
 	const s = e.source;
+	assert e.runtimeMethods.includes("HEAPF32") && e.runtimeMethods.includes("HEAP32"), e.runtimeMethods.join(",");
 	assert s.includes("\t\tconst r = msbm0_rampF(n);\n\t\tmsbTypedFloat32Array(r, \"rampF\");"), s;
 	assert s.includes("\t\tmsbTypedInt32Array(r, \"rampI\");");
 	assert s.split("function msbTypedFloat32Array(r: Float32Array, f: string): void {").length == 2;
