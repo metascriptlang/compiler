@@ -7035,7 +7035,7 @@ function typeDisplayNameInner(t: Readonly<Type | null>, shown: BitSet<TypeFlag>,
 	if (t.kind == TypeKind.Ref && t.typeReturn != null && t.typeReturn.kind == TypeKind.Array) {
 		const refElem = t.typeReturn.typeReturn;
 		if (refElem != null) {
-			const elemText = refElem.kind == TypeKind.Function ? signatureTextInner(refElem, open, shapes) : typeDisplayNameInner(refElem, 0 as BitSet<TypeFlag>, open, shapes);
+			const elemText = refElem.kind == TypeKind.Function && !isJsKeptFunction(refElem) ? signatureTextInner(refElem, open, shapes) : typeDisplayNameInner(refElem, 0 as BitSet<TypeFlag>, open, shapes);
 			const grouped = spellsTopLevelOperator(elemText) ? "(" + elemText + ")" : elemText;
 			return (isReadonlyArray(t) ? "readonly " : "") + grouped + "[]";
 		}
