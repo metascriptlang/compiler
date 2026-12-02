@@ -1290,6 +1290,7 @@ void* msHeapCalloc(size_t count, size_t size) {
 static __attribute__((noinline)) void msHeapFreeRemote(msHeapHandle* here, msHeapHandle* owner, void* p, size_t size) {
     msHeapChunk* base = msHeapPage(p);
     if (size <= MS_HEAP_SMALL_ROOM) {
+        if (!size || size % MS_HEAP_ALIGN) msHeapFreedTwice(p);
         msHeapSmall* chunk = (msHeapSmall*)base;
         if (msHeapCellOffset(chunk, p) >= msHeapHandedOut(chunk)) msHeapFreedTwice(p);
         uintptr_t home = msHeapHomeMark(chunk), seen = msHeapMarkOf(p);
@@ -1321,7 +1322,7 @@ void msHeapFree(void* p) {
     msHeapHandle* ownerReadAheadOfRegion = __atomic_load_n(&base->owner, __ATOMIC_RELAXED);
     msHeapHandle* here = msHeapCurrent;
     if (__builtin_expect(here == NULL, 0)) { msHeapFreeSlow(p); return; }
-    if (ownerReadAheadOfRegion != here) { msHeapFreeSlow(p); return; }
+    if (ownerReadAheadOfRegion != here) { msHeapFreeRemote(here, ownerReadAheadOfRegion, p, size); return; }
 #else
     msHeapHandle* here = &msHeapOnly;
 #endif
