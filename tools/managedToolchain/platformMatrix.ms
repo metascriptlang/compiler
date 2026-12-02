@@ -1,5 +1,5 @@
-import { argv, cwd, env, platform, exit, spawn, ChildStream, ProcessErrorKind } from "std/process";
-import { appendFile, ensureDir, exists, readFile, readDir, removeAll } from "std/fs";
+import { arch, argv, cwd, env, pid, platform, exit, spawn, ChildStream, ProcessErrorKind } from "std/process";
+import { appendFile, ensureDir, exists, mkdirExclusive, readFile, readDir, removeAll } from "std/fs";
 import { basename, join } from "std/fs/path";
 
 // msc run tools/managedToolchain/platformMatrix.ms build --out=<dir> --host=<name> --hostTarget=<target> [--bundle=<dir>] [--targets=a,b] [--consumers=x,y] [--compilers=zig,bundle] [--debuggerPath=<dir put first on PATH for lldb/gdb>]
@@ -488,6 +488,69 @@ function runBuilt(opts: Record<string, string>): void {
 	}
 }
 
+function gate(): int32 {
+	const candidate = env.get("MSC") ?? "";
+	if (candidate == "") throw new Error("matrix: MSC must name the candidate");
+	const host = TARGETS.find((t: Target): boolean =>
+		t.os == (platform == "darwin" ? "macos" : platform) &&
+		t.cpu == arch && t.abi == "",
+	);
+	if (host == null) throw new Error(`matrix: unsupported host ${platform}/${arch}`);
+	const resource = capture(candidate, ["cc", "-print-resource-dir"], RUN_LIMIT_MS);
+	const path = resource.out.trim().split("\\").join("/");
+	const at = path.lastIndexOf("/lib/clang/");
+	if (resource.code != 0 || at < 1 || !exists(path)) {
+		throw new Error(`matrix: cannot locate the candidate's bundle: ${path} ${resource.err}`);
+	}
+	const bundle = path.substring(0, at);
+	if (!exists(join(bundle, "runtime"))) throw new Error(`matrix: no runtime in ${bundle}`);
+	const root = join(cwd(), "out");
+	const dir = join(root, `toolchain-matrix-${pid}-${Date.now()}`);
+	if (!ensureDir(root).ok || !mkdirExclusive(dir).ok) {
+		throw new Error(`matrix: cannot create ${dir}`);
+	}
+	defer removeAll(dir);
+	console.log(`matrix: ${host.name}, candidate ${candidate}, bundle ${bundle}`);
+	build({ out: dir, host: host.name, hostTarget: host.name, bundle, compilers: "bundle" });
+	const report = readFile(join(dir, `${host.name}.tsv`));
+	if (!report.ok) throw new Error(`matrix: cannot read scoreboard: ${report.error.message}`);
+	const covered: Record<string, string> = {};
+	const failures: string[] = [];
+	for (const line of report.value.split("\n")) {
+		if (line == "") continue;
+		const fields = line.split("\t");
+		if (fields.length != 9 || fields[2] != "bundle" || fields[4] != host.name ||
+			!(fields[3] == "debug" && fields[5] == "info") &&
+			!["ok", "FAIL", "n/a"].includes(fields[5])) {
+			throw new Error(`matrix: malformed scoreboard row: ${line}`);
+		}
+		const key = `${fields[0]} ${fields[1]}`;
+		const phase = `${key} ${fields[3]}`;
+		if (covered.has(phase)) throw new Error(`matrix: duplicate ${phase}`);
+		covered.set(phase, fields[5]);
+		if (fields[5] == "FAIL") {
+			failures.push(`${key} ${fields[3]}`);
+			console.log(`matrix: ${key}: ${fields.slice(7).join(" ")}`);
+		}
+	}
+	for (const target of TARGETS) {
+		const cold = `helloCold ${target.name} build`;
+		if (!covered.has(cold)) throw new Error(`matrix: missing ${cold}`);
+		for (const consumer of CONSUMERS) {
+			const phase = consumer.kind == "hcr" && target.name == host.name ? "run" : "build";
+			const key = `${consumer.name} ${target.name} ${phase}`;
+			if (!covered.has(key)) throw new Error(`matrix: missing ${key}`);
+			if (phase == "build" && covered.get(key) == "ok" &&
+				!covered.has(`${consumer.name} ${target.name} run`)) {
+				throw new Error(`matrix: ${key} succeeded without a run row`);
+			}
+		}
+	}
+	for (const key of failures) console.log(`FAIL matrix ${key}`);
+	console.log("matrix: complete");
+	return failures.length == 0 ? 0 : 1;
+}
+
 function rowOf(rows: Record<string, string[]>, key: string): string[] {
 	return rows[key] ?? [];
 }
@@ -569,12 +632,13 @@ when (!testBuild) {
 		env.set("PATH", debuggerPath + separator + env.get("PATH"));
 	}
 	match (mode) {
+		"gate" => exit(gate()),
 		"build" => build(opts),
 		"run" => runBuilt(opts),
 		"summary" => summary(opts),
 		_ => {
 			console.log(
-				"usage: platformMatrix.ms build|run|summary " +
+				"usage: platformMatrix.ms gate (with MSC) or build|run|summary " +
 				"--out=<dir> --host=<name> --hostTarget=<target> " +
 				"[--bundle=<dir>] [--targets=..] [--consumers=..] " +
 				"[--compilers=..]",
