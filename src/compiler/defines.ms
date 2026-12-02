@@ -178,9 +178,9 @@ export function formatDefines(t: DefineTable): string {
 	return out;
 }
 
-export function defineIdentity(t: DefineTable): string {
+export function defineIdentity(t: DefineTable, except: string = ""): string {
 	let out = "";
-	for (const n of [...t.names].sort()) out = out + " -d:" + n + "=" + definedValue(t, n);
+	for (const n of [...t.names].sort()) if (n != except) out = out + " -d:" + n + "=" + definedValue(t, n);
 	return out;
 }
 

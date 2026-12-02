@@ -878,7 +878,7 @@ function oracleInstances(session: BuildSession, instances: Node[] | undefined | 
 }
 
 function loweredConfigText(opts: CliOptions): string {
-	return `${opts.target as number}|${opts.mode}|${opts.gcMode}|${opts.targetOs}|${opts.cpuTarget}|${opts.abi}|${opts.isHcr}|${opts.sanitize}|${defineIdentity(opts.defines)}`;
+	return `${opts.target as number}|${opts.mode}|${opts.gcMode}|${opts.targetOs}|${opts.cpuTarget}|${opts.abi}|${opts.isHcr}|${opts.sanitize}|${defineIdentity(opts.defines, "projectDir")}`;
 }
 
 function programWithInstances(program: Node, instances: Node[] | null): Node {
