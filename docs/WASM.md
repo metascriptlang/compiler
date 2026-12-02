@@ -15,7 +15,8 @@ The caller still writes `evaluate(3, (v) => v * 2)`. Where things live:
 `src/compiler/wasmBoundary/` (`manifest.ms` decides what crosses and refuses the rest,
 `jsSide.ms`/`jsGlue.ms` emit the JS half, `wasmSide.ms` the wasm entry, `placement.ms`/
 `placementBuild.ms` the cut and the child emcc build), `src/checker/sendable.ms`
-(`checkWasmFunctions`, the compile-time refusals), `std/ffi` (`Handle`, `VecBox`, `view`), and the
+(`checkWasmFunctions`, the compile-time refusals), `std/ffi` (`Handle`, `VecBox`, `view`,
+`JsFunction`), and the
 oracle `src/test/wasmmix/run.ms` with its programs.
 
 ## What crosses, and what the author gets
@@ -37,6 +38,7 @@ unless its `@columns` says otherwise.
 | A JS function called by name | an `extern function` a `when` declares for JS only, reached by wasm-placed code, is called on the JS side through its `from` name or pattern; parameters and result as a callback's, an enum its module exports too; its throw is catchable in wasm; a `Promise<T>` result is awaited in wasm, a rejection being a catchable `Error` that, uncaught, reaches the JS caller as the same object; a declaration of the same name for the wasm half wins; a `Promise` of an exported enum, nullable too, is awaited as the enum (`jsCallEnum`, 2026-12-01 on rtx, js and mixed); called while a `Span`, `ref` or `out` copy is live it throws | `jsImportCall`, `jsCallGuards`, `refusedJsCall`, `jsAwait`, `jsCallEnum` |
 | A JS object held by wasm | an `extern class` a `when` declares for JS only is a parameter or result of a JS function called by name, of an exported `@wasm` function (its `Promise` result too) and of a callback, nullable too; it crosses as the object itself, so JS gets back the object it passed (`===`); wasm-placed code holds a reference whose `==`, `Map` key and `includes` are the JS object's identity; the JS side keeps the object until wasm drops its last reference; wasm-placed code calls its declared methods, reads and writes its declared fields, builds one with `new C(args)` and calls its static methods, each through a generated JS import keyed by class and member (parameters and result as a JS function called by name has, a `Promise` result awaited); `extern class B extends A` lets a `B` go where an `A` is declared and use `A`'s members; `instanceof` and `as` between JS classes are tested in wasm and agree with JS, because the object is made as the most derived declared class JS reports, a failed `as` being the `invalid object conversion: A is not B` defect naming the declared classes, as the all-JS program prints it; a wasm class extending a JS class, a static field, an accessor of a JS class, a method used as a value, a cast or `instanceof` to or from a non-JS type, a `ref` or `out` of it and a struct field of it at the boundary are refused | `jsObjectHeld`, `jsObjectCrossing`, `jsObjectKeyed`, `jsObjectMembers`, `jsObjectExtends`, `jsObjectMemberAwait`, `jsObjectMemberGuards`, `refusedJsObject`, `refusedJsObjectMembers`, `refusedJsObjectUndeclared` |
 | A closure handed to a JS function | a function-typed parameter of a JS function called by name, or of a method of a held JS class, takes a closure of the wasm side, lent for the call: the JS function calls it any number of times, recursively too, until it returns or throws; its parameters and result are a JS function's result and parameters (bool, integer, float, string, exported enum, JS object, each also nullable; void result); its environment is released when the call ends; a call after the JS function returned throws on the JS side without entering wasm; a throw inside it reaches the JS function, then the wasm caller, then the outer JS caller; outside `--danger` a wrong JS value handed to it throws naming the JS function, the closure and the argument; a nullable closure parameter, a mode, a function, `Span`, `Vec`, struct, `Handle` or `Promise` in its signature, a closure parameter of a JS function that returns a `Promise`, and a function stored in a JS field are refused by name | `closureLent`, `closureLentLate`, `closureLentDestroy`, `closureLentMember`, `closureLentObject`, `closureLentEnum`, `closureLentMix`, `closureLentWrong`, `closureLentLedger`, `refusedClosure`, `refusedClosureField` |
+| A function a JS function keeps | a `JsFunction<F>` parameter (`std/ffi`) of a JS function called by name, or of a method, a constructor or a static of a held JS class, takes an owner that wasm-placed code makes with `JsFunction.from(f)`; JS gets one function per owner (`===` whenever the same owner is passed, to any JS function; two `from` of one closure are two) and calls it while wasm-placed code holds a reference to the owner, recursively too; after the last reference is dropped a call throws on the JS side without entering wasm, naming the JS function that first received the owner, in `--release` and `--danger` too; the closure's environment is released at the drop, and a drop inside its own running call takes effect when that call ends; an owner only its own closure references is dropped by the cycle collector; its parameters are a bool, an integer, a float, a string, each also nullable, or a JS object, its result void or a bool, an integer, a float or a string, each also nullable; a throw inside it reaches the JS caller, and a JS throw passes through it; outside `--danger` a wrong JS value handed to it throws naming the JS function, the closure and the argument; a JS function that returns a `Promise` takes one, and a lent closure may stand beside it; one alive at exit is not in the leak report; `.ms` code cannot call it, cast it or compare two of them, on every backend; the all-JS build has no ownership, so there a call after the drop runs; a nullable one, one as a JS function's result or read from a JS field, one written to a JS field, one inside a lent or kept closure's signature, an `async` closure inside and one as a parameter or result of an exported `@wasm` function are refused by name | `jsFunctionKept`, `jsFunctionKeptDrop`, `jsFunctionKeptSelfDrop`, `jsFunctionKeptIdentity`, `jsFunctionKeptCollector`, `jsFunctionKeptReuse`, `jsFunctionKeptReuseMany`, `jsFunctionKeptKinds`, `jsFunctionKeptWrong`, `jsFunctionKeptThrow`, `jsFunctionKeptSites`, `jsFunctionKeptInference`, `jsFunctionKeptRecursion`, `jsFunctionKeptLeak`, `jsFunctionKeptUnpassed`, `refusedJsFunction`, `refusedJsFunctionChecker` |
 | Errors | a JS throw in a callback reaches the JS caller as the same object; a wasm throw reaches it as an Error; a trap ends the instance and every later call says so | `callbackThrow*`, `spanThrow`, `handleTrap` |
 | Owner `Handle<T>` of an exported class | wasm owns it, JS holds a counted reference: `release`, `retain`, `[Symbol.dispose]`; a release while a call lends it waits for that call. The JS side reaches the object as `h.value().member`: a method call and a getter or setter run in wasm on the handle, a read or write of a number, boolean or enum field is done by the JS side in wasm memory, and any other field goes through a call; `h.value()` used any other way, and a write or method call through a copied struct or `Vec` field, are refused. `Handle.retain(new C(…))` written on the JS side builds the object in wasm; any other `Handle.retain`, `Handle.borrow` or `Handle.at` of the class there is refused, so a `Handle<C>` on the JS side always holds a wasm object. A JS caller outside the program that holds a handle reaches the object as `h.ptr.object()`, which carries every public member of the class and of its bases with a boundary form (a member the class overrides is the class's): methods, fields, and getters and setters as accessors under their own name (`o.twice`, `o.twice = 4`), the JS half's own calls or not; a member with a callback parameter and one with no boundary form are absent, so a read is `undefined` and a write throws, as on a plain class instance. Outside `--danger` its arguments are checked as an exported function's are (`TypeError`/`RangeError` naming `Class.member` and the parameter, the instance surviving), and a `Handle` argument must be a handle of the declared class (`got Handle<Gauge>`) | `handleForeign`, `handleBasic`, `handleRetain`, `handleMisuse`, `handleDestroy`, `handleMembers`, `handleMemberRelease`, `handleFieldKinds`, `handleFieldMisuse`, `handleConstruct`, `refusedHandleRead`, `refusedHandleCopyWrite`, `refusedHandleMake` |
 | `Handle<VecBox<T>>.view(f)` | a Span over wasm memory, no copy, only inside `f`; a boundary call while it is open throws (it could grow memory) | `handleView*`, `refusedKeptView*` |
@@ -250,6 +252,60 @@ the tree before its last test-only changes: `closureLent`, `closureLentMember`,
 measured: a constructor or a static of a held JS class that takes a closure, the tree column in
 `--release` and `--danger`, the cost of a call through a lent closure, Chrome for the other five
 programs.
+
+The kept function row was measured 2026-12-03 on rtx (Linux) with a candidate the job built from
+`wt/js-wasm-one-program-lane-jshalf` (the log names no tree; after `d5921e6b871` the lane's
+commits only add programs, up to tree `dbd0221f9212`): `check` clean on 649 modules, the nine unit
+modules 337/337, `src/test/js/jsFunctionKept.ms` 2/2, `src/test/c/jsFunctionKept.ms` 16/16, and
+`wasmmix: 70/74 pass` over the kept function programs and their callback, closure, handle and
+JS-object neighbours, the row's programs among the 70 except `jsFunctionKeptReuseMany`, which was
+written after that job started and passed on m1m the same day (`wasmmix: 1/1 pass`).
+`jsFunctionKeptDrop` drops an owner held by a module variable, by a field and by a block scope:
+each time the captured object's `onDestroy` runs at the drop and the next call throws (`tally 1
+got 5`, `called`, `tally 1 released`, `'jsRecord' used a function after wasm dropped its last
+reference to it`). `jsFunctionKeptSelfDrop` clears the owner inside its own call
+(`in call`, `after clear 4`, `tally 1 released`, `called`), and the call after it throws.
+`jsFunctionKeptIdentity` hands one owner to two JS functions and two owners of one closure to one
+(`a===b true, a===c true`, `x===y false`), and JS removes a listener by the function it was given
+(`listening 1`, `heard5;`, `listening 0`). `jsFunctionKeptCollector` still calls a held owner after
+three rounds of 400 two-object cycles (`tally 1 got 3`), and calls a self-referencing one once
+(`tally 2 got 1, owner true`) before the next round releases it (`tally 2 released`) and its call
+throws. `jsFunctionKeptReuse` drops an owner and makes another: the old function throws and the new
+one runs (`tally 2 got 1`); `jsFunctionKeptReuseMany` makes 100 owners one after the other, each
+replacing the last, and JS then finds `alive 1 dead 99` with the captured class's ledger balanced
+(a throwaway count on m1m read 6 distinct addresses for the 100). `jsFunctionKeptKinds` keeps nine
+functions over `int32`, `boolean`, `float64`, `string`, a JS object and a nullable `string`,
+`int32`, `float64` and `boolean` (`undefined | false/true | 42 | 3 | <ab> | null/x! | null/14 |
+null/true/false | undefined`),
+`jsFunctionKeptWrong` hands wrong values (`RangeError: jsKeepMisuse: argument 2 of closure 'f'
+expected int32, got 1.5`, `TypeError: jsKeepMisuse: argument 3 of closure 'f' expected Item, found
+null`), `jsFunctionKeptThrow` throws from one (`js caught boom 1`), lets a JS throw pass through
+one (`js caught outer`) and catches it inside one (`wasm caught outer`), and `jsFunctionKeptSites`
+passes one to a constructor, a method, a static, beside a lent closure, and to a JS function that
+returns a `Promise`. The corpus programs `jsFunctionOwnerReleases` (C, danger and the Raiser) and
+`jsFunctionValuesOnEveryBackend` (those and JS) are identical across their columns. Build modes:
+in the same job `--danger` prints for `jsFunctionKeptDrop` what the dev build prints, and `ok` for
+the five calls of `jsFunctionKeptWrong`, the argument checks of a JS call being off there
+(`compile.ms` `jsCallsChecked`); the harness passes no mode, so no program pins either. The
+all-JS build, m1m, 2026-12-03, Node 24.1.0, emcc 5.0.5, a candidate of tree `dbd0221f9212`:
+`jsFunctionKeptDrop` built with `--wasm-placement=off` prints `tally 1 got 5`, `called`, `tally 1
+got 6`, `called`, and so on to `scope ended`, `tally 3 got 7`, `called`, with no release and no
+throw, and `jsFunctionKeptCollector` calls the self-referencing owner again after the round
+(`tally 2 got 2, owner true`); the mixed columns of both pass there (`wasmmix: 2/2 pass`). No
+program pins the all-JS side of that difference, because `src/test/wasmmix/run.ms` `runProgram`
+builds and judges the mixed and tree columns whatever `@columns` lists (it tests the list for `c`
+and `js` only): a copy of `jsFunctionKeptDrop` with the all-JS lines failed on its mixed column
+(`[mixed] differs from @stdout: line 3: expected "tally 1 got 6", got "tally 1 released"`). The
+LANG.md example with a driver in a second module, on m1m with the same candidate: `total 2`,
+`called`, `total 5`, `called`, then the throw naming `jsListen`, in the dev, `--release` and
+`--danger` mixed builds, and `total 9`, `called` in place of the throw with
+`--wasm-placement=off`. Not measured:
+Chrome; the wasmmix programs in `--release` and `--danger` as pinned columns; the cost of a call
+through a kept function and of `JsFunction.from`; Windows; an `int64`, another integer width and a
+`float32`; a nullable bool parameter, a nullable float result, a nullable JS object and a JS
+object result; a real build of the refusals `manifestTest.ms` alone pins (a `Promise` of one, a
+`Span`, a mode or a `Handle` in its signature); the same programs on a compiler without the
+feature; the whole `check.sh`.
 
 Dev builds (default mode) add: argument type checks on the functions the entry re-exports, and
 the site in handle messages (`use of Handle<Counter> created at core.ms:8 after release`); at exit
@@ -646,6 +702,62 @@ three handle checks and drop the site.
   declaration (`f: <T>(x: T) => void` does not parse in `.ms`), so its refusal is pinned by
   `manifestTest.ms` alone. A field write of a function is refused rather than lent, because a
   field keeps the function.
+- **A function JS keeps has an owner on the wasm side** (2026-12-03). This is the second lifetime
+  of the entry above, the reference's owned `Closure` (wasm-bindgen `706a03dc`, read by the design
+  step): the JS function is valid until the wasm-side value drops, and a call after that throws in
+  JS. The parts, each an idiom this boundary already had:
+  - *The owner is a type the author holds.* `JsFunction<F>` (`std/ffi`), made only by
+    `JsFunction.from(f)`; the owner is the object `from` returns, not the closure or its
+    environment, so two `from` of one closure are two owners. Inferring "kept" from a bare function
+    type was not an option: the declaration is all the compiler knows about a JS function, and the
+    author needs a value whose lifetime is the function's. It is opaque (no call, no cast, no `==`
+    but against null) so that every build agrees: in the wasm half it is a class holding the
+    closure (`std/ffi/index.cms` under `when (wasmHalf)`, a define only the child build of a mixed
+    program sets, `placementBuild.ms` `wasmHalfDefinesOf`), and everywhere else a copy of `F` with a
+    flag (`src/checker/types.ms` `isJsKeptFunction`), which a call or a comparison would tell apart.
+  - *One JS function per owner.* The registry keeps a `Map` from the owner's id to a cell and the
+    function (`jsGlue.ms` `FN_METHODS`), filled at the first crossing by the adapter of the JS
+    function that received the owner (`jsSide.ms` `adapterOf`), which is why the throw names that
+    function. JS identity is what `removeEventListener` needs.
+  - *The id is the owner's address*, as the reference passes its closure pointer: the same number
+    at the crossing, in the trampoline and in the free, used by JS only as a `Map` key. So the wasm
+    half keeps no table and no free list; the design step's first proposal, a wasm-side id table,
+    was dropped for it.
+  - *A trampoline per call site*, export `msb_fnk_<call>_<parameter>` (`manifest.ms` `keptSymbolOf`,
+    `wasmSide.ms` `keptTrampolineLines`), not one per wire shape as the lent table has: it reaches
+    the owner from the address and calls its closure under the declared type `F`, and one wire shape
+    can carry more than one declared type. The reference it takes of the owner is counted, so the
+    owner and its environment live through the call, which is why a drop inside the call takes
+    effect when it ends (pin `jsFunctionKeptSelfDrop`). The call goes through the wrapper a lent
+    closure uses, so its argument checks and error path are that closure's.
+  - *The free is the wasm side's destroy*, as for a kept callback and a held JS object: the class's
+    `onDestroy` calls the import `msb_fn_free(id)`, which clears the cell and deletes the `Map`
+    entry and never re-enters wasm, since it runs inside a destroy. The import's JS side is emitted
+    for every program (`wasmSide.ms` `jsLibraryOf`), so a `JsFunction` made and never handed to JS
+    builds and runs (pin `jsFunctionKeptUnpassed`).
+  - *The made function tests its own cell, never the `Map`*, because the allocator reuses
+    addresses: a new owner at an old address would otherwise revive the old JS function (pins
+    `jsFunctionKeptReuse`, `jsFunctionKeptReuseMany`). The test stays in `--danger`: without it the
+    trampoline would follow a dangling address.
+
+  Not taken from the reference's owned closure: `forget()` and `into_js_value()`, which give the
+  closure to JS for good, the second freeing it through a `FinalizationRegistry`; "No finalizer"
+  above rejects that, so there is no way to give a function to JS without holding its owner. Nor
+  its recursion guard, as for the lent closure. A `JsFunction` alive at exit is not in the dev leak
+  report, by the held-object rule: wasm releases it by itself, and one held in a module variable
+  for the whole run is not a leak (pin `jsFunctionKeptLeak`).
+  Two results follow from parts that already existed and were kept as they are. The all-JS build
+  has no destroy (the entry "A wasm-owned object is released by the author, not at scope end, on
+  the JS side" above), so there `from` returns a new forwarding function (`std/ffi/index.jms`),
+  identity holds and nothing is ever dropped: a program that calls a function after dropping its
+  owner throws in the mixed build and runs in the all-JS one. And the owner is an ordinary counted object, so one that only its own
+  closure references is a cycle the collector frees (`runtime/drc.c` `msRegisterCycle`), after which
+  the call throws. Refused rather than given a form (texts in `refusedJsFunction`): a nullable
+  one, which has no form yet (the message offers a second extern function without the parameter);
+  one returned by a JS function, because JS owns the functions it makes; a field write, until field
+  writes are designed; one in an exported `@wasm` function's signature or in another closure's,
+  because a `JsFunction` is made by wasm code and received only by a JS function, as a parameter of
+  its own; an `async` closure inside, because the owner returns before the `Promise` settles.
 
 
 ## Is it still green
