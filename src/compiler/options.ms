@@ -337,6 +337,7 @@ export function seedOptionDefines(opts: CliOptions): void {
 	const backendName = opts.target == Target.JS ? "js" : (opts.target == Target.Raiser ? "raiser" : "c");
 	initDefines(opts.defines, backendName, opts.targetOs, buildCpu(opts.targetOs, opts.cpuTarget), opts.gcMode, opts.mode);
 	if (backendName == "js" && runsUnderNode(opts.command)) defineSymbol(opts.defines, "nodejs", "true");
+	if (opts.wasmHalf) defineSymbol(opts.defines, "wasmHalf", "true");
 }
 
 /** `msc run` and `msc test` run a JS build under node, so the build is a node build; any other JS build defines `nodejs` only by `-d:nodejs` or build.ms. */
@@ -952,6 +953,17 @@ test "a JS build run or tested under node defines nodejs, and no other build doe
 	const asked = parseForTest(["build", "--target=js", "-d:nodejs", "a.ms"]);
 	seedOptionDefines(asked);
 	assert isDefined(asked.defines, "nodejs");
+}
+
+test "only the wasm half child build of a mixed program defines wasmHalf" {
+	const child = parseForTest(["build", "--os=emcc", "--app=lib", "--wasm-half=a", "a.ms"]);
+	seedOptionDefines(child);
+	assert isDefined(child.defines, "wasmHalf");
+	for (const args of [["build", "--os=emcc", "--app=lib", "a.ms"], ["build", "a.ms"], ["build", "--target=js", "a.ms"], ["run", "a.ms"]]) {
+		const opts = parseForTest(args);
+		seedOptionDefines(opts);
+		assert !isDefined(opts.defines, "wasmHalf");
+	}
 }
 
 test "build and test refuse --target=raiser instead of building C, whichever order the flags come in" {

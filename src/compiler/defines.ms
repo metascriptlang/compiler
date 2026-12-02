@@ -128,7 +128,7 @@ export function seedProjectDir(t: DefineTable, dir: string): void {
 
 // A name msc answers from its own options, on this build or another: a project define of it would
 // turn `when solana` or `os == …` into a lie about the build.
-const OPTION_NAMES = ["msc", "backend", "os", "cpu", "mm", "mode", "hcr", "projectDir", "posix", "unix", "bsd", "cpu32", "cpu64",
+const OPTION_NAMES = ["msc", "backend", "os", "cpu", "mm", "mode", "hcr", "wasmHalf", "projectDir", "posix", "unix", "bsd", "cpu32", "cpu64",
 	"c", "js", "raiser", "debug", "release", "danger", "drc", "none", "manual",
 	"bare", "solana", "wasm", "emcc", "linux", "macos", "windows", "darwin", "freebsd", "ios", "android"];
 
