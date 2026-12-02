@@ -50,9 +50,10 @@ const iv16: uint8[] = [16, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1];
 /** Each case and the length of the secret dudect varies. */
 const cases: string[] = [
 	"x25519", "ed25519Sign", "p256Sign", "p256Ecdh", "p384Sign", "p384Ecdh", "rsaSignPkcs1", "aesGcmSeal",
-	"aesCbcEncrypt", "xchachaSeal", "xchachaSealLong", "sha256", "hmacSha256", "blake2bKeyed", "argon2i", "leakyBranch",
+	"aesGcmSealLong", "aesCbcEncrypt", "xchachaSeal", "xchachaSealLong", "sha256", "hmacSha256", "blake2bKeyed", "argon2i",
+	"leakyBranch",
 ];
-const lengths: int32[] = [32, 32, 32, 32, 48, 48, 64, 32, 16, 32, 32, 64, 32, 32, 16, 32];
+const lengths: int32[] = [32, 32, 32, 32, 48, 48, 64, 32, 32, 16, 32, 32, 64, 32, 32, 16, 32];
 if (lengths.length != cases.length) throw new Error(`dudectRun: ${cases.length} cases but ${lengths.length} secret lengths`);
 
 let current = "";
@@ -72,7 +73,9 @@ function compute(name: string, secret: uint8[]): uint8[] {
 		if (key == null) throw new Error("rsa key not loaded");
 		return or(rsaSignPkcs1(key, "sha256", secret), name);
 	}
-	if (name == "aesGcmSeal") return [...gcmSealWithNonce(expandKey(secret), nonce12, fixed(9, 100), message)];
+	if (name == "aesGcmSeal" || name == "aesGcmSealLong") {
+		return [...gcmSealWithNonce(expandKey(secret), nonce12, fixed(9, name == "aesGcmSealLong" ? 1024 : 100), message)];
+	}
 	if (name == "aesCbcEncrypt") return [...cbcEncrypt(expandKey(secret), iv16, fixed(11, 64))];
 	if (name == "xchachaSeal" || name == "xchachaSealLong") {
 		const words = new Array<uint32>(8);

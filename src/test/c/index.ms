@@ -23,6 +23,7 @@ import "./importedStmtMacroDiagnostics";
 import "./modulePassDiagnostics";
 import "./modulePassEmit";
 import "./macroSandbox";
+import "./macroCacheStates";
 import "./toycodec";
 import "./structuralPrefix";
 import "./drcLifecycle";

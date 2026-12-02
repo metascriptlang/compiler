@@ -5,7 +5,7 @@
  */
 
 #include "src/test/crypto/oracle/ciphers/aesGcmHw.h"
-#include "runtime/crypto/ciphers/aesHw.h"
+#include "src/test/crypto/oracle/kernels/aesHw.h"
 
 /* The caller has already refused lengths past the SP 800-38D limits (msAesGcmLengthsOk). */
 int msAesGcmHw(const mbedtls_aes_context* aes, const uint8_t iv[12], const uint8_t* aad, size_t aadLen,

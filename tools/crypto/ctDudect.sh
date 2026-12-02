@@ -73,7 +73,7 @@ for c in "${cases[@]}"; do
 	[ "$c" = leakyBranch ] && want=20
 	run "$c" "$want" "$bin" "$c" "$measurements" "$batches" "$seed"
 	case $arch:$c in
-		x86_64:aesGcmSeal | x86_64:aesCbcEncrypt | x86_64:xchachaSeal | x86_64:xchachaSealLong | x86_64:sha256 | x86_64:hmacSha256)
+		x86_64:aesGcmSeal | x86_64:aesGcmSealLong | x86_64:aesCbcEncrypt | x86_64:xchachaSeal | x86_64:xchachaSealLong | x86_64:sha256 | x86_64:hmacSha256)
 			run "$c-portable" "$want" env MS_CRYPTO_PORTABLE=1 "$bin" "$c" "$measurements" "$batches" "$seed" ;;
 	esac
 done

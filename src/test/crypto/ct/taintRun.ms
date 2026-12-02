@@ -121,7 +121,8 @@ const iv16: uint8[] = [16, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1];
 
 const cases: string[] = [
 	"x25519", "ed25519Public", "ed25519Sign", "p256Public", "p256Sign", "p256Ecdh", "p384Public", "p384Sign", "p384Ecdh",
-	"rsaSignPkcs1", "rsaOaepDecrypt", "aesGcmSeal", "aesGcmOpen", "aesCbcEncrypt", "aesCbcDecrypt", "xchachaSeal",
+	"rsaSignPkcs1", "rsaOaepDecrypt", "aesGcmSeal", "aesGcmSealLong", "aesGcmOpen", "aesGcmOpenLong", "aesCbcEncrypt", "aesCbcDecrypt",
+	"aesCbcDecryptLong", "xchachaSeal",
 	"xchachaSealLong", "xchachaOpen", "sha256", "sha512", "hmacSha256", "hkdfSha256", "pbkdf2Sha256", "blake2bKeyed", "argon2i", "argon2id",
 	"leakyBranch", "leakyIndex", "noop",
 ];
@@ -141,14 +142,17 @@ function run(name: string, taint: boolean): uint8[] {
 	if (name == "p384Ecdh") return or(ecdhShared(p384, secretOf(5, 48, taint), or(ecPublicPoint(p384, fixed(7, 48)), "peer")), name);
 	if (name == "rsaSignPkcs1") return or(rsaSignPkcs1(rsaKeyTainted(taint), "sha256", message), name);
 	if (name == "rsaOaepDecrypt") return or(rsaOaepDecrypt(rsaKeyTainted(taint), oaepSha256.decodeHex()), name);
-	if (name == "aesGcmSeal") return orBytes(gcmSealWithNonce(held(expandKey(secretOf(8, 32, taint))), nonce12, secretOf(9, 100, taint), message), name);
-	if (name == "aesGcmOpen") {
-		const sealed = gcmSealWithNonce(expandKey(fixed(8, 32)), nonce12, fixed(9, 100), message);
+	if (name == "aesGcmSeal" || name == "aesGcmSealLong") {
+		const plain = secretOf(9, name == "aesGcmSealLong" ? 1024 : 100, taint);
+		return orBytes(gcmSealWithNonce(held(expandKey(secretOf(8, 32, taint))), nonce12, plain, message), name);
+	}
+	if (name == "aesGcmOpen" || name == "aesGcmOpenLong") {
+		const sealed = gcmSealWithNonce(expandKey(fixed(8, 32)), nonce12, fixed(9, name == "aesGcmOpenLong" ? 1024 : 100), message);
 		return orBytes(gcmOpen(held(expandKey(secretOf(8, 32, taint))), sealed, message), name);
 	}
 	if (name == "aesCbcEncrypt") return orBytes(cbcEncrypt(held(expandKey(secretOf(10, 16, taint))), iv16, secretOf(11, 64, taint)), name);
-	if (name == "aesCbcDecrypt") {
-		const cipher = cbcEncrypt(expandKey(fixed(10, 16)), iv16, fixed(11, 64));
+	if (name == "aesCbcDecrypt" || name == "aesCbcDecryptLong") {
+		const cipher = cbcEncrypt(expandKey(fixed(10, 16)), iv16, fixed(11, name == "aesCbcDecryptLong" ? 1024 : 64));
 		return orBytes(cbcDecrypt(held(expandKeyDecrypt(secretOf(10, 16, taint))), iv16, cipher), name);
 	}
 	if (name == "xchachaSeal" || name == "xchachaSealLong" || name == "xchachaOpen") {

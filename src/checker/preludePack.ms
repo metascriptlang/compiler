@@ -894,6 +894,7 @@ test "preludePack: a symbol keeps the flags above bit 31" {
 		setFlag(sym, SymbolFlag.Exported);
 		setFlag(sym, SymbolFlag.Inline);
 		setFlag(sym, SymbolFlag.IteratorHelper);
+		setFlag(sym, SymbolFlag.ActorKeptParam);
 		sym.nameId = getIdentId(ctx.table.identCache, sym.name);
 		(ctx.table.current.symbols as Map<int32, Symbol>).set(sym.nameId, sym);
 		const key = preludePackKey("high-flags", ".test");
@@ -902,7 +903,7 @@ test "preludePack: a symbol keeps the flags above bit 31" {
 		assert loaded != null;
 		const got = loaded.table.current.symbols.get(getIdentId(loaded.table.identCache, "pkHelper"));
 		assert got != null;
-		assert hasFlag(got, SymbolFlag.Exported) && hasFlag(got, SymbolFlag.Inline) && hasFlag(got, SymbolFlag.IteratorHelper);
+		assert hasFlag(got, SymbolFlag.Exported) && hasFlag(got, SymbolFlag.Inline) && hasFlag(got, SymbolFlag.IteratorHelper) && hasFlag(got, SymbolFlag.ActorKeptParam);
 		remove(`${packRoot()}/${key}.pk`);
 	} finally {
 		pkLeavePrivateCache(prevHome);
