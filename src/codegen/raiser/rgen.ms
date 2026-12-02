@@ -25,7 +25,7 @@ import { RaiserContext, createContext, load, execute } from "../../raiser/contex
 import {
 	RaiserFuncMap, RaiserGlobalMap, createFuncMap,
 	createCompState, allocPackedBlock, emitInst, emitLoadConst, emitRet, emitImplicitReturn, allocRef, allocDyn, raiserClassKey,
-	addConst, declareLocal, declaredSymbol, resetTemps, emitClosurePair,
+	addConst, declareLocal, declaredSymbol, constructorKey, resetTemps, emitClosurePair,
 	registerRaiserFuncDemand, clearRaiserFuncDemand,
 	setRaiserModulePath, getRaiserModulePath,
 	resolveRoutine, RaiserCompState,
@@ -47,6 +47,7 @@ import { registerCoreParsers } from "../../parser/statements/core";
 import { checkProgram } from "../../checker/checkPass";
 import { lowerStaticFieldReads } from "../../transform/lowering/staticLower";
 import { lowerLentFirst, lentFirstLocation } from "./lentFirst";
+import { ctorBodiesOnDemand, isCtorSignature } from "../../checker/ctorRoutine";
 import { transformForRaiser } from "../../transform/raiserLowering";
 import { CallInlining } from "../../transform/lowering/iterInline";
 import { swapLiftedOps, LiftedOpsState } from "../../transform/lowering/destructorLifting";
@@ -395,19 +396,9 @@ export function appendProgramToImage(image: RaiserModule, funcMap: RaiserFuncMap
 		const classNode = unwrapToClassDecl(pd.programStmts[i]);
 		if (classNode != null) {
 			const cd = classNode.data as ClassDeclData;
-			const ctorKey = cd.className + "_new";
-			const ctorIdx = image.functions.length;
-			image.functions.push(raiserPlaceholderFunc());
 			const classSym = declaredSymbol(classNode, cd.className);
-			funcMap.ctorIndices.set(classSym, ctorIdx);
-			const wantsClass = ctorKey == wantFn;
-			if (wantsClass) {
-				wantIdx = ctorIdx;
-				if (wantSym != null) funcMap.ctorIndices.set(wantSym, ctorIdx);
-			}
-			let ctorSyms: Symbol[] = [];
-			let ctorBody: Node | null = null;
-			let ctorRoutine: Symbol | null = null;
+			const wantsClass = cd.className + "_new" == wantFn;
+			const bodies: (Node | null)[] = [];
 			for (const member of cd.classBody) {
 				if (member.kind == NodeKind.MethodDecl && emitsRoutine(member, (member.data as MethodDeclData).methodFlags)) {
 					const md = member.data as MethodDeclData;
@@ -416,19 +407,30 @@ export function appendProgramToImage(image: RaiserModule, funcMap: RaiserFuncMap
 					image.functions.push(raiserPlaceholderFunc());
 					funcMap.symbolIndices.set(declaredSymbol(member, methodKey), idx);
 					reserved.push({ idx, fnName: methodKey, paramSyms: paramSymbolsOf(member, methodKey), body: md.methodBody, routine: null });
-				} else if (member.kind == NodeKind.ConstructorDecl) {
-					const ctd = member.data as ConstructorDeclData;
-					ctorSyms = paramSymbolsOf(member, `${cd.className} constructor`);
-					ctorBody = ctd.ctorBody;
-					ctorRoutine = declaredSymbol(member, `${cd.className} constructor`);
+				} else if (member.kind == NodeKind.ConstructorDecl && !isCtorSignature(member)) {
+					bodies.push(member);
 				}
 			}
-			const initIdx = image.functions.length;
-			image.functions.push(raiserPlaceholderFunc());
-			funcMap.initIndices.set(classSym, initIdx);
-			if (ctorRoutine != null) funcMap.symbolIndices.set(ctorRoutine, initIdx);
-			if (wantsClass && wantSym != null) funcMap.initIndices.set(wantSym, initIdx);
-			ctors.push({ idx: ctorIdx, initIdx, className: cd.className, classBody: cd.classBody, ctorSyms, ctorBody, classSym });
+			if (bodies.length == 0 && !ctorBodiesOnDemand(classSym)) bodies.push(null);
+			for (const member of bodies) {
+				const body = member != null ? declaredSymbol(member, `${cd.className} constructor`) : null;
+				const ctorIdx = image.functions.length;
+				image.functions.push(raiserPlaceholderFunc());
+				const initIdx = image.functions.length;
+				image.functions.push(raiserPlaceholderFunc());
+				const key = constructorKey(classSym, body);
+				funcMap.ctorIndices.set(key, ctorIdx);
+				if (body != null) funcMap.symbolIndices.set(body, initIdx);
+				if (key == classSym) {
+					funcMap.initIndices.set(classSym, initIdx);
+					if (wantsClass) wantIdx = ctorIdx;
+					if (wantsClass && wantSym != null) {
+						funcMap.ctorIndices.set(wantSym, ctorIdx);
+						funcMap.initIndices.set(wantSym, initIdx);
+					}
+				}
+				ctors.push({ idx: ctorIdx, initIdx, className: cd.className, classBody: cd.classBody, ctorSyms: member != null ? paramSymbolsOf(member, `${cd.className} constructor`) : [], ctorBody: member != null ? (member.data as ConstructorDeclData).ctorBody : null, classSym });
+			}
 		}
 	}
 
@@ -782,13 +784,15 @@ export function generateRaiserProject(modules: RaiserModuleInput[], dispatchRegi
 					if (cd.classBody[ci].kind == NodeKind.ConstructorDecl) {
 						hasCtor = true;
 						const ctorKey = cd.className + "_new";
-						globalFuncMap.ctorIndices.set(classSym, funcIdx);
+						const body = declaredSymbol(cd.classBody[ci], `${cd.className} constructor`);
+						const key = constructorKey(classSym, body);
+						globalFuncMap.ctorIndices.set(key, funcIdx);
 						const ctd = cd.classBody[ci].data as ConstructorDeclData;
 						const ctorSyms = paramSymbolsOf(cd.classBody[ci], `${cd.className} constructor`);
 						projectDecls.push({ modulePath: modules[mi].modulePath, isInit: false, classSym, isCtor: true, fnName: ctorKey, paramSyms: ctorSyms, body: nullNode, className: cd.className, classBody: cd.classBody, ctorBody: ctd.ctorBody, routine: null });
 						funcIdx += 1;
-						globalFuncMap.initIndices.set(classSym, funcIdx);
-						globalFuncMap.symbolIndices.set(declaredSymbol(cd.classBody[ci], `${cd.className} constructor`), funcIdx);
+						if (key == classSym) globalFuncMap.initIndices.set(classSym, funcIdx);
+						globalFuncMap.symbolIndices.set(body, funcIdx);
 						projectDecls.push({ modulePath: modules[mi].modulePath, isInit: true, classSym, isCtor: false, fnName: cd.className + "_init", paramSyms: ctorSyms, body: nullNode, className: cd.className, classBody: cd.classBody, ctorBody: ctd.ctorBody, routine: null });
 						funcIdx += 1;
 					}

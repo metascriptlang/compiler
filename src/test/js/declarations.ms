@@ -457,6 +457,12 @@ test "declarations implicit and synthesized inherited constructors remain pendin
 	}
 }
 
+test "declarations refuse a class with several constructor bodies, which a host reaches only by its first" {
+	const result = declarationOf("export class Two { value: int32 = 0; constructor() {} constructor(value: int32) { this.value = value; } }");
+	assert result.files.length == 0;
+	assert declarationMessages(result).contains("needs one written constructor");
+}
+
 test "declarations class callbacks reject inline optional raw host ABI" {
 	const result = declarationOf(`
 export class InlineCallback {

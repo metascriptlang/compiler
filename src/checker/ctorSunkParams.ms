@@ -2,6 +2,7 @@ import { Node, NodeKind, NodeFlag, Symbol, SymbolKind, Type, TypeKind, BinaryExp
 import { forEachChild } from "../ast/visitor";
 import { ModuleGraph, findModule } from "../module/graph";
 import { CheckerContext } from "./context";
+import { ctorVariantIndex } from "./ctorRoutine";
 import { SymbolFlag, hasFlag } from "./symbol";
 import { calledRoutineType } from "./effects";
 import { boundElement, getElementType, isSinkTypeForParam, isUncountedElement, isUnownedSlot, unwrapRefNullUnion } from "./types";
@@ -34,8 +35,7 @@ class Unsettled {
 let _unsettled: Unsettled[] = [];
 
 function heldRoutine(routine: Symbol): Symbol {
-	const held = routine.ctorOwner != null ? routine.ctorOwner.ctorRoutine : null;
-	return held != null ? held : routine;
+	return ctorVariantIndex(routine) >= 0 ? routine.ctorOwner!.ctorRoutine! : routine;
 }
 
 function ctorRoot(routine: Symbol): Symbol {

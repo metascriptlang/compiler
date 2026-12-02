@@ -13,7 +13,8 @@ import { RaiserCopyPlan } from "../../raiser/valueCopy";
 import { RaiserInlineSite, RaiserFunction, createRaiserFunction } from "../../raiser/module";
 import { CHUNK_IMPORT_BASE, RaiserFunctionSource, classIdOf } from "../../raiser/chunk";
 import { CheckerError, Severity, DispatchRegistry, createDispatchRegistry } from "../../checker/context";
-import { placedInstanceOf, placedInstances } from "../../checker/instantiate";
+import { placedCtorBody, placedInstanceOf, placedInstances } from "../../checker/instantiate";
+import { ctorBodyPosition } from "../../checker/ctorRoutine";
 import { raiserRefusal, stdModuleName, tiersDeclaring } from "../../module/tiers";
 import { VmLayouts, createVmLayouts, isScalarClass } from "./layout";
 export { isScalarClass } from "./layout";
@@ -791,12 +792,16 @@ function demandStd(sym: Symbol, demand: () => int32): int32 {
 	return idx;
 }
 
+function emitted(sym: Symbol): Symbol {
+	return placedCtorBody(placedInstanceOf(placedInstances(), sym));
+}
+
 export function resolveRoutine(s: RaiserCompState, sym: Symbol | null): int32 {
 	if (sym == null || !isRoutineSym(sym)) return -1;
 	const routine: Symbol = sym;
 	const links = _chunkLinks;
-	if (links != null) return links.routine(RaiserRoutineKind.Routine, placedInstanceOf(placedInstances(), routine));
-	return demandStd(routine, (): int32 => demandIndex(s.funcMap.symbolIndices.get(placedInstanceOf(placedInstances(), routine))));
+	if (links != null) return links.routine(RaiserRoutineKind.Routine, emitted(routine));
+	return demandStd(routine, (): int32 => demandIndex(s.funcMap.symbolIndices.get(emitted(routine))));
 }
 
 export function legacyRoutineIndex(s: RaiserCompState, bodyIdx: int32): int32 {
@@ -804,10 +809,14 @@ export function legacyRoutineIndex(s: RaiserCompState, bodyIdx: int32): int32 {
 	return packed != null ? packed.entryIdx : bodyIdx;
 }
 
-export function resolveConstructor(s: RaiserCompState, classSym: Symbol): int32 {
+export function constructorKey(classSym: Symbol, body: Symbol | null): Symbol {
+	return ctorBodyPosition(body) > 0 ? body! : classSym;
+}
+
+export function resolveConstructor(s: RaiserCompState, key: Symbol): int32 {
 	const links = _chunkLinks;
-	if (links != null) return links.routine(RaiserRoutineKind.Constructor, placedInstanceOf(placedInstances(), classSym));
-	return demandStd(classSym, (): int32 => demandIndex(s.funcMap.ctorIndices.get(placedInstanceOf(placedInstances(), classSym))));
+	if (links != null) return links.routine(RaiserRoutineKind.Constructor, emitted(key));
+	return demandStd(key.ctorOwner ?? key, (): int32 => demandIndex(s.funcMap.ctorIndices.get(emitted(key))));
 }
 
 export function resolveClassInit(s: RaiserCompState, classSym: Symbol): int32 {
@@ -908,7 +917,7 @@ export function isRoutineSym(sym: Symbol): boolean {
 
 export function callRaiserOnDemand(sym: Symbol): int32 {
 	if (!isRoutineSym(sym) && sym.symbolKind != SymbolKind.Class) return -1;
-	return demandStd(sym, (): int32 => _raiserOnDemandFn(sym));
+	return demandStd(sym.ctorOwner ?? sym, (): int32 => _raiserOnDemandFn(sym));
 }
 
 type RaiserStmtCompilerFn = (s: RaiserCompState, stmt: Node) => void;

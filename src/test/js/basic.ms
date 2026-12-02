@@ -192,6 +192,16 @@ console.log(k.w.toString());
 	assert !js.contains("super__");
 }
 
+test "E2E JS: a class with several constructor bodies is one JS constructor, its first body the one plain arguments reach" {
+	const js = compileToJS("class Two {\n\tv: int32 = 0;\n\tconstructor() { this.v = 1; }\n\tconstructor(v: int32) { this.v = v; }\n}\nfunction make(): Two {\n\tconst a = new Two();\n\tconst b = new Two(5);\n\treturn a.v > 0 ? a : b;\n}\nmake();\n");
+	assert js.ok;
+	assert js.value.indexOf("constructor(") == js.value.lastIndexOf("constructor(");
+	const plain = js.value.indexOf("const a = new ");
+	assert plain >= 0 && js.value.slice(plain, js.value.indexOf(";", plain)).endsWith("()");
+	assert js.value.contains("const msCtorBody1 = globalThis.Symbol.for(\"metascript.constructor.1\");");
+	assert js.value.contains("(msCtorBody1, 5)") && js.value.contains("[0] === msCtorBody1)");
+}
+
 // The reference maps an array of the small numeric kinds onto a JS typed array
 // and leaves a sequence a plain array (jsgen.nim:2541 genArrayConstr, guarded on
 // `!= tySequence`), because a typed array has no push and growing one copies.

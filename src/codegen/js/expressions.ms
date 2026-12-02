@@ -15,7 +15,8 @@ import { emit, emitNode, mark, markNamed, JSGenerator, escapeJSString, emitJoine
 import { mangleProcName, mangledFunctionName, mangledGlobalName, isModuleGlobalVar, resolveOverloadWinner, referenceName, mangleQualified, mangleModuleName, overloadAt, buildModuleNameRoots } from "../c/names";
 import { arrayOf, emitArrayElement, emitCopyOnRead, emitNativeArg, emitValueAssign, jsDefaultValue, jsMovedValue, nativeResultCopy } from "./valueCopy";
 import { emitCollectionNew, emitCollectionFromPairs } from "./valueKey";
-import { enumMemberName, hasFlag, isCursorSym, SymbolFlag } from "../../checker/symbol";
+import { classDeclNodeOf, enumMemberName, hasFlag, isCursorSym, SymbolFlag } from "../../checker/symbol";
+import { ctorBodyPosition } from "../../checker/ctorRoutine";
 import { isExtensionRoutine, isNativePattern, routineKindFlag } from "../../checker/context";
 import { int64ToDecimal } from "../../utils/string";
 import { isRuntimeProcSym, runtimeRef } from "../../transform/util";
@@ -511,7 +512,7 @@ export function emitCallExpr(gen: JSGenerator, node: Node): void {
 			&& d.callee.resolvedSym != null) {
 		mark(gen, d.callee);
 		emit(gen, "super(");
-		emitJoinedNodes(gen, d.arguments, ", ");
+		emitCtorArguments(gen, d.callee.resolvedSym, d.arguments);
 		emit(gen, ")");
 		return;
 	}
@@ -945,8 +946,34 @@ export function emitNewExpr(gen: JSGenerator, node: Node): void {
 	emit(gen, "new ");
 	emitNode(gen, d.newCallee);
 	emit(gen, "(");
-	emitJoinedNodes(gen, d.newArguments, ", ");
+	emitCtorArguments(gen, node.resolvedSym, d.newArguments);
 	emit(gen, ")");
+}
+
+// A class declaration that produces no JS at all: an `extern class` binds a
+// native global, a `@jsHost` class is the host's class of its name, and a class merged onto a callable namespace resolves to the
+// prelude function of the same name. Both emitters must agree — the ES-module
+// path writes `export ` before it dispatches, so it has to decide first or it
+// leaves a dangling keyword behind.
+export function classEmitsNoJs(node: Node): boolean {
+	if (node.flags.has(NodeFlag.ExternC)) return true;
+	return node.resolvedSym != null && (node.resolvedSym.symbolKind == SymbolKind.Function || hasFlag(node.resolvedSym, SymbolFlag.JsHost));
+}
+
+export function ctorBodyMark(gen: JSGenerator, position: int32): string {
+	while (gen.helpers.ctorBodyMarks < position) {
+		gen.helpers.ctorBodyMarks += 1;
+		const n = gen.helpers.ctorBodyMarks;
+		gen.staticSlots.push(`const msCtorBody${n} = globalThis.Symbol.for("metascript.constructor.${n}");\n`);
+	}
+	return `msCtorBody${position}`;
+}
+
+function emitCtorArguments(gen: JSGenerator, body: Symbol | null, args: Node[]): void {
+	const position = ctorBodyPosition(body);
+	const owner = position > 0 ? classDeclNodeOf((body!.instantiatedFrom ?? body!).ctorOwner!) : null;
+	if (position > 0 && (owner == null || !classEmitsNoJs(owner))) emit(gen, args.length > 0 ? ctorBodyMark(gen, position) + ", " : ctorBodyMark(gen, position));
+	emitJoinedNodes(gen, args, ", ");
 }
 
 // ===== Type Assertion (no-op in JS) =====

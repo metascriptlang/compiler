@@ -1,11 +1,13 @@
 // JavaScript Codegen — Declaration Emitters
 
 import {
-	Node, NodeKind, NodeFlag, DeclKind, TypeKind, FunctionDeclData, EnumDeclData, ClassDeclData, MethodDeclData,
-	ConstructorDeclData, ImportDeclData, ExportDeclData, VariableDeclData, DecoratedDeclData, PropertyDeclData, ActorDeclData, ExprStmtData, createNodeAt, SymbolKind,
+	Node, NodeKind, NodeFlag, DeclKind, TypeKind, FunctionDeclData, EnumDeclData, ClassDeclData, MethodDeclData, IdentifierData,
+	ConstructorDeclData, ImportDeclData, ExportDeclData, VariableDeclData, DecoratedDeclData, PropertyDeclData, ActorDeclData, ExprStmtData, createNodeAt,
 } from "../../ast/node";
 import { emit, emitNode, emitIndent, emitNewline, emitBlockInline, markNamed, JSGenerator, convertImportPath, emitJoinedSafeStrings, emitJoinedSafeParams, emitBodyOrEmpty, lookupImportSpec, needsAutoAsync, escapeJSString, declareBinding, jsPropertyKey } from "./emit";
-import { safeJsName, exportedBindingName, jsSymbolName, jsMethodMemberName, JS_ACTOR_CALL_PREFIX, isVoidMessage, jsExportedFunctionName, jsEnumMemberName } from "./expressions";
+import { safeJsName, exportedBindingName, jsSymbolName, jsMethodMemberName, JS_ACTOR_CALL_PREFIX, isVoidMessage, jsExportedFunctionName, jsEnumMemberName, classEmitsNoJs, ctorBodyMark } from "./expressions";
+import { ctorBodiesOf, ctorBodyPosition } from "../../checker/ctorRoutine";
+import { anyDescendant, Visit } from "../../ast/visitor";
 import { ACTOR_EXIT_STOP, useActorRuntime } from "./actorMailbox";
 import { hasEffect } from "../../transform/walkEffects";
 import { hasGenericParams, runtimeClassSym, unwrapRef } from "../../checker/types";
@@ -169,16 +171,6 @@ function emitStaticPropertyDecl(gen: JSGenerator, member: Node): void {
 	emit(gen, ";\n");
 }
 
-// A class declaration that produces no JS at all: an `extern class` binds a
-// native global, a `@jsHost` class is the host's class of its name, and a class merged onto a callable namespace resolves to the
-// prelude function of the same name. Both emitters must agree — the ES-module
-// path writes `export ` before it dispatches, so it has to decide first or it
-// leaves a dangling keyword behind.
-export function classEmitsNoJs(node: Node): boolean {
-	if (node.flags.has(NodeFlag.ExternC)) return true;
-	return node.resolvedSym != null && (node.resolvedSym.symbolKind == SymbolKind.Function || hasFlag(node.resolvedSym, SymbolFlag.JsHost));
-}
-
 function emitClassDeclInner(gen: JSGenerator, node: Node, assigned: boolean = false): void {
 	const d = node.data as ClassDeclData;
 	if (classEmitsNoJs(node)) return;
@@ -203,6 +195,7 @@ function emitClassDeclInner(gen: JSGenerator, node: Node, assigned: boolean = fa
 	emitIndent(gen);
 	emit(gen, `static get "metascript.typeDisplayName"() { return "${escapeJSString(d.classDisplayName)}"; }\n`);
 	const staticMethods: Node[] = [];
+	const bodies = rankedCtorBodies(node);
 	for (const member of d.classBody) {
 		if (generic && !isStaticClassState(member) && !(member.kind == NodeKind.MethodDecl && (member.data as MethodDeclData).methodIsStatic)) continue;
 		match (member.kind) {
@@ -211,7 +204,10 @@ function emitClassDeclInner(gen: JSGenerator, node: Node, assigned: boolean = fa
 				else if (gen.actorHandle != null && isActorMessage(member)) { emitActorMessageMethod(gen, member); }
 				else { emitMethodDecl(gen, member); }
 			},
-			NodeKind.ConstructorDecl => { emitConstructorDecl(gen, member); },
+			NodeKind.ConstructorDecl => {
+				if (bodies.length == 0) emitConstructorDecl(gen, member);
+				else if (member == bodies[0]) emitConstructorBodies(gen, bodies);
+			},
 			NodeKind.PropertyDecl => {
 				const pd = member.data as PropertyDeclData;
 				if (pd.propIsStatic) {
@@ -465,6 +461,74 @@ export function emitConstructorDecl(gen: JSGenerator, node: Node): void {
 	emit(gen, ") ");
 	emitBodyOrEmpty(gen, d.ctorBody);
 	emitNewline(gen);
+}
+
+function rankedCtorBodies(classNode: Node): Node[] {
+	const sym = classNode.resolvedSym;
+	if (sym == null || ctorBodiesOf(sym.instantiatedFrom ?? sym).length < 2) return [];
+	return (classNode.data as ClassDeclData).classBody.filter((m: Node): boolean => m.kind == NodeKind.ConstructorDecl);
+}
+
+function ctorArgsName(bodies: Node[]): string {
+	const spells = (name: string): boolean => bodies.some((ctor: Node): boolean => {
+		const d = ctor.data as ConstructorDeclData;
+		if (d.ctorParams.some((p: string): boolean => safeJsName(p) == name)) return true;
+		return d.ctorBody != null && anyDescendant(d.ctorBody, (x: Node): Visit => x.kind == NodeKind.Identifier && (x.data as IdentifierData).name == name ? Visit.Hit : Visit.Descend);
+	});
+	let name = "$args";
+	let n = 0;
+	while (spells(name)) {
+		n += 1;
+		name = `$args${n}`;
+	}
+	return name;
+}
+
+function emitConstructorBodies(gen: JSGenerator, bodies: Node[]): void {
+	const args = ctorArgsName(bodies);
+	emitIndent(gen);
+	emit(gen, `constructor(...${args}) {\n`);
+	gen.indentLevel = gen.indentLevel + 1;
+	let first: Node | null = null;
+	for (const body of bodies) {
+		const position = ctorBodyPosition(body.resolvedSym);
+		if (position == 0) {
+			first = body;
+			continue;
+		}
+		emitIndent(gen);
+		emit(gen, `if (${args}[0] === ${ctorBodyMark(gen, position)}) `);
+		emitConstructorBody(gen, body, args, true);
+	}
+	if (first != null) {
+		emitIndent(gen);
+		emitConstructorBody(gen, first, args, false);
+	}
+	gen.indentLevel = gen.indentLevel - 1;
+	emitIndent(gen);
+	emit(gen, "}\n");
+}
+
+function emitConstructorBody(gen: JSGenerator, node: Node, args: string, marked: boolean): void {
+	const d = node.data as ConstructorDeclData;
+	emit(gen, "{\n");
+	gen.indentLevel = gen.indentLevel + 1;
+	if (d.ctorParams.length > 0) {
+		emitIndent(gen);
+		emit(gen, marked ? "let [, " : "let [");
+		emitJoinedSafeParams(gen, node, d.ctorParams, ", ", safeJsName);
+		emit(gen, `] = ${args};\n`);
+	}
+	emitIndent(gen);
+	emitBodyOrEmpty(gen, d.ctorBody);
+	emitNewline(gen);
+	if (marked) {
+		emitIndent(gen);
+		emit(gen, "return;\n");
+	}
+	gen.indentLevel = gen.indentLevel - 1;
+	emitIndent(gen);
+	emit(gen, "}\n");
 }
 
 // ===== Import Declaration =====

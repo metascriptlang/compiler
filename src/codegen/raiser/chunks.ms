@@ -10,6 +10,7 @@ import { RaiserFunction, RaiserModule, RaiserExport, createRaiserFunction, creat
 import { RaiserCopyPlan } from "../../raiser/valueCopy";
 import { DynamicModulePlan } from "../../module/graph";
 import { stdModuleName } from "../../module/tiers";
+import { ctorBodyPosition, isCtorSignature } from "../../checker/ctorRoutine";
 import { CheckerError, Severity, DispatchRegistry, ExportedSymInfo, dispatchEntryFor, dispatchOverridesFor } from "../../checker/context";
 import { mangleModuleName, buildModuleNameRoots, rootedModuleKey } from "../c/names";
 import { hcrSignatureKey, hcrVariableKey, hcrLayoutKey } from "../../compiler/hcrAbi";
@@ -19,7 +20,7 @@ import {
 	RaiserFuncMap, RaiserGlobalMap, RaiserCompState, RaiserFunctionSource, RaiserChunkLinks, RaiserRoutineKind,
 	CHUNK_IMPORT_BASE, createFuncMap, createCompState, setRaiserChunkLinks, captureFunctionSources, createCompiledFunction,
 	takeRaiserCompileErrors, restoreRaiserCompileErrors, setRaiserModulePath, currentRaiserCallSite, compileInsideStd,
-	stdCallRefusal, declaredSymbol, classSymOfType, raiserClassId,
+	stdCallRefusal, declaredSymbol, constructorKey, classSymOfType, raiserClassId,
 	allocReg, allocBlock, allocBool, allocDyn, allocRef, emitInst, emitLoadConst, emitBranchIfFalsy, emitJumpPlaceholder,
 	patchJumpTo, codeLen, emitTrap, emitReturnNothing,
 } from "./context";
@@ -214,7 +215,7 @@ function collectDecls(modules: RaiserModuleInput[], registry: DispatchRegistry):
 			if (classNode == null) continue;
 			const cd = classNode.data as ClassDeclData;
 			const classSym = declaredSymbol(classNode, cd.className);
-			if (table.ctors.has(classSym)) continue;
+			if (classDeclAt(table, classNode) >= 0) continue;
 			const own = ownClassSym(classSym);
 			const instance = own.instantiatedFrom != null;
 			const home = chunkModuleId(own.modulePath);
@@ -231,17 +232,22 @@ function collectDecls(modules: RaiserModuleInput[], registry: DispatchRegistry):
 			}
 			const classKey = sigKey(classSym.symbolType);
 			let ctors: int32 = 0;
+			let signatures: int32 = 0;
 			for (const member of cd.classBody) {
 				if (member.kind != NodeKind.ConstructorDecl) continue;
-				const suffix = ctors == 0 ? "" : `$${ctors}`;
+				const body = declaredSymbol(member, `${cd.className} constructor`);
+				const nth = isCtorSignature(member) ? ctors : signatures + ctorBodyPosition(body);
+				const suffix = nth == 0 ? "" : `$${nth}`;
 				ctors += 1;
+				if (isCtorSignature(member)) signatures += 1;
+				const sym = constructorKey(classSym, body);
 				const ctd = member.data as ConstructorDeclData;
 				const ctorSyms = paramSymbolsOf(member, `${cd.className} constructor`);
 				const newSymbol = `${cd.className}_new${suffix}#${classSym.disamb}`;
 				const initSymbol = `${cd.className}_init${suffix}#${classSym.disamb}`;
-				addDecl(table, { kind: ChunkDeclKind.Constructor, module: mi, sym: classSym, fnName: cd.className + "_new", paramSyms: ctorSyms, body: nullNode, className: cd.className, classBody: cd.classBody, ctorBody: ctd.ctorBody, routine: null, classSym, node: classNode, symbol: newSymbol, key: classKey, copyKey: memberCopy(newSymbol, classKey) }, table.ctors, keys);
-				const initAt = addDecl(table, { kind: ChunkDeclKind.ClassInit, module: mi, sym: classSym, fnName: cd.className + "_init", paramSyms: ctorSyms, body: nullNode, className: cd.className, classBody: cd.classBody, ctorBody: ctd.ctorBody, routine: null, classSym, node: classNode, symbol: initSymbol, key: classKey, copyKey: memberCopy(initSymbol, classKey) }, table.inits, keys);
-				table.routines.set(declaredSymbol(member, `${cd.className} constructor`), initAt);
+				addDecl(table, { kind: ChunkDeclKind.Constructor, module: mi, sym, fnName: cd.className + "_new", paramSyms: ctorSyms, body: nullNode, className: cd.className, classBody: cd.classBody, ctorBody: ctd.ctorBody, routine: null, classSym, node: classNode, symbol: newSymbol, key: classKey, copyKey: memberCopy(newSymbol, classKey) }, table.ctors, keys);
+				const initAt = addDecl(table, { kind: ChunkDeclKind.ClassInit, module: mi, sym, fnName: cd.className + "_init", paramSyms: ctorSyms, body: nullNode, className: cd.className, classBody: cd.classBody, ctorBody: ctd.ctorBody, routine: null, classSym, node: classNode, symbol: initSymbol, key: classKey, copyKey: memberCopy(initSymbol, classKey) }, table.inits, keys);
+				table.routines.set(body, initAt);
 			}
 			if (ctors == 0) {
 				const newSymbol = `${cd.className}_new#${classSym.disamb}`;
@@ -266,13 +272,22 @@ function collectDecls(modules: RaiserModuleInput[], registry: DispatchRegistry):
 	return table;
 }
 
+function classDeclAt(table: ChunkDecls, classNode: Node): int32 {
+	const first = classNode.resolvedSym != null ? table.ctors.get(classNode.resolvedSym!) : null;
+	if (first != null) return first;
+	for (const member of (classNode.data as ClassDeclData).classBody) {
+		const later = member.kind == NodeKind.ConstructorDecl && member.resolvedSym != null ? table.ctors.get(member.resolvedSym!) : null;
+		if (later != null) return later;
+	}
+	return -1;
+}
+
 function copyDeclOf(table: ChunkDecls, stmt: Node): int32 {
 	if (!table.copyStmts.has(stmt)) return -1;
 	const fnNode = unwrapToFuncDecl(stmt);
 	if (fnNode != null && fnNode.resolvedSym != null) return table.routines.get(fnNode.resolvedSym!) ?? -1;
 	const classNode = unwrapToClassDecl(stmt);
-	if (classNode != null && classNode.resolvedSym != null) return table.ctors.get(classNode.resolvedSym!) ?? -1;
-	return -1;
+	return classNode != null ? classDeclAt(table, classNode) : -1;
 }
 
 function globalSymbolName(sym: Symbol): string {
@@ -396,7 +411,7 @@ function stdHomed(table: ChunkDecls, decl: ChunkDecl): boolean {
 function noteStdCall(st: ChunkState, decl: ChunkDecl, slot: int32): void {
 	const site = currentRaiserCallSite();
 	if (st.compilingInStd || site == null || !stdHomed(st.table, decl)) return;
-	st.stdCalls.push({ slot, routine: decl.routine != null ? decl.routine! : decl.sym, line: site.location.line, column: site.location.column });
+	st.stdCalls.push({ slot, routine: decl.routine ?? decl.classSym ?? decl.sym, line: site.location.line, column: site.location.column });
 }
 
 function declRef(table: ChunkDecls, decl: ChunkDecl): RaiserChunkImport {

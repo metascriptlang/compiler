@@ -26,10 +26,11 @@ export class JSHelpers {
 	classNameRuntime: boolean;
 	lockedRuntime: boolean;
 	actorRuntime: boolean;
+	ctorBodyMarks: int32;
 }
 
 export function createJSHelpers(): JSHelpers {
-	return { copyKeys: [], copyNames: [], assignKeys: [], assignNames: [], keyKeys: [], keyNames: [], keyRuntime: false, classNameRuntime: false, lockedRuntime: false, actorRuntime: false };
+	return { copyKeys: [], copyNames: [], assignKeys: [], assignNames: [], keyKeys: [], keyNames: [], keyRuntime: false, classNameRuntime: false, lockedRuntime: false, actorRuntime: false, ctorBodyMarks: 0 };
 }
 
 export class JSGenerator {
