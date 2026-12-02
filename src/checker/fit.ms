@@ -3056,6 +3056,28 @@ export function widenMaybePayload(expr: Node, formal: Type, exprType: Type): Nod
 	return convNode;
 }
 
+export function viewNullablePayload(ctx: CheckerContext, expr: Node, exprType: Type, formal: Type): Node | null {
+	if (!isMaybeType(formal) || formal.typeReturn == null || formal.typeReturn.kind != TypeKind.Span) return null;
+	const payload = isMaybeType(exprType) ? exprType.typeReturn : unwrapRefNullUnion(exprType);
+	if (payload == null || !needsStdConv(unwrapRef(payload), formal.typeReturn)) return null;
+	const loc = expr.location;
+	const probe = readsOnlyNames(expr) ? cloneNodeKeepSem(expr) : expr;
+	const absent = createNodeAt(NodeKind.NullLiteral, { nullPlaceholder: true }, loc);
+	absent.nodeType = nullType();
+	const test = createNodeAt(NodeKind.BinaryExpr, { operator: "!==", left: probe, right: absent }, loc);
+	test.nodeType = booleanType();
+	test.flags = test.flags.incl(NodeFlag.Sem);
+	const present = createNodeAt(NodeKind.TypeAssertion, { asExpr: expr, asType: "!" }, loc);
+	present.nodeType = isReadonlyView(exprType) ? createReadonlyView(payload) : payload;
+	present.flags = present.flags.incl(NodeFlag.Sem);
+	const none = createNodeAt(NodeKind.NullLiteral, { nullPlaceholder: true }, loc);
+	none.nodeType = formal;
+	const pick = createNodeAt(NodeKind.ConditionalExpr, { ternaryCondition: test, ternaryConsequent: fitNode(ctx, present, formal, present.nodeType), ternaryAlternate: none } as ConditionalExprData, loc);
+	pick.nodeType = formal;
+	pick.flags = pick.flags.incl(NodeFlag.Sem);
+	return pick;
+}
+
 // Declared (pre-narrowing) tagged union of a reference — the checker-side twin
 // of codegen's duDeclaredUnionOfObject. Null-member and all-strlit unions are
 // excluded for the same repr reasons as primitiveMemberIndexInUnion.
@@ -3877,6 +3899,8 @@ function fitSlot(ctx: CheckerContext, expr: Node, formal: Type | null, exprType:
 	if (isMaybeType(formal)) {
 		const widenedMaybe = widenMaybePayload(expr, formal, exprType);
 		if (widenedMaybe != null as unknown as Node) return widenedMaybe;
+		const payloadView = viewNullablePayload(ctx, expr, exprType, formal);
+		if (payloadView != null) return payloadView;
 	}
 	// Implicit T → Maybe<T> coercion (Nim-parity `some(val)` / `none(T)`).
 	// MUST run BEFORE the same-kind early return below — both Token and
