@@ -1246,6 +1246,35 @@ static void aThreadWithoutARegionDoesNotFreeAsTheOwnerOfAnOwnerlessChunk(void) {
     msHeapFree(first);
 }
 
+static void* forgedCell;
+
+static void sendForgedCell(void* arg) {
+    msHeapFree(msHeapAlloc(16));
+    msHeapSendFree(msHeapCurrent, (msHeapHandle*)arg, forgedCell, RESET_CELL);
+    msHeapThreadRelease();
+}
+
+static void receiveRefusesACellAboveTheBump(void) {
+    phase = "a receive refuses a sent cell above the bump of a reset chunk and leaves the chunk as the reset made it";
+    msHeapFree(msHeapAlloc(16));
+    msHeapRegion* a = MS_HEAP_REGION(msHeapCurrent);
+    msHeapReturnIdle();
+    for (int i = 0; i < RESET_CELLS; ++i) resetCells[i] = msHeapAlloc(RESET_CELL);
+    msHeapSmall* chunk = (msHeapSmall*)msHeapPage(resetCells[0]);
+    for (int i = 0; i < RESET_CELLS; ++i) msHeapFree(resetCells[i]);
+    CHECK(chunk->free == MS_HEAP_SMALL_ROOM && chunk->freeList == NULL && chunk->acc == 0);
+    size_t occupied = a->occupied;
+    forgedCell = resetCells[5];
+    msHeapSetMark((msHeapCell*)forgedCell, msHeapSentMark(chunk));
+    probeJoin(probeSpawn(sendForgedCell, msHeapCurrent));
+    unsigned before = refusals;
+    expectingRefusal = 1;
+    if (!setjmp(refusal)) msHeapReceive(a, SIZE_MAX);
+    expectingRefusal = 0;
+    CHECK(refusals == before + 1 && !msHeapReceive(a, SIZE_MAX) && refusals == before + 1);
+    CHECK(chunk->free == MS_HEAP_SMALL_ROOM && chunk->freeList == NULL && chunk->acc == 0 && a->occupied == occupied);
+}
+
 static void* sizedCell;
 
 static void freeSizedCell(void* arg) {
@@ -1292,6 +1321,7 @@ int32_t msAllocatorThreadChecks(void) {
     claimAfterTheOwnersCheck();
     receivedRunsAreExact();
     receivedLastCellsResetTheChunk();
+    receiveRefusesACellAboveTheBump();
     freeWithNoCellSizeIsRefusedOnTheFreeingThread();
     racingFreesAreRefusedOnce();
     spareBatchesGoBack();
