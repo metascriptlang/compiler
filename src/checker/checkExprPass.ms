@@ -8,7 +8,7 @@ import { Node, NodeKind, NodeData, backEdges, DeclKind, createNode, createNodeAt
 import { getIdentId } from "./idents";
 import { isAssignOp, isLogicalAssignOp } from "../ast/operators";
 import { TokenKind, Token, createToken } from "../lexer/token";
-import { iterableElemType, signatureText, isLiteralKind, heldAt, heldProperty, neverType, isReadonlyArray, READONLY_ARRAY_WRITE, genericParamsOf, unownedSlotOf, ownedSlotOf, withoutOwned, isOwnedRef, peelTransparentInstance, isStdCollection, isTagCarriedUnion, symGenericParams, genericParamNamesOf, runtimeClassSym, soleUnionMember, isFunctionKind, isArrayShaped, inferredType, noneType, numberType, int32Type, float64Type, isFloatType, createReadonlyView, propagateReadonlyView, isReadonlyView, isNodeGraphType, createRef, createStruct, stringType, booleanType, charType, voidType, nullType, errorType, createArray, createTuple, isAtomicRef, createSpan, createFunction, createClosureType, closureStorageType, createPrimitive, anonStructName, isNumeric, isIntegerType, getElementType, getProperty, sizeOfType, typeNameOf, isIndexableMapType, unwrapRef, unwrapRefNullUnion, isDiscriminatedUnion, getDiscriminantName, findVariantByStringDiscriminant, findSharedStringDiscriminant, findSharedNumberDiscriminant, findVariantByNumberDiscriminant, findFieldInVariant, findUnionVariant, isAmbiguousVariant, unifyType, hasGenericParams, getMinArity, setMinArity, skipModifier, createPromise, isAwaitable, isAffineAwaitable, awaitedType, asyncBodyType, isResult, getResultOkType, getAttachedOp, instantiateGenericBody, isStringLike, isPrimitiveKind, isStructType, isMaybeType, unwrapMaybeType, typeDisplayName, booleanLiteralValue, peelToStructOrUnion, unknownRefusal, unknownRefusalText, UnknownRefusal, smuggledIntoUnknown, objectConversion, ObjConv, isUnknownType, isUnresolvedType, distinctCallTarget, literalTagDiscriminant, withoutReadonlyView, isViewType, unwrapRefBase, spelled, peelThrough, PEEL_ALL, PEEL_ALIAS, literalBase, getResultErrType, isValuePointee, classParentOf, isNullableShape, isOutParam, distinctBody, genericInstanceMembers, functionSlotOf, holdsInferred, createNumberLiteral, numberLiteralBase, integerLiteralName, fractionLiteralName, widenNumberLiteralType, isIterator, isLockedRef, getIteratorYieldType, getBuiltinKind, withoutNullMember, nullableUnionOf, createUnion, createArc, createTypeRef, createMaybeType, isMaybeWrappable, isPrimitiveUnionMember, createGenericInstance, getReturnType, unwrapVarargs, detectUnionDiscriminant, collectStringDiscriminantValues, unionVariantHasProperty, findVariantByFieldName, duSharedFieldOffsetDiffers, createUnifyBindings, mergeUnifyBindings, UnifyBindings, isNarrowingIntConv, integerRank, createSpawnHandle, createEnumLiteral, isBrandDistinct, isSendableFunction, copyTypeShallow, isLiteralSet, isEnumLiteral, substituteBound, withoutUnowned, classBodyOf, instantiatedUnionBehind } from "./types";
+import { isJsKeptFunction, iterableElemType, signatureText, isLiteralKind, heldAt, heldProperty, neverType, isReadonlyArray, READONLY_ARRAY_WRITE, genericParamsOf, unownedSlotOf, ownedSlotOf, withoutOwned, isOwnedRef, peelTransparentInstance, isStdCollection, isTagCarriedUnion, symGenericParams, genericParamNamesOf, runtimeClassSym, soleUnionMember, isFunctionKind, isArrayShaped, inferredType, noneType, numberType, int32Type, float64Type, isFloatType, createReadonlyView, propagateReadonlyView, isReadonlyView, isNodeGraphType, createRef, createStruct, stringType, booleanType, charType, voidType, nullType, errorType, createArray, createTuple, isAtomicRef, createSpan, createFunction, createClosureType, closureStorageType, createPrimitive, anonStructName, isNumeric, isIntegerType, getElementType, getProperty, sizeOfType, typeNameOf, isIndexableMapType, unwrapRef, unwrapRefNullUnion, isDiscriminatedUnion, getDiscriminantName, findVariantByStringDiscriminant, findSharedStringDiscriminant, findSharedNumberDiscriminant, findVariantByNumberDiscriminant, findFieldInVariant, findUnionVariant, isAmbiguousVariant, unifyType, hasGenericParams, getMinArity, setMinArity, skipModifier, createPromise, isAwaitable, isAffineAwaitable, awaitedType, asyncBodyType, isResult, getResultOkType, getAttachedOp, instantiateGenericBody, isStringLike, isPrimitiveKind, isStructType, isMaybeType, unwrapMaybeType, typeDisplayName, booleanLiteralValue, peelToStructOrUnion, unknownRefusal, unknownRefusalText, UnknownRefusal, smuggledIntoUnknown, objectConversion, ObjConv, isUnknownType, isUnresolvedType, distinctCallTarget, literalTagDiscriminant, withoutReadonlyView, isViewType, unwrapRefBase, spelled, peelThrough, PEEL_ALL, PEEL_ALIAS, literalBase, getResultErrType, isValuePointee, classParentOf, isNullableShape, isOutParam, distinctBody, genericInstanceMembers, functionSlotOf, holdsInferred, createNumberLiteral, numberLiteralBase, integerLiteralName, fractionLiteralName, widenNumberLiteralType, isIterator, isLockedRef, getIteratorYieldType, getBuiltinKind, withoutNullMember, nullableUnionOf, createUnion, createArc, createTypeRef, createMaybeType, isMaybeWrappable, isPrimitiveUnionMember, createGenericInstance, getReturnType, unwrapVarargs, detectUnionDiscriminant, collectStringDiscriminantValues, unionVariantHasProperty, findVariantByFieldName, duSharedFieldOffsetDiffers, createUnifyBindings, mergeUnifyBindings, UnifyBindings, isNarrowingIntConv, integerRank, createSpawnHandle, createEnumLiteral, isBrandDistinct, isSendableFunction, copyTypeShallow, isLiteralSet, isEnumLiteral, substituteBound, withoutUnowned, classBodyOf, instantiatedUnionBehind } from "./types";
 import { ScopeKind, SymbolFlag, defineSymbol, isCapturableValue, isCapturedAcross, isFrameValue, lookupSymbol, makeSymbol, makeSymbolState, openScope, closeScope, hasOverloads, hasFlag, setFlag, markConsumed, classDeclNodeOf, parentClassSymOf, isVisibleSymbol, scopeHolding, Scope, RoutineFlag, routineFlagSet } from "./symbol";
 import { stdSymbol, markUsedIn, noteDefaultSource, noteDefaultCheckedAtDeclaration, CheckerContext, ExportedSymInfo, Severity, addError, addErrorRange, addWarning, findAllExtensionsByName, resolveOperatorCall, resolveUserOperator, ExtensionMethod, isCancelled, filterExtsByReceiverType, findFirstMatchingExt, getExtFnType, stripReceiverParam, sgRecordSym, findExportedSymbol, extractGenericNames, isGenericFn, isEngineCheckMode, macroConverterFor, isGeneratorFlags, routineFlags, routineSuspends, refusesTypeAsValue, extDeclaresReceiver, addFatalError, hasAccessor, dispatchMethodOf } from "./context";
 import {
@@ -2168,6 +2168,11 @@ function typeBinaryOperands(ctx: CheckerContext, node: Node, d: BinaryExprData, 
 	}
 	if (refuseDisjointStrings(ctx, d.operator, d.left, d.right, node)) { node.nodeType = errorType(); return; }
 	if (refuseProxyOperator(ctx, d.operator, d.left.nodeType, d.right.nodeType, node)) { node.nodeType = errorType(); return; }
+	if (isEqualityOp && effLeft != null && effRight != null && effLeft.kind != TypeKind.Null && effRight.kind != TypeKind.Null && (holdsJsKept(effLeft) || holdsJsKept(effRight))) {
+		addError(ctx, "a JsFunction is compared only against null: keep the owner under a key of your own (an id, or the closure's own variable) and compare that", node.location.line, node.location.column);
+		node.nodeType = booleanType();
+		return;
+	}
 	const distinctCompared = (isEqualityOp || isRelational) && effLeft != null && effRight != null
 		? fitDistinctComparison(ctx, node, d, effLeft, effRight) : DistinctComparison.None;
 	if (distinctCompared == DistinctComparison.Refused) { node.nodeType = errorType(); return; }
@@ -3318,6 +3323,11 @@ function checkTypeAssertion(ctx: CheckerContext, node: Node, expectedType: Type 
 		}
 	}
 	if (srcType != null && !isUnresolvedType(targetType)) srcType = releaseOwnedRead(d.asExpr, targetType, srcType);
+	if (srcType != null && jsKeptCastRefused(ctx, srcType, targetType)) {
+		addError(ctx, "cannot cast " + typeDisplayName(srcType) + " to " + typeDisplayName(targetType) + ": a JsFunction is made only by JsFunction.from(…) of a function, and handed only to a JS function", asLoc.line, asLoc.column);
+		node.nodeType = targetType;
+		return;
+	}
 	const targetHeld = targetType.kind == TypeKind.Union ? unwrapRefNullUnion(targetType) : targetType;
 	if (isUnknownType(targetHeld) && srcType != null) {
 		const refusal = unknownRefusal(srcType);
@@ -5388,6 +5398,18 @@ const NOT_AN_OBJECT: TypeKind[] = [TypeKind.String, TypeKind.Boolean, TypeKind.C
 // `x as U` takes the base conversion whenever the two types overlap in either direction once
 // every distinct layer is peeled (TS comparability; a numeric, text, boolean, function or pointer
 // pair also converts), and only otherwise reads a converter or valueOf.
+function holdsJsKept(t: Type): boolean {
+	const bare = withoutNullMember(skipModifier(t) ?? t);
+	return isJsKeptFunction(bare) || (bare.kind == TypeKind.GenericInstance && bare.typeExtra != null && bare.typeExtra.sym != null && bare.typeExtra.sym.builtinKind == BuiltinKind.JsFunction);
+}
+
+function jsKeptCastRefused(ctx: CheckerContext, src: Type, target: Type): boolean {
+	if (!holdsJsKept(src) && !holdsJsKept(target)) return false;
+	const fn = ctx.currentFunction != null ? (ctx.currentFunction.instantiatedFrom ?? ctx.currentFunction) : null;
+	const owner = fn != null ? fn.staticOwner : null;
+	return owner == null || owner.builtinKind != BuiltinKind.JsFunction;
+}
+
 function castHolds(src: Type, target: Type): boolean {
 	if (hasGenericParams(src) || hasGenericParams(target) || isUnresolvedType(src) || isUnresolvedType(target)
 		|| isUnknownType(src) || isUnknownType(target)) return true;

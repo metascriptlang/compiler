@@ -3,7 +3,7 @@
 import { membersOf } from "./unitsInCheck";
 import { Type, TypeKind, TypeFlag, SymbolKind, CallingConvention, Node, NodeKind, NodeFlag, MethodDeclData, DecoratedDeclData } from "../ast/node";
 import { makeSymbol, classDeclNodeOf } from "./symbol";
-import { isLiteralKind, positionalFieldsOf, signatureText, paramModeWord, isReadonlyArray, createReadonlyArray, noteHeldBeyond, classDistance, isNumeric, createPromise, neverType, isIntegerType, isFloatType, integerRank, skipModifier, numberType, stringType, booleanType, voidType, nullType, inferredType, createPrimitive, createArray, createFunction, createStruct, createUnion, createEnum, createResult, createRef, createPtr, createCursor, createDistinct, createGenericParam, createSizedArray, createSpan, createEnumLiteral, getMinArity, isAtomicRef, isReadonlyView, createReadonlyView, propagateReadonlyView, isAllStringLiteralUnion, isBrandDistinct, distinctWidenBody, unwrapRefBase, isMaybeType, unwrapRef, isTagCarriedUnion, isPrimitiveUnionMember, primitiveMemberIndexInUnion, peelToStruct, peelTransparentInstance, hasGenericParams, unwrapRefNullUnion, createBitSet, isUnresolvedType, isUnknownType, unknownType, isNonPrimitiveType, unknownRefusal, UnknownRefusal, substituteParams, typeDisplayName, isValuePointee, classAncestorInstance, isAwaitable, variantKeyMember, literalUnionBase, numberLiteralBase, matchUnionBehindInstance, storesNothing, createBooleanLiteral, int32Type, classBodyOf, derivesFromClass, peelToStructOrUnion, isVarargs, unwrapVarargs, UnifyBindings, instantiatedUnionBehind, createUnifyBindings, sameDeclaredSym, isOwnedRef, isUnownedSlot, withoutUnowned, isOutParam, isStringLike, isArrayType, typedArrayElement, nullableUnionOf, heldAt } from "./types";
+import { isJsKeptFunction, withoutNullMember, isLiteralKind, positionalFieldsOf, signatureText, paramModeWord, isReadonlyArray, createReadonlyArray, noteHeldBeyond, classDistance, isNumeric, createPromise, neverType, isIntegerType, isFloatType, integerRank, skipModifier, numberType, stringType, booleanType, voidType, nullType, inferredType, createPrimitive, createArray, createFunction, createStruct, createUnion, createEnum, createResult, createRef, createPtr, createCursor, createDistinct, createGenericParam, createSizedArray, createSpan, createEnumLiteral, getMinArity, isAtomicRef, isReadonlyView, createReadonlyView, propagateReadonlyView, isAllStringLiteralUnion, isBrandDistinct, distinctWidenBody, unwrapRefBase, isMaybeType, unwrapRef, isTagCarriedUnion, isPrimitiveUnionMember, primitiveMemberIndexInUnion, peelToStruct, peelTransparentInstance, hasGenericParams, unwrapRefNullUnion, createBitSet, isUnresolvedType, isUnknownType, unknownType, isNonPrimitiveType, unknownRefusal, UnknownRefusal, substituteParams, typeDisplayName, isValuePointee, classAncestorInstance, isAwaitable, variantKeyMember, literalUnionBase, numberLiteralBase, matchUnionBehindInstance, storesNothing, createBooleanLiteral, int32Type, classBodyOf, derivesFromClass, peelToStructOrUnion, isVarargs, unwrapVarargs, UnifyBindings, instantiatedUnionBehind, createUnifyBindings, sameDeclaredSym, isOwnedRef, isUnownedSlot, withoutUnowned, isOutParam, isStringLike, isArrayType, typedArrayElement, nullableUnionOf, heldAt } from "./types";
 import { resolveRuntimeDir } from "../utils/path";
 import { join } from "std/fs/path";
 
@@ -1021,7 +1021,17 @@ export function closureIntoCPointerReason(source: Type | null, target: Type | nu
 	return "a C function pointer, which holds no environment: a closure cannot fill it; pass a module-level function";
 }
 
+export function jsKeptRefusalReason(source: Type | null, target: Type | null): string {
+	if (source == null || target == null) return "";
+	const from = withoutNullMember(source);
+	const to = withoutNullMember(target);
+	if (from.kind != TypeKind.Function || to.kind != TypeKind.Function || isJsKeptFunction(from) == isJsKeptFunction(to)) return "";
+	if (isJsKeptFunction(to)) return "a JsFunction, which JS keeps beyond this call: pass JsFunction.from(…) of it and keep that owner for as long as JS may call it";
+	return "a function: a JsFunction is handed to a JS function, not called or passed on as a closure; keep the closure in a variable of its own if the program also calls it";
+}
+
 function callConvMismatch(source: Type, target: Type): boolean {
+	if (isJsKeptFunction(source) != isJsKeptFunction(target)) return true;
 	if (source.callConv == CallingConvention.CcInline) return target.callConv != CallingConvention.CcInline;
 	return source.callConv == CallingConvention.CcClosure && target.callConv != CallingConvention.CcClosure;
 }
@@ -1881,7 +1891,7 @@ function sameTypeInner(a: Readonly<Type>, b: Readonly<Type>, c: SameTypeClosure)
 		TypeKind.Union | TypeKind.Tuple | TypeKind.Varargs
 			| TypeKind.Conditional | TypeKind.IndexedAccess | TypeKind.KeyOf => sameTypeList(a.typeChildren, b.typeChildren, c),
 		TypeKind.Mapped => a.typeValue == b.typeValue && sameTypeList(a.typeChildren, b.typeChildren, c),
-		TypeKind.Function => sameTypeList(a.typeChildren, b.typeChildren, c) && sameInnerType(a, b, c),
+		TypeKind.Function => isJsKeptFunction(a) == isJsKeptFunction(b) && sameTypeList(a.typeChildren, b.typeChildren, c) && sameInnerType(a, b, c),
 		TypeKind.SizedArray => a.typeValue == b.typeValue && sameInnerType(a, b, c),
 		TypeKind.Set => sameInnerType(a, b, c),
 		TypeKind.Array | TypeKind.Span | TypeKind.Ref | TypeKind.Ptr
