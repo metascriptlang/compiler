@@ -6899,10 +6899,13 @@ function quotedFlag(flag: string): string {
 }
 
 function loadNativeBridges(demands: Symbol[], unitPaths: string[], unitCtxs: CheckerContext[], opts: CliOptions): void {
+	resolveCC(opts, stampMemoRoot());
+	requirePreparedToolchain();
 	const root = resolveRuntimeDir();
 	const includes: string[] = [];
 	const sources: string[] = [];
 	const flags: string[] = ["-shared", "-fPIC", quotedFlag(`-iquote${root}`)];
+	const toolchain = `${opts.ccBinary} ${opts.passC} ${opts.passL}`;
 	const modules: string[] = [];
 	for (const sym of demands) if (!modules.includes(sym.modulePath)) modules.push(sym.modulePath);
 	for (const modPath of unitPaths) if (isProgramModule(modPath) && !modules.includes(modPath)) modules.push(modPath);
@@ -6929,7 +6932,7 @@ function loadNativeBridges(demands: Symbol[], unitPaths: string[], unitCtxs: Che
 		}
 	}
 	const bridges = bridgeSource(demands, uncoveredHeaders(includes));
-	let inputs = bridges + flags.join(" ");
+	let inputs = bridges + flags.join(" ") + toolchain;
 	for (const path of sources.concat(includes)) {
 		const text = readFile(path);
 		if (text.ok) inputs = inputs + "\n" + path + "\n" + text.value;
@@ -6946,7 +6949,7 @@ function loadNativeBridges(demands: Symbol[], unitPaths: string[], unitCtxs: Che
 			printDiag(`${red("raiser error")}: cannot create a temp file beside ${lib}`);
 			stopBuild();
 		}
-		let ccFlags = flags.join(" ");
+		let ccFlags = `${flags.join(" ")} ${opts.passC} ${opts.passL}`;
 		for (const source of sources) ccFlags = ccFlags + " " + quotedFlag(source);
 		const built = compileC(cFile, staged, ccFlags, opts.mode == MODE_DANGER ? MODE_DANGER : MODE_RELEASE, opts.ccCompiler, opts.ccBinary, opts.targetOs);
 		if (!built.ok) {
