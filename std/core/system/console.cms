@@ -11,10 +11,23 @@ when (!manual && !solana) {
 
 	when (windows) {
 		@include("windows.h");
-		extern function msLineLockTake(): void;
-		extern function msLineLockRelease(): void;
-		@inline function lockLine(file: Ptr<FILE>): void { msLineLockTake(); }
-		@inline function unlockLine(file: Ptr<FILE>): void { msLineLockRelease(); }
+		@include("io.h");
+		@include("fcntl.h");
+		extern struct SRWLOCK;
+		extern const stdin: Ptr<FILE>;
+		extern const _O_BINARY: int32;
+		extern function AcquireSRWLockExclusive(lock: Ptr<SRWLOCK>): void;
+		extern function ReleaseSRWLockExclusive(lock: Ptr<SRWLOCK>): void;
+		extern function _setmode(descriptor: int32, mode: int32): int32;
+		extern function _fileno(file: Ptr<FILE>): int32;
+
+		let lineLock: SRWLOCK;
+		@inline function lockLine(file: Ptr<FILE>): void { AcquireSRWLockExclusive(lineLock as Ptr<SRWLOCK>); }
+		@inline function unlockLine(file: Ptr<FILE>): void { ReleaseSRWLockExclusive(lineLock as Ptr<SRWLOCK>); }
+
+		_setmode(_fileno(stdin), _O_BINARY);
+		_setmode(_fileno(stdout), _O_BINARY);
+		_setmode(_fileno(stderr), _O_BINARY);
 	}
 
 	when (!windows && (wasm || emcc || bare || android)) {
