@@ -565,3 +565,36 @@ back at its 2026-11-23 level on both runtimes (Node 0.656 against 0.651 then and
 before the fix; Chrome 1.208 against 1.225 then), and in Chrome it sits 9.4% above wasm-bindgen's
 1.104, inside the 10% by a narrow margin. The machine's GPU driver held 32.6 GB of kernel memory
 before and after the run (`ioreg` `AGXAccelerator` `Alloc system memory`), 7 h 23 min after its boot.
+
+## 2026-12-02, m1m, quiet run on main `21d9047e663`: `makeVec 1k` misses in Chrome
+
+The command at the top of this file, with `./msc` a candidate built in the same call from tree
+`c0f28600f6cd` (main `21d9047e663` plus two docs commits). `run-remote.sh --mac --host m1m --quiet`;
+load 6.25 before (the candidate build had just ended) and 3.03 after, the machine 2 h 50 min after
+a restart with 3.8 GB of GPU driver memory, Node 24.1.0, Chrome 149.0.7827.114, wasm-bindgen
+0.2.130, emcc 5.0.5, median of 5, us/op:
+
+| row | mixed | jsonly | neon | wasmbindgen | mixed-chrome | wasmbindgen-chrome |
+|---|---|---|---|---|---|---|
+| add x1000 | 2.686 | 0.488 | 40.48 | 2.568 | 3.155 | 3.939 |
+| add64 x1000 | 4.952 | 2.426 | 62.879 | 16.092 | 4.268 | 15.528 |
+| strLen16 x1000 | 23.171 | 6.282 | 73.887 | 26.289 | 23.89 | 25.55 |
+| echo16 x1000 | 126.392 | 0.324 | 87.445 | 152.35 | 128.208 | 203.574 |
+| mid x1000 | 5.121 | 0.915 | 370.974 | 320.932 | 5.558 | 209.844 |
+| sumVec 1k Array | 1.48 | 2.672 | 52.392 | 1.466 | 1.609 | 1.599 |
+| sumSpan 1k Float32Array | 1.027 | 2.674 | 1.037 | 1.007 | 1.03 | 1.007 |
+| scaleSpan 1k Float32Array | 0.282 | 0.471 | 0.158 | 0.418 | 0.268 | 0.426 |
+| scaleBox 1k held by callee | 0.11 | 0.532 | 0.096 | 0.19 | 0.114 | 0.197 |
+| makeVec 1k | 0.667 | 1.293 | 0.768 | 0.831 | 1.206 | 1.076 |
+| callback 1k | 6.826 | 0.43 | 49.592 | 114.517 | 8.248 | 119.25 |
+| method x1000 | 2.966 | 10.144 | - | 3.322 | 3.604 | 4.731 |
+| field x1000 | 1.284 | 10.057 | - | 3.243 | 0.961 | 4.609 |
+| construct x1000 | 50.983 | 11.558 | - | 154.647 | 42.781 | 96.768 |
+| primes 2M | 5746.851 | 20652.948 | 4403.679 | 5151.742 | 5958 | 6128 |
+
+`accept.mjs` exits 1: `accept node: 14/15` with `primes 2M` slower and parked, `accept chrome:
+14/15`, the miss `makeVec 1k`, 1.206 against wasm-bindgen's 1.076, 12.1% above with a bar of 10%.
+The MetaScript row did not move (1.225 on 2026-11-23, 1.208 on 2026-11-30); wasm-bindgen's read
+1.14, then 1.104, then 1.076, so the row that passed by 0.6 points on 2026-11-30 fails on the bar's
+own drift. The same row on Node is 0.667 against 0.831: the Chrome run of the MetaScript bundle
+costs 81% over its Node run, wasm-bindgen's 29%.
