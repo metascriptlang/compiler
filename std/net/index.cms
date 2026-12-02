@@ -10,17 +10,31 @@ import { Buffer } from "std/core/buffer";
 import { ByteInput, rawBuffer } from "std/core/buffer/bytes";
 import { wellFormedString } from "std/core/string/bytes";
 import { setTimeout as setTimer, clearTimeout as clearTimer } from "std/core/system";
+import { IpAddress, parseIp } from "./ip";
 import {
-	netSocket, netBind, netListen, netAccept, netConnect, netSocketUnix, netBindUnix, netConnectUnix,
+	netSocketFamily, netBind, netListen, netAccept, netConnect, netConnectAddress, netResolve,
+	netSocketUnix, netBindUnix, netConnectUnix,
 	netSendBytes, netRecvBytes, netRecvNonBlockBytes, netSendNonBlockBytes, netLastRecvTimedOut, netClose,
 	netSetTimeout, netSetNonBlocking, netSetBlocking, netAcceptNonBlock,
 } from "./sys";
 @compile("runtime/io/engineSelect.c");
 
+export { IpAddress, parseIp, ipFromBytes, family, bytes, toString } from "./ip";
+
 // ===== Public API =====
 
-export function createSocket(): int32 {
-	return netSocket();
+// A TCP socket for IPv4 addresses, or for IPv6 ones when `family` is 6.
+export function createSocket(family: 4 | 6 = 4): int32 {
+	return netSocketFamily(family);
+}
+
+/**
+ * Every address getaddrinfo answers for `hostname`, IPv4 and IPv6, in its
+ * order, as Node's `dns.lookup(hostname, { all: true })`. Fails with the
+ * resolver's EAI_ name and text.
+ */
+export function resolveHost(hostname: string): Result<IpAddress[], string> {
+	return netResolve(hostname);
 }
 
 export function bind(fd: int32, addr: string, port: int32): int32 {
@@ -37,6 +51,11 @@ export function accept(fd: int32): int32 {
 
 export function connect(fd: int32, host: string, port: int32): int32 {
 	return netConnect(fd, host, port);
+}
+
+// Connects to `address` without a lookup; the socket must be created for its family.
+export function connect(fd: int32, address: IpAddress, port: int32): int32 {
+	return netConnectAddress(fd, address, port);
 }
 
 export function createUnixSocket(): int32 {
@@ -150,4 +169,76 @@ async function sendAsyncOwned(fd: int32, data: string): Promise<int32> {
 export async function acceptAsync(listenFd: int32): Promise<int32> {
 	const result = await msIoAccept_ms(listenFd);
 	return result;
+}
+
+function loopbackListener(): int32[] {
+	const first = 40000 + Math.floor(Math.random() * 20000) as int32;
+	for (let port = first; port < first + 200; port++) {
+		const fd = createSocket();
+		if (bind(fd, "127.0.0.1", port) == 0 && listen(fd, 4) == 0) return [fd, port];
+		close(fd);
+	}
+	return [];
+}
+
+function addressOf(text: string): IpAddress {
+	const parsed = parseIp(text);
+	if (!parsed.ok) throw new Error(parsed.error);
+	return parsed.value;
+}
+
+test "localhost resolves to loopback addresses only" {
+	const found = resolveHost("localhost");
+	assert found.ok, found.ok ? "" : found.error;
+	assert found.value.length > 0;
+	for (const address of found.value) {
+		const text = address.toString();
+		assert text == "127.0.0.1" || text == "::1", text;
+	}
+}
+
+test "an IP literal resolves to itself" {
+	const v4 = resolveHost("192.0.2.1");
+	assert v4.ok && v4.value.length == 1 && v4.value[0].toString() == "192.0.2.1";
+	const v6 = resolveHost("2001:db8::1");
+	assert v6.ok && v6.value.length == 1 && v6.value[0].family() == 6;
+}
+
+test "a name that cannot resolve fails with the resolver's EAI_ name" {
+	const missing = resolveHost("no-such-host.invalid");
+	assert !missing.ok;
+	assert missing.error.startsWith("getaddrinfo EAI_"), missing.error;
+	assert missing.error.includes("no-such-host.invalid: "), missing.error;
+	const nul = resolveHost("evil.example\0.org");
+	assert !nul.ok && nul.error == "getaddrinfo: the hostname holds a NUL byte";
+}
+
+test "a socket connects to a listener by address and carries bytes" {
+	const listener = loopbackListener();
+	assert listener.length == 2;
+	const client = createSocket(4);
+	assert connect(client, addressOf("127.0.0.1"), listener[1]) == 0;
+	const server = accept(listener[0]);
+	assert server >= 0;
+	assert send(client, "ping") == 4;
+	assert recv(server, 16).toString() == "ping";
+	close(server);
+	close(client);
+	close(listener[0]);
+}
+
+test "a connect by address fails when nothing listens, the port is out of range or the family differs" {
+	const listener = loopbackListener();
+	assert listener.length == 2;
+	close(listener[0]);
+	const refused = createSocket();
+	assert connect(refused, addressOf("127.0.0.1"), listener[1]) == -1;
+	close(refused);
+	const outOfRange = createSocket();
+	assert connect(outOfRange, addressOf("127.0.0.1"), 65536) == -1;
+	assert connect(outOfRange, addressOf("127.0.0.1"), -1) == -1;
+	close(outOfRange);
+	const mismatched = createSocket(4);
+	assert connect(mismatched, addressOf("::1"), listener[1]) == -1;
+	close(mismatched);
 }

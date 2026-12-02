@@ -3,6 +3,8 @@
 // Every function returns -1 on failure, as the syscall does, except the receivers: they
 // return an empty value on error and on a closed peer, and `lastRecvTimedOut` tells those apart.
 
+import { IpAddress, ipFromBytes, bytes, toString } from "./ip";
+
 @include("string.h");
 @include("runtime/net/socket.h");
 
@@ -11,6 +13,11 @@ extern struct SockaddrIn from "struct sockaddr_in" {
 	sin_family: uint16;
 	sin_port: uint16;
 	sin_addr: InAddr;
+}
+extern struct SockaddrIn6 from "struct sockaddr_in6" {
+	sin6_family: uint16;
+	sin6_port: uint16;
+	sin6_scope_id: uint32;
 }
 extern struct SockaddrUn from "struct sockaddr_un" { sun_family: uint16; }
 extern struct SockaddrStorage from "struct sockaddr_storage" { ss_family: uint16; }
@@ -39,11 +46,23 @@ extern const IPPROTO_TCP: int32;
 extern const TCP_NODELAY: int32;
 extern const MS_SUN_PATH_MAX: uint64;
 extern const MS_SUN_PATH_AT: uint64;
+extern const MS_SIN_ADDR_AT: uint64;
+extern const MS_SIN6_ADDR_AT: uint64;
+extern const EAI_AGAIN: int32;
+extern const EAI_BADFLAGS: int32;
+extern const EAI_FAIL: int32;
+extern const EAI_FAMILY: int32;
+extern const EAI_MEMORY: int32;
+extern const EAI_NONAME: int32;
+extern const EAI_SERVICE: int32;
+extern const EAI_SOCKTYPE: int32;
 
 extern function htons(port: uint16): uint16;
 extern function inetPton(family: int32, text: cstring, ref out: InAddr): int32 from "inet_pton";
 extern function getaddrinfo(node: cstring, service: cstring, ref hints: AddrInfo, ref result: Ptr<AddrInfo> | null): int32;
 extern function freeaddrinfo(list: Ptr<AddrInfo>): void;
+extern function gaiStrerror(code: int32): cstring from "gai_strerror";
+extern function msStringFromCStr(text: cstring): string;
 extern function listen(fd: int32, backlog: int32): int32;
 extern function bind(fd: int32, address: Ptr<void>, length: uint32): int32;
 extern function connect(fd: int32, address: Ptr<void>, length: uint32): int32;
@@ -141,6 +160,10 @@ when (windows) {
 	}
 
 	function setNoSigpipe(fd: int32): void {}
+
+	function platformResolverName(code: int32): string {
+		return "";
+	}
 } else {
 	@include("errno.h");
 	@include("unistd.h");
@@ -169,6 +192,8 @@ when (windows) {
 	extern const F_SETFL: int32;
 	extern const O_NONBLOCK: int32;
 	extern const SO_ERROR: int32;
+	extern const EAI_SYSTEM: int32;
+	extern const EAI_OVERFLOW: int32;
 
 	extern function socket(family: int32, kind: int32, protocol: int32): int32;
 	extern function close(fd: int32): int32;
@@ -179,8 +204,16 @@ when (windows) {
 	extern function recv(fd: int32, into: Ptr<void>, size: uint64, flags: int32): int64;
 	extern function accept(fd: int32, address: Ptr<void>, ref length: SockLen): int32;
 
+	function ensureInit(): void {}
+
 	function lastError(): int32 {
 		return errno;
+	}
+
+	function platformResolverName(code: int32): string {
+		if (code == EAI_SYSTEM) return `EAI_SYSTEM (errno ${errno})`;
+		if (code == EAI_OVERFLOW) return "EAI_OVERFLOW";
+		return "";
 	}
 
 	function openStream(domain: int32): int32 {
@@ -255,6 +288,10 @@ export function netSocket(): int32 {
 	return openStream(AF_INET);
 }
 
+export function netSocketFamily(family: 4 | 6): int32 {
+	return openStream(family == 6 ? AF_INET6 : AF_INET);
+}
+
 export function netSocketUnix(): int32 {
 	return openStream(AF_UNIX);
 }
@@ -287,6 +324,14 @@ export function netAcceptNonBlock(fd: int32): int32 {
 	return netAccept(fd);
 }
 
+function connectTo(fd: int32, address: Ptr<void>, length: uint32): int32 {
+	let ret = connect(fd, address, length);
+	when (!windows) {
+		if (ret < 0 && errno == EINTR) ret = connectResume(fd);
+	}
+	return ret;
+}
+
 // Tries each address getaddrinfo lists until one connects.
 export function netConnect(fd: int32, host: string, port: int32): int32 {
 	let hints: AddrInfo = {};
@@ -297,15 +342,90 @@ export function netConnect(fd: int32, host: string, port: int32): int32 {
 	let ret: int32 = -1;
 	let at = list;
 	while (at != null) {
-		ret = connect(fd, at.ai_addr, at.ai_addrlen as uint32);
-		when (!windows) {
-			if (ret < 0 && errno == EINTR) ret = connectResume(fd);
-		}
+		ret = connectTo(fd, at.ai_addr, at.ai_addrlen as uint32);
 		if (ret == 0) break;
 		at = at.ai_next;
 	}
 	freeaddrinfo(list!);
 	return ret;
+}
+
+// Connects to `address` itself: no lookup runs. The socket's family must be the address's.
+export function netConnectAddress(fd: int32, address: IpAddress, port: int32): int32 {
+	if (port < 0 || port > 65535) return -1;
+	const octets = address.bytes();
+	const source: Span<uint8> = octets;
+	const from = source as Ptr<uint8>;
+	if (octets.length == 4) {
+		let sa: SockaddrIn = {};
+		sa.sin_family = AF_INET as uint16;
+		sa.sin_port = htons(port as uint16);
+		const to = ((sa as Ptr<SockaddrIn>) as Ptr<uint8>) + (MS_SIN_ADDR_AT as int64);
+		memcpy(to, from, 4);
+		return connectTo(fd, (sa as Ptr<SockaddrIn>) as Ptr<void>, sizeof SockaddrIn as uint32);
+	}
+	let sa6: SockaddrIn6 = {};
+	sa6.sin6_family = AF_INET6 as uint16;
+	sa6.sin6_port = htons(port as uint16);
+	const to6 = ((sa6 as Ptr<SockaddrIn6>) as Ptr<uint8>) + (MS_SIN6_ADDR_AT as int64);
+	memcpy(to6, from, 16);
+	return connectTo(fd, (sa6 as Ptr<SockaddrIn6>) as Ptr<void>, sizeof SockaddrIn6 as uint32);
+}
+
+function resolverName(code: int32): string {
+	if (code == EAI_AGAIN) return "EAI_AGAIN";
+	if (code == EAI_BADFLAGS) return "EAI_BADFLAGS";
+	if (code == EAI_FAIL) return "EAI_FAIL";
+	if (code == EAI_FAMILY) return "EAI_FAMILY";
+	if (code == EAI_MEMORY) return "EAI_MEMORY";
+	if (code == EAI_NONAME) return "EAI_NONAME";
+	if (code == EAI_SERVICE) return "EAI_SERVICE";
+	if (code == EAI_SOCKTYPE) return "EAI_SOCKTYPE";
+	const named = platformResolverName(code);
+	return named != "" ? named : `EAI error ${code}`;
+}
+
+function answerAddress(at: Ptr<AddrInfo>, hostname: string): Result<IpAddress, string> {
+	const raw = at.ai_addr as Ptr<uint8>;
+	if (at.ai_family == AF_INET) {
+		return ipFromBytes(copied(raw + (MS_SIN_ADDR_AT as int64), 4));
+	}
+	if (at.ai_family != AF_INET6) {
+		return Result.err(`getaddrinfo ${hostname}: an answer of address family ${at.ai_family}`);
+	}
+	const address = try ipFromBytes(copied(raw + (MS_SIN6_ADDR_AT as int64), 16));
+	const scope = (at.ai_addr as Ptr<SockaddrIn6>).sin6_scope_id;
+	if (scope != 0) {
+		return Result.err(`getaddrinfo ${hostname}: the answer ${address} carries IPv6 zone ${scope}, which IpAddress does not hold`);
+	}
+	return Result.ok(address);
+}
+
+// Every stream address getaddrinfo answers for `hostname`, in its order.
+export function netResolve(hostname: string): Result<IpAddress[], string> {
+	if (hostname.includes("\0")) return Result.err("getaddrinfo: the hostname holds a NUL byte");
+	ensureInit();
+	let hints: AddrInfo = {};
+	hints.ai_family = AF_UNSPEC;
+	hints.ai_socktype = SOCK_STREAM;
+	let list: Ptr<AddrInfo> | null = null;
+	const code = getaddrinfo(hostname, "0", hints, list);
+	if (code != 0) {
+		const reason = msStringFromCStr(gaiStrerror(code));
+		return Result.err(`getaddrinfo ${resolverName(code)} ${hostname}: ${reason}`);
+	}
+	const found: IpAddress[] = [];
+	let failure = "";
+	let at = list;
+	while (at != null && failure == "") {
+		const answer = answerAddress(at, hostname);
+		if (answer.ok) found.push(answer.value);
+		else failure = answer.error;
+		at = at.ai_next;
+	}
+	freeaddrinfo(list!);
+	if (failure != "") return Result.err(failure);
+	return Result.ok(found);
 }
 
 // An empty path, a path holding a NUL byte, or one that does not fit sun_path with its terminator is
@@ -332,11 +452,7 @@ export function netConnectUnix(fd: int32, path: string): int32 {
 	let sa: SockaddrUn = {};
 	const length = unixAddress(path, sa);
 	if (length < 0) return -1;
-	let ret = connect(fd, (sa as Ptr<SockaddrUn>) as Ptr<void>, length as uint32);
-	when (!windows) {
-		if (ret < 0 && errno == EINTR) ret = connectResume(fd);
-	}
-	return ret;
+	return connectTo(fd, (sa as Ptr<SockaddrUn>) as Ptr<void>, length as uint32);
 }
 
 // All of `data`, or -1; a retry after EINTR keeps what was already sent.
