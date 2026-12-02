@@ -4000,6 +4000,38 @@ and crosses as the object itself: JS gets back the object it passed. A `ref` or 
 refused (`drop 'ref' and return the object`), and so is a struct field of it at the boundary
 (`pass it as a separate parameter`).
 
+**A closure passed to a JS function is lent for the call.** A function-typed parameter of a JS
+function wasm-placed code calls, a method of a held JS class included, takes a closure of the wasm
+side:
+
+```ms
+when (js) {
+	extern function jsEach(n: int32, f: (i: int32) => void): void
+		from "((n, f) => { for (let i = 0; i < n; i++) f(i); })(#, #)";
+}
+
+@wasm
+export function sumTo(n: int32): int32 {
+	let total = 0;
+	jsEach(n, (i: int32): void => { total += i; });
+	return total;
+}
+```
+
+The JS function calls it any number of times, recursively too, until it returns or throws, and the
+closure may call JS functions and wasm functions again. The closure's parameters arrive from JS and
+its result returns to JS as a JS function's result and parameters do: a bool, an integer, a float,
+a string, an exported enum or a JS object, each also nullable, and a void result. Its environment
+is released when the call ends, so the `onDestroy` of an object only the closure holds runs then.
+A throw inside the closure reaches the JS function as an `Error` with the message; uncaught there,
+the wasm caller catches it as an `Error` with the same message, and uncaught there too it reaches
+the outer JS caller. A JS function that keeps the closure and calls it after it returned gets a
+thrown `Error`, and wasm is not entered: `'jsStash' used the closure it was given after the call
+returned: a closure is lent to a JS function for the call only`. Outside `--danger` a JS value of
+the wrong type handed to the closure throws before wasm runs (`TypeError: jsMisuse: argument 1 of
+closure 'f' expected string, found number`, `RangeError: jsMisuse: argument 2 of closure 'f'
+expected Color, got 9`); `--danger` hands it over unchecked.
+
 **Refused at compile time, with the reason and the fix in the message:**
 
 - a `view` kept past `f`;
@@ -4023,6 +4055,14 @@ refused (`drop 'ref' and return the object`), and so is a struct field of it at 
   the fix naming a `.cms` or `.ms` sibling), and a JS function called from wasm whose parameter
   or result has no callback form (`the result of this JS function, which wasm-placed code calls,
   has type 'Vec<int32>'`);
+- a closure parameter of a JS function that cannot be lent, each message naming the JS function and
+  the parameter: a nullable one (`a closure lent to a JS function cannot be null`), one whose own
+  parameter has a mode (`cannot write a variable`), one that takes or returns a function, a `Span`,
+  a `Vec`, a struct or a `Handle`, or returns a `Promise`, a closure parameter of a JS function
+  that itself returns a `Promise` (`a JS function that returns a Promise takes no closure
+  parameter`), and a function stored in a field of a JS object (`'Button.onclick' cannot cross the
+  JS/wasm boundary: it stores a function in a JS field, and a closure is lent to a JS function for
+  the call only`);
 - a parameter mode with no copy form, each message naming the mode: a `ref` or `out` `Vec`
   (`parameter 'xs' is 'ref Vec<int32>', and a Vec crosses the boundary only as a copy for the
   call: take a Span to write its elements in place, or return the new Vec`), a `Span`, `Handle` or
@@ -4070,7 +4110,8 @@ wasmmix program under `src/test/wasmmix/programs/` (the example's parts `typedAr
 `callback`, the refusals `refused*`, `typedArrayMisuse`, `handleMisuse`, `handleViewOpen`,
 `handleLeak`, the errors `callbackThrow*` and `trapPoison`). `src/test/wasmmix/check.sh` runs them
 on C, JS, mixed JS + wasm and headless Chrome 149. Kept callbacks are `keptCallback*` and
-`closureEnvDestroy`; a callback's `Span` view is `callbackSpanViews` and `callbackSpanGrowth`; the
+`closureEnvDestroy`; a closure lent to a JS function is `closureLent*`, its refusals `refusedClosure`
+and `refusedClosureField`; a callback's `Span` view is `callbackSpanViews` and `callbackSpanGrowth`; the
 `ref`, `out` and `sink` rows and their refusals are `refOutScalars`, `refOutStructs`, `sinkCopies`,
 `refusedModes`, `refAliased`, `keptCallbackDuringRef` and `refForeign`. On m1m 2026-11-09, main
 `379c2cb440b`: all 93 programs and the units, 188/188, pass. Not run:

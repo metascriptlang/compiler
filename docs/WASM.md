@@ -36,6 +36,7 @@ unless its `@columns` says otherwise.
 | `ref`, `out` and `sink` parameters | `ref`/`out` of a number, bool, exported enum, string or struct of those (nullable too): copied in from the caller's variable and written back after the call and when it throws; refused beside a callback, and at the call when two arguments reach one variable or one names an element a `Span` argument views; a kept callback called during the call throws. `sink` of a string, struct or `Vec`: the adopted copy is moved into the parameter. A `ref`/`out` `Vec`, `Span`, `Handle` or callback and a callback's own mode are refused naming the mode | `refOutScalars`, `refOutStructs`, `sinkCopies`, `refAliased`, `keptCallbackDuringRef`, `refForeign`, `refusedModes` |
 | A JS function called by name | an `extern function` a `when` declares for JS only, reached by wasm-placed code, is called on the JS side through its `from` name or pattern; parameters and result as a callback's, an enum its module exports too; its throw is catchable in wasm; a `Promise<T>` result is awaited in wasm, a rejection being a catchable `Error` that, uncaught, reaches the JS caller as the same object; a declaration of the same name for the wasm half wins; a `Promise` of an exported enum, nullable too, is awaited as the enum (`jsCallEnum`, 2026-12-01 on rtx, js and mixed); called while a `Span`, `ref` or `out` copy is live it throws | `jsImportCall`, `jsCallGuards`, `refusedJsCall`, `jsAwait`, `jsCallEnum` |
 | A JS object held by wasm | an `extern class` a `when` declares for JS only is a parameter or result of a JS function called by name, of an exported `@wasm` function (its `Promise` result too) and of a callback, nullable too; it crosses as the object itself, so JS gets back the object it passed (`===`); wasm-placed code holds a reference whose `==`, `Map` key and `includes` are the JS object's identity; the JS side keeps the object until wasm drops its last reference; wasm-placed code calls its declared methods, reads and writes its declared fields, builds one with `new C(args)` and calls its static methods, each through a generated JS import keyed by class and member (parameters and result as a JS function called by name has, a `Promise` result awaited); `extern class B extends A` lets a `B` go where an `A` is declared and use `A`'s members; `instanceof` and `as` between JS classes are tested in wasm and agree with JS, because the object is made as the most derived declared class JS reports, a failed `as` being the `invalid object conversion: A is not B` defect naming the declared classes, as the all-JS program prints it; a wasm class extending a JS class, a static field, an accessor of a JS class, a method used as a value, a cast or `instanceof` to or from a non-JS type, a `ref` or `out` of it and a struct field of it at the boundary are refused | `jsObjectHeld`, `jsObjectCrossing`, `jsObjectKeyed`, `jsObjectMembers`, `jsObjectExtends`, `jsObjectMemberAwait`, `jsObjectMemberGuards`, `refusedJsObject`, `refusedJsObjectMembers`, `refusedJsObjectUndeclared` |
+| A closure handed to a JS function | a function-typed parameter of a JS function called by name, or of a method of a held JS class, takes a closure of the wasm side, lent for the call: the JS function calls it any number of times, recursively too, until it returns or throws; its parameters and result are a JS function's result and parameters (bool, integer, float, string, exported enum, JS object, each also nullable; void result); its environment is released when the call ends; a call after the JS function returned throws on the JS side without entering wasm; a throw inside it reaches the JS function, then the wasm caller, then the outer JS caller; outside `--danger` a wrong JS value handed to it throws naming the JS function, the closure and the argument; a nullable closure parameter, a mode, a function, `Span`, `Vec`, struct, `Handle` or `Promise` in its signature, a closure parameter of a JS function that returns a `Promise`, and a function stored in a JS field are refused by name | `closureLent`, `closureLentLate`, `closureLentDestroy`, `closureLentMember`, `closureLentObject`, `closureLentEnum`, `closureLentMix`, `closureLentWrong`, `closureLentLedger`, `refusedClosure`, `refusedClosureField` |
 | Errors | a JS throw in a callback reaches the JS caller as the same object; a wasm throw reaches it as an Error; a trap ends the instance and every later call says so | `callbackThrow*`, `spanThrow`, `handleTrap` |
 | Owner `Handle<T>` of an exported class | wasm owns it, JS holds a counted reference: `release`, `retain`, `[Symbol.dispose]`; a release while a call lends it waits for that call. The JS side reaches the object as `h.value().member`: a method call and a getter or setter run in wasm on the handle, a read or write of a number, boolean or enum field is done by the JS side in wasm memory, and any other field goes through a call; `h.value()` used any other way, and a write or method call through a copied struct or `Vec` field, are refused. `Handle.retain(new C(…))` written on the JS side builds the object in wasm; any other `Handle.retain`, `Handle.borrow` or `Handle.at` of the class there is refused, so a `Handle<C>` on the JS side always holds a wasm object. A JS caller outside the program that holds a handle reaches the object as `h.ptr.object()`, which carries every public member of the class and of its bases with a boundary form (a member the class overrides is the class's): methods, fields, and getters and setters as accessors under their own name (`o.twice`, `o.twice = 4`), the JS half's own calls or not; a member with a callback parameter and one with no boundary form are absent, so a read is `undefined` and a write throws, as on a plain class instance. Outside `--danger` its arguments are checked as an exported function's are (`TypeError`/`RangeError` naming `Class.member` and the parameter, the instance surviving), and a `Handle` argument must be a handle of the declared class (`got Handle<Gauge>`) | `handleForeign`, `handleBasic`, `handleRetain`, `handleMisuse`, `handleDestroy`, `handleMembers`, `handleMemberRelease`, `handleFieldKinds`, `handleFieldMisuse`, `handleConstruct`, `refusedHandleRead`, `refusedHandleCopyWrite`, `refusedHandleMake` |
 | `Handle<VecBox<T>>.view(f)` | a Span over wasm memory, no copy, only inside `f`; a boundary call while it is open throws (it could grow memory) | `handleView*`, `refusedKeptView*` |
@@ -222,6 +223,33 @@ walk the other effects use: call chain, function values, dynamic dispatch, `awai
 hooks, held JS objects); a member or initializer wrapper counts as reaching it, and a kept
 callback anywhere still turns them on for every wrapper. Pins: the `jsCalls.ms` reach tests,
 `jsSideTest`, wasmmix `noJsMixed`.
+
+The closure row was measured 2026-12-02 on rtx (Linux) with a candidate of tree
+`5494794a754b` (the closure commits on main `8092499cec7`): the nine unit modules 295/295 and
+`wasmmix: 26/26 pass` for the eleven closure programs, `closureEnvDestroy` and fourteen
+neighbours (`jsImportCall`, `jsCallGuards`, `refusedJsCall`, `jsAwait`, `jsCallEnum`, `callback`,
+`callbackThrow`, `keptCallback`, `jsObjectHeld`, `jsObjectCrossing`, `jsObjectMembers`,
+`jsObjectMemberGuards`, `refusedJsObject`, `handleForeign`). The compiler without the feature
+(`1ba31510767`, rtx, same day) refuses the six programs of the first step (`0/6`). A control built
+in the same job from the same tree, with the object and enum step reverted and `msbUnlend_` left
+empty, reads `1/7`: `closureLentObject`, `closureLentEnum`, `closureLentWrong` and `closureLentMix`
+are refused by name, `closureLentLedger` prints `ledger imbalance for Cell: LEDGER Cell alloc=3
+destroy=0`, `closureLentDestroy` prints `lent call returned` before `owner 4 released`, and
+`closureLent`, which needs neither, passes. `closureLent` lends closures with `int32`, `int64`,
+`boolean`, `string`, `float64`, `uint8` and nullable parameters and results, calls one 0, 1 and
+many times and recursively (`120`), lends two in one call, calls a JS function and a wasm function
+from inside one, and throws from one caught in JS (`js caught boom 1`), caught in the wasm caller
+(`wasm caught deep é✓`) and uncaught to the outer JS caller; `closureLentObject` gets the same
+wasm object for the same JS object (`true`), returns the object it was handed (`===`), and keeps
+one in a module variable after the call. Build modes, same job: `--release` prints what the dev
+build prints for `closureLentObject`, `closureLentEnum`, `closureLentMix` and `closureLentWrong`;
+`--danger` does too except `closureLentWrong`, whose five calls print `ok`, because the argument
+checks of a JS call are off there (`compile.ms` `jsCallsChecked`). Headless Chrome, m1m, same day,
+the tree before its last test-only changes: `closureLent`, `closureLentMember`,
+`closureLentObject`, `closureLentEnum`, `closureLentWrong` and `closureLentLedger` 6/6. Not
+measured: a constructor or a static of a held JS class that takes a closure, the tree column in
+`--release` and `--danger`, the cost of a call through a lent closure, Chrome for the other five
+programs.
 
 Dev builds (default mode) add: argument type checks on the functions the entry re-exports, and
 the site in handle messages (`use of Handle<Counter> created at core.ms:8 after release`); at exit
@@ -594,6 +622,31 @@ three handle checks and drop the site.
   manifest, the member and init functions and the call plan). A `ref`/`out` of a JS object is
   refused, because the callee cannot put another JS object in the caller's variable through a
   copy, and a struct field of one is refused, because a struct crosses as a copy.
+- **A closure handed to a JS function is lent for the call** (2026-12-02). The reference has three
+  lifetimes for a closure JS receives (wasm-bindgen `706a03dc`): a borrowed `&dyn Fn` argument,
+  valid until the import returns (`crates/cli-support/src/js/binding.rs` `ClosureDtor::Immediate`:
+  `js.finally("state.a = 0")`, "any lingering references to the closure will fail immediately";
+  `src/convert/closures.rs`, the invoke shim that throws `closure invoked recursively or after
+  being dropped`); an owned `Closure`, valid until the Rust value drops (`src/closure.rs` `impl
+  Drop for ScopedClosure`, `_wbg_cb_unref`); and one handed to the JS garbage collector
+  (`into_js_value`, `crates/cli-support/src/js/mod.rs` `CLOSURE_DTORS`, a `FinalizationRegistry`),
+  which "No finalizer" above rejects. A bare function type in the declaration takes the first,
+  because the declaration says nothing about JS keeping it and a kept closure with no owner would
+  need the third. The "how" is the mirror image of a callback lent to an exported function: a
+  LIFO table per closure shape in the wasm half (`wasmSide.ms` `closureLentLines`), an exported
+  trampoline described as a boundary function, so its marshalling, argument checks and error path
+  are an exported function's (`manifest.ms` `closureFunctionOf`), and a JS adapter that builds the
+  JS function over a liveness cell it clears in `finally` (`jsSide.ms` `jsCallAdapterOf`). Not
+  taken: the reference's recursion guard, which protects Rust's `&mut`; a closure here may
+  re-enter, as it may in the all-JS program. The table is keyed by the wire shape plus the class
+  of each JS object (`manifest.ms` `closureKeyOf`), because the generated wasm view types differ
+  per class; an enum is erased to its storage integer in the table and cast where the closure is
+  lent (`wasmSide.ms` `lentOf`), because two modules may export enums of one name and the entry
+  module then needs no enum import. A generic closure parameter cannot be written in a
+  declaration (`f: <T>(x: T) => void` does not parse in `.ms`), so its refusal is pinned by
+  `manifestTest.ms` alone. A field write of a function is refused rather than lent, because a
+  field keeps the function.
+
 
 ## Is it still green
 
