@@ -20,16 +20,18 @@ jobs:
       - uses: actions/checkout@v4
         with:
           submodules: recursive
-      - name: Install the bootstrap compiler
+      - &install-bootstrap
+        name: Install the bootstrap compiler
         run: |
           curl -fsSL https://metascriptlang.org/install.sh | sh
           echo "$HOME/.metascript/bin" >> "$GITHUB_PATH"
-      - name: Build msc from source
+      - &build-candidate
+        name: Build msc from source
         run: msc build src/index.ms --release --cc=clang --output=msc
       - name: Version
         run: ./msc --version
       - name: Compiler test suite
-        run: ./msc test src/index.ms
+        run: ./msc build -Dsubject=msc suite
 
   corpus:
     name: corpus (parity + RSS)
@@ -39,13 +41,9 @@ jobs:
       - uses: actions/checkout@v4
         with:
           submodules: recursive
-      - name: Install the bootstrap compiler
-        run: |
-          curl -fsSL https://metascriptlang.org/install.sh | sh
-          echo "$HOME/.metascript/bin" >> "$GITHUB_PATH"
-      - name: Build msc from source
-        run: msc build src/index.ms --release --cc=clang --output=msc
+      - *install-bootstrap
+      - *build-candidate
       - name: Corpus lanes
-        run: ./msc run src/test/corpus/run.ms
+        run: ./msc build -Dsubject=msc corpus
       - name: Sanitizer lane
-        run: MSCORPUS_SAN=1 ./msc run src/test/corpus/run.ms
+        run: MSCORPUS_SAN=1 ./msc build -Dsubject=msc corpus
