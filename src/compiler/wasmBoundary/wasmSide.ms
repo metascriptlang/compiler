@@ -18,10 +18,12 @@ import {
 	MemberAccess,
 	awaitedTakeOf,
 	closureFunctionOf,
+	closureHasEnum,
 	closureKeyOf,
 	fieldInWasmMemory,
 	leafLetters,
 	leafLiteral,
+	wireClosureOf,
 	isRows,
 	rowColumns,
 	rowLettersOf,
@@ -577,8 +579,8 @@ function closurePartsOf(cb: BoundaryCallback, idName: string, prefix: string, ra
 		const lent = cb.closures == null ? null : cb.closures![i];
 		if (lent != null) {
 			const key = closureKeyOf(lent!);
-			typed(closureTypeOf(lent!));
-			args += `, msbLend_${key}(a${i})`;
+			typed(closureTypeOf(lent!, prefix));
+			args += `, msbLend_${key}(${lentOf(lent!, `a${i}`, prefix)})`;
 			ends += `msbUnlend_${key}(); `;
 			continue;
 		}
@@ -635,15 +637,35 @@ function closurePartsOf(cb: BoundaryCallback, idName: string, prefix: string, ra
 	return { sig, params: paramTexts, types: typeTexts, result, body: `const w = ${call}; ${ends}msbCheck(); return ${value};` };
 }
 
-function closureTypeOf(cb: BoundaryCallback): string {
-	const c = closurePartsOf(cb, "0", "");
+function closureTypeOf(cb: BoundaryCallback, prefix: string): string {
+	const c = closurePartsOf(cb, "0", prefix);
 	return `(${c.params.join(", ")}) => ${c.result}`;
+}
+
+function lentOf(cb: BoundaryCallback, fn: string, prefix: string): string {
+	if (!closureHasEnum(cb)) return fn;
+	const wire = closurePartsOf(wireClosureOf(cb), "0", "");
+	const names: string[] = [];
+	const args: string[] = [];
+	for (let i = 0; i < cb.params.length; i += 1) {
+		names.push(`w${i}: ${wire.types[i]}`);
+		const alias = enumAliasOf(prefix, cb.enums[i]);
+		if (alias == "") args.push(`w${i}`);
+		else args.push(cb.nullables[i] ? `(w${i} != null ? (w${i} as ${alias}) : null)` : `(w${i} as ${alias})`);
+	}
+	const call = `${fn}(${args.join(", ")})`;
+	const alias = enumAliasOf(prefix, cb.resultEnum);
+	if (cb.result == BoundaryKind.Void) return `(${names.join(", ")}): void => { ${call}; }`;
+	if (alias == "") return `(${names.join(", ")}): ${wire.result} => { return ${call}; }`;
+	const base = msTypeOf(cb.result);
+	const back = cb.resultNullable == true ? `r != null ? (r as ${base}) : null` : `r as ${base}`;
+	return `(${names.join(", ")}): ${wire.result} => { const r = ${call}; return ${back}; }`;
 }
 
 function closureLentLines(cb: BoundaryCallback): string[] {
 	const key = closureKeyOf(cb);
-	const c = closurePartsOf(cb, "0", "");
-	const type = closureTypeOf(cb);
+	const c = closurePartsOf(wireClosureOf(cb), "0", "");
+	const type = closureTypeOf(wireClosureOf(cb), "");
 	const table = `msbLent_${key}`;
 	const names = cb.params.map((p, i) => `a${i}`).join(", ");
 	const sig = ["id: int32", ...c.params].join(", ");
@@ -667,7 +689,7 @@ function closuresOf(calls: BoundaryCallback[]): BoundaryCallback[] {
 }
 
 function trampolinesOf(calls: BoundaryCallback[]): BoundaryFunction[] {
-	return closuresOf(calls).map((cb) => closureFunctionOf(cb, `msbFn_${closureKeyOf(cb)}`, null));
+	return closuresOf(calls).map((cb) => closureFunctionOf(cb, `msbFn_${closureKeyOf(cb)}`, null, true));
 }
 
 function wireArgsOut(
@@ -1462,6 +1484,9 @@ function enumsOf(cb: BoundaryCallback): BoundaryEnum[] {
 	const found: BoundaryEnum[] = [];
 	for (const e of cb.enums) if (e != null) found.push(e!);
 	if (cb.resultEnum != null) found.push(cb.resultEnum!);
+	if (cb.closures != null) {
+		for (const lent of cb.closures!) if (lent != null) for (const e of enumsOf(lent!)) found.push(e);
+	}
 	return found;
 }
 
@@ -1715,9 +1740,13 @@ function viewsOf(fns: BoundaryFunction[], calls: BoundaryCallback[], hierarchy: 
 		const known = hierarchy.find((h) => h.name == name);
 		views.push({ name, parent: known == null ? null : known!.parent });
 	};
-	const noteCallback = (cb: BoundaryCallback): void => {
+	const noteObjects = (cb: BoundaryCallback): void => {
 		note(cb.resultObject ?? null);
 		if (cb.objects != null) for (const o of cb.objects!) note(o);
+	};
+	const noteCallback = (cb: BoundaryCallback): void => {
+		noteObjects(cb);
+		if (cb.closures != null) for (const k of cb.closures!) if (k != null) noteObjects(k!);
 		if (cb.held != null && cb.held!.cls != "") note(cb.held!.cls);
 	};
 	for (const h of hierarchy) note(h.name);

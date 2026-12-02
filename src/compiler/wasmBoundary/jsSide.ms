@@ -199,7 +199,7 @@ function paramChecks(f: BoundaryFunction, from: int32 = 0): string[] {
 	const out: string[] = [];
 	for (let i = from; i < f.params.length; i += 1) {
 		const p: BoundaryParam = f.params[i];
-		const label = `parameter '${p.name}'`;
+		const label = f.closure != null ? p.name : `parameter '${p.name}'`;
 		const at = (what: string): string => `${quoted(f.name)}, ${quoted(what)}`;
 		const cell = writesBack(p);
 		const x = cell ? `a${i}[0][a${i}[1]]` : `a${i}`;
