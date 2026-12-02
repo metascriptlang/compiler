@@ -192,3 +192,26 @@ test "an element store into another place's value array leaves a struct argument
 	assert !copies.some((line: string): boolean => line.contains("entry__") && line.contains("mainOms).layout")), copies.join("\n");
 	assert copies.some((line: string): boolean => line.contains("(&(gl__")), copies.join("\n");
 }
+
+// The corpus program calleeWriteReachesOnlyWhatItsLocationHolds: a write is counted only against values the written
+// location can hold. `growTo` resizes a `Vec<float32>` through `ref`, `bump` writes an `int32` field; `setCol` assigns
+// the `Color` field it is handed as JS's pair `[ctx, "col"]`, `paint` and `refill` write the `Color` array.
+const REACH = "calleeWriteReachesOnlyWhatItsLocationHolds";
+
+function bodyOf(js: string, name: string): string {
+	const at = js.indexOf(`function ${name}__`);
+	if (at < 0) return `no function ${name}`;
+	return js.slice(at, js.indexOf("\n}", at));
+}
+
+test "a struct parameter is not copied for a callee resizing an array that cannot hold it, and is for a ref field assignment" {
+	const dir = builtProgram("reachjs", ["build", "main.ms", "--target=js", "--output=main.js"], REACH);
+	assert dir != "";
+	const js = readFile(`${dir}/main.js`);
+	assert js.ok;
+	if (!js.ok) return;
+	assert !bodyOf(js.value, "viaGrow").contains("msValCopy_"), bodyOf(js.value, "viaGrow");
+	assert entryOf(js.value, "viaSet").startsWith("c = msValCopy_"), entryOf(js.value, "viaSet");
+	assert entryOf(js.value, "viaPoly").startsWith("p = msValCopy_"), entryOf(js.value, "viaPoly");
+}
+

@@ -2290,6 +2290,11 @@ function slotValueType(w: WriteEffects, slot: string): Type | null {
 	return null;
 }
 
+function isArrayLengthSlot(w: WriteEffects, slot: string): boolean {
+	const holder = slotHolder(w, slot);
+	return holder != null && holder.kind == TypeKind.Array && bareSlot(slot) == fieldSlot("length");
+}
+
 // A parameter that reads the caller's struct object in place sees a write to a field of it or of a value it
 // holds, and an assignment to a location holding it, because a value assignment overwrites that object in place.
 export function routineMayWriteValue(w: WriteEffects, routine: Node, t: Type | null): boolean {
@@ -2305,7 +2310,7 @@ export function routineMayWriteValue(w: WriteEffects, routine: Node, t: Type | n
 	for (const slot of s.slots.concat(throughRefs.slots)) {
 		if (isAppendSlot(slot)) continue;
 		const value = slotValueType(w, slot);
-		if (value == null || holdsValueOf(w, value, t, 0)) return true;
+		if (value == null ? !isArrayLengthSlot(w, slot) : holdsValueOf(w, value, t, 0)) return true;
 		if (!elementPlaceMayBeIn(slot, parts)) continue;
 		const holder = slot.startsWith("G:") ? null : slotHolder(w, slot);
 		if (holder != null && parts.some((part: Type): boolean => mayBePartOf(w, holder, part, 0))) return true;
