@@ -15,6 +15,14 @@
 /* AES rounds plus the carry-less multiply GHASH uses: AES-NI + PCLMULQDQ (+ SSSE3, SSE4.1), or Arm AES + PMULL. */
 #define MS_CPU_AES 4
 
+#if defined(__x86_64__)
+#define MS_CPU_AES_TARGET __attribute__((target("aes,pclmul,ssse3,sse4.1")))
+#elif defined(__aarch64__)
+#define MS_CPU_AES_TARGET __attribute__((target("+aes")))
+#else
+#define MS_CPU_AES_TARGET
+#endif
+
 #if defined(__x86_64__) && (defined(__clang__) || defined(__GNUC__))
 #include <cpuid.h>
 static inline int msCpuDetect(void) {
