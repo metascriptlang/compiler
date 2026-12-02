@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 const NOISE = 1.10;
 const PAIRS = [["mixed", "wasmbindgen", "node"], ["mixed-chrome", "wasmbindgen-chrome", "chrome"]];
 const REFERENCE = "neon";
-const PARKED = new Map([["node\tprimes 2M", "compiler card 2026-11-08-wasm-sieve-13-percent-behind-rust-wasm"]]);
+const PARKED = new Map([["node\tprimes 2M", "docs/WASM.md, `primes 2M` against Rust wasm"]]);
 const WASM_BINDGEN_BEST_SEEN = new Map([
 	["node\tadd x1000", 2.515], ["node\tmethod x1000", 3.348], ["node\tfield x1000", 2.849],
 	["chrome\tadd x1000", 3.475], ["chrome\tadd64 x1000", 4.653], ["chrome\tmethod x1000", 4.472], ["chrome\tfield x1000", 4.268],

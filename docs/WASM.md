@@ -834,6 +834,55 @@ assigns `HEAPF32`. The host's 1-minute load average was 16.6 before the rounds, 
 small n=1000 differences as noise. This is single-host Node evidence, not a browser result. Raw
 m1m artifacts: `out/r3-generated/`.
 
+`primes 2M` against Rust wasm, traced 2026-12-01 on rtx (x86_64, Node 24.1.0, emcc 5.0.5; Rust
+built as plain `extern "C"` wasm32 exports, so no boundary glue on either side; 7 alternating
+processes, each the median of 9 rounds of 40 calls, us per call, range in brackets). The compiler
+commit of this run was not recorded; main was `ebd3d53b875` that morning. The row builds a
+2M-element `Vec<boolean>` by `push` and sieves it:
+
+| phase | MetaScript | MetaScript, push growth without tail zeroing | Rust |
+|---|---|---|---|
+| push only | 752 (737-767) | 683 (673-691) | 572 (566-582) |
+| full row | 3358 (3329-3402) | 3404 (3385-3435) | 3145 (3127-3195) |
+| sieve (full minus push) | 2610 | 2722 | 2566 |
+
+The sieve phase is level with Rust (1.7% apart): one byte store per slot, no bound check under
+`--danger`. The gap is the push phase, and it is the array layout the core follows, not the
+boundary: growth zeroes the new tail (`runtime/core/array.c` `msArrayPrepareAdd` through
+`msRealloc0`) where Nim's `add` does not (`lib/system/seqs_v2.nim` `prepareSeqAddUninit` and `add`,
+at 15dd34468); the capacity lives in the payload header and is tested with its flag on every push
+(`cap and not strlitFlag`); and growth is x2 up to 32767 elements, then x1.5
+(`lib/system/strs_v2.nim` `resize`), against Rust's capacity in a local and x2 throughout. Growing
+without zeroing the tail was tried and not kept: it recovered 69 of the 180 us of push but the
+full row came out 1.4% slower (its sieve phase slower, not explained). The full row is 6.8% behind
+Rust on rtx; on m1m the bench row reads 12% behind wasm-bindgen on Node (2026-11-30 table of
+`src/bench/wasmBoundary/baseline.md`), which was not re-measured by phase. So `primes 2M` on Node
+stays in `accept.mjs` `PARKED`: the row measures wasm code the reference's layout decides, and it
+prints `unpark it` if it ever meets the bar. Not measured: the same loop from Nim through
+Emscripten; the phases on m1m. Presized, the wasm half ran 4.45 ms against 5.85 ms with `push`
+(the 2026-11-03 note above).
+
+A counted loop over a class's `Vec` field against the same loop over a `Span` of it, traced
+2026-12-01 on rtx (x86_64, Node 24.1.0, emcc 5.0.5, compiler `ebd3d53b875`, 9 interleaved runs of
+5-round medians, us per call, 1000 float32 held in a `Handle<VecBox<float32>>`):
+
+| build | `b.items[i] = b.items[i] * k` | `const xs = b.items as Span<float32>`, then `xs[i] = xs[i] * k` |
+|---|---|---|
+| mixed (Node) | 0.307 (0.302-0.318) | 0.052 (0.052-0.066) |
+| native C `--danger` | 0.383 (0.377-0.442) | 0.383 (0.378-0.442) |
+
+On m1m the mixed pair read 0.635-0.638 against 0.12 (2026-11-08, three runs). The field loop reads
+`b->items.len` and `b->items.p` on every iteration (`msArrayAccessUnchecked`,
+`runtime/core/system.h`), the span loop reads both once before the loop. Reading the length each
+time is what `i < b.items.length` means; reading the pointer each time is what Nim emits too
+(`compiler/ccgexprs.nim` `genSeqElem`, `compiler/ccgstmts.nim` `genWhileStmt`, at 15dd34468), and
+both compilers pass `-fno-strict-aliasing` (`src/compiler/cc.ms`; Nim's `config/nim.cfg`), so the
+float store may alias either load and the C compiler hoists neither. Every program keeps its
+result, so this is no divergence; hoisting the loads would be a loop pass the reference does not
+have. An author who needs the fast form takes the `Span` once, as `benchWasm.ms` `scaleBox` does so
+that its row measures the boundary. Not verified: the wasm disassembly (that the span loop is the
+vectorized one is inferred from the 6x), a plain `class Box` without the `Handle`, Chrome.
+
 Earlier transport probe, 2026-10-04 (hand-written Emscripten module, Node 24.18 and Chromium 154):
 JS → wasm → JS → wasm re-entry, exact i64 and float32 negative zero, `externref` identity, a
 cached memory view detached by growth to 32 MiB, and `TextEncoder` losing a lone surrogate, which
