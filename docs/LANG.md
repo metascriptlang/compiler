@@ -4201,9 +4201,8 @@ and `refusedClosureField`; a function JS keeps is `jsFunctionKept`, `jsFunctionK
 `jsFunctionKeptRecursion`, its refusals `refusedJsFunction` and `refusedJsFunctionChecker`, and
 its example, with a driver that calls `onTick` with 2, 3 and, after `uninstall()`, 4, printed
 `total 2`, `total 5` and the throw built mixed (also `--release` and `--danger`), and `total 2`,
-`total 5`, `total 9` with `--wasm-placement=off` (m1m, 2026-12-03, tree `dbd0221f9212`; with the
-driver's top-level calls in the same file the wasm half of the mixed build stops with `Undefined
-variable 'jsTick'`, the driver's own JS function, so the driver sat in a second module); a callback's `Span` view is `callbackSpanViews` and `callbackSpanGrowth`; the
+`total 5`, `total 9` with `--wasm-placement=off` (m1m, 2026-12-03, tree `dbd0221f9212`, the driver
+in a second module); a callback's `Span` view is `callbackSpanViews` and `callbackSpanGrowth`; the
 `ref`, `out` and `sink` rows and their refusals are `refOutScalars`, `refOutStructs`, `sinkCopies`,
 `refusedModes`, `refAliased`, `keptCallbackDuringRef` and `refForeign`. On m1m 2026-11-09, main
 `379c2cb440b`: all 93 programs and the units, 188/188, pass. Not run:
