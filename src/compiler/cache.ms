@@ -18,7 +18,7 @@ import { exists, isDir, readFile, readFileBytes, writeFile, writeFileBytes, rena
 import { join, dirname, basename, normalize, isAbsolute } from "std/fs/path";
 import { resolveRuntimeDir, resolveArgv0 } from "../utils/path";
 import { localCacheDir, globalCacheRoot, stampMemoRoot } from "../utils/cachePaths";
-import { collectStaleEntries, collectStaleFlatEntries, markUsed, nowSeconds, copyTmp } from "../utils/stampDirs";
+import { collectStaleEntries, collectStaleFlatEntries, markUsed, nowSeconds, copyTmp, publishRows, checkedRowPayload } from "../utils/stampDirs";
 import { ensureDir, atomicWriteFile, atomicCopyFile, renameReplace, stopBuild } from "./io";
 import { stepStoreRoot, storedOutput, storeScratch, storePublish, collectStepStore } from "./build/store";
 import { getCompilerName, compilerInvocation, objectCompileKey, objectCompileArgsKey, objectCompileArgs, objectSearchDirs, buildPch, installedBundleClang, prefixMapsByToken } from "./cc";
@@ -2544,37 +2544,34 @@ function verifyHeaderDep(dep: string): boolean {
 	return content != "" && hashContent(content) == hash;
 }
 
-// Lookup a cached header module. Entry layout:
+// Lookup a cached header module. Entry layout, sealed by publishRows:
 //   "MSHM1\n<dep>\n...\n--\n<output>"
-// Returns "" on miss, disabled, corrupt entry, or any dep that no longer
-// verifies. A miss never deletes the entry — concurrent readers first.
-export function lookupHeaderModule(key: string): string {
-	if (env.get("MSC_NO_HEADER_CACHE") != "") return "";
-	const body = try readFile(`${headersCacheDir()}/${key}.hi`) catch "";
-	if (!body.startsWith(`${HEADER_ENTRY_MAGIC}\n`)) return "";
+// ok("") on a miss, disabled, or any dep that no longer verifies; err names an entry whose seal
+// or framing does not hold. A miss never deletes the entry — concurrent readers first.
+export function lookupHeaderModule(key: string): Result<string, string> {
+	if (env.get("MSC_NO_HEADER_CACHE") != "") return Result.ok("");
+	const path = `${headersCacheDir()}/${key}.hi`;
+	if (!exists(path)) return Result.ok("");
+	const body = checkedRowPayload(try readFile(path) catch "");
+	if (body == null) return Result.err("header record does not match its seal");
+	if (!body.startsWith(`${HEADER_ENTRY_MAGIC}\n`)) return Result.err("header record has no magic");
 	let pos = HEADER_ENTRY_MAGIC.length + 1;
 	while (true) {
 		const nl = body.indexOf("\n", pos);
-		if (nl < 0) return "";
+		if (nl < 0) return Result.err("header record has no output");
 		const line = body.slice(pos, nl);
 		pos = nl + 1;
 		if (line == "--") break;
 		if (line.length == 0) continue;
-		if (!verifyHeaderDep(line)) return "";
+		if (!verifyHeaderDep(line)) return Result.ok("");
 	}
-	markUsed(`${headersCacheDir()}/${key}.hi`, nowSeconds());
-	return body.slice(pos, body.length);
+	markUsed(path, nowSeconds());
+	return Result.ok(body.slice(pos, body.length));
 }
 
-// Publish a header module atomically (tmp + rename). Deps are
-// the recorded read set (path+hash / path+absent lines). Deterministic
-// content for a given key, so concurrent publishers write identical bytes.
 export function storeHeaderModule(key: string, deps: string[], output: string): void {
 	if (env.get("MSC_NO_HEADER_CACHE") != "") return;
-	const dir = headersCacheDir();
-	ensureDir(dir);
-	const body = `${HEADER_ENTRY_MAGIC}\n${deps.join("\n")}\n--\n${output}`;
-	atomicWriteFile(`${dir}/${key}.hi`, body);
+	publishRows(`${headersCacheDir()}/${key}.hi`, `${HEADER_ENTRY_MAGIC}\n${deps.join("\n")}\n--\n${output}`);
 }
 
 // Export getCacheDir for compile.ms to use in -iquote paths.
@@ -3200,6 +3197,11 @@ test "atomicWriteFile replaces existing content and leaves no tmp siblings" {
 
 const mshcDir = "/tmp/mshc-" + String(Math.floor(Math.random() * 1000000000));
 
+function heldHeader(key: string): string {
+	const r = lookupHeaderModule(key);
+	return r.ok ? r.value : `refused: ${r.error}`;
+}
+
 test "header cache: store → hit, dep content change → miss, restore → hit" {
 	ensureDir(mshcDir);
 	const hpath = mshcDir + "/hcx.h";
@@ -3207,11 +3209,11 @@ test "header cache: store → hit, dep content change → miss, restore → hit"
 	writeFile(hpath, orig);
 	const key = headerModuleKey("extern int hcx(void);", mshcDir + "/hcx.h", "linux-x86_64");
 	storeHeaderModule(key, [`${hpath}\t${hashContent(orig)}`], "OUT-1");
-	assert lookupHeaderModule(key) == "OUT-1";
+	assert heldHeader(key) == "OUT-1";
 	writeFile(hpath, "extern int hcx2(void);\n");
-	assert lookupHeaderModule(key) == "";
+	assert heldHeader(key) == "";
 	writeFile(hpath, orig);
-	assert lookupHeaderModule(key) == "OUT-1";
+	assert heldHeader(key) == "OUT-1";
 }
 
 test "header cache: absent dep stays valid until the file appears" {
@@ -3219,9 +3221,9 @@ test "header cache: absent dep stays valid until the file appears" {
 	if (exists(gone)) remove(gone);
 	const key = headerModuleKey("extern int m(void);", mshcDir + "/gone.h", "linux-x86_64");
 	storeHeaderModule(key, [`${gone}\t-`], "OUT-2");
-	assert lookupHeaderModule(key) == "OUT-2";
+	assert heldHeader(key) == "OUT-2";
 	writeFile(gone, "int x;\n");
-	assert lookupHeaderModule(key) == "";
+	assert heldHeader(key) == "";
 	if (exists(gone)) remove(gone);
 }
 
@@ -3229,16 +3231,16 @@ test "header cache: deps under runtime//vendor/ skip disk re-verification" {
 	const key = headerModuleKey("extern int r(void);", mshcDir + "/r.h", "linux-x86_64");
 	const stampedPath = `${resolveRuntimeDir()}/runtime/definitely-not-here.h`;
 	storeHeaderModule(key, [`${stampedPath}\tdeadbeef`], "OUT-3");
-	assert lookupHeaderModule(key) == "OUT-3";
+	assert heldHeader(key) == "OUT-3";
 }
 
 test "header cache: malformed dep line is a miss, empty dep list is a hit" {
 	const keyA = headerModuleKey("extern int x1(void);", mshcDir + "/x1.h", "linux-x86_64");
 	storeHeaderModule(keyA, ["nodep-newline"], "OUT-4");
-	assert lookupHeaderModule(keyA) == "";
+	assert heldHeader(keyA) == "";
 	const keyB = headerModuleKey("extern int x2(void);", mshcDir + "/x2.h", "linux-x86_64");
 	storeHeaderModule(keyB, [], "OUT-5");
-	assert lookupHeaderModule(keyB) == "OUT-5";
+	assert heldHeader(keyB) == "OUT-5";
 }
 
 test "header cache: a translation for one build target is not a hit for another" {
@@ -3247,21 +3249,34 @@ test "header cache: a translation for one build target is not a hit for another"
 	const windows = headerModuleKey(src, mshcDir + "/t.h", "windows-x86_64");
 	assert linux != windows;
 	storeHeaderModule(linux, [], "OUT-LINUX");
-	assert lookupHeaderModule(windows) == "";
+	assert heldHeader(windows) == "";
 }
 
 test "header cache: MSC_NO_HEADER_CACHE disables both directions" {
 	const key = headerModuleKey("extern int k(void);", mshcDir + "/k.h", "linux-x86_64");
 	storeHeaderModule(key, [], "OUT-6");
-	assert lookupHeaderModule(key) == "OUT-6";
+	assert heldHeader(key) == "OUT-6";
 	env.set("MSC_NO_HEADER_CACHE", "1");
 	try {
-		assert lookupHeaderModule(key) == "";
+		assert heldHeader(key) == "";
 		storeHeaderModule(key, [], "OUT-7");
 	} finally {
 		env.delete("MSC_NO_HEADER_CACHE");
 	}
-	assert lookupHeaderModule(key) == "OUT-6";
+	assert heldHeader(key) == "OUT-6";
+}
+
+test "header cache: an output changed under an intact seal line is refused by name, and its rewrite hits" {
+	const key = headerModuleKey("extern int s(void);", mshcDir + "/s.h", "linux-x86_64");
+	storeHeaderModule(key, [], "OUT-SEALED");
+	const path = `${headersCacheDir()}/${key}.hi`;
+	const sealed = try readFile(path) catch "";
+	writeFile(path, sealed.replace("OUT-SEALED", "OUT-SEALEE"));
+	assert heldHeader(key) == "refused: header record does not match its seal";
+	writeFile(path, "MSHM1\n\n--\nOUT-UNSEALED");
+	assert heldHeader(key) == "refused: header record does not match its seal";
+	storeHeaderModule(key, [], "OUT-SEALED");
+	assert heldHeader(key) == "OUT-SEALED";
 }
 
 test "the C compiler identity moves with its path, size, mtime and version" {

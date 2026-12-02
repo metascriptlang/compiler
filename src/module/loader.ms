@@ -133,7 +133,7 @@ export function takeHeaderTimings(): HeaderTimings {
 // parser/statements/callbacks.ms.
 
 type HeaderCacheKeyFn = (source: string, headerPath: string, target: string) => string;
-type HeaderCacheLookupFn = (key: string) => string;
+type HeaderCacheLookupFn = (key: string) => Result<string, string>;
 type HeaderCacheStoreFn = (key: string, deps: string[], output: string) => void;
 
 let _hcKeyFn: HeaderCacheKeyFn = null as unknown as HeaderCacheKeyFn;
@@ -205,7 +205,8 @@ export function headerModuleSource(path: string, provider: SourceProvider, graph
 	}
 	const search = headerSearchPaths(path);
 	const key = headerCacheKey(raw.value, path, search, provider);
-	let entry = key != "" ? _hcLookupFn(key) : "";
+	const held: Result<string, string> = key != "" ? _hcLookupFn(key) : Result.ok("");
+	let entry = held.ok ? held.value : "";
 	if (entry != "") {
 		_headerHits = _headerHits + 1;
 	} else {
@@ -477,14 +478,14 @@ function loadSourceModule(graph: ModuleGraph, path: string, provider: SourceProv
 	const recordKey = _irOn && useConfig == 1 && mod.errors.length == 0 ? importRecordKey(mod.source, provider) : "";
 	if (recordKey != "") {
 		const kept = _hcLookupFn(recordKey);
-		const rows = kept != "" ? importRowsOf(kept) : null;
+		const rows = kept.ok && kept.value != "" ? importRowsOf(kept.value) : null;
 		if (rows != null) {
 			_irHits += 1;
 			for (const r of rows) processImport(graph, mod, r.specifier, r.names, r.aliases, r.line, false, provider, config, useConfig);
 			finalizeModule(graph, mod, path);
 			return true;
 		}
-		noteImportMiss(kept != "" ? "corrupt" : "no record");
+		noteImportMiss(!kept.ok || kept.value != "" ? "corrupt" : "no record");
 	} else if (_irOn) {
 		noteImportMiss("off");
 	}
@@ -1119,7 +1120,7 @@ test "header cache wrapper: miss stores deps+output, hit short-circuits" {
 	let storedOut = "";
 	registerHeaderCache(
 		(_s: string, _h: string, _t: string) => "KHCW",
-		(k: string) => { return k == "KHCW" && storedOut != "" ? storedOut : ""; },
+		(k: string) => Result.ok(k == "KHCW" && storedOut != "" ? storedOut : ""),
 		(k: string, d: string[], o: string) => { storedKey = k; storedDeps = d; storedOut = o; }
 	);
 	takeHeaderTimings();
@@ -1146,7 +1147,7 @@ test "header cache wrapper: an entry carries the complete structs of its header"
 	let storedOut = "";
 	registerHeaderCache(
 		(_s: string, _h: string, _t: string) => "KHCWS",
-		(k: string) => { return k == "KHCWS" && storedOut != "" ? storedOut : ""; },
+		(k: string) => Result.ok(k == "KHCWS" && storedOut != "" ? storedOut : ""),
 		(_k: string, _d: string[], o: string) => { storedOut = o; }
 	);
 	const out1 = headerModuleSource(hcwDir + "/s.h", createFileSystemProvider(), null, []);
@@ -1163,7 +1164,7 @@ test "header cache wrapper: diagnostics-producing runs are not stored" {
 	let storeCalls = 0;
 	registerHeaderCache(
 		(_s: string, _h: string, _t: string) => "KERR",
-		(_k: string) => "",
+		(_k: string) => Result.ok(""),
 		(_k: string, _d: string[], _o: string) => { storeCalls = storeCalls + 1; }
 	);
 	const errs: ModuleError[] = [];
@@ -1179,7 +1180,7 @@ test "header cache wrapper: map providers bypass the cache" {
 	entries.push(makeEntry("/virt/b.h", "extern int vB(void);\n"));
 	registerHeaderCache(
 		(_s: string, _h: string, _t: string) => "KMAP",
-		(_k: string) => "SHOULD-NEVER-SERVE",
+		(_k: string) => Result.ok("SHOULD-NEVER-SERVE"),
 		(_k: string, _d: string[], _o: string) => {}
 	);
 	const out = headerModuleSource("/virt/b.h", createMapProvider(entries), null, []);
