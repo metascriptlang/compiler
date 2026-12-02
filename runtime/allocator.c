@@ -848,7 +848,12 @@ static msHeapBig* msHeapGetBig(msHeapRegion* a, size_t size) {
     return msHeapGetBigShelving(a, size, MS_HEAP_TURN_CELLS, SIZE_MAX);
 }
 
-static void msHeapReleaseBigSince(msHeapRegion* a, msHeapBig* chunk, int64_t since) {
+#if MS_HEAP_THREADS
+static inline __attribute__((always_inline))
+#else
+static
+#endif
+void msHeapReleaseBigSinceBody(msHeapRegion* a, msHeapBig* chunk, int64_t since) {
     (void)since;
     chunk->base.prevSize &= ~(size_t)1;
     msHeapSetBigState(chunk, 0);
@@ -906,8 +911,16 @@ static void msHeapReleaseBigSince(msHeapRegion* a, msHeapBig* chunk, int64_t sin
     msHeapInsertUnused(a, chunk, since);
 }
 
+#if MS_HEAP_THREADS
+static __attribute__((noinline)) void msHeapReleaseBigSince(msHeapRegion* a, msHeapBig* chunk, int64_t since) {
+    msHeapReleaseBigSinceBody(a, chunk, since);
+}
+#else
+#define msHeapReleaseBigSince msHeapReleaseBigSinceBody
+#endif
+
 static void msHeapReleaseBig(msHeapRegion* a, msHeapBig* chunk) {
-    msHeapReleaseBigSince(a, chunk, msHeapUnusedAtBigOp(a));
+    msHeapReleaseBigSinceBody(a, chunk, msHeapUnusedAtBigOp(a));
 }
 
 static __attribute__((noinline)) void msHeapDeallocBig(msHeapRegion* a, msHeapBig* chunk) {
