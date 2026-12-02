@@ -21,7 +21,7 @@ Out of the contract, on purpose: non-blocking TLS on the io engine (`TlsConnecti
 | family | C (`index.cms`) | JS async (`index.jms`) | JS Sync and fallback |
 |---|---|---|---|
 | sha1/2, md5, HMAC, PBKDF2, HKDF | `pure/sha2.ms`, `sha1.ms`, `md5.ms`, `hmac.ms`; SHA-256 and SHA-512 blocks on the CPU's extension where it has one (`pure/kernels/shaHw.ms` over the C compiler's intrinsics: Armv8 SHA-2 and SHA-512, x86 SHA-NI by cpuid) | `subtle.digest`, `HMAC`, `PBKDF2`, `HKDF`; md5, sha224 and streaming hashers portable | `pure/sha2.ms`, `sha1.ms`, `md5.ms`, `hmac.ms` |
-| AES-GCM, AES-CBC | `pure/aes.ms` and `ghash.ms`, fixsliced, with no table indexed by the key or the data; on the CPU's AES and carry-less multiply extensions where it has them (`runtime/crypto/ciphers/aesHw.c`) | `AES-GCM`, `AES-CBC` | `pure/aes.ms`, `ghash.ms` |
+| AES-GCM, AES-CBC | `pure/aes.ms` and `ghash.ms`, fixsliced, with no table indexed by the key or the data; on the CPU's AES and carry-less multiply extensions where it has them (`pure/kernels/aesHw.ms`: Arm AES + PMULL, AES-NI + PCLMULQDQ) | `AES-GCM`, `AES-CBC` | `pure/aes.ms`, `ghash.ms` |
 | XChaCha20-Poly1305 | `pure/chacha.ms`, `poly1305.ms`; the vector ChaCha20 of `runtime/crypto/ciphers/chacha20Simd.c` and the 64-bit-limb Poly1305 of `pure/kernels/poly1305x64.ms` (AVX2, NEON) where the CPU has them | portable | `pure/chacha.ms`, `poly1305.ms` |
 | blake2b, argon2 | `pure/blake2b.ms`, `argon2.ms` | portable | `pure/blake2b.ms`, `argon2.ms` |
 | blake2s (`std/crypto/blake2s`; `"blake2s"` in `HashAlgorithm` for `digestSync`, HMAC, HKDF, PBKDF2) | `pure/blake2s.ms` | portable; under `nodejs` node's `blake2s256` for the unkeyed 32-byte digest, HMAC, HKDF and PBKDF2, the port for every other output size, keyed forms and the streaming class | `pure/blake2s.ms` (one kernel on both backends; 4 MiB hashed five times on node 24.1, Mac, 2026-11-22: 60-80 MB/s against 26-29 for noble-hashes `blake2s` in the same run, one run each) |
@@ -100,7 +100,7 @@ The Ed25519 and X25519 rows are from 2026-11-28, tree `d49715cfdd7e`: the same b
 
 ### The hardware kernels in MetaScript
 
-SHA-256, SHA-512 and the 64-bit-limb Poly1305 run on `.ms` kernels over the C compiler's intrinsics (`std/crypto/pure/kernels/`), each routine carrying its target through `@codegenDecl`, so a build for a baseline CPU (`--cpu=x86_64`, `--cpu=arm64`) carries them and cpuid or the OS picks them at run time. The C kernels they replace are their test oracle (`src/test/crypto/oracle/kernels/`, `src/test/crypto/port/*KernelDiffTest.ms`). `src/bench/crypto/kernels/{shaHw,poly1305x64}.ms` times both in one process, interleaved; each cell is the .ms kernel's time over the C's, three rounds, tree `70c25a97799`, 2026-12-02. rtx in a `run-remote.sh --quiet` window (load 1.3 at the start); arm64 on an M3 Max at load 3.6, not quiet (m1m's window was held by macOS media analysis):
+SHA-256, SHA-512, AES-GCM, AES-CBC and the 64-bit-limb Poly1305 run on `.ms` kernels over the C compiler's intrinsics (`std/crypto/pure/kernels/`), each routine carrying its target through `@codegenDecl`, so a build for a baseline CPU (`--cpu=x86_64`, `--cpu=arm64`) carries them and cpuid or the OS picks them at run time. The C kernels they replace are their test oracle (`src/test/crypto/oracle/kernels/`, `src/test/crypto/port/*KernelDiffTest.ms`). `src/bench/crypto/kernels/{shaHw,poly1305x64}.ms` times both in one process, interleaved; each cell is the .ms kernel's time over the C's, three rounds, tree `70c25a97799`, 2026-12-02. rtx in a `run-remote.sh --quiet` window (load 1.3 at the start); arm64 on an M3 Max at load 3.6, not quiet (m1m's window was held by macOS media analysis):
 
 | kernel, input | rtx `--release` / `--danger` | M3 Max `--release` / `--danger` |
 |---|---|---|
@@ -109,7 +109,19 @@ SHA-256, SHA-512 and the 64-bit-limb Poly1305 run on `.ms` kernels over the C co
 | Poly1305, 64 B / 1 KiB | 0.76-0.77 / 0.74, 0.93 / 0.97 | 0.53-0.54 / 0.49, 0.79 / 0.81 |
 | Poly1305, 16 KiB / 1 MiB | 1.01 / 1.02, 1.02 / 1.02-1.03 | 0.94 / 0.94-0.95, 0.95-0.96 / 0.95-0.96 |
 
-The AES and the vector ChaCha20 kernels stay in C (`runtime/crypto/ciphers/aesHw.c`, `chacha20Simd.c`), because their ports measured slower: the ChaCha20 AVX2 loop 1.03-1.07 on rtx from 1 KiB to 1 MiB with the same instruction mix as the C's (98 `vpaddd`, 64 `vprold`, 32 `vpbroadcastd` each, `objdump`); the AES CBC decryption 2.0-2.4 at `--release` and 1.08-1.18 at `--danger` on arm64, because the C unrolls its round loop with `#pragma clang loop unroll(full)` and MetaScript has no unroll directive (34 `aesd` in the .ms routine against the C's 128). Taint (`tools/crypto/ctTaint.sh`, 10 cases with the controls) and dudect (`ctDudect.sh`, x86 and arm64) pass on the .ms kernels, with an XChaCha20-Poly1305 case over 1 KiB that reaches the vector Poly1305 loops.
+AES on `pure/kernels/aesHw.ms`, measured by `src/bench/crypto/kernels/aesHw.ms`, which writes one output buffer from both kernels and prints the median and the best-round ratio. Each cell is the best-round .ms/C over three runs of nine rounds, `--release`, tree `66f761563bb`, 2026-12-02, beside a control build that times the C kernel on both sides, whose spread is the noise floor. rtx and m1m not quiet, the M3 Max at load 8-12:
+
+| row | rtx | m1m (M1 Pro) | M3 Max |
+|---|---|---|---|
+| GCM seal AES-128, 64 B / 1 KiB | 0.91-0.98 / 0.90-0.94 | 0.97-0.98 / 0.95 | 0.98-0.99 / 1.00-1.01 |
+| GCM seal AES-128, 16 KiB / 1 MiB | 0.90-0.94 / 0.91-0.94 | 0.92 / 0.93-0.94 | 1.03-1.07 / 1.04-1.07 |
+| GCM seal AES-256, 16 KiB | 0.87-0.97 | 1.00 | 1.02-1.03 |
+| CBC decrypt AES-128, 16 KiB | 0.61-0.98 | 0.93 | 0.87-0.88 |
+| control, C against C | 0.94-1.03 | 0.99-1.03 | 0.96-1.03 |
+
+Three changes brought the M3's CBC decryption from 2.4 to 0.87. The 8-block rounds are written straight-line per key size, because clang at `-O2` leaves the round loop rolled where the C has `#pragma clang loop unroll(full)`, and MetaScript has no unroll directive. The 8 blocks in flight sit in locals that never escape: kept in the wiped `Secrets` struct, whose address reaches the wipe's asm, every block took a store and a reload inside the latency-bound AES chain. The GHASH accumulator is carried in a local through the loop for the same reason. Rejected: one `noinline` function per key size, to keep clang from merging the three specialised copies, measured CBC 1.23-1.26 on the M3, because the blocks then cross the call through memory. Not pinned: the M3's 3-7% on GCM from 16 KiB, which the same build on m1m does not show. Taint (`tools/crypto/ctTaint.sh`: GCM seal and open and CBC encryption and decryption, the 1 KiB ones reaching the 8-block loops) and dudect (`aesGcmSeal`, `aesGcmSealLong`, `aesCbcEncrypt`, on rtx and the M3) pass on the AES kernel.
+
+The vector ChaCha20 kernel stays in C (`runtime/crypto/ciphers/chacha20Simd.c`), because its port measured slower: the AVX2 loop 1.03-1.07 on rtx from 1 KiB to 1 MiB with the same instruction mix as the C's (98 `vpaddd`, 64 `vprold`, 32 `vpbroadcastd` each, `objdump`). Taint (10 cases with the controls) and dudect (x86 and arm64) pass on the SHA and Poly1305 kernels, with an XChaCha20-Poly1305 case over 1 KiB that reaches the vector Poly1305 loops.
 
 ### At `--release`, the build an application ships
 
