@@ -37,6 +37,13 @@ export function release<T extends object>(this h: Handle<T>): void {
 	msFfiRelease(h.ptr);
 }
 
+@builtin("JsFunction")
+export struct JsFunction<F> {}
+
+export function from<F>(this typeof JsFunction, f: F): JsFunction<F> {
+	return f as JsFunction<F>;
+}
+
 @builtin("FfiVecBox")
 export class VecBox<T> {
 	items: Vec<T> = [];

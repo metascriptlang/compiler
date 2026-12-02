@@ -31,6 +31,14 @@ export function release<T extends object>(this h: Handle<T>): void {
 	@emit(`if (typeof ${h}.ptr === "object" && ${h}.ptr !== null && ${h}.ptr[Symbol.for("msb.ref")] === true) { ${h}.ptr.release(); return; }`);
 }
 
+@builtin("JsFunction")
+export struct JsFunction<F> {}
+
+export function from<F>(this typeof JsFunction, f: F): JsFunction<F> {
+	@emit(`return (...args) => ${f}(...args);`);
+	return f as JsFunction<F>;
+}
+
 @builtin("FfiVecBox")
 export class VecBox<T> {
 	items: Vec<T> = [];

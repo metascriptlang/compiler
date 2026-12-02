@@ -2330,6 +2330,17 @@ export function createSendable(fn: Type): Type {
 	return c;
 }
 
+export function isJsKeptFunction(t: Readonly<Type | null>): boolean {
+	return t != null && t.kind == TypeKind.Function && t.typeFlags.has(TypeFlag.IsJsKept);
+}
+
+export function createJsKept(fn: Type): Type {
+	if (isJsKeptFunction(fn)) return fn;
+	const c = copyTypeShallow(fn);
+	c.typeFlags = c.typeFlags.incl(TypeFlag.IsJsKept);
+	return c;
+}
+
 export function isLockedRef(t: Readonly<Type | null>): boolean {
 	return t != null && t.kind == TypeKind.Ref && t.typeFlags.has(TypeFlag.IsLocked);
 }
@@ -5896,6 +5907,7 @@ function substitutedInstanceAll(t: Type, params: Type[], concretes: readonly Uno
 	if (reused != null) return reused;
 	const args: Unowned<Type>[] = [];
 	for (const arg of t.typeChildren) args.push(substituteAllParamsInner(arg, params, concretes, active));
+	if (t.typeExtra != null && t.typeExtra.sym != null && t.typeExtra.sym.builtinKind == BuiltinKind.JsFunction && args.length == 1 && args[0].kind == TypeKind.Function) return createJsKept(args[0]);
 	const known = madeInstance(t.typeExtra, t.typeName, t.typeFlags, args);
 	if (known != null) {
 		noteSessionInstance(t, known);
@@ -6959,6 +6971,7 @@ function typeDisplayNameInner(t: Readonly<Type | null>, shown: BitSet<TypeFlag>,
 	if (!shown.has(TypeFlag.IsOwned) && isOwnedRef(t)) return "Owned<" + typeDisplayNameInner(t, shown.incl(TypeFlag.IsOwned), open, shapes) + ">";
 	if (!shown.has(TypeFlag.IsUnowned) && isUnownedRef(t)) return "Unowned<" + typeDisplayNameInner(t, shown.incl(TypeFlag.IsUnowned), open, shapes) + ">";
 	if (!shown.has(TypeFlag.IsReadonly) && isReadonlyView(t) && !isUnionOfViewsAndNull(t)) return "Readonly<" + typeDisplayNameInner(t, shown.incl(TypeFlag.IsReadonly), open, shapes) + ">";
+	if (!shown.has(TypeFlag.IsJsKept) && isJsKeptFunction(t)) return "JsFunction<" + typeDisplayNameInner(t, shown.incl(TypeFlag.IsJsKept), open, shapes) + ">";
 	if (!shown.has(TypeFlag.IsSendable) && isSendableFunction(t)) return "Sendable<" + typeDisplayNameInner(t, shown.incl(TypeFlag.IsSendable), open, shapes) + ">";
 	if (isIterator(t)) return "Iterator<" + typeDisplayNameInner(getIteratorYieldType(t), 0 as BitSet<TypeFlag>, open, shapes) + ">";
 	// A generic instance erases to its base name, so two different

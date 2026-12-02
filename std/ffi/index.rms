@@ -1,0 +1,6 @@
+@builtin("JsFunction")
+export struct JsFunction<F> {}
+
+export function from<F>(this typeof JsFunction, f: F): JsFunction<F> {
+	return f as JsFunction<F>;
+}

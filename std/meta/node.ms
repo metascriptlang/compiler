@@ -94,6 +94,7 @@ export enum TypeFlag {
 	IsOwned,              // Owned<T> on a class Ref: an owning edge; a cycle made only of owning edges does not keep its class under the collector
 	IsUnowned,            // Unowned<T> on a class Ref: a stored edge counted on the target's second count; it never keeps the target alive and its target cannot die while it exists
 	ReadonlyArray,        // `readonly T[]` on an array Ref: the checker refuses writes into the array, its elements read as T; not a view, so every later phase sees a plain array
+	IsJsKept,             // JsFunction<F>: a function JS keeps; F on a build with no wasm half, and never converts to or from F
 }
 
 // ===== Attached Lifecycle Ops =====
@@ -308,6 +309,7 @@ export enum BuiltinKind {
 	IsPlainData,
 	IsPlainObject,
 	Iterator,
+	JsFunction,
 	JsonValueData,
 	LoadLE32,
 	LoadLE64,

@@ -9,7 +9,7 @@
 import { callTypeInstanceHooks, callGenericTypeHook, callActorInstanceType } from "./checkerCallbacks";
 import { firstPrivateField, refuseExtendingPrivateConstructor } from "./visibility";
 import { Node, NodeKind, NodeFlag, TypeAnnotationData, createNodeAt, makeLoc, ProgramData, FunctionDeclData, InterfaceDeclData, ExportDeclData, ClassDeclData, ActorDeclData, MethodDeclData, PropertyDeclData, ConstructorDeclData, TypeAliasDeclData, VariableDeclData, DecoratedDeclData, ExternDeclData, ExternKind, MacroDeclData, IdentifierData, MemberExprData, TypeGenericData, TypeArrayData, TypeUnionData, TypeIntersectionData, TypeFunctionData, TypeObjectData, ObjectLiteralData, TypeAssertionData, DeclKind, Type, TypeKind, TypeFlag, Symbol, SymbolKind, SymbolState, NumberLiteralData, StringLiteralData, BooleanLiteralData, BigIntLiteralData, noFieldDecorators, SourceLocation, CallingConvention, BinaryExprData, UnaryExprData, BuiltinKind, backEdges } from "../ast/node";
-import { createReadonlyArray, getAttachedOp, setAttachedOp, peelThrough, PEEL_ALIAS, peelToStructOrUnion, skipModifier, unwrapRefNullUnion, isUnknownType, isOrdinalEnum, hasGenericParams, UnifyBindings, symGenericParams, builtinGenericParams, declGenericParams, genericParamNamesOf, genericParamsOf, substituteParams, createUnifyBindings, inferredType, errorType, noneType, isUnresolvedType, createReadonlyView, getSysType, numberType, stringType, booleanType, voidType, nullType, neverType, charType, cstringType, createPrimitive, createStringLiteral, createBooleanLiteral, createEnumLiteral, createArray, createFunction, createClosureType, createStruct, createResult, createPromise, createIterator, createUnion, createGenericParam, createDistinct, createGenericInstance, instantiateGenericBody, isResult, getResultOkType, getResultErrType, createSizedArray, createSpan, createBorrow, createPtr, createCursor, createRef, createArc, createLocked, createOwned, createUnowned, isUnownedSlot, withoutUnowned, unownedOutsideArrays, noteSubclass, isPlainFunctionPointer, isOwnedRef, isAtomicRef, isValuePointee, countedReferenceOf, countedReferenceText, boxedCountedReference, boxedReferenceRefusal, boundParamName, createVar, createSink, setMinArity, assignType, isStructType, isNumeric, unwrapRef, propagateToOwner, propagateGenericParam, createConditionalType, setInferParams, evaluateConditionalType, typeDisplayName, emptyType, createTuple, findSharedBooleanDiscriminant, findSharedEnumDiscriminant, enumDiscriminantTypeOf, collectEnumDiscriminantValues, unknownType, createBrandDistinct, nonPrimitiveType, createBitSet, nullableUnionOf, isNullableShape, withoutReadonlyView, isReadonlyView, isMaybeType, isAwaitable, awaitedType, isSysType, isSharedType, createUnionInOrder, nestedViewType, ownedAlternativeOf, findViewType, createOutVar, keyOfType, indexedAccessOf, createKeyOfType, isKeyConstraint, functionSlotOf, getProperty, isPrimitiveKind, isStringLike, unifyType, numberLiteralTypeOf, markDuVariant, bindParam, declaredTypeParams, withDefaultTypeArgs, substituteBound, markDistributive, createIndexedAccessType, createMappedType, evaluateMappedType, mappedRefusal, MappedModifier, mappedIsGeneric, mappedIndexKey, mappedValueAt, peelTransparentInstance, isIterator, spelled, createSendable, copyTypeShallow, plainFunctionPointerType, getMinArity, viewShown, nestedViewShown, viewTypeArgumentFault } from "./types";
+import { createReadonlyArray, getAttachedOp, setAttachedOp, peelThrough, PEEL_ALIAS, peelToStructOrUnion, skipModifier, unwrapRefNullUnion, isUnknownType, isOrdinalEnum, hasGenericParams, UnifyBindings, symGenericParams, builtinGenericParams, declGenericParams, genericParamNamesOf, genericParamsOf, substituteParams, createUnifyBindings, inferredType, errorType, noneType, isUnresolvedType, createReadonlyView, getSysType, numberType, stringType, booleanType, voidType, nullType, neverType, charType, cstringType, createPrimitive, createStringLiteral, createBooleanLiteral, createEnumLiteral, createArray, createFunction, createClosureType, createStruct, createResult, createPromise, createIterator, createUnion, createGenericParam, createDistinct, createGenericInstance, instantiateGenericBody, isResult, getResultOkType, getResultErrType, createSizedArray, createSpan, createBorrow, createPtr, createCursor, createRef, createArc, createLocked, createOwned, createUnowned, isUnownedSlot, withoutUnowned, unownedOutsideArrays, noteSubclass, isPlainFunctionPointer, isOwnedRef, isAtomicRef, isValuePointee, countedReferenceOf, countedReferenceText, boxedCountedReference, boxedReferenceRefusal, boundParamName, createVar, createSink, setMinArity, assignType, isStructType, isNumeric, unwrapRef, propagateToOwner, propagateGenericParam, createConditionalType, setInferParams, evaluateConditionalType, typeDisplayName, emptyType, createTuple, findSharedBooleanDiscriminant, findSharedEnumDiscriminant, enumDiscriminantTypeOf, collectEnumDiscriminantValues, unknownType, createBrandDistinct, nonPrimitiveType, createBitSet, nullableUnionOf, isNullableShape, withoutReadonlyView, isReadonlyView, isMaybeType, isAwaitable, awaitedType, isSysType, isSharedType, createUnionInOrder, nestedViewType, ownedAlternativeOf, findViewType, createOutVar, keyOfType, indexedAccessOf, createKeyOfType, isKeyConstraint, functionSlotOf, getProperty, isPrimitiveKind, isStringLike, unifyType, numberLiteralTypeOf, markDuVariant, bindParam, declaredTypeParams, withDefaultTypeArgs, substituteBound, markDistributive, createIndexedAccessType, createMappedType, evaluateMappedType, mappedRefusal, MappedModifier, mappedIsGeneric, mappedIndexKey, mappedValueAt, peelTransparentInstance, isIterator, spelled, createSendable, createJsKept, copyTypeShallow, plainFunctionPointerType, getMinArity, viewShown, nestedViewShown, viewTypeArgumentFault } from "./types";
 import { ScopeKind, lookupSymbol, defineSymbol, defineSymbolAs, makeSymbol, openScope, closeScope, hasFlag, isTypeSymbol, SymbolFlag, setFlag, parentClassSymOf, RoutineFlag, routineFlagSet, builtinKindName } from "./symbol";
 import { refuseAliasCycle } from "./aliasCycle";
 import { replicaOriginOf, markUsedIn, noteImported, findExportedSymbol, CheckerContext, reportDuplicateConverter, getExtReceiverType, extractGenericNames, addError, addWarning, sgRecordSym, extractGenericParamDecls, getStaticExtTypeName, getExtReceiverText, isLifecycleHookName, lifecycleHookOp, hookReceiverSym, hookReceiverFormal, createContext, findDeclaredExt, findAllExtensionsByName, getExtFnType, stripReceiverParam, stampItem, stdSymbol } from "./context";
@@ -127,6 +127,7 @@ function settleForwardTypes(): void {
 			AnnotationWrap.Owned => ownedAnnotationOf(entry.ctx, entry.inner, entry.line, entry.col),
 			AnnotationWrap.Unowned => unownedAnnotationOf(entry.ctx, entry.inner, entry.line, entry.col),
 			AnnotationWrap.CFunction => cFunctionAnnotationOf(entry.ctx, entry.inner, entry.line, entry.col),
+			AnnotationWrap.JsFunction => jsFunctionAnnotationOf(entry.ctx, entry.inner, entry.line, entry.col),
 			_ => { throw new Error(`internal: no deferred wrap for ${entry.wrap}`); },
 		};
 		assignType(entry.target, settled);
@@ -999,6 +1000,7 @@ enum AnnotationWrap {
 	Readonly,
 	ReadonlyArray,
 	CFunction,
+	JsFunction,
 }
 
 struct AnnotationLayer { wrap: AnnotationWrap; size: int32; inner: string; }
@@ -1015,6 +1017,11 @@ function readonlyAnnotationOf(viewed: Type): Type {
 	const key = createGenericParam("$key");
 	const homomorphic = createMappedType(key, createKeyOfType(source), createIndexedAccessType(source, key), null, source, mods);
 	return substituteParams(homomorphic, [source], [viewed]);
+}
+
+function namesGenericParam(ctx: CheckerContext, text: string): boolean {
+	const sym = lookupTypeSym(ctx, text.trim());
+	return sym != null && sym.symbolType != null && sym.symbolType.kind == TypeKind.GenericParam;
 }
 
 function ownedAnnotationOf(ctx: CheckerContext, inner: Type, line: int32, col: int32): Type {
@@ -1072,6 +1079,16 @@ function cFunctionAnnotationOf(ctx: CheckerContext, inner: Type, line: int32, co
 		return errorType();
 	}
 	return plainFunctionPointerType(inner);
+}
+
+function jsFunctionAnnotationOf(ctx: CheckerContext, inner: Type, line: int32, col: int32): Type {
+	if (waitsOnForwardAlias(inner)) return deferWrapUntilAliasShaped(ctx, AnnotationWrap.JsFunction, inner, line, col);
+	if (isUnresolvedType(inner) || inner.kind == TypeKind.Error) return inner;
+	if (inner.kind != TypeKind.Function) {
+		addError(ctx, "JsFunction<F> takes a function type, got '" + typeDisplayName(inner) + "'", line, col);
+		return errorType();
+	}
+	return createJsKept(inner);
 }
 
 function unownedAnnotationOf(ctx: CheckerContext, inner: Type, line: int32, col: int32): Type {
@@ -1149,6 +1166,7 @@ function wrapAnnotation(layer: AnnotationLayer, inner: Type, ctx: CheckerContext
 		AnnotationWrap.Readonly => readonlyAnnotationOf(inner),
 		AnnotationWrap.ReadonlyArray => createReadonlyArray(inner),
 		AnnotationWrap.CFunction => cFunctionAnnotationOf(ctx, inner, line, col),
+		AnnotationWrap.JsFunction => jsFunctionAnnotationOf(ctx, inner, line, col),
 	};
 }
 
@@ -1588,6 +1606,9 @@ function resolveLayer(text: string, ctx: CheckerContext, line: int32, col: int32
 		}
 		if (builtinHead == "CFunction" && args.length == 1) {
 			return peelAnnotation(layers, AnnotationWrap.CFunction, args[0], 0);
+		}
+		if (builtinHead == "JsFunction" && args.length == 1 && !namesGenericParam(ctx, args[0])) {
+			return peelAnnotation(layers, AnnotationWrap.JsFunction, args[0], 0);
 		}
 		if (builtinHead == "Readonly" && args.length == 1) {
 			return peelAnnotation(layers, AnnotationWrap.Readonly, args[0], 0);
