@@ -638,7 +638,34 @@ function isCompoundStmt(n: Node): boolean {
 		|| n.kind == NodeKind.ForOfStmt || n.kind == NodeKind.DoWhileStmt;
 }
 
+function raisingCallVerdict(n: Node): Visit {
+	if (isFunctionNode(n)) return Visit.Skip;
+	return callMayRaiseValue(n) ? Visit.Hit : Visit.Descend;
+}
+
+function isScalarResult(t: Type | null): boolean {
+	return t == null || t.kind == TypeKind.Void || t.kind == TypeKind.Never || t.kind == TypeKind.Null || isNumeric(t) || isBoolType(t);
+}
+
+function ownedTempVerdict(n: Node): Visit {
+	if (isFunctionNode(n)) return Visit.Skip;
+	const makesValue = n.kind == NodeKind.CallExpr || n.kind == NodeKind.NewExpr || n.kind == NodeKind.ArrayLiteral
+		|| n.kind == NodeKind.ObjectLiteral || n.kind == NodeKind.BinaryExpr;
+	return makesValue && !isScalarResult(n.nodeType) ? Visit.Hit : Visit.Descend;
+}
+
+function loopTestHoldsTempAcrossRaise(test: Node): boolean {
+	return anyDescendant(test, raisingCallVerdict) && anyDescendant(test, ownedTempVerdict);
+}
+
+function loopTestRaises(stmt: Node): boolean {
+	if (stmt.kind == NodeKind.WhileStmt) return loopTestHoldsTempAcrossRaise((stmt.data as WhileStmtData).whileCondition);
+	if (stmt.kind == NodeKind.DoWhileStmt) return loopTestHoldsTempAcrossRaise((stmt.data as DoWhileStmtData).doCondition);
+	return false;
+}
+
 function ownExpressionsNeedPass(stmt: Node): boolean {
+	if (loopTestRaises(stmt)) return true;
 	let found = false;
 	forEachChild(stmt, (child: Node): void => {
 		if (found || isCompoundStmt(child)) return;
