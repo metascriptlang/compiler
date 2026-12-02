@@ -54,6 +54,29 @@ written by older compilers only, and `gate-ctl` by gates before the records.
   `src/test/c/pathIndependence.ms`. The lowered units (`MSC_LOWER_UNITS`) are not path
   independent: their file name, header and claim names carry the absolute module path, so a unit
   written at one path misses at another (read from `src/compiler/transam/lowered.ms`, not yet run).
+- **A restored object is the object a cold build in that directory writes.** Measured on rtx
+  (2026-12-02, host msc `ef8b28e0fdf`, a two-module project built at `a/`, then at `bb/cc` through
+  the same `--global-cache-dir`, then cold at `bb/cc` through a fresh one, objects compared by stem
+  with `cmp`): in the default debug build 48 of 55 restored objects differed from the cold ones and
+  every difference was one string, the directory of the first build (`DW_AT_comp_dir`, the compile
+  directory clang records under `-g`); two cold builds at one path were byte-equal (105 of 105), so
+  nothing else varied. With `--trimpath` 53 of 53 were equal (the prefix map covers the directory) and
+  with `--release` 55 of 55 (no `-g`). The store key held no directory because it drops `-I` paths and
+  roots are tokenised only under `--trimpath`. A debug object key now names the compile directory
+  unless a prefix map or `-fdebug-compilation-dir` hides it (`compileDirKey`, `src/compiler/cc.ms`),
+  so a debug build at another path compiles its std and runtime objects again instead of restoring
+  ones that name another checkout; `--trimpath` keeps sharing them. Pinned by
+  `src/test/c/debugRestoreEqualsCold.ms` (Linux only): red on `ef8b28e0fdf` (debug test fails, release
+  passes), 2 of 2 green on the candidate, and `trimpathLinkReuse.ms` still 3 of 3. Not measured: the
+  cost of the lost cross-directory sharing in a debug build (the 23 to 0 native sources of
+  [BUILD-PERF.md](BUILD-PERF.md) "Measured 2026-10-08" no longer holds for a debug build at another path), macOS and Windows objects (a Windows run at
+  `d87` showed the same name-only differences in a first, unsound comparison and was not repeated),
+  and whether the linked-image restore differs once the objects are equal (no debug image restored
+  at another path in these runs: `linkRestored=0`). The Zig cache keys a C object by its source
+  through path prefixes and the argument list, and its `cc` invocation sets no compile directory
+  (`src/Compilation.zig` `updateCObject`, commit `16d31ceed5`), so the reference has the same gap and
+  gives no mechanism to follow; rustc and Go remap by opt-in flag, which is `--trimpath` here.
+
 - **A build graph command** (`systemCommand`, `writeFiles` in `build.ms`) is keyed by its tool,
   its arguments and the content of its inputs, each input path relative to the project root
   (`runCommand`, `src/compiler/build/execute.ms`), so a copy of the project at another path
