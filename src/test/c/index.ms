@@ -114,6 +114,7 @@ import "./inductionPointer";
 import "./typeInfoHookAdapters";
 import "./flowsRecorder";
 import "./awaitWaitPath";
+import "./poolIsStd";
 import "./inheritedCycleClassification";
 import "./ownedEdge";
 import "./unownedEdge";
