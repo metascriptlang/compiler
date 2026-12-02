@@ -196,6 +196,7 @@ when (!wasm && !emcc) {
 		msRunOnce(timeoutMs);
 	}
 
+	@noinline
 	@exportName("msNothingCanSettle")
 	@checks(false)
 	function nothingCanSettle(): boolean {
