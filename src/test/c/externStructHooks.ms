@@ -45,3 +45,13 @@ test "C: a pointer to an extern struct with a plain function pointer field is cl
 		console.log(f);`);
 	assert !c.startsWith("error"), c;
 }
+
+test "C: a nullable cstring field is a raw C pointer, so a hook of its struct counts nothing on it" {
+	const c = emitted(`extern struct T { name: cstring | null; s: string; }
+		extern function getT(): Ptr<T>;
+		function shown(t: Ptr<T> | null): string { return t == null || t.name == null ? "n" : t.s; }
+		console.log(shown(getT()));`);
+	const lines = c.split("\n");
+	assert lines.some((line: string): boolean => line.startsWith("void msExt_TCopy")), c;
+	assert !lines.some((line: string): boolean => (line.includes("Incref(") || line.includes("Decref(") || line.includes("msPtrWasMoved(")) && line.includes(".name)")), c;
+}
