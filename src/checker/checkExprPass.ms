@@ -5407,7 +5407,7 @@ function jsKeptCastRefused(ctx: CheckerContext, src: Type, target: Type): boolea
 	if (!holdsJsKept(src) && !holdsJsKept(target)) return false;
 	const fn = ctx.currentFunction != null ? (ctx.currentFunction.instantiatedFrom ?? ctx.currentFunction) : null;
 	const owner = fn != null ? fn.staticOwner : null;
-	return owner == null || owner.builtinKind != BuiltinKind.JsFunction;
+	return owner == null || owner.builtinKind != BuiltinKind.JsFunction || owner.modulePath == "" || fn == null || fn.modulePath != owner.modulePath;
 }
 
 function castHolds(src: Type, target: Type): boolean {
