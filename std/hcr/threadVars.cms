@@ -65,19 +65,6 @@ when (windows) {
 		}
 		return newSlot(cell, size);
 	}
-
-	@exportName("msHcrThreadVariable")
-	function threadVariable(cell: Ptr<void>, size: int32): Ptr<void> {
-		let slot = FlsGetValue(slotsKey);
-		while (slot != null) {
-			if (slot.cell == cell) {
-				if (slot.size != size) return resized();
-				return slot.data;
-			}
-			slot = slot.next;
-		}
-		return newSlot(cell, size);
-	}
 } else {
 	@include("pthread.h");
 
