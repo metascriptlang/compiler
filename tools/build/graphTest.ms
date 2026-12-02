@@ -42,6 +42,21 @@ test "configure refuses zero or fractional shard counts before running a lane" {
 	assert valid.ok && valid.value.includes("write guard.0.log");
 }
 
+test "the standalone and gate targets keep their C tier shard contracts" {
+	const entry = "src/test/c/index.ms --tests-in-dir";
+	const standalone = build(["--dry-run", "tests"], cwd());
+	assert standalone.ok, standalone.ok ? "" : diagnostic(standalone.error);
+	for (const shard of ["0/3", "1/3", "2/3"]) {
+		assert standalone.value.includes(`${entry} --tests-shard=${shard}`);
+	}
+	const whole = dryRun(["-Dlanes=tests.c", "-DtestShards=1"]);
+	assert whole.ok, whole.ok ? "" : diagnostic(whole.error);
+	assert whole.value.includes(entry) && !whole.value.includes("--tests-shard=");
+	const split = dryRun(["-Dlanes=tests.c3", "-DtestShards=4"]);
+	assert split.ok, split.ok ? "" : diagnostic(split.error);
+	assert split.value.includes(`${entry} --tests-shard=3/4`);
+}
+
 test "TSan reads SAN's threaded-list artifact, not its stdout" {
 	const ran = dryRun(["-Dlanes=san,tsan"]);
 	assert ran.ok, ran.ok ? "" : diagnostic(ran.error);

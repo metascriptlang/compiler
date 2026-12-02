@@ -17,6 +17,12 @@ export function testJobs(shards: number): TestJob[] {
 	return jobs;
 }
 
+export function tierArgs(job: TestJob): string[] {
+	const args = [job.file, "--tests-in-dir"];
+	if (job.shard != "-") args.push(`--tests-shard=${job.shard}`);
+	return args;
+}
+
 export function testNode(file: string, shard: string): string {
 	if (file == "src/index.ms") return "suite";
 	let name = file.startsWith("src/test/") ? file.substring(9) : file;

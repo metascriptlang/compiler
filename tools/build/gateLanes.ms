@@ -1,4 +1,5 @@
 import { Arg, mscExe, option, updateSourceFiles } from "std/build";
+import { testJobs, testNode, tierArgs } from "../gate/lanes";
 import { bootstrapCommand, msc, stage2, stage3 } from "./compiler";
 import {
 	addLaneLog,
@@ -26,7 +27,7 @@ function addBuildLane(): void {
 	lanes.addCopyFile(check.addOutputFileArg("msc"), "candidate");
 }
 
-function testCommand(compiler: Arg, args: Arg[]): Arg[] {
+function testCommand(compiler: Arg, args: string[]): Arg[] {
 	const command: Arg[] = [compiler, "test", "--time"];
 	for (const flag of testModeFlags) command.push(flag);
 	for (const arg of args) command.push(arg);
@@ -42,14 +43,12 @@ export function addGateLanes(): number {
 		"how many runs split the C tier between them; 1 runs it whole",
 		3,
 	);
-	const wholeTiers = ["js", "handoff", "checker3pass", "lang", "fmt", "crypto"];
-	if (testShards == 1) wholeTiers.push("c");
-	for (const name of wholeTiers) {
-		lane(`tests.${name}`, testCommand(candidate, [`src/test/${name}/index.ms`, "--tests-in-dir"]), testEnvironment);
-	}
-	lane("tests.helpers", testCommand(candidate, ["src/test/helpers.ms", "--tests-in-dir"]), testEnvironment);
-	for (let i = 0; i < testShards && testShards > 1; i++) {
-		lane(`tests.c${i}`, testCommand(candidate, ["src/test/c/index.ms", "--tests-in-dir", `--tests-shard=${i}/${testShards}`]), testEnvironment);
+	for (const job of testJobs(testShards)) {
+		lane(
+			testNode(job.file, job.shard),
+			testCommand(candidate, tierArgs(job)),
+			testEnvironment,
+		);
 	}
 	for (let shard: int32 = 0; shard < guardShards; shard++) {
 		lane(`guard.${shard}`, raiser.concat(["src/test/guard/run.ms"]), {

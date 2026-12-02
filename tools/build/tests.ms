@@ -1,7 +1,8 @@
 import {
-	BuildNode, Command, executable, mscExe, runArtifact, step,
+	BuildNode, executable, mscExe, runArtifact, step,
 	systemCommand,
 } from "std/build";
+import { testJobs, tierArgs } from "../gate/lanes";
 import { msc } from "./compiler";
 import { positiveOption } from "./laneGraph";
 import { repoPath, sources } from "./paths";
@@ -12,19 +13,16 @@ export const suite = runArtifact(msc, ["test", "src/index.ms"], {
 	inputs: sources,
 });
 
-function tier(entry: string, args: string[] = []): Command {
-	return runArtifact(msc, ["test", entry, "--tests-in-dir"].concat(args), {
+const tiers: BuildNode[] = [];
+for (const job of testJobs(3)) {
+	const args = tierArgs(job);
+	tiers.push(runArtifact(msc, ["test"].concat(args), {
 		env: { MSC: msc },
 		expectExitCode: 0,
 		inputs: sources,
-		description: ["tests", entry].concat(args).join(" "),
-	});
+		description: ["tests", job.file].concat(args.slice(2)).join(" "),
+	}));
 }
-
-const tiers: BuildNode[] = ["js", "handoff", "checker3pass", "lang", "fmt", "crypto"]
-	.map((name: string): BuildNode => tier(`src/test/${name}/index.ms`));
-tiers.push(tier("src/test/helpers.ms"));
-for (let i = 0; i < 3; i++) tiers.push(tier("src/test/c/index.ms", [`--tests-shard=${i}/3`]));
 export const tests = step({ description: "every tier index", inputs: tiers });
 
 export const corpusRunner = executable({ entry: repoPath("src/test/corpus/run.ms") });
