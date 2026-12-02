@@ -32,14 +32,14 @@ function typeText(t: Type | null, depth: int32): string {
 }
 
 function symText(s: Symbol): string {
-	let text = `${s.name}|${s.symbolKind as int32}|${s.state as int32}|${s.symFlags as uint32}|${s.modulePath}|${s.nativeName}|${s.exportName}|${s.builtinKind}|${s.headerPath}|${s.jsModulePath}|${s.overloadIdx}|${s.disamb}|${s.mutatedParams}|${s.duVariantSlot}|${s.location.line}:${s.location.column}`;
+	let text = `${s.name}|${s.symbolKind as int32}|${s.state as int32}|${s.symFlags as uint64}|${s.modulePath}|${s.nativeName}|${s.exportName}|${s.builtinKind}|${s.headerPath}|${s.jsModulePath}|${s.overloadIdx}|${s.disamb}|${s.mutatedParams}|${s.duVariantSlot}|${s.location.line}:${s.location.column}`;
 	text = text + `|t=${typeText(s.symbolType, 3)}|tps=`;
 	if (s.typeParams != null) {
 		for (const tp of s.typeParams) text = text + typeText(tp, 1) + ";";
 	}
 	text = text + "|ovl=";
 	if (s.overloads != null) {
-		for (const o of s.overloads) text = text + `${o.name}/${o.symFlags as uint32};`;
+		for (const o of s.overloads) text = text + `${o.name}/${o.symFlags as uint64};`;
 	}
 	text = text + "|static=";
 	if (s.staticFields != null) {
@@ -54,7 +54,7 @@ function symText(s: Symbol): string {
 
 function namesOf(members: Symbol[]): string {
 	let text = "";
-	for (const m of members) text = text + `${m.name}/${m.symFlags as uint32};`;
+	for (const m of members) text = text + `${m.name}/${m.symFlags as uint64};`;
 	return text;
 }
 
@@ -96,7 +96,7 @@ function tableRows(ctx: CheckerContext): string[] {
 	for (const path of ctx.ownModules) rows.push(`own|${path}`);
 	for (const entry of ctx.exportRegistry.entries) {
 		for (const info of entry.symbols) {
-			rows.push(`export|${entry.modulePath}|${info.name}|${info.sym.name}/${info.sym.symFlags as uint32}|${typeText(info.sym.symbolType, 2)}|ext=${info.ext != null ? info.ext.methodName : "-"}|conv=${typeText(info.converterTargetType, 1)}`);
+			rows.push(`export|${entry.modulePath}|${info.name}|${info.sym.name}/${info.sym.symFlags as uint64}|${typeText(info.sym.symbolType, 2)}|ext=${info.ext != null ? info.ext.methodName : "-"}|conv=${typeText(info.converterTargetType, 1)}`);
 		}
 	}
 	rows.push(`counts|${ctx.importSet.size}|${ctx.interfSet.size}|${ctx.interf.length}|${ctx.converterTargetTypes.size}|${ctx.preludeExports.size}`);
