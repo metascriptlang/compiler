@@ -26,6 +26,7 @@ extern const stderr: Ptr<File>;
 extern const MS_ACTOR_JOBS: int32;
 extern const MS_FUTURE_SUBMIT_REF: int32;
 extern const memory_order_relaxed: int32;
+extern const __ATOMIC_RELAXED: int32;
 extern const __ATOMIC_ACQUIRE: int32;
 extern const __ATOMIC_RELEASE: int32;
 
@@ -249,7 +250,7 @@ function setActorExitHook(hook: Hook | null): void {
 
 @exportName("msArmExitDrain")
 function armExitDrain(): void {
-	if (loadReport(exitReport, __ATOMIC_ACQUIRE) != null) return;
+	if (loadReport(exitReport, __ATOMIC_RELAXED) != null) return;
 	const drain: Hook | null = drainUntilIdle;
 	const report: Report | null = reportOrphansNow;
 	storeHook(exitDrain, drain, __ATOMIC_RELEASE);
