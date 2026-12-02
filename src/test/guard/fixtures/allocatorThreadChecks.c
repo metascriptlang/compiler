@@ -1246,6 +1246,40 @@ static void aThreadWithoutARegionDoesNotFreeAsTheOwnerOfAnOwnerlessChunk(void) {
     msHeapFree(first);
 }
 
+static void* sizedCell;
+
+static void freeSizedCell(void* arg) {
+    (void)arg;
+    msHeapFree(msHeapAlloc(16));
+    freeExpectingRefusal(sizedCell);
+    msHeapThreadRelease();
+}
+
+static void freeWithNoCellSizeIsRefusedOnTheFreeingThread(void) {
+    const size_t forged[] = { 0, MS_HEAP_ALIGN + 8 };
+    phase = "a free by another thread of a cell whose chunk records no cell size is refused on that thread before it claims the cell";
+    msHeapFree(msHeapAlloc(16));
+    msHeapReturnIdle();
+    unsigned char* cell = msHeapAlloc(48);
+    memset(cell, 0x3c, 48);
+    unsigned char bytes[48];
+    memcpy(bytes, cell, 48);
+    msHeapChunk* base = msHeapPage(cell);
+    size_t recorded = base->size;
+    sizedCell = cell;
+    for (int i = 0; i < 2; ++i) {
+        unsigned before = refusals;
+        refusedAtCall = 0;
+        __atomic_store_n(&base->size, forged[i], __ATOMIC_RELAXED);
+        probeJoin(probeSpawn(freeSizedCell, NULL));
+        __atomic_store_n(&base->size, recorded, __ATOMIC_RELAXED);
+        CHECK(refusedAtCall == 1 && refusals == before + 1);
+        CHECK(memcmp(bytes, cell, 48) == 0);
+        receivingRefusesOnce(0);
+    }
+    msHeapFree(cell);
+}
+
 int32_t msAllocatorThreadChecks(void) {
     firstTakeAcquiresARegion();
     freesAboveTheBumpAfterAResetAreRefused();
@@ -1258,6 +1292,7 @@ int32_t msAllocatorThreadChecks(void) {
     claimAfterTheOwnersCheck();
     receivedRunsAreExact();
     receivedLastCellsResetTheChunk();
+    freeWithNoCellSizeIsRefusedOnTheFreeingThread();
     racingFreesAreRefusedOnce();
     spareBatchesGoBack();
     hugeSecondFreesAreRefused();
