@@ -12,6 +12,7 @@ when (!manual && !bare && !solana && !wasm && !emcc) {
 when (!manual && !bare && !solana) {
 	import "./drain";
 	import "./pool";
+	import "./awaitGroup";
 	import "./dispatch";
 }
 when (manual && !bare && !solana) {

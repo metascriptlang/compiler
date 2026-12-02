@@ -2,6 +2,11 @@
 /*
  * MetaScript AwaitGroup implementation — see awaitGroup.h for design.
  *
+ * The group's functions and the await-slot pool are std/core/promise/awaitGroup.cms on the POSIX
+ * desktop targets. What stays here: the group's Windows implementation (the std module does not
+ * serve it yet), the group and slot code of the wasm targets, which have no pool thread to
+ * run it, and the thread-local slots published for the hot-reload image.
+ *
  * The mutex guards:
  *   - `error` (first-failure winner write, waiter read)
  *   - The condvar itself (signaled under lock, waited under lock)
@@ -44,6 +49,7 @@ extern void msNotifyFutureComplete(void);
  * Layout verified by _Static_assert in future.h (offsetof(msFutureBase, finished) == 0). */
 typedef struct { _Atomic(bool) finished; } msFutureBaseMinimal;
 
+#if defined(_WIN32) || defined(MSOS_WASM) || defined(MSOS_EMCC)
 msAwaitGroup* msAwaitGroupInit(int32_t n) {
 	if (n < 0) n = 0;
 
@@ -359,11 +365,7 @@ void msAwaitGroupBlockingWithDeadline(msAwaitGroup* g, int64_t deadlineMs) {
 	if (dec) msPoolBusyInc();  /* back to own work */
 }
 
-/* ===== msAwaitSlot — Thread-Local Pool with Heap Fallback ===== */
-
-#define MS_SLOT_POOL_SIZE 64
-static _Thread_local msAwaitSlot msSlotPool[MS_SLOT_POOL_SIZE];
-static _Thread_local int32_t msSlotPoolIdx = 0;
+#endif /* _WIN32 || MSOS_WASM || MSOS_EMCC */
 
 /* Amendment H: TLS definitions for deferred future release. MUST be defined
  * here (not static in the header) so all TUs share the same per-thread state —
@@ -376,6 +378,13 @@ MS_TLS_PUBLISH(msFutureReleaseBuf)
 _Thread_local int msFutureReleaseCount = 0;
 MS_TLS_PUBLISH(msFutureReleaseCount)
 #endif
+
+#if defined(MSOS_WASM) || defined(MSOS_EMCC)
+/* ===== msAwaitSlot — Thread-Local Pool with Heap Fallback ===== */
+
+#define MS_SLOT_POOL_SIZE 64
+static _Thread_local msAwaitSlot msSlotPool[MS_SLOT_POOL_SIZE];
+static _Thread_local int32_t msSlotPoolIdx = 0;
 
 void* msAwaitSlotCreate(int32_t n) {
 	msAwaitSlot* s;
@@ -413,5 +422,7 @@ void msAwaitSlotRelease(void* sp) {
 		msMemFree(s);
 	}
 }
+
+#endif /* MSOS_WASM || MSOS_EMCC */
 
 #endif /* !MSOS_BARE */
