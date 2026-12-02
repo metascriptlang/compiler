@@ -2,7 +2,6 @@ import { argv, exit } from "std/process";
 @include("runtime/hcr.h");
 import { imageOpen, imageSymbol, imageFailure, imageExt, copyImage, makeDir, processId } from "std/hcr/image";
 
-extern function hcrIsNull(value: Ptr<void>): int32 from "msHcrImageIsNull";
 
 type HcrLaunch = CFunction<(dir: cstring, stem: cstring) => void>;
 type HcrStart = CFunction<() => int32>;
@@ -14,7 +13,7 @@ function fail(message: string): void {
 
 function required(handle: Ptr<void>, name: string): Ptr<void> {
 	const raw = imageSymbol(handle, name);
-	if (hcrIsNull(raw) != 0) fail(`the core image does not export ${name}`);
+	if (raw == null) fail(`the core image does not export ${name}`);
 	return raw;
 }
 
@@ -29,6 +28,6 @@ const coreName = `${stem}.core${imageExt()}`;
 const coreCopy = `${coreDir}/${coreName}`;
 if (!copyImage(`${dir}/${coreName}`, coreCopy)) fail(`cannot copy the core image (${imageFailure()})`);
 const core = imageOpen(coreCopy);
-if (hcrIsNull(core) != 0) fail(`cannot load ${coreCopy} (${imageFailure()})`);
+if (core == null) fail(`cannot load ${coreCopy} (${imageFailure()})`);
 (required(core, "msHcrLaunch") as HcrLaunch)(dir as cstring, stem as cstring);
 exit((required(core, "msHcrEngineStart") as HcrStart)());
