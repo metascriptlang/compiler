@@ -577,10 +577,8 @@ function genGlobalVar(g: CGen, node: Readonly<Node>): void {
 		if (init.kind == NodeKind.NumberLiteral) {
 			const nd = init.data as NumberLiteralData;
 			const litStr = formatCNumberLit(nd, isFloat32Literal(init) ? init.nodeType : node.nodeType);
-			// Integer types: cast to suppress -Wimplicit-int-float-conversion.
-			const castedLit = (node.nodeType != null && isIntegerType(node.nodeType))
-				? `(${cType})${litStr}`
-				: litStr;
+			const cTypeMayBeQualified = importedScalarSym(node.nodeType) != null;
+			const castedLit = isIntegerType(node.nodeType) && !cTypeMayBeQualified ? `(${cType})${litStr}` : litStr;
 			addLine(sec(g, CSection.GlobalVars), `${globalDeclaration(g, node.resolvedSym, staticPfx, constQual + cType, varName)} = ${castedLit};`);
 			nameSetAdd(g.declaredGlobals, varName);
 			return;
