@@ -1,5 +1,4 @@
 // @skip-js: the cycle collector exists only in the C runtime
-// @skip-raiser: the cycle collector exists only in the C runtime; the Raiser VM has no msOrcCollect host function
 // @stdout: collected=1
 // note: a cycle that closes through a generic subclass of a generic class is collected. `Linked<U> extends Cell<U>` makes every `Cell<P>` slot one that can hold a `Linked<P>`, so `Bag`, which holds a `Cell<P>`, and `Linked<P>`, which holds a `Bag`, can form a cycle. Before, the extension was recorded on the body of `Cell<U>` alone, a holder of `Cell<P>` was emitted as acyclic, and the cycle below was never traced: it printed collected=0.
 extern function msOrcCollect(): void;

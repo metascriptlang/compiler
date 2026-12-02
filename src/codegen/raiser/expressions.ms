@@ -3796,6 +3796,7 @@ function futureRuntimeKind(n: string): BuiltinKind {
 	if (n == "msFutureCreate") return BuiltinKind.PromisePending;
 	if (n == "msFutureComplete" || n == "msFutureCompleteT" || n == "msFutureCompleteVoid") return BuiltinKind.PromiseSettle;
 	if (n == "msFutureFail") return BuiltinKind.PromiseFail;
+	if (n == "msOrcCollect") return BuiltinKind.CollectCycles;
 	return BuiltinKind.None;
 }
 
