@@ -1322,3 +1322,59 @@ test "js side: a checked Vec of strings or structs is tested as a list, then ele
 	assert code.includes("if (e.note != null) __msbType(e.note, \"string\", \"string\", \"tags\", \"parameter 'ts' element field 'note'\");");
 	assert code.includes("__msbInt(e.tone, \"number\", 0, 1, \"Tone\", \"tags\", \"parameter 'ts' element field 'tone'\");");
 }
+
+function closureCallOf(): JsCall {
+	const lent: BoundaryCallback = {
+		params: [BoundaryKind.I32, BoundaryKind.String],
+		nullables: [false, true],
+		elements: [BoundaryKind.Void, BoundaryKind.Void],
+		modes: [BoundaryMode.Copied, BoundaryMode.Copied],
+		enums: [null, null],
+		result: BoundaryKind.String,
+		resultEnum: null,
+		resultNullable: true,
+		signature: "s_iiis",
+	};
+	const callback: BoundaryCallback = {
+		params: [BoundaryKind.I32, BoundaryKind.I32],
+		nullables: [false, false],
+		elements: [BoundaryKind.Void, BoundaryKind.Void],
+		modes: [BoundaryMode.Copied, BoundaryMode.Copied],
+		enums: [null, null],
+		result: BoundaryKind.Void,
+		resultEnum: null,
+		signature: "v_ii",
+		closures: [null, lent],
+		closureNames: ["", "f"],
+	};
+	return { modulePath: "/p/calc.ms", name: "jsEach", exported: false, native: "each(#, #)", callback };
+}
+
+test "a closure lent to a JS function: the adapter wraps it over a liveness cell cleared when the call ends, and goes through the exported-function wrapper" {
+	const call = closureCallOf();
+	const m = manifestFrom(KEPT, ["sum"]);
+	const b = jsBindings(m, "./app.wasm.mjs", (f) => "bundled_" + f.name, { checked: (name) => false, jsCalls: [call], jsCallsChecked: true });
+	assert b.prelude.includes("__msb.push((...a) => { const k1 = { on: true }; const c1 = (b0, b1) => { if (!k1.on) throw new Error(\"'jsEach' used the closure it was given after the call returned: a closure is lent to a JS function for the call only\"); return __msbFn0_1(a[1], b0, b1); }; try { return ((x0, x1) => { ((a0, a1) => (each(a0, a1)))(x0, c1); })(...a); } finally { k1.on = false; } });"), b.prelude;
+	assert b.prelude.includes("function __msbFn0_1(a0, a1, a2) {") || b.prelude.includes("const __msbFn0_1 = function __msbFn0_1(a0, a1, a2) {"), b.prelude;
+	assert b.prelude.includes("__msbMod._msb_fn_StringN_I32_NString(");
+	assert b.prelude.includes("\"jsEach\", \"parameter 'f argument 2'\"");
+	const dangerous = jsBindings(m, "./app.wasm.mjs", (f) => "bundled_" + f.name, { checked: (name) => false, jsCalls: [call] });
+	assert !dangerous.prelude.includes("parameter 'f argument 2'");
+}
+
+test "a closure lent to a JS function: the wasm half keeps a LIFO table per closure shape, lends before the import call and takes it back before the failure check, and exports one trampoline" {
+	const call = closureCallOf();
+	const m = manifestFrom(KEPT, ["sum"]);
+	const e = wasmEntrySource(m.functions, (p: string) => "./calc", [call.callback]);
+	const key = "StringN_I32_NString";
+	const type = "(a0: int32, a1: string | null) => string | null";
+	assert e.jsCalls.includes(`const msbLent_${key}: (${type})[] = [];`), e.jsCalls;
+	assert e.jsCalls.includes(`function msbLend_${key}(f: ${type}): int32 { msbLent_${key}.push(f); return (msbLent_${key}.length - 1) as int32; }`);
+	assert e.jsCalls.includes(`function msbUnlend_${key}(): void { msbLent_${key}.pop(); }`);
+	assert e.jsCalls.includes(`export function msbFn_${key}(id: int32, a0: int32, a1: string | null): string | null { return msbLent_${key}[id](a0, a1); }`);
+	assert e.jsCalls.includes(`export function msbJs0(a0: int32, a1: ${type}): void { msb_cb_v_ii(0, a0, msbLend_${key}(a1)); msbUnlend_${key}(); msbCheck(); }`), e.jsCalls;
+	assert e.source.includes(`@exportName("msb_fn_${key}")`) && e.source.includes(`msbFn_${key}`), e.source;
+	assert e.exportedFunctions.includes(`_msb_fn_${key}`);
+	const plain = wasmEntrySource(m.functions, (p: string) => "./calc");
+	assert !plain.source.includes("msb_fn_") && !plain.jsCalls.includes("msbLent_");
+}
