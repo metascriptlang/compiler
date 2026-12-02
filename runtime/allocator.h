@@ -59,7 +59,11 @@
 
 MS_HEAP_API void* msHeapAlloc(size_t size);
 MS_HEAP_API void* msHeapCalloc(size_t count, size_t size);
+#if MS_HEAP_THREADS
 MS_HEAP_API void* msHeapAlloc0(size_t size);
+#else
+static inline void* msHeapAlloc0(size_t size) { return msHeapCalloc(1, size); }
+#endif
 MS_HEAP_API void* msHeapRealloc(void* p, size_t oldSize, size_t newSize);
 MS_HEAP_API void* msHeapRealloc0(void* p, size_t oldSize, size_t newSize);
 MS_HEAP_API void msHeapFree(void* p);

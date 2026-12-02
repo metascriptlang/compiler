@@ -104,8 +104,6 @@ void* msHeapCalloc(size_t count, size_t size) {
     return p;
 }
 
-void* msHeapAlloc0(size_t size) { return msHeapCalloc(1, size); }
-
 void* msHeapRealloc(void* p, size_t oldSize, size_t newSize) {
     (void)oldSize;
     void* result = realloc(p, newSize);
@@ -918,9 +916,11 @@ static __attribute__((noinline)) void msHeapDeallocBig(msHeapRegion* a, msHeapBi
     msHeapReleaseBig(a, chunk);
 }
 
+#if MS_HEAP_THREADS
 static inline __attribute__((always_inline)) void msHeapLinkPrevIfChanged(msHeapSmall* chunk, msHeapSmall* prev) {
     if (chunk->prev != prev) chunk->prev = prev;
 }
+#endif
 
 static void msHeapInsertSmall(msHeapRegion* a, msHeapSmall* chunk) {
     size_t slot = chunk->base.size / MS_HEAP_ALIGN;
@@ -932,7 +932,11 @@ static void msHeapInsertSmall(msHeapRegion* a, msHeapSmall* chunk) {
 
 static void msHeapRemoveSmall(msHeapRegion* a, msHeapSmall* chunk) {
     size_t slot = chunk->base.size / MS_HEAP_ALIGN;
+#if MS_HEAP_THREADS
     if (chunk->next) msHeapLinkPrevIfChanged(chunk->next, chunk->prev);
+#else
+    if (chunk->next) chunk->next->prev = chunk->prev;
+#endif
     if (chunk->prev) chunk->prev->next = chunk->next;
     else a->small[slot] = chunk->next;
     chunk->next = chunk->prev = NULL;
@@ -1316,7 +1320,9 @@ static inline __attribute__((always_inline)) void* msHeapTakeZeroed(size_t bytes
 
 void* msHeapCalloc(size_t count, size_t size) { return msHeapTakeZeroed(msHeapProduct(count, size)); }
 
+#if MS_HEAP_THREADS
 void* msHeapAlloc0(size_t size) { return msHeapTakeZeroed(size); }
+#endif
 
 static __attribute__((noinline)) void msHeapFreeSlow(void* p);
 
