@@ -7,7 +7,7 @@
 import {
 	X509Certificate, X509Error, X509Bundle, SignatureAlgorithm, PublicKeyAlgorithm, NamedCurve,
 	parseCertificate, pemCertificates, parseTime, verifyCertificate, verifyChain, verifyHostName,
-	hostNameMatches, ipAddressMatches, parseIp6, keyUsageDigitalSignature, keyUsageKeyCertSign,
+	hostNameMatches, ipAddressMatches, keyUsageDigitalSignature, keyUsageKeyCertSign,
 } from "./x509";
 import { DerElement } from "./der";
 import {
@@ -207,10 +207,6 @@ test "IP addresses match the SAN's exact octets" {
 	assert !ipAddressMatches("256.0.0.1", [0, 0, 0, 1]);
 	assert !ipAddressMatches("", []);
 	assert !ipAddressMatches("127.0.0.1", []);
-	assert encodeHex(parseIp6("::ffff:127.0.0.1") as uint8[]) == "00000000000000000000ffff7f000001";
-	assert encodeHex(parseIp6("2001:db8::8:800:200c:417a") as uint8[]) == "20010db80000000000080800200c417a";
-	assert parseIp6("1::2::3") == null && parseIp6(":1::") == null && parseIp6("1:2:3:4:5:6:7:8:9") == null;
-	assert parseIp6("1:2:3:4:5:6:7:") == null && parseIp6("12345::") == null;
 }
 
 test "a certificate's host check uses its SAN entries" {

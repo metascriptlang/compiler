@@ -9,7 +9,8 @@
  */
 
 import { env } from "std/process";
-import { tlsConnect, trustedRoots, TlsConnection, read, write, close, peerCert, tlsClosedMessage } from "./native";
+import { IpAddress, parseIp, resolveHost } from "std/net";
+import { tlsConnect, trustedRoots, TlsConnection, TlsOptions, read, write, close, peerCert, tlsClosedMessage } from "./native";
 import { Tls13Client, versionTls12 } from "./client";
 
 function localDir(): string {
@@ -79,6 +80,47 @@ test "a TLS 1.2-only server is negotiated down to 1.2 and verified" {
 	console.log("tls12 page: " + page.slice(0, 40));
 	assert page.startsWith("HTTP/1.0 200");
 	conn.close();
+}
+
+function loopback(): IpAddress {
+	const parsed = parseIp("127.0.0.1");
+	if (!parsed.ok) throw new Error(parsed.error);
+	return parsed.value;
+}
+
+test "a connect to a given address verifies the certificate against the host name" {
+	const dir = localDir();
+	if (dir == "") return;
+	const opts: TlsOptions = { caPath: `${dir}/ca.pem`, timeoutMs: 20000, address: loopback() };
+	const r = tlsConnect("localhost", portOf("TLS_NATIVE_PORT"), opts);
+	if (!r.ok) console.log("address connect: " + r.error.message);
+	assert r.ok;
+	assert r.value.peerCert() == "CN=localhost";
+	assert getPage(r.value, "localhost").startsWith("HTTP/1.0 200");
+	r.value.close();
+}
+
+test "a connect to a given address refuses a certificate that does not name the host" {
+	const dir = localDir();
+	if (dir == "") return;
+	const opts: TlsOptions = { caPath: `${dir}/ca.pem`, timeoutMs: 20000, address: loopback() };
+	const r = tlsConnect("example.org", portOf("TLS_NATIVE_PORT"), opts);
+	assert !r.ok;
+	console.log("address wrong host: " + r.error.message);
+	assert r.error.message.startsWith("certificate verification failed: ");
+	assert r.error.message.includes("does not match");
+}
+
+test "a host name given beside an address is never looked up" {
+	const dir = localDir();
+	if (dir == "") return;
+	assert !resolveHost("no-such-host.invalid").ok;
+	const opts: TlsOptions = { caPath: `${dir}/ca.pem`, timeoutMs: 20000, address: loopback() };
+	const r = tlsConnect("no-such-host.invalid", portOf("TLS_NATIVE_PORT"), opts);
+	assert !r.ok;
+	assert r.error.message.startsWith("certificate verification failed: "), r.error.message;
+	const closed = tlsConnect("localhost", 1, opts);
+	assert !closed.ok && closed.error.message == "TCP connect to localhost at 127.0.0.1 failed";
 }
 
 test "a certificate for another host name is refused" {

@@ -10,7 +10,7 @@ import { Date } from "std/core/date";
 import {
 	createSocket, connect as connectSocket, send as sendSocket,
 	recv as receiveSocket, recvTimedOut, close as closeSocket,
-	setTimeout as setSocketTimeout, sendAsync, recvAsyncWithin,
+	setTimeout as setSocketTimeout, sendAsync, recvAsyncWithin, IpAddress, parseIp,
 } from "std/net";
 import { Buffer } from "std/core/buffer";
 import { ByteInput } from "std/core/buffer/bytes";
@@ -25,7 +25,6 @@ import {
 import { Record, RecordBuffer, newRecordBuffer } from "./record";
 import {
 	X509Bundle, X509Certificate, X509Error, parseCertificate, verifyChain,
-	parseIp4, parseIp6,
 } from "./x509";
 import { derElementAt } from "./der";
 import { RootStore, loadRootStore, defaultRootStore } from "./rootStore";
@@ -48,6 +47,11 @@ export interface TlsOptions {
 	/** Roots from `trustedRoots`, kept by the caller and reused by each connect it passes them to; excludes `caPath`. */
 	roots?: X509Bundle;
 	timeoutMs?: int32;
+	/**
+	 * Dial this address instead of looking `hostname` up, as Node's `host`
+	 * beside `servername`; SNI and the certificate check still use `hostname`.
+	 */
+	address?: IpAddress;
 }
 
 class SocketTransport extends TlsTransport {
@@ -207,7 +211,7 @@ function handshakeEntropy(): uint8[] | null {
 }
 
 function isIpLiteral(hostname: string): boolean {
-	return parseIp4(hostname) != null || parseIp6(hostname) != null;
+	return parseIp(hostname).ok;
 }
 
 const certificateRejected = "TlsCertificateNotVerified: ";
@@ -237,16 +241,19 @@ function dial(hostname: string, port: int32, opts: TlsOptions): Result<Dialed, C
 	const now = nowSeconds();
 	const roots = try connectRoots(caPath, opts.roots ?? null, now);
 
-	const fd = createSocket();
-	if (fd < 0) return Result.err(connectFailed(`TCP connect to ${hostname} failed`));
+	const address = opts.address ?? null;
+	const target = address == null ? hostname : `${hostname} at ${address}`;
+	const fd = address == null ? createSocket() : createSocket(address.family());
+	if (fd < 0) return Result.err(connectFailed(`TCP connect to ${target} failed`));
 	if (timeoutMs > 0) setSocketTimeout(fd, timeoutMs);
 	const started = Date.now();
-	if (connectSocket(fd, hostname, port) != 0) {
+	const connected = address == null ? connectSocket(fd, hostname, port) : connectSocket(fd, address, port);
+	if (connected != 0) {
 		closeSocket(fd);
 		if (timeoutMs > 0 && Date.now() - started >= timeoutMs) {
-			return Result.err(connectTimedOut(`TCP connect to ${hostname} timed out`));
+			return Result.err(connectTimedOut(`TCP connect to ${target} timed out`));
 		}
-		return Result.err(connectFailed(`TCP connect to ${hostname} failed`));
+		return Result.err(connectFailed(`TCP connect to ${target} failed`));
 	}
 
 	const entropy = handshakeEntropy();
