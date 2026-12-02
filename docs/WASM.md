@@ -597,11 +597,15 @@ three handle checks and drop the site.
 
 ## Is it still green
 
-Two checks answer it, both outside the land gate and the core tests, run on a host with Emscripten:
+Two checks answer it, both run on a host with Emscripten. The first is also the land gate's opt-in
+`wasmmix` lane (`--with wasmmix`, without the browser), which a slice that reaches the boundary
+asks for; the second is outside the gate, because it is a timing on one quiet machine:
 
 - **Correct:** `src/test/wasmmix/check.sh` runs every wasm boundary unit test and every wasmmix
   program in all its columns; `WASMMIX_BROWSER=1 CHROME=<path>` adds headless Chrome. It ends with
-  `js-wasm check: GREEN` and exit 0. 2026-11-29 on the person's Mac with `WASMMIX_BROWSER=1`, main's compiler `b451c9a0749`: 124/124 and `js-wasm check: GREEN` (the unit lines of that run were not kept). 2026-11-12 on m1m with `WASMMIX_BROWSER=1`, a candidate of `wt/js-wasm-one-program`: 100/100 tracked programs, units green. 2026-11-09 on m1m with `WASMMIX_BROWSER=1`: main
+  `js-wasm check: GREEN` and exit 0. 2026-12-02 on m1m with `WASMMIX_BROWSER=1`, the installed
+  compiler `1ba31510767` (main of that morning): the nine unit modules 283/283, `wasmmix: 131/131
+  pass`, `js-wasm check: GREEN`. 2026-11-29 on the person's Mac with `WASMMIX_BROWSER=1`, main's compiler `b451c9a0749`: 124/124 and `js-wasm check: GREEN` (the unit lines of that run were not kept). 2026-11-12 on m1m with `WASMMIX_BROWSER=1`, a candidate of `wt/js-wasm-one-program`: 100/100 tracked programs, units green. 2026-11-09 on m1m with `WASMMIX_BROWSER=1`: main
   `379c2cb440b` units 188/188 and wasmmix 93/93. A `run-remote.sh` directory on a host keeps files
   deleted from the tree, so a program removed since that directory's first run is built there and
   fails (`refusedEnum`, `refusedKeptCallback*` on m1m); count the programs of the tree, and read a
@@ -610,9 +614,9 @@ Two checks answer it, both outside the land gate and the core tests, run on a ho
   writable `Span` cast of `const` storage, the wasm half generated for a scalar `Vec` result did exactly
   that (`wasmSide.ms` `vecTake`), and the land gate was GREEN because the unit tests compare generated
   text and nothing type-checks it; main read 116/124 until `d235815fc7f` (2026-11-28) held the result in
-  a `let`. rtx, the Linux gate host, has Emscripten too: 2026-11-30, a candidate of main there passed 7/7
-  with `WASMMIX_ONLY=typedArrayResults,typedArrayMisuse,typedSet,typedSetEmpty,spans,spanCopyPaths,vecStructs`
-  (no browser). The other 117 programs and the cost of the whole run are not measured on Linux.
+  a `let`. That gap is closed by the gate lane (`tools/gate/wasmmixLane.sh`, on rtx, the Linux gate
+  host with Emscripten): its first gate ran the units and 124/124 programs in 22m41s (2026-12-01,
+  no browser there).
 - **Fast enough:** `CHROME=<path> src/bench/run.sh wasmBoundary` then `node src/bench/wasmBoundary/accept.mjs`
   times the same rows in MetaScript and wasm-bindgen on Node and in headless Chrome, and prints which
   rows meet wasm-bindgen on the same runtime (exit 0 when all do); neon-bindings, a native Node-only
