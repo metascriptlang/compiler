@@ -637,6 +637,17 @@ export function placedInstanceOf(placed: Readonly<HashMap<Symbol, Symbol>>, sym:
 	return placed.readonlyGet(sym) ?? sym;
 }
 
+export function placedCtorBody(routine: Symbol): Symbol {
+	const owner = routine.ctorOwner;
+	if (owner == null) return routine;
+	const emitted = _placedInstances.get(owner);
+	if (emitted == null || emitted == owner) return routine;
+	for (const body of ctorBodiesOf(emitted)) {
+		if (body.instantiatedFrom == routine.instantiatedFrom) return body;
+	}
+	return routine;
+}
+
 function declaredClass(stmt: Node): Node | null {
 	let n = stmt;
 	if (n.kind == NodeKind.ExportDecl) n = (n.data as ExportDeclData).exportedDecl;

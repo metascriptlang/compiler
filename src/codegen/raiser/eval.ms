@@ -32,12 +32,13 @@ import { ModuleGraph, createModuleGraph } from "../../module/graph";
 import { RaiserVM, execModule, execLoop, createVM, vmReleaseHeaps, vmDumpStack, registerInPlaceHostFn, hostArgInt, hostArgFloat, hostReturnInt, hostReturnFloat, hostReturnNull } from "../../raiser/vm";
 import { registerHostFn, HostCapability } from "../../raiser/hostRegistry";
 import { RaiserModule, RaiserFunction, createRaiserModule, createRaiserFunction, makeTestModule } from "../../raiser/module";
-import { RaiserFuncMap, createFuncMap, registerRaiserOnDemand, isRoutineSym, takeRaiserCompileErrors, restoreRaiserCompileErrors, queueRaiserCompileError } from "./context";
+import { RaiserFuncMap, createFuncMap, registerRaiserOnDemand, isRoutineSym, constructorKey, takeRaiserCompileErrors, restoreRaiserCompileErrors, queueRaiserCompileError } from "./context";
+import { ctorBodiesOf, isCtorSignature } from "../../checker/ctorRoutine";
 import { stdModuleName } from "../../module/tiers";
 import { moduleScopeNamed, enclosingScopeNamed, NamedSymbol, makeSymbolState, globalScope } from "../../checker/symbol";
 import { metaTypeSeeds, isMetaSeedName, seedsComplete } from "../../compiler/meta/stdTags";
 import { cloneNodeForCheck, cloneNodeKeepSem } from "../../monomorphize/clone";
-import { lookupModuleCtx, moduleCtxInCheck, preludeModuleCtx, preludeBodyCtx, registerEngineBodyCtxFn, instanceArgsOf, instanceParamsOf, instantiateGenericFunction, instantiateClassConstructor } from "../../checker/instantiate";
+import { lookupModuleCtx, moduleCtxInCheck, preludeModuleCtx, preludeBodyCtx, registerEngineBodyCtxFn, instanceArgsOf, instanceParamsOf, instantiateGenericFunction, instantiateClassConstructor, instanceCtorBody } from "../../checker/instantiate";
 import { synthToken } from "../../compiler/meta/bridge";
 import { generateRaiser, appendProgramToImage, lowerForRaiser, underLiftedOps, unwrapToFuncDecl } from "./rgen";
 import { LiftedOpsState, freshLiftedOps } from "../../transform/lowering/destructorLifting";
@@ -729,8 +730,17 @@ function tierModuleView(generic: Symbol): CheckerContext {
 
 function instantiateTier(generic: Symbol, types: Type[], built: Symbol): Symbol | null {
 	const at = _tierInstanceHost ?? tierModuleView(generic);
+	return instantiatedInTier(at, built, (): Symbol | null => instantiateGenericFunction(generic, generic.typeParams, types, at, built.declNode != null ? built.declNode.location : makeLoc(1, 1)));
+}
+
+function tierCtorBody(generic: Symbol, inst: Symbol, declared: Symbol, built: Symbol): Symbol {
+	const at = _tierInstanceHost ?? tierModuleView(generic);
+	return instantiatedInTier(at, built, (): Symbol => instanceCtorBody(at, generic, inst, declared, [...instanceArgsOf(inst)], built.location));
+}
+
+function instantiatedInTier<T>(at: CheckerContext, built: Symbol, instantiate: () => T): T {
 	const errorsBefore = at.errors.length;
-	const tierInst = instantiateGenericFunction(generic, generic.typeParams, types, at, built.declNode != null ? built.declNode.location : makeLoc(1, 1));
+	const tierInst = instantiate();
 	for (let i = errorsBefore; i < at.errors.length; i += 1) {
 		const e = at.errors[i];
 		if (e.severity != Severity.Error) continue;
@@ -939,8 +949,68 @@ function methodsByName(cls: Node): HashMap<string, Symbol[]> {
 	return out;
 }
 
+function ctorBodyMembers(cls: Node | null): Node[] {
+	if (cls == null || cls.kind != NodeKind.ClassDecl) return [];
+	return (cls.data as ClassDeclData).classBody.filter((m: Node): boolean => m.kind == NodeKind.ConstructorDecl && !isCtorSignature(m) && m.resolvedSym != null);
+}
+
+/** A class checked again from a clone: the clone's n-th constructor body is the build's n-th. An instance holds its bodies in the order calls picked them, so the build's class finds its first body by that pairing, never by the clone's own first. */
+function indexCtorBodiesAsRechecked(cls: Symbol, clone: Node): int32 {
+	const rechecked = unwrapDecl(clone);
+	const map = _engine.funcMap;
+	const built = ctorBodyMembers(unwrapDecl(cls.declNode));
+	const twins = ctorBodyMembers(rechecked);
+	map.ctorIndices.delete(cls);
+	map.initIndices.delete(cls);
+	for (let i = 0; i < built.length && i < twins.length; i += 1) {
+		const twin = twins[i].resolvedSym!;
+		const newIdx = map.ctorIndices.get(constructorKey(rechecked!.resolvedSym!, twin));
+		const initIdx = map.symbolIndices.get(twin);
+		if (newIdx == null || initIdx == null) continue;
+		const body = built[i].resolvedSym!;
+		const key = constructorKey(cls, body);
+		map.ctorIndices.set(key, newIdx);
+		map.symbolIndices.set(body, initIdx);
+		if (key == cls) map.initIndices.set(cls, initIdx);
+	}
+	return map.ctorIndices.get(cls) ?? -1;
+}
+
+function declaresSeveralCtorBodies(cls: Symbol): boolean {
+	return ctorBodiesOf(cls.instantiatedFrom ?? cls).length > 1;
+}
+
+function indexCtorBodiesOfTier(cls: Symbol, twin: Symbol): boolean {
+	const tierClass = twin.instantiatedFrom ?? twin;
+	for (const body of ctorBodiesOf(cls)) {
+		const shape = signatureShape((body.instantiatedFrom ?? body).symbolType);
+		const declared = ctorBodiesOf(tierClass).find((b: Symbol): boolean => signatureShape(b.symbolType) == shape) ?? null;
+		if (declared == null) {
+			queueRaiserCompileError(`the Raiser tier of ${stdModuleName(twin.modulePath)} declares no constructor of '${tierClass.name}' as ${shape}`, cls.location.line, cls.location.column, true);
+			return false;
+		}
+		const tierBody = twin.instantiatedFrom != null ? tierCtorBody(tierClass, twin, declared, cls) : declared;
+		const newIdx = ensureCtorBodyIntoEngine(tierBody, twin);
+		const initIdx = _engine.funcMap.symbolIndices.get(tierBody);
+		if (newIdx < 0 || initIdx == null) return false;
+		_engine.funcMap.ctorIndices.set(constructorKey(cls, body), newIdx);
+		_engine.funcMap.symbolIndices.set(body, initIdx);
+	}
+	return true;
+}
+
+function ensureCtorBodyIntoEngine(body: Symbol, owner: Symbol): int32 {
+	if (constructorKey(owner, body) == owner) return ensureCompiledIntoEngine(owner);
+	const held = _engine.funcMap.ctorIndices.get(body);
+	if (held != null) return held;
+	_engine.funcMap.ctorIndices.delete(owner);
+	ensureCompiledIntoEngine(owner);
+	return _engine.funcMap.ctorIndices.get(body) ?? -1;
+}
+
 function ensureCompiledIntoEngine(sym: Symbol): int32 {
 	if (_engine == null) return -1;
+	if (sym.ctorOwner != null) return ensureCtorBodyIntoEngine(sym, sym.ctorOwner!);
 	recordBodyRead(sym.modulePath);
 	const tierSym = raiserTierOf(sym) ?? jsTierOf(sym);
 	if (tierSym == sym) return -1;
@@ -983,6 +1053,11 @@ function ensureCompiledIntoEngine(sym: Symbol): int32 {
 		const twin = vmPreludeTwin(sym);
 		if (twin == sym) return -1;
 		if (twin != null) {
+			if (isClass && (declaresSeveralCtorBodies(sym) || declaresSeveralCtorBodies(twin))) {
+				if (!indexCtorBodiesOfTier(sym, twin)) return -1;
+				indexMembersAsRechecked(sym.declNode, twin.declNode);
+				return _engine.funcMap.ctorIndices.get(sym) ?? -1;
+			}
 			const twinIdx = ensureCompiledIntoEngine(twin);
 			if (twinIdx >= 0 && isClass) {
 				_engine.funcMap.ctorIndices.set(sym, twinIdx);
@@ -1016,8 +1091,9 @@ function ensureCompiledIntoEngine(sym: Symbol): int32 {
 	const decls: Node[] = [clone];
 	const program = createNode(NodeKind.Program, { programStmts: decls }, synthToken(sym.declNode.location));
 	_engineRecheckCount += 1;
-	const idx = compileProgramIntoEngine(program, seeds, exts, engineName, sym.modulePath, sym);
+	const compiled = compileProgramIntoEngine(program, seeds, exts, engineName, sym.modulePath, sym);
 	if (isClass) indexMembersAsRechecked(sym.declNode, clone);
+	const idx = isClass && declaresSeveralCtorBodies(sym) ? indexCtorBodiesAsRechecked(sym, clone) : compiled;
 	for (const e of _lastEngineCheckErrors) {
 		if (e.severity != Severity.Error) continue;
 		_pendingHelperErrors.push({
@@ -1351,6 +1427,24 @@ test "engine: a class appended to the live image after its ancestors keeps their
 	const c = moduleClassNamed(r2.vm.mod, "C");
 	assert b != null && c != null;
 	assert c!.display[0] == b!.display[0] && c!.display[1] == b!.display[1];
+}
+
+test "engine: each constructor body runs for the new that picks it, in the program that first names its class and in a later one" {
+	const outerPr = parseSource("class P { x: int32 = 1; constructor() { this.x = 2; } constructor(x: int32) { this.x = x + 10; } }"
+		+ " class G<V> { items: V[] = []; constructor() {} constructor(v: V) { this.items.push(v); } }");
+	assert outerPr.ok;
+	const outerCtx = checkProgram(outerPr.value);
+	const first = parseSource("export function __first(): int32 { return new P().x * 10 + (new G<int32>().items.length as int32); }");
+	assert first.ok;
+	const r1 = compileMacroIntoEngine(first.value, outerCtx, "__first", outerCtx);
+	assert r1.errors.length == 0, r1.errors.length > 0 ? r1.errors[0].message : "";
+	const later = parseSource("export function __later(): int32 { return new P(5).x * 10 + (new G<int32>(7).items.length as int32) + (new G<int32>().items.length as int32); }");
+	assert later.ok;
+	const r2 = compileMacroIntoEngine(later.value, outerCtx, "__later", outerCtx);
+	assert r2.errors.length == 0, r2.errors.length > 0 ? r2.errors[0].message : "";
+	const noArgs: RaiserValue[] = [];
+	assert callWithComptimeHostPolicy(r2.vm, r1.funcIdx, noArgs, "").intVal == 20;
+	assert callWithComptimeHostPolicy(r2.vm, r2.funcIdx, noArgs, "").intVal == 151;
 }
 
 test "engine: an as into a narrower literal union stops on a value outside it" {

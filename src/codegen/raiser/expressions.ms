@@ -1,7 +1,7 @@
 // Raiser codegen — Expression compilation
 // AST expression nodes → typed bytecode instructions.
 
-import { ctorVariantIndex } from "../../checker/ctorRoutine";
+import { ctorBodyPosition, ctorVariantIndex } from "../../checker/ctorRoutine";
 import { isRuntimeProcSym, isRuntimeProcCall } from "../../transform/util";
 import { forEachChild } from "../../ast/visitor";
 import { resolveOverloadWinner, overloadAt } from "../c/names";
@@ -37,7 +37,7 @@ import {
 	RaiserCompState, localSlotShape, legacyRoutineIndex, emitLoadRoutine, chunkDispatcher, emitInst, allocReg, allocBlock, allocWord, allocFloat, allocBool, convDestClass, allocRef, allocDyn, classOfReg, addConst, emitLoadConst, resolveLocal,
 	isLocalString, declareLocal,
 	emitBranchIfFalsy, emitJumpPlaceholder, patchJumpTo, patchJumpsTo, codeLen,
-	callRaiserOnDemand, queueRaiserCompileError, resolveRoutine, resolveConstructor, resolveClassInit, setRaiserCallSite, inStdDemand, stdRoutineRefusal, refusalAt,
+	callRaiserOnDemand, queueRaiserCompileError, resolveRoutine, resolveConstructor, resolveClassInit, constructorKey, setRaiserCallSite, inStdDemand, stdRoutineRefusal, refusalAt,
 	callRaiserStmtCompiler, enterSite, emitTrap, emitTrapNil, emitClosurePair, RAISER_KIND_CLOSURE, RAISER_KIND_PLAIN_OBJECT, CLOSURE_PAIR, CLOSURE_PAIR_KINDS, slotInst, resolveGlobal, raiserClassKey, raiserClassId, classSymOfType, landResult, declaredSymbol, emitAbxPlaceholder, patchAbxTo,
 } from "./context";
 import { RaiserFramePlace, allocPackedValue, packedFramePlace, packedField, packedIndex, emitPackedCopy, emitPackedLoad, emitPackedStore, emitLegacyToPacked, emitTypedCellToPacked, emitPackedToLegacy, bodyOf, literalValue } from "./packedValues";
@@ -2279,11 +2279,11 @@ function calleeParamTypes(sym: Symbol | null): readonly Unowned<Type>[] | null {
 	return declared != null && declared.kind == TypeKind.Function ? declared.typeChildren : null;
 }
 
-function constructorParamTypes(classSym: Symbol): Type[] | null {
+function constructorParamTypes(classSym: Symbol, position: int32): Type[] | null {
 	const decl = classDeclNodeOf(placedInstanceOf(placedInstances(), classSym));
 	if (decl == null || decl.kind != NodeKind.ClassDecl) return null;
 	for (const member of (decl.data as ClassDeclData).classBody) {
-		if (member.kind != NodeKind.ConstructorDecl || isCtorSignature(member)) continue;
+		if (member.kind != NodeKind.ConstructorDecl || isCtorSignature(member) || ctorBodyPosition(member.resolvedSym) != position) continue;
 		const params = member.paramSyms;
 		if (params == null) throw new Error(`internal: the constructor of '${classSym.name}' reached codegen without parameter symbols`);
 		const types: Type[] = [];
@@ -2929,7 +2929,10 @@ function compileSuperCall(s: RaiserCompState, node: Node, superSym: Symbol): int
 		initName = parent.name + "_init";
 		funcIdx = resolveClassInit(s, parent);
 	}
-	if (funcIdx < 0 && parent != null && callRaiserOnDemand(parent) >= 0) funcIdx = resolveClassInit(s, parent);
+	if (funcIdx < 0 && parent != null) {
+		const key = constructorKey(parent, superSym);
+		if (callRaiserOnDemand(key) >= 0) funcIdx = key == parent ? resolveClassInit(s, parent) : resolveRoutine(s, superSym);
+	}
 	const thisReg = s.receiverReg;
 	if (funcIdx < 0 || thisReg < 0) {
 		const msg = `cannot compile 'super(...)': no '${initName}' in the Raiser function table`;
@@ -3265,8 +3268,9 @@ function compileNewExpr(s: RaiserCompState, node: Node): int32 {
 	if (newCallee.kind == NodeKind.Identifier) {
 		const classId = newCallee.data as IdentifierData;
 		const sym = newCallee.resolvedSym;
-		let funcIdx = sym != null ? resolveConstructor(s, sym) : -1;
-		if (funcIdx < 0 && sym != null) funcIdx = callRaiserOnDemand(sym);
+		const key = sym != null ? constructorKey(sym, node.resolvedSym) : null;
+		let funcIdx = key != null ? resolveConstructor(s, key) : -1;
+		if (funcIdx < 0 && key != null) funcIdx = callRaiserOnDemand(key);
 		if (funcIdx >= 0) {
 			const knownCtorless = sym != null && !sym.symFlags.has(SymbolFlag.HasConstructor);
 			let callArgs: Node[] = d.newArguments;
@@ -3276,7 +3280,7 @@ function compileNewExpr(s: RaiserCompState, node: Node): int32 {
 					node.location.line, node.location.column);
 				callArgs = [];
 			}
-			const dest = callBlock(s, node.nodeType, callArgs, sym != null ? constructorParamTypes(sym) : null);
+			const dest = callBlock(s, node.nodeType, callArgs, sym != null ? constructorParamTypes(sym, ctorBodyPosition(node.resolvedSym)) : null);
 			emitCallArgs(s, dest, callArgs);
 			emitInst(s, raiserABC(RaiserOpcode.Call, dest, funcIdx, callArgs.length));
 			return dest;
