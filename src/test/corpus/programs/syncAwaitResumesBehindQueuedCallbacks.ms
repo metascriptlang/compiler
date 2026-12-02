@@ -1,5 +1,5 @@
 // @skip-js: a sync function awaits here, which the JS backend refuses (no blocking wait on JS, checker/syncAwait.ms); the program pins the native sync-context await
-// @xfail(raiser): the Raiser's synchronous wait runs the queued callbacks but not the one the nested wait queues (read 'a0a1a2(qo)[o]')
+// @xfail(raiser): the Raiser's synchronous wait runs the queued callbacks but not the one the nested wait queues (read 'a0a1a2(qo)[o]'); card 2026-12-03-raiser-a-sync-await-inside-a-callback-run-during-another-sync-await-drops-the-rest-of-the-callback
 // @stdout: a0a1a2(qo)(qn)[n][o]
 // note: A synchronous await of a settled promise returns after the callbacks queued before it ran. One of those callbacks awaits the same way: its wait consumes the outer wait's marker, and the outer wait stops there.
 
