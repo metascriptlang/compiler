@@ -721,7 +721,12 @@ A `Vec<T>` called on a `this arr: T[]` function is a checker error naming the th
 `extern function … this arr: T[] … from "&…"` (std's `push`, `pop`, native `sort`) borrows the array for
 the call and never keeps it, so it takes a `Vec<T>` too. The std array readers (`indexOf`, `includes`,
 `join`, `slice`, `at`, `concat`, `map`, …) are `Vec<T>`, the element-wise mutators (`sort`, `reverse`,
-`fill`) are `Span<T>`, the resizers (`shift`, `splice`, `shrink`, `setLength`) are `this ref arr: Vec<T>`.
+`fill`) are `Span<T>` with no result, except on a `Vec` of numbers or strings, where they are
+`this ref arr: Vec<T>` and return the receiver as TS does (`const s = v.sort(); s.length`), and on a
+`T[]`, where they return the array; the resizers (`shift`, `splice`, `shrink`, `setLength`) are
+`this ref arr: Vec<T>`. Measured 2026-12-02 on C, danger, JS, ESM and the Raiser on a candidate of arc
+iter-fusion (corpus `sortReverseOnInlineVec`, `arrayMutatorReceiverShapes`,
+`arrayMutatorsReturnTheirReceiver`: 47 cells pass).
 Measured 2026-10-25 on C and JS (corpus `arrayMutatorReceiverShapes`, `refVecReceiverOnHeapArray`,
 `arrayReaderReceivers`, handoff `storageMutability`); not measured on Raiser.
 
