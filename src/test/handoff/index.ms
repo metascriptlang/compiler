@@ -156,6 +156,7 @@ import "./numericConstants";
 import "./numericLattice";
 import "./paralockLicences";
 import "./spawnHandleEscape";
+import "./spawnPairLend";
 import "./constructorOrigin";
 import "./constructorSignatureLowering";
 import "./instanceSymbolIdentity";
