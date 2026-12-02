@@ -38,6 +38,19 @@ test "a local whose source a callee writes while it lives keeps its copy" {
 	assert js.contains("const pc = msValCopy_");
 }
 
+const OTHER = "class K { n: int32 = 0; xs: Vec<float32> = []; }\nconst k = new K();\nfunction bump(): void { k.n = k.n + 1; }\n"
+	+ "function growTo(ref xs: Vec<float32>, n: int32): void { if ((xs.length as int32) < n) { xs.length = n; } }\n";
+
+test "a local whose source no callee can write while it lives takes no copy" {
+	const js = emitted(OTHER + "function at(s: S, i: int32): float32 { const pb = s.ps[i]; bump(); growTo(k.xs, 4); return pb.x; }\nconsole.log(`${at(s, 0)}`);");
+	assert js.contains("const pb = s.ps[");
+}
+
+test "a local whose source array a callee empties while it lives keeps its copy" {
+	const js = emitted(OTHER + "function empty(s: S): void { s.ps.length = 0; }\nfunction at(s: S, i: int32): float32 { const pe = s.ps[i]; bump(); empty(s); return pe.x; }\nconsole.log(`${at(s, 0)}`);");
+	assert js.contains("const pe = msValCopy_");
+}
+
 test "a local whose source is written through another alias while it lives keeps its copy" {
 	const js = emitted("function at(s: S, t: S, i: int32): float32 { const po = s.ps[i]; t.ps[i].x = 7.0; return po.x; }\nconsole.log(`${at(s, s, 0)}`);");
 	assert js.contains("const po = msValCopy_");

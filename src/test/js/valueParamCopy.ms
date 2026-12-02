@@ -215,3 +215,15 @@ test "a struct parameter is not copied for a callee resizing an array that canno
 	assert entryOf(js.value, "viaPoly").startsWith("p = msValCopy_"), entryOf(js.value, "viaPoly");
 }
 
+test "a local bound to an element is not copied for a callee whose writes cannot reach it, and is where they can" {
+	const dir = builtProgram("reachcursor", ["build", "main.ms", "--target=js", "--output=main.js"], REACH);
+	assert dir != "";
+	const js = readFile(`${dir}/main.js`);
+	assert js.ok;
+	if (!js.ok) return;
+	assert entryOf(js.value, "fieldCall").startsWith("const c = s.colors["), entryOf(js.value, "fieldCall");
+	assert entryOf(js.value, "growCall").startsWith("const c = s.colors["), entryOf(js.value, "growCall");
+	assert entryOf(js.value, "paintCall").startsWith("const c = msValCopy_"), entryOf(js.value, "paintCall");
+	assert entryOf(js.value, "refillCall").startsWith("const c = msValCopy_"), entryOf(js.value, "refillCall");
+	assert entryOf(js.value, "vecCall").startsWith("const v = msValCopy_"), entryOf(js.value, "vecCall");
+}

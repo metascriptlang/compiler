@@ -9,9 +9,10 @@ import { routineFlags } from "../../checker/context";
 import { routineBody } from "../../checker/effects";
 import { skipModifier } from "../../checker/types";
 import { inferCursors } from "../../analyzer/cursors";
-import { WriteEffects, createRoutineDecls, createWriteSummaries } from "../../analyzer/writeEffects";
+import { WriteEffects, WriteSummaries, createRoutineDecls, createWriteSummaries, noteUnitDecls } from "../../analyzer/writeEffects";
 import { RcInfo, noRcInfo } from "../../analyzer/classify";
 import { TransformContext } from "../context";
+import { TransformHead } from "../index";
 
 // An alias on JS shares the object, so it sees every write, even one that frees nothing on C.
 function everyWriteSeen(t: Type | null): RcInfo {
@@ -70,10 +71,15 @@ function suspends(routine: Node): boolean {
 	return flags.has(RoutineFlag.Async) || flags.has(RoutineFlag.Generator) || routine.flags.has(NodeFlag.WasAsync);
 }
 
-// No routine's writes are summarized on JS, so every call counts as writing anything.
-export function markJsCursors(program: Node, ctx: TransformContext): Node {
-	const tables = createWriteSummaries(createRoutineDecls(), [], ctx.checkerCtx.dispatchRegistry);
-	tables.unloweredWritesAnything = true;
+// A call writes what its callee's summary says (NIM-REF AN-36); without a build's tables a callee outside
+// this unit writes anything.
+export function markJsCursors(program: Node, ctx: TransformContext, programTables: WriteSummaries | null): Node {
+	let tables = programTables;
+	if (tables == null) {
+		tables = createWriteSummaries(createRoutineDecls(), [], ctx.checkerCtx.dispatchRegistry);
+		tables.unloweredWritesAnything = true;
+		noteUnitDecls(tables, ctx.checkerCtx.modulePath, program);
+	}
 	tables.valueCells = true;
 	const w: WriteEffects = { tables, checker: ctx.checkerCtx, unit: ctx.checkerCtx.modulePath, rcOf: everyWriteSeen, aliasMemo: new HashMap<Type, HashMap<Type, int32>>() };
 	const visit = (n: Node): void => {
@@ -89,4 +95,9 @@ export function markJsCursors(program: Node, ctx: TransformContext): Node {
 	};
 	visit(program);
 	return program;
+}
+
+export function markJsProgramCursors(units: TransformHead[], tables: WriteSummaries): void {
+	for (const u of units) noteUnitDecls(tables, u.ctx.checkerCtx.modulePath, u.program);
+	for (const u of units) markJsCursors(u.program, u.ctx, tables);
 }

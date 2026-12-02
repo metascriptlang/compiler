@@ -414,6 +414,14 @@ export function transformJsUnitBody(program: Node, checkerCtx: CheckerContext, j
 }
 
 export function transformProgramEnd(program: Node, ctx: TransformContext): Node {
+	const middle = transformProgramMiddle(program, ctx);
+	if (ctx.jsBackend) { flowMark(); markJsCursors(middle, ctx, null); flowLap("pass.markJsCursors"); }
+	return transformProgramFinish(middle, ctx);
+}
+
+// A JS build of several units brings every unit to here before any marks its cursors, so no summary
+// reads a callee body at a later stage than its caller's (NIM-REF AN-36 phase order).
+export function transformProgramMiddle(program: Node, ctx: TransformContext): Node {
 	const checkerCtx = ctx.checkerCtx;
 	const jsBackend = ctx.jsBackend;
 	bindCompilerFuncs(checkerCtx.compilerFuncs, checkerCtx.table.identCache);
@@ -448,7 +456,15 @@ export function transformProgramEnd(program: Node, ctx: TransformContext): Node 
 	flowLap("pass.lowerBitSet");
 	result = lowerDCE(result, ctx);
 	flowLap("pass.lowerDCE");
-	if (jsBackend) { result = markJsCursors(result, ctx); flowLap("pass.markJsCursors"); }
+	return result;
+}
+
+export function transformProgramFinish(program: Node, ctx: TransformContext): Node {
+	const checkerCtx = ctx.checkerCtx;
+	const jsBackend = ctx.jsBackend;
+	bindCompilerFuncs(checkerCtx.compilerFuncs, checkerCtx.table.identCache);
+	flowMark();
+	let result = program;
 	// The 64-bit pass runs first so the width passes below never see the nodes
 	// it consumed.
 	if (jsBackend) { result = refuseUnfoldedSizeofJS(result, ctx); flowLap("pass.refuseUnfoldedSizeofJS"); }
