@@ -144,3 +144,54 @@ test "the C of a JsFunction program names no JsFunction" {
 	assert c.ok, c.ok ? "" : c.error;
 	assert !c.value.contains("JsFunction"), c.value;
 }
+
+const FN = "((n: int32) => void)";
+const KFN = "JsFunction<(n: int32) => void>";
+
+test "a plain and a JsFunction nullable of one signature stay apart, whichever is created first" {
+	const NK = KFN + " | null";
+	const NP = FN + " | null";
+	assert holds(errorFor("function f(p: " + NP + ", k: " + NK + "): void { k = p; }\n"), "Type 'function | null' is not assignable to " + KEEP);
+	assert holds(errorFor("function f(p: " + NP + ", k: " + NK + "): void { p = k; }\n"), "Type 'JsFunction<function> | null' is not assignable to a function: " + HANDED);
+	assert holds(errorFor("function f(k: " + NK + ", p: " + NP + "): void { k = p; }\n"), "Type 'function | null' is not assignable to " + KEEP);
+	assert holds(errorFor("function f(k: " + NK + ", p: " + NP + "): void { p = k; }\n"), "Type 'JsFunction<function> | null' is not assignable to a function: " + HANDED);
+	assert holds(errorFor("function f(p: " + NP + ", k: " + NK + "): void { let q: " + NP + " = k; }\n"), "a JsFunction is handed to a JS function");
+	assert holds(errorFor("function f(k: " + NK + ", p: " + NP + "): void { let r: " + NK + " = p; }\n"), KEEP);
+	assert holds(errorFor("extern function ex(f: " + NK + "): void;\nextern function exp(f: " + NP + "): void;\nlet p: " + NP + " = null;\nlet k: " + NK + " = null;\nex(p);\n"), "'ex' parameter 'f' is " + KEEP);
+	assert holds(errorFor("extern function ex(f: " + NK + "): void;\nextern function exp(f: " + NP + "): void;\nlet k: " + NK + " = null;\nlet p: " + NP + " = null;\nexp(k);\n"), "'exp' parameter 'f' is a function: " + HANDED);
+	assert misses == 0;
+}
+
+test "a nullable that holds a JsFunction deeper keeps it too, in both creation orders" {
+	const shapes: string[] = ["(" + "T" + " | string) | null", "Vec<T> | null", "Box<T> | null", "[T, int32] | null", "Promise<T> | null"];
+	for (const s of shapes) {
+		const pf = s.split("T").join(FN);
+		const pk = s.split("T").join(KFN);
+		const pre = "class Box<T> { v: T | null = null; }\n";
+		assert errorFor(pre + "function f(p: " + pf + ", k: " + pk + "): void { k = p; }\n") != "ACCEPTED";
+		assert errorFor(pre + "function f(k: " + pk + ", p: " + pf + "): void { k = p; }\n") != "ACCEPTED";
+		assert errorFor(pre + "function f(p: " + pf + ", k: " + pk + "): void { p = k; }\n") != "ACCEPTED";
+		assert errorFor(pre + "function f(k: " + pk + ", p: " + pf + "): void { p = k; }\n") != "ACCEPTED";
+	}
+	assert holds(errorFor("function f(p: " + FN + "[], k: " + KFN + "[]): void { k = p; }\n"), "Type '" + FN + "[]' is not assignable to type 'JsFunction<function>[]'");
+	assert misses == 0;
+}
+
+test "a program with both nullables emits one struct for them" {
+	const c = compileToCWithStd(HEAD + "let p: " + FN + " | null = onTick;\nlet k: " + KFN + " | null = JsFunction.from(onTick);\nconsole.log(p == null, k == null);\n");
+	assert c.ok, c.ok ? "" : c.error;
+	let defs = 0;
+	for (const line of c.value.split("\n")) {
+		if (line.startsWith("struct Maybe_fn_")) defs += 1;
+	}
+	assert defs == 1, "struct definitions: " + defs.toString();
+}
+
+test "a Sendable closure wrapped in JsFunction keeps both flags, and a union of the two kinds cannot be used" {
+	assert accepted("function mk(f: Sendable<(n: int32) => void>): JsFunction<Sendable<(n: int32) => void>> { return JsFunction.from(f); }\n") == "";
+	assert holds(errorFor("const s: JsFunction<Sendable<(n: int32) => void>> = JsFunction.from(closure);\n"), "does not convert to Sendable<F>");
+	assert holds(errorFor("function u(x: Tick | " + FN + "): Tick { return x; }\n"), "Type 'function | JsFunction<function>' is not assignable to type 'JsFunction<function>'");
+	assert holds(errorFor("function u(x: Tick | " + FN + "): void { x(1); }\n"), "has no call signatures");
+	assert holds(errorFor("function u(x: Tick | " + FN + "): boolean { return x === closure; }\n"), "a JsFunction is compared only against null");
+	assert misses == 0;
+}
