@@ -40,14 +40,14 @@ when (!wasm && !emcc) {
 	extern struct TicketLock from "msTicketLock" { nextTicket: int32; nowServing: int32; holder: int64; }
 	extern struct FutureEdge from "msFutureEdge" { count: int32; }
 	extern struct FutureBase from "msFutureBase" { finished: AtomicBool; spawned: boolean; errorObserved: AtomicBool; edge: AtomicEdge; }
-	extern struct TaskFrame from "msTaskFrame" { target: Ptr<void> | null; parent: Ptr<TaskFrame> | null; }
+	extern struct TaskFrame from "msTaskFrame" { target: Ptr<void> | null; parent: Readonly<Ptr<TaskFrame>> | null; }
 	extern struct AwaitGroup from "msAwaitGroup" { doneFut: AtomicPtr; }
 	extern struct SpawnCtx from "msSpawnCtx" {
 		fut: Ptr<void> | null;
 		group: Ptr<AwaitGroup> | null;
 		slotGroup: Ptr<void> | null;
 		claimed: boolean;
-		parent: Ptr<TaskFrame> | null;
+		parent: Readonly<Ptr<TaskFrame>> | null;
 		placeSched: int32;
 	}
 	extern function msTicketLockAcquire(ref lock: TicketLock): void;
@@ -90,7 +90,7 @@ when (!wasm && !emcc) {
 	@threadLocal extern let msIsPoolWorker: boolean;
 	@threadLocal extern let msPoolWorkerSchedId: int32;
 	@threadLocal extern let msMySchedulerID: int32;
-	@threadLocal extern let msPoolFrame: Ptr<TaskFrame> | null;
+	@threadLocal extern let msPoolFrame: Readonly<Ptr<TaskFrame>> | null;
 	@threadLocal extern let msPoolRunning: int32;
 	@threadLocal extern let msPoolSpares: int32;
 	@threadLocal extern let msPoolRuns: Ptr<SpawnCtx>;
@@ -313,7 +313,7 @@ when (!wasm && !emcc) {
 
 	@exportName("msPoolFrameSwap")
 	@checks(false)
-	function frameSwap(frame: Ptr<TaskFrame> | null): Ptr<TaskFrame> | null {
+	function frameSwap(frame: Readonly<Ptr<TaskFrame>> | null): Readonly<Ptr<TaskFrame>> | null {
 		const outer = msPoolFrame;
 		msPoolFrame = frame;
 		return outer;
