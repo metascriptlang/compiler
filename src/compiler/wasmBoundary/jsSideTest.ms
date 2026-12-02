@@ -2,7 +2,7 @@ import { ExtensionRegistry, buildExportInfo, ExportedSymInfo, CheckerContext } f
 import { lookupSymbol } from "../../checker/symbol";
 import { checkSource } from "../../test/handoff/helpers";
 import { BoundaryKind } from "./boundaryKinds";
-import { BoundaryCallback, BoundaryFunction, BoundaryMode, HeldAccess, Manifest, MemberAccess, copiesArgsIn, manifestFor } from "./manifest";
+import { BoundaryCallback, BoundaryEnum, BoundaryFunction, BoundaryMode, HeldAccess, Manifest, MemberAccess, copiesArgsIn, manifestFor } from "./manifest";
 import { JsBindings, jsBindings } from "./jsSide";
 import { JsCall } from "./jsCalls";
 import { wasmEntrySource } from "./wasmSide";
@@ -1357,9 +1357,9 @@ test "a closure lent to a JS function: the adapter wraps it over a liveness cell
 	assert b.prelude.includes("__msb.push((...a) => { const k1 = { on: true }; const c1 = (b0, b1) => { if (!k1.on) throw new Error(\"'jsEach' used the closure it was given after the call returned: a closure is lent to a JS function for the call only\"); return __msbFn0_1(a[1], b0, b1); }; try { return ((x0, x1) => { ((a0, a1) => (each(a0, a1)))(x0, c1); })(...a); } finally { k1.on = false; } });"), b.prelude;
 	assert b.prelude.includes("function __msbFn0_1(a0, a1, a2) {") || b.prelude.includes("const __msbFn0_1 = function __msbFn0_1(a0, a1, a2) {"), b.prelude;
 	assert b.prelude.includes("__msbMod._msb_fn_StringN_I32_NString(");
-	assert b.prelude.includes("\"jsEach\", \"parameter 'f argument 2'\"");
+	assert b.prelude.includes("\"jsEach\", \"argument 2 of closure 'f'\"");
 	const dangerous = jsBindings(m, "./app.wasm.mjs", (f) => "bundled_" + f.name, { checked: (name) => false, jsCalls: [call] });
-	assert !dangerous.prelude.includes("parameter 'f argument 2'");
+	assert !dangerous.prelude.includes("argument 2 of closure 'f'");
 }
 
 test "a closure lent to a JS function: the wasm half keeps a LIFO table per closure shape, lends before the import call and takes it back before the failure check, and exports one trampoline" {
@@ -1377,4 +1377,58 @@ test "a closure lent to a JS function: the wasm half keeps a LIFO table per clos
 	assert e.exportedFunctions.includes(`_msb_fn_${key}`);
 	const plain = wasmEntrySource(m.functions, (p: string) => "./calc");
 	assert !plain.source.includes("msb_fn_") && !plain.jsCalls.includes("msbLent_");
+}
+
+function closureHeldCallOf(): JsCall {
+	const color: BoundaryEnum = { name: "Color", low: 0, high: 2 };
+	const lent: BoundaryCallback = {
+		params: [BoundaryKind.I32, BoundaryKind.I32],
+		nullables: [true, false],
+		elements: [BoundaryKind.Void, BoundaryKind.Void],
+		modes: [BoundaryMode.Copied, BoundaryMode.Copied],
+		enums: [null, color],
+		result: BoundaryKind.I32,
+		resultEnum: color,
+		resultNullable: true,
+		objects: ["Item", null],
+		resultObject: null,
+		signature: "i_iiii",
+	};
+	const callback: BoundaryCallback = {
+		params: [BoundaryKind.I32],
+		nullables: [false],
+		elements: [BoundaryKind.Void],
+		modes: [BoundaryMode.Copied],
+		enums: [null],
+		result: BoundaryKind.Void,
+		resultEnum: null,
+		signature: "v_i",
+		closures: [lent],
+		closureNames: ["f"],
+	};
+	return { modulePath: "/p/calc.ms", name: "jsPaint", exported: false, native: "paint(#)", callback };
+}
+
+test "a closure lent to a JS function: a JS object is held and an enum is range checked, the closure taking them through the exported-function wrapper" {
+	const call = closureHeldCallOf();
+	const m = manifestFrom(KEPT, ["sum"]);
+	const b = jsBindings(m, "./app.wasm.mjs", (f) => "bundled_" + f.name, { checked: (name) => false, jsCalls: [call], jsCallsChecked: true });
+	assert b.prelude.includes("__msb.hold("), b.prelude;
+	assert b.prelude.includes("\"jsPaint\", \"argument 2 of closure 'f'\""), b.prelude;
+	assert b.prelude.includes("__msbInt(a2, \"number\", 0, 2, \"Color\""), b.prelude;
+	assert b.prelude.includes("__msbObj(a1, \"Item\", \"jsPaint\", \"argument 1 of closure 'f'\")"), b.prelude;
+	assert b.prelude.includes("__msbMod._msb_fn_"), b.prelude;
+}
+
+test "a closure lent to a JS function: the table is keyed by the wire shape and the class, and an enum is lent through a cast at the call that knows it" {
+	const call = closureHeldCallOf();
+	const m = manifestFrom(KEPT, ["sum"]);
+	const e = wasmEntrySource(m.functions, (p: string) => "./calc", [call.callback], "./calls", ["/p/calc.ms"]);
+	const key = "I32N_NObj_Item_I32";
+	assert e.jsCalls.includes(`const msbLent_${key}: (`), e.jsCalls;
+	assert e.jsCalls.includes(`export function msbFn_${key}(id: int32, a0: `), e.jsCalls;
+	assert e.jsCalls.includes("(w1 as msbj0_Color)"), e.jsCalls;
+	assert e.jsCalls.includes("import { Color as msbj0_Color }"), e.jsCalls;
+	assert e.source.includes(`@exportName("msb_fn_${key}")`), e.source;
+	assert !e.source.includes("msbm0_Color") && !e.source.includes("msbj0_Color"), e.source;
 }
