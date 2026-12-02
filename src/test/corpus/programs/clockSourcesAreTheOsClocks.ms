@@ -2,7 +2,6 @@
 // @stdout: monotonic measures a 25 ms wait true
 // @stdout: wall clock is after 2026 and before 2100 true
 // @stdout: wall clock moves with the monotonic clock true
-// @skip-raiser: the Raiser std declares no Date
 const JAN_2026_MS = 1767225600000;
 const JAN_2100_MS = 4102444800000;
 

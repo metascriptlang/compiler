@@ -7,7 +7,6 @@
 // @stdout: fault ok=true
 // @stdout: straddle ok=true
 // @stdout: empty length=0
-// @skip-raiser: the byte writes take Buffer, which the Raiser tier has no type for
 // @exit: 0
 
 import { argv } from "std/process";
