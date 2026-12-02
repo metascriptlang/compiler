@@ -13,7 +13,8 @@ import { resetLiftedOps } from "../transform/lowering/destructorLifting";
 import { ModuleError } from "../module/graph";
 import { monoTypeKey } from "../monomorphize/registry";
 import { HcrIndirectModule } from "../transform/native/hcrIndirect";
-import { taHashString, transAmHashNode } from "./transam/hash";
+import { TaText, createText, hS, hI, hNull, textOf, nodeText } from "./transam/hash";
+import { sha256 } from "std/crypto/sha256";
 import { KeyedOp } from "../codegen/c/types";
 import { ContractClaim } from "../analyzer/writeEffects";
 import { sameType } from "../checker/compat";
@@ -150,10 +151,6 @@ export function startSessionBuild(session: BuildSession): void {
 	session.layoutDigests = new HashMap<Type, string>();
 }
 
-function mix(h: number, value: number): number {
-	return (h * 31 + value) % 2147483647;
-}
-
 function typeShape(session: BuildSession, t: Type | null): string {
 	if (t == null) return "_";
 	const memo = session.typeShapes.get(t);
@@ -256,15 +253,20 @@ function argFingerprint(session: BuildSession, arg: Type): string {
 	return typeShape(session, arg) + "<" + layouts.join(";") + ">";
 }
 
-function foldTypes(session: BuildSession, node: Node, h: number): number {
-	let acc = h;
-	if (node.nodeType != null) acc = mix(acc, taHashString(typeShape(session, node.nodeType)) as number);
+function writeTypes(session: BuildSession, node: Node, into: TaText): void {
+	hS(into, typeShape(session, node.nodeType));
 	const sym = node.resolvedSym;
-	if (sym != null) acc = mix(acc, taHashString(sym.name + "|" + sym.modulePath + "|" + String(sym.disamb) + "|" + typeShape(session, sym.symbolType)) as number);
+	if (sym == null) hNull(into);
+	else {
+		hS(into, sym.name);
+		hS(into, sym.modulePath);
+		hI(into, sym.disamb);
+		hS(into, typeShape(session, sym.symbolType));
+	}
 	const children: Node[] = [];
 	forEachChild(node, (child: Node): void => { children.push(child); });
-	for (const child of children) acc = foldTypes(session, child, acc);
-	return acc;
+	hI(into, children.length);
+	for (const child of children) writeTypes(session, child, into);
 }
 
 function instanceFingerprint(session: BuildSession, node: Node): string {
@@ -277,7 +279,10 @@ function instanceFingerprint(session: BuildSession, node: Node): string {
 		identity = symbolKey(generic);
 		for (const arg of instanceArgsOf(sym)) identity = identity + "|" + argFingerprint(session, arg);
 	}
-	const fingerprint = identity + "#" + String(foldTypes(session, node, transAmHashNode(node)));
+	const text = createText();
+	hS(text, nodeText(node));
+	writeTypes(session, node, text);
+	const fingerprint = identity + "#" + sha256(textOf(text).asBytes()).toHex();
 	session.instanceFingerprints.set(node, fingerprint);
 	return fingerprint;
 }
@@ -425,4 +430,41 @@ test "an enum layout changes with a member name or a member value" {
 	const revalued = declared(createEnum("E", ["A", "B"], [0, 2]), SymbolKind.Enum);
 	assert layoutDigest(session, base) != layoutDigest(session, renamed);
 	assert layoutDigest(session, base) != layoutDigest(session, revalued);
+}
+
+function named(name: string): Node {
+	return createNodeAt(NodeKind.Identifier, { name }, makeLoc(1, 1));
+}
+
+function callingRoutine(name: string): Node {
+	const ref = named("callee");
+	const sym = makeSymbol(name, SymbolKind.Function, int32Type(), false);
+	sym.modulePath = "/m.ms";
+	ref.resolvedSym = sym;
+	return ref;
+}
+
+function typedAs(className: string): Node {
+	const ref = named("v");
+	ref.nodeType = classB(int32Type());
+	ref.nodeType!.typeName = className;
+	return ref;
+}
+
+test "an instance fingerprint tells apart two bodies whose names differ by a pair that collides in a 31-bit fold" {
+	const session = createBuildSession(true);
+	assert instancesFingerprint(session, [named("Az")]) != instancesFingerprint(session, [named("BY")]);
+}
+
+test "an instance fingerprint tells apart two call targets whose names differ by a pair that collides in a 31-bit fold" {
+	const session = createBuildSession(true);
+	assert instancesFingerprint(session, [callingRoutine("Az")]) != instancesFingerprint(session, [callingRoutine("BY")]);
+}
+
+test "an instance fingerprint tells apart two node types whose shapes differ by a pair that collides in a 31-bit fold" {
+	const session = createBuildSession(true);
+	const a = typedAs("Az");
+	const b = typedAs("BY");
+	assert typeShape(session, a.nodeType) != typeShape(session, b.nodeType);
+	assert instancesFingerprint(session, [a]) != instancesFingerprint(session, [b]);
 }
