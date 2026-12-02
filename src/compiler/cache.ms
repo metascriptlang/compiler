@@ -637,10 +637,11 @@ export function publishNativeObject(srcPath: string, compileCmd: string, oFile: 
 
 // ===== Global Object Store =====
 
-const STORE_FORMAT = "store5";
+const STORE_FORMAT = "store6";
 
 struct StoreHit {
 	object: string;
+	digest: string;
 	deps: string[];
 	queries: QueryRecord;
 }
@@ -1369,6 +1370,7 @@ function presenceTrusted(fp: string): boolean {
 }
 
 struct StoreManifest {
+	digest: string;
 	deps: string[];
 	queries: QueryRecord;
 }
@@ -1422,12 +1424,13 @@ function readStoreManifest(text: string, argDirs: string[], includers: string[])
 	const queried: string[] = [];
 	const paths: string[] = [];
 	const deps: string[] = [];
+	let digest = "";
 	let recorded = "";
 	for (let i = 1; i < lines.length; i++) {
 		if (lines[i] == "") continue;
 		const fields = lines[i].split("\t");
 		const width = match (fields[0]) {
-			"r" | "q" | "a" => 2,
+			"r" | "q" | "a" | "o" => 2,
 			"d" | "s" | "e" => 3,
 			_ => 0,
 		};
@@ -1441,6 +1444,9 @@ function readStoreManifest(text: string, argDirs: string[], includers: string[])
 			},
 			"a" => {
 				paths.push(fields[1]);
+			},
+			"o" => {
+				digest = fields[1];
 			},
 			"d" => {
 				if (hashFile(fields[1]) != fields[2]) return null;
@@ -1456,8 +1462,8 @@ function readStoreManifest(text: string, argDirs: string[], includers: string[])
 		if (!dirs.includes(dir)) dirs.push(dir);
 	}
 	const queries: QueryRecord = { dirs, rels, paths, bounded: true };
-	if (presenceText(queries, []) != recorded) return null;
-	return { deps, queries };
+	if (digest == "" || presenceText(queries, []) != recorded) return null;
+	return { digest, deps, queries };
 }
 
 function storeHit(key: string, search: HeaderSearch, includers: string[]): StoreHit | null {
@@ -1469,23 +1475,29 @@ function storeHit(key: string, search: HeaderSearch, includers: string[]): Store
 		if (!entry.endsWith(".m")) continue;
 		const object = `${dir}/${entry.slice(0, entry.length - 2)}.o`;
 		if (!exists(object)) continue;
-		const text = try readFile(`${dir}/${entry}`) catch "";
+		const text = checkedRowPayload(try readFile(`${dir}/${entry}`) catch "");
+		if (text == null) {
+			objectMiss("store manifest does not match its seal");
+			continue;
+		}
 		const manifest = readStoreManifest(rootsOfTokens(text), search.dirs, includers);
 		if (manifest != null) {
 			markUsed(`${dir}/${entry}`, nowSeconds());
-			return { object, deps: manifest.deps, queries: manifest.queries };
+			return { object, digest: manifest.digest, deps: manifest.deps, queries: manifest.queries };
 		}
 	}
 	return null;
 }
 
-function copyIntoLocal(object: string, oFile: string): boolean {
-	const size = fileSize(object);
-	if (size < 100) return false;
+function copyIntoLocal(object: string, oFile: string, digest: string): boolean {
 	ensureDir(dirname(oFile));
 	const tmp = copyTmp(object, oFile);
 	if (tmp == "") return false;
-	if (fileSize(tmp) != size || !renameReplace(tmp, oFile)) {
+	if (hashFileContent(tmp) != digest) {
+		tryRemoveFile(tmp);
+		return objectMiss("stored object does not match its digest");
+	}
+	if (!renameReplace(tmp, oFile)) {
 		tryRemoveFile(tmp);
 		return false;
 	}
@@ -1508,8 +1520,8 @@ export function restoreNativeObject(srcPath: string, compileCmd: string, key: st
 	writeQueryRecord(nativeDepFile(srcPath, compileCmd), hit.queries, true);
 	const fp = computeFingerprint(srcPath, compileCmd);
 	const oFile = stableOFileFp(srcPath, fp);
-	if (!copyIntoLocal(hit.object, oFile)) return "";
-	atomicWriteFile(`${oFile}.fp`, objectRecord(oFile, fp));
+	if (!copyIntoLocal(hit.object, oFile, hit.digest)) return "";
+	atomicWriteFile(`${oFile}.fp`, objectRecord(oFile, fp, hit.digest));
 	return oFile;
 }
 
@@ -1520,8 +1532,8 @@ export function restoreModuleObject(modPath: string, baseFp: string, key: string
 	writeQueryRecord(moduleDepFile(modPath, baseFp), hit.queries, true);
 	const fp = moduleObjectFp(modPath, baseFp);
 	const oFile = stableOFileFp(modPath, fp);
-	if (!copyIntoLocal(hit.object, oFile)) return "";
-	writeCompileFingerprintFp(modPath, fp);
+	if (!copyIntoLocal(hit.object, oFile, hit.digest)) return "";
+	atomicWriteFile(`${oFile}.cfp`, objectRecord(oFile, fp, hit.digest));
 	settleModuleVersion(modPath, baseFp, [oFile]);
 	return oFile;
 }
@@ -1534,15 +1546,15 @@ export function publishToStore(key: string, oFile: string, dependencyFile: strin
 	const dir = `${root}/${key}`;
 	const stem = hashContent(manifest);
 	const object = `${dir}/${stem}.o`;
-	if (exists(`${dir}/${stem}.m`) && exists(object)) return;
 	ensureDir(dir);
 	const tmp = copyTmp(oFile, object);
 	if (tmp == "") return;
+	const digest = hashFileContent(tmp);
 	if (!renameReplace(tmp, object)) {
 		tryRemoveFile(tmp);
 		return;
 	}
-	atomicWriteFile(`${dir}/${stem}.m`, manifest);
+	publishRows(`${dir}/${stem}.m`, `${manifest}o\t${digest}\n`);
 }
 
 const STD_UNIT_UNUSED_SECONDS: float64 = 24 * 3600;
@@ -1586,8 +1598,8 @@ function objectMiss(why: string): boolean {
 	return false;
 }
 
-function objectRecord(oFile: string, fp: string): string {
-	return `${fp}\n${fileSize(oFile)}\t${settled(oFile) ? modifiedTime(oFile) : UNSETTLED_MTIME}\t${hashFileContent(oFile)}`;
+function objectRecord(oFile: string, fp: string, digest: string): string {
+	return `${fp}\n${fileSize(oFile)}\t${settled(oFile) ? modifiedTime(oFile) : UNSETTLED_MTIME}\t${digest}`;
 }
 
 function objectHolds(oFile: string, recordPath: string, fp: string): boolean {
@@ -1598,7 +1610,7 @@ function objectHolds(oFile: string, recordPath: string, fp: string): boolean {
 	if (cols.length != 3) return objectMiss("object record is malformed");
 	if (cols[1] != UNSETTLED_MTIME && cols[0] == `${fileSize(oFile)}` && cols[1] == `${modifiedTime(oFile)}`) return true;
 	if (hashFileContent(oFile) != cols[2]) return objectMiss("object content changed since it was compiled");
-	atomicWriteFile(recordPath, objectRecord(oFile, fp));
+	atomicWriteFile(recordPath, objectRecord(oFile, fp, cols[2]));
 	return true;
 }
 
@@ -1618,7 +1630,7 @@ export function isCompileCached(oFile: string, fp: string): boolean {
 // Write the fingerprint for a compiled .o. Takes fingerprint explicitly so it's
 // safe to call from parallel workers without shared module state.
 export function writeCompileCache(oFile: string, fp: string): void {
-	atomicWriteFile(oFile + ".fp", objectRecord(oFile, fp));
+	atomicWriteFile(oFile + ".fp", objectRecord(oFile, fp, hashFileContent(oFile)));
 }
 
 // ===== Project-Level Cache (Layer 2) =====
@@ -2337,7 +2349,7 @@ export function writeCompileFingerprint(modPath: string, cCode: string, compileC
 export function writeCompileFingerprintFp(modPath: string, fp: string): void {
 	if (fp == "") return; // dispatcher job — .o lives next to the output, not in the cache
 	const oFile = stableOFileFp(modPath, fp);
-	atomicWriteFile(`${oFile}.cfp`, objectRecord(oFile, fp));
+	atomicWriteFile(`${oFile}.cfp`, objectRecord(oFile, fp, hashFileContent(oFile)));
 }
 
 // Remove cache artifacts after a failed compile so the next run triggers a
@@ -2476,8 +2488,13 @@ export function restoreLinked(key: string, outBinary: string): boolean {
 	if (store == "" || _forceRebuild) return false;
 	const stored = storedOutput(store, key);
 	if (stored == "") return false;
+	const image = `${stored}/${LINKED_IMAGE}`;
+	if (hashFileContent(image).replace(":", "_") != basename(stored)) {
+		removeAll(stored);
+		return objectMiss("linked image does not match its digest");
+	}
 	ensureDir(dirname(outBinary));
-	return atomicCopyFile(`${stored}/${LINKED_IMAGE}`, outBinary);
+	return atomicCopyFile(image, outBinary);
 }
 
 export function publishLinked(key: string, outBinary: string): void {
@@ -2488,7 +2505,7 @@ export function publishLinked(key: string, outBinary: string): void {
 		removeAll(scratch);
 		return;
 	}
-	storePublish(store, key, scratch, hashFile(outBinary).replace(":", "_"));
+	storePublish(store, key, scratch, hashFileContent(`${scratch}/${LINKED_IMAGE}`).replace(":", "_"));
 }
 
 // ===== Header Module Cache (Layer 5) =====
