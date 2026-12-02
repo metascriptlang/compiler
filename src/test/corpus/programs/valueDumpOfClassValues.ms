@@ -1,4 +1,4 @@
-// @stdout: {"message":"boom"}
+// @stdout: {"message":"boom","name":"Error"}
 // @stdout: {"x":1,"y":2}
 // @stdout: [{"x":1,"y":2},{"x":3,"y":4}]
 // note: valueDump of a class value instantiates the inspect macro with the class as a reference inside its own declaration's slot; a reference is accepted there, while a reference into another declaration's value slot is refused (referenceIntoValue).
