@@ -280,6 +280,7 @@ struct msHeapRegion {
     int64_t returnDue;
     int64_t agedSince;
     int64_t clockMs;
+    int64_t stampMs;
     uint32_t clockLeft;
     msHeapBatch* received;
     size_t receivedAt;
@@ -696,7 +697,9 @@ static int64_t msHeapNowMs(void) {
 
 static int64_t msHeapReadClock(msHeapRegion* a) {
     a->clockLeft = MS_HEAP_CLOCK_EVERY;
-    return a->clockMs = MS_HEAP_NOW_MS();
+    a->clockMs = MS_HEAP_NOW_MS();
+    a->stampMs = a->clockMs - a->clockMs % MS_HEAP_RETURN_STEP_MS;
+    return a->clockMs;
 }
 
 static inline int64_t msHeapClockOfBigOp(msHeapRegion* a) {
@@ -715,8 +718,8 @@ static int64_t msHeapUnusedNow(void) {
 }
 
 static int64_t msHeapUnusedAtBigOp(msHeapRegion* a) {
-    int64_t now = msHeapClockOfBigOp(a);
-    return now - now % MS_HEAP_RETURN_STEP_MS;
+    msHeapClockOfBigOp(a);
+    return a->stampMs;
 }
 
 /* Two free chunks joined keep the age of the larger: a small one neither renews a large chunk
