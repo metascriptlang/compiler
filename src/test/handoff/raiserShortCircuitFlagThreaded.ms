@@ -76,3 +76,46 @@ test "the flag of a fresh-operand && or || keeps no initial store once its test 
 	assert flagStoresLeft(named(mod, "andAt")) == 0, disasmFunc(named(mod, "andAt"));
 	assert flagStoresLeft(named(mod, "orAt")) == 0, disasmFunc(named(mod, "orAt"));
 }
+
+const GUARDED = `function pick(text: string, i: int32, word: string): string {
+	try {
+		if (text.charCodeAt(i) == word.charCodeAt(0) && word == text.slice(i, i + word.length)) return "hit";
+		if (i > 2) throw new Error("far");
+		return "miss";
+	} catch (e) {
+		return "caught " + e.message;
+	} finally {
+		console.log("left");
+	}
+}
+console.log(pick("a-ab", 2, "ab"));
+`;
+
+test "a fresh-operand && inside a try with a catch and a finally is threaded past its flag's test and keeps no initial store" {
+	const f = named(compiled(GUARDED), "pick");
+	const text = disasmFunc(f);
+	assert text.includes(": Catch ") && text.includes(": FinallyEnd "), text;
+	assert branchesIntoFlagTest(f) == 0, text;
+	assert flagStoresLeft(f) == 0, text;
+}
+
+const READ_BY_HANDLER = `function tally(i: int32): string {
+	let step: int32 = 0;
+	try {
+		step = 7;
+		if (i > 2) throw new Error("far");
+		step = 1;
+		return "done at " + String(step);
+	} catch (e) {
+		return "caught at " + String(step);
+	}
+}
+console.log(tally(1) + tally(3));
+`;
+
+test "a constant stored before a raise and overwritten on the way that returns is kept for the catch that reads it" {
+	const text = disasmFunc(named(compiled(READ_BY_HANDLER), "tally"));
+	let stores = 0;
+	for (const line of text.split("\n")) if (line.includes(": LoadInt ") && line.endsWith(" #7")) stores += 1;
+	assert stores == 1, text;
+}
