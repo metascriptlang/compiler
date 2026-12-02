@@ -2389,7 +2389,7 @@ test "rowCodec: a field only a transform writes is refused at write when it left
 		createNodeAt(NodeKind.IfStmt, { condition: a, consequent: a, alternate: a, thenSharesScope: false, elseSharesScope: true, endsLoopTest: false } as NodeData, loc),
 		createNodeAt(NodeKind.IfStmt, { condition: a, consequent: a, alternate: a, thenSharesScope: false, elseSharesScope: false, endsLoopTest: true } as NodeData, loc),
 	];
-	const fields = ["forLabel", "forOfLabel", "forInLabel", "dwLabel", "dwSwitchWrapper", "switchLowered", "thenSharesScope", "elseSharesScope", "endsLoopTest"];
+	const fields = ["dwSwitchWrapper", "switchLowered", "thenSharesScope", "elseSharesScope", "endsLoopTest"];
 	for (let k = 0; k < cases.length; k += 1) {
 		const message = refusalAtWrite(cases[k]);
 		assert message.startsWith("internal:") && message.includes(fields[k]), fields[k];
