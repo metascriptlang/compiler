@@ -168,6 +168,7 @@ when (!wasm && !emcc) {
 	} else {
 		@include("pthread.h");
 		@include("time.h");
+		@include("unistd.h");
 		extern type PMutex: uint8 from "pthread_mutex_t";
 		extern type PCond: uint8 from "pthread_cond_t";
 		extern struct PThread from "pthread_t";
