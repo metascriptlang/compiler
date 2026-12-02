@@ -118,7 +118,7 @@ function functionAt(kind: BoundaryKind, at: Position): BoundaryFunction {
 	const shape = (k: BoundaryKind): BoundaryParam => paramOf("a", k, k == BoundaryKind.Struct ? leavesOf(i32) : [], k == BoundaryKind.Vec || k == BoundaryKind.Span ? i32 : none);
 	return match (at) {
 		Position.Param => functionOf([shape(kind)], none, [], none),
-		Position.Result => functionOf([], kind, kind == BoundaryKind.Struct ? leavesOf(i32) : [], kind == BoundaryKind.Vec ? i32 : none),
+		Position.Result => functionOf([], kind, kind == BoundaryKind.Struct ? leavesOf(i32) : [], kind == BoundaryKind.Vec ? i32 : kind == BoundaryKind.Typed ? BoundaryKind.F32 : none),
 		Position.CallbackParam => functionOfCallback(callbackOf([kind], [kind == BoundaryKind.Span ? i32 : none], [kind == BoundaryKind.Span ? BoundaryMode.Shared : BoundaryMode.Copied], none)),
 		Position.CallbackResult => functionOfCallback(callbackOf([], [], [], kind)),
 		Position.StructLeaf => functionOf([paramOf("a", BoundaryKind.Struct, leavesOf(kind), none)], none, [], none),
