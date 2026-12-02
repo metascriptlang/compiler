@@ -95,6 +95,17 @@ record("each lane names its reds the way its runner prints them",
 		["wasmmix", log(["unit src/test/wasmmix/spec.ms: Tests  4 passed (4)", "unit src/compiler/wasmBoundary/jsSideTest.ms: Tests  1 failed | 5 passed (6)", "  PASS scalars", "  FAIL handleForeign", "    [mixed] stdout differs", "wasmmix setup: emsdk not found at ~/projects/emsdk"], 1)],
 	])));
 
+const matrixKnown = '{"toolchain":{"cppCompanion wasm32-wasi build":{}}}';
+const matrixRed = "FAIL matrix cppCompanion wasm32-wasi build";
+record("the toolchain matrix compares complete row identities with known reds",
+	"hello windows-x64 run",
+	news(verdict(matrixKnown, [["toolchain", log([
+		matrixRed, "FAIL matrix hello windows-x64 run", "matrix: complete",
+	], 1)]])));
+record("even a known matrix failure cannot hide an incomplete scoreboard",
+	"setup: incomplete toolchain matrix",
+	news(verdict(matrixKnown, [["toolchain", log([matrixRed], 1)]])));
+
 record("a failed part that names nothing is a red of its own",
 	"build|crypto setup|guard.1: exit 2 with no named failure|timed out|lsp: the log has no RC and SECS trailer|wasmmix setup: exit 2 with no named failure",
 	news(verdict("{}", [

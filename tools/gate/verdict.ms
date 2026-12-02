@@ -42,6 +42,8 @@ export function redsOf(lane: string, lines: string[], top: string): string[] {
 			if (mark >= 0 && close > mark && line.substring(0, mark).trim() == "") red = line.substring(mark + 7, close + 1);
 		} else if (lane == "guard" || lane == "hcr" || lane == "lsp") {
 			red = between(line, "FAIL ", ":");
+		} else if (lane == "toolchain") {
+			if (line.startsWith("FAIL matrix ")) red = line.substring(12);
 		} else if (lane == "solana") {
 			red = between(line, "FAIL solana ", ":");
 		} else if (lane == "tools") {
@@ -71,6 +73,9 @@ export function redsOf(lane: string, lines: string[], top: string): string[] {
 			}
 		}
 		if (red != null && !reds.includes(red)) reds.push(red);
+	}
+	if (lane == "toolchain" && !lines.includes("matrix: complete")) {
+		reds.push("setup: incomplete toolchain matrix");
 	}
 	return reds;
 }
