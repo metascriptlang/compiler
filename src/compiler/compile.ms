@@ -32,7 +32,7 @@ import { emitReadsOn } from "../codegen/c/context";
 import { RwState, RwCapture, RwVerdict, rwOpen, unitKeyText, rwPlan, rwProbeAll, rwLoad, rwEncode, rwFlush, rwLine, rwCount, rwSensitive } from "./transam/loweredRw";
 import { moduleFlagMark, moduleFlagsSince, replayModuleFlag } from "../transform/lowering/moduleTdz";
 import { inferSinkParams } from "../analyzer/sinkInference";
-import { LoweredHomes, LoweredToWrite, LoweredToLoad, loweredSourceDigest, homeCheckedModule, homeCheckerOps, stageTApply, loweredRoundTripOn, loweredRoundTripLine, stageLowered, readStagedLowered, loweredUnitsMode, loweredUnitsDir, writeLoweredUnits, loadLoweredUnits, loweredCensus, loweredCensusMoved, loweredCensusTables, loweredCtxTexts, applyLoweredCtxTexts, loweredCtxWatch, loweredCtxMoved, noteMinter } from "./transam/lowered";
+import { LoweredHomes, LoweredToWrite, LoweredToLoad, loweredSourceDigest, homeCheckedModule, homeCheckerOps, stageTApply, loweredRoundTripOn, loweredRoundTripLine, stageLowered, readStagedLowered, loweredUnitsMode, loweredUnitsDir, writeLoweredUnits, loadLoweredUnits, loweredCensus, loweredCensusMoved, loweredCensusTables, loweredCtxTexts, loweredCtxAdded, applyLoweredCtxTexts, loweredCtxWatch, loweredCtxMoved, noteMinter } from "./transam/lowered";
 import { ContractClaim, WriteSummaries, contractClaims, createRoutineDecls, createWriteSummaries, noteProgramEdgeReads, noteProgramWrittenFields, noteUnitDecls, restoreContracts, reuseClones, settleUnitFacts } from "../analyzer/writeEffects";
 import { DrcContext } from "../analyzer/scope";
 import { generateJSBundleModule, generateJSModule, hasTopLevelAwait, bundleModuleEvaluator, JsModuleResult } from "../codegen/js/jsgen";
@@ -4831,6 +4831,7 @@ resetLiftedOps();
 	const rwCtorBound = new HashMap<string, string>();
 	let rwRegistryAt: int32 = -1;
 	const rwOrder: string[] = [];
+	const ctxBeforeHead = new HashMap<string, string[]>();
 	const ownUnitFp = (cm: { program: Node, ctx: CheckerContext, modPath: string, source: string }): string => {
 		const routed = instancesByOwner.get(cm.modPath);
 		const inst = routed == null || routed.every(instanceIsKeyable) ? loweredSourceDigest(instancesFingerprint(session, routed)) : "unkeyed";
@@ -4967,7 +4968,7 @@ resetLiftedOps();
 			tailCap.pub.ops = st.job.transformOps;
 			tailCap.pub.seededNames = seededNamesOf(tailPath);
 			for (const op of st.job.transformOps) noteMinter(rw.reg, op.sym, tailPath);
-			tailCap.pub.ctxTexts = loweredCtxTexts(tailCm.ctx);
+			tailCap.pub.ctxTexts = loweredCtxAdded(ctxBeforeHead.get(tailPath)!, tailCm.ctx);
 			tailCap.pub.tempCounter = st.job.nativeCtx!.tempCounter as int32;
 			rwEncode(rw, tailPath, tailCm.source, st.tree, tailCm.ctx, tailCap.pub, refusal);
 		}
@@ -5090,6 +5091,7 @@ resetLiftedOps();
 				rwCaptures.set(modPath, cap);
 			}
 			if (rw != null) mintJournalOpen();
+			if (rw != null || unitsMode == "write") ctxBeforeHead.set(modPath, loweredCtxTexts(ctx));
 			transformHeadA2(program, ctx, job);
 			leaveModuleOps();
 			if (rw != null) {
@@ -5239,7 +5241,7 @@ resetLiftedOps();
 			w.pub.ops = st.job.claims.ops;
 			w.pub.diagnostics = st.job.diagnostics;
 			w.pub.offers = publishedOffers(cm.modPath);
-			w.pub.ctxTexts = loweredCtxTexts(cm.ctx);
+			w.pub.ctxTexts = loweredCtxAdded(ctxBeforeHead.get(cm.modPath)!, cm.ctx);
 			for (const h of fsAsyncHits) if (h.modPath == cm.modPath) {
 				w.pub.asyncHits.push(h.line);
 				w.pub.asyncHits.push(h.column);

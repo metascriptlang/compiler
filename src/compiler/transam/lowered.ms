@@ -1401,11 +1401,21 @@ export function loweredCtxTexts(ctx: CheckerContext): string[] {
 	return [ctx.includeDirectives, ctx.compileDirectives, ctx.compilerFlags];
 }
 
-export function applyLoweredCtxTexts(ctx: CheckerContext, texts: string[]): void {
-	if (texts.length != 3) throw new Error(`internal: a lowered unit of ${ctx.modulePath} carries ${texts.length} context texts, expected 3`);
-	ctx.includeDirectives = texts[0];
-	ctx.compileDirectives = texts[1];
-	ctx.compilerFlags = texts[2];
+export function loweredCtxAdded(before: string[], ctx: CheckerContext): string[] {
+	const after = loweredCtxTexts(ctx);
+	const added: string[] = [];
+	for (let i = 0; i < after.length; i += 1) {
+		if (!after[i].startsWith(before[i])) throw new Error(`internal: the transform of ${ctx.modulePath} rewrote context text ${i} instead of appending to it, so a unit cannot carry it`);
+		added.push(after[i].slice(before[i].byteLength, after[i].byteLength));
+	}
+	return added;
+}
+
+export function applyLoweredCtxTexts(ctx: CheckerContext, added: string[]): void {
+	if (added.length != 3) throw new Error(`internal: a lowered unit of ${ctx.modulePath} carries ${added.length} context texts, expected 3`);
+	ctx.includeDirectives = ctx.includeDirectives + added[0];
+	ctx.compileDirectives = ctx.compileDirectives + added[1];
+	ctx.compilerFlags = ctx.compilerFlags + added[2];
 }
 
 const CTX_WATCHED = ["jsImportRegistry", "generatedInstances", "pendingLocalTypeDecls", "liftedLocalTypeDecls", "runtimeConverters", "outOfTree", "procInstCache", "typeInstCache", "macroConverters", "instantiationSites", "disambTable", "localTypeNames", "interf", "importSet", "usedImports", "adoptedDecls", "boundIdents", "expansionFriends", "converterTargetTypes", "flowNodes", "staticBlockPending"];
