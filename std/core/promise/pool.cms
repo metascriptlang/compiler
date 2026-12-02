@@ -7,6 +7,7 @@ when (!wasm && !emcc) {
 	@include("runtime/promise/thread.h");
 	@include("runtime/promise/poolLayout.h");
 	@include("runtime/allocator.h");
+	@include("runtime/core/system.h");
 	import { cpusAllowed } from "../../os/cpus";
 
 	extern type AtomicInt32: int32 from "_Atomic int32_t";
@@ -82,7 +83,9 @@ when (!wasm && !emcc) {
 	extern function msWorkerEnginePoll(timeoutMs: int32): int32;
 	extern function msTimerFiresHere(fut: Ptr<void>): boolean;
 	extern function msSleepMs(ms: int32): void;
-	extern function msAfterThreadRuns(): void;
+	extern function msReportUnhandledError(): void;
+	extern function msRootsThreadTeardown(): void;
+	extern function msHeapThreadRelease(): void;
 	extern function msPoolLedgerThreadStart(): void;
 	extern function msPoolConfiguredWorkers(): int32;
 	extern function msPoolEdgeRan(): void;
@@ -93,7 +96,8 @@ when (!wasm && !emcc) {
 	@threadLocal extern let msPoolFrame: Readonly<Ptr<TaskFrame>> | null;
 	@threadLocal extern let msPoolRunning: int32;
 	@threadLocal extern let msPoolSpares: int32;
-	@threadLocal extern let msPoolRuns: Ptr<SpawnCtx>;
+	@threadLocal extern let msPoolRuns: Ptr<SpawnCtx> | null;
+	@threadLocal extern let msPoolRunsCap: int32;
 	@threadLocal extern let msErr: boolean;
 	@threadLocal extern let msCurrException: Ptr<void> | null;
 	extern let msSchedulerCount: int32;
@@ -147,6 +151,7 @@ when (!wasm && !emcc) {
 		extern function InterlockedCompareExchange(ref flag: Long, exchange: Long, comparand: Long): Long;
 		extern function InterlockedExchange(ref flag: Long, value: Long): Long;
 		extern function Sleep(ms: uint32): void;
+		extern function threadExitArm(armed: Ptr<void> | null): void from "msThreadExitArm";
 		let poolInitFlag: Long = 0;
 
 		@checks(false)
@@ -416,7 +421,7 @@ when (!wasm && !emcc) {
 		while (msPoolSpares > spares) poolCompensateEnd();
 		while (msPoolRunning > running) {
 			msPoolRunning = msPoolRunning - 1;
-			const task = msPoolRuns + msPoolRunning;
+			const task = (msPoolRuns as Ptr<SpawnCtx>) + msPoolRunning;
 			if (task.slotGroup == null && task.group == null) atomic_store_bool(((task.fut as Ptr<void>) as Ptr<FutureBase>).errorObserved, 1, memory_order_relaxed);
 			msIncRef(error);
 			msCurrException = error;
@@ -488,7 +493,7 @@ when (!wasm && !emcc) {
 			if (pool.shutdown && (retired || pool.head == pool.tail)) {
 				poolUnlock(pool);
 				msFutureReleaseFlush();
-				msAfterThreadRuns();
+				afterThreadRuns();
 				break;
 			}
 			let item: SpawnCtx = {};
@@ -526,8 +531,6 @@ when (!wasm && !emcc) {
 		}
 	}
 
-	extern function msSchedWakeEngineOf(sid: int32): Ptr<void> | null;
-
 	@exportName("msPoolWakeWorker")
 	@checks(false)
 	function wakeWorker(schedulerID: int32): void {
@@ -540,7 +543,7 @@ when (!wasm && !emcc) {
 		signalWorker(pool, idx);
 		poolUnlock(pool);
 		if (schedulerID >= 0 && schedulerID < schedWakeMax) {
-			const engine = msSchedWakeEngineOf(schedulerID);
+			const engine = schedWakeEngineOf(schedulerID);
 			if (engine != null) ioWakeEngine(engine);
 		}
 	}
@@ -1036,5 +1039,149 @@ when (!wasm && !emcc) {
 			idle = idle + 1 < maxWorkers ? idleFirst(pool, idle + 1) : -1;
 		}
 		poolUnlock(pool);
+	}
+
+	let schedWakeEngine: AtomicPtr[64];
+
+	@exportName("msSchedWakeRegister")
+	@checks(false)
+	function schedWakeRegister(sid: int32, engine: Ptr<void> | null): void {
+		if (sid >= 0 && sid < schedWakeMax) atomic_store_ptr(schedWakeEngine[sid], engine, memory_order_release);
+	}
+
+	@exportName("msSchedWakeUnregisterEngine")
+	@checks(false)
+	function schedWakeUnregisterEngine(engine: Ptr<void> | null): void {
+		for (let i: int32 = 0; i < schedWakeMax; i++) {
+			if (atomic_load_ptr(schedWakeEngine[i], memory_order_acquire) == engine)
+				atomic_store_ptr(schedWakeEngine[i], null, memory_order_release);
+		}
+	}
+
+	@checks(false)
+	function schedWakeEngineOf(sid: int32): Ptr<void> | null {
+		return atomic_load_ptr(schedWakeEngine[sid], memory_order_acquire);
+	}
+
+	type ExitHook = CFunction<() => void>;
+	extern function __atomic_load_n<T>(ref slot: T, order: int32): T;
+	extern function __atomic_store_n<T>(ref slot: T, value: T, order: int32): void;
+	extern function loadExitHook(ref slot: ExitHook | null, order: int32): ExitHook | null from "__atomic_load_n";
+	extern function storeExitHook(ref slot: ExitHook | null, value: ExitHook | null, order: int32): void from "__atomic_store_n";
+
+	let exitRelease: ExitHook | null = null;
+	@threadLocal let destructionFns: Ptr<ExitHook> | null;
+	@threadLocal let destructionLen: int32;
+	@threadLocal let destructionCap: int32;
+
+	@exportName("msOnThreadDestruction")
+	@checks(false)
+	function onThreadDestruction(handler: ExitHook): void {
+		if (destructionLen == destructionCap) {
+			const cap = destructionCap == 0 ? 4 : destructionCap * 2;
+			const fns = msRealloc(destructionFns == null ? null : destructionFns as Ptr<void>, (destructionCap as uint64) * sizeof(Ptr<void>), (cap as uint64) * sizeof(Ptr<void>));
+			if (fns == null) {
+				fatalCount("msOnThreadDestruction: out of memory for %d handlers\n", cap);
+				return;
+			}
+			destructionFns = fns as Ptr<ExitHook>;
+			destructionCap = cap;
+		}
+		(destructionFns as Ptr<ExitHook>)[destructionLen] = handler;
+		destructionLen++;
+	}
+
+	@checks(false)
+	function releaseFlush(): void { msFutureReleaseFlush(); }
+
+	@exportName("msArmDeferredRelease")
+	@checks(false)
+	function armDeferredRelease(): void {
+		if (loadExitHook(exitRelease, memory_order_relaxed) != null) return;
+		const release: ExitHook = releaseFlush;
+		storeExitHook(exitRelease, release, memory_order_release);
+		msArmExitDrain();
+	}
+
+	@exportName("msThreadExit")
+	@checks(false)
+	function threadExit(): void {
+		if (msErr && msCurrException != null) msReportUnhandledError();
+		const release = loadExitHook(exitRelease, memory_order_acquire);
+		if (release != null) release();
+		afterThreadRuns();
+	}
+
+	@exportName("msThreadAttach")
+	@checks(false)
+	function threadAttach(): void { threadExitArm(1 as Ptr<void>); }
+
+	@exportName("msAfterThreadRuns")
+	@checks(false)
+	function afterThreadRuns(): void {
+		const fns = destructionFns as Ptr<ExitHook>;
+		let i = destructionLen - 1;
+		while (i >= 0) {
+			fns[i]();
+			i--;
+		}
+		msRootsThreadTeardown();
+		msMemFree(msPoolRuns == null ? null : msPoolRuns as Ptr<void>);
+		msPoolRuns = null;
+		msPoolRunsCap = 0;
+		msMemFree(destructionFns == null ? null : destructionFns as Ptr<void>);
+		destructionFns = null;
+		destructionLen = 0;
+		destructionCap = 0;
+		msHeapThreadRelease();
+		threadExitArm(null);
+	}
+
+	when (macos || ios) {
+		@emit("extern void _tlv_atexit(void (*terminator)(void*), void* arg);");
+		extern function _tlv_atexit(terminator: CFunction<(arg: Ptr<void> | null) => void>, arg: Ptr<void> | null): void;
+		extern function pthread_main_np(): int32;
+		@threadLocal let exitRegistered: boolean;
+		@threadLocal let exitArmed: boolean;
+
+		@checks(false)
+		function exitRun(unused: Ptr<void> | null): void {
+			exitRegistered = false;
+			while (exitArmed) threadExit();
+		}
+
+		@checks(false)
+		function threadExitArm(armed: Ptr<void> | null): void {
+			exitArmed = armed != null;
+			if (exitArmed && !exitRegistered && pthread_main_np() == 0) {
+				exitRegistered = true;
+				_tlv_atexit(exitRun, null);
+			}
+		}
+	} else {
+	when (!windows) {
+		extern type PKey: uint64 from "pthread_key_t";
+		extern function pthread_key_create(ref key: PKey, destroy: CFunction<(data: Ptr<void> | null) => void>): int32;
+		extern function pthread_setspecific(key: PKey, value: Ptr<void> | null): int32;
+		@codegenDecl("$# $# = PTHREAD_ONCE_INIT")
+		let exitOnce: POnce;
+		let exitKey: PKey;
+		let exitKeyError: int32 = 0;
+
+		@checks(false)
+		function exitRun(armed: Ptr<void> | null): void {
+			if (armed != null) threadExit();
+		}
+
+		@checks(false)
+		function exitCreate(): void { exitKeyError = pthread_key_create(exitKey, exitRun); }
+
+		@checks(false)
+		function threadExitArm(armed: Ptr<void> | null): void {
+			pthread_once(exitOnce, exitCreate);
+			const error = exitKeyError != 0 ? exitKeyError : pthread_setspecific(exitKey, armed);
+			if (error != 0) fatalCount("msThreadAttach: no thread-specific key for the thread-exit release (error %d)\n", error);
+		}
+	}
 	}
 }
