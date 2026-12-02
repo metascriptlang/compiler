@@ -1191,6 +1191,15 @@ function parseUnit(text: string, headerEnd: int32, modPath: string, ctx: Checker
 		const name = p.claimedTypeNames[k];
 		if (i < 0 || i >= types.length) throw new Error(`internal: lowered unit of ${modPath} claims a type outside it`);
 		if (!name.startsWith("@")) {
+			const live = reg.homes.typesByName.get(name);
+			if (live != null && live != types[i] && reg.fnTypeName.get(live) == name) {
+				const moved = sameTypeIdentity(types[i], live);
+				if (moved != "") throw new Error(`internal: lowered unit of ${modPath} reads the routine type ${name} back with another ${moved}`);
+				p.adoptType.push(i);
+				p.adoptTypeShell.push(types[i]);
+				types[i] = live;
+				continue;
+			}
 			reg.homes.typesByName.set(name, types[i]);
 			if (stageT) reg.typeClaims.set(types[i], name);
 			continue;
