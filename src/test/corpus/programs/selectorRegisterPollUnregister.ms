@@ -11,12 +11,16 @@
 import { createSelector, destroySelector, selectorRegister, selectorUnregister, selectorPoll, eventFd, eventFlags, EVENT_READ, EVENT_WRITE } from "std/runtime/selector";
 import { createSocket, bind, listen, connect, close, setNonBlocking } from "std/net";
 
-const server = createSocket();
-bind(server, "127.0.0.1", 39417);
-listen(server, 4);
+let server = createSocket();
+let port = 39417;
+while (bind(server, "127.0.0.1", port) < 0 || listen(server, 4) < 0) {
+	close(server);
+	server = createSocket();
+	port += 1;
+}
 setNonBlocking(server);
 const client = createSocket();
-connect(client, "127.0.0.1", 39417);
+connect(client, "127.0.0.1", port);
 
 const sel = createSelector();
 selectorRegister(sel, server, EVENT_READ);
