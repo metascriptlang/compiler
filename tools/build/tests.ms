@@ -1,11 +1,11 @@
 import {
-	BuildNode, executable, mscExe, runArtifact, step,
+	BuildNode, mscExe, runArtifact, step,
 	systemCommand,
 } from "std/build";
 import { testJobs, tierArgs } from "../gate/lanes";
 import { msc } from "./compiler";
 import { positiveOption } from "./laneGraph";
-import { repoPath, sources } from "./paths";
+import { sources } from "./paths";
 
 export const test = runArtifact(msc, ["test"], { expectExitCode: 0, inputs: sources });
 export const suite = runArtifact(msc, ["test", "src/index.ms"], {
@@ -24,9 +24,6 @@ for (const job of testJobs(3)) {
 	}));
 }
 export const tests = step({ description: "every tier index", inputs: tiers });
-
-export const corpusRunner = executable({ entry: repoPath("src/test/corpus/run.ms") });
-export const corpus = runArtifact(corpusRunner, [], { env: { MSC: msc } });
 
 export const guardShards = positiveOption(
 	"guardShards",

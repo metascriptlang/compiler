@@ -1,7 +1,7 @@
 import { Arg, Command, executable, LazyPath, mscExe, option, systemCommand, UpdateSourceFiles, updateSourceFiles } from "std/build";
 import { bounded, candidate, laneLimit, laneRun, positiveOption, raiser, testModeFlags } from "./laneGraph";
 import { repoPath, sources } from "./paths";
-import { corpusRunner } from "./tests";
+import { corpusEnvironment, corpusRunner } from "./corpus";
 
 const eachFile = `r=0; for file in "\${@:2}"; do "$1" test --time ${testModeFlags.join(" ")} "$file" --tests-in-dir || r=1; done; exit $r`;
 const eachHcrTest = 'r=0; for name in "${@:2}"; do HCR_ONLY=$name "$1" run --target=raiser src/test/hcr/run.ms || r=1; done; exit $r';
@@ -20,14 +20,24 @@ function rerunCommand(lane: string, subjects: string[]): Arg[] {
 	throw new Error(`rerun: '${lane}' is not a lane whose reds run again (corpus, san, tsan, guard, hcr, lsp, tests, suite, wasmmix)`);
 }
 
-function rerunEnv(lane: string, subjects: string[], run: number, corpusRaiser: number): Record<string, Arg> {
-	const env: Record<string, Arg> = { MSC: lane == "suite" ? mscExe() : candidate, GATE_RERUN: `${run}` };
-	if (lane == "guard") env.set("GUARD_ONLY", subjects.join(","));
-	if (lane == "wasmmix") env.set("WASMMIX_ONLY", subjects.join(","));
-	if (lane != "corpus" && lane != "san" && lane != "tsan") return env;
-	env.set("MSCORPUS_ONLY", subjects.join(","));
-	env.set("MSCORPUS_CELL_TIMEOUT_MS", "120000");
-	if (lane != "corpus" || corpusRaiser != 0) env.set(lane == "corpus" ? "MSCORPUS_RAISER" : lane == "san" ? "MSCORPUS_SAN" : "MSCORPUS_TSAN", "1");
+function rerunEnv(
+	lane: string,
+	subjects: string[],
+	run: int32,
+): Record<string, Arg> {
+	const only = subjects.join(",");
+	if (lane == "corpus" || lane == "san" || lane == "tsan") {
+		const env = corpusEnvironment(lane, only);
+		env.set("GATE_RERUN", `${run}`);
+		env.set("MSCORPUS_CELL_TIMEOUT_MS", "120000");
+		return env;
+	}
+	const env: Record<string, Arg> = {
+		MSC: lane == "suite" ? mscExe() : candidate,
+		GATE_RERUN: `${run}`,
+	};
+	if (lane == "guard") env.set("GUARD_ONLY", only);
+	if (lane == "wasmmix") env.set("WASMMIX_ONLY", only);
 	return env;
 }
 
@@ -41,7 +51,7 @@ export function makeSanPrereq(command: Arg[], env: Record<string, Arg>, inputs: 
 	});
 }
 
-export function makeReruns(corpusRaiser: number): UpdateSourceFiles {
+export function makeReruns(): UpdateSourceFiles {
 	const rerun = option("rerun", "the new reds a gate runs again, as <lane>=<subject>,<subject>;<lane>=<subject>", "");
 	const rerunCount = positiveOption(
 		"rerunCount",
@@ -65,14 +75,15 @@ export function makeReruns(corpusRaiser: number): UpdateSourceFiles {
 		if (subjects.length == 0) throw new Error(`rerun: '${spec}' names no subject after <lane>=`);
 		let sanListArg: LazyPath | null = null;
 		if (lane == "tsan") {
-			const prereqEnv = rerunEnv("san", subjects, 0, 0);
+			const prereqEnv = rerunEnv("san", subjects, 0);
 			if (laneRun != "") prereqEnv.set("LANE_RUN", laneRun);
 			sanListArg = makeSanPrereq([corpusRunner], prereqEnv, sources.concat(earlierRun))
 				.addOutputFileArg("threaded.txt");
 		}
-		for (let run = 1; run <= rerunCount; run++) {
+		for (let index: int32 = 0; index < rerunCount; index++) {
+			const run = index + 1;
 			const cmd: Arg[] = sanListArg != null ? [corpusRunner, sanListArg] : rerunCommand(lane, subjects);
-			const node = bounded(lane, `rerun ${lane} ${run}`, cmd, rerunEnv(lane, subjects, run, corpusRaiser), sources.concat(earlierRun));
+			const node = bounded(lane, `rerun ${lane} ${run}`, cmd, rerunEnv(lane, subjects, run), sources.concat(earlierRun));
 			earlierRun = [node.captureStdOut()];
 			reruns.addCopyFileToSource(earlierRun[0], repoPath(`out/reruns/${lane}.${run}.log`));
 		}

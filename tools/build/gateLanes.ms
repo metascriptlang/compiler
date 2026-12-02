@@ -1,4 +1,4 @@
-import { Arg, mscExe, option, updateSourceFiles } from "std/build";
+import { Arg, mscExe, option } from "std/build";
 import { testJobs, testNode, tierArgs } from "../gate/lanes";
 import { bootstrapCommand, msc, stage2, stage3 } from "./compiler";
 import {
@@ -14,8 +14,7 @@ import {
 	testModeFlags,
 	wanted,
 } from "./laneGraph";
-import { repoPath } from "./paths";
-import { corpusRunner, guardShards } from "./tests";
+import { guardShards } from "./tests";
 
 function addBuildLane(): void {
 	const check = bootstrapCommand(
@@ -34,7 +33,7 @@ function testCommand(compiler: Arg, args: string[]): Arg[] {
 	return command;
 }
 
-export function addGateLanes(): number {
+export function addGateLanes(): void {
 	if (wanted("build")) addBuildLane();
 	const testEnvironment: Record<string, Arg> = { MSC: candidate };
 	lane("suite", testCommand(mscExe(), ["src/index.ms"]), { MSC: mscExe() });
@@ -84,47 +83,9 @@ export function addGateLanes(): number {
 	]) {
 		lane(`boundary.${name}`, raiser.concat([`src/test/${name}.ms`, candidate]));
 	}
-	const corpusOnly = option(
-		"corpusOnly",
-		"comma-separated corpus, SAN and TSan programs; all when unset",
-		"",
-	);
-	const corpusRaiser = option("corpusRaiser", "0 skips the corpus Raiser cells", 1);
-	lane(
-		"corpus",
-		[corpusRunner],
-		corpusEnv(corpusRaiser != 0 ? "MSCORPUS_RAISER" : "", corpusOnly),
-	);
-	addSanLanes(corpusOnly);
 	const cryptoSlow = option("cryptoSlow", "1 adds the crypto suite's slow cells", 0);
 	const cryptoSuite: Arg[] = ["bash", "src/test/crypto/suite.sh"];
 	if (cryptoSlow != 0) cryptoSuite.push("--slow");
 	lane("crypto", cryptoSuite, testEnvironment);
 	lane("wasmmix", ["bash", "tools/gate/wasmmixLane.sh"], testEnvironment);
-	return corpusRaiser;
-}
-
-function addSanLanes(corpusOnly: string): void {
-	const published = repoPath("out/corpus/threaded.txt");
-	let threadedList = published;
-	if (wanted("san")) {
-		const env = corpusEnv("MSCORPUS_SAN", corpusOnly);
-		const san = laneNode("san", [corpusRunner], env);
-		threadedList = san.addOutputFileArg("threaded.txt");
-		const publish = updateSourceFiles();
-		publish.addCopyFileToSource(threadedList, published);
-		lanes.deps.push(publish);
-	}
-	lane(
-		"tsan",
-		[corpusRunner, threadedList],
-		corpusEnv("MSCORPUS_TSAN", corpusOnly),
-	);
-}
-
-function corpusEnv(cells: string, corpusOnly: string): Record<string, Arg> {
-	const env: Record<string, Arg> = { MSC: candidate };
-	if (cells != "") env.set(cells, "1");
-	if (corpusOnly != "") env.set("MSCORPUS_ONLY", corpusOnly);
-	return env;
 }

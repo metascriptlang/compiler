@@ -1,5 +1,6 @@
 import { executable, path, systemCommand, updateSourceFiles } from "std/build";
 import { msc, optimize } from "./tools/build/compiler";
+import { addCorpusLanes } from "./tools/build/corpus";
 import { addGateLanes } from "./tools/build/gateLanes";
 import {
 	lanes as laneLogs,
@@ -10,16 +11,8 @@ import { addSolanaLanes } from "./tools/build/solana";
 import { addToolChecks } from "./tools/build/toolChecks";
 
 export { msc, stage2, stage3, fixpoint } from "./tools/build/compiler";
-export {
-	test,
-	suite,
-	tests,
-	corpusRunner,
-	corpus,
-	guard,
-	fmt,
-	lsp,
-} from "./tools/build/tests";
+export { corpusRunner, corpus } from "./tools/build/corpus";
+export { test, suite, tests, guard, fmt, lsp } from "./tools/build/tests";
 export default msc;
 
 const tables = systemCommand(["node", "tools/genStringCaseTables.mjs"], {
@@ -32,8 +25,9 @@ stringCaseTables.addCopyFileToSource(
 );
 
 export const lanes = laneLogs;
-const corpusRaiser = addGateLanes();
-export const reruns = makeReruns(corpusRaiser);
+addGateLanes();
+addCorpusLanes();
+export const reruns = makeReruns();
 addSolanaLanes();
 addToolChecks();
 validateLaneSelection();
