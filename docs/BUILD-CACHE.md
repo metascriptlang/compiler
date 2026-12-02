@@ -153,6 +153,19 @@ generated files and restored all 97 native objects. Table and commands:
   machines.
 - **A hit is only as correct as its recorded inputs.** A header that appears later is an input
   only through a literal `__has_include` name; see below.
+- **A whole-program lowered unit set that does not fit is a miss, not an error.** Under
+  `MSC_LOWER_UNITS_MODE=load`, compile-time inputs that differ from the ones the units were written
+  under (an env variable, a `define()`, a file read, any process run), or a unit that is missing,
+  unreadable, fails its seal or names another format, module, source, config or compiler, are
+  found before any unit is parsed (`probeLoweredUnits`); the build then lowers every module from
+  source and names the cause on the `--time` line. Measured on rtx (2026-12-03, a two-module
+  program using `HashMap`, 154 modules, `build --force --emit=c`, 3 rounds): no units 4368 to
+  7191 ms; units loaded 3321 to 3347 ms (`lowered: loaded=154 transformed=0`); one unit's byte
+  changed 4434 to 4591 ms, `lowered: loaded=0 transformed=154 ... [payload checksum in the unit
+  of …/std/net/sys.cms]x154 (load 85 to 95ms ...)`; the C of all three is byte-identical. A miss
+  therefore costs a build without units plus the probe. Pinned by `src/test/c/unitIntegrity.ms`
+  (four kinds of damage, a removed unit, an edited source) and the IC cases `comptimeEnvLoad`,
+  `comptimeProcessLoad`, `comptimeFileLoad` (`lowered-missed`). Not measured: a large project.
 
 ## The std unit
 
