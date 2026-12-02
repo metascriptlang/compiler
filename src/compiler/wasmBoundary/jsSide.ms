@@ -1091,6 +1091,7 @@ export function jsBindings(
 	let handles = false;
 	const dev = options.dev ?? true;
 	const calls = options.jsCalls ?? [];
+	for (const call of calls) if (call.callback.keptClosures != null && call.callback.keptClosures!.includes(true)) throw new Error(`internal: kept closure '${call.callback.closureNames![call.callback.keptClosures!.indexOf(true)]}' reached the JS half generator before it exists`);
 	const keptCallbacks = m.functions.some((f) => f.params.some((p) => p.mode == BoundaryMode.Kept));
 	const keeps = calls.length > 0 || keptCallbacks;
 	const mayRunJs = (f: BoundaryFunction): boolean => {

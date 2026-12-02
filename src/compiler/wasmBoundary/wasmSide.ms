@@ -1783,6 +1783,7 @@ export function wasmEntrySource(
 	callPaths: string[] = [],
 	hierarchy: ObjectView[] = [],
 ): WasmEntry {
+	for (const cb of calls) if (cb.keptClosures != null && cb.keptClosures!.includes(true)) throw new Error(`internal: kept closure '${cb.closureNames![cb.keptClosures!.indexOf(true)]}' reached the wasm half generator before it exists`);
 	const views = viewsOf(fns, calls, hierarchy);
 	const exported = fns.concat(trampolinesOf(calls));
 	const usage = usageOf(exported, calls, views);
