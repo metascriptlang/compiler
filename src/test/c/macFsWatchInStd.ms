@@ -18,7 +18,7 @@ test "mac file watch: no runtime C file holds the watch engine" {
 }
 
 test "mac file watch: std/io/engineReadiness defines the watch exports" {
-	if (platform != "macos") return;
+	if (platform != "darwin") return;
 	const c = builtModuleC("macFsWatchInStd", "watch", `import { watch, closeWatch } from "std/fs/watch";\nconst o = watch("/tmp", false);\nif (o.ok) closeWatch(o.value);\n`, ["--danger"], "engineReadiness");
 	assert !c.startsWith("error:"), c.slice(0, 400);
 	for (const signature of signatures) assert c.includes(signature), `the unit does not define ${signature}`;
