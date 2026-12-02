@@ -58,3 +58,30 @@ test "dispatchLoopIsStd: the module-queue lock is a Locked gate of std/core/prom
 	assert kept.ok;
 	assert !(kept.ok ? kept.value : "").contains("msTicketLock"), "runtime/promise/moduleEvalMs.h still holds a ticket lock";
 }
+
+const IO_ACCOUNTING = ["msWorkerIoPending", "msSettleWorkerWork"];
+const IO_ACCOUNTING_THREAD_LOCALS = ["msWorkerTakenWork", "msWorkerIoStarted", "msWorkerIoDone"];
+const DISPATCH_PROGRAM = [["prog.ms", "function work(): int32 { return 1; }\nconst v = await spawn(() => work());\nconsole.log(`${v}`);\n"]];
+
+function definesThreadLocal(text: string, name: string): boolean {
+	for (const line of text.split("\n")) {
+		if (line.startsWith("MS_THREAD_LOCAL ") && line.endsWith(` ${name};`)) return true;
+	}
+	return false;
+}
+
+test "dispatchLoopIsStd: the worker io accounting is std, its counters are the module's thread-locals" {
+	const c = moduleC("ZpromiseZdispatchOcms.c", DISPATCH_PROGRAM);
+	assert !c.startsWith("error:"), c;
+	for (const name of IO_ACCOUNTING) assert definesIn(c, name), `${name} is not defined by std/core/promise/dispatch.cms`;
+	for (const name of IO_ACCOUNTING_THREAD_LOCALS) assert definesThreadLocal(c, name), `${name} is not a thread-local defined by std/core/promise/dispatch.cms`;
+}
+
+test "dispatchLoopIsStd: the kept dispatcher C defines none of the worker io accounting" {
+	const kept = readFile(`${cwd()}/runtime/promise/dispatchFull.c`);
+	assert kept.ok;
+	const text = kept.ok ? kept.value : "";
+	for (const name of IO_ACCOUNTING) assert !definesIn(text, name), `${name} is still defined by runtime/promise/dispatchFull.c`;
+	for (const name of IO_ACCOUNTING_THREAD_LOCALS) assert !definesThreadLocal(text, name), `${name} is still defined by runtime/promise/dispatchFull.c`;
+	assert !text.contains("tlWorkerIoOps") && !text.contains("tlWorkerIoDone") && !text.contains("gWorkerTakenWork"), "a static copy of a counter is left in runtime/promise/dispatchFull.c";
+}

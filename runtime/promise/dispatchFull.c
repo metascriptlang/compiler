@@ -111,41 +111,34 @@ static int msProcessTimersIn(msDispatcher* d, msTimerHeap* heap, bool* didWork);
 /* Work a worker took out of its channel or timer heap stays pending until the
  * callbacks it queued have run, so the exit drain never sees an idle pool while
  * a worker is about to resume a routine. */
-static MS_THREAD_LOCAL int32_t gWorkerTakenWork = 0;
+extern MS_THREAD_LOCAL int32_t msWorkerTakenWork;  /* std/core/promise/dispatch.cms */
 
 static MS_THREAD_LOCAL bool tlOwnLoopWoken = false;
 
 /* Io requests pending on the pool threads' engines. A finished one leaves the count at the
  * thread's next settle, after its callbacks ran, as a taken timer leaves the pending work. */
 static _Atomic(int32_t) gWorkerIoOps = 0;
-static MS_THREAD_LOCAL int32_t tlWorkerIoOps = 0;
-static MS_THREAD_LOCAL int32_t tlWorkerIoDone = 0;
+extern MS_THREAD_LOCAL int32_t msWorkerIoStarted;  /* std/core/promise/dispatch.cms */
+extern MS_THREAD_LOCAL int32_t msWorkerIoDone;  /* std/core/promise/dispatch.cms */
 
-__attribute__((noinline)) static void msSettleWorkerIo(void) {
-	atomic_fetch_sub_explicit(&gWorkerIoOps, tlWorkerIoDone, memory_order_release);
-	tlWorkerIoDone = 0;
+void msSettleWorkerIo(void) {
+	atomic_fetch_sub_explicit(&gWorkerIoOps, msWorkerIoDone, memory_order_release);
+	msWorkerIoDone = 0;
 }
 
-static void msSettleWorkerWork(void) {
-	if (tlWorkerIoDone != 0) msSettleWorkerIo();
-	if (gWorkerTakenWork == 0) return;
-	msPoolPendingAdd(-gWorkerTakenWork);
-	gWorkerTakenWork = 0;
-}
+void msSettleWorkerWork(void);  /* std/core/promise/dispatch.cms */
 
 static int32_t msMainIoOps = 0;
 void msIoOpsAdd(int32_t delta) {
 	if (msIsPoolWorker) {
-		tlWorkerIoOps += delta;
+		msWorkerIoStarted += delta;
 		if (delta > 0) atomic_fetch_add_explicit(&gWorkerIoOps, delta, memory_order_relaxed);
-		else tlWorkerIoDone -= delta;
+		else msWorkerIoDone -= delta;
 		return;
 	}
 	if (atomic_load_explicit(&msLoopThread, memory_order_relaxed) != msLockedSelf()) msClaimLoopThread();
 	msMainIoOps += delta;
 }
-
-bool msWorkerIoPending(void) { return tlWorkerIoOps > 0; }
 
 /* The calling thread's io engine poll, set when the engine is created (engineSelect.c). */
 static MS_THREAD_LOCAL msIoPollFn msIoEnginePollFn = NULL;
@@ -458,7 +451,7 @@ void msDispatcherCompleteEntry(const OVERLAPPED_ENTRY* entry) {
 		}
 		gIocpEngineEntry(entry);
 	} else if (entry->lpOverlapped != NULL) {
-		if (tlWorkerLoopPort != NULL) gWorkerTakenWork++;
+		if (tlWorkerLoopPort != NULL) msWorkerTakenWork++;
 		msIocpDispatchMsg((msCompletionMsg*)entry->lpOverlapped);
 	}
 }
@@ -490,7 +483,7 @@ bool msCompletionQueueDrainAll(void) {
 			for (ULONG i = 0; i < count; i++) {
 				if (entries[i].lpOverlapped == NULL || entries[i].lpCompletionKey == MS_IOCP_ENGINE_KEY) continue;
 				didWork = true;
-				gWorkerTakenWork++;
+				msWorkerTakenWork++;
 				msIocpDispatchMsg((msCompletionMsg*)entries[i].lpOverlapped);
 			}
 		}
@@ -734,7 +727,7 @@ static bool msChannelDrain(msLoopChannel* c) {
     bool didWork = false;
     msMessage* msg;
     while ((msg = msMpscPop(&c->queue)) != NULL) {
-        if (c != &gMainChannel) gWorkerTakenWork++;
+        if (c != &gMainChannel) msWorkerTakenWork++;
         void* fut = msg->replyFuture;
         /* Don't free msg — it's the queue's new tail/stub (Vyukov MPSC invariant).
          * It gets freed on the NEXT pop when a newer message takes its place. */
@@ -980,7 +973,7 @@ static int msProcessTimersIn(msDispatcher* d, msTimerHeap* heap, bool* didWork) 
 			msTimerPush(heap, next);
 		} else if (!t.cancelled) {
 			heap->live--;
-			if (heap != &gTimers) gWorkerTakenWork++;
+			if (heap != &gTimers) msWorkerTakenWork++;
 			if (t.group != NULL) msAwaitGroupExpire(t.group);
 		}
 		msTimerUnlock();

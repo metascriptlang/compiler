@@ -281,6 +281,27 @@ when (!wasm && !emcc) {
 		if (!worker) resumeBehindQueuedCallbacks(fut);
 	}
 
+	@threadLocal @exportName("msWorkerTakenWork") export let workerTakenWork: int32;
+	@threadLocal @exportName("msWorkerIoStarted") export let workerIoStarted: int32;
+	@threadLocal @exportName("msWorkerIoDone") export let workerIoDone: int32;
+	extern function msPoolPendingAdd(delta: int32): void;
+	extern function msSettleWorkerIo(): void;
+
+	@exportName("msWorkerIoPending")
+	@checks(false)
+	function workerIoPending(): boolean {
+		return workerIoStarted > 0;
+	}
+
+	@exportName("msSettleWorkerWork")
+	@checks(false)
+	function settleWorkerWork(): void {
+		if (workerIoDone != 0) msSettleWorkerIo();
+		if (workerTakenWork == 0) return;
+		msPoolPendingAdd(-workerTakenWork);
+		workerTakenWork = 0;
+	}
+
 	@exportName("msRunForever")
 	@checks(false)
 	function runForever(): void {

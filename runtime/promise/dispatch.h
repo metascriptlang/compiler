@@ -141,6 +141,7 @@ bool msPoolSetWorkerCount(int32_t count);
 
 bool msRunOnce(int timeoutMs);
 bool msMainLoopIdle(void);
+void msSettleWorkerIo(void);
 bool msNothingCanSettle(void);
 int32_t msGetWakePipeFd(void);
 void msPoll(int timeoutMs);
