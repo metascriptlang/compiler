@@ -616,6 +616,17 @@ static void msHeapRemoveBigFrom(msHeapRegion* a, msHeapBig* chunk, unsigned fl, 
     chunk->next = chunk->prev = NULL;
 }
 
+static inline void msHeapRemoveBigHead(msHeapRegion* a, msHeapBig* chunk, unsigned fl, unsigned sl) {
+    msHeapBig* next = chunk->next;
+    a->matrix[fl][sl] = next;
+    if (next) next->prev = NULL;
+    else {
+        a->slBitmap[fl] &= ~((uint32_t)1 << sl);
+        if (!a->slBitmap[fl]) a->flBitmap &= ~((uint32_t)1 << fl);
+    }
+    chunk->next = chunk->prev = NULL;
+}
+
 static void msHeapRemoveBig(msHeapRegion* a, msHeapBig* chunk) {
     unsigned fl, sl;
     msHeapMapping(chunk->base.size, &fl, &sl);
@@ -805,7 +816,7 @@ static msHeapBig* msHeapGetBigShelving(msHeapRegion* a, size_t size, size_t turn
     msHeapBig* chunk = msHeapFindBig(a, fl, sl, &foundFl, &foundSl);
     if (!chunk && msHeapReleaseEmpty(a, releaseMost)) chunk = msHeapFindBig(a, fl, sl, &foundFl, &foundSl);
     if (chunk) {
-        msHeapRemoveBigFrom(a, chunk, foundFl, foundSl);
+        msHeapRemoveBigHead(a, chunk, foundFl, foundSl);
         msHeapRearm(a, chunk, size);
     } else {
         size_t request = MS_HEAP_MIN_PAGES * (size_t)MS_HEAP_PAGE_SIZE;
