@@ -20,6 +20,12 @@ test "readonlyReturn: a path from any view parameter, a view call or null is a b
 	assert errors(node + "function f(t: Readonly<Node>): Readonly<Node> { return null as unknown as Readonly<Node>; }", "") == 0;
 }
 
+test "readonlyReturn: a read-only raw pointer, nullable or not, is a plain C pointer and no borrow" {
+	const frame = "struct Frame { n: int32; }\nlet current: Readonly<Ptr<Frame>> | null = null;\n";
+	assert errors(frame + "function swap(f: Readonly<Ptr<Frame>> | null): Readonly<Ptr<Frame>> | null { const outer = current; current = f; return outer; }\nconsole.log(swap(null) == null);", "") == 0;
+	assert errors(frame + "function top(f: Readonly<Ptr<Frame>>): Readonly<Ptr<Frame>> { const p = f; return p; }\nconst c = current;\nif (c != null) console.log(top(c) == c);", "") == 0;
+}
+
 test "readonlyReturn: a fresh value alone is refused with the owning result type" {
 	assert errors(node + "function mk(t: Readonly<Node>): Readonly<Node> { return new Node(); }", owning) == 1;
 	assert errors(node + "function mk(t: Readonly<Node>): Readonly<Node> { let k = t.kids[0]; return k; }", "escapes its stack frame") == 1;
