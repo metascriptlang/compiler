@@ -11,7 +11,7 @@
 
 import { argv } from "std/process";
 import { writeFile, removeAll, ensureDir, basename, dirname } from "std/fs";
-import { watch, nextChanges, msIoRunOnce, FsWatch } from "std/fs/watch";
+import { watch, nextChanges, closeWatch, msIoRunOnce, FsWatch } from "std/fs/watch";
 import { createSocket, bind, listen, accept, connect, send, close } from "std/net";
 
 @include("runtime/io/engine.h");
@@ -92,5 +92,7 @@ const recvLine = `recv future awaited twice: same ${recvSeen[0] == recvSeen[1]} 
 close(client);
 close(served);
 close(listener);
+closeWatch(rawWatch);
+closeWatch(batchWatch);
 removeAll(root);
 console.log(`${rawLine}|${twiceLine}|${laterLine}|${recvLine}`);

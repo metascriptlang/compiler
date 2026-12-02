@@ -12,7 +12,7 @@
 
 import { argv } from "std/process";
 import { writeFile, removeAll, ensureDir, basename, dirname } from "std/fs";
-import { watch, nextChanges } from "std/fs/watch";
+import { watch, nextChanges, closeWatch } from "std/fs/watch";
 import { createSocket, bind, listen, accept, connect, send, close, recvAsync, acceptAsync } from "std/net";
 
 function listenFree(from: int32): int32[] {
@@ -63,4 +63,5 @@ const changes = await nextChanges(opened.value);
 clearInterval(churn);
 const named = changes.paths.some((p: string): boolean => p.includes("churn.txt"));
 console.log(`nextChanges awaited at top level: ended ${changes.ended} names ${named}`);
+closeWatch(opened.value);
 removeAll(root);
