@@ -28,8 +28,8 @@ backend and DRC/ORC runtime.
 |---|---|
 | `--hcr` and module-global state lifting | Implemented |
 | Per-symbol state cells | Windows x64, Linux x64 and macOS arm64: `hcrRegistryVariables` checks add/remove/reintroduce state, selective integer/string resets, initializer rollback/recovery and preserved values |
-| POSIX `dlopen` probe host | Native Linux `examples/hcrProbe/run.sh`: stable count storage, calls 10→40→30, added variable accepted, corrupt image rejected and current call returns 40 |
-| Windows `LoadLibrary` probe host | `hcrWindowsReload` now accepts an added variable while preserving count storage; corrupt images leave current callable |
+| POSIX `dlopen` probe host | Native Linux `examples/hcrProbe/run.sh` (the standalone C host `hcrHost.c` calls `dlopen`/`dlsym` itself and includes no runtime header; on rtx at `46b3313ca72` it printed `PROBE PASS`): stable count storage, calls 10→40→30, added variable accepted, corrupt image rejected and current call returns 40 |
+| Windows `LoadLibrary` probe host | `hcrWindowsReload` (host `hostWindows.ms` opens images through `std/hcr/image` and calls typed function pointers; `ok   hcrWindowsReload` on d87 at `46b3313ca72`) accepts an added variable while preserving count storage; corrupt images leave current callable |
 | Per-module native object cache | Implemented by generated-C fingerprints; `src/test/hcr/run.ms` proves a body-only edit recompiles only the changed module |
 | Per-module shared libraries | Windows x64, Linux x64 and macOS arm64: a non-reloadable `<stem>.core.<ext>` (runtime, std, registry) plus one image per project module, guarded by `src/test/hcr/run.ms` (`hcrIndirect`): the unrebuilt app calls a reloaded `logic` image |
 | Cross-module symbol cells | Windows x64, Linux x64 and macOS arm64: `hcrIndirect`, `hcrSharedVariable` and `hcrRegistryGeneric` check unchanged callers, exported state/consts and private dependencies of concrete instances |
@@ -85,7 +85,7 @@ watch wait is measured in the FSEvents paragraph below).
 
 Implementation anchors: `src/transform/native/hcrLift.ms` `liftHcrState`,
 `src/compiler/cache.ms` `moduleCompileFp` / `isCCodeCached`, `runtime/hcr.h`,
-`runtime/hcrHost.c`, `examples/hcrProbe/hostWindows.ms`, `src/test/hcr/run.ms`, the
+`examples/hcrProbe/hcrHost.c`, `examples/hcrProbe/hostWindows.ms`, `src/test/hcr/run.ms`, the
 `--hcr` branch in the compiler build driver, and `src/compiler/buildSession.ms` with
 `cmdWatchC` for `--watch`.
 
@@ -1347,8 +1347,8 @@ candidates both failed loud; the accepted generation remained callable after eac
 `_hcr_handover` and `hcrProbeBump`. A temporary Win32 C oracle and the MetaScript host both
 exited zero with the same eight normalized transition lines and both error contracts. The
 same candidate also passed `examples/hcrProbe/run.sh` through WSL. The temporary C oracle was
-then deleted; production orchestration is MetaScript and `runtime/hcr.h` is only the Win32
-loader/raw-function-pointer ABI edge.
+then deleted; production orchestration is MetaScript and image open, symbol and close are
+`std/hcr/image`.
 
 ## Verification
 
