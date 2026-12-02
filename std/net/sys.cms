@@ -106,6 +106,10 @@ when (windows) {
 		return WSAGetLastError();
 	}
 
+	function acceptStream(fd: int32, address: Ptr<void>, ref length: SockLen): int32 {
+		return accept(fd, address, length);
+	}
+
 	function openStream(domain: int32): int32 {
 		ensureInit();
 		const s = WSASocketW(domain, SOCK_STREAM, 0, null, 0, WSA_FLAG_OVERLAPPED);
@@ -154,6 +158,7 @@ when (windows) {
 	@include("netinet/tcp.h");
 	@include("arpa/inet.h");
 	@include("netdb.h");
+	@include("runtime/spawnLock.h");
 
 	extern type SockLen: uint32 from "socklen_t";
 	extern struct PollFd from "struct pollfd" { fd: int32; events: int16; revents: int16; }
@@ -178,13 +183,49 @@ when (windows) {
 	extern function send(fd: int32, data: Readonly<Ptr<void>>, size: uint64, flags: int32): int64;
 	extern function recv(fd: int32, into: Ptr<void>, size: uint64, flags: int32): int64;
 	extern function accept(fd: int32, address: Ptr<void>, ref length: SockLen): int32;
+	extern const F_SETFD: int32;
+	extern const FD_CLOEXEC: int32;
+	extern function msSpawnLockTake(): void;
+	extern function msSpawnLockRelease(): void;
+	when (linux || android) {
+		extern const SOCK_CLOEXEC: int32;
+		extern function accept4(fd: int32, address: Ptr<void>, ref length: SockLen, flags: int32): int32;
+	}
 
 	function lastError(): int32 {
 		return errno;
 	}
 
+	// A descriptor that cannot be marked close-on-exec is closed and reported as a failure, so no spawned child inherits it.
+	function cloexecOrClose(fd: int32): int32 {
+		if (fd < 0) return fd;
+		if (fcntl(fd, F_SETFD, FD_CLOEXEC) < 0) {
+			close(fd);
+			return -1;
+		}
+		return fd;
+	}
+
+	// Without SOCK_CLOEXEC the socket and its flag are made under the spawn lock, so no spawn lands between them.
 	function openStream(domain: int32): int32 {
-		return socket(domain, SOCK_STREAM, 0);
+		when (linux || android) {
+			return socket(domain, SOCK_STREAM | SOCK_CLOEXEC, 0);
+		} else {
+			msSpawnLockTake();
+			const fd = cloexecOrClose(socket(domain, SOCK_STREAM, 0));
+			msSpawnLockRelease();
+			return fd;
+		}
+	}
+
+	// accept() may block, so it cannot hold the spawn lock: without accept4 a spawn can inherit the descriptor between
+	// accept() returning and the fcntl.
+	function acceptStream(fd: int32, address: Ptr<void>, ref length: SockLen): int32 {
+		when (linux || android) {
+			return accept4(fd, address, length, SOCK_CLOEXEC);
+		} else {
+			return cloexecOrClose(accept(fd, address, length));
+		}
 	}
 
 	function closeFd(fd: int32): void {
@@ -277,7 +318,7 @@ export function netListen(fd: int32, backlog: int32): int32 {
 export function netAccept(fd: int32): int32 {
 	let peer: SockaddrStorage = {};
 	let length: SockLen = sizeof SockaddrStorage as SockLen;
-	const client = accept(fd, (peer as Ptr<SockaddrStorage>) as Ptr<void>, length);
+	const client = acceptStream(fd, (peer as Ptr<SockaddrStorage>) as Ptr<void>, length);
 	if (client >= 0 && (peer.ss_family as int32 == AF_INET || peer.ss_family as int32 == AF_INET6)) netSetTcpNoDelay(client);
 	return client;
 }
