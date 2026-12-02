@@ -1,7 +1,8 @@
 import { ExtensionRegistry, buildExportInfo, ExportedSymInfo, CheckerContext } from "../../checker/context";
 import { lookupSymbol } from "../../checker/symbol";
 import { checkSource } from "../../test/handoff/helpers";
-import { Manifest, manifestFor } from "./manifest";
+import { BoundaryKind } from "./boundaryKinds";
+import { BoundaryCallback, BoundaryEnum, BoundaryMode, HeldAccess, Manifest, manifestFor } from "./manifest";
 import { JsBindings, jsBindings } from "./jsSide";
 import { wasmEntrySource, ledgerEntryLines, LEDGER_EXPORT } from "./wasmSide";
 
@@ -175,7 +176,7 @@ test "wasm entry: a shared callback signature is declared once; exports and libr
 	const e = entryFor(["evaluate", "add64"]);
 	assert e.source.split("extern function msb_cb_i_i").length == 2;
 	assert e.exportedFunctions.join(",") == "_msb_calc_evaluate,_msb_calc_add64,_msb_fail,_malloc,_free,_MsMain";
-	assert e.jsLibrary == "addToLibrary({\n\tmsb_cb_i_i: (id, a0) => { try { return Module['msb'].cb(id)(a0); } catch (e) { return Module['msb'].fail(e, 0); } },\n\tmsb_esc: (a0p, a0l) => { try { return Module['msb'].escape(a0p, a0l); } catch (e) { throw Module['msb'].die(e); } },\n\tmsb_wake: (d) => { try { return Module['msb'].wake(d); } catch (e) { throw Module['msb'].die(e); } },\n\tmsb_cb_i_i__postset: \"if (!Module['msb']) throw new Error('msb registry missing: pass { msb } to the wasm module factory');\",\n});\n";
+	assert e.jsLibrary == "addToLibrary({\n\tmsb_cb_i_i: (id, a0) => { try { return Module['msb'].cb(id)(a0); } catch (e) { return Module['msb'].fail(e, 0); } },\n\tmsb_esc: (a0p, a0l) => { try { return Module['msb'].escape(a0p, a0l); } catch (e) { throw Module['msb'].die(e); } },\n\tmsb_wake: (d) => { try { return Module['msb'].wake(d); } catch (e) { throw Module['msb'].die(e); } },\n\tmsb_fn_free: (a0) => { try { return Module['msb'].unfn(a0); } catch (e) { throw Module['msb'].die(e); } },\n\tmsb_cb_i_i__postset: \"if (!Module['msb']) throw new Error('msb registry missing: pass { msb } to the wasm module factory');\",\n});\n";
 	const plain = entryFor(["add64"]).jsLibrary;
 	assert plain.includes("\tmsb_esc: (a0p, a0l) => { try { return Module['msb'].escape(a0p, a0l); } catch (e) { throw Module['msb'].die(e); } },") && plain.includes("\tmsb_esc__postset:");
 	assert !plain.includes("msb_cb_");
@@ -344,8 +345,8 @@ test "wasm entry: each runtime export is used by the js glue of that function an
 
 test "wasm entry: enclosing export wrappers poison result import failures, escape and callback imports keep their own guards" {
 	const e = entryFor(["evaluate", "visit", "report", "sumBy", "edit", "tag", "scale"]);
-	assert e.jsLibrary.split("catch (e) { throw Module['msb'].die(e); } },").length == 3;
-	assert e.jsLibrary.split("\n\tmsb_").length == 11;
+	assert e.jsLibrary.split("catch (e) { throw Module['msb'].die(e); } },").length == 4;
+	assert e.jsLibrary.split("\n\tmsb_").length == 12;
 	const m = manifestOf(["twice", "tag", "scale"]);
 	const code = textOf(jsBindings(m, "./app.wasm.mjs", (f) => "bundled_" + f.name, { checked: (name) => false }));
 	for (const f of m.functions) {
@@ -631,4 +632,106 @@ test "wasm entry: a sink Vec of structs is rebuilt like a copied one" {
 	const s = rowsEntry().source;
 	assert s.includes("export function msb_calc_eat(ts_0Ptr: uint32, ts_0Len: int32,");
 	assert s.includes("\t\treturn msbm0_eat(msbRows0);\n");
+}
+
+const KEPT_SOURCE = `
+export function sum(xs: Span<int32>): int32 { return xs.length as int32; }
+`;
+
+function plainCallback(params: BoundaryKind[], signature: string): BoundaryCallback {
+	return {
+		params,
+		nullables: params.map((p) => false),
+		elements: params.map((p) => BoundaryKind.Void),
+		modes: params.map((p) => BoundaryMode.Copied),
+		enums: params.map((p) => null),
+		result: BoundaryKind.Void,
+		resultEnum: null,
+		signature,
+	};
+}
+
+function keptCallbackOf(inner: BoundaryCallback, lentBefore: BoundaryCallback | null): BoundaryCallback {
+	const lead = lentBefore != null;
+	const call = plainCallback(lead ? [BoundaryKind.String, BoundaryKind.I32, BoundaryKind.I32] : [BoundaryKind.String, BoundaryKind.I32], lead ? "v_sii" : "v_si");
+	call.closures = lead ? [null, lentBefore, inner] : [null, inner];
+	call.keptClosures = lead ? [false, false, true] : [false, true];
+	call.closureNames = lead ? ["", "g", "f"] : ["", "f"];
+	return call;
+}
+
+function keptEntryOf(calls: BoundaryCallback[], paths: string[] = []) {
+	return wasmEntrySource(manifestFrom(KEPT_SOURCE, ["sum"]).functions, (p: string) => "./calc", calls, "./calls", paths);
+}
+
+test "wasm entry: a kept closure crosses as its owner's address, and its trampoline is its own glue function and export per call site" {
+	const inner = plainCallback([BoundaryKind.I32], "v_i");
+	const e = keptEntryOf([keptCallbackOf(inner, null)]);
+	const type = "(a0: int32) => void";
+	assert e.jsCalls.includes(`export function msbJs0(a0: string, a1: JsFunction<${type}>): void { msb_cb_v_si(0, msbStrPtr(a0), a0.asBytes().length, msbWireU32(Handle.borrow(a1).ptr as uint64 as uint32)); msbCheck(); }`), e.jsCalls;
+	assert e.jsCalls.includes(`export function msbFnK0_1(id: int32, a0: int32): void { Handle.at<JsFunction<${type}>>(msbUnwireU32(id) as uint64 as Ptr<void>).value().f(a0); }`), e.jsCalls;
+	assert e.source.includes('@exportName("msb_fnk_0_1")') && e.source.includes("msbFnK0_1"), e.source;
+	assert e.exportedFunctions.includes("_msb_fnk_0_1");
+	assert e.jsCalls.split('import { Handle, JsFunction } from "std/ffi";').length == 2 && !e.jsCalls.includes("msbLent_"), e.jsCalls;
+	assert !e.source.includes("msb_fn_Void"), e.source;
+}
+
+test "wasm entry: the JS library frees an owner by its id whether or not the program passes one" {
+	const kept = keptEntryOf([keptCallbackOf(plainCallback([BoundaryKind.I32], "v_i"), null)]);
+	const none = wasmEntrySource(manifestFrom(KEPT_SOURCE, ["sum"]).functions, (p: string) => "./calc");
+	for (const e of [kept, none]) assert e.jsLibrary.includes("msb_fn_free: (a0) => { try { return Module['msb'].unfn(a0); }"), e.jsLibrary;
+}
+
+test "wasm entry: a kept closure takes an enum, an object and a string as the lent closure does, converting the enum in the trampoline at the call that knows it" {
+	const color: BoundaryEnum = { name: "Color", low: 0, high: 2 };
+	const inner = plainCallback([BoundaryKind.U8, BoundaryKind.String, BoundaryKind.I32], "s_iiis");
+	inner.enums = [color, null, null];
+	inner.nullables = [false, true, false];
+	inner.objects = [null, null, "Item"];
+	inner.result = BoundaryKind.String;
+	inner.resultNullable = true;
+	const e = keptEntryOf([keptCallbackOf(inner, null)], ["/p/calc.ms"]);
+	const type = "(a0: msbj0_Color, a1: string | null, a2: Item) => string | null";
+	assert e.jsCalls.includes(`export function msbFnK0_1(id: int32, a0: uint8, a1: string | null, a2: Item): string | null { return Handle.at<JsFunction<${type}>>(msbUnwireU32(id) as uint64 as Ptr<void>).value().f((a0 as msbj0_Color), a1, a2); }`), e.jsCalls;
+	assert e.jsCalls.includes("import { Color as msbj0_Color }"), e.jsCalls;
+	assert e.source.includes('@exportName("msb_fnk_0_1")'), e.source;
+	assert !e.source.includes("msbm0_Color") && !e.source.includes("msbj0_Color"), e.source;
+}
+
+test "wasm entry: a lent and a kept closure in one signature keep the lent table and the kept trampoline apart" {
+	const lent = plainCallback([BoundaryKind.String], "v_s");
+	const kept = plainCallback([BoundaryKind.I32], "v_i");
+	const e = keptEntryOf([keptCallbackOf(kept, lent)]);
+	assert e.jsCalls.includes("msbLend_Void_String(a1)") && e.jsCalls.includes("msbUnlend_Void_String();"), e.jsCalls;
+	assert e.jsCalls.includes("msbWireU32(Handle.borrow(a2).ptr as uint64 as uint32)"), e.jsCalls;
+	assert e.jsCalls.includes("export function msbFn_Void_String(id: int32, a0: string): void { return msbLent_Void_String[id](a0); }"), e.jsCalls;
+	assert e.jsCalls.includes("export function msbFnK0_2(id: int32, a0: int32): void {") && !e.jsCalls.includes("msbFnK0_1"), e.jsCalls;
+	assert e.source.includes('@exportName("msb_fn_Void_String")') && e.source.includes('@exportName("msb_fnk_0_2")'), e.source;
+	assert e.exportedFunctions.includes("_msb_fn_Void_String") && e.exportedFunctions.includes("_msb_fnk_0_2");
+}
+
+test "wasm entry: a kept closure on a member, a constructor and a static of a held class has a trampoline per call site, and std/ffi is imported once" {
+	const kept = plainCallback([BoundaryKind.I32], "v_i");
+	const call = (access: HeldAccess, name: string, params: BoundaryKind[], objects: (string | null)[], signature: string, k: number): BoundaryCallback => {
+		const c = plainCallback(params, signature);
+		c.objects = objects;
+		c.resultObject = access == HeldAccess.New ? "Btn" : null;
+		if (access == HeldAccess.New) c.result = BoundaryKind.I32;
+		c.held = { cls: "Btn", access, name };
+		c.closures = params.map((p, i) => i == k ? kept : null);
+		c.keptClosures = params.map((p, i) => i == k);
+		c.closureNames = params.map((p, i) => i == k ? "f" : "");
+		return c;
+	};
+	const calls = [
+		call(HeldAccess.Call, "on", [BoundaryKind.I32, BoundaryKind.I32], ["Btn", null], "v_ii", 1),
+		call(HeldAccess.New, "constructor", [BoundaryKind.I32], [null], "i_i", 0),
+		call(HeldAccess.Static, "watch", [BoundaryKind.I32], [null], "v_i", 0),
+	];
+	const e = wasmEntrySource(manifestFrom(KEPT_SOURCE, ["sum"]).functions, (p: string) => "./calc", calls, "./calls", [], [{ name: "Btn", parent: null }]);
+	for (const [n, i] of [[0, 1], [1, 0], [2, 0]]) {
+		assert e.jsCalls.includes(`export function msbFnK${n}_${i}(id: int32, a0: int32): void {`), e.jsCalls;
+		assert e.source.includes(`@exportName("msb_fnk_${n}_${i}")`), e.source;
+	}
+	assert e.jsCalls.split('from "std/ffi";').length == 2 && e.jsCalls.includes('import { Handle, JsFunction } from "std/ffi";'), e.jsCalls;
 }
