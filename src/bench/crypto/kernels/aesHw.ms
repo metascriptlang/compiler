@@ -3,14 +3,15 @@
 //   msc run --release src/bench/crypto/kernels/aesHw.ms
 //
 // The call count is sized on the C call to take at least ROUND_MS; each round times the .ms loop and then the C loop; a row prints the median ns per
-// call of both over ROUNDS rounds and ms / c (below 1 is the .ms kernel faster).
+// call of both over ROUNDS rounds and ms / c (below 1 is the .ms kernel faster), then the ratio of the best rounds, which a loaded host disturbs least. Both kernels write the same output buffer, because
+// where the output sits against the input moves an x86 row by half (about 1150 or 1750 ns for CBC decrypt) on either kernel.
 
 import { expandKey } from "std/crypto/pure/aes";
 import { aesHwAvailable, aesGcmHwSeal, aesCbcHwDecrypt } from "std/crypto/pure/hw";
 import { aesGcmHwSealMs, aesCbcHwDecryptMs } from "std/crypto/pure/kernels/aesHw";
 
 const ROUND_MS = 60.0;
-const ROUNDS = 5;
+const ROUNDS = 9;
 
 function patterned(size: int32): uint8[] {
 	const out = new Array<uint8>(size);
@@ -40,23 +41,28 @@ function median(values: number[]): number {
 	return sorted[(sorted.length / 2) as int32];
 }
 
+function best(values: number[]): number {
+	let low = values[0];
+	for (const v of values) low = v < low ? v : low;
+	return low;
+}
+
 function fixed(value: number): string {
 	return (Math.round(value * 1000.0) / 1000.0).toString();
 }
 
-function row(name: string, gcm: boolean, keys: Readonly<Span<uint64>>, nonce: uint8[], aad: uint8[], input: uint8[], size: int32,
-	msOut: uint8[], cOut: uint8[], msTag: uint8[], cTag: uint8[]): void {
+function row(name: string, gcm: boolean, keys: Readonly<Span<uint64>>, nonce: uint8[], aad: uint8[], input: uint8[], size: int32, out: uint8[], tag: uint8[]): void {
 	let calls = 1;
-	while (elapsedMs(gcm, false, calls, keys, nonce, aad, input, size, cOut, cTag) < ROUND_MS) calls = calls * 4;
+	while (elapsedMs(gcm, false, calls, keys, nonce, aad, input, size, out, tag) < ROUND_MS) calls = calls * 4;
 	const msNs: number[] = [];
 	const cNs: number[] = [];
 	for (let r = 0; r < ROUNDS; r++) {
-		msNs.push((elapsedMs(gcm, true, calls, keys, nonce, aad, input, size, msOut, msTag) * 1000000.0) / calls);
-		cNs.push((elapsedMs(gcm, false, calls, keys, nonce, aad, input, size, cOut, cTag) * 1000000.0) / calls);
+		msNs.push((elapsedMs(gcm, true, calls, keys, nonce, aad, input, size, out, tag) * 1000000.0) / calls);
+		cNs.push((elapsedMs(gcm, false, calls, keys, nonce, aad, input, size, out, tag) * 1000000.0) / calls);
 	}
 	const m = median(msNs);
 	const k = median(cNs);
-	console.log(`${name}: ms ${fixed(m)} ns, c ${fixed(k)} ns, ms/c ${fixed(m / k)}`);
+	console.log(`${name}: ms ${fixed(m)} ns, c ${fixed(k)} ns, ms/c ${fixed(m / k)}, best ms/c ${fixed(best(msNs) / best(cNs))}`);
 }
 
 if (!aesHwAvailable()) throw new Error("this CPU has no AES extensions");
@@ -81,7 +87,7 @@ for (const keySize of [16, 32]) {
 		for (let i = 0; i < 16; i++) {
 			if (msTag[i] != cTag[i]) throw new Error(`gcm tag differs at ${i}`);
 		}
-		row(`gcm seal aes-${keySize * 8} ${size} B`, true, keys, nonce, aad, plain, size, msOut, cOut, msTag, cTag);
+		row(`gcm seal aes-${keySize * 8} ${size} B`, true, keys, nonce, aad, plain, size, msOut, msTag);
 	}
 }
 
@@ -94,4 +100,4 @@ aesCbcHwDecrypt(keys128, iv, cipher, cPlain);
 for (let i = 0; i < 16384; i++) {
 	if (msPlain[i] != cPlain[i]) throw new Error(`cbc text differs at ${i}`);
 }
-row("cbc decrypt aes-128 16384 B", false, keys128, iv, aad, cipher, 16384, msPlain, cPlain, msPlain, cPlain);
+row("cbc decrypt aes-128 16384 B", false, keys128, iv, aad, cipher, 16384, msPlain, msPlain);
