@@ -162,6 +162,10 @@ export function ctorBodiesOf(owner: Symbol | null): Symbol[] {
 	return out;
 }
 
+export function ctorBodiesOnDemand(owner: Symbol | null): boolean {
+	return owner != null && owner.instantiatedFrom != null && ctorBodiesOf(owner.instantiatedFrom).length > 1;
+}
+
 export function isLaterCtorBody(owner: Symbol, member: Node): boolean {
 	const decl = classDeclNodeOf(owner);
 	if (decl == null) return false;
@@ -171,6 +175,10 @@ export function isLaterCtorBody(owner: Symbol, member: Node): boolean {
 		if (first.kind == NodeKind.ConstructorDecl && !isCtorSignature(first)) return first != member;
 	}
 	return false;
+}
+
+export function isRefusedActorBody(owner: Symbol, member: Node): boolean {
+	return owner.symbolKind != SymbolKind.Class && isLaterCtorBody(owner, member);
 }
 
 export function mintCtorBody(ctx: CheckerContext, owner: Symbol, ownerName: string, thisType: Type, userTypes: readonly Unowned<Type>[], userNames: string[], declNode: Node, defaults: Node[]): Symbol {

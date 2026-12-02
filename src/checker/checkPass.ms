@@ -27,9 +27,8 @@ import { fillForwardSymbol, resolveDeclarations, resolveAnnotation, resolveTypeA
 import { monoBaseName } from "../monomorphize/registry";
 import { takeUnits, putUnits, membersOf } from "./unitsInCheck";
 import { lookupModuleCtx, registerModuleCtx, enterModuleCheck, leaveModuleCheck, forgetInstances, swapModuleCtxRegistry, createModuleCtxRegistry, preludeBodyCtx, instantiateParentClass, pickBodyCtx, lookupModuleProgram, declareLocalGeneric, takeLocalInstances, declaresUserHook } from "./instantiate";
-import { startCtorCapture, endCtorCapture } from "./ctorRoutine";
+import { startCtorCapture, endCtorCapture, isCtorSignature, isRefusedActorBody } from "./ctorRoutine";
 import { noteCtorSunkParams, settleCtorSunkParams } from "./ctorSunkParams";
-import { isParamProperty } from "./paramProperty";
 import { isBuiltinDirective, decoratorNamed, isWasmPlacementStmt } from "./decoratorHelpers";
 import { isComputedGotoMark, computedGotoMarks, isRegisteredMark, refuseComputedGotoMisuse, refuseComputedGotoDecorator } from "./computedGoto";
 import { splitTopLevel, getModuleDir, appendFlag } from "../utils/string";
@@ -1718,13 +1717,20 @@ function checkClassDecl(ctx: CheckerContext, node: Node): void {
 	const members = takeUnits(node);
 	try {
 		for (const member of members) {
-			if (member.kind == NodeKind.ConstructorDecl) {
-				ctorExits = [];
-				ctx.ctorExitsNext = ctorExits;
-			}
+			const bodyExits: string[][] | null = member.kind == NodeKind.ConstructorDecl && !isCtorSignature(member) ? [] : null;
+			ctx.ctorExitsNext = bodyExits;
 			checkNeedsFirst(ctx, classMemberDecl(member), 0);
 			checkClassMember(ctx, member, d.className, sym.symbolType);
 			ctx.ctorExitsNext = null;
+			if (bodyExits == null) continue;
+			if (ctorExits == null) ctorExits = [];
+			const cd = member.data as ConstructorDeclData;
+			for (const exit of bodyExits) {
+				for (let i = 0; i < cd.ctorParamProps.length; i += 1) {
+					if (cd.ctorParamProps[i] != null) exit.push("this." + cd.ctorParams[i]);
+				}
+				ctorExits.push(exit);
+			}
 		}
 	} finally {
 		putUnits(node, members);
@@ -1878,7 +1884,6 @@ function refuseUnassignedFields(ctx: CheckerContext, body: Node[], ctorExits: st
 		if (member.kind != NodeKind.PropertyDecl) continue;
 		const pd = member.data as PropertyDeclData;
 		if (pd.propIsStatic || pd.propInitializer != null || !requiresInit(ctx, member.nodeType)) continue;
-		if (isParamProperty(member)) continue;
 		let assigned = true;
 		for (const exit of ctorExits) {
 			if (!exit.includes("this." + pd.propName)) assigned = false;
@@ -2254,6 +2259,7 @@ function checkClassMemberNode(ctx: CheckerContext, node: Node, className: string
 		NodeKind.ConstructorDecl => {
 			const d = node.data as ConstructorDeclData;
 			const ctorSym = node.resolvedSym;
+			if (ctorSym == null && classType.sym != null && isRefusedActorBody(classType.sym, node)) return;
 			if (ctorSym == null) throw new Error(`internal: the constructor of '${className}' reached its body check without a routine symbol`);
 			if (d.ctorParams.length > 0 && d.ctorParams[0] == "this") addError(ctx, "a constructor has no 'this' parameter", node.location.line, node.location.column);
 			const ctorParams: string[] = ["this"];

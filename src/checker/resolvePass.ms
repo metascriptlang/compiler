@@ -25,7 +25,7 @@ import { completeStructKey, isCompleteStruct, isCompleteUnion } from "../module/
 import { ITERATOR_HELPER_NEEDS_SOURCE, ITERATOR_HELPER_RETURNS_ITERATOR } from "./iteratorHelperTexts";
 import { getDeclName, staticExtSymOf, fillClass, fillActor, markDeclMethodsExported } from "./collectPass";
 import { isAssignable as isAssignableCheck, isValueStructDecl, sameType } from "./compat";
-import { mintCtorRoutine, mintCtorBody, isLaterCtorBody, ctorBodiesOf, mintCtorSignature, isCtorSignature, linkCtorSignatures, ctorRoutineOf, ctorRoutineFor, ctorFormalTypes } from "./ctorRoutine";
+import { mintCtorRoutine, mintCtorBody, isLaterCtorBody, isRefusedActorBody, ctorBodiesOf, mintCtorSignature, isCtorSignature, linkCtorSignatures, ctorRoutineOf, ctorRoutineFor, ctorFormalTypes } from "./ctorRoutine";
 import { monoTypeKey } from "../monomorphize/registry";
 import { constantLiteralOf } from "./constFold";
 import { lex } from "../lexer/lexer";
@@ -3361,10 +3361,16 @@ function resolveConstructorType(member: Node, sym: Symbol, ctx: CheckerContext):
 	const defaults = cd.ctorDefaults != null ? cd.ctorDefaults : [];
 	if (member.flags.has(NodeFlag.Abstract)) addError(ctx, "'abstract' modifier can only appear on a class, method, or property declaration", member.location.line, member.location.column);
 	if (!isCtorSignature(member)) {
-		const later = isLaterCtorBody(sym, member);
-		if (later && sym.symbolKind != SymbolKind.Class) {
+		if (isRefusedActorBody(sym, member)) {
 			addError(ctx, `an actor has one constructor body: '${sym.name}' declares a second`, member.location.line, member.location.column);
 			return;
+		}
+		const later = isLaterCtorBody(sym, member);
+		if (later) {
+			for (let i = 0; i < cd.ctorParamProps.length; i += 1) {
+				if (cd.ctorParamProps[i] == null) continue;
+				addError(ctx, `a parameter property is declared by the first constructor body of '${sym.name}': '${cd.ctorParams[i]}' is in a later one — declare the field in the class and assign it in this body`, cd.ctorParamProps[i].location.line, cd.ctorParamProps[i].location.column);
+			}
 		}
 		const routine = later
 			? mintCtorBody(ctx, sym, sym.name, sym.symbolType, member.nodeType.typeChildren, member.nodeType.typeNames, member, defaults)
