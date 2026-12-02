@@ -60,3 +60,73 @@ test "two modules that import each other call each other's callback reader throu
 	assert calls(code, "eachAdollarlent_") == 1, "runB calls the clone of eachA";
 	assert calls(code, "eachBdollarlent_") == 1, "runA calls the clone of eachB";
 }
+
+const BOX = "export class Box { s: string = \"\"; }\n";
+
+const HOLDER = `export function each(xs: Box[], f: () => void): number {
+	let n = 0;
+	for (const b of xs) {
+		f();
+		n += b.s.length;
+	}
+	return n;
+}
+`;
+
+function forwarder(own: string, to: string): string {
+	return `import { Box } from "./box";
+import { each${to} } from "./${to.toLowerCase()}";
+export function each${own}(xs: Box[], f: () => void): number { return each${to}(xs, f); }
+`;
+}
+
+function holder(own: string, back: string): string {
+	return `import { Box } from "./box";
+import { each${back} } from "./${back.toLowerCase()}";
+${HOLDER.replace("function each(", `function each${own}(`)}export function via${back}(xs: Box[], f: () => void): number { return each${back}(xs, f); }
+`;
+}
+
+function cycleC(name: string, modules: string[][], imports: string[][], calls: string[]): string {
+	const dir = `${root}/out/analysisOrder/${name}`;
+	removeAll(dir);
+	ensureDir(dir);
+	writeFile(`${dir}/box.ms`, BOX);
+	for (const m of modules) writeFile(`${dir}/${m[0]}.ms`, m[1]);
+	const head = imports.map((i: string[]): string => `import { ${i[1]} } from "./${i[0]}";\n`).join("");
+	const sum = calls.map((c: string): string => `${c}([new Box()], (): void => { console.log("${c}"); })`).join(" + ");
+	writeFile(`${dir}/main.ms`, `${head}import { Box } from "./box";\nconsole.log(${sum});\n`);
+	const built = execFileResult(msc, ["build", `${dir}/main.ms`, "--emit=c", "--output=prog"], dir);
+	if (built.exitCode != 0) throw new Error(`${built.output}${built.errorOutput}`);
+	return sortedC(`${dir}/out`);
+}
+
+function sortedC(dir: string): string {
+	let code = "";
+	for (const name of readDir(dir).sort()) {
+		if (name.endsWith("/")) {
+			code += sortedC(`${dir}/${name.replace("/", "")}`);
+			continue;
+		}
+		if (!name.endsWith(".c")) continue;
+		const text = readFile(`${dir}/${name}`);
+		if (text.ok) code += `== ${name}\n${text.value}`;
+	}
+	return code;
+}
+
+test "a callback reader that forwards into a later module of an import cycle emits the same C whichever module main imports first" {
+	const modules = [["a", forwarder("A", "B")], ["b", holder("B", "A")]];
+	const ab = cycleC("forward2", modules, [["a", "eachA"], ["b", "viaA"]], ["eachA", "viaA"]);
+	const ba = cycleC("forward2", modules, [["b", "viaA"], ["a", "eachA"]], ["eachA", "viaA"]);
+	assert calls(ab, "eachBdollarlent_") > 0, "eachA calls the clone of eachB, which holds a field across its callback";
+	assert ab == ba, "the C of the cycle does not depend on the order of main's imports";
+}
+
+test "a callback reader two forwards away in a three-module import cycle emits the same C whichever module main imports first" {
+	const modules = [["a", forwarder("A", "B")], ["b", forwarder("B", "C")], ["c", holder("C", "A")]];
+	const abc = cycleC("forward3", modules, [["a", "eachA"], ["b", "eachB"], ["c", "viaA"]], ["eachA", "eachB", "viaA"]);
+	const cba = cycleC("forward3", modules, [["c", "viaA"], ["b", "eachB"], ["a", "eachA"]], ["eachA", "eachB", "viaA"]);
+	assert calls(abc, "eachCdollarlent_") > 0, "eachB calls the clone of eachC, which holds a field across its callback";
+	assert abc == cba, "the C of the cycle does not depend on the order of main's imports";
+}
