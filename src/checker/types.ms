@@ -2334,6 +2334,13 @@ export function isJsKeptFunction(t: Readonly<Type | null>): boolean {
 	return t != null && t.kind == TypeKind.Function && t.typeFlags.has(TypeFlag.IsJsKept);
 }
 
+export function withoutJsKept(fn: Type): Type {
+	if (!isJsKeptFunction(fn)) return fn;
+	const c = copyTypeShallow(fn);
+	c.typeFlags = c.typeFlags.excl(TypeFlag.IsJsKept);
+	return c;
+}
+
 export function createJsKept(fn: Type): Type {
 	if (isJsKeptFunction(fn)) return fn;
 	const c = copyTypeShallow(fn);
@@ -6179,6 +6186,11 @@ function unifyTypeInner(formal: Type | null, concrete: Type | null, bindings: Un
 	if (concrete.kind == TypeKind.Struct && isMaybeType(concrete) && concrete.typeReturn != null
 			&& formal.kind != TypeKind.Union && !isMaybeType(formal)) {
 		unifyTypeGuard(formal, concrete.typeReturn, bindings);
+		return;
+	}
+	if (formal.kind == TypeKind.GenericInstance && formal.typeChildren.length == 1 && formal.typeExtra != null && formal.typeExtra.sym != null
+			&& formal.typeExtra.sym.builtinKind == BuiltinKind.JsFunction && isJsKeptFunction(concrete)) {
+		unifyTypeGuard(formal.typeChildren[0], withoutJsKept(concrete), bindings);
 		return;
 	}
 	// GenericInstance: structural unification of type arguments
