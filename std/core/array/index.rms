@@ -113,6 +113,36 @@ export function reverse<T>(this arr: T[]): Borrow<T[]> {
 	return arr;
 }
 
+export function reverse(this arr: number[]): Borrow<number[]> {
+	arr.reverseInPlace();
+	return arr;
+}
+
+export function fill(this arr: number[], value: number): Borrow<number[]> {
+	const n = arr.length;
+	let i = 0;
+	while (i < n) {
+		arr[i] = value;
+		i = i + 1;
+	}
+	return arr;
+}
+
+export function reverse(this arr: string[]): Borrow<string[]> {
+	arr.reverseInPlace();
+	return arr;
+}
+
+export function fill(this arr: string[], value: string): Borrow<string[]> {
+	const n = arr.length;
+	let i = 0;
+	while (i < n) {
+		arr[i] = value;
+		i = i + 1;
+	}
+	return arr;
+}
+
 when (msRefArrayPayload) {
 	function mergeRuns<T>(a: Span<T>, b: Span<T>, lo: int64, m: int64, hi: int64, cmp: (a: T, b: T) => number): void {
 		if (cmp(a[m], a[m + 1]) <= 0) return;
@@ -237,6 +267,62 @@ when (msRefArrayPayload) {
 
 	export function sort<T>(this arr: Span<T>, cmp: (a: T, b: T) => number): void {
 		arr.sortBy(cmp);
+	}
+
+	export function sort(this ref arr: Vec<number>): Borrow<Vec<number>> {
+		arr.sortBy((a: number, b: number): number => a < b ? -1 : (a > b ? 1 : 0));
+		return arr;
+	}
+
+	export function reverse(this ref arr: Vec<number>): Borrow<Vec<number>> {
+		let lo = 0;
+		let hi = arr.length - 1;
+		while (lo < hi) {
+			const tmp = arr[lo];
+			arr[lo] = arr[hi];
+			arr[hi] = tmp;
+			lo = lo + 1;
+			hi = hi - 1;
+		}
+		return arr;
+	}
+
+	export function fill(this ref arr: Vec<number>, value: number): Borrow<Vec<number>> {
+		const n = arr.length;
+		let i = 0;
+		while (i < n) {
+			arr[i] = value;
+			i = i + 1;
+		}
+		return arr;
+	}
+
+	export function sort(this ref arr: Vec<string>): Borrow<Vec<string>> {
+		arr.sortBy((a: string, b: string): number => a < b ? -1 : (a > b ? 1 : 0));
+		return arr;
+	}
+
+	export function reverse(this ref arr: Vec<string>): Borrow<Vec<string>> {
+		let lo = 0;
+		let hi = arr.length - 1;
+		while (lo < hi) {
+			const tmp = arr[lo];
+			arr[lo] = arr[hi];
+			arr[hi] = tmp;
+			lo = lo + 1;
+			hi = hi - 1;
+		}
+		return arr;
+	}
+
+	export function fill(this ref arr: Vec<string>, value: string): Borrow<Vec<string>> {
+		const n = arr.length;
+		let i = 0;
+		while (i < n) {
+			arr[i] = value;
+			i = i + 1;
+		}
+		return arr;
 	}
 }
 

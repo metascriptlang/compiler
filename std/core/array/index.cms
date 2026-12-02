@@ -97,7 +97,13 @@ export function reverse(this arr: number[]): Borrow<number[]> {
 	return arr;
 }
 
-export extern function reverse(this ref arr: Vec<number>): void from "&msNumberArrayReverse";
+extern function reverseVecInPlace(this ref arr: Vec<number>): void from "&msNumberArrayReverse";
+
+@inline
+export function reverse(this ref arr: Vec<number>): Borrow<Vec<number>> {
+	arr.reverseVecInPlace();
+	return arr;
+}
 
 /**
  * Sorts an array in place.
@@ -111,7 +117,13 @@ export function sort(this arr: number[]): Borrow<number[]> {
 	return arr;
 }
 
-export extern function sort(this ref arr: Vec<number>): void from "&msNumberArraySort";
+extern function sortVecInPlace(this ref arr: Vec<number>): void from "&msNumberArraySort";
+
+@inline
+export function sort(this ref arr: Vec<number>): Borrow<Vec<number>> {
+	arr.sortVecInPlace();
+	return arr;
+}
 
 /** Changes all array elements to a static value, from a start index to an end index. */
 extern function fillInPlace(this arr: number[], value: number): void from "&msNumberArrayFill";
@@ -122,7 +134,13 @@ export function fill(this arr: number[], value: number): Borrow<number[]> {
 	return arr;
 }
 
-export extern function fill(this ref arr: Vec<number>, value: number): void from "&msNumberArrayFill";
+extern function fillVecInPlace(this ref arr: Vec<number>, value: number): void from "&msNumberArrayFill";
+
+@inline
+export function fill(this ref arr: Vec<number>, value: number): Borrow<Vec<number>> {
+	arr.fillVecInPlace(value);
+	return arr;
+}
 
 /** Sets the length of the array. */
 export extern function setLength(this arr: number[], newLen: number): void from "&msNumberArraySetLen";
@@ -197,7 +215,13 @@ export function reverse(this arr: string[]): Borrow<string[]> {
 	return arr;
 }
 
-export extern function reverse(this ref arr: Vec<string>): void from "&msStringArrayReverse";
+extern function reverseVecInPlace(this ref arr: Vec<string>): void from "&msStringArrayReverse";
+
+@inline
+export function reverse(this ref arr: Vec<string>): Borrow<Vec<string>> {
+	arr.reverseVecInPlace();
+	return arr;
+}
 
 /**
  * Sorts an array in place.
@@ -211,7 +235,13 @@ export function sort(this arr: string[]): Borrow<string[]> {
 	return arr;
 }
 
-export extern function sort(this ref arr: Vec<string>): void from "&msStringArraySort";
+extern function sortVecInPlace(this ref arr: Vec<string>): void from "&msStringArraySort";
+
+@inline
+export function sort(this ref arr: Vec<string>): Borrow<Vec<string>> {
+	arr.sortVecInPlace();
+	return arr;
+}
 
 /** Changes all array elements to a static value. */
 extern function fillInPlace(this arr: string[], value: string): void from "&msStringArrayFill";
@@ -222,7 +252,13 @@ export function fill(this arr: string[], value: string): Borrow<string[]> {
 	return arr;
 }
 
-export extern function fill(this ref arr: Vec<string>, value: string): void from "&msStringArrayFill";
+extern function fillVecInPlace(this ref arr: Vec<string>, value: string): void from "&msStringArrayFill";
+
+@inline
+export function fill(this ref arr: Vec<string>, value: string): Borrow<Vec<string>> {
+	arr.fillVecInPlace(value);
+	return arr;
+}
 
 /** Sets the length of the array. */
 export extern function setLength(this arr: string[], newLen: number): void from "&msStringArraySetLen";

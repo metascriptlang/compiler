@@ -11,7 +11,7 @@
 // @stdout: 50 50
 // @stdout: 8,9,8 8,9,8,8
 // @stdout: 1 3 5 3,2,1
-// note: the std array mutators run on a Vec local, a T[] local, a T[] class field and a Vec struct field alike: sort, reverse and fill on a Vec take Span<T> and return nothing, on a T[] they take the array and return it as TS does, so a write through the result lands in the receiver, shift, splice, shrink and setLength take `this ref arr: Vec<T>`, push, pop and sort() are native. Same output on every lane.
+// note: the std array mutators run on a Vec local, a T[] local, a T[] class field and a Vec struct field alike: sort, reverse and fill return their receiver as TS does (on a Vec of numbers or strings through `this ref arr: Vec<T>`, on another Vec through Span<T> with no result, on a T[] the array itself), so a write through the result lands in the receiver, shift, splice, shrink and setLength take `this ref arr: Vec<T>`, push, pop and sort() are native. Same output on every lane.
 class Holder { items: int32[] = [5, 3, 9, 1]; }
 struct Bag { v: Vec<int32>; }
 class P { n: int32; constructor(n: int32) { this.n = n; } }
