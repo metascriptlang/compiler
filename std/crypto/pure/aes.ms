@@ -8,6 +8,7 @@ when (c) {
 	import { Buffer } from "std/core/buffer";
 	import { aesHwAvailable, aesGcmHwSeal, aesGcmHwOpen, aesGcmHwOpenFresh, aesCbcHwEncrypt, aesCbcHwDecrypt } from "./kernels/aesHw";
 	import { aesGcm512Available, aesGcm512Seal, aesGcm512Open, aesGcm512OpenFresh } from "./kernels/aesGcm512";
+	import { aesGcm256Available, aesGcm256Seal, aesGcm256Open, aesGcm256OpenFresh } from "./kernels/aesGcm256";
 }
 
 /**
@@ -1262,6 +1263,10 @@ function sealGcm(xk: Readonly<Word[]>, nonce: InputBytes, aad: InputBytes, src: 
 			aesGcm512Seal(xk, nonce, aad, src, srcAt, length, dst, dstAt, tag, tagAt);
 			return;
 		}
+		if (aesGcm256Available()) {
+			aesGcm256Seal(xk, nonce, aad, src, srcAt, length, dst, dstAt, tag, tagAt);
+			return;
+		}
 		if (aesHwAvailable()) {
 			aesGcmHwSeal(xk, nonce, aad, src, srcAt, length, dst, dstAt, tag, tagAt);
 			return;
@@ -1289,6 +1294,7 @@ export function gcmDecryptInto(xk: Readonly<Word[]>, nonce: InputBytes, aad: Inp
 	requireRange("tag", tag, tagAt, 16);
 	when (c) {
 		if (aesGcm512Available()) return aesGcm512Open(xk, nonce, aad, src, srcAt, length, tag, tagAt, dst, dstAt);
+		if (aesGcm256Available()) return aesGcm256Open(xk, nonce, aad, src, srcAt, length, tag, tagAt, dst, dstAt);
 		if (aesHwAvailable()) return aesGcmHwOpen(xk, nonce, aad, src, srcAt, length, tag, tagAt, dst, dstAt);
 	}
 	const batch = new Batch();
@@ -1325,6 +1331,10 @@ export function gcmOpen(xk: Readonly<Word[]>, sealed: InputBytes, aad: InputByte
 		if (aesGcm512Available()) {
 			const fresh = outputArray(size);
 			return aesGcm512OpenFresh(xk, sealed[0..12], aad, sealed, 12, size, sealed, 12 + size, fresh, 0) ? fresh : null;
+		}
+		if (aesGcm256Available()) {
+			const fresh = outputArray(size);
+			return aesGcm256OpenFresh(xk, sealed[0..12], aad, sealed, 12, size, sealed, 12 + size, fresh, 0) ? fresh : null;
 		}
 		if (aesHwAvailable()) {
 			const fresh = outputArray(size);
