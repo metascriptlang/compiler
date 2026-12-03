@@ -1312,13 +1312,12 @@ function rootsOf(node: Node | null, out: Symbol[]): void {
 			rootsOf(d.ternaryConsequent, out);
 			rootsOf(d.ternaryAlternate, out);
 		},
-		NodeKind.SpreadExpr => {
-			const arg = (node.data as SpreadExprData).spreadArg;
-			let t = arg.nodeType;
-			while (t != null && (t.kind == TypeKind.Ref || t.kind == TypeKind.Var) && t.typeReturn != null) t = t.typeReturn;
-			if (t == null || t.kind != TypeKind.Array || carriesPointer(t.typeReturn)) itemSources(arg, out);
+		NodeKind.ArrayLiteral => {
+			for (const e of (node.data as ArrayLiteralData).elements) {
+				if (e.kind == NodeKind.SpreadExpr) spreadRoots(e, out);
+				else if (carriesPointer(e.nodeType)) rootsOf(e, out);
+			}
 		},
-		NodeKind.ArrayLiteral => { for (const e of (node.data as ArrayLiteralData).elements) { if (carriesPointer(e.nodeType) || e.kind == NodeKind.SpreadExpr) rootsOf(e, out); } },
 		NodeKind.ObjectLiteral => { for (const e of (node.data as ObjectLiteralData).properties) { if (carriesPointer(e.nodeType) || e.kind == NodeKind.SpreadExpr) rootsOf(e, out); } },
 		NodeKind.NewExpr => {
 			if (carriesPointer(node.nodeType)) {
@@ -1339,6 +1338,13 @@ function rootsOf(node: Node | null, out: Symbol[]): void {
 		},
 		_ => { if (lentScan) valueRoots(node, out); },
 	};
+}
+
+function spreadRoots(node: Node, out: Symbol[]): void {
+	const arg = (node.data as SpreadExprData).spreadArg;
+	let t = arg.nodeType;
+	while (t != null && (t.kind == TypeKind.Ref || t.kind == TypeKind.Var) && t.typeReturn != null) t = t.typeReturn;
+	if (t == null || t.kind != TypeKind.Array || carriesPointer(t.typeReturn)) itemSources(arg, out);
 }
 
 function itemSources(iterable: Node, out: Symbol[]): void {
@@ -1369,6 +1375,7 @@ function valueRoots(node: Node, out: Symbol[]): void {
 				rootsOf(d.right, out);
 			}
 		},
+		NodeKind.SpreadExpr => spreadRoots(node, out),
 		NodeKind.MatchExpr => {
 			for (const c of (node.data as MatchExprData).matchCases) rootsOf((c.data as MatchCaseData).caseBody, out);
 		},
