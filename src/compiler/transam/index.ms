@@ -10,7 +10,7 @@
 import { Node, NodeKind, Symbol, SymbolKind, TypeKind, BuiltinKind } from "../../ast/node";
 import { readFile as readStdFile } from "std/fs";
 import { TaExternalReads, createExternalReads, noteExternalRead } from "./externalReads";
-import { installCompileTimeReadSink } from "../meta/compileTimeReads";
+import { installCompileTimeReadSink, compileTimeValueNow } from "../meta/compileTimeReads";
 import { TaAbsentProbes, createAbsentProbes, enterCheckProbes, leaveCheckProbes, knownAbsentAt, recordAbsentAt, recordDiskProbe } from "./absentProbes";
 import { ResolverConfig, createDefaultConfig, resolveImportWithConfig, Backend, backendName } from "../../module/resolver";
 import { parseAsBuildOf, getParserDefines, setParserDefines } from "../../parser/context";
@@ -110,6 +110,7 @@ export function dbBindGraph(db: TransAmDb, graph: ModuleGraph): void {
 	db.graph = graph;
 	graph.dispatchRegistry = db.dispatchRegistry;
 	for (const path of db.externalReads.paths) dbRefreshExternalRead(db, path);
+	for (const key of db.externalValues.paths) dbSetFileText(db, compileTimeValueInput(key), compileTimeValueNow(key));
 	for (const path of graph.loadOrder) {
 		const mod = findModule(graph, path);
 		if (mod != null && (mod.source != "" || mod.program != null)) dbSetFileText(db, path, mod.rawSource);
@@ -160,6 +161,7 @@ export class TransAmDb {
 	preludeCtx: CheckerContext | null;
 	absent: TaAbsentProbes;
 	externalReads: TaExternalReads;            // files a compile-time evaluation read, re-read at every bind
+	externalValues: TaExternalReads;
 	preprocessCache: HashMap<int32, string>;  // fileId → preprocessed source
 	checkInProgress: HashSet<string>;          // cycle guard for macro-dep pre-checks
 	verifying: HashSet<string>;                // modules whose recorded imports are being rechecked for early cutoff
@@ -232,6 +234,7 @@ export function createTransAmDb(cacheCapacity: int32, kept: boolean = true): Tra
 		preludeCtx: null,
 		absent: createAbsentProbes(),
 		externalReads: createExternalReads(),
+		externalValues: createExternalReads(),
 		preprocessCache: new HashMap<int32, string>(),
 		checkInProgress: new HashSet<string>(),
 		verifying: new HashSet<string>(),
@@ -671,9 +674,15 @@ function dbRefreshExternalRead(db: TransAmDb, path: string): void {
 	if (setFileAbsent(db.fileInput, path, revision)) db.revision.value = revision;
 }
 
-function dbRecordExternalRead(db: TransAmDb, path: string): void {
-	if (noteExternalRead(db.externalReads, path)) dbEnsureFileLoaded(db, path);
-	recordDependency(db.depStack, createQueryKey(TaQueryKind.FileText, getInputId(db.fileInput, path, db.revision.value)));
+function dbRecordExternalRead(db: TransAmDb, key: string, isValue: boolean): void {
+	const input = isValue ? compileTimeValueInput(key) : key;
+	if (isValue && noteExternalRead(db.externalValues, key) && getFileId(db.fileInput, input) < 0) dbSetFileText(db, input, compileTimeValueNow(key));
+	if (!isValue && noteExternalRead(db.externalReads, key)) dbEnsureFileLoaded(db, key);
+	recordDependency(db.depStack, createQueryKey(TaQueryKind.FileText, getInputId(db.fileInput, input, db.revision.value)));
+}
+
+function compileTimeValueInput(key: string): string {
+	return `<compile time ${key}>`;
 }
 
 function dbEnsureFileLoaded(db: TransAmDb, filePath: string): void {
@@ -1290,7 +1299,7 @@ function typeCheckQuery(db: TransAmDb, filePath: string): CheckerContext | null 
 		if (bound == null && db.handedToCheck != null) db.handedToCheck.add(fileId);
 		const bodyReads = new HashSet<string>();
 		const outerSink = installBodyReadSink((modulePath: string): void => { bodyReads.add(modulePath); });
-		const outerTimeReads = installCompileTimeReadSink((path: string): void => { dbRecordExternalRead(db, path); });
+		const outerTimeReads = installCompileTimeReadSink((key: string, isValue: boolean): void => { dbRecordExternalRead(db, key, isValue); });
 		const unit = bound != null ? bound : dbBindModule(db, filePath, program, imports, globals, startVersion);
 		const checkerCtx = finishModuleCheck(unit);
 		for (const message of unchecked) addError(checkerCtx, message, 1, 1);
@@ -1552,7 +1561,7 @@ export function dbLower<T>(db: TransAmDb, filePath: string, lower: (checked: Nod
 	ctx.disambTable = copyDisambTable(afterCheck);
 	const lowerReads = new HashSet<string>();
 	const outerSink = installBodyReadSink((modulePath: string): void => { lowerReads.add(modulePath); });
-	const outerTimeReads = installCompileTimeReadSink((path: string): void => { dbRecordExternalRead(db, path); });
+	const outerTimeReads = installCompileTimeReadSink((key: string, isValue: boolean): void => { dbRecordExternalRead(db, key, isValue); });
 	const outerDispatch = trackDispatchReads(db.dispatch, db.cache, db.fileInput, db.depStack);
 	let lowered: Node;
 	try {

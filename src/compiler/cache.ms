@@ -25,7 +25,7 @@ import { getCompilerName, compilerInvocation, objectCompileKey, objectCompileArg
 import { hashContent, hashBytesContent, collectFilesSorted } from "../utils/contentHash";
 import { headerQueries, type HeaderQueries } from "./headerQueries";
 import { VERSION } from "./usage";
-import { recordCompileTimeRead } from "./meta/compileTimeReads";
+import { recordCompileTimeRead, recordCompileTimeEnv, recordCompileTimeProcess } from "./meta/compileTimeReads";
 import { selectedNativeToolchain, type NativeToolchain } from "./toolchain";
 import { CC_PREPARED } from "./options";
 
@@ -495,11 +495,13 @@ function readOnlyAbsent(path: string): boolean {
 /** A variable read at compile time is an input by its value: a later build with another value is not up to date. */
 export function registerCompileTimeEnv(name: string): void {
 	_compileTimeEnvReads.add(name);
+	recordCompileTimeEnv(name);
 }
 
 /** A process run at compile time has inputs no record can name, so the build that ran it records nothing and the next build runs it again. */
 export function registerCompileTimeProcess(): void {
 	_compileTimeProcessRan = true;
+	recordCompileTimeProcess();
 }
 
 /** Every compile-time input this build registered, as lines: env name=value hash, file read content hash or absence, and a process run. */
