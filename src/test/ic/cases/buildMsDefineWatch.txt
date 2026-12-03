@@ -1,0 +1,19 @@
+The project's build.ms changes its define between two builds of one kept watch session: a cold build reads the new build.ms, so the session reads it again and falls back to a full rebuild with the new value; a rewrite with the same text keeps the session warm.
+#!FILE build.ms
+const config = { defines: { icBuildFlag: "1" } };
+export default config;
+#!FILE b.ms
+import { define } from "std/meta";
+export const folded: string = @comptime { return define("icBuildFlag"); };
+#!FILE main.ms
+import { folded } from "./b";
+console.log(`got ${folded}`);
+#!STEP expect: got 1
+#!FILE build.ms
+const config = { defines: { icBuildFlag: "2" } };
+export default config;
+#!STEP expect: got 2; rebuilt
+#!FILE build.ms
+const config = { defines: { icBuildFlag: "2" } };
+export default config;
+#!STEP expect: got 2; noop
