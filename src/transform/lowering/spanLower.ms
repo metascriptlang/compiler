@@ -347,15 +347,21 @@ function isSpanTyped(n: Node): boolean {
 	return t != null && t.kind == TypeKind.Span;
 }
 
+function isSlotRead(read: Node): boolean {
+	return read.kind == NodeKind.CallExpr && (isRuntimeProcSym(read.resolvedSym, ARRAY_FIRST_SLOT) || isRuntimeProcSym(read.resolvedSym, ARRAY_SLOT_AT) || isRuntimeProcSym(read.resolvedSym, STRING_BYTES_SLOT));
+}
+
+function slotReadThroughLocal(data: Node, definitionOf: ((local: Node) => Node | null) | null): Node {
+	if (data.kind != NodeKind.Identifier || definitionOf == null) return data;
+	const def = definitionOf(data);
+	return def != null && isSlotRead(skipConvDfa(def)) ? skipConvDfa(def) : data;
+}
+
 // The array or string path each slot read takes its storage from; false when `read` is no slot read.
 function addSlotStorage(out: Node[], read: Node, definitionOf: ((local: Node) => Node | null) | null, depth: int32): boolean {
-	if (read.kind != NodeKind.CallExpr) return false;
-	const args = (read.data as CallExprData).arguments;
-	if (isRuntimeProcSym(read.resolvedSym, ARRAY_FIRST_SLOT) || isRuntimeProcSym(read.resolvedSym, ARRAY_SLOT_AT) || isRuntimeProcSym(read.resolvedSym, STRING_BYTES_SLOT)) {
-		addStorage(out, args[0], definitionOf, depth);
-		return true;
-	}
-	return false;
+	if (!isSlotRead(read)) return false;
+	addStorage(out, (read.data as CallExprData).arguments[0], definitionOf, depth);
+	return true;
 }
 
 // The counted arrays and strings, as paths inside `span`, that the span or view expression `span` reads;
@@ -392,7 +398,7 @@ function collectSpanSources(span: Node, definitionOf: ((local: Node) => Node | n
 		}
 		const at = ol.keys.indexOf(SPAN_DATA);
 		if (at < 0) return;
-		const data = skipConvDfa(ol.properties[at]);
+		const data = slotReadThroughLocal(skipConvDfa(ol.properties[at]), definitionOf);
 		if (addSlotStorage(out, data, definitionOf, depth)) return;
 		if (data.kind == NodeKind.BinaryExpr && (data.data as BinaryExprData).operator == "+") {
 			const from = skipConvDfa((data.data as BinaryExprData).left);
@@ -427,7 +433,11 @@ export function respanOver(span: Node, definitionOf: (local: Node) => Node | nul
 function inlineSpanLocals(view: Node, definitionOf: (local: Node) => Node | null, depth: int32): Node {
 	if (depth > SPAN_CHAIN_LIMIT) throw new Error("internal: the span at " + view.location.line + ":" + view.location.column + " is cut from spans nested more than " + SPAN_CHAIN_LIMIT + " deep");
 	return replaceInExpr(view, (n: Node): Node => {
-		if (n.kind != NodeKind.Identifier || !(isSpanTyped(n) || isBorrowTyped(n) || isViewStruct(n))) return n;
+		if (n.kind != NodeKind.Identifier) return n;
+		if (!(isSpanTyped(n) || isBorrowTyped(n) || isViewStruct(n))) {
+			const read = slotReadThroughLocal(n, definitionOf);
+			return read === n ? n : cloneNodeKeepSem(read);
+		}
 		const def = definitionOf(n);
 		return def == null ? n : inlineSpanLocals(cloneNodeKeepSem(def), definitionOf, depth + 1);
 	});
@@ -792,6 +802,24 @@ test "a slice of a span local names what the local was cut from" { assert source
 test "a struct literal holding a view names what the view reads" { assert sourcesOfLastView("useHeld({ s: xs, n: 1 });") == "xs"; }
 
 test "a struct literal holding a slice names the sliced path" { assert sourcesOfLastView("useHeld({ s: o.b.items[1..3], n: 1 });") == "o.b.items"; }
+
+test "a slice whose slot read a hoisted call left in a local names the array through that local" {
+	const ctx = makeCtx();
+	const loc = makeLoc(1, 1);
+	const elem = createPrimitive(TypeKind.Int32);
+	const xs = makeIdentResolved(freshTempSym(ctx, "xs", createArray(elem)), loc);
+	const read = arraySlotAt(xs, makeNumber(1, loc), loc);
+	const slot = makeIdentResolved(freshTempSym(ctx, "ord", createPtr(elem)), loc);
+	const view = spanLiteral(slot, makeNumber(2, loc), createSpan(elem), loc);
+	const definitionOf = (local: Node): Node | null => local.resolvedSym === slot.resolvedSym ? read : null;
+	assert spanSources(view, null).length == 0;
+	const found = spanSources(view, definitionOf);
+	assert found.length == 1 && found[0] === xs;
+	const copy = makeIdentResolved(freshTempSym(ctx, "copy", createArray(elem)), loc);
+	const rebuilt = respanOver(view, definitionOf, (source: Node): Node => copy);
+	const over = spanSources(rebuilt, null);
+	assert over.length == 1 && over[0] === copy;
+}
 
 test "a slice of a span parameter names nothing" { assert sourcesOfLastView("use(sp[0..1]);") == ""; }
 
