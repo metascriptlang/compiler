@@ -1,4 +1,5 @@
 // @stdout: 627
+// @stdout: 11 7
 // @stdout: 32 7
 // @stdout: 14
 // @stdout: 10
@@ -60,7 +61,25 @@ function exits(k: int64): int64 {
 	return t.name.length * 10 + t.n;
 }
 
+function scoped(): int64 {
+	let s: int64 = 0;
+	for (let i: int64 = 0; i < 5; i = i + 1) {
+		const t: Tag = { name: "s" + i, n: i };
+		if (i == 1) continue;
+		if (i == 4) break;
+		s = s + t.name.length + t.n;
+	}
+	return s;
+}
+
+function captured(): int64 {
+	const t: Tag = { name: "c" + names[0], n: 4 };
+	const f = (): int64 => t.name.length + t.n;
+	return f();
+}
+
 console.log(localLoop());
+console.log(scoped(), captured());
 console.log(exits(1), exits(5));
 console.log(viaCall());
 const r = returned();
