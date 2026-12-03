@@ -19,13 +19,17 @@ export function cloneTargetIfPure(node: Node): Node | null {
 	return cloneReread(node, true);
 }
 
-function cloneReread(node: Node, throughCasts: boolean): Node | null {
+export function cloneSpanPath(node: Node): Node | null {
+	return cloneReread(node, false, true);
+}
+
+function cloneReread(node: Node, throughCasts: boolean, throughNonNull: boolean = false): Node | null {
 	if (node.kind == NodeKind.Identifier) {
 		return cloneIdent(node, node.location);
 	}
 	if (node.kind == NodeKind.MemberExpr) {
 		const d = node.data as MemberExprData;
-		const obj = cloneReread(d.object, throughCasts);
+		const obj = cloneReread(d.object, throughCasts, throughNonNull);
 		if (obj == null) return null;
 		const c = makeMember(obj, d.property, node.location);
 		c.nodeType = node.nodeType;
@@ -34,9 +38,9 @@ function cloneReread(node: Node, throughCasts: boolean): Node | null {
 	}
 	if (node.kind == NodeKind.ArrayAccess) {
 		const d = node.data as ArrayAccessData;
-		const arr = cloneReread(d.array, throughCasts);
+		const arr = cloneReread(d.array, throughCasts, throughNonNull);
 		if (arr == null) return null;
-		const idx = cloneReread(d.index, throughCasts);
+		const idx = cloneReread(d.index, throughCasts, throughNonNull);
 		if (idx == null) return null;
 		const c = makeArrayAccess(arr, idx, node.location);
 		c.nodeType = node.nodeType;
@@ -63,15 +67,15 @@ function cloneReread(node: Node, throughCasts: boolean): Node | null {
 	// same pair transparently when it hoists assignment-target effects.
 	if (node.kind == NodeKind.HiddenDeref || node.kind == NodeKind.HiddenAddr) {
 		const d = node.data as HiddenDerefData;
-		const inner = cloneReread(d.expr, throughCasts);
+		const inner = cloneReread(d.expr, throughCasts, throughNonNull);
 		if (inner == null) return null;
 		const c = node.kind == NodeKind.HiddenDeref ? makeHiddenDeref(inner, node.location) : makeHiddenAddr(inner, node.location);
 		c.nodeType = node.nodeType;
 		return c;
 	}
-	if (throughCasts && node.kind == NodeKind.TypeAssertion) {
+	if ((throughCasts || (throughNonNull && (node.data as TypeAssertionData).asType == "!")) && node.kind == NodeKind.TypeAssertion) {
 		const d = node.data as TypeAssertionData;
-		const inner = cloneReread(d.asExpr, throughCasts);
+		const inner = cloneReread(d.asExpr, throughCasts, throughNonNull);
 		if (inner == null) return null;
 		const c = createNodeAt(NodeKind.TypeAssertion, { asExpr: inner, asType: d.asType } as TypeAssertionData, node.location);
 		c.nodeType = node.nodeType;
@@ -80,7 +84,7 @@ function cloneReread(node: Node, throughCasts: boolean): Node | null {
 	}
 	if (throughCasts && isVariantRead(node)) {
 		const d = node.data as HiddenStdConvData;
-		const inner = cloneReread(d.convExpr, throughCasts);
+		const inner = cloneReread(d.convExpr, throughCasts, throughNonNull);
 		if (inner == null) return null;
 		const c = createNodeAt(NodeKind.HiddenSubConv, { convExpr: inner, convType: d.convType } as NodeData, node.location);
 		c.nodeType = node.nodeType;
@@ -92,7 +96,7 @@ function cloneReread(node: Node, throughCasts: boolean): Node | null {
 		const d = node.data as CallExprData;
 		const args: Node[] = [];
 		for (const a of d.arguments) {
-			const c = cloneReread(a, throughCasts);
+			const c = cloneReread(a, throughCasts, throughNonNull);
 			if (c == null) return null;
 			args.push(c);
 		}
