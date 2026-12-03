@@ -159,6 +159,7 @@ import "./spawnHandleEscape";
 import "./spawnPairLend";
 import "./spawnContainerLend";
 import "./spanElementReplace";
+import "./viewOfValueStruct";
 import "./constructorOrigin";
 import "./constructorSignatureLowering";
 import "./instanceSymbolIdentity";
