@@ -158,6 +158,7 @@ import "./paralockLicences";
 import "./spawnHandleEscape";
 import "./spawnPairLend";
 import "./spawnContainerLend";
+import "./spanElementReplace";
 import "./constructorOrigin";
 import "./constructorSignatureLowering";
 import "./instanceSymbolIdentity";
