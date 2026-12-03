@@ -1,6 +1,6 @@
 // Runtime renames for the Raiser — `setTimeout`, `setInterval`, their clears, the async
-// driver `msAsyncStart` and the actor verbs (stop, link, unlink, trapExits, monitor, demonitor)
-// are externs the VM has no host function for: a host function cannot
+// driver `msAsyncStart`, the actor verbs (stop, link, unlink, trapExits, monitor, demonitor)
+// and the name registry are externs the VM has no host function for: a host function cannot
 // call a closure back. The calls are rewritten to the portable runtime in std/core/promise,
 // which waits on a VM timer or runs the stepper from the event loop. Runs after the async
 // bridge, which emits `msAsyncStart`.
@@ -23,18 +23,33 @@ function runtimeNameOf(native: string): string {
 		"msActorTrapExits" => "msRaiserActorTrapExits",
 		"msActorMonitorPid" => "msActorMonitor",
 		"msActorDemonitorPid" => "msActorDemonitor",
+		"msActorRegisterName" => "msActorRegisterName",
+		"msActorWhereis" => "msActorWhereis",
+		"msActorUnregisterName" => "msActorUnregisterName",
 		_ => "",
 	};
 }
 
+function isNameRef(n: Node): boolean {
+	return (n.kind == NodeKind.Identifier || n.kind == NodeKind.MemberExpr) && n.resolvedSym != null;
+}
+
 export function lowerRuntimeNames(program: Node, ctx: TransformContext): Node {
-	return walkNode(program, (n: Node): Node => {
+	const afterCalls = walkNode(program, (n: Node): Node => {
 		if (n.kind != NodeKind.CallExpr) return n;
 		const d = n.data as CallExprData;
-		if (d.callee.kind != NodeKind.Identifier || d.callee.resolvedSym == null) return n;
-		const runtime = runtimeNameOf(d.callee.resolvedSym.nativeName);
+		if (!isNameRef(d.callee)) return n;
+		const runtime = runtimeNameOf(d.callee.resolvedSym!.nativeName);
 		if (runtime == "") return n;
 		d.callee = runtimeRef(runtime, d.callee.location);
 		return n;
+	});
+	return walkNode(afterCalls, (n: Node): Node => {
+		if (!isNameRef(n)) return n;
+		const runtime = runtimeNameOf(n.resolvedSym!.nativeName);
+		if (runtime == "") return n;
+		const ref = runtimeRef(runtime, n.location);
+		ref.nodeType = n.nodeType;
+		return ref;
 	});
 }

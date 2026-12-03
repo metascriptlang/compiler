@@ -20,23 +20,9 @@ export extern function monitor(watcherPid: int64, targetPid: int64): int64 from 
 export extern function demonitor(targetPid: int64, monitorRef: int64): void from "msActorDemonitorPid";
 export function setIdleTimeout(pid: int64, ms: number): void {}
 
-const names: Map<string, int64> = new Map<string, int64>();
-
-export function registerName(pid: int64, name: string): boolean {
-	if (names.has(name)) return false;
-	names.set(name, pid);
-	return true;
-}
-
-export function whereis(name: string): int64 {
-	const pid = names.get(name);
-	if (pid == null) return 0;
-	return pid;
-}
-
-export function unregister(name: string): void {
-	names.delete(name);
-}
+export extern function registerName(pid: int64, name: string): boolean from "msActorRegisterName";
+export extern function whereis(name: string): int64 from "msActorWhereis";
+export extern function unregister(name: string): void from "msActorUnregisterName";
 
 export function clockMs(): number {
 	return performance.now();

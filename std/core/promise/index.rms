@@ -262,7 +262,9 @@ export function msActorOnTerminate(pid: int64, hook: (reason: ExitReason) => voi
 @compilerFunc
 export function msActorOnExit(pid: int64, hook: (from: int64, reason: ExitReason) => void): void {
 	const cell = actorCells().get(pid);
-	if (cell != null) cell.exitHook = hook;
+	if (cell == null) return;
+	cell.exitHook = hook;
+	cell.trap = true;
 }
 
 @compilerFunc
@@ -300,6 +302,45 @@ export function msActorUnlink(a: int64, b: int64): void {
 	if (x != null) actorDropLink(x, b);
 	const y = actorCells().get(b);
 	if (y != null) actorDropLink(y, a);
+}
+
+let actorNamesTable: Map<string, int64> | null = null;
+
+function actorNames(): Map<string, int64> {
+	const table = actorNamesTable;
+	if (table != null) return table;
+	const fresh = new Map<string, int64>();
+	actorNamesTable = fresh;
+	return fresh;
+}
+
+@compilerFunc
+export function msActorRegisterName(pid: int64, name: string): boolean {
+	if (name.length == 0 || !actorCells().has(pid) || actorNames().has(name)) return false;
+	let named = false;
+	actorNames().forEach((owner: int64, key: string): void => { if (owner == pid) named = true; });
+	if (named) return false;
+	actorNames().set(name, pid);
+	return true;
+}
+
+@compilerFunc
+export function msActorWhereis(name: string): int64 {
+	const pid = actorNames().get(name);
+	return pid == null ? 0 : pid;
+}
+
+@compilerFunc
+export function msActorUnregisterName(name: string): void {
+	actorNames().delete(name);
+}
+
+function actorDropNames(pid: int64): void {
+	const table = actorNamesTable;
+	if (table == null) return;
+	const dead: string[] = [];
+	table.forEach((owner: int64, key: string): void => { if (owner == pid) dead.push(key); });
+	for (const key of dead) table.delete(key);
 }
 
 @compilerFunc
@@ -517,6 +558,7 @@ export function msActorStop(pid: int64, reason: ExitReason): void {
 	if (cell == null || !cell.live) return;
 	cell.live = false;
 	actorCells().delete(pid);
+	actorDropNames(pid);
 	const ownedTimers = cell.timerIds;
 	cell.timerIds = [];
 	for (const id of ownedTimers) {
