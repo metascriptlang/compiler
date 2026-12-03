@@ -448,6 +448,7 @@ function sharedKeys(t: Type | null, viaRef: boolean, depth: int32, out: HandleKe
 				for (const c of t.typeChildren) { sharedKeys(c, viaRef, depth + 1, out); }
 			}
 		},
+		TypeKind.Span => sharedKeys(t.typeReturn, true, depth + 1, out),
 		TypeKind.SizedArray | TypeKind.Alias | TypeKind.Distinct | TypeKind.Sink | TypeKind.Lent => sharedKeys(t.typeReturn, viaRef, depth + 1, out),
 		TypeKind.GenericParam | TypeKind.Unknown | TypeKind.TypeReference | TypeKind.Pending => addKey(out, anyKey()),
 		_ => {},
@@ -487,6 +488,7 @@ function handlePaths(t: Type | null, keys: HandleKey[], viaRef: boolean, depth: 
 				}
 			}
 		},
+		TypeKind.Span => handlePaths(t.typeReturn, keys, true, depth + 1, prefix + "[]", out),
 		TypeKind.SizedArray => handlePaths(t.typeReturn, keys, viaRef, depth + 1, prefix + "[]", out),
 		TypeKind.Tuple => {
 			for (const c of t.typeChildren) { handlePaths(c, keys, viaRef, depth + 1, prefix + "[]", out); }
