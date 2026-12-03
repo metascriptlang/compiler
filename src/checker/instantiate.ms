@@ -839,15 +839,15 @@ function genericDeclType(instance: Type): Type {
 	return decl != null && decl.symbolType != null ? decl.symbolType : instance;
 }
 
-function injectFieldTypeSyms(struct: Type, ctx: CheckerContext, callerCtx: CheckerContext, injected: Symbol[]): void {
+function injectFieldTypeSyms(struct: Type, ctx: CheckerContext, callerCtx: CheckerContext, injected: Symbol[], walking: Cursor<Type>[]): void {
 	if (struct.typeChildren == null) return;
-	for (const field of struct.typeChildren) injectConcreteTypeSyms(field, ctx, callerCtx, injected);
+	for (const field of struct.typeChildren) injectConcreteTypeSyms(field, ctx, callerCtx, injected, walking);
 }
 
 // Inject concrete type symbols into scope so resolveAnnotation finds them during re-check.
 // For Array<Ref<Item>>, extracts "Item" and adds Ref<Struct("Item")> to scope.
 // Reference parity (instantiateGenericParamList): concrete types added to scope.
-function injectConcreteTypeSyms(t: Type | null, ctx: CheckerContext, callerCtx: CheckerContext, injected: Symbol[]): void {
+function injectConcreteTypeSyms(t: Type | null, ctx: CheckerContext, callerCtx: CheckerContext, injected: Symbol[], walking: Cursor<Type>[] = []): void {
 	if (t == null) return;
 	const tr = t.typeReturn;
 	// Hand-rolled dispatch: match `when` guards don't propagate narrowing into
@@ -857,18 +857,18 @@ function injectConcreteTypeSyms(t: Type | null, ctx: CheckerContext, callerCtx: 
 	// flow-based narrowing exactly.
 	if (t.kind == TypeKind.Ref && tr != null) {
 		if (tr.kind == TypeKind.Struct && tr.typeName != "") {
-			if (tryInjectTypeSym(tr.typeName, t, ctx, callerCtx, injected)) injectFieldTypeSyms(tr, ctx, callerCtx, injected);
+			if (tryInjectTypeSym(tr.typeName, t, ctx, callerCtx, injected)) injectFieldTypeSyms(tr, ctx, callerCtx, injected, walking);
 			return;
 		}
-		injectConcreteTypeSyms(tr, ctx, callerCtx, injected);
+		injectConcreteTypeSyms(tr, ctx, callerCtx, injected, walking);
 		return;
 	}
 	if (t.kind == TypeKind.Array && tr != null) {
-		injectConcreteTypeSyms(tr, ctx, callerCtx, injected);
+		injectConcreteTypeSyms(tr, ctx, callerCtx, injected, walking);
 		return;
 	}
 	if (t.kind == TypeKind.Set && tr != null) {
-		injectConcreteTypeSyms(tr, ctx, callerCtx, injected);
+		injectConcreteTypeSyms(tr, ctx, callerCtx, injected, walking);
 		return;
 	}
 	// Named user types — Struct (interface/class), Enum, Distinct (type alias).
@@ -880,11 +880,18 @@ function injectConcreteTypeSyms(t: Type | null, ctx: CheckerContext, callerCtx: 
 	// `out` declared as untyped msRefArray, breaking the assignment site at
 	// C compile time.
 	if (t.kind == TypeKind.Struct) {
-		if (t.typeName == "" || tryInjectTypeSym(t.typeName, t, ctx, callerCtx, injected)) injectFieldTypeSyms(t, ctx, callerCtx, injected);
+		if (t.typeName == "") {
+			if (walking.includes(t)) return;
+			walking.push(t);
+			injectFieldTypeSyms(t, ctx, callerCtx, injected, walking);
+			walking.pop();
+			return;
+		}
+		if (tryInjectTypeSym(t.typeName, t, ctx, callerCtx, injected)) injectFieldTypeSyms(t, ctx, callerCtx, injected, walking);
 		return;
 	}
 	if (t.kind == TypeKind.EnumLiteral && tr != null) {
-		injectConcreteTypeSyms(tr, ctx, callerCtx, injected);
+		injectConcreteTypeSyms(tr, ctx, callerCtx, injected, walking);
 		return;
 	}
 	if ((t.kind == TypeKind.Enum || t.kind == TypeKind.Distinct) && t.typeName != "") {
@@ -894,32 +901,32 @@ function injectConcreteTypeSyms(t: Type | null, ctx: CheckerContext, callerCtx: 
 	if (t.kind == TypeKind.GenericInstance) {
 		if (t.typeName != "") tryInjectTypeSym(t.typeName, genericDeclType(t), ctx, callerCtx, injected);
 		if (t.typeChildren != null) {
-			for (const arg of t.typeChildren) injectConcreteTypeSyms(arg, ctx, callerCtx, injected);
+			for (const arg of t.typeChildren) injectConcreteTypeSyms(arg, ctx, callerCtx, injected, walking);
 		}
 		return;
 	}
 	if (t.kind == TypeKind.Union) {
 		if (t.typeName != "" && !tryInjectTypeSym(t.typeName, t, ctx, callerCtx, injected)) return;
-		injectConcreteTypeSyms(t.typeExtra, ctx, callerCtx, injected);
+		injectConcreteTypeSyms(t.typeExtra, ctx, callerCtx, injected, walking);
 		if (t.typeChildren != null) {
 			for (const child of t.typeChildren) {
-				injectConcreteTypeSyms(child, ctx, callerCtx, injected);
+				injectConcreteTypeSyms(child, ctx, callerCtx, injected, walking);
 			}
 		}
 		return;
 	}
 	if (t.kind == TypeKind.Function) {
-		injectConcreteTypeSyms(t.typeReturn, ctx, callerCtx, injected);
+		injectConcreteTypeSyms(t.typeReturn, ctx, callerCtx, injected, walking);
 		if (t.typeChildren != null) {
 			for (const param of t.typeChildren) {
-				injectConcreteTypeSyms(param, ctx, callerCtx, injected);
+				injectConcreteTypeSyms(param, ctx, callerCtx, injected, walking);
 			}
 		}
 		return;
 	}
 	if (t.kind == TypeKind.GenericInstance && t.typeChildren != null) {
 		for (const child of t.typeChildren) {
-			injectConcreteTypeSyms(child, ctx, callerCtx, injected);
+			injectConcreteTypeSyms(child, ctx, callerCtx, injected, walking);
 		}
 	}
 }
