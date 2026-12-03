@@ -523,8 +523,20 @@ function scanInstance(owner: Symbol, t: Type): boolean {
 	return true;
 }
 
+let _instanceHooksHeld: boolean = false;
+
+export function withoutInstanceHooks(collect: () => void): void {
+	const outer = _instanceHooksHeld;
+	_instanceHooksHeld = true;
+	try {
+		collect();
+	} finally {
+		_instanceHooksHeld = outer;
+	}
+}
+
 function instantiateHooksInType(t: Type | null, ctx: CheckerContext, loc: SourceLocation, depth: int32): void {
-	if (t == null || depth > 8) return;
+	if (_instanceHooksHeld || t == null || depth > 8) return;
 	const k = t.kind;
 	if (k == TypeKind.Union || k == TypeKind.Tuple) {
 		for (const c of t.typeChildren) instantiateHooksInType(c, ctx, loc, depth + 1);

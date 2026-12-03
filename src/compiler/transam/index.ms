@@ -55,7 +55,7 @@ import {
 import { parseSource, parseSourceLenient } from "../../parser/statements/validation";
 import { preludeContextFor, bindModuleForCheck, finishModuleCheck, BoundModule, sharedPreludeOwns, buildGlobalImportsLayer, bindModulePassesFrom, openModuleScope } from "../../checker/checkPass";
 import { resetCapturedAssignments, capturedAssignmentCount } from "../../checker/flow";
-import { registerModuleProgram, registerModuleCtx, lookupModuleProgram, lookupModuleCtx, resetInstantiationState } from "../../checker/instantiate";
+import { registerModuleProgram, registerModuleCtx, lookupModuleProgram, lookupModuleCtx, resetInstantiationState, withoutInstanceHooks } from "../../checker/instantiate";
 import { registerBoundModuleFn, callDecoratorDefers } from "../../checker/checkerCallbacks";
 import { transformProgram } from "../../transform/index";
 import { lowerIterInline, offerIterBodies } from "../../transform/lowering/iterInline";
@@ -798,7 +798,7 @@ function registerImportExports(db: TransAmDb, fileId: int32, visited: HashSet<st
 		collectTopLevel(tmpCtx, collected);
 		db.cache.collected += 1;
 		if (db.preludeCtx != null && db.preludeCtx.preludeModuleScopes.has(depPath)) withoutSubclassNotes((): void => resolveDeclarations(tmpCtx, collected));
-		else resolveDeclarations(tmpCtx, collected);
+		else withoutInstanceHooks((): void => resolveDeclarations(tmpCtx, collected));
 		if (!isCancelled(db.cancelCtx, startVersion)) verifyAdoption(adoption);
 		db.trees.set(exportNodeKey(depId), collected);
 
@@ -956,7 +956,7 @@ export function dbEnsureModuleExports(db: TransAmDb, filePath: string): void {
 	tmpCtx.adoptStmt = (stmt: Node): void => adoptStmt(adoption, stmt);
 	collectTopLevel(tmpCtx, collected);
 	db.cache.collected += 1;
-	resolveDeclarations(tmpCtx, collected);
+	withoutInstanceHooks((): void => resolveDeclarations(tmpCtx, collected));
 	verifyAdoption(adoption);
 	db.trees.set(exportNodeKey(fileId), collected);
 	const exports = collectExports(tmpCtx, filePath);
