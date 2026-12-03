@@ -52,9 +52,6 @@ function packedEligibleAt(t: Type | null, depth: int32): boolean {
 	return size >= 0 && size <= PACKED_MAX_BYTES && alignOfType(target, t) > 0;
 }
 
-// A value struct whose stored fields are packed scalars or strings, with at least one string: the counted layout a
-// frame block holds for a local whose every use is already converted (codegen/raiser/countedLocals.ms). Every other
-// shape keeps its cell.
 export function raiserCountedBlockEligible(t: Type | null): boolean {
 	if (t == null) return false;
 	let body = t;
