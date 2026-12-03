@@ -600,22 +600,22 @@ when (arm64 || amd64 || x86_64) {
 		}
 		wipeSecrets(sp);
 	}
+}
 
-	@inline function readPtr(s: Readonly<Span<uint8>>, at: int64): Readonly<Ptr<uint8>> {
-		return ((s as Readonly<Ptr<void>>) as Readonly<Ptr<uint8>>) + at;
-	}
+@inline export function readPtr(s: Readonly<Span<uint8>>, at: int64): Readonly<Ptr<uint8>> {
+	return ((s as Readonly<Ptr<void>>) as Readonly<Ptr<uint8>>) + at;
+}
 
-	@inline function writePtr(s: Span<uint8>, at: int64): Ptr<uint8> {
-		return ((s as Ptr<void>) as Ptr<uint8>) + at;
-	}
+@inline export function writePtr(s: Span<uint8>, at: int64): Ptr<uint8> {
+	return ((s as Ptr<void>) as Ptr<uint8>) + at;
+}
 
-	@inline function roundKeyBytes(keys: Readonly<Span<uint64>>, nr: int32): Readonly<Ptr<uint8>> {
-		return (((keys as Readonly<Ptr<void>>) as Readonly<Ptr<uint64>>) + (keys.length - 1 - 2 * (nr + 1))) as Readonly<Ptr<uint8>>;
-	}
+@inline export function roundKeyBytes(keys: Readonly<Span<uint64>>, nr: int32): Readonly<Ptr<uint8>> {
+	return (((keys as Readonly<Ptr<void>>) as Readonly<Ptr<uint64>>) + (keys.length - 1 - 2 * (nr + 1))) as Readonly<Ptr<uint8>>;
+}
 
-	@inline function roundCount(keys: Readonly<Span<uint64>>): int32 {
-		return keys[keys.length - 1] as int32;
-	}
+@inline export function roundCount(keys: Readonly<Span<uint64>>): int32 {
+	return keys[keys.length - 1] as int32;
 }
 
 const aesFeature = 4;
