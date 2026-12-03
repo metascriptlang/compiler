@@ -402,7 +402,7 @@ use.
 | Linked image `build/o/<digest>/image` | the directory is named by the digest of the stored image; restore hashes the image first | linked again; the damaged directory is removed so the next link publishes a good one | `c/storeSeal.ms` (Linux) |
 | Header modules and import records `headers/<stamp>/<key>.hi` | `publishRows` | a header module is translated again; an import record is a `corrupt` miss on the `graphLoad:` line; both are rewritten | `c/storeSeal.ms`, `compiler/cache.ms` "header cache: an output changed …" |
 | Prelude pack `prelude/MSPK15/<key>.pk` | `publishRows`, checked after the stamp line matches | `preludePack: hit=0`, checked from source and written again | `c/storeSeal.ms`, `checker/preludePack.ms` "a pack whose rows changed …" |
-| Build-graph step outputs `build/o/<digest>/` | none yet: the directory is named by the tree hash of its output, but a hit does not hash it again | a hit | none |
+| Build-graph step outputs `build/o/<digest>/` | the directory is named by the tree hash of its files (`treeHash`); a hit hashes the tree again (`storedStep`) and compares it with the name, so a flipped byte, a truncation, a missing file and an extra file all differ | counted miss `stepStore: <step>: stored output does not match its digest, running again (damaged=N)`; the directory is removed and the step runs and publishes over it | `c/stepSeal.ms` (flip, truncate, delete, add) |
 | Local object cache `.o` + `.cfp`/`.fp` | size and mtime, else the content digest (`objectHolds`) | counted miss `object content changed since it was compiled` | `c/objectIntegrity.ms` |
 
 The reference model differs by store. A mainstream build cache recomputes SHA-256 of a cached
@@ -426,6 +426,13 @@ medians (`--time` fields):
 | hello, `graphLoad: preludeMods=` (154 import records) | 6.8 ms | 8.8 ms |
 | hello, fresh local cache restoring every object, phase C | 104 ms | 95 ms (noise) |
 | hello, linked image restored | 2339 ms | 2326 ms (noise) |
+
+Step outputs follow the same side of the reference model as the others: Go rehashes a blob on
+read, Zig trusts its `o/<digest>` outputs, and this goes further on purpose. Cost on a hit, rtx
+Linux 2026-12-03, a project whose one executable step stores a 1.9 MB `main`, base `msc` against the
+candidate, one job, 6 interleaved warm hits of `msc build`: whole command 605-642 ms without, 617-696
+ms with (about +10 to +20 ms, inside the spread). Not verified: a large output tree, a Windows host,
+and why the first base hit after the cold build took 13 ms while later ones took about 600 ms.
 
 The pack's cost is the SHA-256 of its payload (8.2 MB on this Mac) in `std/crypto/sha256`, which reads one byte at a
 time; the std unit, segments and units pay the same digest.
