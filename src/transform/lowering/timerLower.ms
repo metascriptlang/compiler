@@ -1,5 +1,5 @@
 // Runtime renames for the Raiser — `setTimeout`, `setInterval`, their clears, the async
-// driver `msAsyncStart`, the actor verbs (stop, link, unlink, trapExits, monitor, demonitor)
+// driver `msAsyncStart`, the actor verbs (stop, link, unlink, trapExits, monitor, demonitor, setIdleTimeout)
 // and the name registry are externs the VM has no host function for: a host function cannot
 // call a closure back. The calls are rewritten to the portable runtime in std/core/promise,
 // which waits on a VM timer or runs the stepper from the event loop. Runs after the async
@@ -23,6 +23,7 @@ function runtimeNameOf(native: string): string {
 		"msActorTrapExits" => "msRaiserActorTrapExits",
 		"msActorMonitorPid" => "msActorMonitor",
 		"msActorDemonitorPid" => "msActorDemonitor",
+		"msActorSetIdleTimeout" => "msRaiserActorSetIdleTimeout",
 		"msActorRegisterName" => "msActorRegisterName",
 		"msActorWhereis" => "msActorWhereis",
 		"msActorUnregisterName" => "msActorUnregisterName",

@@ -21,7 +21,7 @@ import {
 	Symbol, SymbolKind, Type, TypeKind,
 } from "../../ast/node";
 import { TransformContext, newLoweredSym, freshOwnedSym, mintSym } from "../context";
-import { makeCall, makeBlock, makeExprStmt, makeReturn, makeMember, makeIdentResolved, makeTypedIdentResolved, makeLocalDecl, makeIf, runtimeRef, syntheticToken } from "../util";
+import { makeCall, makeBlock, makeTryFinally, makeExprStmt, makeReturn, makeMember, makeIdentResolved, makeTypedIdentResolved, makeLocalDecl, makeIf, runtimeRef, syntheticToken } from "../util";
 import { createFunction, createClosureType, createPromise, voidType, booleanType, getSysType, isAwaitable, awaitedType } from "../../checker/types";
 import { routineFlagSet, RoutineFlag, setFlag, SymbolFlag } from "../../checker/symbol";
 import { bodyAwaits } from "../../ast/visitor";
@@ -311,10 +311,29 @@ function registerHook(classNode: Node, ctx: TransformContext, hookName: string, 
 	body.statements = merged;
 }
 
+function scopeConstructor(classNode: Node): void {
+	const cd = classNode.data as ClassDeclData;
+	const ctor = memberNamed(cd, NodeKind.ConstructorDecl, "");
+	if (ctor == null || ctor.paramSyms == null || ctor.paramSyms.length == 0) return;
+	const body = (ctor.data as ConstructorDeclData).ctorBody.data as BlockStmtData;
+	if (body.statements.length == 0 || !isPidInit(body.statements[0])) {
+		throw new Error(`internal: the constructor of actor '${cd.className}' does not start with its pid`);
+	}
+	const loc = ctor.location;
+	const thisSym = ctor.paramSyms[0];
+	const enter = makeExprStmt(typedCall("msRaiserActorCtorEnter", [pidOf(thisSym, loc)], voidType(), loc), loc);
+	const leave = makeExprStmt(typedCall("msRaiserActorCtorLeave", [pidOf(thisSym, loc)], voidType(), loc), loc);
+	const inside = [enter];
+	for (let i = 1; i < body.statements.length; i += 1) inside.push(body.statements[i]);
+	body.statements = [body.statements[0], makeTryFinally(makeBlock(inside, loc), makeBlock([leave], loc), loc)];
+}
+
 function registerHooks(classNode: Node, ctx: TransformContext): void {
+	scopeConstructor(classNode);
 	registerHook(classNode, ctx, "onTerminate", "msActorOnTerminate");
 	registerHook(classNode, ctx, "onExit", "msActorOnExit");
 	registerHook(classNode, ctx, "onDown", "msActorOnDown");
+	registerHook(classNode, ctx, "onIdle", "msActorOnIdle");
 }
 
 export function registerActorTerminators(program: Node, ctx: TransformContext): Node {
