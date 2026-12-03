@@ -1,8 +1,8 @@
 // @skip-js: the JS backend has no blocking wait, so an await in a function that is not async is refused there
 // @stdout: nap 12 doze 3
 // note: a plain function an actor method calls blocks on a sleep the visit armed. The sleep settles as the
-// actor's job, which cannot run while the visit waits, so the thread that fires the timer marks the future
-// finished and the wait ends on that mark (ULTRALOCK A4, S2).
+// actor's job, and the thread that fires the timer marks the future finished, so the wait ends on that mark
+// (ULTRALOCK A4, S2).
 
 function pause(ms: int32): int32 {
 	await sleepAsync(ms);
