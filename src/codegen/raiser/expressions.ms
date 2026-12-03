@@ -40,7 +40,7 @@ import {
 	callRaiserOnDemand, queueRaiserCompileError, resolveRoutine, resolveConstructor, resolveClassInit, constructorKey, setRaiserCallSite, inStdDemand, stdRoutineRefusal, refusalAt,
 	callRaiserStmtCompiler, enterSite, emitTrap, emitTrapNil, emitClosurePair, RAISER_KIND_CLOSURE, RAISER_KIND_PLAIN_OBJECT, CLOSURE_PAIR, CLOSURE_PAIR_KINDS, slotInst, resolveGlobal, raiserClassKey, raiserClassId, classSymOfType, landResult, declaredSymbol, emitAbxPlaceholder, patchAbxTo,
 } from "./context";
-import { RaiserFramePlace, allocPackedValue, packedFramePlace, packedField, packedIndex, emitPackedCopy, emitPackedLoad, emitPackedStore, emitLegacyToPacked, emitTypedCellToPacked, emitPackedToLegacy, bodyOf, literalValue } from "./packedValues";
+import { RaiserFramePlace, allocPackedValue, packedFramePlace, packedField, packedIndex, emitPackedCopy, emitPackedLoad, emitPackedStore, emitLegacyToPacked, emitTypedCellToPacked, emitPackedToLegacy, bodyOf, literalValue, cellMaybeFieldOf, emitCellMaybeLoad, emitCellMaybeStore } from "./packedValues";
 import { nullAccessHead } from "../../transform/maybeCarrier";
 import { projectedPlace } from "../../transform/place";
 import { readsMemberInPlace } from "../../analyzer/inject";
@@ -688,7 +688,7 @@ function packedReadOwner(s: RaiserCompState, object: Node, property: string): Ra
 	if (body == null || !(body.kind == TypeKind.Struct && body.typeNames.includes(property) || property == "length" && (body.kind == TypeKind.SizedArray || body.kind == TypeKind.Tuple))) return null;
 	const viewed = viewedRecord(object, property);
 	if (viewed != null) return packedReadOwner(s, viewed, property);
-	return packedPlaceOf(s, object);
+	return packedPlaceOf(s, object) ?? cellMaybeCarrier(s, object);
 }
 
 function viewedRecord(object: Node, property: string): Node | null {
@@ -962,6 +962,8 @@ function compilePackedExprRaw(s: RaiserCompState, node: Node, valueType: Type): 
 			emitPackedCopy(s, s.layouts, result, packedField(s, s.layouts, owner, d.property));
 			return result;
 		}
+		const cell = cellMaybeFieldOf(s, d.object.nodeType, d.property, valueType);
+		if (cell != null) return emitCellMaybeLoad(s, s.layouts, compileExpr(s, d.object), cell, valueType);
 	}
 	if (node.kind == NodeKind.NullLiteral) return allocPackedValue(s, s.layouts, valueType);
 	if (node.kind == NodeKind.ObjectLiteral) {
@@ -1020,6 +1022,24 @@ function convertProjectedValue(
 	return emitNumericConv(s, value, sourceType, node.nodeType);
 }
 
+function cellMaybeCarrier(s: RaiserCompState, node: Node): RaiserFramePlace | null {
+	if (node.kind != NodeKind.MemberExpr || node.nodeType == null) return null;
+	const d = node.data as MemberExprData;
+	const cell = cellMaybeFieldOf(s, d.object.nodeType, d.property, node.nodeType);
+	return cell == null ? null : emitCellMaybeLoad(s, s.layouts, compileExpr(s, d.object), cell, node.nodeType);
+}
+
+function cellMaybeStore(s: RaiserCompState, left: Node, right: Node): RaiserFramePlace | null {
+	if (left.kind != NodeKind.MemberExpr || left.nodeType == null) return null;
+	const md = left.data as MemberExprData;
+	const cell = cellMaybeFieldOf(s, md.object.nodeType, md.property, left.nodeType);
+	if (cell == null) return null;
+	const objReg = keepAcross(s, compileExpr(s, md.object), writesLocals(right));
+	const source = compilePackedExpr(s, right, left.nodeType);
+	emitCellMaybeStore(s, s.layouts, objReg, cell, source);
+	return source;
+}
+
 function unwrapCellCarrier(s: RaiserCompState, node: Node, inner: Node): int32 {
 	const carrier = compileExpr(s, inner);
 	const nil = allocBool(s);
@@ -1037,7 +1057,7 @@ function compileExprRaw(s: RaiserCompState, node: Node): int32 {
 	if (node.kind == NodeKind.TypeAssertion) {
 		const inner = (node.data as TypeAssertionData).asExpr;
 		if (inner.nodeType != null && isMaybeType(peelTransparentInstance(inner.nodeType)) && packedSlotShapeOf(s.layouts, inner.nodeType) != null && !isMaybeType(peelTransparentInstance(node.nodeType!))) {
-			const carrier = packedPlaceOf(s, inner);
+			const carrier = packedPlaceOf(s, inner) ?? cellMaybeCarrier(s, inner);
 			if (carrier == null) return unwrapCellCarrier(s, node, inner);
 			checkPackedPresent(s, carrier);
 			const payload = packedField(s, s.layouts, carrier, "value");
@@ -1860,6 +1880,8 @@ function compileBinaryExpr(s: RaiserCompState, node: Node): int32 {
 			movePackedExpr(s, frameDest, d.right);
 			return vmLayoutOf(s.layouts, frameDest.valueType).kind == MemKind.Block ? emitPackedToLegacy(s, s.layouts, frameDest).reg : emitPackedLoad(s, s.layouts, frameDest);
 		}
+		const stored = cellMaybeStore(s, d.left, d.right);
+		if (stored != null) return emitPackedToLegacy(s, s.layouts, stored).reg;
 		const assigned = compileValueAssign(s, d.left, d.right);
 		if (assigned >= 0) return assigned;
 		const through = derefTarget(s, d.left);
@@ -3117,6 +3139,10 @@ export function compileExprForEffect(s: RaiserCompState, node: Node): void {
 			movePackedExpr(s, dest, d.right);
 			return;
 		}
+	}
+	if (node.kind == NodeKind.BinaryExpr && (node.data as BinaryExprData).operator == "=") {
+		const d = node.data as BinaryExprData;
+		if (cellMaybeStore(s, d.left, d.right) != null) return;
 	}
 	if (packedSlotShapeOf(s.layouts, node.nodeType) != null) { compilePackedExpr(s, node, node.nodeType!); return; }
 

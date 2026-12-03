@@ -1,6 +1,6 @@
 import { elemWidthBytes, seqSwapContents, seqPointViewInto, seqCyclic, seqUncounted, seqUnowned, seqClass, seqLen, seqLoad, seqStore, seqPush, seqBase, seqViewOffset, seqCount, seqClassWidth, seqLoadWide, seqPushWideInPlace, seqDataAt, seqWidth } from "./vmSeq";
-import { ld64, st64, cellTypeIndex, isLiveCell, VmMemory, createVmMemory, reserveSlots, copyBytes, zeroRange, memLoad, memStore } from "./memory";
-import { MemKind } from "./layout";
+import { ld64, st64, cellTypeIndex, cellAllocSize, isLiveCell, VmMemory, createVmMemory, reserveSlots, copyBytes, zeroRange, memLoad, memStore } from "./memory";
+import { MemKind, NOT_MAYBE, CELL_HEADER_SIZE } from "./layout";
 // Raiser VM — Bytecode executor
 
 import {
@@ -4525,10 +4525,24 @@ function vmStepHeap(vm: RaiserVM, op: RaiserOpcode, ia: int32, ib: int32, ic: in
 			vmHandleStoreField(vm, func, pc, ia, ib, ic);
 		},
 		RaiserOpcode.LoadSlot | RaiserOpcode.LoadSlotW | RaiserOpcode.LoadSlotR | RaiserOpcode.LoadSlotWN => {
+			const part = maybePartAt(vm, func, pc, vm.regs.slots[vm.base + (ib >> 3)], ia & 7);
+			if (part != 0) {
+				if (part > 0) {
+					const kind = packedPlaceKind(func.packed[pc]) as int32 as MemKind;
+					const loaded = memLoad(part, kind);
+					vm.regs.slots[vm.base + (ia >> 3)] = (ia & 7) == CLS_BOOL ? (loaded == 0 ? 0 : 1) : loaded;
+				}
+				return true;
+			}
 			when (mode != "danger") { vmCheckSlot(vm, func, pc, ib, ic); }
 			vmHandleLoadField(vm, func, pc, ia, ib, ic);
 		},
 		RaiserOpcode.StoreSlot | RaiserOpcode.StoreSlotW | RaiserOpcode.StoreSlotR | RaiserOpcode.StoreSlotWN => {
+			const part = maybePartAt(vm, func, pc, vm.regs.slots[vm.base + (ia >> 3)], ic & 7);
+			if (part != 0) {
+				if (part > 0) memStore(part, packedPlaceKind(func.packed[pc]) as int32 as MemKind, vm.regs.slots[vm.base + (ic >> 3)]);
+				return true;
+			}
 			when (mode != "danger") { vmCheckSlot(vm, func, pc, ia, ib); }
 			vmHandleStoreField(vm, func, pc, ia, ib, ic);
 		},
@@ -5918,6 +5932,54 @@ function vmStoreFieldAt(vm: RaiserVM, handle: int64, idx: number, val: RaiserVal
 	const old = heapObjectFieldValueAt(vm.arrayHeap, vm.objectHeap, handle, idx as int64);
 	heapObjectStoreFieldAt(vm.arrayHeap, vm.objectHeap, handle, idx, val);
 	vmDecref(vm, old);
+}
+
+function cellPartWidth(kind: MemKind): int64 {
+	return match (kind) {
+		MemKind.U8 | MemKind.I8 => 1,
+		MemKind.U16 | MemKind.I16 => 2,
+		MemKind.U32 | MemKind.I32 | MemKind.F32 => 4,
+		_ => 8,
+	};
+}
+
+// A scalar `T | null` field is read and written by part: the value at its offset, the present byte at its own,
+// each as a typed access of a scalar register. Answers the address of the part the slot opcode names, 0 when the
+// opcode is no part access (a whole-field access, a register of a handle class, a receiver that is no object, a field
+// that is no Maybe), -1 when it stopped the VM. The access is checked against the extent of the cell, as the
+// reference checks every load and store against the region it falls in.
+function maybePartAt(vm: RaiserVM, func: RaiserFunction, pc: int32, handle: int64, regClass: int32): int64 {
+	if (regClass == CLS_DYN || regClass == CLS_REF || handle == 0) return 0;
+	const tag = handleTag(handle);
+	if (tag == (RaiserHeapKind.Seq as int64) ? !isObjectCell(handle) : tag != (RaiserHeapKind.Object as int64) || handleIndex(handle) >= vm.objectHeap.objects.length) return 0;
+	const word = func.packed[pc];
+	const idx = packedSlotIndex(word) as int32;
+	const t = heapObjectClass(vm.objectHeap, handle);
+	if (idx >= t.fields.length || t.placement.maybePresent[idx] == NOT_MAYBE) return 0;
+	const name = slotName(func, pc);
+	if (t.fields[idx] != name) {
+		vmError(vm, `internal: ${func.name} reads field '${name}' at slot ${idx} of class '${t.name}', which holds '${t.fields[idx]}' there`);
+		return -1;
+	}
+	if (tag != (RaiserHeapKind.Seq as int64)) {
+		vmError(vm, `internal: ${func.name} reads a part of field '${name}' of a ${t.name} the host built, which keeps no cell layout`);
+		return -1;
+	}
+	const kind = packedPlaceKind(word) as int32 as MemKind;
+	const at = packedPlaceOffset(word);
+	const present = t.placement.maybePresent[idx] as int64;
+	const named = at == present ? kind == MemKind.U8 : packedPlace(word) == slotPlace(t.placement.offsets[idx], t.placement.mems[idx]);
+	if (!named) {
+		vmError(vm, `internal: ${func.name} reads field '${name}' of class '${t.name}' at offset ${at} kind ${kind as int32}, while its cell holds the value at ${t.placement.offsets[idx]} and the present byte at ${present}`);
+		return -1;
+	}
+	const cell = seqCellOf(handle);
+	const width = cellPartWidth(kind);
+	if (at + width > cellAllocSize(cell) - (CELL_HEADER_SIZE as int64)) {
+		vmError(vm, `internal: ${func.name} accesses ${width} bytes at offset ${at} of a ${cellAllocSize(cell) - (CELL_HEADER_SIZE as int64)}-byte cell of class '${t.name}'`);
+		return -1;
+	}
+	return cell + at;
 }
 
 // A slot opcode reads an object NewObject laid out at the slot its receiver's type

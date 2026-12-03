@@ -2944,6 +2944,24 @@ test "engine: a field access carries its byte offset and width in the instructio
 	assert vm.output == "9.5 9.5 7\n", vm.output;
 }
 
+test "engine: a scalar nullable field is read and written by part, its value and its present byte, with no box" {
+	const code = "class C { count: int64 | null = null; small: int32 | null = null; ratio: float64 | null = null; flag: boolean | null = null; }"
+		+ " class D extends C { extra: int8 | null = 5; }"
+		+ " function loop(o: C): int64 { let s: int64 = 0; for (let i: int64 = 0; i < 6; i = i + 1) { if (o.count !== null) s = s + o.count; o.count = (i & 1) == 0 ? i : null; } return s; }"
+		+ " function rw(o: C): string { o.small = -7; o.ratio = 1.5; o.flag = false; const a = `${o.small} ${o.ratio} ${o.flag}`; o.small = null; o.ratio = null; o.flag = null; return a + `|${o.small} ${o.ratio} ${o.flag}`; }"
+		+ " const d = new D(); console.log(`${loop(new C())} ${loop(d)} ${rw(new C())} ${rw(d)} ${d.extra}`);";
+	const loop = compiledFunc(code, "loop");
+	const loopText = disasmFunc(loop);
+	assert countNamed(loop, "Box") == 0 && countNamed(loop, "Unbox") == 0 && countNamed(loop, "LoadField") == 0 && countNamed(loop, "StoreField") == 0 && !loopText.includes(" D"), loopText;
+	assert loopText.includes("LoadSlotW") && loopText.includes("StoreSlotW") && loopText.includes("+8 U8"), loopText;
+	const rw = compiledFunc(code, "rw");
+	const rwText = disasmFunc(rw);
+	assert countNamed(rw, "StoreField") == 0 && countNamed(rw, "StoreSlotWN") >= 4 && countNamed(rw, "Box") == 0, rwText;
+	const vm = evalVM(code);
+	assert vm.error == "", vm.error;
+	assert vm.output == "6 6 -7 1.5 false|null null null -7 1.5 false|null null null 5\n", vm.output;
+}
+
 test "engine: a union's literal discriminant is read at the slot every member lays it in, and by name when the slots differ" {
 	const decl = "type C = { kind: 'circle'; r: float64 }; type R = { kind: 'rect'; w: float64; h: float64 }; type S = C | R;";
 	const body = " function area(s: S): float64 { switch (s.kind) { case 'circle': return s.r * s.r; case 'rect': return s.w * s.h; } }"

@@ -1,13 +1,13 @@
 import { Type, TypeKind } from "../../ast/node";
 import {
 	storesNothing, typeKey, isMaybeType, literalBase, peelTransparentInstance,
-	getElementType, enumMemberValue,
+	getElementType, enumMemberValue, declaredFieldType,
 } from "../../checker/types";
 import { raiserPackedEligible } from "../../analyzer/classify";
-import { MemKind } from "../../raiser/layout";
+import { MemKind, NOT_MAYBE } from "../../raiser/layout";
 import {
 	RaiserSlotShape, RaiserRegClass, RaiserOpcode, RaiserConvClass,
-	raiserABC, convOperand, MAX_SLOT,
+	raiserABC, convOperand, MAX_SLOT, MAX_PLACE_OFFSET, slotPlace,
 } from "../../raiser/bytecode";
 import {
 	RaiserValueKind, raiserInt, raiserFloat, raiserBool, raiserConstString,
@@ -15,7 +15,7 @@ import {
 import { VmLayouts, vmLayoutOf } from "./layout";
 import {
 	packedSlotShapeOf, regClassOf, zeroScalar, structShapeOperand,
-	slotClassesOf, fieldInst, newArrayInst, layoutOf, slotKindsOf, slotPlaceOf,
+	slotClassesOf, fieldInst, newArrayInst, layoutOf, slotKindsOf, slotPlaceOf, slotPlacementOf,
 } from "./valueCopy";
 import {
 	RaiserCompState, allocPackedBlock, allocReg, allocWord, allocBool,
@@ -570,4 +570,102 @@ export function emitPackedToLegacy(
 	validatePlace(s, layouts, place);
 	return { reg: unpack(s, layouts, place), valueType: place.valueType,
 		shape: { words: 1, block: false } };
+}
+
+export interface RaiserCellMaybe {
+	name: string;
+	slot: number;
+	valueAt: int32;
+	valueKind: MemKind;
+	presentAt: int32;
+}
+
+// A scalar `T | null` field of a class or struct cell sits in the cell as C lays `Maybe<T>`: its value at one offset
+// and its present byte at another. Null when `objectType`'s field `property` is not laid so, or has no packed block.
+export function cellMaybeFieldOf(
+	s: RaiserCompState, objectType: Type | null,
+	property: string, valueType: Type | null,
+): RaiserCellMaybe | null {
+	const layouts = s.layouts;
+	if (objectType == null || valueType == null || regClassOf(s, objectType) != RaiserRegClass.Ref) return null;
+	if (!isMaybeType(peelTransparentInstance(valueType)) || packedSlotShapeOf(layouts, valueType) == null) return null;
+	const declared = declaredFieldType(objectType, property);
+	if (declared == null || typeKey(declared) != typeKey(valueType)) return null;
+	const slot = layoutOf(objectType).indexOf(property);
+	if (slot < 0 || slot > MAX_SLOT) return null;
+	const placement = slotPlacementOf(s, objectType, slotKindsOf(s, objectType));
+	if (placement == null || placement.maybePresent[slot] == NOT_MAYBE) return null;
+	const valueAt = placement.offsets[slot];
+	const presentAt = placement.maybePresent[slot];
+	if (valueAt > MAX_PLACE_OFFSET || presentAt > MAX_PLACE_OFFSET) return null;
+	return { name: property, slot, valueAt, valueKind: placement.mems[slot], presentAt };
+}
+
+function wordKind(kind: MemKind): MemKind {
+	return kind == MemKind.U64 || kind == MemKind.F64 || kind == MemKind.Ptr ? MemKind.I64 : kind;
+}
+
+function cellPartKind(
+	layouts: VmLayouts, cell: RaiserCellMaybe, frame: RaiserFramePlace,
+	kind: MemKind, part: string,
+): MemKind {
+	const frameKind = vmLayoutOf(layouts, frame.valueType).kind;
+	if (wordKind(frameKind) != wordKind(kind)) {
+		throw new Error(`internal: the ${part} of field '${cell.name}' is ${kind} in its cell and ${frameKind} in a frame`);
+	}
+	return frameKind;
+}
+
+function wholeWord(kind: MemKind): boolean {
+	return kind == MemKind.I64 || kind == MemKind.U64 || kind == MemKind.F64;
+}
+
+function floating(kind: MemKind): boolean {
+	return kind == MemKind.F32 || kind == MemKind.F64;
+}
+
+// Reads the two parts of a Maybe field into a fresh Maybe block: a part that fills its frame word is loaded
+// into that word, any other through a register and a frame store.
+export function emitCellMaybeLoad(
+	s: RaiserCompState, layouts: VmLayouts, objReg: int32,
+	cell: RaiserCellMaybe, valueType: Type,
+): RaiserFramePlace {
+	const result = allocPackedValue(s, layouts, valueType);
+	const name = addConst(s, raiserConstString(cell.name));
+	for (const part of ["value", "present"]) {
+		const at = part == "value" ? cell.valueAt : cell.presentAt;
+		const cellKind = part == "value" ? cell.valueKind : MemKind.U8;
+		const frame = packedField(s, layouts, result, part);
+		const kind = cellPartKind(layouts, cell, frame, cellKind, part);
+		const place = slotPlace(at, cellKind);
+		if (frame.offset % 8 == 0 && (wholeWord(kind) || kind == MemKind.U8)) {
+			emitInst(s, slotInst(RaiserOpcode.LoadSlot, frame.base + frame.offset / 8, objReg, name, cell.slot, place));
+			continue;
+		}
+		const value = allocReg(s, floating(kind) ? RaiserRegClass.Float : RaiserRegClass.Word);
+		emitInst(s, slotInst(RaiserOpcode.LoadSlot, value, objReg, name, cell.slot, place));
+		frameStore(s, frame.base, frame.offset, kind, value);
+	}
+	return result;
+}
+
+// Writes the two parts of the Maybe block `source` into a Maybe field, value first.
+export function emitCellMaybeStore(
+	s: RaiserCompState, layouts: VmLayouts, objReg: int32,
+	cell: RaiserCellMaybe, source: RaiserFramePlace,
+): void {
+	const name = addConst(s, raiserConstString(cell.name));
+	for (const part of ["value", "present"]) {
+		const at = part == "value" ? cell.valueAt : cell.presentAt;
+		const cellKind = part == "value" ? cell.valueKind : MemKind.U8;
+		const frame = packedField(s, layouts, source, part);
+		const kind = cellPartKind(layouts, cell, frame, cellKind, part);
+		const place = slotPlace(at, cellKind);
+		if (frame.offset % 8 == 0 && kind != MemKind.F32) {
+			emitInst(s, slotInst(RaiserOpcode.StoreSlot, objReg, name, frame.base + frame.offset / 8, cell.slot, place));
+			continue;
+		}
+		const value = frameLoad(s, frame.base, frame.offset, kind, floating(kind) ? RaiserRegClass.Float : RaiserRegClass.Word);
+		emitInst(s, slotInst(RaiserOpcode.StoreSlot, objReg, name, value, cell.slot, place));
+	}
 }
