@@ -1,5 +1,6 @@
-// Runtime renames for the Raiser — `setTimeout`, `setInterval`, their clears and the async
-// driver `msAsyncStart` are externs the VM has no host function for: a host function cannot
+// Runtime renames for the Raiser — `setTimeout`, `setInterval`, their clears, the async
+// driver `msAsyncStart` and the actor verbs (stop, link, unlink, trapExits, monitor, demonitor)
+// are externs the VM has no host function for: a host function cannot
 // call a closure back. The calls are rewritten to the portable runtime in std/core/promise,
 // which waits on a VM timer or runs the stepper from the event loop. Runs after the async
 // bridge, which emits `msAsyncStart`.
@@ -16,6 +17,12 @@ function runtimeNameOf(native: string): string {
 		"msClearTimeout" => "msTimerClear",
 		"msClearInterval" => "msTimerClear",
 		"msAsyncStart" => "msRaiserAsyncStart",
+		"msActorStop" => "msActorStop",
+		"msActorLinkPid" => "msActorLink",
+		"msActorUnlinkPid" => "msActorUnlink",
+		"msActorTrapExits" => "msRaiserActorTrapExits",
+		"msActorMonitorPid" => "msActorMonitor",
+		"msActorDemonitorPid" => "msActorDemonitor",
 		_ => "",
 	};
 }
