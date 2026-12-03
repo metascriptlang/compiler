@@ -124,7 +124,7 @@ import { hashContent } from "../utils/contentHash";
 import { lineText } from "../utils/sourceLines";
 import { splitCcFlags, quoteCcArg } from "../utils/commandLine";
 import { error, success, bold, dim, green, red, yellow, cyan, blue } from "../utils/color";
-import { resolveRuntimeDir, resolveArgv0 } from "../utils/path";
+import { resolveRuntimeDir, resolveArgv0, findProjectRoot } from "../utils/path";
 import { exitCodeBits } from "../utils/system";
 import { join, isAbsolute, dirname, basename, relative, normalize, extname } from "std/fs/path";
 import { HcrAbiExport, HcrModuleAbi, HcrReloadDecision, HcrReloadKind, HcrReloadReason, buildHcrModuleAbi, classifyHcrReload, createHcrAbiExport, hcrAbiFingerprint, hcrLayoutKey, hcrReloadDiagnostic, hcrSignatureKey, parseHcrAbiBundle, serializeHcrAbiBundle } from "./hcrAbi";
@@ -3837,9 +3837,16 @@ function copyForReplay(from: string, to: string): void {
 	}
 }
 
+/** Derives the command's options again from argv and the project's build.ms, as a cold build of the same files does. */
+export type WatchOptions = () => Result<CliOptions, string>;
+
 interface WatchRun {
 	entryPath: string;
 	opts: CliOptions;
+	reload: WatchOptions;
+	entryArg: string;
+	manifests: string[];
+	replayDefines: string[];
 	session: BuildSession;
 	feed: WatchFeed | null;
 	replay: string[][];
@@ -3849,7 +3856,64 @@ interface WatchRun {
 	verifiedDir: string;
 }
 
-function openWatch(entryPath: string, opts: CliOptions): WatchRun {
+/** The project root an entry argument selects and the text of every build.ms the options read, to compare exactly at each build. */
+function manifestState(entryArg: string): string[] {
+	const root = findProjectRoot(entryArg);
+	const paths: string[] = [];
+	fileDepRoots(root, paths);
+	const state: string[] = [root];
+	for (const path of paths) {
+		state.push(path);
+		state.push(exists(path) ? `present\n${try readFile(path) catch ""}` : "absent");
+	}
+	return state;
+}
+
+function sameTexts(a: Readonly<string[]>, b: Readonly<string[]>): boolean {
+	if (a.length != b.length) return false;
+	for (let i = 0; i < a.length; i += 1) {
+		if (a[i] != b[i]) return false;
+	}
+	return true;
+}
+
+function watchedRoots(opts: Readonly<CliOptions>, entryPath: string): string[] {
+	const root = opts.projectRoot != "" ? opts.projectRoot : dirname(canonicalModulePath(entryPath));
+	const roots: string[] = [root];
+	for (const depRoot of fileDepRoots(root).values) {
+		if (!isUnder(depRoot, root)) roots.push(depRoot);
+	}
+	return roots;
+}
+
+// A changed build.ms gives the session new options and a cold start, as a changed config file
+// rebuilds the program with its new options in the reference's watch loop.
+function reloadChangedManifests(run: WatchRun): Result<boolean, string> {
+	const now = manifestState(run.entryArg);
+	if (sameTexts(now, run.manifests)) return Result.ok(false);
+	const opts = try run.reload();
+	if (opts.inputFile != run.opts.inputFile) {
+		return Result.err(`build.ms now names the entry ${opts.inputFile} in place of ${run.opts.inputFile}; restart the watch to build it`);
+	}
+	run.manifests = now;
+	for (const define of run.replayDefines) applyDefineSwitch(opts.defines, define);
+	run.opts = opts;
+	run.session = watchSession();
+	const feed = run.feed;
+	if (feed != null) {
+		for (const dir of watchedRoots(opts, run.entryPath)) {
+			let watched = false;
+			for (const watcher of feed.watchers) if (watcher.root == dir) watched = true;
+			if (watched) continue;
+			const failed = addFeedWatch(feed, dir, true, "");
+			console.log(failed != "" ? `watch: ${failed}; its sources are not watched` : `watch: watching ${dir}`);
+		}
+	}
+	console.log("watch: rebuilding from scratch: build.ms changed");
+	return Result.ok(true);
+}
+
+function openWatch(entryPath: string, opts: CliOptions, reload: WatchOptions, entryArg: string): WatchRun {
 	if (!opts.isHcr) {
 		printError(`--watch needs --hcr: warm rebuilds are verified against cold builds only for HCR module images`);
 		exit(1);
@@ -3857,11 +3921,8 @@ function openWatch(entryPath: string, opts: CliOptions): WatchRun {
 	const replay: string[][] = opts.watchReplay != "" ? readReplay(opts.watchReplay) : [];
 	let feed: WatchFeed | null = null;
 	if (opts.watchReplay == "") {
-		const root = opts.projectRoot != "" ? opts.projectRoot : dirname(canonicalModulePath(entryPath));
-		const roots: string[] = [root];
-		for (const depRoot of fileDepRoots(root).values) {
-			if (!isUnder(depRoot, root)) roots.push(depRoot);
-		}
+		const roots = watchedRoots(opts, entryPath);
+		const root = roots[0];
 		const opened: WatchFeed = { watchers: [], armed: [], prefixes: [], projectRoot: "", outputRoot: "", batches: [], batchWatchers: [], changed: [] };
 		for (const dir of roots) {
 			const failed = dir == root ? watchProjectRoot(opened, dir, opts.mode) : addFeedWatch(opened, dir, true, "");
@@ -3874,7 +3935,7 @@ function openWatch(entryPath: string, opts: CliOptions): WatchRun {
 		feed = opened;
 	}
 	setRecoverableBuild(true);
-	return { entryPath, opts, session: watchSession(), feed, replay, step: 0, changed: [], verify: env.get("MSC_IC_VERIFY") == "1", verifiedDir: "" };
+	return { entryPath, opts, reload, entryArg, manifests: manifestState(entryArg), replayDefines: [], session: watchSession(), feed, replay, step: 0, changed: [], verify: env.get("MSC_IC_VERIFY") == "1", verifiedDir: "" };
 }
 
 function emptyDir(dir: string): void {
@@ -3958,6 +4019,7 @@ function firstDifferentLine(a: string, b: string): int32 {
 }
 
 function watchBuild(run: WatchRun): boolean {
+	const reloaded: Result<boolean, string> = run.step > 0 ? reloadChangedManifests(run) : Result.ok(false);
 	const opts = run.opts;
 	if (opts.emitC) opts.emitSubdir = `watch${run.step}`;
 	const t0 = performance.now();
@@ -3974,13 +4036,18 @@ function watchBuild(run: WatchRun): boolean {
 	let status = BuildStatus.Built;
 	let stopped = false;
 	let internal = "";
-	try {
-		status = buildC(run.entryPath, opts, run.session);
-	} catch (e) {
-		if (e.message == BUILD_STOPPED) stopped = true;
-		else internal = e.message;
+	if (!reloaded.ok) {
+		printError(reloaded.error);
+		stopped = true;
+	} else {
+		try {
+			status = buildC(run.entryPath, opts, run.session);
+		} catch (e) {
+			if (e.message == BUILD_STOPPED) stopped = true;
+			else internal = e.message;
+		}
 	}
-	let label = status == BuildStatus.UpToDate ? "up-to-date" : "built";
+	let label = reloaded.ok && reloaded.value ? "rebuilt" : status == BuildStatus.UpToDate ? "up-to-date" : "built";
 	if (!stopped && internal == "" && status == BuildStatus.Stale) {
 		console.log(`watch: rebuilding from scratch: ${run.session.staleReason}`);
 		run.session = watchSession();
@@ -4050,6 +4117,7 @@ function watchNext(run: WatchRun, stopped: () => boolean): boolean {
 				env.set(pairs[i + 1].slice(0, at), pairs[i + 1].slice(at + 1, pairs[i + 1].length));
 			} else if (pairs[i] == "define") {
 				applyDefineSwitch(run.opts.defines, `--define=${pairs[i + 1]}`);
+				run.replayDefines.push(`--define=${pairs[i + 1]}`);
 			} else {
 				copyForReplay(pairs[i], pairs[i + 1]);
 				run.changed.push(pairs[i + 1]);
@@ -4070,12 +4138,12 @@ function openEvents(opts: CliOptions): void {
 	}
 }
 
-export function cmdWatchC(entryPath: string, opts: CliOptions): void {
+export function cmdWatchC(entryPath: string, opts: CliOptions, reload: WatchOptions, entryArg: string): void {
 	openEvents(opts);
-	const run = openWatch(entryPath, opts);
+	const run = openWatch(entryPath, opts, reload, entryArg);
 	while (true) {
 		watchBuild(run);
-		if (run.step == 1) warmHcrSession(opts);
+		if (run.step == 1) warmHcrSession(run.opts);
 		if (!watchNext(run, (): boolean => false)) return;
 	}
 }
@@ -4206,7 +4274,7 @@ function hcrHostMissesEngine(graph: ModuleGraph, stdPath: string): boolean {
 	return findModule(graph, canonicalModulePath(`${stdPath}/hcr/engine.cms`)) == null;
 }
 
-export function cmdRunHcr(entryPath: string, opts: CliOptions): void {
+export function cmdRunHcr(entryPath: string, opts: CliOptions, reload: WatchOptions, entryArg: string): void {
 	if (opts.watchReplay != "") {
 		printError(`msc run --hcr watches the sources itself; --watch-replay belongs to msc build`);
 		exit(1);
@@ -4219,7 +4287,13 @@ export function cmdRunHcr(entryPath: string, opts: CliOptions): void {
 	const host = buildHcrHost(dir);
 	openEvents(opts);
 	const events = opts.eventsPath;
-	const run = openWatch(entryPath, opts);
+	const hcrReload = (): Result<CliOptions, string> => {
+		const next = try reload();
+		next.outputPath = opts.outputPath;
+		next.hcrHost = true;
+		return Result.ok(next);
+	};
+	const run = openWatch(entryPath, opts, hcrReload, entryArg);
 	while (!watchBuild(run)) {
 		if (!watchNext(run, (): boolean => false)) {
 			emitEvent("exit", `,"code":1`);
@@ -4233,7 +4307,7 @@ export function cmdRunHcr(entryPath: string, opts: CliOptions): void {
 	const tail: VerdictTail = { path: `${dir}/${stem}.reload.jsonl`, offset: 0, line: 0 };
 	remove(tail.path);
 	let running = spawn((): int32 => runHost(host, dir, stem, ctl, hostLabel));
-	warmHcrSession(opts);
+	warmHcrSession(run.opts);
 	const keys: string[] = [""];
 	const relayFailed = [false];
 	const idle = (): boolean => {
