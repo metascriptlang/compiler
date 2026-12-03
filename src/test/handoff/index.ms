@@ -157,6 +157,7 @@ import "./numericLattice";
 import "./paralockLicences";
 import "./spawnHandleEscape";
 import "./spawnPairLend";
+import "./spawnContainerLend";
 import "./constructorOrigin";
 import "./constructorSignatureLowering";
 import "./instanceSymbolIdentity";
