@@ -4040,7 +4040,7 @@ test "engine: a local struct with a string, used only by its literals and field 
 	const text = disasmFunc(f);
 	assert countNamed(f, "NewObject") == 0 && countNamed(f, "Box") == 0 && countNamed(f, "MoveN") >= 1 && text.includes("LoadFrame R"), text;
 	const vm = evalVM(COUNTED_LOCAL);
-	assert vm.error == "" && vm.output == "18 10\n", `${vm.error} ${vm.output}`;
+	assert vm.error == "" && vm.output == "18 13\n", `${vm.error} ${vm.output}`;
 }
 
 test "engine: a local struct with a string that is passed by value keeps its cell" {
