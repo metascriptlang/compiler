@@ -270,8 +270,7 @@ export interface RaiserVM {
 	disposing: int64[];   // the cells whose destroy routine has a live frame, innermost last
 	dropped: int64[];     // last-reference cells waiting for their destroy to run once the destroys in flight have returned
 	dropNest: int32;      // generic destroy walks in flight on the host stack
-	dropMark: int32;      // where the pushes of the destroy now in flight begin in `dropped`, -1 when none is in flight
-	deferring: boolean;   // a push happened in the destroy in flight, so every later release in it is pushed too, which keeps the order recursion would give
+	dropMark: int32;      // where the pushes of the destroy in flight begin in `dropped`, -1 until it pushes one; from that push every later release in it is pushed too, which keeps the order recursion would give
 	finishHeld: HashMap<int64, int64>;  // a cell whose routine returned while its children wait in `dropped`: the count its kept check allows
 	sched: RaiserSched;
 	current: number;      // index into sched.strands.items of the running strand
@@ -457,7 +456,7 @@ export function createVM(mod: RaiserModule, comptime: boolean = true): RaiserVM 
 	const thenRuns: RaiserThen[] = [];
 	const sched: RaiserSched = { strands, futures, timers, hostHeld: [] as int64[], nextStrandId: 1, modules: createModuleEval(mod), thenRuns, readyOrder: [] as number[], idleWait: false, ticked: [] as number[], freeStrands: [] as number[], spareRegs: [] as RaiserRegFile[] };
 	const safePoints: number[] = [];
-	return { mod, globals, regs, ip: 0, halted: false, exitValue: nilVal, output: "", printSink: null, funcIdx: mod.entry as int32, base: 0, callStack, arrayHeap, objectHeap, loopCount: 0, loopLimit: comptime || vmLoopLimitChosen ? vmLoopLimitDefault : NO_LOOP_LIMIT, error: "", comptime, auditLedger: true, hostTurns: false, disposing: [], dropped: [], dropNest: 0, dropMark: -1, deferring: false, finishHeld: new HashMap<int64, int64>(), sched, current: 0, yielded: false, safePoints, currentException: raiserNil(), diagMessage: "", diagLine: 0, diagColumn: 0, diagEndLine: 0, diagEndColumn: 0, hostCallsRestricted: false, hostPolicySource: "", sandboxed: activeSystem() != null, routines: activeHostRoutines(), restrictedReads: 0, programArgv: null, floor: 0, suspendedRuns: [], unsettled: false, hostArgsAt: 0, hostResult: 0, hostResultWords: 1, floorPending: false, inPlaceHost: -1 };
+	return { mod, globals, regs, ip: 0, halted: false, exitValue: nilVal, output: "", printSink: null, funcIdx: mod.entry as int32, base: 0, callStack, arrayHeap, objectHeap, loopCount: 0, loopLimit: comptime || vmLoopLimitChosen ? vmLoopLimitDefault : NO_LOOP_LIMIT, error: "", comptime, auditLedger: true, hostTurns: false, disposing: [], dropped: [], dropNest: 0, dropMark: -1, finishHeld: new HashMap<int64, int64>(), sched, current: 0, yielded: false, safePoints, currentException: raiserNil(), diagMessage: "", diagLine: 0, diagColumn: 0, diagEndLine: 0, diagEndColumn: 0, hostCallsRestricted: false, hostPolicySource: "", sandboxed: activeSystem() != null, routines: activeHostRoutines(), restrictedReads: 0, programArgv: null, floor: 0, suspendedRuns: [], unsettled: false, hostArgsAt: 0, hostResult: 0, hostResultWords: 1, floorPending: false, inPlaceHost: -1 };
 }
 
 // --- Register access ---
@@ -5009,7 +5008,7 @@ function vmRcDec(vm: RaiserVM, ia: int32, cyclic: boolean): void {
 function vmRcKeptCheck(vm: RaiserVM, ia: int32, ib: int32): void {
 	const handle = innerHandle(vm, vm.regs.slots[vm.base + ia]);
 	const held = vm.regs.slots[absOf(vm, ib)];
-	if (vm.deferring && vm.disposing.length > 0 && vm.disposing[vm.disposing.length - 1] == handle) {
+	if (vm.dropMark >= 0 && vm.disposing.length > 0 && vm.disposing[vm.disposing.length - 1] == handle) {
 		vm.finishHeld.set(handle, held);
 		return;
 	}
@@ -5025,23 +5024,13 @@ function vmKeptCheck(vm: RaiserVM, handle: int64, held: int64): void {
 // A destroy that reaches the bound or a hook cell through a walk pushes the cells it releases, in release order;
 // when the outermost destroy returns, its pushes are reversed so the stack pops them in that order, each
 // subtree whole before the next, as the recursive destroy runs them.
-function vmNestIn(vm: RaiserVM): void {
-	if (vm.disposing.length + vm.dropNest == 0) vmDropBegin(vm);
-	vm.dropNest += 1;
-}
-
 function vmNestOut(vm: RaiserVM): void {
 	vm.dropNest -= 1;
 	vmDropSettle(vm);
 }
 
-function vmDropBegin(vm: RaiserVM): void {
-	vm.dropMark = vm.dropped.length as int32;
-	vm.deferring = false;
-}
-
 function vmDropSettle(vm: RaiserVM): void {
-	if (vm.disposing.length + vm.dropNest > 0 || vm.dropMark < 0) return;
+	if (vm.dropMark < 0 || vm.disposing.length + vm.dropNest > 0) return;
 	let lo = vm.dropMark;
 	let hi = vm.dropped.length - 1;
 	while (lo < hi) {
@@ -5052,12 +5041,11 @@ function vmDropSettle(vm: RaiserVM): void {
 		hi -= 1;
 	}
 	vm.dropMark = -1;
-	vm.deferring = false;
 }
 
 function vmDefer(vm: RaiserVM, handle: int64): void {
+	if (vm.dropMark < 0 && vm.disposing.length + vm.dropNest > 0) vm.dropMark = vm.dropped.length as int32;
 	vm.dropped.push(handle);
-	if (vm.dropMark >= 0) vm.deferring = true;
 }
 
 function vmRunDropped(vm: RaiserVM, handle: int64): void {
@@ -5105,11 +5093,10 @@ function vmDestroyFn(vm: RaiserVM, handle: int64): int32 {
 function vmDestroyTop(vm: RaiserVM, handle: int64): void {
 	vmBeginsDying(vm, handle);
 	const inFlight = vm.disposing.length + vm.dropNest;
-	if (inFlight > 0 && (vm.deferring || inFlight >= DROP_NEST_LIMIT || vm.callStack.depth + 2 >= MAX_CALL_DEPTH)) {
+	if (inFlight > 0 && (vm.dropMark >= 0 || inFlight >= DROP_NEST_LIMIT || vm.callStack.depth + 2 >= MAX_CALL_DEPTH)) {
 		vmDefer(vm, handle);
 		return;
 	}
-	if (inFlight == 0) vmDropBegin(vm);
 	const fn = vmDestroyFn(vm, handle);
 	if (fn >= 0) vmEnterDestroy(vm, handle, fn);
 	else vmDestroyWalk(vm, handle);
@@ -5163,7 +5150,7 @@ function dynSlotCyclic(data: Cursor<RaiserObjectData>, valueIndex: int32): boole
 }
 
 function vmDestroyWalk(vm: RaiserVM, handle: int64): void {
-	vmNestIn(vm);
+	vm.dropNest += 1;
 	vmReleaseContents(vm, handle);
 	vmFreeCell(vm, handle);
 	vmNestOut(vm);
@@ -5311,14 +5298,14 @@ function vmFreeMovedCell(vm: RaiserVM, moved: int64): void {
 	const inner = innerHandle(vm, moved);
 	releaseShell(vm, moved);
 	if (!sole || inner == 0 || !rcDecIsLast(vm.arrayHeap, vm.objectHeap, inner)) return;
-	vmNestIn(vm);
+	vm.dropNest += 1;
 	vmFreeCell(vm, inner);
 	vmNestOut(vm);
 }
 
 function vmDestroyAggregate(vm: RaiserVM, handle: int64, plans: RaiserCopyPlan[], planIndex: int32): void {
 	if (handle == 0 || !rcDecIsLast(vm.arrayHeap, vm.objectHeap, handle)) return;
-	vmNestIn(vm);
+	vm.dropNest += 1;
 	vmReleaseByPlan(vm, handle, plans, planIndex);
 	vmFreeCell(vm, handle);
 	vmNestOut(vm);
@@ -5425,7 +5412,7 @@ function vmAssignInPlace(vm: RaiserVM, ia: int32, ib: int32, plans: RaiserCopyPl
 		vmError(vm, "internal: AssignInPlace takes a sole-owned source");
 		return;
 	}
-	vmNestIn(vm);
+	vm.dropNest += 1;
 	vmReleaseByPlan(vm, dest, plans, planIndex);
 	const d = handleIndex(dest);
 	const s = handleIndex(source);
