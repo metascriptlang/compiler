@@ -77,5 +77,8 @@ bool msCompletionQueueDrainAll(void);
 void msPoolLedgerThreadStart(void);
 void msPoolLedgerCollect(void);
 int32_t msPoolConfiguredWorkers(void);
+#ifdef _WIN32
+void msThreadExitArm(void* armed);
+#endif
 
 #endif
