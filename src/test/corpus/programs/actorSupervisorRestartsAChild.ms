@@ -1,4 +1,3 @@
-// @xfail(raiser): the checker refuses link/unlink/stop in the supervisor's actor methods on the Raiser, because the Raiser msActorLink, msActorUnlink and msActorStop reach module state (actorCellsTable): inbox 2026-11-23-raiser-stop-inside-an-actor-method-is-refused-for-module-state
 // @stdout: child started
 // @stdout: child stopped
 // @stdout: child started
