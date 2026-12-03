@@ -1479,7 +1479,7 @@ export function compileDirKey(lead: string[], trail: string[]): string {
 const PREFIX_MAP = "-ffile-prefix-map=";
 
 function keyedArgs(args: string[]): string[] {
-	return prefixMapsByToken(withoutIncludeDirs(args));
+	return withoutIncludeDirs(prefixMapsByToken(args));
 }
 
 export function prefixMapsByToken(args: string[]): string[] {
