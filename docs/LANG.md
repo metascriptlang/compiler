@@ -4076,9 +4076,9 @@ would throw. An owner dropped inside its own running call goes when that call en
 
 JS receives one function per owner: the same owner passed again, to any JS function, arrives as the
 function JS already has (`===`), so JS can find and remove a listener by it, and two `from` of one
-closure are two owners and two functions. The function takes a bool, an integer, a float or a
-string, each also nullable, or a JS object, and returns void or a bool, an integer, a float or a
-string, each also nullable. It may call JS functions and wasm functions, itself included; a throw
+closure are two owners and two functions. The function takes a bool, an integer, a float, a
+string or an exported enum, each also nullable, or a JS object, and returns void or a bool, an
+integer, a float, a string or an exported enum, each also nullable. It may call JS functions and wasm functions, itself included; a throw
 inside it reaches the JS caller as an `Error` with the message; outside `--danger` a JS value of the
 wrong type throws before wasm runs, as for a lent closure (`TypeError: jsKeepMisuse: argument 1 of
 closure 'f' expected string, found number`). A method, a constructor and a static method of a held
@@ -4197,8 +4197,8 @@ on C, JS, mixed JS + wasm and headless Chrome 149. Kept callbacks are `keptCallb
 `closureEnvDestroy`; a closure lent to a JS function is `closureLent*`, its refusals `refusedClosure`
 and `refusedClosureField`; a function JS keeps is `jsFunctionKept`, `jsFunctionKeptDrop`,
 `jsFunctionKeptSelfDrop`, `jsFunctionKeptIdentity`, `jsFunctionKeptCollector`, `jsFunctionKeptKinds`,
-`jsFunctionKeptWrong`, `jsFunctionKeptThrow`, `jsFunctionKeptSites`, `jsFunctionKeptLeak` and
-`jsFunctionKeptRecursion`, its refusals `refusedJsFunction` and `refusedJsFunctionChecker`, and
+`jsFunctionKeptEnum`, `jsFunctionKeptWrong`, `jsFunctionKeptThrow`, `jsFunctionKeptSites`,
+`jsFunctionKeptLeak` and `jsFunctionKeptRecursion`, its refusals `refusedJsFunction` and `refusedJsFunctionChecker`, and
 its example, with a driver that calls `onTick` with 2, 3 and, after `uninstall()`, 4, printed
 `total 2`, `total 5` and the throw built mixed (also `--release` and `--danger`), and `total 2`,
 `total 5`, `total 9` with `--wasm-placement=off` (m1m, 2026-12-03, tree `dbd0221f9212`, the driver
