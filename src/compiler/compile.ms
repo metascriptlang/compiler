@@ -3818,7 +3818,7 @@ function readReplay(path: string): string[][] {
 		if (line == "") continue;
 		const parts = line.split(" ").filter((part: string): boolean => part != "");
 		if (parts.length % 2 != 0) {
-			printError(`--watch-replay line '${line}' must be '<source> <target>' pairs`);
+			printError(`--watch-replay line '${line}' must be '<source> <target>', 'env NAME=VALUE' or 'define NAME=VALUE' pairs`);
 			exit(1);
 		}
 		steps.push(parts);
@@ -4038,8 +4038,19 @@ function watchNext(run: WatchRun, stopped: () => boolean): boolean {
 		const pairs = run.replay[run.step - 1];
 		run.changed = [];
 		for (let i = 0; i < pairs.length; i += 2) {
-			copyForReplay(pairs[i], pairs[i + 1]);
-			run.changed.push(pairs[i + 1]);
+			if (pairs[i] == "env") {
+				const at = pairs[i + 1].indexOf("=");
+				if (at <= 0) {
+					printError(`--watch-replay pair 'env ${pairs[i + 1]}' must be 'env NAME=VALUE'`);
+					exit(1);
+				}
+				env.set(pairs[i + 1].slice(0, at), pairs[i + 1].slice(at + 1, pairs[i + 1].length));
+			} else if (pairs[i] == "define") {
+				applyDefineSwitch(run.opts.defines, `--define=${pairs[i + 1]}`);
+			} else {
+				copyForReplay(pairs[i], pairs[i + 1]);
+				run.changed.push(pairs[i + 1]);
+			}
 		}
 		return true;
 	}

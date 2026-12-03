@@ -94,7 +94,7 @@ function parseAttrs(text: string): HashMap<string, string> {
 	return attrs;
 }
 
-const KNOWN_ATTRS = ["expect", "noop", "body-edit", "iface-edit", "modules", "rechecked", "lowered", "rebuilt", "fails", "segments-restored", "segments-evict", "segments-flip-bool", "lowered-loaded", "env", "lowered-mode", "lowered-refused"];
+const KNOWN_ATTRS = ["expect", "noop", "body-edit", "iface-edit", "modules", "rechecked", "lowered", "rebuilt", "fails", "segments-restored", "segments-evict", "segments-flip-bool", "lowered-loaded", "env", "define", "lowered-mode", "lowered-refused"];
 
 interface IcCase {
 	steps: IcStep[];
@@ -154,8 +154,7 @@ function parseCase(path: string): IcCase {
 	return { steps, xfail, verify };
 }
 
-// `env: NAME=VALUE` sets a variable for this step's builds and the steps after it. Only the replays that start a process per step
-// (segments, lowered) can change it between steps; the kept watch session holds one process, so runCase skips a case that carries one.
+// `env: NAME=VALUE` sets a variable for this step's builds and the steps after it; the kept watch session sets it from its replay file.
 function applyStepEnv(step: IcStep): void {
 	const text = step.attrs.get("env");
 	if (text == null) return;
@@ -174,9 +173,11 @@ function clearStepEnv(steps: IcStep[]): void {
 	}
 }
 
-function carriesStepEnv(steps: IcStep[]): boolean {
-	for (const step of steps) if (step.attrs.has("env")) return true;
-	return false;
+// `define: NAME=VALUE` defines a name for this step's builds and the steps after it, as `--define` does.
+function defineArgs(steps: IcStep[], upTo: int32): string[] {
+	const args: string[] = [];
+	for (let k = 0; k <= upTo; k += 1) if (steps[k].attrs.has("define")) args.push(`--define=${steps[k].attrs.get("define")!}`);
+	return args;
 }
 
 function cFilesIn(dir: string): string[] {
@@ -349,6 +350,8 @@ function runCase(name: string, steps: IcStep[], verify: boolean): CaseFailure {
 			put(`${dir}/steps/${k}/${f}`, text);
 			pairs.push(`${dir}/steps/${k}/${f} ${f}`);
 		}
+		if (steps[k].attrs.has("env")) pairs.push(`env ${steps[k].attrs.get("env")!}`);
+		if (steps[k].attrs.has("define")) pairs.push(`define ${steps[k].attrs.get("define")!}`);
 		if (pairs.length == 0) {
 			fail.reasons.push(`step ${k + 1} (line ${steps[k].line}) writes no file`);
 			return fail;
@@ -362,7 +365,8 @@ function runCase(name: string, steps: IcStep[], verify: boolean): CaseFailure {
 	materialize(work, state, everWritten);
 	env.set("MSC_CACHE_DIR", `${dir}/warmCache`);
 	if (verify) env.set("MSC_IC_VERIFY", "1");
-	const watched = execFileResult(MSC, ["build", "main.ms", "--hcr", `--watch-replay=${dir}/replay.txt`, "--emit=c", `--events=${dir}/events.jsonl`], work);
+	applyStepEnv(steps[0]);
+	const watched = execFileResult(MSC, ["build", "main.ms", "--hcr", `--watch-replay=${dir}/replay.txt`, "--emit=c", `--events=${dir}/events.jsonl`, ...defineArgs(steps, 0)], work);
 	env.delete("MSC_IC_VERIFY");
 	const statuses: WarmStatus[] = [];
 	const warmLogs: string[] = [];
@@ -390,7 +394,8 @@ function runCase(name: string, steps: IcStep[], verify: boolean): CaseFailure {
 		materialize(work, state, everWritten);
 		for (const f of cFilesIn(debug)) remove(`${debug}/${f}`);
 		env.set("MSC_CACHE_DIR", `${dir}/coldCache${k}`);
-		const cold = execFileResult(MSC, ["build", "main.ms", "--hcr", "--emit=c"], work);
+		applyStepEnv(step);
+		const cold = execFileResult(MSC, ["build", "main.ms", "--hcr", "--emit=c", ...defineArgs(steps, k)], work);
 		const warm = statuses[k];
 		if (k > 0 && warm.label == "rebuilt") console.log(`     ${name} ${where}: ${lineWith(warmLogs[k], "watch: rebuilding from scratch:")}`);
 		if (warm.label != "failed") {
@@ -459,7 +464,7 @@ function runCase(name: string, steps: IcStep[], verify: boolean): CaseFailure {
 		if (step.attrs.has("expect")) {
 			const want = step.attrs.get("expect")!.replaceAll("\\n", "\n").trim();
 			env.set("MSC_CACHE_DIR", `${dir}/runCache${k}`);
-			const ran = execFileResult(MSC, ["run", "main.ms"], work);
+			const ran = execFileResult(MSC, ["run", ...defineArgs(steps, k), "main.ms"], work);
 			if (!succeeded(ran) || ran.output.trim() != want) fail.reasons.push(`${where}: expected '${want}', the program printed:\n${both(ran)}`);
 		}
 	}
@@ -930,7 +935,7 @@ function runSegmentsCase(name: string, steps: IcStep[], totals: SegmentTotals): 
 		env.set("MSC_GLOBAL_CACHE_DIR", `${dir}/globalCache`);
 		env.set("MSC_SEGMENTS", "1");
 		env.set("MSC_CACHE_DIR", `${dir}/segmentCache${k}`);
-		const warm = execFileResult(MSC, [...build, "--time"], work);
+		const warm = execFileResult(MSC, [...build, "--time", ...defineArgs(steps, k)], work);
 		env.delete("MSC_SEGMENTS");
 		env.delete("MSC_GLOBAL_CACHE_DIR");
 		env.set("MSC_NO_GLOBAL_CACHE", "1");
@@ -940,7 +945,7 @@ function runSegmentsCase(name: string, steps: IcStep[], totals: SegmentTotals): 
 			remove(`${debug}/${f}`);
 		}
 		env.set("MSC_CACHE_DIR", `${dir}/coldCache${k}`);
-		const cold = execFileResult(MSC, build, work);
+		const cold = execFileResult(MSC, [...build, ...defineArgs(steps, k)], work);
 		totals.steps += 1;
 		const restored = segmentCount(both(warm), "restored");
 		totals.restored += restored;
@@ -1035,7 +1040,7 @@ function runLoweredCase(name: string, steps: IcStep[], danger: boolean, totals: 
 		env.set("MSC_LOWER_UNITS_MODE", step.attrs.has("lowered-mode") ? step.attrs.get("lowered-mode")! : "rw");
 		env.set("MSC_LOWER_UNITS_LIST", "1");
 		env.set("MSC_CACHE_DIR", `${dir}/warmCache${k}`);
-		const warm = execFileResult(MSC, [...build, "--time"], work);
+		const warm = execFileResult(MSC, [...build, "--time", ...defineArgs(steps, k)], work);
 		env.delete("MSC_LOWER_UNITS");
 		env.delete("MSC_LOWER_UNITS_MODE");
 		env.delete("MSC_LOWER_UNITS_LIST");
@@ -1044,7 +1049,7 @@ function runLoweredCase(name: string, steps: IcStep[], danger: boolean, totals: 
 		for (const f of warmFiles) put(`${dir}/warm${k}/${f}`, read(`${emitted}/${f}`));
 		removeAll(`${work}/out`);
 		env.set("MSC_CACHE_DIR", `${dir}/coldCache${k}`);
-		const cold = execFileResult(MSC, build, work);
+		const cold = execFileResult(MSC, [...build, ...defineArgs(steps, k)], work);
 		totals.steps += 1;
 		const loaded = loweredCount(both(warm), "loaded");
 		totals.loaded += loaded;
@@ -1355,12 +1360,8 @@ let expected = 0;
 let skipped = 0;
 for (const name of names) {
 	const c = parseCase(`${CASES}/${name}`);
-	if (carriesStepEnv(c.steps)) {
-		skipped += 1;
-		console.log(`skip ${name.replace(".txt", "")}: carries env steps, replayed by segments and lowered only`);
-		continue;
-	}
 	const result = runCase(name, c.steps, c.verify);
+	clearStepEnv(c.steps);
 	const reasons = result.reasons;
 	const tag = name.replace(".txt", "");
 	if (result.verifyReasons.length > 0) {
