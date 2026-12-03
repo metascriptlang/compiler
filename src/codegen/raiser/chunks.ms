@@ -14,7 +14,7 @@ import { ctorBodyPosition, isCtorSignature } from "../../checker/ctorRoutine";
 import { CheckerError, Severity, DispatchRegistry, ExportedSymInfo, dispatchEntryFor, dispatchOverridesFor } from "../../checker/context";
 import { mangleModuleName, buildModuleNameRoots, rootedModuleKey } from "../c/names";
 import { hcrSignatureKey, hcrVariableKey, hcrLayoutKey } from "../../compiler/hcrAbi";
-import { declaredTypeLayouts } from "../../transform/native/hcrIndirect";
+import { declaredTypeLayout } from "../../transform/native/hcrIndirect";
 import { isLiteralAlias } from "../../transform/native/hcrLift";
 import {
 	RaiserFuncMap, RaiserGlobalMap, RaiserCompState, RaiserFunctionSource, RaiserChunkLinks, RaiserRoutineKind,
@@ -318,6 +318,7 @@ interface ChunkState {
 	stdCalls: RaiserStdCall[];
 	dispatchBases: HashMap<string, Symbol>;
 	dispatchOrder: string[];
+	laidOut: HashSet<Node>;
 }
 
 function refKey(kind: RaiserChunkRef, module: string, symbol: string, key: string): string {
@@ -396,10 +397,18 @@ function reserveDecl(st: ChunkState, at: int32): int32 {
 	return local;
 }
 
+function addLayout(st: ChunkState, stmt: Node): void {
+	const layout = declaredTypeLayout(stmt);
+	if (layout == null || st.laidOut.has(stmt)) return;
+	st.laidOut.add(stmt);
+	st.chunk.layouts.push({ name: layout.name, key: hcrLayoutKey(layout.subject) });
+}
+
 function carry(st: ChunkState, at: int32): int32 {
 	const decl = st.table.decls[at];
 	const local = reserveDecl(st, at);
 	addOwnGlobals(st, decl.node, decl.copyKey);
+	addLayout(st, decl.node);
 	st.pending.push(at);
 	return local;
 }
@@ -567,7 +576,7 @@ function compileDecl(st: ChunkState, at: int32): void {
 
 function newChunkState(table: ChunkDecls, id: string, inStd: boolean, library: boolean, dispatchBases: HashMap<string, Symbol>, dispatchOrder: string[]): ChunkState {
 	const chunk: RaiserChunk = { id, library, functions: [], imports: [], globals: [], globalImports: [], classes: [], exports: [], init: -1, deinit: -1, layouts: [], beforeReload: [], afterReload: [] };
-	return { table, chunk, funcMap: createFuncMap(table.registry), slots: [], inStd, own: new HashMap<int32, int32>(), imports: new HashMap<string, int32>(), globalSlots: new HashMap<Symbol, ChunkGlobalSlot>(), globalImports: new HashMap<string, int32>(), classes: new HashMap<string, int32>(), pending: [], compilingInStd: false, stdCalls: [], dispatchBases, dispatchOrder };
+	return { table, chunk, funcMap: createFuncMap(table.registry), slots: [], inStd, own: new HashMap<int32, int32>(), imports: new HashMap<string, int32>(), globalSlots: new HashMap<Symbol, ChunkGlobalSlot>(), globalImports: new HashMap<string, int32>(), classes: new HashMap<string, int32>(), pending: [], compilingInStd: false, stdCalls: [], dispatchBases, dispatchOrder, laidOut: new HashSet<Node>() };
 }
 
 function drainCarried(st: ChunkState): void {
@@ -640,7 +649,7 @@ function compileModuleChunk(table: ChunkDecls, mi: int32, hostKeepsGlobals: bool
 			if (decl.sym.symFlags.has(SymbolFlag.BeforeReload)) st.chunk.beforeReload.push(entry);
 			if (decl.sym.symFlags.has(SymbolFlag.AfterReload)) st.chunk.afterReload.push(entry);
 		}
-		for (const layout of declaredTypeLayouts(input.program)) st.chunk.layouts.push({ name: layout.name, key: hcrLayoutKey(layout.subject) });
+		for (const stmt of pd.programStmts) if (!table.copyStmts.has(stmt)) addLayout(st, stmt);
 		const exported = new HashSet<Symbol>();
 		for (const stmt of pd.programStmts) {
 			if (table.copyStmts.has(stmt)) continue;
