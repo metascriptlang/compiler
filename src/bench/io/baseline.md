@@ -543,6 +543,74 @@ day before, main against the change alone: 32 B 6.90 against 5.26, 1 KiB 8.44 ag
 Not measured: any of these rows on a quiet host or a second time on rtx; calloc, another thread's frees and the
 rows without threads in time; instructions on macOS; Linux arm64; Windows.
 
+## The audit's residuals closed, and each remaining gap to Nim's allocator named — rtx and M3 Max, 2026-12-02
+
+An audit of the section above found shapes that cost instructions and keep every program's result. They landed as
+two changes: main `ef8b28e0fdf` and main `c55c8904bb4` (tree `f6da99d481e3`, whose `runtime/allocator.c` is the
+file measured, blob `b080f91fdfde`). The arms are compiled as above (gcc 15.2 `-O3`, the clang 23.1.4 msc ships
+under its danger flags): `runtime/allocator.c` of `e820752319b`, of each change and Nim `15dd34468`. Raw
+output, drivers and reports: `~/metascript/.wt/runtime-allocator.probes/audit1202/` (traces `T3` `T4` `T5` `M` `M2`
+`R` `L`) and `fix1202/` (counts `small1/cnt.txt`, `big1/counts2.out`, `small2c/m1.out`, `r1.out`, `b2.out`).
+
+User-space instructions an operation on rtx, before / first change / second change / Nim (the same in every pass):
+
+| row | clang | gcc |
+|---|---|---|
+| take and free with 64 live, 64 B | 78.5 / 78.5 / 74.6 / 98.0 | 81.5 / 81.5 / 79.5 / 92.0 |
+| the same, 1 KiB | 95.7 / 95.7 / 92.7 / 98.0 | 102.3 / 102.7 / 101.0 / 92.0 |
+| the same, 64 KiB | 410.5 / 380.8 / 349.6 / 326.2 | 412.2 / 387.4 / 378.2 / 283.7 |
+| the calloc row, 32 B | 110.0 / 110.0 / 94.0 / 118.0 | 101.0 / 101.0 / 98.0 / 123.0 |
+| a free alone, 64 B | 47.3 / 47.3 / 45.3 / 40.0 | 48.3 / 48.4 / 47.4 / 36.0 |
+| a free alone, 64 KiB | 284.7 / 256.7 / 244.7 / 114.6 | 281.6 / 262.1 / 259.6 / 105.6 |
+| a free by another thread, 32 B | 94.2 / 67.2 / 68.2 / 23.0 | 85.2 / 67.2 / 67.2 / 23.0 |
+
+The first change dispatches a free by another thread once instead of twice and reshapes four spots of the big
+path. The second gives one zeroed object its own entry, lets a thread without a region read a sentinel handle so a
+take and a free test nothing for it, inlines the big take's search and the big release into their callers in
+threaded builds, and makes the small unlink load a neighbour's header before it stores into it. Two rows rise by
+one instruction under clang with the second change: a take of 2048 B in bulk (52 to 53) and a free by another
+thread (the sentinel). Result hashes over a fixed and a stepping clock equal the tree before under both compilers,
+threads on and off (32 lines), and 180 refusals compare equal (`small2c/m1.out`). The bare object's text is equal
+at `-O3` under both compilers (`small2c/b2.out`).
+
+The unlink's load is for Apple silicon: when each chunk holds one cell (2048 to 4032 B), a take stored into a cold
+neighbour header and paid about 75 ns for it; loading first takes 200,000 takes of 2048 B from 104-108 ns to
+25-27 ns on the M3 Max under Apple clang (minimum of 15 repeats, two runs; Nim 27-29; `fix1202/small2/raw/`).
+On rtx the same commit is not separated from the one before it on any row (`small2c/c1.out`).
+
+What stays behind Nim, with its measured cause:
+
+- A free by another thread (trace `R`, rtx, paired medians of 31 interleaved repeats, gcc / clang): Nim ahead by
+  1.10 / 1.07 ns at 32 B, 4.65 / 4.67 at 256 B, 8.59 / 9.73 at 2 KiB. An arm that only stores the sent mark and
+  refuses nothing is within 1.6 ns of Nim at every size, so the gap is the claim that refuses a second free on the
+  freeing thread (ULTRALOCK M10). The 44 instructions above Nim are the handed-out bound 6, the claim 8, the size
+  refusal 3, the 16 KiB bound on held bytes 4, the test for a thread without a region 4, the call 5 and the batch
+  14 (gcc). Inlining the call costs the owner's own free 2 to 3 instructions under clang; asking for the cell's
+  line for writing ahead of the claim is not separated under gcc and 0.5 and 2.5 ns slower under clang at 256 B
+  and 2 KiB. Neither is kept.
+- The owner's own free in address order at 256 B and above: the load of the freed cell's mark (trace `T3`: 50% to
+  56% of the gap at 256 B; on the M3 Max 5.3 of 5.5 ns, trace `L`), the refusal of a cell already on its chunk's
+  free list (M10).
+- An owner whose blocks four spinning threads free (traces `T4`, `T5`, gcc, 32 B): owner cycles 101.2 against 77.9
+  at the 10th percentile, ns an operation level (39.6 against 40.9). Nim's owner does no less work on the chunk
+  header; its freers run 14 to 60 messages behind the owner and ours 4, so ours read the header line the owner is
+  writing. A header of two lines closes it and changes how many cells a page holds, hence the order of addresses:
+  not kept.
+- 1,000,000 cells of 32 B taken then freed on the M3 Max (trace `L`, paired medians of 30 repeats, Apple clang /
+  the bundle's clang): through the measuring shim the free phase is 3.86 / 3.92 ns behind Nim (4.82 / 5.09 in a
+  run of 40 repeats), and 3.20 / 3.22 ns of that is the shim, whose free is one branch to `msHeapFree`; called
+  directly ours is 0.66 / 0.70 ns behind, about 0.5 of it the mark test. A program msc builds reaches
+  `msHeapFree` from 18 call sites, none of them a one-branch function. The Apple silicon bulk row of the section
+  above was measured through that shim.
+- A big take and free: the laws of the section above (pages going back on time, the left join, the payload
+  spread), unchanged.
+
+Not measured: Windows in time or instructions (the allocator guards of the second change ran there and on macOS,
+with the verdicts of the tree before); a quiet host for any time above; a free by another thread on Apple silicon
+or of a block above 4032 B; why a one-branch function ahead of `msHeapFree` costs 3 ns on the M3 Max. The shape
+that keeps the owner's free-list head in the region while four threads free (trace `T5`: 72.2 to 53.8 ns a
+message under gcc in the harness) is not built.
+
 ## The actor send's pid lookup — rtx and m1m, 2026-11-19
 
 A send resolves its pid through `msActorFromPidSlot`, which publishes the shell in a hazard slot and reads the
