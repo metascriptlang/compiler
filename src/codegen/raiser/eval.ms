@@ -4028,6 +4028,26 @@ test "engine: an in-place host call returning int64 | null or float64 | null wri
 	assert vm.output == "9 -1 1 1.5 -100.25\n", vm.output;
 }
 
+const COUNTED_LOCAL = "struct Tag { name: string; n: int64 } const names: string[] = ['ab', 'cd'];"
+	+ " function loop(): int64 { let s: int64 = 0; let t: Tag = { name: names[0], n: 0 };"
+	+ " for (let i: int64 = 0; i < 4; i = i + 1) { t = { name: names[i & 1] + 'x', n: i }; s = s + t.name.length + t.n; } return s; }"
+	+ " function takes(t: Tag): int64 { return t.name.length + t.n; }"
+	+ " function passes(): int64 { const t: Tag = { name: 'p' + names[1], n: 5 }; return takes(t) + t.n; }"
+	+ " console.log(loop(), passes());";
+
+test "engine: a local struct with a string, used only by its literals and field reads, is a frame block with no cell" {
+	const f = gapFunc(COUNTED_LOCAL, "loop");
+	const text = disasmFunc(f);
+	assert countNamed(f, "NewObject") == 0 && countNamed(f, "Box") == 0 && countNamed(f, "MoveN") >= 1 && text.includes("LoadFrame R"), text;
+	const vm = evalVM(COUNTED_LOCAL);
+	assert vm.error == "" && vm.output == "18 10\n", `${vm.error} ${vm.output}`;
+}
+
+test "engine: a local struct with a string that is passed by value keeps its cell" {
+	const f = gapFunc(COUNTED_LOCAL, "passes");
+	assert countNamed(f, "NewObject") == 1 && countNamed(f, "MoveN") == 0, disasmFunc(f);
+}
+
 test "engine: a boxed host function returning int64 | null or float64 | null fills the same block" {
 	registerNullableHosts(false);
 	const vm = evalVM(NULLABLE_HOST);

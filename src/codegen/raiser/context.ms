@@ -144,6 +144,7 @@ export interface RaiserCompState {
 	regClasses: RaiserRegClass[];
 	layouts: VmLayouts;
 	legacyRoots: HashSet<Symbol>;
+	countedLocals: HashSet<Symbol>;
 	resultType: Type | null;
 	resultShape: RaiserSlotShape | null;
 	lentParam: Symbol | null;
@@ -192,7 +193,7 @@ export function createCompState(): RaiserCompState {
 	const locals: RaiserLocals = { items: localItems };
 	const loopItems: RaiserLoopInfo[] = [];
 	const loopStack: RaiserLoopStack = { items: loopItems };
-	return { code, constants, nextReg: 0, regClasses: [], layouts: createVmLayouts(), legacyRoots: new HashSet<Symbol>(), resultType: null, resultShape: null, lentParam: null, locals, loopStack,
+	return { code, constants, nextReg: 0, regClasses: [], layouts: createVmLayouts(), legacyRoots: new HashSet<Symbol>(), countedLocals: new HashSet<Symbol>(), resultType: null, resultShape: null, lentParam: null, locals, loopStack,
 		funcMap: createFuncMap(), copyTypes: [], copyPlans: [], classTypes: [], globals: { items: [] }, receiverReg: -1, hookMovedAt: -1, hookMovedReg: -1, moveTempAt: -1, moveTempReg: -1, moveTempSource: null, packedMoveAt: -1, packedMoveSource: null, tries: [], cellNodes: [], cellRegs: [], loopReadNodes: [], loopReadRegs: [], argSlices: [], argViews: [], site: 0, inlineSites: [], siteIds: new HashMap<InlineFrame, int32>(), defaultResult: -1, routineRefs: [], hostSignatures: [], refusalMark: _refusalsQueued };
 }
 

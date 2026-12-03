@@ -52,6 +52,29 @@ function packedEligibleAt(t: Type | null, depth: int32): boolean {
 	return size >= 0 && size <= PACKED_MAX_BYTES && alignOfType(target, t) > 0;
 }
 
+// A value struct whose stored fields are packed scalars or strings, with at least one string: the counted layout a
+// frame block holds for a local whose every use is already converted (codegen/raiser/countedLocals.ms). Every other
+// shape keeps its cell.
+export function raiserCountedBlockEligible(t: Type | null): boolean {
+	if (t == null) return false;
+	let body = t;
+	while ((body.kind == TypeKind.Alias || body.kind == TypeKind.GenericInstance) && body.typeReturn != null) body = body.typeReturn;
+	if (body.kind != TypeKind.Struct || !isStructType(body) || isMaybeType(body) || isAwaitable(body)) return false;
+	if (packedHasUserHook(body) || body.typeNames.length != body.typeChildren.length) return false;
+	let strings = 0;
+	for (const field of body.typeChildren) {
+		if (storesNothing(body, field)) continue;
+		if (field.kind == TypeKind.String) {
+			strings += 1;
+			continue;
+		}
+		if (field.kind == TypeKind.Struct || field.kind == TypeKind.Tuple || field.kind == TypeKind.SizedArray || !packedEligibleAt(field, 1)) return false;
+	}
+	const target = hostTargetInfo();
+	const size = sizeOfType(target, body);
+	return strings > 0 && size >= 0 && size <= PACKED_MAX_BYTES && alignOfType(target, body) > 0;
+}
+
 function packedHasUserHook(t: Type): boolean {
 	if (declaresUserHook(t)) return true;
 	for (const op of t.attachedOps) {

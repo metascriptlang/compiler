@@ -8,11 +8,11 @@ import {
 import { makeSymbol } from "../../checker/symbol";
 import { declaresUserHook } from "../../checker/instantiate";
 import {
-	raiserPackedEligible, classifyType,
+	raiserPackedEligible, raiserCountedBlockEligible, classifyType,
 } from "../../analyzer/classify";
 import { createTransformContext } from "../../transform/context";
 import { createVmLayouts, vmLayoutOf } from "../../codegen/raiser/layout";
-import { packedSlotShapeOf, allocFor } from "../../codegen/raiser/valueCopy";
+import { packedSlotShapeOf, countedSlotShapeOf, allocFor } from "../../codegen/raiser/valueCopy";
 import {
 	RaiserCompState, RaiserTryInfo, createCompState, allocPackedBlock, allocBlock, allocWord,
 	allocRef, declareLocal, localSlotShape, resolveLocal, regIsFixedLocal,
@@ -398,4 +398,29 @@ test "raiserPackedPlaces: jump past RetN still requires an implicit return" {
 	emitImplicitReturn(s);
 	assert s.code[s.code.length - 1].op == RaiserOpcode.Ret;
 	assert s.code.length == 4;
+}
+
+test "raiserPackedPlaces: a struct of scalars and strings is a counted block shape, never a type-wide packed shape" {
+	const tag = declaredStruct(createStruct("CountedTag", ["name", "n"], [stringType(), wordType()], true));
+	const layouts = createVmLayouts();
+	assert raiserCountedBlockEligible(tag) && !raiserPackedEligible(tag);
+	assert packedSlotShapeOf(layouts, tag) == null;
+	assert countedSlotShapeOf(layouts, tag)!.words == 3;
+	const two = declaredStruct(createStruct("CountedTwo", ["a", "b", "k"], [stringType(), stringType(), wordType()], true));
+	assert countedSlotShapeOf(layouts, two)!.words == 5;
+}
+
+test "raiserPackedPlaces: a counted block refuses what is not a flat scalar-and-string struct" {
+	const word = wordType();
+	assert !raiserCountedBlockEligible(pairType());
+	assert !raiserCountedBlockEligible(stringType());
+	assert !raiserCountedBlockEligible(createTuple([stringType(), word]));
+	assert !raiserCountedBlockEligible(createStruct("Held", ["name", "r"], [stringType(), createRef(pairType())], true));
+	assert !raiserCountedBlockEligible(createStruct("Nested", ["name", "p"], [stringType(), pairType()], true));
+	assert !raiserCountedBlockEligible(createStruct("Arr", ["name", "xs"], [stringType(), createArray(word)], true));
+	assert !raiserCountedBlockEligible(createStruct("NotAValue", ["name"], [stringType()], false));
+	for (const op of [AttachedOp.AttachedDestructor, AttachedOp.AttachedAsgn, AttachedOp.AttachedSink, AttachedOp.AttachedWasMoved]) {
+		const t = createStruct("HookedCounted", ["name"], [stringType()], true);
+		assert !raiserCountedBlockEligible(hooked(t, op));
+	}
 }

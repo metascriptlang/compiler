@@ -9,7 +9,7 @@ import { RaiserOpcode, RaiserInstruction, RaiserRegClass, raiserABC, raiserAx, M
 import { MemKind, VmPlacement, NOT_MAYBE } from "../../raiser/layout";
 import { VmLayouts, memKindOf, vmLayoutOf, vmStructPlacement, isScalarClass } from "./layout";
 import { RaiserSlotShape } from "../../raiser/bytecode";
-import { raiserPackedEligible } from "../../analyzer/classify";
+import { raiserPackedEligible, raiserCountedBlockEligible } from "../../analyzer/classify";
 import { RaiserValue, RaiserValueKind, createClassType, setClassPlacement, CLOSURE_LAYOUT, raiserInt, raiserConstString, raiserFloat, raiserBool, raiserNil, RAISER_NO_CLASS } from "../../raiser/value";
 import { isMetaWireSym } from "../../compiler/meta/nodeSym";
 import { peelToRepr, unwrapRef, isUncountedElement, getElementType, isAwaitable, unwrapRefNullUnion, isPlainFunctionPointer, isCountedRef, isUnownedSlot } from "../../checker/types";
@@ -34,6 +34,23 @@ export function packedSlotShapeOf(
 	if (layout.kind != MemKind.Block) return null;
 	const words = Math.max(1, Math.ceil((layout.size as number) / 8));
 	return { words, block: true };
+}
+
+export function countedSlotShapeOf(
+	layouts: VmLayouts,
+	valueType: Type | null,
+): RaiserSlotShape | null {
+	if (valueType == null || !raiserCountedBlockEligible(valueType)) return null;
+	const layout = vmLayoutOf(layouts, valueType);
+	if (layout.kind != MemKind.Block) return null;
+	return { words: Math.max(1, Math.ceil((layout.size as number) / 8)), block: true };
+}
+
+export function frameSlotShapeOf(
+	layouts: VmLayouts,
+	valueType: Type | null,
+): RaiserSlotShape | null {
+	return packedSlotShapeOf(layouts, valueType) ?? countedSlotShapeOf(layouts, valueType);
 }
 
 function copyPlan(s: RaiserCompState, valueType: Readonly<Type | null>): int32 {

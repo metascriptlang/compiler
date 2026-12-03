@@ -39,9 +39,10 @@ import { createLegacyEntry, locationResult } from "./packedCalls";
 import { packedSlotShapeOf } from "./valueCopy";
 import { createVmLayouts } from "./layout";
 import { RaiserSlotShape } from "../../raiser/bytecode";
-import { HiddenDerefData, HiddenStdConvData, ArrayAccessData, CallExprData, UnaryExprData, BinaryExprData } from "../../ast/node";
+import { HiddenDerefData, HiddenStdConvData, ArrayAccessData, CallExprData, UnaryExprData, BinaryExprData, MemberExprData } from "../../ast/node";
 import { skipModifier, TypeVisitSet } from "../../checker/types";
-import { isFrameOwnershipCall } from "./drcLower";
+import { isFrameOwnershipCall, countedBlockHook } from "./drcLower";
+import { raiserCountedBlockEligible } from "../../analyzer/classify";
 import { emitZeroValue, allocFor, regClassOf, zeroScalar, fieldInst, layoutOf, slotKindsOf } from "./valueCopy";
 import { registerCoreParsers } from "../../parser/statements/core";
 import { checkProgram } from "../../checker/checkPass";
@@ -215,6 +216,102 @@ function collectRootsIn(s: RaiserCompState, node: Node, aliases: Symbol[]): void
 	forEachChild(node, (child: Node): void => collectRootsIn(s, child, aliases));
 }
 
+// A local whose every use is converted to a counted frame block: the declaration, an object literal assigned or sunk
+// into it, a field read, its destroy and its wasMoved. One use outside that list leaves the local a cell.
+export function collectCountedLocals(s: RaiserCompState, body: Node): void {
+	const candidates = new HashSet<Symbol>();
+	const found: Symbol[] = [];
+	findCountedLocals(body, candidates, found);
+	if (found.length == 0) return;
+	let before = -1;
+	for (let count = found.length; count != before; ) {
+		before = count;
+		const sunk = new HashSet<Symbol>();
+		scanCountedUses(body, [], false, candidates, sunk);
+		count = 0;
+		for (const sym of found) if (candidates.has(sym)) count += 1;
+	}
+	for (const sym of found) if (candidates.has(sym) && !s.legacyRoots.has(sym)) s.countedLocals.add(sym);
+}
+
+function findCountedLocals(node: Node, candidates: HashSet<Symbol>, found: Symbol[]): void {
+	if (node.kind == NodeKind.VariableDecl && node.resolvedSym != null && raiserCountedBlockEligible(node.nodeType)) {
+		const init = (node.data as VariableDeclData).initializer;
+		if (init == null || init.kind == NodeKind.NullLiteral || init.kind == NodeKind.ObjectLiteral) {
+			candidates.add(node.resolvedSym);
+			found.push(node.resolvedSym);
+		}
+	}
+	forEachChild(node, (child: Node): void => findCountedLocals(child, candidates, found));
+}
+
+function isFunctionLike(kind: NodeKind): boolean {
+	return kind == NodeKind.FunctionDecl || kind == NodeKind.ArrowFunction || kind == NodeKind.FunctionExpr || kind == NodeKind.MethodDecl || kind == NodeKind.ConstructorDecl || kind == NodeKind.ClassDecl;
+}
+
+function scanCountedUses(node: Node, up: Node[], inFunction: boolean, candidates: HashSet<Symbol>, sunk: HashSet<Symbol>): void {
+	if (node.kind == NodeKind.Identifier && node.resolvedSym != null && candidates.has(node.resolvedSym) && (inFunction || !admitsCountedUse(node, up, candidates, sunk))) {
+		candidates.delete(node.resolvedSym);
+	}
+	const nested = inFunction || isFunctionLike(node.kind);
+	up.push(node);
+	forEachChild(node, (child: Node): void => scanCountedUses(child, up, nested, candidates, sunk));
+	up.pop();
+}
+
+function admitsCountedUse(id: Node, up: Node[], candidates: HashSet<Symbol>, sunk: HashSet<Symbol>): boolean {
+	const parent = up.length > 0 ? up[up.length - 1] : null;
+	const grand = up.length > 1 ? up[up.length - 2] : null;
+	if (parent == null) return false;
+	if (parent.kind == NodeKind.BinaryExpr) {
+		const d = parent.data as BinaryExprData;
+		return d.operator == "=" && d.left == id && d.right.kind == NodeKind.ObjectLiteral && grand != null && grand.kind == NodeKind.ExprStmt;
+	}
+	if (parent.kind == NodeKind.HiddenAddr) {
+		if (grand == null || grand.kind != NodeKind.CallExpr) return false;
+		const call = grand.data as CallExprData;
+		const hook = countedBlockHook(call);
+		if (call.arguments[0] == parent) {
+			if (hook == 1) return true;
+			if (hook != 2) return false;
+			const source = unwrapAddr(call.arguments[1]);
+			return source.kind == NodeKind.ObjectLiteral || source.kind == NodeKind.Identifier && source.resolvedSym != null && candidates.has(source.resolvedSym);
+		}
+		if (hook != 2 || call.arguments[1] != parent || id.resolvedSym == null || sunk.has(id.resolvedSym)) return false;
+		const dest = unwrapAddr(call.arguments[0]);
+		if (dest.kind != NodeKind.Identifier || dest.resolvedSym == null || !candidates.has(dest.resolvedSym)) return false;
+		sunk.add(id.resolvedSym);
+		return true;
+	}
+	if (parent.kind == NodeKind.MemberExpr && (parent.data as MemberExprData).object == id) {
+		const at = id.nodeType != null ? countedFieldIndex(id.nodeType, (parent.data as MemberExprData).property) : -1;
+		if (at < 0 || grand == null) return false;
+		const field = countedFieldType(id.nodeType!, at);
+		if (field.kind == TypeKind.String) return grand.kind == NodeKind.MemberExpr && (grand.data as MemberExprData).object == parent;
+		if (grand.kind == NodeKind.BinaryExpr) return (grand.data as BinaryExprData).left != parent;
+		return grand.kind != NodeKind.HiddenAddr && grand.kind != NodeKind.UnaryExpr && grand.kind != NodeKind.UpdateExpr;
+	}
+	return false;
+}
+
+function unwrapAddr(node: Node): Node {
+	return node.kind == NodeKind.HiddenAddr ? (node.data as HiddenDerefData).expr : node;
+}
+
+function countedBody(t: Type): Type {
+	let body = t;
+	while ((body.kind == TypeKind.Alias || body.kind == TypeKind.GenericInstance) && body.typeReturn != null) body = body.typeReturn;
+	return body;
+}
+
+function countedFieldIndex(t: Type, name: string): int32 {
+	return countedBody(t).typeNames.indexOf(name) as int32;
+}
+
+function countedFieldType(t: Type, at: int32): Type {
+	return countedBody(t).typeChildren[at];
+}
+
 export function planPackedRoutine(funcMap: RaiserFuncMap, idx: int32, params: Symbol[], body: Node, routine: Symbol | null, entryIdx: int32): boolean {
 	if (routine == null || routine.symbolType == null || runtimeHostName(routine) != "" || routine.symFlags.has(SymbolFlag.GeneratedOp) || dispatchEntryFor(funcMap.dispatchRegistry, routine) != null) return false;
 	const resultType = routine.symbolType.typeReturn;
@@ -248,6 +345,7 @@ export function compileFuncBody(funcMap: RaiserFuncMap, fnName: string, paramSym
 	const legacyParams: Symbol[] = [];
 	for (let i = 0; i < paramSyms.length; i += 1) if (packed == null || !packed.shape.params[i].block) legacyParams.push(paramSyms[i]);
 	collectLegacyRoots(s, body, legacyParams);
+	collectCountedLocals(s, body);
 	s.resultType = routine != null && routine.symbolType != null ? routine.symbolType.typeReturn : null;
 	s.resultShape = packed != null ? packed.shape.result : null;
 	for (let i = 0; i < paramSyms.length; i += 1) {

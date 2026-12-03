@@ -46,6 +46,7 @@ import { projectedPlace } from "../../transform/place";
 import { readsMemberInPlace } from "../../analyzer/inject";
 import { isViewCall } from "../../checker/effects";
 import { packedSlotShapeOf } from "./valueCopy";
+import { isCountedString, isCountedBlock, emitReleaseCounted } from "./packedValues";
 import { lentFirstLocation } from "./lentFirst";
 import { allocShapedCall, shapedArgumentBase, emitShapedCall } from "./packedCalls";
 import { vmLayoutOf } from "./layout";
@@ -711,6 +712,13 @@ function checkPackedPresent(s: RaiserCompState, place: RaiserFramePlace): void {
 }
 
 export function copyPackedExpr(s: RaiserCompState, dest: RaiserFramePlace, node: Node): void {
+	if (isCountedBlock(dest.valueType)) throw new Error("internal: a counted block is copied from a use the counted-local predicate did not admit");
+	if (isCountedString(dest.valueType)) {
+		const value = compileExpr(s, node);
+		if (classOfReg(s, value) != RaiserRegClass.Ref) throw new Error("internal: a counted string field takes a Ref register");
+		emitPackedStore(s, s.layouts, dest, value);
+		return;
+	}
 	if (vmLayoutOf(s.layouts, dest.valueType).kind == MemKind.Block) emitPackedCopy(s, s.layouts, dest, compilePackedExpr(s, node, dest.valueType));
 	else {
 		const value = compileExpr(s, node);
@@ -743,6 +751,14 @@ export function notePackedMove(s: RaiserCompState, dest: Type, node: Node): void
 }
 
 export function movePackedExpr(s: RaiserCompState, dest: RaiserFramePlace, node: Node): void {
+	if (isCountedBlock(dest.valueType)) {
+		const held = node.kind == NodeKind.Identifier ? storedFramePlace(s, node) : null;
+		if (node.kind != NodeKind.ObjectLiteral && (held == null || !isCountedBlock(held.valueType))) throw new Error("internal: a counted block is replaced from a use the counted-local predicate did not admit");
+		const source = held ?? compilePackedExpr(s, node, dest.valueType);
+		emitReleaseCounted(s, s.layouts, dest);
+		emitPackedCopy(s, s.layouts, dest, source);
+		return;
+	}
 	copyPackedExpr(s, dest, node);
 	notePackedMove(s, dest.valueType, node);
 }
@@ -867,6 +883,7 @@ export function compilePackedExpr(s: RaiserCompState, node: Node, valueType: Typ
 
 function compilePackedExprRaw(s: RaiserCompState, node: Node, valueType: Type): RaiserFramePlace {
 	const stored = storedFramePlace(s, node);
+	if (stored != null && isCountedBlock(valueType)) throw new Error("internal: a counted block is read whole by a use the counted-local predicate did not admit");
 	if (stored != null && typeKey(stored.valueType) == typeKey(valueType)) {
 		const result = allocPackedValue(s, s.layouts, valueType);
 		emitPackedCopy(s, s.layouts, result, stored);
@@ -1053,7 +1070,7 @@ function unwrapCellCarrier(s: RaiserCompState, node: Node, inner: Node): int32 {
 
 function compileExprRaw(s: RaiserCompState, node: Node): int32 {
 	const frame = packedRvalue(s, node) ? null : packedPlaceOf(s, node);
-	if (frame != null) return vmLayoutOf(s.layouts, frame.valueType).kind == MemKind.Block ? emitPackedToLegacy(s, s.layouts, frame).reg : emitPackedLoad(s, s.layouts, frame);
+	if (frame != null) return vmLayoutOf(s.layouts, frame.valueType).kind == MemKind.Block && !isCountedString(frame.valueType) ? emitPackedToLegacy(s, s.layouts, frame).reg : emitPackedLoad(s, s.layouts, frame);
 	if (node.kind == NodeKind.TypeAssertion) {
 		const inner = (node.data as TypeAssertionData).asExpr;
 		if (inner.nodeType != null && isMaybeType(peelTransparentInstance(inner.nodeType)) && packedSlotShapeOf(s.layouts, inner.nodeType) != null && !isMaybeType(peelTransparentInstance(node.nodeType!))) {
@@ -1081,7 +1098,7 @@ function compileExprRaw(s: RaiserCompState, node: Node): int32 {
 			}
 			if (isMaybeType(body) && d.property == "value" && node.flags.has(NodeFlag.ConvCheck)) checkPackedPresent(s, owner);
 			const field = packedField(s, s.layouts, owner, d.property);
-			return vmLayoutOf(s.layouts, field.valueType).kind == MemKind.Block ? emitPackedToLegacy(s, s.layouts, field).reg : emitPackedLoad(s, s.layouts, field);
+			return vmLayoutOf(s.layouts, field.valueType).kind == MemKind.Block && !isCountedString(field.valueType) ? emitPackedToLegacy(s, s.layouts, field).reg : emitPackedLoad(s, s.layouts, field);
 		}
 		if (d.object.nodeType != null && isMaybeType(peelTransparentInstance(d.object.nodeType)) && packedSlotShapeOf(s.layouts, d.object.nodeType) != null) {
 			const carrier = compileExpr(s, d.object);
