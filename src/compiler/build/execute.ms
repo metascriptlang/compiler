@@ -201,6 +201,18 @@ function treeHash(path: string, hashed: string[]): string {
 	return `d:${hashContent(acc)}`;
 }
 
+let damagedOutputs = 0;
+
+function storedStep(n: GraphNode, store: string, key: string, hashOf: ((path: string) => string) | null = null): string {
+	const known = storedOutput(store, key, hashOf);
+	if (known == "" || treeHash(known, []).slice(2) == basename(known)) return known;
+	damagedOutputs += 1;
+	removeAll(known);
+	removeAll(`${known}.u`);
+	console.log(`stepStore: ${label(n)}: stored output does not match its digest, running again (damaged=${damagedOutputs})`);
+	return "";
+}
+
 function keyPath(x: Execution, path: string): string {
 	return path.startsWith(`${x.projectRoot}/`) ? path.slice(x.projectRoot.length + 1, path.length) : path;
 }
@@ -284,7 +296,7 @@ function runCompile(x: Execution, n: GraphNode, staticLib: boolean): Job | null 
 	for (const libId of n.link) key = `${key}link:${x.digests.get(libId)!}\n`;
 	const store = storeDir(x);
 	resetHeaderPresence();
-	const known = storedOutput(store, key, (path: string): string => {
+	const known = storedStep(n, store, key, (path: string): string => {
 		if (path.startsWith(PROJECT_DEP_COMMENT)) {
 			return projectDependencyCurrent(path.slice(PROJECT_DEP_COMMENT.length)) ? "current" : "stale";
 		}
@@ -387,7 +399,7 @@ function runCommand(x: Execution, n: GraphNode): Job | null {
 	if (n.stdin != null) key = `${key}stdinPath:${inputHash(x, n.stdin)}\n`;
 	for (const c of n.checks) key = `${key}check:${c.stderr}:${c.exact}:${hashContent(c.text)}\n`;
 	const store = storeDir(x);
-	const known = n.sideEffects || live ? "" : storedOutput(store, key, (path: string): string => {
+	const known = n.sideEffects || live ? "" : storedStep(n, store, key, (path: string): string => {
 		x.hashed.push(rootedPath(x, path));
 		return hashFile(rootedPath(x, path));
 	});
@@ -482,7 +494,7 @@ function runWriteFiles(x: Execution, n: GraphNode): void {
 	let key = `${STORE_FORMAT}\nwriteFiles\n`;
 	for (const f of n.files) key = `${key}${f.sub}\t${f.from == null ? hashContent(f.bytes) : inputHash(x, f.from!)}\n`;
 	const store = storeDir(x);
-	const known = storedOutput(store, key);
+	const known = storedStep(n, store, key);
 	if (known != "") {
 		x.outputs.set(n.id, known);
 		x.digests.set(n.id, basename(known));
@@ -815,7 +827,7 @@ function runConfigHeader(x: Execution, n: GraphNode): void {
 	}
 	const text = renderConfigHeader(x, n);
 	const key = `${STORE_FORMAT}\nconfigHeader\n${n.dest}\n${hashContent(text)}\n`;
-	const known = storedOutput(store, key);
+	const known = storedStep(n, store, key);
 	if (known != "") {
 		x.outputs.set(n.id, known);
 		x.digests.set(n.id, basename(known));
@@ -861,7 +873,7 @@ function runObjCopy(x: Execution, n: GraphNode): void {
 	const tool = objcopyTool(n);
 	let key = `${STORE_FORMAT}\nobjCopy\n${platform}\n${toolIdentity(tool)}\n${name}\n${n.separateDebug}\n${inputHash(x, n.from!)}\n`;
 	for (const a of n.argv) key = `${key}${a.kind}:${a.text}:${a.path == null ? "" : inputHash(x, a.path)}\n`;
-	const known = storedOutput(store, key);
+	const known = storedStep(n, store, key);
 	if (known != "") {
 		x.outputs.set(n.id, known);
 		x.digests.set(n.id, basename(known));
