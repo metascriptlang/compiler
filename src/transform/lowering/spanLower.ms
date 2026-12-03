@@ -10,7 +10,7 @@
 // - Zero-copy slicing: arr[start..end] with Span result → { data: arr.data + start, len: end - start }
 // - Stack-promoted literals: HiddenStdConv(ArrayLiteral, Span<T>) → SizedArray temp on stack
 
-import { Node, NodeKind, DeclKind, HiddenStdConvData, ArrayAccessData, BinaryExprData, ArrayLiteralData, CallExprData, ObjectLiteralData, VariableDeclData, ExprStmtData, ReturnStmtData, IfStmtData, ThrowStmtData, SwitchStmtData, AssertStmtData, MemberExprData, HiddenDerefData, TypeAssertionData, VariableDeclData, SourceLocation, makeLoc, Type, TypeKind } from "../../ast/node";
+import { Node, NodeKind, DeclKind, HiddenStdConvData, ArrayAccessData, BinaryExprData, ArrayLiteralData, CallExprData, ObjectLiteralData, VariableDeclData, ExprStmtData, ReturnStmtData, IfStmtData, ThrowStmtData, SwitchStmtData, AssertStmtData, MemberExprData, HiddenDerefData, TypeAssertionData, VariableDeclData, SourceLocation, makeLoc, Type, TypeKind, createNodeAt } from "../../ast/node";
 import { createSpan, createSizedArray, createArray, createPtr, createPrimitive, peelToStructOrUnion, skipModifier, typedArrayElement, declaredFieldType, isBrandDistinct, brandBase } from "../../checker/types";
 import { takesAddressAtCArg, nonNullMemberOfNullable } from "../../checker/compat";
 import { TransformContext, freshTempSym, freshOwnedSym } from "../context";
@@ -124,7 +124,7 @@ export function isRangeSlice(node: Node): boolean {
 function splitsPure(node: Node): boolean {
 	if (node.kind == NodeKind.HiddenStdConv || node.kind == NodeKind.HiddenSubConv) {
 		const src = (node.data as HiddenStdConvData).convExpr;
-		return src == null || (src.kind == NodeKind.ArrayLiteral && !hasSpreadElement(src)) || cloneIfPure(src) != null;
+		return src == null || (src.kind == NodeKind.ArrayLiteral && !hasSpreadElement(src)) || cloneSpanSource(src) != null;
 	}
 	if (node.kind == NodeKind.ArrayAccess) {
 		const d = node.data as ArrayAccessData;
@@ -140,8 +140,19 @@ function slicesPointer(d: ArrayAccessData): boolean {
 	return source != null && source.kind == TypeKind.Ptr;
 }
 
+function cloneSpanSource(source: Node): Node | null {
+	if (source.kind != NodeKind.TypeAssertion || (source.data as TypeAssertionData).asType != "!") return cloneIfPure(source);
+	const d = source.data as TypeAssertionData;
+	const inner = cloneIfPure(d.asExpr);
+	if (inner == null) return null;
+	const copy = createNodeAt(NodeKind.TypeAssertion, { asExpr: inner, asType: "!" } as TypeAssertionData, source.location);
+	copy.nodeType = source.nodeType;
+	copy.flags = source.flags;
+	return copy;
+}
+
 export function secondRead(source: Node): Node {
-	const copy = cloneIfPure(source);
+	const copy = cloneSpanSource(source);
 	if (copy == null) throw new Error(`internal: a span source at ${source.location.line}:${source.location.column} was not stabilized to a pure path before its (data, len) split`);
 	return copy;
 }
@@ -175,7 +186,7 @@ function spanTargetOf(t: Type | null): Type | null {
 // A location keeps its storage (only its calls and indexes are evaluated ahead);
 // an rvalue is bound whole, owned by its temp like any call result.
 function stabilize(source: Node, ctx: TransformContext, hoisted: Node[]): Node {
-	if (source == null || cloneIfPure(source) != null) return source;
+	if (source == null || cloneSpanSource(source) != null) return source;
 	if (source.kind == NodeKind.MemberExpr) {
 		const d = source.data as MemberExprData;
 		d.object = stabilize(d.object, ctx, hoisted);
@@ -190,6 +201,11 @@ function stabilize(source: Node, ctx: TransformContext, hoisted: Node[]): Node {
 	if (source.kind == NodeKind.HiddenDeref) {
 		const d = source.data as HiddenDerefData;
 		d.expr = stabilize(d.expr, ctx, hoisted);
+		return source;
+	}
+	if (source.kind == NodeKind.TypeAssertion && (source.data as TypeAssertionData).asType == "!") {
+		const d = source.data as TypeAssertionData;
+		d.asExpr = stabilize(d.asExpr, ctx, hoisted);
 		return source;
 	}
 	return bindSource(source, source.nodeType, ctx, hoisted);
