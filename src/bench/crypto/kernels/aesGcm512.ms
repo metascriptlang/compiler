@@ -1,6 +1,6 @@
 // The 512-bit AES-GCM kernel against the 128-bit one in one process, one row per key size and length.
 //
-//   msc run --release src/bench/crypto/kernels/aesGcmWide.ms
+//   msc run --release src/bench/crypto/kernels/aesGcm512.ms
 //
 // Each round times the wide seal and then the 128-bit seal over a call count sized on the 128-bit call to take at least
 // ROUND_MS; a row prints the median ns per call of both, wide / 128-bit (below 1 is the wide kernel faster), the ratio of
@@ -8,7 +8,7 @@
 
 import { expandKey } from "std/crypto/pure/aes";
 import { aesGcmHwSeal } from "std/crypto/pure/kernels/aesHw";
-import { aesGcmWideAvailable, aesGcmWideSeal } from "std/crypto/pure/kernels/aesGcmWide";
+import { aesGcm512Available, aesGcm512Seal } from "std/crypto/pure/kernels/aesGcm512";
 
 const ROUND_MS = 60.0;
 const ROUNDS = 9;
@@ -22,7 +22,7 @@ function patterned(size: int32): uint8[] {
 function elapsedMs(wide: boolean, calls: int32, keys: Readonly<Span<uint64>>, nonce: uint8[], aad: uint8[], input: uint8[], size: int32, out: uint8[], tag: uint8[]): number {
 	const start = performance.now();
 	if (wide) {
-		for (let i = 0; i < calls; i++) aesGcmWideSeal(keys, nonce, aad, input, 0, size, out, 0, tag, 0);
+		for (let i = 0; i < calls; i++) aesGcm512Seal(keys, nonce, aad, input, 0, size, out, 0, tag, 0);
 	} else {
 		for (let i = 0; i < calls; i++) aesGcmHwSeal(keys, nonce, aad, input, 0, size, out, 0, tag, 0);
 	}
@@ -45,7 +45,7 @@ function fixed(value: number): string {
 	return (Math.round(value * 1000.0) / 1000.0).toString();
 }
 
-if (!aesGcmWideAvailable()) throw new Error("this CPU has no 512-bit VAES tier");
+if (!aesGcm512Available()) throw new Error("this CPU has no 512-bit VAES tier");
 
 const nonce = patterned(12);
 const aad = patterned(13);
@@ -58,7 +58,7 @@ for (const keySize of [16, 32]) {
 		const oldOut = new Array<uint8>(size);
 		const wideTag = new Array<uint8>(16);
 		const oldTag = new Array<uint8>(16);
-		aesGcmWideSeal(keys, nonce, aad, plain, 0, size, wideOut, 0, wideTag, 0);
+		aesGcm512Seal(keys, nonce, aad, plain, 0, size, wideOut, 0, wideTag, 0);
 		aesGcmHwSeal(keys, nonce, aad, plain, 0, size, oldOut, 0, oldTag, 0);
 		for (let i = 0; i < size; i++) {
 			if (wideOut[i] != oldOut[i]) throw new Error(`text differs at ${i}`);

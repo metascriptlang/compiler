@@ -3,7 +3,7 @@
  * of the previous pass's cipher text against H^16..H^1, and a tail of fewer than 16 blocks under byte masks, each block
  * multiplied by its own power and reduced once. GHASH works on byte-reflected values with H carrying a factor x^-1, so a
  * product needs no bit reflection. Entries take the portable key schedule of std/crypto/pure/aes.ms; the caller checks
- * aesGcmWideAvailable first, and on a CPU without the tier every entry does nothing and the opens return false.
+ * aesGcm512Available first, and on a CPU without the tier every entry does nothing and the opens return false.
  * Its differential oracle is std/crypto/pure/kernels/aesHw.ms.
  */
 
@@ -489,7 +489,7 @@ when (amd64 || x86_64) {
 
 	@codegenDecl("MS_LIB_PRIVATE MS_CPU_VAES_AVX512_TARGET $# $#$#")
 	@checks(false)
-	function gcmWideRun(rk: Readonly<Ptr<uint8>>, nr: int32, iv: Readonly<Ptr<uint8>>, aad: Readonly<Ptr<uint8>>, aadLen: int64,
+	function gcm512Run(rk: Readonly<Ptr<uint8>>, nr: int32, iv: Readonly<Ptr<uint8>>, aad: Readonly<Ptr<uint8>>, aadLen: int64,
 			input: Readonly<Ptr<uint8>>, len: int64, dst: Ptr<uint8>, tag: Ptr<uint8>, decrypt: boolean): void {
 		@noInit let s: Secrets;
 		gcmRun(s as Ptr<Secrets>, rk, nr, iv, aad, aadLen, input, len, dst, tag, decrypt, true, true);
@@ -498,7 +498,7 @@ when (amd64 || x86_64) {
 
 	@codegenDecl("MS_LIB_PRIVATE MS_CPU_VAES_AVX512_TARGET $# $#$#")
 	@checks(false)
-	function gcmWideOpen(rk: Readonly<Ptr<uint8>>, nr: int32, iv: Readonly<Ptr<uint8>>, aad: Readonly<Ptr<uint8>>, aadLen: int64,
+	function gcm512Open(rk: Readonly<Ptr<uint8>>, nr: int32, iv: Readonly<Ptr<uint8>>, aad: Readonly<Ptr<uint8>>, aadLen: int64,
 			input: Readonly<Ptr<uint8>>, len: int64, tag: Readonly<Ptr<uint8>>, dst: Ptr<uint8>): boolean {
 		@noInit let s: Secrets;
 		let computed: uint8[16] = [];
@@ -515,19 +515,19 @@ when (amd64 || x86_64) {
 	}
 }
 
-const wideFeature = 8;
+const vaes512Feature = 8;
 
 /** True when AES-GCM runs on VAES and VPCLMULQDQ over 512-bit registers. */
-export function aesGcmWideAvailable(): boolean {
+export function aesGcm512Available(): boolean {
 	when (amd64 || x86_64) {
-		return (pureCpuFeatures() & wideFeature) != 0;
+		return (pureCpuFeatures() & vaes512Feature) != 0;
 	} else {
 		return false;
 	}
 }
 
 /** AES-GCM seal of `src[srcAt, +length)` into `dst[dstAt, +length)` (the same range is allowed) and the tag into `tag[tagAt, +16)`. */
-export function aesGcmWideSeal(
+export function aesGcm512Seal(
 	keys: Readonly<Span<uint64>>,
 	nonce: Readonly<Span<uint8>>,
 	aad: Readonly<Span<uint8>>,
@@ -541,12 +541,12 @@ export function aesGcmWideSeal(
 ): void {
 	when (amd64 || x86_64) {
 		const nr = roundCount(keys);
-		gcmWideRun(roundKeyBytes(keys, nr), nr, readPtr(nonce, 0), readPtr(aad, 0), aad.length, readPtr(src, srcAt), length, writePtr(dst, dstAt), writePtr(tag, tagAt), false);
+		gcm512Run(roundKeyBytes(keys, nr), nr, readPtr(nonce, 0), readPtr(aad, 0), aad.length, readPtr(src, srcAt), length, writePtr(dst, dstAt), writePtr(tag, tagAt), false);
 	}
 }
 
 /** AES-GCM open: true with the plain text in `dst[dstAt, +length)`, or false with `dst` untouched when the tag does not verify. */
-export function aesGcmWideOpen(
+export function aesGcm512Open(
 	keys: Readonly<Span<uint64>>,
 	nonce: Readonly<Span<uint8>>,
 	aad: Readonly<Span<uint8>>,
@@ -560,14 +560,14 @@ export function aesGcmWideOpen(
 ): boolean {
 	when (amd64 || x86_64) {
 		const nr = roundCount(keys);
-		return gcmWideOpen(roundKeyBytes(keys, nr), nr, readPtr(nonce, 0), readPtr(aad, 0), aad.length, readPtr(src, srcAt), length, readPtr(tag, tagAt), writePtr(dst, dstAt));
+		return gcm512Open(roundKeyBytes(keys, nr), nr, readPtr(nonce, 0), readPtr(aad, 0), aad.length, readPtr(src, srcAt), length, readPtr(tag, tagAt), writePtr(dst, dstAt));
 	} else {
 		return false;
 	}
 }
 
 /** AES-GCM open in one pass into a buffer only the caller holds: true with the plain text in `dst[dstAt, +length)`, or false with that range zeroed. */
-export function aesGcmWideOpenFresh(
+export function aesGcm512OpenFresh(
 	keys: Readonly<Span<uint64>>,
 	nonce: Readonly<Span<uint8>>,
 	aad: Readonly<Span<uint8>>,
@@ -584,7 +584,7 @@ export function aesGcmWideOpenFresh(
 		const out = writePtr(dst, dstAt);
 		let computed: uint8[16] = [];
 		const computedPtr = computed as Ptr<uint8>;
-		gcmWideRun(roundKeyBytes(keys, nr), nr, readPtr(nonce, 0), readPtr(aad, 0), aad.length, readPtr(src, srcAt), length, out, computedPtr, true);
+		gcm512Run(roundKeyBytes(keys, nr), nr, readPtr(nonce, 0), readPtr(aad, 0), aad.length, readPtr(src, srcAt), length, out, computedPtr, true);
 		const tagPtr = readPtr(tag, tagAt);
 		let diff: uint8 = 0;
 		for (let i = 0; i < 16; i++) diff |= computedPtr[i] ^ tagPtr[i];
