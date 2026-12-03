@@ -1310,6 +1310,12 @@ function rootsOf(node: Node | null, out: Symbol[]): void {
 			rootsOf(d.ternaryConsequent, out);
 			rootsOf(d.ternaryAlternate, out);
 		},
+		NodeKind.SpreadExpr => {
+			const arg = (node.data as SpreadExprData).spreadArg;
+			let t = arg.nodeType;
+			while (t != null && (t.kind == TypeKind.Ref || t.kind == TypeKind.Var) && t.typeReturn != null) t = t.typeReturn;
+			if (t == null || t.kind != TypeKind.Array || carriesPointer(t.typeReturn)) itemSources(arg, out);
+		},
 		NodeKind.ArrayLiteral => { for (const e of (node.data as ArrayLiteralData).elements) { if (carriesPointer(e.nodeType) || e.kind == NodeKind.SpreadExpr) rootsOf(e, out); } },
 		NodeKind.ObjectLiteral => { for (const e of (node.data as ObjectLiteralData).properties) { if (carriesPointer(e.nodeType) || e.kind == NodeKind.SpreadExpr) rootsOf(e, out); } },
 		NodeKind.NewExpr => {
@@ -1333,6 +1339,23 @@ function rootsOf(node: Node | null, out: Symbol[]): void {
 	};
 }
 
+function itemSources(iterable: Node, out: Symbol[]): void {
+	const n = peelConv(iterable);
+	if (n == null || n.kind != NodeKind.CallExpr || (lentScan && carriesPointer(n.nodeType))) {
+		rootsOf(iterable, out);
+		return;
+	}
+	const recv = receiverOf(n);
+	if (recv != null && feedsItems(recv)) itemSources(recv, out);
+	for (const a of (n.data as CallExprData).arguments) {
+		if (feedsItems(a)) itemSources(a, out);
+	}
+}
+
+function feedsItems(arg: Node): boolean {
+	return carriesPointer(arg.nodeType) || peelConv(arg)?.kind == NodeKind.CallExpr;
+}
+
 function valueRoots(node: Node, out: Symbol[]): void {
 	match (node.kind) {
 		NodeKind.AwaitExpr => rootsOf((node.data as AwaitExprData).awaitArg, out),
@@ -1343,12 +1366,6 @@ function valueRoots(node: Node, out: Symbol[]): void {
 				rootsOf(d.left, out);
 				rootsOf(d.right, out);
 			}
-		},
-		NodeKind.SpreadExpr => {
-			const arg = (node.data as SpreadExprData).spreadArg;
-			let t = arg.nodeType;
-			while (t != null && (t.kind == TypeKind.Ref || t.kind == TypeKind.Var) && t.typeReturn != null) t = t.typeReturn;
-			if (t == null || t.kind != TypeKind.Array || carriesPointer(t.typeReturn)) rootsOf(arg, out);
 		},
 		NodeKind.MatchExpr => {
 			for (const c of (node.data as MatchExprData).matchCases) rootsOf((c.data as MatchCaseData).caseBody, out);
@@ -2997,11 +3014,21 @@ function walk(u: BorrowUnit, node: Node | null): void {
 				const binding = node.resolvedSym;
 				if (u.pass == 2 && binding != null && carriesPointer(binding.symbolType)) {
 					const sources: Symbol[] = [];
-					rootsOf(d.forOfIterable, sources);
+					itemSources(d.forOfIterable, sources);
 					for (const s of sources) { ufConnect(u.p, binding, s); }
 					markModuleSource(u, [binding], d.forOfIterable);
 				}
 				walk(u, d.forOfPattern);
+				if (u.pass == 2 && d.forOfPattern != null) {
+					const bound: Symbol[] = [];
+					patternSyms(d.forOfPattern, bound);
+					const sources: Symbol[] = [];
+					itemSources(d.forOfIterable, sources);
+					for (const b of bound) {
+						if (!carriesPointer(b.symbolType)) continue;
+						for (const s of sources) { ufConnect(u.p, b, s); }
+					}
+				}
 				walk(u, d.forOfBody);
 				if (round == 1) u.p.inLoop -= 1;
 			}
