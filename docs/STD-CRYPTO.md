@@ -130,7 +130,18 @@ Matching the vendored C does not reach OpenSSL. At 16 KiB, the port's public sea
 | AES-256-GCM seal, port / OpenSSL | 4.0-5.4 / 20.8-21.5 | 3.7-3.8 / 6.6 |
 | ChaCha20-Poly1305 seal, port / OpenSSL | 2.8-3.0 / 6.2-6.4 | 1.4-1.5 / 1.8 |
 
-OpenSSL's AES-128-GCM reads 23.8-24.5 on rtx and 8.0 on m1m. Its cause is not traced. The x86 kernels here, like the C they match, run AES and GHASH on 128-bit registers and ChaCha20 on 256-bit AVX2 ones, with no AVX-512; the hypothesis for rtx, which has AVX-512 and VAES, is OpenSSL's wider-register GCM and ChaCha20 code, and setting `OPENSSL_ia32cap` to mask those features is the probe that would settle it.
+OpenSSL's AES-128-GCM reads 23.8-24.5 on rtx and 8.0 on m1m. The cause, measured 2026-12-04 by masking OpenSSL's CPU features at 16 KiB: on rtx (Ryzen 9 9950X) `OPENSSL_ia32cap=":~0x60000010000"` (AVX512F, VAES, VPCLMULQDQ off) takes its AES-128/256-GCM from 23.8-24.5 / 20.8-21.5 to 6.7 / 6.3 GB/s, under the 128-bit kernel here (7.2 / 6.3), and ChaCha20 alone from 9.3 to 5.0 against the AVX2 kernel here at 4.7; masking AVX512IFMA (`":~0x200000"`) takes ChaCha20-Poly1305 from 6.3 to 4.4, so its Poly1305 runs on IFMA. On the M3 Max `OPENSSL_armcap=0x7f` (no SHA3 and no 8-block EOR3 schedule) takes AES-128/256-GCM from 8.4 / 7.1 to 6.4 / 6.2, against 6.95 / 6.1 here. An empty `OPENSSL_ia32cap` reads as no features at all (0.2 GB/s), not as the default.
+
+AES-GCM on x86-64 now has two wider kernels before the 128-bit one, chosen at run time by the conditions in `runtime/crypto/cpuFeatures.h` `msCpuDetect`: `pure/kernels/aesGcm512.ms` (VAES and VPCLMULQDQ on zmm with AVX512BW/VL: 16 blocks a pass, H^16..H^1, byte-masked tails) and `pure/kernels/aesGcm256.ms` (the same on ymm with Karatsuba GHASH over H^8..H^1, for VAES without usable zmm). `src/bench/crypto/kernels/aesGcmVaes.ms` on rtx, tree `25200bbe6c3`, 2026-12-04, load 16, beside `openssl speed -evp` in the same window (two runs):
+
+| GB/s (wide kernels best of 9 rounds, 128-bit median) | 512-bit | 256-bit | 128-bit | OpenSSL 3.5.5 |
+|---|---|---|---|---|
+| AES-128-GCM seal, 16 KiB | 25.4 | 14.1 | 6.9 | 26.7-27.0 |
+| AES-128-GCM seal, 1 MiB | 27.2 | 14.6 | 7.2 | |
+| AES-256-GCM seal, 16 KiB | 22.3 | 13.0 | 6.3 | 22.5-23.1 |
+| AES-256-GCM seal, 1 MiB | 24.1 | 13.4 | 5.2 | |
+
+The Sync seal above them (`apiParityBench.ms --measure`, AES-256, 16 KiB) took 1268-1295 ns in that window against the 512-bit kernel's 743: of the difference, the 12-byte nonce costs 133 ns, one `getrandom` system call, and the returned Buffer's allocation 77 ns, zeroed or not (a loop of each, tree `25200bbe6c3`). Both wide kernels pass `src/test/crypto/port/aesGcmVaesKernelDiffTest.ms` against the 128-bit kernel (every length to 1100 bytes, every key size, associated data across vector edges, in place) built default and `--release --cpu=x86_64`, and dudect (`aesGcmSeal`, `aesGcmSealLong`, `aesGcm512SealLong`, `aesGcm256SealLong`) finds no leakage evidence on rtx. Taint does not reach them: under valgrind 3.26 the CPU probe reports only the 128-bit tier (rtx, 2026-12-04), because valgrind runs no VAES or AVX-512.
 
 ### At `--release`, the build an application ships
 
