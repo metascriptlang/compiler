@@ -254,4 +254,24 @@ bench("struct with string local 1k", 0, function()
 	sink = sink + s
 end)
 
+local function weighNamed(t) return #t.name + t.n end
+bench("struct with string passed 1k", 0, function()
+	local s = 0
+	for i = 0, 999 do
+		local t = { name = taggedNames[i % 2 + 1], n = i }
+		s = s + weighNamed(t)
+	end
+	sink = sink + s
+end)
+
+local function makeNamed(i) return { name = taggedNames[i % 2 + 1], n = i } end
+bench("struct with string returned 1k", 0, function()
+	local s = 0
+	for i = 0, 999 do
+		local t = makeNamed(i)
+		s = s + #t.name + t.n
+	end
+	sink = sink + s
+end)
+
 if sink < 0 then print("unreachable", sink) end
