@@ -3792,7 +3792,7 @@ function settleValueIsSunk(callee: Symbol | null): boolean {
 	return callee.symbolType.typeChildren[1].kind == TypeKind.Sink;
 }
 
-function futureRuntimeKind(n: string): BuiltinKind {
+function runtimeBuiltinKind(n: string): BuiltinKind {
 	if (n == "msFutureCreate") return BuiltinKind.PromisePending;
 	if (n == "msFutureComplete" || n == "msFutureCompleteT" || n == "msFutureCompleteVoid") return BuiltinKind.PromiseSettle;
 	if (n == "msFutureFail") return BuiltinKind.PromiseFail;
@@ -3815,7 +3815,7 @@ function callBuiltinKind(node: Node): BuiltinKind {
 	if (node.resolvedSym != null && node.resolvedSym.builtinKind != BuiltinKind.None) return node.resolvedSym.builtinKind;
 	const callee = (node.data as CallExprData).callee.resolvedSym;
 	if (callee == null) return BuiltinKind.None;
-	return callee.builtinKind != BuiltinKind.None ? callee.builtinKind : futureRuntimeKind(callee.nativeName);
+	return callee.builtinKind != BuiltinKind.None ? callee.builtinKind : runtimeBuiltinKind(callee.nativeName);
 }
 
 // --- String method detection + compilation ---
