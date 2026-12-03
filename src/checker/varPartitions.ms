@@ -1561,6 +1561,13 @@ function pathSources(node: Node | null, out: Node[], paths: string[], handles: s
 						for (let k = from; k < out.length; k += 1) {
 							if (!isTempPath(paths[k])) handles[k] = handles[k] + "|" + paths[k] + SUBTREE;
 						}
+					} else if (first != null) {
+						const fields: string[] = [];
+						storageFields(first.nodeType, "", fields);
+						for (let k = from; k < out.length; k += 1) {
+							if (isTempPath(paths[k])) continue;
+							for (const f of fields) { handles[k] = handles[k] + "|" + paths[k] + f + SUBTREE; }
+						}
 					}
 					return;
 				}
@@ -1620,6 +1627,24 @@ function reachesClass(t: Type | null, seen: TypeVisitSet): boolean {
 		for (const c of t.typeChildren) { if (reachesClass(c, seen)) return true; }
 	}
 	return false;
+}
+
+function unwrapped(t: Type | null): Type | null {
+	let u = t;
+	while (u != null && (u.kind == TypeKind.Alias || u.kind == TypeKind.Distinct || u.kind == TypeKind.Var || (u.kind == TypeKind.GenericInstance && u.typeReturn != null))) u = u.typeReturn;
+	return u;
+}
+
+function storageFields(t: Type | null, prefix: string, out: string[]): void {
+	const s = unwrapped(t);
+	if (s == null || s.kind != TypeKind.Struct) return;
+	for (let i = 0; i < s.typeChildren.length; i += 1) {
+		const c = unwrapped(s.typeChildren[i]);
+		if (c == null || isPrimitiveKind(c.kind)) continue;
+		const at = prefix + "." + s.typeNames[i];
+		if (c.kind == TypeKind.Struct) storageFields(c, at, out);
+		else out.push(at);
+	}
 }
 
 function isClassInstance(t: Type | null): boolean {
