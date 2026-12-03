@@ -6027,7 +6027,7 @@ function substituteChildrenInPlaceAll(copy: Type, params: Type[], concretes: rea
 }
 
 function substituteStructAll(t: Type, params: Type[], concretes: readonly Unowned<Type>[], seen: Cursor<Type>[]): Type {
-	if (isDeclaredStruct(t) && !t.typeFlags.has(TypeFlag.HasGenericParam)) return t;
+	if (isDeclaredStruct(t) ? !t.typeFlags.has(TypeFlag.HasGenericParam) : !hasGenericParams(t)) return t;
 	const newFieldTypes: Unowned<Type>[] = [];
 	let changed = false;
 	for (let ci = 0; ci < t.typeChildren.length; ci += 1) {
