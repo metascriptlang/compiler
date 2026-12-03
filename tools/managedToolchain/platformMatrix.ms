@@ -356,8 +356,8 @@ function buildCell(out: string, results: string, cells: string, host: string, ho
 		note(results, [consumer.name, target.name, compiler, "build", host, "n/a", "0", "", "Foundation comes from the Xcode SDK of a Mac; the pinned macOS headers hold libc alone, as zig's do"]);
 		return;
 	}
-	if (consumer.name == "cppGnuName" && target.os == "wasm") {
-		note(results, [consumer.name, target.name, compiler, "build", host, "n/a", "0", "", "wasm32-wasi has no C++ runtime; cppCompanion is its row"]);
+	if (consumer.name == "cppGnuName" && target.os == "wasm" && compiler == "zig") {
+		note(results, [consumer.name, target.name, compiler, "build", host, "n/a", "0", "", "cppCompanion tests zig's WASI C++ runtime"]);
 		return;
 	}
 	if ((consumer.name == "ubsanDefault" || consumer.name == "stackSmash") && target.os == "wasm") {
