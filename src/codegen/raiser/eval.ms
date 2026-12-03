@@ -4043,9 +4043,21 @@ test "engine: a local struct with a string, used only by its literals and field 
 	assert vm.error == "" && vm.output == "18 13\n", `${vm.error} ${vm.output}`;
 }
 
-test "engine: a local struct with a string that is passed by value keeps its cell" {
+test "engine: a local struct with a string that is passed by value stays a frame block, copied as words into the call" {
 	const f = gapFunc(COUNTED_LOCAL, "passes");
-	assert countNamed(f, "NewObject") == 1 && countNamed(f, "MoveN") == 0, disasmFunc(f);
+	assert countNamed(f, "NewObject") == 0 && countNamed(f, "MoveN") >= 1, disasmFunc(f);
+}
+
+const COUNTED_CAPTURED = "struct Tag { name: string; n: int64 } const names: string[] = ['ab', 'cd'];"
+	+ " function takes(t: Tag): int64 { return t.name.length + t.n; }"
+	+ " function holds(): int64 { const t: Tag = { name: 'p' + names[1], n: 5 }; const f = (): int64 => t.name.length; return takes(t) + f(); }"
+	+ " console.log(holds());";
+
+test "engine: a local struct with a string that a closure captures keeps its cell and is packed into a borrowed block at the call" {
+	const f = gapFunc(COUNTED_CAPTURED, "holds");
+	assert countNamed(f, "NewObject") >= 1, disasmFunc(f);
+	const vm = evalVM(COUNTED_CAPTURED);
+	assert vm.error == "" && vm.output == "11\n", `${vm.error} ${vm.output}`;
 }
 
 test "engine: a boxed host function returning int64 | null or float64 | null fills the same block" {
