@@ -2,7 +2,6 @@
 // @stdout: dot 2000 1999000
 // @stdout: over- or underflow
 // @xfail(danger): --danger drops the overflow check on C, so the product wraps instead of stopping
-// @skip-raiser: the raiser stops with the same message but writes it to stderr, which the raiser lane does not read; src/raiser/vm.ms and src/codegen/raiser/eval.ms pin the raiser check
 // note: an int64 dot product stops at the element whose product leaves int64, in the second block of 1024.
 
 function dot(a: int64[], b: int64[]): int64 {

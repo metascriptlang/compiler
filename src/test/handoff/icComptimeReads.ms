@@ -10,7 +10,7 @@ import { cwd } from "std/process";
 
 test "a file read by @comptime during a check is a FileText input of that check" {
 	resetInstantiationState();
-	const dir = `${cwd()}/out/test/icComptimeReads.${performance.now()}`;
+	const dir = `${cwd().replaceAll("\\", "/")}/out/test/icComptimeReads.${performance.now()}`;
 	ensureDir(dir);
 	const data = `${dir}/data.txt`;
 	writeFile(data, "abc\n");

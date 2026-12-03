@@ -15,7 +15,7 @@ import {
 	createNodeAt, SymbolKind, Symbol, Type,
 } from "../../ast/node";
 import { forEachChild } from "../../ast/visitor";
-import { TransformContext, newLoweredSym, mintingChecker } from "../context";
+import { TransformContext, newLoweredSym, mintingChecker, pointDeclAt } from "../context";
 import { makeAssign, makeMember, makeExprStmt, makeTypedIdent, makeTypedIdentResolved, makeBlock, makeCall, makeIdent } from "../util";
 import { createFunction, voidType, classParentOf, getProperty, isUnresolvedType } from "../../checker/types";
 import { parentClassSymOf, makeSymbol } from "../../checker/symbol";
@@ -177,7 +177,7 @@ function synthesizeCtor(classNode: Node, cd: ClassDeclData, ctx: TransformContex
 	const classSym = classNode.resolvedSym;
 	const routine = classSym != null ? ctorRoutineFor(mintingChecker(ctx, "<constructor>"), classSym) : null;
 	if (routine == null) throw new Error(`internal: class '${(classNode.data as ClassDeclData).className}' reached constructor synthesis without a routine symbol`);
-	routine.declNode = ctorNode;
+	pointDeclAt(routine, ctorNode);
 	routine.location = ctorNode.location;
 	ctorNode.resolvedSym = routine;
 	cd.classBody.push(ctorNode);

@@ -1,0 +1,11 @@
+A variable a `@comptime` reads changes between two builds of one kept session while no file changes: the session reads the variable again at every build, checks the module that read it again, and stays green when the value comes back the same.
+#!FILE b.ms
+import { env } from "std/process";
+@comptime function pick(): string { return env.get("IC_WATCH_X"); }
+export const folded: string = @comptime { return pick(); };
+#!FILE main.ms
+import { folded } from "./b";
+console.log(`got ${folded}`);
+#!STEP env: IC_WATCH_X=1; expect: got 1
+#!STEP env: IC_WATCH_X=2; expect: got 2
+#!STEP env: IC_WATCH_X=2; noop

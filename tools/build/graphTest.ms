@@ -42,6 +42,18 @@ test "configure refuses zero or fractional shard counts before running a lane" {
 	assert valid.ok && valid.value.includes("write guard.0.log");
 }
 
+test "standalone CI targets use the supplied compiler without rebuilding it" {
+	for (const target of ["suite", "corpus"]) {
+		const plan = build(["--dry-run", `-Dsubject=${COMPILER}`, target], cwd());
+		assert plan.ok, plan.ok ? "" : diagnostic(plan.error);
+		assert !plan.value.split("\n").some((line: string): boolean =>
+			line.includes(" build ") && line.includes("/src/index.ms --output="),
+		), plan.value;
+		assert plan.value.includes(`MSC=${COMPILER}`), plan.value;
+		if (target == "suite") assert plan.value.includes(`${COMPILER} test src/index.ms`), plan.value;
+	}
+}
+
 test "the standalone and gate targets keep their C tier shard contracts" {
 	const entry = "src/test/c/index.ms --tests-in-dir";
 	const standalone = build(["--dry-run", "tests"], cwd());

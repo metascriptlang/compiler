@@ -3,7 +3,7 @@
 // Axes: the result held in a local and iterated, stored in a struct field, and the plain array return beside it.
 //
 // @skip-js: `extern function` binds a C symbol; the JS backend has no C linkage
-// @xfail(raiser): raiser error: 'corpusBrandMake' cannot run on the Raiser: no host bridge for 'corpusBrandMake'
+// @xfail(raiser): the Raiser refuses a C function of its header: the generated native bridge carries numbers, booleans and C string arguments, not this parameter or result type (card .inbox/compiler/2026-10-27-raiser-has-no-host-bridge-for-a-user-c-header-import)
 // @stdout: 4 3 10
 // @stdout: 2 5
 // @stdout: 3 6

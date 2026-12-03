@@ -1,6 +1,6 @@
 import { Type, TypeKind, TypeFlag } from "../../ast/node";
 import {
-	createPrimitive, createStruct, createMaybeType, createTuple,
+	createPrimitive, createStruct, createMaybeType, createTuple, createArray,
 	createSizedArray, createDistinct, createGenericInstance,
 	createNumberLiteral, createBooleanLiteral, createEnum, createEnumLiteral,
 	voidType, stringType, enumMemberValue,
@@ -454,9 +454,10 @@ test "raiserPackedLegacy: managed neighbors and invalid projections are refused"
 	const s = createCompState();
 	const layouts = createVmLayouts();
 	let message = "";
-	try { allocPackedValue(s, layouts, record(["text"], [stringType()])); }
+	try { allocPackedValue(s, layouts, record(["items"], [createArray(primitive(TypeKind.Int64))])); }
 	catch (error) { message = error.message; }
 	assert message.includes("no packed block"), message;
+	assert allocPackedValue(s, layouts, record(["text"], [stringType()])).words == 2;
 	const t = createSizedArray(primitive(TypeKind.Int64), 2);
 	const place = allocPackedValue(s, layouts, t);
 	for (const index of [-1, 2, 0.5, NaN, Infinity]) {

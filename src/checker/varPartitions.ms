@@ -448,6 +448,7 @@ function sharedKeys(t: Type | null, viaRef: boolean, depth: int32, out: HandleKe
 				for (const c of t.typeChildren) { sharedKeys(c, viaRef, depth + 1, out); }
 			}
 		},
+		TypeKind.Span => sharedKeys(t.typeReturn, true, depth + 1, out),
 		TypeKind.SizedArray | TypeKind.Alias | TypeKind.Distinct | TypeKind.Sink | TypeKind.Lent => sharedKeys(t.typeReturn, viaRef, depth + 1, out),
 		TypeKind.GenericParam | TypeKind.Unknown | TypeKind.TypeReference | TypeKind.Pending => addKey(out, anyKey()),
 		_ => {},
@@ -487,6 +488,7 @@ function handlePaths(t: Type | null, keys: HandleKey[], viaRef: boolean, depth: 
 				}
 			}
 		},
+		TypeKind.Span => handlePaths(t.typeReturn, keys, true, depth + 1, prefix + "[]", out),
 		TypeKind.SizedArray => handlePaths(t.typeReturn, keys, viaRef, depth + 1, prefix + "[]", out),
 		TypeKind.Tuple => {
 			for (const c of t.typeChildren) { handlePaths(c, keys, viaRef, depth + 1, prefix + "[]", out); }
@@ -555,12 +557,20 @@ function dispatchedSummary(dispatchRegistry: DispatchRegistry, sym: Symbol): Res
 	return { unknown: true, keys: [], writes: true, leavesRunning };
 }
 
+function joinsPromises(sym: Symbol): boolean {
+	return match (sym.builtinKind) {
+		BuiltinKind.PromiseAll | BuiltinKind.PromiseAllSettled | BuiltinKind.PromiseAny | BuiltinKind.PromiseRace => true,
+		_ => false,
+	};
+}
+
 function calleeSummary(dispatchRegistry: DispatchRegistry, call: Node): ResizeSummary {
 	const sym = call.resolvedSym;
 	if (sym == null) return valueCallSummary(call);
 	if (sym.symbolKind != SymbolKind.Function && sym.symbolKind != SymbolKind.Method) return valueCallSummary(call);
 	if (hasFlag(sym, SymbolFlag.GeneratedOp) || isActorMessageCall(call)) return noResize();
 	if (sym.builtinKind == BuiltinKind.Swap) return exchanges();
+	if (joinsPromises(sym)) return noResize();
 	if (isDispatched(dispatchRegistry, sym)) return dispatchedSummary(dispatchRegistry, sym);
 	if (routineBody(sym.declNode) == null) {
 		if (receiverOf(call) != null && !hasFlag(sym, SymbolFlag.ImportC)) return noResize();
@@ -1302,7 +1312,12 @@ function rootsOf(node: Node | null, out: Symbol[]): void {
 			rootsOf(d.ternaryConsequent, out);
 			rootsOf(d.ternaryAlternate, out);
 		},
-		NodeKind.ArrayLiteral => { for (const e of (node.data as ArrayLiteralData).elements) { if (carriesPointer(e.nodeType) || e.kind == NodeKind.SpreadExpr) rootsOf(e, out); } },
+		NodeKind.ArrayLiteral => {
+			for (const e of (node.data as ArrayLiteralData).elements) {
+				if (e.kind == NodeKind.SpreadExpr) spreadRoots(e, out);
+				else if (carriesPointer(e.nodeType)) rootsOf(e, out);
+			}
+		},
 		NodeKind.ObjectLiteral => { for (const e of (node.data as ObjectLiteralData).properties) { if (carriesPointer(e.nodeType) || e.kind == NodeKind.SpreadExpr) rootsOf(e, out); } },
 		NodeKind.NewExpr => {
 			if (carriesPointer(node.nodeType)) {
@@ -1325,6 +1340,30 @@ function rootsOf(node: Node | null, out: Symbol[]): void {
 	};
 }
 
+function spreadRoots(node: Node, out: Symbol[]): void {
+	const arg = (node.data as SpreadExprData).spreadArg;
+	let t = arg.nodeType;
+	while (t != null && (t.kind == TypeKind.Ref || t.kind == TypeKind.Var) && t.typeReturn != null) t = t.typeReturn;
+	if (t == null || t.kind != TypeKind.Array || carriesPointer(t.typeReturn)) itemSources(arg, out);
+}
+
+function itemSources(iterable: Node, out: Symbol[]): void {
+	const n = peelConv(iterable);
+	if (n == null || n.kind != NodeKind.CallExpr || (lentScan && carriesPointer(n.nodeType))) {
+		rootsOf(iterable, out);
+		return;
+	}
+	const recv = receiverOf(n);
+	if (recv != null && feedsItems(recv)) itemSources(recv, out);
+	for (const a of (n.data as CallExprData).arguments) {
+		if (feedsItems(a)) itemSources(a, out);
+	}
+}
+
+function feedsItems(arg: Node): boolean {
+	return carriesPointer(arg.nodeType) || peelConv(arg)?.kind == NodeKind.CallExpr;
+}
+
 function valueRoots(node: Node, out: Symbol[]): void {
 	match (node.kind) {
 		NodeKind.AwaitExpr => rootsOf((node.data as AwaitExprData).awaitArg, out),
@@ -1336,12 +1375,7 @@ function valueRoots(node: Node, out: Symbol[]): void {
 				rootsOf(d.right, out);
 			}
 		},
-		NodeKind.SpreadExpr => {
-			const arg = (node.data as SpreadExprData).spreadArg;
-			let t = arg.nodeType;
-			while (t != null && (t.kind == TypeKind.Ref || t.kind == TypeKind.Var) && t.typeReturn != null) t = t.typeReturn;
-			if (t == null || t.kind != TypeKind.Array || carriesPointer(t.typeReturn)) rootsOf(arg, out);
-		},
+		NodeKind.SpreadExpr => spreadRoots(node, out),
 		NodeKind.MatchExpr => {
 			for (const c of (node.data as MatchExprData).matchCases) rootsOf((c.data as MatchCaseData).caseBody, out);
 		},
@@ -1534,6 +1568,13 @@ function pathSources(node: Node | null, out: Node[], paths: string[], handles: s
 						for (let k = from; k < out.length; k += 1) {
 							if (!isTempPath(paths[k])) handles[k] = handles[k] + "|" + paths[k] + SUBTREE;
 						}
+					} else if (first != null) {
+						const fields: string[] = [];
+						storageFields(first.nodeType, "", fields);
+						for (let k = from; k < out.length; k += 1) {
+							if (isTempPath(paths[k])) continue;
+							for (const f of fields) { handles[k] = handles[k] + "|" + paths[k] + f + SUBTREE; }
+						}
 					}
 					return;
 				}
@@ -1593,6 +1634,24 @@ function reachesClass(t: Type | null, seen: TypeVisitSet): boolean {
 		for (const c of t.typeChildren) { if (reachesClass(c, seen)) return true; }
 	}
 	return false;
+}
+
+function unwrapped(t: Type | null): Type | null {
+	let u = t;
+	while (u != null && (u.kind == TypeKind.Alias || u.kind == TypeKind.Distinct || u.kind == TypeKind.Var || (u.kind == TypeKind.GenericInstance && u.typeReturn != null))) u = u.typeReturn;
+	return u;
+}
+
+function storageFields(t: Type | null, prefix: string, out: string[]): void {
+	const s = unwrapped(t);
+	if (s == null || s.kind != TypeKind.Struct) return;
+	for (let i = 0; i < s.typeChildren.length; i += 1) {
+		const c = unwrapped(s.typeChildren[i]);
+		if (c == null || isPrimitiveKind(c.kind)) continue;
+		const at = prefix + "." + s.typeNames[i];
+		if (c.kind == TypeKind.Struct) storageFields(c, at, out);
+		else out.push(at);
+	}
 }
 
 function isClassInstance(t: Type | null): boolean {
@@ -2989,11 +3048,21 @@ function walk(u: BorrowUnit, node: Node | null): void {
 				const binding = node.resolvedSym;
 				if (u.pass == 2 && binding != null && carriesPointer(binding.symbolType)) {
 					const sources: Symbol[] = [];
-					rootsOf(d.forOfIterable, sources);
+					itemSources(d.forOfIterable, sources);
 					for (const s of sources) { ufConnect(u.p, binding, s); }
 					markModuleSource(u, [binding], d.forOfIterable);
 				}
 				walk(u, d.forOfPattern);
+				if (u.pass == 2 && d.forOfPattern != null) {
+					const bound: Symbol[] = [];
+					patternSyms(d.forOfPattern, bound);
+					const sources: Symbol[] = [];
+					itemSources(d.forOfIterable, sources);
+					for (const b of bound) {
+						if (!carriesPointer(b.symbolType)) continue;
+						for (const s of sources) { ufConnect(u.p, b, s); }
+					}
+				}
 				walk(u, d.forOfBody);
 				if (round == 1) u.p.inLoop -= 1;
 			}

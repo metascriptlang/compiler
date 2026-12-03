@@ -40,12 +40,13 @@ import {
 	callRaiserOnDemand, queueRaiserCompileError, resolveRoutine, resolveConstructor, resolveClassInit, constructorKey, setRaiserCallSite, inStdDemand, stdRoutineRefusal, refusalAt,
 	callRaiserStmtCompiler, enterSite, emitTrap, emitTrapNil, emitClosurePair, RAISER_KIND_CLOSURE, RAISER_KIND_PLAIN_OBJECT, CLOSURE_PAIR, CLOSURE_PAIR_KINDS, slotInst, resolveGlobal, raiserClassKey, raiserClassId, classSymOfType, landResult, declaredSymbol, emitAbxPlaceholder, patchAbxTo,
 } from "./context";
-import { RaiserFramePlace, allocPackedValue, packedFramePlace, packedField, packedIndex, emitPackedCopy, emitPackedLoad, emitPackedStore, emitLegacyToPacked, emitTypedCellToPacked, emitPackedToLegacy, bodyOf, literalValue } from "./packedValues";
+import { RaiserFramePlace, allocPackedValue, packedFramePlace, packedField, packedIndex, emitPackedCopy, emitPackedLoad, emitPackedStore, emitLegacyToPacked, emitTypedCellToPacked, emitPackedToLegacy, bodyOf, literalValue, cellMaybeFieldOf, emitCellMaybeLoad, emitCellMaybeStore } from "./packedValues";
 import { nullAccessHead } from "../../transform/maybeCarrier";
 import { projectedPlace } from "../../transform/place";
 import { readsMemberInPlace } from "../../analyzer/inject";
 import { isViewCall } from "../../checker/effects";
 import { packedSlotShapeOf } from "./valueCopy";
+import { isCountedString, isCountedBlock, emitReleaseCounted } from "./packedValues";
 import { lentFirstLocation } from "./lentFirst";
 import { allocShapedCall, shapedArgumentBase, emitShapedCall } from "./packedCalls";
 import { vmLayoutOf } from "./layout";
@@ -688,7 +689,7 @@ function packedReadOwner(s: RaiserCompState, object: Node, property: string): Ra
 	if (body == null || !(body.kind == TypeKind.Struct && body.typeNames.includes(property) || property == "length" && (body.kind == TypeKind.SizedArray || body.kind == TypeKind.Tuple))) return null;
 	const viewed = viewedRecord(object, property);
 	if (viewed != null) return packedReadOwner(s, viewed, property);
-	return packedPlaceOf(s, object);
+	return packedPlaceOf(s, object) ?? cellMaybeCarrier(s, object);
 }
 
 function viewedRecord(object: Node, property: string): Node | null {
@@ -711,6 +712,13 @@ function checkPackedPresent(s: RaiserCompState, place: RaiserFramePlace): void {
 }
 
 export function copyPackedExpr(s: RaiserCompState, dest: RaiserFramePlace, node: Node): void {
+	if (isCountedBlock(dest.valueType)) throw new Error("internal: a counted block is copied from a use the counted-local predicate did not admit");
+	if (isCountedString(dest.valueType)) {
+		const value = compileExpr(s, node);
+		if (classOfReg(s, value) != RaiserRegClass.Ref) throw new Error("internal: a counted string field takes a Ref register");
+		emitPackedStore(s, s.layouts, dest, value);
+		return;
+	}
 	if (vmLayoutOf(s.layouts, dest.valueType).kind == MemKind.Block) emitPackedCopy(s, s.layouts, dest, compilePackedExpr(s, node, dest.valueType));
 	else {
 		const value = compileExpr(s, node);
@@ -743,6 +751,14 @@ export function notePackedMove(s: RaiserCompState, dest: Type, node: Node): void
 }
 
 export function movePackedExpr(s: RaiserCompState, dest: RaiserFramePlace, node: Node): void {
+	if (isCountedBlock(dest.valueType)) {
+		const held = node.kind == NodeKind.Identifier ? storedFramePlace(s, node) : null;
+		if (node.kind != NodeKind.ObjectLiteral && (held == null || !isCountedBlock(held.valueType))) throw new Error("internal: a counted block is replaced from a use the counted-local predicate did not admit");
+		const source = held ?? compilePackedExpr(s, node, dest.valueType);
+		emitReleaseCounted(s, s.layouts, dest);
+		emitPackedCopy(s, s.layouts, dest, source);
+		return;
+	}
 	copyPackedExpr(s, dest, node);
 	notePackedMove(s, dest.valueType, node);
 }
@@ -867,6 +883,7 @@ export function compilePackedExpr(s: RaiserCompState, node: Node, valueType: Typ
 
 function compilePackedExprRaw(s: RaiserCompState, node: Node, valueType: Type): RaiserFramePlace {
 	const stored = storedFramePlace(s, node);
+	if (stored != null && isCountedBlock(valueType)) throw new Error("internal: a counted block is read whole by a use the counted-local predicate did not admit");
 	if (stored != null && typeKey(stored.valueType) == typeKey(valueType)) {
 		const result = allocPackedValue(s, s.layouts, valueType);
 		emitPackedCopy(s, s.layouts, result, stored);
@@ -962,6 +979,8 @@ function compilePackedExprRaw(s: RaiserCompState, node: Node, valueType: Type): 
 			emitPackedCopy(s, s.layouts, result, packedField(s, s.layouts, owner, d.property));
 			return result;
 		}
+		const cell = cellMaybeFieldOf(s, d.object.nodeType, d.property, valueType);
+		if (cell != null) return emitCellMaybeLoad(s, s.layouts, compileExpr(s, d.object), cell, valueType);
 	}
 	if (node.kind == NodeKind.NullLiteral) return allocPackedValue(s, s.layouts, valueType);
 	if (node.kind == NodeKind.ObjectLiteral) {
@@ -1020,6 +1039,24 @@ function convertProjectedValue(
 	return emitNumericConv(s, value, sourceType, node.nodeType);
 }
 
+function cellMaybeCarrier(s: RaiserCompState, node: Node): RaiserFramePlace | null {
+	if (node.kind != NodeKind.MemberExpr || node.nodeType == null) return null;
+	const d = node.data as MemberExprData;
+	const cell = cellMaybeFieldOf(s, d.object.nodeType, d.property, node.nodeType);
+	return cell == null ? null : emitCellMaybeLoad(s, s.layouts, compileExpr(s, d.object), cell, node.nodeType);
+}
+
+function cellMaybeStore(s: RaiserCompState, left: Node, right: Node): RaiserFramePlace | null {
+	if (left.kind != NodeKind.MemberExpr || left.nodeType == null) return null;
+	const md = left.data as MemberExprData;
+	const cell = cellMaybeFieldOf(s, md.object.nodeType, md.property, left.nodeType);
+	if (cell == null) return null;
+	const objReg = keepAcross(s, compileExpr(s, md.object), writesLocals(right));
+	const source = compilePackedExpr(s, right, left.nodeType);
+	emitCellMaybeStore(s, s.layouts, objReg, cell, source);
+	return source;
+}
+
 function unwrapCellCarrier(s: RaiserCompState, node: Node, inner: Node): int32 {
 	const carrier = compileExpr(s, inner);
 	const nil = allocBool(s);
@@ -1033,11 +1070,11 @@ function unwrapCellCarrier(s: RaiserCompState, node: Node, inner: Node): int32 {
 
 function compileExprRaw(s: RaiserCompState, node: Node): int32 {
 	const frame = packedRvalue(s, node) ? null : packedPlaceOf(s, node);
-	if (frame != null) return vmLayoutOf(s.layouts, frame.valueType).kind == MemKind.Block ? emitPackedToLegacy(s, s.layouts, frame).reg : emitPackedLoad(s, s.layouts, frame);
+	if (frame != null) return vmLayoutOf(s.layouts, frame.valueType).kind == MemKind.Block && !isCountedString(frame.valueType) ? emitPackedToLegacy(s, s.layouts, frame).reg : emitPackedLoad(s, s.layouts, frame);
 	if (node.kind == NodeKind.TypeAssertion) {
 		const inner = (node.data as TypeAssertionData).asExpr;
 		if (inner.nodeType != null && isMaybeType(peelTransparentInstance(inner.nodeType)) && packedSlotShapeOf(s.layouts, inner.nodeType) != null && !isMaybeType(peelTransparentInstance(node.nodeType!))) {
-			const carrier = packedPlaceOf(s, inner);
+			const carrier = packedPlaceOf(s, inner) ?? cellMaybeCarrier(s, inner);
 			if (carrier == null) return unwrapCellCarrier(s, node, inner);
 			checkPackedPresent(s, carrier);
 			const payload = packedField(s, s.layouts, carrier, "value");
@@ -1061,7 +1098,7 @@ function compileExprRaw(s: RaiserCompState, node: Node): int32 {
 			}
 			if (isMaybeType(body) && d.property == "value" && node.flags.has(NodeFlag.ConvCheck)) checkPackedPresent(s, owner);
 			const field = packedField(s, s.layouts, owner, d.property);
-			return vmLayoutOf(s.layouts, field.valueType).kind == MemKind.Block ? emitPackedToLegacy(s, s.layouts, field).reg : emitPackedLoad(s, s.layouts, field);
+			return vmLayoutOf(s.layouts, field.valueType).kind == MemKind.Block && !isCountedString(field.valueType) ? emitPackedToLegacy(s, s.layouts, field).reg : emitPackedLoad(s, s.layouts, field);
 		}
 		if (d.object.nodeType != null && isMaybeType(peelTransparentInstance(d.object.nodeType)) && packedSlotShapeOf(s.layouts, d.object.nodeType) != null) {
 			const carrier = compileExpr(s, d.object);
@@ -1864,6 +1901,8 @@ function compileBinaryExpr(s: RaiserCompState, node: Node): int32 {
 			movePackedExpr(s, frameDest, d.right);
 			return vmLayoutOf(s.layouts, frameDest.valueType).kind == MemKind.Block ? emitPackedToLegacy(s, s.layouts, frameDest).reg : emitPackedLoad(s, s.layouts, frameDest);
 		}
+		const stored = cellMaybeStore(s, d.left, d.right);
+		if (stored != null) return emitPackedToLegacy(s, s.layouts, stored).reg;
 		const assigned = compileValueAssign(s, d.left, d.right);
 		if (assigned >= 0) return assigned;
 		const through = derefTarget(s, d.left);
@@ -3122,6 +3161,10 @@ export function compileExprForEffect(s: RaiserCompState, node: Node): void {
 			return;
 		}
 	}
+	if (node.kind == NodeKind.BinaryExpr && (node.data as BinaryExprData).operator == "=") {
+		const d = node.data as BinaryExprData;
+		if (cellMaybeStore(s, d.left, d.right) != null) return;
+	}
 	if (packedSlotShapeOf(s.layouts, node.nodeType) != null) { compilePackedExpr(s, node, node.nodeType!); return; }
 
 	if (node.kind == NodeKind.UpdateExpr) compileUpdateExpr(s, node, true);
@@ -3796,10 +3839,11 @@ function settleValueIsSunk(callee: Symbol | null): boolean {
 	return callee.symbolType.typeChildren[1].kind == TypeKind.Sink;
 }
 
-function futureRuntimeKind(n: string): BuiltinKind {
+function runtimeBuiltinKind(n: string): BuiltinKind {
 	if (n == "msFutureCreate") return BuiltinKind.PromisePending;
 	if (n == "msFutureComplete" || n == "msFutureCompleteT" || n == "msFutureCompleteVoid") return BuiltinKind.PromiseSettle;
 	if (n == "msFutureFail") return BuiltinKind.PromiseFail;
+	if (n == "msOrcCollect") return BuiltinKind.CollectCycles;
 	return BuiltinKind.None;
 }
 
@@ -3818,7 +3862,7 @@ function callBuiltinKind(node: Node): BuiltinKind {
 	if (node.resolvedSym != null && node.resolvedSym.builtinKind != BuiltinKind.None) return node.resolvedSym.builtinKind;
 	const callee = (node.data as CallExprData).callee.resolvedSym;
 	if (callee == null) return BuiltinKind.None;
-	return callee.builtinKind != BuiltinKind.None ? callee.builtinKind : futureRuntimeKind(callee.nativeName);
+	return callee.builtinKind != BuiltinKind.None ? callee.builtinKind : runtimeBuiltinKind(callee.nativeName);
 }
 
 // --- String method detection + compilation ---

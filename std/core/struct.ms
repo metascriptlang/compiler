@@ -368,7 +368,8 @@ export class HashMap<K, V> {
 	data: Vec<HashMapEntry<K, V>>;
 	size: int32;
 	writing: boolean;
-	constructor(pairs: Array<[K, V]> | HashMap<K, V> = []) {
+	constructor() {}
+	constructor(pairs: Array<[K, V]> | HashMap<K, V>) {
 		hashMapFill(this, pairs);
 	}
 }
@@ -754,7 +755,8 @@ export class Map<K, V> {
 	size: int32;
 	tombstones: int32;
 	writing: boolean;
-	constructor(pairs: Array<[K, V]> | Map<K, V> = []) {
+	constructor() {}
+	constructor(pairs: Array<[K, V]> | Map<K, V>) {
 		orderedMapFill(this, pairs);
 	}
 }

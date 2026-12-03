@@ -35,6 +35,8 @@ end
 
 local sink = 0
 
+local counted = { count = nil }
+
 local function area(s)
 	local k = s.kind
 	if k == "circle" then return s.r * s.r * 3.0 elseif k == "rect" then return s.w * s.h end
@@ -212,6 +214,44 @@ bench("int tag record 1k", 0, function()
 	local xs, a = tagged, 0.0
 	for i = 1, #xs do a = a + tArea(xs[i]) end
 	sink = sink + a
+end)
+
+bench("nullable local 1k", 0, function()
+	local s, m = 0, nil
+	for i = 0, 999 do
+		if i % 2 == 0 then m = i else m = nil end
+		if m ~= nil then s = s + m end
+	end
+	sink = sink + s
+end)
+
+bench("nullable field 1k", 0, function()
+	local o, s = counted, 0
+	for i = 0, 999 do
+		if o.count ~= nil then s = s + o.count end
+		if i % 2 == 0 then o.count = i else o.count = nil end
+	end
+	sink = sink + s
+end)
+
+bench("nullable string local 1k", 0, function()
+	local s, m = 0, nil
+	for i = 0, 999 do
+		if i % 2 == 0 then m = "ab" else m = nil end
+		if m ~= nil then s = s + #m end
+	end
+	sink = sink + s
+end)
+
+local taggedNames = { "ab", "cd" }
+bench("struct with string local 1k", 0, function()
+	local s = 0
+	local t = { name = taggedNames[1], n = 0 }
+	for i = 0, 999 do
+		t = { name = taggedNames[i % 2 + 1], n = i }
+		s = s + #t.name + t.n
+	end
+	sink = sink + s
 end)
 
 if sink < 0 then print("unreachable", sink) end

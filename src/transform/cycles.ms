@@ -5,7 +5,8 @@
 // or reaches a closure (reference tyProc ccClosure arm).
 //
 // Identity for the back-edge check and the recursion guard is the resolved
-// type NAME (typeName | anonTypeName | monoInstanceName; typeKey for an array) —
+// type NAME (typeName | anonTypeName | monoInstanceName, which an instance body shares
+// with its instance; typeKey for an array) —
 // the MS-native ItemId under per-module type copies (NIM-REF CK-19).
 //
 // Intermediate results depend on the walk origin and MUST NOT be memoized;
@@ -65,6 +66,7 @@ function typeIdentity(t: Type, holder: NameSet): string {
 }
 
 function identityOf(t: Type): string {
+	if (t.typeInst != null) return identityOf(t.typeInst);
 	if (t.kind == TypeKind.GenericInstance) {
 		if (t.typeName != "") return monoInstanceName(t) + edgeKindsOf(t.typeChildren);
 		return "";

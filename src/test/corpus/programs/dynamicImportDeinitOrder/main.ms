@@ -1,5 +1,5 @@
 // @skip-js: C-only by design: user lifecycle hooks run where the DRC runs; JS has no destructors
-// @xfail(raiser): the Raiser VM runs no user lifecycle hooks, as JS has no destructors
+// @xfail(raiser): prints 'destroy order second first eager' where C prints 'destroy order first second eager'
 // @stdout: second body
 // @stdout: first body
 // @stdout: loaded second first

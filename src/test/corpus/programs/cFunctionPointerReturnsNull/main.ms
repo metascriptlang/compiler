@@ -3,7 +3,7 @@
 // allocator callback. Read back, the field's result is nullable. A plain header function's
 // `void*` return compares to null the same way.
 //
-// @xfail(raiser): raiser has no host bridge for the header's C function 'corpusTryAlloc', so the extern cannot run in the VM
+// @xfail(raiser): the Raiser refuses a C function of its header: the generated native bridge carries numbers, booleans and C string arguments, not this parameter or result type (card .inbox/compiler/2026-10-27-raiser-has-no-host-bridge-for-a-user-c-header-import)
 // @skip-js: a C header import binds C symbols; the JS backend has no C linkage
 // @stdout: 1 0 false true
 // @exit: 0

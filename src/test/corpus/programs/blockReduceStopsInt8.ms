@@ -2,7 +2,6 @@
 // @stdout: before -100
 // @stdout: over- or underflow
 // @xfail(danger): --danger drops the overflow check on C, so the int8 difference wraps instead of stopping
-// @skip-raiser: the raiser stops with the same message but writes it to stderr, which the raiser lane does not read; src/raiser/vm.ms and src/codegen/raiser/eval.ms pin the raiser check
 // note: an int8 `-=` reduction stops at the first element of the second block of 1024, where it passes MIN.
 
 function drain(xs: int8[], n: int32): int8 {

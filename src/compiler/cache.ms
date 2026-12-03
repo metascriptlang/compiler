@@ -18,14 +18,14 @@ import { exists, isDir, readFile, readFileBytes, writeFile, writeFileBytes, rena
 import { join, dirname, basename, normalize, isAbsolute } from "std/fs/path";
 import { resolveRuntimeDir, resolveArgv0 } from "../utils/path";
 import { localCacheDir, globalCacheRoot, stampMemoRoot } from "../utils/cachePaths";
-import { collectStaleEntries, collectStaleFlatEntries, markUsed, nowSeconds, copyTmp } from "../utils/stampDirs";
+import { collectStaleEntries, collectStaleFlatEntries, markUsed, nowSeconds, copyTmp, publishRows, checkedRowPayload } from "../utils/stampDirs";
 import { ensureDir, atomicWriteFile, atomicCopyFile, renameReplace, stopBuild } from "./io";
 import { stepStoreRoot, storedOutput, storeScratch, storePublish, collectStepStore } from "./build/store";
 import { getCompilerName, compilerInvocation, objectCompileKey, objectCompileArgsKey, objectCompileArgs, objectSearchDirs, buildPch, installedBundleClang, prefixMapsByToken } from "./cc";
 import { hashContent, hashBytesContent, collectFilesSorted } from "../utils/contentHash";
 import { headerQueries, type HeaderQueries } from "./headerQueries";
 import { VERSION } from "./usage";
-import { recordCompileTimeRead } from "./meta/compileTimeReads";
+import { recordCompileTimeRead, recordCompileTimeEnv, recordCompileTimeProcess } from "./meta/compileTimeReads";
 import { selectedNativeToolchain, type NativeToolchain } from "./toolchain";
 import { CC_PREPARED } from "./options";
 
@@ -495,11 +495,13 @@ function readOnlyAbsent(path: string): boolean {
 /** A variable read at compile time is an input by its value: a later build with another value is not up to date. */
 export function registerCompileTimeEnv(name: string): void {
 	_compileTimeEnvReads.add(name);
+	recordCompileTimeEnv(name);
 }
 
 /** A process run at compile time has inputs no record can name, so the build that ran it records nothing and the next build runs it again. */
 export function registerCompileTimeProcess(): void {
 	_compileTimeProcessRan = true;
+	recordCompileTimeProcess();
 }
 
 /** Every compile-time input this build registered, as lines: env name=value hash, file read content hash or absence, and a process run. */
@@ -637,10 +639,11 @@ export function publishNativeObject(srcPath: string, compileCmd: string, oFile: 
 
 // ===== Global Object Store =====
 
-const STORE_FORMAT = "store5";
+const STORE_FORMAT = "store6";
 
 struct StoreHit {
 	object: string;
+	digest: string;
 	deps: string[];
 	queries: QueryRecord;
 }
@@ -1369,6 +1372,7 @@ function presenceTrusted(fp: string): boolean {
 }
 
 struct StoreManifest {
+	digest: string;
 	deps: string[];
 	queries: QueryRecord;
 }
@@ -1422,12 +1426,13 @@ function readStoreManifest(text: string, argDirs: string[], includers: string[])
 	const queried: string[] = [];
 	const paths: string[] = [];
 	const deps: string[] = [];
+	let digest = "";
 	let recorded = "";
 	for (let i = 1; i < lines.length; i++) {
 		if (lines[i] == "") continue;
 		const fields = lines[i].split("\t");
 		const width = match (fields[0]) {
-			"r" | "q" | "a" => 2,
+			"r" | "q" | "a" | "o" => 2,
 			"d" | "s" | "e" => 3,
 			_ => 0,
 		};
@@ -1441,6 +1446,9 @@ function readStoreManifest(text: string, argDirs: string[], includers: string[])
 			},
 			"a" => {
 				paths.push(fields[1]);
+			},
+			"o" => {
+				digest = fields[1];
 			},
 			"d" => {
 				if (hashFile(fields[1]) != fields[2]) return null;
@@ -1456,8 +1464,8 @@ function readStoreManifest(text: string, argDirs: string[], includers: string[])
 		if (!dirs.includes(dir)) dirs.push(dir);
 	}
 	const queries: QueryRecord = { dirs, rels, paths, bounded: true };
-	if (presenceText(queries, []) != recorded) return null;
-	return { deps, queries };
+	if (digest == "" || presenceText(queries, []) != recorded) return null;
+	return { digest, deps, queries };
 }
 
 function storeHit(key: string, search: HeaderSearch, includers: string[]): StoreHit | null {
@@ -1469,23 +1477,29 @@ function storeHit(key: string, search: HeaderSearch, includers: string[]): Store
 		if (!entry.endsWith(".m")) continue;
 		const object = `${dir}/${entry.slice(0, entry.length - 2)}.o`;
 		if (!exists(object)) continue;
-		const text = try readFile(`${dir}/${entry}`) catch "";
+		const text = checkedRowPayload(try readFile(`${dir}/${entry}`) catch "");
+		if (text == null) {
+			objectMiss("store manifest does not match its seal");
+			continue;
+		}
 		const manifest = readStoreManifest(rootsOfTokens(text), search.dirs, includers);
 		if (manifest != null) {
 			markUsed(`${dir}/${entry}`, nowSeconds());
-			return { object, deps: manifest.deps, queries: manifest.queries };
+			return { object, digest: manifest.digest, deps: manifest.deps, queries: manifest.queries };
 		}
 	}
 	return null;
 }
 
-function copyIntoLocal(object: string, oFile: string): boolean {
-	const size = fileSize(object);
-	if (size < 100) return false;
+function copyIntoLocal(object: string, oFile: string, digest: string): boolean {
 	ensureDir(dirname(oFile));
 	const tmp = copyTmp(object, oFile);
 	if (tmp == "") return false;
-	if (fileSize(tmp) != size || !renameReplace(tmp, oFile)) {
+	if (hashFileContent(tmp) != digest) {
+		tryRemoveFile(tmp);
+		return objectMiss("stored object does not match its digest");
+	}
+	if (!renameReplace(tmp, oFile)) {
 		tryRemoveFile(tmp);
 		return false;
 	}
@@ -1508,8 +1522,8 @@ export function restoreNativeObject(srcPath: string, compileCmd: string, key: st
 	writeQueryRecord(nativeDepFile(srcPath, compileCmd), hit.queries, true);
 	const fp = computeFingerprint(srcPath, compileCmd);
 	const oFile = stableOFileFp(srcPath, fp);
-	if (!copyIntoLocal(hit.object, oFile)) return "";
-	atomicWriteFile(`${oFile}.fp`, objectRecord(oFile, fp));
+	if (!copyIntoLocal(hit.object, oFile, hit.digest)) return "";
+	atomicWriteFile(`${oFile}.fp`, objectRecord(oFile, fp, hit.digest));
 	return oFile;
 }
 
@@ -1520,8 +1534,8 @@ export function restoreModuleObject(modPath: string, baseFp: string, key: string
 	writeQueryRecord(moduleDepFile(modPath, baseFp), hit.queries, true);
 	const fp = moduleObjectFp(modPath, baseFp);
 	const oFile = stableOFileFp(modPath, fp);
-	if (!copyIntoLocal(hit.object, oFile)) return "";
-	writeCompileFingerprintFp(modPath, fp);
+	if (!copyIntoLocal(hit.object, oFile, hit.digest)) return "";
+	atomicWriteFile(`${oFile}.cfp`, objectRecord(oFile, fp, hit.digest));
 	settleModuleVersion(modPath, baseFp, [oFile]);
 	return oFile;
 }
@@ -1534,15 +1548,15 @@ export function publishToStore(key: string, oFile: string, dependencyFile: strin
 	const dir = `${root}/${key}`;
 	const stem = hashContent(manifest);
 	const object = `${dir}/${stem}.o`;
-	if (exists(`${dir}/${stem}.m`) && exists(object)) return;
 	ensureDir(dir);
 	const tmp = copyTmp(oFile, object);
 	if (tmp == "") return;
+	const digest = hashFileContent(tmp);
 	if (!renameReplace(tmp, object)) {
 		tryRemoveFile(tmp);
 		return;
 	}
-	atomicWriteFile(`${dir}/${stem}.m`, manifest);
+	publishRows(`${dir}/${stem}.m`, `${manifest}o\t${digest}\n`);
 }
 
 const STD_UNIT_UNUSED_SECONDS: float64 = 24 * 3600;
@@ -1586,8 +1600,8 @@ function objectMiss(why: string): boolean {
 	return false;
 }
 
-function objectRecord(oFile: string, fp: string): string {
-	return `${fp}\n${fileSize(oFile)}\t${settled(oFile) ? modifiedTime(oFile) : UNSETTLED_MTIME}\t${hashFileContent(oFile)}`;
+function objectRecord(oFile: string, fp: string, digest: string): string {
+	return `${fp}\n${fileSize(oFile)}\t${settled(oFile) ? modifiedTime(oFile) : UNSETTLED_MTIME}\t${digest}`;
 }
 
 function objectHolds(oFile: string, recordPath: string, fp: string): boolean {
@@ -1598,7 +1612,7 @@ function objectHolds(oFile: string, recordPath: string, fp: string): boolean {
 	if (cols.length != 3) return objectMiss("object record is malformed");
 	if (cols[1] != UNSETTLED_MTIME && cols[0] == `${fileSize(oFile)}` && cols[1] == `${modifiedTime(oFile)}`) return true;
 	if (hashFileContent(oFile) != cols[2]) return objectMiss("object content changed since it was compiled");
-	atomicWriteFile(recordPath, objectRecord(oFile, fp));
+	atomicWriteFile(recordPath, objectRecord(oFile, fp, cols[2]));
 	return true;
 }
 
@@ -1618,7 +1632,7 @@ export function isCompileCached(oFile: string, fp: string): boolean {
 // Write the fingerprint for a compiled .o. Takes fingerprint explicitly so it's
 // safe to call from parallel workers without shared module state.
 export function writeCompileCache(oFile: string, fp: string): void {
-	atomicWriteFile(oFile + ".fp", objectRecord(oFile, fp));
+	atomicWriteFile(oFile + ".fp", objectRecord(oFile, fp, hashFileContent(oFile)));
 }
 
 // ===== Project-Level Cache (Layer 2) =====
@@ -2337,7 +2351,7 @@ export function writeCompileFingerprint(modPath: string, cCode: string, compileC
 export function writeCompileFingerprintFp(modPath: string, fp: string): void {
 	if (fp == "") return; // dispatcher job — .o lives next to the output, not in the cache
 	const oFile = stableOFileFp(modPath, fp);
-	atomicWriteFile(`${oFile}.cfp`, objectRecord(oFile, fp));
+	atomicWriteFile(`${oFile}.cfp`, objectRecord(oFile, fp, hashFileContent(oFile)));
 }
 
 // Remove cache artifacts after a failed compile so the next run triggers a
@@ -2476,8 +2490,13 @@ export function restoreLinked(key: string, outBinary: string): boolean {
 	if (store == "" || _forceRebuild) return false;
 	const stored = storedOutput(store, key);
 	if (stored == "") return false;
+	const image = `${stored}/${LINKED_IMAGE}`;
+	if (hashFileContent(image).replace(":", "_") != basename(stored)) {
+		removeAll(stored);
+		return objectMiss("linked image does not match its digest");
+	}
 	ensureDir(dirname(outBinary));
-	return atomicCopyFile(`${stored}/${LINKED_IMAGE}`, outBinary);
+	return atomicCopyFile(image, outBinary);
 }
 
 export function publishLinked(key: string, outBinary: string): void {
@@ -2488,7 +2507,7 @@ export function publishLinked(key: string, outBinary: string): void {
 		removeAll(scratch);
 		return;
 	}
-	storePublish(store, key, scratch, hashFile(outBinary).replace(":", "_"));
+	storePublish(store, key, scratch, hashFileContent(`${scratch}/${LINKED_IMAGE}`).replace(":", "_"));
 }
 
 // ===== Header Module Cache (Layer 5) =====
@@ -2544,37 +2563,34 @@ function verifyHeaderDep(dep: string): boolean {
 	return content != "" && hashContent(content) == hash;
 }
 
-// Lookup a cached header module. Entry layout:
+// Lookup a cached header module. Entry layout, sealed by publishRows:
 //   "MSHM1\n<dep>\n...\n--\n<output>"
-// Returns "" on miss, disabled, corrupt entry, or any dep that no longer
-// verifies. A miss never deletes the entry — concurrent readers first.
-export function lookupHeaderModule(key: string): string {
-	if (env.get("MSC_NO_HEADER_CACHE") != "") return "";
-	const body = try readFile(`${headersCacheDir()}/${key}.hi`) catch "";
-	if (!body.startsWith(`${HEADER_ENTRY_MAGIC}\n`)) return "";
+// ok("") on a miss, disabled, or any dep that no longer verifies; err names an entry whose seal
+// or framing does not hold. A miss never deletes the entry — concurrent readers first.
+export function lookupHeaderModule(key: string): Result<string, string> {
+	if (env.get("MSC_NO_HEADER_CACHE") != "") return Result.ok("");
+	const path = `${headersCacheDir()}/${key}.hi`;
+	if (!exists(path)) return Result.ok("");
+	const body = checkedRowPayload(try readFile(path) catch "");
+	if (body == null) return Result.err("header record does not match its seal");
+	if (!body.startsWith(`${HEADER_ENTRY_MAGIC}\n`)) return Result.err("header record has no magic");
 	let pos = HEADER_ENTRY_MAGIC.length + 1;
 	while (true) {
 		const nl = body.indexOf("\n", pos);
-		if (nl < 0) return "";
+		if (nl < 0) return Result.err("header record has no output");
 		const line = body.slice(pos, nl);
 		pos = nl + 1;
 		if (line == "--") break;
 		if (line.length == 0) continue;
-		if (!verifyHeaderDep(line)) return "";
+		if (!verifyHeaderDep(line)) return Result.ok("");
 	}
-	markUsed(`${headersCacheDir()}/${key}.hi`, nowSeconds());
-	return body.slice(pos, body.length);
+	markUsed(path, nowSeconds());
+	return Result.ok(body.slice(pos, body.length));
 }
 
-// Publish a header module atomically (tmp + rename). Deps are
-// the recorded read set (path+hash / path+absent lines). Deterministic
-// content for a given key, so concurrent publishers write identical bytes.
 export function storeHeaderModule(key: string, deps: string[], output: string): void {
 	if (env.get("MSC_NO_HEADER_CACHE") != "") return;
-	const dir = headersCacheDir();
-	ensureDir(dir);
-	const body = `${HEADER_ENTRY_MAGIC}\n${deps.join("\n")}\n--\n${output}`;
-	atomicWriteFile(`${dir}/${key}.hi`, body);
+	publishRows(`${headersCacheDir()}/${key}.hi`, `${HEADER_ENTRY_MAGIC}\n${deps.join("\n")}\n--\n${output}`);
 }
 
 // Export getCacheDir for compile.ms to use in -iquote paths.
@@ -3200,6 +3216,11 @@ test "atomicWriteFile replaces existing content and leaves no tmp siblings" {
 
 const mshcDir = "/tmp/mshc-" + String(Math.floor(Math.random() * 1000000000));
 
+function heldHeader(key: string): string {
+	const r = lookupHeaderModule(key);
+	return r.ok ? r.value : `refused: ${r.error}`;
+}
+
 test "header cache: store → hit, dep content change → miss, restore → hit" {
 	ensureDir(mshcDir);
 	const hpath = mshcDir + "/hcx.h";
@@ -3207,11 +3228,11 @@ test "header cache: store → hit, dep content change → miss, restore → hit"
 	writeFile(hpath, orig);
 	const key = headerModuleKey("extern int hcx(void);", mshcDir + "/hcx.h", "linux-x86_64");
 	storeHeaderModule(key, [`${hpath}\t${hashContent(orig)}`], "OUT-1");
-	assert lookupHeaderModule(key) == "OUT-1";
+	assert heldHeader(key) == "OUT-1";
 	writeFile(hpath, "extern int hcx2(void);\n");
-	assert lookupHeaderModule(key) == "";
+	assert heldHeader(key) == "";
 	writeFile(hpath, orig);
-	assert lookupHeaderModule(key) == "OUT-1";
+	assert heldHeader(key) == "OUT-1";
 }
 
 test "header cache: absent dep stays valid until the file appears" {
@@ -3219,9 +3240,9 @@ test "header cache: absent dep stays valid until the file appears" {
 	if (exists(gone)) remove(gone);
 	const key = headerModuleKey("extern int m(void);", mshcDir + "/gone.h", "linux-x86_64");
 	storeHeaderModule(key, [`${gone}\t-`], "OUT-2");
-	assert lookupHeaderModule(key) == "OUT-2";
+	assert heldHeader(key) == "OUT-2";
 	writeFile(gone, "int x;\n");
-	assert lookupHeaderModule(key) == "";
+	assert heldHeader(key) == "";
 	if (exists(gone)) remove(gone);
 }
 
@@ -3229,16 +3250,16 @@ test "header cache: deps under runtime//vendor/ skip disk re-verification" {
 	const key = headerModuleKey("extern int r(void);", mshcDir + "/r.h", "linux-x86_64");
 	const stampedPath = `${resolveRuntimeDir()}/runtime/definitely-not-here.h`;
 	storeHeaderModule(key, [`${stampedPath}\tdeadbeef`], "OUT-3");
-	assert lookupHeaderModule(key) == "OUT-3";
+	assert heldHeader(key) == "OUT-3";
 }
 
 test "header cache: malformed dep line is a miss, empty dep list is a hit" {
 	const keyA = headerModuleKey("extern int x1(void);", mshcDir + "/x1.h", "linux-x86_64");
 	storeHeaderModule(keyA, ["nodep-newline"], "OUT-4");
-	assert lookupHeaderModule(keyA) == "";
+	assert heldHeader(keyA) == "";
 	const keyB = headerModuleKey("extern int x2(void);", mshcDir + "/x2.h", "linux-x86_64");
 	storeHeaderModule(keyB, [], "OUT-5");
-	assert lookupHeaderModule(keyB) == "OUT-5";
+	assert heldHeader(keyB) == "OUT-5";
 }
 
 test "header cache: a translation for one build target is not a hit for another" {
@@ -3247,21 +3268,34 @@ test "header cache: a translation for one build target is not a hit for another"
 	const windows = headerModuleKey(src, mshcDir + "/t.h", "windows-x86_64");
 	assert linux != windows;
 	storeHeaderModule(linux, [], "OUT-LINUX");
-	assert lookupHeaderModule(windows) == "";
+	assert heldHeader(windows) == "";
 }
 
 test "header cache: MSC_NO_HEADER_CACHE disables both directions" {
 	const key = headerModuleKey("extern int k(void);", mshcDir + "/k.h", "linux-x86_64");
 	storeHeaderModule(key, [], "OUT-6");
-	assert lookupHeaderModule(key) == "OUT-6";
+	assert heldHeader(key) == "OUT-6";
 	env.set("MSC_NO_HEADER_CACHE", "1");
 	try {
-		assert lookupHeaderModule(key) == "";
+		assert heldHeader(key) == "";
 		storeHeaderModule(key, [], "OUT-7");
 	} finally {
 		env.delete("MSC_NO_HEADER_CACHE");
 	}
-	assert lookupHeaderModule(key) == "OUT-6";
+	assert heldHeader(key) == "OUT-6";
+}
+
+test "header cache: an output changed under an intact seal line is refused by name, and its rewrite hits" {
+	const key = headerModuleKey("extern int s(void);", mshcDir + "/s.h", "linux-x86_64");
+	storeHeaderModule(key, [], "OUT-SEALED");
+	const path = `${headersCacheDir()}/${key}.hi`;
+	const sealed = try readFile(path) catch "";
+	writeFile(path, sealed.replace("OUT-SEALED", "OUT-SEALEE"));
+	assert heldHeader(key) == "refused: header record does not match its seal";
+	writeFile(path, "MSHM1\n\n--\nOUT-UNSEALED");
+	assert heldHeader(key) == "refused: header record does not match its seal";
+	storeHeaderModule(key, [], "OUT-SEALED");
+	assert heldHeader(key) == "OUT-SEALED";
 }
 
 test "the C compiler identity moves with its path, size, mtime and version" {

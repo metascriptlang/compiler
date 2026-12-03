@@ -1,4 +1,4 @@
-// @xfail(raiser): a C header import has no host bridge on the Raiser, card .inbox/compiler/2026-10-27-raiser-has-no-host-bridge-for-a-user-c-header-import
+// @xfail(raiser): the Raiser refuses a C function of its header: the generated native bridge carries numbers, booleans and C string arguments, not this parameter or result type (card .inbox/compiler/2026-10-27-raiser-has-no-host-bridge-for-a-user-c-header-import)
 // libc fills bytes behind a pointer; `p[a..b]` views them as a Span without a copy.
 // Axes: a size_t, an int32 and an inclusive end; a computed end; a write through the view that
 // C reads back; a read-only pointer giving a Readonly<Span>; a slice passed to a Span parameter.

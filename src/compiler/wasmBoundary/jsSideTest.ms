@@ -2,7 +2,7 @@ import { ExtensionRegistry, buildExportInfo, ExportedSymInfo, CheckerContext } f
 import { lookupSymbol } from "../../checker/symbol";
 import { checkSource } from "../../test/handoff/helpers";
 import { BoundaryKind } from "./boundaryKinds";
-import { BoundaryCallback, BoundaryFunction, BoundaryMode, HeldAccess, Manifest, MemberAccess, copiesArgsIn, manifestFor } from "./manifest";
+import { BoundaryCallback, BoundaryEnum, BoundaryFunction, BoundaryMode, HeldAccess, Manifest, MemberAccess, copiesArgsIn, manifestFor } from "./manifest";
 import { JsBindings, jsBindings } from "./jsSide";
 import { JsCall } from "./jsCalls";
 import { wasmEntrySource } from "./wasmSide";
@@ -241,7 +241,7 @@ test "js side: one prelude awaits the wasm module once, hands it its own registr
 
 test "js side: callback ids are generation-tagged slots of a dense table with a free list" {
 	const p = bindingsFor(["add64"]).prelude;
-	assert !p.includes("new Map()");
+	assert !p.includes("const held = new Map()");
 	assert !p.includes("...a");
 	assert p.includes("\t\t\tlet s = free.pop();\n\t\t\tif (s === undefined) {\n\t\t\t\tif (vals.length >= 65536) throw new RangeError(\"boundary table full: 65536 live entries\");\n");
 	assert p.includes("\t\t\tvals[s] = f;\n\t\t\treturn (gens[s] << 16) | s;\n");
@@ -999,11 +999,11 @@ test "js side: a VecBox result is owned with its typed array and a view reports 
 
 test "js side: a typed array result is rebuilt as a new array of its class over a copy of its bytes, keeping its offset and length" {
 	const code = textOf(bindingsFor(["rampF"]));
-	assert code.includes("const d = __msb.takes.push((p, n, o, k) => { r = new globalThis.Float32Array(__msbMod.HEAPU8.slice(p >>> 0, (p >>> 0) + n).buffer, o, k); }) - 1;"), code;
+	assert code.includes("const d = __msb.takes.push((p, n, o, k) => { const q = p >>> 0; r = o === 0 && n === k << 2 && (q & 3) === 0 ? __msbMod.HEAPF32.slice(q >>> 2, (q >>> 2) + k) : new globalThis.Float32Array(__msbMod.HEAPU8.slice(q, q + n).buffer, o, k); }) - 1;"), code;
 	assert code.includes("try { __msbMod._msb_calc_rampF(a0); } catch (e) { throw __msb.die(e); }"), code;
 	assert code.includes("return r;");
 	const maybe = textOf(nullableBindings(["maybeBytes"]));
-	assert maybe.includes("\tlet r = null;\n\tconst d = __msb.takes.push((p, n, o, k) => { r = new globalThis.Uint8ClampedArray("), maybe;
+	assert maybe.includes("\tlet r = null;\n\tconst d = __msb.takes.push((p, n, o, k) => { const q = p >>> 0; r = new globalThis.Uint8ClampedArray(__msbMod.HEAPU8.slice(q, q + n).buffer, o, k); }"), maybe;
 }
 
 const MODES = `
@@ -1321,4 +1321,269 @@ test "js side: a checked Vec of strings or structs is tested as a list, then ele
 	assert code.includes("__msbType(e.at, \"object\", \"object\", \"tags\", \"parameter 'ts' element field 'at'\");");
 	assert code.includes("if (e.note != null) __msbType(e.note, \"string\", \"string\", \"tags\", \"parameter 'ts' element field 'note'\");");
 	assert code.includes("__msbInt(e.tone, \"number\", 0, 1, \"Tone\", \"tags\", \"parameter 'ts' element field 'tone'\");");
+}
+
+function closureCallOf(): JsCall {
+	const lent: BoundaryCallback = {
+		params: [BoundaryKind.I32, BoundaryKind.String],
+		nullables: [false, true],
+		elements: [BoundaryKind.Void, BoundaryKind.Void],
+		modes: [BoundaryMode.Copied, BoundaryMode.Copied],
+		enums: [null, null],
+		result: BoundaryKind.String,
+		resultEnum: null,
+		resultNullable: true,
+		signature: "s_iiis",
+	};
+	const callback: BoundaryCallback = {
+		params: [BoundaryKind.I32, BoundaryKind.I32],
+		nullables: [false, false],
+		elements: [BoundaryKind.Void, BoundaryKind.Void],
+		modes: [BoundaryMode.Copied, BoundaryMode.Copied],
+		enums: [null, null],
+		result: BoundaryKind.Void,
+		resultEnum: null,
+		signature: "v_ii",
+		closures: [null, lent],
+		closureNames: ["", "f"],
+	};
+	return { modulePath: "/p/calc.ms", name: "jsEach", exported: false, native: "each(#, #)", callback };
+}
+
+test "a closure lent to a JS function: the adapter wraps it over a liveness cell cleared when the call ends, and goes through the exported-function wrapper" {
+	const call = closureCallOf();
+	const m = manifestFrom(KEPT, ["sum"]);
+	const b = jsBindings(m, "./app.wasm.mjs", (f) => "bundled_" + f.name, { checked: (name) => false, jsCalls: [call], jsCallsChecked: true });
+	assert b.prelude.includes("__msb.push((...a) => { const k1 = { on: true }; const c1 = (b0, b1) => { if (!k1.on) throw new Error(\"'jsEach' used the closure it was given after the call returned: a closure is lent to a JS function for the call only\"); return __msbFn0_1(a[1], b0, b1); }; try { return ((x0, x1) => { ((a0, a1) => (each(a0, a1)))(x0, c1); })(...a); } finally { k1.on = false; } });"), b.prelude;
+	assert b.prelude.includes("function __msbFn0_1(a0, a1, a2) {") || b.prelude.includes("const __msbFn0_1 = function __msbFn0_1(a0, a1, a2) {"), b.prelude;
+	assert b.prelude.includes("__msbMod._msb_fn_StringN_I32_NString(");
+	assert b.prelude.includes("\"jsEach\", \"argument 2 of closure 'f'\"");
+	const dangerous = jsBindings(m, "./app.wasm.mjs", (f) => "bundled_" + f.name, { checked: (name) => false, jsCalls: [call] });
+	assert !dangerous.prelude.includes("argument 2 of closure 'f'");
+}
+
+test "a closure lent to a JS function: the wasm half keeps a LIFO table per closure shape, lends before the import call and takes it back before the failure check, and exports one trampoline" {
+	const call = closureCallOf();
+	const m = manifestFrom(KEPT, ["sum"]);
+	const e = wasmEntrySource(m.functions, (p: string) => "./calc", [call.callback]);
+	const key = "StringN_I32_NString";
+	const type = "(a0: int32, a1: string | null) => string | null";
+	assert e.jsCalls.includes(`const msbLent_${key}: (${type})[] = [];`), e.jsCalls;
+	assert e.jsCalls.includes(`function msbLend_${key}(f: ${type}): int32 { msbLent_${key}.push(f); return (msbLent_${key}.length - 1) as int32; }`);
+	assert e.jsCalls.includes(`function msbUnlend_${key}(): void { msbLent_${key}.pop(); }`);
+	assert e.jsCalls.includes(`export function msbFn_${key}(id: int32, a0: int32, a1: string | null): string | null { return msbLent_${key}[id](a0, a1); }`);
+	assert e.jsCalls.includes(`export function msbJs0(a0: int32, a1: ${type}): void { msb_cb_v_ii(0, a0, msbLend_${key}(a1)); msbUnlend_${key}(); msbCheck(); }`), e.jsCalls;
+	assert e.source.includes(`@exportName("msb_fn_${key}")`) && e.source.includes(`msbFn_${key}`), e.source;
+	assert e.exportedFunctions.includes(`_msb_fn_${key}`);
+	const plain = wasmEntrySource(m.functions, (p: string) => "./calc");
+	assert !plain.source.includes("msb_fn_") && !plain.jsCalls.includes("msbLent_");
+}
+
+function closureHeldCallOf(): JsCall {
+	const color: BoundaryEnum = { name: "Color", low: 0, high: 2 };
+	const lent: BoundaryCallback = {
+		params: [BoundaryKind.I32, BoundaryKind.I32],
+		nullables: [true, false],
+		elements: [BoundaryKind.Void, BoundaryKind.Void],
+		modes: [BoundaryMode.Copied, BoundaryMode.Copied],
+		enums: [null, color],
+		result: BoundaryKind.I32,
+		resultEnum: color,
+		resultNullable: true,
+		objects: ["Item", null],
+		resultObject: null,
+		signature: "i_iiii",
+	};
+	const callback: BoundaryCallback = {
+		params: [BoundaryKind.I32],
+		nullables: [false],
+		elements: [BoundaryKind.Void],
+		modes: [BoundaryMode.Copied],
+		enums: [null],
+		result: BoundaryKind.Void,
+		resultEnum: null,
+		signature: "v_i",
+		closures: [lent],
+		closureNames: ["f"],
+	};
+	return { modulePath: "/p/calc.ms", name: "jsPaint", exported: false, native: "paint(#)", callback };
+}
+
+test "a closure lent to a JS function: a JS object is held and an enum is range checked, the closure taking them through the exported-function wrapper" {
+	const call = closureHeldCallOf();
+	const m = manifestFrom(KEPT, ["sum"]);
+	const b = jsBindings(m, "./app.wasm.mjs", (f) => "bundled_" + f.name, { checked: (name) => false, jsCalls: [call], jsCallsChecked: true });
+	assert b.prelude.includes("__msb.hold("), b.prelude;
+	assert b.prelude.includes("\"jsPaint\", \"argument 2 of closure 'f'\""), b.prelude;
+	assert b.prelude.includes("__msbInt(a2, \"number\", 0, 2, \"Color\""), b.prelude;
+	assert b.prelude.includes("__msbObj(a1, \"Item\", \"jsPaint\", \"argument 1 of closure 'f'\")"), b.prelude;
+	assert b.prelude.includes("__msbMod._msb_fn_"), b.prelude;
+}
+
+test "a closure lent to a JS function: the table is keyed by the wire shape and the class, and an enum is lent through a cast at the call that knows it" {
+	const call = closureHeldCallOf();
+	const m = manifestFrom(KEPT, ["sum"]);
+	const e = wasmEntrySource(m.functions, (p: string) => "./calc", [call.callback], "./calls", ["/p/calc.ms"]);
+	const key = "I32N_NObj_Item_I32";
+	assert e.jsCalls.includes(`const msbLent_${key}: (`), e.jsCalls;
+	assert e.jsCalls.includes(`export function msbFn_${key}(id: int32, a0: `), e.jsCalls;
+	assert e.jsCalls.includes("(w1 as msbj0_Color)"), e.jsCalls;
+	assert e.jsCalls.includes("import { Color as msbj0_Color }"), e.jsCalls;
+	assert e.source.includes(`@exportName("msb_fn_${key}")`), e.source;
+	assert !e.source.includes("msbm0_Color") && !e.source.includes("msbj0_Color"), e.source;
+}
+
+function keptInner(held: boolean): BoundaryCallback {
+	const color: BoundaryEnum = { name: "Color", low: 0, high: 2 };
+	if (!held) {
+		return {
+			params: [BoundaryKind.I32],
+			nullables: [false],
+			elements: [BoundaryKind.Void],
+			modes: [BoundaryMode.Copied],
+			enums: [null],
+			result: BoundaryKind.Void,
+			resultEnum: null,
+			signature: "v_i",
+		};
+	}
+	return {
+		params: [BoundaryKind.I32, BoundaryKind.I32, BoundaryKind.String],
+		nullables: [false, false, false],
+		elements: [BoundaryKind.Void, BoundaryKind.Void, BoundaryKind.Void],
+		modes: [BoundaryMode.Copied, BoundaryMode.Copied, BoundaryMode.Copied],
+		enums: [null, color, null],
+		result: BoundaryKind.Void,
+		resultEnum: null,
+		objects: ["Item", null, null],
+		signature: "v_iis",
+	};
+}
+
+function keptCallOf(name: string, native: string, lentFirst: boolean, held: boolean): JsCall {
+	const outer: BoundaryKind[] = [BoundaryKind.I32, BoundaryKind.I32];
+	const closures: (BoundaryCallback | null)[] = [null, keptInner(held)];
+	const kept = [false, true];
+	const names = ["", "f"];
+	if (lentFirst) {
+		outer.push(BoundaryKind.I32);
+		closures.push(keptInner(false));
+		kept.push(false);
+		names.push("g");
+	}
+	const callback: BoundaryCallback = {
+		params: outer,
+		nullables: outer.map((k) => false),
+		elements: outer.map((k) => BoundaryKind.Void),
+		modes: outer.map((k) => BoundaryMode.Copied),
+		enums: outer.map((k) => null),
+		result: BoundaryKind.Void,
+		resultEnum: null,
+		signature: lentFirst ? "v_iii" : "v_ii",
+		closures,
+		keptClosures: kept,
+		closureNames: names,
+	};
+	return { modulePath: "/p/calc.ms", name, exported: false, native, callback };
+}
+
+function keptBindings(calls: JsCall[], checked: boolean): JsBindings {
+	const m = manifestFrom(KEPT, ["sum"]);
+	return jsBindings(m, "./app.wasm.mjs", (f) => "bundled_" + f.name, { checked: (name) => false, jsCalls: calls, jsCallsChecked: checked });
+}
+
+test "a kept closure handed to a JS function: one JS function per owner id, whose liveness cell only wasm's drop clears, through the exported-function wrapper" {
+	const b = keptBindings([keptCallOf("jsOn", "on(#, #)", false, false)], true);
+	const text = "(x0, x1) => { ((a0, a1) => (on(a0, a1)))(x0, __msb.fn(x1, (k) => (b0) => { if (!k.on) throw new Error(\"'jsOn' used a function after wasm dropped its last reference to it\"); return __msbFnK0_1(x1, b0); })); }";
+	assert b.prelude.includes(`__msb.push(${text});`), b.prelude;
+	assert b.prelude.includes("function __msbFnK0_1(a0, a1) {") || b.prelude.includes("const __msbFnK0_1 = function __msbFnK0_1(a0, a1) {"), b.prelude;
+	assert b.prelude.includes("__msbMod._msb_fnk_0_1("), b.prelude;
+	assert b.prelude.includes("\"jsOn\", \"argument 1 of closure 'f'\""), b.prelude;
+	const dangerous = keptBindings([keptCallOf("jsOn", "on(#, #)", false, false)], false);
+	assert dangerous.prelude.includes("if (!k.on) throw new Error("), dangerous.prelude;
+	assert !dangerous.prelude.includes("argument 1 of closure 'f'"), dangerous.prelude;
+}
+
+test "a kept closure beside a lent one: each parameter takes its own branch and its own wrapper, and only the lent one is cleared when the call ends" {
+	const b = keptBindings([keptCallOf("jsBoth", "both(#, #, #)", true, false)], true);
+	assert b.prelude.includes("__msb.fn(x1, (k) => (b0) => {"), b.prelude;
+	assert b.prelude.includes("return __msbFnK0_1(x1, b0); })"), b.prelude;
+	assert b.prelude.includes("const k2 = { on: true }; const c2 = (b0) => { if (!k2.on) throw new Error(\"'jsBoth' used the closure it was given after the call returned"), b.prelude;
+	assert b.prelude.includes("return __msbFn0_2(a[2], b0); }; try {"), b.prelude;
+	assert b.prelude.includes("finally { k2.on = false; }"), b.prelude;
+	assert !b.prelude.includes("k1.on = false"), b.prelude;
+	assert b.prelude.includes("__msbMod._msb_fnk_0_1(") && b.prelude.includes("__msbMod._msb_fn_Void_I32("), b.prelude;
+}
+
+test "a kept closure taking a JS object, an enum and a string checks and converts them like a lent one, and a member, constructor or static call reaches it the same way" {
+	for (const native of ["#.each(#)", "new Box(#, #)", "Box.make(#, #)"]) {
+		const b = keptBindings([keptCallOf("jsPaint", native, false, true)], true);
+		assert b.prelude.includes("__msb.fn(x1, (k) => (b0, b1, b2) => {"), b.prelude;
+		assert b.prelude.includes("return __msbFnK0_1(x1, b0, b1, b2); })"), b.prelude;
+		assert b.prelude.includes("__msbObj(a1, \"Item\", \"jsPaint\", \"argument 1 of closure 'f'\")"), b.prelude;
+		assert b.prelude.includes("__msbInt(a2, \"number\", 0, 2, \"Color\""), b.prelude;
+		assert b.prelude.includes("__msbEnc("), b.prelude;
+	}
+}
+
+test "the registry carries the kept closures' functions in every prelude, so wasm's unconditional free always finds an unfn" {
+	const none = bindingsFor(["twice"]).prelude;
+	assert none.includes("\tconst fns = new Map();"), none;
+	assert none.includes("\t\tfn(id, make) {") && none.includes("\t\tunfn(id) {"), none;
+	assert none.includes("e = { on: true };\n\t\t\t\te.f = make(e);\n\t\t\t\tfns.set(id, e);"), none;
+	assert none.includes("e.on = false;\n\t\t\tfns.delete(id);"), none;
+	assert !none.includes("__msbMod._msb_fnk_"), none;
+	assert !none.slice(none.indexOf("\t\tunfn(id) {"), none.indexOf("\t\tleave() {")).includes("__msbMod");
+	assert keptBindings([keptCallOf("jsOn", "on(#, #)", false, false)], false).prelude.includes("\t\tunfn(id) {");
+}
+
+const KEPT_RUN = `
+const log = [];
+const saved = [];
+globalThis.on = (n, f) => { saved.push(f); };
+const ok = (c, m) => { if (!c) throw new Error(m); };
+const thrown = (f) => { try { f(); } catch (e) { return e; } return null; };
+const adapter = __msb.cb(0);
+const DROPPED = "'jsOn' used a function after wasm dropped its last reference to it";
+adapter(1, 100);
+adapter(2, 100);
+ok(saved[0] === saved[1], "the same owner must reach JS as the same function");
+adapter(3, 200);
+ok(saved[2] !== saved[0], "two owners must be two functions");
+saved[0](7);
+ok(JSON.stringify(log) === JSON.stringify([[100, 7]]), "a call forwards the id and its arguments: " + JSON.stringify(log));
+__msb.unfn(100);
+const err = thrown(() => saved[0](8));
+ok(err !== null && err.message === DROPPED, "after the drop the old function must throw by name: " + err);
+ok(log.length === 1, "a dropped function must not enter wasm");
+adapter(4, 100);
+ok(saved[3] !== saved[0], "a new owner at a reused id is a new function");
+saved[3](9);
+ok(log.length === 2 && log[1][0] === 100 && log[1][1] === 9, "the new function works: " + JSON.stringify(log));
+ok(thrown(() => saved[0](10)).message === DROPPED, "the old function still throws beside the new one");
+ok(log.length === 2, "the old function still must not enter wasm");
+__msb.unfn(999);
+__msb.unfn(200);
+ok(thrown(() => saved[2](1)).message === DROPPED, "a second owner drops on its own");
+const boom = thrown(() => saved[3](13));
+ok(boom !== null && String(boom.message).includes("boom"), "a throw of the wasm function must cross: " + boom);
+console.log("ok");
+`;
+
+test "a kept closure handed to a JS function, run in node over a stub module: one function per owner, dead after unfn without entering wasm, a reused id gets a fresh function" {
+	const prelude = keptBindings([keptCallOf("jsOn", "on(#, #)", false, false)], true).prelude;
+	const at = prelude.indexOf("const __msbMod = await");
+	const from = prelude.indexOf("\n", at) + 1;
+	const to = prelude.indexOf("__msbMod._MsMain();");
+	assert at > 0 && to > from;
+	const stub = "const __msbMod = { _malloc() { return 16; }, HEAPU8: new Uint8Array(65536), _msb_fnk_0_1(id, a1) { log.push([id, a1]); if (a1 === 13) throw new Error(\"boom\"); } };\n";
+	const head = "const log = [];\n";
+	const dir = "out/jsSideGlue/";
+	assert ensureDir(dir).ok;
+	const file = dir + "keptClosure.mjs";
+	assert writeFile(file, head + prelude.slice(0, at) + stub + prelude.slice(from, to) + KEPT_RUN.replace("const log = [];\n", "")).ok;
+	const r = execFileResult("node", [file]);
+	if (!r.started) throw new Error("could not start node");
+	assert r.exitCode == 0 && r.signal == 0, "kept closure run failed: " + r.errorOutput + r.output;
+	assert r.output.trim() == "ok", r.output;
 }

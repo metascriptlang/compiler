@@ -4,6 +4,7 @@
 #undef MS_ALLOCATOR_H
 #define msHeapAlloc msHeapProbeAlloc
 #define msHeapCalloc msHeapProbeCalloc
+#define msHeapAlloc0 msHeapProbeAlloc0
 #define msHeapRealloc msHeapProbeRealloc
 #define msHeapRealloc0 msHeapProbeRealloc0
 #define msHeapFree msHeapProbeFree
@@ -211,6 +212,17 @@ int32_t msAllocatorCoreChecks(void) {
 	CHECK(clean == dirty);
 	checkBytes(clean, 15, 0);
 	msHeapFree(clean);
+
+	phase = "a one-object zeroing take clears dirty memory at the edges of the small classes";
+	static const size_t edges[] = {1, 16, 32, 4032, 4033, 65536};
+	for (unsigned i = 0; i < sizeof(edges) / sizeof(edges[0]); ++i) {
+		unsigned char* stale = msHeapAlloc(edges[i]);
+		memset(stale, 0xf7, edges[i]);
+		msHeapFree(stale);
+		unsigned char* cleared = msHeapAlloc0(edges[i]);
+		checkBytes(cleared, edges[i], 0);
+		msHeapFree(cleared);
+	}
 
 	phase = "realloc copies the block, not the caller's old size";
 	unsigned char* whole = msHeapAlloc(100);

@@ -1,5 +1,5 @@
 // @skip-js: lockedUpdate/lockedRead have no JS build, and the spawned task spins until main opens the gate, which needs a second thread
-// @xfail(raiser): the Raiser VM has no actors: stdout empty, exit 1
+// @xfail(raiser): new Arc and new Locked are not built on the Raiser VM yet
 // @stdout: values 20 noproc 20 bodies 20
 // A stop that arrives while an actor method is suspended on its await lets that method finish:
 // its CALL reply carries the value, and the CALL queued behind it fails with noproc. The spawned

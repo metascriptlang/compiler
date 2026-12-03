@@ -1,5 +1,5 @@
 import { Node, NodeKind, NodeData, createNodeAt, ProgramData, ClassDeclData, MethodDeclData, ConstructorDeclData, DecoratedDeclData, ExportDeclData, ActorDeclData, SymbolKind, Type } from "../../ast/node";
-import { TransformContext, keepOutOfTree } from "../context";
+import { TransformContext, keepOutOfTree, pointDeclAt } from "../context";
 import { setFlag, SymbolFlag, initFnName, makeSymbol } from "../../checker/symbol";
 import { newSym, isGenericFn } from "../../checker/context";
 import { ctorNameIndex } from "../../checker/ctorRoutine";
@@ -108,12 +108,11 @@ function ctorToInitFunction(classNode: Node, classGenerics: string, ctorNode: No
 	}
 	const initSym = ctorNode.resolvedSym;
 	if (initSym == null) throw new Error(`internal: constructor of '${className}' reached lowering without its routine symbol`);
-	initSym.symbolType = fnNode.nodeType;
 	setFlag(initSym, SymbolFlag.Exported);
 	setFlag(initSym, SymbolFlag.ClassInit);
 	if (classNode.resolvedSym != null) initSym.exportName = classInitCName(mangledTypeName(buildModuleNameRoots(), classNode.resolvedSym, className), ctorNameIndex(initSym));
 	initSym.location = ctorNode.location;
-	initSym.declNode = fnNode;
+	pointDeclAt(initSym, fnNode, fnNode.nodeType);
 	fnNode.resolvedSym = initSym;
 	fnNode.flags = ctorNode.flags;
 	fnNode.variantSlot = ctorNode.variantSlot;

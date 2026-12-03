@@ -1,7 +1,7 @@
 // @exit: 1
 // @stdout: linked 2
 // @stdout: Error: onDestroy kept a reference to the Leaf it destroys
-// @skip-raiser: the Raiser calls no C function outside the host table std registers
+// @xfail(raiser): the Raiser refuses a C function of its header: the generated native bridge carries numbers, booleans and C string arguments, not this parameter or result type (card .inbox/compiler/2026-10-27-raiser-has-no-host-bridge-for-a-user-c-header-import)
 // @skip-js: onDestroy does not run on JS; `extern function` binds a C symbol
 // note: the collector's free path compares the count before and after the hook at full width too:
 // the helper adds 2^32 - 1 references, so the one the hook keeps brings the count to 2^32, which a

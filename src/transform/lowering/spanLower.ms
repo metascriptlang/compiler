@@ -15,7 +15,7 @@ import { createSpan, createSizedArray, createArray, createPtr, createPrimitive, 
 import { takesAddressAtCArg, nonNullMemberOfNullable } from "../../checker/compat";
 import { TransformContext, freshTempSym, freshOwnedSym } from "../context";
 import { walkNode, walkExpandBlocks, replaceInExpr, containsConditionalEval } from "../walker";
-import { cloneIfPure } from "../place";
+import { cloneIfPure, cloneSpanPath } from "../place";
 import {
 	makeMember, makeTypedObjectLiteral, makeNumber, makeBinary, makeCall, makeIdent,
 	makeVarDecl, makeIdentResolved, makeHiddenAddr, isRuntimeProcSym,
@@ -124,13 +124,13 @@ export function isRangeSlice(node: Node): boolean {
 function splitsPure(node: Node): boolean {
 	if (node.kind == NodeKind.HiddenStdConv || node.kind == NodeKind.HiddenSubConv) {
 		const src = (node.data as HiddenStdConvData).convExpr;
-		return src == null || (src.kind == NodeKind.ArrayLiteral && !hasSpreadElement(src)) || cloneIfPure(src) != null;
+		return src == null || (src.kind == NodeKind.ArrayLiteral && !hasSpreadElement(src)) || cloneSpanPath(src) != null;
 	}
 	if (node.kind == NodeKind.ArrayAccess) {
 		const d = node.data as ArrayAccessData;
 		if (d.index == null || d.index.kind != NodeKind.BinaryExpr) return true;
 		const bd = d.index.data as BinaryExprData;
-		return cloneIfPure(d.array) != null && cloneIfPure(bd.left) != null && (!slicesPointer(d) || cloneIfPure(bd.right) != null);
+		return cloneSpanPath(d.array) != null && cloneIfPure(bd.left) != null && (!slicesPointer(d) || cloneIfPure(bd.right) != null);
 	}
 	return true;
 }
@@ -141,7 +141,7 @@ function slicesPointer(d: ArrayAccessData): boolean {
 }
 
 export function secondRead(source: Node): Node {
-	const copy = cloneIfPure(source);
+	const copy = cloneSpanPath(source);
 	if (copy == null) throw new Error(`internal: a span source at ${source.location.line}:${source.location.column} was not stabilized to a pure path before its (data, len) split`);
 	return copy;
 }
@@ -175,7 +175,7 @@ function spanTargetOf(t: Type | null): Type | null {
 // A location keeps its storage (only its calls and indexes are evaluated ahead);
 // an rvalue is bound whole, owned by its temp like any call result.
 function stabilize(source: Node, ctx: TransformContext, hoisted: Node[]): Node {
-	if (source == null || cloneIfPure(source) != null) return source;
+	if (source == null || cloneSpanPath(source) != null) return source;
 	if (source.kind == NodeKind.MemberExpr) {
 		const d = source.data as MemberExprData;
 		d.object = stabilize(d.object, ctx, hoisted);
@@ -190,6 +190,11 @@ function stabilize(source: Node, ctx: TransformContext, hoisted: Node[]): Node {
 	if (source.kind == NodeKind.HiddenDeref) {
 		const d = source.data as HiddenDerefData;
 		d.expr = stabilize(d.expr, ctx, hoisted);
+		return source;
+	}
+	if (source.kind == NodeKind.TypeAssertion && (source.data as TypeAssertionData).asType == "!") {
+		const d = source.data as TypeAssertionData;
+		d.asExpr = stabilize(d.asExpr, ctx, hoisted);
 		return source;
 	}
 	return bindSource(source, source.nodeType, ctx, hoisted);

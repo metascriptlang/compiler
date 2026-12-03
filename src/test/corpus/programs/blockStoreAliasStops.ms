@@ -2,7 +2,6 @@
 // @stdout: start 12
 // @stdout: over- or underflow
 // @xfail(danger): --danger drops the overflow check on C, so the product wraps instead of stopping
-// @skip-raiser: the raiser stops with the same message but writes it to stderr, which the raiser lane does not read; src/raiser/vm.ms and src/codegen/raiser/eval.ms pin the raiser check
 // note: a store loop whose source and destination are one array under two names runs only its checked loop: a
 // sticky block would double in place, and its checked rerun would read the doubled values, where 1610612736 * 2
 // overflows but its wrapped -1073741824 * 2 does not, so the program would go on with every value doubled twice.

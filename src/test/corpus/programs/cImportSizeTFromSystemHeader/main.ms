@@ -1,4 +1,4 @@
-// @xfail(raiser): a C header import has no host bridge on the Raiser, card .inbox/compiler/2026-10-27-raiser-has-no-host-bridge-for-a-user-c-header-import
+// @xfail(raiser): the Raiser refuses a C function of its header: the generated native bridge carries numbers, booleans and C string arguments, not this parameter or result type (card .inbox/compiler/2026-10-27-raiser-has-no-host-bridge-for-a-user-c-header-import)
 // A header imported from .ms names size_t through <stdlib.h>, <string.h> or <stdio.h>, which
 // declare it in C, and through a runtime header that reaches it only that way.
 // Axes: size_t as a parameter and result, behind a pointer, from an included header, and a

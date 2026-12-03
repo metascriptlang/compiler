@@ -590,6 +590,23 @@ test "evalModule reloads an edited import in one interpreter" {
 	removeAll(dir);
 }
 
+test "evalModule recompiles an edited entry whose import has a subclass constructor calling super, at one and two levels" {
+	const shapes = [
+		`export class Base {\n\tvalue(): int32 { return 0; }\n}\nexport class Sub extends Base {\n\tconstructor() { super(); }\n\tvalue(): int32 { return 7; }\n}\n`,
+		`export class Base {\n\tvalue(): int32 { return 0; }\n}\nexport class Mid extends Base {\n\tconstructor() { super(); }\n\tvalue(): int32 { return 3; }\n}\nexport class Sub extends Mid {\n\tconstructor() { super(); }\n\tvalue(): int32 { return 7; }\n}\n`,
+	];
+	for (const shape of shapes) {
+		const dir = scratchDir();
+		writeFile(`${dir}/shape.ms`, shape);
+		const interp = testInterpreter();
+		for (const marker of ["one", "two"]) {
+			writeFile(`${dir}/main.ms`, `import { Sub } from "./shape";\nconst made = new Sub();\nconsole.log(\`${marker} \${made.value()}\`);\n`);
+			assert outputOf(interp, `${dir}/main.ms`) == `${marker} 7\n`;
+		}
+		removeAll(dir);
+	}
+}
+
 test "evalModule reloads an edited macro in an imported module" {
 	const dir = scratchDir();
 	writeFile(`${dir}/main.ms`, `import { flag } from "./flags";\nconsole.log(\`\${flag()}\`);\n`);
@@ -1765,6 +1782,30 @@ test "an in-place reload adds an instance of another module's generic over the a
 	const swapped = reloadProgramInPlace(app, savedBytes(editor, `${dir}/app/main.ms`));
 	assert appChunks(swapped).includes("logic.ms") && !appChunks(swapped).includes("main.ms") && !appChunks(swapped).includes("refused"), appChunks(swapped);
 	assert intOf(app, runs) == "16", intOf(app, runs);
+	removeAll(dir);
+}
+
+test "an in-place reload of an app edit that instantiates a library generic over new app types reloads only the app chunk" {
+	const dir = projectDir();
+	ensureDir(`${dir}/lib`);
+	ensureDir(`${dir}/app`);
+	writeFile(`${dir}/lib/cell.ms`, CELL);
+	const before = `import { Cell, wrap, hitCount } from "../lib/cell";\n\nclass Item {\n\tname: string = "i";\n}\n\n`;
+	writeFile(`${dir}/app/logic.ms`, before + `export function run(): int32 {\n\tconst items = new Map<string, Item>();\n\titems.set("a", new Item());\n`
+		+ `\tconst c = wrap(new Cell<int32>(5).get());\n\treturn (c.get() + hitCount() + items.size) as int32;\n}\n`);
+	writeFile(`${dir}/app/main.ms`, `import { run } from "./logic";\nexport function runs(): int32 { return run(); }\n`);
+	const editor = testInterpreter();
+	const loaded = loadProgram(savedBytes(editor, `${dir}/app/main.ms`));
+	assert loaded.ok, loaded.ok ? "" : loaded.error.message;
+	const app = loaded.value;
+	const runs = routineOf(app, "runs");
+	assert intOf(app, runs) == "9", intOf(app, runs);
+	writeFile(`${dir}/app/logic.ms`, before + `class Tag {\n\tlabel: string = "tag";\n}\n\n`
+		+ `export function run(): int32 {\n\tconst items = new Map<string, Item>();\n\titems.set("a", new Item());\n\tconst tags = new Map<string, Tag>();\n\ttags.set("t", new Tag());\n`
+		+ `\tconst tag = wrap(new Tag());\n\tconst c = wrap(new Cell<int32>(5).get());\n\treturn (c.get() + hitCount() + items.size + tags.size + tag.get().label.length) as int32;\n}\n`);
+	const swapped = reloadProgramInPlace(app, savedBytes(editor, `${dir}/app/main.ms`));
+	assert appChunks(swapped) == "logic.ms", appChunks(swapped);
+	assert intOf(app, runs) == "17", intOf(app, runs);
 	removeAll(dir);
 }
 

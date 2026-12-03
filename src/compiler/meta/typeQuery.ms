@@ -22,6 +22,7 @@ import { readFile } from "std/fs";
 import { resolve } from "std/fs/path";
 import { cwd } from "std/process";
 import { registerCompileTimeRead } from "../cache";
+import { recordCompileTimeDefine } from "./compileTimeReads";
 
 export function stillDecoratedMessage(name: string): string {
 	return `'${name}' is still being decorated - its type is not available until its decorators finish`;
@@ -299,7 +300,9 @@ function hostSymKind(args: RaiserValue[]): RaiserValue {
 
 function hostDefine(args: RaiserValue[]): RaiserValue {
 	if (args.length < 1) return boxString("");
-	return boxString(definedValue(getParserDefines(), unboxString(args[0])));
+	const name = unboxString(args[0]);
+	recordCompileTimeDefine(name);
+	return boxString(definedValue(getParserDefines(), name));
 }
 
 function hostReadFile(args: RaiserValue[]): RaiserValue {

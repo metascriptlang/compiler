@@ -5,7 +5,6 @@
 // @stdout: edges -2147483648 0 -2147450880 2147450880
 // @stdout: over- or underflow
 // @xfail(danger): --danger drops the overflow check on C, so the product wraps instead of stopping
-// @skip-raiser: the raiser stops with the same message but writes it to stderr, which the raiser lane does not read; src/raiser/vm.ms and src/codegen/raiser/eval.ms pin the raiser check
 // note: a sum of products of two varying int32 operands gives the checked loop's total when the operands are small,
 // when their magnitudes are too wide to prove every product fits but each still does, at -32768 * -32768,
 // at an int32 minimum times one and at -32768 times +-65535;

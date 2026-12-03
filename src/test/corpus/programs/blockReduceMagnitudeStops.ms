@@ -2,7 +2,6 @@
 // @stdout: prefix 2147483136
 // @stdout: over- or underflow
 // @xfail(danger): --danger drops the overflow check on C, so the sum wraps instead of stopping
-// @skip-raiser: the raiser stops with the same message but writes it to stderr, which the raiser lane does not read; src/raiser/vm.ms and src/codegen/raiser/eval.ms pin the raiser check
 // note: 512 terms of 4194303 (bit length 22) fit int32 and the 513th overflows, so the fused guard refuses the
 // 513-term block and its checked rerun stops there; a bound one bit lower would take the block and wrap.
 

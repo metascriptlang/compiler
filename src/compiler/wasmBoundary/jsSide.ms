@@ -18,11 +18,15 @@ import {
 	allocatesInWasm,
 	awaitedStartOf,
 	awaitedTakeOf,
+	closureFunctionOf,
+	closureKept,
+	keptSymbolOf,
 	fieldInWasmMemory,
 	leafLetters,
 	structResultInSlots,
 	leafLiteral,
 	writesBack,
+	wholeTypedHeap,
 	waitKeyOf,
 	holdsJsObject,
 	crossesJsObject,
@@ -198,7 +202,7 @@ function paramChecks(f: BoundaryFunction, from: int32 = 0): string[] {
 	const out: string[] = [];
 	for (let i = from; i < f.params.length; i += 1) {
 		const p: BoundaryParam = f.params[i];
-		const label = `parameter '${p.name}'`;
+		const label = f.closure != null ? p.name : `parameter '${p.name}'`;
 		const at = (what: string): string => `${quoted(f.name)}, ${quoted(what)}`;
 		const cell = writesBack(p);
 		const x = cell ? `a${i}[0][a${i}[1]]` : `a${i}`;
@@ -344,10 +348,19 @@ function resultWire(cb: BoundaryCallback, expr: string): string {
 	return cb.resultObject == null ? jsValueToWire(cb.result, expr) : `__msb.hold(${expr})`;
 }
 
+interface LentSite {
+	prefix: string;
+	jsName: string;
+	lends: string;
+	ends: string;
+	kept: string;
+}
+
 function adapterOf(
 	cb: BoundaryCallback,
 	target: string,
 	resultAt: string | null,
+	site: LentSite | null = null,
 ): string {
 	const names: string[] = [];
 	const args: string[] = [];
@@ -361,6 +374,28 @@ function adapterOf(
 	if (nullable || awaited) names.push("x0");
 	let w = nullable || awaited ? 1 : 0;
 	for (let i = 0; i < cb.params.length; i += 1) {
+		const lent = cb.closures == null ? null : cb.closures![i];
+		if (lent != null) {
+			if (site == null) throw new Error("internal: a closure parameter reaches an adapter that is not a JS call");
+			const inner: string[] = [];
+			for (let k = 0; k < lent!.params.length; k += 1) inner.push(`b${k}`);
+			if (closureKept(cb, i)) {
+				const dropped = `'${site.jsName}' used a function after wasm dropped its last reference to it`;
+				const made = `(k) => (${inner.join(", ")}) => { if (!k.on) throw new Error(${quoted(dropped)}); return ${site.kept}_${i}(${["x" + w, ...inner].join(", ")}); }`;
+				names.push(`x${w}`);
+				args.push(`__msb.fn(x${w}, ${made})`);
+				w += 1;
+				continue;
+			}
+			const refusal = `'${site.jsName}' used the closure it was given after the call returned: a closure is lent to a JS function for the call only`;
+			const at = `${site.prefix}_${i}`;
+			site.lends += `const k${i} = { on: true }; const c${i} = (${inner.join(", ")}) => { if (!k${i}.on) throw new Error(${quoted(refusal)}); return ${at}(${["a[" + w + "]", ...inner].join(", ")}); }; `;
+			site.ends += `k${i}.on = false; `;
+			names.push(`x${w}`);
+			args.push(`c${i}`);
+			w += 1;
+			continue;
+		}
 		if (cb.params[i] != BoundaryKind.Span) {
 			const held = cb.objects != null && cb.objects![i] != null;
 			const read = wireRead(cb.params[i], cb.nullables[i], w, held);
@@ -441,6 +476,13 @@ function adapterOf(
 	return `(${params}) => ${returned}`;
 }
 
+function jsCallAdapterOf(c: JsCall, index: int32, resultAt: string | null): string {
+	const site: LentSite = { prefix: `__msbFn${index}`, jsName: c.name, lends: "", ends: "", kept: `__msbFnK${index}` };
+	const core = adapterOf(c.callback, jsCallTarget(c), resultAt, site);
+	if (site.lends == "") return core;
+	return `(...a) => { ${site.lends}try { return (${core})(...a); } finally { ${site.ends}} }`;
+}
+
 function waitWires(cb: BoundaryCallback, at: string | null): string {
 	if (cb.result == BoundaryKind.Void) return "() => []";
 	const nullable = cb.resultNullable == true;
@@ -513,8 +555,14 @@ function takerOf(f: BoundaryFunction): string {
 		return `(p, n) => { r = ${vecOut("p >>> 0", "n", f.resultElement)}; }`;
 	}
 	if (f.result == BoundaryKind.Typed) {
-		const bytes = "__msbMod.HEAPU8.slice(p >>> 0, (p >>> 0) + n).buffer";
-		return `(p, n, o, k) => { r = new globalThis.${f.resultClass}(${bytes}, o, k); }`;
+		const bytes = "__msbMod.HEAPU8.slice(q, q + n).buffer";
+		const copy = `new globalThis.${f.resultClass}(${bytes}, o, k)`;
+		const heap = wholeTypedHeap(f);
+		if (heap == null) return `(p, n, o, k) => { const q = p >>> 0; r = ${copy}; }`;
+		const shift = heap!.heapShift;
+		const whole = shift == 0 ? "o === 0 && n === k" : `o === 0 && n === k << ${shift} && (q & ${(1 << shift) - 1}) === 0`;
+		const at = shift == 0 ? "q" : `q >>> ${shift}`;
+		return `(p, n, o, k) => { const q = p >>> 0; r = ${whole} ? __msbMod.${heap!.heap}.slice(${at}, (${at}) + k) : ${copy}; }`;
 	}
 	const names: string[] = [];
 	const values: string[] = [];
@@ -1120,13 +1168,25 @@ export function jsBindings(
 		modules[i].code = lines[i].join("\n") + "\n";
 	}
 	const pushed: string[] = [];
-	for (const c of calls) {
+	for (let n = 0; n < calls.length; n += 1) {
+		const c = calls[n];
 		const isVoid = c.callback.result == BoundaryKind.Void;
 		const checked = options.jsCallsChecked == true && !isVoid;
 		if (checked) anyChecked = true;
 		if (callbackSharesCopies(c.callback)) viewsOut = true;
 		const resultAt = checked ? `${quoted(c.name)}, ${quoted("result")}` : null;
-		pushed.push(adapterOf(c.callback, jsCallTarget(c), resultAt));
+		pushed.push(jsCallAdapterOf(c, n as int32, resultAt));
+		const lents = c.callback.closures ?? [];
+		for (let i = 0; i < lents.length; i += 1) {
+			const lent = lents[i];
+			if (lent == null) continue;
+			const kept = closureKept(c.callback, i as int32);
+			const f = closureFunctionOf(lent!, c.name, c.callback.closureNames![i], false, kept ? keptSymbolOf(n as int32, i as int32) : null);
+			if (options.jsCallsChecked == true) anyChecked = true;
+			if (allocatesInWasm(f)) scratch = true;
+			const made = wrapperLines(f, `${kept ? "__msbFnK" : "__msbFn"}${n}_${i}`, options.jsCallsChecked == true, dev, true, []);
+			for (const l of made.lines) bound.push(l);
+		}
 	}
 	const views = viewHelpers(viewsIn, viewsOut);
 	const prelude = preludeFor(

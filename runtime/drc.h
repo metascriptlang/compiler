@@ -252,7 +252,7 @@ _Noreturn void msRaiseOutOfMemory(void);
 
 #if MS_HEAP_ENABLED
 static inline void* msMemAlloc(size_t size) { return msHeapAlloc(size); }
-static inline void* msMemAlloc0(size_t size) { return msHeapCalloc(1, size); }
+static inline void* msMemAlloc0(size_t size) { return msHeapAlloc0(size); }
 static inline void* msMemAllocN0(size_t n, size_t size) { return msHeapCalloc(n, size); }
 static inline void msMemFree(void* p) { msHeapFree(p); }
 #else

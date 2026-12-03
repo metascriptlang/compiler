@@ -693,6 +693,7 @@ export function createTypeRef(name: string): Type {
 }
 
 export function nullableUnionOf(members: readonly Unowned<Type>[]): Type {
+	if (holdsInstanceAwaitingBody(members)) return nullableAwaitingBody(members);
 	let sawNull = false;
 	const parts: Type[] = [];
 	for (const member of members) {
@@ -2329,6 +2330,24 @@ export function createSendable(fn: Type): Type {
 	return c;
 }
 
+export function isJsKeptFunction(t: Readonly<Type | null>): boolean {
+	return t != null && t.kind == TypeKind.Function && t.typeFlags.has(TypeFlag.IsJsKept);
+}
+
+export function withoutJsKept(fn: Type): Type {
+	if (!isJsKeptFunction(fn)) return fn;
+	const c = copyTypeShallow(fn);
+	c.typeFlags = c.typeFlags.excl(TypeFlag.IsJsKept);
+	return c;
+}
+
+export function createJsKept(fn: Type): Type {
+	if (isJsKeptFunction(fn)) return fn;
+	const c = copyTypeShallow(fn);
+	c.typeFlags = c.typeFlags.incl(TypeFlag.IsJsKept);
+	return c;
+}
+
 export function isLockedRef(t: Readonly<Type | null>): boolean {
 	return t != null && t.kind == TypeKind.Ref && t.typeFlags.has(TypeFlag.IsLocked);
 }
@@ -3293,15 +3312,21 @@ export function instantiateGenericBody(gi: Type, declaredParams: string): void {
 		if (innerBase == null || !phantomShaped(innerBase)) return;
 		instBody = instanceStructOf(innerBase, innerBase.typeChildren.slice(), innerBase.heldFields);
 	}
-	if (body != innerBase && body.kind == TypeKind.Union && isUnionAlias(innerBase)) body.typeInst = gi;
+	if (instBody != innerBase && (instBody.kind != TypeKind.Union || isUnionAlias(innerBase)) && recordsInstance(instBody)) instBody.typeInst = gi;
 	// Re-wrap in Ref if the base was Ref<Struct>
 	setInstanceBody(gi, isRefWrapped ? createRef(instBody) : instBody);
 	_instantiatedBodies = _instantiatedBodies + 1;
 }
 
+function recordsInstance(body: Readonly<Type>): boolean {
+	return body.typeInst == null && body.sym == null && !isMaybeType(body)
+		&& (body.kind == TypeKind.Struct || body.kind == TypeKind.Union || body.kind == TypeKind.Distinct);
+}
+
 function setInstanceBody(gi: Type, body: Type): void {
 	gi.typeReturn = body;
 	propagateToOwner(gi, body);
+	if (_nullablesAwaitingBody.length > 0) settleNullablesAwaitingBody();
 }
 
 // ===== System Types (Standard reference parity) =====
@@ -4882,7 +4907,7 @@ function typeKeyInner(roots: Readonly<ModuleNameRoots>, t: Readonly<Type>, keyin
 				k = k + (t.typeChildren[i] != null ? typeKeyIn(roots, t.typeChildren[i], keying, considerOwned) : "any");
 				i += 1;
 			}
-			return k + ")_" + (t.typeReturn != null ? typeKeyIn(roots, t.typeReturn, keying, considerOwned) : "void");
+			return k + ")_" + (t.typeReturn != null ? typeKeyIn(roots, t.typeReturn, keying, considerOwned) : "void") + (considerOwned && isJsKeptFunction(t) ? "~jskept" : "");
 		},
 		TypeKind.Union => {
 			let k = "union(";
@@ -5505,6 +5530,7 @@ function carriesAsgn(child: Type | null): boolean {
 }
 
 export function propagateToOwner(parent: Type, child: Type): void {
+	noteOwnerOfAwaiting(parent, child);
 	if (carriesAsgn(child)) {
 		parent.typeFlags = parent.typeFlags.incl(TypeFlag.HasAsgn);
 	}
@@ -5680,7 +5706,7 @@ export function typeVisitAdd(visited: TypeVisitSet, t: Cursor<Readonly<Type>>): 
 // assignment so DRC generates =copy (incref) in C. JS gets independence from push.
 function nameInstanceBody(gi: Type, from: Type): void {
 	const body = gi.typeReturn;
-	if (body != null && body.kind == TypeKind.Union && body != from.typeReturn && from.typeReturn != null && from.typeReturn.typeInst != null) body.typeInst = gi;
+	if (body != null && body != from.typeReturn && from.typeReturn != null && from.typeReturn.typeInst != null && recordsInstance(body)) body.typeInst = gi;
 }
 
 function copyTypeForSubst(t: Type): Type {
@@ -5836,6 +5862,75 @@ export function substituteBound(t: Type | null, b: UnifyBindings): Type {
 const _substitutingFrom: Type[] = [];
 const _substitutingTo: Type[] = [];
 
+interface NullableAwaitingBody {
+	target: Type;
+	members: Unowned<Type>[];
+}
+
+interface OwnerOfAwaiting {
+	owner: Type;
+	member: Type;
+}
+
+const _nullablesAwaitingBody: NullableAwaitingBody[] = [];
+const _ownersOfAwaiting: OwnerOfAwaiting[] = [];
+
+function isInstanceAwaitingBody(t: Type | null): boolean {
+	return t != null && t.kind == TypeKind.GenericInstance && t.typeReturn == null
+		&& (_instancesBuilding.includes(t) || _substitutingTo.includes(t));
+}
+
+function holdsInstanceAwaitingBody(members: readonly Unowned<Type>[]): boolean {
+	if (_instancesBuilding.length == 0 && _substitutingTo.length == 0) return false;
+	for (const m of members) {
+		if (isInstanceAwaitingBody(m)) return true;
+	}
+	return false;
+}
+
+function isAwaitingNullable(t: Type): boolean {
+	for (const entry of _nullablesAwaitingBody) {
+		if (entry.target == t) return true;
+	}
+	return false;
+}
+
+function nullableAwaitingBody(members: readonly Unowned<Type>[]): Type {
+	const target = emptyType();
+	target.kind = TypeKind.Union;
+	target.typeChildren = members.slice();
+	for (const m of members) propagateToOwner(target, m);
+	_nullablesAwaitingBody.push({ target: target, members: members.slice() });
+	return target;
+}
+
+function noteOwnerOfAwaiting(owner: Type, member: Type): void {
+	if (_nullablesAwaitingBody.length > 0 && isAwaitingNullable(member)) _ownersOfAwaiting.push({ owner: owner, member: member });
+}
+
+function settleNullablesAwaitingBody(): void {
+	let i = 0;
+	while (i < _nullablesAwaitingBody.length) {
+		const entry = _nullablesAwaitingBody[i];
+		if (holdsInstanceAwaitingBody(entry.members)) {
+			i = i + 1;
+			continue;
+		}
+		_nullablesAwaitingBody.splice(i, 1);
+		assignType(entry.target, nullableUnionOf(entry.members));
+	}
+	let j = 0;
+	while (j < _ownersOfAwaiting.length) {
+		const entry = _ownersOfAwaiting[j];
+		if (isAwaitingNullable(entry.member)) {
+			j = j + 1;
+			continue;
+		}
+		_ownersOfAwaiting.splice(j, 1);
+		propagateToOwner(entry.owner, entry.member);
+	}
+}
+
 function substituteAllParamsInner(t: Type | null, params: Type[], concretes: readonly Unowned<Type>[], seen: Cursor<Type>[]): Type {
 	if (t == null) return inferredType();
 	if (t.kind == TypeKind.GenericParam) {
@@ -5866,6 +5961,7 @@ function substitutedInstanceAll(t: Type, params: Type[], concretes: readonly Uno
 	if (reused != null) return reused;
 	const args: Unowned<Type>[] = [];
 	for (const arg of t.typeChildren) args.push(substituteAllParamsInner(arg, params, concretes, active));
+	if (t.typeExtra != null && t.typeExtra.sym != null && t.typeExtra.sym.builtinKind == BuiltinKind.JsFunction && args.length == 1 && args[0].kind == TypeKind.Function) return createJsKept(args[0]);
 	const known = madeInstance(t.typeExtra, t.typeName, t.typeFlags, args);
 	if (known != null) {
 		noteSessionInstance(t, known);
@@ -6162,6 +6258,11 @@ function unifyTypeInner(formal: Type | null, concrete: Type | null, bindings: Un
 	if (concrete.kind == TypeKind.Struct && isMaybeType(concrete) && concrete.typeReturn != null
 			&& formal.kind != TypeKind.Union && !isMaybeType(formal)) {
 		unifyTypeGuard(formal, concrete.typeReturn, bindings);
+		return;
+	}
+	if (formal.kind == TypeKind.GenericInstance && formal.typeChildren.length == 1 && formal.typeExtra != null && formal.typeExtra.sym != null
+			&& formal.typeExtra.sym.builtinKind == BuiltinKind.JsFunction && isJsKeptFunction(concrete)) {
+		unifyTypeGuard(formal.typeChildren[0], withoutJsKept(concrete), bindings);
 		return;
 	}
 	// GenericInstance: structural unification of type arguments
@@ -6966,6 +7067,7 @@ function typeDisplayNameInner(t: Readonly<Type | null>, shown: BitSet<TypeFlag>,
 	if (!shown.has(TypeFlag.IsOwned) && isOwnedRef(t)) return "Owned<" + typeDisplayNameInner(t, shown.incl(TypeFlag.IsOwned), open, shapes) + ">";
 	if (!shown.has(TypeFlag.IsUnowned) && isUnownedRef(t)) return "Unowned<" + typeDisplayNameInner(t, shown.incl(TypeFlag.IsUnowned), open, shapes) + ">";
 	if (!shown.has(TypeFlag.IsReadonly) && isReadonlyView(t) && !isUnionOfViewsAndNull(t)) return "Readonly<" + typeDisplayNameInner(t, shown.incl(TypeFlag.IsReadonly), open, shapes) + ">";
+	if (!shown.has(TypeFlag.IsJsKept) && isJsKeptFunction(t)) return "JsFunction<" + typeDisplayNameInner(t, shown.incl(TypeFlag.IsJsKept), open, shapes) + ">";
 	if (!shown.has(TypeFlag.IsSendable) && isSendableFunction(t)) return "Sendable<" + typeDisplayNameInner(t, shown.incl(TypeFlag.IsSendable), open, shapes) + ">";
 	if (isIterator(t)) return "Iterator<" + typeDisplayNameInner(getIteratorYieldType(t), 0 as BitSet<TypeFlag>, open, shapes) + ">";
 	// A generic instance erases to its base name, so two different
@@ -7017,7 +7119,7 @@ function typeDisplayNameInner(t: Readonly<Type | null>, shown: BitSet<TypeFlag>,
 	if (t.kind == TypeKind.Ref && t.typeReturn != null && t.typeReturn.kind == TypeKind.Array) {
 		const refElem = t.typeReturn.typeReturn;
 		if (refElem != null) {
-			const elemText = refElem.kind == TypeKind.Function ? signatureTextInner(refElem, open, shapes) : typeDisplayNameInner(refElem, 0 as BitSet<TypeFlag>, open, shapes);
+			const elemText = refElem.kind == TypeKind.Function && !isJsKeptFunction(refElem) ? signatureTextInner(refElem, open, shapes) : typeDisplayNameInner(refElem, 0 as BitSet<TypeFlag>, open, shapes);
 			const grouped = spellsTopLevelOperator(elemText) ? "(" + elemText + ")" : elemText;
 			return (isReadonlyArray(t) ? "readonly " : "") + grouped + "[]";
 		}

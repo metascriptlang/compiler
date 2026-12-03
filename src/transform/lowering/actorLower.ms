@@ -15,7 +15,7 @@ import { Node, NodeKind, NodeFlag, SourceLocation, DeclKind, Type, TypeKind,
 	DoWhileStmtData, TryCatchStmtData,
 	ExprStmtData, ReturnStmtData, MemberExprData, HiddenDerefData, BinaryExprData, CallExprData,
 	Symbol, SymbolKind, createNode } from "../../ast/node";
-import { TransformContext, ModuleFact, freshTempSym, freshOwnedSym, mintSym, noteFact, reportTransformError } from "../context";
+import { TransformContext, ModuleFact, freshTempSym, freshOwnedSym, mintSym, noteFact, reportTransformError, pointDeclAt } from "../context";
 import { canFormAcycle } from "../cycles";
 import { mapChildren } from "../walker";
 import { parseInput } from "../testUtil";
@@ -544,7 +544,7 @@ function emitActorStruct(node: Node, d: ActorDeclData, ctx: TransformContext, lo
 	classNode.resolvedSym = node.resolvedSym;
 	classNode.nodeType = node.nodeType;
 	if (node.resolvedSym != null) {
-		node.resolvedSym.declNode = classNode;
+		pointDeclAt(node.resolvedSym, classNode);
 	}
 	return classNode;
 }

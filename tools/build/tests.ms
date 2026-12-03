@@ -1,14 +1,22 @@
 import {
-	BuildNode, mscExe, runArtifact, step,
+	Arg, BuildNode, mscExe, runArtifact, step,
 	systemCommand,
 } from "std/build";
 import { testJobs, tierArgs } from "../gate/lanes";
 import { msc } from "./compiler";
-import { positiveOption } from "./laneGraph";
+import { candidate, positiveOption } from "./laneGraph";
 import { sources } from "./paths";
 
 export const test = runArtifact(msc, ["test"], { expectExitCode: 0, inputs: sources });
-export const suite = runArtifact(msc, ["test", "src/index.ms"], {
+export function suiteCommand(compiler: Arg, flags: string[] = []): Arg[] {
+	const command: Arg[] = [compiler, "test"];
+	for (const flag of flags) command.push(flag);
+	command.push("src/index.ms");
+	return command;
+}
+
+export const suite = systemCommand(suiteCommand(candidate), {
+	env: { MSC: candidate },
 	expectExitCode: 0,
 	inputs: sources,
 });

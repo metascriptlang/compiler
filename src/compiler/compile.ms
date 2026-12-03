@@ -17,11 +17,12 @@ import { duVariantMark, duVariantsFrom, replayDuVariants, heldNotesFrom, replayH
 import { CheckerContext, CheckerError, mintJournalOpen, mintJournalTake, replayMints, ExportedSymInfo, GcMode, dispatchOverridesFor, dispatchRegistryVersion, routineFlagTextMark, routineFlagTextKeysFrom, prewarmRoutineFlagTexts, hasErrors, hasFatalErrors, errorCount, findModuleExports, isGenericFn, isOutsideResolvedStd, isStaticExtensionSym, Severity, ExportRegistry, JsImportEntry } from "../checker/context";
 import { checkModuleGraph, getPreludeContext, setGraphCheckTiming, loadStdGlobalImportModules, loadExtraGlobalImportModules, CheckSession } from "../checker/orchestrator";
 import { validateTypedAST } from "../checker/validate";
-import { transformProgram, transformProgramHead, transformProgramTail, transformJsUnitBody, transformProgramEnd, TransformHead } from "../transform/index";
+import { transformProgram, transformProgramHead, transformProgramTail, transformJsUnitBody, transformProgramMiddle, transformProgramFinish, TransformHead } from "../transform/index";
 import { snapshotJsValueParams } from "../transform/lowering/valueParamSnapshot";
+import { markJsProgramCursors } from "../transform/lowering/jsCursorMark";
 import { scanJsCells } from "../transform/lowering/jsVarParamLower";
 import { declareProgramActorsJs, resetProgramActorsJs } from "../transform/lowering/awaitLower";
-import { analyzeProgram, injectPrepared, prepareAnalysis } from "../analyzer/index";
+import { analyzeProgram, injectPrepared, prepareAnalysis, settleCallbackReaders } from "../analyzer/index";
 import { enterLowerReads, leaveLowerReads, lowerDigest, lowerTreeDigest, lowerReadsOn, lowerOracleOn, lowerSymKey, beginTurnReads, endTurnReads, recordLowerTurns, noteForeignSinkFormals, noteMacroBodies, recordLowerOracle, recordLowerRead, loweredTreeText, ctorBoundText } from "./transam/lowerReads";
 import { RwState, RwCapture, RwVerdict, rwOpen, rwPlan, rwProbeAll, rwLoad, rwEncode, rwFlush, rwLine, rwCount, rwSensitive } from "./transam/loweredRw";
 import { moduleFlagMark, moduleFlagsSince, replayModuleFlag } from "../transform/lowering/moduleTdz";
@@ -78,7 +79,7 @@ import { lookupModuleCtx, lookupModuleProgram, registerModuleProgram, drainPendi
 import { setOuterProgramForComptime, setOuterCheckContext } from "./meta/callbacks";
 import { markTypeOnlyImports } from "../checker/importElision";
 import { markVmOnlyRoutines } from "../checker/vmOnly";
-import { TransformContext, createTransformContextWithChecker } from "../transform/context";
+import { TransformContext, createTransformContextWithChecker, swapCheckedDecls, restoreCheckedDecls } from "../transform/context";
 import { resetLiftedOps, setJsProgramScope, swapLiftedOps, copyLiftedOps } from "../transform/lowering/destructorLifting";
 import { setOwnedCycleCheck } from "../transform/cycles";
 import { createModuleGraph, findModule, addModule, ModuleGraph, Module, createModule, ModuleError, ErrorSeverity, planDynamicModules, DynamicModulePlan } from "../module/graph";
@@ -123,7 +124,7 @@ import { hashContent } from "../utils/contentHash";
 import { lineText } from "../utils/sourceLines";
 import { splitCcFlags, quoteCcArg } from "../utils/commandLine";
 import { error, success, bold, dim, green, red, yellow, cyan, blue } from "../utils/color";
-import { resolveRuntimeDir, resolveArgv0 } from "../utils/path";
+import { resolveRuntimeDir, resolveArgv0, findProjectRoot } from "../utils/path";
 import { exitCodeBits } from "../utils/system";
 import { join, isAbsolute, dirname, basename, relative, normalize, extname } from "std/fs/path";
 import { HcrAbiExport, HcrModuleAbi, HcrReloadDecision, HcrReloadKind, HcrReloadReason, buildHcrModuleAbi, classifyHcrReload, createHcrAbiExport, hcrAbiFingerprint, hcrLayoutKey, hcrReloadDiagnostic, hcrSignatureKey, parseHcrAbiBundle, serializeHcrAbiBundle } from "./hcrAbi";
@@ -943,9 +944,26 @@ function prepareModuleA2(lowered: Node, ctx: CheckerContext, job: A2Job): void {
 	const preAnErrors = ctx.errors.length;
 	job.prepared = prepareAnalysis(lowered, ctx, job.writeTables);
 	stopOnAnalysisErrors(ctx, job, preAnErrors);
-	job.preparedContracts = contractClaims(job.writeTables);
+	job.preparedContracts = [];
 	job.timers.analyze = job.timers.analyze + (performance.now() - _ta0);
 	flowStop("a2.prepare", _fa0);
+	for (const op of opsFrom(keyedOpMark)) job.transformOps.push(op);
+	leaveModuleOps();
+	leaveLowerReads(readsBefore);
+}
+
+function settleContractsA2(job: A2Job): void {
+	const prepared = job.prepared;
+	if (prepared == null) return;
+	const readsBefore = enterLowerReads(job.modPath);
+	enterModuleOps(job.modPath, job.opClosure);
+	const keyedOpMark = opMark();
+	const _ta0 = performance.now();
+	const _fa0 = flowStart();
+	settleCallbackReaders(prepared.writes);
+	job.preparedContracts = contractClaims(job.writeTables, prepared.writes.unit);
+	job.timers.analyze = job.timers.analyze + (performance.now() - _ta0);
+	flowStop("a2.contracts", _fa0);
 	for (const op of opsFrom(keyedOpMark)) job.transformOps.push(op);
 	leaveModuleOps();
 	leaveLowerReads(readsBefore);
@@ -998,7 +1016,7 @@ function analyzeModuleA2(hcrLifted: Node, ctx: CheckerContext, job: A2Job): Node
 	const ops = job.transformOps;
 	for (const op of opsFrom(keyedOpMark)) ops.push(op);
 	leaveModuleOps();
-	job.claims = { ops, contracts: phased ?? contractClaims(job.writeTables) };
+	job.claims = { ops, contracts: phased ?? contractClaims(job.writeTables, ctx.modulePath) };
 	leaveLowerReads(readsBefore);
 	return nativeLowered;
 }
@@ -2411,9 +2429,11 @@ export function cmdBuildJS(entryPath: string, outputDir: string, opts: CliOption
 		lowered.push(body);
 	}
 	snapshotJsValueParams(lowered, jsWrites);
+	for (const u of lowered) u.program = transformProgramMiddle(u.program, u.ctx);
+	markJsProgramCursors(lowered, jsWrites);
 	for (let li = 0; li < lowered.length; li += 1) {
 		const modPath = unitPaths[loweredAt[li]];
-		const transformed = transformProgramEnd(lowered[li].program, lowered[li].ctx);
+		const transformed = transformProgramFinish(lowered[li].program, lowered[li].ctx);
 		exitOnCheckerErrors(unitCtxs[loweredAt[li]], modPath, findModule(graph, modPath)!.rawSource);
 		let bound = "";
 		for (const m of wasmBindings.modules) {
@@ -3801,7 +3821,7 @@ function readReplay(path: string): string[][] {
 		if (line == "") continue;
 		const parts = line.split(" ").filter((part: string): boolean => part != "");
 		if (parts.length % 2 != 0) {
-			printError(`--watch-replay line '${line}' must be '<source> <target>' pairs`);
+			printError(`--watch-replay line '${line}' must be '<source> <target>', 'env NAME=VALUE' or 'define NAME=VALUE' pairs`);
 			exit(1);
 		}
 		steps.push(parts);
@@ -3817,9 +3837,16 @@ function copyForReplay(from: string, to: string): void {
 	}
 }
 
+/** Derives the command's options again from argv and the project's build.ms, as a cold build of the same files does. */
+export type WatchOptions = () => Result<CliOptions, string>;
+
 interface WatchRun {
 	entryPath: string;
 	opts: CliOptions;
+	reload: WatchOptions;
+	entryArg: string;
+	manifests: string[];
+	replayDefines: string[];
 	session: BuildSession;
 	feed: WatchFeed | null;
 	replay: string[][];
@@ -3829,7 +3856,64 @@ interface WatchRun {
 	verifiedDir: string;
 }
 
-function openWatch(entryPath: string, opts: CliOptions): WatchRun {
+/** The project root an entry argument selects and the text of every build.ms the options read, to compare exactly at each build. */
+function manifestState(entryArg: string): string[] {
+	const root = findProjectRoot(entryArg);
+	const paths: string[] = [];
+	fileDepRoots(root, paths);
+	const state: string[] = [root];
+	for (const path of paths) {
+		state.push(path);
+		state.push(exists(path) ? `present\n${try readFile(path) catch ""}` : "absent");
+	}
+	return state;
+}
+
+function sameTexts(a: Readonly<string[]>, b: Readonly<string[]>): boolean {
+	if (a.length != b.length) return false;
+	for (let i = 0; i < a.length; i += 1) {
+		if (a[i] != b[i]) return false;
+	}
+	return true;
+}
+
+function watchedRoots(opts: Readonly<CliOptions>, entryPath: string): string[] {
+	const root = opts.projectRoot != "" ? opts.projectRoot : dirname(canonicalModulePath(entryPath));
+	const roots: string[] = [root];
+	for (const depRoot of fileDepRoots(root).values) {
+		if (!isUnder(depRoot, root)) roots.push(depRoot);
+	}
+	return roots;
+}
+
+// A changed build.ms gives the session new options and a cold start, as a changed config file
+// rebuilds the program with its new options in the reference's watch loop.
+function reloadChangedManifests(run: WatchRun): Result<boolean, string> {
+	const now = manifestState(run.entryArg);
+	if (sameTexts(now, run.manifests)) return Result.ok(false);
+	const opts = try run.reload();
+	if (opts.inputFile != run.opts.inputFile) {
+		return Result.err(`build.ms now names the entry ${opts.inputFile} in place of ${run.opts.inputFile}; restart the watch to build it`);
+	}
+	run.manifests = now;
+	for (const define of run.replayDefines) applyDefineSwitch(opts.defines, define);
+	run.opts = opts;
+	run.session = watchSession();
+	const feed = run.feed;
+	if (feed != null) {
+		for (const dir of watchedRoots(opts, run.entryPath)) {
+			let watched = false;
+			for (const watcher of feed.watchers) if (watcher.root == dir) watched = true;
+			if (watched) continue;
+			const failed = addFeedWatch(feed, dir, true, "");
+			console.log(failed != "" ? `watch: ${failed}; its sources are not watched` : `watch: watching ${dir}`);
+		}
+	}
+	console.log("watch: rebuilding from scratch: build.ms changed");
+	return Result.ok(true);
+}
+
+function openWatch(entryPath: string, opts: CliOptions, reload: WatchOptions, entryArg: string): WatchRun {
 	if (!opts.isHcr) {
 		printError(`--watch needs --hcr: warm rebuilds are verified against cold builds only for HCR module images`);
 		exit(1);
@@ -3837,11 +3921,8 @@ function openWatch(entryPath: string, opts: CliOptions): WatchRun {
 	const replay: string[][] = opts.watchReplay != "" ? readReplay(opts.watchReplay) : [];
 	let feed: WatchFeed | null = null;
 	if (opts.watchReplay == "") {
-		const root = opts.projectRoot != "" ? opts.projectRoot : dirname(canonicalModulePath(entryPath));
-		const roots: string[] = [root];
-		for (const depRoot of fileDepRoots(root).values) {
-			if (!isUnder(depRoot, root)) roots.push(depRoot);
-		}
+		const roots = watchedRoots(opts, entryPath);
+		const root = roots[0];
 		const opened: WatchFeed = { watchers: [], armed: [], prefixes: [], projectRoot: "", outputRoot: "", batches: [], batchWatchers: [], changed: [] };
 		for (const dir of roots) {
 			const failed = dir == root ? watchProjectRoot(opened, dir, opts.mode) : addFeedWatch(opened, dir, true, "");
@@ -3854,7 +3935,7 @@ function openWatch(entryPath: string, opts: CliOptions): WatchRun {
 		feed = opened;
 	}
 	setRecoverableBuild(true);
-	return { entryPath, opts, session: watchSession(), feed, replay, step: 0, changed: [], verify: env.get("MSC_IC_VERIFY") == "1", verifiedDir: "" };
+	return { entryPath, opts, reload, entryArg, manifests: manifestState(entryArg), replayDefines: [], session: watchSession(), feed, replay, step: 0, changed: [], verify: env.get("MSC_IC_VERIFY") == "1", verifiedDir: "" };
 }
 
 function emptyDir(dir: string): void {
@@ -3938,6 +4019,7 @@ function firstDifferentLine(a: string, b: string): int32 {
 }
 
 function watchBuild(run: WatchRun): boolean {
+	const reloaded: Result<boolean, string> = run.step > 0 ? reloadChangedManifests(run) : Result.ok(false);
 	const opts = run.opts;
 	if (opts.emitC) opts.emitSubdir = `watch${run.step}`;
 	const t0 = performance.now();
@@ -3954,13 +4036,18 @@ function watchBuild(run: WatchRun): boolean {
 	let status = BuildStatus.Built;
 	let stopped = false;
 	let internal = "";
-	try {
-		status = buildC(run.entryPath, opts, run.session);
-	} catch (e) {
-		if (e.message == BUILD_STOPPED) stopped = true;
-		else internal = e.message;
+	if (!reloaded.ok) {
+		printError(reloaded.error);
+		stopped = true;
+	} else {
+		try {
+			status = buildC(run.entryPath, opts, run.session);
+		} catch (e) {
+			if (e.message == BUILD_STOPPED) stopped = true;
+			else internal = e.message;
+		}
 	}
-	let label = status == BuildStatus.UpToDate ? "up-to-date" : "built";
+	let label = reloaded.ok && reloaded.value ? "rebuilt" : status == BuildStatus.UpToDate ? "up-to-date" : "built";
 	if (!stopped && internal == "" && status == BuildStatus.Stale) {
 		console.log(`watch: rebuilding from scratch: ${run.session.staleReason}`);
 		run.session = watchSession();
@@ -4021,8 +4108,20 @@ function watchNext(run: WatchRun, stopped: () => boolean): boolean {
 		const pairs = run.replay[run.step - 1];
 		run.changed = [];
 		for (let i = 0; i < pairs.length; i += 2) {
-			copyForReplay(pairs[i], pairs[i + 1]);
-			run.changed.push(pairs[i + 1]);
+			if (pairs[i] == "env") {
+				const at = pairs[i + 1].indexOf("=");
+				if (at <= 0) {
+					printError(`--watch-replay pair 'env ${pairs[i + 1]}' must be 'env NAME=VALUE'`);
+					exit(1);
+				}
+				env.set(pairs[i + 1].slice(0, at), pairs[i + 1].slice(at + 1, pairs[i + 1].length));
+			} else if (pairs[i] == "define") {
+				applyDefineSwitch(run.opts.defines, `--define=${pairs[i + 1]}`);
+				run.replayDefines.push(`--define=${pairs[i + 1]}`);
+			} else {
+				copyForReplay(pairs[i], pairs[i + 1]);
+				run.changed.push(pairs[i + 1]);
+			}
 		}
 		return true;
 	}
@@ -4039,12 +4138,12 @@ function openEvents(opts: CliOptions): void {
 	}
 }
 
-export function cmdWatchC(entryPath: string, opts: CliOptions): void {
+export function cmdWatchC(entryPath: string, opts: CliOptions, reload: WatchOptions, entryArg: string): void {
 	openEvents(opts);
-	const run = openWatch(entryPath, opts);
+	const run = openWatch(entryPath, opts, reload, entryArg);
 	while (true) {
 		watchBuild(run);
-		if (run.step == 1) warmHcrSession(opts);
+		if (run.step == 1) warmHcrSession(run.opts);
 		if (!watchNext(run, (): boolean => false)) return;
 	}
 }
@@ -4175,7 +4274,7 @@ function hcrHostMissesEngine(graph: ModuleGraph, stdPath: string): boolean {
 	return findModule(graph, canonicalModulePath(`${stdPath}/hcr/engine.cms`)) == null;
 }
 
-export function cmdRunHcr(entryPath: string, opts: CliOptions): void {
+export function cmdRunHcr(entryPath: string, opts: CliOptions, reload: WatchOptions, entryArg: string): void {
 	if (opts.watchReplay != "") {
 		printError(`msc run --hcr watches the sources itself; --watch-replay belongs to msc build`);
 		exit(1);
@@ -4188,7 +4287,13 @@ export function cmdRunHcr(entryPath: string, opts: CliOptions): void {
 	const host = buildHcrHost(dir);
 	openEvents(opts);
 	const events = opts.eventsPath;
-	const run = openWatch(entryPath, opts);
+	const hcrReload = (): Result<CliOptions, string> => {
+		const next = try reload();
+		next.outputPath = opts.outputPath;
+		next.hcrHost = true;
+		return Result.ok(next);
+	};
+	const run = openWatch(entryPath, opts, hcrReload, entryArg);
 	while (!watchBuild(run)) {
 		if (!watchNext(run, (): boolean => false)) {
 			emitEvent("exit", `,"code":1`);
@@ -4202,7 +4307,7 @@ export function cmdRunHcr(entryPath: string, opts: CliOptions): void {
 	const tail: VerdictTail = { path: `${dir}/${stem}.reload.jsonl`, offset: 0, line: 0 };
 	remove(tail.path);
 	let running = spawn((): int32 => runHost(host, dir, stem, ctl, hostLabel));
-	warmHcrSession(opts);
+	warmHcrSession(run.opts);
 	const keys: string[] = [""];
 	const relayFailed = [false];
 	const idle = (): boolean => {
@@ -4887,6 +4992,7 @@ resetLiftedOps();
 		noteProgramWrittenFields(writeTables, trees);
 		for (const st of staged) noteUnitDecls(writeTables, st.job.modPath, st.tree);
 		for (const st of staged) prepareModuleA2(st.tree, checkedMods[st.at].ctx, st.job);
+		for (const st of staged) settleContractsA2(st.job);
 		for (const st of staged) settleModuleA2(checkedMods[st.at].ctx, st.job);
 	}
 	const loweredHomes = loweredRoundTripOn() ? new LoweredHomes() : null;
@@ -5698,6 +5804,7 @@ resetLiftedOps();
 			errorsBefore.push(ctx.errors.length as int32);
 			prepared.push(prepareAnalysis(st.tree, ctx, writeTables));
 		}
+		for (const each of prepared) if (each != null) settleCallbackReaders(each.writes);
 		for (const each of prepared) if (each != null) settleUnitFacts(each.writes);
 	}
 	for (let at = 0; at < stagedTests.length; at += 1) {
@@ -6346,11 +6453,13 @@ function emitJSModuleTree(filePath: string, opts: CliOptions, isTestBuild: boole
 		writtenUnresolvedOf.push(writtenUnresolved);
 	}
 	snapshotJsValueParams(lowered, jsWrites);
+	for (const u of lowered) u.program = transformProgramMiddle(u.program, u.ctx);
+	markJsProgramCursors(lowered, jsWrites);
 	for (let ui = 0; ui < unitPaths.length; ui += 1) {
 		const modPath = unitPaths[ui];
 		const ctx = unitCtxs[ui];
 		const mod = findModule(graph, modPath);
-		const transformed = transformProgramEnd(lowered[ui].program, lowered[ui].ctx);
+		const transformed = transformProgramFinish(lowered[ui].program, lowered[ui].ctx);
 		exitOnCheckerErrors(ctx, modPath, mod != null ? mod.rawSource : "");
 		const written = writtenOf[ui];
 		const writtenUnresolved = writtenUnresolvedOf[ui];
@@ -6666,7 +6775,9 @@ function lowerFromCheck(ctxs: CheckerContext[], kept: boolean): () => void {
 		ctx.disambTable = copy;
 	}
 	const checked = swapLiftedOps(copyLiftedOps());
+	const outerDecls = swapCheckedDecls([]);
 	return (): void => {
+		restoreCheckedDecls(swapCheckedDecls(outerDecls)!);
 		swapLiftedOps(checked);
 		for (let i = 0; i < ctxs.length; i += 1) ctxs[i].disambTable = tables[i];
 	};
@@ -6878,10 +6989,13 @@ function quotedFlag(flag: string): string {
 }
 
 function loadNativeBridges(demands: Symbol[], unitPaths: string[], unitCtxs: CheckerContext[], opts: CliOptions): void {
+	resolveCC(opts, stampMemoRoot());
+	requirePreparedToolchain();
 	const root = resolveRuntimeDir();
 	const includes: string[] = [];
 	const sources: string[] = [];
 	const flags: string[] = ["-shared", "-fPIC", quotedFlag(`-iquote${root}`)];
+	const toolchain = `${opts.ccBinary} ${opts.passC} ${opts.passL}`;
 	const modules: string[] = [];
 	for (const sym of demands) if (!modules.includes(sym.modulePath)) modules.push(sym.modulePath);
 	for (const modPath of unitPaths) if (isProgramModule(modPath) && !modules.includes(modPath)) modules.push(modPath);
@@ -6908,7 +7022,7 @@ function loadNativeBridges(demands: Symbol[], unitPaths: string[], unitCtxs: Che
 		}
 	}
 	const bridges = bridgeSource(demands, uncoveredHeaders(includes));
-	let inputs = bridges + flags.join(" ");
+	let inputs = bridges + flags.join(" ") + toolchain;
 	for (const path of sources.concat(includes)) {
 		const text = readFile(path);
 		if (text.ok) inputs = inputs + "\n" + path + "\n" + text.value;
@@ -6925,7 +7039,7 @@ function loadNativeBridges(demands: Symbol[], unitPaths: string[], unitCtxs: Che
 			printDiag(`${red("raiser error")}: cannot create a temp file beside ${lib}`);
 			stopBuild();
 		}
-		let ccFlags = flags.join(" ");
+		let ccFlags = `${flags.join(" ")} ${opts.passC} ${opts.passL}`;
 		for (const source of sources) ccFlags = ccFlags + " " + quotedFlag(source);
 		const built = compileC(cFile, staged, ccFlags, opts.mode == MODE_DANGER ? MODE_DANGER : MODE_RELEASE, opts.ccCompiler, opts.ccBinary, opts.targetOs);
 		if (!built.ok) {

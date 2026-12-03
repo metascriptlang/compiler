@@ -28,6 +28,7 @@ import { transformProgram } from "../transform/index";
 export function analyzeProgram(program: Node, checkerCtx: CheckerContext, tables: WriteSummaries, raiserBackend: boolean = false): Node {
 	const dctx = prepareAnalysis(program, checkerCtx, tables, raiserBackend);
 	if (dctx == null) return program;
+	settleCallbackReaders(dctx.writes);
 	settleUnitFacts(dctx.writes);
 	return injectPrepared(program, dctx);
 }
@@ -165,7 +166,8 @@ function heldAcrossCallbacks(w: WriteEffects, decl: Node, params: int32[], held:
 }
 
 function cloneCallbackReaders(w: WriteEffects, program: Node): void {
-	w.tables.unitContracts = [];
+	w.tables.unitContracts.set(w.unit, []);
+	w.tables.pendingClones.delete(w.unit);
 	const stmts = (program.data as ProgramData).programStmts;
 	const at: int32[] = [];
 	const fns: Symbol[] = [];
@@ -184,7 +186,15 @@ function cloneCallbackReaders(w: WriteEffects, program: Node): void {
 		fns.push(decl.resolvedSym!);
 		clones.push(clone);
 	}
-	if (clones.length == 0) return;
+	if (clones.length > 0) w.tables.pendingClones.set(w.unit, { program, at, fns, clones });
+}
+
+export function settleCallbackReaders(w: WriteEffects): void {
+	const pending = w.tables.pendingClones.get(w.unit);
+	if (pending == null) return;
+	w.tables.pendingClones.delete(w.unit);
+	const { program, at, fns, clones } = pending;
+	const stmts = (program.data as ProgramData).programStmts;
 	const kept: (Node | null)[] = [];
 	for (let k = 0; k < clones.length; k += 1) kept.push(settleContract(w, fns[k]) != null ? clones[k] : null);
 	const out: Node[] = [];

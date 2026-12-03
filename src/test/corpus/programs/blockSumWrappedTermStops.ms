@@ -2,7 +2,6 @@
 // @stdout: start 1500
 // @stdout: over- or underflow
 // @xfail(danger): --danger drops the overflow check on C, so the difference wraps instead of stopping
-// @skip-raiser: the raiser stops with the same message but writes it to stderr, which the raiser lane does not read; src/raiser/vm.ms and src/codegen/raiser/eval.ms pin the raiser check
 // note: a reduction whose term is a checked int32 difference runs it wrapped in the sticky block; 2147483647 - -2147483647
 // wraps to -2, a small term the magnitude bound would take, so only the block's overflow bits send it to the checked
 // rerun, which stops at that element.

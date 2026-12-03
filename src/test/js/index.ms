@@ -50,3 +50,4 @@ import "../../compiler/wasmBoundary/manifestTest";
 import "../../compiler/wasmBoundary/wasmSideTest";
 import "../../compiler/wasmBoundary/wireKindsTest";
 import "./wasmPlacement";
+import "./jsFunctionKept";

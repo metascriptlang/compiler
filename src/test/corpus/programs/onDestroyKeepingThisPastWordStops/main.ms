@@ -1,7 +1,7 @@
 // @exit: 1
 // @stdout: before 2
 // @stdout: Error: onDestroy kept a reference to the Keeper it destroys
-// @skip-raiser: the Raiser calls no C function outside the host table std registers
+// @xfail(raiser): the Raiser refuses a C function of its header: the generated native bridge carries numbers, booleans and C string arguments, not this parameter or result type (card .inbox/compiler/2026-10-27-raiser-has-no-host-bridge-for-a-user-c-header-import)
 // @skip-js: onDestroy does not run on JS; `extern function` binds a C symbol
 // note: the onDestroy check compares the object's count before and after the hook, at the
 // count's full width. The helper adds 2^32 - 1 references in place of four billion real ones, so

@@ -58,6 +58,8 @@ void* msHeapCalloc(size_t count, size_t size) {
     return msHeapTagHere(calloc(sizeof(msHeapPairing) + bytes, 1), bytes);
 }
 
+void* msHeapAlloc0(size_t size) { return msHeapCalloc(1, size); }
+
 void* msHeapRealloc(void* p, size_t oldSize, size_t newSize) {
     (void)oldSize;
     if (!newSize) {
@@ -352,7 +354,8 @@ static pthread_mutex_t msHeapSharedLock = PTHREAD_MUTEX_INITIALIZER;
 #endif
 
 static msHeapHandle* msHeapRetired;
-static _Thread_local msHeapHandle* msHeapCurrent;
+static msHeapHandle msHeapUnattached;
+static _Thread_local msHeapHandle* msHeapCurrent = &msHeapUnattached;
 
 extern void msThreadAttach(void);
 
@@ -373,22 +376,22 @@ static msHeapHandle* msHeapAcquire(void) {
 
 static inline msHeapRegion* msHeapHere(void) {
     msHeapHandle* handle = msHeapCurrent;
-    if (__builtin_expect(handle == NULL, 0)) handle = msHeapAcquire();
+    if (__builtin_expect(handle == &msHeapUnattached, 0)) handle = msHeapAcquire();
     return MS_HEAP_REGION(handle);
 }
 
 static void msHeapPostBatches(msHeapHandle* here);
 
 void msHeapThreadFlush(void) {
-    if (msHeapCurrent) msHeapPostBatches(msHeapCurrent);
+    if (msHeapCurrent != &msHeapUnattached) msHeapPostBatches(msHeapCurrent);
 }
 
 void msHeapThreadRelease(void) {
     msHeapHandle* handle = msHeapCurrent;
-    if (!handle) return;
+    if (handle == &msHeapUnattached) return;
     msHeapReturnIdle();
     MS_HEAP_REGION(handle)->clockLeft = 0;
-    msHeapCurrent = NULL;
+    msHeapCurrent = &msHeapUnattached;
     msHeapLock();
     handle->nextRetired = msHeapRetired;
     msHeapRetired = handle;
@@ -816,7 +819,12 @@ static inline void msHeapRearm(msHeapRegion* a, msHeapBig* chunk, size_t bytes) 
 #define msHeapRearm(a, chunk, bytes) ((void)0)
 #endif
 
-static msHeapBig* msHeapGetBigShelving(msHeapRegion* a, size_t size, size_t turnMost, size_t releaseMost) {
+#if MS_HEAP_THREADS
+static inline __attribute__((always_inline))
+#else
+static
+#endif
+msHeapBig* msHeapGetBigShelvingBody(msHeapRegion* a, size_t size, size_t turnMost, size_t releaseMost) {
     unsigned fl, sl;
     msHeapReturnOld(a, turnMost);
     size = msHeapSearchMapping(size, &fl, &sl);
@@ -841,11 +849,24 @@ static msHeapBig* msHeapGetBigShelving(msHeapRegion* a, size_t size, size_t turn
     return chunk;
 }
 
+#if MS_HEAP_THREADS
+static __attribute__((noinline)) msHeapBig* msHeapGetBigShelving(msHeapRegion* a, size_t size, size_t turnMost, size_t releaseMost) {
+    return msHeapGetBigShelvingBody(a, size, turnMost, releaseMost);
+}
+#else
+#define msHeapGetBigShelving msHeapGetBigShelvingBody
+#endif
+
 static msHeapBig* msHeapGetBig(msHeapRegion* a, size_t size) {
-    return msHeapGetBigShelving(a, size, MS_HEAP_TURN_CELLS, SIZE_MAX);
+    return msHeapGetBigShelvingBody(a, size, MS_HEAP_TURN_CELLS, SIZE_MAX);
 }
 
-static void msHeapReleaseBigSince(msHeapRegion* a, msHeapBig* chunk, int64_t since) {
+#if MS_HEAP_THREADS
+static inline __attribute__((always_inline))
+#else
+static
+#endif
+void msHeapReleaseBigSinceBody(msHeapRegion* a, msHeapBig* chunk, int64_t since) {
     (void)since;
     chunk->base.prevSize &= ~(size_t)1;
     msHeapSetBigState(chunk, 0);
@@ -903,8 +924,16 @@ static void msHeapReleaseBigSince(msHeapRegion* a, msHeapBig* chunk, int64_t sin
     msHeapInsertUnused(a, chunk, since);
 }
 
+#if MS_HEAP_THREADS
+static __attribute__((noinline)) void msHeapReleaseBigSince(msHeapRegion* a, msHeapBig* chunk, int64_t since) {
+    msHeapReleaseBigSinceBody(a, chunk, since);
+}
+#else
+#define msHeapReleaseBigSince msHeapReleaseBigSinceBody
+#endif
+
 static void msHeapReleaseBig(msHeapRegion* a, msHeapBig* chunk) {
-    msHeapReleaseBigSince(a, chunk, msHeapUnusedAtBigOp(a));
+    msHeapReleaseBigSinceBody(a, chunk, msHeapUnusedAtBigOp(a));
 }
 
 static __attribute__((noinline)) void msHeapDeallocBig(msHeapRegion* a, msHeapBig* chunk) {
@@ -912,6 +941,12 @@ static __attribute__((noinline)) void msHeapDeallocBig(msHeapRegion* a, msHeapBi
     a->occupied -= chunk->base.size;
     msHeapReleaseBig(a, chunk);
 }
+
+#if MS_HEAP_THREADS
+static inline __attribute__((always_inline)) void msHeapLinkPrevIfChanged(msHeapSmall* chunk, msHeapSmall* prev) {
+    if (chunk->prev != prev) chunk->prev = prev;
+}
+#endif
 
 static void msHeapInsertSmall(msHeapRegion* a, msHeapSmall* chunk) {
     size_t slot = chunk->base.size / MS_HEAP_ALIGN;
@@ -923,7 +958,11 @@ static void msHeapInsertSmall(msHeapRegion* a, msHeapSmall* chunk) {
 
 static void msHeapRemoveSmall(msHeapRegion* a, msHeapSmall* chunk) {
     size_t slot = chunk->base.size / MS_HEAP_ALIGN;
+#if MS_HEAP_THREADS
+    if (chunk->next) msHeapLinkPrevIfChanged(chunk->next, chunk->prev);
+#else
     if (chunk->next) chunk->next->prev = chunk->prev;
+#endif
     if (chunk->prev) chunk->prev->next = chunk->next;
     else a->small[slot] = chunk->next;
     chunk->next = chunk->prev = NULL;
@@ -1263,7 +1302,6 @@ static __attribute__((noinline)) void* msHeapTakeSlow(size_t size, int* zeroed) 
 static inline __attribute__((always_inline)) void* msHeapTakeSmall(size_t size, int* zeroed, int clearing) {
 #if MS_HEAP_THREADS
     msHeapHandle* handle = msHeapCurrent;
-    if (__builtin_expect(handle == NULL, 0)) return NULL;
     msHeapRegion* a = MS_HEAP_REGION(handle);
 #else
     msHeapRegion* a = msHeapHere();
@@ -1298,8 +1336,7 @@ static __attribute__((noinline)) void* msHeapCallocSlow(size_t bytes) {
     return p;
 }
 
-void* msHeapCalloc(size_t count, size_t size) {
-    size_t bytes = msHeapProduct(count, size);
+static inline __attribute__((always_inline)) void* msHeapTakeZeroed(size_t bytes) {
     if (__builtin_expect(bytes > MS_HEAP_SMALL_ROOM, 0)) return msHeapCallocSlow(bytes);
     int zeroed;
     void* p = msHeapTakeSmall(bytes, &zeroed, 1);
@@ -1307,11 +1344,20 @@ void* msHeapCalloc(size_t count, size_t size) {
     return p;
 }
 
+void* msHeapCalloc(size_t count, size_t size) { return msHeapTakeZeroed(msHeapProduct(count, size)); }
+
+#if MS_HEAP_THREADS
+void* msHeapAlloc0(size_t size) { return msHeapTakeZeroed(size); }
+#endif
+
+static __attribute__((noinline)) void msHeapFreeSlow(void* p);
+
 #if MS_HEAP_THREADS
 /* A free of a block whose chunk another thread owns claims the block before it sends the address:
  * a small cell's second word goes to its chunk's sent mark, a big chunk's state word from in use to
  * sent. A block already freed or sent is refused here, on the freeing thread. */
 static __attribute__((noinline)) void msHeapFreeRemote(msHeapHandle* here, msHeapHandle* owner, void* p, size_t size) {
+    if (here == &msHeapUnattached) { msHeapFreeSlow(p); return; }
     msHeapChunk* base = msHeapPage(p);
     if (size <= MS_HEAP_SMALL_ROOM) {
         if (!size || size % MS_HEAP_ALIGN) msHeapFreedTwice(p);
@@ -1336,8 +1382,6 @@ static inline int msHeapNotCellSize(size_t size) {
     return (rest >> 4 | rest << (sizeof(size_t) * 8 - 4)) > MS_HEAP_SMALL_ROOM / MS_HEAP_ALIGN - 1;
 }
 
-static __attribute__((noinline)) void msHeapFreeSlow(void* p);
-
 void msHeapFree(void* p) {
     if (__builtin_expect(!p, 0)) return;
     msHeapChunk* base = msHeapPage(p);
@@ -1345,7 +1389,6 @@ void msHeapFree(void* p) {
 #if MS_HEAP_THREADS
     msHeapHandle* ownerReadAheadOfRegion = __atomic_load_n(&base->owner, __ATOMIC_RELAXED);
     msHeapHandle* here = msHeapCurrent;
-    if (__builtin_expect(here == NULL, 0)) { msHeapFreeSlow(p); return; }
     if (ownerReadAheadOfRegion != here) { msHeapFreeRemote(here, ownerReadAheadOfRegion, p, size); return; }
 #else
     msHeapHandle* here = &msHeapOnly;
@@ -1371,7 +1414,7 @@ static __attribute__((noinline)) void msHeapFreeSlow(void* p) {
     size_t size = msHeapSizeOf(base);
 #if MS_HEAP_THREADS
     msHeapHandle* here = msHeapCurrent;
-    if (__builtin_expect(here == NULL, 0)) here = msHeapAcquire();
+    if (here == &msHeapUnattached) here = msHeapAcquire();
 #else
     msHeapHandle* here = &msHeapOnly;
     (void)owner;
@@ -1491,11 +1534,11 @@ static void msHeapReturnOld(msHeapRegion* a, size_t most) {
 }
 
 void msHeapReturnIdle(void) {
-    if (msHeapCurrent) msHeapReturn(MS_HEAP_REGION(msHeapCurrent), INT64_MAX);
+    if (msHeapCurrent != &msHeapUnattached) msHeapReturn(MS_HEAP_REGION(msHeapCurrent), INT64_MAX);
 }
 
 void msHeapReturnUnused(void) {
-    if (!msHeapCurrent) return;
+    if (msHeapCurrent == &msHeapUnattached) return;
     msHeapRegion* a = MS_HEAP_REGION(msHeapCurrent);
     int pending = msHeapReceivePending(a);
     if (pending || a->returnDue || a->empties || a->emptied) {
@@ -1507,7 +1550,7 @@ void msHeapReturnUnused(void) {
 
 int msHeapIdleWaitMs(int waitMs) {
     msHeapHandle* here = msHeapCurrent;
-    if (waitMs == 0 || !here) return waitMs;
+    if (waitMs == 0 || here == &msHeapUnattached) return waitMs;
     msHeapRegion* a = MS_HEAP_REGION(here);
     int pending = msHeapReceivePending(a);
     if (!pending && !a->returnDue && !a->empties && !a->emptied) return waitMs;

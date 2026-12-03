@@ -1370,10 +1370,14 @@ function runObjectStore(): void {
 	const first = includedFixture("store first", "static inline int probeValue(void) { return 55; }\n");
 	const second = includedFixture("store second", "static inline int probeValue(void) { return 55; }\n");
 	waitForNextSecond();
-	need(build(first, "first") == 0, "store first build");
-	need(build(second, "second", "probe", ["--verbose"]) == 0, "store second build");
-	record("a fresh directory compiles only its own module", "1", recompiledObjects(second, "second"));
+	need(build(first, "first", "probe", ["--release"]) == 0, "store first build");
+	need(build(second, "second", "probe", ["--release", "--verbose"]) == 0, "store second build");
+	record("a fresh directory compiles only its own module in a release build", "1", recompiledObjects(second, "second"));
 	record("a fresh directory build output", "55", value(second));
+	need(build(first, "debug-first") == 0, "store debug first build");
+	need(build(second, "debug-second", "probe", ["--verbose"]) == 0, "store debug second build");
+	recordTrue("a fresh directory's debug build compiles the objects whose debug info names its directory", recompiledObjects(second, "debug-second") != "1");
+	record("a fresh directory debug build output", "55", value(second));
 
 	const edited = fixture("store header", "@compile(\"./native.c\");", "#include \"value.h\"\nint probeValue(void) { return VALUE; }\n", "#define VALUE 11\n");
 	waitForNextSecond();

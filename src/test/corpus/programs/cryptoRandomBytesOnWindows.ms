@@ -1,7 +1,6 @@
 // @stdout: ok 8 ok 64 distinct true
 // @exit: 0
 // @skip-js: std/crypto does not resolve on the JS target
-// @skip-raiser
 import { Buffer } from "std/core/buffer";
 import { randomBytesSync } from "std/crypto";
 const a = randomBytesSync(8);

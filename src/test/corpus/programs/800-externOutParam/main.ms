@@ -1,4 +1,4 @@
-// @skip-raiser: the Raiser calls no C function outside the host table std registers
+// @xfail(raiser): the Raiser refuses a C function of its header: the generated native bridge carries numbers, booleans and C string arguments, not this parameter or result type (card .inbox/compiler/2026-10-27-raiser-has-no-host-bridge-for-a-user-c-header-import)
 // Parity program — an `out` / `ref` parameter of an `extern function` reaches C as one pointer
 // to the caller's location. The transform already takes the implicit address of every argument
 // bound to a Var formal; a second address in codegen hands C a pointer to a temp holding the

@@ -1,6 +1,5 @@
 // @stdout: ok=true
 // @serial
-// @skip-raiser: the Raiser runs spawn inline
 // @skip-js: JS has no pool, so no waiter reads another task's frame
 // note: a synchronous body spawns joined children and leaves before awaiting them by a throw, a callee's throw, an early return and a break, while a slot tree's waiters search the queue through the ancestors of each queued task. Every exit joins the children before the body's frame leaves (T2), so no queued task names a frame that is gone (SAN lane: no stack-use-after-return).
 function work(n: int32): int32 {

@@ -2,7 +2,9 @@
  * AES-GCM and AES-CBC on the CPU's AES and carry-less multiply extensions (Arm AES + PMULL, x86-64 AES-NI +
  * PCLMULQDQ): GCM as 8 blocks of CTR and one aggregated GHASH per pass, and CBC, encryption serial and decryption 8
  * blocks per pass. The same algorithm as its differential oracle src/test/crypto/oracle/kernels/aesHw.c. Every entry
- * takes the portable key schedule of std/crypto/pure/aes.ms, and the caller checks aesHwAvailable first.
+ * takes the portable key schedule of std/crypto/pure/aes.ms, and the caller checks aesHwAvailable first. On a CPU
+ * without a kernel every entry does nothing and the opens return false, never a throw, because a lifecycle hook reaches
+ * them (TlsConnection's onDestroy seals its close alert).
  */
 
 import { wipeBytes, declassify } from "../secret";
@@ -643,8 +645,6 @@ export function aesGcmHwSeal(
 	when (arm64 || amd64 || x86_64) {
 		const nr = roundCount(keys);
 		gcmHwRun(roundKeyBytes(keys, nr), nr, readPtr(nonce, 0), readPtr(aad, 0), aad.length, readPtr(src, srcAt), length, writePtr(dst, dstAt), writePtr(tag, tagAt), false);
-	} else {
-		throw new Error("aesGcmHwSeal: no AES kernel for this cpu; callers check aesHwAvailable first");
 	}
 }
 
@@ -665,7 +665,7 @@ export function aesGcmHwOpen(
 		const nr = roundCount(keys);
 		return gcmHwOpen(roundKeyBytes(keys, nr), nr, readPtr(nonce, 0), readPtr(aad, 0), aad.length, readPtr(src, srcAt), length, readPtr(tag, tagAt), writePtr(dst, dstAt));
 	} else {
-		throw new Error("aesGcmHwOpen: no AES kernel for this cpu; callers check aesHwAvailable first");
+		return false;
 	}
 }
 
@@ -698,7 +698,7 @@ export function aesGcmHwOpenFresh(
 		}
 		return true;
 	} else {
-		throw new Error("aesGcmHwOpenFresh: no AES kernel for this cpu; callers check aesHwAvailable first");
+		return false;
 	}
 }
 
@@ -716,8 +716,6 @@ export function aesCbcHwEncrypt(
 		const whole = dst.length - 16;
 		cbcHwEncrypt(rk, nr, readPtr(iv, 0), readPtr(src, 0), whole, out);
 		cbcHwEncrypt(rk, nr, whole != 0 ? out + (whole - 16) : readPtr(iv, 0), out + whole, 16, out + whole);
-	} else {
-		throw new Error("aesCbcHwEncrypt: no AES kernel for this cpu; callers check aesHwAvailable first");
 	}
 }
 
@@ -731,7 +729,5 @@ export function aesCbcHwDecrypt(
 	when (arm64 || amd64 || x86_64) {
 		const nr = roundCount(keys);
 		cbcHwDecrypt(roundKeyBytes(keys, nr), nr, readPtr(iv, 0), readPtr(src, 0), src.length, writePtr(dst, 0));
-	} else {
-		throw new Error("aesCbcHwDecrypt: no AES kernel for this cpu; callers check aesHwAvailable first");
 	}
 }

@@ -4,7 +4,7 @@
 // @stdout: Error: unhandled rejection: isolated task failed with nobody awaiting
 // @exit: 1
 // @serial
-// @skip-raiser: the Raiser runs spawn inline
+// @xfail(raiser): new Arc and new Locked are not built on the Raiser VM yet
 // @skip-js: JS runs every task on the one thread, so a task spinning on the gate for another task's turn never yields to it
 // note: a task that captures only copies is an ordinary promise: the routine that spawned it stores its handle in a Map and leaves without joining it, the task runs on after the exit, and the program does not end before it finishes; the failure nobody awaited is reported at the end with exit 1. The tasks wait for their turn on a gate the top level opens after printing `left`, so a scope exit that joined them would wait forever (old compiler: no output, killed by the runner's timeout). The program never awaits, so it ends with no event loop: an exit that did not wait for the running tasks tore `gate` down under them (old exit drain: SEGV in the worker). The async neighbour, where the loop exists at exit, is spawnIsolatedOutlivesAsyncScope.
 

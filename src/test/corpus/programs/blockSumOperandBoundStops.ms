@@ -3,7 +3,6 @@
 // @stdout: refused -2361306 -2367306
 // @stdout: over- or underflow
 // @xfail(danger): --danger drops the overflow check on C, so the int32 term wraps instead of stopping
-// @skip-raiser: the raiser stops with the same message but writes it to stderr, which the raiser lane does not read; src/raiser/vm.ms and src/codegen/raiser/eval.ms pin the raiser check
 // note: a checked int32 add or subtract with one narrow operand (k & 1, k & 3) is bounded in its sticky block by the
 // other operand's magnitude; a block holding 2147483644 or -2147483648 is refused and rerun checked, which sums it
 // exactly, and 0 - -2147483648 stops at that element.

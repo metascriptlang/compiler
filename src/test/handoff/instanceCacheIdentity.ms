@@ -1,8 +1,9 @@
 import { checkSource } from "./helpers";
 import { lookupSymbol, makeSymbol } from "../../checker/symbol";
 import { sameInstanceType, sameInstanceArgs } from "../../checker/instantiate";
-import { createArray, createRef, createReadonlyView, createStruct, createEnum, createDistinct, int32Type, stringType, instantiatedBodyCount, createGenericParam, createGenericInstance, instantiateGenericBody, hasAsgnFlag, substituteParams } from "../../checker/types";
-import { SymbolKind } from "../../ast/node";
+import { createArray, createRef, createReadonlyView, createStruct, createEnum, createDistinct, int32Type, stringType, instantiatedBodyCount, createGenericParam, createGenericInstance, instantiateGenericBody, hasAsgnFlag, substituteParams, typeKey, unwrapRef } from "../../checker/types";
+import { CheckerContext } from "../../checker/context";
+import { SymbolKind, Type, TypeKind } from "../../ast/node";
 import { compileToC } from "../helpers";
 
 function bodiesBuiltByASecondCheck(source: string): int32 {
@@ -24,6 +25,49 @@ test "instanceCacheIdentity: an instance holding a managed field needs destructi
 	const ofParam = createGenericInstance(box, [param]);
 	instantiateGenericBody(ofParam, "T");
 	assert hasAsgnFlag(substituteParams(ofParam, [param], [stringType()]));
+}
+
+function instanceNamed(ctx: CheckerContext, alias: string): Type {
+	const declared = lookupSymbol(ctx.table, alias);
+	if (declared == null) throw new Error(`${alias} is not declared`);
+	const instance = unwrapRef(declared.symbolType);
+	if (instance.kind != TypeKind.GenericInstance || instance.typeReturn == null) throw new Error(`${alias} names no instance with a body`);
+	return instance;
+}
+
+function bodiesKeyApart(ctx: CheckerContext, left: string, right: string): string {
+	const a = instanceNamed(ctx, left);
+	const b = instanceNamed(ctx, right);
+	if (a.typeReturn!.typeInst == null || b.typeReturn!.typeInst == null) return `${left} and ${right} bodies do not record their instances`;
+	if (typeKey(a.typeReturn!.typeInst!) != typeKey(a) || typeKey(b.typeReturn!.typeInst!) != typeKey(b)) return `${left} and ${right} bodies record another instance`;
+	const key = typeKey(a.typeReturn!);
+	return key == typeKey(b.typeReturn!) ? `${left} and ${right} bodies share the key ${key}` : "";
+}
+
+test "instanceCacheIdentity: each instance body records its instance, so two instantiations of one std class key apart" {
+	const ctx = checkSource(`
+type A = HashMap<string, int32>;
+type B = HashMap<int32, string>;
+type C = Proxy<int32[], int32>;
+type D = Proxy<string[], int32>;
+`);
+	assert ctx.errors.length == 0;
+	assert bodiesKeyApart(ctx, "A", "B") == "", bodiesKeyApart(ctx, "A", "B");
+	assert bodiesKeyApart(ctx, "C", "D") == "", bodiesKeyApart(ctx, "C", "D");
+}
+
+test "instanceCacheIdentity: a project class nested in itself keys each instance body by its full arguments" {
+	const ctx = checkSource(`
+class Box<T> { value: T; constructor(value: T) { this.value = value; } }
+interface Cell<T> { item: T; }
+type A = Box<Box<int32>>;
+type B = Box<Box<string>>;
+type C = Cell<Box<int32>>;
+type D = Cell<Box<string>>;
+`);
+	assert ctx.errors.length == 0;
+	assert bodiesKeyApart(ctx, "A", "B") == "", bodiesKeyApart(ctx, "A", "B");
+	assert bodiesKeyApart(ctx, "C", "D") == "", bodiesKeyApart(ctx, "C", "D");
 }
 
 test "instanceCacheIdentity: a graph check builds the body of a generic instance once however often it is mentioned" {

@@ -4,7 +4,7 @@
 // plain assignment, compound assignment and increment, at top level and inside a function.
 //
 // @skip-js: these externs bind C symbols; the JS backend has no C linkage
-// @skip-raiser: the Raiser calls no C function outside the host table std registers
+// @xfail(raiser): the Raiser bytecode compiler cannot compile a compound assignment or an update of an extern variable
 // @stdout: 7|8|9|0|5|6
 // @exit: 0
 

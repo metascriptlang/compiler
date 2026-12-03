@@ -94,6 +94,7 @@ export enum TypeFlag {
 	IsOwned,              // Owned<T> on a class Ref: an owning edge; a cycle made only of owning edges does not keep its class under the collector
 	IsUnowned,            // Unowned<T> on a class Ref: a stored edge counted on the target's second count; it never keeps the target alive and its target cannot die while it exists
 	ReadonlyArray,        // `readonly T[]` on an array Ref: the checker refuses writes into the array, its elements read as T; not a view, so every later phase sees a plain array
+	IsJsKept,             // JsFunction<F>: a function JS keeps; F on a build with no wasm half, and never converts to or from F
 }
 
 // ===== Attached Lifecycle Ops =====
@@ -150,7 +151,7 @@ export enum AttachedOp {
 //   heldFields     — Struct: parallel to typeChildren, the member of the field's stored union, nullable
 //                    or optional carrier the field is known to hold; null list or null entry when the
 //                    field holds nothing narrower. typeChildren keep the stored types, so layout is unchanged.
-//   typeInst       — a union built as a generic instance's body: that instance, which names it.
+//   typeInst       — a generic instance's body (struct, union or distinct): that instance, which names it.
 //   defaultsFrom   — Function: the routine whose parameter defaults a call through this type
 //                    fills (its defaultParams, read in its modulePath); null when none. Like
 //                    minArity it is not part of the type's identity.
@@ -309,6 +310,7 @@ export enum BuiltinKind {
 	IsPlainObject,
 	Iterator,
 	IteratorResult,
+	JsFunction,
 	JsonValueData,
 	LoadLE32,
 	LoadLE64,

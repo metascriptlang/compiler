@@ -565,3 +565,139 @@ back at its 2026-11-23 level on both runtimes (Node 0.656 against 0.651 then and
 before the fix; Chrome 1.208 against 1.225 then), and in Chrome it sits 9.4% above wasm-bindgen's
 1.104, inside the 10% by a narrow margin. The machine's GPU driver held 32.6 GB of kernel memory
 before and after the run (`ioreg` `AGXAccelerator` `Alloc system memory`), 7 h 23 min after its boot.
+
+## 2026-12-02, m1m, quiet run on main `21d9047e663`: `makeVec 1k` misses in Chrome
+
+The command at the top of this file, with `./msc` a candidate built in the same call from tree
+`c0f28600f6cd` (main `21d9047e663` plus two docs commits). `run-remote.sh --mac --host m1m --quiet`;
+load 6.25 before (the candidate build had just ended) and 3.03 after, the machine 2 h 50 min after
+a restart with 3.8 GB of GPU driver memory, Node 24.1.0, Chrome 149.0.7827.114, wasm-bindgen
+0.2.130, emcc 5.0.5, median of 5, us/op:
+
+| row | mixed | jsonly | neon | wasmbindgen | mixed-chrome | wasmbindgen-chrome |
+|---|---|---|---|---|---|---|
+| add x1000 | 2.686 | 0.488 | 40.48 | 2.568 | 3.155 | 3.939 |
+| add64 x1000 | 4.952 | 2.426 | 62.879 | 16.092 | 4.268 | 15.528 |
+| strLen16 x1000 | 23.171 | 6.282 | 73.887 | 26.289 | 23.89 | 25.55 |
+| echo16 x1000 | 126.392 | 0.324 | 87.445 | 152.35 | 128.208 | 203.574 |
+| mid x1000 | 5.121 | 0.915 | 370.974 | 320.932 | 5.558 | 209.844 |
+| sumVec 1k Array | 1.48 | 2.672 | 52.392 | 1.466 | 1.609 | 1.599 |
+| sumSpan 1k Float32Array | 1.027 | 2.674 | 1.037 | 1.007 | 1.03 | 1.007 |
+| scaleSpan 1k Float32Array | 0.282 | 0.471 | 0.158 | 0.418 | 0.268 | 0.426 |
+| scaleBox 1k held by callee | 0.11 | 0.532 | 0.096 | 0.19 | 0.114 | 0.197 |
+| makeVec 1k | 0.667 | 1.293 | 0.768 | 0.831 | 1.206 | 1.076 |
+| callback 1k | 6.826 | 0.43 | 49.592 | 114.517 | 8.248 | 119.25 |
+| method x1000 | 2.966 | 10.144 | - | 3.322 | 3.604 | 4.731 |
+| field x1000 | 1.284 | 10.057 | - | 3.243 | 0.961 | 4.609 |
+| construct x1000 | 50.983 | 11.558 | - | 154.647 | 42.781 | 96.768 |
+| primes 2M | 5746.851 | 20652.948 | 4403.679 | 5151.742 | 5958 | 6128 |
+
+`accept.mjs` exits 1: `accept node: 14/15` with `primes 2M` slower and parked, `accept chrome:
+14/15`, the miss `makeVec 1k`, 1.206 against wasm-bindgen's 1.076, 12.1% above with a bar of 10%.
+The MetaScript row did not move (1.225 on 2026-11-23, 1.208 on 2026-11-30); wasm-bindgen's read
+1.14, then 1.104, then 1.076, so the row that passed by 0.6 points on 2026-11-30 fails on the bar's
+own drift. The same row on Node is 0.667 against 0.831: the Chrome run of the MetaScript bundle
+costs 81% over its Node run, wasm-bindgen's 29%.
+
+## 2026-12-02, the typed result taker: one `slice` when the array views its whole buffer
+
+`makeVec 1k` returns a `Float32Array`, and the JS taker rebuilt it in two steps (`jsSide.ms`
+`takerOf`: `HEAPU8.slice(…).buffer`, then a view of the class over it). When the array views its
+whole buffer from offset 0, one `HEAPF32.slice` gives the same array (class, length, `byteOffset`
+0, a buffer of exactly its bytes); any other view keeps the two steps, and so does a
+`Uint8ClampedArray`, which has no heap view of its class.
+
+A/B before the change was written, on the person's Mac (Apple M3 Max, load 5 to 7, not a quiet
+window; m1m was down): the bundle the installed compiler `ef8b28e0fdf` builds (`--target=js
+--danger`), and the same bundle with the taker's text replaced by the one-slice form, 7 rounds,
+before then after in each, headless Chrome through `src/test/wasmmix/browser/runPage.mjs` and
+Node; us/op with the row's own spread:
+
+| round | Chrome before | Chrome after | Node before | Node after |
+|---|---|---|---|---|
+| 1 | 0.764 (1%) | 0.729 (12.7%) | 0.632 (5.4%) | 0.615 (6.6%) |
+| 2 | 0.77 (2.7%) | 0.717 (3.9%) | 0.678 (3.3%) | 0.718 (1.2%) |
+| 3 | 0.831 (19.8%) | 0.796 (12.6%) | 0.805 (10.2%) | 0.832 (11.3%) |
+| 4 | 0.897 (26.4%) | 0.798 (14%) | 0.875 (13.7%) | 0.706 (23.9%) |
+| 5 | 0.91 (9.9%) | 0.989 (4.4%) | 0.696 (10.3%) | 0.613 (12.9%) |
+| 6 | 1.057 (12.7%) | 0.836 (14.2%) | 0.686 (13.3%) | 0.968 (11.3%) |
+| 7 | 0.74 (7.5%) | 0.717 (2.5%) | 0.817 (28.4%) | 0.639 (7.4%) |
+
+Chrome: after is lower in 6 of 7 rounds, medians 0.831 and 0.796 (4.2%); in the two rounds where
+both spreads stayed under 8% (2 and 7) it is 6.9% and 3.1% lower. Node: medians 0.696 and 0.706,
+no difference outside the noise. Not measured: m1m, where the Chrome row has to come down from
+1.206 to 1.183 to meet the bar, a typed class other than `Float32Array`, a quiet window.
+
+## 2026-12-02, m1m, the `makeVec 1k` Chrome gap, traced
+
+Run alone in a fresh process the row has no gap to wasm-bindgen, in Chrome or on Node. After the
+bench's earlier rows have run in the same process both arms slow to 1.1-1.2 us in Chrome, in the JS
+copy of the typed array, and ours then reads 0.9% to 9.1% above wasm-bindgen's from job to job. The
+cause of that slowdown is not isolated, and no taker shape or copy primitive tried here closes it,
+so nothing was changed.
+
+Method: edited copies of the built bench bundles (`mixed-chrome.mjs` with its `.wasm.mjs`, and
+wasm-bindgen's `wbbench.js`), each variant replacing only the text of the `makeVec` wrapper, of its
+taker or of the result import, the wasm files untouched; the bundle already has the one-slice taker
+of the section above. Variants are interleaved round by round, one fresh process (Node, or headless
+Chrome through `src/test/wasmmix/browser/runPage.mjs`) per sample, us/op. Seven jobs between 22:13
+and 23:41, not a quiet window: load 2.5 to 34.6 at their starts and ends, the machine 7 to 8.5 h
+after its boot. The scripts were throwaway and are not in the repo.
+
+Alone (the bundle cut before the bench module, one row per process), 7 rounds, medians:
+
+| variant | Node | Chrome |
+|---|---|---|
+| the built bundle | 0.668 | 0.788 |
+| wasm-bindgen | 0.677 | 0.780 |
+| the built bundle, its taker doing nothing | 0.313 | 0.292 |
+| wasm-bindgen without its `.slice()` | 0.326 | 0.326 |
+| the wrapper without the wasm call | 0.041 | 0.033 |
+| `HEAPF32.subarray(…).slice()` | 0.685 | 0.786 |
+| a heap view cached in a module variable, `.slice(…)` | 0.689 | 0.791 |
+| the cached view, `.subarray(…).slice()` | 0.677 | 0.792 |
+
+A second job of the same variants read 0.822 against 0.808 in Chrome, the taker doing nothing 0.300
+(its Node rows ranged 0.648 to 1.598 for the built bundle, so they say nothing).
+
+After the earlier rows (the bundle cut after `makeVec 1k`, so `add x1000` to `scaleBox 1k` run
+first, as in the bench), Chrome only, medians:
+
+| job | rounds | load before → after | ours | wasm-bindgen | ours above |
+|---|---|---|---|---|---|
+| 3 | 5 | 3.3 → 34.6 | 1.209 | 1.108 | 9.1% |
+| 4 | 7 | 12.4 → 2.5 | 1.181 | 1.095 | 7.9% |
+| 5 | 6 | 4.3 → 16.9 | 1.126 | 1.116 | 0.9% |
+| A | 12 | 3.3 → 18.2 | 1.172 | 1.122 | 4.5% |
+| B | 12 | 14.7 → 9.9 | 1.147 | 1.128 | 1.7% |
+
+(A and B take the median of 12 as the mean of the two middle rounds, and give the earlier rows the
+bench's 250 ms rounds; what jobs 3 to 5 gave them the logs do not say.) The wasm part did not move:
+the taker doing nothing reads 0.299 after the earlier rows (job 3) against 0.292 and 0.300 alone.
+One CPU profile of each arm in that state (job 4, 1.2 s of samples) puts the time in the JS
+function that copies: 467 ms in our taker against 452 ms in wasm-bindgen's `makeVec` wrapper, and
+168 ms in our two hottest wasm functions against 167 ms in its one.
+
+Tried against the built bundle, and not adopted:
+
+- **A taker with no closure per call.** One module-level taker pushed on `takes`, the import
+  replacing the stack top with the taker's result and the wrapper reading it there: in Chrome after
+  the earlier rows it read 0.035 lower (below in 9 of 12 rounds) and 0.017 lower (7 of 12), inside
+  the rounds' own spread (1.089-1.206 and 1.097-1.252 for the built bundle), and level with
+  wasm-bindgen (-0.001 and -0.005). Alone it read 0.670 against 0.647 on Node, above in 6 of 7
+  rounds by a median of 0.022 (3.4%), and 0.779 against 0.776 in Chrome. A gain inside the noise in
+  one runtime for a loss in the other is no reason to change every result taker. The same taker
+  writing a module variable instead read 1.126 against 1.181 (job 4), 1.111 against 1.172 (A) and
+  1.114 against 1.147 (B) in Chrome after the earlier rows, and alone 0.827 against 0.788 in
+  Chrome and 0.677 against 0.668 on Node.
+- **Another copy primitive.** Alone, the last three rows of the first table are within 0.5% of
+  the built bundle in Chrome and at most 3.1% above it on Node. After the earlier rows (job 5, 6
+  rounds, built bundle 1.126), under one fixed taker the import calls directly: the cached view's
+  `.slice` 1.133, a `new Float32Array(k)` filled by `set` of a subarray 1.140, and a view over
+  `buffer.slice(q, q + n)` 1.219.
+
+Not measured: a quiet window; which earlier row slows the copy, and whether heap state, garbage
+collection or the engine's tiering does it; Node after the earlier rows (one run of the whole
+bundle with the stack taker read 0.679); another machine or browser; a typed class other than
+`Float32Array`; the compiler tree that built the bundles, which the logs do not name (the host's
+installed compiler was `ef8b28e0fdf`); `accept.mjs`, which was not rerun.

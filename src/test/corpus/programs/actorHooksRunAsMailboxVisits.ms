@@ -1,4 +1,4 @@
-// @xfail(raiser): the checker refuses link/stop in an actor method on the Raiser, because the Raiser msActorLink and msActorStop reach module state (actorCellsTable): inbox 2026-11-23-raiser-stop-inside-an-actor-method-is-refused-for-module-state
+// @xfail(raiser): setIdleTimeout is an empty function in std/actor/index.rms, so onIdle never runs on the Raiser: "idle hook awaited: ticks=0" (C: 1) and "idle after they stopped: 0" (C: 1)
 // @stdout: exit hook awaited and restarted: restarts=1 replaced=true
 // @stdout: a call queued behind the exit saw the restart: true
 // @stdout: down hook called a function value: last=killed downs=1

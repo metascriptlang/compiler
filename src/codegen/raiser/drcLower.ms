@@ -10,7 +10,7 @@ import { raiserFlatCellUnion, raiserBareUnion, raiserStructSlotUnion, raiserPack
 import { isUnionSlotLocation } from "../../analyzer/alias";
 import { userHookOf } from "../../transform/lowering/destructorLifting";
 import { storedFramePlace, copyPackedExpr, movePackedExpr, compileExpr, compileIndex } from "./expressions";
-import { allocPackedValue, emitPackedCopy } from "./packedValues";
+import { allocPackedValue, emitPackedCopy, isCountedBlock, emitReleaseCounted } from "./packedValues";
 import { fieldInst, aggregateAssignPlan, isUnionCell, emitValueCopy, emitZeroValue, nullIsZeroValue, emitCellSwap, isInPlaceCell, isNilBranch, emitZeroNilElements } from "./valueCopy";
 import {
 	ROW_INCREF, ROW_DECREF, ROW_DECREF_CYCLIC, ROW_CLEAR, ROW_SINK, ROW_SHARE, ROW_KEPT, ROW_COPY_VALUE, ROW_STR_APPEND, ROW_STR_APPEND_CHAR, ROW_STR_APPEND_CODEPOINT, ROW_TRACE, ROW_SET_LEN, ROW_UNOWNED_INC, ROW_UNOWNED_DEC, ROW_UNOWNED_ASSIGN,
@@ -415,6 +415,14 @@ function isHooklessCellWasMoved(call: CallExprData): boolean {
 	return isCellHook(call, SymbolFlag.WasMovedOp) && type != null && userHookAt(type, AttachedOp.AttachedWasMoved) == null;
 }
 
+// The lifted hooks a counted frame block admits: destroy and wasMoved of one local (1), a sink of one local (2).
+export function countedBlockHook(d: CallExprData): int32 {
+	const sym = d.callee.resolvedSym;
+	if (sym == null || !hasFlag(sym, SymbolFlag.GeneratedOp)) return 0;
+	if (d.arguments.length == 1) return isCellHook(d, SymbolFlag.WasMovedOp) || isCellHook(d, SymbolFlag.DestroyOp) ? 1 : 0;
+	return d.arguments.length == 2 && isLiftedCellSink(d) ? 2 : 0;
+}
+
 export function isFrameOwnershipCall(d: CallExprData): boolean {
 	const row = ownershipRow(d.callee.resolvedSym);
 	if (row == ROW_INCREF || row == ROW_DECREF || row == ROW_DECREF_CYCLIC || row == ROW_CLEAR || row == ROW_TRACE || row == ROW_SINK || row == ROW_COPY_VALUE) return true;
@@ -440,6 +448,10 @@ export function compileOwnershipStmt(s: RaiserCompState, call: Node): boolean {
 			}
 			if (row == ROW_CLEAR || generated && (isCellHook(d, SymbolFlag.WasMovedOp) || isCellHook(d, SymbolFlag.DestroyOp)) ||
 				d.arguments.length == 1 && (isPackedValueOp(d, AttachedOp.AttachedWasMoved) || isPackedValueOp(d, AttachedOp.AttachedDestructor))) {
+				if (isCountedBlock(frame.valueType)) {
+					if (!generated || !(isCellHook(d, SymbolFlag.WasMovedOp) || isCellHook(d, SymbolFlag.DestroyOp))) throw new Error(`internal: the ownership call '${sym != null ? sym.name : ""}' reached a counted frame block, which admits only its destroy, wasMoved and sink`);
+					if (isCellHook(d, SymbolFlag.DestroyOp)) emitReleaseCounted(s, s.layouts, frame);
+				}
 				emitPackedCopy(s, s.layouts, frame, allocPackedValue(s, s.layouts, frame.valueType));
 				return true;
 			}

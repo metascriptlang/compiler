@@ -64,7 +64,7 @@ export function snapshotsLikeJs(t: Type | null): boolean {
 	return !isStructType(t) && !isValueLayoutType(t);
 }
 
-function isStorageRead(e: Node): boolean {
+export function isStorageRead(e: Node): boolean {
 	if (e.kind == NodeKind.Identifier) {
 		const s = e.resolvedSym;
 		if (s == null || !s.symFlags.has(SymbolFlag.Mutable)) return false;

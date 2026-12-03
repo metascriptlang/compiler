@@ -3,10 +3,10 @@
 import { CliOptions, Target, parseArgs, applyProjectConfig, isCompilerToolCommand } from "./compiler/options";
 import { defineSymbol, formatDefines } from "./compiler/defines";
 import { VERSION, printUsage } from "./compiler/usage";
-import { cmdBuildJS, cmdBuildC, cmdWatchC, cmdRunHcr, cmdRunJS, cmdRunRaiser, cmdTest, cmdTestJS } from "./compiler/compile";
+import { cmdBuildJS, cmdBuildC, cmdWatchC, cmdRunHcr, cmdRunJS, cmdRunRaiser, cmdTest, cmdTestJS, WatchOptions } from "./compiler/compile";
 import { cmdCheck, cmdDumpTokens, cmdDumpAst, cmdPipeline, cmdRun, cmdFmt, cmdInit, cmdClean } from "./compiler/commands";
 import { lspRunServer } from "./compiler/lsp/server";
-import { resolveCcForTarget } from "./compiler/buildConfig";
+import { resolveCcForTarget, BuildConfig } from "./compiler/buildConfig";
 import { verboseLog } from "./compiler/io";
 import { error, bold, green, cyan } from "./utils/color";
 import { findProjectRoot } from "./utils/path";
@@ -65,6 +65,35 @@ function runShimCommand(cmd: string, opts: CliOptions, projectRoot: string): boo
 	return ok && syncShims(root, shimDir);
 }
 
+// The build.ms steps a build or a run takes after applyProjectConfig. A watch session takes them
+// again from a fresh parse when a build.ms changes, so its options are those of a cold build.
+function applyBuildEntry(opts: CliOptions, cfg: BuildConfig): void {
+	if (!cfg.valid) return;
+	const resolved = resolveCcForTarget(cfg.cc, opts.targetOs, opts.cpuTarget, opts.abi);
+	if (opts.inputFile == "") opts.inputFile = resolved.entry != "" ? resolved.entry : cfg.entry;
+	if (opts.ccBinary == "" && resolved.compiler != "") opts.ccBinary = resolved.compiler;
+	if (opts.passC == "" && resolved.flags.length > 0) opts.passC = resolved.flags.join(" ");
+	if (opts.passL == "" && resolved.linkFlags.length > 0) opts.passL = resolved.linkFlags.join(" ");
+}
+
+function applyCOutFile(opts: CliOptions, cfg: BuildConfig): void {
+	if (cfg.valid && opts.outputPath == "" && cfg.build.outFile != "") opts.outputPath = cfg.build.outFile;
+}
+
+function applyRunEntry(opts: CliOptions, cfg: BuildConfig): void {
+	if (opts.inputFile == "" && cfg.valid && cfg.entry.length > 0) opts.inputFile = cfg.entry;
+}
+
+function reloadOptions(entrySteps: (opts: CliOptions, cfg: BuildConfig) => void): WatchOptions {
+	return (): Result<CliOptions, string> => {
+		const opts = parseArgs();
+		const cfg = try applyProjectConfig(opts, findProjectRoot(opts.inputFile));
+		entrySteps(opts, cfg);
+		configureCachePaths(opts.cacheDir, opts.globalCacheDir, opts.globalCache);
+		return Result.ok(opts);
+	};
+}
+
 export function main(): int32 {
 	// Windows-only: delete stale msc.exe.bak-* files left by previous upgrades.
 	// No-op on Unix. Must run before any network/heavy work.
@@ -82,7 +111,8 @@ export function main(): int32 {
 	// Find project root by walking up from the entry file (or CWD) looking for
 	// build.ms. Go/Rust convention: the manifest defines the project root.
 	// All manifest operations (build.ms, msc.lock) are relative to this directory.
-	const projectRoot = findProjectRoot(opts.inputFile);
+	const entryArg = opts.inputFile;
+	const projectRoot = findProjectRoot(entryArg);
 	const applied = applyProjectConfig(opts, projectRoot);
 	if (!applied.ok) {
 		console.log(`${error("error")}: ${applied.error}`);
@@ -130,14 +160,14 @@ export function main(): int32 {
 		"run" => {
 			if (cfg.graph && namesGraphNode(opts.inputFile)) process.exit(cmdBuildGraph(`${projectRoot}/build.ms`, projectRoot, opts, opts.inputFile, true));
 			// argv path overrides build.ms root; fallback to build.ms when no argv
-			if (opts.inputFile == "" && cfg.valid && cfg.entry.length > 0) { opts.inputFile = cfg.entry; }
+			applyRunEntry(opts, cfg);
 			requireFile(opts);
 			if (opts.target == Target.JS) {
 				cmdRunJS(opts.inputFile, opts);
 			} else if (opts.target == Target.Raiser) {
 				cmdRunRaiser(opts.inputFile, opts);
 			} else if (opts.isHcr) {
-				cmdRunHcr(opts.inputFile, opts);
+				cmdRunHcr(opts.inputFile, opts, reloadOptions(applyRunEntry), entryArg);
 			} else {
 				cmdRun(opts.inputFile, opts);
 			}
@@ -158,13 +188,7 @@ export function main(): int32 {
 				process.exit(1);
 			}
 			// argv path overrides build.ms root
-			if (cfg.valid) {
-				const resolved = resolveCcForTarget(cfg.cc, opts.targetOs, opts.cpuTarget, opts.abi);
-				if (opts.inputFile == "") opts.inputFile = resolved.entry != "" ? resolved.entry : cfg.entry;
-				if (opts.ccBinary == "" && resolved.compiler != "") opts.ccBinary = resolved.compiler;
-				if (opts.passC == "" && resolved.flags.length > 0) opts.passC = resolved.flags.join(" ");
-				if (opts.passL == "" && resolved.linkFlags.length > 0) opts.passL = resolved.linkFlags.join(" ");
-			}
+			applyBuildEntry(opts, cfg);
 			requireFile(opts);
 			if (cfg.valid && opts.verbose) {
 				verboseLog(`build.ms: root=${opts.inputFile} target=${cfg.build.target}`);
@@ -173,10 +197,12 @@ export function main(): int32 {
 				const outDir = (cfg.valid && cfg.build.outDir != "") ? cfg.build.outDir : opts.outputPath;
 				cmdBuildJS(opts.inputFile, outDir, opts);
 			} else {
-				if (cfg.valid && opts.outputPath == "" && cfg.build.outFile != "") {
-					opts.outputPath = cfg.build.outFile;
-				}
-				if (opts.watch) cmdWatchC(opts.inputFile, opts);
+				applyCOutFile(opts, cfg);
+				const watchSteps = (next: CliOptions, nextCfg: BuildConfig): void => {
+					applyBuildEntry(next, nextCfg);
+					applyCOutFile(next, nextCfg);
+				};
+				if (opts.watch) cmdWatchC(opts.inputFile, opts, reloadOptions(watchSteps), entryArg);
 				else cmdBuildC(opts.inputFile, opts);
 			}
 		},

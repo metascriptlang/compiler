@@ -27,7 +27,7 @@ import { forEachChild } from "../../ast/visitor";
 import { markBoundedCounterStep } from "../../transform/util";
 import { compileOwnershipStmt } from "./drcLower";
 import { allocPackedValue } from "./packedValues";
-import { packedSlotShapeOf } from "./valueCopy";
+import { packedSlotShapeOf, countedSlotShapeOf } from "./valueCopy";
 import { emitZeroValue, regClassOf, allocFor, zeroIsNil } from "./valueCopy";
 import { isPlainFunctionPointer, skipModifier } from "../../checker/types";
 import { hasFlag } from "../../checker/symbol";
@@ -197,7 +197,8 @@ function takesGlobalCell(s: RaiserCompState, init: Node | null): boolean {
 }
 
 function compileVariableDeclValue(s: RaiserCompState, node: Node, d: VariableDeclData): void {
-	const shape = resolveGlobal(s, node.resolvedSym) < 0 && node.resolvedSym != null && !s.legacyRoots.has(node.resolvedSym) && !takesGlobalCell(s, d.initializer) ? packedSlotShapeOf(s.layouts, node.nodeType) : null;
+	const framed = resolveGlobal(s, node.resolvedSym) < 0 && node.resolvedSym != null && !s.legacyRoots.has(node.resolvedSym) && !takesGlobalCell(s, d.initializer);
+	const shape = framed ? packedSlotShapeOf(s.layouts, node.nodeType) ?? (s.countedLocals.has(node.resolvedSym!) ? countedSlotShapeOf(s.layouts, node.nodeType) : null) : null;
 	if (shape != null) {
 		const value = d.initializer != null ? compilePackedExpr(s, d.initializer, node.nodeType!) : allocPackedValue(s, s.layouts, node.nodeType!);
 		declareLocal(s, declaredSymbol(node, d.declName), value.base, false, shape);

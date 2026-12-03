@@ -7,6 +7,9 @@ import { benchNativeSqrt } from "./benchNative.h";
 
 let sink: number = 0;
 
+struct NamedCount { name: string; n: int64 }
+const taggedNames: string[] = ["ab", "cd"];
+
 class P {
 	x: int64;
 	y: int64;
@@ -70,10 +73,15 @@ class Holder {
 	}
 }
 
+class Counted {
+	count: int64 | null = null;
+}
+
 const scale = makeScale(3);
 const point = new P(0, 0);
 const origin = new P(1, 2);
 const holder = new Holder(point);
+const counted = new Counted();
 let counter: int64 = 1;
 
 const ints: int64[] = [];
@@ -222,6 +230,42 @@ bench("int tag record 1k", 0, () => {
 	for (const s of xs) a = a + tArea(s);
 	sink += a;
 });
+bench("nullable local 1k", 0, () => {
+	let s: int64 = 0;
+	let m: int64 | null = null;
+	for (let i: int64 = 0; i < 1000; i = i + 1) {
+		m = (i & 1) == 0 ? i : null;
+		if (m !== null) s = s + m;
+	}
+	sink += s as float64;
+});
 bench("sha256 64 KB host bridge", 65536, () => { sink += must(digestSync("sha256", b64k)).length; });
+bench("nullable field 1k", 0, () => {
+	const o = counted;
+	let s: int64 = 0;
+	for (let i: int64 = 0; i < 1000; i = i + 1) {
+		if (o.count !== null) s = s + o.count;
+		o.count = (i & 1) == 0 ? i : null;
+	}
+	sink += s as float64;
+});
+bench("nullable string local 1k", 0, () => {
+	let s: int64 = 0;
+	let m: string | null = null;
+	for (let i: int64 = 0; i < 1000; i = i + 1) {
+		m = (i & 1) == 0 ? "ab" : null;
+		if (m !== null) s = s + m.length;
+	}
+	sink += s as float64;
+});
+bench("struct with string local 1k", 0, () => {
+	let s: int64 = 0;
+	let t: NamedCount = { name: taggedNames[0], n: 0 };
+	for (let i: int64 = 0; i < 1000; i = i + 1) {
+		t = { name: taggedNames[i & 1], n: i };
+		s = s + t.name.length + t.n;
+	}
+	sink += s as float64;
+});
 
 if (sink < 0) console.log("unreachable", sink);

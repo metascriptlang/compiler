@@ -1,7 +1,6 @@
 // @stdout: class worker boom
 // @stdout: string worker boom text
 // @stdout: int worker boom int
-// @skip-raiser: the Raiser runs spawn inline
 class Box { v: int32 = 1; }
 
 async function failsBox(): Promise<Box> {

@@ -32,6 +32,7 @@ export function wasmHalfDefinesOf(defines: DefineTable, mode: number): DefineTab
 		if (crossesToChild(defines, name)) defineSymbol(t, name, definedValue(defines, name));
 	}
 	initDefines(t, "c", "emcc", "wasm32", "drc", mode);
+	defineSymbol(t, "wasmHalf", "true");
 	return t;
 }
 
@@ -256,4 +257,5 @@ test "the JS build reads a when chain with the defines the wasm half is built wi
 	assert definedValue(t, "backend") == "c" && definedValue(t, "os") == "emcc";
 	assert definedValue(t, "cpu") == "wasm32" && definedValue(t, "probeMarker") == "true";
 	assert definedValue(t, "js") == "" && definedValue(t, "macos") == "";
+	assert definedValue(t, "wasmHalf") == "true" && definedValue(opts.defines, "wasmHalf") == "";
 }

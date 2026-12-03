@@ -1,4 +1,4 @@
-// @xfail(raiser): raiser error: 'corpus807Bump' cannot run on the Raiser: no host bridge for 'corpus807Bump'
+// @xfail(raiser): the Raiser refuses a C function of its header: the generated native bridge carries numbers, booleans and C string arguments, not this parameter or result type (card .inbox/compiler/2026-10-27-raiser-has-no-host-bridge-for-a-user-c-header-import)
 // Parity program — a struct value passed to an imported `const S*` / `S*` parameter reaches C as
 // exactly `S*`, so it builds with incompatible pointer types as an error (GCC 14's default).
 // Axes: anonymous and tagged typedef struct, const and mutable pointee, null, a write the caller sees.

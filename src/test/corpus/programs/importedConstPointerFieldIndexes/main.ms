@@ -3,7 +3,7 @@
 // left the element type unresolved and codegen stopped on it).
 //
 // @skip-js: a C header import binds C symbols; the JS backend has no C linkage
-// @xfail(raiser): a C header import has no host bridge on the Raiser, card .inbox/compiler/2026-10-27-raiser-has-no-host-bridge-for-a-user-c-header-import
+// @xfail(raiser): the Raiser refuses a C function of its header: the generated native bridge carries numbers, booleans and C string arguments, not this parameter or result type (card .inbox/compiler/2026-10-27-raiser-has-no-host-bridge-for-a-user-c-header-import)
 // @stdout: 7,8,9|-70000,80000,90000|80000,90000
 // @exit: 0
 

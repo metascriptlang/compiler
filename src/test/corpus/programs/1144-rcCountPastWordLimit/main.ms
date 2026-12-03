@@ -1,4 +1,4 @@
-// @skip-raiser: the Raiser calls no C function outside the host table std registers
+// @xfail(raiser): the Raiser refuses a C function of its header: the generated native bridge carries numbers, booleans and C string arguments, not this parameter or result type (card .inbox/compiler/2026-10-27-raiser-has-no-host-bridge-for-a-user-c-header-import)
 // Parity program — a live object's reference count keeps counting past the width of a 32-bit
 // word. The helper moves the count to 4 below 2^32 in place of four billion real references;
 // eight real references then cross that boundary, plain and atomic, and leaving them must not

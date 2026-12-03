@@ -2,7 +2,6 @@
 // @stdout: fits 32766
 // @stdout: over- or underflow
 // @xfail(danger): --danger drops the overflow check on C, so the int16 sum wraps instead of stopping
-// @skip-raiser: the raiser stops with the same message but writes it to stderr, which the raiser lane does not read; src/raiser/vm.ms and src/codegen/raiser/eval.ms pin the raiser check
 // note: an int16 sum of int8 elements stops at the element that takes it past 32767.
 
 function total(xs: int8[]): int16 {

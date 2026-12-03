@@ -25,19 +25,24 @@ export function declaredTypeLayouts(program: Node | null): HcrTypeLayout[] {
 	const layouts: HcrTypeLayout[] = [];
 	if (program == null) return layouts;
 	for (const stmt of (program.data as ProgramData).programStmts) {
-		let decl = stmt;
-		if (decl.kind == NodeKind.ExportDecl) {
-			const exported = decl.data as ExportDeclData;
-			if (exported.exportedDecl != null) decl = exported.exportedDecl;
-		}
-		let name = "";
-		if (decl.kind == NodeKind.ClassDecl) name = (decl.data as ClassDeclData).className;
-		else if (decl.kind == NodeKind.InterfaceDecl) name = (decl.data as InterfaceDeclData).interfaceName;
-		else if (decl.kind == NodeKind.StructDecl) name = (decl.data as StructDeclData).interfaceName;
-		if (name == "" || decl.resolvedSym == null || hasFlag(decl.resolvedSym, SymbolFlag.Anon)) continue;
-		layouts.push({ name, subject: decl.resolvedSym.symbolType, byValue: decl.kind == NodeKind.StructDecl });
+		const layout = declaredTypeLayout(stmt);
+		if (layout != null) layouts.push(layout);
 	}
 	return layouts;
+}
+
+export function declaredTypeLayout(stmt: Node): HcrTypeLayout | null {
+	let decl = stmt;
+	if (decl.kind == NodeKind.ExportDecl) {
+		const exported = decl.data as ExportDeclData;
+		if (exported.exportedDecl != null) decl = exported.exportedDecl;
+	}
+	let name = "";
+	if (decl.kind == NodeKind.ClassDecl) name = (decl.data as ClassDeclData).className;
+	else if (decl.kind == NodeKind.InterfaceDecl) name = (decl.data as InterfaceDeclData).interfaceName;
+	else if (decl.kind == NodeKind.StructDecl) name = (decl.data as StructDeclData).interfaceName;
+	if (name == "" || decl.resolvedSym == null || hasFlag(decl.resolvedSym, SymbolFlag.Anon)) return null;
+	return { name, subject: decl.resolvedSym.symbolType, byValue: decl.kind == NodeKind.StructDecl };
 }
 
 export struct HcrIndirectModule {

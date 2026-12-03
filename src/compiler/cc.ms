@@ -1464,7 +1464,16 @@ export function objectCompileKey(ccOption: number, ccBinary: string, isCpp: bool
 export function objectCompileArgsKey(ccOption: number, ccBinary: string, isCpp: boolean, mode: number, extraFlags: string): string {
 	const parts = objectCompileArgs(ccOption, ccBinary, isCpp, mode, extraFlags);
 	if (!parts.ok) return `unresolved ${parts.error.message} ${extraFlags}`;
-	return `${keyedArgs(parts.value.lead).join(" ")} | ${keyedArgs(parts.value.trail).join(" ")}`;
+	return `${keyedArgs(parts.value.lead).join(" ")} | ${keyedArgs(parts.value.trail).join(" ")}${compileDirKey(parts.value.lead, parts.value.trail)}`;
+}
+
+export function compileDirKey(lead: string[], trail: string[]): string {
+	let debugInfo = false;
+	for (const arg of lead.concat(trail)) {
+		if (arg.startsWith(PREFIX_MAP) || arg.startsWith("-fdebug-prefix-map=") || arg.startsWith("-fdebug-compilation-dir")) return "";
+		if (arg.startsWith("-g") && arg != "-g0") debugInfo = true;
+	}
+	return debugInfo ? ` | compile-dir ${cwd()}` : "";
 }
 
 const PREFIX_MAP = "-ffile-prefix-map=";
@@ -1565,7 +1574,15 @@ export function compileC(cFile: string, outBinary: string, extraFlags: string, m
 	if (isCpp) _hasCppCompile = true;
 	const resolved = compilerCommand(ccOption, ccBinary, isCpp);
 	if (!resolved.ok) return Result.err(resolved.error);
-	const command = resolved.value;
+	const flagArgs: string[] = [];
+	const parsed = appendParsedFlags(resolved.value.path, flagArgs, extraFlags);
+	if (!parsed.ok) return Result.err(parsed.error);
+	let command = resolved.value;
+	if (ccOption == CC_PREPARED) {
+		const native = nativeLinkInvocation(command, targetOs, flagArgs.includes("-shared"));
+		if (!native.ok) return Result.err(native.error);
+		command = native.value;
+	}
 	const args = command.args;
 	args.push(isCpp ? "-std=c++17" : "-std=gnu11");
 	const modeArgs = appendParsedFlags(command.path, args, modeFlags(mode));
@@ -1575,8 +1592,7 @@ export function compileC(cFile: string, outBinary: string, extraFlags: string, m
 	args.push(cFile);
 	args.push("-o");
 	args.push(outBinary);
-	const flags = appendParsedFlags(command.path, args, extraFlags);
-	if (!flags.ok) return Result.err(flags.error);
+	for (const arg of flagArgs) args.push(arg);
 	if (needsMathLibrary(targetOs) && !args.includes("-nostdlib") && !args.includes("-nodefaultlibs")) args.push("-lm");
 	const r = runCc(command, args);
 	if (!r.ok) return Result.err(r.error);
@@ -2470,6 +2486,14 @@ test "trim mode maps the project root before the support and package roots, whic
 	}
 	assert trimPrefixMapFlags("clang", "/work/my app", "", "")[0] == "\"-ffile-prefix-map=/work/my app=.\"";
 	assert trimPrefixMapFlags("clang", "", "/opt/msc", "").length == 1;
+}
+
+test "a debug object key names the compile directory unless a prefix map or a fixed debug directory hides it" {
+	assert compileDirKey(["-O0", "-g"], []) == ` | compile-dir ${cwd()}`;
+	assert compileDirKey(["-gdwarf-4"], ["-O0"]) == ` | compile-dir ${cwd()}`;
+	assert compileDirKey(["-O2"], []) == "";
+	assert compileDirKey(["-O0", "-g", "-ffile-prefix-map=/work/a=."], []) == "";
+	assert compileDirKey(["-O0", "-g", "-fdebug-compilation-dir=."], []) == "";
 }
 
 test "an object key names a trimmed root by its token, so two checkouts of one tree share it" {

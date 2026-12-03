@@ -1,6 +1,6 @@
 import { elemWidthBytes, seqSwapContents, seqPointViewInto, seqCyclic, seqUncounted, seqUnowned, seqClass, seqLen, seqLoad, seqStore, seqPush, seqBase, seqViewOffset, seqCount, seqClassWidth, seqLoadWide, seqPushWideInPlace, seqDataAt, seqWidth } from "./vmSeq";
-import { ld64, st64, cellTypeIndex, isLiveCell, VmMemory, createVmMemory, reserveSlots, copyBytes, zeroRange, memLoad, memStore } from "./memory";
-import { MemKind } from "./layout";
+import { ld64, st64, cellTypeIndex, cellAllocSize, isLiveCell, VmMemory, createVmMemory, reserveSlots, copyBytes, zeroRange, memLoad, memStore } from "./memory";
+import { MemKind, NOT_MAYBE, CELL_HEADER_SIZE } from "./layout";
 // Raiser VM — Bytecode executor
 
 import {
@@ -470,6 +470,7 @@ const CLS_REF: int32 = 1;
 const CLS_DYN: int32 = 2;
 const CLS_FLOAT: int32 = 3;
 const CLS_BOOL: int32 = 4;
+const WORD_KINDS: int64 = (1 << (MemKind.I64 as int64)) | (1 << (MemKind.U64 as int64)) | (1 << (MemKind.F64 as int64)) | (1 << (MemKind.Ptr as int64));
 
 function slotOutside(cls: int32, idx: number): Error {
 	return new Error(`internal: ${regClassLetter(cls as RaiserRegClass)} register ${idx} is outside the reserved register files`);
@@ -4259,7 +4260,44 @@ function dispatch(vm: RaiserVM, code: Span<int64>, slots: Ptr<int64>, objects: S
 				slots[fb + (((word >> 8) & 65535) as int32)] = heapHandleSliceEquals(slots[texts], slots[range], slots[range + 1], slots[texts + 1]) ? 1 : 0;
 				break;
 			}
-			case RaiserOpcode.RetN: case RaiserOpcode.MoveN: case RaiserOpcode.ZeroN: case RaiserOpcode.LoadFrame: case RaiserOpcode.StoreFrame: {
+			case RaiserOpcode.MoveN: {
+				const ia = ((word >> 8) & 65535) as int32;
+				const ib = ((word >> 24) & 65535) as int32;
+				const ic = ((word >> 40) & 65535) as int32;
+				const d = fb + ia;
+				const s = fb + ib;
+				if (d <= s) { for (let k = 0; k < ic; k += 1) slots[d + k] = slots[s + k]; }
+				else { for (let k = ic - 1; k >= 0; k -= 1) slots[d + k] = slots[s + k]; }
+				break;
+			}
+			case RaiserOpcode.ZeroN: {
+				const ia = ((word >> 8) & 65535) as int32;
+				const ib = ((word >> 24) & 65535) as int32;
+				const d = fb + ia;
+				for (let k = 0; k < ib; k += 1) slots[d + k] = 0;
+				break;
+			}
+			case RaiserOpcode.LoadFrame: {
+				const ia = ((word >> 8) & 65535) as int32;
+				const ib = ((word >> 24) & 65535) as int32;
+				const ic = ((word >> 40) & 65535) as int32;
+				const kind = (word >> 56) & 255;
+				const at = (slots as int64) + ((fb + ib) as int64) * 8 + (ic as int64);
+				const value = ((WORD_KINDS >> kind) & 1) != 0 ? ld64(at) : loadNarrow(at, kind);
+				slots[fb + (ia >> 3)] = (ia & 7) == CLS_BOOL ? (value == 0 ? 0 : 1) : value;
+				break;
+			}
+			case RaiserOpcode.StoreFrame: {
+				const ia = ((word >> 8) & 65535) as int32;
+				const ib = ((word >> 24) & 65535) as int32;
+				const ic = ((word >> 40) & 65535) as int32;
+				const kind = (word >> 56) & 255;
+				const at = (slots as int64) + ((fb + ia) as int64) * 8 + (ib as int64);
+				if (((WORD_KINDS >> kind) & 1) != 0) st64(at, slots[fb + (ic >> 3)]);
+				else storeNarrow(at, kind, slots[fb + (ic >> 3)]);
+				break;
+			}
+			case RaiserOpcode.RetN: {
 				slow = true;
 				break;
 			}
@@ -4374,28 +4412,6 @@ function vmStepHeap(vm: RaiserVM, op: RaiserOpcode, ia: int32, ib: int32, ic: in
 		RaiserOpcode.RetN => {
 			vmHandleRetN(vm, (absOf(vm, ia) - vm.base) as int32, ib);
 		},
-		RaiserOpcode.MoveN => {
-			const base = vm.regs.slots as int64;
-			copyBytes(base + (absOf(vm, ia) as int64) * 8,
-				base + (absOf(vm, ib) as int64) * 8, (ic as int64) * 8);
-		},
-		RaiserOpcode.ZeroN => {
-			zeroRange((vm.regs.slots as int64) + (absOf(vm, ia) as int64) * 8,
-				(ib as int64) * 8);
-		},
-		RaiserOpcode.LoadFrame => {
-			const kind = ((func.packed[pc] >> 56) & 255) as MemKind;
-			const address = (vm.regs.slots as int64) +
-				(absOf(vm, ib) as int64) * 8 + (ic as int64);
-			const value = memLoad(address, kind);
-			vm.regs.slots[absOf(vm, ia)] = (ia & 7) == CLS_BOOL ? (value == 0 ? 0 : 1) : value;
-		},
-		RaiserOpcode.StoreFrame => {
-			const kind = ((func.packed[pc] >> 56) & 255) as MemKind;
-			const address = (vm.regs.slots as int64) +
-				(absOf(vm, ia) as int64) * 8 + (ib as int64);
-			memStore(address, kind, vm.regs.slots[absOf(vm, ic)]);
-		},
 		RaiserOpcode.CopyValue => {
 			const source = getDyn(vm, ib);
 			const copied = copyTypedValue(vm.arrayHeap, vm.objectHeap, source, func.copyPlans, ic as int32);
@@ -4509,10 +4525,24 @@ function vmStepHeap(vm: RaiserVM, op: RaiserOpcode, ia: int32, ib: int32, ic: in
 			vmHandleStoreField(vm, func, pc, ia, ib, ic);
 		},
 		RaiserOpcode.LoadSlot | RaiserOpcode.LoadSlotW | RaiserOpcode.LoadSlotR | RaiserOpcode.LoadSlotWN => {
+			const part = maybePartAt(vm, func, pc, vm.regs.slots[vm.base + (ib >> 3)], ia & 7);
+			if (part != 0) {
+				if (part > 0) {
+					const kind = packedPlaceKind(func.packed[pc]) as int32 as MemKind;
+					const loaded = memLoad(part, kind);
+					vm.regs.slots[vm.base + (ia >> 3)] = (ia & 7) == CLS_BOOL ? (loaded == 0 ? 0 : 1) : loaded;
+				}
+				return true;
+			}
 			when (mode != "danger") { vmCheckSlot(vm, func, pc, ib, ic); }
 			vmHandleLoadField(vm, func, pc, ia, ib, ic);
 		},
 		RaiserOpcode.StoreSlot | RaiserOpcode.StoreSlotW | RaiserOpcode.StoreSlotR | RaiserOpcode.StoreSlotWN => {
+			const part = maybePartAt(vm, func, pc, vm.regs.slots[vm.base + (ia >> 3)], ic & 7);
+			if (part != 0) {
+				if (part > 0) memStore(part, packedPlaceKind(func.packed[pc]) as int32 as MemKind, vm.regs.slots[vm.base + (ic >> 3)]);
+				return true;
+			}
 			when (mode != "danger") { vmCheckSlot(vm, func, pc, ia, ib); }
 			vmHandleStoreField(vm, func, pc, ia, ib, ic);
 		},
@@ -5902,6 +5932,54 @@ function vmStoreFieldAt(vm: RaiserVM, handle: int64, idx: number, val: RaiserVal
 	const old = heapObjectFieldValueAt(vm.arrayHeap, vm.objectHeap, handle, idx as int64);
 	heapObjectStoreFieldAt(vm.arrayHeap, vm.objectHeap, handle, idx, val);
 	vmDecref(vm, old);
+}
+
+function cellPartWidth(kind: MemKind): int64 {
+	return match (kind) {
+		MemKind.U8 | MemKind.I8 => 1,
+		MemKind.U16 | MemKind.I16 => 2,
+		MemKind.U32 | MemKind.I32 | MemKind.F32 => 4,
+		_ => 8,
+	};
+}
+
+// A scalar `T | null` field is read and written by part: the value at its offset, the present byte at its own,
+// each as a typed access of a scalar register. Answers the address of the part the slot opcode names, 0 when the
+// opcode is no part access (a whole-field access, a register of a handle class, a receiver that is no object, a field
+// that is no Maybe), -1 when it stopped the VM. The access is checked against the extent of the cell, as the
+// reference checks every load and store against the region it falls in.
+function maybePartAt(vm: RaiserVM, func: RaiserFunction, pc: int32, handle: int64, regClass: int32): int64 {
+	if (regClass == CLS_DYN || regClass == CLS_REF || handle == 0) return 0;
+	const tag = handleTag(handle);
+	if (tag == (RaiserHeapKind.Seq as int64) ? !isObjectCell(handle) : tag != (RaiserHeapKind.Object as int64) || handleIndex(handle) >= vm.objectHeap.objects.length) return 0;
+	const word = func.packed[pc];
+	const idx = packedSlotIndex(word) as int32;
+	const t = heapObjectClass(vm.objectHeap, handle);
+	if (idx >= t.fields.length || t.placement.maybePresent[idx] == NOT_MAYBE) return 0;
+	const name = slotName(func, pc);
+	if (t.fields[idx] != name) {
+		vmError(vm, `internal: ${func.name} reads field '${name}' at slot ${idx} of class '${t.name}', which holds '${t.fields[idx]}' there`);
+		return -1;
+	}
+	if (tag != (RaiserHeapKind.Seq as int64)) {
+		vmError(vm, `internal: ${func.name} reads a part of field '${name}' of a ${t.name} the host built, which keeps no cell layout`);
+		return -1;
+	}
+	const kind = packedPlaceKind(word) as int32 as MemKind;
+	const at = packedPlaceOffset(word);
+	const present = t.placement.maybePresent[idx] as int64;
+	const named = at == present ? kind == MemKind.U8 : packedPlace(word) == slotPlace(t.placement.offsets[idx], t.placement.mems[idx]);
+	if (!named) {
+		vmError(vm, `internal: ${func.name} reads field '${name}' of class '${t.name}' at offset ${at} kind ${kind as int32}, while its cell holds the value at ${t.placement.offsets[idx]} and the present byte at ${present}`);
+		return -1;
+	}
+	const cell = seqCellOf(handle);
+	const width = cellPartWidth(kind);
+	if (at + width > cellAllocSize(cell) - (CELL_HEADER_SIZE as int64)) {
+		vmError(vm, `internal: ${func.name} accesses ${width} bytes at offset ${at} of a ${cellAllocSize(cell) - (CELL_HEADER_SIZE as int64)}-byte cell of class '${t.name}'`);
+		return -1;
+	}
+	return cell + at;
 }
 
 // A slot opcode reads an object NewObject laid out at the slot its receiver's type
@@ -10655,6 +10733,24 @@ test "frame fields pack narrow integers and F64 using true memory widths" {
 		assert vm.regs.slots[10] == -300 && vm.regs.slots[11] == 4000000000;
 		assert vm.exitValue.floatVal == 2.5;
 		assert vm.regs.slots[13] == 65236 && vm.regs.slots[14] == -294967296;
+	}
+}
+
+test "frame fields keep every bit of a 64-bit I64 and U64 value" {
+	const word = RaiserRegClass.Word;
+	for (const inferred of [false, true]) {
+		const vm = execFrameData([
+			raiserABC(RaiserOpcode.ZeroN, 0, 2, 0),
+			raiserABx(RaiserOpcode.LoadConst, 2, 0),
+			raiserABx(RaiserOpcode.LoadConst, 3, 1),
+			frameField(RaiserOpcode.StoreFrame, 0, 0, 2, MemKind.I64),
+			frameField(RaiserOpcode.StoreFrame, 0, 8, 3, MemKind.U64),
+			frameField(RaiserOpcode.LoadFrame, 4, 0, 0, MemKind.U64),
+			frameField(RaiserOpcode.LoadFrame, 5, 0, 8, MemKind.I64),
+			raiserABC(RaiserOpcode.Halt, 0, 0, 0),
+		], [raiserInt(-5000000000), raiserInt(-1)], [word, word, word, word, word, word], inferred);
+		assert vm.error == "", vm.error;
+		assert vm.regs.slots[4] == -5000000000 && vm.regs.slots[5] == -1;
 	}
 }
 

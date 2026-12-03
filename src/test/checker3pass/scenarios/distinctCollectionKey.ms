@@ -67,11 +67,22 @@ const e = new Set<Score>();
 	assert errors.length == 0, "every key here has a hash and a delegated ==: " + errors.join("\n");
 }
 
-test "a distinct integer key without a delegated == is refused where the collection is made" {
-	const src = `
+test "a distinct integer key without a delegated == is refused where a table compares it" {
+	const made = `
 type UserId = distinct int32;
 const a = new Map<UserId, string>();
+const b = new HashMap<UserId, string>();
+console.log(a.size + b.size);
 `;
-	const text = checkOnly(src).errors.join("\n");
-	assert text.contains("in instantiation of 'Map<UserId, string>': operator '==' cannot be applied to type 'UserId'"), "equality is not inherited: " + text;
+	const madeErrors = checkOnly(made).errors;
+	assert madeErrors.length == 0, "an empty table compares no key: " + madeErrors.join("\n");
+	for (const table of ["Map", "HashMap"]) {
+		const used = `
+type UserId = distinct int32;
+const a = new ${table}<UserId, string>();
+a.set(1 as UserId, "x");
+`;
+		const text = checkOnly(used).errors.join("\n");
+		assert text.contains("operator '==' cannot be applied to type 'UserId'"), table + ": equality is not inherited: " + text;
+	}
 }

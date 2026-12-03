@@ -52,7 +52,7 @@ import { needsIntegerCompoundRewrite, needsIntegerUpdateRewrite, cloneIfPure } f
 import { cloneTargetIfPure } from "../place";
 import { isImpureArrayOp } from "./bitSetLower";
 import { needsUint64CompoundWrap } from "../coercion/bigIntJS";
-import { readsBeforeHoist, arrayHandleRead, snapshotsLikeJs, isNeverType } from "./operandOrder";
+import { readsBeforeHoist, arrayHandleRead, snapshotsLikeJs, isNeverType, isStorageRead } from "./operandOrder";
 import { fitJoinedBranch, shortCircuitLeftShare, shortCircuitRightRuns } from "../../checker/fit";
 import { truthinessTest } from "../coercion/stringTruthiness";
 import { tdzBindingOf, moduleBindingRead } from "./moduleTdz";
@@ -426,8 +426,18 @@ function captureSibling(parent: Node, index: int32, child: Node, pre: Node[], wr
 		(child.data as HiddenDerefData).expr = bindOrdered(handle, pre, ctx);
 		return child;
 	}
+	const calleeReceiver = isCallee && parent.kind == NodeKind.CallExpr && child.kind == NodeKind.MemberExpr ? (child.data as MemberExprData).object : null;
+	const calleeBound = calleeReceiver != null ? boundReceiver(calleeReceiver, pre, writes, calls, ctx) : null;
+	if (calleeBound != null) {
+		(child.data as MemberExprData).object = calleeBound;
+		return child;
+	}
 	if (isCallee) return child;
 	if (bindsRefFormal(parent, index - 1)) return hoistAssignTargetEffects(child, pre, ctx, writes);
+	if (index == 1 && parent.kind == NodeKind.CallExpr && parent.flags.has(NodeFlag.ExtCall) && !parent.flags.has(NodeFlag.ExtStatic)) {
+		const bound = boundReceiver(child, pre, writes, calls, ctx);
+		if (bound != null) return bound;
+	}
 	const isLocation = index == 0 && (parent.kind == NodeKind.MemberExpr || parent.kind == NodeKind.ArrayAccess
 		|| parent.kind == NodeKind.HiddenDeref || parent.kind == NodeKind.HiddenAddr
 		|| (parent.kind == NodeKind.BinaryExpr && isAssignOperator((parent.data as BinaryExprData).operator)));
@@ -448,6 +458,20 @@ function captureSibling(parent: Node, index: int32, child: Node, pre: Node[], wr
 	const readsBeforeCall = calls && !isReceiver && snapshotsLikeJs(child.nodeType) && holdsStorageRead(child);
 	if (!hasEffect(child) && !readsAnyOf(child, writes) && !readsBeforeCall) return child;
 	return bindOrdered(child, pre, ctx);
+}
+
+function boundReceiver(receiver: Node, pre: Node[], writes: Symbol[], calls: boolean, ctx: TransformContext): Node | null {
+	if (!calls && !readsAnyOf(receiver, writes)) return null;
+	const handle = arrayHandleRead(receiver);
+	if (handle != null) {
+		(receiver.data as HiddenDerefData).expr = bindOrdered(handle, pre, ctx);
+		return receiver;
+	}
+	const t = receiver.nodeType;
+	if (t != null && t.kind == TypeKind.Ref && isStorageRead(receiver)) {
+		return bindOrdered(receiver, pre, ctx);
+	}
+	return null;
 }
 
 function bindsRefFormal(parent: Node, arg: int32): boolean {
@@ -638,7 +662,34 @@ function isCompoundStmt(n: Node): boolean {
 		|| n.kind == NodeKind.ForOfStmt || n.kind == NodeKind.DoWhileStmt;
 }
 
+function raisingCallVerdict(n: Node): Visit {
+	if (isFunctionNode(n)) return Visit.Skip;
+	return callMayRaiseValue(n) ? Visit.Hit : Visit.Descend;
+}
+
+function isScalarResult(t: Type | null): boolean {
+	return t == null || t.kind == TypeKind.Void || t.kind == TypeKind.Never || t.kind == TypeKind.Null || isNumeric(t) || isBoolType(t);
+}
+
+function ownedTempVerdict(n: Node): Visit {
+	if (isFunctionNode(n)) return Visit.Skip;
+	const makesValue = n.kind == NodeKind.CallExpr || n.kind == NodeKind.NewExpr || n.kind == NodeKind.ArrayLiteral
+		|| n.kind == NodeKind.ObjectLiteral || n.kind == NodeKind.BinaryExpr;
+	return makesValue && !isScalarResult(n.nodeType) ? Visit.Hit : Visit.Descend;
+}
+
+function loopTestHoldsTempAcrossRaise(test: Node): boolean {
+	return anyDescendant(test, raisingCallVerdict) && anyDescendant(test, ownedTempVerdict);
+}
+
+function loopTestRaises(stmt: Node): boolean {
+	if (stmt.kind == NodeKind.WhileStmt) return loopTestHoldsTempAcrossRaise((stmt.data as WhileStmtData).whileCondition);
+	if (stmt.kind == NodeKind.DoWhileStmt) return loopTestHoldsTempAcrossRaise((stmt.data as DoWhileStmtData).doCondition);
+	return false;
+}
+
 function ownExpressionsNeedPass(stmt: Node): boolean {
+	if (loopTestRaises(stmt)) return true;
 	let found = false;
 	forEachChild(stmt, (child: Node): void => {
 		if (found || isCompoundStmt(child)) return;
@@ -651,7 +702,7 @@ function expressionNeedsPass(n: Node, inCall: boolean, inLiteral: boolean): bool
 	if (n.kind == NodeKind.ConditionalExpr || n.kind == NodeKind.SpreadExpr || tdzFlagOf(n) != null) return true;
 	if (isFunctionNode(n)) return false;
 	if (inCall && n.kind == NodeKind.BinaryExpr && (n.data as BinaryExprData).operator == "=") return true;
-	if (inLiteral && callMayRaiseValue(n)) return true;
+	if ((inLiteral || inCall) && callMayRaiseValue(n)) return true;
 	if (n.kind == NodeKind.ArrayAccess && handleReadPrecedesCall(n)) return true;
 	const call = inCall || n.kind == NodeKind.CallExpr || n.kind == NodeKind.NewExpr;
 	const literal = inLiteral || n.kind == NodeKind.ArrayLiteral || n.kind == NodeKind.ObjectLiteral;

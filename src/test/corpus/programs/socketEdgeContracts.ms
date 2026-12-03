@@ -40,5 +40,6 @@ for (let i = 0; i < 50 && failed >= 0; i++) failed = send(createSocket(), "x");
 console.log(`send on an unconnected socket: ${failed}`);
 const refused = createSocket();
 const closed = createSocket();
-bind(closed, "127.0.0.1", port + 1);
-console.log(`connect to a refused port: ${connect(refused, "127.0.0.1", port + 1)}`);
+let unheard = port + 1;
+while (bind(closed, "127.0.0.1", unheard) < 0) unheard = unheard + 1;
+console.log(`connect to a refused port: ${connect(refused, "127.0.0.1", unheard)}`);

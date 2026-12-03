@@ -1,21 +1,21 @@
 import { Type, TypeKind } from "../../ast/node";
 import {
 	storesNothing, typeKey, isMaybeType, literalBase, peelTransparentInstance,
-	getElementType, enumMemberValue,
+	getElementType, enumMemberValue, declaredFieldType,
 } from "../../checker/types";
-import { raiserPackedEligible } from "../../analyzer/classify";
-import { MemKind } from "../../raiser/layout";
+import { raiserPackedEligible, raiserCountedBlockEligible } from "../../analyzer/classify";
+import { MemKind, NOT_MAYBE } from "../../raiser/layout";
 import {
 	RaiserSlotShape, RaiserRegClass, RaiserOpcode, RaiserConvClass,
-	raiserABC, convOperand, MAX_SLOT,
+	raiserABC, convOperand, MAX_SLOT, MAX_PLACE_OFFSET, slotPlace,
 } from "../../raiser/bytecode";
 import {
 	RaiserValueKind, raiserInt, raiserFloat, raiserBool, raiserConstString,
 } from "../../raiser/value";
 import { VmLayouts, vmLayoutOf } from "./layout";
 import {
-	packedSlotShapeOf, regClassOf, zeroScalar, structShapeOperand,
-	slotClassesOf, fieldInst, newArrayInst, layoutOf, slotKindsOf, slotPlaceOf,
+	packedSlotShapeOf, frameSlotShapeOf, regClassOf, zeroScalar, structShapeOperand,
+	slotClassesOf, fieldInst, newArrayInst, layoutOf, slotKindsOf, slotPlaceOf, slotPlacementOf,
 } from "./valueCopy";
 import {
 	RaiserCompState, allocPackedBlock, allocReg, allocWord, allocBool,
@@ -47,6 +47,20 @@ export function bodyOf(t: Type): Type {
 	return body;
 }
 
+export function isCountedString(t: Type): boolean {
+	return bodyOf(t).kind == TypeKind.String;
+}
+
+export function isCountedBlock(t: Type): boolean {
+	return raiserCountedBlockEligible(t);
+}
+
+function refuseCounted(t: Type, use: string): void {
+	if (isCountedBlock(t) || isCountedString(t)) {
+		throw new Error(`internal: ${use} reached a counted frame block of ${typeKey(t)}; only scalar blocks cross it`);
+	}
+}
+
 function integerIn(value: number, low: number, high: number): boolean {
 	return value >= low && value <= high &&
 		value == ((value as int32) as number);
@@ -59,7 +73,7 @@ function validatePlace(
 		!integerIn(place.words, 1, 65535) ||
 		!integerIn(place.offset, 0, place.words * 8) ||
 		place.base + place.words > s.regClasses.length ||
-		!raiserPackedEligible(place.valueType)) {
+		!(raiserPackedEligible(place.valueType) || isCountedBlock(place.valueType) || isCountedString(place.valueType))) {
 		throw new Error("internal: invalid packed frame place");
 	}
 	const size = vmLayoutOf(layouts, place.valueType).size;
@@ -79,7 +93,7 @@ export function packedFramePlace(
 	s: RaiserCompState, layouts: VmLayouts, base: int32, valueType: Type,
 	actualShape: RaiserSlotShape,
 ): RaiserFramePlace {
-	const expected = packedSlotShapeOf(layouts, valueType);
+	const expected = frameSlotShapeOf(layouts, valueType);
 	if (expected == null || !actualShape.block ||
 		actualShape.words != expected.words) {
 		throw new Error("internal: packed frame storage shape mismatch");
@@ -95,7 +109,7 @@ export function packedFramePlace(
 export function allocPackedValue(
 	s: RaiserCompState, layouts: VmLayouts, valueType: Type,
 ): RaiserFramePlace {
-	const shape = packedSlotShapeOf(layouts, valueType);
+	const shape = frameSlotShapeOf(layouts, valueType);
 	if (shape == null) throw new Error("internal: value has no packed block shape");
 	const place = packedFramePlace(s, layouts, allocPackedBlock(s, shape),
 		valueType, shape);
@@ -202,6 +216,9 @@ export function emitPackedLoad(
 	s: RaiserCompState, layouts: VmLayouts, place: RaiserFramePlace,
 ): int32 {
 	validatePlace(s, layouts, place);
+	if (isCountedString(place.valueType)) {
+		return frameLoad(s, place.base, place.offset, MemKind.Ptr, RaiserRegClass.Ref);
+	}
 	const kind = vmLayoutOf(layouts, place.valueType).kind;
 	return frameLoad(s, place.base, place.offset, kind,
 		scalarClass(place.valueType, kind));
@@ -212,6 +229,11 @@ export function emitPackedStore(
 	value: int32,
 ): void {
 	validatePlace(s, layouts, place);
+	if (isCountedString(place.valueType)) {
+		if (classOfReg(s, value) != RaiserRegClass.Ref) throw new Error("internal: a counted string field takes a Ref register");
+		frameStore(s, place.base, place.offset, MemKind.Ptr, value);
+		return;
+	}
 	const kind = vmLayoutOf(layouts, place.valueType).kind;
 	if (classOfReg(s, value) != scalarClass(place.valueType, kind)) {
 		throw new Error("internal: packed scalar register class mismatch");
@@ -226,6 +248,19 @@ function rawKind(width: int32): MemKind {
 		2 => MemKind.U16,
 		_ => MemKind.U8,
 	};
+}
+
+export function emitReleaseCounted(
+	s: RaiserCompState, layouts: VmLayouts, place: RaiserFramePlace,
+): void {
+	validatePlace(s, layouts, place);
+	const body = bodyOf(place.valueType);
+	if (!isCountedBlock(place.valueType)) throw new Error("internal: only a counted block releases its parts");
+	for (let i = 0; i < body.typeNames.length; i += 1) {
+		if (storesNothing(body, body.typeChildren[i]) || !isCountedString(body.typeChildren[i])) continue;
+		const held = emitPackedLoad(s, layouts, packedField(s, layouts, place, body.typeNames[i]));
+		emitInst(s, raiserABC(RaiserOpcode.RcDec, held, 0, 0));
+	}
 }
 
 export function emitPackedCopy(
@@ -387,6 +422,7 @@ function packInto(
 	s: RaiserCompState, layouts: VmLayouts, place: RaiserFramePlace,
 	legacy: int32,
 ): void {
+	refuseCounted(place.valueType, "a legacy-to-block conversion");
 	const body = bodyOf(place.valueType);
 	if (vmLayoutOf(layouts, place.valueType).kind != MemKind.Block) {
 		packScalar(s, layouts, place, legacy);
@@ -465,6 +501,7 @@ function copiesBySlot(s: RaiserCompState, layouts: VmLayouts, t: Type): boolean 
 function packBySlot(
 	s: RaiserCompState, layouts: VmLayouts, place: RaiserFramePlace, cell: int32,
 ): void {
+	refuseCounted(place.valueType, "a cell-to-block conversion");
 	const body = bodyOf(place.valueType);
 	const names = layoutOf(place.valueType);
 	const classes = slotKindsOf(s, place.valueType);
@@ -483,6 +520,7 @@ function packBySlot(
 export function emitTypedCellToPacked(
 	s: RaiserCompState, layouts: VmLayouts, typed: RaiserLegacyValue,
 ): RaiserFramePlace {
+	refuseCounted(typed.valueType, "a cell-to-block conversion");
 	if (classOfReg(s, typed.reg) != RaiserRegClass.Ref || !copiesBySlot(s, layouts, typed.valueType)) return emitLegacyToPacked(s, layouts, typed);
 	validateLegacy(s, typed);
 	const result = allocPackedValue(s, layouts, typed.valueType);
@@ -493,6 +531,7 @@ export function emitTypedCellToPacked(
 export function emitLegacyToPacked(
 	s: RaiserCompState, layouts: VmLayouts, legacy: RaiserLegacyValue,
 ): RaiserFramePlace {
+	refuseCounted(legacy.valueType, "a legacy-to-block conversion");
 	validateLegacy(s, legacy);
 	const result = allocPackedValue(s, layouts, legacy.valueType);
 	const source = allocDyn(s);
@@ -505,6 +544,7 @@ export function emitLegacyToPacked(
 function unpack(
 	s: RaiserCompState, layouts: VmLayouts, place: RaiserFramePlace,
 ): int32 {
+	refuseCounted(place.valueType, "a block-to-cell conversion");
 	const body = bodyOf(place.valueType);
 	if (vmLayoutOf(layouts, place.valueType).kind != MemKind.Block) {
 		return emitPackedLoad(s, layouts, place);
@@ -568,6 +608,105 @@ export function emitPackedToLegacy(
 	s: RaiserCompState, layouts: VmLayouts, place: RaiserFramePlace,
 ): RaiserLegacyValue {
 	validatePlace(s, layouts, place);
+	refuseCounted(place.valueType, "a block-to-cell conversion");
 	return { reg: unpack(s, layouts, place), valueType: place.valueType,
 		shape: { words: 1, block: false } };
+}
+
+export interface RaiserCellMaybe {
+	name: string;
+	slot: number;
+	valueAt: int32;
+	valueKind: MemKind;
+	presentAt: int32;
+}
+
+// A scalar `T | null` field of a class or struct cell sits in the cell as C lays `Maybe<T>`: its value at one offset
+// and its present byte at another. Null when `objectType`'s field `property` is not laid so, or has no packed block.
+export function cellMaybeFieldOf(
+	s: RaiserCompState, objectType: Type | null,
+	property: string, valueType: Type | null,
+): RaiserCellMaybe | null {
+	const layouts = s.layouts;
+	if (objectType == null || valueType == null || regClassOf(s, objectType) != RaiserRegClass.Ref) return null;
+	if (!isMaybeType(peelTransparentInstance(valueType)) || packedSlotShapeOf(layouts, valueType) == null) return null;
+	const declared = declaredFieldType(objectType, property);
+	if (declared == null || typeKey(declared) != typeKey(valueType)) return null;
+	const slot = layoutOf(objectType).indexOf(property);
+	if (slot < 0 || slot > MAX_SLOT) return null;
+	const placement = slotPlacementOf(s, objectType, slotKindsOf(s, objectType));
+	if (placement == null || placement.maybePresent[slot] == NOT_MAYBE) return null;
+	const valueAt = placement.offsets[slot];
+	const presentAt = placement.maybePresent[slot];
+	if (valueAt > MAX_PLACE_OFFSET || presentAt > MAX_PLACE_OFFSET) return null;
+	return { name: property, slot, valueAt, valueKind: placement.mems[slot], presentAt };
+}
+
+function wordKind(kind: MemKind): MemKind {
+	return kind == MemKind.U64 || kind == MemKind.F64 || kind == MemKind.Ptr ? MemKind.I64 : kind;
+}
+
+function cellPartKind(
+	layouts: VmLayouts, cell: RaiserCellMaybe, frame: RaiserFramePlace,
+	kind: MemKind, part: string,
+): MemKind {
+	const frameKind = vmLayoutOf(layouts, frame.valueType).kind;
+	if (wordKind(frameKind) != wordKind(kind)) {
+		throw new Error(`internal: the ${part} of field '${cell.name}' is ${kind} in its cell and ${frameKind} in a frame`);
+	}
+	return frameKind;
+}
+
+function wholeWord(kind: MemKind): boolean {
+	return kind == MemKind.I64 || kind == MemKind.U64 || kind == MemKind.F64;
+}
+
+function floating(kind: MemKind): boolean {
+	return kind == MemKind.F32 || kind == MemKind.F64;
+}
+
+// Reads the two parts of a Maybe field into a fresh Maybe block: a part that fills its frame word is loaded
+// into that word, any other through a register and a frame store.
+export function emitCellMaybeLoad(
+	s: RaiserCompState, layouts: VmLayouts, objReg: int32,
+	cell: RaiserCellMaybe, valueType: Type,
+): RaiserFramePlace {
+	const result = allocPackedValue(s, layouts, valueType);
+	const name = addConst(s, raiserConstString(cell.name));
+	for (const part of ["value", "present"]) {
+		const at = part == "value" ? cell.valueAt : cell.presentAt;
+		const cellKind = part == "value" ? cell.valueKind : MemKind.U8;
+		const frame = packedField(s, layouts, result, part);
+		const kind = cellPartKind(layouts, cell, frame, cellKind, part);
+		const place = slotPlace(at, cellKind);
+		if (frame.offset % 8 == 0 && (wholeWord(kind) || kind == MemKind.U8)) {
+			emitInst(s, slotInst(RaiserOpcode.LoadSlot, frame.base + frame.offset / 8, objReg, name, cell.slot, place));
+			continue;
+		}
+		const value = allocReg(s, floating(kind) ? RaiserRegClass.Float : RaiserRegClass.Word);
+		emitInst(s, slotInst(RaiserOpcode.LoadSlot, value, objReg, name, cell.slot, place));
+		frameStore(s, frame.base, frame.offset, kind, value);
+	}
+	return result;
+}
+
+// Writes the two parts of the Maybe block `source` into a Maybe field, value first.
+export function emitCellMaybeStore(
+	s: RaiserCompState, layouts: VmLayouts, objReg: int32,
+	cell: RaiserCellMaybe, source: RaiserFramePlace,
+): void {
+	const name = addConst(s, raiserConstString(cell.name));
+	for (const part of ["value", "present"]) {
+		const at = part == "value" ? cell.valueAt : cell.presentAt;
+		const cellKind = part == "value" ? cell.valueKind : MemKind.U8;
+		const frame = packedField(s, layouts, source, part);
+		const kind = cellPartKind(layouts, cell, frame, cellKind, part);
+		const place = slotPlace(at, cellKind);
+		if (frame.offset % 8 == 0 && kind != MemKind.F32) {
+			emitInst(s, slotInst(RaiserOpcode.StoreSlot, objReg, name, frame.base + frame.offset / 8, cell.slot, place));
+			continue;
+		}
+		const value = frameLoad(s, frame.base, frame.offset, kind, floating(kind) ? RaiserRegClass.Float : RaiserRegClass.Word);
+		emitInst(s, slotInst(RaiserOpcode.StoreSlot, objReg, name, value, cell.slot, place));
+	}
 }

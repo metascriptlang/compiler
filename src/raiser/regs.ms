@@ -63,6 +63,7 @@ function frameScalarWidth(kind: number): int32 {
 
 function frameScalarMask(kind: number): int32 {
 	if (kind == (MemKind.U8 as number)) return CLASS_WORD | CLASS_BOOL;
+	if (kind == (MemKind.Ptr as number)) return CLASS_WORD | CLASS_REF;
 	return kind == (MemKind.F32 as number) || kind == (MemKind.F64 as number)
 		? CLASS_FLOAT : CLASS_WORD;
 }
@@ -446,6 +447,16 @@ test "frame byte fields accept Bool scalar registers" {
 	const store = refusal([frameField(RaiserOpcode.StoreFrame, 0, 7, 1, MemKind.U8)], classes);
 	assert load == "", load;
 	assert store == "", store;
+}
+
+test "a Ref register loads and stores the handle word of a frame block, and no other kind takes one" {
+	const classes = [RaiserRegClass.Word, RaiserRegClass.Ref];
+	assert refusal([frameField(RaiserOpcode.LoadFrame, 1, 0, 0, MemKind.Ptr)], classes) == "";
+	assert refusal([frameField(RaiserOpcode.StoreFrame, 0, 0, 1, MemKind.Ptr)], classes) == "";
+	for (const kind of [MemKind.I8, MemKind.I16, MemKind.I32, MemKind.I64, MemKind.U8, MemKind.U16, MemKind.U32, MemKind.U64, MemKind.F32, MemKind.F64]) {
+		assert refusal([frameField(RaiserOpcode.LoadFrame, 1, 0, 0, kind)], classes).includes("incompatible scalar class"), `load ${kind as number}`;
+		assert refusal([frameField(RaiserOpcode.StoreFrame, 0, 0, 1, kind)], classes).includes("incompatible scalar class"), `store ${kind as number}`;
+	}
 }
 
 test "frame byte fields retain Bool constraints during class inference" {

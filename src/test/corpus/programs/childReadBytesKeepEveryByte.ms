@@ -4,7 +4,6 @@
 //
 // @stdout: bytes length=6 e2,82,ac,ff,0,7a
 // @skip-js: ChildProcess exists on the C and Raiser tiers only
-// @skip-raiser: readBytes returns Buffer, which the Raiser tier has no type for
 // @exit: 0
 
 import { spawn, ChildStream, platform } from "std/process";

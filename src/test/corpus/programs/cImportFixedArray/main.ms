@@ -1,4 +1,4 @@
-// @xfail(raiser): raiser error: 'corpusRowMake' cannot run on the Raiser: no host bridge for 'corpusRowMake'
+// @xfail(raiser): the Raiser refuses a C function of its header: the generated native bridge carries numbers, booleans and C string arguments, not this parameter or result type (card .inbox/compiler/2026-10-27-raiser-has-no-host-bridge-for-a-user-c-header-import)
 // Parity program — a fixed C array, a struct field or a global, imports as a sized array of its
 // element and is read and written as the C array it is.
 // Axes: a scalar element, a struct element, a byte element, a global; read, write, a write C

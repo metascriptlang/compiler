@@ -6,7 +6,7 @@
 // @stdout: execFileCaptureBytes length=4 e2,82,c3,28
 // @stdout: text of the same output length=3 e2,82,c3,28 -> fffd,fffd,28
 // @stdout: failure kind=NonZeroExit code=3 output=78,fffd
-// @skip-raiser: the byte readers return Buffer, which the Raiser tier has no type for
+// @xfail(raiser): the Raiser tier of std/process does not declare execBytes, so the checker refuses the import
 // @exit: 0
 
 import { execBytes, execFileCapture, execFileCaptureBytes, platform, ProcessErrorKind } from "std/process";

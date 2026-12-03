@@ -18,6 +18,7 @@ import { ed25519Verify } from "../pure/ed25519";
 import { hashOf } from "../pure/hash";
 import { kindSha1, kindSha224, kindSha256, kindSha384, kindSha512 } from "../pure/state";
 import { encodeHex } from "../../core/encoding";
+import { parseIp } from "../../net/ip";
 
 export enum X509Error {
 	FieldHasInvalidLength,
@@ -640,120 +641,10 @@ export function hostNameMatches(hostName: string, dnsName: string): boolean {
 	return false;
 }
 
-function digitOf(code: int32): int32 {
-	return code >= 0x30 && code <= 0x39 ? code - 0x30 : -1;
-}
-
-function hexDigitOf(code: int32): int32 {
-	if (code >= 0x30 && code <= 0x39) return code - 0x30;
-	if (code >= 0x61 && code <= 0x66) return code - 0x61 + 10;
-	if (code >= 0x41 && code <= 0x46) return code - 0x41 + 10;
-	return -1;
-}
-
-/** Dotted-quad IPv4 text as four bytes; leading zeros and out-of-range octets are refused. */
-export function parseIp4(text: string): uint8[] | null {
-	const out: uint8[] = [0, 0, 0, 0];
-	let index = 0;
-	let value = 0;
-	let digits = 0;
-	let zeroPrefix = false;
-	for (let i = 0; i < text.length; i++) {
-		const code = text.charCodeAt(i) as int32;
-		if (code == 0x2e) {
-			if (digits == 0 || index == 3) return null;
-			out[index] = value as uint8;
-			index += 1;
-			value = 0;
-			digits = 0;
-			zeroPrefix = false;
-			continue;
-		}
-		const digit = digitOf(code);
-		if (digit < 0) return null;
-		if (digit == 0 && digits == 0) zeroPrefix = true;
-		else if (zeroPrefix) return null;
-		value = value * 10 + digit;
-		if (value > 255) return null;
-		digits += 1;
-	}
-	if (index != 3 || digits == 0) return null;
-	out[3] = value as uint8;
-	return out;
-}
-
-/** RFC 4291 section 2.2 IPv6 text, `::` compression and a trailing dotted quad included, as sixteen bytes. */
-export function parseIp6(text: string): uint8[] | null {
-	const length = text.length as int32;
-	if (length < 2) return null;
-	const groups: int32[] = [];
-	let compressAt = -1;
-	let at = 0;
-	if (text.startsWith("::")) {
-		compressAt = 0;
-		at = 2;
-	} else if (text.startsWith(":")) {
-		return null;
-	}
-	while (at < length) {
-		let end = text.indexOf(":", at) as int32;
-		if (end < 0) end = length;
-		const piece = text.slice(at, end);
-		if (piece.indexOf(".") >= 0) {
-			if (end != length) return null;
-			const quad = parseIp4(piece);
-			if (quad == null) return null;
-			const bytes = quad as uint8[];
-			groups.push(((bytes[0] as int32) << 8) | (bytes[1] as int32));
-			groups.push(((bytes[2] as int32) << 8) | (bytes[3] as int32));
-			break;
-		}
-		if (piece.length == 0 || piece.length > 4) return null;
-		let value = 0;
-		for (let i = 0; i < piece.length; i++) {
-			const digit = hexDigitOf(piece.charCodeAt(i) as int32);
-			if (digit < 0) return null;
-			value = value * 16 + digit;
-		}
-		groups.push(value);
-		if (end == length) break;
-		if (end + 1 < length && text.charCodeAt(end + 1) == 0x3a) {
-			if (compressAt >= 0) return null;
-			compressAt = groups.length as int32;
-			at = end + 2;
-		} else {
-			at = end + 1;
-			if (at == length) return null;
-		}
-	}
-	if (groups.length > 8) return null;
-	if (compressAt < 0 && groups.length != 8) return null;
-	if (compressAt >= 0 && groups.length > 7) return null;
-	const full: int32[] = [];
-	for (let i = 0; i < 8; i++) full.push(0);
-	const tail = groups.length as int32 - (compressAt < 0 ? groups.length as int32 : compressAt);
-	const head = groups.length as int32 - tail;
-	for (let i = 0; i < head; i++) full[i] = groups[i];
-	for (let i = 0; i < tail; i++) full[8 - tail + i] = groups[head + i];
-	const out: uint8[] = [];
-	for (const group of full) {
-		out.push((group >> 8) as uint8);
-		out.push((group & 0xff) as uint8);
-	}
-	return out;
-}
-
 /** RFC 5280 section 4.2.1.6: the host text parses to exactly the SAN's 4 or 16 octets. */
 export function ipAddressMatches(hostName: string, address: Readonly<uint8[]>): boolean {
-	if (address.length == 4) {
-		const parsed = parseIp4(hostName);
-		return parsed != null && sameBytes(parsed as uint8[], address);
-	}
-	if (address.length == 16) {
-		const parsed = parseIp6(hostName);
-		return parsed != null && sameBytes(parsed as uint8[], address);
-	}
-	return false;
+	const parsed = parseIp(hostName);
+	return parsed.ok && sameBytes(parsed.value.bytes(), address);
 }
 
 /** With subjectAltName entries, any dNSName or iPAddress entry may match; without them, only the common name. */

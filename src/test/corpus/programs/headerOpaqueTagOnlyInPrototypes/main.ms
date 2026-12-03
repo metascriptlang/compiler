@@ -1,4 +1,4 @@
-// @xfail(raiser): raiser error: 'nodeVal' cannot run on the Raiser: no host bridge for 'nodeVal'
+// @xfail(raiser): the Raiser refuses a C function of its header: the generated native bridge carries numbers, booleans and C string arguments, not this parameter or result type (card .inbox/compiler/2026-10-27-raiser-has-no-host-bridge-for-a-user-c-header-import)
 // Parity program — a struct or union tag that its header only mentions inside prototypes is one
 // type in the importer's C too, so a function of the importer that names the tag takes the handle
 // the header returns.

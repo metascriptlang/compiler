@@ -1,0 +1,10 @@
+A define a `@comptime` reads through `define()` changes between two builds of one kept session while no file changes: the session reads the define again at every build, checks the module that read it again, and stays green when the value comes back the same.
+#!FILE b.ms
+import { define } from "std/meta";
+export const folded: string = @comptime { return define("icWatchFlag"); };
+#!FILE main.ms
+import { folded } from "./b";
+console.log(`got ${folded}`);
+#!STEP define: icWatchFlag=1; expect: got 1
+#!STEP define: icWatchFlag=2; expect: got 2
+#!STEP define: icWatchFlag=2; noop

@@ -4,7 +4,7 @@
 //
 // @stdout: scopes 1000 signed 1000 agreed 1000
 // @exit: 0
-// @skip-raiser: the raiser std/crypto carries only the string-encoded hash family; none of these Buffer APIs
+// @xfail(raiser): std/crypto/x25519 has no Raiser tier, so the checker refuses the import
 
 import { Buffer } from "std/core/buffer";
 import { Ed25519PrivateKey, sign, verify } from "std/crypto/ed25519";

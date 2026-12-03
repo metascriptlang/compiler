@@ -4,7 +4,7 @@
 // in a conditional arm.
 //
 // @skip-js: the extern is a C function taking the routine; the JS backend has no C linkage
-// @skip-raiser: the Raiser calls no C function outside the host table std registers
+// @xfail(raiser): the Raiser refuses a C function of its header: the generated native bridge carries numbers, booleans and C string arguments, not this parameter or result type (card .inbox/compiler/2026-10-27-raiser-has-no-host-bridge-for-a-user-c-header-import)
 // @stdout: arg: caught|new: caught|nullish: caught|arm: caught|none: ran,done|wrong: none
 // @exit: 0
 

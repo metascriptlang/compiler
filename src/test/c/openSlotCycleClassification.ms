@@ -454,3 +454,42 @@ console.log(bag.c != null);
 `);
 	assert cyclicFlag(c, "Bag") == "cyclic";
 }
+
+function viewRelease(c: string, view: string): string {
+	if (c.contains(`msDecrefCyclic(${view}__`)) return "cyclic";
+	if (c.contains(`msDecref(${view}__`)) return "plain";
+	return "no release of " + view + " in " + c.substring(0, 200);
+}
+
+const NARROW = "interface Narrow { x: int32; }\n";
+
+test "E2E C: a generic instance's object behind a plain interface registers the cycle it closes through itself" {
+	assert viewRelease(compiled(NARROW + `interface Link<P> { x: int32; next: Link<P> | null; tag: P; }
+const l: Link<string> = { x: 1, next: null, tag: "a" };
+l.next = l;
+const viewSelf: Narrow = l;
+console.log(viewSelf.x);
+`), "viewSelf") == "cyclic";
+	assert viewRelease(compiled(NARROW + `interface Tree<P> { x: int32; kids: Tree<P>[]; tag: P; }
+const t: Tree<string> = { x: 2, kids: [], tag: "a" };
+t.kids.push(t);
+const viewTree: Narrow = t;
+console.log(viewTree.x);
+`), "viewTree") == "cyclic";
+	assert viewRelease(compiled(NARROW + `interface Wrap<P> { x: int32; inner: Holder<P>; }
+class Holder<P> { back: Wrap<P> | null = null; tag: P; constructor(tag: P) { this.tag = tag; } }
+const w: Wrap<string> = { x: 3, inner: new Holder<string>("h") };
+w.inner.back = w;
+const viewWrap: Narrow = w;
+console.log(viewWrap.x);
+`), "viewWrap") == "cyclic";
+}
+
+test "E2E C: a generic instance's object that cannot reach a cell leaves the plain interface it fits unregistered" {
+	assert viewRelease(compiled(`interface Point { x: int32; y: int32; }
+interface Pair<P> { x: int32; y: int32; tag: P; }
+const p: Pair<string> = { x: 4, y: 2, tag: "t" };
+const viewPoint: Point = p;
+console.log(viewPoint.x);
+`), "viewPoint") == "plain";
+}

@@ -358,8 +358,8 @@ function refusedAt(source: string, refusal: string, line: int32): string {
 test "raiser run tiers: an import of a module with no Raiser tier is refused at the import, naming what it imports and where it runs" {
 	assert refusedAt('import { blake2bSync } from "std/crypto/blake2b";\nconsole.log(blake2bSync("abc").ok);\n',
 		"'blake2bSync' from 'std/crypto/blake2b' cannot run on the Raiser: the module has no Raiser tier; it runs on C and JS", 1) == "";
-	assert refusedAt('console.log("first");\nimport { createSocket, listen } from "std/net";\nconsole.log(createSocket() >= 0);\n',
-		"'createSocket', 'listen' from 'std/net' cannot run on the Raiser: the module has no Raiser tier; it runs on C", 2) == "";
+	assert refusedAt('console.log("first");\nimport { gzip, gunzip } from "std/compress";\nconsole.log(gzip("abc").ok);\n',
+		"'gzip', 'gunzip' from 'std/compress' cannot run on the Raiser: the module has no Raiser tier; it runs on C", 2) == "";
 	assert refusedAt('import { nothing } from "./noSuchModule";\nconsole.log(nothing);\n', "Cannot resolve module './noSuchModule'", 0) == "";
 }
 
@@ -368,7 +368,15 @@ test "raiser run tiers: a name a module's Raiser tier lacks is refused at the im
 		"'cpus' from 'std/os' cannot run on the Raiser: its Raiser tier does not declare it; it runs on C", 1) == "";
 	assert refusedAt('import { sha256Sync, randomUUIDSync } from "std/crypto";\nconsole.log(randomUUIDSync().ok);\n',
 		"'randomUUIDSync' from 'std/crypto' cannot run on the Raiser: its Raiser tier does not declare it; it runs on C and JS", 1) == "";
+	assert refusedAt('console.log("first");\nimport { parseIp, createSocket } from "std/net";\nconsole.log(createSocket() >= 0);\n',
+		"'createSocket' from 'std/net' cannot run on the Raiser: its Raiser tier does not declare it; it runs on C", 2) == "";
 	assert refusedAt('import { noSuchRoutine } from "std/os";\nconsole.log(noSuchRoutine);\n', "Module 'std/os' has no export 'noSuchRoutine'", 1) == "";
+}
+
+test "raiser run tiers: the Raiser tier of std/net parses and prints an IP address" {
+	const r = raiserRun('import { parseIp } from "std/net";\nconst a = parseIp("::ffff:10.0.0.1");\nconsole.log(a.ok ? `${a.value.family()} ${a.value.toString()}` : a.error);\n');
+	assert r.ok, r.ok ? "" : r.error.map((d: Diagnostic): string => `${d.line}:${d.column} ${d.message}`).join("\n");
+	if (r.ok) assert r.value.output == "6 ::ffff:10.0.0.1\n", r.value.output;
 }
 
 test "raiser run tiers: a reached call the Raiser cannot run is a compile error at the call, before the program prints" {

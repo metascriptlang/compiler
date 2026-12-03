@@ -4,7 +4,7 @@
 // run; borrowedArgsToCopy picks the arguments the caller must keep alive, and mayWrite tells
 // cursor inference which statements end a borrow.
 
-import { Node, NodeKind, NodeFlag, ObjectLiteralData, ArrayLiteralData, Symbol, SymbolKind, SourceLocation, Type, TypeFlag, TypeKind, makeLoc, BinaryExprData, BlockStmtData, CallExprData, ClassDeclData, ConditionalExprData, ConstructorDeclData, IfStmtData, DecoratedDeclData, HiddenDerefData, MemberExprData, MoveExprData, NewExprData, OutExprData, PropertyDeclData, ArrayAccessData, IdentifierData, ProgramData, ExportDeclData, FunctionDeclData, ReturnStmtData, UpdateExprData, VariableDeclData } from "../ast/node";
+import { Node, NodeKind, NodeFlag, ObjectLiteralData, ArrayLiteralData, Symbol, SymbolKind, SourceLocation, Type, TypeFlag, TypeKind, makeLoc, BinaryExprData, BlockStmtData, CallExprData, ClassDeclData, ConditionalExprData, ConstructorDeclData, IfStmtData, DecoratedDeclData, HiddenDerefData, MemberExprData, MoveExprData, NewExprData, OutExprData, PropertyDeclData, ArrayAccessData, IdentifierData, ProgramData, StringLiteralData, ExportDeclData, FunctionDeclData, ReturnStmtData, UpdateExprData, VariableDeclData } from "../ast/node";
 import { forEachChild } from "../ast/visitor";
 import { RoutineFlag, SymbolFlag, findOverloadImpl, hasFlag, makeSymbol, parentClassSymOf, routineFlagSet, setFlag } from "../checker/symbol";
 import { CheckerContext, DispatchRegistry, createDispatchRegistry, LIFECYCLE_HOOK_NAMES, dispatchEntryFor, routineSuspends, dispatchOverridesFor, extReceiverSym, findAllExtensionsByName, lifecycleHookOp, nominalTypeSym } from "../checker/context";
@@ -107,7 +107,8 @@ export interface WriteSummaries {
 	nextIndex: int32;
 	contracts: HashMap<Symbol, CallbackContract>;
 	cloneContracts: HashMap<Symbol, CallbackContract>;
-	unitContracts: CallbackContract[];
+	unitContracts: HashMap<string, CallbackContract[]>;
+	pendingClones: HashMap<string, PendingClones>;
 	reusedClones: HashMap<Symbol, Symbol>;
 	lending: Lending;
 	envStores: HashMap<string, HashMap<Type, HashMap<string, Node[]>>>;
@@ -125,7 +126,7 @@ export function createWriteSummaries(routineDecls: RoutineDecls, reloadableUnits
 		hookSummaries: new HashMap<Type, WriteSummary>(), hookless: new HashSet<Type>(), ownerHookCache: new HashMap<Symbol, Symbol[]>(),
 		viewReturns: new HashMap<Symbol, string[]>(), viewReturnsUnknown: new HashSet<Symbol>(), viewReturnsOpen: [], viewReturnsReach: 0,
 		slotHolders: [], slotHolderIds: new HashMap<Type, int32>(), freesNothingGlobals: new HashSet<string>(), globalSlotTypes: new HashMap<string, Type>(), ownMemo: new HashMap<Type, HashMap<Type, int32>>(), deathSeenMemo: new HashMap<Type, int32>(), heldMemo: new HashMap<Type, Type[]>(), unitClosures: new HashMap<string, HashSet<string>>(), stack: [], nextIndex: 0,
-		contracts: new HashMap<Symbol, CallbackContract>(), cloneContracts: new HashMap<Symbol, CallbackContract>(), unitContracts: [],
+		contracts: new HashMap<Symbol, CallbackContract>(), cloneContracts: new HashMap<Symbol, CallbackContract>(), unitContracts: new HashMap<string, CallbackContract[]>(), pendingClones: new HashMap<string, PendingClones>(),
 		reusedClones: new HashMap<Symbol, Symbol>(), lending: { callbacks: [], contract: null, held: null }, valueCells: false,
 		envStores: new HashMap<string, HashMap<Type, HashMap<string, Node[]>>>(), literalFrames: new HashMap<Node, LocalDefs>(), unloweredWritesAnything: false, programEdgeReads: null, programWrittenFields: null,
 	};
@@ -584,6 +585,27 @@ function paramIndex(params: Symbol[] | null, sym: Symbol): int32 {
 	return -1;
 }
 
+function writeChildren(w: WriteEffects, s: WriteSummary, t: Node, params: Symbol[] | null, inCtor: boolean, fresh: HashSet<Symbol> | null): boolean {
+	let changed = false;
+	forEachChild(t, (child: Node): void => { if (writeTarget(w, s, child, params, inCtor, fresh)) changed = true; });
+	return changed;
+}
+
+// jsVarParamLower passes a `ref` to `object.field` as `[object, "field"]` with `object` untyped; a write
+// through it writes that field, as on C, not the variable naming the object.
+function jsFieldPairName(n: Node): string | null {
+	const elements = (n.data as ArrayLiteralData).elements;
+	if (elements.length != 2 || elements[0] == null || elements[1] == null || elements[0]!.nodeType != null) return null;
+	const key = skipConvDfa(elements[1]!);
+	return key.kind == NodeKind.StringLiteral ? (key.data as StringLiteralData).value : null;
+}
+
+function jsPairObjectType(object: Node): Type | null {
+	const t = baseLocal(object);
+	const sym = t.kind == NodeKind.Identifier ? t.resolvedSym : null;
+	return sym != null && !hasFlag(sym!, SymbolFlag.JsCell) ? sym!.symbolType : null;
+}
+
 function writeTarget(w: WriteEffects, s: WriteSummary, target: Node | null, params: Symbol[] | null, inCtor: boolean, fresh: HashSet<Symbol> | null): boolean {
 	if (target == null) return false;
 	const t = skipConvDfa(target);
@@ -622,6 +644,13 @@ function writeTarget(w: WriteEffects, s: WriteSummary, target: Node | null, para
 			return !freshBase(array, fresh) && (!freesNothing(w, t.nodeType) || isValueArray(array.nodeType)) && addSlot(s, elementSlotAt(w, array, array.nodeType));
 		},
 		NodeKind.HiddenDeref | NodeKind.HiddenAddr => { return writeTarget(w, s, (t.data as HiddenDerefData).expr, params, inCtor, fresh); },
+		NodeKind.ArrayLiteral => {
+			const field = jsFieldPairName(t);
+			if (field == null) return writeChildren(w, s, t, params, inCtor, fresh);
+			const object = (t.data as ArrayLiteralData).elements[0]!;
+			if ((inCtor && isThis(object)) || freshBase(object, fresh)) return false;
+			return addSlot(s, heldSlot(w, fieldSlot(field), jsPairObjectType(object)));
+		},
 		_ => {
 			let changed = isGeneratedProc(t.resolvedSym) && loweredElementWrite(w, s, t, params);
 			forEachChild(t, (child: Node): void => { if (writeTarget(w, s, child, params, inCtor, fresh)) changed = true; });
@@ -1594,6 +1623,7 @@ function settled(w: WriteEffects, s: WriteSummary): WriteSummary {
 }
 
 export function settleUnitFacts(w: WriteEffects): void {
+	if (w.tables.pendingClones.has(w.unit)) throw new Error(`internal: the callback readers of ${w.unit} were prepared and never settled before its facts`);
 	const decls = w.tables.routineDecls;
 	for (const sym of decls.unitRoutines.get(w.unit) ?? []) {
 		const decl = decls.decls.get(sym);
@@ -2260,6 +2290,11 @@ function slotValueType(w: WriteEffects, slot: string): Type | null {
 	return null;
 }
 
+function isArrayLengthSlot(w: WriteEffects, slot: string): boolean {
+	const holder = slotHolder(w, slot);
+	return holder != null && holder.kind == TypeKind.Array && bareSlot(slot) == fieldSlot("length");
+}
+
 // A parameter that reads the caller's struct object in place sees a write to a field of it or of a value it
 // holds, and an assignment to a location holding it, because a value assignment overwrites that object in place.
 export function routineMayWriteValue(w: WriteEffects, routine: Node, t: Type | null): boolean {
@@ -2275,7 +2310,7 @@ export function routineMayWriteValue(w: WriteEffects, routine: Node, t: Type | n
 	for (const slot of s.slots.concat(throughRefs.slots)) {
 		if (isAppendSlot(slot)) continue;
 		const value = slotValueType(w, slot);
-		if (value == null || holdsValueOf(w, value, t, 0)) return true;
+		if (value == null ? !isArrayLengthSlot(w, slot) : holdsValueOf(w, value, t, 0)) return true;
 		if (!elementPlaceMayBeIn(slot, parts)) continue;
 		const holder = slot.startsWith("G:") ? null : slotHolder(w, slot);
 		if (holder != null && parts.some((part: Type): boolean => mayBePartOf(w, holder, part, 0))) return true;
@@ -2629,6 +2664,13 @@ function reachesCalleeByValue(w: WriteEffects, call: Node, arg: Node, i: int32):
 	return i > 0 || !returnsBorrow(fnType);
 }
 
+export class PendingClones {
+	program: Node;
+	at: int32[];
+	fns: Symbol[];
+	clones: Node[];
+}
+
 class CallbackContract {
 	fn: Symbol;
 	params: int32[];
@@ -2746,7 +2788,9 @@ export function openContract(w: WriteEffects, fn: Symbol, params: int32[], clone
 	const contract: CallbackContract = { fn, params, reads, clone };
 	w.tables.contracts.set(fn, contract);
 	w.tables.cloneContracts.set(clone, contract);
-	w.tables.unitContracts.push(contract);
+	const ofUnit = w.tables.unitContracts.get(w.unit);
+	if (ofUnit == null) w.tables.unitContracts.set(w.unit, [contract]);
+	else ofUnit.push(contract);
 }
 
 export function settleContract(w: WriteEffects, fn: Symbol): Symbol | null {
@@ -2800,10 +2844,10 @@ function onTables(tables: WriteSummaries): WriteEffects {
 	return { tables, checker: null, unit: "", rcOf: (t: Type | null): RcInfo => noRcInfo(), aliasMemo: new HashMap<Type, HashMap<Type, int32>>() };
 }
 
-export function contractClaims(tables: WriteSummaries): ContractClaim[] {
+export function contractClaims(tables: WriteSummaries, unit: string): ContractClaim[] {
 	const w = onTables(tables);
 	const out: ContractClaim[] = [];
-	for (const c of tables.unitContracts) {
+	for (const c of tables.unitContracts.get(unit) ?? []) {
 		const slots: string[] = [];
 		const holders: (Type | null)[] = [];
 		for (const slot of c.reads.slots) {
