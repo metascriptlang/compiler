@@ -625,7 +625,7 @@ function compileModuleChunk(table: ChunkDecls, mi: int32, hostKeepsGlobals: bool
 		let deinitSource: RaiserFunctionSource | null = null;
 		const firstLoad = pushGlobal(st, raiserNil(), "", "__loaded", "");
 		const sources = compileSources(st, initAt, "__init", false, (): void => {
-			compileModuleBody(input.program, st.funcMap, globals, "", hostKeepsGlobals, firstLoad);
+			compileModuleBody(input.program, st.funcMap, globals, "", hostKeepsGlobals, firstLoad, table.copyStmts);
 		});
 		if (sources.length == 2) {
 			deinitSource = sources[0];

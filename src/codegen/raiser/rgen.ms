@@ -174,8 +174,12 @@ function markLegacyRoot(s: RaiserCompState, node: Node): void {
 }
 
 export function collectLegacyRoots(s: RaiserCompState, node: Node, legacyParams: Symbol[] = []): void {
+	collectLegacyRootsOf(s, [node], legacyParams);
+}
+
+function collectLegacyRootsOf(s: RaiserCompState, nodes: Node[], legacyParams: Symbol[] = []): void {
 	const aliases: Symbol[] = [];
-	collectRootsIn(s, node, aliases);
+	for (const node of nodes) collectRootsIn(s, node, aliases);
 	for (const param of legacyParams) if (s.legacyRoots.has(param) || aliases.includes(param)) s.legacyRoots.add(param);
 	let grew = true;
 	while (grew) {
@@ -754,12 +758,13 @@ function compileReloadableBody(s: RaiserCompState, stmts: Node[], firstLoad: int
 // A module's top-level code as its `__init<suffix>`, and the destruction of its globals as its `__deinit<suffix>`.
 // `firstLoad` >= 0 is a chunk's global marking that its init has run once, so a reload runs the init again without
 // repeating first-load work.
-export function compileModuleBody(program: Node, funcMap: RaiserFuncMap, globals: RaiserGlobalMap, suffix: string, hostKeepsGlobals: boolean, firstLoad: int32 = -1): RaiserModuleBody {
-	const pd = program.data as ProgramData;
+export function compileModuleBody(program: Node, funcMap: RaiserFuncMap, globals: RaiserGlobalMap, suffix: string, hostKeepsGlobals: boolean, firstLoad: int32 = -1, carried: HashSet<Node> | null = null): RaiserModuleBody {
+	const stmts: Node[] = [];
+	for (const stmt of (program.data as ProgramData).programStmts) if (carried == null || !carried.has(stmt)) stmts.push(stmt);
 	const s = createCompState();
 	s.funcMap = funcMap;
 	s.globals = globals;
-	collectLegacyRoots(s, program);
+	collectLegacyRootsOf(s, stmts);
 	s.defaultResult = allocDyn(s);
 	emitLoadConst(s, s.defaultResult, raiserNil());
 	const deinit = createCompState();
@@ -767,15 +772,14 @@ export function compileModuleBody(program: Node, funcMap: RaiserFuncMap, globals
 	deinit.globals = globals;
 
 	const body: Node[] = [];
-	for (let i = 0; i < pd.programStmts.length; i += 1) {
-		const atExit = pd.programStmts[i].flags.has(NodeFlag.GlobalDestroys);
-		if (atExit) {
-			compileStmt(deinit, pd.programStmts[i]);
+	for (const stmt of stmts) {
+		if (stmt.flags.has(NodeFlag.GlobalDestroys)) {
+			compileStmt(deinit, stmt);
 			resetTemps(deinit);
 		} else if (firstLoad >= 0) {
-			body.push(pd.programStmts[i]);
+			body.push(stmt);
 		} else {
-			compileStmt(s, pd.programStmts[i]);
+			compileStmt(s, stmt);
 			resetTemps(s, s.defaultResult + 1);
 		}
 	}
