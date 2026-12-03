@@ -18,11 +18,14 @@
  * and a core that keeps its clock under zmm), or over 256-bit ones (AVX2). */
 #define MS_CPU_VAES_AVX512 8
 #define MS_CPU_VAES_AVX2 16
+/* AVX-512F on zmm the OS saves, on a core that keeps its clock under zmm. */
+#define MS_CPU_AVX512 32
 
 #if defined(__x86_64__)
 #define MS_CPU_AES_TARGET __attribute__((target("aes,pclmul,ssse3,sse4.1")))
 #define MS_CPU_VAES_AVX2_TARGET __attribute__((target("aes,pclmul,ssse3,sse4.1,avx,avx2,vaes,vpclmulqdq")))
 #define MS_CPU_VAES_AVX512_TARGET __attribute__((target("aes,pclmul,ssse3,sse4.1,avx,avx2,vaes,vpclmulqdq,avx512f,avx512bw,avx512vl,bmi2")))
+#define MS_CPU_AVX512_TARGET __attribute__((target("avx,avx2,avx512f")))
 #elif defined(__aarch64__)
 #define MS_CPU_AES_TARGET __attribute__((target("+aes")))
 #else
@@ -31,6 +34,7 @@
 #ifndef MS_CPU_VAES_AVX2_TARGET
 #define MS_CPU_VAES_AVX2_TARGET
 #define MS_CPU_VAES_AVX512_TARGET
+#define MS_CPU_AVX512_TARGET
 #endif
 
 #if defined(__x86_64__) && (defined(__clang__) || defined(__GNUC__))
@@ -69,9 +73,11 @@ static inline int msCpuDetect(void) {
 	if (ssse3 && sse41 && ((ebx >> 29) & 1)) found |= MS_CPU_SHA256;
 	const int avx2 = (ebx >> 5) & 1, bmi2 = (ebx >> 8) & 1, avx512f = (ebx >> 16) & 1, avx512bw = (ebx >> 30) & 1,
 		avx512vl = (ebx >> 31) & 1, vaes = (ecx >> 9) & 1, vpclmulqdq = (ecx >> 10) & 1;
+	const int zmm = avx && avx2 && avx512f && msCpuOsSavesZmm(xcr0) && !msCpuAvoidsZmm(family, model);
+	if (zmm) found |= MS_CPU_AVX512;
 	if (!(found & MS_CPU_AES) || !avx || !avx2 || !vaes || !vpclmulqdq || (xcr0 & 6) != 6) return found;
 	found |= MS_CPU_VAES_AVX2;
-	if (msCpuOsSavesZmm(xcr0) && avx512f && avx512bw && avx512vl && bmi2 && !msCpuAvoidsZmm(family, model)) found |= MS_CPU_VAES_AVX512;
+	if (zmm && avx512bw && avx512vl && bmi2) found |= MS_CPU_VAES_AVX512;
 	return found;
 }
 #elif defined(__aarch64__) && defined(__linux__)
