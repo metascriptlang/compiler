@@ -2504,6 +2504,13 @@ test "an object key names a trimmed root by its token, so two checkouts of one t
 	assert keyedArgs(["-ffile-prefix-map=/work/a=pkg"]).join(" ") != keyedArgs(["-ffile-prefix-map=/work/a=."]).join(" ");
 }
 
+test "a trimmed root with a space in its path keys by its token too" {
+	const a = keyedArgs(["-O2", "-I/work/store first/runtime", "-ffile-prefix-map=/work/store first=.", "-DNAME=a b"]);
+	const b = keyedArgs(["-O2", "-I/work/store second/runtime", "-ffile-prefix-map=/work/store second=.", "-DNAME=a b"]);
+	assert a.join(" ") == "-O2 -ffile-prefix-map=. \"-DNAME=a b\"", a.join(" ");
+	assert a.join(" ") == b.join(" ");
+}
+
 test "trim mode maps the roots for a compiler named by a command line, the prepared bundle's form" {
 	const prepared = "/home/u/.metascript/msc-toolchain/bin/clang --no-default-config --config=/home/u/.metascript/msc-toolchain/runtime/x86_64-linux-gnu.2.31.cfg";
 	assert trimPrefixMapFlags(prepared, "/work/app", "/opt/msc", "/cache/extracted").length == 3;
