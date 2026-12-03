@@ -569,7 +569,7 @@ function compileDecl(st: ChunkState, at: int32): void {
 		return;
 	}
 	compileSources(st, entry, decl.fnName + "_legacy", inStd, (): void => {
-		createLegacyEntry(local, compiled!, packed.paramTypes, packed.resultType);
+		createLegacyEntry(local, compiled!, packed.paramTypes, packed.resultType, packed.sinkParams);
 	});
 	if (decl.copyKey != "") st.slots[entry]!.copyKey = decl.copyKey + "/legacy";
 }

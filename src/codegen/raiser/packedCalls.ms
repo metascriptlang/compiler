@@ -10,9 +10,10 @@ import {
 	createCompiledFunction,
 } from "./context";
 import { createVmLayouts, VmLayouts } from "./layout";
-import { packedSlotShapeOf, regClassOf, heldByLocation } from "./valueCopy";
+import { frameSlotShapeOf, regClassOf, heldByLocation } from "./valueCopy";
 import {
-	packedFramePlace, emitLegacyToPacked, emitPackedToLegacy,
+	packedFramePlace, RaiserLegacyValue, emitLegacyToPacked, emitPackedToLegacy, emitCountedCellPack,
+	emitCountedBlockToCell, isCountedBlock,
 } from "./packedValues";
 
 function slotWords(shape: RaiserSlotShape): int32 {
@@ -45,7 +46,7 @@ function validateSchema(
 ): void {
 	slotWords(actual);
 	if (!actual.block) return;
-	const expected = packedSlotShapeOf(layouts, valueType);
+	const expected = frameSlotShapeOf(layouts, valueType);
 	if (expected == null || actual.words != expected.words) {
 		throw new Error("internal: packed call schema shape mismatch");
 	}
@@ -147,7 +148,7 @@ export function locationResult(
 
 export function createLegacyEntry(
 	bodyIdx: int32, body: RaiserFunction, paramTypes: Type[],
-	resultType: Type | null,
+	resultType: Type | null, sinkParams: boolean[] = [],
 ): RaiserFunction {
 	const actual = body.callShape;
 	if (actual == null) {
@@ -181,10 +182,10 @@ export function createLegacyEntry(
 		const shape = actual.params[i];
 		const dest = shapedArgumentBase(result, actual, i);
 		if (shape.block) {
-			const packed = emitLegacyToPacked(s, layouts, {
-				reg: i, valueType: paramTypes[i],
-				shape: { words: 1, block: false },
-			});
+			const legacy: RaiserLegacyValue = { reg: i, valueType: paramTypes[i], shape: { words: 1, block: false } };
+			const packed = isCountedBlock(paramTypes[i])
+				? emitCountedCellPack(s, layouts, legacy, i < sinkParams.length && sinkParams[i])
+				: emitLegacyToPacked(s, layouts, legacy);
 			emitInst(s, raiserABC(RaiserOpcode.MoveN, dest, packed.base,
 				slotWords(shape)));
 		} else {
@@ -192,9 +193,11 @@ export function createLegacyEntry(
 		}
 	}
 	emitShapedCall(s, result, bodyIdx, actual);
-	const returned = actual.result.block
-		? emitPackedToLegacy(s, layouts, packedFramePlace(s, layouts,
-			result, resultType!, actual.result)).reg : result;
+	const resultPlace = actual.result.block
+		? packedFramePlace(s, layouts, result, resultType!, actual.result) : null;
+	const returned = resultPlace == null ? result
+		: isCountedBlock(resultType!) ? emitCountedBlockToCell(s, layouts, resultPlace)
+			: emitPackedToLegacy(s, layouts, resultPlace).reg;
 	emitInst(s, raiserABC(RaiserOpcode.Ret, returned, 0, 0));
 	return createCompiledFunction(s, body.name + "_legacy", paramTypes.length);
 }

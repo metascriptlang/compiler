@@ -110,6 +110,7 @@ export interface RaiserPackedRoutine {
 	paramTypes: Type[];
 	resultType: Type | null;
 	shape: RaiserCallShape;
+	sinkParams: boolean[];
 	entryIdx: int32;
 }
 
@@ -795,6 +796,12 @@ function demandStd(sym: Symbol, demand: () => int32): int32 {
 
 function emitted(sym: Symbol): Symbol {
 	return placedCtorBody(placedInstanceOf(placedInstances(), sym));
+}
+
+export function knownRoutineIndex(s: RaiserCompState, sym: Symbol | null): int32 {
+	if (sym == null || !isRoutineSym(sym)) return -1;
+	const at = s.funcMap.symbolIndices.get(emitted(sym));
+	return at == null ? -1 : at;
 }
 
 export function resolveRoutine(s: RaiserCompState, sym: Symbol | null): int32 {

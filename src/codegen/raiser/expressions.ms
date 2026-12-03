@@ -37,7 +37,7 @@ import {
 	RaiserCompState, localSlotShape, legacyRoutineIndex, emitLoadRoutine, chunkDispatcher, emitInst, allocReg, allocBlock, allocWord, allocFloat, allocBool, convDestClass, allocRef, allocDyn, classOfReg, addConst, emitLoadConst, resolveLocal,
 	isLocalString, declareLocal,
 	emitBranchIfFalsy, emitJumpPlaceholder, patchJumpTo, patchJumpsTo, codeLen,
-	callRaiserOnDemand, queueRaiserCompileError, resolveRoutine, resolveConstructor, resolveClassInit, constructorKey, setRaiserCallSite, inStdDemand, stdRoutineRefusal, refusalAt,
+	callRaiserOnDemand, queueRaiserCompileError, resolveRoutine, knownRoutineIndex, RaiserPackedRoutine, resolveConstructor, resolveClassInit, constructorKey, setRaiserCallSite, inStdDemand, stdRoutineRefusal, refusalAt,
 	callRaiserStmtCompiler, enterSite, emitTrap, emitTrapNil, emitClosurePair, RAISER_KIND_CLOSURE, RAISER_KIND_PLAIN_OBJECT, CLOSURE_PAIR, CLOSURE_PAIR_KINDS, slotInst, resolveGlobal, raiserClassKey, raiserClassId, classSymOfType, landResult, declaredSymbol, emitAbxPlaceholder, patchAbxTo,
 } from "./context";
 import { RaiserFramePlace, allocPackedValue, packedFramePlace, packedField, packedIndex, emitPackedCopy, emitPackedLoad, emitPackedStore, emitLegacyToPacked, emitTypedCellToPacked, emitPackedToLegacy, bodyOf, literalValue, cellMaybeFieldOf, emitCellMaybeLoad, emitCellMaybeStore } from "./packedValues";
@@ -46,7 +46,7 @@ import { projectedPlace } from "../../transform/place";
 import { readsMemberInPlace } from "../../analyzer/inject";
 import { isViewCall } from "../../checker/effects";
 import { packedSlotShapeOf } from "./valueCopy";
-import { isCountedString, isCountedBlock, emitReleaseCounted } from "./packedValues";
+import { isCountedString, isCountedBlock, emitReleaseCounted, emitCountedCopy, emitCountedCellPack, emitCountedBlockToCell } from "./packedValues";
 import { lentFirstLocation } from "./lentFirst";
 import { allocShapedCall, shapedArgumentBase, emitShapedCall } from "./packedCalls";
 import { vmLayoutOf } from "./layout";
@@ -712,7 +712,12 @@ function checkPackedPresent(s: RaiserCompState, place: RaiserFramePlace): void {
 }
 
 export function copyPackedExpr(s: RaiserCompState, dest: RaiserFramePlace, node: Node): void {
-	if (isCountedBlock(dest.valueType)) throw new Error("internal: a counted block is copied from a use the counted-local predicate did not admit");
+	if (isCountedBlock(dest.valueType)) {
+		const held = node.kind == NodeKind.Identifier ? storedFramePlace(s, node) : null;
+		if (held == null || !isCountedBlock(held.valueType)) throw new Error("internal: a counted block is copied from a use the counted-local predicate did not admit");
+		emitCountedCopy(s, s.layouts, dest, held);
+		return;
+	}
 	if (isCountedString(dest.valueType)) {
 		const value = compileExpr(s, node);
 		if (classOfReg(s, value) != RaiserRegClass.Ref) throw new Error("internal: a counted string field takes a Ref register");
@@ -753,7 +758,8 @@ export function notePackedMove(s: RaiserCompState, dest: Type, node: Node): void
 export function movePackedExpr(s: RaiserCompState, dest: RaiserFramePlace, node: Node): void {
 	if (isCountedBlock(dest.valueType)) {
 		const held = node.kind == NodeKind.Identifier ? storedFramePlace(s, node) : null;
-		if (node.kind != NodeKind.ObjectLiteral && (held == null || !isCountedBlock(held.valueType))) throw new Error("internal: a counted block is replaced from a use the counted-local predicate did not admit");
+		if (node.kind != NodeKind.ObjectLiteral && node.kind != NodeKind.CallExpr && (held == null || !isCountedBlock(held.valueType))) throw new Error("internal: a counted block is replaced from a use the counted-local predicate did not admit");
+		if (held != null && held.base == dest.base && held.offset == dest.offset) return;
 		const source = held ?? compilePackedExpr(s, node, dest.valueType);
 		emitReleaseCounted(s, s.layouts, dest);
 		emitPackedCopy(s, s.layouts, dest, source);
@@ -824,6 +830,29 @@ function hostBlockCall(s: RaiserCompState, node: Node): int32 {
 	return emitHostCall(s, node, site);
 }
 
+export function staticCalleeIndex(s: RaiserCompState, d: CallExprData): int32 {
+	if (d.callee.kind != NodeKind.Identifier || resolveLocal(s, d.callee.resolvedSym) >= 0 || resolveGlobal(s, d.callee.resolvedSym) >= 0) return -1;
+	let sym = d.callee.resolvedSym;
+	if (sym != null && sym.overloads.length > 0) sym = overloadAt(sym, resolveOverloadWinner(sym, d.resolvedOverloadIdx));
+	if (sym == null || runtimeHostName(sym) != "") return -1;
+	return knownRoutineIndex(s, sym);
+}
+
+export function movedCountedBlock(s: RaiserCompState, node: Node, valueType: Type): RaiserFramePlace {
+	const held = node.kind == NodeKind.Identifier ? storedFramePlace(s, node) : null;
+	if (held == null || !isCountedBlock(held.valueType)) throw new Error("internal: a counted block is handed on from a use the counted-local predicate did not admit");
+	const result = allocPackedValue(s, s.layouts, valueType);
+	emitPackedCopy(s, s.layouts, result, held);
+	return result;
+}
+
+function compileBlockArgument(s: RaiserCompState, arg: Node, valueType: Type, sink: boolean): RaiserFramePlace {
+	if (!isCountedBlock(valueType)) return compilePackedExpr(s, arg, valueType);
+	const held = arg.kind == NodeKind.Identifier ? storedFramePlace(s, arg) : null;
+	if (held != null && isCountedBlock(held.valueType)) return held;
+	return emitCountedCellPack(s, s.layouts, { reg: compileExpr(s, arg), valueType, shape: { words: 1, block: false } }, sink);
+}
+
 function shapedSourceCall(s: RaiserCompState, node: Node): int32 {
 	if (node.kind != NodeKind.CallExpr) return -1;
 	const d = node.data as CallExprData;
@@ -858,14 +887,14 @@ function shapedSourceCall(s: RaiserCompState, node: Node): int32 {
 		if (shape.block && i < lastRunner && !runsCode(arg)) {
 			readAtCall.push(i);
 			readAtCallSlot.push(slot);
-		} else if (shape.block) emitPackedCopy(s, s.layouts, packedFramePlace(s, s.layouts, at, packed.paramTypes[slot], shape), compilePackedExpr(s, arg, packed.paramTypes[slot]));
+		} else if (shape.block) emitPackedCopy(s, s.layouts, packedFramePlace(s, s.layouts, at, packed.paramTypes[slot], shape), compileBlockArgument(s, arg, packed.paramTypes[slot], packed.sinkParams[slot]));
 		else compileClosureArg(s, arg, at, closures.held[i]);
 		slot += 1;
 	}
 	for (let k = 0; k < readAtCall.length; k += 1) {
 		const at = readAtCallSlot[k];
 		emitPackedCopy(s, s.layouts, packedFramePlace(s, s.layouts, shapedArgumentBase(dest, packed.shape, at), packed.paramTypes[at], packed.shape.params[at]),
-			compilePackedExpr(s, d.arguments[readAtCall[k]], packed.paramTypes[at]));
+			compileBlockArgument(s, d.arguments[readAtCall[k]], packed.paramTypes[at], packed.sinkParams[at]));
 	}
 	emitShapedCall(s, dest, idx, packed.shape);
 	releaseClosureArgs(s, closures);
@@ -2917,7 +2946,9 @@ function compileCallExprBody(s: RaiserCompState, node: Node): int32 {
 			const packed = s.funcMap.packed.get(funcIdx);
 			if (packed != null) {
 				const result = shapedSourceCall(s, node);
-				return packed.shape.result.block ? emitPackedToLegacy(s, s.layouts, packedFramePlace(s, s.layouts, result, packed.resultType!, packed.shape.result)).reg : result;
+				if (!packed.shape.result.block) return result;
+				const place = packedFramePlace(s, s.layouts, result, packed.resultType!, packed.shape.result);
+				return isCountedBlock(packed.resultType!) ? emitCountedBlockToCell(s, s.layouts, place) : emitPackedToLegacy(s, s.layouts, place).reg;
 			}
 			const declaredParams = calleeParamTypes(calleeSym);
 			const runtimeArgs: Node[] = [];
