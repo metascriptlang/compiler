@@ -782,7 +782,10 @@ asks for; the second is outside the gate, because it is a timing on one quiet ma
 
 - **Correct:** `src/test/wasmmix/check.sh` runs every wasm boundary unit test and every wasmmix
   program in all its columns; `WASMMIX_BROWSER=1 CHROME=<path>` adds headless Chrome. It ends with
-  `js-wasm check: GREEN` and exit 0. 2026-12-02 on m1m with `WASMMIX_BROWSER=1`, the installed
+  `js-wasm check: GREEN` and exit 0. 2026-12-04 on m1m with `WASMMIX_BROWSER=1`, a candidate of main
+  `ea0cde52e58` (tree `a427742079ce`, with the kept `JsFunction`) built in the same call by the
+  installed compiler `0edda49e39f`, Node 24.1.0, Chrome 149.0.7827.114, emcc 5.0.5: the nine unit
+  modules 337/337, `wasmmix: 163/163 pass`, `js-wasm check: GREEN`, in 2117 s. 2026-12-02 on m1m with `WASMMIX_BROWSER=1`, the installed
   compiler `1ba31510767` (main of that morning): the nine unit modules 283/283, `wasmmix: 131/131
   pass`, `js-wasm check: GREEN`. 2026-11-29 on the person's Mac with `WASMMIX_BROWSER=1`, main's compiler `b451c9a0749`: 124/124 and `js-wasm check: GREEN` (the unit lines of that run were not kept). 2026-11-12 on m1m with `WASMMIX_BROWSER=1`, a candidate of `wt/js-wasm-one-program`: 100/100 tracked programs, units green. 2026-11-09 on m1m with `WASMMIX_BROWSER=1`: main
   `379c2cb440b` units 188/188 and wasmmix 93/93. A `run-remote.sh` directory on a host keeps files
@@ -807,7 +810,11 @@ asks for; the second is outside the gate, because it is a timing on one quiet ma
   the row's shape. `add x1000` on Node read 11 to 15% above wasm-bindgen's best from then until the
   bound wrappers of 2026-11-23 (2.705 against 2.515, 7.6% above). Its 2026-11-30 closing
   table, with the typed array constructor taking its bytes again, exits 0: 14 of 15 on Node (`primes`
-  parked), 15 of 15 in Chrome, `makeVec 1k` in Chrome 9.4% above wasm-bindgen.
+  parked), 15 of 15 in Chrome, `makeVec 1k` in Chrome 9.4% above wasm-bindgen. Its 2026-12-04 closing
+  table, a quiet run on main `ea0cde52e58`, exits 0 again: 14 of 15 on Node (`primes` parked, 12.7%
+  above), 15 of 15 in Chrome, `makeVec 1k` in Chrome 8.1% above wasm-bindgen; that row was traced on
+  2026-12-02 to read 0.9% to 9.1% above from job to job, so it can miss the 10% bar on a later run
+  with no change in the code.
 
 ## Measurements
 
