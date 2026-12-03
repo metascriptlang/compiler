@@ -2,7 +2,7 @@
 // case on a fixed secret (class 0) against a fresh random secret (class 1) with the pinned upstream statistics
 // (src/test/crypto/harness/dudect, driven from dudectHost.c), the class drawn at random per measurement. `--null` draws
 // both classes at random, so no difference exists. Driven by tools/crypto/ctDudect.sh; `dudectRun --list` prints the
-// cases. Passing is "no leakage evidence within this bound", never a proof of constant time.
+// cases this CPU runs. Passing is "no leakage evidence within this bound", never a proof of constant time.
 //
 // Exit: 0 no leakage evidence, 20 leakage, 21 inconclusive, 10 usage.
 
@@ -17,6 +17,8 @@ import { hmacOf } from "std/crypto/pure/hmac";
 import { kindSha256, kindSha512 } from "std/crypto/pure/state";
 import { blake2bOf } from "std/crypto/pure/blake2b";
 import { expandKey, gcmSealWithNonce, cbcEncrypt } from "std/crypto/pure/aes";
+import { aesGcm512Available, aesGcm512Seal } from "std/crypto/pure/kernels/aesGcm512";
+import { aesGcm256Available, aesGcm256Seal } from "std/crypto/pure/kernels/aesGcm256";
 import { keyWords, xchachaSealInto } from "std/crypto/pure/chacha";
 import { argon2Raw, Argon2Mode } from "std/crypto/pure/argon2";
 import { pemDecode } from "std/crypto/pure/pem";
@@ -51,9 +53,9 @@ const iv16: uint8[] = [16, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1];
 const cases: string[] = [
 	"x25519", "ed25519Sign", "p256Sign", "p256Ecdh", "p384Sign", "p384Ecdh", "rsaSignPkcs1", "aesGcmSeal",
 	"aesGcmSealLong", "aesCbcEncrypt", "xchachaSeal", "xchachaSealLong", "sha256", "hmacSha256", "blake2bKeyed", "argon2i",
-	"leakyBranch",
+	"aesGcm512SealLong", "aesGcm256SealLong", "leakyBranch",
 ];
-const lengths: int32[] = [32, 32, 32, 32, 48, 48, 64, 32, 32, 16, 32, 32, 64, 32, 32, 16, 32];
+const lengths: int32[] = [32, 32, 32, 32, 48, 48, 64, 32, 32, 16, 32, 32, 64, 32, 32, 16, 32, 32, 32];
 if (lengths.length != cases.length) throw new Error(`dudectRun: ${cases.length} cases but ${lengths.length} secret lengths`);
 
 let current = "";
@@ -75,6 +77,13 @@ function compute(name: string, secret: uint8[]): uint8[] {
 	}
 	if (name == "aesGcmSeal" || name == "aesGcmSealLong") {
 		return [...gcmSealWithNonce(expandKey(secret), nonce12, fixed(9, name == "aesGcmSealLong" ? 1024 : 100), message)];
+	}
+	if (name == "aesGcm512SealLong" || name == "aesGcm256SealLong") {
+		const plain = fixed(9, 1024);
+		const sealed = new Array<uint8>(1024 + 16);
+		if (name == "aesGcm512SealLong") aesGcm512Seal(expandKey(secret), nonce12, message, plain, 0, 1024, sealed, 0, sealed, 1024);
+		else aesGcm256Seal(expandKey(secret), nonce12, message, plain, 0, 1024, sealed, 0, sealed, 1024);
+		return sealed;
 	}
 	if (name == "aesCbcEncrypt") return [...cbcEncrypt(expandKey(secret), iv16, fixed(11, 64))];
 	if (name == "xchachaSeal" || name == "xchachaSealLong") {
@@ -142,7 +151,10 @@ function parseHex64(text: string): uint64 | null {
 function main(): int32 {
 	const args = argv.slice(1);
 	if (args.length == 1 && args[0] == "--list") {
-		for (const c of cases) console.log(c);
+		for (const c of cases) {
+			if ((c == "aesGcm512SealLong" && !aesGcm512Available()) || (c == "aesGcm256SealLong" && !aesGcm256Available())) continue;
+			console.log(c);
+		}
 		return 0;
 	}
 	const nullRun = args.length == 5 && args[4] == "--null";
