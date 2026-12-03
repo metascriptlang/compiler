@@ -73,7 +73,7 @@ function cloneReread(node: Node, throughCasts: boolean, throughNonNull: boolean 
 		c.nodeType = node.nodeType;
 		return c;
 	}
-	if ((throughCasts || (throughNonNull && (node.data as TypeAssertionData).asType == "!")) && node.kind == NodeKind.TypeAssertion) {
+	if (node.kind == NodeKind.TypeAssertion && (throughCasts || (throughNonNull && (node.data as TypeAssertionData).asType == "!"))) {
 		const d = node.data as TypeAssertionData;
 		const inner = cloneReread(d.asExpr, throughCasts, throughNonNull);
 		if (inner == null) return null;
