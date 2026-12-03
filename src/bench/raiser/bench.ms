@@ -246,5 +246,14 @@ bench("nullable field 1k", 0, () => {
 	}
 	sink += s as float64;
 });
+bench("nullable string local 1k", 0, () => {
+	let s: int64 = 0;
+	let m: string | null = null;
+	for (let i: int64 = 0; i < 1000; i = i + 1) {
+		m = (i & 1) == 0 ? "ab" : null;
+		if (m !== null) s = s + m.length;
+	}
+	sink += s as float64;
+});
 
 if (sink < 0) console.log("unreachable", sink);

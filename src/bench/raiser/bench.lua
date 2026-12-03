@@ -234,4 +234,13 @@ bench("nullable field 1k", 0, function()
 	sink = sink + s
 end)
 
+bench("nullable string local 1k", 0, function()
+	local s, m = 0, nil
+	for i = 0, 999 do
+		if i % 2 == 0 then m = "ab" else m = nil end
+		if m ~= nil then s = s + #m end
+	end
+	sink = sink + s
+end)
+
 if sink < 0 then print("unreachable", sink) end
