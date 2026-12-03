@@ -5751,7 +5751,7 @@ function substitutedMapped(t: Type, params: Type[], concretes: readonly Unowned<
 			const targetActive: Cursor<Type>[] = [source];
 			each.typeChildren[0] = substituteAllParamsInner(t.typeChildren[0], params, concretes, targetActive);
 			for (let ci = 1; ci < t.typeChildren.length; ci += 1) {
-				each.typeChildren[ci] = substituteAllParamsInner(t.typeChildren[ci], inner.params, inner.concretes, targetActive);
+				each.typeChildren[ci] = substitutedTemplate(t, ci, inner, targetActive);
 			}
 			_substitutingFrom.pop();
 			_substitutingTo.pop();
@@ -5763,10 +5763,26 @@ function substitutedMapped(t: Type, params: Type[], concretes: readonly Unowned<
 	const m = copyTypeForSubst(t);
 	m.typeChildren[0] = substituteAllParamsInner(t.typeChildren[0], params, concretes, active);
 	for (let ci = 1; ci < t.typeChildren.length; ci += 1) {
-		m.typeChildren[ci] = substituteAllParamsInner(t.typeChildren[ci], inner.params, inner.concretes, active);
+		m.typeChildren[ci] = substitutedTemplate(t, ci, inner, active);
 	}
 	m.typeExtra = source != null ? substituteAllParamsInner(source, params, concretes, active) : null;
 	return evaluateMappedType(m);
+}
+
+let _templatesWithFreeKey = 0;
+
+function substitutedTemplate(t: Type, child: int32, inner: ParamBindings, active: Cursor<Type>[]): Type {
+	_templatesWithFreeKey += 1;
+	defer { _templatesWithFreeKey -= 1; }
+	return substituteAllParamsInner(t.typeChildren[child], inner.params, inner.concretes, active);
+}
+
+function bodyWaitsForKey(args: readonly Unowned<Type>[]): boolean {
+	if (_templatesWithFreeKey == 0) return false;
+	for (const arg of args) {
+		if (hasGenericParams(arg)) return true;
+	}
+	return false;
 }
 
 function unionOfParts(all: Type[]): Type {
@@ -5924,7 +5940,7 @@ function substitutedInstanceAll(t: Type, params: Type[], concretes: readonly Uno
 	if (known != null) {
 		noteSessionInstance(t, known);
 		const inProgress = _instancesBuilding.includes(known) || _substitutingTo.includes(known);
-		if (known.typeReturn == null && !inProgress && !_queryCachesReadOnly) instantiateGenericBody(known, genericParamsOf(known));
+		if (known.typeReturn == null && !inProgress && !_queryCachesReadOnly && !bodyWaitsForKey(args)) instantiateGenericBody(known, genericParamsOf(known));
 		return known;
 	}
 	const building = instanceBeingBuilt(t.typeExtra, args);
@@ -5937,6 +5953,7 @@ function substitutedInstanceAll(t: Type, params: Type[], concretes: readonly Uno
 	gi.typeReturn = null;
 	noteSessionInstance(t, gi);
 	shareInstance(gi);
+	if (bodyWaitsForKey(args)) return gi;
 	const sourceBody = t.typeReturn;
 	if (sourceBody != null && typeVisitHas(active, sourceBody)) {
 		if (_queryCachesReadOnly) throw new Error(`internal: generic instance '${typeDisplayName(gi)}' would reach emission without its body`);
