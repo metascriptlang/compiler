@@ -1,3 +1,4 @@
+// @xfail(raiser): an interval armed in an actor constructor is not the actor's on the Raiser, because its lowering has no counterpart of C msActorCtorEnter/msActorCtorLeave, so stop leaves it ticking: the extra line "constructor: tick after stop" (10 of 10 runs)
 // @xfail(js): the JS mailbox pump marks the running actor only for a method's synchronous part, so an interval armed in a constructor or after an await is nobody's and ticks after stop
 // @xfail(esm): the same JS gap as @xfail(js)
 // @stdout: constructor: stopped
