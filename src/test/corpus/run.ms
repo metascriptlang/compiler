@@ -397,6 +397,7 @@ function progress(line: string): void {
 
 // Main thread only: build workers print through progress, and module state stays on this thread.
 const redLines: string[] = [];
+const skippedOnThisHost: string[] = [];
 
 function progressRed(line: string): void {
 	redLines.push(line);
@@ -517,7 +518,7 @@ function narrowingError(specs: Spec[]): string {
 	for (const name of ONLY) {
 		let found = false;
 		for (const spec of specs) { if (spec.name == name) { found = true; } }
-		if (!found) { return "MSCORPUS_ONLY names '" + name + "', which is not a corpus program" + (FILTER != "" ? " matching MSCORPUS_FILTER=" + FILTER : ""); }
+		if (!found && !listHas(skippedOnThisHost, name)) { return "MSCORPUS_ONLY names '" + name + "', which is not a corpus program" + (FILTER != "" ? " matching MSCORPUS_FILTER=" + FILTER : ""); }
 	}
 	return "";
 }
@@ -682,7 +683,7 @@ function discoverSpecs(): Spec[] {
 		if (FILTER != "" && !name.contains(FILTER)) { continue; }
 		if (ONLY.length > 0 && !listHas(ONLY, name)) { continue; }
 		const spec = parseSpec(name, entry);
-		if (IS_WIN && spec.skipWindows != "") { progress("  - " + name + " skipped on Windows: " + spec.skipWindows); continue; }
+		if (IS_WIN && spec.skipWindows != "") { skippedOnThisHost.push(name); progress("  - " + name + " skipped on Windows: " + spec.skipWindows); continue; }
 		specs.push(spec);
 	}
 	return specs;
