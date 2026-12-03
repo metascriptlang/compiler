@@ -123,6 +123,15 @@ Three changes brought the M3's CBC decryption from 2.4 to 0.87. The 8-block roun
 
 The vector ChaCha20 kernel stays in C (`runtime/crypto/ciphers/chacha20Simd.c`), because its port measured slower: the AVX2 loop 1.03-1.07 on rtx from 1 KiB to 1 MiB with the same instruction mix as the C's (98 `vpaddd`, 64 `vprold`, 32 `vpbroadcastd` each, `objdump`). Taint (10 cases with the controls) and dudect (x86 and arm64) pass on the SHA and Poly1305 kernels, with an XChaCha20-Poly1305 case over 1 KiB that reaches the vector Poly1305 loops.
 
+Matching the vendored C does not reach OpenSSL. At 16 KiB, the port's public seal (`apiParityBench.ms --measure` built `--release`, AES-256 key, three runs) against `openssl speed -evp <cipher> -bytes 16384 -seconds 2` (two runs) on the same host, tree `d8991f14765`, 2026-12-03, neither quiet:
+
+| GB/s at 16 KiB | rtx (OpenSSL 3.5.5, load 35 on 32 threads) | m1m (OpenSSL 3.6.2, load 16.5 on 8 cores) |
+|---|---|---|
+| AES-256-GCM seal, port / OpenSSL | 4.0-5.4 / 20.8-21.5 | 3.7-3.8 / 6.6 |
+| ChaCha20-Poly1305 seal, port / OpenSSL | 2.8-3.0 / 6.2-6.4 | 1.4-1.5 / 1.8 |
+
+OpenSSL's AES-128-GCM reads 23.8-24.5 on rtx and 8.0 on m1m. Its cause is not traced. The x86 kernels here, like the C they match, run AES and GHASH on 128-bit registers and ChaCha20 on 256-bit AVX2 ones, with no AVX-512; the hypothesis for rtx, which has AVX-512 and VAES, is OpenSSL's wider-register GCM and ChaCha20 code, and setting `OPENSSL_ia32cap` to mask those features is the probe that would settle it.
+
 ### At `--release`, the build an application ships
 
 The table above was built `--danger`, which drops the bound and overflow checks. `--release` keeps them, and until 2026-11-24 the port's byte loops paid one of each per byte where the vendored C pays none. The same-process benches of `src/bench/crypto/vendor/` built `--release` read, as the port's time over the vendor's on m1m before the fix: PBKDF2-SHA256 2.18, HMAC-SHA256 on 64 B 1.63, SHA-512 on 64 B 1.62, SHA-1 and MD5 1.25-1.60, AES-CBC encryption from 1 KiB up 1.42-1.51, BLAKE2b 1.32-1.37, RIPEMD-160 1.17-1.19, X25519 1.12; built `--danger` on rtx the same rows read 0.77-1.03 and X25519 1.22.
