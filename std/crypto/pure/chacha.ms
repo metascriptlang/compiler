@@ -10,6 +10,7 @@ import { load32LE, store32LE } from "./endian";
 
 when (c) {
 	import { chachaHwXor } from "./hw";
+	import { chacha512Xor } from "./kernels/chacha20x16";
 	import { poly1305HwAead } from "./kernels/poly1305x64";
 }
 when (js) {
@@ -231,7 +232,8 @@ function chachaXor(
 	let done = 0;
 	let cnt = counter;
 	when (c) {
-		done = chachaHwXor(w.key, w.nonce, counter, src, srcOff, dst, dstOff, length) as int32;
+		done = chacha512Xor(w.key, w.nonce, counter, src, srcOff, dst, dstOff, length) as int32;
+		done += chachaHwXor(w.key, w.nonce, counter + ((done >> 6) as uint32), src, srcOff + done, dst, dstOff + done, length - done) as int32;
 		cnt = counter + ((done >> 6) as uint32);
 	}
 	when (js) {
