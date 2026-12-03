@@ -109,6 +109,51 @@ import { hitCount } from "./cell";
 console.log(runA(), runB(), hitCount());
 `;
 
+const SLOTS = `export class Slot<E> {
+	setup: () => E;
+	constructor(setup: () => E) {
+		this.setup = setup;
+	}
+}
+
+export function slotOf<E>(setup: () => E): Slot<E> {
+	return new Slot<E>(setup);
+}
+
+function envOf<E>(slot: Slot<E>): E {
+	return slot.setup();
+}
+
+export function render<E>(slot: Slot<E>, use: (env: E) => int32): int32 {
+	return use(envOf(slot));
+}
+`;
+
+const PRESSING_VIEW = `import { slotOf, render } from "../lib/slots";
+
+export function run(): int32 {
+	let count: int32 = 1;
+	const press = (): void => {
+		count += 1;
+	};
+	return render(slotOf(() => ({ count, press })), (env): int32 => {
+		env.press();
+		return env.count;
+	});
+}
+`;
+
+const THROWING_VIEW = `import { slotOf, render } from "../lib/slots";
+
+export function run(): int32 {
+	let count: int32 = 1;
+	return render(slotOf(() => ({ count })), (env): int32 => {
+		if (env.count > 5) throw new Error("press failed");
+		return env.count;
+	});
+}
+`;
+
 function freshDir(tag: string): string {
 	const dir = `${tmpDir()}/ms-raiserChunks-${tag}-${String(Math.floor(Math.random() * 1000000000))}`;
 	if (!mkdirExclusive(dir).ok) throw new Error(`cannot create ${dir}`);
@@ -144,14 +189,11 @@ interface Encoded {
 	bytes: uint8[][];
 }
 
-// An edit that adds an instance over a std generic still changes that std module's init chunk (card
-// 2026-11-21-raiser-chunks-write-summaries-and-std-chunk-history, limit 3), so the edit pins read app chunks only.
-function encoded(built: RaiserBuiltChunks, library: boolean = true): Encoded {
+function encoded(built: RaiserBuiltChunks): Encoded {
 	const set = built.set;
 	const ids: string[] = [];
 	const bytes: uint8[][] = [];
 	for (const c of set.chunks) {
-		if (c.library && !library) continue;
 		ids.push(c.id);
 		bytes.push(encodeRaiserChunk(c));
 	}
@@ -176,8 +218,8 @@ function changed(before: Encoded, after: Encoded): string {
 	return out.join(",");
 }
 
-function chunksOf(entry: string, session: BuildSession = createBuildSession(true), library: boolean = true): Encoded {
-	return encoded(compileRaiserChunks(entry, newCliOptions(), session), library);
+function chunksOf(entry: string, session: BuildSession = createBuildSession(true)): Encoded {
+	return encoded(compileRaiserChunks(entry, newCliOptions(), session));
 }
 
 function bothWays(files: string[][]): string {
@@ -199,9 +241,9 @@ function editChanges(files: string[][], entryAt: string, edit: string[][]): stri
 		writeProject(dir, files);
 		const entry = `${dir}/${entryAt}`;
 		const session = createBuildSession(true);
-		const before = chunksOf(entry, session, false);
+		const before = chunksOf(entry, session);
 		writeProject(dir, edit);
-		return changed(before, chunksOf(entry, session, false));
+		return changed(before, chunksOf(entry, session));
 	} finally {
 		removeAll(dir);
 	}
@@ -217,6 +259,10 @@ function newInstanceFiles(): string[][] {
 
 function registryFiles(): string[][] {
 	return [["main.ms", REGISTRY_MAIN], ["build.ms", fixture("registryGeneric/build.ms")], ["a.ms", fixture("registryGeneric/a.ms")], ["b.ms", fixture("registryGeneric/b.ms")], ["cell.ms", fixture("registryGeneric/cell.ms")]];
+}
+
+function viewFiles(): string[][] {
+	return [["app/main.ms", "import { run } from \"./view\";\n\nconsole.log(run());\n"], ["app/build.ms", fixture("newInstance/app/build.ms")], ["app/view.ms", PRESSING_VIEW], ["lib/slots.ms", SLOTS]];
 }
 
 function sameOutput(files: string[][]): string {
@@ -256,6 +302,13 @@ test "new instances over a module's own types stay in that module's chunk" {
 	assert tagged == "logic.ms", tagged;
 	const requested = editChanges(registryFiles(), "main.ms", [["a.ms", fixture("registryGeneric/aEdit.ms")]]);
 	assert requested == "a.ms", requested;
+}
+
+test "a handler edit that changes the captured environment of a library generic changes only the app chunk" {
+	const out = sameOutput(viewFiles());
+	assert out == "", out;
+	const thrown = editChanges(viewFiles(), "app/main.ms", [["app/view.ms", THROWING_VIEW]]);
+	assert thrown == "view.ms", thrown;
 }
 
 test "every app chunk is the same from a fresh compile, a warm session and another path" {

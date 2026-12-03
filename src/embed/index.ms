@@ -1785,6 +1785,30 @@ test "an in-place reload adds an instance of another module's generic over the a
 	removeAll(dir);
 }
 
+test "an in-place reload of an app edit that instantiates a library generic over new app types reloads only the app chunk" {
+	const dir = projectDir();
+	ensureDir(`${dir}/lib`);
+	ensureDir(`${dir}/app`);
+	writeFile(`${dir}/lib/cell.ms`, CELL);
+	const before = `import { Cell, wrap, hitCount } from "../lib/cell";\n\nclass Item {\n\tname: string = "i";\n}\n\n`;
+	writeFile(`${dir}/app/logic.ms`, before + `export function run(): int32 {\n\tconst items = new Map<string, Item>();\n\titems.set("a", new Item());\n`
+		+ `\tconst c = wrap(new Cell<int32>(5).get());\n\treturn (c.get() + hitCount() + items.size) as int32;\n}\n`);
+	writeFile(`${dir}/app/main.ms`, `import { run } from "./logic";\nexport function runs(): int32 { return run(); }\n`);
+	const editor = testInterpreter();
+	const loaded = loadProgram(savedBytes(editor, `${dir}/app/main.ms`));
+	assert loaded.ok, loaded.ok ? "" : loaded.error.message;
+	const app = loaded.value;
+	const runs = routineOf(app, "runs");
+	assert intOf(app, runs) == "9", intOf(app, runs);
+	writeFile(`${dir}/app/logic.ms`, before + `class Tag {\n\tlabel: string = "tag";\n}\n\n`
+		+ `export function run(): int32 {\n\tconst items = new Map<string, Item>();\n\titems.set("a", new Item());\n\tconst tags = new Map<string, Tag>();\n\ttags.set("t", new Tag());\n`
+		+ `\tconst tag = wrap(new Tag());\n\tconst c = wrap(new Cell<int32>(5).get());\n\treturn (c.get() + hitCount() + items.size + tags.size + tag.get().label.length) as int32;\n}\n`);
+	const swapped = reloadProgramInPlace(app, savedBytes(editor, `${dir}/app/main.ms`));
+	assert appChunks(swapped) == "logic.ms", appChunks(swapped);
+	assert intOf(app, runs) == "17", intOf(app, runs);
+	removeAll(dir);
+}
+
 test "an in-place reload keeps a generic's state across new instances and an edit of its private helper" {
 	const dir = projectDir();
 	const cell = `let hits: int32 = 0;\n\nfunction advance(n: int32): int32 { return n + 1; }\n\n`
