@@ -423,4 +423,7 @@ test "raiserPackedPlaces: a counted block refuses what is not a flat scalar-and-
 		const t = createStruct("HookedCounted", ["name"], [stringType()], true);
 		assert !raiserCountedBlockEligible(hooked(t, op));
 	}
+	const generic = createGenericInstance(createStruct("GenericCounted", ["name"], [stringType()], true), [stringType()]);
+	setAttachedOp(generic, AttachedOp.AttachedDestructor, makeSymbol("genericDrop", SymbolKind.Function, null, false));
+	assert !raiserCountedBlockEligible(generic);
 }

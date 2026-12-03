@@ -58,9 +58,13 @@ function packedEligibleAt(t: Type | null, depth: int32): boolean {
 export function raiserCountedBlockEligible(t: Type | null): boolean {
 	if (t == null) return false;
 	let body = t;
-	while ((body.kind == TypeKind.Alias || body.kind == TypeKind.GenericInstance) && body.typeReturn != null) body = body.typeReturn;
+	while (true) {
+		if (packedHasUserHook(body) || body.kind == TypeKind.GenericInstance && body.typeExtra != null && packedHasUserHook(body.typeExtra)) return false;
+		if ((body.kind != TypeKind.Alias && body.kind != TypeKind.GenericInstance) || body.typeReturn == null) break;
+		body = body.typeReturn;
+	}
 	if (body.kind != TypeKind.Struct || !isStructType(body) || isMaybeType(body) || isAwaitable(body)) return false;
-	if (packedHasUserHook(body) || body.typeNames.length != body.typeChildren.length) return false;
+	if (body.typeNames.length != body.typeChildren.length) return false;
 	let strings = 0;
 	for (const field of body.typeChildren) {
 		if (storesNothing(body, field)) continue;
