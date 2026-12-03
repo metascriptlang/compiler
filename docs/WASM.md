@@ -372,6 +372,29 @@ three handle checks and drop the site.
   prints around two `@wasm` functions in `main.ms`, one reading an initializer that prints):
   refused on the previous compiler in the mixed and tree columns, the same output as all-C in
   c, js, mixed and tree on the candidate (m1m, 2026-11-13). A lazily imported module stays refused.
+- **The wasm half does not check the top-level code it drops** (2026-12-04). The drop ran after the
+  child build's check, so a top-level statement naming a declaration that exists for JS only (an
+  extern under `when (js)` that no wasm-placed code calls, which gets no glue import) stopped the
+  build of a module holding `@wasm` functions: `error: the wasm half failed to build (exit 1, signal
+  0):` `error: Undefined variable 'jsTick'`. The child now drops each user module's top-level code
+  before its check (`compile.ms` `dropJsSideCode`, beside the drop of untested `test` blocks), so
+  those statements are checked once, by the JS build that runs them. Pins
+  `wasmmix/programs/topLevelJsOnly` (the entry and a helper module; a call, a block, a loop, a `try`
+  and an `if` naming JS-only externs) and `topLevelJsOnlyKept` (the LANG.md kept function example
+  with its driver in the same file): on a candidate of main `c7e6d1edc26` both fail in the mixed and
+  tree columns (7 and 3 `Undefined variable` errors); with the fix both pass, the one-file example
+  prints what its two-module form prints (`total 2`, `called`, `total 5`, `called`, the throw naming
+  `jsListen`), and a module variable declared without an initializer and assigned by a top-level
+  statement builds and prints the same on both (rtx, 2026-12-04, Node 24, emcc 5.0.5). On that
+  candidate the boundary unit modules pass, `wasmmix` reads 163/165 with `typedArrayMisuse` and
+  `typedArrayResults` red on main's candidate too (main `8799cc28b3f`, fixed by main `b087957c718`),
+  and the compiler built by itself twice emits the same C (628 files, 0 differing). Not reached,
+  measured in the same run and the same with and without the fix: a function that only JS-side code
+  calls, a module variable's initializer and an import, each naming a JS-only declaration in a module
+  the wasm half loads, still stop the child (`Undefined variable 'jsSeven'`, `Module './p4Api' has
+  no export 'jsSeven'`), because telling them from wasm-placed code needs the parent build's reach;
+  until that is decided such code lives in a module without `@wasm` functions (as `jsAwait` and
+  `jsFunctionKeptThrow` do). Not measured: Chrome; `--release` and `--danger`.
 - **The JS side runs the wasm half's event loop** (2026-11-18). A timer or a promise callback
   wasm-placed code schedules sits in the Emscripten dispatcher (`runtime/promise/dispatchEmcc.c`),
   which an emcc program drains itself by sleeping through JSPI; the wasm half is a library whose
