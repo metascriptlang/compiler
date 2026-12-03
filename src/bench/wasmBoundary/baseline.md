@@ -701,3 +701,39 @@ collection or the engine's tiering does it; Node after the earlier rows (one run
 bundle with the stack taker read 0.679); another machine or browser; a typed class other than
 `Float32Array`; the compiler tree that built the bundles, which the logs do not name (the host's
 installed compiler was `ef8b28e0fdf`); `accept.mjs`, which was not rerun.
+
+## 2026-12-04, m1m, closing quiet run on main `ea0cde52e58`
+
+The command at the top of this file, with `./msc` a candidate built in the same call from tree
+`a427742079ce` (main `ea0cde52e58`, which holds the kept `JsFunction`) by the host's installed
+compiler `0edda49e39f`. `run-remote.sh --mac --host m1m --quiet 30`, the host empty for the whole
+run; load 10.64 before (the candidate build had just ended) and 1.49 after, 0.24 GB of GPU driver
+memory in use before the run (`ioreg` `AGXAccelerator` `In use system memory`), Node 24.1.0, Chrome
+149.0.7827.114, wasm-bindgen 0.2.130, emcc 5.0.5, median of 5, us/op:
+
+| row | mixed | jsonly | neon | wasmbindgen | mixed-chrome | wasmbindgen-chrome |
+|---|---|---|---|---|---|---|
+| add x1000 | 2.672 | 0.489 | 40.381 | 2.574 | 3.135 | 3.926 |
+| add64 x1000 | 4.921 | 2.419 | 62.461 | 16.06 | 4.281 | 15.51 |
+| strLen16 x1000 | 23.14 | 6.279 | 71.858 | 26.07 | 23.734 | 25.398 |
+| echo16 x1000 | 128.209 | 0.324 | 85.116 | 150.388 | 128.417 | 203.505 |
+| mid x1000 | 5.115 | 0.913 | 370.725 | 321.557 | 5.57 | 207.295 |
+| sumVec 1k Array | 1.48 | 2.669 | 52.296 | 1.464 | 1.609 | 1.615 |
+| sumSpan 1k Float32Array | 1.026 | 2.674 | 1.036 | 1.004 | 1.026 | 1.006 |
+| scaleSpan 1k Float32Array | 0.282 | 0.468 | 0.158 | 0.413 | 0.268 | 0.418 |
+| scaleBox 1k held by callee | 0.11 | 0.527 | 0.096 | 0.19 | 0.114 | 0.195 |
+| makeVec 1k | 0.642 | 1.284 | 0.767 | 0.888 | 1.181 | 1.093 |
+| callback 1k | 6.793 | 0.427 | 49.751 | 114.064 | 8.256 | 118.52 |
+| method x1000 | 2.969 | 9.42 | - | 3.325 | 3.543 | 4.752 |
+| field x1000 | 1.284 | 9.411 | - | 3.243 | 0.948 | 4.499 |
+| construct x1000 | 53.392 | 10.794 | - | 153.278 | 42.77 | 97.267 |
+| primes 2M | 5731.733 | 20584.398 | 4431.269 | 5085.15 | 5980.392 | 6120 |
+
+`accept.mjs` exits 0: `accept node: 14/15` with `primes 2M` slower and parked (12.7% above
+wasm-bindgen; its record is `docs/WASM.md`, "`primes 2M` against Rust wasm"), `accept chrome: 15/15`.
+`add x1000` on Node is 6.2% above wasm-bindgen's recorded 2.515. `makeVec 1k` in Chrome reads 1.181
+against 1.093, 8.1% above with a bar of 10%: inside the 0.9% to 9.1% band the trace above gives the
+row after the earlier rows, so the next quiet run can land on either side of the bar with no change
+in the code.
+
+Not measured: a second quiet run; the machine's time since boot; any row on another machine.
