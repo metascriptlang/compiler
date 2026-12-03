@@ -93,7 +93,7 @@ void msPromiseFirstCb(void* env);
 void msPromiseFirstDrop(void* env);
 
 static inline void msPromiseFirstWatch(void* fut, void* env) {
-	msFutureAddCallback(fut, msActorStampCollectorIf((msClosure){ .fn = (msClosureFn)msPromiseFirstCb, .env = env }, msPromiseFirstDrop));
+	msFutureAddCallback(fut, msActorStampCollectorIf((msClosure){ .fn = (msClosureFn)msPromiseFirstCb, .env = env }, msPromiseFirstDrop, fut));
 }
 
 void msPromiseAllCb(void* env);
@@ -102,11 +102,11 @@ void msPromiseAllTypedCb(void* env);
 void msPromiseAllTypedDrop(void* env);
 
 static inline void msPromiseAllTypedWatch(void* fut, void* env) {
-	msFutureAddCallback(fut, msActorStampCollectorIf((msClosure){ .fn = (msClosureFn)msPromiseAllTypedCb, .env = env }, msPromiseAllTypedDrop));
+	msFutureAddCallback(fut, msActorStampCollectorIf((msClosure){ .fn = (msClosureFn)msPromiseAllTypedCb, .env = env }, msPromiseAllTypedDrop, fut));
 }
 
 static inline void msPromiseAllWatch(void* fut, void* env) {
-	msFutureAddCallback(fut, msActorStampCollectorIf((msClosure){ .fn = (msClosureFn)msPromiseAllCb, .env = env }, msPromiseAllDrop));
+	msFutureAddCallback(fut, msActorStampCollectorIf((msClosure){ .fn = (msClosureFn)msPromiseAllCb, .env = env }, msPromiseAllDrop, fut));
 }
 
 #define MS_PTR sizeof(void*)
@@ -231,7 +231,7 @@ void msPromiseAllSettledCb(void* env);
 void msPromiseAllSettledDrop(void* env);
 
 static inline void msPromiseAllSettledWatch(void* fut, void* env) {
-	msFutureAddCallback(fut, msActorStampCollectorIf((msClosure){ .fn = (msClosureFn)msPromiseAllSettledCb, .env = env }, msPromiseAllSettledDrop));
+	msFutureAddCallback(fut, msActorStampCollectorIf((msClosure){ .fn = (msClosureFn)msPromiseAllSettledCb, .env = env }, msPromiseAllSettledDrop, fut));
 }
 
 #endif

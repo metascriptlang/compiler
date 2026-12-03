@@ -135,6 +135,10 @@ void msActorVisitResume(msActor* a) {
     msCurrentActor = a;
 }
 
+bool msActorVisitRunJobs(msActor* a, const void* awaited) {
+    return a->jobs != NULL && msActorRunJobs(a, a->jobs, MS_ACTOR_BATCH, awaited) > 0;
+}
+
 msClosure msActorStamp(msClosure cb, void (*drop)(void*), void* chain) {
     msActorJob* r = msActorJobNew(cb, drop, chain);
     if (chain != NULL) r->startedBy = ((msAsyncCbEnv*)chain)->scope;
@@ -156,9 +160,10 @@ msActorScope msActorScopeSwap(msActorScope next) {
     return outer;
 }
 
-msClosure msActorStampCollector(msClosure cb, void (*drop)(void*)) {
+msClosure msActorStampCollector(msClosure cb, void (*drop)(void*), void* source) {
     msActorJob* r = msActorJobNew(cb, drop, NULL);
     r->completion = true;
+    r->source = source;
     return (msClosure){ .fn = (msClosureFn)msActorJobFire, .env = r };
 }
 
@@ -197,6 +202,7 @@ static void msFutureInFlightDrop(void* fut) {
 void* msActorStampCompletion(void* fut) {
     msActorJob* r = msActorJobNew((msClosure){ .fn = (msClosureFn)msFutureSettleOnActor, .env = fut }, msFutureInFlightDrop, NULL);
     r->completion = true;
+    r->source = fut;
     atomic_store_explicit(&r->envBusy, true, memory_order_relaxed);
     return r;
 }

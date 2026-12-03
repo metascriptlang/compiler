@@ -1413,6 +1413,7 @@ void* msWaitFor(void* fp) {
 	while (!atomic_load_explicit(&fut->finished, memory_order_acquire)) {
 		if (queued && msPoolRunEdge(fp, true, true)) continue;
 		queued = msFutureHasEdge(fut);
+		if (msActorWaitRunsJobs(fp)) continue;
 		if (!worker) {
 			if (!spare) spare = msPoolCompensate(fp, "an await of a promise");
 			if (!msRunOnce(msMainWaitMs()) && msNothingCanSettle()) msExitUnsettledAwait();
@@ -1440,6 +1441,7 @@ void msWaitForReady(void* fp) {
 	while (!atomic_load_explicit(&fut->finished, memory_order_acquire)) {
 		if (queued && msPoolRunEdge(fp, true, true)) { spins = 0; helped = true; continue; }
 		queued = msFutureHasEdge(fut);
+		if (msActorWaitRunsJobs(fp)) { spins = 0; continue; }
 		if (!worker) {
 			if (!spare) spare = msPoolCompensate(fp, "an await of a promise");
 			if (!msRunOnce(msMainWaitMs()) && msNothingCanSettle()) msExitUnsettledAwait();

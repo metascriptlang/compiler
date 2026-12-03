@@ -85,7 +85,7 @@ typedef struct msActor msActor;
 MS_TLS_EXTERN(msActor*, msCurrentActor);
 #define MS_ACTOR_JOB_PATH __attribute__((cold, noinline))
 MS_ACTOR_JOB_PATH msClosure msActorStamp(msClosure cb, void (*drop)(void*), void* chain);
-MS_ACTOR_JOB_PATH msClosure msActorStampCollector(msClosure cb, void (*drop)(void*));
+MS_ACTOR_JOB_PATH msClosure msActorStampCollector(msClosure cb, void (*drop)(void*), void* source);
 MS_ACTOR_JOB_PATH void* msActorStampTimer(msClosure cb, int64_t id, bool periodic);
 MS_ACTOR_JOB_PATH void* msActorStampEnvRelease(void* env);
 MS_ACTOR_JOB_PATH void msActorJobEnvIdle(void* job);
@@ -105,6 +105,7 @@ MS_ACTOR_JOB_PATH msActorScope msActorScopeSwap(msActorScope next);
 MS_ACTOR_JOB_PATH void msActorLendStepped(void* chain);
 MS_ACTOR_JOB_PATH void msActorVisitPark(msActor* a);
 MS_ACTOR_JOB_PATH void msActorVisitResume(msActor* a);
+MS_ACTOR_JOB_PATH bool msActorVisitRunJobs(msActor* a, const void* awaited);
 
 /* Set by the first thread to enter an actor; a thread whose msCurrentActor is set has
  * set it itself, so a relaxed read is enough and a program without actors reads no TLS. */
@@ -132,8 +133,8 @@ static inline msClosure msActorStampIf(msClosure cb, void (*drop)(void*), void* 
 	return cb;
 }
 
-static inline msClosure msActorStampCollectorIf(msClosure cb, void (*drop)(void*)) {
-	if (__builtin_expect(msActorCurrentForJobs() != NULL, 0)) return msActorStampCollector(cb, drop);
+static inline msClosure msActorStampCollectorIf(msClosure cb, void (*drop)(void*), void* source) {
+	if (__builtin_expect(msActorCurrentForJobs() != NULL, 0)) return msActorStampCollector(cb, drop, source);
 	return cb;
 }
 
@@ -149,6 +150,11 @@ static inline void msActorStepBack(msActor* a) {
 	if (__builtin_expect(a != NULL, 0)) msActorVisitResume(a);
 }
 
+static inline bool msActorWaitRunsJobs(const void* awaited) {
+	msActor* a = msActorCurrentForJobs();
+	return __builtin_expect(a != NULL, 0) && msActorVisitRunJobs(a, awaited);
+}
+
 /* The future that ends a lend the running actor makes: the reply of a CALL that borrows, or
  * a borrowing task it awaits where it is written (ULTRALOCK A4, V6). */
 static inline void* msActorLendFuture(void* fut) {
@@ -158,6 +164,7 @@ static inline void* msActorLendFuture(void* fut) {
 #else
 #define MS_ACTOR_JOBS 0
 static inline bool msActorMaybeCurrent(void) { return false; }
+static inline bool msActorWaitRunsJobs(const void* awaited) { (void)awaited; return false; }
 static inline void* msActorLendFuture(void* fut) {
 	return fut;
 }
@@ -165,8 +172,8 @@ static inline msClosure msActorStampIf(msClosure cb, void (*drop)(void*), void* 
 	(void)drop; (void)chain;
 	return cb;
 }
-static inline msClosure msActorStampCollectorIf(msClosure cb, void (*drop)(void*)) {
-	(void)drop;
+static inline msClosure msActorStampCollectorIf(msClosure cb, void (*drop)(void*), void* source) {
+	(void)drop; (void)source;
 	return cb;
 }
 #endif
@@ -796,6 +803,7 @@ typedef struct {
 void msFutureEdgeAll(void* result, void* const* inputs, int32_t count);
 void msFutureEdgeSettle(void* result, int32_t index);
 void msFutureEdgeAwait(void* retFut, void* awaited);
+bool msFutureWaitsOn(const void* awaited, const void* target);
 
 void msAsyncCb(void* raw);
 void msAsyncStart(void* retFut, msClosure stepper);
