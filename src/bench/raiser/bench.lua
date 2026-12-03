@@ -243,4 +243,15 @@ bench("nullable string local 1k", 0, function()
 	sink = sink + s
 end)
 
+local taggedNames = { "ab", "cd" }
+bench("struct with string local 1k", 0, function()
+	local s = 0
+	local t = { name = taggedNames[1], n = 0 }
+	for i = 0, 999 do
+		t = { name = taggedNames[i % 2 + 1], n = i }
+		s = s + #t.name + t.n
+	end
+	sink = sink + s
+end)
+
 if sink < 0 then print("unreachable", sink) end

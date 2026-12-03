@@ -7,6 +7,9 @@ import { benchNativeSqrt } from "./benchNative.h";
 
 let sink: number = 0;
 
+struct NamedCount { name: string; n: int64 }
+const taggedNames: string[] = ["ab", "cd"];
+
 class P {
 	x: int64;
 	y: int64;
@@ -252,6 +255,15 @@ bench("nullable string local 1k", 0, () => {
 	for (let i: int64 = 0; i < 1000; i = i + 1) {
 		m = (i & 1) == 0 ? "ab" : null;
 		if (m !== null) s = s + m.length;
+	}
+	sink += s as float64;
+});
+bench("struct with string local 1k", 0, () => {
+	let s: int64 = 0;
+	let t: NamedCount = { name: taggedNames[0], n: 0 };
+	for (let i: int64 = 0; i < 1000; i = i + 1) {
+		t = { name: taggedNames[i & 1], n: i };
+		s = s + t.name.length + t.n;
 	}
 	sink += s as float64;
 });
