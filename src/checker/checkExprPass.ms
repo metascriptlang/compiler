@@ -3280,10 +3280,11 @@ function checkTypeAssertion(ctx: CheckerContext, node: Node, expectedType: Type 
 	if (d.asType == "!") {
 		checkExpr(ctx, d.asExpr, null);
 		const st0 = d.asExpr.nodeType;
-		if (st0 != null && isMaybeType(st0) && st0.typeReturn != null) {
-			node.nodeType = st0.typeReturn;
-		} else if (st0 != null && st0.kind == TypeKind.Union && unwrapRefNullUnion(st0) != null) {
-			node.nodeType = unwrapRefNullUnion(st0);
+		const seen = st0 != null ? peelTransparentInstance(st0) : null;
+		if (seen != null && isMaybeType(seen) && seen.typeReturn != null) {
+			node.nodeType = seen.typeReturn;
+		} else if (seen != null && seen.kind == TypeKind.Union && unwrapRefNullUnion(seen) != null) {
+			node.nodeType = unwrapRefNullUnion(seen);
 		} else {
 			node.nodeType = st0 != null ? st0 : inferredType();
 		}
