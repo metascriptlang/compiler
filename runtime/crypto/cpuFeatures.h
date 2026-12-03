@@ -14,24 +14,64 @@
 #define MS_CPU_SHA512 2
 /* AES rounds plus the carry-less multiply GHASH uses: AES-NI + PCLMULQDQ (+ SSSE3, SSE4.1), or Arm AES + PMULL. */
 #define MS_CPU_AES 4
+/* AES-GCM on VAES + VPCLMULQDQ: over 512-bit registers (AVX512BW/VL, BMI2, the OS saving the opmask and zmm state,
+ * and a core that keeps its clock under zmm), or over 256-bit ones (AVX2). */
+#define MS_CPU_VAES_AVX512 8
+#define MS_CPU_VAES_AVX2 16
 
 #if defined(__x86_64__)
 #define MS_CPU_AES_TARGET __attribute__((target("aes,pclmul,ssse3,sse4.1")))
+#define MS_CPU_VAES_AVX2_TARGET __attribute__((target("aes,pclmul,ssse3,sse4.1,avx,avx2,vaes,vpclmulqdq")))
+#define MS_CPU_VAES_AVX512_TARGET __attribute__((target("aes,pclmul,ssse3,sse4.1,avx,avx2,vaes,vpclmulqdq,avx512f,avx512bw,avx512vl,bmi2")))
 #elif defined(__aarch64__)
 #define MS_CPU_AES_TARGET __attribute__((target("+aes")))
 #else
 #define MS_CPU_AES_TARGET
 #endif
+#ifndef MS_CPU_VAES_AVX2_TARGET
+#define MS_CPU_VAES_AVX2_TARGET
+#define MS_CPU_VAES_AVX512_TARGET
+#endif
 
 #if defined(__x86_64__) && (defined(__clang__) || defined(__GNUC__))
 #include <cpuid.h>
+/* Every XCR0 bit AVX-512 needs (SSE, AVX, opmask, ZMM_Hi256, Hi16_ZMM). macOS is refused: its kernel once corrupted
+ * the opmask registers and sets these bits only after the first AVX-512 fault. */
+static inline int msCpuOsSavesZmm(unsigned long long xcr0) {
+#if defined(__APPLE__)
+	(void)xcr0;
+	return 0;
+#else
+	return (xcr0 & 0xe6) == 0xe6;
+#endif
+}
+/* Intel cores through Ice Lake and Tiger Lake lower their clock for the whole core under zmm, slowing unrelated code. */
+static inline int msCpuAvoidsZmm(int family, int model) {
+	unsigned vendor, ebx, ecx, edx;
+	if (!__get_cpuid(0, &vendor, &ebx, &ecx, &edx) || ebx != 0x756e6547 || edx != 0x49656e69 || ecx != 0x6c65746e) return 0;
+	return family == 6 && (model == 85 || model == 106 || model == 108 || model == 125 || model == 126 || model == 140 || model == 141);
+}
 static inline int msCpuDetect(void) {
 	unsigned eax, ebx, ecx, edx;
 	int found = 0;
 	if (!__get_cpuid(1, &eax, &ebx, &ecx, &edx)) return 0;
 	const int ssse3 = (ecx >> 9) & 1, sse41 = (ecx >> 19) & 1, aes = (ecx >> 25) & 1, clmul = (ecx >> 1) & 1;
 	if (ssse3 && sse41 && aes && clmul) found |= MS_CPU_AES;
-	if (ssse3 && sse41 && __get_cpuid_count(7, 0, &eax, &ebx, &ecx, &edx) && ((ebx >> 29) & 1)) found |= MS_CPU_SHA256;
+	const int osxsave = (ecx >> 27) & 1, avx = (ecx >> 28) & 1;
+	unsigned long long xcr0 = 0;
+	if (osxsave) {
+		unsigned lo, hi;
+		__asm__ volatile("xgetbv" : "=a"(lo), "=d"(hi) : "c"(0));
+		xcr0 = ((unsigned long long)hi << 32) | lo;
+	}
+	const int family = (eax >> 8) & 0xf, model = ((eax >> 4) & 0xf) | (((eax >> 16) & 0xf) << 4);
+	if (!__get_cpuid_count(7, 0, &eax, &ebx, &ecx, &edx)) return found;
+	if (ssse3 && sse41 && ((ebx >> 29) & 1)) found |= MS_CPU_SHA256;
+	const int avx2 = (ebx >> 5) & 1, bmi2 = (ebx >> 8) & 1, avx512f = (ebx >> 16) & 1, avx512bw = (ebx >> 30) & 1,
+		avx512vl = (ebx >> 31) & 1, vaes = (ecx >> 9) & 1, vpclmulqdq = (ecx >> 10) & 1;
+	if (!(found & MS_CPU_AES) || !avx || !avx2 || !vaes || !vpclmulqdq || (xcr0 & 6) != 6) return found;
+	found |= MS_CPU_VAES_AVX2;
+	if (msCpuOsSavesZmm(xcr0) && avx512f && avx512bw && avx512vl && bmi2 && !msCpuAvoidsZmm(family, model)) found |= MS_CPU_VAES_AVX512;
 	return found;
 }
 #elif defined(__aarch64__) && defined(__linux__)
