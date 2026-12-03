@@ -1,5 +1,4 @@
 // @skip-js: C-only by design: user lifecycle hooks run where the DRC runs; JS has no destructors
-// @xfail(raiser): the Raiser VM runs no lifecycle hooks and frees a 1 000 000-link list recursively
 // @stdout: chain 50 ok 50 hooks
 // @stdout: chain 1000000 ok 1000000 hooks
 // @stdout: deep-first 50 ok 100 hooks

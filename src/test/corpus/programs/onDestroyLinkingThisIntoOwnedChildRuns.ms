@@ -1,5 +1,4 @@
 // @skip-js: onDestroy does not run on JS
-// @xfail(raiser): the Raiser VM runs no lifecycle hooks and frees a 1 000 000-link list recursively
 // @stdout: one level done
 // @stdout: two levels done
 // @stdout: chain 50 done 50 hooks

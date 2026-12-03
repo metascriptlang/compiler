@@ -1,5 +1,5 @@
 // @skip-js: C-only by design: user lifecycle hooks run where the DRC runs; JS has no destructors
-// @xfail(raiser): the Raiser VM frees a 1 000 000-link list recursively and overflows its own native stack, on the base compiler as well
+// @xfail(raiser): the program builds a `Locked` cell and calls `lockedUpdate`, which the Raiser does not run: "Arc and Locked cells are not built on the Raiser VM yet" and no host bridge for `msLockedHeldHere`; the drop itself is covered by dropLongChainThroughArrays and dropLongChainHookCount
 // @stdout: worker chain 1000000 sum 499999500000
 // @stdout: worker tags 300000 in order
 // note: a spawned task runs on a pool thread whose stack is smaller than the main thread's; dropping a 1 000 000-link list there, and a 300 000-link list whose struct hooks must run deepest first, finishes without overflowing that stack
