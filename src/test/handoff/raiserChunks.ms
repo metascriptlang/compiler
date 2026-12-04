@@ -6,6 +6,7 @@ import { encodeRaiserChunk, encodeRaiserProgram } from "../../raiser/chunk";
 import { RaiserModule } from "../../raiser/module";
 import { mkdirExclusive, ensureDir, removeAll, writeFile, readFile } from "std/fs";
 import { tmpDir } from "std/os";
+import { setRecoverableBuild, BUILD_STOPPED } from "../../compiler/io";
 
 const FIXTURES = "src/test/hcr/fixtures";
 
@@ -503,4 +504,38 @@ test "an app edit that starts and stops using a library generic leaves the libra
 	assert boxes == "view.ms | view.ms", boxes;
 	const out = sameOutput(flowFiles(BOX_WITH_LATER_ASYNC, BOX_VIEW));
 	assert out == "", out;
+}
+
+// The checker accepts this; the lowering refuses it, after a kept session's lowering has started writing over what the check left.
+const REFUSED_WHILE_LOWERING = `type Fd = distinct int32;
+function onDestroy(this x: Fd): void { console.log("close"); }
+function open(n: int32): Fd { return n as Fd; }
+function fds(): void { const xs: Fd[] = [open(1), open(2)]; console.log(xs.length.toString()); }
+fds();
+`;
+
+test "a compile the lowering refuses leaves the session's next compile the same as a fresh one" {
+	const dir = freshDir("refused");
+	try {
+		const entry = writeProject(dir, registryFiles());
+		const fresh = chunksOf(entry);
+		const session = createBuildSession(true);
+		chunksOf(entry, session);
+		writeFile(entry, REGISTRY_MAIN + REFUSED_WHILE_LOWERING);
+		let stopped = "compiled";
+		setRecoverableBuild(true);
+		try {
+			chunksOf(entry, session);
+		} catch (e) {
+			stopped = e.message;
+		} finally {
+			setRecoverableBuild(false);
+		}
+		assert stopped == BUILD_STOPPED, stopped;
+		writeFile(entry, REGISTRY_MAIN);
+		const again = chunksOf(entry, session);
+		assert changed(fresh, again) == "", changed(fresh, again);
+	} finally {
+		removeAll(dir);
+	}
 }
