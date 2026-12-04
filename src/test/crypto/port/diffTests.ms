@@ -7,5 +7,6 @@ import "./coreNativeDiffTest";
 import "./ed25519DifferentialTest";
 import "./kdfDifferentialTest";
 import "./pcurveDiffTest";
+import "./rsaBlindingTest";
 import "./rsaDifferentialTest";
 import "./sha2DiffTest";

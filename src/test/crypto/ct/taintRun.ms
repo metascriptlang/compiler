@@ -121,7 +121,7 @@ const iv16: uint8[] = [16, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1];
 
 const cases: string[] = [
 	"x25519", "ed25519Public", "ed25519Sign", "p256Public", "p256Sign", "p256Ecdh", "p384Public", "p384Sign", "p384Ecdh",
-	"rsaSignPkcs1", "rsaOaepDecrypt", "gcdModinv2048", "gcdModinvGeneric", "aesGcmSeal", "aesGcmSealLong", "aesGcmOpen", "aesGcmOpenLong", "aesCbcEncrypt", "aesCbcDecrypt",
+	"rsaSignPkcs1", "rsaOaepDecrypt", "rsaSignPkcs1Reuse", "rsaOaepDecryptReuse", "gcdModinv2048", "gcdModinvGeneric", "aesGcmSeal", "aesGcmSealLong", "aesGcmOpen", "aesGcmOpenLong", "aesCbcEncrypt", "aesCbcDecrypt",
 	"aesCbcDecryptLong", "xchachaSeal",
 	"xchachaSealLong", "xchachaOpen", "sha256", "sha512", "hmacSha256", "hkdfSha256", "pbkdf2Sha256", "blake2bKeyed", "argon2i", "argon2id",
 	"leakyBranch", "leakyIndex", "noop",
@@ -182,6 +182,16 @@ function run(name: string, taint: boolean): uint8[] {
 	if (name == "p384Ecdh") return or(ecdhShared(p384, secretOf(5, 48, taint), or(ecPublicPoint(p384, fixed(7, 48)), "peer")), name);
 	if (name == "rsaSignPkcs1") return or(rsaSignPkcs1(rsaKeyTainted(taint), "sha256", message), name);
 	if (name == "rsaOaepDecrypt") return or(rsaOaepDecrypt(rsaKeyTainted(taint), oaepSha256.decodeHex()), name);
+	if (name == "rsaSignPkcs1Reuse") {
+		const key = rsaKeyTainted(taint);
+		or(rsaSignPkcs1(key, "sha256", message), name);
+		return or(rsaSignPkcs1(key, "sha256", message), name);
+	}
+	if (name == "rsaOaepDecryptReuse") {
+		const key = rsaKeyTainted(taint);
+		or(rsaOaepDecrypt(key, oaepSha256.decodeHex()), name);
+		return or(rsaOaepDecrypt(key, oaepSha256.decodeHex()), name);
+	}
 	if (name == "gcdModinv2048") return gcdModinvOf(2048, taint);
 	if (name == "gcdModinvGeneric") return gcdModinvOf(2112, taint);
 	if (name == "aesGcmSeal" || name == "aesGcmSealLong") {
