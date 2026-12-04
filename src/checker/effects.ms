@@ -501,19 +501,31 @@ function walkNestedRoutine(dispatchRegistry: DispatchRegistry, decl: Node, e: Ef
 	return c;
 }
 
+function peelFunctionValue(n: Node): Node {
+	let cur = peelConv(n);
+	while (cur.kind == NodeKind.TypeAssertion || cur.kind == NodeKind.HiddenSubConv) {
+		const inner = cur.kind == NodeKind.TypeAssertion ? (cur.data as TypeAssertionData).asExpr : (cur.data as HiddenStdConvData).convExpr;
+		if (functionSlotOf(inner.nodeType) == null) return cur;
+		cur = peelConv(inner);
+	}
+	return cur;
+}
+
 function isOwnParam(n: Node | null): boolean {
-	if (n == null || n.kind != NodeKind.Identifier) return false;
-	const sym = n.resolvedSym;
+	if (n == null) return false;
+	const p = peelFunctionValue(n);
+	if (p.kind != NodeKind.Identifier) return false;
+	const sym = p.resolvedSym;
 	return sym != null && sym.symbolKind == SymbolKind.Parameter && ownParams.includes(sym.name);
 }
 
 function isOwnParamField(n: Node | null, e: Effect): boolean {
 	if (n == null || !reachesModuleState(e)) return false;
-	let cur = peelConv(n);
+	let cur = peelFunctionValue(n);
 	if (cur.kind == NodeKind.Identifier) {
 		const bound = unitConst(cur.resolvedSym);
 		if (bound == null) return false;
-		cur = peelConv(bound);
+		cur = peelFunctionValue(bound);
 	}
 	return cur.kind == NodeKind.MemberExpr && judgedHere(cur, 0);
 }
@@ -682,7 +694,7 @@ function boundRoutineEffect(dispatchRegistry: DispatchRegistry, sym: Symbol, e: 
 function argumentEffect(dispatchRegistry: DispatchRegistry, site: Node, arg: Node, e: Effect): EffectCause | null {
 	if (functionSlotOf(arg.nodeType) == null) return unjudgedHolder(dispatchRegistry, site, arg, e);
 	if (reachesModuleState(e) && isSendableFunction(arg.nodeType)) return null;
-	const a = peelConv(arg);
+	const a = peelFunctionValue(arg);
 	if (a.kind == NodeKind.NullLiteral || isRoutineNode(a) || isOwnParam(a) || isOwnParamField(a, e)) return null;
 	if (a.kind == NodeKind.Identifier && a.resolvedSym != null) {
 		if (isRoutine(a.resolvedSym)) return e == Effect.RunsJs ? through(arg, "passes '" + a.resolvedSym!.name + "'", routineEffect(dispatchRegistry, a.resolvedSym!, e)) : null;
