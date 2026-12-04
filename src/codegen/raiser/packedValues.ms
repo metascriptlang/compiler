@@ -462,7 +462,7 @@ export function literalValue(s: RaiserCompState, t: Type): int32 {
 		: body.kind == TypeKind.EnumLiteral
 			? raiserInt(enumMemberValue(body.typeReturn!,
 				body.typeReturn!.typeNames.indexOf(body.typeNames[0]) as int32) as int64)
-			: zeroScalar(body);
+			: zeroScalar(s, body);
 	const reg = allocReg(s, body.kind == TypeKind.BooleanLiteral
 		? RaiserRegClass.Bool : body.kind == TypeKind.Void
 			? RaiserRegClass.Ref : regClassOf(s, body));
@@ -665,7 +665,7 @@ function unpack(
 	}
 	if (isMaybeType(body)) {
 		const result = allocReg(s, regClassOf(s, place.valueType));
-		emitLoadConst(s, result, zeroScalar(place.valueType));
+		emitLoadConst(s, result, zeroScalar(s, place.valueType));
 		const absent = emitBranchIfFalsy(s, emitPackedLoad(s, layouts,
 			packedField(s, layouts, place, "present")));
 		const value = unpack(s, layouts, packedField(s, layouts, place, "value"));

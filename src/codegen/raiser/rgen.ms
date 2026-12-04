@@ -506,7 +506,7 @@ function zeroedByNewObject(s: RaiserCompState, thisType: Type | null, name: stri
 	if (slot < 0) return false;
 	const cls = slotKindsOf(s, thisType)[slot];
 	if (cls != RaiserRegClass.Word && cls != RaiserRegClass.Float && cls != RaiserRegClass.Bool || regClassOf(s, fieldType) != cls) return false;
-	const zero = zeroScalar(fieldType);
+	const zero = zeroScalar(s, fieldType);
 	return (zero.kind == RaiserValueKind.Int || zero.kind == RaiserValueKind.Bool) && zero.intVal == 0 || zero.kind == RaiserValueKind.Float && zero.floatVal == 0.0;
 }
 
@@ -1108,7 +1108,7 @@ export function generateRaiserProject(modules: RaiserModuleInput[], dispatchRegi
 	const zeroState = createCompState();
 	for (let gi = 0; gi < globalCount; gi += 1) compiled.globalInit.push(raiserNil());
 	for (const entry of globals.items) {
-		if (isScalarClass(regClassOf(zeroState, entry.symbol.symbolType))) compiled.globalInit[entry.index] = zeroScalar(entry.symbol.symbolType);
+		if (isScalarClass(regClassOf(zeroState, entry.symbol.symbolType))) compiled.globalInit[entry.index] = zeroScalar(zeroState, entry.symbol.symbolType);
 	}
 	for (let ri = 0; ri < plan.records.length; ri += 1) {
 		const path = plan.records[ri];

@@ -245,7 +245,7 @@ function compileVariableDeclValue(s: RaiserCompState, node: Node, d: VariableDec
 		}
 	} else {
 		const global = resolveGlobal(s, node.resolvedSym);
-		if (global >= 0 && zeroIsNil(node.nodeType)) return;
+		if (global >= 0 && zeroIsNil(s, node.nodeType)) return;
 		const reg = emitZeroValue(s, node.nodeType);
 		if (global >= 0) {
 			emitInst(s, raiserABC(RaiserOpcode.StoreGlobal, reg, global, 0));

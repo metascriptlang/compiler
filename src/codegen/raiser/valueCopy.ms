@@ -1,4 +1,5 @@
 import { Type, TypeKind, TypeFlag, AttachedOp } from "../../ast/node";
+import { SymbolFlag, hasFlag } from "../../checker/symbol";
 import { userHookOf } from "../../transform/lowering/destructorLifting";
 import { TAG_FIELD, VALUE_FIELD } from "../../transform/lowering/unionTagLower";
 import { getOpByKey } from "../c/types";
@@ -16,7 +17,7 @@ import { peelToRepr, unwrapRef, isUncountedElement, getElementType, isAwaitable,
 import { createNameSet } from "../../transform/context";
 import { canFormAcycle } from "../../transform/cycles";
 import { RaiserCompState, emitInst, allocReg, allocWord, allocBool, allocRef, allocDyn, classOfReg, addConst, emitLoadConst, classOfConstant, emitBranchIfFalsy, emitJumpPlaceholder, patchJumpTo, codeLen, queueRaiserCompileError, emitTrap, emitTrapNil, resolveRoutine, slotInst, CLOSURE_PAIR, CLOSURE_PAIR_KINDS, classSymOfType, layoutOperand, compilingChunk } from "./context";
-import { sameType } from "../../checker/compat";
+import { sameType, nonNullMemberOfNullable } from "../../checker/compat";
 
 export function packedSlotShapeOf(
 	layouts: VmLayouts,
@@ -292,9 +293,9 @@ function zeroShape(t: Type | null): Type | null {
 	return zeroShape(repr);
 }
 
-export function zeroScalar(t: Type | null): RaiserValue {
+export function zeroScalar(s: RaiserCompState, t: Type | null): RaiserValue {
 	if (t == null) return raiserNil();
-	if (isPlainFunctionPointer(t)) return raiserInt(0);
+	if (isPlainFunctionPointer(t) || addressedPtrTo(s, t) != null && skipModifier(t)!.kind == TypeKind.Ptr) return raiserInt(0);
 	return match (literalBase(t).kind) {
 		TypeKind.Int8 | TypeKind.Int16 | TypeKind.Int32 | TypeKind.Int64 | TypeKind.Uint8 | TypeKind.Uint16 | TypeKind.Uint32 | TypeKind.Uint64 | TypeKind.Enum | TypeKind.Char => raiserInt(0),
 		TypeKind.Number | TypeKind.Float32 | TypeKind.Float64 => raiserFloat(0),
@@ -368,7 +369,7 @@ function emitZeroOf(s: RaiserCompState, valueType: Type | null, open: Type[]): i
 		open.pop();
 		return object;
 	}
-	const zero = zeroScalar(t);
+	const zero = zeroScalar(s, t);
 	const scalar = allocReg(s, classOfConstant(zero));
 	emitLoadConst(s, scalar, zero);
 	return scalar;
@@ -394,10 +395,10 @@ export function nullIsZeroValue(valueType: Type | null): boolean {
 	return t != null && (t.kind == TypeKind.Tuple || t.kind == TypeKind.SizedArray || isValueStruct(t));
 }
 
-export function zeroIsNil(valueType: Type | null): boolean {
+export function zeroIsNil(s: RaiserCompState, valueType: Type | null): boolean {
 	const t = isAwaitable(valueType) ? null : zeroShape(valueType);
 	if (t != null && (t.kind == TypeKind.Array || t.kind == TypeKind.SizedArray || t.kind == TypeKind.Tuple || isValueStruct(t))) return false;
-	return zeroScalar(t).kind == RaiserValueKind.Nil;
+	return zeroScalar(s, t).kind == RaiserValueKind.Nil;
 }
 
 export function emitZeroValue(s: RaiserCompState, valueType: Type | null): int32 {
@@ -492,6 +493,7 @@ export function addressedStructOf(s: RaiserCompState, t: Type | null): Type | nu
 	let body: Type = bare;
 	while ((body.kind == TypeKind.Alias || body.kind == TypeKind.Distinct || body.kind == TypeKind.GenericInstance) && body.typeReturn != null) body = body.typeReturn;
 	if (body.kind != TypeKind.Struct || !isStructType(body) || isMaybeType(body) || body.typeNames.length == 0 || body.typeNames.length != body.typeChildren.length) return null;
+	if (body.sym != null && hasFlag(body.sym, SymbolFlag.ClosureEnv)) return null;
 	for (const field of body.typeChildren) {
 		if (memKindOf(field) == MemKind.Block) return null;
 	}
@@ -514,6 +516,16 @@ function addressPointee(t: Type | null): Type | null {
 export function addressedRefTo(s: RaiserCompState, t: Type | null): Type | null {
 	const pointee = addressPointee(t);
 	return pointee != null ? addressedStructOf(s, pointee) : null;
+}
+
+// The struct a `Ptr` points at when it is one `addressedStructOf` takes, null for every other type. A nullable pointer
+// answers for its pointer arm, whose register is a Dyn that holds the address or nil.
+export function addressedPtrTo(s: RaiserCompState, t: Type | null): Type | null {
+	let bare = skipModifier(t);
+	if (bare == null) return null;
+	const nonNull = nonNullMemberOfNullable(bare);
+	if (nonNull != null) bare = skipModifier(nonNull);
+	return bare != null && bare.kind == TypeKind.Ptr ? addressedStructOf(s, bare.typeReturn) : null;
 }
 
 export function heldByLocation(s: RaiserCompState, pointee: Type | null): boolean {
@@ -747,7 +759,7 @@ function classOfType(s: RaiserCompState, t: Type | null, depth: int32): RaiserRe
 		},
 		TypeKind.Ref | TypeKind.Ptr | TypeKind.Var | TypeKind.Borrow => {
 			if (t.kind == TypeKind.Ptr && skipModifier(t.typeReturn) != null && skipModifier(t.typeReturn)!.kind == TypeKind.Void) return RaiserRegClass.Ref;
-			if ((t.kind == TypeKind.Var || t.kind == TypeKind.Borrow) && addressedStructOf(s, t.typeReturn) != null) return RaiserRegClass.Word;
+			if ((t.kind == TypeKind.Var || t.kind == TypeKind.Borrow || t.kind == TypeKind.Ptr) && addressedStructOf(s, t.typeReturn) != null) return RaiserRegClass.Word;
 			if (heldByLocation(s, t.typeReturn) && !borrowHoldsReference(t)) return RaiserRegClass.Dyn;
 			return classOfType(s, t.typeReturn, depth + 1);
 		},

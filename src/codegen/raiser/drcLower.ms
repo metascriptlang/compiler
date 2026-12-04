@@ -10,7 +10,7 @@ import { makeCall, makeTypedIdentResolved } from "../../transform/util";
 import { raiserFlatCellUnion, raiserBareUnion, raiserStructSlotUnion, raiserPackedEligible } from "../../analyzer/classify";
 import { isUnionSlotLocation } from "../../analyzer/alias";
 import { userHookOf, maybePayloadRunsCopyHook } from "../../transform/lowering/destructorLifting";
-import { storedFramePlace, copyPackedExpr, movePackedExpr, compileExpr, compileIndex, isAddressIdentifier, storeStructAt } from "./expressions";
+import { storedFramePlace, copyPackedExpr, movePackedExpr, compileExpr, compileIndex, isAddressIdentifier, storeStructAt, pointerDerefOf, compileAddressOperand } from "./expressions";
 import { allocPackedValue, emitPackedCopy, isCountedBlock, emitReleaseCounted, emitPackedToAddress, emitAddressToPacked, emitPackedToLegacy } from "./packedValues";
 import { fieldInst, aggregateAssignPlan, isUnionCell, emitValueCopy, emitZeroValue, nullIsZeroValue, emitCellSwap, isInPlaceCell, isNilBranch, emitZeroNilElements, addressedStructOf } from "./valueCopy";
 import {
@@ -500,6 +500,8 @@ export function isFrameOwnershipCall(d: CallExprData): boolean {
 function addressOperand(s: RaiserCompState, arg: Node): Node | null {
 	const place = placeOf(arg);
 	if (addressedStructOf(s, place.nodeType) == null) return null;
+	const dereferenced = pointerDerefOf(s, place);
+	if (dereferenced != null) return dereferenced;
 	if (place.kind == NodeKind.HiddenDeref) {
 		const inner = (place.data as HiddenDerefData).expr;
 		return isAddressIdentifier(s, inner) ? inner : null;
@@ -526,18 +528,18 @@ function compileAddressOwnership(s: RaiserCompState, d: CallExprData, row: numbe
 	if (target != null) {
 		const type = skipModifier(placeOf(d.arguments[0]).nodeType)!;
 		if (isPairRow(s, d, row)) {
-			storeStructAt(s, compileExpr(s, target), placeOf(d.arguments[1]), type);
+			storeStructAt(s, compileAddressOperand(s, target), placeOf(d.arguments[1]), type);
 			return true;
 		}
 		if (isClearRow(d, row)) {
-			emitPackedToAddress(s, s.layouts, compileExpr(s, target), allocPackedValue(s, s.layouts, type));
+			emitPackedToAddress(s, s.layouts, compileAddressOperand(s, target), allocPackedValue(s, s.layouts, type));
 			return true;
 		}
 		return row == ROW_INCREF || row == ROW_DECREF || row == ROW_DECREF_CYCLIC || row == ROW_TRACE || row == ROW_COPY_VALUE && d.arguments.length == 1;
 	}
 	if (source != null && isPairRow(s, d, row) && storedFramePlace(s, placeOf(d.arguments[0])) == null) {
 		const type = skipModifier(placeOf(d.arguments[1]).nodeType)!;
-		const fresh = emitPackedToLegacy(s, s.layouts, emitAddressToPacked(s, s.layouts, compileExpr(s, source), type)).reg;
+		const fresh = emitPackedToLegacy(s, s.layouts, emitAddressToPacked(s, s.layouts, compileAddressOperand(s, source), type)).reg;
 		emitStoreInto(s, name, d.arguments[0], fresh);
 		return true;
 	}

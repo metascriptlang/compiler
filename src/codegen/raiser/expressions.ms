@@ -1,7 +1,7 @@
 // Raiser codegen — Expression compilation
 // AST expression nodes → typed bytecode instructions.
 
-import { ctorBodyPosition, ctorVariantIndex } from "../../checker/ctorRoutine";
+import { ctorBodyPosition, ctorVariantIndex, isCtorSignature } from "../../checker/ctorRoutine";
 import { isRuntimeProcSym, isRuntimeProcCall } from "../../transform/util";
 import { forEachChild } from "../../ast/visitor";
 import { resolveOverloadWinner, overloadAt } from "../c/names";
@@ -24,13 +24,12 @@ import { lookupHost } from "../../raiser/hostRegistry";
 import { opName } from "../../raiser/disasm";
 import { raiserRefusal, stdModuleName, hostRoutineKey } from "../../module/tiers";
 import { demandNativeBridge, isNativeExtern } from "./nativeBridge";
-import { emitAggregateAssign, structShapeOperand, emitValueAssign, needsValueAssign, regClassOf, allocFor, joinClass, heldByLocation, slotClassesOf, layoutOf, slotKindsOf, slotPlacementOf, placedMaybeValues, slotPlaceOf, slotCyclicOf, slotUncountedOf, fieldInst, newArrayInst, borrowHoldsReference, elemWidthOf } from "./valueCopy";
+import { emitAggregateAssign, structShapeOperand, emitValueAssign, needsValueAssign, regClassOf, allocFor, joinClass, heldByLocation, slotClassesOf, layoutOf, slotKindsOf, slotPlacementOf, placedMaybeValues, slotPlaceOf, slotCyclicOf, slotUncountedOf, fieldInst, newArrayInst, borrowHoldsReference, elemWidthOf, packedSlotShapeOf, hookedUnionArm, addressedStructOf, addressedRefTo, addressedPtrTo, emitZeroFill, zeroArrayType, emitOmittedFieldZeros, emitTrapValue, nullIsZeroValue, emitZeroValue } from "./valueCopy";
 import { placedInstanceOf, placedInstances } from "../../checker/instantiate";
 import { nonNullMemberOfNullable } from "../../checker/compat";
-import { typedArrayElement, declaredFieldType, createPrimitive, brandBase, isPlainFunctionPointer, runtimeClassSym, hasGenericParams, classParentOf, widenNumberLiteralType, typeDisplayName, unwrapRefNullUnion, getProperty, getElementType, unwrapRef, typeofTagOf, isMaybeType, isTagCarriedUnion, distinctBody, nullType, peelTransparentInstance, setRepr, int32Type, createPrimitive, skipModifier, peelToStructOrUnion, numberLiteralSet, isStringLike, literalBase, fieldTypeView, declaredFieldType, isAtomicRef, isDiscriminatedUnion, getDiscriminantName, jsMemberKind, unionMemberDisplay, isAwaitable } from "../../checker/types";
+import { typedArrayElement, declaredFieldType, createPrimitive, brandBase, isPlainFunctionPointer, runtimeClassSym, hasGenericParams, classParentOf, widenNumberLiteralType, typeDisplayName, unwrapRefNullUnion, getProperty, getElementType, unwrapRef, typeofTagOf, isMaybeType, isTagCarriedUnion, distinctBody, nullType, peelTransparentInstance, setRepr, int32Type, createPrimitive, skipModifier, peelToStructOrUnion, numberLiteralSet, isStringLike, literalBase, fieldTypeView, declaredFieldType, isAtomicRef, isDiscriminatedUnion, getDiscriminantName, jsMemberKind, unionMemberDisplay, isAwaitable, storesNothing, typeKey, enumMemberValue } from "../../checker/types";
 import { isSlotUnion, storesUnionTag, objectHolderSlots, objectPathHolders } from "../../checker/fit";
 import { SymbolFlag, classDeclNodeOf, hasFlag, makeSymbol } from "../../checker/symbol";
-import { isCtorSignature } from "../../checker/ctorRoutine";
 import { byteViewRefusal, NO_BYTE_MEMORY, pointerOpRefusal, NO_ADDRESS_ARITHMETIC } from "../../checker/byteViews";
 import { isGenericFn } from "../../checker/context";
 import {
@@ -40,21 +39,17 @@ import {
 	callRaiserOnDemand, queueRaiserCompileError, resolveRoutine, knownRoutineIndex, RaiserPackedRoutine, resolveConstructor, resolveClassInit, constructorKey, setRaiserCallSite, inStdDemand, stdRoutineRefusal, refusalAt,
 	callRaiserStmtCompiler, enterSite, emitTrap, emitTrapNil, emitClosurePair, RAISER_KIND_CLOSURE, RAISER_KIND_PLAIN_OBJECT, CLOSURE_PAIR, CLOSURE_PAIR_KINDS, slotInst, resolveGlobal, raiserClassKey, raiserClassId, classSymOfType, landResult, declaredSymbol, emitAbxPlaceholder, patchAbxTo,
 } from "./context";
-import { RaiserFramePlace, allocPackedValue, packedFramePlace, packedField, packedIndex, emitPackedCopy, emitPackedLoad, emitPackedStore, emitLegacyToPacked, emitTypedCellToPacked, emitPackedToLegacy, bodyOf, literalValue, cellMaybeFieldOf, emitCellMaybeLoad, emitCellMaybeStore } from "./packedValues";
+import { RaiserFramePlace, allocPackedValue, packedFramePlace, packedField, packedIndex, emitPackedCopy, emitPackedLoad, emitPackedStore, emitLegacyToPacked, emitTypedCellToPacked, emitPackedToLegacy, bodyOf, literalValue, cellMaybeFieldOf, emitCellMaybeLoad, emitCellMaybeStore, isCountedString, isCountedBlock, emitReleaseCounted, emitCountedCopy, emitCountedCellPack, emitCountedBlockToCell, emitAddressOfBlock, emitAddressToPacked, emitPackedToAddress } from "./packedValues";
 import { nullAccessHead } from "../../transform/maybeCarrier";
 import { projectedPlace } from "../../transform/place";
 import { readsMemberInPlace, ctorTakesArg } from "../../analyzer/inject";
 import { ctorParamsKnown } from "../../checker/ctorSunkParams";
 import { isViewCall } from "../../checker/effects";
-import { packedSlotShapeOf, hookedUnionArm, addressedStructOf, addressedRefTo } from "./valueCopy";
-import { isCountedString, isCountedBlock, emitReleaseCounted, emitCountedCopy, emitCountedCellPack, emitCountedBlockToCell, emitAddressOfBlock, emitAddressToPacked, emitPackedToAddress } from "./packedValues";
 import { lentFirstLocation, lentFirstClass } from "./lentFirst";
 import { allocShapedCall, shapedArgumentBase, emitShapedCall } from "./packedCalls";
 import { vmLayoutOf } from "./layout";
 import { MemKind } from "../../raiser/layout";
-import { storesNothing, typeKey, enumMemberValue } from "../../checker/types";
 import { raiserStructSlotUnion } from "../../analyzer/classify";
-import { emitZeroFill, zeroArrayType, emitOmittedFieldZeros, emitTrapValue, nullIsZeroValue, emitZeroValue } from "./valueCopy";
 import { isMetaWireSym } from "../../compiler/meta/nodeSym";
 import { isNamespaceRef } from "../../transform/lowering/namespaceValueLower";
 
@@ -1033,6 +1028,10 @@ function compilePackedExprRaw(s: RaiserCompState, node: Node, valueType: Type): 
 	if (isAddressIdentifier(s, node) && addressedStructOf(s, node.nodeType) != null && typeKey(skipModifier(node.nodeType)!) == typeKey(valueType)) {
 		return emitAddressToPacked(s, s.layouts, compileExpr(s, node), valueType);
 	}
+	const dereferenced = pointerDerefOf(s, node);
+	if (dereferenced != null && typeKey(skipModifier(node.nodeType)!) == typeKey(valueType)) {
+		return emitAddressToPacked(s, s.layouts, compileAddressOperand(s, dereferenced), valueType);
+	}
 	if (node.kind == NodeKind.HiddenDeref && addressedStructOf(s, node.nodeType) != null && typeKey(node.nodeType!) == typeKey(valueType)) {
 		const inner = (node.data as HiddenDerefData).expr;
 		if (isAddressIdentifier(s, inner) || addressedRefTo(s, inner.nodeType) != null) return emitAddressToPacked(s, s.layouts, compileExpr(s, inner), valueType);
@@ -1263,6 +1262,12 @@ function compileExprRaw(s: RaiserCompState, node: Node): int32 {
 			const d = node.data as TypeAssertionData;
 			const refused = refuseByteView(s, node, d.asExpr.nodeType, node.nodeType);
 			if (refused >= 0) return refused;
+			if (isVoidPointer(d.asExpr.nodeType) && addressedPtrTo(s, node.nodeType) != null) return compileCellPointerAddress(s, d.asExpr);
+			if (isVoidPointer(node.nodeType) && addressedPtrTo(s, d.asExpr.nodeType) != null) {
+				const msg = `cannot convert ${typeDisplayName(skipModifier(d.asExpr.nodeType)!)} to ${typeDisplayName(skipModifier(node.nodeType)!)} on the Raiser VM: the pointer is a raw address and has no object handle to give a Ptr<void>`;
+				queueRaiserCompileError(msg, node.location.line, node.location.column);
+				return emitTrapValue(s, msg, node.nodeType);
+			}
 			const reg = compileExpr(s, d.asExpr);
 			if (node.flags.has(NodeFlag.ObjCheck)) return emitObjConv(s, node, reg);
 			if (node.flags.has(NodeFlag.ConvCheck)) {
@@ -1303,6 +1308,8 @@ function compileExprRaw(s: RaiserCompState, node: Node): int32 {
 		// every @comptime access on cross-module Ref<Struct> types.
 		NodeKind.HiddenDeref => {
 			const hd = node.data as HiddenDerefData;
+			const dereferenced = pointerDerefOf(s, node);
+			if (dereferenced != null) return emitPackedToLegacy(s, s.layouts, emitAddressToPacked(s, s.layouts, compileAddressOperand(s, dereferenced), skipModifier(node.nodeType)!)).reg;
 			const pointer = compileExpr(s, hd.expr);
 			if (classOfReg(s, pointer) == RaiserRegClass.Word && addressedStructOf(s, node.nodeType) != null) return emitPackedToLegacy(s, s.layouts, emitAddressToPacked(s, s.layouts, pointer, node.nodeType!)).reg;
 			const viewType = hd.expr.kind == NodeKind.Identifier && hd.expr.resolvedSym != null ? hd.expr.resolvedSym.symbolType : hd.expr.nodeType;
@@ -1314,9 +1321,6 @@ function compileExprRaw(s: RaiserCompState, node: Node): int32 {
 		NodeKind.HiddenAddr => {
 			const hd = node.data as HiddenDerefData;
 			if (wordAddressNode(s, node)) return compileStructAddress(s, hd.expr);
-			if (isPointerNode(node) && (addressedRefTo(s, hd.expr.nodeType) != null || isAddressIdentifier(s, hd.expr))) {
-				throw new Error(`internal: a Ptr of ${typeDisplayName(skipModifier(hd.expr.nodeType)!)} taken from a by-address parameter or Borrow has no location value: the Raiser holds that address as a raw address`);
-			}
 			if (!heldByLocation(s, hd.expr.nodeType) || borrowHoldsReference(node.nodeType)) return compileExpr(s, hd.expr);
 			const stored = projectedPlace(hd.expr);
 			if (stored != null && isPlace(s, stored)) return compileAddress(s, stored);
@@ -1391,6 +1395,7 @@ function isFreshValue(node: Node): boolean {
 
 function isAddressTarget(s: RaiserCompState, left: Node): boolean {
 	if (isRefParamTarget(left)) return addressedRefTo(s, left.resolvedSym!.symbolType) != null;
+	if (pointerDerefOf(s, left) != null) return true;
 	if (left.kind != NodeKind.HiddenDeref || addressedStructOf(s, left.nodeType) == null) return false;
 	const inner = (left.data as HiddenDerefData).expr;
 	return isAddressIdentifier(s, inner) || addressedRefTo(s, inner.nodeType) != null;
@@ -1399,9 +1404,10 @@ function isAddressTarget(s: RaiserCompState, left: Node): boolean {
 // A whole struct written through its address: the right side is built first, then stored part by part.
 function assignThroughAddress(s: RaiserCompState, left: Node, right: Node): RaiserFramePlace {
 	const refParam = isRefParamTarget(left);
-	const pointee = refParam ? addressedRefTo(s, left.resolvedSym!.symbolType)! : left.nodeType!;
+	const pointee = refParam ? addressedRefTo(s, left.resolvedSym!.symbolType)! : skipModifier(left.nodeType)!;
 	const source = compilePackedExpr(s, right, pointee);
-	const address = compileExpr(s, refParam ? left : (left.data as HiddenDerefData).expr);
+	const dereferenced = pointerDerefOf(s, left);
+	const address = dereferenced != null ? compileAddressOperand(s, dereferenced) : compileExpr(s, refParam ? left : (left.data as HiddenDerefData).expr);
 	emitPackedToAddress(s, s.layouts, address, source);
 	return source;
 }
@@ -1508,6 +1514,8 @@ export function isAddressIdentifier(s: RaiserCompState, node: Node): boolean {
 // block built for a value that is no place.
 function compileStructAddress(s: RaiserCompState, place: Node): int32 {
 	if (place.kind == NodeKind.OutExpr) return compileStructAddress(s, (place.data as OutExprData).outArg);
+	const dereferenced = pointerDerefOf(s, place);
+	if (dereferenced != null) return compileAddressOperand(s, dereferenced);
 	if (isAddressIdentifier(s, place)) return compileExpr(s, place);
 	if (place.kind == NodeKind.HiddenDeref) {
 		const inner = (place.data as HiddenDerefData).expr;
@@ -1524,8 +1532,50 @@ function compileStructAddress(s: RaiserCompState, place: Node): int32 {
 	return dest;
 }
 
+// The pointer `node` dereferences when it is `p[]` (a HiddenDeref) or `p[0]` of a `Ptr` of a struct of scalars: the pointer is the struct's address.
+export function pointerDerefOf(s: RaiserCompState, node: Node): Node | null {
+	if (node.kind != NodeKind.ArrayAccess && node.kind != NodeKind.HiddenDeref) return null;
+	const pointer = node.kind == NodeKind.ArrayAccess ? (node.data as ArrayAccessData).array : (node.data as HiddenDerefData).expr;
+	return addressedPtrTo(s, pointer.nodeType) != null && addressedStructOf(s, node.nodeType) != null ? pointer : null;
+}
+
+function isVoidPointer(t: Type | null): boolean {
+	let bare = skipModifier(t);
+	if (bare == null) return false;
+	const nonNull = nonNullMemberOfNullable(bare);
+	if (nonNull != null) bare = skipModifier(nonNull);
+	return bare != null && bare.kind == TypeKind.Ptr && bare.typeReturn != null && skipModifier(bare.typeReturn)!.kind == TypeKind.Void;
+}
+
+// A Ptr<void> is the handle of an object cell, and the struct pointer cast from it is the address of that cell's memory.
+function compileCellPointerAddress(s: RaiserCompState, source: Node): int32 {
+	let handle = compileExpr(s, source);
+	if (classOfReg(s, handle) == RaiserRegClass.Dyn) {
+		const held = allocRef(s);
+		emitInst(s, raiserABC(RaiserOpcode.Move, held, handle, 0));
+		handle = held;
+	}
+	if (classOfReg(s, handle) != RaiserRegClass.Ref) throw new Error(`internal: a Ptr<void> reached the Raiser as a ${regClassLetter(classOfReg(s, handle))} register, which holds no object handle`);
+	const dest = allocWord(s);
+	emitInst(s, raiserABC(RaiserOpcode.AddrCell, dest, handle, 0));
+	return dest;
+}
+
+// The Word register that holds the address `pointer` names; a nullable pointer's register is unboxed, which stops the VM when it holds null.
+export function compileAddressOperand(s: RaiserCompState, pointer: Node): int32 {
+	const reg = compileExpr(s, pointer);
+	const cls = classOfReg(s, reg);
+	if (cls == RaiserRegClass.Word) return reg;
+	if (cls != RaiserRegClass.Dyn) throw new Error(`internal: a pointer of ${pointer.nodeType == null ? "no type" : typeDisplayName(pointer.nodeType)} reached the Raiser as a ${regClassLetter(cls)} register, which is neither a Word nor a nullable pointer`);
+	const word = allocWord(s);
+	emitInst(s, raiserABC(RaiserOpcode.Move, word, reg, 0));
+	return word;
+}
+
 // The owner register of a field access: the address a by-address owner holds, else the value.
 export function compileFieldOwner(s: RaiserCompState, object: Node): int32 {
+	const dereferenced = pointerDerefOf(s, object);
+	if (dereferenced != null) return compileAddressOperand(s, dereferenced);
 	if (object.kind == NodeKind.HiddenDeref && addressedStructOf(s, object.nodeType) != null) {
 		const inner = (object.data as HiddenDerefData).expr;
 		if (isAddressIdentifier(s, inner) || addressedRefTo(s, inner.nodeType) != null) return compileExpr(s, inner);
@@ -1948,7 +1998,7 @@ export function condJumps(s: RaiserCompState, node: Node, whenTrue: boolean): in
 				emitInst(s, raiserABC(RaiserOpcode.IsKind, isNil, valReg, RaiserValueKind.Nil as number));
 				return jumpIfValue(s, isNil, jumpWhenNil);
 			}
-			if (isEqOp && (isPointerTyped(d.left) || isPointerTyped(d.right))) {
+			if (isEqOp && (isPointerTyped(d.left) || isPointerTyped(d.right)) && addressedPtrTo(s, d.left.nodeType) == null && addressedPtrTo(s, d.right.nodeType) == null) {
 				const lReg = compileExpr(s, d.left);
 				const rReg = compileExpr(s, d.right);
 				const same = allocBool(s);
@@ -2114,7 +2164,7 @@ function compileBinaryExpr(s: RaiserCompState, node: Node): int32 {
 		return negated;
 	}
 
-	if (isEqOp && (isPointerTyped(d.left) || isPointerTyped(d.right))) {
+	if (isEqOp && (isPointerTyped(d.left) || isPointerTyped(d.right)) && addressedPtrTo(s, d.left.nodeType) == null && addressedPtrTo(s, d.right.nodeType) == null) {
 		const lReg = compileExpr(s, d.left);
 		const rReg = compileExpr(s, d.right);
 		const dest = allocBool(s);
@@ -2426,14 +2476,9 @@ function hostValues(args: Node[]): Node[] {
 }
 
 // The register class of an argument slot: the callee's declared parameter says, and an address passed where no parameter is known says Word.
-function isPointerNode(node: Node): boolean {
-	const t = skipModifier(node.nodeType);
-	return t != null && t.kind == TypeKind.Ptr;
-}
-
-// An address taken of a struct of scalars for a by-address position, as against the address a `Ptr` cast takes, which is a location value.
+// An address taken of a struct of scalars, for a by-address position or a `Ptr` cast alike.
 export function wordAddressNode(s: RaiserCompState, node: Node): boolean {
-	return node.kind == NodeKind.HiddenAddr && !isPointerNode(node) && addressedStructOf(s, (node.data as HiddenDerefData).expr.nodeType) != null;
+	return node.kind == NodeKind.HiddenAddr && addressedStructOf(s, (node.data as HiddenDerefData).expr.nodeType) != null;
 }
 
 function argumentClass(s: RaiserCompState, declared: Type | null, arg: Node): RaiserRegClass {
@@ -3640,6 +3685,7 @@ function compileArrayAccess(s: RaiserCompState, node: Node): int32 {
 	const d = node.data as ArrayAccessData;
 	const held = skipModifier(d.array.nodeType);
 	if (held != null && held.kind == TypeKind.Ptr) {
+		if (pointerDerefOf(s, node) != null) return emitPackedToLegacy(s, s.layouts, emitAddressToPacked(s, s.layouts, compileAddressOperand(s, d.array), skipModifier(node.nodeType)!)).reg;
 		const pointer = compileExpr(s, d.array);
 		if (!heldByLocation(s, node.nodeType)) return pointer;
 		const dest = allocFor(s, node.nodeType);
