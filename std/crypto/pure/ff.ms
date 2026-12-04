@@ -814,7 +814,7 @@ when (c) {
 		}
 	}
 
-	function wideMul(
+	function wideMulGeneric(
 		m: Modulus,
 		x: Readonly<uint32[]>,
 		y: Readonly<uint32[]>,
@@ -927,7 +927,7 @@ when (c) {
 	}
 
 	// The odd-modulus gcd and inverse of `uintGcdModinvOdd` on 64-bit limbs, step for step.
-	function wideGcdModinvOdd(
+	function wideGcdModinvOddGeneric(
 		a: Readonly<uint32[]>,
 		n: Readonly<uint32[]>,
 	): GcdInverse {
@@ -973,7 +973,7 @@ when (c) {
 		return { gcd, inverse };
 	}
 
-	function wideWipe(x: uint64[]): void {
+	function wideWipe(x: Span<uint64>): void {
 		wipeWords64(x);
 	}
 
@@ -985,7 +985,7 @@ when (c) {
 		return 1;
 	}
 
-	function widePow(
+	function widePowGeneric(
 		m: Modulus,
 		x: Readonly<uint32[]>,
 		e: Readonly<uint8[]>,
@@ -1062,6 +1062,374 @@ when (c) {
 		wideWipe(t);
 		return result;
 	}
+	// RSA sizes take kernels whose limb count is a type, so their loops run a constant count over fixed arrays
+	// with no bound check; any other size takes the generic functions above.
+	type Wide16 = uint64[16];
+	type Wide17 = uint64[17];
+	type Wide24 = uint64[24];
+	type Wide25 = uint64[25];
+	type Wide32 = uint64[32];
+	type Wide33 = uint64[33];
+	type Wide48 = uint64[48];
+	type Wide49 = uint64[49];
+	type Wide64 = uint64[64];
+	type Wide65 = uint64[65];
+	const wide16: Wide16 = [0];
+	const wide17: Wide17 = [0];
+	const wide24: Wide24 = [0];
+	const wide25: Wide25 = [0];
+	const wide32: Wide32 = [0];
+	const wide33: Wide33 = [0];
+	const wide48: Wide48 = [0];
+	const wide49: Wide49 = [0];
+	const wide64: Wide64 = [0];
+	const wide65: Wide65 = [0];
+
+	@inline
+	function loadWords<W>(src: Readonly<uint64[]>, words: W): W {
+		let out = words;
+		for (let j = 0; j < out.length; j++) out[j] = src[j];
+		return out;
+	}
+
+	@inline
+	function loadWordsAt<W>(src: Readonly<uint64[]>, at: int32, words: W): W {
+		let out = words;
+		for (let j = 0; j < out.length; j++) out[j] = src[at + j];
+		return out;
+	}
+
+	@inline
+	function storeWords<W>(x: W): uint64[] {
+		const out = new Array<uint64>(x.length);
+		for (let j = 0; j < x.length; j++) out[j] = x[j];
+		return out;
+	}
+
+	@inline
+	function storeWordsAt<W>(dst: uint64[], at: int32, x: W): void {
+		for (let j = 0; j < x.length; j++) dst[at + j] = x[j];
+	}
+
+	@inline
+	function reduceOnceWords<W>(x: W, carry: uint64, m: W, words: W): W {
+		let d = words;
+		let borrow: uint64 = 0;
+		for (let j = 0; j < d.length; j++) {
+			const xj = x[j];
+			const mj = m[j];
+			const dj = xj - mj - borrow;
+			borrow = ((~xj & mj) | (~(xj ^ mj) & dj)) >> 63;
+			d[j] = dj;
+		}
+		const keep = valueBarrier64(zero64 - (borrow & (carry ^ 1)));
+		for (let j = 0; j < d.length; j++) d[j] = (d[j] & ~keep) | (x[j] & keep);
+		return d;
+	}
+
+	// The carries are added as compares: `msMulAddHi64` here measured 8% slower (rtx, 2026-12-05).
+	@inline
+	function montMulWords<W>(m: W, m0inv: uint64, a: W, b: W, words: W): W {
+		let t = words;
+		let tn: uint64 = 0;
+		const b0 = b[0];
+		const m0 = m[0];
+		for (let i = 0; i < t.length; i++) {
+			const ai = a[i];
+			let lo = ai * b0;
+			let hi = msMulHi64(ai, b0);
+			lo += t[0];
+			hi += lo < t[0] ? one64 : zero64;
+			const f = lo * m0inv;
+			let lo2 = f * m0;
+			let hi2 = msMulHi64(f, m0);
+			lo2 += lo;
+			hi2 += lo2 < lo ? one64 : zero64;
+			let c1 = hi;
+			let c2 = hi2;
+			for (let j = 1; j < t.length; j++) {
+				const bj = b[j];
+				const tj = t[j];
+				lo = ai * bj;
+				hi = msMulHi64(ai, bj);
+				lo += tj;
+				hi += lo < tj ? one64 : zero64;
+				lo += c1;
+				hi += lo < c1 ? one64 : zero64;
+				c1 = hi;
+				const mj = m[j];
+				lo2 = f * mj;
+				hi2 = msMulHi64(f, mj);
+				lo2 += lo;
+				hi2 += lo2 < lo ? one64 : zero64;
+				lo2 += c2;
+				hi2 += lo2 < c2 ? one64 : zero64;
+				c2 = hi2;
+				t[j - 1] = lo2;
+			}
+			let top = tn + c1;
+			let carry = top < c1 ? one64 : zero64;
+			top += c2;
+			carry += top < c2 ? one64 : zero64;
+			t[t.length - 1] = top;
+			tn = carry;
+		}
+		return reduceOnceWords(t, tn, m, words);
+	}
+
+	@inline
+	function mulWords<W>(m: Modulus, x: Readonly<uint32[]>, y: Readonly<uint32[]>, words: W): uint32[] {
+		const mw = loadWords(m.w, words);
+		const xt = toWide(x, words.length);
+		const yt = toWide(y, words.length);
+		const yw = montMulWords(mw, m.wm0inv, loadWords(yt, words), loadWords(m.wrr, words), words);
+		const product = montMulWords(mw, m.wm0inv, loadWords(xt, words), yw, words);
+		const result = storeWords(product);
+		const out = fromWide(result, m.v.length);
+		wideWipe(xt);
+		wideWipe(yt);
+		wideWipe(result);
+		return out;
+	}
+
+	function wideMul(m: Modulus, x: Readonly<uint32[]>, y: Readonly<uint32[]>): uint32[] {
+		const n = m.w.length;
+		if (n == 16) return mulWords(m, x, y, wide16);
+		if (n == 24) return mulWords(m, x, y, wide24);
+		if (n == 32) return mulWords(m, x, y, wide32);
+		if (n == 48) return mulWords(m, x, y, wide48);
+		if (n == 64) return mulWords(m, x, y, wide64);
+		return wideMulGeneric(m, x, y);
+	}
+
+	@inline
+	function powWords<W>(
+		m: Modulus,
+		x: Readonly<uint32[]>,
+		e: Readonly<uint8[]>,
+		isPublic: boolean,
+		words: W,
+	): uint32[] {
+		const n = words.length;
+		const mw = loadWords(m.w, words);
+		const m0inv = m.wm0inv;
+		const xt = toWide(x, n);
+		let xm = montMulWords(mw, m0inv, loadWords(xt, words), loadWords(m.wrr, words), words);
+		wideWipe(xt);
+		let out = words;
+		let unit = words;
+		unit[0] = 1;
+		const totalBits = e.length * 8;
+		const wsize = windowBits(totalBits);
+		if (isPublic && wsize == 1) {
+			let started = false;
+			for (let s = 0; s < e.length; s++) {
+				const b = e[s] as uint32;
+				let j = 7;
+				while (true) {
+					if (started) out = montMulWords(mw, m0inv, out, out, words);
+					if (((b >> (j as uint32)) & 1) != 0) {
+						if (started) {
+							out = montMulWords(mw, m0inv, out, xm, words);
+						} else {
+							out = xm;
+							started = true;
+						}
+					}
+					if (j == 0) break;
+					j -= 1;
+				}
+			}
+			const done = storeWords(montMulWords(mw, m0inv, out, unit, words));
+			const publicResult = fromWide(done, m.v.length);
+			wideWipe(done);
+			return publicResult;
+		}
+		const count = 1 << wsize;
+		const table = new Array<uint64>(count * n);
+		storeWordsAt(table, 0, loadWords(m.wone, words));
+		storeWordsAt(table, n, xm);
+		for (let i = 2; i < count; i++) {
+			storeWordsAt(table, i * n, montMulWords(mw, m0inv, loadWordsAt(table, (i - 1) * n, words), xm, words));
+		}
+		out = loadWords(m.wone, words);
+		let window: int32 = 0;
+		let windowFill = 0;
+		for (let bitAt = totalBits - 1; bitAt >= 0; bitAt--) {
+			out = montMulWords(mw, m0inv, out, out, words);
+			const bit = ((e[e.length - 1 - (bitAt >> 3)] as int32) >> (bitAt & 7)) & 1;
+			window = (window << 1) | bit;
+			windowFill += 1;
+			if (windowFill == wsize || bitAt == 0) {
+				if (isPublic) {
+					out = montMulWords(mw, m0inv, out, loadWordsAt(table, window * n, words), words);
+				} else {
+					let selected = words;
+					for (let k = 0; k < count; k++) {
+						const diff = (k ^ window) as uint32;
+						const hit = valueBarrier64(zero64 - ((((diff | ((0 as uint32) - diff)) >> 31) ^ 1) as uint64));
+						const at = k * n;
+						for (let i = 0; i < n; i++) selected[i] |= table[at + i] & hit;
+					}
+					out = montMulWords(mw, m0inv, out, selected, words);
+					wideWipe(selected);
+				}
+				window = 0;
+				windowFill = 0;
+			}
+		}
+		const done = storeWords(montMulWords(mw, m0inv, out, unit, words));
+		const result = fromWide(done, m.v.length);
+		wideWipe(done);
+		wideWipe(table);
+		wideWipe(out);
+		wideWipe(xm);
+		return result;
+	}
+
+	function widePow(
+		m: Modulus,
+		x: Readonly<uint32[]>,
+		e: Readonly<uint8[]>,
+		isPublic: boolean,
+	): uint32[] {
+		const n = m.w.length;
+		if (n == 16) return powWords(m, x, e, isPublic, wide16);
+		if (n == 24) return powWords(m, x, e, isPublic, wide24);
+		if (n == 32) return powWords(m, x, e, isPublic, wide32);
+		if (n == 48) return powWords(m, x, e, isPublic, wide48);
+		if (n == 64) return powWords(m, x, e, isPublic, wide64);
+		return widePowGeneric(m, x, e, isPublic);
+	}
+
+	@inline
+	function gcdWords<W>(a: Readonly<uint32[]>, n: Readonly<uint32[]>, words: W): GcdInverse {
+		const limbs = n.length;
+		const k = words.length;
+		const aWide = wideLimbsFor((Math.min(a.length, limbs) as int32) * tBits);
+		const nt = toWide(n, k);
+		const ut = toWide(uintWiden(a, limbs), k);
+		const vt = toWide(n, k);
+		const nw = loadWords(nt, words);
+		let u = loadWords(ut, words);
+		let v = loadWords(vt, words);
+		let q = words;
+		let r = words;
+		let dq = words;
+		r[0] = 1;
+		wideWipe(nt);
+		wideWipe(ut);
+		wideWipe(vt);
+		const steps = (aWide + k) * 64;
+		for (let i = 0; i < steps; i++) {
+			const uOdd = u[0] & 1;
+			const vOdd = v[0] & 1;
+			const uOddVOdd = uOdd & vOdd;
+			const uEven = uOdd ^ 1;
+			const notBothOdd = uOddVOdd ^ 1;
+			const mBoth = zero64 - uOddVOdd;
+			const mEven = zero64 - uEven;
+			const mNot = zero64 - notBothOdd;
+
+			let borrow: uint64 = 0;
+			for (let j = 0; j < k; j++) {
+				const vj = v[j];
+				const uj = u[j];
+				const dj = vj - uj - borrow;
+				borrow = ((~vj & uj) | (~(vj ^ uj) & dj)) >> 63;
+				const v1 = vj ^ (mBoth & (vj ^ dj));
+				v[j] = v1 ^ (mEven & (v1 ^ uj));
+				u[j] = uj ^ (mNot & (uj ^ dj));
+			}
+			let carry: uint64 = 0;
+			let h = k;
+			while (h != 0) {
+				h -= 1;
+				const vj = v[h];
+				v[h] = (vj >> 1) | (carry << 63);
+				carry = vj & 1;
+			}
+			borrow = 0;
+			for (let j = 0; j < k; j++) {
+				const vj = v[j];
+				const uj = u[j];
+				const dj = vj - uj - borrow;
+				borrow = ((~vj & uj) | (~(vj ^ uj) & dj)) >> 63;
+			}
+			const swap = borrow;
+			const mSwap = zero64 - swap;
+			for (let j = 0; j < k; j++) {
+				const diff = mSwap & (u[j] ^ v[j]);
+				u[j] ^= diff;
+				v[j] ^= diff;
+			}
+
+			borrow = 0;
+			for (let j = 0; j < k; j++) {
+				const qj = q[j];
+				const rj = r[j];
+				const dj = qj - rj - borrow;
+				borrow = ((~qj & rj) | (~(qj ^ rj) & dj)) >> 63;
+				dq[j] = dj;
+			}
+			const mWrap = zero64 - borrow;
+			carry = 0;
+			for (let j = 0; j < k; j++) {
+				const dj = dq[j];
+				const s = dj + (nw[j] & mWrap);
+				const c = s < dj ? one64 : zero64;
+				const s2 = s + carry;
+				carry = c + (s2 < s ? one64 : zero64);
+				dq[j] = s2;
+				const qj = q[j];
+				const rj = r[j];
+				const q1 = qj ^ (mBoth & (qj ^ s2));
+				q[j] = q1 ^ (mEven & (q1 ^ rj));
+				r[j] = rj ^ (mNot & (rj ^ s2));
+			}
+			const mOdd = zero64 - (q[0] & 1);
+			carry = 0;
+			let prev: uint64 = 0;
+			for (let j = 0; j < k; j++) {
+				const qj = q[j];
+				const s = qj + (nw[j] & mOdd);
+				const c = s < qj ? one64 : zero64;
+				const s2 = s + carry;
+				carry = c + (s2 < s ? one64 : zero64);
+				if (j > 0) q[j - 1] = (prev >> 1) | (s2 << 63);
+				prev = s2;
+			}
+			q[k - 1] = (prev >> 1) | (carry << 63);
+			for (let j = 0; j < k; j++) {
+				const diff = mSwap & (r[j] ^ q[j]);
+				r[j] ^= diff;
+				q[j] ^= diff;
+			}
+		}
+		const gt = storeWords(v);
+		const it = storeWords(q);
+		const gcd = fromWide(gt, limbs);
+		const inverse = fromWide(it, limbs);
+		wideWipe(gt);
+		wideWipe(it);
+		wideWipe(u);
+		wideWipe(v);
+		wideWipe(q);
+		wideWipe(r);
+		wideWipe(dq);
+		return { gcd, inverse };
+	}
+
+	function wideGcdModinvOdd(a: Readonly<uint32[]>, n: Readonly<uint32[]>): GcdInverse {
+		const k = wideLimbsFor(n.length * tBits);
+		if (k == 17) return gcdWords(a, n, wide17);
+		if (k == 25) return gcdWords(a, n, wide25);
+		if (k == 33) return gcdWords(a, n, wide33);
+		if (k == 49) return gcdWords(a, n, wide49);
+		if (k == 65) return gcdWords(a, n, wide65);
+		return wideGcdModinvOddGeneric(a, n);
+	}
+
 }
 
 /**
