@@ -7,9 +7,12 @@
  * Its differential oracle is std/crypto/pure/kernels/aesHw.ms.
  */
 
-import { wipeBytes, declassify } from "../secret";
-import { pureCpuFeatures } from "../hw";
-import { readPtr, writePtr, roundKeyBytes, roundCount } from "./aesHw";
+
+when (amd64 || x86_64) {
+	import { wipeBytes, declassify } from "../secret";
+	import { pureCpuFeatures } from "../hw";
+	import { readPtr, writePtr, roundKeyBytes, roundCount } from "./aesHw";
+}
 
 @include("runtime/crypto/cpuFeatures.h");
 

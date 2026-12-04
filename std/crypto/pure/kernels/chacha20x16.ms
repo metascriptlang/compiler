@@ -6,9 +6,12 @@
  * without the tier it does nothing and returns 0.
  */
 
-import { wipeBytes } from "../secret";
-import { pureCpuFeatures } from "../hw";
-import { readPtr, writePtr } from "./aesHw";
+
+when (amd64 || x86_64) {
+	import { wipeBytes } from "../secret";
+	import { pureCpuFeatures } from "../hw";
+	import { readPtr, writePtr } from "./aesHw";
+}
 
 @include("runtime/crypto/cpuFeatures.h");
 
