@@ -51,7 +51,7 @@ import {
 import { copyBytes } from "./memory";
 import {
 	RaiserHostFn, HostCapability, registerHostFn, routeHostFnThroughSystem, markHostRegistryInitialized, registeringRuntimeHosts, isHostRegistryInitialized, setActiveHostHeaps,
-	activeHostObjectHeap, activeHostArrayHeap, activeProgramArgv, raiseFromHost,
+	activeHostObjectHeap, activeHostArrayHeap, activeProgramArgv, activeSelfCommand, raiseFromHost,
 } from "./hostRegistry";
 import {
 	unboxString, unboxInt, unboxFloat, unboxBool,
@@ -858,6 +858,20 @@ function _bridgeMsProcessArgv(args: RaiserValue[]): RaiserValue {
 			heapArrayPush(heap, h, heapAllocStoredString(heap, a));
 		}
 	}
+	return raiserArray(h);
+}
+
+function _bridgeMsProcessSelfCommand(args: RaiserValue[]): RaiserValue {
+	const heapOrNull = activeHostArrayHeap();
+	if (heapOrNull == null) return raiserNil();
+	const heap: RaiserArrayHeap = heapOrNull;
+	const command = activeSelfCommand();
+	if (command.length == 0) {
+		raiseFromHost("selfCommand has no program to start again: only a program run by `msc run` or `msc x` has one", true);
+		return raiserNil();
+	}
+	const h = heapAllocArray(heap);
+	for (const part of command) heapArrayPush(heap, h, heapAllocStoredString(heap, part));
 	return raiserArray(h);
 }
 
@@ -2061,6 +2075,7 @@ export function registerRuntimeHosts(): void {
 	registerInPlaceHostFn("msTimeNow",             _bridgeMsTimeNow, HostCapability.Local);
 	registerInPlaceHostFn("msMathRandom",          _bridgeMsMathRandom, HostCapability.Local);
 	registerHostFn("msProcessArgv",         _bridgeMsProcessArgv, HostCapability.Local);
+	registerHostFn("msProcessSelfCommand",  _bridgeMsProcessSelfCommand, HostCapability.Local);
 	registerHostFn("msProcessSetEnv",       _bridgeMsProcessSetEnv);
 	registerHostFn("msProcessUnsetEnv",     _bridgeMsProcessUnsetEnv);
 	registerHostFn("msProcessEnvAt",        _bridgeMsProcessEnvAt);

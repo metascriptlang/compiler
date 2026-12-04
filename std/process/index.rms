@@ -22,6 +22,7 @@ extern function msProcessUnsetEnv(name: string): number from "msProcessUnsetEnv"
 extern function msProcessEnvAt(index: int32): string from "msProcessEnvAt";
 extern function msProcessArgv(): string[] from "msProcessArgv";
 extern function msProcessExecPath(): string from "msProcessExecPath";
+extern function msProcessSelfCommand(): string[] from "msProcessSelfCommand";
 extern function msProcessPid(): int32 from "msProcessPid";
 extern function msProcessSpawnSync(command: string): string from "msProcessSpawnSync";
 extern function msProcessSpawnSyncArgv(path: string, args: string[], cwd: string): string from "msProcessSpawnSyncArgv";
@@ -39,6 +40,11 @@ export extern function exit(code: number): never;
 export const argv: string[] = msProcessArgv();
 export const execPath: string = msProcessExecPath();
 export const pid: int32 = msProcessPid();
+
+// The command that starts this same program again, without its own arguments: the file to execute, then its leading arguments.
+export function selfCommand(): string[] {
+	return msProcessSelfCommand();
+}
 
 export function cwd(): string {
 	return msProcessCwd();

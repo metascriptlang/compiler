@@ -221,6 +221,16 @@ export function activeProgramArgv(): string[] | null {
 	return _activeProgramArgv;
 }
 
+let _activeSelfCommand: string[] = [];
+
+export function setActiveSelfCommand(command: string[]): void {
+	_activeSelfCommand = command;
+}
+
+export function activeSelfCommand(): string[] {
+	return _activeSelfCommand;
+}
+
 // Test-only: reset state between test runs.
 export function _resetHostRegistryForTests(): void {
 	for (const name of _registry.entries) {
@@ -233,6 +243,7 @@ export function _resetHostRegistryForTests(): void {
 	_activeObjectHeap = createStructHeap();
 	_activeArrayHeap = createArrayHeap();
 	_activeProgramArgv = null;
+	_activeSelfCommand = [];
 	_hostRaise = null;
 	_hostRaiseFatal = false;
 	_hostRaised = false;

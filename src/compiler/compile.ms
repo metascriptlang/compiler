@@ -45,6 +45,7 @@ import { takeRaiserCompileErrors } from "../codegen/raiser/context";
 import { collectNativeDemands, takeNativeDemands, bridgeSource, isProgramModule } from "../codegen/raiser/nativeBridge";
 import { loadBridgeLibrary } from "../raiser/nativeBridge";
 import { registerNetworkHosts } from "../raiser/hostTable";
+import { setActiveSelfCommand } from "../raiser/hostRegistry";
 import { createContext as createRaiserContext, load as raiserLoad, execute as raiserExecute, RaiserContext } from "../raiser/context";
 import { RaiserModule } from "../raiser/module";
 import { RaiserPrintSink } from "../raiser/marshal";
@@ -114,7 +115,7 @@ import { isWasmGlueModule, setWasmGlueModule, wasmReachedRoutines } from "../che
 import { flowStart, flowStop, flowAddMs, flowsEnabled, flowsWrite } from "./flows";
 import { atomicWriteFile, writeOutput, printTiming, verboseLog, replaceExt, ensureDir, exeSuffix, soSuffix, outDirForMode, stopBuild, setRecoverableBuild, BUILD_STOPPED } from "./io";
 import { compileC, compileCFile, trimRootList, withoutPreprocessorArgs, objectCompileArgs, compilePlanFor, useDriverPlans, driverPlansOn, NO_PLAN, CcPlan, includePrefix, buildPch, buildsPch, linkObjects, pdbLinkArg, dsymutilArgv, warmLinkPlan, archiveStatic, linkSolana, SBF_MAIN_NOINLINE_FLAG, reportsSbfFrameOverflow, appendFlag, foreignSourceFlags, cliCompileFlags, cliLinkFlags, resolveBpfClang, resolveSbfLinker, markCppCompile, isCppFile, getCompilerName, resolveLto, resolveSanitizerCC, toolchainHeaderRoot, resolveSbfObjcopy } from "./cc";
-import { defineIdentity, definedValue, createDefineTable, initDefines, applyDefineSwitch, isDefined } from "./defines";
+import { defineIdentity, definedValue, createDefineTable, initDefines, applyDefineSwitch, isDefined, isOptionDefine } from "./defines";
 import { resolveCC, requirePreparedToolchain } from "./toolchain";
 import { linkFlags as globalLinkFlags, linkObjects as globalLinkObjects } from "../utils/linkState";
 import { initCache, writeCompileTimeInputs, compileTimeInputsRefusal, buildStartMark, stableOFileFp, fullCompileCmd, isCompileCached, objectStoreKey, nativeStoreSource, moduleStoreSource, restoreNativeObject, restoreModuleObject, publishToStore, computeFingerprint, publishNativeObject, nativeDepFile, registerNativeDependencies, projectCacheChanged, projectRecordCurrent, writeProjectCache, writeProjectDepFile, writeBuildDepFile, stableCFileFp, isCCodeCached, objectMissSummary, writeCSource, writeCompileFingerprintFp, moduleCompileFp, moduleObjectFp, moduleDepFile, publishModuleObject, headerSearch, invalidateCompileCache, isLinkCached, writeLinkCache, linkStoreKey, restoreLinked, publishLinked, cacheDir, headerModuleKey, lookupHeaderModule, storeHeaderModule, toolchainStamp, compilerStamp, objectStamp, stdTreeStamp, writePchManifest, pchManifestCurrent, setToolchainHeaderRoot } from "./cache";
@@ -7118,6 +7119,24 @@ export function runRaiser(mod: RaiserModule, programArgv: string[], printSink: R
 	return ctx;
 }
 
+// The command that starts the program of this run again: this msc, the run flags that shape how the
+// program executes (never output, cache or print flags), then the script; `msc x` names its command.
+function raiserSelfCommand(opts: CliOptions, filePath: string, command: string): string[] {
+	const flags: string[] = [];
+	if (opts.mode == MODE_RELEASE) flags.push("--release");
+	if (opts.mode == MODE_DANGER) flags.push("--danger");
+	if (opts.viaArtifact) flags.push("--via-artifact");
+	else if (opts.viaChunks) flags.push("--via-chunks");
+	if (opts.vmIterations > 0) flags.push(`--max-vm-iterations=${opts.vmIterations}`);
+	if (opts.gcExplicit) flags.push(`--mm=${opts.gcMode}`);
+	if (opts.targetOs != platform) flags.push(`--os=${opts.targetOs}`);
+	for (const name of opts.defines.names) {
+		if (!isOptionDefine(opts.defines, name)) flags.push(`-d:${name}=${definedValue(opts.defines, name)}`);
+	}
+	if (command != "") return [execPath, "x", ...flags, command];
+	return [execPath, "run", "--target=raiser", ...flags, isAbsolute(filePath) ? normalize(filePath) : normalize(join(cwd(), filePath))];
+}
+
 export function cmdRunRaiser(filePath: string, opts: CliOptions, argv0: string = ""): void {
 	const t0 = performance.now();
 	registerNetworkHosts();
@@ -7126,6 +7145,7 @@ export function cmdRunRaiser(filePath: string, opts: CliOptions, argv0: string =
 
 	const programArgv: string[] = [argv0 != "" ? argv0 : filePath];
 	for (const a of opts.extraArgs) programArgv.push(a);
+	setActiveSelfCommand(raiserSelfCommand(opts, filePath, argv0));
 	const ctx = runRaiser(raiserMod, programArgv, (text: string): void => { console.log(text); }, opts.mode != MODE_DANGER);
 
 	if (ctx.lastError != "") {
