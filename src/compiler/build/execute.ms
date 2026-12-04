@@ -270,7 +270,7 @@ function systemRootFlags(x: Execution, n: GraphNode): string[] {
 }
 
 function runCompile(x: Execution, n: GraphNode, staticLib: boolean): Job | null {
-	const entry = sourcePath(n.entry!);
+	const entry = pathOf(x, n.entry!);
 	const unsuffixed = join(x.projectRoot, `out/${n.name}`);
 	const out = staticLib ? unsuffixed : windowsOutputPath(unsuffixed, n.os == "" ? platform : n.os, "", false);
 	ensureDir(dirname(out));
