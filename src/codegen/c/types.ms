@@ -621,6 +621,8 @@ function flushDeferredStructs(g: CGen): void {
 // Generates deterministic C struct names for anonymous interfaces (typeName === "").
 // Uses a structural key (field names + types) hashed to a short hex-like string.
 
+const CYCLE_KEY = "rec(";
+
 function anonFieldKeyIn(roots: Readonly<ModuleNameRoots>, t: Readonly<Type | null>, open: Cursor<Readonly<Type>>[]): string {
 	if (t == null) return "null";
 	return match (t.kind) {
@@ -629,7 +631,13 @@ function anonFieldKeyIn(roots: Readonly<ModuleNameRoots>, t: Readonly<Type | nul
 			return structKeyIdentityIn(roots, t);
 		},
 		TypeKind.Enum => "enum:" + mangledTypeName(roots, t.sym, t.typeName),
-		TypeKind.GenericInstance => "ginst:" + monoInstanceNameIn(roots, t),
+		TypeKind.GenericInstance => {
+			const instanceKey = "ginst:" + monoInstanceNameIn(roots, t);
+			const body = peelTransparentInstance(t);
+			if (body == t || body.typeInst == t) return instanceKey;
+			const bodyKey = anonFieldKeyIn(roots, body, open);
+			return bodyKey.includes(CYCLE_KEY) ? `${CYCLE_KEY}${instanceKey})` : bodyKey;
+		},
 		TypeKind.Array => "arr:" + anonFieldKeyIn(roots, t.typeReturn, open),
 		TypeKind.Function => {
 			let k = "fn" + callConvKey(t) + "(";
@@ -686,7 +694,7 @@ function anonFieldKey(t: Readonly<Type | null>, open: Cursor<Readonly<Type>>[]):
 function anonStructKeyRooted(roots: Readonly<ModuleNameRoots>, t: Readonly<Type>, open: Cursor<Readonly<Type>>[]): string {
 	let depth = open.length - 1;
 	while (depth >= 0) {
-		if (open[depth] == t) return `rec(${open.length - 1 - depth})`;
+		if (open[depth] == t) return `${CYCLE_KEY}${open.length - 1 - depth})`;
 		depth -= 1;
 	}
 	open.push(t);
