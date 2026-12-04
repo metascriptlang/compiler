@@ -277,13 +277,25 @@ test "macro std tiers: a std class the engine checks again for a macro stays not
 	const result = compileToCWithStd('import { Node, NodeKind } from "std/meta"; import { fromHex } from "std/crypto";'
 		+ ' macro probe(n: Node): Node { const r = fromHex("0102ff"); if (!r.ok) return n; const text = `${r.value.length}`; return { kind: NodeKind.StringLiteral, line: n.line, column: n.column, value: text }; } console.log(probe(0));');
 	assert result.ok, result.ok ? "" : result.error;
+	assert bufferNotedByPrelude(), "Buffer noted on Uint8Array by another declaration";
+}
+
+function bufferNotedByPrelude(): boolean {
 	const prelude = preludeContextFor(join(resolveRuntimeDir(), "std"), ".cms");
 	const parent = stdSymbol(prelude, "Uint8Array");
 	const buffer = stdSymbol(prelude, "Buffer");
-	assert parent != null && buffer != null;
+	if (parent == null || buffer == null) return false;
 	const noted = subclassesOf(parent.symbolType) ?? [];
 	const buffers = noted.filter((t: Type): boolean => t.sym != null && t.sym.name == "Buffer");
-	assert buffers.length == 1 && buffers[0].sym == buffer, `${buffers.length} Buffer notes`;
+	return buffers.length == 1 && buffers[0].sym == buffer;
+}
+
+test "macro std tiers: a std class a macro routine names is compiled in the prelude that holds its module, so its parent keeps the prelude's declaration" {
+	for (const call of ["toHex(Buffer.from([1, 2, 255]))", "new Buffer(3).length"]) {
+		const result = compileToCWithStd(stdCallMacro('import { toHex } from "std/crypto";', call));
+		assert result.ok, result.ok ? "" : `${call}: ${result.error}`;
+		assert bufferNotedByPrelude(), `${call}: Buffer noted on Uint8Array by another declaration`;
+	}
 }
 
 test "macro std tiers: a macro that builds a std class through a constructor signature runs in every compile of one process" {
