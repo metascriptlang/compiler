@@ -558,10 +558,8 @@ function seedCtxForSym(sym: Symbol): CheckerContext {
 		if (host != null && host != _engineToken && sym.modulePath == host.modulePath) return host;
 	}
 	if (sym.modulePath != "" && _engineToken != null && sym.modulePath != _engineToken.modulePath) {
-		const mc = lookupModuleCtx(sym.modulePath) ?? cleanBoundModuleCtx(sym.modulePath);
+		const mc = lookupModuleCtx(sym.modulePath) ?? preludeModuleCtx(_engineToken, sym.modulePath) ?? cleanBoundModuleCtx(sym.modulePath);
 		if (mc != null) return mc;
-		const held = preludeModuleCtx(_engineToken, sym.modulePath);
-		if (held != null) return held;
 	}
 	if (_engineToken != null) return _engineToken;
 	return null as unknown as CheckerContext;
