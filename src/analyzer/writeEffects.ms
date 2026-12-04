@@ -16,9 +16,10 @@ import { skipConvDfa } from "./alias";
 import { RcInfo, RcKind, noRcInfo } from "./classify";
 import { returnsBorrow } from "../codegen/c/types";
 import { makeNumber, makeString } from "../checker/literalNodes";
-import { boundElement, peelTransparentInstance, skipModifier, isUncountedElement, isSinkTypeForParam, isStructType, isUnownedRef, unownedElementOf, unwrapRefNullUnion, withoutUnowned, heldBeyond, opensToHeld, classDistance, createArray, createFunction, createGenericParam, createUnion, int32Type, nullType, isReadonlyView, isSendableFunction, stringType, withoutReadonlyView } from "../checker/types";
+import { boundElement, declaredFieldType, isViewType, peelTransparentInstance, skipModifier, isUncountedElement, isSinkTypeForParam, isStructType, isUnownedRef, unownedElementOf, unwrapRefNullUnion, withoutUnowned, heldBeyond, opensToHeld, classDistance, createArray, createFunction, createGenericParam, createUnion, int32Type, nullType, isReadonlyView, isSendableFunction, stringType, withoutReadonlyView } from "../checker/types";
 import { isAssignable, sameType } from "../checker/compat";
-import { generatedRef, isRuntimeProcSym, makeAssign, makeBlock, makeCall, makeCallResolved, makeExprStmt, makeFnDecl, makeIdentResolved, makeReturn } from "../transform/util";
+import { generatedRef, isRuntimeProcSym, makeAssign, makeBlock, makeCall, makeCallResolved, makeExprStmt, makeFnDecl, makeIdentResolved, makeMember, makeReturn } from "../transform/util";
+import { cloneTargetIfPure } from "../transform/place";
 import { spanSources } from "../transform/lowering/spanLower";
 import { cstringSource } from "../transform/native/cstringConvLower";
 import { recordBodyRead } from "../checker/bodyReads";
@@ -1981,10 +1982,118 @@ export function pathSlots(w: WriteEffects, n: Node, out: string[]): Symbol | nul
 }
 
 // The counted arrays and strings a view argument was cut from, as paths inside it. A span local is read
-// through its one definition.
-export function viewSources(arg: Node | null, defs: LocalDefs | null): Node[] {
+// through its one definition. A view a call returns reads storage below what the call is handed, which
+// keeping a struct copy or an object handle does not keep when the call is bound to a temporary first or
+// is handed an object, so its sources are the paths the callee reads there.
+export function viewSources(w: WriteEffects, arg: Node | null, defs: LocalDefs | null): Node[] {
 	if (arg == null || arg.nodeType == null) return [];
-	return spanSources(arg, spanLocalDefinition(defs));
+	return storageBelowCall(w, arg, defs) ?? spanSources(arg, spanLocalDefinition(defs));
+}
+
+export function storageBelowCall(w: WriteEffects, view: Node, defs: LocalDefs | null): Node[] | null {
+	let at = skipConvDfa(view);
+	if (at.kind == NodeKind.Identifier && carriesViewInValue(at.nodeType)) {
+		const def = spanLocalDefinition(defs)(at);
+		if (def == null) return null;
+		at = def;
+	}
+	if (at.kind != NodeKind.CallExpr) return null;
+	if (!carriesViewInValue(at.nodeType)) {
+		const found = spanSources(at, spanLocalDefinition(defs));
+		if (found.length == 0 || !found.every((source: Node): boolean => isSharedObject(source.nodeType))) return null;
+	}
+	return viewStorageBelow(w, at);
+}
+
+function carriesViewInValue(t: Type | null): boolean {
+	const at = skipModifier(t);
+	return at != null && at.kind != TypeKind.Span && at.kind != TypeKind.Borrow && isViewType(at);
+}
+
+function isSharedObject(t: Type | null): boolean {
+	const at = skipModifier(t);
+	const held = at != null && at.kind == TypeKind.Ref ? skipModifier(at.typeReturn) : null;
+	return held != null && (held.kind == TypeKind.Struct || held.kind == TypeKind.GenericInstance);
+}
+
+function keptByHandle(t: Type | null): boolean {
+	const at = skipModifier(t);
+	return at != null && (at.kind == TypeKind.String || at.kind == TypeKind.Ref);
+}
+
+// The storage a view call's result reads, rebuilt over the call's arguments: for each return of the callee
+// and of every override the call may dispatch to, the field chain from a parameter to each counted array or
+// string the returned view reads, or to the value a returned borrow points at. Null when a return reaches
+// storage any other way (an element, a local, an unknown body), because no path at the call names it then.
+function viewStorageBelow(w: WriteEffects, call: Node): Node[] | null {
+	if (!isViewCall(call) && !isViewType(call.nodeType)) return null;
+	const sym = calledRoutine(call);
+	if (sym == null) return null;
+	const routines: Symbol[] = [sym];
+	const entry = dispatchEntryFor(w.tables.dispatchRegistry, sym);
+	if (entry != null) {
+		if (entry.overloaded || w.tables.unitClosures.size > 0) return null;
+		for (const o of dispatchOverridesFor(w.tables.dispatchRegistry, entry.classSym, entry.methodName)) routines.push(o.sym);
+	}
+	const out: Node[] = [];
+	for (const routine of routines) {
+		if (!returnedStorageOver(w, routine, call, out)) return null;
+	}
+	return out;
+}
+
+function returnedStorageOver(w: WriteEffects, sym: Symbol, call: Node, out: Node[]): boolean {
+	if (runsNativeOnC(w, sym)) return false;
+	const decl = routineDecl(w, sym);
+	const body = routineBody(decl);
+	if (decl == null || body == null) return false;
+	const definitionOf = spanLocalDefinition(localDefs(w, body));
+	const returned: Node[] = [];
+	if (!returnedValues(body, returned)) return false;
+	for (const value of returned) {
+		const storage = spanSources(value, definitionOf);
+		for (const read of storage.length > 0 ? storage : [value]) {
+			const path = pathOverArguments(read, decl.paramSyms, call);
+			if (path == null || !keptByHandle(path.nodeType)) return false;
+			out.push(path);
+		}
+	}
+	return true;
+}
+
+function returnedValues(n: Node, out: Node[]): boolean {
+	if (isRoutineNode(n)) return true;
+	if (n.kind == NodeKind.ReturnStmt) {
+		const value = (n.data as ReturnStmtData).argument;
+		if (value != null) out.push(value);
+		return value != null;
+	}
+	let ok = true;
+	forEachChild(n, (c: Node): void => { if (ok && !returnedValues(c, out)) ok = false; });
+	return ok;
+}
+
+function pathOverArguments(read: Node, params: Symbol[] | null, call: Node): Node | null {
+	const t = skipConvDfa(read);
+	if (t.kind == NodeKind.HiddenDeref) return pathOverArguments((t.data as HiddenDerefData).expr, params, call);
+	if (t.kind == NodeKind.MemberExpr) {
+		const md = t.data as MemberExprData;
+		const holder = pathOverArguments(md.object, params, call);
+		if (holder == null) return null;
+		const step = makeMember(holder, md.property, call.location);
+		step.nodeType = declaredFieldType(holder.nodeType, md.property);
+		return step.nodeType != null ? step : null;
+	}
+	if (t.kind != NodeKind.Identifier) return null;
+	const args = (call.data as CallExprData).arguments;
+	const k = t.resolvedSym != null ? paramIndex(params, t.resolvedSym!) : -1;
+	const receiver = receiverOf(call);
+	const first = receiver == null ? 0 : (params != null && params.length > 0 && params[0].name == "this" ? 1 : (call.flags.has(NodeFlag.ExtCall) && !call.flags.has(NodeFlag.ExtStatic) ? 1 : 0));
+	let at: Node | null = null;
+	if (k < 0 && (t.data as IdentifierData).name == "this") at = receiver ?? (args.length > 0 ? args[0] : null);
+	else if (k >= 0 && k < first) at = receiver;
+	else if (k >= 0 && k - first < args.length) at = args[k - first];
+	return at != null ? cloneTargetIfPure(at) : null;
 }
 
 export function spanLocalDefinition(defs: LocalDefs | null): (local: Node) => Node | null {
@@ -2131,7 +2240,7 @@ export function borrowedArgsToCopy(w: WriteEffects, call: Node, defs: LocalDefs 
 		byAddress.push(addressed[byAddress.length]);
 		const s: string[] = [];
 		const source = cstringSource(a);
-		const held = source == null ? viewSources(a, defs) : [];
+		const held = source == null ? viewSources(w, a, defs) : [];
 		roots.push(a != null ? pathSlots(w, source ?? (held.length > 0 ? held[0] : a), s) : null);
 		for (let h = 1; h < held.length; h += 1) pathSlots(w, held[h], s);
 		slots.push(s);
@@ -2164,7 +2273,7 @@ export function borrowedArgsToCopy(w: WriteEffects, call: Node, defs: LocalDefs 
 	for (let i = 0; i < args.length; i += 1) {
 		if (!flags[i] || cstringSource(args[i]) != null) continue;
 		let keep = false;
-		const held = viewSources(args[i], defs);
+		const held = viewSources(w, args[i], defs);
 		if (held.length > 0 && viewWrites == null) viewWrites = callWriteParts(w, call, defs, true);
 		const writes = held.length > 0 ? viewWrites! : callWrites;
 		for (let j = 0; j < args.length && !keep; j += 1) {
