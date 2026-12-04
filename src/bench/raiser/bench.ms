@@ -18,6 +18,13 @@ function weighNamed(t: NamedCount): int64 {
 	return t.name.length + t.n;
 }
 
+struct Tally { hits: int64; total: int64 }
+
+function tally(ref t: Tally, i: int64): void {
+	t.hits = t.hits + 1;
+	t.total = t.total + i;
+}
+
 function makeNamed(i: int64): NamedCount {
 	const t: NamedCount = { name: taggedNames[i & 1], n: i };
 	return t;
@@ -371,6 +378,16 @@ bench("virtual call 1k", 0, () => {
 	let a = 0.0;
 	for (const s of vShapes) a = a + s.area();
 	sink += a;
+});
+
+bench("struct mutated through ref 1k", 0, () => {
+	let s: int64 = 0;
+	for (let i: int64 = 0; i < 1000; i = i + 1) {
+		let t: Tally = { hits: i, total: 0 };
+		tally(t, i);
+		s = s + t.hits + t.total;
+	}
+	sink += s as float64;
 });
 
 if (sink < 0) console.log("unreachable", sink);

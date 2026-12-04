@@ -342,4 +342,18 @@ bench("struct with string element 1k", 0, function()
 	sink = sink + s
 end)
 
+bench("struct mutated through ref 1k", 0, function()
+	local function tally(r, i)
+		r.hits = r.hits + 1
+		r.total = r.total + i
+	end
+	local s = 0
+	for i = 0, 999 do
+		local t = { hits = i, total = 0 }
+		tally(t, i)
+		s = s + t.hits + t.total
+	end
+	sink = sink + s
+end)
+
 if sink < 0 then print("unreachable", sink) end
