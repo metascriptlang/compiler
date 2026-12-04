@@ -195,6 +195,10 @@ function commandOutcomes(dir: string, node: string, environments: string[][]): s
 	return outcomes.join("|");
 }
 
+if (argv.includes("--generated-entry")) {
+	generatedEntryChecks();
+	report();
+}
 if (argv.includes("--command-env-cache")) {
 	commandEnvironmentCache();
 	report();
@@ -1351,6 +1355,109 @@ const agedOut = run(aged, ["build", "--colors=off", "--global-cache-dir", `${age
 record("a node running past the store's scratch age keeps its scratch through another msc's sweep", "built",
 	agedOut.startsWith("exit ") ? agedOut.split("\n").filter((l: string): boolean => l.startsWith("error: ")).join("|") : "built");
 
+function generatedEntryChecks(): void {
+	const localExeExt = platform == "windows" ? ".exe" : "";
+	const extStore = withDrive(`${root}/ext-store`);
+	const genCtl = withDrive(`${root}/genCtl`);
+	ensureDir(`${genCtl}/src`);
+	put(`${genCtl}/src/main.ms`, "console.log(42);\n");
+	put(`${genCtl}/build.ms`, "import { executable, path } from \"std/build\";\nexport const main = executable({ entry: path(\"src/main.ms\") });\n");
+	record("generated compile entry control: handwritten entry builds and runs",
+		"42", lastLine(run(genCtl, ["run", "--colors=off", "-j1",
+			`--global-cache-dir=${extStore}`, `--cache-dir=${genCtl}/cache`, "main"])));
+	const genAll = withDrive(`${root}/genAll`);
+	ensureDir(genAll);
+	const installPfx = withDrive(`${root}/pfx`);
+	const genAllBuild = (value: string): string => [
+		'import { writeFiles, executable, runArtifact, installArtifact } from "std/build";',
+		'const gen = writeFiles();',
+		`const src = gen.add("hello.ms", "console.log(${value});\\n");`,
+		'export const hello = executable({ entry: src });',
+		'export const helloRun = runArtifact(hello);',
+		'helloRun.captureStdOut();',
+		'export const helloInstall = installArtifact(hello);',
+	].join("\n");
+	put(`${genAll}/build.ms`, genAllBuild("42"));
+	const dryRun = run(genAll, ["build", "--colors=off", "-j1",
+		`--global-cache-dir=${extStore}`, `--cache-dir=${genAll}/cache`, "--dry-run", "hello"]);
+	const normDry = dryRun.replaceAll("\\", "/");
+	const normStore = extStore.replaceAll("\\", "/");
+	const normGenAll = genAll.replaceAll("\\", "/");
+	record("generated compile entry: compilation command uses produced store path not project CWD",
+		"store-path", !normDry.startsWith("exit") && normDry.includes(normStore) && !normDry.includes(normGenAll + "/hello.ms") ? "store-path" : (normDry.startsWith("exit") ? "build-error" : "cwd-path"));
+	record("generated compile entry (writeFiles): executable runs the generated source",
+		"42", lastLine(run(genAll, ["run", "--colors=off", "-j1",
+			`--global-cache-dir=${extStore}`, `--cache-dir=${genAll}/cache`, "hello"])));
+	record("generated compile entry: generated source was not written to project dir",
+		"not-written", !exists(`${genAll}/hello.ms`) ? "not-written" : "incorrectly-written");
+	const genAllAgain = run(genAll, ["build", "--colors=off", "-j1",
+		`--global-cache-dir=${extStore}`, `--cache-dir=${genAll}/cache`, "hello"]);
+	record("generated compile entry (writeFiles): executable is reused when the generated source is unchanged",
+		"reused", reusedNodes(genAllAgain).includes("hello") ? "reused" : genAllAgain.split("\n")[0]);
+	put(`${genAll}/build.ms`, genAllBuild("99"));
+	record("generated compile entry (writeFiles): executable recompiles when the generated source changes",
+		"99", lastLine(run(genAll, ["run", "--colors=off", "-j1",
+			`--global-cache-dir=${extStore}`, `--cache-dir=${genAll}/cache`, "hello"])));
+	put(`${genAll}/build.ms`, genAllBuild("42"));
+	const genAllBack = run(genAll, ["build", "--colors=off", "-j1",
+		`--global-cache-dir=${extStore}`, `--cache-dir=${genAll}/cache`, "hello"]);
+	record("generated compile entry (writeFiles): reverted source reuses the original compiled binary",
+		"reused", reusedNodes(genAllBack).includes("hello") ? "reused" : genAllBack.split("\n")[0]);
+	const helloRunOut = run(genAll, ["build", "--colors=off", "-j1",
+		`--global-cache-dir=${extStore}`, `--cache-dir=${genAll}/cache`, "helloRun"]);
+	record("generated compile entry: test via runArtifact captures the generated executable output",
+		"42", storedStdout(helloRunOut));
+	const installOut = run(genAll, ["build", "--colors=off", "-j1",
+		`--global-cache-dir=${extStore}`, `--cache-dir=${genAll}/cache`,
+		`--prefix=${installPfx}`, "helloInstall"]);
+	const compiledBin = `${genAll}/out/hello${localExeExt}`;
+	const installedBin = `${installPfx}/helloInstall`;
+	const c1 = readFile(compiledBin);
+	const c2 = readFile(installedBin);
+	record("generated compile entry: installed artifact matches compiled binary",
+		"match", !installOut.startsWith("exit") && c1.ok && c2.ok && c1.value == c2.value ? "match" : (installOut.startsWith("exit") ? "install-failed" : (exists(installedBin) ? "mismatch" : "missing")));
+	const genLib = withDrive(`${root}/genLib`);
+	ensureDir(genLib);
+	put(`${genLib}/build.ms`, [
+		'import { writeFiles, library, Linkage } from "std/build";',
+		'const gen = writeFiles();',
+		'const libSrc = gen.add("lib.ms", "export function value(): int32 { return 77; }\\n");',
+		'export const myLib = library({ linkage: Linkage.Static, entry: libSrc });',
+	].join("\n"));
+	const libBuildOut = run(genLib, ["build", "--colors=off", "-j1",
+		`--global-cache-dir=${extStore}`, `--cache-dir=${genLib}/cache`, "myLib"]);
+	record("generated library entry (writeFiles): library builds and artifact exists",
+		"built", !libBuildOut.startsWith("exit") && exists(`${genLib}/out/myLib`) ? "built" : (libBuildOut.startsWith("exit") ? "failed" : "missing"));
+	const helperLib = withDrive(`${root}/helperLib`);
+	ensureDir(helperLib);
+	put(`${helperLib}/index.ms`, "export const greeting = \"from-lib\";\n");
+	put(`${helperLib}/build.ms`, "export default {};\n");
+	const genCtlDep = withDrive(`${root}/genCtlDep`);
+	ensureDir(genCtlDep);
+	put(`${genCtlDep}/main.ms`, "import { greeting } from \"helper\"; console.log(greeting);\n");
+	put(`${genCtlDep}/build.ms`, [
+		'import { executable, project, path } from "std/build";',
+		'export const settings = project({ deps: { helper: "file:../helperLib" } });',
+		'export const main = executable({ entry: path("main.ms") });',
+	].join("\n"));
+	record("generated compile entry manifest control: handwritten entry imports from project dep",
+		"from-lib", lastLine(run(genCtlDep, ["run", "--colors=off", "-j1",
+			`--global-cache-dir=${extStore}`, `--cache-dir=${genCtlDep}/cache`, "main"])));
+	const genWithDep = withDrive(`${root}/genWithDep`);
+	ensureDir(genWithDep);
+	put(`${genWithDep}/build.ms`, [
+		'import { writeFiles, executable, project } from "std/build";',
+		'export const settings = project({ deps: { helper: "file:../helperLib" } });',
+		'const gen = writeFiles();',
+		'const src = gen.add("hello.ms", "import { greeting } from \\"helper\\"; console.log(greeting);\\n");',
+		'export const hello = executable({ entry: src });',
+	].join("\n"));
+	record("generated compile entry manifest: generated entry imports from project dep",
+		"from-lib", lastLine(run(genWithDep, ["run", "--colors=off", "-j1",
+			`--global-cache-dir=${extStore}`, `--cache-dir=${genWithDep}/cache`, "hello"])));
+}
+
+generatedEntryChecks();
 function report(): void {
 	let failures = 0;
 	console.log(`root ${root}`);
