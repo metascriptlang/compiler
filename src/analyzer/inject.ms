@@ -39,7 +39,7 @@ import { inferCursors } from "./cursors";
 import { calledRoutineType, isViewCall, returnsView } from "../checker/effects";
 import { ctorKeepsParam, ctorParamsKnown } from "../checker/ctorSunkParams";
 import { cloneNodeKeepSem } from "../monomorphize/clone";
-import { LocalDefs, holderType, borrowedArgsToCopy, addressedHoldersToKeep, addressedHolderSite, argsByAddress, calleeToCopy, viewSources, spanLocalDefinition, borrowedReceiverToCopy, unownedReceiverToCopy, storageBelowCall, readsUnownedEdge, deathSeenBeforeScopeEnd, callerDefsOf, cloneForCall, createRoutineDecls, createWriteSummaries, enterRoutineLending, leaveRoutineLending } from "./writeEffects";
+import { LocalDefs, holderType, borrowedArgsToCopy, addressedHoldersToKeep, addressedHolderSite, argsByAddress, borrowedReferenceRead, calleeToCopy, viewSources, spanLocalDefinition, borrowedReceiverToCopy, unownedReceiverToCopy, storageBelowCall, readsUnownedEdge, deathSeenBeforeScopeEnd, callerDefsOf, cloneForCall, createRoutineDecls, createWriteSummaries, enterRoutineLending, leaveRoutineLending } from "./writeEffects";
 import { cstringSource } from "../transform/native/cstringConvLower";
 import { cloneIfPure, cloneTargetIfPure } from "../transform/place";
 import { respanOver } from "../transform/lowering/spanLower";
@@ -684,6 +684,11 @@ function keepHolderAlive(arg: Node, dctx: DrcContext): void {
 }
 
 function keepArgumentAlive(arg: Node, dctx: DrcContext): Node {
+	const read = borrowedReferenceRead(arg);
+	if (read !== arg) {
+		(arg.data as HiddenDerefData).expr = keepArgumentAlive(read, dctx);
+		return arg;
+	}
 	if (viewSources(dctx.writes, arg, dctx.callerDefs).length > 0) return rebaseViewOnKeptSource(arg, dctx);
 	const source = cstringSource(arg);
 	if (source != null) {
