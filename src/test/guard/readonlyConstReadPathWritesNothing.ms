@@ -48,6 +48,10 @@ const RUN = "const f = spawn(() => read());\nconsole.log(await f);\n";
 const SHAPE = "struct Slice { offset: int32; }\nstruct Shape { slices: Vec<Slice>; }\n"
 	+ "const shape: Readonly<Shape> = { slices: [{ offset: 1 }, { offset: 2 }] };\n";
 
+const BYTES = "const BYTES: Readonly<uint8[]> = [1, 2, 3, 4, 5, 6, 7, 8];\n"
+	+ "extern function copyBytes(dst: Ptr<uint8>, src: Readonly<Ptr<uint8>>, n: uint64): void;\n";
+const BYTES_RUN = "const f = spawn(() => blocks(BYTES));\nconsole.log(await f);\n";
+
 const ACTOR_RUN = "const a = new Holder();\nconsole.log(await a.read());\n";
 const BUMP_OF = "extern function bumpOf(c: Readonly<Cell>): int32;\n";
 
@@ -158,6 +162,31 @@ const cases: Case[] = [
 		text: SHAPE + "let kept: Vec<Slice> = [];\n"
 			+ "function copies(slices: Readonly<Vec<Slice>>): int32 { for (const slice of slices) { kept.push({ offset: slice.offset }); } return 0; }\n"
 			+ "function read(): int32 { return copies(shape.slices); }\n" + RUN,
+	},
+	{
+		name: "a C extern a kernel calls through pointer arithmetic on its own local buffer, beside a Readonly pointer into the const",
+		refused: false,
+		text: BYTES
+			+ "function kernel(st: Ptr<uint8>, msg: Readonly<Ptr<uint8>>): void { copyBytes(st, msg, 2); copyBytes(st + 2, msg + 2, 2); }\n"
+			+ "function blocks(data: Readonly<Span<uint8>>): int32 {\n\t@noInit let st: uint8[4];\n"
+			+ "\tkernel(st as Ptr<uint8>, (data as Readonly<Ptr<uint8>>) + 0);\n\treturn (st[0] as int32) + (st[3] as int32);\n}\n" + BYTES_RUN,
+	},
+	{
+		name: "a kernel given pointer arithmetic on the caller's local buffer, beside the const",
+		refused: false,
+		text: BYTES
+			+ "function kernel(st: Ptr<uint8>, msg: Readonly<Ptr<uint8>>): void { copyBytes(st, msg, 2); }\n"
+			+ "function blocks(data: Readonly<Span<uint8>>): int32 {\n\t@noInit let st: uint8[4];\n"
+			+ "\tkernel((st as Ptr<uint8>) + 2, data as Readonly<Ptr<uint8>>);\n\treturn st[2] as int32;\n}\n" + BYTES_RUN,
+	},
+	{
+		name: "a C extern given pointer arithmetic on the const cast to an opaque Readonly pointer, named as the view it points into",
+		refused: true,
+		mark: "passes the view 'data' to the external 'look' through a parameter",
+		rule: FOREIGN,
+		text: BYTES
+			+ "extern function look(p: Readonly<Ptr<void>>): int32;\n"
+			+ "function blocks(data: Readonly<Span<uint8>>): int32 { return look(((data as Readonly<Ptr<uint8>>) + 2) as Readonly<Ptr<void>>); }\n" + BYTES_RUN,
 	},
 	{
 		name: "an actor method that passes the const to a C extern",
