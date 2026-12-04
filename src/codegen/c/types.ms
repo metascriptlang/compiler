@@ -4,7 +4,7 @@
 // Two-tier cache (forwTypeCache for forward decls, typeCache for full defs).
 // Topological emit with cycle detection via forward declarations.
 
-import { callConvKey, TargetInfo, unwrapVarargs, genericInstanceAbiRepr, isStructType, emptyType, assignType, sizeOfType, alignOfType, offsetOfField, skipModifier, isAwaitable, awaitedType, isResult, substituteInstanceArgs, createStruct, createArray, createRef, needsRC, hasAsgnFlag, importedScalarSym, isPrimitiveUnionMember, isStringLike, unwrapRefNullUnion, peelToStructOrUnion, peelTransparentInstance, distinctInstanceRepr, distinctBody, isAtomicRef, isUnownedSlot, setRepr, arrayElementNeedsCleanup, tupleTypeNameIn, inlineVariantStruct, spelled, genericParamsOf, nominalTypeKeyIn, isNominalKind, enumStorageKind, peelToRepr, isValueStorage, classParentOf, runtimeClassSym, typeDisplayNameUnprofiled, storesNothing, createPrimitive, createEnum, createTuple, createFunction, createDistinct, literalUnionBase, numberLiteralBase, createGenericInstance, isIntegerType, isUncountedElement, isReadonlyView, createReadonlyView, viewsAsReadonlyStruct, isReadonlyUnownedSlot, isSendableFunction, isTagCarriedUnion, isClassOrArrayRef } from "../../checker/types";
+import { callConvKey, TargetInfo, unwrapVarargs, genericInstanceAbiRepr, isStructType, emptyType, assignType, sizeOfType, alignOfType, offsetOfField, skipModifier, isAwaitable, awaitedType, isResult, substituteInstanceArgs, createStruct, createArray, createRef, needsRC, hasAsgnFlag, importedScalarSym, isPrimitiveUnionMember, isStringLike, unwrapRefNullUnion, peelToStructOrUnion, peelTransparentInstance, distinctInstanceRepr, distinctBody, isAtomicRef, isUnownedSlot, setRepr, arrayElementNeedsCleanup, tupleTypeNameIn, inlineVariantStruct, spelled, genericParamsOf, nominalTypeKeyIn, isNominalKind, enumStorageKind, peelToRepr, isValueStorage, classParentOf, runtimeClassSym, typeDisplayNameUnprofiled, storesNothing, createPrimitive, createEnum, createTuple, createFunction, createDistinct, literalUnionBase, numberLiteralBase, createGenericInstance, isIntegerType, isUncountedElement, isReadonlyView, createReadonlyView, viewsAsReadonlyStruct, isReadonlyUnownedSlot, isSendableFunction, isTagCarriedUnion, isClassOrArrayRef, nullableUnionOf } from "../../checker/types";
 import { AttachedOp, Node, NodeKind, NodeFlag, CallExprData, ObjectLiteralData, Type, TypeKind, TypeFlag, SymbolKind, SymbolState, Symbol, CallingConvention } from "../../ast/node";
 import { monoInstanceName, monoInstanceNameIn } from "../../monomorphize/registry";
 import { splitTopLevel } from "../../utils/string";
@@ -2971,6 +2971,32 @@ test "anonymous type name tells generic arguments apart" {
 	const ofInt = createStruct("", ["v"], [createGenericInstance(base, [createPrimitive(TypeKind.Int32)])], true);
 	const ofString = createStruct("", ["v"], [createGenericInstance(base, [createPrimitive(TypeKind.String)])], true);
 	assert anonTypeName(ofInt) != anonTypeName(ofString);
+}
+
+test "a field typed by a transparent instance names the struct like a field typed by its body" {
+	const gi = createGenericInstance(createPrimitive(TypeKind.String), [createPrimitive(TypeKind.String)], "Id");
+	gi.typeReturn = createPrimitive(TypeKind.String);
+	const viaInstance = createStruct("", ["title"], [gi], true);
+	const written = createStruct("", ["title"], [createPrimitive(TypeKind.String)], true);
+	assert anonTypeName(viaInstance) == anonTypeName(written);
+}
+
+test "a struct reaching itself through a transparent instance names one type at every unrolling" {
+	const str = createPrimitive(TypeKind.String);
+	const gi = createGenericInstance(createPrimitive(TypeKind.String), [str], "Deep");
+	const body = createStruct("", ["name", "next"], [str, gi], true);
+	gi.typeReturn = createRef(body);
+	const unrolled = createStruct("", ["name", "next"], [str, gi], true);
+	assert anonTypeName(unrolled) == anonTypeName(body);
+}
+
+test "anonymous type name keeps field order, field types and nullability apart" {
+	const str = createPrimitive(TypeKind.String);
+	const num = createPrimitive(TypeKind.Number);
+	const ab = anonTypeName(createStruct("", ["a", "b"], [str, num], true));
+	assert ab != anonTypeName(createStruct("", ["b", "a"], [num, str], true));
+	assert ab != anonTypeName(createStruct("", ["a", "b"], [str, str], true));
+	assert ab != anonTypeName(createStruct("", ["a", "b"], [nullableUnionOf([str, createPrimitive(TypeKind.Null)]), num], true));
 }
 
 test "anonymous type cache key distinguishes" {
