@@ -358,6 +358,7 @@ function thenAttach(input: Ptr<void>, fulfilledFn: Ptr<void>, fulfilledEnv: Ptr<
 @exportName("msFutureThenCb")
 function thenCallback(raw: Ptr<void>): void {
 	const e = raw as Ptr<ThenEnv>;
+	msFutureEdgeSettle(e.output, 0);
 	if (msPromiseInputRejected(e.input)) {
 		const rejectedFn = e.rejectedFn;
 		if (rejectedFn == null) {
@@ -400,6 +401,7 @@ function catchAttach(input: Ptr<void>, output: Ptr<void>, rejectedFn: Ptr<void>,
 @exportName("msFutureCatchCb")
 function catchCallback(raw: Ptr<void>): void {
 	const e = raw as Ptr<CatchEnv>;
+	msFutureEdgeSettle(e.output, 0);
 	if (msPromiseInputRejected(e.input)) {
 		msPromiseCallError(e.rejectedFn, e.rejectedEnv, msPromiseInputError(e.input));
 		settleFromHandler(e.output);
@@ -433,6 +435,7 @@ function finallyAttach(input: Ptr<void>, settledFn: Ptr<void>, settledEnv: Ptr<v
 @exportName("msFutureFinallyCb")
 function finallyCallback(raw: Ptr<void>): void {
 	const e = raw as Ptr<FinallyEnv>;
+	msFutureEdgeSettle(e.output, 0);
 	msPromiseCallVoid(e.settledFn, e.settledEnv);
 	if (msPromiseInputRejected(e.input)) msFutureFailShared(e.output, msPromiseInputError(e.input));
 	else msFutureComplete(e.output, msPromiseInputValue(e.input));

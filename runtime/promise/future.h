@@ -84,7 +84,7 @@ static inline void msCallSoon(msClosure cb) {
 typedef struct msActor msActor;
 MS_TLS_EXTERN(msActor*, msCurrentActor);
 #define MS_ACTOR_JOB_PATH __attribute__((cold, noinline))
-MS_ACTOR_JOB_PATH msClosure msActorStamp(msClosure cb, void (*drop)(void*), void* chain);
+MS_ACTOR_JOB_PATH msClosure msActorStamp(msClosure cb, void (*drop)(void*), void* chain, void* source);
 MS_ACTOR_JOB_PATH msClosure msActorStampCollector(msClosure cb, void (*drop)(void*), void* source);
 MS_ACTOR_JOB_PATH void* msActorStampTimer(msClosure cb, int64_t id, bool periodic);
 MS_ACTOR_JOB_PATH void* msActorStampEnvRelease(void* env);
@@ -128,8 +128,8 @@ static inline msActor* msActorCurrentForJobs(void) {
 	return msActorMaybeCurrent() ? msActorCurrentNoHoist() : NULL;
 }
 
-static inline msClosure msActorStampIf(msClosure cb, void (*drop)(void*), void* chain) {
-	if (__builtin_expect(msActorCurrentForJobs() != NULL, 0)) return msActorStamp(cb, drop, chain);
+static inline msClosure msActorStampIf(msClosure cb, void (*drop)(void*), void* source) {
+	if (__builtin_expect(msActorCurrentForJobs() != NULL, 0)) return msActorStamp(cb, drop, NULL, source);
 	return cb;
 }
 
@@ -168,8 +168,8 @@ static inline bool msActorWaitRunsJobs(const void* awaited) { (void)awaited; ret
 static inline void* msActorLendFuture(void* fut) {
 	return fut;
 }
-static inline msClosure msActorStampIf(msClosure cb, void (*drop)(void*), void* chain) {
-	(void)drop; (void)chain;
+static inline msClosure msActorStampIf(msClosure cb, void (*drop)(void*), void* source) {
+	(void)drop; (void)source;
 	return cb;
 }
 static inline msClosure msActorStampCollectorIf(msClosure cb, void (*drop)(void*), void* source) {

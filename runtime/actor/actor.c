@@ -139,9 +139,10 @@ bool msActorVisitRunJobs(msActor* a, const void* awaited) {
     return a->jobs != NULL && msActorRunJobs(a, a->jobs, MS_ACTOR_BATCH, awaited) > 0;
 }
 
-msClosure msActorStamp(msClosure cb, void (*drop)(void*), void* chain) {
+msClosure msActorStamp(msClosure cb, void (*drop)(void*), void* chain, void* source) {
     msActorJob* r = msActorJobNew(cb, drop, chain);
     if (chain != NULL) r->startedBy = ((msAsyncCbEnv*)chain)->scope;
+    r->source = source;
     return (msClosure){ .fn = (msClosureFn)msActorJobFire, .env = r };
 }
 

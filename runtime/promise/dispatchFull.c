@@ -1744,7 +1744,7 @@ static inline __attribute__((always_inline)) void msAsyncStepAs(msAsyncCbEnv* e,
 	msClosure resume = { .fn = (msClosureFn)msAsyncCb, .env = e };
 	const msFutureCbOps* ops = &msAsyncCbOps;
 	if (__builtin_expect(actor != NULL, 0)) {
-		resume = msActorStamp(resume, msAsyncCbEnvDrop, e);
+		resume = msActorStamp(resume, msAsyncCbEnvDrop, e, NULL);
 		ops = NULL;
 	}
 	msFutureAddCallbackOwned(next, resume, ops);

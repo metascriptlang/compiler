@@ -134,21 +134,29 @@ static const msFutureCbOps msFutureCatchCbOps = { .drop = msFutureCatchEnvDrop, 
 static const msFutureCbOps msFutureFinallyCbOps = { .drop = msFutureFinallyEnvDrop, .trace = msFutureTraceCell };
 
 /* The node holds the env's count unless an actor job took it (msActorStampIf): the job then drops it. */
-static inline void msPromiseEnvWatch(void* fut, msClosureFn fn, void* env, void (*drop)(void*), const msFutureCbOps* ops) {
-	msClosure cb = msActorStampIf((msClosure){ .fn = fn, .env = env }, drop, NULL);
+_Static_assert(offsetof(msFutureThenEnv, output) == 0 && offsetof(msFutureCatchEnv, output) == 0 && offsetof(msFutureFinallyEnv, output) == 0, "msPromiseEnvJobDrop reads the output first");
+
+static inline void msPromiseEnvJobDrop(void* env) {
+	msFutureEdgeAwait(((msFutureThenEnv*)env)->output, NULL);
+	msDecrefCyclic(env);
+}
+
+static inline void msPromiseEnvWatch(void* fut, void* output, msClosureFn fn, void* env, const msFutureCbOps* ops) {
+	msClosure cb = msActorStampIf((msClosure){ .fn = fn, .env = env }, msPromiseEnvJobDrop, output);
+	if (cb.env != env) msFutureEdgeAwait(output, fut);
 	msFutureAddCallbackOwned(fut, cb, cb.env == env ? ops : NULL);
 }
 
 static inline void msPromiseThenWatch(void* fut, void* env) {
-	msPromiseEnvWatch(fut, (msClosureFn)msFutureThenCb, env, msFutureThenEnvDrop, &msFutureThenCbOps);
+	msPromiseEnvWatch(fut, ((msFutureThenEnv*)env)->output, (msClosureFn)msFutureThenCb, env, &msFutureThenCbOps);
 }
 
 static inline void msPromiseCatchWatch(void* fut, void* env) {
-	msPromiseEnvWatch(fut, (msClosureFn)msFutureCatchCb, env, msFutureCatchEnvDrop, &msFutureCatchCbOps);
+	msPromiseEnvWatch(fut, ((msFutureCatchEnv*)env)->output, (msClosureFn)msFutureCatchCb, env, &msFutureCatchCbOps);
 }
 
 static inline void msPromiseFinallyWatch(void* fut, void* env) {
-	msPromiseEnvWatch(fut, (msClosureFn)msFutureFinallyCb, env, msFutureFinallyEnvDrop, &msFutureFinallyCbOps);
+	msPromiseEnvWatch(fut, ((msFutureFinallyEnv*)env)->output, (msClosureFn)msFutureFinallyCb, env, &msFutureFinallyCbOps);
 }
 
 static inline void msPromiseInvokeRun(void* run, void* env) { ((void (*)(void*))run)(env); }
