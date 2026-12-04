@@ -30,6 +30,8 @@ import { platform } from "std/process";
 import { IoError, notFound } from "std/io/errors";
 import { Buffer } from "std/core/buffer";
 import { join } from "std/fs/path";
+import { processSymbolCount } from "../checker/symbol";
+import { processTypeCount } from "../checker/types";
 
 export interface Diagnostic {
 	file: string;
@@ -1006,6 +1008,28 @@ test "callRoutine refuses a wrong arity and a routine selected before a reload" 
 	assert !stale.ok;
 	if (!stale.ok) assert stale.error.includes("select it again");
 	assert intCall(interp, routineOf(interp, "twice"), [hostValue(boxInt(5))]) == 15;
+	removeAll(dir);
+}
+
+test "each build session holds the symbols and types its compiles make, so none outlive a replaced session, after a good and after a failed compile" {
+	const dir = scratchDir();
+	writeFile(`${dir}/shapes.ms`, `export class Box<T> { items: T[] = []; add(x: T): void { this.items.push(x); } }\n`);
+	writeFile(`${dir}/main.ms`, `import { Box } from "./shapes";\nconst b = new Box<string>();\nb.add("a");\nconsole.log(b.items.length);\n`);
+	assert outputOf(testInterpreter(), `${dir}/main.ms`) == "1\n";
+	const symbols = processSymbolCount();
+	const types = processTypeCount();
+	const good = testInterpreter();
+	assert outputOf(good, `${dir}/main.ms`) == "1\n";
+	assert good.session.arena.symbols.length > 0 && good.session.arena.types.types.length > 0;
+	writeFile(`${dir}/main.ms`, `import { Box } from "./shapes";\nconst b = new Box<string>();\nb.add(1);\n`);
+	const failed = testInterpreter();
+	assert !evalModule(failed, `${dir}/main.ms`).ok;
+	assert failed.session.arena.symbols.length > 0;
+	writeFile(`${dir}/main.ms`, `import { Box } from "./shapes";\nconst b = new Box<int32>();\nb.add(2);\nconsole.log(b.items[0]);\n`);
+	assert outputOf(failed, `${dir}/main.ms`) == "2\n";
+	assert outputOf(testInterpreter(), `${dir}/main.ms`) == "2\n";
+	assert processSymbolCount() == symbols, `${processSymbolCount() - symbols} symbols outlive their session`;
+	assert processTypeCount() == types, `${processTypeCount() - types} types outlive their session`;
 	removeAll(dir);
 }
 
