@@ -167,13 +167,13 @@ wasm-bindgen arm returns one. A `--quiet 30` window. Median of 5 rounds, us/op.
 | primes 2M | 5716.727 | 5164.906 | 6069.388 | 5575.472 | 4411.961 |
 
 `accept node: 11/12`, `accept chrome: 11/12`. The misses: `primes` on Node, 11% above
-(MetaScript's wasm code for the sieve; compiler card 2026-11-08-wasm-sieve-13-percent-behind-rust-wasm),
+(MetaScript's wasm code for the sieve; its trace is `docs/WASM.md`, "`primes 2M` against Rust wasm"),
 and `makeVec` in Chrome, 10.8% above, one run, not split yet.
 
 ## 2026-11-08, m1m, ship baseline
 
 Branch `wt/js-wasm-one-program` at `8d9131964ef`, compiler unchanged since main `5e2b893c5bc`;
-`primes 2M` on Node parked on compiler card 2026-11-08-wasm-sieve-13-percent-behind-rust-wasm. A
+`primes 2M` on Node parked (its trace is `docs/WASM.md`, "`primes 2M` against Rust wasm"). A
 `--quiet 30` window. Median of 5 rounds, us/op.
 
 | row | mixed | wasmbindgen | mixed-chrome | wasmbindgen-chrome | neon (reference) |
