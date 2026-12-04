@@ -9,7 +9,7 @@
 import { callTypeInstanceHooks, callGenericTypeHook, callActorInstanceType } from "./checkerCallbacks";
 import { firstPrivateField, refuseExtendingPrivateConstructor } from "./visibility";
 import { Node, NodeKind, NodeFlag, TypeAnnotationData, createNodeAt, makeLoc, ProgramData, FunctionDeclData, InterfaceDeclData, ExportDeclData, ClassDeclData, ActorDeclData, MethodDeclData, PropertyDeclData, ConstructorDeclData, TypeAliasDeclData, VariableDeclData, DecoratedDeclData, ExternDeclData, ExternKind, MacroDeclData, IdentifierData, MemberExprData, TypeGenericData, TypeArrayData, TypeUnionData, TypeIntersectionData, TypeFunctionData, TypeObjectData, ObjectLiteralData, TypeAssertionData, DeclKind, Type, TypeKind, TypeFlag, Symbol, SymbolKind, SymbolState, NumberLiteralData, StringLiteralData, BooleanLiteralData, BigIntLiteralData, noFieldDecorators, SourceLocation, CallingConvention, BinaryExprData, UnaryExprData, BuiltinKind, backEdges } from "../ast/node";
-import { createReadonlyArray, getAttachedOp, setAttachedOp, peelThrough, PEEL_ALIAS, peelToStructOrUnion, skipModifier, unwrapRefNullUnion, isUnknownType, isOrdinalEnum, hasGenericParams, UnifyBindings, symGenericParams, builtinGenericParams, declGenericParams, genericParamNamesOf, genericParamsOf, substituteParams, createUnifyBindings, inferredType, errorType, noneType, isUnresolvedType, createReadonlyView, getSysType, numberType, stringType, booleanType, voidType, nullType, neverType, charType, cstringType, createPrimitive, createStringLiteral, createBooleanLiteral, createEnumLiteral, createArray, createFunction, createClosureType, createStruct, createResult, createPromise, createIterator, createUnion, createGenericParam, createDistinct, createGenericInstance, instantiateGenericBody, isResult, getResultOkType, getResultErrType, createSizedArray, createSpan, createBorrow, createPtr, createCursor, createRef, createArc, createLocked, createOwned, createUnowned, isUnownedSlot, withoutUnowned, unownedOutsideArrays, noteSubclass, isPlainFunctionPointer, isOwnedRef, isAtomicRef, isValuePointee, countedReferenceOf, countedReferenceText, boxedCountedReference, boxedReferenceRefusal, boundParamName, createVar, createSink, setMinArity, assignType, isStructType, isNumeric, unwrapRef, propagateToOwner, propagateGenericParam, createConditionalType, setInferParams, evaluateConditionalType, typeDisplayName, emptyType, createTuple, findSharedBooleanDiscriminant, findSharedEnumDiscriminant, enumDiscriminantTypeOf, collectEnumDiscriminantValues, unknownType, createBrandDistinct, nonPrimitiveType, createBitSet, nullableUnionOf, isNullableShape, withoutReadonlyView, isReadonlyView, isMaybeType, isAwaitable, awaitedType, isSysType, isSharedType, createUnionInOrder, nestedViewType, ownedAlternativeOf, findViewType, createOutVar, keyOfType, indexedAccessOf, createKeyOfType, isKeyConstraint, functionSlotOf, getProperty, isPrimitiveKind, isStringLike, unifyType, numberLiteralTypeOf, markDuVariant, bindParam, declaredTypeParams, withDefaultTypeArgs, substituteBound, markDistributive, createIndexedAccessType, createMappedType, evaluateMappedType, mappedRefusal, MappedModifier, mappedIsGeneric, mappedIndexKey, mappedValueAt, peelTransparentInstance, isIterator, spelled, createSendable, createJsKept, copyTypeShallow, plainFunctionPointerType, getMinArity, viewShown, nestedViewShown, viewTypeArgumentFault } from "./types";
+import { createReadonlyArray, getAttachedOp, setAttachedOp, peelThrough, PEEL_ALIAS, peelToStructOrUnion, skipModifier, unwrapRefNullUnion, isUnknownType, isOrdinalEnum, hasGenericParams, UnifyBindings, symGenericParams, builtinGenericParams, declGenericParams, genericParamNamesOf, genericParamsOf, substituteParams, createUnifyBindings, inferredType, errorType, noneType, isUnresolvedType, createReadonlyView, getSysType, numberType, stringType, booleanType, voidType, nullType, neverType, charType, cstringType, createPrimitive, createStringLiteral, createBooleanLiteral, createEnumLiteral, createArray, createFunction, createClosureType, createStruct, createResult, createPromise, createIterator, createUnion, createGenericParam, createDistinct, createGenericInstance, instantiateGenericBody, isResult, getResultOkType, getResultErrType, createSizedArray, createSpan, createBorrow, createPtr, createCursor, createRef, createArc, createLocked, createOwned, createUnowned, isUnownedSlot, withoutUnowned, unownedOutsideArrays, noteSubclass, isPlainFunctionPointer, isOwnedRef, isAtomicRef, isValuePointee, countedReferenceOf, countedReferenceText, boxedCountedReference, boxedReferenceRefusal, boundParamName, createVar, createSink, setMinArity, assignType, isStructType, isNumeric, unwrapRef, propagateToOwner, propagateGenericParam, createConditionalType, setInferParams, evaluateConditionalType, typeDisplayName, emptyType, createTuple, findSharedBooleanDiscriminant, findSharedEnumDiscriminant, enumDiscriminantTypeOf, collectEnumDiscriminantValues, unknownType, createBrandDistinct, nonPrimitiveType, createBitSet, nullableUnionOf, isNullableShape, withoutReadonlyView, isReadonlyView, isMaybeType, isAwaitable, awaitedType, isSysType, isSharedType, createUnionInOrder, nestedViewType, ownedAlternativeOf, findViewType, createOutVar, keyOfType, indexedAccessOf, createKeyOfType, isKeyConstraint, functionSlotOf, getProperty, isPrimitiveKind, isStringLike, unifyType, numberLiteralTypeOf, markDuVariant, bindParam, declaredTypeParams, withDefaultTypeArgs, substituteBound, markDistributive, createIndexedAccessType, createMappedType, evaluateMappedType, unwrapToStruct, brandIntersection, createIntersectionType, mappedRefusal, MappedModifier, mappedIsGeneric, mappedIndexKey, mappedValueAt, peelTransparentInstance, isIterator, spelled, createSendable, createJsKept, copyTypeShallow, plainFunctionPointerType, getMinArity, viewShown, nestedViewShown, viewTypeArgumentFault } from "./types";
 import { ScopeKind, lookupSymbol, defineSymbol, defineSymbolAs, makeSymbol, openScope, closeScope, hasFlag, isTypeSymbol, SymbolFlag, setFlag, parentClassSymOf, RoutineFlag, routineFlagSet, builtinKindName } from "./symbol";
 import { refuseAliasCycle } from "./aliasCycle";
 import { replicaOriginOf, markUsedIn, noteImported, findExportedSymbol, CheckerContext, reportDuplicateConverter, getExtReceiverType, extractGenericNames, addError, addWarning, sgRecordSym, extractGenericParamDecls, getStaticExtTypeName, getExtReceiverText, isLifecycleHookName, lifecycleHookOp, hookReceiverSym, hookReceiverFormal, createContext, findDeclaredExt, findAllExtensionsByName, getExtFnType, stripReceiverParam, stampItem, stdSymbol } from "./context";
@@ -365,58 +365,6 @@ function resolveFunctionType(text: string, ctx: CheckerContext, line: int32, col
 
 function headerFunctionPointer(ctx: CheckerContext, t: Type): Type {
 	return ctx.modulePath.endsWith(".h") ? plainFunctionPointerType(t) : t;
-}
-
-// Unwrap a Type to its underlying Struct (handles Ref<Struct> + GenericInstance).
-// Returns the original Type if no struct found at any unwrap level.
-// Used by field-merging paths (interface/struct extends, type alias intersection).
-function unwrapToStruct(t: Type): Type {
-	let s = t;
-	if (s.kind == TypeKind.Ref && s.typeReturn != null) s = s.typeReturn;
-	if (s.kind == TypeKind.GenericInstance && s.typeReturn != null) {
-		s = s.typeReturn;
-		if (s.kind == TypeKind.Ref && s.typeReturn != null) s = s.typeReturn;
-	}
-	return s;
-}
-
-function isLiteralTypeKind(k: TypeKind): boolean {
-	return k == TypeKind.StringLiteral || k == TypeKind.BooleanLiteral || k == TypeKind.EnumLiteral;
-}
-
-// TS branded primitive: one primitive base + object operand(s) whose fields are
-// ALL literal-typed. Identity = sorted brand field/value pairs, NOT the alias
-// name — tsc parity: two aliases with the same brand literal are one type.
-function tryBrandIntersection(operandTypes: Type[]): Type | null {
-	let base: Type | null = null;
-	const pairs: string[] = [];
-	for (const op of operandTypes) {
-		const s = unwrapToStruct(op);
-		if (s.kind == TypeKind.Struct) {
-			if (s.typeNames == null || s.typeNames.length == 0) return null;
-			for (let fi = 0; fi < s.typeNames.length; fi += 1) {
-				const ft = s.typeChildren[fi];
-				if (ft == null || !isLiteralTypeKind(ft.kind)) return null;
-				pairs.push(s.typeNames[fi] + ":" + typeDisplayName(ft));
-			}
-		} else {
-			if (base != null) return null;
-			if (!(isNumeric(s) || s.kind == TypeKind.String || s.kind == TypeKind.Boolean || s.kind == TypeKind.Char || s.kind == TypeKind.Array)) return null;
-			base = op;
-		}
-	}
-	if (base == null || pairs.length == 0) return null;
-	for (let i = 1; i < pairs.length; i += 1) {
-		const p = pairs[i];
-		let j = i - 1;
-		while (j >= 0 && pairs[j] > p) { pairs[j + 1] = pairs[j]; j = j - 1; }
-		pairs[j + 1] = p;
-	}
-	let brandKey = "";
-	for (const pr of pairs) {
-		brandKey = brandKey.length == 0 ? pr : brandKey + "&" + pr;
-	}
-	return createBrandDistinct(brandKey, base);
 }
 
 // Append fields from a struct-like operand into the accumulator arrays.
@@ -786,6 +734,10 @@ function genericInstanceOf(ctx: CheckerContext, sym: Symbol, genericParams: stri
 	return instance;
 }
 
+function intersectionRefusal(shown: string): string {
+	return "cannot represent the intersection '" + shown + "': only object types merge (`A & B`), and a brand is one base (a number, string, boolean, char or array) with an object whose fields are all literals (`T & { __brand: \"X\" }`)";
+}
+
 // An instance whose body is a read-only view is that view, so no write reaches through the
 // alias. A mapped type with nothing generic left that did not become an object type: a Map
 // when its keys are all of `string` or of `number`, as `{ [key: K]: V }` is; refused otherwise.
@@ -797,6 +749,10 @@ function settleMapped(ctx: CheckerContext, t: Type, line: int32, col: int32): Ty
 		body = body.typeReturn;
 	}
 	if (t.kind == TypeKind.GenericInstance && isReadonlyView(body)) return body!;
+	if (body != null && body.kind == TypeKind.Intersection && !hasGenericParams(body)) {
+		if (line > 0) addError(ctx, intersectionRefusal(typeDisplayName(body)), line, col);
+		return errorType();
+	}
 	if (body == null || body.kind != TypeKind.Mapped || mappedIsGeneric(body)) return t;
 	const index = mappedIndexKey(body);
 	const mapSym = index != null ? stdSymbol(ctx, "Map") : null;
@@ -1343,9 +1299,10 @@ function resolveLayer(text: string, ctx: CheckerContext, line: int32, col: int32
 			return createRef(merged);
 		}
 		if (operandTypes.length >= 2) {
-			const brand = tryBrandIntersection(operandTypes);
+			const brand = brandIntersection(operandTypes);
 			if (brand != null) return brand;
-			addError(ctx, "cannot represent the intersection '" + trimmed + "': only object types merge (`A & B`), and a brand is one base (a number, string, boolean, char or array) with an object whose fields are all literals (`T & { __brand: \"X\" }`)", line, col);
+			if (anyHasGenericParams(operandTypes)) return createIntersectionType(operandTypes);
+			addError(ctx, intersectionRefusal(trimmed), line, col);
 			return errorType();
 		}
 		const firstPart = intersectionParts[0].trim();

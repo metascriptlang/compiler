@@ -1894,7 +1894,7 @@ function sameTypeInner(a: Readonly<Type>, b: Readonly<Type>, c: SameTypeClosure)
 		TypeKind.EnumLiteral => sameEnumMember(a, b, c),
 		TypeKind.GenericInstance => sameGenericBase(a, b, c) && sameTypeList(a.typeChildren, b.typeChildren, c),
 		TypeKind.Union | TypeKind.Tuple | TypeKind.Varargs
-			| TypeKind.Conditional | TypeKind.IndexedAccess | TypeKind.KeyOf => sameTypeList(a.typeChildren, b.typeChildren, c),
+			| TypeKind.Conditional | TypeKind.IndexedAccess | TypeKind.KeyOf | TypeKind.Intersection => sameTypeList(a.typeChildren, b.typeChildren, c),
 		TypeKind.Mapped => a.typeValue == b.typeValue && sameTypeList(a.typeChildren, b.typeChildren, c),
 		TypeKind.Function => isJsKeptFunction(a) == isJsKeptFunction(b) && sameTypeList(a.typeChildren, b.typeChildren, c) && sameInnerType(a, b, c),
 		TypeKind.SizedArray => a.typeValue == b.typeValue && sameInnerType(a, b, c),

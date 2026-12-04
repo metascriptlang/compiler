@@ -194,7 +194,7 @@ function holdsNoCell(t: Type): boolean {
 			| TypeKind.Ptr | TypeKind.Borrow | TypeKind.Cursor | TypeKind.Module | TypeKind.GenericParam | TypeKind.Inferred => false,
 		TypeKind.Ref | TypeKind.Varargs | TypeKind.Span | TypeKind.Sink | TypeKind.Lent | TypeKind.Var | TypeKind.Result => false,
 		TypeKind.Pending | TypeKind.TypeReference | TypeKind.Error | TypeKind.Conditional
-			| TypeKind.IndexedAccess | TypeKind.KeyOf | TypeKind.Mapped
+			| TypeKind.IndexedAccess | TypeKind.KeyOf | TypeKind.Mapped | TypeKind.Intersection
 			| TypeKind.Struct | TypeKind.Union | TypeKind.Tuple | TypeKind.GenericInstance | TypeKind.Array | TypeKind.SizedArray
 			| TypeKind.Function | TypeKind.Unknown | TypeKind.Distinct | TypeKind.Alias => {
 			throw new Error(`internal: cycle classification reached ${t.kind.toString()} (type "${t.typeName}")`);
