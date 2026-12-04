@@ -184,12 +184,12 @@ function run(name: string, taint: boolean): uint8[] {
 	if (name == "rsaOaepDecrypt") return or(rsaOaepDecrypt(rsaKeyTainted(taint), oaepSha256.decodeHex()), name);
 	if (name == "rsaSignPkcs1Reuse") {
 		const key = rsaKeyTainted(taint);
-		or(rsaSignPkcs1(key, "sha256", message), name);
+		wipeBytes(or(rsaSignPkcs1(key, "sha256", message), name));
 		return or(rsaSignPkcs1(key, "sha256", message), name);
 	}
 	if (name == "rsaOaepDecryptReuse") {
 		const key = rsaKeyTainted(taint);
-		or(rsaOaepDecrypt(key, oaepSha256.decodeHex()), name);
+		wipeBytes(or(rsaOaepDecrypt(key, oaepSha256.decodeHex()), name));
 		return or(rsaOaepDecrypt(key, oaepSha256.decodeHex()), name);
 	}
 	if (name == "gcdModinv2048") return gcdModinvOf(2048, taint);
