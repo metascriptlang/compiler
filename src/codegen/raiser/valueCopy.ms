@@ -4,8 +4,8 @@ import { TAG_FIELD, VALUE_FIELD } from "../../transform/lowering/unionTagLower";
 import { getOpByKey } from "../c/types";
 import { isSlotUnion, storesUnionTag } from "../../checker/fit";
 import { RaiserCopyPlan, RaiserCopyKind } from "../../raiser/valueCopy";
-import { peelTransparentInstance, classParentOf, distinctBody, enumMemberValue, isDiscriminatedUnion, isMaybeType, isStructType, needsValueCopy, valueCopyRepr, skipModifier, peelToStructOrUnion, findUnionVariant, setRepr, isAwaitable, numberLiteralBase, literalBase, literalUnionBase } from "../../checker/types";
-import { RaiserOpcode, RaiserInstruction, RaiserRegClass, raiserABC, raiserAx, MAX_SLOT, arrayClassSlot, ElemWidth, slotPlace, MAX_PLACE_OFFSET } from "../../raiser/bytecode";
+import { peelTransparentInstance, classParentOf, distinctBody, enumMemberValue, isDiscriminatedUnion, isMaybeType, isStructType, needsValueCopy, valueCopyRepr, skipModifier, peelToStructOrUnion, findUnionVariant, setRepr, isAwaitable, numberLiteralBase, literalBase, literalUnionBase, typeDisplayName } from "../../checker/types";
+import { RaiserOpcode, RaiserInstruction, RaiserRegClass, raiserABC, raiserAx, MAX_SLOT, arrayClassSlot, ElemWidth, slotPlace, MAX_PLACE_OFFSET, placeOffset } from "../../raiser/bytecode";
 import { MemKind, VmPlacement, NOT_MAYBE } from "../../raiser/layout";
 import { VmLayouts, memKindOf, vmLayoutOf, vmStructPlacement, isScalarClass } from "./layout";
 import { RaiserSlotShape } from "../../raiser/bytecode";
@@ -482,6 +482,40 @@ export function isUnionCell(t: Type): boolean {
 	return body.kind == TypeKind.Union && (body.typeFlags.has(TypeFlag.ValueUnion) || isStructSlotUnion(body));
 }
 
+// A struct of scalars only, laid at the C offsets in its cell and in its frame block alike. A `ref`, `out` or
+// borrowed parameter or local, a by-address `this` and a lent-first parameter of it holds the address of its memory in a Word
+// register, a frame block's own slot or the memory of its cell, and its parts are read and written at that address plus
+// the part's byte offset. The answer comes from the type alone, so a caller and a callee in any chunk agree on it.
+export function addressedStructOf(s: RaiserCompState, t: Type | null): Type | null {
+	const bare = skipModifier(t);
+	if (bare == null || !raiserPackedEligible(bare)) return null;
+	let body: Type = bare;
+	while ((body.kind == TypeKind.Alias || body.kind == TypeKind.Distinct || body.kind == TypeKind.GenericInstance) && body.typeReturn != null) body = body.typeReturn;
+	if (body.kind != TypeKind.Struct || !isStructType(body) || isMaybeType(body) || body.typeNames.length == 0 || body.typeNames.length != body.typeChildren.length) return null;
+	for (const field of body.typeChildren) {
+		if (memKindOf(field) == MemKind.Block) return null;
+	}
+	const kinds = slotKindsOf(s, body);
+	if (kinds.length != body.typeNames.length) return null;
+	for (const cls of kinds) if (!isScalarClass(cls)) return null;
+	const placement = slotPlacementOf(s, body, kinds);
+	if (placement == null || placement.size > MAX_PLACE_OFFSET) return null;
+	for (const present of placement.maybePresent) if (present != NOT_MAYBE) return null;
+	return body;
+}
+
+function addressPointee(t: Type | null): Type | null {
+	let u = t;
+	while (u != null && (u.kind == TypeKind.Sink || u.kind == TypeKind.Lent || u.kind == TypeKind.Cursor || u.kind == TypeKind.Alias) && u.typeReturn != null) u = u.typeReturn;
+	return u != null && (u.kind == TypeKind.Var || u.kind == TypeKind.Borrow) ? u.typeReturn : null;
+}
+
+// The struct a by-address type points at, null for every other type.
+export function addressedRefTo(s: RaiserCompState, t: Type | null): Type | null {
+	const pointee = addressPointee(t);
+	return pointee != null ? addressedStructOf(s, pointee) : null;
+}
+
 export function heldByLocation(s: RaiserCompState, pointee: Type | null): boolean {
 	const t = skipModifier(pointee);
 	if (t == null) return false;
@@ -605,6 +639,8 @@ export function slotPlaceOf(s: RaiserCompState, t: Type | null, slot: number): n
 // A slot opcode moves the slot's word as it is, so a field goes by slot only when the value's
 // register is of the class its slot holds; any other register converts by name.
 export function fieldInst(s: RaiserCompState, t: Type | null, name: string, byName: RaiserOpcode, bySlot: RaiserOpcode, a: number, b: number, c: number): RaiserInstruction {
+	const owner = (bySlot == RaiserOpcode.LoadSlot ? b : a) as int32;
+	if (classOfReg(s, owner) == RaiserRegClass.Word) return addressedFieldInst(s, t, name, bySlot == RaiserOpcode.LoadSlot, a, b, c);
 	const laid = bySlot == RaiserOpcode.LoadSlot ? memberLayingAlike(s, t, name) : t;
 	const slot = layoutOf(laid).indexOf(name);
 	if (slot < 0 || slot > MAX_SLOT) return raiserABC(byName, a, b, c);
@@ -612,6 +648,27 @@ export function fieldInst(s: RaiserCompState, t: Type | null, name: string, byNa
 	if (classOfReg(s, value as int32) != slotKindsOf(s, laid)[slot]) return raiserABC(byName, a, b, c);
 	const place = slotPlaceOf(s, laid, slot);
 	return place == 0 ? raiserABC(byName, a, b, c) : slotInst(bySlot, a, b, c, slot, place);
+}
+
+// A field of a struct whose address sits in a Word register: a typed load or store at the part's byte offset.
+function addressedFieldInst(s: RaiserCompState, t: Type | null, name: string, load: boolean, a: number, b: number, c: number): RaiserInstruction {
+	const pointee = addressPointee(skipPointerAlias(t));
+	const body = addressedStructOf(s, pointee != null ? pointee : t);
+	if (body == null) throw new Error(`internal: field '${name}' is read through a Word register, which holds an address only for a struct of scalars, but its owner is ${t == null ? "untyped" : typeDisplayName(t)}`);
+	const slot = body.typeNames.indexOf(name);
+	if (slot < 0) throw new Error(`internal: struct ${typeDisplayName(body)} has no field '${name}' to reach through its address`);
+	const place = slotPlaceOf(s, body, slot);
+	if (place == 0) throw new Error(`internal: field '${name}' of ${typeDisplayName(body)} lies past the offsets an address opcode carries`);
+	const op = load ? RaiserOpcode.LoadAt : RaiserOpcode.StoreAt;
+	const inst = load ? raiserABC(op, a, b, placeOffset(place) as number) : raiserABC(op, a, placeOffset(place) as number, c);
+	inst.slot = memKindOf(body.typeChildren[slot]) as int32;
+	return inst;
+}
+
+function skipPointerAlias(t: Type | null): Type | null {
+	let u = t;
+	while (u != null && u.kind == TypeKind.Alias && u.typeReturn != null) u = u.typeReturn;
+	return u;
 }
 
 function memberLayingAlike(s: RaiserCompState, t: Type | null, name: string): Type | null {
@@ -690,6 +747,7 @@ function classOfType(s: RaiserCompState, t: Type | null, depth: int32): RaiserRe
 		},
 		TypeKind.Ref | TypeKind.Ptr | TypeKind.Var | TypeKind.Borrow => {
 			if (t.kind == TypeKind.Ptr && skipModifier(t.typeReturn) != null && skipModifier(t.typeReturn)!.kind == TypeKind.Void) return RaiserRegClass.Ref;
+			if ((t.kind == TypeKind.Var || t.kind == TypeKind.Borrow) && addressedStructOf(s, t.typeReturn) != null) return RaiserRegClass.Word;
 			if (heldByLocation(s, t.typeReturn) && !borrowHoldsReference(t)) return RaiserRegClass.Dyn;
 			return classOfType(s, t.typeReturn, depth + 1);
 		},

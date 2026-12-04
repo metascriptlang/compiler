@@ -2,13 +2,14 @@
 // points at the caller's value, never into the callee's frame. Runs after the analyzer: lifetime placement must keep
 // seeing a by-value parameter.
 
-import { Node, NodeKind, Type, TypeKind, Symbol, CallExprData, HiddenDerefData } from "../../ast/node";
+import { Node, NodeKind, Type, TypeKind, Symbol, CallExprData, HiddenDerefData, ReturnStmtData } from "../../ast/node";
 import { mapChildren } from "../../ast/visitor";
 import { skipModifier, createBorrow } from "../../checker/types";
 import { passedByValue } from "../../checker/varPartitions";
 import { makeHiddenAddr, makeHiddenDeref } from "../../transform/util";
-import { RaiserCompState } from "./context";
-import { heldByLocation } from "./valueCopy";
+import { RaiserCompState, createCompState } from "./context";
+import { RaiserRegClass } from "../../raiser/bytecode";
+import { heldByLocation, addressedStructOf } from "./valueCopy";
 
 export function lentFirstParam(fnType: Type | null): Type | null {
 	const t = skipModifier(fnType);
@@ -20,7 +21,13 @@ export function lentFirstParam(fnType: Type | null): Type | null {
 // The parameter's register holds a location, not the value, when the Raiser keeps the type in a place.
 export function lentFirstLocation(s: RaiserCompState, fnType: Type | null): boolean {
 	const first = lentFirstParam(fnType);
-	return first != null && heldByLocation(s, first);
+	return first != null && (heldByLocation(s, first) || addressedStructOf(s, first) != null);
+}
+
+// A struct of scalars passes as its address in a Word register, every other location as a Dyn location value.
+export function lentFirstClass(s: RaiserCompState, fnType: Type | null): RaiserRegClass {
+	const first = lentFirstParam(fnType);
+	return first != null && addressedStructOf(s, first) != null ? RaiserRegClass.Word : RaiserRegClass.Dyn;
 }
 
 function calleeType(d: CallExprData): Type | null {
@@ -40,8 +47,21 @@ function lentParamOf(node: Node): Symbol | null {
 	return params[0];
 }
 
+function isRoutineNode(node: Node): boolean {
+	return node.kind == NodeKind.FunctionDecl || node.kind == NodeKind.ArrowFunction || node.kind == NodeKind.FunctionExpr || node.kind == NodeKind.MethodDecl;
+}
+
+// A routine that returns a Borrow of a struct of scalars hands back an address: its `return` operand is the place the borrow points at.
+function returnsAddress(s: RaiserCompState, node: Node): boolean {
+	if (!isRoutineNode(node)) return false;
+	const t = skipModifier(node.resolvedSym != null && node.resolvedSym.symbolType != null ? node.resolvedSym.symbolType : node.nodeType);
+	return t != null && t.kind == TypeKind.Function && t.typeReturn != null && t.typeReturn.kind == TypeKind.Borrow && addressedStructOf(s, t.typeReturn.typeReturn) != null;
+}
+
 export function lowerLentFirst(program: Node): Node {
 	const lent = new Set<Symbol>();
+	const state = createCompState();
+	const addressReturns: boolean[] = [];
 	const visit = (node: Node): Node => {
 		if (node == null) return node;
 		if (node.kind == NodeKind.Identifier) return node.resolvedSym != null && lent.has(node.resolvedSym) ? makeHiddenDeref(node, node.location) : node;
@@ -51,7 +71,18 @@ export function lowerLentFirst(program: Node): Node {
 		}
 		const param = lentParamOf(node);
 		if (param != null) lent.add(param);
+		const routine = isRoutineNode(node);
+		if (routine) addressReturns.push(returnsAddress(state, node));
 		mapChildren(node, visit);
+		if (routine) addressReturns.pop();
+		if (node.kind == NodeKind.ReturnStmt && addressReturns.length > 0 && addressReturns[addressReturns.length - 1]) {
+			const ret = node.data as ReturnStmtData;
+			if (ret.argument != null && ret.argument.kind != NodeKind.HiddenAddr && ret.argument.kind != NodeKind.NullLiteral) {
+				const addr = makeHiddenAddr(ret.argument, ret.argument.location);
+				if (ret.argument.nodeType != null) addr.nodeType = createBorrow(ret.argument.nodeType);
+				ret.argument = addr;
+			}
+		}
 		if (node.kind == NodeKind.CallExpr) {
 			const d = node.data as CallExprData;
 			if (d.arguments.length > 0 && d.arguments[0].kind != NodeKind.HiddenAddr && lentFirstParam(calleeType(d)) != null) {

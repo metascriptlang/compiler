@@ -250,6 +250,60 @@ function rawKind(width: int32): MemKind {
 	};
 }
 
+export function emitAddressOfBlock(
+	s: RaiserCompState, layouts: VmLayouts, place: RaiserFramePlace,
+): int32 {
+	validatePlace(s, layouts, place);
+	if (place.offset > 65535) {
+		throw new Error("internal: the address of a part lies past the byte offset an AddrSlot carries");
+	}
+	const dest = allocWord(s);
+	emitInst(s, raiserABC(RaiserOpcode.AddrSlot, dest, place.base, place.offset));
+	return dest;
+}
+
+function addressedParts(valueType: Type): number[] {
+	const body = bodyOf(valueType);
+	const parts: number[] = [];
+	for (let i = 0; i < body.typeNames.length; i += 1) {
+		if (!storesNothing(body, body.typeChildren[i])) parts.push(i);
+	}
+	return parts;
+}
+
+// The struct at `address` copied part by part into a new frame block.
+export function emitAddressToPacked(
+	s: RaiserCompState, layouts: VmLayouts, address: int32, valueType: Type,
+): RaiserFramePlace {
+	const result = allocPackedValue(s, layouts, valueType);
+	const body = bodyOf(valueType);
+	for (const i of addressedParts(valueType)) {
+		const field = packedField(s, layouts, result, body.typeNames[i]);
+		const kind = vmLayoutOf(layouts, field.valueType).kind;
+		const value = allocReg(s, scalarClass(field.valueType, kind));
+		const load = raiserABC(RaiserOpcode.LoadAt, value, address, field.offset);
+		load.slot = kind as int32;
+		emitInst(s, load);
+		emitPackedStore(s, layouts, field, value);
+	}
+	return result;
+}
+
+// The frame block `place` copied part by part over the struct at `address`.
+export function emitPackedToAddress(
+	s: RaiserCompState, layouts: VmLayouts, address: int32, place: RaiserFramePlace,
+): void {
+	validatePlace(s, layouts, place);
+	const body = bodyOf(place.valueType);
+	for (const i of addressedParts(place.valueType)) {
+		const field = packedField(s, layouts, place, body.typeNames[i]);
+		const kind = vmLayoutOf(layouts, field.valueType).kind;
+		const store = raiserABC(RaiserOpcode.StoreAt, address, field.offset - place.offset, emitPackedLoad(s, layouts, field));
+		store.slot = kind as int32;
+		emitInst(s, store);
+	}
+}
+
 export function emitReleaseCounted(
 	s: RaiserCompState, layouts: VmLayouts, place: RaiserFramePlace,
 ): void {
