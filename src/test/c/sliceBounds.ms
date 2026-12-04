@@ -51,3 +51,22 @@ test "a pointer slice reads a computed end once" {
 	const ends = c.slice(at + 17, c.indexOf(")", at)).split(", ");
 	assert ends.length == 2 && ends[0] == ends[1] && ends[0].startsWith("__spansrc"), ends.join(" | ");
 }
+
+test "a slice of a read-only pointer casts its data to the span's element pointer" {
+	const c = cFor("function total(xs: Readonly<Span<uint64>>): uint64 { return xs[0]; } function f(p: Readonly<Ptr<uint64>>, n: int32): uint64 { return total(p[0..n]); }");
+	assert c != "";
+	assert c.contains(".data = ((uint64_t*)((p_p0 + 0)));");
+}
+
+test "a slice of a read-only byte pointer casts its data to the span's element pointer" {
+	const c = cFor("function total(xs: Readonly<Span<uint8>>): uint8 { return xs[0]; } function f(p: Readonly<Ptr<uint8>>, n: int32): uint8 { return total(p[0..n]); }");
+	assert c != "";
+	assert c.contains(".data = ((uint8_t*)((p_p0 + 0)));");
+}
+
+test "a write through a slice of a read-only pointer is refused" {
+	const direct = compileToC("function f(p: Readonly<Ptr<uint64>>, n: int32): void { p[0..n][0] = 1; }");
+	assert !direct.ok && direct.error.includes("cannot write through Readonly<Span<uint64>>"), direct.ok ? "accepted" : direct.error;
+	const bound = compileToC("function f(p: Readonly<Ptr<uint8>>, n: int32): void { const s = p[0..n]; s[0] = 1; }");
+	assert !bound.ok && bound.error.includes("cannot write through Readonly<Span<uint8>>"), bound.ok ? "accepted" : bound.error;
+}

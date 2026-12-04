@@ -8,7 +8,7 @@ SOLANA_SDK='^(std/(solana|crypto|meta|serialize/json)|runtime/(solana|freestandi
 SOLANA_COMPILER='^src/(checker|codegen/c|monomorphize)/|^src/module/cparse/target\.ms$|^src/compiler/(meta/|(buildConfig|cc|compile|defines|options|toolchain)\.ms$)|^src/raiser/(hostTable|wire|bigintHost)\.ms$'
 EMITS='^src/(analyzer|ast|binder|checker|codegen|diagnostics|lexer|module|monomorphize|parser|raiser|transform|utils)/|^src/compiler/(meta/|[^/]+\.ms$)|^src/index\.ms$|^(std|runtime|vendor)/'
 RULES=(
-  'tools|^tools/'
+  'tools|^tools/|^build\.ms$'
   'build|^tools/.*\.ms$'
   'build,tools|^tools/bundler-plugin/|^src/test/js/declarationBundlers/'
   'hcr|^src/test/(hcr|ic)/|^src/compiler/transam/|^src/compiler/(cache|compile|hcrAbi)\.ms$|^src/transform/native/hcr|^(std|runtime)/|^examples/hcrProbe/'
@@ -651,7 +651,7 @@ reds_of() {
       [ "$rc" -eq 0 ] || grep -q '^FAIL self-host: ' "$log" || echo "build" ;;
     boundary) sed -n 's/^FAIL  \(.*\)  expected=.*$/\1/p; s/^boundary: setup step failed: \(.*\) (root .*$/setup: \1/p' "$log" ;;
     cache) sed -n 's/^FAIL  \(.*\)  expected=.*$/\1/p; s/^cache: setup step failed: \(.*\) (root .*$/setup: \1/p' "$log" ;;
-    tools) sed -nE 's/^FAIL (.*): (bash -n|self-test|check)$/\1/p' "$log" ;;
+    tools) sed -nE 's/^FAIL (.*): (bash -n|self-test|check|run)$/\1/p' "$log" ;;
     suite|tests)
       # a Git Bash tree /c/x prints its files as C:/x: main's triage tree outside the checkout (~/.metascript/gate-main) named
       # every red absolute on d87, none matched the slice's, and main's Windows reds stayed every slice's (2026-12-01)
@@ -743,7 +743,9 @@ known_unapproved() {
 }
 
 known_format() {
-  jq -r '
+  local flags=-r
+  case "$OSTYPE" in cygwin*|msys*|mingw*) flags=-br ;; esac
+  jq "$flags" '
     "{\n" + ([to_entries | sort_by(.key)[] |
       "  \(.key | @json): {" +
       (if (.value | length) == 0 then "" else
@@ -998,11 +1000,17 @@ record_test_peak() {
 }
 # a ticket is "<KB> <gate pid>" in run.*; one whose gate is gone counts for nothing and goes
 live_test_tickets() {
-  local t kb pid
+  local t kb pid windows=0
+  case "$OSTYPE" in cygwin*|msys*|mingw*) windows=1 ;; esac
   for t in "$TEST_RAM"/run.*; do
     [ -f "$t" ] || continue
     read -r kb pid <"$t" 2>/dev/null
-    if kill -0 "$pid" 2>/dev/null; then echo "$t $kb"; else rm -f "$t"; fi
+    if kill -0 "$pid" 2>/dev/null || { [ "$windows" -eq 1 ] && [[ $pid =~ ^[1-9][0-9]*$ ]] &&
+      MSYS2_ARG_CONV_EXCL='*' tasklist.exe /FI "PID eq $pid" /NH /FO CSV 2>/dev/null | grep -Fq ",\"$pid\","; }; then
+      echo "$t $kb"
+    else
+      rm -f "$t"
+    fi
   done
 }
 # KB the test processes on this host hold now: a test compiling (`msc test --time`, so --time comes right after test in every
@@ -2190,8 +2198,9 @@ graph_lane_log() {
 tool_node() { printf 'tools.%s\n' "$(printf '%s' "$1" | sed 's|/|_|g; s|: |.|g; s| |_|g')"; }
 
 tools_nodes() {
-  local p queue=0 release=0 native=0
+  local p queue=0 release=0 native=0 graph=0
   while IFS=$'\t' read -r _ p; do
+    case "$p" in build.ms) graph=1; continue ;; tools/build/*.ms) graph=1 ;; esac
     case "$p" in tools/bundler-plugin/* | src/test/js/declarationBundlers/*) native=1 ;; esac
     [ -f "$p" ] || continue
     case "$p" in
@@ -2211,6 +2220,7 @@ tools_nodes() {
         esac ;;
     esac
   done < <(awk -F'\t' '$1=="tools"' "$OUT/why")
+  [ "$graph" -eq 0 ] || printf '%s\n' tools.buildGraph
   [ "$release" -eq 0 ] || tool_node "tools/releaseToolchainTest.sh: self-test"
   [ "$queue" -eq 0 ] || tool_node "tools/landQueueTest.sh: self-test"
   [ "$native" -eq 0 ] || { tool_node "tools/bundler-plugin/test.test.mjs: self-test"; tool_node "tools/bundler-plugin/test.mjs: check"; }
@@ -2274,6 +2284,9 @@ graph_lane_self_test() (
   got=$(tools_nodes | tr '\n' ' ')
   [ "$got" = "tools.tools_gate.sh.bash_-n tools.tools_gate.sh.self-test tools.tools_gateTest.ms.run tools.tools_gate.ms.check tools.tools_gateTest.ms.run tools.tools_wt.sh.bash_-n tools.tools_managedToolchain_archiveTest.ms.check tools.tools_managedToolchain_archiveTest.ms.run tools.tools_managedToolchain_archiveBatchContractTest.ms.check tools.tools_landQueueTest.sh.self-test tools.tools_bundler-plugin_test.test.mjs.self-test tools.tools_bundler-plugin_test.mjs.check " ] \
     || { printf 'FAIL graph lanes: the tool nodes of the paths a change touches: %s\n' "$got"; bad=1; }
+  printf 'tools\tbuild.ms\ntools\ttools/build/removed.ms\n' >"$d/why"
+  got=$(tools_nodes)
+  [ "$got" = tools.buildGraph ] || { printf 'FAIL graph lanes: graph edits select its contract tests once: %s\n' "$got"; bad=1; }
   run_lane_through_graph() { printf 'ran %s as %s\n' "$1" "$2"; return 143; }
   GRAPH_RUN=7 test_one_through_graph cand src/test/c/index.ms "$d/c.part" --tests-in-dir --tests-shard=0/3
   got=$(cat "$d/c.part" "$d/c.part.rc" | tr '\n' '|')
@@ -2519,9 +2532,9 @@ CASES
   got=$(reds_of fmt "$log" 1 | paste -sd'|' -)
   want="src/test/handoff/x.ms|src/test/lang/a.ms"
   [ "$got" = "$want" ] || { printf 'FAIL reds fmt: want "%s", got "%s"\n' "$want" "$got"; bad=1; }
-  printf '%s\n' 'FAIL tools/gate.sh: self-test' 'FAIL tools/wt.sh: bash -n' 'FAIL tools/bundler-plugin/test.mjs: check' 'ok   tools/x.sh: check' >"$log"
+  printf '%s\n' 'FAIL tools/gate.sh: self-test' 'FAIL tools/wt.sh: bash -n' 'FAIL tools/bundler-plugin/test.mjs: check' 'FAIL tools/y.ms: run' 'ok   tools/x.sh: check' >"$log"
   got=$(reds_of tools "$log" 1 | paste -sd'|' -)
-  want="tools/bundler-plugin/test.mjs|tools/gate.sh|tools/wt.sh"
+  want="tools/bundler-plugin/test.mjs|tools/gate.sh|tools/wt.sh|tools/y.ms"
   [ "$got" = "$want" ] || { printf 'FAIL reds tools: want "%s", got "%s"\n' "$want" "$got"; bad=1; }
   printf '%s\n' 'FAIL solana escrow-build: exit 1' 'FAIL solana heap-replay: exit 1' \
     'FAIL solana std/solana/test.ms: no test result' >"$log"
@@ -2869,8 +2882,9 @@ run_tool_test() {
 }
 
 run_tools_lane() {
-  local p rc=0 queue=0 release=0 native=0
+  local p rc=0 queue=0 release=0 native=0 graph=0
   while IFS=$'\t' read -r _ p; do
+    case "$p" in build.ms | tools/build/*.ms) graph=1 ;; esac
     case "$p" in tools/bundler-plugin/* | src/test/js/declarationBundlers/*) native=1 ;; esac
     [ -f "$p" ] || continue
     case "$p" in
@@ -2887,6 +2901,7 @@ run_tools_lane() {
         fi ;;
     esac
   done < <(awk -F'\t' '$1=="tools"' "$OUT/why")
+  if [ "$graph" -eq 1 ] && ! MSC="$CAND" "$CAND" test tools/build/graphTest.ms --tests-in-dir; then printf 'FAIL %s: run\n' tools/build/graphTest.ms; rc=1; fi
   if [ "$release" -eq 1 ] && ! bash tools/releaseToolchainTest.sh; then printf 'FAIL %s: self-test\n' tools/releaseToolchainTest.sh; rc=1; fi
   if [ "$queue" -eq 1 ] && ! bash tools/landQueueTest.sh; then printf 'FAIL %s: self-test\n' tools/landQueueTest.sh; rc=1; fi
   if [ "$native" -eq 1 ]; then

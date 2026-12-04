@@ -1,5 +1,7 @@
-import { argv, cwd, envPairs, execFileCapture, exit, pid } from "std/process";
+import { argv, cwd, envPairs, execFileCapture, exit, findOnPath, pid, platform } from "std/process";
+import { tmpDir } from "std/os";
 import { ensureDir, exists, isDir, isFile, readDirNames, readFile, removeAll, writeFile } from "std/fs";
+import { resolve } from "std/fs/path";
 import { blindToTiers, compilerPath, GRAPH_LANES_WINDOWS, laneLog, partName, testJobs, testNode, tierCompiles, toolsNodes } from "./gate/lanes";
 import { capJobs, freeCores, idleBetween, owedKb, peakKbOf, ramRoom, shareOfCores } from "./gate/host";
 import { liveTickets, testPeakKb, Ticket } from "./gate/drive";
@@ -14,21 +16,24 @@ interface CaseResult {
 }
 
 const params = argv.slice(1).filter((a: string): boolean => !a.startsWith("--"));
-const compiler = params.length > 0 && params[0].startsWith("/") ? params[0] : `${cwd()}/${params.length > 0 ? params[0] : "msc"}`;
+const compiler = resolve(params.length > 0 ? params[0] : "msc", cwd());
 
 function makeRoot(): string {
 	let n = performance.now() as int64;
-	while (exists(`/tmp/msc-gate-verdict-${n}`)) n = n + 1;
-	ensureDir(`/tmp/msc-gate-verdict-${n}`);
-	return `/tmp/msc-gate-verdict-${n}`;
+	const base = resolve(platform == "windows" ? tmpDir() : "/tmp", cwd());
+	while (exists(`${base}/msc-gate-verdict-${n}`)) n = n + 1;
+	ensureDir(`${base}/msc-gate-verdict-${n}`);
+	return `${base}/msc-gate-verdict-${n}`;
 }
 
+const shell = platform == "windows" ? findOnPath("bash") : "bash";
 const root = makeRoot();
 const results: CaseResult[] = [];
 const tool = `${root}/gate`;
 const built = execFileCapture(compiler, ["build", "tools/gate.ms", `--output=${tool}`], cwd());
 if (!built.ok) {
-	console.log(`FAIL  tools/gate.ms builds  expected=built actual=${(built.error.output + built.error.errorOutput).trim()}`);
+	const diagnostic = (built.error.output + built.error.errorOutput).trim();
+	console.log(`FAIL  tools/gate.ms builds  expected=built actual=${diagnostic || built.error.message}`);
 	exit(1);
 }
 
@@ -74,7 +79,7 @@ record("each lane names its reds the way its runner prints them",
 		"setup: build the fixture", "wrongKey",
 		"self-host: builder changed during gen1", "self-host: gen2 differs from gen3",
 		"711-http [c]", "js src/test/crypto/ecApiVectors.ms", "src/a.ms",
-		"hookOrder", "std/solana/test.ms", "src/test/c/index.ms > no result", "src/x.ms > adds", "tools/wt.sh",
+		"hookOrder", "std/solana/test.ms", "src/test/c/index.ms > no result", "src/x.ms > adds", "tools/wt.sh", "tools/y.ms",
 		"handleForeign", "src/compiler/wasmBoundary/jsSideTest.ms", "wasmmix setup: emsdk not found at ~/projects/emsdk",
 	].join("|"),
 	news(verdict("{}", [
@@ -229,24 +234,34 @@ record("a TSan rerun that finds the same race on both sides exonerates the slice
 		.concat(threeRaceSlice), "run logs"));
 
 function inRepo(program: string, args: string[]): string {
-	const r = execFileCapture(program, args, `${root}/repo`);
+	const r = execFileCapture(program == "bash" ? shell : program, args, `${root}/repo`);
 	return (r.ok ? r.value : `${r.error.output}${r.error.errorOutput}exit ${r.error.exitCode}`).trim().split("\n").map((l: string): string => l.trim()).join("|");
 }
 ensureDir(`${root}/repo`);
 const commit = "git -c user.name=gate -c user.email=gate@test commit -q";
 inRepo("bash", ["-c", `git init -q -b main . && ${commit} --allow-empty -m base && git checkout -q -b slice && echo x >edited.ms && git add edited.ms && ${commit} -m slice && echo y >untracked.ms`]);
-const fakeBuilder = [
-	"#!/bin/bash",
-	`printf '%s\\n' "$@" >${root}/repo.args`,
-	"mkdir -p out/reruns out/gate-main/out/reruns",
-	"printf '\\nSECS=1\\nRC=0\\nEND\\n' >out/reruns/main.log",
-	"for run in 1 2 3; do",
-	"  printf 'FAIL hookOrder: the ledger differs\\n\\nSECS=1\\nRC=1\\nEND\\n' | tee out/reruns/guard.$run.log >out/gate-main/out/reruns/guard.$run.log",
-	"done",
-	"",
+const fakeBuilderBin = `${root}/fakeBuilder${platform == "windows" ? ".exe" : ""}`;
+const fakeBuilderSrc = [
+	'import { argv } from "std/process";',
+	'import { ensureDir, readFile, writeFile } from "std/fs";',
+	'writeFile("../repo.args", argv.slice(1).join("\\n") + "\\n");',
+	'const rcFile = readFile("../fakeBuilder.rc");',
+	'const mainRc = (rcFile.ok ? rcFile.value : "0").trim();',
+	'ensureDir("out/reruns");',
+	'ensureDir("out/gate-main/out/reruns");',
+	'writeFile("out/reruns/main.log", "\\nSECS=1\\nRC=" + mainRc + "\\nEND\\n");',
+	'for (let run = 1; run <= 3; run++) {',
+	'    const c = "FAIL hookOrder: the ledger differs\\n\\nSECS=1\\nRC=1\\nEND\\n";',
+	'    writeFile("out/reruns/guard." + run + ".log", c);',
+	'    writeFile("out/gate-main/out/reruns/guard." + run + ".log", c);',
+	'}',
 ].join("\n");
-put(`${root}/fakeBuilder`, fakeBuilder);
-inRepo("chmod", ["+x", `${root}/fakeBuilder`]);
+put(`${root}/fakeBuilderSrc.ms`, fakeBuilderSrc);
+const builtFakeBuilder = execFileCapture(compiler, ["build", `${root}/fakeBuilderSrc.ms`, `--output=${fakeBuilderBin}`], cwd());
+if (!builtFakeBuilder.ok) {
+	console.log(`FAIL  fakeBuilder fixture builds  expected=built actual=${(builtFakeBuilder.error.output + builtFakeBuilder.error.errorOutput).trim()}`);
+	exit(1);
+}
 put(`${root}/repo.lanes/guard.log`, log(["FAIL hookOrder: the ledger differs", "FAIL edited: x", "FAIL untracked: y"], 1));
 put(`${root}/repo.json`, "{}");
 record("with a builder the tool runs the plan on both sides, from the merge base, and judges the logs it left",
@@ -255,17 +270,17 @@ record("with a builder the tool runs the plan on both sides, from the merge base
 		`build|--colors=off|-Drerun=guard=hookOrder|-DrerunBase=${inRepo("git", ["rev-parse", "main"])}|-DlaneLimit=400|-Dsubject=/the/candidate|reruns`,
 	].join(" after "),
 	[
-		inRepo(tool, [`${root}/repo.lanes`, `${root}/repo.json`, `--rerun-with=${root}/fakeBuilder`, "--subject=/the/candidate"]),
+		inRepo(tool, [`${root}/repo.lanes`, `${root}/repo.json`, `--rerun-with=${fakeBuilderBin}`, "--subject=/the/candidate"]),
 		inRepo("cat", [`${root}/repo.args`]),
 	].join(" after "));
 
-put(`${root}/fakeBuilder`, fakeBuilder.replace("RC=0", "RC=7"));
-const failedSetup = inRepo(tool, [`${root}/repo.lanes`, `${root}/repo.json`, `--rerun-with=${root}/fakeBuilder`]);
+put(`${root}/fakeBuilder.rc`, "7");
+const failedSetup = inRepo(tool, [`${root}/repo.lanes`, `${root}/repo.json`, `--rerun-with=${fakeBuilderBin}`]);
 record("a failed main setup cannot exonerate a red from trial logs left on disk", "stays new",
 	failedSetup.includes("new: hookOrder") && failedSetup.includes("reruns in main's checkout did not finish") && !failedSetup.includes("not the slice's: hookOrder") ? "stays new" : failedSetup);
 
 function inCheckout(program: string, args: string[]): string[] {
-	const r = execFileCapture(program, args, cwd());
+	const r = execFileCapture(program == "bash" ? shell : program, args, cwd());
 	return (r.ok ? r.value : `${r.error.output}${r.error.errorOutput}exit ${r.error.exitCode}`).split("\n");
 }
 const imagined = [
@@ -289,11 +304,11 @@ record("every path of the tree, and paths at the edges of each rule, reach the l
 
 ensureDir(`${root}/picked`);
 function inPicked(program: string, args: string[]): string {
-	const r = execFileCapture(program, args, `${root}/picked`);
+	const r = execFileCapture(program == "bash" ? shell : program, args, `${root}/picked`);
 	return (r.ok ? r.value : `${r.error.output}${r.error.errorOutput}exit ${r.error.exitCode}`).trim().split("\n").map((l: string): string => l.trim()).join("|");
 }
 inPicked("bash", ["-c", [
-	"git init -q -b main . && mkdir -p src/checker src/compiler src/test/corpus/programs/alpha src/lexer docs tools",
+	"git init -q -b main . && git config core.autocrlf false && mkdir -p src/checker src/compiler src/test/corpus/programs/alpha src/lexer docs tools",
 	"echo out/ >.gitignore && echo x >src/test/corpus/programs/alpha/main.ms && echo x >src/test/corpus/programs/beta.ms && echo x >docs/a.md && git add . && " + commit + " -m base && git checkout -q -b slice",
 	"echo y >src/checker/flow.ms && echo y >src/compiler/cache.ms && echo y >docs/a.md && git add . && " + commit + " -m slice",
 	"echo z >src/test/corpus/programs/alpha/main.ms && echo z >tools/new.ms",
@@ -378,15 +393,24 @@ record("gate lanes picks the same from a file of changed paths as from git",
 
 function shFunctions(names: string[], body: string): string[] {
 	const picked = names.map((name: string): string => `/^${name}() [{(]$/,/^[})]/p;/^${name}() {.*}$/p;/^${name}=/p`).join(";");
-	return inCheckout("bash", ["-c", `set -uo pipefail; export LC_ALL=C; source <(sed -n '${picked}' tools/gate.sh); ${body}`]);
+	const script = `${root}/oracle.sh`;
+	put(script, `set -uo pipefail; export LC_ALL=C; source <(sed -n '${picked}' tools/gate.sh); ${body}\n`);
+	return inCheckout("bash", [script]);
 }
 const toolPaths = inCheckout("bash", ["-c", "git ls-files tools 2>/dev/null | grep . || find tools -type f"]).filter((path: string): boolean => path != "")
-	.concat(["tools/bundler-plugin/gone.mjs", "src/test/js/declarationBundlers/gone.ts", "tools/gone.sh", "tools/gone.ms"]);
+	.concat(["build.ms", "tools/build/gone.ms", "tools/bundler-plugin/gone.mjs", "src/test/js/declarationBundlers/gone.ts", "tools/gone.sh", "tools/gone.ms"]);
 put(`${root}/tools.out/why`, toolPaths.map((path: string): string => `tools\t${path}`).concat(["build\ttools/gate.ms", ""]).join("\n"));
 const nodesBySh = shFunctions(["tool_node", "tools_nodes"], `OUT=${root}/tools.out; tools_nodes | sort -u`);
 record("every tool of the tree selects the checks tools/gate.sh selects for it",
 	"more than 20 rows|the same rows",
 	`${nodesBySh.length > 20 ? "more than 20" : `${nodesBySh.length}`} rows|${firstDifference(nodesBySh, toolsNodes(toolPaths, (path: string): boolean => isFile(`${cwd()}/${path}`)).concat([""]))}`);
+
+put(`${root}/rootGraph/why`, "tools\tbuild.ms\ntools\ttools/build/removed.ms\n");
+put(`${root}/rootGraph/candidate`, '#!/bin/sh\n[ "$1" = check ] && exit 0\n[ "$MSC" = "$0" ] || exit 9\nprintf "%s\\n" "$*"\nexit 7\n');
+inCheckout("chmod", ["+x", `${root}/rootGraph/candidate`]);
+const directGraph = shFunctions(["run_tool_test", "run_tools_lane"], `OUT=${root}/rootGraph; CAND=$OUT/candidate; run_tools_lane`);
+record("the direct tools lane tests the root graph with the candidate once and propagates its failure",
+	"test tools/build/graphTest.ms --tests-in-dir|FAIL tools/build/graphTest.ms: run|exit 1", directGraph.join("|").trim());
 
 const windowsLanesBySh = shFunctions(["GRAPH_LANES_WINDOWS"], `echo $GRAPH_LANES_WINDOWS`);
 record("the lanes a Windows gate runs through the build graph are those of tools/gate.sh",

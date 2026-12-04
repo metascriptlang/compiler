@@ -319,13 +319,13 @@ function driven(top: string, asked: Asked, choice: Choice): number {
 	const known = `${top}/src/test/known-red.json`;
 	const hostKnown = env.get("GATE_KNOWN_LOCAL") != "" ? env.get("GATE_KNOWN_LOCAL") : `${home}/.metascript/known-red.local.json`;
 	const lanes = choice.lanes;
-	if (windows) for (const lane of lanes) if (!GRAPH_LANES_WINDOWS.includes(lane)) die(`lane '${lane}' has no run through the build graph on Windows (${GRAPH_LANES_WINDOWS.join(" ")}); tools/gate.sh runs it directly`);
 	const buildLimit = env.get("MSCORPUS_BUILD_JOBS");
 	const checked = capJobs(1, [env.get("GATE_PAR"), buildLimit]);
 	if (!checked.ok) die(checked.error);
 	if (asked.local && !asked.record) die("--local only modifies --record");
 	if (asked.record && !asked.local && platform != "darwin") die("--record rewrites the tracked set, which runs on macOS on a clean main; a red only one platform or host shows is not recorded: it gets a compiler inbox card (~/metascript/.inbox/compiler/)");
 	if (asked.record && asked.offMain.length > 0) die(`--record: this checkout differs from main on paths the lanes test:\n${asked.offMain.slice(0, 5).map((path: string): string => `  ${path}`).join("\n")}`);
+	if (windows) for (const lane of lanes) if (!GRAPH_LANES_WINDOWS.includes(lane)) die(`lane '${lane}' has no run through the build graph on Windows (${GRAPH_LANES_WINDOWS.join(" ")}); tools/gate.sh runs it directly`);
 	ensureDir(out);
 	put(`${out}/explained`, choice.lines.slice(choice.saidWhileChoosing).map((line: string): string => `${line}\n`).join(""));
 	promoteBuilder(top, asked.base);

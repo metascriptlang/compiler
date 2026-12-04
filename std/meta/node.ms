@@ -175,6 +175,7 @@ export class Type {
 	ownedType: Unowned<Type> | null;
 	plainType: Unowned<Type> | null;
 	optionalFields: string[] | null; // Struct: the fields written `name?`, own and inherited
+	readonlyFields: string[] | null; // nameless Struct: the fields written `readonly name`
 	heldFields: (Unowned<Type> | null)[] | null;
 	defaultsFrom: Unowned<Symbol> | null;
 }

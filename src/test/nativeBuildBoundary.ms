@@ -1547,11 +1547,22 @@ function runUpcastCast(): void {
 		"const c: C = { a: 1, b: 2, c: 3 };",
 		"const q: Q = { a: 5, q: 6 };",
 		"const dog = new Dog();",
-		"console.log(`${deep(c)} ${maybe(c)} ${readP(q)} ${countLegs(dog)} ${dog.legCount()}`);",
+		"function total(xs: Readonly<Span<uint64>>): uint64 { let t: uint64 = 0; for (let i = 0; i < xs.length; i++) t += xs[i]; return t; }",
+		"function totalBytes(xs: Readonly<Span<uint8>>): uint64 { let t: uint64 = 0; for (let i = 0; i < xs.length; i++) t += xs[i]; return t; }",
+		"function sumOf(p: Readonly<Ptr<uint64>>, n: int32): uint64 { return total(p[0..n]); }",
+		"function sumBytes(p: Readonly<Ptr<uint8>>, n: int32): uint64 { return totalBytes(p[0..n]); }",
+		"function slices(): string {",
+		"\tconst words: uint64[] = [1, 2, 3];",
+		"\tconst bytes: uint8[] = [1, 2, 3];",
+		"\tconst wordsAt = (words as Span<uint64>) as Ptr<uint64>;",
+		"\tconst bytesAt = (bytes as Span<uint8>) as Ptr<uint8>;",
+		"\treturn `${sumOf(wordsAt as Readonly<Ptr<uint64>>, 3)} ${sumBytes(bytesAt as Readonly<Ptr<uint8>>, 3)}`;",
+		"}",
+		"console.log(`${deep(c)} ${maybe(c)} ${readP(q)} ${countLegs(dog)} ${dog.legCount()} ${slices()}`);",
 		"",
 	].join("\n"));
 	need(build(dir, "upcast-cast", "probe", ["--passC=-Werror=incompatible-pointer-types"]) == 0, "upcast-cast build under -Werror=incompatible-pointer-types");
-	record("a derived interface, a structural match and a class reach their base as a cast pointer", "1 1 5 4 4", value(dir));
+	record("a derived interface, a structural match and a class reach their base as a cast pointer, and a slice of a read-only pointer reaches its span as a cast pointer", "1 1 5 4 4 6 6", value(dir));
 }
 
 function runUnionCodecCast(): void {

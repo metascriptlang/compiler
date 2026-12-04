@@ -39,7 +39,7 @@ import { inferCursors } from "./cursors";
 import { calledRoutineType, isViewCall, returnsView } from "../checker/effects";
 import { ctorKeepsParam, ctorParamsKnown } from "../checker/ctorSunkParams";
 import { cloneNodeKeepSem } from "../monomorphize/clone";
-import { LocalDefs, holderType, borrowedArgsToCopy, addressedHoldersToKeep, addressedHolderSite, argsByAddress, calleeToCopy, viewSources, spanLocalDefinition, borrowedReceiverToCopy, unownedReceiverToCopy, readsUnownedEdge, deathSeenBeforeScopeEnd, callerDefsOf, cloneForCall, createRoutineDecls, createWriteSummaries, enterRoutineLending, leaveRoutineLending } from "./writeEffects";
+import { LocalDefs, holderType, borrowedArgsToCopy, addressedHoldersToKeep, addressedHolderSite, argsByAddress, calleeToCopy, viewSources, spanLocalDefinition, borrowedReceiverToCopy, unownedReceiverToCopy, storageBelowCall, readsUnownedEdge, deathSeenBeforeScopeEnd, callerDefsOf, cloneForCall, createRoutineDecls, createWriteSummaries, enterRoutineLending, leaveRoutineLending } from "./writeEffects";
 import { cstringSource } from "../transform/native/cstringConvLower";
 import { cloneIfPure, cloneTargetIfPure } from "../transform/place";
 import { respanOver } from "../transform/lowering/spanLower";
@@ -656,6 +656,11 @@ function copyValueView(arg: Node, dctx: DrcContext): Node {
 // A view reads the buffer of the array or string it was cut from, and a copy of a string or a value array
 // is a new buffer, so the call gets a view cut from the copy, which lives to the end of the scope.
 function rebaseViewOnKeptSource(view: Node, dctx: DrcContext): Node {
+	const below = storageBelowCall(dctx.writes, view, dctx.callerDefs);
+	if (below != null) {
+		for (const storage of below) keepArgumentAlive(storage, dctx);
+		return copyValueView(view, dctx);
+	}
 	const rebuilt = respanOver(view, spanLocalDefinition(dctx.callerDefs), (held: Node): Node => {
 		const source = cloneTargetIfPure(held);
 		if (source == null) throw new Error("internal: the source of the view argument at " + held.location.line + ":" + held.location.column + " is not a pure path");
@@ -679,7 +684,7 @@ function keepHolderAlive(arg: Node, dctx: DrcContext): void {
 }
 
 function keepArgumentAlive(arg: Node, dctx: DrcContext): Node {
-	if (viewSources(arg, dctx.callerDefs).length > 0) return rebaseViewOnKeptSource(arg, dctx);
+	if (viewSources(dctx.writes, arg, dctx.callerDefs).length > 0) return rebaseViewOnKeptSource(arg, dctx);
 	const source = cstringSource(arg);
 	if (source != null) {
 		(arg.data as CallExprData).arguments[0] = keepArgumentAlive(source, dctx);

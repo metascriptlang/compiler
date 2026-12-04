@@ -1068,6 +1068,7 @@ function applyUnit(p: OpenUnit): void {
 		live.typeFlags = shell.typeFlags;
 		live.typeNames = shell.typeNames;
 		live.optionalFields = shell.optionalFields;
+		live.readonlyFields = shell.readonlyFields;
 	}
 	const cache = p.ctx.table.identCache;
 	const adopted = new HashSet<int32>();

@@ -4,7 +4,7 @@
 // Two-tier cache (forwTypeCache for forward decls, typeCache for full defs).
 // Topological emit with cycle detection via forward declarations.
 
-import { callConvKey, TargetInfo, unwrapVarargs, genericInstanceAbiRepr, isStructType, emptyType, assignType, sizeOfType, alignOfType, offsetOfField, skipModifier, isAwaitable, awaitedType, isResult, substituteInstanceArgs, createStruct, createArray, createRef, needsRC, hasAsgnFlag, importedScalarSym, isPrimitiveUnionMember, isStringLike, unwrapRefNullUnion, peelToStructOrUnion, peelTransparentInstance, distinctInstanceRepr, distinctBody, isAtomicRef, isUnownedSlot, setRepr, arrayElementNeedsCleanup, tupleTypeNameIn, inlineVariantStruct, spelled, genericParamsOf, nominalTypeKeyIn, isNominalKind, enumStorageKind, peelToRepr, isValueStorage, classParentOf, runtimeClassSym, typeDisplayNameUnprofiled, storesNothing, createPrimitive, createEnum, createTuple, createFunction, createDistinct, literalUnionBase, numberLiteralBase, createGenericInstance, isIntegerType, isUncountedElement, isReadonlyView, createReadonlyView, viewsAsReadonlyStruct, isReadonlyUnownedSlot, isSendableFunction, isTagCarriedUnion, isClassOrArrayRef } from "../../checker/types";
+import { callConvKey, TargetInfo, unwrapVarargs, genericInstanceAbiRepr, isStructType, emptyType, assignType, sizeOfType, alignOfType, offsetOfField, skipModifier, isAwaitable, awaitedType, isResult, substituteInstanceArgs, createStruct, createArray, createRef, needsRC, hasAsgnFlag, importedScalarSym, isPrimitiveUnionMember, isStringLike, unwrapRefNullUnion, peelToStructOrUnion, peelTransparentInstance, distinctInstanceRepr, distinctBody, isAtomicRef, isUnownedSlot, setRepr, arrayElementNeedsCleanup, tupleTypeNameIn, inlineVariantStruct, spelled, genericParamsOf, nominalTypeKeyIn, isNominalKind, enumStorageKind, peelToRepr, isValueStorage, classParentOf, runtimeClassSym, typeDisplayNameUnprofiled, storesNothing, createPrimitive, createEnum, createTuple, createFunction, createDistinct, literalUnionBase, numberLiteralBase, createGenericInstance, isIntegerType, isUncountedElement, isReadonlyView, createReadonlyView, viewsAsReadonlyStruct, isReadonlyUnownedSlot, isSendableFunction, isTagCarriedUnion, isClassOrArrayRef, nullableUnionOf } from "../../checker/types";
 import { AttachedOp, Node, NodeKind, NodeFlag, CallExprData, ObjectLiteralData, Type, TypeKind, TypeFlag, SymbolKind, SymbolState, Symbol, CallingConvention } from "../../ast/node";
 import { monoInstanceName, monoInstanceNameIn } from "../../monomorphize/registry";
 import { splitTopLevel } from "../../utils/string";
@@ -621,6 +621,8 @@ function flushDeferredStructs(g: CGen): void {
 // Generates deterministic C struct names for anonymous interfaces (typeName === "").
 // Uses a structural key (field names + types) hashed to a short hex-like string.
 
+const CYCLE_KEY = "rec(";
+
 function anonFieldKeyIn(roots: Readonly<ModuleNameRoots>, t: Readonly<Type | null>, open: Cursor<Readonly<Type>>[]): string {
 	if (t == null) return "null";
 	return match (t.kind) {
@@ -629,7 +631,13 @@ function anonFieldKeyIn(roots: Readonly<ModuleNameRoots>, t: Readonly<Type | nul
 			return structKeyIdentityIn(roots, t);
 		},
 		TypeKind.Enum => "enum:" + mangledTypeName(roots, t.sym, t.typeName),
-		TypeKind.GenericInstance => "ginst:" + monoInstanceNameIn(roots, t),
+		TypeKind.GenericInstance => {
+			const instanceKey = "ginst:" + monoInstanceNameIn(roots, t);
+			const body = peelTransparentInstance(t);
+			if (body == t || body.typeInst == t) return instanceKey;
+			const bodyKey = anonFieldKeyIn(roots, body, open);
+			return bodyKey.includes(CYCLE_KEY) ? `${CYCLE_KEY}${instanceKey})` : bodyKey;
+		},
 		TypeKind.Array => "arr:" + anonFieldKeyIn(roots, t.typeReturn, open),
 		TypeKind.Function => {
 			let k = "fn" + callConvKey(t) + "(";
@@ -686,7 +694,7 @@ function anonFieldKey(t: Readonly<Type | null>, open: Cursor<Readonly<Type>>[]):
 function anonStructKeyRooted(roots: Readonly<ModuleNameRoots>, t: Readonly<Type>, open: Cursor<Readonly<Type>>[]): string {
 	let depth = open.length - 1;
 	while (depth >= 0) {
-		if (open[depth] == t) return `rec(${open.length - 1 - depth})`;
+		if (open[depth] == t) return `${CYCLE_KEY}${open.length - 1 - depth})`;
 		depth -= 1;
 	}
 	open.push(t);
@@ -2965,6 +2973,32 @@ test "anonymous type name tells generic arguments apart" {
 	const ofInt = createStruct("", ["v"], [createGenericInstance(base, [createPrimitive(TypeKind.Int32)])], true);
 	const ofString = createStruct("", ["v"], [createGenericInstance(base, [createPrimitive(TypeKind.String)])], true);
 	assert anonTypeName(ofInt) != anonTypeName(ofString);
+}
+
+test "a field typed by a transparent instance names the struct like a field typed by its body" {
+	const gi = createGenericInstance(createPrimitive(TypeKind.String), [createPrimitive(TypeKind.String)], "Id");
+	gi.typeReturn = createPrimitive(TypeKind.String);
+	const viaInstance = createStruct("", ["title"], [gi], true);
+	const written = createStruct("", ["title"], [createPrimitive(TypeKind.String)], true);
+	assert anonTypeName(viaInstance) == anonTypeName(written);
+}
+
+test "a struct reaching itself through a transparent instance names one type at every unrolling" {
+	const str = createPrimitive(TypeKind.String);
+	const gi = createGenericInstance(createPrimitive(TypeKind.String), [str], "Deep");
+	const body = createStruct("", ["name", "next"], [str, gi], true);
+	gi.typeReturn = createRef(body);
+	const unrolled = createStruct("", ["name", "next"], [str, gi], true);
+	assert anonTypeName(unrolled) == anonTypeName(body);
+}
+
+test "anonymous type name keeps field order, field types and nullability apart" {
+	const str = createPrimitive(TypeKind.String);
+	const num = createPrimitive(TypeKind.Number);
+	const ab = anonTypeName(createStruct("", ["a", "b"], [str, num], true));
+	assert ab != anonTypeName(createStruct("", ["b", "a"], [num, str], true));
+	assert ab != anonTypeName(createStruct("", ["a", "b"], [str, str], true));
+	assert ab != anonTypeName(createStruct("", ["a", "b"], [nullableUnionOf([str, createPrimitive(TypeKind.Null)]), num], true));
 }
 
 test "anonymous type cache key distinguishes" {

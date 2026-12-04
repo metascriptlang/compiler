@@ -6768,6 +6768,7 @@ interface RaiserUnits {
 	unitCtxs: CheckerContext[];
 	plan: DynamicModulePlan;
 	exported: ExportedSymInfo[];
+	clonedFrom: HashMap<Symbol, Symbol>;
 	restore: () => void;   // puts back the state the check left, which the lowering and codegen of these units wrote a copy of
 }
 
@@ -6872,14 +6873,16 @@ function lowerRaiserUnits(filePath: string, opts: CliOptions, session: BuildSess
 	// resolves every extern's bridge at the call site, and execution dispatches
 	// through the same registry — load it first or both see an empty table.
 	ensureHostTableLoaded();
-	return { graph, modules, unitPaths, unitCtxs, plan: planDynamicModules(graph, entryCanonical, unitPaths, config.stdPath), exported: exportRoutines ? entryExports(unitCtxs, unitPaths, entryCanonical) : [], restore };
+	const clonedFrom = new HashMap<Symbol, Symbol>();
+	for (const [clone, contract] of writeTables.cloneContracts) clonedFrom.set(clone, contract.fn);
+	return { graph, modules, unitPaths, unitCtxs, plan: planDynamicModules(graph, entryCanonical, unitPaths, config.stdPath), exported: exportRoutines ? entryExports(unitCtxs, unitPaths, entryCanonical) : [], clonedFrom, restore };
 }
 
 export function compileRaiserChunks(filePath: string, opts: CliOptions, session: BuildSession | null = null, exportRoutines: boolean = false): RaiserBuiltChunks {
 	opts.viaChunks = true;
 	const units = lowerRaiserUnits(filePath, opts, session, exportRoutines, null);
 	try {
-		return generateRaiserChunks(units.modules, units.graph.dispatchRegistry, units.plan, units.exported, exportRoutines);
+		return generateRaiserChunks(units.modules, units.graph.dispatchRegistry, units.clonedFrom, units.plan, units.exported, exportRoutines);
 	} finally {
 		units.restore();
 	}
@@ -6900,7 +6903,7 @@ export function compileRaiser(filePath: string, opts: CliOptions, session: Build
 	let queued: CheckerError[] = [];
 	try {
 		if (opts.viaChunks) {
-			const built = generateRaiserChunks(modules, graph.dispatchRegistry, plan, exported, exportRoutines);
+			const built = generateRaiserChunks(modules, graph.dispatchRegistry, units.clonedFrom, plan, exported, exportRoutines);
 			collectNativeDemands(false);
 			dumpRaiserChunks(built.set);
 			const linked = linkRaiserChunks(built);

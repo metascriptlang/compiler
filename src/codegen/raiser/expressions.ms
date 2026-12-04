@@ -2853,8 +2853,12 @@ function compileCallExprBody(s: RaiserCompState, node: Node): int32 {
 		// Await reads a finished future as its value, so a future that starts
 		// finished is indistinguishable from the value itself.
 		const value = compileExpr(s, d.arguments[0]);
-		if (inRefFile(classOfReg(s, value))) emitInst(s, raiserABC(RaiserOpcode.RcInc, value, 0, 0));
-		return value;
+		const cls = classOfReg(s, value);
+		if (!inRefFile(cls)) return value;
+		const promise = allocReg(s, cls);
+		emitInst(s, raiserABC(RaiserOpcode.Move, promise, value, 0));
+		emitInst(s, raiserABC(RaiserOpcode.RcInc, promise, 0, 0));
+		return promise;
 	}
 
 	// str.charAt(i)

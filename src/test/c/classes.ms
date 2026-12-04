@@ -99,6 +99,31 @@ p.v = 3;
 console.log(p.v);") == "compiled";
 }
 
+test "E2E C: a readonly member of an object type literal is written only by its literal" {
+	const refusal = "because it is a read-only property";
+	assert accessorError("type Row = { readonly title: string; count: number };
+const r: Row = { title: \"a\", count: 1 };
+r.title = \"b\";").contains("cannot assign to 'title' " + refusal);
+	assert accessorError("type Outer = { inner: { readonly x: int32 } };
+const o: Outer = { inner: { x: 1 } };
+o.inner.x = 2;").contains("cannot assign to 'x' " + refusal);
+	assert accessorError("function bump(p: { readonly n: int32; m: int32 }): void { p.n += 1; }").contains("cannot assign to 'n' " + refusal);
+	assert accessorError("type Box<T> = { readonly v: T };
+function put(b: Box<int32>): void { b.v = 2; }").contains("cannot assign to 'v' " + refusal);
+	assert accessorError("type Row = { readonly title: string; count: number };
+type Copy = { [K in keyof Row]: Row[K] };
+function put(c: Copy): void { c.title = \"b\"; }").contains("cannot assign to 'title' " + refusal);
+	assert accessorError("type Row = { readonly title: string; count: number };
+type Open = { -readonly [K in keyof Row]: Row[K] };
+function put(c: Open): void { c.title = \"b\"; }
+const r: Row = { title: \"a\", count: 1 };
+r.count = 2;
+const m: { title: string; count: number } = r;
+const k: Row = m;
+put(r);
+console.log(k.title);") == "compiled";
+}
+
 test "E2E C: a decorated accessor stays an accessor and keeps its name" {
 	const deco = "import { Node, ClassMethodDecoratorContext } from \"std/meta\";\nmacro logged(value: Node, context: ClassMethodDecoratorContext): Node { return value; }\n";
 	const renamer = "import { Node, ClassMethodDecoratorContext } from \"std/meta\";\nmacro rename(value: Node, context: ClassMethodDecoratorContext): Node { value.methodName = \"get_m\"; return value; }\n";

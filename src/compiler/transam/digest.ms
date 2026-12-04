@@ -80,6 +80,7 @@ function putType(st: DigestState, out: TaText, t: Type | null): TaText {
 	out = putInt(out, t.attachedOps.length);
 	for (const hook of t.attachedOps) out = hook != null ? putString(out, symbolKey(hook)) : hNull(out);
 	out = putStrings(out, t.optionalFields);
+	out = putStrings(out, t.readonlyFields);
 	out = putHeld(st, out, t.heldFields);
 	return putType(st, out, t.typeInst);
 }
