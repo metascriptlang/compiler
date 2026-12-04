@@ -1471,7 +1471,7 @@ export function compileDirKey(lead: string[], trail: string[]): string {
 	let debugInfo = false;
 	for (const arg of lead.concat(trail)) {
 		if (arg.startsWith(PREFIX_MAP) || arg.startsWith("-fdebug-prefix-map=") || arg.startsWith("-fdebug-compilation-dir")) return "";
-		if (arg.startsWith("-g") && arg != "-g0") debugInfo = true;
+		if (arg.startsWith("-g") && arg != "-g0" && !arg.startsWith("-gno-")) debugInfo = true;
 	}
 	return debugInfo ? ` | compile-dir ${cwd()}` : "";
 }
