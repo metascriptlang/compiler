@@ -322,4 +322,24 @@ bench("virtual call 1k", 0, function()
 	sink = sink + a
 end)
 
+bench("struct with string field 1k", 0, function()
+	local s = 0
+	local h = { t = { name = "ab", n = 0 } }
+	for i = 0, 999 do
+		h.t = { name = taggedNames[i % 2 + 1], n = i }
+		s = s + #h.t.name + h.t.n
+	end
+	sink = sink + s
+end)
+
+bench("struct with string element 1k", 0, function()
+	local s = 0
+	local a = { { name = "ab", n = 0 }, { name = "cd", n = 1 } }
+	for i = 0, 999 do
+		a[i % 2 + 1] = { name = taggedNames[i % 2 + 1], n = i }
+		s = s + #a[i % 2 + 1].name + a[(i + 1) % 2 + 1].n
+	end
+	sink = sink + s
+end)
+
 if sink < 0 then print("unreachable", sink) end

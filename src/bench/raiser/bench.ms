@@ -10,6 +10,10 @@ let sink: number = 0;
 struct NamedCount { name: string; n: int64 }
 const taggedNames: string[] = ["ab", "cd"];
 
+class NamedHolder {
+	t: NamedCount = { name: "ab", n: 0 };
+}
+
 function weighNamed(t: NamedCount): int64 {
 	return t.name.length + t.n;
 }
@@ -316,6 +320,24 @@ bench("struct with string returned 1k", 0, () => {
 	for (let i: int64 = 0; i < 1000; i = i + 1) {
 		const t: NamedCount = makeNamed(i);
 		s = s + t.name.length + t.n;
+	}
+	sink += s as float64;
+});
+bench("struct with string field 1k", 0, () => {
+	let s: int64 = 0;
+	const h = new NamedHolder();
+	for (let i: int64 = 0; i < 1000; i = i + 1) {
+		h.t = { name: taggedNames[i & 1], n: i };
+		s = s + h.t.name.length + h.t.n;
+	}
+	sink += s as float64;
+});
+bench("struct with string element 1k", 0, () => {
+	let s: int64 = 0;
+	const a: NamedCount[] = [{ name: "ab", n: 0 }, { name: "cd", n: 1 }];
+	for (let i: int64 = 0; i < 1000; i = i + 1) {
+		a[i & 1] = { name: taggedNames[i & 1], n: i };
+		s = s + a[i & 1].name.length + a[(i + 1) & 1].n;
 	}
 	sink += s as float64;
 });
