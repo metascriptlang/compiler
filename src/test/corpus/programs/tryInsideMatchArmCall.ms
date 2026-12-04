@@ -1,4 +1,3 @@
-// @xfail(raiser): the Raiser bytecode compiler cannot compile a `try` in a match expression arm (inbox 2026-10-14-raiser-try-in-a-match-arm-cannot-compile)
 // @stdout: ok 1 err neg err neg ok 0
 function f(n: int32): Result<int32, string> { return n > 0 ? Result.ok(n) : Result.err("neg"); }
 function g(k: int32): Result<int32, string> {
