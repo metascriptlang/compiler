@@ -391,6 +391,12 @@ function reportReadonlyField(ctx: CheckerContext, target: Node): void {
 			target.location.line, target.location.column);
 		return;
 	}
+	const literalOwner = peelToStructOrUnion(md.object.nodeType);
+	if (literalOwner != null && literalOwner.readonlyFields != null && literalOwner.readonlyFields.includes(md.property)) {
+		addError(ctx, `cannot assign to '${md.property}' because it is a read-only property`,
+			target.location.line, target.location.column);
+		return;
+	}
 	let ownerType = md.object.nodeType;
 	if (ownerType.kind == TypeKind.Ref && ownerType.typeReturn != null) ownerType = ownerType.typeReturn;
 	if (ownerType.sym == null) return;

@@ -148,6 +148,7 @@ export function assignType(target: Type, source: Type): void {
 	target.callConv = source.callConv;
 	target.attachedOps = source.attachedOps;
 	target.optionalFields = source.optionalFields;
+	target.readonlyFields = source.readonlyFields;
 	target.heldFields = source.heldFields;
 	target.defaultsFrom = source.defaultsFrom;
 }
@@ -1271,6 +1272,7 @@ function writtenFieldOf(t: Type, kind: TypeKind, name: string, names: int32, bas
 	if (t.sym != null) return "sym";
 	if (t.typeInst != null) return "typeInst";
 	if (t.optionalFields != null) return "optionalFields";
+	if (t.readonlyFields != null) return "readonlyFields";
 	if (t.heldFields != null) return "heldFields";
 	if (t.defaultsFrom != null) return "defaultsFrom";
 	for (const op of t.attachedOps) if (op != null) return "attachedOps";
@@ -2374,6 +2376,7 @@ export function copyTypeShallow(t: Type): Type {
 	c.attachedOps = t.attachedOps;
 	c.sym = t.sym;
 	c.optionalFields = t.optionalFields;
+	c.readonlyFields = t.readonlyFields;
 	c.heldFields = t.heldFields;
 	return c;
 }
@@ -4016,9 +4019,12 @@ export function evaluateMappedType(t: Type): Type {
 	const modifiersStruct = source != null ? peelToStruct(source) : null;
 	const optionalOfSource: string[] = modifiersStruct != null && modifiersStruct.kind == TypeKind.Struct && modifiersStruct.optionalFields != null
 		? modifiersStruct.optionalFields : [];
+	const readonlyOfSource: string[] = modifiersStruct != null && modifiersStruct.kind == TypeKind.Struct && modifiersStruct.readonlyFields != null
+		? modifiersStruct.readonlyFields : [];
 	const names: string[] = [];
 	const types: Unowned<Type>[] = [];
 	const optional: string[] = [];
+	const readonlyNames: string[] = [];
 	for (const key of keys) {
 		const propNames: Type[] = [];
 		if (t.typeChildren.length > 2) {
@@ -4042,10 +4048,12 @@ export function evaluateMappedType(t: Type): Type {
 			names.push(name);
 			types.push(propType);
 			if (isOptional) optional.push(name);
+			if (!mods.has(MappedModifier.ExcludeReadonly) && readonlyOfSource.indexOf(key.typeName) >= 0) readonlyNames.push(name);
 		}
 	}
 	const struct = createStruct("", names, types, true);
 	if (optional.length > 0) struct.optionalFields = optional;
+	if (readonlyNames.length > 0) struct.readonlyFields = readonlyNames;
 	const result = createRef(struct);
 	const readonly = mods.has(MappedModifier.IncludeReadonly)
 		|| (!mods.has(MappedModifier.ExcludeReadonly) && source != null && isReadonlyView(source));
@@ -4120,11 +4128,15 @@ function mergedObjectIntersection(operands: readonly Unowned<Type>[]): Type | nu
 	const names: string[] = [];
 	const types: Unowned<Type>[] = [];
 	const optional: string[] = [];
+	const readonly: string[] = [];
 	for (const op of operands) {
 		const s = unwrapToStruct(op);
 		if (s.kind != TypeKind.Struct) return null;
 		if (s.optionalFields != null) {
 			for (const name of s.optionalFields) optional.push(name);
+		}
+		if (s.readonlyFields != null) {
+			for (const name of s.readonlyFields) readonly.push(name);
 		}
 		for (let fi = 0; fi < s.typeNames.length && fi < s.typeChildren.length; fi += 1) {
 			if (names.indexOf(s.typeNames[fi]) >= 0) return null;
@@ -4134,6 +4146,7 @@ function mergedObjectIntersection(operands: readonly Unowned<Type>[]): Type | nu
 	}
 	const merged = createStruct("", names, types, true);
 	if (optional.length > 0) merged.optionalFields = optional;
+	if (readonly.length > 0) merged.readonlyFields = readonly;
 	return createRef(merged);
 }
 
@@ -6188,6 +6201,7 @@ function instanceStructOf(t: Type, newFieldTypes: Unowned<Type>[], newHeld: (Uno
 	result.typeReturn = t.typeReturn;
 	result.typeExtra = t.typeExtra;
 	result.optionalFields = t.optionalFields;
+	result.readonlyFields = t.readonlyFields;
 	result.heldFields = newHeld;
 	if (t.typeFlags.has(TypeFlag.DuVariant)) {
 		result.typeFlags = result.typeFlags.incl(TypeFlag.DuVariant);
@@ -6520,6 +6534,7 @@ function homomorphicMappedSource(source: Type, target: Type, param: Type): Type 
 	if (fields == null || isMaybeType(fields) || fields.typeNames.length == 0) return null;
 	const struct = createStruct("", [...fields.typeNames], [...fields.typeChildren], true);
 	if (fields.optionalFields != null) struct.optionalFields = [...fields.optionalFields];
+	if (fields.readonlyFields != null) struct.readonlyFields = [...fields.readonlyFields];
 	if (fields.heldFields != null) struct.heldFields = [...fields.heldFields];
 	const reversed = createRef(struct);
 	return keepView ? createReadonlyView(reversed) : reversed;

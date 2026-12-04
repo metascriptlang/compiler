@@ -371,10 +371,13 @@ function headerFunctionPointer(ctx: CheckerContext, t: Type): Type {
 // Collision policy: error on duplicate name (Nim-style). Operand label flows
 // into error message so user sees which parent / intersection operand introduced
 // the colliding field.
-function appendStructFields(operandStruct: Type, operandLabel: string, accumNames: string[], accumTypes: Unowned<Type>[], ctx: CheckerContext, line: int32, col: int32, accumOptional: string[] = []): void {
+function appendStructFields(operandStruct: Type, operandLabel: string, accumNames: string[], accumTypes: Unowned<Type>[], ctx: CheckerContext, line: int32, col: int32, accumOptional: string[] = [], accumReadonly: string[] = []): void {
 	if (operandStruct.typeNames == null || operandStruct.typeChildren == null) return;
 	if (operandStruct.optionalFields != null) {
 		for (const name of operandStruct.optionalFields) accumOptional.push(name);
+	}
+	if (operandStruct.readonlyFields != null) {
+		for (const name of operandStruct.readonlyFields) accumReadonly.push(name);
 	}
 	for (let pi = 0; pi < operandStruct.typeNames.length; pi += 1) {
 		const fname = operandStruct.typeNames[pi];
@@ -1291,11 +1294,13 @@ function resolveLayer(text: string, ctx: CheckerContext, line: int32, col: int32
 			const mergedNames: string[] = [];
 			const mergedTypes: Unowned<Type>[] = [];
 			const mergedOptional: string[] = [];
+			const mergedReadonly: string[] = [];
 			for (let oi = 0; oi < operandTypes.length; oi += 1) {
-				appendStructFields(unwrapToStruct(operandTypes[oi]), operandLabels[oi], mergedNames, mergedTypes, ctx, line, col, mergedOptional);
+				appendStructFields(unwrapToStruct(operandTypes[oi]), operandLabels[oi], mergedNames, mergedTypes, ctx, line, col, mergedOptional, mergedReadonly);
 			}
 			const merged = createStruct("", mergedNames, mergedTypes, true);
 			if (mergedOptional.length > 0) merged.optionalFields = mergedOptional;
+			if (mergedReadonly.length > 0) merged.readonlyFields = mergedReadonly;
 			return createRef(merged);
 		}
 		if (operandTypes.length >= 2) {
@@ -1412,13 +1417,15 @@ function resolveLayer(text: string, ctx: CheckerContext, line: int32, col: int32
 		const names: string[] = [];
 		const types: Unowned<Type>[] = [];
 		const optionalFields: string[] = [];
+		const readonlyFields: string[] = [];
 		for (const f of fields) {
 			const field = f.trim();
 			if (field != "") {
 				const colonIdx = findChar(field, ":");
 				if (colonIdx > 0) {
 					let fname = field.slice(0, colonIdx).trim();
-					if (fname.startsWith("readonly ")) fname = fname.slice(9, fname.length).trim();
+					const fieldIsReadonly = fname.startsWith("readonly ");
+					if (fieldIsReadonly) fname = fname.slice(9, fname.length).trim();
 					let fieldIsOptional = false;
 					if (fname.endsWith("?")) {
 						fname = fname.slice(0, fname.length - 1).trim();
@@ -1432,6 +1439,7 @@ function resolveLayer(text: string, ctx: CheckerContext, line: int32, col: int32
 						ftypeStr = optionalizeTypeString(ftypeStr);
 						optionalFields.push(fname);
 					}
+					if (fieldIsReadonly) readonlyFields.push(fname);
 					names.push(fname);
 					types.push(resolveAnnotation(ftypeStr, ctx, line, col));
 				}
@@ -1439,6 +1447,7 @@ function resolveLayer(text: string, ctx: CheckerContext, line: int32, col: int32
 		}
 		const objectType = createStruct("", names, types, true);
 		if (optionalFields.length > 0) objectType.optionalFields = optionalFields;
+		if (readonlyFields.length > 0) objectType.readonlyFields = readonlyFields;
 		recordForwardFields(objectType, types);
 		return createRef(objectType);
 	}

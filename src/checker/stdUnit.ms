@@ -961,6 +961,7 @@ function putWellKnown(o: UnitOut): void {
 	o.end();
 	for (const t of known) {
 		if (t.heldFields != null) o.fail(`well-known type '${t.typeName}' holds a member the unit has no column for`);
+		if (t.readonlyFields != null) o.fail(`well-known type '${t.typeName}' has a readonly field the unit has no column for`);
 		const ops: Symbol[] = [];
 		for (const op of t.attachedOps) ops.push(op as Symbol);
 		o.begin("^");

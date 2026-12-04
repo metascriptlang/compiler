@@ -910,6 +910,7 @@ export const TYPE_FIELD_ROLES: { [K in keyof Type]-?: FieldRole } = {
 	ownedType: encoded("T ownedType"),
 	plainType: encoded("T plainType"),
 	optionalFields: encoded("T optionalFieldsCsv"),
+	readonlyFields: encoded("T readonlyFieldsCsv"),
 	heldFields: encoded("T heldFieldsCsv"),
 	defaultsFrom: encoded("T defaultsFromIdx"),
 };
@@ -938,7 +939,7 @@ export const NODE_FIELD_ROLES: { [K in keyof Node]-?: FieldRole } = {
 //
 // Line format (tab-separated; \1.. prefixes keep the reader dumb):
 //   T idx kind flags value callConv typeName typeNamesCsv childrenCsv ret extra symIdx optionalFieldsCsv
-//     heldFieldsCsv opsCsv readonlyView mutableView typeInst typeParamDefault ownedType plainType wellKnown defaultsFromIdx
+//     readonlyFieldsCsv heldFieldsCsv opsCsv readonlyView mutableView typeInst typeParamDefault ownedType plainType wellKnown defaultsFromIdx
 //   N idx kind flags l c el ec typeIdx symIdx typeExprIdx typeExprsCsv paramLocsCsv typeArg variantSlot paramSymsCsv baseExprsCsv genericDefaultsCsv typeAstIdx <payload...>
 //   S idx kind state flags overloadIdx mutatedParams sunkParams duVariantSlot
 //     locLine locCol locEndLine locEndCol inScope
@@ -1368,7 +1369,7 @@ export function emitObjectRows(this w: RowWriter, lines: string[]): void {
 		if (nullList != "") throw nullListError(`type ${i} (${t.typeName})`, nullList);
 		const ops: int32[] = [];
 		for (const o of t.attachedOps) ops.push(w.idxSym(o));
-		lines.push(`T\t${i}\t${t.kind as int32}\t${t.typeFlags as uint32}\t${t.typeValue}\t${t.callConv as int32}\t${escapeP(t.typeName)}\t${strListText(t.typeNames)}\t${w.typeIdxs(t.typeChildren)}\t${w.idxType(t.typeReturn)}\t${w.idxType(t.typeExtra)}\t${w.idxSym(t.sym)}\t${strListText(t.optionalFields)}\t${w.heldIdxs(t.heldFields)}\t${intListText(ops)}\t${w.idxType(t.readonlyView)}\t${w.idxType(t.mutableView)}\t${w.idxType(t.typeInst)}\t${w.idxType(t.typeParamDefault)}\t${w.idxType(t.ownedType)}\t${w.idxType(t.plainType)}\t${wellKnownIndex(wellKnown, t)}\t${w.idxSym(t.defaultsFrom)}`);
+		lines.push(`T\t${i}\t${t.kind as int32}\t${t.typeFlags as uint32}\t${t.typeValue}\t${t.callConv as int32}\t${escapeP(t.typeName)}\t${strListText(t.typeNames)}\t${w.typeIdxs(t.typeChildren)}\t${w.idxType(t.typeReturn)}\t${w.idxType(t.typeExtra)}\t${w.idxSym(t.sym)}\t${strListText(t.optionalFields)}\t${strListText(t.readonlyFields)}\t${w.heldIdxs(t.heldFields)}\t${intListText(ops)}\t${w.idxType(t.readonlyView)}\t${w.idxType(t.mutableView)}\t${w.idxType(t.typeInst)}\t${w.idxType(t.typeParamDefault)}\t${w.idxType(t.ownedType)}\t${w.idxType(t.plainType)}\t${wellKnownIndex(wellKnown, t)}\t${w.idxSym(t.defaultsFrom)}`);
 	}
 
 	_wnodeIdx = w.nodeIdx;
@@ -1521,6 +1522,7 @@ export function readObjectRow(this a: RowReader, tag: int32, rd: PackReader): bo
 		a.typeExtraIdx.push(rd.dec());
 		a.typeSymIdx.push(rd.dec());
 		t.optionalFields = rd.nullableStrs();
+		t.readonlyFields = rd.nullableStrs();
 		a.typeHeldIdx.push(rd.nullableInts());
 		a.typeOpsIdx.push(rd.intList());
 		a.typeViewIdx.push(rd.dec());
