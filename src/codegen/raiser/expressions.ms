@@ -1463,14 +1463,13 @@ function releaseCells(s: RaiserCompState, regs: int32[]): void {
 
 function compileCellAddress(s: RaiserCompState, hidden: Node, value: Node): int32 {
 	const held = reservedCell(s, hidden);
-	const valueClass = regClassOf(s, value.nodeType);
-	if (held < 0 && (!inRefFile(valueClass) || isStatementBorrow(hidden))) return compileFrameTempAddress(s, value, valueClass);
+	if (held < 0) return compileFrameTempAddress(s, value, regClassOf(s, value.nodeType));
 	const cell = allocBlock(s, [RaiserRegClass.Ref, regClassOf(s, value.nodeType)]);
 	const slot = cell + 1;
 	const reg = compileExpr(s, value);
 	if (reg != slot) emitInst(s, raiserABC(RaiserOpcode.Move, slot, reg, 0));
 	emitInst(s, raiserABC(RaiserOpcode.NewArray, cell, 1, 0));
-	if (held >= 0) emitInst(s, raiserABC(RaiserOpcode.Move, held, cell, 0));
+	emitInst(s, raiserABC(RaiserOpcode.Move, held, cell, 0));
 	const zero = allocWord(s);
 	emitLoadConst(s, zero, raiserInt(0));
 	const dest = allocDyn(s);
