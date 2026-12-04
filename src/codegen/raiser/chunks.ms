@@ -4,6 +4,7 @@ import {
 	Node, NodeKind, ProgramData, FunctionDeclData, ClassDeclData, MethodDeclData, ConstructorDeclData, VariableDeclData,
 	Symbol, SymbolFlag, SymbolKind, Type, TypeKind, DeclKind,
 } from "../../ast/node";
+import { linkExternsToExports } from "./exportLink";
 import { RaiserOpcode, RaiserInstruction, RaiserRegClass, raiserABC, raiserABx } from "../../raiser/bytecode";
 import { RaiserValue, RaiserValueKind, RaiserClassType, createClassType, raiserInt, raiserNil, raiserConstString, constStringText } from "../../raiser/value";
 import { RaiserFunction, RaiserModule, RaiserExport, createRaiserFunction, createRaiserModule } from "../../raiser/module";
@@ -61,6 +62,7 @@ export interface RaiserFunctionNote {
 export interface RaiserBuiltChunks {
 	set: RaiserChunkSet;
 	notes: RaiserFunctionNote[][];   // per chunk in set order, then the program chunk; per function
+	linkDiagnostics: CheckerError[];   // an extern refused against the definition exported under its name
 }
 
 export interface RaiserStdCall {
@@ -751,12 +753,13 @@ function compileProgramChunk(table: ChunkDecls, chunks: RaiserChunk[], plan: Dyn
 }
 
 export function generateRaiserChunks(modules: RaiserModuleInput[], dispatchRegistry: DispatchRegistry, clonedFrom: HashMap<Symbol, Symbol>, plan: DynamicModulePlan = new DynamicModulePlan(), exported: ExportedSymInfo[] = [], keepGlobals: boolean = false): RaiserBuiltChunks {
+	const linkDiagnostics = linkExternsToExports(modules.map((m: RaiserModuleInput): Node => m.program));
 	const table = collectDecls(modules, dispatchRegistry, clonedFrom);
 	const hostKeepsGlobals = keepGlobals || exported.length > 0;
 	const chunks: RaiserChunk[] = [];
 	for (let mi: int32 = 0; mi < modules.length; mi += 1) chunks.push(compileModuleChunk(table, mi, hostKeepsGlobals));
 	const set = compileProgramChunk(table, chunks, plan, exported);
-	return { set, notes: table.notes };
+	return { set, notes: table.notes, linkDiagnostics };
 }
 
 
@@ -795,7 +798,7 @@ function reportStdCalls(ls: RaiserChunkLink, notes: RaiserFunctionNote[][], out:
 
 export function linkRaiserChunks(built: RaiserBuiltChunks): RaiserLinked {
 	const ls = linkChunks(built.set);
-	const diagnostics: CheckerError[] = [];
+	const diagnostics: CheckerError[] = built.linkDiagnostics.slice(0);
 	const nativeDemands: Symbol[] = [];
 	for (const n of ls.order) {
 		const fn = built.notes[n.chunk][n.local];
