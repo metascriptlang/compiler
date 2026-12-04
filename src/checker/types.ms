@@ -4,7 +4,7 @@
 import { bareAfterDelim, splitTopLevel, numericLiteralIsFloat, parseNumberLiteral, parseIntegerLiteral, integerLiteralIsBitPattern, fitsInt64Decimal, int64ToDecimal } from "../utils/string";
 import { hashToBase36 as _stdHashToBase36 } from "std/hash";
 import { mangleSeparatedProperty, ModuleNameRoots, buildModuleNameRoots, mangleModuleName } from "../codegen/c/names";
-import { isAnonLiteralName, isAssignable, sameNominal, sameType } from "./compat";
+import { isAnonLiteralName, isAssignable, isUnnamedShape, sameNominal, sameType } from "./compat";
 import { Type, TypeKind, TypeFlag, SymbolKind, SymbolFlag, SymbolState, CallingConvention, AttachedOp, Symbol, Node, NodeKind, MemberExprData, TypeAliasDeclData, InterfaceDeclData, ClassDeclData, PropertyDeclData, DecoratedDeclData, ExportDeclData, BuiltinKind } from "../ast/node";
 
 // =====================================================================
@@ -3770,11 +3770,27 @@ function conditionalFor(t: Type, check: Type, params: Type[], concretes: Type[])
 		}
 		const inferredExt = substituteBound(ext, bindings);
 		if (hasGenericParams(inferredExt)) return t;
-		if (!isAssignable(check, inferredExt)) return branchFor(t.typeChildren[3], params, concretes);
+		if (!extendsPattern(check, inferredExt)) return branchFor(t.typeChildren[3], params, concretes);
 		for (let i = 0; i < params.length; i += 1) bindParam(bindings, params[i], concretes[i]);
 		return substituteBound(t.typeChildren[2], bindings);
 	}
-	return branchFor(isAssignable(check, ext) ? t.typeChildren[2] : t.typeChildren[3], params, concretes);
+	return branchFor(extendsPattern(check, ext) ? t.typeChildren[2] : t.typeChildren[3], params, concretes);
+}
+
+function extendsPattern(check: Type, pattern: Type): boolean {
+	return isAssignable(check, pattern) || holdsMembersOf(check, pattern);
+}
+
+function holdsMembersOf(check: Type, pattern: Type): boolean {
+	const source = unwrapToStruct(check);
+	const shape = unwrapToStruct(pattern);
+	if (source.kind != TypeKind.Struct || shape.kind != TypeKind.Struct || !isUnnamedShape(shape)
+		|| source.typeFlags.has(TypeFlag.IsMaybe) || shape.typeFlags.has(TypeFlag.IsMaybe)) return false;
+	for (let i = 0; i < shape.typeNames.length && i < shape.typeChildren.length; i += 1) {
+		const at = source.typeNames.indexOf(shape.typeNames[i]);
+		if (at < 0 || at >= source.typeChildren.length || !extendsPattern(source.typeChildren[at], shape.typeChildren[i])) return false;
+	}
+	return true;
 }
 
 function branchFor(branch: Type, params: Type[], concretes: Type[]): Type {
@@ -6407,6 +6423,11 @@ function unifyTypeInner(formal: Type | null, concrete: Type | null, bindings: Un
 	if (formal.kind == TypeKind.Conditional && concrete.kind != TypeKind.Conditional && formal.typeChildren.length == 4) {
 		unifyTypeGuard(formal.typeChildren[2], concrete, bindings);
 		unifyTypeGuard(formal.typeChildren[3], concrete, bindings);
+		return;
+	}
+	if (concrete.kind == TypeKind.GenericInstance && formal.kind != TypeKind.GenericInstance) {
+		const aliased = peelTransparentInstance(concrete);
+		if (aliased != concrete) unifyTypeGuard(formal, aliased, bindings);
 		return;
 	}
 	// Structural match — same kind, recurse into children

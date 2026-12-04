@@ -4105,6 +4105,11 @@ test "infer binds tighter than the union around it" {
 	assert resolveWith("{ mark: string | null } extends { mark: infer X | null } ? X : boolean").kind == TypeKind.String;
 }
 
+test "a conditional's object pattern matches the members it names wherever they sit" {
+	assert resolveWith("{ title: string; mark: string } extends { mark: string } ? int32 : boolean").kind == TypeKind.Int32;
+	assert resolveWith("{ title: string; mark: int32 } extends { mark: string } ? int32 : boolean").kind == TypeKind.Boolean;
+}
+
 test "keyof binds tighter than the union of a mapped type's keys" {
 	const s = peelToStructOrUnion(resolveWith("{ [K in keyof { a: string } | \"m\"]: int32 }"));
 	assert s != null && s.kind == TypeKind.Struct && s.typeNames.length == 2 && s.typeNames[1] == "m";
