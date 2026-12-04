@@ -256,9 +256,13 @@ export enum RaiserOpcode {
 	LoadSlotWN,       // ABC: LoadSlotW of a field narrower than a word, read at the width and signedness its placement names
 	StoreSlotWN,      // ABC: StoreSlotW of a field narrower than a word
 	BrNotInstance,    // ABC: if refs[A] is nil, no object, or an object whose class is not the packed class id K[B] nor derives from it pc += branchOffset(C)
+	AddrSlot,         // ABC: words[A] = the host address of frame word R[B] plus the byte offset C
+	AddrCell,         // ABC: words[A] = the address of the memory of the object cell held by refs[B]; fatal for a handle that is no cell
+	LoadAt,           // ABC: R[A] = the scalar of MemKind `slot` at the address in words[B] plus the byte offset C; fatal outside VM memory or through a freed cell
+	StoreAt,          // ABC: the scalar R[C] of MemKind `slot` goes to the address in words[A] plus the byte offset B; fatal outside writable VM memory or through a freed cell
 }
 
-export const LAST_RAISER_OPCODE: RaiserOpcode = RaiserOpcode.BrNotInstance;
+export const LAST_RAISER_OPCODE: RaiserOpcode = RaiserOpcode.StoreAt;
 
 export const FINALLY_LEAVE: int32 = 1;
 
@@ -355,6 +359,10 @@ export function opRoleLetters(op: RaiserOpcode): string {
 		RaiserOpcode.ZeroN => "i--",
 		RaiserOpcode.LoadFrame => "xi-",
 		RaiserOpcode.StoreFrame => "i-x",
+		RaiserOpcode.AddrSlot => "ii-",
+		RaiserOpcode.AddrCell => "ir-",
+		RaiserOpcode.LoadAt => "xi-",
+		RaiserOpcode.StoreAt => "i-x",
 		RaiserOpcode.RetN => "i--",
 		RaiserOpcode.MoveR => "yy-",
 		RaiserOpcode.AddI64 | RaiserOpcode.SubI64 | RaiserOpcode.MulI64 | RaiserOpcode.DivI64 | RaiserOpcode.ModI64
@@ -690,7 +698,7 @@ export function slotArrayWidth(slot: number): ElemWidth {
 
 export function carriesSlot(op: RaiserOpcode): boolean {
 	return match (op) {
-		RaiserOpcode.NewArray | RaiserOpcode.ArraySlice | RaiserOpcode.LoadFrame | RaiserOpcode.StoreFrame => true,
+		RaiserOpcode.NewArray | RaiserOpcode.ArraySlice | RaiserOpcode.LoadFrame | RaiserOpcode.StoreFrame | RaiserOpcode.LoadAt | RaiserOpcode.StoreAt => true,
 		RaiserOpcode.LoadSlot | RaiserOpcode.StoreSlot | RaiserOpcode.LoadSlotW | RaiserOpcode.LoadSlotR | RaiserOpcode.StoreSlotW | RaiserOpcode.StoreSlotR | RaiserOpcode.LoadSlotWN | RaiserOpcode.StoreSlotWN => true,
 		_ => false,
 	};
@@ -967,7 +975,10 @@ test "the last opcodes have their roles in the table" {
 	assert opRole(RaiserOpcode.LoadFieldRequired, 1) == RaiserRole.Ref;
 	assert opRole(RaiserOpcode.LoadFieldRequired, 2) == RaiserRole.None;
 	assert opRole(RaiserOpcode.HiXorLo, 0) == RaiserRole.Int && opRole(RaiserOpcode.HiXorLo, 1) == RaiserRole.Int && opRole(RaiserOpcode.HiXorLo, 2) == RaiserRole.Int;
-	assert LAST_RAISER_OPCODE == RaiserOpcode.BrNotInstance;
+	assert LAST_RAISER_OPCODE == RaiserOpcode.StoreAt;
+	assert (RaiserOpcode.AddrSlot as int32) == (RaiserOpcode.BrNotInstance as int32) + 1;
+	assert opRoleLetters(RaiserOpcode.AddrSlot) == "ii-" && opRoleLetters(RaiserOpcode.AddrCell) == "ir-";
+	assert opRoleLetters(RaiserOpcode.LoadAt) == "xi-" && opRoleLetters(RaiserOpcode.StoreAt) == "i-x";
 	assert opRole(RaiserOpcode.StrSliceEq, 0) == RaiserRole.Bool && opRole(RaiserOpcode.StrSliceEq, 1) == RaiserRole.RefPair && opRole(RaiserOpcode.StrSliceEq, 2) == RaiserRole.IntPair;
 	assert opRole(RaiserOpcode.BrNilR, 0) == RaiserRole.Ref && opRole(RaiserOpcode.BrNilR, 1) == RaiserRole.None && isBranchI64(RaiserOpcode.BrLiveR);
 	assert opRole(RaiserOpcode.StrCharCodeAtImm, 0) == RaiserRole.Int && opRole(RaiserOpcode.StrCharCodeAtImm, 1) == RaiserRole.Ref && opRole(RaiserOpcode.StrCharCodeAtImm, 2) == RaiserRole.None;
@@ -981,7 +992,7 @@ test "frame data opcodes append to the numeric ABI and pack scalar MemKind in sl
 	assert opRoleLetters(RaiserOpcode.ZeroN) == "i--";
 	assert opRoleLetters(RaiserOpcode.LoadFrame) == "xi-";
 	assert opRoleLetters(RaiserOpcode.StoreFrame) == "i-x";
-	for (const op of [RaiserOpcode.LoadFrame, RaiserOpcode.StoreFrame]) {
+	for (const op of [RaiserOpcode.LoadFrame, RaiserOpcode.StoreFrame, RaiserOpcode.LoadAt, RaiserOpcode.StoreAt]) {
 		const inst = raiserABC(op, 17, 8, 23);
 		inst.slot = 9;
 		const packed = packInstruction(inst);

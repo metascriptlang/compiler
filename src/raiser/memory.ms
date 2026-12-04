@@ -154,6 +154,12 @@ export function canWrite(mem: VmMemory, a: int64, size: int64): boolean {
 	return i >= 0 && mem.regions[i].kind != RegionKind.Const && a - mem.regions[i].start + size <= mem.regions[i].size;
 }
 
+// Whether `a`, in the heap region, is no longer the memory of a live cell: the address of a cell that was freed since it was taken.
+export function staleCellAt(mem: VmMemory, a: int64): boolean {
+	const i = findRegion(mem, a);
+	return i >= 0 && mem.regions[i].kind == RegionKind.Heap && !isLiveCell(a);
+}
+
 export function accessRefusal(mem: VmMemory, a: int64, size: int64, write: boolean): string {
 	if (write ? canWrite(mem, a, size) : canRead(mem, a, size)) return "";
 	const i = findRegion(mem, a);

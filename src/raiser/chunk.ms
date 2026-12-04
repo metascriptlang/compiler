@@ -11,7 +11,7 @@ import { utf8String } from "std/core/string/bytes";
 import { Buffer } from "std/core/buffer";
 
 export const CHUNK_IMPORT_BASE: int32 = 32768;
-export const CHUNK_MAGIC = "RCK5";
+export const CHUNK_MAGIC = "RCK6";
 
 // The code a function was compiled to before layout, with what layout and the linker read beside it.
 export interface RaiserFunctionSource {

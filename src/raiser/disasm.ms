@@ -20,6 +20,10 @@ export function opName(op: RaiserOpcode): string {
 		RaiserOpcode.ZeroN => "ZeroN",
 		RaiserOpcode.LoadFrame => "LoadFrame",
 		RaiserOpcode.StoreFrame => "StoreFrame",
+		RaiserOpcode.AddrSlot => "AddrSlot",
+		RaiserOpcode.AddrCell => "AddrCell",
+		RaiserOpcode.LoadAt => "LoadAt",
+		RaiserOpcode.StoreAt => "StoreAt",
 		RaiserOpcode.MoveR => "MoveR",
 		RaiserOpcode.BeqR => "BeqR",
 		RaiserOpcode.BneR => "BneR",
@@ -259,6 +263,10 @@ export function disasmInst(inst: RaiserInstruction): string {
 	if (op == RaiserOpcode.ZeroN || op == RaiserOpcode.RetN) return `${name} ${ra} words ${inst.b}`;
 	if (op == RaiserOpcode.LoadFrame) return `${name} ${ra} ${regText(op, 1, inst.b)} +${inst.c} kind ${inst.slot}`;
 	if (op == RaiserOpcode.StoreFrame) return `${name} ${ra} +${inst.b} ${regText(op, 2, inst.c)} kind ${inst.slot}`;
+	if (op == RaiserOpcode.AddrSlot) return `${name} ${ra} ${regText(op, 1, inst.b)} +${inst.c}`;
+	if (op == RaiserOpcode.AddrCell) return `${name} ${ra} ${regText(op, 1, inst.b)}`;
+	if (op == RaiserOpcode.LoadAt) return `${name} ${ra} ${regText(op, 1, inst.b)} +${inst.c} kind ${inst.slot}`;
+	if (op == RaiserOpcode.StoreAt) return `${name} ${ra} +${inst.b} ${regText(op, 2, inst.c)} kind ${inst.slot}`;
 	if (isSlotLoad(op)) return `${name} ${ra} ${regText(op, 1, inst.b)} K${inst.c} slot ${inst.slot} ${placeText(inst.place)}`;
 	if (isSlotStore(op)) return `${name} ${ra} K${inst.b} ${regText(op, 2, inst.c)} slot ${inst.slot} ${placeText(inst.place)}`;
 	if (op == RaiserOpcode.RcInc || op == RaiserOpcode.WasMoved) return `${name} ${ra}`;
@@ -387,4 +395,15 @@ test "frame data disassembly distinguishes Word counts byte offsets and scalar k
 	const store = raiserABC(RaiserOpcode.StoreFrame, 0, 4, operandTagged(4, RaiserRegClass.Float));
 	store.slot = 9;
 	assert disasmInst(store) == "StoreFrame W0 +4 F4 kind 9";
+}
+
+test "address opcodes print the register that holds the address, the byte offset and the scalar kind" {
+	assert disasmInst(raiserABC(RaiserOpcode.AddrSlot, 5, 3, 8)) == "AddrSlot W5 W3 +8";
+	assert disasmInst(raiserABC(RaiserOpcode.AddrCell, 5, 2, 0)) == "AddrCell W5 R2";
+	const load = raiserABC(RaiserOpcode.LoadAt, operandTagged(4, RaiserRegClass.Float), 5, 8);
+	load.slot = 9;
+	assert disasmInst(load) == "LoadAt F4 W5 +8 kind 9";
+	const store = raiserABC(RaiserOpcode.StoreAt, 5, 8, operandTagged(4, RaiserRegClass.Float));
+	store.slot = 9;
+	assert disasmInst(store) == "StoreAt W5 +8 F4 kind 9";
 }

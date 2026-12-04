@@ -1,5 +1,5 @@
 import { elemWidthBytes, seqSwapContents, seqPointViewInto, seqCyclic, seqUncounted, seqUnowned, seqClass, seqLen, seqLoad, seqStore, seqPush, seqBase, seqViewOffset, seqCount, seqClassWidth, seqLoadWide, seqPushWideInPlace, seqDataAt, seqWidth } from "./vmSeq";
-import { ld64, st64, cellTypeIndex, cellAllocSize, isLiveCell, VmMemory, createVmMemory, reserveSlots, copyBytes, zeroRange, memLoad, memStore } from "./memory";
+import { ld64, st64, cellTypeIndex, cellAllocSize, isLiveCell, accessRefusal, staleCellAt, VmMemory, createVmMemory, reserveSlots, copyBytes, zeroRange, memLoad, memStore } from "./memory";
 import { MemKind, NOT_MAYBE, CELL_HEADER_SIZE } from "./layout";
 // Raiser VM — Bytecode executor
 
@@ -4380,7 +4380,7 @@ function dispatch(vm: RaiserVM, slots: Ptr<int64>, objects: RaiserObjectData[]):
 				break;
 			}
 			case RaiserOpcode.LoadFieldRequired:
-			case RaiserOpcode.CallClosure: case RaiserOpcode.Move: case RaiserOpcode.Halt: case RaiserOpcode.Print: case RaiserOpcode.NewArray: case RaiserOpcode.StoreIndex: case RaiserOpcode.ArrayLen: case RaiserOpcode.ArraySetLen: case RaiserOpcode.ConcatStr: case RaiserOpcode.StrCharAt: case RaiserOpcode.StrSlice: case RaiserOpcode.LtStr: case RaiserOpcode.LeStr: case RaiserOpcode.Yield: case RaiserOpcode.Spawn: case RaiserOpcode.Await: case RaiserOpcode.Catch: case RaiserOpcode.Throw: case RaiserOpcode.Trap: case RaiserOpcode.Conv: case RaiserOpcode.StrByteLen: case RaiserOpcode.Sleep: case RaiserOpcode.ArraySlice: case RaiserOpcode.AddrReg: case RaiserOpcode.AddrGlobal: case RaiserOpcode.AddrIndex: case RaiserOpcode.AddrField: case RaiserOpcode.LoadDeref: case RaiserOpcode.StoreDeref: case RaiserOpcode.SameLoc: case RaiserOpcode.InstanceOf: case RaiserOpcode.ObjConv: case RaiserOpcode.UnionConv: case RaiserOpcode.ModuleImport: case RaiserOpcode.FutureNew: case RaiserOpcode.FutureSettle: case RaiserOpcode.FutureFail: case RaiserOpcode.FutureCombine: case RaiserOpcode.FutureThen: case RaiserOpcode.FutureRead: case RaiserOpcode.CollectCycles: case RaiserOpcode.EqVal: case RaiserOpcode.NeVal: case RaiserOpcode.Box: case RaiserOpcode.Unbox: case RaiserOpcode.LitConv: case RaiserOpcode.ConcatStrR: case RaiserOpcode.DestroyValue: case RaiserOpcode.SinkValue: case RaiserOpcode.AssignInPlace: case RaiserOpcode.RcHeld: case RaiserOpcode.RcKeptCheck: case RaiserOpcode.UnownedRc: case RaiserOpcode.ArrayPop: case RaiserOpcode.ArrayShift: case RaiserOpcode.ArraySplice: case RaiserOpcode.ArraySplice3: case RaiserOpcode.ArrayReverse: case RaiserOpcode.ArraySort: case RaiserOpcode.ArrayFill: case RaiserOpcode.ArraySliceCopy: case RaiserOpcode.ArrayConcat: {
+			case RaiserOpcode.CallClosure: case RaiserOpcode.Move: case RaiserOpcode.Halt: case RaiserOpcode.Print: case RaiserOpcode.NewArray: case RaiserOpcode.StoreIndex: case RaiserOpcode.ArrayLen: case RaiserOpcode.ArraySetLen: case RaiserOpcode.ConcatStr: case RaiserOpcode.StrCharAt: case RaiserOpcode.StrSlice: case RaiserOpcode.LtStr: case RaiserOpcode.LeStr: case RaiserOpcode.Yield: case RaiserOpcode.Spawn: case RaiserOpcode.Await: case RaiserOpcode.Catch: case RaiserOpcode.Throw: case RaiserOpcode.Trap: case RaiserOpcode.Conv: case RaiserOpcode.StrByteLen: case RaiserOpcode.Sleep: case RaiserOpcode.ArraySlice: case RaiserOpcode.AddrReg: case RaiserOpcode.AddrGlobal: case RaiserOpcode.AddrIndex: case RaiserOpcode.AddrField: case RaiserOpcode.LoadDeref: case RaiserOpcode.StoreDeref: case RaiserOpcode.SameLoc: case RaiserOpcode.InstanceOf: case RaiserOpcode.ObjConv: case RaiserOpcode.UnionConv: case RaiserOpcode.ModuleImport: case RaiserOpcode.FutureNew: case RaiserOpcode.FutureSettle: case RaiserOpcode.FutureFail: case RaiserOpcode.FutureCombine: case RaiserOpcode.FutureThen: case RaiserOpcode.FutureRead: case RaiserOpcode.CollectCycles: case RaiserOpcode.EqVal: case RaiserOpcode.NeVal: case RaiserOpcode.Box: case RaiserOpcode.Unbox: case RaiserOpcode.LitConv: case RaiserOpcode.ConcatStrR: case RaiserOpcode.DestroyValue: case RaiserOpcode.SinkValue: case RaiserOpcode.AssignInPlace: case RaiserOpcode.RcHeld: case RaiserOpcode.RcKeptCheck: case RaiserOpcode.UnownedRc: case RaiserOpcode.ArrayPop: case RaiserOpcode.ArrayShift: case RaiserOpcode.ArraySplice: case RaiserOpcode.ArraySplice3: case RaiserOpcode.ArrayReverse: case RaiserOpcode.ArraySort: case RaiserOpcode.ArrayFill: case RaiserOpcode.ArraySliceCopy: case RaiserOpcode.ArrayConcat: case RaiserOpcode.AddrSlot: case RaiserOpcode.AddrCell: case RaiserOpcode.LoadAt: case RaiserOpcode.StoreAt: {
 				slow = true;
 				break;
 			}
@@ -4672,11 +4672,95 @@ function vmStepHeap(vm: RaiserVM, op: RaiserOpcode, ia: int32, ib: int32, ic: in
 		RaiserOpcode.StrSliceEq => {
 			setRegBool(vm, ia, heapStringSliceEquals(getDyn(vm, ib), getDyn(vm, ic).intVal, getDyn(vm, ic + 8).intVal, getDyn(vm, ib + 8)));
 		},
+		RaiserOpcode.AddrSlot => {
+			vm.regs.slots[absOf(vm, ia)] = (vm.regs.slots as int64) + ((absOf(vm, ib) as int64) << 3) + (ic as int64);
+		},
+		RaiserOpcode.AddrCell => {
+			vmAddrCell(vm, ia, ib);
+		},
+		RaiserOpcode.LoadAt => {
+			vmLoadAt(vm, func, pc, ia, ib, ic);
+		},
+		RaiserOpcode.StoreAt => {
+			vmStoreAt(vm, func, pc, ia, ib, ic);
+		},
 		_ => {
 			return false;
 		},
 	}
 	return true;
+}
+
+// A raw address names a byte of VM memory: a heap cell, or a slot of a register file of the running strand or another one.
+// A frame is checked against the segments that hold it. A heap address is checked against its region, and when it is the
+// memory of a cell (what AddrCell forms) against the cell's block state, so an address into a cell that was freed since is
+// refused by the opcode that goes through it. A build that trusts (danger) skips the checks, as the other typed memory ops do.
+function vmAddressRefusal(vm: RaiserVM, base: int64, at: int64, width: int64, write: boolean, opName: string): string {
+	if (vmFrameHolds(vm, at, width)) return "";
+	const why = accessRefusal(vm.arrayHeap.mem, at, width, write);
+	if (why != "") return `${opName}: ${why}`;
+	if (staleCellAt(vm.arrayHeap.mem, base)) return `${opName}: the address ${base} is the memory of a cell that was freed`;
+	return "";
+}
+
+function vmFrameHolds(vm: RaiserVM, at: int64, width: int64): boolean {
+	if (frameFileHolds(vm.regs, at, width)) return true;
+	for (const strand of vm.sched.strands.items) {
+		if (strand.status != RaiserStrandStatus.Done && frameFileHolds(strand.regs, at, width)) return true;
+	}
+	return false;
+}
+
+function frameFileHolds(regs: RaiserRegFile, at: int64, width: int64): boolean {
+	const k = regSegmentHolding(regs, at);
+	if (k < 0) return false;
+	const seg = regs.segs[k];
+	return at + width <= seg.addr + ((seg.cap as int64) << 3);
+}
+
+function vmAddrCell(vm: RaiserVM, ia: int32, ib: int32): void {
+	const handle = vm.regs.slots[absOf(vm, ib)];
+	if (!isSeqHandle(handle) || !isObjectCell(handle)) {
+		vmError(vm, `AddrCell: the handle ${handle} is no object cell`);
+		return;
+	}
+	const cell = seqCellOf(handle);
+	when (mode != "danger") { if (!isLiveCell(cell)) { vmError(vm, `AddrCell: the cell ${cell} was freed`); return; } }
+	vm.regs.slots[absOf(vm, ia)] = cell;
+}
+
+function vmLoadAt(vm: RaiserVM, func: RaiserFunction, pc: int32, ia: int32, ib: int32, ic: int32): void {
+	const kind = (func.packed[pc] >> 56) & 255;
+	const base = vm.regs.slots[absOf(vm, ib)];
+	const at = base + (ic as int64);
+	when (mode != "danger") {
+		const why = vmAddressRefusal(vm, base, at, kindWidth(kind), false, "LoadAt");
+		if (why != "") { vmError(vm, why); return; }
+	}
+	const value = ((WORD_KINDS >> kind) & 1) != 0 ? ld64(at) : loadNarrow(at, kind);
+	vm.regs.slots[absOf(vm, ia)] = (ia & 7) == CLS_BOOL ? (value == 0 ? 0 : 1) : value;
+}
+
+function vmStoreAt(vm: RaiserVM, func: RaiserFunction, pc: int32, ia: int32, ib: int32, ic: int32): void {
+	const kind = (func.packed[pc] >> 56) & 255;
+	const base = vm.regs.slots[absOf(vm, ia)];
+	const at = base + (ib as int64);
+	when (mode != "danger") {
+		const why = vmAddressRefusal(vm, base, at, kindWidth(kind), true, "StoreAt");
+		if (why != "") { vmError(vm, why); return; }
+	}
+	const value = vm.regs.slots[absOf(vm, ic)];
+	if (((WORD_KINDS >> kind) & 1) != 0) st64(at, value);
+	else storeNarrow(at, kind, value);
+}
+
+function kindWidth(kind: int64): int64 {
+	return match ((kind as int32) as MemKind) {
+		MemKind.I8 | MemKind.U8 => 1,
+		MemKind.I16 | MemKind.U16 => 2,
+		MemKind.I32 | MemKind.U32 | MemKind.F32 => 4,
+		_ => 8,
+	};
 }
 
 function vmStepSlow(vm: RaiserVM, op: RaiserOpcode, ia: int32, ib: int32, ic: int32, func: RaiserFunction): void {
@@ -5318,8 +5402,9 @@ function vmEnterDestroy(vm: RaiserVM, handle: int64, fn: int32): void {
 	fn = currentBody(vm.mod, fn) as int32;
 	const callee = vm.mod.functions[fn];
 	if (refuseShapeBoundary(vm, callee, "destroy callback")) return;
-	if (callee.arity < 1 || callee.regClasses.length == 0 || !inRefFile(callee.regClasses[0])) {
-		throw new Error(`internal: destroy routine ${callee.name} does not take the cell as its first ref parameter`);
+	const byAddress = callee.arity >= 1 && callee.regClasses.length > 0 && callee.regClasses[0] == RaiserRegClass.Word;
+	if (callee.arity < 1 || callee.regClasses.length == 0 || (!byAddress && !inRefFile(callee.regClasses[0]))) {
+		throw new Error(`internal: destroy routine ${callee.name} takes neither the cell nor its address as its first parameter`);
 	}
 	if (vm.callStack.depth >= MAX_CALL_DEPTH) {
 		vmError(vm, `call stack overflow (depth ${MAX_CALL_DEPTH})`);
@@ -5343,7 +5428,7 @@ function vmEnterDestroy(vm: RaiserVM, handle: int64, fn: int32): void {
 	vm.base = newBase;
 	vm.funcIdx = fn;
 	vm.ip = 0;
-	vm.regs.slots[newBase] = handle;
+	vm.regs.slots[newBase] = byAddress ? seqCellOf(handle) : handle;
 	heapObjectSetRc(vm.objectHeap, handle, 1);
 	vm.disposing.push(handle);
 }
@@ -11253,4 +11338,110 @@ test "frame data uses the active physical frame base rather than entry storage" 
 	const vm = execModule(createRaiserModule("frameBase", [entry, callee], 0));
 	assert vm.error == "", vm.error;
 	assert vm.exitValue.intVal == 123 && vm.regs.slots[5] == 77;
+}
+
+test "AddrSlot forms the address of a frame block that StoreAt and LoadAt write and read at their offsets" {
+	const word = RaiserRegClass.Word;
+	const float = RaiserRegClass.Float;
+	const bool = RaiserRegClass.Bool;
+	for (const inferred of [false, true]) {
+		const vm = execFrameData([
+			raiserABC(RaiserOpcode.ZeroN, 0, 2, 0),
+			raiserABx(RaiserOpcode.LoadConst, 2, 0),
+			raiserABx(RaiserOpcode.LoadConst, 3, 1),
+			raiserABx(RaiserOpcode.LoadConst, 4, 2),
+			raiserABC(RaiserOpcode.AddrSlot, 5, 0, 0),
+			frameField(RaiserOpcode.StoreAt, 5, 0, 2, MemKind.I64),
+			frameField(RaiserOpcode.StoreAt, 5, 8, 3, MemKind.F64),
+			frameField(RaiserOpcode.LoadFrame, 6, 0, 0, MemKind.I64),
+			frameField(RaiserOpcode.StoreAt, 5, 4, 4, MemKind.U8),
+			frameField(RaiserOpcode.LoadFrame, 7, 1, 0, MemKind.F64),
+			frameField(RaiserOpcode.LoadAt, 8, 5, 8, MemKind.F64),
+			frameField(RaiserOpcode.LoadAt, 9, 5, 4, MemKind.U8),
+			raiserABC(RaiserOpcode.Halt, 8, 0, 0),
+		], [raiserInt(-5), raiserFloat(2.5), raiserBool(true)],
+		[word, word, word, float, bool, word, word, float, float, bool], inferred);
+		assert vm.error == "", vm.error;
+		assert vm.regs.slots[6] == -5, `${vm.regs.slots[6]}`;
+		assert vm.exitValue.floatVal == 2.5 && vm.regs.slots[9] == 1;
+	}
+}
+
+test "a callee writes through the address of its caller's frame block and the caller reads the write" {
+	const word = RaiserRegClass.Word;
+	const entry = createRaiserFunction("entry", [
+		raiserABC(RaiserOpcode.ZeroN, 0, 2, 0),
+		raiserABC(RaiserOpcode.AddrSlot, 4, 0, 0),
+		raiserABC(RaiserOpcode.Call, 3, 1, 1),
+		frameField(RaiserOpcode.LoadFrame, 2, 1, 0, MemKind.I64),
+		raiserABC(RaiserOpcode.Halt, 2, 0, 0),
+	], [], 0, 0, 5, [word, word, word, word, word]);
+	const callee = createRaiserFunction("setter", [
+		raiserABC(RaiserOpcode.LoadInt, 1, immField(42), 0),
+		frameField(RaiserOpcode.StoreAt, 0, 8, 1, MemKind.I64),
+		raiserABC(RaiserOpcode.Ret, 0, 0, 0),
+	], [], 1, 0, 2, [word, word]);
+	const vm = execModule(createRaiserModule("setsThroughAddress", [entry, callee], 0));
+	assert vm.error == "" && vm.exitValue.intVal == 42, `${vm.error} ${vm.exitValue.intVal}`;
+}
+
+test "AddrCell gives the memory of an object cell, which StoreAt writes where LoadSlot reads the field" {
+	const word = RaiserRegClass.Word;
+	const pt = createClassType("Pt", -1, [], ["x", "y"], [word, word]);
+	const main = mainWithClasses([
+		raiserABC(RaiserOpcode.NewObject, 0, 1, 0),
+		raiserABC(RaiserOpcode.LoadInt, 1, immField(9), 0),
+		raiserABC(RaiserOpcode.AddrCell, 2, 0, 0),
+		frameField(RaiserOpcode.StoreAt, 2, 8, 1, MemKind.I64),
+		slotted(raiserABC(RaiserOpcode.LoadSlot, 3, 0, 1), 1),
+		frameField(RaiserOpcode.LoadAt, 4, 2, 8, MemKind.I64),
+		raiserABC(RaiserOpcode.RcDec, 0, 0, 0),
+		raiserABC(RaiserOpcode.AddI64, 3, 3, 4),
+		raiserABC(RaiserOpcode.Halt, 3, 0, 0),
+	], [RaiserRegClass.Ref, word, word, word, word], [pt], ["x", "y"]);
+	const vm = execModule(createRaiserModule("addrCell", [main], 0));
+	assert vm.error == "" && vm.exitValue.intVal == 18, `${vm.error} ${vm.exitValue.intVal}`;
+	assert vmLiveCount(vm) == 0, `${vmLiveCount(vm)}`;
+}
+
+test "LoadAt and StoreAt outside VM memory stop the VM naming the opcode" {
+	const word = RaiserRegClass.Word;
+	for (const inferred of [false, true]) {
+		const load = execFrameData([
+			raiserABC(RaiserOpcode.LoadInt, 0, immField(4096), 0),
+			frameField(RaiserOpcode.LoadAt, 1, 0, 0, MemKind.I64),
+			raiserABC(RaiserOpcode.Halt, 1, 0, 0),
+		], [], [word, word], inferred);
+		assert load.error.includes("LoadAt") && load.error.includes("outside VM memory"), load.error;
+		const store = execFrameData([
+			raiserABC(RaiserOpcode.LoadInt, 0, immField(4096), 0),
+			frameField(RaiserOpcode.StoreAt, 0, 8, 0, MemKind.I64),
+			raiserABC(RaiserOpcode.Halt, 0, 0, 0),
+		], [], [word], inferred);
+		assert store.error.includes("StoreAt") && store.error.includes("outside VM memory"), store.error;
+	}
+}
+
+test "an address into a cell that was freed stops the VM at the opcode that goes through it" {
+	const word = RaiserRegClass.Word;
+	const pt = createClassType("Pt", -1, [], ["x", "y"], [word, word]);
+	const main = mainWithClasses([
+		raiserABC(RaiserOpcode.NewObject, 0, 1, 0),
+		raiserABC(RaiserOpcode.AddrCell, 1, 0, 0),
+		raiserABC(RaiserOpcode.RcDec, 0, 0, 0),
+		frameField(RaiserOpcode.LoadAt, 2, 1, 0, MemKind.I64),
+		raiserABC(RaiserOpcode.Halt, 2, 0, 0),
+	], [RaiserRegClass.Ref, word, word], [pt], ["x", "y"]);
+	const vm = execModule(createRaiserModule("staleCell", [main], 0));
+	assert vm.error.includes("LoadAt") && vm.error.includes("freed"), vm.error;
+}
+
+test "AddrCell of a handle that is no object cell stops the VM naming the opcode" {
+	const main = mainWithClasses([
+		raiserABC(RaiserOpcode.NewArray, 0, 0, 0),
+		raiserABC(RaiserOpcode.AddrCell, 1, 0, 0),
+		raiserABC(RaiserOpcode.Halt, 1, 0, 0),
+	], [RaiserRegClass.Ref, RaiserRegClass.Word], [], []);
+	const vm = execModule(createRaiserModule("notACell", [main], 0));
+	assert vm.error.includes("AddrCell") && vm.error.includes("no object cell"), vm.error;
 }
