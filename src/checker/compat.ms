@@ -388,27 +388,29 @@ export function builtinMemberType(objType: Type, property: string): Type | null 
 	return null;
 }
 
-function memberTypeOf(source: Type, name: string): Type | null {
-	const shape = unwrapRefBase(source);
-	const builtin = builtinMemberType(shape, name);
-	if (builtin != null) return builtin;
-	if (shape.kind != TypeKind.Struct) return null;
-	for (let i = 0; i < shape.typeNames.length && i < shape.typeChildren.length; i += 1) {
-		if (shape.typeNames[i] == name) return shape.typeChildren[i];
-	}
-	return null;
-}
-
 // A generic is instantiated per type argument, so a constraint only asks that the argument
 // has each member, by name, with a type that fits; no value crosses into a slot of another layout.
+// The body may write a declared member through the constraint's type, so that type must fit back
+// into the member and the member must hold no narrower value; an actor's fields are no members.
 function holdsConstraintMembers(bound: Type, constraint: Type): boolean {
 	const shape = peelToStructOrUnion(constraint);
 	const source = skipModifier(bound);
 	if (shape == null || source == null || shape.kind != TypeKind.Struct || isMaybeType(source)) return false;
 	if (classBodyOf(constraint) != null && missingRoutine(source, constraint) != "") return false;
+	const body = unwrapRefBase(source);
+	if (isActorDecl(body)) return false;
 	for (let i = 0; i < shape.typeNames.length && i < shape.typeChildren.length; i += 1) {
-		const have = memberTypeOf(source, shape.typeNames[i]);
-		if (have == null || !isAssignable(have, shape.typeChildren[i])) return false;
+		const want = shape.typeChildren[i];
+		const builtin = builtinMemberType(body, shape.typeNames[i]);
+		if (builtin != null) {
+			if (!isAssignable(builtin, want)) return false;
+			continue;
+		}
+		const at = body.kind == TypeKind.Struct ? body.typeNames.indexOf(shape.typeNames[i]) : -1;
+		if (at < 0 || at >= body.typeChildren.length) return false;
+		const have = body.typeChildren[at];
+		if (!isAssignable(have, want) || !isAssignable(want, have)) return false;
+		if (heldAt(body, at as int32) != null && heldAt(shape, i as int32) == null) return false;
 	}
 	return true;
 }
