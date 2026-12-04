@@ -83,6 +83,8 @@ the engine alone; OAEP decrypt and ECDH on C also import and destroy a PSA key p
 the clock; the one-round run of the checked bench (rtx, rc 0, every verify and open row present) shows they time the
 success path.
 
+The numbers in the next two paragraphs are those of 2026-11-05; the table of 2026-12-04 below replaces them.
+
 C rows behind node: RSA-2048 (sign and decrypt 18x, verify 6x) and P-256 (sign 13x, verify 17x, ECDH 8x) on mbedTLS
 PSA; sha1 (2.6x), blake2b-512 (2.2x) and sha512 (2.1x) at 1 MB; aes-256-cbc (1.35x); the three 25519 rows (1.2-1.9x).
 
@@ -91,6 +93,60 @@ On 1 MB inputs it runs at a tenth of node (aes-gcm 263 vs 3463 MB/s) or half (sh
 `Buffer` on JS is a plain `Array` and each call copies it into a `Uint8Array` and back (`msAesGcmSeal` and
 `msAesBytes` in `std/crypto/aes/index.jms`). The Sync rows run the portable code and are 4x (ed25519 signSync) to
 160x (sha512) behind node; argon2id takes 118 ms per hash against 1.7 ms on C.
+
+### rtx, 2026-12-04, C and JS against node, after the `.ms` ports
+
+Re-measured because `docs/STD-CRYPTO.md` §2 moved RSA, P-256/384, SHA, AES and Poly1305 onto `.ms` code after the table above. Commit `35cf1e5d785`, tree `902c25a92166869e26d533d80b2263f33e249a1e`, rtx (Ryzen 9 9950X, 32 threads), node v24.1.0. The candidate and the js build were made by the host's `msc` (`binary 8189bc23b4`, 2026-12-04T15:42:43+07:00; `~/.metascript/BUILD` reads `web 177f04c27 2026-10-20`), not by a build of the tree. Arms `candidate js node` only: `src/bench/crypto/arms` was overwritten in the remote copy (`noble`, `js-node` and `js-port` were not run). `--cores 2`, `--host rtx`, no `--quiet` window.
+
+```
+~/metascript/.gate-host/run-remote.sh --cores 2 --host rtx --job "<job>" -- sh -c 'echo "candidate js node" > src/bench/crypto/arms; \
+  uptime; MSBENCH_COMMIT=35cf1e5d785 src/bench/run.sh crypto 3; uptime'
+```
+
+Two runs of `crypto 3`. Run B is the table: load 16.35 before, 13.09 after (32 threads). Run A ran on a loaded host (load 54.24 before, 29.15 after) and is not averaged in; its ratios are the last two columns. A ratio is time over node's time (us/op rows) or node's rate over the row's rate (MB/s rows), so above 1 is behind node. The js columns are WebCrypto on the async rows, and `std/crypto/pure` on the Sync rows (`digestSync`, `blake2bSync`, `hmacSync`, `randomBytesSync`, `signSync`, `sealSync`) and the `stream` row.
+
+| row | unit | candidate | js | node | C/node | js/node | C/node, run A | js/node, run A |
+|---|---|---|---|---|---|---|---|---|
+| sha256 digest 32 B | us/op | 0.056 | 0.435 | 0.694 | 0.08 | 0.63 | 0.07 | 0.71 |
+| sha256 digest 1 KB | MB/s | 2263 | 295.4 | 942.9 | 0.42 | 3.19 | 0.30 | 4.18 |
+| sha256 digest 64 KB | MB/s | 2587 | 385.9 | 2501 | 0.97 | 6.48 | 1.03 | 16.53 |
+| sha256 digest 1 MB | MB/s | 2580 | 391.3 | 2508 | 0.97 | 6.41 | 1.33 | 10.74 |
+| sha512 digest 64 B | us/op | 0.237 | 1.368 | 1.526 | 0.16 | 0.90 | 0.27 | 1.96 |
+| sha512 digest 1 MB | MB/s | 931.1 | 168.3 | 1103 | 1.18 | 6.55 | 1.40 | 10.86 |
+| sha256 digest 1 MB async | MB/s | 2558 | 1717 | 2498 | 0.98 | 1.45 | 1.01 | 2.38 |
+| sha1 digest 1 MB | MB/s | 1095 | 457.2 | 2648 | 2.42 | 5.79 | 2.59 | 13.98 |
+| md5 digest 1 MB | MB/s | 946.1 | 567.1 | 1069 | 1.13 | 1.89 | 1.28 | 2.94 |
+| blake2b-512 digest 1 MB | MB/s | 869.6 | 117.9 | 1782 | 2.05 | 15.11 | 1.38 | 15.94 |
+| hmac-sha256 32 B | us/op | 0.183 | 1.831 | 1.236 | 0.15 | 1.48 | 0.10 | 1.63 |
+| pbkdf2-sha256 100k | us/op | 7576 | 1.204e+04 | 1.217e+04 | 0.62 | 0.99 | 0.42 | 1.01 |
+| hkdf-sha256 32 B | us/op | 0.627 | 17.53 | 5.824 | 0.11 | 3.01 | 0.10 | 3.25 |
+| randomBytes 32 B | us/op | 0.205 | 1.29 | 1.142 | 0.18 | 1.13 | 0.14 | 1.28 |
+| argon2id t3 m4M p1 | us/op | 3312 | 3.154e+04 | - | - | - | - | - |
+| ed25519 sign 64 B | us/op | 14.63 | 25.03 | 17.61 | 0.83 | 1.42 | 0.63 | 1.40 |
+| ed25519 signSync 64 B | us/op | 14.74 | 268 | 23.43 | 0.63 | 11.44 | 0.69 | 12.82 |
+| ed25519 verify 64 B | us/op | 37.83 | 66.42 | 75.77 | 0.50 | 0.88 | 0.64 | 1.46 |
+| x25519 shared | us/op | 30.46 | 40.01 | 29.72 | 1.03 | 1.35 | 1.42 | 1.55 |
+| aes-256-gcm seal 1 MB | MB/s | 6274 | 95.37 | 1607 | 0.26 | 16.85 | 0.31 | 22.03 |
+| aes-256-gcm open 1 MB | MB/s | 6613 | 91.45 | 2542 | 0.38 | 27.80 | 0.53 | 30.23 |
+| aes-256-gcm sealSync 1 MB | MB/s | 6280 | 16.21 | 2213 | 0.35 | 136.48 | 0.53 | 168.68 |
+| aes-256-cbc encrypt 1 MB | MB/s | 1436 | 93.85 | 1172 | 0.82 | 12.49 | 0.73 | 14.50 |
+| chacha20-poly1305 seal 1 MB | MB/s | 3392 | 260.3 | 2286 | 0.67 | 8.78 | 0.73 | 12.08 |
+| chacha20-poly1305 open 1 MB | MB/s | 3402 | 198 | 2736 | 0.80 | 13.82 | 0.63 | 10.27 |
+| rsa-2048 sign pkcs1 64 B | us/op | 2462 | 220.1 | 190.2 | 12.94 | 1.16 | 19.58 | 1.67 |
+| rsa-2048 verify pkcs1 64 B | us/op | 20.22 | 40.09 | 18.97 | 1.07 | 2.11 | 1.52 | 1.94 |
+| rsa-2048 oaep decrypt 32 B | us/op | 2453 | 274.1 | 177.7 | 13.81 | 1.54 | 16.65 | 1.52 |
+| ecdsa-p256 sign 64 B | us/op | 77.05 | 36 | 13.85 | 5.56 | 2.60 | 6.36 | 2.67 |
+| ecdsa-p256 verify 64 B | us/op | 310.8 | 64.55 | 35.63 | 8.72 | 1.81 | 9.79 | 1.51 |
+| ecdh-p256 shared | us/op | 272.1 | 97.11 | 53.02 | 5.13 | 1.83 | 4.80 | 1.84 |
+| sha256 stream 16x64 KB | MB/s | 2585 | 378.7 | 2531 | 0.98 | 6.68 | 1.12 | 9.53 |
+
+Raw logs stay on the measuring machine, not in the repo.
+
+Not measured: m1m (its load average was 410 when the job was cancelled after 35 minutes in the queue, so a run there would time the other jobs), Windows, aarch64 Linux, the `noble` arm, and the Sync rows on any host but rtx. One host and two runs; node's own rate moved by up to 2x between the runs (aes-256-gcm seal 1351 and 1607 MB/s against 3463 on 2026-11-05), so a ratio under 1.5 on one run is not a difference.
+
+Rows behind node on C in both runs, cause not traced: RSA-2048 sign (12.9x, 19.6x) and OAEP decrypt (13.8x, 16.7x), ECDSA P-256 verify (8.7x, 9.8x) and sign (5.6x, 6.4x), ECDH P-256 (5.1x, 4.8x), sha1 at 1 MB (2.4x, 2.6x), blake2b-512 at 1 MB (2.05x in run B, 1.4x in run A). RSA-2048 verify (1.07x, 1.5x), sha512 at 1 MB (1.18x, 1.4x), md5 and x25519 are within the spread of the runs. AES-256-CBC, AES-GCM, ChaCha20-Poly1305, Ed25519, PBKDF2, HKDF and HMAC are at or ahead of node. On the RSA and P-256 rows the js column (WebCrypto, async) is 1.2x to 2.6x behind node in run B.
+
+JS Sync rows against node, run B (run A): sha256 1 MB 6.4x (10.7x), sha512 1 MB 6.6x (10.9x), sha1 1 MB 5.8x (14.0x), md5 1.9x (2.9x), blake2b-512 15.1x (15.9x), ed25519 signSync 11.4x (12.8x), aes-256-gcm sealSync 136x (169x), hmac-sha256 32 B 1.5x (1.6x), randomBytes 32 B 1.1x (1.3x); sha256 32 B and sha512 64 B are ahead of node in run B (0.63x and 0.90x). The 2026-11-05 range of 4x to 160x is now 1.1x to 136x; the causes of the large ones are not traced.
 
 ### rtx, 2026-11-04, the C-only table
 
