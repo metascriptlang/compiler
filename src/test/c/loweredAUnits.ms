@@ -299,7 +299,7 @@ test "no symbol that has an identity of its own is held in full by two units" {
 		for (const line of u.probe.body.split("\n")) {
 			if (!line.startsWith("S\t")) continue;
 			const c = line.split("\t");
-			assert c.length == 44, `${u.path}: a symbol row of ${c.length} columns`;
+			assert c.length == 45, `${u.path}: a symbol row of ${c.length} columns`;
 			if (c[39] == "0") continue;
 			rows += 1;
 			const id = `${c[38]}:${c[39]}`;
