@@ -2496,6 +2496,12 @@ test "a debug object key names the compile directory unless a prefix map or a fi
 	assert compileDirKey(["-O0", "-g", "-fdebug-compilation-dir=."], []) == "";
 }
 
+test "a flag that only shapes debug info does not key an object by its compile directory" {
+	assert compileDirKey(["-O2", "-gno-codeview-command-line"], []) == "";
+	assert compileDirKey(["-O2", "-g0"], []) == "";
+	assert compileDirKey(["-O0", "-gcodeview", "-gno-codeview-command-line"], ["-g"]) == ` | compile-dir ${cwd()}`;
+}
+
 test "an object key names a trimmed root by its token, so two checkouts of one tree share it" {
 	const a = keyedArgs(["-O2", "-I/work/a/runtime", "-ffile-prefix-map=/work/a=.", "-ffile-prefix-map=/opt/msc-1=msc"]);
 	const b = keyedArgs(["-O2", "-I/work/b/runtime", "-ffile-prefix-map=/work/b=.", "-ffile-prefix-map=/opt/msc-2=msc"]);
