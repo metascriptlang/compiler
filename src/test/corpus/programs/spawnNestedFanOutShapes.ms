@@ -1,6 +1,5 @@
 // @stdout: all=1296 arr=1296 lit=2187 slot=4096 async=1024
 // @serial
-// @skip-raiser: the Raiser runs spawn inline
 // @skip-js: JS runs every task on the one thread, so no wait nests
 // note: nested spawn trees whose waits outnumber the workers, one per await shape: Promise.all over an array, awaits over an array of handles, Promise.all over a literal, two handles awaited in turn, and an async function between levels. A waiter runs only the queued tasks its await depends on (the handle, the combinator's inputs, the future the async function is suspended on, and the tasks they join), so every tree completes without a waiter running unrelated work.
 function viaAll(depth: int32): int32 {

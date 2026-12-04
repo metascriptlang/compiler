@@ -1,7 +1,6 @@
 // @stdout: depth=64 all=1 async=1 handle=1
 // @stdout: depth=256 all=1 async=1 handle=1
 // @serial
-// @skip-raiser: the Raiser runs spawn inline
 // @skip-js: JS runs every task on the one thread, so no wait nests
 // note: chains of nested waits far deeper than the worker count, one per edge form: Promise.all inputs, an async function suspended on a spawn, and a handle. Each waiter runs the queued task its await depends on, so the chain needs no thread beyond the pool; starting a thread per blocked waiter instead ran past the thread limit and aborted.
 function viaAll(d: int32): int32 {
