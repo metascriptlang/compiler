@@ -377,8 +377,16 @@ three handle checks and drop the site.
   extern under `when (js)` that no wasm-placed code calls, which gets no glue import) stopped the
   build of a module holding `@wasm` functions: `error: the wasm half failed to build (exit 1, signal
   0):` `error: Undefined variable 'jsTick'`. The child now drops each user module's top-level code
-  before its check (`compile.ms` `dropJsSideCode`, beside the drop of untested `test` blocks), so
-  those statements are checked once, by the JS build that runs them. Pins
+  where the checker keeps a module's statements, after it has expanded the module's statement
+  macros and before it checks them (`checkPass.ms` `keepModuleStmt`, `sendable.ms`
+  `dropsJsSideCode`), so those statements are checked once, by the JS build that runs them, and a
+  declaration a macro call writes stays. The first form of this fix dropped them on the parsed
+  program, where a call of a declaration macro (`styleInterfaceBody(0);` in Neon, which writes
+  `Style`) is still an ordinary call, so it dropped the declaration too: pin
+  `wasmmix/programs/declMacroPlaced` (a placed module and a helper it imports each declare a
+  constant through such a call) failed mixed on a candidate of main `d3a1809cb1a` (`Undefined
+  variable 'suffix'`) and passes with the move (rtx, 2026-12-05, `wasmmix: 7/7 pass` with the
+  top-level and initializer pins). Pins
   `wasmmix/programs/topLevelJsOnly` (the entry and a helper module; a call, a block, a loop, a `try`
   and an `if` naming JS-only externs) and `topLevelJsOnlyKept` (the LANG.md kept function example
   with its driver in the same file): on a candidate of main `c7e6d1edc26` both fail in the mixed and
