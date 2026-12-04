@@ -2,12 +2,12 @@
 // Run from the repository root: msc run tools/crypto/genPcurveTables.ms
 
 import { CurveMath, Point, p256Math, p384Math, basePoint, dbl, precompute } from "std/crypto/pure/pcurve";
-import { mul, invert, Limbs } from "std/crypto/pure/montgomery";
+import { mul, invert, words64, Limbs } from "std/crypto/pure/montgomery";
 import { exists, writeFile } from "std/fs";
 
 export const pcurveBaseTablePath = "std/crypto/pure/pcurveBaseTable.ms";
 
-function affineWords(cm: Readonly<CurveMath>, points: Readonly<Point[]>, stride: int32): uint32[] {
+function affineWords(cm: Readonly<CurveMath>, points: Readonly<Point[]>, stride: int32): uint64[] {
 	const f = cm.field;
 	const prefix: Limbs[] = [];
 	let acc = f.one;
@@ -16,21 +16,23 @@ function affineWords(cm: Readonly<CurveMath>, points: Readonly<Point[]>, stride:
 		acc = mul(f, acc, p.z);
 	}
 	let inv = invert(f, acc);
-	const out = new Array<uint32>(2 * stride * points.length);
+	const out = new Array<uint64>(2 * stride * points.length);
 	for (let i = points.length - 1; i >= 0; i--) {
 		const zinv = mul(f, inv, prefix[i]);
 		inv = mul(f, inv, points[i].z);
 		const x = mul(f, points[i].x, zinv);
 		const y = mul(f, points[i].y, zinv);
-		for (let w = 0; w < f.words; w++) {
-			out[2 * stride * i + w] = x[w];
-			out[2 * stride * i + stride + w] = y[w];
+		const xw = words64(x);
+		const yw = words64(y);
+		for (let w = 0; w < stride; w++) {
+			out[2 * stride * i + w] = xw[w];
+			out[2 * stride * i + stride + w] = yw[w];
 		}
 	}
 	return out;
 }
 
-function baseWindowWords(cm: Readonly<CurveMath>): uint32[] {
+function baseWindowWords(cm: Readonly<CurveMath>): uint64[] {
 	const points: Point[] = [];
 	let base = basePoint(cm);
 	for (let i = 0; i <= 8 * cm.field.words; i++) {
@@ -38,24 +40,24 @@ function baseWindowWords(cm: Readonly<CurveMath>): uint32[] {
 		for (let j = 1; j <= 8; j++) points.push(pc[j]);
 		base = dbl(cm, pc[8]);
 	}
-	return affineWords(cm, points, cm.field.words);
+	return affineWords(cm, points, cm.field.words >> 1);
 }
 
-function baseMultipleWords(cm: Readonly<CurveMath>): uint32[] {
+function baseMultipleWords(cm: Readonly<CurveMath>): uint64[] {
 	const pc = precompute(cm, basePoint(cm), 15);
 	const points: Point[] = [];
 	for (let j = 1; j < 16; j++) points.push(pc[j]);
-	return affineWords(cm, points, 12);
+	return affineWords(cm, points, 6);
 }
 
-function tableText(name: string, words: Readonly<uint32[]>): string {
+function tableText(name: string, words: Readonly<uint64[]>): string {
 	const lines: string[] = [];
-	for (let i = 0; i < words.length; i += 8) {
+	for (let i = 0; i < words.length; i += 4) {
 		const row: string[] = [];
-		for (let j = i; j < i + 8 && j < words.length; j++) row.push(`0x${words[j].toString(16).padStart(8, "0")}`);
+		for (let j = i; j < i + 4 && j < words.length; j++) row.push(`0x${words[j].toString(16).padStart(16, "0")}`);
 		lines.push(`\t${row.join(", ")},`);
 	}
-	return `export const ${name}: Readonly<uint32[]> = [\n${lines.join("\n")}\n];\n`;
+	return `export const ${name}: Readonly<uint64[]> = [\n${lines.join("\n")}\n];\n`;
 }
 
 export function pcurveBaseTableText(): string {
@@ -64,8 +66,8 @@ export function pcurveBaseTableText(): string {
 		"// Regenerate from the repository root: msc run tools/crypto/genPcurveTables.ms\n",
 		"/**\n",
 		" * Window i of a curve holds j·16^i·G for j = 1 to 8 as affine x then y, Montgomery form, little-endian\n",
-		" * 32-bit words, 2·size + 1 windows: entry j of window i starts at `(16 * i + 2 * (j - 1)) * words`.\n",
-		" * The multiples hold 1·G to 15·G, 12 words per coordinate: entry j starts at `(j - 1) * 24`.\n",
+		" * 64-bit limbs, 2·size + 1 windows: entry j of window i starts at `(16 * i + 2 * (j - 1)) * limbs`, with 4 limbs\n",
+		" * per coordinate for P-256 and 6 for P-384. The multiples hold 1·G to 15·G, 6 limbs per coordinate: entry j starts at `(j - 1) * 12`.\n",
 		" */\n",
 		tableText("p256Windows", baseWindowWords(p256Math)),
 		"\n",

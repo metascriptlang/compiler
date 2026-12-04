@@ -8,12 +8,13 @@
  */
 
 import {
-	Limbs, Modulus, zeroLimbs, select, nonzero, mul, square, add, sub, opp, equal,
+	Limbs, Modulus, modulus, limbs, zeroLimbs, select, nonzero, mul, square, add, sub, opp, equal,
 	invert, pow, fromBytes, toBytes, toMontgomery, fromMontgomery,
 } from "./montgomery";
-import { declassify, valueBarrier, wipeBytes } from "./secret";
+import { declassify, wipeBytes } from "./secret";
 
 when (c) {
+	import { valueBarrier64 } from "./secret";
 	import { p256Windows, p384Windows, p256Multiples, p384Multiples } from "./pcurveBaseTable";
 }
 
@@ -38,129 +39,125 @@ export struct Point {
 }
 
 export const p256Math: Readonly<CurveMath> = {
-	field: {
-		words: 8,
-		m: [
+	field: modulus(
+		8,
+		[
 			0xffffffff, 0xffffffff, 0xffffffff, 0x00000000, 0x00000000, 0x00000000,
 			0x00000001, 0xffffffff, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
 		],
-		mPrime: 0x00000001,
-		r2: [
+		[
 			0x00000003, 0x00000000, 0xffffffff, 0xfffffffb, 0xfffffffe, 0xffffffff,
 			0xfffffffd, 0x00000004, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
 		],
-		one: [
+		[
 			0x00000001, 0x00000000, 0x00000000, 0xffffffff, 0xffffffff, 0xffffffff,
 			0xfffffffe, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
 		],
-		invExp: [
+		[
 			0xfffffffd, 0xffffffff, 0xffffffff, 0x00000000, 0x00000000, 0x00000000,
 			0x00000001, 0xffffffff, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
 		],
-	},
-	order: {
-		words: 8,
-		m: [
+	),
+	order: modulus(
+		8,
+		[
 			0xfc632551, 0xf3b9cac2, 0xa7179e84, 0xbce6faad, 0xffffffff, 0xffffffff,
 			0x00000000, 0xffffffff, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
 		],
-		mPrime: 0xee00bc4f,
-		r2: [
+		[
 			0xbe79eea2, 0x83244c95, 0x49bd6fa6, 0x4699799c, 0x2b6bec59, 0x2845b239,
 			0xf3d95620, 0x66e12d94, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
 		],
-		one: [
+		[
 			0x039cdaaf, 0x0c46353d, 0x58e8617b, 0x43190552, 0x00000000, 0x00000000,
 			0xffffffff, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
 		],
-		invExp: [
+		[
 			0xfc63254f, 0xf3b9cac2, 0xa7179e84, 0xbce6faad, 0xffffffff, 0xffffffff,
 			0x00000000, 0xffffffff, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
 		],
-	},
-	b: [
+	),
+	b: limbs([
 		0x29c4bddf, 0xd89cdf62, 0x78843090, 0xacf005cd, 0xf7212ed6, 0xe5a220ab,
 		0x04874834, 0xdc30061d, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
-	],
-	gx: [
+	]),
+	gx: limbs([
 		0x18a9143c, 0x79e730d4, 0x5fedb601, 0x75ba95fc, 0x77622510, 0x79fb732b,
 		0xa53755c6, 0x18905f76, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
-	],
-	gy: [
+	]),
+	gy: limbs([
 		0xce95560a, 0xddf25357, 0xba19e45c, 0x8b4ab8e4, 0xdd21f325, 0xd2e88688,
 		0x25885d85, 0x8571ff18, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
-	],
-	sqrtExp: [
+	]),
+	sqrtExp: limbs([
 		0x00000000, 0x00000000, 0x40000000, 0x00000000, 0x00000000, 0x40000000,
 		0xc0000000, 0x3fffffff, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
-	],
-	squareExp: [
+	]),
+	squareExp: limbs([
 		0xffffffff, 0xffffffff, 0x7fffffff, 0x00000000, 0x00000000, 0x80000000,
 		0x80000000, 0x7fffffff, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
-	],
+	]),
 };
 
 export const p384Math: Readonly<CurveMath> = {
-	field: {
-		words: 12,
-		m: [
+	field: modulus(
+		12,
+		[
 			0xffffffff, 0x00000000, 0x00000000, 0xffffffff, 0xfffffffe, 0xffffffff,
 			0xffffffff, 0xffffffff, 0xffffffff, 0xffffffff, 0xffffffff, 0xffffffff,
 		],
-		mPrime: 0x00000001,
-		r2: [
+		[
 			0x00000001, 0xfffffffe, 0x00000000, 0x00000002, 0x00000000, 0xfffffffe,
 			0x00000000, 0x00000002, 0x00000001, 0x00000000, 0x00000000, 0x00000000,
 		],
-		one: [
+		[
 			0x00000001, 0xffffffff, 0xffffffff, 0x00000000, 0x00000001, 0x00000000,
 			0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
 		],
-		invExp: [
+		[
 			0xfffffffd, 0x00000000, 0x00000000, 0xffffffff, 0xfffffffe, 0xffffffff,
 			0xffffffff, 0xffffffff, 0xffffffff, 0xffffffff, 0xffffffff, 0xffffffff,
 		],
-	},
-	order: {
-		words: 12,
-		m: [
+	),
+	order: modulus(
+		12,
+		[
 			0xccc52973, 0xecec196a, 0x48b0a77a, 0x581a0db2, 0xf4372ddf, 0xc7634d81,
 			0xffffffff, 0xffffffff, 0xffffffff, 0xffffffff, 0xffffffff, 0xffffffff,
 		],
-		mPrime: 0xe88fdc45,
-		r2: [
+		[
 			0x19b409a9, 0x2d319b24, 0xdf1aa419, 0xff3d81e5, 0xfcb82947, 0xbc3e483a,
 			0x4aab1cc5, 0xd40d4917, 0x28266895, 0x3fb05b7a, 0x2b39bf21, 0x0c84ee01,
 		],
-		one: [
+		[
 			0x333ad68d, 0x1313e695, 0xb74f5885, 0xa7e5f24d, 0x0bc8d220, 0x389cb27e,
 			0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
 		],
-		invExp: [
+		[
 			0xccc52971, 0xecec196a, 0x48b0a77a, 0x581a0db2, 0xf4372ddf, 0xc7634d81,
 			0xffffffff, 0xffffffff, 0xffffffff, 0xffffffff, 0xffffffff, 0xffffffff,
 		],
-	},
-	b: [
+	),
+	b: limbs([
 		0x9d412dcc, 0x08118871, 0x7a4c32ec, 0xf729add8, 0x1920022e, 0x77f2209b,
 		0x94938ae2, 0xe3374bee, 0x1f022094, 0xb62b21f4, 0x604fbff9, 0xcd08114b,
-	],
-	gx: [
+	]),
+	gx: limbs([
 		0x49c0b528, 0x3dd07566, 0xa0d6ce38, 0x20e378e2, 0x541b4d6e, 0x879c3afc,
 		0x59a30eff, 0x64548684, 0x614ede2b, 0x812ff723, 0x299e1513, 0x4d3aadc2,
-	],
-	gy: [
+	]),
+	gy: limbs([
 		0x4b03a4fe, 0x23043dad, 0x7bb4a9ac, 0xa1bfa8bf, 0x2e83b050, 0x8bade756,
 		0x68f4ffd9, 0xc6c35219, 0x3969a840, 0xdd800226, 0x5a15c5e9, 0x2b78abc2,
-	],
-	sqrtExp: [
+	]),
+	sqrtExp: limbs([
 		0x40000000, 0x00000000, 0xc0000000, 0xbfffffff, 0xffffffff, 0xffffffff,
 		0xffffffff, 0xffffffff, 0xffffffff, 0xffffffff, 0xffffffff, 0x3fffffff,
-	],
-	squareExp: [
+	]),
+	squareExp: limbs([
 		0x7fffffff, 0x00000000, 0x80000000, 0x7fffffff, 0xffffffff, 0xffffffff,
 		0xffffffff, 0xffffffff, 0xffffffff, 0xffffffff, 0xffffffff, 0x7fffffff,
-	],
+	]),
 };
 
 export function identity(cm: Readonly<CurveMath>): Point {
@@ -376,10 +373,10 @@ function baseMultiples(cm: Readonly<CurveMath>): Point[16] {
 		for (let j = 1; j < 16; j++) {
 			let x = zeroLimbs();
 			let y = zeroLimbs();
-			const at = (j - 1) * 24;
-			for (let w = 0; w < 12; w++) {
+			const at = (j - 1) * 12;
+			for (let w = 0; w < 6; w++) {
 				x[w] = table[at + w];
-				y[w] = table[at + 12 + w];
+				y[w] = table[at + 6 + w];
 			}
 			pc[j] = { x, y, z: cm.field.one };
 		}
@@ -387,44 +384,46 @@ function baseMultiples(cm: Readonly<CurveMath>): Point[16] {
 	}
 }
 
-/** Entry `slot` (0 to 8) of window `window`, read by touching all eight entries; slot 0 reads as x = 0, the identity. */
-@inline
-function windowSelect(table: Readonly<uint32[]>, window: int32, slot: uint32, n: int32): Affine {
-	let x = zeroLimbs();
-	let y = zeroLimbs();
-	for (let j = 0; j < 8; j++) {
-		const hit = (((slot ^ ((j + 1) as uint32)) - 1) >> 31) as uint32;
-		const mask = (0 as uint32) - valueBarrier(hit);
-		const at = (16 * window + 2 * j) * n;
-		for (let w = 0; w < n; w++) {
-			x[w] |= table[at + w] & mask;
-			y[w] |= table[at + n + w] & mask;
+when (c) {
+	/** Entry `slot` (0 to 8) of window `window`, read by touching all eight entries; slot 0 reads as x = 0, the identity. */
+	@inline
+	function windowSelect(table: Readonly<uint64[]>, window: int32, slot: uint32, n: int32): Affine {
+		let x = zeroLimbs();
+		let y = zeroLimbs();
+		for (let j = 0; j < 8; j++) {
+			const hit = (((slot ^ ((j + 1) as uint32)) - 1) >> 31) as uint32;
+			const mask = (0 as uint64) - valueBarrier64(hit as uint64);
+			const at = (16 * window + 2 * j) * n;
+			for (let w = 0; w < n; w++) {
+				x[w] |= table[at + w] & mask;
+				y[w] |= table[at + n + w] & mask;
+			}
 		}
+		return { x, y };
 	}
-	return { x, y };
-}
 
-/**
- * k·G as the sum over windows of d_i·16^i·G, with the signed digits d_i in [-8, 8) recoded on the way
- * up: one constant-time table read, one conditional negation and one mixed addition per window.
- */
-function mulWindows(cm: Readonly<CurveMath>, table: Readonly<uint32[]>, k: Readonly<uint8[]>): Point | null {
-	const f = cm.field;
-	if (table.length != 16 * (2 * k.length + 1) * f.words) throw new Error("mulWindows: the scalar does not match the table");
-	let q = identity(cm);
-	let carry: int32 = 0;
-	for (let i = 0; i <= 2 * k.length; i++) {
-		const byte = i < 2 * k.length ? k[k.length - 1 - (i >> 1)] as int32 : 0;
-		let digit = ((byte >> (4 * (i & 1))) & 15) + carry;
-		carry = (digit + 8) >> 4;
-		digit -= carry * 16;
-		const negative = ((digit >> 31) & 1) as uint32;
-		const magnitude = ((digit ^ -(negative as int32)) + (negative as int32)) as uint32;
-		const entry = f.words == 8 ? windowSelect(table, i, magnitude, 8) : windowSelect(table, i, magnitude, 12);
-		const y = select(f, negative, entry.y, opp(f, entry.y));
-		q = addMixed(cm, q, { x: entry.x, y });
+	/**
+	 * k·G as the sum over windows of d_i·16^i·G, with the signed digits d_i in [-8, 8) recoded on the way
+	 * up: one constant-time table read, one conditional negation and one mixed addition per window.
+	 */
+	function mulWindows(cm: Readonly<CurveMath>, table: Readonly<uint64[]>, k: Readonly<uint8[]>): Point | null {
+		const f = cm.field;
+		if (table.length != 16 * (2 * k.length + 1) * (f.words >> 1)) throw new Error("mulWindows: the scalar does not match the table");
+		let q = identity(cm);
+		let carry: int32 = 0;
+		for (let i = 0; i <= 2 * k.length; i++) {
+			const byte = i < 2 * k.length ? k[k.length - 1 - (i >> 1)] as int32 : 0;
+			let digit = ((byte >> (4 * (i & 1))) & 15) + carry;
+			carry = (digit + 8) >> 4;
+			digit -= carry * 16;
+			const negative = ((digit >> 31) & 1) as uint32;
+			const magnitude = ((digit ^ -(negative as int32)) + (negative as int32)) as uint32;
+			const entry = f.words == 8 ? windowSelect(table, i, magnitude, 4) : windowSelect(table, i, magnitude, 6);
+			const y = select(f, negative, entry.y, opp(f, entry.y));
+			q = addMixed(cm, q, { x: entry.x, y });
+		}
+		return isIdentity(cm, q) ? null : q;
 	}
-	return isIdentity(cm, q) ? null : q;
 }
 
 /** k·G for a secret scalar `k`, in constant time. */
@@ -508,7 +507,7 @@ export function decodePoint(cm: Readonly<CurveMath>, s: Readonly<uint8[]>): Poin
 		const x = toMontgomery(f, xs);
 		const root = sqrt(cm, curveRight(cm, x));
 		if (root == null) return null;
-		const flip = (fromMontgomery(f, root)[0] & 1) ^ ((s[0] & 1) as uint32);
+		const flip = ((fromMontgomery(f, root)[0] & 1) as uint32) ^ ((s[0] & 1) as uint32);
 		const y = select(f, flip, root, opp(f, root));
 		return { x, y, z: f.one };
 	}
