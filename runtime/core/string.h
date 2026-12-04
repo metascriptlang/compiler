@@ -35,14 +35,6 @@ static inline int32_t msStringHash(msString s) {
    it: the allocation sites refuse a larger count instead of wrapping the length. */
 #define MS_LEN_MAX INT32_MAX
 
-/* Capacity growth — Standard reference resize pattern */
-static inline int64_t msStringResizeCap(int64_t old) {
-	if (old <= 0) return 4;
-	if (old <= 32767) return old * 2;
-	int64_t grown = old + old / 2;  /* x3/2 for large strings */
-	return grown < MS_LEN_MAX ? grown : MS_LEN_MAX;
-}
-
 /* ===== Lifecycle Functions ===== */
 
 _Static_assert(offsetof(msStrPayload, data) == sizeof(int64_t), "msStringAdoptMalloced: payload header is the int64 cap");
