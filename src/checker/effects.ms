@@ -1859,7 +1859,9 @@ function unfollowed(): BorrowSource | null {
 function binaryBorrow(dispatchRegistry: DispatchRegistry, n: Node): BorrowSource | null {
 	const d = n.data as BinaryExprData;
 	if (d.operator == "??" || d.operator == "||" || d.operator == "&&") return borrowedOf(dispatchRegistry, d.left) ?? borrowedOf(dispatchRegistry, d.right);
-	return d.operator == "=" ? borrowedOf(dispatchRegistry, d.right) : unfollowed();
+	if (d.operator == "=") return borrowedOf(dispatchRegistry, d.right);
+	if (n.nodeType != null && n.nodeType.kind == TypeKind.Ptr) return borrowedOf(dispatchRegistry, d.left) ?? borrowedOf(dispatchRegistry, d.right);
+	return unfollowed();
 }
 
 function matchBorrow(dispatchRegistry: DispatchRegistry, n: Node): BorrowSource | null {
