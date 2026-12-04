@@ -32,7 +32,7 @@ import {
 	VariableDeclData, ArrowFunctionData, FunctionExprData, OutExprData,
 } from "../../ast/node";
 import { TransformContext, freshTempSym, freshOwnedSym } from "../context";
-import { peelToStruct, isViewType } from "../../checker/types";
+import { peelToStruct, mayHoldAddress } from "../../checker/types";
 import { isScalarPrimitive } from "../../checker/fit";
 import { walkNode, mapChildren, isFuncBoundary } from "../walker";
 import { forEachChild, anyChild } from "../../ast/visitor";
@@ -245,7 +245,7 @@ function viewsDestroyedOwner(body: Node, fnName: string, fnSym: Symbol | null, p
 		for (let i = 0; i < args.length && i < params.length; i += 1) {
 			if (forwarded[i]) continue;
 			const pt = paramSyms != null ? paramSyms[i].symbolType : args[i].nodeType;
-			if (!isViewType(pt)) continue;
+			if (!mayHoldAddress(pt)) continue;
 			if (borrowsDestroyedOwner(args[i], body, decls, [], paramSyms, forwarded)) return true;
 		}
 	}
@@ -265,10 +265,12 @@ function borrowsDestroyedOwner(e: Node, body: Node, decls: HashMap<Symbol, Node>
 		if (s == null) throw new Error("internal: tail-call argument identifier has no symbol");
 		if (s.symbolKind == SymbolKind.Parameter) {
 			const slot = paramSyms != null ? paramSyms.indexOf(s) : -1;
-			return slot >= 0 && !isViewType(s.symbolType) && !forwarded[slot];
+			if (slot < 0) return false;
+			if (mayHoldAddress(s.symbolType)) return assignsSym(body, s);
+			return !forwarded[slot];
 		}
 		if (s.symbolKind != SymbolKind.Variable || hasFlag(s, SymbolFlag.Global)) return false;
-		if (!isViewType(s.symbolType)) return true;
+		if (!mayHoldAddress(s.symbolType)) return true;
 		if (visiting.includes(s)) return false;
 		const decl = decls.get(s);
 		if (decl == null || assignsSym(body, s)) return true;
@@ -279,7 +281,7 @@ function borrowsDestroyedOwner(e: Node, body: Node, decls: HashMap<Symbol, Node>
 		visiting.pop();
 		return hit;
 	}
-	if (!isViewType(t) && (e.kind == NodeKind.CallExpr || e.kind == NodeKind.NewExpr || e.kind == NodeKind.ArrayLiteral || e.kind == NodeKind.ObjectLiteral)) return true;
+	if (!mayHoldAddress(t) && (e.kind == NodeKind.CallExpr || e.kind == NodeKind.NewExpr || e.kind == NodeKind.ArrayLiteral || e.kind == NodeKind.ObjectLiteral)) return true;
 	return anyChild(e, (c: Node): boolean => borrowsDestroyedOwner(c, body, decls, visiting, paramSyms, forwarded));
 }
 
