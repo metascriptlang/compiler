@@ -110,6 +110,7 @@ function msgCompleteName(mk: string): string {
 		"int64"  => "msMsgCompleteInt64",
 		"bool"   => "msMsgCompleteBool",
 		"string" => "msMsgCompleteString",
+		"bigint" => "msMsgCompleteBigInt",
 		"array" | "struct" => "msMsgCompletePtr",
 		_ => "msMsgCompletePtr",
 	};

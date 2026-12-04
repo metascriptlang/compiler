@@ -19,7 +19,7 @@ test "the C prelude declares every runtime routine the lowerings synthesize" {
 	"__FILE__", "msActorCreatePid", "msActorFromPid", "msActorPollAll", "msActorRegister",
 	"msActorSendOrDrop", "msActorSuspendReplyBool", "msActorSuspendReplyDouble",
 	"msActorSuspendReplyInt32", "msActorSuspendReplyInt64", "msActorSuspendReplyPtr",
-	"msActorSuspendReplyString", "msActorSuspendReplyVoid", "msMsgCompleteVoid", "msAcyclicRefArrayDestroy", "msAcyclicRefArraySetLen",
+	"msActorSuspendReplyString", "msActorSuspendReplyVoid", "msMsgCompleteVoid", "msMsgCompleteBigInt", "msAcyclicRefArrayDestroy", "msAcyclicRefArraySetLen",
 	"msAcyclicRefArraySplice3", "msArrayAcyclicRefCopy", "msArrayAcyclicRefDestroy",
 	"msArrayAcyclicRefSink", "msArrayCopy", "msArrayCopyPayload", "msArrayDestroy", "msArrayNumberSink",
 	"msArrayNumberWasMoved",

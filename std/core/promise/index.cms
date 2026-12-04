@@ -8,6 +8,7 @@ when (!manual && !bare && !solana && !wasm && !emcc) {
 	import "../actor/jobs";
 	import "../actor/scope";
 	import "../actor/stamp";
+	import "../actor/message";
 }
 when (!manual && !bare && !solana) {
 	import "./drain";

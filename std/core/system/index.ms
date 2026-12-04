@@ -212,27 +212,6 @@ extern function msStringAppendArr(dest: Ptr<void>, count: int32, ...parts: strin
 @compilerFunc @builtin("StringArrayFromArr")
 extern function msStringArrayFromArr(count: int32, ...parts: string[]): string[];
 
-@compilerFunc
-extern function msMsgCompleteDouble(fut: Ptr<void>, sink val: float64): void from "msMsgCompleteDouble";
-
-@compilerFunc
-extern function msMsgCompleteInt32(fut: Ptr<void>, sink val: int32): void from "msMsgCompleteInt32";
-
-@compilerFunc
-extern function msMsgCompleteInt64(fut: Ptr<void>, sink val: int64): void from "msMsgCompleteInt64";
-
-@compilerFunc
-extern function msMsgCompleteBool(fut: Ptr<void>, sink val: boolean): void from "msMsgCompleteBool";
-
-@compilerFunc
-extern function msMsgCompletePtr(fut: Ptr<void>, sink val: Ptr<void>): void from "msMsgCompletePtr";
-
-@compilerFunc
-extern function msMsgCompleteString(fut: Ptr<void>, sink val: string): void from "msMsgCompleteString";
-
-@compilerFunc
-extern function msMsgCompleteVoid(fut: Ptr<void>): void from "msMsgCompleteVoid";
-
 extern function codePointString(cp: int64): string from "msStringFromCodePoint";
 
 @compilerFunc
@@ -1840,9 +1819,6 @@ extern function msActorCtorEnter(pid: int64): void;
 @compilerFunc
 extern function msActorCtorLeave(pid: int64): void;
 
-@compilerFunc
-extern function msActorSendOrDrop(a: Ptr<void>, msg: Ptr<void>, drop: Ptr<void>): void;
-
 when (c) {
 	extern struct msActor { trapExits: boolean; }
 	extern function msHazardClear(p: Ptr<msActor>): void;
@@ -1867,15 +1843,6 @@ extern function msActorSetSystemMsgHandler(actor: Ptr<void>, fn: Ptr<void>): voi
 
 @compilerFunc
 extern function msMsgAllocSized(kind: int32, replyFut: Ptr<void>, argCount: int32): Ptr<void>;
-
-@compilerFunc
-extern function msMsgKind(msg: Ptr<void>): int32;
-
-@compilerFunc
-extern function msMsgReplyFuture(msg: Ptr<void>): Ptr<void>;
-
-@compilerFunc
-extern function msMsgCompleteFailed(fut: Ptr<void>, err: Ptr<void>): void;
 
 @compilerFunc
 extern function msNoteOrphanError(err: Ptr<void>): void;
@@ -1915,9 +1882,6 @@ extern function msMsgSetString(m: Ptr<void>, idx: int32, s: string): void;
 
 @compilerFunc
 extern function msMsgSetPtr(m: Ptr<void>, idx: int32, val: Ptr<void>): void;
-
-@compilerFunc
-extern function msMsgSetPtrShared(m: Ptr<void>, idx: int32, val: Ptr<void>): void;
 
 @compilerFunc
 extern function msPrintln(s: string): void;
@@ -1962,3 +1926,43 @@ export template `!=`<T>(a: T, b: T): boolean { return !(a == b); }
 export template `>`<T>(a: T, b: T): boolean { return b < a; }
 export template `>=`<T>(a: T, b: T): boolean { return b <= a; }
 
+when (bare || solana || wasm || emcc) {
+	@compilerFunc
+	extern function msMsgCompleteDouble(fut: Ptr<void>, sink val: float64): void from "msMsgCompleteDouble";
+
+	@compilerFunc
+	extern function msMsgCompleteInt32(fut: Ptr<void>, sink val: int32): void from "msMsgCompleteInt32";
+
+	@compilerFunc
+	extern function msMsgCompleteInt64(fut: Ptr<void>, sink val: int64): void from "msMsgCompleteInt64";
+
+	@compilerFunc
+	extern function msMsgCompleteBool(fut: Ptr<void>, sink val: boolean): void from "msMsgCompleteBool";
+
+	@compilerFunc
+	extern function msMsgCompletePtr(fut: Ptr<void>, sink val: Ptr<void>): void from "msMsgCompletePtr";
+
+	@compilerFunc
+	extern function msMsgCompleteString(fut: Ptr<void>, sink val: string): void from "msMsgCompleteString";
+
+	@compilerFunc
+	extern function msMsgCompleteBigInt(fut: Ptr<void>, sink val: bigint): void from "msMsgCompleteBigInt";
+
+	@compilerFunc
+	extern function msMsgCompleteVoid(fut: Ptr<void>): void from "msMsgCompleteVoid";
+
+	@compilerFunc
+	extern function msActorSendOrDrop(a: Ptr<void>, msg: Ptr<void>, drop: Ptr<void>): void;
+
+	@compilerFunc
+	extern function msMsgKind(msg: Ptr<void>): int32;
+
+	@compilerFunc
+	extern function msMsgReplyFuture(msg: Ptr<void>): Ptr<void>;
+
+	@compilerFunc
+	extern function msMsgCompleteFailed(fut: Ptr<void>, err: Ptr<void>): void;
+
+	@compilerFunc
+	extern function msMsgSetPtrShared(m: Ptr<void>, idx: int32, val: Ptr<void>): void;
+}
