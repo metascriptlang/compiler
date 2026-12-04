@@ -1,10 +1,9 @@
-// @xfail(raiser): spawn(argv[0]) fails on the Raiser VM (a self-spawn probe prints "spawn failed" on main too); card 2026-10-27-raiser-argv0-is-the-script-so-a-self-spawn-fails
 // @stdout: 5000 0 600 4
 // @skip-js: the child reads a real stdin through spawn, which the JS lane does not run
 // std/io readLine takes a line longer than its stack chunk through getline (`char **`, `size_t *`).
 // The parent reads a file of such lines and feeds it to a child of itself, whose lengths it prints.
 
-import { spawn, ChildStream, argv, exit } from "std/process";
+import { spawn, ChildStream, argv, exit, selfCommand } from "std/process";
 import { readLine } from "std/io";
 import { readFile, writeFile, remove } from "std/fs";
 
@@ -23,7 +22,8 @@ if (!data.ok) {
 	exit(1);
 }
 
-const started = spawn(argv[0], ["child"]);
+const self = selfCommand();
+const started = spawn(self[0], [...self.slice(1), "child"]);
 if (!started.ok) {
 	console.log("spawn failed");
 	exit(1);

@@ -2,7 +2,7 @@
 // @skip-raiser: design limit: pins the C runtime thread race; the Raiser runs tasks on one OS thread, as JS does, until a parallel VM is reopened after typed-memory step 9
 // @stdout: short lines: 3 runs whole
 // @stdout: long lines: 3 runs whole
-import { argv, execFileCapture } from "std/process";
+import { argv, execFileCapture, selfCommand } from "std/process";
 
 const TASKS: int32 = 300;
 
@@ -42,7 +42,8 @@ function wholeLines(out: string, long: boolean): boolean {
 function check(long: boolean): string {
 	let whole: int32 = 0;
 	for (let run: int32 = 0; run < 3; run += 1) {
-		const child = execFileCapture(argv[0], [long ? "long" : "short"]);
+		const self = selfCommand();
+		const child = execFileCapture(self[0], [...self.slice(1), long ? "long" : "short"]);
 		if (child.ok && wholeLines(child.value, long)) whole += 1;
 	}
 	return `${long ? "long" : "short"} lines: ${whole == 3 ? "3 runs whole" : `${whole} of 3 runs whole`}`;

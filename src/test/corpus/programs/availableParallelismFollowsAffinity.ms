@@ -6,13 +6,14 @@
 // @stdout: unrestricted ok
 // @stdout: pinned 1
 // @stdout: pinned 2
-import { argv, execFileCapture, platform } from "std/process";
+import { argv, execFileCapture, platform, selfCommand } from "std/process";
 import { availableParallelism, cpuCount } from "std/os";
 
 function confined(cpus: string, mask: string): string {
+	const self = selfCommand();
 	const child = platform == "windows"
-		? execFileCapture("cmd", ["/c", "start", "/b", "/wait", "/affinity", mask, argv[0], "child"])
-		: execFileCapture("taskset", ["-c", cpus, argv[0], "child"]);
+		? execFileCapture("cmd", ["/c", "start", "/b", "/wait", "/affinity", mask, ...self, "child"])
+		: execFileCapture("taskset", ["-c", cpus, ...self, "child"]);
 	return child.ok ? `pinned ${child.value.trim()}` : `pinned failed ${child.error.message}`;
 }
 
