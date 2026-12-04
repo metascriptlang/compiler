@@ -279,6 +279,20 @@ function debuggerStop(artifact: string, target: string): string {
 	return verdict;
 }
 
+const wasiNodeArgs: string[] = [];
+
+function runWasi(artifact: string): Captured {
+	if (wasiNodeArgs.length == 0) {
+		const flags = capture("node", ["--v8-options"], RUN_LIMIT_MS);
+		if (flags.out.contains("default: --no-experimental-wasm-exnref")) {
+			wasiNodeArgs.push("--experimental-wasm-exnref");
+		}
+		wasiNodeArgs.push("-e");
+		wasiNodeArgs.push(WASI_RUNNER);
+	}
+	return capture("node", [...wasiNodeArgs, artifact], RUN_LIMIT_MS);
+}
+
 function runArtifact(
 	this consumer: Consumer,
 	artifact: string,
@@ -288,7 +302,7 @@ function runArtifact(
 		if (runner == "rosetta") { return capture("arch", ["-x86_64", "/usr/bin/python3", "-I", "-c", LIB_LOADER, artifact], RUN_LIMIT_MS); }
 		return capture(platform == "windows" ? "python" : "python3", ["-I", "-c", LIB_LOADER, artifact], RUN_LIMIT_MS);
 	}
-	if (runner == "wasi") { return capture("node", ["-e", WASI_RUNNER, artifact], RUN_LIMIT_MS); }
+	if (runner == "wasi") { return runWasi(artifact); }
 	if (runner == "rosetta") { return capture("arch", ["-x86_64", artifact], RUN_LIMIT_MS); }
 	return capture(artifact, [], RUN_LIMIT_MS);
 }
