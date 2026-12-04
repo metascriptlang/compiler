@@ -58,7 +58,7 @@ function count(f: RaiserFunction, op: RaiserOpcode): int32 {
 test "the dispatcher tests each override once and forwards the receiver without a checked conversion" {
 	const mod = compiled(HIERARCHY);
 	const f = named(mod, "msDisp_Shape_area");
-	assert count(f, RaiserOpcode.InstanceOf) == 3, disasmFunc(f);
+	assert count(f, RaiserOpcode.InstanceOf) == 0 && count(f, RaiserOpcode.BrNotInstance) == 3, disasmFunc(f);
 	assert count(f, RaiserOpcode.ObjConv) == 0, disasmFunc(f);
 	assert count(f, RaiserOpcode.CallDirect) == 4 && count(f, RaiserOpcode.Call) == 0, disasmFunc(f);
 }
@@ -67,4 +67,27 @@ test "the loop calls the dispatcher directly and tests no class itself" {
 	const mod = compiled(HIERARCHY);
 	const f = named(mod, "sum");
 	assert count(f, RaiserOpcode.CallDirect) == 1 && count(f, RaiserOpcode.InstanceOf) == 0, disasmFunc(f);
+}
+
+const CONDITIONS = `class Animal {}
+class Dog extends Animal {}
+class Cat extends Animal {}
+function onClass(a: Animal): int32 { if (a instanceof Dog) return 1; return 0; }
+function onNullable(a: Animal | null): int32 { if (a instanceof Dog) return 1; return 0; }
+function onUnion(a: Dog | Cat): int32 { if (a instanceof Dog) return 1; return 2; }
+function onUnknown(a: unknown): int32 { if (a instanceof Dog) return 1; return 0; }
+function asValue(a: Animal): boolean { return a instanceof Dog; }
+console.log(onClass(new Dog()), onNullable(null), onUnion(new Cat()), onUnknown(new Cat()), asValue(new Cat()));
+`;
+
+test "an instanceof condition on a class-typed operand is one fused branch and an operand of another class keeps the test and the branch" {
+	const mod = compiled(CONDITIONS);
+	for (const name of ["onClass", "onNullable", "onUnion"]) {
+		const f = named(mod, name);
+		assert count(f, RaiserOpcode.BrNotInstance) == 1 && count(f, RaiserOpcode.InstanceOf) == 0, disasmFunc(f);
+	}
+	const dyn = named(mod, "onUnknown");
+	assert count(dyn, RaiserOpcode.BrNotInstance) == 0 && count(dyn, RaiserOpcode.InstanceOf) == 1, disasmFunc(dyn);
+	const value = named(mod, "asValue");
+	assert count(value, RaiserOpcode.BrNotInstance) == 0 && count(value, RaiserOpcode.InstanceOf) == 1, disasmFunc(value);
 }

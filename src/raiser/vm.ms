@@ -533,6 +533,12 @@ function getDyn(vm: RaiserVM, t: int32): RaiserValue {
 	return v.kind == RaiserValueKind.Box ? heapBoxValue(vm.arrayHeap, v.intVal) : v;
 }
 
+function heldIsInstance(vm: RaiserVM, h: int64, key: RaiserValue): boolean {
+	const held = handleValue(h);
+	const inner = held.kind == RaiserValueKind.Box ? heapBoxValue(vm.arrayHeap, held.intVal) : held;
+	return inner.kind == RaiserValueKind.Object && raiserIsInstance(heapObjectClass(vm.objectHeap, inner.intVal), key);
+}
+
 // --- Box shells: the shell around a value in a register belongs to the VM, so it is held when a register or slot
 // takes it and released when it is overwritten or its frame exits; every other count is the bytecode's own ---
 
@@ -3526,6 +3532,15 @@ function dispatch(vm: RaiserVM, code: Span<int64>, slots: Ptr<int64>, objects: S
 			}
 			case RaiserOpcode.BrLiveR: {
 				if (slots[fb + (((word >> 8) & 65535) as int32)] != 0) {
+					const offset = packedBranch(word);
+					if (offset < 0 && --budget < 0) { vm.ip = ip; vm.funcIdx = funcIdx; vm.base = fb; vm.loopCount = vm.loopLimit - budget; vmError(vm, vmLoopLimitMessage(vm)); return; }
+					ip = ip + offset;
+				}
+				break;
+			}
+			case RaiserOpcode.BrNotInstance: {
+				const h = slots[fb + (((word >> 8) & 65535) as int32)];
+				if (h == 0 || !heldIsInstance(vm, h, getFuncConst(func, ((word >> 24) & 65535) as int32))) {
 					const offset = packedBranch(word);
 					if (offset < 0 && --budget < 0) { vm.ip = ip; vm.funcIdx = funcIdx; vm.base = fb; vm.loopCount = vm.loopLimit - budget; vmError(vm, vmLoopLimitMessage(vm)); return; }
 					ip = ip + offset;
@@ -9445,6 +9460,47 @@ test "the compare-and-branch forms jump over the next instruction exactly when t
 			assert branchTaken(imms[k], a, b, true) == want, `${imms[k]} ${a} ${b}`;
 		}
 	}
+}
+
+function instanceBranchHolds(fill: RaiserInstruction[], types: RaiserClassType[], keys: int64): boolean {
+	const vm = runInstanceBranch(fill, types, keys);
+	if (vm.error != "") throw new Error(vm.error);
+	return vm.exitValue.intVal == 1;
+}
+
+function runInstanceBranch(fill: RaiserInstruction[], types: RaiserClassType[], keys: int64): RaiserVM {
+	const code: RaiserInstruction[] = [];
+	for (const inst of fill) code.push(inst);
+	code.push(raiserABC(RaiserOpcode.BrNotInstance, 0, 0, branchField(1)));
+	code.push(raiserABC(RaiserOpcode.LoadInt, 1, immField(1), 0));
+	code.push(raiserABC(RaiserOpcode.Halt, 1, 0, 0));
+	const main = createRaiserFunction("main", code, [raiserInt(keys), raiserConstString("text")], 0, 0, 2, [RaiserRegClass.Ref, RaiserRegClass.Word]);
+	main.classTypes = types;
+	return execModule(createRaiserModule("test", [main], 0));
+}
+
+test "BrNotInstance falls through exactly where InstanceOf answers true, for every kind of handle" {
+	const base = createClassType("Base", 0, [101], [], []);
+	const derived = createClassType("Derived", 1, [101, 102], [], []);
+	const unrelated = createClassType("Unrelated", 0, [103], [], []);
+	const cellBase = createClassType("CellBase", 0, [201], ["n"], [RaiserRegClass.Word]);
+	const cellDerived = createClassType("CellDerived", 1, [201, 202], ["n"], [RaiserRegClass.Word]);
+	const types = [base, derived, unrelated, cellBase, cellDerived];
+	const baseKey: int64 = 101 * 64;
+	const derivedKey: int64 = 102 * 64 + 1;
+	const cellBaseKey: int64 = 201 * 64;
+	const make = (index: number): RaiserInstruction[] => [raiserABC(RaiserOpcode.NewObject, 0, index, 0)];
+	assert instanceBranchHolds(make(1), types, baseKey);
+	assert instanceBranchHolds(make(2), types, derivedKey);
+	assert !instanceBranchHolds(make(1), types, derivedKey);
+	assert !instanceBranchHolds(make(3), types, baseKey);
+	assert instanceBranchHolds(make(4), types, cellBaseKey);
+	assert instanceBranchHolds(make(5), types, cellBaseKey);
+	assert !instanceBranchHolds(make(4), types, 202 * 64 + 1);
+	assert !instanceBranchHolds(make(1), types, cellBaseKey);
+	assert !instanceBranchHolds([raiserABC(RaiserOpcode.LoadNil, 0, 0, 0)], types, baseKey);
+	assert !instanceBranchHolds([raiserABC(RaiserOpcode.NewArray, 0, 0, 0)], types, baseKey);
+	assert !instanceBranchHolds([raiserABx(RaiserOpcode.LoadConst, 0, 1)], types, baseKey);
 }
 
 test "a compare-and-branch that jumps backward spends the loop budget and a forward one does not" {

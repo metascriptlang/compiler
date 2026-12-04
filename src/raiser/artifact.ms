@@ -355,6 +355,7 @@ function operandsOf(op: RaiserOpcode): Operand[] {
 		RaiserOpcode.LoadField | RaiserOpcode.LoadFieldRequired | RaiserOpcode.LoadSlot | RaiserOpcode.LoadSlotW | RaiserOpcode.LoadSlotR | RaiserOpcode.LoadSlotWN | RaiserOpcode.AddrField => [Operand.Raw, Operand.Raw, Operand.ConstText],
 		RaiserOpcode.StoreField | RaiserOpcode.StoreSlot | RaiserOpcode.StoreSlotW | RaiserOpcode.StoreSlotR | RaiserOpcode.StoreSlotWN => [Operand.Raw, Operand.ConstText, Operand.Raw],
 		RaiserOpcode.InstanceOf => [Operand.Raw, Operand.Raw, Operand.ConstInt],
+		RaiserOpcode.BrNotInstance => [Operand.Raw, Operand.ConstInt, Operand.Branch],
 		RaiserOpcode.ObjConv => [Operand.Raw, Operand.ConstInt, Operand.ConstText],
 		RaiserOpcode.LitConv | RaiserOpcode.UnionConv => [Operand.Raw, Operand.ConstText, Operand.ConstText],
 		RaiserOpcode.CopyValue | RaiserOpcode.DestroyValue | RaiserOpcode.SinkValue | RaiserOpcode.AssignInPlace => [Operand.Raw, Operand.Raw, Operand.CopyPlan],

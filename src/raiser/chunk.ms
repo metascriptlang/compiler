@@ -276,6 +276,8 @@ function linkFunction(ls: RaiserChunkLink, n: LinkNode, name: string): RaiserFun
 			moved.c = abx.c;
 		} else if (inst.op == RaiserOpcode.InstanceOf) {
 			if (!classKeys.includes(inst.c as int32)) classKeys.push(inst.c as int32);
+		} else if (inst.op == RaiserOpcode.BrNotInstance) {
+			if (!classKeys.includes(inst.b as int32)) classKeys.push(inst.b as int32);
 		} else if (inst.op == RaiserOpcode.ObjConv) {
 			if (!classKeys.includes(inst.b as int32)) classKeys.push(inst.b as int32);
 		} else if (inst.op == RaiserOpcode.UnionConv) {
