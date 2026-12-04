@@ -393,7 +393,9 @@ record("gate lanes picks the same from a file of changed paths as from git",
 
 function shFunctions(names: string[], body: string): string[] {
 	const picked = names.map((name: string): string => `/^${name}() [{(]$/,/^[})]/p;/^${name}() {.*}$/p;/^${name}=/p`).join(";");
-	return inCheckout("bash", ["-c", `set -uo pipefail; export LC_ALL=C; source <(sed -n '${picked}' tools/gate.sh); ${body}`]);
+	const script = `${root}/oracle.sh`;
+	put(script, `set -uo pipefail; export LC_ALL=C; source <(sed -n '${picked}' tools/gate.sh); ${body}\n`);
+	return inCheckout("bash", [script]);
 }
 const toolPaths = inCheckout("bash", ["-c", "git ls-files tools 2>/dev/null | grep . || find tools -type f"]).filter((path: string): boolean => path != "")
 	.concat(["build.ms", "tools/build/gone.ms", "tools/bundler-plugin/gone.mjs", "src/test/js/declarationBundlers/gone.ts", "tools/gone.sh", "tools/gone.ms"]);
