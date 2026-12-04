@@ -308,7 +308,7 @@ function inPicked(program: string, args: string[]): string {
 	return (r.ok ? r.value : `${r.error.output}${r.error.errorOutput}exit ${r.error.exitCode}`).trim().split("\n").map((l: string): string => l.trim()).join("|");
 }
 inPicked("bash", ["-c", [
-	"git init -q -b main . && mkdir -p src/checker src/compiler src/test/corpus/programs/alpha src/lexer docs tools",
+	"git init -q -b main . && git config core.autocrlf false && mkdir -p src/checker src/compiler src/test/corpus/programs/alpha src/lexer docs tools",
 	"echo out/ >.gitignore && echo x >src/test/corpus/programs/alpha/main.ms && echo x >src/test/corpus/programs/beta.ms && echo x >docs/a.md && git add . && " + commit + " -m base && git checkout -q -b slice",
 	"echo y >src/checker/flow.ms && echo y >src/compiler/cache.ms && echo y >docs/a.md && git add . && " + commit + " -m slice",
 	"echo z >src/test/corpus/programs/alpha/main.ms && echo z >tools/new.ms",
