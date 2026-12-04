@@ -1,10 +1,14 @@
 /**
  * Poly1305 over three 44/44/42-bit limbs held in 64-bit words, the products summed in 128 bits, with an AVX2 block
- * loop on x86-64 and a NEON one on arm64. The same algorithm and instruction sequence as its differential oracle
+ * loop on x86-64 (long inputs first on AVX-512 IFMA, poly1305Ifma.ms) and a NEON one on arm64. The same algorithm and instruction sequence as its differential oracle
  * src/test/crypto/oracle/kernels/poly1305x64.c; the 128-bit sums come from runtime/core/mulWide.h.
  */
 import { wipeBytes } from "../secret";
 import { portableForced } from "../hw";
+
+when (amd64 || x86_64) {
+	import { poly1305IfmaAvailable, poly1305IfmaBlocks } from "./poly1305Ifma";
+}
 
 @include("runtime/core/mulWide.h");
 @include("string.h");
@@ -18,7 +22,7 @@ const mask26: uint64 = 0x3ffffff;
 
 /** rp[5 * k ..] holds r^(k+1) as limbs r0, r1, r2 and the folded multiples s1 = 20 * r1, s2 = 20 * r2. */
 struct PolyState {
-	rp: uint64[20];
+	rp: uint64[40];
 	h0: uint64;
 	h1: uint64;
 	h2: uint64;
@@ -649,10 +653,23 @@ when (amd64 || x86_64) {
 	}
 }
 
+function wideTierPresent(): boolean {
+	when (amd64 || x86_64) {
+		return poly1305IfmaAvailable();
+	} else {
+		return false;
+	}
+}
+
 @checks(false)
 @inline
 function takeVector(ref st: PolyState, m: Readonly<Ptr<uint8>>, blocks: int64): int64 {
-	when (amd64 || x86_64 || arm64) {
+	when (amd64 || x86_64) {
+		const rp = st.rp as Ptr<uint64>;
+		const wide = poly1305IfmaBlocks(rp + 40, rp, m, blocks);
+		if (wide > 0) return wide;
+		return polyVecBlocks(st, m, blocks);
+	} else when (arm64) {
 		return polyVecBlocks(st, m, blocks);
 	} else {
 		return 0;
@@ -770,7 +787,8 @@ export function poly1305HwAead(tag: Span<uint8>, authKey: Readonly<Span<uint8>>,
 	st.rp[3] = st.rp[1] * (5 << 2);
 	st.rp[4] = st.rp[2] * (5 << 2);
 	const rp = st.rp as Ptr<uint64>;
-	for (let k = 1; k < 4; k++) {
+	const powers = (aad.length >= 256 || length >= 256) && wideTierPresent() ? 8 : 4;
+	for (let k = 1; k < powers; k++) {
 		let d: Wide3 = { lo0: 0, hi0: 0, lo1: 0, hi1: 0, lo2: 0, hi2: 0 };
 		d.mulAcc(rp[5 * (k - 1)], rp[5 * (k - 1) + 1], rp[5 * (k - 1) + 2], rp);
 		const h = carry(d);
