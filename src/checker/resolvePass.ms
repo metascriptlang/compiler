@@ -4110,6 +4110,13 @@ test "a readonly property of an object type is named without its modifier" {
 	assert s != null && s.typeNames.length == 2 && s.typeNames[0] == "mark";
 }
 
+test "a readonly property of an object type is recorded as readonly, and only that property" {
+	const s = peelToStructOrUnion(resolveWith("{ readonly mark: string; title: string }"));
+	assert s != null && s.readonlyFields != null && s.readonlyFields.length == 1 && s.readonlyFields[0] == "mark";
+	const plain = peelToStructOrUnion(resolveWith("{ mark: string; title: string }"));
+	assert plain != null && plain.readonlyFields == null;
+}
+
 test "infer binds tighter than the union around it" {
 	assert resolveWith("{ mark: string | null } extends { mark: infer X | null } ? X : boolean").kind == TypeKind.String;
 }

@@ -2170,20 +2170,21 @@ test "rowCodec: a list field whose count does not match its items is a failed re
 	assert listOfNoNull.bad;
 }
 
-test "rowCodec: a type keeps typeNames and optionalFields exactly, null and empty strings included" {
+test "rowCodec: a type keeps typeNames, optionalFields and readonlyFields exactly, null and empty strings included" {
 	const cases: (string[] | null)[] = [null, [], [""], ["", "a,b"]];
 	for (const names of cases) {
 		const t = emptyType();
 		t.kind = TypeKind.Struct;
 		t.typeName = "Shape";
 		t.optionalFields = names;
+		t.readonlyFields = names;
 		t.typeNames = names ?? ["x"];
 		const w = new RowWriter();
 		w.enqType(t);
 		const r = roundtripRows(w);
 		assert r != null;
 		const got = r.types[w.idxType(t)];
-		assert got != t && sameStrs(got.optionalFields, names) && sameStrs(got.typeNames, names ?? ["x"]);
+		assert got != t && sameStrs(got.optionalFields, names) && sameStrs(got.readonlyFields, names) && sameStrs(got.typeNames, names ?? ["x"]);
 	}
 }
 
