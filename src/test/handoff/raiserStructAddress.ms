@@ -39,6 +39,17 @@ function viaLocal(): int32 {
 console.log(viaLocal());
 `;
 
+const VOIDS = `struct Pt { x: int32; y: int32; }
+function viaVoid(): int32 {
+	let a: Pt = { x: 1, y: 2 };
+	const raw = a as Ptr<void>;
+	const p = raw as Ptr<Pt>;
+	p[].x = 5;
+	return a.x;
+}
+console.log(viaVoid());
+`;
+
 function compiled(source: string): RaiserModule {
 	const dir = tmpDir() + "/ms-structAddress-" + String(Math.floor(Math.random() * 1000000000));
 	if (!mkdirExclusive(dir).ok) throw new Error(`cannot create ${dir}`);
@@ -95,4 +106,11 @@ test "a callee taking a Ptr of a scalar struct reads and writes it with typed lo
 	const f = named(mod, "setX");
 	assert count(f, RaiserOpcode.StoreAt) == 1 && count(f, RaiserOpcode.LoadAt) == 1, disasmFunc(f);
 	assert count(f, RaiserOpcode.NewObject) == 0 && count(f, RaiserOpcode.LoadSlot) == 0 && count(f, RaiserOpcode.StoreSlot) == 0 && count(f, RaiserOpcode.LoadDeref) == 0, disasmFunc(f);
+}
+
+test "a Ptr of a scalar struct local cast to Ptr<void> and back keeps the frame block's address and makes no copy" {
+	const mod = compiled(VOIDS);
+	const f = named(mod, "viaVoid");
+	assert count(f, RaiserOpcode.NewObject) == 0, disasmFunc(f);
+	assert count(f, RaiserOpcode.AddrSlot) == 1 && count(f, RaiserOpcode.AddrCell) == 1, disasmFunc(f);
 }
