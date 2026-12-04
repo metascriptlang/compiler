@@ -45,7 +45,7 @@ export function redsOf(lane: string, lines: string[], top: string): string[] {
 		} else if (lane == "solana") {
 			red = between(line, "FAIL solana ", ":");
 		} else if (lane == "tools") {
-			for (const kind of [": bash -n", ": self-test", ": check"]) {
+			for (const kind of [": bash -n", ": self-test", ": check", ": run"]) {
 				if (line.startsWith("FAIL ") && line.endsWith(kind)) red = line.substring(5, line.length - kind.length);
 			}
 		} else if (lane == "build") {

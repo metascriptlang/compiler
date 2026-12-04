@@ -651,7 +651,7 @@ reds_of() {
       [ "$rc" -eq 0 ] || grep -q '^FAIL self-host: ' "$log" || echo "build" ;;
     boundary) sed -n 's/^FAIL  \(.*\)  expected=.*$/\1/p; s/^boundary: setup step failed: \(.*\) (root .*$/setup: \1/p' "$log" ;;
     cache) sed -n 's/^FAIL  \(.*\)  expected=.*$/\1/p; s/^cache: setup step failed: \(.*\) (root .*$/setup: \1/p' "$log" ;;
-    tools) sed -nE 's/^FAIL (.*): (bash -n|self-test|check)$/\1/p' "$log" ;;
+    tools) sed -nE 's/^FAIL (.*): (bash -n|self-test|check|run)$/\1/p' "$log" ;;
     suite|tests)
       # a Git Bash tree /c/x prints its files as C:/x: main's triage tree outside the checkout (~/.metascript/gate-main) named
       # every red absolute on d87, none matched the slice's, and main's Windows reds stayed every slice's (2026-12-01)
@@ -2526,9 +2526,9 @@ CASES
   got=$(reds_of fmt "$log" 1 | paste -sd'|' -)
   want="src/test/handoff/x.ms|src/test/lang/a.ms"
   [ "$got" = "$want" ] || { printf 'FAIL reds fmt: want "%s", got "%s"\n' "$want" "$got"; bad=1; }
-  printf '%s\n' 'FAIL tools/gate.sh: self-test' 'FAIL tools/wt.sh: bash -n' 'FAIL tools/bundler-plugin/test.mjs: check' 'ok   tools/x.sh: check' >"$log"
+  printf '%s\n' 'FAIL tools/gate.sh: self-test' 'FAIL tools/wt.sh: bash -n' 'FAIL tools/bundler-plugin/test.mjs: check' 'FAIL tools/y.ms: run' 'ok   tools/x.sh: check' >"$log"
   got=$(reds_of tools "$log" 1 | paste -sd'|' -)
-  want="tools/bundler-plugin/test.mjs|tools/gate.sh|tools/wt.sh"
+  want="tools/bundler-plugin/test.mjs|tools/gate.sh|tools/wt.sh|tools/y.ms"
   [ "$got" = "$want" ] || { printf 'FAIL reds tools: want "%s", got "%s"\n' "$want" "$got"; bad=1; }
   printf '%s\n' 'FAIL solana escrow-build: exit 1' 'FAIL solana heap-replay: exit 1' \
     'FAIL solana std/solana/test.ms: no test result' >"$log"

@@ -74,7 +74,7 @@ record("each lane names its reds the way its runner prints them",
 		"setup: build the fixture", "wrongKey",
 		"self-host: builder changed during gen1", "self-host: gen2 differs from gen3",
 		"711-http [c]", "js src/test/crypto/ecApiVectors.ms", "src/a.ms",
-		"hookOrder", "std/solana/test.ms", "src/test/c/index.ms > no result", "src/x.ms > adds", "tools/wt.sh",
+		"hookOrder", "std/solana/test.ms", "src/test/c/index.ms > no result", "src/x.ms > adds", "tools/wt.sh", "tools/y.ms",
 		"handleForeign", "src/compiler/wasmBoundary/jsSideTest.ms", "wasmmix setup: emsdk not found at ~/projects/emsdk",
 	].join("|"),
 	news(verdict("{}", [
