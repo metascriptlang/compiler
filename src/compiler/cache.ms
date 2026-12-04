@@ -24,6 +24,7 @@ import { stepStoreRoot, storedOutput, storeScratch, storePublish, collectStepSto
 import { getCompilerName, compilerInvocation, objectCompileKey, objectCompileArgsKey, objectCompileArgs, objectSearchDirs, buildPch, installedBundleClang, prefixMapsByToken } from "./cc";
 import { hashContent, hashBytesContent, collectFilesSorted } from "../utils/contentHash";
 import { headerQueries, type HeaderQueries } from "./headerQueries";
+import { splitCcFlags, quoteCcArg } from "../utils/commandLine";
 import { VERSION } from "./usage";
 import { recordCompileTimeRead, recordCompileTimeEnv, recordCompileTimeProcess } from "./meta/compileTimeReads";
 import { selectedNativeToolchain, type NativeToolchain } from "./toolchain";
@@ -2462,22 +2463,53 @@ export function writeLinkCache(oFiles: string[], externalInputs: string[], linkF
 
 // The linked-output store: an image linked from the same object contents, flags and toolchain
 // is restored from the shared step store instead of linked again, across trees and projects.
-export function linkFlagsKey(linkFlags: string): string {
-	return prefixMapsByToken(linkFlags.split(" ")).join(" ");
+export function linkFlagsKey(tokens: string[]): string {
+	return prefixMapsByToken(tokens).map((token: string): string => quoteCcArg(token)).join(" ");
+}
+
+function keyOfLinkFlags(linkFlags: string): string {
+	const tokens = splitCcFlags(linkFlags);
+	if (!tokens.ok) throw new Error(`unparsable link flags in a test: ${linkFlags}`);
+	return linkFlagsKey(tokens.value);
 }
 
 test "a link key names a trimmed root by its token, so two checkouts of one tree share it" {
-	const a = linkFlagsKey("-O0 -ffile-prefix-map=/work/a=. -ffile-prefix-map=/opt/msc-1=msc");
-	const b = linkFlagsKey("-O0 -ffile-prefix-map=/work/b/c=. -ffile-prefix-map=/opt/msc-2=msc");
+	const a = keyOfLinkFlags("-O0 -ffile-prefix-map=/work/a=. -ffile-prefix-map=/opt/msc-1=msc");
+	const b = keyOfLinkFlags("-O0 -ffile-prefix-map=/work/b/c=. -ffile-prefix-map=/opt/msc-2=msc");
 	assert a == "-O0 -ffile-prefix-map=. -ffile-prefix-map=msc";
 	assert a == b;
-	assert linkFlagsKey("-ffile-prefix-map=/work/a=pkg") != linkFlagsKey("-ffile-prefix-map=/work/a=.");
+	assert keyOfLinkFlags("-ffile-prefix-map=/work/a=pkg") != keyOfLinkFlags("-ffile-prefix-map=/work/a=.");
 }
 
+test "a link key names a trimmed root with a space in its path by its token" {
+	const a = keyOfLinkFlags("-O0 \"-ffile-prefix-map=/work/store first=.\" -lm");
+	const b = keyOfLinkFlags("-O0 \"-ffile-prefix-map=/work/store second=.\" -lm");
+	assert a == "-O0 -ffile-prefix-map=. -lm", a;
+	assert a == b;
+	assert keyOfLinkFlags("\"-Wl,-rpath,/a b\"") != keyOfLinkFlags("\"-Wl,-rpath,/a\" b");
+}
+
+test "an archive named in the link flags at a path with a space keys the link by its content" {
+	const dir = `${cwd()}/out/test/link key ${performance.now()}`;
+	ensureDir(dir);
+	const archive = `${dir}/lib native.a`;
+	const flags = `-O0 "${archive}"`;
+	assert writeFile(archive, "seven").ok;
+	const seven = linkStoreKey([], flags, 0, "", 0, platform, "console");
+	assert writeFile(archive, "eight").ok;
+	const eight = linkStoreKey([], flags, 0, "", 0, platform, "console");
+	removeAll(dir);
+	assert seven != "" && seven != eight, seven;
+	assert linkStoreKey([], `-O0 "${archive}`, 0, "", 0, platform, "console") == "";
+}
+
+/** "" when the flags do not parse as the link parses them: such a link is not stored. */
 export function linkStoreKey(oFiles: string[], linkFlags: string, ccOption: number, ccBinary: string, mode: number, targetOs: string, appMode: string): string {
-	let key = `link1\n${platform}\n${targetOs}\n${mode}\n${appMode}\n${linkToolchainKey(ccOption, ccBinary)}\n${linkFlagsKey(linkFlags)}\n`;
+	const tokens = splitCcFlags(linkFlags);
+	if (!tokens.ok) return "";
+	let key = `link1\n${platform}\n${targetOs}\n${mode}\n${appMode}\n${linkToolchainKey(ccOption, ccBinary)}\n${linkFlagsKey(tokens.value)}\n`;
 	for (const path of oFiles) key = `${key}${hashFile(path)}\n`;
-	for (const token of linkFlags.split(" ")) {
+	for (const token of tokens.value) {
 		if (token != "" && !token.startsWith("-") && exists(token) && !isDir(token)) key = `${key}${token}:${hashFile(token)}\n`;
 	}
 	return key;

@@ -2,7 +2,7 @@
 // It runs a real `msc check` against a private install whose runtime/ and std/ it edits.
 // Run: msc run --target=raiser src/test/preludePackKey.ms <msc>
 import { argv, cwd, env, execFileCapture, exit } from "std/process";
-import { appendFile, ensureDir, exists, readDir, readFile, removeAll, writeFile } from "std/fs";
+import { appendFile, chmod, copyFile, ensureDir, exists, isDir, readDir, readFile, removeAll, writeFile } from "std/fs";
 
 interface CaseResult {
 	name: string;
@@ -11,7 +11,10 @@ interface CaseResult {
 }
 
 const params = argv.slice(1).filter((a: string): boolean => !a.startsWith("--"));
-const compiler = params.length > 0 && params[0].startsWith("/") ? params[0] : `${cwd()}/${params.length > 0 ? params[0] : "msc"}`;
+const named = params.length > 0 ? params[0] : "msc";
+const given = named.startsWith("/") || (named.length > 1 && named.charAt(1) == ":") ? named : `${cwd()}/${named}`;
+const compiler = !exists(given) && exists(`${given}.exe`) ? `${given}.exe` : given;
+const installedName = compiler.endsWith(".exe") ? "msc.exe" : "msc";
 const repo = cwd();
 
 function makeRoot(): string {
@@ -35,13 +38,20 @@ function need(ok: boolean, what: string): void {
 }
 
 function copy(from: string, to: string): void {
-	need(execFileCapture("/bin/cp", ["-R", from, to], root).ok, `copy ${from}`);
+	if (!isDir(from)) {
+		const copied = copyFile(from, to);
+		need(copied.ok, `copy ${from}: ${copied.ok ? "" : copied.error.message}`);
+		return;
+	}
+	ensureDir(to);
+	for (const name of readDir(from)) copy(`${from}/${name}`, `${to}/${name}`);
 }
 
 ensureDir(install);
 ensureDir(home);
 ensureDir(project);
-copy(compiler, `${install}/msc`);
+copy(compiler, `${install}/${installedName}`);
+need(chmod(`${install}/${installedName}`, 493).ok, "make the installed msc executable");
 copy(`${repo}/std`, `${install}/std`);
 copy(`${repo}/runtime`, `${install}/runtime`);
 need(writeFile(`${project}/main.ms`, "console.log(JSON.stringify([1]));\n").ok, "write main.ms");
@@ -49,7 +59,7 @@ need(writeFile(`${project}/main.ms`, "console.log(JSON.stringify([1]));\n").ok, 
 function check(): void {
 	const saved = env.get("HOME");
 	env.set("HOME", home);
-	const r = execFileCapture(`${install}/msc`, ["check", "main.ms", "--colors=off"], project);
+	const r = execFileCapture(`${install}/${installedName}`, ["check", "main.ms", "--colors=off"], project);
 	env.set("HOME", saved);
 	need(r.ok, `check: ${r.ok ? "" : r.error.output + r.error.errorOutput}`);
 }
@@ -85,7 +95,7 @@ ensureDir(comptimeProject);
 need(writeFile(`${comptimeProject}/main.ms`, "import { Map } from \"std/core/struct\";\nfunction storedThree(k: string): int32 { const m = new Map<string, int32>(); m.set(k, 3); return m.get(k) ?? -1; }\nconst V: int32 = @comptime { return storedThree(\"a\") + 30; };\nconsole.log(V);\n").ok, "write comptime main.ms");
 
 function checkComptime(): string {
-	const r = execFileCapture(`${install}/msc`, ["check", "main.ms", "--colors=off", `--global-cache-dir=${comptimeStore}`], comptimeProject);
+	const r = execFileCapture(`${install}/${installedName}`, ["check", "main.ms", "--colors=off", `--global-cache-dir=${comptimeStore}`], comptimeProject);
 	if (r.ok) return "checked";
 	const lines = (r.error.output + r.error.errorOutput).split("\n").filter((l: string): boolean => l.startsWith("error"));
 	return lines.length > 0 ? lines[0] : `exit ${r.error.exitCode}`;

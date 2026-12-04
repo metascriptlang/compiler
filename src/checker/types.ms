@@ -4,7 +4,7 @@
 import { bareAfterDelim, splitTopLevel, numericLiteralIsFloat, parseNumberLiteral, parseIntegerLiteral, integerLiteralIsBitPattern, fitsInt64Decimal, int64ToDecimal } from "../utils/string";
 import { hashToBase36 as _stdHashToBase36 } from "std/hash";
 import { mangleSeparatedProperty, ModuleNameRoots, buildModuleNameRoots, mangleModuleName } from "../codegen/c/names";
-import { isAnonLiteralName, isAssignable, sameNominal, sameType } from "./compat";
+import { isAnonLiteralName, isAssignable, isUnnamedShape, sameNominal, sameType } from "./compat";
 import { Type, TypeKind, TypeFlag, SymbolKind, SymbolFlag, SymbolState, CallingConvention, AttachedOp, Symbol, Node, NodeKind, MemberExprData, TypeAliasDeclData, InterfaceDeclData, ClassDeclData, PropertyDeclData, DecoratedDeclData, ExportDeclData, BuiltinKind } from "../ast/node";
 
 // =====================================================================
@@ -3795,11 +3795,27 @@ function conditionalFor(t: Type, check: Type, params: Type[], concretes: Type[])
 		}
 		const inferredExt = substituteBound(ext, bindings);
 		if (hasGenericParams(inferredExt)) return t;
-		if (!isAssignable(check, inferredExt)) return branchFor(t.typeChildren[3], params, concretes);
+		if (!extendsPattern(check, inferredExt)) return branchFor(t.typeChildren[3], params, concretes);
 		for (let i = 0; i < params.length; i += 1) bindParam(bindings, params[i], concretes[i]);
 		return substituteBound(t.typeChildren[2], bindings);
 	}
-	return branchFor(isAssignable(check, ext) ? t.typeChildren[2] : t.typeChildren[3], params, concretes);
+	return branchFor(extendsPattern(check, ext) ? t.typeChildren[2] : t.typeChildren[3], params, concretes);
+}
+
+function extendsPattern(check: Type, pattern: Type): boolean {
+	return isAssignable(check, pattern) || holdsMembersOf(check, pattern);
+}
+
+function holdsMembersOf(check: Type, pattern: Type): boolean {
+	const source = unwrapToStruct(check);
+	const shape = unwrapToStruct(pattern);
+	if (source.kind != TypeKind.Struct || shape.kind != TypeKind.Struct || !isUnnamedShape(shape)
+		|| source.typeFlags.has(TypeFlag.IsMaybe) || shape.typeFlags.has(TypeFlag.IsMaybe)) return false;
+	for (let i = 0; i < shape.typeNames.length && i < shape.typeChildren.length; i += 1) {
+		const at = source.typeNames.indexOf(shape.typeNames[i]);
+		if (at < 0 || at >= source.typeChildren.length || !extendsPattern(source.typeChildren[at], shape.typeChildren[i])) return false;
+	}
+	return true;
 }
 
 function branchFor(branch: Type, params: Type[], concretes: Type[]): Type {
@@ -4059,6 +4075,100 @@ export function evaluateMappedType(t: Type): Type {
 	const readonly = mods.has(MappedModifier.IncludeReadonly)
 		|| (!mods.has(MappedModifier.ExcludeReadonly) && source != null && isReadonlyView(source));
 	return readonly ? createReadonlyView(result) : result;
+}
+
+export function unwrapToStruct(t: Type): Type {
+	let s = t;
+	if (s.kind == TypeKind.Ref && s.typeReturn != null) s = s.typeReturn;
+	if (s.kind == TypeKind.GenericInstance && s.typeReturn != null) {
+		s = s.typeReturn;
+		if (s.kind == TypeKind.Ref && s.typeReturn != null) s = s.typeReturn;
+	}
+	return s;
+}
+
+function isLiteralTypeKind(k: TypeKind): boolean {
+	return k == TypeKind.StringLiteral || k == TypeKind.BooleanLiteral || k == TypeKind.EnumLiteral;
+}
+
+// TS branded primitive: one primitive base + object operand(s) whose fields are
+// ALL literal-typed. Identity = sorted brand field/value pairs, NOT the alias
+// name — tsc parity: two aliases with the same brand literal are one type.
+export function brandIntersection(operandTypes: readonly Unowned<Type>[]): Type | null {
+	let base: Type | null = null;
+	const pairs: string[] = [];
+	for (const op of operandTypes) {
+		const s = unwrapToStruct(op);
+		if (s.kind == TypeKind.Struct) {
+			if (s.typeNames == null || s.typeNames.length == 0) return null;
+			for (let fi = 0; fi < s.typeNames.length; fi += 1) {
+				const ft = s.typeChildren[fi];
+				if (ft == null || !isLiteralTypeKind(ft.kind)) return null;
+				pairs.push(s.typeNames[fi] + ":" + typeDisplayName(ft));
+			}
+		} else {
+			if (base != null) return null;
+			if (!(isNumeric(s) || s.kind == TypeKind.String || s.kind == TypeKind.Boolean || s.kind == TypeKind.Char || s.kind == TypeKind.Array)) return null;
+			base = op;
+		}
+	}
+	if (base == null || pairs.length == 0) return null;
+	for (let i = 1; i < pairs.length; i += 1) {
+		const p = pairs[i];
+		let j = i - 1;
+		while (j >= 0 && pairs[j] > p) { pairs[j + 1] = pairs[j]; j = j - 1; }
+		pairs[j + 1] = p;
+	}
+	let brandKey = "";
+	for (const pr of pairs) {
+		brandKey = brandKey.length == 0 ? pr : brandKey + "&" + pr;
+	}
+	return createBrandDistinct(brandKey, base);
+}
+
+export function createIntersectionType(operands: readonly Unowned<Type>[]): Type {
+	const t = emptyType();
+	t.kind = TypeKind.Intersection;
+	t.typeChildren = [...operands];
+	return t;
+}
+
+export function evaluateIntersectionType(t: Type): Type {
+	if (t.kind != TypeKind.Intersection || hasGenericParams(t)) return t;
+	const merged = mergedObjectIntersection(t.typeChildren);
+	if (merged != null) return merged;
+	const brand = brandIntersection(t.typeChildren);
+	return brand != null ? brand : t;
+}
+
+function mergedObjectIntersection(operands: readonly Unowned<Type>[]): Type | null {
+	const names: string[] = [];
+	const types: Unowned<Type>[] = [];
+	const optional: string[] = [];
+	for (const op of operands) {
+		const s = unwrapToStruct(op);
+		if (s.kind != TypeKind.Struct) return null;
+		if (s.optionalFields != null) {
+			for (const name of s.optionalFields) optional.push(name);
+		}
+		for (let fi = 0; fi < s.typeNames.length && fi < s.typeChildren.length; fi += 1) {
+			if (names.indexOf(s.typeNames[fi]) >= 0) return null;
+			names.push(s.typeNames[fi]);
+			types.push(s.typeChildren[fi]);
+		}
+	}
+	const merged = createStruct("", names, types, true);
+	if (optional.length > 0) merged.optionalFields = optional;
+	return createRef(merged);
+}
+
+function intersectionDisplay(t: Readonly<Type>, open: Cursor<Readonly<Type>>[], shapes: int32): string {
+	let display = "";
+	for (const child of t.typeChildren) {
+		if (display != "") display = display + " & ";
+		display = display + typeDisplayNameInner(child, 0 as BitSet<TypeFlag>, open, shapes);
+	}
+	return display;
 }
 
 // A mapped type waits while its keys, its source or its template name an outer type parameter.
@@ -5793,7 +5903,7 @@ function substitutedMapped(t: Type, params: Type[], concretes: readonly Unowned<
 			const targetActive: Cursor<Type>[] = [source];
 			each.typeChildren[0] = substituteAllParamsInner(t.typeChildren[0], params, concretes, targetActive);
 			for (let ci = 1; ci < t.typeChildren.length; ci += 1) {
-				each.typeChildren[ci] = substituteAllParamsInner(t.typeChildren[ci], inner.params, inner.concretes, targetActive);
+				each.typeChildren[ci] = substitutedTemplate(t, ci, inner, targetActive);
 			}
 			_substitutingFrom.pop();
 			_substitutingTo.pop();
@@ -5805,10 +5915,26 @@ function substitutedMapped(t: Type, params: Type[], concretes: readonly Unowned<
 	const m = copyTypeForSubst(t);
 	m.typeChildren[0] = substituteAllParamsInner(t.typeChildren[0], params, concretes, active);
 	for (let ci = 1; ci < t.typeChildren.length; ci += 1) {
-		m.typeChildren[ci] = substituteAllParamsInner(t.typeChildren[ci], inner.params, inner.concretes, active);
+		m.typeChildren[ci] = substitutedTemplate(t, ci, inner, active);
 	}
 	m.typeExtra = source != null ? substituteAllParamsInner(source, params, concretes, active) : null;
 	return evaluateMappedType(m);
+}
+
+let _templatesWithFreeKey = 0;
+
+function substitutedTemplate(t: Type, child: int32, inner: ParamBindings, active: Cursor<Type>[]): Type {
+	_templatesWithFreeKey += 1;
+	defer { _templatesWithFreeKey -= 1; }
+	return substituteAllParamsInner(t.typeChildren[child], inner.params, inner.concretes, active);
+}
+
+function bodyWaitsForKey(args: readonly Unowned<Type>[]): boolean {
+	if (_templatesWithFreeKey == 0) return false;
+	for (const arg of args) {
+		if (hasGenericParams(arg)) return true;
+	}
+	return false;
 }
 
 function unionOfParts(all: Type[]): Type {
@@ -5966,7 +6092,7 @@ function substitutedInstanceAll(t: Type, params: Type[], concretes: readonly Uno
 	if (known != null) {
 		noteSessionInstance(t, known);
 		const inProgress = _instancesBuilding.includes(known) || _substitutingTo.includes(known);
-		if (known.typeReturn == null && !inProgress && !_queryCachesReadOnly) instantiateGenericBody(known, genericParamsOf(known));
+		if (known.typeReturn == null && !inProgress && !_queryCachesReadOnly && !bodyWaitsForKey(args)) instantiateGenericBody(known, genericParamsOf(known));
 		return known;
 	}
 	const building = instanceBeingBuilt(t.typeExtra, args);
@@ -5979,6 +6105,7 @@ function substitutedInstanceAll(t: Type, params: Type[], concretes: readonly Uno
 	gi.typeReturn = null;
 	noteSessionInstance(t, gi);
 	shareInstance(gi);
+	if (bodyWaitsForKey(args)) return gi;
 	const sourceBody = t.typeReturn;
 	if (sourceBody != null && typeVisitHas(active, sourceBody)) {
 		if (_queryCachesReadOnly) throw new Error(`internal: generic instance '${typeDisplayName(gi)}' would reach emission without its body`);
@@ -6041,6 +6168,11 @@ function substituteAllParamsWalk(t: Type, params: Type[], concretes: readonly Un
 				evaluateKeyOfType(keyOf)
 			},
 			TypeKind.Mapped => substitutedMapped(t, params, concretes, active),
+			TypeKind.Intersection => {
+				const intersection = copyTypeForSubst(t);
+				substituteChildrenInPlaceAll(intersection, params, concretes, active);
+				evaluateIntersectionType(intersection)
+			},
 			_ => t,
 		};
 	return isReadonlyView(t) ? createReadonlyView(result) : isReadonlyArray(t) ? createReadonlyArray(result) : result;
@@ -6069,7 +6201,7 @@ function substituteChildrenInPlaceAll(copy: Type, params: Type[], concretes: rea
 }
 
 function substituteStructAll(t: Type, params: Type[], concretes: readonly Unowned<Type>[], seen: Cursor<Type>[]): Type {
-	if (isDeclaredStruct(t) && !t.typeFlags.has(TypeFlag.HasGenericParam)) return t;
+	if (isDeclaredStruct(t) ? !t.typeFlags.has(TypeFlag.HasGenericParam) : !hasGenericParams(t)) return t;
 	const newFieldTypes: Unowned<Type>[] = [];
 	let changed = false;
 	for (let ci = 0; ci < t.typeChildren.length; ci += 1) {
@@ -6363,6 +6495,11 @@ function unifyTypeInner(formal: Type | null, concrete: Type | null, bindings: Un
 	if (formal.kind == TypeKind.Conditional && concrete.kind != TypeKind.Conditional && formal.typeChildren.length == 4) {
 		unifyTypeGuard(formal.typeChildren[2], concrete, bindings);
 		unifyTypeGuard(formal.typeChildren[3], concrete, bindings);
+		return;
+	}
+	if (concrete.kind == TypeKind.GenericInstance && formal.kind != TypeKind.GenericInstance) {
+		const aliased = peelTransparentInstance(concrete);
+		if (aliased != concrete) unifyTypeGuard(formal, aliased, bindings);
 		return;
 	}
 	// Structural match — same kind, recurse into children
@@ -6966,6 +7103,7 @@ function typeNameOfInner(t: Readonly<Type | null>, open: Cursor<Readonly<Type>>[
 		TypeKind.IndexedAccess => t2.typeChildren.length < 2 ? "unknown" : typeDisplayNameInner(t2.typeChildren[0], 0 as BitSet<TypeFlag>, open, shapes) + "[" + typeDisplayNameInner(t2.typeChildren[1], 0 as BitSet<TypeFlag>, open, shapes) + "]",
 		TypeKind.KeyOf => t2.typeChildren.length < 1 ? "unknown" : "keyof " + typeDisplayNameInner(t2.typeChildren[0], 0 as BitSet<TypeFlag>, open, shapes),
 		TypeKind.Mapped => mappedDisplay(t2),
+		TypeKind.Intersection => intersectionDisplay(t2, open, shapes),
 		TypeKind.EnumLiteral => t2.typeName + "." + (t2.typeNames.length > 0 ? t2.typeNames[0] : ""),
 		// Result and Promise are now GenericInstance — handled above via t2.typeName
 		TypeKind.Enum => t2.typeName,
@@ -7765,6 +7903,18 @@ test "a readonly mapped formal infers its type parameter through the reverse map
 	const arr = createUnifyBindings();
 	unifyType(formal, createRef(createArray(int32Type())), arr);
 	assert arrayOf(arr.types[0]) != null && arrayOf(arr.types[0])!.typeReturn!.kind == TypeKind.Int32;
+}
+
+test "an intersection with a generic operand merges into one object type once substituted" {
+	const t = createGenericParam("T");
+	const waiting = createIntersectionType([t, createRef(createStruct("", ["mark"], [t], true))]);
+	assert evaluateIntersectionType(waiting) == waiting;
+	const card = createRef(createStruct("", ["title"], [stringType()], true));
+	const merged = peelToStruct(substituteParams(waiting, [t], [card]));
+	assert merged != null && merged.typeNames.length == 2 && merged.typeNames[0] == "title" && merged.typeNames[1] == "mark";
+	assert merged!.typeChildren[1] == card;
+	const clash = substituteParams(waiting, [t], [createRef(createStruct("", ["mark"], [int32Type()], true))]);
+	assert clash.kind == TypeKind.Intersection && !hasGenericParams(clash);
 }
 
 test "a substituted Result carries its substituted body" {

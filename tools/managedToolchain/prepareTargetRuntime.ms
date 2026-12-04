@@ -5,9 +5,9 @@ import { LLVM_PROJECT } from "./sourceEngine";
 
 const USAGE = "prepareTargetRuntime --engine ENGINE_OR_BUNDLE_DIR --target T --llvm-tarball " +
 	LLVM_PROJECT.file + " --sources DIR --cmake CMAKE --ninja NINJA --work DIR --output NEW_DIR [--jobs N]\n" +
-	"builds the C runtime and builtins of target T from pinned upstream source with the engine's " +
+	"builds the target's builtins and supported C/C++ runtimes from pinned source with the engine's " +
 	"clang and writes them into NEW_DIR as an overlay of bundle paths; DIR of --sources holds the " +
-	"pinned source archives under their upstream file names";
+	"pinned source archives (for WASI: wasi-libc-wasi-sdk-34.tar.gz and wasi-sdk-34.tar.gz)";
 const KEYS = [
 	"--engine", "--target", "--llvm-tarball", "--sources", "--cmake", "--ninja",
 	"--work", "--output", "--jobs",

@@ -372,6 +372,29 @@ three handle checks and drop the site.
   prints around two `@wasm` functions in `main.ms`, one reading an initializer that prints):
   refused on the previous compiler in the mixed and tree columns, the same output as all-C in
   c, js, mixed and tree on the candidate (m1m, 2026-11-13). A lazily imported module stays refused.
+- **The wasm half does not check the top-level code it drops** (2026-12-04). The drop ran after the
+  child build's check, so a top-level statement naming a declaration that exists for JS only (an
+  extern under `when (js)` that no wasm-placed code calls, which gets no glue import) stopped the
+  build of a module holding `@wasm` functions: `error: the wasm half failed to build (exit 1, signal
+  0):` `error: Undefined variable 'jsTick'`. The child now drops each user module's top-level code
+  before its check (`compile.ms` `dropJsSideCode`, beside the drop of untested `test` blocks), so
+  those statements are checked once, by the JS build that runs them. Pins
+  `wasmmix/programs/topLevelJsOnly` (the entry and a helper module; a call, a block, a loop, a `try`
+  and an `if` naming JS-only externs) and `topLevelJsOnlyKept` (the LANG.md kept function example
+  with its driver in the same file): on a candidate of main `c7e6d1edc26` both fail in the mixed and
+  tree columns (7 and 3 `Undefined variable` errors); with the fix both pass, the one-file example
+  prints what its two-module form prints (`total 2`, `called`, `total 5`, `called`, the throw naming
+  `jsListen`), and a module variable declared without an initializer and assigned by a top-level
+  statement builds and prints the same on both (rtx, 2026-12-04, Node 24, emcc 5.0.5). On that
+  candidate the boundary unit modules pass, `wasmmix` reads 163/165 with `typedArrayMisuse` and
+  `typedArrayResults` red on main's candidate too (main `8799cc28b3f`, fixed by main `b087957c718`),
+  and the compiler built by itself twice emits the same C (628 files, 0 differing). Not reached,
+  measured in the same run and the same with and without the fix: a function that only JS-side code
+  calls, a module variable's initializer and an import, each naming a JS-only declaration in a module
+  the wasm half loads, still stop the child (`Undefined variable 'jsSeven'`, `Module './p4Api' has
+  no export 'jsSeven'`), because telling them from wasm-placed code needs the parent build's reach;
+  until that is decided such code lives in a module without `@wasm` functions (as `jsAwait` and
+  `jsFunctionKeptThrow` do). Not measured: Chrome; `--release` and `--danger`.
 - **The JS side runs the wasm half's event loop** (2026-11-18). A timer or a promise callback
   wasm-placed code schedules sits in the Emscripten dispatcher (`runtime/promise/dispatchEmcc.c`),
   which an emcc program drains itself by sleeping through JSPI; the wasm half is a library whose
@@ -782,7 +805,10 @@ asks for; the second is outside the gate, because it is a timing on one quiet ma
 
 - **Correct:** `src/test/wasmmix/check.sh` runs every wasm boundary unit test and every wasmmix
   program in all its columns; `WASMMIX_BROWSER=1 CHROME=<path>` adds headless Chrome. It ends with
-  `js-wasm check: GREEN` and exit 0. 2026-12-02 on m1m with `WASMMIX_BROWSER=1`, the installed
+  `js-wasm check: GREEN` and exit 0. 2026-12-04 on m1m with `WASMMIX_BROWSER=1`, a candidate of main
+  `ea0cde52e58` (tree `a427742079ce`, with the kept `JsFunction`) built in the same call by the
+  installed compiler `0edda49e39f`, Node 24.1.0, Chrome 149.0.7827.114, emcc 5.0.5: the nine unit
+  modules 337/337, `wasmmix: 163/163 pass`, `js-wasm check: GREEN`, in 2117 s. 2026-12-02 on m1m with `WASMMIX_BROWSER=1`, the installed
   compiler `1ba31510767` (main of that morning): the nine unit modules 283/283, `wasmmix: 131/131
   pass`, `js-wasm check: GREEN`. 2026-11-29 on the person's Mac with `WASMMIX_BROWSER=1`, main's compiler `b451c9a0749`: 124/124 and `js-wasm check: GREEN` (the unit lines of that run were not kept). 2026-11-12 on m1m with `WASMMIX_BROWSER=1`, a candidate of `wt/js-wasm-one-program`: 100/100 tracked programs, units green. 2026-11-09 on m1m with `WASMMIX_BROWSER=1`: main
   `379c2cb440b` units 188/188 and wasmmix 93/93. A `run-remote.sh` directory on a host keeps files
@@ -807,7 +833,11 @@ asks for; the second is outside the gate, because it is a timing on one quiet ma
   the row's shape. `add x1000` on Node read 11 to 15% above wasm-bindgen's best from then until the
   bound wrappers of 2026-11-23 (2.705 against 2.515, 7.6% above). Its 2026-11-30 closing
   table, with the typed array constructor taking its bytes again, exits 0: 14 of 15 on Node (`primes`
-  parked), 15 of 15 in Chrome, `makeVec 1k` in Chrome 9.4% above wasm-bindgen.
+  parked), 15 of 15 in Chrome, `makeVec 1k` in Chrome 9.4% above wasm-bindgen. Its 2026-12-04 closing
+  table, a quiet run on main `ea0cde52e58`, exits 0 again: 14 of 15 on Node (`primes` parked, 12.7%
+  above), 15 of 15 in Chrome, `makeVec 1k` in Chrome 8.1% above wasm-bindgen; that row was traced on
+  2026-12-02 to read 0.9% to 9.1% above from job to job, so it can miss the 10% bar on a later run
+  with no change in the code.
 
 ## Measurements
 

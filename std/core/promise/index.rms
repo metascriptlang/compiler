@@ -83,15 +83,12 @@ export function msRaiserAsyncStart(retFut: Promise<void>, stepper: () => Promise
 
 function asyncStep(retFut: Promise<void>, stepper: () => Promise<void> | null, scope: ActorScope | null): void {
 	const prev = scopeNow;
-	const prevNext = scopeNowNext;
 	scopeNow = scope;
-	scopeNowNext = actorNext;
 	let next: Promise<void> | null = null;
 	try {
 		next = stepper();
 	} finally {
 		scopeNow = prev;
-		scopeNowNext = prevNext;
 	}
 	if (next == null) return;
 	const again = scope == null ? null : scopeRestamp(scope);
@@ -225,6 +222,10 @@ class ActorCell {
 	terminate: ((reason: ExitReason) => void) | null = null;
 	exitHook: ((from: int64, reason: ExitReason) => void) | null = null;
 	downHook: ((ref: number, from: int64, reason: ExitReason) => void) | null = null;
+	idleHook: (() => void) | null = null;
+	idleMs: int64 = 0;
+	pid: int64 = 0;
+	idleTask: (() => void) | null = null;
 	trap: boolean = false;
 	links: int64[] = [];
 	monitorRefs: int64[] = [];
@@ -249,7 +250,9 @@ let actorNext: int64 = 1;
 export function msActorOpen(): int64 {
 	const pid = actorNext;
 	actorNext = actorNext + 1;
-	actorCells().set(pid, new ActorCell());
+	const cell = new ActorCell();
+	cell.pid = pid;
+	actorCells().set(pid, cell);
 	return pid;
 }
 
@@ -271,6 +274,12 @@ export function msActorOnExit(pid: int64, hook: (from: int64, reason: ExitReason
 export function msActorOnDown(pid: int64, hook: (ref: number, from: int64, reason: ExitReason) => void): void {
 	const cell = actorCells().get(pid);
 	if (cell != null) cell.downHook = hook;
+}
+
+@compilerFunc
+export function msActorOnIdle(pid: int64, hook: () => void): void {
+	const cell = actorCells().get(pid);
+	if (cell != null) cell.idleHook = hook;
 }
 
 function actorDropLink(cell: ActorCell, other: int64): void {
@@ -383,12 +392,9 @@ function actorRefuse(job: ActorJob): void {
 }
 
 let scopeNow: ActorScope | null = null;
-let scopeNowNext: int64 = 0;
 
 function scopeHere(): ActorScope | null {
-	const scope = scopeNow;
-	if (scope == null || scopeNowNext != actorNext) return null;
-	return scope;
+	return scopeNow;
 }
 
 function scopeStampHere(): ActorScope | null {
@@ -402,16 +408,43 @@ function scopeRestamp(scope: ActorScope): ActorScope {
 	return { cell: scope.cell, call: scope.call, order: scope.cell.starts };
 }
 
+interface CtorFrame {
+	scope: ActorScope | null;
+}
+
+let ctorFramesTable: CtorFrame[] | null = null;
+
+function ctorFrames(): CtorFrame[] {
+	const table = ctorFramesTable;
+	if (table != null) return table;
+	const fresh: CtorFrame[] = [];
+	ctorFramesTable = fresh;
+	return fresh;
+}
+
+@compilerFunc
+export function msRaiserActorCtorEnter(pid: int64): void {
+	ctorFrames().push({ scope: scopeNow });
+	const cell = actorCells().get(pid);
+	if (cell == null) return;
+	cell.calls = cell.calls + 1;
+	cell.starts = cell.starts + 1;
+	scopeNow = { cell: cell, call: cell.calls, order: cell.starts };
+}
+
+@compilerFunc
+export function msRaiserActorCtorLeave(pid: int64): void {
+	const frame = ctorFrames().pop();
+	scopeNow = frame.scope;
+}
+
 function runAs(scope: ActorScope | null, fn: () => void): void {
 	const prev = scopeNow;
-	const prevNext = scopeNowNext;
 	scopeNow = scope;
-	scopeNowNext = actorNext;
 	try {
 		fn();
 	} finally {
 		scopeNow = prev;
-		scopeNowNext = prevNext;
 	}
 }
 
@@ -463,6 +496,32 @@ export function msRaiserActorLend(promise: Promise<void>): Promise<void> {
 	return promise;
 }
 
+function idleRestart(cell: ActorCell): void {
+	const armed = cell.idleTask;
+	if (armed != null) {
+		sleepCancel(armed);
+		cell.idleTask = null;
+	}
+	if (!cell.live || cell.idleMs <= 0) return;
+	const task = (): void => {
+		cell.idleTask = null;
+		if (!cell.live || cell.idleMs <= 0) return;
+		const hook = cell.idleHook;
+		if (hook != null && cell.head >= cell.jobs.length) actorEnqueue(cell.pid, { run: hook, runAsync: null, reply: null });
+		idleRestart(cell);
+	};
+	cell.idleTask = task;
+	sleepTask(cell.idleMs as number, task);
+}
+
+@compilerFunc
+export function msRaiserActorSetIdleTimeout(pid: int64, ms: number): void {
+	const cell = actorCells().get(pid);
+	if (cell == null) return;
+	cell.idleMs = ms as int64;
+	idleRestart(cell);
+}
+
 function actorKick(cell: ActorCell): void {
 	sleepTask(0, (): void => { actorPump(cell); });
 }
@@ -492,17 +551,15 @@ async function actorPump(cell: ActorCell): Promise<void> {
 			const suspending = job.runAsync;
 			cell.calls = cell.calls + 1;
 			cell.starts = cell.starts + 1;
+			if (cell.idleMs > 0) idleRestart(cell);
 			const prev = scopeNow;
-			const prevNext = scopeNowNext;
 			scopeNow = { cell: cell, call: cell.calls, order: cell.starts };
-			scopeNowNext = actorNext;
 			let running: Promise<void> | null = null;
 			try {
 				if (suspending != null) running = suspending();
 				else if (sync != null) sync();
 			} finally {
 				scopeNow = prev;
-				scopeNowNext = prevNext;
 			}
 			if (running != null) await running;
 		} catch (e) {
@@ -559,6 +616,7 @@ export function msActorStop(pid: int64, reason: ExitReason): void {
 	cell.live = false;
 	actorCells().delete(pid);
 	actorDropNames(pid);
+	idleRestart(cell);
 	const ownedTimers = cell.timerIds;
 	cell.timerIds = [];
 	for (const id of ownedTimers) {

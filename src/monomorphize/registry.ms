@@ -6,15 +6,13 @@ import { hashToBase36 } from "std/hash";
 import { callConvKey, createFunction, createClosureType, createTuple, createUnion, numberType, int32Type, stringType, booleanType, nominalTypeKeyIn, hasTypeIdentity, isMaybeType, representedPayload, isBrandDistinct, peelTransparentInstance } from "../checker/types";
 import { ModuleNameRoots, buildModuleNameRoots, mangleModuleName, setModuleNameRoots } from "../codegen/c/names";
 
-// Field-name + field-type signature for a nameless struct. Named field types key
-// by name and stop, so a cycle (which always passes through a named type in
-// surface syntax) cannot recurse forever.
-function monoStructuralKey(roots: Readonly<ModuleNameRoots>, t: Readonly<Type>): string {
+// Field-name + field-type signature for a nameless struct.
+function monoStructuralKey(roots: Readonly<ModuleNameRoots>, t: Readonly<Type>, keying: Cursor<Readonly<Type>>[]): string {
 	let key = "";
 	for (let i = 0; i < t.typeNames.length; i += 1) {
 		if (i > 0) key = key + ",";
 		key = key + t.typeNames[i] + ":";
-		key = key + (i < t.typeChildren.length ? monoTypeKeyIn(roots, t.typeChildren[i]) : "void");
+		key = key + (i < t.typeChildren.length ? monoKeyAt(roots, keying, t.typeChildren[i]) : "void");
 	}
 	return key;
 }
@@ -94,8 +92,17 @@ export function monoTypeKey(t: Readonly<Type | null>): string {
 }
 
 export function monoTypeKeyIn(roots: Readonly<ModuleNameRoots>, t: Readonly<Type | null>): string {
+	return monoKeyAt(roots, [], t);
+}
+
+function monoKeyAt(roots: Readonly<ModuleNameRoots>, keying: Cursor<Readonly<Type>>[], t: Readonly<Type | null>): string {
 	if (t == null) return "null";
-	const key = monoTypeKeyBody(roots, t);
+	for (let i = 0; i < keying.length; i += 1) {
+		if (keying[i] == t) return "rec" + (keying.length - i).toString();
+	}
+	keying.push(t);
+	defer keying.pop();
+	const key = monoTypeKeyBody(roots, t, keying);
 	const counted = t.typeFlags.has(TypeFlag.IsUnowned) ? "unowned_" + key : key;
 	return t.typeFlags.has(TypeFlag.IsReadonly) ? "ro_" + counted : counted;
 }
@@ -105,7 +112,7 @@ function monoDeclaredName(t: Readonly<Type>): string {
 	return disamb == 0 ? t.typeName : t.typeName + "_u" + String(disamb);
 }
 
-function monoTypeKeyBody(roots: Readonly<ModuleNameRoots>, t: Readonly<Type>): string {
+function monoTypeKeyBody(roots: Readonly<ModuleNameRoots>, t: Readonly<Type>, keying: Cursor<Readonly<Type>>[]): string {
 	return match (t.kind) {
 		TypeKind.Number => "float64",
 		TypeKind.String => "string",
@@ -115,7 +122,7 @@ function monoTypeKeyBody(roots: Readonly<ModuleNameRoots>, t: Readonly<Type>): s
 		TypeKind.Int8 => "int8",
 		TypeKind.Int16 => "int16",
 		TypeKind.Int32 => "int32",
-		TypeKind.Int64 => t.sym != null && t.sym.symbolKind == SymbolKind.Actor ? monoTypeKeyIn(roots, t.sym.symbolType) : "int64",
+		TypeKind.Int64 => t.sym != null && t.sym.symbolKind == SymbolKind.Actor ? monoKeyAt(roots, keying, t.sym.symbolType) : "int64",
 		TypeKind.Uint8 => "uint8",
 		TypeKind.Uint16 => "uint16",
 		TypeKind.Uint32 => "uint32",
@@ -124,13 +131,13 @@ function monoTypeKeyBody(roots: Readonly<ModuleNameRoots>, t: Readonly<Type>): s
 		TypeKind.Float64 => "float64",
 		TypeKind.Char => "char",
 		TypeKind.CString => "cstring",
-		TypeKind.Array => "arr_" + monoTypeKeyIn(roots, t.typeReturn),
-		TypeKind.Ref => "ref_" + monoTypeKeyIn(roots, t.typeReturn),
-		TypeKind.Ptr => "ptr_" + monoTypeKeyIn(roots, t.typeReturn),
-		TypeKind.EnumLiteral => "k" + (t.kind as number).toString() + "_" + monoTypeKeyIn(roots, t.typeReturn) + "_" + (t.typeNames.length > 0 ? t.typeNames[0] : ""),
+		TypeKind.Array => "arr_" + monoKeyAt(roots, keying, t.typeReturn),
+		TypeKind.Ref => "ref_" + monoKeyAt(roots, keying, t.typeReturn),
+		TypeKind.Ptr => "ptr_" + monoKeyAt(roots, keying, t.typeReturn),
+		TypeKind.EnumLiteral => "k" + (t.kind as number).toString() + "_" + monoKeyAt(roots, keying, t.typeReturn) + "_" + (t.typeNames.length > 0 ? t.typeNames[0] : ""),
 		TypeKind.Struct | TypeKind.Enum => {
-			if (t.typeName == "") return "anon" + hashToBase36(monoStructuralKey(roots, t));
-			if (isMaybeType(t) && t.typeReturn != null && representedPayload(t.typeReturn) != t.typeReturn) return "Maybe_" + monoTypeKeyIn(roots, t.typeReturn);
+			if (t.typeName == "") return "anon" + hashToBase36(monoStructuralKey(roots, t, keying));
+			if (isMaybeType(t) && t.typeReturn != null && representedPayload(t.typeReturn) != t.typeReturn) return "Maybe_" + monoKeyAt(roots, keying, t.typeReturn);
 			if (t.typeFlags.has(TypeFlag.DuVariant)) return t.typeName + "_" + hashToBase36(nominalTypeKeyIn(roots, t));
 			const owner = monoOwnerPath(roots, t);
 			const name = monoDeclaredName(t);
@@ -139,27 +146,27 @@ function monoTypeKeyBody(roots: Readonly<ModuleNameRoots>, t: Readonly<Type>): s
 		},
 		TypeKind.GenericInstance => {
 			const seen = peelTransparentInstance(t);
-			if (seen != t) return monoTypeKeyIn(roots, seen);
+			if (seen != t) return monoKeyAt(roots, keying, seen);
 			let key = monoBaseNameIn(roots, t.typeName, monoGenericOwner(roots, t));
 			let i = 0;
 			while (i < t.typeChildren.length) {
-				key = key + "_" + monoTypeKeyIn(roots, t.typeChildren[i]);
+				key = key + "_" + monoKeyAt(roots, keying, t.typeChildren[i]);
 				i = i + 1;
 			}
 			return key;
 		},
 		TypeKind.Alias => {
 			if (t.typeReturn == null) throw new Error("internal: alias '" + t.typeName + "' has no target in monoTypeKey");
-			return monoTypeKeyIn(roots, t.typeReturn);
+			return monoKeyAt(roots, keying, t.typeReturn);
 		},
-		TypeKind.SizedArray => "sizedArr_" + t.typeValue.toString() + "_" + monoTypeKeyIn(roots, t.typeReturn),
-		TypeKind.Span => "span_" + monoTypeKeyIn(roots, t.typeReturn),
-		TypeKind.Set => "set_" + monoTypeKeyIn(roots, t.typeReturn),
-		TypeKind.Var => "var_" + monoTypeKeyIn(roots, t.typeReturn),
-		TypeKind.Borrow => "borrow_" + monoTypeKeyIn(roots, t.typeReturn),
+		TypeKind.SizedArray => "sizedArr_" + t.typeValue.toString() + "_" + monoKeyAt(roots, keying, t.typeReturn),
+		TypeKind.Span => "span_" + monoKeyAt(roots, keying, t.typeReturn),
+		TypeKind.Set => "set_" + monoKeyAt(roots, keying, t.typeReturn),
+		TypeKind.Var => "var_" + monoKeyAt(roots, keying, t.typeReturn),
+		TypeKind.Borrow => "borrow_" + monoKeyAt(roots, keying, t.typeReturn),
 		TypeKind.Distinct => {
-			if (isBrandDistinct(t)) return "brand_" + monoTypeKeyIn(roots, t.typeReturn) + "_" + hashToBase36(t.typeName);
-			if (t.typeName == "") return "distinct_" + monoTypeKeyIn(roots, t.typeReturn);
+			if (isBrandDistinct(t)) return "brand_" + monoKeyAt(roots, keying, t.typeReturn) + "_" + hashToBase36(t.typeName);
+			if (t.typeName == "") return "distinct_" + monoKeyAt(roots, keying, t.typeReturn);
 			const owner = monoOwnerPath(roots, t);
 			const name = monoDeclaredName(t);
 			if (owner != "") return "distinct_" + name + "_" + ownerHash(roots, owner);
@@ -168,9 +175,9 @@ function monoTypeKeyBody(roots: Readonly<ModuleNameRoots>, t: Readonly<Type>): s
 		TypeKind.Function => {
 			let key = "fn" + t.typeChildren.length.toString() + callConvKey(t);
 			for (const child of t.typeChildren) {
-				key = key + "_" + monoTypeKeyIn(roots, child);
+				key = key + "_" + monoKeyAt(roots, keying, child);
 			}
-			return key + "_r_" + monoTypeKeyIn(roots, t.typeReturn);
+			return key + "_r_" + monoKeyAt(roots, keying, t.typeReturn);
 		},
 		TypeKind.Union => {
 			if (t.typeName != "") {
@@ -181,14 +188,14 @@ function monoTypeKeyBody(roots: Readonly<ModuleNameRoots>, t: Readonly<Type>): s
 			}
 			let key = "union" + t.typeChildren.length.toString();
 			for (const child of t.typeChildren) {
-				key = key + "_" + monoTypeKeyIn(roots, child);
+				key = key + "_" + monoKeyAt(roots, keying, child);
 			}
 			return key;
 		},
 		TypeKind.Tuple => {
 			let key = "tuple" + t.typeChildren.length.toString();
 			for (const child of t.typeChildren) {
-				key = key + "_" + monoTypeKeyIn(roots, child);
+				key = key + "_" + monoKeyAt(roots, keying, child);
 			}
 			return key;
 		},
@@ -196,8 +203,8 @@ function monoTypeKeyBody(roots: Readonly<ModuleNameRoots>, t: Readonly<Type>): s
 		_ => {
 			let key = "k" + (t.kind as number).toString() + "n" + t.typeChildren.length.toString();
 			if (t.typeName != "") key = key + "_" + hashToBase36(t.typeName);
-			key = key + (t.typeReturn != null ? "_r_" + monoTypeKeyIn(roots, t.typeReturn) : "_v");
-			for (const child of t.typeChildren) key = key + "_" + monoTypeKeyIn(roots, child);
+			key = key + (t.typeReturn != null ? "_r_" + monoKeyAt(roots, keying, t.typeReturn) : "_v");
+			for (const child of t.typeChildren) key = key + "_" + monoKeyAt(roots, keying, child);
 			return key;
 		},
 	};

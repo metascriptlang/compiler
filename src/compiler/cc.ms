@@ -1471,7 +1471,7 @@ export function compileDirKey(lead: string[], trail: string[]): string {
 	let debugInfo = false;
 	for (const arg of lead.concat(trail)) {
 		if (arg.startsWith(PREFIX_MAP) || arg.startsWith("-fdebug-prefix-map=") || arg.startsWith("-fdebug-compilation-dir")) return "";
-		if (arg.startsWith("-g") && arg != "-g0") debugInfo = true;
+		if (arg.startsWith("-g") && arg != "-g0" && !arg.startsWith("-gno-")) debugInfo = true;
 	}
 	return debugInfo ? ` | compile-dir ${cwd()}` : "";
 }
@@ -1479,7 +1479,7 @@ export function compileDirKey(lead: string[], trail: string[]): string {
 const PREFIX_MAP = "-ffile-prefix-map=";
 
 function keyedArgs(args: string[]): string[] {
-	return prefixMapsByToken(withoutIncludeDirs(args));
+	return withoutIncludeDirs(prefixMapsByToken(args));
 }
 
 export function prefixMapsByToken(args: string[]): string[] {
@@ -2496,12 +2496,25 @@ test "a debug object key names the compile directory unless a prefix map or a fi
 	assert compileDirKey(["-O0", "-g", "-fdebug-compilation-dir=."], []) == "";
 }
 
+test "a flag that only shapes debug info does not key an object by its compile directory" {
+	assert compileDirKey(["-O2", "-gno-codeview-command-line"], []) == "";
+	assert compileDirKey(["-O2", "-g0"], []) == "";
+	assert compileDirKey(["-O0", "-gcodeview", "-gno-codeview-command-line"], ["-g"]) == ` | compile-dir ${cwd()}`;
+}
+
 test "an object key names a trimmed root by its token, so two checkouts of one tree share it" {
 	const a = keyedArgs(["-O2", "-I/work/a/runtime", "-ffile-prefix-map=/work/a=.", "-ffile-prefix-map=/opt/msc-1=msc"]);
 	const b = keyedArgs(["-O2", "-I/work/b/runtime", "-ffile-prefix-map=/work/b=.", "-ffile-prefix-map=/opt/msc-2=msc"]);
 	assert a.join(" ") == "-O2 -ffile-prefix-map=. -ffile-prefix-map=msc";
 	assert a.join(" ") == b.join(" ");
 	assert keyedArgs(["-ffile-prefix-map=/work/a=pkg"]).join(" ") != keyedArgs(["-ffile-prefix-map=/work/a=."]).join(" ");
+}
+
+test "a trimmed root with a space in its path keys by its token too" {
+	const a = keyedArgs(["-O2", "-I/work/store first/runtime", "-ffile-prefix-map=/work/store first=.", "-DNAME=a b"]);
+	const b = keyedArgs(["-O2", "-I/work/store second/runtime", "-ffile-prefix-map=/work/store second=.", "-DNAME=a b"]);
+	assert a.join(" ") == "-O2 -ffile-prefix-map=. \"-DNAME=a b\"", a.join(" ");
+	assert a.join(" ") == b.join(" ");
 }
 
 test "trim mode maps the roots for a compiler named by a command line, the prepared bundle's form" {

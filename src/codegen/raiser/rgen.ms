@@ -34,13 +34,13 @@ import {
 } from "./context";
 import { compileStmt, compileBodyReleasingOnRaise, threadConstantTests, dropDeadConstantLoads } from "./statements";
 import { bodyIsErrorBlind } from "../../checker/raises";
-import { compilePackedExpr, compileExpr, classTargetKey, emitsRoutine, classTypeOperand, compileHostForward, runtimeHostName, noteHostSignature } from "./expressions";
+import { compilePackedExpr, compileExpr, staticCalleeIndex, classTargetKey, emitsRoutine, classTypeOperand, compileHostForward, runtimeHostName, noteHostSignature } from "./expressions";
 import { createLegacyEntry, locationResult } from "./packedCalls";
-import { packedSlotShapeOf } from "./valueCopy";
+import { packedSlotShapeOf, countedSlotShapeOf } from "./valueCopy";
 import { createVmLayouts } from "./layout";
 import { RaiserSlotShape } from "../../raiser/bytecode";
-import { HiddenDerefData, HiddenStdConvData, ArrayAccessData, CallExprData, UnaryExprData, BinaryExprData, MemberExprData } from "../../ast/node";
-import { skipModifier, TypeVisitSet } from "../../checker/types";
+import { HiddenDerefData, HiddenStdConvData, ArrayAccessData, ReturnStmtData, CallExprData, UnaryExprData, BinaryExprData, MemberExprData } from "../../ast/node";
+import { skipModifier, TypeVisitSet, typeKey, isSinkTypeForParam } from "../../checker/types";
 import { isFrameOwnershipCall, countedBlockHook } from "./drcLower";
 import { raiserCountedBlockEligible } from "../../analyzer/classify";
 import { emitZeroValue, allocFor, regClassOf, zeroScalar, fieldInst, layoutOf, slotKindsOf } from "./valueCopy";
@@ -220,64 +220,130 @@ function collectRootsIn(s: RaiserCompState, node: Node, aliases: Symbol[]): void
 	forEachChild(node, (child: Node): void => collectRootsIn(s, child, aliases));
 }
 
-// A local whose every use is converted to a counted frame block: the declaration, an object literal assigned or sunk
-// into it, a field read, its destroy and its wasMoved. One use outside that list leaves the local a cell.
-export function collectCountedLocals(s: RaiserCompState, body: Node): void {
-	const candidates = new HashSet<Symbol>();
+interface CountedScan {
+	s: RaiserCompState;
+	candidates: HashSet<Symbol>;
+	sunk: HashSet<Symbol>;
+	selfIdx: int32;
+	selfParams: Symbol[];
+	resultCounted: boolean;
+}
+
+// A local or parameter whose every use is converted to a counted frame block: the declaration, an object literal assigned
+// or sunk into it, a copy of it into another such local, a field read, its destroy and its wasMoved, and its pass as an
+// argument to a routine whose parameter is a counted block, and, in a routine whose result is a counted block, its return. One
+// use outside that list leaves it a cell. The answer is whether every return of such a routine hands on a counted value.
+export function collectCountedLocals(s: RaiserCompState, body: Node, params: Symbol[] = [], selfIdx: int32 = -1, selfParams: Symbol[] = [], resultCounted: boolean = false): boolean {
+	const scan: CountedScan = { s, candidates: new HashSet<Symbol>(), sunk: new HashSet<Symbol>(), selfIdx, selfParams, resultCounted };
 	const found: Symbol[] = [];
-	findCountedLocals(body, candidates, found);
-	if (found.length == 0) return;
+	for (const param of params) {
+		scan.candidates.add(param);
+		found.push(param);
+	}
+	findCountedLocals(body, scan, found);
+	if (found.length == 0) return !resultCounted || countedReturnsOk(s, body, scan);
 	let before = -1;
 	for (let count = found.length; count != before; ) {
 		before = count;
-		const sunk = new HashSet<Symbol>();
-		scanCountedUses(body, [], false, candidates, sunk);
+		scan.sunk = new HashSet<Symbol>();
+		scanCountedUses(body, [], false, scan);
 		count = 0;
-		for (const sym of found) if (candidates.has(sym)) count += 1;
+		for (const sym of found) if (scan.candidates.has(sym)) count += 1;
 	}
-	for (const sym of found) if (candidates.has(sym) && !s.legacyRoots.has(sym)) s.countedLocals.add(sym);
+	for (const sym of found) if (scan.candidates.has(sym) && !s.legacyRoots.has(sym)) s.countedLocals.add(sym);
+	return !resultCounted || countedReturnsOk(s, body, scan);
 }
 
-function findCountedLocals(node: Node, candidates: HashSet<Symbol>, found: Symbol[]): void {
+function findCountedLocals(node: Node, scan: CountedScan, found: Symbol[]): void {
 	if (node.kind == NodeKind.VariableDecl && node.resolvedSym != null && raiserCountedBlockEligible(node.nodeType)) {
 		const init = (node.data as VariableDeclData).initializer;
-		if (init == null || init.kind == NodeKind.NullLiteral || init.kind == NodeKind.ObjectLiteral) {
-			candidates.add(node.resolvedSym);
+		if (init == null || init.kind == NodeKind.NullLiteral || init.kind == NodeKind.ObjectLiteral || init.kind == NodeKind.Identifier || init.kind == NodeKind.CallExpr && callReturnsCountedBlock(scan, init.data as CallExprData)) {
+			scan.candidates.add(node.resolvedSym);
 			found.push(node.resolvedSym);
 		}
 	}
-	forEachChild(node, (child: Node): void => findCountedLocals(child, candidates, found));
+	forEachChild(node, (child: Node): void => findCountedLocals(child, scan, found));
+}
+
+function callReturnsCountedBlock(scan: CountedScan, call: CallExprData): boolean {
+	const idx = staticCalleeIndex(scan.s, call);
+	if (idx < 0) return false;
+	const plan = scan.s.funcMap.packed.get(idx);
+	if (plan != null) return plan.shape.result.block && plan.resultType != null && raiserCountedBlockEligible(plan.resultType);
+	return idx == scan.selfIdx && scan.resultCounted;
 }
 
 function isFunctionLike(kind: NodeKind): boolean {
 	return kind == NodeKind.FunctionDecl || kind == NodeKind.ArrowFunction || kind == NodeKind.FunctionExpr || kind == NodeKind.MethodDecl || kind == NodeKind.ConstructorDecl || kind == NodeKind.ClassDecl;
 }
 
-function scanCountedUses(node: Node, up: Node[], inFunction: boolean, candidates: HashSet<Symbol>, sunk: HashSet<Symbol>): void {
-	if (node.kind == NodeKind.Identifier && node.resolvedSym != null && candidates.has(node.resolvedSym) && (inFunction || !admitsCountedUse(node, up, candidates, sunk))) {
-		candidates.delete(node.resolvedSym);
+function scanCountedUses(node: Node, up: Node[], inFunction: boolean, scan: CountedScan): void {
+	if (node.kind == NodeKind.VariableDecl && node.resolvedSym != null && scan.candidates.has(node.resolvedSym)) {
+		const init = (node.data as VariableDeclData).initializer;
+		if (init != null && init.kind == NodeKind.Identifier && (init.resolvedSym == null || !scan.candidates.has(init.resolvedSym))) scan.candidates.delete(node.resolvedSym);
+	}
+	if (node.kind == NodeKind.Identifier && node.resolvedSym != null && scan.candidates.has(node.resolvedSym) && (inFunction || !admitsCountedUse(node, up, scan))) {
+		scan.candidates.delete(node.resolvedSym);
 	}
 	const nested = inFunction || isFunctionLike(node.kind);
 	up.push(node);
-	forEachChild(node, (child: Node): void => scanCountedUses(child, up, nested, candidates, sunk));
+	forEachChild(node, (child: Node): void => scanCountedUses(child, up, nested, scan));
 	up.pop();
 }
 
-function admitsCountedUse(id: Node, up: Node[], candidates: HashSet<Symbol>, sunk: HashSet<Symbol>): boolean {
+function passesToCountedBlock(scan: CountedScan, call: CallExprData, id: Node): boolean {
+	if (id.nodeType == null || id.resolvedSym == null) return false;
+	const idx = staticCalleeIndex(scan.s, call);
+	if (idx < 0) return false;
+	const plan = scan.s.funcMap.packed.get(idx);
+	let slot: int32 = 0;
+	let found = false;
+	for (const arg of call.arguments) {
+		if (arg.nodeType != null && arg.nodeType.kind == TypeKind.Void) continue;
+		if (arg.kind == NodeKind.Identifier && arg.resolvedSym == id.resolvedSym) {
+			found = true;
+			const block = plan != null ? slot < plan.shape.params.length && plan.shape.params[slot].block && typeKey(plan.paramTypes[slot]) == typeKey(id.nodeType)
+				: idx == scan.selfIdx && slot < scan.selfParams.length && scan.candidates.has(scan.selfParams[slot]) && typeKey(scan.selfParams[slot].symbolType!) == typeKey(id.nodeType);
+			if (!block) return false;
+		}
+		slot += 1;
+	}
+	return found;
+}
+
+function isParam(scan: CountedScan, id: Node): boolean {
+	return id.resolvedSym != null && scan.selfParams.includes(id.resolvedSym);
+}
+
+function admitsCountedUse(id: Node, up: Node[], scan: CountedScan): boolean {
+	const candidates = scan.candidates;
+	const sunk = scan.sunk;
 	const parent = up.length > 0 ? up[up.length - 1] : null;
 	const grand = up.length > 1 ? up[up.length - 2] : null;
 	if (parent == null) return false;
+	if (parent.kind == NodeKind.CallExpr) {
+		const call = parent.data as CallExprData;
+		return call.callee != id && passesToCountedBlock(scan, call, id);
+	}
+	if (parent.kind == NodeKind.ReturnStmt) return scan.resultCounted && !isParam(scan, id);
+	if (parent.kind == NodeKind.VariableDecl) return parent.resolvedSym != null && candidates.has(parent.resolvedSym);
 	if (parent.kind == NodeKind.BinaryExpr) {
 		const d = parent.data as BinaryExprData;
-		return d.operator == "=" && d.left == id && d.right.kind == NodeKind.ObjectLiteral && grand != null && grand.kind == NodeKind.ExprStmt;
+		if (d.operator == "=" && d.left.kind == NodeKind.Identifier && d.right.kind == NodeKind.Identifier && d.left.resolvedSym == d.right.resolvedSym) return grand != null && grand.kind == NodeKind.ExprStmt;
+		return d.operator == "=" && d.left == id && !isParam(scan, id) && (d.right.kind == NodeKind.ObjectLiteral || d.right.kind == NodeKind.CallExpr && callReturnsCountedBlock(scan, d.right.data as CallExprData)) && grand != null && grand.kind == NodeKind.ExprStmt;
 	}
 	if (parent.kind == NodeKind.HiddenAddr) {
 		if (grand == null || grand.kind != NodeKind.CallExpr) return false;
 		const call = grand.data as CallExprData;
 		const hook = countedBlockHook(call);
+		if (hook == 3) {
+			if (call.arguments[0] == parent && isParam(scan, id)) return false;
+			const other = unwrapAddr(call.arguments[call.arguments[0] == parent ? 1 : 0]);
+			return other.kind == NodeKind.Identifier && other.resolvedSym != null && candidates.has(other.resolvedSym);
+		}
 		if (call.arguments[0] == parent) {
 			if (hook == 1) return true;
-			if (hook != 2) return false;
+			if (hook != 2 || isParam(scan, id)) return false;
 			const source = unwrapAddr(call.arguments[1]);
 			return source.kind == NodeKind.ObjectLiteral || source.kind == NodeKind.Identifier && source.resolvedSym != null && candidates.has(source.resolvedSym);
 		}
@@ -296,6 +362,20 @@ function admitsCountedUse(id: Node, up: Node[], candidates: HashSet<Symbol>, sun
 		return grand.kind != NodeKind.HiddenAddr && grand.kind != NodeKind.UnaryExpr && grand.kind != NodeKind.UpdateExpr;
 	}
 	return false;
+}
+
+function countedReturnsOk(s: RaiserCompState, node: Node, scan: CountedScan): boolean {
+	if (isFunctionLike(node.kind)) return true;
+	if (node.kind == NodeKind.ReturnStmt) {
+		const arg = (node.data as ReturnStmtData).argument;
+		if (arg == null) return true;
+		if (arg.kind == NodeKind.ObjectLiteral) return true;
+		if (arg.kind == NodeKind.CallExpr) return callReturnsCountedBlock(scan, arg.data as CallExprData);
+		return arg.kind == NodeKind.Identifier && arg.resolvedSym != null && s.countedLocals.has(arg.resolvedSym) && !scan.selfParams.includes(arg.resolvedSym);
+	}
+	let ok = true;
+	forEachChild(node, (child: Node): void => { if (ok && !countedReturnsOk(s, child, scan)) ok = false; });
+	return ok;
 }
 
 function unwrapAddr(node: Node): Node {
@@ -322,20 +402,32 @@ export function planPackedRoutine(funcMap: RaiserFuncMap, idx: int32, params: Sy
 	const s = createCompState();
 	if (locationResult(s, resultType, new TypeVisitSet())) return false;
 	collectLegacyRoots(s, body);
+	s.funcMap = funcMap;
+	const countedCandidates = params.filter((param: Symbol): boolean => !s.legacyRoots.has(param) && raiserCountedBlockEligible(param.symbolType));
+	let resultCounted = raiserCountedBlockEligible(resultType) && !isExpressionBody(body);
+	if (countedCandidates.length > 0 || resultCounted) {
+		if (!collectCountedLocals(s, body, countedCandidates, idx, params, resultCounted) && resultCounted) {
+			resultCounted = false;
+			s.countedLocals = new HashSet<Symbol>();
+			collectCountedLocals(s, body, countedCandidates, idx, params, false);
+		}
+	}
 	const layouts = createVmLayouts();
 	const paramTypes: Type[] = [];
 	const shapes: RaiserSlotShape[] = [];
 	let block = false;
 	for (const param of params) {
 		paramTypes.push(param.symbolType!);
-		const packed = !s.legacyRoots.has(param) ? packedSlotShapeOf(layouts, param.symbolType) : null;
+		const packed = !s.legacyRoots.has(param) ? packedSlotShapeOf(layouts, param.symbolType) ?? (s.countedLocals.has(param) ? countedSlotShapeOf(layouts, param.symbolType) : null) : null;
 		const shape: RaiserSlotShape = packed ?? { words: 1, block: false };
 		shapes.push(shape);
 		if (shape.block) block = true;
 	}
-	const result: RaiserSlotShape = packedSlotShapeOf(layouts, resultType) ?? { words: 1, block: false };
+	const result: RaiserSlotShape = packedSlotShapeOf(layouts, resultType) ?? (resultCounted ? countedSlotShapeOf(layouts, resultType) : null) ?? { words: 1, block: false };
 	if (!block && !result.block) return false;
-	funcMap.packed.set(idx, { paramTypes, resultType, shape: { result, params: shapes }, entryIdx });
+	const sinkParams: boolean[] = [];
+	for (const formal of routine.symbolType.typeChildren) if (formal.kind != TypeKind.Void) sinkParams.push(isSinkTypeForParam(formal));
+	funcMap.packed.set(idx, { paramTypes, resultType, shape: { result, params: shapes }, sinkParams, entryIdx });
 	return true;
 }
 
@@ -349,7 +441,11 @@ export function compileFuncBody(funcMap: RaiserFuncMap, fnName: string, paramSym
 	const legacyParams: Symbol[] = [];
 	for (let i = 0; i < paramSyms.length; i += 1) if (packed == null || !packed.shape.params[i].block) legacyParams.push(paramSyms[i]);
 	collectLegacyRoots(s, body, legacyParams);
-	collectCountedLocals(s, body);
+	const countedParams: Symbol[] = [];
+	for (let i = 0; i < paramSyms.length; i += 1) if (packed != null && packed.shape.params[i].block && raiserCountedBlockEligible(paramSyms[i].symbolType)) countedParams.push(paramSyms[i]);
+	const resultCounted = packed != null && packed.shape.result.block && raiserCountedBlockEligible(packed.resultType);
+	if (!collectCountedLocals(s, body, countedParams, idx != null ? idx : -1, paramSyms, resultCounted)) throw new Error(`internal: '${fnName}' is planned with a counted block result but a return in the body hands on another value`);
+	for (const param of countedParams) if (!s.countedLocals.has(param)) throw new Error(`internal: parameter '${param.name}' is planned as a counted block but a use in the body keeps it a cell`);
 	s.resultType = routine != null && routine.symbolType != null ? routine.symbolType.typeReturn : null;
 	s.resultShape = packed != null ? packed.shape.result : null;
 	for (let i = 0; i < paramSyms.length; i += 1) {
@@ -544,7 +640,7 @@ export function appendProgramToImage(image: RaiserModule, funcMap: RaiserFuncMap
 		const func = compileFuncBody(funcMap, r.fnName, r.paramSyms, r.body, null, r.routine);
 		image.functions[r.idx] = func;
 		const packed = funcMap.packed.get(r.idx as int32);
-		if (packed != null) image.functions[packed.entryIdx] = createLegacyEntry(r.idx as int32, func, packed.paramTypes, packed.resultType);
+		if (packed != null) image.functions[packed.entryIdx] = createLegacyEntry(r.idx as int32, func, packed.paramTypes, packed.resultType, packed.sinkParams);
 	}
 	for (const c of ctors) {
 		image.functions[c.idx] = compileClassConstructor(funcMap, c.className, c.classBody, c.ctorSyms, c.ctorBody, null, c.classSym);
@@ -939,7 +1035,7 @@ export function generateRaiserProject(modules: RaiserModuleInput[], dispatchRegi
 			functions[idx] = compileFuncBody(globalFuncMap, dcl.fnName, dcl.paramSyms, dcl.body, globals, dcl.routine);
 		}
 		const packed = globalFuncMap.packed.get(idx);
-		if (packed != null) functions[packed.entryIdx] = createLegacyEntry(idx, functions[idx], packed.paramTypes, packed.resultType);
+		if (packed != null) functions[packed.entryIdx] = createLegacyEntry(idx, functions[idx], packed.paramTypes, packed.resultType, packed.sinkParams);
 		setRaiserModulePath(prevModule);
 	};
 	registerRaiserFuncDemand(demandBody);

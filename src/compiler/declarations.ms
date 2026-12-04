@@ -448,6 +448,7 @@ function structuralSyntax(state: DeclarationState, t: Type): string {
 			}
 		},
 		TypeKind.Mapped => { return mappedSyntax(state, t); },
+		TypeKind.Intersection => { return "(" + joinedTypes(state, t.typeChildren, " & ") + ")"; },
 		_ => {},
 	}
 	return fail(state, "unsupported public type kind " + t.kind.toString() +

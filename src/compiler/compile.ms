@@ -14,7 +14,7 @@ import { BinaryExprData, CallExprData, NewExprData, ClassDeclData, DecoratedDecl
 import { forEachChild } from "../ast/visitor";
 import { exportedFunctionOf } from "../checker/decoratorHelpers";
 import { duVariantMark, duVariantsFrom, replayDuVariants, heldNotesFrom, replayHeldNotes } from "../checker/types";
-import { CheckerContext, CheckerError, mintJournalOpen, mintJournalTake, replayMints, ExportedSymInfo, GcMode, dispatchOverridesFor, dispatchRegistryVersion, routineFlagTextMark, routineFlagTextKeysFrom, prewarmRoutineFlagTexts, hasErrors, hasFatalErrors, errorCount, findModuleExports, isGenericFn, isOutsideResolvedStd, isStaticExtensionSym, Severity, ExportRegistry, JsImportEntry } from "../checker/context";
+import { CheckerContext, CheckerError, mintJournalOpen, mintJournalTake, replayMints, ExportedSymInfo, GcMode, dispatchOverridesFor, dispatchRegistryVersion, routineFlagTextMark, routineFlagTextKeysFrom, prewarmRoutineFlagTexts, hasErrors, hasFatalErrors, errorCount, findModuleExports, isGenericFn, isOutsideResolvedStd, isOutsideStdRoot, isStaticExtensionSym, Severity, ExportRegistry, JsImportEntry } from "../checker/context";
 import { checkModuleGraph, getPreludeContext, setGraphCheckTiming, loadStdGlobalImportModules, loadExtraGlobalImportModules, CheckSession } from "../checker/orchestrator";
 import { validateTypedAST } from "../checker/validate";
 import { transformProgram, transformProgramHead, transformProgramTail, transformJsUnitBody, transformProgramMiddle, transformProgramFinish, TransformHead } from "../transform/index";
@@ -640,6 +640,7 @@ function loadAndCheckGraph(entryPath: string, config: ResolverConfig, opts: CliO
 	if (graph.errors.length > 0) stopBuild();
 	exitOnModuleErrors(graph, "error");
 	if (testBuild && (opts.testsInDir || opts.testsShards > 1)) dropUntestedTestDecls(graph, testedModules(graph.loadOrder, entryPath, opts));
+	if (opts.wasmHalf) dropJsSideCode(graph, entryPath, config.stdPath);
 
 	if (opts.verbose) verboseLog("cross-module type check");
 	// Pass targetOs through so @platform("...") directives are filtered against
@@ -4611,7 +4612,7 @@ resetLiftedOps();
 		const lines = readInitThunks(opts);
 		for (const cm of checkedMods) {
 			if (cm.modPath == entryPath || isWasmGlueModule(cm.modPath) || !isOutsideResolvedStd(cm.ctx, cm.modPath)) continue;
-			const applied = applyInitThunks(withoutJsSideCode(cm.program), cm.modPath, lines);
+			const applied = applyInitThunks(cm.program, cm.modPath, lines);
 			if (!applied.ok) {
 				printError(applied.error);
 				throw new Error(BUILD_STOPPED);
@@ -6243,6 +6244,13 @@ function dropUntestedTestDecls(graph: ModuleGraph, tested: string[]): void {
 			if (stmt == null || stmt.kind != NodeKind.TestDecl) stmts.push(stmt);
 		}
 		d.programStmts = stmts;
+	}
+}
+
+function dropJsSideCode(graph: ModuleGraph, entryPath: string, stdPath: string): void {
+	for (const mod of graph.modules) {
+		if (mod.program == null || mod.path == entryPath || isWasmGlueModule(mod.path) || !isOutsideStdRoot(stdPath, mod.path)) continue;
+		withoutJsSideCode(mod.program);
 	}
 }
 

@@ -28,7 +28,7 @@ function shapeOf(kind: TypeKind): TypeShape {
 			| TypeKind.TypeReference | TypeKind.Union | TypeKind.Enum | TypeKind.Result | TypeKind.Distinct | TypeKind.Error
 			| TypeKind.StringLiteral | TypeKind.EnumLiteral | TypeKind.Conditional | TypeKind.Alias | TypeKind.BooleanLiteral | TypeKind.Varargs | TypeKind.Cursor
 			| TypeKind.Unknown | TypeKind.None | TypeKind.Inferred | TypeKind.BigInt | TypeKind.Set | TypeKind.Module | TypeKind.IndexedAccess | TypeKind.KeyOf
-			| TypeKind.NumberLiteral | TypeKind.NonPrimitive | TypeKind.Mapped => TypeShape.Plain,
+			| TypeKind.NumberLiteral | TypeKind.NonPrimitive | TypeKind.Mapped | TypeKind.Intersection => TypeShape.Plain,
 		_ => unhandledKind(kind),
 	};
 }

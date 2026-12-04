@@ -60,10 +60,14 @@ function recipeCases(): void {
 		wasi.value.runtimeTriple == "wasm32-unknown-wasip1",
 		"the wasi recipe keeps msc's config name and clang's directory names");
 	const wasiConfigs = targetConfigs(wasi.value, "23");
-	expect(wasiConfigs.length == 1 && wasiConfigs[0].path == "runtime/wasm32-wasi.cfg" &&
+	expect(wasiConfigs.length == 2 && wasiConfigs[0].path == "runtime/wasm32-wasi.cfg" &&
 		wasiConfigs[0].text == "-target wasm32-wasip1\n--sysroot=<CFGDIR>/wasm32-wasip1\n-mcpu=lime1\n" +
 			"-Xlinker -z\n-Xlinker stack-size=16777216\n",
-		"the config names the target, a sysroot beside itself and zig's 16 MiB stack");
+		"the C config keeps its sysroot and 16 MiB stack without requiring exceptions");
+	expect(wasiConfigs[1].path == "runtime/wasm32-wasi.cxx.cfg" &&
+		wasiConfigs[1].text == "-fwasm-exceptions -mllvm -wasm-use-legacy-eh=false\n" +
+			"-stdlib=libc++\n$-lunwind\n",
+		"only the WASI C++ companion selects standard Wasm EH and links its unwinder");
 	expectRefusal(targetRecipe("riscv64-linux-musl"), "the built targets are", "a target without a recipe");
 	const musl = targetRecipe("aarch64-linux-musl");
 	if (!musl.ok) { throw new Error(musl.error); }

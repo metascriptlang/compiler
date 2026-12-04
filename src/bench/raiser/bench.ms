@@ -10,6 +10,15 @@ let sink: number = 0;
 struct NamedCount { name: string; n: int64 }
 const taggedNames: string[] = ["ab", "cd"];
 
+function weighNamed(t: NamedCount): int64 {
+	return t.name.length + t.n;
+}
+
+function makeNamed(i: int64): NamedCount {
+	const t: NamedCount = { name: taggedNames[i & 1], n: i };
+	return t;
+}
+
 class P {
 	x: int64;
 	y: int64;
@@ -263,6 +272,22 @@ bench("struct with string local 1k", 0, () => {
 	let t: NamedCount = { name: taggedNames[0], n: 0 };
 	for (let i: int64 = 0; i < 1000; i = i + 1) {
 		t = { name: taggedNames[i & 1], n: i };
+		s = s + t.name.length + t.n;
+	}
+	sink += s as float64;
+});
+bench("struct with string passed 1k", 0, () => {
+	let s: int64 = 0;
+	for (let i: int64 = 0; i < 1000; i = i + 1) {
+		const t: NamedCount = { name: taggedNames[i & 1], n: i };
+		s = s + weighNamed(t);
+	}
+	sink += s as float64;
+});
+bench("struct with string returned 1k", 0, () => {
+	let s: int64 = 0;
+	for (let i: int64 = 0; i < 1000; i = i + 1) {
+		const t: NamedCount = makeNamed(i);
 		s = s + t.name.length + t.n;
 	}
 	sink += s as float64;

@@ -98,6 +98,18 @@ export const WASI_LIBC: PinnedSource = {
 	licenses: ["LICENSE", "LICENSE-APACHE", "LICENSE-APACHE-LLVM", "LICENSE-MIT"],
 };
 
+const WASI_SDK: PinnedSource = {
+	name: "wasi-sdk",
+	version: "wasi-sdk-34",
+	file: "wasi-sdk-34.tar.gz",
+	url: "https://github.com/WebAssembly/wasi-sdk/archive/refs/tags/wasi-sdk-34.tar.gz",
+	sha256: "3d7bc84a88b1a90a6cec5a6797e744c958bb7b357781797003a0ca2a8beaa2c9",
+	root: "wasi-sdk-wasi-sdk-34",
+	licenses: ["LICENSE"],
+};
+
+const WASI_EXCEPTIONS = "-fwasm-exceptions -mllvm -wasm-use-legacy-eh=false";
+
 export const MUSL: PinnedSource = {
 	name: "musl",
 	version: "1.2.5",
@@ -290,8 +302,13 @@ export function targetConfigs(recipe: TargetRecipe, major: string): TargetConfig
 	}
 	const directory = recipe.sysroot.slice(dirname(recipe.config).length + 1);
 	const base = "-target " + recipe.clangTarget + "\n--sysroot=<CFGDIR>/" + directory + "\n";
-	if (recipe.kernel == null) { return [{ path: recipe.config, text: base + WASM_CPU + stackSize(PROGRAM_STACK) }]; }
 	const stem = recipe.config.slice(0, recipe.config.length - 4);
+	if (recipe.family == RuntimeFamily.Wasm) {
+		return [
+			{ path: recipe.config, text: base + WASM_CPU + stackSize(PROGRAM_STACK) },
+			{ path: stem + ".cxx.cfg", text: WASI_EXCEPTIONS + "\n-stdlib=libc++\n$-lunwind\n" },
+		];
+	}
 	const kernelHeaders = "-idirafter <CFGDIR>/include/libc/" + kernelHeaderArch(recipe.arch).directory +
 		"\n-idirafter <CFGDIR>/include/libc/" + KERNEL_SHARED_HEADERS + "\n";
 	const linux = base + "--rtlib=compiler-rt\n--ld-path=<CFGDIR>/../bin/ld.lld\n" + kernelHeaders + BIND_NOW;
@@ -403,6 +420,32 @@ export function wasiLibcCommand(
 	};
 }
 
+function wasiCxxCommand(
+	request: TargetRuntimeRequest, recipe: TargetRecipe, engine: string,
+	llvm: string, sdk: string, work: string, sysroot: string,
+): EngineCommand {
+	const target = recipe.clangTarget;
+	const flags = compilerFlags(work) + " " + WASM_CPU.trim() + " " + WASI_EXCEPTIONS;
+	return { file: request.cmake, args: [
+		...crossCmake(request.cmake, request.ninja, engine, join(llvm, "runtimes"), join(work, "cxx"), flags),
+		...WASI_SYSTEM,
+		"-DCMAKE_MODULE_PATH=" + join(sdk, "cmake"), "-DUNIX=ON",
+		"-DCMAKE_SYSROOT=" + sysroot, "-DCMAKE_INSTALL_PREFIX=" + sysroot,
+		"-DCMAKE_C_COMPILER_TARGET=" + target, "-DCMAKE_CXX_COMPILER_TARGET=" + target,
+		"-DCMAKE_ASM_COMPILER=" + tool(engine, "clang"), "-DCMAKE_ASM_COMPILER_TARGET=" + target,
+		"-DLLVM_ENABLE_RUNTIMES=libunwind;libcxxabi;libcxx",
+		"-DLLVM_ENABLE_PER_TARGET_RUNTIME_DIR=OFF", "-DLLVM_INCLUDE_TESTS=OFF",
+		"-DLIBCXX_ABI_VERSION=2", "-DLIBCXX_ENABLE_EXCEPTIONS=ON",
+		"-DLIBCXX_ENABLE_SHARED=OFF", "-DLIBCXX_ENABLE_ABI_LINKER_SCRIPT=OFF",
+		"-DLIBCXX_CXX_ABI=libcxxabi", "-DLIBCXX_HAS_PTHREAD_API=ON",
+		"-DLIBCXXABI_ENABLE_SHARED=OFF", "-DLIBCXXABI_ENABLE_EXCEPTIONS=ON",
+		"-DLIBCXXABI_USE_LLVM_UNWINDER=ON", "-DLIBCXXABI_HAS_PTHREAD_API=ON",
+		"-DLIBCXXABI_SILENT_TERMINATE=ON", "-DLIBUNWIND_ENABLE_SHARED=OFF",
+		"-DLIBUNWIND_USE_COMPILER_RT=ON", "-DLIBCXX_LIBDIR_SUFFIX=/" + target,
+		"-DLIBCXXABI_LIBDIR_SUFFIX=/" + target, "-DLIBUNWIND_LIBDIR_SUFFIX=/" + target,
+	] };
+}
+
 function ninjaInstall(ninja: string, build: string, jobs: int32): EngineCommand {
 	return { file: ninja, args: ["-C", build, "-j" + String(jobs), "install"] };
 }
@@ -460,6 +503,21 @@ function buildWasm(
 		steps.push(wasiLibcCommand(request.cmake, request.ninja, engine, libc,
 			work, recipe, sysroot, builtins));
 		steps.push(ninjaInstall(request.ninja, join(work, "libc"), request.jobs));
+		const sdk = try extractPinned(WASI_SDK, request.sources, work);
+		steps.push({ file: try hostTool("git"), args: [
+			"-C", llvm, "--git-dir=" + join(llvm, ".git"), "--work-tree=" + llvm, "apply",
+			join(sdk, "src/llvm-pr-168449.patch"),
+			join(sdk, "src/llvm-pr-186054.patch"),
+			join(sdk, "src/llvm-undo-part-of-194317.patch"),
+		] });
+		steps.push(wasiCxxCommand(request, recipe, engine, llvm, sdk, work, sysroot));
+		steps.push(ninjaInstall(request.ninja, join(work, "cxx"), request.jobs));
+		receipt.sources.push({ name: WASI_SDK.name, version: WASI_SDK.version,
+			file: WASI_SDK.file, url: WASI_SDK.url, sha256: WASI_SDK.sha256 });
+		try addNotices(stage, sdk, WASI_SDK.name, WASI_SDK.licenses, recipe.target, receipt);
+		for (const component of CXX_COMPONENTS) {
+			try addNotices(stage, join(llvm, component), component, ["LICENSE.TXT"], recipe.target, receipt);
+		}
 	}
 	for (const step of steps) {
 		try runCommand(step);
@@ -1194,6 +1252,7 @@ function stageTarget(
 			command[i] = hostNeutral(command[i], places);
 		}
 		if (command[0].endsWith("/make")) { command[0] = "<make>"; }
+		if (command[0].endsWith("/git") || command[0].endsWith("/git.exe")) { command[0] = "<git>"; }
 	}
 	return writeEngineText(join(stage, "runtime/notices/" + recipe.target + "/provenance.json"),
 		asciiEngineJson(stringifyPretty(jsonValueOf(receipt), 2)) + "\n");

@@ -263,6 +263,66 @@ export function emitReleaseCounted(
 	}
 }
 
+export function emitCountedCopy(
+	s: RaiserCompState, layouts: VmLayouts, destination: RaiserFramePlace,
+	source: RaiserFramePlace,
+): void {
+	validatePlace(s, layouts, source);
+	const body = bodyOf(source.valueType);
+	if (!isCountedBlock(source.valueType)) throw new Error("internal: only a counted block copies its parts");
+	for (let i = 0; i < body.typeNames.length; i += 1) {
+		if (storesNothing(body, body.typeChildren[i]) || !isCountedString(body.typeChildren[i])) continue;
+		const held = emitPackedLoad(s, layouts, packedField(s, layouts, source, body.typeNames[i]));
+		emitInst(s, raiserABC(RaiserOpcode.RcInc, held, 0, 0));
+	}
+	emitReleaseCounted(s, layouts, destination);
+	emitPackedCopy(s, layouts, destination, source);
+}
+
+export function emitCountedCellPack(
+	s: RaiserCompState, layouts: VmLayouts, typed: RaiserLegacyValue, owned: boolean,
+): RaiserFramePlace {
+	if (!isCountedBlock(typed.valueType) || classOfReg(s, typed.reg) != RaiserRegClass.Ref) throw new Error("internal: a cell packed as a counted block must be a Ref register of a counted struct");
+	const result = allocPackedValue(s, layouts, typed.valueType);
+	const body = bodyOf(typed.valueType);
+	const names = layoutOf(typed.valueType);
+	const classes = slotKindsOf(s, typed.valueType);
+	for (let i = 0; i < body.typeNames.length; i += 1) {
+		const name = body.typeNames[i];
+		if (storesNothing(body, body.typeChildren[i])) continue;
+		const slot = names.indexOf(name);
+		const value = allocReg(s, classes[slot]);
+		emitInst(s, slotInst(RaiserOpcode.LoadSlot, value, typed.reg, addConst(s, raiserConstString(name)), slot, slotPlaceOf(s, typed.valueType, slot)));
+		if (owned && isCountedString(body.typeChildren[i])) emitInst(s, raiserABC(RaiserOpcode.RcInc, value, 0, 0));
+		emitPackedStore(s, layouts, packedField(s, layouts, result, name), value);
+	}
+	if (owned) emitInst(s, raiserABC(RaiserOpcode.RcDec, typed.reg, 0, 0));
+	return result;
+}
+
+export function emitCountedBlockToCell(
+	s: RaiserCompState, layouts: VmLayouts, place: RaiserFramePlace,
+): int32 {
+	validatePlace(s, layouts, place);
+	if (!isCountedBlock(place.valueType)) throw new Error("internal: only a counted block becomes a cell by its parts");
+	const body = bodyOf(place.valueType);
+	const result = allocRef(s);
+	emitInst(s, raiserABC(RaiserOpcode.NewObject, result,
+		structShapeOperand(s, place.valueType, body, body.typeNames, slotClassesOf(s, body)), 0));
+	for (let i = 0; i < body.typeNames.length; i += 1) {
+		const value = storesNothing(body, body.typeChildren[i])
+			? literalValue(s, body.typeChildren[i])
+			: emitPackedLoad(s, layouts, packedField(s, layouts, place, body.typeNames[i]));
+		emitInst(s, fieldInst(s, body, body.typeNames[i],
+			RaiserOpcode.StoreField, RaiserOpcode.StoreSlot, result,
+			addConst(s, raiserConstString(body.typeNames[i])), value));
+		if (classOfReg(s, value) == RaiserRegClass.Ref) {
+			emitInst(s, raiserABC(RaiserOpcode.WasMoved, value, 0, 0));
+		}
+	}
+	return result;
+}
+
 export function emitPackedCopy(
 	s: RaiserCompState, layouts: VmLayouts, destination: RaiserFramePlace,
 	source: RaiserFramePlace,

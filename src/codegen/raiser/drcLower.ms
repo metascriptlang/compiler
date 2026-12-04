@@ -415,12 +415,15 @@ function isHooklessCellWasMoved(call: CallExprData): boolean {
 	return isCellHook(call, SymbolFlag.WasMovedOp) && type != null && userHookAt(type, AttachedOp.AttachedWasMoved) == null;
 }
 
-// The lifted hooks a counted frame block admits: destroy and wasMoved of one local (1), a sink of one local (2).
+// The lifted hooks a counted frame block admits: destroy and wasMoved of one local (1), a sink of one local (2), a copy of
+// one local into another (3).
 export function countedBlockHook(d: CallExprData): int32 {
 	const sym = d.callee.resolvedSym;
 	if (sym == null || !hasFlag(sym, SymbolFlag.GeneratedOp)) return 0;
 	if (d.arguments.length == 1) return isCellHook(d, SymbolFlag.WasMovedOp) || isCellHook(d, SymbolFlag.DestroyOp) ? 1 : 0;
-	return d.arguments.length == 2 && isLiftedCellSink(d) ? 2 : 0;
+	if (d.arguments.length != 2) return 0;
+	if (isLiftedCellSink(d)) return 2;
+	return isLiftedCellOp(d, AttachedOp.AttachedAsgn) ? 3 : 0;
 }
 
 export function isFrameOwnershipCall(d: CallExprData): boolean {

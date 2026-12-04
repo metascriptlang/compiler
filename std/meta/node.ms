@@ -57,6 +57,7 @@ export enum TypeKind {
 	NumberLiteral,
 	NonPrimitive,
 	Mapped,
+	Intersection,
 }
 
 // ===== Calling Convention =====
