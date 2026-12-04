@@ -6862,46 +6862,51 @@ function lowerRaiserUnits(filePath: string, opts: CliOptions, session: BuildSess
 		placePendingInstances((path: string): Node | null => unitProgramAt(unitPaths, unitPrograms, path), unitCtxs);
 	}
 	const restore = lowerFromCheck(unitCtxs, kept != null);
-	const reloadable = opts.isHcr || opts.viaChunks ? hcrReloadablePaths(graph, entryCanonical, opts, config.stdPath) : [];
-	const writeTables = createWriteSummaries(createRoutineDecls(), [], graph.dispatchRegistry);
-	const liftTables = createWriteSummaries(createRoutineDecls(), [], graph.dispatchRegistry);
-	liftTables.unloweredWritesAnything = true;
-	ensureHostTableLoaded();
-	const inlining = new CallInlining(reloadable);
-	inlining.keepsCarriedBodies = opts.viaChunks;
-	const lowered: Node[] = [];
-	for (let i = 0; i < unitPrograms.length; i += 1) {
-		const modCtx = unitCtxs[i];
-		const monoed = monomorphizeProgram(unitPrograms[i], modCtx);
-		const macroExpanded = expandMacros(monoed, modCtx);
-		const mod = findModule(graph, unitPaths[i]);
-		if (mod != null) exitOnCheckerErrors(modCtx, unitPaths[i], mod.rawSource);
-		const comptimeResolved = evaluateComptimeBlocks(macroExpanded);
-		const transformed = transformForRaiser(comptimeResolved, modCtx, true, true, liftTables, opts.mode != MODE_DANGER, inlining);
-		if (mod != null) exitOnCheckerErrors(modCtx, unitPaths[i], mod.rawSource);
-		noteUnitDecls(liftTables, unitPaths[i], transformed);
-		lowered.push(transformed);
-	}
-	if (opts.viaChunks) inferRaises(lowered, graph.dispatchRegistry, true, unitPaths.map((path: string): boolean => reloadable.includes(path)));
-	else if (!opts.isHcr) inferRaises(lowered, graph.dispatchRegistry, true);
-	if (kept == null && !opts.isHcr && !opts.viaChunks) noteProgramEdgeReads(writeTables, lowered);
-	for (let i = 0; i < unitPrograms.length; i += 1) {
-		const modCtx = unitCtxs[i];
-		const mod = findModule(graph, unitPaths[i]);
-		const analyzed = analyzeForRaiser(lowered[i], modCtx, writeTables);
-		if (mod != null) exitOnCheckerErrors(modCtx, unitPaths[i], mod.rawSource);
+	try {
+		const reloadable = opts.isHcr || opts.viaChunks ? hcrReloadablePaths(graph, entryCanonical, opts, config.stdPath) : [];
+		const writeTables = createWriteSummaries(createRoutineDecls(), [], graph.dispatchRegistry);
+		const liftTables = createWriteSummaries(createRoutineDecls(), [], graph.dispatchRegistry);
+		liftTables.unloweredWritesAnything = true;
+		ensureHostTableLoaded();
+		const inlining = new CallInlining(reloadable);
+		inlining.keepsCarriedBodies = opts.viaChunks;
+		const lowered: Node[] = [];
+		for (let i = 0; i < unitPrograms.length; i += 1) {
+			const modCtx = unitCtxs[i];
+			const monoed = monomorphizeProgram(unitPrograms[i], modCtx);
+			const macroExpanded = expandMacros(monoed, modCtx);
+			const mod = findModule(graph, unitPaths[i]);
+			if (mod != null) exitOnCheckerErrors(modCtx, unitPaths[i], mod.rawSource);
+			const comptimeResolved = evaluateComptimeBlocks(macroExpanded);
+			const transformed = transformForRaiser(comptimeResolved, modCtx, true, true, liftTables, opts.mode != MODE_DANGER, inlining);
+			if (mod != null) exitOnCheckerErrors(modCtx, unitPaths[i], mod.rawSource);
+			noteUnitDecls(liftTables, unitPaths[i], transformed);
+			lowered.push(transformed);
+		}
+		if (opts.viaChunks) inferRaises(lowered, graph.dispatchRegistry, true, unitPaths.map((path: string): boolean => reloadable.includes(path)));
+		else if (!opts.isHcr) inferRaises(lowered, graph.dispatchRegistry, true);
+		if (kept == null && !opts.isHcr && !opts.viaChunks) noteProgramEdgeReads(writeTables, lowered);
+		for (let i = 0; i < unitPrograms.length; i += 1) {
+			const modCtx = unitCtxs[i];
+			const mod = findModule(graph, unitPaths[i]);
+			const analyzed = analyzeForRaiser(lowered[i], modCtx, writeTables);
+			if (mod != null) exitOnCheckerErrors(modCtx, unitPaths[i], mod.rawSource);
 
-		const input: RaiserModuleInput = { modulePath: unitPaths[i], program: analyzed };
-		modules.push(input);
-	}
+			const input: RaiserModuleInput = { modulePath: unitPaths[i], program: analyzed };
+			modules.push(input);
+		}
 
-	// Before bytecodegen: the coverage check inside generateRaiserProject
-	// resolves every extern's bridge at the call site, and execution dispatches
-	// through the same registry — load it first or both see an empty table.
-	ensureHostTableLoaded();
-	const clonedFrom = new HashMap<Symbol, Symbol>();
-	for (const [clone, contract] of writeTables.cloneContracts) clonedFrom.set(clone, contract.fn);
-	return { graph, modules, unitPaths, unitCtxs, plan: planDynamicModules(graph, entryCanonical, unitPaths, config.stdPath), exported: exportRoutines ? entryExports(unitCtxs, unitPaths, entryCanonical) : [], clonedFrom, restore };
+		// Before bytecodegen: the coverage check inside generateRaiserProject
+		// resolves every extern's bridge at the call site, and execution dispatches
+		// through the same registry — load it first or both see an empty table.
+		ensureHostTableLoaded();
+		const clonedFrom = new HashMap<Symbol, Symbol>();
+		for (const [clone, contract] of writeTables.cloneContracts) clonedFrom.set(clone, contract.fn);
+		return { graph, modules, unitPaths, unitCtxs, plan: planDynamicModules(graph, entryCanonical, unitPaths, config.stdPath), exported: exportRoutines ? entryExports(unitCtxs, unitPaths, entryCanonical) : [], clonedFrom, restore };
+	} catch (e) {
+		restore();
+		throw e;
+	}
 }
 
 export function compileRaiserChunks(filePath: string, opts: CliOptions, session: BuildSession | null = null, exportRoutines: boolean = false): RaiserBuiltChunks {
