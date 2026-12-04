@@ -1262,12 +1262,9 @@ function compileExprRaw(s: RaiserCompState, node: Node): int32 {
 			const d = node.data as TypeAssertionData;
 			const refused = refuseByteView(s, node, d.asExpr.nodeType, node.nodeType);
 			if (refused >= 0) return refused;
-			if (isVoidPointer(d.asExpr.nodeType) && addressedPtrTo(s, node.nodeType) != null) return compileCellPointerAddress(s, d.asExpr);
-			if (isVoidPointer(node.nodeType) && addressedPtrTo(s, d.asExpr.nodeType) != null) {
-				const msg = `cannot convert ${typeDisplayName(skipModifier(d.asExpr.nodeType)!)} to ${typeDisplayName(skipModifier(node.nodeType)!)} on the Raiser VM: the pointer is a raw address and has no object handle to give a Ptr<void>`;
-				queueRaiserCompileError(msg, node.location.line, node.location.column);
-				return emitTrapValue(s, msg, node.nodeType);
-			}
+			if (isVoidPointer(d.asExpr.nodeType) && addressedPtrTo(s, node.nodeType) != null) return compilePointerAddress(s, d.asExpr, node.nodeType);
+			if (isVoidPointer(node.nodeType) && addressedPtrTo(s, d.asExpr.nodeType) != null) return emitVoidPointer(s, compileExpr(s, d.asExpr), node.nodeType);
+			if (isVoidPointer(node.nodeType) && addressedStructOf(s, d.asExpr.nodeType) != null) return emitVoidPointer(s, compileStructAddress(s, d.asExpr), node.nodeType);
 			const reg = compileExpr(s, d.asExpr);
 			if (node.flags.has(NodeFlag.ObjCheck)) return emitObjConv(s, node, reg);
 			if (node.flags.has(NodeFlag.ConvCheck)) {
@@ -1331,6 +1328,8 @@ function compileExprRaw(s: RaiserCompState, node: Node): int32 {
 			const hd = node.data as HiddenStdConvData;
 			const refused = refuseByteView(s, node, hd.convExpr.nodeType, hd.convType);
 			if (refused >= 0) return refused;
+			if (isVoidPointer(hd.convExpr.nodeType) && addressedPtrTo(s, hd.convType) != null) return compilePointerAddress(s, hd.convExpr, hd.convType);
+			if (isVoidPointer(hd.convType) && addressedPtrTo(s, hd.convExpr.nodeType) != null) return emitVoidPointer(s, compileExpr(s, hd.convExpr), hd.convType);
 			if (isSpanType(hd.convType) && typedArrayElement(hd.convExpr.nodeType) != null) return compileTypedArraySpan(s, hd.convExpr);
 			const reg = compileConvOperand(s, hd);
 			if (node.variantSlot > 0 && node.flags.has(NodeFlag.ConvCheck)) emitUnionConv(s, reg, hd.convExpr.nodeType, hd.convType);
@@ -1547,17 +1546,18 @@ function isVoidPointer(t: Type | null): boolean {
 	return bare != null && bare.kind == TypeKind.Ptr && bare.typeReturn != null && skipModifier(bare.typeReturn)!.kind == TypeKind.Void;
 }
 
-// A Ptr<void> is the handle of an object cell, and the struct pointer cast from it is the address of that cell's memory.
-function compileCellPointerAddress(s: RaiserCompState, source: Node): int32 {
-	let handle = compileExpr(s, source);
-	if (classOfReg(s, handle) == RaiserRegClass.Dyn) {
-		const held = allocRef(s);
-		emitInst(s, raiserABC(RaiserOpcode.Move, held, handle, 0));
-		handle = held;
-	}
-	if (classOfReg(s, handle) != RaiserRegClass.Ref) throw new Error(`internal: a Ptr<void> reached the Raiser as a ${regClassLetter(classOfReg(s, handle))} register, which holds no object handle`);
-	const dest = allocWord(s);
-	emitInst(s, raiserABC(RaiserOpcode.AddrCell, dest, handle, 0));
+// A Ptr<void> holds an object's handle or the address a struct pointer was cast from, and the struct pointer cast from it is that address, or the address of the object cell's memory.
+function compilePointerAddress(s: RaiserCompState, source: Node, target: Type | null): int32 {
+	const held = compileExpr(s, source);
+	const dest = regClassOf(s, target) == RaiserRegClass.Word ? allocWord(s) : allocDyn(s);
+	emitInst(s, raiserABC(RaiserOpcode.AddrCell, dest, held, 0));
+	return dest;
+}
+
+// A struct address cast to Ptr<void> stays that address, which the Ref register of the Ptr<void> holds as an Address handle.
+function emitVoidPointer(s: RaiserCompState, address: int32, target: Type | null): int32 {
+	const dest = allocFor(s, target);
+	emitInst(s, raiserABC(RaiserOpcode.Box, dest, address, 0));
 	return dest;
 }
 

@@ -42,6 +42,7 @@ export enum RaiserHeapKind {
 	Future,       // the VM-wide future table
 	Box,
 	Seq,          // a typed array: the address of its cell in the running strand's VM memory
+	Address,      // a host address a ref register holds, (address << 3) | 7: it names no cell and carries no count
 }
 
 const HEAP_KIND_BITS = 3;
@@ -78,17 +79,24 @@ export function handleKind(handle: int64): RaiserValueKind {
 		RaiserHeapKind.Object => RaiserValueKind.Object,
 		RaiserHeapKind.Future => RaiserValueKind.Future,
 		RaiserHeapKind.Box => RaiserValueKind.Box,
+		RaiserHeapKind.Address => RaiserValueKind.Int,
 	};
 }
 
 function checkHeapKind(handle: int64): void {
-	if (handleTag(handle) > (RaiserHeapKind.Seq as int64)) throw new Error(`internal: handle ${handle} names no heap kind`);
+	if (handleTag(handle) > (RaiserHeapKind.Address as int64)) throw new Error(`internal: handle ${handle} names no heap kind`);
 }
 
 // The value a ref register's handle stands for.
 export function handleValue(h: int64): RaiserValue {
 	if (h == 0) return raiserNil();
+	if (handleTag(h) == (RaiserHeapKind.Address as int64)) return { kind: RaiserValueKind.Int, intVal: h >> HEAP_KIND_BITS, floatVal: 0.0 };
 	return { kind: handleKind(h), intVal: h, floatVal: 0.0 };
+}
+
+// The handle a ref register holds for an address: no address is the empty handle.
+export function addressHandle(address: int64): int64 {
+	return address == 0 ? 0 : (address << HEAP_KIND_BITS) | (RaiserHeapKind.Address as int64);
 }
 
 // A reference-holding value's kind must be the one its handle names; location values name the heap they point into.
@@ -182,7 +190,7 @@ export function fieldAddrName(v: RaiserValue): string {
 
 export function kindFitsClass(kind: RaiserValueKind, cls: RaiserRegClass): boolean {
 	return match (kind) {
-		RaiserValueKind.Int => cls == RaiserRegClass.Word,
+		RaiserValueKind.Int => cls == RaiserRegClass.Word || cls == RaiserRegClass.Ref,
 		RaiserValueKind.Float => cls == RaiserRegClass.Float,
 		RaiserValueKind.Bool => cls == RaiserRegClass.Bool,
 		RaiserValueKind.Nil => cls == RaiserRegClass.Ref || cls == RaiserRegClass.Dyn,
@@ -1569,6 +1577,7 @@ export function slotFits(cls: RaiserRegClass, val: RaiserValue): boolean {
 // The word a slot of class `cls` holds for a value that fits it.
 export function slotWord(cls: RaiserRegClass, val: RaiserValue): int64 {
 	if (cls == RaiserRegClass.Float) return val.kind == RaiserValueKind.Int ? msFloat64Bits(val.intVal as number) : msFloat64Bits(val.floatVal);
+	if (cls == RaiserRegClass.Ref && val.kind == RaiserValueKind.Int) return addressHandle(val.intVal);
 	return val.kind == RaiserValueKind.Nil ? 0 : val.intVal;
 }
 
@@ -1684,7 +1693,7 @@ export function rcIncrefHandle(arrHeap: RaiserArrayHeap, objHeap: RaiserObjectHe
 		RaiserHeapKind.Box => { const cell = boxCellOf(handle); setCellRc(cell, cellRc(cell) + 1); },
 		RaiserHeapKind.Seq => { const cell = seqCellOf(handle); setCellRc(cell, cellRc(cell) + 1); },
 		RaiserHeapKind.Future => futureIncref(arrHeap, handle),
-		RaiserHeapKind.None | RaiserHeapKind.ConstString => {},
+		RaiserHeapKind.None | RaiserHeapKind.ConstString | RaiserHeapKind.Address => {},
 	}
 }
 
@@ -1716,7 +1725,7 @@ export function rcDecrefHandle(arrHeap: RaiserArrayHeap, objHeap: RaiserObjectHe
 			if (left <= 0) { rcDestroySeq(arrHeap, objHeap, handle); }
 		},
 		RaiserHeapKind.Future => futureDecref(arrHeap, handle),
-		RaiserHeapKind.None | RaiserHeapKind.ConstString => {},
+		RaiserHeapKind.None | RaiserHeapKind.ConstString | RaiserHeapKind.Address => {},
 	}
 }
 
@@ -1734,7 +1743,7 @@ export function rcDecIsLast(arrHeap: RaiserArrayHeap, objHeap: RaiserObjectHeap,
 		RaiserHeapKind.Box => { const cell = boxCellOf(handle); setCellRc(cell, cellRc(cell) - 1); last = cellRc(cell) <= 0; },
 		RaiserHeapKind.Seq => { const cell = seqCellOf(handle); setCellRc(cell, cellRc(cell) - 1); last = cellRc(cell) <= 0; if (last) rcForgetRoot(arrHeap, objHeap, handle); },
 		RaiserHeapKind.Future => futureDecref(arrHeap, handle),
-		RaiserHeapKind.None | RaiserHeapKind.ConstString => {},
+		RaiserHeapKind.None | RaiserHeapKind.ConstString | RaiserHeapKind.Address => {},
 	}
 	return last;
 }
@@ -1774,7 +1783,7 @@ export function rcDecUnlessLast(objHeap: RaiserObjectHeap, handle: int64): boole
 			if (data.rc <= 1) return false;
 			data.rc = data.rc - 1;
 		},
-		RaiserHeapKind.None | RaiserHeapKind.ConstString => {},
+		RaiserHeapKind.None | RaiserHeapKind.ConstString | RaiserHeapKind.Address => {},
 		_ => { return false; },
 	}
 	return true;
@@ -1791,7 +1800,7 @@ export function rcCountOf(arrHeap: RaiserArrayHeap, objHeap: RaiserObjectHeap, h
 		RaiserHeapKind.Box => { count = heapBoxRc(handle); },
 		RaiserHeapKind.Seq => { count = cellRc(seqCellOf(handle)) as int32; },
 		RaiserHeapKind.Future => { const counts = arrHeap.futures; if (counts != null && futureHandleLive(counts, handle)) count = counts.rc[futureSlot(handle)]; },
-		RaiserHeapKind.None | RaiserHeapKind.ConstString => {},
+		RaiserHeapKind.None | RaiserHeapKind.ConstString | RaiserHeapKind.Address => {},
 	}
 	return count;
 }
@@ -1812,7 +1821,7 @@ export function rcFreeHandle(arrHeap: RaiserArrayHeap, objHeap: RaiserObjectHeap
 		},
 		RaiserHeapKind.String => rcDestroyString(arrHeap, handle),
 		RaiserHeapKind.Box => heapFreeBox(arrHeap, handle),
-		RaiserHeapKind.None | RaiserHeapKind.ConstString | RaiserHeapKind.Future => { throw new Error(`internal: handle ${handle} names no cell to free`); },
+		RaiserHeapKind.None | RaiserHeapKind.ConstString | RaiserHeapKind.Future | RaiserHeapKind.Address => { throw new Error(`internal: handle ${handle} names no cell to free`); },
 	}
 }
 
@@ -2015,7 +2024,7 @@ function disownFresh(dstArr: RaiserArrayHeap, dstObj: RaiserObjectHeap, handle: 
 		RaiserHeapKind.String => { setTextRc(textAddress(handle), 0); },
 		RaiserHeapKind.Box => { heapBoxSetRc(handle, 0); },
 		RaiserHeapKind.Seq => { setCellRc(seqCellOf(handle), 0); },
-		RaiserHeapKind.None | RaiserHeapKind.ConstString | RaiserHeapKind.Future => {},
+		RaiserHeapKind.None | RaiserHeapKind.ConstString | RaiserHeapKind.Future | RaiserHeapKind.Address => {},
 	}
 }
 

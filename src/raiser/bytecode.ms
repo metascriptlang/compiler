@@ -194,7 +194,7 @@ export enum RaiserOpcode {
 	EqVal,            // ABC: if raiserEqual(R[A], R[B]) skip C: kind and payload, a string by text
 	NeVal,            // ABC: if !raiserEqual(R[A], R[B]) skip C
 	FutureCombine,    // ABC: R[A] = a future settled from the futures in array R[A+1] by RaiserCombine B; Any fails with R[A+2]; C arguments
-	Box,              // ABC: R[A] (a Dyn register) = a box holding R[B], or nil when R[B] is nil
+	Box,              // ABC: R[A] (a Dyn register) = a box holding R[B], or nil when R[B] is nil; a Ref R[A] holds an integer R[B] as an Address handle
 	Unbox,            // ABC: R[A] = the value in the box R[B]; a nil box reads as nil, fatal into a Word register
 	LoadSlot,         // ABC: LoadField; an object NewObject laid out holds the field at the instruction's slot
 	StoreSlot,        // ABC: StoreField; an object NewObject laid out holds the field at the instruction's slot
@@ -257,7 +257,7 @@ export enum RaiserOpcode {
 	StoreSlotWN,      // ABC: StoreSlotW of a field narrower than a word
 	BrNotInstance,    // ABC: if refs[A] is nil, no object, or an object whose class is not the packed class id K[B] nor derives from it pc += branchOffset(C)
 	AddrSlot,         // ABC: words[A] = the host address of frame word R[B] plus the byte offset C
-	AddrCell,         // ABC: words[A] = the address of the memory of the object cell held by refs[B]; fatal for a handle that is no cell
+	AddrCell,         // ABC: R[A] = the address the pointer R[B] names: the memory of the object cell it holds, or the address it already carries; null stays null in a Dyn R[A] and is 0 in a Word one; fatal for any other handle
 	LoadAt,           // ABC: R[A] = the scalar of MemKind `slot` at the address in words[B] plus the byte offset C; fatal outside VM memory or through a freed cell
 	StoreAt,          // ABC: the scalar R[C] of MemKind `slot` goes to the address in words[A] plus the byte offset B; fatal outside writable VM memory or through a freed cell
 }
@@ -360,7 +360,7 @@ export function opRoleLetters(op: RaiserOpcode): string {
 		RaiserOpcode.LoadFrame => "xi-",
 		RaiserOpcode.StoreFrame => "i-x",
 		RaiserOpcode.AddrSlot => "ii-",
-		RaiserOpcode.AddrCell => "ir-",
+		RaiserOpcode.AddrCell => "xx-",
 		RaiserOpcode.LoadAt => "xi-",
 		RaiserOpcode.StoreAt => "i-x",
 		RaiserOpcode.RetN => "i--",
@@ -391,7 +391,7 @@ export function opRoleLetters(op: RaiserOpcode): string {
 		RaiserOpcode.IntToF64 | RaiserOpcode.UIntToF64 => "fi-",
 		RaiserOpcode.LoadConstW => "w--",
 		RaiserOpcode.CopyValue => "xx-",
-		RaiserOpcode.Box => "dx-",
+		RaiserOpcode.Box => "xx-",
 		RaiserOpcode.Unbox => "xd-",
 		RaiserOpcode.NewArray | RaiserOpcode.NewObject => "r--",
 		RaiserOpcode.LoadIndex => "xri",
@@ -977,7 +977,7 @@ test "the last opcodes have their roles in the table" {
 	assert opRole(RaiserOpcode.HiXorLo, 0) == RaiserRole.Int && opRole(RaiserOpcode.HiXorLo, 1) == RaiserRole.Int && opRole(RaiserOpcode.HiXorLo, 2) == RaiserRole.Int;
 	assert LAST_RAISER_OPCODE == RaiserOpcode.StoreAt;
 	assert (RaiserOpcode.AddrSlot as int32) == (RaiserOpcode.BrNotInstance as int32) + 1;
-	assert opRoleLetters(RaiserOpcode.AddrSlot) == "ii-" && opRoleLetters(RaiserOpcode.AddrCell) == "ir-";
+	assert opRoleLetters(RaiserOpcode.AddrSlot) == "ii-" && opRoleLetters(RaiserOpcode.AddrCell) == "xx-";
 	assert opRoleLetters(RaiserOpcode.LoadAt) == "xi-" && opRoleLetters(RaiserOpcode.StoreAt) == "i-x";
 	assert opRole(RaiserOpcode.StrSliceEq, 0) == RaiserRole.Bool && opRole(RaiserOpcode.StrSliceEq, 1) == RaiserRole.RefPair && opRole(RaiserOpcode.StrSliceEq, 2) == RaiserRole.IntPair;
 	assert opRole(RaiserOpcode.BrNilR, 0) == RaiserRole.Ref && opRole(RaiserOpcode.BrNilR, 1) == RaiserRole.None && isBranchI64(RaiserOpcode.BrLiveR);

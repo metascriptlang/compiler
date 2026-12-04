@@ -399,7 +399,7 @@ test "frame data disassembly distinguishes Word counts byte offsets and scalar k
 
 test "address opcodes print the register that holds the address, the byte offset and the scalar kind" {
 	assert disasmInst(raiserABC(RaiserOpcode.AddrSlot, 5, 3, 8)) == "AddrSlot W5 W3 +8";
-	assert disasmInst(raiserABC(RaiserOpcode.AddrCell, 5, 2, 0)) == "AddrCell W5 R2";
+	assert disasmInst(raiserABC(RaiserOpcode.AddrCell, operandTagged(5, RaiserRegClass.Word), operandTagged(2, RaiserRegClass.Dyn), 0)) == "AddrCell W5 D2";
 	const load = raiserABC(RaiserOpcode.LoadAt, operandTagged(4, RaiserRegClass.Float), 5, 8);
 	load.slot = 9;
 	assert disasmInst(load) == "LoadAt F4 W5 +8 kind 9";

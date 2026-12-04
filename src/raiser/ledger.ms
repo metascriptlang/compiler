@@ -39,7 +39,7 @@ function tallyRef(tally: LedgerTally, v: RaiserValue, holder: string): void {
 		RaiserHeapKind.Seq => { const held = tally.seqs.get(v.intVal); tally.seqs.set(v.intVal, (held != null ? held : 0) + 1); },
 		RaiserHeapKind.Object => { tally.objects[index] += 1; },
 		RaiserHeapKind.Box => { const held = tally.boxes.get(v.intVal); tally.boxes.set(v.intVal, (held != null ? held : 0) + 1); },
-		RaiserHeapKind.None | RaiserHeapKind.ConstString | RaiserHeapKind.Future => {},
+		RaiserHeapKind.None | RaiserHeapKind.ConstString | RaiserHeapKind.Future | RaiserHeapKind.Address => {},
 		_ => { throw new Error(`internal: handle ${v.intVal} names no heap kind`); },
 	}
 }
