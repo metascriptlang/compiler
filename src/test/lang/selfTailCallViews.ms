@@ -151,3 +151,131 @@ test "a tail call passing an owner parameter as itself with a view of it still r
 	const big: uint64[] = new Array<uint64>(4);
 	assert keepOwner(big, big, 200000) == 4;
 }
+
+function assignedViewParam(v: Readonly<Span<uint64>>, depth: int32): uint64 {
+	if (depth == 0) return sumOf(v, v.length);
+	const half: uint64[] = new Array<uint64>(v.length + 1);
+	for (let i: int32 = 0; i < v.length; i++) half[i] = v[i] / 2 + 1;
+	v = half;
+	return assignedViewParam(v, depth - 1);
+}
+function assignedViewParamControl(v: Readonly<Span<uint64>>, depth: int32): uint64 {
+	if (depth == 0) return sumOf(v, v.length);
+	const half: uint64[] = new Array<uint64>(v.length + 1);
+	for (let i: int32 = 0; i < v.length; i++) half[i] = v[i] / 2 + 1;
+	v = half;
+	const r = assignedViewParamControl(v, depth - 1);
+	return r;
+}
+function assignedSliceParam(v: Readonly<Span<uint64>>, depth: int32): uint64 {
+	if (depth == 0) return sumOf(v, v.length);
+	const half: uint64[] = new Array<uint64>(v.length + 1);
+	for (let i: int32 = 0; i < v.length; i++) half[i] = v[i] / 2 + 1;
+	v = half[0..half.length];
+	return assignedSliceParam(v, depth - 1);
+}
+function assignedSliceParamControl(v: Readonly<Span<uint64>>, depth: int32): uint64 {
+	if (depth == 0) return sumOf(v, v.length);
+	const half: uint64[] = new Array<uint64>(v.length + 1);
+	for (let i: int32 = 0; i < v.length; i++) half[i] = v[i] / 2 + 1;
+	v = half[0..half.length];
+	const r = assignedSliceParamControl(v, depth - 1);
+	return r;
+}
+
+struct Chunk { data: Readonly<Span<uint64>>; n: int32 }
+function chunkSum(c: Chunk): uint64 {
+	let s: uint64 = 0;
+	for (let i: int32 = 0; i < c.data.length; i++) s += c.data[i];
+	return s + (c.n as uint64);
+}
+function chunkTail(c: Chunk, depth: int32): uint64 {
+	if (depth == 0) return chunkSum(c);
+	const half: uint64[] = new Array<uint64>(c.data.length + 1);
+	for (let i: int32 = 0; i < c.data.length; i++) half[i] = c.data[i] / 2 + 1;
+	return chunkTail({ data: half, n: c.n + 1 }, depth - 1);
+}
+function chunkControl(c: Chunk, depth: int32): uint64 {
+	if (depth == 0) return chunkSum(c);
+	const half: uint64[] = new Array<uint64>(c.data.length + 1);
+	for (let i: int32 = 0; i < c.data.length; i++) half[i] = c.data[i] / 2 + 1;
+	const r = chunkControl({ data: half, n: c.n + 1 }, depth - 1);
+	return r;
+}
+
+class Hopper {
+	items: uint64[];
+	next: Hopper | null = null;
+	constructor(items: uint64[]) { this.items = items; }
+	sum(v: Readonly<Span<uint64>>): uint64 {
+		let s: uint64 = 0;
+		for (let i: int32 = 0; i < v.length; i++) s += v[i];
+		return s + (v.length as uint64);
+	}
+	walk(v: Readonly<Span<uint64>>, depth: int32): uint64 {
+		if (depth == 0) return this.sum(v);
+		const half: uint64[] = new Array<uint64>(v.length + 1);
+		for (let i: int32 = 0; i < v.length; i++) half[i] = v[i] / 2 + 1;
+		return this.walk(half, depth - 1);
+	}
+	walkControl(v: Readonly<Span<uint64>>, depth: int32): uint64 {
+		if (depth == 0) return this.sum(v);
+		const half: uint64[] = new Array<uint64>(v.length + 1);
+		for (let i: int32 = 0; i < v.length; i++) half[i] = v[i] / 2 + 1;
+		const r = this.walkControl(half, depth - 1);
+		return r;
+	}
+	hop(depth: int32): uint64 {
+		if (depth == 0) return this.sum(this.items);
+		const w = new Hopper(new Array<uint64>(this.items.length + 1));
+		for (let i: int32 = 0; i < this.items.length; i++) w.items[i] = this.items[i] / 2 + 1;
+		return w.hop(depth - 1);
+	}
+	hopControl(depth: int32): uint64 {
+		if (depth == 0) return this.sum(this.items);
+		const w = new Hopper(new Array<uint64>(this.items.length + 1));
+		for (let i: int32 = 0; i < this.items.length; i++) w.items[i] = this.items[i] / 2 + 1;
+		const r = w.hopControl(depth - 1);
+		return r;
+	}
+	viaNext(v: Readonly<Span<uint64>>, depth: int32): uint64 {
+		if (depth == 0) return this.sum(v);
+		const nx = new Hopper(new Array<uint64>(this.items.length + 1));
+		for (let i: int32 = 0; i < this.items.length; i++) nx.items[i] = this.items[i] / 2 + 1;
+		this.next = nx;
+		return this.next!.viaNext(this.items, depth - 1);
+	}
+	viaNextControl(v: Readonly<Span<uint64>>, depth: int32): uint64 {
+		if (depth == 0) return this.sum(v);
+		const nx = new Hopper(new Array<uint64>(this.items.length + 1));
+		for (let i: int32 = 0; i < this.items.length; i++) nx.items[i] = this.items[i] / 2 + 1;
+		this.next = nx;
+		const r = this.next!.viaNextControl(this.items, depth - 1);
+		return r;
+	}
+}
+
+test "a tail call passing a view parameter the body reassigned to a local array reads the live array" {
+	const start: uint64[] = [8, 16, 32];
+	assert assignedViewParam(start, 3) == assignedViewParamControl(start, 3);
+	assert assignedViewParam(start, 3) == 18;
+	assert assignedSliceParam(start, 3) == assignedSliceParamControl(start, 3);
+	assert assignedSliceParam(start, 3) == 18;
+}
+
+test "a tail call passing a struct that holds a view of a local array reads the live array" {
+	const start: uint64[] = [8, 16, 32];
+	assert chunkTail({ data: start, n: 0 }, 3) == chunkControl({ data: start, n: 0 }, 3);
+	assert chunkTail({ data: start, n: 0 }, 3) == 15;
+}
+
+test "a tail call on this passes a view of the receiver's own storage" {
+	const start: uint64[] = [8, 16, 32];
+	const w = new Hopper(start);
+	assert w.walk(start, 3) == w.walkControl(start, 3);
+	assert w.walk(start, 3) == 18;
+	assert w.hop(3) == w.hopControl(3);
+	assert w.hop(3) == 18;
+	assert w.viaNext(start, 3) == w.viaNextControl(start, 3);
+	assert w.viaNext(start, 3) == 23;
+}
