@@ -3949,8 +3949,9 @@ against the declared type (`jsHalf: result expected int32, got 1.5`). Called whi
 function holds the copy of a `Span` or of a `ref` or `out` variable, it throws like a kept
 callback, because the JS code could read or write the original: `a JS function was called while
 'bump' holds a copy of its Span, so a JS write to the array would be lost: take a Vec in 'bump',
-or call it from a function without a Span`. An awaited `Promise` of an enum does not compile on C
-yet (compiler card `2026-11-21-await-of-a-promise-of-an-enum-does-not-compile-on-c`).
+or call it from a function without a Span`. An awaited `Promise` of an enum, nullable too, gives
+the same member on C and JS (`msc run` of `await` on `Promise<Color>` and `Promise<Color | null>`
+printed `1` and `true true` on both, installed compiler `d1989d484d0`, 2026-12-05).
 
 JS-side code of a module that holds `@wasm` functions, or that one imports, may call such an
 extern too, at the top level, in a function or in a module variable's initializer, when its
