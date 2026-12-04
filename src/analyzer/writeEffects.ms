@@ -18,7 +18,7 @@ import { returnsBorrow } from "../codegen/c/types";
 import { makeNumber, makeString } from "../checker/literalNodes";
 import { boundElement, declaredFieldType, isViewType, peelTransparentInstance, skipModifier, isUncountedElement, isSinkTypeForParam, isStructType, isUnownedRef, unownedElementOf, unwrapRefNullUnion, isClassOrArrayRef, withoutUnowned, heldBeyond, opensToHeld, classDistance, createArray, createFunction, createGenericParam, createUnion, int32Type, nullType, isReadonlyView, isSendableFunction, stringType, withoutReadonlyView } from "../checker/types";
 import { isAssignable, sameType } from "../checker/compat";
-import { generatedRef, isRuntimeProcSym, makeAssign, makeBlock, makeCall, makeCallResolved, makeExprStmt, makeFnDecl, makeIdentResolved, makeMember, makeReturn } from "../transform/util";
+import { generatedRef, isRuntimeProcSym, makeAssign, makeBlock, makeCall, makeCallResolved, makeExprStmt, makeFnDecl, makeIdentResolved, makeMember, makeReturn, makeArrayAccess } from "../transform/util";
 import { cloneTargetIfPure } from "../transform/place";
 import { spanSources } from "../transform/lowering/spanLower";
 import { cstringSource } from "../transform/native/cstringConvLower";
@@ -1313,7 +1313,7 @@ function collectDefs(w: WriteEffects, d: LocalDefs, n: Node, nested: boolean): v
 				return;
 			}
 		},
-		NodeKind.HiddenAddr => spoilLocal(d, n),
+		NodeKind.HiddenAddr => { if (!borrowsReferenceValue(n.nodeType)) spoilLocal(d, n); },
 		NodeKind.OutExpr => spoilLocal(d, (n.data as OutExprData).outArg),
 		_ => {},
 	};
@@ -1992,13 +1992,17 @@ export function viewSources(w: WriteEffects, arg: Node | null, defs: LocalDefs |
 
 export function storageBelowCall(w: WriteEffects, view: Node, defs: LocalDefs | null): Node[] | null {
 	let at = skipConvDfa(view);
-	if (at.kind == NodeKind.Identifier && carriesViewInValue(at.nodeType)) {
-		const def = spanLocalDefinition(defs)(at);
+	let named = at;
+	while (named.kind == NodeKind.HiddenDeref) named = skipConvDfa((named.data as HiddenDerefData).expr);
+	if (named.kind == NodeKind.CallExpr && borrowsReferenceValue(named.nodeType)) {
+		at = named;
+	} else if (named.kind == NodeKind.Identifier && (carriesViewInValue(named.nodeType) || borrowsReferenceValue(named.nodeType) || borrowsReferenceValue(named.resolvedSym != null ? named.resolvedSym!.symbolType : null))) {
+		const def = spanLocalDefinition(defs)(named);
 		if (def == null) return null;
 		at = def;
 	}
 	if (at.kind != NodeKind.CallExpr) return null;
-	if (!carriesViewInValue(at.nodeType)) {
+	if (!carriesViewInValue(at.nodeType) && !borrowsReferenceValue(at.nodeType)) {
 		const found = spanSources(at, spanLocalDefinition(defs));
 		if (found.length == 0 || !found.every((source: Node): boolean => isSharedObject(source.nodeType))) return null;
 	}
@@ -2075,7 +2079,16 @@ function returnedValues(n: Node, out: Node[]): boolean {
 
 function pathOverArguments(read: Node, params: Symbol[] | null, call: Node): Node | null {
 	const t = skipConvDfa(read);
-	if (t.kind == NodeKind.HiddenDeref) return pathOverArguments((t.data as HiddenDerefData).expr, params, call);
+	if (t.kind == NodeKind.HiddenDeref || t.kind == NodeKind.HiddenAddr) return pathOverArguments((t.data as HiddenDerefData).expr, params, call);
+	if (t.kind == NodeKind.ArrayAccess) {
+		const ad = t.data as ArrayAccessData;
+		const holder = pathOverArguments(ad.array, params, call);
+		const at = skipConvDfa(ad.index);
+		if (holder == null || at.kind != NodeKind.NumberLiteral) return null;
+		const element = makeArrayAccess(holder, cloneTargetIfPure(at)!, call.location);
+		element.nodeType = t.nodeType;
+		return element;
+	}
 	if (t.kind == NodeKind.MemberExpr) {
 		const md = t.data as MemberExprData;
 		const holder = pathOverArguments(md.object, params, call);
