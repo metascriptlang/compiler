@@ -32,9 +32,9 @@ import { isSlotUnion, storesUnionTag, objectHolderSlots, objectPathHolders } fro
 import { SymbolFlag, classDeclNodeOf, hasFlag, makeSymbol } from "../../checker/symbol";
 import { isCtorSignature } from "../../checker/ctorRoutine";
 import { byteViewRefusal, NO_BYTE_MEMORY, pointerOpRefusal, NO_ADDRESS_ARITHMETIC } from "../../checker/byteViews";
-import { dispatchEntryFor, dispatchOverridesFor, isGenericFn } from "../../checker/context";
+import { isGenericFn } from "../../checker/context";
 import {
-	RaiserCompState, localSlotShape, legacyRoutineIndex, emitLoadRoutine, chunkDispatcher, emitInst, allocReg, allocBlock, allocWord, allocFloat, allocBool, convDestClass, allocRef, allocDyn, classOfReg, addConst, emitLoadConst, resolveLocal,
+	RaiserCompState, localSlotShape, legacyRoutineIndex, emitLoadRoutine, emitInst, allocReg, allocBlock, allocWord, allocFloat, allocBool, convDestClass, allocRef, allocDyn, classOfReg, addConst, emitLoadConst, resolveLocal,
 	isLocalString, declareLocal,
 	emitBranchIfFalsy, emitJumpPlaceholder, patchJumpTo, patchJumpsTo, codeLen,
 	callRaiserOnDemand, queueRaiserCompileError, resolveRoutine, knownRoutineIndex, RaiserPackedRoutine, resolveConstructor, resolveClassInit, constructorKey, setRaiserCallSite, inStdDemand, stdRoutineRefusal, refusalAt,
@@ -2967,11 +2967,7 @@ function compileCallExprBody(s: RaiserCompState, node: Node): int32 {
 			const closures = reserveClosureArgs(s, node, runtimeArgs, -1, declaredParams != null ? runtimeParams : null);
 			const dest = callBlock(s, node.nodeType, runtimeArgs, declaredParams != null ? runtimeParams : null, calleeSym != null ? placedInstanceOf(placedInstances(), calleeSym).symbolType : null);
 			for (let i = 0; i < runtimeArgs.length; i = i + 1) compileClosureArg(s, runtimeArgs[i], dest + 1 + i, closures.held[i]);
-			const dispatches = runtimeArgs.length > 0 && !d.callee.flags.has(NodeFlag.NoDispatch);
-			const dispatcher = dispatches ? chunkDispatcher(calleeSym) : -1;
-			const pastBase = dispatches && dispatcher < 0 ? emitOverrideCalls(s, node, dest, dispatchOverrides(s, calleeSym), runtimeArgs.length) : [];
-			emitInst(s, raiserABC(RaiserOpcode.Call, dest, dispatcher >= 0 ? dispatcher : funcIdx, runtimeArgs.length));
-			patchJumpsTo(s, pastBase, codeLen(s));
+			emitInst(s, raiserABC(RaiserOpcode.Call, dest, funcIdx, runtimeArgs.length));
 			releaseClosureArgs(s, closures);
 			releaseCells(s, cells);
 			return dest;
@@ -3021,35 +3017,6 @@ function compileSuperCall(s: RaiserCompState, node: Node, superSym: Symbol): int
 function routineIndex(s: RaiserCompState, sym: Symbol | null): int32 {
 	const funcIdx = resolveRoutine(s, sym);
 	return funcIdx < 0 && sym != null ? callRaiserOnDemand(sym) : funcIdx;
-}
-
-function dispatchOverrides(s: RaiserCompState, sym: Symbol | null): Symbol[] {
-	const entry = sym != null ? dispatchEntryFor(s.funcMap.dispatchRegistry, sym) : null;
-	if (entry == null || entry.overloaded) return [];
-	return dispatchOverridesFor(s.funcMap.dispatchRegistry, entry.classSym, entry.methodName).map((e) => e.sym);
-}
-
-// The receiver's class picks the override, deepest class first, as the C
-// backend's dispatcher does; the base call the caller emits next is the fallthrough.
-function emitOverrideCalls(s: RaiserCompState, node: Node, dest: int32, overrides: Symbol[], argCount: int32): int32[] {
-	const ends: int32[] = [];
-	for (const ov of overrides) {
-		const ft = ov.symbolType;
-		const receiver = ft != null && ft.typeChildren.length > 0 ? ft.typeChildren[0] : null;
-		const key = classTargetKey(receiver);
-		const funcIdx = routineIndex(s, ov);
-		if (key == "" || funcIdx < 0) {
-			queueRaiserCompileError(`internal: the override '${ov.name}' has no ${key == "" ? "receiver class" : "Raiser routine"}`, node.location.line, node.location.column);
-			continue;
-		}
-		const isOv = allocBool(s);
-		emitInst(s, raiserABC(RaiserOpcode.InstanceOf, isOv, dest + 1, classTargetOperand(s, receiver, key)));
-		const next = emitBranchIfFalsy(s, isOv);
-		emitInst(s, raiserABC(RaiserOpcode.Call, dest, funcIdx, argCount));
-		ends.push(emitJumpPlaceholder(s));
-		patchJumpTo(s, next, codeLen(s));
-	}
-	return ends;
 }
 
 function compileFutureThen(s: RaiserCompState, node: Node, rejectionOnly: boolean): int32 {

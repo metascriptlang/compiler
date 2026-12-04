@@ -94,7 +94,7 @@ function buildUnionDispatcher(ctx: TransformContext, shared: Symbol, ut: Type, o
 // is an ordinary method call, so an override of the member's method is dispatched inside it.
 export function lowerMethodDispatch(program: Node, ctx: TransformContext): Node {
 	if (program.kind != NodeKind.Program || ctx.jsBackend || ctx.checkerCtx == null) return program;
-	const overridesDispatch = !ctx.raiserBackend && ctx.checkerCtx.gcMode != GcMode.Manual;
+	const overridesDispatch = ctx.checkerCtx.gcMode != GcMode.Manual;
 	const dispatchers = new HashMap<Symbol, Symbol>();
 	const unionDispatchers = new HashMap<string, Symbol>();
 	const decls: Node[] = [];

@@ -11,7 +11,7 @@ import { RaiserCopyPlan } from "../../raiser/valueCopy";
 import { DynamicModulePlan } from "../../module/graph";
 import { stdModuleName } from "../../module/tiers";
 import { ctorBodyPosition, isCtorSignature } from "../../checker/ctorRoutine";
-import { CheckerError, Severity, DispatchRegistry, ExportedSymInfo, dispatchEntryFor, dispatchOverridesFor } from "../../checker/context";
+import { CheckerError, Severity, DispatchRegistry, ExportedSymInfo } from "../../checker/context";
 import { mangleModuleName, buildModuleNameRoots, rootedModuleKey } from "../c/names";
 import { hcrSignatureKey, hcrVariableKey, hcrLayoutKey } from "../../compiler/hcrAbi";
 import { declaredTypeLayout } from "../../transform/native/hcrIndirect";
@@ -29,10 +29,9 @@ import {
 	compileClassInit, compileClassConstructor, collectRaiserGlobals, hasTopLevelAwait, compileModuleBody,
 	ACTOR_EXIT_STOP, ACTOR_RUNTIME_MODULE, RaiserModuleInput,
 } from "./rgen";
-import { emitsRoutine, classTargetKey, classTargetOperand } from "./expressions";
+import { emitsRoutine } from "./expressions";
 import { createLegacyEntry } from "./packedCalls";
 import { regClassOf, zeroScalar } from "./valueCopy";
-import { lentFirstLocation } from "./lentFirst";
 import { isScalarClass } from "./context";
 import { takeNativeDemands } from "./nativeBridge";
 import {
@@ -316,8 +315,6 @@ interface ChunkState {
 	pending: int32[];
 	compilingInStd: boolean;
 	stdCalls: RaiserStdCall[];
-	dispatchBases: HashMap<string, Symbol>;
-	dispatchOrder: string[];
 	laidOut: HashSet<Node>;
 }
 
@@ -441,20 +438,6 @@ function chunkRoutine(st: ChunkState, kind: RaiserRoutineKind, sym: Symbol): int
 	return slot;
 }
 
-function chunkDispatch(st: ChunkState, sym: Symbol): int32 {
-	const entry = dispatchEntryFor(st.table.registry, sym);
-	if (entry == null || entry.overloaded) return -1;
-	const found = st.table.routines.get(sym);
-	if (found == null) return -1;
-	const ref = declRef(st.table, st.table.decls[found]);
-	const named = refKey(RaiserChunkRef.Dispatch, ref.module, ref.symbol, ref.key);
-	if (!st.dispatchBases.has(named)) {
-		st.dispatchBases.set(named, sym);
-		st.dispatchOrder.push(named);
-	}
-	return importSlot(st, RaiserChunkRef.Dispatch, ref.module, ref.symbol, ref.key);
-}
-
 function chunkGlobal(st: ChunkState, sym: Symbol): int32 {
 	const own = st.globalSlots.get(sym);
 	if (own != null) return own.index;
@@ -494,7 +477,6 @@ function chunkClassId(st: ChunkState, key: string): int64 {
 function linksOf(st: ChunkState): RaiserChunkLinks {
 	return {
 		routine: (kind: RaiserRoutineKind, sym: Symbol): int32 => chunkRoutine(st, kind, sym),
-		dispatcher: (sym: Symbol): int32 => chunkDispatch(st, sym),
 		global: (sym: Symbol): int32 => chunkGlobal(st, sym),
 		initGuard: (sym: Symbol): int32 => chunkInitGuard(st, sym),
 		classId: (key: string): int64 => chunkClassId(st, key),
@@ -574,9 +556,9 @@ function compileDecl(st: ChunkState, at: int32): void {
 	if (decl.copyKey != "") st.slots[entry]!.copyKey = decl.copyKey + "/legacy";
 }
 
-function newChunkState(table: ChunkDecls, id: string, inStd: boolean, library: boolean, dispatchBases: HashMap<string, Symbol>, dispatchOrder: string[]): ChunkState {
+function newChunkState(table: ChunkDecls, id: string, inStd: boolean, library: boolean): ChunkState {
 	const chunk: RaiserChunk = { id, library, functions: [], imports: [], globals: [], globalImports: [], classes: [], exports: [], init: -1, deinit: -1, layouts: [], beforeReload: [], afterReload: [] };
-	return { table, chunk, funcMap: createFuncMap(table.registry), slots: [], inStd, own: new HashMap<int32, int32>(), imports: new HashMap<string, int32>(), globalSlots: new HashMap<Symbol, ChunkGlobalSlot>(), globalImports: new HashMap<string, int32>(), classes: new HashMap<string, int32>(), pending: [], compilingInStd: false, stdCalls: [], dispatchBases, dispatchOrder, laidOut: new HashSet<Node>() };
+	return { table, chunk, funcMap: createFuncMap(table.registry), slots: [], inStd, own: new HashMap<int32, int32>(), imports: new HashMap<string, int32>(), globalSlots: new HashMap<Symbol, ChunkGlobalSlot>(), globalImports: new HashMap<string, int32>(), classes: new HashMap<string, int32>(), pending: [], compilingInStd: false, stdCalls: [], laidOut: new HashSet<Node>() };
 }
 
 function drainCarried(st: ChunkState): void {
@@ -601,10 +583,10 @@ function isLibraryModule(id: string): boolean {
 	return id.startsWith("//") || id.startsWith("../") || id.startsWith("/");
 }
 
-function compileModuleChunk(table: ChunkDecls, mi: int32, hostKeepsGlobals: boolean, dispatchBases: HashMap<string, Symbol>, dispatchOrder: string[]): RaiserChunk {
+function compileModuleChunk(table: ChunkDecls, mi: int32, hostKeepsGlobals: boolean): RaiserChunk {
 	const input = table.modules[mi];
 	const id = table.moduleIds[mi];
-	const st = newChunkState(table, id, stdModuleName(input.modulePath) != "", isLibraryModule(id), dispatchBases, dispatchOrder);
+	const st = newChunkState(table, id, stdModuleName(input.modulePath) != "", isLibraryModule(id));
 	const outer = setRaiserChunkLinks(linksOf(st));
 	try {
 		const pd = input.program.data as ProgramData;
@@ -672,57 +654,8 @@ function compileModuleChunk(table: ChunkDecls, mi: int32, hostKeepsGlobals: bool
 }
 
 
-function emitTailCall(s: RaiserCompState, funcIdx: int32, paramClasses: RaiserRegClass[], resultClass: RaiserRegClass): void {
-	const classes: RaiserRegClass[] = [resultClass];
-	for (const c of paramClasses) classes.push(c);
-	const block = allocBlock(s, classes);
-	for (let i: int32 = 0; i < paramClasses.length; i += 1) emitInst(s, raiserABC(RaiserOpcode.Move, block + 1 + i, i, 0));
-	emitInst(s, raiserABC(RaiserOpcode.Call, block, funcIdx, paramClasses.length));
-	emitInst(s, raiserABC(RaiserOpcode.Ret, block, 0, 0));
-}
-
-function compileDispatcher(st: ChunkState, base: Symbol): RaiserFunctionSource | null {
-	const entry = dispatchEntryFor(st.table.registry, base);
-	if (entry == null) throw new Error(`internal: '${base.name}' has no dispatch entry for its dispatcher`);
-	const overrides = dispatchOverridesFor(st.table.registry, entry.classSym, entry.methodName);
-	if (overrides.length == 0) return null;
-	const fnType = base.symbolType;
-	if (fnType == null || fnType.kind != TypeKind.Function) throw new Error(`internal: the dispatched method '${base.name}' has no function type`);
-	const s = createCompState();
-	s.funcMap = st.funcMap;
-	const paramClasses: RaiserRegClass[] = [];
-	for (const p of fnType.typeChildren) {
-		if (p.kind == TypeKind.Void) continue;
-		const cls = paramClasses.length == 0 && lentFirstLocation(s, fnType) ? RaiserRegClass.Dyn : regClassOf(s, p);
-		paramClasses.push(cls);
-		allocReg(s, cls);
-	}
-	const resultClass = regClassOf(s, fnType.typeReturn);
-	for (const ov of overrides) {
-		const ovType = ov.sym.symbolType;
-		const receiver = ovType != null && ovType.typeChildren.length > 0 ? ovType.typeChildren[0] : null;
-		const key = classTargetKey(receiver);
-		const funcIdx = chunkRoutine(st, RaiserRoutineKind.Routine, ov.sym);
-		if (key == "" || funcIdx < 0) throw new Error(`internal: the override '${ov.sym.name}' has no ${key == "" ? "receiver class" : "Raiser routine"}`);
-		const isOv = allocBool(s);
-		emitInst(s, raiserABC(RaiserOpcode.InstanceOf, isOv, 0, classTargetOperand(s, receiver, key)));
-		const next = emitBranchIfFalsy(s, isOv);
-		emitTailCall(s, funcIdx, paramClasses, resultClass);
-		patchJumpTo(s, next, codeLen(s));
-	}
-	emitTailCall(s, chunkRoutine(st, RaiserRoutineKind.Routine, base), paramClasses, resultClass);
-	const sources: RaiserFunctionSource[] = [];
-	const outer = captureFunctionSources(sources);
-	try {
-		createCompiledFunction(s, "msDisp_" + base.name, paramClasses.length);
-	} finally {
-		captureFunctionSources(outer);
-	}
-	return sources[0];
-}
-
-function compileProgramChunk(table: ChunkDecls, chunks: RaiserChunk[], plan: DynamicModulePlan, exported: ExportedSymInfo[], dispatchBases: HashMap<string, Symbol>, dispatchOrder: string[]): RaiserChunkSet {
-	const st = newChunkState(table, "", false, false, dispatchBases, dispatchOrder);
+function compileProgramChunk(table: ChunkDecls, chunks: RaiserChunk[], plan: DynamicModulePlan, exported: ExportedSymInfo[]): RaiserChunkSet {
+	const st = newChunkState(table, "", false, false);
 	const outer = setRaiserChunkLinks(linksOf(st));
 	try {
 		const entryS = createCompState();
@@ -766,24 +699,6 @@ function compileProgramChunk(table: ChunkDecls, chunks: RaiserChunk[], plan: Dyn
 		}
 		st.slots[entry] = { source: entrySources[0], copyKey: "", diagnostics: [], stdCalls: [], nativeDemands: [], inStd: false };
 		st.chunk.init = entry;
-
-		for (let i = 0; i < dispatchOrder.length; i += 1) {
-			const named = dispatchOrder[i];
-			const base = dispatchBases.get(named)!;
-			const found = table.routines.get(base)!;
-			const ref = declRef(table, table.decls[found]);
-			let local: int32 = -1;
-			const dispatcherAt = reserveSlot(st);
-			const source = compileDispatcher(st, base);
-			if (source == null) {
-				st.slots.pop();
-				local = chunkRoutine(st, RaiserRoutineKind.Routine, base);
-			} else {
-				st.slots[dispatcherAt] = { source: source!, copyKey: "", diagnostics: [], stdCalls: [], nativeDemands: [], inStd: false };
-				local = dispatcherAt;
-			}
-			st.chunk.exports.push({ kind: RaiserChunkRef.Dispatch, module: ref.module, symbol: ref.symbol, key: ref.key, local });
-		}
 
 		const records: RaiserProgramRecord[] = [];
 		for (let ri = 0; ri < plan.records.length; ri += 1) {
@@ -834,11 +749,9 @@ function compileProgramChunk(table: ChunkDecls, chunks: RaiserChunk[], plan: Dyn
 export function generateRaiserChunks(modules: RaiserModuleInput[], dispatchRegistry: DispatchRegistry, plan: DynamicModulePlan = new DynamicModulePlan(), exported: ExportedSymInfo[] = [], keepGlobals: boolean = false): RaiserBuiltChunks {
 	const table = collectDecls(modules, dispatchRegistry);
 	const hostKeepsGlobals = keepGlobals || exported.length > 0;
-	const dispatchBases = new HashMap<string, Symbol>();
-	const dispatchOrder: string[] = [];
 	const chunks: RaiserChunk[] = [];
-	for (let mi: int32 = 0; mi < modules.length; mi += 1) chunks.push(compileModuleChunk(table, mi, hostKeepsGlobals, dispatchBases, dispatchOrder));
-	const set = compileProgramChunk(table, chunks, plan, exported, dispatchBases, dispatchOrder);
+	for (let mi: int32 = 0; mi < modules.length; mi += 1) chunks.push(compileModuleChunk(table, mi, hostKeepsGlobals));
+	const set = compileProgramChunk(table, chunks, plan, exported);
 	return { set, notes: table.notes };
 }
 

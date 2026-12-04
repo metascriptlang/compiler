@@ -46,19 +46,18 @@ export enum RaiserChunkRef {
 	Global,
 	Init,
 	Deinit,
-	Dispatch,
 }
 
 export interface RaiserChunkImport {
 	kind: RaiserChunkRef;
-	module: string;   // the owning chunk; "" for a dispatcher or a carried copy, which the program or the chunk itself holds
+	module: string;   // the owning chunk; "" for a carried copy, which the chunk itself holds
 	symbol: string;
 	key: string;
 }
 
 export interface RaiserChunkExport {
 	kind: RaiserChunkRef;
-	module: string;   // "" for the exporting chunk; a dispatcher names the base routine's chunk
+	module: string;   // "" for the exporting chunk
 	symbol: string;
 	key: string;
 	local: int32;     // a function or global slot of this chunk; an import slot makes the export an alias
@@ -731,7 +730,7 @@ function getValue(r: ChunkReader): RaiserValue {
 }
 
 function getRef(r: ChunkReader): RaiserChunkImport {
-	const kind = getTag(r, RaiserChunkRef.Dispatch as int32, "a reference kind");
+	const kind = getTag(r, RaiserChunkRef.Deinit as int32, "a reference kind");
 	return { kind: kind as RaiserChunkRef, module: getText(r), symbol: getText(r), key: getText(r) };
 }
 

@@ -236,7 +236,6 @@ export enum RaiserRoutineKind {
 
 export interface RaiserChunkLinks {
 	routine: (kind: RaiserRoutineKind, sym: Symbol) => int32;
-	dispatcher: (sym: Symbol) => int32;
 	global: (sym: Symbol) => int32;
 	initGuard: (sym: Symbol) => int32;
 	classId: (key: string) => int64;
@@ -253,12 +252,6 @@ export function setRaiserChunkLinks(links: RaiserChunkLinks | null): RaiserChunk
 export function compilingChunk(): boolean {
 	return _chunkLinks != null;
 }
-
-export function chunkDispatcher(sym: Symbol | null): int32 {
-	const links = _chunkLinks;
-	return links != null && sym != null ? links.dispatcher(sym) : -1;
-}
-
 
 let _sources: RaiserFunctionSource[] | null = null;
 
