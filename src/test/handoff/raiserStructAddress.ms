@@ -1,0 +1,71 @@
+import { compileRaiser } from "../../compiler/compile";
+import { newCliOptions } from "../../compiler/options";
+import { RaiserModule, RaiserFunction } from "../../raiser/module";
+import { RaiserOpcode } from "../../raiser/bytecode";
+import { disasmFunc } from "../../raiser/disasm";
+import { mkdirExclusive, removeAll, writeFile } from "std/fs";
+import { tmpDir } from "std/os";
+
+const CALLS = `struct Pt { x: int32; y: int32; }
+class Holder { p: Pt = { x: 0, y: 0 }; }
+function bump(ref p: Pt): void {
+	p.x += 1;
+	p.y = p.x + 2;
+}
+function viaLocal(): int32 {
+	let a: Pt = { x: 1, y: 2 };
+	bump(a);
+	bump(a);
+	return a.x + a.y;
+}
+function viaCell(): int32 {
+	const h = new Holder();
+	bump(h.p);
+	return h.p.x + h.p.y;
+}
+console.log(viaLocal() + viaCell());
+`;
+
+function compiled(source: string): RaiserModule {
+	const dir = tmpDir() + "/ms-structAddress-" + String(Math.floor(Math.random() * 1000000000));
+	if (!mkdirExclusive(dir).ok) throw new Error(`cannot create ${dir}`);
+	try {
+		const file = dir + "/main.ms";
+		if (!writeFile(file, source).ok) throw new Error(`cannot write ${file}`);
+		return compileRaiser(file, newCliOptions());
+	} finally {
+		removeAll(dir);
+	}
+}
+
+function named(mod: RaiserModule, name: string): RaiserFunction {
+	for (const f of mod.functions) if (f.name == name) return f;
+	throw new Error(`no function ${name}`);
+}
+
+function count(f: RaiserFunction, op: RaiserOpcode): int32 {
+	let n: int32 = 0;
+	for (const inst of f.code) if (inst.op == op) n += 1;
+	return n;
+}
+
+test "a scalar struct local passed by ref stays a frame block whose address the caller forms" {
+	const mod = compiled(CALLS);
+	const f = named(mod, "viaLocal");
+	assert count(f, RaiserOpcode.NewObject) == 0, disasmFunc(f);
+	assert count(f, RaiserOpcode.AddrSlot) == 2, disasmFunc(f);
+	assert count(f, RaiserOpcode.AddrCell) == 0, disasmFunc(f);
+}
+
+test "a ref parameter of a scalar struct is read and written at its address with typed loads and stores" {
+	const mod = compiled(CALLS);
+	const f = named(mod, "bump");
+	assert count(f, RaiserOpcode.LoadAt) >= 1 && count(f, RaiserOpcode.StoreAt) == 2, disasmFunc(f);
+	assert count(f, RaiserOpcode.NewObject) == 0 && count(f, RaiserOpcode.LoadSlot) == 0 && count(f, RaiserOpcode.StoreSlot) == 0, disasmFunc(f);
+}
+
+test "a scalar struct held in a cell passes the address of the cell's memory" {
+	const mod = compiled(CALLS);
+	const f = named(mod, "viaCell");
+	assert count(f, RaiserOpcode.AddrCell) == 1 && count(f, RaiserOpcode.AddrSlot) == 0, disasmFunc(f);
+}
