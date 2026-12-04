@@ -20,12 +20,15 @@
 #define MS_CPU_VAES_AVX2 16
 /* AVX-512F on zmm the OS saves, on a core that keeps its clock under zmm. */
 #define MS_CPU_AVX512 32
+/* AVX-512 IFMA (52-bit multiply-add) on the same zmm conditions as MS_CPU_AVX512. */
+#define MS_CPU_AVX512_IFMA 64
 
 #if defined(__x86_64__)
 #define MS_CPU_AES_TARGET __attribute__((target("aes,pclmul,ssse3,sse4.1")))
 #define MS_CPU_VAES_AVX2_TARGET __attribute__((target("aes,pclmul,ssse3,sse4.1,avx,avx2,vaes,vpclmulqdq")))
 #define MS_CPU_VAES_AVX512_TARGET __attribute__((target("aes,pclmul,ssse3,sse4.1,avx,avx2,vaes,vpclmulqdq,avx512f,avx512bw,avx512vl,bmi2")))
 #define MS_CPU_AVX512_TARGET __attribute__((target("avx,avx2,avx512f")))
+#define MS_CPU_AVX512_IFMA_TARGET __attribute__((target("avx,avx2,avx512f,avx512ifma")))
 #elif defined(__aarch64__)
 #define MS_CPU_AES_TARGET __attribute__((target("+aes")))
 #else
@@ -35,6 +38,7 @@
 #define MS_CPU_VAES_AVX2_TARGET
 #define MS_CPU_VAES_AVX512_TARGET
 #define MS_CPU_AVX512_TARGET
+#define MS_CPU_AVX512_IFMA_TARGET
 #endif
 
 #if defined(__x86_64__) && (defined(__clang__) || defined(__GNUC__))
@@ -75,6 +79,7 @@ static inline int msCpuDetect(void) {
 		avx512vl = (ebx >> 31) & 1, vaes = (ecx >> 9) & 1, vpclmulqdq = (ecx >> 10) & 1;
 	const int zmm = avx && avx2 && avx512f && msCpuOsSavesZmm(xcr0) && !msCpuAvoidsZmm(family, model);
 	if (zmm) found |= MS_CPU_AVX512;
+	if (zmm && ((ebx >> 21) & 1)) found |= MS_CPU_AVX512_IFMA;
 	if (!(found & MS_CPU_AES) || !avx || !avx2 || !vaes || !vpclmulqdq || (xcr0 & 6) != 6) return found;
 	found |= MS_CPU_VAES_AVX2;
 	if (zmm && avx512bw && avx512vl && bmi2) found |= MS_CPU_VAES_AVX512;
