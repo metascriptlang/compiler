@@ -1,0 +1,1 @@
+export extern function jsTen(): int32 from "(10)";
