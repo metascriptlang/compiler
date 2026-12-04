@@ -240,18 +240,28 @@ function inRepo(program: string, args: string[]): string {
 ensureDir(`${root}/repo`);
 const commit = "git -c user.name=gate -c user.email=gate@test commit -q";
 inRepo("bash", ["-c", `git init -q -b main . && ${commit} --allow-empty -m base && git checkout -q -b slice && echo x >edited.ms && git add edited.ms && ${commit} -m slice && echo y >untracked.ms`]);
-const fakeBuilder = [
-	"#!/bin/bash",
-	`printf '%s\\n' "$@" >${root}/repo.args`,
-	"mkdir -p out/reruns out/gate-main/out/reruns",
-	"printf '\\nSECS=1\\nRC=0\\nEND\\n' >out/reruns/main.log",
-	"for run in 1 2 3; do",
-	"  printf 'FAIL hookOrder: the ledger differs\\n\\nSECS=1\\nRC=1\\nEND\\n' | tee out/reruns/guard.$run.log >out/gate-main/out/reruns/guard.$run.log",
-	"done",
-	"",
+const fakeBuilderBin = `${root}/fakeBuilder${platform == "windows" ? ".exe" : ""}`;
+const fakeBuilderSrc = [
+	'import { argv } from "std/process";',
+	'import { ensureDir, readFile, writeFile } from "std/fs";',
+	'writeFile("../repo.args", argv.slice(1).join("\\n") + "\\n");',
+	'const rcFile = readFile("../fakeBuilder.rc");',
+	'const mainRc = (rcFile.ok ? rcFile.value : "0").trim();',
+	'ensureDir("out/reruns");',
+	'ensureDir("out/gate-main/out/reruns");',
+	'writeFile("out/reruns/main.log", "\\nSECS=1\\nRC=" + mainRc + "\\nEND\\n");',
+	'for (let run = 1; run <= 3; run++) {',
+	'    const c = "FAIL hookOrder: the ledger differs\\n\\nSECS=1\\nRC=1\\nEND\\n";',
+	'    writeFile("out/reruns/guard." + run + ".log", c);',
+	'    writeFile("out/gate-main/out/reruns/guard." + run + ".log", c);',
+	'}',
 ].join("\n");
-put(`${root}/fakeBuilder`, fakeBuilder);
-inRepo("chmod", ["+x", `${root}/fakeBuilder`]);
+put(`${root}/fakeBuilderSrc.ms`, fakeBuilderSrc);
+const builtFakeBuilder = execFileCapture(compiler, ["build", `${root}/fakeBuilderSrc.ms`, `--output=${fakeBuilderBin}`], cwd());
+if (!builtFakeBuilder.ok) {
+	console.log(`FAIL  fakeBuilder fixture builds  expected=built actual=${(builtFakeBuilder.error.output + builtFakeBuilder.error.errorOutput).trim()}`);
+	exit(1);
+}
 put(`${root}/repo.lanes/guard.log`, log(["FAIL hookOrder: the ledger differs", "FAIL edited: x", "FAIL untracked: y"], 1));
 put(`${root}/repo.json`, "{}");
 record("with a builder the tool runs the plan on both sides, from the merge base, and judges the logs it left",
@@ -260,12 +270,12 @@ record("with a builder the tool runs the plan on both sides, from the merge base
 		`build|--colors=off|-Drerun=guard=hookOrder|-DrerunBase=${inRepo("git", ["rev-parse", "main"])}|-DlaneLimit=400|-Dsubject=/the/candidate|reruns`,
 	].join(" after "),
 	[
-		inRepo(tool, [`${root}/repo.lanes`, `${root}/repo.json`, `--rerun-with=${root}/fakeBuilder`, "--subject=/the/candidate"]),
+		inRepo(tool, [`${root}/repo.lanes`, `${root}/repo.json`, `--rerun-with=${fakeBuilderBin}`, "--subject=/the/candidate"]),
 		inRepo("cat", [`${root}/repo.args`]),
 	].join(" after "));
 
-put(`${root}/fakeBuilder`, fakeBuilder.replace("RC=0", "RC=7"));
-const failedSetup = inRepo(tool, [`${root}/repo.lanes`, `${root}/repo.json`, `--rerun-with=${root}/fakeBuilder`]);
+put(`${root}/fakeBuilder.rc`, "7");
+const failedSetup = inRepo(tool, [`${root}/repo.lanes`, `${root}/repo.json`, `--rerun-with=${fakeBuilderBin}`]);
 record("a failed main setup cannot exonerate a red from trial logs left on disk", "stays new",
 	failedSetup.includes("new: hookOrder") && failedSetup.includes("reruns in main's checkout did not finish") && !failedSetup.includes("not the slice's: hookOrder") ? "stays new" : failedSetup);
 
