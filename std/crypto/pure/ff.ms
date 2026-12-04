@@ -935,7 +935,9 @@ when (c) {
 		const k = wideLimbsFor(limbs * tBits);
 		const aWide = wideLimbsFor((Math.min(a.length, limbs) as int32) * tBits);
 		const nw = toWide(n, k);
-		const u = toWide(uintWiden(a, limbs), k);
+		const widened = uintWiden(a, limbs);
+		const u = toWide(widened, k);
+		wipeWords(widened);
 		const v = toWide(n, k);
 		const q = new Array<uint64>(k);
 		const r = new Array<uint64>(k);
@@ -1179,16 +1181,19 @@ when (c) {
 
 	@inline
 	function mulWords<W>(m: Modulus, x: Readonly<uint32[]>, y: Readonly<uint32[]>, words: W): uint32[] {
-		const mw = loadWords(m.w, words);
+		let mw = loadWords(m.w, words);
 		const xt = toWide(x, words.length);
 		const yt = toWide(y, words.length);
-		const yw = montMulWords(mw, m.wm0inv, loadWords(yt, words), loadWords(m.wrr, words), words);
-		const product = montMulWords(mw, m.wm0inv, loadWords(xt, words), yw, words);
+		let yw = montMulWords(mw, m.wm0inv, loadWords(yt, words), loadWords(m.wrr, words), words);
+		let product = montMulWords(mw, m.wm0inv, loadWords(xt, words), yw, words);
 		const result = storeWords(product);
 		const out = fromWide(result, m.v.length);
 		wideWipe(xt);
 		wideWipe(yt);
 		wideWipe(result);
+		wideWipe(mw);
+		wideWipe(yw);
+		wideWipe(product);
 		return out;
 	}
 
@@ -1211,7 +1216,7 @@ when (c) {
 		words: W,
 	): uint32[] {
 		const n = words.length;
-		const mw = loadWords(m.w, words);
+		let mw = loadWords(m.w, words);
 		const m0inv = m.wm0inv;
 		const xt = toWide(x, n);
 		let xm = montMulWords(mw, m0inv, loadWords(xt, words), loadWords(m.wrr, words), words);
@@ -1243,6 +1248,9 @@ when (c) {
 			const done = storeWords(montMulWords(mw, m0inv, out, unit, words));
 			const publicResult = fromWide(done, m.v.length);
 			wideWipe(done);
+			wideWipe(out);
+			wideWipe(xm);
+			wideWipe(mw);
 			return publicResult;
 		}
 		const count = 1 << wsize;
@@ -1284,6 +1292,7 @@ when (c) {
 		wideWipe(table);
 		wideWipe(out);
 		wideWipe(xm);
+		wideWipe(mw);
 		return result;
 	}
 
@@ -1308,9 +1317,11 @@ when (c) {
 		const k = words.length;
 		const aWide = wideLimbsFor((Math.min(a.length, limbs) as int32) * tBits);
 		const nt = toWide(n, k);
-		const ut = toWide(uintWiden(a, limbs), k);
+		const widened = uintWiden(a, limbs);
+		const ut = toWide(widened, k);
+		wipeWords(widened);
 		const vt = toWide(n, k);
-		const nw = loadWords(nt, words);
+		let nw = loadWords(nt, words);
 		let u = loadWords(ut, words);
 		let v = loadWords(vt, words);
 		let q = words;
@@ -1417,6 +1428,7 @@ when (c) {
 		wideWipe(q);
 		wideWipe(r);
 		wideWipe(dq);
+		wideWipe(nw);
 		return { gcd, inverse };
 	}
 
