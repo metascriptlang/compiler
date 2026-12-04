@@ -835,9 +835,9 @@ function distinctHookName(d: Type): string {
 
 // Reference tyDistinct arm: a distinct, plain or a generic instance, runs its own hook when it
 // has one and is otherwise its body.
-function distinctOp(hook: string, d: Type, x: Node, y: Node, fieldName: string, xf: Node, yf: Node, lctx: LiftCtx, buf: NodeBuf, visited: NameSet, loc: SourceLocation): void {
+function distinctOp(hook: string, d: Type, x: Node, y: Node, fieldName: string, xf: Node, yf: Node, lctx: LiftCtx, buf: NodeBuf, visited: NameSet, loc: SourceLocation, tuplePosition: number): void {
 	if (!distinctTakesOp(d, hook, lctx)) {
-		fillBody(hook, x, y, fieldName, distinctBody(d) as Type, lctx, buf, visited, loc);
+		fillBody(hook, x, y, fieldName, distinctBody(d) as Type, lctx, buf, visited, loc, tuplePosition);
 	} else if (walksValue(hook, d, lctx)) {
 		ensureHooks(distinctHookName(d), d, null as unknown as Type, d, false, lctx, loc);
 		namedObjOp(hook, d, xf, yf, lctx, buf, loc);
@@ -999,12 +999,12 @@ function fillBody(hook: string, x: Node, y: Node, fieldName: string, fieldType: 
 				return;
 			}
 			if (distinctBody(fieldType) != null) {
-				distinctOp(hook, fieldType, x, y, fieldName, xf, yf, lctx, buf, visited, loc);
+				distinctOp(hook, fieldType, x, y, fieldName, xf, yf, lctx, buf, visited, loc, tuplePosition);
 				return;
 			}
 			const transparentInner = peelTransparentInstance(fieldType);
 			if (transparentInner != fieldType) {
-				fillBody(hook, x, y, fieldName, transparentInner, lctx, buf, visited, loc);
+				fillBody(hook, x, y, fieldName, transparentInner, lctx, buf, visited, loc, tuplePosition);
 				return;
 			}
 			const unwrapped = unwrapGenericInstance(fieldType);
@@ -1077,9 +1077,9 @@ function fillBody(hook: string, x: Node, y: Node, fieldName: string, fieldType: 
 		},
 		TypeKind.Distinct | TypeKind.Alias => {
 			if (fieldType.kind == TypeKind.Distinct) {
-				distinctOp(hook, fieldType, x, y, fieldName, xf, yf, lctx, buf, visited, loc);
+				distinctOp(hook, fieldType, x, y, fieldName, xf, yf, lctx, buf, visited, loc, tuplePosition);
 			} else if (fieldType.typeReturn != null) {
-				fillBody(hook, x, y, fieldName, fieldType.typeReturn, lctx, buf, visited, loc);
+				fillBody(hook, x, y, fieldName, fieldType.typeReturn, lctx, buf, visited, loc, tuplePosition);
 			}
 		},
 		_ => { defaultOp(hook, xf, yf, buf, loc); },
