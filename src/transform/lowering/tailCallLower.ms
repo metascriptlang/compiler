@@ -24,7 +24,7 @@
 // (a generic template, never emitted) is left unlowered.
 
 import {
-	Node, NodeKind, DeclKind, Type, TypeKind, TypeFlag, SourceLocation, Symbol,
+	Node, NodeKind, DeclKind, Type, TypeKind, TypeFlag, SourceLocation, Symbol, SymbolKind, SymbolFlag,
 	FunctionDeclData, ReturnStmtData, CallExprData, ConditionalExprData,
 	IdentifierData, BlockStmtData, IfStmtData, BinaryExprData,
 	ClassDeclData, MethodDeclData, MemberExprData,
@@ -32,7 +32,8 @@ import {
 	VariableDeclData, ArrowFunctionData, FunctionExprData, OutExprData,
 } from "../../ast/node";
 import { TransformContext, freshTempSym, freshOwnedSym } from "../context";
-import { peelToStruct } from "../../checker/types";
+import { peelToStruct, isViewType } from "../../checker/types";
+import { isScalarPrimitive } from "../../checker/fit";
 import { walkNode, mapChildren, isFuncBoundary } from "../walker";
 import { forEachChild, anyChild } from "../../ast/visitor";
 import { isAssignOp } from "../../ast/operators";
@@ -41,7 +42,7 @@ import {
 	makeIdentResolved, makeAssign, makeExprStmt, makeContinue,
 	extractBodyStmts,
 } from "../util";
-import { overloadWinner } from "../../checker/symbol";
+import { overloadWinner, hasFlag } from "../../checker/symbol";
 import { lowerTernaryInReturn, shortCircuitShareArm } from "./conditionalExprLower";
 import { shortCircuitLeftShare } from "../../checker/fit";
 import { truthinessTest } from "../coercion/stringTruthiness";
@@ -135,6 +136,7 @@ function lowerSelfTailCalls(body: Node, name: string, sym: Symbol | null, params
 	if (!hasTailCall(statementized, name, sym)) return statementized;
 	const forwarded = forwardedVarSlots(statementized, name, sym, params, paramSyms);
 	if (forwarded == null) return statementized;
+	if (viewsFrameLocal(statementized, name, sym, params, paramSyms, forwarded)) return statementized;
 
 	const localSyms: (Symbol | null)[] = [];
 	const shadowDecls: Node[] = [];
@@ -228,6 +230,52 @@ function forwardedVarSlots(body: Node, fnName: string, fnSym: Symbol | null, par
 		forwarded[i] = invariant;
 	}
 	return forwarded;
+}
+
+// The loop keeps a view argument across the iteration's scope exit, which destroys the
+// frame's owners, so a tail call whose view argument may read one stays recursive.
+function viewsFrameLocal(body: Node, fnName: string, fnSym: Symbol | null, params: string[], paramSyms: Symbol[] | null, forwarded: boolean[]): boolean {
+	const calls: Node[] = [];
+	collectTailCalls(body, fnName, fnSym, calls);
+	const decls = new HashMap<Symbol, Node>();
+	collectLocalDecls(body, decls);
+	for (const call of calls) {
+		const args = (call.data as CallExprData).arguments;
+		for (let i = 0; i < args.length && i < params.length; i += 1) {
+			if (forwarded[i]) continue;
+			const pt = paramSyms != null ? paramSyms[i].symbolType : args[i].nodeType;
+			if (!isViewType(pt)) continue;
+			if (borrowsFrameLocal(args[i], body, decls, [])) return true;
+		}
+	}
+	return false;
+}
+
+function collectLocalDecls(n: Node, out: HashMap<Symbol, Node>): void {
+	if (n.kind == NodeKind.VariableDecl && n.resolvedSym != null) out.set(n.resolvedSym, n);
+	forEachChild(n, (c: Node): void => collectLocalDecls(c, out));
+}
+
+function borrowsFrameLocal(e: Node, body: Node, decls: HashMap<Symbol, Node>, visiting: Symbol[]): boolean {
+	const t = e.nodeType;
+	if (isScalarPrimitive(t) || e.kind == NodeKind.NullLiteral) return false;
+	if (e.kind == NodeKind.Identifier) {
+		const s = e.resolvedSym;
+		if (s == null) throw new Error("internal: tail-call argument identifier has no symbol");
+		if (s.symbolKind != SymbolKind.Variable || hasFlag(s, SymbolFlag.Global)) return false;
+		if (!isViewType(s.symbolType)) return true;
+		if (visiting.includes(s)) return false;
+		const decl = decls.get(s);
+		if (decl == null || assignsSym(body, s)) return true;
+		const init = (decl.data as VariableDeclData).initializer;
+		if (init == null) return true;
+		visiting.push(s);
+		const hit = borrowsFrameLocal(init, body, decls, visiting);
+		visiting.pop();
+		return hit;
+	}
+	if (!isViewType(t) && (e.kind == NodeKind.CallExpr || e.kind == NodeKind.NewExpr || e.kind == NodeKind.ArrayLiteral || e.kind == NodeKind.ObjectLiteral)) return true;
+	return anyChild(e, (c: Node): boolean => borrowsFrameLocal(c, body, decls, visiting));
 }
 
 function assignsSym(n: Node, sym: Symbol): boolean {
@@ -428,6 +476,7 @@ function buildTailCallReplacement(callExpr: Node, params: string[], localSyms: (
 		tempSyms.push(sym);
 		const tcDecl = makeVarDecl(sym.name, cd.arguments[i], DeclKind.Const, loc);
 		tcDecl.resolvedSym = sym;
+		tcDecl.nodeType = ls.symbolType;
 		stmts.push(tcDecl);
 	}
 
@@ -529,4 +578,13 @@ function loopEndsInReturn(input: string): boolean {
 test "a void routine that runs off its body's end leaves the loop instead of iterating again" {
 	assert loopEndsInReturn("function f(k: int32): void { if (k < 0) return f(0); console.log(k); }");
 	assert !loopEndsInReturn("function g(n: int32, acc: int32): int32 { if (n == 0) return acc; return g(n - 1, acc + n); }");
+}
+
+test "a tail call whose view argument reads a frame local stays recursive" {
+	assert !lowersToLoop("function f(v: Span<int32>, n: int32): int32 { if (n == 0) return v.length; const a = new Array<int32>(2); return f(a, n - 1); }");
+	assert !lowersToLoop("function f(v: Span<int32>, n: int32): int32 { if (n == 0) return v.length; const a: Span<int32> = new Array<int32>(2); return f(a, n - 1); }");
+}
+
+test "a tail call whose view argument reads a parameter still lowers to a loop" {
+	assert lowersToLoop("function f(v: Span<int32>, n: int32): int32 { if (n == 0) return v.length; return f(v[1..v.length], n - 1); }");
 }
