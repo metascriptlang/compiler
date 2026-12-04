@@ -19,10 +19,13 @@ class Deep extends Base {
 function viaBase(b: Base, n: int32): int32 {
 	return b.run(n);
 }
-console.log("ok", viaBase(new Plain(), 2));
+const plain = new Plain();
+const caught = new Deep();
+const fatal = new Deep();
+console.log("ok", viaBase(plain, 2));
 try {
-	viaBase(new Deep(), 2);
+	viaBase(caught, 2);
 } catch (e) {
 	console.log("caught", (e as Error).message);
 }
-viaBase(new Deep(), 5);
+viaBase(fatal, 5);
