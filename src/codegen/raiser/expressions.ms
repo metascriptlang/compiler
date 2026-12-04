@@ -1916,6 +1916,10 @@ function compileBinaryExpr(s: RaiserCompState, node: Node): int32 {
 	const d = node.data as BinaryExprData;
 	const op = d.operator;
 	if (op == "instanceof") return compileInstanceOf(s, node, d);
+	if (op == ",") {
+		compileExpr(s, d.left);
+		return compileExpr(s, d.right);
+	}
 
 	// Assignment: x = expr  or  arr[i] = expr
 	if (op == "=") {
@@ -4032,8 +4036,12 @@ export function classTargetOperand(s: RaiserCompState, t: Type | null, key: stri
 	return addConst(s, raiserInt(classPackedKey(t, key)));
 }
 
+function literalObjectType(t: Type | null): Type | null {
+	return t != null && t.kind == TypeKind.Ref ? t.typeReturn : t;
+}
+
 function literalClass(t: Type | null): Symbol | null {
-	const bare = t != null && t.kind == TypeKind.Ref ? t.typeReturn : t;
+	const bare = literalObjectType(t);
 	if (runtimeClassSym(bare) == null) return null;
 	const sym = classSymOfType(bare);
 	return sym != null ? placedInstanceOf(placedInstances(), sym) : null;
