@@ -128,6 +128,7 @@ function lowerForRaiser(program: Node, ctx: TransformContext, placed: boolean, n
 	if (namesEnums) result = lowerEnumToString(lowerEnumNames(result, ctx), ctx);
 	result = lowerSwitch(result, ctx);
 	result = lowerMatch(result, ctx);
+	result = lowerTryExpr(result, ctx);
 	result = retargetJumps(result, ctx);
 	result = lowerTailCall(result, ctx);
 	if (placed) result = lowerParamReassign(result, ctx);
