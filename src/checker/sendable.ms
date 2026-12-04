@@ -1265,6 +1265,16 @@ function borrowedRoot(n: Node, borrowed: Symbol[]): Symbol | null {
 	return sym != null && borrowed.includes(sym) ? sym : null;
 }
 
+function boundClosure(sym: Symbol | null): Node | null {
+	if (sym == null) return null;
+	const decl = sym.declNode;
+	if (decl == null || decl.kind != NodeKind.VariableDecl) return null;
+	const init = (decl.data as VariableDeclData).initializer;
+	if (init == null) return null;
+	const closure = peelHidden(init);
+	return closure.kind == NodeKind.ArrowFunction || closure.kind == NodeKind.FunctionExpr ? closure : null;
+}
+
 function borrowedAwaitableUse(node: Node | null, borrowed: Symbol[], seen: Node[], via: string[]): Node | null {
 	if (node == null) return null;
 	const p = peelView(node);
@@ -1282,6 +1292,14 @@ function borrowedAwaitableUse(node: Node | null, borrowed: Symbol[], seen: Node[
 		if (!keepsArgumentsInFrame(p)) {
 			const inCallee = borrowedAwaitableUse(d.callee, borrowed, seen, via);
 			if (inCallee != null) return inCallee;
+			const bound = callee.kind == NodeKind.Identifier ? boundClosure(callee.resolvedSym) : null;
+			if (bound != null && !seen.includes(bound)) {
+				const inClosure = borrowedAwaitableUse(routineParamsAndBody(bound).body, borrowed, seen.concat([bound]), via);
+				if (inClosure != null) {
+					via.push((callee.data as IdentifierData).name);
+					return inClosure;
+				}
+			}
 			const routine = routineParts(p.resolvedSym != null ? p.resolvedSym : callee.resolvedSym);
 			for (let i = 0; i < d.arguments.length; i += 1) {
 				const a = d.arguments[i];
@@ -1311,6 +1329,10 @@ function refuseBorrowedAwaitable(ctx: CheckerContext, fn: Node, at: Node): void 
 	const views: Symbol[] = [];
 	const moved: Symbol[] = [];
 	collectBorrowCaptures(ctx, thunk, views, moved);
+	for (let i = 0; i < views.length; i += 1) {
+		const bound = boundClosure(views[i]);
+		if (bound != null) collectBorrowCaptures(ctx, routineParamsAndBody(bound).body, views, moved);
+	}
 	const borrowed = views.filter((v: Symbol): boolean => !moved.includes(v) && reachesAwaitable(v.symbolType, []));
 	if (borrowed.length == 0) return;
 	const body = routineParamsAndBody(thunk).body;
